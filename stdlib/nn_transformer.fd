@@ -1,0 +1,509 @@
+// Fides transformer blocks (aiml-roadmap AI83)
+//
+// An encoder block and a decoder block over nn_attention.fd's
+// MultiheadAttention and nn_layers.fd's Linear and LayerNorm, pre-norm and
+// post-norm, with the positional schemes of the entry: sinusoidal positions
+// added to the token embeddings, RoPE rotations and ALiBi biases as
+// helpers. Every block has the shape of nn_layers.fd's layers: forward
+// keeps what backward needs, backward returns the gradient of the input
+// and adds the parameters' gradients to their grad_* fields.
+//
+// RoPE and ALiBi act inside the attention computation (RoPE rotates the
+// heads of q and k, ALiBi biases the scores), which MultiheadAttention
+// does not open: tr_rope_* and tr_alibi_* are the helpers, checked against
+// their formulas; wiring them into a block's attention is the sdpa-level
+// variant noted in the roadmap entry.
+
+use nn_module;
+use nn_layers;
+use nn_attention;
+use activations;
+use math;
+
+// --- small vector helpers (flat f64) ---
+
+/// a + b elementwise; panics on different lengths.
+pub fn tr_add(a: &Vec<f64>, b: &Vec<f64>) -> Vec<f64> {
+    if a.len() != b.len() {
+        panic("nn_transformer: add of " + int_to_str(a.len()) + " and " + int_to_str(b.len()) + " values");
+    }
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        out.push(a.get(i) + b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// a + b + c elementwise, one pass.
+pub fn tr_add3(a: &Vec<f64>, b: &Vec<f64>, c: &Vec<f64>) -> Vec<f64> {
+    if a.len() != b.len() || a.len() != c.len() {
+        panic("nn_transformer: add3 of different lengths");
+    }
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        out.push(a.get(i) + b.get(i) + c.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// NdVec addition with the same shape.
+pub fn tr_nd_add(a: &NdVec, b: &NdVec) -> NdVec {
+    return nd(a.shape.clone(), tr_add(&a.data, &b.data));
+}
+
+// --- positions ---
+
+/// Sinusoidal positions (Vaswani 2017): [maxlen, d], row pos is
+/// math_sin(pos / 10000^(2i/d)) in the even columns and cos of the same in the
+/// odd ones.
+pub fn tr_sinusoidal(maxlen: i64, d: i64) -> NdVec {
+    var data: Vec<f64> = Vec::new();
+    var pos: i64 = 0;
+    while pos < maxlen {
+        var i: i64 = 0;
+        while i < d / 2 {
+            val f: f64 = pos as f64 / math_pow(10000.0, (2 * i) as f64 / d as f64);
+            data.push(math_sin(f));
+            data.push(math_cos(f));
+            i = i + 1;
+        }
+        pos = pos + 1;
+    }
+    var shape: Vec<i64> = Vec::new();
+    shape.push(maxlen);
+    shape.push(d);
+    return nd(shape, data);
+}
+
+/// emb + pe, emb [.., l, d] and pe [l, d]: the position rows added to every
+/// sequence of the batch. Constant in backward (the gradient passes to emb
+/// unchanged).
+pub fn tr_add_positions(emb: &NdVec, pe: &NdVec) -> NdVec {
+    val d: i64 = pe.shape.get(pe.shape.len() - 1);
+    val l: i64 = pe.shape.get(pe.shape.len() - 2);
+    if emb.shape.len() < 2 || emb.shape.get(emb.shape.len() - 1) != d || emb.shape.get(emb.shape.len() - 2) != l {
+        panic("nn_transformer: positions " + nn_shape_text(&pe.shape) + " do not fit " + nn_shape_text(&emb.shape));
+    }
+    var out: Vec<f64> = Vec::new();
+    val seq: i64 = l * d;
+    var i: i64 = 0;
+    while i < emb.data.len() {
+        out.push(emb.data.get(i) + pe.data.get(i % seq));
+        i = i + 1;
+    }
+    return nd(emb.shape.clone(), out);
+}
+
+// --- RoPE ---
+
+/// The rotation angle of pair i at position pos: pos * theta^(-2i/d).
+pub fn tr_rope_angle(pos: i64, i: i64, d: i64, theta: f64) -> f64 {
+    return pos as f64 * math_pow(theta, -1.0 * (2 * i) as f64 / d as f64);
+}
+
+/// One head rotated by RoPE (Su 2021): the pairs (0,1), (2,3), ... each
+/// rotated by tr_rope_angle(pos, i). x has head_dim values.
+pub fn tr_rope_head(x: &Vec<f64>, pos: i64, head_dim: i64, theta: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < head_dim / 2 {
+        val a: f64 = tr_rope_angle(pos, i, head_dim, theta);
+        val ca: f64 = math_cos(a);
+        val sa: f64 = math_sin(a);
+        val u: f64 = x.get(2 * i);
+        val v: f64 = x.get(2 * i + 1);
+        out.push(u * ca - v * sa);
+        out.push(u * sa + v * ca);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// RoPE over an [l, h*d] matrix (one sequence, h heads of width d): each
+/// row rotated at its position.
+pub fn tr_rope_rows(x: &Vec<f64>, l: i64, h: i64, d: i64, theta: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var pos: i64 = 0;
+    while pos < l {
+        var hd: i64 = 0;
+        while hd < h {
+            var i: i64 = 0;
+            while i < d / 2 {
+                val a: f64 = tr_rope_angle(pos, i, d, theta);
+                val ca: f64 = math_cos(a);
+                val sa: f64 = math_sin(a);
+                val u: f64 = x.get((pos * h + hd) * d + 2 * i);
+                val v: f64 = x.get((pos * h + hd) * d + 2 * i + 1);
+                out.push(u * ca - v * sa);
+                out.push(u * sa + v * ca);
+                i = i + 1;
+            }
+            hd = hd + 1;
+        }
+        pos = pos + 1;
+    }
+    return out;
+}
+
+/// The backward of tr_rope_rows: each pair rotated by the negative angle
+/// (the rotation matrix transposed).
+pub fn tr_rope_rows_backward(g: &Vec<f64>, l: i64, h: i64, d: i64, theta: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var pos: i64 = 0;
+    while pos < l {
+        var hd: i64 = 0;
+        while hd < h {
+            var i: i64 = 0;
+            while i < d / 2 {
+                val a: f64 = tr_rope_angle(pos, i, d, theta);
+                val ca: f64 = math_cos(a);
+                val sa: f64 = math_sin(a);
+                val gu: f64 = g.get((pos * h + hd) * d + 2 * i);
+                val gv: f64 = g.get((pos * h + hd) * d + 2 * i + 1);
+                out.push(gu * ca + gv * sa);
+                out.push(gv * ca - gu * sa);
+                i = i + 1;
+            }
+            hd = hd + 1;
+        }
+        pos = pos + 1;
+    }
+    return out;
+}
+
+// --- ALiBi ---
+
+/// The ALiBi slopes of h heads (Press 2021): for a power of two, the
+/// geometric sequence of ratio 2^(-8/h); for other h the paper's
+/// interleaved construction.
+pub fn tr_alibi_slopes(h: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var m: i64 = 1;
+    while m * 2 <= h {
+        m = m * 2;
+    }
+    if m == h {
+        var i: i64 = 0;
+        while i < h {
+            out.push(math_pow(2.0, -8.0 / h as f64 * (i + 1) as f64));
+            i = i + 1;
+        }
+        return out;
+    }
+    var i: i64 = 0;
+    while i < m {
+        out.push(math_pow(2.0, -8.0 / (2 * m) as f64 * (2 * i + 1) as f64));
+        i = i + 1;
+    }
+    i = 0;
+    while out.len() < h {
+        out.push(math_pow(2.0, -8.0 / (2 * m) as f64 * (2 * i + 2) as f64));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The additive bias of one head for an l x s attention: -slope * |i - j|
+/// row-major [l, s] (the diagonal unpenalised, distance penalised).
+pub fn tr_alibi_bias(l: i64, s: i64, slope: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < l {
+        var j: i64 = 0;
+        while j < s {
+            var d: i64 = i - j;
+            if d < 0 {
+                d = 0 - d;
+            }
+            out.push(-1.0 * slope * d as f64);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// --- the encoder block ---
+
+/// pre-norm:  out = x + mha(ln1(x));  out = out + ffn(ln2(out))
+/// post-norm: out = ln1(x + mha(x));  out = ln2(out + ffn(out))
+/// ffn: fc1, relu, fc2. The block keeps every intermediate backward needs.
+pub struct EncBlock {
+    pub embed_dim: i64,
+    pub ff_dim: i64,
+    pub prenorm: bool,
+    pub training: bool,
+    pub mha: MultiheadAttention,
+    pub ln1: LayerNorm,
+    pub ln2: LayerNorm,
+    pub fc1: Linear,
+    pub fc2: Linear,
+    pub x_in: NdVec,
+    pub n1: NdVec,
+    pub att: NdVec,
+    pub r1: NdVec,
+    pub n2: NdVec,
+    pub a1: NdVec,
+    pub act: NdVec,
+    pub r2in: NdVec,
+}
+
+/// transformer encoder block (embed_dim, heads, ff_dim, prenorm).
+pub fn enc_block(embed_dim: i64, heads: i64, ff_dim: i64, prenorm: bool) -> EncBlock {
+    return EncBlock {
+        embed_dim: embed_dim,
+        ff_dim: ff_dim,
+        prenorm: prenorm,
+        training: true,
+        mha: multihead_attention(embed_dim, heads, true),
+        ln1: LayerNorm_new(embed_dim),
+        ln2: LayerNorm_new(embed_dim),
+        fc1: linear(embed_dim, ff_dim, true),
+        fc2: linear(ff_dim, embed_dim, true),
+        x_in: nd_empty(),
+        n1: nd_empty(),
+        att: nd_empty(),
+        r1: nd_empty(),
+        n2: nd_empty(),
+        a1: nd_empty(),
+        act: nd_empty(),
+        r2in: nd_empty(),
+    };
+}
+
+impl EncBlock {
+    /// x [n, l, e] -> [n, l, e], self-attention with no mask (a bidirectional
+    /// encoder).
+    pub fn forward(self: &mut EncBlock, x: &NdVec) -> NdVec {
+        self.x_in = x.clone();
+        if self.prenorm {
+            self.n1 = self.ln1.forward(x);
+            self.att = self.mha.forward(&self.n1, &self.n1, &self.n1, &mask_none(), &mask_none(), false);
+            self.r1 = tr_nd_add(x, &self.att);
+            self.n2 = self.ln2.forward(&self.r1);
+            self.a1 = self.fc1.forward(&self.n2);
+            self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+            self.r2in = self.fc2.forward(&self.act);
+            return tr_nd_add(&self.r1, &self.r2in);
+        }
+        self.att = self.mha.forward(x, x, x, &mask_none(), &mask_none(), false);
+        self.r1 = self.ln1.forward(&tr_nd_add(x, &self.att));
+        self.a1 = self.fc1.forward(&self.r1);
+        self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+        self.r2in = self.fc2.forward(&self.act);
+        return self.ln2.forward(&tr_nd_add(&self.r1, &self.r2in));
+    }
+
+    /// The gradient of the input; the parameters' gradients accumulate in
+    /// the layers' grad_* fields.
+    pub fn backward(self: &mut EncBlock, gy: &NdVec) -> NdVec {
+        if self.prenorm {
+            // out = r1 + fc2out: the gradient reaches both branches.
+            val gff: NdVec = self.fc2.backward(gy);
+            val gact: Vec<f64> = act_relu_backward(self.a1.data.clone(), gff.data.clone());
+            val gn2: NdVec = self.fc1.backward(&nd(self.a1.shape.clone(), gact));
+            val gr1b: NdVec = self.ln2.backward(&gn2);
+            val gr1: Vec<f64> = tr_add(&gy.data, &gr1b.data);
+            // r1 = x + att
+            val gm: MhaGrads = self.mha.backward(&nd(self.att.shape.clone(), gr1.clone()));
+            val gn1: Vec<f64> = tr_add3(&gm.dquery.data, &gm.dkey.data, &gm.dvalue.data);
+            val gx1: NdVec = self.ln1.backward(&nd(self.n1.shape.clone(), gn1));
+            return nd(gy.shape.clone(), tr_add(&gr1, &gx1.data));
+        }
+        // out = ln2(r1 + fc2out)
+        val gs: NdVec = self.ln2.backward(gy);
+        val gff: NdVec = self.fc2.backward(&gs);
+        val gact: Vec<f64> = act_relu_backward(self.a1.data.clone(), gff.data.clone());
+        val gn1in: NdVec = self.fc1.backward(&nd(self.a1.shape.clone(), gact));
+        val gr1in: Vec<f64> = tr_add(&gs.data, &gn1in.data);
+        // r1 = ln1(x + att)
+        val gxatt: NdVec = self.ln1.backward(&nd(self.r1.shape.clone(), gr1in));
+        val gm: MhaGrads = self.mha.backward(&gxatt);
+        val gm_sum: Vec<f64> = tr_add3(&gm.dquery.data, &gm.dkey.data, &gm.dvalue.data);
+        return nd(gy.shape.clone(), tr_add(&gxatt.data, &gm_sum));
+    }
+
+    /// Zero the parameters' gradients.
+    pub fn zero_grad(self: &mut EncBlock) {
+        self.mha.zero_grad();
+        self.ln1.zero_grad();
+        self.ln2.zero_grad();
+        self.fc1.zero_grad();
+        self.fc2.zero_grad();
+    }
+}
+
+// --- the decoder block ---
+
+/// As the encoder, but the self-attention is causal (mask_causal(l, l)):
+/// the block of a decoder-only language model.
+pub struct DecBlock {
+    pub embed_dim: i64,
+    pub ff_dim: i64,
+    pub prenorm: bool,
+    pub training: bool,
+    pub mha: MultiheadAttention,
+    pub ln1: LayerNorm,
+    pub ln2: LayerNorm,
+    pub fc1: Linear,
+    pub fc2: Linear,
+    pub x_in: NdVec,
+    pub n1: NdVec,
+    pub att: NdVec,
+    pub r1: NdVec,
+    pub n2: NdVec,
+    pub a1: NdVec,
+    pub act: NdVec,
+    pub r2in: NdVec,
+}
+
+/// transformer decoder block (embed_dim, heads, ff_dim, prenorm).
+pub fn dec_block(embed_dim: i64, heads: i64, ff_dim: i64, prenorm: bool) -> DecBlock {
+    return DecBlock {
+        embed_dim: embed_dim,
+        ff_dim: ff_dim,
+        prenorm: prenorm,
+        training: true,
+        mha: multihead_attention(embed_dim, heads, true),
+        ln1: LayerNorm_new(embed_dim),
+        ln2: LayerNorm_new(embed_dim),
+        fc1: linear(embed_dim, ff_dim, true),
+        fc2: linear(ff_dim, embed_dim, true),
+        x_in: nd_empty(),
+        n1: nd_empty(),
+        att: nd_empty(),
+        r1: nd_empty(),
+        n2: nd_empty(),
+        a1: nd_empty(),
+        act: nd_empty(),
+        r2in: nd_empty(),
+    };
+}
+
+impl DecBlock {
+    /// x [n, l, e] -> [n, l, e] with causal self-attention.
+    pub fn forward(self: &mut DecBlock, x: &NdVec) -> NdVec {
+        self.x_in = x.clone();
+        val l: i64 = x.shape.get(x.shape.len() - 2);
+        val cm: AttnMask = mask_causal(l, l);
+        if self.prenorm {
+            self.n1 = self.ln1.forward(x);
+            self.att = self.mha.forward(&self.n1, &self.n1, &self.n1, &mask_none(), &cm, false);
+            self.r1 = tr_nd_add(x, &self.att);
+            self.n2 = self.ln2.forward(&self.r1);
+            self.a1 = self.fc1.forward(&self.n2);
+            self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+            self.r2in = self.fc2.forward(&self.act);
+            return tr_nd_add(&self.r1, &self.r2in);
+        }
+        self.att = self.mha.forward(x, x, x, &mask_none(), &cm, false);
+        self.r1 = self.ln1.forward(&tr_nd_add(x, &self.att));
+        self.a1 = self.fc1.forward(&self.r1);
+        self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+        self.r2in = self.fc2.forward(&self.act);
+        return self.ln2.forward(&tr_nd_add(&self.r1, &self.r2in));
+    }
+
+    /// The gradient of the input (same algebra as the encoder's).
+    pub fn backward(self: &mut DecBlock, gy: &NdVec) -> NdVec {
+        if self.prenorm {
+            val gff: NdVec = self.fc2.backward(gy);
+            val gact: Vec<f64> = act_relu_backward(self.a1.data.clone(), gff.data.clone());
+            val gn2: NdVec = self.fc1.backward(&nd(self.a1.shape.clone(), gact));
+            val gr1b: NdVec = self.ln2.backward(&gn2);
+            val gr1: Vec<f64> = tr_add(&gy.data, &gr1b.data);
+            val gm: MhaGrads = self.mha.backward(&nd(self.att.shape.clone(), gr1.clone()));
+            val gn1: Vec<f64> = tr_add3(&gm.dquery.data, &gm.dkey.data, &gm.dvalue.data);
+            val gx1: NdVec = self.ln1.backward(&nd(self.n1.shape.clone(), gn1));
+            return nd(gy.shape.clone(), tr_add(&gr1, &gx1.data));
+        }
+        val gs: NdVec = self.ln2.backward(gy);
+        val gff: NdVec = self.fc2.backward(&gs);
+        val gact: Vec<f64> = act_relu_backward(self.a1.data.clone(), gff.data.clone());
+        val gn1in: NdVec = self.fc1.backward(&nd(self.a1.shape.clone(), gact));
+        val gr1in: Vec<f64> = tr_add(&gs.data, &gn1in.data);
+        val gxatt: NdVec = self.ln1.backward(&nd(self.r1.shape.clone(), gr1in));
+        val gm: MhaGrads = self.mha.backward(&gxatt);
+        val gm_sum: Vec<f64> = tr_add3(&gm.dquery.data, &gm.dkey.data, &gm.dvalue.data);
+        return nd(gy.shape.clone(), tr_add(&gxatt.data, &gm_sum));
+    }
+
+    /// Zero the parameters' gradients.
+    pub fn zero_grad(self: &mut DecBlock) {
+        self.mha.zero_grad();
+        self.ln1.zero_grad();
+        self.ln2.zero_grad();
+        self.fc1.zero_grad();
+        self.fc2.zero_grad();
+    }
+}
+
+// --- Module caps (torch's TransformerEncoderLayer names) ---
+
+impl Module for EncBlock {
+    pub fn visit(self: &EncBlock, prefix: str, sd: &mut StateDict) {
+        self.mha.visit(prefix + "self_attn.", sd);
+        self.ln1.visit(prefix + "norm1.", sd);
+        self.ln2.visit(prefix + "norm2.", sd);
+        self.fc1.visit(prefix + "linear1.", sd);
+        self.fc2.visit(prefix + "linear2.", sd);
+    }
+    pub fn load(self: &mut EncBlock, prefix: str, sd: &StateDict) {
+        self.mha.load(prefix + "self_attn.", sd);
+        self.ln1.load(prefix + "norm1.", sd);
+        self.ln2.load(prefix + "norm2.", sd);
+        self.fc1.load(prefix + "linear1.", sd);
+        self.fc2.load(prefix + "linear2.", sd);
+    }
+    pub fn set_training(self: &mut EncBlock, flag: bool) {
+        self.training = flag;
+        self.mha.set_training(flag);
+        self.ln1.set_training(flag);
+        self.ln2.set_training(flag);
+        self.fc1.set_training(flag);
+        self.fc2.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut EncBlock) {
+        self.mha.zero_grad();
+        self.ln1.zero_grad();
+        self.ln2.zero_grad();
+        self.fc1.zero_grad();
+        self.fc2.zero_grad();
+    }
+}
+
+impl Module for DecBlock {
+    pub fn visit(self: &DecBlock, prefix: str, sd: &mut StateDict) {
+        self.mha.visit(prefix + "self_attn.", sd);
+        self.ln1.visit(prefix + "norm1.", sd);
+        self.ln2.visit(prefix + "norm2.", sd);
+        self.fc1.visit(prefix + "linear1.", sd);
+        self.fc2.visit(prefix + "linear2.", sd);
+    }
+    pub fn load(self: &mut DecBlock, prefix: str, sd: &StateDict) {
+        self.mha.load(prefix + "self_attn.", sd);
+        self.ln1.load(prefix + "norm1.", sd);
+        self.ln2.load(prefix + "norm2.", sd);
+        self.fc1.load(prefix + "linear1.", sd);
+        self.fc2.load(prefix + "linear2.", sd);
+    }
+    pub fn set_training(self: &mut DecBlock, flag: bool) {
+        self.training = flag;
+        self.mha.set_training(flag);
+        self.ln1.set_training(flag);
+        self.ln2.set_training(flag);
+        self.fc1.set_training(flag);
+        self.fc2.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut DecBlock) {
+        self.mha.zero_grad();
+        self.ln1.zero_grad();
+        self.ln2.zero_grad();
+        self.fc1.zero_grad();
+        self.fc2.zero_grad();
+    }
+}

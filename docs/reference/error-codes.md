@@ -404,9 +404,9 @@ a struct literal that leaves out a field, units of different dimensions, a
 trait impl whose method does not have the trait's signature, ...
 
 ```fides
-fn zero<T>() -> T { return 0; }
+fn empty<T>() -> Vec<T> { return Vec::new(); }
 fn main() -> i64 {
-    println(zero());
+    println(empty().len());
     return 0;
 }
 ```

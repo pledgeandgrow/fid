@@ -1,0 +1,512 @@
+// tests/ml/test_nn_transformer.fd — aiml-roadmap AI83.
+//
+// stdlib/nn_transformer.fd: the positional helpers against their formulas,
+// the backward of the encoder and decoder blocks against central finite
+// differences, and the two toy tasks of the entry: an encoder of 2 layers
+// trained on a copy task and a decoder of 2 layers on a next-token task,
+// each over a fixed batch until it overfits — the loss at the end beside
+// the loss at the start is the evidence.
+//
+// Prints `PASS nn_transformer <n> cases` when every check holds.
+
+use nn_module;
+use nn_layers;
+use nn_attention;
+use nn_transformer;
+use losses;
+use optim;
+use nn_init;
+use math;
+
+var cases: i64 = 0;
+
+fn ok(cond: bool, name: str) {
+    cases = cases + 1;
+    if !cond {
+        panic("nn_transformer: " + name);
+    }
+}
+
+fn okf(got: f64, want: f64, tol: f64, name: str) {
+    cases = cases + 1;
+    val d: f64 = got - want;
+    if d > tol || d < 0.0 - tol {
+        panic("nn_transformer: " + name + " got " + float_to_str(got) + " want " + float_to_str(want));
+    }
+}
+
+// ─── unit checks ───
+
+fn check_positions() {
+    val pe: NdVec = tr_sinusoidal(4, 8);
+    // row 0 is sin 0, cos 0 alternating: 0, 1, 0, 1, ...
+    okf(pe.data.get(0), 0.0, 0.0000001, "pe row0 sin");
+    okf(pe.data.get(1), 1.0, 0.0000001, "pe row0 cos");
+    // pos 1, pair 0: sin(1), cos(1); pair 1: sin/cos of 1/10000^(2/8)
+    okf(pe.data.get(8), math_sin(1.0), 0.0000001, "pe pos1 pair0 sin");
+    val f: f64 = 1.0 / math_pow(10000.0, 2.0 / 8.0);
+    okf(pe.data.get(10), math_sin(f), 0.0000001, "pe pos1 pair1 sin");
+}
+
+fn check_rope() {
+    // the rotation keeps the norm of every pair
+    var x: Vec<f64> = Vec::new();
+    x.push(0.5);
+    x.push(-1.25);
+    x.push(2.0);
+    x.push(0.75);
+    val r: Vec<f64> = tr_rope_head(&x, 3, 4, 10000.0);
+    val n0: f64 = x.get(0) * x.get(0) + x.get(1) * x.get(1);
+    val n1: f64 = r.get(0) * r.get(0) + r.get(1) * r.get(1);
+    okf(n1, n0, 0.0000001, "rope keeps the norm");
+    // position 0 is the identity
+    val r0: Vec<f64> = tr_rope_head(&x, 0, 4, 10000.0);
+    okf(r0.get(0), x.get(0), 0.0000001, "rope pos0 identity");
+    okf(r0.get(3), x.get(3), 0.0000001, "rope pos0 identity 2");
+    // backward transposes the rotation: applying it to the forward output
+    // of a one-row matrix gives the input back
+    var row: Vec<f64> = Vec::new();
+    row.push(0.5);
+    row.push(-1.25);
+    row.push(2.0);
+    row.push(0.75);
+    val fw: Vec<f64> = tr_rope_rows(&row, 1, 1, 4, 10000.0);
+    val bw: Vec<f64> = tr_rope_rows_backward(&fw, 1, 1, 4, 10000.0);
+    // at position 0 the rotation is the identity, so check position 1:
+    var row2: Vec<f64> = Vec::new();
+    row2.push(0.0);
+    row2.push(0.0);
+    row2.push(0.0);
+    row2.push(0.0);
+    row2.push(0.5);
+    row2.push(-1.25);
+    row2.push(2.0);
+    row2.push(0.75);
+    val fw2: Vec<f64> = tr_rope_rows(&row2, 2, 1, 4, 10000.0);
+    val bw2: Vec<f64> = tr_rope_rows_backward(&fw2, 2, 1, 4, 10000.0);
+    okf(bw2.get(4), 0.5, 0.0000001, "rope backward inverse u");
+    okf(bw2.get(5), -1.25, 0.0000001, "rope backward inverse v");
+    okf(bw2.get(6), 2.0, 0.0000001, "rope backward inverse u2");
+}
+
+fn check_alibi() {
+    val s: Vec<f64> = tr_alibi_slopes(8);
+    okf(s.get(0), math_pow(2.0, -1.0), 0.0000001, "alibi slope 0");
+    okf(s.get(1), math_pow(2.0, -2.0), 0.0000001, "alibi slope 1");
+    okf(s.get(7), math_pow(2.0, -8.0), 0.0000001, "alibi slope 7");
+    val b: Vec<f64> = tr_alibi_bias(2, 2, 0.5);
+    // diagonal unpenalised, off-diagonal -0.5
+    okf(b.get(0), 0.0, 0.0000001, "alibi bias diag");
+    okf(b.get(1), -0.5, 0.0000001, "alibi bias offdiag");
+    okf(b.get(3), 0.0, 0.0000001, "alibi bias diag 2");
+}
+
+// ─── the toy models ───
+
+pub struct ToyEnc {
+    pub emb: Embedding,
+    pub b1: EncBlock,
+    pub b2: EncBlock,
+    pub head: Linear,
+    pub training: bool,
+}
+
+pub fn toy_enc(vocab: i64, d: i64, heads: i64, ff: i64, prenorm: bool) -> ToyEnc {
+    return ToyEnc {
+        emb: Embedding_new(vocab, d),
+        b1: enc_block(d, heads, ff, prenorm),
+        b2: enc_block(d, heads, ff, prenorm),
+        head: linear(d, vocab, true),
+        training: true,
+    };
+}
+
+impl ToyEnc {
+    pub fn forward(self: &mut ToyEnc, idx: &Vec<i64>, n: i64, l: i64, pe: &NdVec) -> NdVec {
+        var shape: Vec<i64> = Vec::new();
+        shape.push(n);
+        shape.push(l);
+        val e0: NdVec = self.emb.forward_idx(idx, &shape);
+        val e1: NdVec = tr_add_positions(&e0, pe);
+        val h1: NdVec = self.b1.forward(&e1);
+        val h2: NdVec = self.b2.forward(&h1);
+        return self.head.forward(&h2);
+    }
+
+    pub fn backward(self: &mut ToyEnc, gy: &NdVec, pe: &NdVec) {
+        val gh2: NdVec = self.head.backward(gy);
+        val gh1: NdVec = self.b2.backward(&gh2);
+        val ge1: NdVec = self.b1.backward(&gh1);
+        // positions are constant: the gradient passes to the embedding.
+        self.emb.backward(&ge1);
+    }
+}
+
+impl Module for ToyEnc {
+    pub fn visit(self: &ToyEnc, prefix: str, sd: &mut StateDict) {
+        self.emb.visit(prefix + "emb.", sd);
+        self.b1.visit(prefix + "layers.0.", sd);
+        self.b2.visit(prefix + "layers.1.", sd);
+        self.head.visit(prefix + "head.", sd);
+    }
+    pub fn load(self: &mut ToyEnc, prefix: str, sd: &StateDict) {
+        self.emb.load(prefix + "emb.", sd);
+        self.b1.load(prefix + "layers.0.", sd);
+        self.b2.load(prefix + "layers.1.", sd);
+        self.head.load(prefix + "head.", sd);
+    }
+    pub fn set_training(self: &mut ToyEnc, flag: bool) {
+        self.training = flag;
+        self.emb.set_training(flag);
+        self.b1.set_training(flag);
+        self.b2.set_training(flag);
+        self.head.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut ToyEnc) {
+        self.emb.zero_grad();
+        self.b1.zero_grad();
+        self.b2.zero_grad();
+        self.head.zero_grad();
+    }
+}
+
+pub struct ToyDec {
+    pub emb: Embedding,
+    pub b1: DecBlock,
+    pub b2: DecBlock,
+    pub head: Linear,
+    pub training: bool,
+}
+
+pub fn toy_dec(vocab: i64, d: i64, heads: i64, ff: i64, prenorm: bool) -> ToyDec {
+    return ToyDec {
+        emb: Embedding_new(vocab, d),
+        b1: dec_block(d, heads, ff, prenorm),
+        b2: dec_block(d, heads, ff, prenorm),
+        head: linear(d, vocab, true),
+        training: true,
+    };
+}
+
+impl ToyDec {
+    pub fn forward(self: &mut ToyDec, idx: &Vec<i64>, n: i64, l: i64, pe: &NdVec) -> NdVec {
+        var shape: Vec<i64> = Vec::new();
+        shape.push(n);
+        shape.push(l);
+        val e0: NdVec = self.emb.forward_idx(idx, &shape);
+        val e1: NdVec = tr_add_positions(&e0, pe);
+        val h1: NdVec = self.b1.forward(&e1);
+        val h2: NdVec = self.b2.forward(&h1);
+        return self.head.forward(&h2);
+    }
+
+    pub fn backward(self: &mut ToyDec, gy: &NdVec, pe: &NdVec) {
+        val gh2: NdVec = self.head.backward(gy);
+        val gh1: NdVec = self.b2.backward(&gh2);
+        val ge1: NdVec = self.b1.backward(&gh1);
+        self.emb.backward(&ge1);
+    }
+}
+
+impl Module for ToyDec {
+    pub fn visit(self: &ToyDec, prefix: str, sd: &mut StateDict) {
+        self.emb.visit(prefix + "emb.", sd);
+        self.b1.visit(prefix + "layers.0.", sd);
+        self.b2.visit(prefix + "layers.1.", sd);
+        self.head.visit(prefix + "head.", sd);
+    }
+    pub fn load(self: &mut ToyDec, prefix: str, sd: &StateDict) {
+        self.emb.load(prefix + "emb.", sd);
+        self.b1.load(prefix + "layers.0.", sd);
+        self.b2.load(prefix + "layers.1.", sd);
+        self.head.load(prefix + "head.", sd);
+    }
+    pub fn set_training(self: &mut ToyDec, flag: bool) {
+        self.training = flag;
+        self.emb.set_training(flag);
+        self.b1.set_training(flag);
+        self.b2.set_training(flag);
+        self.head.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut ToyDec) {
+        self.emb.zero_grad();
+        self.b1.zero_grad();
+        self.b2.zero_grad();
+        self.head.zero_grad();
+    }
+}
+
+// ─── finite-difference gradient checks ───
+
+// The scalar output: sum(out * w) for fixed w, so the input gradient is
+// backward(w). Checked against central differences on a small block.
+fn fd_check_enc(prenorm: bool) {
+    nn_manual_seed(11);
+    var b: EncBlock = enc_block(4, 2, 8, prenorm);
+    var shape: Vec<i64> = Vec::new();
+    shape.push(1);
+    shape.push(2);
+    shape.push(4);
+    var xd: Vec<f64> = Vec::new();
+    xd.push(0.3);
+    xd.push(-0.7);
+    xd.push(0.1);
+    xd.push(0.9);
+    xd.push(-0.4);
+    xd.push(0.2);
+    xd.push(0.6);
+    xd.push(-0.1);
+    var w: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 8 {
+        w.push((i as f64) * 0.25 - 0.8);
+        i = i + 1;
+    }
+    val x0: NdVec = nd(shape.clone(), xd.clone());
+    val y: NdVec = b.forward(&x0);
+    val gy: NdVec = nd(shape.clone(), w.clone());
+    val gx: NdVec = b.backward(&gy);
+    // numeric: central difference on each input element, eps 1e-5
+    val eps: f64 = 0.00001;
+    var bad: i64 = 0;
+    i = 0;
+    while i < 8 {
+        var xp: Vec<f64> = xd.clone();
+        xp.set(i, xp.get(i) + eps);
+        var b2: EncBlock = enc_block(4, 2, 8, prenorm);
+        copy_params(&mut b2, &b);
+        val yp: NdVec = b2.forward(&nd(shape.clone(), xp));
+        val sp: f64 = dotflat(&yp.data, &w);
+        var xm: Vec<f64> = xd.clone();
+        xm.set(i, xm.get(i) - eps);
+        var b3: EncBlock = enc_block(4, 2, 8, prenorm);
+        copy_params(&mut b3, &b);
+        val ym: NdVec = b3.forward(&nd(shape.clone(), xm));
+        val sm: f64 = dotflat(&ym.data, &w);
+        val num: f64 = (sp - sm) / (2.0 * eps);
+        val ana: f64 = gx.data.get(i);
+        val dd: f64 = num - ana;
+        if dd > 0.001 || dd < -0.001 {
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    ok(bad == 0, "enc backward matches finite differences prenorm=" + int_to_str(prenorm as i64));
+}
+
+fn dotflat(a: &Vec<f64>, w: &Vec<f64>) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < a.len() {
+        s = s + a.get(i) * w.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+// Copy every parameter of one encoder block into another (same shapes).
+fn copy_params(dst: &mut EncBlock, src: &EncBlock) {
+    dst.mha.in_proj_weight = src.mha.in_proj_weight.clone();
+    dst.mha.in_proj_bias = src.mha.in_proj_bias.clone();
+    dst.mha.out_proj.weight = src.mha.out_proj.weight.clone();
+    dst.mha.out_proj.bias = src.mha.out_proj.bias.clone();
+    dst.ln1.weight = src.ln1.weight.clone();
+    dst.ln1.bias = src.ln1.bias.clone();
+    dst.ln2.weight = src.ln2.weight.clone();
+    dst.ln2.bias = src.ln2.bias.clone();
+    dst.fc1.weight = src.fc1.weight.clone();
+    dst.fc1.bias = src.fc1.bias.clone();
+    dst.fc2.weight = src.fc2.weight.clone();
+    dst.fc2.bias = src.fc2.bias.clone();
+}
+
+fn fd_check_dec(prenorm: bool) {
+    nn_manual_seed(12);
+    var b: DecBlock = dec_block(4, 2, 8, prenorm);
+    var shape: Vec<i64> = Vec::new();
+    shape.push(1);
+    shape.push(2);
+    shape.push(4);
+    var xd: Vec<f64> = Vec::new();
+    xd.push(0.3);
+    xd.push(-0.7);
+    xd.push(0.1);
+    xd.push(0.9);
+    xd.push(-0.4);
+    xd.push(0.2);
+    xd.push(0.6);
+    xd.push(-0.1);
+    var w: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 8 {
+        w.push((i as f64) * 0.25 - 0.8);
+        i = i + 1;
+    }
+    val x0: NdVec = nd(shape.clone(), xd.clone());
+    val y: NdVec = b.forward(&x0);
+    val gy: NdVec = nd(shape.clone(), w.clone());
+    val gx: NdVec = b.backward(&gy);
+    val eps: f64 = 0.00001;
+    var bad: i64 = 0;
+    i = 0;
+    while i < 8 {
+        var xp: Vec<f64> = xd.clone();
+        xp.set(i, xp.get(i) + eps);
+        var b2: DecBlock = dec_block(4, 2, 8, prenorm);
+        copy_params_dec(&mut b2, &b);
+        val yp: NdVec = b2.forward(&nd(shape.clone(), xp));
+        val sp: f64 = dotflat(&yp.data, &w);
+        var xm: Vec<f64> = xd.clone();
+        xm.set(i, xm.get(i) - eps);
+        var b3: DecBlock = dec_block(4, 2, 8, prenorm);
+        copy_params_dec(&mut b3, &b);
+        val ym: NdVec = b3.forward(&nd(shape.clone(), xm));
+        val sm: f64 = dotflat(&ym.data, &w);
+        val num: f64 = (sp - sm) / (2.0 * eps);
+        val ana: f64 = gx.data.get(i);
+        val dd: f64 = num - ana;
+        if dd > 0.001 || dd < -0.001 {
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    ok(bad == 0, "dec backward matches finite differences prenorm=" + int_to_str(prenorm as i64));
+}
+
+fn copy_params_dec(dst: &mut DecBlock, src: &DecBlock) {
+    dst.mha.in_proj_weight = src.mha.in_proj_weight.clone();
+    dst.mha.in_proj_bias = src.mha.in_proj_bias.clone();
+    dst.mha.out_proj.weight = src.mha.out_proj.weight.clone();
+    dst.mha.out_proj.bias = src.mha.out_proj.bias.clone();
+    dst.ln1.weight = src.ln1.weight.clone();
+    dst.ln1.bias = src.ln1.bias.clone();
+    dst.ln2.weight = src.ln2.weight.clone();
+    dst.ln2.bias = src.ln2.bias.clone();
+    dst.fc1.weight = src.fc1.weight.clone();
+    dst.fc1.bias = src.fc1.bias.clone();
+    dst.fc2.weight = src.fc2.weight.clone();
+    dst.fc2.bias = src.fc2.bias.clone();
+}
+
+// ─── the toy tasks ───
+
+// A fixed batch of n sequences of length l over vocab, deterministic.
+fn make_batch(vocab: i64, n: i64, l: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < n * l {
+        out.push((k * 7 + k / l * 3 + 5) % vocab);
+        k = k + 1;
+    }
+    return out;
+}
+
+fn train_enc_copy() {
+    val vocab: i64 = 16;
+    val n: i64 = 4;
+    val l: i64 = 8;
+    val d: i64 = 32;
+    nn_manual_seed(3);
+    var m: ToyEnc = toy_enc(vocab, d, 4, 64, true);
+    val idx: Vec<i64> = make_batch(vocab, n, l);
+    val pe: NdVec = tr_sinusoidal(l, d);
+    var opt: Optimizer = adam(0.01, 0.9, 0.999, 0.00000001, 0.0);
+    optim_add_group(&mut opt, 0, nn_num_parameters(&m));
+    var shape2: Vec<i64> = Vec::new();
+    shape2.push(n * l);
+    shape2.push(vocab);
+    var first: f64 = 0.0;
+    var last: f64 = 0.0;
+    val steps: i64 = 250;
+    var step: i64 = 0;
+    while step < steps {
+        nn_zero_grad(&mut m);
+        val out: NdVec = m.forward(&idx, n, l, &pe);
+        val lossv: Vec<f64> = loss_sparse_cross_entropy(out.data.clone(), shape2.clone(), idx.clone(), Vec::new(), -100, LOSS_MEAN);
+        val loss: f64 = lossv.get(0);
+        if step == 0 {
+            first = loss;
+        }
+        last = loss;
+        val g: Vec<f64> = loss_sparse_cross_entropy_backward(out.data.clone(), shape2.clone(), idx.clone(), Vec::new(), -100, LOSS_MEAN, loss_one());
+        m.backward(&nd(out.shape.clone(), g), &pe);
+        var p: Vec<f64> = nn_parameters(&m);
+        val gr: Vec<f64> = nn_grads(&m);
+        optim_step(&mut opt, &mut p, &gr);
+        nn_set_parameters(&mut m, &p);
+        step = step + 1;
+    }
+    println("enc copy: loss " + float_to_str(first) + " -> " + float_to_str(last) + " over " + int_to_str(steps) + " steps");
+    ok(last < first / 20.0, "encoder copy loss falls past a twentieth");
+    ok(last < 0.2, "encoder copy reaches the stated loss");
+}
+
+fn train_dec_next() {
+    val vocab: i64 = 16;
+    val n: i64 = 4;
+    val l: i64 = 8;
+    val d: i64 = 32;
+    nn_manual_seed(4);
+    var m: ToyDec = toy_dec(vocab, d, 4, 64, true);
+    val seq: Vec<i64> = make_batch(vocab, n, l + 1);
+    // inputs are the first l tokens of each row, targets the next l.
+    var idx: Vec<i64> = Vec::new();
+    var tgt: Vec<i64> = Vec::new();
+    var r: i64 = 0;
+    while r < n {
+        var c: i64 = 0;
+        while c < l {
+            idx.push(seq.get(r * (l + 1) + c));
+            tgt.push(seq.get(r * (l + 1) + c + 1));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    val pe: NdVec = tr_sinusoidal(l, d);
+    var opt: Optimizer = adam(0.01, 0.9, 0.999, 0.00000001, 0.0);
+    optim_add_group(&mut opt, 0, nn_num_parameters(&m));
+    var shape2: Vec<i64> = Vec::new();
+    shape2.push(n * l);
+    shape2.push(vocab);
+    var first: f64 = 0.0;
+    var last: f64 = 0.0;
+    val steps: i64 = 250;
+    var step: i64 = 0;
+    while step < steps {
+        nn_zero_grad(&mut m);
+        val out: NdVec = m.forward(&idx, n, l, &pe);
+        val lossv: Vec<f64> = loss_sparse_cross_entropy(out.data.clone(), shape2.clone(), tgt.clone(), Vec::new(), -100, LOSS_MEAN);
+        val loss: f64 = lossv.get(0);
+        if step == 0 {
+            first = loss;
+        }
+        last = loss;
+        val g: Vec<f64> = loss_sparse_cross_entropy_backward(out.data.clone(), shape2.clone(), tgt.clone(), Vec::new(), -100, LOSS_MEAN, loss_one());
+        m.backward(&nd(out.shape.clone(), g), &pe);
+        var p: Vec<f64> = nn_parameters(&m);
+        val gr: Vec<f64> = nn_grads(&m);
+        optim_step(&mut opt, &mut p, &gr);
+        nn_set_parameters(&mut m, &p);
+        step = step + 1;
+    }
+    println("dec next: loss " + float_to_str(first) + " -> " + float_to_str(last) + " over " + int_to_str(steps) + " steps");
+    ok(last < first / 20.0, "decoder next-token loss falls past a twentieth");
+    ok(last < 0.2, "decoder next-token reaches the stated loss");
+}
+
+fn main() -> i64 {
+    check_positions();
+    check_rope();
+    check_alibi();
+    println("positions, rope, alibi: formulas hold");
+    fd_check_enc(true);
+    fd_check_enc(false);
+    println("encoder backward: finite differences match, pre-norm and post-norm");
+    fd_check_dec(true);
+    fd_check_dec(false);
+    println("decoder backward: finite differences match, pre-norm and post-norm");
+    train_enc_copy();
+    train_dec_next();
+    println("PASS nn_transformer " + int_to_str(cases) + " cases");
+    return 0;
+}

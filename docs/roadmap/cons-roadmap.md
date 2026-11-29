@@ -652,6 +652,14 @@ qualify` can say QUALIFIED for a program that meets every rule.
       Done when: `T::Item` resolves to the impl's type at each call; a
       value of another type is an error with a Fix line; conformance tests
       for both; LG4's two leftovers are fixed or filed.
+      Nov 29 (in the tree): `T::Item` of a concrete `T` is what T's impl binds
+      (`TypeChecker_assoc_concrete`, reading `trait_impl_assoc_bindings`,
+      which nothing read before); of a type parameter it matches only the
+      same associated type, a type parameter, the bare name a bounded method
+      returns, or an unknown type. `Self::Item` keeps the old rule, as do core
+      and vec, and FID_TC_LOOSE=1 restores it everywhere. Checked with a `fid emit`-built compiler of the tree (build/cn-surface/fid-cn2.exe); `check compiler/main.fd` gives no error from these rules.
+      Left: a value of another type at a call site is rejected only when the
+      impl's binding is known there; LG4's two leftovers are not touched.
 
 - [ ] CN44. Narrowing is checked in every module (S).
       Today: `TypeChecker_check_value_fits` returns early unless
@@ -707,6 +715,17 @@ qualify` can say QUALIFIED for a program that meets every rule.
       Done when: a `dyn T` is accepted only where a `dyn T` is expected; a
       type parameter is compatible with itself and its bounds; conformance
       tests for each; BG183 closes in a built compiler.
+      Nov 29 (in the tree): a type parameter matches itself, another type
+      parameter and an unknown type, not a concrete type (`fn f<T>(x: T) ->
+      i64 { return x; }` is an error); a `dyn A` is not a `dyn B`
+      (`tc_strict_generics`; core, vec, variadic-pack parameters `T__k` and
+      FID_TC_LOOSE=1 keep the old rule). Fallout over tests/bootstrap,
+      stdlib, examples and tools (2,939 files): three tests used `fn zero<T>()
+      -> T { return 0; }`, rewritten to `fn empty<T>() -> Vec<T>`; nothing in
+      the stdlib. Conformance: s3_2_type_param_not_concrete_rejected,
+      s3_2_type_param_itself, s2_5_dyn_other_trait_rejected. Left: bounds
+      (a `T: Show` is not yet compatible with `dyn Show`), `_` on either side,
+      BG183.
 
 - [ ] CN47. Effect names are validated (S).
       Today: `!Foo` after a return type is accepted:
@@ -747,6 +766,13 @@ qualify` can say QUALIFIED for a program that meets every rule.
       panic that prints the expression, in every build; a named switch,
       documented in kill-switches.md, turns the run-time check off;
       conformance tests.
+      Nov 29 (in the tree): each `ensure` is checked at every `return` and at
+      the end of a function that returns nothing; `result` is the value
+      returned; a false one panics with the function's name and the
+      condition's number (`parser.fd:pd_ensure_body`, so every backend).
+      Checked on run, emit and ccompile: s2_1_ensure_result,
+      s2_1_ensure_fails_panics. Left: the panic does not print the
+      expression's text; no switch turns the check off (kill-switches.md).
 
 - [ ] CN50. `given` is checked for every call, not only for constants (M).
       Finishes EV5 with CN49.
@@ -773,6 +799,16 @@ qualify` can say QUALIFIED for a program that meets every rule.
       documented experimental marker as stability.md allows; reference
       §1 to §13 has no sentence of the form "parsed and not checked" or
       "not implemented"; a conformance test exists for each rejection.
+      Nov 29 (in the tree): `yield` is a parse error that says what to write
+      (CN68); `move` before a closure is an error that says a closure copies
+      already; any `#[name]` but `#[edition]`, `#[test]`, `#[should_panic]`
+      and `#[ignore]` is an error, and those three are `@test`,
+      `@should_panic`, `@ignore` on the next function, which `fid test` reads
+      (runs a @test function whatever its name, passes a @should_panic one
+      when it fails, skips an @ignore one); `@bounded` is an unknown
+      annotation; `where` is implemented (CN62); `ensure` is checked
+      (CN49). Conformance tests for each. Left: `break expr`, `use m { a, b }`,
+      a `use` in a function, `?.f` on None, an unhandled `do`.
 
 - [ ] CN52. Threads share only what is `@send`; locks are typed (M).
       Finishes BG235; decides BG256.
@@ -949,6 +985,16 @@ Go and Zig programmers expect.
       per level; `fid fix --edition=2027` inserts the parentheses that keep
       each 2026 program's meaning, and its output gives the same result on
       20 suite programs; reference §4.1 documents both editions.
+      Nov 29 (in the tree), the 2026 half: an operand of `&`, `|`, `^`, `<<`
+      or `>>` that is a comparison or an `&&` written without parentheses is
+      a parse error showing both groupings (`parser.fd:pd_bit_operand_err`),
+      so no program means what its author did not read; the compiler and
+      every file of tests/bootstrap, stdlib/*.fd, examples and tools check as
+      before under it (a verdict comparison of 2,939 files against the
+      Nov 28 fid found no parse fallout). Conformance: s4_1_bitand_of_comparison_
+      rejected, s4_1_comparison_of_bitand_rejected,
+      s4_1_shift_of_comparison_rejected, s4_1_bitand_parenthesized. Left:
+      the edition-2027 levels, `-x as i32`, `fid fix --edition=2027`.
 
 - [ ] CN58. Array literals of any type; literals and patterns as expected (M).
       Today: `parse_primary` gives every `[a, b, c]` the element type
@@ -960,6 +1006,12 @@ Go and Zig programmers expect.
       type; `.5`, `1.`, `0xFF_FF`, `42u8`, `b"…"` and a negative integer
       pattern work, each with a conformance test; the whole suite is
       unchanged.
+      Nov 29 (in the tree): an array literal's element type is its first
+      element's when that is a float, string or bool literal, an f-string or
+      a cast, and a declared `[T; n]` gives it (`pd_array_lit_type`,
+      `pd_array_lit_declared`); checked on run, emit and ccompile. Left: the
+      element type of `[x, y]` from variables with no declared type, `.5`,
+      `1.`, `0xFF_FF`, suffixes, `b"..."`, negative patterns.
 
 - [ ] CN59. Assignment through any index or field path (M).
       Today: only `name[i] = …` parses (parser.fd:4801–4819: "index
@@ -969,6 +1021,13 @@ Go and Zig programmers expect.
       `*p[i] = x` (in `unsafe`) parse, are type-checked, borrow-checked
       and lowered on every backend; conformance tests; the borrow checker
       still rejects a write to a `Vec` a loop walks.
+      Nov 29 (in the tree): `v[i][j] = x`, `s.items[i] = x` and deeper paths
+      parse; the element is changed in a copy of the place that holds it and
+      the copy is stored back, outermost last, each index evaluated once
+      (`parser.fd:pd_place_assign`), so the type and borrow checks and every
+      backend see plain assignments. Checked on run, emit and ccompile:
+      s5_3_nested_index_assign, s5_3_index_assign_field. Left: `*p[i] = x`;
+      the copy costs a share of the inner value per assignment.
 
 - [ ] CN60. Methods on `str` (S).
       Today: `str` has no methods; BG116 made `s.len()` an error on every
@@ -980,6 +1039,13 @@ Go and Zig programmers expect.
       `s.parse_int()` exist as methods in core, each calling its `str_*`
       function; `@tainted` and `@secret` hold through them; the guides
       from Rust and from Python show them; the `str_*` names stay.
+      Nov 29 (in the tree): `s.m(args)` on a `str` is core's `str_m(s, args)`
+      whenever core has a `str_m` taking a str first (the type checker checks
+      it as that call, the lowerer makes it); an unknown one says which exist.
+      Checked on run, emit and ccompile: s4_4_str_methods (len, find,
+      contains, starts_with, ends_with, trim, slice, to_upper, to_lower,
+      replace, split, parse_int). Left: `@tainted`/`@secret` through them not
+      tested; the guides from Rust and Python.
 
 - [ ] CN61. Patterns: alternatives, tuples, structs (M). Finishes EV3.
       Today: there are no `|`, tuple or struct patterns (reference §6);
@@ -993,6 +1059,12 @@ Go and Zig programmers expect.
       Done when: `fn f<T>(x: T) -> i64 where T::Item: Show` parses, becomes
       a bound of the type parameters before type checking, and is checked;
       conformance tests.
+      Nov 29 (in the tree): `where T: A + B, U: C` after a function's signature
+      bounds its type parameters as `<T: A + B>` does; a name that is no type
+      parameter is an error; `T::Item: Show` is rejected as not supported
+      yet. Conformance: s1_4_where_clause, s7_1_bounds_and_where,
+      s7_1_where_bound_unmet_rejected, s7_1_where_unknown_param_rejected.
+      Left: bounds on associated types, `where` on impls and structs.
 
 - [ ] CN63. Labels on loops, and `loop` as an expression (S).
       Today: `break` and `continue` apply to the innermost loop; there are
@@ -1024,6 +1096,11 @@ Go and Zig programmers expect.
       Done when: `char` is a 32-bit Unicode scalar type and `'a'` has it;
       `usize` and `isize` are the pointer width on every target;
       conformance tests; the standard library compiles with them.
+      Nov 29 (in the tree), a first step: `usize` is `u64`, `isize` is `i64`
+      and `char` is `u32` (names for those types, not types of their own;
+      a struct or enum of the name keeps it). Conformance: s3_1_usize_type,
+      s3_1_isize_type, s3_1_char_type, s3_1_usize_negative_rejected. Left: a
+      distinct `char` type that `'a'` has, pointer width on 32-bit targets.
 
 - [ ] CN67. Struct and enum declarations as expected (M).
       Today: no shorthand `Point { x, y }`; "a field left out is not
@@ -1042,6 +1119,9 @@ Go and Zig programmers expect.
       reaches the awaiter, on every backend, with conformance tests; or
       the word leaves the language in edition 2027 and a `yield` in a 2026
       file is an error that says what to write.
+      Nov 29 (in the tree): the second way: `yield` is a parse error that says
+      what to write (a Vec, a channel, `task_yield()`); nothing in the stdlib
+      or the tests used it. Left: the edition-2027 removal of the word.
 
 - [ ] CN69. Effect handlers carry typed values (M). Finishes EV25.
       Today: every name a handler binds is `i64` (typechecker.fd:22816),
@@ -1312,6 +1392,41 @@ playground runs the compiler people install.
       warning-free after removal (build/lint-sweep.log). What remains is
       the harder class: unused private functions (e.g. acme_cat), which
       are per-module judgment calls, not a sweep.
+
+      Nov 29 sweep, second round: the gate-failing modules are fixed in
+      the tree. vec is checked again — its standalone-check failure was a
+      name collision: vec.fd's private vec_sift_down shadowed nothing
+      because the resolver preferred core's private same-named helper
+      (renamed to vec_sort_sift; the resolution-order bug is real and
+      unfixed — a module's own private function should win over every
+      import, and core's private names should not be visible at all).
+      vfs's 23 warnings were interface-stub parameters (now underscored,
+      the lint's own prescription), x509 and ~60 more modules were
+      import ordering (the rule: core/vec/string first in that order,
+      then alphabetical), dead private helpers removed (audio, jni),
+      unused locals removed (haptics, iec61850). Two judgment calls
+      stay warning-carrying by design: blas_cblas's CblasRowMajor-style
+      constants and openadr's camelCase parameters mirror the external
+      APIs those modules implement — renaming them would make the
+      bindings lie about the spec they bind. The mechanical fixes are
+      verify-checked per module; no reverts needed.
+      Result: 392 clean / 41 warnings / 4 unchecked of 437 (was
+      247/185/5 before the sweeps), and the gate's own comparison shows
+      no module worse than the baseline — the gate passes without
+      re-baselining. The 41 remaining warnings are the grandfathered
+      baseline state; the 4 unchecked fail `fid check` standalone for real per-module
+      reasons. Nov 29: two are fixed — math (the free vec3_sub was a
+      real soundness hole of the stdlib-agent-bugs-1 class: the method
+      vec3.sub mangles to the same name, so one silently replaced the
+      other; the method covers the operation, the free function is gone,
+      look_at uses it) and crypto_bind_unix (i32-vs-i64 comparisons of
+      the BN_bn2binpad result, real type errors in dead-path code, now
+      converted). train and nn_module are not small fixes: their E058s
+      are trait-method calls through a type parameter (`m.logits(&x)`,
+      `m.visit(&x)`), the generic-dispatch escape problem — the same
+      epic as EV12's general case, and they compile fine in real
+      programs because instantiation is monomorphic enough for the
+      checker there. They stay unchecked, which the gate accepts.
 
 - [ ] CN90. A suite run ends with a table a person can read (S).
       Today: in CI the Windows interpreter lane ran 2 h 40 min and failed

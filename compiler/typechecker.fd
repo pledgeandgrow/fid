@@ -17766,6 +17766,48 @@ fn tc_assoc_of_self(t: Type) -> bool {
     return false;
 }
 
+/// `assoc` is `T::Item` and `other` the bare name `Item`.
+fn tc_assoc_bare_name(assoc: Type, other: Type) -> bool {
+    match assoc {
+        Type::Assoc(_, _, f, _) => {
+            match other {
+                Type::Named(n) => {
+                    return n == f;
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// A type parameter a variadic pack was desugared into: `<name>__<digits>`.
+fn tc_is_pack_param(t: Type) -> bool {
+    match t {
+        Type::Named(n) => {
+            val k: i64 = str_rfind(n, "__");
+            if k <= 0 || k + 2 >= str_len(n) {
+                return false;
+            }
+            var i: i64 = k + 2;
+            while i < str_len(n) {
+                val c: i64 = str_byte_at(n, i);
+                if c < 48 || c > 57 {
+                    return false;
+                }
+                i = i + 1;
+            }
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 /// Two abstract associated types: the same parameter's same name.
 fn tc_assoc_same_name(a: Type, b: Type) -> bool {
     match a {
@@ -17852,10 +17894,12 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
         if tc_is_assoc(dres) && tc_is_assoc(ares) {
             return tc_assoc_same_name(dres, ares);
         }
+        // A method of a bounded `T` declared `-> Self::Item` gives the bare
+        // name `Item` here: the same associated type
         if tc_is_assoc(dres) {
-            return TypeChecker_is_type_param(self, ares) || tc_assoc_of_self(dres);
+            return TypeChecker_is_type_param(self, ares) || tc_assoc_of_self(dres) || tc_assoc_bare_name(dres, ares);
         }
-        return TypeChecker_is_type_param(self, dres) || tc_assoc_of_self(ares);
+        return TypeChecker_is_type_param(self, dres) || tc_assoc_of_self(ares) || tc_assoc_bare_name(ares, dres);
     }
     // Trait objects (LG4). A `dyn T` value exists only where `v as dyn T`
     // made it (the lowering emits MakeDyn at that cast and nowhere else), so
@@ -17897,6 +17941,12 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
     var act_tp: bool = TypeChecker_is_type_param(self, act);
     if decl_tp || act_tp {
         if !tc_strict_generics(self) || (decl_tp && act_tp) {
+            return true;
+        }
+        // The parameters a variadic pack becomes (`T__1`, `T__2`, ...,
+        // mono_desugar_variadics) are instantiated per call site: the
+        // earlier rule
+        if (decl_tp && tc_is_pack_param(decl)) || (act_tp && tc_is_pack_param(act)) {
             return true;
         }
         return false;

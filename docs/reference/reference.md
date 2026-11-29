@@ -568,8 +568,10 @@ where another is declared. It accepts:
   parameter or an unknown type, not against a concrete type: in
   `fn f<T>(x: T) -> i64`, `return x` is an error (CN46). `core` and `vec`,
   whose generic code works on the words of `T`, keep the earlier rule (a type
-  parameter or an associated type on either side), and `FID_TC_LOOSE=1`
-  restores it everywhere, to compare against (`tc_strict_generics`);
+  parameter or an associated type on either side), as do the parameters a
+  variadic pack becomes (`T__1`, `T__2`, ..., instantiated per call site);
+  `FID_TC_LOOSE=1` restores it everywhere, to compare against
+  (`tc_strict_generics`);
 - `Name` against `Name<…>` (a generic used without arguments), and any two
   instances of `Vec`, `HashMap`, `Rc` or `Arc` of which at least one names no
   type arguments (`Vec`, or `HashMap<str, i64>`, the type of `HashMap::new()`

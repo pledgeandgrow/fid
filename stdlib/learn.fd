@@ -1,0 +1,1052 @@
+// Fides classical machine learning (aiml-roadmap AI84, first slice)
+//
+// Linear and logistic regression, k-means, k-nearest neighbours and the
+// metrics, on flat f64 data: a design matrix x is row-major [n, d], the
+// targets y are n long. Deterministic where the algorithm is (linear
+// regression is the normal equations, k-means is Lloyd's from a stated
+// seeding); the tests pin scikit-learn's answers.
+
+use math;
+
+// --- small linear algebra over flat row-major matrices ---
+
+/// xT x, x [n, d] row-major: the d x d gram matrix, row-major.
+pub fn lr_gram(x: &Vec<f64>, n: i64, d: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(d * d, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        var a: i64 = 0;
+        while a < d {
+            val xa: f64 = x.get(i * d + a);
+            var b: i64 = a;
+            while b < d {
+                out.set(a * d + b, out.get(a * d + b) + xa * x.get(i * d + b));
+                b = b + 1;
+            }
+            a = a + 1;
+        }
+        i = i + 1;
+    }
+    // mirror the strict upper triangle
+    var a: i64 = 0;
+    while a < d {
+        var b: i64 = 0;
+        while b < a {
+            out.set(a * d + b, out.get(b * d + a));
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    return out;
+}
+
+/// xT y, x [n, d], y [n]: the d-vector.
+pub fn lr_xty(x: &Vec<f64>, y: &Vec<f64>, n: i64, d: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(d, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        val yi: f64 = y.get(i);
+        var a: i64 = 0;
+        while a < d {
+            out.set(a, out.get(a) + x.get(i * d + a) * yi);
+            a = a + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Solve a u = b, a [d, d] row-major symmetric positive definite, by
+/// Gaussian elimination with partial pivoting; panics on a singular pivot.
+pub fn lr_solve(a_in: &Vec<f64>, b_in: &Vec<f64>, d: i64) -> Vec<f64> {
+    var a: Vec<f64> = a_in.clone();
+    var b: Vec<f64> = b_in.clone();
+    var c: i64 = 0;
+    while c < d {
+        // partial pivot
+        var piv: i64 = c;
+        var best: f64 = math_fabs(a.get(c * d + c));
+        var r: i64 = c + 1;
+        while r < d {
+            val v: f64 = math_fabs(a.get(r * d + c));
+            if v > best {
+                best = v;
+                piv = r;
+            }
+            r = r + 1;
+        }
+        if best < 0.0000000000001 {
+            panic("learn: singular matrix in the normal equations");
+        }
+        if piv != c {
+            var k: i64 = 0;
+            while k < d {
+                val t: f64 = a.get(c * d + k);
+                a.set(c * d + k, a.get(piv * d + k));
+                a.set(piv * d + k, t);
+                k = k + 1;
+            }
+            val tb: f64 = b.get(c);
+            b.set(c, b.get(piv));
+            b.set(piv, tb);
+        }
+        // eliminate below
+        r = c + 1;
+        while r < d {
+            val f: f64 = a.get(r * d + c) / a.get(c * d + c);
+            if f != 0.0 {
+                var k: i64 = c;
+                while k < d {
+                    a.set(r * d + k, a.get(r * d + k) - f * a.get(c * d + k));
+                    k = k + 1;
+                }
+                b.set(r, b.get(r) - f * b.get(c));
+            }
+            r = r + 1;
+        }
+        c = c + 1;
+    }
+    // back substitution
+    var out: Vec<f64> = Vec::filled(d, 0.0);
+    var c2: i64 = d - 1;
+    while c2 >= 0 {
+        var s: f64 = b.get(c2);
+        var k: i64 = c2 + 1;
+        while k < d {
+            s = s - a.get(c2 * d + k) * out.get(k);
+            k = k + 1;
+        }
+        out.set(c2, s / a.get(c2 * d + c2));
+        c2 = c2 - 1;
+    }
+    return out;
+}
+
+// --- linear regression ---
+
+/// Ordinary least squares with an intercept, by the normal equations:
+/// x [n, d] row-major, y [n]; returns the d coefficients with the
+/// intercept last, as scikit-learn's coef_ and intercept_.
+pub fn linear_regression(x: &Vec<f64>, y: &Vec<f64>, n: i64, d: i64) -> Vec<f64> {
+    // augment the design with a ones column
+    var xa: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var a: i64 = 0;
+        while a < d {
+            xa.push(x.get(i * d + a));
+            a = a + 1;
+        }
+        xa.push(1.0);
+        i = i + 1;
+    }
+    val g: Vec<f64> = lr_gram(&xa, n, d + 1);
+    val c: Vec<f64> = lr_xty(&xa, y, n, d + 1);
+    return lr_solve(&g, &c, d + 1);
+}
+
+/// Ridge regression (the normal equations with alpha on the diagonal of
+/// the coefficients, not of the intercept), as scikit-learn's Ridge.
+pub fn ridge_regression(x: &Vec<f64>, y: &Vec<f64>, n: i64, d: i64, alpha: f64) -> Vec<f64> {
+    var xa: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var a: i64 = 0;
+        while a < d {
+            xa.push(x.get(i * d + a));
+            a = a + 1;
+        }
+        xa.push(1.0);
+        i = i + 1;
+    }
+    var g: Vec<f64> = lr_gram(&xa, n, d + 1);
+    var a: i64 = 0;
+    while a < d {
+        g.set(a * (d + 1) + a, g.get(a * (d + 1) + a) + alpha);
+        a = a + 1;
+    }
+    val c: Vec<f64> = lr_xty(&xa, y, n, d + 1);
+    return lr_solve(&g, &c, d + 1);
+}
+
+/// Predict x w with the intercept last: n values.
+pub fn linreg_predict(x: &Vec<f64>, w: &Vec<f64>, n: i64, d: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var s: f64 = w.get(d);
+        var a: i64 = 0;
+        while a < d {
+            s = s + x.get(i * d + a) * w.get(a);
+            a = a + 1;
+        }
+        out.push(s);
+        i = i + 1;
+    }
+    return out;
+}
+
+// --- logistic regression ---
+
+/// Binary logistic regression by full-batch gradient descent with a
+/// learning rate and a step count, the coefficients zero-initialised
+/// (deterministic): returns d + 1 values, the intercept last. For the
+/// oracle's exact answer use enough steps to converge; the loss is
+/// available through logreg_loss.
+pub fn logistic_regression(x: &Vec<f64>, y: &Vec<i64>, n: i64, d: i64, lr: f64, steps: i64) -> Vec<f64> {
+    var w: Vec<f64> = Vec::filled(d + 1, 0.0);
+    var step: i64 = 0;
+    while step < steps {
+        var gw: Vec<f64> = Vec::filled(d + 1, 0.0);
+        var i: i64 = 0;
+        while i < n {
+            var s: f64 = w.get(d);
+            var a: i64 = 0;
+            while a < d {
+                s = s + x.get(i * d + a) * w.get(a);
+                a = a + 1;
+            }
+            // sigmoid, numerically stable
+            var p: f64 = 0.0;
+            if s >= 0.0 {
+                p = 1.0 / (1.0 + math_exp(-1.0 * s));
+            } else {
+                val e: f64 = math_exp(s);
+                p = e / (1.0 + e);
+            }
+            val err: f64 = p - y.get(i) as f64;
+            a = 0;
+            while a < d {
+                gw.set(a, gw.get(a) + err * x.get(i * d + a));
+                a = a + 1;
+            }
+            gw.set(d, gw.get(d) + err);
+            i = i + 1;
+        }
+        var a: i64 = 0;
+        while a <= d {
+            w.set(a, w.get(a) - lr * gw.get(a) / n as f64);
+            a = a + 1;
+        }
+        step = step + 1;
+    }
+    return w;
+}
+
+/// The mean negative log-likelihood of w on x, y.
+pub fn logreg_loss(x: &Vec<f64>, y: &Vec<i64>, w: &Vec<f64>, n: i64, d: i64) -> f64 {
+    var total: f64 = 0.0;
+    var i: i64 = 0;
+    while i < n {
+        var s: f64 = w.get(d);
+        var a: i64 = 0;
+        while a < d {
+            s = s + x.get(i * d + a) * w.get(a);
+            a = a + 1;
+        }
+        val yi: f64 = y.get(i) as f64;
+        // softplus(s) - y*s, stable
+        var sp: f64 = 0.0;
+        if s > 30.0 {
+            sp = s;
+        } else {
+            if s < -30.0 {
+                sp = 0.0;
+            } else {
+                sp = math_log(1.0 + math_exp(s));
+            }
+        }
+        total = total + sp - yi * s;
+        i = i + 1;
+    }
+    return total / n as f64;
+}
+
+// --- k-means ---
+
+/// Lloyd's k-means: x [n, d], the centroids initialised to the first k
+/// rows in order (deterministic; the tests seed the data so this is the
+/// documented scheme), at most iters sweeps, stopping when no assignment
+/// moves. Returns the k centroids row-major [k, d]; the assignments are in
+/// kmeans_assign.
+pub fn kmeans(x: &Vec<f64>, n: i64, d: i64, k: i64, iters: i64) -> Vec<f64> {
+    var cent: Vec<f64> = Vec::new();
+    var c: i64 = 0;
+    while c < k {
+        var a: i64 = 0;
+        while a < d {
+            cent.push(x.get(c * d + a));
+            a = a + 1;
+        }
+        c = c + 1;
+    }
+    var assign: Vec<i64> = Vec::filled(n, -1);
+    var it: i64 = 0;
+    var moved: bool = true;
+    while it < iters && moved {
+        moved = false;
+        // assign
+        var i: i64 = 0;
+        while i < n {
+            var best: i64 = 0;
+            var bestd: f64 = 0.0;
+            c = 0;
+            while c < k {
+                var dist: f64 = 0.0;
+                var a: i64 = 0;
+                while a < d {
+                    val diff: f64 = x.get(i * d + a) - cent.get(c * d + a);
+                    dist = dist + diff * diff;
+                    a = a + 1;
+                }
+                if c == 0 || dist < bestd {
+                    bestd = dist;
+                    best = c;
+                }
+                c = c + 1;
+            }
+            if assign.get(i) != best {
+                assign.set(i, best);
+                moved = true;
+            }
+            i = i + 1;
+        }
+        // update
+        var sums: Vec<f64> = Vec::filled(k * d, 0.0);
+        var counts: Vec<f64> = Vec::filled(k, 0.0);
+        i = 0;
+        while i < n {
+            val g: i64 = assign.get(i);
+            counts.set(g, counts.get(g) + 1.0);
+            var a: i64 = 0;
+            while a < d {
+                sums.set(g * d + a, sums.get(g * d + a) + x.get(i * d + a));
+                a = a + 1;
+            }
+            i = i + 1;
+        }
+        c = 0;
+        while c < k {
+            if counts.get(c) > 0.0 {
+                var a: i64 = 0;
+                while a < d {
+                    cent.set(c * d + a, sums.get(c * d + a) / counts.get(c));
+                    a = a + 1;
+                }
+            }
+            c = c + 1;
+        }
+        it = it + 1;
+    }
+    return cent;
+}
+
+/// The cluster of each row under centroids cent [k, d]: n indices.
+pub fn kmeans_assign(x: &Vec<f64>, cent: &Vec<f64>, n: i64, d: i64, k: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var best: i64 = 0;
+        var bestd: f64 = 0.0;
+        var c: i64 = 0;
+        while c < k {
+            var dist: f64 = 0.0;
+            var a: i64 = 0;
+            while a < d {
+                val diff: f64 = x.get(i * d + a) - cent.get(c * d + a);
+                dist = dist + diff * diff;
+                a = a + 1;
+            }
+            if c == 0 || dist < bestd {
+                bestd = dist;
+                best = c;
+            }
+            c = c + 1;
+        }
+        out.push(best);
+        i = i + 1;
+    }
+    return out;
+}
+
+// --- k-nearest neighbours ---
+
+/// Majority vote of the k nearest rows of xt (square Euclidean distance,
+/// ties broken toward the smaller index then the smaller class): the class
+/// of x's row i, classes 0..nc-1.
+pub fn knn_predict_one(xt: &Vec<f64>, yt: &Vec<i64>, nt: i64, d: i64, q: &Vec<f64>, q0: i64, k: i64, nc: i64) -> i64 {
+    // select the k smallest distances by insertion (nt is small in the tests)
+    var bd: Vec<f64> = Vec::new();
+    var bc: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nt {
+        var dist: f64 = 0.0;
+        var a: i64 = 0;
+        while a < d {
+            val diff: f64 = xt.get(i * d + a) - q.get(q0 * d + a);
+            dist = dist + diff * diff;
+            a = a + 1;
+        }
+        // insertion into the sorted best list, ties toward the smaller index
+        var pos: i64 = bd.len();
+        var j: i64 = 0;
+        while j < bd.len() {
+            if dist < bd.get(j) {
+                pos = j;
+                j = bd.len();
+            } else {
+                j = j + 1;
+            }
+        }
+        bd.insert(pos, dist);
+        bc.insert(pos, yt.get(i));
+        i = i + 1;
+    }
+    var votes: Vec<f64> = Vec::filled(nc, 0.0);
+    var m: i64 = 0;
+    while m < k && m < bc.len() {
+        votes.set(bc.get(m), votes.get(bc.get(m)) + 1.0);
+        m = m + 1;
+    }
+    var best: i64 = 0;
+    var bestv: f64 = -1.0;
+    var c: i64 = 0;
+    while c < nc {
+        if votes.get(c) > bestv {
+            bestv = votes.get(c);
+            best = c;
+        }
+        c = c + 1;
+    }
+    return best;
+}
+
+// --- the metrics ---
+
+/// Accuracy of pred against truth.
+pub fn acc_score(truth: &Vec<i64>, pred: &Vec<i64>) -> f64 {
+    var good: f64 = 0.0;
+    var i: i64 = 0;
+    while i < truth.len() {
+        if truth.get(i) == pred.get(i) {
+            good = good + 1.0;
+        }
+        i = i + 1;
+    }
+    return good / truth.len() as f64;
+}
+
+/// Mean squared error.
+pub fn mse(truth: &Vec<f64>, pred: &Vec<f64>) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < truth.len() {
+        val d: f64 = truth.get(i) - pred.get(i);
+        s = s + d * d;
+        i = i + 1;
+    }
+    return s / truth.len() as f64;
+}
+
+/// R^2 of pred against truth: 1 - SS_res/SS_tot.
+pub fn r2_score(truth: &Vec<f64>, pred: &Vec<f64>) -> f64 {
+    var mean: f64 = 0.0;
+    var i: i64 = 0;
+    while i < truth.len() {
+        mean = mean + truth.get(i);
+        i = i + 1;
+    }
+    mean = mean / truth.len() as f64;
+    var res: f64 = 0.0;
+    var tot: f64 = 0.0;
+    i = 0;
+    while i < truth.len() {
+        val d: f64 = truth.get(i) - pred.get(i);
+        res = res + d * d;
+        val t: f64 = truth.get(i) - mean;
+        tot = tot + t * t;
+        i = i + 1;
+    }
+    return 1.0 - res / tot;
+}
+
+/// RMSE.
+pub fn rmse(truth: &Vec<f64>, pred: &Vec<f64>) -> f64 {
+    return math_sqrt(mse(truth, pred));
+}
+
+/// Precision of class c in pred against truth: tp / (tp + fp), 0 when no
+/// prediction is c (scikit-learn's zero_division=0).
+pub fn precision_of(truth: &Vec<i64>, pred: &Vec<i64>, c: i64) -> f64 {
+    var tp: f64 = 0.0;
+    var fp: f64 = 0.0;
+    var i: i64 = 0;
+    while i < truth.len() {
+        if pred.get(i) == c {
+            if truth.get(i) == c {
+                tp = tp + 1.0;
+            } else {
+                fp = fp + 1.0;
+            }
+        }
+        i = i + 1;
+    }
+    if tp + fp == 0.0 {
+        return 0.0;
+    }
+    return tp / (tp + fp);
+}
+
+/// Recall of class c: tp / (tp + fn), 0 when no truth is c.
+pub fn recall_of(truth: &Vec<i64>, pred: &Vec<i64>, c: i64) -> f64 {
+    var tp: f64 = 0.0;
+    var fn_: f64 = 0.0;
+    var i: i64 = 0;
+    while i < truth.len() {
+        if truth.get(i) == c {
+            if pred.get(i) == c {
+                tp = tp + 1.0;
+            } else {
+                fn_ = fn_ + 1.0;
+            }
+        }
+        i = i + 1;
+    }
+    if tp + fn_ == 0.0 {
+        return 0.0;
+    }
+    return tp / (tp + fn_);
+}
+
+/// F1 of class c.
+pub fn f1_of(truth: &Vec<i64>, pred: &Vec<i64>, c: i64) -> f64 {
+    val p: f64 = precision_of(truth, pred, c);
+    val r: f64 = recall_of(truth, pred, c);
+    if p + r == 0.0 {
+        return 0.0;
+    }
+    return 2.0 * p * r / (p + r);
+}
+
+/// The confusion matrix of nc classes, row-major [nc, nc]: row the truth,
+/// column the prediction, as scikit-learn's confusion_matrix.
+pub fn confusion(truth: &Vec<i64>, pred: &Vec<i64>, nc: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nc * nc {
+        out.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < truth.len() {
+        out.set(truth.get(i) * nc + pred.get(i), out.get(truth.get(i) * nc + pred.get(i)) + 1);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// ROC-AUC: the probability a positive outranks a negative (Mann-Whitney).
+// Ranks are 1-based, ties share the average rank, as scipy's rankdata.
+// ---------------------------------------------------------------------------
+
+pub fn roc_auc(truth: &Vec<i64>, scores: &Vec<f64>) -> f64 {
+    val n: i64 = truth.len();
+    // rank the scores ascending; average ties
+    val order: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        order.push(i);
+        i = i + 1;
+    }
+    // insertion sort of indices by score (n is small in the oracle uses)
+    var a: i64 = 1;
+    while a < n {
+        val k: i64 = order.get(a);
+        val ks: f64 = scores.get(k);
+        var b: i64 = a - 1;
+        while b >= 0 && scores.get(order.get(b)) > ks {
+            order.set(b + 1, order.get(b));
+            b = b - 1;
+        }
+        order.set(b + 1, k);
+        a = a + 1;
+    }
+    // assign average ranks
+    val rank: Vec<f64> = Vec::filled(n, 0.0);
+    i = 0;
+    while i < n {
+        var j: i64 = i;
+        while j + 1 < n && scores.get(order.get(j + 1)) == scores.get(order.get(i)) {
+            j = j + 1;
+        }
+        val avg: f64 = ((i + 1) + (j + 1)) as f64 / 2.0;
+        var k: i64 = i;
+        while k <= j {
+            rank.set(order.get(k), avg);
+            k = k + 1;
+        }
+        i = j + 1;
+    }
+    var npos: f64 = 0.0;
+    var nneg: f64 = 0.0;
+    var rsum: f64 = 0.0;
+    i = 0;
+    while i < n {
+        if truth.get(i) == 1 {
+            npos = npos + 1.0;
+            rsum = rsum + rank.get(i);
+        } else {
+            nneg = nneg + 1.0;
+        }
+        i = i + 1;
+    }
+    return (rsum - npos * (npos + 1.0) / 2.0) / (npos * nneg);
+}
+
+// ---------------------------------------------------------------------------
+// Gaussian naive Bayes, matched to sklearn's GaussianNB: per class the mean
+// and variance of each feature (population variance), the variance floor
+// var_smoothing * the largest feature variance over the whole data added to
+// every variance, the class priors by frequency. Prediction is the argmax
+// of log prior + the Gaussian log density sum.
+// ---------------------------------------------------------------------------
+
+pub struct NbModel {
+    pub means: Vec<f64>,   // k*d
+    pub vars: Vec<f64>,    // k*d, smoothing added
+    pub priors: Vec<f64>,  // log priors, k
+    pub k: i64,
+    pub d: i64,
+}
+
+pub fn nb_fit(x: &Vec<f64>, y: &Vec<i64>, n: i64, d: i64, k: i64, var_smoothing: f64) -> NbModel {
+    var means: Vec<f64> = Vec::filled(k * d, 0.0);
+    var vars: Vec<f64> = Vec::filled(k * d, 0.0);
+    val cnt: Vec<f64> = Vec::filled(k, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = y.get(i);
+        cnt.set(c, cnt.get(c) + 1.0);
+        var a: i64 = 0;
+        while a < d {
+            means.set(c * d + a, means.get(c * d + a) + x.get(i * d + a));
+            a = a + 1;
+        }
+        i = i + 1;
+    }
+    var c: i64 = 0;
+    while c < k {
+        var a2: i64 = 0;
+        while a2 < d {
+            means.set(c * d + a2, means.get(c * d + a2) / cnt.get(c));
+            a2 = a2 + 1;
+        }
+        c = c + 1;
+    }
+    i = 0;
+    while i < n {
+        val c2: i64 = y.get(i);
+        var a3: i64 = 0;
+        while a3 < d {
+            val dd: f64 = x.get(i * d + a3) - means.get(c2 * d + a3);
+            vars.set(c2 * d + a3, vars.get(c2 * d + a3) + dd * dd);
+            a3 = a3 + 1;
+        }
+        i = i + 1;
+    }
+    // sklearn's smoothing floor: var_smoothing * the largest variance of
+    // any feature across the WHOLE data (axis 0), added to every entry.
+    var xmax: Vec<f64> = Vec::filled(d, 0.0);
+    var xmean: Vec<f64> = Vec::filled(d, 0.0);
+    i = 0;
+    while i < n {
+        var a4: i64 = 0;
+        while a4 < d {
+            xmean.set(a4, xmean.get(a4) + x.get(i * d + a4));
+            a4 = a4 + 1;
+        }
+        i = i + 1;
+    }
+    var a5: i64 = 0;
+    while a5 < d {
+        xmean.set(a5, xmean.get(a5) / n as f64);
+        a5 = a5 + 1;
+    }
+    i = 0;
+    while i < n {
+        var a6: i64 = 0;
+        while a6 < d {
+            val ddx: f64 = x.get(i * d + a6) - xmean.get(a6);
+            xmax.set(a6, xmax.get(a6) + ddx * ddx);
+            a6 = a6 + 1;
+        }
+        i = i + 1;
+    }
+    var vmax: f64 = 0.0;
+    a5 = 0;
+    while a5 < d {
+        xmax.set(a5, xmax.get(a5) / n as f64);
+        if xmax.get(a5) > vmax {
+            vmax = xmax.get(a5);
+        }
+        a5 = a5 + 1;
+    }
+    val eps: f64 = var_smoothing * vmax;
+    val priors: Vec<f64> = Vec::filled(k, 0.0);
+    c = 0;
+    while c < k {
+        priors.set(c, math_log(cnt.get(c) / n as f64));
+        var a7: i64 = 0;
+        while a7 < d {
+            vars.set(c * d + a7, vars.get(c * d + a7) / cnt.get(c) + eps);
+            a7 = a7 + 1;
+        }
+        c = c + 1;
+    }
+    return NbModel { means: means, vars: vars, priors: priors, k: k, d: d };
+}
+
+pub fn nb_predict_one(m: &NbModel, x: &Vec<f64>, row: i64) -> i64 {
+    var best: i64 = 0;
+    var bestv: f64 = 0.0 - 1.0e300;
+    var c: i64 = 0;
+    while c < m.k {
+        var lp: f64 = m.priors.get(c);
+        var a: i64 = 0;
+        while a < m.d {
+            val v: f64 = m.vars.get(c * m.d + a);
+            val dd: f64 = x.get(row * m.d + a) - m.means.get(c * m.d + a);
+            lp = lp - 0.5 * math_log(2.0 * 3.141592653589793 * v) - dd * dd / (2.0 * v);
+            a = a + 1;
+        }
+        if lp > bestv {
+            bestv = lp;
+            best = c;
+        }
+        c = c + 1;
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------------------
+// The cross-validation harness: k-fold splits with sklearn's contiguous
+// convention (no shuffle): the first n%k folds take ceil(n/k) rows, the rest
+// floor(n/k); fold i tests rows [start_i, start_i + size_i). And the loop
+// for the classifiers of this module: knn_cross_val mirrors
+// sklearn's cross_val_score(KNeighborsClassifier(k), X, y, cv=folds).
+// ---------------------------------------------------------------------------
+
+pub fn kfold_size(n: i64, k: i64, fold: i64) -> i64 {
+    val base: i64 = n / k;
+    val rem: i64 = n % k;
+    if fold < rem {
+        return base + 1;
+    }
+    return base;
+}
+
+pub fn kfold_start(n: i64, k: i64, fold: i64) -> i64 {
+    val base: i64 = n / k;
+    val rem: i64 = n % k;
+    if fold < rem {
+        return fold * (base + 1);
+    }
+    return rem * (base + 1) + (fold - rem) * base;
+}
+
+// The accuracy per fold of k-nearest neighbours cross-validated on (x, y):
+// the test rows of a fold are excluded from its neighbour search.
+pub fn knn_cross_val(x: &Vec<f64>, y: &Vec<i64>, n: i64, d: i64, knn: i64, nc: i64, folds: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var f: i64 = 0;
+    while f < folds {
+        val st: i64 = kfold_start(n, folds, f);
+        val sz: i64 = kfold_size(n, folds, f);
+        var correct: f64 = 0.0;
+        var t: i64 = st;
+        while t < st + sz {
+            // predict row t against every row outside [st, st+sz)
+            val best: i64 = knn_predict_excluding(x, y, n, d, x, t, knn, nc, st, st + sz);
+            if best == y.get(t) {
+                correct = correct + 1.0;
+            }
+            t = t + 1;
+        }
+        out.push(correct / sz as f64);
+        f = f + 1;
+    }
+    return out;
+}
+
+// knn_predict_one with the rows of [lo, hi) excluded from the search.
+fn knn_predict_excluding(x: &Vec<f64>, y: &Vec<i64>, n: i64, d: i64, q: &Vec<f64>, qrow: i64, knn: i64, nc: i64, lo: i64, hi: i64) -> i64 {
+    // the knn smallest distances, insertion-kept
+    val bdist: Vec<f64> = Vec::filled(knn, 1.0e300);
+    val bcls: Vec<i64> = Vec::filled(knn, 0);
+    var i: i64 = 0;
+    while i < n {
+        if i < lo || i >= hi {
+            var dist: f64 = 0.0;
+            var a: i64 = 0;
+            while a < d {
+                val dd: f64 = x.get(i * d + a) - q.get(qrow * d + a);
+                dist = dist + dd * dd;
+                a = a + 1;
+            }
+            // insert if smaller than the worst kept; ties go to the row
+            // met first, as numpy's argsort (stable) does in sklearn
+            if dist < bdist.get(knn - 1) {
+                var j: i64 = knn - 1;
+                while j > 0 && bdist.get(j - 1) > dist {
+                    bdist.set(j, bdist.get(j - 1));
+                    bcls.set(j, bcls.get(j - 1));
+                    j = j - 1;
+                }
+                bdist.set(j, dist);
+                bcls.set(j, y.get(i));
+            }
+        }
+        i = i + 1;
+    }
+    // majority vote, ties to the smallest class index (scipy's mode)
+    val votes: Vec<f64> = Vec::filled(nc, 0.0);
+    var v: i64 = 0;
+    while v < knn {
+        val c: i64 = bcls.get(v);
+        votes.set(c, votes.get(c) + 1.0);
+        v = v + 1;
+    }
+    var best: i64 = 0;
+    var bestv: f64 = -1.0;
+    var c2: i64 = 0;
+    while c2 < nc {
+        if votes.get(c2) > bestv {
+            bestv = votes.get(c2);
+            best = c2;
+        }
+        c2 = c2 + 1;
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------------------
+// PCA: center the data, the covariance, the Jacobi eigendecomposition of it
+// (symmetric, so Jacobi is exact to machine precision), eigenpairs sorted by
+// descending eigenvalue. The component signs follow sklearn's svd_flip: the
+// largest-magnitude entry of every component is positive. The eigenvalues
+// are sklearn's explained_variance_ (the covariance is 1/n, not 1/(n-1)).
+// ---------------------------------------------------------------------------
+
+pub struct PcaModel {
+    pub mean: Vec<f64>,       // d
+    pub components: Vec<f64>, // k*d rows, unit vectors, sklearn signs
+    pub variances: Vec<f64>,  // k, descending
+    pub k: i64,
+    pub d: i64,
+}
+
+// Jacobi sweeps of the symmetric dxd matrix a (row-major, copied inside):
+// eigenvalues on the diagonal of the result, eigenvectors in the columns
+// of v. Iterates until off-diagonal mass is below 1e-30 scaled, at most
+// 100 sweeps — dense small-d use, as the oracle data is.
+fn jacobi_eigen(a: &Vec<f64>, d: i64, val_out: &mut Vec<f64>, vec_out: &mut Vec<f64>) {
+    var m: Vec<f64> = a.clone();
+    var v: Vec<f64> = Vec::filled(d * d, 0.0);
+    var i: i64 = 0;
+    while i < d {
+        v.set(i * d + i, 1.0);
+        i = i + 1;
+    }
+    var sweep: i64 = 0;
+    while sweep < 100 {
+        // off-diagonal mass
+        var off: f64 = 0.0;
+        var p: i64 = 0;
+        while p < d {
+            var q: i64 = p + 1;
+            while q < d {
+                off = off + m.get(p * d + q) * m.get(p * d + q);
+                q = q + 1;
+            }
+            p = p + 1;
+        }
+        if off < 1.0e-30 {
+            sweep = 100;
+        } else {
+            p = 0;
+            while p < d {
+                var q2: i64 = p + 1;
+                while q2 < d {
+                    val apq: f64 = m.get(p * d + q2);
+                    if apq != 0.0 {
+                        val app: f64 = m.get(p * d + p);
+                        val aqq: f64 = m.get(q2 * d + q2);
+                        // stable Jacobi rotation without atan2:
+                        // t = tan(phi) the smaller root, c = cos, s = sin
+                        val theta: f64 = (app - aqq) / (2.0 * apq);
+                        var tt: f64 = 0.0;
+                        if theta >= 0.0 {
+                            tt = 1.0 / (theta + math_sqrt(theta * theta + 1.0));
+                        } else {
+                            tt = 1.0 / (theta - math_sqrt(theta * theta + 1.0));
+                        }
+                        val c: f64 = 1.0 / math_sqrt(tt * tt + 1.0);
+                        val s: f64 = tt * c;
+                        // rotate rows/cols p,q of m
+                        var j: i64 = 0;
+                        while j < d {
+                            val mpj: f64 = m.get(p * d + j);
+                            val mqj: f64 = m.get(q2 * d + j);
+                            m.set(p * d + j, c * mpj + s * mqj);
+                            m.set(q2 * d + j, c * mqj - s * mpj);
+                            j = j + 1;
+                        }
+                        j = 0;
+                        while j < d {
+                            val mjp: f64 = m.get(j * d + p);
+                            val mjq: f64 = m.get(j * d + q2);
+                            m.set(j * d + p, c * mjp + s * mjq);
+                            m.set(j * d + q2, c * mjq - s * mjp);
+                            j = j + 1;
+                        }
+                        // rotate eigenvector columns
+                        j = 0;
+                        while j < d {
+                            val vjp: f64 = v.get(j * d + p);
+                            val vjq: f64 = v.get(j * d + q2);
+                            v.set(j * d + p, c * vjp + s * vjq);
+                            v.set(j * d + q2, c * vjq - s * vjp);
+                            j = j + 1;
+                        }
+                    }
+                    q2 = q2 + 1;
+                }
+                p = p + 1;
+            }
+        }
+        sweep = sweep + 1;
+    }
+    i = 0;
+    while i < d {
+        val_out.push(m.get(i * d + i));
+        var j2: i64 = 0;
+        while j2 < d {
+            vec_out.push(v.get(j2 * d + i));
+            j2 = j2 + 1;
+        }
+        i = i + 1;
+    }
+}
+
+pub fn pca_fit(x: &Vec<f64>, n: i64, d: i64) -> PcaModel {
+    var mean: Vec<f64> = Vec::filled(d, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        var a: i64 = 0;
+        while a < d {
+            mean.set(a, mean.get(a) + x.get(i * d + a));
+            a = a + 1;
+        }
+        i = i + 1;
+    }
+    var a2: i64 = 0;
+    while a2 < d {
+        mean.set(a2, mean.get(a2) / n as f64);
+        a2 = a2 + 1;
+    }
+    // covariance, 1/(n-1): sklearn's explained_variance_ is unbiased
+    var cov: Vec<f64> = Vec::filled(d * d, 0.0);
+    i = 0;
+    while i < n {
+        var p: i64 = 0;
+        while p < d {
+            var q: i64 = p;
+            while q < d {
+                val dp: f64 = x.get(i * d + p) - mean.get(p);
+                val dq: f64 = x.get(i * d + q) - mean.get(q);
+                cov.set(p * d + q, cov.get(p * d + q) + dp * dq / (n - 1) as f64);
+                if q != p {
+                    cov.set(q * d + p, cov.get(p * d + q));
+                }
+                q = q + 1;
+            }
+            p = p + 1;
+        }
+        i = i + 1;
+    }
+    var evals: Vec<f64> = Vec::new();
+    var evecs: Vec<f64> = Vec::new();  // column i is eigenvector i
+    jacobi_eigen(&cov, d, &mut evals, &mut evecs);
+    // order by descending eigenvalue (selection sort, d small)
+    val idx: Vec<i64> = Vec::new();
+    i = 0;
+    while i < d {
+        idx.push(i);
+        i = i + 1;
+    }
+    var a3: i64 = 0;
+    while a3 < d {
+        var bj: i64 = a3 + 1;
+        while bj < d {
+            if evals.get(idx.get(bj)) > evals.get(idx.get(a3)) {
+                val t: i64 = idx.get(a3);
+                idx.set(a3, idx.get(bj));
+                idx.set(bj, t);
+            }
+            bj = bj + 1;
+        }
+        a3 = a3 + 1;
+    }
+    var comps: Vec<f64> = Vec::filled(d * d, 0.0);
+    var vars: Vec<f64> = Vec::filled(d, 0.0);
+    var r: i64 = 0;
+    while r < d {
+        val src: i64 = idx.get(r);
+        vars.set(r, evals.get(src));
+        // component row r = eigenvector column src. sklearn's svd_flip
+        // decides the sign from U — the centered data projected on the
+        // component: the largest-magnitude PROJECTION is positive.
+        var mi: i64 = 0;
+        var mv: f64 = 0.0;
+        var ri: i64 = 0;
+        while ri < n {
+            var proj: f64 = 0.0;
+            var ax: i64 = 0;
+            while ax < d {
+                proj = proj + (x.get(ri * d + ax) - mean.get(ax)) * evecs.get(src * d + ax);
+                ax = ax + 1;
+            }
+            if proj < 0.0 {
+                if 0.0 - proj > mv {
+                    mv = 0.0 - proj;
+                    mi = ri;
+                }
+            } else {
+                if proj > mv {
+                    mv = proj;
+                    mi = ri;
+                }
+            }
+            ri = ri + 1;
+        }
+        var sign: f64 = 1.0;
+        // the sign of the projection at row mi
+        var pm: f64 = 0.0;
+        var ay: i64 = 0;
+        while ay < d {
+            pm = pm + (x.get(mi * d + ay) - mean.get(ay)) * evecs.get(src * d + ay);
+            ay = ay + 1;
+        }
+        if pm < 0.0 {
+            sign = 0.0 - 1.0;
+        }
+        var a4: i64 = 0;
+        while a4 < d {
+            comps.set(r * d + a4, evecs.get(src * d + a4) * sign);
+            a4 = a4 + 1;
+        }
+        r = r + 1;
+    }
+    return PcaModel { mean: mean, components: comps, variances: vars, k: d, d: d };
+}

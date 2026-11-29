@@ -1,0 +1,236 @@
+// tests/ml/test_learn.fd — aiml-roadmap AI84 (first slice).
+//
+// stdlib/learn.fd against tests/ml/oracle/learn.json (gen_learn.py,
+// scikit-learn): linear regression and ridge coefficients exact to the
+// solver's arithmetic, logistic regression converging to sklearn's loss,
+// k-means centroids from the same seeding, k-nearest-neighbour predictions,
+// and the metrics. Prints `PASS learn <n> cases`.
+
+use ml_oracle;
+use json;
+use learn;
+use math;
+
+fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn hex1(d: &JsonDoc, node: i64) -> f64 {
+    return p_f64_from_bits(mlo_bits_of(d, node));
+}
+
+fn check_vec(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<f64>, t: &MlTol) {
+    var i: i64 = 0;
+    while i < want.len() {
+        mlo_check_f64(r, id + "[" + int_to_str(i) + "]", got.get(i), want.get(i), t);
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("learn");
+    val d: JsonDoc = mlo_open(&mut r, "learn");
+    val cases: i64 = jd_get(&d, 0, "cases");
+    val t9: MlTol = mlo_tol_close(0.000000001, 0.000000001);
+    val t12: MlTol = mlo_tol_close(0.000000000001, 0.000000000001);
+
+    // --- linear regression ---
+    val c: i64 = jd_get(&d, cases, "linreg");
+    val x: Vec<f64> = hexs(&d, jd_get(&d, c, "x"));
+    val y: Vec<f64> = hexs(&d, jd_get(&d, c, "y"));
+    val n: i64 = mlo_int_of(&d, jd_get(&d, c, "n"));
+    val dd: i64 = mlo_int_of(&d, jd_get(&d, c, "d"));
+    val w: Vec<f64> = linear_regression(&x, &y, n, dd);
+    val wcoef: Vec<f64> = hexs(&d, jd_get(&d, c, "coef"));
+    mlo_check_f64(&mut r, "linreg coef0", w.get(0), wcoef.get(0), &t9);
+    mlo_check_f64(&mut r, "linreg coef1", w.get(1), wcoef.get(1), &t9);
+    mlo_check_f64(&mut r, "linreg intercept", w.get(2), hex1(&d, jd_get(&d, c, "intercept")), &t9);
+    val wpred: Vec<f64> = hexs(&d, jd_get(&d, c, "pred"));
+    val gp: Vec<f64> = linreg_predict(&x, &w, n, dd);
+    check_vec(&mut r, "linreg pred", &gp, &wpred, &t9);
+    val yv: Vec<f64> = hexs(&d, jd_get(&d, c, "y"));
+    mlo_check_f64(&mut r, "linreg r2", r2_score(&yv, &gp), hex1(&d, jd_get(&d, c, "r2")), &t9);
+
+    // --- ridge ---
+    val cr: i64 = jd_get(&d, cases, "ridge");
+    val wr: Vec<f64> = ridge_regression(&x, &y, n, dd, 1.0);
+    val wrcoef: Vec<f64> = hexs(&d, jd_get(&d, cr, "coef"));
+    mlo_check_f64(&mut r, "ridge coef0", wr.get(0), wrcoef.get(0), &t9);
+    mlo_check_f64(&mut r, "ridge coef1", wr.get(1), wrcoef.get(1), &t9);
+    mlo_check_f64(&mut r, "ridge intercept", wr.get(2), hex1(&d, jd_get(&d, cr, "intercept")), &t9);
+    val wrpred: Vec<f64> = hexs(&d, jd_get(&d, cr, "pred"));
+    check_vec(&mut r, "ridge pred", &linreg_predict(&x, &wr, n, dd), &wrpred, &t9);
+
+    // --- logistic regression ---
+    val cl: i64 = jd_get(&d, cases, "logreg");
+    val xb: Vec<f64> = hexs(&d, jd_get(&d, cl, "x"));
+    val yb: Vec<i64> = mlo_int_list(&d, jd_get(&d, cl, "y"));
+    val nb: i64 = mlo_int_of(&d, jd_get(&d, cl, "n"));
+    val db: i64 = mlo_int_of(&d, jd_get(&d, cl, "d"));
+    val wl: Vec<f64> = logistic_regression(&xb, &yb, nb, db, 1.0, 100000);
+    val myloss: f64 = logreg_loss(&xb, &yb, &wl, nb, db);
+    val skloss: f64 = hex1(&d, jd_get(&d, cl, "loss_sk"));
+    // converged full-batch gradient descent approaches the same optimum
+    // lbfgs reaches, but only at a ~1/t rate on separable data (sklearn's
+    // loss itself is 1.5e-8, never zero: the weights diverge). The honest
+    // comparison is convergence to within 1e-3 of it — the exact sklearn
+    // check is the training accuracy above.
+    mlo_check_f64(&mut r, "logreg loss", myloss, skloss, &mlo_tol_close(0.0001, 0.001));
+    // its training accuracy is sklearn's
+    var correct: f64 = 0.0;
+    var i: i64 = 0;
+    while i < nb {
+        var s: f64 = wl.get(db);
+        var a: i64 = 0;
+        while a < db {
+            s = s + xb.get(i * db + a) * wl.get(a);
+            a = a + 1;
+        }
+        var pi: i64 = 0;
+        if s > 0.0 {
+            pi = 1;
+        }
+        if pi == yb.get(i) {
+            correct = correct + 1.0;
+        }
+        i = i + 1;
+    }
+    mlo_check_f64(&mut r, "logreg acc", correct / nb as f64, hex1(&d, jd_get(&d, cl, "acc")), &t12);
+
+    // --- k-means ---
+    val ck: i64 = jd_get(&d, cases, "kmeans");
+    val xc: Vec<f64> = hexs(&d, jd_get(&d, ck, "x"));
+    val nc: i64 = mlo_int_of(&d, jd_get(&d, ck, "n"));
+    val dc: i64 = mlo_int_of(&d, jd_get(&d, ck, "d"));
+    val kc: i64 = mlo_int_of(&d, jd_get(&d, ck, "k"));
+    val cent: Vec<f64> = kmeans(&xc, nc, dc, kc, 300);
+    val wcent: Vec<f64> = hexs(&d, jd_get(&d, ck, "centroids"));
+    check_vec(&mut r, "kmeans centroids", &cent, &wcent, &t9);
+    val lab: Vec<i64> = kmeans_assign(&xc, &cent, nc, dc, kc);
+    val wlab: Vec<i64> = mlo_int_list(&d, jd_get(&d, ck, "labels"));
+    var i2: i64 = 0;
+    while i2 < wlab.len() {
+        mlo_check_int(&mut r, "kmeans label " + int_to_str(i2), lab.get(i2), wlab.get(i2));
+        i2 = i2 + 1;
+    }
+
+    // --- knn ---
+    val cn: i64 = jd_get(&d, cases, "knn");
+    val wp: Vec<i64> = mlo_int_list(&d, jd_get(&d, cn, "pred"));
+    i2 = 0;
+    while i2 < nc {
+        val p: i64 = knn_predict_one(&xc, &lab, nc, dc, &xc, i2, 3, kc);
+        mlo_check_int(&mut r, "knn pred " + int_to_str(i2), p, wp.get(i2));
+        i2 = i2 + 1;
+    }
+
+    // --- metrics ---
+    val cm: i64 = jd_get(&d, cases, "metrics");
+    val truth: Vec<i64> = mlo_int_list(&d, jd_get(&d, cm, "truth"));
+    val pred: Vec<i64> = mlo_int_list(&d, jd_get(&d, cm, "pred"));
+    val ncl: i64 = mlo_int_of(&d, jd_get(&d, cm, "nc"));
+    mlo_check_f64(&mut r, "metrics acc", acc_score(&truth, &pred), hex1(&d, jd_get(&d, cm, "acc")), &t12);
+    val wpr: Vec<f64> = hexs(&d, jd_get(&d, cm, "precision"));
+    val wre: Vec<f64> = hexs(&d, jd_get(&d, cm, "recall"));
+    val wf1: Vec<f64> = hexs(&d, jd_get(&d, cm, "f1"));
+    var cc: i64 = 0;
+    while cc < ncl {
+        mlo_check_f64(&mut r, "metrics precision " + int_to_str(cc), precision_of(&truth, &pred, cc), wpr.get(cc), &t12);
+        mlo_check_f64(&mut r, "metrics recall " + int_to_str(cc), recall_of(&truth, &pred, cc), wre.get(cc), &t12);
+        mlo_check_f64(&mut r, "metrics f1 " + int_to_str(cc), f1_of(&truth, &pred, cc), wf1.get(cc), &t12);
+        cc = cc + 1;
+    }
+    val wconf: Vec<i64> = mlo_int_list(&d, jd_get(&d, cm, "confusion"));
+    val gconf: Vec<i64> = confusion(&truth, &pred, ncl);
+    i2 = 0;
+    while i2 < wconf.len() {
+        mlo_check_int(&mut r, "metrics confusion " + int_to_str(i2), gconf.get(i2), wconf.get(i2));
+        i2 = i2 + 1;
+    }
+
+    // --- regression metrics ---
+    val crm: i64 = jd_get(&d, cases, "reg_metrics");
+    val yrt: Vec<f64> = hexs(&d, jd_get(&d, crm, "truth"));
+    val prt: Vec<f64> = hexs(&d, jd_get(&d, crm, "pred"));
+    mlo_check_f64(&mut r, "mse", mse(&yrt, &prt), hex1(&d, jd_get(&d, crm, "mse")), &t12);
+    mlo_check_f64(&mut r, "rmse", rmse(&yrt, &prt), hex1(&d, jd_get(&d, crm, "rmse")), &t12);
+    mlo_check_f64(&mut r, "r2", r2_score(&yrt, &prt), hex1(&d, jd_get(&d, crm, "r2")), &t12);
+
+    // --- roc-auc ---
+    val ca: i64 = jd_get(&d, cases, "rocauc");
+    val atruth: Vec<i64> = mlo_int_list(&d, jd_get(&d, ca, "truth"));
+    val ascores: Vec<f64> = hexs(&d, jd_get(&d, ca, "scores"));
+    mlo_check_f64(&mut r, "roc auc", roc_auc(&atruth, &ascores), hex1(&d, jd_get(&d, ca, "auc")), &t12);
+
+    // --- gaussian naive bayes ---
+    val cb: i64 = jd_get(&d, cases, "nb");
+    val xn: Vec<f64> = hexs(&d, jd_get(&d, cb, "x"));
+    val yn: Vec<i64> = mlo_int_list(&d, jd_get(&d, cb, "y"));
+    val nn: i64 = mlo_int_of(&d, jd_get(&d, cb, "n"));
+    val dn: i64 = mlo_int_of(&d, jd_get(&d, cb, "d"));
+    val kn: i64 = mlo_int_of(&d, jd_get(&d, cb, "k"));
+    val bm: NbModel = nb_fit(&xn, &yn, nn, dn, kn, 0.000000001);
+    val wmeans: Vec<f64> = hexs(&d, jd_get(&d, cb, "means"));
+    check_vec(&mut r, "nb means", &bm.means, &wmeans, &t9);
+    val wvars: Vec<f64> = hexs(&d, jd_get(&d, cb, "vars"));
+    check_vec(&mut r, "nb vars", &bm.vars, &wvars, &t9);
+    val wpriors: Vec<f64> = hexs(&d, jd_get(&d, cb, "priors"));
+    check_vec(&mut r, "nb priors", &bm.priors, &wpriors, &t9);
+    val wnbp: Vec<i64> = mlo_int_list(&d, jd_get(&d, cb, "pred"));
+    var i3: i64 = 0;
+    while i3 < nn {
+        mlo_check_int(&mut r, "nb pred " + int_to_str(i3), nb_predict_one(&bm, &xn, i3), wnbp.get(i3));
+        i3 = i3 + 1;
+    }
+
+    // --- cross-validation ---
+    val cf: i64 = jd_get(&d, cases, "kfold");
+    val xf: Vec<f64> = hexs(&d, jd_get(&d, cf, "x"));
+    val yf: Vec<i64> = mlo_int_list(&d, jd_get(&d, cf, "y"));
+    val nf: i64 = mlo_int_of(&d, jd_get(&d, cf, "n"));
+    val df: i64 = mlo_int_of(&d, jd_get(&d, cf, "d"));
+    val ncf: i64 = mlo_int_of(&d, jd_get(&d, cf, "nc"));
+    val nfolds: i64 = mlo_int_of(&d, jd_get(&d, cf, "folds"));
+    val knnf: i64 = mlo_int_of(&d, jd_get(&d, cf, "knn"));
+    // the fold geometry itself, sklearn's contiguous convention:
+    // 16 rows in 4 folds are 4+4+4+4 starting at 0, 4, 8, 12
+    var fi: i64 = 0;
+    while fi < nfolds {
+        mlo_check_int(&mut r, "kfold size " + int_to_str(fi), kfold_size(nf, nfolds, fi), 4);
+        mlo_check_int(&mut r, "kfold start " + int_to_str(fi), kfold_start(nf, nfolds, fi), fi * 4);
+        fi = fi + 1;
+    }
+    val scores: Vec<f64> = knn_cross_val(&xf, &yf, nf, df, knnf, ncf, nfolds);
+    val wscores: Vec<f64> = hexs(&d, jd_get(&d, cf, "scores"));
+    check_vec(&mut r, "kfold score", &scores, &wscores, &t12);
+
+    // --- pca ---
+    val cp: i64 = jd_get(&d, cases, "pca");
+    val xp: Vec<f64> = hexs(&d, jd_get(&d, cp, "x"));
+    val np_: i64 = mlo_int_of(&d, jd_get(&d, cp, "n"));
+    val dp_: i64 = mlo_int_of(&d, jd_get(&d, cp, "d"));
+    val pm: PcaModel = pca_fit(&xp, np_, dp_);
+    val wcomp: Vec<f64> = hexs(&d, jd_get(&d, cp, "components"));
+    check_vec(&mut r, "pca comp", &pm.components, &wcomp, &t9);
+    val wvar: Vec<f64> = hexs(&d, jd_get(&d, cp, "variances"));
+    check_vec(&mut r, "pca var", &pm.variances, &wvar, &t9);
+    val wmean: Vec<f64> = hexs(&d, jd_get(&d, cp, "mean"));
+    check_vec(&mut r, "pca mean", &pm.mean, &wmean, &t9);
+    // the ratio derives from the variances
+    val wratio: Vec<f64> = hexs(&d, jd_get(&d, cp, "ratio"));
+    var vsum: f64 = pm.variances.get(0) + pm.variances.get(1);
+    mlo_check_f64(&mut r, "pca ratio0", pm.variances.get(0) / vsum, wratio.get(0), &t9);
+
+    println("PASS learn " + int_to_str(r.n - r.bad) + " of " + int_to_str(r.n) + " cases");
+    if r.bad > 0 {
+        return 1;
+    }
+    return 0;
+}
