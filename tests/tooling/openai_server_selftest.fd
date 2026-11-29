@@ -1,0 +1,88 @@
+// AI47: the OpenAI-compatible server (stdlib/openai_server.fd) and a client
+// in one process, for scripts/leak-check.sh (`fid run --leaks` builds it
+// through C: every block must be freed at the end). The server listens on
+// 127.0.0.1 (a port the system picks); the client sends chats (plain,
+// streamed, n = 3), completions, embeddings (float, base64, token ids),
+// models, metrics and errors (an unknown model, bad JSON, too long a
+// context, a wrong key, an unknown path), 3 rounds, then shuts the server
+// down and waits for it to drain.
+//
+// Expected output:
+//     200 200 200 200 200 200 200 200
+//     404 400 400 401 404 405
+//     stream events 1: 12
+//     200 200 200 200 200 200 200 200
+//     404 400 400 401 404 405
+//     stream events 2: 12
+//     200 200 200 200 200 200 200 200
+//     404 400 400 401 404 405
+//     stream events 3: 12
+//     drained: true
+use openai_server;
+use tcp_local;
+use http;
+use task;
+use string;
+
+fn post(c: i64, path: str, key: str, body: str) -> HttpRequest {
+    http_conn_write(c, "POST " + path + " HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + key + "\r\nContent-Type: application/json\r\nContent-Length: " + int_to_str(str_len(body)) + "\r\n\r\n" + body);
+    return http_read_message(c, 10000, false);
+}
+
+fn get(c: i64, path: str) -> HttpRequest {
+    http_conn_write(c, "GET " + path + " HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sk-self\r\n\r\n");
+    return http_read_message(c, 10000, false);
+}
+
+fn count_events(body: str) -> i64 {
+    return str_split(body, "data: ").len() - 1;
+}
+
+async fn client(port: i64) -> Future<i64> {
+    val chat: str = "{\"model\":\"fides-stub-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"leak check\"}],\"max_tokens\":8}";
+    var round: i64 = 1;
+    while round <= 3 {
+        val c: i64 = http_conn_new(p_co_connect("127.0.0.1", port), 0);
+        var line: str = "";
+        line = line + post(c, "/v1/chat/completions", "sk-self", chat).target + " ";
+        line = line + post(c, "/v1/chat/completions", "sk-self", "{\"model\":\"fides-stub-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"three\"}],\"n\":3,\"stop\":\"e\"}").target + " ";
+        line = line + post(c, "/v1/completions", "sk-self", "{\"model\":\"fides-stub-chat\",\"prompt\":[\"a\",\"b\"],\"max_tokens\":4,\"echo\":true}").target + " ";
+        line = line + post(c, "/v1/embeddings", "sk-self", "{\"model\":\"fides-stub-embed\",\"input\":[\"one\",\"two words\"],\"dimensions\":8}").target + " ";
+        line = line + post(c, "/v1/embeddings", "sk-self", "{\"model\":\"fides-stub-embed\",\"input\":[[1,2,3]],\"encoding_format\":\"base64\"}").target + " ";
+        line = line + get(c, "/v1/models").target + " ";
+        line = line + get(c, "/v1/models/fides-stub-embed").target + " ";
+        line = line + get(c, "/metrics").target;
+        println(line);
+        line = "";
+        line = line + post(c, "/v1/chat/completions", "sk-self", "{\"model\":\"nope\",\"messages\":[]}").target + " ";
+        line = line + post(c, "/v1/chat/completions", "sk-self", "{bad").target + " ";
+        line = line + post(c, "/v1/completions", "sk-self", "{\"model\":\"fides-stub-chat\",\"prompt\":\"" + str_repeat("w ", 600) + "\"}").target + " ";
+        line = line + post(c, "/v1/embeddings", "sk-wrong", "{}").target + " ";
+        line = line + post(c, "/v1/nothing", "sk-self", "{}").target + " ";
+        line = line + get(c, "/v1/chat/completions").target;
+        println(line);
+        // a stream: the whole chunked body
+        val s: HttpRequest = post(c, "/v1/chat/completions", "sk-self", "{\"model\":\"fides-stub-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"stream\"}],\"max_tokens\":8,\"stream\":true,\"stream_options\":{\"include_usage\":true}}");
+        println("stream events " + int_to_str(round) + ": " + int_to_str(count_events(s.body)));
+        http_conn_close(c);
+        round = round + 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var cfg: OaiConfig = oai_config_default();
+    cfg.api_key = "sk-self";
+    cfg.idle_ms = 2000;
+    val fd: i64 = tcp_listen_local(0);
+    if fd < 0 {
+        println("cannot listen");
+        return 1;
+    }
+    val server: i64 = oai_serve_tasks(fd, cfg);
+    await client(tcp_local_port(fd));
+    oai_shutdown();
+    val waited: i64 = task_join_timeout(server, 10000);
+    println("drained: " + bool_to_str(task_done(server)));
+    return 0;
+}

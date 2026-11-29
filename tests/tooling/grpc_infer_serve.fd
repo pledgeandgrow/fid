@@ -1,0 +1,60 @@
+// AI46: the gRPC inference service of stdlib/grpc_infer.fd as a program,
+// for tests/tooling/grpc-infer-check.sh. Listens on 127.0.0.1 only (h2c);
+// the port it got goes to --port-file.
+//
+//   grpc_infer_serve [--port N] [--port-file F] [--token-ms N] [--max-seconds N]
+//
+// Serves until SIGINT, SIGTERM or --max-seconds (default 600), then prints
+// `stopped after N calls`.
+use grpc_infer;
+use tcp_local;
+use fs;
+
+fn arg(i: i64) -> str {
+    match arg_at(i) {
+        Option::Some(s) => {
+            return s;
+        }
+        Option::None => {
+        }
+    }
+    return "";
+}
+
+fn main() -> i64 {
+    var cfg: GiConfig = gi_config_default();
+    cfg.max_seconds = 600;
+    var port: i64 = 0;
+    var port_file: str = "";
+    var i: i64 = 1;
+    while str_len(arg(i)) > 0 {
+        val a: str = arg(i);
+        val v: str = arg(i + 1);
+        if a == "--port" {
+            port = str_parse_int(v);
+        } else if a == "--port-file" {
+            port_file = v;
+        } else if a == "--token-ms" {
+            cfg.token_ms = str_parse_int(v);
+        } else if a == "--max-seconds" {
+            cfg.max_seconds = str_parse_int(v);
+        } else {
+            print("unknown option " + a + "\n");
+            return 2;
+        }
+        i = i + 2;
+    }
+    val fd: i64 = tcp_listen_local(port);
+    if fd < 0 {
+        print("cannot listen on 127.0.0.1:" + int_to_str(port) + "\n");
+        return 1;
+    }
+    val got: i64 = tcp_local_port(fd);
+    if str_len(port_file) > 0 {
+        fs_write_text(port_file, int_to_str(got) + "\n");
+    }
+    print("listening on 127.0.0.1:" + int_to_str(got) + "\n");
+    val n: i64 = gi_serve(fd, cfg);
+    print("stopped after " + int_to_str(n) + " calls\n");
+    return 0;
+}

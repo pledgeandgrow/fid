@@ -2109,17 +2109,12 @@ pub fn Vec_drop_inplace(v: i64) {
         cap = 0;
     }
     if cap < 0 {
-        // Shared data: one fewer owner; freed at the last.
+        // Shared data: one fewer owner; freed at the last. EV6: the count
+        // is atomic — owners reaching the same buffer through a route
+        // isolation does not close can drop together, and exactly the last
+        // one frees.
         var bx: i64 = 0 - cap - 1;
-        var b0: *mut i64 = bx;
-        var n: i64 = 0;
-        // SAFETY: cap < 0 marks a shared buffer: -cap - 1 is its 16-byte
-        // share box {owners, cap} (Vec_share made it), word 0 is the owner
-        // count.
-        unsafe {
-            n = *b0;
-            *b0 = n - 1;
-        }
+        var n: i64 = p_atomic_sub(bx, 1);
         if n <= 1 {
             p_sensitive_free(v, data, len);
             vec_box_free(bx, data);
@@ -2311,14 +2306,9 @@ pub fn HashMap_drop(m: i64) {
     }
     var last: bool = true;
     if shared != 0 {
-        var b0: *mut i64 = shared;
-        var n: i64 = 0;
-        // SAFETY: shared != 0 is the map's share box {owners} (HashMap_share
-        // made it): word 0.
-        unsafe {
-            n = *b0;
-            *b0 = n - 1;
-        }
+        // EV6: the owner count is atomic; the decrement's own result
+        // decides who frees (as Vec_drop).
+        var n: i64 = p_atomic_sub(shared, 1);
         if n <= 1 {
             p_free(shared);
         } else {
@@ -2373,38 +2363,74 @@ pub fn Vec_share(v: i64) -> i64 {
     }
     var marked: i64 = cap;
     if cap >= 0 {
-        var bx: i64 = 0;
-        if vec_buf_tagged(data) {
-            bx = data - 16;
-        } else {
-            // the box lives as long as the buffer: where the buffer is
-            var rgb: i64 = rg_follow(data - 8);
-            // RT8: both words are written below
-            bx = p_malloc_uninit(16);
-            rg_back(rgb);
-        }
-        var b0: *mut i64 = bx;
-        var b8: *mut i64 = bx + 8;
-        // SAFETY: bx is a fresh 16-byte box from p_malloc_uninit, or the 16
-        // bytes vec_buf_alloc kept in front of a tagged buffer.
-        unsafe {
-            *b0 = 2;
-            *b8 = cap;
-        }
-        marked = 0 - bx - 1;
-        // SAFETY: header word 2 of v, now -bx - 1.
-        unsafe {
-            *p16 = marked;
+        // EV6: the first share publishes the share box with a
+        // compare-and-swap of header word 2, so two threads copying the same
+        // unshared Vec at once install exactly one box. A tagged buffer's
+        // box is shared room in front of the data (zeroed at allocation, and
+        // zeroed again by the last owner's takeover), so its first count
+        // write is itself a compare-and-swap: the count of 2 is written
+        // exactly once however the publishers race. An untagged box is
+        // private to each racer until the swap publishes it, so plain
+        // writes are enough there.
+        var tagged: bool = vec_buf_tagged(data);
+        var shared_now: bool = false;
+        while !shared_now {
+            var bx: i64 = 0;
+            if tagged {
+                bx = data - 16;
+            } else {
+                // the box lives as long as the buffer: where the buffer is
+                var rgb: i64 = rg_follow(data - 8);
+                // RT8: both words are written below
+                bx = p_malloc_uninit(16);
+                rg_back(rgb);
+            }
+            var b0: *mut i64 = bx;
+            var b8: *mut i64 = bx + 8;
+            if tagged {
+                // SAFETY: bx is the zeroed 16 bytes vec_buf_alloc kept in
+                // front of the tagged buffer. The cap word writes the same
+                // value in every racer; the count is compare-and-swapped.
+                unsafe {
+                    *b8 = cap;
+                }
+                var _ci: i64 = p_atomic_cas(bx, 0, 2);
+            } else {
+                // SAFETY: bx is a fresh 16-byte box only this thread can see
+                // until the compare-and-swap below publishes it.
+                unsafe {
+                    *b0 = 2;
+                    *b8 = cap;
+                }
+            }
+            var enc: i64 = 0 - bx - 1;
+            if p_atomic_cas(v + 16, cap, enc) != 0 {
+                marked = enc;
+                shared_now = true;
+            } else {
+                if !tagged {
+                    p_free(bx);
+                }
+                // Another racer installed the box first, or the word moved:
+                // read it again. A shared Vec is joined with one more
+                // owner; anything else is tried again.
+                unsafe {
+                    cap = *p16;
+                }
+                if cap < 0 {
+                    var jbx: i64 = 0 - cap - 1;
+                    var _ja: i64 = p_atomic_add(jbx, 1);
+                    marked = cap;
+                    shared_now = true;
+                }
+            }
         }
     } else {
-        var rc: *mut i64 = 0 - cap - 1;
-        var n: i64 = 0;
-        // SAFETY: cap < 0: -cap - 1 is v's share box; word 0 is the owner
-        // count.
-        unsafe {
-            n = *rc;
-            *rc = n + 1;
-        }
+        // EV6: the owner count is atomic (copies of the same shared Vec can
+        // be made on two threads at once through a route isolation does not
+        // close).
+        var rc: i64 = 0 - cap - 1;
+        var _ia: i64 = p_atomic_add(rc, 1);
     }
     // RT8: the five words are written below
     var nv: i64 = p_malloc_uninit(40);
@@ -2471,7 +2497,13 @@ pub fn vec_own(v: i64) {
         len = *p8;
     }
     if owners <= 1 {
-        // Last owner: keep the buffer and its elements, drop the box.
+        // Last owner: keep the buffer and its elements, drop the box. The
+        // count is zeroed first (EV6): a tagged buffer's box survives the
+        // takeover, and the next first-share compare-and-swaps it from 0.
+        // SAFETY: word 0 of the box, while this Vec is its only owner.
+        unsafe {
+            *b0 = 0;
+        }
         vec_box_free(bx, data);
         // SAFETY: header word 2 of v.
         unsafe {
@@ -2479,9 +2511,20 @@ pub fn vec_own(v: i64) {
         }
         return;
     }
-    // SAFETY: word 0 of v's share box, with owners > 1.
-    unsafe {
-        *b0 = owners - 1;
+    // EV6: the count is atomic, and its own result decides. The read above
+    // can be stale (another owner dropping at the same time): when the
+    // decrement says this was the last owner, take the buffer over instead
+    // of copying it out.
+    var old_owners: i64 = p_atomic_sub(bx, 1);
+    if old_owners <= 1 {
+        // Last owner after all: keep the buffer and its elements, drop the
+        // box, as above.
+        vec_box_free(bx, data);
+        // SAFETY: header word 2 of v.
+        unsafe {
+            *p16 = cap;
+        }
+        return;
     }
     // the copy is v's: it goes where v is (proposal 0005)
     var rgp: i64 = rg_follow(v - 8);
@@ -2576,15 +2619,17 @@ pub fn Str_drop(s: i64) {
     if p_region_word(0, 0) != 0 && rg_drop_waits(s - 24) {
         return;
     }
-    if c > 1 {
-        // SAFETY: the count word read above, with a count above 1.
-        unsafe {
-            *mp = w - 1;
-        }
+    // EV6: the count is atomic. The decrement's own result decides who
+    // frees, not the read above: two threads that reach the same counted
+    // string through a route isolation does not close (a global, shared
+    // memory in unsafe) can drop their owners together, and exactly the
+    // last one frees.
+    var old_w: i64 = p_atomic_sub(s - 16, 1);
+    if p_str_count_of(old_w) > 1 {
         return;
     }
-    // SAFETY: the count word of the last owner, marked dead before s - 16 is
-    // freed.
+    // SAFETY: the count reached 0 through the atomic decrement: no owner is
+    // left, so the dead mark and the free cannot race another owner.
     unsafe {
         *mp = P_STR_DEAD;
     }
@@ -2625,10 +2670,11 @@ pub fn Str_dup(s: i64) -> i64 {
         return rg_str_copy(s, l);
     }
     if c > 0 && c < P_STR_RC_MAX - 1 {
-        // SAFETY: the count word read above, while it holds a live count.
-        unsafe {
-            *mp = w + 1;
-        }
+        // The count is atomic (EV6): two threads that reach the same string
+        // through a route isolation does not close (a global, shared memory
+        // in unsafe) count their owners without a data race. s - 16 is the
+        // count word's address as a word.
+        var _du: i64 = p_atomic_add(s - 16, 1);
     }
     return s;
 }
@@ -5531,26 +5577,52 @@ pub fn HashMap_share(m: i64) -> i64 {
         shared = *sp;
     }
     if shared == 0 {
-        // the box lives as long as the tables: where m is
-        var rgb: i64 = rg_follow(m - 8);
-        var bx: i64 = p_malloc_uninit(8);
-        rg_back(rgb);
-        var b0: *mut i64 = bx;
-        // SAFETY: bx is the 8-byte box p_malloc_uninit just returned; words 4 of
-        // both headers.
-        unsafe {
-            *b0 = 2;
-            *sp = bx;
-            *nsp = bx;
+        // EV6: the first share publishes the share box with a
+        // compare-and-swap of header word 4 from 0, so two threads copying
+        // the same unshared map at once install exactly one box. The box is
+        // private to each racer until the swap publishes it (plain writes
+        // are enough); a loser frees its box and joins the winner's.
+        var hm_shared_now: bool = false;
+        while !hm_shared_now {
+            // the box lives as long as the tables: where m is
+            var rgb: i64 = rg_follow(m - 8);
+            var bx: i64 = p_malloc_uninit(8);
+            rg_back(rgb);
+            var b0: *mut i64 = bx;
+            // SAFETY: bx is the 8-byte box p_malloc_uninit just returned,
+            // visible only to this thread until the compare-and-swap below
+            // publishes it.
+            unsafe {
+                *b0 = 2;
+            }
+            if p_atomic_cas(m + 32, 0, bx) != 0 {
+                // SAFETY: word 4 of the new header (its own memory).
+                unsafe {
+                    *nsp = bx;
+                }
+                hm_shared_now = true;
+            } else {
+                p_free(bx);
+                var hm_again: i64 = 0;
+                // SAFETY: word 4 (+32) of m's header.
+                unsafe {
+                    hm_again = *sp;
+                }
+                if hm_again != 0 {
+                    var _ha: i64 = p_atomic_add(hm_again, 1);
+                    // SAFETY: word 4 of the new header.
+                    unsafe {
+                        *nsp = hm_again;
+                    }
+                    hm_shared_now = true;
+                }
+            }
         }
     } else {
-        var b0: *mut i64 = shared;
-        var n: i64 = 0;
-        // SAFETY: shared != 0 is the share box {owners} HashMap_share made:
-        // word 0; word 4 of the new header.
+        // EV6: the owner count is atomic (as Vec_share).
+        var _ia: i64 = p_atomic_add(shared, 1);
+        // SAFETY: word 4 of the new header.
         unsafe {
-            n = *b0;
-            *b0 = n + 1;
             *nsp = shared;
         }
     }
@@ -5582,9 +5654,17 @@ pub fn map_own(m: i64) {
         }
         return;
     }
-    // SAFETY: word 0 of m's share box, with owners > 1.
-    unsafe {
-        *b0 = owners - 1;
+    // EV6: the count is atomic, and its own result decides (as vec_own):
+    // when the decrement says this was the last owner after all, take the
+    // tables over instead of copying them out.
+    var hm_old_owners: i64 = p_atomic_sub(shared, 1);
+    if hm_old_owners <= 1 {
+        p_free(shared);
+        // SAFETY: word 4 of m's header.
+        unsafe {
+            *sp = 0;
+        }
+        return;
     }
     var rgp: i64 = rg_follow(m - 8);
     var kp: *mut i64 = m;
@@ -6623,6 +6703,216 @@ pub fn HashMap_send_copy(m: i64) -> i64 {
         i = i + 1;
     }
     return result;
+}
+
+/// Whether `s` may cross to another thread without a copy: a literal or
+/// static string is immutable and has no owner count to race on, and a
+/// counted string with one owner is uniquely owned.
+fn p_str_send_unique(s: i64) -> bool {
+    if s == 0 {
+        return true;
+    }
+    if (s & 7) != 0 {
+        return false;
+    }
+    var mp: *mut i64 = s - 16;
+    var lp: *mut i64 = s - 8;
+    var w: i64 = 0;
+    var l: i64 = 0;
+    // SAFETY: s != 0 and 8-aligned: the two header words of a headered
+    // string, only read here. p_str_len_word rejects any other memory.
+    unsafe {
+        w = *mp;
+        l = *lp;
+    }
+    if !p_str_len_word(l) {
+        return false;
+    }
+    if w == P_STR_MAGIC || w == P_STR_STATIC {
+        return true;
+    }
+    var c: i64 = p_str_count_of(w);
+    if c == 0 {
+        return false;
+    }
+    return c == 1;
+}
+
+/// Whether `e`, a value of element type `tid`, is uniquely owned through
+/// every owner count it reaches (depth-capped; a deeply immutable string
+/// counts as unique). Conservative: anything it cannot prove is answered
+/// false, and the caller falls back to a whole copy.
+fn p_send_unique(e: i64, tid: i64, depth: i64) -> bool {
+    if e == 0 || tid == 0 {
+        return true;
+    }
+    if depth > 32 {
+        return false;
+    }
+    if tid == P_TID_STR {
+        return p_str_send_unique(e);
+    }
+    if tid == P_TID_VEC {
+        return vec_send_unique(e, depth + 1);
+    }
+    if tid == P_TID_MAP {
+        return hashmap_send_unique(e, depth + 1);
+    }
+    return false;
+}
+
+/// Whether the Vec `v` is the only owner of its buffer and of everything
+/// in it. Struct elements are answered conservatively: a struct value has
+/// no owner count of its own, but the runtime cannot tell here whether its
+/// plain fields hide shared data the compiler did not number.
+fn vec_send_unique(v: i64, depth: i64) -> bool {
+    if v == 0 {
+        return true;
+    }
+    var cap_ptr: *mut i64 = v + 16;
+    var cap: i64 = 0;
+    // SAFETY: header word 2 of the Vec v (v != 0).
+    unsafe {
+        cap = *cap_ptr;
+    }
+    if cap < 0 {
+        var box_ptr: *mut i64 = 0 - cap - 1;
+        var owners: i64 = 0;
+        // SAFETY: cap < 0 encodes the address of the share box as
+        // -box - 1 (Vec_share); word 0 is the owner count, only read here.
+        unsafe {
+            owners = *box_ptr;
+        }
+        if owners > 1 {
+            return false;
+        }
+    }
+    var kcode: i64 = vec_code(v);
+    var n: i64 = Vec_len(v);
+    if kcode != 0 {
+        if kcode >= 16 && n > 0 {
+            return false;
+        }
+        return true;
+    }
+    var tid: i64 = vec_tid(v);
+    if tid == 0 {
+        return true;
+    }
+    var data_ptr_ptr: *mut i64 = v;
+    var data: i64 = 0;
+    // SAFETY: header word 0 of the Vec v.
+    unsafe {
+        data = *data_ptr_ptr;
+    }
+    var i: i64 = 0;
+    while i < n {
+        var ptr: *mut i64 = data + i * 8;
+        var elem: i64 = 0;
+        // SAFETY: i < n = Vec_len(v): inside the buffer.
+        unsafe {
+            elem = *ptr;
+        }
+        if !p_send_unique(elem, tid, depth + 1) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Whether the HashMap `m` is the only owner of its tables and of every
+/// key and value in them. Struct keys and inline struct values are
+/// answered conservatively false, as for Vec elements.
+fn hashmap_send_unique(m: i64, depth: i64) -> bool {
+    if m == 0 {
+        return true;
+    }
+    var sp: *mut i64 = m + 32;
+    var shared: i64 = 0;
+    // SAFETY: word 4 (+32) of the map m's 56-byte header.
+    unsafe {
+        shared = *sp;
+    }
+    if shared != 0 {
+        var b0: *mut i64 = shared;
+        var owners: i64 = 0;
+        // SAFETY: shared != 0 is the share box {owners} HashMap_share made:
+        // word 0, only read here.
+        unsafe {
+            owners = *b0;
+        }
+        if owners > 1 {
+            return false;
+        }
+    }
+    var cap_ptr: *mut i64 = m + 24;
+    var keys_ptr_ptr: *mut i64 = m;
+    var vals_ptr_ptr: *mut i64 = m + 8;
+    var capacity: i64 = 0;
+    var keys: i64 = 0;
+    var vals: i64 = 0;
+    // SAFETY: header words 0, 1 and 3 of the map m.
+    unsafe {
+        capacity = *cap_ptr;
+        keys = *keys_ptr_ptr;
+        vals = *vals_ptr_ptr;
+    }
+    if keys == 0 || capacity == 0 {
+        return true;
+    }
+    var kown: bool = hm_kown(m);
+    var vtid: i64 = hm_vtid(m);
+    var skey: bool = hm_skey_size(m) > 0;
+    var mem_values: bool = hm_mem_size(m) > 0;
+    var i: i64 = 0;
+    while i < capacity {
+        var kptr: *mut i64 = keys + i * 8;
+        var slot_key: i64 = 0;
+        // SAFETY: i < capacity: inside the keys block.
+        unsafe {
+            slot_key = *kptr;
+        }
+        if slot_key != 0 && slot_key != -1 {
+            if kown {
+                if !p_send_unique(slot_key, P_TID_STR, depth + 1) {
+                    return false;
+                }
+            } else if skey {
+                return false;
+            }
+            if mem_values {
+                return false;
+            }
+            var vptr: *mut i64 = vals + i * 8;
+            var value: i64 = 0;
+            // SAFETY: i < capacity: inside the values block.
+            unsafe {
+                value = *vptr;
+            }
+            if !p_send_unique(value, vtid, depth + 1) {
+                return false;
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Consume `e` for another thread. When `e` is deeply unique it crosses
+/// with no copy; otherwise it is copied whole first and this owner is
+/// dropped. Either way the result is owned by the receiving side, so the
+/// caller must not drop `e` again.
+pub fn p_send_move(e: i64, tid: i64) -> i64 {
+    if e == 0 || tid == 0 {
+        return e;
+    }
+    if p_send_unique(e, tid, 0) {
+        return e;
+    }
+    var copy: i64 = p_send_copy(e, tid);
+    vec_elem_drop(tid, e);
+    return copy;
 }
 
 pub fn HashMap_get_or(m: i64, key: i64, default: i64) -> i64 {

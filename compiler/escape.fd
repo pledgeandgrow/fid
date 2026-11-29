@@ -481,6 +481,186 @@ fn esc_read_only_method(name: str) -> bool {
 
 // --- Setup ----------------------------------------------------------------
 
+
+// --- EV12: type parameters that can never be references -------------------
+
+/// Whether type parameter `tp` occurs in `t` without passing through a
+/// generic other than Vec/HashMap (their type arguments are element
+/// positions, where references are rejected: test_escape_store_fail).
+fn esc_tp_direct(t: Type, tp: str) -> bool {
+    match t {
+        Type::Named(n) => {
+            return n == tp;
+        }
+        Type::Generic(gn, args) => {
+            if gn != "Vec" && gn != "HashMap" {
+                return false;
+            }
+            var i: i64 = 0;
+            while i < args.len() {
+                if esc_tp_direct(args.get(i), tp) {
+                    return true;
+                }
+                i = i + 1;
+            }
+            return false;
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// Whether the struct `sname`'s type parameter `stp` (the struct's own
+/// name for it) occurs in a Vec/HashMap element position in any field.
+/// Then no valid instantiation makes it a reference type: Vec/HashMap
+/// elements cannot be references, however the type is instantiated.
+fn esc_tp_container_bound(program: Program, sname: str, stp: str) -> bool {
+    var si: i64 = 0;
+    while si < program.structs.len() {
+        var sd: StructDef = program.structs.get(si);
+        if sd.name == sname {
+            var fi: i64 = 0;
+            while fi < sd.fields.len() {
+                match sd.fields.get(fi).ty {
+                    Type::Generic(gn, args) => {
+                        if gn == "Vec" || gn == "HashMap" {
+                            var ai: i64 = 0;
+                            while ai < args.len() {
+                                if esc_tp_direct(args.get(ai), stp) {
+                                    return true;
+                                }
+                                ai = ai + 1;
+                            }
+                        }
+                    }
+                    Type::Ref(inner, _) => {
+                        // a reference field's type arguments bind the same
+                        // way (`&'a Vec<T>`: T is in the Vec's elements)
+                        match box_type_unbox(inner) {
+                            Type::Generic(gn2, args2) => {
+                                if gn2 == "Vec" || gn2 == "HashMap" {
+                                    var aj: i64 = 0;
+                                    while aj < args2.len() {
+                                        if esc_tp_direct(args2.get(aj), stp) {
+                                            return true;
+                                        }
+                                        aj = aj + 1;
+                                    }
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                fi = fi + 1;
+            }
+            return false;
+        }
+        si = si + 1;
+    }
+    return false;
+}
+
+/// Collect the type parameters of `fps`/`ips` that `t` is or holds.
+fn esc_tparams_collect(t: Type, fps: Vec<str>, ips: Vec<str>, out: &mut Vec<str>) {
+    match t {
+        Type::Named(n) => {
+            if str_vec_contains(fps, n) || str_vec_contains(ips, n) {
+                if !str_vec_contains(out, n) {
+                    out.push(n);
+                }
+            }
+        }
+        Type::Generic(gn, args) => {
+            if str_vec_contains(fps, gn) || str_vec_contains(ips, gn) {
+                if !str_vec_contains(out, gn) {
+                    out.push(gn);
+                }
+            }
+            var i: i64 = 0;
+            while i < args.len() {
+                esc_tparams_collect(args.get(i), fps, ips, out);
+                i = i + 1;
+            }
+        }
+        Type::Tuple(args) => {
+            var j: i64 = 0;
+            while j < args.len() {
+                esc_tparams_collect(args.get(j), fps, ips, out);
+                j = j + 1;
+            }
+        }
+        Type::Ref(e, _) => {
+            esc_tparams_collect(box_type_unbox(e), fps, ips, out);
+        }
+        Type::Array(e, _) => {
+            esc_tparams_collect(box_type_unbox(e), fps, ips, out);
+        }
+        Type::ArrayConst(e, _) => {
+            esc_tparams_collect(box_type_unbox(e), fps, ips, out);
+        }
+        _ => {
+        }
+    }
+}
+
+/// BG16 refined (EV12): whether a method result can be or hold a
+/// reference through a type parameter. It cannot when every type
+/// parameter the result is or holds occurs in the struct's fields inside
+/// Vec/HashMap element positions: those reject reference elements, so no
+/// valid instantiation makes such a parameter a reference type, and a
+/// copy of the value is owned however it was reached. `Slice`'s T is the
+/// case (`v: &'a Vec<T>`): `s.get(i)` for a `i64[:]` is an owned i64, not
+/// a borrow. Function type parameters (`fps`) are instantiated at the
+/// call site, never constrained by the struct: they count as
+/// reference-capable. The impl's and the struct's type parameters are
+/// matched positionally; a missing or shorter parameter list leaves the
+/// parameter reference-capable (the old behaviour).
+fn esc_ret_may_ref(program: Program, sname: str, ret_ty: Type, fps: Vec<str>, ips: Vec<str>) -> bool {
+    var tps: Vec<str> = Vec::new();
+    esc_tparams_collect(ret_ty, fps, ips, &mut tps);
+    if tps.len() == 0 {
+        return false;
+    }
+    var sps: Vec<str> = Vec::new();
+    var si: i64 = 0;
+    while si < program.structs.len() {
+        if program.structs.get(si).name == sname {
+            sps = program.structs.get(si).type_params;
+            si = program.structs.len();
+        }
+        si = si + 1;
+    }
+    var ti: i64 = 0;
+    while ti < tps.len() {
+        var tp: str = tps.get(ti);
+        if str_vec_contains(fps, tp) {
+            return true;
+        }
+        var pos: i64 = -1;
+        var pi: i64 = 0;
+        while pi < ips.len() {
+            if ips.get(pi) == tp {
+                pos = pi;
+            }
+            pi = pi + 1;
+        }
+        if pos < 0 || pos >= sps.len() {
+            return true;
+        }
+        if !esc_tp_container_bound(program, sname, sps.get(pos)) {
+            return true;
+        }
+        ti = ti + 1;
+    }
+    return false;
+}
+
 pub fn EscapeChecker_new(program: Program) -> EscapeChecker {
     // LG3: first, so the facts below see which types hold references
     esc_collect_lt_structs(program);
@@ -507,7 +687,7 @@ pub fn EscapeChecker_new(program: Program) -> EscapeChecker {
             all.push(EscFunc {
                 key: imp.struct_name + "_" + m.name, skey: "impl:" + imp.struct_name + ":" + m.name, func: m
             });
-            ret_tparam.push(esc_holder_type(imp.struct_name) && esc_type_has_tparam(m.ret_ty, m.type_params, imp.type_params));
+            ret_tparam.push(esc_holder_type(imp.struct_name) && esc_ret_may_ref(program, imp.struct_name, m.ret_ty, m.type_params, imp.type_params));
             mi = mi + 1;
         }
         ii = ii + 1;
@@ -521,7 +701,7 @@ pub fn EscapeChecker_new(program: Program) -> EscapeChecker {
             all.push(EscFunc {
                 key: timp.type_name + "_" + tm.name, skey: "trait:" + timp.type_name + ":" + tm.name, func: tm
             });
-            ret_tparam.push(esc_holder_type(timp.type_name) && esc_type_has_tparam(tm.ret_ty, tm.type_params, timp.type_params));
+            ret_tparam.push(esc_holder_type(timp.type_name) && esc_ret_may_ref(program, timp.type_name, tm.ret_ty, tm.type_params, timp.type_params));
             tmi = tmi + 1;
         }
         ti = ti + 1;

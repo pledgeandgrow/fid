@@ -1,0 +1,59 @@
+// EV6: a channel send on the last use moves a deeply unique Vec with no
+// copy of its buffer, and falls back to a whole copy when another owner
+// shares the buffer. The test compares only word 0 of the Vec header (its
+// data pointer), never the data through a stale owner.
+//
+// Expected output:
+// unique zero copy
+// shared copied
+fn rd(p: i64) -> i64 {
+    var x: i64 = 0;
+    unsafe {
+        var q: *mut i64 = p;
+        x = *q;
+    }
+    return x;
+}
+
+fn main() -> i64 {
+    val ch = p_chan_create(2);
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    var before: i64 = 0;
+    unsafe {
+        before = rd(v as i64);
+    }
+    p_chan_send(ch, v);
+    var got: Vec<i64> = Vec::new();
+    var after: i64 = 0;
+    unsafe {
+        got = p_chan_recv(ch) as Vec<i64>;
+        after = rd(got as i64);
+    }
+    if before == after {
+        println("unique zero copy");
+    } else {
+        println("unique copied");
+    }
+    var a: Vec<i64> = Vec::new();
+    a.push(7);
+    var b: Vec<i64> = a;
+    var shared_before: i64 = 0;
+    unsafe {
+        shared_before = rd(b as i64);
+    }
+    p_chan_send(ch, b);
+    a.push(9);
+    var got2: Vec<i64> = Vec::new();
+    var shared_after: i64 = 0;
+    unsafe {
+        got2 = p_chan_recv(ch) as Vec<i64>;
+        shared_after = rd(got2 as i64);
+    }
+    if shared_before == shared_after {
+        println("shared zero copy");
+    } else {
+        println("shared copied");
+    }
+    return 0;
+}

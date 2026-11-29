@@ -54,7 +54,8 @@ phase (its form; the numbers are those of the program):
 
 ### Why the threads share nothing they change
 
-As for the parallel checks (owner counts are not atomic): a worker gets
+As for the parallel checks (owner counts are atomic since EV6, but a
+shared mutation is still a contents race): a worker gets
 its number as its only spawn argument, reads its list of texts from
 `g_lex_par_plan` and the texts from `g_lex_par_texts` (set before the
 spawns, reset after the last await, never changed while the workers run),

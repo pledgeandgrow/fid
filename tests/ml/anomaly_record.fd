@@ -1,0 +1,138 @@
+// AI99: the recorder of tests/ml/data/plant_stream.txt, the dataset the
+// anomaly test (tests/ml/test_anomaly.fd) and its Python reference
+// (tests/ml/oracle/gen_anomaly.py) read. Not a check.sh test: run it only
+// to record the dataset again (the file is pinned in the tree; its sha256
+// is in tests/ml/oracle/anomaly.json).
+//
+//   fid ccompile tests/ml/anomaly_record.fd -o rec.exe && ./rec.exe tests/ml/data/plant_stream.txt
+//
+// A simulated pumping line, one sample a second: the feeder voltage, the
+// motor temperature, the pump pressure, the flow and the vibration, with
+// the physics loosely tied (pressure follows flow, temperature follows
+// load). Each sample is sent as the plant sends it — an IEC 104 I-frame,
+// a Modbus/TCP request and its response from a register map, a DNP3 link
+// frame of a class-0 response, an MQTT PUBLISH — through the stdlib
+// encoders (stdlib/anomaly.fd plant_*_frame), and one line of the file
+// holds the raw integers and the frames in hex:
+//
+//   t label volts_bits temp_reg press_reg flow vib_milli iec104 mbreq mbresp dnp3 mqtt
+//
+// Samples 0..599 are normal (the training part); in 600..1199 twelve
+// windows of 3 to 6 samples carry one fault each (label 1): a voltage sag,
+// overheating, a leak (pressure down, flow up), a bearing fault
+// (vibration up), a blockage (flow down, pressure up), a stuck sensor
+// (flow frozen while the rest moves: hard on purpose).
+use anomaly;
+use fs;
+
+fn hex2(b: i64) -> str {
+    val d: str = "0123456789abcdef";
+    return str_slice(d, (b >> 4) & 15, ((b >> 4) & 15) + 1) + str_slice(d, b & 15, (b & 15) + 1);
+}
+
+fn hex(v: Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        sb.append_str(hex2(v.get(i)));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+// noise in -k..k, roughly bell-shaped (sum of three uniforms)
+fn noise(r: &mut AnRng, k: i64) -> i64 {
+    return an_below(r, k + 1) + an_below(r, k + 1) + an_below(r, k + 1) - (3 * k) / 2;
+}
+
+fn main() -> i64 {
+    var path: str = "tests/ml/data/plant_stream.txt";
+    match arg_at(1) {
+        Option::Some(p) => {
+            path = p;
+        }
+        Option::None => {
+        }
+    }
+    var r: AnRng = an_rng(9900099);
+    // fault windows: start, length, kind
+    var ws: Vec<i64> = Vec::new();
+    var wl: Vec<i64> = Vec::new();
+    var wk: Vec<i64> = Vec::new();
+    var at: i64 = 630;
+    var k: i64 = 0;
+    while k < 12 {
+        ws.push(at);
+        wl.push(3 + an_below(&mut r, 4));
+        wk.push(k % 6);
+        at = at + 35 + an_below(&mut r, 15);
+        k = k + 1;
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("# t label volts_bits temp_reg press_reg flow vib_milli iec104 mbreq mbresp dnp3 mqtt\n");
+    var flow_base: i64 = 1200;
+    var temp_slow: i64 = 0;
+    var stuck_flow: i64 = -1;
+    var t: i64 = 0;
+    while t < 1200 {
+        // slow load cycle: flow wanders, mean-reverting
+        flow_base = flow_base + noise(&mut r, 8) + (1200 - flow_base) / 20;
+        var flow: i64 = flow_base + noise(&mut r, 6);
+        var volts: i64 = 20000 + noise(&mut r, 40);
+        temp_slow = temp_slow + noise(&mut r, 2) - temp_slow / 30;
+        var temp: i64 = 600 + (flow - 1200) / 10 + temp_slow + noise(&mut r, 3);
+        var press: i64 = 300 + flow / 8 + noise(&mut r, 4);
+        var vib: i64 = 300 + noise(&mut r, 30);
+        var label: i64 = 0;
+        k = 0;
+        while k < ws.len() {
+            if t >= ws.get(k) && t < ws.get(k) + wl.get(k) {
+                label = 1;
+                val kind: i64 = wk.get(k);
+                if kind == 0 {
+                    volts = (volts * 88) / 100;
+                } else if kind == 1 {
+                    temp = temp + 90 + 15 * (t - ws.get(k));
+                } else if kind == 2 {
+                    press = press - 70;
+                    flow = flow + 60;
+                } else if kind == 3 {
+                    vib = vib * 3;
+                } else if kind == 4 {
+                    flow = (flow * 60) / 100;
+                    press = press + 90;
+                } else {
+                    if stuck_flow < 0 {
+                        stuck_flow = flow - 140;
+                    }
+                    flow = stuck_flow;
+                }
+            }
+            k = k + 1;
+        }
+        if label == 0 {
+            stuck_flow = -1;
+        }
+        val kv: f64 = (volts as f64) / 1000.0;
+        val iec: Vec<i64> = plant_iec104_frame(t & 32767, kv);
+        val req: Vec<i64> = plant_modbus_request(t & 65535);
+        val resp: Vec<i64> = plant_modbus_response(t & 65535, temp, press);
+        val dnp: Vec<i64> = plant_dnp3_frame(t, flow);
+        val mq: Vec<i64> = plant_mqtt_frame(vib);
+        // the raw integers as the frames carry them
+        val s: PlantSample = plant_decode(&iec, &req, &resp, &dnp, &mq);
+        if !s.ok {
+            print("decode failed at " + int_to_str(t) + ": " + s.error + "\n");
+            return 1;
+        }
+        sb.append_str(int_to_str(t) + " " + int_to_str(label) + " " + int_to_str(s.volts_bits) + " " + int_to_str(temp) + " " + int_to_str(press) + " " + int_to_str(flow) + " " + int_to_str(vib));
+        sb.append_str(" " + hex(iec) + " " + hex(req) + " " + hex(resp) + " " + hex(dnp) + " " + hex(mq) + "\n");
+        t = t + 1;
+    }
+    if !fs_write_text(path, sb.to_str()) {
+        print("could not write " + path + "\n");
+        return 1;
+    }
+    print("wrote " + path + "\n");
+    return 0;
+}

@@ -1,0 +1,59 @@
+// AI26: corrupted .npy and .npz files are refused with a message. Each file
+// of tests/ml/oracle/npy_bad.json (a wrong magic, an unknown version, a
+// header past the file, missing or extra keys, a bad shape, descr or
+// fortran_order, an unterminated or non-dict header, short data, a header
+// that is not UTF-8 in version 3.0; an .npz entry whose CRC-32 differs, a
+// corrupt deflate stream, a cut archive) is refused exactly when NumPy's
+// np.load refuses it (except where the oracle says npy.fd refuses on
+// purpose: structured dtypes), and the refusal has a message.
+use ml_oracle;
+use npy;
+use zip;
+use fs;
+use json;
+use string;
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("npy_bad");
+    val d: JsonDoc = mlo_load("npy_bad");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        val cn: i64 = cases.get(c);
+        val id: str = mlo_id(&d, cn);
+        val file: str = jd_str(&d, jd_get(&d, cn, "file"));
+        val kind: str = jd_str(&d, jd_get(&d, cn, "kind"));
+        var refused: bool = jd_bool(&d, jd_get(&d, cn, "refused"), false);
+        if jd_bool(&d, jd_get(&d, cn, "fides_refuses"), false) {
+            refused = true;
+        }
+        var err: str = "";
+        if str_equal(kind, "npy") {
+            val a: NpyArray = npy_parse(fs_read_bytes(file));
+            err = a.err;
+        } else {
+            val z: Npz = npz_load(file);
+            err = z.err;
+            var k: i64 = 0;
+            while str_len(err) == 0 && k < z.files.len() {
+                val a: NpyArray = npz_get(&z, z.files.get(k));
+                err = a.err;
+                k = k + 1;
+            }
+        }
+        val got: bool = str_len(err) > 0;
+        mlo_check_int(&mut r, id + "/refused", b2i(got), b2i(refused));
+        if got {
+            print("  " + id + ": " + err + "\n");
+        }
+        c = c + 1;
+    }
+    return mlo_finish(&r);
+}

@@ -1,0 +1,1185 @@
+// torch_pt: PyTorch `.pt` files without running pickle (aiml-roadmap AI34).
+//
+// torch.save (PyTorch 1.6 and later) writes a zip (stdlib/zip.fd reads it):
+// `<name>/data.pkl`, a pickle of the saved object, and `<name>/data/<key>`,
+// the raw little-endian bytes of each storage. This module reads data.pkl
+// with an unpickler that executes nothing: it knows the opcodes torch.save
+// uses (protocol 2, and the protocol 3 to 5 ones a hand-made file may have:
+// FRAME, MEMOIZE, STACK_GLOBAL, SHORT_BINUNICODE, the 8-byte lengths) and
+// builds values (None, bools, ints, floats, str, bytes, tuples, lists,
+// dicts) and, for a fixed set of callables, what they would build:
+//   collections.OrderedDict()                    an empty dict
+//   _codecs.encode(text, 'latin1')               bytes (protocol 2's bytes)
+//   torch._utils._rebuild_tensor_v2(storage, offset, size, stride,
+//       requires_grad, hooks[, metadata])        a tensor
+//   torch._utils._rebuild_parameter(tensor, requires_grad, hooks)
+//   torch._utils._rebuild_parameter_with_state(tensor, requires_grad,
+//       hooks, state)                            a Parameter
+// with the storage types torch.<T>Storage as the persistent ids name them
+// (BINPERSID ('storage', torch.FloatStorage, key, location, numel)). Any
+// other global is refused by name ("refused global 'os system'"), as is an
+// opcode outside the set, BUILD on anything but a dict (an OrderedDict's
+// _metadata), a storage that does not hold its tensor, and a truncated or
+// malformed pickle or zip. Nothing in the file can make the reader call
+// anything.
+//
+// Usage:
+//   use torch_pt;
+//   val f: PtFile = pt_load("model.pt");
+//   if !f.ok { println(f.err); }
+//   val keys: Vec<i64> = pt_dict_keys(&f, f.root);     // a state_dict
+//   val w: i64 = pt_dict_get(&f, f.root, "0.weight");
+//   val vals: Vec<f64> = pt_tensor_f64(&f, f.vals.get(w).tensor);
+module torch_pt;
+use vec;
+use fs;
+use zip;
+use safetensors;
+
+pub const PK_NONE: i64 = 0;
+pub const PK_BOOL: i64 = 1;
+pub const PK_INT: i64 = 2;
+pub const PK_FLOAT: i64 = 3;
+pub const PK_STR: i64 = 4;
+pub const PK_BYTES: i64 = 5;
+pub const PK_TUPLE: i64 = 6;
+pub const PK_LIST: i64 = 7;
+pub const PK_DICT: i64 = 8;
+pub const PK_GLOBAL: i64 = 9;
+pub const PK_TENSOR: i64 = 10;
+pub const PK_STORAGE: i64 = 11;
+
+/// A value of the pickle. `i`: an int, a bool (0/1); `f`: a float; `s`: a
+/// str or bytes, a global's "module name", a storage's key; `kids`: a
+/// tuple's or list's items, a dict's keys and values alternating; `tensor`:
+/// a tensor's index in `tensors`; `dtype`: a storage's element type.
+pub struct PkVal {
+    pub kind: i64,
+    pub i: i64,
+    pub f: f64,
+    pub s: str,
+    pub kids: Vec<i64>,
+    pub tensor: i64,
+    pub dtype: str,
+}
+
+/// A tensor: `numel` elements of `dtype` read from storage `key` at
+/// element `offset` with `strides` (in elements).
+pub struct PtTensor {
+    pub dtype: str,
+    pub key: str,
+    pub offset: i64,
+    pub sizes: Vec<i64>,
+    pub strides: Vec<i64>,
+    pub requires_grad: bool,
+    /// made by _rebuild_parameter (an nn.Parameter)
+    pub param: bool,
+    /// elements in its storage
+    pub storage_numel: i64,
+}
+
+/// A loaded file: `root` is the saved object (an index of `vals`).
+pub struct PtFile {
+    pub ok: bool,
+    pub err: str,
+    pub root: i64,
+    pub vals: Vec<PkVal>,
+    pub tensors: Vec<PtTensor>,
+    /// the storages' keys and bytes (each read once)
+    pub storage_keys: Vec<str>,
+    pub storage_bytes: Vec<Vec<i64>>,
+    /// the archive's folder name ("archive/" for "archive/data.pkl")
+    pub prefix: str,
+}
+
+/// The size in bytes of an element of a dtype name, 0 for an unknown one.
+pub fn pt_dtype_size(dt: str) -> i64 {
+    if str_equal(dt, "float32") || str_equal(dt, "int32") { return 4; }
+    if str_equal(dt, "float64") || str_equal(dt, "int64") || str_equal(dt, "complex64") { return 8; }
+    if str_equal(dt, "float16") || str_equal(dt, "bfloat16") || str_equal(dt, "int16") { return 2; }
+    if str_equal(dt, "int8") || str_equal(dt, "uint8") || str_equal(dt, "bool") { return 1; }
+    if str_equal(dt, "complex128") { return 16; }
+    return 0;
+}
+
+// The dtype a storage global names, "" for a global that is no storage.
+fn pt_storage_dtype(g: str) -> str {
+    if str_equal(g, "torch FloatStorage") { return "float32"; }
+    if str_equal(g, "torch DoubleStorage") { return "float64"; }
+    if str_equal(g, "torch HalfStorage") { return "float16"; }
+    if str_equal(g, "torch BFloat16Storage") { return "bfloat16"; }
+    if str_equal(g, "torch LongStorage") { return "int64"; }
+    if str_equal(g, "torch IntStorage") { return "int32"; }
+    if str_equal(g, "torch ShortStorage") { return "int16"; }
+    if str_equal(g, "torch CharStorage") { return "int8"; }
+    if str_equal(g, "torch ByteStorage") { return "uint8"; }
+    if str_equal(g, "torch BoolStorage") { return "bool"; }
+    if str_equal(g, "torch ComplexFloatStorage") { return "complex64"; }
+    if str_equal(g, "torch ComplexDoubleStorage") { return "complex128"; }
+    return "";
+}
+
+fn pt_global_ok(g: str) -> bool {
+    if str_len(pt_storage_dtype(g)) > 0 {
+        return true;
+    }
+    return str_equal(g, "collections OrderedDict") || str_equal(g, "_codecs encode") || str_equal(g, "torch._utils _rebuild_tensor_v2") || str_equal(g, "torch._utils _rebuild_parameter") || str_equal(g, "torch._utils _rebuild_parameter_with_state");
+}
+
+// ─── The unpickler ──────────────────────────────────────────────────────
+
+struct Unpickler {
+    b: Vec<i64>,
+    pos: i64,
+    stack: Vec<i64>,
+    marks: Vec<i64>,
+    memo: Vec<i64>,
+    err: str,
+}
+
+fn up_fail(u: &mut Unpickler, msg: str) {
+    if str_len(u.err) == 0 {
+        u.err = msg;
+    }
+}
+
+fn up_need(u: &mut Unpickler, n: i64) -> bool {
+    if str_len(u.err) > 0 {
+        return false;
+    }
+    if n < 0 || n > u.b.len() - u.pos {
+        up_fail(u, "truncated pickle at byte " + int_to_str(u.pos));
+        return false;
+    }
+    return true;
+}
+
+@wrapping
+fn up_le(u: &mut Unpickler, n: i64) -> i64 {
+    if !up_need(u, n) {
+        return 0;
+    }
+    var w: i64 = 0;
+    var k: i64 = n - 1;
+    while k >= 0 {
+        w = (w << 8) | (u.b.get(u.pos + k) & 255);
+        k = k - 1;
+    }
+    u.pos = u.pos + n;
+    return w;
+}
+
+fn up_bytes_str(u: &mut Unpickler, n: i64) -> str {
+    if !up_need(u, n) {
+        return "";
+    }
+    var v: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        v.set(i, u.b.get(u.pos + i) & 255);
+        i = i + 1;
+    }
+    u.pos = u.pos + n;
+    return str_from_bytes(v);
+}
+
+// A text line (GLOBAL's module and name), without its newline.
+fn up_line(u: &mut Unpickler) -> str {
+    var e: i64 = u.pos;
+    while e < u.b.len() && u.b.get(e) != 10 {
+        e = e + 1;
+        if e - u.pos > 256 {
+            up_fail(u, "a GLOBAL line longer than 256 bytes");
+            return "";
+        }
+    }
+    if e >= u.b.len() {
+        up_fail(u, "truncated pickle in a GLOBAL line");
+        return "";
+    }
+    val s: str = up_bytes_str(u, e - u.pos);
+    u.pos = u.pos + 1;
+    return s;
+}
+
+fn pv(kind: i64) -> PkVal {
+    return PkVal { kind: kind, i: 0, f: 0.0, s: "", kids: Vec::new(), tensor: -1, dtype: "" };
+}
+
+fn up_push_new(f: &mut PtFile, u: &mut Unpickler, v: PkVal) {
+    if f.vals.len() >= 50000000 {
+        up_fail(u, "more than 50 million values");
+        return;
+    }
+    f.vals.push(v);
+    u.stack.push(f.vals.len() - 1);
+}
+
+fn up_pop(u: &mut Unpickler) -> i64 {
+    if str_len(u.err) > 0 {
+        return -1;
+    }
+    var floor: i64 = 0;
+    if u.marks.len() > 0 {
+        floor = u.marks.get(u.marks.len() - 1);
+    }
+    if u.stack.len() <= floor {
+        up_fail(u, "pickle stack underflow at byte " + int_to_str(u.pos));
+        return -1;
+    }
+    return u.stack.pop();
+}
+
+fn up_top(u: &mut Unpickler) -> i64 {
+    if str_len(u.err) > 0 {
+        return -1;
+    }
+    var floor: i64 = 0;
+    if u.marks.len() > 0 {
+        floor = u.marks.get(u.marks.len() - 1);
+    }
+    if u.stack.len() <= floor {
+        up_fail(u, "pickle stack underflow at byte " + int_to_str(u.pos));
+        return -1;
+    }
+    return u.stack.get(u.stack.len() - 1);
+}
+
+// The items above the last mark, the mark removed.
+fn up_pop_mark(u: &mut Unpickler) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if str_len(u.err) > 0 {
+        return out;
+    }
+    if u.marks.len() == 0 {
+        up_fail(u, "no MARK on the pickle stack at byte " + int_to_str(u.pos));
+        return out;
+    }
+    val m: i64 = u.marks.pop();
+    var i: i64 = m;
+    while i < u.stack.len() {
+        out.push(u.stack.get(i));
+        i = i + 1;
+    }
+    u.stack.truncate(m);
+    return out;
+}
+
+fn up_memo_put(u: &mut Unpickler, idx: i64) {
+    val top: i64 = up_top(u);
+    if top < 0 {
+        return;
+    }
+    if idx < 0 || idx > 10000000 {
+        up_fail(u, "memo index " + int_to_str(idx) + " out of range");
+        return;
+    }
+    while u.memo.len() <= idx {
+        u.memo.push(-1);
+    }
+    u.memo.set(idx, top);
+}
+
+fn up_memo_get(u: &mut Unpickler, idx: i64) {
+    if idx < 0 || idx >= u.memo.len() || u.memo.get(idx) < 0 {
+        up_fail(u, "memo index " + int_to_str(idx) + " was never put");
+        return;
+    }
+    u.stack.push(u.memo.get(idx));
+}
+
+fn up_tuple(f: &mut PtFile, u: &mut Unpickler, items: Vec<i64>) {
+    var t: PkVal = pv(PK_TUPLE);
+    t.kids = items;
+    up_push_new(f, u, t);
+}
+
+fn pk_kind(f: &PtFile, vi: i64) -> i64 {
+    if vi < 0 || vi >= f.vals.len() {
+        return -1;
+    }
+    return f.vals.get(vi).kind;
+}
+
+// Append items to the list at vi, or key/value pairs to the dict at vi.
+fn up_extend(f: &mut PtFile, u: &mut Unpickler, vi: i64, items: &Vec<i64>, dict: bool) {
+    if vi < 0 {
+        return;
+    }
+    var v: PkVal = f.vals.get(vi);
+    if dict {
+        if v.kind != PK_DICT {
+            up_fail(u, "SETITEM on a value that is not a dict");
+            return;
+        }
+        if items.len() % 2 != 0 {
+            up_fail(u, "SETITEMS with an odd number of items");
+            return;
+        }
+    } else if v.kind != PK_LIST {
+        up_fail(u, "APPEND on a value that is not a list");
+        return;
+    }
+    var i: i64 = 0;
+    while i < items.len() {
+        v.kids.push(items.get(i));
+        i = i + 1;
+    }
+    f.vals.set(vi, v);
+}
+
+fn pt_int_of(f: &PtFile, vi: i64, u: &mut Unpickler, what: str) -> i64 {
+    val k: i64 = pk_kind(f, vi);
+    if k != PK_INT && k != PK_BOOL {
+        up_fail(u, what + " is not an int");
+        return 0;
+    }
+    return f.vals.get(vi).i;
+}
+
+fn pt_ints_of(f: &PtFile, vi: i64, u: &mut Unpickler, what: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if pk_kind(f, vi) != PK_TUPLE {
+        up_fail(u, what + " is not a tuple");
+        return out;
+    }
+    val kids: Vec<i64> = f.vals.get(vi).kids;
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(pt_int_of(f, kids.get(i), u, what));
+        i = i + 1;
+    }
+    return out;
+}
+
+// REDUCE of an allowed callable on its argument tuple.
+fn up_reduce(f: &mut PtFile, u: &mut Unpickler, callable: i64, args: i64) {
+    if pk_kind(f, callable) != PK_GLOBAL {
+        up_fail(u, "REDUCE of a value that is not a global");
+        return;
+    }
+    if pk_kind(f, args) != PK_TUPLE {
+        up_fail(u, "REDUCE arguments that are not a tuple");
+        return;
+    }
+    val name: str = f.vals.get(callable).s;
+    val a: Vec<i64> = f.vals.get(args).kids;
+    if str_equal(name, "collections OrderedDict") {
+        if a.len() != 0 {
+            up_fail(u, "OrderedDict with arguments");
+            return;
+        }
+        up_push_new(f, u, pv(PK_DICT));
+        return;
+    }
+    if str_equal(name, "_codecs encode") {
+        // protocol 2 pickles bytes as _codecs.encode(text, 'latin1')
+        if a.len() != 2 || pk_kind(f, a.get(0)) != PK_STR || pk_kind(f, a.get(1)) != PK_STR || !(str_equal(f.vals.get(a.get(1)).s, "latin1") || str_equal(f.vals.get(a.get(1)).s, "latin-1")) {
+            up_fail(u, "_codecs.encode other than of a str to latin1");
+            return;
+        }
+        val bs: Vec<i64> = pt_latin1(f.vals.get(a.get(0)).s);
+        if bs.len() == 1 && bs.get(0) < 0 {
+            up_fail(u, "_codecs.encode of a character above U+00FF");
+            return;
+        }
+        var bv: PkVal = pv(PK_BYTES);
+        bv.s = str_from_bytes(bs);
+        up_push_new(f, u, bv);
+        return;
+    }
+    if str_equal(name, "torch._utils _rebuild_tensor_v2") {
+        if a.len() < 6 || a.len() > 7 {
+            up_fail(u, "_rebuild_tensor_v2 with " + int_to_str(a.len()) + " arguments");
+            return;
+        }
+        val st: i64 = a.get(0);
+        if pk_kind(f, st) != PK_STORAGE {
+            up_fail(u, "_rebuild_tensor_v2 of something that is not a storage");
+            return;
+        }
+        val sv: PkVal = f.vals.get(st);
+        val off: i64 = pt_int_of(f, a.get(1), u, "a storage offset");
+        val sizes: Vec<i64> = pt_ints_of(f, a.get(2), u, "a tensor size");
+        val strides: Vec<i64> = pt_ints_of(f, a.get(3), u, "a tensor stride");
+        if pk_kind(f, a.get(4)) != PK_BOOL {
+            up_fail(u, "requires_grad is not a bool");
+            return;
+        }
+        val rg: bool = f.vals.get(a.get(4)).i != 0;
+        if str_len(u.err) > 0 {
+            return;
+        }
+        if sizes.len() != strides.len() {
+            up_fail(u, "a tensor with " + int_to_str(sizes.len()) + " sizes and " + int_to_str(strides.len()) + " strides");
+            return;
+        }
+        // every element must lie in the storage
+        var last: i64 = off;
+        var empty: bool = false;
+        var d: i64 = 0;
+        while d < sizes.len() {
+            val n: i64 = sizes.get(d);
+            val s: i64 = strides.get(d);
+            if n < 0 || s < 0 || n > 0x7fffffff || s > 0x7fffffff {
+                up_fail(u, "a negative or huge size or stride");
+                return;
+            }
+            if n == 0 {
+                empty = true;
+            } else {
+                last = last + (n - 1) * s;
+            }
+            d = d + 1;
+        }
+        if off < 0 || (!empty && last >= sv.i) {
+            up_fail(u, "a tensor reaches element " + int_to_str(last) + " of a storage of " + int_to_str(sv.i));
+            return;
+        }
+        f.tensors.push(PtTensor { dtype: sv.dtype, key: sv.s, offset: off, sizes: sizes, strides: strides, requires_grad: rg, param: false, storage_numel: sv.i });
+        var t: PkVal = pv(PK_TENSOR);
+        t.tensor = f.tensors.len() - 1;
+        up_push_new(f, u, t);
+        return;
+    }
+    if str_equal(name, "torch._utils _rebuild_parameter") || str_equal(name, "torch._utils _rebuild_parameter_with_state") {
+        if a.len() < 3 || pk_kind(f, a.get(0)) != PK_TENSOR || pk_kind(f, a.get(1)) != PK_BOOL {
+            up_fail(u, "_rebuild_parameter of something that is not a tensor");
+            return;
+        }
+        var t: PtTensor = f.tensors.get(f.vals.get(a.get(0)).tensor);
+        t.param = true;
+        t.requires_grad = f.vals.get(a.get(1)).i != 0;
+        f.tensors.push(t);
+        var v: PkVal = pv(PK_TENSOR);
+        v.tensor = f.tensors.len() - 1;
+        up_push_new(f, u, v);
+        return;
+    }
+    up_fail(u, "refused call of '" + name + "'");
+}
+
+// Run the pickle `b`; the result is f.root.
+fn pt_unpickle_into(f: &mut PtFile, b: Vec<i64>) {
+    var u: Unpickler = Unpickler { b: b, pos: 0, stack: Vec::new(), marks: Vec::new(), memo: Vec::new(), err: "" };
+    var done: bool = false;
+    while !done && str_len(u.err) == 0 {
+        if u.pos >= u.b.len() {
+            up_fail(&mut u, "truncated pickle: no STOP");
+            break;
+        }
+        if u.stack.len() > 10000000 || u.marks.len() > 1000000 {
+            up_fail(&mut u, "pickle stack too deep");
+            break;
+        }
+        val op: i64 = u.b.get(u.pos) & 255;
+        val at: i64 = u.pos;
+        u.pos = u.pos + 1;
+        if op == 0x80 {
+            val proto: i64 = up_le(&mut u, 1);
+            if proto < 2 || proto > 5 {
+                up_fail(&mut u, "pickle protocol " + int_to_str(proto));
+            }
+        } else if op == 0x95 {
+            up_le(&mut u, 8);
+        } else if op == 46 {
+            // STOP
+            val r: i64 = up_pop(&mut u);
+            if str_len(u.err) == 0 {
+                f.root = r;
+            }
+            done = true;
+        } else if op == 99 {
+            // GLOBAL
+            val module: str = up_line(&mut u);
+            val name: str = up_line(&mut u);
+            val g: str = module + " " + name;
+            if str_len(u.err) == 0 && !pt_global_ok(g) {
+                up_fail(&mut u, "refused global '" + g + "'");
+            }
+            var v: PkVal = pv(PK_GLOBAL);
+            v.s = g;
+            up_push_new(f, &mut u, v);
+        } else if op == 0x93 {
+            // STACK_GLOBAL
+            val nm: i64 = up_pop(&mut u);
+            val md: i64 = up_pop(&mut u);
+            if pk_kind(f, nm) != PK_STR || pk_kind(f, md) != PK_STR {
+                up_fail(&mut u, "STACK_GLOBAL of values that are not strings");
+            } else {
+                val g: str = f.vals.get(md).s + " " + f.vals.get(nm).s;
+                if !pt_global_ok(g) {
+                    up_fail(&mut u, "refused global '" + g + "'");
+                }
+                var v: PkVal = pv(PK_GLOBAL);
+                v.s = g;
+                up_push_new(f, &mut u, v);
+            }
+        } else if op == 113 {
+            val mi: i64 = up_le(&mut u, 1);
+            up_memo_put(&mut u, mi);
+        } else if op == 114 {
+            val mi: i64 = up_le(&mut u, 4);
+            up_memo_put(&mut u, mi);
+        } else if op == 0x94 {
+            val mi: i64 = u.memo.len();
+            up_memo_put(&mut u, mi);
+        } else if op == 104 {
+            val mi: i64 = up_le(&mut u, 1);
+            up_memo_get(&mut u, mi);
+        } else if op == 106 {
+            val mi: i64 = up_le(&mut u, 4);
+            up_memo_get(&mut u, mi);
+        } else if op == 40 {
+            u.marks.push(u.stack.len());
+        } else if op == 41 {
+            up_tuple(f, &mut u, Vec::new());
+        } else if op == 116 {
+            val items: Vec<i64> = up_pop_mark(&mut u);
+            up_tuple(f, &mut u, items);
+        } else if op == 0x85 || op == 0x86 || op == 0x87 {
+            val n: i64 = op - 0x84;
+            var items: Vec<i64> = Vec::filled(n, 0);
+            var k: i64 = n - 1;
+            while k >= 0 {
+                items.set(k, up_pop(&mut u));
+                k = k - 1;
+            }
+            up_tuple(f, &mut u, items);
+        } else if op == 93 {
+            up_push_new(f, &mut u, pv(PK_LIST));
+        } else if op == 108 {
+            var l: PkVal = pv(PK_LIST);
+            l.kids = up_pop_mark(&mut u);
+            up_push_new(f, &mut u, l);
+        } else if op == 125 {
+            up_push_new(f, &mut u, pv(PK_DICT));
+        } else if op == 100 {
+            var dd: PkVal = pv(PK_DICT);
+            dd.kids = up_pop_mark(&mut u);
+            if dd.kids.len() % 2 != 0 {
+                up_fail(&mut u, "DICT with an odd number of items");
+            }
+            up_push_new(f, &mut u, dd);
+        } else if op == 97 {
+            val x: i64 = up_pop(&mut u);
+            var one: Vec<i64> = Vec::new();
+            one.push(x);
+            val tgt: i64 = up_top(&mut u);
+            up_extend(f, &mut u, tgt, &one, false);
+        } else if op == 101 {
+            val items: Vec<i64> = up_pop_mark(&mut u);
+            val tgt: i64 = up_top(&mut u);
+            up_extend(f, &mut u, tgt, &items, false);
+        } else if op == 115 {
+            val v: i64 = up_pop(&mut u);
+            val k: i64 = up_pop(&mut u);
+            var two: Vec<i64> = Vec::new();
+            two.push(k);
+            two.push(v);
+            val tgt: i64 = up_top(&mut u);
+            up_extend(f, &mut u, tgt, &two, true);
+        } else if op == 117 {
+            val items: Vec<i64> = up_pop_mark(&mut u);
+            val tgt: i64 = up_top(&mut u);
+            up_extend(f, &mut u, tgt, &items, true);
+        } else if op == 78 {
+            up_push_new(f, &mut u, pv(PK_NONE));
+        } else if op == 0x88 || op == 0x89 {
+            var bv: PkVal = pv(PK_BOOL);
+            if op == 0x88 {
+                bv.i = 1;
+            }
+            up_push_new(f, &mut u, bv);
+        } else if op == 74 || op == 75 || op == 77 {
+            var iv: PkVal = pv(PK_INT);
+            if op == 74 {
+                val w: i64 = up_le(&mut u, 4);
+                iv.i = pt_sext(w, 32);
+            } else if op == 75 {
+                iv.i = up_le(&mut u, 1);
+            } else {
+                iv.i = up_le(&mut u, 2);
+            }
+            up_push_new(f, &mut u, iv);
+        } else if op == 0x8a {
+            val n: i64 = up_le(&mut u, 1);
+            if n > 8 {
+                up_fail(&mut u, "an integer of " + int_to_str(n) + " bytes (more than 64 bits)");
+            } else {
+                var iv: PkVal = pv(PK_INT);
+                if n > 0 {
+                    iv.i = pt_sext(up_le(&mut u, n), 8 * n);
+                }
+                up_push_new(f, &mut u, iv);
+            }
+        } else if op == 71 {
+            // BINFLOAT: big-endian
+            if up_need(&mut u, 8) {
+                var w: i64 = 0;
+                var k: i64 = 0;
+                while k < 8 {
+                    w = pt_shl8(w) | (u.b.get(u.pos + k) & 255);
+                    k = k + 1;
+                }
+                u.pos = u.pos + 8;
+                var fv: PkVal = pv(PK_FLOAT);
+                fv.f = p_f64_from_bits(w);
+                up_push_new(f, &mut u, fv);
+            }
+        } else if op == 88 || op == 0x8c || op == 0x8d || op == 66 || op == 67 || op == 0x8e || op == 84 || op == 85 {
+            var lb: i64 = 4;
+            if op == 0x8c || op == 67 || op == 85 {
+                lb = 1;
+            } else if op == 0x8d || op == 0x8e {
+                lb = 8;
+            }
+            val n: i64 = up_le(&mut u, lb);
+            var sv: PkVal = pv(PK_STR);
+            if op == 66 || op == 67 || op == 0x8e {
+                sv.kind = PK_BYTES;
+            }
+            sv.s = up_bytes_str(&mut u, n);
+            up_push_new(f, &mut u, sv);
+        } else if op == 82 {
+            // REDUCE
+            val args: i64 = up_pop(&mut u);
+            val fn_v: i64 = up_pop(&mut u);
+            if str_len(u.err) == 0 {
+                up_reduce(f, &mut u, fn_v, args);
+            }
+        } else if op == 81 {
+            // BINPERSID: ('storage', torch.<T>Storage, key, location, numel)
+            val pid: i64 = up_pop(&mut u);
+            if pk_kind(f, pid) != PK_TUPLE || f.vals.get(pid).kids.len() != 5 {
+                up_fail(&mut u, "a persistent id that is not a storage tuple");
+            } else {
+                val k5: Vec<i64> = f.vals.get(pid).kids;
+                val tag: i64 = k5.get(0);
+                val cls: i64 = k5.get(1);
+                val key: i64 = k5.get(2);
+                val num: i64 = k5.get(4);
+                if pk_kind(f, tag) != PK_STR || !str_equal(f.vals.get(tag).s, "storage") || pk_kind(f, cls) != PK_GLOBAL || pk_kind(f, key) != PK_STR || pk_kind(f, num) != PK_INT {
+                    up_fail(&mut u, "a persistent id that is not a storage tuple");
+                } else {
+                    val dt: str = pt_storage_dtype(f.vals.get(cls).s);
+                    if str_len(dt) == 0 {
+                        up_fail(&mut u, "a storage of type '" + f.vals.get(cls).s + "'");
+                    } else {
+                        var st: PkVal = pv(PK_STORAGE);
+                        st.s = f.vals.get(key).s;
+                        st.i = f.vals.get(num).i;
+                        st.dtype = dt;
+                        if st.i < 0 {
+                            up_fail(&mut u, "a storage of negative size");
+                        }
+                        up_push_new(f, &mut u, st);
+                    }
+                }
+            }
+        } else if op == 98 {
+            // BUILD: only an OrderedDict's attributes (state_dict's _metadata)
+            val state: i64 = up_pop(&mut u);
+            val target: i64 = up_top(&mut u);
+            if str_len(u.err) == 0 && (pk_kind(f, target) != PK_DICT || pk_kind(f, state) != PK_DICT) {
+                up_fail(&mut u, "BUILD on a value that is not a dict");
+            }
+        } else if op == 48 {
+            up_pop(&mut u);
+        } else if op == 49 {
+            up_pop_mark(&mut u);
+        } else if op == 50 {
+            val t: i64 = up_top(&mut u);
+            if t >= 0 {
+                u.stack.push(t);
+            }
+        } else {
+            up_fail(&mut u, "refused pickle opcode 0x" + pt_hex2(op) + " at byte " + int_to_str(at));
+        }
+    }
+    if str_len(u.err) > 0 {
+        f.ok = false;
+        f.err = "torch_pt: " + u.err;
+    }
+}
+
+// The latin-1 bytes of a UTF-8 string ([-1] when a character is above
+// U+00FF or the UTF-8 is malformed).
+fn pt_latin1(s: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var bad: Vec<i64> = Vec::new();
+    bad.push(-1);
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i < n {
+        val c: i64 = str_byte_at(s, i) & 255;
+        if c < 128 {
+            out.push(c);
+            i = i + 1;
+        } else if c >= 0xC2 && c <= 0xC3 && i + 1 < n {
+            val c2: i64 = str_byte_at(s, i + 1) & 255;
+            if (c2 & 0xC0) != 0x80 {
+                return bad;
+            }
+            out.push(((c & 31) << 6) | (c2 & 63));
+            i = i + 2;
+        } else {
+            return bad;
+        }
+    }
+    return out;
+}
+
+@wrapping
+fn pt_shl8(w: i64) -> i64 {
+    return w << 8;
+}
+
+@wrapping
+fn pt_sext(w: i64, bits: i64) -> i64 {
+    if bits >= 64 {
+        return w;
+    }
+    val sh: i64 = 64 - bits;
+    return (w << sh) >> sh;
+}
+
+fn pt_hex2(b: i64) -> str {
+    val h: str = "0123456789abcdef";
+    return str_slice(h, (b >> 4) & 15, ((b >> 4) & 15) + 1) + str_slice(h, b & 15, (b & 15) + 1);
+}
+
+fn pt_empty() -> PtFile {
+    return PtFile { ok: true, err: "", root: -1, vals: Vec::new(), tensors: Vec::new(), storage_keys: Vec::new(), storage_bytes: Vec::new(), prefix: "" };
+}
+
+fn pt_fail(msg: str) -> PtFile {
+    var f: PtFile = pt_empty();
+    f.ok = false;
+    f.err = "torch_pt: " + msg;
+    return f;
+}
+
+/// Read a pickle that torch.save could have written (no zip, no storages
+/// read; tensors keep their storage keys). For tests and fuzzing.
+pub fn pt_unpickle(b: Vec<i64>) -> PtFile {
+    var f: PtFile = pt_empty();
+    pt_unpickle_into(&mut f, b);
+    return f;
+}
+
+/// Read a torch.save zip held in memory.
+pub fn pt_parse(bytes: Vec<i64>) -> PtFile {
+    val z: ZipArchive = zip_open(bytes.clone());
+    if !z.ok {
+        if bytes.len() >= 2 && bytes.get(0) == 128 {
+            return pt_fail("a legacy (not zip) torch.save file, which this reader does not read");
+        }
+        return pt_fail(z.err);
+    }
+    val names: Vec<str> = zip_names(&z);
+    var pkl: str = "";
+    var i: i64 = 0;
+    while i < names.len() {
+        val n: str = names.get(i);
+        if str_ends_with(n, "/data.pkl") || str_equal(n, "data.pkl") {
+            if str_len(pkl) == 0 || str_len(n) < str_len(pkl) {
+                pkl = n;
+            }
+        }
+        i = i + 1;
+    }
+    if str_len(pkl) == 0 {
+        return pt_fail("no data.pkl in the archive");
+    }
+    val prefix: str = str_slice(pkl, 0, str_len(pkl) - 8);
+    val bo: i64 = zip_find(&z, prefix + "byteorder");
+    if bo >= 0 {
+        val bd: ZipData = zip_read(&bytes, &z, bo);
+        if !bd.ok {
+            return pt_fail(bd.err);
+        }
+        if !str_equal(str_from_bytes(bd.data), "little") {
+            return pt_fail("byte order '" + str_from_bytes(bd.data) + "' is not little");
+        }
+    }
+    val pd: ZipData = zip_read_name(&bytes, &z, pkl);
+    if !pd.ok {
+        return pt_fail(pd.err);
+    }
+    var f: PtFile = pt_empty();
+    f.prefix = prefix;
+    pt_unpickle_into(&mut f, pd.data);
+    if !f.ok {
+        return f;
+    }
+    // every storage the tensors use, read once and checked against its size
+    i = 0;
+    while i < f.tensors.len() {
+        val t: PtTensor = f.tensors.get(i);
+        var have: bool = false;
+        var k: i64 = 0;
+        while k < f.storage_keys.len() {
+            if str_equal(f.storage_keys.get(k), t.key) {
+                have = true;
+            }
+            k = k + 1;
+        }
+        if !have {
+            val sd: ZipData = zip_read_name(&bytes, &z, prefix + "data/" + t.key);
+            if !sd.ok {
+                return pt_fail("storage " + t.key + ": " + sd.err);
+            }
+            val want: i64 = t.storage_numel * pt_dtype_size(t.dtype);
+            if sd.data.len() != want {
+                return pt_fail("storage " + t.key + " has " + int_to_str(sd.data.len()) + " bytes, its " + int_to_str(t.storage_numel) + " " + t.dtype + " elements take " + int_to_str(want));
+            }
+            f.storage_keys.push(t.key);
+            f.storage_bytes.push(sd.data);
+        }
+        i = i + 1;
+    }
+    return f;
+}
+
+/// Read the torch.save file at `path`.
+pub fn pt_load(path: str) -> PtFile {
+    if !fs_exists(path) {
+        return pt_fail("cannot read " + path);
+    }
+    return pt_parse(fs_read_bytes(path));
+}
+
+// ─── Values ─────────────────────────────────────────────────────────────
+
+/// The keys of a dict value (indices of `vals`), in order.
+pub fn pt_dict_keys(f: &PtFile, vi: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if pk_kind(f, vi) != PK_DICT {
+        return out;
+    }
+    val kids: Vec<i64> = f.vals.get(vi).kids;
+    var i: i64 = 0;
+    while i + 1 < kids.len() {
+        out.push(kids.get(i));
+        i = i + 2;
+    }
+    return out;
+}
+
+/// The value of a str key of a dict, -1 when it is missing.
+pub fn pt_dict_get(f: &PtFile, vi: i64, key: str) -> i64 {
+    if pk_kind(f, vi) != PK_DICT {
+        return -1;
+    }
+    val kids: Vec<i64> = f.vals.get(vi).kids;
+    var i: i64 = 0;
+    while i + 1 < kids.len() {
+        val k: i64 = kids.get(i);
+        if pk_kind(f, k) == PK_STR && str_equal(f.vals.get(k).s, key) {
+            return kids.get(i + 1);
+        }
+        i = i + 2;
+    }
+    return -1;
+}
+
+/// The (name, tensor index) pairs of a state_dict-like dict, nested dicts
+/// flattened with "." (`model.0.weight`): names in `names`, tensors
+/// returned.
+pub fn pt_named_tensors(f: &PtFile, vi: i64, prefix: str, names: &mut Vec<str>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    pt_named_into(f, vi, prefix, names, &mut out, 0);
+    return out;
+}
+
+fn pt_named_into(f: &PtFile, vi: i64, prefix: str, names: &mut Vec<str>, out: &mut Vec<i64>, depth: i64) {
+    if depth > 100 || pk_kind(f, vi) != PK_DICT {
+        return;
+    }
+    val kids: Vec<i64> = f.vals.get(vi).kids;
+    var i: i64 = 0;
+    while i + 1 < kids.len() {
+        val k: i64 = kids.get(i);
+        val v: i64 = kids.get(i + 1);
+        var kn: str = "";
+        if pk_kind(f, k) == PK_STR {
+            kn = f.vals.get(k).s;
+        } else if pk_kind(f, k) == PK_INT {
+            kn = int_to_str(f.vals.get(k).i);
+        }
+        var full: str = kn;
+        if str_len(prefix) > 0 {
+            full = prefix + "." + kn;
+        }
+        if pk_kind(f, v) == PK_TENSOR {
+            names.push(full);
+            out.push(f.vals.get(v).tensor);
+        } else if pk_kind(f, v) == PK_DICT {
+            pt_named_into(f, v, full, names, out, depth + 1);
+        }
+        i = i + 2;
+    }
+}
+
+fn pt_hex(s: str) -> str {
+    val h: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val b: i64 = str_byte_at(s, i) & 255;
+        sb.append_str(str_slice(h, b / 16, b / 16 + 1));
+        sb.append_str(str_slice(h, b % 16, b % 16 + 1));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+/// 16 lowercase hex digits of a word.
+pub fn pt_hex64(b: i64) -> str {
+    val h: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var k: i64 = 60;
+    while k >= 0 {
+        val d: i64 = (b >> k) & 15;
+        sb.append_str(str_slice(h, d, d + 1));
+        k = k - 4;
+    }
+    return sb.to_str();
+}
+
+fn pt_ints_text(v: &Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str(int_to_str(v.get(i)));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+/// A tensor as text: `t:<dtype>:<sizes>:<strides>:<offset>:<rg>`, with `P`
+/// in front for a Parameter.
+pub fn pt_tensor_text(t: &PtTensor) -> str {
+    var rg: str = "0";
+    if t.requires_grad {
+        rg = "1";
+    }
+    var s: str = "t:" + t.dtype + ":" + pt_ints_text(&t.sizes) + ":" + pt_ints_text(&t.strides) + ":" + int_to_str(t.offset) + ":" + rg;
+    if t.param {
+        s = "P" + s;
+    }
+    return s;
+}
+
+fn pt_text_into(f: &PtFile, vi: i64, sb: &mut StringBuilder, order: &mut Vec<i64>, depth: i64, budget: &mut i64) {
+    *budget = *budget - 1;
+    if depth > 1000 || *budget < 0 {
+        sb.append_str("...");
+        return;
+    }
+    val v: PkVal = f.vals.get(vi);
+    val k: i64 = v.kind;
+    if k == PK_NONE {
+        sb.append_str("N");
+    } else if k == PK_BOOL {
+        if v.i != 0 {
+            sb.append_str("T");
+        } else {
+            sb.append_str("F");
+        }
+    } else if k == PK_INT {
+        sb.append_str("i:" + int_to_str(v.i));
+    } else if k == PK_FLOAT {
+        sb.append_str("f:" + pt_hex64(p_f64_to_bits(v.f)));
+    } else if k == PK_STR {
+        sb.append_str("s:" + pt_hex(v.s));
+    } else if k == PK_BYTES {
+        sb.append_str("b:" + pt_hex(v.s));
+    } else if k == PK_TUPLE || k == PK_LIST {
+        if k == PK_TUPLE {
+            sb.append_str("(");
+        } else {
+            sb.append_str("[");
+        }
+        var i: i64 = 0;
+        while i < v.kids.len() {
+            if i > 0 {
+                sb.append_str(",");
+            }
+            pt_text_into(f, v.kids.get(i), sb, order, depth + 1, budget);
+            i = i + 1;
+        }
+        if k == PK_TUPLE {
+            sb.append_str(")");
+        } else {
+            sb.append_str("]");
+        }
+    } else if k == PK_DICT {
+        sb.append_str("{");
+        var i: i64 = 0;
+        while i + 1 < v.kids.len() {
+            if i > 0 {
+                sb.append_str(",");
+            }
+            pt_text_into(f, v.kids.get(i), sb, order, depth + 1, budget);
+            sb.append_str(":");
+            pt_text_into(f, v.kids.get(i + 1), sb, order, depth + 1, budget);
+            i = i + 2;
+        }
+        sb.append_str("}");
+    } else if k == PK_TENSOR {
+        order.push(v.tensor);
+        sb.append_str(pt_tensor_text(&f.tensors.get(v.tensor)));
+    } else if k == PK_GLOBAL {
+        sb.append_str("g:" + v.s);
+    } else {
+        sb.append_str("storage:" + v.s);
+    }
+}
+
+/// A value as text (see the module comment of tests/ml/oracle/gen_torch_pt.py);
+/// the tensors met, in order, are added to `order`.
+pub fn pt_value_text(f: &PtFile, vi: i64, order: &mut Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    if vi < 0 || vi >= f.vals.len() {
+        return "";
+    }
+    var budget: i64 = 10000000;
+    pt_text_into(f, vi, &mut sb, order, 0, &mut budget);
+    return sb.to_str();
+}
+
+// ─── Tensor values ──────────────────────────────────────────────────────
+
+/// The number of elements of a tensor.
+pub fn pt_numel(t: &PtTensor) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < t.sizes.len() {
+        n = n * t.sizes.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+@wrapping
+fn pt_le(b: &Vec<i64>, o: i64, n: i64) -> i64 {
+    var w: i64 = 0;
+    var k: i64 = n - 1;
+    while k >= 0 {
+        w = (w << 8) | (b.get(o + k) & 255);
+        k = k - 1;
+    }
+    return w;
+}
+
+fn pt_is_float(dt: str) -> bool {
+    return str_starts_with(dt, "float") || str_equal(dt, "bfloat16") || str_starts_with(dt, "complex");
+}
+
+/// The values of tensor `ti` in row-major order as 64-bit words: floats
+/// as f64 bits (f32, f16, bf16 widened exactly), complex as two such words
+/// (real, imaginary), integers as i64, bools 0 or 1. Empty when its
+/// storage was not read.
+pub fn pt_tensor_words(f: &PtFile, ti: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if ti < 0 || ti >= f.tensors.len() {
+        return out;
+    }
+    val t: PtTensor = f.tensors.get(ti);
+    var si: i64 = -1;
+    var k: i64 = 0;
+    while k < f.storage_keys.len() {
+        if str_equal(f.storage_keys.get(k), t.key) {
+            si = k;
+        }
+        k = k + 1;
+    }
+    if si < 0 {
+        return out;
+    }
+    val b: Vec<i64> = f.storage_bytes.get(si);
+    val es: i64 = pt_dtype_size(t.dtype);
+    val n: i64 = pt_numel(&t);
+    val nd: i64 = t.sizes.len();
+    var idx: Vec<i64> = Vec::filled(nd, 0);
+    var e: i64 = 0;
+    while e < n {
+        var off: i64 = t.offset;
+        var d: i64 = 0;
+        while d < nd {
+            off = off + idx.get(d) * t.strides.get(d);
+            d = d + 1;
+        }
+        val o: i64 = off * es;
+        val dt: str = t.dtype;
+        if str_equal(dt, "float32") {
+            out.push(st_f32_to_f64_bits(pt_le(&b, o, 4), false));
+        } else if str_equal(dt, "float64") {
+            out.push(pt_le(&b, o, 8));
+        } else if str_equal(dt, "float16") {
+            out.push(st_f32_to_f64_bits(st_f16_to_f32_bits(pt_le(&b, o, 2)), false));
+        } else if str_equal(dt, "bfloat16") {
+            out.push(st_f32_to_f64_bits(st_bf16_to_f32_bits(pt_le(&b, o, 2)), false));
+        } else if str_equal(dt, "complex64") {
+            out.push(st_f32_to_f64_bits(pt_le(&b, o, 4), false));
+            out.push(st_f32_to_f64_bits(pt_le(&b, o + 4, 4), false));
+        } else if str_equal(dt, "complex128") {
+            out.push(pt_le(&b, o, 8));
+            out.push(pt_le(&b, o + 8, 8));
+        } else if str_equal(dt, "int64") {
+            out.push(pt_le(&b, o, 8));
+        } else if str_equal(dt, "int32") {
+            out.push(pt_sext(pt_le(&b, o, 4), 32));
+        } else if str_equal(dt, "int16") {
+            out.push(pt_sext(pt_le(&b, o, 2), 16));
+        } else if str_equal(dt, "int8") {
+            out.push(pt_sext(pt_le(&b, o, 1), 8));
+        } else if str_equal(dt, "bool") {
+            if pt_le(&b, o, 1) != 0 {
+                out.push(1);
+            } else {
+                out.push(0);
+            }
+        } else {
+            out.push(pt_le(&b, o, 1));
+        }
+        // the next index, last dimension fastest
+        d = nd - 1;
+        while d >= 0 {
+            idx.set(d, idx.get(d) + 1);
+            if idx.get(d) < t.sizes.get(d) {
+                break;
+            }
+            idx.set(d, 0);
+            d = d - 1;
+        }
+        e = e + 1;
+    }
+    return out;
+}
+
+/// The values of tensor `ti` as f64 in row-major order (integers and
+/// bools converted; complex: real and imaginary parts interleaved).
+pub fn pt_tensor_f64(f: &PtFile, ti: i64) -> Vec<f64> {
+    val w: Vec<i64> = pt_tensor_words(f, ti);
+    var out: Vec<f64> = Vec::filled(w.len(), 0.0);
+    if ti < 0 || ti >= f.tensors.len() {
+        return out;
+    }
+    val fl: bool = pt_is_float(f.tensors.get(ti).dtype);
+    var i: i64 = 0;
+    while i < w.len() {
+        if fl {
+            out.set(i, p_f64_from_bits(w.get(i)));
+        } else {
+            out.set(i, w.get(i) as f64);
+        }
+        i = i + 1;
+    }
+    return out;
+}

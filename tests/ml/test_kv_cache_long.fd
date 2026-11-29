@@ -1,0 +1,112 @@
+// AI38: a context of 32,768 positions in a paged cache sized from the
+// region's budget (`region kv_cache kc with budget(65536) window(256)`):
+// one layer, one head of 4, blocks of 16 positions, a window of 256. The
+// pool's storage is allocated once (budget / block bytes = 64 blocks,
+// 65,536 bytes) and at most ceil(256 / 16) + 1 = 17 blocks are ever in use;
+// every 4,096 positions the windowed attention read from the cache equals
+// the attention over the same rows computed without it, and the full
+// attention over all rows masked to the window, bit for bit.
+use ml_oracle;
+use kv_cache;
+
+// the key and value rows of a position (exact small fractions)
+fn krow(pos: i64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 4 {
+        v.push((((pos * 7 + i * 3) % 29) as f64) / 16.0 - 0.875);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn vrow(pos: i64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 4 {
+        v.push((((pos * 5 + i * 11) % 31) as f64) / 8.0 - 2.0);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn rows(from: i64, to: i64, keys: bool) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var p: i64 = from;
+    while p <= to {
+        if keys {
+            out.extend(krow(p));
+        } else {
+            out.extend(vrow(p));
+        }
+        p = p + 1;
+    }
+    return out;
+}
+
+fn same_bits(a: &Vec<f64>, b: &Vec<f64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if p_f64_to_bits(a.get(i)) != p_f64_to_bits(b.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("kv_cache_long");
+    val budget: i64 = 65536;
+    val window: i64 = 256;
+    val n: i64 = 32768;
+    region kv_cache kc with budget(65536) window(256) {
+        var pool: KvPool = kvp_new_budget(budget, 1, 1, 4, 16, window);
+        var s: KvSeq = kvp_seq_new(0);
+        var pos: i64 = 0;
+        while pos < n {
+            if !kvp_reserve(&mut pool, &mut s, 1) {
+                panic("the pool is full at position " + int_to_str(pos));
+            }
+            kvp_write(&mut pool, &s, 0, pos, &krow(pos), &vrow(pos));
+            if (pos + 1) % 4096 == 0 || pos == 1000 {
+                val q: Vec<f64> = vrow(pos + 3);
+                val got: Vec<f64> = kvp_attend(&pool, &s, 0, &q, pos);
+                val lo: i64 = kv_window_start(pos, window);
+                val nocache: Vec<f64> = kv_attention(&q, &rows(lo, pos, true), &rows(lo, pos, false), pos - lo + 1, 1, 4, 0);
+                if same_bits(&got, &nocache) {
+                    mlo_ok(&mut r);
+                } else {
+                    mlo_bad(&mut r, "pos" + int_to_str(pos) + "/no_cache", "differs", "the same bits");
+                }
+                if pos == 1000 || pos == 4095 {
+                    // every row from 0, the rows before the window masked
+                    val full: Vec<f64> = kv_attention(&q, &rows(0, pos, true), &rows(0, pos, false), pos + 1, 1, 4, lo);
+                    if same_bits(&got, &full) {
+                        mlo_ok(&mut r);
+                    } else {
+                        mlo_bad(&mut r, "pos" + int_to_str(pos) + "/full_masked", "differs", "the same bits");
+                    }
+                }
+            }
+            pos = pos + 1;
+        }
+        val bb: i64 = kvp_block_bytes(1, 1, 4, 16);
+        println("positions " + int_to_str(s.len) + ", held " + int_to_str(s.first) + ".." + int_to_str(s.len - 1));
+        println("pool " + int_to_str(kvp_bytes(&pool)) + " bytes (" + int_to_str(pool.num_blocks) + " blocks of " + int_to_str(bb) + "), peak in use " + int_to_str(kvp_peak_blocks(&pool) * bb) + " bytes, budget " + int_to_str(budget));
+        mlo_check_int(&mut r, "positions", s.len, n);
+        if kvp_bytes(&pool) <= budget {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, "pool_within_budget", int_to_str(kvp_bytes(&pool)), "<= " + int_to_str(budget));
+        }
+        mlo_check_int(&mut r, "peak_blocks", kvp_peak_blocks(&pool), 17);
+        mlo_check_int(&mut r, "held_positions", s.len - s.first, window);
+        kvp_free_seq(&mut pool, &mut s);
+        mlo_check_int(&mut r, "freed", kvp_blocks_used(&pool), 0);
+    }
+    return mlo_finish(&r);
+}

@@ -1,0 +1,163 @@
+// EV2: `errdefer { .. }` runs only when the function leaves through an
+// error: a `?` passing an Err or a None up, or a `return` of one (a literal
+// or a value that holds one, checked when the function returns). A normal
+// return runs the `defer` blocks only. All deferred blocks run in reverse
+// order of their statements; an errdefer whose statement did not run (in a
+// branch not taken) does not run either.
+// Expected output:
+// --- ok path
+// work 3
+// defer 3
+// got 10
+// --- ? path
+// work 1
+// errdefer 1
+// defer 1
+// err bad
+// --- return Err literal
+// errdefer 3
+// err three
+// --- return a variable holding Err
+// errdefer 4
+// err four
+// --- return a variable holding Ok
+// ok 4
+// --- Option None through ?
+// errdefer opt
+// none
+// --- branch not taken
+// branch defer
+// err small
+// --- order
+// errdefer b
+// defer a
+// errdefer a
+// err order
+
+fn check(v: i64) -> Result<i64, str> {
+    if v < 0 {
+        return Result::Err("bad");
+    }
+    return Result::Ok(v * 10);
+}
+
+fn job(v: i64) -> Result<i64, str> {
+    println("work " + int_to_str(v));
+    defer {
+        println("defer " + int_to_str(v));
+    }
+    errdefer {
+        println("errdefer " + int_to_str(v));
+    }
+    val r: i64 = check(v - 2)?;
+    return Result::Ok(r);
+}
+
+fn lit_err() -> Result<i64, str> {
+    errdefer {
+        println("errdefer 3");
+    }
+    return Result::Err("three");
+}
+
+fn var_result(fail: bool) -> Result<i64, str> {
+    errdefer {
+        println("errdefer 4");
+    }
+    var r: Result<i64, str> = Result::Ok(4);
+    if fail {
+        r = Result::Err("four");
+    }
+    return r;
+}
+
+fn first_pos(v: Vec<i64>) -> Option<i64> {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) > 0 {
+            return Option::Some(v.get(i));
+        }
+        i = i + 1;
+    }
+    return Option::None;
+}
+
+fn opt_job(v: Vec<i64>) -> Option<i64> {
+    errdefer {
+        println("errdefer opt");
+    }
+    val p: i64 = first_pos(v)?;
+    return Option::Some(p);
+}
+
+fn branch(x: i64) -> Result<i64, str> {
+    if x > 100 {
+        errdefer {
+            println("never");
+        }
+    }
+    defer {
+        println("branch defer");
+    }
+    return Result::Err("small");
+}
+
+fn order() -> Result<i64, str> {
+    errdefer {
+        println("errdefer a");
+    }
+    defer {
+        println("defer a");
+    }
+    errdefer {
+        println("errdefer b");
+    }
+    return Result::Err("order");
+}
+
+fn show(r: Result<i64, str>) {
+    match r {
+        Result::Ok(n) => {
+            println("got " + int_to_str(n));
+        }
+        Result::Err(e) => {
+            println("err " + e);
+        }
+    }
+}
+
+fn main() -> i64 {
+    println("--- ok path");
+    show(job(3));
+    println("--- ? path");
+    show(job(1));
+    println("--- return Err literal");
+    show(lit_err());
+    println("--- return a variable holding Err");
+    show(var_result(true));
+    println("--- return a variable holding Ok");
+    match var_result(false) {
+        Result::Ok(n) => {
+            println("ok " + int_to_str(n));
+        }
+        Result::Err(e) => {
+            println("err " + e);
+        }
+    }
+    println("--- Option None through ?");
+    var neg: Vec<i64> = Vec::new();
+    neg.push(0 - 1);
+    match opt_job(neg) {
+        Option::Some(p) => {
+            println("some " + int_to_str(p));
+        }
+        Option::None => {
+            println("none");
+        }
+    }
+    println("--- branch not taken");
+    show(branch(3));
+    println("--- order");
+    show(order());
+    return 0;
+}

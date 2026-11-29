@@ -16,6 +16,7 @@
 //   ark lock                  Write ark.lock: git commits, path-pact hashes
 //   ark audit [--files]       What a build pulls in, checked against ark.lock
 //   ark update [name]         Newest commits, installed and locked
+//   ark approve <name>|--all  Accept the effects a pact has now (EV21)
 //
 // `use <name>` finds an installed pact in ark_modules/ (compiler.fd
 // ark_push_candidates): <name>.fd, <name>/mod.fd, <name>/lib.fd,
@@ -829,6 +830,13 @@ fn lock_save_to(path: str, title: str, entries: Vec<LockEntry>) -> void {
         if e.features.len() > 0 {
             out = out + "features = " + ark_toml_list(e.features) + "\n";
         }
+        // EV21: the effects approved for the pact (ark_effect_gate)
+        if path == LOCK_FILE || str_ends_with(path, "/" + LOCK_FILE) {
+            var eff: ArkGitOut = ark_cap_snap_get(g_ark_lock_effects, e.name);
+            if eff.ok {
+                out = out + "effects = " + ark_toml_list(ark_split_list(eff.out)) + "\n";
+            }
+        }
         out = out + "\n";
         i = i + 1;
     }
@@ -919,6 +927,8 @@ fn lock_load_from(path: str) -> Vec<LockEntry> {
             dev = str_trim(t.value) == "true";
         } else if t.key == "features" {
             feats = ark_toml_array(t.value);
+        } else if t.key == "effects" && have && (path == LOCK_FILE || str_ends_with(path, "/" + LOCK_FILE)) {
+            ark_effects_set(name, ark_join_list(ark_sorted(ark_toml_array(t.value))));
         }
         i = i + 1;
     }
@@ -3410,6 +3420,11 @@ fn ark_install_all_dev(update: bool, only: str, with_dev: bool) -> i64 {
     if ark_cap_check(ark_units(m, lock_load())) > 0 {
         return 1;
     }
+    // EV21: no pact gains an effect ark.lock does not record for it
+    var no_approve: Vec<str> = Vec::new();
+    if ark_effect_gate(ark_units(m, lock_load()), no_approve, true) > 0 {
+        return 1;
+    }
     return 0;
 }
 
@@ -4035,6 +4050,9 @@ fn ark_cmd_audit(args: Vec<str>) -> i64 {
         i = i + 1;
     }
     var cap_bad: i64 = ark_cap_check(units);
+    // EV21: the effects of each pact against ark.lock's record
+    var no_approve: Vec<str> = Vec::new();
+    cap_bad = cap_bad + ark_effect_gate(units, no_approve, false);
     if cap_bad > 0 {
         print("\n" + int_to_str(cap_bad) + " pact(s) use capabilities ark.toml does not grant them\n");
         problems = problems + cap_bad;
@@ -4741,6 +4759,285 @@ fn ark_cmd_publish(args: Vec<str>) -> i64 {
     return 0;
 }
 
+// --- EV21: the effects of each pact, locked ------------------------------------
+// ark.lock records, for each pact, the effects its code has: `effects =
+// ["IO", "Net"]` in its [[pact]] block. Net (sockets, HTTP, DNS, TLS), IO
+// (files, directories, the environment, printing), Spawn (processes,
+// threads, `spawn`) and FFI (C functions, `link`): what a supply-chain
+// attack adds to a package (a JSON library that starts opening sockets).
+// They are found by a scan of the pact's .fd files with comments left out
+// (ark_effect_rules). The first lock records what each pact has. After
+// that, `ark install`, `ark update`, `ark build`, `ark test` and `ark
+// audit` fail when a pact has an effect its record lacks, naming the file
+// and the text, until a person runs `ark approve <name>` (or --all),
+// which records the effects the pact has now. A pact that loses an effect
+// has its record narrowed at the next install.
+
+/// `pact<TAB>Eff,Eff`: the effects ark.lock records (lock_load_from).
+var g_ark_lock_effects: Vec<str> = Vec::new();
+
+fn ark_effects_set(name: str, joined: str) {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < g_ark_lock_effects.len() {
+        var f: Vec<str> = str_split(g_ark_lock_effects[i], "\t");
+        if f[0] != name {
+            out.push(g_ark_lock_effects[i]);
+        }
+        i = i + 1;
+    }
+    out.push(name + "\t" + joined);
+    g_ark_lock_effects = out;
+}
+
+fn ark_join_list(v: Vec<str>) -> str {
+    var out: str = "";
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            out = out + ",";
+        }
+        out = out + str_trim(v[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ark_split_list(s: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var parts: Vec<str> = str_split(s, ",");
+    var i: i64 = 0;
+    while i < parts.len() {
+        if str_len(str_trim(parts[i])) > 0 {
+            out.push(str_trim(parts[i]));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The scan's rules: `effect<TAB>text that shows it`.
+fn ark_effect_rules() -> Vec<str> {
+    var r: Vec<str> = Vec::new();
+    r.push("Net\tp_socket");
+    r.push("Net\tp_tcp_");
+    r.push("Net\tp_udp_");
+    r.push("Net\tp_http_");
+    r.push("Net\tp_dns_");
+    r.push("Net\tp_tls_");
+    r.push("Net\tp_net_");
+    r.push("Net\tuse net");
+    r.push("Net\tuse http");
+    r.push("Net\tuse ws");
+    r.push("Net\tuse dns");
+    r.push("Net\tuse tls");
+    r.push("IO\tp_file_");
+    r.push("IO\tp_dir_");
+    r.push("IO\tp_mkdir");
+    r.push("IO\tp_rmdir");
+    r.push("IO\tp_rename");
+    r.push("IO\tp_remove");
+    r.push("IO\tread_file(");
+    r.push("IO\twrite_file(");
+    r.push("IO\tfs_");
+    r.push("IO\tuse fs");
+    r.push("IO\tuse file");
+    r.push("IO\tuse mmap");
+    r.push("IO\tp_getenv");
+    r.push("IO\tenv_var(");
+    r.push("IO\tp_print");
+    r.push("IO\tprint(");
+    r.push("IO\tprintln(");
+    r.push("IO\teprint");
+    r.push("IO\tp_read_line");
+    r.push("IO\tp_read_stdin");
+    r.push("Spawn\tp_system(");
+    r.push("Spawn\tp_process_");
+    r.push("Spawn\tp_spawn");
+    r.push("Spawn\tp_thread_spawn");
+    r.push("Spawn\tspawn ");
+    r.push("Spawn\tuse process");
+    r.push("FFI\textern ");
+    r.push("FFI\tlink \"");
+    r.push("FFI\tp_dl_");
+    r.push("FFI\tasm!");
+    return r;
+}
+
+/// `src` without its comments (`//` to the end of the line, outside a
+/// string): what the effect scan reads.
+fn ark_strip_comments(src: str) -> str {
+    var out: str = "";
+    var lines: Vec<str> = str_split(src, "\n");
+    var li: i64 = 0;
+    while li < lines.len() {
+        var line: str = lines[li];
+        var in_str: bool = false;
+        var cut: i64 = str_len(line);
+        var k: i64 = 0;
+        while k < str_len(line) {
+            var c: i64 = str_byte_at(line, k);
+            if c == 92 && in_str {
+                k = k + 1;
+            } else if c == 34 {
+                in_str = !in_str;
+            } else if !in_str && c == 47 && k + 1 < str_len(line) && str_byte_at(line, k + 1) == 47 {
+                cut = k;
+                k = str_len(line);
+            }
+            k = k + 1;
+        }
+        out = out + str_slice(line, 0, cut) + "\n";
+        li = li + 1;
+    }
+    return out;
+}
+
+/// The effects of the pact installed at `dest` (each once, with where it
+/// was first seen).
+fn ark_pact_effects(dest: str) -> ArkCaps {
+    var names: Vec<str> = Vec::new();
+    var why: Vec<str> = Vec::new();
+    var rules: Vec<str> = ark_effect_rules();
+    var files: Vec<str> = ark_pact_files(dest);
+    var fi: i64 = 0;
+    while fi < files.len() {
+        var f: str = files[fi];
+        fi = fi + 1;
+        var src: str = "";
+        match read_file(f) {
+            Option::Some(c) => {
+                src = ark_strip_comments(c);
+            }
+            Option::None => {
+            }
+        }
+        var ri: i64 = 0;
+        while ri < rules.len() {
+            var rule: Vec<str> = str_split(rules[ri], "\t");
+            ri = ri + 1;
+            if !ark_has(names, rule[0]) && str_contains(src, rule[1]) {
+                names.push(rule[0]);
+                why.push(f + " (" + rule[1] + ")");
+            }
+        }
+    }
+    return ArkCaps {
+        names: names, why: why
+    };
+}
+
+/// EV21: each of `units` against the effects ark.lock records for it. A
+/// pact with no record gets one (when `write`); a pact that has an effect
+/// its record lacks is refused (printed with where), unless it is in
+/// `approve` (or `approve` holds "*"), whose records are then set to what
+/// the pact has now. With `write`, ark.lock is written with the records.
+/// The number of pacts refused.
+fn ark_effect_gate(units: Vec<ArkUnit>, approve: Vec<str>, write: bool) -> i64 {
+    var lock: Vec<LockEntry> = lock_load();
+    var bad: i64 = 0;
+    var changed: bool = false;
+    var i: i64 = 0;
+    while i < units.len() {
+        var u: ArkUnit = units[i];
+        i = i + 1;
+        var dest: str = ark_unit_dest(u);
+        if str_len(dest) == 0 {
+            continue;
+        }
+        var now: ArkCaps = ark_pact_effects(dest);
+        var now_s: str = ark_join_list(ark_sorted(now.names));
+        var rec: ArkGitOut = ark_cap_snap_get(g_ark_lock_effects, u.name);
+        var approved: bool = ark_has(approve, u.name) || ark_has(approve, "*");
+        if !rec.ok || approved {
+            if !rec.ok || rec.out != now_s {
+                ark_effects_set(u.name, now_s);
+                changed = true;
+                if approved {
+                    print("ark: approved the effects of '" + u.name + "': " + ark_effect_text(now_s) + "\n");
+                }
+            }
+            continue;
+        }
+        var had: Vec<str> = ark_split_list(rec.out);
+        var gained: str = "";
+        var k: i64 = 0;
+        while k < now.names.len() {
+            if !ark_has(had, now.names[k]) {
+                gained = gained + "  " + now.names[k] + "  " + now.why[k] + "\n";
+            }
+            k = k + 1;
+        }
+        if str_len(gained) > 0 {
+            bad = bad + 1;
+            p_eprint_str("ark: pact '" + u.name + "' has effects ark.lock does not record for it (" + ark_effect_text(rec.out) + "):\n" + gained);
+            p_eprint_str("  if that is expected, accept it with `ark approve " + u.name + "`; else pin or drop the pact\n");
+        } else if rec.out != now_s && write {
+            // it lost an effect: the record narrows
+            ark_effects_set(u.name, now_s);
+            changed = true;
+        }
+    }
+    if changed && write && lock.len() > 0 {
+        lock_save(lock);
+    }
+    if bad > 0 {
+        p_eprint_str("ark: " + int_to_str(bad) + " pact(s) gained effects since ark.lock was written\n");
+    }
+    return bad;
+}
+
+fn ark_effect_text(joined: str) -> str {
+    if str_len(joined) == 0 {
+        return "no effects";
+    }
+    return str_replace(joined, ",", ", ");
+}
+
+/// `ark approve <name>... | --all`: record in ark.lock the effects each
+/// named pact has now (EV21), after a person has looked at why it gained
+/// them.
+fn ark_cmd_approve(args: Vec<str>) -> i64 {
+    var m: Manifest = manifest_load();
+    if str_len(m.pkg_name) == 0 {
+        return 1;
+    }
+    var names: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < args.len() {
+        if args[i] == "--all" {
+            names.push("*");
+        } else if !str_starts_with(args[i], "-") {
+            names.push(args[i]);
+        }
+        i = i + 1;
+    }
+    if names.len() == 0 {
+        p_eprint_str("Usage: ark approve <name>... | --all\n");
+        return 1;
+    }
+    var units: Vec<ArkUnit> = ark_units(m, lock_load());
+    var k: i64 = 0;
+    while k < names.len() {
+        if names[k] != "*" {
+            var found: bool = false;
+            var j: i64 = 0;
+            while j < units.len() {
+                if units[j].name == names[k] {
+                    found = true;
+                }
+                j = j + 1;
+            }
+            if !found {
+                p_eprint_str("ark: no pact named '" + names[k] + "' is installed\n");
+                return 1;
+            }
+        }
+        k = k + 1;
+    }
+    return ark_effect_gate(units, names, true);
+}
+
 // --- CD1: per-dependency capabilities -----------------------------------------
 // ark.toml grants each pact the capabilities it may use:
 //   [capabilities]
@@ -5283,6 +5580,12 @@ fn ark_cmd_update(args: Vec<str>) -> i64 {
     if ark_cap_check(units) > 0 {
         return 1;
     }
+    // EV21: an update in which a pact gains Net, IO, Spawn or FFI fails
+    // until `ark approve` accepts it
+    var no_approve: Vec<str> = Vec::new();
+    if ark_effect_gate(units, no_approve, true) > 0 {
+        return 1;
+    }
     return 0;
 }
 
@@ -5589,6 +5892,11 @@ fn ark_cmd_build(args: Vec<str>) -> i64 {
     if ark_cap_check(ark_units(m, lock_load())) > 0 {
         return 1;
     }
+    // EV21: nor with one whose effects grew past what ark.lock records
+    var no_approve: Vec<str> = Vec::new();
+    if ark_effect_gate(ark_units(m, lock_load()), no_approve, false) > 0 {
+        return 1;
+    }
     var targets: Vec<ArkTarget> = ark_targets_of(m);
     var dir: str = ark_target_dir(m);
     if (m.pacts.len() > 0) && !ark_is_dir(MODULES_DIR) && !ark_is_dir(ark_vendor_dir()) {
@@ -5674,6 +5982,10 @@ fn ark_cmd_test(args: Vec<str>) -> i64 {
     }
     // CD1: the dev pacts too
     if ark_cap_check(ark_units(m, lock_load())) > 0 {
+        return 1;
+    }
+    var no_approve: Vec<str> = Vec::new();
+    if ark_effect_gate(ark_units(m, lock_load()), no_approve, false) > 0 {
         return 1;
     }
     var dry: bool = false;
@@ -6146,6 +6458,10 @@ fn ark_workspace_install(command: str, args: Vec<str>, members: Vec<str>) -> i64
         ark_cap_diff(before, ark_cap_snapshot(units));
     }
     if ark_cap_check(units) > 0 {
+        return 1;
+    }
+    var no_approve: Vec<str> = Vec::new();
+    if ark_effect_gate(units, no_approve, true) > 0 {
         return 1;
     }
     return 0;
@@ -7246,6 +7562,9 @@ fn ark_print_help() -> void {
     print("    update [name]            Newest commit of every git pact and newest version of every registry\n");
     print("                             pact within its constraint (^1.2, ~1.2, 1.x...), or of one; installed\n");
     print("                             and written to ark.lock\n");
+    print("    approve <name>... | --all Accept the effects (Net, IO, Spawn, FFI) a pact has now: ark.lock\n");
+    print("                             records them; install, update, build, test and audit fail while a\n");
+    print("                             pact has an effect its record lacks\n");
     print("    build [names] [--release] [--target <t>] [--dry-run]\n");
     print("                             Build every bin and lib target ([target], [[bin]], [[lib]]; default\n");
     print("                             src/main.fd, src/lib.fd) with fid into [target] dir (build/)\n");
@@ -7409,6 +7728,9 @@ pub fn ark_main() -> i64 {
     }
     if command == "update" {
         return ark_cmd_update(args);
+    }
+    if command == "approve" {
+        return ark_cmd_approve(args);
     }
     if command == "version" || command == "--version" || command == "-v" {
         return ark_cmd_version();

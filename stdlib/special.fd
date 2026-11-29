@@ -1,0 +1,2135 @@
+// Fides special functions: tanh, sinh, cosh, asinh, atanh, erf, erfc,
+// erfinv, the gamma family (tgamma, lgamma, digamma, and the sign of
+// gamma), expm1, log1p, exp2, log2, cbrt, hypot, atan2, sigmoid and gelu
+// (the exact form and the tanh form), in f64 and in f32, for scalars and
+// element by element over a Tensor.
+//
+// Pure Fides over f64 bit patterns: no libm call, so `run`, `ccompile`
+// and `emit` give the same bits. Every f64 function evaluates in
+// double-double arithmetic (a value is hi + lo, about 106 bits: Dekker's
+// two-sum and two-product, Veltkamp's split, no fused multiply-add) and
+// rounds once at the end, so the error is about half an ulp; the measured
+// maximum per function is in docs/stdlib/special.md (tests/ml/special_ulp.sh,
+// 100,000 sampled arguments against mpmath at 80 digits). An f32 function
+// widens its argument, calls the f64 one and rounds the result to f32.
+//
+// The kernels: exp is reduced by k ln 2 (ln 2 in three parts) and 2^-9,
+// a Taylor series of e^r - 1 and nine squarings of (1 + p)^2 - 1; log is
+// 2 atanh((m - 1)/(m + 1)) with m in [sqrt(1/2), sqrt(2)); erf is the
+// series e^(-x^2) sum 2^n x^(2n+1) / (1 3 5 ... (2n+1)) below 3 and erfc
+// a continued fraction above; erfinv is Halley's iteration on erf (or on
+// erfc above 0.5) from Winitzki's approximation; lgamma and digamma are
+// shifted to 25 and use their asymptotic series (Bernoulli numbers),
+// with Taylor series around the zeros at 1, 2 (lgamma) and 1.4616...
+// (digamma), and the reflection formula below 0; atan2 reduces by
+// atan(k/8). The double-double constants come from mpmath at 120 digits
+// (hi = the nearest double, lo = the nearest double to the rest).
+//
+// NaN and infinity rules follow C99 Annex F where C has the function;
+// they are listed in docs/stdlib/special.md. A NaN result is the quiet
+// NaN 0x7ff8000000000000.
+//
+// Usage:
+//   use special;
+//   val t = special_tanh(0.5);              // 0.46211715726000974
+//   val g = special_gelu_f32(1.0 as f32);   // 0.8413447
+//   val y = special_erf_tensor(x);          // element by element
+
+module special;
+use math;
+use tensor;
+
+struct SpxDD {
+    hi: f64,
+    lo: f64,
+}
+
+// (hi + lo) * 2^e
+struct SpxDDX {
+    hi: f64,
+    lo: f64,
+    e: i64,
+}
+
+// ─── Bits and small helpers ───
+
+// the double with these bits
+fn spx_f(b: i64) -> f64 {
+    val r: f64 = p_f64_from_bits(b);
+    return r;
+}
+
+fn spx_c(h: i64, l: i64) -> SpxDD {
+    return SpxDD {
+        hi: spx_f(h), lo: spx_f(l)
+    };
+}
+
+fn spx_d(x: f64) -> SpxDD {
+    return SpxDD {
+        hi: x, lo: 0.0
+    };
+}
+
+fn spx_nan() -> f64 {
+    return spx_f(0x7ff8000000000000);
+}
+
+fn spx_inf() -> f64 {
+    return spx_f(0x7ff0000000000000);
+}
+
+fn spx_isnan(x: f64) -> bool {
+    return x != x;
+}
+
+fn spx_isinf(x: f64) -> bool {
+    return (p_f64_to_bits(x) & 0x7fffffffffffffff) == 0x7ff0000000000000;
+}
+
+fn spx_abs(x: f64) -> f64 {
+    return spx_f(p_f64_to_bits(x) & 0x7fffffffffffffff);
+}
+
+fn spx_neg_sign(x: f64) -> bool {
+    return p_f64_to_bits(x) < 0;
+}
+
+// |m| with the sign of s
+fn spx_copysign(m: f64, s: f64) -> f64 {
+    val mb = p_f64_to_bits(m) & 0x7fffffffffffffff;
+    if p_f64_to_bits(s) < 0 {
+        return spx_f(mb | (0 - 9223372036854775807 - 1));
+    }
+    return spx_f(mb);
+}
+
+// 2^n for -1022 <= n <= 1023
+fn spx_pow2(n: i64) -> f64 {
+    return spx_f((n + 1023) << 52);
+}
+
+// x * 2^n with one rounding (x of moderate size)
+fn spx_ldexp(x: f64, n: i64) -> f64 {
+    var y = x;
+    var k = n;
+    if k > 1023 {
+        y = y * spx_pow2(1023);
+        k = k - 1023;
+        if k > 1023 {
+            y = y * spx_pow2(1023);
+            k = k - 1023;
+            if k > 1023 {
+                k = 1023;
+            }
+        }
+        return y * spx_pow2(k);
+    }
+    if k < -1022 {
+        if k < -2044 {
+            y = y * spx_pow2(-1022);
+            k = k + 1022;
+            if k < -2044 {
+                k = -2044;
+            }
+        }
+        y = y * spx_pow2(k + 1022);
+        return y * spx_pow2(-1022);
+    }
+    return y * spx_pow2(k);
+}
+
+// floor(log2 |x|) for a finite non-zero x, subnormals included
+fn spx_ilogb(x: f64) -> i64 {
+    val b = p_f64_to_bits(x) & 0x7fffffffffffffff;
+    val e = (b >> 52) & 0x7ff;
+    if e == 0 {
+        val y = x * spx_pow2(64);
+        val b2 = p_f64_to_bits(y) & 0x7fffffffffffffff;
+        return ((b2 >> 52) & 0x7ff) - 1023 - 64;
+    }
+    return e - 1023;
+}
+
+// truncation toward zero, |x| < 2^62
+fn spx_trunc(x: f64) -> f64 {
+    return (x as i64) as f64;
+}
+
+// is x an integer (finite x)
+fn spx_is_int(x: f64) -> bool {
+    if spx_abs(x) >= 4503599627370496.0 {
+        return true;
+    }
+    return spx_trunc(x) == x;
+}
+
+// a nearest integer (ties either way), |x| < 2^52
+fn spx_rint(x: f64) -> f64 {
+    if x >= 0.0 {
+        return spx_trunc(x + 0.5);
+    }
+    return 0.0 - spx_trunc(0.5 - x);
+}
+
+// ─── Double-double arithmetic ───
+
+// a + b exactly, given |a| >= |b|
+fn spx_fast_two_sum(a: f64, b: f64) -> SpxDD {
+    val s = a + b;
+    val e = b - (s - a);
+    return SpxDD {
+        hi: s, lo: e
+    };
+}
+
+// a + b exactly
+fn spx_two_sum(a: f64, b: f64) -> SpxDD {
+    val s = a + b;
+    val bb = s - a;
+    val e = (a - (s - bb)) + (b - bb);
+    return SpxDD {
+        hi: s, lo: e
+    };
+}
+
+// a * b exactly (|a|, |b| < 2^996, no underflow), by Veltkamp's split
+fn spx_two_prod(a: f64, b: f64) -> SpxDD {
+    val p = a * b;
+    val ca = 134217729.0 * a;
+    val ah = ca - (ca - a);
+    val al = a - ah;
+    val cb = 134217729.0 * b;
+    val bh = cb - (cb - b);
+    val bl = b - bh;
+    val e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    return SpxDD {
+        hi: p, lo: e
+    };
+}
+
+fn spx_neg(a: SpxDD) -> SpxDD {
+    return SpxDD {
+        hi: 0.0 - a.hi, lo: 0.0 - a.lo
+    };
+}
+
+fn spx_add(a: SpxDD, b: SpxDD) -> SpxDD {
+    val s = spx_two_sum(a.hi, b.hi);
+    val t = spx_two_sum(a.lo, b.lo);
+    val u = spx_fast_two_sum(s.hi, s.lo + t.hi);
+    return spx_fast_two_sum(u.hi, u.lo + t.lo);
+}
+
+fn spx_sub(a: SpxDD, b: SpxDD) -> SpxDD {
+    return spx_add(a, spx_neg(b));
+}
+
+fn spx_add_d(a: SpxDD, b: f64) -> SpxDD {
+    val s = spx_two_sum(a.hi, b);
+    return spx_fast_two_sum(s.hi, s.lo + a.lo);
+}
+
+fn spx_mul(a: SpxDD, b: SpxDD) -> SpxDD {
+    val p = spx_two_prod(a.hi, b.hi);
+    return spx_fast_two_sum(p.hi, p.lo + (a.hi * b.lo + a.lo * b.hi));
+}
+
+fn spx_mul_d(a: SpxDD, b: f64) -> SpxDD {
+    val p = spx_two_prod(a.hi, b);
+    return spx_fast_two_sum(p.hi, p.lo + a.lo * b);
+}
+
+fn spx_scale(a: SpxDD, s: f64) -> SpxDD {
+    return SpxDD {
+        hi: a.hi * s, lo: a.lo * s
+    };
+}
+
+fn spx_div_d(a: SpxDD, b: f64) -> SpxDD {
+    val q1 = a.hi / b;
+    val p = spx_two_prod(q1, b);
+    val s = spx_two_sum(a.hi, 0.0 - p.hi);
+    val r = (s.hi + (s.lo - p.lo + a.lo));
+    val q2 = r / b;
+    return spx_fast_two_sum(q1, q2);
+}
+
+fn spx_div(a: SpxDD, b: SpxDD) -> SpxDD {
+    val q1 = a.hi / b.hi;
+    var r = spx_sub(a, spx_mul_d(b, q1));
+    val q2 = r.hi / b.hi;
+    r = spx_sub(r, spx_mul_d(b, q2));
+    val q3 = r.hi / b.hi;
+    val q = spx_fast_two_sum(q1, q2);
+    return spx_add_d(q, q3);
+}
+
+fn spx_sqrt(a: SpxDD) -> SpxDD {
+    if a.hi <= 0.0 {
+        return spx_d(0.0);
+    }
+    val q = math_sqrt(a.hi);
+    val r = spx_sub(a, spx_two_prod(q, q));
+    return spx_fast_two_sum(q, r.hi / (2.0 * q));
+}
+
+// (hi + lo) * 2^e as a double-double, the result normal
+fn spx_x_to_dd(x: SpxDDX) -> SpxDD {
+    if x.e == 0 {
+        return SpxDD {
+            hi: x.hi, lo: x.lo
+        };
+    }
+    return SpxDD {
+        hi: spx_ldexp(x.hi, x.e), lo: spx_ldexp(x.lo, x.e)
+    };
+}
+
+// (hi + lo) * 2^e rounded to the nearest double, subnormals included
+fn spx_round_scaled(hi: f64, lo: f64, e: i64) -> f64 {
+    if hi == 0.0 {
+        return hi;
+    }
+    val s = hi + lo;
+    if e == 0 {
+        return s;
+    }
+    val r = spx_ldexp(s, e);
+    if spx_abs(r) >= 2.2250738585072014e-308 {
+        return r;
+    }
+    // a subnormal result: round hi once, then add the rest on the same grid
+    val r1 = spx_ldexp(hi, e);
+    val back = spx_ldexp(r1, 0 - e);
+    val d = (hi - back) + lo;
+    return r1 + spx_ldexp(d, e);
+}
+
+fn spx_round(a: SpxDD) -> f64 {
+    return a.hi + a.lo;
+}
+
+// ─── Constants (double-double, from mpmath) ───
+
+fn spx_ln2() -> SpxDD {
+    return spx_c(0x3fe62e42fefa39ef, 0x3c7abc9e3b39803f);
+}
+
+fn spx_inv_ln2() -> SpxDD {
+    return spx_c(0x3ff71547652b82fe, 0x3c7777d0ffda0d24);
+}
+
+fn spx_pi() -> SpxDD {
+    return spx_c(0x400921fb54442d18, 0x3ca1a62633145c07);
+}
+
+fn spx_pi_2() -> SpxDD {
+    return spx_c(0x3ff921fb54442d18, 0x3c91a62633145c07);
+}
+
+fn spx_two_sqrtpi() -> SpxDD {
+    return spx_c(0x3ff20dd750429b6d, 0x3c71ae3a914fed80);
+}
+
+fn spx_sqrtpi_2() -> SpxDD {
+    return spx_c(0x3fec5bf891b4ef6b, 0xbc8618f13eb7ca89);
+}
+
+fn spx_inv_sqrtpi() -> SpxDD {
+    return spx_c(0x3fe20dd750429b6d, 0x3c61ae3a914fed80);
+}
+
+fn spx_inv_sqrt2() -> SpxDD {
+    return spx_c(0x3fe6a09e667f3bcd, 0xbc8bdd3413b26456);
+}
+
+fn spx_sqrt_2_pi() -> SpxDD {
+    return spx_c(0x3fe9884533d43651, 0xbc8cbc0d30ebfd15);
+}
+
+// 0.044715 (decimal, as the tanh form of gelu writes it)
+fn spx_gelu_c() -> SpxDD {
+    return spx_c(0x3fa6e4e26d4801f7, 0x3c4441355475a31a);
+}
+
+fn spx_half_log_2pi() -> SpxDD {
+    return spx_c(0x3fed67f1c864beb5, 0xbc865b5a1b7ff5df);
+}
+
+fn spx_log_pi() -> SpxDD {
+    return spx_c(0x3ff250d048e7a1bd, 0x3c67abf2ad8d5088);
+}
+
+fn spx_euler() -> SpxDD {
+    return spx_c(0x3fe2788cfc6fb619, 0xbc56cb90701fbfab);
+}
+
+// ─── exp and log kernels ───
+
+// e^r - 1 for |r| <= 0.35
+fn spx_expm1_small(r: SpxDD) -> SpxDD {
+    if r.hi == 0.0 {
+        return r;
+    }
+    var s = r;
+    var m = 0;
+    if spx_abs(r.hi) > 0.001953125 {
+        s = spx_scale(r, 0.001953125);
+        m = 9;
+    }
+    // s (1 + s/2 (1 + s/3 (1 + ... (1 + s/12))))
+    var t = spx_d(1.0);
+    var n = 12;
+    while n >= 2 {
+        t = spx_add_d(spx_div_d(spx_mul(t, s), n as f64), 1.0);
+        n = n - 1;
+    }
+    var p = spx_mul(t, s);
+    var i = 0;
+    while i < m {
+        p = spx_mul(p, spx_add_d(p, 2.0));
+        i = i + 1;
+    }
+    return p;
+}
+
+// e^x as (hi + lo) * 2^e; e = 5000 past overflow, hi = 0 past underflow
+fn spx_exp_x(x: SpxDD) -> SpxDDX {
+    val xh = x.hi;
+    if xh > 2000.0 {
+        return SpxDDX {
+            hi: 1.0, lo: 0.0, e: 5000
+        };
+    }
+    if xh < -2000.0 {
+        return SpxDDX {
+            hi: 0.0, lo: 0.0, e: 0
+        };
+    }
+    val kf = spx_rint(xh * 1.4426950408889634);
+    val l1 = spx_f(0x3fe62e42fee00000);
+    val l2 = spx_f(0x3dea39ef35793c76);
+    val l3 = spx_f(0x3a8cc01f97b57a08);
+    var r = spx_two_sum(xh, 0.0 - kf * l1);
+    r = spx_add_d(r, x.lo);
+    r = spx_sub(r, spx_two_prod(kf, l2));
+    r = spx_add_d(r, 0.0 - kf * l3);
+    val q = spx_add_d(spx_expm1_small(r), 1.0);
+    return SpxDDX {
+        hi: q.hi, lo: q.lo, e: kf as i64
+    };
+}
+
+// e^x as a double-double, for |x| < 700
+fn spx_exp_dd(x: SpxDD) -> SpxDD {
+    return spx_x_to_dd(spx_exp_x(x));
+}
+
+// e^x - 1 as a double-double, for x < 700
+fn spx_expm1_dd(x: SpxDD) -> SpxDD {
+    if spx_abs(x.hi) < 0.34 {
+        return spx_expm1_small(x);
+    }
+    val v = spx_exp_dd(x);
+    return spx_add_d(v, -1.0);
+}
+
+// 2 atanh(s) = log((1 + s) / (1 - s)), |s| <= 0.25
+fn spx_log_series(s: SpxDD) -> SpxDD {
+    if s.hi == 0.0 {
+        return s;
+    }
+    val s2 = spx_mul(s, s);
+    var term = s;
+    var sum = s;
+    var n = 1;
+    while n < 60 {
+        term = spx_mul(term, s2);
+        val q = spx_div_d(term, (2 * n + 1) as f64);
+        sum = spx_add(sum, q);
+        if spx_abs(q.hi) <= spx_abs(sum.hi) * 7.7037197775489434e-34 {
+            break;
+        }
+        n = n + 1;
+    }
+    return spx_scale(sum, 2.0);
+}
+
+struct SpxLogParts {
+    k: i64,
+    m: SpxDD,
+}
+
+// x = 2^k * m with m in [sqrt(1/2), sqrt(2)), x > 0 finite
+fn spx_log_split(x: SpxDD) -> SpxLogParts {
+    var hi = x.hi;
+    var lo = x.lo;
+    var k = 0;
+    if hi < 9.332636185032189e-302 {
+        hi = hi * spx_pow2(200);
+        lo = lo * spx_pow2(200);
+        k = -200;
+    }
+    val b = p_f64_to_bits(hi);
+    var e = ((b >> 52) & 0x7ff) - 1023;
+    var mh = spx_f((b & 0x000fffffffffffff) | 0x3ff0000000000000);
+    var ml = spx_ldexp(lo, 0 - e);
+    if mh > 1.4142135623730951 {
+        mh = mh * 0.5;
+        ml = ml * 0.5;
+        e = e + 1;
+    }
+    return SpxLogParts {
+        k: k + e, m: SpxDD {
+            hi: mh, lo: ml
+        }
+    };
+}
+
+// log m for m in [sqrt(1/2), sqrt(2))
+fn spx_log_mant(m: SpxDD) -> SpxDD {
+    val num = spx_two_sum(m.hi - 1.0, m.lo);
+    val den = spx_add_d(m, 1.0);
+    return spx_log_series(spx_div(num, den));
+}
+
+// k ln 2
+fn spx_k_ln2(k: i64) -> SpxDD {
+    val kf = k as f64;
+    val l1 = spx_f(0x3fe62e42fee00000);
+    val l2 = spx_f(0x3dea39ef35793c76);
+    val l3 = spx_f(0x3a8cc01f97b57a08);
+    val a = spx_add(spx_d(kf * l1), spx_two_prod(kf, l2));
+    return spx_add_d(a, kf * l3);
+}
+
+// log x for x > 0 finite
+fn spx_log_dd(x: SpxDD) -> SpxDD {
+    val p = spx_log_split(x);
+    val l = spx_log_mant(p.m);
+    if p.k == 0 {
+        return l;
+    }
+    return spx_add(spx_k_ln2(p.k), l);
+}
+
+// log(1 + x) for x > -1 finite
+fn spx_log1p_dd(x: SpxDD) -> SpxDD {
+    if spx_abs(x.hi) < 0.25 {
+        val s = spx_div(x, spx_add_d(x, 2.0));
+        return spx_log_series(s);
+    }
+    return spx_log_dd(spx_add_d(x, 1.0));
+}
+
+// ─── Trigonometric kernels ───
+
+// sin(pi r) for |r| <= 0.25
+fn spx_sinpi_small(r: f64) -> SpxDD {
+    if r == 0.0 {
+        return spx_d(r);
+    }
+    val t = spx_mul_d(spx_pi(), r);
+    val t2 = spx_mul(t, t);
+    var term = t;
+    var sum = t;
+    var n = 1;
+    while n < 40 {
+        term = spx_neg(spx_div_d(spx_mul(term, t2), ((2 * n) * (2 * n + 1)) as f64));
+        sum = spx_add(sum, term);
+        if spx_abs(term.hi) <= spx_abs(sum.hi) * 7.7037197775489434e-34 {
+            break;
+        }
+        n = n + 1;
+    }
+    return sum;
+}
+
+// cos(pi r) for |r| <= 0.25
+fn spx_cospi_small(r: f64) -> SpxDD {
+    if r == 0.0 {
+        return spx_d(1.0);
+    }
+    val t = spx_mul_d(spx_pi(), r);
+    val t2 = spx_mul(t, t);
+    var term = spx_d(1.0);
+    var sum = spx_d(1.0);
+    var n = 1;
+    while n < 40 {
+        term = spx_neg(spx_div_d(spx_mul(term, t2), ((2 * n - 1) * (2 * n)) as f64));
+        sum = spx_add(sum, term);
+        if spx_abs(term.hi) <= 7.7037197775489434e-34 {
+            break;
+        }
+        n = n + 1;
+    }
+    return sum;
+}
+
+// sin(pi x) for a finite non-integer x, |x| < 2^52
+fn spx_sinpi(x: f64) -> SpxDD {
+    val n = spx_rint(x * 0.5) * 2.0;
+    var r = x - n;
+    var neg = false;
+    if r < 0.0 {
+        r = 0.0 - r;
+        neg = true;
+    }
+    if r > 0.5 {
+        r = 1.0 - r;
+    }
+    var v = spx_d(0.0);
+    if r <= 0.25 {
+        v = spx_sinpi_small(r);
+    } else {
+        v = spx_cospi_small(0.5 - r);
+    }
+    if neg {
+        return spx_neg(v);
+    }
+    return v;
+}
+
+// cos(pi x) for a finite x, |x| < 2^52
+fn spx_cospi(x: f64) -> SpxDD {
+    val n = spx_rint(x * 0.5) * 2.0;
+    var r = spx_abs(x - n);
+    var neg = false;
+    if r > 0.5 {
+        r = 1.0 - r;
+        neg = true;
+    }
+    var v = spx_d(0.0);
+    if r <= 0.25 {
+        v = spx_cospi_small(r);
+    } else {
+        v = spx_sinpi_small(0.5 - r);
+    }
+    if neg {
+        return spx_neg(v);
+    }
+    return v;
+}
+
+fn spx_atan_k8(k: i64) -> SpxDD {
+    if k == 1 {
+        return spx_c(0x3fbfd5ba9aac2f6e, 0xbc4cd37686760c17);
+    }
+    if k == 2 {
+        return spx_c(0x3fcf5b75f92c80dd, 0x3c68ab6e3cf7afbd);
+    }
+    if k == 3 {
+        return spx_c(0x3fd6f61941e4def1, 0xbc7c63aae6f6e918);
+    }
+    if k == 4 {
+        return spx_c(0x3fddac670561bb4f, 0x3c7a2b7f222f65e2);
+    }
+    if k == 5 {
+        return spx_c(0x3fe1e00babdefeb4, 0xbc5928df287a668f);
+    }
+    if k == 6 {
+        return spx_c(0x3fe4978fa3269ee1, 0x3c72419a87f2a458);
+    }
+    if k == 7 {
+        return spx_c(0x3fe700a7c5784634, 0xbc78c34d25aadef6);
+    }
+    return spx_c(0x3fe921fb54442d18, 0x3c81a62633145c07);
+}
+
+// atan t for t in [0, 1]
+fn spx_atan_dd(t: SpxDD) -> SpxDD {
+    val k = spx_rint(t.hi * 8.0) as i64;
+    var u = t;
+    if k > 0 {
+        val c = (k as f64) * 0.125;
+        u = spx_div(spx_add_d(t, 0.0 - c), spx_add_d(spx_mul_d(t, c), 1.0));
+    }
+    var sum = u;
+    if u.hi != 0.0 {
+        val u2 = spx_mul(u, u);
+        var term = u;
+        var n = 1;
+        while n < 40 {
+            term = spx_neg(spx_mul(term, u2));
+            val q = spx_div_d(term, (2 * n + 1) as f64);
+            sum = spx_add(sum, q);
+            if spx_abs(q.hi) <= spx_abs(sum.hi) * 7.7037197775489434e-34 {
+                break;
+            }
+            n = n + 1;
+        }
+    }
+    if k > 0 {
+        return spx_add(spx_atan_k8(k), sum);
+    }
+    return sum;
+}
+
+// ─── Hyperbolic kernels ───
+
+// tanh v for v >= 0
+fn spx_tanh_dd(v: SpxDD) -> SpxDD {
+    if v.hi >= 40.0 {
+        return spx_d(1.0);
+    }
+    if v.hi < 0.5 {
+        val e = spx_expm1_dd(spx_scale(v, 2.0));
+        return spx_div(e, spx_add_d(e, 2.0));
+    }
+    val x = spx_exp_dd(spx_scale(v, 2.0));
+    return spx_add_d(spx_neg(spx_div(spx_d(2.0), spx_add_d(x, 1.0))), 1.0);
+}
+
+// ─── erf and erfc kernels ───
+
+// erf z for |z| < 6.5, by the series e^(-z^2) sum 2^n z^(2n+1) / (2n+1)!!
+fn spx_erf_series(z: SpxDD) -> SpxDD {
+    if z.hi == 0.0 {
+        return z;
+    }
+    val z2 = spx_mul(z, z);
+    val tz2 = spx_scale(z2, 2.0);
+    var term = z;
+    var sum = z;
+    var n = 0;
+    while n < 400 {
+        n = n + 1;
+        term = spx_div_d(spx_mul(term, tz2), (2 * n + 1) as f64);
+        sum = spx_add(sum, term);
+        if spx_abs(term.hi) <= spx_abs(sum.hi) * 7.7037197775489434e-34 {
+            break;
+        }
+    }
+    val e = spx_exp_dd(spx_neg(z2));
+    return spx_mul(spx_mul(sum, e), spx_two_sqrtpi());
+}
+
+// erfc z for z >= 3, by the continued fraction
+// e^(-z^2) / sqrt(pi) / (z + (1/2) / (z + 1 / (z + (3/2) / (z + ...))))
+fn spx_erfc_cf(z: SpxDD) -> SpxDDX {
+    var nt = 40;
+    val zh = z.hi;
+    if zh < 4.0 {
+        nt = 200;
+    } else if zh < 5.0 {
+        nt = 120;
+    } else if zh < 7.0 {
+        nt = 80;
+    } else if zh < 10.0 {
+        nt = 50;
+    }
+    var t = z;
+    var n = nt;
+    while n >= 1 {
+        t = spx_add(z, spx_div(spx_d((n as f64) * 0.5), t));
+        n = n - 1;
+    }
+    val e = spx_exp_x(spx_neg(spx_mul(z, z)));
+    val q = spx_div(spx_mul(SpxDD {
+        hi: e.hi, lo: e.lo
+    }, spx_inv_sqrtpi()), t);
+    return SpxDDX {
+        hi: q.hi, lo: q.lo, e: e.e
+    };
+}
+
+// erf z for any finite z
+fn spx_erf_dd(z: SpxDD) -> SpxDD {
+    val a = spx_abs(z.hi);
+    if a < 3.0 {
+        return spx_erf_series(z);
+    }
+    if a >= 6.5 {
+        return spx_d(spx_copysign(1.0, z.hi));
+    }
+    var w = z;
+    if z.hi < 0.0 {
+        w = spx_neg(z);
+    }
+    val c = spx_x_to_dd(spx_erfc_cf(w));
+    val r = spx_add_d(spx_neg(c), 1.0);
+    if z.hi < 0.0 {
+        return spx_neg(r);
+    }
+    return r;
+}
+
+// erfc z for any finite z
+fn spx_erfc_x(z: SpxDD) -> SpxDDX {
+    val zh = z.hi;
+    if zh < -6.5 {
+        return SpxDDX {
+            hi: 2.0, lo: 0.0, e: 0
+        };
+    }
+    if zh < 3.0 {
+        val r = spx_add_d(spx_neg(spx_erf_series(z)), 1.0);
+        return SpxDDX {
+            hi: r.hi, lo: r.lo, e: 0
+        };
+    }
+    if zh > 40.0 {
+        return SpxDDX {
+            hi: 0.0, lo: 0.0, e: 0
+        };
+    }
+    return spx_erfc_cf(z);
+}
+
+// ─── Gamma kernels ───
+
+// lgamma(1 + e) for |e| < 1/64: -gamma e + sum (-1)^k zeta(k)/k e^k
+fn spx_lgamma_near1(e: SpxDD) -> SpxDD {
+    var s = spx_c(0x3fa555556aaafdcd, 0x3c454a05fce04ef6);
+    s = spx_add(spx_mul(s, e), spx_c(0xbfa642c88591b66d, 0x3c41074551cafc60));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fa745d1d1778df9, 0x3c202b8fe0a898e7));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfa86186db77bfbf, 0xbc46dedef1f58778));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fa9999b3352d5ba, 0x3c14951b4c6be56d));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfaaf28a1b5688a0, 0xbc474741e885fefb));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fac71ce3a20b419, 0xbc4be9617d035b06));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfae1e2d311e8abd, 0x3c48d2a110ce956b));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fb00010064cdeb2, 0x3c47879d0156affe));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfb11133476e7fe0, 0xbc4dc9a4ff396ee3));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fb2496df8320c5f, 0x3c5cf4b4ae040be8));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfb3b1d971fc5985, 0x3c4e58607e493dfd));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fb556ad63243bc4, 0x3c15de8580fae81d));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfb748c33114c6d6, 0xbc2ea57624080720));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fb9a01e385d5f8f, 0x3c4813418f3768cd));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfbc806706d57db4, 0xbc556aa806fdd3ee));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fc010b36af86397, 0xbc4741a635b224a6));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfc2703a1dcea3ae, 0xbc66307fd0794ac4));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fc5b40cb100c306, 0x3c44a79940f15696));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfca8b9c17aa6149, 0xbc52e826a4fdae1a));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fd151322ac7d848, 0x3c6b5f91211196e5));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfd9a4d55beab2d7, 0x3c44c26d1b465993));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fea51a6625307d3, 0x3c71873d8912200c));
+    s = spx_add(spx_mul(s, e), spx_neg(spx_euler()));
+    return spx_mul(s, e);
+}
+
+// lgamma(2 + e) for |e| < 1/64: (1 - gamma) e + sum (-1)^k (zeta(k) - 1)/k e^k
+fn spx_lgamma_near2(e: SpxDD) -> SpxDD {
+    var s = spx_c(0x3e2555a877ffd2c3, 0xbac875065f26a43b);
+    s = spx_add(spx_mul(s, e), spx_c(0xbe36434a8447aead, 0xba8af72edf876fcd));
+    s = spx_add(spx_mul(s, e), spx_c(0x3e47469daccfadcd, 0xbae369d388cebaa9));
+    s = spx_add(spx_mul(s, e), spx_c(0xbe5862c734df3eac, 0xbafb32802bec0da0));
+    s = spx_add(spx_mul(s, e), spx_c(0x3e699b93c2070b0f, 0x3b00327164736428));
+    s = spx_add(spx_mul(s, e), spx_c(0xbe7af5a6cbbf8a97, 0xbb195f227e96d83e));
+    s = spx_add(spx_mul(s, e), spx_c(0x3e8c76bbb3f07a4d, 0x3b2d9a2b77769b52));
+    s = spx_add(spx_mul(s, e), spx_c(0xbe9e2600d93cfd2f, 0x3b3130ac39e5c106));
+    s = spx_add(spx_mul(s, e), spx_c(0x3eb0064cdeb22f0f, 0x3b4d0156affdbc11));
+    s = spx_add(spx_mul(s, e), spx_c(0xbec11b2eb7679541, 0xbb4c76b0e65ac63a));
+    s = spx_add(spx_mul(s, e), spx_c(0x3ed2597a39f34aac, 0xbb7bf911462a7d81));
+    s = spx_add(spx_mul(s, e), spx_c(0xbee3cbc963ce2243, 0x3b8ea56e6c7d5329));
+    s = spx_add(spx_mul(s, e), spx_c(0x3ef580dcee66eb02, 0x3b8260574b258f72));
+    s = spx_add(spx_mul(s, e), spx_c(0xbf078de5bd7c81ef, 0x3b7a20541cde47a6));
+    s = spx_add(spx_mul(s, e), spx_c(0x3f1a127b0f17d65a, 0x3ba9d309aa700268));
+    s = spx_add(spx_mul(s, e), spx_c(0xbf2d3fd4c76d2fc8, 0x3bbc7c55cfccbb83));
+    s = spx_add(spx_mul(s, e), spx_c(0x3f40b36af86396e9, 0xbbe0698d6c892967));
+    s = spx_add(spx_mul(s, e), spx_c(0xbf538ac5c2bf8e08, 0x3be8a4c1cfd9cec8));
+    s = spx_add(spx_mul(s, e), spx_c(0x3f67add6eadb6c30, 0xbbf5b7828c7fd7f4));
+    s = spx_add(spx_mul(s, e), spx_c(0xbf7e404fc218f5f2, 0x3c1e4a627cf1eb34));
+    s = spx_add(spx_mul(s, e), spx_c(0x3f951322ac7d8483, 0x3c3afc89088cb729));
+    s = spx_add(spx_mul(s, e), spx_c(0xbfb13e001a557607, 0x3c5fb68be2f8821f));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fd4a34cc4a60fa6, 0x3c71873d8912200c));
+    s = spx_add(spx_mul(s, e), spx_c(0x3fdb0ee6072093ce, 0x3c56cb90701fbfab));
+    return spx_mul(s, e);
+}
+
+// Stirling's series for z >= 25:
+// (z - 1/2) log z - z + log(2 pi)/2 + sum B2k / (2k (2k-1) z^(2k-1))
+fn spx_stirling(z: SpxDD) -> SpxDD {
+    val lz = spx_log_dd(z);
+    var a = spx_mul(spx_add_d(z, -0.5), lz);
+    a = spx_sub(a, z);
+    a = spx_add(a, spx_half_log_2pi());
+    val iz = spx_div(spx_d(1.0), z);
+    val w = spx_mul(iz, iz);
+    var s = spx_c(0x41251a2089a6e11a, 0x3dbc219ee4fdc447);
+    s = spx_add(spx_mul(s, w), spx_c(0xc0e1a198ae1c4ab8, 0x3d64c012227b696e));
+    s = spx_add(spx_mul(s, w), spx_c(0x40a12234e81b4e82, 0xbd42c5f92c5f92c6));
+    s = spx_add(spx_mul(s, w), spx_c(0xc0639b2525cccc1b, 0x3d052604768a30fc));
+    s = spx_add(spx_mul(s, w), spx_c(0x402ace44322ce006, 0xbcc62c2b1bbcdd32));
+    s = spx_add(spx_mul(s, w), spx_c(0xbff6476701181f3a, 0x3c724246319da678));
+    s = spx_add(spx_mul(s, w), spx_c(0x3fc6fe96381e0680, 0xbc279e2405a71f88));
+    s = spx_add(spx_mul(s, w), spx_c(0xbf9e4286cb0f5398, 0x3c21efcdab896745));
+    s = spx_add(spx_mul(s, w), spx_c(0x3f7a41a41a41a41a, 0x3c10690690690690));
+    s = spx_add(spx_mul(s, w), spx_c(0xbf5f6ab0d9993c7d, 0x3bff82553c999b0e));
+    s = spx_add(spx_mul(s, w), spx_c(0x3f4b951e2b18ff23, 0x3be5c3a9ce01b952));
+    s = spx_add(spx_mul(s, w), spx_c(0xbf43813813813814, 0x3befb1fb1fb1fb20));
+    s = spx_add(spx_mul(s, w), spx_c(0x3f4a01a01a01a01a, 0x3b8a01a01a01a01a));
+    s = spx_add(spx_mul(s, w), spx_c(0xbf66c16c16c16c17, 0x3bff49f49f49f49f));
+    s = spx_add(spx_mul(s, w), spx_c(0x3fb5555555555555, 0x3c55555555555555));
+    return spx_add(a, spx_mul(s, iz));
+}
+
+// lgamma y for 2^-60 <= y < 2^900
+fn spx_lgamma_pos(y: SpxDD) -> SpxDD {
+    val yh = y.hi;
+    if spx_abs(yh - 1.0) < 0.015625 {
+        return spx_lgamma_near1(spx_add_d(y, -1.0));
+    }
+    if spx_abs(yh - 2.0) < 0.015625 {
+        return spx_lgamma_near2(spx_add_d(y, -2.0));
+    }
+    if yh >= 25.0 {
+        return spx_stirling(y);
+    }
+    var p = y;
+    var z = spx_add_d(y, 1.0);
+    while z.hi < 25.0 {
+        p = spx_mul(p, z);
+        z = spx_add_d(z, 1.0);
+    }
+    return spx_sub(spx_stirling(z), spx_log_dd(p));
+}
+
+// digamma y for y > 0, y.hi >= 2^-60
+fn spx_digamma_pos(y: SpxDD) -> SpxDD {
+    val yh = y.hi;
+    if yh > 3.273390607896142e150 {
+        return spx_log_dd(y);
+    }
+    val x0h = spx_f(0x3ff762d86356be3f);
+    if spx_abs(yh - x0h) < 0.015625 {
+        var d = spx_two_sum(yh, 0.0 - x0h);
+        d = spx_add_d(d, y.lo);
+        d = spx_add_d(d, 0.0 - spx_f(0x3c9b86a722197829));
+        d = spx_add_d(d, 0.0 - spx_f(0x392e0d62a6be90c7));
+        var s = spx_c(0x3f2efacab6fb8985, 0xbba794ed862787b1);
+        s = spx_add(spx_mul(s, d), spx_c(0xbf36a3fddea11304, 0xbbc2d6d777952af7));
+        s = spx_add(spx_mul(s, d), spx_c(0x3f408bdae1a261d4, 0x3becb020679ebbe9));
+        s = spx_add(spx_mul(s, d), spx_c(0xbf482f6345c65b35, 0x3bd8315c08d7ab29));
+        s = spx_add(spx_mul(s, d), spx_c(0x3f51acebbd761089, 0xbbfa482162fd1f2a));
+        s = spx_add(spx_mul(s, d), spx_c(0xbf59d626f71d1f7a, 0xbbf0f67a25de513e));
+        s = spx_add(spx_mul(s, d), spx_c(0x3f62e23345f79aaf, 0xbc02f9266b70faf8));
+        s = spx_add(spx_mul(s, d), spx_c(0xbf6b9afc7cee8a14, 0x3c0223ae20c36451));
+        s = spx_add(spx_mul(s, d), spx_c(0x3f742e1acf81d8dc, 0x3c0a2c77e2ed9fbb));
+        s = spx_add(spx_mul(s, d), spx_c(0xbf7d828079282eb8, 0x3c1ec963914010e7));
+        s = spx_add(spx_mul(s, d), spx_c(0x3f85955caaa962f3, 0x3c1d3608ded8b2bc));
+        s = spx_add(spx_mul(s, d), spx_c(0xbf8f970508e1b6a2, 0x3c1c421634c44343));
+        s = spx_add(spx_mul(s, d), spx_c(0x3f9723d6807edcc0, 0x3c2f303ab27fc785));
+        s = spx_add(spx_mul(s, d), spx_c(0xbfa0fa7ec36a7d8f, 0x3c48423459889f1c));
+        s = spx_add(spx_mul(s, d), spx_c(0x3fa8fce02b239ca7, 0xbc4a118d43d1c735));
+        s = spx_add(spx_mul(s, d), spx_c(0xbfb27baba261cc2c, 0x3c4c6eed9b9d9653));
+        s = spx_add(spx_mul(s, d), spx_c(0x3fbb9a5b6370f3ab, 0xbc5a0ad224c7f6d4));
+        s = spx_add(spx_mul(s, d), spx_c(0xbfc4fc1317257da8, 0xbc586b1cc35dbc77));
+        s = spx_add(spx_mul(s, d), spx_c(0x3fd08b4294d50381, 0xbc714c9424b7ffe7));
+        s = spx_add(spx_mul(s, d), spx_c(0xbfdc563b54aa1a35, 0xbc7c760306906dfe));
+        s = spx_add(spx_mul(s, d), spx_c(0x3feef72bc8ee38ac, 0xbc83879eb97bf58d));
+        return spx_mul(s, d);
+    }
+    var acc = spx_d(0.0);
+    var z = y;
+    while z.hi < 25.0 {
+        acc = spx_add(acc, spx_div(spx_d(1.0), z));
+        z = spx_add_d(z, 1.0);
+    }
+    // log z - 1/(2z) - sum B2k / (2k z^(2k))
+    val iz = spx_div(spx_d(1.0), z);
+    val w = spx_mul(iz, iz);
+    var s = spx_c(0x41731fad7cbf3c00, 0xbe0e8188007a0620);
+    s = spx_add(spx_mul(s, w), spx_c(0xc12dc0b1a5cfbe16, 0xbdc73ef85973ef86));
+    s = spx_add(spx_mul(s, w), spx_c(0x40eac572aaaaaaab, 0xbd85555555555555));
+    s = spx_add(spx_mul(s, w), spx_c(0xc0ac2f0566566566, 0xbd45995995995996));
+    s = spx_add(spx_mul(s, w), spx_c(0x4071975cc0ed7304, 0xbd128cfc4a33f129));
+    s = spx_add(spx_mul(s, w), spx_c(0xc03a74ca514ca515, 0x3ccad759ad759ad7));
+    s = spx_add(spx_mul(s, w), spx_c(0x40086e7f9b9fe6e8, 0xbc69180646019180));
+    s = spx_add(spx_mul(s, w), spx_c(0xbfdc5e5e5e5e5e5e, 0xbc77979797979798));
+    s = spx_add(spx_mul(s, w), spx_c(0x3fb5555555555555, 0x3c55555555555555));
+    s = spx_add(spx_mul(s, w), spx_c(0xbf95995995995996, 0x3c39a99a99a99a9a));
+    s = spx_add(spx_mul(s, w), spx_c(0x3f7f07c1f07c1f08, 0xbc0f07c1f07c1f08));
+    s = spx_add(spx_mul(s, w), spx_c(0xbf71111111111111, 0xbbf1111111111111));
+    s = spx_add(spx_mul(s, w), spx_c(0x3f70410410410410, 0x3c10410410410410));
+    s = spx_add(spx_mul(s, w), spx_c(0xbf81111111111111, 0xbc01111111111111));
+    s = spx_add(spx_mul(s, w), spx_c(0x3fb5555555555555, 0x3c55555555555555));
+    var r = spx_log_dd(z);
+    r = spx_sub(r, spx_scale(iz, 0.5));
+    r = spx_sub(r, spx_mul(s, w));
+    return spx_sub(r, acc);
+}
+
+// ─── Hyperbolic functions ───
+
+/// Hyperbolic tangent.
+///
+/// Example:
+///   assert(special_tanh(0.0) == 0.0);
+///   assert(special_tanh(30.0) == 1.0);
+pub fn special_tanh(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return spx_nan();
+    }
+    val a = spx_abs(x);
+    if a < 7.450580596923828e-09 {
+        return x;
+    }
+    if a >= 22.0 {
+        return spx_copysign(1.0, x);
+    }
+    return spx_copysign(spx_round(spx_tanh_dd(spx_d(a))), x);
+}
+
+/// Hyperbolic sine.
+///
+/// Example:
+///   assert(special_sinh(0.0) == 0.0);
+pub fn special_sinh(x: f64) -> f64 {
+    if spx_isnan(x) || spx_isinf(x) {
+        return x;
+    }
+    val a = spx_abs(x);
+    if a < 7.450580596923828e-09 {
+        return x;
+    }
+    var r = 0.0;
+    if a < 1.0 {
+        val e = spx_expm1_dd(spx_d(a));
+        val s = spx_add(e, spx_div(e, spx_add_d(e, 1.0)));
+        r = spx_round(spx_scale(s, 0.5));
+    } else if a < 40.0 {
+        val e = spx_exp_dd(spx_d(a));
+        val s = spx_sub(e, spx_div(spx_d(1.0), e));
+        r = spx_round(spx_scale(s, 0.5));
+    } else {
+        val e = spx_exp_x(spx_d(a));
+        r = spx_round_scaled(e.hi, e.lo, e.e - 1);
+    }
+    return spx_copysign(r, x);
+}
+
+/// Hyperbolic cosine.
+///
+/// Example:
+///   assert(special_cosh(0.0) == 1.0);
+pub fn special_cosh(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    val a = spx_abs(x);
+    if a < 7.450580596923828e-09 {
+        return 1.0;
+    }
+    if a < 40.0 {
+        val e = spx_exp_dd(spx_d(a));
+        val s = spx_add(e, spx_div(spx_d(1.0), e));
+        return spx_round(spx_scale(s, 0.5));
+    }
+    val e = spx_exp_x(spx_d(a));
+    return spx_round_scaled(e.hi, e.lo, e.e - 1);
+}
+
+/// Inverse hyperbolic sine.
+///
+/// Example:
+///   assert(special_asinh(0.0) == 0.0);
+pub fn special_asinh(x: f64) -> f64 {
+    if spx_isnan(x) || spx_isinf(x) {
+        return x;
+    }
+    val a = spx_abs(x);
+    if a < 7.450580596923828e-09 {
+        return x;
+    }
+    var r = 0.0;
+    if a > 268435456.0 {
+        // log(2a) + 1/(4 a^2) ..., the rest below half an ulp
+        r = spx_round(spx_add(spx_log_dd(spx_d(a)), spx_ln2()));
+    } else if a < 0.5 {
+        // log1p(a + a^2 / (1 + sqrt(1 + a^2)))
+        val a2 = spx_two_prod(a, a);
+        val q = spx_add_d(spx_sqrt(spx_add_d(a2, 1.0)), 1.0);
+        val t = spx_add_d(spx_div(a2, q), a);
+        r = spx_round(spx_log1p_dd(t));
+    } else {
+        val a2 = spx_two_prod(a, a);
+        val t = spx_add_d(spx_sqrt(spx_add_d(a2, 1.0)), a);
+        r = spx_round(spx_log_dd(t));
+    }
+    return spx_copysign(r, x);
+}
+
+/// Inverse hyperbolic tangent; NaN outside [-1, 1], +-inf at +-1.
+///
+/// Example:
+///   assert(special_atanh(0.0) == 0.0);
+pub fn special_atanh(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    val a = spx_abs(x);
+    if a > 1.0 {
+        return spx_nan();
+    }
+    if a == 1.0 {
+        return spx_copysign(spx_inf(), x);
+    }
+    if a < 7.450580596923828e-09 {
+        return x;
+    }
+    var r = 0.0;
+    if a <= 0.25 {
+        r = spx_round(spx_scale(spx_log_series(spx_d(a)), 0.5));
+    } else {
+        // log1p(2a / (1 - a)) / 2
+        val om = spx_two_sum(1.0, 0.0 - a);
+        val t = spx_div(spx_d(2.0 * a), om);
+        r = spx_round(spx_scale(spx_log1p_dd(t), 0.5));
+    }
+    return spx_copysign(r, x);
+}
+
+// ─── Error function ───
+
+/// The error function.
+///
+/// Example:
+///   assert(special_erf(0.0) == 0.0);
+///   assert(special_erf(10.0) == 1.0);
+pub fn special_erf(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    val a = spx_abs(x);
+    if a >= 6.5 {
+        return spx_copysign(1.0, x);
+    }
+    if a < 3.725290298461914e-09 {
+        if x == 0.0 {
+            return x;
+        }
+        // 2x / sqrt(pi) (1 - x^2 / 3), scaled away from the subnormals
+        val p = spx_mul_d(spx_two_sqrtpi(), x * spx_pow2(100));
+        val q = spx_add_d(p, 0.0 - p.hi * (x * x / 3.0));
+        return spx_round_scaled(q.hi, q.lo, -100);
+    }
+    return spx_round(spx_erf_dd(spx_d(x)));
+}
+
+/// The complementary error function 1 - erf(x), accurate where erf is
+/// near 1.
+///
+/// Example:
+///   assert(special_erfc(0.0) == 1.0);
+pub fn special_erfc(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    val e = spx_erfc_x(spx_d(x));
+    return spx_round_scaled(e.hi, e.lo, e.e);
+}
+
+/// The inverse of erf on (-1, 1); +-inf at +-1, NaN outside [-1, 1].
+///
+/// Example:
+///   assert(special_erfinv(0.0) == 0.0);
+pub fn special_erfinv(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    val a = spx_abs(x);
+    if a > 1.0 {
+        return spx_nan();
+    }
+    if a == 1.0 {
+        return spx_copysign(spx_inf(), x);
+    }
+    if a < 3.725290298461914e-09 {
+        if x == 0.0 {
+            return x;
+        }
+        // sqrt(pi)/2 x (1 + pi x^2 / 12)
+        val p = spx_mul_d(spx_sqrtpi_2(), x * spx_pow2(100));
+        val q = spx_add_d(p, p.hi * (x * x * 0.26179938779914941));
+        return spx_round_scaled(q.hi, q.lo, -100);
+    }
+    // Winitzki's approximation as the start
+    val omx = spx_two_sum(1.0, 0.0 - a);
+    val w = spx_round(spx_log_dd(spx_mul(omx, spx_two_sum(1.0, a))));
+    val t = 4.330746750799873 + 0.5 * w;
+    val y0 = math_sqrt(math_sqrt(t * t - w / 0.147) - t);
+    var y = spx_d(y0);
+    var it = 0;
+    while it < 12 {
+        var u = spx_d(0.0);
+        val g = spx_mul(spx_two_sqrtpi(), spx_exp_dd(spx_neg(spx_mul(y, y))));
+        if a <= 0.5 {
+            val f = spx_add_d(spx_erf_dd(y), 0.0 - a);
+            u = spx_div(f, g);
+        } else {
+            val c = spx_x_to_dd(spx_erfc_x(y));
+            val f = spx_sub(c, omx);
+            u = spx_neg(spx_div(f, g));
+        }
+        // Halley: y - u / (1 + y u)
+        y = spx_sub(y, spx_div(u, spx_add_d(spx_mul(y, u), 1.0)));
+        if spx_abs(u.hi) < spx_abs(y.hi) * 9.094947017729282e-13 {
+            break;
+        }
+        it = it + 1;
+    }
+    return spx_copysign(spx_round(y), x);
+}
+
+// ─── Gamma family ───
+
+/// The gamma function. +-inf at +-0, NaN at the negative integers and at
+/// -inf.
+///
+/// Example:
+///   assert(special_tgamma(5.0) == 24.0);
+pub fn special_tgamma(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x == 0.0 {
+        return spx_copysign(spx_inf(), x);
+    }
+    if spx_isinf(x) {
+        if x > 0.0 {
+            return x;
+        }
+        return spx_nan();
+    }
+    if x > 171.7 {
+        return spx_inf();
+    }
+    if spx_abs(x) < 8.673617379884035e-19 {
+        // 1/x - gamma, gamma below 2^-60 of 1/x
+        return 1.0 / x;
+    }
+    if x > 0.0 {
+        val e = spx_exp_x(spx_lgamma_pos(spx_d(x)));
+        return spx_round_scaled(e.hi, e.lo, e.e);
+    }
+    if spx_is_int(x) {
+        return spx_nan();
+    }
+    if x < -200.0 {
+        // |gamma(x)| < 2^-1300
+        if spx_trunc(x) - 2.0 * spx_trunc(x * 0.5) == 0.0 {
+            return spx_f(0x8000000000000000);
+        }
+        return 0.0;
+    }
+    // pi / (sin(pi x) gamma(1 - x))
+    val s = spx_sinpi(x);
+    var sa = s;
+    if s.hi < 0.0 {
+        sa = spx_neg(s);
+    }
+    var l = spx_sub(spx_log_pi(), spx_log_dd(sa));
+    l = spx_sub(l, spx_lgamma_pos(spx_two_sum(1.0, 0.0 - x)));
+    val e = spx_exp_x(l);
+    return spx_copysign(spx_round_scaled(e.hi, e.lo, e.e), s.hi);
+}
+
+/// log |gamma(x)|. +inf at 0, at the negative integers and at +-inf.
+///
+/// Example:
+///   assert(special_lgamma(1.0) == 0.0);
+///   assert(special_lgamma(2.0) == 0.0);
+pub fn special_lgamma(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if spx_isinf(x) || x == 0.0 {
+        return spx_inf();
+    }
+    val a = spx_abs(x);
+    if a < 8.673617379884035e-19 {
+        // -log|x| - gamma x
+        return spx_round(spx_neg(spx_log_dd(spx_d(a))));
+    }
+    if x > 0.0 {
+        if x == 1.0 || x == 2.0 {
+            return 0.0;
+        }
+        if x >= 8.452712498170644e270 {
+            // x (log x - 1), the rest below 2^-800 of it
+            val t = spx_add_d(spx_log_dd(spx_d(x)), -1.0);
+            val p = spx_mul_d(t, x * spx_pow2(-100));
+            return spx_round_scaled(p.hi, p.lo, 100);
+        }
+        return spx_round(spx_lgamma_pos(spx_d(x)));
+    }
+    if spx_is_int(x) {
+        return spx_inf();
+    }
+    // log(pi / |sin(pi x)|) - lgamma(1 - x)
+    val s = spx_sinpi(x);
+    var sa = s;
+    if s.hi < 0.0 {
+        sa = spx_neg(s);
+    }
+    var l = spx_sub(spx_log_pi(), spx_log_dd(sa));
+    l = spx_sub(l, spx_lgamma_pos(spx_two_sum(1.0, 0.0 - x)));
+    return spx_round(l);
+}
+
+/// The sign of gamma(x): 1.0 or -1.0 (-1.0 at -0), NaN at NaN and at the
+/// negative integers. With special_lgamma it gives gamma where tgamma
+/// overflows.
+///
+/// Example:
+///   assert(special_gamma_sign(-0.5) == -1.0);
+pub fn special_gamma_sign(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x == 0.0 {
+        return spx_copysign(1.0, x);
+    }
+    if x > 0.0 {
+        return 1.0;
+    }
+    if spx_isinf(x) || spx_is_int(x) {
+        return spx_nan();
+    }
+    val t = spx_trunc(x);
+    if t - 2.0 * spx_trunc(t * 0.5) == 0.0 {
+        return -1.0;
+    }
+    return 1.0;
+}
+
+/// The digamma function psi(x) = gamma'(x) / gamma(x). -inf at +0, +inf
+/// at -0, NaN at the negative integers and at -inf.
+///
+/// Example:
+///   assert(special_digamma(1.0) < -0.5772156 && special_digamma(1.0) > -0.5772157);
+pub fn special_digamma(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x == 0.0 {
+        if spx_neg_sign(x) {
+            return spx_inf();
+        }
+        return 0.0 - spx_inf();
+    }
+    if spx_isinf(x) {
+        if x > 0.0 {
+            return x;
+        }
+        return spx_nan();
+    }
+    if spx_abs(x) < 8.673617379884035e-19 {
+        // -1/x - gamma
+        return -1.0 / x;
+    }
+    if x > 0.0 {
+        return spx_round(spx_digamma_pos(spx_d(x)));
+    }
+    if spx_is_int(x) {
+        return spx_nan();
+    }
+    // psi(1 - x) - pi cot(pi x)
+    val p = spx_digamma_pos(spx_two_sum(1.0, 0.0 - x));
+    val c = spx_mul(spx_pi(), spx_div(spx_cospi(x), spx_sinpi(x)));
+    return spx_round(spx_sub(p, c));
+}
+
+// ─── Exponentials and logarithms ───
+
+/// e^x - 1, accurate near 0.
+///
+/// Example:
+///   assert(special_expm1(0.0) == 0.0);
+pub fn special_expm1(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    val a = spx_abs(x);
+    if a < 2.7755575615628914e-17 {
+        return x;
+    }
+    if x < -40.0 {
+        return -1.0;
+    }
+    if x >= 700.0 {
+        val e = spx_exp_x(spx_d(x));
+        return spx_round_scaled(e.hi, e.lo, e.e);
+    }
+    return spx_round(spx_expm1_dd(spx_d(x)));
+}
+
+/// log(1 + x), accurate near 0; -inf at -1, NaN below -1.
+///
+/// Example:
+///   assert(special_log1p(0.0) == 0.0);
+pub fn special_log1p(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x < -1.0 {
+        return spx_nan();
+    }
+    if x == -1.0 {
+        return 0.0 - spx_inf();
+    }
+    if spx_isinf(x) {
+        return x;
+    }
+    if spx_abs(x) < 2.7755575615628914e-17 {
+        return x;
+    }
+    return spx_round(spx_log1p_dd(spx_d(x)));
+}
+
+/// 2^x; exact at the integers.
+///
+/// Example:
+///   assert(special_exp2(10.0) == 1024.0);
+///   assert(special_exp2(-1.0) == 0.5);
+pub fn special_exp2(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x >= 1024.0 {
+        return spx_inf();
+    }
+    if x < -1080.0 {
+        return 0.0;
+    }
+    if spx_abs(x) < 8.673617379884035e-19 {
+        return 1.0;
+    }
+    if spx_is_int(x) {
+        return spx_ldexp(1.0, x as i64);
+    }
+    val e = spx_exp_x(spx_mul_d(spx_ln2(), x));
+    return spx_round_scaled(e.hi, e.lo, e.e);
+}
+
+/// log2(x); exact at the powers of 2, -inf at 0, NaN below 0.
+///
+/// Example:
+///   assert(special_log2(1024.0) == 10.0);
+pub fn special_log2(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x < 0.0 {
+        return spx_nan();
+    }
+    if x == 0.0 {
+        return 0.0 - spx_inf();
+    }
+    if spx_isinf(x) {
+        return x;
+    }
+    val p = spx_log_split(spx_d(x));
+    val l = spx_mul(spx_log_mant(p.m), spx_inv_ln2());
+    return spx_round(spx_add_d(l, p.k as f64));
+}
+
+// ─── Roots and angles ───
+
+/// The real cube root.
+///
+/// Example:
+///   assert(special_cbrt(27.0) == 3.0);
+///   assert(special_cbrt(-8.0) == -2.0);
+pub fn special_cbrt(x: f64) -> f64 {
+    if spx_isnan(x) || spx_isinf(x) || x == 0.0 {
+        return x;
+    }
+    var a = spx_abs(x);
+    var ks = 0;
+    if a < 2.0e-271 {
+        a = a * spx_pow2(600);
+        ks = -200;
+    } else if a > 5.0e270 {
+        a = a * spx_pow2(-600);
+        ks = 200;
+    }
+    val b = p_f64_to_bits(a);
+    var y = spx_f((b - 0x3ff0000000000000) / 3 + 0x3ff0000000000000);
+    var i = 0;
+    while i < 6 {
+        y = y - (y * y * y - a) / (3.0 * y * y);
+        i = i + 1;
+    }
+    // one correction in double-double: y + (a - y^3) / (3 y^2)
+    val c = spx_mul_d(spx_two_prod(y, y), y);
+    val r = spx_sub(spx_d(a), c);
+    val d = (r.hi + r.lo) / (3.0 * y * y);
+    val res = spx_round(spx_fast_two_sum(y, d));
+    return spx_copysign(spx_ldexp(res, ks), x);
+}
+
+/// sqrt(x^2 + y^2) without overflow or underflow on the way; +inf when
+/// either is infinite (a NaN in the other included).
+///
+/// Example:
+///   assert(special_hypot(3.0, 4.0) == 5.0);
+pub fn special_hypot(x: f64, y: f64) -> f64 {
+    if spx_isinf(x) || spx_isinf(y) {
+        return spx_inf();
+    }
+    if spx_isnan(x) || spx_isnan(y) {
+        return spx_nan();
+    }
+    var ax = spx_abs(x);
+    var ay = spx_abs(y);
+    if ay > ax {
+        val t = ax;
+        ax = ay;
+        ay = t;
+    }
+    if ay == 0.0 {
+        return ax;
+    }
+    if ay < ax * 8.673617379884035e-19 {
+        return ax;
+    }
+    val ex = spx_ilogb(ax);
+    val sx = spx_ldexp(ax, 0 - ex);
+    val sy = spx_ldexp(ay, 0 - ex);
+    val s = spx_add(spx_two_prod(sx, sx), spx_two_prod(sy, sy));
+    val r = spx_sqrt(s);
+    return spx_round_scaled(r.hi, r.lo, ex);
+}
+
+/// The angle of the point (x, y) in (-pi, pi], with the signed zeros and
+/// infinities of C99 Annex F.
+///
+/// Example:
+///   assert(special_atan2(0.0, 1.0) == 0.0);
+///   assert(special_atan2(1.0, 0.0) == 1.5707963267948966);
+pub fn special_atan2(y: f64, x: f64) -> f64 {
+    if spx_isnan(x) || spx_isnan(y) {
+        return spx_nan();
+    }
+    val pi = spx_pi();
+    val pi_2 = spx_pi_2();
+    if y == 0.0 {
+        if spx_neg_sign(x) {
+            return spx_copysign(spx_round(pi), y);
+        }
+        return y;
+    }
+    if x == 0.0 {
+        return spx_copysign(spx_round(pi_2), y);
+    }
+    if spx_isinf(x) {
+        if spx_isinf(y) {
+            if x > 0.0 {
+                return spx_copysign(spx_round(spx_scale(pi, 0.25)), y);
+            }
+            return spx_copysign(spx_round(spx_scale(pi, 0.75)), y);
+        }
+        if x > 0.0 {
+            return spx_copysign(0.0, y);
+        }
+        return spx_copysign(spx_round(pi), y);
+    }
+    if spx_isinf(y) {
+        return spx_copysign(spx_round(pi_2), y);
+    }
+    var ax = spx_abs(x);
+    var ay = spx_abs(y);
+    var swap = false;
+    if ay > ax {
+        val t = ax;
+        ax = ay;
+        ay = t;
+        swap = true;
+    }
+    var th = spx_d(0.0);
+    if ay < ax * 8.673617379884035e-19 {
+        th = spx_d(ay / ax);
+    } else {
+        val ex = spx_ilogb(ax);
+        val t = spx_div(spx_d(spx_ldexp(ay, 0 - ex)), spx_d(spx_ldexp(ax, 0 - ex)));
+        th = spx_atan_dd(t);
+    }
+    if swap {
+        th = spx_sub(pi_2, th);
+    }
+    if x < 0.0 {
+        th = spx_sub(pi, th);
+    }
+    return spx_copysign(spx_round(th), y);
+}
+
+// ─── Activations ───
+
+/// The logistic function 1 / (1 + e^-x).
+///
+/// Example:
+///   assert(special_sigmoid(0.0) == 0.5);
+pub fn special_sigmoid(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x >= 40.0 {
+        return 1.0;
+    }
+    if x < -750.0 {
+        return 0.0;
+    }
+    if spx_abs(x) < 1.3877787807814457e-17 {
+        return 0.5;
+    }
+    if x >= 0.0 {
+        val e = spx_exp_dd(spx_d(0.0 - x));
+        return spx_round(spx_div(spx_d(1.0), spx_add_d(e, 1.0)));
+    }
+    val e = spx_exp_x(spx_d(x));
+    if e.e < -120 {
+        return spx_round_scaled(e.hi, e.lo, e.e);
+    }
+    val ed = spx_x_to_dd(e);
+    return spx_round(spx_div(ed, spx_add_d(ed, 1.0)));
+}
+
+/// GELU, the exact form x / 2 (1 + erf(x / sqrt(2))).
+///
+/// Example:
+///   assert(special_gelu(0.0) == 0.0);
+pub fn special_gelu(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x >= 40.0 {
+        return x;
+    }
+    if x < -40.0 {
+        return spx_f(0x8000000000000000);
+    }
+    if spx_abs(x) < 8.673617379884035e-19 {
+        return x * 0.5;
+    }
+    // x / 2 erfc(-x / sqrt(2))
+    val z = spx_mul_d(spx_inv_sqrt2(), 0.0 - x);
+    val e = spx_erfc_x(z);
+    val p = spx_mul_d(SpxDD {
+        hi: e.hi, lo: e.lo
+    }, x * 0.5);
+    return spx_round_scaled(p.hi, p.lo, e.e);
+}
+
+/// GELU, the tanh form x / 2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))).
+///
+/// Example:
+///   assert(special_gelu_tanh(0.0) == 0.0);
+pub fn special_gelu_tanh(x: f64) -> f64 {
+    if spx_isnan(x) {
+        return x;
+    }
+    if x >= 10.0 {
+        return x;
+    }
+    if x < -30.0 {
+        return spx_f(0x8000000000000000);
+    }
+    if spx_abs(x) < 8.673617379884035e-19 {
+        return x * 0.5;
+    }
+    val x3 = spx_mul_d(spx_two_prod(x, x), x);
+    val u = spx_add_d(spx_mul(spx_gelu_c(), x3), x);
+    val v = spx_mul(spx_sqrt_2_pi(), u);
+    if x >= 0.0 {
+        val t = spx_add_d(spx_tanh_dd(v), 1.0);
+        return spx_round(spx_mul_d(t, x * 0.5));
+    }
+    // 1 + tanh v = 2 E / (1 + E), E = e^(2v)
+    val e = spx_exp_x(spx_scale(v, 2.0));
+    if e.e < -120 {
+        val p = spx_mul_d(SpxDD {
+            hi: e.hi, lo: e.lo
+        }, x);
+        return spx_round_scaled(p.hi, p.lo, e.e);
+    }
+    val ed = spx_x_to_dd(e);
+    val q = spx_div(ed, spx_add_d(ed, 1.0));
+    return spx_round(spx_mul_d(q, x));
+}
+
+// ─── f32 forms: the f64 function, rounded once more to f32 ───
+
+/// tanh in f32.
+pub fn special_tanh_f32(x: f32) -> f32 {
+    return special_tanh(x as f64) as f32;
+}
+
+/// sinh in f32.
+pub fn special_sinh_f32(x: f32) -> f32 {
+    return special_sinh(x as f64) as f32;
+}
+
+/// cosh in f32.
+pub fn special_cosh_f32(x: f32) -> f32 {
+    return special_cosh(x as f64) as f32;
+}
+
+/// asinh in f32.
+pub fn special_asinh_f32(x: f32) -> f32 {
+    return special_asinh(x as f64) as f32;
+}
+
+/// atanh in f32.
+pub fn special_atanh_f32(x: f32) -> f32 {
+    return special_atanh(x as f64) as f32;
+}
+
+/// erf in f32.
+pub fn special_erf_f32(x: f32) -> f32 {
+    return special_erf(x as f64) as f32;
+}
+
+/// erfc in f32.
+pub fn special_erfc_f32(x: f32) -> f32 {
+    return special_erfc(x as f64) as f32;
+}
+
+/// erfinv in f32.
+pub fn special_erfinv_f32(x: f32) -> f32 {
+    return special_erfinv(x as f64) as f32;
+}
+
+/// tgamma in f32.
+pub fn special_tgamma_f32(x: f32) -> f32 {
+    return special_tgamma(x as f64) as f32;
+}
+
+/// lgamma in f32.
+pub fn special_lgamma_f32(x: f32) -> f32 {
+    return special_lgamma(x as f64) as f32;
+}
+
+/// The sign of gamma in f32.
+pub fn special_gamma_sign_f32(x: f32) -> f32 {
+    return special_gamma_sign(x as f64) as f32;
+}
+
+/// digamma in f32.
+pub fn special_digamma_f32(x: f32) -> f32 {
+    return special_digamma(x as f64) as f32;
+}
+
+/// expm1 in f32.
+pub fn special_expm1_f32(x: f32) -> f32 {
+    return special_expm1(x as f64) as f32;
+}
+
+/// log1p in f32.
+pub fn special_log1p_f32(x: f32) -> f32 {
+    return special_log1p(x as f64) as f32;
+}
+
+/// exp2 in f32.
+pub fn special_exp2_f32(x: f32) -> f32 {
+    return special_exp2(x as f64) as f32;
+}
+
+/// log2 in f32.
+pub fn special_log2_f32(x: f32) -> f32 {
+    return special_log2(x as f64) as f32;
+}
+
+/// cbrt in f32.
+pub fn special_cbrt_f32(x: f32) -> f32 {
+    return special_cbrt(x as f64) as f32;
+}
+
+/// hypot in f32.
+pub fn special_hypot_f32(x: f32, y: f32) -> f32 {
+    return special_hypot(x as f64, y as f64) as f32;
+}
+
+/// atan2 in f32.
+pub fn special_atan2_f32(y: f32, x: f32) -> f32 {
+    return special_atan2(y as f64, x as f64) as f32;
+}
+
+/// sigmoid in f32.
+pub fn special_sigmoid_f32(x: f32) -> f32 {
+    return special_sigmoid(x as f64) as f32;
+}
+
+/// gelu (exact form) in f32.
+pub fn special_gelu_f32(x: f32) -> f32 {
+    return special_gelu(x as f64) as f32;
+}
+
+/// gelu (tanh form) in f32.
+pub fn special_gelu_tanh_f32(x: f32) -> f32 {
+    return special_gelu_tanh(x as f64) as f32;
+}
+
+// ─── Tensor forms ───
+
+fn spx_map(t: Tensor, f: fn(f64) -> f64) -> Tensor {
+    val shp = tensor::shape(t);
+    val out = tensor::zeros(shp);
+    val n = tensor::size(t);
+    val nd = shp.len();
+    var idx: Vec<i64> = Vec::new();
+    var d = 0;
+    while d < nd {
+        idx.push(0);
+        d = d + 1;
+    }
+    var i = 0;
+    while i < n {
+        tensor::set(out, idx, f(tensor::get(t, idx)));
+        var a = nd - 1;
+        while a >= 0 {
+            idx.set(a, idx.get(a) + 1);
+            if idx.get(a) < shp.get(a) {
+                break;
+            }
+            idx.set(a, 0);
+            a = a - 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn spx_map2(a: Tensor, b: Tensor, f: fn(f64, f64) -> f64, name: str) -> Tensor {
+    val shp = tensor::shape(a);
+    val shb = tensor::shape(b);
+    var same = shp.len() == shb.len();
+    var d = 0;
+    while same && d < shp.len() {
+        if shp.get(d) != shb.get(d) {
+            same = false;
+        }
+        d = d + 1;
+    }
+    if !same {
+        panic(name + ": the two tensors have different shapes");
+    }
+    val out = tensor::zeros(shp);
+    val n = tensor::size(a);
+    val nd = shp.len();
+    var idx: Vec<i64> = Vec::new();
+    d = 0;
+    while d < nd {
+        idx.push(0);
+        d = d + 1;
+    }
+    var i = 0;
+    while i < n {
+        tensor::set(out, idx, f(tensor::get(a, idx), tensor::get(b, idx)));
+        var k = nd - 1;
+        while k >= 0 {
+            idx.set(k, idx.get(k) + 1);
+            if idx.get(k) < shp.get(k) {
+                break;
+            }
+            idx.set(k, 0);
+            k = k - 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn spx_tanh_w32(x: f64) -> f64 {
+    return special_tanh_f32(x as f32) as f64;
+}
+
+fn spx_sinh_w32(x: f64) -> f64 {
+    return special_sinh_f32(x as f32) as f64;
+}
+
+fn spx_cosh_w32(x: f64) -> f64 {
+    return special_cosh_f32(x as f32) as f64;
+}
+
+fn spx_asinh_w32(x: f64) -> f64 {
+    return special_asinh_f32(x as f32) as f64;
+}
+
+fn spx_atanh_w32(x: f64) -> f64 {
+    return special_atanh_f32(x as f32) as f64;
+}
+
+fn spx_erf_w32(x: f64) -> f64 {
+    return special_erf_f32(x as f32) as f64;
+}
+
+fn spx_erfc_w32(x: f64) -> f64 {
+    return special_erfc_f32(x as f32) as f64;
+}
+
+fn spx_erfinv_w32(x: f64) -> f64 {
+    return special_erfinv_f32(x as f32) as f64;
+}
+
+fn spx_tgamma_w32(x: f64) -> f64 {
+    return special_tgamma_f32(x as f32) as f64;
+}
+
+fn spx_lgamma_w32(x: f64) -> f64 {
+    return special_lgamma_f32(x as f32) as f64;
+}
+
+fn spx_digamma_w32(x: f64) -> f64 {
+    return special_digamma_f32(x as f32) as f64;
+}
+
+fn spx_expm1_w32(x: f64) -> f64 {
+    return special_expm1_f32(x as f32) as f64;
+}
+
+fn spx_log1p_w32(x: f64) -> f64 {
+    return special_log1p_f32(x as f32) as f64;
+}
+
+fn spx_exp2_w32(x: f64) -> f64 {
+    return special_exp2_f32(x as f32) as f64;
+}
+
+fn spx_log2_w32(x: f64) -> f64 {
+    return special_log2_f32(x as f32) as f64;
+}
+
+fn spx_cbrt_w32(x: f64) -> f64 {
+    return special_cbrt_f32(x as f32) as f64;
+}
+
+fn spx_hypot_w32(x: f64, y: f64) -> f64 {
+    return special_hypot_f32(x as f32, y as f32) as f64;
+}
+
+fn spx_atan2_w32(y: f64, x: f64) -> f64 {
+    return special_atan2_f32(y as f32, x as f32) as f64;
+}
+
+fn spx_sigmoid_w32(x: f64) -> f64 {
+    return special_sigmoid_f32(x as f32) as f64;
+}
+
+fn spx_gelu_w32(x: f64) -> f64 {
+    return special_gelu_f32(x as f32) as f64;
+}
+
+fn spx_gelu_tanh_w32(x: f64) -> f64 {
+    return special_gelu_tanh_f32(x as f32) as f64;
+}
+
+/// tanh of every element.
+///
+/// Example:
+///   var s: Vec<i64> = Vec::new();
+///   s.push(2);
+///   val t = special_tanh_tensor(tensor::zeros(s));
+///   assert(tensor::sum(t) == 0.0);
+pub fn special_tanh_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_tanh);
+}
+
+/// sinh of every element.
+pub fn special_sinh_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_sinh);
+}
+
+/// cosh of every element.
+pub fn special_cosh_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_cosh);
+}
+
+/// asinh of every element.
+pub fn special_asinh_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_asinh);
+}
+
+/// atanh of every element.
+pub fn special_atanh_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_atanh);
+}
+
+/// erf of every element.
+pub fn special_erf_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_erf);
+}
+
+/// erfc of every element.
+pub fn special_erfc_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_erfc);
+}
+
+/// erfinv of every element.
+pub fn special_erfinv_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_erfinv);
+}
+
+/// tgamma of every element.
+pub fn special_tgamma_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_tgamma);
+}
+
+/// lgamma of every element.
+pub fn special_lgamma_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_lgamma);
+}
+
+/// digamma of every element.
+pub fn special_digamma_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_digamma);
+}
+
+/// expm1 of every element.
+pub fn special_expm1_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_expm1);
+}
+
+/// log1p of every element.
+pub fn special_log1p_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_log1p);
+}
+
+/// exp2 of every element.
+pub fn special_exp2_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_exp2);
+}
+
+/// log2 of every element.
+pub fn special_log2_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_log2);
+}
+
+/// cbrt of every element.
+pub fn special_cbrt_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_cbrt);
+}
+
+/// hypot of the elements of x and y, element by element (one shape).
+pub fn special_hypot_tensor(x: Tensor, y: Tensor) -> Tensor {
+    return spx_map2(x, y, special_hypot, "special_hypot_tensor");
+}
+
+/// atan2 of the elements of y and x, element by element (one shape).
+pub fn special_atan2_tensor(y: Tensor, x: Tensor) -> Tensor {
+    return spx_map2(y, x, special_atan2, "special_atan2_tensor");
+}
+
+/// sigmoid of every element.
+pub fn special_sigmoid_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_sigmoid);
+}
+
+/// gelu (exact form) of every element.
+pub fn special_gelu_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_gelu);
+}
+
+/// gelu (tanh form) of every element.
+pub fn special_gelu_tanh_tensor(t: Tensor) -> Tensor {
+    return spx_map(t, special_gelu_tanh);
+}
+
+// A Tensor holds f64. The _f32 tensor forms round each element to f32,
+// apply the f32 function and store the f32 result (exactly, widened).
+
+/// tanh in f32 of every element.
+pub fn special_tanh_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_tanh_w32);
+}
+
+/// sinh in f32 of every element.
+pub fn special_sinh_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_sinh_w32);
+}
+
+/// cosh in f32 of every element.
+pub fn special_cosh_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_cosh_w32);
+}
+
+/// asinh in f32 of every element.
+pub fn special_asinh_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_asinh_w32);
+}
+
+/// atanh in f32 of every element.
+pub fn special_atanh_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_atanh_w32);
+}
+
+/// erf in f32 of every element.
+pub fn special_erf_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_erf_w32);
+}
+
+/// erfc in f32 of every element.
+pub fn special_erfc_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_erfc_w32);
+}
+
+/// erfinv in f32 of every element.
+pub fn special_erfinv_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_erfinv_w32);
+}
+
+/// tgamma in f32 of every element.
+pub fn special_tgamma_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_tgamma_w32);
+}
+
+/// lgamma in f32 of every element.
+pub fn special_lgamma_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_lgamma_w32);
+}
+
+/// digamma in f32 of every element.
+pub fn special_digamma_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_digamma_w32);
+}
+
+/// expm1 in f32 of every element.
+pub fn special_expm1_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_expm1_w32);
+}
+
+/// log1p in f32 of every element.
+pub fn special_log1p_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_log1p_w32);
+}
+
+/// exp2 in f32 of every element.
+pub fn special_exp2_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_exp2_w32);
+}
+
+/// log2 in f32 of every element.
+pub fn special_log2_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_log2_w32);
+}
+
+/// cbrt in f32 of every element.
+pub fn special_cbrt_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_cbrt_w32);
+}
+
+/// hypot in f32 of the elements of x and y (one shape).
+pub fn special_hypot_tensor_f32(x: Tensor, y: Tensor) -> Tensor {
+    return spx_map2(x, y, spx_hypot_w32, "special_hypot_tensor_f32");
+}
+
+/// atan2 in f32 of the elements of y and x (one shape).
+pub fn special_atan2_tensor_f32(y: Tensor, x: Tensor) -> Tensor {
+    return spx_map2(y, x, spx_atan2_w32, "special_atan2_tensor_f32");
+}
+
+/// sigmoid in f32 of every element.
+pub fn special_sigmoid_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_sigmoid_w32);
+}
+
+/// gelu (exact form) in f32 of every element.
+pub fn special_gelu_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_gelu_w32);
+}
+
+/// gelu (tanh form) in f32 of every element.
+pub fn special_gelu_tanh_tensor_f32(t: Tensor) -> Tensor {
+    return spx_map(t, spx_gelu_tanh_w32);
+}

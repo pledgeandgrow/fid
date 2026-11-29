@@ -1576,8 +1576,8 @@ fn real_main() {
                             // /Z7 embeds debug info in the objects — no PDB
                             let z7 = if debug { "/Z7" } else { "" };
                             let cmd_str = format!(
-                                "\"\"{}\" x64 >nul 2>&1 && \"{}\" {} {} /nologo /Fe:{} {}\"",
-                                vcvars, cc, cl_opt, z7, output, c_path
+                                "\"\"{}\" x64 >nul 2>&1 && \"{}\" {} {} /nologo /Fo:{}.obj /Fe:{} {}\"",
+                                vcvars, cc, cl_opt, z7, output, output, c_path
                             );
                             // Pass the line verbatim: Command::args escapes each inner
                             // '"' as '\"' which cmd's /C parser reads as a UNC path
@@ -1587,7 +1587,7 @@ fn real_main() {
                             // No vcvarsall — try direct
                             let mut direct = process::Command::new(cc_prog);
                             direct.args(&cc_args)
-                                .args([cl_opt, "/nologo", &format!("/Fe:{}", output), &c_path]);
+                                .args([cl_opt, "/nologo", &format!("/Fo:{}.obj", output), &format!("/Fe:{}", output), &c_path]);
                             if debug { direct.arg("/Z7"); }
                             direct.output()
                         }
@@ -1971,6 +1971,10 @@ fn real_main() {
                 "test_constant_time_index_fail",
                 // @send fail test — sending reference through channel
                 "test_send_fail",
+                // EV6: untyped channels cannot carry aggregates as shared pointers
+                "test_chan_struct_send_fail",
+                "test_chan_try_struct_send_fail",
+                "test_thread_spawn_struct_send_fail",
                 // ML1: GPU region budget exceeded
                 "test_gpu_region_fail",
                 // ML2: Shape mismatch is a compile error
@@ -2163,8 +2167,14 @@ fn real_main() {
                 "test_sl_debug",
                 // Bare-only (`fid emit --bare`): a hosted build panics
                 "test_bare_panic_handler",
-                // Copy-on-write (fid only; fidesc shares Vec handles)
+                // Copy-on-write and last-use moves (fid only; fidesc shares Vec handles)
                 "test_spawn_vec_copy",
+                "test_chan_send_copy",
+                "test_chan_move_last_use",
+                "test_spawn_move_last_use",
+                "test_chan_move_zero_copy",
+                "test_spawn_move_zero_copy",
+                "test_thread_spawn_move_zero_copy",
                 // fid only: length-headered strings (D16), Vec elements
                 // at their size (D14)
                 "test_str_length",
@@ -2186,6 +2196,10 @@ fn real_main() {
             // and more): far beyond the interpreter's step budget. They run
             // compiled; the C binary's output is the reference for PE.
             let interp_skip_tests: &[&str] = &[
+                // Producer/consumer with a busy-spin handoff: the
+                // interpreter runs spawn eagerly, so a thread that waits on
+                // another never lets it start. Runs compiled.
+                "test_alloc_owner_return",
                 "probe_lower",
                 "test_async_suspend",
                 "test_c_callback",

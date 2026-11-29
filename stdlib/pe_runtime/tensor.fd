@@ -29,6 +29,7 @@ extern "C" {
 // ─── State ──────────────────────────────────────────────────────────────
 
 var pet_ag_on: i64 = 0;  // recording the autograd tape
+var pet_ag_paused: i64 = 0;  // AI70: `no_grad` (the tape keeps what it has)
 var pet_ag_ckpt: i64 = 0;  // checkpoint mode: the tape keeps inputs
 var pet_ag_tape: i64 = 0;  // growable array, 8 slots per entry
 var pet_ag_gkeys: i64 = 0;  // gradients: tensor address ...
@@ -450,10 +451,61 @@ fn pet_fail(msg: str) {
     p_panic(msg);
 }
 
+/// AI59: a shape as Python writes a tuple, `(2, 3)`, `(6,)`, `()`, as the
+/// interpreter (compiler/tensor.fd tensor_shape_text) and the C runtime
+/// write it in their shape errors.
+fn pet_shape_tuple(t: i64) -> str {
+    var sb: i64 = pet_sb_new();
+    pet_sb_add(sb, "(");
+    var i: i64 = 0;
+    while i < pet_t_ndim(t) {
+        if i > 0 {
+            pet_sb_add(sb, ", ");
+        }
+        pet_sb_add(sb, pet_int_str(pet_t_dim(t, i)));
+        i = i + 1;
+    }
+    if pet_t_ndim(t) == 1 {
+        pet_sb_add(sb, ",");
+    }
+    pet_sb_add(sb, ")");
+    return pet_sb_str(sb);
+}
+
+fn pet_vec_tuple(shape: Vec<i64>, nd: i64) -> str {
+    var sb: i64 = pet_sb_new();
+    pet_sb_add(sb, "(");
+    var i: i64 = 0;
+    while i < nd {
+        if i > 0 {
+            pet_sb_add(sb, ", ");
+        }
+        pet_sb_add(sb, pet_int_str(shape.get(i)));
+        i = i + 1;
+    }
+    if nd == 1 {
+        pet_sb_add(sb, ",");
+    }
+    pet_sb_add(sb, ")");
+    return pet_sb_str(sb);
+}
+
+/// AI59: "<op>: shapes A and B <tail>" (the texts of compiler/tensor.fd).
+fn pet_shapes_err(op: str, a: i64, b: i64, tail: str) -> str {
+    var sb: i64 = pet_sb_new();
+    pet_sb_add(sb, op);
+    pet_sb_add(sb, ": shapes ");
+    pet_sb_add(sb, pet_shape_tuple(a));
+    pet_sb_add(sb, " and ");
+    pet_sb_add(sb, pet_shape_tuple(b));
+    pet_sb_add(sb, tail);
+    return pet_sb_str(sb);
+}
+
 /// Elementwise a op b (op: 1 add, 2 sub, 3 mul), shapes must match.
 fn pet_t_zip(a: i64, b: i64, op: i64, name: str) -> i64 {
     if !pet_same_shape(a, b) {
-        pet_fail(p_str_concat(p_str_concat(p_str_concat(p_str_concat(name, ": shape mismatch "), pet_shape_str(a)), " vs "), pet_shape_str(b)));
+        pet_fail(pet_shapes_err(name, a, b, " differ: an elementwise operation needs two tensors of one shape (there is no broadcasting yet)\n    Fix: reshape or transpose one side to the other's shape"));
         return 0;
     }
     var n: i64 = pet_t_len(a);
@@ -559,7 +611,18 @@ pub fn pert_tensor_reshape(t: i64, shape: Vec<i64>) -> i64 {
         i = i + 1;
     }
     if n != pet_t_size(t) {
-        pet_fail(p_str_concat(p_str_concat(p_str_concat(p_str_concat("reshape: size mismatch (", pet_int_str(pet_t_size(t))), " -> "), pet_int_str(n)), ")"));
+        var rsb: i64 = pet_sb_new();
+        pet_sb_add(rsb, "reshape: shape ");
+        pet_sb_add(rsb, pet_shape_tuple(t));
+        pet_sb_add(rsb, " has ");
+        pet_sb_add(rsb, pet_int_str(pet_t_size(t)));
+        pet_sb_add(rsb, " elements, the new shape ");
+        pet_sb_add(rsb, pet_vec_tuple(shape, nd));
+        pet_sb_add(rsb, " needs ");
+        pet_sb_add(rsb, pet_int_str(n));
+        pet_sb_add(rsb, "\n    Fix: give a shape whose dimensions multiply to ");
+        pet_sb_add(rsb, pet_int_str(pet_t_size(t)));
+        pet_fail(pet_sb_str(rsb));
         return 0;
     }
     var r: i64 = pet_t_new(nd, pet_t_len(t));
@@ -643,14 +706,14 @@ pub fn pert_tensor_scale(t: i64, s: f64) -> i64 {
 
 pub fn pert_tensor_matmul(a: i64, b: i64) -> i64 {
     if pet_t_ndim(a) != 2 || pet_t_ndim(b) != 2 {
-        pet_fail(p_str_concat(p_str_concat(p_str_concat(p_str_concat("matmul: requires 2D tensors (got ", pet_int_str(pet_t_ndim(a))), "D and "), pet_int_str(pet_t_ndim(b))), "D)"));
+        pet_fail(pet_shapes_err("matmul", a, b, ": matmul takes two 2-D tensors\n    Fix: reshape each side to 2-D (a row: reshape(v, [1, n]))"));
         return 0;
     }
     var m: i64 = pet_t_dim(a, 0);
     var k: i64 = pet_t_dim(a, 1);
     var n: i64 = pet_t_dim(b, 1);
     if k != pet_t_dim(b, 0) {
-        pet_fail(p_str_concat(p_str_concat(p_str_concat(p_str_concat("matmul: inner dimension mismatch (", pet_int_str(k)), " vs "), pet_int_str(pet_t_dim(b, 0))), ")"));
+        pet_fail(pet_shapes_err("matmul", a, b, p_str_concat(p_str_concat(p_str_concat(p_str_concat(" do not fit: the inner dimensions ", pet_int_str(k)), " and "), pet_int_str(pet_t_dim(b, 0))), " differ\n    Fix: make the first tensor's columns equal the second's rows (transpose one side, or reshape)")));
         return 0;
     }
     var r: i64 = pet_t_new(2, m * n);
@@ -677,11 +740,11 @@ pub fn pert_tensor_matmul(a: i64, b: i64) -> i64 {
 
 pub fn pert_tensor_dot(a: i64, b: i64) -> f64 {
     if pet_t_ndim(a) != 1 || pet_t_ndim(b) != 1 {
-        pet_fail(p_str_concat(p_str_concat(p_str_concat(p_str_concat("dot: requires 1D tensors (got ", pet_int_str(pet_t_ndim(a))), "D and "), pet_int_str(pet_t_ndim(b))), "D)"));
+        pet_fail(pet_shapes_err("dot", a, b, ": dot takes two 1-D tensors\n    Fix: reshape both to 1-D, or use matmul for matrices"));
         return 0.0;
     }
     if pet_t_dim(a, 0) != pet_t_dim(b, 0) {
-        pet_fail(p_str_concat(p_str_concat(p_str_concat(p_str_concat("dot: size mismatch (", pet_int_str(pet_t_dim(a, 0))), " vs "), pet_int_str(pet_t_dim(b, 0))), ")"));
+        pet_fail(pet_shapes_err("dot", a, b, " differ: dot takes two 1-D tensors of one length\n    Fix: give both the same length"));
         return 0.0;
     }
     var n: i64 = pet_t_len(a);
@@ -788,7 +851,7 @@ fn pet_t_activation(t: i64, kind: i64) -> i64 {
         }
         i = i + 1;
     }
-    if pet_ag_on != 0 {
+    if pet_ag_on != 0 && pet_ag_paused == 0 {
         var e: i64 = pet_ag_record(kind, r, t, 0, 0.0);
         if pet_ag_ckpt != 0 {
             pet_st(e + 40, pet_copy_data(t));
@@ -936,7 +999,7 @@ fn pet_tape_entry(i: i64) -> i64 {
 
 /// Records an op when the tape is on; the entry's address (0 when off).
 fn pet_ag_record(op: i64, result: i64, a: i64, b: i64, s: f64) -> i64 {
-    if pet_ag_on == 0 {
+    if pet_ag_on == 0 || pet_ag_paused != 0 {
         return 0;
     }
     var tape: i64 = pet_tape();
@@ -1063,6 +1126,22 @@ pub fn pert_autograd_begin() {
     pet_ag_on = 1;
     pet_st(pet_tape() + 8, 0);
     pet_grads_clear();
+}
+
+/// AI70: `no_grad` pauses the tape; the state it had comes back after.
+pub fn pert_ag_pause() -> i64 {
+    var was: i64 = pet_ag_paused;
+    pet_ag_paused = 1;
+    return was;
+}
+
+pub fn pert_ag_restore(was: i64) {
+    pet_ag_paused = was;
+}
+
+/// AI70: the number of entries on the tape (`no_grad` adds none).
+pub fn pert_ag_tape_len() -> i64 {
+    return pet_tape_len();
 }
 
 pub fn pert_autograd_end() {

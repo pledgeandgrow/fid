@@ -80,7 +80,7 @@
 
 ## Before any of this
 
-- [ ] AI1. An oracle for every number (S).
+- [x] AI1. An oracle for every number (S).
       `tests/ml/`: for each operation, its inputs and the output Python
       computes, kept in the tree. `tests/ml/check.sh` runs every
       `tests/ml/test_*.fd` on the three backends against them.
@@ -95,6 +95,17 @@
       tree, each of the 27 functions of `tensor.fd` has a file, the
       softmax difference of the table above is a failing test until AI10
       fixes it, and a deliberately wrong result fails the check.
+      Done Nov 28: tests/ml/check.sh (FID, BACKENDS, JOBS, TIMEOUT, OUT;
+      xfail.txt; ML_ORACLE_DIR), README.md (the convention: hex-float oracle
+      JSON, the PASS/FAIL line), oracle/gen.py and gen_tensor.py (fixed seeds,
+      byte-identical reruns), stdlib/ml_oracle.fd; one oracle file per
+      tensor.fd function (27, tests/ml/oracle/tensor_<fn>.json) in 8 tests.
+      With a fid built from the tree: 23 pass and 1 xfail on run, ccompile and
+      emit (tensor_softmax on ccompile, 57 of 94 cases: the C runtime
+      normalises over all elements; xfail until AI10); one oracle value
+      changed by 1e-9 fails all three backends (exit 1). Not covered
+      (tensor.fd says nothing): NaN into max/min/relu, relu(-0.0), to_str and
+      transpose above 2-D.
 
 ## A. The tensor core (AI2–AI12)
 
@@ -162,6 +173,10 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       Done when: 30 oracle files; `gather`, `scatter` and `index_put`
       equal NumPy's (a repeated index in `index_put` accumulates, as
       `np.add.at` does); a mask of the wrong shape is an error.
+      Nov 28, stopped by request before verification: stdlib/tensor_index.fd
+      and
+      tests/ml/test_tensor_index_{basic,gather,join,mask,pad,put,shape,tri}.fd
+      exist; the agent was waiting for its run results. Not verified.
 
 - [ ] AI7. bf16 and f16 (M).
       Two value types with conversion to and from f32 (round to nearest
@@ -172,6 +187,9 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       Done when: all 65,536 bit patterns of each type convert to f32 and
       back unchanged (NaN and infinities included), equal to NumPy's
       `float16` and to `ml_dtypes.bfloat16`.
+      Nov 28, stopped by request before verification: stdlib/half.fd and
+      tests/ml/test_half_{arith,bf16_all,f16_all,print,round}.fd,
+      tests/ml/half_print_all.sh exist. Not verified.
 
 - [ ] AI8. Integer and quantized tensors (M).
       i8, i16, i32, i64, u8 and bool tensors; `q8` symmetric and
@@ -207,7 +225,7 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       Done when: each has an oracle file, and the backends agree on all
       of them (AI1's check is green).
 
-- [ ] AI11. Special functions, once (S-M).
+- [x] AI11. Special functions, once (S-M).
       tanh, sinh, cosh, asinh, atanh, erf, erfc, erfinv, the gamma family,
       expm1, log1p, exp2, log2, cbrt, hypot, atan2, sigmoid, gelu: in f32
       and in f64, in one module, for the tensors and for scalars.
@@ -218,8 +236,20 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       at most 1 ulp against mpmath at 80 digits (2 ulp for the inverse
       functions), each is monotonic where it should be, and the rules for
       NaN and the infinities are in the reference.
+      Done Nov 28: stdlib/special.fd (double-double, no libm: the same bits on
+      every backend), f64, _f32 and Tensor forms of every listed function (the
+      gamma family: tgamma, lgamma, digamma, gamma_sign);
+      tests/ml/test_special_{hyp,erf,gamma,exp,tensor}.fd pass on run,
+      ccompile and emit; tests/ml/special_ulp.sh (100,000 arguments per
+      function and type against mpmath at 80 digits): at most 0.5000 ulp for
+      every function in f64 and f32, no monotonicity violation; the NaN and
+      infinity rules in reference section 13.5 and docs/stdlib/special.md.
+      Measured by the AI11 agent with a fid built from the tree; the ulp run
+      was not repeated with the newest build (work stopped Nov 28 07:00).
+      Documented limit: lgamma and digamma lose relative accuracy within about
+      2^-47 of their negative-axis zeros.
 
-- [ ] AI12. The same bits on every path (M).
+- [~] AI12. The same bits on every path (M).
       Every reduction (sum, dot, matmul, softmax, a norm) returns the same
       bits whatever the backend, the thread count (AI18) and the vector
       width (AI16), by a fixed order of summation that each path
@@ -230,6 +260,17 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       Done when: a program prints the bit patterns of its results and the
       three backends with 1, 2 and 8 threads print the same lines;
       `tests/ml/determinism-check.sh` runs in CI.
+      Nov 28, stopped by request before verification:
+      tests/ml/determinism-check.sh with tests/ml/determinism_bits.fd (22 bit
+      patterns of tensor sum/mean/max/min/matmul/dot/softmax/sigmoid,
+      activations, losses, special functions): with the Nov 28 fid, emit
+      equals run on all 22 and ccompile differed only in the C runtime's
+      softmax, which normalised over all elements; codegen_c.fd now does it
+      row by row over the last axis in the interpreter's order. Left: build
+      and run the check (and drop tensor_softmax from tests/ml/xfail.txt when
+      it XPASSes); threads (AI18) and vector widths (AI16) do not exist yet;
+      CI. Not run by the parent; the compiler changes are not in any built fid
+      (the tree type-checks: `check compiler/main.fd` no errors).
 
 ## B. Fast on a CPU (AI13–AI24)
 
@@ -247,6 +288,9 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       `docs/benchmarks.md` has no numeric kernel.
       Done when: the first page exists with Fides' numbers, however poor,
       and the script runs in under two minutes.
+      Nov 28, stopped by request before verification: tests/ml/bench.sh and
+      tests/ml/bench/ exist; the agent was writing the docs/perf page. Not
+      verified.
 
 - [ ] AI14. BLAS through FFI (M).
       `stdlib/blas.fd`: `extern "C" link "openblas"` (BLIS, MKL and
@@ -259,6 +303,9 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       NumPy on Windows, Linux and macOS (CI installs the library), and a
       program on a machine without it still runs and says which path it
       took.
+      Nov 28, stopped by request before verification: stdlib/blas.fd,
+      stdlib/blas_cblas.fd, tests/ml/test_blas.fd and
+      tests/tooling/blas-check.sh, blas_compare.py exist. Not verified.
 
 - [ ] AI15. A blocked f32 GEMM written in Fides (L).
       Packed panels, a micro-kernel on the f32 lanes of AI16, blocking for
@@ -280,6 +327,9 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Done when: add, sub, mul, div, min and max give the bits of the
       scalar loops on every target, the fused multiply-add gives the
       oracle's bits, and a `tests/nattools` check script runs in CI.
+      Nov 28, stopped by request before verification:
+      tests/ml/test_simd_f32.fd and tests/nattools/simd_f32_check.sh exist
+      (stdlib/simd.fd edits). Not verified.
 
 - [ ] AI17. AVX-512 (M).
       Under `--cpu x86-64-v4`: loads and stores of 512 bits, masked tails
@@ -359,7 +409,7 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
 Proof at the end: `fides.export(module)` in a notebook writes a directory
 that Fides loads, and the Fides program gives PyTorch's outputs.
 
-- [ ] AI25. safetensors, complete (S).
+- [x] AI25. safetensors, complete (S).
       Writing, reading through a memory map where the OS has one, the
       dtype conversion chosen at load, a header validated as the reference
       implementation validates it.
@@ -371,8 +421,21 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       (`safetensors.numpy.load_file`) with the same values, a file Python
       writes loads in Fides, and a header with overlapping `data_offsets`
       is refused.
+      Done Nov 28: stdlib/safetensors.fd: a checked reader (st_parse,
+      st_check_header: the reference implementation's rules), st_map through
+      FileView (memory-mapped on ccompile and emit, read on run), st_convert
+      (F64, F32, F16, BF16, round to nearest even, integer-only bit
+      conversions), a writer (st_writer, st_put_*, st_save). A Fides-written
+      file loads in Python with safetensors.numpy and safetensors.torch
+      load_file, same bits, shapes and metadata
+      (tests/ml/oracle/check_io_python.py, ccompile and emit); a torch-written
+      file loads in Fides (348 cases); 54 malformed files are refused exactly
+      as safetensors.deserialize refuses them, overlapping data_offsets
+      included. tests/ml/test_safetensors_{read,bad,write}.fd pass on run,
+      ccompile and emit. NaN to BF16 gives the quiet NaN of its sign
+      (ml_dtypes' rule, not checked against ml_dtypes here).
 
-- [ ] AI26. NumPy's `.npy` and `.npz` (S-M).
+- [~] AI26. NumPy's `.npy` and `.npz` (S-M).
       Versions 1.0 and 3.0 of the format: the header, `fortran_order`,
       every dtype (f16 and bf16 through AI7). `.npz` through a zip reader
       with stored and deflate entries (zlib inflate is in `compress.fd`).
@@ -382,6 +445,17 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       Done when: 30 arrays written by `np.save` and `np.savez` round-trip
       bit for bit, a Fortran-ordered array arrives as a transposed view
       (AI4), and a corrupted header is refused with a message.
+      Partly Nov 28: stdlib/npy.fd (versions 1.0, 2.0 and 3.0, both
+      endiannesses, b1 i1-i8 u1-u8 f2 f4 f8 c8 c16 and V2/bf16; npy_encode
+      byte-identical to np.save) and stdlib/zip.fd (stored and deflate
+      entries, CRC-32 and sizes checked, a writer). 43 arrays round-trip bit
+      for bit (33 .npy, 10 .npz members from np.savez, np.savez_compressed and
+      a zipfile stream); np.load reads Fides-written files; 27 corrupted
+      headers are refused with a message, as np.load refuses them.
+      tests/ml/test_npy{,_bad,_write}.fd pass on run, ccompile and emit. Left:
+      a Fortran-ordered array arrives with its shape and NumPy's strides over
+      a copy of its bytes, not as a view (views are AI4); ZIP64 end records
+      never ran (NumPy does not write them for small files).
 
 - [ ] AI27. GGUF (M).
       A reader for version 3: the header, the metadata values (strings,
@@ -394,6 +468,8 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       dtypes, small ones) every tensor's dequantized values equal the `gguf`
       Python package's (f32 and f16 exactly), the metadata is equal, and a
       truncated file is refused.
+      Nov 28, stopped by request before verification: stdlib/gguf.fd and
+      tests/ml/test_gguf.fd exist. Not verified.
 
 - [ ] AI28. ONNX, read (M).
       ModelProto, GraphProto, NodeProto, AttributeProto, TensorProto and
@@ -404,6 +480,8 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       small BERT, a GPT-2 export among them) parse with every node,
       attribute and initializer named, equal to what `onnx.load` reports
       (the oracle, made once by `gen.py`).
+      Nov 28, stopped by request before verification: stdlib/onnx.fd and
+      tests/ml/test_onnx.fd exist. Not verified.
 
 - [ ] AI29. ONNX, run (L).
       `onnx_run(model, inputs)` for one listed opset, with the operations
@@ -447,6 +525,8 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       repositories, a download killed at its half resumes, the second call
       makes no request, a 401 and a 404 are named errors; the tests that
       touch the network run only with `HF_TESTS=1`.
+      Nov 28, stopped by request before verification: stdlib/hf_hub.fd and
+      tests/tooling/hf-hub-check.sh, hf_hub_check.fd exist. Not verified.
 
 - [ ] AI33. Tokenizers (L).
       SentencePiece Unigram and BPE (`tokenizer.model`), the
@@ -469,6 +549,8 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       values (the oracle made by a Python script), a file with another
       callable is refused, and `scripts/fuzz/fuzz_parsers.py` has a
       `torch` target with no finding in 10,000 inputs.
+      Nov 28, stopped by request before verification: stdlib/torch_pt.fd and
+      tests/ml/test_torch_pt.fd exist. Not verified.
 
 - [ ] AI35. TensorFlow Lite models (L).
       `.tflite` FlatBuffers: tables and vtables; the schema of the fully
@@ -517,6 +599,8 @@ OpenAI-compatible API.
       same bits, the same kernel), a windowed attention equals a full
       attention masked to the window, and a context of 32,768 tokens runs
       in a stated memory that stays inside `budget(N)`.
+      Nov 28, stopped by request before verification: stdlib/kv_cache.fd
+      edited; tests/ml/test_kv_cache_{long,paged}.fd exist. Not verified.
 
 - [ ] AI39. Sampling and structured output (M).
       Temperature, top-k, top-p, min-p, repetition, frequency and presence
@@ -529,6 +613,9 @@ OpenAI-compatible API.
       the exact softmax distribution, the penalties equal Hugging Face's
       processors on fixed logits, and schema-constrained output parses for
       1,000 generations.
+      Nov 28, stopped by request before verification: stdlib/sampling.fd and
+      tests/ml/test_sampling_{beam,chi2_filtered,chi2_t07,chi2_t1,procs,schema}.fd
+      exist. Not verified.
 
 - [ ] AI40. Several sequences at once (L).
       Continuous batching: requests join and leave a running batch, a
@@ -549,6 +636,9 @@ OpenAI-compatible API.
       Done when: ten pinned templates render 20 conversations (with tool
       calls where the template has them) byte for byte as Hugging Face's
       `apply_chat_template` does.
+      Nov 28, stopped by request before verification: stdlib/jinja.fd and
+      tests/ml/test_jinja.fd, test_chat_template_*.fd (11 model templates)
+      exist. Not verified.
 
 - [ ] AI42. Quantized inference, end to end (M).
       A model in Q8_0 or Q4_0 (AI8, AI23, AI27) with f32 activations, and
@@ -585,6 +675,10 @@ OpenAI-compatible API.
       streamed chat and an embedding call against a Fides server on this
       machine, and 50 requests (an unknown model, too long a context, a
       bad body among them) give OpenAI's status codes and error shapes.
+      Nov 28, stopped by request before verification: stdlib/openai_server.fd,
+      stdlib/tcp_local.fd, tests/tooling/openai-server-check.sh with
+      openai_serve.fd, openai_server_selftest.fd and openai_client_check.py
+      exist. Not verified.
 
 - [ ] AI46. A gRPC inference service (S-M).
       A unary method and a server-streaming method for tokens, the tensors
@@ -592,6 +686,9 @@ OpenAI-compatible API.
       status and trailers, a service registry).
       Done when: Python's `grpc` client calls both methods against a
       Fides server on every platform where CI runs one natively.
+      Nov 28, stopped by request before verification: stdlib/grpc_infer.fd and
+      tests/tooling/grpc-infer-check.sh, grpc_infer/, grpc_infer_serve.fd,
+      grpc_infer_client.py exist. Not verified.
 
 - [ ] AI47. Production behaviour (M).
       `/metrics` (`metrics.fd`: counters, gauges and histograms in
@@ -604,6 +701,9 @@ OpenAI-compatible API.
       within 5% of hour 1 with no request failed that the test did not
       cause, the p50 and the p99 latency are recorded, and
       `scripts/leak-check.sh` is clean on the server program.
+      Nov 28, stopped by request before verification: the agent was editing
+      stdlib/metrics.fd (replacing StringBuilder in metrics_label and
+      metrics_text) when stopped: that file may be half edited. Not verified.
 
 - [ ] AI48. A hard memory ceiling (M).
       `with budget(N)` on the regions that hold the weights, the cache and
@@ -697,8 +797,11 @@ get the result without a copy.
       Done when: the six plots render in a browser and in the kernel (AI54)
       from a Fides program, the PNGs decode with Python's PIL, and the loss
       curves of AI86 are in docs.
+      Nov 28, stopped by request before verification: stdlib/plot.fd edited,
+      tests/ml/test_plot.fd and tests/ml/plot/, docs/stdlib/plot/ exist. Not
+      verified.
 
-- [ ] AI56. Tensors printed the way people read them (S).
+- [x] AI56. Tensors printed the way people read them (S).
       As NumPy and PyTorch print: the dtype and the shape, the edges with
       `…` past a threshold, a precision option, scientific notation for
       the large and the small, summaries per axis.
@@ -706,6 +809,15 @@ get the result without a copy.
       (AGENTS.md).
       Done when: golden files for 20 printed tensors, and an f-string
       accepts a tensor.
+      Done Nov 28: stdlib/tensor.fd __tensor_fmt, tensor_format and
+      tensor_set_printoptions: a port of torch/_tensor_str.py (integer mode,
+      sci mode, shared width, wrapping, summarization), suffix `shape=(..),
+      dtype=f64`, exact decimal rounding, so every backend prints the same
+      text. 30 goldens from torch (tests/ml/test_tensor_print.fd, 42 checks)
+      pass on run, ccompile and emit. compiler/lower.fd sends print, println,
+      f"{t}" and f"{t:>40}" of a Tensor to it (Lowerer_coll_to_str,
+      lw_ir_is_tensor); tests/ml/test_tensor_fstring.fd passes 9 of 9 on run,
+      ccompile and emit with a fid built from the tree. Reference section 1.8.
 
 - [ ] AI57. `fid profile` for operations (M).
       The time, the calls and the peak memory of each operation of a model
@@ -717,6 +829,11 @@ get the result without a copy.
       Done when: a profile of the prefill of the 0.5B model names the ten
       operations that take the most time with their share, and the trace
       opens in a trace viewer.
+      Nov 28, stopped by request before verification: stdlib/op_profile.fd,
+      tests/bootstrap/test_ai57_op_profile.fd and
+      tests/tooling/ai57-op-trace-check.sh exist. Not run by the parent; the
+      compiler changes are not in any built fid (the tree type-checks: `check
+      compiler/main.fd` no errors).
 
 - [ ] AI58. `fid audit --model` (M).
       Loads a model file and, without running it, reports the
@@ -729,7 +846,7 @@ get the result without a copy.
       safetensors metadata and with torchinfo, and an operation without a
       kernel is named before a server starts.
 
-- [ ] AI59. Errors a newcomer can act on (S-M).
+- [~] AI59. Errors a newcomer can act on (S-M).
       A shape mismatch names the operation, both shapes and the line, with
       a Fix line as `fid explain-error` gives today; a NaN and Inf detector
       names the first operation that produced one; a refused request says
@@ -738,6 +855,16 @@ get the result without a copy.
       bodies): the program fails later, somewhere else.
       Done when: 15 tests in `tests/ml` with their expected messages, and
       `scripts/diag-coverage.py` covers every new message.
+      Nov 28, stopped by request before verification: one text for every
+      runtime: `<op>: shapes (2, 3) and (4, 5) ...` with a Fix line, for
+      matmul (rank, inner dimensions), add/sub/mul, dot, reshape
+      (compiler/tensor.fd for run, codegen_c.fd for ccompile, which computed
+      garbage on a bad matmul before, stdlib/pe_runtime/tensor.fd for emit);
+      15 tests in tests/ml/errors/ with tests/ml/errors-check.sh: 15 of 15 on
+      emit (the runtime is read at build time). Left: run and ccompile need a
+      built fid; the NaN/Inf detector and the refused-request message are not
+      written. Not run by the parent; the compiler changes are not in any
+      built fid (the tree type-checks: `check compiler/main.fd` no errors).
 
 ## F. The trust layer (AI60–AI65)
 
@@ -788,6 +915,13 @@ weights.
       Done when: 20 negative tests (a prompt logged, a weight printed, a
       secret tensor concatenated into a public one, a secret sent over a
       socket) are rejected, and the server passes `fid audit --strict`.
+      Nov 28, stopped by request before verification:
+      tests/bootstrap/test_ai62_*.fd (22 files: prompts logged, printed, sent,
+      weights printed or written, secret tensors) and
+      tests/tooling/ai62-secret-model-check.sh exist, with changes in
+      compiler/secrecy.fd. Not run by the parent; the compiler changes are not
+      in any built fid (the tree type-checks: `check compiler/main.fd` no
+      errors).
 
 - [ ] AI63. A forward pass that is pure by type (M).
       `fn forward(x: Tensor<f32>) -> Tensor<f32> !Pure` (the name is to be
@@ -802,6 +936,12 @@ weights.
       negative tests (a print, a file read, an HTTP call, a spawn, each
       one call deeper) are rejected; the compiler's own tree passes with
       effect names validated.
+      Nov 28, stopped by request before verification:
+      tests/bootstrap/test_ai63_*.fd (16 files),
+      tests/conformance/s9_1_pure_*.fd and
+      s9_1_unknown_effect_name_rejected.fd exist, with type-checker changes.
+      Not run by the parent; the compiler changes are not in any built fid
+      (the tree type-checks: `check compiler/main.fd` no errors).
 
 - [ ] AI64. The same output bytes everywhere (M).
       The same model, prompt, seed and device give the same output across
@@ -820,6 +960,9 @@ weights.
       Done when: a signed model loads, a weight file changed by one byte is
       refused, a wrong key is refused, and an unsigned model is refused
       unless `--allow-unsigned` is given.
+      Nov 28, stopped by request before verification: stdlib/model_sign.fd,
+      tools/sign_model.fd, tests/ml/test_model_sign.fd and
+      tests/tools/sign_model/ exist. Not verified.
 
 ## G. Autograd and training (AI66–AI77)
 
@@ -872,7 +1015,7 @@ trained in Fides, and a run that resumes bit for bit.
       Today: `grad(x) { }` is a block written around expressions.
       Done when: it holds for ten functions, with the test of AI68.
 
-- [ ] AI70. `@no_grad` (S).
+- [x] AI70. `@no_grad` (S).
       A block, or a form on a function, that switches recording off; inside
       it the operations take the inference path (the kernels of AI20, the
       views of AI4) and nothing is kept for history.
@@ -881,6 +1024,18 @@ trained in Fides, and a run that resumes bit for bit.
       Done when: a forward pass under `@no_grad` allocates nothing for
       history (counted), the gradients after the block are those of the
       recorded part alone, and three tests cover it.
+      Done Nov 28: `no_grad { }` (a contextual keyword) and `@no_grad` on
+      functions and methods (parser.fd pd_no_grad_body: p_ag_pause, a defer
+      that gives the state back at every exit, p_ag_restore); the tape records
+      nothing while paused in the C runtime, the interpreter and
+      stdlib/pe_runtime/tensor.fd; p_ag_tape_len counts the tape. Tests, on
+      run, ccompile and emit with a fid built from the tree:
+      test_ai70_no_grad.fd (a block, a @no_grad function, an early return and
+      nested blocks add no tape entry; recording comes back; the gradient is
+      the recorded part's), test_ai70_no_grad_method.fd (a method, a `?`
+      exit), test_ai70_no_grad_struct_fail.fd. Documented limit: a break or
+      continue out of a no_grad block keeps recording off until the function
+      returns. The inference path (AI20, AI4) does not exist yet.
 
 - [ ] AI71. Checkpointing, measured (M).
       Activation checkpointing at the level of a block
@@ -893,20 +1048,38 @@ trained in Fides, and a run that resumes bit for bit.
       blocks is below a third with checkpointing, the cost in time is
       recorded, and the gradients are identical.
 
-- [ ] AI72. Optimizers (S-M).
+- [x] AI72. Optimizers (S-M).
       SGD with momentum and Nesterov, Adam, AdamW, RMSprop, Adagrad and
       Lion; parameter groups; weight decay; clipping by norm and by value.
       Done when: ten steps of each on a fixed problem equal the parameters
       of `torch.optim` within 1e-6.
+      Done Nov 28: stdlib/optim.fd: SGD (momentum, dampening, Nesterov), Adam
+      (AMSGrad), AdamW, RMSprop (momentum, centered), Adagrad, Lion; weight
+      decay, maximize, parameter groups, clipping by norm and by value. Ten
+      steps of 27 configurations equal torch.optim 2.15 (float64) within 1e-6
+      (largest difference 3.3e-16) on run, ccompile and emit
+      (tests/ml/test_optim.fd, 1,350 cases). Lion follows the paper (it is not
+      in torch core; gen_optim.py says so). test_optim_state.fd (save and
+      resume bit for bit) passes on ccompile and emit; on run it fails by
+      interpreter bug BG491 (tests/ml/xfail.txt).
 
-- [ ] AI73. Learning-rate schedules (S).
+- [x] AI73. Learning-rate schedules (S).
       Step, cosine, cosine with warm restarts, linear warmup and decay,
       one-cycle, exponential, reduce on plateau; each with a state that
       AI77 can save.
       Done when: 200 points of each equal `torch.optim.lr_scheduler` within
       1e-12.
+      Done Nov 28: stdlib/lr_schedule.fd: step, exponential, cosine, cosine
+      with warm restarts, linear, warmup and decay (SequentialLR of two
+      LinearLR), one-cycle (with momentum), reduce on plateau, each as plain
+      fields. 200 points of 24 configurations equal torch.optim.lr_scheduler
+      within 1e-12 (largest 5.5e-17) on run, ccompile and emit
+      (test_lr_schedule.fd, 5,600 cases); test_lr_schedule_state.fd saves each
+      at step 77 and resumes bit for bit. (The final tests/ml run with the
+      newest build shows these two as 'no output': that run was stopped at
+      07:00, which killed them.)
 
-- [ ] AI74. Initialisers and seeded streams (S).
+- [x] AI74. Initialisers and seeded streams (S).
       Xavier and Glorot (uniform and normal), Kaiming and He (fan in, fan
       out), orthogonal, truncated normal, constants; a seeded stream per
       parameter, so that a run reproduces whatever the order of the threads
@@ -914,13 +1087,31 @@ trained in Fides, and a run that resumes bit for bit.
       Done when: the mean and the variance of 1e6 samples are within 1% of
       the theory, the statistics equal those of `torch.nn.init`, and a seed
       gives the same weights on the three backends.
+      Done Nov 28: stdlib/nn_init.fd: uniform, normal, truncated normal,
+      Xavier/Glorot, Kaiming/He (fan in and fan out, torch's gains),
+      orthogonal, constants, eye; SeededStream (SplitMix64 keyed by seed and
+      parameter id, counter-indexed), normal draws through det_log and
+      det_cos2pi (no libm). 532 values equal a Python replica bit for bit on
+      run, ccompile and emit (one seed gives the same weights on the three
+      backends). With 1e6 samples the variance is within 1% of the theory and
+      of torch.nn.init, the mean within 0.01 sd, on ccompile and emit; on run
+      the test uses 2,000 samples with tolerances widened by 22.4 (the
+      interpreter is too slow for 1e6) and prints that it did.
 
-- [ ] AI75. Regularisation (S).
+- [x] AI75. Regularisation (S).
       Dropout with train and eval modes (seeded), label smoothing, L1 and
       L2 penalties, early stopping on a validation metric.
       Done when: dropout keeps the stated fraction within 1% and rescales
       exactly, the eval mode is the identity, the loss with label smoothing
       equals the formula, and ten tests cover it.
+      Done Nov 28: stdlib/nn_reg.fd: dropout (train and eval, seeded; kept
+      elements times exactly 1/(1-p), dropped ones set to 0), label smoothing
+      (with its gradient), L1 and L2 penalties and gradients, early stopping
+      (min and max mode, min_delta). The kept fraction is within 1% of 1-p on
+      1e6 elements for four values of p, p=0 and p=1 are exact, eval mode is
+      the identity bit for bit; the smoothed loss equals the 50-digit formula
+      and torch's; 2,730 cases in 4 tests pass on run, ccompile and emit (on
+      run dropout uses 2,000 elements).
 
 - [ ] AI76. Mixed precision on a CPU (M).
       Storage in bf16 and f16 (AI7) with accumulation and master weights in
@@ -937,10 +1128,12 @@ trained in Fides, and a run that resumes bit for bit.
       Done when: a run of two epochs interrupted at five points and resumed
       gives the same final parameter bytes as the run that never stopped,
       and a checkpoint of an older version is converted or refused by name.
+      Nov 28, stopped by request before verification: stdlib/checkpoint.fd and
+      tests/ml/test_checkpoint_{format,resume}.fd exist. Not verified.
 
 ## H. The neural network library (AI78–AI86)
 
-- [ ] AI78. Modules with state (M).
+- [~] AI78. Modules with state (M).
       A `Module` trait: parameters and buffers with names, `train()` and
       `eval()`, `parameters()`, `state_dict()` and `load_state_dict()` with
       the names PyTorch gives (`layers.0.weight`). The `layer` and `model`
@@ -950,34 +1143,79 @@ trained in Fides, and a run that resumes bit for bit.
       impl and a constructor.
       Done when: an MLP written with `layer` and `model` trains, and its
       state dict has the names PyTorch gives the same architecture.
+      Partly Nov 28: stdlib/nn_module.fd: a Module cap (visit, load,
+      set_training, zero_grad), StateDict with torch's names and kinds,
+      nn_state_dict / nn_load_state_dict (torch's error messages), parameters,
+      grads. test_nn_module.fd: an MLP written with `model` and `layer` trains
+      12 steps (Adam, SGD momentum) equal to torch step by step, its state
+      dict has PyTorch's names (fc1.weight, layers.1.running_mean, ...), on
+      run, ccompile and emit. Left: the sugar is too weak (compiler.fd
+      desugar_layers_models): a layer keeps only forward, `layer L(args)` is
+      ignored, model arguments are integer literals or names only, and no
+      `impl Module` is generated (the test writes it); a design is in the nn
+      agent's report (parent session, Nov 28).
 
-- [ ] AI79. Layers (M).
+- [x] AI79. Layers (M).
       Linear, Embedding, Conv1d and Conv2d (AI22), MaxPool and AvgPool,
       BatchNorm1d and BatchNorm2d (training with running statistics, and
       inference), LayerNorm, RMSNorm, Dropout, Sequential, Flatten.
       Done when: the output and the gradients of each layer equal PyTorch's
       within 1e-5 on random inputs, on the three backends.
+      Done Nov 28: stdlib/nn_layers.fd: Linear, Embedding, Conv1d/Conv2d
+      (direct loops; the fast path is AI22), MaxPool/AvgPool 1d/2d,
+      BatchNorm1d/2d (running statistics, inference), LayerNorm, RMSNorm,
+      Dropout, Flatten, activations as layers, Sequential; each with forward,
+      backward and torch's state-dict names. Outputs, input and parameter
+      gradients and buffers equal PyTorch's within 1e-5 (largest 2.7e-15) on
+      run, ccompile and emit
+      (tests/ml/test_nn_{linear,embedding,conv,pool,batchnorm,norm,misc}.fd,
+      fid built from the tree). Not done: padding='same', non-zero padding
+      modes, return_indices, Embedding max_norm.
 
-- [ ] AI80. Losses (S-M).
+- [x] AI80. Losses (S-M).
       Mean squared error, absolute error, Huber, binary cross-entropy from
       logits, categorical cross-entropy from logits and from probabilities,
       sparse cross-entropy, KL divergence, cosine embedding, triplet
       margin; stable by log-sum-exp.
       Done when: values and gradients equal `torch.nn.functional` within
       1e-6 on 100 random cases each, with logits of ±1e4 among them.
+      Done Nov 28: stdlib/losses.fd: MSE, L1, Huber, BCE from logits
+      (pos_weight), CE from logits and from probabilities, sparse CE (weight,
+      ignore_index), KL (batchmean too), cosine embedding, triplet margin;
+      reductions none, mean and sum; an analytic backward for each. Values and
+      gradients equal torch.nn.functional and autograd (float64) within 1e-6
+      on 100 cases per loss, with logits of +-1e4 in a quarter of them
+      (largest error 7.3e-12); tests/ml/test_losses_*.fd (10) pass on run,
+      ccompile and emit, and on run again with the newest build. Not done:
+      BCE's elementwise weight, CE label_smoothing (stdlib/nn_reg.fd has it).
 
-- [ ] AI81. Activations (S).
+- [x] AI81. Activations (S).
       ReLU, LeakyReLU, PReLU, GELU (exact and in its tanh form), SiLU,
       Sigmoid, Tanh, Softplus, ELU, Mish, Softmax and LogSoftmax per axis,
       the gated linear units.
       Done when: values and gradients equal PyTorch's within 1e-6.
+      Done Nov 28: stdlib/activations.fd: ReLU, LeakyReLU, PReLU (and d/dw),
+      GELU exact and tanh, SiLU, Sigmoid, Tanh, Softplus, ELU, Mish, Softmax
+      and LogSoftmax on any axis, GLU, GEGLU, SwiGLU, each with its backward.
+      Values and gradients equal PyTorch's within 1e-6 (largest error
+      7.3e-12); tests/ml/test_activations_*.fd (16) pass on run, ccompile and
+      emit, and on run again with the newest build.
 
-- [ ] AI82. Attention modules (M).
+- [x] AI82. Attention modules (M).
       Scaled dot-product attention, multi-head and grouped-query attention,
       cross-attention, the causal and the padding mask; the path of AI21
       chosen by itself where it applies.
       Done when: equal to `scaled_dot_product_attention` of
       `torch.nn.functional` within 1e-5 for every mask and dtype tested.
+      Done Nov 28: stdlib/nn_attention.fd: sdpa (is_causal, scale, enable_gqa,
+      boolean/additive masks broadcast to [..., L, S]) with its backward,
+      MultiheadAttention (torch's names, key_padding_mask, attn_mask, averaged
+      weights), GroupedQueryAttention. Equal to
+      torch.nn.functional.scaled_dot_product_attention within 1e-5 (largest
+      8.9e-16), gradients included, for no mask, boolean, padding, additive
+      with -inf, a fully masked row, causal with L=S, L>S, L<S, and GQA, on
+      run, ccompile and emit (test_nn_sdpa/mha/gqa.fd). float64 only (the
+      library is f64); no dropout_p.
 
 - [ ] AI83. Transformer blocks (M).
       An encoder block and a decoder block, pre-norm and post-norm, RoPE
@@ -1016,6 +1254,10 @@ trained in Fides, and a run that resumes bit for bit.
       Done when: both bars are met on this machine in under 5 and under 15
       minutes (recorded with the binary), through `ccompile` and through
       `emit`, and the curves are in docs.
+      Nov 28, stopped by request before verification: stdlib/train.fd,
+      stdlib/idx.fd (MNIST IDX reader), tests/ml/test_train.fd and
+      tests/ml/mnist/ exist; the agent was starting the full 10,000-image run.
+      Not verified.
 
 ## I. GPU (AI87–AI96)
 
@@ -1163,6 +1405,8 @@ these four goals put a model beside that code.
       Done when: on a dataset recorded and pinned in the tree the F1 of the
       detection equals that of a Python reference; the delay from a sample
       to an alarm is recorded; `fid audit --strict` is clean.
+      Nov 28, stopped by request before verification: stdlib/anomaly.fd and
+      tests/ml/test_anomaly.fd exist. Not verified.
 
 - [ ] AI100. The proof, written down (M).
       One page (under `docs/perf`, and on the website): the 0.5B model in

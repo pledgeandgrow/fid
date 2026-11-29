@@ -1,0 +1,449 @@
+// Fides learning-rate schedules (AI73)
+//
+// The schedules of torch.optim.lr_scheduler, value for value in f64 (the
+// same recurrences torch's step() uses, not only the closed forms, so the
+// numbers agree to the last bits):
+//   StepLr            lr * gamma every step_size steps      (StepLR)
+//   ExponentialLr     lr * gamma every step                  (ExponentialLR)
+//   CosineLr          cosine from base_lr to eta_min in t_max steps, and
+//                     back up after (periodic, as torch's recurrence is)
+//                                                            (CosineAnnealingLR)
+//   CosineRestartsLr  cosine restarted every t_i steps, t_i *= t_mult
+//                                                            (CosineAnnealingWarmRestarts)
+//   LinearLr          a linear factor from start_factor to end_factor
+//                                                            (LinearLR)
+//   WarmupDecayLr     linear warmup to base_lr, then linear decay
+//                     (SequentialLR of two LinearLR, milestone = warmup)
+//   OneCycleLr        the 1cycle policy, two or three phases, cosine or
+//                     linear, with the momentum cycled inversely (OneCycleLR)
+//   PlateauLr         lr * factor when a metric stops improving
+//                                                            (ReduceLROnPlateau)
+//
+// Each schedule is a struct of plain numbers (its state): `lr` is the
+// current learning rate, `last_epoch` the number of steps taken. Saving the
+// struct's fields and building it back with the same values resumes the
+// schedule exactly (AI77 checkpoints). A schedule does not hold the
+// optimizer: after each step give the value to it, e.g.
+// `optim_set_lr(&mut opt, 0, cosine_lr_step(&mut s))`.
+//
+// Usage:
+//   use lr_schedule;
+//   var s: CosineLr = cosine_lr_new(0.1, 50, 0.0);   // s.lr == 0.1 at step 0
+//   var i: i64 = 0;
+//   while i < 100 {
+//       train_one_epoch(s.lr);
+//       cosine_lr_step(&mut s);
+//       i = i + 1;
+//   }
+
+module lr_schedule;
+use math;
+
+// pi as its exact bits (math.pi in Python)
+fn lrs_pi() -> f64 {
+    return p_f64_from_bits(0x400921FB54442D18);
+}
+
+fn lrs_inf() -> f64 {
+    return p_f64_from_bits(0x7FF0000000000000);
+}
+
+// ─── StepLR ───
+
+/// lr = base_lr * gamma^(floor(epoch / step_size)).
+pub struct StepLr {
+    pub base_lr: f64,
+    pub lr: f64,
+    pub step_size: i64,
+    pub gamma: f64,
+    pub last_epoch: i64,
+}
+
+pub fn step_lr_new(base_lr: f64, step_size: i64, gamma: f64) -> StepLr {
+    return StepLr {
+        base_lr: base_lr, lr: base_lr, step_size: step_size, gamma: gamma, last_epoch: 0
+    };
+}
+
+/// One step; returns the new learning rate.
+pub fn step_lr_step(s: &mut StepLr) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    if s.last_epoch % s.step_size == 0 {
+        s.lr = s.lr * s.gamma;
+    }
+    return s.lr;
+}
+
+// ─── ExponentialLR ───
+
+/// lr = base_lr * gamma^epoch (one multiplication per step, as torch).
+pub struct ExponentialLr {
+    pub base_lr: f64,
+    pub lr: f64,
+    pub gamma: f64,
+    pub last_epoch: i64,
+}
+
+pub fn exp_lr_new(base_lr: f64, gamma: f64) -> ExponentialLr {
+    return ExponentialLr {
+        base_lr: base_lr, lr: base_lr, gamma: gamma, last_epoch: 0
+    };
+}
+
+pub fn exp_lr_step(s: &mut ExponentialLr) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    s.lr = s.lr * s.gamma;
+    return s.lr;
+}
+
+// ─── CosineAnnealingLR ───
+
+/// eta_min + (base_lr - eta_min) (1 + cos(pi epoch / t_max)) / 2, by torch's
+/// recurrence (it keeps going past t_max: the rate rises again until
+/// 2 t_max, and so on).
+pub struct CosineLr {
+    pub base_lr: f64,
+    pub lr: f64,
+    pub t_max: i64,
+    pub eta_min: f64,
+    pub last_epoch: i64,
+}
+
+pub fn cosine_lr_new(base_lr: f64, t_max: i64, eta_min: f64) -> CosineLr {
+    return CosineLr {
+        base_lr: base_lr, lr: base_lr, t_max: t_max, eta_min: eta_min, last_epoch: 0
+    };
+}
+
+pub fn cosine_lr_step(s: &mut CosineLr) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    val e: i64 = s.last_epoch;
+    val t: f64 = s.t_max as f64;
+    if (e - 1 - s.t_max) % (2 * s.t_max) == 0 {
+        s.lr = s.lr + (s.base_lr - s.eta_min) * (1.0 - math_cos(lrs_pi() / t)) / 2.0;
+    } else {
+        val num: f64 = 1.0 + math_cos(lrs_pi() * (e as f64) / t);
+        val den: f64 = 1.0 + math_cos(lrs_pi() * ((e - 1) as f64) / t);
+        s.lr = num / den * (s.lr - s.eta_min) + s.eta_min;
+    }
+    return s.lr;
+}
+
+/// The closed form at an epoch (torch's _get_closed_form_lr).
+pub fn cosine_lr_at(base_lr: f64, t_max: i64, eta_min: f64, epoch: i64) -> f64 {
+    return eta_min + (base_lr - eta_min) * (1.0 + math_cos(lrs_pi() * (epoch as f64) / (t_max as f64))) / 2.0;
+}
+
+// ─── CosineAnnealingWarmRestarts ───
+
+/// Cosine from base_lr to eta_min over t_i steps, then a restart at
+/// base_lr; t_i starts at t_0 and is multiplied by t_mult at each restart.
+pub struct CosineRestartsLr {
+    pub base_lr: f64,
+    pub lr: f64,
+    pub t_0: i64,
+    pub t_i: i64,
+    pub t_mult: i64,
+    pub eta_min: f64,
+    /// Steps since the last restart
+    pub t_cur: i64,
+    pub last_epoch: i64,
+}
+
+fn cosine_restarts_value(s: &CosineRestartsLr) -> f64 {
+    return s.eta_min + (s.base_lr - s.eta_min) * (1.0 + math_cos(lrs_pi() * (s.t_cur as f64) / (s.t_i as f64))) / 2.0;
+}
+
+pub fn cosine_restarts_new(base_lr: f64, t_0: i64, t_mult: i64, eta_min: f64) -> CosineRestartsLr {
+    var s: CosineRestartsLr = CosineRestartsLr {
+        base_lr: base_lr, lr: base_lr, t_0: t_0, t_i: t_0, t_mult: t_mult, eta_min: eta_min, t_cur: 0, last_epoch: 0,
+    };
+    s.lr = cosine_restarts_value(&s);
+    return s;
+}
+
+pub fn cosine_restarts_step(s: &mut CosineRestartsLr) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    s.t_cur = s.t_cur + 1;
+    if s.t_cur >= s.t_i {
+        s.t_cur = s.t_cur % s.t_i;
+        s.t_i = s.t_i * s.t_mult;
+    }
+    s.lr = cosine_restarts_value(s);
+    return s.lr;
+}
+
+// ─── LinearLR ───
+
+/// base_lr times a factor going linearly from start_factor (step 0) to
+/// end_factor (step total_iters), then constant.
+pub struct LinearLr {
+    pub base_lr: f64,
+    pub lr: f64,
+    pub start_factor: f64,
+    pub end_factor: f64,
+    pub total_iters: i64,
+    pub last_epoch: i64,
+}
+
+pub fn linear_lr_new(base_lr: f64, start_factor: f64, end_factor: f64, total_iters: i64) -> LinearLr {
+    return LinearLr {
+        base_lr: base_lr, lr: base_lr * start_factor, start_factor: start_factor, end_factor: end_factor, total_iters: total_iters, last_epoch: 0,
+    };
+}
+
+pub fn linear_lr_step(s: &mut LinearLr) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    if s.last_epoch <= s.total_iters {
+        val diff: f64 = s.end_factor - s.start_factor;
+        val den: f64 = (s.total_iters as f64) * s.start_factor + ((s.last_epoch - 1) as f64) * diff;
+        s.lr = s.lr * (1.0 + diff / den);
+    }
+    return s.lr;
+}
+
+// ─── Linear warmup and decay ───
+
+/// Linear warmup from base_lr * start_factor to base_lr over warmup_iters
+/// steps, then linear decay from base_lr to base_lr * end_factor over
+/// decay_iters steps, then constant. torch: SequentialLR([LinearLR(
+/// start_factor, 1.0, warmup_iters), LinearLR(1.0, end_factor,
+/// decay_iters)], milestones=[warmup_iters]).
+pub struct WarmupDecayLr {
+    pub base_lr: f64,
+    pub lr: f64,
+    pub start_factor: f64,
+    pub warmup_iters: i64,
+    pub end_factor: f64,
+    pub decay_iters: i64,
+    pub last_epoch: i64,
+}
+
+pub fn warmup_decay_new(base_lr: f64, start_factor: f64, warmup_iters: i64, end_factor: f64, decay_iters: i64) -> WarmupDecayLr {
+    var lr0: f64 = base_lr * start_factor;
+    if warmup_iters <= 0 {
+        lr0 = base_lr;
+    }
+    return WarmupDecayLr {
+        base_lr: base_lr, lr: lr0, start_factor: start_factor, warmup_iters: warmup_iters, end_factor: end_factor, decay_iters: decay_iters, last_epoch: 0,
+    };
+}
+
+pub fn warmup_decay_step(s: &mut WarmupDecayLr) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    val e: i64 = s.last_epoch;
+    if e < s.warmup_iters {
+        // the warmup LinearLR at its epoch e
+        val diff: f64 = 1.0 - s.start_factor;
+        val den: f64 = (s.warmup_iters as f64) * s.start_factor + ((e - 1) as f64) * diff;
+        s.lr = s.lr * (1.0 + diff / den);
+    } else if e == s.warmup_iters {
+        // the milestone: the decay LinearLR's closed form at its epoch 0
+        s.lr = s.base_lr * (1.0 + 0.0);
+    } else {
+        val k: i64 = e - s.warmup_iters;
+        if k <= s.decay_iters {
+            val diff2: f64 = s.end_factor - 1.0;
+            val den2: f64 = (s.decay_iters as f64) * 1.0 + ((k - 1) as f64) * diff2;
+            s.lr = s.lr * (1.0 + diff2 / den2);
+        }
+    }
+    return s.lr;
+}
+
+// ─── OneCycleLR ───
+
+/// The 1cycle policy over total_steps steps: from max_lr / div_factor up
+/// to max_lr (pct_start of the steps), then down to that / final_div_factor
+/// (three_phase: down to the initial rate first, symmetrically, then to the
+/// minimum). The momentum goes the other way, max_momentum to
+/// base_momentum and back. anneal_cos false: linear.
+pub struct OneCycleLr {
+    pub max_lr: f64,
+    pub initial_lr: f64,
+    pub min_lr: f64,
+    pub total_steps: i64,
+    pub pct_start: f64,
+    pub anneal_cos: bool,
+    pub three_phase: bool,
+    pub base_momentum: f64,
+    pub max_momentum: f64,
+    pub lr: f64,
+    pub momentum: f64,
+    pub last_epoch: i64,
+}
+
+fn one_cycle_anneal(cosine: bool, start: f64, end: f64, pct: f64) -> f64 {
+    if cosine {
+        val cos_out: f64 = math_cos(lrs_pi() * pct) + 1.0;
+        return end + (start - end) / 2.0 * cos_out;
+    }
+    return (end - start) * pct + start;
+}
+
+// lr (which 0) or momentum (which 1) at the current step
+fn one_cycle_value(s: &OneCycleLr, which: i64) -> f64 {
+    val step: f64 = s.last_epoch as f64;
+    val total: f64 = s.total_steps as f64;
+    // phase ends, and the (start, end) of the lr and of the momentum
+    val e1: f64 = s.pct_start * total - 1.0;
+    var start_step: f64 = 0.0;
+    var end_step: f64 = 0.0;
+    var a: f64 = 0.0;
+    var b: f64 = 0.0;
+    if s.three_phase {
+        val e2: f64 = 2.0 * s.pct_start * total - 2.0;
+        if step <= e1 {
+            end_step = e1;
+            if which == 0 {
+                a = s.initial_lr;
+                b = s.max_lr;
+            } else {
+                a = s.max_momentum;
+                b = s.base_momentum;
+            }
+        } else if step <= e2 {
+            start_step = e1;
+            end_step = e2;
+            if which == 0 {
+                a = s.max_lr;
+                b = s.initial_lr;
+            } else {
+                a = s.base_momentum;
+                b = s.max_momentum;
+            }
+        } else {
+            start_step = e2;
+            end_step = total - 1.0;
+            if which == 0 {
+                a = s.initial_lr;
+                b = s.min_lr;
+            } else {
+                a = s.max_momentum;
+                b = s.max_momentum;
+            }
+        }
+    } else {
+        if step <= e1 {
+            end_step = e1;
+            if which == 0 {
+                a = s.initial_lr;
+                b = s.max_lr;
+            } else {
+                a = s.max_momentum;
+                b = s.base_momentum;
+            }
+        } else {
+            start_step = e1;
+            end_step = total - 1.0;
+            if which == 0 {
+                a = s.max_lr;
+                b = s.min_lr;
+            } else {
+                a = s.base_momentum;
+                b = s.max_momentum;
+            }
+        }
+    }
+    val pct: f64 = (step - start_step) / (end_step - start_step);
+    return one_cycle_anneal(s.anneal_cos, a, b, pct);
+}
+
+/// torch's defaults: pct_start 0.3, cosine, div_factor 25, final_div_factor
+/// 1e4, two phases, momentum 0.85 to 0.95.
+pub fn one_cycle_new(max_lr: f64, total_steps: i64, pct_start: f64, anneal_cos: bool, div_factor: f64, final_div_factor: f64, three_phase: bool, base_momentum: f64, max_momentum: f64) -> OneCycleLr {
+    val initial: f64 = max_lr / div_factor;
+    var s: OneCycleLr = OneCycleLr {
+        max_lr: max_lr, initial_lr: initial, min_lr: initial / final_div_factor, total_steps: total_steps, pct_start: pct_start, anneal_cos: anneal_cos, three_phase: three_phase, base_momentum: base_momentum, max_momentum: max_momentum, lr: initial, momentum: max_momentum, last_epoch: 0,
+    };
+    s.lr = one_cycle_value(&s, 0);
+    s.momentum = one_cycle_value(&s, 1);
+    return s;
+}
+
+/// One step; returns the learning rate (s.momentum has the momentum).
+/// Stepping past total_steps panics, as torch raises.
+pub fn one_cycle_step(s: &mut OneCycleLr) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    if s.last_epoch > s.total_steps {
+        panic("one_cycle_step: stepped more than total_steps times");
+    }
+    s.lr = one_cycle_value(s, 0);
+    s.momentum = one_cycle_value(s, 1);
+    return s.lr;
+}
+
+// ─── ReduceLROnPlateau ───
+
+/// Multiply lr by `factor` when the metric has not improved for more than
+/// `patience` steps (mode_max: higher is better; threshold relative, or
+/// absolute when threshold_abs), then wait `cooldown` steps; never below
+/// min_lr, and no change smaller than eps. torch's defaults: factor 0.1,
+/// patience 10, threshold 1e-4 relative, cooldown 0, min_lr 0, eps 1e-8.
+pub struct PlateauLr {
+    pub lr: f64,
+    pub mode_max: bool,
+    pub factor: f64,
+    pub patience: i64,
+    pub threshold: f64,
+    pub threshold_abs: bool,
+    pub cooldown: i64,
+    pub min_lr: f64,
+    pub eps: f64,
+    /// Best metric so far (+inf, or -inf in max mode, before the first)
+    pub best: f64,
+    pub num_bad_epochs: i64,
+    pub cooldown_counter: i64,
+    pub last_epoch: i64,
+}
+
+pub fn plateau_new(lr: f64, mode_max: bool, factor: f64, patience: i64, threshold: f64, threshold_abs: bool, cooldown: i64, min_lr: f64, eps: f64) -> PlateauLr {
+    var worst: f64 = lrs_inf();
+    if mode_max {
+        worst = 0.0 - lrs_inf();
+    }
+    return PlateauLr {
+        lr: lr, mode_max: mode_max, factor: factor, patience: patience, threshold: threshold, threshold_abs: threshold_abs, cooldown: cooldown, min_lr: min_lr, eps: eps, best: worst, num_bad_epochs: 0, cooldown_counter: 0, last_epoch: 0,
+    };
+}
+
+/// Whether `a` is better than the best so far.
+pub fn plateau_is_better(s: &PlateauLr, a: f64) -> bool {
+    if !s.mode_max && !s.threshold_abs {
+        return a < s.best * (1.0 - s.threshold);
+    }
+    if !s.mode_max {
+        return a < s.best - s.threshold;
+    }
+    if !s.threshold_abs {
+        return a > s.best * (s.threshold + 1.0);
+    }
+    return a > s.best + s.threshold;
+}
+
+/// One step with this epoch's metric; returns the learning rate.
+pub fn plateau_step(s: &mut PlateauLr, metric: f64) -> f64 {
+    s.last_epoch = s.last_epoch + 1;
+    if plateau_is_better(s, metric) {
+        s.best = metric;
+        s.num_bad_epochs = 0;
+    } else {
+        s.num_bad_epochs = s.num_bad_epochs + 1;
+    }
+    if s.cooldown_counter > 0 {
+        s.cooldown_counter = s.cooldown_counter - 1;
+        s.num_bad_epochs = 0;
+    }
+    if s.num_bad_epochs > s.patience {
+        var new_lr: f64 = s.lr * s.factor;
+        if s.min_lr > new_lr {
+            new_lr = s.min_lr;
+        }
+        if s.lr - new_lr > s.eps {
+            s.lr = new_lr;
+        }
+        s.cooldown_counter = s.cooldown;
+        s.num_bad_epochs = 0;
+    }
+    return s.lr;
+}

@@ -1,0 +1,253 @@
+// stdlib/onnx.fd against onnx.load (aiml-roadmap AI28): eight models
+// (tests/ml/oracle/gen_onnx.py): three public ones of the ONNX model zoo
+// pinned by sha256 (mnist-8, mnist-12, mnist-12-int8), torch exports of an
+// MLP, a CNN and a BERT-style encoder block, a model with an attribute of
+// every type and initializers of every common data type, and the MLP with
+// its weights in an external file. Per model: the header, the opsets, the
+// metadata, every input, output and value_info, every node (subgraphs
+// included) with every attribute, every initializer with its values (a
+// hash of their 64-bit words and the first four). Then cuts of mnist-8 and
+// a model without a graph are refused. `test_onnx onnx_public <dir>` checks
+// six more public models (tests/ml/oracle/gen_onnx_public.py) in <dir>.
+use ml_oracle;
+use json;
+use fs;
+use onnx;
+use args;
+
+@wrapping
+fn wmul(a: i64, b: i64) -> i64 {
+    return a * b;
+}
+
+fn hash_words(v: &Vec<i64>) -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < v.len() {
+        h = wmul(h ^ v.get(i), 0x100000001b3);
+        i = i + 1;
+    }
+    return h;
+}
+
+fn strs_text(v: &Vec<str>) -> str {
+    var s: str = "";
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            s = s + "|";
+        }
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+fn json_strs_text(d: &JsonDoc, node: i64) -> str {
+    val kids: Vec<i64> = jd_children(d, node);
+    var s: str = "";
+    var i: i64 = 0;
+    while i < kids.len() {
+        if i > 0 {
+            s = s + "|";
+        }
+        s = s + jd_str(d, kids.get(i));
+        i = i + 1;
+    }
+    return s;
+}
+
+fn check_vis(r: &mut MlReport, d: &JsonDoc, node: i64, got: &Vec<OnnxValueInfo>, id: str) {
+    val want: Vec<i64> = jd_children(d, node);
+    mlo_check_int(r, id + "/count", got.len(), want.len());
+    var i: i64 = 0;
+    while i < want.len() && i < got.len() {
+        val w: i64 = want.get(i);
+        val v: OnnxValueInfo = got.get(i);
+        val vid: str = id + "/" + v.name;
+        mlo_check_str(r, vid + "/name", v.name, jd_str(d, mlo_field(d, w, "name")));
+        mlo_check_int(r, vid + "/elem_type", v.elem_type, mlo_int_of(d, mlo_field(d, w, "elem_type")));
+        var hs: i64 = 0;
+        if v.has_shape {
+            hs = 1;
+        }
+        var whs: i64 = 0;
+        if jd_bool(d, mlo_field(d, w, "has_shape"), false) {
+            whs = 1;
+        }
+        mlo_check_int(r, vid + "/has_shape", hs, whs);
+        mlo_check_str(r, vid + "/dims", onnx_dims_text(&v), jd_str(d, mlo_field(d, w, "dims")));
+        i = i + 1;
+    }
+}
+
+fn check_model(r: &mut MlReport, d: &JsonDoc, c: i64, dir: str) {
+    val id: str = mlo_id(d, c);
+    var path: str = mlo_str_of(d, mlo_field(d, c, "file"));
+    if str_len(dir) > 0 {
+        path = fs_join(dir, path);
+    }
+    val m: OnnxModel = onnx_load(path);
+    if !m.ok {
+        mlo_bad(r, id + "/load", m.err, "ok");
+        return;
+    }
+    mlo_ok(r);
+    mlo_check_int(r, id + "/ir_version", m.ir_version, mlo_int_of(d, mlo_field(d, c, "ir_version")));
+    mlo_check_str(r, id + "/producer_name", m.producer_name, jd_str(d, mlo_field(d, c, "producer_name")));
+    mlo_check_str(r, id + "/producer_version", m.producer_version, jd_str(d, mlo_field(d, c, "producer_version")));
+    mlo_check_int(r, id + "/model_version", m.model_version, mlo_int_of(d, mlo_field(d, c, "model_version")));
+    mlo_check_str(r, id + "/doc_string", onnx_hex_bytes(m.doc_string), mlo_str_of(d, mlo_field(d, c, "doc_string")));
+    val ops: Vec<i64> = jd_children(d, mlo_field(d, c, "opsets"));
+    mlo_check_int(r, id + "/opsets", m.opset_domains.len(), ops.len());
+    var i: i64 = 0;
+    while i < ops.len() && i < m.opset_domains.len() {
+        mlo_check_str(r, id + "/opset/domain", m.opset_domains.get(i), jd_str(d, mlo_field(d, ops.get(i), "domain")));
+        mlo_check_int(r, id + "/opset/" + m.opset_domains.get(i), m.opset_versions.get(i), mlo_int_of(d, mlo_field(d, ops.get(i), "version")));
+        i = i + 1;
+    }
+    val md: Vec<i64> = jd_children(d, mlo_field(d, c, "metadata"));
+    mlo_check_int(r, id + "/metadata", m.meta_keys.len(), md.len());
+    i = 0;
+    while i < md.len() && i < m.meta_keys.len() {
+        mlo_check_str(r, id + "/meta/key", m.meta_keys.get(i), jd_str(d, mlo_field(d, md.get(i), "key")));
+        mlo_check_str(r, id + "/meta/value", m.meta_values.get(i), jd_str(d, mlo_field(d, md.get(i), "value")));
+        i = i + 1;
+    }
+    val g: OnnxGraph = m.graphs.get(0);
+    mlo_check_str(r, id + "/graph_name", g.name, jd_str(d, mlo_field(d, c, "graph_name")));
+    check_vis(r, d, mlo_field(d, c, "inputs"), &g.inputs, id + "/input");
+    check_vis(r, d, mlo_field(d, c, "outputs"), &g.outputs, id + "/output");
+    check_vis(r, d, mlo_field(d, c, "value_info"), &g.value_info, id + "/value_info");
+    // nodes, subgraphs included
+    var paths: Vec<str> = Vec::new();
+    val order: Vec<i64> = onnx_all_nodes(&m, &mut paths);
+    val ns: Vec<i64> = jd_children(d, mlo_field(d, c, "nodes"));
+    mlo_check_int(r, id + "/node_count", order.len(), ns.len());
+    i = 0;
+    while i < ns.len() && i < order.len() {
+        val w: i64 = ns.get(i);
+        val n: OnnxNode = m.nodes.get(order.get(i));
+        val nid: str = id + "/node" + int_to_str(i);
+        mlo_check_str(r, nid + "/graph", paths.get(i), jd_str(d, mlo_field(d, w, "graph")));
+        mlo_check_str(r, nid + "/name", n.name, jd_str(d, mlo_field(d, w, "name")));
+        mlo_check_str(r, nid + "/op_type", n.op_type, jd_str(d, mlo_field(d, w, "op_type")));
+        mlo_check_str(r, nid + "/domain", n.domain, jd_str(d, mlo_field(d, w, "domain")));
+        mlo_check_str(r, nid + "/inputs", strs_text(&n.inputs), json_strs_text(d, mlo_field(d, w, "inputs")));
+        mlo_check_str(r, nid + "/outputs", strs_text(&n.outputs), json_strs_text(d, mlo_field(d, w, "outputs")));
+        val ats: Vec<i64> = jd_children(d, mlo_field(d, w, "attrs"));
+        mlo_check_int(r, nid + "/attrs", n.attrs.len(), ats.len());
+        var k: i64 = 0;
+        while k < ats.len() && k < n.attrs.len() {
+            val a: OnnxAttr = n.attrs.get(k);
+            val aid: str = nid + "/" + n.op_type + "." + a.name;
+            mlo_check_str(r, aid + "/name", a.name, jd_str(d, mlo_field(d, ats.get(k), "name")));
+            mlo_check_int(r, aid + "/type", a.atype, mlo_int_of(d, mlo_field(d, ats.get(k), "type")));
+            mlo_check_str(r, aid + "/text", onnx_attr_text(&m, &a), jd_str(d, mlo_field(d, ats.get(k), "text")));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    // initializers
+    val ins: Vec<i64> = jd_children(d, mlo_field(d, c, "initializers"));
+    mlo_check_int(r, id + "/initializers", g.initializers.len(), ins.len());
+    i = 0;
+    while i < ins.len() && i < g.initializers.len() {
+        val w: i64 = ins.get(i);
+        val ti: i64 = g.initializers.get(i);
+        val t: OnnxTensor = m.tensors.get(ti);
+        val tid: str = id + "/init/" + t.name;
+        mlo_check_str(r, tid + "/name", t.name, jd_str(d, mlo_field(d, w, "name")));
+        mlo_check_int(r, tid + "/data_type", t.data_type, mlo_int_of(d, mlo_field(d, w, "data_type")));
+        mlo_check_ints(r, tid + "/dims", t.dims, mlo_int_list(d, mlo_field(d, w, "dims")));
+        var ex: i64 = 0;
+        if t.external {
+            ex = 1;
+        }
+        var wex: i64 = 0;
+        if jd_bool(d, mlo_field(d, w, "external"), false) {
+            wex = 1;
+        }
+        mlo_check_int(r, tid + "/external", ex, wex);
+        if t.external {
+            mlo_check_str(r, tid + "/location", t.location, jd_str(d, mlo_field(d, w, "location")));
+            var off: i64 = t.ext_offset;
+            if off < 0 {
+                off = 0;
+            }
+            mlo_check_int(r, tid + "/offset", off, mlo_int_of(d, mlo_field(d, w, "offset")));
+            mlo_check_int(r, tid + "/length", t.ext_length, mlo_int_of(d, mlo_field(d, w, "length")));
+        }
+        val words: Vec<i64> = onnx_tensor_words(&m, ti);
+        var count: i64 = onnx_tensor_count(&t);
+        if t.data_type == ONNX_STRING {
+            count = t.string_data.len();
+        }
+        mlo_check_int(r, tid + "/count", count, mlo_int_of(d, mlo_field(d, w, "count")));
+        mlo_check_int(r, tid + "/hash", hash_words(&words), mlo_bits_of(d, mlo_field(d, w, "hash")));
+        val first: Vec<i64> = mlo_bits_list(d, mlo_field(d, w, "first"));
+        var k: i64 = 0;
+        while k < first.len() {
+            var got: i64 = 0;
+            if k < words.len() {
+                got = words.get(k);
+            }
+            mlo_check_str(r, tid + "[" + int_to_str(k) + "]", onnx_hex64(got), onnx_hex64(first.get(k)));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn refused(r: &mut MlReport, id: str, b: Vec<i64>) {
+    val m: OnnxModel = onnx_parse(b, "");
+    if m.ok {
+        mlo_bad(r, id, "accepted", "refused");
+    } else {
+        mlo_ok(r);
+    }
+}
+
+fn main() -> i64 {
+    // `test_onnx <oracle> <dir>`: another oracle (onnx_public) whose models
+    // are in <dir>; with no argument, onnx.json and the models in the tree
+    var name: str = "onnx";
+    var dir: str = "";
+    if args_len() > 2 {
+        name = args_get(1);
+        dir = args_get(2);
+    }
+    var r: MlReport = mlo_report(name);
+    val d: JsonDoc = mlo_open(&mut r, name);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        check_model(&mut r, &d, cases.get(c), dir);
+        c = c + 1;
+    }
+    if str_len(dir) > 0 {
+        return mlo_finish(&r);
+    }
+    // mnist-8 cut inside its graph (bytes 40 .. size - 200), and no graph
+    val b: Vec<i64> = fs_read_bytes("tests/ml/data/onnx/mnist-8.onnx");
+    var p: i64 = 0;
+    while p < 10 {
+        var cut: Vec<i64> = b.clone();
+        cut.truncate(40 + ((b.len() - 240) * p) / 10);
+        refused(&mut r, "cut/" + int_to_str(p), cut);
+        p = p + 1;
+    }
+    var hdr: Vec<i64> = Vec::new();
+    // ir_version 3, producer_name "x": a model with no graph
+    hdr.push(8);
+    hdr.push(3);
+    hdr.push(18);
+    hdr.push(1);
+    hdr.push(120);
+    refused(&mut r, "no_graph", hdr);
+    var bad: Vec<i64> = b.clone();
+    // a wire type 7 key in the first byte
+    bad.set(0, 15);
+    refused(&mut r, "bad_wire", bad);
+    return mlo_finish(&r);
+}

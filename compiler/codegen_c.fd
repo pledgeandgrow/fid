@@ -2631,6 +2631,9 @@ fn CCodeGen_insert_runtime_sigs(self: &mut CCodeGen) -> void {
     // Autograd / checkpoint / DP
     fn_param_types_set(self, "p_grad_get", t1(ptr_u8()));
     fn_param_types_set(self, "p_grad_zero", t0());
+    fn_param_types_set(self, "p_ag_pause", t0());
+    fn_param_types_set(self, "p_ag_restore", t1(IrType::I64));
+    fn_param_types_set(self, "p_ag_tape_len", t0());
     fn_param_types_set(self, "p_checkpoint_begin", t0());
     fn_param_types_set(self, "p_checkpoint_end", t0());
     fn_param_types_set(self, "p_dp_noise", t2(ptr_u8(), IrType::F64));
@@ -2743,6 +2746,7 @@ fn CCodeGen_insert_runtime_sigs(self: &mut CCodeGen) -> void {
     void_rets.push("p_db_mem_close");
     void_rets.push("p_rc_decr");
     void_rets.push("p_grad_zero");
+    void_rets.push("p_ag_restore");
     void_rets.push("p_checkpoint_begin");
     void_rets.push("p_checkpoint_end");
     void_rets.push("p_dp_budget_reset");
@@ -3550,6 +3554,9 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "char* p_tensor_to_json(void* t);");
     wln(self, "void* p_grad_get(void* t);");
     wln(self, "void p_grad_zero(void);");
+    wln(self, "int64_t p_ag_pause(void);");
+    wln(self, "void p_ag_restore(int64_t was);");
+    wln(self, "int64_t p_ag_tape_len(void);");
     wln(self, "void p_autograd_begin(void);");
     wln(self, "void p_autograd_end(void);");
     wln(self, "void p_autograd_backward(void* loss);");
@@ -18239,6 +18246,11 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "static int64_t ag_tape_cap = 0;");
     wln(self, "static int64_t ag_tape_len = 0;");
     wln(self, "static int ag_mode = 0;");
+    // AI70: `no_grad`: recording paused (the tape keeps what it has)
+    wln(self, "static int64_t ag_paused = 0;");
+    wln(self, "int64_t p_ag_pause(void) { int64_t was = ag_paused; ag_paused = 1; return was; }");
+    wln(self, "void p_ag_restore(int64_t was) { ag_paused = was; }");
+    wln(self, "int64_t p_ag_tape_len(void) { return ag_tape_len; }");
     wln(self, "static int ag_checkpoint_mode = 0;");
     wln(self, "static void** ag_grad_ptrs = NULL;");
     wln(self, "static PTensor** ag_grads = NULL;");
@@ -18291,7 +18303,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    return r;");
     wln(self, "}");
     wln(self, "static void ag_record(AGOpKind op, void* result, void* a, void* b, double s) {");
-    wln(self, "    if (!ag_mode) return;");
+    wln(self, "    if (!ag_mode || ag_paused) return;");
     wln(self, "    if (ag_tape_len >= ag_tape_cap) {");
     wln(self, "        int64_t new_cap = ag_tape_cap == 0 ? 64 : ag_tape_cap * 2;");
     wln(self, "        ag_tape = (AGEntry*)realloc(ag_tape, new_cap * sizeof(AGEntry));");
@@ -18306,7 +18318,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    if (tb) { e->b_ndim = tb->ndim; for (int64_t i = 0; i < tb->ndim && i < 8; i++) e->b_shape[i] = tb->shape[i]; } else e->b_ndim = 0;");
     wln(self, "}");
     wln(self, "static AGEntry* ag_grow(void) {");
-    wln(self, "    if (!ag_mode) return NULL;");
+    wln(self, "    if (!ag_mode || ag_paused) return NULL;");
     wln(self, "    if (ag_tape_len >= ag_tape_cap) {");
     wln(self, "        int64_t new_cap = ag_tape_cap == 0 ? 64 : ag_tape_cap * 2;");
     wln(self, "        AGEntry* nt = (AGEntry*)realloc(ag_tape, new_cap * sizeof(AGEntry));");
@@ -18333,9 +18345,31 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    if (!pt || idx < 0 || idx >= pt->len) return 0;");
     wln(self, "    return pt->data[idx];");
     wln(self, "}");
+    // AI59: shape errors name the operation and both shapes, as the
+    // interpreter (compiler/tensor.fd) and pe_runtime write them
+    wln(self, "static void p_tensor_shape_text(PTensor* t, char* out, size_t cap) {");
+    wln(self, "    size_t pos = 0; out[pos++] = '(';");
+    wln(self, "    int64_t nd = t ? t->ndim : 0;");
+    wln(self, "    for (int64_t i = 0; i < nd && pos + 24 < cap; i++) { if (i > 0) { out[pos++] = ','; out[pos++] = ' '; } pos += (size_t)snprintf(out + pos, cap - pos, \"%lld\", (long long)t->shape[i]); }");
+    wln(self, "    if (nd == 1 && pos + 2 < cap) out[pos++] = ',';");
+    wln(self, "    out[pos++] = ')'; out[pos] = 0;");
+    wln(self, "}");
+    wln(self, "static void p_tensor_shapes_fail(const char* op, PTensor* a, PTensor* b, const char* tail) {");
+    wln(self, "    char sa[200], sb[200], msg[900];");
+    wln(self, "    p_tensor_shape_text(a, sa, sizeof(sa)); p_tensor_shape_text(b, sb, sizeof(sb));");
+    wln(self, "    snprintf(msg, sizeof(msg), \"%s: shapes %s and %s%s\", op, sa, sb, tail);");
+    wln(self, "    p_panic(msg);");
+    wln(self, "}");
+    wln(self, "static int p_tensor_same_shape(PTensor* a, PTensor* b) {");
+    wln(self, "    if (a->ndim != b->ndim) return 0;");
+    wln(self, "    for (int64_t i = 0; i < a->ndim && i < 8; i++) if (a->shape[i] != b->shape[i]) return 0;");
+    wln(self, "    return 1;");
+    wln(self, "}");
+    wln(self, "#define P_TENSOR_ZIP_TAIL \" differ: an elementwise operation needs two tensors of one shape (there is no broadcasting yet)\\n    Fix: reshape or transpose one side to the other's shape\"");
     wln(self, "void* p_tensor_add(void* a, void* b) {");
     wln(self, "    PTensor* ta = (PTensor*)a; PTensor* tb = (PTensor*)b;");
     wln(self, "    if (!ta || !tb) return NULL;");
+    wln(self, "    if (!p_tensor_same_shape(ta, tb)) p_tensor_shapes_fail(\"add\", ta, tb, P_TENSOR_ZIP_TAIL);");
     wln(self, "    PTensor* r = (PTensor*)malloc(sizeof(PTensor));");
     wln(self, "    r->ndim = ta->ndim; r->len = ta->len;");
     wln(self, "    for (int64_t i = 0; i < r->ndim && i < 8; i++) r->shape[i] = ta->shape[i];");
@@ -18347,6 +18381,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "void* p_tensor_mul(void* a, void* b) {");
     wln(self, "    PTensor* ta = (PTensor*)a; PTensor* tb = (PTensor*)b;");
     wln(self, "    if (!ta || !tb) return NULL;");
+    wln(self, "    if (!p_tensor_same_shape(ta, tb)) p_tensor_shapes_fail(\"mul\", ta, tb, P_TENSOR_ZIP_TAIL);");
     wln(self, "    PTensor* r = (PTensor*)malloc(sizeof(PTensor));");
     wln(self, "    r->ndim = ta->ndim; r->len = ta->len;");
     wln(self, "    for (int64_t i = 0; i < r->ndim && i < 8; i++) r->shape[i] = ta->shape[i];");
@@ -18357,7 +18392,9 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "}");
     wln(self, "void* p_tensor_matmul(void* a, void* b) {");
     wln(self, "    PTensor* ta = (PTensor*)a; PTensor* tb = (PTensor*)b;");
-    wln(self, "    if (!ta || !tb || ta->ndim < 2 || tb->ndim < 2) return NULL;");
+    wln(self, "    if (!ta || !tb) return NULL;");
+    wln(self, "    if (ta->ndim != 2 || tb->ndim != 2) p_tensor_shapes_fail(\"matmul\", ta, tb, \": matmul takes two 2-D tensors\\n    Fix: reshape each side to 2-D (a row: reshape(v, [1, n]))\");");
+    wln(self, "    if (ta->shape[1] != tb->shape[0]) { char tl[300]; snprintf(tl, sizeof(tl), \" do not fit: the inner dimensions %lld and %lld differ\\n    Fix: make the first tensor's columns equal the second's rows (transpose one side, or reshape)\", (long long)ta->shape[1], (long long)tb->shape[0]); p_tensor_shapes_fail(\"matmul\", ta, tb, tl); }");
     wln(self, "    int64_t M = ta->shape[0], K = ta->shape[1], N = tb->shape[1];");
     wln(self, "    PTensor* r = (PTensor*)malloc(sizeof(PTensor));");
     wln(self, "    r->ndim = 2; r->len = M * N; r->shape[0] = M; r->shape[1] = N;");
@@ -18407,11 +18444,20 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    r->ndim = pt->ndim; r->len = pt->len;");
     wln(self, "    for (int64_t i = 0; i < r->ndim && i < 8; i++) r->shape[i] = pt->shape[i];");
     wln(self, "    r->data = (double*)malloc(r->len * sizeof(double));");
-    wln(self, "    double max = pt->data[0];");
-    wln(self, "    for (int64_t i = 1; i < pt->len; i++) if (pt->data[i] > max) max = pt->data[i];");
-    wln(self, "    double sum = 0;");
-    wln(self, "    for (int64_t i = 0; i < pt->len; i++) { r->data[i] = exp(pt->data[i] - max); sum += r->data[i]; }");
-    wln(self, "    for (int64_t i = 0; i < pt->len; i++) r->data[i] /= sum;");
+    // AI12: over the last axis, row by row, in the interpreter's order
+    // (interp.fd interp_tensor_softmax): it normalised over all elements, so
+    // a 2-D softmax gave other values on ccompile than on run and emit
+    wln(self, "    int64_t row = pt->ndim > 0 ? pt->shape[pt->ndim - 1] : pt->len;");
+    wln(self, "    if (row <= 0) { for (int64_t i = 0; i < pt->len; i++) r->data[i] = pt->data[i]; return r; }");
+    wln(self, "    int64_t rows = pt->len / row;");
+    wln(self, "    for (int64_t q = 0; q < rows; q++) {");
+    wln(self, "        int64_t st = q * row;");
+    wln(self, "        double max = pt->data[st];");
+    wln(self, "        for (int64_t i = st + 1; i < st + row; i++) if (pt->data[i] > max) max = pt->data[i];");
+    wln(self, "        double sum = 0;");
+    wln(self, "        for (int64_t i = st; i < st + row; i++) { r->data[i] = exp(pt->data[i] - max); sum += r->data[i]; }");
+    wln(self, "        for (int64_t i = st; i < st + row; i++) r->data[i] /= sum;");
+    wln(self, "    }");
     wln(self, "    return r;");
     wln(self, "}");
     wln(self, "int64_t p_tensor_len(void* t) { PTensor* pt = (PTensor*)t; return pt ? pt->len : 0; }");
@@ -18471,7 +18517,9 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "double p_tensor_get(void* t, void* idx_vec) {");
     wln(self, "    PTensor* pt = (PTensor*)t;");
     wln(self, "    PVec* iv = (PVec*)idx_vec;");
-    wln(self, "    if (!pt || !iv || iv->len == 0) return 0;");
+    // an empty index reads a 0-d tensor (its one element); before, it
+    // read 0 and a 0-d `set` did nothing (found by AI56)
+    wln(self, "    if (!pt || !iv || (iv->len == 0 && pt->ndim != 0)) return 0;");
     wln(self, "    int64_t idx = 0;");
     wln(self, "    for (int64_t i = 0; i < pt->ndim && i < (int64_t)iv->len; i++) {");
     wln(self, "        int64_t dim = P_VSLOT(iv, i);");
@@ -18485,7 +18533,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "void p_tensor_set(void* t, void* idx_vec, double val) {");
     wln(self, "    PTensor* pt = (PTensor*)t;");
     wln(self, "    PVec* iv = (PVec*)idx_vec;");
-    wln(self, "    if (!pt || !iv || iv->len == 0) return;");
+    wln(self, "    if (!pt || !iv || (iv->len == 0 && pt->ndim != 0)) return;");
     wln(self, "    int64_t idx = 0;");
     wln(self, "    for (int64_t i = 0; i < pt->ndim && i < (int64_t)iv->len; i++) {");
     wln(self, "        int64_t dim = P_VSLOT(iv, i);");
@@ -18499,6 +18547,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "void* p_tensor_sub(void* a, void* b) {");
     wln(self, "    PTensor* ta = (PTensor*)a; PTensor* tb = (PTensor*)b;");
     wln(self, "    if (!ta || !tb) return NULL;");
+    wln(self, "    if (!p_tensor_same_shape(ta, tb)) p_tensor_shapes_fail(\"sub\", ta, tb, P_TENSOR_ZIP_TAIL);");
     wln(self, "    PTensor* r = (PTensor*)malloc(sizeof(PTensor));");
     wln(self, "    r->ndim = ta->ndim; r->len = ta->len;");
     wln(self, "    for (int64_t i = 0; i < r->ndim && i < 8; i++) r->shape[i] = ta->shape[i];");
@@ -18540,10 +18589,11 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "double p_tensor_mean(void* t) { PTensor* pt = (PTensor*)t; if (!pt || pt->len==0) return 0; double r=p_tensor_sum(t)/pt->len; if (ag_mode && ag_tape_len > 0) { AGEntry* e=&ag_tape[ag_tape_len-1]; e->op=AG_MEAN; e->scalar=(double)pt->len; } return r; }");
     wln(self, "double p_tensor_min(void* t) { PTensor* pt = (PTensor*)t; if (!pt || pt->len==0) return 0; double m=pt->data[0]; for (int64_t i=1;i<pt->len;i++) if (pt->data[i]<m) m=pt->data[i]; return m; }");
     wln(self, "double p_tensor_max(void* t) { PTensor* pt = (PTensor*)t; if (!pt || pt->len==0) return 0; double m=pt->data[0]; for (int64_t i=1;i<pt->len;i++) if (pt->data[i]>m) m=pt->data[i]; return m; }");
-    wln(self, "double p_tensor_dot(void* a, void* b) { PTensor* ta=(PTensor*)a; PTensor* tb=(PTensor*)b; if (!ta||!tb) return 0; double s=0; for (int64_t i=0;i<ta->len&&i<tb->len;i++) s+=ta->data[i]*tb->data[i]; return s; }");
+    wln(self, "double p_tensor_dot(void* a, void* b) { PTensor* ta=(PTensor*)a; PTensor* tb=(PTensor*)b; if (!ta||!tb) return 0; if (ta->ndim != 1 || tb->ndim != 1) p_tensor_shapes_fail(\"dot\", ta, tb, \": dot takes two 1-D tensors\\n    Fix: reshape both to 1-D, or use matmul for matrices\"); if (ta->shape[0] != tb->shape[0]) p_tensor_shapes_fail(\"dot\", ta, tb, \" differ: dot takes two 1-D tensors of one length\\n    Fix: give both the same length\"); double s=0; for (int64_t i=0;i<ta->len&&i<tb->len;i++) s+=ta->data[i]*tb->data[i]; return s; }");
     wln(self, "void* p_tensor_reshape(void* t, void* shape_vec) {");
     wln(self, "    PTensor* pt = (PTensor*)t; if (!pt) return NULL;");
     wln(self, "    PVec* sv = (PVec*)shape_vec;");
+    wln(self, "    if (sv) { int64_t nn = 1; for (int64_t i = 0; i < (int64_t)sv->len; i++) nn *= P_VSLOT(sv, i); if (nn != pt->len) { char so[200], sn[200], msg[700]; size_t q = 0; p_tensor_shape_text(pt, so, sizeof(so)); sn[q++] = '('; for (int64_t i = 0; i < (int64_t)sv->len && q + 24 < sizeof(sn); i++) { if (i > 0) { sn[q++] = ','; sn[q++] = ' '; } q += (size_t)snprintf(sn + q, sizeof(sn) - q, \"%lld\", (long long)P_VSLOT(sv, i)); } if (sv->len == 1) sn[q++] = ','; sn[q++] = ')'; sn[q] = 0; snprintf(msg, sizeof(msg), \"reshape: shape %s has %lld elements, the new shape %s needs %lld\\n    Fix: give a shape whose dimensions multiply to %lld\", so, (long long)pt->len, sn, (long long)nn, (long long)pt->len); p_panic(msg); } }");
     wln(self, "    PTensor* r = (PTensor*)p_tensor_clone(t);");
     wln(self, "    if (sv) {");
     wln(self, "        r->ndim = sv->len < 8 ? sv->len : 8; r->len = 1;");

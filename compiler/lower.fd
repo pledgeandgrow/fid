@@ -1388,6 +1388,29 @@ pub fn Lowerer_lookup_alloca_type(self: & Lowerer, id: i64) -> OptIrType {
     return OptIrType::None;
 }
 
+/// BG492: whether a local of type `t` can be called (a function value, a
+/// closure, a `func`/`closure` slot, or a type not known here). A Vec, a
+/// number, a string or a struct cannot.
+fn lw_type_is_callable(t: Type) -> bool {
+    match t {
+        Type::Func(_, _) => {
+            return true;
+        }
+        Type::Named(n) => {
+            return n == "func" || n == "closure" || n == "Fn" || n == "fn";
+        }
+        Type::Infer => {
+            return true;
+        }
+        Type::Generic(gn, _) => {
+            return gn == "Fn" || gn == "fn" || gn == "Box";
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
 pub fn Lowerer_lookup_var_ast_type(self: & Lowerer, name: str) -> OptType {
     // SP12: the last entry of the name from the index (lw_ix_last_var)
     var at: i64 = lw_ix_last_var(self.var_ast_ix, & self.var_ast_types, name);
@@ -3830,6 +3853,10 @@ pub fn Lowerer_register_runtime(self: & mut Lowerer) {
     // Autograd
     Lowerer_add_extern_1(self, "p_grad_get", tensor_ty, tensor_ty);
     Lowerer_add_extern_0(self, "p_grad_zero", IrType::Void);
+    // AI70: `no_grad` / `@no_grad` switch recording off and give it back
+    Lowerer_add_extern_0(self, "p_ag_pause", IrType::I64);
+    Lowerer_add_extern_1(self, "p_ag_restore", IrType::I64, IrType::Void);
+    Lowerer_add_extern_0(self, "p_ag_tape_len", IrType::I64);
     Lowerer_add_extern_0(self, "p_autograd_begin", IrType::Void);
     Lowerer_add_extern_0(self, "p_autograd_end", IrType::Void);
     Lowerer_add_extern_1(self, "p_autograd_backward", tensor_ty, IrType::Void);
@@ -9472,10 +9499,11 @@ fn Lowerer_lift_parallel_branch(self: & mut Lowerer, branch: Vec<Stmt>) -> i64 {
 // --- Values handed to another thread -------------------------------------
 
 /// Start `callee(args)` on a thread of its own (p_thread_spawn). A string,
-/// Vec or HashMap argument is first copied whole (core's p_send_copy: no
-/// buffer and no owner count shared with the caller's value, so neither
+/// Vec or HashMap argument is first isolated for the thread (core's
+/// p_send_move for a temporary this statement owns, p_send_copy otherwise:
+/// no buffer and no owner count shared with the caller's value, so neither
 /// thread writes what the other reads); the thread runs a wrapper that
-/// calls `callee` and then frees those copies. `vals` are the lowered args.
+/// calls `callee` and then frees those values. `vals` are the lowered args.
 fn Lowerer_spawn_call(self: & mut Lowerer, callee: str, args: Vec<Expr>, vals: Vec<i64>) -> i64 {
     var tys: Vec<Type> = Vec::new();
     var irtys: Vec<IrType> = Vec::new();
@@ -9508,11 +9536,20 @@ fn Lowerer_spawn_call(self: & mut Lowerer, callee: str, args: Vec<Expr>, vals: V
         // P_TID_MAP
         var nv: i64 = v;
         if tid != 0 {
+            // EV6: a value this statement owns outright (a fresh temporary
+            // or a variable moved on its last use) is consumed for the
+            // thread. p_send_move transfers it without a copy when it is
+            // deeply unique and otherwise copies it whole and drops this
+            // owner. A value still owned here is copied as before.
+            var send_fn: str = "p_send_copy";
+            if Lowerer_rc_claim(self, v) {
+                send_fn = "p_send_move";
+            }
             var ca: Vec<i64> = Vec::new();
             ca.push(Lowerer_rc_env(self));
             ca.push(Lowerer_rc_as_i64(self, v));
             ca.push(Lowerer_emit_inst(self, Inst::ConstInt(tid, IrType::I64)));
-            nv = Lowerer_emit_inst(self, Inst::Call("p_send_copy", ca, IrType::I64, lw_rc_eff()));
+            nv = Lowerer_emit_inst(self, Inst::Call(send_fn, ca, IrType::I64, lw_rc_eff()));
             match irty {
                 IrType::I64 => {
                 }
@@ -13261,7 +13298,40 @@ fn Lowerer_lower_stmt_inner(self: & mut Lowerer, stmt: Stmt) {
             // CA8: the timeout blocks it leaves give their tokens back
             Lowerer_to_unwind(self, 0, 0);
             Lowerer_emit_drops(self);
-            Lowerer_emit_defers(self);
+            // EV2: a returned None or Err runs the errdefer blocks: the
+            // value's tag (word 0; Some and Ok are 0), read where the caller
+            // gets it (the struct-return buffer, else the returned pointer)
+            var ed_err: i64 = 0 - 1;
+            if Lowerer_has_errdefer(self) && lw_ret_is_option_result(self.own_ret_ty) {
+                var ed_src: i64 = 0 - 1;
+                match self.current_sret {
+                    OptValueId::Some(ed_sret) => {
+                        ed_src = ed_sret;
+                    }
+                    OptValueId::None => {
+                        match ret_val {
+                            OptValueId::Some(ed_rv) => {
+                                match Lowerer_get_value_type(self, ed_rv) {
+                                    IrType::Ptr(_) => {
+                                        ed_src = ed_rv;
+                                    }
+                                    _ => {
+                                    }
+                                }
+                            }
+                            OptValueId::None => {
+                            }
+                        }
+                    }
+                }
+                if ed_src >= 0 {
+                    var ed_tag_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(ed_src, 0, IrType::I64));
+                    var ed_tag: i64 = Lowerer_emit_inst(self, Inst::Load(ed_tag_ptr, IrType::I64));
+                    var ed_zero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+                    ed_err = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Neq, ed_tag, ed_zero, IrType::Bool));
+                }
+            }
+            Lowerer_emit_defers_mode(self, 2, ed_err);
             Lowerer_emit_persist_saves(self);
             Lowerer_rc_drop_all(self);
             Lowerer_emit_terminator(self, Inst::Return(ret_val));
@@ -14486,6 +14556,27 @@ fn Lowerer_lower_rc_method(self: & mut Lowerer, name: str, receiver: Expr, metho
     return res;
 }
 
+/// CN60: a str, or a reference to one.
+fn lw_is_str_or_ref(t: Type) -> bool {
+    match t {
+        Type::Str => {
+            return true;
+        }
+        Type::Ref(inner, _) => {
+            match lw_box_type_unbox(inner) {
+                Type::Str => {
+                    return true;
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, method: str, args_in: Vec<Expr>) -> i64 {
     // (a local: BG389/BG390 resolve the arguments below)
     var args: Vec<Expr> = args_in;
@@ -14553,6 +14644,20 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
             _ => {
             }
         }
+    }
+
+    // CN60: a method of a str is core's `str_<method>` with the str first
+    // (`s.find(x)` is `str_find(s, x)`; TypeChecker_check_method_call
+    // checks it the same way)
+    if Lowerer_has_function(self, "str_" + method) && lw_is_str_or_ref(Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(receiver)))) {
+        var str_args: Vec<Expr> = Vec::new();
+        str_args.push(lw_box_expr_unbox(receiver));
+        var sai: i64 = 0;
+        while sai < args.len() {
+            str_args.push(args.get(sai));
+            sai = sai + 1;
+        }
+        return Lowerer_lower_expr(self, Expr::Call("str_" + method, str_args));
     }
 
     // Lower receiver
@@ -17652,6 +17757,32 @@ fn Lowerer_lower_call_expr(self: & mut Lowerer, callee: str, args: Vec<Expr>) ->
     if callee == "__fstr_fmt" && args.len() == 2 {
         return Lowerer_lower_fstr_fmt(self, args.get(0), args.get(1));
     }
+    // A string, Vec or HashMap passed to a raw thread spawn is copied whole
+    // first (or moved on its last use), as for spawn f(x): the thread's
+    // arguments travel as untyped words after the count, and without this
+    // they would share their buffers and owner counts with the parent.
+    if callee == "p_thread_spawn" && args.len() > 2 {
+        var twrapped: Vec<Expr> = Vec::new();
+        twrapped.push(args.get(0));
+        twrapped.push(args.get(1));
+        var tai: i64 = 2;
+        var torw: bool = false;
+        while tai < args.len() {
+            var tsk: i64 = Lowerer_rc_kind(self, Lowerer_rc_expr_type(self, args.get(tai)));
+            if tsk == RC_STR || tsk == RC_VEC || tsk == RC_MAP {
+                var tone: Vec<Expr> = Vec::new();
+                tone.push(args.get(tai));
+                twrapped.push(Expr::Call("__send_copy", tone));
+                torw = true;
+            } else {
+                twrapped.push(args.get(tai));
+            }
+            tai = tai + 1;
+        }
+        if torw {
+            return Lowerer_lower_call_expr(self, callee, twrapped);
+        }
+    }
     // A string, Vec or HashMap sent over a channel is copied whole first
     // (core p_send_copy), as for spawn: the receiver owns a value of its
     // own and the two threads share no buffer or owner count. A value
@@ -17705,6 +17836,16 @@ fn Lowerer_lower_fstr_fmt(self: & mut Lowerer, value_expr: Expr, spec_expr: Expr
         fn_name = "fstr_fmt_f64";
     } else if ir_type_eq(e_ty, IrType::Bool) {
         fn_name = "fstr_fmt_bool";
+    } else if lw_ir_is_tensor(e_ty) {
+        // AI56: f"{t:>40}" of a tensor: its text, padded as a string
+        var tf_txt: i64 = Lowerer_coll_to_str(self, e_val, e_ty, Lowerer_eq_ast_type(self, value_expr));
+        if tf_txt < 0 {
+            var tf_conv: Vec<i64> = Vec::new();
+            tf_conv.push(e_val);
+            tf_txt = Lowerer_emit_inst(self, Inst::Call("p_tensor_to_str", tf_conv, lw_ptr_u8(), EffectSet_new()));
+        }
+        e_val = tf_txt;
+        fn_name = "fstr_fmt_str";
     } else if ir_type_is_opaque_named(e_ty, "Vec") {
         var vec_args: Vec<i64> = Vec::new();
         vec_args.push(Lowerer_rc_env(self));
@@ -17957,12 +18098,37 @@ fn lw_text_kind_ir(t: IrType) -> i64 {
     return 0;
 }
 
+/// AI56: whether IR type `t` is a tensor handle (opaque Tensor, or a
+/// pointer to one).
+fn lw_ir_is_tensor(t: IrType) -> bool {
+    if ir_type_is_opaque_named(t, "Tensor") {
+        return true;
+    }
+    match t {
+        IrType::Ptr(pin) => {
+            return ir_type_is_opaque_named(box_ir_type_unbox(pin), "Tensor");
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 /// BG279: the text of a Vec or HashMap value `v` (IR type `ty`, AST type
 /// `ast` when known, else Infer) whose elements, keys or values are f64,
 /// f32, bool or u64: core Vec_to_str_k / HashMap_to_str_k with the kinds
 /// the type says. -1 when no kind applies (the caller shows it as before:
 /// Vec_to_str, HashMap_to_str or the backend's print).
 fn Lowerer_coll_to_str(self: & mut Lowerer, v: i64, ty: IrType, ast: Type) -> i64 {
+    // AI56: a tensor's text from stdlib/tensor.fd's formatter (as NumPy
+    // and PyTorch print), when the program imports it; else the backend's
+    var tz_t: str = type_to_str(lw_rc_strip_ref(Lowerer_resolve_type(self, ast)));
+    if (lw_ir_is_tensor(ty) || tz_t == "Tensor") && Lowerer_has_function(self, "__tensor_fmt") {
+        var tz_args: Vec<i64> = Vec::new();
+        tz_args.push(Lowerer_rc_env(self));
+        tz_args.push(v);
+        return Lowerer_emit_inst(self, Inst::Call("__tensor_fmt", tz_args, lw_ptr_u8(), EffectSet_new()));
+    }
     var args: Vec<Type> = Vec::new();
     var name: str = "";
     match lw_rc_strip_ref(Lowerer_resolve_type(self, ast)) {
@@ -18565,6 +18731,23 @@ fn Lowerer_lower_call_expr_resolved(self: & mut Lowerer, callee: str, args: Vec<
                 is_local = true;
             }
             OptValueId::None => {
+            }
+        }
+    }
+    // BG492: a local that cannot be called (a Vec, a number, a string, a
+    // struct) does not take a call of a function of the same name. A
+    // module-qualified call (`tensor::shape(t)`) reaches here as `shape`
+    // (compiler.fd cc_qualify_shadowed_imports): with a local `shape: Vec`
+    // in scope it was a call through the Vec (run: "Unknown function in
+    // CallPtr", emit: a crash, ccompile: exit 127)
+    if is_local && Lowerer_has_function(self, callee) {
+        match Lowerer_lookup_var_ast_type(self, callee) {
+            OptType::Some(lt) => {
+                if !lw_type_is_callable(Lowerer_resolve_type(self, lt)) {
+                    is_local = false;
+                }
+            }
+            OptType::None => {
             }
         }
     }
@@ -19763,7 +19946,8 @@ fn Lowerer_lower_try_expr(self: & mut Lowerer, e: Box<Expr>) -> i64 {
         Lowerer_ss_join_exits(self, false);
         Lowerer_to_unwind(self, 0, 0);
         Lowerer_emit_drops(self);
-        Lowerer_emit_defers(self);
+        // EV2: an error leaves: the errdefer blocks run too
+        Lowerer_emit_defers_mode(self, 1, 0 - 1);
         // BG65: the @persist variables are saved, as at a `return`
         Lowerer_emit_persist_saves(self);
         // Ownership (proposal 0004): the error goes to the caller with an
@@ -20469,6 +20653,15 @@ fn Lowerer_lower_fstring_expr(self: & mut Lowerer, parts: Vec<FStringPart>) -> i
                         if str_val < 0 {
                             str_val = Lowerer_emit_inst(self, Inst::Call("HashMap_to_str", map_args, lw_ptr_u8(), EffectSet_new()));
                         }
+                    } else if lw_ir_is_tensor(e_ty) {
+                        // AI56: f"{t}" of a tensor: its text (it printed
+                        // the handle's address)
+                        str_val = Lowerer_coll_to_str(self, e_val, e_ty, Lowerer_eq_ast_type(self, e));
+                        if str_val < 0 {
+                            var tz_conv: Vec<i64> = Vec::new();
+                            tz_conv.push(e_val);
+                            str_val = Lowerer_emit_inst(self, Inst::Call("p_tensor_to_str", tz_conv, lw_ptr_u8(), EffectSet_new()));
+                        }
                     } else if Lowerer_u64_text(self, e_ty) {
                         // reference §3.5: a u64 is unsigned for printing, as
                         // `print` shows it. f"{a}" of 18446744073709551614 came
@@ -21000,9 +21193,12 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
             if callee == "__spawn_detached" && args.len() == 1 {
                 return Lowerer_lower_spawn_detached(self, args.get(0));
             }
-            // The whole copy a channel send hands over (raw word)
+            // The whole copy a channel send hands over (raw word). EV6:
+            // when the sent expression is a value this statement owns
+            // outright, consume it instead: p_send_move transfers it without
+            // a copy when deeply unique, or copies it and drops this owner.
             if callee == "__send_copy" && args.len() == 1 {
-                var sv: i64 = Lowerer_lower_expr(self, args.get(0));
+                var sv: i64 = Lowerer_lower_keep(self, args.get(0));
                 var sk2: i64 = Lowerer_rc_kind(self, Lowerer_rc_value_type(self, args.get(0), sv));
                 var stid: i64 = 0;
                 if sk2 == RC_STR {
@@ -21017,11 +21213,15 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                 if stid == 0 {
                     return Lowerer_rc_as_i64(self, sv);
                 }
+                var sfn: str = "p_send_copy";
+                if Lowerer_rc_claim(self, sv) {
+                    sfn = "p_send_move";
+                }
                 var sca: Vec<i64> = Vec::new();
                 sca.push(Lowerer_rc_env(self));
                 sca.push(Lowerer_rc_as_i64(self, sv));
                 sca.push(Lowerer_emit_inst(self, Inst::ConstInt(stid, IrType::I64)));
-                return Lowerer_emit_inst(self, Inst::Call("p_send_copy", sca, IrType::I64, lw_rc_eff()));
+                return Lowerer_emit_inst(self, Inst::Call(sfn, sca, IrType::I64, lw_rc_eff()));
             }
             // A spawn wrapper frees the copy its thread was given
             if callee == "__thread_drop" && args.len() == 1 {
@@ -22452,7 +22652,11 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                     var svals: Vec<i64> = Vec::new();
                     var ai: i64 = 0;
                     while ai < sargs.len() {
-                        svals.push(Lowerer_lower_expr(self, sargs.get(ai)));
+                        // EV6: a spawn argument on its last use is moved
+                        // into a statement temporary, which Lowerer_spawn_call
+                        // can consume for the thread (zero-copy when deeply
+                        // unique); anything else is copied as before.
+                        svals.push(Lowerer_lower_keep(self, sargs.get(ai)));
                         ai = ai + 1;
                     }
                     return Lowerer_spawn_call(self, callee, sargs, svals);
@@ -26180,6 +26384,39 @@ pub fn f32_to_bits(f: f64) -> i64 {
 }
 
 pub fn Lowerer_emit_defers(self: & mut Lowerer) {
+    Lowerer_emit_defers_mode(self, 0, 0 - 1);
+}
+
+/// EV2: an `errdefer` block (Stmt::Defer with its line negated, always a
+/// flagged entry) runs only when the function leaves through an error.
+fn lw_defer_is_err(entry: &DeferEntry) -> bool {
+    return entry.flag >= 0 && entry.line < 0;
+}
+
+/// EV2: whether a deferred block of this function is an errdefer.
+fn Lowerer_has_errdefer(self: & mut Lowerer) -> bool {
+    var i: i64 = 0;
+    while i < self.defer_stack.len() {
+        if lw_defer_is_err(&self.defer_stack.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// EV2: a function that returns an Option or a Result (an errdefer runs
+/// when it returns the None or the Err).
+fn lw_ret_is_option_result(t: Type) -> bool {
+    var ts: str = type_to_str(t);
+    return ts == "Option" || ts == "Result" || str_starts_with(ts, "Option<") || str_starts_with(ts, "Result<");
+}
+
+/// Emit the deferred blocks at an exit. `mode` 0: a normal exit (the
+/// errdefer blocks do not run); 1: an error exit (`?` passing an error up:
+/// all run); 2: a `return` whose value may be an error: the errdefer blocks
+/// run when the Bool `err_val` is true.
+fn Lowerer_emit_defers_mode(self: & mut Lowerer, mode: i64, err_val: i64) {
     // Emit defer blocks in reverse order (LIFO). One whose statement may not
     // have run (it is in a branch or a loop of this function) runs only if it
     // did: its flag says so (reference §5.5). An exit lowered before the
@@ -26187,12 +26424,20 @@ pub fn Lowerer_emit_defers(self: & mut Lowerer) {
     var i: i64 = self.defer_stack.len() - 1;
     while i >= 0 {
         var entry: DeferEntry = self.defer_stack.get(i);
+        var is_err: bool = lw_defer_is_err(&entry);
+        if is_err && (mode == 0 || (mode == 2 && err_val < 0)) {
+            i = i - 1;
+            continue;
+        }
         if entry.flag < 0 {
             Lowerer_lower_stmts(self, entry.body);
         } else {
             var flag_val: i64 = Lowerer_emit_inst(self, Inst::Load(entry.flag, IrType::I64));
             var zero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
             var ran: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Neq, flag_val, zero, IrType::Bool));
+            if is_err && mode == 2 {
+                ran = Lowerer_emit_inst(self, Inst::BinOp(BinOp::And, ran, err_val, IrType::Bool));
+            }
             var run_block: i64 = Lowerer_new_block(self);
             var after_block: i64 = Lowerer_new_block(self);
             Lowerer_emit_terminator(self, Inst::Branch(ran, run_block, after_block));

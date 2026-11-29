@@ -8054,8 +8054,13 @@ fn ng_has_fn(g: &NatGen, name: str) -> bool {
 /// The runtime function the Linux signal handlers call: DB9's
 /// pe_on_signal_uc(sig, info, uc) when the runtime has it (base.fd: the
 /// profiler's SIGPROF, then pe_on_signal), else pe_on_signal(sig, info);
-/// "" when there is neither.
+/// "" when there is neither. XT43: on FreeBSD, the FreeBSD layer's
+/// pe_fbsd_on_signal (stdlib/linux_runtime/freebsd.fd: FreeBSD's signal
+/// numbers, siginfo and ucontext made the Linux ones).
 fn ng_sig_fn(g: &NatGen) -> str {
+    if ng_fbsd(g) && ng_has_fn(g, "pe_fbsd_on_signal") {
+        return "pe_fbsd_on_signal";
+    }
     if ng_has_fn(g, "pe_on_signal_uc") {
         return "pe_on_signal_uc";
     }
@@ -9191,7 +9196,7 @@ fn ng_env_dump() -> str {
 /// A backend switch, on unless FID_NAT_OFF names it.
 pub var g_nat_wasm_select: bool = false;
 
-fn ng_on(name: str) -> bool {
+pub fn ng_on(name: str) -> bool {
     if g_nat_wasm_select && (name == "vectorize" || name == "vzsimd" || name == "vzunroll") {
         return false;
     }
@@ -26886,10 +26891,150 @@ fn ng_gen_primitives_x64(g: &mut NatGen) {
         ng_gen_primitives_win(g);
     } else if g.mac {
         ng_gen_primitives_mac(g);
+    } else if ng_fbsd(g) {
+        ng_gen_primitives_x64_fbsd(g);
     } else {
         ng_gen_primitives_x64_linux(g);
     }
     ng_gen_primitives_x64_common(g);
+}
+
+/// XT43: a FreeBSD image (`--target x86_64-freebsd|aarch64-freebsd`,
+/// nat_enc.fd g_nat_elf_os): the Linux runtime over its FreeBSD layer
+/// (stdlib/linux_runtime/freebsd.fd), whose pe_fbsd_syscall does each
+/// Linux system call with FreeBSD's.
+fn ng_fbsd(g: &NatGen) -> bool {
+    return !g.win && !g.mac && g_nat_elf_os == "freebsd";
+}
+
+/// XT43: the FreeBSD-only primitives of x86-64 (what
+/// ng_gen_primitives_x64_linux gives Linux). The entry point: FreeBSD's
+/// exec hands the start block (argc, argv, envp, auxv: Linux's layout) in
+/// rdi, with rsp below it at 8 mod 16 (amd64 exec_setregs). nat_syscall
+/// goes to the FreeBSD layer's pe_fbsd_syscall (Linux numbers and
+/// structures in, Linux results out), which makes FreeBSD's calls through
+/// nat_fbsd_sc: the number in rax, arguments in rdi, rsi, rdx, r10, r8,
+/// r9, and an error is the carry flag with the errno in rax (made -errno
+/// here, as Linux returns it). The thread pointer is fs as on Linux, set
+/// through sysarch(AMD64_SET_FSBASE). Threads are target roadmap XT46:
+/// nat_clone_thread gives -ENOSYS.
+fn ng_gen_primitives_x64_fbsd(g: &mut NatGen) {
+    g.entry_label = NatEnc_label(&mut g.e);
+    NatEnc_place(&mut g.e, g.entry_label);
+    var main_label: i64 = ng_fn_label(g, "main");
+    // rax = the start block (ng_gen_pie_reloc leaves rax alone)
+    x64_mov(&mut g.e, 0, 7);
+    ng_gen_pie_reloc(g);
+    x64_store_label(&mut g.e, 0, g.start_sp_label);
+    x64_align_sp16(&mut g.e);
+    x64_li(&mut g.e, 5, 0);
+    if ng_has_fn(g, "pe_rt_init") {
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_rt_init"));
+    }
+    x64_li(&mut g.e, 7, 0);
+    x64_call(&mut g.e, main_label);
+    // DB9: pe_rt_exit(its result), which exits
+    if ng_has_fn(g, "pe_rt_exit") {
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, "pe_rt_exit"));
+    }
+    // exit(its result): SYS_exit is 1
+    x64_li(&mut g.e, 0, 1);
+    x64_syscall(&mut g.e);
+    x64_ud2(&mut g.e);
+
+    // nat_syscall(n, a..f) -> pe_fbsd_syscall(env, n, a..f)
+    ng_prim(g, "nat_syscall");
+    ng_win_forward(g, "pe_fbsd_syscall", 3);
+
+    // nat_fbsd_sc(n, a, b, c, d, e, f): FreeBSD system call n; an error
+    // (carry set, errno in rax) comes back as -errno
+    ng_prim(g, "nat_fbsd_sc");
+    x64_mov(&mut g.e, 0, 7);
+    x64_mov(&mut g.e, 7, 6);
+    x64_mov(&mut g.e, 6, 2);
+    x64_mov(&mut g.e, 2, 1);
+    x64_load(&mut g.e, 10, 4, 8, 8, true);
+    x64_load(&mut g.e, 8, 4, 16, 8, true);
+    x64_load(&mut g.e, 9, 4, 24, 8, true);
+    x64_syscall(&mut g.e);
+    var sc_ok: i64 = NatEnc_label(&mut g.e);
+    x64_jcc(&mut g.e, X64_AE, sc_ok);
+    // neg rax
+    x64_f7(&mut g.e, 3, 0);
+    NatEnc_place(&mut g.e, sc_ok);
+    x64_mov(&mut g.e, 7, 0);
+    x64_ret(&mut g.e);
+
+    // nat_clone_thread: threads are XT46 (thr_new, _umtx_op)
+    ng_prim(g, "nat_clone_thread");
+    x64_li(&mut g.e, 7, 0 - 38);
+    x64_ret(&mut g.e);
+
+    // The thread pointer: fs, as on Linux (fs:[-8] is the block)
+    ng_prim(g, "nat_tls_get");
+    x64_load_fs(&mut g.e, 7, 0 - 8);
+    x64_ret(&mut g.e);
+    // nat_tls_set(v): without a thread pointer yet
+    // (sysarch(AMD64_GET_FSBASE) gives 0 after exec), fs = v + 72 through
+    // sysarch(AMD64_SET_FSBASE, &base); else fs:[-8] = v. v and the base
+    // stay on the stack across the calls.
+    ng_prim(g, "nat_tls_set");
+    var fs_have: i64 = NatEnc_label(&mut g.e);
+    x64_sub_imm(&mut g.e, 4, 16);
+    x64_store(&mut g.e, 7, 4, 8, 8);
+    x64_li(&mut g.e, 0, 0);
+    x64_store(&mut g.e, 0, 4, 0, 8);
+    x64_mov(&mut g.e, 6, 4);
+    // AMD64_GET_FSBASE, sysarch
+    x64_li(&mut g.e, 7, 128);
+    x64_li(&mut g.e, 0, 165);
+    x64_syscall(&mut g.e);
+    x64_load(&mut g.e, 0, 4, 0, 8, true);
+    x64_load(&mut g.e, 2, 4, 8, 8, true);
+    x64_test(&mut g.e, 0, 0);
+    x64_jcc(&mut g.e, X64_NE, fs_have);
+    x64_lea(&mut g.e, 0, 2, 72);
+    x64_store(&mut g.e, 0, 4, 0, 8);
+    x64_mov(&mut g.e, 6, 4);
+    // AMD64_SET_FSBASE, sysarch
+    x64_li(&mut g.e, 7, 129);
+    x64_li(&mut g.e, 0, 165);
+    x64_syscall(&mut g.e);
+    x64_add_imm(&mut g.e, 4, 16);
+    x64_ret(&mut g.e);
+    NatEnc_place(&mut g.e, fs_have);
+    x64_add_imm(&mut g.e, 4, 16);
+    x64_store_fs(&mut g.e, 2, 0 - 8);
+    x64_ret(&mut g.e);
+
+    // Signals: the handler (sig, info, uc) calls pe_fbsd_on_signal(sig,
+    // info, uc) (ng_sig_fn); FreeBSD returns from handlers through its own
+    // trampoline, so there is no restorer (nat_sig_restorer gives 0)
+    var sig_entry: i64 = NatEnc_label(&mut g.e);
+    NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
+    NatEnc_place(&mut g.e, sig_entry);
+    var x_sig_fn: str = ng_sig_fn(g);
+    if x_sig_fn != "" {
+        x64_push(&mut g.e, 5);
+        x64_mov(&mut g.e, 5, 4);
+        x64_mov(&mut g.e, 1, 2);
+        // rcx = uc
+        x64_mov(&mut g.e, 2, 6);
+        x64_mov(&mut g.e, 6, 7);
+        x64_li(&mut g.e, 7, 0);
+        x64_call(&mut g.e, ng_fn_label(g, x_sig_fn));
+        x64_pop(&mut g.e, 5);
+    }
+    x64_ret(&mut g.e);
+    ng_prim(g, "nat_sig_handler");
+    x64_lea_label(&mut g.e, 7, sig_entry);
+    x64_ret(&mut g.e);
+    ng_prim(g, "nat_sig_restorer");
+    x64_li(&mut g.e, 7, 0);
+    x64_ret(&mut g.e);
 }
 
 /// The Linux-only primitives of x86-64: _start, nat_syscall, threads
@@ -32222,6 +32367,11 @@ fn ng_gen_primitives(g: &mut NatGen) {
     ng_gen_pie_reloc(g);
     if ng_a64(g) {
         a64_add_imm(&mut g.e, g.t0, A64_SP, 0);
+        if ng_fbsd(g) {
+            // XT49: FreeBSD's exec hands the start block in x0 (sp is
+            // aligned down from it); ng_gen_pie_reloc leaves x0 alone
+            a64_mov(&mut g.e, g.t0, 0);
+        }
         a64_addr(&mut g.e, g.t1, g.start_sp_label);
         a64_str(&mut g.e, g.t0, g.t1, 0);
         a64_li(&mut g.e, A64_FP, 0);
@@ -32237,7 +32387,12 @@ fn ng_gen_primitives(g: &mut NatGen) {
             a64_li(&mut g.e, 0, 0);
             a64_bl(&mut g.e, ng_fn_label(g, "pe_rt_exit"));
         }
-        a64_li(&mut g.e, 8, 94);
+        if ng_fbsd(g) {
+            // XT49: FreeBSD's SYS_exit is 1
+            a64_li(&mut g.e, 8, 1);
+        } else {
+            a64_li(&mut g.e, 8, 94);
+        }
         a64_svc0(&mut g.e);
         a64_brk(&mut g.e);
     } else {
@@ -32268,7 +32423,26 @@ fn ng_gen_primitives(g: &mut NatGen) {
     g.fn_label_names.push("nat_syscall");
     NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
     NatEnc_place(&mut g.e, sys);
-    if ng_a64(g) {
+    if ng_a64(g) && ng_fbsd(g) {
+        // XT49: nat_syscall(n, a..f) -> pe_fbsd_syscall(env, n, a..f) (the
+        // FreeBSD layer, stdlib/linux_runtime/freebsd.fd), which calls
+        // nat_fbsd_sc(n, a..f): FreeBSD system call n (x8; x0-x5), an
+        // error being the carry flag with the errno in x0, made -errno
+        ng_mac_forward(g, "pe_fbsd_syscall", 7, 3);
+        ng_prim(g, "nat_fbsd_sc");
+        a64_mov(&mut g.e, 8, 0);
+        var kf: i64 = 0;
+        while kf < 6 {
+            a64_mov(&mut g.e, kf, kf + 1);
+            kf = kf + 1;
+        }
+        a64_svc0(&mut g.e);
+        var sc_ok: i64 = NatEnc_label(&mut g.e);
+        a64_bcond(&mut g.e, A64_LO, sc_ok);
+        a64_neg(&mut g.e, 0, 0);
+        NatEnc_place(&mut g.e, sc_ok);
+        a64_ret(&mut g.e);
+    } else if ng_a64(g) {
         a64_mov(&mut g.e, 8, 0);
         var k: i64 = 0;
         while k < 6 {
@@ -32637,7 +32811,12 @@ fn ng_gen_primitives2(g: &mut NatGen) {
         ng_prim(g, "nat_clone_thread");
         // VM | FS | FILES | SIGHAND | THREAD | SYSVSEM | SETTLS | CHILD_CLEARTID
         var flags: i64 = 0x2D0F00;
-        if a64 {
+        if ng_fbsd(g) {
+            // XT49: threads on FreeBSD (thr_new, _umtx_op) are target
+            // roadmap XT46: -ENOSYS
+            a64_li(&mut g.e, 0, 0 - 38);
+            a64_ret(&mut g.e);
+        } else if a64 {
             a64_sub_imm(&mut g.e, 9, 2, 16);
             a64_str(&mut g.e, 0, 9, 0);
             a64_str(&mut g.e, 1, 9, 8);
@@ -33878,6 +34057,12 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
             return ResultBytes::Err(c_vec1("native backend: the macOS layer of the runtime (stdlib/linux_runtime/darwin.fd) is not merged"));
         }
         g.mac_got_label = NatEnc_label(&mut g.e);
+    }
+    // XT43: a FreeBSD image needs the FreeBSD layer of the runtime
+    if ng_fbsd(&g) {
+        if !ng_has_fn(&g, "pe_fbsd_syscall") {
+            return ResultBytes::Err(c_vec1("native backend: the FreeBSD layer of the runtime (stdlib/linux_runtime/freebsd.fd) is not merged"));
+        }
     }
 
     // RA18: callee-saved float registers only in a program that never

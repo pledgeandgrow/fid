@@ -1,0 +1,52 @@
+// The checks of tests/ml/test_nn_sdpa.fd, test_nn_mha.fd, test_nn_gqa.fd
+// and test_nn_module.fd beyond nn_check.fd: masks and gradient lists of
+// gen_nn_attention.py's oracles.
+module nn_check_attn;
+use ml_oracle;
+use json;
+use nn_module;
+use nn_attention;
+use nn_check;
+
+/// A mask node {"kind", "shape", "data"} (gen_nn_attention.py) as an AttnMask.
+pub fn nc_mask(d: &JsonDoc, node: i64) -> AttnMask {
+    val kind: i64 = nc_int(d, node, "kind", 0);
+    if kind == MASK_NONE {
+        return mask_none();
+    }
+    val shape: Vec<i64> = mlo_int_list(d, jd_get(d, node, "shape"));
+    val data: Vec<f64> = nc_f64s(d, jd_get(d, node, "data"));
+    if kind == MASK_BOOL {
+        return mask_bool(shape, data);
+    }
+    return mask_additive(shape, data);
+}
+
+/// Adds two value lists.
+pub fn nc_add(a: &Vec<f64>, b: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        out.push(a.get(i) + b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The parameters' gradients of a module's state dict against a "grads"
+/// list [{"name", "data"}].
+pub fn nc_check_grads(r: &mut MlReport, st: &mut NcStat, kind: str, id: str, sd: &StateDict, d: &JsonDoc, node: i64, t: &MlTol) {
+    val gl: Vec<i64> = jd_children(d, node);
+    var i: i64 = 0;
+    while i < gl.len() {
+        val e: i64 = gl.get(i);
+        val pname: str = mlo_str_of(d, jd_get(d, e, "name"));
+        val j: i64 = sd_find(sd, pname);
+        if j < 0 {
+            mlo_bad(r, id + "/grad/" + pname, "missing", "present");
+        } else {
+            nc_check_vec(r, st, kind, id + "/grad/" + pname, &sd_grad(sd, j), &nc_f64s(d, jd_get(d, e, "data")), t);
+        }
+        i = i + 1;
+    }
+}

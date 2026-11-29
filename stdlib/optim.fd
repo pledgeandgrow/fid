@@ -1,0 +1,484 @@
+// Fides optimizers (AI72)
+//
+// The update rules of torch.optim, in f64, over a flat parameter vector:
+//   SGD (momentum, dampening, Nesterov), Adam (and AMSGrad), AdamW,
+//   RMSprop (momentum, centered), Adagrad (lr decay, initial accumulator)
+//   and Lion (Chen et al. 2023, "Symbolic Discovery of Optimization
+//   Algorithms": not in torch.optim; the reference algorithm).
+// Every optimizer takes weight decay (L2 added to the gradient; decoupled
+// for AdamW and Lion, as torch and the Lion paper do) and `maximize`.
+//
+// Parameters and gradients are one `Vec<f64>` each: the model's tensors
+// laid end to end. A parameter group is a range [start, start + len) of
+// that vector with its own hyper-parameters (torch's param_groups); a
+// group starts from the optimizer's defaults and any field can be changed
+// after (optim_set_lr, optim_set_weight_decay, or the group itself).
+// Gradient clipping works on the gradient vector before the step:
+// clip_grad_norm (torch.nn.utils.clip_grad_norm_) and clip_grad_value
+// (clip_grad_value_).
+//
+// The state is plain fields (the step count and the moment buffers, one
+// f64 per parameter), so a checkpoint can save it as it is.
+//
+// Usage:
+//   use optim;
+//   var opt: Optimizer = adam(0.001, 0.9, 0.999, 0.00000001, 0.0);
+//   optim_add_group(&mut opt, 0, 3);           // weights, the defaults
+//   val g: i64 = optim_add_group(&mut opt, 3, 2);   // biases
+//   optim_set_weight_decay(&mut opt, g, 0.0);
+//   // each step: grads = d loss / d params
+//   clip_grad_norm(&mut grads, 1.0);
+//   optim_step(&mut opt, &mut params, &grads);
+
+module optim;
+use math;
+
+/// Optimizer kinds (Optimizer.kind).
+pub const OPT_SGD: i64 = 0;
+pub const OPT_ADAM: i64 = 1;
+pub const OPT_ADAMW: i64 = 2;
+pub const OPT_RMSPROP: i64 = 3;
+pub const OPT_ADAGRAD: i64 = 4;
+pub const OPT_LION: i64 = 5;
+
+/// The hyper-parameters of a range of parameters. Fields an optimizer
+/// does not use are ignored (`momentum` by Adam, `beta2` by SGD, ...).
+pub struct ParamGroup {
+    /// First index of the group in the parameter vector
+    pub start: i64,
+    /// Number of parameters in the group
+    pub len: i64,
+    pub lr: f64,
+    pub weight_decay: f64,
+    /// SGD and RMSprop momentum (0: none)
+    pub momentum: f64,
+    /// SGD dampening
+    pub dampening: f64,
+    /// SGD Nesterov momentum
+    pub nesterov: bool,
+    /// Adam/AdamW/Lion beta1, beta2
+    pub beta1: f64,
+    pub beta2: f64,
+    /// Adam/AdamW/RMSprop/Adagrad epsilon
+    pub eps: f64,
+    /// Adam/AdamW AMSGrad
+    pub amsgrad: bool,
+    /// RMSprop smoothing constant
+    pub alpha: f64,
+    /// RMSprop centered (divides by the estimated variance)
+    pub centered: bool,
+    /// Adagrad learning-rate decay
+    pub lr_decay: f64,
+    /// Adagrad initial value of the sum of squares
+    pub initial_accumulator_value: f64,
+    /// Ascend the objective instead of descending it
+    pub maximize: bool,
+}
+
+/// An optimizer and its state.
+pub struct Optimizer {
+    /// OPT_SGD, OPT_ADAM, ...
+    pub kind: i64,
+    /// Hyper-parameters a new group starts from
+    pub defaults: ParamGroup,
+    pub groups: Vec<ParamGroup>,
+    /// Steps taken (torch's state["step"], the same for every parameter)
+    pub steps: i64,
+    /// False until the first step sizes the buffers
+    pub initialized: bool,
+    /// SGD momentum buffer; Adam/AdamW/Lion exp_avg; RMSprop square_avg;
+    /// Adagrad sum
+    pub buf_a: Vec<f64>,
+    /// Adam/AdamW exp_avg_sq; RMSprop grad_avg (centered)
+    pub buf_b: Vec<f64>,
+    /// Adam/AdamW max_exp_avg_sq (AMSGrad); RMSprop momentum buffer
+    pub buf_c: Vec<f64>,
+}
+
+/// A group with torch's Adam defaults (lr 1e-3, betas 0.9 and 0.999, eps
+/// 1e-8, RMSprop alpha 0.99), everything else 0 or false; the
+/// constructors set their own.
+pub fn param_group_default() -> ParamGroup {
+    return ParamGroup {
+        start: 0, len: 0, lr: 0.001, weight_decay: 0.0, momentum: 0.0, dampening: 0.0, nesterov: false, beta1: 0.9, beta2: 0.999, eps: 0.00000001, amsgrad: false, alpha: 0.99, centered: false, lr_decay: 0.0, initial_accumulator_value: 0.0, maximize: false,
+    };
+}
+
+fn optim_with(kind: i64, d: ParamGroup) -> Optimizer {
+    return Optimizer {
+        kind: kind, defaults: d, groups: Vec::new(), steps: 0, initialized: false, buf_a: Vec::new(), buf_b: Vec::new(), buf_c: Vec::new(),
+    };
+}
+
+/// SGD (torch.optim.SGD): momentum 0 is plain gradient descent; nesterov
+/// needs momentum > 0 and dampening 0.
+pub fn sgd(lr: f64, momentum: f64, dampening: f64, weight_decay: f64, nesterov: bool) -> Optimizer {
+    var d: ParamGroup = param_group_default();
+    d.lr = lr;
+    d.momentum = momentum;
+    d.dampening = dampening;
+    d.weight_decay = weight_decay;
+    d.nesterov = nesterov;
+    return optim_with(OPT_SGD, d);
+}
+
+/// Adam (torch.optim.Adam; weight decay is added to the gradient). Set
+/// `defaults.amsgrad` (or a group's) for AMSGrad.
+pub fn adam(lr: f64, beta1: f64, beta2: f64, eps: f64, weight_decay: f64) -> Optimizer {
+    var d: ParamGroup = param_group_default();
+    d.lr = lr;
+    d.beta1 = beta1;
+    d.beta2 = beta2;
+    d.eps = eps;
+    d.weight_decay = weight_decay;
+    return optim_with(OPT_ADAM, d);
+}
+
+/// AdamW (torch.optim.AdamW: decoupled weight decay, p *= 1 - lr * wd;
+/// torch's default weight_decay is 0.01).
+pub fn adamw(lr: f64, beta1: f64, beta2: f64, eps: f64, weight_decay: f64) -> Optimizer {
+    var d: ParamGroup = param_group_default();
+    d.lr = lr;
+    d.beta1 = beta1;
+    d.beta2 = beta2;
+    d.eps = eps;
+    d.weight_decay = weight_decay;
+    return optim_with(OPT_ADAMW, d);
+}
+
+/// RMSprop (torch.optim.RMSprop; torch's defaults: lr 0.01, alpha 0.99,
+/// eps 1e-8).
+pub fn rmsprop(lr: f64, alpha: f64, eps: f64, weight_decay: f64, momentum: f64, centered: bool) -> Optimizer {
+    var d: ParamGroup = param_group_default();
+    d.lr = lr;
+    d.alpha = alpha;
+    d.eps = eps;
+    d.weight_decay = weight_decay;
+    d.momentum = momentum;
+    d.centered = centered;
+    return optim_with(OPT_RMSPROP, d);
+}
+
+/// Adagrad (torch.optim.Adagrad; torch's defaults: lr 0.01, lr_decay 0,
+/// initial_accumulator_value 0, eps 1e-10).
+pub fn adagrad(lr: f64, lr_decay: f64, weight_decay: f64, initial_accumulator_value: f64, eps: f64) -> Optimizer {
+    var d: ParamGroup = param_group_default();
+    d.lr = lr;
+    d.lr_decay = lr_decay;
+    d.weight_decay = weight_decay;
+    d.initial_accumulator_value = initial_accumulator_value;
+    d.eps = eps;
+    return optim_with(OPT_ADAGRAD, d);
+}
+
+/// Lion (the reference algorithm of the paper; defaults there: lr 1e-4,
+/// betas 0.9 and 0.99, decoupled weight decay).
+pub fn lion(lr: f64, beta1: f64, beta2: f64, weight_decay: f64) -> Optimizer {
+    var d: ParamGroup = param_group_default();
+    d.lr = lr;
+    d.beta1 = beta1;
+    d.beta2 = beta2;
+    d.weight_decay = weight_decay;
+    return optim_with(OPT_LION, d);
+}
+
+/// Add the parameters [start, start + len) as a group with the defaults;
+/// returns the group's index. Groups must not overlap.
+pub fn optim_add_group(opt: &mut Optimizer, start: i64, len: i64) -> i64 {
+    var g: ParamGroup = opt.defaults;
+    g.start = start;
+    g.len = len;
+    opt.groups.push(g);
+    return opt.groups.len() - 1;
+}
+
+/// The group at `index` (a copy).
+pub fn optim_group(opt: &Optimizer, index: i64) -> ParamGroup {
+    return opt.groups.get(index);
+}
+
+/// Replace the group at `index` (to change several fields at once).
+pub fn optim_set_group(opt: &mut Optimizer, index: i64, g: ParamGroup) {
+    opt.groups.set(index, g);
+}
+
+/// Set the learning rate of a group (a schedule's value).
+pub fn optim_set_lr(opt: &mut Optimizer, index: i64, lr: f64) {
+    var g: ParamGroup = opt.groups.get(index);
+    g.lr = lr;
+    opt.groups.set(index, g);
+}
+
+/// The learning rate of a group.
+pub fn optim_lr(opt: &Optimizer, index: i64) -> f64 {
+    val g: ParamGroup = opt.groups.get(index);
+    return g.lr;
+}
+
+/// Set the weight decay of a group.
+pub fn optim_set_weight_decay(opt: &mut Optimizer, index: i64, wd: f64) {
+    var g: ParamGroup = opt.groups.get(index);
+    g.weight_decay = wd;
+    opt.groups.set(index, g);
+}
+
+/// Set the momentum of a group (SGD, RMSprop; beta1 for Adam, AdamW and
+/// Lion), as a one-cycle schedule does.
+pub fn optim_set_momentum(opt: &mut Optimizer, index: i64, m: f64) {
+    var g: ParamGroup = opt.groups.get(index);
+    if opt.kind == OPT_ADAM || opt.kind == OPT_ADAMW || opt.kind == OPT_LION {
+        g.beta1 = m;
+    } else {
+        g.momentum = m;
+    }
+    opt.groups.set(index, g);
+}
+
+// The buffers, sized to the parameters on the first step (Adagrad's sum
+// starts at each group's initial_accumulator_value).
+fn optim_init(opt: &mut Optimizer, n: i64) {
+    opt.buf_a = Vec::filled(n, 0.0);
+    opt.buf_b = Vec::filled(n, 0.0);
+    opt.buf_c = Vec::filled(n, 0.0);
+    if opt.kind == OPT_ADAGRAD {
+        var gi: i64 = 0;
+        while gi < opt.groups.len() {
+            val g: ParamGroup = opt.groups.get(gi);
+            var i: i64 = g.start;
+            while i < g.start + g.len {
+                opt.buf_a.set(i, g.initial_accumulator_value);
+                i = i + 1;
+            }
+            gi = gi + 1;
+        }
+    }
+    opt.initialized = true;
+}
+
+// torch's lerp_ on CPU: start + w * (end - start) for w < 0.5, else
+// end - (end - start) * (1 - w).
+fn lerp_t(start: f64, end: f64, w: f64) -> f64 {
+    if w < 0.5 {
+        return start + w * (end - start);
+    }
+    return end - (end - start) * (1.0 - w);
+}
+
+fn sign_f(x: f64) -> f64 {
+    if x > 0.0 {
+        return 1.0;
+    }
+    if x < 0.0 {
+        return -1.0;
+    }
+    return 0.0;
+}
+
+/// One step: update `params` from `grads` (the same length; clip the
+/// gradients first if wanted). With no group added, every parameter is
+/// one group with the defaults.
+pub fn optim_step(opt: &mut Optimizer, params: &mut Vec<f64>, grads: &Vec<f64>) {
+    if opt.groups.len() == 0 {
+        optim_add_group(opt, 0, params.len());
+    }
+    if !opt.initialized {
+        optim_init(opt, params.len());
+    }
+    // the same step for every parameter (torch counts per parameter, and
+    // every parameter here has a gradient)
+    opt.steps = opt.steps + 1;
+    val first: bool = opt.steps == 1;
+    val step: f64 = opt.steps as f64;
+    var gi: i64 = 0;
+    while gi < opt.groups.len() {
+        val g: ParamGroup = opt.groups.get(gi);
+        val lr: f64 = g.lr;
+        val wd: f64 = g.weight_decay;
+        // per-group scalars of the step
+        var bc1: f64 = 1.0;
+        var bc2_sqrt: f64 = 1.0;
+        var step_size: f64 = lr;
+        if opt.kind == OPT_ADAM || opt.kind == OPT_ADAMW {
+            bc1 = 1.0 - math_pow(g.beta1, step);
+            val bc2: f64 = 1.0 - math_pow(g.beta2, step);
+            step_size = lr / bc1;
+            bc2_sqrt = math_sqrt(bc2);
+        }
+        var clr: f64 = lr;
+        if opt.kind == OPT_ADAGRAD {
+            clr = lr / (1.0 + (step - 1.0) * g.lr_decay);
+        }
+        var i: i64 = g.start;
+        while i < g.start + g.len {
+            var grad: f64 = grads.get(i);
+            if g.maximize {
+                grad = 0.0 - grad;
+            }
+            var p: f64 = params.get(i);
+            if opt.kind == OPT_SGD {
+                if wd != 0.0 {
+                    grad = grad + wd * p;
+                }
+                if g.momentum != 0.0 {
+                    var buf: f64 = grad;
+                    if !first {
+                        buf = opt.buf_a.get(i) * g.momentum + (1.0 - g.dampening) * grad;
+                    }
+                    opt.buf_a.set(i, buf);
+                    if g.nesterov {
+                        grad = grad + g.momentum * buf;
+                    } else {
+                        grad = buf;
+                    }
+                }
+                p = p + (0.0 - lr) * grad;
+            } else if opt.kind == OPT_ADAM || opt.kind == OPT_ADAMW {
+                if wd != 0.0 {
+                    if opt.kind == OPT_ADAMW {
+                        p = p * (1.0 - lr * wd);
+                    } else {
+                        grad = grad + wd * p;
+                    }
+                }
+                val m: f64 = lerp_t(opt.buf_a.get(i), grad, 1.0 - g.beta1);
+                opt.buf_a.set(i, m);
+                val v: f64 = opt.buf_b.get(i) * g.beta2 + (1.0 - g.beta2) * (grad * grad);
+                opt.buf_b.set(i, v);
+                var vv: f64 = v;
+                if g.amsgrad {
+                    vv = opt.buf_c.get(i);
+                    if v > vv {
+                        vv = v;
+                    }
+                    opt.buf_c.set(i, vv);
+                }
+                val denom: f64 = math_sqrt(vv) / bc2_sqrt + g.eps;
+                p = p + (0.0 - step_size) * (m / denom);
+            } else if opt.kind == OPT_RMSPROP {
+                if wd != 0.0 {
+                    grad = grad + wd * p;
+                }
+                val sq: f64 = opt.buf_a.get(i) * g.alpha + (1.0 - g.alpha) * (grad * grad);
+                opt.buf_a.set(i, sq);
+                var avg: f64 = 0.0;
+                if g.centered {
+                    val ga: f64 = lerp_t(opt.buf_b.get(i), grad, 1.0 - g.alpha);
+                    opt.buf_b.set(i, ga);
+                    avg = math_sqrt(sq + (0.0 - 1.0) * (ga * ga)) + g.eps;
+                } else {
+                    avg = math_sqrt(sq) + g.eps;
+                }
+                if g.momentum > 0.0 {
+                    val buf: f64 = opt.buf_c.get(i) * g.momentum + grad / avg;
+                    opt.buf_c.set(i, buf);
+                    p = p + (0.0 - lr) * buf;
+                } else {
+                    p = p + (0.0 - lr) * (grad / avg);
+                }
+            } else if opt.kind == OPT_ADAGRAD {
+                if wd != 0.0 {
+                    grad = grad + wd * p;
+                }
+                val s: f64 = opt.buf_a.get(i) + grad * grad;
+                opt.buf_a.set(i, s);
+                val std: f64 = math_sqrt(s) + g.eps;
+                p = p + (0.0 - clr) * (grad / std);
+            } else if opt.kind == OPT_LION {
+                p = p * (1.0 - lr * wd);
+                val ea: f64 = opt.buf_a.get(i);
+                val u: f64 = sign_f(ea * g.beta1 + (1.0 - g.beta1) * grad);
+                p = p + (0.0 - lr) * u;
+                opt.buf_a.set(i, ea * g.beta2 + (1.0 - g.beta2) * grad);
+            }
+            params.set(i, p);
+            i = i + 1;
+        }
+        gi = gi + 1;
+    }
+}
+
+/// Forget the state (buffers and step count); the groups stay.
+pub fn optim_reset(opt: &mut Optimizer) {
+    opt.steps = 0;
+    opt.initialized = false;
+    opt.buf_a = Vec::new();
+    opt.buf_b = Vec::new();
+    opt.buf_c = Vec::new();
+}
+
+// ─── Gradient clipping ───
+
+/// The p-norm of a vector (`norm_type` 2.0 for the Euclidean norm, any
+/// p > 0; a negative `norm_type` means the infinity norm, the largest
+/// absolute value).
+pub fn grad_norm(grads: &Vec<f64>, norm_type: f64) -> f64 {
+    var acc: f64 = 0.0;
+    var i: i64 = 0;
+    if norm_type < 0.0 {
+        while i < grads.len() {
+            val a: f64 = math_fabs(grads.get(i));
+            if a > acc {
+                acc = a;
+            }
+            i = i + 1;
+        }
+        return acc;
+    }
+    if norm_type == 2.0 {
+        while i < grads.len() {
+            val x: f64 = grads.get(i);
+            acc = acc + x * x;
+            i = i + 1;
+        }
+        return math_sqrt(acc);
+    }
+    if norm_type == 1.0 {
+        while i < grads.len() {
+            acc = acc + math_fabs(grads.get(i));
+            i = i + 1;
+        }
+        return acc;
+    }
+    while i < grads.len() {
+        acc = acc + math_pow(math_fabs(grads.get(i)), norm_type);
+        i = i + 1;
+    }
+    return math_pow(acc, 1.0 / norm_type);
+}
+
+/// Scale the gradients so their 2-norm is at most `max_norm`
+/// (torch.nn.utils.clip_grad_norm_: the factor is max_norm / (norm +
+/// 1e-6), capped at 1). Returns the norm before clipping.
+pub fn clip_grad_norm(grads: &mut Vec<f64>, max_norm: f64) -> f64 {
+    return clip_grad_norm_p(grads, max_norm, 2.0);
+}
+
+/// clip_grad_norm with another norm (see grad_norm for `norm_type`).
+pub fn clip_grad_norm_p(grads: &mut Vec<f64>, max_norm: f64, norm_type: f64) -> f64 {
+    val total: f64 = grad_norm(grads, norm_type);
+    var coef: f64 = max_norm / (total + 0.000001);
+    if coef > 1.0 {
+        coef = 1.0;
+    }
+    var i: i64 = 0;
+    while i < grads.len() {
+        grads.set(i, grads.get(i) * coef);
+        i = i + 1;
+    }
+    return total;
+}
+
+/// Clamp every gradient to [-clip_value, clip_value]
+/// (torch.nn.utils.clip_grad_value_).
+pub fn clip_grad_value(grads: &mut Vec<f64>, clip_value: f64) {
+    var i: i64 = 0;
+    while i < grads.len() {
+        val x: f64 = grads.get(i);
+        if x > clip_value {
+            grads.set(i, clip_value);
+        } else if x < 0.0 - clip_value {
+            grads.set(i, 0.0 - clip_value);
+        }
+        i = i + 1;
+    }
+}

@@ -1,0 +1,54 @@
+// AI75, early stopping (stdlib/nn_reg.fd; tests/ml/oracle/nn_reg_early.json):
+// on fixed validation-metric sequences (min and max mode, with and
+// without min_delta), the epoch it stops at, the best epoch and the best
+// value equal the reference rule's; after stopping it stays stopped; a
+// state copied field by field resumes the same.
+use ml_oracle;
+use json;
+use nn_reg;
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_reg_early");
+    val d: JsonDoc = mlo_load("nn_reg_early");
+    val exact: MlTol = mlo_tol_exact();
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val metrics: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "metrics"));
+        var es: EarlyStopping = early_stopping_new(mlo_int_of(&d, jd_get(&d, c, "patience")), mlo_f64_of(&d, jd_get(&d, c, "min_delta")), mlo_int_of(&d, jd_get(&d, c, "mode_max")) != 0);
+        var stop: i64 = 0;
+        var e: i64 = 0;
+        while e < metrics.len() && stop == 0 {
+            if e == 3 {
+                // save and restore the state (plain fields) mid-way
+                val saved: EarlyStopping = EarlyStopping {
+                    patience: es.patience, min_delta: es.min_delta, mode_max: es.mode_max, best: es.best, best_epoch: es.best_epoch, bad_epochs: es.bad_epochs, epoch: es.epoch, stopped: es.stopped,
+                };
+                es = saved;
+            }
+            if early_stopping_step(&mut es, p_f64_from_bits(metrics.get(e))) {
+                stop = e + 1;
+            }
+            e = e + 1;
+        }
+        mlo_check_int(&mut r, id + "/stop_epoch", stop, mlo_int_of(&d, jd_get(&d, c, "stop_epoch")));
+        mlo_check_int(&mut r, id + "/best_epoch", es.best_epoch, mlo_int_of(&d, jd_get(&d, c, "best_epoch")));
+        mlo_check_f64(&mut r, id + "/best", es.best, mlo_f64_of(&d, jd_get(&d, c, "best")), &exact);
+        if stop > 0 {
+            // stays stopped, even on a better metric
+            var still: bool = early_stopping_step(&mut es, -1000000.0);
+            if es.mode_max {
+                still = early_stopping_step(&mut es, 1000000.0);
+            }
+            if still && es.stopped {
+                mlo_ok(&mut r);
+            } else {
+                mlo_bad(&mut r, id + "/stays_stopped", "resumed", "stopped");
+            }
+        }
+        ci = ci + 1;
+    }
+    return mlo_finish(&r);
+}

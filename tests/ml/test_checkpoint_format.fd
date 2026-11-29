@@ -1,0 +1,260 @@
+// AI77: the checkpoint format. Files written by Python's safetensors
+// (tests/ml/oracle/checkpoint_files.json): a version 1 checkpoint reads
+// back its parameters, stream, state, step and config; a weights-only file
+// (version 0) is converted (its tensors are the parameters, F32 and BF16
+// widened exactly, no optimizer); version 7 and a foreign format are
+// refused by name. And every schedule of lr_schedule.fd, random.fd's
+// RngState, nn_init.fd's SeededStream and the optimizers (SGD with Nesterov
+// momentum, centered RMSprop with momentum, Adam with AMSGrad, Adagrad) go
+// through a checkpoint and on as if they had not.
+use ml_oracle;
+use json;
+use checkpoint;
+use safetensors;
+use optim;
+use lr_schedule;
+use nn_init;
+use random;
+
+fn nib(c: i64) -> i64 {
+    if c >= 97 {
+        return c - 87;
+    }
+    return c - 48;
+}
+
+fn hex_bytes(h: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i + 1 < str_len(h) {
+        out.push(nib(str_byte_at(h, i)) * 16 + nib(str_byte_at(h, i + 1)));
+        i = i + 2;
+    }
+    return out;
+}
+
+fn has(text: str, part: str) -> bool {
+    var i: i64 = 0;
+    while i + str_len(part) <= str_len(text) {
+        if str_equal(str_slice(text, i, i + str_len(part)), part) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn b2i(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn reload(w: &StWriter) -> Checkpoint {
+    return ckpt_load(ckpt_bytes(w));
+}
+
+fn same(r: &mut MlReport, id: str, a: f64, b: f64) {
+    val t: MlTol = mlo_tol_exact();
+    mlo_check_f64(r, id, a, b, &t);
+}
+
+fn files(r: &mut MlReport) {
+    val d: JsonDoc = mlo_open(r, "checkpoint_files");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val ck: Checkpoint = ckpt_load(hex_bytes(mlo_str_of(&d, jd_get(&d, c, "hex"))));
+        val ok: i64 = mlo_int_of(&d, jd_get(&d, c, "ok"));
+        mlo_check_int(r, id + "/ok", b2i(ck.ok), ok);
+        if ok == 0 {
+            val part: str = mlo_str_of(&d, jd_get(&d, c, "err_has"));
+            println(id + ": " + ck.err);
+            mlo_check_int(r, id + "/err_names_" + part, b2i(has(ck.err, part)), 1);
+        } else {
+            mlo_check_int(r, id + "/version", ck.version, mlo_int_of(&d, jd_get(&d, c, "version")));
+            mlo_check_int(r, id + "/step", ck.step, mlo_int_of(&d, jd_get(&d, c, "step")));
+            mlo_check_str(r, id + "/config", ck.config, mlo_str_of(&d, jd_get(&d, c, "config")));
+            val ps: Vec<i64> = jd_children(&d, jd_get(&d, c, "params"));
+            mlo_check_int(r, id + "/param_count", ckpt_param_names(&ck).len(), ps.len());
+            var i: i64 = 0;
+            while i < ps.len() {
+                val name: str = mlo_str_of(&d, jd_get(&d, ps.get(i), "name"));
+                mlo_check_ints(r, id + "/" + name + "/shape", ckpt_param_shape(&ck, name), mlo_int_list(&d, jd_get(&d, ps.get(i), "shape")));
+                val got: Vec<f64> = ckpt_param(&ck, name);
+                val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, ps.get(i), "data"));
+                val t: MlTol = mlo_tol_exact();
+                var j: i64 = 0;
+                while j < want.len() {
+                    mlo_check_bits(r, id + "/" + name + "[" + int_to_str(j) + "]", got.get(j), want.get(j), &t);
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            if ck.version == 1 {
+                val st: SeededStream = ckpt_get_stream(&ck, "dropout");
+                val sw: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "stream"));
+                mlo_check_int(r, id + "/stream_key", st.key, sw.get(0));
+                mlo_check_int(r, id + "/stream_counter", st.counter, sw.get(1));
+                mlo_check_ints(r, id + "/order", ckpt_get_i64s(&ck, "order"), mlo_int_list(&d, jd_get(&d, c, "order")));
+            } else {
+                mlo_check_int(r, id + "/no_optimizer", b2i(ckpt_has_optimizer(&ck)), 0);
+            }
+        }
+        ci = ci + 1;
+    }
+}
+
+fn schedules(r: &mut MlReport) {
+    var a1: StepLr = step_lr_new(0.1, 3, 0.5);
+    var a2: ExponentialLr = exp_lr_new(0.1, 0.9);
+    var a3: CosineLr = cosine_lr_new(0.1, 7, 0.001);
+    var a4: CosineRestartsLr = cosine_restarts_new(0.1, 3, 2, 0.0);
+    var a5: LinearLr = linear_lr_new(0.1, 0.25, 1.0, 5);
+    var a6: WarmupDecayLr = warmup_decay_new(0.1, 0.1, 3, 0.0, 6);
+    var a7: OneCycleLr = one_cycle_new(0.1, 12, 0.3, true, 25.0, 10000.0, true, 0.85, 0.95);
+    var a8: PlateauLr = plateau_new(0.1, false, 0.5, 1, 0.0001, false, 1, 0.0, 0.00000001);
+    var k: i64 = 0;
+    while k < 4 {
+        step_lr_step(&mut a1);
+        exp_lr_step(&mut a2);
+        cosine_lr_step(&mut a3);
+        cosine_restarts_step(&mut a4);
+        linear_lr_step(&mut a5);
+        warmup_decay_step(&mut a6);
+        one_cycle_step(&mut a7);
+        plateau_step(&mut a8, 1.0 / ((k + 1) as f64));
+        k = k + 1;
+    }
+    var w: StWriter = ckpt_writer(4, "");
+    ckpt_put_step_lr(&mut w, "s1", &a1);
+    ckpt_put_exp_lr(&mut w, "s2", &a2);
+    ckpt_put_cosine_lr(&mut w, "s3", &a3);
+    ckpt_put_cosine_restarts(&mut w, "s4", &a4);
+    ckpt_put_linear_lr(&mut w, "s5", &a5);
+    ckpt_put_warmup_decay(&mut w, "s6", &a6);
+    ckpt_put_one_cycle(&mut w, "s7", &a7);
+    ckpt_put_plateau(&mut w, "s8", &a8);
+    mlo_check_int(r, "sched/written", b2i(w.ok), 1);
+    val c: Checkpoint = reload(&w);
+    mlo_check_str(r, "sched/load", c.err, "");
+    var b1: StepLr = ckpt_get_step_lr(&c, "s1");
+    var b2: ExponentialLr = ckpt_get_exp_lr(&c, "s2");
+    var b3: CosineLr = ckpt_get_cosine_lr(&c, "s3");
+    var b4: CosineRestartsLr = ckpt_get_cosine_restarts(&c, "s4");
+    var b5: LinearLr = ckpt_get_linear_lr(&c, "s5");
+    var b6: WarmupDecayLr = ckpt_get_warmup_decay(&c, "s6");
+    var b7: OneCycleLr = ckpt_get_one_cycle(&c, "s7");
+    var b8: PlateauLr = ckpt_get_plateau(&c, "s8");
+    k = 0;
+    while k < 6 {
+        val n: str = "/step" + int_to_str(k);
+        same(r, "sched/step_lr" + n, step_lr_step(&mut b1), step_lr_step(&mut a1));
+        same(r, "sched/exp_lr" + n, exp_lr_step(&mut b2), exp_lr_step(&mut a2));
+        same(r, "sched/cosine" + n, cosine_lr_step(&mut b3), cosine_lr_step(&mut a3));
+        same(r, "sched/restarts" + n, cosine_restarts_step(&mut b4), cosine_restarts_step(&mut a4));
+        same(r, "sched/linear" + n, linear_lr_step(&mut b5), linear_lr_step(&mut a5));
+        same(r, "sched/warmup_decay" + n, warmup_decay_step(&mut b6), warmup_decay_step(&mut a6));
+        same(r, "sched/one_cycle" + n, one_cycle_step(&mut b7), one_cycle_step(&mut a7));
+        same(r, "sched/one_cycle_momentum" + n, b7.momentum, a7.momentum);
+        val m: f64 = 1.0 + (k as f64) * 0.25;
+        same(r, "sched/plateau" + n, plateau_step(&mut b8, m), plateau_step(&mut a8, m));
+        k = k + 1;
+    }
+}
+
+fn streams(r: &mut MlReport) {
+    var g: RngState = RngState::new(5);
+    g.next();
+    g.next();
+    var s: SeededStream = stream_new(9, 3);
+    stream_next_normal(&mut s);
+    var w: StWriter = ckpt_writer(0, "");
+    ckpt_put_rng(&mut w, "g", &g);
+    ckpt_put_stream(&mut w, "s", &s);
+    val c: Checkpoint = reload(&w);
+    var g2: RngState = ckpt_get_rng(&c, "g");
+    var s2: SeededStream = ckpt_get_stream(&c, "s");
+    var k: i64 = 0;
+    while k < 4 {
+        mlo_check_int(r, "rng/next" + int_to_str(k), g2.next(), g.next());
+        same(r, "stream/normal" + int_to_str(k), stream_next_normal(&mut s2), stream_next_normal(&mut s));
+        k = k + 1;
+    }
+}
+
+// f(x) = sum_i (i + 1) * (x_i - 1)^2 / 2: gradient (i + 1) * (x_i - 1)
+fn grad(x: &Vec<f64>) -> Vec<f64> {
+    var g: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        g.push(((i + 1) as f64) * (x.get(i) - 1.0));
+        i = i + 1;
+    }
+    return g;
+}
+
+fn optimizers(r: &mut MlReport) {
+    var k: i64 = 0;
+    while k < 4 {
+        var o: Optimizer = sgd(0.05, 0.9, 0.0, 0.001, true);
+        var name: str = "sgd_nesterov";
+        if k == 1 {
+            o = rmsprop(0.01, 0.99, 0.00000001, 0.0, 0.5, true);
+            name = "rmsprop_centered";
+        } else if k == 2 {
+            o = adam(0.01, 0.9, 0.999, 0.00000001, 0.001);
+            var gd: ParamGroup = o.defaults;
+            gd.amsgrad = true;
+            o.defaults = gd;
+            name = "adam_amsgrad";
+        } else if k == 3 {
+            o = adagrad(0.1, 0.01, 0.0, 0.1, 0.0000000001);
+            name = "adagrad";
+        }
+        optim_add_group(&mut o, 0, 2);
+        val g2: i64 = optim_add_group(&mut o, 2, 3);
+        optim_set_lr(&mut o, g2, 0.02);
+        var x: Vec<f64> = Vec::new();
+        x.push(0.5);
+        x.push(-1.0);
+        x.push(2.0);
+        x.push(0.0);
+        x.push(3.0);
+        var s: i64 = 0;
+        while s < 3 {
+            optim_step(&mut o, &mut x, &grad(&x));
+            s = s + 1;
+        }
+        var w: StWriter = ckpt_writer(3, "");
+        ckpt_put_optimizer(&mut w, &o);
+        val c: Checkpoint = reload(&w);
+        var o2: Optimizer = ckpt_get_optimizer(&c);
+        var y: Vec<f64> = x.clone();
+        s = 0;
+        while s < 4 {
+            optim_step(&mut o, &mut x, &grad(&x));
+            optim_step(&mut o2, &mut y, &grad(&y));
+            s = s + 1;
+        }
+        var i: i64 = 0;
+        while i < x.len() {
+            same(r, "optim/" + name + "[" + int_to_str(i) + "]", y.get(i), x.get(i));
+            i = i + 1;
+        }
+        mlo_check_int(r, "optim/" + name + "/steps", o2.steps, 7);
+        k = k + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("checkpoint_format");
+    files(&mut r);
+    schedules(&mut r);
+    streams(&mut r);
+    optimizers(&mut r);
+    return mlo_finish(&r);
+}

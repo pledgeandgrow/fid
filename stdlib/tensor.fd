@@ -158,3 +158,769 @@ pub fn to_json(t: Tensor) -> str {
 pub fn clone(t: Tensor) -> Tensor {
     p_tensor_clone(t)
 }
+
+// ─── Printing (aiml-roadmap AI56; docs/stdlib/tensor-printing.md) ───────
+//
+// PyTorch's str(t) for a float64 tensor, ported from torch/_tensor_str.py
+// (_Formatter, _vector_str, _tensor_str_with_formatter,
+// get_summarized_data, _add_suffixes), with `shape=(..)` and `dtype=f64`
+// as the suffixes, always printed. Numbers are formatted from their exact
+// decimal value, rounded half to even, as Python's `{:.Nf}` and `{:.Ne}`
+// do, so the text is the same on every backend. Checked against torch by
+// tests/ml/test_tensor_print.fd (tests/ml/oracle/tensor_print.json).
+
+/// sci_mode of tensor_set_printoptions and tensor_format: chosen by
+/// torch's rule (0), always (1), never (2).
+pub const TENSOR_SCI_AUTO: i64 = 0;
+pub const TENSOR_SCI_ON: i64 = 1;
+pub const TENSOR_SCI_OFF: i64 = 2;
+
+// The current print options (torch's defaults).
+var tsp_cur_precision: i64 = 4;
+var tsp_cur_threshold: i64 = 1000;
+var tsp_cur_edgeitems: i64 = 3;
+var tsp_cur_linewidth: i64 = 80;
+var tsp_cur_sci: i64 = 0;
+
+struct TspOpts {
+    precision: i64,
+    threshold: i64,
+    edgeitems: i64,
+    linewidth: i64,
+    sci: i64,
+}
+
+// torch's _Formatter: integer mode, scientific mode, the shared width;
+// and the text of every element the print shows, in the order it shows
+// them (get_summarized_data's order is the print's), so each is formatted
+// once.
+struct TspFmt {
+    int_mode: bool,
+    sci_mode: bool,
+    width: i64,
+    precision: i64,
+    strs: Vec<str>,
+}
+
+// The next element of TspFmt.strs to print.
+struct TspCur {
+    pos: i64,
+}
+
+// |x| = digits * 10^-scale, digits most significant first, no leading
+// zero (zero is [0]).
+struct TspDec {
+    digits: Vec<i64>,
+    scale: i64,
+}
+
+/// Sets the options __tensor_fmt (print, println, f"{t}") uses, as
+/// torch.set_printoptions: digits after the point (4), the element count
+/// past which a tensor is summarized (1000), the items kept at each end of
+/// a summarized axis (3), the line width (80), and sci_mode
+/// (TENSOR_SCI_AUTO, TENSOR_SCI_ON, TENSOR_SCI_OFF).
+///
+/// Example:
+///   var s: Vec<i64> = Vec::new();
+///   s.push(2);
+///   val t = filled(s, 1.5);
+///   tensor_set_printoptions(2, 1000, 3, 80, TENSOR_SCI_AUTO);
+///   assert_eq(__tensor_fmt(t), "tensor([1.50, 1.50], shape=(2,), dtype=f64)");
+///   tensor_reset_printoptions();
+///   assert_eq(__tensor_fmt(t), "tensor([1.5000, 1.5000], shape=(2,), dtype=f64)");
+pub fn tensor_set_printoptions(precision: i64, threshold: i64, edgeitems: i64, linewidth: i64, sci_mode: i64) -> void {
+    tsp_cur_precision = precision;
+    tsp_cur_threshold = threshold;
+    tsp_cur_edgeitems = edgeitems;
+    tsp_cur_linewidth = linewidth;
+    tsp_cur_sci = sci_mode;
+}
+
+/// Puts the print options back to the defaults (4, 1000, 3, 80, auto), as
+/// torch.set_printoptions(profile="default").
+pub fn tensor_reset_printoptions() -> void {
+    tensor_set_printoptions(4, 1000, 3, 80, TENSOR_SCI_AUTO);
+}
+
+/// The current print options: [precision, threshold, edgeitems,
+/// linewidth, sci_mode].
+pub fn tensor_printoptions() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(tsp_cur_precision);
+    v.push(tsp_cur_threshold);
+    v.push(tsp_cur_edgeitems);
+    v.push(tsp_cur_linewidth);
+    v.push(tsp_cur_sci);
+    return v;
+}
+
+/// The tensor as text with the current print options: what print(t),
+/// println(t) and f"{t}" show.
+///
+/// Example:
+///   var s: Vec<i64> = Vec::new();
+///   s.push(2);
+///   s.push(2);
+///   val t = filled(s, 2.0);
+///   assert_eq(__tensor_fmt(t), "tensor([[2., 2.],\n        [2., 2.]], shape=(2, 2), dtype=f64)");
+pub fn __tensor_fmt(t: Tensor) -> str {
+    return tensor_format(t, tsp_cur_precision, tsp_cur_threshold, tsp_cur_edgeitems, tsp_cur_linewidth, tsp_cur_sci);
+}
+
+/// The tensor as text with these options (the current ones untouched);
+/// the arguments are those of tensor_set_printoptions.
+pub fn tensor_format(t: Tensor, precision: i64, threshold: i64, edgeitems: i64, linewidth: i64, sci_mode: i64) -> str {
+    var p: i64 = precision;
+    if p < 0 {
+        p = 0;
+    }
+    var e: i64 = edgeitems;
+    if e < 0 {
+        e = 0;
+    }
+    val o: TspOpts = TspOpts {
+        precision: p, threshold: threshold, edgeitems: e, linewidth: linewidth, sci: sci_mode
+    };
+    val sh: Vec<i64> = shape(t);
+    val n: i64 = size(t);
+    val st: Vec<i64> = tsp_strides(sh);
+    val indent: i64 = 7;
+    var body: str = "[]";
+    if n > 0 {
+        val summarize: bool = n > o.threshold;
+        var vals: Vec<f64> = Vec::new();
+        if summarize {
+            tsp_collect(t, sh, st, 0, 0, o.edgeitems, &mut vals);
+        } else {
+            var i: i64 = 0;
+            while i < n {
+                vals.push(tsp_at(t, sh, i));
+                i = i + 1;
+            }
+        }
+        val f: TspFmt = tsp_formatter(vals, &o);
+        var cur: TspCur = TspCur {
+            pos: 0
+        };
+        body = tsp_body(sh, 0, indent, summarize, &f, &mut cur, &o);
+    }
+    var suf: Vec<str> = Vec::new();
+    suf.push("shape=" + tsp_shape_text(sh));
+    suf.push("dtype=f64");
+    return tsp_add_suffixes("tensor(" + body, suf, indent, o.linewidth);
+}
+
+/// Python's format(v, ".{p}f"): the exact value rounded half to even to p
+/// digits after the point (no point when p is 0); "nan", "inf", "-inf".
+///
+/// Example:
+///   assert_eq(tensor_fmt_fixed(2.675, 2), "2.67");
+///   assert_eq(tensor_fmt_fixed(0.25, 1), "0.2");
+pub fn tensor_fmt_fixed(v: f64, p: i64) -> str {
+    return tsp_fixed(v, p);
+}
+
+/// Python's format(v, ".{p}e"): p digits after the point, an exponent of
+/// at least two digits.
+///
+/// Example:
+///   assert_eq(tensor_fmt_sci(1.5e9, 4), "1.5000e+09");
+///   assert_eq(tensor_fmt_sci(1.0e-300, 4), "1.0000e-300");
+pub fn tensor_fmt_sci(v: f64, p: i64) -> str {
+    return tsp_sci(v, p);
+}
+
+// ─── printing: structure ───
+
+fn tsp_strides(sh: Vec<i64>) -> Vec<i64> {
+    val nd: i64 = sh.len();
+    var rev: Vec<i64> = Vec::new();
+    var acc: i64 = 1;
+    var k: i64 = nd - 1;
+    while k >= 0 {
+        rev.push(acc);
+        acc = acc * sh.get(k);
+        k = k - 1;
+    }
+    var st: Vec<i64> = Vec::new();
+    var j: i64 = nd - 1;
+    while j >= 0 {
+        st.push(rev.get(j));
+        j = j - 1;
+    }
+    return st;
+}
+
+// Element `flat` (row-major) of t.
+fn tsp_at(t: Tensor, sh: Vec<i64>, flat: i64) -> f64 {
+    val nd: i64 = sh.len();
+    if nd == 0 {
+        // the one element of a 0-d tensor: the C runtime's p_tensor_get
+        // returns 0 for an empty index (AI56 report), its sum does not
+        return sum(t);
+    }
+    var rev: Vec<i64> = Vec::new();
+    var rest: i64 = flat;
+    var k: i64 = nd - 1;
+    while k >= 0 {
+        val dim: i64 = sh.get(k);
+        rev.push(rest % dim);
+        rest = rest / dim;
+        k = k - 1;
+    }
+    var idx: Vec<i64> = Vec::new();
+    var j: i64 = nd - 1;
+    while j >= 0 {
+        idx.push(rev.get(j));
+        j = j - 1;
+    }
+    return get(t, idx);
+}
+
+// torch's get_summarized_data: the elements a summarized print shows, of
+// the sub-tensor at axis `axis`, flat offset `off`.
+fn tsp_collect(t: Tensor, sh: Vec<i64>, st: Vec<i64>, axis: i64, off: i64, e: i64, out: &mut Vec<f64>) {
+    val nd: i64 = sh.len();
+    if axis == nd {
+        out.push(tsp_at(t, sh, off));
+        return;
+    }
+    val n: i64 = sh.get(axis);
+    val step: i64 = st.get(axis);
+    var i: i64 = 0;
+    if nd - axis == 1 {
+        // torch: cat(self[:e], self[-e:]), which is all of it when e is 0
+        if e > 0 && n > 2 * e {
+            while i < e {
+                out.push(tsp_at(t, sh, off + i * step));
+                i = i + 1;
+            }
+            i = n - e;
+        }
+        while i < n {
+            out.push(tsp_at(t, sh, off + i * step));
+            i = i + 1;
+        }
+        return;
+    }
+    if e == 0 {
+        return;
+    }
+    if n > 2 * e {
+        while i < e {
+            tsp_collect(t, sh, st, axis + 1, off + i * step, e, out);
+            i = i + 1;
+        }
+        i = n - e;
+    }
+    while i < n {
+        tsp_collect(t, sh, st, axis + 1, off + i * step, e, out);
+        i = i + 1;
+    }
+}
+
+// torch's _tensor_str_with_formatter.
+fn tsp_body(sh: Vec<i64>, axis: i64, indent: i64, summarize: bool, f: &TspFmt, cur: &mut TspCur, o: &TspOpts) -> str {
+    val nd: i64 = sh.len();
+    val rem: i64 = nd - axis;
+    if rem == 0 {
+        return tsp_next(f, cur);
+    }
+    if rem == 1 {
+        return tsp_vector(sh, axis, indent, summarize, f, cur, o);
+    }
+    val n: i64 = sh.get(axis);
+    val e: i64 = o.edgeitems;
+    var slices: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    if summarize && n > 2 * e {
+        while i < e {
+            slices.push(tsp_body(sh, axis + 1, indent + 1, summarize, f, cur, o));
+            i = i + 1;
+        }
+        slices.push("...");
+        i = n - e;
+    }
+    while i < n {
+        slices.push(tsp_body(sh, axis + 1, indent + 1, summarize, f, cur, o));
+        i = i + 1;
+    }
+    val sep: str = "," + str_repeat("\n", rem - 1) + tsp_spaces(indent + 1);
+    return "[" + tsp_join(slices, sep) + "]";
+}
+
+// torch's _vector_str: one axis, wrapped at the line width.
+fn tsp_vector(sh: Vec<i64>, axis: i64, indent: i64, summarize: bool, f: &TspFmt, cur: &mut TspCur, o: &TspOpts) -> str {
+    val el_len: i64 = f.width + 2;
+    val avail: i64 = o.linewidth - indent;
+    var per_line: i64 = 1;
+    if avail > 0 {
+        per_line = avail / el_len;
+    }
+    if per_line < 1 {
+        per_line = 1;
+    }
+    val n: i64 = sh.get(axis);
+    val e: i64 = o.edgeitems;
+    var data: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    if summarize && e == 0 {
+        data.push("...");
+        i = n;
+    } else if summarize && n > 2 * e {
+        while i < e {
+            data.push(tsp_next(f, cur));
+            i = i + 1;
+        }
+        data.push(" ...");
+        i = n - e;
+    }
+    while i < n {
+        data.push(tsp_next(f, cur));
+        i = i + 1;
+    }
+    var lines: Vec<str> = Vec::new();
+    var j: i64 = 0;
+    while j < data.len() {
+        var line: str = "";
+        var k: i64 = j;
+        while k < data.len() && k < j + per_line {
+            if k > j {
+                line = line + ", ";
+            }
+            line = line + data.get(k);
+            k = k + 1;
+        }
+        lines.push(line);
+        j = j + per_line;
+    }
+    return "[" + tsp_join(lines, ",\n" + tsp_spaces(indent + 1)) + "]";
+}
+
+// torch's _add_suffixes (force_newline false).
+fn tsp_add_suffixes(s: str, suf: Vec<str>, indent: i64, linewidth: i64) -> str {
+    var out: str = s;
+    var last: i64 = str_len(s) - tsp_rfind_nl(s) + 1;
+    var i: i64 = 0;
+    while i < suf.len() {
+        val x: str = suf.get(i);
+        val xl: i64 = str_len(x);
+        if last + xl + 2 > linewidth {
+            out = out + ",\n" + tsp_spaces(indent) + x;
+            last = indent + xl;
+        } else {
+            out = out + ", " + x;
+            last = last + xl + 2;
+        }
+        i = i + 1;
+    }
+    return out + ")";
+}
+
+// Python's str(tuple(shape)): (), (5,), (2, 3).
+fn tsp_shape_text(sh: Vec<i64>) -> str {
+    var s: str = "(";
+    var i: i64 = 0;
+    while i < sh.len() {
+        if i > 0 {
+            s = s + ", ";
+        }
+        s = s + int_to_str(sh.get(i));
+        i = i + 1;
+    }
+    if sh.len() == 1 {
+        s = s + ",";
+    }
+    return s + ")";
+}
+
+fn tsp_rfind_nl(s: str) -> i64 {
+    var i: i64 = str_len(s) - 1;
+    while i >= 0 {
+        if str_byte_at(s, i) == 10 {
+            return i;
+        }
+        i = i - 1;
+    }
+    return -1;
+}
+
+fn tsp_spaces(n: i64) -> str {
+    if n <= 0 {
+        return "";
+    }
+    return str_repeat(" ", n);
+}
+
+fn tsp_join(parts: Vec<str>, sep: str) -> str {
+    var s: str = "";
+    var i: i64 = 0;
+    while i < parts.len() {
+        if i > 0 {
+            s = s + sep;
+        }
+        s = s + parts.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+// ─── printing: the formatter ───
+
+fn tsp_is_finite_bits(b: i64) -> bool {
+    return ((b >> 52) & 2047) != 2047;
+}
+
+fn tsp_abs(v: f64) -> f64 {
+    if v < 0.0 {
+        return 0.0 - v;
+    }
+    return v;
+}
+
+// v == ceil(v) for a finite v.
+fn tsp_is_integral(v: f64) -> bool {
+    if tsp_abs(v) >= 4503599627370496.0 {
+        return true;
+    }
+    return ((v as i64) as f64) == v;
+}
+
+// torch's _Formatter.__init__ over the values the print shows, and
+// _Formatter.format's text of each (not yet padded to the width).
+fn tsp_formatter(vals: Vec<f64>, o: &TspOpts) -> TspFmt {
+    var nz: i64 = 0;
+    var lo: f64 = 0.0;
+    var hi: f64 = 0.0;
+    var int_mode: bool = true;
+    var i: i64 = 0;
+    while i < vals.len() {
+        val v: f64 = vals.get(i);
+        if tsp_is_finite_bits(p_f64_to_bits(v)) && v != 0.0 {
+            val a: f64 = tsp_abs(v);
+            if nz == 0 || a < lo {
+                lo = a;
+            }
+            if nz == 0 || a > hi {
+                hi = a;
+            }
+            if int_mode && !tsp_is_integral(v) {
+                int_mode = false;
+            }
+            nz = nz + 1;
+        }
+        i = i + 1;
+    }
+    var sci: bool = false;
+    if nz > 0 {
+        if o.sci == 1 {
+            sci = true;
+        } else if o.sci == 0 {
+            sci = hi / lo > 1000.0 || hi > 100000000.0 || lo < 0.0001;
+        }
+    }
+    var strs: Vec<str> = Vec::new();
+    var width: i64 = 1;
+    i = 0;
+    while i < vals.len() {
+        val v: f64 = vals.get(i);
+        val b: i64 = p_f64_to_bits(v);
+        var s: str = "";
+        if sci {
+            s = tsp_sci(v, o.precision);
+        } else if int_mode {
+            s = tsp_fixed(v, 0);
+            if tsp_is_finite_bits(b) {
+                s = s + ".";
+            }
+        } else {
+            s = tsp_fixed(v, o.precision);
+        }
+        // the width counts the finite nonzero values only
+        if tsp_is_finite_bits(b) && v != 0.0 && str_len(s) > width {
+            width = str_len(s);
+        }
+        strs.push(s);
+        i = i + 1;
+    }
+    return TspFmt {
+        int_mode: int_mode, sci_mode: sci, width: width, precision: o.precision, strs: strs
+    };
+}
+
+// The next element's text, right-aligned to the width.
+fn tsp_next(f: &TspFmt, cur: &mut TspCur) -> str {
+    val s: str = f.strs.get(cur.pos);
+    cur.pos = cur.pos + 1;
+    return tsp_spaces(f.width - str_len(s)) + s;
+}
+
+// ─── printing: exact decimal formatting ───
+
+// v * k, v little-endian in base 10^9, 0 <= k < 2^31.
+fn tsp_bn_mul(v: Vec<i64>, k: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var carry: i64 = 0;
+    var i: i64 = 0;
+    while i < v.len() {
+        val p: i64 = v.get(i) * k + carry;
+        out.push(p % 1000000000);
+        carry = p / 1000000000;
+        i = i + 1;
+    }
+    while carry > 0 {
+        out.push(carry % 1000000000);
+        carry = carry / 1000000000;
+    }
+    return out;
+}
+
+// The decimal digits of v (little-endian base 10^9), no leading zero.
+fn tsp_bn_digits(v: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = v.len() - 1;
+    while i >= 0 {
+        val limb: i64 = v.get(i);
+        var div: i64 = 100000000;
+        while div > 0 {
+            val d: i64 = (limb / div) % 10;
+            if out.len() > 0 || d != 0 {
+                out.push(d);
+            }
+            div = div / 10;
+        }
+        i = i - 1;
+    }
+    if out.len() == 0 {
+        out.push(0);
+    }
+    return out;
+}
+
+// The exact decimal value of the finite f64 with bits `ab` (sign clear):
+// m * 2^e is the integer m * 2^e (e >= 0), or m * 5^-e / 10^-e (e < 0).
+fn tsp_decimal(ab: i64) -> TspDec {
+    val ex: i64 = (ab >> 52) & 2047;
+    var m: i64 = ab & 4503599627370495;
+    var e: i64 = -1074;
+    if ex != 0 {
+        m = m + 4503599627370496;
+        e = ex - 1075;
+    }
+    if m == 0 {
+        var z: Vec<i64> = Vec::new();
+        z.push(0);
+        return TspDec {
+            digits: z, scale: 0
+        };
+    }
+    while e < 0 && m % 2 == 0 {
+        m = m / 2;
+        e = e + 1;
+    }
+    var n: Vec<i64> = Vec::new();
+    n.push(m % 1000000000);
+    n.push(m / 1000000000);
+    var scale: i64 = 0;
+    if e >= 0 {
+        var k: i64 = e;
+        while k >= 29 {
+            n = tsp_bn_mul(n, 536870912);
+            k = k - 29;
+        }
+        var p2: i64 = 1;
+        while k > 0 {
+            p2 = p2 * 2;
+            k = k - 1;
+        }
+        n = tsp_bn_mul(n, p2);
+    } else {
+        scale = 0 - e;
+        var k: i64 = scale;
+        while k >= 13 {
+            n = tsp_bn_mul(n, 1220703125);
+            k = k - 13;
+        }
+        var p5: i64 = 1;
+        while k > 0 {
+            p5 = p5 * 5;
+            k = k - 1;
+        }
+        n = tsp_bn_mul(n, p5);
+    }
+    return TspDec {
+        digits: tsp_bn_digits(n), scale: scale
+    };
+}
+
+// The first `keep` digits of d (zero-padded), rounded half to even at
+// that place; one digit longer when the rounding carries out.
+fn tsp_round(d: Vec<i64>, keep: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < keep {
+        if i < d.len() {
+            out.push(d.get(i));
+        } else {
+            out.push(0);
+        }
+        i = i + 1;
+    }
+    if keep >= d.len() {
+        return out;
+    }
+    val nd: i64 = d.get(keep);
+    var up: bool = false;
+    if nd > 5 {
+        up = true;
+    } else if nd == 5 {
+        var rest: bool = false;
+        var j: i64 = keep + 1;
+        while j < d.len() {
+            if d.get(j) != 0 {
+                rest = true;
+            }
+            j = j + 1;
+        }
+        if rest {
+            up = true;
+        } else if keep > 0 && out.get(keep - 1) % 2 == 1 {
+            up = true;
+        }
+    }
+    if !up {
+        return out;
+    }
+    var k: i64 = keep - 1;
+    var carry: bool = true;
+    while k >= 0 && carry {
+        val v: i64 = out.get(k) + 1;
+        if v == 10 {
+            out.set(k, 0);
+        } else {
+            out.set(k, v);
+            carry = false;
+        }
+        k = k - 1;
+    }
+    if !carry {
+        return out;
+    }
+    var grown: Vec<i64> = Vec::new();
+    grown.push(1);
+    i = 0;
+    while i < out.len() {
+        grown.push(out.get(i));
+        i = i + 1;
+    }
+    return grown;
+}
+
+fn tsp_digits_text(d: Vec<i64>, from: i64, to: i64) -> str {
+    var s: str = "";
+    var i: i64 = from;
+    while i < to {
+        s = s + char_to_str(48 + d.get(i));
+        i = i + 1;
+    }
+    return s;
+}
+
+// "nan", "inf", "-inf", or "" for a finite value (Python prints a NaN
+// without its sign).
+fn tsp_nonfinite(b: i64) -> str {
+    if tsp_is_finite_bits(b) {
+        return "";
+    }
+    if (b & 4503599627370495) != 0 {
+        return "nan";
+    }
+    if b < 0 {
+        return "-inf";
+    }
+    return "inf";
+}
+
+fn tsp_fixed(v: f64, p: i64) -> str {
+    val b: i64 = p_f64_to_bits(v);
+    val nf: str = tsp_nonfinite(b);
+    if str_len(nf) > 0 {
+        return nf;
+    }
+    var sign: str = "";
+    if b < 0 {
+        sign = "-";
+    }
+    val dec: TspDec = tsp_decimal(b & 9223372036854775807);
+    val s: i64 = dec.scale;
+    var d: Vec<i64> = dec.digits;
+    if d.len() <= s {
+        // at least one digit before the point
+        var padded: Vec<i64> = Vec::new();
+        var z: i64 = s + 1 - d.len();
+        while z > 0 {
+            padded.push(0);
+            z = z - 1;
+        }
+        var i: i64 = 0;
+        while i < d.len() {
+            padded.push(d.get(i));
+            i = i + 1;
+        }
+        d = padded;
+    }
+    var int_len: i64 = d.len() - s;
+    val r: Vec<i64> = tsp_round(d, int_len + p);
+    if r.len() > int_len + p {
+        int_len = int_len + 1;
+    }
+    var text: str = sign + tsp_digits_text(r, 0, int_len);
+    if p > 0 {
+        text = text + "." + tsp_digits_text(r, int_len, r.len());
+    }
+    return text;
+}
+
+fn tsp_sci(v: f64, p: i64) -> str {
+    val b: i64 = p_f64_to_bits(v);
+    val nf: str = tsp_nonfinite(b);
+    if str_len(nf) > 0 {
+        return nf;
+    }
+    var sign: str = "";
+    if b < 0 {
+        sign = "-";
+    }
+    val dec: TspDec = tsp_decimal(b & 9223372036854775807);
+    val d: Vec<i64> = dec.digits;
+    var k: i64 = 0;
+    var r: Vec<i64> = Vec::new();
+    if d.len() == 1 && d.get(0) == 0 {
+        var i: i64 = 0;
+        while i <= p {
+            r.push(0);
+            i = i + 1;
+        }
+    } else {
+        k = d.len() - dec.scale - 1;
+        r = tsp_round(d, p + 1);
+        if r.len() > p + 1 {
+            k = k + 1;
+        }
+    }
+    var text: str = sign + tsp_digits_text(r, 0, 1);
+    if p > 0 {
+        text = text + "." + tsp_digits_text(r, 1, p + 1);
+    }
+    var ek: i64 = k;
+    var esign: str = "+";
+    if k < 0 {
+        esign = "-";
+        ek = 0 - k;
+    }
+    var es: str = int_to_str(ek);
+    if ek < 10 {
+        es = "0" + es;
+    }
+    return text + "e" + esign + es;
+}

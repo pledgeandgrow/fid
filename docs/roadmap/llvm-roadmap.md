@@ -2152,6 +2152,13 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       of the function's locals (LF2). Unmarked typed-pointer parameters
       (by-value structs, unsafe pointers) still count as written. The passes
       that use the query are opt-in (LF4–LF6, LF23).
+      Nov 28 (in the tree, uncommitted): the audit precondition is met — an
+      unmarked parameter is kind 0, unknown (iropt_me.fd `ime_addr`; the
+      disjointness of two raw-pointer parameters was an assumption, not a
+      fact: `*mut T` carries no borrow rule). `fid check` passes; the built
+      compiler, the suite on and off, and what by-value struct parameters
+      lose in kind 0 are unmeasured. Regression guard:
+      tests/bootstrap/test_midend_alias_rawptr.fd.
 - [x] LF2. References are second-class (`escape.fd` proves it): the optimizer may
       assume a reference's target outlives every use and is never stored (M).
       Nov 9: the alias query relies on it (a parameter's place is reached

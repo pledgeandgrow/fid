@@ -1,0 +1,81 @@
+// AI25: headers validated as the reference validates them. Each file of
+// tests/ml/data/safetensors/bad_*.safetensors (overlapping, gapped and
+// out-of-file data_offsets, sizes that do not match the shape, unknown
+// dtypes, bad JSON, bad UTF-8, header lengths past the file, ...) is
+// refused by st_parse and st_map exactly when safetensors.deserialize
+// refuses it, with a message; an accepted one has the reference's tensor
+// names. Oracle: tests/ml/oracle/safetensors_bad.json (gen_safetensors.py).
+use ml_oracle;
+use safetensors;
+use fs;
+use json;
+use string;
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}
+
+// The names sorted (byte order), as the oracle lists them.
+fn sorted(v: Vec<str>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        var pos: i64 = out.len();
+        while pos > 0 && str_compare(v.get(i), out.get(pos - 1)) < 0 {
+            pos = pos - 1;
+        }
+        out.insert(pos, v.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn joined(v: Vec<str>) -> str {
+    var s: str = "";
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            s = s + ",";
+        }
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("safetensors_bad");
+    val d: JsonDoc = mlo_load("safetensors_bad");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        val cn: i64 = cases.get(c);
+        val id: str = mlo_id(&d, cn);
+        val file: str = jd_str(&d, jd_get(&d, cn, "file"));
+        val refused: bool = jd_bool(&d, jd_get(&d, cn, "refused"), false);
+        val b: Vec<i64> = fs_read_bytes(file);
+        val f: StFile = st_parse(b);
+        mlo_check_int(&mut r, id + "/refused", b2i(!f.ok), b2i(refused));
+        if refused {
+            mlo_check_int(&mut r, id + "/message", b2i(str_len(f.err) > 0), 1);
+            print("  " + id + ": " + f.err + "\n");
+        } else {
+            var want: Vec<str> = Vec::new();
+            val kids: Vec<i64> = jd_children(&d, jd_get(&d, cn, "names"));
+            var k: i64 = 0;
+            while k < kids.len() {
+                want.push(jd_str(&d, kids.get(k)));
+                k = k + 1;
+            }
+            mlo_check_str(&mut r, id + "/names", joined(sorted(f.names)), joined(want));
+        }
+        var m: StView = st_map(file);
+        mlo_check_int(&mut r, id + "/map_refused", b2i(!m.ok), b2i(refused));
+        st_unmap(&mut m);
+        c = c + 1;
+    }
+    return mlo_finish(&r);
+}

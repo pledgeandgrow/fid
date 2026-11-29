@@ -1,18 +1,53 @@
-// safetensors loader — the standard weight-file format (HuggingFace).
+// safetensors — the standard weight-file format (HuggingFace).
 // Layout: u64le header_len | JSON header | raw tensor data.
 // Header maps name -> {"dtype","shape":[...],"data_offsets":[a,b]} plus
 // an optional "__metadata__" object. All access is bounds-checked.
+//
+// Two ways in:
+//  - st_parse(bytes) and st_map(path) check the header as the reference
+//    implementation (Rust safetensors 0.8, `SafeTensors::deserialize`)
+//    checks it: the header length (at most 100,000,000 bytes, inside the
+//    file), UTF-8, JSON whose tensor entries have exactly a known dtype, a
+//    shape and two data_offsets of unsigned integers, metadata whose
+//    values are strings, and data_offsets that tile the data region with
+//    no gap and no overlap (sorted by offset), each the size its shape and
+//    dtype give, the last ending at the end of the file. A refused file has
+//    `ok` false and `err` saying why. st_map reads through a memory map
+//    where the back end has one (fs.fd FileView), and reads the file
+//    otherwise.
+//  - st_open(bytes), the first reader, checks only that the header is a
+//    JSON object; st_tensor then checks each tensor on its own (its
+//    offsets inside the file, its size). Kept for the programs that use it.
+//
+// Writing: st_writer, st_put* and st_bytes / st_save write the file as the
+// reference does (tensors sorted by dtype, largest first, then by name;
+// the header padded with spaces to a multiple of 8 bytes), so a file of
+// the same tensors is byte for byte the one `safetensors.numpy.save` writes
+// (metadata keys are written sorted; the reference writes them in hash
+// order).
+//
+// Converting at load: st_convert(bytes, tensor, "F32") gives a tensor's
+// elements in the dtype the caller chooses (F64, F32, F16 or BF16; from any
+// float, integer or BOOL dtype), rounded to nearest even.
 module safetensors;
 use vec;
 use json;
 use math;
+use fs;
 pub struct StFile {
     pub ok: bool,
     pub header: str,
     // parsed JSON header (string-encoded)
     pub data_off: i64,
     // absolute offset of the tensor region
-    pub names: Vec<str>,  // tensor names (excluding __metadata__)
+    pub names: Vec<str>,
+    // tensor names (excluding __metadata__)
+    pub err: str,
+    // why the file was refused ("" when ok)
+    pub infos: Vec<StTensor>,
+    // st_parse / st_map: each tensor of `names`, checked (empty from st_open)
+    pub meta_keys: Vec<str>,
+    pub meta_vals: Vec<str>,  // st_parse / st_map: __metadata__, decoded
 }
 
 fn st_u64le(b: Vec<i64>, o: i64) -> i64 {
@@ -37,7 +72,7 @@ fn st_u64le(b: Vec<i64>, o: i64) -> i64 {
 /// Parse the file bytes. Returns ok=false on any malformed field.
 pub fn st_open(b: Vec<i64>) -> StFile {
     var st: StFile = StFile {
-        ok: false, header: "", data_off: 0, names: Vec::new()
+        ok: false, header: "", data_off: 0, names: Vec::new(), err: "not a safetensors file", infos: Vec::new(), meta_keys: Vec::new(), meta_vals: Vec::new()
     };
     if b.len() < 8 {
         return st;
@@ -70,6 +105,7 @@ pub fn st_open(b: Vec<i64>) -> StFile {
     st.data_off = 8 + hlen;
     st.names = names;
     st.ok = true;
+    st.err = "";
     return st;
 }
 
@@ -154,6 +190,14 @@ pub fn st_tensor(b: Vec<i64>, st: StFile, name: str) -> StTensor {
     var t: StTensor = StTensor {
         found: false, dtype: "", shape: Vec::new(), data_begin: 0, data_end: 0
     };
+    if st.infos.len() > 0 {
+        // a file st_parse or st_map checked: its entries are known
+        val k: i64 = st_index(&st, name);
+        if k >= 0 {
+            return st.infos.get(k);
+        }
+        return t;
+    }
     if !json_has(st.header, name) {
         return t;
     }
@@ -384,4 +428,1438 @@ pub fn st_meta(st: StFile, key: str) -> str {
         return "";
     }
     return json_get_str(m, key);
+}
+
+// ─── Float formats as bits (integer arithmetic only) ────────────────────
+//
+// Every conversion below works on bit patterns with integer operations, so
+// it gives the same bits on every back end (the interpreter has no f32
+// type to round through). Narrowing rounds to nearest, ties to even;
+// overflow gives infinity; a NaN keeps its sign and the top of its payload
+// as NumPy and the x86 conversions keep them (st_f64_to_f32_bits sets the
+// quiet bit as cvtsd2ss does; st_f32_to_f16_bits and st_f64_to_f16_bits
+// keep the payload as NumPy's npy_floatbits_to_halfbits does; the bf16
+// conversions give the quiet NaN of the sign, as ml_dtypes does).
+
+/// f16 bits -> f32 bits, exactly (NumPy's npy_halfbits_to_floatbits).
+///
+/// Example:
+///   assert_eq(st_f16_to_f32_bits(0x3C00), 0x3F800000);
+///   assert_eq(st_f16_to_f32_bits(0x0001), 0x33800000);
+///   assert_eq(st_f16_to_f32_bits(0xFC00), 0xFF800000);
+///   assert_eq(st_f32_to_f16_bits(0x33800000), 0x0001);
+///   assert_eq(st_f32_to_f16_bits(0x477FF000), 0x7C00);
+///   assert_eq(st_f32_to_bf16_bits(0x3F808000), 0x3F80);
+///   assert_eq(st_f32_to_bf16_bits(0x3F818000), 0x3F82);
+///   assert_eq(st_f64_to_f32_bits(0x3FF0000010000000), 0x3F800000);
+///   assert_eq(st_f64_to_f32_bits(0x3FF0000030000000), 0x3F800002);
+pub fn st_f16_to_f32_bits(h: i64) -> i64 {
+    val s: i64 = (h >> 15) & 1;
+    val e: i64 = (h >> 10) & 31;
+    val m: i64 = h & 1023;
+    var out: i64 = 0;
+    if e == 31 {
+        out = 0x7F800000 | (m << 13);
+    } else if e == 0 {
+        if m != 0 {
+            // a subnormal, m * 2^-24: normalized
+            var ee: i64 = 113;
+            var mm: i64 = m;
+            while (mm & 1024) == 0 {
+                mm = mm << 1;
+                ee = ee - 1;
+            }
+            out = (ee << 23) | ((mm & 1023) << 13);
+        }
+    } else {
+        out = ((e + 112) << 23) | (m << 13);
+    }
+    return (s << 31) | out;
+}
+
+/// bf16 bits -> f32 bits (the top half of the word).
+pub fn st_bf16_to_f32_bits(h: i64) -> i64 {
+    return (h & 0xFFFF) << 16;
+}
+
+/// f32 bits -> f64 bits, exactly. A NaN keeps its payload; `quiet` sets
+/// its quiet bit (what the hardware conversion does).
+@wrapping
+pub fn st_f32_to_f64_bits(f: i64, quiet: bool) -> i64 {
+    val s: i64 = (f >> 31) & 1;
+    val e: i64 = (f >> 23) & 255;
+    val m: i64 = f & 0x7FFFFF;
+    var out: i64 = 0;
+    if e == 255 {
+        out = (2047 << 52) | (m << 29);
+        if m != 0 && quiet {
+            out = out | (1 << 51);
+        }
+    } else if e == 0 {
+        if m != 0 {
+            var ee: i64 = 897;
+            var mm: i64 = m;
+            while (mm & 0x800000) == 0 {
+                mm = mm << 1;
+                ee = ee - 1;
+            }
+            out = (ee << 52) | ((mm & 0x7FFFFF) << 29);
+        }
+    } else {
+        out = ((e + 896) << 52) | (m << 29);
+    }
+    return (s << 63) | out;
+}
+
+// The magnitude M * 2^e2 (0 < M < 2^63) rounded to nearest even into a
+// binary format with `mb` stored mantissa bits and `eb` exponent bits: its
+// bits without the sign. Too large gives infinity, too small zero.
+@wrapping
+fn st_round_core(mag: i64, e2: i64, mb: i64, eb: i64) -> i64 {
+    val bias: i64 = (1 << (eb - 1)) - 1;
+    val emax: i64 = (1 << eb) - 1;
+    val inf: i64 = emax << mb;
+    var p: i64 = 62;
+    while ((mag >> p) & 1) == 0 {
+        p = p - 1;
+    }
+    var e: i64 = p + e2;
+    if e > bias {
+        return inf;
+    }
+    var sh: i64 = p - mb;
+    val normal: bool = e >= 1 - bias;
+    if !normal {
+        // a subnormal: the unit is 2^(1 - bias - mb)
+        sh = (1 - bias - mb) - e2;
+        if sh > p + 1 {
+            return 0;
+        }
+    }
+    var q: i64 = 0;
+    if sh <= 0 {
+        q = mag << (0 - sh);
+    } else {
+        q = mag >> sh;
+        val rem: i64 = mag & ((1 << sh) - 1);
+        val half: i64 = 1 << (sh - 1);
+        if rem > half || (rem == half && (q & 1) == 1) {
+            q = q + 1;
+        }
+    }
+    if !normal {
+        // q == 2^mb is the smallest normal, written the same way
+        return q;
+    }
+    if q == (1 << (mb + 1)) {
+        q = q >> 1;
+        e = e + 1;
+    }
+    if e + bias >= emax {
+        return inf;
+    }
+    return ((e + bias) << mb) | (q & ((1 << mb) - 1));
+}
+
+// Finite f64 bits (any sign) rounded into the format: the bits, sign
+// included.
+@wrapping
+fn st_round_f64(b: i64, mb: i64, eb: i64) -> i64 {
+    val s: i64 = (b >> 63) & 1;
+    val e: i64 = (b >> 52) & 2047;
+    val m: i64 = b & 0xFFFFFFFFFFFFF;
+    var mag: i64 = 0;
+    if e == 2047 {
+        // an infinity (NaNs are the callers')
+        mag = ((1 << eb) - 1) << mb;
+    } else if e == 0 {
+        if m == 0 {
+            return s << (mb + eb);
+        }
+        // an f64 subnormal
+        mag = st_round_core(m, -1074, mb, eb);
+    } else {
+        mag = st_round_core(m | (1 << 52), e - 1075, mb, eb);
+    }
+    return (s << (mb + eb)) | mag;
+}
+
+fn st_f64_is_nan(b: i64) -> bool {
+    return ((b >> 52) & 2047) == 2047 && (b & 0xFFFFFFFFFFFFF) != 0;
+}
+
+/// f64 bits -> f32 bits, rounded to nearest even (a NaN quieted, as
+/// cvtsd2ss does).
+@wrapping
+pub fn st_f64_to_f32_bits(b: i64) -> i64 {
+    if st_f64_is_nan(b) {
+        return (((b >> 63) & 1) << 31) | 0x7FC00000 | ((b >> 29) & 0x7FFFFF);
+    }
+    return st_round_f64(b, 23, 8);
+}
+
+/// f64 bits -> f16 bits, rounded to nearest even (NumPy's
+/// npy_doublebits_to_halfbits).
+@wrapping
+pub fn st_f64_to_f16_bits(b: i64) -> i64 {
+    if st_f64_is_nan(b) {
+        var r: i64 = 0x7C00 + ((b & 0xFFFFFFFFFFFFF) >> 42);
+        if r == 0x7C00 {
+            r = r + 1;
+        }
+        return (((b >> 63) & 1) << 15) | r;
+    }
+    return st_round_f64(b, 10, 5);
+}
+
+/// f32 bits -> f16 bits, rounded to nearest even (NumPy's
+/// npy_floatbits_to_halfbits).
+pub fn st_f32_to_f16_bits(f: i64) -> i64 {
+    if ((f >> 23) & 255) == 255 && (f & 0x7FFFFF) != 0 {
+        var r: i64 = 0x7C00 + ((f & 0x7FFFFF) >> 13);
+        if r == 0x7C00 {
+            r = r + 1;
+        }
+        return (((f >> 31) & 1) << 15) | r;
+    }
+    return st_round_f64(st_f32_to_f64_bits(f, false), 10, 5);
+}
+
+/// f32 bits -> bf16 bits, rounded to nearest even. A NaN keeps its sign
+/// and the top of its payload, quiet (as ml_dtypes and Eigen do; PyTorch's
+/// scalar path writes 0x7FC0 and its vectorized CPU path 0xFFFF for every
+/// NaN).
+pub fn st_f32_to_bf16_bits(f: i64) -> i64 {
+    if ((f >> 23) & 255) == 255 && (f & 0x7FFFFF) != 0 {
+        return ((f >> 16) & 0x8000) | 0x7FC0;
+    }
+    return st_round_f64(st_f32_to_f64_bits(f, false), 7, 8);
+}
+
+/// f64 bits -> bf16 bits, rounded once to nearest even (PyTorch goes
+/// through f32 and rounds twice, which differs in rare ties). A NaN as
+/// st_f32_to_bf16_bits gives it.
+pub fn st_f64_to_bf16_bits(b: i64) -> i64 {
+    if st_f64_is_nan(b) {
+        return st_f32_to_bf16_bits(st_f64_to_f32_bits(b));
+    }
+    return st_round_f64(b, 7, 8);
+}
+
+// An integer (as its 64-bit pattern; `unsigned` reads it as u64) rounded
+// into the format.
+@wrapping
+fn st_round_int(v: i64, unsigned: bool, mb: i64, eb: i64) -> i64 {
+    if v == 0 {
+        return 0;
+    }
+    var s: i64 = 0;
+    var mag: i64 = v;
+    var e2: i64 = 0;
+    if v < 0 {
+        if unsigned {
+            // v >= 2^63: halved, the lost bit kept as a sticky bit (more
+            // than two bits are dropped for every format here)
+            mag = ((v >> 1) & 0x7FFFFFFFFFFFFFFF) | (v & 1);
+            e2 = 1;
+        } else if v == -9223372036854775807 - 1 {
+            s = 1;
+            mag = 1 << 62;
+            e2 = 1;
+        } else {
+            s = 1;
+            mag = 0 - v;
+        }
+    }
+    return (s << (mb + eb)) | st_round_core(mag, e2, mb, eb);
+}
+
+// ─── dtypes ─────────────────────────────────────────────────────────────
+
+/// Every dtype name the reference knows, in its order (Rust safetensors
+/// 0.8 `Dtype`).
+pub fn st_dtypes() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    v.push("BOOL");
+    v.push("F4");
+    v.push("F6_E2M3");
+    v.push("F6_E3M2");
+    v.push("U8");
+    v.push("I8");
+    v.push("F8_E5M2");
+    v.push("F8_E4M3");
+    v.push("F8_E8M0");
+    v.push("F8_E4M3FNUZ");
+    v.push("F8_E5M2FNUZ");
+    v.push("I16");
+    v.push("U16");
+    v.push("F16");
+    v.push("BF16");
+    v.push("I32");
+    v.push("U32");
+    v.push("F32");
+    v.push("C64");
+    v.push("F64");
+    v.push("I64");
+    v.push("U64");
+    return v;
+}
+
+/// The rank of a dtype in st_dtypes (-1 if unknown): the writer sorts
+/// tensors by it, largest first, as the reference does.
+pub fn st_dtype_rank(dt: str) -> i64 {
+    if str_equal(dt, "BOOL") {
+        return 0;
+    }
+    if str_equal(dt, "F4") {
+        return 1;
+    }
+    if str_equal(dt, "F6_E2M3") {
+        return 2;
+    }
+    if str_equal(dt, "F6_E3M2") {
+        return 3;
+    }
+    if str_equal(dt, "U8") {
+        return 4;
+    }
+    if str_equal(dt, "I8") {
+        return 5;
+    }
+    if str_equal(dt, "F8_E5M2") {
+        return 6;
+    }
+    if str_equal(dt, "F8_E4M3") {
+        return 7;
+    }
+    if str_equal(dt, "F8_E8M0") {
+        return 8;
+    }
+    if str_equal(dt, "F8_E4M3FNUZ") {
+        return 9;
+    }
+    if str_equal(dt, "F8_E5M2FNUZ") {
+        return 10;
+    }
+    if str_equal(dt, "I16") {
+        return 11;
+    }
+    if str_equal(dt, "U16") {
+        return 12;
+    }
+    if str_equal(dt, "F16") {
+        return 13;
+    }
+    if str_equal(dt, "BF16") {
+        return 14;
+    }
+    if str_equal(dt, "I32") {
+        return 15;
+    }
+    if str_equal(dt, "U32") {
+        return 16;
+    }
+    if str_equal(dt, "F32") {
+        return 17;
+    }
+    if str_equal(dt, "C64") {
+        return 18;
+    }
+    if str_equal(dt, "F64") {
+        return 19;
+    }
+    if str_equal(dt, "I64") {
+        return 20;
+    }
+    if str_equal(dt, "U64") {
+        return 21;
+    }
+    return -1;
+}
+
+/// Bits per element of a dtype (F4 is 4, the F6 kinds 6), 0 if unknown.
+pub fn st_dtype_bits(dt: str) -> i64 {
+    if str_equal(dt, "F4") {
+        return 4;
+    }
+    if str_equal(dt, "F6_E2M3") || str_equal(dt, "F6_E3M2") {
+        return 6;
+    }
+    if str_equal(dt, "F8_E4M3FNUZ") || str_equal(dt, "F8_E5M2FNUZ") || str_equal(dt, "F8_E8M0") {
+        return 8;
+    }
+    if str_equal(dt, "C64") {
+        return 64;
+    }
+    return st_dtype_size(dt) * 8;
+}
+
+// Bytes per element for the reader's arithmetic (C64 is 8; the packed
+// dtypes have no whole element).
+fn st_elem_size(dt: str) -> i64 {
+    return st_dtype_bits(dt) / 8;
+}
+
+// ─── The reference's checks ─────────────────────────────────────────────
+
+/// The largest header the reference reads (100,000,000 bytes).
+pub const ST_MAX_HEADER: i64 = 100000000;
+
+// Whether the bytes are valid UTF-8 (as Rust's from_utf8: no overlong
+// forms, no surrogates, nothing over U+10FFFF).
+fn st_utf8_ok(b: &Vec<i64>) -> bool {
+    val n: i64 = b.len();
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = b.get(i) & 255;
+        if c < 0x80 {
+            i = i + 1;
+        } else {
+            var k: i64 = 0;
+            var lo: i64 = 0x80;
+            var hi: i64 = 0xBF;
+            if c >= 0xC2 && c <= 0xDF {
+                k = 1;
+            } else if c >= 0xE0 && c <= 0xEF {
+                k = 2;
+                if c == 0xE0 {
+                    lo = 0xA0;
+                }
+                if c == 0xED {
+                    hi = 0x9F;
+                }
+            } else if c >= 0xF0 && c <= 0xF4 {
+                k = 3;
+                if c == 0xF0 {
+                    lo = 0x90;
+                }
+                if c == 0xF4 {
+                    hi = 0x8F;
+                }
+            } else {
+                return false;
+            }
+            if i + k >= n {
+                return false;
+            }
+            var j: i64 = 1;
+            while j <= k {
+                val d: i64 = b.get(i + j) & 255;
+                if j == 1 {
+                    if d < lo || d > hi {
+                        return false;
+                    }
+                } else if d < 0x80 || d > 0xBF {
+                    return false;
+                }
+                j = j + 1;
+            }
+            i = i + k + 1;
+        }
+    }
+    return true;
+}
+
+// A JSON number node that is an unsigned integer (digits only, as serde's
+// usize takes it), its value; -1 otherwise, and for one of 2^63 or more.
+fn st_uint_node(d: &JsonDoc, node: i64) -> i64 {
+    if jd_kind(d, node) != JSON_NUMBER {
+        return -1;
+    }
+    val v: str = jd_raw(d, node);
+    val n: i64 = str_len(v);
+    if n == 0 || n > 19 {
+        return -1;
+    }
+    var k: i64 = 0;
+    while k < n {
+        val c: i64 = str_byte_at(v, k);
+        if c < 48 || c > 57 {
+            return -1;
+        }
+        k = k + 1;
+    }
+    val x: i64 = str_parse_int(v);
+    if x == 0 && !str_equal(v, "0") {
+        return -1;
+    }
+    return x;
+}
+
+fn st_refuse(msg: str) -> StFile {
+    return StFile {
+        ok: false, header: "", data_off: 0, names: Vec::new(), err: "safetensors: " + msg, infos: Vec::new(), meta_keys: Vec::new(), meta_vals: Vec::new()
+    };
+}
+
+/// The index of tensor `name` in st.names, -1 when there is none.
+pub fn st_index(st: &StFile, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < st.names.len() {
+        if str_equal(st.names.get(i), name) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// Check a header as the reference does: `hb` the header's bytes (the
+/// bytes after the 8-byte length), `file_len` the size of the whole file.
+/// A refused header gives `ok` false and `err`.
+pub fn st_check_header(hb: &Vec<i64>, file_len: i64) -> StFile {
+    val hlen: i64 = hb.len();
+    if !st_utf8_ok(hb) {
+        return st_refuse("invalid UTF-8 in header");
+    }
+    var hcopy: Vec<i64> = Vec::new();
+    var c: i64 = 0;
+    while c < hlen {
+        hcopy.push(hb.get(c));
+        c = c + 1;
+    }
+    val h: str = str_from_bytes(hcopy);
+    val d: JsonDoc = json_index(h);
+    val root: i64 = jd_root(&d);
+    if root < 0 {
+        return st_refuse("invalid JSON in header");
+    }
+    if jd_kind(&d, root) != JSON_OBJECT {
+        return st_refuse("invalid JSON in header: not an object");
+    }
+    var names: Vec<str> = Vec::new();
+    var infos: Vec<StTensor> = Vec::new();
+    var mkeys: Vec<str> = Vec::new();
+    var mvals: Vec<str> = Vec::new();
+    val members: i64 = jd_len(&d, root);
+    var m: i64 = 0;
+    while m < members {
+        val key: str = jd_key(&d, root, m);
+        val v: i64 = jd_member(&d, root, m);
+        if str_equal(key, "__metadata__") {
+            mkeys = Vec::new();
+            mvals = Vec::new();
+            val mk: i64 = jd_kind(&d, v);
+            if mk == JSON_OBJECT {
+                var j: i64 = 0;
+                while j < jd_len(&d, v) {
+                    val mv: i64 = jd_member(&d, v, j);
+                    if jd_kind(&d, mv) != JSON_STRING {
+                        return st_refuse("invalid JSON in header: __metadata__ value of " + json_string(jd_key(&d, v, j)) + " is not a string");
+                    }
+                    mkeys.push(jd_key(&d, v, j));
+                    mvals.push(jd_str(&d, mv));
+                    j = j + 1;
+                }
+            } else if mk != JSON_NULL {
+                return st_refuse("invalid JSON in header: __metadata__ is not an object");
+            }
+        } else {
+            if jd_kind(&d, v) != JSON_OBJECT {
+                return st_refuse("invalid JSON in header: tensor " + json_string(key) + " is not an object");
+            }
+            var dt_n: i64 = -1;
+            var sh_n: i64 = -1;
+            var of_n: i64 = -1;
+            var j: i64 = 0;
+            while j < jd_len(&d, v) {
+                val fk: str = jd_key(&d, v, j);
+                val fv: i64 = jd_member(&d, v, j);
+                if str_equal(fk, "dtype") {
+                    if dt_n >= 0 {
+                        return st_refuse("invalid JSON in header: duplicate field `dtype`");
+                    }
+                    dt_n = fv;
+                } else if str_equal(fk, "shape") {
+                    if sh_n >= 0 {
+                        return st_refuse("invalid JSON in header: duplicate field `shape`");
+                    }
+                    sh_n = fv;
+                } else if str_equal(fk, "data_offsets") {
+                    if of_n >= 0 {
+                        return st_refuse("invalid JSON in header: duplicate field `data_offsets`");
+                    }
+                    of_n = fv;
+                }
+                // other fields are ignored, as the reference ignores them
+                j = j + 1;
+            }
+            if dt_n < 0 {
+                return st_refuse("invalid JSON in header: missing field `dtype` in " + json_string(key));
+            }
+            if sh_n < 0 {
+                return st_refuse("invalid JSON in header: missing field `shape` in " + json_string(key));
+            }
+            if of_n < 0 {
+                return st_refuse("invalid JSON in header: missing field `data_offsets` in " + json_string(key));
+            }
+            val dt: str = jd_str(&d, dt_n);
+            if jd_kind(&d, dt_n) != JSON_STRING || st_dtype_rank(dt) < 0 {
+                return st_refuse("invalid JSON in header: unknown dtype " + jd_raw(&d, dt_n) + " of " + json_string(key));
+            }
+            if jd_kind(&d, sh_n) != JSON_ARRAY {
+                return st_refuse("invalid JSON in header: the shape of " + json_string(key) + " is not an array");
+            }
+            var shape: Vec<i64> = Vec::new();
+            val dims: Vec<i64> = jd_children(&d, sh_n);
+            var k: i64 = 0;
+            while k < dims.len() {
+                val x: i64 = st_uint_node(&d, dims.get(k));
+                if x < 0 {
+                    return st_refuse("invalid JSON in header: a dimension of " + json_string(key) + " is not an unsigned integer: " + jd_raw(&d, dims.get(k)));
+                }
+                shape.push(x);
+                k = k + 1;
+            }
+            if jd_kind(&d, of_n) != JSON_ARRAY || jd_len(&d, of_n) != 2 {
+                return st_refuse("invalid JSON in header: data_offsets of " + json_string(key) + " is not two integers");
+            }
+            val a: i64 = st_uint_node(&d, jd_at(&d, of_n, 0));
+            val e: i64 = st_uint_node(&d, jd_at(&d, of_n, 1));
+            if a < 0 || e < 0 {
+                return st_refuse("invalid JSON in header: data_offsets of " + json_string(key) + " are not unsigned integers");
+            }
+            val t: StTensor = StTensor {
+                found: true, dtype: dt, shape: shape, data_begin: a, data_end: e
+            };
+            // a repeated name: the last entry counts, as in the reference
+            var at: i64 = -1;
+            var q: i64 = 0;
+            while q < names.len() {
+                if str_equal(names.get(q), key) {
+                    at = q;
+                }
+                q = q + 1;
+            }
+            if at >= 0 {
+                infos.set(at, t);
+            } else {
+                names.push(key);
+                infos.push(t);
+            }
+        }
+        m = m + 1;
+    }
+    // the offsets, sorted by (begin, end), tile the data region; insertion
+    // costs one comparison per tensor for a file written in order
+    var order: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < infos.len() {
+        var pos: i64 = order.len();
+        val bi: i64 = infos.get(i).data_begin;
+        val ei: i64 = infos.get(i).data_end;
+        while pos > 0 {
+            val bp: i64 = infos.get(order.get(pos - 1)).data_begin;
+            val ep: i64 = infos.get(order.get(pos - 1)).data_end;
+            if bp < bi || (bp == bi && ep <= ei) {
+                break;
+            }
+            pos = pos - 1;
+        }
+        order.insert(pos, i);
+        i = i + 1;
+    }
+    var start: i64 = 0;
+    i = 0;
+    while i < order.len() {
+        val t: StTensor = infos.get(order.get(i));
+        val nm: str = names.get(order.get(i));
+        if t.data_begin != start || t.data_end < t.data_begin {
+            return st_refuse("invalid offset for tensor `" + nm + "`: data_offsets [" + int_to_str(t.data_begin) + ", " + int_to_str(t.data_end) + "] overlap another tensor's, leave a gap or run backwards (the data before it ends at " + int_to_str(start) + ")");
+        }
+        start = t.data_end;
+        var total: i64 = 1;
+        var k: i64 = 0;
+        while k < t.shape.len() {
+            val x: i64 = t.shape.get(k);
+            if total > 0 && x > 9223372036854775807 / total {
+                return st_refuse("overflow computing buffer size from shape and/or element type of `" + nm + "`");
+            }
+            total = total * x;
+            k = k + 1;
+        }
+        val bits: i64 = st_dtype_bits(t.dtype);
+        if total > 0 && bits > 9223372036854775807 / total {
+            return st_refuse("overflow computing buffer size from shape and/or element type of `" + nm + "`");
+        }
+        val nbits: i64 = total * bits;
+        if nbits % 8 != 0 {
+            return st_refuse("tensor `" + nm + "` does not end on a byte (" + int_to_str(nbits) + " bits)");
+        }
+        if t.data_end - t.data_begin != nbits / 8 {
+            return st_refuse("invalid shape, data type, or offset for tensor `" + nm + "`: " + int_to_str(t.data_end - t.data_begin) + " bytes, its shape and dtype need " + int_to_str(nbits / 8));
+        }
+        i = i + 1;
+    }
+    if start + 8 + hlen != file_len {
+        return st_refuse("incomplete metadata, file not fully covered: the tensors end at byte " + int_to_str(8 + hlen + start) + " of " + int_to_str(file_len));
+    }
+    // absolute offsets, as st_tensor gives them
+    i = 0;
+    while i < infos.len() {
+        var t: StTensor = infos.get(i);
+        t.data_begin = t.data_begin + 8 + hlen;
+        t.data_end = t.data_end + 8 + hlen;
+        infos.set(i, t);
+        i = i + 1;
+    }
+    return StFile {
+        ok: true, header: h, data_off: 8 + hlen, names: names, err: "", infos: infos, meta_keys: mkeys, meta_vals: mvals
+    };
+}
+
+// The refusal of a header length `lo` (high word `hi`) in a file of `n`
+// bytes; "" when it is fine.
+fn st_hlen_check(lo: i64, hi: i64, n: i64) -> str {
+    if hi != 0 || lo > ST_MAX_HEADER {
+        return "header too large";
+    }
+    if 8 + lo > n {
+        return "invalid header length: " + int_to_str(lo) + " bytes of header in a " + int_to_str(n) + "-byte file";
+    }
+    return "";
+}
+
+/// Parse and check a whole file held in memory, as the reference does
+/// (see the top of this file). Refused: `ok` false, `err` the reason.
+///
+/// Example:
+///   var w: StWriter = st_writer();
+///   var sh: Vec<i64> = Vec::new();
+///   sh.push(2);
+///   var v: Vec<f64> = Vec::new();
+///   v.push(1.5);
+///   v.push(-2.0);
+///   assert(st_put_f32(&mut w, "w", sh, v));
+///   val b: Vec<i64> = st_bytes(& w);
+///   val f: StFile = st_parse(b);
+///   assert(f.ok);
+///   val t: StTensor = st_tensor(b, f, "w");
+///   assert_eq(t.dtype, "F32");
+///   assert(st_f32(b, t, 1) == -2.0);
+pub fn st_parse(b: Vec<i64>) -> StFile {
+    val n: i64 = b.len();
+    if n < 8 {
+        return st_refuse("header too small");
+    }
+    val lo: i64 = rd_u32(b, 0);
+    val hi: i64 = rd_u32(b, 4);
+    val why: str = st_hlen_check(lo, hi, n);
+    if str_len(why) > 0 {
+        return st_refuse(why);
+    }
+    var hb: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < lo {
+        hb.push(b.get(8 + i) & 255);
+        i = i + 1;
+    }
+    return st_check_header(&hb, n);
+}
+
+/// The `__metadata__` value for `key` of a file st_parse or st_map
+/// checked; "" when absent.
+pub fn st_meta_get(st: &StFile, key: str) -> str {
+    var i: i64 = 0;
+    while i < st.meta_keys.len() {
+        if str_equal(st.meta_keys.get(i), key) {
+            return st.meta_vals.get(i);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// ─── Reading through a memory map ───────────────────────────────────────
+
+/// A file opened with st_map: checked as st_parse checks it; its tensor
+/// bytes are read in place where the back end maps files (fs.fd FileView:
+/// the C back end, the Windows native back end, native Linux; where nothing
+/// is mapped, `fid run` among them, the file is read once instead).
+/// `mapped` says which.
+pub struct StView {
+    pub ok: bool,
+    pub err: str,
+    pub mapped: bool,
+    pub file: StFile,
+    view: Vec<FileView>,  // the open view (none when the file could not be read)
+}
+
+/// Open and check a safetensors file without copying its tensors.
+pub fn st_map(path: str) -> StView {
+    var views: Vec<FileView> = Vec::new();
+    match FileView::open(path) {
+        Option::Some(v) => {
+            views.push(v);
+        }
+        Option::None => {
+        }
+    }
+    if views.len() == 0 {
+        return StView {
+            ok: false, err: "safetensors: cannot read " + path, mapped: false, file: st_refuse("cannot read " + path), view: views
+        };
+    }
+    val n: i64 = views.get(0).len;
+    var f: StFile = st_refuse("header too small");
+    if n >= 8 {
+        var lo: i64 = 0;
+        var hi: i64 = 0;
+        var k: i64 = 0;
+        while k < 4 {
+            lo = lo | (views.get(0).byte(k) << (8 * k));
+            hi = hi | (views.get(0).byte(4 + k) << (8 * k));
+            k = k + 1;
+        }
+        val why: str = st_hlen_check(lo, hi, n);
+        if str_len(why) > 0 {
+            f = st_refuse(why);
+        } else {
+            val hb: Vec<i64> = str_bytes(views.get(0).slice(8, 8 + lo));
+            f = st_check_header(&hb, n);
+        }
+    }
+    val mapped: bool = views.get(0).is_mapped();
+    return StView {
+        ok: f.ok, err: f.err, mapped: mapped, file: f, view: views
+    };
+}
+
+/// The byte at `i` of a mapped file (-1 outside it).
+pub fn st_map_byte(v: &StView, i: i64) -> i64 {
+    if v.view.len() == 0 {
+        return -1;
+    }
+    return v.view.get(0).byte(i);
+}
+
+/// The raw bytes of one tensor of a mapped file (a copy of that tensor).
+pub fn st_map_bytes(v: &StView, t: &StTensor) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if v.view.len() == 0 {
+        return out;
+    }
+    var i: i64 = t.data_begin;
+    while i < t.data_end {
+        out.push(v.view.get(0).byte(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// A tensor of a mapped file converted to `to` (as st_convert).
+pub fn st_map_convert(v: &StView, t: &StTensor, to: str) -> StData {
+    val raw: Vec<i64> = st_map_bytes(v, t);
+    return st_conv(&raw, 0, st_tensor_elems(t), t.dtype, to);
+}
+
+/// Unmap the file (or drop its bytes).
+pub fn st_unmap(v: &mut StView) {
+    if v.view.len() > 0 {
+        var fv: FileView = v.view.get(0);
+        fv.close();
+    }
+    v.view = Vec::new();
+    v.ok = false;
+}
+
+// ─── Converting at load ─────────────────────────────────────────────────
+
+/// Elements converted to a chosen dtype: `bytes` little-endian, as the
+/// file would hold them.
+pub struct StData {
+    pub ok: bool,
+    pub err: str,
+    pub dtype: str,
+    pub bytes: Vec<i64>,
+}
+
+// The little-endian word of `size` bytes at b[o..].
+@wrapping
+fn st_word(b: &Vec<i64>, o: i64, size: i64) -> i64 {
+    var v: i64 = 0;
+    var k: i64 = 0;
+    while k < size {
+        v = v | ((b.get(o + k) & 255) << (8 * k));
+        k = k + 1;
+    }
+    return v;
+}
+
+@wrapping
+fn st_put_word(out: &mut Vec<i64>, v: i64, size: i64) {
+    var k: i64 = 0;
+    while k < size {
+        out.push((v >> (8 * k)) & 255);
+        k = k + 1;
+    }
+}
+
+/// The little-endian word of `size` (1 to 8) bytes at offset `o` of `b`.
+pub fn st_word_at(b: &Vec<i64>, o: i64, size: i64) -> i64 {
+    return st_word(b, o, size);
+}
+
+fn st_tensor_elems(t: &StTensor) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < t.shape.len() {
+        n = n * t.shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+/// The raw bits of element i of a tensor (of a whole-byte dtype; a C64
+/// element is one 8-byte word, the real part in its low half).
+pub fn st_bits(b: &Vec<i64>, t: &StTensor, i: i64) -> i64 {
+    val size: i64 = st_elem_size(t.dtype);
+    return st_word(b, t.data_begin + i * size, size);
+}
+
+fn st_is_float(dt: str) -> bool {
+    val c: i64 = st_code(dt);
+    return c >= 9;
+}
+
+fn st_is_int(dt: str) -> bool {
+    val c: i64 = st_code(dt);
+    return c >= 0 && c <= 8;
+}
+
+// The dtypes st_conv handles, as codes: BOOL 0, U8 1, I8 2, U16 3, I16 4,
+// U32 5, I32 6, U64 7, I64 8, F16 9, BF16 10, F32 11, F64 12; -1 other.
+fn st_code(dt: str) -> i64 {
+    if str_equal(dt, "F32") {
+        return 11;
+    }
+    if str_equal(dt, "F16") {
+        return 9;
+    }
+    if str_equal(dt, "BF16") {
+        return 10;
+    }
+    if str_equal(dt, "F64") {
+        return 12;
+    }
+    if str_equal(dt, "BOOL") {
+        return 0;
+    }
+    if str_equal(dt, "U8") {
+        return 1;
+    }
+    if str_equal(dt, "I8") {
+        return 2;
+    }
+    if str_equal(dt, "U16") {
+        return 3;
+    }
+    if str_equal(dt, "I16") {
+        return 4;
+    }
+    if str_equal(dt, "U32") {
+        return 5;
+    }
+    if str_equal(dt, "I32") {
+        return 6;
+    }
+    if str_equal(dt, "U64") {
+        return 7;
+    }
+    if str_equal(dt, "I64") {
+        return 8;
+    }
+    return -1;
+}
+
+// Bytes per element of a code.
+fn st_code_size(c: i64) -> i64 {
+    if c <= 2 {
+        return 1;
+    }
+    if c <= 4 || c == 9 || c == 10 {
+        return 2;
+    }
+    if c <= 6 || c == 11 {
+        return 4;
+    }
+    return 8;
+}
+
+// An integer element's value (sign-extended for I*), as 64 bits.
+@wrapping
+fn st_int_value(w: i64, c: i64) -> i64 {
+    if c == 2 && w >= 128 {
+        return w - 256;
+    }
+    if c == 4 && w >= 32768 {
+        return w - 65536;
+    }
+    if c == 6 && w >= 2147483648 {
+        return w - 4294967296;
+    }
+    if c == 0 && w != 0 {
+        return 1;
+    }
+    return w;
+}
+
+// One element's bits of code `fc` converted to code `tc` (a float; `fc` a
+// float, integer or BOOL).
+fn st_conv_one(w: i64, fc: i64, tc: i64) -> i64 {
+    if fc == tc {
+        return w;
+    }
+    if fc <= 8 {
+        val v: i64 = st_int_value(w, fc);
+        val uns: bool = fc == 7;
+        if tc == 12 {
+            return st_round_int(v, uns, 52, 11);
+        }
+        if tc == 11 {
+            return st_round_int(v, uns, 23, 8);
+        }
+        if tc == 9 {
+            return st_round_int(v, uns, 10, 5);
+        }
+        return st_round_int(v, uns, 7, 8);
+    }
+    if fc == 9 && tc == 11 {
+        return st_f16_to_f32_bits(w);
+    }
+    if fc == 10 && tc == 11 {
+        return st_bf16_to_f32_bits(w);
+    }
+    if fc == 11 && tc == 9 {
+        return st_f32_to_f16_bits(w);
+    }
+    if fc == 11 && tc == 10 {
+        return st_f32_to_bf16_bits(w);
+    }
+    // through f64, exact for every narrower source
+    var d: i64 = w;
+    if fc == 11 {
+        d = st_f32_to_f64_bits(w, true);
+    } else if fc == 9 {
+        d = st_f32_to_f64_bits(st_f16_to_f32_bits(w), false);
+    } else if fc == 10 {
+        d = st_f32_to_f64_bits(st_bf16_to_f32_bits(w), false);
+    }
+    if tc == 12 {
+        return d;
+    }
+    if tc == 11 {
+        return st_f64_to_f32_bits(d);
+    }
+    if tc == 9 {
+        return st_f64_to_f16_bits(d);
+    }
+    return st_f64_to_bf16_bits(d);
+}
+
+/// `n` elements of dtype `from` at b[off..], converted to `to` (F64, F32,
+/// F16 or BF16).
+pub fn st_conv(b: &Vec<i64>, off: i64, n: i64, from: str, to: str) -> StData {
+    val fc: i64 = st_code(from);
+    val tc: i64 = st_code(to);
+    if tc < 9 {
+        return StData {
+            ok: false, err: "safetensors: cannot convert to " + to + " (F64, F32, F16 or BF16 only)", dtype: to, bytes: Vec::new()
+        };
+    }
+    if fc < 0 {
+        return StData {
+            ok: false, err: "safetensors: cannot convert from " + from, dtype: to, bytes: Vec::new()
+        };
+    }
+    val fsz: i64 = st_code_size(fc);
+    val tsz: i64 = st_code_size(tc);
+    if off < 0 || n < 0 || off + n * fsz > b.len() {
+        return StData {
+            ok: false, err: "safetensors: the elements lie outside the bytes", dtype: to, bytes: Vec::new()
+        };
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        st_put_word(&mut out, st_conv_one(st_word(b, off + i * fsz, fsz), fc, tc), tsz);
+        i = i + 1;
+    }
+    return StData {
+        ok: true, err: "", dtype: to, bytes: out
+    };
+}
+
+/// A tensor's elements converted to `to` (F64, F32, F16 or BF16) from any
+/// float, integer or BOOL dtype, rounded to nearest even: the dtype a
+/// program wants is chosen when it loads, whatever the file holds.
+///
+/// Example:
+///   var w: StWriter = st_writer();
+///   var sh: Vec<i64> = Vec::new();
+///   sh.push(1);
+///   var v: Vec<f64> = Vec::new();
+///   v.push(1.0);
+///   st_put_bf16(&mut w, "x", sh, v);
+///   val b: Vec<i64> = st_bytes(& w);
+///   val f: StFile = st_parse(b);
+///   val t: StTensor = st_tensor(b, f, "x");
+///   val c: StData = st_convert(& b, & t, "F32");
+///   assert(c.ok);
+///   assert_eq(st_word_at(& c.bytes, 0, 4), 0x3F800000);
+pub fn st_convert(b: &Vec<i64>, t: &StTensor, to: str) -> StData {
+    return st_conv(b, t.data_begin, st_tensor_elems(t), t.dtype, to);
+}
+
+/// A tensor's elements as f64 values (floats widened exactly; integers
+/// rounded to nearest even past 2^53).
+pub fn st_values(b: &Vec<i64>, t: &StTensor) -> Vec<f64> {
+    val c: StData = st_convert(b, t, "F64");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i * 8 < c.bytes.len() {
+        out.push(p_f64_from_bits(st_word(&c.bytes, i * 8, 8)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Writing ────────────────────────────────────────────────────────────
+
+/// A file being written: st_writer, st_put*, st_put_meta, st_bytes.
+pub struct StWriter {
+    pub ok: bool,
+    pub err: str,
+    names: Vec<str>,
+    dtypes: Vec<str>,
+    shape_at: Vec<i64>,
+    shape_len: Vec<i64>,
+    shapes: Vec<i64>,
+    data_at: Vec<i64>,
+    data_len: Vec<i64>,
+    data: Vec<i64>,
+    meta_keys: Vec<str>,
+    meta_vals: Vec<str>,
+}
+
+pub fn st_writer() -> StWriter {
+    return StWriter {
+        ok: true, err: "", names: Vec::new(), dtypes: Vec::new(), shape_at: Vec::new(), shape_len: Vec::new(), shapes: Vec::new(), data_at: Vec::new(), data_len: Vec::new(), data: Vec::new(), meta_keys: Vec::new(), meta_vals: Vec::new()
+    };
+}
+
+fn st_wfail(w: &mut StWriter, msg: str) -> bool {
+    if w.ok {
+        w.err = "safetensors: " + msg;
+    }
+    w.ok = false;
+    return false;
+}
+
+/// Add a tensor from its raw little-endian bytes. False (and the writer
+/// keeps the first error in `err`) for an unknown dtype, a size that does
+/// not match the shape, the name "__metadata__" or a name already added.
+pub fn st_put(w: &mut StWriter, name: str, dtype: str, shape: Vec<i64>, bytes: Vec<i64>) -> bool {
+    if str_equal(name, "__metadata__") {
+        return st_wfail(w, "a tensor cannot be named __metadata__");
+    }
+    if st_dtype_rank(dtype) < 0 {
+        return st_wfail(w, "unknown dtype " + dtype);
+    }
+    var i: i64 = 0;
+    while i < w.names.len() {
+        if str_equal(w.names.get(i), name) {
+            return st_wfail(w, "tensor " + name + " added twice");
+        }
+        i = i + 1;
+    }
+    var total: i64 = 1;
+    i = 0;
+    while i < shape.len() {
+        val x: i64 = shape.get(i);
+        if x < 0 || (total > 0 && x > 9223372036854775807 / total) {
+            return st_wfail(w, "bad shape for " + name);
+        }
+        total = total * x;
+        i = i + 1;
+    }
+    val bits: i64 = st_dtype_bits(dtype);
+    if total > 0 && bits > 9223372036854775807 / total {
+        return st_wfail(w, "bad shape for " + name);
+    }
+    if (total * bits) % 8 != 0 || bytes.len() != total * bits / 8 {
+        return st_wfail(w, name + ": " + int_to_str(bytes.len()) + " bytes, its shape and dtype need " + int_to_str(total * bits / 8));
+    }
+    w.names.push(name);
+    w.dtypes.push(dtype);
+    w.shape_at.push(w.shapes.len());
+    w.shape_len.push(shape.len());
+    i = 0;
+    while i < shape.len() {
+        w.shapes.push(shape.get(i));
+        i = i + 1;
+    }
+    w.data_at.push(w.data.len());
+    w.data_len.push(bytes.len());
+    i = 0;
+    while i < bytes.len() {
+        w.data.push(bytes.get(i) & 255);
+        i = i + 1;
+    }
+    return true;
+}
+
+// Values as f64 written in a float dtype.
+fn st_put_floats(w: &mut StWriter, name: str, dtype: str, shape: Vec<i64>, vals: Vec<f64>) -> bool {
+    var bytes: Vec<i64> = Vec::new();
+    val size: i64 = st_dtype_size(dtype);
+    val tc: i64 = st_code(dtype);
+    var i: i64 = 0;
+    while i < vals.len() {
+        st_put_word(&mut bytes, st_conv_one(p_f64_to_bits(vals.get(i)), 12, tc), size);
+        i = i + 1;
+    }
+    return st_put(w, name, dtype, shape, bytes);
+}
+
+/// Add an F32 tensor: each value rounded to f32 (nearest even).
+pub fn st_put_f32(w: &mut StWriter, name: str, shape: Vec<i64>, vals: Vec<f64>) -> bool {
+    return st_put_floats(w, name, "F32", shape, vals);
+}
+
+/// Add an F64 tensor.
+pub fn st_put_f64(w: &mut StWriter, name: str, shape: Vec<i64>, vals: Vec<f64>) -> bool {
+    return st_put_floats(w, name, "F64", shape, vals);
+}
+
+/// Add an F16 tensor: each value rounded to f16 (nearest even, once).
+pub fn st_put_f16(w: &mut StWriter, name: str, shape: Vec<i64>, vals: Vec<f64>) -> bool {
+    return st_put_floats(w, name, "F16", shape, vals);
+}
+
+/// Add a BF16 tensor: each value rounded to bf16 (nearest even, once).
+pub fn st_put_bf16(w: &mut StWriter, name: str, shape: Vec<i64>, vals: Vec<f64>) -> bool {
+    return st_put_floats(w, name, "BF16", shape, vals);
+}
+
+/// Add an integer or BOOL tensor (I8..I64, U8..U64, BOOL): each value's
+/// low bytes, two's complement (BOOL: 1 for any non-zero value).
+pub fn st_put_ints(w: &mut StWriter, name: str, dtype: str, shape: Vec<i64>, vals: Vec<i64>) -> bool {
+    if !st_is_int(dtype) {
+        return st_wfail(w, dtype + " is not an integer dtype");
+    }
+    var bytes: Vec<i64> = Vec::new();
+    val size: i64 = st_dtype_size(dtype);
+    var i: i64 = 0;
+    while i < vals.len() {
+        var v: i64 = vals.get(i);
+        if str_equal(dtype, "BOOL") && v != 0 {
+            v = 1;
+        }
+        st_put_word(&mut bytes, v, size);
+        i = i + 1;
+    }
+    return st_put(w, name, dtype, shape, bytes);
+}
+
+/// Add (or replace) a `__metadata__` entry.
+pub fn st_put_meta(w: &mut StWriter, key: str, value: str) {
+    var i: i64 = 0;
+    while i < w.meta_keys.len() {
+        if str_equal(w.meta_keys.get(i), key) {
+            w.meta_vals.set(i, value);
+            return;
+        }
+        i = i + 1;
+    }
+    w.meta_keys.push(key);
+    w.meta_vals.push(value);
+}
+
+// A JSON string as serde_json writes it: `"` and `\` escaped, \b \f \n
+// \r \t short, other control bytes as \u00XX, everything else as is.
+fn st_json_str(sb: &mut StringBuilder, s: str) {
+    val hex: str = "0123456789abcdef";
+    sb.append_char(34);
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i < n {
+        val c: i64 = str_byte_at(s, i);
+        if c == 34 {
+            sb.append_char(92);
+            sb.append_char(34);
+        } else if c == 92 {
+            sb.append_char(92);
+            sb.append_char(92);
+        } else if c == 10 {
+            sb.append_char(92);
+            sb.append_char(110);
+        } else if c == 13 {
+            sb.append_char(92);
+            sb.append_char(114);
+        } else if c == 9 {
+            sb.append_char(92);
+            sb.append_char(116);
+        } else if c == 8 {
+            sb.append_char(92);
+            sb.append_char(98);
+        } else if c == 12 {
+            sb.append_char(92);
+            sb.append_char(102);
+        } else if c < 32 {
+            sb.append_char(92);
+            sb.append_str("u00");
+            sb.append_char(str_byte_at(hex, c >> 4));
+            sb.append_char(str_byte_at(hex, c & 15));
+        } else {
+            sb.append_char(c);
+        }
+        i = i + 1;
+    }
+    sb.append_char(34);
+}
+
+// Whether name a sorts before name b byte by byte.
+fn st_name_less(a: str, b: str) -> bool {
+    val na: i64 = str_len(a);
+    val nb: i64 = str_len(b);
+    var i: i64 = 0;
+    while i < na && i < nb {
+        val x: i64 = str_byte_at(a, i);
+        val y: i64 = str_byte_at(b, i);
+        if x != y {
+            return x < y;
+        }
+        i = i + 1;
+    }
+    return na < nb;
+}
+
+/// The file's bytes (empty when a st_put failed): tensors sorted by dtype,
+/// largest first, then by name, as the reference writes them.
+pub fn st_bytes(w: &StWriter) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if !w.ok {
+        return out;
+    }
+    // the order: insertion by (rank descending, name ascending)
+    var order: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < w.names.len() {
+        var pos: i64 = order.len();
+        val ri: i64 = st_dtype_rank(w.dtypes.get(i));
+        while pos > 0 {
+            val j: i64 = order.get(pos - 1);
+            val rj: i64 = st_dtype_rank(w.dtypes.get(j));
+            if rj > ri || (rj == ri && st_name_less(w.names.get(j), w.names.get(i))) {
+                break;
+            }
+            pos = pos - 1;
+        }
+        order.insert(pos, i);
+        i = i + 1;
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_char(123);
+    var first: bool = true;
+    if w.meta_keys.len() > 0 {
+        sb.append_char(34);
+        sb.append_str("__metadata__");
+        sb.append_char(34);
+        sb.append_char(58);
+        sb.append_char(123);
+        // keys sorted
+        var mo: Vec<i64> = Vec::new();
+        i = 0;
+        while i < w.meta_keys.len() {
+            var pos: i64 = mo.len();
+            while pos > 0 && st_name_less(w.meta_keys.get(i), w.meta_keys.get(mo.get(pos - 1))) {
+                pos = pos - 1;
+            }
+            mo.insert(pos, i);
+            i = i + 1;
+        }
+        i = 0;
+        while i < mo.len() {
+            if i > 0 {
+                sb.append_char(44);
+            }
+            st_json_str(&mut sb, w.meta_keys.get(mo.get(i)));
+            sb.append_char(58);
+            st_json_str(&mut sb, w.meta_vals.get(mo.get(i)));
+            i = i + 1;
+        }
+        sb.append_char(125);
+        first = false;
+    }
+    var off: i64 = 0;
+    i = 0;
+    while i < order.len() {
+        val k: i64 = order.get(i);
+        if !first {
+            sb.append_char(44);
+        }
+        first = false;
+        st_json_str(&mut sb, w.names.get(k));
+        sb.append_char(58);
+        sb.append_char(123);
+        st_json_str(&mut sb, "dtype");
+        sb.append_char(58);
+        st_json_str(&mut sb, w.dtypes.get(k));
+        sb.append_char(44);
+        st_json_str(&mut sb, "shape");
+        sb.append_char(58);
+        sb.append_char(91);
+        var j: i64 = 0;
+        while j < w.shape_len.get(k) {
+            if j > 0 {
+                sb.append_char(44);
+            }
+            sb.append_str(int_to_str(w.shapes.get(w.shape_at.get(k) + j)));
+            j = j + 1;
+        }
+        sb.append_char(93);
+        sb.append_char(44);
+        st_json_str(&mut sb, "data_offsets");
+        sb.append_char(58);
+        sb.append_char(91);
+        sb.append_str(int_to_str(off));
+        sb.append_char(44);
+        off = off + w.data_len.get(k);
+        sb.append_str(int_to_str(off));
+        sb.append_char(93);
+        sb.append_char(125);
+        i = i + 1;
+    }
+    sb.append_char(125);
+    var hb: Vec<i64> = str_bytes(sb.to_str());
+    while hb.len() % 8 != 0 {
+        hb.push(32);
+    }
+    st_put_word(&mut out, hb.len(), 8);
+    i = 0;
+    while i < hb.len() {
+        out.push(hb.get(i) & 255);
+        i = i + 1;
+    }
+    i = 0;
+    while i < order.len() {
+        val k: i64 = order.get(i);
+        var j: i64 = 0;
+        val at: i64 = w.data_at.get(k);
+        while j < w.data_len.get(k) {
+            out.push(w.data.get(at + j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Write the file to `path`; false when a st_put failed or the write did.
+pub fn st_save(w: &StWriter, path: str) -> bool {
+    if !w.ok {
+        return false;
+    }
+    return fs_write_bytes(path, st_bytes(w));
 }

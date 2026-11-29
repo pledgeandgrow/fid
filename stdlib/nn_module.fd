@@ -1,0 +1,651 @@
+// Fides modules with state (aiml-roadmap AI78)
+//
+// A module is a value with named parameters and buffers and a training
+// mode: torch.nn.Module over the conventions of the other ML modules
+// (activations.fd, losses.fd, optim.fd: f64 values in a flat Vec,
+// row-major, with a shape).
+//
+//   - `NdVec` is the value a layer reads and writes: a shape and its data.
+//   - `StateDict` is the list of named tensors of a module: names, kinds
+//     (parameter, float buffer, integer buffer), shapes, data and, for a
+//     parameter, its accumulated gradient. The names are PyTorch's:
+//     `fc1.weight`, `layers.0.bias`, `bn.running_mean`.
+//   - `cap Module` is what a module implements: `visit` appends its
+//     parameters and buffers (its own first, then its children's, each
+//     child under `prefix + "<field>."`, the order of torch's state_dict),
+//     `load` reads them back by name, `set_training` sets the mode and
+//     `zero_grad` clears the gradients. A module made of other modules
+//     implements the four by calling them on its children.
+//   - The generic functions do the rest for any module: nn_state_dict,
+//     nn_load_state_dict (strict or not, torch's checks and messages),
+//     nn_train / nn_eval, nn_parameters / nn_grads / nn_set_parameters (the
+//     flat vectors optim.fd works on), nn_named_parameters,
+//     nn_num_parameters, nn_zero_grad.
+//
+// Gradients: a layer's `forward` keeps what its `backward` needs, and
+// `backward(gy)` returns the gradient of its input and adds the gradients
+// of its parameters to their `grad_*` fields (torch's `.grad`, which
+// accumulates until zero_grad).
+//
+// Training step (with optim.fd):
+//   var p: Vec<f64> = nn_parameters(&m);
+//   nn_zero_grad(&mut m);
+//   ... y = m.forward(&x); loss and its gradient gy; m.backward(&gy);
+//   val g: Vec<f64> = nn_grads(&m);
+//   optim_step(&mut opt, &mut p, &g);
+//   nn_set_parameters(&mut m, &p);
+//
+// Random initialisation: the layers' constructors draw from nn_init.fd
+// streams keyed by a global seed and a counter (nn_manual_seed resets
+// both), so a model built twice after the same seed has the same weights.
+// The distributions are torch's; the numbers are not torch's generator.
+
+module nn_module;
+use nn_init;
+
+// ─── The global seed of the constructors ───
+
+var NN_SEED: i64 = 0;
+var NN_NEXT_STREAM: i64 = 0;
+
+/// Sets the seed the layers' constructors draw from and restarts their
+/// counter (torch.manual_seed for the initialisation).
+pub fn nn_manual_seed(seed: i64) {
+    NN_SEED = seed;
+    NN_NEXT_STREAM = 0;
+}
+
+/// The seed of nn_manual_seed (0 before any call).
+pub fn nn_seed() -> i64 {
+    return NN_SEED;
+}
+
+/// The next stream id of the constructors (the counter, then counter + 1).
+pub fn nn_next_id() -> i64 {
+    val id: i64 = NN_NEXT_STREAM;
+    NN_NEXT_STREAM = NN_NEXT_STREAM + 1;
+    return id;
+}
+
+/// The next stream of the constructors: stream (seed, nn_next_id()).
+pub fn nn_next_stream() -> SeededStream {
+    return stream_new(NN_SEED, nn_next_id());
+}
+
+// ─── Values with a shape ───
+
+/// A tensor of f64: its shape and its data in row-major order.
+pub struct NdVec {
+    pub shape: Vec<i64>,
+    pub data: Vec<f64>,
+}
+
+impl NdVec {
+    /// A copy (NdVec is a value: this is `*x` for a reference).
+    pub fn clone(self: &NdVec) -> NdVec {
+        return NdVec {
+            shape: self.shape.clone(), data: self.data.clone()
+        };
+    }
+
+    /// The number of elements.
+    pub fn numel(self: &NdVec) -> i64 {
+        return self.data.len();
+    }
+}
+
+/// The number of elements of a shape (1 for []).
+pub fn nn_numel(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+/// An NdVec of a shape and data; panics when they disagree.
+pub fn nd(shape: Vec<i64>, data: Vec<f64>) -> NdVec {
+    if nn_numel(&shape) != data.len() {
+        panic("nn: " + int_to_str(data.len()) + " values do not fill the shape " + nn_shape_text(&shape));
+    }
+    return NdVec {
+        shape: shape, data: data
+    };
+}
+
+/// Zeros of a shape.
+pub fn nd_zeros(shape: Vec<i64>) -> NdVec {
+    val n: i64 = nn_numel(&shape);
+    return NdVec {
+        shape: shape, data: Vec::filled(n, 0.0)
+    };
+}
+
+/// An empty NdVec (shape [0]).
+pub fn nd_empty() -> NdVec {
+    var s: Vec<i64> = Vec::new();
+    s.push(0);
+    return NdVec {
+        shape: s, data: Vec::new()
+    };
+}
+
+/// A shape of 1 to 4 dimensions.
+pub fn nn_shape1(a: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    return s;
+}
+
+pub fn nn_shape2(a: i64, b: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    return s;
+}
+
+pub fn nn_shape3(a: i64, b: i64, c: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    s.push(c);
+    return s;
+}
+
+pub fn nn_shape4(a: i64, b: i64, c: i64, d: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    s.push(c);
+    s.push(d);
+    return s;
+}
+
+/// A shape as text: `[2, 3]`.
+pub fn nn_shape_text(shape: &Vec<i64>) -> str {
+    var t: str = "[";
+    var i: i64 = 0;
+    while i < shape.len() {
+        if i > 0 {
+            t = t + ", ";
+        }
+        t = t + int_to_str(shape.get(i));
+        i = i + 1;
+    }
+    return t + "]";
+}
+
+fn nm_same_shape(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// ─── The state dict ───
+
+/// Kinds of the entries of a StateDict.
+pub const NN_PARAM: i64 = 0;
+/// A float buffer (running_mean, running_var).
+pub const NN_BUFFER: i64 = 1;
+/// An integer buffer (num_batches_tracked), its value held exactly in an f64.
+pub const NN_BUFFER_INT: i64 = 2;
+
+/// The named tensors of a module, in torch's state_dict order. Entry i
+/// is `names[i]`, of kind `kinds[i]`, its shape `dims[dim_at[i] ..
+/// dim_at[i + 1]]`, its values `data[at[i] .. at[i + 1]]` and, for a
+/// parameter, its gradient `grads[at[i] .. at[i + 1]]` (zeros for a buffer).
+pub struct StateDict {
+    pub names: Vec<str>,
+    pub kinds: Vec<i64>,
+    pub at: Vec<i64>,
+    pub dims: Vec<i64>,
+    pub dim_at: Vec<i64>,
+    pub data: Vec<f64>,
+    pub grads: Vec<f64>,
+}
+
+/// An empty state dict.
+pub fn sd_new() -> StateDict {
+    var at: Vec<i64> = Vec::new();
+    at.push(0);
+    var dim_at: Vec<i64> = Vec::new();
+    dim_at.push(0);
+    return StateDict {
+        names: Vec::new(), kinds: Vec::new(), at: at, dims: Vec::new(), dim_at: dim_at, data: Vec::new(), grads: Vec::new()
+    };
+}
+
+/// The number of entries.
+pub fn sd_len(sd: &StateDict) -> i64 {
+    return sd.names.len();
+}
+
+/// Appends an entry. `grad` may be empty (zeros); otherwise it has the
+/// size of `data`. Panics when data does not fill the shape.
+pub fn sd_add(sd: &mut StateDict, name: str, kind: i64, shape: &Vec<i64>, data: &Vec<f64>, grad: &Vec<f64>) {
+    val n: i64 = nn_numel(shape);
+    if n != data.len() {
+        panic("nn: state dict entry " + name + ": " + int_to_str(data.len()) + " values for the shape " + nn_shape_text(shape));
+    }
+    sd.names.push(name);
+    sd.kinds.push(kind);
+    var i: i64 = 0;
+    while i < shape.len() {
+        sd.dims.push(shape.get(i));
+        i = i + 1;
+    }
+    sd.dim_at.push(sd.dims.len());
+    i = 0;
+    while i < n {
+        sd.data.push(data.get(i));
+        if grad.len() == n {
+            sd.grads.push(grad.get(i));
+        } else {
+            sd.grads.push(0.0);
+        }
+        i = i + 1;
+    }
+    sd.at.push(sd.data.len());
+}
+
+/// A parameter entry with its gradient.
+pub fn sd_param(sd: &mut StateDict, name: str, shape: &Vec<i64>, data: &Vec<f64>, grad: &Vec<f64>) {
+    sd_add(sd, name, NN_PARAM, shape, data, grad);
+}
+
+/// A float buffer entry.
+pub fn sd_buffer(sd: &mut StateDict, name: str, shape: &Vec<i64>, data: &Vec<f64>) {
+    val none: Vec<f64> = Vec::new();
+    sd_add(sd, name, NN_BUFFER, shape, data, &none);
+}
+
+/// An integer buffer entry of shape [] (torch's 0-d int64 tensor).
+pub fn sd_buffer_int(sd: &mut StateDict, name: str, value: i64) {
+    val none: Vec<f64> = Vec::new();
+    val shape: Vec<i64> = Vec::new();
+    var d: Vec<f64> = Vec::new();
+    d.push(value as f64);
+    sd_add(sd, name, NN_BUFFER_INT, &shape, &d, &none);
+}
+
+/// The index of the entry `name`, -1 when there is none.
+pub fn sd_find(sd: &StateDict, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < sd.names.len() {
+        if sd.names.get(i) == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The name of entry i.
+pub fn sd_name(sd: &StateDict, i: i64) -> str {
+    return sd.names.get(i);
+}
+
+/// The kind of entry i (NN_PARAM, NN_BUFFER, NN_BUFFER_INT).
+pub fn sd_kind(sd: &StateDict, i: i64) -> i64 {
+    return sd.kinds.get(i);
+}
+
+/// The number of values of entry i.
+pub fn sd_numel(sd: &StateDict, i: i64) -> i64 {
+    return sd.at.get(i + 1) - sd.at.get(i);
+}
+
+/// The shape of entry i.
+pub fn sd_shape(sd: &StateDict, i: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    var k: i64 = sd.dim_at.get(i);
+    while k < sd.dim_at.get(i + 1) {
+        s.push(sd.dims.get(k));
+        k = k + 1;
+    }
+    return s;
+}
+
+/// The values of entry i.
+pub fn sd_data(sd: &StateDict, i: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var k: i64 = sd.at.get(i);
+    while k < sd.at.get(i + 1) {
+        out.push(sd.data.get(k));
+        k = k + 1;
+    }
+    return out;
+}
+
+/// The gradient of entry i (zeros for a buffer).
+pub fn sd_grad(sd: &StateDict, i: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var k: i64 = sd.at.get(i);
+    while k < sd.at.get(i + 1) {
+        out.push(sd.grads.get(k));
+        k = k + 1;
+    }
+    return out;
+}
+
+/// The values of the entry `name` (empty when there is none).
+pub fn sd_get(sd: &StateDict, name: str) -> Vec<f64> {
+    val i: i64 = sd_find(sd, name);
+    if i < 0 {
+        return Vec::new();
+    }
+    return sd_data(sd, i);
+}
+
+/// Replaces the values of entry i (the same number of values).
+pub fn sd_set_data(sd: &mut StateDict, i: i64, data: &Vec<f64>) {
+    val a: i64 = sd.at.get(i);
+    if data.len() != sd.at.get(i + 1) - a {
+        panic("nn: " + int_to_str(data.len()) + " values for state dict entry " + sd.names.get(i) + " of " + int_to_str(sd.at.get(i + 1) - a));
+    }
+    var k: i64 = 0;
+    while k < data.len() {
+        sd.data.set(a + k, data.get(k));
+        k = k + 1;
+    }
+}
+
+/// Replaces the values of the entry `name`; false when there is none.
+pub fn sd_set(sd: &mut StateDict, name: str, data: &Vec<f64>) -> bool {
+    val i: i64 = sd_find(sd, name);
+    if i < 0 {
+        return false;
+    }
+    sd_set_data(sd, i, data);
+    return true;
+}
+
+/// The names, in order.
+pub fn sd_keys(sd: &StateDict) -> Vec<str> {
+    return sd.names.clone();
+}
+
+/// One line per entry: `fc1.weight [8, 4]` (and ` buffer` / ` int buffer`).
+pub fn sd_text(sd: &StateDict) -> str {
+    var t: str = "";
+    var i: i64 = 0;
+    while i < sd.names.len() {
+        val sh: Vec<i64> = sd_shape(sd, i);
+        t = t + sd.names.get(i) + " " + nn_shape_text(&sh);
+        if sd.kinds.get(i) == NN_BUFFER {
+            t = t + " buffer";
+        }
+        if sd.kinds.get(i) == NN_BUFFER_INT {
+            t = t + " int buffer";
+        }
+        t = t + "\n";
+        i = i + 1;
+    }
+    return t;
+}
+
+/// For a module's `load`: when `sd` has `name` with the shape `shape`,
+/// its values; otherwise `cur` unchanged (a key nn_load_state_dict let
+/// through as missing, strict = false).
+pub fn sd_read(sd: &StateDict, name: str, shape: &Vec<i64>, cur: &Vec<f64>) -> Vec<f64> {
+    val i: i64 = sd_find(sd, name);
+    if i < 0 {
+        return cur.clone();
+    }
+    val sh: Vec<i64> = sd_shape(sd, i);
+    if !nm_same_shape(&sh, shape) {
+        return cur.clone();
+    }
+    return sd_data(sd, i);
+}
+
+/// For a module's `load`: an integer buffer's value, or `cur`.
+pub fn sd_read_int(sd: &StateDict, name: str, cur: i64) -> i64 {
+    val i: i64 = sd_find(sd, name);
+    if i < 0 || sd_numel(sd, i) != 1 {
+        return cur;
+    }
+    return sd.data.get(sd.at.get(i)) as i64;
+}
+
+// ─── Modules ───
+
+/// A module: named parameters and buffers, a training mode, gradients.
+/// `visit` appends the module's own entries named `prefix + name`, then
+/// each child's under `prefix + "<child>."`; `load` reads the same names
+/// back (with sd_read); `set_training` sets the mode of the module and its
+/// children; `zero_grad` clears the gradients.
+pub cap Module {
+    fn visit(self, prefix: str, sd: &mut StateDict);
+    fn load(self, prefix: str, sd: &StateDict);
+    fn set_training(self, flag: bool);
+    fn zero_grad(self);
+}
+
+/// The state dict of a module: its parameters and buffers by name (with
+/// the parameters' gradients).
+pub fn nn_state_dict<M: Module>(m: &M) -> StateDict {
+    var sd: StateDict = sd_new();
+    m.visit("", &mut sd);
+    return sd;
+}
+
+fn nm_join(names: &Vec<str>) -> str {
+    var t: str = "";
+    var i: i64 = 0;
+    while i < names.len() {
+        if i > 0 {
+            t = t + ", ";
+        }
+        t = t + "\"" + names.get(i) + "\"";
+        i = i + 1;
+    }
+    return t;
+}
+
+/// The check of nn_load_state_dict, without loading: "" when `sd` fits
+/// the module, else torch's message without its class name ("Error(s) in
+/// loading state_dict:", then the missing keys and the unexpected keys
+/// when strict, then the size mismatches, each after "\n\t").
+pub fn nn_check_state_dict<M: Module>(m: &M, sd: &StateDict, strict: bool) -> str {
+    val own: StateDict = nn_state_dict(m);
+    var missing: Vec<str> = Vec::new();
+    var unexpected: Vec<str> = Vec::new();
+    var sizes: str = "";
+    var i: i64 = 0;
+    while i < sd_len(&own) {
+        val name: str = own.names.get(i);
+        val j: i64 = sd_find(sd, name);
+        if j < 0 {
+            missing.push(name);
+        } else {
+            val a: Vec<i64> = sd_shape(&own, i);
+            val b: Vec<i64> = sd_shape(sd, j);
+            if !nm_same_shape(&a, &b) {
+                sizes = sizes + "\n\tsize mismatch for " + name + ": copying a param with shape torch.Size(" + nn_shape_text(&b) + ") from checkpoint, the shape in current model is torch.Size(" + nn_shape_text(&a) + ").";
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < sd_len(sd) {
+        if sd_find(&own, sd.names.get(i)) < 0 {
+            unexpected.push(sd.names.get(i));
+        }
+        i = i + 1;
+    }
+    var msg: str = "";
+    if strict && missing.len() > 0 {
+        msg = msg + "\n\tMissing key(s) in state_dict: " + nm_join(&missing) + ". ";
+    }
+    if strict && unexpected.len() > 0 {
+        msg = msg + "\n\tUnexpected key(s) in state_dict: " + nm_join(&unexpected) + ". ";
+    }
+    msg = msg + sizes;
+    if msg == "" {
+        return "";
+    }
+    return "Error(s) in loading state_dict:" + msg;
+}
+
+/// Loads a state dict into a module by name (torch's load_state_dict).
+/// Strict: every key of the module must be in `sd` and no other. Either
+/// way a shape that differs is an error. On an error nothing is loaded
+/// and the message is torch's; on success the number of entries loaded.
+pub fn nn_load_state_dict<M: Module>(m: &mut M, sd: &StateDict, strict: bool) -> Result<i64, str> {
+    val err: str = nn_check_state_dict(m, sd, strict);
+    if err != "" {
+        return Result::Err(err);
+    }
+    m.load("", sd);
+    val own: StateDict = nn_state_dict(m);
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < sd_len(&own) {
+        if sd_find(sd, own.names.get(i)) >= 0 {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return Result::Ok(n);
+}
+
+/// Training mode (dropout drops, batch norm uses the batch's statistics).
+pub fn nn_train<M: Module>(m: &mut M) {
+    m.set_training(true);
+}
+
+/// Evaluation mode (dropout is the identity, batch norm uses its running
+/// statistics).
+pub fn nn_eval<M: Module>(m: &mut M) {
+    m.set_training(false);
+}
+
+/// Sets every gradient to zero.
+pub fn nn_zero_grad<M: Module>(m: &mut M) {
+    m.zero_grad();
+}
+
+/// The parameters (not the buffers), end to end in state_dict order: the
+/// vector optim.fd's optim_step updates.
+pub fn nn_parameters<M: Module>(m: &M) -> Vec<f64> {
+    val sd: StateDict = nn_state_dict(m);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < sd_len(&sd) {
+        if sd.kinds.get(i) == NN_PARAM {
+            var k: i64 = sd.at.get(i);
+            while k < sd.at.get(i + 1) {
+                out.push(sd.data.get(k));
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The parameters' gradients, laid out as nn_parameters.
+pub fn nn_grads<M: Module>(m: &M) -> Vec<f64> {
+    val sd: StateDict = nn_state_dict(m);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < sd_len(&sd) {
+        if sd.kinds.get(i) == NN_PARAM {
+            var k: i64 = sd.at.get(i);
+            while k < sd.at.get(i + 1) {
+                out.push(sd.grads.get(k));
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Writes a parameter vector (laid out as nn_parameters) back into the
+/// module; the buffers are unchanged.
+pub fn nn_set_parameters<M: Module>(m: &mut M, p: &Vec<f64>) {
+    var sd: StateDict = nn_state_dict(m);
+    var pos: i64 = 0;
+    var i: i64 = 0;
+    while i < sd_len(&sd) {
+        if sd.kinds.get(i) == NN_PARAM {
+            var k: i64 = sd.at.get(i);
+            while k < sd.at.get(i + 1) {
+                if pos >= p.len() {
+                    panic("nn: the parameter vector has " + int_to_str(p.len()) + " values, the module more");
+                }
+                sd.data.set(k, p.get(pos));
+                pos = pos + 1;
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if pos != p.len() {
+        panic("nn: the parameter vector has " + int_to_str(p.len()) + " values, the module " + int_to_str(pos));
+    }
+    m.load("", &sd);
+}
+
+/// The names of the parameters, in order (torch's named_parameters).
+pub fn nn_named_parameters<M: Module>(m: &M) -> Vec<str> {
+    val sd: StateDict = nn_state_dict(m);
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < sd_len(&sd) {
+        if sd.kinds.get(i) == NN_PARAM {
+            out.push(sd.names.get(i));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The names of the buffers, in order (torch's named_buffers).
+pub fn nn_named_buffers<M: Module>(m: &M) -> Vec<str> {
+    val sd: StateDict = nn_state_dict(m);
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < sd_len(&sd) {
+        if sd.kinds.get(i) != NN_PARAM {
+            out.push(sd.names.get(i));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The number of parameter values.
+pub fn nn_num_parameters<M: Module>(m: &M) -> i64 {
+    return nn_parameters(m).len();
+}
+
+/// Where the parameter `name` starts in nn_parameters (-1 when the module
+/// has no such parameter): for optim_add_group.
+pub fn nn_param_offset<M: Module>(m: &M, name: str) -> i64 {
+    val sd: StateDict = nn_state_dict(m);
+    var pos: i64 = 0;
+    var i: i64 = 0;
+    while i < sd_len(&sd) {
+        if sd.kinds.get(i) == NN_PARAM {
+            if sd.names.get(i) == name {
+                return pos;
+            }
+            pos = pos + sd_numel(&sd, i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}

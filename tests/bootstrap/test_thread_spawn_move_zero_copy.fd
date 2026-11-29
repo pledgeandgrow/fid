@@ -1,0 +1,57 @@
+// EV6: the raw p_thread_spawn form isolates a Vec argument too. A deeply
+// unique value on its last use moves with no copy of its buffer; a shared
+// buffer is copied whole. The thread compares only word 0 of the Vec header
+// (its data pointer), never the data through a stale owner.
+//
+// Expected output:
+// raw unique zero copy
+// raw shared copied
+fn rd(p: i64) -> i64 {
+    var x: i64 = 0;
+    unsafe {
+        var q: *mut i64 = p;
+        x = *q;
+    }
+    return x;
+}
+
+fn same_data(v: Vec<i64>, before: i64) -> i64 {
+    var p: i64 = 0;
+    unsafe {
+        p = v as i64;
+    }
+    if rd(p) == before {
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    var before: i64 = 0;
+    unsafe {
+        before = rd(v as i64);
+    }
+    val t = p_thread_spawn("same_data", 2, v, before);
+    if p_future_poll(t) == 1 {
+        println("raw unique zero copy");
+    } else {
+        println("raw unique copied");
+    }
+    var a: Vec<i64> = Vec::new();
+    a.push(7);
+    var b: Vec<i64> = a;
+    var shared_before: i64 = 0;
+    unsafe {
+        shared_before = rd(b as i64);
+    }
+    val t2 = p_thread_spawn("same_data", 2, b, shared_before);
+    a.push(9);
+    if p_future_poll(t2) == 1 {
+        println("raw shared zero copy");
+    } else {
+        println("raw shared copied");
+    }
+    return 0;
+}

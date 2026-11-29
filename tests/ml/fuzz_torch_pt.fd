@@ -1,0 +1,69 @@
+// The fuzz driver of stdlib/torch_pt.fd (aiml-roadmap AI34), run by
+// tests/ml/fuzz_torch_pt.py:
+//
+//   fuzz_torch_pt <list file> <first index>
+//
+// The list file holds one input path per line. For each input from
+// <first index> on, the driver prints `BEGIN <i>`, reads the file (its first
+// byte says what the rest is: `P` a raw pickle for pt_unpickle, `Z` a
+// torch zip for pt_parse), loads it, and when it loads walks the whole value
+// (pt_value_text) and reads every tensor's values; then `END <i> ok` or
+// `END <i> refused`. A panic, a crash or a hang is a finding: the script
+// sees the last BEGIN without its END.
+use fs;
+use args;
+use torch_pt;
+
+// "" when the input loaded and was walked, else why it was refused.
+fn run_one(path: str) -> str {
+    val b: Vec<i64> = fs_read_bytes(path);
+    if b.len() == 0 {
+        return "cannot read " + path;
+    }
+    var rest: Vec<i64> = Vec::filled(b.len() - 1, 0);
+    var i: i64 = 1;
+    while i < b.len() {
+        rest.set(i - 1, b.get(i));
+        i = i + 1;
+    }
+    var f: PtFile = pt_unpickle(Vec::new());
+    if b.get(0) == 90 {
+        f = pt_parse(rest);
+    } else {
+        f = pt_unpickle(rest);
+    }
+    if !f.ok {
+        return f.err;
+    }
+    var order: Vec<i64> = Vec::new();
+    val t: str = pt_value_text(&f, f.root, &mut order);
+    var n: i64 = str_len(t);
+    var k: i64 = 0;
+    while k < f.tensors.len() {
+        val w: Vec<i64> = pt_tensor_words(&f, k);
+        n = n + w.len();
+        k = k + 1;
+    }
+    if n < 0 {
+        return "negative size";
+    }
+    return "";
+}
+
+fn main() -> i64 {
+    val lines: Vec<str> = fs_read_lines(args_get(1));
+    var i: i64 = str_parse_int(args_get(2));
+    while i < lines.len() && str_len(lines.get(i)) > 0 {
+        println("BEGIN " + int_to_str(i));
+        val why: str = run_one(lines.get(i));
+        if str_len(why) == 0 {
+            println("END " + int_to_str(i) + " ok");
+        } else {
+            println("REFUSED " + why);
+            println("END " + int_to_str(i) + " refused");
+        }
+        i = i + 1;
+    }
+    println("DONE");
+    return 0;
+}

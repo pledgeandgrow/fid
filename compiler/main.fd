@@ -53,6 +53,7 @@ use compiler::build_info;
 use compiler::ir_ser;
 use compiler::disasm;
 use compiler::pdb;
+use compiler::secrecy;
 // --- Global flag state ---------------------------------------------------
 // Parsed from --borrowck= and --timeout flags before command dispatch.
 // Fides does not support module-level mutable vars, so these are passed
@@ -393,6 +394,10 @@ pub fn main() -> i64 {
     }
     if command == "audit" {
         return cmd_audit(n, start);
+    }
+    // EV22: where personal data goes (a GDPR Article 30 record)
+    if command == "privacy-report" {
+        return cmd_privacy_report(n, start);
     }
     if command == "qualify" {
         return cmd_qualify(n, start);
@@ -925,10 +930,12 @@ fn aarch64_windows_error(target: str) -> str {
 // Android is the Linux kernel: the Linux runtime's system calls run there,
 // so an Android build is a static PIE (ET_DYN, no PT_INTERP: the kernel
 // maps it and _start relocates itself, TG14) over stdlib/linux_runtime.
-// FreeBSD and OpenBSD have no runtime yet (FreeBSD's system calls: target
-// roadmap XT43; OpenBSD takes system calls only from libc: XT53/XT55), so
-// their builds stop with an error; FID_IMAGE_ONLY=1 writes the image over
-// the Linux runtime anyway, to check its headers (it does not run there).
+// FreeBSD (XT43/XT49) runs the Linux runtime over its FreeBSD layer
+// (stdlib/linux_runtime/freebsd.fd: FreeBSD's system calls, carry-flag
+// errors and structures). OpenBSD has no runtime yet (it takes system calls
+// only from libc: XT53/XT55), so its builds stop with an error;
+// FID_IMAGE_ONLY=1 writes the image over the Linux runtime anyway, to check
+// its headers (it does not run there).
 
 /// XT44/XT54/XT64: the system of a branded ELF target ("freebsd",
 /// "openbsd", "android"), "" for any other target.
@@ -995,8 +1002,9 @@ fn nat_elf_target_error(target: str, os: str) -> str {
     if env_or_empty("FID_IMAGE_ONLY") == "1" {
         return "";
     }
+    // XT43/XT49: FreeBSD has its runtime (stdlib/linux_runtime/freebsd.fd)
     if os == "freebsd" {
-        return "Error: --target " + target + ": there is no FreeBSD runtime yet (target roadmap XT43: stdlib/linux_runtime/freebsd.fd, FreeBSD's system call numbers and its carry-flag errors); the ELF branding is done (XT44). Use `fid ccompile <file> --target " + target + "` (the C route, zig cc), or FID_IMAGE_ONLY=1 to write the branded image over the Linux runtime for checking its headers (it does not run on FreeBSD)";
+        return "";
     }
     return "Error: --target " + target + ": there is no OpenBSD runtime yet: OpenBSD takes system calls only from libc (pinsyscalls; static raw system calls are refused since 7.5), which needs the dynamic libc link of target roadmap XT53 and the runtime of XT55; the ELF notes are done (XT54). FID_IMAGE_ONLY=1 writes the image over the Linux runtime for checking its headers (it does not run on OpenBSD)";
 }
@@ -1806,6 +1814,52 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
 // Backends: C codegen (tcc), PE emitter. TODO: interpreter backend.
 /// The functions of `source` whose name starts with `prefix` and that take no
 /// arguments: `fn test_x()` or `pub fn test_x()`.
+/// Whether `f` carries `@<name>` (or `#[<name>]`).
+fn test_fn_has_ann(f: Func, name: str) -> bool {
+    var i: i64 = 0;
+    while i < f.annotations.len() {
+        if f.annotations.get(i).name == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// CN51: the tests of `source` marked `@should_panic`: each passes when it
+/// fails.
+fn test_fns_should_panic(source: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    match test_parse_funcs(source) {
+        ParseResultProgram::Ok(prog) => {
+            var pi: i64 = 0;
+            while pi < prog.funcs.len() {
+                val f: Func = prog.funcs.get(pi);
+                if test_fn_has_ann(f, "should_panic") {
+                    out.push(f.name);
+                }
+                pi = pi + 1;
+            }
+        }
+        ParseResultProgram::Err(_) => {
+        }
+    }
+    return out;
+}
+
+/// A test's verdict: exit code 0 passes, unless it is a @should_panic test,
+/// which passes when it does not exit 0.
+fn test_passed(code: i64, name: str, should_panic: Vec<str>) -> bool {
+    var i: i64 = 0;
+    while i < should_panic.len() {
+        if should_panic.get(i) == name {
+            return code != 0;
+        }
+        i = i + 1;
+    }
+    return code == 0;
+}
+
 fn test_fns(source: str, prefix: str) -> Vec<str> {
     var out: Vec<str> = Vec::new();
     // BG456: the program's own free functions, as the parser reads them:
@@ -1816,7 +1870,10 @@ fn test_fns(source: str, prefix: str) -> Vec<str> {
             var pi: i64 = 0;
             while pi < prog.funcs.len() {
                 val f: Func = prog.funcs.get(pi);
-                if str_starts_with(f.name, prefix) && f.params.len() == 0 && f.type_params.len() == 0 && f.line > 0 {
+                // CN51: `@test fn checks()` (or `#[test]`) is a test whatever
+                // its name; `@ignore` leaves a function out
+                val by_ann: bool = prefix == "test_" && test_fn_has_ann(f, "test");
+                if (str_starts_with(f.name, prefix) || by_ann) && f.params.len() == 0 && f.type_params.len() == 0 && f.line > 0 && !test_fn_has_ann(f, "ignore") {
                     out.push(f.name);
                 }
                 pi = pi + 1;
@@ -2934,11 +2991,12 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
     // unless --real-clock is given, the test's name ends in `_real_clock`,
     // or the variable is set already (that value is kept)
     var real_clock: bool = has_flag(n, start, "--real-clock");
+    val should_panic: Vec<str> = test_fns_should_panic(source);
     if jobs > 1 && tests.len() > 1 {
         // CT2: n at a time; each test's output, then its verdict, in order
         var codes: Vec<i64> = test_run_parallel(exe, tests, jobs, update_snaps, real_clock, row_filter);
         while i < tests.len() {
-            if codes.get(i) == 0 {
+            if test_passed(codes.get(i), tests.get(i), should_panic) {
                 print("ok    " + tests.get(i) + "\n");
             } else {
                 print("FAIL  " + tests.get(i) + "\n");
@@ -2949,7 +3007,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
     }
     while i < tests.len() {
         var run_cmd: str = test_env_prefix(update_snaps, test_fixed_clock(tests.get(i), real_clock), row_filter) + run;
-        if p_system(run_cmd + " " + tests.get(i) + " 1") == 0 {
+        if test_passed(p_system(run_cmd + " " + tests.get(i) + " 1"), tests.get(i), should_panic) {
             print("ok    " + tests.get(i) + "\n");
         } else {
             print("FAIL  " + tests.get(i) + "\n");
@@ -6230,13 +6288,16 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 // cl.exe: /O2 /Fe:output file.c
                 // TL5: with -g, /Zi for the compile and /DEBUG for the link
                 // (c_debug_clflags, as c_debug_cflags for gcc/clang)
-                cc_cmd = cc + " " + cl_opt + c_debug_clflags() + " /nologo /Fe:" + shell_word(output) + " " + shell_word(c_file);
+                // The object file goes beside the output (cl.exe writes it to the
+                // current directory otherwise: *.obj piled up at the repository root)
+                val cl_obj: str = " /Fo:" + shell_word(output + ".obj");
+                cc_cmd = cc + " " + cl_opt + c_debug_clflags() + " /nologo" + cl_obj + " /Fe:" + shell_word(output) + " " + shell_word(c_file);
                 if str_len(c_debug_clflags()) > 0 {
                     cc_cmd = cc_cmd + " /link /DEBUG";
                 }
                 // VF12 (R1): no time stamps in the objects or the PE
                 if repro_on() {
-                    cc_cmd = cc + " " + cl_opt + c_debug_clflags() + " /nologo /Brepro /Fe:" + shell_word(output) + " " + shell_word(c_file) + " /link /Brepro";
+                    cc_cmd = cc + " " + cl_opt + c_debug_clflags() + " /nologo /Brepro" + cl_obj + " /Fe:" + shell_word(output) + " " + shell_word(c_file) + " /link /Brepro";
                     if str_len(c_debug_clflags()) > 0 {
                         cc_cmd = cc_cmd + " /DEBUG";
                     }
@@ -6907,6 +6968,125 @@ fn audit_justification(lines: Vec<str>, at: i64) -> str {
         k = k - 1;
     }
     return "";
+}
+
+// --- privacy-report (EV22) --------------------------------------------------
+// `fid privacy-report <file.fd> [-o <file>]`: the program's data map from
+// its @sensitive (and @secret) declarations, as a GDPR Article 30 record:
+// the categories of personal data (fields, parameters, locals), and every
+// destination released personal data reaches (logs, files, network,
+// processes, database, memory), each with the function, the line, the
+// output and the release (privacy::release or a @declassify function).
+// The secrecy check collects both (compiler/secrecy.fd, EV22). A release
+// declares where its data may go with `@declassify(to = "network")`; data
+// sent elsewhere is a compile error. The status is 1 when the program does
+// not check, or when a flow goes to a destination no release declares.
+
+fn pr_field(rec: str, i: i64) -> str {
+    var parts: Vec<str> = str_split(rec, "\t");
+    if i < parts.len() {
+        return parts.get(i);
+    }
+    return "";
+}
+
+fn pr_pad(s: str, w: i64) -> str {
+    var out: str = s;
+    while str_len(out) < w {
+        out = out + " ";
+    }
+    return out;
+}
+
+fn cmd_privacy_report(n: i64, start: i64) -> i64 {
+    if start + 2 > n {
+        p_eprint_str("Usage: fid privacy-report <file.fd> [-o <file>]\n");
+        return 1;
+    }
+    var input: str = p_argv(start + 1);
+    var out_path: str = get_flag_value(n, start, "-o", "");
+    var source: str = c_file_read(input);
+    if str_len(source) == 0 {
+        p_eprint_str("Error: could not read file: " + input + "\n");
+        return 1;
+    }
+    g_sec_collect_flows = true;
+    var no_flows: Vec<str> = Vec::new();
+    g_sec_flows = no_flows;
+    var no_cats: Vec<str> = Vec::new();
+    g_sec_categories = no_cats;
+    match build_program_with_path_borrowck(source, OptStr::Some(input), "on") {
+        ResultProgram::Ok(_) => {
+        }
+        ResultProgram::Err(errs) => {
+            print_errors(errs);
+            g_sec_collect_flows = false;
+            return 1;
+        }
+    }
+    g_sec_collect_flows = false;
+    var r: str = "Record of processing activities (GDPR Article 30) for " + input + "\n";
+    r = r + "Written by fid privacy-report from the program's @sensitive and @secret declarations.\n\n";
+    r = r + "Categories of personal data (" + int_to_str(g_sec_categories.len()) + "):\n";
+    if g_sec_categories.len() == 0 {
+        r = r + "  none declared\n";
+    }
+    var ci: i64 = 0;
+    while ci < g_sec_categories.len() {
+        var c: str = g_sec_categories.get(ci);
+        r = r + "  " + pr_pad(pr_field(c, 0), 10) + " " + pr_pad(pr_field(c, 1), 10) + " " + pr_field(c, 2) + "\n";
+        ci = ci + 1;
+    }
+    r = r + "\nDestinations of released personal data (" + int_to_str(g_sec_flows.len()) + "):\n";
+    if g_sec_flows.len() == 0 {
+        r = r + "  none: no personal data leaves the program\n";
+    }
+    var undeclared: i64 = 0;
+    var dests: Vec<str> = Vec::new();
+    var fi: i64 = 0;
+    while fi < g_sec_flows.len() {
+        var f: str = g_sec_flows.get(fi);
+        var state: str = pr_field(f, 5);
+        if state != "declared" {
+            undeclared = undeclared + 1;
+        }
+        var parts: Vec<str> = str_split(pr_field(f, 0), ", ");
+        var pi: i64 = 0;
+        while pi < parts.len() {
+            if !str_vec_contains(dests, parts.get(pi)) {
+                dests.push(parts.get(pi));
+            }
+            pi = pi + 1;
+        }
+        r = r + "  " + pr_pad(pr_field(f, 0), 10) + " in '" + pr_field(f, 1) + "' (line " + pr_field(f, 2) + "): " + pr_field(f, 3) + ", released by " + pr_field(f, 4) + " -- " + state + "\n";
+        fi = fi + 1;
+    }
+    var dl: str = "";
+    var di: i64 = 0;
+    while di < dests.len() {
+        if di > 0 {
+            dl = dl + ", ";
+        }
+        dl = dl + dests.get(di);
+        di = di + 1;
+    }
+    if str_len(dl) == 0 {
+        dl = "none";
+    }
+    r = r + "\nRecipients (destination categories): " + dl + "\n";
+    if undeclared > 0 {
+        r = r + "\n" + int_to_str(undeclared) + " flow(s) go to a destination no release declares: declare it with @declassify(to = \"...\") on the release\n";
+    }
+    if str_len(out_path) > 0 {
+        p_file_write(out_path, r);
+        print("privacy-report: wrote " + out_path + "\n");
+    } else {
+        print(r);
+    }
+    if undeclared > 0 {
+        return 1;
+    }
+    return 0;
 }
 
 fn cmd_audit(n: i64, start: i64) -> i64 {
@@ -8867,7 +9047,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         } else if nat_bos == "android" {
             g_nat_elf_os_ver = android_api_level(target);
         }
-        if nat_bos != "android" {
+        if nat_bos == "freebsd" {
+            p_eprint_str("[build] Target: FreeBSD (machine layer, the Linux runtime over its FreeBSD layer)\n");
+        } else if nat_bos != "android" {
             p_eprint_str("[build] FID_IMAGE_ONLY=1: a " + nat_bos + " image over the Linux runtime, for its headers only (it does not run on " + nat_bos + ")\n");
         }
     }
@@ -8968,6 +9150,8 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         set_native_runtime("linux_runtime");
         g_native_rt_win = nat_win;
         g_native_rt_mac = nat_mac;
+        // XT43: FreeBSD's layer (stdlib/linux_runtime/freebsd.fd)
+        g_native_rt_fbsd = nat_bos == "freebsd";
         // XT77: the Mach-O's platform: iOS device (2) or simulator (7)
         // with its minimum version; 0 puts back macOS 11.0
         if nat_ios != 0 {
@@ -10694,6 +10878,7 @@ fn print_usage() {
     p_eprint_str("  fid check|emit|ccompile|dump-c <file.fd> --time  Per-stage timing table on stderr\n");
     p_eprint_str("  fid serve                            Long-lived checker: 'check <file.fd>' a line on stdin\n");
     p_eprint_str("  fid audit    <file.fd> [--stdlib] [--strict]  List the unsafe code it can reach\n");
+    p_eprint_str("  fid privacy-report <file.fd> [-o <file>]  Where its @sensitive data goes (GDPR Art. 30)\n");
     p_eprint_str("  fid qualify  <file.fd> [-o out.json]  Safety evidence: rules, their tests, the program's annotations\n");
     p_eprint_str("  fid sourcemap <file.fd>             Show IR-to-source mapping\n");
     p_eprint_str("  fid dump-mir <file.fd> [--target <t>] [--fn <name>]  Machine IR after allocation (stderr)\n");

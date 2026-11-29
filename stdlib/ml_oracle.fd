@@ -1,0 +1,444 @@
+// Fides ML oracle helpers (aiml-roadmap AI1; tests/ml/README.md)
+//
+// What every tests/ml/test_*.fd needs to check numbers against the oracle
+// files Python writes into tests/ml/oracle/: floats as 16 hex digits of
+// their IEEE-754 binary64 bits, reading an oracle file, the two kinds of
+// tolerance, and the report lines check.sh reads (`MISMATCH ...` for a
+// failing case, a last line `PASS <name> <n> cases` or `FAIL <name> <k> of
+// <n>`).
+//
+// Usage:
+//   use ml_oracle;
+//   fn main() -> i64 {
+//       var r: MlReport = mlo_report("tensor_add");
+//       val d: JsonDoc = mlo_load("tensor_add");
+//       val cases: Vec<i64> = mlo_cases(& d);
+//       ...
+//       mlo_check_bits(&mut r, mlo_id(& d, c), got, want_bits, & tol);
+//       ...
+//       return mlo_finish(& r);
+//   }
+//
+// Nothing here depends on tensor.fd or any other ML module, so a change of
+// those never breaks another test's helpers.
+
+module ml_oracle;
+use vec;
+use json;
+
+// ─── Hex floats ─────────────────────────────────────────────────────────
+
+// The value of one hex digit (either case); -1 for anything else.
+fn mlo_nibble(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55;
+    }
+    return -1;
+}
+
+/// The 64-bit pattern written as 16 hex digits (fewer digits are read as
+/// the low ones; a character that is not a hex digit panics).
+///
+/// Example:
+///   assert_eq(mlo_hex_to_bits("3ff0000000000000"), 4607182418800017408);
+///   assert_eq(mlo_hex_to_bits("ffffffffffffffff"), -1);
+pub fn mlo_hex_to_bits(h: str) -> i64 {
+    return mlo_hex_span(h, 0, str_len(h));
+}
+
+// The hex digits of s[start..end] as a 64-bit pattern (the digits are read
+// in place: an oracle's floats are not copied out of its text, which keeps
+// `fid run` fast enough).
+@wrapping
+fn mlo_hex_span(s: str, start: i64, end: i64) -> i64 {
+    var b: i64 = 0;
+    var i: i64 = start;
+    while i < end {
+        val c: i64 = str_byte_at(s, i);
+        var v: i64 = -1;
+        if c >= 48 && c <= 57 {
+            v = c - 48;
+        } else {
+            v = mlo_nibble(c);
+            if v < 0 {
+                panic("ml_oracle: not a hex float: " + str_slice(s, start, end));
+            }
+        }
+        b = (b << 4) | v;
+        i = i + 1;
+    }
+    return b;
+}
+
+/// A 64-bit pattern as 16 lowercase hex digits.
+///
+/// Example:
+///   assert_eq(mlo_bits_to_hex(4607182418800017408), "3ff0000000000000");
+///   assert_eq(mlo_bits_to_hex(-1), "ffffffffffffffff");
+@wrapping
+pub fn mlo_bits_to_hex(b: i64) -> str {
+    val digits: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var k: i64 = 60;
+    while k >= 0 {
+        val v: i64 = (b >> k) & 15;
+        sb.append_char(str_byte_at(digits, v));
+        k = k - 4;
+    }
+    return sb.to_str();
+}
+
+/// The f64 whose bits the 16 hex digits spell.
+///
+/// Example:
+///   assert(mlo_hex_to_f64("3ff8000000000000") == 1.5);
+pub fn mlo_hex_to_f64(h: str) -> f64 {
+    return p_f64_from_bits(mlo_hex_to_bits(h));
+}
+
+/// The 16 hex digits of an f64's bits.
+///
+/// Example:
+///   assert_eq(mlo_f64_to_hex(1.5), "3ff8000000000000");
+///   assert_eq(mlo_f64_to_hex(-0.0), "8000000000000000");
+pub fn mlo_f64_to_hex(x: f64) -> str {
+    return mlo_bits_to_hex(p_f64_to_bits(x));
+}
+
+/// Whether bits `b` are a NaN.
+pub fn mlo_bits_is_nan(b: i64) -> bool {
+    return (b & 0x7FF0000000000000) == 0x7FF0000000000000 && (b & 0x000FFFFFFFFFFFFF) != 0;
+}
+
+/// Whether bits `b` are +inf or -inf.
+pub fn mlo_bits_is_inf(b: i64) -> bool {
+    return (b & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000;
+}
+
+// ─── Oracle files ───────────────────────────────────────────────────────
+
+/// The path of an oracle file: tests/ml/oracle/<name>.json, relative to the
+/// repository root, or <dir>/<name>.json when the environment variable
+/// ML_ORACLE_DIR is set (a copy of the oracle, e.g. one with a value
+/// changed on purpose to see the check fail).
+pub fn mlo_path(name: str) -> str {
+    match env_var("ML_ORACLE_DIR") {
+        Option::Some(dir) => {
+            if str_len(dir) > 0 {
+                return dir + "/" + name + ".json";
+            }
+        }
+        Option::None => {
+        }
+    }
+    return "tests/ml/oracle/" + name + ".json";
+}
+
+/// Reads and indexes tests/ml/oracle/<name>.json. When the file is missing
+/// or not valid JSON it prints `ORACLE MISSING <path>` or `ORACLE INVALID
+/// <path>` and the result has `ok` false (mlo_cases is then empty).
+pub fn mlo_load(name: str) -> JsonDoc {
+    val path: str = mlo_path(name);
+    match read_file(path) {
+        Option::Some(text) => {
+            val d: JsonDoc = json_index(text);
+            if !d.ok {
+                print("ORACLE INVALID " + path + "\n");
+            }
+            return d;
+        }
+        Option::None => {
+        }
+    }
+    print("ORACLE MISSING " + path + "\n");
+    return json_index("");
+}
+
+/// mlo_load, and a failing case `<name>/oracle` in the report when the
+/// file is missing, invalid or has no case (so a test that reads several
+/// files cannot pass with one of them gone).
+pub fn mlo_open(r: &mut MlReport, name: str) -> JsonDoc {
+    val d: JsonDoc = mlo_load(name);
+    if !d.ok || mlo_cases(&d).len() == 0 {
+        mlo_bad(r, name + "/oracle", "no cases", mlo_path(name));
+    }
+    return d;
+}
+
+/// The nodes of the file's `cases` array (empty when there is none).
+pub fn mlo_cases(d: &JsonDoc) -> Vec<i64> {
+    return jd_children(d, jd_get(d, jd_root(d), "cases"));
+}
+
+/// A field of an object node; -1 when it is missing.
+pub fn mlo_field(d: &JsonDoc, node: i64, key: str) -> i64 {
+    return jd_get(d, node, key);
+}
+
+/// A case's `id`.
+pub fn mlo_id(d: &JsonDoc, c: i64) -> str {
+    return mlo_str_of(d, jd_get(d, c, "id"));
+}
+
+/// A hex string node as an f64.
+pub fn mlo_f64_of(d: &JsonDoc, node: i64) -> f64 {
+    return p_f64_from_bits(mlo_bits_of(d, node));
+}
+
+/// A hex string node as its 64-bit pattern (a node that is not a string
+/// panics).
+pub fn mlo_bits_of(d: &JsonDoc, node: i64) -> i64 {
+    if jd_kind(d, node) != JSON_STRING {
+        panic("ml_oracle: a hex float must be a JSON string: " + jd_raw(d, node));
+    }
+    return mlo_hex_span(d.text, d.start.get(node) + 1, d.end.get(node) - 1);
+}
+
+/// An array of hex strings as bit patterns.
+pub fn mlo_bits_list(d: &JsonDoc, node: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val kids: Vec<i64> = jd_children(d, node);
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(mlo_bits_of(d, kids.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// An array of ints (a shape, an index, integer data).
+pub fn mlo_int_list(d: &JsonDoc, node: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val kids: Vec<i64> = jd_children(d, node);
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(jd_int(d, kids.get(i), 0));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// An int node (0 when it is not a number).
+pub fn mlo_int_of(d: &JsonDoc, node: i64) -> i64 {
+    return jd_int(d, node, 0);
+}
+
+/// A string node, decoded ("" for anything else). Without a backslash the
+/// text between the quotes is the string, sliced without json_unescape.
+pub fn mlo_str_of(d: &JsonDoc, node: i64) -> str {
+    if jd_kind(d, node) != JSON_STRING {
+        return "";
+    }
+    val raw: str = jd_raw(d, node);
+    if str_contains(raw, "\\") {
+        return jd_str(d, node);
+    }
+    return str_slice(raw, 1, str_len(raw) - 1);
+}
+
+// ─── Tolerances ─────────────────────────────────────────────────────────
+
+/// MLO_EXACT: equal bits (any NaN matches any NaN). MLO_CLOSE:
+/// |got - want| <= max(abs, rel * |want|).
+pub const MLO_EXACT: i64 = 0;
+pub const MLO_CLOSE: i64 = 1;
+
+pub struct MlTol {
+    pub kind: i64,
+    pub rel: f64,
+    pub abs: f64,
+}
+
+pub fn mlo_tol_exact() -> MlTol {
+    return MlTol {
+        kind: MLO_EXACT, rel: 0.0, abs: 0.0
+    };
+}
+
+pub fn mlo_tol_close(rel: f64, abs: f64) -> MlTol {
+    return MlTol {
+        kind: MLO_CLOSE, rel: rel, abs: abs
+    };
+}
+
+// A `tolerance` object node as an MlTol (exact when it is missing).
+fn mlo_tol_node(d: &JsonDoc, t: i64) -> MlTol {
+    if t < 0 {
+        return mlo_tol_exact();
+    }
+    val kind: str = jd_str(d, jd_get(d, t, "kind"));
+    if str_equal(kind, "close") {
+        var rel: f64 = 0.0;
+        var abs: f64 = 0.0;
+        val rn: i64 = jd_get(d, t, "rel");
+        if rn >= 0 {
+            rel = mlo_f64_of(d, rn);
+        }
+        val an: i64 = jd_get(d, t, "abs");
+        if an >= 0 {
+            abs = mlo_f64_of(d, an);
+        }
+        return mlo_tol_close(rel, abs);
+    }
+    if !str_equal(kind, "exact") {
+        panic("ml_oracle: unknown tolerance kind: " + kind);
+    }
+    return mlo_tol_exact();
+}
+
+/// The tolerance of case `c`: its own `tolerance`, else the file's.
+pub fn mlo_tol(d: &JsonDoc, c: i64) -> MlTol {
+    val own: i64 = jd_get(d, c, "tolerance");
+    if own >= 0 {
+        return mlo_tol_node(d, own);
+    }
+    return mlo_tol_node(d, jd_get(d, jd_root(d), "tolerance"));
+}
+
+fn mlo_fabs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+/// Whether `got` is `want` within tolerance `t`.
+pub fn mlo_f64_ok(got: f64, want: f64, t: &MlTol) -> bool {
+    val gb: i64 = p_f64_to_bits(got);
+    val wb: i64 = p_f64_to_bits(want);
+    if mlo_bits_is_nan(gb) || mlo_bits_is_nan(wb) {
+        return mlo_bits_is_nan(gb) && mlo_bits_is_nan(wb);
+    }
+    if t.kind == MLO_EXACT {
+        return gb == wb;
+    }
+    if mlo_bits_is_inf(gb) || mlo_bits_is_inf(wb) {
+        return gb == wb;
+    }
+    val diff: f64 = mlo_fabs(got - want);
+    var bound: f64 = t.rel * mlo_fabs(want);
+    if t.abs > bound {
+        bound = t.abs;
+    }
+    return diff <= bound;
+}
+
+// ─── Report ─────────────────────────────────────────────────────────────
+
+pub struct MlReport {
+    pub name: str,
+    pub n: i64,
+    pub bad: i64,
+}
+
+/// A report for test `name` (the file name without test_ and .fd).
+pub fn mlo_report(name: str) -> MlReport {
+    return MlReport {
+        name: name, n: 0, bad: 0
+    };
+}
+
+/// A float as `<decimal> [<16 hex digits>]`.
+pub fn mlo_show(x: f64) -> str {
+    return float_to_str(x) + " [" + mlo_f64_to_hex(x) + "]";
+}
+
+/// Counts a passing case.
+pub fn mlo_ok(r: &mut MlReport) {
+    r.n = r.n + 1;
+}
+
+/// Counts a failing case and prints its MISMATCH line.
+pub fn mlo_bad(r: &mut MlReport, id: str, got: str, want: str) {
+    r.n = r.n + 1;
+    r.bad = r.bad + 1;
+    print("MISMATCH " + id + " got " + got + " want " + want + "\n");
+}
+
+/// One float case.
+pub fn mlo_check_f64(r: &mut MlReport, id: str, got: f64, want: f64, t: &MlTol) {
+    if mlo_f64_ok(got, want, t) {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, mlo_show(got), mlo_show(want));
+    }
+}
+
+/// One float case, the wanted value given as its bits.
+pub fn mlo_check_bits(r: &mut MlReport, id: str, got: f64, want_bits: i64, t: &MlTol) {
+    mlo_check_f64(r, id, got, p_f64_from_bits(want_bits), t);
+}
+
+/// One integer case.
+pub fn mlo_check_int(r: &mut MlReport, id: str, got: i64, want: i64) {
+    if got == want {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, int_to_str(got), int_to_str(want));
+    }
+}
+
+/// One string case.
+pub fn mlo_check_str(r: &mut MlReport, id: str, got: str, want: str) {
+    if str_equal(got, want) {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, json_string(got), json_string(want));
+    }
+}
+
+/// A list of ints as `[a, b, c]`.
+pub fn mlo_ints_text(v: Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("[");
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            sb.append_str(", ");
+        }
+        sb.append_str(int_to_str(v.get(i)));
+        i = i + 1;
+    }
+    sb.append_str("]");
+    return sb.to_str();
+}
+
+/// One case comparing two lists of ints (a shape).
+pub fn mlo_check_ints(r: &mut MlReport, id: str, got: Vec<i64>, want: Vec<i64>) {
+    var same: bool = got.len() == want.len();
+    var i: i64 = 0;
+    while same && i < got.len() {
+        if got.get(i) != want.get(i) {
+            same = false;
+        }
+        i = i + 1;
+    }
+    if same {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, mlo_ints_text(got), mlo_ints_text(want));
+    }
+}
+
+/// Prints the last line (`PASS <name> <n> cases` or `FAIL <name> <k> of
+/// <n>`) and returns main's result: 0 when every case passed, else 1. A
+/// test with no case at all fails (an empty or missing oracle).
+pub fn mlo_finish(r: &MlReport) -> i64 {
+    if r.bad == 0 && r.n > 0 {
+        print("PASS " + r.name + " " + int_to_str(r.n) + " cases\n");
+        return 0;
+    }
+    if r.n == 0 {
+        print("NO CASES\n");
+        print("FAIL " + r.name + " 0 of 0\n");
+        return 1;
+    }
+    print("FAIL " + r.name + " " + int_to_str(r.bad) + " of " + int_to_str(r.n) + "\n");
+    return 1;
+}

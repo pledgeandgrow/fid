@@ -1,0 +1,594 @@
+// stdlib/hf_hub.fd — files from the Hugging Face Hub (aiml-roadmap AI32)
+//
+//   use hf_hub;
+//   val r: HfFile = hf_download("gpt2", "config.json");
+//   if r.ok { println(fs_read_text(r.path)); } else { println(r.error + ": " + r.message); }
+//
+// hf_download(repo, file) and hf_download_rev(repo, file, revision) fetch
+// https://huggingface.co/<repo>/resolve/<revision>/<file> into a cache laid
+// out as huggingface_hub lays it out, under HF_HUB_CACHE, else
+// $HF_HOME/hub, else ~/.cache/huggingface/hub:
+//
+//   models--<org>--<name>/blobs/<etag>               the file's bytes
+//   models--<org>--<name>/blobs/<etag>.incomplete    a download under way
+//   models--<org>--<name>/snapshots/<commit>/<file>  a copy (not a link)
+//   models--<org>--<name>/refs/<revision>            the commit of a branch
+//
+// The cache is keyed by the file's etag (the git blob's SHA-1 for a plain
+// file, the SHA-256 for an LFS one: X-Linked-Etag), the snapshot by the
+// commit the Hub names (X-Repo-Commit). A file already in the snapshot of
+// the revision's commit is returned without any request (the cache is
+// trusted: delete the snapshot to fetch again). A finished download is
+// checked against its etag: SHA-256 for LFS files, the git blob SHA-1
+// ("blob <size>\0" + bytes) for the others; a mismatch is HfIntegrity and
+// the file is not kept.
+//
+// The download is a series of HTTP Range requests (FIDES_HF_CHUNK bytes
+// each, default 8 MiB), each part appended to blobs/<etag>.incomplete as it
+// arrives: a download that stops (a killed process, a lost connection)
+// resumes where the file ends, with `Range: bytes=<size>-`. Each request is
+// tried up to 4 times on a network error, a 5xx or a 429 (waiting 0.5, 1,
+// 2 s). HF_TOKEN, when set, is sent as `Authorization: Bearer <token>` to
+// huggingface.co (not to another host a redirect leads to).
+//
+// Errors are named (HfFile.error): HfUnauthorized (401, or 403: a gated or
+// private repository, or a bad token; the Hub also answers 401 for a
+// repository that does not exist when no token is sent), HfRepoNotFound,
+// HfRevisionNotFound, HfEntryNotFound (404, from the Hub's X-Error-Code),
+// HfNetwork (no answer), HfHttp (another status), HfIntegrity (the bytes do
+// not match the etag), HfCache (the cache cannot be written).
+//
+// Also: hf_config(repo) (config.json as a JsonDoc), hf_safetensors_index
+// (model.safetensors.index.json: its shard files and its tensor names).
+//
+// FIDES_HF_STOP_AFTER=<n> (for tests): the process exits (status 3) as soon
+// as n bytes of a download are on disk, leaving the .incomplete file as a
+// killed process would.
+//
+// Backends: ccompile and emit (TLS through tls.fd: Schannel on Windows,
+// OpenSSL elsewhere). `fid run` has no sockets.
+//
+// Windows paths: the layout is deep, and the C runtime's file functions stop
+// at MAX_PATH (260 characters; 248 for a folder). A snapshot file past 240
+// characters is named with the `\\?\` prefix (hf_os_path), which `fid emit`
+// builds accept; with `fid ccompile` keep HF_HOME short (the default,
+// %USERPROFILE%\.cache\huggingface, is).
+
+module hf_hub;
+use http;
+use tls;
+use fs;
+use json;
+use crypto;
+use kdf;
+use process;
+use task;
+
+pub const HF_ERR_UNAUTHORIZED: str = "HfUnauthorized";
+pub const HF_ERR_REPO_NOT_FOUND: str = "HfRepoNotFound";
+pub const HF_ERR_REVISION_NOT_FOUND: str = "HfRevisionNotFound";
+pub const HF_ERR_ENTRY_NOT_FOUND: str = "HfEntryNotFound";
+pub const HF_ERR_NETWORK: str = "HfNetwork";
+pub const HF_ERR_HTTP: str = "HfHttp";
+pub const HF_ERR_INTEGRITY: str = "HfIntegrity";
+pub const HF_ERR_CACHE: str = "HfCache";
+pub const HF_ENDPOINT: str = "https://huggingface.co";
+
+/// What a download gave. ok: `path` is the file in the snapshot. Else
+/// `error` names the failure (HF_ERR_*), `status` the HTTP status (0: none)
+/// and `message` says more. `requests`: HTTP requests this call made (0:
+/// from the cache); `resumed_from`: bytes already on disk when it began.
+pub struct HfFile {
+    pub ok: bool,
+    pub path: str,
+    pub error: str,
+    pub status: i64,
+    pub message: str,
+    pub etag: str,
+    pub commit: str,
+    pub size: i64,
+    pub requests: i64,
+    pub resumed_from: i64,
+}
+
+fn hf_fail(error: str, status: i64, message: str, requests: i64) -> HfFile {
+    return HfFile { ok: false, path: "", error: error, status: status, message: message, etag: "", commit: "", size: 0, requests: requests, resumed_from: 0 };
+}
+
+// ─── Paths ──────────────────────────────────────────────────────────────
+
+fn hf_env(name: str) -> str {
+    match env_var(name) {
+        Option::Some(v) => {
+            return v;
+        }
+        Option::None => {
+        }
+    }
+    return "";
+}
+
+/// The hub cache folder.
+pub fn hf_cache_dir() -> str {
+    val hub: str = hf_env("HF_HUB_CACHE");
+    if str_len(hub) > 0 {
+        return hub;
+    }
+    val home: str = hf_env("HF_HOME");
+    if str_len(home) > 0 {
+        return home + "/hub";
+    }
+    var user: str = hf_env("USERPROFILE");
+    if str_len(user) == 0 {
+        user = hf_env("HOME");
+    }
+    return user + "/.cache/huggingface/hub";
+}
+
+/// The cache folder of a repository: models--<org>--<name>.
+pub fn hf_repo_dir(repo: str) -> str {
+    return hf_cache_dir() + "/models--" + str_replace(repo, "/", "--");
+}
+
+fn hf_is_commit(rev: str) -> bool {
+    if str_len(rev) != 40 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < 40 {
+        val c: i64 = str_byte_at(rev, i);
+        if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// A path the Windows file functions take past MAX_PATH (260): an absolute
+/// drive path longer than 240 characters gets the `\\?\` prefix and
+/// backslashes. Other paths are returned as they are.
+pub fn hf_os_path(p: str) -> str {
+    if str_len(p) > 240 && str_len(p) > 2 && str_byte_at(p, 1) == 58 {
+        return "\\\\?\\" + str_replace(p, "/", "\\");
+    }
+    return p;
+}
+
+/// The cached file of (repo, revision, file) without any request, or "".
+pub fn hf_cached(repo: str, file: str, revision: str) -> str {
+    val dir: str = hf_repo_dir(repo);
+    var commit: str = revision;
+    if !hf_is_commit(revision) {
+        commit = str_trim(fs_read_text(dir + "/refs/" + revision));
+    }
+    if str_len(commit) == 0 {
+        return "";
+    }
+    val p: str = hf_os_path(dir + "/snapshots/" + commit + "/" + file);
+    if fs_is_file(p) {
+        return p;
+    }
+    return "";
+}
+
+// ─── HTTP ───────────────────────────────────────────────────────────────
+
+fn hf_no_accept(fd: i64) -> i64 {
+    return 0;
+}
+
+fn hf_hooks() {
+    http_set_tls(tls_session_recv, tls_session_send, tls_session_close, hf_no_accept);
+}
+
+struct HfUrl {
+    scheme: str,
+    host: str,
+    port: i64,
+    path: str,
+}
+
+fn hf_url(url: str) -> HfUrl {
+    var rest: str = url;
+    var scheme: str = "https";
+    val mark: i64 = str_find(url, "://");
+    if mark >= 0 {
+        scheme = str_to_lower(str_slice(url, 0, mark));
+        rest = str_slice(url, mark + 3, str_len(url));
+    }
+    var path: str = "/";
+    val slash: i64 = str_find(rest, "/");
+    if slash >= 0 {
+        path = str_slice(rest, slash, str_len(rest));
+        rest = str_slice(rest, 0, slash);
+    }
+    var port: i64 = 443;
+    if scheme == "http" {
+        port = 80;
+    }
+    val colon: i64 = str_find(rest, ":");
+    if colon >= 0 {
+        port = str_parse_int(str_slice(rest, colon + 1, str_len(rest)));
+        rest = str_slice(rest, 0, colon);
+    }
+    return HfUrl { scheme: scheme, host: rest, port: port, path: path };
+}
+
+/// One response: status 0 when there was none (`error` says why).
+pub struct HfResp {
+    pub status: i64,
+    pub head: HttpRequest,
+    pub body: str,
+    pub error: str,
+    pub url: str,
+}
+
+// One GET of `url` with `headers` ("Name: value\r\n" each).
+fn hf_get_once(url: str, headers: str) -> HfResp {
+    val u: HfUrl = hf_url(url);
+    val fd: i64 = p_co_connect(u.host, u.port);
+    if fd < 0 {
+        return HfResp { status: 0, head: http_parse_head(""), body: "", error: "cannot connect to " + u.host, url: url };
+    }
+    var session: i64 = 0;
+    if u.scheme == "https" {
+        hf_hooks();
+        session = tls_client(fd, u.host);
+        if session == 0 {
+            p_socket_close(fd);
+            return HfResp { status: 0, head: http_parse_head(""), body: "", error: "TLS handshake failed with " + u.host, url: url };
+        }
+    }
+    val c: i64 = http_conn_new(fd, session);
+    val request: str = "GET " + u.path + " HTTP/1.1\r\nHost: " + u.host + "\r\nUser-Agent: fides-hf-hub/1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n" + headers + "\r\n";
+    if !http_conn_write(c, request) {
+        http_conn_close(c);
+        return HfResp { status: 0, head: http_parse_head(""), body: "", error: "cannot send to " + u.host, url: url };
+    }
+    val msg: HttpRequest = http_read_message(c, 60000, true);
+    http_conn_close(c);
+    if msg.method == "" {
+        return HfResp { status: 0, head: http_parse_head(""), body: "", error: "no answer from " + u.host, url: url };
+    }
+    return HfResp { status: str_parse_int(msg.target), head: msg, body: msg.body, error: "", url: url };
+}
+
+fn hf_auth_header(url: str) -> str {
+    val tok: str = hf_env("HF_TOKEN");
+    if str_len(tok) == 0 {
+        return "";
+    }
+    // only to the Hub itself
+    val h: str = hf_url(url).host;
+    if h == "huggingface.co" || str_ends_with(h, ".huggingface.co") {
+        return "Authorization: Bearer " + tok + "\r\n";
+    }
+    return "";
+}
+
+/// A GET that follows up to 5 redirects; `first` is the first response's
+/// head (the Hub's metadata: X-Repo-Commit, X-Linked-Etag) when it was a
+/// redirect. Retries a network error, 5xx and 429 up to 4 times.
+struct HfGet {
+    resp: HfResp,
+    first: HttpRequest,
+    requests: i64,
+}
+
+fn hf_get(url: str, extra: str) -> HfGet {
+    var target: str = url;
+    var hops: i64 = 0;
+    var requests: i64 = 0;
+    var first: HttpRequest = http_parse_head("");
+    while true {
+        var attempt: i64 = 0;
+        var r: HfResp = hf_get_once(target, extra + hf_auth_header(target));
+        requests = requests + 1;
+        while (r.status == 0 || r.status >= 500 || r.status == 429) && attempt < 3 {
+            task_sleep(500 * (1 << attempt));
+            attempt = attempt + 1;
+            r = hf_get_once(target, extra + hf_auth_header(target));
+            requests = requests + 1;
+        }
+        if hops == 0 {
+            first = r.head;
+        }
+        val moved: bool = r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308;
+        val next: str = http_header(r.head, "location");
+        if !moved || next == "" || hops >= 5 {
+            return HfGet { resp: r, first: first, requests: requests };
+        }
+        if str_contains(next, "://") {
+            target = next;
+        } else {
+            val u: HfUrl = hf_url(target);
+            target = u.scheme + "://" + u.host + ":" + int_to_str(u.port) + next;
+        }
+        hops = hops + 1;
+    }
+    return HfGet { resp: hf_get_once(url, extra), first: first, requests: requests };
+}
+
+// The named error of a failed answer.
+fn hf_error_of(r: &HfResp, requests: i64) -> HfFile {
+    if r.status == 0 {
+        return hf_fail(HF_ERR_NETWORK, 0, r.error, requests);
+    }
+    val code: str = http_header(r.head, "x-error-code");
+    val msg: str = http_header(r.head, "x-error-message");
+    if code == "RepoNotFound" {
+        return hf_fail(HF_ERR_REPO_NOT_FOUND, r.status, "repository not found (or private: set HF_TOKEN): " + msg, requests);
+    }
+    if code == "RevisionNotFound" {
+        return hf_fail(HF_ERR_REVISION_NOT_FOUND, r.status, "revision not found: " + msg, requests);
+    }
+    if code == "EntryNotFound" || r.status == 404 {
+        return hf_fail(HF_ERR_ENTRY_NOT_FOUND, r.status, "file not found in the repository: " + msg, requests);
+    }
+    if r.status == 401 || r.status == 403 {
+        return hf_fail(HF_ERR_UNAUTHORIZED, r.status, "not authorized (a private, gated or missing repository, or a bad HF_TOKEN): " + msg, requests);
+    }
+    return hf_fail(HF_ERR_HTTP, r.status, "HTTP " + int_to_str(r.status) + " from " + r.url, requests);
+}
+
+fn hf_unquote(etag: str) -> str {
+    var e: str = str_trim(etag);
+    if str_starts_with(e, "W/") {
+        e = str_slice(e, 2, str_len(e));
+    }
+    if str_len(e) >= 2 && str_byte_at(e, 0) == 34 && str_byte_at(e, str_len(e) - 1) == 34 {
+        e = str_slice(e, 1, str_len(e) - 1);
+    }
+    return e;
+}
+
+// The total size from "bytes a-b/total", -1 when absent.
+fn hf_range_total(cr: str) -> i64 {
+    val slash: i64 = str_find(cr, "/");
+    if slash < 0 {
+        return -1;
+    }
+    val t: str = str_trim(str_slice(cr, slash + 1, str_len(cr)));
+    if t == "*" || str_len(t) == 0 {
+        return -1;
+    }
+    return str_parse_int(t);
+}
+
+fn hf_hex(b: Vec<i64>) -> str {
+    return crypto_sha256_hex(b);
+}
+
+// Do the file's bytes match its etag (SHA-256 of an LFS file, git blob
+// SHA-1 of a plain one)? An etag of another form is not checked.
+fn hf_verify(path: str, etag: str) -> bool {
+    val bytes: Vec<i64> = fs_read_bytes(path);
+    if str_len(etag) == 64 {
+        return hf_hex(crypto_sha256_bytes(bytes)) == etag;
+    }
+    if str_len(etag) == 40 {
+        var blob: Vec<i64> = str_bytes("blob " + int_to_str(bytes.len()));
+        blob.push(0);
+        var i: i64 = 0;
+        while i < bytes.len() {
+            blob.push(bytes.get(i));
+            i = i + 1;
+        }
+        return hf_hex(kdf_sha1(blob)) == etag;
+    }
+    return true;
+}
+
+fn hf_chunk() -> i64 {
+    val s: str = hf_env("FIDES_HF_CHUNK");
+    if str_len(s) > 0 {
+        val n: i64 = str_parse_int(s);
+        if n > 0 {
+            return n;
+        }
+    }
+    return 8388608;
+}
+
+fn hf_stop_after() -> i64 {
+    val s: str = hf_env("FIDES_HF_STOP_AFTER");
+    if str_len(s) > 0 {
+        return str_parse_int(s);
+    }
+    return -1;
+}
+
+/// hf_download_rev on the "main" branch.
+pub fn hf_download(repo: str, file: str) -> HfFile {
+    return hf_download_rev(repo, file, "main");
+}
+
+/// Download `file` of model repository `repo` at `revision` (a branch, a
+/// tag or a 40-hex commit) into the cache, or take it from there.
+pub fn hf_download_rev(repo: str, file: str, revision: str) -> HfFile {
+    val cached: str = hf_cached(repo, file, revision);
+    if str_len(cached) > 0 {
+        return HfFile { ok: true, path: cached, error: "", status: 0, message: "from the cache", etag: "", commit: "", size: fs_file_size(cached), requests: 0, resumed_from: 0 };
+    }
+    val url: str = HF_ENDPOINT + "/" + repo + "/resolve/" + revision + "/" + file;
+    val dir: str = hf_repo_dir(repo);
+    val chunk: i64 = hf_chunk();
+    // the first part: the metadata and the first bytes
+    val g: HfGet = hf_get(url, "Range: bytes=0-" + int_to_str(chunk - 1) + "\r\n");
+    var requests: i64 = g.requests;
+    val r: HfResp = g.resp;
+    if r.status != 200 && r.status != 206 {
+        return hf_error_of(&r, requests);
+    }
+    var commit: str = http_header(g.first, "x-repo-commit");
+    if str_len(commit) == 0 {
+        commit = http_header(r.head, "x-repo-commit");
+    }
+    var etag: str = hf_unquote(http_header(g.first, "x-linked-etag"));
+    if str_len(etag) == 0 {
+        etag = hf_unquote(http_header(r.head, "x-linked-etag"));
+    }
+    if str_len(etag) == 0 {
+        etag = hf_unquote(http_header(r.head, "etag"));
+    }
+    if str_len(commit) == 0 || str_len(etag) == 0 {
+        return hf_fail(HF_ERR_HTTP, r.status, "the answer names no commit or etag (not the Hub?)", requests);
+    }
+    var total: i64 = str_len(r.body);
+    if r.status == 206 {
+        total = hf_range_total(http_header(r.head, "content-range"));
+    }
+    var snap_dir: str = dir + "/snapshots/" + commit;
+    if str_find(file, "/") >= 0 {
+        snap_dir = snap_dir + "/" + str_slice(file, 0, str_rfind(file, "/"));
+    }
+    if !fs_mkdir_all(dir + "/blobs") || !fs_mkdir_all(snap_dir) || !fs_mkdir_all(dir + "/refs") {
+        return hf_fail(HF_ERR_CACHE, 0, "cannot make the cache folders under " + dir, requests);
+    }
+    val blob: str = dir + "/blobs/" + etag;
+    val part: str = blob + ".incomplete";
+    var resumed: i64 = 0;
+    if !fs_is_file(blob) {
+        var have: i64 = fs_file_size(part);
+        if have < 0 {
+            have = 0;
+        }
+        resumed = have;
+        if have > total {
+            fs_delete(part);
+            have = 0;
+            resumed = 0;
+        }
+        if have == 0 {
+            // the first part is already here
+            fs_write_text(part, r.body);
+            have = str_len(r.body);
+            hf_maybe_stop(have);
+        }
+        val stop: i64 = hf_stop_after();
+        while have < total {
+            var end: i64 = have + chunk - 1;
+            if end >= total {
+                end = total - 1;
+            }
+            val gp: HfGet = hf_get(url, "Range: bytes=" + int_to_str(have) + "-" + int_to_str(end) + "\r\n");
+            requests = requests + gp.requests;
+            val rp: HfResp = gp.resp;
+            if rp.status == 200 {
+                // the server sent the whole file: start again from it
+                fs_write_text(part, rp.body);
+                have = str_len(rp.body);
+            } else if rp.status == 206 {
+                if !fs_append_text(part, rp.body) {
+                    return hf_fail(HF_ERR_CACHE, 0, "cannot write " + part, requests);
+                }
+                have = have + str_len(rp.body);
+            } else {
+                return hf_error_of(&rp, requests);
+            }
+            if stop >= 0 && have >= stop {
+                hf_maybe_stop(have);
+            }
+        }
+        if fs_file_size(part) != total {
+            return hf_fail(HF_ERR_INTEGRITY, 0, "downloaded " + int_to_str(fs_file_size(part)) + " bytes, the Hub said " + int_to_str(total), requests);
+        }
+        if !hf_verify(part, etag) {
+            fs_delete(part);
+            return hf_fail(HF_ERR_INTEGRITY, 0, "the bytes do not match the etag " + etag, requests);
+        }
+        if !fs_rename(part, blob) {
+            return hf_fail(HF_ERR_CACHE, 0, "cannot move " + part + " to " + blob, requests);
+        }
+    }
+    val snap: str = hf_os_path(dir + "/snapshots/" + commit + "/" + file);
+    if fs_copy_file(blob, snap) < 0 {
+        return hf_fail(HF_ERR_CACHE, 0, "cannot copy the blob to " + snap, requests);
+    }
+    if !hf_is_commit(revision) {
+        fs_write_text(dir + "/refs/" + revision, commit);
+    }
+    return HfFile { ok: true, path: snap, error: "", status: r.status, message: "downloaded", etag: etag, commit: commit, size: total, requests: requests, resumed_from: resumed };
+}
+
+fn hf_maybe_stop(have: i64) {
+    val stop: i64 = hf_stop_after();
+    if stop >= 0 && have >= stop {
+        print("FIDES_HF_STOP_AFTER: stopping with " + int_to_str(have) + " bytes on disk\n");
+        process_exit(3);
+    }
+}
+
+// ─── config.json and safetensors indexes ────────────────────────────────
+
+/// config.json of a repository (main) as a JsonDoc; `ok` false when it
+/// could not be had (hf_download's error is lost: call it to see why).
+pub fn hf_config(repo: str) -> JsonDoc {
+    val f: HfFile = hf_download(repo, "config.json");
+    if !f.ok {
+        return json_index("");
+    }
+    return json_index(fs_read_text(f.path));
+}
+
+/// What model.safetensors.index.json says: the shard files (each once, in
+/// the order they first appear in weight_map), the tensor names and each
+/// one's shard, and metadata.total_size (-1 when absent).
+pub struct HfShardIndex {
+    pub ok: bool,
+    pub error: str,
+    pub files: Vec<str>,
+    pub tensors: Vec<str>,
+    pub tensor_file: Vec<str>,
+    pub total_size: i64,
+}
+
+/// Read a safetensors index from its text.
+pub fn hf_parse_safetensors_index(text: str) -> HfShardIndex {
+    var x: HfShardIndex = HfShardIndex { ok: false, error: "", files: Vec::new(), tensors: Vec::new(), tensor_file: Vec::new(), total_size: -1 };
+    val d: JsonDoc = json_index(text);
+    if !d.ok {
+        x.error = "not JSON";
+        return x;
+    }
+    val root: i64 = jd_root(&d);
+    val wm: i64 = jd_get(&d, root, "weight_map");
+    if jd_kind(&d, wm) != JSON_OBJECT {
+        x.error = "no weight_map object";
+        return x;
+    }
+    x.total_size = jd_int(&d, jd_path(&d, root, "metadata.total_size"), -1);
+    var i: i64 = 0;
+    while i < jd_len(&d, wm) {
+        val name: str = jd_key(&d, wm, i);
+        val file: str = jd_str(&d, jd_member(&d, wm, i));
+        x.tensors.push(name);
+        x.tensor_file.push(file);
+        var seen: bool = false;
+        var k: i64 = 0;
+        while k < x.files.len() {
+            if x.files.get(k) == file {
+                seen = true;
+            }
+            k = k + 1;
+        }
+        if !seen {
+            x.files.push(file);
+        }
+        i = i + 1;
+    }
+    x.ok = true;
+    return x;
+}
+
+/// model.safetensors.index.json of a repository at `revision`, parsed.
+pub fn hf_safetensors_index(repo: str, revision: str) -> HfShardIndex {
+    val f: HfFile = hf_download_rev(repo, "model.safetensors.index.json", revision);
+    if !f.ok {
+        var x: HfShardIndex = hf_parse_safetensors_index("");
+        x.error = f.error + ": " + f.message;
+        return x;
+    }
+    return hf_parse_safetensors_index(fs_read_text(f.path));
+}

@@ -1,0 +1,92 @@
+// AI70: `no_grad { .. }` and `@no_grad fn` switch autograd recording off:
+// inside them the tensor operations add nothing to the tape (counted with
+// p_ag_tape_len), the gradients after backward are those of the recorded
+// part alone, and recording comes back after the block, after the function
+// returns (also through an early return) and when blocks nest. The loss is
+// the last operation recorded (backward starts from the tape's end).
+// Expected output:
+// recorded ops add entries: true
+// no_grad block adds none: true
+// @no_grad fn adds none: true
+// early return and nested blocks add none: true
+// recording comes back after them: true
+// grad is the relu mask: 1 0 1 0
+// no_grad result is still computed: 8
+// @no_grad fn result: 12
+
+use tensor;
+
+fn vec2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn yes(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+@no_grad
+fn untracked_loss(x: Tensor) -> f64 {
+    val y = scale(x, 3.0);
+    val z = relu(y);
+    return sum(z);
+}
+
+fn early(x: Tensor, stop: bool) -> f64 {
+    no_grad {
+        val y = relu(x);
+        if stop {
+            return sum(y);
+        }
+    }
+    return 0.0;
+}
+
+fn main() -> i64 {
+    val x = zeros(vec2(2, 2));
+    set(x, vec2(0, 0), 1.0);
+    set(x, vec2(0, 1), 0.0 - 2.0);
+    set(x, vec2(1, 0), 3.0);
+    set(x, vec2(1, 1), 0.0 - 4.0);
+    var kept: f64 = 0.0;
+    var untracked: f64 = 0.0;
+    grad(x) {
+        val t0 = p_ag_tape_len();
+        val h = relu(x);
+        val t1 = p_ag_tape_len();
+        println("recorded ops add entries: " + yes(t1 > t0));
+        no_grad {
+            val a = scale(x, 2.0);
+            val b = relu(a);
+            kept = sum(b);
+        }
+        val t2 = p_ag_tape_len();
+        println("no_grad block adds none: " + yes(t2 == t1));
+        untracked = untracked_loss(x);
+        val t3 = p_ag_tape_len();
+        println("@no_grad fn adds none: " + yes(t3 == t2));
+        val e = early(x, true);
+        no_grad {
+            no_grad {
+                val c = relu(x);
+            }
+            val d = relu(x);
+        }
+        val t4 = p_ag_tape_len();
+        println("early return and nested blocks add none: " + yes(t4 == t3));
+        val loss = sum(h);
+        val t5 = p_ag_tape_len();
+        println("recording comes back after them: " + yes(t5 > t4));
+        backward(loss);
+    }
+    val g = p_grad_get(x);
+    println("grad is the relu mask: " + int_to_str(get(g, vec2(0, 0)) as i64) + " " + int_to_str(get(g, vec2(0, 1)) as i64) + " " + int_to_str(get(g, vec2(1, 0)) as i64) + " " + int_to_str(get(g, vec2(1, 1)) as i64));
+    println("no_grad result is still computed: " + int_to_str(kept as i64));
+    println("@no_grad fn result: " + int_to_str(untracked as i64));
+    return 0;
+}

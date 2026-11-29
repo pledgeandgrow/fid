@@ -9448,3 +9448,67 @@ Same rules as the first run:
       Verified Nov 28 with a compiler built from the Nov 27 night tree: its
       tests pass on run, ccompile, emit and --nat (the backends a test names,
       where it names them).
+
+## Found by the Nov 28 ML batch (AI1, AI11, AI25/26, AI56, AI72-75, AI80/81)
+
+Found while writing stdlib modules against the tests/ml oracles, with a fid
+built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
+
+- [~] BG491. **The interpreter loses a Vec field on a whole-struct
+      assignment** (compiler/interp.fd). After `s.a = Vec::filled(3, 1.0)`,
+      `s = t` (t a struct of two 3-element Vecs) leaves `s.a` empty on
+      `fid run`: "s.a.len 0 s.b.len 3"; ccompile and emit print 3 3.
+      `struct Two { a: Vec<f64>, b: Vec<f64> }`, `var s: Two = Two { a:
+      Vec::new(), b: Vec::new() }; s.a = Vec::filled(3, 1.0); val t: Two =
+      Two { a: Vec::filled(3, 2.0), b: Vec::filled(3, 3.0) }; s = t;`.
+      tests/ml/test_optim_state.fd fails on run for it (tests/ml/xfail.txt).
+      Nov 28, stopped by request before verification: fix written
+      (compiler/interp.fd Interpreter_copy_opaque_range: a struct copy carries
+      its side-table slots, in the three struct paths of Store and in
+      StructCopy) and tests/bootstrap/test_bg491_struct_assign_vec_field.fd.
+      Not run by the parent; the compiler changes are not in any built fid
+      (the tree type-checks: `check compiler/main.fd` no errors).
+- [~] BG492. **A module-qualified call takes a local of the same name**:
+      `tensor::shape(t)` with a local `var shape: Vec<i64>` in scope calls
+      the local: `fid run` panics "Unknown function in CallPtr: ''", the
+      emit build crashes (Invalid memory access), the ccompile build exits
+      127 with no output. Renaming the local makes it right. A qualified
+      name should never resolve to a local.
+      Nov 28, stopped by request before verification: fix written (lower.fd: a
+      local whose type cannot be called, lw_type_is_callable, no longer takes
+      a call of a function of its name) and
+      tests/bootstrap/test_bg492_qualified_call_local_shadow.fd. Not run by
+      the parent; the compiler changes are not in any built fid (the tree
+      type-checks: `check compiler/main.fd` no errors).
+- [~] BG493. **Raw builtins without a declared type are typed i64 where
+      their value is an f64**: `p_f64_from_bits(b)` used directly as an
+      operand of `>` / `<` or bound by `var m = p_f64_from_bits(..)` is an
+      i64 to the type checker (E079 "cannot compare f64 with i64"), as is
+      `p_tensor_get(t, idx)` (tests/bootstrap/test_autodiff_grad.fd and
+      test_ml_full.fd compared it with 1.0 and stopped compiling; they now
+      call tensor.fd's typed `get`). In arithmetic (`2.0 * p_f64_from_bits(..)`)
+      the type is right. The builtin table should give these their f64.
+      Nov 28, stopped by request before verification: fix written
+      (typechecker.fd tc_builtin_returns_f64: the builtins the C runtime
+      defines as double are f64, p_f32_from_bits f32) and
+      tests/bootstrap/test_bg493_float_builtins.fd. Not run by the parent; the
+      compiler changes are not in any built fid (the tree type-checks: `check
+      compiler/main.fd` no errors).
+- [~] BG494. **`fid fmt` rewrites `*bad = true;` right after a `while`
+      block's `}` as `* bad = true;`** (`fmt --check` says "would reformat";
+      the program still runs). `fmt --check` also reports every CRLF file
+      as "would reformat".
+      Nov 28, stopped by request before verification: fix written (fmt.fd
+      fmt_prev_is_prefix_op: a `*` after `}` is a prefix) and the fixture
+      tests/fmt/deref_after_block_in.fd; its formatted twin
+      tests/fmt/deref_after_block.fd is not written yet (it is made with the
+      built fid). Not run by the parent; the compiler changes are not in any
+      built fid (the tree type-checks: `check compiler/main.fd` no errors).
+- [x] BG495. **Unconfirmed, seen once or twice under load**: `tensor::to_str(t)`
+      printed an empty string on `fid run` in a probe (emit and ccompile
+      printed the tensor); a fid process exited rc 1 with no output while
+      another fid was starting (both passed when rerun: a shared cache
+      race?). No reproducer yet.
+      Closed Nov 28, not reproduced: `tensor::to_str(t)` prints the tensor on
+      `fid run` with the Nov 28 fid, and 24 runs of fid started 8 at a time
+      all exited 0 with their output.

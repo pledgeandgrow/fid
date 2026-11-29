@@ -1,0 +1,479 @@
+// Fides weight initialisers and seeded streams (AI74)
+//
+// The initialisers of torch.nn.init over a flat `Vec<f64>` (row-major, the
+// tensor's shape given as a `Vec<i64>`): uniform, normal, Xavier/Glorot
+// (uniform and normal), Kaiming/He (uniform and normal, fan in or fan
+// out, with torch's gains), orthogonal, truncated normal, constants
+// (constant, zeros, ones, eye). The distributions are torch's; the draws
+// are not torch's generator (the same statistics, not the same numbers).
+//
+// The random numbers come from a counter-based generator: a
+// `SeededStream` is a key, made from a seed and a parameter id, and a
+// counter. Element i of a stream is SplitMix64's output at position i for
+// that key (a function of (key, i) alone), so a parameter's weights depend
+// only on (seed, parameter id) and on nothing else: not on the order in
+// which threads or tasks initialise the parameters, nor on the other
+// parameters, nor on random.fd's process generator (which this module
+// does not touch).
+//
+// Bit for bit the same on every backend: the generator is integer
+// arithmetic, and the normal draws (Box-Muller) use a logarithm and a
+// cosine written here with + - * / and sqrt only (det_log, det_cos2pi), so
+// no libm is involved; IEEE arithmetic gives the same bits on `fid run`,
+// ccompile and emit (tests/ml/test_nn_init.fd checks them against a Python
+// replica of this file).
+//
+// Usage:
+//   use nn_init;
+//   var s: SeededStream = stream_new(42, 0);       // seed 42, parameter 0
+//   val shape: Vec<i64> = shape2(256, 784);
+//   val w: Vec<f64> = kaiming_uniform(&mut s, &shape, 0.0, false, "relu");
+//   var s2: SeededStream = stream_new(42, 1);      // the bias: parameter 1
+//   val b: Vec<f64> = zeros_init(256);
+
+module nn_init;
+use math;
+
+// ─── The generator ───
+
+/// A counter-based stream of random numbers: element `counter` of the
+/// stream `key` is next. Plain fields: save them to resume the stream.
+pub struct SeededStream {
+    pub key: i64,
+    pub counter: i64,
+}
+
+// SplitMix64's increment 0x9E3779B97F4A7C15 (as i64)
+const NI_GAMMA: i64 = -7046029254386353131;
+
+// SplitMix64's finaliser (logical shifts: >> is arithmetic on i64, so the
+// shifted words are masked).
+@wrapping
+pub fn splitmix64_mix(z0: i64) -> i64 {
+    var z: i64 = z0;
+    z = (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687;
+    z = (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685;
+    return z ^ ((z >> 31) & 8589934591);
+}
+
+/// The key of the stream of parameter `param_id` under `seed`.
+@wrapping
+pub fn stream_key(seed: i64, param_id: i64) -> i64 {
+    val a: i64 = splitmix64_mix(seed + NI_GAMMA);
+    val b: i64 = splitmix64_mix(param_id * -3335678366873096957 + NI_GAMMA);
+    return splitmix64_mix(a ^ b);
+}
+
+/// The stream of parameter `param_id` under `seed`, at element 0.
+pub fn stream_new(seed: i64, param_id: i64) -> SeededStream {
+    return SeededStream {
+        key: stream_key(seed, param_id), counter: 0
+    };
+}
+
+/// Draw `j` of element `i` of stream `key` (a pure function: random
+/// access, no state). An element has as many draws as it needs (a normal
+/// takes two, a truncated normal two per attempt).
+@wrapping
+pub fn stream_draw(key: i64, i: i64, j: i64) -> i64 {
+    val ek: i64 = splitmix64_mix(key + (i + 1) * NI_GAMMA);
+    return splitmix64_mix(ek + (j + 1) * NI_GAMMA);
+}
+
+// 2^-53
+fn ni_ulp53() -> f64 {
+    return p_f64_from_bits(0x3CA0000000000000);
+}
+
+/// A word as a uniform in [0, 1): its top 53 bits times 2^-53.
+pub fn word_to_unit(w: i64) -> f64 {
+    return ((w >> 11) & 9007199254740991) as f64 * ni_ulp53();
+}
+
+/// A word as a uniform in (0, 1]: (top 53 bits + 1) times 2^-53.
+pub fn word_to_unit_open0(w: i64) -> f64 {
+    return (((w >> 11) & 9007199254740991) + 1) as f64 * ni_ulp53();
+}
+
+// ─── Logarithm and cosine of basic arithmetic only ───
+
+/// ln(x) for a positive finite normal x, with + - * / only (about 1 ulp;
+/// the same bits on every backend). Not for 0, negatives, subnormals,
+/// infinities or NaN (callers here pass (0, 1]).
+pub fn det_log(x: f64) -> f64 {
+    val bits: i64 = p_f64_to_bits(x);
+    var e: i64 = ((bits >> 52) & 2047) - 1023;
+    var m: f64 = p_f64_from_bits((bits & 4503599627370495) | 4607182418800017408);
+    // m in [1, 2); bring it to [sqrt(1/2), sqrt(2))
+    // sqrt(2) by its bits (bound first: `m > p_f64_from_bits(..)` is typed
+    // as a comparison of f64 with i64)
+    val sqrt2: f64 = p_f64_from_bits(0x3FF6A09E667F3BCD);
+    if m > sqrt2 {
+        m = m / 2.0;
+        e = e + 1;
+    }
+    val s: f64 = (m - 1.0) / (m + 1.0);
+    val s2: f64 = s * s;
+    // ln m = 2 s (1 + s^2/3 + s^4/5 + ... + s^20/21)
+    var p: f64 = 1.0 / 21.0;
+    var k: i64 = 9;
+    while k >= 0 {
+        p = p * s2 + 1.0 / ((2 * k + 1) as f64);
+        k = k - 1;
+    }
+    val ln2: f64 = p_f64_from_bits(0x3FE62E42FEFA39EF);
+    return 2.0 * s * p + (e as f64) * ln2;
+}
+
+/// cos(2 pi u) for u in [0, 1), with + - * / only: the quadrant from 4u,
+/// then Taylor series of sin and cos on [-pi/4, pi/4].
+pub fn det_cos2pi(u: f64) -> f64 {
+    val v: f64 = u * 4.0;
+    val q: i64 = (v + 0.5) as i64;
+    val r: f64 = v - (q as f64);
+    val a: f64 = r * p_f64_from_bits(0x3FF921FB54442D18);
+    val a2: f64 = a * a;
+    val qm: i64 = q % 4;
+    if qm == 0 || qm == 2 {
+        var c: f64 = 1.0;
+        var k: i64 = 8;
+        while k >= 1 {
+            c = 1.0 - a2 * c / ((2 * k - 1) * (2 * k)) as f64;
+            k = k - 1;
+        }
+        if qm == 2 {
+            return 0.0 - c;
+        }
+        return c;
+    }
+    var sn: f64 = 1.0;
+    var k2: i64 = 8;
+    while k2 >= 1 {
+        sn = 1.0 - a2 * sn / ((2 * k2) * (2 * k2 + 1)) as f64;
+        k2 = k2 - 1;
+    }
+    sn = a * sn;
+    // cos(pi/2 + a) = -sin a, cos(3 pi/2 + a) = sin a
+    if qm == 1 {
+        return 0.0 - sn;
+    }
+    return sn;
+}
+
+// ─── Draws of a stream ───
+
+/// Element `i` of a stream as a uniform in [0, 1).
+pub fn stream_uniform_at(key: i64, i: i64) -> f64 {
+    return word_to_unit(stream_draw(key, i, 0));
+}
+
+/// Attempt `j` of element `i` as a standard normal (Box-Muller with
+/// draws 2j and 2j + 1).
+pub fn stream_normal_at(key: i64, i: i64, j: i64) -> f64 {
+    val u1: f64 = word_to_unit_open0(stream_draw(key, i, 2 * j));
+    val u2: f64 = word_to_unit(stream_draw(key, i, 2 * j + 1));
+    return math_sqrt(-2.0 * det_log(u1)) * det_cos2pi(u2);
+}
+
+/// The next uniform in [0, 1) of the stream.
+pub fn stream_next_uniform(s: &mut SeededStream) -> f64 {
+    val x: f64 = stream_uniform_at(s.key, s.counter);
+    s.counter = s.counter + 1;
+    return x;
+}
+
+/// The next standard normal of the stream.
+pub fn stream_next_normal(s: &mut SeededStream) -> f64 {
+    val x: f64 = stream_normal_at(s.key, s.counter, 0);
+    s.counter = s.counter + 1;
+    return x;
+}
+
+// ─── Fans and gains ───
+
+/// The shape [rows, cols].
+pub fn shape2(rows: i64, cols: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(rows);
+    v.push(cols);
+    return v;
+}
+
+/// The shape [out, in, k1, k2] (a 2-d convolution's weight).
+pub fn shape4(a: i64, b: i64, c: i64, d: i64) -> Vec<i64> {
+    var v: Vec<i64> = shape2(a, b);
+    v.push(c);
+    v.push(d);
+    return v;
+}
+
+/// The number of elements of a shape.
+pub fn shape_numel(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+fn receptive_field(shape: &Vec<i64>) -> i64 {
+    var rf: i64 = 1;
+    var i: i64 = 2;
+    while i < shape.len() {
+        rf = rf * shape.get(i);
+        i = i + 1;
+    }
+    return rf;
+}
+
+/// fan_in: shape[1] times the receptive field (the product of shape[2..]),
+/// as torch's _calculate_fan_in_and_fan_out. A shape of fewer than two
+/// dimensions panics, as torch raises.
+pub fn fan_in(shape: &Vec<i64>) -> i64 {
+    if shape.len() < 2 {
+        panic("nn_init: fan in and fan out need at least 2 dimensions");
+    }
+    return shape.get(1) * receptive_field(shape);
+}
+
+/// fan_out: shape[0] times the receptive field.
+pub fn fan_out(shape: &Vec<i64>) -> i64 {
+    if shape.len() < 2 {
+        panic("nn_init: fan in and fan out need at least 2 dimensions");
+    }
+    return shape.get(0) * receptive_field(shape);
+}
+
+/// torch.nn.init.calculate_gain: "linear", "conv1d".."conv3d",
+/// "conv_transpose1d".."3d", "sigmoid": 1; "tanh": 5/3; "relu": sqrt(2);
+/// "leaky_relu": sqrt(2 / (1 + param^2)) (param the negative slope);
+/// "selu": 3/4. Anything else panics.
+pub fn calculate_gain(nonlinearity: str, param: f64) -> f64 {
+    if str_equal(nonlinearity, "linear") || str_equal(nonlinearity, "sigmoid") || str_starts_with(nonlinearity, "conv") {
+        return 1.0;
+    }
+    if str_equal(nonlinearity, "tanh") {
+        return 5.0 / 3.0;
+    }
+    if str_equal(nonlinearity, "relu") {
+        return math_sqrt(2.0);
+    }
+    if str_equal(nonlinearity, "leaky_relu") {
+        return math_sqrt(2.0 / (1.0 + param * param));
+    }
+    if str_equal(nonlinearity, "selu") {
+        return 3.0 / 4.0;
+    }
+    panic("nn_init: unsupported nonlinearity " + nonlinearity);
+    return 1.0;
+}
+
+// ─── Initialisers ───
+
+/// n values uniform in [a, b): a + (b - a) u.
+pub fn uniform_init(s: &mut SeededStream, n: i64, a: f64, b: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    val w: f64 = b - a;
+    var i: i64 = 0;
+    while i < n {
+        out.set(i, a + w * stream_uniform_at(s.key, s.counter + i));
+        i = i + 1;
+    }
+    s.counter = s.counter + n;
+    return out;
+}
+
+/// n values normal(mean, std).
+pub fn normal_init(s: &mut SeededStream, n: i64, mean: f64, std: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        out.set(i, mean + std * stream_normal_at(s.key, s.counter + i, 0));
+        i = i + 1;
+    }
+    s.counter = s.counter + n;
+    return out;
+}
+
+/// n values of normal(mean, std) truncated to [a, b] (a, b absolute, as
+/// torch's trunc_normal_), by rejection: element i redraws (attempts 0,
+/// 1, ...) until its value falls in [a, b], so the distribution is the
+/// exact truncated normal. An interval far in a tail is slow (each
+/// attempt succeeds with probability P(a <= X <= b)).
+pub fn trunc_normal_init(s: &mut SeededStream, n: i64, mean: f64, std: f64, a: f64, b: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        var j: i64 = 0;
+        var x: f64 = mean + std * stream_normal_at(s.key, s.counter + i, 0);
+        while x < a || x > b {
+            j = j + 1;
+            x = mean + std * stream_normal_at(s.key, s.counter + i, j);
+        }
+        out.set(i, x);
+        i = i + 1;
+    }
+    s.counter = s.counter + n;
+    return out;
+}
+
+/// Xavier/Glorot uniform: U(-bound, bound), bound = gain sqrt(3) sqrt(2 /
+/// (fan_in + fan_out)) (torch.nn.init.xavier_uniform_).
+pub fn xavier_uniform(s: &mut SeededStream, shape: &Vec<i64>, gain: f64) -> Vec<f64> {
+    val std: f64 = gain * math_sqrt(2.0 / ((fan_in(shape) + fan_out(shape)) as f64));
+    val bound: f64 = math_sqrt(3.0) * std;
+    return uniform_init(s, shape_numel(shape), 0.0 - bound, bound);
+}
+
+/// Xavier/Glorot normal: N(0, std^2), std = gain sqrt(2 / (fan_in +
+/// fan_out)) (xavier_normal_).
+pub fn xavier_normal(s: &mut SeededStream, shape: &Vec<i64>, gain: f64) -> Vec<f64> {
+    val std: f64 = gain * math_sqrt(2.0 / ((fan_in(shape) + fan_out(shape)) as f64));
+    return normal_init(s, shape_numel(shape), 0.0, std);
+}
+
+/// The standard deviation of Kaiming/He: gain / sqrt(fan), the fan in
+/// (mode_fan_out false) or out, gain = calculate_gain(nonlinearity, a).
+pub fn kaiming_std(shape: &Vec<i64>, a: f64, mode_fan_out: bool, nonlinearity: str) -> f64 {
+    var fan: i64 = fan_in(shape);
+    if mode_fan_out {
+        fan = fan_out(shape);
+    }
+    return calculate_gain(nonlinearity, a) / math_sqrt(fan as f64);
+}
+
+/// Kaiming/He uniform: U(-bound, bound), bound = sqrt(3) * kaiming_std
+/// (kaiming_uniform_; torch's defaults a = 0, fan in, "leaky_relu").
+pub fn kaiming_uniform(s: &mut SeededStream, shape: &Vec<i64>, a: f64, mode_fan_out: bool, nonlinearity: str) -> Vec<f64> {
+    val bound: f64 = math_sqrt(3.0) * kaiming_std(shape, a, mode_fan_out, nonlinearity);
+    return uniform_init(s, shape_numel(shape), 0.0 - bound, bound);
+}
+
+/// Kaiming/He normal: N(0, kaiming_std^2) (kaiming_normal_).
+pub fn kaiming_normal(s: &mut SeededStream, shape: &Vec<i64>, a: f64, mode_fan_out: bool, nonlinearity: str) -> Vec<f64> {
+    return normal_init(s, shape_numel(shape), 0.0, kaiming_std(shape, a, mode_fan_out, nonlinearity));
+}
+
+/// Orthogonal (torch.nn.init.orthogonal_): the shape is seen as rows =
+/// shape[0] by cols = the rest; a normal matrix (the taller orientation)
+/// is orthonormalised (Gram-Schmidt run twice per column: the Q of its QR
+/// with R's diagonal positive, which is the Q torch's QR times sign(diag
+/// R)), transposed back when rows < cols, times gain. The rows (rows <=
+/// cols) or the columns (rows >= cols) are orthonormal.
+pub fn orthogonal(s: &mut SeededStream, shape: &Vec<i64>, gain: f64) -> Vec<f64> {
+    if shape.len() < 2 {
+        panic("nn_init: orthogonal needs at least 2 dimensions");
+    }
+    val rows: i64 = shape.get(0);
+    val n: i64 = shape_numel(shape);
+    val cols: i64 = n / rows;
+    // m x k, m >= k, column-major in q: column c is q[c*m .. c*m + m)
+    var m: i64 = rows;
+    var k: i64 = cols;
+    if rows < cols {
+        m = cols;
+        k = rows;
+    }
+    val g: Vec<f64> = normal_init(s, n, 0.0, 1.0);
+    // g is the rows x cols normal matrix, row-major; the m x k matrix is
+    // g (rows >= cols: element (i, c) is g[i * cols + c]) or its transpose
+    // (element (i, c) is g[c * cols + i])
+    var q: Vec<f64> = Vec::filled(n, 0.0);
+    var c: i64 = 0;
+    while c < k {
+        var i: i64 = 0;
+        while i < m {
+            if rows >= cols {
+                q.set(c * m + i, g.get(i * cols + c));
+            } else {
+                q.set(c * m + i, g.get(c * cols + i));
+            }
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    c = 0;
+    while c < k {
+        var pass: i64 = 0;
+        while pass < 2 {
+            var p: i64 = 0;
+            while p < c {
+                var dot: f64 = 0.0;
+                var i2: i64 = 0;
+                while i2 < m {
+                    dot = dot + q.get(p * m + i2) * q.get(c * m + i2);
+                    i2 = i2 + 1;
+                }
+                var i3: i64 = 0;
+                while i3 < m {
+                    q.set(c * m + i3, q.get(c * m + i3) - dot * q.get(p * m + i3));
+                    i3 = i3 + 1;
+                }
+                p = p + 1;
+            }
+            pass = pass + 1;
+        }
+        var nn: f64 = 0.0;
+        var i4: i64 = 0;
+        while i4 < m {
+            val x: f64 = q.get(c * m + i4);
+            nn = nn + x * x;
+            i4 = i4 + 1;
+        }
+        val norm: f64 = math_sqrt(nn);
+        var i5: i64 = 0;
+        while i5 < m {
+            q.set(c * m + i5, q.get(c * m + i5) / norm);
+            i5 = i5 + 1;
+        }
+        c = c + 1;
+    }
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    var r: i64 = 0;
+    while r < rows {
+        var cc: i64 = 0;
+        while cc < cols {
+            // rows >= cols: (r, cc) is Q(r, cc); else Q(cc, r) of the
+            // cols x rows Q
+            var v: f64 = 0.0;
+            if rows >= cols {
+                v = q.get(cc * m + r);
+            } else {
+                v = q.get(r * m + cc);
+            }
+            out.set(r * cols + cc, v * gain);
+            cc = cc + 1;
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+/// n copies of `value` (constant_).
+pub fn constant_init(n: i64, value: f64) -> Vec<f64> {
+    return Vec::filled(n, value);
+}
+
+/// n zeros (zeros_).
+pub fn zeros_init(n: i64) -> Vec<f64> {
+    return Vec::filled(n, 0.0);
+}
+
+/// n ones (ones_).
+pub fn ones_init(n: i64) -> Vec<f64> {
+    return Vec::filled(n, 1.0);
+}
+
+/// The rows x cols identity, row-major (eye_: ones on the diagonal of a
+/// non-square matrix too).
+pub fn eye_init(rows: i64, cols: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(rows * cols, 0.0);
+    var i: i64 = 0;
+    while i < rows && i < cols {
+        out.set(i * cols + i, 1.0);
+        i = i + 1;
+    }
+    return out;
+}

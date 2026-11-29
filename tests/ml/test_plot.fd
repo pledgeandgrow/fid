@@ -1,0 +1,145 @@
+// tests/ml/test_plot.fd — stdlib/plot.fd's numbers and files (aiml-roadmap
+// AI55). Oracle: tests/ml/oracle/plot.json (gen_plot.py): histogram counts
+// and edges from numpy.histogram, viridis from matplotlib, base64 from
+// Python, and a PNG built by Python's struct and zlib (level 0), which
+// plot_png_pixels(.., 0) must equal byte for byte. Also: a level-6 PNG's
+// IDAT inflates (compress.fd) to the filtered rows, and an image drawn
+// 1:1 into a scene rasterizes to its own pixels. The pictures themselves
+// are checked by tests/ml/plot/check.sh (PIL, XML).
+
+use compress;
+use ml_oracle;
+use plot;
+
+fn be32(b: &Vec<i64>, at: i64) -> i64 {
+    return (b.get(at) << 24) | (b.get(at + 1) << 16) | (b.get(at + 2) << 8) | b.get(at + 3);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("plot");
+    val d: JsonDoc = mlo_open(&mut r, "plot");
+    val tol: MlTol = mlo_tol_exact();
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val kind: str = mlo_str_of(&d, mlo_field(&d, c, "kind"));
+        if kind == "hist" {
+            val bits: Vec<i64> = mlo_bits_list(&d, mlo_field(&d, c, "data"));
+            var data: Vec<f64> = Vec::new();
+            var i: i64 = 0;
+            while i < bits.len() {
+                data.push(p_f64_from_bits(bits.get(i)));
+                i = i + 1;
+            }
+            val bins: i64 = mlo_int_of(&d, mlo_field(&d, c, "bins"));
+            mlo_check_ints(&mut r, id + "/counts", plot_hist_counts(data, bins), mlo_int_list(&d, mlo_field(&d, c, "counts")));
+            val edges: Vec<f64> = plot_hist_edges(data, bins);
+            val want: Vec<i64> = mlo_bits_list(&d, mlo_field(&d, c, "edges"));
+            mlo_check_int(&mut r, id + "/nedges", edges.len(), want.len());
+            i = 0;
+            while i < edges.len() && i < want.len() {
+                mlo_check_bits(&mut r, id + "/edge[" + int_to_str(i) + "]", edges.get(i), want.get(i), &tol);
+                i = i + 1;
+            }
+        } else if kind == "colormap" {
+            val t: f64 = mlo_f64_of(&d, mlo_field(&d, c, "t"));
+            mlo_check_str(&mut r, id, plot_hex_color(plot_colormap(t)), plot_hex_color(mlo_int_of(&d, mlo_field(&d, c, "want"))));
+        } else if kind == "base64" {
+            mlo_check_str(&mut r, id, plot_base64(mlo_int_list(&d, mlo_field(&d, c, "data"))), mlo_str_of(&d, mlo_field(&d, c, "want")));
+        } else if kind == "png0" {
+            val w: i64 = mlo_int_of(&d, mlo_field(&d, c, "w"));
+            val h: i64 = mlo_int_of(&d, mlo_field(&d, c, "h"));
+            val px: Vec<i64> = mlo_int_list(&d, mlo_field(&d, c, "pixels"));
+            val want: str = mlo_str_of(&d, mlo_field(&d, c, "png"));
+            // the stored PNG, byte for byte
+            mlo_check_str(&mut r, id, hexjoin(plot_png_pixels(px, w, h, 0)), want);
+            // a compressed one: its IDAT inflates to the filtered rows
+            val png6: Vec<i64> = plot_png_pixels(px, w, h, 6);
+            mlo_check_str(&mut r, id + "/level6_head", hexjoin(slice(&png6, 0, 33)), str_slice(want, 0, 66));
+            val idat_len: i64 = be32(&png6, 33);
+            val raw: Vec<i64> = zlib_decompress(slice(&png6, 41, 41 + idat_len));
+            var rows: Vec<i64> = Vec::new();
+            var y: i64 = 0;
+            while y < h {
+                rows.push(0);
+                var x: i64 = 0;
+                while x < w {
+                    val p: i64 = px.get(y * w + x);
+                    rows.push((p >> 16) & 255);
+                    rows.push((p >> 8) & 255);
+                    rows.push(p & 255);
+                    x = x + 1;
+                }
+                y = y + 1;
+            }
+            mlo_check_ints(&mut r, id + "/level6_inflate", raw, rows);
+            mlo_check_str(&mut r, id + "/level6_iend", hexjoin(slice(&png6, png6.len() - 12, png6.len())), "0000000049454e44ae426082");
+            // an image drawn 1:1 rasterizes to its pixels
+            var s: PlotScene = plot_scene(w + 4, h + 4);
+            plot_add_image(&mut s, 2.0, 2.0, w as f64, h as f64, &px, w, h);
+            val ras: Vec<i64> = plot_raster(&s);
+            var inner: Vec<i64> = Vec::new();
+            y = 0;
+            while y < h {
+                var x: i64 = 0;
+                while x < w {
+                    inner.push(ras.get((y + 2) * (w + 4) + x + 2));
+                    x = x + 1;
+                }
+                y = y + 1;
+            }
+            mlo_check_ints(&mut r, id + "/raster", inner, px);
+            mlo_check_int(&mut r, id + "/raster_border", ras.get(0), PLOT_WHITE);
+        }
+        ci = ci + 1;
+    }
+    // formatting and ticks used by the axes
+    mlo_check_str(&mut r, "fmt/3.14159_2", plot_fmt_fixed(3.14159, 2), "3.14");
+    mlo_check_str(&mut r, "fmt/-0.5_0", plot_fmt_fixed(-0.5, 0), "-1");
+    mlo_check_str(&mut r, "fmt/2_1", plot_fmt_fixed(2.0, 1), "2.0");
+    mlo_check_str(&mut r, "fmt/-0.04_1", plot_fmt_fixed(-0.04, 1), "0.0");
+    mlo_check_str(&mut r, "fmt/1234.5678_3", plot_fmt_fixed(1234.5678, 3), "1234.568");
+    mlo_check_str(&mut r, "hex_color", plot_hex_color(0x1f77b4), "#1f77b4");
+    // an SVG document of a scene: its first and last lines
+    var s2: PlotScene = plot_scene(10, 10);
+    plot_add_text(&mut s2, 5.0, 5.0, "a<b & c", 12, PLOT_MIDDLE, true, PLOT_BLACK);
+    val svg: str = plot_svg(&s2);
+    mlo_check_int(&mut r, "svg/starts", b01(str_starts_with(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"")), 1);
+    mlo_check_int(&mut r, "svg/escaped", b01(str_contains(svg, ">a&lt;b &amp; c</text>")), 1);
+    mlo_check_int(&mut r, "svg/rotated", b01(str_contains(svg, "transform=\"rotate(-90 5 5)\"")), 1);
+    mlo_check_int(&mut r, "svg/ends", b01(str_ends_with(svg, "</svg>\n")), 1);
+    return mlo_finish(&r);
+}
+
+// (not `b as i64`: `fid run` gives 0 for `true as i64`, Nov 28 build)
+fn b01(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn slice(v: &Vec<i64>, from: i64, to: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = from;
+    while i < to && i < v.len() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn hexjoin(b: Vec<i64>) -> str {
+    val digits: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < b.len() {
+        val v: i64 = b.get(i) & 255;
+        sb.append_char(str_byte_at(digits, v >> 4));
+        sb.append_char(str_byte_at(digits, v & 15));
+        i = i + 1;
+    }
+    return sb.to_str();
+}

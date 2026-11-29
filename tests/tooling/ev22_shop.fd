@@ -1,0 +1,53 @@
+// EV22: a shop whose customer records carry personal data, for
+// tests/tooling/ev22-privacy-report-check.sh. The email address is sent to
+// the mail relay through a release declared for the network, a masked
+// form is logged through one declared for logs, and the postal address is
+// exported to a file through privacy::release, which declares no
+// destination: `fid privacy-report` lists the three flows and exits 1 for
+// the undeclared one.
+use privacy;
+use net;
+
+struct Customer {
+    id: i64,
+    @sensitive email: str,
+    @sensitive address: str,
+    plan: str,
+}
+
+/// The address the mail relay gets.
+@declassify(to = "network")
+fn for_mail(@sensitive email: str) -> str {
+    return email;
+}
+
+/// The first letter of the address, for the logs.
+@declassify(to = "logs")
+fn masked(@sensitive email: str) -> str {
+    return str_slice(email, 0, 1) + "***";
+}
+
+fn send_welcome(c: Customer) {
+    val to: str = for_mail(c.email);
+    val sock: i64 = net_socket_create_tcp();
+    if sock >= 0 {
+        net_send_bytes(sock, str_bytes("RCPT TO:" + to));
+    }
+}
+
+fn log_signup(c: Customer) {
+    println("signup " + int_to_str(c.id) + " " + masked(c.email) + " " + c.plan);
+}
+
+fn export(c: Customer, consent: Consent) {
+    p_file_write("export.csv", release(consent, c.address));
+}
+
+fn main() {
+    val c: Customer = Customer { id: 1, email: "ann@example.com", address: "1 Main St", plan: "pro" };
+    log_signup(c);
+    if p_argc() > 5 {
+        send_welcome(c);
+        export(c, consent_grant("ann", "export"));
+    }
+}

@@ -28,11 +28,27 @@
 // index and branches to the loop, whose br_table enters the block; a jump
 // to the next block falls through.
 //
-// Linear memory: [0, 1024) unused, [1024, WG_STACK_TOP) the stack of
-// allocas (global 0 is its pointer; it grows down, a frame below 1024 is
-// "Stack overflow"), then the data (strings, globals, tables) from
-// WG_DATA_BASE, then the heap (mmap grows the memory). A function pointer
-// is an index in the table (closures, nat_call_fn), 0 is null.
+// Linear memory, in program addresses (a WASM address is WG_BIAS lower:
+// [0, WG_BIAS) is no memory, see "Null pointers"): [WG_STACK_LO,
+// WG_STACK_TOP) the stack of allocas (global 0 is its pointer; it grows
+// down, a frame below WG_STACK_LO is "Stack overflow"), then the data
+// (strings, globals, tables) from WG_DATA_BASE, then the heap (mmap grows
+// the memory). A function pointer is an index in the table (closures,
+// nat_call_fn), 0 is null.
+//
+// Null pointers (XT28): every load and store subtracts WG_BIAS from the
+// address after wrapping it to 32 bits (wwrap_a: i32.const, i32.sub, 4
+// bytes an access), and the WASI imports get their pointer arguments the
+// same way (wg_wasi_ptrs); stdlib/linux_runtime/wasi.fd converts the
+// pointers inside WASI's structures (iovecs, argv) and mmap's pages
+// (nat_wasm_bias). A program address below WG_BIAS becomes 0xFFFFF000 or
+// more, past the end of any memory under 4 GB: the access traps, and the
+// host prints "Invalid memory access" (scripts/wasm-run.mjs). Chosen over
+// a compare and branch before each access (13 bytes, and the time of a
+// branch) and over a call to a checking function (2 bytes, a call per
+// access in engines that do not inline): hello world grows 1.8% (436
+// accesses). FID_NAT_OFF=wnull (and the MIR target): no bias, address 0
+// is memory as before.
 //
 // Functions are compiled from `_start` on, as they are called (a
 // worklist): unused code is never emitted.
@@ -78,10 +94,17 @@ const SEC_EXPORT: i64 = 7;
 const SEC_ELEM: i64 = 9;
 const SEC_CODE: i64 = 10;
 const SEC_DATA: i64 = 11;
-// Memory layout
-const WG_STACK_LO: i64 = 1024;
-const WG_STACK_TOP: i64 = 8389632;  // 1024 + 8 MB
-const WG_DATA_BASE: i64 = 8389632;  // What nat_ctx_tramp returns: marks a task's first context record
+// Memory layout (program addresses; WASM's are WG_BIAS lower, see
+// "Null pointers")
+const WG_STACK_LO: i64 = 4096;
+const WG_STACK_TOP: i64 = 8392704;  // 4096 + 8 MB
+const WG_DATA_BASE: i64 = 8392704;
+// XT28, "Null pointers": a program address is its WASM address + WG_BIAS,
+// so that the program's [0, WG_BIAS) is above the linear memory (the
+// address wraps to 0xFFFFF000 and up): a load or store through a null (or
+// nearly null) pointer traps, as a page fault does natively
+const WG_BIAS: i64 = 4096;
+// What nat_ctx_tramp returns: marks a task's first context record
 const WG_TRAMP: i64 = 0x7A5E7A5E;
 // The globals of stack switching (see "Tasks"): the state (0 running, 1
 // unwinding, 2 rewinding), the end of the saved frames, the running
@@ -90,6 +113,8 @@ const WG_G_ST: i64 = 4;
 const WG_G_PTR: i64 = 5;
 const WG_G_CUR: i64 = 6;
 const WG_G_NEXT: i64 = 7;
+// XT30 ("Panic traces"): the innermost frame record of a traced function
+const WG_G_FP: i64 = 8;
 // The arithmetic panics (nat_ir's NP_*)
 const WP_ADD: i64 = 0;
 const WP_SUB: i64 = 1;
@@ -212,11 +237,33 @@ pub struct WasmGen {
     pub cf_task: i64,
     pub cf_irred: i64,
     pub cf_forced: i64,
+    // XT28: what is subtracted from a program address to make a WASM one
+    // (WG_BIAS; 0 with FID_NAT_OFF=wnull and on the MIR target)
+    pub bias: i64,
+    // XT30: panic traces on; the traced functions in order (a record's
+    // code is (k + 1) * 16 + 4 for the k-th); the frame offset of the
+    // record of the function being compiled (-1: not traced)
+    pub tr_on: bool,
+    pub tr_names: Vec<str>,
+    pub tr_off: i64,
+    // XT38: the vector loops of the function being compiled (each before
+    // the Jump wv_jids names), and those of the module
+    pub wv_on: bool,
+    pub wv_jids: Vec<i64>,
+    pub wv_plans: Vec<WvPlan>,
+    pub wv_count: i64,
+    pub wv_where: Vec<str>,
+    // the scratch i64s of the function's vector loops (from cur + 1) and
+    // its first v128 local
+    pub wv_ni: i64,
+    pub wv_vb: i64,
+    // XT28: the module makes C function pointers (`addr as fn(..)`)
+    pub cfp: bool,
 }
 
 fn WasmGen_new() -> WasmGen {
     return WasmGen {
-        all_fns: HashMap_new(), fn_index: HashMap_new(), queue: Vec::new(), def_types: Vec::new(), n_imports: 0, imp_names: Vec::new(), imp_sigs: Vec::new(), imp_index: HashMap_new(), type_keys: Vec::new(), type_index: HashMap_new(), table: Vec::new(), table_index: HashMap_new(), data: Vec::new(), str_addr: HashMap_new(), glob_addr: HashMap_new(), globs: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), dyn_types: Vec::new(), c_names: HashMap_new(), c_list: Vec::new(), unresolved: Vec::new(), unresolved_seen: HashMap_new(), b: Vec::new(), cur_name: "", cur_wrapping: false, unchecked: Vec::new(), local_of: Vec::new(), alloca_off: Vec::new(), frame: 0, va_off: 0 - 1, t0: 0, t1: 0, t2: 0, t3: 0, fp: 0, cur: 0, block_index: HashMap_new(), nblocks: 0, k: 0, extra: 0, cur_inst_line: 0, as_set: HashMap_new(), as_ind: false, as_fn: false, as_here: false, main_rec: 0, mir_mode: false, mir_recs: Vec::new(), mir_rec_index: HashMap_new(), mir_label_kind: Vec::new(), mir_label_name: Vec::new(), mir_label_text: Vec::new(), mir_label_aux: Vec::new(), mir_nvreg: 0, t4: 0, t5: 0, mir_bad: Vec::new(), cf_switch_only: false, cf_struct: 0, cf_task: 0, cf_irred: 0, cf_forced: 0,
+        all_fns: HashMap_new(), fn_index: HashMap_new(), queue: Vec::new(), def_types: Vec::new(), n_imports: 0, imp_names: Vec::new(), imp_sigs: Vec::new(), imp_index: HashMap_new(), type_keys: Vec::new(), type_index: HashMap_new(), table: Vec::new(), table_index: HashMap_new(), data: Vec::new(), str_addr: HashMap_new(), glob_addr: HashMap_new(), globs: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), dyn_types: Vec::new(), c_names: HashMap_new(), c_list: Vec::new(), unresolved: Vec::new(), unresolved_seen: HashMap_new(), b: Vec::new(), cur_name: "", cur_wrapping: false, unchecked: Vec::new(), local_of: Vec::new(), alloca_off: Vec::new(), frame: 0, va_off: 0 - 1, t0: 0, t1: 0, t2: 0, t3: 0, fp: 0, cur: 0, block_index: HashMap_new(), nblocks: 0, k: 0, extra: 0, cur_inst_line: 0, as_set: HashMap_new(), as_ind: false, as_fn: false, as_here: false, main_rec: 0, mir_mode: false, mir_recs: Vec::new(), mir_rec_index: HashMap_new(), mir_label_kind: Vec::new(), mir_label_name: Vec::new(), mir_label_text: Vec::new(), mir_label_aux: Vec::new(), mir_nvreg: 0, t4: 0, t5: 0, mir_bad: Vec::new(), cf_switch_only: false, cf_struct: 0, cf_task: 0, cf_irred: 0, cf_forced: 0, bias: WG_BIAS, tr_on: true, tr_names: Vec::new(), tr_off: 0 - 1, wv_on: true, wv_jids: Vec::new(), wv_plans: Vec::new(), wv_count: 0, wv_where: Vec::new(), wv_ni: 0, wv_vb: 0, cfp: false,
     };
 }
 
@@ -360,6 +407,53 @@ fn wwrap(g: &mut WasmGen) {
     w(g, 0xA7);
 }
 
+/// XT28: the program address on the stack (i64) as a WASM address (i32):
+/// wrapped, then g.bias lower (see "Null pointers")
+fn wwrap_a(g: &mut WasmGen) {
+    w(g, 0xA7);
+    if g.bias != 0 {
+        w(g, 0x41);
+        wb_sleb(&mut g.b, g.bias);
+        w(g, 0x6B);
+    }
+}
+
+/// FID_NAT_OFF=<name> names `name`
+fn wg_off(name: str) -> bool {
+    var off: str = p_getenv("FID_NAT_OFF");
+    if (off as i64) == 0 || str_len(off) == 0 {
+        return false;
+    }
+    return str_contains("," + off + ",", "," + name + ",");
+}
+
+// ─── Panic traces (XT30) ───────────────────────────────────────────────
+// WASM has no frame pointer the program can walk, so a traced function
+// keeps a 16-byte record in its frame: [0] its code, (k + 1) * 16 + 4 for
+// the k-th traced function (g.tr_names), [8] the caller's record; global
+// WG_G_FP is the innermost record (set in the prologue, the caller's again
+// in each epilogue). nat_frame_fp, nat_frame_ret and nat_frame_next read
+// them, and nat_fn_names is the table [(k + 1) * 16, name]..., [end, 0]
+// (wg_finish_data): the runtime's panic trace (base.fd pe_trace_to, as on
+// the machine layer's targets) names the program's functions under any
+// host. Traced: every function but the runtime's and core's (wg_traced),
+// so the trace is the program's calls and hello world has one record.
+// A context switch keeps the innermost record in the context's record at
+// [24] (nat_ctx_swap, wg_gen_start); a new task starts with none. A stack
+// overflow panics without a trace (the panic runs where the records
+// were). A trap (an access through a null pointer, `unreachable`) is the
+// host's: scripts/wasm-run.mjs prints the names of the WASM frames.
+// FID_NAT_OFF=wtrace: no records, no trace.
+
+/// XT30: function `name` keeps a frame record (not the runtime, core's
+/// collections and strings, the builtins)
+fn wg_traced(name: str) -> bool {
+    if name == "_start" || str_starts_with(name, "pe_") || str_starts_with(name, "pert_") || str_starts_with(name, "pet_") || str_starts_with(name, "ped_") || str_starts_with(name, "lrt_") || str_starts_with(name, "nat_") || str_starts_with(name, "p_") || str_starts_with(name, "__p_") {
+        return false;
+    }
+    return !(str_starts_with(name, "Vec_") || str_starts_with(name, "vec_") || str_starts_with(name, "HashMap_") || str_starts_with(name, "hm_") || str_starts_with(name, "Str_") || str_starts_with(name, "str_") || str_starts_with(name, "Box_") || str_starts_with(name, "box_"));
+}
+
 fn wextu(g: &mut WasmGen) {
     w(g, 0xAD);
 }
@@ -370,7 +464,7 @@ fn wexts(g: &mut WasmGen) {
 
 /// i64 load of `size` bytes at [top-of-stack address + off] (an i64 address)
 fn wload(g: &mut WasmGen, size: i64, signed: bool, off: i64) {
-    wwrap(g);
+    wwrap_a(g);
     if size == 1 {
         if signed {
             w(g, 0x30);
@@ -448,7 +542,7 @@ fn wset(g: &mut WasmGen, id: i64) {
 /// Push value `id` as an i32 address
 fn wget_addr(g: &mut WasmGen, id: i64) {
     wget(g, id);
-    wwrap(g);
+    wwrap_a(g);
 }
 
 /// i64 comparison of the two values on the stack -> i64 0/1
@@ -682,6 +776,9 @@ fn wg_prim_params(name: str) -> i64 {
     if name == "nat_wasm_size" {
         return 0;
     }
+    if name == "nat_wasm_bias" {
+        return 0;
+    }
     if name == "nat_wasm_zero" {
         return 2;
     }
@@ -703,11 +800,7 @@ fn wg_wasi_noop(name: str) -> bool {
     if name != "pe_prof_start" && name != "pe_main_stack_raise" && name != "pe_altstack_on" && name != "pe_sig_install" && name != "pe_dbg_frame_print" {
         return false;
     }
-    var off: str = p_getenv("FID_NAT_OFF");
-    if (off as i64) == 0 || str_len(off) == 0 {
-        return true;
-    }
-    return !str_contains("," + off + ",", ",wnoop,");
+    return ng_on("wnoop");
 }
 
 /// The WASI preview-1 functions the runtime's `wasi_<name>` externs name,
@@ -756,6 +849,42 @@ fn wg_wasi_sig(name: str) -> str {
         return "iii>i";
     }
     return "";
+}
+
+/// XT28: which arguments of WASI function `name` are pointers (bit i:
+/// argument i), given to the host as WASM addresses (see "Null pointers")
+fn wg_wasi_ptrs(name: str) -> i64 {
+    if name == "fd_write" || name == "fd_read" {
+        return 10;
+    }
+    if name == "poll_oneoff" {
+        return 11;
+    }
+    if name == "fd_seek" {
+        return 8;
+    }
+    if name == "fd_readdir" || name == "path_rename" {
+        return 18;
+    }
+    if name == "path_open" {
+        return 260;
+    }
+    if name == "path_filestat_get" {
+        return 20;
+    }
+    if name == "path_unlink_file" || name == "path_remove_directory" || name == "path_create_directory" || name == "fd_prestat_get" || name == "fd_prestat_dir_name" {
+        return 2;
+    }
+    if name == "clock_time_get" {
+        return 4;
+    }
+    if name == "random_get" {
+        return 1;
+    }
+    if name == "args_sizes_get" || name == "args_get" || name == "environ_sizes_get" || name == "environ_get" {
+        return 3;
+    }
+    return 0;
 }
 
 fn wg_has_fn(g: &WasmGen, name: str) -> bool {
@@ -1347,6 +1476,7 @@ fn wg_panic_if(g: &mut WasmGen, which: i64) {
 fn wg_call_import(g: &mut WasmGen, ix: i64, args: &Vec<i64>) {
     var sig: str = g.imp_sigs.get(ix);
     var gt: i64 = str_find(sig, ">");
+    var ptrs: i64 = wg_wasi_ptrs(g.imp_names.get(ix));
     var i: i64 = 0;
     while i < gt {
         if i < args.len() {
@@ -1354,7 +1484,9 @@ fn wg_call_import(g: &mut WasmGen, ix: i64, args: &Vec<i64>) {
         } else {
             wi64(g, 0);
         }
-        if str_byte_at(sig, i) == 105 {
+        if ((ptrs >> i) & 1) != 0 {
+            wwrap_a(g);
+        } else if str_byte_at(sig, i) == 105 {
             wwrap(g);
         }
         i = i + 1;
@@ -1481,7 +1613,7 @@ fn wg_gen_call(g: &mut WasmGen, id: i64, call_name: str, args: Vec<i64>, func: &
         var slot: i64 = 0;
         while k < args.len() && slot < 8 {
             wlget(g, g.fp);
-            wwrap(g);
+            wwrap_a(g);
             wget(g, args.get(k));
             wstore(g, 8, g.va_off + slot * 8);
             k = k + 1;
@@ -2193,14 +2325,1533 @@ fn wg_jump(g: &mut WasmGen, target: i64) {
     wbr(g, g.nblocks - 1 - g.k + g.extra);
 }
 
-/// The epilogue of a return: the frame given back
+/// The epilogue of a return: the caller's frame record the innermost again
+/// (XT30), the frame given back
 fn wg_epilogue(g: &mut WasmGen) {
+    if g.tr_off >= 0 {
+        wlget(g, g.fp);
+        wload(g, 8, false, g.tr_off + 8);
+        wgset(g, WG_G_FP);
+    }
     if g.frame > 0 {
         wlget(g, g.fp);
         wi64(g, g.frame);
         w(g, 0x7C);
         wgset(g, 0);
     }
+}
+
+// ─── Vector loops (XT38) ───────────────────────────────────────────────
+// A loop of a @simd function that the machine layer's vectorizer would
+// take (compiler/nat_ir.fd, "OP22: automatic loop vectorization", and K10's
+// relaxations: docs/reference/simd-annotation.md) gets a SIMD128 loop in
+// front of it, emitted at its preheader's Jump (wg_st_code, wg_gen_inst):
+// two i64 or f64 lanes a v128, the loop's value of each instruction in a
+// v128 local of its own. The loops taken, as there: a header `i = load I;
+// [n = Vec_len(V)]; c = i < n; branch c, body, exit`, a body of one to
+// four blocks in a chain back to the header holding element reads v.get(i)
+// / v[i] of Vec<i64> / Vec<f64>, lane arithmetic on them and on invariants
+// (f64 + - * /; i64 & | ^, + and - where they wrap, and under @simd a
+// checked i64 + or - of element reads and invariants), element writes after
+// every read, at most one reduction s = s op lane (i64 ^ | &, + where it
+// wraps, and a checked + of an element read) and i = i + 1.
+//
+// The vector loops run only when, at run time, i >= 0, n >= 2, each Vec
+// holds 8-byte words (code word 0) and at least n of them, each Vec
+// written is neither shared nor owning its elements (Vec_set's fast path);
+// for the checked + and -, when every element they read and every
+// invariant operand is in [-2^31, 2^31) (a vector pre-scan), the
+// accumulator starts in [-2^61, 2^61) and fewer than 2^30 iterations are
+// left (wv_guard): then no lane can overflow and the wrapping lanes give
+// the checked results, in any order. Two vectors a trip while four lanes
+// are left, then one, then the loop as written runs the rest (and all of
+// it when a check fails, panicking where it would). Not in a function that
+// may give control away (its locals are saved as i64s) or on the MIR
+// target. FID_NAT_OFF=wsimd: none; FID_NAT_ON=vzdump: a `[vectorize]` line
+// per counted loop of a @simd function, taken or why not.
+
+// What a loop instruction is (WvPlan.cls), as nat_ir's NG_VZ_*
+const WV_INV: i64 = 1;
+const WV_IDX: i64 = 2;
+const WV_LANE: i64 = 3;
+const WV_ACC: i64 = 4;
+const WV_RED: i64 = 5;
+const WV_INC: i64 = 6;
+const WV_CMP: i64 = 7;
+const WV_SET: i64 = 8;
+const WV_STI: i64 = 9;
+const WV_STS: i64 = 10;
+const WV_GET: i64 = 11;
+const WV_MAX: i64 = 128;
+// Lane operations
+const WVK_ADD: i64 = 0;
+const WVK_SUB: i64 = 1;
+const WVK_AND: i64 = 5;
+const WVK_OR: i64 = 6;
+const WVK_XOR: i64 = 7;
+const WVK_FADD: i64 = 8;
+const WVK_FSUB: i64 = 9;
+const WVK_FMUL: i64 = 10;
+const WVK_FDIV: i64 = 11;
+// The scratch i64 locals of a vector loop, from g.cur + 1: i, n, n - 1,
+// n - 3, a Vec's header, a word, the pre-scan's index and bound, then each
+// Vec's buffer
+const WV_NI: i64 = 8;
+
+/// XT38: a loop wv_match took. Per instruction of the loop (the header's,
+/// then the body blocks', terminators left out): its class (WV_*), kind (a
+/// lane operation's or reduction's WVK_*; an element access's index into
+/// vecs) and v128 local (from g.wv_vb; -1: none).
+pub struct WvPlan {
+    pub jid: i64,
+    pub head: i64,
+    pub islot: i64,
+    pub sslot: i64,
+    pub sop: i64,
+    pub bound: i64,
+    pub ids: Vec<i64>,
+    pub cls: Vec<i64>,
+    pub kind: Vec<i64>,
+    pub vloc: Vec<i64>,
+    // the distinct Vecs read or written (value ids), 1 when written
+    pub vecs: Vec<i64>,
+    pub vst: Vec<i64>,
+    // invariants used as lanes, and their v128 locals
+    pub splat: Vec<i64>,
+    pub sloc: Vec<i64>,
+    pub aloc: i64,
+    pub nvl: i64,
+    pub nget: i64,
+    pub nset: i64,
+    pub nsti: i64,
+    pub nsts: i64,
+    pub nred: i64,
+    pub seen_set: bool,
+    pub istored: bool,
+    // the checked + and - let in, the Vecs (indexes into vecs) the
+    // pre-scan reads, the invariants checked, the reduction is a checked +
+    pub nchk: i64,
+    pub scan: Vec<i64>,
+    pub ichk: Vec<i64>,
+    pub redchk: bool,
+}
+
+fn wv_new() -> WvPlan {
+    return WvPlan {
+        jid: 0 - 1, head: 0 - 1, islot: 0 - 1, sslot: 0 - 1, sop: 0 - 1, bound: 0 - 1, ids: Vec::new(), cls: Vec::new(), kind: Vec::new(), vloc: Vec::new(), vecs: Vec::new(), vst: Vec::new(), splat: Vec::new(), sloc: Vec::new(), aloc: 0 - 1, nvl: 0, nget: 0, nset: 0, nsti: 0, nsts: 0, nred: 0, seen_set: false, istored: false, nchk: 0, scan: Vec::new(), ichk: Vec::new(), redchk: false
+    };
+}
+
+/// XT38: the index of the first terminator of block index bix (-1: none:
+/// the block falls into the next, as wg_cfg_build reads it)
+fn wv_term(func: &IrFunction, bix: i64) -> i64 {
+    var block: BasicBlock = func.blocks.get(bix);
+    var ii: i64 = 0;
+    while ii < block.instructions.len() {
+        match IrFunction_get_inst(func, block.instructions.get(ii)) {
+            OptInst::Some(inst) => {
+                match inst {
+                    Inst::Jump(_) => {
+                        return ii;
+                    }
+                    Inst::Branch(_, _, _) => {
+                        return ii;
+                    }
+                    Inst::Return(_) => {
+                        return ii;
+                    }
+                    Inst::Unreachable => {
+                        return ii;
+                    }
+                    Inst::Switch(_, _, _, _) => {
+                        return ii;
+                    }
+                    _ => {
+                    }
+                }
+            }
+            OptInst::None => {
+            }
+        }
+        ii = ii + 1;
+    }
+    return 0 - 1;
+}
+
+/// XT38: block id -> its index (-1: none)
+fn wv_bix(func: &IrFunction, b: i64) -> i64 {
+    var i: i64 = 0;
+    while i < func.blocks.len() {
+        if func.blocks.get(i).id == b {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+fn wv_inst(func: &IrFunction, id: i64) -> OptInst {
+    return IrFunction_get_inst(func, id);
+}
+
+/// XT38: Jump id's target block id (-1: not a Jump)
+fn wv_jump_to(func: &IrFunction, id: i64) -> i64 {
+    match wv_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Jump(t) => {
+                    return t;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return 0 - 1;
+}
+
+/// XT38: the pointer Load id reads (-1: not a Load)
+fn wv_load_src(func: &IrFunction, id: i64) -> i64 {
+    match wv_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Load(p, _) => {
+                    return p;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return 0 - 1;
+}
+
+/// XT38: the pointer Store id writes (-1: not a Store)
+fn wv_store_ptr(func: &IrFunction, id: i64) -> i64 {
+    match wv_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Store(p, _, _) => {
+                    return p;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return 0 - 1;
+}
+
+/// XT38: id is an Alloca (of an i64 when `i64_only`)
+fn wv_alloca(func: &IrFunction, id: i64, i64_only: bool) -> bool {
+    match wv_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Alloca(aty, _) => {
+                    return !i64_only || ir_type_eq(aty, IrType::I64);
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+/// XT38: id is a parameter of pointer type
+fn wv_ptr_param(func: &IrFunction, id: i64) -> bool {
+    var i: i64 = 0;
+    while i < func.params.len() {
+        if func.params.get(i).id == id {
+            return wg_is_ptr_ty(func.params.get(i).ty);
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn wv_is_one(func: &IrFunction, id: i64) -> bool {
+    match wv_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    return v == 1;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+/// XT38: 1 for i64, 2 for f64, 0 for any other type
+fn wv_sty(t: IrType) -> i64 {
+    if ir_type_eq(t, IrType::I64) {
+        return 1;
+    }
+    if ir_type_eq(t, IrType::F64) {
+        return 2;
+    }
+    return 0;
+}
+
+/// XT38: 1 for Vec<i64>, 2 for Vec<f64>, 0 for any other type
+fn wv_elem(t: IrType) -> i64 {
+    match t {
+        IrType::Generic(n, targs) => {
+            if n == "Vec" && targs.len() == 1 {
+                return wv_sty(targs.get(0));
+            }
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+fn wv_is_add(op: BinOp) -> bool {
+    match op {
+        BinOp::Add => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn wv_is_lt(op: BinOp) -> bool {
+    match op {
+        BinOp::Lt => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// XT38: the lane operation of `op` on i64 (sty 1) or f64 (sty 2) lanes,
+/// -1 when none: an integer + or - only where it wraps (a @wrapping
+/// function, or checks.fd proved operation id cannot overflow)
+fn wv_kind(g: &WasmGen, op: BinOp, sty: i64, id: i64) -> i64 {
+    var wraps: bool = g.cur_wrapping || wg_unchecked(g, id);
+    if sty == 2 {
+        match op {
+            BinOp::Add => {
+                return WVK_FADD;
+            }
+            BinOp::Sub => {
+                return WVK_FSUB;
+            }
+            BinOp::Mul => {
+                return WVK_FMUL;
+            }
+            BinOp::Div => {
+                return WVK_FDIV;
+            }
+            _ => {
+            }
+        }
+        return 0 - 1;
+    }
+    if sty == 1 {
+        match op {
+            BinOp::BitAnd => {
+                return WVK_AND;
+            }
+            BinOp::BitOr => {
+                return WVK_OR;
+            }
+            BinOp::BitXor => {
+                return WVK_XOR;
+            }
+            BinOp::Add => {
+                if wraps {
+                    return WVK_ADD;
+                }
+            }
+            BinOp::Sub => {
+                if wraps {
+                    return WVK_SUB;
+                }
+            }
+            _ => {
+            }
+        }
+    }
+    return 0 - 1;
+}
+
+/// XT38: the position of value id among the loop's instructions (-1: it
+/// is defined before the loop)
+fn wv_at(p: &WvPlan, id: i64) -> i64 {
+    var k: i64 = 0;
+    while k < p.ids.len() {
+        if p.ids.get(k) == id {
+            return k;
+        }
+        k = k + 1;
+    }
+    return 0 - 1;
+}
+
+/// XT38: value id's class; one from before the loop is invariant
+fn wv_cls(p: &WvPlan, id: i64) -> i64 {
+    var k: i64 = wv_at(p, id);
+    if k < 0 {
+        return WV_INV;
+    }
+    return p.cls.get(k);
+}
+
+fn wv_lane(c: i64) -> bool {
+    return c == WV_LANE || c == WV_GET;
+}
+
+/// XT38: values a and b are the same Vec (one value, or two loads in the
+/// loop of the same pointer)
+fn wv_same(func: &IrFunction, p: &WvPlan, a: i64, b: i64) -> bool {
+    if a == b {
+        return true;
+    }
+    if wv_at(p, a) < 0 || wv_at(p, b) < 0 {
+        return false;
+    }
+    var pa: i64 = wv_load_src(func, a);
+    return pa >= 0 && pa == wv_load_src(func, b);
+}
+
+/// XT38: Vec v's index in p.vecs (added when new), marked written when
+/// `stored`
+fn wv_vec(func: &IrFunction, p: &mut WvPlan, v: i64, stored: bool) -> i64 {
+    var k: i64 = 0;
+    while k < p.vecs.len() {
+        var vk: i64 = p.vecs.get(k);
+        if wv_same(func, p, vk, v) {
+            if stored {
+                p.vst.set(k, 1);
+            }
+            return k;
+        }
+        k = k + 1;
+    }
+    p.vecs.push(v);
+    if stored {
+        p.vst.push(1);
+    } else {
+        p.vst.push(0);
+    }
+    return p.vecs.len() - 1;
+}
+
+fn wv_splat(p: &mut WvPlan, id: i64) {
+    var k: i64 = 0;
+    while k < p.splat.len() {
+        if p.splat.get(k) == id {
+            return;
+        }
+        k = k + 1;
+    }
+    p.splat.push(id);
+}
+
+/// XT38: the loop's element read k feeds a checked operation: its Vec into
+/// the pre-scan, once
+fn wv_scan(p: &mut WvPlan, k: i64) {
+    if k < 0 {
+        return;
+    }
+    var vi: i64 = p.kind.get(k);
+    var q: i64 = 0;
+    while q < p.scan.len() {
+        if p.scan.get(q) == vi {
+            return;
+        }
+        q = q + 1;
+    }
+    p.scan.push(vi);
+}
+
+/// XT38 (K10): the lane operation of a checked i64 + or - of a @simd
+/// function, -1 when not taken: each operand an element read (pre-scanned)
+/// or an invariant (checked before the loop)
+fn wv_simd_kind(p: &mut WvPlan, op: BinOp, l: i64, r: i64, cl: i64, cr: i64) -> i64 {
+    var kind: i64 = 0 - 1;
+    match op {
+        BinOp::Add => {
+            kind = WVK_ADD;
+        }
+        BinOp::Sub => {
+            kind = WVK_SUB;
+        }
+        _ => {
+        }
+    }
+    if kind < 0 {
+        return 0 - 1;
+    }
+    if (cl != WV_GET && cl != WV_INV) || (cr != WV_GET && cr != WV_INV) {
+        return 0 - 1;
+    }
+    var lk: i64 = wv_at(p, l);
+    var rk: i64 = wv_at(p, r);
+    if cl == WV_GET {
+        wv_scan(p, lk);
+    } else {
+        p.ichk.push(l);
+    }
+    if cr == WV_GET {
+        wv_scan(p, rk);
+    } else {
+        p.ichk.push(r);
+    }
+    p.nchk = p.nchk + 1;
+    return kind;
+}
+
+/// XT38: the class of the loop's instruction k (id, `inst`), "" when it is
+/// taken, else why not (nat_ir's ng_vz_class)
+fn wv_class(g: &WasmGen, func: &IrFunction, p: &mut WvPlan, k: i64, id: i64, inst: Inst, inhead: bool, cond: i64) -> str {
+    match inst {
+        Inst::ConstInt(_, _) => {
+            p.cls.set(k, WV_INV);
+            return "";
+        }
+        Inst::ConstFloat(_, _) => {
+            p.cls.set(k, WV_INV);
+            return "";
+        }
+        Inst::ConstBool(_) => {
+            p.cls.set(k, WV_INV);
+            return "";
+        }
+        Inst::Load(lp, lty) => {
+            if lp == p.islot {
+                if p.istored {
+                    return "the counter read after its increment";
+                }
+                p.cls.set(k, WV_IDX);
+                return "";
+            }
+            if lp == p.sslot {
+                if !ir_type_eq(lty, IrType::I64) {
+                    return "an accumulator that is not an i64";
+                }
+                p.cls.set(k, WV_ACC);
+                return "";
+            }
+            if wv_at(p, lp) >= 0 || (!wv_alloca(func, lp, false) && !wv_ptr_param(func, lp)) {
+                return "a load through a pointer other than a local or a parameter";
+            }
+            if wv_sty(lty) == 0 && wv_elem(lty) == 0 {
+                return "a load of a type other than i64, f64, Vec<i64> or Vec<f64>";
+            }
+            p.cls.set(k, WV_INV);
+            return "";
+        }
+        Inst::Call(cname, cargs, crty, _) => {
+            var na: i64 = cargs.len();
+            if (cname == "Vec_len" && na == 2) || (cname == "p_vec_len" && na == 1) {
+                var lv: i64 = cargs.get(na - 1);
+                if wv_cls(p, lv) != WV_INV || wv_elem(wg_meta_ty(func, lv)) == 0 {
+                    return "the length of a Vec that is not invariant";
+                }
+                p.cls.set(k, WV_INV);
+                return "";
+            }
+            if (cname == "Vec_get" && na == 3) || (cname == "p_vec_get" && na == 2) {
+                if inhead {
+                    return "an element read in the loop header";
+                }
+                var gv: i64 = cargs.get(na - 2);
+                var gi: i64 = cargs.get(na - 1);
+                if wv_cls(p, gi) != WV_IDX {
+                    return "an element read at an index other than the counter";
+                }
+                var get_et: i64 = wv_elem(wg_meta_ty(func, gv));
+                if wv_cls(p, gv) != WV_INV || get_et == 0 {
+                    return "an element read from a Vec that is not an invariant Vec<i64> or Vec<f64>";
+                }
+                if wv_sty(crty) != get_et {
+                    return "an element read of another type";
+                }
+                if p.seen_set {
+                    return "an element read after an element write";
+                }
+                var gix: i64 = wv_vec(func, p, gv, false);
+                p.kind.set(k, gix);
+                p.cls.set(k, WV_GET);
+                p.nget = p.nget + 1;
+                return "";
+            }
+            if (cname == "Vec_set" && na == 4) || (cname == "p_vec_set" && na == 3) {
+                if inhead {
+                    return "an element write in the loop header";
+                }
+                var sv: i64 = cargs.get(na - 3);
+                var si: i64 = cargs.get(na - 2);
+                var sx: i64 = cargs.get(na - 1);
+                if wv_cls(p, si) != WV_IDX {
+                    return "an element write at an index other than the counter";
+                }
+                var set_et: i64 = wv_elem(wg_meta_ty(func, sv));
+                if wv_cls(p, sv) != WV_INV || set_et == 0 {
+                    return "an element write into a Vec that is not an invariant Vec<i64> or Vec<f64>";
+                }
+                if wv_sty(wg_meta_ty(func, sx)) != set_et {
+                    return "an element write of another type";
+                }
+                var xc: i64 = wv_cls(p, sx);
+                if xc == WV_INV {
+                    wv_splat(p, sx);
+                } else if !wv_lane(xc) {
+                    return "an element write of a value that is not a lane";
+                }
+                var six: i64 = wv_vec(func, p, sv, true);
+                p.kind.set(k, six);
+                p.seen_set = true;
+                p.cls.set(k, WV_SET);
+                p.nset = p.nset + 1;
+                return "";
+            }
+            return "a call of " + cname;
+        }
+        Inst::BinOp(bop, bl, brr, bty) => {
+            var cl: i64 = wv_cls(p, bl);
+            var cr: i64 = wv_cls(p, brr);
+            if id == cond {
+                if cr != WV_INV {
+                    return "a bound that changes in the loop";
+                }
+                p.cls.set(k, WV_CMP);
+                return "";
+            }
+            if cl == WV_IDX || cr == WV_IDX {
+                var other: i64 = brr;
+                if cr == WV_IDX {
+                    other = bl;
+                }
+                if (cl == WV_IDX && cr == WV_IDX) || !wv_is_add(bop) || !wv_is_one(func, other) || !ir_type_eq(bty, IrType::I64) {
+                    return "the counter used other than as the index and in i = i + 1";
+                }
+                p.cls.set(k, WV_INC);
+                return "";
+            }
+            if inhead {
+                return "arithmetic in the loop header";
+            }
+            if cl == WV_ACC || cr == WV_ACC {
+                var rv: i64 = brr;
+                var rc: i64 = cr;
+                if cr == WV_ACC {
+                    rv = bl;
+                    rc = cl;
+                }
+                if !wv_lane(rc) || !ir_type_eq(bty, IrType::I64) || !ir_type_eq(wg_meta_ty(func, rv), IrType::I64) {
+                    return "a reduction over something other than an i64 lane";
+                }
+                var rk: i64 = wv_kind(g, bop, 1, id);
+                if rk == WVK_SUB {
+                    rk = 0 - 1;
+                }
+                if rk < 0 && wv_is_add(bop) && rc == WV_GET {
+                    // K10: a checked + of an element read (pre-scanned)
+                    var rvk: i64 = wv_at(p, rv);
+                    wv_scan(p, rvk);
+                    p.redchk = true;
+                    p.nchk = p.nchk + 1;
+                    rk = WVK_ADD;
+                }
+                if rk < 0 {
+                    return "a reduction other than ^ | & or a wrapping +";
+                }
+                p.sop = rk;
+                p.kind.set(k, rk);
+                p.cls.set(k, WV_RED);
+                p.nred = p.nred + 1;
+                return "";
+            }
+            var sty: i64 = wv_sty(bty);
+            if sty == 0 || wv_sty(wg_meta_ty(func, bl)) != sty || wv_sty(wg_meta_ty(func, brr)) != sty {
+                return "arithmetic on types other than i64 or f64";
+            }
+            if (cl != WV_INV && !wv_lane(cl)) || (cr != WV_INV && !wv_lane(cr)) {
+                return "arithmetic on a value that is neither a lane nor an invariant";
+            }
+            if cl == WV_INV && cr == WV_INV {
+                return "invariant arithmetic inside the loop";
+            }
+            var lk: i64 = wv_kind(g, bop, sty, id);
+            if lk < 0 && sty == 1 {
+                lk = wv_simd_kind(p, bop, bl, brr, cl, cr);
+            }
+            if lk < 0 {
+                return "an operation without a vector form (or a checked integer + or -)";
+            }
+            if cl == WV_INV {
+                wv_splat(p, bl);
+            }
+            if cr == WV_INV {
+                wv_splat(p, brr);
+            }
+            p.kind.set(k, lk);
+            p.cls.set(k, WV_LANE);
+            return "";
+        }
+        Inst::Store(sp, sval, _) => {
+            if sp == p.islot {
+                if wv_cls(p, sval) != WV_INC {
+                    return "the counter stored other than as i + 1";
+                }
+                p.istored = true;
+                p.nsti = p.nsti + 1;
+                p.cls.set(k, WV_STI);
+                return "";
+            }
+            if sp == p.sslot && wv_cls(p, sval) == WV_RED {
+                p.nsts = p.nsts + 1;
+                p.cls.set(k, WV_STS);
+                return "";
+            }
+            return "a store other than i = i + 1 and s = s op lane";
+        }
+        _ => {
+        }
+    }
+    return "an instruction the vectorizer does not handle";
+}
+
+fn wv_push(p: &mut WvPlan, id: i64) {
+    p.ids.push(id);
+    p.cls.push(0);
+    p.kind.push(0 - 1);
+    p.vloc.push(0 - 1);
+}
+
+/// XT38: whether Jump jid (into block `head`) enters a loop the vector
+/// loop can go in front of: "" (p filled in), "-" (not a counted loop),
+/// else why not. npred: the CFG edges into each block (by index).
+fn wv_match(g: &WasmGen, func: &IrFunction, npred: &Vec<i64>, head: i64, jid: i64, p: &mut WvPlan) -> str {
+    var hix: i64 = wv_bix(func, head);
+    if hix < 0 || npred.get(hix) != 2 {
+        return "-";
+    }
+    var hb: BasicBlock = func.blocks.get(hix);
+    var nh: i64 = wv_term(func, hix);
+    if hb.params.len() > 0 || nh < 1 {
+        return "-";
+    }
+    var cond: i64 = 0 - 1;
+    var thenb: i64 = 0 - 1;
+    var exitb: i64 = 0 - 1;
+    match wv_inst(func, hb.instructions.get(nh)) {
+        OptInst::Some(tinst) => {
+            match tinst {
+                Inst::Branch(c, t, e) => {
+                    cond = c;
+                    thenb = t;
+                    exitb = e;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    if cond < 0 {
+        return "-";
+    }
+    // the body: a chain of blocks back to the header
+    var body: Vec<i64> = Vec::new();
+    var bterm: Vec<i64> = Vec::new();
+    var cur: i64 = thenb;
+    var going: bool = true;
+    while going {
+        var bix: i64 = wv_bix(func, cur);
+        if bix < 0 || cur == head || cur == exitb || npred.get(bix) != 1 || body.len() >= 4 {
+            return "-";
+        }
+        var bb: BasicBlock = func.blocks.get(bix);
+        var bt: i64 = wv_term(func, bix);
+        if bb.params.len() > 0 || bt < 0 {
+            return "-";
+        }
+        body.push(bix);
+        bterm.push(bt);
+        var last: i64 = bb.instructions.get(bt);
+        var nx: i64 = wv_jump_to(func, last);
+        if nx < 0 {
+            return "-";
+        }
+        if nx == head {
+            if last == jid {
+                return "-";
+            }
+            going = false;
+        } else {
+            cur = nx;
+        }
+    }
+    var q: i64 = 0;
+    while q < nh {
+        wv_push(p, hb.instructions.get(q));
+        q = q + 1;
+    }
+    q = 0;
+    while q < body.len() {
+        var blk: BasicBlock = func.blocks.get(body.get(q));
+        var m: i64 = 0;
+        while m < bterm.get(q) {
+            wv_push(p, blk.instructions.get(m));
+            m = m + 1;
+        }
+        q = q + 1;
+    }
+    if p.ids.len() > WV_MAX {
+        return "-";
+    }
+    // the counter: c = load I < n in the header, I an i64 local
+    var ck: i64 = wv_at(p, cond);
+    if ck < 0 || ck >= nh {
+        return "-";
+    }
+    var cl: i64 = 0 - 1;
+    var cr: i64 = 0 - 1;
+    match wv_inst(func, cond) {
+        OptInst::Some(cinst) => {
+            match cinst {
+                Inst::BinOp(cop, l, r, _) => {
+                    if wv_is_lt(cop) && ir_type_eq(wg_meta_ty(func, l), IrType::I64) && ir_type_eq(wg_meta_ty(func, r), IrType::I64) {
+                        cl = l;
+                        cr = r;
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    if cl < 0 {
+        return "-";
+    }
+    var lk: i64 = wv_at(p, cl);
+    if lk < 0 || lk >= nh {
+        return "-";
+    }
+    var islot: i64 = wv_load_src(func, cl);
+    if islot < 0 || !wv_alloca(func, islot, true) {
+        return "-";
+    }
+    p.jid = jid;
+    p.head = head;
+    p.islot = islot;
+    p.bound = cr;
+    // the stores: the counter's, and at most one other local's
+    q = 0;
+    while q < p.ids.len() {
+        var sp: i64 = wv_store_ptr(func, p.ids.get(q));
+        if sp >= 0 {
+            if q < nh {
+                return "a store in the loop header";
+            }
+            if sp != islot {
+                if p.sslot >= 0 && sp != p.sslot {
+                    return "stores into more than the counter and one accumulator";
+                }
+                if !wv_alloca(func, sp, true) {
+                    return "a store into memory other than an i64 local (an f64 sum, a field)";
+                }
+                p.sslot = sp;
+            }
+        }
+        q = q + 1;
+    }
+    q = 0;
+    while q < p.ids.len() {
+        var iid: i64 = p.ids.get(q);
+        var why: str = "an instruction without a definition";
+        match wv_inst(func, iid) {
+            OptInst::Some(inst) => {
+                why = wv_class(g, func, p, q, iid, inst, q < nh, cond);
+            }
+            OptInst::None => {
+            }
+        }
+        if why != "" {
+            return why;
+        }
+        q = q + 1;
+    }
+    if p.nsti != 1 {
+        return "no single i = i + 1";
+    }
+    if p.sslot >= 0 && (p.nred != 1 || p.nsts != 1) {
+        return "the accumulator is not one s = s op lane";
+    }
+    if p.nset == 0 && p.sslot < 0 {
+        return "nothing written";
+    }
+    // the bookkeeping values are each used once
+    var uses: Vec<i64> = Vec::new();
+    q = 0;
+    while q < p.ids.len() {
+        uses.push(0);
+        q = q + 1;
+    }
+    uses.set(ck, 1);
+    var ops: Vec<i64> = Vec::new();
+    q = 0;
+    while q < p.ids.len() {
+        ops.clear();
+        match wv_inst(func, p.ids.get(q)) {
+            OptInst::Some(oinst) => {
+                wg_inst_ids(oinst, &mut ops);
+            }
+            OptInst::None => {
+            }
+        }
+        var o: i64 = 0;
+        while o < ops.len() {
+            var d: i64 = wv_at(p, ops.get(o));
+            if d >= 0 {
+                uses.set(d, uses.get(d) + 1);
+            }
+            o = o + 1;
+        }
+        q = q + 1;
+    }
+    q = 0;
+    while q < p.ids.len() {
+        var c: i64 = p.cls.get(q);
+        if (c == WV_ACC || c == WV_RED || c == WV_INC || c == WV_CMP) && uses.get(q) != 1 {
+            return "a value of the loop's bookkeeping used elsewhere";
+        }
+        q = q + 1;
+    }
+    // v128 locals: each lane value, each splat, the accumulator, then the
+    // pre-scan's three
+    var nv: i64 = 0;
+    q = 0;
+    while q < p.ids.len() {
+        if wv_lane(p.cls.get(q)) {
+            p.vloc.set(q, nv);
+            nv = nv + 1;
+        }
+        q = q + 1;
+    }
+    q = 0;
+    while q < p.splat.len() {
+        p.sloc.push(nv);
+        nv = nv + 1;
+        q = q + 1;
+    }
+    if p.sslot >= 0 {
+        p.aloc = nv;
+        nv = nv + 1;
+    }
+    p.nvl = nv + 3;
+    return "";
+}
+
+/// XT38: the vector loops of function `name` (g.wv_plans, before the Jumps
+/// g.wv_jids names) and the locals they need (g.wv_ni i64s, the return
+/// value v128s); none outside a @simd function
+fn wv_prepare(g: &mut WasmGen, name: str, func: &IrFunction) -> i64 {
+    g.wv_jids = Vec::new();
+    g.wv_plans = Vec::new();
+    g.wv_ni = 0;
+    if !g.wv_on || !func.is_simd || HashMap_contains(g.as_set, name) || func.blocks.len() == 0 {
+        return 0;
+    }
+    var loud: bool = str_contains("," + wg_env("FID_NAT_ON") + ",", ",vzdump,");
+    var nb: i64 = func.blocks.len();
+    var npred: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nb {
+        npred.push(0);
+        i = i + 1;
+    }
+    var terms: Vec<i64> = Vec::new();
+    i = 0;
+    while i < nb {
+        var tp: i64 = wv_term(func, i);
+        terms.push(tp);
+        if tp < 0 {
+            if i + 1 < nb {
+                npred.set(i + 1, npred.get(i + 1) + 1);
+            }
+        } else {
+            match wv_inst(func, func.blocks.get(i).instructions.get(tp)) {
+                OptInst::Some(tinst) => {
+                    match tinst {
+                        Inst::Jump(t) => {
+                            var tj: i64 = wv_bix(func, t);
+                            if tj >= 0 {
+                                npred.set(tj, npred.get(tj) + 1);
+                            }
+                        }
+                        Inst::Branch(_, t1, t2) => {
+                            var ta: i64 = wv_bix(func, t1);
+                            var tb: i64 = wv_bix(func, t2);
+                            if ta >= 0 {
+                                npred.set(ta, npred.get(ta) + 1);
+                            }
+                            if tb >= 0 {
+                                npred.set(tb, npred.get(tb) + 1);
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        }
+        i = i + 1;
+    }
+    var nvmax: i64 = 0;
+    i = 0;
+    while i < nb {
+        var tq: i64 = terms.get(i);
+        if tq >= 0 {
+            var jid: i64 = func.blocks.get(i).instructions.get(tq);
+            var head: i64 = wv_jump_to(func, jid);
+            if head >= 0 {
+                var p: WvPlan = wv_new();
+                var why: str = wv_match(g, func, &npred, head, jid, &mut p);
+                if why == "" {
+                    g.wv_jids.push(jid);
+                    if p.nvl > nvmax {
+                        nvmax = p.nvl;
+                    }
+                    if WV_NI + p.vecs.len() > g.wv_ni {
+                        g.wv_ni = WV_NI + p.vecs.len();
+                    }
+                    g.wv_count = g.wv_count + 1;
+                    g.wv_where.push(name + " bb" + int_to_str(head));
+                    if loud {
+                        var red: str = "";
+                        if p.sslot >= 0 {
+                            red = ", a reduction";
+                        }
+                        if p.nchk > 0 {
+                            red = red + ", " + int_to_str(p.nchk) + " checked (pre-scan of " + int_to_str(p.scan.len()) + " Vecs, " + int_to_str(p.ichk.len()) + " invariants)";
+                        }
+                        p_eprint_str("[vectorize] " + name + ": bb" + int_to_str(head) + " vectorized: v128 (2 lanes), " + int_to_str(p.nget) + " reads, " + int_to_str(p.nset) + " writes, " + int_to_str(p.splat.len()) + " splats" + red + ", unrolled x2\n");
+                    }
+                    g.wv_plans.push(p);
+                } else if why != "-" && loud {
+                    p_eprint_str("[vectorize] " + name + ": bb" + int_to_str(head) + " not vectorized: " + why + "\n");
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return nvmax;
+}
+
+/// An environment variable ("" when unset)
+fn wg_env(name: str) -> str {
+    var v: str = p_getenv(name);
+    if (v as i64) == 0 {
+        return "";
+    }
+    return v;
+}
+
+/// XT38: push the value of local slot `slot` (an i64 Alloca: its local
+/// when promoted, XT39, else its memory)
+fn wv_slot_ld(g: &mut WasmGen, slot: i64) {
+    wget(g, slot);
+    if wg_promoted_w(g, slot) <= 0 {
+        wload(g, 8, false, 0);
+    }
+}
+
+/// XT38: local slot `slot` = i64 local `l`
+fn wv_slot_st(g: &mut WasmGen, slot: i64, l: i64) {
+    if wg_promoted_w(g, slot) > 0 {
+        wlget(g, l);
+        wset(g, slot);
+        return;
+    }
+    wget_addr(g, slot);
+    wlget(g, l);
+    wstore(g, 8, 0);
+}
+
+/// XT38: push invariant id at the loop's preheader (one defined in the loop
+/// is computed again here: a constant, a load of a local or of a parameter
+/// pointer, a Vec's length)
+fn wv_inv(g: &mut WasmGen, func: &IrFunction, p: &WvPlan, id: i64) {
+    if wv_at(p, id) < 0 {
+        wget(g, id);
+        return;
+    }
+    match wv_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    wi64(g, v);
+                }
+                Inst::ConstFloat(fv, fty) => {
+                    if ir_type_eq(fty, IrType::F32) {
+                        wi64(g, p_f32_to_bits(fv) & 0xFFFFFFFF);
+                    } else {
+                        wi64(g, p_f64_to_bits(fv));
+                    }
+                }
+                Inst::ConstBool(bv) => {
+                    if bv {
+                        wi64(g, 1);
+                    } else {
+                        wi64(g, 0);
+                    }
+                }
+                Inst::Load(lp, _) => {
+                    if wv_alloca(func, lp, false) {
+                        wv_slot_ld(g, lp);
+                    } else {
+                        wget(g, lp);
+                        wload(g, 8, false, 0);
+                    }
+                }
+                Inst::Call(_, cargs, _, _) => {
+                    // Vec_len: the word at +8 of the header
+                    wv_inv(g, func, p, cargs.get(cargs.len() - 1));
+                    wload(g, 8, false, 8);
+                }
+                _ => {
+                    wi64(g, 0);
+                }
+            }
+        }
+        OptInst::None => {
+            wi64(g, 0);
+        }
+    }
+}
+
+/// A SIMD instruction (prefix 0xFD, then its number)
+fn wsimd(g: &mut WasmGen, op: i64) {
+    w(g, 0xFD);
+    wu(g, op);
+}
+
+/// br_if `depth` on the i32 on the stack
+fn wbr_if(g: &mut WasmGen, depth: i64) {
+    w(g, 0x0D);
+    wu(g, depth);
+}
+
+/// XT38: the lane operation `kind` on the two v128s on the stack
+fn wv_op(g: &mut WasmGen, kind: i64) {
+    if kind == WVK_ADD {
+        wsimd(g, 206);
+    } else if kind == WVK_SUB {
+        wsimd(g, 209);
+    } else if kind == WVK_AND {
+        wsimd(g, 78);
+    } else if kind == WVK_OR {
+        wsimd(g, 80);
+    } else if kind == WVK_XOR {
+        wsimd(g, 81);
+    } else if kind == WVK_FADD {
+        wsimd(g, 240);
+    } else if kind == WVK_FSUB {
+        wsimd(g, 241);
+    } else if kind == WVK_FMUL {
+        wsimd(g, 242);
+    } else {
+        wsimd(g, 243);
+    }
+}
+
+/// XT38: the v128 local holding lane or splat value id
+fn wv_vlocal(g: &WasmGen, p: &WvPlan, id: i64) -> i64 {
+    var k: i64 = wv_at(p, id);
+    if k >= 0 && wv_lane(p.cls.get(k)) {
+        return g.wv_vb + p.vloc.get(k);
+    }
+    var s: i64 = 0;
+    while s < p.splat.len() {
+        if p.splat.get(s) == id {
+            return g.wv_vb + p.sloc.get(s);
+        }
+        s = s + 1;
+    }
+    return g.wv_vb;
+}
+
+/// XT38: the address of element i of Vec k (its buffer + i * 8) as a WASM
+/// address
+fn wv_elem_addr(g: &mut WasmGen, buf: i64, idx: i64) {
+    wlget(g, buf);
+    wlget(g, idx);
+    wi64(g, 3);
+    w(g, 0x86);
+    w(g, 0x7C);
+    wwrap_a(g);
+}
+
+/// XT38: one vector's worth of the loop's body, the lanes at element
+/// i + disp / 8 of each Vec
+fn wv_body(g: &mut WasmGen, func: &IrFunction, p: &WvPlan, disp: i64) {
+    var xb: i64 = g.cur + 1;
+    var k: i64 = 0;
+    while k < p.ids.len() {
+        var cl: i64 = p.cls.get(k);
+        var iid: i64 = p.ids.get(k);
+        if cl == WV_GET {
+            wv_elem_addr(g, xb + WV_NI + p.kind.get(k), xb);
+            wsimd(g, 0);
+            wu(g, 3);
+            wu(g, disp);
+            wlset(g, g.wv_vb + p.vloc.get(k));
+        } else if cl == WV_LANE {
+            match wv_inst(func, iid) {
+                OptInst::Some(linst) => {
+                    match linst {
+                        Inst::BinOp(_, l, r, _) => {
+                            var la: i64 = wv_vlocal(g, p, l);
+                            var lb: i64 = wv_vlocal(g, p, r);
+                            wlget(g, la);
+                            wlget(g, lb);
+                            wv_op(g, p.kind.get(k));
+                            wlset(g, g.wv_vb + p.vloc.get(k));
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        } else if cl == WV_SET {
+            match wv_inst(func, iid) {
+                OptInst::Some(sinst) => {
+                    match sinst {
+                        Inst::Call(_, sargs, _, _) => {
+                            wv_elem_addr(g, xb + WV_NI + p.kind.get(k), xb);
+                            var lv: i64 = wv_vlocal(g, p, sargs.get(sargs.len() - 1));
+                            wlget(g, lv);
+                            wsimd(g, 11);
+                            wu(g, 3);
+                            wu(g, disp);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        } else if cl == WV_RED {
+            match wv_inst(func, iid) {
+                OptInst::Some(rinst) => {
+                    match rinst {
+                        Inst::BinOp(_, l2, r2, _) => {
+                            var lane: i64 = l2;
+                            if wv_cls(p, lane) == WV_ACC {
+                                lane = r2;
+                            }
+                            var ll: i64 = wv_vlocal(g, p, lane);
+                            wlget(g, g.wv_vb + p.aloc);
+                            wlget(g, ll);
+                            wv_op(g, p.sop);
+                            wlset(g, g.wv_vb + p.aloc);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        }
+        k = k + 1;
+    }
+}
+
+/// XT38 (K10): inside the vector code's outer block (br_if 0 skips the
+/// vector loops), once the run-time checks of wv_emit passed: skip unless
+/// each invariant operand of a checked + or - is in [-2^31, 2^31), the
+/// accumulator of a checked + reduction in [-2^61, 2^61) with fewer than
+/// 2^30 iterations left, and every element in [i, n - 1) of each Vec the
+/// pre-scan reads in [-2^31, 2^31) (x + 2^31 or-ed into one vector, its
+/// high 32 bits tested once)
+fn wv_guard(g: &mut WasmGen, func: &IrFunction, p: &WvPlan) {
+    var xb: i64 = g.cur + 1;
+    var k: i64 = 0;
+    while k < p.ichk.len() {
+        wv_inv(g, func, p, p.ichk.get(k));
+        wi64(g, 2147483648);
+        w(g, 0x7C);
+        wi64(g, 0 - 4294967296);
+        w(g, 0x83);
+        wi64(g, 0);
+        w(g, 0x52);
+        wbr_if(g, 0);
+        k = k + 1;
+    }
+    if p.redchk {
+        wv_slot_ld(g, p.sslot);
+        wi64(g, 2305843009213693952);
+        w(g, 0x7C);
+        wi64(g, 0 - 4611686018427387904);
+        w(g, 0x83);
+        wi64(g, 0);
+        w(g, 0x52);
+        wbr_if(g, 0);
+        wlget(g, xb + 1);
+        wlget(g, xb);
+        w(g, 0x7D);
+        wi64(g, 1073741824);
+        w(g, 0x59);
+        wbr_if(g, 0);
+    }
+    if p.scan.len() == 0 {
+        return;
+    }
+    var v0: i64 = g.wv_vb + p.nvl - 3;
+    var v1: i64 = v0 + 1;
+    var v2: i64 = v0 + 2;
+    // j = i, jlim = n - 1; v0 = 2^31 in each lane, v1 = 0
+    wlget(g, xb);
+    wlset(g, xb + 6);
+    wlget(g, xb + 1);
+    wi64(g, 1);
+    w(g, 0x7D);
+    wlset(g, xb + 7);
+    wi64(g, 2147483648);
+    wsimd(g, 18);
+    wlset(g, v0);
+    wi64(g, 0);
+    wsimd(g, 18);
+    wlset(g, v1);
+    w(g, 0x02);
+    w(g, WT_VOID);
+    w(g, 0x03);
+    w(g, WT_VOID);
+    wlget(g, xb + 6);
+    wlget(g, xb + 7);
+    w(g, 0x59);
+    wbr_if(g, 1);
+    k = 0;
+    while k < p.scan.len() {
+        wv_elem_addr(g, xb + WV_NI + p.scan.get(k), xb + 6);
+        wsimd(g, 0);
+        wu(g, 3);
+        wu(g, 0);
+        wlget(g, v0);
+        wsimd(g, 206);
+        wlset(g, v2);
+        wlget(g, v1);
+        wlget(g, v2);
+        wsimd(g, 80);
+        wlset(g, v1);
+        k = k + 1;
+    }
+    wlget(g, xb + 6);
+    wi64(g, 2);
+    w(g, 0x7C);
+    wlset(g, xb + 6);
+    wbr(g, 0);
+    wend(g);
+    wend(g);
+    // both lanes' high 32 bits
+    wlget(g, v1);
+    wsimd(g, 29);
+    w(g, 0);
+    wlget(g, v1);
+    wsimd(g, 29);
+    w(g, 1);
+    w(g, 0x84);
+    wi64(g, 0 - 4294967296);
+    w(g, 0x83);
+    wi64(g, 0);
+    w(g, 0x52);
+    wbr_if(g, 0);
+}
+
+/// XT38: at Jump jid: the vector loop of the loop it enters, when
+/// wv_prepare took it (the Jump then goes on to the header, the loop as
+/// written being the scalar tail)
+fn wv_emit(g: &mut WasmGen, jid: i64, func: &IrFunction) {
+    var pi: i64 = 0 - 1;
+    var q: i64 = 0;
+    while q < g.wv_jids.len() {
+        if g.wv_jids.get(q) == jid {
+            pi = q;
+        }
+        q = q + 1;
+    }
+    if pi < 0 {
+        return;
+    }
+    var p: WvPlan = g.wv_plans.get(pi);
+    var xb: i64 = g.cur + 1;
+    var vi: i64 = xb;
+    var nv: i64 = xb + 1;
+    var lim: i64 = xb + 2;
+    var lim2: i64 = xb + 3;
+    var t: i64 = xb + 4;
+    var x: i64 = xb + 5;
+    // block: br_if 0 skips the vector loops
+    w(g, 0x02);
+    w(g, WT_VOID);
+    // i >= 0 and n >= 2
+    wv_slot_ld(g, p.islot);
+    wlset(g, vi);
+    wlget(g, vi);
+    wi64(g, 0);
+    w(g, 0x53);
+    wbr_if(g, 0);
+    wv_inv(g, func, &p, p.bound);
+    wlset(g, nv);
+    wlget(g, nv);
+    wi64(g, 2);
+    w(g, 0x53);
+    wbr_if(g, 0);
+    // each Vec: 8-byte words, at least n of them; one written: not shared,
+    // owning no elements. Then its buffer.
+    var k: i64 = 0;
+    while k < p.vecs.len() {
+        wv_inv(g, func, &p, p.vecs.get(k));
+        wlset(g, t);
+        wlget(g, t);
+        wload(g, 8, false, 24);
+        wi64(g, 0);
+        w(g, 0x52);
+        wbr_if(g, 0);
+        wlget(g, t);
+        wload(g, 8, false, 8);
+        wlget(g, nv);
+        w(g, 0x53);
+        wbr_if(g, 0);
+        if p.vst.get(k) != 0 {
+            wlget(g, t);
+            wload(g, 8, false, 16);
+            wi64(g, 0);
+            w(g, 0x53);
+            wbr_if(g, 0);
+            wlget(g, t);
+            wload(g, 8, false, 32);
+            wi64(g, 0);
+            w(g, 0x52);
+            wbr_if(g, 0);
+        }
+        wlget(g, t);
+        wload(g, 8, false, 0);
+        wlset(g, xb + WV_NI + k);
+        k = k + 1;
+    }
+    // the vector loop runs while i < n - 1; none: skip it all
+    wlget(g, nv);
+    wi64(g, 1);
+    w(g, 0x7D);
+    wlset(g, lim);
+    wlget(g, vi);
+    wlget(g, lim);
+    w(g, 0x59);
+    wbr_if(g, 0);
+    if p.nchk > 0 {
+        wv_guard(g, func, &p);
+    }
+    k = 0;
+    while k < p.splat.len() {
+        wv_inv(g, func, &p, p.splat.get(k));
+        wsimd(g, 18);
+        wlset(g, g.wv_vb + p.sloc.get(k));
+        k = k + 1;
+    }
+    if p.sslot >= 0 {
+        if p.sop == WVK_AND {
+            wi64(g, 0 - 1);
+        } else {
+            wi64(g, 0);
+        }
+        wsimd(g, 18);
+        wlset(g, g.wv_vb + p.aloc);
+    }
+    // two vectors a trip while i < n - 3, then one while i < n - 1
+    wlget(g, nv);
+    wi64(g, 3);
+    w(g, 0x7D);
+    wlset(g, lim2);
+    w(g, 0x02);
+    w(g, WT_VOID);
+    w(g, 0x03);
+    w(g, WT_VOID);
+    wlget(g, vi);
+    wlget(g, lim2);
+    w(g, 0x59);
+    wbr_if(g, 1);
+    wv_body(g, func, &p, 0);
+    wv_body(g, func, &p, 16);
+    wlget(g, vi);
+    wi64(g, 4);
+    w(g, 0x7C);
+    wlset(g, vi);
+    wbr(g, 0);
+    wend(g);
+    wend(g);
+    w(g, 0x02);
+    w(g, WT_VOID);
+    w(g, 0x03);
+    w(g, WT_VOID);
+    wlget(g, vi);
+    wlget(g, lim);
+    w(g, 0x59);
+    wbr_if(g, 1);
+    wv_body(g, func, &p, 0);
+    wlget(g, vi);
+    wi64(g, 2);
+    w(g, 0x7C);
+    wlset(g, vi);
+    wbr(g, 0);
+    wend(g);
+    wend(g);
+    if p.sslot >= 0 {
+        // the accumulator's lanes folded into s
+        var fold: i64 = 0x7C;
+        if p.sop == WVK_AND {
+            fold = 0x83;
+        } else if p.sop == WVK_OR {
+            fold = 0x84;
+        } else if p.sop == WVK_XOR {
+            fold = 0x85;
+        }
+        wv_slot_ld(g, p.sslot);
+        wlget(g, g.wv_vb + p.aloc);
+        wsimd(g, 29);
+        w(g, 0);
+        w(g, fold);
+        wlget(g, g.wv_vb + p.aloc);
+        wsimd(g, 29);
+        w(g, 1);
+        w(g, fold);
+        wlset(g, x);
+        wv_slot_st(g, p.sslot, x);
+    }
+    wv_slot_st(g, p.islot, vi);
+    wend(g);
 }
 
 // ─── Allocas in locals (XT39) ──────────────────────────────────────────
@@ -2214,11 +3865,7 @@ fn wg_epilogue(g: &mut WasmGen) {
 // FID_NAT_OFF=wpromote keeps every Alloca in the frame (as before).
 
 fn wg_promote_on() -> bool {
-    var off: str = p_getenv("FID_NAT_OFF");
-    if (off as i64) == 0 || str_len(off) == 0 {
-        return true;
-    }
-    return !str_contains("," + off + ",", ",wpromote,");
+    return ng_on("wpromote");
 }
 
 /// The bytes a Load of type `ty` reads (1, 2, 4 or 8)
@@ -2793,6 +4440,10 @@ fn wg_gen_inst(g: &mut WasmGen, id: i64, inst: Inst, last: bool, func: &IrFuncti
             wset(g, id);
         }
         Inst::Jump(target) => {
+            if g.wv_jids.len() > 0 {
+                // XT38: a vector loop in front of the loop it enters
+                wv_emit(g, id, func);
+            }
             var t: i64 = wg_block(g, target);
             if !(last && t == g.k + 1) {
                 wg_jump(g, t);
@@ -2892,6 +4543,21 @@ fn wg_gen_inst(g: &mut WasmGen, id: i64, inst: Inst, last: bool, func: &IrFuncti
             wg_push_srcs(g, &srcs);
             wget(g, fn_ptr);
             wload(g, 8, false, 0);
+            if g.cfp {
+                // XT28: word 0 is 0 (ConstFnRef("__fid_c_fnptr"), no
+                // function: lower.fd's C function pointer, `addr as
+                // fn(..)`): the function is word 1, the table index the
+                // address came from (a program function handed to C and
+                // given back: it takes the env first, as any)
+                wltee(g, g.t0);
+                w(g, 0x50);
+                wif_t(g, WT_I64);
+                wget(g, fn_ptr);
+                wload(g, 8, false, 8);
+                welse(g);
+                wlget(g, g.t0);
+                wendif(g);
+            }
             wwrap(g);
             w(g, 0x11);
             wu(g, wg_type_n(g, srcs.len()));
@@ -2947,11 +4613,11 @@ fn wg_gen_inst(g: &mut WasmGen, id: i64, inst: Inst, last: bool, func: &IrFuncti
             wg_call_named(g, target, n);
             wlset(g, g.t0);
             wlget(g, g.t0);
-            wwrap(g);
+            wwrap_a(g);
             wi64(g, wg_dyn_id(g, type_name));
             wstore(g, 8, 0);
             wlget(g, g.t0);
-            wwrap(g);
+            wwrap_a(g);
             wget(g, value);
             wstore(g, 8, 8);
             wlget(g, g.t0);
@@ -3925,6 +5591,10 @@ fn wg_st_code(g: &mut WasmGen, c: &mut WgCfg, x: i64, func: &IrFunction, module:
     }
     g.extra = 0;
     var kind: i64 = c.tkind.get(x);
+    if kind == WK_JUMP && g.wv_jids.len() > 0 {
+        // XT38: a vector loop in front of the loop this Jump enters
+        wv_emit(g, block.instructions.get(pos), func);
+    }
     if kind == WK_FALL || kind == WK_JUMP {
         wg_st_goto(g, c, x, c.s0.get(x), func, module);
     } else if kind == WK_BRANCH {
@@ -4062,17 +5732,42 @@ fn wg_gen_function(g: &mut WasmGen, name: str, func: &IrFunction, module: &IrMod
     } else {
         g.va_off = 0 - 1;
     }
+    // XT30: a traced function's frame record (see "Panic traces")
+    g.tr_off = 0 - 1;
+    if g.tr_on && wg_traced(name) {
+        g.tr_off = cur;
+        cur = cur + 16;
+    }
     g.frame = (cur + 15) & (0 - 16);
     g.local_of = local_of;
     g.alloca_off = aoff;
 
+    // XT38: the vector loops of a @simd function, and their locals
+    var wv_nv: i64 = wv_prepare(g, name, func);
+    g.wv_vb = nloc + 6 + g.wv_ni;
     g.b = Vec::new();
-    // Locals: the i64s after the parameters, then the block index (i32)
-    wu(g, 2);
+    // Locals: the i64s after the parameters, then the block index (i32),
+    // then the vector loops' i64s and v128s
+    var ngroups: i64 = 2;
+    if g.wv_ni > 0 {
+        ngroups = ngroups + 1;
+    }
+    if wv_nv > 0 {
+        ngroups = ngroups + 1;
+    }
+    wu(g, ngroups);
     wu(g, nloc + 5 - np);
     w(g, WT_I64);
     wu(g, 1);
     w(g, WT_I32);
+    if g.wv_ni > 0 {
+        wu(g, g.wv_ni);
+        w(g, WT_I64);
+    }
+    if wv_nv > 0 {
+        wu(g, wv_nv);
+        w(g, 0x7B);
+    }
     // A function that may give control away (see "Tasks"): entered while
     // rewinding, its locals and resume point come back from the saved
     // frames (its frame is still there: the prologue does not run)
@@ -4119,8 +5814,31 @@ fn wg_gen_function(g: &mut WasmGen, name: str, func: &IrFunction, module: &IrMod
         wif(g);
         wi64(g, WG_STACK_TOP);
         wgset(g, 0);
+        // XT30: the records at the top of the stack are the panic's
+        // frames now: no trace
+        wi64(g, 0);
+        wgset(g, WG_G_FP);
         wg_panic_msg(g, "Stack overflow");
         wendif(g);
+    }
+    if g.tr_off >= 0 {
+        // XT30: [record] = this function's code, [record + 8] = the
+        // caller's record; this one is the innermost
+        wlget(g, g.fp);
+        wwrap_a(g);
+        wi64(g, (g.tr_names.len() + 1) * 16 + 4);
+        wstore(g, 8, g.tr_off);
+        g.tr_names.push(name);
+        wlget(g, g.fp);
+        wwrap_a(g);
+        wgget(g, WG_G_FP);
+        wstore(g, 8, g.tr_off + 8);
+        wlget(g, g.fp);
+        if g.tr_off != 0 {
+            wi64(g, g.tr_off);
+            w(g, 0x7C);
+        }
+        wgset(g, WG_G_FP);
     }
     if g.as_fn {
         wendif(g);
@@ -4279,13 +5997,13 @@ fn wg_gen_function(g: &mut WasmGen, name: str, func: &IrFunction, module: &IrMod
         var sj: i64 = 0;
         while sj < as_nl {
             wgget(g, WG_G_PTR);
-            wwrap(g);
+            wwrap_a(g);
             wlget(g, sj);
             wstore(g, 8, sj * 8);
             sj = sj + 1;
         }
         wgget(g, WG_G_PTR);
-        wwrap(g);
+        wwrap_a(g);
         wlget(g, g.cur);
         wextu(g);
         wstore(g, 8, as_nl * 8);
@@ -4338,13 +6056,13 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         wload(g, 8, false, 0);
     } else if name == "nat_atomic_store" {
         wlget(g, 0);
-        wwrap(g);
+        wwrap_a(g);
         wlget(g, 1);
         wstore(g, 8, 0);
         wi64(g, 0);
     } else if name == "nat_atomic_add" {
         wlget(g, 0);
-        wwrap(g);
+        wwrap_a(g);
         wlget(g, 0);
         wload(g, 8, false, 0);
         wlget(g, 1);
@@ -4361,7 +6079,7 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         w(g, 0x51);
         wif_t(g, WT_I64);
         wlget(g, 0);
-        wwrap(g);
+        wwrap_a(g);
         wlget(g, 2);
         wstore(g, 8, 0);
         wi64(g, 1);
@@ -4385,13 +6103,18 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         w(g, 0x0F);
         wendif(g);
         wlget(g, 0);
-        wwrap(g);
+        wwrap_a(g);
         wgget(g, WG_G_CUR);
         wstore(g, 8, 0);
         wgget(g, WG_G_CUR);
-        wwrap(g);
+        wwrap_a(g);
         wgget(g, 0);
         wstore(g, 8, 16);
+        // XT30: its innermost frame record
+        wgget(g, WG_G_CUR);
+        wwrap_a(g);
+        wgget(g, WG_G_FP);
+        wstore(g, 8, 24);
         wlget(g, 1);
         wgset(g, WG_G_NEXT);
         // its frames are saved from the start of its area
@@ -4464,7 +6187,7 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         wwrap(g);
         wif(g);
         wgget(g, WG_G_PTR);
-        wwrap(g);
+        wwrap_a(g);
         wlget(g, 9);
         wstore(g, 8, 0);
         wgget(g, WG_G_PTR);
@@ -4477,13 +6200,13 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         wlget(g, 9);
         wgset(g, 1);
         wlget(g, 3);
-        wwrap(g);
+        wwrap_a(g);
         wi64(g, 0);
         wstore(g, 4, 0);
         wi64(g, 1000);
     } else if name == "nat_wasm_zero" {
         wlget(g, 0);
-        wwrap(g);
+        wwrap_a(g);
         wi32(g, 0);
         wlget(g, 1);
         wwrap(g);
@@ -4532,6 +6255,16 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         wgget(g, 2);
     } else if name == "nat_fn_names" {
         wgget(g, 3);
+    } else if name == "nat_frame_fp" && g.tr_on {
+        // XT30 ("Panic traces"): the innermost traced function's record
+        wgget(g, WG_G_FP);
+    } else if name == "nat_frame_ret" && g.tr_on {
+        // its code, (k + 1) * 16 + 4: the runtime looks up code - 4
+        wlget(g, 0);
+        wload(g, 8, false, 0);
+    } else if name == "nat_frame_next" && g.tr_on {
+        wlget(g, 0);
+        wload(g, 8, false, 8);
     } else if name == "nat_tls_get" {
         wgget(g, 1);
     } else if name == "nat_tls_set" {
@@ -4561,6 +6294,9 @@ fn wg_gen_primitive(g: &mut WasmGen, name: str) {
         w(g, 0x3F);
         w(g, 0);
         wextu(g);
+    } else if name == "nat_wasm_bias" {
+        // XT28: program address - this = WASM address (wasi.fd's mmap)
+        wi64(g, g.bias);
     } else if name == "nat_c_round" {
         // half away from zero: t = trunc(x); |x - t| >= 0.5 -> t + sign(x)
         wlget(g, 0);
@@ -4649,8 +6385,9 @@ fn wg_gen_start(g: &mut WasmGen, exit_ix: i64) {
     // function, main(env 0) or a task's body [rec + 112](env 0, [rec +
     // 120]); when it comes back unwinding, enter the context nat_ctx_swap
     // named: a new task on its stack (below its record; its frames are
-    // saved from the start of its stack area, [rec + 56]), a suspended
-    // one by rewinding its frames
+    // saved from the lowest byte of its stack area, [rec + 48]: the bottom
+    // above the guard, or what wasi.fd made of it, see pe_wasi_task_area),
+    // a suspended one by rewinding its frames
     w(g, 0x03);
     w(g, WT_VOID);
     wgget(g, WG_G_CUR);
@@ -4688,7 +6425,7 @@ fn wg_gen_start(g: &mut WasmGen, exit_ix: i64) {
     wif(g);
     // where the context's saved frames end
     wgget(g, WG_G_CUR);
-    wwrap(g);
+    wwrap_a(g);
     wgget(g, WG_G_PTR);
     wstore(g, 8, 8);
     wgget(g, WG_G_NEXT);
@@ -4699,22 +6436,28 @@ fn wg_gen_start(g: &mut WasmGen, exit_ix: i64) {
     w(g, 0x51);
     wif(g);
     wlget(g, 1);
-    wwrap(g);
+    wwrap_a(g);
     wi64(g, 0);
     wstore(g, 8, 104);
     wlget(g, 1);
-    wwrap(g);
+    wwrap_a(g);
     wlget(g, 1);
-    wload(g, 8, false, 56);
+    wload(g, 8, false, 48);
     wstore(g, 8, 0);
     wlget(g, 1);
     wgset(g, 0);
     wi64(g, 0);
     wgset(g, WG_G_ST);
+    // XT30: a new task's calls have no record below them
+    wi64(g, 0);
+    wgset(g, WG_G_FP);
     welse(g);
     wlget(g, 1);
     wload(g, 8, false, 16);
     wgset(g, 0);
+    wlget(g, 1);
+    wload(g, 8, false, 24);
+    wgset(g, WG_G_FP);
     wlget(g, 1);
     wload(g, 8, false, 8);
     wgset(g, WG_G_PTR);
@@ -4742,6 +6485,30 @@ fn wg_gen_start(g: &mut WasmGen, exit_ix: i64) {
         w(g, 0x1A);
     }
     wend(g);
+}
+
+/// XT28: does the module make a C function pointer (lower.fd's marker
+/// ConstFnRef("__fid_c_fnptr"), as nat_ir's ng_cfp_scan)?
+fn wg_cfp_scan(m: &IrModule) -> bool {
+    var fi: i64 = 0;
+    while fi < m.functions.len() {
+        var insts: Vec<ValueIdInst> = m.functions.get(fi).func.insts;
+        var k: i64 = 0;
+        while k < insts.len() {
+            match insts.get(k).inst {
+                Inst::ConstFnRef(fname) => {
+                    if fname == "__fid_c_fnptr" {
+                        return true;
+                    }
+                }
+                _ => {
+                }
+            }
+            k = k + 1;
+        }
+        fi = fi + 1;
+    }
+    return false;
 }
 
 /// The dyn types: every type made into a dyn value or named by a trait
@@ -4817,12 +6584,30 @@ fn wg_finish_data(g: &mut WasmGen, module: &IrModule) -> Vec<i64> {
         gi = gi + 1;
     }
     var out: Vec<i64> = Vec::new();
+    // XT30: nat_fn_names, [(k + 1) * 16, name] per traced function, then
+    // [end, 0] (see "Panic traces"); [0, 0] [0, 0] without any
+    var tw: Vec<i64> = Vec::new();
+    var tk: i64 = 0;
+    while tk < g.tr_names.len() {
+        tw.push((tk + 1) * 16);
+        tw.push(wg_str(g, g.tr_names.get(tk)));
+        tk = tk + 1;
+    }
+    tw.push((g.tr_names.len() + 1) * 16);
+    tw.push(0);
+    while tw.len() < 4 {
+        tw.push(0);
+    }
     wg_data_align(g);
     var names: i64 = WG_DATA_BASE + g.data.len();
-    var z: i64 = 0;
-    while z < 32 {
-        g.data.push(0);
-        z = z + 1;
+    var tq: i64 = 0;
+    while tq < tw.len() {
+        var tb: i64 = 0;
+        while tb < 8 {
+            g.data.push((tw.get(tq) >> (tb * 8)) & 0xFF);
+            tb = tb + 1;
+        }
+        tq = tq + 1;
     }
     out.push(names);
     // [name, table index] pairs, then 0, 0
@@ -5961,6 +7746,14 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     }
     var g: WasmGen = WasmGen_new();
     g.cf_switch_only = wg_switch_only();
+    // XT28 / XT30 / XT38: the null trap, the panic traces, the vector
+    // loops (FID_NAT_OFF=wnull, wtrace, wsimd: not); the MIR target has
+    // none of them
+    if wg_off("wnull") || wm_mir_on() {
+        g.bias = 0;
+    }
+    g.tr_on = !wg_off("wtrace") && !wm_mir_on();
+    g.wv_on = !wg_off("wsimd") && !wm_mir_on();
     var fi: i64 = 0;
     while fi < module.functions.len() {
         var fe: IrFunctionEntry = module.functions.get(fi);
@@ -5971,6 +7764,7 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
         return ResultBytes::Err(c_vec1("wasm backend: the WASI layer of the runtime (stdlib/linux_runtime/wasi.fd) is not merged"));
     }
     wg_collect_dyn_types(&mut g, &module);
+    g.cfp = wg_cfp_scan(&module);
     // extern "C" functions; the WASI ones are imports, proc_exit always
     var ei: i64 = 0;
     while ei < module.extern_decls.len() {
@@ -6157,7 +7951,7 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     wb_uleb(&mut sec, g.table.len() + 1);
     wb_section(&mut m, SEC_TABLE, &sec);
     // Memory: the stack, the data, a page to spare
-    var data_end: i64 = WG_DATA_BASE + g.data.len();
+    var data_end: i64 = WG_DATA_BASE - g.bias + g.data.len();
     var pages: i64 = (data_end + 65535) / 65536 + 1;
     sec = Vec::new();
     wb_uleb(&mut sec, 1);
@@ -6167,9 +7961,9 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     // Globals: 0 the stack pointer, 1 the thread block, 2 the named
     // functions' table, 3 the panic-trace table; stack switching's 4 the
     // state, 5 the end of the saved frames, 6 the running context, 7 the
-    // context to enter
+    // context to enter; 8 the innermost traced frame (XT30)
     sec = Vec::new();
-    wb_uleb(&mut sec, 8);
+    wb_uleb(&mut sec, 9);
     wb_global_i64(&mut sec, true, WG_STACK_TOP);
     wb_global_i64(&mut sec, true, 0);
     wb_global_i64(&mut sec, false, tabs.get(1));
@@ -6177,6 +7971,7 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     wb_global_i64(&mut sec, true, 0);
     wb_global_i64(&mut sec, true, 0);
     wb_global_i64(&mut sec, true, g.main_rec);
+    wb_global_i64(&mut sec, true, 0);
     wb_global_i64(&mut sec, true, 0);
     wb_section(&mut m, SEC_GLOBAL, &sec);
     // Exports
@@ -6215,7 +8010,7 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     wb_uleb(&mut sec, 1);
     sec.push(0x00);
     sec.push(0x41);
-    wb_sleb(&mut sec, WG_DATA_BASE);
+    wb_sleb(&mut sec, WG_DATA_BASE - g.bias);
     sec.push(0x0B);
     wb_uleb(&mut sec, g.data.len());
     wb_append(&mut sec, &g.data);
@@ -6238,6 +8033,10 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
         wb_name_section(&mut m, &fnames);
     }
     p_eprint_str("[wasm] " + int_to_str(nbodies) + " functions, " + int_to_str(g.data.len()) + " bytes of data, " + int_to_str(m.len()) + " bytes\n");
+    if g.wv_count > 0 {
+        p_eprint_str("[wasm] simd: " + int_to_str(g.wv_count) + " vector loops (" + str_join(g.wv_where, ", ") + ")
+");
+    }
     p_eprint_str("[wasm] control flow: " + int_to_str(g.cf_struct) + " structured, " + int_to_str(g.cf_task + g.cf_irred + g.cf_forced) + " switch loops (" + int_to_str(g.cf_task) + " tasks, " + int_to_str(g.cf_irred) + " irreducible, " + int_to_str(g.cf_forced) + " FID_WASM_SWITCH)\n");
     return ResultBytes::Ok(m);
 }

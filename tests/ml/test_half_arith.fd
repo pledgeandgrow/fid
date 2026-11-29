@@ -1,0 +1,148 @@
+// AI7, arithmetic by widening to f32: + - * / and sqrt of 2,048 random
+// pairs of patterns equal NumPy's float16 and ml_dtypes' bfloat16
+// arithmetic (one hash per operation and type, a NaN result counted as one
+// NaN), and spot cases one by one (tests/ml/oracle/half_arith.json).
+use ml_oracle;
+use json;
+use half;
+use nn_init;
+
+@wrapping
+fn fnv(h: i64, w: i64) -> i64 {
+    return (h ^ w) * 1099511628211;
+}
+
+// op 0..4: add sub mul div sqrt
+fn apply(bf: bool, op: i64, a: i64, b: i64) -> i64 {
+    if bf {
+        if op == 0 {
+            return bf16_add(a, b);
+        }
+        if op == 1 {
+            return bf16_sub(a, b);
+        }
+        if op == 2 {
+            return bf16_mul(a, b);
+        }
+        if op == 3 {
+            return bf16_div(a, b);
+        }
+        return bf16_sqrt(a);
+    }
+    if op == 0 {
+        return f16_add(a, b);
+    }
+    if op == 1 {
+        return f16_sub(a, b);
+    }
+    if op == 2 {
+        return f16_mul(a, b);
+    }
+    if op == 3 {
+        return f16_div(a, b);
+    }
+    return f16_sqrt(a);
+}
+
+fn canon(bf: bool, x: i64) -> i64 {
+    if bf {
+        if bf16_is_nan(x) {
+            return 0x7FC0;
+        }
+        return x;
+    }
+    if f16_is_nan(x) {
+        return 0x7E00;
+    }
+    return x;
+}
+
+fn op_index(name: str) -> i64 {
+    if str_equal(name, "add") {
+        return 0;
+    }
+    if str_equal(name, "sub") {
+        return 1;
+    }
+    if str_equal(name, "mul") {
+        return 2;
+    }
+    if str_equal(name, "div") {
+        return 3;
+    }
+    return 4;
+}
+
+fn b2i(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("half_arith");
+    val d: JsonDoc = mlo_open(&mut r, "half_arith");
+    val root: i64 = jd_root(&d);
+    val n: i64 = mlo_int_of(&d, jd_get(&d, root, "n"));
+    val k: i64 = stream_key(mlo_int_of(&d, jd_get(&d, root, "seed")), 4);
+    val hashes: i64 = jd_get(&d, root, "hashes");
+    var xs: Vec<i64> = Vec::new();
+    var ys: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        xs.push(stream_draw(k, i, 0) & 0xFFFF);
+        ys.push(stream_draw(k, i, 1) & 0xFFFF);
+        i = i + 1;
+    }
+    var names: Vec<str> = Vec::new();
+    names.push("add");
+    names.push("sub");
+    names.push("mul");
+    names.push("div");
+    names.push("sqrt");
+    var t: i64 = 0;
+    while t < 2 {
+        val bf: bool = t == 1;
+        var tname: str = "f16";
+        if bf {
+            tname = "bf16";
+        }
+        var op: i64 = 0;
+        while op < 5 {
+            var h: i64 = -3750763034362895579;
+            i = 0;
+            while i < n {
+                h = fnv(h, canon(bf, apply(bf, op, xs.get(i), ys.get(i))));
+                i = i + 1;
+            }
+            val key: str = tname + "_" + names.get(op);
+            mlo_check_str(&mut r, key + "/hash", mlo_bits_to_hex(h), mlo_str_of(&d, jd_get(&d, hashes, key)));
+            op = op + 1;
+        }
+        t = t + 1;
+    }
+    val cases: Vec<i64> = mlo_cases(&d);
+    i = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val bf: bool = str_equal(mlo_str_of(&d, jd_get(&d, c, "type")), "bf16");
+        val op: i64 = op_index(mlo_str_of(&d, jd_get(&d, c, "op")));
+        val a: i64 = mlo_int_of(&d, jd_get(&d, c, "a"));
+        val b: i64 = mlo_int_of(&d, jd_get(&d, c, "b"));
+        mlo_check_int(&mut r, mlo_id(&d, c), canon(bf, apply(bf, op, a, b)), mlo_int_of(&d, jd_get(&d, c, "want")));
+        i = i + 1;
+    }
+    // neg, abs, comparisons, min/max (IEEE: -0 == +0, a NaN unordered)
+    mlo_check_int(&mut r, "f16/neg", f16_neg(0x3C00), 0xBC00);
+    mlo_check_int(&mut r, "f16/abs", f16_abs(0xFC00), 0x7C00);
+    mlo_check_int(&mut r, "f16/eq_zeros", b2i(f16_eq(0x0000, 0x8000)), 1);
+    mlo_check_int(&mut r, "f16/eq_nan", b2i(f16_eq(0x7E00, 0x7E00)), 0);
+    mlo_check_int(&mut r, "f16/lt", b2i(f16_lt(0xBC00, 0x0001)), 1);
+    mlo_check_int(&mut r, "f16/min_nan", f16_min(0x3C00, 0x7E00), 0x7E00);
+    mlo_check_int(&mut r, "f16/max", f16_max(0x3C00, 0x4000), 0x4000);
+    mlo_check_int(&mut r, "bf16/le", b2i(bf16_le(0x3F80, 0x3F80)), 1);
+    mlo_check_int(&mut r, "bf16/min", bf16_min(0x3F80, 0xBF80), 0xBF80);
+    mlo_check_int(&mut r, "bf16/max_nan", bf16_max(0x7FC0, 0x3F80), 0x7FC0);
+    return mlo_finish(&r);
+}

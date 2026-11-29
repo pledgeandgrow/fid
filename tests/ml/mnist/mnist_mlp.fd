@@ -1,0 +1,225 @@
+// The MLP reference run of aiml-roadmap AI86: 784-256-10 (ReLU) on MNIST,
+// Adam, softmax cross-entropy, trained with stdlib/train.fd's fit.
+//
+//   fid emit tests/ml/mnist/mnist_mlp.fd -o mlp.exe
+//   ./mlp.exe <mnist dir> [epochs] [metrics.jsonl] [max_samples]
+//
+// <mnist dir> holds the four IDX files of the MNIST database
+// (train-images-idx3-ubyte, train-labels-idx1-ubyte, t10k-images-idx3-ubyte,
+// t10k-labels-idx1-ubyte), uncompressed. The last line is
+// `RESULT mlp test_accuracy <a> seconds <s>`.
+use train;
+use optim;
+use nn_init;
+use math;
+use time;
+use args;
+
+const IN: i64 = 784;
+const HID: i64 = 256;
+const OUT: i64 = 10;
+
+// Parameter layout: W1 [IN x HID] (input-major), b1 [HID], W2 [HID x OUT], b2 [OUT].
+const OFF_W1: i64 = 0;
+const OFF_B1: i64 = 200704;
+const OFF_W2: i64 = 200960;
+const OFF_B2: i64 = 203520;
+const NPARAM: i64 = 203530;
+
+struct Mlp {
+    p: Vec<f64>,
+    // scratch of the last batch
+    h: Vec<f64>,
+    lg: Vec<f64>,
+    dl: Vec<f64>,
+    dh: Vec<f64>,
+}
+
+fn mlp_new(seed: i64) -> Mlp {
+    var p: Vec<f64> = Vec::filled(NPARAM, 0.0);
+    // torch.nn.Linear's default: weights and biases uniform in +-1/sqrt(fan_in)
+    var s1: SeededStream = stream_new(seed, 0);
+    val b1: f64 = 1.0 / math_sqrt(IN as f64);
+    val w1: Vec<f64> = uniform_init(&mut s1, IN * HID + HID, 0.0 - b1, b1);
+    var i: i64 = 0;
+    while i < IN * HID + HID {
+        p.set(OFF_W1 + i, w1.get(i));
+        i = i + 1;
+    }
+    var s2: SeededStream = stream_new(seed, 1);
+    val b2: f64 = 1.0 / math_sqrt(HID as f64);
+    val w2: Vec<f64> = uniform_init(&mut s2, HID * OUT + OUT, 0.0 - b2, b2);
+    i = 0;
+    while i < HID * OUT + OUT {
+        p.set(OFF_W2 + i, w2.get(i));
+        i = i + 1;
+    }
+    return Mlp { p: p, h: Vec::new(), lg: Vec::new(), dl: Vec::new(), dh: Vec::new() };
+}
+
+// h = relu(x W1 + b1), logits = h W2 + b2, for a batch of n.
+fn mlp_forward(m: &mut Mlp, x: &Vec<f64>, n: i64) {
+    m.h = Vec::filled(n * HID, 0.0);
+    m.lg = Vec::filled(n * OUT, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        val hb: i64 = b * HID;
+        var o: i64 = 0;
+        while o < HID {
+            m.h.set(hb + o, m.p.get(OFF_B1 + o));
+            o = o + 1;
+        }
+        val xb: i64 = b * IN;
+        var i: i64 = 0;
+        while i < IN {
+            val xv: f64 = x.get(xb + i);
+            if xv != 0.0 {
+                val wb: i64 = OFF_W1 + i * HID;
+                o = 0;
+                while o < HID {
+                    m.h.set(hb + o, m.h.get(hb + o) + xv * m.p.get(wb + o));
+                    o = o + 1;
+                }
+            }
+            i = i + 1;
+        }
+        val lb: i64 = b * OUT;
+        var k: i64 = 0;
+        while k < OUT {
+            m.lg.set(lb + k, m.p.get(OFF_B2 + k));
+            k = k + 1;
+        }
+        o = 0;
+        while o < HID {
+            var hv: f64 = m.h.get(hb + o);
+            if hv < 0.0 {
+                hv = 0.0;
+                m.h.set(hb + o, 0.0);
+            }
+            if hv != 0.0 {
+                val wb: i64 = OFF_W2 + o * OUT;
+                k = 0;
+                while k < OUT {
+                    m.lg.set(lb + k, m.lg.get(lb + k) + hv * m.p.get(wb + k));
+                    k = k + 1;
+                }
+            }
+            o = o + 1;
+        }
+        b = b + 1;
+    }
+}
+
+impl Trainable for Mlp {
+    fn param_count(self: &Mlp) -> i64 {
+        return NPARAM;
+    }
+
+    fn loss_and_grad(self: &mut Mlp, x: &Vec<f64>, y: &Vec<i64>, n: i64, grads: &mut Vec<f64>) -> f64 {
+        mlp_forward(self, x, n);
+        self.dl = Vec::filled(n * OUT, 0.0);
+        val loss: f64 = softmax_ce_grad(&self.lg, y, n, OUT, &mut self.dl);
+        var i: i64 = 0;
+        while i < NPARAM {
+            grads.set(i, 0.0);
+            i = i + 1;
+        }
+        self.dh = Vec::filled(HID, 0.0);
+        var b: i64 = 0;
+        while b < n {
+            val hb: i64 = b * HID;
+            val lb: i64 = b * OUT;
+            var k: i64 = 0;
+            while k < OUT {
+                grads.set(OFF_B2 + k, grads.get(OFF_B2 + k) + self.dl.get(lb + k));
+                k = k + 1;
+            }
+            var o: i64 = 0;
+            while o < HID {
+                val hv: f64 = self.h.get(hb + o);
+                var d: f64 = 0.0;
+                if hv > 0.0 {
+                    val wb: i64 = OFF_W2 + o * OUT;
+                    k = 0;
+                    while k < OUT {
+                        val g: f64 = self.dl.get(lb + k);
+                        grads.set(wb + k, grads.get(wb + k) + hv * g);
+                        d = d + self.p.get(wb + k) * g;
+                        k = k + 1;
+                    }
+                }
+                self.dh.set(o, d);
+                grads.set(OFF_B1 + o, grads.get(OFF_B1 + o) + d);
+                o = o + 1;
+            }
+            val xb: i64 = b * IN;
+            i = 0;
+            while i < IN {
+                val xv: f64 = x.get(xb + i);
+                if xv != 0.0 {
+                    val wb: i64 = OFF_W1 + i * HID;
+                    o = 0;
+                    while o < HID {
+                        grads.set(wb + o, grads.get(wb + o) + xv * self.dh.get(o));
+                        o = o + 1;
+                    }
+                }
+                i = i + 1;
+            }
+            b = b + 1;
+        }
+        return loss;
+    }
+
+    fn logits(self: &mut Mlp, x: &Vec<f64>, n: i64) -> Vec<f64> {
+        mlp_forward(self, x, n);
+        return self.lg.clone();
+    }
+
+    fn apply_step(self: &mut Mlp, opt: &mut Optimizer, grads: &Vec<f64>) {
+        optim_step(opt, &mut self.p, grads);
+    }
+
+    fn set_training(self: &mut Mlp, training: bool) {
+    }
+}
+
+fn main() -> i64 {
+    var dir: str = "data";
+    if args_len() > 1 {
+        dir = args_get(1);
+    }
+    var epochs: i64 = 8;
+    if args_len() > 2 {
+        epochs = str_parse_int(args_get(2));
+    }
+    var metrics: str = "";
+    if args_len() > 3 {
+        metrics = args_get(3);
+    }
+    var maxs: i64 = 0;
+    if args_len() > 4 {
+        maxs = str_parse_int(args_get(4));
+    }
+    val t0: i64 = clock_now_ms();
+    var tr: Dataset = mnist_load(dir + "/train-images-idx3-ubyte", dir + "/train-labels-idx1-ubyte");
+    var te: Dataset = mnist_load(dir + "/t10k-images-idx3-ubyte", dir + "/t10k-labels-idx1-ubyte");
+    if !tr.ok || !te.ok {
+        println("cannot load MNIST: " + tr.err + te.err);
+        return 1;
+    }
+    dataset_normalize(&mut tr, 1.0 / 255.0, 0.0, 1.0);
+    dataset_normalize(&mut te, 1.0 / 255.0, 0.0, 1.0);
+    println(f"loaded {tr.n} train, {te.n} test in {clock_now_ms() - t0} ms");
+    var cfg: TrainConfig = train_config(epochs, 64, 0.001);
+    cfg.run = "mnist_mlp";
+    cfg.metrics_path = metrics;
+    cfg.log_every = 100;
+    cfg.max_samples = maxs;
+    var m: Mlp = mlp_new(1);
+    var opt: Optimizer = adam(cfg.lr, 0.9, 0.999, 0.00000001, 0.0);
+    val r: FitResult = fit(&mut m, &mut opt, &tr, &te, &cfg);
+    val secs: f64 = ((clock_now_ms() - t0) as f64) / 1000.0;
+    println(f"RESULT mlp test_accuracy {r.final_eval.accuracy} best {r.best_accuracy} epoch {r.best_epoch} train_s {r.seconds} seconds {secs}");
+    return 0;
+}

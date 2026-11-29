@@ -1,0 +1,3703 @@
+// Fides Jinja: the template language of chat templates (aiml-roadmap AI41)
+//
+// A model card's `chat_template` (tokenizer_config.json) is a Jinja2
+// template. This module is an interpreter of the subset chat templates
+// use, with the settings Hugging Face's apply_chat_template renders them
+// with (transformers' ImmutableSandboxedEnvironment: trim_blocks and
+// lstrip_blocks on, the loopcontrols extension, its own `tojson` filter,
+// the globals raise_exception and strftime_now). A template is data: it
+// can call nothing but the functions, filters, tests and methods below,
+// which touch no file, clock (but the date the host sets), network or
+// process state.
+//
+// The language:
+//   {{ expr }}, {% stmt %}, {# comment #}, whitespace control with - and +
+//   on either side; trim_blocks (the newline after a block or comment tag
+//   is dropped) and lstrip_blocks (blanks before a block or comment tag
+//   alone on its line are dropped); one trailing newline of the template
+//   is dropped (keep_trailing_newline off); "\r\n" and "\r" read as "\n".
+//   Statements: if / elif / else / endif; for x in e [if cond] / else /
+//   endfor (also `for k, v in ...`), with loop.index, index0, revindex,
+//   revindex0, first, last, length, previtem, nextitem; break, continue;
+//   set x = e, set ns.attr = e, set x %}...{% endset; generation /
+//   endgeneration (rendered as its body).
+//   Scopes as Jinja's: a for loop's body starts each pass from the scope
+//   around the loop, and nothing it sets survives the loop (use a
+//   namespace); if blocks make no scope.
+//   Expressions: literals (strings with Python escapes, integers, floats,
+//   true/false/none in either case, lists, tuples, dicts), names, a.b,
+//   a[i], a[i:j:k], calls, filters (x|f, x|f(args)), tests (x is t,
+//   x is not t, x is t(arg), x is t arg), not / and / or, in / not in,
+//   == != < > <= >=, + - * / // % ** ~, unary - and +, x if c else y.
+//   Functions: raise_exception(msg) (the render fails with msg),
+//   namespace(k=v, ...), range(...), dict(k=v, ...), strftime_now(fmt)
+//   (the date of jinja_set_date; %d %m %Y %y %b %B %a %A %H %M %S %%).
+//   Filters: abs, capitalize, count, d, default, first, float, int, items,
+//   join, last, length, list, lower, map(attribute=...), reject,
+//   rejectattr, replace, reverse, safe, select, selectattr, string, sum,
+//   title, tojson(indent=n), trim, upper.
+//   Tests: boolean, callable, defined, divisibleby, eq, equalto, escaped,
+//   even, false, float, ge, gt, in, integer, iterable, le, lower, lt,
+//   mapping, ne, none, number, odd, sameas, sequence, string, true,
+//   undefined, upper (and ==, !=, <, >, <=, >=).
+//   Methods: of dicts items(), keys(), values(), get(k[, d]); of strings
+//   split([sep[, max]]), strip/lstrip/rstrip([chars]), startswith,
+//   endswith, upper, lower, replace, title, capitalize.
+//   Values print as Python's str() does ("None", "True", "1.0",
+//   "['a', 1]"); tojson writes json.dumps(ensure_ascii=False) text, the
+//   keys in their order; strings are UTF-8, and lengths, indexes and
+//   slices of strings count code points.
+// Not in it: macros, call blocks, include/import/extends, filters and
+// tests not listed, autoescaping, attribute assignment but on a
+// namespace. An Undefined is printed as "" and is false; an attribute of
+// an Undefined, or arithmetic on one, fails the render (Jinja's default
+// Undefined).
+//
+// Usage:
+//   use jinja;
+//   var j: Jinja = jinja_compile(template_text);
+//   if !j.ok { println(j.error); }
+//   jinja_set_json_text(&mut j, "messages", "[{\"role\": \"user\", \"content\": \"hi\"}]");
+//   jinja_set_bool(&mut j, "add_generation_prompt", true);
+//   jinja_set_str(&mut j, "bos_token", "<s>");
+//   val text: str = jinja_render(&mut j);       // j.ok, j.error
+//   jinja_reset(&mut j);                         // before the next context
+// or, in one call, chat_template_render (below).
+
+module jinja;
+use vec;
+use json;
+
+// ─── Values ─────────────────────────────────────────────────────────────
+
+const JV_UNDEF: i64 = 0;
+const JV_NONE: i64 = 1;
+const JV_BOOL: i64 = 2;
+const JV_INT: i64 = 3;
+const JV_FLOAT: i64 = 4;
+const JV_STR: i64 = 5;
+const JV_LIST: i64 = 6;
+const JV_DICT: i64 = 7;
+const JV_FUNC: i64 = 8;
+const JV_METHOD: i64 = 9;
+const JV_NS: i64 = 10;
+
+// Values 0..3 always exist: an Undefined, None, False, True.
+const V_UNDEF: i64 = 0;
+const V_NONE: i64 = 1;
+const V_FALSE: i64 = 2;
+const V_TRUE: i64 = 3;
+
+// ─── Tokens ─────────────────────────────────────────────────────────────
+
+const T_DATA: i64 = 1;
+const T_VB: i64 = 2;
+const T_VE: i64 = 3;
+const T_BB: i64 = 4;
+const T_BE: i64 = 5;
+const T_NAME: i64 = 6;
+const T_STR: i64 = 7;
+const T_INT: i64 = 8;
+const T_FLOAT: i64 = 9;
+const T_OP: i64 = 10;
+const T_EOF: i64 = 11;
+
+// ─── Nodes ──────────────────────────────────────────────────────────────
+
+const S_TEXT: i64 = 1;
+const S_OUT: i64 = 2;
+const S_IF: i64 = 3;
+const S_FOR: i64 = 4;
+const S_SET: i64 = 5;
+const S_BLOCK: i64 = 6;
+const S_BREAK: i64 = 7;
+const S_CONTINUE: i64 = 8;
+const S_SETBLOCK: i64 = 9;
+
+const E_LIT: i64 = 20;
+const E_NAME: i64 = 21;
+const E_ATTR: i64 = 22;
+const E_ITEM: i64 = 23;
+const E_SLICE: i64 = 24;
+const E_CALL: i64 = 25;
+const E_KW: i64 = 26;
+const E_FILTER: i64 = 27;
+const E_TEST: i64 = 28;
+const E_BIN: i64 = 29;
+const E_NOT: i64 = 30;
+const E_NEG: i64 = 31;
+const E_POS: i64 = 32;
+const E_AND: i64 = 33;
+const E_OR: i64 = 34;
+const E_COND: i64 = 35;
+const E_LIST: i64 = 36;
+const E_DICT: i64 = 37;
+
+/// A compiled template and the state of its rendering.
+pub struct Jinja {
+    pub ok: bool,
+    pub error: str,
+    // tokens
+    tk: Vec<i64>,
+    tt: Vec<str>,
+    pos: i64,
+    // nodes
+    nk: Vec<i64>,
+    na: Vec<i64>,
+    nb: Vec<i64>,
+    nc: Vec<i64>,
+    ns: Vec<str>,
+    ni: Vec<i64>,
+    nls: Vec<i64>,
+    nll: Vec<i64>,
+    kids: Vec<i64>,
+    root: i64,
+    // values
+    vk: Vec<i64>,
+    vi: Vec<i64>,
+    vf: Vec<f64>,
+    vs: Vec<str>,
+    cl: Vec<Vec<i64>>,
+    ck: Vec<Vec<str>>,
+    nconst: i64,
+    nconst_c: i64,
+    // scopes: bindings, innermost last; ctx: the context's bindings
+    sn: Vec<str>,
+    sv: Vec<i64>,
+    ctx_n: Vec<str>,
+    ctx_v: Vec<i64>,
+    // output and control
+    out: Vec<str>,
+    ctl: i64,
+    year: i64,
+    month: i64,
+    day: i64,
+}
+
+/// The result of chat_template_render.
+pub struct JinjaResult {
+    pub ok: bool,
+    pub text: str,
+    pub error: str,
+}
+
+fn jn_fail(j: &mut Jinja, msg: str) {
+    if j.ok {
+        j.ok = false;
+        j.error = msg;
+    }
+}
+
+fn jn_val(j: &mut Jinja, k: i64, i: i64, f: f64, s: str) -> i64 {
+    j.vk.push(k);
+    j.vi.push(i);
+    j.vf.push(f);
+    j.vs.push(s);
+    return j.vk.len() - 1;
+}
+
+fn jn_int(j: &mut Jinja, i: i64) -> i64 {
+    return jn_val(j, JV_INT, i, 0.0, "");
+}
+
+fn jn_float(j: &mut Jinja, f: f64) -> i64 {
+    return jn_val(j, JV_FLOAT, 0, f, "");
+}
+
+fn jn_str(j: &mut Jinja, s: str) -> i64 {
+    return jn_val(j, JV_STR, 0, 0.0, s);
+}
+
+fn jn_bool(b: bool) -> i64 {
+    if b {
+        return V_TRUE;
+    }
+    return V_FALSE;
+}
+
+fn jn_undef(j: &mut Jinja, name: str) -> i64 {
+    return jn_val(j, JV_UNDEF, 0, 0.0, name);
+}
+
+// A new list (or dict, ns) value of the given items (and keys).
+fn jn_list(j: &mut Jinja, items: Vec<i64>) -> i64 {
+    var keys: Vec<str> = Vec::new();
+    j.cl.push(items);
+    j.ck.push(keys);
+    return jn_val(j, JV_LIST, j.cl.len() - 1, 0.0, "");
+}
+
+// A tuple: a list whose vf is 1 (it prints with parentheses).
+fn jn_tuple(j: &mut Jinja, items: Vec<i64>) -> i64 {
+    val v: i64 = jn_list(j, items);
+    j.vf.set(v, 1.0);
+    return v;
+}
+
+fn jn_dict(j: &mut Jinja, kind: i64, keys: Vec<str>, items: Vec<i64>) -> i64 {
+    j.cl.push(items);
+    j.ck.push(keys);
+    return jn_val(j, kind, j.cl.len() - 1, 0.0, "");
+}
+
+fn jn_items(j: &Jinja, v: i64) -> Vec<i64> {
+    return j.cl.get(j.vi.get(v));
+}
+
+fn jn_keys(j: &Jinja, v: i64) -> Vec<str> {
+    return j.ck.get(j.vi.get(v));
+}
+
+fn jn_is_map(j: &Jinja, v: i64) -> bool {
+    val k: i64 = j.vk.get(v);
+    return k == JV_DICT || k == JV_NS;
+}
+
+// The value of key `key` in a dict or namespace v, -1 when it has none.
+fn jn_dict_get(j: &Jinja, v: i64, key: str) -> i64 {
+    val keys: Vec<str> = jn_keys(j, v);
+    var i: i64 = 0;
+    while i < keys.len() {
+        if keys.get(i) == key {
+            return jn_items(j, v).get(i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn jn_dict_put(j: &mut Jinja, v: i64, key: str, x: i64) {
+    val c: i64 = j.vi.get(v);
+    var keys: Vec<str> = j.ck.get(c);
+    var items: Vec<i64> = j.cl.get(c);
+    var i: i64 = 0;
+    while i < keys.len() {
+        if keys.get(i) == key {
+            items.set(i, x);
+            j.cl.set(c, items);
+            return;
+        }
+        i = i + 1;
+    }
+    keys.push(key);
+    items.push(x);
+    j.ck.set(c, keys);
+    j.cl.set(c, items);
+}
+
+// ─── UTF-8 ──────────────────────────────────────────────────────────────
+
+// The byte offsets where the code points of s start, and str_len(s) last.
+fn jn_cps(s: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val n: i64 = str_len(s);
+    var i: i64 = 0;
+    while i < n {
+        out.push(i);
+        val c: i64 = str_byte_at(s, i);
+        if c < 128 {
+            i = i + 1;
+        } else if c >= 240 {
+            i = i + 4;
+        } else if c >= 224 {
+            i = i + 3;
+        } else if c >= 192 {
+            i = i + 2;
+        } else {
+            i = i + 1;
+        }
+    }
+    out.push(n);
+    return out;
+}
+
+fn jn_cp_len(s: str) -> i64 {
+    return jn_cps(s).len() - 1;
+}
+
+// The code point at byte i of s.
+fn jn_cp_at(s: str, i: i64) -> i64 {
+    val c: i64 = str_byte_at(s, i);
+    if c < 128 {
+        return c;
+    }
+    if c >= 240 {
+        return ((c & 7) << 18) | ((str_byte_at(s, i + 1) & 63) << 12) | ((str_byte_at(s, i + 2) & 63) << 6) | (str_byte_at(s, i + 3) & 63);
+    }
+    if c >= 224 {
+        return ((c & 15) << 12) | ((str_byte_at(s, i + 1) & 63) << 6) | (str_byte_at(s, i + 2) & 63);
+    }
+    return ((c & 31) << 6) | (str_byte_at(s, i + 1) & 63);
+}
+
+fn jn_utf8(sb: &mut StringBuilder, cp: i64) {
+    if cp < 128 {
+        sb.append_char(cp);
+    } else if cp < 2048 {
+        sb.append_char(192 | (cp >> 6));
+        sb.append_char(128 | (cp & 63));
+    } else if cp < 65536 {
+        sb.append_char(224 | (cp >> 12));
+        sb.append_char(128 | ((cp >> 6) & 63));
+        sb.append_char(128 | (cp & 63));
+    } else {
+        sb.append_char(240 | (cp >> 18));
+        sb.append_char(128 | ((cp >> 12) & 63));
+        sb.append_char(128 | ((cp >> 6) & 63));
+        sb.append_char(128 | (cp & 63));
+    }
+}
+
+// Python's str.isspace for one code point.
+fn jn_is_space_cp(c: i64) -> bool {
+    if c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) {
+        return true;
+    }
+    if c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) {
+        return true;
+    }
+    return c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288;
+}
+
+// s without leading (`left`) and trailing (`right`) whitespace, or without
+// the code points of `chars` when chars is not "".
+fn jn_strip(s: str, left: bool, right: bool, chars: str, has_chars: bool) -> str {
+    val cps: Vec<i64> = jn_cps(s);
+    val n: i64 = cps.len() - 1;
+    var a: i64 = 0;
+    var b: i64 = n;
+    if left {
+        while a < b && jn_strip_this(jn_cp_at(s, cps.get(a)), chars, has_chars) {
+            a = a + 1;
+        }
+    }
+    if right {
+        while b > a && jn_strip_this(jn_cp_at(s, cps.get(b - 1)), chars, has_chars) {
+            b = b - 1;
+        }
+    }
+    return str_slice(s, cps.get(a), cps.get(b));
+}
+
+fn jn_strip_this(cp: i64, chars: str, has_chars: bool) -> bool {
+    if !has_chars {
+        return jn_is_space_cp(cp);
+    }
+    val cc: Vec<i64> = jn_cps(chars);
+    var i: i64 = 0;
+    while i + 1 < cc.len() {
+        if jn_cp_at(chars, cc.get(i)) == cp {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// ─── Lexer ──────────────────────────────────────────────────────────────
+
+// 1 or 0 (not `b as i64`: `fid run` gives 0 for `true as i64`, Nov 28)
+fn jn_b01(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn jn_tok(j: &mut Jinja, k: i64, t: str) {
+    j.tk.push(k);
+    j.tt.push(t);
+}
+
+fn jn_is_ws(c: i64) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12;
+}
+
+fn jn_rstrip_ws(s: str) -> str {
+    var e: i64 = str_len(s);
+    while e > 0 && jn_is_ws(str_byte_at(s, e - 1)) {
+        e = e - 1;
+    }
+    return str_slice(s, 0, e);
+}
+
+fn jn_name_start(c: i64) -> bool {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95;
+}
+
+fn jn_name_char(c: i64) -> bool {
+    return jn_name_start(c) || (c >= 48 && c <= 57);
+}
+
+fn jn_hexval(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55;
+    }
+    return -1;
+}
+
+// A string literal's text (between the quotes) with Python's escapes
+// decoded, as Jinja's lexer decodes them.
+fn jn_unescape(s: str) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    val n: i64 = str_len(s);
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = str_byte_at(s, i);
+        if c != 92 || i + 1 >= n {
+            sb.append_char(c);
+            i = i + 1;
+            continue;
+        }
+        val e: i64 = str_byte_at(s, i + 1);
+        if e == 110 {
+            sb.append_char(10);
+            i = i + 2;
+        } else if e == 116 {
+            sb.append_char(9);
+            i = i + 2;
+        } else if e == 114 {
+            sb.append_char(13);
+            i = i + 2;
+        } else if e == 92 {
+            sb.append_char(92);
+            i = i + 2;
+        } else if e == 39 {
+            sb.append_char(39);
+            i = i + 2;
+        } else if e == 34 {
+            sb.append_char(34);
+            i = i + 2;
+        } else if e == 98 {
+            sb.append_char(8);
+            i = i + 2;
+        } else if e == 102 {
+            sb.append_char(12);
+            i = i + 2;
+        } else if e == 118 {
+            sb.append_char(11);
+            i = i + 2;
+        } else if e == 97 {
+            sb.append_char(7);
+            i = i + 2;
+        } else if e == 10 {
+            i = i + 2;
+        } else if e == 48 && (i + 2 >= n || jn_hexval(str_byte_at(s, i + 2)) < 0 || jn_hexval(str_byte_at(s, i + 2)) > 7) {
+            sb.append_char(0);
+            i = i + 2;
+        } else if e == 120 || e == 117 || e == 85 {
+            var w: i64 = 2;
+            if e == 117 {
+                w = 4;
+            }
+            if e == 85 {
+                w = 8;
+            }
+            var cp: i64 = 0;
+            var k: i64 = 0;
+            var good: bool = i + 2 + w <= n;
+            while good && k < w {
+                val h: i64 = jn_hexval(str_byte_at(s, i + 2 + k));
+                if h < 0 {
+                    good = false;
+                } else {
+                    cp = cp * 16 + h;
+                }
+                k = k + 1;
+            }
+            if good {
+                jn_utf8(&mut sb, cp);
+                i = i + 2 + w;
+            } else {
+                sb.append_char(92);
+                i = i + 1;
+            }
+        } else {
+            sb.append_char(92);
+            i = i + 1;
+        }
+    }
+    return sb.to_str();
+}
+
+// The tokens of one tag's inside from src[p..]; returns the position
+// after the tag's end and sets line_starting in `ls` (index 0).
+fn jn_lex_tag(j: &mut Jinja, src: str, p0: i64, block: bool, ls: &mut Vec<i64>) -> i64 {
+    val n: i64 = str_len(src);
+    var p: i64 = p0;
+    var depth: i64 = 0;
+    while p < n {
+        val c: i64 = str_byte_at(src, p);
+        if jn_is_ws(c) {
+            p = p + 1;
+            continue;
+        }
+        // the end of the tag
+        if block {
+            if c == 45 && p + 2 < n && str_byte_at(src, p + 1) == 37 && str_byte_at(src, p + 2) == 125 {
+                jn_tok(j, T_BE, "");
+                p = p + 3;
+                while p < n && jn_is_ws(str_byte_at(src, p)) {
+                    p = p + 1;
+                }
+                ls.set(0, jn_b01(p > 0 && str_byte_at(src, p - 1) == 10));
+                return p;
+            }
+            if c == 43 && p + 2 < n && str_byte_at(src, p + 1) == 37 && str_byte_at(src, p + 2) == 125 {
+                jn_tok(j, T_BE, "");
+                ls.set(0, 0);
+                return p + 3;
+            }
+            if c == 37 && p + 1 < n && str_byte_at(src, p + 1) == 125 {
+                jn_tok(j, T_BE, "");
+                p = p + 2;
+                if p < n && str_byte_at(src, p) == 10 {
+                    p = p + 1;
+                    ls.set(0, 1);
+                } else {
+                    ls.set(0, 0);
+                }
+                return p;
+            }
+        } else if depth == 0 {
+            if c == 45 && p + 2 < n && str_byte_at(src, p + 1) == 125 && str_byte_at(src, p + 2) == 125 {
+                jn_tok(j, T_VE, "");
+                p = p + 3;
+                while p < n && jn_is_ws(str_byte_at(src, p)) {
+                    p = p + 1;
+                }
+                ls.set(0, jn_b01(p > 0 && str_byte_at(src, p - 1) == 10));
+                return p;
+            }
+            if c == 125 && p + 1 < n && str_byte_at(src, p + 1) == 125 {
+                jn_tok(j, T_VE, "");
+                ls.set(0, 0);
+                return p + 2;
+            }
+        }
+        if jn_name_start(c) {
+            var e: i64 = p + 1;
+            while e < n && jn_name_char(str_byte_at(src, e)) {
+                e = e + 1;
+            }
+            jn_tok(j, T_NAME, str_slice(src, p, e));
+            p = e;
+            continue;
+        }
+        if c >= 48 && c <= 57 {
+            var e: i64 = p;
+            while e < n && ((str_byte_at(src, e) >= 48 && str_byte_at(src, e) <= 57) || str_byte_at(src, e) == 95) {
+                e = e + 1;
+            }
+            var isf: bool = false;
+            if e + 1 < n && str_byte_at(src, e) == 46 && str_byte_at(src, e + 1) >= 48 && str_byte_at(src, e + 1) <= 57 {
+                isf = true;
+                e = e + 1;
+                while e < n && ((str_byte_at(src, e) >= 48 && str_byte_at(src, e) <= 57) || str_byte_at(src, e) == 95) {
+                    e = e + 1;
+                }
+            }
+            if e < n && (str_byte_at(src, e) == 101 || str_byte_at(src, e) == 69) {
+                var f: i64 = e + 1;
+                if f < n && (str_byte_at(src, f) == 43 || str_byte_at(src, f) == 45) {
+                    f = f + 1;
+                }
+                if f < n && str_byte_at(src, f) >= 48 && str_byte_at(src, f) <= 57 {
+                    isf = true;
+                    e = f;
+                    while e < n && str_byte_at(src, e) >= 48 && str_byte_at(src, e) <= 57 {
+                        e = e + 1;
+                    }
+                }
+            }
+            val txt: str = str_replace(str_slice(src, p, e), "_", "");
+            if isf {
+                jn_tok(j, T_FLOAT, txt);
+            } else {
+                jn_tok(j, T_INT, txt);
+            }
+            p = e;
+            continue;
+        }
+        if c == 39 || c == 34 {
+            var e: i64 = p + 1;
+            while e < n && str_byte_at(src, e) != c {
+                if str_byte_at(src, e) == 92 {
+                    e = e + 1;
+                }
+                e = e + 1;
+            }
+            if e >= n {
+                jn_fail(j, "unexpected end of string");
+                return n;
+            }
+            jn_tok(j, T_STR, jn_unescape(str_slice(src, p + 1, e)));
+            p = e + 1;
+            continue;
+        }
+        // operators, the longest first
+        var op: str = str_slice(src, p, p + 1);
+        if p + 1 < n {
+            val two: str = str_slice(src, p, p + 2);
+            if two == "//" || two == "**" || two == "==" || two == "!=" || two == ">=" || two == "<=" {
+                op = two;
+            }
+        }
+        if op == "(" || op == "[" || op == "{" {
+            depth = depth + 1;
+        } else if op == ")" || op == "]" || op == "}" {
+            depth = depth - 1;
+        }
+        if str_contains("+-*/%~=!<>()[]{}.,:|", str_slice(op, 0, 1)) {
+            jn_tok(j, T_OP, op);
+            p = p + str_len(op);
+            continue;
+        }
+        jn_fail(j, "unexpected char " + op);
+        return n;
+    }
+    jn_fail(j, "unexpected end of template, expected end of tag");
+    return n;
+}
+
+fn jn_lex(j: &mut Jinja, source: str) {
+    var src: str = str_replace(source, "\r\n", "\n");
+    src = str_replace(src, "\r", "\n");
+    if str_ends_with(src, "\n") {
+        src = str_slice(src, 0, str_len(src) - 1);
+    }
+    val n: i64 = str_len(src);
+    var ls: Vec<i64> = Vec::new();
+    ls.push(1);
+    var pos: i64 = 0;
+    while pos <= n && j.ok {
+        // the next tag start
+        var i: i64 = pos;
+        var kind: i64 = 0;
+        while i + 1 < n {
+            if str_byte_at(src, i) == 123 {
+                val d: i64 = str_byte_at(src, i + 1);
+                if d == 123 || d == 37 || d == 35 {
+                    kind = d;
+                    break;
+                }
+            }
+            i = i + 1;
+        }
+        if kind == 0 {
+            if pos < n {
+                jn_tok(j, T_DATA, str_slice(src, pos, n));
+            }
+            break;
+        }
+        var data: str = str_slice(src, pos, i);
+        var p: i64 = i + 2;
+        var mods: i64 = 0;
+        if p < n && (str_byte_at(src, p) == 45 || str_byte_at(src, p) == 43) {
+            mods = str_byte_at(src, p);
+            p = p + 1;
+        }
+        if mods == 45 {
+            data = jn_rstrip_ws(data);
+        } else if mods != 43 && kind != 123 {
+            // lstrip_blocks: blanks alone before the tag on its line
+            var l: i64 = str_len(data);
+            while l > 0 && str_byte_at(data, l - 1) != 10 {
+                l = l - 1;
+            }
+            if (l > 0 || ls.get(0) == 1) && l < str_len(data) {
+                var all: bool = true;
+                var q: i64 = l;
+                while q < str_len(data) {
+                    if !jn_is_ws(str_byte_at(data, q)) {
+                        all = false;
+                    }
+                    q = q + 1;
+                }
+                if all {
+                    data = str_slice(data, 0, l);
+                }
+            }
+        }
+        if str_len(data) > 0 {
+            jn_tok(j, T_DATA, data);
+        }
+        if kind == 35 {
+            // a comment: up to #}
+            var e: i64 = p;
+            while e + 1 < n && !(str_byte_at(src, e) == 35 && str_byte_at(src, e + 1) == 125) {
+                e = e + 1;
+            }
+            if e + 1 >= n {
+                jn_fail(j, "missing end of comment tag");
+                return;
+            }
+            val before: i64 = str_byte_at(src, e - 1);
+            pos = e + 2;
+            if before == 45 && e - 1 >= p {
+                while pos < n && jn_is_ws(str_byte_at(src, pos)) {
+                    pos = pos + 1;
+                }
+                ls.set(0, jn_b01(pos > 0 && str_byte_at(src, pos - 1) == 10));
+            } else if before == 43 && e - 1 >= p {
+                ls.set(0, 0);
+            } else if pos < n && str_byte_at(src, pos) == 10 {
+                pos = pos + 1;
+                ls.set(0, 1);
+            } else {
+                ls.set(0, 0);
+            }
+            continue;
+        }
+        if kind == 37 {
+            jn_tok(j, T_BB, "");
+            pos = jn_lex_tag(j, src, p, true, &mut ls);
+        } else {
+            jn_tok(j, T_VB, "");
+            pos = jn_lex_tag(j, src, p, false, &mut ls);
+        }
+    }
+    jn_tok(j, T_EOF, "");
+}
+
+// ─── Parser ─────────────────────────────────────────────────────────────
+
+fn jn_node(j: &mut Jinja, k: i64, a: i64, b: i64, c: i64, s: str, i: i64) -> i64 {
+    j.nk.push(k);
+    j.na.push(a);
+    j.nb.push(b);
+    j.nc.push(c);
+    j.ns.push(s);
+    j.ni.push(i);
+    j.nls.push(0);
+    j.nll.push(0);
+    return j.nk.len() - 1;
+}
+
+fn jn_set_list(j: &mut Jinja, node: i64, items: &Vec<i64>) {
+    j.nls.set(node, j.kids.len());
+    j.nll.set(node, items.len());
+    var i: i64 = 0;
+    while i < items.len() {
+        j.kids.push(items.get(i));
+        i = i + 1;
+    }
+}
+
+fn jn_list_of(j: &Jinja, node: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val s: i64 = j.nls.get(node);
+    val n: i64 = j.nll.get(node);
+    var i: i64 = 0;
+    while i < n {
+        out.push(j.kids.get(s + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn jn_cur(j: &Jinja) -> i64 {
+    return j.tk.get(j.pos);
+}
+
+fn jn_curt(j: &Jinja) -> str {
+    return j.tt.get(j.pos);
+}
+
+fn jn_is_op(j: &Jinja, op: str) -> bool {
+    return j.tk.get(j.pos) == T_OP && j.tt.get(j.pos) == op;
+}
+
+fn jn_is_name(j: &Jinja, name: str) -> bool {
+    return j.tk.get(j.pos) == T_NAME && j.tt.get(j.pos) == name;
+}
+
+fn jn_next(j: &mut Jinja) {
+    if j.tk.get(j.pos) != T_EOF {
+        j.pos = j.pos + 1;
+    }
+}
+
+fn jn_expect_op(j: &mut Jinja, op: str) {
+    if jn_is_op(j, op) {
+        jn_next(j);
+    } else {
+        jn_fail(j, "expected '" + op + "', got '" + jn_curt(j) + "'");
+    }
+}
+
+fn jn_expect(j: &mut Jinja, k: i64, what: str) {
+    if jn_cur(j) == k {
+        jn_next(j);
+    } else {
+        jn_fail(j, "expected " + what + ", got '" + jn_curt(j) + "'");
+    }
+}
+
+fn jn_lit(j: &mut Jinja, v: i64) -> i64 {
+    return jn_node(j, E_LIT, -1, -1, -1, "", v);
+}
+
+fn jn_parse_expr(j: &mut Jinja) -> i64 {
+    return jn_parse_cond(j);
+}
+
+fn jn_parse_cond(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_or(j);
+    while j.ok && jn_is_name(j, "if") {
+        jn_next(j);
+        val c: i64 = jn_parse_or(j);
+        var el: i64 = -1;
+        if jn_is_name(j, "else") {
+            jn_next(j);
+            el = jn_parse_cond(j);
+        }
+        e = jn_node(j, E_COND, e, c, el, "", 0);
+    }
+    return e;
+}
+
+fn jn_parse_or(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_and(j);
+    while j.ok && jn_is_name(j, "or") {
+        jn_next(j);
+        val r: i64 = jn_parse_and(j);
+        e = jn_node(j, E_OR, e, r, -1, "", 0);
+    }
+    return e;
+}
+
+fn jn_parse_and(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_not(j);
+    while j.ok && jn_is_name(j, "and") {
+        jn_next(j);
+        val r: i64 = jn_parse_not(j);
+        e = jn_node(j, E_AND, e, r, -1, "", 0);
+    }
+    return e;
+}
+
+fn jn_parse_not(j: &mut Jinja) -> i64 {
+    if jn_is_name(j, "not") {
+        jn_next(j);
+        val e: i64 = jn_parse_not(j);
+        return jn_node(j, E_NOT, e, -1, -1, "", 0);
+    }
+    return jn_parse_compare(j);
+}
+
+fn jn_parse_compare(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_math1(j);
+    while j.ok {
+        if jn_cur(j) == T_OP && (jn_curt(j) == "==" || jn_curt(j) == "!=" || jn_curt(j) == "<" || jn_curt(j) == ">" || jn_curt(j) == "<=" || jn_curt(j) == ">=") {
+            val op: str = jn_curt(j);
+            jn_next(j);
+            val r: i64 = jn_parse_math1(j);
+            e = jn_node(j, E_BIN, e, r, -1, op, 0);
+        } else if jn_is_name(j, "in") {
+            jn_next(j);
+            val r: i64 = jn_parse_math1(j);
+            e = jn_node(j, E_BIN, e, r, -1, "in", 0);
+        } else if jn_is_name(j, "not") && j.tk.get(j.pos + 1) == T_NAME && j.tt.get(j.pos + 1) == "in" {
+            jn_next(j);
+            jn_next(j);
+            val r: i64 = jn_parse_math1(j);
+            e = jn_node(j, E_BIN, e, r, -1, "notin", 0);
+        } else {
+            break;
+        }
+    }
+    return e;
+}
+
+fn jn_parse_math1(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_concat(j);
+    while j.ok && (jn_is_op(j, "+") || jn_is_op(j, "-")) {
+        val op: str = jn_curt(j);
+        jn_next(j);
+        val r: i64 = jn_parse_concat(j);
+        e = jn_node(j, E_BIN, e, r, -1, op, 0);
+    }
+    return e;
+}
+
+fn jn_parse_concat(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_math2(j);
+    while j.ok && jn_is_op(j, "~") {
+        jn_next(j);
+        val r: i64 = jn_parse_math2(j);
+        e = jn_node(j, E_BIN, e, r, -1, "~", 0);
+    }
+    return e;
+}
+
+fn jn_parse_math2(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_pow(j);
+    while j.ok && (jn_is_op(j, "*") || jn_is_op(j, "/") || jn_is_op(j, "//") || jn_is_op(j, "%")) {
+        val op: str = jn_curt(j);
+        jn_next(j);
+        val r: i64 = jn_parse_pow(j);
+        e = jn_node(j, E_BIN, e, r, -1, op, 0);
+    }
+    return e;
+}
+
+fn jn_parse_pow(j: &mut Jinja) -> i64 {
+    var e: i64 = jn_parse_unary(j, true);
+    while j.ok && jn_is_op(j, "**") {
+        jn_next(j);
+        val r: i64 = jn_parse_unary(j, true);
+        e = jn_node(j, E_BIN, e, r, -1, "**", 0);
+    }
+    return e;
+}
+
+fn jn_parse_unary(j: &mut Jinja, with_filter: bool) -> i64 {
+    var e: i64 = -1;
+    if jn_is_op(j, "-") {
+        jn_next(j);
+        val x: i64 = jn_parse_unary(j, false);
+        e = jn_node(j, E_NEG, x, -1, -1, "", 0);
+    } else if jn_is_op(j, "+") {
+        jn_next(j);
+        val x: i64 = jn_parse_unary(j, false);
+        e = jn_node(j, E_POS, x, -1, -1, "", 0);
+    } else {
+        e = jn_parse_primary(j);
+    }
+    e = jn_parse_postfix(j, e);
+    if with_filter {
+        e = jn_parse_filter_expr(j, e);
+    }
+    return e;
+}
+
+fn jn_parse_primary(j: &mut Jinja) -> i64 {
+    val k: i64 = jn_cur(j);
+    val t: str = jn_curt(j);
+    if k == T_NAME {
+        jn_next(j);
+        if t == "true" || t == "True" {
+            return jn_lit(j, V_TRUE);
+        }
+        if t == "false" || t == "False" {
+            return jn_lit(j, V_FALSE);
+        }
+        if t == "none" || t == "None" {
+            return jn_lit(j, V_NONE);
+        }
+        return jn_node(j, E_NAME, -1, -1, -1, t, 0);
+    }
+    if k == T_STR {
+        var s: str = t;
+        jn_next(j);
+        while jn_cur(j) == T_STR {
+            s = s + jn_curt(j);
+            jn_next(j);
+        }
+        val v: i64 = jn_str(j, s);
+        return jn_lit(j, v);
+    }
+    if k == T_INT {
+        jn_next(j);
+        val v: i64 = jn_int(j, str_parse_int(t));
+        return jn_lit(j, v);
+    }
+    if k == T_FLOAT {
+        jn_next(j);
+        val v: i64 = jn_float(j, str_parse_float(t));
+        return jn_lit(j, v);
+    }
+    if k == T_OP && t == "(" {
+        jn_next(j);
+        if jn_is_op(j, ")") {
+            jn_next(j);
+            var none: Vec<i64> = Vec::new();
+            val tn: i64 = jn_node(j, E_LIST, -1, -1, -1, "", 1);
+            jn_set_list(j, tn, &none);
+            return tn;
+        }
+        val e: i64 = jn_parse_expr(j);
+        if jn_is_op(j, ",") {
+            var items: Vec<i64> = Vec::new();
+            items.push(e);
+            while jn_is_op(j, ",") && j.ok {
+                jn_next(j);
+                if jn_is_op(j, ")") {
+                    break;
+                }
+                items.push(jn_parse_expr(j));
+            }
+            jn_expect_op(j, ")");
+            val tn: i64 = jn_node(j, E_LIST, -1, -1, -1, "", 1);
+            jn_set_list(j, tn, &items);
+            return tn;
+        }
+        jn_expect_op(j, ")");
+        return e;
+    }
+    if k == T_OP && t == "[" {
+        jn_next(j);
+        var items: Vec<i64> = Vec::new();
+        while !jn_is_op(j, "]") && j.ok {
+            items.push(jn_parse_expr(j));
+            if !jn_is_op(j, ",") {
+                break;
+            }
+            jn_next(j);
+        }
+        jn_expect_op(j, "]");
+        val ln: i64 = jn_node(j, E_LIST, -1, -1, -1, "", 0);
+        jn_set_list(j, ln, &items);
+        return ln;
+    }
+    if k == T_OP && t == "{" {
+        jn_next(j);
+        var items: Vec<i64> = Vec::new();
+        while !jn_is_op(j, "}") && j.ok {
+            items.push(jn_parse_expr(j));
+            jn_expect_op(j, ":");
+            items.push(jn_parse_expr(j));
+            if !jn_is_op(j, ",") {
+                break;
+            }
+            jn_next(j);
+        }
+        jn_expect_op(j, "}");
+        val dn: i64 = jn_node(j, E_DICT, -1, -1, -1, "", 0);
+        jn_set_list(j, dn, &items);
+        return dn;
+    }
+    jn_fail(j, "unexpected '" + t + "'");
+    jn_next(j);
+    return jn_lit(j, V_NONE);
+}
+
+fn jn_parse_args(j: &mut Jinja) -> Vec<i64> {
+    // at '(': positional and name=value arguments, to ')'
+    var args: Vec<i64> = Vec::new();
+    jn_expect_op(j, "(");
+    while !jn_is_op(j, ")") && j.ok {
+        if jn_cur(j) == T_NAME && j.tk.get(j.pos + 1) == T_OP && j.tt.get(j.pos + 1) == "=" {
+            val name: str = jn_curt(j);
+            jn_next(j);
+            jn_next(j);
+            val v: i64 = jn_parse_expr(j);
+            args.push(jn_node(j, E_KW, v, -1, -1, name, 0));
+        } else {
+            args.push(jn_parse_expr(j));
+        }
+        if !jn_is_op(j, ",") {
+            break;
+        }
+        jn_next(j);
+    }
+    jn_expect_op(j, ")");
+    return args;
+}
+
+fn jn_parse_postfix(j: &mut Jinja, e0: i64) -> i64 {
+    var e: i64 = e0;
+    while j.ok {
+        if jn_is_op(j, ".") {
+            jn_next(j);
+            if jn_cur(j) == T_NAME {
+                e = jn_node(j, E_ATTR, e, -1, -1, jn_curt(j), 0);
+                jn_next(j);
+            } else if jn_cur(j) == T_INT {
+                val v: i64 = jn_int(j, str_parse_int(jn_curt(j)));
+                val kn: i64 = jn_lit(j, v);
+                e = jn_node(j, E_ITEM, e, kn, -1, "", 0);
+                jn_next(j);
+            } else {
+                jn_fail(j, "expected a name after '.'");
+            }
+        } else if jn_is_op(j, "[") {
+            jn_next(j);
+            var a: i64 = -1;
+            if !jn_is_op(j, ":") {
+                a = jn_parse_expr(j);
+            }
+            if jn_is_op(j, ":") {
+                jn_next(j);
+                var b: i64 = -1;
+                var c: i64 = -1;
+                if !jn_is_op(j, "]") && !jn_is_op(j, ":") {
+                    b = jn_parse_expr(j);
+                }
+                if jn_is_op(j, ":") {
+                    jn_next(j);
+                    if !jn_is_op(j, "]") {
+                        c = jn_parse_expr(j);
+                    }
+                }
+                jn_expect_op(j, "]");
+                val sl: i64 = jn_node(j, E_SLICE, e, a, b, "", 0);
+                var st: Vec<i64> = Vec::new();
+                st.push(c);
+                jn_set_list(j, sl, &st);
+                e = sl;
+            } else {
+                jn_expect_op(j, "]");
+                e = jn_node(j, E_ITEM, e, a, -1, "", 0);
+            }
+        } else if jn_is_op(j, "(") {
+            val args: Vec<i64> = jn_parse_args(j);
+            val cn: i64 = jn_node(j, E_CALL, e, -1, -1, "", 0);
+            jn_set_list(j, cn, &args);
+            e = cn;
+        } else {
+            break;
+        }
+    }
+    return e;
+}
+
+fn jn_starts_primary(j: &Jinja) -> bool {
+    val k: i64 = jn_cur(j);
+    if k == T_NAME {
+        val t: str = jn_curt(j);
+        return t != "else" && t != "or" && t != "and" && t != "if" && t != "in" && t != "is" && t != "not";
+    }
+    if k == T_STR || k == T_INT || k == T_FLOAT {
+        return true;
+    }
+    return k == T_OP && (jn_curt(j) == "[" || jn_curt(j) == "{");
+}
+
+fn jn_parse_filter_expr(j: &mut Jinja, e0: i64) -> i64 {
+    var e: i64 = e0;
+    while j.ok {
+        if jn_is_op(j, "|") {
+            jn_next(j);
+            if jn_cur(j) != T_NAME {
+                jn_fail(j, "expected a filter name");
+                return e;
+            }
+            var name: str = jn_curt(j);
+            jn_next(j);
+            while jn_is_op(j, ".") {
+                jn_next(j);
+                name = name + "." + jn_curt(j);
+                jn_next(j);
+            }
+            var args: Vec<i64> = Vec::new();
+            if jn_is_op(j, "(") {
+                args = jn_parse_args(j);
+            }
+            val fnode: i64 = jn_node(j, E_FILTER, e, -1, -1, name, 0);
+            jn_set_list(j, fnode, &args);
+            e = fnode;
+        } else if jn_is_name(j, "is") {
+            jn_next(j);
+            var neg: i64 = 0;
+            if jn_is_name(j, "not") {
+                neg = 1;
+                jn_next(j);
+            }
+            var name: str = "";
+            if jn_cur(j) == T_NAME {
+                name = jn_curt(j);
+                jn_next(j);
+            } else if jn_cur(j) == T_OP && (jn_curt(j) == "==" || jn_curt(j) == "!=" || jn_curt(j) == "<" || jn_curt(j) == ">" || jn_curt(j) == "<=" || jn_curt(j) == ">=") {
+                name = jn_curt(j);
+                jn_next(j);
+            } else {
+                jn_fail(j, "expected a test name");
+                return e;
+            }
+            var args: Vec<i64> = Vec::new();
+            if jn_is_op(j, "(") {
+                args = jn_parse_args(j);
+            } else if jn_starts_primary(j) {
+                var a: i64 = jn_parse_primary(j);
+                a = jn_parse_postfix(j, a);
+                args.push(a);
+            }
+            val tnode: i64 = jn_node(j, E_TEST, e, -1, -1, name, neg);
+            jn_set_list(j, tnode, &args);
+            e = tnode;
+        } else if jn_is_op(j, "(") {
+            val args: Vec<i64> = jn_parse_args(j);
+            val cn: i64 = jn_node(j, E_CALL, e, -1, -1, "", 0);
+            jn_set_list(j, cn, &args);
+            e = cn;
+        } else {
+            break;
+        }
+    }
+    return e;
+}
+
+// Statements up to a block tag named in `ends` (",a,b," form; the tag is
+// not consumed), or the end of the template when ends is "".
+fn jn_parse_body(j: &mut Jinja, ends: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    while j.ok {
+        val k: i64 = jn_cur(j);
+        if k == T_EOF {
+            if str_len(ends) > 0 {
+                jn_fail(j, "unexpected end of template, expected one of" + str_replace(ends, ",", " "));
+            }
+            return out;
+        }
+        if k == T_DATA {
+            out.push(jn_node(j, S_TEXT, -1, -1, -1, jn_curt(j), 0));
+            jn_next(j);
+            continue;
+        }
+        if k == T_VB {
+            jn_next(j);
+            val e: i64 = jn_parse_expr(j);
+            jn_expect(j, T_VE, "end of print statement");
+            out.push(jn_node(j, S_OUT, e, -1, -1, "", 0));
+            continue;
+        }
+        if k == T_BB {
+            val name: str = j.tt.get(j.pos + 1);
+            if str_len(ends) > 0 && str_contains(ends, "," + name + ",") {
+                return out;
+            }
+            jn_next(j);
+            jn_next(j);
+            if name == "if" {
+                out.push(jn_parse_if(j));
+            } else if name == "for" {
+                out.push(jn_parse_for(j));
+            } else if name == "set" {
+                out.push(jn_parse_set(j));
+            } else if name == "break" {
+                jn_expect(j, T_BE, "end of tag");
+                out.push(jn_node(j, S_BREAK, -1, -1, -1, "", 0));
+            } else if name == "continue" {
+                jn_expect(j, T_BE, "end of tag");
+                out.push(jn_node(j, S_CONTINUE, -1, -1, -1, "", 0));
+            } else if name == "generation" {
+                jn_expect(j, T_BE, "end of tag");
+                val body: Vec<i64> = jn_parse_body(j, ",endgeneration,");
+                jn_end_tag(j, "endgeneration");
+                val bn: i64 = jn_node(j, S_BLOCK, -1, -1, -1, "", 0);
+                jn_set_list(j, bn, &body);
+                out.push(bn);
+            } else {
+                jn_fail(j, "unknown or unsupported tag '" + name + "'");
+            }
+            continue;
+        }
+        jn_fail(j, "unexpected token '" + jn_curt(j) + "'");
+    }
+    return out;
+}
+
+// {% name %} where name is the expected end tag.
+fn jn_end_tag(j: &mut Jinja, name: str) {
+    jn_expect(j, T_BB, "{% " + name + " %}");
+    if !jn_is_name(j, name) {
+        jn_fail(j, "expected '" + name + "', got '" + jn_curt(j) + "'");
+        return;
+    }
+    jn_next(j);
+    jn_expect(j, T_BE, "end of tag");
+}
+
+fn jn_parse_if(j: &mut Jinja) -> i64 {
+    val cond: i64 = jn_parse_expr(j);
+    jn_expect(j, T_BE, "end of tag");
+    val body: Vec<i64> = jn_parse_body(j, ",elif,else,endif,");
+    val node: i64 = jn_node(j, S_IF, cond, -1, -1, "", 0);
+    jn_set_list(j, node, &body);
+    if !j.ok {
+        return node;
+    }
+    val tag: str = j.tt.get(j.pos + 1);
+    jn_next(j);
+    jn_next(j);
+    if tag == "elif" {
+        j.nb.set(node, jn_parse_if(j));
+        return node;
+    }
+    if tag == "else" {
+        jn_expect(j, T_BE, "end of tag");
+        val eb: Vec<i64> = jn_parse_body(j, ",endif,");
+        val en: i64 = jn_node(j, S_BLOCK, -1, -1, -1, "", 0);
+        jn_set_list(j, en, &eb);
+        j.nb.set(node, en);
+        jn_end_tag(j, "endif");
+        return node;
+    }
+    jn_expect(j, T_BE, "end of tag");
+    return node;
+}
+
+fn jn_parse_for(j: &mut Jinja) -> i64 {
+    var names: str = "";
+    var paren: bool = false;
+    if jn_is_op(j, "(") {
+        paren = true;
+        jn_next(j);
+    }
+    while j.ok {
+        if jn_cur(j) != T_NAME {
+            jn_fail(j, "expected a loop variable");
+            break;
+        }
+        if str_len(names) > 0 {
+            names = names + ",";
+        }
+        names = names + jn_curt(j);
+        jn_next(j);
+        if !jn_is_op(j, ",") {
+            break;
+        }
+        jn_next(j);
+    }
+    if paren {
+        jn_expect_op(j, ")");
+    }
+    if !jn_is_name(j, "in") {
+        jn_fail(j, "expected 'in' in a for loop");
+        return -1;
+    }
+    jn_next(j);
+    val iter: i64 = jn_parse_or(j);
+    var filt: i64 = -1;
+    if jn_is_name(j, "if") {
+        jn_next(j);
+        filt = jn_parse_expr(j);
+    }
+    if jn_is_name(j, "recursive") {
+        jn_fail(j, "recursive loops are not supported");
+    }
+    jn_expect(j, T_BE, "end of tag");
+    val body: Vec<i64> = jn_parse_body(j, ",else,endfor,");
+    val node: i64 = jn_node(j, S_FOR, iter, filt, -1, names, 0);
+    jn_set_list(j, node, &body);
+    if !j.ok {
+        return node;
+    }
+    if j.tt.get(j.pos + 1) == "else" {
+        jn_next(j);
+        jn_next(j);
+        jn_expect(j, T_BE, "end of tag");
+        val eb: Vec<i64> = jn_parse_body(j, ",endfor,");
+        val en: i64 = jn_node(j, S_BLOCK, -1, -1, -1, "", 0);
+        jn_set_list(j, en, &eb);
+        j.nc.set(node, en);
+    }
+    jn_end_tag(j, "endfor");
+    return node;
+}
+
+fn jn_parse_set(j: &mut Jinja) -> i64 {
+    if jn_cur(j) != T_NAME {
+        jn_fail(j, "expected a name after set");
+        return -1;
+    }
+    val name: str = jn_curt(j);
+    jn_next(j);
+    var attr: str = "";
+    if jn_is_op(j, ".") {
+        jn_next(j);
+        attr = jn_curt(j);
+        jn_next(j);
+    }
+    if jn_is_op(j, "=") {
+        jn_next(j);
+        val e: i64 = jn_parse_expr(j);
+        jn_expect(j, T_BE, "end of tag");
+        val node: i64 = jn_node(j, S_SET, e, -1, -1, name, 0);
+        var al: Vec<i64> = Vec::new();
+        jn_set_list(j, node, &al);
+        if str_len(attr) > 0 {
+            // the attribute's name is a literal on the node's b side
+            val an: i64 = jn_str(j, attr);
+            j.nb.set(node, an);
+        }
+        return node;
+    }
+    jn_expect(j, T_BE, "end of tag");
+    val body: Vec<i64> = jn_parse_body(j, ",endset,");
+    jn_end_tag(j, "endset");
+    val node: i64 = jn_node(j, S_SETBLOCK, -1, -1, -1, name, 0);
+    jn_set_list(j, node, &body);
+    return node;
+}
+
+/// Compiles a template; `ok` false (and `error`) when it does not parse.
+pub fn jinja_compile(source: str) -> Jinja {
+    var j: Jinja = Jinja {
+        ok: true, error: "", tk: Vec::new(), tt: Vec::new(), pos: 0, nk: Vec::new(), na: Vec::new(), nb: Vec::new(), nc: Vec::new(), ns: Vec::new(), ni: Vec::new(), nls: Vec::new(), nll: Vec::new(), kids: Vec::new(), root: -1, vk: Vec::new(), vi: Vec::new(), vf: Vec::new(), vs: Vec::new(), cl: Vec::new(), ck: Vec::new(), nconst: 0, nconst_c: 0, sn: Vec::new(), sv: Vec::new(), ctx_n: Vec::new(), ctx_v: Vec::new(), out: Vec::new(), ctl: 0, year: 2024, month: 7, day: 26
+    };
+    jn_val(&mut j, JV_UNDEF, 0, 0.0, "");
+    jn_val(&mut j, JV_NONE, 0, 0.0, "");
+    jn_val(&mut j, JV_BOOL, 0, 0.0, "");
+    jn_val(&mut j, JV_BOOL, 1, 0.0, "");
+    jn_lex(&mut j, source);
+    if j.ok {
+        val body: Vec<i64> = jn_parse_body(&mut j, "");
+        val r: i64 = jn_node(&mut j, S_BLOCK, -1, -1, -1, "", 0);
+        jn_set_list(&mut j, r, &body);
+        j.root = r;
+    }
+    // what rendering adds goes after the template's own values
+    j.nconst = j.vk.len();
+    j.nconst_c = j.cl.len();
+    var none_t: Vec<i64> = Vec::new();
+    var none_s: Vec<str> = Vec::new();
+    j.tk = none_t;
+    j.tt = none_s;
+    return j;
+}
+
+/// Forgets the context and what the last render made, keeping the
+/// compiled template (and a compile error).
+pub fn jinja_reset(j: &mut Jinja) {
+    j.vk.truncate(j.nconst);
+    j.vi.truncate(j.nconst);
+    j.vf.truncate(j.nconst);
+    j.vs.truncate(j.nconst);
+    j.cl.truncate(j.nconst_c);
+    j.ck.truncate(j.nconst_c);
+    var e1: Vec<str> = Vec::new();
+    var e2: Vec<i64> = Vec::new();
+    var e3: Vec<str> = Vec::new();
+    var e4: Vec<i64> = Vec::new();
+    var e5: Vec<str> = Vec::new();
+    j.sn = e1;
+    j.sv = e2;
+    j.ctx_n = e3;
+    j.ctx_v = e4;
+    j.out = e5;
+    j.ctl = 0;
+    if j.root >= 0 {
+        j.ok = true;
+        j.error = "";
+    }
+}
+
+// ─── The context ────────────────────────────────────────────────────────
+
+fn jn_ctx_set(j: &mut Jinja, name: str, v: i64) {
+    var i: i64 = 0;
+    while i < j.ctx_n.len() {
+        if j.ctx_n.get(i) == name {
+            j.ctx_v.set(i, v);
+            return;
+        }
+        i = i + 1;
+    }
+    j.ctx_n.push(name);
+    j.ctx_v.push(v);
+}
+
+/// Sets a context variable to a string.
+pub fn jinja_set_str(j: &mut Jinja, name: str, s: str) {
+    val v: i64 = jn_str(j, s);
+    jn_ctx_set(j, name, v);
+}
+
+/// Sets a context variable to a bool.
+pub fn jinja_set_bool(j: &mut Jinja, name: str, b: bool) {
+    jn_ctx_set(j, name, jn_bool(b));
+}
+
+/// Sets a context variable to an integer.
+pub fn jinja_set_int(j: &mut Jinja, name: str, i: i64) {
+    val v: i64 = jn_int(j, i);
+    jn_ctx_set(j, name, v);
+}
+
+/// Sets a context variable to None.
+pub fn jinja_set_none(j: &mut Jinja, name: str) {
+    jn_ctx_set(j, name, V_NONE);
+}
+
+/// The date strftime_now formats (default 26 Jul 2024).
+pub fn jinja_set_date(j: &mut Jinja, year: i64, month: i64, day: i64) {
+    j.year = year;
+    j.month = month;
+    j.day = day;
+}
+
+// A JSON node as a value (objects keep their key order; a number with a
+// '.', 'e' or 'E' is a float, any other an integer).
+fn jn_from_json(j: &mut Jinja, d: &JsonDoc, node: i64) -> i64 {
+    val k: i64 = jd_kind(d, node);
+    if k == JSON_NULL {
+        return V_NONE;
+    }
+    if k == JSON_TRUE {
+        return V_TRUE;
+    }
+    if k == JSON_FALSE {
+        return V_FALSE;
+    }
+    if k == JSON_NUMBER {
+        val raw: str = jd_raw(d, node);
+        if str_contains(raw, ".") || str_contains(raw, "e") || str_contains(raw, "E") {
+            return jn_float(j, str_parse_float(raw));
+        }
+        return jn_int(j, str_parse_int(raw));
+    }
+    if k == JSON_STRING {
+        return jn_str(j, jd_str(d, node));
+    }
+    val kids: Vec<i64> = jd_children(d, node);
+    var items: Vec<i64> = Vec::new();
+    var keys: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < kids.len() {
+        val c: i64 = kids.get(i);
+        items.push(jn_from_json(j, d, c));
+        if k == JSON_OBJECT {
+            keys.push(jd_str(d, c - 1));
+        }
+        i = i + 1;
+    }
+    if k == JSON_OBJECT {
+        return jn_dict(j, JV_DICT, keys, items);
+    }
+    return jn_list(j, items);
+}
+
+/// Sets a context variable to a JSON node's value (null is None).
+pub fn jinja_set_json(j: &mut Jinja, name: str, d: &JsonDoc, node: i64) {
+    val v: i64 = jn_from_json(j, d, node);
+    jn_ctx_set(j, name, v);
+}
+
+/// Sets a context variable to the value of a JSON text; false when the
+/// text is not JSON.
+pub fn jinja_set_json_text(j: &mut Jinja, name: str, text: str) -> bool {
+    val d: JsonDoc = json_index(text);
+    if !d.ok {
+        return false;
+    }
+    jinja_set_json(j, name, &d, jd_root(&d));
+    return true;
+}
+
+// ─── Printing ───────────────────────────────────────────────────────────
+
+// Python's repr of a float: the shortest digits that read back the same
+// (float_to_str gives them), in fixed notation when the decimal exponent
+// is in -4..15, else scientific.
+fn jn_float_repr(f: f64) -> str {
+    if f != f {
+        return "nan";
+    }
+    if f - f != 0.0 {
+        if f > 0.0 {
+            return "inf";
+        }
+        return "-inf";
+    }
+    var t: str = float_to_str(f);
+    var neg: bool = false;
+    if str_starts_with(t, "-") {
+        neg = true;
+        t = str_slice(t, 1, str_len(t));
+    }
+    // digits and the position of the decimal point (value = 0.D * 10^dp)
+    var digits: str = "";
+    var dp: i64 = 0;
+    val dot: i64 = str_find(t, ".");
+    var ip: str = t;
+    var fp: str = "";
+    if dot >= 0 {
+        ip = str_slice(t, 0, dot);
+        fp = str_slice(t, dot + 1, str_len(t));
+    }
+    if ip == "0" || str_len(ip) == 0 {
+        var z: i64 = 0;
+        while z < str_len(fp) && str_byte_at(fp, z) == 48 {
+            z = z + 1;
+        }
+        digits = str_slice(fp, z, str_len(fp));
+        dp = 0 - z;
+    } else {
+        digits = ip + fp;
+        dp = str_len(ip);
+    }
+    // drop trailing zeros of the digits
+    var e: i64 = str_len(digits);
+    while e > 1 && str_byte_at(digits, e - 1) == 48 {
+        e = e - 1;
+    }
+    digits = str_slice(digits, 0, e);
+    var out: str = "";
+    if str_len(digits) == 0 || digits == "0" {
+        out = "0.0";
+    } else if dp > -4 && dp <= 16 {
+        if dp <= 0 {
+            out = "0." + str_repeat("0", 0 - dp) + digits;
+        } else if dp >= str_len(digits) {
+            out = digits + str_repeat("0", dp - str_len(digits)) + ".0";
+        } else {
+            out = str_slice(digits, 0, dp) + "." + str_slice(digits, dp, str_len(digits));
+        }
+    } else {
+        out = str_slice(digits, 0, 1);
+        if str_len(digits) > 1 {
+            out = out + "." + str_slice(digits, 1, str_len(digits));
+        }
+        val ex: i64 = dp - 1;
+        var es: str = int_to_str(ex);
+        if ex < 0 {
+            es = int_to_str(0 - ex);
+            if str_len(es) < 2 {
+                es = "0" + es;
+            }
+            out = out + "e-" + es;
+        } else {
+            if str_len(es) < 2 {
+                es = "0" + es;
+            }
+            out = out + "e+" + es;
+        }
+    }
+    if neg {
+        out = "-" + out;
+    }
+    return out;
+}
+
+// Python's repr of a str.
+fn jn_str_repr(s: str) -> str {
+    var q: i64 = 39;
+    if str_contains(s, "'") && !str_contains(s, "\"") {
+        q = 34;
+    }
+    val digits: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_char(q);
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i < n {
+        val c: i64 = str_byte_at(s, i);
+        if c == q || c == 92 {
+            sb.append_char(92);
+            sb.append_char(c);
+        } else if c == 10 {
+            sb.append_str("\\n");
+        } else if c == 13 {
+            sb.append_str("\\r");
+        } else if c == 9 {
+            sb.append_str("\\t");
+        } else if c < 32 || c == 127 {
+            sb.append_str("\\x");
+            sb.append_char(str_byte_at(digits, c >> 4));
+            sb.append_char(str_byte_at(digits, c & 15));
+        } else {
+            sb.append_char(c);
+        }
+        i = i + 1;
+    }
+    sb.append_char(q);
+    return sb.to_str();
+}
+
+// Python's repr of a value (what str() of a list or dict shows inside).
+fn jn_repr(j: &Jinja, v: i64) -> str {
+    val k: i64 = j.vk.get(v);
+    if k == JV_STR {
+        return jn_str_repr(j.vs.get(v));
+    }
+    if k == JV_LIST {
+        val items: Vec<i64> = jn_items(j, v);
+        val tuple: bool = j.vf.get(v) == 1.0;
+        var sb: StringBuilder = StringBuilder::new();
+        if tuple {
+            sb.append_str("(");
+        } else {
+            sb.append_str("[");
+        }
+        var i: i64 = 0;
+        while i < items.len() {
+            if i > 0 {
+                sb.append_str(", ");
+            }
+            sb.append_str(jn_repr(j, items.get(i)));
+            i = i + 1;
+        }
+        if tuple {
+            if items.len() == 1 {
+                sb.append_str(",");
+            }
+            sb.append_str(")");
+        } else {
+            sb.append_str("]");
+        }
+        return sb.to_str();
+    }
+    if k == JV_DICT || k == JV_NS {
+        val items: Vec<i64> = jn_items(j, v);
+        val keys: Vec<str> = jn_keys(j, v);
+        var sb: StringBuilder = StringBuilder::new();
+        if k == JV_NS {
+            sb.append_str("<Namespace ");
+        }
+        sb.append_str("{");
+        var i: i64 = 0;
+        while i < items.len() {
+            if i > 0 {
+                sb.append_str(", ");
+            }
+            sb.append_str(jn_str_repr(keys.get(i)));
+            sb.append_str(": ");
+            sb.append_str(jn_repr(j, items.get(i)));
+            i = i + 1;
+        }
+        sb.append_str("}");
+        if k == JV_NS {
+            sb.append_str(">");
+        }
+        return sb.to_str();
+    }
+    if k == JV_UNDEF {
+        return "Undefined";
+    }
+    return jn_to_str(j, v);
+}
+
+// Python's str() of a value; "" for an Undefined.
+fn jn_to_str(j: &Jinja, v: i64) -> str {
+    val k: i64 = j.vk.get(v);
+    if k == JV_STR {
+        return j.vs.get(v);
+    }
+    if k == JV_INT {
+        return int_to_str(j.vi.get(v));
+    }
+    if k == JV_FLOAT {
+        return jn_float_repr(j.vf.get(v));
+    }
+    if k == JV_BOOL {
+        if j.vi.get(v) != 0 {
+            return "True";
+        }
+        return "False";
+    }
+    if k == JV_NONE {
+        return "None";
+    }
+    if k == JV_UNDEF {
+        return "";
+    }
+    if k == JV_FUNC || k == JV_METHOD {
+        return "<built-in function " + j.vs.get(v) + ">";
+    }
+    return jn_repr(j, v);
+}
+
+fn jn_json_str(sb: &mut StringBuilder, s: str) {
+    val digits: str = "0123456789abcdef";
+    sb.append_char(34);
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i < n {
+        val c: i64 = str_byte_at(s, i);
+        if c == 34 {
+            sb.append_str("\\\"");
+        } else if c == 92 {
+            sb.append_str("\\\\");
+        } else if c == 10 {
+            sb.append_str("\\n");
+        } else if c == 13 {
+            sb.append_str("\\r");
+        } else if c == 9 {
+            sb.append_str("\\t");
+        } else if c == 8 {
+            sb.append_str("\\b");
+        } else if c == 12 {
+            sb.append_str("\\f");
+        } else if c < 32 {
+            sb.append_str("\\u00");
+            sb.append_char(str_byte_at(digits, c >> 4));
+            sb.append_char(str_byte_at(digits, c & 15));
+        } else {
+            sb.append_char(c);
+        }
+        i = i + 1;
+    }
+    sb.append_char(34);
+}
+
+// json.dumps(v, ensure_ascii=False, indent=indent) (indent < 0: none).
+fn jn_json(j: &mut Jinja, sb: &mut StringBuilder, v: i64, indent: i64, level: i64) {
+    val k: i64 = j.vk.get(v);
+    if k == JV_NONE {
+        sb.append_str("null");
+    } else if k == JV_BOOL {
+        if j.vi.get(v) != 0 {
+            sb.append_str("true");
+        } else {
+            sb.append_str("false");
+        }
+    } else if k == JV_INT {
+        sb.append_str(int_to_str(j.vi.get(v)));
+    } else if k == JV_FLOAT {
+        val f: f64 = j.vf.get(v);
+        if f != f {
+            sb.append_str("NaN");
+        } else if f - f != 0.0 {
+            if f > 0.0 {
+                sb.append_str("Infinity");
+            } else {
+                sb.append_str("-Infinity");
+            }
+        } else {
+            sb.append_str(jn_float_repr(f));
+        }
+    } else if k == JV_STR {
+        jn_json_str(sb, j.vs.get(v));
+    } else if k == JV_LIST || k == JV_DICT {
+        val items: Vec<i64> = jn_items(j, v);
+        val keys: Vec<str> = jn_keys(j, v);
+        val is_d: bool = k == JV_DICT;
+        if items.len() == 0 {
+            if is_d {
+                sb.append_str("{}");
+            } else {
+                sb.append_str("[]");
+            }
+            return;
+        }
+        if is_d {
+            sb.append_str("{");
+        } else {
+            sb.append_str("[");
+        }
+        var i: i64 = 0;
+        while i < items.len() {
+            if i > 0 {
+                if indent >= 0 {
+                    sb.append_str(",");
+                } else {
+                    sb.append_str(", ");
+                }
+            }
+            if indent >= 0 {
+                sb.append_str("\n");
+                sb.append_str(str_repeat(" ", indent * (level + 1)));
+            }
+            if is_d {
+                jn_json_str(sb, keys.get(i));
+                sb.append_str(": ");
+            }
+            jn_json(j, sb, items.get(i), indent, level + 1);
+            i = i + 1;
+        }
+        if indent >= 0 {
+            sb.append_str("\n");
+            sb.append_str(str_repeat(" ", indent * level));
+        }
+        if is_d {
+            sb.append_str("}");
+        } else {
+            sb.append_str("]");
+        }
+    } else {
+        jn_fail(j, "Object of type " + jn_type_name(j, v) + " is not JSON serializable");
+    }
+}
+
+fn jn_type_name(j: &Jinja, v: i64) -> str {
+    val k: i64 = j.vk.get(v);
+    if k == JV_UNDEF {
+        return "Undefined";
+    }
+    if k == JV_NONE {
+        return "NoneType";
+    }
+    if k == JV_BOOL {
+        return "bool";
+    }
+    if k == JV_INT {
+        return "int";
+    }
+    if k == JV_FLOAT {
+        return "float";
+    }
+    if k == JV_STR {
+        return "str";
+    }
+    if k == JV_LIST {
+        return "list";
+    }
+    if k == JV_DICT {
+        return "dict";
+    }
+    if k == JV_NS {
+        return "Namespace";
+    }
+    return "builtin_function_or_method";
+}
+
+// ─── Semantics ──────────────────────────────────────────────────────────
+
+fn jn_truthy(j: &Jinja, v: i64) -> bool {
+    val k: i64 = j.vk.get(v);
+    if k == JV_UNDEF || k == JV_NONE {
+        return false;
+    }
+    if k == JV_BOOL || k == JV_INT {
+        return j.vi.get(v) != 0;
+    }
+    if k == JV_FLOAT {
+        return j.vf.get(v) != 0.0;
+    }
+    if k == JV_STR {
+        return str_len(j.vs.get(v)) > 0;
+    }
+    if k == JV_LIST || k == JV_DICT {
+        return jn_items(j, v).len() > 0;
+    }
+    return true;
+}
+
+fn jn_is_num(j: &Jinja, v: i64) -> bool {
+    val k: i64 = j.vk.get(v);
+    return k == JV_INT || k == JV_FLOAT || k == JV_BOOL;
+}
+
+fn jn_num(j: &Jinja, v: i64) -> f64 {
+    if j.vk.get(v) == JV_FLOAT {
+        return j.vf.get(v);
+    }
+    return j.vi.get(v) as f64;
+}
+
+fn jn_eq(j: &Jinja, a: i64, b: i64) -> bool {
+    val ka: i64 = j.vk.get(a);
+    val kb: i64 = j.vk.get(b);
+    if jn_is_num(j, a) && jn_is_num(j, b) {
+        if ka != JV_FLOAT && kb != JV_FLOAT {
+            return j.vi.get(a) == j.vi.get(b);
+        }
+        return jn_num(j, a) == jn_num(j, b);
+    }
+    if ka != kb {
+        return false;
+    }
+    if ka == JV_STR {
+        return j.vs.get(a) == j.vs.get(b);
+    }
+    if ka == JV_NONE || ka == JV_UNDEF {
+        return true;
+    }
+    if ka == JV_LIST {
+        val x: Vec<i64> = jn_items(j, a);
+        val y: Vec<i64> = jn_items(j, b);
+        if x.len() != y.len() {
+            return false;
+        }
+        var i: i64 = 0;
+        while i < x.len() {
+            if !jn_eq(j, x.get(i), y.get(i)) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    if ka == JV_DICT {
+        val kx: Vec<str> = jn_keys(j, a);
+        if kx.len() != jn_keys(j, b).len() {
+            return false;
+        }
+        val x: Vec<i64> = jn_items(j, a);
+        var i: i64 = 0;
+        while i < kx.len() {
+            val other: i64 = jn_dict_get(j, b, kx.get(i));
+            if other < 0 || !jn_eq(j, x.get(i), other) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    return a == b;
+}
+
+fn jn_undef_msg(j: &Jinja, v: i64) -> str {
+    val name: str = j.vs.get(v);
+    if str_len(name) == 0 {
+        return "undefined value";
+    }
+    return name;
+}
+
+// -1, 0 or 1; fails the render when the two do not compare.
+fn jn_cmp(j: &mut Jinja, a: i64, b: i64, op: str) -> i64 {
+    if jn_is_num(j, a) && jn_is_num(j, b) {
+        val x: f64 = jn_num(j, a);
+        val y: f64 = jn_num(j, b);
+        if x < y {
+            return -1;
+        }
+        if x > y {
+            return 1;
+        }
+        return 0;
+    }
+    if j.vk.get(a) == JV_STR && j.vk.get(b) == JV_STR {
+        val c: i64 = str_compare(j.vs.get(a), j.vs.get(b));
+        if c < 0 {
+            return -1;
+        }
+        if c > 0 {
+            return 1;
+        }
+        return 0;
+    }
+    jn_fail(j, "'" + op + "' not supported between instances of '" + jn_type_name(j, a) + "' and '" + jn_type_name(j, b) + "'");
+    return 0;
+}
+
+fn jn_contains(j: &mut Jinja, hay: i64, needle: i64) -> bool {
+    val k: i64 = j.vk.get(hay);
+    if k == JV_STR {
+        if j.vk.get(needle) != JV_STR {
+            jn_fail(j, "'in <string>' requires string as left operand, not " + jn_type_name(j, needle));
+            return false;
+        }
+        return str_contains(j.vs.get(hay), j.vs.get(needle));
+    }
+    if k == JV_LIST {
+        val items: Vec<i64> = jn_items(j, hay);
+        var i: i64 = 0;
+        while i < items.len() {
+            if jn_eq(j, items.get(i), needle) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if k == JV_DICT || k == JV_NS {
+        if j.vk.get(needle) != JV_STR {
+            return false;
+        }
+        return jn_dict_get(j, hay, j.vs.get(needle)) >= 0;
+    }
+    if k == JV_UNDEF {
+        return false;
+    }
+    jn_fail(j, "argument of type '" + jn_type_name(j, hay) + "' is not iterable");
+    return false;
+}
+
+fn jn_floordiv(a: i64, b: i64) -> i64 {
+    var q: i64 = a / b;
+    if (a % b != 0) && ((a < 0) != (b < 0)) {
+        q = q - 1;
+    }
+    return q;
+}
+
+fn jn_mod(a: i64, b: i64) -> i64 {
+    var r: i64 = a % b;
+    if r != 0 && ((r < 0) != (b < 0)) {
+        r = r + b;
+    }
+    return r;
+}
+
+fn jn_fmod(a: f64, b: f64) -> f64 {
+    val q: f64 = a / b;
+    var fq: f64 = (q as i64) as f64;
+    if fq > q {
+        fq = fq - 1.0;
+    }
+    return a - fq * b;
+}
+
+fn jn_pow_f(a: f64, n: i64) -> f64 {
+    var r: f64 = 1.0;
+    var k: i64 = 0;
+    var m: i64 = n;
+    if m < 0 {
+        m = 0 - m;
+    }
+    while k < m {
+        r = r * a;
+        k = k + 1;
+    }
+    if n < 0 {
+        return 1.0 / r;
+    }
+    return r;
+}
+
+fn jn_binop(j: &mut Jinja, op: str, a: i64, b: i64) -> i64 {
+    if op == "~" {
+        return jn_str(j, jn_to_str(j, a) + jn_to_str(j, b));
+    }
+    if op == "==" {
+        return jn_bool(jn_eq(j, a, b));
+    }
+    if op == "!=" {
+        return jn_bool(!jn_eq(j, a, b));
+    }
+    if op == "in" {
+        return jn_bool(jn_contains(j, b, a));
+    }
+    if op == "notin" {
+        return jn_bool(!jn_contains(j, b, a));
+    }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        val c: i64 = jn_cmp(j, a, b, op);
+        if op == "<" {
+            return jn_bool(c < 0);
+        }
+        if op == ">" {
+            return jn_bool(c > 0);
+        }
+        if op == "<=" {
+            return jn_bool(c <= 0);
+        }
+        return jn_bool(c >= 0);
+    }
+    if j.vk.get(a) == JV_UNDEF {
+        jn_fail(j, "'" + jn_undef_msg(j, a) + "' is undefined");
+        return V_UNDEF;
+    }
+    if j.vk.get(b) == JV_UNDEF {
+        jn_fail(j, "'" + jn_undef_msg(j, b) + "' is undefined");
+        return V_UNDEF;
+    }
+    val ka: i64 = j.vk.get(a);
+    val kb: i64 = j.vk.get(b);
+    if op == "+" && ka == JV_STR && kb == JV_STR {
+        return jn_str(j, j.vs.get(a) + j.vs.get(b));
+    }
+    if op == "+" && ka == JV_LIST && kb == JV_LIST {
+        var items: Vec<i64> = jn_items(j, a);
+        val more: Vec<i64> = jn_items(j, b);
+        var i: i64 = 0;
+        while i < more.len() {
+            items.push(more.get(i));
+            i = i + 1;
+        }
+        return jn_list(j, items);
+    }
+    if op == "*" && ka == JV_STR && kb == JV_INT {
+        var n: i64 = j.vi.get(b);
+        if n < 0 {
+            n = 0;
+        }
+        return jn_str(j, str_repeat(j.vs.get(a), n));
+    }
+    if jn_is_num(j, a) && jn_is_num(j, b) {
+        val both_int: bool = ka != JV_FLOAT && kb != JV_FLOAT;
+        if both_int && op != "/" {
+            val x: i64 = j.vi.get(a);
+            val y: i64 = j.vi.get(b);
+            if op == "+" {
+                return jn_int(j, x + y);
+            }
+            if op == "-" {
+                return jn_int(j, x - y);
+            }
+            if op == "*" {
+                return jn_int(j, x * y);
+            }
+            if (op == "//" || op == "%") && y == 0 {
+                jn_fail(j, "integer division or modulo by zero");
+                return V_UNDEF;
+            }
+            if op == "//" {
+                return jn_int(j, jn_floordiv(x, y));
+            }
+            if op == "%" {
+                return jn_int(j, jn_mod(x, y));
+            }
+            if op == "**" {
+                if y >= 0 {
+                    var r: i64 = 1;
+                    var k: i64 = 0;
+                    while k < y {
+                        r = r * x;
+                        k = k + 1;
+                    }
+                    return jn_int(j, r);
+                }
+                return jn_float(j, jn_pow_f(x as f64, y));
+            }
+        }
+        val x: f64 = jn_num(j, a);
+        val y: f64 = jn_num(j, b);
+        if op == "+" {
+            return jn_float(j, x + y);
+        }
+        if op == "-" {
+            return jn_float(j, x - y);
+        }
+        if op == "*" {
+            return jn_float(j, x * y);
+        }
+        if (op == "/" || op == "//" || op == "%") && y == 0.0 {
+            jn_fail(j, "division by zero");
+            return V_UNDEF;
+        }
+        if op == "/" {
+            return jn_float(j, x / y);
+        }
+        if op == "//" {
+            val q: f64 = x / y;
+            var fq: f64 = (q as i64) as f64;
+            if fq > q {
+                fq = fq - 1.0;
+            }
+            return jn_float(j, fq);
+        }
+        if op == "%" {
+            return jn_float(j, jn_fmod(x, y));
+        }
+        if op == "**" && kb != JV_FLOAT {
+            return jn_float(j, jn_pow_f(x, j.vi.get(b)));
+        }
+    }
+    jn_fail(j, "unsupported operand type(s) for " + op + ": '" + jn_type_name(j, a) + "' and '" + jn_type_name(j, b) + "'");
+    return V_UNDEF;
+}
+
+// The elements a for loop or a filter goes over: a list's items, a dict's
+// keys, a string's characters; none for an Undefined.
+fn jn_iter(j: &mut Jinja, v: i64) -> Vec<i64> {
+    val k: i64 = j.vk.get(v);
+    if k == JV_LIST {
+        return jn_items(j, v);
+    }
+    var out: Vec<i64> = Vec::new();
+    if k == JV_DICT || k == JV_NS {
+        val keys: Vec<str> = jn_keys(j, v);
+        var i: i64 = 0;
+        while i < keys.len() {
+            out.push(jn_str(j, keys.get(i)));
+            i = i + 1;
+        }
+        return out;
+    }
+    if k == JV_STR {
+        val s: str = j.vs.get(v);
+        val cps: Vec<i64> = jn_cps(s);
+        var i: i64 = 0;
+        while i + 1 < cps.len() {
+            out.push(jn_str(j, str_slice(s, cps.get(i), cps.get(i + 1))));
+            i = i + 1;
+        }
+        return out;
+    }
+    if k == JV_UNDEF {
+        return out;
+    }
+    jn_fail(j, "'" + jn_type_name(j, v) + "' object is not iterable");
+    return out;
+}
+
+fn jn_length(j: &mut Jinja, v: i64) -> i64 {
+    val k: i64 = j.vk.get(v);
+    if k == JV_STR {
+        return jn_cp_len(j.vs.get(v));
+    }
+    if k == JV_LIST || k == JV_DICT || k == JV_NS {
+        return jn_items(j, v).len();
+    }
+    if k == JV_UNDEF {
+        return 0;
+    }
+    jn_fail(j, "object of type '" + jn_type_name(j, v) + "' has no len()");
+    return 0;
+}
+
+// Python's index rules: a negative index counts from the end.
+fn jn_getitem(j: &mut Jinja, o: i64, key: i64) -> i64 {
+    val k: i64 = j.vk.get(o);
+    if k == JV_UNDEF {
+        jn_fail(j, "'" + jn_undef_msg(j, o) + "' is undefined");
+        return V_UNDEF;
+    }
+    if (k == JV_DICT || k == JV_NS) && j.vk.get(key) == JV_STR {
+        val v: i64 = jn_dict_get(j, o, j.vs.get(key));
+        if v >= 0 {
+            return v;
+        }
+        return jn_getattr(j, o, j.vs.get(key), false);
+    }
+    if (k == JV_LIST || k == JV_STR) && (j.vk.get(key) == JV_INT || j.vk.get(key) == JV_BOOL) {
+        var i: i64 = j.vi.get(key);
+        if k == JV_LIST {
+            val items: Vec<i64> = jn_items(j, o);
+            if i < 0 {
+                i = i + items.len();
+            }
+            if i < 0 || i >= items.len() {
+                return jn_undef(j, "");
+            }
+            return items.get(i);
+        }
+        val s: str = j.vs.get(o);
+        val cps: Vec<i64> = jn_cps(s);
+        val n: i64 = cps.len() - 1;
+        if i < 0 {
+            i = i + n;
+        }
+        if i < 0 || i >= n {
+            return jn_undef(j, "");
+        }
+        return jn_str(j, str_slice(s, cps.get(i), cps.get(i + 1)));
+    }
+    if j.vk.get(key) == JV_STR {
+        return jn_getattr(j, o, j.vs.get(key), false);
+    }
+    return jn_undef(j, "");
+}
+
+fn jn_method(j: &mut Jinja, recv: i64, name: str) -> i64 {
+    return jn_val(j, JV_METHOD, recv, 0.0, name);
+}
+
+// a.name: a dict's methods first, then its keys (Jinja's getattr); a
+// string's methods.
+fn jn_getattr(j: &mut Jinja, o: i64, name: str, keys_too: bool) -> i64 {
+    val k: i64 = j.vk.get(o);
+    if k == JV_UNDEF {
+        jn_fail(j, "'" + jn_undef_msg(j, o) + "' is undefined");
+        return V_UNDEF;
+    }
+    if k == JV_DICT {
+        if name == "items" || name == "keys" || name == "values" || name == "get" {
+            return jn_method(j, o, name);
+        }
+    }
+    if (k == JV_DICT || k == JV_NS) && keys_too {
+        val v: i64 = jn_dict_get(j, o, name);
+        if v >= 0 {
+            return v;
+        }
+    }
+    if k == JV_STR {
+        if name == "split" || name == "strip" || name == "lstrip" || name == "rstrip" || name == "startswith" || name == "endswith" || name == "upper" || name == "lower" || name == "replace" || name == "title" || name == "capitalize" {
+            return jn_method(j, o, name);
+        }
+    }
+    var tn: str = jn_type_name(j, o);
+    if k == JV_DICT {
+        tn = "dict object";
+    } else if k == JV_LIST {
+        tn = "list object";
+    } else if k == JV_STR {
+        tn = "str object";
+    } else {
+        tn = tn + " object";
+    }
+    return jn_undef(j, tn + " has no attribute " + name);
+}
+
+// ─── Evaluation ─────────────────────────────────────────────────────────
+
+fn jn_lookup(j: &mut Jinja, name: str) -> i64 {
+    var i: i64 = j.sn.len() - 1;
+    while i >= 0 {
+        if j.sn.get(i) == name {
+            return j.sv.get(i);
+        }
+        i = i - 1;
+    }
+    i = j.ctx_n.len() - 1;
+    while i >= 0 {
+        if j.ctx_n.get(i) == name {
+            return j.ctx_v.get(i);
+        }
+        i = i - 1;
+    }
+    if name == "raise_exception" || name == "namespace" || name == "range" || name == "dict" || name == "strftime_now" {
+        return jn_val(j, JV_FUNC, 0, 0.0, name);
+    }
+    return jn_undef(j, name);
+}
+
+fn jn_bind(j: &mut Jinja, name: str, v: i64) {
+    j.sn.push(name);
+    j.sv.push(v);
+}
+
+// Arguments of a call: positional values, and keyword names with values.
+struct JnArgs {
+    pos: Vec<i64>,
+    kwn: Vec<str>,
+    kwv: Vec<i64>,
+}
+
+fn jn_eval_args(j: &mut Jinja, nodes: &Vec<i64>) -> JnArgs {
+    var a: JnArgs = JnArgs {
+        pos: Vec::new(), kwn: Vec::new(), kwv: Vec::new()
+    };
+    var i: i64 = 0;
+    while i < nodes.len() && j.ok {
+        val n: i64 = nodes.get(i);
+        if j.nk.get(n) == E_KW {
+            a.kwn.push(j.ns.get(n));
+            a.kwv.push(jn_eval(j, j.na.get(n)));
+        } else {
+            a.pos.push(jn_eval(j, n));
+        }
+        i = i + 1;
+    }
+    return a;
+}
+
+// Argument `idx`, or keyword `name`, or -1.
+fn jn_arg(a: &JnArgs, idx: i64, name: str) -> i64 {
+    if idx >= 0 && idx < a.pos.len() {
+        return a.pos.get(idx);
+    }
+    var i: i64 = 0;
+    while i < a.kwn.len() {
+        if a.kwn.get(i) == name {
+            return a.kwv.get(i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn jn_eval(j: &mut Jinja, n: i64) -> i64 {
+    if !j.ok {
+        return V_UNDEF;
+    }
+    val k: i64 = j.nk.get(n);
+    if k == E_LIT {
+        return j.ni.get(n);
+    }
+    if k == E_NAME {
+        return jn_lookup(j, j.ns.get(n));
+    }
+    if k == E_ATTR {
+        val o: i64 = jn_eval(j, j.na.get(n));
+        return jn_getattr(j, o, j.ns.get(n), true);
+    }
+    if k == E_ITEM {
+        val o: i64 = jn_eval(j, j.na.get(n));
+        val key: i64 = jn_eval(j, j.nb.get(n));
+        return jn_getitem(j, o, key);
+    }
+    if k == E_SLICE {
+        return jn_eval_slice(j, n);
+    }
+    if k == E_CALL {
+        val f: i64 = jn_eval(j, j.na.get(n));
+        val args: JnArgs = jn_eval_args(j, &jn_list_of(j, n));
+        return jn_call(j, f, &args);
+    }
+    if k == E_FILTER {
+        val x: i64 = jn_eval(j, j.na.get(n));
+        val args: JnArgs = jn_eval_args(j, &jn_list_of(j, n));
+        return jn_filter(j, j.ns.get(n), x, &args);
+    }
+    if k == E_TEST {
+        val x: i64 = jn_eval(j, j.na.get(n));
+        val args: JnArgs = jn_eval_args(j, &jn_list_of(j, n));
+        val r: bool = jn_test(j, j.ns.get(n), x, &args);
+        if j.ni.get(n) != 0 {
+            return jn_bool(!r);
+        }
+        return jn_bool(r);
+    }
+    if k == E_BIN {
+        val a: i64 = jn_eval(j, j.na.get(n));
+        val b: i64 = jn_eval(j, j.nb.get(n));
+        if !j.ok {
+            return V_UNDEF;
+        }
+        return jn_binop(j, j.ns.get(n), a, b);
+    }
+    if k == E_NOT {
+        return jn_bool(!jn_truthy(j, jn_eval(j, j.na.get(n))));
+    }
+    if k == E_NEG || k == E_POS {
+        val x: i64 = jn_eval(j, j.na.get(n));
+        val xk: i64 = j.vk.get(x);
+        if xk == JV_INT || xk == JV_BOOL {
+            if k == E_NEG {
+                return jn_int(j, 0 - j.vi.get(x));
+            }
+            return jn_int(j, j.vi.get(x));
+        }
+        if xk == JV_FLOAT {
+            if k == E_NEG {
+                return jn_float(j, 0.0 - j.vf.get(x));
+            }
+            return x;
+        }
+        jn_fail(j, "bad operand type for unary -: '" + jn_type_name(j, x) + "'");
+        return V_UNDEF;
+    }
+    if k == E_AND {
+        val a: i64 = jn_eval(j, j.na.get(n));
+        if !jn_truthy(j, a) {
+            return a;
+        }
+        return jn_eval(j, j.nb.get(n));
+    }
+    if k == E_OR {
+        val a: i64 = jn_eval(j, j.na.get(n));
+        if jn_truthy(j, a) {
+            return a;
+        }
+        return jn_eval(j, j.nb.get(n));
+    }
+    if k == E_COND {
+        val c: i64 = jn_eval(j, j.nb.get(n));
+        if jn_truthy(j, c) {
+            return jn_eval(j, j.na.get(n));
+        }
+        if j.nc.get(n) >= 0 {
+            return jn_eval(j, j.nc.get(n));
+        }
+        return jn_undef(j, "");
+    }
+    if k == E_LIST {
+        val nodes: Vec<i64> = jn_list_of(j, n);
+        var items: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < nodes.len() {
+            items.push(jn_eval(j, nodes.get(i)));
+            i = i + 1;
+        }
+        if j.ni.get(n) == 1 {
+            return jn_tuple(j, items);
+        }
+        return jn_list(j, items);
+    }
+    if k == E_DICT {
+        val nodes: Vec<i64> = jn_list_of(j, n);
+        var keys: Vec<str> = Vec::new();
+        var items: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i + 1 < nodes.len() {
+            val kv: i64 = jn_eval(j, nodes.get(i));
+            val vv: i64 = jn_eval(j, nodes.get(i + 1));
+            keys.push(jn_to_str(j, kv));
+            items.push(vv);
+            i = i + 2;
+        }
+        val d: i64 = jn_dict(j, JV_DICT, Vec::new(), Vec::new());
+        i = 0;
+        while i < keys.len() {
+            jn_dict_put(j, d, keys.get(i), items.get(i));
+            i = i + 1;
+        }
+        return d;
+    }
+    jn_fail(j, "cannot evaluate node kind " + int_to_str(k));
+    return V_UNDEF;
+}
+
+// Python's slice indices for a length n: start, stop, step.
+fn jn_slice_bounds(j: &Jinja, n: i64, a: i64, b: i64, c: i64) -> Vec<i64> {
+    var step: i64 = 1;
+    if c >= 0 && j.vk.get(c) == JV_INT {
+        step = j.vi.get(c);
+    }
+    var lo: i64 = 0;
+    var hi: i64 = n;
+    if step < 0 {
+        lo = n - 1;
+        hi = -1;
+    }
+    if a >= 0 && j.vk.get(a) == JV_INT {
+        lo = j.vi.get(a);
+        if lo < 0 {
+            lo = lo + n;
+            if lo < 0 {
+                if step < 0 {
+                    lo = -1;
+                } else {
+                    lo = 0;
+                }
+            }
+        } else if lo >= n {
+            if step < 0 {
+                lo = n - 1;
+            } else {
+                lo = n;
+            }
+        }
+    }
+    if b >= 0 && j.vk.get(b) == JV_INT {
+        hi = j.vi.get(b);
+        if hi < 0 {
+            hi = hi + n;
+            if hi < 0 {
+                if step < 0 {
+                    hi = -1;
+                } else {
+                    hi = 0;
+                }
+            }
+        } else if hi >= n {
+            if step < 0 {
+                hi = n - 1;
+            } else {
+                hi = n;
+            }
+        }
+    }
+    var out: Vec<i64> = Vec::new();
+    if step == 0 {
+        return out;
+    }
+    var i: i64 = lo;
+    while (step > 0 && i < hi) || (step < 0 && i > hi) {
+        out.push(i);
+        i = i + step;
+    }
+    return out;
+}
+
+fn jn_eval_slice(j: &mut Jinja, n: i64) -> i64 {
+    val o: i64 = jn_eval(j, j.na.get(n));
+    var a: i64 = -1;
+    var b: i64 = -1;
+    var c: i64 = -1;
+    if j.nb.get(n) >= 0 {
+        a = jn_eval(j, j.nb.get(n));
+    }
+    if j.nc.get(n) >= 0 {
+        b = jn_eval(j, j.nc.get(n));
+    }
+    val st: Vec<i64> = jn_list_of(j, n);
+    if st.len() > 0 && st.get(0) >= 0 {
+        c = jn_eval(j, st.get(0));
+    }
+    val k: i64 = j.vk.get(o);
+    if k == JV_LIST {
+        val items: Vec<i64> = jn_items(j, o);
+        val idx: Vec<i64> = jn_slice_bounds(j, items.len(), a, b, c);
+        var out: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < idx.len() {
+            out.push(items.get(idx.get(i)));
+            i = i + 1;
+        }
+        return jn_list(j, out);
+    }
+    if k == JV_STR {
+        val s: str = j.vs.get(o);
+        val cps: Vec<i64> = jn_cps(s);
+        val idx: Vec<i64> = jn_slice_bounds(j, cps.len() - 1, a, b, c);
+        var sb: StringBuilder = StringBuilder::new();
+        var i: i64 = 0;
+        while i < idx.len() {
+            val p: i64 = idx.get(i);
+            sb.append_str(str_slice(s, cps.get(p), cps.get(p + 1)));
+            i = i + 1;
+        }
+        return jn_str(j, sb.to_str());
+    }
+    if k == JV_UNDEF {
+        jn_fail(j, "'" + jn_undef_msg(j, o) + "' is undefined");
+        return V_UNDEF;
+    }
+    jn_fail(j, "'" + jn_type_name(j, o) + "' object is not subscriptable");
+    return V_UNDEF;
+}
+
+fn jn_two_digits(n: i64) -> str {
+    if n < 10 {
+        return "0" + int_to_str(n);
+    }
+    return int_to_str(n);
+}
+
+fn jn_strftime(j: &Jinja, fmt: str) -> str {
+    val months: str = "January,February,March,April,May,June,July,August,September,October,November,December";
+    val days: str = "Monday,Tuesday,Wednesday,Thursday,Friday,Saturday,Sunday";
+    val mnames: Vec<str> = str_split(months, ",");
+    val dnames: Vec<str> = str_split(days, ",");
+    // weekday by Zeller-like count from 1 Jan 2000 (a Saturday)
+    var y: i64 = j.year;
+    var m: i64 = j.month;
+    if m < 3 {
+        y = y - 1;
+        m = m + 12;
+    }
+    val h: i64 = (j.day + (13 * (m + 1)) / 5 + y + y / 4 - y / 100 + y / 400) % 7;
+    // h: 0 Saturday, 1 Sunday, 2 Monday, ...
+    val wd: i64 = (h + 5) % 7;
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    val n: i64 = str_len(fmt);
+    while i < n {
+        val c: i64 = str_byte_at(fmt, i);
+        if c != 37 || i + 1 >= n {
+            sb.append_char(c);
+            i = i + 1;
+            continue;
+        }
+        val f: i64 = str_byte_at(fmt, i + 1);
+        val mname: str = mnames.get(j.month - 1);
+        val dname: str = dnames.get(wd);
+        if f == 100 {
+            sb.append_str(jn_two_digits(j.day));
+        } else if f == 109 {
+            sb.append_str(jn_two_digits(j.month));
+        } else if f == 89 {
+            sb.append_str(int_to_str(j.year));
+        } else if f == 121 {
+            sb.append_str(jn_two_digits(j.year % 100));
+        } else if f == 98 {
+            sb.append_str(str_slice(mname, 0, 3));
+        } else if f == 66 {
+            sb.append_str(mname);
+        } else if f == 97 {
+            sb.append_str(str_slice(dname, 0, 3));
+        } else if f == 65 {
+            sb.append_str(dname);
+        } else if f == 72 || f == 77 || f == 83 {
+            sb.append_str("00");
+        } else if f == 37 {
+            sb.append_char(37);
+        } else {
+            sb.append_char(37);
+            sb.append_char(f);
+        }
+        i = i + 2;
+    }
+    return sb.to_str();
+}
+
+fn jn_call(j: &mut Jinja, f: i64, a: &JnArgs) -> i64 {
+    if !j.ok {
+        return V_UNDEF;
+    }
+    val k: i64 = j.vk.get(f);
+    if k == JV_FUNC {
+        val name: str = j.vs.get(f);
+        if name == "raise_exception" {
+            var msg: str = "";
+            if a.pos.len() > 0 {
+                msg = jn_to_str(j, a.pos.get(0));
+            }
+            jn_fail(j, msg);
+            return V_UNDEF;
+        }
+        if name == "namespace" || name == "dict" {
+            var kind: i64 = JV_NS;
+            if name == "dict" {
+                kind = JV_DICT;
+            }
+            val d: i64 = jn_dict(j, kind, Vec::new(), Vec::new());
+            var i: i64 = 0;
+            while i < a.pos.len() {
+                val p: i64 = a.pos.get(i);
+                if jn_is_map(j, p) {
+                    val ks: Vec<str> = jn_keys(j, p);
+                    val vs: Vec<i64> = jn_items(j, p);
+                    var q: i64 = 0;
+                    while q < ks.len() {
+                        jn_dict_put(j, d, ks.get(q), vs.get(q));
+                        q = q + 1;
+                    }
+                }
+                i = i + 1;
+            }
+            i = 0;
+            while i < a.kwn.len() {
+                jn_dict_put(j, d, a.kwn.get(i), a.kwv.get(i));
+                i = i + 1;
+            }
+            return d;
+        }
+        if name == "range" {
+            var lo: i64 = 0;
+            var hi: i64 = 0;
+            var st: i64 = 1;
+            if a.pos.len() == 1 {
+                hi = j.vi.get(a.pos.get(0));
+            } else if a.pos.len() >= 2 {
+                lo = j.vi.get(a.pos.get(0));
+                hi = j.vi.get(a.pos.get(1));
+                if a.pos.len() >= 3 {
+                    st = j.vi.get(a.pos.get(2));
+                }
+            }
+            var items: Vec<i64> = Vec::new();
+            if st == 0 {
+                jn_fail(j, "range() arg 3 must not be zero");
+                return V_UNDEF;
+            }
+            var i: i64 = lo;
+            var guard: i64 = 0;
+            while ((st > 0 && i < hi) || (st < 0 && i > hi)) && guard < 100000 {
+                items.push(jn_int(j, i));
+                i = i + st;
+                guard = guard + 1;
+            }
+            return jn_list(j, items);
+        }
+        if name == "strftime_now" {
+            var fmt: str = "";
+            if a.pos.len() > 0 {
+                fmt = jn_to_str(j, a.pos.get(0));
+            }
+            return jn_str(j, jn_strftime(j, fmt));
+        }
+    }
+    if k == JV_METHOD {
+        return jn_call_method(j, j.vi.get(f), j.vs.get(f), a);
+    }
+    if k == JV_UNDEF {
+        jn_fail(j, "'" + jn_undef_msg(j, f) + "' is undefined");
+        return V_UNDEF;
+    }
+    jn_fail(j, "'" + jn_type_name(j, f) + "' object is not callable");
+    return V_UNDEF;
+}
+
+// Python's str.split(sep, maxsplit).
+fn jn_split(j: &mut Jinja, s: str, sep: i64, maxsplit: i64) -> i64 {
+    var parts: Vec<i64> = Vec::new();
+    if sep < 0 || j.vk.get(sep) == JV_NONE {
+        // runs of whitespace, no empty parts
+        val cps: Vec<i64> = jn_cps(s);
+        var i: i64 = 0;
+        val n: i64 = cps.len() - 1;
+        var count: i64 = 0;
+        while i < n {
+            while i < n && jn_is_space_cp(jn_cp_at(s, cps.get(i))) {
+                i = i + 1;
+            }
+            if i >= n {
+                break;
+            }
+            if maxsplit >= 0 && count >= maxsplit {
+                var rest: str = str_slice(s, cps.get(i), str_len(s));
+                rest = jn_strip(rest, false, true, "", false);
+                parts.push(jn_str(j, rest));
+                return jn_list(j, parts);
+            }
+            val st: i64 = i;
+            while i < n && !jn_is_space_cp(jn_cp_at(s, cps.get(i))) {
+                i = i + 1;
+            }
+            parts.push(jn_str(j, str_slice(s, cps.get(st), cps.get(i))));
+            count = count + 1;
+        }
+        return jn_list(j, parts);
+    }
+    val sp: str = j.vs.get(sep);
+    if str_len(sp) == 0 {
+        jn_fail(j, "empty separator");
+        return V_UNDEF;
+    }
+    var rest: str = s;
+    var count: i64 = 0;
+    while true {
+        if maxsplit >= 0 && count >= maxsplit {
+            break;
+        }
+        val at: i64 = str_find(rest, sp);
+        if at < 0 {
+            break;
+        }
+        parts.push(jn_str(j, str_slice(rest, 0, at)));
+        rest = str_slice(rest, at + str_len(sp), str_len(rest));
+        count = count + 1;
+    }
+    parts.push(jn_str(j, rest));
+    return jn_list(j, parts);
+}
+
+fn jn_upper_lower(s: str, upper: bool) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        var c: i64 = str_byte_at(s, i);
+        if upper && c >= 97 && c <= 122 {
+            c = c - 32;
+        } else if !upper && c >= 65 && c <= 90 {
+            c = c + 32;
+        }
+        sb.append_char(c);
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn jn_capitalize(s: str) -> str {
+    if str_len(s) == 0 {
+        return s;
+    }
+    return jn_upper_lower(str_slice(s, 0, 1), true) + jn_upper_lower(str_slice(s, 1, str_len(s)), false);
+}
+
+fn jn_title(s: str) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var prev_letter: bool = false;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        var c: i64 = str_byte_at(s, i);
+        val letter: bool = (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
+        if letter {
+            if prev_letter && c >= 65 && c <= 90 {
+                c = c + 32;
+            } else if !prev_letter && c >= 97 && c <= 122 {
+                c = c - 32;
+            }
+        }
+        prev_letter = letter || c >= 128;
+        sb.append_char(c);
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn jn_call_method(j: &mut Jinja, recv: i64, name: str, a: &JnArgs) -> i64 {
+    val k: i64 = j.vk.get(recv);
+    if k == JV_DICT {
+        val keys: Vec<str> = jn_keys(j, recv);
+        val vals: Vec<i64> = jn_items(j, recv);
+        if name == "items" {
+            var out: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i < keys.len() {
+                var pair: Vec<i64> = Vec::new();
+                pair.push(jn_str(j, keys.get(i)));
+                pair.push(vals.get(i));
+                out.push(jn_tuple(j, pair));
+                i = i + 1;
+            }
+            return jn_list(j, out);
+        }
+        if name == "keys" {
+            var out: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i < keys.len() {
+                out.push(jn_str(j, keys.get(i)));
+                i = i + 1;
+            }
+            return jn_list(j, out);
+        }
+        if name == "values" {
+            return jn_list(j, vals);
+        }
+        if name == "get" {
+            val key: i64 = jn_arg(a, 0, "key");
+            if key >= 0 && j.vk.get(key) == JV_STR {
+                val v: i64 = jn_dict_get(j, recv, j.vs.get(key));
+                if v >= 0 {
+                    return v;
+                }
+            }
+            val d: i64 = jn_arg(a, 1, "default");
+            if d >= 0 {
+                return d;
+            }
+            return V_NONE;
+        }
+    }
+    if k == JV_STR {
+        val s: str = j.vs.get(recv);
+        if name == "split" {
+            var maxs: i64 = -1;
+            val m: i64 = jn_arg(a, 1, "maxsplit");
+            if m >= 0 {
+                maxs = j.vi.get(m);
+            }
+            return jn_split(j, s, jn_arg(a, 0, "sep"), maxs);
+        }
+        if name == "strip" || name == "lstrip" || name == "rstrip" {
+            val ch: i64 = jn_arg(a, 0, "chars");
+            var chars: str = "";
+            var has: bool = false;
+            if ch >= 0 && j.vk.get(ch) == JV_STR {
+                chars = j.vs.get(ch);
+                has = true;
+            }
+            return jn_str(j, jn_strip(s, name != "rstrip", name != "lstrip", chars, has));
+        }
+        if name == "startswith" || name == "endswith" {
+            val x: i64 = jn_arg(a, 0, "prefix");
+            if x < 0 || j.vk.get(x) != JV_STR {
+                jn_fail(j, name + " needs a string");
+                return V_UNDEF;
+            }
+            if name == "startswith" {
+                return jn_bool(str_starts_with(s, j.vs.get(x)));
+            }
+            return jn_bool(str_ends_with(s, j.vs.get(x)));
+        }
+        if name == "upper" {
+            return jn_str(j, jn_upper_lower(s, true));
+        }
+        if name == "lower" {
+            return jn_str(j, jn_upper_lower(s, false));
+        }
+        if name == "title" {
+            return jn_str(j, jn_title(s));
+        }
+        if name == "capitalize" {
+            return jn_str(j, jn_capitalize(s));
+        }
+        if name == "replace" {
+            val x: i64 = jn_arg(a, 0, "old");
+            val y: i64 = jn_arg(a, 1, "new");
+            if x < 0 || y < 0 {
+                jn_fail(j, "replace needs two strings");
+                return V_UNDEF;
+            }
+            return jn_str(j, str_replace(s, jn_to_str(j, x), jn_to_str(j, y)));
+        }
+    }
+    jn_fail(j, "no method " + name + " of " + jn_type_name(j, recv));
+    return V_UNDEF;
+}
+
+// The attribute of an item a filter such as selectattr reads (dotted
+// paths: "function.name"), Jinja's getitem first.
+fn jn_attr_path(j: &mut Jinja, item: i64, path: str) -> i64 {
+    val parts: Vec<str> = str_split(path, ".");
+    var v: i64 = item;
+    var i: i64 = 0;
+    while i < parts.len() && j.ok {
+        val p: str = parts.get(i);
+        if j.vk.get(v) == JV_UNDEF {
+            return v;
+        }
+        if jn_is_map(j, v) {
+            val x: i64 = jn_dict_get(j, v, p);
+            if x >= 0 {
+                v = x;
+            } else {
+                v = jn_undef(j, p);
+            }
+        } else {
+            v = jn_undef(j, p);
+        }
+        i = i + 1;
+    }
+    return v;
+}
+
+// The args after the first `skip` positional ones, as a new JnArgs.
+fn jn_args_from(a: &JnArgs, skip: i64) -> JnArgs {
+    var r: JnArgs = JnArgs {
+        pos: Vec::new(), kwn: Vec::new(), kwv: Vec::new()
+    };
+    var i: i64 = skip;
+    while i < a.pos.len() {
+        r.pos.push(a.pos.get(i));
+        i = i + 1;
+    }
+    return r;
+}
+
+fn jn_filter(j: &mut Jinja, name: str, x: i64, a: &JnArgs) -> i64 {
+    if !j.ok {
+        return V_UNDEF;
+    }
+    val k: i64 = j.vk.get(x);
+    if name == "trim" {
+        val ch: i64 = jn_arg(a, 0, "chars");
+        if ch >= 0 && j.vk.get(ch) == JV_STR {
+            return jn_str(j, jn_strip(jn_to_str(j, x), true, true, j.vs.get(ch), true));
+        }
+        return jn_str(j, jn_strip(jn_to_str(j, x), true, true, "", false));
+    }
+    if name == "tojson" {
+        var indent: i64 = -1;
+        val iv: i64 = jn_arg(a, 0, "indent");
+        if iv >= 0 && j.vk.get(iv) == JV_INT {
+            indent = j.vi.get(iv);
+        }
+        var sb: StringBuilder = StringBuilder::new();
+        jn_json(j, &mut sb, x, indent, 0);
+        return jn_str(j, sb.to_str());
+    }
+    if name == "length" || name == "count" {
+        return jn_int(j, jn_length(j, x));
+    }
+    if name == "string" {
+        return jn_str(j, jn_to_str(j, x));
+    }
+    if name == "safe" {
+        return x;
+    }
+    if name == "list" {
+        return jn_list(j, jn_iter(j, x));
+    }
+    if name == "upper" {
+        return jn_str(j, jn_upper_lower(jn_to_str(j, x), true));
+    }
+    if name == "lower" {
+        return jn_str(j, jn_upper_lower(jn_to_str(j, x), false));
+    }
+    if name == "capitalize" {
+        return jn_str(j, jn_capitalize(jn_to_str(j, x)));
+    }
+    if name == "title" {
+        return jn_str(j, jn_title(jn_to_str(j, x)));
+    }
+    if name == "replace" {
+        val o: i64 = jn_arg(a, 0, "old");
+        val nw: i64 = jn_arg(a, 1, "new");
+        if o < 0 || nw < 0 {
+            jn_fail(j, "replace needs two arguments");
+            return V_UNDEF;
+        }
+        return jn_str(j, str_replace(jn_to_str(j, x), jn_to_str(j, o), jn_to_str(j, nw)));
+    }
+    if name == "default" || name == "d" {
+        val dv: i64 = jn_arg(a, 0, "default_value");
+        val bo: i64 = jn_arg(a, 1, "boolean");
+        var use_default: bool = k == JV_UNDEF;
+        if bo >= 0 && jn_truthy(j, bo) {
+            use_default = !jn_truthy(j, x);
+        }
+        if use_default {
+            if dv >= 0 {
+                return dv;
+            }
+            return jn_str(j, "");
+        }
+        return x;
+    }
+    if name == "first" || name == "last" {
+        val items: Vec<i64> = jn_iter(j, x);
+        if items.len() == 0 {
+            return jn_undef(j, "");
+        }
+        if name == "first" {
+            return items.get(0);
+        }
+        return items.get(items.len() - 1);
+    }
+    if name == "reverse" {
+        if k == JV_STR {
+            val items: Vec<i64> = jn_iter(j, x);
+            var sb: StringBuilder = StringBuilder::new();
+            var i: i64 = items.len() - 1;
+            while i >= 0 {
+                sb.append_str(j.vs.get(items.get(i)));
+                i = i - 1;
+            }
+            return jn_str(j, sb.to_str());
+        }
+        val items: Vec<i64> = jn_iter(j, x);
+        var out: Vec<i64> = Vec::new();
+        var i: i64 = items.len() - 1;
+        while i >= 0 {
+            out.push(items.get(i));
+            i = i - 1;
+        }
+        return jn_list(j, out);
+    }
+    if name == "join" {
+        val sep: i64 = jn_arg(a, 0, "d");
+        var sp: str = "";
+        if sep >= 0 {
+            sp = jn_to_str(j, sep);
+        }
+        val attr: i64 = jn_arg(a, 1, "attribute");
+        val items: Vec<i64> = jn_iter(j, x);
+        var sb: StringBuilder = StringBuilder::new();
+        var i: i64 = 0;
+        while i < items.len() {
+            if i > 0 {
+                sb.append_str(sp);
+            }
+            var it: i64 = items.get(i);
+            if attr >= 0 {
+                it = jn_attr_path(j, it, jn_to_str(j, attr));
+            }
+            sb.append_str(jn_to_str(j, it));
+            i = i + 1;
+        }
+        return jn_str(j, sb.to_str());
+    }
+    if name == "items" {
+        if k == JV_UNDEF {
+            return jn_list(j, Vec::new());
+        }
+        if k != JV_DICT && k != JV_NS {
+            jn_fail(j, "Can only get item pairs from a mapping.");
+            return V_UNDEF;
+        }
+        var none: JnArgs = JnArgs {
+            pos: Vec::new(), kwn: Vec::new(), kwv: Vec::new()
+        };
+        return jn_call_method(j, x, "items", &none);
+    }
+    if name == "abs" {
+        if k == JV_FLOAT {
+            val f: f64 = j.vf.get(x);
+            if f < 0.0 {
+                return jn_float(j, 0.0 - f);
+            }
+            return x;
+        }
+        val i: i64 = j.vi.get(x);
+        if i < 0 {
+            return jn_int(j, 0 - i);
+        }
+        return jn_int(j, i);
+    }
+    if name == "int" {
+        if k == JV_INT || k == JV_BOOL {
+            return jn_int(j, j.vi.get(x));
+        }
+        if k == JV_FLOAT {
+            return jn_int(j, j.vf.get(x) as i64);
+        }
+        if k == JV_STR {
+            return jn_int(j, str_parse_int(str_trim(j.vs.get(x))));
+        }
+        return jn_int(j, 0);
+    }
+    if name == "float" {
+        if k == JV_INT || k == JV_BOOL {
+            return jn_float(j, j.vi.get(x) as f64);
+        }
+        if k == JV_FLOAT {
+            return x;
+        }
+        if k == JV_STR {
+            return jn_float(j, str_parse_float(str_trim(j.vs.get(x))));
+        }
+        return jn_float(j, 0.0);
+    }
+    if name == "sum" {
+        val items: Vec<i64> = jn_iter(j, x);
+        var acc: i64 = jn_int(j, 0);
+        var i: i64 = 0;
+        while i < items.len() && j.ok {
+            acc = jn_binop(j, "+", acc, items.get(i));
+            i = i + 1;
+        }
+        return acc;
+    }
+    if name == "map" {
+        val attr: i64 = jn_arg(a, -1, "attribute");
+        val items: Vec<i64> = jn_iter(j, x);
+        var out: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < items.len() && j.ok {
+            if attr >= 0 {
+                out.push(jn_attr_path(j, items.get(i), jn_to_str(j, attr)));
+            } else if a.pos.len() > 0 {
+                val sub: JnArgs = jn_args_from(a, 1);
+                out.push(jn_filter(j, jn_to_str(j, a.pos.get(0)), items.get(i), &sub));
+            }
+            i = i + 1;
+        }
+        return jn_list(j, out);
+    }
+    if name == "select" || name == "reject" || name == "selectattr" || name == "rejectattr" {
+        val by_attr: bool = name == "selectattr" || name == "rejectattr";
+        val want: bool = name == "select" || name == "selectattr";
+        var skip: i64 = 0;
+        var attr: str = "";
+        if by_attr {
+            if a.pos.len() == 0 {
+                jn_fail(j, name + " needs an attribute");
+                return V_UNDEF;
+            }
+            attr = jn_to_str(j, a.pos.get(0));
+            skip = 1;
+        }
+        var test: str = "";
+        if a.pos.len() > skip {
+            test = jn_to_str(j, a.pos.get(skip));
+        }
+        val targs: JnArgs = jn_args_from(a, skip + 1);
+        val items: Vec<i64> = jn_iter(j, x);
+        var out: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < items.len() && j.ok {
+            val it: i64 = items.get(i);
+            var subject: i64 = it;
+            if by_attr {
+                subject = jn_attr_path(j, it, attr);
+            }
+            var r: bool = false;
+            if str_len(test) == 0 {
+                r = jn_truthy(j, subject);
+            } else {
+                r = jn_test(j, test, subject, &targs);
+            }
+            if r == want {
+                out.push(it);
+            }
+            i = i + 1;
+        }
+        return jn_list(j, out);
+    }
+    jn_fail(j, "No filter named '" + name + "'.");
+    return V_UNDEF;
+}
+
+fn jn_test(j: &mut Jinja, name: str, x: i64, a: &JnArgs) -> bool {
+    val k: i64 = j.vk.get(x);
+    var arg: i64 = -1;
+    if a.pos.len() > 0 {
+        arg = a.pos.get(0);
+    }
+    if name == "defined" {
+        return k != JV_UNDEF;
+    }
+    if name == "undefined" {
+        return k == JV_UNDEF;
+    }
+    if name == "none" {
+        return k == JV_NONE;
+    }
+    if name == "boolean" {
+        return k == JV_BOOL;
+    }
+    if name == "true" {
+        return k == JV_BOOL && j.vi.get(x) != 0;
+    }
+    if name == "false" {
+        return k == JV_BOOL && j.vi.get(x) == 0;
+    }
+    if name == "string" {
+        return k == JV_STR;
+    }
+    if name == "number" {
+        return k == JV_INT || k == JV_FLOAT;
+    }
+    if name == "integer" {
+        return k == JV_INT;
+    }
+    if name == "float" {
+        return k == JV_FLOAT;
+    }
+    if name == "mapping" {
+        return k == JV_DICT;
+    }
+    if name == "iterable" {
+        return k == JV_STR || k == JV_LIST || k == JV_DICT || k == JV_UNDEF;
+    }
+    if name == "sequence" {
+        return k == JV_STR || k == JV_LIST || k == JV_DICT || k == JV_UNDEF;
+    }
+    if name == "callable" {
+        return k == JV_FUNC || k == JV_METHOD;
+    }
+    if name == "escaped" {
+        return false;
+    }
+    if name == "lower" {
+        return k == JV_STR && jn_upper_lower(j.vs.get(x), false) == j.vs.get(x);
+    }
+    if name == "upper" {
+        return k == JV_STR && jn_upper_lower(j.vs.get(x), true) == j.vs.get(x);
+    }
+    if name == "odd" || name == "even" || name == "divisibleby" {
+        if k != JV_INT && k != JV_BOOL {
+            jn_fail(j, name + " needs an integer");
+            return false;
+        }
+        val v: i64 = j.vi.get(x);
+        if name == "odd" {
+            return jn_mod(v, 2) == 1;
+        }
+        if name == "even" {
+            return jn_mod(v, 2) == 0;
+        }
+        if arg < 0 || j.vi.get(arg) == 0 {
+            jn_fail(j, "divisibleby needs a number");
+            return false;
+        }
+        return jn_mod(v, j.vi.get(arg)) == 0;
+    }
+    if arg < 0 {
+        jn_fail(j, "test " + name + " needs an argument");
+        return false;
+    }
+    if name == "equalto" || name == "eq" || name == "==" || name == "sameas" {
+        return jn_eq(j, x, arg);
+    }
+    if name == "ne" || name == "!=" {
+        return !jn_eq(j, x, arg);
+    }
+    if name == "lt" || name == "<" {
+        return jn_cmp(j, x, arg, "<") < 0;
+    }
+    if name == "le" || name == "<=" {
+        return jn_cmp(j, x, arg, "<=") <= 0;
+    }
+    if name == "gt" || name == ">" {
+        return jn_cmp(j, x, arg, ">") > 0;
+    }
+    if name == "ge" || name == ">=" {
+        return jn_cmp(j, x, arg, ">=") >= 0;
+    }
+    if name == "in" {
+        return jn_contains(j, arg, x);
+    }
+    jn_fail(j, "No test named '" + name + "'.");
+    return false;
+}
+
+// ─── Execution ──────────────────────────────────────────────────────────
+
+fn jn_exec_list(j: &mut Jinja, stmts: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < stmts.len() && j.ok && j.ctl == 0 {
+        jn_exec(j, stmts.get(i));
+        i = i + 1;
+    }
+}
+
+fn jn_exec(j: &mut Jinja, n: i64) {
+    val k: i64 = j.nk.get(n);
+    if k == S_TEXT {
+        j.out.push(j.ns.get(n));
+        return;
+    }
+    if k == S_OUT {
+        val v: i64 = jn_eval(j, j.na.get(n));
+        if j.ok {
+            j.out.push(jn_to_str(j, v));
+        }
+        return;
+    }
+    if k == S_BLOCK {
+        jn_exec_list(j, &jn_list_of(j, n));
+        return;
+    }
+    if k == S_IF {
+        val c: i64 = jn_eval(j, j.na.get(n));
+        if !j.ok {
+            return;
+        }
+        if jn_truthy(j, c) {
+            jn_exec_list(j, &jn_list_of(j, n));
+        } else if j.nb.get(n) >= 0 {
+            jn_exec(j, j.nb.get(n));
+        }
+        return;
+    }
+    if k == S_SET {
+        val v: i64 = jn_eval(j, j.na.get(n));
+        if !j.ok {
+            return;
+        }
+        if j.nb.get(n) >= 0 {
+            val ns: i64 = jn_lookup(j, j.ns.get(n));
+            if j.vk.get(ns) != JV_NS {
+                jn_fail(j, "cannot assign attribute on non-namespace object");
+                return;
+            }
+            jn_dict_put(j, ns, j.vs.get(j.nb.get(n)), v);
+            return;
+        }
+        jn_bind(j, j.ns.get(n), v);
+        return;
+    }
+    if k == S_SETBLOCK {
+        val saved: Vec<str> = j.out.clone();
+        var none: Vec<str> = Vec::new();
+        j.out = none;
+        jn_exec_list(j, &jn_list_of(j, n));
+        var sb: StringBuilder = StringBuilder::new();
+        var i: i64 = 0;
+        while i < j.out.len() {
+            sb.append_str(j.out.get(i));
+            i = i + 1;
+        }
+        j.out = saved;
+        val v: i64 = jn_str(j, sb.to_str());
+        jn_bind(j, j.ns.get(n), v);
+        return;
+    }
+    if k == S_BREAK {
+        j.ctl = 1;
+        return;
+    }
+    if k == S_CONTINUE {
+        j.ctl = 2;
+        return;
+    }
+    if k == S_FOR {
+        jn_exec_for(j, n);
+        return;
+    }
+}
+
+// Binds the loop variable(s) of a for node to item.
+fn jn_bind_target(j: &mut Jinja, names: str, item: i64) {
+    if !str_contains(names, ",") {
+        jn_bind(j, names, item);
+        return;
+    }
+    val parts: Vec<str> = str_split(names, ",");
+    val k: i64 = j.vk.get(item);
+    if k != JV_LIST && k != JV_STR {
+        jn_fail(j, "cannot unpack non-iterable " + jn_type_name(j, item) + " object");
+        return;
+    }
+    val items: Vec<i64> = jn_iter(j, item);
+    if items.len() != parts.len() {
+        jn_fail(j, "not enough values to unpack (expected " + int_to_str(parts.len()) + ", got " + int_to_str(items.len()) + ")");
+        return;
+    }
+    var i: i64 = 0;
+    while i < parts.len() {
+        jn_bind(j, parts.get(i), items.get(i));
+        i = i + 1;
+    }
+}
+
+fn jn_exec_for(j: &mut Jinja, n: i64) {
+    val seqv: i64 = jn_eval(j, j.na.get(n));
+    if !j.ok {
+        return;
+    }
+    if j.vk.get(seqv) == JV_NONE || j.vk.get(seqv) == JV_INT || j.vk.get(seqv) == JV_FLOAT || j.vk.get(seqv) == JV_BOOL {
+        jn_fail(j, "'" + jn_type_name(j, seqv) + "' object is not iterable");
+        return;
+    }
+    val all: Vec<i64> = jn_iter(j, seqv);
+    val names: str = j.ns.get(n);
+    val mark: i64 = j.sn.len();
+    // the filter, with the target bound
+    var items: Vec<i64> = Vec::new();
+    val filt: i64 = j.nb.get(n);
+    var i: i64 = 0;
+    while i < all.len() && j.ok {
+        if filt < 0 {
+            items.push(all.get(i));
+        } else {
+            jn_bind_target(j, names, all.get(i));
+            if jn_truthy(j, jn_eval(j, filt)) {
+                items.push(all.get(i));
+            }
+            j.sn.truncate(mark);
+            j.sv.truncate(mark);
+        }
+        i = i + 1;
+    }
+    val body: Vec<i64> = jn_list_of(j, n);
+    val len: i64 = items.len();
+    i = 0;
+    while i < len && j.ok {
+        val item: i64 = items.get(i);
+        // loop
+        var lk: Vec<str> = Vec::new();
+        var lv: Vec<i64> = Vec::new();
+        lk.push("index");
+        lv.push(jn_int(j, i + 1));
+        lk.push("index0");
+        lv.push(jn_int(j, i));
+        lk.push("revindex");
+        lv.push(jn_int(j, len - i));
+        lk.push("revindex0");
+        lv.push(jn_int(j, len - i - 1));
+        lk.push("first");
+        lv.push(jn_bool(i == 0));
+        lk.push("last");
+        lv.push(jn_bool(i == len - 1));
+        lk.push("length");
+        lv.push(jn_int(j, len));
+        if i > 0 {
+            lk.push("previtem");
+            lv.push(items.get(i - 1));
+        }
+        if i + 1 < len {
+            lk.push("nextitem");
+            lv.push(items.get(i + 1));
+        }
+        val loopv: i64 = jn_dict(j, JV_DICT, lk, lv);
+        jn_bind(j, "loop", loopv);
+        jn_bind_target(j, names, item);
+        jn_exec_list(j, &body);
+        j.sn.truncate(mark);
+        j.sv.truncate(mark);
+        if j.ctl == 1 {
+            j.ctl = 0;
+            break;
+        }
+        j.ctl = 0;
+        i = i + 1;
+    }
+    if len == 0 && j.nc.get(n) >= 0 && j.ok {
+        jn_exec(j, j.nc.get(n));
+    }
+}
+
+/// Renders the template with the context set so far; "" and `ok` false
+/// (with `error`) when the render fails, as raise_exception makes it.
+pub fn jinja_render(j: &mut Jinja) -> str {
+    if !j.ok || j.root < 0 {
+        return "";
+    }
+    jn_exec(j, j.root);
+    if !j.ok {
+        return "";
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < j.out.len() {
+        sb.append_str(j.out.get(i));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+/// A chat template rendered as Hugging Face's apply_chat_template renders
+/// it (tokenize=False): `messages` and `tools` are JSON texts ("" or
+/// "null" for no tools: tools is then None, as transformers passes it),
+/// documents is None, and `extra_json` ("" or a JSON object) adds
+/// variables such as bos_token and eos_token.
+pub fn chat_template_render(template: str, messages_json: str, tools_json: str, add_generation_prompt: bool, extra_json: str) -> JinjaResult {
+    var j: Jinja = jinja_compile(template);
+    if !j.ok {
+        return JinjaResult {
+            ok: false, text: "", error: j.error
+        };
+    }
+    if !jinja_set_json_text(&mut j, "messages", messages_json) {
+        return JinjaResult {
+            ok: false, text: "", error: "messages is not JSON"
+        };
+    }
+    if str_len(tools_json) == 0 || tools_json == "null" {
+        jinja_set_none(&mut j, "tools");
+    } else if !jinja_set_json_text(&mut j, "tools", tools_json) {
+        return JinjaResult {
+            ok: false, text: "", error: "tools is not JSON"
+        };
+    }
+    jinja_set_none(&mut j, "documents");
+    jinja_set_bool(&mut j, "add_generation_prompt", add_generation_prompt);
+    if str_len(extra_json) > 0 {
+        val d: JsonDoc = json_index(extra_json);
+        if !d.ok || jd_kind(&d, jd_root(&d)) != JSON_OBJECT {
+            return JinjaResult {
+                ok: false, text: "", error: "extra is not a JSON object"
+            };
+        }
+        val kids: Vec<i64> = jd_children(&d, jd_root(&d));
+        var i: i64 = 0;
+        while i < kids.len() {
+            jinja_set_json(&mut j, jd_str(&d, kids.get(i) - 1), &d, kids.get(i));
+            i = i + 1;
+        }
+    }
+    val text: str = jinja_render(&mut j);
+    return JinjaResult {
+        ok: j.ok, text: text, error: j.error
+    };
+}

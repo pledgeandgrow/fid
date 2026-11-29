@@ -1,0 +1,82 @@
+// AI14: an N x N x N f32 matmul through stdlib/blas.fd (blas_sgemm), its
+// result written as a .npy file for tests/tooling/blas_compare.py to check
+// against NumPy (float32 A @ B on the same inputs). Not a check.sh test
+// (it takes an output path): tests/tooling/blas-check.sh runs it.
+//
+//   blas_1024 <out.npy> [N]      N defaults to 1024
+//
+// A and B come from a 64-bit LCG (the same in blas_compare.py): each value
+// is (v - 2^23) / 2^23 for v the top 24 bits of the state, an exact f32 in
+// [-1, 1). Prints the path the calls took (BACKEND), the time of the
+// blas_sgemm call (ms) and two elements.
+use simd;
+use blas;
+use npy;
+
+var g_lcg: i64 = 88172645463325252;
+@wrapping
+fn lcg_next() -> f32 {
+    g_lcg = g_lcg * 6364136223846793005 + 1442695040888963407;
+    val v: i64 = (g_lcg >> 40) & 0xFFFFFF;
+    return (((v as f64) - 8388608.0) / 8388608.0) as f32;
+}
+
+fn fill(n: i64) -> Vec<f32> {
+    var v: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push(lcg_next());
+        i = i + 1;
+    }
+    return v;
+}
+
+fn main() -> i64 {
+    var path: str = "blas_1024.npy";
+    match arg_at(1) {
+        Option::Some(p) => {
+            path = p;
+        }
+        Option::None => {
+        }
+    }
+    var n: i64 = 1024;
+    match arg_at(2) {
+        Option::Some(s) => {
+            n = str_parse_int(s);
+        }
+        Option::None => {
+        }
+    }
+    print("BACKEND " + blas_backend() + "\n");
+    val a: Vec<f32> = fill(n * n);
+    val b: Vec<f32> = fill(n * n);
+    val c0: Vec<f32> = Vec::new();
+    var zeros: Vec<f32> = c0;
+    var i: i64 = 0;
+    while i < n * n {
+        zeros.push(0.0 as f32);
+        i = i + 1;
+    }
+    val t0: i64 = p_clock_now_ms();
+    val c: Vec<f32> = blas_sgemm(n, n, n, 1.0 as f32, a, b, 0.0 as f32, zeros);
+    val t1: i64 = p_clock_now_ms();
+    print("SGEMM " + int_to_str(n) + " ms " + int_to_str(t1 - t0) + "\n");
+    var vals: Vec<f64> = Vec::new();
+    i = 0;
+    while i < n * n {
+        vals.push(c.get(i) as f64);
+        i = i + 1;
+    }
+    var shape: Vec<i64> = Vec::new();
+    shape.push(n);
+    shape.push(n);
+    val arr: NpyArray = npy_from_f64("<f8", shape, vals);
+    if !npy_save(path, &arr, 1) {
+        print("could not write " + path + "\n");
+        return 1;
+    }
+    print("C[0] " + float_to_str(vals.get(0)) + " C[last] " + float_to_str(vals.get(n * n - 1)) + "\n");
+    print("WROTE " + path + "\n");
+    return 0;
+}

@@ -1,0 +1,175 @@
+// tests/ml/test_model_sign.fd — signed, versioned models (aiml-roadmap AI65)
+//
+// Oracle: tests/ml/oracle/model_sign.json (gen_model_sign.py: hashlib
+// SHA-256 and the RFC 8032 reference Ed25519). Writes a three-file model
+// into a temporary directory, signs it with the oracle's seed and checks
+// the manifest and the signature byte for byte; then that the model loads,
+// and that it is refused when a weight file changes by one byte, the
+// manifest changes, the pinned key is another, the signature is another
+// key's under the pinned key's name, the engine is too old, the format is
+// too new, a file is added, a path leaves the directory, or the model is
+// unsigned (and loads unsigned only when that is allowed).
+
+use string;
+use fs;
+use json;
+use ml_oracle;
+use model_sign;
+
+fn tmp_base() -> str {
+    match env_var("TEMP") {
+        Option::Some(t) => {
+            if str_len(t) > 0 {
+                return t;
+            }
+        }
+        Option::None => {
+        }
+    }
+    match env_var("TMPDIR") {
+        Option::Some(t) => {
+            if str_len(t) > 0 {
+                return t;
+            }
+        }
+        Option::None => {
+        }
+    }
+    return ".";
+}
+
+// (not `b as i64`: `fid run` gives 0 for `true as i64`, Nov 28 build)
+fn b2i(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn expect_ok(r: &mut MlReport, id: str, c: &MsCheck, signed: bool) {
+    if c.ok && c.signed == signed {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, "ok=" + int_to_str(b2i(c.ok)) + " signed=" + int_to_str(b2i(c.signed)) + " (" + c.reason + ")", "loads");
+    }
+}
+
+fn expect_refused(r: &mut MlReport, id: str, c: &MsCheck, why: str) {
+    if !c.ok && str_contains(c.reason, why) {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, "ok=" + int_to_str(b2i(c.ok)) + " (" + c.reason + ")", "refused: " + why);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("model_sign");
+    val d: JsonDoc = mlo_open(&mut r, "model_sign");
+    if !d.ok {
+        return mlo_finish(&r);
+    }
+    val root: i64 = jd_root(&d);
+    val seed: Vec<i64> = ms_unhex(jd_str(&d, jd_get(&d, root, "seed")));
+    val pk_hex: str = jd_str(&d, jd_get(&d, root, "public_key"));
+    val pk: Vec<i64> = ms_unhex(pk_hex);
+    val wrong_pk: Vec<i64> = ms_unhex(jd_str(&d, jd_get(&d, root, "wrong_public_key")));
+    val name: str = jd_str(&d, jd_get(&d, root, "model_name"));
+    val min_engine: str = jd_str(&d, jd_get(&d, root, "min_engine"));
+    val fv: i64 = jd_int(&d, jd_get(&d, root, "format_version"), 0);
+
+    // hashing and hex
+    mlo_check_str(&mut r, "sha256/abc", ms_hex(ms_sha256_bytes(str_bytes("abc"))), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    mlo_check_str(&mut r, "sha256/empty", ms_hex(ms_sha256_bytes(Vec::new())), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    mlo_check_int(&mut r, "unhex/odd", ms_unhex("abc").len(), 0);
+    mlo_check_int(&mut r, "unhex/bad", ms_unhex("zz").len(), 0);
+    // versions
+    mlo_check_int(&mut r, "version/lt", ms_version_cmp("0.8.7", "0.8.10"), -1);
+    mlo_check_int(&mut r, "version/eq", ms_version_cmp("1.0", "1.0.0"), 0);
+    mlo_check_int(&mut r, "version/pre", ms_version_cmp("0.8.7-unstable", "0.8.7"), -1);
+    mlo_check_int(&mut r, "version/gt", ms_version_cmp("0.9.0-unstable", "0.8.7"), 1);
+    mlo_check_int(&mut r, "version/build", ms_version_cmp("1.0.0+dev", "1.0.0"), 0);
+    // paths
+    mlo_check_int(&mut r, "path/ok", str_len(ms_path_problem("weights/w.bin")), 0);
+    mlo_check_int(&mut r, "path/dotdot", b2i(str_len(ms_path_problem("../etc/passwd")) > 0), 1);
+    mlo_check_int(&mut r, "path/abs", b2i(str_len(ms_path_problem("/etc/passwd")) > 0), 1);
+    mlo_check_int(&mut r, "path/drive", b2i(str_len(ms_path_problem("C:/x")) > 0), 1);
+    mlo_check_int(&mut r, "path/backslash", b2i(str_len(ms_path_problem("a\\b")) > 0), 1);
+
+    // the model directory
+    val dir: str = fs_temp_dir(tmp_base(), "fid-model-sign-");
+    if str_len(dir) == 0 || !fs_is_dir(dir) {
+        mlo_bad(&mut r, "tempdir", dir, "a directory");
+        return mlo_finish(&r);
+    }
+    fs_mkdir_all(dir + "/weights");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val p: str = jd_str(&d, jd_get(&d, c, "path"));
+        fs_write_bytes(dir + "/" + p, ms_unhex(jd_str(&d, jd_get(&d, c, "data"))));
+        mlo_check_str(&mut r, mlo_id(&d, c), ms_sha256_file(dir + "/" + p), jd_str(&d, jd_get(&d, c, "sha256")));
+        i = i + 1;
+    }
+    mlo_check_str(&mut r, "list_files", str_join(ms_list_files(dir), ","), "config.json,tokenizer.txt,weights/w.bin");
+
+    // sign: the manifest and the signature as the oracle has them
+    // (the public key is checked inside the signature file's text)
+    mlo_check_str(&mut r, "sign", ms_sign_dir(dir, seed, name, min_engine, fv), "");
+    val mpath: str = dir + "/" + MS_MANIFEST;
+    val spath: str = dir + "/" + MS_SIGNATURE;
+    val mtext: str = fs_read_text(mpath);
+    mlo_check_str(&mut r, "manifest", mtext, jd_str(&d, jd_get(&d, root, "manifest")));
+    mlo_check_str(&mut r, "manifest_sha256", ms_sha256_file(mpath), jd_str(&d, jd_get(&d, root, "manifest_sha256")));
+    val stext: str = fs_read_text(spath);
+    mlo_check_str(&mut r, "signature_file", stext, jd_str(&d, jd_get(&d, root, "signature_file")));
+
+    // a signed model loads
+    expect_ok(&mut r, "load/signed", &ms_verify_dir(dir, pk, "0.8.7", false), true);
+    // an engine older than min_engine refuses it
+    expect_refused(&mut r, "load/old_engine", &ms_verify_dir(dir, pk, "0.8.6", false), "needs engine");
+    // a wrong pinned key refuses it
+    expect_refused(&mut r, "load/wrong_key", &ms_verify_dir(dir, wrong_pk, "0.8.7", false), "another key");
+    // a signature by another key under the pinned key's name
+    fs_write_text(spath, jd_str(&d, jd_get(&d, root, "forged_signature_file")));
+    expect_refused(&mut r, "load/forged", &ms_verify_dir(dir, pk, "0.8.7", false), "does not verify");
+    fs_write_text(spath, stext);
+
+    // one byte of a weight file changed
+    val wpath: str = dir + "/weights/w.bin";
+    val wbytes: Vec<i64> = fs_read_bytes(wpath);
+    var bad: Vec<i64> = wbytes.clone();
+    bad.set(150, (bad.get(150) + 1) & 255);
+    fs_write_bytes(wpath, bad);
+    expect_refused(&mut r, "load/byte_changed", &ms_verify_dir(dir, pk, "0.8.7", false), "does not match its sha256");
+    fs_write_bytes(wpath, wbytes);
+
+    // the manifest changed (another name): the signature no longer holds
+    fs_write_text(mpath, str_replace(mtext, name, name + "x"));
+    expect_refused(&mut r, "load/manifest_changed", &ms_verify_dir(dir, pk, "0.8.7", false), "does not verify");
+    fs_write_text(mpath, mtext);
+
+    // unsigned: refused, unless allowed
+    fs_delete(spath);
+    expect_refused(&mut r, "load/unsigned", &ms_verify_dir(dir, pk, "0.8.7", false), "unsigned model");
+    expect_ok(&mut r, "load/unsigned_allowed", &ms_verify_dir(dir, pk, "0.8.7", true), false);
+    // allowed unsigned, the files are still checked
+    fs_write_text(dir + "/extra.txt", "not listed\n");
+    expect_refused(&mut r, "load/extra_file", &ms_verify_dir(dir, pk, "0.8.7", true), "is not in the manifest");
+    fs_delete(dir + "/extra.txt");
+    fs_write_text(mpath, str_replace(mtext, "\"format_version\": 1", "\"format_version\": 2"));
+    expect_refused(&mut r, "load/format_too_new", &ms_verify_dir(dir, pk, "0.8.7", true), "format version 2");
+    fs_write_text(mpath, str_replace(mtext, "\"path\": \"config.json\"", "\"path\": \"../config.json\""));
+    expect_refused(&mut r, "load/path_escape", &ms_verify_dir(dir, pk, "0.8.7", true), "'..'");
+    fs_write_text(mpath, "{\"fides_model\": 1");
+    expect_refused(&mut r, "load/manifest_invalid", &ms_verify_dir(dir, pk, "0.8.7", true), "not valid JSON");
+    fs_delete(mpath);
+    expect_refused(&mut r, "load/no_manifest", &ms_verify_dir(dir, pk, "0.8.7", true), "no manifest");
+    // unsigned manifest written alone, then loads when allowed
+    mlo_check_str(&mut r, "write_manifest", ms_write_manifest(dir, name, min_engine, fv), "");
+    mlo_check_str(&mut r, "manifest_again", fs_read_text(mpath), jd_str(&d, jd_get(&d, root, "manifest")));
+    expect_ok(&mut r, "load/manifest_only_allowed", &ms_verify_dir(dir, pk, "0.8.7", true), false);
+
+    fs_rmdir_all(dir);
+    return mlo_finish(&r);
+}

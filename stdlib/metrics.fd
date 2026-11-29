@@ -14,6 +14,7 @@ module metrics;
 use core;
 use vec;
 use http;
+use string;
 pub const METRIC_COUNTER: i64 = 0;
 pub const METRIC_GAUGE: i64 = 1;
 pub const METRIC_HISTOGRAM: i64 = 2;
@@ -31,6 +32,8 @@ pub struct Metrics {
     pub nbounds: Vec<i64>,
     pub bounds: Vec<i64>,
     pub buckets: Vec<i64>,
+    // A series' labels, `key="value",...` without the braces ("": none)
+    pub labels: Vec<str>,
 }
 
 /// An empty set of metrics.
@@ -46,7 +49,7 @@ pub struct Metrics {
 ///   assert(str_contains(text, "http_requests_total 3"));
 pub fn metrics_new() -> Metrics {
     return Metrics {
-        names: Vec::new(), helps: Vec::new(), kinds: Vec::new(), values: Vec::new(), counts: Vec::new(), first: Vec::new(), nbounds: Vec::new(), bounds: Vec::new(), buckets: Vec::new(),
+        names: Vec::new(), helps: Vec::new(), kinds: Vec::new(), values: Vec::new(), counts: Vec::new(), first: Vec::new(), nbounds: Vec::new(), bounds: Vec::new(), buckets: Vec::new(), labels: Vec::new(),
     };
 }
 
@@ -73,16 +76,29 @@ pub fn metrics_valid_name(name: str) -> bool {
 }
 
 fn metrics_add(m: &mut Metrics, name: str, help: str, kind: i64) -> i64 {
+    return metrics_add_series(m, name, "", help, kind);
+}
+
+// A series: `name` with `labels` ("" for none). Several series of one name
+// (different labels) share its kind; the same name and labels twice, or a
+// name with and without labels, panic.
+fn metrics_add_series(m: &mut Metrics, name: str, labels: str, help: str, kind: i64) -> i64 {
     if !metrics_valid_name(name) {
         p_panic("metrics: invalid name: " + name);
     }
     var i: i64 = 0;
     while i < m.names.len() {
         if m.names.get(i) == name {
-            p_panic("metrics: registered twice: " + name);
+            if m.labels.get(i) == labels || m.labels.get(i) == "" || labels == "" {
+                p_panic("metrics: registered twice: " + name + "{" + labels + "}");
+            }
+            if m.kinds.get(i) != kind {
+                p_panic("metrics: series of one name differ in kind: " + name);
+            }
         }
         i = i + 1;
     }
+    m.labels.push(labels);
     m.names.push(name);
     m.helps.push(help);
     m.kinds.push(kind);
@@ -136,6 +152,71 @@ pub fn metrics_histogram(m: &mut Metrics, name: str, help: str, upper: Vec<i64>)
     return id;
 }
 
+/// A counter series with labels: `labels` is `key="value"` pairs joined by
+/// commas, without braces (metrics_label makes one pair). Series of one
+/// name are written under one HELP and TYPE.
+///
+/// Example:
+///   var m = metrics_new();
+///   var ok = metrics_counter_labeled(&mut m, "requests_total", metrics_label("code", "200"), "Requests.");
+///   var bad = metrics_counter_labeled(&mut m, "requests_total", metrics_label("code", "404"), "Requests.");
+///   metrics_inc(&mut m, ok, 3);
+///   metrics_inc(&mut m, bad, 1);
+///   val text = metrics_text(m);
+///   assert(str_contains(text, "requests_total{code=\"200\"} 3"));
+///   assert(str_contains(text, "requests_total{code=\"404\"} 1"));
+pub fn metrics_counter_labeled(m: &mut Metrics, name: str, labels: str, help: str) -> i64 {
+    return metrics_add_series(m, name, labels, help, METRIC_COUNTER);
+}
+
+/// A gauge series with labels (as metrics_counter_labeled).
+pub fn metrics_gauge_labeled(m: &mut Metrics, name: str, labels: str, help: str) -> i64 {
+    return metrics_add_series(m, name, labels, help, METRIC_GAUGE);
+}
+
+/// A histogram series with labels and the given upper bounds (as
+/// metrics_counter_labeled and metrics_histogram).
+pub fn metrics_histogram_labeled(m: &mut Metrics, name: str, labels: str, help: str, upper: Vec<i64>) -> i64 {
+    val id: i64 = metrics_add_series(m, name, labels, help, METRIC_HISTOGRAM);
+    m.nbounds.set(id, upper.len());
+    var i: i64 = 0;
+    while i < upper.len() {
+        if i > 0 && upper.get(i) <= upper.get(i - 1) {
+            p_panic("metrics: bounds must increase: " + name);
+        }
+        m.bounds.push(upper.get(i));
+        m.buckets.push(0);
+        i = i + 1;
+    }
+    return id;
+}
+
+/// One label pair `key="value"`, the value escaped as the text format asks
+/// (backslash, double quote, newline).
+pub fn metrics_label(key: str, value: str) -> str {
+    var v: str = str_replace(value, "\\", "\\\\");
+    v = str_replace(v, "\"", "\\\"");
+    v = str_replace(v, "\n", "\\n");
+    return key + "=\"" + v + "\"";
+}
+
+/// Load a histogram's state kept elsewhere (atomic words shared by tasks,
+/// say): `in_bucket[i]` observations in bucket i alone (not cumulative;
+/// one per bound), `count` observations in all (those above the last
+/// bound included), `sum` their sum.
+pub fn metrics_histogram_load(m: &mut Metrics, id: i64, in_bucket: Vec<i64>, count: i64, sum: i64) {
+    if m.kinds.get(id) != METRIC_HISTOGRAM {
+        p_panic("metrics: only a histogram loads buckets");
+    }
+    var i: i64 = 0;
+    while i < m.nbounds.get(id) && i < in_bucket.len() {
+        m.buckets.set(m.first.get(id) + i, in_bucket.get(i));
+        i = i + 1;
+    }
+    m.values.set(id, sum);
+    m.counts.set(id, count);
+}
+
 /// Add `by` (>= 0) to a counter, or to a gauge.
 pub fn metrics_inc(m: &mut Metrics, id: i64, by: i64) {
     if m.kinds.get(id) == METRIC_COUNTER && by < 0 {
@@ -180,35 +261,59 @@ pub fn metrics_count(m: Metrics, id: i64) -> i64 {
     return m.counts.get(id);
 }
 
-/// Every metric in the Prometheus text format, version 0.0.4.
+/// Every metric in the Prometheus text format, version 0.0.4. Series of
+/// one name (metrics_*_labeled) come under the HELP and TYPE of the first.
 pub fn metrics_text(m: Metrics) -> str {
-    var sb: StringBuilder = StringBuilder::new();
+    // pieces joined once at the end (a StringBuilder's buffer is never
+    // freed by the runtime, and /metrics is served again and again)
+    var sb: Vec<str> = Vec::new();
     var id: i64 = 0;
     while id < m.names.len() {
         val name: str = m.names.get(id);
         val kind: i64 = m.kinds.get(id);
-        sb.append_str("# HELP " + name + " " + m.helps.get(id) + "\n");
-        if kind == METRIC_COUNTER {
-            sb.append_str("# TYPE " + name + " counter\n" + name + " " + int_to_str(m.values.get(id)) + "\n");
-        } else if kind == METRIC_GAUGE {
-            sb.append_str("# TYPE " + name + " gauge\n" + name + " " + int_to_str(m.values.get(id)) + "\n");
+        val lb: str = m.labels.get(id);
+        var first: bool = true;
+        var e: i64 = 0;
+        while e < id {
+            if m.names.get(e) == name {
+                first = false;
+            }
+            e = e + 1;
+        }
+        if first {
+            sb.push("# HELP " + name + " " + m.helps.get(id) + "\n");
+            if kind == METRIC_COUNTER {
+                sb.push("# TYPE " + name + " counter\n");
+            } else if kind == METRIC_GAUGE {
+                sb.push("# TYPE " + name + " gauge\n");
+            } else {
+                sb.push("# TYPE " + name + " histogram\n");
+            }
+        }
+        var braced: str = "";
+        var pre: str = "";
+        if lb != "" {
+            braced = "{" + lb + "}";
+            pre = lb + ",";
+        }
+        if kind == METRIC_COUNTER || kind == METRIC_GAUGE {
+            sb.push(name + braced + " " + int_to_str(m.values.get(id)) + "\n");
         } else {
-            sb.append_str("# TYPE " + name + " histogram\n");
             var below: i64 = 0;
             var i: i64 = 0;
             while i < m.nbounds.get(id) {
                 val at: i64 = m.first.get(id) + i;
                 below = below + m.buckets.get(at);
-                sb.append_str(name + "_bucket{le=\"" + int_to_str(m.bounds.get(at)) + "\"} " + int_to_str(below) + "\n");
+                sb.push(name + "_bucket{" + pre + "le=\"" + int_to_str(m.bounds.get(at)) + "\"} " + int_to_str(below) + "\n");
                 i = i + 1;
             }
-            sb.append_str(name + "_bucket{le=\"+Inf\"} " + int_to_str(m.counts.get(id)) + "\n");
-            sb.append_str(name + "_sum " + int_to_str(m.values.get(id)) + "\n");
-            sb.append_str(name + "_count " + int_to_str(m.counts.get(id)) + "\n");
+            sb.push(name + "_bucket{" + pre + "le=\"+Inf\"} " + int_to_str(m.counts.get(id)) + "\n");
+            sb.push(name + "_sum" + braced + " " + int_to_str(m.values.get(id)) + "\n");
+            sb.push(name + "_count" + braced + " " + int_to_str(m.counts.get(id)) + "\n");
         }
         id = id + 1;
     }
-    return sb.to_str();
+    return str_join(sb, "");
 }
 
 // ─── Serving (CO3) ─────────────────────────────────────────────────────────

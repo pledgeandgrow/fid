@@ -1,0 +1,693 @@
+{
+ "name": "chat_template_gemma2",
+ "function": "jinja::jinja_compile, jinja_render (chat templates)",
+ "reference": "jinja2 3.1.6, set up as transformers' apply_chat_template (see generator)",
+ "generator": "tests/ml/oracle/gen_chat_template.py",
+ "template_source": "hand-written after the chat_template of google/gemma-2-2b-it (gated repository)",
+ "revision": "",
+ "template": "{{ bos_token }}{% if messages[0]['role'] == 'system' %}{{ raise_exception('System role not supported') }}{% endif %}{% for message in messages %}{% if (message['role'] == 'user') != (loop.index0 % 2 == 0) %}{{ raise_exception('Conversation roles must alternate user/assistant/user/assistant/...') }}{% endif %}{% if (message['role'] == 'assistant') %}{% set role = 'model' %}{% else %}{% set role = message['role'] %}{% endif %}{{ '<start_of_turn>' + role + '\n' + message['content'] | trim + '<end_of_turn>\n' }}{% endfor %}{% if add_generation_prompt %}{{'<start_of_turn>model\n'}}{% endif %}",
+ "special_tokens": {
+  "bos_token": "<bos>",
+  "eos_token": "<eos>",
+  "pad_token": "<pad>",
+  "unk_token": "<unk>"
+ },
+ "tolerance": {
+  "kind": "exact"
+ },
+ "cases": [
+  {
+   "id": "single_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello!"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\nHello!<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "system_user",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a terse assistant."
+    },
+    {
+     "role": "user",
+     "content": "What is 2+2?"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "error": "System role not supported"
+  },
+  {
+   "id": "three_turns",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello! How can I help?"
+    },
+    {
+     "role": "user",
+     "content": "Tell me a joke."
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\nHello! How can I help?<end_of_turn>\n<start_of_turn>user\nTell me a joke.<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "system_three_turns_no_prompt",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be kind."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hi there."
+    },
+    {
+     "role": "user",
+     "content": "Bye"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": false,
+   "error": "System role not supported"
+  },
+  {
+   "id": "padded_content",
+   "messages": [
+    {
+     "role": "user",
+     "content": "  spaced out  \n"
+    },
+    {
+     "role": "assistant",
+     "content": "\n\n  ok  "
+    },
+    {
+     "role": "user",
+     "content": "\tagain\t"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\nspaced out<end_of_turn>\n<start_of_turn>model\nok<end_of_turn>\n<start_of_turn>user\nagain<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "unicode",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Café ☕ — naïve 日本語 😀 Ελληνικά"
+    },
+    {
+     "role": "assistant",
+     "content": "Très bien ✓"
+    },
+    {
+     "role": "user",
+     "content": "ok 👍"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\nCafé ☕ — naïve 日本語 😀 Ελληνικά<end_of_turn>\n<start_of_turn>model\nTrès bien ✓<end_of_turn>\n<start_of_turn>user\nok 👍<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "quotes_backslashes",
+   "messages": [
+    {
+     "role": "user",
+     "content": "He said \"hi\" and 'bye'; path C:\\dir\\file \\n {\"k\": 1}\nsecond line"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\nHe said \"hi\" and 'bye'; path C:\\dir\\file \\n {\"k\": 1}\nsecond line<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "empty_content",
+   "messages": [
+    {
+     "role": "user",
+     "content": ""
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\n<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "ends_with_assistant",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Name a color."
+    },
+    {
+     "role": "assistant",
+     "content": "Blue."
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": false,
+   "want": "<bos><start_of_turn>user\nName a color.<end_of_turn>\n<start_of_turn>model\nBlue.<end_of_turn>\n"
+  },
+  {
+   "id": "six_messages",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1"
+    },
+    {
+     "role": "assistant",
+     "content": "one"
+    },
+    {
+     "role": "user",
+     "content": "2"
+    },
+    {
+     "role": "assistant",
+     "content": "two"
+    },
+    {
+     "role": "user",
+     "content": "3"
+    },
+    {
+     "role": "assistant",
+     "content": "three"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\n1<end_of_turn>\n<start_of_turn>model\none<end_of_turn>\n<start_of_turn>user\n2<end_of_turn>\n<start_of_turn>model\ntwo<end_of_turn>\n<start_of_turn>user\n3<end_of_turn>\n<start_of_turn>model\nthree<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "tools_question",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What's the weather in Paris?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\nWhat's the weather in Paris?<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "tool_call_round_trip",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What's the weather in Paris?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "call12345",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "location": "Paris",
+         "unit": "celsius"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call12345",
+     "name": "get_weather",
+     "content": "{\"temperature\": 21.5, \"sky\": \"clear\"}"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "error": "Conversation roles must alternate user/assistant/user/assistant/..."
+  },
+  {
+   "id": "two_tool_calls",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Weather in Paris and Rome?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "callAAAAA",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "location": "Paris"
+        }
+       }
+      },
+      {
+       "id": "callBBBBB",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "location": "Rome"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "callAAAAA",
+     "name": "get_weather",
+     "content": "18"
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "callBBBBB",
+     "name": "get_weather",
+     "content": "24"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "error": "Conversation roles must alternate user/assistant/user/assistant/..."
+  },
+  {
+   "id": "tool_args_nested",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Search for café prices"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "call00001",
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "query": "café \"prices\" ☕",
+         "max_results": 3,
+         "filters": {
+          "lang": [
+           "fr",
+           "en"
+          ],
+          "safe": true,
+          "since": null,
+          "score": 0.25
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call00001",
+     "name": "search",
+     "content": "[]"
+    },
+    {
+     "role": "assistant",
+     "content": "Nothing found."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": false,
+   "error": "Conversation roles must alternate user/assistant/user/assistant/..."
+  },
+  {
+   "id": "system_and_tools",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You can call tools."
+    },
+    {
+     "role": "user",
+     "content": "Find news about Fides."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "error": "System role not supported"
+  },
+  {
+   "id": "template_like_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{{ not a tag }} {% raw %} {# no #} <|eot_id|> [INST]"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\n{{ not a tag }} {% raw %} {# no #} <|eot_id|> [INST]<end_of_turn>\n<start_of_turn>model\n"
+  },
+  {
+   "id": "two_users_in_a_row",
+   "messages": [
+    {
+     "role": "user",
+     "content": "first"
+    },
+    {
+     "role": "user",
+     "content": "second"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "error": "Conversation roles must alternate user/assistant/user/assistant/..."
+  },
+  {
+   "id": "system_only",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Only a system message."
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "error": "System role not supported"
+  },
+  {
+   "id": "assistant_first",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "I speak first."
+    },
+    {
+     "role": "user",
+     "content": "ok"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "error": "Conversation roles must alternate user/assistant/user/assistant/..."
+  },
+  {
+   "id": "tools_empty_list",
+   "messages": [
+    {
+     "role": "user",
+     "content": "No tools here."
+    }
+   ],
+   "tools": [],
+   "add_generation_prompt": true,
+   "want": "<bos><start_of_turn>user\nNo tools here.<end_of_turn>\n<start_of_turn>model\n"
+  }
+ ]
+}

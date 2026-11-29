@@ -521,6 +521,11 @@ pub fn world_clock_ms() -> i64 {
     val t: i64 = world_clock_now;
     world_clock_now = world_clock_now + world_clock_step;
     world_clock_reads = world_clock_reads + 1;
+    // EV24: under a simulation each reading also moves the clock by a
+    // seeded jitter
+    if world_sim_on && world_sim_jitter > 0 {
+        world_clock_now = world_clock_now + world_sim_below(world_sim_jitter + 1);
+    }
     return t;
 }
 
@@ -575,6 +580,18 @@ pub fn world_network_faked() -> bool {
 pub fn world_net_exchange(host: str, port: i64, request: str) -> str {
     world_net_hosts.push(host + ":" + int_to_str(port));
     world_net_reqs.push(request);
+    // EV24: under a simulation a request fails when the seed says so, and
+    // takes a seeded time
+    if world_sim_on {
+        if world_sim_latency > 0 {
+            world_clock_now = world_clock_now + world_sim_below(world_sim_latency + 1);
+        }
+        if world_sim_chance(world_sim_net_fail) {
+            world_sim_note("net fail " + host + ":" + int_to_str(port));
+            return "";
+        }
+        world_sim_note("net ok " + host + ":" + int_to_str(port));
+    }
     val handler: fn(str, i64, str) -> str = world_net_handler;
     return handler(host, port, request);
 }
@@ -888,6 +905,15 @@ fn world_sock_send_peer(i: i64, peer: str, data: Vec<i64>) -> i64 {
         return -1;
     }
     val proto: str = world_sk_proto.get(i);
+    // EV24: under a simulation a datagram may be lost and a stream reset,
+    // when the seed says so
+    if world_sim_on && world_sim_chance(world_sim_sock_drop) {
+        world_sim_note("sock drop " + proto + " " + peer);
+        if str_equal(proto, "tcp") {
+            return -1;
+        }
+        return data.len();
+    }
     world_sk_out_proto.push(proto);
     world_sk_out_peer.push(peer);
     world_sk_out_start.push(world_sk_out_bytes.len());
@@ -1100,4 +1126,175 @@ pub fn world_real() -> void {
     world_real_clock();
     world_real_network();
     world_real_sockets();
+}
+
+// ─── Simulation (EV24) ──────────────────────────────────────────────────
+// One seed drives the whole world: world_simulate(seed) turns every fake on
+// (world_hermetic) and every choice the fakes make comes from one seeded
+// generator (splitmix64): the jitter of each clock reading, the latency
+// and the failure of each HTTP request, the loss of each datagram and the
+// reset of each stream write, and the order in which simulated tasks run
+// (world_sim_run: tasks as step functions, one step at a time, the next
+// runnable task picked by the seed). Every choice is written to the trace
+// (world_sim_trace, world_sim_digest), so a run is a function of its seed:
+// the seed of a failing run replays it exactly, step for step.
+//
+//   world_simulate(seed);
+//   world_sim_faults(100, 50, 5, 20);   // per mille: net fails, socket drops; ms: clock jitter, latency
+//   world_fake_network(handler);         // the handler still answers what is not failed
+//   world_sim_run(2, step);              // step(task, n) -> bool: true while the task has more
+//   if broken() { println(world_sim_seed()); }
+//
+// The OS scheduler is not simulated: real threads of a program (spawn,
+// FIDES_SCHED_RANDOM) are not replayed by a seed; code under simulation
+// models its concurrent parts as tasks of world_sim_run.
+
+var world_sim_on: bool = false;
+var world_sim_seed0: i64 = 0;
+var world_sim_state: i64 = 0;
+var world_sim_log: Vec<str> = Vec::new();
+var world_sim_net_fail: i64 = 0;
+var world_sim_sock_drop: i64 = 0;
+var world_sim_jitter: i64 = 0;
+var world_sim_latency: i64 = 0;
+
+/// Start a simulation with `seed`: every fake on (world_hermetic), no
+/// faults until world_sim_faults, an empty trace.
+pub fn world_simulate(seed: i64) -> void {
+    world_hermetic();
+    world_sim_on = true;
+    world_sim_seed0 = seed;
+    world_sim_state = seed;
+    world_sim_log = Vec::new();
+    world_sim_net_fail = 0;
+    world_sim_sock_drop = 0;
+    world_sim_jitter = 0;
+    world_sim_latency = 0;
+}
+
+/// The faults the seed chooses: HTTP requests that fail and datagrams lost
+/// (or stream writes reset), each per mille; the most each clock reading
+/// jitters and each request takes, in ms.
+pub fn world_sim_faults(net_fail: i64, sock_drop: i64, jitter_ms: i64, latency_ms: i64) -> void {
+    world_sim_net_fail = net_fail;
+    world_sim_sock_drop = sock_drop;
+    world_sim_jitter = jitter_ms;
+    world_sim_latency = latency_ms;
+}
+
+/// End the simulation (the fakes stay on; world_real turns them off).
+pub fn world_sim_stop() -> void {
+    world_sim_on = false;
+}
+
+pub fn world_simulating() -> bool {
+    return world_sim_on;
+}
+
+/// The seed of the simulation (to print when a run fails).
+pub fn world_sim_seed() -> i64 {
+    return world_sim_seed0;
+}
+
+@wrapping
+fn world_sim_mix() -> i64 {
+    world_sim_state = world_sim_state + -7046029254386353131;
+    var z: i64 = world_sim_state;
+    z = (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687;
+    z = (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685;
+    return z ^ ((z >> 31) & 8589934591);
+}
+
+/// The next number of the seed, in [0, 2^62).
+pub fn world_sim_next() -> i64 {
+    return world_sim_mix() & 4611686018427387903;
+}
+
+/// A number in [0, n) from the seed (0 when n <= 1).
+pub fn world_sim_below(n: i64) -> i64 {
+    if n <= 1 {
+        return 0;
+    }
+    return world_sim_next() % n;
+}
+
+/// True `per_mille` times in a thousand, as the seed says.
+pub fn world_sim_chance(per_mille: i64) -> bool {
+    if per_mille <= 0 {
+        return false;
+    }
+    return world_sim_below(1000) < per_mille;
+}
+
+/// Add `event` to the trace.
+pub fn world_sim_note(event: str) -> void {
+    world_sim_log.push(event);
+}
+
+/// Every choice of the run so far, in order.
+pub fn world_sim_trace() -> Vec<str> {
+    return world_sim_log;
+}
+
+@wrapping
+fn world_sim_fnv(h: i64, b: i64) -> i64 {
+    return (h ^ b) * 1099511628211;
+}
+
+/// One number for the whole trace (equal traces, equal digests).
+pub fn world_sim_digest() -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < world_sim_log.len() {
+        val e: str = world_sim_log.get(i);
+        var k: i64 = 0;
+        while k < str_len(e) {
+            h = world_sim_fnv(h, str_byte_at(e, k));
+            k = k + 1;
+        }
+        h = world_sim_fnv(h, 10);
+        i = i + 1;
+    }
+    return h & 4611686018427387903;
+}
+
+/// Run `tasks` simulated tasks to their end: each turn the seed picks one
+/// that is still runnable and runs its next step, `step(task, n)` (n: the
+/// steps it ran before), which returns true while the task has more to do.
+/// Each turn is in the trace. The number of steps run.
+pub fn world_sim_run(tasks: i64, step: fn(i64, i64) -> bool) -> i64 {
+    var done: Vec<bool> = Vec::new();
+    var count: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < tasks {
+        done.push(false);
+        count.push(0);
+        k = k + 1;
+    }
+    var left: i64 = tasks;
+    var total: i64 = 0;
+    while left > 0 {
+        var pick: i64 = world_sim_below(left);
+        var t: i64 = 0;
+        var chosen: i64 = 0 - 1;
+        while t < tasks && chosen < 0 {
+            if !done.get(t) {
+                if pick == 0 {
+                    chosen = t;
+                }
+                pick = pick - 1;
+            }
+            t = t + 1;
+        }
+        val n: i64 = count.get(chosen);
+        world_sim_note("task " + int_to_str(chosen) + " step " + int_to_str(n));
+        val more: bool = step(chosen, n);
+        count.set(chosen, n + 1);
+        total = total + 1;
+        if !more {
+            done.set(chosen, true);
+            left = left - 1;
+        }
+    }
+    return total;
 }

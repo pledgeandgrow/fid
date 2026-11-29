@@ -1,0 +1,79 @@
+// AI70: `@no_grad` on an impl method, and on a function that leaves through
+// `?`: neither adds to the autograd tape, and recording is back after each
+// returns (the switch is given back at every exit, `?` included).
+// Expected output:
+// method adds none: true
+// ? exit adds none: true
+// recording is back: true
+// scaled sum: 6
+// err: negative
+
+use tensor;
+
+fn vec1(a: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    return v;
+}
+
+fn yes(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+struct Probe {
+    k: f64,
+}
+
+impl Probe {
+    @no_grad
+    fn measure(self: Probe, t: Tensor) -> f64 {
+        return sum(scale(t, self.k));
+    }
+}
+
+fn check_pos(v: f64) -> Result<f64, str> {
+    if v < 0.0 {
+        return Result::Err("negative");
+    }
+    return Result::Ok(v);
+}
+
+@no_grad
+fn guarded(t: Tensor) -> Result<f64, str> {
+    val s: f64 = sum(relu(t));
+    val ok: f64 = check_pos(0.0 - s)?;
+    return Result::Ok(ok);
+}
+
+fn main() -> i64 {
+    val x = filled(vec1(3), 1.0);
+    val p = Probe { k: 2.0 };
+    var m: f64 = 0.0;
+    var msg: str = "";
+    grad(x) {
+        val t0 = p_ag_tape_len();
+        m = p.measure(x);
+        val t1 = p_ag_tape_len();
+        println("method adds none: " + yes(t1 == t0));
+        match guarded(x) {
+            Result::Ok(v) => {
+                msg = "ok";
+            }
+            Result::Err(e) => {
+                msg = "err: " + e;
+            }
+        }
+        val t2 = p_ag_tape_len();
+        println("? exit adds none: " + yes(t2 == t1));
+        val loss = sum(relu(x));
+        val t3 = p_ag_tape_len();
+        println("recording is back: " + yes(t3 > t2));
+        backward(loss);
+    }
+    println("scaled sum: " + int_to_str(m as i64));
+    println(msg);
+    return 0;
+}

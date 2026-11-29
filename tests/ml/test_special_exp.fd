@@ -1,0 +1,313 @@
+// AI11: expm1, log1p, exp2, log2, cbrt, hypot and atan2 of stdlib/special.fd, in f64 and in f32,
+// against tests/ml/oracle/special_exp.json (gen_special.py: mpmath at 80
+// digits, rounded once to the type). A value case passes within its `max`
+// ulps (1; 2 for erfinv, asinh, atanh), counted in the type's ordered bit
+// patterns; an exact case (NaN, the infinities, the signed zeros, exact
+// results) needs the same bits. A `mono` group is a run of consecutive or
+// spread arguments where the method changes: each value is a case, and
+// the group is one more case that fails when the results turn against
+// its direction. The other test_special_*.fd files share this body;
+// tests/ml/special_ulp.sh is the 100,000-point run.
+use ml_oracle;
+use json;
+use special;
+
+// ─── Calling a function by its oracle name ──────────────────────────────
+
+fn bits_f64(b: i64) -> f64 {
+    val r: f64 = p_f64_from_bits(b);
+    return r;
+}
+
+fn call64(f: str, x: f64, y: f64) -> f64 {
+    if str_equal(f, "tanh") {
+        return special_tanh(x);
+    }
+    if str_equal(f, "sinh") {
+        return special_sinh(x);
+    }
+    if str_equal(f, "cosh") {
+        return special_cosh(x);
+    }
+    if str_equal(f, "asinh") {
+        return special_asinh(x);
+    }
+    if str_equal(f, "atanh") {
+        return special_atanh(x);
+    }
+    if str_equal(f, "erf") {
+        return special_erf(x);
+    }
+    if str_equal(f, "erfc") {
+        return special_erfc(x);
+    }
+    if str_equal(f, "erfinv") {
+        return special_erfinv(x);
+    }
+    if str_equal(f, "tgamma") {
+        return special_tgamma(x);
+    }
+    if str_equal(f, "lgamma") {
+        return special_lgamma(x);
+    }
+    if str_equal(f, "gamma_sign") {
+        return special_gamma_sign(x);
+    }
+    if str_equal(f, "digamma") {
+        return special_digamma(x);
+    }
+    if str_equal(f, "expm1") {
+        return special_expm1(x);
+    }
+    if str_equal(f, "log1p") {
+        return special_log1p(x);
+    }
+    if str_equal(f, "exp2") {
+        return special_exp2(x);
+    }
+    if str_equal(f, "log2") {
+        return special_log2(x);
+    }
+    if str_equal(f, "cbrt") {
+        return special_cbrt(x);
+    }
+    if str_equal(f, "hypot") {
+        return special_hypot(x, y);
+    }
+    if str_equal(f, "atan2") {
+        return special_atan2(x, y);
+    }
+    if str_equal(f, "sigmoid") {
+        return special_sigmoid(x);
+    }
+    if str_equal(f, "gelu") {
+        return special_gelu(x);
+    }
+    if str_equal(f, "gelu_tanh") {
+        return special_gelu_tanh(x);
+    }
+    panic("test_special: unknown function " + f);
+    return 0.0;
+}
+
+fn call32(f: str, xd: f64, yd: f64) -> f64 {
+    val x: f32 = xd as f32;
+    val y: f32 = yd as f32;
+    if str_equal(f, "tanh") {
+        return special_tanh_f32(x) as f64;
+    }
+    if str_equal(f, "sinh") {
+        return special_sinh_f32(x) as f64;
+    }
+    if str_equal(f, "cosh") {
+        return special_cosh_f32(x) as f64;
+    }
+    if str_equal(f, "asinh") {
+        return special_asinh_f32(x) as f64;
+    }
+    if str_equal(f, "atanh") {
+        return special_atanh_f32(x) as f64;
+    }
+    if str_equal(f, "erf") {
+        return special_erf_f32(x) as f64;
+    }
+    if str_equal(f, "erfc") {
+        return special_erfc_f32(x) as f64;
+    }
+    if str_equal(f, "erfinv") {
+        return special_erfinv_f32(x) as f64;
+    }
+    if str_equal(f, "tgamma") {
+        return special_tgamma_f32(x) as f64;
+    }
+    if str_equal(f, "lgamma") {
+        return special_lgamma_f32(x) as f64;
+    }
+    if str_equal(f, "gamma_sign") {
+        return special_gamma_sign_f32(x) as f64;
+    }
+    if str_equal(f, "digamma") {
+        return special_digamma_f32(x) as f64;
+    }
+    if str_equal(f, "expm1") {
+        return special_expm1_f32(x) as f64;
+    }
+    if str_equal(f, "log1p") {
+        return special_log1p_f32(x) as f64;
+    }
+    if str_equal(f, "exp2") {
+        return special_exp2_f32(x) as f64;
+    }
+    if str_equal(f, "log2") {
+        return special_log2_f32(x) as f64;
+    }
+    if str_equal(f, "cbrt") {
+        return special_cbrt_f32(x) as f64;
+    }
+    if str_equal(f, "hypot") {
+        return special_hypot_f32(x, y) as f64;
+    }
+    if str_equal(f, "atan2") {
+        return special_atan2_f32(x, y) as f64;
+    }
+    if str_equal(f, "sigmoid") {
+        return special_sigmoid_f32(x) as f64;
+    }
+    if str_equal(f, "gelu") {
+        return special_gelu_f32(x) as f64;
+    }
+    if str_equal(f, "gelu_tanh") {
+        return special_gelu_tanh_f32(x) as f64;
+    }
+    panic("test_special: unknown function " + f);
+    return 0.0;
+}
+
+// ─── Distances in ulps ──────────────────────────────────────────────────
+
+fn is_nan(x: f64) -> bool {
+    return x != x;
+}
+
+fn is_inf(x: f64) -> bool {
+    return (p_f64_to_bits(x) & 0x7fffffffffffffff) == 0x7ff0000000000000;
+}
+
+// the position of x among the doubles (-0 and +0 at 0)
+fn key64(x: f64) -> i64 {
+    val b = p_f64_to_bits(x);
+    if b < 0 {
+        return 0 - (b & 0x7fffffffffffffff);
+    }
+    return b;
+}
+
+// the position among the floats of an x that is an f32 value
+fn key32(x: f64) -> i64 {
+    val b = p_f64_to_bits(x) & 0x7fffffffffffffff;
+    var k = 0;
+    if b != 0 {
+        val e = ((b >> 52) & 0x7ff) - 1023;
+        if e >= -126 {
+            k = ((e + 127) << 23) | ((b >> 29) & 0x7fffff);
+        } else {
+            val a: f64 = bits_f64(b) * bits_f64((149 + 1023) << 52);
+            k = a as i64;
+        }
+    }
+    if p_f64_to_bits(x) < 0 {
+        return 0 - k;
+    }
+    return k;
+}
+
+fn ulps(got: f64, want: f64, f32mode: bool) -> i64 {
+    var d = 0;
+    if f32mode {
+        d = key32(got) - key32(want);
+    } else {
+        d = key64(got) - key64(want);
+    }
+    if d < 0 {
+        return 0 - d;
+    }
+    return d;
+}
+
+// whether got passes against want: within maxu ulps, or (maxu < 0) the
+// same bits; NaN only matches NaN, an infinity only itself
+fn passes(got: f64, want: f64, maxu: i64, f32mode: bool) -> bool {
+    if is_nan(want) || is_nan(got) {
+        return is_nan(want) && is_nan(got);
+    }
+    if maxu < 0 || is_inf(want) || is_inf(got) {
+        return p_f64_to_bits(got) == p_f64_to_bits(want);
+    }
+    return ulps(got, want, f32mode) <= maxu;
+}
+
+fn check_one(r: &mut MlReport, id: str, got: f64, want: f64, maxu: i64, f32mode: bool) {
+    if passes(got, want, maxu, f32mode) {
+        mlo_ok(r);
+    } else {
+        var note = "";
+        if maxu >= 0 && !is_nan(got) && !is_nan(want) {
+            note = " (" + int_to_str(ulps(got, want, f32mode)) + " ulp)";
+        }
+        mlo_bad(r, id, mlo_show(got) + note, mlo_show(want));
+    }
+}
+
+fn run_cases(r: &mut MlReport, d: &JsonDoc) {
+    val cases = mlo_cases(d);
+    var i = 0;
+    while i < cases.len() {
+        val c = cases.get(i);
+        val id = mlo_id(d, c);
+        val f = mlo_str_of(d, mlo_field(d, c, "f"));
+        val f32mode = str_equal(mlo_str_of(d, mlo_field(d, c, "type")), "f32");
+        val args = mlo_bits_list(d, mlo_field(d, c, "args"));
+        val x = bits_f64(args.get(0));
+        var y = 0.0;
+        if args.len() > 1 {
+            y = bits_f64(args.get(1));
+        }
+        val want = bits_f64(mlo_bits_of(d, mlo_field(d, c, "want")));
+        var maxu = -1;
+        if str_equal(mlo_str_of(d, mlo_field(d, c, "tol")), "ulp") {
+            maxu = mlo_int_of(d, mlo_field(d, c, "max"));
+        }
+        var got = 0.0;
+        if f32mode {
+            got = call32(f, x, y);
+        } else {
+            got = call64(f, x, y);
+        }
+        check_one(r, id, got, want, maxu, f32mode);
+        i = i + 1;
+    }
+}
+
+// a group of increasing arguments: each value within its bound, and the
+// results never against the direction
+fn run_mono(r: &mut MlReport, d: &JsonDoc) {
+    val groups = jd_children(d, jd_get(d, jd_root(d), "mono"));
+    var g = 0;
+    while g < groups.len() {
+        val c = groups.get(g);
+        val id = mlo_id(d, c);
+        val f = mlo_str_of(d, mlo_field(d, c, "f"));
+        val dir = mlo_int_of(d, mlo_field(d, c, "dir"));
+        val maxu = mlo_int_of(d, mlo_field(d, c, "max"));
+        val xs = mlo_bits_list(d, mlo_field(d, c, "args"));
+        val ws = mlo_bits_list(d, mlo_field(d, c, "want"));
+        var prev = 0.0;
+        var bad_at = -1;
+        var k = 0;
+        while k < xs.len() {
+            val got = call64(f, bits_f64(xs.get(k)), 0.0);
+            check_one(r, id + "[" + int_to_str(k) + "]", got, bits_f64(ws.get(k)), maxu, false);
+            if k > 0 && bad_at < 0 {
+                if (dir > 0 && got < prev) || (dir < 0 && got > prev) {
+                    bad_at = k;
+                }
+            }
+            prev = got;
+            k = k + 1;
+        }
+        if bad_at < 0 {
+            mlo_ok(r);
+        } else {
+            mlo_bad(r, id + "/monotonic", "a turn at point " + int_to_str(bad_at), "dir " + int_to_str(dir));
+        }
+        g = g + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r = mlo_report("special_exp");
+    val d = mlo_open(&mut r, "special_exp");
+    run_cases(&mut r, &d);
+    run_mono(&mut r, &d);
+    return mlo_finish(&r);
+}

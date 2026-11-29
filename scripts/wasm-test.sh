@@ -31,7 +31,10 @@
 # When the interpreter gives no reference (it timed out, cannot call C,
 # lacks a runtime function, or hit its own memory or recursion limit), the
 # test's `// Expected output:` block is the reference, as in
-# scripts/cross-test.sh; with no block it is a SKIP.
+# scripts/cross-test.sh; with no block it is a SKIP. A test whose
+# `//@ backends:` line names `wasm` is checked against its Expected output
+# block, as scripts/verify/expect.py checks each backend it names, whatever
+# `fid run` prints (a test the interpreter fails, or skips by design).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST=windows ;; *) HOST=other ;; esac
@@ -82,12 +85,14 @@ if [ -f "$LANE_SKIPS" ]; then
     [ "$smatch" != "$sneg" ] && LSKIP="$LSKIP$stest|${swhy:-skipped on $WASM_LANE}"$'\n'
   done < "$LANE_SKIPS"
 fi
-# A `//@ backends:` line without `wasm` (one awk over all the files)
+# A `//@ backends:` line without `wasm` (one awk over all the files); one
+# that names it: checked against the Expected output block (WBLK)
+WBLK=$'\n'
 if [ ${#TESTS[@]} -gt 0 ]; then
   while IFS='|' read -r bf bl; do
     [ -n "$bf" ] || continue
     bb="${bf##*/}"; bb="${bb%.fd}"
-    case ",$bl," in *,wasm,*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n' ;; esac
+    case ",$bl," in *,wasm,*) WBLK="$WBLK$bb"$'\n' ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n' ;; esac
   done < <(awk '{ sub(/\r$/, "") } /^\/\/@ backends:/ { v = $0; sub(/^\/\/@ backends: */, "", v); gsub(/[ \t]/, "", v); print FILENAME "|" v; nextfile }' "${TESTS[@]}" 2>/dev/null)
 fi
 ALL_TESTS=("${TESTS[@]+"${TESTS[@]}"}")
@@ -194,7 +199,9 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
     echo "SKIP  $b (fid run gives no reference: a compile error)" >> "$OUT/results.txt"; skip=$((skip+1)); continue
   fi
   byblock=0; whyblock=""
-  if [ "$erc" = 124 ]; then
+  if [[ "$WBLK" == *$'\n'"$b"$'\n'* ]] && has_block "$f"; then
+    whyblock="its //@ backends: line names wasm"
+  elif [ "$erc" = 124 ]; then
     whyblock="fid run timed out"
   elif interp_no_ref "$OUT/$b.expected_err"; then
     whyblock="fid run: $(grep -a -m1 '^Panic:' "$OUT/$b.expected_err" | tr -d '\r' | cut -c8-80)"

@@ -1,0 +1,1187 @@
+// stdlib/linux_runtime/freebsd.fd — the Linux runtime on FreeBSD (x86-64
+// and AArch64), target roadmap XT43 / XT49.
+//
+// `fid emit --target x86_64-freebsd|aarch64-freebsd` (compiler/main.fd,
+// nat_ir.fd ng_fbsd): the machine layer's code in a static ELF branded
+// for FreeBSD (nat_enc.fd: EI_OSABI 9 and the ABI note, XT44), the Linux
+// runtime of this directory unchanged over it. Its system calls
+// (nat_syscall, Linux's generic numbers and structures) come here, to
+// pe_fbsd_syscall, which makes each a FreeBSD system call through
+// nat_fbsd_sc: FreeBSD's number (sys/kern/syscalls.master), the same
+// registers as Linux (x86-64: rax; rdi, rsi, rdx, r10, r8, r9; AArch64:
+// x8; x0-x5), but an error is the carry flag with the errno in the result
+// register, which nat_fbsd_sc returns as -errno. Merged only for the
+// FreeBSD targets (compiler.fd g_native_rt_fbsd).
+//
+// What differs from Linux and is translated here: the system call numbers;
+// errno values (35 and up, and EDEADLK); open, at-, mmap, madvise and
+// fcntl flags; clock ids; signal numbers, struct sigaction, stack_t,
+// sigset_t (128 bits), siginfo and the ucontext the profiler reads; struct
+// stat (224 bytes, the times before the size); directory entries (the name
+// at 24, after d_namlen); rlimit resource numbers and RLIM_INFINITY;
+// futexes (_umtx_op); fork (clone(SIGCHLD)); the thread id (thr_self);
+// sysinfo (sysctl). Not here: threads (nat_clone_thread gives -ENOSYS:
+// XT46, thr_new), sockets, epoll and eventfd (XT47: kqueue) — those give
+// -ENOSYS, as an unknown call does.
+
+extern "C" {
+    fn nat_fbsd_sc(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64;
+    fn nat_arch() -> i64;
+}
+
+// FreeBSD system call numbers (sys/kern/syscalls.master, FreeBSD 15)
+const FB_EXIT: i64 = 1;
+const FB_FORK: i64 = 2;
+const FB_READ: i64 = 3;
+const FB_WRITE: i64 = 4;
+const FB_CLOSE: i64 = 6;
+const FB_WAIT4: i64 = 7;
+const FB_GETPID: i64 = 20;
+const FB_GETUID: i64 = 24;
+const FB_GETEUID: i64 = 25;
+const FB_KILL: i64 = 37;
+const FB_GETPPID: i64 = 39;
+const FB_GETEGID: i64 = 43;
+const FB_GETGID: i64 = 47;
+const FB_SIGALTSTACK: i64 = 53;
+const FB_EXECVE: i64 = 59;
+const FB_MUNMAP: i64 = 73;
+const FB_MPROTECT: i64 = 74;
+const FB_MADVISE: i64 = 75;
+const FB_SETITIMER: i64 = 83;
+const FB_FCNTL: i64 = 92;
+const FB_GETRLIMIT: i64 = 194;
+const FB_SETRLIMIT: i64 = 195;
+const FB_CLOCK_GETTIME: i64 = 232;
+const FB_NANOSLEEP: i64 = 240;
+const FB_SCHED_YIELD: i64 = 331;
+const FB_SIGPROCMASK: i64 = 340;
+const FB_SIGACTION: i64 = 416;
+const FB_THR_SELF: i64 = 432;
+const FB_UMTX_OP: i64 = 454;
+const FB_MMAP: i64 = 477;
+const FB_LSEEK: i64 = 478;
+const FB_THR_KILL2: i64 = 481;
+const FB_CPUSET_GETAFFINITY: i64 = 487;
+const FB_MKDIRAT: i64 = 496;
+const FB_OPENAT: i64 = 499;
+const FB_RENAMEAT: i64 = 501;
+const FB_UNLINKAT: i64 = 503;
+const FB_PPOLL: i64 = 545;
+const FB_FSTAT: i64 = 551;
+const FB_FSTATAT: i64 = 552;
+const FB_GETDIRENTRIES: i64 = 554;
+const FB_GETRANDOM: i64 = 563;
+const FB_SYSCTLBYNAME: i64 = 570;
+
+// _umtx_op operations (sys/sys/umtx.h)
+const FB_UMTX_WAIT_UINT_PRIVATE: i64 = 15;
+const FB_UMTX_WAKE_PRIVATE: i64 = 16;
+
+const FB_ENOSYS_LINUX: i64 = -38;
+
+var pe_fb_info: i64 = 0;  // the Linux siginfo handed to pe_on_signal
+
+fn pe_fb(n: i64, a: i64, b: i64, c: i64) -> i64 {
+    return pe_fb_ret(nat_fbsd_sc(n, a, b, c, 0, 0, 0));
+}
+
+// ─── errno ──────────────────────────────────────────────────────────────
+
+/// The Linux number of FreeBSD errno `e` (1-34 are the same but EDEADLK).
+fn pe_fb_errno_linux(e: i64) -> i64 {
+    if e == 11 {
+        return 35;
+    }  // EDEADLK
+    if e >= 1 && e <= 34 {
+        return e;
+    }
+    if e == 35 {
+        return 11;
+    }  // EAGAIN
+    if e == 36 {
+        return 115;
+    }  // EINPROGRESS
+    if e == 37 {
+        return 114;
+    }  // EALREADY
+    if e >= 38 && e <= 61 {
+        // ENOTSOCK .. ECONNREFUSED: Linux 88 .. 111 in the same order,
+        // except that FreeBSD has no gap where Linux has 106/107 apart
+        // (EISCONN 56 -> 106, ENOTCONN 57 -> 107: the same rule holds)
+        return e + 50;
+    }
+    if e == 62 {
+        return 40;
+    }  // ELOOP
+    if e == 63 {
+        return 36;
+    }  // ENAMETOOLONG
+    if e == 64 {
+        return 112;
+    }  // EHOSTDOWN
+    if e == 65 {
+        return 113;
+    }  // EHOSTUNREACH
+    if e == 66 {
+        return 39;
+    }  // ENOTEMPTY
+    if e == 67 {
+        return 11;
+    }  // EPROCLIM: EAGAIN
+    if e == 68 {
+        return 87;
+    }  // EUSERS
+    if e == 69 {
+        return 122;
+    }  // EDQUOT
+    if e == 70 {
+        return 116;
+    }  // ESTALE
+    if e == 71 {
+        return 66;
+    }  // EREMOTE
+    if e == 77 {
+        return 37;
+    }  // ENOLCK
+    if e == 78 {
+        return 38;
+    }  // ENOSYS
+    if e == 79 {
+        return 22;
+    }  // EFTYPE: EINVAL
+    if e == 82 {
+        return 43;
+    }  // EIDRM
+    if e == 83 {
+        return 42;
+    }  // ENOMSG
+    if e == 84 {
+        return 75;
+    }  // EOVERFLOW
+    if e == 85 {
+        return 125;
+    }  // ECANCELED
+    if e == 86 {
+        return 84;
+    }  // EILSEQ
+    if e == 87 {
+        return 61;
+    }  // ENOATTR: ENODATA
+    if e == 89 {
+        return 74;
+    }  // EBADMSG
+    if e == 90 {
+        return 72;
+    }  // EMULTIHOP
+    if e == 91 {
+        return 67;
+    }  // ENOLINK
+    if e == 92 {
+        return 71;
+    }  // EPROTO
+    if e == 93 || e == 94 {
+        return 1;
+    }  // ENOTCAPABLE, ECAPMODE: EPERM
+    if e == 95 {
+        return 131;
+    }  // ENOTRECOVERABLE
+    if e == 96 {
+        return 130;
+    }  // EOWNERDEAD
+    return 5;  // EIO
+}
+
+/// A result of nat_fbsd_sc as Linux gives it: -errno in Linux's numbers.
+fn pe_fb_ret(r: i64) -> i64 {
+    if r < 0 && r > 0 - 4096 {
+        return 0 - pe_fb_errno_linux(0 - r);
+    }
+    return r;
+}
+
+// ─── Signal numbers ─────────────────────────────────────────────────────
+// FreeBSD numbers its signals as the other BSDs (and macOS): Linux and
+// FreeBSD agree on 1-6, 8, 9, 11, 13-15 and 21-28.
+
+fn pe_fb_sig_from_linux(s: i64) -> i64 {
+    if s == 7 {
+        return 10;
+    }  // SIGBUS
+    if s == 10 {
+        return 30;
+    }  // SIGUSR1
+    if s == 12 {
+        return 31;
+    }  // SIGUSR2
+    if s == 17 {
+        return 20;
+    }  // SIGCHLD
+    if s == 18 {
+        return 19;
+    }  // SIGCONT
+    if s == 19 {
+        return 17;
+    }  // SIGSTOP
+    if s == 20 {
+        return 18;
+    }  // SIGTSTP
+    if s == 23 {
+        return 16;
+    }  // SIGURG
+    if s == 29 {
+        return 23;
+    }  // SIGIO
+    if s == 31 {
+        return 12;
+    }  // SIGSYS
+    return s;
+}
+
+fn pe_fb_sig_to_linux(s: i64) -> i64 {
+    if s == 10 {
+        return 7;
+    }
+    if s == 30 {
+        return 10;
+    }
+    if s == 31 {
+        return 12;
+    }
+    if s == 20 {
+        return 17;
+    }
+    if s == 19 {
+        return 18;
+    }
+    if s == 17 {
+        return 19;
+    }
+    if s == 18 {
+        return 20;
+    }
+    if s == 16 {
+        return 23;
+    }
+    if s == 23 {
+        return 29;
+    }
+    if s == 12 {
+        return 31;
+    }
+    return s;
+}
+
+/// A Linux sigset (64 bits, bit s-1 for signal s) into the FreeBSD one at
+/// out (128 bits, the same rule with FreeBSD's numbers).
+fn pe_fb_sigset_in(lmask: i64, out: i64) {
+    pe_zero(out, 16);
+    var lo: i64 = 0;
+    var s: i64 = 1;
+    while s <= 31 {
+        if (lmask & (1 << (s - 1))) != 0 {
+            lo = lo | (1 << (pe_fb_sig_from_linux(s) - 1));
+        }
+        s = s + 1;
+    }
+    pe_st(out, lo);
+}
+
+/// The Linux sigset of the FreeBSD one at fset.
+fn pe_fb_sigset_out(fset: i64) -> i64 {
+    var lo: i64 = pe_ld(fset);
+    var m: i64 = 0;
+    var s: i64 = 1;
+    while s <= 31 {
+        if (lo & (1 << (s - 1))) != 0 {
+            m = m | (1 << (pe_fb_sig_to_linux(s) - 1));
+        }
+        s = s + 1;
+    }
+    return m;
+}
+
+// ─── Signals ────────────────────────────────────────────────────────────
+
+/// Linux sa_flags -> FreeBSD's (SA_RESTORER is dropped: FreeBSD returns
+/// from a handler through its own trampoline).
+fn pe_fb_saflags_in(lf: i64) -> i64 {
+    var f: i64 = 0;
+    if (lf & 1) != 0 {
+        f = f | 8;
+    }  // SA_NOCLDSTOP
+    if (lf & 2) != 0 {
+        f = f | 0x20;
+    }  // SA_NOCLDWAIT
+    if (lf & 4) != 0 {
+        f = f | 0x40;
+    }  // SA_SIGINFO
+    if (lf & 0x08000000) != 0 {
+        f = f | 1;
+    }  // SA_ONSTACK
+    if (lf & 0x10000000) != 0 {
+        f = f | 2;
+    }  // SA_RESTART
+    if (lf & 0x40000000) != 0 {
+        f = f | 0x10;
+    }  // SA_NODEFER
+    if (lf & 0x80000000) != 0 {
+        f = f | 4;
+    }  // SA_RESETHAND
+    return f;
+}
+
+fn pe_fb_saflags_out(f: i64) -> i64 {
+    var lf: i64 = 0;
+    if (f & 8) != 0 {
+        lf = lf | 1;
+    }
+    if (f & 0x20) != 0 {
+        lf = lf | 2;
+    }
+    if (f & 0x40) != 0 {
+        lf = lf | 4;
+    }
+    if (f & 1) != 0 {
+        lf = lf | 0x08000000;
+    }
+    if (f & 2) != 0 {
+        lf = lf | 0x10000000;
+    }
+    if (f & 0x10) != 0 {
+        lf = lf | 0x40000000;
+    }
+    if (f & 4) != 0 {
+        lf = lf | 0x80000000;
+    }
+    return lf;
+}
+
+/// rt_sigaction(sig, act, oact): the Linux kernel struct (handler at 0,
+/// flags at 8, restorer at 16, mask at 24) <-> FreeBSD's (handler at 0,
+/// flags an int at 8, a 128-bit mask at 12; 32 bytes).
+fn pe_fb_sigaction(sig: i64, act: i64, oact: i64) -> i64 {
+    if pe_fb_info == 0 {
+        // the siginfo pe_fbsd_on_signal fills (allocated here, before any
+        // handler can run: a handler allocates nothing)
+        pe_fb_info = pert_malloc(128);
+        pe_zero(pe_fb_info, 128);
+    }
+    var fa: i64 = 0;
+    if act != 0 {
+        fa = pert_malloc(32);
+        pe_zero(fa, 32);
+        pe_st(fa, pe_ld(act));
+        var m: i64 = pert_malloc(16);
+        pe_fb_sigset_in(pe_ld(act + 24), m);
+        // flags (int) at 8, the mask's 16 bytes at 12
+        pe_st(fa + 8, (pe_fb_saflags_in(pe_ld(act + 8)) & 0xFFFFFFFF) | (pe_ld(m) << 32));
+        pe_st(fa + 16, (pe_ld(m) >> 32) & 0xFFFFFFFF);
+        pert_free(m);
+    }
+    var fo: i64 = 0;
+    if oact != 0 {
+        fo = pert_malloc(32);
+        pe_zero(fo, 32);
+    }
+    var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_SIGACTION, pe_fb_sig_from_linux(sig), fa, fo, 0, 0, 0));
+    if fa != 0 {
+        pert_free(fa);
+    }
+    if fo != 0 {
+        if r == 0 {
+            pe_zero(oact, 32);
+            pe_st(oact, pe_ld(fo));
+            pe_st(oact + 8, pe_fb_saflags_out(pe_ld(fo + 8) & 0xFFFFFFFF));
+            var om: i64 = pert_malloc(16);
+            pe_st(om, ((pe_ld(fo + 8) >> 32) & 0xFFFFFFFF) | (pe_ld(fo + 16) << 32));
+            pe_st(om + 8, 0);
+            pe_st(oact + 24, pe_fb_sigset_out(om));
+            pert_free(om);
+        }
+        pert_free(fo);
+    }
+    return r;
+}
+
+/// rt_sigprocmask(how, set, oset): SIG_BLOCK/UNBLOCK/SETMASK are 0/1/2 on
+/// Linux, 1/2/3 here; the sets are 128 bits.
+fn pe_fb_sigprocmask(how: i64, set: i64, oset: i64) -> i64 {
+    var fs: i64 = 0;
+    if set != 0 {
+        fs = pert_malloc(16);
+        pe_fb_sigset_in(pe_ld(set), fs);
+    }
+    var fo: i64 = 0;
+    if oset != 0 {
+        fo = pert_malloc(16);
+        pe_zero(fo, 16);
+    }
+    var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_SIGPROCMASK, how + 1, fs, fo, 0, 0, 0));
+    if fs != 0 {
+        pert_free(fs);
+    }
+    if fo != 0 {
+        if r == 0 {
+            pe_st(oset, pe_fb_sigset_out(fo));
+        }
+        pert_free(fo);
+    }
+    return r;
+}
+
+/// sigaltstack: Linux stack_t { sp, flags int, size } <-> FreeBSD's { sp,
+/// size, flags int }; SS_DISABLE is 2 on Linux, 4 here.
+fn pe_fb_sigaltstack(ss: i64, old: i64) -> i64 {
+    var fs: i64 = 0;
+    if ss != 0 {
+        fs = pert_malloc(24);
+        pe_zero(fs, 24);
+        pe_st(fs, pe_ld(ss));
+        pe_st(fs + 8, pe_ld(ss + 16));
+        var lf: i64 = pe_ld(ss + 8) & 0xFFFFFFFF;
+        var ff: i64 = 0;
+        if (lf & 1) != 0 {
+            ff = ff | 1;
+        }
+        if (lf & 2) != 0 {
+            ff = ff | 4;
+        }
+        pe_st(fs + 16, ff);
+    }
+    var fo: i64 = 0;
+    if old != 0 {
+        fo = pert_malloc(24);
+        pe_zero(fo, 24);
+    }
+    var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_SIGALTSTACK, fs, fo, 0, 0, 0, 0));
+    if fs != 0 {
+        pert_free(fs);
+    }
+    if fo != 0 {
+        if r == 0 {
+            var of: i64 = pe_ld(fo + 16) & 0xFFFFFFFF;
+            var lof: i64 = 0;
+            if (of & 1) != 0 {
+                lof = lof | 1;
+            }
+            if (of & 4) != 0 {
+                lof = lof | 2;
+            }
+            pe_st(old, pe_ld(fo));
+            pe_st(old + 8, lof);
+            pe_st(old + 16, pe_ld(fo + 8));
+        }
+        pert_free(fo);
+    }
+    return r;
+}
+
+/// The signal handler's call into the shared runtime (nat_ir's
+/// nat_sig_handler on FreeBSD, ng_sig_fn): FreeBSD numbers and siginfo
+/// (si_code at 8, si_addr at 24) become Linux ones (si_addr at 16), in
+/// pe_fb_info. SIGPROF is a sample of the profiler (sys.fd, DB9) read from
+/// the FreeBSD ucontext; SIGUSR2 with the profiler on asks for its report.
+/// Allocates nothing.
+pub fn pe_fbsd_on_signal(sig: i64, info: i64, uc: i64) {
+    var lsig: i64 = pe_fb_sig_to_linux(sig);
+    if lsig == 27 && pe_prof_m != 0 {
+        pe_fb_prof_sample(uc);
+        return;
+    }
+    if lsig == 12 && pe_prof_m != 0 {
+        pe_prof_request();
+        return;
+    }
+    if pe_fb_info != 0 && info != 0 {
+        pe_zero(pe_fb_info, 128);
+        pe_st(pe_fb_info, lsig);
+        pe_st(pe_fb_info + 8, pe_ld(info + 8) & 0xFFFFFFFF);
+        pe_st(pe_fb_info + 16, pe_ld(info + 24));
+        pe_on_signal(lsig, pe_fb_info);
+        return;
+    }
+    pe_on_signal(lsig, info);
+}
+
+/// The interrupted pc, frame pointer, sp and link register of a FreeBSD
+/// ucontext: uc_sigmask (16 bytes), then mcontext_t. amd64: mc_onstack,
+/// rdi .. r15 (rbp the 10th word), trapno/fs/gs, addr, flags/es/ds, err,
+/// rip, cs, rflags, rsp; arm64: gp_x[30] (x29 the frame pointer), lr, sp,
+/// elr. One sample of the profiler (sys.fd pe_prof_tick_regs).
+fn pe_fb_prof_sample(uc: i64) {
+    if uc == 0 {
+        return;
+    }
+    if nat_arch() == 3 {
+        pe_prof_tick_regs(pe_ld(uc + 176), pe_ld(uc + 88), pe_ld(uc + 200), 0);
+        return;
+    }
+    pe_prof_tick_regs(pe_ld(uc + 272), pe_ld(uc + 248), pe_ld(uc + 264), pe_ld(uc + 256));
+}
+
+// ─── Memory ─────────────────────────────────────────────────────────────
+
+/// mmap: Linux flags -> FreeBSD's. SHARED 1, PRIVATE 2 and FIXED 0x10 are
+/// the same; ANONYMOUS 0x20 is MAP_ANON 0x1000 (with fd -1, which FreeBSD
+/// requires); FIXED_NOREPLACE 0x100000 is FIXED | MAP_EXCL 0x4000;
+/// NORESERVE, GROWSDOWN, STACK and POPULATE have no use here.
+fn pe_fb_mmap(addr: i64, len: i64, prot: i64, flags: i64, fd: i64, off: i64) -> i64 {
+    var ff: i64 = flags & 0x13;
+    var f_fd: i64 = fd;
+    var f_off: i64 = off;
+    if (flags & 0x20) != 0 {
+        ff = ff | 0x1000;
+        f_fd = 0 - 1;
+        f_off = 0;
+    }
+    if (flags & 0x100000) != 0 {
+        ff = ff | 0x10 | 0x4000;
+    }
+    return pe_fb_ret(nat_fbsd_sc(FB_MMAP, addr, len, prot, ff, f_fd, f_off));
+}
+
+/// madvise: NORMAL .. DONTNEED (0-4) are the same; Linux MADV_FREE (8) is
+/// FreeBSD's 5; anything else (MADV_GUARD_INSTALL, ...) is EINVAL, as a
+/// Linux kernel without it says (conc.fd falls back to mprotect).
+fn pe_fb_madvise(addr: i64, len: i64, advice: i64) -> i64 {
+    var fa: i64 = 0 - 1;
+    if advice >= 0 && advice <= 4 {
+        fa = advice;
+    }
+    if advice == 8 {
+        fa = 5;
+    }
+    if fa < 0 {
+        return 0 - 22;
+    }
+    return pe_fb(FB_MADVISE, addr, len, fa);
+}
+
+// ─── Files ──────────────────────────────────────────────────────────────
+
+/// Linux open flags -> FreeBSD's (the access mode, bits 0-1, is the same).
+/// Linux: CREAT 0x40, EXCL 0x80, NOCTTY 0x100, TRUNC 0x200, APPEND 0x400,
+/// NONBLOCK 0x800, DSYNC 0x1000, SYNC 0x101000, CLOEXEC 0x80000, PATH
+/// 0x200000; DIRECTORY / NOFOLLOW / DIRECT are 0x10000 / 0x20000 / 0x4000
+/// on x86-64 and 0x4000 / 0x8000 / 0x10000 on the generic ABI (AArch64).
+/// FreeBSD: NONBLOCK 0x4, APPEND 0x8, SYNC 0x80, NOFOLLOW 0x100, CREAT
+/// 0x200, TRUNC 0x400, EXCL 0x800, NOCTTY 0x8000, DIRECT 0x10000, DIRECTORY
+/// 0x20000, CLOEXEC 0x100000, PATH 0x400000, DSYNC 0x1000000.
+fn pe_fb_oflags(f: i64) -> i64 {
+    var m: i64 = f & 3;
+    if (f & 0x40) != 0 {
+        m = m | 0x200;
+    }
+    if (f & 0x80) != 0 {
+        m = m | 0x800;
+    }
+    if (f & 0x100) != 0 {
+        m = m | 0x8000;
+    }
+    if (f & 0x200) != 0 {
+        m = m | 0x400;
+    }
+    if (f & 0x400) != 0 {
+        m = m | 0x8;
+    }
+    if (f & 0x800) != 0 {
+        m = m | 0x4;
+    }
+    if (f & 0x101000) == 0x101000 {
+        m = m | 0x80;
+    } else if (f & 0x1000) != 0 {
+        m = m | 0x1000000;
+    }
+    var dir_bit: i64 = 0x4000;
+    var nofollow_bit: i64 = 0x8000;
+    var direct_bit: i64 = 0x10000;
+    if nat_arch() == 3 {
+        dir_bit = 0x10000;
+        nofollow_bit = 0x20000;
+        direct_bit = 0x4000;
+    }
+    if (f & dir_bit) != 0 {
+        m = m | 0x20000;
+    }
+    if (f & nofollow_bit) != 0 {
+        m = m | 0x100;
+    }
+    if (f & direct_bit) != 0 {
+        m = m | 0x10000;
+    }
+    if (f & 0x80000) != 0 {
+        m = m | 0x100000;
+    }
+    if (f & 0x200000) != 0 {
+        m = m | 0x400000;
+    }
+    return m;
+}
+
+/// FreeBSD status flags (F_GETFL) -> Linux's: NONBLOCK, APPEND, ASYNC
+/// (0x40 -> 0x2000), SYNC, DSYNC and the access mode.
+fn pe_fb_flflags_out(m: i64) -> i64 {
+    var f: i64 = m & 3;
+    if (m & 0x4) != 0 {
+        f = f | 0x800;
+    }
+    if (m & 0x8) != 0 {
+        f = f | 0x400;
+    }
+    if (m & 0x40) != 0 {
+        f = f | 0x2000;
+    }
+    if (m & 0x80) != 0 {
+        f = f | 0x101000;
+    }
+    if (m & 0x1000000) != 0 {
+        f = f | 0x1000;
+    }
+    return f;
+}
+
+fn pe_fb_flflags_in(f: i64) -> i64 {
+    var m: i64 = f & 3;
+    if (f & 0x800) != 0 {
+        m = m | 0x4;
+    }
+    if (f & 0x400) != 0 {
+        m = m | 0x8;
+    }
+    if (f & 0x2000) != 0 {
+        m = m | 0x40;
+    }
+    return m;
+}
+
+/// fcntl: F_DUPFD, F_GETFD, F_SETFD (FD_CLOEXEC 1) are the same; the
+/// status flags of F_GETFL/F_SETFL are translated; F_DUPFD_CLOEXEC is
+/// 1030 on Linux, 17 here.
+fn pe_fb_fcntl(fd: i64, cmd: i64, arg: i64) -> i64 {
+    if cmd == 0 || cmd == 1 || cmd == 2 {
+        return pe_fb(FB_FCNTL, fd, cmd, arg);
+    }
+    if cmd == 3 {
+        var r: i64 = pe_fb(FB_FCNTL, fd, 3, 0);
+        if r < 0 {
+            return r;
+        }
+        return pe_fb_flflags_out(r);
+    }
+    if cmd == 4 {
+        return pe_fb(FB_FCNTL, fd, 4, pe_fb_flflags_in(arg));
+    }
+    if cmd == 1030 {
+        return pe_fb(FB_FCNTL, fd, 17, arg);
+    }
+    return 0 - 22;
+}
+
+/// Linux AT_SYMLINK_NOFOLLOW 0x100, AT_REMOVEDIR 0x200, AT_SYMLINK_FOLLOW
+/// 0x400, AT_EMPTY_PATH 0x1000 -> FreeBSD 0x200, 0x800, 0x400, 0x4000.
+fn pe_fb_atflags(f: i64) -> i64 {
+    var m: i64 = 0;
+    if (f & 0x100) != 0 {
+        m = m | 0x200;
+    }
+    if (f & 0x200) != 0 {
+        m = m | 0x800;
+    }
+    if (f & 0x400) != 0 {
+        m = m | 0x400;
+    }
+    if (f & 0x1000) != 0 {
+        m = m | 0x4000;
+    }
+    return m;
+}
+
+/// The Linux struct stat at st from FreeBSD's at fb. FreeBSD (224 bytes):
+/// st_dev 0, st_ino 8, st_nlink 16, st_mode 24 (u16), st_uid 28, st_gid
+/// 32, st_rdev 40, st_atim 48, st_mtim 64, st_ctim 80, st_birthtim 96,
+/// st_size 112, st_blocks 120, st_blksize 128 (i32). Linux x86-64 (144):
+/// dev 0, ino 8, nlink 16, mode 24 (u32), uid 28, gid 32, rdev 40, size
+/// 48, blksize 56, blocks 64, atime 72, mtime 88, ctime 104. The generic
+/// layout (AArch64, 128): dev 0, ino 8, mode 16, nlink 20 (u32), uid 24,
+/// gid 28, rdev 32, size 48, blksize 56 (i32), blocks 64, then the times
+/// as on x86-64.
+fn pe_fb_stat_out(fb: i64, st: i64) {
+    var mode: i64 = pe_ld(fb + 24) & 0xFFFF;
+    var uid: i64 = pe_ld(fb + 28) & 0xFFFFFFFF;
+    var gid: i64 = pe_ld(fb + 32) & 0xFFFFFFFF;
+    var nlink: i64 = pe_ld(fb + 16);
+    var blksize: i64 = pe_ld(fb + 128) & 0xFFFFFFFF;
+    if nat_arch() == 3 {
+        pe_zero(st, 144);
+        pe_st(st + 16, nlink);
+        pe_st(st + 24, mode | (uid << 32));
+        pe_st(st + 32, gid);
+    } else {
+        pe_zero(st, 128);
+        pe_st(st + 16, mode | ((nlink & 0xFFFFFFFF) << 32));
+        pe_st(st + 24, uid | (gid << 32));
+    }
+    pe_st(st, pe_ld(fb));
+    pe_st(st + 8, pe_ld(fb + 8));
+    if nat_arch() == 3 {
+        pe_st(st + 40, pe_ld(fb + 40));
+    } else {
+        pe_st(st + 32, pe_ld(fb + 40));
+    }
+    pe_st(st + 48, pe_ld(fb + 112));
+    pe_st(st + 56, blksize);
+    pe_st(st + 64, pe_ld(fb + 120));
+    pe_st(st + 72, pe_ld(fb + 48));
+    pe_st(st + 80, pe_ld(fb + 56));
+    pe_st(st + 88, pe_ld(fb + 64));
+    pe_st(st + 96, pe_ld(fb + 72));
+    pe_st(st + 104, pe_ld(fb + 80));
+    pe_st(st + 112, pe_ld(fb + 88));
+}
+
+/// newfstatat(dirfd, path, st, flags) through FreeBSD's fstatat into a
+/// temporary, then Linux's layout at st.
+fn pe_fb_fstatat(dirfd: i64, path: i64, st: i64, flags: i64) -> i64 {
+    var fb: i64 = pert_malloc(256);
+    pe_zero(fb, 256);
+    var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_FSTATAT, dirfd, path, fb, pe_fb_atflags(flags), 0, 0));
+    if r == 0 {
+        pe_fb_stat_out(fb, st);
+    }
+    pert_free(fb);
+    return r;
+}
+
+fn pe_fb_fstat(fd: i64, st: i64) -> i64 {
+    var fb: i64 = pert_malloc(256);
+    pe_zero(fb, 256);
+    var r: i64 = pe_fb(FB_FSTAT, fd, fb, 0);
+    if r == 0 {
+        pe_fb_stat_out(fb, st);
+    }
+    pert_free(fb);
+    return r;
+}
+
+/// getdents64(fd, buf, count) through getdirentries: FreeBSD's struct
+/// dirent { d_fileno u64, d_off i64, d_reclen u16, d_type u8, pad, d_namlen
+/// u16, pad, d_name at 24 } becomes Linux's struct linux_dirent64 { ino
+/// u64, off i64, reclen u16, type u8, name at 19 }, each record 8-aligned.
+/// A Linux record is never longer than the FreeBSD one it comes from, so
+/// what was read fits in count.
+fn pe_fb_getdents(fd: i64, buf: i64, count: i64) -> i64 {
+    var tmp: i64 = pert_malloc(count);
+    var n: i64 = pe_fb_ret(nat_fbsd_sc(FB_GETDIRENTRIES, fd, tmp, count, 0, 0, 0));
+    if n <= 0 {
+        pert_free(tmp);
+        return n;
+    }
+    var used: i64 = 0;
+    var off: i64 = 0;
+    while off + 24 <= n {
+        var rec: i64 = tmp + off;
+        var reclen: i64 = pe_ldb(rec + 16) | (pe_ldb(rec + 17) << 8);
+        var namlen: i64 = pe_ldb(rec + 20) | (pe_ldb(rec + 21) << 8);
+        if reclen <= 0 {
+            off = n;
+        } else {
+            var rl: i64 = (19 + namlen + 1 + 7) & (0 - 8);
+            var o: i64 = buf + used;
+            pe_zero(o, rl);
+            pe_st(o, pe_ld(rec));
+            pe_st(o + 8, pe_ld(rec + 8));
+            pe_stb(o + 16, rl & 255);
+            pe_stb(o + 17, (rl >> 8) & 255);
+            pe_stb(o + 18, pe_ldb(rec + 18));
+            var k: i64 = 0;
+            while k < namlen {
+                pe_stb(o + 19 + k, pe_ldb(rec + 24 + k));
+                k = k + 1;
+            }
+            used = used + rl;
+            off = off + reclen;
+        }
+    }
+    pert_free(tmp);
+    return used;
+}
+
+// ─── Time ───────────────────────────────────────────────────────────────
+
+/// Linux clock ids -> FreeBSD's: REALTIME 0 -> 0, MONOTONIC 1 -> 4,
+/// PROCESS_CPUTIME 2 -> 15, THREAD_CPUTIME 3 -> 14, MONOTONIC_RAW 4 -> 4,
+/// REALTIME_COARSE 5 -> REALTIME_FAST 10, MONOTONIC_COARSE 6 ->
+/// MONOTONIC_FAST 12, BOOTTIME 7 -> 4 (FreeBSD's CLOCK_BOOTTIME is
+/// CLOCK_MONOTONIC), TAI 11 -> 16; -1 for any other.
+fn pe_fb_clock(c: i64) -> i64 {
+    if c == 0 {
+        return 0;
+    }
+    if c == 1 || c == 4 || c == 7 {
+        return 4;
+    }
+    if c == 2 {
+        return 15;
+    }
+    if c == 3 {
+        return 14;
+    }
+    if c == 5 {
+        return 10;
+    }
+    if c == 6 {
+        return 12;
+    }
+    if c == 11 {
+        return 16;
+    }
+    return 0 - 1;
+}
+
+// ─── Futexes: _umtx_op ──────────────────────────────────────────────────
+
+/// futex(addr, op, val, ts): WAIT (0, 9) sleeps while the 32-bit word at
+/// addr holds val (UMTX_OP_WAIT_UINT_PRIVATE, ts a relative timespec);
+/// WAKE (1, 10) wakes up to val waiters. Every futex of the runtime is a
+/// word of this process, so the private operations serve both kinds. A
+/// word that no longer holds val returns 0 (Linux says EAGAIN); the
+/// runtime's callers look at the word again either way.
+fn pe_fb_futex(addr: i64, op: i64, val: i64, ts: i64) -> i64 {
+    var cmd: i64 = op & 127;
+    if cmd == 0 || cmd == 9 {
+        if ts == 0 {
+            return pe_fb_ret(nat_fbsd_sc(FB_UMTX_OP, addr, FB_UMTX_WAIT_UINT_PRIVATE, val & 0xFFFFFFFF, 0, 0, 0));
+        }
+        return pe_fb_ret(nat_fbsd_sc(FB_UMTX_OP, addr, FB_UMTX_WAIT_UINT_PRIVATE, val & 0xFFFFFFFF, 16, ts, 0));
+    }
+    if cmd == 1 || cmd == 10 {
+        var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_UMTX_OP, addr, FB_UMTX_WAKE_PRIVATE, val, 0, 0, 0));
+        if r < 0 {
+            return r;
+        }
+        return 0;
+    }
+    return FB_ENOSYS_LINUX;
+}
+
+// ─── Processes ──────────────────────────────────────────────────────────
+
+/// wait4: the options WNOHANG 1 and WUNTRACED 2 are the same, WCONTINUED is
+/// 8 on Linux and 4 here; the status's signal numbers are FreeBSD's
+/// (exited: code << 8; signaled: the signal, 0x80 for a core; stopped:
+/// signal << 8 | 0x7f).
+fn pe_fb_wait4(pid: i64, status: i64, options: i64, ru: i64) -> i64 {
+    var fo: i64 = options & 3;
+    if (options & 8) != 0 {
+        fo = fo | 4;
+    }
+    var st: i64 = pert_malloc(8);
+    pe_st(st, 0);
+    var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_WAIT4, pid, st, fo, ru, 0, 0));
+    if r > 0 && status != 0 {
+        var s: i64 = pe_ld(st) & 0xFFFFFFFF;
+        var low: i64 = s & 0x7f;
+        var ls: i64 = s;
+        if low == 0x7f {
+            ls = (pe_fb_sig_to_linux((s >> 8) & 0xff) << 8) | 0x7f;
+        } else if low != 0 {
+            ls = (s & 0x80) | pe_fb_sig_to_linux(low);
+        }
+        // the status is an int: its word's upper half is left as it was
+        var cur: i64 = pe_ld(status);
+        pe_st(status, (cur & (0 - 4294967296)) | (ls & 0xFFFFFFFF));
+    }
+    pert_free(st);
+    return r;
+}
+
+/// The thread id (Linux gettid): thr_self(&id).
+fn pe_fb_gettid() -> i64 {
+    var p: i64 = pert_malloc(8);
+    pe_st(p, 0);
+    var r: i64 = pe_fb(FB_THR_SELF, p, 0, 0);
+    var id: i64 = pe_ld(p);
+    pert_free(p);
+    if r < 0 {
+        return r;
+    }
+    return id;
+}
+
+/// prlimit64(pid, resource, new, old) of this process: getrlimit /
+/// setrlimit. Linux's NPROC 6, NOFILE 7, MEMLOCK 8, AS 9 are FreeBSD's 7,
+/// 8, 6, 10 (0-5 are the same); RLIM_INFINITY is all ones on Linux,
+/// 2^63 - 1 here.
+fn pe_fb_prlimit(res: i64, nlim: i64, olim: i64) -> i64 {
+    var fr: i64 = 0 - 1;
+    if res >= 0 && res <= 5 {
+        fr = res;
+    }
+    if res == 6 {
+        fr = 7;
+    }
+    if res == 7 {
+        fr = 8;
+    }
+    if res == 8 {
+        fr = 6;
+    }
+    if res == 9 {
+        fr = 10;
+    }
+    if fr < 0 {
+        return 0 - 22;
+    }
+    var inf: i64 = 9223372036854775807;
+    if olim != 0 {
+        var r: i64 = pe_fb(FB_GETRLIMIT, fr, olim, 0);
+        if r < 0 {
+            return r;
+        }
+        if pe_ld(olim) == inf {
+            pe_st(olim, 0 - 1);
+        }
+        if pe_ld(olim + 8) == inf {
+            pe_st(olim + 8, 0 - 1);
+        }
+    }
+    if nlim != 0 {
+        var t: i64 = pert_malloc(16);
+        pe_st(t, pe_ld(nlim));
+        pe_st(t + 8, pe_ld(nlim + 8));
+        if pe_ld(t) == 0 - 1 {
+            pe_st(t, inf);
+        }
+        if pe_ld(t + 8) == 0 - 1 {
+            pe_st(t + 8, inf);
+        }
+        var r2: i64 = pe_fb(FB_SETRLIMIT, fr, t, 0);
+        pert_free(t);
+        return r2;
+    }
+    return 0;
+}
+
+/// A sysctl value of up to 8 bytes by name (__sysctlbyname), 0 when there
+/// is none.
+fn pe_fb_sysctl_word(name: i64) -> i64 {
+    var out: i64 = pert_malloc(16);
+    pe_st(out, 0);
+    pe_st(out + 8, 8);
+    var len: i64 = 0;
+    while pe_ldb(name + len) != 0 {
+        len = len + 1;
+    }
+    var r: i64 = nat_fbsd_sc(FB_SYSCTLBYNAME, name, len, out, out + 8, 0, 0);
+    var v: i64 = pe_ld(out);
+    // a 4-byte value (an int): its upper half is not the value's
+    if pe_ld(out + 8) == 4 {
+        v = v & 0xFFFFFFFF;
+    }
+    pert_free(out);
+    if r < 0 {
+        return 0;
+    }
+    return v;
+}
+
+/// sysinfo(si): uptime, total and free memory (unit 1 byte), from sysctl
+/// (hw.physmem, vm.stats.vm.v_free_count, hw.pagesize) and CLOCK_UPTIME.
+fn pe_fb_sysinfo(si: i64) -> i64 {
+    pe_zero(si, 112);
+    var ts: i64 = pert_malloc(16);
+    pe_zero(ts, 16);
+    if nat_fbsd_sc(FB_CLOCK_GETTIME, 5, ts, 0, 0, 0, 0) == 0 {
+        pe_st(si, pe_ld(ts));
+    }
+    pert_free(ts);
+    var page: i64 = pe_fb_sysctl_word("hw.pagesize" as i64);
+    if page <= 0 {
+        page = 4096;
+    }
+    pe_st(si + 32, pe_fb_sysctl_word("hw.physmem" as i64));
+    pe_st(si + 40, pe_fb_sysctl_word("vm.stats.vm.v_free_count" as i64) * page);
+    pe_st(si + 104, 1);
+    return 0;
+}
+
+/// ppoll(fds, n, ts, sigmask): struct pollfd and the POLL* bits are the
+/// same; the mask is 128 bits.
+fn pe_fb_ppoll(fds: i64, n: i64, ts: i64, mask: i64) -> i64 {
+    if mask == 0 {
+        return pe_fb(FB_PPOLL, fds, n, ts);
+    }
+    var fm: i64 = pert_malloc(16);
+    pe_fb_sigset_in(pe_ld(mask), fm);
+    var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_PPOLL, fds, n, ts, fm, 0, 0));
+    pert_free(fm);
+    return r;
+}
+
+/// sched_getaffinity(pid, size, mask) of this process:
+/// cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1, size, mask); the
+/// bytes written (size), as Linux returns them.
+fn pe_fb_affinity(size: i64, mask: i64) -> i64 {
+    var r: i64 = pe_fb_ret(nat_fbsd_sc(FB_CPUSET_GETAFFINITY, 3, 2, 0 - 1, size, mask, 0));
+    if r < 0 {
+        return r;
+    }
+    return size;
+}
+
+// ─── The system call ────────────────────────────────────────────────────
+
+/// nat_syscall on FreeBSD (nat_ir.fd forwards it here): Linux system call
+/// n (generic numbering) with Linux's arguments and structures, done with
+/// FreeBSD's; the result as Linux gives it (-errno on failure, Linux's
+/// numbers). An unknown call is -ENOSYS.
+pub fn pe_fbsd_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if n == 63 {
+        return pe_fb(FB_READ, a, b, c);
+    }  // read
+    if n == 64 {
+        return pe_fb(FB_WRITE, a, b, c);
+    }  // write
+    if n == 56 {
+        return pe_fb_ret(nat_fbsd_sc(FB_OPENAT, a, b, pe_fb_oflags(c), d, 0, 0));
+    }  // openat (AT_FDCWD is -100 on both)
+    if n == 57 {
+        return pe_fb(FB_CLOSE, a, 0, 0);
+    }  // close
+    if n == 62 {
+        return pe_fb(FB_LSEEK, a, b, c);
+    }  // lseek
+    if n == 79 {
+        return pe_fb_fstatat(a, b, c, d);
+    }  // newfstatat
+    if n == 80 {
+        return pe_fb_fstat(a, b);
+    }  // fstat
+    if n == 61 {
+        return pe_fb_getdents(a, b, c);
+    }  // getdents64
+    if n == 35 {
+        return pe_fb(FB_UNLINKAT, a, b, pe_fb_atflags(c));
+    }  // unlinkat
+    if n == 34 {
+        return pe_fb(FB_MKDIRAT, a, b, c);
+    }  // mkdirat
+    if n == 276 || n == 38 {  // renameat2 / renameat
+        if n == 276 && e != 0 {
+            return 0 - 22;
+        }
+        return pe_fb_ret(nat_fbsd_sc(FB_RENAMEAT, a, b, c, d, 0, 0));
+    }
+    if n == 25 {
+        return pe_fb_fcntl(a, b, c);
+    }  // fcntl
+    if n == 222 {
+        return pe_fb_mmap(a, b, c, d, e, f);
+    }  // mmap
+    if n == 215 {
+        return pe_fb(FB_MUNMAP, a, b, 0);
+    }  // munmap
+    if n == 226 {
+        return pe_fb(FB_MPROTECT, a, b, c);
+    }  // mprotect (PROT_* are the same)
+    if n == 233 {
+        return pe_fb_madvise(a, b, c);
+    }  // madvise
+    if n == 113 {  // clock_gettime
+        var clk: i64 = pe_fb_clock(a);
+        if clk < 0 {
+            return 0 - 22;
+        }
+        return pe_fb(FB_CLOCK_GETTIME, clk, b, 0);
+    }
+    if n == 101 {
+        return pe_fb(FB_NANOSLEEP, a, b, 0);
+    }  // nanosleep (-EINTR: the rest in b)
+    if n == 124 {
+        return pe_fb(FB_SCHED_YIELD, 0, 0, 0);
+    }  // sched_yield
+    if n == 123 {
+        return pe_fb_affinity(b, c);
+    }  // sched_getaffinity
+    if n == 172 {
+        return pe_fb(FB_GETPID, 0, 0, 0);
+    }  // getpid
+    if n == 173 {
+        return pe_fb(FB_GETPPID, 0, 0, 0);
+    }  // getppid
+    if n == 174 {
+        return pe_fb(FB_GETUID, 0, 0, 0);
+    }  // getuid
+    if n == 175 {
+        return pe_fb(FB_GETEUID, 0, 0, 0);
+    }  // geteuid
+    if n == 176 {
+        return pe_fb(FB_GETGID, 0, 0, 0);
+    }  // getgid
+    if n == 177 {
+        return pe_fb(FB_GETEGID, 0, 0, 0);
+    }  // getegid
+    if n == 178 {
+        return pe_fb_gettid();
+    }  // gettid
+    if n == 278 {
+        return pe_fb(FB_GETRANDOM, a, b, c);
+    }  // getrandom (GRND_NONBLOCK 1, GRND_RANDOM 2 as Linux)
+    if n == 93 || n == 94 {
+        // exit / exit_group: no thread but the first runs here (XT46), so
+        // either ends the process
+        nat_fbsd_sc(FB_EXIT, a, 0, 0, 0, 0, 0);
+        return 0;
+    }
+    if n == 98 {
+        return pe_fb_futex(a, b, c, d);
+    }  // futex
+    if n == 134 {
+        return pe_fb_sigaction(a, b, c);
+    }  // rt_sigaction
+    if n == 135 {
+        return pe_fb_sigprocmask(a, b, c);
+    }  // rt_sigprocmask
+    if n == 132 {
+        return pe_fb_sigaltstack(a, b);
+    }  // sigaltstack
+    if n == 103 {
+        return pe_fb(FB_SETITIMER, a, b, c);
+    }  // setitimer (ITIMER_PROF 2, struct itimerval: as Linux)
+    if n == 129 {
+        return pe_fb(FB_KILL, a, pe_fb_sig_from_linux(b), 0);
+    }  // kill
+    if n == 131 {
+        return pe_fb(FB_THR_KILL2, a, b, pe_fb_sig_from_linux(c));
+    }  // tgkill (a thread id of thr_self: pe_fb_gettid)
+    if n == 220 {  // clone
+        // clone(SIGCHLD, 0, ...) is fork (sys.fd process spawn); a thread's
+        // clone is nat_clone_thread's (XT46)
+        if (a & 0xFFFFFF00) == 0 && b == 0 {
+            return pe_fb(FB_FORK, 0, 0, 0);
+        }
+        return FB_ENOSYS_LINUX;
+    }
+    if n == 221 {
+        return pe_fb(FB_EXECVE, a, b, c);
+    }  // execve
+    if n == 260 {
+        return pe_fb_wait4(a, b, c, d);
+    }  // wait4
+    if n == 261 {  // prlimit64 (of this process)
+        if a != 0 && a != pe_fb(FB_GETPID, 0, 0, 0) {
+            return 0 - 1;
+        }
+        return pe_fb_prlimit(b, c, d);
+    }
+    if n == 179 {
+        return pe_fb_sysinfo(a);
+    }  // sysinfo
+    if n == 73 {
+        return pe_fb_ppoll(a, b, c, d);
+    }  // ppoll
+    // sockets, epoll and eventfd (XT47), sendfile / copy_file_range (the
+    // runtime copies by itself then), anything else
+    return FB_ENOSYS_LINUX;
+}

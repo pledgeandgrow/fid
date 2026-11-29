@@ -1,0 +1,64 @@
+// AI39: beam search on a toy Markov model (the logits of the next token
+// given the last one, tests/ml/oracle/sampling_beam.json): the best
+// hypothesis and its score equal the Python implementation's.
+use ml_oracle;
+use json;
+use sampling;
+
+fn f64s(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn row(table: &Vec<f64>, v: i64, tok: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var j: i64 = 0;
+    while j < v {
+        out.push(table.get(tok * v + j));
+        j = j + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("sampling_beam");
+    val d: JsonDoc = mlo_open(&mut r, "sampling_beam");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val v: i64 = mlo_int_of(&d, jd_get(&d, c, "vocab"));
+        val table: Vec<f64> = f64s(&d, jd_get(&d, c, "table"));
+        val prompt: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "prompt"));
+        var b: BeamSearch = beam_new(mlo_int_of(&d, jd_get(&d, c, "num_beams")), mlo_int_of(&d, jd_get(&d, c, "eos")), mlo_int_of(&d, jd_get(&d, c, "max_new")), mlo_f64_of(&d, jd_get(&d, c, "length_penalty")), &prompt);
+        var guard: i64 = 0;
+        while !b.done && guard < 100 {
+            var lp: Vec<f64> = Vec::new();
+            var i: i64 = 0;
+            while i < beam_live_count(&b) {
+                val toks: Vec<i64> = beam_live_tokens(&b, i);
+                val ls: Vec<f64> = sampling_log_softmax(&row(&table, v, toks.get(toks.len() - 1)));
+                var j: i64 = 0;
+                while j < v {
+                    lp.push(ls.get(j));
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            beam_step(&mut b, &lp, v);
+            guard = guard + 1;
+        }
+        mlo_check_ints(&mut r, id + "/tokens", beam_best(&b), mlo_int_list(&d, jd_get(&d, c, "want_tokens")));
+        val t: MlTol = mlo_tol(&d, c);
+        mlo_check_bits(&mut r, id + "/score", beam_best_score(&b), mlo_bits_of(&d, jd_get(&d, c, "want_score")), &t);
+        ci = ci + 1;
+    }
+    return mlo_finish(&r);
+}

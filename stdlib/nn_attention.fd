@@ -1,0 +1,967 @@
+// Fides attention (aiml-roadmap AI82)
+//
+// Scaled dot-product attention (torch.nn.functional.
+// scaled_dot_product_attention) with its backward, the masks (boolean,
+// additive, causal, padding), and two modules over it:
+// MultiheadAttention (torch.nn.MultiheadAttention, batch_first, the packed
+// in_proj_weight of torch's state dict) for self- and cross-attention, and
+// GroupedQueryAttention (q/k/v/o projections as Llama names them, fewer
+// key/value heads than query heads).
+//
+// Conventions (nn_module.fd): an NdVec is a shape and f64 data.
+//   q [..., L, E], k [..., S, E], v [..., S, Ev] -> [..., L, Ev]; the
+//   leading axes of q, k and v are the same, except that with enable_gqa
+//   the head axis (-3) of k and v may divide q's (query head h reads key
+//   head h / (Hq / Hk), torch's repeat_interleave).
+// Masks, as sdpa takes them: an AttnMask is none, boolean (a nonzero
+// value: the pair takes part; zero: it does not) or additive (added to
+// the scores), of any shape that broadcasts to [..., L, S]. is_causal
+// keeps j <= i (torch's top-left alignment, `ones(L, S).tril()`). A row
+// that no key may attend gives zeros, as torch's sdpa does (its safe
+// softmax), and no gradient.
+// MultiheadAttention takes torch.nn.MultiheadAttention's masks: in its
+// key_padding_mask and boolean attn_mask a nonzero value is a position
+// that is NOT attended (the opposite of sdpa's boolean mask);
+// mha_bool_to_sdpa converts.
+//
+// Not here: dropout inside attention (dropout_p), the fused kernels of
+// AI21 (the computation is the direct one, in f64), add_bias_kv,
+// add_zero_attn, kdim/vdim different from embed_dim.
+
+module nn_attention;
+use math;
+use nn_init;
+use nn_module;
+use nn_layers;
+
+// ─── Masks ───
+
+pub const MASK_NONE: i64 = 0;
+pub const MASK_BOOL: i64 = 1;
+pub const MASK_ADD: i64 = 2;
+
+/// An attention mask: MASK_NONE, MASK_BOOL (nonzero: attend) or MASK_ADD
+/// (added to the scores, -inf: never), broadcast to [..., L, S].
+pub struct AttnMask {
+    pub kind: i64,
+    pub shape: Vec<i64>,
+    pub data: Vec<f64>,
+}
+
+/// No mask.
+pub fn mask_none() -> AttnMask {
+    return AttnMask {
+        kind: MASK_NONE, shape: Vec::new(), data: Vec::new()
+    };
+}
+
+/// A boolean mask (nonzero: attend), sdpa's convention.
+pub fn mask_bool(shape: Vec<i64>, data: Vec<f64>) -> AttnMask {
+    if nn_numel(&shape) != data.len() {
+        panic("attention: the mask's values do not fill its shape " + nn_shape_text(&shape));
+    }
+    return AttnMask {
+        kind: MASK_BOOL, shape: shape, data: data
+    };
+}
+
+/// An additive mask (a float attn_mask).
+pub fn mask_additive(shape: Vec<i64>, data: Vec<f64>) -> AttnMask {
+    if nn_numel(&shape) != data.len() {
+        panic("attention: the mask's values do not fill its shape " + nn_shape_text(&shape));
+    }
+    return AttnMask {
+        kind: MASK_ADD, shape: shape, data: data
+    };
+}
+
+/// The causal mask [L, S], boolean: query i attends keys j <= i (torch's
+/// is_causal, aligned top left).
+pub fn mask_causal(l: i64, s: i64) -> AttnMask {
+    var d: Vec<f64> = Vec::filled(l * s, 0.0);
+    var i: i64 = 0;
+    while i < l {
+        var j: i64 = 0;
+        while j < s && j <= i {
+            d.set(i * s + j, 1.0);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return mask_bool(nn_shape2(l, s), d);
+}
+
+/// The causal mask aligned bottom right [L, S]: query i attends keys
+/// j <= i + S - L (the last L of S positions, as with a key/value cache;
+/// torch's causal_lower_right).
+pub fn mask_causal_lower_right(l: i64, s: i64) -> AttnMask {
+    var d: Vec<f64> = Vec::filled(l * s, 0.0);
+    var i: i64 = 0;
+    while i < l {
+        var j: i64 = 0;
+        while j < s && j <= i + s - l {
+            d.set(i * s + j, 1.0);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return mask_bool(nn_shape2(l, s), d);
+}
+
+/// A padding mask from each batch's number of real keys: [N, 1, 1, S]
+/// boolean, key j of batch n attended when j < lengths[n] (broadcasts over
+/// the heads and the queries of [N, H, L, S]).
+pub fn mask_padding(lengths: &Vec<i64>, s: i64) -> AttnMask {
+    val n: i64 = lengths.len();
+    var d: Vec<f64> = Vec::filled(n * s, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        var j: i64 = 0;
+        while j < s && j < lengths.get(b) {
+            d.set(b * s + j, 1.0);
+            j = j + 1;
+        }
+        b = b + 1;
+    }
+    return mask_bool(nn_shape4(n, 1, 1, s), d);
+}
+
+// The broadcast strides of `shape` right-aligned in `out` (0 on axes of size 1 or missing).
+fn na_bstrides(shape: &Vec<i64>, out: &Vec<i64>) -> Vec<i64> {
+    val r: i64 = out.len();
+    val m: i64 = shape.len();
+    if m > r {
+        panic("attention: the mask " + nn_shape_text(shape) + " has more axes than " + nn_shape_text(out));
+    }
+    var st: Vec<i64> = Vec::filled(r, 0);
+    var stride: i64 = 1;
+    var a: i64 = m - 1;
+    while a >= 0 {
+        val oa: i64 = r - m + a;
+        val d: i64 = shape.get(a);
+        if d != 1 && d != out.get(oa) {
+            panic("attention: the mask " + nn_shape_text(shape) + " does not broadcast to " + nn_shape_text(out));
+        }
+        if d != 1 {
+            st.set(oa, stride);
+        }
+        stride = stride * d;
+        a = a - 1;
+    }
+    return st;
+}
+
+// For each flat index of `out`, the flat index of the mask (broadcast).
+fn na_bindex(shape: &Vec<i64>, out: &Vec<i64>) -> Vec<i64> {
+    val st: Vec<i64> = na_bstrides(shape, out);
+    val n: i64 = nn_numel(out);
+    val r: i64 = out.len();
+    var idx: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        var rem: i64 = i;
+        var k: i64 = 0;
+        var a: i64 = r - 1;
+        while a >= 0 {
+            val d: i64 = out.get(a);
+            k = k + (rem % d) * st.get(a);
+            rem = rem / d;
+            a = a - 1;
+        }
+        idx.set(i, k);
+        i = i + 1;
+    }
+    return idx;
+}
+
+/// The mask as an additive one of the full shape `out` ([..., L, S]):
+/// 0 where attended, -inf where not (boolean), the values (additive).
+pub fn mask_expand(m: &AttnMask, out: &Vec<i64>) -> Vec<f64> {
+    val n: i64 = nn_numel(out);
+    if m.kind == MASK_NONE {
+        return Vec::filled(n, 0.0);
+    }
+    val idx: Vec<i64> = na_bindex(&m.shape, out);
+    val ninf: f64 = na_neg_inf();
+    var d: Vec<f64> = Vec::filled(n, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        val v: f64 = m.data.get(idx.get(i));
+        if m.kind == MASK_BOOL {
+            if v == 0.0 {
+                d.set(i, ninf);
+            }
+        } else {
+            d.set(i, v);
+        }
+        i = i + 1;
+    }
+    return d;
+}
+
+/// Two masks as one additive mask of shape `out` (the sum: a pair is
+/// attended only where both attend).
+pub fn mask_combine(a: &AttnMask, b: &AttnMask, out: &Vec<i64>) -> AttnMask {
+    val x: Vec<f64> = mask_expand(a, out);
+    val y: Vec<f64> = mask_expand(b, out);
+    var d: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var i: i64 = 0;
+    while i < x.len() {
+        d.set(i, x.get(i) + y.get(i));
+        i = i + 1;
+    }
+    return mask_additive(out.clone(), d);
+}
+
+/// torch.nn.MultiheadAttention's boolean mask (nonzero: NOT attended) as
+/// sdpa's (nonzero: attended).
+pub fn mha_bool_to_sdpa(m: &AttnMask) -> AttnMask {
+    if m.kind != MASK_BOOL {
+        return AttnMask {
+            kind: m.kind, shape: m.shape.clone(), data: m.data.clone()
+        };
+    }
+    var d: Vec<f64> = Vec::filled(m.data.len(), 0.0);
+    var i: i64 = 0;
+    while i < d.len() {
+        if m.data.get(i) == 0.0 {
+            d.set(i, 1.0);
+        }
+        i = i + 1;
+    }
+    return mask_bool(m.shape.clone(), d);
+}
+
+@wrapping
+fn na_neg_inf() -> f64 {
+    return p_f64_from_bits(0 - 4503599627370496);
+}
+
+fn na_exp(x: f64) -> f64 {
+    return math_exp(x);
+}
+
+// ─── Scaled dot-product attention ───
+
+/// The output of sdpa and the attention weights (the softmax, [..., L, S]).
+pub struct AttnOut {
+    pub out: NdVec,
+    pub weights: NdVec,
+}
+
+/// The gradients of sdpa's inputs.
+pub struct AttnGrads {
+    pub dq: NdVec,
+    pub dk: NdVec,
+    pub dv: NdVec,
+}
+
+// The sizes of an attention: q as bq rows of [L, E], k/v as bk of [S, E] / [S, Ev].
+struct NaDims {
+    bq: i64,
+    bk: i64,
+    l: i64,
+    s: i64,
+    e: i64,
+    ev: i64,
+    // q batch b reads kv batch (b / hq) * hk + (b % hq) / (hq / hk)
+    hq: i64,
+    hk: i64,
+    scale: f64,
+}
+
+fn na_dims(q: &NdVec, k: &NdVec, v: &NdVec, scale: f64, enable_gqa: bool) -> NaDims {
+    val r: i64 = q.shape.len();
+    if r < 2 || k.shape.len() != r || v.shape.len() != r {
+        panic("sdpa: q, k and v must have the same number of axes, 2 or more");
+    }
+    val l: i64 = q.shape.get(r - 2);
+    val e: i64 = q.shape.get(r - 1);
+    val s: i64 = k.shape.get(r - 2);
+    val ev: i64 = v.shape.get(r - 1);
+    if k.shape.get(r - 1) != e {
+        panic("sdpa: q and k must have the same last axis");
+    }
+    if v.shape.get(r - 2) != s {
+        panic("sdpa: k and v must have the same number of keys");
+    }
+    var hq: i64 = 1;
+    var hk: i64 = 1;
+    if r >= 3 {
+        hq = q.shape.get(r - 3);
+        hk = k.shape.get(r - 3);
+        if v.shape.get(r - 3) != hk {
+            panic("sdpa: k and v must have the same number of heads");
+        }
+    }
+    var a: i64 = 0;
+    while a < r - 3 {
+        if q.shape.get(a) != k.shape.get(a) || q.shape.get(a) != v.shape.get(a) {
+            panic("sdpa: the batch axes of q, k and v differ");
+        }
+        a = a + 1;
+    }
+    if hq != hk {
+        if !enable_gqa || hk == 0 || hq % hk != 0 {
+            panic("sdpa: q has " + int_to_str(hq) + " heads and k " + int_to_str(hk) + " (grouped-query attention needs enable_gqa and a divisor)");
+        }
+    }
+    var sc: f64 = scale;
+    if sc <= 0.0 {
+        sc = 1.0 / math_sqrt(e as f64);
+    }
+    return NaDims {
+        bq: q.data.len() / (l * e), bk: k.data.len() / (s * e), l: l, s: s, e: e, ev: ev, hq: hq, hk: hk, scale: sc
+    };
+}
+
+fn na_kv_batch(dm: &NaDims, b: i64) -> i64 {
+    return (b / dm.hq) * dm.hk + (b % dm.hq) / (dm.hq / dm.hk);
+}
+
+fn na_score_shape(q: &NdVec, s: i64) -> Vec<i64> {
+    var sh: Vec<i64> = q.shape.clone();
+    sh.set(sh.len() - 1, s);
+    return sh;
+}
+
+// The attention weights P [bq, L, S] (zeros on a row nothing may attend).
+fn na_probs(q: &NdVec, k: &NdVec, dm: &NaDims, mask: &AttnMask, is_causal: bool) -> Vec<f64> {
+    val sshape: Vec<i64> = na_score_shape(q, dm.s);
+    val add: Vec<f64> = mask_expand(mask, &sshape);
+    val ninf: f64 = na_neg_inf();
+    val l: i64 = dm.l;
+    val s: i64 = dm.s;
+    val e: i64 = dm.e;
+    var p: Vec<f64> = Vec::filled(dm.bq * l * s, 0.0);
+    var row: Vec<f64> = Vec::filled(s, 0.0);
+    var b: i64 = 0;
+    while b < dm.bq {
+        val kb: i64 = na_kv_batch(dm, b);
+        var i: i64 = 0;
+        while i < l {
+            var mx: f64 = ninf;
+            var j: i64 = 0;
+            while j < s {
+                var sc: f64 = ninf;
+                if !is_causal || j <= i {
+                    var dot: f64 = 0.0;
+                    var c: i64 = 0;
+                    while c < e {
+                        dot = dot + q.data.get((b * l + i) * e + c) * k.data.get((kb * s + j) * e + c);
+                        c = c + 1;
+                    }
+                    sc = dot * dm.scale + add.get((b * l + i) * s + j);
+                }
+                row.set(j, sc);
+                if sc > mx {
+                    mx = sc;
+                }
+                j = j + 1;
+            }
+            if mx > ninf {
+                var z: f64 = 0.0;
+                j = 0;
+                while j < s {
+                    val sc: f64 = row.get(j);
+                    var w: f64 = 0.0;
+                    if sc > ninf {
+                        w = na_exp(sc - mx);
+                    }
+                    row.set(j, w);
+                    z = z + w;
+                    j = j + 1;
+                }
+                j = 0;
+                while j < s {
+                    p.set((b * l + i) * s + j, row.get(j) / z);
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    return p;
+}
+
+/// torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask,
+/// dropout_p=0, is_causal, scale (<= 0: 1/sqrt(E)), enable_gqa), and the
+/// attention weights.
+pub fn sdpa_full(q: &NdVec, k: &NdVec, v: &NdVec, mask: &AttnMask, is_causal: bool, scale: f64, enable_gqa: bool) -> AttnOut {
+    val dm: NaDims = na_dims(q, k, v, scale, enable_gqa);
+    val p: Vec<f64> = na_probs(q, k, &dm, mask, is_causal);
+    val l: i64 = dm.l;
+    val s: i64 = dm.s;
+    val ev: i64 = dm.ev;
+    var o: Vec<f64> = Vec::filled(dm.bq * l * ev, 0.0);
+    var b: i64 = 0;
+    while b < dm.bq {
+        val kb: i64 = na_kv_batch(&dm, b);
+        var i: i64 = 0;
+        while i < l {
+            var c: i64 = 0;
+            while c < ev {
+                var acc: f64 = 0.0;
+                var j: i64 = 0;
+                while j < s {
+                    acc = acc + p.get((b * l + i) * s + j) * v.data.get((kb * s + j) * ev + c);
+                    j = j + 1;
+                }
+                o.set((b * l + i) * ev + c, acc);
+                c = c + 1;
+            }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    var oshape: Vec<i64> = q.shape.clone();
+    oshape.set(oshape.len() - 1, ev);
+    return AttnOut {
+        out: NdVec {
+            shape: oshape, data: o
+        }, weights: NdVec {
+            shape: na_score_shape(q, s), data: p
+        }
+    };
+}
+
+/// scaled_dot_product_attention: the output [..., L, Ev].
+pub fn sdpa(q: &NdVec, k: &NdVec, v: &NdVec, mask: &AttnMask, is_causal: bool, scale: f64, enable_gqa: bool) -> NdVec {
+    return sdpa_full(q, k, v, mask, is_causal, scale, enable_gqa).out;
+}
+
+/// The gradients of q, k and v given the gradient `go` of sdpa's output
+/// (the same arguments as the forward call).
+pub fn sdpa_backward(q: &NdVec, k: &NdVec, v: &NdVec, mask: &AttnMask, is_causal: bool, scale: f64, enable_gqa: bool, go: &NdVec) -> AttnGrads {
+    val dm: NaDims = na_dims(q, k, v, scale, enable_gqa);
+    val p: Vec<f64> = na_probs(q, k, &dm, mask, is_causal);
+    val l: i64 = dm.l;
+    val s: i64 = dm.s;
+    val e: i64 = dm.e;
+    val ev: i64 = dm.ev;
+    if go.data.len() != dm.bq * l * ev {
+        panic("sdpa_backward: the gradient has " + int_to_str(go.data.len()) + " values, the output " + int_to_str(dm.bq * l * ev));
+    }
+    var dq: Vec<f64> = Vec::filled(q.data.len(), 0.0);
+    var dk: Vec<f64> = Vec::filled(k.data.len(), 0.0);
+    var dv: Vec<f64> = Vec::filled(v.data.len(), 0.0);
+    var dp: Vec<f64> = Vec::filled(s, 0.0);
+    var b: i64 = 0;
+    while b < dm.bq {
+        val kb: i64 = na_kv_batch(&dm, b);
+        var i: i64 = 0;
+        while i < l {
+            val pr: i64 = (b * l + i) * s;
+            // dP = dO V^T, dV += P^T dO
+            var dot: f64 = 0.0;
+            var j: i64 = 0;
+            while j < s {
+                var acc: f64 = 0.0;
+                val pij: f64 = p.get(pr + j);
+                var c: i64 = 0;
+                while c < ev {
+                    val g: f64 = go.data.get((b * l + i) * ev + c);
+                    acc = acc + g * v.data.get((kb * s + j) * ev + c);
+                    val vk: i64 = (kb * s + j) * ev + c;
+                    dv.set(vk, dv.get(vk) + pij * g);
+                    c = c + 1;
+                }
+                dp.set(j, acc);
+                dot = dot + acc * pij;
+                j = j + 1;
+            }
+            // dS = P (dP - sum(dP P)); dQ += scale dS K; dK += scale dS^T Q
+            j = 0;
+            while j < s {
+                val ds: f64 = p.get(pr + j) * (dp.get(j) - dot) * dm.scale;
+                if ds != 0.0 {
+                    var c: i64 = 0;
+                    while c < e {
+                        val qk: i64 = (b * l + i) * e + c;
+                        val kk: i64 = (kb * s + j) * e + c;
+                        dq.set(qk, dq.get(qk) + ds * k.data.get(kk));
+                        dk.set(kk, dk.get(kk) + ds * q.data.get(qk));
+                        c = c + 1;
+                    }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    return AttnGrads {
+        dq: NdVec {
+            shape: q.shape.clone(), data: dq
+        }, dk: NdVec {
+            shape: k.shape.clone(), data: dk
+        }, dv: NdVec {
+            shape: v.shape.clone(), data: dv
+        }
+    };
+}
+
+// ─── Helpers of the modules ───
+
+// [N, T, H * D] -> [N, H, T, D]
+fn na_split_heads(x: &Vec<f64>, n: i64, t: i64, h: i64, d: i64) -> NdVec {
+    var o: Vec<f64> = Vec::filled(n * t * h * d, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        var i: i64 = 0;
+        while i < t {
+            var hh: i64 = 0;
+            while hh < h {
+                var c: i64 = 0;
+                while c < d {
+                    o.set(((b * h + hh) * t + i) * d + c, x.get(((b * t + i) * h + hh) * d + c));
+                    c = c + 1;
+                }
+                hh = hh + 1;
+            }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    return NdVec {
+        shape: nn_shape4(n, h, t, d), data: o
+    };
+}
+
+// [N, H, T, D] -> [N, T, H * D]
+fn na_merge_heads(x: &Vec<f64>, n: i64, t: i64, h: i64, d: i64) -> NdVec {
+    var o: Vec<f64> = Vec::filled(n * t * h * d, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        var i: i64 = 0;
+        while i < t {
+            var hh: i64 = 0;
+            while hh < h {
+                var c: i64 = 0;
+                while c < d {
+                    o.set(((b * t + i) * h + hh) * d + c, x.get(((b * h + hh) * t + i) * d + c));
+                    c = c + 1;
+                }
+                hh = hh + 1;
+            }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    return NdVec {
+        shape: nn_shape3(n, t, h * d), data: o
+    };
+}
+
+// rows x nin times the rows [w_off, w_off + nout) of w (each nin) transposed, plus b.
+fn na_proj(x: &Vec<f64>, rows: i64, nin: i64, w: &Vec<f64>, w_row: i64, nout: i64, b: &Vec<f64>, has_b: bool) -> Vec<f64> {
+    var y: Vec<f64> = Vec::filled(rows * nout, 0.0);
+    var r: i64 = 0;
+    while r < rows {
+        var o: i64 = 0;
+        while o < nout {
+            var s: f64 = 0.0;
+            var i: i64 = 0;
+            while i < nin {
+                s = s + x.get(r * nin + i) * w.get((w_row + o) * nin + i);
+                i = i + 1;
+            }
+            if has_b {
+                s = s + b.get(w_row + o);
+            }
+            y.set(r * nout + o, s);
+            o = o + 1;
+        }
+        r = r + 1;
+    }
+    return y;
+}
+
+// The backward of na_proj: returns dx; adds to gw rows [w_row, w_row + nout) and gb.
+fn na_proj_back(x: &Vec<f64>, rows: i64, nin: i64, w: &Vec<f64>, w_row: i64, nout: i64, gy: &Vec<f64>, gw: &mut Vec<f64>, gb: &mut Vec<f64>, has_b: bool) -> Vec<f64> {
+    var dx: Vec<f64> = Vec::filled(rows * nin, 0.0);
+    var r: i64 = 0;
+    while r < rows {
+        var o: i64 = 0;
+        while o < nout {
+            val g: f64 = gy.get(r * nout + o);
+            if g != 0.0 {
+                var i: i64 = 0;
+                while i < nin {
+                    val wk: i64 = (w_row + o) * nin + i;
+                    dx.set(r * nin + i, dx.get(r * nin + i) + g * w.get(wk));
+                    gw.set(wk, gw.get(wk) + g * x.get(r * nin + i));
+                    i = i + 1;
+                }
+                if has_b {
+                    gb.set(w_row + o, gb.get(w_row + o) + g);
+                }
+            }
+            o = o + 1;
+        }
+        r = r + 1;
+    }
+    return dx;
+}
+
+fn na_check3(name: str, x: &NdVec, e: i64) {
+    if x.shape.len() != 3 || x.shape.get(2) != e {
+        panic(name + ": expected [N, T, " + int_to_str(e) + "], got " + nn_shape_text(&x.shape));
+    }
+}
+
+// The key padding mask of MHA (nonzero: not attended, [N, S]) and its
+// attn_mask (MHA's convention, [L, S] or [N * H, L, S]) as one sdpa mask
+// over [N, H, L, S].
+fn na_mha_mask(kpm: &AttnMask, attn_mask: &AttnMask, is_causal: bool, n: i64, h: i64, l: i64, s: i64) -> AttnMask {
+    val full: Vec<i64> = nn_shape4(n, h, l, s);
+    var a: AttnMask = mask_none();
+    if kpm.kind != MASK_NONE {
+        if kpm.data.len() != n * s {
+            panic("MultiheadAttention: key_padding_mask must be [N, S] = " + nn_shape_text(&nn_shape2(n, s)));
+        }
+        val k2: AttnMask = mha_bool_to_sdpa(kpm);
+        a = AttnMask {
+            kind: k2.kind, shape: nn_shape4(n, 1, 1, s), data: k2.data
+        };
+    }
+    var m: AttnMask = mask_none();
+    if attn_mask.kind != MASK_NONE {
+        val m2: AttnMask = mha_bool_to_sdpa(attn_mask);
+        if m2.shape.len() == 3 {
+            m = AttnMask {
+                kind: m2.kind, shape: full.clone(), data: m2.data
+            };
+        } else {
+            m = m2;
+        }
+    }
+    if is_causal {
+        val c: AttnMask = mask_causal(l, s);
+        if m.kind == MASK_NONE {
+            m = c;
+        } else {
+            m = mask_combine(&m, &c, &full);
+        }
+    }
+    if a.kind == MASK_NONE {
+        return m;
+    }
+    if m.kind == MASK_NONE {
+        return a;
+    }
+    return mask_combine(&a, &m, &full);
+}
+
+// ─── MultiheadAttention ───
+
+/// torch.nn.MultiheadAttention(embed_dim, num_heads, bias, batch_first=True):
+/// in_proj_weight [3E, E] (q, k, v rows), in_proj_bias [3E],
+/// out_proj.weight [E, E], out_proj.bias [E].
+pub struct MultiheadAttention {
+    pub embed_dim: i64,
+    pub num_heads: i64,
+    pub has_bias: bool,
+    pub in_proj_weight: Vec<f64>,
+    pub in_proj_bias: Vec<f64>,
+    pub grad_in_proj_weight: Vec<f64>,
+    pub grad_in_proj_bias: Vec<f64>,
+    pub out_proj: Linear,
+    pub training: bool,
+    // the last forward
+    pub xq: NdVec,
+    pub xk: NdVec,
+    pub xv: NdVec,
+    pub qh: NdVec,
+    pub kh: NdVec,
+    pub vh: NdVec,
+    pub mask: AttnMask,
+}
+
+/// The gradients of MultiheadAttention's three inputs (for
+/// self-attention, where one x is all three, add them).
+pub struct MhaGrads {
+    pub dquery: NdVec,
+    pub dkey: NdVec,
+    pub dvalue: NdVec,
+}
+
+/// MultiheadAttention(embed_dim, num_heads, bias). The in-projection is
+/// Xavier-uniform and its bias zero, the out-projection's bias zero, as torch.
+pub fn multihead_attention(embed_dim: i64, num_heads: i64, bias: bool) -> MultiheadAttention {
+    if num_heads < 1 || embed_dim % num_heads != 0 {
+        panic("MultiheadAttention: embed_dim must be divisible by num_heads");
+    }
+    val e: i64 = embed_dim;
+    var s: SeededStream = nn_next_stream();
+    val bound: f64 = math_sqrt(6.0 / ((e + 3 * e) as f64));
+    val w: Vec<f64> = uniform_init(&mut s, 3 * e * e, 0.0 - bound, bound);
+    var out: Linear = linear(e, e, bias);
+    var b: Vec<f64> = Vec::new();
+    if bias {
+        b = Vec::filled(3 * e, 0.0);
+        out.bias = Vec::filled(e, 0.0);
+    }
+    return MultiheadAttention {
+        embed_dim: e, num_heads: num_heads, has_bias: bias, in_proj_weight: w, in_proj_bias: b, grad_in_proj_weight: Vec::filled(3 * e * e, 0.0), grad_in_proj_bias: Vec::filled(b.len(), 0.0), out_proj: out, training: true, xq: nd_empty(), xk: nd_empty(), xv: nd_empty(), qh: nd_empty(), kh: nd_empty(), vh: nd_empty(), mask: mask_none()
+    };
+}
+
+/// MultiheadAttention(embed_dim, num_heads) with biases.
+pub fn MultiheadAttention_new(embed_dim: i64, num_heads: i64) -> MultiheadAttention {
+    return multihead_attention(embed_dim, num_heads, true);
+}
+
+impl MultiheadAttention {
+    /// query [N, L, E], key and value [N, S, E] -> [N, L, E], with the
+    /// attention weights averaged over the heads [N, L, S] (torch's
+    /// need_weights=True, average_attn_weights=True). Masks in torch MHA's
+    /// convention (see the top of the file); is_causal adds the causal mask.
+    pub fn forward_full(self: &mut MultiheadAttention, query: &NdVec, key: &NdVec, value: &NdVec, key_padding_mask: &AttnMask, attn_mask: &AttnMask, is_causal: bool) -> AttnOut {
+        val e: i64 = self.embed_dim;
+        val h: i64 = self.num_heads;
+        val d: i64 = e / h;
+        na_check3("MultiheadAttention", query, e);
+        na_check3("MultiheadAttention", key, e);
+        na_check3("MultiheadAttention", value, e);
+        val n: i64 = query.shape.get(0);
+        val l: i64 = query.shape.get(1);
+        val s: i64 = key.shape.get(1);
+        if key.shape.get(0) != n || value.shape.get(0) != n || value.shape.get(1) != s {
+            panic("MultiheadAttention: key and value must be [N, S, E] with the query's N");
+        }
+        self.xq = query.clone();
+        self.xk = key.clone();
+        self.xv = value.clone();
+        val q: Vec<f64> = na_proj(&query.data, n * l, e, &self.in_proj_weight, 0, e, &self.in_proj_bias, self.has_bias);
+        val k: Vec<f64> = na_proj(&key.data, n * s, e, &self.in_proj_weight, e, e, &self.in_proj_bias, self.has_bias);
+        val v: Vec<f64> = na_proj(&value.data, n * s, e, &self.in_proj_weight, 2 * e, e, &self.in_proj_bias, self.has_bias);
+        self.qh = na_split_heads(&q, n, l, h, d);
+        self.kh = na_split_heads(&k, n, s, h, d);
+        self.vh = na_split_heads(&v, n, s, h, d);
+        self.mask = na_mha_mask(key_padding_mask, attn_mask, is_causal, n, h, l, s);
+        val att: AttnOut = sdpa_full(&self.qh, &self.kh, &self.vh, &self.mask, false, 0.0, false);
+        val ctx: NdVec = na_merge_heads(&att.out.data, n, l, h, d);
+        val y: NdVec = self.out_proj.forward(&ctx);
+        var wavg: Vec<f64> = Vec::filled(n * l * s, 0.0);
+        var b: i64 = 0;
+        while b < n {
+            var hh: i64 = 0;
+            while hh < h {
+                var t: i64 = 0;
+                while t < l * s {
+                    val k2: i64 = b * l * s + t;
+                    wavg.set(k2, wavg.get(k2) + att.weights.data.get((b * h + hh) * l * s + t) / (h as f64));
+                    t = t + 1;
+                }
+                hh = hh + 1;
+            }
+            b = b + 1;
+        }
+        return AttnOut {
+            out: y, weights: NdVec {
+                shape: nn_shape3(n, l, s), data: wavg
+            }
+        };
+    }
+
+    /// The output alone (need_weights=False).
+    pub fn forward(self: &mut MultiheadAttention, query: &NdVec, key: &NdVec, value: &NdVec, key_padding_mask: &AttnMask, attn_mask: &AttnMask, is_causal: bool) -> NdVec {
+        return self.forward_full(query, key, value, key_padding_mask, attn_mask, is_causal).out;
+    }
+
+    /// Self-attention: forward(x, x, x).
+    pub fn forward_self(self: &mut MultiheadAttention, x: &NdVec, key_padding_mask: &AttnMask, attn_mask: &AttnMask, is_causal: bool) -> NdVec {
+        return self.forward_full(x, x, x, key_padding_mask, attn_mask, is_causal).out;
+    }
+
+    /// The gradients of the inputs of the last forward; the parameters'
+    /// gradients are added to grad_in_proj_* and out_proj's.
+    pub fn backward(self: &mut MultiheadAttention, gy: &NdVec) -> MhaGrads {
+        val e: i64 = self.embed_dim;
+        val h: i64 = self.num_heads;
+        val d: i64 = e / h;
+        val n: i64 = self.xq.shape.get(0);
+        val l: i64 = self.xq.shape.get(1);
+        val s: i64 = self.xk.shape.get(1);
+        val gctx: NdVec = self.out_proj.backward(gy);
+        val gatt: NdVec = na_split_heads(&gctx.data, n, l, h, d);
+        val g: AttnGrads = sdpa_backward(&self.qh, &self.kh, &self.vh, &self.mask, false, 0.0, false, &gatt);
+        val gq: NdVec = na_merge_heads(&g.dq.data, n, l, h, d);
+        val gk: NdVec = na_merge_heads(&g.dk.data, n, s, h, d);
+        val gv: NdVec = na_merge_heads(&g.dv.data, n, s, h, d);
+        val dxq: Vec<f64> = na_proj_back(&self.xq.data, n * l, e, &self.in_proj_weight, 0, e, &gq.data, &mut self.grad_in_proj_weight, &mut self.grad_in_proj_bias, self.has_bias);
+        val dxk: Vec<f64> = na_proj_back(&self.xk.data, n * s, e, &self.in_proj_weight, e, e, &gk.data, &mut self.grad_in_proj_weight, &mut self.grad_in_proj_bias, self.has_bias);
+        val dxv: Vec<f64> = na_proj_back(&self.xv.data, n * s, e, &self.in_proj_weight, 2 * e, e, &gv.data, &mut self.grad_in_proj_weight, &mut self.grad_in_proj_bias, self.has_bias);
+        return MhaGrads {
+            dquery: NdVec {
+                shape: self.xq.shape.clone(), data: dxq
+            }, dkey: NdVec {
+                shape: self.xk.shape.clone(), data: dxk
+            }, dvalue: NdVec {
+                shape: self.xv.shape.clone(), data: dxv
+            }
+        };
+    }
+}
+
+impl Module for MultiheadAttention {
+    pub fn visit(self: &MultiheadAttention, prefix: str, sd: &mut StateDict) {
+        val e: i64 = self.embed_dim;
+        val ws: Vec<i64> = nn_shape2(3 * e, e);
+        sd_param(sd, prefix + "in_proj_weight", &ws, &self.in_proj_weight, &self.grad_in_proj_weight);
+        if self.has_bias {
+            val bs: Vec<i64> = nn_shape1(3 * e);
+            sd_param(sd, prefix + "in_proj_bias", &bs, &self.in_proj_bias, &self.grad_in_proj_bias);
+        }
+        self.out_proj.visit(prefix + "out_proj.", sd);
+    }
+    pub fn load(self: &mut MultiheadAttention, prefix: str, sd: &StateDict) {
+        val e: i64 = self.embed_dim;
+        val ws: Vec<i64> = nn_shape2(3 * e, e);
+        self.in_proj_weight = sd_read(sd, prefix + "in_proj_weight", &ws, &self.in_proj_weight);
+        if self.has_bias {
+            val bs: Vec<i64> = nn_shape1(3 * e);
+            self.in_proj_bias = sd_read(sd, prefix + "in_proj_bias", &bs, &self.in_proj_bias);
+        }
+        self.out_proj.load(prefix + "out_proj.", sd);
+    }
+    pub fn set_training(self: &mut MultiheadAttention, flag: bool) {
+        self.training = flag;
+        self.out_proj.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut MultiheadAttention) {
+        self.grad_in_proj_weight = Vec::filled(self.in_proj_weight.len(), 0.0);
+        self.grad_in_proj_bias = Vec::filled(self.in_proj_bias.len(), 0.0);
+        self.out_proj.zero_grad();
+    }
+}
+
+// ─── Grouped-query attention ───
+
+/// Grouped-query attention (Ainslie et al. 2023; Llama's attention):
+/// num_heads query heads share num_kv_heads key/value heads. Children
+/// q_proj [H * D, E], k_proj and v_proj [Hkv * D, E], o_proj [E, H * D]
+/// (Linear layers, biases optional), D = embed_dim / num_heads.
+/// num_kv_heads = num_heads is multi-head attention, 1 multi-query.
+pub struct GroupedQueryAttention {
+    pub embed_dim: i64,
+    pub num_heads: i64,
+    pub num_kv_heads: i64,
+    pub q_proj: Linear,
+    pub k_proj: Linear,
+    pub v_proj: Linear,
+    pub o_proj: Linear,
+    pub training: bool,
+    pub qh: NdVec,
+    pub kh: NdVec,
+    pub vh: NdVec,
+    pub mask: AttnMask,
+    pub is_causal: bool,
+    pub n: i64,
+    pub l: i64,
+    pub s: i64,
+}
+
+/// GroupedQueryAttention(embed_dim, num_heads, num_kv_heads, bias).
+pub fn grouped_query_attention(embed_dim: i64, num_heads: i64, num_kv_heads: i64, bias: bool) -> GroupedQueryAttention {
+    if num_heads < 1 || embed_dim % num_heads != 0 || num_kv_heads < 1 || num_heads % num_kv_heads != 0 {
+        panic("GroupedQueryAttention: embed_dim must be divisible by num_heads, num_heads by num_kv_heads");
+    }
+    val d: i64 = embed_dim / num_heads;
+    return GroupedQueryAttention {
+        embed_dim: embed_dim, num_heads: num_heads, num_kv_heads: num_kv_heads, q_proj: linear(embed_dim, num_heads * d, bias), k_proj: linear(embed_dim, num_kv_heads * d, bias), v_proj: linear(embed_dim, num_kv_heads * d, bias), o_proj: linear(num_heads * d, embed_dim, bias), training: true, qh: nd_empty(), kh: nd_empty(), vh: nd_empty(), mask: mask_none(), is_causal: false, n: 0, l: 0, s: 0
+    };
+}
+
+/// GroupedQueryAttention(embed_dim, num_heads, num_kv_heads) without biases.
+pub fn GroupedQueryAttention_new(embed_dim: i64, num_heads: i64, num_kv_heads: i64) -> GroupedQueryAttention {
+    return grouped_query_attention(embed_dim, num_heads, num_kv_heads, false);
+}
+
+impl GroupedQueryAttention {
+    /// x [N, L, E] attends mem [N, S, E] (mem = x: self-attention) ->
+    /// [N, L, E]. `mask` is sdpa's (broadcast to [N, H, L, S]); is_causal
+    /// as sdpa's.
+    pub fn forward_cross(self: &mut GroupedQueryAttention, x: &NdVec, mem: &NdVec, mask: &AttnMask, is_causal: bool) -> NdVec {
+        val e: i64 = self.embed_dim;
+        val h: i64 = self.num_heads;
+        val hk: i64 = self.num_kv_heads;
+        val d: i64 = e / h;
+        na_check3("GroupedQueryAttention", x, e);
+        na_check3("GroupedQueryAttention", mem, e);
+        val n: i64 = x.shape.get(0);
+        val l: i64 = x.shape.get(1);
+        val s: i64 = mem.shape.get(1);
+        val q: NdVec = self.q_proj.forward(x);
+        val k: NdVec = self.k_proj.forward(mem);
+        val v: NdVec = self.v_proj.forward(mem);
+        self.qh = na_split_heads(&q.data, n, l, h, d);
+        self.kh = na_split_heads(&k.data, n, s, hk, d);
+        self.vh = na_split_heads(&v.data, n, s, hk, d);
+        self.mask = AttnMask {
+            kind: mask.kind, shape: mask.shape.clone(), data: mask.data.clone()
+        };
+        self.is_causal = is_causal;
+        self.n = n;
+        self.l = l;
+        self.s = s;
+        val o: NdVec = sdpa(&self.qh, &self.kh, &self.vh, mask, is_causal, 0.0, true);
+        val ctx: NdVec = na_merge_heads(&o.data, n, l, h, d);
+        return self.o_proj.forward(&ctx);
+    }
+
+    /// Self-attention.
+    pub fn forward(self: &mut GroupedQueryAttention, x: &NdVec, mask: &AttnMask, is_causal: bool) -> NdVec {
+        return self.forward_cross(x, x, mask, is_causal);
+    }
+
+    /// The gradients of x and mem of the last forward (self-attention: add
+    /// them); the projections' gradients accumulate.
+    pub fn backward(self: &mut GroupedQueryAttention, gy: &NdVec) -> MhaGrads {
+        val h: i64 = self.num_heads;
+        val hk: i64 = self.num_kv_heads;
+        val d: i64 = self.embed_dim / h;
+        val gctx: NdVec = self.o_proj.backward(gy);
+        val gatt: NdVec = na_split_heads(&gctx.data, self.n, self.l, h, d);
+        val g: AttnGrads = sdpa_backward(&self.qh, &self.kh, &self.vh, &self.mask, self.is_causal, 0.0, true, &gatt);
+        val gq: NdVec = na_merge_heads(&g.dq.data, self.n, self.l, h, d);
+        val gk: NdVec = na_merge_heads(&g.dk.data, self.n, self.s, hk, d);
+        val gv: NdVec = na_merge_heads(&g.dv.data, self.n, self.s, hk, d);
+        val dx: NdVec = self.q_proj.backward(&gq);
+        val dk: NdVec = self.k_proj.backward(&gk);
+        val dv: NdVec = self.v_proj.backward(&gv);
+        return MhaGrads {
+            dquery: dx, dkey: dk, dvalue: dv
+        };
+    }
+}
+
+impl Module for GroupedQueryAttention {
+    pub fn visit(self: &GroupedQueryAttention, prefix: str, sd: &mut StateDict) {
+        self.q_proj.visit(prefix + "q_proj.", sd);
+        self.k_proj.visit(prefix + "k_proj.", sd);
+        self.v_proj.visit(prefix + "v_proj.", sd);
+        self.o_proj.visit(prefix + "o_proj.", sd);
+    }
+    pub fn load(self: &mut GroupedQueryAttention, prefix: str, sd: &StateDict) {
+        self.q_proj.load(prefix + "q_proj.", sd);
+        self.k_proj.load(prefix + "k_proj.", sd);
+        self.v_proj.load(prefix + "v_proj.", sd);
+        self.o_proj.load(prefix + "o_proj.", sd);
+    }
+    pub fn set_training(self: &mut GroupedQueryAttention, flag: bool) {
+        self.training = flag;
+        self.q_proj.set_training(flag);
+        self.k_proj.set_training(flag);
+        self.v_proj.set_training(flag);
+        self.o_proj.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut GroupedQueryAttention) {
+        self.q_proj.zero_grad();
+        self.k_proj.zero_grad();
+        self.v_proj.zero_grad();
+        self.o_proj.zero_grad();
+    }
+}

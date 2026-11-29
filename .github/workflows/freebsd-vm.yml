@@ -1,0 +1,111 @@
+# FreeBSD in a VM (target roadmap XT43/XT49 checked, XT51, XT63's FreeBSD
+# part): programs built on Linux with `fid emit --target <arch>-freebsd`
+# (the machine layer over the FreeBSD runtime, stdlib/linux_runtime/
+# freebsd.fd) and `fid ccompile --target <arch>-freebsd` (zig cc) run on a
+# FreeBSD 15.1 kernel under QEMU; each one's output and exit code must be
+# `fid run`'s (tests/nattools/xt_freebsd_vm_check.sh, which has the details).
+#
+# The VM is the official bootonly ISO booted with EFI firmware: the loader,
+# the kernel and the live system's root login are on the serial line, which
+# the script drives (no keyboard, no image to prepare, no password: root has
+# none on the install media). amd64 runs under KVM; arm64 under TCG (slow:
+# a smaller sample).
+#
+# Not run on CI yet when this was written (Nov 28): the script was run on
+# Windows under QEMU with WHPX (amd64) and TCG (arm64).
+
+name: FreeBSD VM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freebsd-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FREEBSD_RELEASE: "15.1"
+
+jobs:
+  freebsd:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            iso_arch: amd64
+            iso_name: amd64-bootonly
+            qemu_pkg: qemu-system-x86 ovmf
+            routes: nat,c
+            tests: ""
+          - arch: aarch64
+            iso_arch: arm64/aarch64
+            iso_name: arm64-aarch64-bootonly
+            qemu_pkg: qemu-system-arm qemu-efi-aarch64
+            routes: nat
+            tests: >-
+              tests/bootstrap/hello.fd tests/bootstrap/arithmetic.fd
+              tests/bootstrap/strings.fd tests/bootstrap/test_file.fd
+              tests/bootstrap/test_fs.fd tests/bootstrap/test_time.fd
+              tests/bootstrap/test_env_var_unset.fd
+    runs-on: ubuntu-latest
+    # about 30 minutes of this is the one-stage build (the heavy C units one
+    # at a time: scripts/build-units.sh); the arm64 VM under TCG takes about
+    # as long again
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - name: mold, QEMU, EFI firmware
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold xz-utils ${{ matrix.qemu_pkg }}
+      - name: KVM for the runner user
+        if: matrix.arch == 'x86_64'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: The FreeBSD bootonly ISO (download.freebsd.org, checksum checked)
+        run: |
+          base="https://download.freebsd.org/releases/ISO-IMAGES/${FREEBSD_RELEASE}"
+          iso="FreeBSD-${FREEBSD_RELEASE}-RELEASE-${{ matrix.iso_name }}.iso"
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o "$iso.xz" "$base/$iso.xz"
+          curl -fsSL -o CHECKSUM.SHA256 "$base/CHECKSUM.SHA256-FreeBSD-${FREEBSD_RELEASE}-RELEASE-$(echo '${{ matrix.iso_arch }}' | tr / -)"
+          want=$(grep "($iso.xz)" CHECKSUM.SHA256 | sed 's/.*= //')
+          echo "$want  $iso.xz" | sha256sum -c -
+          xz -d "$iso.xz"
+          echo "ISO=$RUNNER_TEMP/$iso" >> "$GITHUB_ENV"
+      - name: Build the Rust bootstrap compiler
+        run: cargo build --release
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: ./scripts/build-selfhost.sh
+      - name: The ELF branding (XT44) and the routing (XT50)
+        run: bash tests/nattools/xt_elf_notes_check.sh release/fid-dev
+      - name: Programs on FreeBSD under QEMU
+        env:
+          FID: release/fid-dev
+          ARCH: ${{ matrix.arch }}
+          ROUTES: ${{ matrix.routes }}
+          CC: zig cc
+          OUT: ${{ runner.temp }}/fbvm
+        run: bash tests/nattools/xt_freebsd_vm_check.sh ${{ matrix.tests }}
+      - name: Logs
+        if: failure()
+        run: |
+          tail -n 60 "$RUNNER_TEMP"/fbvm/vm.out || true
+          tail -c 4000 "$RUNNER_TEMP"/fbvm/vm-serial.log || true

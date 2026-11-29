@@ -1,0 +1,140 @@
+// EV24: deterministic simulation of a whole system (stdlib/world.fd). One
+// seed drives the order of two simulated transfer tasks, the failures and
+// latency of the HTTP audit calls they make and the jitter of the clock.
+// The transfers have a lost-update bug (read, then write, in two steps):
+// some seeds interleave the two reads and lose an update, some lose an
+// audit to a failed request. The seed of a failing run replays it exactly:
+// the same trace (every choice, step for step), the same balances, the
+// same audits, the same clock; another seed gives another run.
+// Expected output:
+// seeds 1..20: 5 lose an update, 9 lose an audit
+// first seed that loses an update: 6
+// seed 6: a=90 b=120 audits=2 failed=0 clock=6 events=8
+//   task 0 step 0
+//   task 1 step 0
+//   task 0 step 1
+//   task 0 step 2
+//   net ok audit.local:80
+//   task 1 step 1
+//   task 1 step 2
+//   net ok audit.local:80
+// replay of seed 6: a=90 b=120 audits=2 failed=0 clock=6 events=8
+// same trace: true
+// another seed differs: true
+use world;
+use http_client;
+
+var g_a: i64 = 100;
+var g_b: i64 = 100;
+var g_read: Vec<i64> = Vec::new();
+var g_audits: i64 = 0;
+var g_failed: i64 = 0;
+
+fn audit_server(host: str, port: i64, req: str) -> str {
+    return world_http_response(200, "logged");
+}
+
+/// One step of transfer task `task`: read the balance, write it back
+/// lowered (and credit b), then audit the transfer over HTTP.
+fn transfer_step(task: i64, n: i64) -> bool {
+    if n == 0 {
+        g_read.set(task, g_a);
+        return true;
+    }
+    if n == 1 {
+        g_a = g_read.get(task) - 10;
+        g_b = g_b + 10;
+        return true;
+    }
+    val r: HttpResponse = http_post("audit.local", 80, "/log", "text/plain", "transfer " + int_to_str(task));
+    if r.status == 200 {
+        g_audits = g_audits + 1;
+    } else {
+        g_failed = g_failed + 1;
+    }
+    return false;
+}
+
+/// A whole run under `seed`; its trace digest.
+fn run(seed: i64) -> i64 {
+    world_simulate(seed);
+    world_sim_faults(250, 0, 3, 5);
+    world_fake_network(audit_server);
+    g_a = 100;
+    g_b = 100;
+    var r: Vec<i64> = Vec::new();
+    r.push(0);
+    r.push(0);
+    g_read = r;
+    g_audits = 0;
+    g_failed = 0;
+    world_sim_run(2, transfer_step);
+    // the clock jitters on each reading
+    clock_like();
+    return world_sim_digest();
+}
+
+fn clock_like() {
+    world_clock_ms();
+    world_clock_ms();
+}
+
+fn state() -> str {
+    return "a=" + int_to_str(g_a) + " b=" + int_to_str(g_b) + " audits=" + int_to_str(g_audits) + " failed=" + int_to_str(g_failed) + " clock=" + int_to_str(world_clock_peek()) + " events=" + int_to_str(world_sim_trace().len());
+}
+
+fn broken() -> bool {
+    return g_a + g_b != 200 || g_audits != 2;
+}
+
+fn main() {
+    var lost_update: i64 = 0;
+    var lost_audit: i64 = 0;
+    var first: i64 = 0;
+    var seed: i64 = 1;
+    while seed <= 20 {
+        run(seed);
+        if g_a + g_b != 200 {
+            lost_update = lost_update + 1;
+        }
+        if g_audits != 2 {
+            lost_audit = lost_audit + 1;
+        }
+        if g_a + g_b != 200 && first == 0 {
+            first = seed;
+        }
+        seed = seed + 1;
+    }
+    println("seeds 1..20: " + int_to_str(lost_update) + " lose an update, " + int_to_str(lost_audit) + " lose an audit");
+    println("first seed that loses an update: " + int_to_str(first));
+    val d1: i64 = run(first);
+    val t1: Vec<str> = world_sim_trace();
+    println("seed " + int_to_str(first) + ": " + state());
+    var ti: i64 = 0;
+    while ti < t1.len() {
+        println("  " + t1.get(ti));
+        ti = ti + 1;
+    }
+    val d2: i64 = run(first);
+    val t2: Vec<str> = world_sim_trace();
+    println("replay of seed " + int_to_str(first) + ": " + state());
+    var same: bool = d1 == d2 && t1.len() == t2.len();
+    var i: i64 = 0;
+    while same && i < t1.len() {
+        if t1.get(i) != t2.get(i) {
+            same = false;
+        }
+        i = i + 1;
+    }
+    println("same trace: " + bool_text(same));
+    val d3: i64 = run(first + 1);
+    println("another seed differs: " + bool_text(d3 != d1));
+    world_real();
+}
+
+fn bool_text(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}

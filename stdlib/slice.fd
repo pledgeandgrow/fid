@@ -1,0 +1,96 @@
+// EV12: slices. `T[:]` is `Slice<T>`, a read-only view of part of a Vec.
+//
+// A slice holds a reference to the Vec it views (a struct with a lifetime
+// parameter, reference section 8.4), so the reference escape rules apply to
+// it: a slice may be passed to calls, held in locals and returned when it
+// comes from a reference parameter; it cannot be stored in a struct, a Vec
+// or a global, sent to another task, or outlive the Vec it views.
+//
+// The parser writes the syntax as calls of this module (and imports it):
+//   v[a:b]   slice_of(&v, a, b)       elements a .. b-1
+//   v[a:]    slice_of_from(&v, a)     elements a .. the end
+//   v[:b]    slice_of(&v, 0, b)
+//   v[:]     slice_of_from(&v, 0)
+//   s[a:b]   s.sub(a, b)              (s a slice: a slice of it)
+//   s[i]     s.get(i)                 (bounds-checked)
+//   for x in s { .. }                 over s.len() elements
+
+pub struct Slice<'a, T> {
+    v: &'a Vec<T>,
+    start: i64,
+    n: i64,
+}
+
+fn slice_bounds_check(a: i64, b: i64, n: i64) {
+    if a < 0 || b < a || b > n {
+        panic("Slice bounds out of range: [" + int_to_str(a) + ":" + int_to_str(b) + "] of length " + int_to_str(n));
+    }
+}
+
+// A free function, not `self.v.get(..)` in the method: the C backend
+// returned an f64 element of a generic method's `self.v.get(..)` as its
+// bits (scratchpad lang/bug_f64_generic_ref.fd)
+fn slice_elem<T>(v: &Vec<T>, i: i64) -> T {
+    return v.get(i);
+}
+
+/// The view of elements a .. b-1 of `v` (panics unless 0 <= a <= b <= len).
+pub fn slice_of<'a, T>(v: &'a Vec<T>, a: i64, b: i64) -> Slice<'a, T> {
+    slice_bounds_check(a, b, v.len());
+    return Slice { v: v, start: a, n: b - a };
+}
+
+/// The view of elements a .. the end of `v`.
+pub fn slice_of_from<'a, T>(v: &'a Vec<T>, a: i64) -> Slice<'a, T> {
+    val n: i64 = v.len();
+    slice_bounds_check(a, n, n);
+    return Slice { v: v, start: a, n: n - a };
+}
+
+impl<'a, T> Slice<'a, T> {
+    /// The number of elements in view.
+    pub fn len(self: &Slice<T>) -> i64 {
+        return self.n;
+    }
+
+    pub fn is_empty(self: &Slice<T>) -> bool {
+        return self.n == 0;
+    }
+
+    /// Element i of the view (panics unless 0 <= i < len).
+    pub fn get(self: &Slice<T>, i: i64) -> T {
+        if i < 0 || i >= self.n {
+            panic("Slice index out of bounds: " + int_to_str(i) + " of length " + int_to_str(self.n));
+        }
+        return slice_elem(self.v, self.start + i);
+    }
+
+    /// The view of elements a .. b-1 of this one.
+    pub fn sub(self: &Slice<T>, a: i64, b: i64) -> Slice<T> {
+        slice_bounds_check(a, b, self.n);
+        return Slice { v: self.v, start: self.start + a, n: b - a };
+    }
+
+    /// The view of elements a .. the end of this one.
+    pub fn sub_from(self: &Slice<T>, a: i64) -> Slice<T> {
+        slice_bounds_check(a, self.n, self.n);
+        return Slice { v: self.v, start: self.start + a, n: self.n - a };
+    }
+
+    /// The position in the viewed Vec of element 0.
+    pub fn offset(self: &Slice<T>) -> i64 {
+        return self.start;
+    }
+
+    /// A new Vec with the elements in view (a copy).
+    pub fn to_vec(self: &Slice<T>) -> Vec<T> {
+        var out: Vec<T> = Vec::new();
+        var i: i64 = 0;
+        while i < self.n {
+            val x: T = self.get(i);
+            out.push(x);
+            i = i + 1;
+        }
+        return out;
+    }
+}

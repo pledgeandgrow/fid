@@ -1,0 +1,125 @@
+// AI12: the bit patterns of reductions, for tests/ml/determinism-check.sh,
+// which runs this on run, ccompile and emit and requires the same lines.
+// Every value is printed as the 16 hex digits of its f64 bits. The data
+// comes from a fixed integer recurrence, so no backend's float parsing or
+// random generator is involved.
+use tensor;
+use activations;
+use losses;
+use special;
+use ml_oracle;
+
+@wrapping
+fn lcg(s: i64) -> i64 {
+    return (s * 6364136223846793005 + 1442695040888963407) & 0x7FFFFFFFFFFFFFFF;
+}
+
+/// A value in [-2, 2) from state `s` (exact: an integer over 2^20).
+fn val_of(s: i64) -> f64 {
+    val m: i64 = (s >> 20) & 0x3FFFFF;
+    return ((m as f64) - 2097152.0) / 1048576.0;
+}
+
+fn data(n: i64, seed: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var s: i64 = seed;
+    var i: i64 = 0;
+    while i < n {
+        s = lcg(s);
+        out.push(val_of(s));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tensor_of(v: Vec<f64>, rows: i64, cols: i64) -> Tensor {
+    var shp: Vec<i64> = Vec::new();
+    shp.push(rows);
+    shp.push(cols);
+    val t = zeros(shp);
+    var r: i64 = 0;
+    while r < rows {
+        var c: i64 = 0;
+        while c < cols {
+            var idx: Vec<i64> = Vec::new();
+            idx.push(r);
+            idx.push(c);
+            set(t, idx, v.get(r * cols + c));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return t;
+}
+
+fn tensor1(v: Vec<f64>) -> Tensor {
+    var shp: Vec<i64> = Vec::new();
+    shp.push(v.len());
+    val t = zeros(shp);
+    var i: i64 = 0;
+    while i < v.len() {
+        var idx: Vec<i64> = Vec::new();
+        idx.push(i);
+        set(t, idx, v.get(i));
+        i = i + 1;
+    }
+    return t;
+}
+
+fn show(name: str, x: f64) {
+    println(name + " " + mlo_f64_to_hex(x));
+}
+
+fn show_vec(name: str, v: Vec<f64>) {
+    var i: i64 = 0;
+    while i < v.len() {
+        show(name + "[" + int_to_str(i) + "]", v.get(i));
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    val a = tensor_of(data(48, 7), 6, 8);
+    val b = tensor_of(data(40, 11), 8, 5);
+    show("tensor.sum", sum(a));
+    show("tensor.mean", mean(a));
+    show("tensor.max", max(a));
+    show("tensor.min", min(a));
+    val m = matmul(a, b);
+    show("tensor.matmul.sum", sum(m));
+    var i0: Vec<i64> = Vec::new();
+    i0.push(2);
+    i0.push(3);
+    show("tensor.matmul[2,3]", get(m, i0));
+    val row = tensor1(data(8, 5));
+    val row2 = tensor1(data(8, 9));
+    show("tensor.dot", dot(row, row2));
+    val sm = softmax(a);
+    show("tensor.softmax.sum", sum(sm));
+    var i1: Vec<i64> = Vec::new();
+    i1.push(1);
+    i1.push(4);
+    show("tensor.softmax[1,4]", get(sm, i1));
+    val sg = sigmoid(a);
+    show("tensor.sigmoid.sum", sum(sg));
+    // tonight's modules (Vec<f64> with shapes)
+    var shp: Vec<i64> = Vec::new();
+    shp.push(6);
+    shp.push(8);
+    val x = data(48, 7);
+    val smx: Vec<f64> = act_softmax(x, shp, 1);
+    var sm4: Vec<f64> = Vec::new();
+    var q: i64 = 0;
+    while q < 4 {
+        sm4.push(smx.get(q));
+        q = q + 1;
+    }
+    show_vec("act.softmax", sm4);
+    show_vec("act.gelu", act_gelu(data(4, 13)));
+    var tg: Vec<f64> = data(48, 21);
+    show("loss.mse", loss_scalar(loss_mse(x, tg, LOSS_MEAN)));
+    show("special.tanh", special_tanh(0.7));
+    show("special.erf", special_erf(0.3));
+    show("special.lgamma", special_lgamma(7.25));
+    return 0;
+}

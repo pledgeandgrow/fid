@@ -1,0 +1,200 @@
+// AI74, bit for bit: the generator, det_log, det_cos2pi and every
+// initialiser of stdlib/nn_init.fd against a Python replica of the module
+// (tests/ml/oracle/nn_init.json, tolerance exact). Passing on run,
+// ccompile and emit means one seed gives the same weights, bit for bit,
+// on the three backends.
+use ml_oracle;
+use json;
+use nn_init;
+
+fn fget(d: &JsonDoc, c: i64, key: str) -> f64 {
+    return mlo_f64_of(d, jd_get(d, c, key));
+}
+
+fn iget(d: &JsonDoc, c: i64, key: str) -> i64 {
+    return mlo_int_of(d, jd_get(d, c, key));
+}
+
+fn check_all(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<i64>, tol: &MlTol) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < got.len() {
+        if mlo_f64_ok(got.get(i), p_f64_from_bits(want.get(i)), tol) {
+            mlo_ok(r);
+        } else {
+            mlo_check_bits(r, id + "[" + int_to_str(i) + "]", got.get(i), want.get(i), tol);
+        }
+        i = i + 1;
+    }
+}
+
+// max |G - I| for G = Q^T Q (columns, by_cols) or Q Q^T (rows) of the
+// rows x cols row-major q
+fn gram_error(q: &Vec<f64>, rows: i64, cols: i64, by_cols: bool) -> f64 {
+    var k: i64 = rows;
+    var len: i64 = cols;
+    if by_cols {
+        k = cols;
+        len = rows;
+    }
+    var worst: f64 = 0.0;
+    var a: i64 = 0;
+    while a < k {
+        var b: i64 = 0;
+        while b < k {
+            var dot: f64 = 0.0;
+            var t: i64 = 0;
+            while t < len {
+                if by_cols {
+                    dot = dot + q.get(t * cols + a) * q.get(t * cols + b);
+                } else {
+                    dot = dot + q.get(a * cols + t) * q.get(b * cols + t);
+                }
+                t = t + 1;
+            }
+            if a == b {
+                dot = dot - 1.0;
+            }
+            if dot < 0.0 {
+                dot = 0.0 - dot;
+            }
+            if dot > worst {
+                worst = dot;
+            }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    return worst;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_init");
+    val d: JsonDoc = mlo_load("nn_init");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val tol: MlTol = mlo_tol(&d, c);
+        val kind: str = mlo_str_of(&d, jd_get(&d, c, "kind"));
+        if str_equal(kind, "draw") {
+            val key: i64 = stream_key(iget(&d, c, "seed"), iget(&d, c, "param"));
+            mlo_check_int(&mut r, id + "/key", key, mlo_bits_of(&d, jd_get(&d, c, "key")));
+            val ij: Vec<i64> = jd_children(&d, jd_get(&d, c, "ij"));
+            val words: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "words"));
+            var k: i64 = 0;
+            while k < ij.len() {
+                val p: Vec<i64> = mlo_int_list(&d, ij.get(k));
+                mlo_check_int(&mut r, id + "/word" + int_to_str(k), stream_draw(key, p.get(0), p.get(1)), words.get(k));
+                k = k + 1;
+            }
+        } else if str_equal(kind, "det_log") || str_equal(kind, "det_cos2pi") {
+            val xs: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "x"));
+            val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "want"));
+            var got: Vec<f64> = Vec::new();
+            var k2: i64 = 0;
+            while k2 < xs.len() {
+                val x: f64 = p_f64_from_bits(xs.get(k2));
+                if str_equal(kind, "det_log") {
+                    got.push(det_log(x));
+                } else {
+                    got.push(det_cos2pi(x));
+                }
+                k2 = k2 + 1;
+            }
+            check_all(&mut r, id, &got, &want, &tol);
+        } else {
+            var s: SeededStream = stream_new(iget(&d, c, "seed"), iget(&d, c, "param"));
+            val shape: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "shape"));
+            val n: i64 = shape_numel(&shape);
+            val want2: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "want"));
+            var got2: Vec<f64> = Vec::new();
+            if str_equal(kind, "uniform") {
+                got2 = uniform_init(&mut s, n, fget(&d, c, "a"), fget(&d, c, "b"));
+            } else if str_equal(kind, "normal") {
+                got2 = normal_init(&mut s, n, fget(&d, c, "mean"), fget(&d, c, "std"));
+            } else if str_equal(kind, "trunc_normal") {
+                got2 = trunc_normal_init(&mut s, n, fget(&d, c, "mean"), fget(&d, c, "std"), fget(&d, c, "a"), fget(&d, c, "b"));
+            } else if str_equal(kind, "xavier_uniform") {
+                got2 = xavier_uniform(&mut s, &shape, fget(&d, c, "gain"));
+            } else if str_equal(kind, "xavier_normal") {
+                got2 = xavier_normal(&mut s, &shape, fget(&d, c, "gain"));
+            } else if str_equal(kind, "kaiming_uniform") {
+                got2 = kaiming_uniform(&mut s, &shape, fget(&d, c, "a"), iget(&d, c, "fan_out") != 0, mlo_str_of(&d, jd_get(&d, c, "nl")));
+            } else if str_equal(kind, "kaiming_normal") {
+                got2 = kaiming_normal(&mut s, &shape, fget(&d, c, "a"), iget(&d, c, "fan_out") != 0, mlo_str_of(&d, jd_get(&d, c, "nl")));
+            } else if str_equal(kind, "orthogonal") {
+                got2 = orthogonal(&mut s, &shape, fget(&d, c, "gain"));
+            } else if str_equal(kind, "continued") {
+                // a stream used twice continues where it stopped
+                val a: Vec<f64> = normal_init(&mut s, 7, 0.0, 1.0);
+                val b: Vec<f64> = uniform_init(&mut s, 5, 0.0, 1.0);
+                var k3: i64 = 0;
+                while k3 < a.len() {
+                    got2.push(a.get(k3));
+                    k3 = k3 + 1;
+                }
+                k3 = 0;
+                while k3 < b.len() {
+                    got2.push(b.get(k3));
+                    k3 = k3 + 1;
+                }
+                mlo_check_int(&mut r, id + "/counter", s.counter, 12);
+            } else {
+                mlo_bad(&mut r, id, "kind " + kind, "a known kind");
+            }
+            check_all(&mut r, id, &got2, &want2, &tol);
+        }
+        ci = ci + 1;
+    }
+    // independence of the order: parameter 1's weights are the same whether
+    // parameter 0 was initialised before it or not
+    var s1: SeededStream = stream_new(9, 1);
+    val alone: Vec<f64> = normal_init(&mut s1, 16, 0.0, 1.0);
+    var s0: SeededStream = stream_new(9, 0);
+    val first: Vec<f64> = normal_init(&mut s0, 1000, 0.0, 1.0);
+    var s1b: SeededStream = stream_new(9, 1);
+    val after: Vec<f64> = normal_init(&mut s1b, 16, 0.0, 1.0);
+    var same: bool = first.len() == 1000;
+    var k4: i64 = 0;
+    while k4 < 16 {
+        if p_f64_to_bits(alone.get(k4)) != p_f64_to_bits(after.get(k4)) {
+            same = false;
+        }
+        k4 = k4 + 1;
+    }
+    if same {
+        mlo_ok(&mut r);
+    } else {
+        mlo_bad(&mut r, "order_independent", "differs", "the same bits");
+    }
+    // orthogonal: the columns of a 10 x 6 (the rows of a 4 x 9) are
+    // orthonormal within 1e-13
+    val tol13: MlTol = mlo_tol_close(0.0, 0.0000000000001);
+    var so: SeededStream = stream_new(11, 0);
+    val qt: Vec<f64> = orthogonal(&mut so, &shape2(10, 6), 1.0);
+    mlo_check_f64(&mut r, "orthogonal/10x6/QtQ-I", gram_error(&qt, 10, 6, true), 0.0, &tol13);
+    val qw: Vec<f64> = orthogonal(&mut so, &shape2(4, 9), 1.0);
+    mlo_check_f64(&mut r, "orthogonal/4x9/QQt-I", gram_error(&qw, 4, 9, false), 0.0, &tol13);
+    // constants
+    val ones: Vec<f64> = ones_init(5);
+    val zeros: Vec<f64> = zeros_init(3);
+    val cst: Vec<f64> = constant_init(4, 0.25);
+    val eye: Vec<f64> = eye_init(2, 3);
+    val exact: MlTol = mlo_tol_exact();
+    mlo_check_f64(&mut r, "ones[4]", ones.get(4), 1.0, &exact);
+    mlo_check_int(&mut r, "ones/len", ones.len(), 5);
+    mlo_check_f64(&mut r, "zeros[2]", zeros.get(2), 0.0, &exact);
+    mlo_check_f64(&mut r, "constant[3]", cst.get(3), 0.25, &exact);
+    mlo_check_f64(&mut r, "eye[0]", eye.get(0), 1.0, &exact);
+    mlo_check_f64(&mut r, "eye[1]", eye.get(1), 0.0, &exact);
+    mlo_check_f64(&mut r, "eye[4]", eye.get(4), 1.0, &exact);
+    mlo_check_f64(&mut r, "eye[5]", eye.get(5), 0.0, &exact);
+    mlo_check_int(&mut r, "fan_in/conv", fan_in(&shape4(16, 8, 3, 3)), 72);
+    mlo_check_int(&mut r, "fan_out/conv", fan_out(&shape4(16, 8, 3, 3)), 144);
+    return mlo_finish(&r);
+}

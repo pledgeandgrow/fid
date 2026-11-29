@@ -1,0 +1,197 @@
+// AI99: anomaly detection on the plant floor (stdlib/anomaly.fd) on the
+// recorded, pinned stream tests/ml/data/plant_stream.txt (written by
+// tests/ml/anomaly_record.fd): 1,200 one-second samples of a pumping line,
+// each as the frames the plant sends — IEC 104 (feeder voltage), Modbus/TCP
+// (motor temperature, pump pressure), DNP3 (flow), MQTT (vibration). The
+// first 600 are normal; 51 of the last 600 are in fault windows.
+//
+// The test decodes every frame with the protocol modules and checks the
+// values against the raw integers recorded beside them (5 cases a sample),
+// grows the isolation forest on the stream (labels unused), takes the
+// threshold from the first 600 samples, then scores the last 600 the way a
+// live line would: for each sample, from its frames' bytes to the alarm
+// decision (decode, features, iforest_ratio, anomaly_alarm). Checked
+// against tests/ml/oracle/anomaly.json (gen_anomaly.py, the Python
+// reference): the threshold, each test sample's ratio (exact bits), each
+// flag, and the F1 (exact: the two compute the same bits).
+// The DELAY line gives the time from a sample's bytes to its alarm
+// decision (us: mean, p99, max over the 600; the bound in nodes visited is
+// n_trees * (max_depth + 1)).
+use ml_oracle;
+use json;
+use anomaly;
+
+fn hexv(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    return c - 87;
+}
+
+fn bytes_of(s: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i + 1 < n {
+        out.push(hexv(str_byte_at(s, i)) * 16 + hexv(str_byte_at(s, i + 1)));
+        i = i + 2;
+    }
+    return out;
+}
+
+@wrapping
+fn node_bits(d: &JsonDoc, node: i64) -> i64 {
+    val s: i64 = d.start.get(node) + 1;
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < 16 {
+        v = (v << 4) | hexv(str_byte_at(d.text, s + i));
+        i = i + 1;
+    }
+    return v;
+}
+
+struct Row {
+    label: i64,
+    raw: Vec<i64>,
+    frames: Vec<Vec<i64>>,
+}
+
+fn sort_i64(v: &mut Vec<i64>) {
+    var i: i64 = 1;
+    while i < v.len() {
+        val x: i64 = v.get(i);
+        var j: i64 = i - 1;
+        while j >= 0 && v.get(j) > x {
+            v.set(j + 1, v.get(j));
+            j = j - 1;
+        }
+        v.set(j + 1, x);
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("anomaly");
+    val d: JsonDoc = mlo_open(&mut r, "anomaly");
+    val root: i64 = jd_root(&d);
+    val params: i64 = jd_get(&d, root, "params");
+    val n_trees: i64 = jd_int(&d, jd_get(&d, params, "n_trees"), 0);
+    val psi: i64 = jd_int(&d, jd_get(&d, params, "psi"), 0);
+    val max_depth: i64 = jd_int(&d, jd_get(&d, params, "max_depth"), 0);
+    val seed: i64 = jd_int(&d, jd_get(&d, params, "seed"), 0);
+    val q: f64 = p_f64_from_bits(node_bits(&d, jd_get(&d, params, "q")));
+    val n_train: i64 = jd_int(&d, jd_get(&d, params, "n_train"), 0);
+    var text: str = "";
+    match read_file(jd_str(&d, jd_get(&d, root, "dataset"))) {
+        Option::Some(t) => {
+            text = t;
+        }
+        Option::None => {
+            mlo_bad(&mut r, "dataset", "missing", jd_str(&d, jd_get(&d, root, "dataset")));
+            return mlo_finish(&r);
+        }
+    }
+    // ─── Read the stream
+    val lines: Vec<str> = str_split(text, "\n");
+    var rows: Vec<Row> = Vec::new();
+    var i: i64 = 0;
+    while i < lines.len() {
+        val line: str = lines.get(i);
+        if str_len(line) > 0 && str_byte_at(line, 0) != 35 {
+            val p: Vec<str> = str_split(line, " ");
+            var raw: Vec<i64> = Vec::new();
+            var k: i64 = 2;
+            while k < 7 {
+                raw.push(str_parse_int(p.get(k)));
+                k = k + 1;
+            }
+            var fr: Vec<Vec<i64>> = Vec::new();
+            k = 7;
+            while k < 12 {
+                fr.push(bytes_of(p.get(k)));
+                k = k + 1;
+            }
+            rows.push(Row { label: str_parse_int(p.get(1)), raw: raw, frames: fr });
+        }
+        i = i + 1;
+    }
+    val n: i64 = rows.len();
+    // ─── Decode every sample's frames; the values must be the recorded ones
+    var x: Vec<f64> = Vec::new();
+    i = 0;
+    while i < n {
+        val row: Row = rows.get(i);
+        val f: Vec<Vec<i64>> = row.frames;
+        val s: PlantSample = plant_decode(&f.get(0), &f.get(1), &f.get(2), &f.get(3), &f.get(4));
+        val id: str = "decode/" + int_to_str(i);
+        if !s.ok {
+            mlo_bad(&mut r, id, s.error, "ok");
+        } else {
+            mlo_check_int(&mut r, id + "/iec104", s.volts_bits, row.raw.get(0));
+            mlo_check_int(&mut r, id + "/modbus0", s.temp_reg, row.raw.get(1));
+            mlo_check_int(&mut r, id + "/modbus1", s.press_reg, row.raw.get(2));
+            mlo_check_int(&mut r, id + "/dnp3", s.flow, row.raw.get(3));
+            mlo_check_int(&mut r, id + "/mqtt", s.vib_milli, row.raw.get(4));
+        }
+        plant_features(&mut x, &s);
+        i = i + 1;
+    }
+    // ─── Grow the forest on the stream, the threshold on the normal part
+    val forest: IsoForest = iforest_fit(x, n, PLANT_DIM, n_trees, psi, max_depth, seed);
+    mlo_check_int(&mut r, "nodes", forest.feat.len(), jd_int(&d, jd_get(&d, root, "nodes"), 0));
+    var normal: Vec<f64> = Vec::new();
+    i = 0;
+    while i < n_train * PLANT_DIM {
+        normal.push(x.get(i));
+        i = i + 1;
+    }
+    val thr: f64 = iforest_threshold(&forest, normal, n_train, q);
+    val t_exact: MlTol = mlo_tol_exact();
+    mlo_check_bits(&mut r, "threshold", thr, node_bits(&d, jd_get(&d, root, "threshold")), &t_exact);
+    // ─── Live scoring of the test part: bytes to alarm, timed
+    val want_ratios: Vec<i64> = jd_children(&d, jd_get(&d, root, "ratios"));
+    val want_flags: str = jd_str(&d, jd_get(&d, root, "flags"));
+    var flags: Vec<i64> = Vec::new();
+    var labels: Vec<i64> = Vec::new();
+    var delays: Vec<i64> = Vec::new();
+    var one: Vec<f64> = Vec::new();
+    i = n_train;
+    while i < n {
+        val row: Row = rows.get(i);
+        val f: Vec<Vec<i64>> = row.frames;
+        val t0: i64 = p_clock_now_us();
+        val s: PlantSample = plant_decode(&f.get(0), &f.get(1), &f.get(2), &f.get(3), &f.get(4));
+        one.clear();
+        plant_features(&mut one, &s);
+        val ratio: f64 = iforest_ratio(&forest, &one, 0);
+        val alarm: bool = s.ok && anomaly_alarm(ratio, thr);
+        val t1: i64 = p_clock_now_us();
+        delays.push(t1 - t0);
+        var flag: i64 = 0;
+        if alarm {
+            flag = 1;
+        }
+        flags.push(flag);
+        labels.push(row.label);
+        val k: i64 = i - n_train;
+        mlo_check_bits(&mut r, "ratio/" + int_to_str(i), ratio, node_bits(&d, want_ratios.get(k)), &t_exact);
+        mlo_check_int(&mut r, "flag/" + int_to_str(i), flag, str_byte_at(want_flags, k) - 48);
+        i = i + 1;
+    }
+    val f1: f64 = anomaly_f1(flags, labels);
+    mlo_check_bits(&mut r, "f1", f1, node_bits(&d, jd_get(&d, root, "f1")), &t_exact);
+    // ─── The delay from a sample to its alarm decision
+    var total: i64 = 0;
+    i = 0;
+    while i < delays.len() {
+        total = total + delays.get(i);
+        i = i + 1;
+    }
+    var sorted: Vec<i64> = delays.clone();
+    sort_i64(&mut sorted);
+    val m: i64 = sorted.len();
+    print("F1 " + float_to_str(f1) + " (Python reference " + float_to_str(p_f64_from_bits(node_bits(&d, jd_get(&d, root, "f1")))) + "), threshold " + float_to_str(thr) + "\n");
+    print("DELAY us mean " + int_to_str(total / m) + " p99 " + int_to_str(sorted.get((m * 99) / 100)) + " max " + int_to_str(sorted.get(m - 1)) + " over " + int_to_str(m) + " samples; at most " + int_to_str(n_trees * (max_depth + 1)) + " nodes a sample\n");
+    return mlo_finish(&r);
+}

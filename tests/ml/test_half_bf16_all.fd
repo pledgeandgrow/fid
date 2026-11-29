@@ -1,0 +1,60 @@
+// AI7, bf16: every one of the 65,536 bf16 patterns converts to f32 as
+// ml_dtypes.bfloat16 -> float32 does (hash of the 65,536 f32 patterns), and
+// back: through bf16_from_f32_bits as ml_dtypes does (hash; its 252 NaN
+// patterns other than 0x7FC0 / 0xFFC0 come back canonical), and through
+// bf16_from_f32_bits_keep to the same pattern, all 65,536
+// (tests/ml/oracle/half_bf16_all.json).
+use ml_oracle;
+use json;
+use half;
+
+@wrapping
+fn fnv(h: i64, w: i64) -> i64 {
+    return (h ^ w) * 1099511628211;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("half_bf16_all");
+    val d: JsonDoc = mlo_open(&mut r, "half_bf16_all");
+    val root: i64 = jd_root(&d);
+    var h1: i64 = -3750763034362895579;
+    var h2: i64 = -3750763034362895579;
+    var ml_changed: i64 = 0;
+    var keep_changed: i64 = 0;
+    var h: i64 = 0;
+    while h < 65536 {
+        val f: i64 = bf16_to_f32_bits(h);
+        h1 = fnv(h1, f);
+        val back: i64 = bf16_from_f32_bits(f);
+        h2 = fnv(h2, back);
+        if back != h {
+            ml_changed = ml_changed + 1;
+        }
+        if bf16_from_f32_bits_keep(f) != h {
+            keep_changed = keep_changed + 1;
+        }
+        h = h + 1;
+    }
+    mlo_check_str(&mut r, "bf16/all/hash_f32", mlo_bits_to_hex(h1), mlo_str_of(&d, jd_get(&d, root, "hash_f32")));
+    mlo_check_str(&mut r, "bf16/all/hash_back", mlo_bits_to_hex(h2), mlo_str_of(&d, jd_get(&d, root, "hash_back")));
+    mlo_check_int(&mut r, "bf16/all/ml_dtypes_back_changed", ml_changed, mlo_int_of(&d, jd_get(&d, root, "back_changed")));
+    mlo_check_int(&mut r, "bf16/all/keep_roundtrip_changed", keep_changed, 0);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = mlo_id(&d, c);
+        val x: i64 = mlo_int_of(&d, jd_get(&d, c, "h"));
+        val want: i64 = mlo_int_of(&d, jd_get(&d, c, "want"));
+        mlo_check_int(&mut r, id + "/f32", bf16_to_f32_bits(x), want);
+        mlo_check_int(&mut r, id + "/back", bf16_from_f32_bits(want), mlo_int_of(&d, jd_get(&d, c, "back")));
+        mlo_check_int(&mut r, id + "/keep", bf16_from_f32_bits_keep(want), x);
+        if !bf16_is_nan(x) {
+            mlo_check_int(&mut r, id + "/f32_value", bf16_from_f32(bf16_to_f32(x)), x);
+            mlo_check_int(&mut r, id + "/f32_widen", p_f64_to_bits(bf16_to_f32(x) as f64), p_f64_to_bits(bf16_to_f64(x)));
+            mlo_check_int(&mut r, id + "/f64_value", bf16_from_f64(bf16_to_f64(x)), x);
+        }
+        i = i + 1;
+    }
+    return mlo_finish(&r);
+}

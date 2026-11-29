@@ -4420,6 +4420,32 @@ impl TypeChecker {
         }
     }
 
+    /// Whether a value of this type can cross today's untyped channel without
+    /// sharing memory. Channels carry one word; str/Vec/HashMap values are
+    /// copied by the lowering, and synchronization handles are shared
+    /// deliberately. Other aggregates would cross as pointers into the sender.
+    fn channel_send_isolated_type(&self, ty: &Type) -> bool {
+        match ty {
+            // Primitive one-word values and strings (which the lowering
+            // copies or moves whole) are isolated.
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::U8 | Type::U16
+            | Type::U32 | Type::U64 | Type::F32 | Type::F64 | Type::Bool | Type::Str => true,
+            Type::Named(name) => matches!(
+                name.as_str(),
+                "Vec" | "HashMap" | "Channel" | "Mutex" | "Future" | "RwLock"
+                    | "Arc" | "AtomicI64" | "AtomicBool" | "Atomic"
+            ),
+            Type::Generic { name, .. } => matches!(
+                name.as_str(),
+                "Vec" | "HashMap" | "Channel" | "Mutex" | "Future" | "RwLock"
+                    | "Arc" | "AtomicI64" | "AtomicBool" | "Atomic"
+            ),
+            // Everything else either is wider than one word, has no value to
+            // carry, or would cross as a pointer into the sender.
+            _ => false,
+        }
+    }
+
     /// Check if a type is @sync (can be safely shared across threads via &T).
     /// A type is @sync if:
     /// - It's a primitive (value types — sharing is trivially safe)
@@ -6042,29 +6068,43 @@ impl TypeChecker {
                 // (they cross thread boundaries)
                 match callee.as_str() {
                     "p_thread_spawn" => {
-                        // p_thread_spawn(fn_ptr, arg) — the arg (2nd argument) is sent to the new thread
-                        if arg_types.len() >= 2 {
-                            if !self.is_send_type(&arg_types[1]) {
+                        // p_thread_spawn(name, nargs, args...): the thread's
+                        // arguments follow the count as untyped words.
+                        for ty in arg_types.iter().skip(2) {
+                            if !self.is_send_type(ty) {
                                 self.errors.push(format!(
                                     "Thread safety error (line {}): p_thread_spawn argument of type {} \
                                      cannot cross a thread — it is not @send.\
-                                     \n             Fix: add @send to its struct, or send a primitive, \
-                                     Vec, HashMap or @send struct instead.",
-                                    self.current_line, arg_types[1]
+                                     \n             Fix: pass a primitive, str, Vec, HashMap or synchronization handle, or use spawn f(x).",
+                                    self.current_line, ty
+                                ));
+                            } else if !self.channel_send_isolated_type(ty) {
+                                self.errors.push(format!(
+                                    "Thread safety error: p_thread_spawn argument of type {} \
+                                     is not isolated for a raw thread spawn: it would cross as a shared pointer.\
+                                     \n             Fix: use spawn f(x), which can copy the argument for its thread.",
+                                    ty
                                 ));
                             }
                         }
                     }
-                    "p_chan_send" => {
+                    "p_chan_send" | "p_chan_try_send" => {
                         // p_chan_send(ch, val) — the val (2nd argument) is sent through the channel
                         if arg_types.len() >= 2 {
                             if !self.is_send_type(&arg_types[1]) {
                                 self.errors.push(format!(
-                                    "Thread safety error (line {}): p_chan_send value of type {} \
+                                    "Thread safety error (line {}): {} value of type {} \
                                      cannot cross a thread — it is not @send.\
                                      \n             Fix: add @send to its struct, or send a primitive, \
                                      Vec, HashMap or @send struct instead.",
-                                    self.current_line, arg_types[1]
+                                    self.current_line, callee, arg_types[1]
+                                ));
+                            } else if !self.channel_send_isolated_type(&arg_types[1]) {
+                                self.errors.push(format!(
+                                    "Thread safety error: {} value of type {} \
+                                     is not isolated on a channel: it would cross as a shared pointer.\
+                                     \n             Fix: send the payload in a Vec or HashMap, or pass the struct to spawn instead.",
+                                    callee, arg_types[1]
                                 ));
                             }
                         }

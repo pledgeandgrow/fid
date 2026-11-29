@@ -1,0 +1,73 @@
+// AI45/AI47: the OpenAI-compatible server of stdlib/openai_server.fd as a
+// program, for tests/tooling/openai-server-check.sh and by hand. Listens on
+// 127.0.0.1 only; the port it got is written to --port-file (and printed).
+//
+//   openai_serve [--port N] [--port-file F] [--api-key K] [--admin-token T]
+//                [--max-concurrent N] [--timeout-ms N] [--token-ms N]
+//                [--context N] [--idle-ms N]
+//
+// --port 0 (the default) takes a free port the system picks. It serves
+// until POST /admin/shutdown (X-Fides-Admin: T), SIGINT or SIGTERM, lets
+// the running requests finish, prints `stopped after N requests` and exits
+// 0. The model is the module's deterministic stub (no weights).
+use openai_server;
+use tcp_local;
+use fs;
+
+fn arg(i: i64) -> str {
+    match arg_at(i) {
+        Option::Some(s) => {
+            return s;
+        }
+        Option::None => {
+        }
+    }
+    return "";
+}
+
+fn main() -> i64 {
+    var cfg: OaiConfig = oai_config_default();
+    var port: i64 = 0;
+    var port_file: str = "";
+    var i: i64 = 1;
+    while str_len(arg(i)) > 0 {
+        val a: str = arg(i);
+        val v: str = arg(i + 1);
+        if a == "--port" {
+            port = str_parse_int(v);
+        } else if a == "--port-file" {
+            port_file = v;
+        } else if a == "--api-key" {
+            cfg.api_key = v;
+        } else if a == "--admin-token" {
+            cfg.admin_token = v;
+        } else if a == "--max-concurrent" {
+            cfg.max_concurrent = str_parse_int(v);
+        } else if a == "--timeout-ms" {
+            cfg.request_timeout_ms = str_parse_int(v);
+        } else if a == "--token-ms" {
+            cfg.token_ms = str_parse_int(v);
+        } else if a == "--context" {
+            cfg.context = str_parse_int(v);
+        } else if a == "--idle-ms" {
+            cfg.idle_ms = str_parse_int(v);
+        } else {
+            print("unknown option " + a + "\n");
+            return 2;
+        }
+        i = i + 2;
+    }
+    val fd: i64 = tcp_listen_local(port);
+    if fd < 0 {
+        print("cannot listen on 127.0.0.1:" + int_to_str(port) + "\n");
+        return 1;
+    }
+    val got: i64 = tcp_local_port(fd);
+    if str_len(port_file) > 0 {
+        fs_write_text(port_file, int_to_str(got) + "\n");
+    }
+    print("listening on 127.0.0.1:" + int_to_str(got) + "\n");
+    val n: i64 = oai_serve(fd, cfg);
+    print("stopped after " + int_to_str(n) + " requests\n");
+    return 0;
+}

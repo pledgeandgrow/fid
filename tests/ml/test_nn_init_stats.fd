@@ -1,0 +1,219 @@
+// AI74, statistics: 1e6 samples of each initialiser of stdlib/nn_init.fd
+// (tests/ml/oracle/nn_init_stats.json): the mean within 0.01 sd of the
+// theory (and within 1% of a nonzero theoretical mean), the variance
+// within 1% of the theory, and the mean, the variance and the excess
+// kurtosis equal to those of torch.nn.init on 1e6 samples (mean within
+// 0.01 sd, variance within 1%, kurtosis within 0.05).
+//
+// On a slow backend (`fid run`, the interpreter, measured: 2,000 normal
+// draws taking more than a second) the test takes 2,000 samples per case
+// (orthogonal: 8 matrices of 8 x 8 against their own theory) and widens
+// every tolerance by sqrt(1e6 / 2,000) = 22.4, the ratio of the standard
+// errors; it prints which it did. The bits of every initialiser on `run`
+// are checked against the other backends' by test_nn_init.
+use ml_oracle;
+use json;
+use math;
+use nn_init;
+
+fn fget(d: &JsonDoc, c: i64, key: str) -> f64 {
+    return mlo_f64_of(d, jd_get(d, c, key));
+}
+
+fn iget(d: &JsonDoc, c: i64, key: str) -> i64 {
+    return mlo_int_of(d, jd_get(d, c, key));
+}
+
+fn fabs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+// mean, variance (divided by n) and excess kurtosis
+pub struct Moments {
+    pub mean: f64,
+    pub var: f64,
+    pub kurt: f64,
+}
+
+fn moments_of(x: &Vec<f64>) -> Moments {
+    val n: f64 = x.len() as f64;
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < x.len() {
+        s = s + x.get(i);
+        i = i + 1;
+    }
+    val mu: f64 = s / n;
+    var s2: f64 = 0.0;
+    var s4: f64 = 0.0;
+    i = 0;
+    while i < x.len() {
+        val dv: f64 = x.get(i) - mu;
+        val d2: f64 = dv * dv;
+        s2 = s2 + d2;
+        s4 = s4 + d2 * d2;
+        i = i + 1;
+    }
+    val var: f64 = s2 / n;
+    return Moments {
+        mean: mu, var: var, kurt: s4 / n / (var * var) - 3.0
+    };
+}
+
+fn init_full(kind: str, s: &mut SeededStream, shape: &Vec<i64>, d: &JsonDoc, c: i64) -> Vec<f64> {
+    if str_equal(kind, "xavier_uniform") {
+        return xavier_uniform(s, shape, fget(d, c, "gain"));
+    }
+    if str_equal(kind, "xavier_normal") {
+        return xavier_normal(s, shape, fget(d, c, "gain"));
+    }
+    val nl: str = mlo_str_of(d, jd_get(d, c, "nl"));
+    if str_equal(kind, "kaiming_uniform") {
+        return kaiming_uniform(s, shape, fget(d, c, "a"), iget(d, c, "fan_out") != 0, nl);
+    }
+    return kaiming_normal(s, shape, fget(d, c, "a"), iget(d, c, "fan_out") != 0, nl);
+}
+
+// the standard deviation of a Xavier or Kaiming case
+fn init_std(kind: str, shape: &Vec<i64>, d: &JsonDoc, c: i64) -> f64 {
+    if str_starts_with(kind, "xavier") {
+        return fget(d, c, "gain") * math_sqrt(2.0 / ((fan_in(shape) + fan_out(shape)) as f64));
+    }
+    return kaiming_std(shape, fget(d, c, "a"), iget(d, c, "fan_out") != 0, mlo_str_of(d, jd_get(d, c, "nl")));
+}
+
+fn append(dst: &mut Vec<f64>, src: &Vec<f64>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(src.get(i));
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_init_stats");
+    val d: JsonDoc = mlo_load("nn_init_stats");
+    // the speed of this backend
+    val t0: i64 = p_clock_now_ms();
+    var cal: SeededStream = stream_new(0, 0);
+    val probe: Vec<f64> = normal_init(&mut cal, 2000, 0.0, 1.0);
+    val slow: bool = p_clock_now_ms() - t0 > 1000 && probe.len() == 2000;
+    var full: i64 = mlo_int_of(&d, jd_get(&d, jd_root(&d), "samples"));
+    var widen: f64 = 1.0;
+    if slow {
+        full = 2000;
+        widen = math_sqrt(1000000.0 / 2000.0);
+        println("slow backend: 2000 samples per case, tolerances x " + float_to_str(widen));
+    } else {
+        println("samples per case: " + int_to_str(full));
+    }
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val kind: str = mlo_str_of(&d, jd_get(&d, c, "kind"));
+        var shape: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "shape"));
+        val th: i64 = jd_get(&d, c, "theory");
+        val tq: i64 = jd_get(&d, c, "torch");
+        var mean_t: f64 = fget(&d, th, "mean");
+        var var_t: f64 = fget(&d, th, "var");
+        var kurt_t: f64 = fget(&d, th, "kurt");
+        var compare_torch: bool = true;
+        // each case its own parameter id: independent streams
+        var s: SeededStream = stream_new(2026, ci);
+        var x: Vec<f64> = Vec::new();
+        if str_equal(kind, "orthogonal") {
+            var count: i64 = iget(&d, c, "count");
+            if slow {
+                // smaller matrices against their own theory
+                shape = shape2(8, 8);
+                count = 8;
+                mean_t = 0.0;
+                var_t = 1.0 / 8.0;
+                kurt_t = -6.0 / 10.0;
+                compare_torch = false;
+            }
+            var k: i64 = 0;
+            while k < count {
+                var sk: SeededStream = stream_new(2026, 1000 + k);
+                val q: Vec<f64> = orthogonal(&mut sk, &shape, fget(&d, c, "gain"));
+                append(&mut x, &q);
+                k = k + 1;
+            }
+        } else {
+            // the case's shape, or a slice of it on a slow backend
+            var n: i64 = shape_numel(&shape);
+            if slow {
+                n = full;
+            }
+            if str_equal(kind, "uniform") {
+                x = uniform_init(&mut s, n, fget(&d, c, "a"), fget(&d, c, "b"));
+            } else if str_equal(kind, "normal") {
+                x = normal_init(&mut s, n, fget(&d, c, "mean"), fget(&d, c, "std"));
+            } else if str_equal(kind, "trunc_normal") {
+                x = trunc_normal_init(&mut s, n, fget(&d, c, "mean"), fget(&d, c, "std"), fget(&d, c, "a"), fget(&d, c, "b"));
+            } else if str_equal(kind, "xavier_uniform") || str_equal(kind, "xavier_normal") || str_equal(kind, "kaiming_uniform") || str_equal(kind, "kaiming_normal") {
+                if !slow {
+                    // the initialiser on the full shape
+                    x = init_full(kind, &mut s, &shape, &d, c);
+                } else {
+                    // n draws with the shape's standard deviation (the
+                    // formulas are checked bit for bit by test_nn_init)
+                    val sd0: f64 = init_std(kind, &shape, &d, c);
+                    if str_ends_with(kind, "uniform") {
+                        x = uniform_init(&mut s, n, 0.0 - math_sqrt(3.0) * sd0, math_sqrt(3.0) * sd0);
+                    } else {
+                        x = normal_init(&mut s, n, 0.0, sd0);
+                    }
+                }
+            } else {
+                mlo_bad(&mut r, id, "kind " + kind, "a known kind");
+            }
+        }
+        if x.len() > 0 {
+            val m: Moments = moments_of(&x);
+            val sd: f64 = math_sqrt(var_t);
+            println(id + ": n " + int_to_str(x.len()) + " mean " + float_to_str(m.mean) + " var " + float_to_str(m.var) + " (theory " + float_to_str(var_t) + ") kurt " + float_to_str(m.kurt) + " (theory " + float_to_str(kurt_t) + ")");
+            val tol_m: MlTol = mlo_tol_close(0.0, 0.01 * sd * widen);
+            val tol_v: MlTol = mlo_tol_close(0.01 * widen, 0.0);
+            mlo_check_f64(&mut r, id + "/mean~theory", m.mean, mean_t, &tol_m);
+            if mean_t != 0.0 {
+                val tol_mr: MlTol = mlo_tol_close(0.01 * widen, 0.0);
+                mlo_check_f64(&mut r, id + "/mean~theory_rel", m.mean, mean_t, &tol_mr);
+            }
+            mlo_check_f64(&mut r, id + "/var~theory", m.var, var_t, &tol_v);
+            if compare_torch {
+                val tol_vt: MlTol = mlo_tol_close(0.0, 0.01 * var_t * widen);
+                val tol_k: MlTol = mlo_tol_close(0.0, 0.05 * widen);
+                mlo_check_f64(&mut r, id + "/mean~torch", m.mean, fget(&d, tq, "mean"), &tol_m);
+                mlo_check_f64(&mut r, id + "/var~torch", m.var, fget(&d, tq, "var"), &tol_vt);
+                mlo_check_f64(&mut r, id + "/kurt~torch", m.kurt, fget(&d, tq, "kurt"), &tol_k);
+            } else {
+                val tol_k2: MlTol = mlo_tol_close(0.0, 0.05 * widen);
+                mlo_check_f64(&mut r, id + "/kurt~theory", m.kurt, kurt_t, &tol_k2);
+            }
+            // the bounds of a uniform and of a truncated normal hold exactly
+            if str_equal(kind, "trunc_normal") {
+                var inside: bool = true;
+                var i: i64 = 0;
+                while i < x.len() {
+                    if x.get(i) < fget(&d, c, "a") || x.get(i) > fget(&d, c, "b") {
+                        inside = false;
+                    }
+                    i = i + 1;
+                }
+                if inside {
+                    mlo_ok(&mut r);
+                } else {
+                    mlo_bad(&mut r, id + "/inside", "a value outside [a, b]", "all inside");
+                }
+            }
+        }
+        ci = ci + 1;
+    }
+    return mlo_finish(&r);
+}

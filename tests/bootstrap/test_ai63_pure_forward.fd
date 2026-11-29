@@ -1,0 +1,222 @@
+// AI63: a forward pass that is pure by type. `!Pure` declares every effect
+// but IO, Net and Spawn: the function and everything it calls may
+// allocate, panic and compute, but neither print, read a file, read the
+// clock, open a socket nor start a task (spawn, a thread, a process), nor
+// run code whose effects are not known (a C function, inline assembly).
+// A decoder block over Vec<f64> (embedding, RMS norm, single-head causal
+// attention, a SwiGLU MLP, the residual adds, the output head), its
+// methods and helpers all `!Pure`, checks and runs.
+// Expected output:
+// logits: 3 tokens x 4
+// argmax: 2 2 2
+// sum*1000: 2271
+use math;
+
+struct Block {
+    d: i64,
+    vocab: i64,
+    emb: Vec<f64>,
+    wq: Vec<f64>,
+    wk: Vec<f64>,
+    wv: Vec<f64>,
+    wo: Vec<f64>,
+    w1: Vec<f64>,
+    w3: Vec<f64>,
+    w2: Vec<f64>,
+    head: Vec<f64>,
+}
+
+fn matvec(w: &Vec<f64>, x: &Vec<f64>, rows: i64, cols: i64) -> Vec<f64> !Pure {
+    var out: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < rows {
+        var s: f64 = 0.0;
+        var c: i64 = 0;
+        while c < cols {
+            s = s + w.get(r * cols + c) * x.get(c);
+            c = c + 1;
+        }
+        out.push(s);
+        r = r + 1;
+    }
+    return out;
+}
+
+fn rms_norm(x: &Vec<f64>) -> Vec<f64> !Pure {
+    var ss: f64 = 0.0;
+    var i: i64 = 0;
+    while i < x.len() {
+        ss = ss + x.get(i) * x.get(i);
+        i = i + 1;
+    }
+    val inv: f64 = 1.0 / math_sqrt(ss / (x.len() as f64) + 0.00001);
+    var out: Vec<f64> = Vec::new();
+    i = 0;
+    while i < x.len() {
+        out.push(x.get(i) * inv);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn silu(v: f64) -> f64 !Pure {
+    return v / (1.0 + math_exp(0.0 - v));
+}
+
+fn add(a: &Vec<f64>, b: &Vec<f64>) -> Vec<f64> !Pure {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        out.push(a.get(i) + b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn weights(n: i64, seed: i64) -> Vec<f64> !Pure {
+    var out: Vec<f64> = Vec::new();
+    var s: i64 = seed;
+    var i: i64 = 0;
+    while i < n {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        out.push(((s % 2001) as f64) / 2000.0 - 0.5);
+        i = i + 1;
+    }
+    return out;
+}
+
+impl Block {
+    fn new(d: i64, vocab: i64) -> Block !Pure {
+        return Block { d: d, vocab: vocab, emb: weights(vocab * d, 1), wq: weights(d * d, 2), wk: weights(d * d, 3), wv: weights(d * d, 4), wo: weights(d * d, 5), w1: weights(2 * d * d, 6), w3: weights(2 * d * d, 7), w2: weights(2 * d * d, 8), head: weights(vocab * d, 9) };
+    }
+
+    fn embed(self, tok: i64) -> Vec<f64> !Pure {
+        var out: Vec<f64> = Vec::new();
+        var i: i64 = 0;
+        while i < self.d {
+            out.push(self.emb.get(tok * self.d + i));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn mlp(self, x: &Vec<f64>) -> Vec<f64> !Pure {
+        val a: Vec<f64> = matvec(&self.w1, x, 2 * self.d, self.d);
+        val b: Vec<f64> = matvec(&self.w3, x, 2 * self.d, self.d);
+        var h: Vec<f64> = Vec::new();
+        var i: i64 = 0;
+        while i < a.len() {
+            h.push(silu(a.get(i)) * b.get(i));
+            i = i + 1;
+        }
+        var out: Vec<f64> = Vec::new();
+        var r: i64 = 0;
+        while r < self.d {
+            var s: f64 = 0.0;
+            var c: i64 = 0;
+            while c < 2 * self.d {
+                s = s + self.w2.get(c * self.d + r) * h.get(c);
+                c = c + 1;
+            }
+            out.push(s);
+            r = r + 1;
+        }
+        return out;
+    }
+
+    /// The logits of each position (causal: position t sees 0..t).
+    fn forward(self, tokens: &Vec<i64>) -> Vec<Vec<f64>> !Pure {
+        var xs: Vec<Vec<f64>> = Vec::new();
+        var t: i64 = 0;
+        while t < tokens.len() {
+            xs.push(self.embed(tokens.get(t)));
+            t = t + 1;
+        }
+        var ks: Vec<Vec<f64>> = Vec::new();
+        var vs: Vec<Vec<f64>> = Vec::new();
+        var logits: Vec<Vec<f64>> = Vec::new();
+        t = 0;
+        while t < xs.len() {
+            val n: Vec<f64> = rms_norm(&xs.get(t));
+            val q: Vec<f64> = matvec(&self.wq, &n, self.d, self.d);
+            ks.push(matvec(&self.wk, &n, self.d, self.d));
+            vs.push(matvec(&self.wv, &n, self.d, self.d));
+            var scores: Vec<f64> = Vec::new();
+            var mx: f64 = -1000000000.0;
+            var j: i64 = 0;
+            while j <= t {
+                var s: f64 = 0.0;
+                var c: i64 = 0;
+                while c < self.d {
+                    s = s + q.get(c) * ks.get(j).get(c);
+                    c = c + 1;
+                }
+                s = s / math_sqrt(self.d as f64);
+                if s > mx {
+                    mx = s;
+                }
+                scores.push(s);
+                j = j + 1;
+            }
+            var z: f64 = 0.0;
+            j = 0;
+            while j <= t {
+                z = z + math_exp(scores.get(j) - mx);
+                j = j + 1;
+            }
+            var att: Vec<f64> = Vec::new();
+            var c2: i64 = 0;
+            while c2 < self.d {
+                var s2: f64 = 0.0;
+                j = 0;
+                while j <= t {
+                    s2 = s2 + math_exp(scores.get(j) - mx) / z * vs.get(j).get(c2);
+                    j = j + 1;
+                }
+                att.push(s2);
+                c2 = c2 + 1;
+            }
+            val h: Vec<f64> = add(&xs.get(t), &matvec(&self.wo, &att, self.d, self.d));
+            val y: Vec<f64> = add(&h, &self.mlp(&rms_norm(&h)));
+            logits.push(matvec(&self.head, &rms_norm(&y), self.vocab, self.d));
+            t = t + 1;
+        }
+        return logits;
+    }
+}
+
+fn argmax(v: &Vec<f64>) -> i64 !Pure {
+    var best: i64 = 0;
+    var i: i64 = 1;
+    while i < v.len() {
+        if v.get(i) > v.get(best) {
+            best = i;
+        }
+        i = i + 1;
+    }
+    return best;
+}
+
+fn main() {
+    val m: Block = Block::new(4, 4);
+    var toks: Vec<i64> = Vec::new();
+    toks.push(1);
+    toks.push(3);
+    toks.push(0);
+    val lg: Vec<Vec<f64>> = m.forward(&toks);
+    println("logits: " + int_to_str(lg.len()) + " tokens x " + int_to_str(lg.get(0).len()));
+    var line: str = "argmax:";
+    var total: f64 = 0.0;
+    var t: i64 = 0;
+    while t < lg.len() {
+        line = line + " " + int_to_str(argmax(&lg.get(t)));
+        var k: i64 = 0;
+        while k < lg.get(t).len() {
+            total = total + lg.get(t).get(k);
+            k = k + 1;
+        }
+        t = t + 1;
+    }
+    println(line);
+    println("sum*1000: " + int_to_str((total * 1000.0) as i64));
+}

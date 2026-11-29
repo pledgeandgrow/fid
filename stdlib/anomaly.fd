@@ -1,0 +1,522 @@
+// stdlib/anomaly.fd — anomaly detection on plant-floor sensor streams
+// (aiml-roadmap AI99): an isolation forest over the measured values that
+// the IEC 60870-5-104, Modbus, DNP3 and MQTT modules carry.
+//
+//   use anomaly;
+//   val f: IsoForest = iforest_fit(x, n, dim, 100, 256, 8, 2024);
+//   val thr: f64 = iforest_threshold(&f, normal, n_normal, 0.005);
+//   val r: f64 = iforest_ratio(&f, x, 0);        // one sample, `dim` values
+//   if anomaly_alarm(r, thr) { ... }              // the alarm path
+//
+// The model. An isolation forest (Liu, Ting and Zhou 2008): `n_trees`
+// trees, each grown on `psi` samples drawn without replacement, splitting
+// on a feature picked at random at a point drawn uniformly between the
+// feature's min and max, down to depth `max_depth`. A sample's path length
+// in a tree is its leaf's depth plus c(size), the mean path length of an
+// unsuccessful search in a binary search tree of the leaf's size; the
+// ratio E[h(x)] / c(psi) is small for samples isolated in few splits. The
+// usual score is 2^-ratio; this module keeps the ratio (no exp or log):
+// `anomaly_alarm(ratio, threshold)` is ratio < threshold. Here c(n) =
+// 2 H(n-1) - 2 (n-1) / n with H the harmonic number summed exactly in
+// order (the usual ln(n-1) + 0.5772... is an approximation of H). Every
+// step is +, -, *, / and comparisons on f64, and the random numbers come
+// from the module's own xorshift64* generator: the same data, seed and
+// parameters give the same bits on every backend and in the Python
+// reference (tests/ml/oracle/gen_anomaly.py follows this code step by
+// step).
+//
+// Bounded time. Scoring a sample visits at most n_trees * (max_depth + 1)
+// nodes, allocates nothing and calls nothing through a value: iforest_ratio
+// and anomaly_alarm carry @grid-safe (no allocation, no recursion, no
+// unbounded loop, no indirect call, no blocking operation; safety-rules.md
+// and the IEC 61850 protection-path profile) and the decision itself is
+// @safety-critical.
+//
+// The plant stream. plant_* functions turn the frames of one sample (an
+// IEC 104 I-frame with a M_ME_NC_1 short float, a Modbus/TCP read-holding
+// response, a DNP3 link frame with a class-0 response holding a g30v1
+// analog, an MQTT PUBLISH whose payload is a decimal integer) into a
+// PlantSample, and a sample into the feature vector the forest is grown
+// on (its five values).
+
+module anomaly;
+use vec;
+use iec104;
+use modbus;
+use dnp3;
+use mqtt;
+
+// ─── Random numbers: xorshift64* ────────────────────────────────────────
+
+/// The generator: a 64-bit state (never 0).
+pub struct AnRng {
+    pub state: i64,
+}
+
+pub fn an_rng(seed: i64) -> AnRng {
+    if seed == 0 {
+        return AnRng { state: 88172645463325252 };
+    }
+    return AnRng { state: seed };
+}
+
+// x >>> k (logical shift) for 0 < k < 64
+fn an_shr(x: i64, k: i64) -> i64 {
+    return (x >> k) & ((1 << (64 - k)) - 1);
+}
+
+/// The next 64 bits (xorshift64*: Vigna 2016).
+@wrapping
+pub fn an_next(r: &mut AnRng) -> i64 {
+    var x: i64 = r.state;
+    x = x ^ an_shr(x, 12);
+    x = x ^ (x << 25);
+    x = x ^ an_shr(x, 27);
+    r.state = x;
+    return x * 2685821657736338717;
+}
+
+/// A number in 0..m (m > 0): the top 53 bits modulo m.
+pub fn an_below(r: &mut AnRng, m: i64) -> i64 {
+    return an_shr(an_next(r), 11) % m;
+}
+
+/// A number in [0, 1): the top 53 bits times 2^-53.
+pub fn an_unit(r: &mut AnRng) -> f64 {
+    return (an_shr(an_next(r), 11) as f64) * 0.00000000000000011102230246251565;
+}
+
+// ─── The forest ──────────────────────────────────────────────────────────
+
+/// A grown forest. Nodes of every tree in flat arrays: `feat` the split
+/// feature (-1: a leaf), `split` the point (go left when x < split),
+/// `left`/`right` child nodes, `size` a leaf's sample count; `root` each
+/// tree's first node; `c` the table c(0..psi).
+pub struct IsoForest {
+    pub n_trees: i64,
+    pub psi: i64,
+    pub max_depth: i64,
+    pub dim: i64,
+    pub feat: Vec<i64>,
+    pub split: Vec<f64>,
+    pub left: Vec<i64>,
+    pub right: Vec<i64>,
+    pub size: Vec<i64>,
+    pub root: Vec<i64>,
+    pub c: Vec<f64>,
+}
+
+/// c(n) = 2 H(n-1) - 2 (n-1) / n (0 for n < 2), the mean path length of
+/// an unsuccessful search among n keys; H summed from 1 up.
+pub fn iforest_c(n: i64) -> f64 {
+    if n < 2 {
+        return 0.0;
+    }
+    var h: f64 = 0.0;
+    var i: i64 = 1;
+    while i <= n - 1 {
+        h = h + 1.0 / (i as f64);
+        i = i + 1;
+    }
+    return 2.0 * h - 2.0 * ((n - 1) as f64) / (n as f64);
+}
+
+fn if_leaf(f: &mut IsoForest, size: i64) -> i64 {
+    val id: i64 = f.feat.len();
+    f.feat.push(-1);
+    f.split.push(0.0);
+    f.left.push(-1);
+    f.right.push(-1);
+    f.size.push(size);
+    return id;
+}
+
+// Grow the subtree of `pts` (sample indexes into x) at `depth`; its node.
+fn if_grow(f: &mut IsoForest, r: &mut AnRng, x: &Vec<f64>, pts: Vec<i64>, depth: i64) -> i64 {
+    if depth >= f.max_depth || pts.len() <= 1 {
+        return if_leaf(f, pts.len());
+    }
+    val dim: i64 = f.dim;
+    val q: i64 = an_below(r, dim);
+    var lo: f64 = x.get(pts.get(0) * dim + q);
+    var hi: f64 = lo;
+    var i: i64 = 1;
+    while i < pts.len() {
+        val v: f64 = x.get(pts.get(i) * dim + q);
+        if v < lo {
+            lo = v;
+        }
+        if v > hi {
+            hi = v;
+        }
+        i = i + 1;
+    }
+    if lo == hi {
+        return if_leaf(f, pts.len());
+    }
+    val s: f64 = lo + an_unit(r) * (hi - lo);
+    var lp: Vec<i64> = Vec::new();
+    var rp: Vec<i64> = Vec::new();
+    i = 0;
+    while i < pts.len() {
+        val p: i64 = pts.get(i);
+        if x.get(p * dim + q) < s {
+            lp.push(p);
+        } else {
+            rp.push(p);
+        }
+        i = i + 1;
+    }
+    val id: i64 = f.feat.len();
+    f.feat.push(q);
+    f.split.push(s);
+    f.left.push(-1);
+    f.right.push(-1);
+    f.size.push(pts.len());
+    val l: i64 = if_grow(f, r, x, lp, depth + 1);
+    val rr: i64 = if_grow(f, r, x, rp, depth + 1);
+    f.left.set(id, l);
+    f.right.set(id, rr);
+    return id;
+}
+
+/// Grow a forest on the n samples of x (row-major, `dim` values each):
+/// n_trees trees of psi samples each (psi <= n), depth at most max_depth,
+/// from `seed`.
+pub fn iforest_fit(x: Vec<f64>, n: i64, dim: i64, n_trees: i64, psi: i64, max_depth: i64, seed: i64) -> IsoForest {
+    if psi > n || psi < 1 || dim < 1 || n_trees < 1 {
+        panic("iforest_fit: need 1 <= psi <= n, dim >= 1, n_trees >= 1");
+    }
+    var f: IsoForest = IsoForest {
+        n_trees: n_trees, psi: psi, max_depth: max_depth, dim: dim, feat: Vec::new(), split: Vec::new(), left: Vec::new(), right: Vec::new(), size: Vec::new(), root: Vec::new(), c: Vec::new(),
+    };
+    var k: i64 = 0;
+    while k <= psi {
+        f.c.push(iforest_c(k));
+        k = k + 1;
+    }
+    var r: AnRng = an_rng(seed);
+    var t: i64 = 0;
+    while t < n_trees {
+        var idx: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < n {
+            idx.push(i);
+            i = i + 1;
+        }
+        i = 0;
+        while i < psi {
+            val j: i64 = i + an_below(&mut r, n - i);
+            val tmp: i64 = idx.get(i);
+            idx.set(i, idx.get(j));
+            idx.set(j, tmp);
+            i = i + 1;
+        }
+        var pts: Vec<i64> = Vec::new();
+        i = 0;
+        while i < psi {
+            pts.push(idx.get(i));
+            i = i + 1;
+        }
+        f.root.push(if_grow(&mut f, &mut r, &x, pts, 0));
+        t = t + 1;
+    }
+    return f;
+}
+
+/// E[h(x)] / c(psi) for the sample at x[off..off+dim]: the mean path
+/// length over the trees (summed in tree order), over c(psi). At most
+/// n_trees * (max_depth + 1) nodes visited; nothing allocated.
+@grid-safe
+pub fn iforest_ratio(f: &IsoForest, x: &Vec<f64>, off: i64) -> f64 {
+    var total: f64 = 0.0;
+    for t in 0..f.n_trees {
+        var node: i64 = f.root.get(t);
+        var depth: i64 = 0;
+        var h: f64 = -1.0;
+        for step in 0..f.max_depth + 1 {
+            if h < 0.0 {
+                val q: i64 = f.feat.get(node);
+                if q < 0 {
+                    h = (depth as f64) + f.c.get(f.size.get(node));
+                } else {
+                    if x.get(off + q) < f.split.get(node) {
+                        node = f.left.get(node);
+                    } else {
+                        node = f.right.get(node);
+                    }
+                    depth = depth + 1;
+                }
+            }
+        }
+        if h < 0.0 {
+            // max_depth splits taken: the node reached is a leaf
+            h = (depth as f64) + f.c.get(f.size.get(node));
+        }
+        total = total + h;
+    }
+    return (total / (f.n_trees as f64)) / f.c.get(f.psi);
+}
+
+/// The alarm decision: a ratio below the threshold (a sample isolated in
+/// fewer splits than the training data allows).
+@safety-critical @audit
+pub fn anomaly_alarm(ratio: f64, threshold: f64) -> bool {
+    return ratio < threshold;
+}
+
+/// The ratios of n samples (row-major).
+pub fn iforest_ratios(f: &IsoForest, x: Vec<f64>, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(iforest_ratio(f, &x, i * f.dim));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The threshold that marks the fraction `q` of the n training samples
+/// with the smallest ratios: their ratios sorted ascending, the one at
+/// index floor(q * n) (a sample alarms when its ratio is below it).
+pub fn iforest_threshold(f: &IsoForest, x: Vec<f64>, n: i64, q: f64) -> f64 {
+    var r: Vec<f64> = iforest_ratios(f, x, n);
+    // insertion sort: the same order as any stable sort
+    var i: i64 = 1;
+    while i < r.len() {
+        val v: f64 = r.get(i);
+        var j: i64 = i - 1;
+        while j >= 0 && r.get(j) > v {
+            r.set(j + 1, r.get(j));
+            j = j - 1;
+        }
+        r.set(j + 1, v);
+        i = i + 1;
+    }
+    var k: i64 = (q * (n as f64)) as i64;
+    if k >= n {
+        k = n - 1;
+    }
+    return r.get(k);
+}
+
+// ─── The plant stream ────────────────────────────────────────────────────
+
+/// One sample of the line: the feeder voltage (kV, from IEC 104), the
+/// motor temperature (degrees C) and the pump pressure (bar, from two
+/// Modbus holding registers in tenths and hundredths), the flow (L/min,
+/// a DNP3 analog input) and the vibration (g, an MQTT payload in
+/// thousandths). `ok` false when a frame did not decode (`error` says
+/// which).
+pub struct PlantSample {
+    pub ok: bool,
+    pub error: str,
+    pub volts_bits: i64,
+    pub kv: f64,
+    pub temp_reg: i64,
+    pub press_reg: i64,
+    pub flow: i64,
+    pub vib_milli: i64,
+}
+
+/// The number of features of plant_features.
+pub const PLANT_DIM: i64 = 5;
+pub const PLANT_IOA_VOLTAGE: i64 = 4001;
+pub const PLANT_COMMON_ADDR: i64 = 7;
+pub const PLANT_MODBUS_UNIT: i64 = 17;
+pub const PLANT_DNP3_OUTSTATION: i64 = 10;
+pub const PLANT_DNP3_MASTER: i64 = 1;
+pub const PLANT_MQTT_TOPIC: str = "plant/line1/pump/vibration";
+// ── Frames (what a recorder or a simulator sends) ──
+
+/// The IEC 104 I-frame (N(S) ns) with the voltage as a M_ME_NC_1 short float
+/// (spontaneous, cause 3).
+pub fn plant_iec104_frame(ns: i64, kv: f64) -> Vec<i64> {
+    val asdu: Vec<i64> = iec104_me_nc(3, PLANT_COMMON_ADDR, PLANT_IOA_VOLTAGE, kv, 0);
+    return iec104_i_frame(ns, 0, &asdu);
+}
+
+/// The Modbus/TCP request that reads holding registers 0 and 1.
+pub fn plant_modbus_request(tid: i64) -> Vec<i64> {
+    return modbus_tcp_frame(tid, PLANT_MODBUS_UNIT, &modbus_req_read(MODBUS_READ_HOLDING, 0, 2));
+}
+
+/// The server's answer to plant_modbus_request with temp_reg and press_reg
+/// in registers 0 and 1 (modbus_server_tcp on a register map).
+pub fn plant_modbus_response(tid: i64, temp_reg: i64, press_reg: i64) -> Vec<i64> {
+    var m: ModbusMap = modbus_map_new(0, 0, 2, 0);
+    m.holding.set(0, temp_reg);
+    m.holding.set(1, press_reg);
+    return modbus_server_tcp(&mut m, &plant_modbus_request(tid));
+}
+
+/// The DNP3 link frame of an outstation's class-0 response (sequence seq)
+/// holding the flow as analog input 0 (g30v1).
+pub fn plant_dnp3_frame(seq: i64, flow: i64) -> Vec<i64> {
+    var os: Dnp3Outstation = dnp3_outstation_new(0, 0, 1, 0);
+    os.analog_in.set(0, flow);
+    val frag: Vec<i64> = dnp3_outstation_class0(&os, seq & 15, 0);
+    val segs: Vec<Vec<i64>> = dnp3_transport_segment(&frag, seq & 63);
+    return dnp3_link_frame(0, 1, 0, 0, DNP3_LINK_UNCONFIRMED, PLANT_DNP3_MASTER, PLANT_DNP3_OUTSTATION, &segs.get(0));
+}
+
+/// The MQTT 3.1.1 PUBLISH (QoS 0) of the vibration in thousandths of g as
+/// decimal digits.
+pub fn plant_mqtt_frame(vib_milli: i64) -> Vec<i64> {
+    var p: MqttPacket = mqtt_packet(MQTT_PUBLISH, MQTT_V311);
+    p.topic = PLANT_MQTT_TOPIC;
+    p.payload = str_bytes(int_to_str(vib_milli));
+    return mqtt_encode(&p);
+}
+
+// ── Decoding ──
+
+fn plant_bad(why: str) -> PlantSample {
+    return PlantSample {
+        ok: false, error: why, volts_bits: 0, kv: 0.0, temp_reg: 0, press_reg: 0, flow: 0, vib_milli: 0,
+    };
+}
+
+/// The bits of the M_ME_NC_1 value as an f32 pattern, and the value.
+fn plant_iec104_value(frame: &Vec<i64>, s: &mut PlantSample) -> bool {
+    val fr: Iec104Frame = iec104_parse(frame);
+    if !fr.ok || fr.format != APCI_I || fr.asdu.len() < 14 {
+        return false;
+    }
+    val h: Iec104Asdu = iec104_asdu_decode(&fr.asdu);
+    if h.type_id != M_ME_NC_1 || iec104_get_ioa(&fr.asdu, h.body_start) != PLANT_IOA_VOLTAGE {
+        return false;
+    }
+    val p: i64 = h.body_start + 3;
+    s.volts_bits = fr.asdu.get(p) | (fr.asdu.get(p + 1) << 8) | (fr.asdu.get(p + 2) << 16) | (fr.asdu.get(p + 3) << 24);
+    s.kv = iec104_get_f32(&fr.asdu, p);
+    return true;
+}
+
+fn plant_modbus_regs(req: &Vec<i64>, resp: &Vec<i64>, s: &mut PlantSample) -> bool {
+    val qa: ModbusAdu = modbus_tcp_parse(req);
+    val ra: ModbusAdu = modbus_tcp_parse(resp);
+    if !qa.ok || !ra.ok || qa.tid != ra.tid {
+        return false;
+    }
+    val q: ModbusPdu = modbus_decode_request(&qa.pdu);
+    val p: ModbusPdu = modbus_decode_response(&ra.pdu, &q);
+    if !p.ok || p.regs.len() != 2 {
+        return false;
+    }
+    s.temp_reg = p.regs.get(0);
+    s.press_reg = p.regs.get(1);
+    return true;
+}
+
+fn plant_dnp3_value(frame: &Vec<i64>, s: &mut PlantSample) -> bool {
+    val lf: Dnp3LinkFrame = dnp3_link_parse(frame);
+    if !lf.ok {
+        return false;
+    }
+    var segs: Vec<Vec<i64>> = Vec::new();
+    segs.push(lf.payload);
+    val asm: Dnp3Assembly = dnp3_transport_assemble(&segs);
+    if !asm.ok {
+        return false;
+    }
+    val rh: Dnp3AppResponse = dnp3_app_response_header(&asm.fragment);
+    if !rh.ok || rh.func != DNP3_FC_RESPONSE {
+        return false;
+    }
+    val oh: Dnp3ObjHeaderAt = dnp3_objhdr_decode(&asm.fragment, rh.body_start);
+    if !oh.ok || oh.hdr.group != 30 || oh.hdr.variation != 1 || oh.next + 5 > asm.fragment.len() {
+        return false;
+    }
+    s.flow = dnp3_analog32_value(&asm.fragment, oh.next);
+    return true;
+}
+
+fn plant_mqtt_value(frame: &Vec<i64>, s: &mut PlantSample) -> bool {
+    val d: MqttDecoded = mqtt_decode(frame.clone(), MQTT_V311);
+    if !d.ok || d.packet.ptype != MQTT_PUBLISH || d.packet.topic != PLANT_MQTT_TOPIC {
+        return false;
+    }
+    val pl: Vec<i64> = d.packet.payload;
+    if pl.len() == 0 || pl.len() > 9 {
+        return false;
+    }
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < pl.len() {
+        val c: i64 = pl.get(i);
+        if c < 48 || c > 57 {
+            return false;
+        }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    s.vib_milli = v;
+    return true;
+}
+
+/// Decode the five frames of one sample.
+pub fn plant_decode(iec: &Vec<i64>, mb_req: &Vec<i64>, mb_resp: &Vec<i64>, dnp: &Vec<i64>, mq: &Vec<i64>) -> PlantSample {
+    var s: PlantSample = plant_bad("");
+    if !plant_iec104_value(iec, &mut s) {
+        return plant_bad("iec104");
+    }
+    if !plant_modbus_regs(mb_req, mb_resp, &mut s) {
+        return plant_bad("modbus");
+    }
+    if !plant_dnp3_value(dnp, &mut s) {
+        return plant_bad("dnp3");
+    }
+    if !plant_mqtt_value(mq, &mut s) {
+        return plant_bad("mqtt");
+    }
+    s.ok = true;
+    return s;
+}
+
+/// The five engineering values of a sample: kV, degrees C, bar, L/min, g.
+pub fn plant_values(s: &PlantSample) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    v.push(s.kv);
+    v.push((s.temp_reg as f64) / 10.0);
+    v.push((s.press_reg as f64) / 100.0);
+    v.push(s.flow as f64);
+    v.push((s.vib_milli as f64) / 1000.0);
+    return v;
+}
+
+/// Append the PLANT_DIM features of a sample to out: its five values
+/// (kV, degrees C, bar, L/min, g). (Their changes since the sample before
+/// were tried as five more features: they lowered the F1 on the recorded
+/// stream, tests/ml/oracle/gen_anomaly.py.)
+pub fn plant_features(out: &mut Vec<f64>, cur: &PlantSample) {
+    val a: Vec<f64> = plant_values(cur);
+    var i: i64 = 0;
+    while i < 5 {
+        out.push(a.get(i));
+        i = i + 1;
+    }
+}
+
+/// F1 of the flags against the labels (1 = anomaly): 2 TP / (2 TP + FP +
+/// FN), 0 when there is nothing to find and nothing flagged.
+pub fn anomaly_f1(flags: Vec<i64>, labels: Vec<i64>) -> f64 {
+    var tp: i64 = 0;
+    var fp: i64 = 0;
+    var fneg: i64 = 0;
+    var i: i64 = 0;
+    while i < flags.len() {
+        if flags.get(i) == 1 && labels.get(i) == 1 {
+            tp = tp + 1;
+        } else if flags.get(i) == 1 {
+            fp = fp + 1;
+        } else if labels.get(i) == 1 {
+            fneg = fneg + 1;
+        }
+        i = i + 1;
+    }
+    if tp + fp + fneg == 0 {
+        return 0.0;
+    }
+    return (2.0 * (tp as f64)) / ((2 * tp + fp + fneg) as f64);
+}

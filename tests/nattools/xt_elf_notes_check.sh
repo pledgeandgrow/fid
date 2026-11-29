@@ -5,8 +5,8 @@
 # those targets to the machine layer (compiler/main.fd nat_elf_target_os).
 #   bash tests/nattools/xt_elf_notes_check.sh [fid]   (default release/fid.exe)
 # Structure only: nothing runs (no BSD, no Android here). Per image:
-# - x86_64-freebsd / aarch64-freebsd (FID_IMAGE_ONLY=1: there is no FreeBSD
-#   runtime yet, XT43): EI_OSABI 9 (FreeBSD), a PT_NOTE inside the first
+# - x86_64-freebsd / aarch64-freebsd (no FID_IMAGE_ONLY since XT43: the
+#   FreeBSD layer, stdlib/linux_runtime/freebsd.fd): EI_OSABI 9 (FreeBSD), a PT_NOTE inside the first
 #   PT_LOAD holding the note "FreeBSD", type 1 (NT_FREEBSD_ABI_TAG), desc
 #   1400097 (__FreeBSD_version), a .note.tag SHT_NOTE section at it.
 # - x86_64-openbsd / aarch64-openbsd (FID_IMAGE_ONLY=1: OpenBSD needs libc
@@ -21,8 +21,7 @@
 # - x86_64-linux (control): EI_OSABI 0, no PT_NOTE.
 # - every image passes scripts/image-lint.py; llvm-readelf -h -l -n names
 #   the OS/ABI and the notes.
-# - refusals: x86_64-freebsd without FID_IMAGE_ONLY names XT43,
-#   x86_64-openbsd names XT53, aarch64-android --no-pie, aarch64-android5
+# - refusals: x86_64-openbsd names XT53, aarch64-android --no-pie, aarch64-android5
 #   and riscv64-freebsd are errors; none writes a Windows PE (before XT50
 #   these targets fell through to pe_ir).
 # READELF= names llvm-readelf (default: on PATH, else the LLVM 21 install
@@ -138,7 +137,7 @@ expect_readelf() {
 # --- XT44/XT50: FreeBSD --------------------------------------------------
 for a in x86_64 aarch64; do
     n="$a-freebsd"
-    if build "$n" "$n" FID_IMAGE_ONLY=1; then
+    if build "$n" "$n" FID_IMAGE_ONLY=; then
         expect "$n" "osabi 9" "EI_OSABI ELFOSABI_FREEBSD"
         expect "$n" "phdr 0x4" "PT_NOTE"
         expect "$n" "note_in_load 1" "the note is inside a PT_LOAD"
@@ -214,7 +213,6 @@ refuse() {
         ok "refuse $name: $want"
     fi
 }
-refuse freebsd-noruntime x86_64-freebsd "XT43" FID_IMAGE_ONLY=
 refuse openbsd-noruntime x86_64-openbsd "XT53" FID_IMAGE_ONLY=
 refuse android-nopie aarch64-android "position-independent" XT_UNUSED=1 --no-pie
 refuse android-api5 aarch64-android5 "API level" XT_UNUSED=1

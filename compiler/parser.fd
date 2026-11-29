@@ -235,6 +235,53 @@ var g_turbofish_types: Vec<Type> = Vec::new();
 /// `fs.get(1)(5)` parse as `{ val __pcall_k = f(1); __pcall_k(5) }`
 /// (stdlib-agent-bugs 38; parse_postfix).
 var g_pd_pcall_n: i64 = 0;
+/// AI70: numbers the recording switches of `no_grad` blocks and
+/// `@no_grad` functions (their locals and their defers' identities).
+var g_pd_no_grad_n: i64 = 0;
+
+/// AI70: `body` with autograd recording off: `val __ng_k = p_ag_pause();`
+/// (the previous state), `defer { p_ag_restore(__ng_k); }` (every exit of
+/// the function, `?` included, gives it back), the body, and, for a block
+/// (`at_end`), `p_ag_restore(__ng_k);` after it. The defer's line is a
+/// number of its own (2^40 + k), so the lowering, which identifies a
+/// deferred block by its line, never merges it with one of the program's.
+/// A `break` or `continue` out of a `no_grad` block leaves recording off
+/// until the function returns.
+fn pd_no_grad_body(body: Vec<Stmt>, line: i64, at_end: bool) -> Vec<Stmt> {
+    g_pd_no_grad_n = g_pd_no_grad_n + 1;
+    var nm: str = "__ng_" + int_to_str(g_pd_no_grad_n);
+    var out: Vec<Stmt> = Vec::new();
+    var no_args: Vec<Expr> = Vec::new();
+    out.push(Stmt::Let(nm, OptType::Some(Type::I64), Expr::Call("p_ag_pause", no_args), false, false, Vec::new(), line));
+    var rargs: Vec<Expr> = Vec::new();
+    rargs.push(Expr::Ident(nm));
+    var dbody: Vec<Stmt> = Vec::new();
+    dbody.push(Stmt::Expr(Expr::Call("p_ag_restore", rargs), line));
+    out.push(Stmt::Defer(dbody, 1099511627776 + g_pd_no_grad_n));
+    var bi: i64 = 0;
+    while bi < body.len() {
+        out.push(body.get(bi));
+        bi = bi + 1;
+    }
+    if at_end {
+        var eargs: Vec<Expr> = Vec::new();
+        eargs.push(Expr::Ident(nm));
+        out.push(Stmt::Expr(Expr::Call("p_ag_restore", eargs), line));
+    }
+    return out;
+}
+
+/// AI70: whether `anns` holds `@no_grad`.
+fn pd_has_no_grad(anns: Vec<Annotation>) -> bool {
+    var i: i64 = 0;
+    while i < anns.len() {
+        if anns.get(i).name == "no_grad" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
 /// Every turbofish call's type arguments, by number.
 pub fn turbofish_all() -> Vec<Type> {
     return g_turbofish_types;
@@ -492,6 +539,14 @@ pub struct Parser {
     pub side_pcalls: i64,
     pub side_secret: bool,
     pub side_splice: bool,
+    // EV12: whether slice syntax (`T[:]`, `v[a:b]`) was used (the parse
+    // then imports stdlib/slice.fd), and the names of the current function's
+    // parameters and locals known to be slices or references (",a,b,"):
+    // `s[a:b]` of a slice is `s.sub(a, b)`, `r[a:b]` of a reference
+    // `slice_of(r, a, b)`, anything else `slice_of(&v, a, b)`
+    pub pd_slice_used: bool,
+    pub pd_slice_names: str,
+    pub pd_ref_names: str,
 }
 
 /// SP9: a Parser over `tokens` knowing these struct and enum names (sn_set
@@ -503,6 +558,7 @@ pub fn pd_parser_make(tokens: Vec<Token>, sn: Vec<str>, en: Vec<str>, sn_set: i6
         tokens: tokens, pos: 0, struct_names: sn, enum_names: en, struct_name_set: sn_set, enum_name_set: en_set, alias_set: HashMap_new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256, nest_depth: 0, nest_hit: false, lt_seen: Vec::new(), p_ct_type_params: Vec::new(), g_sequential_type: false,
         pd_last_impl_self: Vec::new(), pd_impl_selfs: Vec::new(), pd_last_timpl_self: Vec::new(), pd_timpl_selfs: Vec::new(), pd_impl_lts: Vec::new(),
         own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false,
+        pd_slice_used: false, pd_slice_names: ",", pd_ref_names: ",",
     };
 }
 
@@ -998,6 +1054,28 @@ impl Parser {
         if self.errors.len() > 0 {
             return ParseResultProgram::Err(vec_str_join(self.errors, "\n"));
         }
+        // EV16: the cases of a case function become one function (before
+        // the specializations, which would take them for definitions of
+        // one name)
+        val case_errs: Vec<str> = pd_case_functions(&mut program);
+        if case_errs.len() > 0 {
+            return ParseResultProgram::Err(vec_str_join(case_errs, "\n"));
+        }
+        // EV12: slice syntax uses stdlib/slice.fd (Slice, slice_of)
+        if self.pd_slice_used {
+            var has_slice_use: bool = false;
+            var ii: i64 = 0;
+            while ii < program.imports.len() {
+                if program.imports.get(ii).path == "slice" {
+                    has_slice_use = true;
+                }
+                ii = ii + 1;
+            }
+            if !has_slice_use {
+                program.imports.push(ImportDef_new("slice", false));
+                self.pd_import_add("slice");
+            }
+        }
         // L8H: several definitions of a name, one generic: specializations
         pd_name_specializations(&mut program);
         // ... and methods of a narrower impl that a generic impl also has
@@ -1191,9 +1269,14 @@ impl Parser {
             }
         }
 
-        if token_kind_eq(k, TokenKind::Hash) {
+        if token_kind_eq(k, TokenKind::Hash) && !self.pd_hash_fn_attr() {
             match self.parse_attribute() {
                 ParseResultAttribute::Ok(attr) => {
+                    // CN51: an attribute fid reads, or an error (before,
+                    // any `#[name]` was parsed and ignored)
+                    if attr.name != "edition" {
+                        return ParseResultUnit::Err("Parse error at line " + int_to_str(self.peek_token().line) + ": unknown attribute `#[" + attr.name + "]`: fid reads `#[edition(N)]`, and `#[test]`, `#[should_panic]` and `#[ignore]` before a function\n    Fix: remove it, or use the `@` annotation that does what you mean (reference section 11)");
+                    }
                     program.attributes.push(attr);
                     return ParseResultUnit::Ok;
                 }
@@ -1217,9 +1300,22 @@ impl Parser {
             }
         }
 
-        if token_kind_eq(k, TokenKind::At) {
+        if token_kind_eq(k, TokenKind::At) || token_kind_eq(k, TokenKind::Hash) {
             var annotations: Vec<Annotation> = Vec::new();
-            while self.check(TokenKind::At) {
+            while self.check(TokenKind::At) || self.pd_hash_fn_attr() {
+                // CN51: `#[test]` is `@test` (and `#[should_panic]`,
+                // `#[ignore]` the annotations of the same names)
+                if self.check(TokenKind::Hash) {
+                    match self.parse_attribute() {
+                        ParseResultAttribute::Ok(ha) => {
+                            annotations.push(Annotation_new(ha.name, ha.args));
+                        }
+                        ParseResultAttribute::Err(e) => {
+                            return ParseResultUnit::Err(e);
+                        }
+                    }
+                    continue;
+                }
                 match self.parse_at_annotation() {
                     ParseResultAnnotation::Ok(a) => {
                         annotations.push(a);
@@ -1277,6 +1373,10 @@ impl Parser {
                             fa = fa + 1;
                         }
                         mfunc.annotations = annotations;
+                        // AI70: `@no_grad fn`: recording off in its body
+                        if pd_has_no_grad(mfunc.annotations) {
+                            mfunc.body = pd_no_grad_body(mfunc.body, mfunc.line, false);
+                        }
                         program.funcs.push(mfunc);
                         return ParseResultUnit::Ok;
                     }
@@ -2421,6 +2521,10 @@ impl Parser {
                         }
                         mfunc.annotations = m_annots;
                     }
+                    // AI70: `@no_grad` on a method
+                    if pd_has_no_grad(mfunc.annotations) {
+                        mfunc.body = pd_no_grad_body(mfunc.body, mfunc.line, false);
+                    }
                     methods.push(mfunc);
                 }
                 ParseResultFunc::Err(e) => {
@@ -2995,6 +3099,17 @@ impl Parser {
                 return ParseResultFunc::Err(e);
             }
         }
+        // EV12: a function's slice and reference names start from its
+        // parameters (the enclosing function's come back after it)
+        val ev12_outer_s: str = self.pd_slice_names;
+        val ev12_outer_r: str = self.pd_ref_names;
+        self.pd_slice_names = ",";
+        self.pd_ref_names = ",";
+        var ev12_pi: i64 = 0;
+        while ev12_pi < params.len() {
+            self.pd_ev12_note(params.get(ev12_pi).name, self.pd_ev12_type_kind(params.get(ev12_pi).ty));
+            ev12_pi = ev12_pi + 1;
+        }
         // `comptime T: type` parameters join the type parameters (§4.11)
         var ctp_i: i64 = 0;
         while ctp_i < self.p_ct_type_params.len() {
@@ -3117,6 +3232,56 @@ impl Parser {
                 self.match_tok(TokenKind::Comma);
                 continue;
             }
+            // CN62: `where T: A + B, U: C` bounds the type parameters as
+            // `<T: A + B, U: C>` does
+            if self.check(TokenKind::Where) {
+                val wline: i64 = self.peek_token().line;
+                self.advance();
+                loop {
+                    var wname: str = "";
+                    match self.expect_ident_or_keyword() {
+                        ParseResultStr::Ok(wn) => {
+                            wname = wn;
+                        }
+                        ParseResultStr::Err(e) => {
+                            return ParseResultFunc::Err(e);
+                        }
+                    }
+                    if self.check(TokenKind::DoubleColon) {
+                        return ParseResultFunc::Err("Parse error at line " + int_to_str(wline) + ": a `where` bound on an associated type (`" + wname + "::Item: Trait`) is not supported yet\n    Fix: bound the type parameter itself, `where " + wname + ": Trait`");
+                    }
+                    if !str_vec_has(type_params, wname) {
+                        return ParseResultFunc::Err("Parse error at line " + int_to_str(wline) + ": `where " + wname + ": ...` names no type parameter of '" + name + "'\n    Fix: declare it, `fn " + name + "<" + wname + ">(...)`, or bound one of its type parameters");
+                    }
+                    match self.expect(TokenKind::Colon, ":") {
+                        ParseResultUnit::Err(e) => {
+                            return ParseResultFunc::Err(e);
+                        }
+                        ParseResultUnit::Ok => {
+                        }
+                    }
+                    loop {
+                        match self.expect_ident_or_keyword() {
+                            ParseResultStr::Ok(wb) => {
+                                type_param_bounds.push(StrPair_new(wname, wb));
+                            }
+                            ParseResultStr::Err(e) => {
+                                return ParseResultFunc::Err(e);
+                            }
+                        }
+                        if !self.match_tok(TokenKind::Plus) {
+                            break;
+                        }
+                    }
+                    if !self.match_tok(TokenKind::Comma) {
+                        break;
+                    }
+                    if self.check(TokenKind::LBrace) {
+                        break;
+                    }
+                }
+                continue;
+            }
             break;
         }
 
@@ -3145,6 +3310,15 @@ impl Parser {
             }
         }
 
+        // CN49: each `ensure e` is checked at every return (and at the end
+        // of a function that returns nothing); `result` names the value
+        // returned (pd_ensure_body)
+        if postconditions.len() > 0 {
+            body = pd_ensure_body(body, postconditions, name, fn_line);
+            if pd_type_is_void(ret_ty) {
+                pd_stmts_append(&mut body, pd_ensure_checks(postconditions, name, fn_line));
+            }
+        }
         var mfunc: Func = Func_new(name, ret_ty);
         mfunc.type_params = type_params;
         mfunc.type_param_bounds = type_param_bounds;
@@ -3162,6 +3336,8 @@ impl Parser {
         if ret_lts.len() > 0 {
             mfunc.annotations.push(Annotation_new("lifetime", ret_lts));
         }
+        self.pd_slice_names = ev12_outer_s;
+        self.pd_ref_names = ev12_outer_r;
         return ParseResultFunc::Ok(mfunc);
     }
 
@@ -3235,6 +3411,71 @@ impl Parser {
                 ParseResultStr::Err(e) => {
                     return ParseResultParams::Err(e);
                 }
+            }
+            // EV16: a case function's first parameter is a variant pattern,
+            // `fn area(Shape::Circle(r)) -> f64`: a parameter `__case` of the
+            // enum, the pattern kept as `@__case(variant, bindings...)`;
+            // pd_case_functions merges the cases into one function
+            if params.len() == 0 && self.check(TokenKind::DoubleColon) {
+                self.advance();
+                var cvariant: str = "";
+                match self.expect_ident() {
+                    ParseResultStr::Ok(s) => {
+                        cvariant = s;
+                    }
+                    ParseResultStr::Err(e) => {
+                        return ParseResultParams::Err(e);
+                    }
+                }
+                var cargs: Vec<str> = Vec::new();
+                cargs.push(cvariant);
+                if self.match_tok(TokenKind::LParen) {
+                    if !self.check(TokenKind::RParen) {
+                        loop {
+                            var cb: str = "";
+                            match self.expect_ident() {
+                                ParseResultStr::Ok(s) => {
+                                    cb = s;
+                                }
+                                ParseResultStr::Err(e) => {
+                                    return ParseResultParams::Err(e + "\n    (EV16: a case function's variant pattern binds names, `Shape::Rect(w, h)`; it holds no nested pattern)");
+                                }
+                            }
+                            if self.match_tok(TokenKind::Colon) {
+                                match self.read_type_name() {
+                                    ParseResultStr::Ok(s) => {
+                                        cb = cb + ":" + s;
+                                    }
+                                    ParseResultStr::Err(e) => {
+                                        return ParseResultParams::Err(e);
+                                    }
+                                }
+                            }
+                            cargs.push(cb);
+                            if !self.match_tok(TokenKind::Comma) {
+                                break;
+                            }
+                        }
+                    }
+                    match self.expect(TokenKind::RParen, ")") {
+                        ParseResultUnit::Err(e) => {
+                            return ParseResultParams::Err(e);
+                        }
+                        ParseResultUnit::Ok => {
+                        }
+                    }
+                }
+                var cparam: Param = Param_new("__case", Type::Named(name), false);
+                param_annotations.push(Annotation_new("__case", cargs));
+                cparam.annotations = param_annotations;
+                params.push(cparam);
+                if !self.match_tok(TokenKind::Comma) {
+                    break;
+                }
+                if self.check(TokenKind::RParen) {
+                    break;
+                }
+                continue;
             }
             if name == "self" && !self.check(TokenKind::Colon) {
                 var param: Param = Param_new("self", Type::Named("Self"), false);
@@ -3845,7 +4086,30 @@ impl Parser {
         return ParseResultEventHandlerDef::Ok(__ret_EventHandlerDef);
     }
 
+    /// A type, with EV12's slice suffix: `T[:]` is `Slice<T>` (stdlib/slice.fd).
     fn parse_type(self: &mut Parser) -> ParseResultType {
+        var t: Type = Type::Void;
+        match self.parse_type_base() {
+            ParseResultType::Ok(bt) => {
+                t = bt;
+            }
+            ParseResultType::Err(e) => {
+                return ParseResultType::Err(e);
+            }
+        }
+        while self.pos + 2 < self.tokens.len() && self.check(TokenKind::LBracket) && token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::Colon) && token_kind_eq(self.tokens.get(self.pos + 2).kind, TokenKind::RBracket) {
+            self.advance();
+            self.advance();
+            self.advance();
+            var sargs: Vec<Type> = Vec::new();
+            sargs.push(t);
+            t = Type::Generic("Slice", sargs);
+            self.pd_slice_used = true;
+        }
+        return ParseResultType::Ok(t);
+    }
+
+    fn parse_type_base(self: &mut Parser) -> ParseResultType {
         var tok: Token = self.peek_token();
         var k: TokenKind = tok.kind;
 
@@ -4181,6 +4445,20 @@ impl Parser {
                     return ParseResultType::Ok(Type::Named(s));
                 }
                 return ParseResultType::Ok(Type::Generic(s, args));
+            }
+            // CN66: `usize` and `isize` are the pointer-sized integers: 64
+            // bits, as Fid holds an address in 64 bits on every target; a
+            // `char` is a Unicode scalar value, a u32 (`'a'` fits it)
+            if !str_vec_has(self.struct_names, s) && !str_vec_has(self.enum_names, s) {
+                if s == "usize" {
+                    return ParseResultType::Ok(Type::U64);
+                }
+                if s == "isize" {
+                    return ParseResultType::Ok(Type::I64);
+                }
+                if s == "char" {
+                    return ParseResultType::Ok(Type::U32);
+                }
             }
             return ParseResultType::Ok(Type::Named(s));
         }
@@ -4714,6 +4992,61 @@ impl Parser {
                     if s == "parallel" {
                         return self.parse_parallel_stmt();
                     }
+                    // EV2: `errdefer { .. }` (contextual: the word, then `{`)
+                    // is a defer that runs only when the function leaves
+                    // through an error (`?` passing an Err/None up, or a
+                    // `return` of one). It is Stmt::Defer with the line
+                    // negated: every pass treats it as a defer, the lowering
+                    // runs it only on those exits (lower.fd emit_defers)
+                    if s == "errdefer" && self.pos + 1 < self.tokens.len() && token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::LBrace) {
+                        var edline: i64 = self.peek_token().line;
+                        self.advance();
+                        self.advance();
+                        var edbody: Vec<Stmt> = Vec::new();
+                        match self.parse_block() {
+                            ParseResultStmts::Ok(b) => {
+                                edbody = b;
+                            }
+                            ParseResultStmts::Err(e) => {
+                                return ParseResultStmt::Err(e);
+                            }
+                        }
+                        match self.expect(TokenKind::RBrace, "}") {
+                            ParseResultUnit::Err(e) => {
+                                return ParseResultStmt::Err(e);
+                            }
+                            ParseResultUnit::Ok => {
+                            }
+                        }
+                        if edline <= 0 {
+                            edline = 1;
+                        }
+                        return ParseResultStmt::Ok(Stmt::Defer(edbody, 0 - edline));
+                    }
+                    // AI70: `no_grad { .. }`: the block with autograd
+                    // recording off (pd_no_grad_body), as an `if true`
+                    if s == "no_grad" && self.pos + 1 < self.tokens.len() && token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::LBrace) {
+                        var ngline: i64 = self.peek_token().line;
+                        self.advance();
+                        self.advance();
+                        var ngbody: Vec<Stmt> = Vec::new();
+                        match self.parse_block() {
+                            ParseResultStmts::Ok(b) => {
+                                ngbody = b;
+                            }
+                            ParseResultStmts::Err(e) => {
+                                return ParseResultStmt::Err(e);
+                            }
+                        }
+                        match self.expect(TokenKind::RBrace, "}") {
+                            ParseResultUnit::Err(e) => {
+                                return ParseResultStmt::Err(e);
+                            }
+                            ParseResultUnit::Ok => {
+                            }
+                        }
+                        return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), pd_no_grad_body(ngbody, ngline, true), OptStmts::None, ngline));
+                    }
                     // CA8: `timeout(ms) { .. }` (contextual: `timeout`, a
                     // parenthesized expression, then `{`; a call `timeout(x);`
                     // stays a call)
@@ -4816,7 +5149,24 @@ impl Parser {
                         _ => {
                         }
                     }
-                    return ParseResultStmt::Err("Parse error: index assignment target must be an array variable\n    Fix: index a variable, `v[i] = x`; for a Vec in a field call set on it, `s.v.set(i, x)`");
+                    // CN59: `v[i][j] = x`, `s.items[i] = x`: the element is
+                    // changed in a copy of what holds it, and the copy is
+                    // stored back (pd_place_assign)
+                    var prhs: Expr = Expr::IntLit(0);
+                    match self.parse_expr() {
+                        ParseResultExpr::Ok(e) => {
+                            prhs = e;
+                        }
+                        ParseResultExpr::Err(e) => {
+                            return ParseResultStmt::Err(e);
+                        }
+                    }
+                    self.match_tok(TokenKind::Semicolon);
+                    val pstmts: Vec<Stmt> = self.pd_place_assign(expr, assign_op, prhs, line);
+                    if pstmts.len() > 0 {
+                        return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), pstmts, OptStmts::None, line));
+                    }
+                    return ParseResultStmt::Err("Parse error at line " + int_to_str(line) + ": the target of this index assignment is not a place (a variable, a field, an element or `*p`)\n    Fix: assign to a variable first, `var t = f(); t[i] = x;`");
                 }
                 Expr::Deref(ptr_expr) => {
                     var rhs: Expr = Expr::IntLit(0);
@@ -4843,6 +5193,13 @@ impl Parser {
                     }
                     self.match_tok(TokenKind::Semicolon);
                     return ParseResultStmt::Ok(Stmt::FieldAssign(box_expr_deref(obj_expr), field, assign_op, rhs, line));
+                }
+                Expr::MethodCall(sl_recv, sl_m, _) => {
+                    // EV12: `s[i] = x` on a slice (its index reads are
+                    // `s.get(i)`)
+                    if sl_m == "get" && self.pd_is_slice_expr(box_expr_unbox(sl_recv)) {
+                        return ParseResultStmt::Err("Parse error at " + int_to_str(line) + ": an element of a slice is assigned to, but a slice (`T[:]`) is a read-only view\n    Fix: change the Vec it views, `v[i] = x` (after the slice's last use), or copy it first, `var w = s.to_vec();`");
+                    }
                 }
                 _ => {
                 }
@@ -5014,6 +5371,36 @@ impl Parser {
             ParseResultUnit::Ok => {
             }
         }
+        // EV12: `for x in s` over a slice: `{ var __fi = 0; while __fi <
+        // s.len() { val x = s.get(__fi); __fi += 1; body } }`
+        if self.pd_is_slice_expr(iterator) {
+            var fstmts: Vec<Stmt> = Vec::new();
+            var sv: str = "";
+            match iterator {
+                Expr::Ident(sn) => {
+                    sv = sn;
+                }
+                _ => {
+                    sv = "__fs" + int_to_str(line) + "_" + loop_var;
+                    fstmts.push(Stmt::Let(sv, OptType::None, iterator, false, false, Vec::new(), line));
+                }
+            }
+            var iv: str = "__fi" + int_to_str(line) + "_" + loop_var;
+            fstmts.push(Stmt::Let(iv, OptType::None, Expr::IntLit(0), true, false, Vec::new(), line));
+            var gargs: Vec<Expr> = Vec::new();
+            gargs.push(Expr::Ident(iv));
+            var wbody: Vec<Stmt> = Vec::new();
+            wbody.push(Stmt::Let(loop_var, OptType::None, Expr::MethodCall(Box::new(Expr::Ident(sv)), "get", gargs), false, false, Vec::new(), line));
+            wbody.push(Stmt::Assign(iv, AssignOp::AddAssign, Expr::IntLit(1), line));
+            var bi: i64 = 0;
+            while bi < body.len() {
+                wbody.push(body.get(bi));
+                bi = bi + 1;
+            }
+            var cond: Expr = Expr::Binary(BinOp::Lt, Box::new(Expr::Ident(iv)), Box::new(Expr::MethodCall(Box::new(Expr::Ident(sv)), "len", Vec::new())));
+            fstmts.push(Stmt::While(cond, wbody, line));
+            return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), fstmts, OptStmts::None, line));
+        }
         return ParseResultStmt::Ok(Stmt::For(loop_var, iterator, body, line));
     }
 
@@ -5150,16 +5537,14 @@ impl Parser {
         var marks: Vec<i64> = Vec::new();
         marks.push(0);
         while !self.check(TokenKind::RBrace) && !self.is_at_end() {
-            var pattern: Pattern = Pattern::Wildcard;
-            match self.parse_pattern(&mut nests, &mut npctr) {
-                ParseResultPattern::Ok(p) => {
-                    pattern = p;
+            var alts: Vec<Pattern> = Vec::new();
+            match self.parse_arm_patterns(&mut alts, &mut nests, &mut npctr, &mut marks) {
+                ParseResultUnit::Ok => {
                 }
-                ParseResultPattern::Err(e) => {
+                ParseResultUnit::Err(e) => {
                     return ParseResultStmt::Err(e);
                 }
             }
-            marks.push(nests.len());
             var match_guard: OptBoxExpr = OptBoxExpr::None;
             if self.check(TokenKind::If) {
                 self.advance();
@@ -5203,7 +5588,7 @@ impl Parser {
                 }
             }
             self.match_tok(TokenKind::Comma);
-            arms.push(MatchArm_new(pattern, match_guard, body));
+            pd_push_alts(&mut arms, alts, match_guard, body);
         }
         match self.expect(TokenKind::RBrace, "}") {
             ParseResultUnit::Err(e) => {
@@ -5222,8 +5607,8 @@ impl Parser {
             if probe.len() > 0 {
                 vstmts.push(probe.get(0));
             }
-            arms = self.pd_desugar_arms("__ms", arms, nests, marks, 0, line, false);
-            vstmts.push(Stmt::Match(Expr::Ident("__ms"), arms, line));
+            // EV3: the arms as a chain of tests (pd_chain)
+            vstmts.push(pd_chain("__ms", arms, nests, line, false));
             return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), vstmts, OptStmts::None, line));
         }
         return ParseResultStmt::Ok(Stmt::Match(expr, arms, line));
@@ -5539,6 +5924,10 @@ impl Parser {
             }
         }
         self.match_tok(TokenKind::Semicolon);
+        // CN58: `val a: [f64; 2] = [x, y]` gives the literal its element type
+        expr = pd_array_lit_declared(ty, expr);
+        // EV12: whether the name is a slice or a reference from here on
+        self.pd_ev12_note_let(name, ty, expr);
         return ParseResultStmt::Ok(Stmt::Let(name, ty, expr, is_mut, false, Vec::new(), line));
     }
 
@@ -6575,6 +6964,63 @@ impl Parser {
         var tok: Token = self.peek_token();
         var k: TokenKind = tok.kind;
 
+        // EV3: a tuple pattern `(p, q, ...)`; `(p)` is `p`, `()` matches the
+        // empty tuple. The elements are parsed as constructor arguments
+        // (a plain name binds, anything else is a nested position); the
+        // match's desugaring destructures it (pd_chain).
+        if token_kind_eq(k, TokenKind::LParen) {
+            self.advance();
+            var tb: Vec<Binding> = Vec::new();
+            var n_before: i64 = nests.len();
+            if !self.check(TokenKind::RParen) {
+                loop {
+                    match self.parse_pat_arg(&mut tb, nests, ctr) {
+                        ParseResultUnit::Err(e) => {
+                            return ParseResultPattern::Err(e);
+                        }
+                        ParseResultUnit::Ok => {
+                        }
+                    }
+                    if !self.match_tok(TokenKind::Comma) {
+                        break;
+                    }
+                    if self.check(TokenKind::RParen) {
+                        break;
+                    }
+                }
+            }
+            match self.expect(TokenKind::RParen, ")") {
+                ParseResultUnit::Err(e) => {
+                    return ParseResultPattern::Err(e);
+                }
+                ParseResultUnit::Ok => {
+                }
+            }
+            if tb.len() == 0 {
+                return ParseResultPattern::Ok(Pattern::Wildcard);
+            }
+            if tb.len() == 1 {
+                var only: Binding = tb.get(0);
+                if nests.len() > n_before && nests.get(nests.len() - 1).name == only.name {
+                    var inner: Pattern = nests.get(nests.len() - 1).pat;
+                    nests.pop();
+                    return ParseResultPattern::Ok(inner);
+                }
+                if only.name == "_" {
+                    return ParseResultPattern::Ok(Pattern::Wildcard);
+                }
+                return ParseResultPattern::Ok(Pattern::Ident(only.name));
+            }
+            var ti: i64 = 0;
+            while ti < tb.len() {
+                if tb.get(ti).ty != "" {
+                    return ParseResultPattern::Err("Parse error at " + int_to_str(tok.line) + ":" + int_to_str(tok.col) + ": a type on a name in a tuple pattern (`" + tb.get(ti).name + ": " + tb.get(ti).ty + "`)\n    Fix: write the name alone, `(" + tb.get(ti).name + ", ...)`: its type is the tuple element's");
+                }
+                ti = ti + 1;
+            }
+            return ParseResultPattern::Ok(Pattern::EnumVariant("__tup", "", tb));
+        }
+
         if token_kind_eq(k, TokenKind::IntLit(0)) {
             var n: i64 = 0;
             match tok.kind {
@@ -6709,10 +7155,299 @@ impl Parser {
                 }
                 return ParseResultPattern::Ok(Pattern::EnumVariant("", name, bindings));
             }
+            // EV3: a struct pattern `Name { f: p, g, .. }` (`g` binds field
+            // g; `..` may end the list; fields not named are not looked at)
+            if self.check(TokenKind::LBrace) {
+                self.advance();
+                var fnames: str = name;
+                var sb: Vec<Binding> = Vec::new();
+                while !self.check(TokenKind::RBrace) && !self.is_at_end() {
+                    if self.match_tok(TokenKind::DotDot) {
+                        break;
+                    }
+                    var fname: str = "";
+                    match self.expect_ident() {
+                        ParseResultStr::Ok(s) => {
+                            fname = s;
+                        }
+                        ParseResultStr::Err(e) => {
+                            return ParseResultPattern::Err(e);
+                        }
+                    }
+                    if self.match_tok(TokenKind::Colon) {
+                        match self.parse_pat_arg(&mut sb, nests, ctr) {
+                            ParseResultUnit::Err(e) => {
+                                return ParseResultPattern::Err(e);
+                            }
+                            ParseResultUnit::Ok => {
+                            }
+                        }
+                    } else {
+                        sb.push(Binding_new(fname, ""));
+                    }
+                    fnames = fnames + "|" + fname;
+                    if !self.match_tok(TokenKind::Comma) {
+                        break;
+                    }
+                }
+                match self.expect(TokenKind::RBrace, "}") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultPattern::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                return ParseResultPattern::Ok(Pattern::EnumVariant("__st", fnames, sb));
+            }
             return ParseResultPattern::Ok(Pattern::Ident(name));
         }
 
         return ParseResultPattern::Err("Parse error at " + int_to_str(tok.line) + ":" + int_to_str(tok.col) + ": invalid pattern '" + token_kind_to_str(tok.kind) + "'\n    Fix: a pattern is a literal, a name, `_`, a range `0..=9`, a tuple `(a, b)`, a struct or an enum variant `Some(x)`");
+    }
+
+    // --- EV12: slices -------------------------------------------------------
+
+    /// Remember what a parameter or local named `name` is: 1 a slice, 2 a
+    /// reference, 0 anything else (a later declaration of the name replaces
+    /// an earlier one).
+    fn pd_ev12_note(self: &mut Parser, name: str, kind: i64) {
+        var key: str = "," + name + ",";
+        self.pd_slice_names = str_replace(self.pd_slice_names, key, ",");
+        self.pd_ref_names = str_replace(self.pd_ref_names, key, ",");
+        if kind == 1 {
+            self.pd_slice_names = self.pd_slice_names + name + ",";
+        } else if kind == 2 {
+            self.pd_ref_names = self.pd_ref_names + name + ",";
+        }
+    }
+
+    /// 1 for a slice type, 2 for a reference type, else 0.
+    fn pd_ev12_type_kind(self: &Parser, t: Type) -> i64 {
+        match t {
+            Type::Generic(gn, _) => {
+                if gn == "Slice" {
+                    return 1;
+                }
+            }
+            Type::Ref(rin, _) => {
+                // a reference to a slice is read as the slice (methods read
+                // through references)
+                if self.pd_ev12_type_kind(box_type_unbox(rin)) == 1 {
+                    return 1;
+                }
+                return 2;
+            }
+            _ => {
+            }
+        }
+        return 0;
+    }
+
+    /// What a `val`/`var` with this declared type (or none) and initializer
+    /// makes its name.
+    fn pd_ev12_note_let(self: &mut Parser, name: str, ty: OptType, init: Expr) {
+        var kind: i64 = 0;
+        match ty {
+            OptType::Some(t) => {
+                kind = self.pd_ev12_type_kind(t);
+            }
+            OptType::None => {
+                if self.pd_is_slice_expr(init) {
+                    kind = 1;
+                } else {
+                    match init {
+                        Expr::Ref(_, _) => {
+                            kind = 2;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+            }
+        }
+        self.pd_ev12_note(name, kind);
+    }
+
+    /// Whether `e` is a slice the parser knows of: a name noted as one, or
+    /// an expression that makes one.
+    fn pd_is_slice_expr(self: &Parser, e: Expr) -> bool {
+        match e {
+            Expr::Ident(n) => {
+                return str_contains(self.pd_slice_names, "," + n + ",");
+            }
+            Expr::Call(cn, _) => {
+                return cn == "slice_of" || cn == "slice_of_from";
+            }
+            Expr::MethodCall(recv, mn, _) => {
+                if mn == "sub" || mn == "sub_from" {
+                    return self.pd_is_slice_expr(box_expr_unbox(recv));
+                }
+            }
+            _ => {
+            }
+        }
+        return false;
+    }
+
+    /// `e[lo:hi]` (either bound may be missing): a sub-slice of a slice, a
+    /// slice of a Vec (`&` taken unless `e` is a name noted as a reference).
+    fn pd_slice_expr(self: &mut Parser, e: Expr, lo: OptBoxExpr, hi: OptBoxExpr) -> Expr {
+        self.pd_slice_used = true;
+        var lo_e: Expr = Expr::IntLit(0);
+        match lo {
+            OptBoxExpr::Some(b) => {
+                lo_e = box_expr_unbox(b);
+            }
+            OptBoxExpr::None => {
+            }
+        }
+        var args: Vec<Expr> = Vec::new();
+        var has_hi: bool = false;
+        var hi_e: Expr = Expr::IntLit(0);
+        match hi {
+            OptBoxExpr::Some(b) => {
+                hi_e = box_expr_unbox(b);
+                has_hi = true;
+            }
+            OptBoxExpr::None => {
+            }
+        }
+        if self.pd_is_slice_expr(e) {
+            args.push(lo_e);
+            if has_hi {
+                args.push(hi_e);
+                return Expr::MethodCall(Box::new(e), "sub", args);
+            }
+            return Expr::MethodCall(Box::new(e), "sub_from", args);
+        }
+        var base: Expr = Expr::Ref(Box::new(e), false);
+        match e {
+            Expr::Ident(n) => {
+                if str_contains(self.pd_ref_names, "," + n + ",") {
+                    base = e;
+                }
+            }
+            _ => {
+            }
+        }
+        args.push(base);
+        args.push(lo_e);
+        if has_hi {
+            args.push(hi_e);
+            return Expr::Call("slice_of", args);
+        }
+        return Expr::Call("slice_of_from", args);
+    }
+
+    /// EV3: a pattern in a nested position, with `|` alternatives
+    /// (`Some(1 | 2)`). Each alternative is recorded as a nest named
+    /// `__npa<k>` and the pattern is an `__or` marker naming them
+    /// (pd_t and pd_b match the or-nest with one arm per alternative; the
+    /// `__npa` nests are no positions of their own). An alternative there cannot
+    /// hold a nested position of its own.
+    fn parse_pattern_or(self: &mut Parser, nests: &mut Vec<PatNest>, ctr: &mut i64) -> ParseResultPattern {
+        var tok: Token = self.peek_token();
+        var n0: i64 = nests.len();
+        var first: Pattern = Pattern::Wildcard;
+        match self.parse_pattern(nests, ctr) {
+            ParseResultPattern::Ok(p) => {
+                first = p;
+            }
+            ParseResultPattern::Err(e) => {
+                return ParseResultPattern::Err(e);
+            }
+        }
+        if !self.check(TokenKind::Pipe) {
+            return ParseResultPattern::Ok(first);
+        }
+        var alts: Vec<Pattern> = Vec::new();
+        alts.push(first);
+        var flat: bool = nests.len() == n0 && !pd_is_compound(first);
+        while self.match_tok(TokenKind::Pipe) {
+            var n1: i64 = nests.len();
+            match self.parse_pattern(nests, ctr) {
+                ParseResultPattern::Ok(p) => {
+                    if nests.len() != n1 || pd_is_compound(p) {
+                        flat = false;
+                    }
+                    alts.push(p);
+                }
+                ParseResultPattern::Err(e) => {
+                    return ParseResultPattern::Err(e);
+                }
+            }
+        }
+        if !flat {
+            return ParseResultPattern::Err("Parse error at " + int_to_str(tok.line) + ":" + int_to_str(tok.col) + ": an alternative of a `|` pattern inside another pattern holds a pattern of its own\n    Fix: put the `|` at the top of the arm (`Some((1, x)) | Some((x, 1)) =>`), or write the alternatives as separate arms");
+        }
+        var empty: Vec<PatNest> = Vec::new();
+        var names0: Vec<str> = pd_pat_names(alts.get(0), empty, 0, 0);
+        var ai: i64 = 1;
+        while ai < alts.len() {
+            var names1: Vec<str> = pd_pat_names(alts.get(ai), empty, 0, 0);
+            if !pd_names_same(names0, names1) {
+                return ParseResultPattern::Err(pd_or_names_error(tok, names0, names1));
+            }
+            ai = ai + 1;
+        }
+        var bs: Vec<Binding> = Vec::new();
+        ai = 0;
+        while ai < alts.len() {
+            var an: str = "__npa" + int_to_str(*ctr);
+            *ctr = *ctr + 1;
+            nests.push(PatNest {
+                name: an, pat: alts.get(ai)
+            });
+            bs.push(Binding_new(an, ""));
+            ai = ai + 1;
+        }
+        return ParseResultPattern::Ok(Pattern::EnumVariant("__or", "", bs));
+    }
+
+    /// EV3: the patterns of one match arm, `p1 | p2 | ...` (one alternative
+    /// without `|`). Each alternative becomes an arm of its own with the
+    /// same guard and body (pd_push_alts), so `marks` gets one entry per
+    /// alternative. A tuple or struct pattern at the top is a nest of the
+    /// scrutinee itself (name ""): it makes the match one with nested
+    /// positions, destructured by the chain of tests (pd_chain).
+    fn parse_arm_patterns(self: &mut Parser, alts: &mut Vec<Pattern>, nests: &mut Vec<PatNest>, ctr: &mut i64, marks: &mut Vec<i64>) -> ParseResultUnit {
+        var tok: Token = self.peek_token();
+        var names0: Vec<str> = Vec::new();
+        loop {
+            var a_start: i64 = nests.len();
+            var p: Pattern = Pattern::Wildcard;
+            match self.parse_pattern(nests, ctr) {
+                ParseResultPattern::Ok(pp) => {
+                    p = pp;
+                }
+                ParseResultPattern::Err(e) => {
+                    return ParseResultUnit::Err(e);
+                }
+            }
+            if pd_is_compound(p) {
+                nests.push(PatNest {
+                    name: "", pat: p
+                });
+            }
+            var names: Vec<str> = Vec::new();
+            pd_pat_names_into(p, &mut names);
+            var nj: i64 = a_start;
+            while nj < nests.len() {
+                pd_pat_names_into(nests.get(nj).pat, &mut names);
+                nj = nj + 1;
+            }
+            if alts.len() == 0 {
+                names0 = names;
+            } else if !pd_names_same(names0, names) {
+                return ParseResultUnit::Err(pd_or_names_error(tok, names0, names));
+            }
+            marks.push(nests.len());
+            alts.push(p);
+            if !self.match_tok(TokenKind::Pipe) {
+                break;
+            }
+        }
+        return ParseResultUnit::Ok;
     }
 
     /// One argument inside `Ctor(...)`: either a plain `name [: ty]` binding
@@ -6725,7 +7460,7 @@ impl Parser {
         if !token_kind_eq(tk, TokenKind::Ident("")) {
             // literals / wildcard-as-_ are not identifiers; anything that is
             // not `name [: ty]` shape is a nested pattern position
-            match self.parse_pattern(nests, ctr) {
+            match self.parse_pattern_or(nests, ctr) {
                 ParseResultPattern::Ok(p) => {
                     var sn2: str = "__np" + int_to_str(*ctr);
                     *ctr = *ctr + 1;
@@ -6745,9 +7480,25 @@ impl Parser {
             if token_kind_eq(k1, TokenKind::LParen) || token_kind_eq(k1, TokenKind::DoubleColon) {
                 nested = true;
             }
+            // EV3: a struct pattern, an or-pattern, and a bare capitalized
+            // name (a unit variant, `Some(None)`: until EV3 it bound a
+            // variable named None, which matched every value) are nested
+            // positions too
+            if token_kind_eq(k1, TokenKind::LBrace) || token_kind_eq(k1, TokenKind::Pipe) {
+                nested = true;
+            }
+            match tk {
+                TokenKind::Ident(an) => {
+                    if pd_is_upper_name(an) && !token_kind_eq(k1, TokenKind::Colon) {
+                        nested = true;
+                    }
+                }
+                _ => {
+                }
+            }
         }
         if nested {
-            match self.parse_pattern(nests, ctr) {
+            match self.parse_pattern_or(nests, ctr) {
                 ParseResultPattern::Ok(p) => {
                     var sn: str = "__np" + int_to_str(*ctr);
                     *ctr = *ctr + 1;
@@ -6784,86 +7535,6 @@ impl Parser {
         }
         bindings.push(Binding_new(bname, bty));
         return ParseResultUnit::Ok;
-    }
-
-    /// Desugar a match's arms after parse: an arm whose pattern recorded
-    /// nested positions gets a body of inner `match __np { pat => body,
-    /// _ => <the remaining arms> }`, applied once per nested position.
-    /// `marks` — nests[marks[i] .. marks[i+1]] are arm i's positions;
-    /// marks.len() == arms.len() + 1. Recursive over the arm list.
-    fn pd_desugar_arms(self: &mut Parser, scrut: str, arms: Vec<MatchArm>, nests: Vec<PatNest>, marks: Vec<i64>, i: i64, line: i64, as_expr: bool) -> Vec<MatchArm> {
-        var out: Vec<MatchArm> = Vec::new();
-        if i >= arms.len() {
-            return out;
-        }
-        var arm: MatchArm = arms.get(i);
-        var s: i64 = marks.get(i);
-        var e: i64 = marks.get(i + 1);
-        var rest: Vec<MatchArm> = self.pd_desugar_arms(scrut, arms, nests, marks, i + 1, line, as_expr);
-        if s == e {
-            out.push(arm);
-        } else {
-            var rest_stmts: Vec<Stmt> = Vec::new();
-            if rest.len() > 0 {
-                // The fallthrough re-matches the scrutinee against the remaining
-                // arms; when none of them covers it, the inner match must panic,
-                // not silently fall off the end.
-                var rest2: Vec<MatchArm> = rest;
-                var lastw: bool = false;
-                match rest2.get(rest2.len() - 1).pattern {
-                    Pattern::Wildcard => {
-                        lastw = true;
-                    }
-                    _ => {
-                    }
-                }
-                if !lastw {
-                    var pstmts: Vec<Stmt> = Vec::new();
-                    var pargs: Vec<Expr> = Vec::new();
-                    pargs.push(Expr::StringLit("nested match: no arm matched"));
-                    pstmts.push(Stmt::Expr(Expr::Call("panic", pargs), line));
-                    rest2.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::None, pstmts));
-                }
-                if as_expr {
-                    rest_stmts.push(Stmt::Expr(Expr::Match(Box::new(Expr::Ident(scrut)), rest2), line));
-                } else {
-                    rest_stmts.push(Stmt::Match(Expr::Ident(scrut), rest2, line));
-                }
-            } else {
-                var pargs: Vec<Expr> = Vec::new();
-                pargs.push(Expr::StringLit("nested match: no arm matched"));
-                rest_stmts.push(Stmt::Expr(Expr::Call("panic", pargs), line));
-            }
-            var body: Vec<Stmt> = arm.body;
-            // nests are pushed post-order — children before parents — so the
-            // deepest pattern comes first: it becomes the innermost match
-            // (which carries the arm's guard).
-            var j: i64 = s;
-            while j < e {
-                var ent: PatNest = nests.get(j);
-                var g: OptBoxExpr = OptBoxExpr::None;
-                if j == s {
-                    g = arm.guard;
-                }
-                var iarms: Vec<MatchArm> = Vec::new();
-                iarms.push(MatchArm_new(ent.pat, g, body));
-                iarms.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::None, rest_stmts));
-                body = Vec::new();
-                if as_expr {
-                    body.push(Stmt::Expr(Expr::Match(Box::new(Expr::Ident(ent.name)), iarms), line));
-                } else {
-                    body.push(Stmt::Match(Expr::Ident(ent.name), iarms, line));
-                }
-                j = j + 1;
-            }
-            out.push(MatchArm_new(arm.pattern, OptBoxExpr::None, body));
-        }
-        var ri: i64 = 0;
-        while ri < rest.len() {
-            out.push(rest.get(ri));
-            ri = ri + 1;
-        }
-        return out;
     }
 
     fn parse_expr(self: &mut Parser) -> ParseResultExpr {
@@ -6947,6 +7618,163 @@ impl Parser {
         return ParseResultExpr::Ok(left);
     }
 
+    /// CN59: the statements that assign `rhs` to `target` with `op`, where
+    /// `target` is a place: a variable, `*p`, a field path or an element of
+    /// any of these (`v[i][j]`, `s.items[i]`, `s.list[0].f`). An element of
+    /// a place that is not a variable is changed in a copy of that place,
+    /// which is stored back, outermost last; each index is evaluated once.
+    /// Empty when `target` is not a place.
+    fn pd_place_assign(self: &mut Parser, target: Expr, op: AssignOp, rhs: Expr, line: i64) -> Vec<Stmt> {
+        var out: Vec<Stmt> = Vec::new();
+        match target {
+            Expr::Ident(n) => {
+                out.push(Stmt::Assign(n, op, rhs, line));
+                return out;
+            }
+            Expr::Deref(p) => {
+                out.push(Stmt::DerefAssign(box_expr_deref(p), op, rhs, line));
+                return out;
+            }
+            Expr::FieldAccess(obj, f) => {
+                val fprep: PdPlacePrep = self.pd_place_hoist(box_expr_deref(obj), line);
+                if !fprep.ok {
+                    return Vec::new();
+                }
+                pd_stmts_append(&mut out, fprep.pre);
+                out.push(Stmt::FieldAssign(fprep.e, f, op, rhs, line));
+                return out;
+            }
+            Expr::Index(base, idx) => {
+                val prep: PdPlacePrep = self.pd_place_hoist(box_expr_deref(base), line);
+                if !prep.ok {
+                    return Vec::new();
+                }
+                pd_stmts_append(&mut out, prep.pre);
+                var ix: Expr = box_expr_deref(idx);
+                if !pd_is_plain_operand(ix) {
+                    val ixn: str = "__pl_i" + int_to_str(self.pd_next_pcall());
+                    out.push(Stmt::Let(ixn, OptType::None, ix, false, false, Vec::new(), line));
+                    ix = Expr::Ident(ixn);
+                }
+                match prep.e {
+                    Expr::Ident(bn) => {
+                        out.push(Stmt::IndexAssign(bn, ix, op, rhs, line));
+                        return out;
+                    }
+                    _ => {
+                    }
+                }
+                val tn: str = "__pl_t" + int_to_str(self.pd_next_pcall());
+                out.push(Stmt::Let(tn, OptType::None, prep.e, true, false, Vec::new(), line));
+                out.push(Stmt::IndexAssign(tn, ix, op, rhs, line));
+                val back: Vec<Stmt> = self.pd_place_assign(prep.e, AssignOp::Assign, Expr::Ident(tn), line);
+                if back.len() == 0 {
+                    return Vec::new();
+                }
+                pd_stmts_append(&mut out, back);
+                return out;
+            }
+            _ => {
+            }
+        }
+        return Vec::new();
+    }
+
+    /// CN59: `e` with each index on its path that is not a variable or a
+    /// literal evaluated once, ahead, into a `val` (`pre`). Not ok when `e`
+    /// is not a place.
+    fn pd_place_hoist(self: &mut Parser, e: Expr, line: i64) -> PdPlacePrep {
+        var pre: Vec<Stmt> = Vec::new();
+        match e {
+            Expr::Ident(_) => {
+                return PdPlacePrep { e: e, pre: pre, ok: true };
+            }
+            Expr::Deref(_) => {
+                return PdPlacePrep { e: e, pre: pre, ok: true };
+            }
+            Expr::FieldAccess(obj, f) => {
+                val finner: PdPlacePrep = self.pd_place_hoist(box_expr_deref(obj), line);
+                if !finner.ok {
+                    return PdPlacePrep { e: e, pre: pre, ok: false };
+                }
+                return PdPlacePrep { e: Expr::FieldAccess(Box::new(finner.e), f), pre: finner.pre, ok: true };
+            }
+            Expr::Index(base, idx) => {
+                val inner: PdPlacePrep = self.pd_place_hoist(box_expr_deref(base), line);
+                if !inner.ok {
+                    return PdPlacePrep { e: e, pre: pre, ok: false };
+                }
+                pd_stmts_append(&mut pre, inner.pre);
+                var ix: Expr = box_expr_deref(idx);
+                if !pd_is_plain_operand(ix) {
+                    val ixn: str = "__pl_i" + int_to_str(self.pd_next_pcall());
+                    pre.push(Stmt::Let(ixn, OptType::None, ix, false, false, Vec::new(), line));
+                    ix = Expr::Ident(ixn);
+                }
+                return PdPlacePrep { e: Expr::Index(Box::new(inner.e), Box::new(ix)), pre: pre, ok: true };
+            }
+            _ => {
+            }
+        }
+        return PdPlacePrep { e: e, pre: pre, ok: false };
+    }
+
+    /// CN57: `flags & 1 != 0` is `flags & (1 != 0)` in Fid (`&`, `|`, `^`,
+    /// `<<` and `>>` bind looser than `&&`, `==` and `<`), where C, Rust, Go
+    /// and Zig programmers read `(flags & 1) != 0`. An operand of one of
+    /// those operators that is such an expression written without
+    /// parentheses is an error, so no program means what its author did not
+    /// read. `start` is the operand's first token; the operand ends before
+    /// the current one. "" when the operand is fine.
+    fn pd_bit_operand_err(self: &Parser, start: i64, operand: Expr, op_text: str) -> str {
+        var inner: str = "";
+        match operand {
+            Expr::Binary(bop, _, _) => {
+                inner = pd_loose_op_text(bop);
+            }
+            _ => {
+            }
+        }
+        if str_len(inner) == 0 {
+            return "";
+        }
+        if self.pd_parenthesized(start) {
+            return "";
+        }
+        var line: i64 = 0;
+        if start < self.tokens.len() {
+            line = self.tokens.get(start).line;
+        }
+        return "Parse error at line " + int_to_str(line) + ": `" + inner + "` inside an operand of `" + op_text + "` needs parentheses: `" + op_text + "` binds looser than `" + inner + "` in Fid (`x " + op_text + " 1 " + inner + " 0` is `x " + op_text + " (1 " + inner + " 0)`), unlike C, Rust and Go\n    Fix: write the grouping you mean: `(x " + op_text + " 1) " + inner + " 0` or `x " + op_text + " (1 " + inner + " 0)`";
+    }
+
+    /// Whether the tokens from `start` to the one before the current are one
+    /// parenthesized group, `( ... )`.
+    fn pd_parenthesized(self: &Parser, start: i64) -> bool {
+        val last: i64 = self.pos - 1;
+        if start < 0 || last <= start || last >= self.tokens.len() {
+            return false;
+        }
+        if !token_kind_eq(self.tokens.get(start).kind, TokenKind::LParen) || !token_kind_eq(self.tokens.get(last).kind, TokenKind::RParen) {
+            return false;
+        }
+        var depth: i64 = 0;
+        var i: i64 = start;
+        while i <= last {
+            val tk: TokenKind = self.tokens.get(i).kind;
+            if token_kind_eq(tk, TokenKind::LParen) {
+                depth = depth + 1;
+            } else if token_kind_eq(tk, TokenKind::RParen) {
+                depth = depth - 1;
+                if depth == 0 && i < last {
+                    return false;
+                }
+            }
+            i = i + 1;
+        }
+        return depth == 0;
+    }
+
     fn parse_or(self: &mut Parser) -> ParseResultExpr {
         var left: Expr = Expr::IntLit(0);
         match self.parse_bit_or() {
@@ -6974,6 +7802,7 @@ impl Parser {
 
     fn parse_bit_or(self: &mut Parser) -> ParseResultExpr {
         var left: Expr = Expr::IntLit(0);
+        val lstart: i64 = self.pos;
         match self.parse_bit_xor() {
             ParseResultExpr::Ok(e) => {
                 left = e;
@@ -6982,8 +7811,17 @@ impl Parser {
                 return ParseResultExpr::Err(e);
             }
         }
+        var first: bool = true;
         while self.match_tok(TokenKind::Pipe) {
+            if first {
+                val lerr: str = self.pd_bit_operand_err(lstart, left, "|");
+                if str_len(lerr) > 0 {
+                    return ParseResultExpr::Err(lerr);
+                }
+                first = false;
+            }
             var right: Expr = Expr::IntLit(0);
+            val rstart: i64 = self.pos;
             match self.parse_bit_xor() {
                 ParseResultExpr::Ok(e) => {
                     right = e;
@@ -6992,6 +7830,10 @@ impl Parser {
                     return ParseResultExpr::Err(e);
                 }
             }
+            val rerr: str = self.pd_bit_operand_err(rstart, right, "|");
+            if str_len(rerr) > 0 {
+                return ParseResultExpr::Err(rerr);
+            }
             left = Expr::Binary(BinOp::BitOr, Box::new(left), Box::new(right));
         }
         return ParseResultExpr::Ok(left);
@@ -6999,6 +7841,7 @@ impl Parser {
 
     fn parse_bit_xor(self: &mut Parser) -> ParseResultExpr {
         var left: Expr = Expr::IntLit(0);
+        val lstart: i64 = self.pos;
         match self.parse_bit_and() {
             ParseResultExpr::Ok(e) => {
                 left = e;
@@ -7007,8 +7850,17 @@ impl Parser {
                 return ParseResultExpr::Err(e);
             }
         }
+        var first: bool = true;
         while self.match_tok(TokenKind::Caret) {
+            if first {
+                val lerr: str = self.pd_bit_operand_err(lstart, left, "^");
+                if str_len(lerr) > 0 {
+                    return ParseResultExpr::Err(lerr);
+                }
+                first = false;
+            }
             var right: Expr = Expr::IntLit(0);
+            val rstart: i64 = self.pos;
             match self.parse_bit_and() {
                 ParseResultExpr::Ok(e) => {
                     right = e;
@@ -7017,6 +7869,10 @@ impl Parser {
                     return ParseResultExpr::Err(e);
                 }
             }
+            val rerr: str = self.pd_bit_operand_err(rstart, right, "^");
+            if str_len(rerr) > 0 {
+                return ParseResultExpr::Err(rerr);
+            }
             left = Expr::Binary(BinOp::BitXor, Box::new(left), Box::new(right));
         }
         return ParseResultExpr::Ok(left);
@@ -7024,6 +7880,7 @@ impl Parser {
 
     fn parse_bit_and(self: &mut Parser) -> ParseResultExpr {
         var left: Expr = Expr::IntLit(0);
+        val lstart: i64 = self.pos;
         match self.parse_shift() {
             ParseResultExpr::Ok(e) => {
                 left = e;
@@ -7032,8 +7889,17 @@ impl Parser {
                 return ParseResultExpr::Err(e);
             }
         }
+        var first: bool = true;
         while self.match_tok(TokenKind::Ampersand) {
+            if first {
+                val lerr: str = self.pd_bit_operand_err(lstart, left, "&");
+                if str_len(lerr) > 0 {
+                    return ParseResultExpr::Err(lerr);
+                }
+                first = false;
+            }
             var right: Expr = Expr::IntLit(0);
+            val rstart: i64 = self.pos;
             match self.parse_shift() {
                 ParseResultExpr::Ok(e) => {
                     right = e;
@@ -7042,6 +7908,10 @@ impl Parser {
                     return ParseResultExpr::Err(e);
                 }
             }
+            val rerr: str = self.pd_bit_operand_err(rstart, right, "&");
+            if str_len(rerr) > 0 {
+                return ParseResultExpr::Err(rerr);
+            }
             left = Expr::Binary(BinOp::BitAnd, Box::new(left), Box::new(right));
         }
         return ParseResultExpr::Ok(left);
@@ -7049,6 +7919,8 @@ impl Parser {
 
     fn parse_shift(self: &mut Parser) -> ParseResultExpr {
         var left: Expr = Expr::IntLit(0);
+        val lstart: i64 = self.pos;
+        var first: bool = true;
         match self.parse_and() {
             ParseResultExpr::Ok(e) => {
                 left = e;
@@ -7067,8 +7939,20 @@ impl Parser {
             } else {
                 break;
             }
+            var stext: str = "<<";
+            if token_kind_eq(k, TokenKind::Shr) {
+                stext = ">>";
+            }
             self.advance();
+            if first {
+                val lerr: str = self.pd_bit_operand_err(lstart, left, stext);
+                if str_len(lerr) > 0 {
+                    return ParseResultExpr::Err(lerr);
+                }
+                first = false;
+            }
             var right: Expr = Expr::IntLit(0);
+            val rstart: i64 = self.pos;
             match self.parse_and() {
                 ParseResultExpr::Ok(e) => {
                     right = e;
@@ -7076,6 +7960,10 @@ impl Parser {
                 ParseResultExpr::Err(e) => {
                     return ParseResultExpr::Err(e);
                 }
+            }
+            val rerr: str = self.pd_bit_operand_err(rstart, right, stext);
+            if str_len(rerr) > 0 {
+                return ParseResultExpr::Err(rerr);
             }
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
@@ -7718,13 +8606,38 @@ impl Parser {
                 }
                 expr = Expr::OptionalFieldAccess(Box::new(expr), field);
             } else if self.match_tok(TokenKind::LBracket) {
+                // EV12: `e[a:b]`, `e[a:]`, `e[:b]`, `e[:]` make a slice
+                var sl_lo: OptBoxExpr = OptBoxExpr::None;
+                var sl_hi: OptBoxExpr = OptBoxExpr::None;
+                var is_slice: bool = false;
                 var index: Expr = Expr::IntLit(0);
-                match self.parse_expr() {
-                    ParseResultExpr::Ok(e) => {
-                        index = e;
+                if self.check(TokenKind::Colon) {
+                    is_slice = true;
+                } else {
+                    match self.parse_expr() {
+                        ParseResultExpr::Ok(e) => {
+                            index = e;
+                        }
+                        ParseResultExpr::Err(e) => {
+                            return ParseResultExpr::Err(e);
+                        }
                     }
-                    ParseResultExpr::Err(e) => {
-                        return ParseResultExpr::Err(e);
+                    if self.check(TokenKind::Colon) {
+                        is_slice = true;
+                        sl_lo = OptBoxExpr::Some(Box::new(index));
+                    }
+                }
+                if is_slice {
+                    self.advance();
+                    if !self.check(TokenKind::RBracket) {
+                        match self.parse_expr() {
+                            ParseResultExpr::Ok(e) => {
+                                sl_hi = OptBoxExpr::Some(Box::new(e));
+                            }
+                            ParseResultExpr::Err(e) => {
+                                return ParseResultExpr::Err(e);
+                            }
+                        }
                     }
                 }
                 match self.expect(TokenKind::RBracket, "]") {
@@ -7734,7 +8647,16 @@ impl Parser {
                     ParseResultUnit::Ok => {
                     }
                 }
-                expr = Expr::Index(Box::new(expr), Box::new(index));
+                if is_slice {
+                    expr = self.pd_slice_expr(expr, sl_lo, sl_hi);
+                } else if self.pd_is_slice_expr(expr) {
+                    // EV12: an element of a slice (bounds-checked)
+                    var gargs: Vec<Expr> = Vec::new();
+                    gargs.push(index);
+                    expr = Expr::MethodCall(Box::new(expr), "get", gargs);
+                } else {
+                    expr = Expr::Index(Box::new(expr), Box::new(index));
+                }
             } else if self.match_tok(TokenKind::Question) {
                 expr = Expr::Try(Box::new(expr));
             } else if self.match_tok(TokenKind::As) {
@@ -7819,16 +8741,14 @@ impl Parser {
         marks.push(0);
         var pat_line: i64 = self.peek_token().line;
         while !self.check(TokenKind::RBrace) && !self.is_at_end() {
-            var pattern: Pattern = Pattern::Wildcard;
-            match self.parse_pattern(&mut nests, &mut npctr) {
-                ParseResultPattern::Ok(p) => {
-                    pattern = p;
+            var alts: Vec<Pattern> = Vec::new();
+            match self.parse_arm_patterns(&mut alts, &mut nests, &mut npctr, &mut marks) {
+                ParseResultUnit::Ok => {
                 }
-                ParseResultPattern::Err(e) => {
+                ParseResultUnit::Err(e) => {
                     return ParseResultExpr::Err(e);
                 }
             }
-            marks.push(nests.len());
             var match_guard: OptBoxExpr = OptBoxExpr::None;
             if self.check(TokenKind::If) {
                 self.advance();
@@ -7880,7 +8800,7 @@ impl Parser {
                 body.push(Stmt::Expr(e, line));
             }
             self.match_tok(TokenKind::Comma);
-            arms.push(MatchArm_new(pattern, match_guard, body));
+            pd_push_alts(&mut arms, alts, match_guard, body);
         }
         match self.expect(TokenKind::RBrace, "}") {
             ParseResultUnit::Err(e) => {
@@ -7901,26 +8821,25 @@ impl Parser {
                 _ => {
                 }
             }
+            // EV3: any other scrutinee (a call, a tuple `(a, b)`) is bound
+            // once to a fresh name: `{ val __me = expr; <the chain> }`
+            var me_bind: bool = false;
             if scrut2 == "" {
-                return ParseResultExpr::Err("Parse error at " + int_to_str(pat_line) + ": nested patterns in match expressions need a variable scrutinee\n    Fix: bind the value first, `val v = expr;`, then `match v { ... }`");
+                scrut2 = "__me" + int_to_str(pat_line) + "_" + int_to_str(npctr);
+                me_bind = true;
             }
-            // BG264: the original arms' exhaustiveness (pd_np_probe_stmt),
-            // checked at the start of the first arm unless its pattern
-            // binds the scrutinee's name
+            // BG264: the original arms' exhaustiveness (pd_np_probe_stmt)
             var probe2: Vec<Stmt> = pd_np_probe_stmt(scrut2, arms, nests, pat_line);
-            arms = self.pd_desugar_arms(scrut2, arms, nests, marks, 0, pat_line, true);
-            if probe2.len() > 0 && arms.len() > 0 && !pd_np_binds(arms.get(0).pattern, scrut2) {
-                var a0: MatchArm = arms.get(0);
-                var nb: Vec<Stmt> = Vec::new();
-                nb.push(probe2.get(0));
-                var bi: i64 = 0;
-                while bi < a0.body.len() {
-                    nb.push(a0.body.get(bi));
-                    bi = bi + 1;
-                }
-                arms.set(0, MatchArm_new(a0.pattern, a0.guard, nb));
+            var mstmts: Vec<Stmt> = Vec::new();
+            if me_bind {
+                mstmts.push(Stmt::Let(scrut2, OptType::None, expr, false, false, Vec::new(), pat_line));
             }
-            return ParseResultExpr::Ok(Expr::Match(Box::new(Expr::Ident(scrut2)), arms));
+            if probe2.len() > 0 {
+                mstmts.push(probe2.get(0));
+            }
+            // EV3: the arms as a chain of tests (pd_chain)
+            mstmts.push(pd_chain(scrut2, arms, nests, pat_line, true));
+            return ParseResultExpr::Ok(Expr::Block(mstmts));
         }
         return ParseResultExpr::Ok(Expr::Match(Box::new(expr), arms));
     }
@@ -8207,7 +9126,10 @@ impl Parser {
                 ParseResultUnit::Ok => {
                 }
             }
-            return ParseResultExpr::Ok(Expr::ArrayLit(Box::new(Type::I64), elements));
+            // CN58: the element type of `[1.5, 2.5]`, `["a", "b"]` or
+            // `[true, false]` is its first element's (pd_array_lit_type);
+            // a declared `[T; n]` gives it too (parse_let)
+            return ParseResultExpr::Ok(Expr::ArrayLit(Box::new(pd_array_lit_type(elements)), elements));
         }
         if token_kind_eq(k, TokenKind::True) {
             self.advance();
@@ -8565,17 +9487,17 @@ impl Parser {
         }
         // Yield
         if token_kind_eq(k, TokenKind::Yield) {
-            self.advance();
-            var e: Expr = Expr::IntLit(0);
-            match self.parse_unary() {
-                ParseResultExpr::Ok(ae) => {
-                    e = ae;
-                }
-                ParseResultExpr::Err(e2) => {
-                    return ParseResultExpr::Err(e2);
-                }
+            // CN51/CN68: `yield e` evaluated `e` and went on: there are no
+            // generators, so it is an error that says what to write
+            return ParseResultExpr::Err("Parse error at line " + int_to_str(tok.line) + ": `yield` is reserved: Fid has no generators, and `yield e` did nothing\n    Fix: collect the values in a Vec and return it, send each on a channel (`ch.send(v)`), or call `task_yield()` to let other tasks run");
+        }
+        // CN51: `move fn(..)` / `move |..|`: a closure copies what it
+        // captures already, so `move` would say nothing
+        if token_kind_eq(k, TokenKind::Move) && self.pos + 1 < self.tokens.len() {
+            val mnext: TokenKind = self.tokens.get(self.pos + 1).kind;
+            if token_kind_eq(mnext, TokenKind::Fn) || token_kind_eq(mnext, TokenKind::Pipe) || token_kind_eq(mnext, TokenKind::Or) {
+                return ParseResultExpr::Err("Parse error at line " + int_to_str(tok.line) + ": `move` before a closure: a Fid closure always copies the values it captures (reference section 4.10), so there is nothing to move\n    Fix: remove `move`; a closure is written `fn(x: i64) -> i64 { return x + a; }`");
             }
-            return ParseResultExpr::Ok(Expr::Yield(Box::new(e)));
         }
         // Word keywords as identifiers (e.g. query, move as variable names)
         if is_word_keyword(k) {
@@ -9365,6 +10287,25 @@ impl Parser {
         return ParseResultStr::Err("Expected annotation argument, got '" + token_kind_to_str(tok.kind) + "'");
     }
 
+    /// CN51: whether the tokens here are `#[test]`, `#[should_panic]` or
+    /// `#[ignore]` (attributes of the next function).
+    fn pd_hash_fn_attr(self: &Parser) -> bool {
+        if self.pos + 2 >= self.tokens.len() {
+            return false;
+        }
+        if !token_kind_eq(self.tokens.get(self.pos).kind, TokenKind::Hash) || !token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::LBracket) {
+            return false;
+        }
+        match self.tokens.get(self.pos + 2).kind {
+            TokenKind::Ident(an: str) => {
+                return an == "test" || an == "should_panic" || an == "ignore";
+            }
+            _ => {
+            }
+        }
+        return false;
+    }
+
     fn parse_attribute(self: &mut Parser) -> ParseResultAttribute {
         match self.expect(TokenKind::Hash, "#") {
             ParseResultUnit::Err(e) => {
@@ -9644,7 +10585,7 @@ pub fn vec_str_join(v: Vec<str>, sep: str) -> str {
 }
 
 // BG264: the exhaustiveness probe of a match with nested patterns. The
-// desugaring (pd_desugar_arms) ends every inner match with a `_` arm that
+// desugaring (pd_desugar_arms until EV3, pd_chain since) ends every inner match with a `_` arm that
 // re-matches the rest, so the type checker's one-level check sees only
 // complete matches: `Some(Ok(x))` + `None` passed and panicked on
 // `Some(Err(..))`. Before desugaring, the original arms are compiled into a
@@ -9678,12 +10619,20 @@ fn pd_np_ctor(p: Pattern) -> str {
             return "";
         }
         Pattern::Ident(n) => {
-            if n == "None" || n == "Some" || n == "Ok" || n == "Err" {
+            // EV3: a capitalized bare name is taken for a unit variant
+            if n == "None" || n == "Some" || n == "Ok" || n == "Err" || pd_is_upper_name(n) {
                 return n;
             }
             return "";
         }
-        Pattern::EnumVariant(_, v, _) => {
+        Pattern::EnumVariant(en, v, _) => {
+            // EV3: a tuple is the one constructor "()", a struct "{Name"
+            if en == "__tup" {
+                return "()";
+            }
+            if en == "__st" {
+                return "{" + str_split(v, "|").get(0);
+            }
             return v;
         }
         Pattern::BoolLit(b) => {
@@ -9729,16 +10678,27 @@ fn pd_np_subs(p: Pattern, n: i64, nests: Vec<PatNest>) -> Vec<Pattern> {
     return out;
 }
 
-fn pd_np_probe(rows: Vec<Vec<Pattern>>, cols: Vec<str>, nests: Vec<PatNest>, ctr: &mut i64, line: i64) -> Vec<Stmt> {
+fn pd_np_probe(rows0: Vec<Vec<Pattern>>, cols: Vec<str>, nests: Vec<PatNest>, ctr: &mut i64, line: i64) -> Vec<Stmt> {
     var out: Vec<Stmt> = Vec::new();
-    if cols.len() == 0 || rows.len() == 0 {
+    if cols.len() == 0 || rows0.len() == 0 {
         return out;
     }
+    // EV3: a row whose first pattern is an or-pattern is one row per
+    // alternative
+    var rows: Vec<Vec<Pattern>> = pd_np_expand_or(rows0, nests);
     var rest_cols: Vec<str> = Vec::new();
     var c: i64 = 1;
     while c < cols.len() {
         rest_cols.push(cols.get(c));
         c = c + 1;
+    }
+    // EV3: a tuple or struct column has one constructor: its parts become
+    // columns of their own (`val (__pq0, __pq1) = col;`, `val __pq2 =
+    // col.f;`); a struct column also checks the struct's name (`val __pqN:
+    // Name = col;`)
+    var single: str = pd_np_single_ctor(rows);
+    if single != "" {
+        return pd_np_probe_single(rows, cols.get(0), rest_cols, single, nests, ctr, line);
     }
     var ctors: Vec<str> = Vec::new();
     var firsts: Vec<Pattern> = Vec::new();
@@ -9852,9 +10812,213 @@ fn pd_np_probe(rows: Vec<Vec<Pattern>>, cols: Vec<str>, nests: Vec<PatNest>, ctr
         ci = ci + 1;
     }
     if has_wild {
-        arms.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::None, Vec::new()));
+        // EV3: the rows that cover every value of this column go on in the
+        // default arm, checked on the other columns (`(true, _)`, `(_,
+        // true)` misses `(false, false)`). When the arms above cover every
+        // constructor the default arm is never taken, and the type checker
+        // reports nothing inside it (TypeChecker_probe_default_dead).
+        var wrows: Vec<Vec<Pattern>> = Vec::new();
+        var wr: i64 = 0;
+        while wr < rows.len() {
+            var wrow: Vec<Pattern> = rows.get(wr);
+            if pd_np_ctor(wrow.get(0)) == "" {
+                var wnr: Vec<Pattern> = Vec::new();
+                var wj: i64 = 1;
+                while wj < wrow.len() {
+                    wnr.push(wrow.get(wj));
+                    wj = wj + 1;
+                }
+                wrows.push(wnr);
+            }
+            wr = wr + 1;
+        }
+        arms.push(MatchArm_new(Pattern::Ident("__pd_default"), OptBoxExpr::None, pd_np_probe(wrows, rest_cols, nests, ctr, line)));
     }
     out.push(Stmt::Match(Expr::Ident(cols.get(0)), arms, line));
+    return out;
+}
+
+/// EV3: the rows with each or-pattern of the first column replaced by one
+/// row per alternative.
+fn pd_np_expand_or(rows: Vec<Vec<Pattern>>, nests: Vec<PatNest>) -> Vec<Vec<Pattern>> {
+    var out: Vec<Vec<Pattern>> = Vec::new();
+    var r: i64 = 0;
+    while r < rows.len() {
+        var row: Vec<Pattern> = rows.get(r);
+        var p: Pattern = row.get(0);
+        if pd_is_or(p) {
+            var alts: Vec<Binding> = pd_pat_bindings(p);
+            var a: i64 = 0;
+            while a < alts.len() {
+                var nr: Vec<Pattern> = Vec::new();
+                nr.push(pd_np_lookup(nests, alts.get(a).name));
+                var j: i64 = 1;
+                while j < row.len() {
+                    nr.push(row.get(j));
+                    j = j + 1;
+                }
+                out.push(nr);
+                a = a + 1;
+            }
+        } else {
+            out.push(row);
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+/// EV3: "()" or "{Name" when the first column holds a tuple or struct
+/// pattern (a column of one type has only that constructor), else "".
+fn pd_np_single_ctor(rows: Vec<Vec<Pattern>>) -> str {
+    var r: i64 = 0;
+    while r < rows.len() {
+        var k: str = pd_np_ctor(rows.get(r).get(0));
+        if k == "()" || str_starts_with(k, "{") {
+            return k;
+        }
+        r = r + 1;
+    }
+    return "";
+}
+
+/// EV3: the fields a struct column's patterns name, in the order they first
+/// appear.
+fn pd_np_struct_fields(rows: Vec<Vec<Pattern>>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var r: i64 = 0;
+    while r < rows.len() {
+        match rows.get(r).get(0) {
+            Pattern::EnumVariant(en, info, _) => {
+                if en == "__st" {
+                    var fs: Vec<str> = str_split(info, "|");
+                    var i: i64 = 1;
+                    while i < fs.len() {
+                        var have: bool = false;
+                        var j: i64 = 0;
+                        while j < out.len() {
+                            if out.get(j) == fs.get(i) {
+                                have = true;
+                            }
+                            j = j + 1;
+                        }
+                        if !have {
+                            out.push(fs.get(i));
+                        }
+                        i = i + 1;
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+/// EV3: the sub-pattern of field `f` in struct pattern `p` (`_` when `p`
+/// does not name it).
+fn pd_np_struct_sub(p: Pattern, f: str, nests: Vec<PatNest>) -> Pattern {
+    match p {
+        Pattern::EnumVariant(en, info, bs) => {
+            if en == "__st" {
+                var fs: Vec<str> = str_split(info, "|");
+                var i: i64 = 1;
+                while i < fs.len() && i - 1 < bs.len() {
+                    if fs.get(i) == f {
+                        return pd_np_lookup(nests, bs.get(i - 1).name);
+                    }
+                    i = i + 1;
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return Pattern::Wildcard;
+}
+
+/// EV3: the probe of a tuple or struct column `col` (constructor `k`).
+fn pd_np_probe_single(rows: Vec<Vec<Pattern>>, col: str, rest_cols: Vec<str>, k: str, nests: Vec<PatNest>, ctr: &mut i64, line: i64) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    var names: Vec<str> = Vec::new();
+    var fields: Vec<str> = Vec::new();
+    var n: i64 = 0;
+    if k == "()" {
+        var r: i64 = 0;
+        while r < rows.len() {
+            if pd_np_ctor(rows.get(r).get(0)) == "()" {
+                var a: i64 = pd_np_arity(rows.get(r).get(0));
+                if a > n {
+                    n = a;
+                }
+            }
+            r = r + 1;
+        }
+    } else {
+        fields = pd_np_struct_fields(rows);
+        n = fields.len();
+        var tn: str = "__pq" + int_to_str(*ctr);
+        *ctr = *ctr + 1;
+        out.push(Stmt::Let(tn, OptType::Some(Type::Named(str_slice(k, 1, str_len(k)))), Expr::Ident(col), false, false, Vec::new(), line));
+    }
+    var i: i64 = 0;
+    while i < n {
+        var nm: str = "__pq" + int_to_str(*ctr);
+        *ctr = *ctr + 1;
+        names.push(nm);
+        if k != "()" {
+            out.push(Stmt::Let(nm, OptType::None, Expr::FieldAccess(Box::new(Expr::Ident(col)), fields.get(i)), false, false, Vec::new(), line));
+        }
+        i = i + 1;
+    }
+    if k == "()" {
+        out.push(Stmt::LetTuple(names, Expr::Ident(col), line, false));
+    }
+    var spec: Vec<Vec<Pattern>> = Vec::new();
+    var r2: i64 = 0;
+    while r2 < rows.len() {
+        var row: Vec<Pattern> = rows.get(r2);
+        var kk: str = pd_np_ctor(row.get(0));
+        if kk == k || kk == "" {
+            var nr: Vec<Pattern> = Vec::new();
+            if kk == "" {
+                var w: i64 = 0;
+                while w < n {
+                    nr.push(Pattern::Wildcard);
+                    w = w + 1;
+                }
+            } else if k == "()" {
+                nr = pd_np_subs(row.get(0), n, nests);
+            } else {
+                var f: i64 = 0;
+                while f < n {
+                    nr.push(pd_np_struct_sub(row.get(0), fields.get(f), nests));
+                    f = f + 1;
+                }
+            }
+            var j: i64 = 1;
+            while j < row.len() {
+                nr.push(row.get(j));
+                j = j + 1;
+            }
+            spec.push(nr);
+        }
+        r2 = r2 + 1;
+    }
+    var sub_cols: Vec<str> = names;
+    var j2: i64 = 0;
+    while j2 < rest_cols.len() {
+        sub_cols.push(rest_cols.get(j2));
+        j2 = j2 + 1;
+    }
+    var body: Vec<Stmt> = pd_np_probe(spec, sub_cols, nests, ctr, line);
+    var b: i64 = 0;
+    while b < body.len() {
+        out.push(body.get(b));
+        b = b + 1;
+    }
     return out;
 }
 
@@ -9885,58 +11049,630 @@ fn pd_np_probe_stmt(scrut: str, arms: Vec<MatchArm>, nests: Vec<PatNest>, line: 
     cols.push(scrut);
     var ctr: i64 = 0;
     var probe: Vec<Stmt> = pd_np_probe(rows, cols, nests, &mut ctr, line);
+    if rows.len() == 0 && arms.len() > 0 {
+        // EV3: every arm has a guard, so none covers a value: a match of
+        // one guarded arm says which variants (if any) are not covered
+        var garms: Vec<MatchArm> = Vec::new();
+        garms.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::Some(Box::new(Expr::BoolLit(false))), Vec::new()));
+        probe.push(Stmt::Match(Expr::Ident(scrut), garms, line));
+    }
     var out: Vec<Stmt> = Vec::new();
     if probe.len() > 0 {
-        // the outer variants are the real match's to check (one error,
-        // not two): the probe's top level gets a `_` arm
-        match probe.get(0) {
-            Stmt::Match(pe, parms, pl) => {
-                var top: Vec<MatchArm> = parms;
-                var lastw: bool = false;
-                if top.len() > 0 {
-                    match top.get(top.len() - 1).pattern {
-                        Pattern::Wildcard => {
-                            lastw = true;
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                if !lastw {
-                    top.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::None, Vec::new()));
-                }
-                probe = Vec::new();
-                probe.push(Stmt::Match(pe, top, pl));
-            }
-            _ => {
-            }
-        }
+        // EV3: the probe checks the outer variants too (until EV3 the real
+        // match did, and the probe's top level got a `_` arm): the arms are
+        // a chain of tests now (pd_chain), whose matches all have one
         out.push(Stmt::If(Expr::BoolLit(false), probe, OptStmts::None, line));
     }
     return out;
 }
 
-// Whether the outer pattern of an arm binds `name` (the probe of a match
-// expression goes into its first arm, where such a binding would hide the
-// scrutinee).
-fn pd_np_binds(p: Pattern, name: str) -> bool {
+// --- EV16: case functions -----------------------------------------------------
+// `fn area(Shape::Circle(r)) -> f64 { ... }` and `fn area(Shape::Rect(w, h))
+// -> f64 { ... }` are the cases of one function `area(__case: Shape) -> f64`
+// whose body is `match __case { Shape::Circle(r) => { ... } Shape::Rect(w, h)
+// => { ... } }`. The type checker's exhaustiveness check of that match says
+// which variants have no case (TypeChecker_check_exhaustive, with the
+// message of a case function); the match lowers to a compare chain that the
+// C generator and nat_ir turn into a switch (IrFunction_form_switches, at 4
+// variants or more): a jump table.
+
+fn pd_is_case_fn(f: Func) -> bool {
+    return f.params.len() > 0 && f.params.get(0).name == "__case";
+}
+
+/// The `@__case(variant, bindings...)` of a case function's first parameter.
+fn pd_case_args(f: Func) -> Vec<str> {
+    var anns: Vec<Annotation> = f.params.get(0).annotations;
+    var i: i64 = 0;
+    while i < anns.len() {
+        if anns.get(i).name == "__case" {
+            return anns.get(i).args;
+        }
+        i = i + 1;
+    }
+    return Vec::new();
+}
+
+fn pd_case_sig(f: Func) -> str {
+    var s: str = "(" + type_to_str(f.params.get(0).ty) + "::_";
+    var i: i64 = 1;
+    while i < f.params.len() {
+        s = s + ", " + type_to_str(f.params.get(i).ty);
+        i = i + 1;
+    }
+    return s + ") -> " + type_to_str(f.ret_ty);
+}
+
+fn pd_case_merge(group: Vec<Func>, errs: &mut Vec<str>) -> Func {
+    var f0: Func = group.get(0);
+    var sig0: str = pd_case_sig(f0);
+    var enum_name: str = type_to_str(f0.params.get(0).ty);
+    var arms: Vec<MatchArm> = Vec::new();
+    var seen: Vec<str> = Vec::new();
+    var seen_lines: Vec<i64> = Vec::new();
+    var is_pub: bool = false;
+    var gi: i64 = 0;
+    while gi < group.len() {
+        var g: Func = group.get(gi);
+        if g.is_pub {
+            is_pub = true;
+        }
+        var sig: str = pd_case_sig(g);
+        if sig != sig0 || g.type_params.len() > 0 {
+            errs.push("Parse error at " + int_to_str(g.line) + ": the case functions of '" + f0.name + "' have different signatures: `" + sig0 + "` (line " + int_to_str(f0.line) + ") and `" + sig + "`\n    Fix: give every case of '" + f0.name + "' the same enum, the same other parameter types and the same result type (case functions are not generic)");
+            return f0;
+        }
+        var cargs: Vec<str> = pd_case_args(g);
+        var variant: str = "";
+        if cargs.len() > 0 {
+            variant = cargs.get(0);
+        }
+        var si: i64 = 0;
+        while si < seen.len() {
+            if seen.get(si) == variant {
+                errs.push("Parse error at " + int_to_str(g.line) + ": case function '" + f0.name + "' has a second case for " + enum_name + "::" + variant + " (the first is at line " + int_to_str(seen_lines.get(si)) + ")\n    Fix: keep one case per variant: merge the two bodies, or remove one");
+                return f0;
+            }
+            si = si + 1;
+        }
+        seen.push(variant);
+        seen_lines.push(g.line);
+        var bindings: Vec<Binding> = Vec::new();
+        var bi: i64 = 1;
+        while bi < cargs.len() {
+            var parts: Vec<str> = str_split(cargs.get(bi), ":");
+            var bty: str = "";
+            if parts.len() > 1 {
+                bty = str_slice(cargs.get(bi), str_len(parts.get(0)) + 1, str_len(cargs.get(bi)));
+            }
+            bindings.push(Binding_new(parts.get(0), bty));
+            bi = bi + 1;
+        }
+        // the other parameters keep the first case's names: a case that
+        // names one differently reads it under its own name
+        var body: Vec<Stmt> = Vec::new();
+        var pi: i64 = 1;
+        while pi < g.params.len() {
+            var pn: str = g.params.get(pi).name;
+            var pn0: str = f0.params.get(pi).name;
+            if pn != pn0 {
+                body.push(Stmt::Let(pn, OptType::None, Expr::Ident(pn0), false, false, Vec::new(), g.line));
+            }
+            pi = pi + 1;
+        }
+        var bk: i64 = 0;
+        while bk < g.body.len() {
+            var bst: Stmt = g.body.get(bk);
+            // a case's last expression is its result (it is the function's
+            // body): in the merged function's match it is returned
+            var ret_void: bool = false;
+            match g.ret_ty {
+                Type::Void => {
+                    ret_void = true;
+                }
+                _ => {
+                }
+            }
+            if bk == g.body.len() - 1 && !ret_void {
+                match bst {
+                    Stmt::Expr(te, tl) => {
+                        bst = Stmt::Return(OptBoxExpr::Some(Box::new(te)), tl);
+                    }
+                    _ => {
+                    }
+                }
+            }
+            body.push(bst);
+            bk = bk + 1;
+        }
+        var pat: Pattern = Pattern::EnumVariant(enum_name, variant, bindings);
+        if cargs.len() <= 1 {
+            pat = Pattern::EnumVariant(enum_name, variant, Vec::new());
+        }
+        arms.push(MatchArm_new(pat, OptBoxExpr::None, body));
+        gi = gi + 1;
+    }
+    var merged: Func = f0;
+    var params: Vec<Param> = Vec::new();
+    params.push(Param_new("__case", f0.params.get(0).ty, false));
+    var pk: i64 = 1;
+    while pk < f0.params.len() {
+        params.push(f0.params.get(pk));
+        pk = pk + 1;
+    }
+    merged.params = params;
+    merged.is_pub = is_pub;
+    var mbody: Vec<Stmt> = Vec::new();
+    mbody.push(Stmt::Match(Expr::Ident("__case"), arms, f0.line));
+    merged.body = mbody;
+    return merged;
+}
+
+/// EV16: merge each case function's cases (in source order) into one.
+fn pd_case_functions(program: &mut Program) -> Vec<str> {
+    var errs: Vec<str> = Vec::new();
+    var any: bool = false;
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        if pd_is_case_fn(program.funcs.get(i)) {
+            any = true;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.impls.len() {
+        var ms: Vec<Func> = program.impls.get(i).methods;
+        var mi: i64 = 0;
+        while mi < ms.len() {
+            if pd_is_case_fn(ms.get(mi)) {
+                errs.push("Parse error at " + int_to_str(ms.get(mi).line) + ": method '" + ms.get(mi).name + "' of '" + program.impls.get(i).struct_name + "' has a variant pattern for a parameter: only a free function can be a case function\n    Fix: make it a free function, `fn " + ms.get(mi).name + "(E::V(x)) ...`, or match on the value inside the method");
+            }
+            mi = mi + 1;
+        }
+        i = i + 1;
+    }
+    if !any || errs.len() > 0 {
+        return errs;
+    }
+    var out: Vec<Func> = Vec::new();
+    var done: Vec<str> = Vec::new();
+    i = 0;
+    while i < program.funcs.len() {
+        var f: Func = program.funcs.get(i);
+        if !pd_is_case_fn(f) {
+            out.push(f);
+            i = i + 1;
+            continue;
+        }
+        var was: bool = false;
+        var di: i64 = 0;
+        while di < done.len() {
+            if done.get(di) == f.name {
+                was = true;
+            }
+            di = di + 1;
+        }
+        if !was {
+            var group: Vec<Func> = Vec::new();
+            var j: i64 = i;
+            while j < program.funcs.len() {
+                var h: Func = program.funcs.get(j);
+                if h.name == f.name {
+                    if pd_is_case_fn(h) {
+                        group.push(h);
+                    } else {
+                        errs.push("Parse error at " + int_to_str(h.line) + ": '" + f.name + "' is a case function (line " + int_to_str(f.line) + ") and also a function with no variant pattern\n    Fix: rename one of them, or make this one a case too (`fn " + f.name + "(E::V(..)) ...`)");
+                        return errs;
+                    }
+                }
+                j = j + 1;
+            }
+            // a plain function of the name before the first case
+            var k: i64 = 0;
+            while k < i {
+                if program.funcs.get(k).name == f.name {
+                    errs.push("Parse error at " + int_to_str(program.funcs.get(k).line) + ": '" + f.name + "' is a case function (line " + int_to_str(f.line) + ") and also a function with no variant pattern\n    Fix: rename one of them, or make this one a case too (`fn " + f.name + "(E::V(..)) ...`)");
+                    return errs;
+                }
+                k = k + 1;
+            }
+            out.push(pd_case_merge(group, &mut errs));
+            done.push(f.name);
+        }
+        i = i + 1;
+    }
+    program.funcs = out;
+    return errs;
+}
+
+// --- EV3: tuple, struct and or-patterns ------------------------------------
+// They live only inside the parser: parse_pattern returns them as markers
+// (`EnumVariant("__tup", "", parts)`, `EnumVariant("__st", "Name|f1|f2",
+// parts)`, `EnumVariant("__or", "", alternatives)`), and the match's
+// desugaring (pd_chain) turns them into `val (a, b) = x;`, field reads and
+// inner matches, so no later pass sees one. The exhaustiveness
+// probe (pd_np_probe) destructures a tuple or struct column the same way.
+
+/// Whether a name starts with a capital letter (a variant, by convention).
+fn pd_is_upper_name(n: str) -> bool {
+    if str_len(n) == 0 {
+        return false;
+    }
+    var c: i64 = str_byte_at(n, 0);
+    return c >= 65 && c <= 90;
+}
+
+/// A tuple or struct pattern marker.
+fn pd_is_compound(p: Pattern) -> bool {
+    match p {
+        Pattern::EnumVariant(en, _, _) => {
+            return en == "__tup" || en == "__st";
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// An or-pattern marker (in a nested position).
+fn pd_is_or(p: Pattern) -> bool {
+    match p {
+        Pattern::EnumVariant(en, _, _) => {
+            return en == "__or";
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn pd_pat_bindings(p: Pattern) -> Vec<Binding> {
+    match p {
+        Pattern::EnumVariant(_, _, bs) => {
+            return bs;
+        }
+        _ => {
+        }
+    }
+    return Vec::new();
+}
+
+fn pd_name_add(names: &mut Vec<str>, n: str) {
+    if n == "_" || n == "" || str_starts_with(n, "__np") {
+        return;
+    }
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == n {
+            return;
+        }
+        i = i + 1;
+    }
+    names.push(n);
+}
+
+fn pd_pat_names_into(p: Pattern, names: &mut Vec<str>) {
     match p {
         Pattern::Ident(n) => {
-            return n == name;
+            if !pd_is_upper_name(n) {
+                pd_name_add(names, n);
+            }
         }
         Pattern::EnumVariant(_, _, bs) => {
             var i: i64 = 0;
             while i < bs.len() {
-                if bs.get(i).name == name {
-                    return true;
-                }
+                pd_name_add(names, bs.get(i).name);
                 i = i + 1;
             }
         }
         _ => {
         }
     }
+}
+
+/// The names a pattern binds, with those of its nested positions
+/// nests[s..e] (an or-pattern's alternatives bind the same names).
+fn pd_pat_names(p: Pattern, nests: Vec<PatNest>, s: i64, e: i64) -> Vec<str> {
+    var names: Vec<str> = Vec::new();
+    pd_pat_names_into(p, &mut names);
+    var j: i64 = s;
+    while j < e {
+        pd_pat_names_into(nests.get(j).pat, &mut names);
+        j = j + 1;
+    }
+    return names;
+}
+
+fn pd_names_same(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        var found: bool = false;
+        var j: i64 = 0;
+        while j < b.len() {
+            if b.get(j) == a.get(i) {
+                found = true;
+            }
+            j = j + 1;
+        }
+        if !found {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pd_or_names_error(tok: Token, a: Vec<str>, b: Vec<str>) -> str {
+    return "Parse error at " + int_to_str(tok.line) + ":" + int_to_str(tok.col) + ": the alternatives of a `|` pattern bind different names: (" + vec_str_join(a, ", ") + ") and (" + vec_str_join(b, ", ") + ")\n    Fix: bind the same names in every alternative (`_` for a part not needed), or write the alternatives as separate arms";
+}
+
+/// Each alternative of an arm's pattern is an arm with the same guard and
+/// body.
+fn pd_push_alts(arms: &mut Vec<MatchArm>, alts: Vec<Pattern>, guard: OptBoxExpr, body: Vec<Stmt>) {
+    var i: i64 = 0;
+    while i < alts.len() {
+        arms.push(MatchArm_new(alts.get(i), guard, body));
+        i = i + 1;
+    }
+}
+
+/// The statements that bind the parts of tuple or struct pattern `p`
+/// matched against variable `target`, then run `body` (or, with a guard,
+/// `if guard { body } else { rest }`).
+fn pd_destructure(p: Pattern, target: str, g: OptBoxExpr, body: Vec<Stmt>, rest: Vec<Stmt>, line: i64, as_expr: bool) -> Vec<Stmt> {
+    var inner: Vec<Stmt> = body;
+    match g {
+        OptBoxExpr::Some(gb) => {
+            inner = Vec::new();
+            if as_expr {
+                inner.push(Stmt::Expr(Expr::If(gb, body, OptStmts::Some(rest)), line));
+            } else {
+                inner.push(Stmt::If(box_expr_unbox(gb), body, OptStmts::Some(rest), line));
+            }
+        }
+        OptBoxExpr::None => {
+        }
+    }
+    var out: Vec<Stmt> = Vec::new();
+    match p {
+        Pattern::EnumVariant(kind, info, bs) => {
+            if kind == "__tup" {
+                var names: Vec<str> = Vec::new();
+                var i: i64 = 0;
+                while i < bs.len() {
+                    names.push(bs.get(i).name);
+                    i = i + 1;
+                }
+                out.push(Stmt::LetTuple(names, Expr::Ident(target), line, false));
+            } else {
+                var fields: Vec<str> = str_split(info, "|");
+                var i: i64 = 0;
+                while i < bs.len() && i + 1 < fields.len() {
+                    if bs.get(i).name != "_" {
+                        out.push(Stmt::Let(bs.get(i).name, OptType::None, Expr::FieldAccess(Box::new(Expr::Ident(target)), fields.get(i + 1)), false, false, Vec::new(), line));
+                    }
+                    i = i + 1;
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    var k: i64 = 0;
+    while k < inner.len() {
+        out.push(inner.get(k));
+        k = k + 1;
+    }
+    return out;
+}
+
+// --- EV3: a match with nested positions as a chain of tests --------------
+// `match x { p1 if g1 => b1, p2 => b2, ... }` where a pattern holds nested
+// positions (constructor arguments, tuple or struct parts, or-patterns) is
+//   if <x matches p1 and g1> { <bind p1> b1 } else if <x matches p2> { .. }
+//   else { panic("nested match: no arm matched") }
+// Each test is a bool expression of one-level matches (`match x { Some(n)
+// => match n { Ok(v) => g1, _ => false }, _ => false }`), each binding the
+// same matches with an arm that is never taken. Every body appears once
+// (the alternatives of an or-pattern inside another pattern aside), so the
+// size is linear in the arms: the inner-match desugaring this replaces
+// (pd_desugar_arms) copied the arms after each refutable position into its
+// fallthrough, 2^n copies for n arms of two positions. Exhaustiveness is
+// the probe's (pd_np_probe_stmt) to check.
+
+/// The nested positions a pattern's names bind, in order (an or-pattern's
+/// names are its alternatives, not positions).
+fn pd_children(p: Pattern, nests: Vec<PatNest>) -> Vec<PatNest> {
+    var out: Vec<PatNest> = Vec::new();
+    if pd_is_or(p) {
+        return out;
+    }
+    var bs: Vec<Binding> = pd_pat_bindings(p);
+    var i: i64 = 0;
+    while i < bs.len() {
+        var bn: str = bs.get(i).name;
+        if str_starts_with(bn, "__np") {
+            out.push(PatNest {
+                name: bn, pat: pd_np_lookup(nests, bn)
+            });
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn pd_is_true(e: Expr) -> bool {
+    match e {
+        Expr::BoolLit(b) => {
+            return b;
+        }
+        _ => {
+        }
+    }
     return false;
+}
+
+fn pd_t_chain(kids: Vec<PatNest>, k: i64, nests: Vec<PatNest>, cont: Expr, line: i64) -> Expr {
+    if k >= kids.len() {
+        return cont;
+    }
+    return pd_t(kids.get(k).pat, kids.get(k).name, nests, pd_t_chain(kids, k + 1, nests, cont, line), line);
+}
+
+/// Whether `target` matches `p` (and then `cont`, evaluated with the
+/// pattern's names bound), as a bool expression.
+fn pd_t(p: Pattern, target: str, nests: Vec<PatNest>, cont: Expr, line: i64) -> Expr {
+    var inner: Expr = pd_t_chain(pd_children(p, nests), 0, nests, cont, line);
+    match p {
+        Pattern::Wildcard => {
+            return inner;
+        }
+        Pattern::Ident(n) => {
+            if !pd_is_upper_name(n) {
+                if pd_is_true(inner) {
+                    return inner;
+                }
+                var ist: Vec<Stmt> = Vec::new();
+                ist.push(Stmt::Let(n, OptType::None, Expr::Ident(target), false, false, Vec::new(), line));
+                ist.push(Stmt::Expr(inner, line));
+                return Expr::Block(ist);
+            }
+        }
+        _ => {
+        }
+    }
+    if pd_is_compound(p) {
+        if pd_is_true(inner) {
+            return inner;
+        }
+        var st: Vec<Stmt> = pd_destructure(p, target, OptBoxExpr::None, Vec::new(), Vec::new(), line, true);
+        st.push(Stmt::Expr(inner, line));
+        return Expr::Block(st);
+    }
+    var arms: Vec<MatchArm> = Vec::new();
+    if pd_is_or(p) {
+        var alts: Vec<Binding> = pd_pat_bindings(p);
+        var a: i64 = 0;
+        while a < alts.len() {
+            var ab: Vec<Stmt> = Vec::new();
+            ab.push(Stmt::Expr(inner, line));
+            arms.push(MatchArm_new(pd_np_lookup(nests, alts.get(a).name), OptBoxExpr::None, ab));
+            a = a + 1;
+        }
+    } else {
+        var pb: Vec<Stmt> = Vec::new();
+        pb.push(Stmt::Expr(inner, line));
+        arms.push(MatchArm_new(p, OptBoxExpr::None, pb));
+    }
+    var fb: Vec<Stmt> = Vec::new();
+    fb.push(Stmt::Expr(Expr::BoolLit(false), line));
+    arms.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::None, fb));
+    return Expr::Match(Box::new(Expr::Ident(target)), arms);
+}
+
+fn pd_b_chain(kids: Vec<PatNest>, k: i64, nests: Vec<PatNest>, body: Vec<Stmt>, line: i64, as_expr: bool) -> Vec<Stmt> {
+    if k >= kids.len() {
+        return body;
+    }
+    return pd_b(kids.get(k).pat, kids.get(k).name, nests, pd_b_chain(kids, k + 1, nests, body, line, as_expr), line, as_expr);
+}
+
+/// `body` with the names of pattern `p` (which `target` is known to match)
+/// bound.
+fn pd_b(p: Pattern, target: str, nests: Vec<PatNest>, body: Vec<Stmt>, line: i64, as_expr: bool) -> Vec<Stmt> {
+    var inner: Vec<Stmt> = pd_b_chain(pd_children(p, nests), 0, nests, body, line, as_expr);
+    match p {
+        Pattern::Wildcard => {
+            return inner;
+        }
+        Pattern::Ident(n) => {
+            if !pd_is_upper_name(n) {
+                var ist: Vec<Stmt> = Vec::new();
+                ist.push(Stmt::Let(n, OptType::None, Expr::Ident(target), false, false, Vec::new(), line));
+                var ii: i64 = 0;
+                while ii < inner.len() {
+                    ist.push(inner.get(ii));
+                    ii = ii + 1;
+                }
+                return ist;
+            }
+        }
+        _ => {
+        }
+    }
+    if pd_is_compound(p) {
+        return pd_destructure(p, target, OptBoxExpr::None, inner, Vec::new(), line, as_expr);
+    }
+    var arms: Vec<MatchArm> = Vec::new();
+    if pd_is_or(p) {
+        var alts: Vec<Binding> = pd_pat_bindings(p);
+        var a: i64 = 0;
+        while a < alts.len() {
+            arms.push(MatchArm_new(pd_np_lookup(nests, alts.get(a).name), OptBoxExpr::None, inner));
+            a = a + 1;
+        }
+    } else {
+        arms.push(MatchArm_new(p, OptBoxExpr::None, inner));
+    }
+    var nb: Vec<Stmt> = Vec::new();
+    var pargs: Vec<Expr> = Vec::new();
+    pargs.push(Expr::StringLit("nested match: no arm matched"));
+    nb.push(Stmt::Expr(Expr::Call("panic", pargs), line));
+    arms.push(MatchArm_new(Pattern::Wildcard, OptBoxExpr::None, nb));
+    var out: Vec<Stmt> = Vec::new();
+    if as_expr {
+        out.push(Stmt::Expr(Expr::Match(Box::new(Expr::Ident(target)), arms), line));
+    } else {
+        out.push(Stmt::Match(Expr::Ident(target), arms, line));
+    }
+    return out;
+}
+
+/// The match's arms as the chain of tests (one statement; in an expression
+/// match, `Stmt::Expr` of the chain's value).
+fn pd_chain(scrut: str, arms: Vec<MatchArm>, nests: Vec<PatNest>, line: i64, as_expr: bool) -> Stmt {
+    var acc: Vec<Stmt> = Vec::new();
+    var pargs: Vec<Expr> = Vec::new();
+    pargs.push(Expr::StringLit("nested match: no arm matched"));
+    acc.push(Stmt::Expr(Expr::Call("panic", pargs), line));
+    var i: i64 = arms.len() - 1;
+    while i >= 0 {
+        var arm: MatchArm = arms.get(i);
+        var cont: Expr = Expr::BoolLit(true);
+        match arm.guard {
+            OptBoxExpr::Some(gb) => {
+                cont = box_expr_unbox(gb);
+            }
+            OptBoxExpr::None => {
+            }
+        }
+        var test: Expr = pd_t(arm.pattern, scrut, nests, cont, line);
+        var bind: Vec<Stmt> = pd_b(arm.pattern, scrut, nests, arm.body, line, as_expr);
+        if pd_is_true(test) {
+            // matches every value: the arms after it are never reached
+            acc = bind;
+        } else {
+            var next: Vec<Stmt> = Vec::new();
+            if as_expr {
+                next.push(Stmt::Expr(Expr::If(Box::new(test), bind, OptStmts::Some(acc)), line));
+            } else {
+                next.push(Stmt::If(test, bind, OptStmts::Some(acc), line));
+            }
+            acc = next;
+        }
+        i = i - 1;
+    }
+    if acc.len() == 1 {
+        return acc.get(0);
+    }
+    // a first arm that matches everything: its statements as one block
+    if as_expr {
+        return Stmt::Expr(Expr::Block(acc), line);
+    }
+    return Stmt::If(Expr::BoolLit(true), acc, OptStmts::None, line);
 }
 
 fn pd_has_cfg(f: Func) -> bool {
@@ -10423,6 +12159,219 @@ fn pd_is_vec_new(e: Expr) -> bool {
 }
 
 /// The type of a literal: f64, str or bool (Infer for anything else).
+/// CN49: the checks of a function's `ensure` conditions: each false one
+/// panics with the function's name and the condition's number.
+fn pd_ensure_checks(conds: Vec<Expr>, fname: str, line: i64) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    var i: i64 = 0;
+    while i < conds.len() {
+        var msg: Vec<Expr> = Vec::new();
+        msg.push(Expr::StringLit("ensure " + int_to_str(i + 1) + " of '" + fname + "' (line " + int_to_str(line) + ") does not hold"));
+        var fail: Vec<Stmt> = Vec::new();
+        fail.push(Stmt::Expr(Expr::Call("panic", msg), line));
+        out.push(Stmt::If(Expr::Unary(UnaryOp::Not, Box::new(conds.get(i))), fail, OptStmts::None, line));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// CN49: `body` with each `return e;` in it (not in a closure, which is an
+/// expression) made `{ val result = e; <checks>; return result; }`.
+fn pd_ensure_body(body: Vec<Stmt>, conds: Vec<Expr>, fname: str, line: i64) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    var i: i64 = 0;
+    while i < body.len() {
+        out.push(pd_ensure_stmt(body.get(i), conds, fname, line));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn pd_ensure_opt(os: OptStmts, conds: Vec<Expr>, fname: str, line: i64) -> OptStmts {
+    match os {
+        OptStmts::Some(ss) => {
+            return OptStmts::Some(pd_ensure_body(ss, conds, fname, line));
+        }
+        OptStmts::None => {
+        }
+    }
+    return OptStmts::None;
+}
+
+fn pd_ensure_stmt(s: Stmt, conds: Vec<Expr>, fname: str, line: i64) -> Stmt {
+    match s {
+        Stmt::Return(oe, rl) => {
+            var blk: Vec<Stmt> = Vec::new();
+            match oe {
+                OptBoxExpr::Some(e) => {
+                    blk.push(Stmt::Let("result", OptType::None, box_expr_deref(e), false, false, Vec::new(), rl));
+                    pd_stmts_append(&mut blk, pd_ensure_checks(conds, fname, line));
+                    blk.push(Stmt::Return(OptBoxExpr::Some(Box::new(Expr::Ident("result"))), rl));
+                }
+                OptBoxExpr::None => {
+                    pd_stmts_append(&mut blk, pd_ensure_checks(conds, fname, line));
+                    blk.push(Stmt::Return(OptBoxExpr::None, rl));
+                }
+            }
+            return Stmt::If(Expr::BoolLit(true), blk, OptStmts::None, rl);
+        }
+        Stmt::If(c, t, e, l) => {
+            return Stmt::If(c, pd_ensure_body(t, conds, fname, line), pd_ensure_opt(e, conds, fname, line), l);
+        }
+        Stmt::While(c, b, l) => {
+            return Stmt::While(c, pd_ensure_body(b, conds, fname, line), l);
+        }
+        Stmt::For(n, e, b, l) => {
+            return Stmt::For(n, e, pd_ensure_body(b, conds, fname, line), l);
+        }
+        Stmt::Loop(b, l) => {
+            return Stmt::Loop(pd_ensure_body(b, conds, fname, line), l);
+        }
+        Stmt::Match(e, arms, l) => {
+            var na: Vec<MatchArm> = Vec::new();
+            var ai: i64 = 0;
+            while ai < arms.len() {
+                var arm: MatchArm = arms.get(ai);
+                arm.body = pd_ensure_body(arm.body, conds, fname, line);
+                na.push(arm);
+                ai = ai + 1;
+            }
+            return Stmt::Match(e, na, l);
+        }
+        Stmt::Unsafe(b, l) => {
+            return Stmt::Unsafe(pd_ensure_body(b, conds, fname, line), l);
+        }
+        Stmt::Sandbox(b, l) => {
+            return Stmt::Sandbox(pd_ensure_body(b, conds, fname, line), l);
+        }
+        Stmt::Txn(b, l) => {
+            return Stmt::Txn(pd_ensure_body(b, conds, fname, line), l);
+        }
+        Stmt::RegionBlock(rn, a, b1, b2, c, b, l) => {
+            return Stmt::RegionBlock(rn, a, b1, b2, c, pd_ensure_body(b, conds, fname, line), l);
+        }
+        Stmt::SpawnScope(b, l) => {
+            return Stmt::SpawnScope(pd_ensure_body(b, conds, fname, line), l);
+        }
+        _ => {
+        }
+    }
+    return s;
+}
+
+/// CN59: what pd_place_assign builds on.
+pub struct PdPlacePrep {
+    pub e: Expr,
+    pub pre: Vec<Stmt>,
+    pub ok: bool,
+}
+
+fn pd_stmts_append(out: &mut Vec<Stmt>, more: Vec<Stmt>) {
+    var i: i64 = 0;
+    while i < more.len() {
+        out.push(more.get(i));
+        i = i + 1;
+    }
+}
+
+/// An index that may be evaluated twice: a variable or an integer literal.
+fn pd_is_plain_operand(e: Expr) -> bool {
+    match e {
+        Expr::Ident(_) => {
+            return true;
+        }
+        Expr::IntLit(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN57: the text of an operator that binds tighter than `&`, `|`, `^`,
+/// `<<` and `>>` in Fid and looser in C, Rust and Go ("" for any other).
+fn pd_loose_op_text(op: BinOp) -> str {
+    match op {
+        BinOp::Eq => {
+            return "==";
+        }
+        BinOp::Neq => {
+            return "!=";
+        }
+        BinOp::Lt => {
+            return "<";
+        }
+        BinOp::Gt => {
+            return ">";
+        }
+        BinOp::LtEq => {
+            return "<=";
+        }
+        BinOp::GtEq => {
+            return ">=";
+        }
+        BinOp::And => {
+            return "&&";
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// CN58: the element type of an array literal: its first element's when
+/// that is a float, string or bool literal, an f-string or a cast; else i64.
+fn pd_array_lit_type(elements: Vec<Expr>) -> Type {
+    if elements.len() == 0 {
+        return Type::I64;
+    }
+    val first: Expr = elements.get(0);
+    match first {
+        Expr::Cast(_, cty) => {
+            return cty;
+        }
+        Expr::FString(_) => {
+            return Type::Str;
+        }
+        _ => {
+        }
+    }
+    val lt: Type = pd_lit_type(first);
+    match lt {
+        Type::Infer => {
+            return Type::I64;
+        }
+        _ => {
+        }
+    }
+    return lt;
+}
+
+/// CN58: an array literal given to a `[T; n]` takes `T` as its element type.
+fn pd_array_lit_declared(ty: OptType, e: Expr) -> Expr {
+    match ty {
+        OptType::Some(t) => {
+            match t {
+                Type::Array(elem, _) => {
+                    match e {
+                        Expr::ArrayLit(_, els) => {
+                            return Expr::ArrayLit(elem, els);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptType::None => {
+        }
+    }
+    return e;
+}
+
 fn pd_lit_type(e: Expr) -> Type {
     match e {
         Expr::FloatLit(_) => {

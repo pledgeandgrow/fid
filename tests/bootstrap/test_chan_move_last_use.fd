@@ -1,0 +1,71 @@
+// EV6: a channel send on a value's last use consumes that value. A deeply
+// unique value moves without a copy; a shared one is copied whole and this
+// owner is dropped, so the receiver still gets an isolated value.
+//
+// Expected output:
+// received 3 [1, 2, 3]
+// received text abc
+// shared received 2 [7, 8]
+// shared sender 3
+// shared text abc changed
+// fresh received 2 [5, 5]
+fn fresh_vec() -> Vec<i64> {
+    var f: Vec<i64> = Vec::new();
+    f.push(5);
+    f.push(5);
+    return f;
+}
+
+fn main() -> i64 {
+    val ch = p_chan_create(4);
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    // v's last use in the sender.
+    p_chan_send(ch, v);
+    var got: Vec<i64> = Vec::new();
+    // SAFETY: the word p_chan_recv gives is the Vec handed to the channel.
+    unsafe {
+        got = p_chan_recv(ch) as Vec<i64>;
+    }
+    println("received " + int_to_str(got.len()) + " " + Vec_to_str(got));
+    var s: str = "ab";
+    s = s + "c";
+    // s's last use in the sender.
+    p_chan_send(ch, s);
+    val gs: str = p_str_take(p_chan_recv(ch));
+    println("received text " + gs);
+    var a: Vec<i64> = Vec::new();
+    a.push(7);
+    a.push(8);
+    var b: Vec<i64> = a;
+    // b's last use, but a still shares its buffer: the move must copy b
+    // whole and drop only this owner.
+    p_chan_send(ch, b);
+    a.push(9);
+    var got2: Vec<i64> = Vec::new();
+    // SAFETY: the word p_chan_recv gives is the Vec handed to the channel.
+    unsafe {
+        got2 = p_chan_recv(ch) as Vec<i64>;
+    }
+    println("shared received " + int_to_str(got2.len()) + " " + Vec_to_str(got2));
+    println("shared sender " + int_to_str(a.len()));
+    var x: str = "ab";
+    x = x + "c";
+    var y: str = x;
+    // y's last use while x is another owner: same copy-and-drop path.
+    p_chan_send(ch, y);
+    x = "changed";
+    val gy: str = p_str_take(p_chan_recv(ch));
+    println("shared text " + gy + " " + x);
+    // A fresh temporary is owned by the sending statement itself.
+    p_chan_send(ch, fresh_vec());
+    var got3: Vec<i64> = Vec::new();
+    // SAFETY: the word p_chan_recv gives is the Vec handed to the channel.
+    unsafe {
+        got3 = p_chan_recv(ch) as Vec<i64>;
+    }
+    println("fresh received " + int_to_str(got3.len()) + " " + Vec_to_str(got3));
+    return 0;
+}

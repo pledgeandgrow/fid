@@ -1,0 +1,520 @@
+// zip: reading (and writing) ZIP archives held in memory as bytes
+// (Vec<i64>, one byte per element), as PKWARE's APPNOTE 6.3 describes them.
+//
+//  - Reading: the end of central directory record (found from the end,
+//    past a comment of up to 65535 bytes), its ZIP64 form (the locator and
+//    the ZIP64 end record), every central directory entry with its ZIP64
+//    extra field (sizes and offset of 0xFFFFFFFF), the local header of
+//    each entry (its name must equal the directory's, its data must lie in
+//    the file). Entries are stored (method 0) or deflated (method 8,
+//    inflated by compress.fd); every entry read is checked against its
+//    CRC-32 and its size. Encrypted entries, other methods and archives
+//    split over several disks are refused with a message.
+//  - Writing: stored or deflated entries, no ZIP64 (an archive over 4 GiB
+//    or 65535 entries is refused), timestamps 1980-01-01 00:00.
+//
+// Usage:
+//   use zip;
+//   val z: ZipArchive = zip_open(bytes);
+//   if !z.ok { println(z.err); }
+//   val d: ZipData = zip_read_name(bytes, & z, "a.npy");
+//   if d.ok { ... d.data ... }
+module zip;
+use vec;
+use compress;
+
+pub const ZIP_STORED: i64 = 0;
+pub const ZIP_DEFLATED: i64 = 8;
+
+const ZIP_SIG_LOCAL: i64 = 0x04034b50;
+const ZIP_SIG_CENTRAL: i64 = 0x02014b50;
+const ZIP_SIG_END: i64 = 0x06054b50;
+const ZIP_SIG_END64: i64 = 0x06064b50;
+const ZIP_SIG_LOC64: i64 = 0x07064b50;
+
+/// One entry of the central directory.
+pub struct ZipEntry {
+    pub name: str,
+    /// ZIP_STORED, ZIP_DEFLATED or another method (refused by zip_read)
+    pub method: i64,
+    /// general purpose bit flags (bit 0: encrypted, bit 3: data descriptor)
+    pub flags: i64,
+    pub crc: i64,
+    /// compressed and uncompressed sizes in bytes
+    pub csize: i64,
+    pub size: i64,
+    /// where the entry's local header starts
+    pub header_off: i64,
+    /// where its (compressed) data starts
+    pub data_off: i64,
+}
+
+/// An archive: `ok` false and `err` set when the directory is malformed.
+pub struct ZipArchive {
+    pub ok: bool,
+    pub err: str,
+    pub entries: Vec<ZipEntry>,
+}
+
+/// The bytes of one entry, or `ok` false and `err`.
+pub struct ZipData {
+    pub ok: bool,
+    pub err: str,
+    pub data: Vec<i64>,
+}
+
+// ─── Little-endian fields (the caller checks the bounds) ────────────────
+
+fn zp_u16(b: &Vec<i64>, o: i64) -> i64 {
+    return (b.get(o) & 255) | ((b.get(o + 1) & 255) << 8);
+}
+
+fn zp_u32(b: &Vec<i64>, o: i64) -> i64 {
+    return zp_u16(b, o) | (zp_u16(b, o + 2) << 16);
+}
+
+// A 64-bit field; -1 when it is 2^63 or more (no file is that large).
+fn zp_u64(b: &Vec<i64>, o: i64) -> i64 {
+    val hi: i64 = zp_u32(b, o + 4);
+    if hi >= 0x80000000 {
+        return -1;
+    }
+    return zp_u32(b, o) | (hi << 32);
+}
+
+fn zp_fail(msg: str) -> ZipArchive {
+    return ZipArchive {
+        ok: false, err: "zip: " + msg, entries: Vec::new()
+    };
+}
+
+fn zp_name(b: &Vec<i64>, o: i64, n: i64) -> str {
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push(b.get(o + i) & 255);
+        i = i + 1;
+    }
+    return str_from_bytes(v);
+}
+
+// Where the end of central directory record starts, -1 when there is none:
+// the last signature whose comment length reaches the end of the file
+// exactly.
+fn zp_find_end(b: &Vec<i64>) -> i64 {
+    val n: i64 = b.len();
+    var p: i64 = n - 22;
+    var stop: i64 = n - 22 - 65535;
+    if stop < 0 {
+        stop = 0;
+    }
+    while p >= stop {
+        if zp_u32(b, p) == ZIP_SIG_END && p + 22 + zp_u16(b, p + 20) == n {
+            return p;
+        }
+        p = p - 1;
+    }
+    return -1;
+}
+
+/// Read the central directory of an archive. Every entry's local header is
+/// checked here too (its signature, its name, its data inside the file), so
+/// zip_read only has to inflate and check the CRC.
+///
+/// Example:
+///   var data: Vec<i64> = Vec::new();
+///   data.push(104);
+///   data.push(105);
+///   var w: ZipWriter = zip_writer_new();
+///   zip_add(&mut w, "hi.txt", & data, ZIP_STORED);
+///   zip_add(&mut w, "z.txt", & data, ZIP_DEFLATED);
+///   val bytes: Vec<i64> = zip_finish(&mut w);
+///   val z: ZipArchive = zip_open(bytes);
+///   assert(z.ok);
+///   assert_eq(z.entries.len(), 2);
+///   assert_eq(zip_find(& z, "z.txt"), 1);
+///   val d: ZipData = zip_read_name(& bytes, & z, "z.txt");
+///   assert(d.ok);
+///   assert_eq(d.data.len(), 2);
+///   assert_eq(d.data.get(1), 105);
+pub fn zip_open(b: Vec<i64>) -> ZipArchive {
+    val n: i64 = b.len();
+    if n < 22 {
+        return zp_fail("not a zip archive (" + int_to_str(n) + " bytes, no end of central directory record)");
+    }
+    val e: i64 = zp_find_end(&b);
+    if e < 0 {
+        return zp_fail("not a zip archive (no end of central directory record)");
+    }
+    var disk: i64 = zp_u16(&b, e + 4);
+    var cd_disk: i64 = zp_u16(&b, e + 6);
+    var count: i64 = zp_u16(&b, e + 10);
+    var cd_size: i64 = zp_u32(&b, e + 12);
+    var cd_off: i64 = zp_u32(&b, e + 16);
+    var cd_end_limit: i64 = e;
+    if count == 0xFFFF || cd_size == 0xFFFFFFFF || cd_off == 0xFFFFFFFF || disk == 0xFFFF || cd_disk == 0xFFFF {
+        // ZIP64: a locator right before the end record points at the
+        // ZIP64 end record
+        val loc: i64 = e - 20;
+        if loc < 0 || zp_u32(&b, loc) != ZIP_SIG_LOC64 {
+            return zp_fail("ZIP64 fields without a ZIP64 end of central directory locator");
+        }
+        val r: i64 = zp_u64(&b, loc + 8);
+        if r < 0 || r + 56 > loc || zp_u32(&b, r) != ZIP_SIG_END64 {
+            return zp_fail("the ZIP64 end of central directory record is missing or outside the file");
+        }
+        disk = zp_u32(&b, r + 16);
+        cd_disk = zp_u32(&b, r + 20);
+        count = zp_u64(&b, r + 32);
+        cd_size = zp_u64(&b, r + 40);
+        cd_off = zp_u64(&b, r + 48);
+        cd_end_limit = r;
+    }
+    if disk != 0 || cd_disk != 0 {
+        return zp_fail("archives split over several disks are not supported");
+    }
+    if count < 0 || cd_size < 0 || cd_off < 0 || cd_off > cd_end_limit || cd_size > cd_end_limit - cd_off {
+        return zp_fail("the central directory lies outside the file");
+    }
+    // every entry takes at least 46 bytes
+    if count > cd_size / 46 {
+        return zp_fail("the end record counts " + int_to_str(count) + " entries, more than a " + int_to_str(cd_size) + "-byte central directory holds");
+    }
+    var entries: Vec<ZipEntry> = Vec::new();
+    var q: i64 = cd_off;
+    val cd_end: i64 = cd_off + cd_size;
+    var k: i64 = 0;
+    while k < count {
+        if q + 46 > cd_end || zp_u32(&b, q) != ZIP_SIG_CENTRAL {
+            return zp_fail("central directory entry " + int_to_str(k) + ": bad signature or cut short");
+        }
+        val flags: i64 = zp_u16(&b, q + 8);
+        val method: i64 = zp_u16(&b, q + 10);
+        val crc: i64 = zp_u32(&b, q + 16);
+        var csize: i64 = zp_u32(&b, q + 20);
+        var size: i64 = zp_u32(&b, q + 24);
+        val nlen: i64 = zp_u16(&b, q + 28);
+        val xlen: i64 = zp_u16(&b, q + 30);
+        val clen: i64 = zp_u16(&b, q + 32);
+        var edisk: i64 = zp_u16(&b, q + 34);
+        var hoff: i64 = zp_u32(&b, q + 42);
+        val next: i64 = q + 46 + nlen + xlen + clen;
+        if next > cd_end {
+            return zp_fail("central directory entry " + int_to_str(k) + " runs past the directory");
+        }
+        val name: str = zp_name(&b, q + 46, nlen);
+        // the ZIP64 extra field (id 1) holds, in this order, each field
+        // that is 0xFFFFFFFF (0xFFFF for the disk) in the entry
+        var x: i64 = q + 46 + nlen;
+        val xend: i64 = x + xlen;
+        while x + 4 <= xend {
+            val id: i64 = zp_u16(&b, x);
+            val sz: i64 = zp_u16(&b, x + 2);
+            if x + 4 + sz > xend {
+                return zp_fail("entry " + json_name(name) + ": an extra field runs past its end");
+            }
+            if id == 1 {
+                var f: i64 = x + 4;
+                val fend: i64 = x + 4 + sz;
+                if size == 0xFFFFFFFF {
+                    if f + 8 > fend {
+                        return zp_fail("entry " + json_name(name) + ": ZIP64 extra field too short");
+                    }
+                    size = zp_u64(&b, f);
+                    f = f + 8;
+                }
+                if csize == 0xFFFFFFFF {
+                    if f + 8 > fend {
+                        return zp_fail("entry " + json_name(name) + ": ZIP64 extra field too short");
+                    }
+                    csize = zp_u64(&b, f);
+                    f = f + 8;
+                }
+                if hoff == 0xFFFFFFFF {
+                    if f + 8 > fend {
+                        return zp_fail("entry " + json_name(name) + ": ZIP64 extra field too short");
+                    }
+                    hoff = zp_u64(&b, f);
+                    f = f + 8;
+                }
+                if edisk == 0xFFFF {
+                    if f + 4 > fend {
+                        return zp_fail("entry " + json_name(name) + ": ZIP64 extra field too short");
+                    }
+                    edisk = zp_u32(&b, f);
+                }
+            }
+            x = x + 4 + sz;
+        }
+        if edisk != 0 {
+            return zp_fail("entry " + json_name(name) + " is on another disk");
+        }
+        if csize < 0 || size < 0 || hoff < 0 || hoff + 30 > cd_off {
+            return zp_fail("entry " + json_name(name) + ": its local header lies outside the file");
+        }
+        if zp_u32(&b, hoff) != ZIP_SIG_LOCAL {
+            return zp_fail("entry " + json_name(name) + ": no local header at offset " + int_to_str(hoff));
+        }
+        val lnlen: i64 = zp_u16(&b, hoff + 26);
+        val lxlen: i64 = zp_u16(&b, hoff + 28);
+        val doff: i64 = hoff + 30 + lnlen + lxlen;
+        if doff > cd_off || csize > cd_off - doff {
+            return zp_fail("entry " + json_name(name) + ": its data runs past the start of the central directory");
+        }
+        if !str_equal(zp_name(&b, hoff + 30, lnlen), name) {
+            return zp_fail("entry " + json_name(name) + ": the local header names another file");
+        }
+        if method == ZIP_STORED && csize != size {
+            return zp_fail("entry " + json_name(name) + ": stored, but its sizes differ");
+        }
+        entries.push(ZipEntry {
+            name: name, method: method, flags: flags, crc: crc, csize: csize, size: size, header_off: hoff, data_off: doff
+        });
+        q = next;
+        k = k + 1;
+    }
+    return ZipArchive {
+        ok: true, err: "", entries: entries
+    };
+}
+
+// A name quoted for a message.
+fn json_name(s: str) -> str {
+    return "\"" + s + "\"";
+}
+
+/// The names of the entries, in directory order.
+pub fn zip_names(z: &ZipArchive) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < z.entries.len() {
+        out.push(z.entries.get(i).name);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The index of the entry named `name` (the last one, when a name repeats,
+/// as Python's zipfile takes it), -1 when there is none.
+pub fn zip_find(z: &ZipArchive, name: str) -> i64 {
+    var i: i64 = z.entries.len() - 1;
+    while i >= 0 {
+        if str_equal(z.entries.get(i).name, name) {
+            return i;
+        }
+        i = i - 1;
+    }
+    return -1;
+}
+
+fn zd_fail(msg: str) -> ZipData {
+    return ZipData {
+        ok: false, err: "zip: " + msg, data: Vec::new()
+    };
+}
+
+/// The uncompressed bytes of entry `i` of archive `z` (read from `b`, the
+/// bytes zip_open was given). Refused: an encrypted entry, a method other
+/// than stored and deflate, a deflate stream that is corrupt or does not
+/// give the entry's size, and a CRC-32 that differs.
+pub fn zip_read(b: &Vec<i64>, z: &ZipArchive, i: i64) -> ZipData {
+    if !z.ok {
+        return zd_fail("the archive is not valid: " + z.err);
+    }
+    if i < 0 || i >= z.entries.len() {
+        return zd_fail("no entry " + int_to_str(i));
+    }
+    val e: ZipEntry = z.entries.get(i);
+    if (e.flags & 1) != 0 {
+        return zd_fail("entry " + json_name(e.name) + " is encrypted");
+    }
+    if e.data_off + e.csize > b.len() {
+        return zd_fail("entry " + json_name(e.name) + " runs past the end of the file");
+    }
+    var comp: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < e.csize {
+        comp.push(b.get(e.data_off + k) & 255);
+        k = k + 1;
+    }
+    var out: Vec<i64> = Vec::new();
+    if e.method == ZIP_STORED {
+        out = comp;
+    } else if e.method == ZIP_DEFLATED {
+        out = inflate_from(comp, 0, e.size);
+        if out.len() != e.size {
+            return zd_fail("entry " + json_name(e.name) + ": the deflate stream is corrupt or does not give " + int_to_str(e.size) + " bytes");
+        }
+    } else {
+        return zd_fail("entry " + json_name(e.name) + ": compression method " + int_to_str(e.method) + " is not supported (only stored and deflate)");
+    }
+    val crc: i64 = crc32_bytes(out);
+    if crc != e.crc {
+        return zd_fail("entry " + json_name(e.name) + ": CRC-32 " + zp_hex32(crc) + " differs from the directory's " + zp_hex32(e.crc));
+    }
+    return ZipData {
+        ok: true, err: "", data: out
+    };
+}
+
+/// zip_read of the entry named `name`.
+pub fn zip_read_name(b: &Vec<i64>, z: &ZipArchive, name: str) -> ZipData {
+    val i: i64 = zip_find(z, name);
+    if i < 0 {
+        return zd_fail("no entry named " + json_name(name));
+    }
+    return zip_read(b, z, i);
+}
+
+fn zp_hex32(v: i64) -> str {
+    val digits: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var k: i64 = 28;
+    while k >= 0 {
+        sb.append_char(str_byte_at(digits, (v >> k) & 15));
+        k = k - 4;
+    }
+    return sb.to_str();
+}
+
+// ─── Writing ────────────────────────────────────────────────────────────
+
+/// An archive being written (zip_writer_new, zip_add, zip_finish).
+pub struct ZipWriter {
+    pub out: Vec<i64>,
+    pub central: Vec<i64>,
+    pub count: i64,
+    /// false once an entry could not be added (too large, too many)
+    pub ok: bool,
+}
+
+pub fn zip_writer_new() -> ZipWriter {
+    return ZipWriter {
+        out: Vec::new(), central: Vec::new(), count: 0, ok: true
+    };
+}
+
+fn zw_u16(v: &mut Vec<i64>, x: i64) {
+    v.push(x & 255);
+    v.push((x >> 8) & 255);
+}
+
+fn zw_u32(v: &mut Vec<i64>, x: i64) {
+    zw_u16(v, x & 0xFFFF);
+    zw_u16(v, (x >> 16) & 0xFFFF);
+}
+
+/// Add an entry: `method` ZIP_STORED, or ZIP_DEFLATED (compress.fd's
+/// deflate at level 6). Returns false (and the writer is spoiled) when the
+/// archive would need ZIP64.
+pub fn zip_add(w: &mut ZipWriter, name: str, data: &Vec<i64>, method: i64) -> bool {
+    var plain: Vec<i64> = Vec::new();
+    var j: i64 = 0;
+    while j < data.len() {
+        plain.push(data.get(j) & 255);
+        j = j + 1;
+    }
+    val crc: i64 = crc32_bytes(plain);
+    var m: i64 = ZIP_STORED;
+    var body: Vec<i64> = Vec::new();
+    if method == ZIP_DEFLATED {
+        body = deflate_compress(plain, 6);
+        m = ZIP_DEFLATED;
+    } else {
+        body = plain;
+    }
+    val nb: Vec<i64> = str_bytes(name);
+    val off: i64 = w.out.len();
+    if w.count >= 65535 || j >= 0xFFFFFFFF || body.len() >= 0xFFFFFFFF || off + 30 + nb.len() + body.len() >= 0xFFFFFFFF || nb.len() > 65535 {
+        w.ok = false;
+        return false;
+    }
+    var h: Vec<i64> = Vec::new();
+    zw_u32(&mut h, ZIP_SIG_LOCAL);
+    zw_u16(&mut h, 20);
+    zw_u16(&mut h, 0);
+    zw_u16(&mut h, m);
+    zw_u16(&mut h, 0);
+    // 00:00:00
+    zw_u16(&mut h, 33);
+    // 1980-01-01
+    zw_u32(&mut h, crc);
+    zw_u32(&mut h, body.len());
+    zw_u32(&mut h, j);
+    zw_u16(&mut h, nb.len());
+    zw_u16(&mut h, 0);
+    var i: i64 = 0;
+    while i < h.len() {
+        w.out.push(h.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < nb.len() {
+        w.out.push(nb.get(i) & 255);
+        i = i + 1;
+    }
+    i = 0;
+    while i < body.len() {
+        w.out.push(body.get(i));
+        i = i + 1;
+    }
+    var c: Vec<i64> = Vec::new();
+    zw_u32(&mut c, ZIP_SIG_CENTRAL);
+    zw_u16(&mut c, 20);
+    zw_u16(&mut c, 20);
+    zw_u16(&mut c, 0);
+    zw_u16(&mut c, m);
+    zw_u16(&mut c, 0);
+    zw_u16(&mut c, 33);
+    zw_u32(&mut c, crc);
+    zw_u32(&mut c, body.len());
+    zw_u32(&mut c, j);
+    zw_u16(&mut c, nb.len());
+    zw_u16(&mut c, 0);
+    zw_u16(&mut c, 0);
+    zw_u16(&mut c, 0);
+    zw_u16(&mut c, 0);
+    zw_u32(&mut c, 0);
+    zw_u32(&mut c, off);
+    i = 0;
+    while i < c.len() {
+        w.central.push(c.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < nb.len() {
+        w.central.push(nb.get(i) & 255);
+        i = i + 1;
+    }
+    w.count = w.count + 1;
+    return true;
+}
+
+/// The archive's bytes: the entries, the central directory and the end
+/// record. Empty when an entry could not be added.
+pub fn zip_finish(w: &mut ZipWriter) -> Vec<i64> {
+    if !w.ok {
+        return Vec::new();
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < w.out.len() {
+        out.push(w.out.get(i));
+        i = i + 1;
+    }
+    val cd_off: i64 = out.len();
+    i = 0;
+    while i < w.central.len() {
+        out.push(w.central.get(i));
+        i = i + 1;
+    }
+    zw_u32(&mut out, ZIP_SIG_END);
+    zw_u16(&mut out, 0);
+    zw_u16(&mut out, 0);
+    zw_u16(&mut out, w.count);
+    zw_u16(&mut out, w.count);
+    zw_u32(&mut out, w.central.len());
+    zw_u32(&mut out, cd_off);
+    zw_u16(&mut out, 0);
+    return out;
+}

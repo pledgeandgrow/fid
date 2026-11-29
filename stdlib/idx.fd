@@ -1,0 +1,184 @@
+// idx: the IDX file format of the MNIST database (LeCun, Cortes and
+// Burges, "THE MNIST DATABASE of handwritten digits", file format section).
+//
+// An IDX file is a 4-byte magic number (two zero bytes, the element type,
+// the number of dimensions), one big-endian 32-bit size per dimension, then
+// the elements in row-major order, big-endian:
+//   0x08 unsigned byte   0x09 signed byte   0x0B i16   0x0C i32
+//   0x0D f32             0x0E f64
+// The reader checks the magic, the type, the number of dimensions (1 to
+// 8), and that the file holds exactly the elements the sizes promise;
+// anything else is refused with a message. The values come back as f64
+// (every IDX type is exact in f64).
+//
+// The file is mapped where the back end maps files (FileView), read
+// otherwise; only the decoded values are kept.
+//
+// Usage:
+//   use idx;
+//   val a: IdxArray = idx_load("data/train-images-idx3-ubyte");
+//   if !a.ok { println(a.err); }
+//   // a.shape = [60000, 28, 28], a.data[i] in 0..255
+module idx;
+use vec;
+use string;
+use fs;
+use safetensors;
+
+pub const IDX_U8: i64 = 8;
+pub const IDX_I8: i64 = 9;
+pub const IDX_I16: i64 = 11;
+pub const IDX_I32: i64 = 12;
+pub const IDX_F32: i64 = 13;
+pub const IDX_F64: i64 = 14;
+
+/// A decoded IDX array; `ok` false and `err` set when the file is refused.
+pub struct IdxArray {
+    pub ok: bool,
+    pub err: str,
+    /// IDX_U8 ... IDX_F64
+    pub dtype: i64,
+    pub shape: Vec<i64>,
+    /// the elements in row-major order
+    pub data: Vec<f64>,
+}
+
+fn ix_fail(msg: str) -> IdxArray {
+    return IdxArray {
+        ok: false, err: "idx: " + msg, dtype: 0, shape: Vec::new(), data: Vec::new()
+    };
+}
+
+/// The size in bytes of one element of an IDX type, 0 for an unknown type.
+pub fn idx_type_size(t: i64) -> i64 {
+    if t == IDX_U8 || t == IDX_I8 {
+        return 1;
+    }
+    if t == IDX_I16 {
+        return 2;
+    }
+    if t == IDX_I32 || t == IDX_F32 {
+        return 4;
+    }
+    if t == IDX_F64 {
+        return 8;
+    }
+    return 0;
+}
+
+// A big-endian word of `size` bytes from a byte reader.
+@wrapping
+fn ix_be(v: &FileView, o: i64, size: i64) -> i64 {
+    var w: i64 = 0;
+    var k: i64 = 0;
+    while k < size {
+        w = (w << 8) | v.byte(o + k);
+        k = k + 1;
+    }
+    return w;
+}
+
+@wrapping
+fn ix_value(t: i64, w: i64) -> f64 {
+    if t == IDX_U8 {
+        return w as f64;
+    }
+    if t == IDX_I8 {
+        return ((w << 56) >> 56) as f64;
+    }
+    if t == IDX_I16 {
+        return ((w << 48) >> 48) as f64;
+    }
+    if t == IDX_I32 {
+        return ((w << 32) >> 32) as f64;
+    }
+    if t == IDX_F32 {
+        return st_f32bits_f64(w);
+    }
+    return p_f64_from_bits(w);
+}
+
+/// Decode an IDX file opened as a FileView.
+pub fn idx_parse_view(v: &FileView) -> IdxArray {
+    val n: i64 = v.len;
+    if n < 4 {
+        return ix_fail("file too small for the magic number (" + int_to_str(n) + " bytes)");
+    }
+    if v.byte(0) != 0 || v.byte(1) != 0 {
+        return ix_fail("bad magic number: the first two bytes are not zero");
+    }
+    val t: i64 = v.byte(2);
+    val size: i64 = idx_type_size(t);
+    if size == 0 {
+        return ix_fail("unknown element type 0x" + int_to_hex(t));
+    }
+    val nd: i64 = v.byte(3);
+    if nd < 1 || nd > 8 {
+        return ix_fail("bad number of dimensions " + int_to_str(nd));
+    }
+    if n < 4 + 4 * nd {
+        return ix_fail("file too small for its " + int_to_str(nd) + " dimension sizes");
+    }
+    var shape: Vec<i64> = Vec::new();
+    var count: i64 = 1;
+    var d: i64 = 0;
+    while d < nd {
+        val s: i64 = ix_be(v, 4 + 4 * d, 4);
+        shape.push(s);
+        if s > 0 && count > (n / s) + 1 {
+            return ix_fail("dimension sizes larger than the file");
+        }
+        count = count * s;
+        d = d + 1;
+    }
+    val start: i64 = 4 + 4 * nd;
+    val want: i64 = start + count * size;
+    if n < want {
+        return ix_fail("truncated: " + int_to_str(n) + " bytes, the sizes need " + int_to_str(want));
+    }
+    if n > want {
+        return ix_fail(int_to_str(n - want) + " bytes after the last element");
+    }
+    var data: Vec<f64> = Vec::filled(count, 0.0);
+    var i: i64 = 0;
+    if t == IDX_U8 {
+        while i < count {
+            data.set(i, v.byte(start + i) as f64);
+            i = i + 1;
+        }
+    } else {
+        while i < count {
+            data.set(i, ix_value(t, ix_be(v, start + i * size, size)));
+            i = i + 1;
+        }
+    }
+    return IdxArray {
+        ok: true, err: "", dtype: t, shape: shape, data: data
+    };
+}
+
+/// Read and decode the IDX file at `path`.
+pub fn idx_load(path: str) -> IdxArray {
+    match FileView::open(path) {
+        Option::Some(v) => {
+            var fv: FileView = v;
+            val a: IdxArray = idx_parse_view(&fv);
+            fv.close();
+            return a;
+        }
+        Option::None => {
+        }
+    }
+    return ix_fail("cannot read " + path);
+}
+
+/// The number of elements of an array's shape.
+pub fn idx_count(a: &IdxArray) -> i64 {
+    var c: i64 = 1;
+    var i: i64 = 0;
+    while i < a.shape.len() {
+        c = c * a.shape.get(i);
+        i = i + 1;
+    }
+    return c;
+}

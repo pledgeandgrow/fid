@@ -1,0 +1,1132 @@
+// Fides token sampling and structured output (aiml-roadmap AI39;
+// docs/stdlib/sampling.md)
+//
+// The logits processors of Hugging Face transformers
+// (generation/logits_process.py), value for value in f64:
+//   sampling_repetition_penalty    RepetitionPenaltyLogitsProcessor
+//   sampling_frequency_presence    the OpenAI / vLLM frequency and presence
+//                                  penalties (logit - count * f - (count > 0) * p)
+//   sampling_logit_bias            SequenceBiasLogitsProcessor for
+//                                  one-token sequences (logit + bias)
+//   sampling_temperature           TemperatureLogitsWarper
+//   sampling_top_k                 TopKLogitsWarper (ties with the k-th kept)
+//   sampling_top_p                 TopPLogitsWarper
+//   sampling_min_p                 MinPLogitsWarper
+// a removed token's logit is -inf (HF's filter_value). Then a seeded
+// sampler (nn_init.fd's counter-based stream: the same draws on every
+// backend and from a saved state), greedy decoding at temperature 0,
+// stop strings and stop tokens, beam search, and a JSON-schema guide that
+// masks, at every step, the tokens that cannot continue a document of the
+// schema.
+//
+// Usage:
+//   use sampling;
+//   var cfg: SamplingConfig = sampling_config_default();
+//   cfg.temperature = 0.7;
+//   cfg.top_p = 0.9;
+//   var s: Sampler = sampler_new(cfg, 42);
+//   val tok: i64 = sampler_next(&mut s, &logits, &history);
+
+module sampling;
+use math;
+use json;
+use nn_init;
+
+// -inf, HF's filter_value
+fn sp_ninf() -> f64 {
+    return p_f64_from_bits(0xFFF0000000000000);
+}
+
+/// -inf: the logit of a token a processor removed.
+pub fn sampling_neg_inf() -> f64 {
+    return sp_ninf();
+}
+
+fn sp_is_ninf(x: f64) -> bool {
+    return p_f64_to_bits(x) == 0xFFF0000000000000;
+}
+
+// Indices sorted by value (descending when `desc`), ties by index
+// (insertion sort: vocabularies here are small; a stable order).
+fn sp_order(x: &Vec<f64>, desc: bool) -> Vec<i64> {
+    var o: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val v: f64 = x.get(i);
+        var pos: i64 = o.len();
+        o.push(i);
+        while pos > 0 {
+            val w: f64 = x.get(o.get(pos - 1));
+            var before: bool = false;
+            if desc {
+                before = v > w;
+            } else {
+                before = v < w;
+            }
+            if !before {
+                break;
+            }
+            o.set(pos, o.get(pos - 1));
+            pos = pos - 1;
+        }
+        o.set(pos, i);
+        i = i + 1;
+    }
+    return o;
+}
+
+// ─── Processors ─────────────────────────────────────────────────────────
+
+/// logits / t (t > 0).
+pub fn sampling_temperature(logits: &Vec<f64>, t: f64) -> Vec<f64> {
+    if !(t > 0.0) {
+        panic("sampling_temperature: a temperature of " + float_to_str(t) + " (use greedy decoding for 0)");
+    }
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < logits.len() {
+        out.push(logits.get(i) / t);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The k largest logits kept (every logit equal to the k-th largest too),
+/// the rest -inf; k raised to min_keep, k >= the vocabulary keeps all.
+pub fn sampling_top_k(logits: &Vec<f64>, k: i64, min_keep: i64) -> Vec<f64> {
+    var kk: i64 = k;
+    if kk < min_keep {
+        kk = min_keep;
+    }
+    var out: Vec<f64> = logits.clone();
+    if kk >= logits.len() || kk <= 0 {
+        return out;
+    }
+    val o: Vec<i64> = sp_order(logits, true);
+    val kth: f64 = logits.get(o.get(kk - 1));
+    var i: i64 = 0;
+    while i < logits.len() {
+        if logits.get(i) < kth {
+            out.set(i, sp_ninf());
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Softmax with -inf as probability 0 (all -inf: all 0).
+///
+/// Example:
+///   var x: Vec<f64> = Vec::new();
+///   x.push(0.0); x.push(0.0);
+///   assert(sampling_softmax(&x).get(0) == 0.5);
+pub fn sampling_softmax(logits: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var m: f64 = sp_ninf();
+    var i: i64 = 0;
+    while i < logits.len() {
+        if logits.get(i) > m {
+            m = logits.get(i);
+        }
+        i = i + 1;
+    }
+    if sp_is_ninf(m) {
+        i = 0;
+        while i < logits.len() {
+            out.push(0.0);
+            i = i + 1;
+        }
+        return out;
+    }
+    var sum: f64 = 0.0;
+    i = 0;
+    while i < logits.len() {
+        var e: f64 = 0.0;
+        if !sp_is_ninf(logits.get(i)) {
+            e = math_exp(logits.get(i) - m);
+        }
+        out.push(e);
+        sum = sum + e;
+        i = i + 1;
+    }
+    i = 0;
+    while i < out.len() {
+        out.set(i, out.get(i) / sum);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Nucleus: in ascending order of logit, the tokens whose cumulative
+/// probability is at most 1 - p are removed (HF's TopPLogitsWarper), the
+/// min_keep largest always kept.
+pub fn sampling_top_p(logits: &Vec<f64>, p: f64, min_keep: i64) -> Vec<f64> {
+    var out: Vec<f64> = logits.clone();
+    val probs: Vec<f64> = sampling_softmax(logits);
+    val o: Vec<i64> = sp_order(logits, false);
+    val n: i64 = o.len();
+    var cum: f64 = 0.0;
+    var i: i64 = 0;
+    while i < n {
+        val t: i64 = o.get(i);
+        cum = cum + probs.get(t);
+        if cum <= 1.0 - p && i < n - min_keep {
+            out.set(t, sp_ninf());
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// min-p: tokens whose probability is below p times the largest
+/// probability removed (HF's MinPLogitsWarper), the min_keep largest kept.
+pub fn sampling_min_p(logits: &Vec<f64>, p: f64, min_keep: i64) -> Vec<f64> {
+    var out: Vec<f64> = logits.clone();
+    val probs: Vec<f64> = sampling_softmax(logits);
+    var top: f64 = 0.0;
+    var i: i64 = 0;
+    while i < probs.len() {
+        if probs.get(i) > top {
+            top = probs.get(i);
+        }
+        i = i + 1;
+    }
+    val th: f64 = p * top;
+    val o: Vec<i64> = sp_order(logits, true);
+    i = 0;
+    while i < o.len() {
+        val t: i64 = o.get(i);
+        if i >= min_keep && probs.get(t) < th {
+            out.set(t, sp_ninf());
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// HF's RepetitionPenaltyLogitsProcessor: the logit of every token in
+/// `history` (once, however often it occurs) divided by `penalty` when it
+/// is positive or zero, multiplied when it is negative.
+pub fn sampling_repetition_penalty(logits: &Vec<f64>, history: &Vec<i64>, penalty: f64) -> Vec<f64> {
+    var out: Vec<f64> = logits.clone();
+    var seen: Vec<bool> = Vec::filled(logits.len(), false);
+    var i: i64 = 0;
+    while i < history.len() {
+        val t: i64 = history.get(i);
+        if t >= 0 && t < logits.len() && !seen.get(t) {
+            seen.set(t, true);
+            val s: f64 = logits.get(t);
+            if s < 0.0 {
+                out.set(t, s * penalty);
+            } else {
+                out.set(t, s / penalty);
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The frequency and presence penalties (OpenAI's definition, as vLLM
+/// applies them): logit - count * frequency - (count > 0 ? presence : 0),
+/// count the token's occurrences in `history`.
+pub fn sampling_frequency_presence(logits: &Vec<f64>, history: &Vec<i64>, frequency: f64, presence: f64) -> Vec<f64> {
+    var count: Vec<i64> = Vec::filled(logits.len(), 0);
+    var i: i64 = 0;
+    while i < history.len() {
+        val t: i64 = history.get(i);
+        if t >= 0 && t < logits.len() {
+            count.set(t, count.get(t) + 1);
+        }
+        i = i + 1;
+    }
+    var out: Vec<f64> = logits.clone();
+    i = 0;
+    while i < logits.len() {
+        val c: i64 = count.get(i);
+        if c > 0 {
+            out.set(i, logits.get(i) - (c as f64) * frequency - presence);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// logit[ids[i]] + bias[i] (a token listed twice gets both).
+pub fn sampling_logit_bias(logits: &Vec<f64>, ids: &Vec<i64>, bias: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = logits.clone();
+    var i: i64 = 0;
+    while i < ids.len() && i < bias.len() {
+        val t: i64 = ids.get(i);
+        if t >= 0 && t < out.len() {
+            out.set(t, out.get(t) + bias.get(i));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Sampling ───────────────────────────────────────────────────────────
+
+/// The token u (in [0, 1)) falls on in the cumulative distribution of
+/// `probs` (tokens of probability 0 never chosen); -1 when all are 0.
+pub fn sampling_draw(probs: &Vec<f64>, u: f64) -> i64 {
+    var total: f64 = 0.0;
+    var last: i64 = -1;
+    var i: i64 = 0;
+    while i < probs.len() {
+        total = total + probs.get(i);
+        if probs.get(i) > 0.0 {
+            last = i;
+        }
+        i = i + 1;
+    }
+    if last < 0 {
+        return -1;
+    }
+    val r: f64 = u * total;
+    var acc: f64 = 0.0;
+    i = 0;
+    while i < probs.len() {
+        if probs.get(i) > 0.0 {
+            acc = acc + probs.get(i);
+            if r < acc {
+                return i;
+            }
+        }
+        i = i + 1;
+    }
+    return last;
+}
+
+/// The cumulative distribution of probs, for drawing many samples from
+/// one distribution with sampling_draw_cdf.
+pub fn sampling_cdf(probs: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var acc: f64 = 0.0;
+    var i: i64 = 0;
+    while i < probs.len() {
+        acc = acc + probs.get(i);
+        out.push(acc);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The first token whose cumulative probability exceeds u * total (a
+/// binary search; tokens of probability 0 never chosen).
+pub fn sampling_draw_cdf(cdf: &Vec<f64>, u: f64) -> i64 {
+    val n: i64 = cdf.len();
+    if n == 0 {
+        return -1;
+    }
+    val r: f64 = u * cdf.get(n - 1);
+    var lo: i64 = 0;
+    var hi: i64 = n - 1;
+    while lo < hi {
+        val mid: i64 = (lo + hi) / 2;
+        if r < cdf.get(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return lo;
+}
+
+/// The settings of one sampler. temperature 0 is greedy decoding; top_k
+/// 0, top_p 1, min_p 0, penalties 1 / 0 turn each off.
+pub struct SamplingConfig {
+    pub temperature: f64,
+    pub top_k: i64,
+    pub top_p: f64,
+    pub min_p: f64,
+    pub repetition_penalty: f64,
+    pub frequency_penalty: f64,
+    pub presence_penalty: f64,
+    pub min_tokens_to_keep: i64,
+    pub bias_ids: Vec<i64>,
+    pub bias: Vec<f64>,
+}
+
+/// Temperature 1, every filter and penalty off.
+pub fn sampling_config_default() -> SamplingConfig {
+    return SamplingConfig {
+        temperature: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0, repetition_penalty: 1.0, frequency_penalty: 0.0, presence_penalty: 0.0, min_tokens_to_keep: 1, bias_ids: Vec::new(), bias: Vec::new()
+    };
+}
+
+/// The processors in HF's order (repetition penalty, frequency and
+/// presence, logit bias, then temperature, top-k, top-p, min-p); those
+/// turned off are skipped. At temperature 0 only the penalties and the
+/// bias apply.
+pub fn sampling_process(cfg: &SamplingConfig, logits: &Vec<f64>, history: &Vec<i64>) -> Vec<f64> {
+    var x: Vec<f64> = logits.clone();
+    if cfg.repetition_penalty != 1.0 {
+        x = sampling_repetition_penalty(&x, history, cfg.repetition_penalty);
+    }
+    if cfg.frequency_penalty != 0.0 || cfg.presence_penalty != 0.0 {
+        x = sampling_frequency_presence(&x, history, cfg.frequency_penalty, cfg.presence_penalty);
+    }
+    if cfg.bias_ids.len() > 0 {
+        x = sampling_logit_bias(&x, &cfg.bias_ids, &cfg.bias);
+    }
+    if cfg.temperature == 0.0 {
+        return x;
+    }
+    if cfg.temperature != 1.0 {
+        x = sampling_temperature(&x, cfg.temperature);
+    }
+    if cfg.top_k > 0 {
+        x = sampling_top_k(&x, cfg.top_k, cfg.min_tokens_to_keep);
+    }
+    if cfg.top_p < 1.0 {
+        x = sampling_top_p(&x, cfg.top_p, cfg.min_tokens_to_keep);
+    }
+    if cfg.min_p > 0.0 {
+        x = sampling_min_p(&x, cfg.min_p, cfg.min_tokens_to_keep);
+    }
+    return x;
+}
+
+/// The index of the largest logit (the first of ties); -1 when empty.
+pub fn sampling_argmax(x: &Vec<f64>) -> i64 {
+    var b: i64 = -1;
+    var i: i64 = 0;
+    while i < x.len() {
+        if b < 0 || x.get(i) > x.get(b) {
+            b = i;
+        }
+        i = i + 1;
+    }
+    return b;
+}
+
+/// A config and its random stream: the state to save to resume a
+/// generation exactly (the stream's key and counter).
+pub struct Sampler {
+    pub cfg: SamplingConfig,
+    pub stream: SeededStream,
+}
+
+pub fn sampler_new(cfg: SamplingConfig, seed: i64) -> Sampler {
+    return Sampler {
+        cfg: cfg, stream: stream_new(seed, 0)
+    };
+}
+
+/// The next token: the processed logits, then greedy (temperature 0) or a
+/// draw from their softmax with the next uniform of the stream.
+pub fn sampler_next(s: &mut Sampler, logits: &Vec<f64>, history: &Vec<i64>) -> i64 {
+    val x: Vec<f64> = sampling_process(&s.cfg, logits, history);
+    if s.cfg.temperature == 0.0 {
+        return sampling_argmax(&x);
+    }
+    val p: Vec<f64> = sampling_softmax(&x);
+    val u: f64 = stream_next_uniform(&mut s.stream);
+    return sampling_draw(&p, u);
+}
+
+// ─── Stop strings and stop tokens ───────────────────────────────────────
+
+fn sp_find(text: str, pat: str) -> i64 {
+    val n: i64 = str_len(text);
+    val m: i64 = str_len(pat);
+    if m == 0 {
+        return -1;
+    }
+    var i: i64 = 0;
+    while i + m <= n {
+        var j: i64 = 0;
+        while j < m && str_byte_at(text, i + j) == str_byte_at(pat, j) {
+            j = j + 1;
+        }
+        if j == m {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The earliest stop string in the text: [position, index of the stop
+/// string], or [-1, -1]. Of two starting at the same place, the first
+/// listed.
+pub fn sampling_find_stop(text: str, stops: &Vec<str>) -> Vec<i64> {
+    var best: i64 = -1;
+    var which: i64 = -1;
+    var i: i64 = 0;
+    while i < stops.len() {
+        val p: i64 = sp_find(text, stops.get(i));
+        if p >= 0 && (best < 0 || p < best) {
+            best = p;
+            which = i;
+        }
+        i = i + 1;
+    }
+    var out: Vec<i64> = Vec::new();
+    out.push(best);
+    out.push(which);
+    return out;
+}
+
+/// The text cut before its earliest stop string (all of it when none).
+pub fn sampling_cut_at_stop(text: str, stops: &Vec<str>) -> str {
+    val f: Vec<i64> = sampling_find_stop(text, stops);
+    if f.get(0) < 0 {
+        return text;
+    }
+    return str_slice(text, 0, f.get(0));
+}
+
+/// True when tok is one of the stop tokens.
+pub fn sampling_is_stop_token(tok: i64, stop_ids: &Vec<i64>) -> bool {
+    var i: i64 = 0;
+    while i < stop_ids.len() {
+        if stop_ids.get(i) == tok {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// ─── Beam search ────────────────────────────────────────────────────────
+
+/// A beam search (HF's BeamSearchScorer with early_stopping=True): live
+/// beams, each a token sequence and its sum of log-probabilities, and the
+/// finished hypotheses, each scored sum / generated_length^length_penalty.
+pub struct BeamSearch {
+    pub num_beams: i64,
+    pub eos: i64,
+    pub max_new: i64,
+    pub length_penalty: f64,
+    pub prompt_len: i64,
+    pub steps: i64,
+    /// live beams: their tokens concatenated, each of prompt_len + steps
+    pub live: Vec<i64>,
+    pub live_scores: Vec<f64>,
+    /// finished: tokens of hypothesis i at fin_at[i] .. fin_at[i] + fin_len[i]
+    pub fin_tokens: Vec<i64>,
+    pub fin_at: Vec<i64>,
+    pub fin_len: Vec<i64>,
+    pub fin_scores: Vec<f64>,
+    pub done: bool,
+}
+
+/// A search from the prompt: one live beam of score 0.
+pub fn beam_new(num_beams: i64, eos: i64, max_new: i64, length_penalty: f64, prompt: &Vec<i64>) -> BeamSearch {
+    return BeamSearch {
+        num_beams: num_beams, eos: eos, max_new: max_new, length_penalty: length_penalty, prompt_len: prompt.len(), steps: 0, live: prompt.clone(), live_scores: Vec::filled(1, 0.0), fin_tokens: Vec::new(), fin_at: Vec::new(), fin_len: Vec::new(), fin_scores: Vec::new(), done: false
+    };
+}
+
+/// The number of live beams (the rows beam_step wants).
+pub fn beam_live_count(b: &BeamSearch) -> i64 {
+    return b.live_scores.len();
+}
+
+/// The tokens of live beam i (prompt included).
+pub fn beam_live_tokens(b: &BeamSearch, i: i64) -> Vec<i64> {
+    val len: i64 = b.prompt_len + b.steps;
+    var out: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < len {
+        out.push(b.live.get(i * len + k));
+        k = k + 1;
+    }
+    return out;
+}
+
+fn bs_add_finished(b: &mut BeamSearch, beam: i64, sum: f64, gen_len: i64) {
+    val len: i64 = b.prompt_len + b.steps;
+    val score: f64 = sum / math_pow(gen_len as f64, b.length_penalty);
+    var worst: i64 = -1;
+    if b.fin_scores.len() >= b.num_beams {
+        var i: i64 = 0;
+        while i < b.fin_scores.len() {
+            if worst < 0 || b.fin_scores.get(i) < b.fin_scores.get(worst) {
+                worst = i;
+            }
+            i = i + 1;
+        }
+        if !(score > b.fin_scores.get(worst)) {
+            return;
+        }
+    }
+    val at: i64 = b.fin_tokens.len();
+    var k: i64 = 0;
+    while k < len {
+        b.fin_tokens.push(b.live.get(beam * len + k));
+        k = k + 1;
+    }
+    if worst >= 0 {
+        b.fin_at.set(worst, at);
+        b.fin_len.set(worst, len);
+        b.fin_scores.set(worst, score);
+    } else {
+        b.fin_at.push(at);
+        b.fin_len.push(len);
+        b.fin_scores.push(score);
+    }
+}
+
+/// One step: logprobs holds, for each live beam in order, the
+/// log-probabilities of the vocabulary (vocab per beam). The candidates
+/// (beam score + log-probability) are taken best first (ties: lower beam,
+/// then lower token): an end-of-sequence among the first num_beams ends
+/// that beam as a hypothesis (scored over the generated tokens, the end
+/// included), others become the next live beams until there are
+/// num_beams. The search is done when num_beams hypotheses are finished
+/// or after max_new steps (the live beams then finish too).
+pub fn beam_step(b: &mut BeamSearch, logprobs: &Vec<f64>, vocab: i64) {
+    if b.done {
+        return;
+    }
+    val nl: i64 = b.live_scores.len();
+    var cand: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < nl * vocab {
+        cand.push(b.live_scores.get(i / vocab) + logprobs.get(i));
+        i = i + 1;
+    }
+    // the 2 * num_beams best (HF's top-k over the candidates)
+    val need: i64 = 2 * b.num_beams;
+    var picked: Vec<i64> = Vec::new();
+    var used: Vec<bool> = Vec::filled(nl * vocab, false);
+    while picked.len() < need && picked.len() < nl * vocab {
+        var best: i64 = -1;
+        i = 0;
+        while i < nl * vocab {
+            if !used.get(i) && (best < 0 || cand.get(i) > cand.get(best)) {
+                best = i;
+            }
+            i = i + 1;
+        }
+        used.set(best, true);
+        picked.push(best);
+    }
+    val len: i64 = b.prompt_len + b.steps;
+    var next: Vec<i64> = Vec::new();
+    var next_scores: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < picked.len() && next_scores.len() < b.num_beams {
+        val c: i64 = picked.get(r);
+        val beam: i64 = c / vocab;
+        val tok: i64 = c % vocab;
+        if tok == b.eos {
+            if r < b.num_beams {
+                bs_add_finished(b, beam, cand.get(c), b.steps + 1);
+            }
+        } else {
+            var k: i64 = 0;
+            while k < len {
+                next.push(b.live.get(beam * len + k));
+                k = k + 1;
+            }
+            next.push(tok);
+            next_scores.push(cand.get(c));
+        }
+        r = r + 1;
+    }
+    b.live = next;
+    b.live_scores = next_scores;
+    b.steps = b.steps + 1;
+    if b.fin_scores.len() >= b.num_beams {
+        b.done = true;
+    } else if b.steps >= b.max_new || b.live_scores.len() == 0 {
+        val nl2: i64 = b.live_scores.len();
+        i = 0;
+        while i < nl2 {
+            bs_add_finished(b, i, b.live_scores.get(i), b.steps);
+            i = i + 1;
+        }
+        b.done = true;
+    }
+}
+
+/// The best finished hypothesis: its tokens (prompt included, the end of
+/// sequence not), or nothing before the search is done.
+pub fn beam_best(b: &BeamSearch) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val i: i64 = beam_best_index(b);
+    if i < 0 {
+        return out;
+    }
+    var k: i64 = 0;
+    while k < b.fin_len.get(i) {
+        out.push(b.fin_tokens.get(b.fin_at.get(i) + k));
+        k = k + 1;
+    }
+    return out;
+}
+
+/// Its score (sum of log-probabilities / generated length^length_penalty).
+pub fn beam_best_score(b: &BeamSearch) -> f64 {
+    val i: i64 = beam_best_index(b);
+    if i < 0 {
+        return sp_ninf();
+    }
+    return b.fin_scores.get(i);
+}
+
+fn beam_best_index(b: &BeamSearch) -> i64 {
+    var best: i64 = -1;
+    var i: i64 = 0;
+    while i < b.fin_scores.len() {
+        if best < 0 || b.fin_scores.get(i) > b.fin_scores.get(best) {
+            best = i;
+        }
+        i = i + 1;
+    }
+    return best;
+}
+
+/// log_softmax of the logits (f64; -inf stays -inf).
+pub fn sampling_log_softmax(logits: &Vec<f64>) -> Vec<f64> {
+    var m: f64 = sp_ninf();
+    var i: i64 = 0;
+    while i < logits.len() {
+        if logits.get(i) > m {
+            m = logits.get(i);
+        }
+        i = i + 1;
+    }
+    var sum: f64 = 0.0;
+    i = 0;
+    while i < logits.len() {
+        if !sp_is_ninf(logits.get(i)) {
+            sum = sum + math_exp(logits.get(i) - m);
+        }
+        i = i + 1;
+    }
+    val lse: f64 = m + math_log(sum);
+    var out: Vec<f64> = Vec::new();
+    i = 0;
+    while i < logits.len() {
+        out.push(logits.get(i) - lse);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── JSON-schema guided output ──────────────────────────────────────────
+//
+// A schema (a subset of JSON Schema) is compiled to a grammar of compact
+// JSON: objects with their properties in the schema's order, all of them
+// present, no whitespace. Supported: "type" object (properties), string
+// (maxLength, default 8; characters 32..126 but '"' and '\'), integer
+// (at most "maxDigits" digits, default 6), boolean, null, array (items,
+// maxItems, default 3), and "enum" / "const" of compact JSON values.
+// Every state of the grammar can still finish, and every string, number
+// and array is bounded, so a guided generation always ends.
+
+const SK_SEQ: i64 = 0;
+const SK_LIT: i64 = 1;
+const SK_STRING: i64 = 2;
+const SK_INT: i64 = 3;
+const SK_ENUM: i64 = 4;
+const SK_ARRAY: i64 = 5;
+
+/// A compiled schema: nodes with a kind, a parameter, and a range in
+/// `kids` (SEQ: children; ARRAY: the item) or in `texts` (LIT: one;
+/// ENUM: the values).
+pub struct SchemaGrammar {
+    pub ok: bool,
+    pub err: str,
+    pub kind: Vec<i64>,
+    pub param: Vec<i64>,
+    pub at: Vec<i64>,
+    pub len: Vec<i64>,
+    pub kids: Vec<i64>,
+    pub texts: Vec<str>,
+    pub root: i64,
+}
+
+fn sg_node(g: &mut SchemaGrammar, kind: i64, param: i64, at: i64, len: i64) -> i64 {
+    g.kind.push(kind);
+    g.param.push(param);
+    g.at.push(at);
+    g.len.push(len);
+    return g.kind.len() - 1;
+}
+
+fn sg_lit(g: &mut SchemaGrammar, text: str) -> i64 {
+    g.texts.push(text);
+    return sg_node(g, SK_LIT, 0, g.texts.len() - 1, 1);
+}
+
+fn sg_fail(g: &mut SchemaGrammar, msg: str) -> i64 {
+    if g.ok {
+        g.err = "schema: " + msg;
+    }
+    g.ok = false;
+    return sg_lit(g, "null");
+}
+
+// A JSON string literal of s (s has no '"', '\' or control character).
+fn sg_quote(s: str) -> str {
+    return "\"" + s + "\"";
+}
+
+fn sg_compile(g: &mut SchemaGrammar, d: &JsonDoc, node: i64) -> i64 {
+    if jd_kind(d, node) != JSON_OBJECT {
+        return sg_fail(g, "a schema that is not an object");
+    }
+    if jd_has(d, node, "const") {
+        return sg_lit(g, jd_raw(d, jd_get(d, node, "const")));
+    }
+    if jd_has(d, node, "enum") {
+        val vals: Vec<i64> = jd_children(d, jd_get(d, node, "enum"));
+        if vals.len() == 0 {
+            return sg_fail(g, "an empty enum");
+        }
+        val at: i64 = g.texts.len();
+        var i: i64 = 0;
+        while i < vals.len() {
+            g.texts.push(jd_raw(d, vals.get(i)));
+            i = i + 1;
+        }
+        return sg_node(g, SK_ENUM, 0, at, vals.len());
+    }
+    val ty: str = jd_str(d, jd_get(d, node, "type"));
+    if str_equal(ty, "string") {
+        return sg_node(g, SK_STRING, jd_int(d, jd_get(d, node, "maxLength"), 8), 0, 0);
+    }
+    if str_equal(ty, "integer") {
+        var md: i64 = jd_int(d, jd_get(d, node, "maxDigits"), 6);
+        if md < 1 {
+            md = 1;
+        }
+        return sg_node(g, SK_INT, md, 0, 0);
+    }
+    if str_equal(ty, "boolean") {
+        val at: i64 = g.texts.len();
+        g.texts.push("true");
+        g.texts.push("false");
+        return sg_node(g, SK_ENUM, 0, at, 2);
+    }
+    if str_equal(ty, "null") {
+        return sg_lit(g, "null");
+    }
+    if str_equal(ty, "array") {
+        val item: i64 = sg_compile(g, d, jd_get(d, node, "items"));
+        val at: i64 = g.kids.len();
+        g.kids.push(item);
+        return sg_node(g, SK_ARRAY, jd_int(d, jd_get(d, node, "maxItems"), 3), at, 1);
+    }
+    if str_equal(ty, "object") {
+        val props: i64 = jd_get(d, node, "properties");
+        val n: i64 = jd_len(d, props);
+        if n <= 0 {
+            return sg_lit(g, "{}");
+        }
+        var parts: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < n {
+            var pre: str = ",";
+            if i == 0 {
+                pre = "{";
+            }
+            parts.push(sg_lit(g, pre + sg_quote(jd_key(d, props, i)) + ":"));
+            parts.push(sg_compile(g, d, jd_member(d, props, i)));
+            i = i + 1;
+        }
+        parts.push(sg_lit(g, "}"));
+        val at: i64 = g.kids.len();
+        i = 0;
+        while i < parts.len() {
+            g.kids.push(parts.get(i));
+            i = i + 1;
+        }
+        return sg_node(g, SK_SEQ, 0, at, parts.len());
+    }
+    return sg_fail(g, "type " + ty + " is not supported");
+}
+
+/// The grammar of a schema given as JSON text; `ok` false (and `err`)
+/// for a schema outside the supported subset.
+pub fn schema_compile(schema_json: str) -> SchemaGrammar {
+    var g: SchemaGrammar = SchemaGrammar {
+        ok: true, err: "", kind: Vec::new(), param: Vec::new(), at: Vec::new(), len: Vec::new(), kids: Vec::new(), texts: Vec::new(), root: 0
+    };
+    val d: JsonDoc = json_index(schema_json);
+    if !d.ok {
+        g.ok = false;
+        g.err = "schema: not valid JSON";
+        return g;
+    }
+    g.root = sg_compile(&mut g, &d, jd_root(&d));
+    return g;
+}
+
+/// The state of a guided generation: a stack of (node, phase, count).
+pub struct SchemaState {
+    pub stack: Vec<i64>,
+}
+
+pub fn schema_start(g: &SchemaGrammar) -> SchemaState {
+    var s: Vec<i64> = Vec::new();
+    s.push(g.root);
+    s.push(0);
+    s.push(0);
+    return SchemaState {
+        stack: s
+    };
+}
+
+fn ss_pop(st: &mut Vec<i64>) {
+    st.pop();
+    st.pop();
+    st.pop();
+}
+
+fn ss_push(st: &mut Vec<i64>, node: i64, phase: i64, count: i64) {
+    st.push(node);
+    st.push(phase);
+    st.push(count);
+}
+
+fn sg_is_digit(c: i64) -> bool {
+    return c >= 48 && c <= 57;
+}
+
+fn sg_str_char(c: i64) -> bool {
+    return c >= 32 && c <= 126 && c != 34 && c != 92;
+}
+
+// enum node n: does value v agree with value `first` on its first k bytes
+fn sg_enum_agrees(g: &SchemaGrammar, first: i64, v: i64, k: i64) -> bool {
+    if first < 0 {
+        return true;
+    }
+    val a: str = g.texts.get(first);
+    val b: str = g.texts.get(v);
+    if str_len(b) < k {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < k {
+        if str_byte_at(a, i) != str_byte_at(b, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// The frame at the top can end without another byte.
+fn sg_final(g: &SchemaGrammar, node: i64, phase: i64, count: i64) -> bool {
+    val k: i64 = g.kind.get(node);
+    if k == SK_SEQ {
+        return phase >= g.len.get(node);
+    }
+    if k == SK_INT {
+        return phase == 2 || phase == 3;
+    }
+    if k == SK_ENUM {
+        var v: i64 = g.at.get(node);
+        while v < g.at.get(node) + g.len.get(node) {
+            if str_len(g.texts.get(v)) == count && sg_enum_agrees(g, phase, v, count) {
+                return true;
+            }
+            v = v + 1;
+        }
+    }
+    return false;
+}
+
+/// Feed one byte: true (and the state advanced) when the document can
+/// continue with it; false leaves the state undefined (feed a copy).
+pub fn schema_feed(g: &SchemaGrammar, s: &mut SchemaState, c: i64) -> bool {
+    while true {
+        val n3: i64 = s.stack.len();
+        if n3 == 0 {
+            return false;
+        }
+        val node: i64 = s.stack.get(n3 - 3);
+        val phase: i64 = s.stack.get(n3 - 2);
+        val count: i64 = s.stack.get(n3 - 1);
+        val k: i64 = g.kind.get(node);
+        if k == SK_SEQ {
+            if phase < g.len.get(node) {
+                s.stack.set(n3 - 2, phase + 1);
+                ss_push(&mut s.stack, g.kids.get(g.at.get(node) + phase), 0, 0);
+            } else {
+                ss_pop(&mut s.stack);
+            }
+        } else if k == SK_LIT {
+            val t: str = g.texts.get(g.at.get(node));
+            if str_byte_at(t, count) != c {
+                return false;
+            }
+            if count + 1 == str_len(t) {
+                ss_pop(&mut s.stack);
+            } else {
+                s.stack.set(n3 - 1, count + 1);
+            }
+            return true;
+        } else if k == SK_STRING {
+            if phase == 0 {
+                if c != 34 {
+                    return false;
+                }
+                s.stack.set(n3 - 2, 1);
+                return true;
+            }
+            if c == 34 {
+                ss_pop(&mut s.stack);
+                return true;
+            }
+            if sg_str_char(c) && count < g.param.get(node) {
+                s.stack.set(n3 - 1, count + 1);
+                return true;
+            }
+            return false;
+        } else if k == SK_INT {
+            if phase == 0 || phase == 1 {
+                if phase == 0 && c == 45 {
+                    s.stack.set(n3 - 2, 1);
+                    return true;
+                }
+                if c == 48 {
+                    s.stack.set(n3 - 2, 2);
+                    return true;
+                }
+                if sg_is_digit(c) {
+                    s.stack.set(n3 - 2, 3);
+                    s.stack.set(n3 - 1, 1);
+                    return true;
+                }
+                return false;
+            }
+            if phase == 3 && sg_is_digit(c) && count < g.param.get(node) {
+                s.stack.set(n3 - 1, count + 1);
+                return true;
+            }
+            // the number ends: the byte is the parent's
+            ss_pop(&mut s.stack);
+        } else if k == SK_ENUM {
+            var found: i64 = -1;
+            var v: i64 = g.at.get(node);
+            while v < g.at.get(node) + g.len.get(node) && found < 0 {
+                val t: str = g.texts.get(v);
+                if str_len(t) > count && sg_enum_agrees(g, phase, v, count) && str_byte_at(t, count) == c {
+                    found = v;
+                }
+                v = v + 1;
+            }
+            if found >= 0 {
+                s.stack.set(n3 - 2, found);
+                s.stack.set(n3 - 1, count + 1);
+                // a complete value no other value extends ends here
+                var longer: bool = false;
+                v = g.at.get(node);
+                while v < g.at.get(node) + g.len.get(node) {
+                    if str_len(g.texts.get(v)) > count + 1 && sg_enum_agrees(g, found, v, count + 1) {
+                        longer = true;
+                    }
+                    v = v + 1;
+                }
+                if !longer && str_len(g.texts.get(found)) == count + 1 {
+                    ss_pop(&mut s.stack);
+                }
+                return true;
+            }
+            if sg_final(g, node, phase, count) {
+                ss_pop(&mut s.stack);
+            } else {
+                return false;
+            }
+        } else {
+            // SK_ARRAY: 0 before '[', 1 after it, 2 after an item, 3 after ','
+            if phase == 0 {
+                if c != 91 {
+                    return false;
+                }
+                s.stack.set(n3 - 2, 1);
+                return true;
+            }
+            if phase == 1 || phase == 2 {
+                if c == 93 {
+                    ss_pop(&mut s.stack);
+                    return true;
+                }
+                if phase == 2 {
+                    if c == 44 && count < g.param.get(node) {
+                        s.stack.set(n3 - 2, 3);
+                        return true;
+                    }
+                    return false;
+                }
+                if g.param.get(node) <= 0 {
+                    return false;
+                }
+            }
+            // an item starts with this byte
+            s.stack.set(n3 - 2, 2);
+            s.stack.set(n3 - 1, count + 1);
+            ss_push(&mut s.stack, g.kids.get(g.at.get(node)), 0, 0);
+        }
+    }
+    return false;
+}
+
+/// Feed every byte of a token's text; false when one cannot follow.
+pub fn schema_feed_text(g: &SchemaGrammar, s: &mut SchemaState, text: str) -> bool {
+    var i: i64 = 0;
+    while i < str_len(text) {
+        if !schema_feed(g, s, str_byte_at(text, i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// True when the document is complete (it may end here).
+pub fn schema_can_end(g: &SchemaGrammar, s: &SchemaState) -> bool {
+    var i: i64 = 0;
+    while i < s.stack.len() {
+        if !sg_final(g, s.stack.get(i), s.stack.get(i + 1), s.stack.get(i + 2)) {
+            return false;
+        }
+        i = i + 3;
+    }
+    return true;
+}
+
+/// The mask of the vocabulary at this state: allowed[i] when token i's
+/// text can follow (an empty text is the end of the document: allowed
+/// when it can end there).
+pub fn schema_allowed(g: &SchemaGrammar, s: &SchemaState, vocab: &Vec<str>) -> Vec<bool> {
+    var out: Vec<bool> = Vec::new();
+    val can_end: bool = schema_can_end(g, s);
+    var i: i64 = 0;
+    while i < vocab.len() {
+        val t: str = vocab.get(i);
+        if str_len(t) == 0 {
+            out.push(can_end);
+        } else {
+            var copy: SchemaState = SchemaState {
+                stack: s.stack.clone()
+            };
+            out.push(schema_feed_text(g, &mut copy, t));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The logits with the tokens the schema does not allow at -inf.
+pub fn schema_mask_logits(logits: &Vec<f64>, allowed: &Vec<bool>) -> Vec<f64> {
+    var out: Vec<f64> = logits.clone();
+    var i: i64 = 0;
+    while i < out.len() {
+        if !allowed.get(i) {
+            out.set(i, sp_ninf());
+        }
+        i = i + 1;
+    }
+    return out;
+}

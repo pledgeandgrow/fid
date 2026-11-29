@@ -1,10 +1,25 @@
-// KV Cache stdlib — ML9
+// KV Cache stdlib — ML9; the paged cache of aiml-roadmap AI38
 //
 // Bounded attention cache for LLM serving.
 // Used inside `region kv_cache r with budget(N) { }` blocks
 // to prove at compile time that the KV cache can't exceed memory.
+//
+// Two caches:
+//   - kv_cache_new .. kv_cache_evict: the six runtime builtins (ML9), one
+//     tensor per layer;
+//   - KvPool / KvSeq (AI38; docs/stdlib/kv_cache.md): a paged cache in the
+//     manner of vLLM. A pool of fixed-size blocks (block_size positions,
+//     every layer's keys and values for them) sized from a byte budget;
+//     sequences get blocks as they grow (kvp_reserve: one position for a
+//     decode step, many for a prefill), positions are written and read by
+//     (layer, position), a sliding window frees the blocks that fall
+//     behind it, and kvp_free_seq gives a finished sequence's blocks back.
+//     kvp_attend runs the same attention kernel (kv_attention) as an
+//     attention without the cache, so the outputs are the same bits
+//     (tests/ml/test_kv_cache_paged.fd, test_kv_cache_long.fd).
 
 module kv_cache;
+use math;
 /// Create a new KV cache.
 /// num_layers: number of transformer layers
 /// max_seq_len: maximum sequence length (tokens)
@@ -48,4 +63,322 @@ pub fn kv_cache_clear(cache: i64) -> void {
 /// Evict the oldest n tokens from all layers (sliding window).
 pub fn kv_cache_evict(cache: i64, n: i64) -> void {
     p_kv_cache_evict(cache, n)
+}
+
+// ─── The paged cache (AI38) ─────────────────────────────────────────────
+
+/// A pool of blocks. Block b holds, for every layer, the keys and the
+/// values of block_size positions, each a row of heads * head_dim f64
+/// (row-major: head, then dimension). The storage is allocated once, at
+/// kvp_new: num_blocks * kvp_block_bytes(..) bytes for keys and values.
+pub struct KvPool {
+    pub num_layers: i64,
+    pub num_heads: i64,
+    pub head_dim: i64,
+    pub block_size: i64,
+    pub num_blocks: i64,
+    /// sliding window in positions (0: none): a query at position t sees
+    /// t - window + 1 .. t, and the blocks before that are freed
+    pub window: i64,
+    pub k: Vec<f64>,
+    pub v: Vec<f64>,
+    /// free block ids (a stack)
+    pub free: Vec<i64>,
+    pub used: i64,
+    pub peak: i64,
+}
+
+/// One sequence's view of the pool: positions first .. len - 1 are held,
+/// in blocks[i] for logical block base + i (position p is in logical
+/// block p / block_size, slot p % block_size).
+pub struct KvSeq {
+    pub id: i64,
+    pub len: i64,
+    pub first: i64,
+    pub base: i64,
+    pub blocks: Vec<i64>,
+}
+
+/// The bytes one block takes: keys and values of block_size positions for
+/// every layer, f64.
+pub fn kvp_block_bytes(num_layers: i64, num_heads: i64, head_dim: i64, block_size: i64) -> i64 {
+    return 2 * num_layers * block_size * num_heads * head_dim * 8;
+}
+
+/// A pool of num_blocks blocks.
+pub fn kvp_new(num_layers: i64, num_heads: i64, head_dim: i64, block_size: i64, num_blocks: i64, window: i64) -> KvPool {
+    if num_layers < 1 || num_heads < 1 || head_dim < 1 || block_size < 1 || num_blocks < 1 || window < 0 {
+        panic("kvp_new: every size must be positive (the window 0 or more)");
+    }
+    val n: i64 = num_blocks * num_layers * block_size * num_heads * head_dim;
+    var free: Vec<i64> = Vec::new();
+    var b: i64 = num_blocks - 1;
+    while b >= 0 {
+        free.push(b);
+        b = b - 1;
+    }
+    return KvPool {
+        num_layers: num_layers, num_heads: num_heads, head_dim: head_dim, block_size: block_size, num_blocks: num_blocks, window: window, k: Vec::filled(n, 0.0), v: Vec::filled(n, 0.0), free: free, used: 0, peak: 0
+    };
+}
+
+/// The largest pool that fits in budget_bytes (the N of `region kv_cache
+/// r with budget(N)`): budget / kvp_block_bytes blocks. Panics when not
+/// even one block fits, or when the window needs more blocks than fit
+/// (window / block_size + 1 for one sequence).
+pub fn kvp_new_budget(budget_bytes: i64, num_layers: i64, num_heads: i64, head_dim: i64, block_size: i64, window: i64) -> KvPool {
+    val bb: i64 = kvp_block_bytes(num_layers, num_heads, head_dim, block_size);
+    val nb: i64 = budget_bytes / bb;
+    if nb < 1 {
+        panic("kvp_new_budget: a block takes " + int_to_str(bb) + " bytes, more than the budget of " + int_to_str(budget_bytes));
+    }
+    if window > 0 && (window + block_size - 1) / block_size + 1 > nb {
+        panic("kvp_new_budget: a window of " + int_to_str(window) + " positions needs " + int_to_str((window + block_size - 1) / block_size + 1) + " blocks, the budget holds " + int_to_str(nb));
+    }
+    return kvp_new(num_layers, num_heads, head_dim, block_size, nb, window);
+}
+
+/// The bytes the pool's storage takes (keys and values).
+pub fn kvp_bytes(p: &KvPool) -> i64 {
+    return p.num_blocks * kvp_block_bytes(p.num_layers, p.num_heads, p.head_dim, p.block_size);
+}
+
+/// Blocks in use now, and the most ever in use at once.
+pub fn kvp_blocks_used(p: &KvPool) -> i64 {
+    return p.used;
+}
+
+pub fn kvp_peak_blocks(p: &KvPool) -> i64 {
+    return p.peak;
+}
+
+/// An empty sequence.
+pub fn kvp_seq_new(id: i64) -> KvSeq {
+    return KvSeq {
+        id: id, len: 0, first: 0, base: 0, blocks: Vec::new()
+    };
+}
+
+fn kvp_row(p: &KvPool) -> i64 {
+    return p.num_heads * p.head_dim;
+}
+
+fn kvp_free_block(p: &mut KvPool, b: i64) {
+    p.free.push(b);
+    p.used = p.used - 1;
+}
+
+/// Frees the blocks of s that hold only positions before `pos` (those
+/// positions can no longer be read).
+pub fn kvp_evict_before(p: &mut KvPool, s: &mut KvSeq, pos: i64) {
+    if pos > s.first {
+        s.first = pos;
+    }
+    if s.first > s.len {
+        s.first = s.len;
+    }
+    var drop: i64 = 0;
+    while drop < s.blocks.len() && (s.base + drop + 1) * p.block_size <= s.first {
+        kvp_free_block(p, s.blocks.get(drop));
+        drop = drop + 1;
+    }
+    if drop > 0 {
+        var rest: Vec<i64> = Vec::new();
+        var i: i64 = drop;
+        while i < s.blocks.len() {
+            rest.push(s.blocks.get(i));
+            i = i + 1;
+        }
+        s.blocks = rest;
+        s.base = s.base + drop;
+    }
+}
+
+/// Room for n more positions (s.len .. s.len + n - 1): a decode step is
+/// n = 1, a prefill the prompt's length. With a window, the positions no
+/// query from s.len on can see are evicted first. False (and nothing
+/// changed but that eviction) when the pool has too few free blocks: the
+/// caller frees or preempts a sequence.
+pub fn kvp_reserve(p: &mut KvPool, s: &mut KvSeq, n: i64) -> bool {
+    if n < 0 {
+        panic("kvp_reserve: a negative count");
+    }
+    if p.window > 0 {
+        kvp_evict_before(p, s, s.len - p.window + 1);
+    }
+    val new_len: i64 = s.len + n;
+    var need: i64 = 0;
+    if new_len > 0 {
+        need = (new_len - 1) / p.block_size - s.base + 1 - s.blocks.len();
+    }
+    if s.blocks.len() == 0 && new_len > 0 {
+        // an empty table starts at the block of the first kept position
+        s.base = s.first / p.block_size;
+        need = (new_len - 1) / p.block_size - s.base + 1;
+    }
+    if need > p.free.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < need {
+        val b: i64 = p.free.pop();
+        s.blocks.push(b);
+        p.used = p.used + 1;
+        i = i + 1;
+    }
+    if p.used > p.peak {
+        p.peak = p.used;
+    }
+    s.len = new_len;
+    return true;
+}
+
+/// Gives every block of s back to the pool; s is empty after.
+pub fn kvp_free_seq(p: &mut KvPool, s: &mut KvSeq) {
+    var i: i64 = 0;
+    while i < s.blocks.len() {
+        kvp_free_block(p, s.blocks.get(i));
+        i = i + 1;
+    }
+    s.blocks = Vec::new();
+    s.len = 0;
+    s.first = 0;
+    s.base = 0;
+}
+
+// The offset of (layer, pos)'s row in p.k / p.v.
+fn kvp_offset(p: &KvPool, s: &KvSeq, layer: i64, pos: i64, op: str) -> i64 {
+    if layer < 0 || layer >= p.num_layers {
+        panic(op + ": layer " + int_to_str(layer) + " of " + int_to_str(p.num_layers));
+    }
+    if pos < s.first || pos >= s.len {
+        panic(op + ": position " + int_to_str(pos) + " is not held (positions " + int_to_str(s.first) + " to " + int_to_str(s.len - 1) + ")");
+    }
+    val lb: i64 = pos / p.block_size - s.base;
+    val b: i64 = s.blocks.get(lb);
+    return ((b * p.num_layers + layer) * p.block_size + pos % p.block_size) * kvp_row(p);
+}
+
+/// Writes the key and value rows (heads * head_dim each) of a position of
+/// a layer; the position must be reserved.
+pub fn kvp_write(p: &mut KvPool, s: &KvSeq, layer: i64, pos: i64, k: &Vec<f64>, v: &Vec<f64>) {
+    val row: i64 = kvp_row(p);
+    if k.len() != row || v.len() != row {
+        panic("kvp_write: rows of " + int_to_str(k.len()) + " and " + int_to_str(v.len()) + " values, the pool's are " + int_to_str(row));
+    }
+    val off: i64 = kvp_offset(p, s, layer, pos, "kvp_write");
+    var i: i64 = 0;
+    while i < row {
+        p.k.set(off + i, k.get(i));
+        p.v.set(off + i, v.get(i));
+        i = i + 1;
+    }
+}
+
+/// The key row of (layer, pos).
+pub fn kvp_read_k(p: &KvPool, s: &KvSeq, layer: i64, pos: i64) -> Vec<f64> {
+    val off: i64 = kvp_offset(p, s, layer, pos, "kvp_read_k");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < kvp_row(p) {
+        out.push(p.k.get(off + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The value row of (layer, pos).
+pub fn kvp_read_v(p: &KvPool, s: &KvSeq, layer: i64, pos: i64) -> Vec<f64> {
+    val off: i64 = kvp_offset(p, s, layer, pos, "kvp_read_v");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < kvp_row(p) {
+        out.push(p.v.get(off + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The first position a query at `pos` attends to: 0, or pos - window + 1
+/// with a window.
+pub fn kv_window_start(pos: i64, window: i64) -> i64 {
+    if window > 0 && pos - window + 1 > 0 {
+        return pos - window + 1;
+    }
+    return 0;
+}
+
+/// Multi-head attention of one query over n rows of keys and values
+/// (each row heads * head_dim, row-major), the rows before `lo` masked
+/// out (a -inf score: they take no part): for each head, softmax(q . k /
+/// sqrt(head_dim)) over the rows lo .. n - 1, times the values. The one
+/// kernel of the cached and the uncached paths.
+pub fn kv_attention(q: &Vec<f64>, keys: &Vec<f64>, values: &Vec<f64>, n: i64, heads: i64, dim: i64, lo: i64) -> Vec<f64> {
+    val row: i64 = heads * dim;
+    val scale: f64 = 1.0 / math_sqrt(dim as f64);
+    var out: Vec<f64> = Vec::filled(row, 0.0);
+    var scores: Vec<f64> = Vec::filled(n, 0.0);
+    var h: i64 = 0;
+    while h < heads {
+        var m: f64 = 0.0;
+        var j: i64 = lo;
+        while j < n {
+            var acc: f64 = 0.0;
+            var d: i64 = 0;
+            while d < dim {
+                acc = acc + q.get(h * dim + d) * keys.get(j * row + h * dim + d);
+                d = d + 1;
+            }
+            val sc: f64 = acc * scale;
+            scores.set(j, sc);
+            if j == lo || sc > m {
+                m = sc;
+            }
+            j = j + 1;
+        }
+        var sum: f64 = 0.0;
+        j = lo;
+        while j < n {
+            val e: f64 = math_exp(scores.get(j) - m);
+            scores.set(j, e);
+            sum = sum + e;
+            j = j + 1;
+        }
+        var d2: i64 = 0;
+        while d2 < dim {
+            var acc2: f64 = 0.0;
+            j = lo;
+            while j < n {
+                acc2 = acc2 + (scores.get(j) / sum) * values.get(j * row + h * dim + d2);
+                j = j + 1;
+            }
+            out.set(h * dim + d2, acc2);
+            d2 = d2 + 1;
+        }
+        h = h + 1;
+    }
+    return out;
+}
+
+/// Attention of the query at position `pos` (a row of heads * head_dim)
+/// over the cached keys and values of a layer: positions
+/// kv_window_start(pos, window) .. pos, read from the blocks, through
+/// kv_attention.
+pub fn kvp_attend(p: &KvPool, s: &KvSeq, layer: i64, q: &Vec<f64>, pos: i64) -> Vec<f64> {
+    val lo: i64 = kv_window_start(pos, p.window);
+    val row: i64 = kvp_row(p);
+    var keys: Vec<f64> = Vec::new();
+    var vals: Vec<f64> = Vec::new();
+    var t: i64 = lo;
+    while t <= pos {
+        val off: i64 = kvp_offset(p, s, layer, t, "kvp_attend");
+        var i: i64 = 0;
+        while i < row {
+            keys.push(p.k.get(off + i));
+            vals.push(p.v.get(off + i));
+            i = i + 1;
+        }
+        t = t + 1;
+    }
+    return kv_attention(q, &keys, &vals, pos - lo + 1, p.num_heads, p.head_dim, 0);
 }

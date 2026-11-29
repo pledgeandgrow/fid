@@ -129,12 +129,24 @@
       test_fix_fnval_c_ptr (a C function as a value gets table index 0),
       test_std_motion (builds, 171,510 bytes, exits 0 and prints nothing;
       in the gate run its build failed with an empty log).
+      Nov 28, stopped by request before verification: the wasm agent changed
+      compiler/wasm.fd, stdlib/linux_runtime/wasi.fd, scripts/wasm-run.mjs,
+      scripts/wasm-test.sh, scripts/lane-skips.txt and tests/wasm for the null
+      write at address 0, the C function table index, test_std_motion, the
+      task stack size and the interpreter-reference tests; it was waiting on
+      its full ALL=1 run when stopped. Not run by the parent; the wasm.fd
+      changes are in no built fid.
 - [ ] XT29. Green tasks that interleave on WASM (L): today tasks run to
       their end when entered (docs/reference/interp-tasks.md); stack
       switching through asyncify-style transformation or the stack-switching
       proposal, so channels between tasks work.
 - [ ] XT30. Exceptions and panics with traces on WASM (M): a panic
       prints the Fides function names, not a wasm trap number.
+      Nov 28, stopped by request before verification:
+      tests/wasm/trace-check.sh with trace_{null,overflow,panic,task}.fd and
+      their expected outputs exist, with compiler/wasm.fd changes. Not run by
+      the parent; the compiler changes are not in any built fid (the tree
+      type-checks: `check compiler/main.fd` no errors).
 - [x] XT31. Memory growth and the allocator (M): `memory.grow` on
       demand, the allocator freeing back, a test allocating past 4 GB on
       wasm64 later.
@@ -185,6 +197,10 @@
 - [ ] XT37. Threads on WASM (L): shared memory and atomics (wasm
       threads), `spawn` on Web Workers / wasi-threads.
 - [ ] XT38. SIMD on WASM (M): `@simd` loops to wasm SIMD128.
+      Nov 28, stopped by request before verification: tests/wasm/simd-check.sh
+      exists, with compiler/wasm.fd changes. Not run by the parent; the
+      compiler changes are not in any built fid (the tree type-checks: `check
+      compiler/main.fd` no errors).
 - [~] XT39. Size (S-M): dead code removed (reach.fd), a hello world
       under 20 KB, measured in CI.
       Nov 27: tests/wasm/size-check.sh measures it (sections, largest
@@ -208,6 +224,12 @@
 - [ ] XT43. A FreeBSD runtime file (M): stdlib/linux_runtime/freebsd.fd
       with FreeBSD's system call numbers and calling convention (carry flag
       for errors, not negative returns).
+      Nov 28, stopped by request before verification:
+      stdlib/linux_runtime/freebsd.fd and
+      tests/nattools/xt_freebsd_vm_check.sh exist, with compiler/main.fd and
+      nat_ir.fd changes; the agent was waiting on a FreeBSD VM run. Not run by
+      the parent; the compiler changes are not in any built fid (the tree
+      type-checks: `check compiler/main.fd` no errors).
 - [x] XT44. ELF branding (S): the FreeBSD ABI note / `EI_OSABI` so the
       kernel runs the static executable.
       Done Nov 28, on FreeBSD 15.1-RELEASE kernels under QEMU (amd64 with
@@ -237,6 +259,10 @@
 - [ ] XT47. Sockets and kqueue for async IO (M).
 - [ ] XT48. Signals, stack overflow and panic traces (S-M).
 - [ ] XT49. ARM64 FreeBSD (M): the same runtime for `aarch64-freebsd`.
+      Nov 28, stopped by request before verification: the same runtime is
+      meant for aarch64-freebsd; not run. Not run by the parent; the compiler
+      changes are not in any built fid (the tree type-checks: `check
+      compiler/main.fd` no errors).
 - [~] XT50. `--target x86_64-freebsd` on the no-toolchain path (S): no
       `zig cc` needed.
       Nov 27: `emit --target x86_64-freebsd` (and `aarch64-freebsd`) goes
@@ -299,12 +325,13 @@
       -lunwind) and the ELF -z options; Android through zig is refused
       with a message (zig ships no bionic: `emit --target`, or CC = the
       NDK's clang). codegen_c.fd: no `<alloca.h>` on OpenBSD (alloca is in
-      stdlib.h there). With these the C route works on OpenBSD 8.0: hello
-      built with `zig cc -target x86_64-openbsd` (alloca.h patched out by
-      hand, as codegen_c.fd now writes it) prints `fid run`'s output byte
-      for byte, rc 0, on / and on /usr, ld.so binding libc.so.104.0 and
-      libpthread.so.28.1. Left: the static image needs libc's pinned
-      system calls (XT53).
+      stdlib.h there). With these the C route works on OpenBSD 8.0: with a
+      fid built from the fixed tree, plain `fid ccompile --target
+      x86_64-openbsd` of hello, arithmetic, strings, test_vec_builtins,
+      test_struct_eq, test_vec_f64 and test_bg129_match_patterns, run on
+      GENERIC#82: 7 of 7 rc 0, stderr empty, stdout byte for byte `fid
+      run`'s (ld.so binds libc.so.104.0 and libpthread.so.28.1). Left: the
+      static image needs libc's pinned system calls (XT53).
 - [ ] XT55. An OpenBSD runtime file over libc (M): files, processes,
       time, environment.
 - [ ] XT56. Threads and waits on OpenBSD (M): `__tfork` / pthread from
@@ -320,6 +347,8 @@
 - [ ] XT62. ARM64 for both (M): `aarch64-openbsd`, `aarch64-netbsd`.
 - [ ] XT63. CI VMs for both, then tier 2 (M): the suite in qemu images;
       tier 2 in platforms.md (tier 1 needs blocking CI).
+      Nov 28, stopped by request before verification:
+      .github/workflows/freebsd-vm.yml exists; not run on CI.
 
 ## F. Android (XT64-XT76)
 
@@ -441,6 +470,9 @@
 - [ ] XT99. A RISC-V board example (M): VisionFive 2 or qemu virt.
 - [ ] XT100. CI for both (S): bare-metal.yml boots the ARM64 and
       RISC-V tests under qemu, as it does for x86.
+      Nov 28, stopped by request before verification:
+      .github/workflows/bare-metal.yml edited and
+      tests/nattools/xt_bare_arm_rv_check.sh exists; not run on CI.
 
 ## Order
 

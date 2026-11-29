@@ -1,0 +1,613 @@
+// tests/ml/bench/bench_kernels.fd — the ML kernel scoreboard (aiml-roadmap
+// AI13): GFLOP/s and GB/s of matmul (f64 and f32), attention, conv2d,
+// softmax, layer norm, RMS norm and a quantized matmul at sizes from 64 to
+// 4096 (doubling). tests/ml/bench.sh builds and runs it.
+//
+//   bench_kernels [--limit SECONDS] [--max N] [--only k1,k2,...]
+//
+// Prints one line per kernel and size:
+//   BENCH <kernel> <n> <seconds> <gflops> <gbs> <check> <what>
+//   SKIP  <kernel> <n> <reason>
+// <seconds> is the time of one call: the kernel is repeated inside one
+// timing until that timing takes 50 ms or more (the clock is coarse on
+// Windows), and the best of up to 3 such timings is kept. A size is skipped when the time
+// of the previous one, scaled by the kernel's growth (n^3 or n^2), says
+// it would take more than --limit seconds (default 2), or when its data
+// would pass 1 GiB. <check> is "ok" when a value of the result is what it
+// must be.
+//
+// What each kernel runs (`what` in the line):
+//   matmul_f64    stdlib/tensor.fd matmul (the runtime's p_tensor_matmul), n x n
+//   matmul_f64_fd the same product as a Fides loop over Vec<f64> (i-k-j)
+//   matmul_f32_fd a Fides loop over Vec<f32> (i-k-j): there is no f32 tensor
+//   qmatmul_q8    stdlib/quant.fd qmatmul of two q8 tensors (p_qmatmul)
+//   attention     stdlib/infer.fd infer_attn, n queries over n keys, d = 64
+//   conv2d_fd     a Fides loop: 8 -> 8 channels, 3x3, n x n, zero padding
+//   softmax       stdlib/activations.fd act_softmax over rows of n x n
+//   layer_norm_fd a Fides loop over rows of n x n (no layer norm in stdlib)
+//   rms_norm      stdlib/infer.fd infer_rmsnorm on each row of n x n
+// GFLOP/s counts 2 flops per multiply-add (2n^3 for a matmul); GB/s counts
+// the bytes of the inputs and the output once (8 per f64, 4 per f32, 1 per
+// q8 element).
+
+use core;
+use activations;
+use args;
+use infer;
+use math;
+use quant;
+use tensor;
+use time;
+
+fn now_s() -> f64 {
+    return (clock_now_ns() as f64) / 1000000000.0;
+}
+
+fn fmt(v: f64, dec: i64) -> str {
+    var p: f64 = 1.0;
+    var k: i64 = 0;
+    while k < dec {
+        p = p * 10.0;
+        k = k + 1;
+    }
+    val q: i64 = (v * p + 0.5) as i64;
+    var ip: i64 = q;
+    var out: str = "";
+    var pi: i64 = 1;
+    k = 0;
+    while k < dec {
+        pi = pi * 10;
+        k = k + 1;
+    }
+    ip = q / pi;
+    out = int_to_str(ip);
+    if dec > 0 {
+        var f: str = int_to_str(q % pi);
+        while str_len(f) < dec {
+            f = "0" + f;
+        }
+        out = out + "." + f;
+    }
+    return out;
+}
+
+fn shape2(a: i64, b: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    return s;
+}
+
+fn ramp(n: i64, scale: f64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push((((i * 7919) % 1000) as f64) * scale - 0.5 * 1000.0 * scale);
+        i = i + 1;
+    }
+    return v;
+}
+
+// One run of kernel k at size n: (seconds, ok). The result's check is
+// computed outside the timed part.
+struct Run {
+    secs: f64,
+    ok: bool,
+}
+
+fn run_matmul_f64(n: i64, reps: i64) -> Run {
+    val a: Tensor = filled(shape2(n, n), 0.5);
+    val b: Tensor = filled(shape2(n, n), 2.0);
+    val t0: f64 = now_s();
+    var c: Tensor = matmul(a, b);
+    var rep: i64 = 1;
+    while rep < reps {
+        c = matmul(a, b);
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    var ij: Vec<i64> = Vec::new();
+    ij.push(n - 1);
+    ij.push(n / 2);
+    return Run {
+        secs: t, ok: get(c, ij) == (n as f64)
+    };
+}
+
+fn run_qmatmul(n: i64, reps: i64) -> Run {
+    val a: Tensor = quantize_q8(filled(shape2(n, n), 1.0), 0.5, 0);
+    val b: Tensor = quantize_q8(filled(shape2(n, n), 1.0), 0.5, 0);
+    val t0: f64 = now_s();
+    var c: Tensor = qmatmul(a, b);
+    var rep: i64 = 1;
+    while rep < reps {
+        c = qmatmul(a, b);
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    return Run {
+        secs: t, ok: size(c) == n * n
+    };
+}
+
+fn run_matmul_f64_fd(n: i64, reps: i64) -> Run {
+    val a: Vec<f64> = Vec::filled(n * n, 0.5);
+    val b: Vec<f64> = Vec::filled(n * n, 2.0);
+    var c: Vec<f64> = Vec::filled(n * n, 0.0);
+    val t0: f64 = now_s();
+    var rep: i64 = 0;
+    while rep < reps {
+        var z: i64 = 0;
+        while z < n * n {
+            c.set(z, 0.0);
+            z = z + 1;
+        }
+        var i: i64 = 0;
+        while i < n {
+            var k: i64 = 0;
+            val ci: i64 = i * n;
+            while k < n {
+                val aik: f64 = a.get(ci + k);
+                val bk: i64 = k * n;
+                var j: i64 = 0;
+                while j < n {
+                    c.set(ci + j, c.get(ci + j) + aik * b.get(bk + j));
+                    j = j + 1;
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    return Run {
+        secs: t, ok: c.get(n * n - 1) == (n as f64)
+    };
+}
+
+fn run_matmul_f32_fd(n: i64, reps: i64) -> Run {
+    val half: f32 = 0.5 as f32;
+    val two: f32 = 2.0 as f32;
+    val zero: f32 = 0.0 as f32;
+    var a: Vec<f32> = Vec::new();
+    var b: Vec<f32> = Vec::new();
+    var c: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n * n {
+        a.push(half);
+        b.push(two);
+        c.push(zero);
+        i = i + 1;
+    }
+    val t0: f64 = now_s();
+    var rep: i64 = 0;
+    while rep < reps {
+        var z: i64 = 0;
+        while z < n * n {
+            c.set(z, zero);
+            z = z + 1;
+        }
+        i = 0;
+        while i < n {
+            var k: i64 = 0;
+            val ci: i64 = i * n;
+            while k < n {
+                val aik: f32 = a.get(ci + k);
+                val bk: i64 = k * n;
+                var j: i64 = 0;
+                while j < n {
+                    c.set(ci + j, c.get(ci + j) + aik * b.get(bk + j));
+                    j = j + 1;
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    val last: f32 = c.get(n * n - 1);
+    return Run {
+        secs: t, ok: (last as f64) == (n as f64)
+    };
+}
+
+fn run_attention(n: i64, reps: i64) -> Run {
+    val d: i64 = 64;
+    val q: Vec<f64> = ramp(n * d, 0.001);
+    val k: Vec<f64> = ramp(n * d, 0.002);
+    val v: Vec<f64> = Vec::filled(n * d, 1.5);
+    var ok: bool = true;
+    val t0: f64 = now_s();
+    var last: f64 = 0.0;
+    var rep: i64 = 0;
+    while rep < reps {
+        var i: i64 = 0;
+        while i < n {
+            var qi: Vec<f64> = Vec::new();
+            var j: i64 = 0;
+            while j < d {
+                qi.push(q.get(i * d + j));
+                j = j + 1;
+            }
+            val o: Vec<f64> = infer_attn(qi, k, v, n, d);
+            last = o.get(d - 1);
+            i = i + 1;
+        }
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    // every value row is 1.5, so is any convex combination of them
+    if last < 1.4999999 || last > 1.5000001 {
+        ok = false;
+    }
+    return Run {
+        secs: t, ok: ok
+    };
+}
+
+fn run_conv2d(n: i64, reps: i64) -> Run {
+    val c: i64 = 8;
+    val x: Vec<f64> = Vec::filled(c * n * n, 1.0);
+    val w: Vec<f64> = Vec::filled(c * c * 9, 0.25);
+    var y: Vec<f64> = Vec::filled(c * n * n, 0.0);
+    val t0: f64 = now_s();
+    var rep: i64 = 0;
+    while rep < reps {
+        var z: i64 = 0;
+        while z < c * n * n {
+            y.set(z, 0.0);
+            z = z + 1;
+        }
+        var co: i64 = 0;
+        while co < c {
+            var ci: i64 = 0;
+            while ci < c {
+                var ky: i64 = 0;
+                while ky < 3 {
+                    var kx: i64 = 0;
+                    while kx < 3 {
+                        val wv: f64 = w.get(((co * c + ci) * 3 + ky) * 3 + kx);
+                        var oy: i64 = 0;
+                        while oy < n {
+                            val iy: i64 = oy + ky - 1;
+                            if iy >= 0 && iy < n {
+                                val xrow: i64 = (ci * n + iy) * n;
+                                val yrow: i64 = (co * n + oy) * n;
+                                var ox: i64 = 0;
+                                if kx == 0 {
+                                    ox = 1;
+                                }
+                                var oend: i64 = n;
+                                if kx == 2 {
+                                    oend = n - 1;
+                                }
+                                while ox < oend {
+                                    y.set(yrow + ox, y.get(yrow + ox) + wv * x.get(xrow + ox + kx - 1));
+                                    ox = ox + 1;
+                                }
+                            }
+                            oy = oy + 1;
+                        }
+                        kx = kx + 1;
+                    }
+                    ky = ky + 1;
+                }
+                ci = ci + 1;
+            }
+            co = co + 1;
+        }
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    // an inner pixel sees 8 channels x 9 taps x 0.25
+    return Run {
+        secs: t, ok: y.get(n + 1) == 18.0
+    };
+}
+
+fn run_softmax(n: i64, reps: i64) -> Run {
+    val x: Vec<f64> = ramp(n * n, 0.01);
+    val t0: f64 = now_s();
+    var y: Vec<f64> = act_softmax(x, shape2(n, n), 1);
+    var rep: i64 = 1;
+    while rep < reps {
+        y = act_softmax(x, shape2(n, n), 1);
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    var s: f64 = 0.0;
+    var j: i64 = 0;
+    while j < n {
+        s = s + y.get(j);
+        j = j + 1;
+    }
+    return Run {
+        secs: t, ok: s > 0.9999999 && s < 1.0000001
+    };
+}
+
+fn run_layer_norm(n: i64, reps: i64) -> Run {
+    val x: Vec<f64> = ramp(n * n, 0.01);
+    val g: Vec<f64> = Vec::filled(n, 1.0);
+    val b: Vec<f64> = Vec::filled(n, 0.0);
+    var y: Vec<f64> = Vec::filled(n * n, 0.0);
+    val t0: f64 = now_s();
+    var rep: i64 = 0;
+    while rep < reps {
+        var r: i64 = 0;
+        while r < n {
+            val base: i64 = r * n;
+            var mean: f64 = 0.0;
+            var j: i64 = 0;
+            while j < n {
+                mean = mean + x.get(base + j);
+                j = j + 1;
+            }
+            mean = mean / (n as f64);
+            var var2: f64 = 0.0;
+            j = 0;
+            while j < n {
+                val dd: f64 = x.get(base + j) - mean;
+                var2 = var2 + dd * dd;
+                j = j + 1;
+            }
+            val inv: f64 = 1.0 / math_sqrt(var2 / (n as f64) + 0.00001);
+            j = 0;
+            while j < n {
+                y.set(base + j, (x.get(base + j) - mean) * inv * g.get(j) + b.get(j));
+                j = j + 1;
+            }
+            r = r + 1;
+        }
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    var s: f64 = 0.0;
+    var j2: i64 = 0;
+    while j2 < n {
+        s = s + y.get(j2);
+        j2 = j2 + 1;
+    }
+    return Run {
+        secs: t, ok: s < 0.000001 && s > -0.000001
+    };
+}
+
+fn run_rms_norm(n: i64, reps: i64) -> Run {
+    val x: Vec<f64> = Vec::filled(n * n, 2.0);
+    val w: Vec<f64> = Vec::filled(n, 1.0);
+    var last: f64 = 0.0;
+    val t0: f64 = now_s();
+    var rep: i64 = 0;
+    while rep < reps {
+        var r: i64 = 0;
+        while r < n {
+            var row: Vec<f64> = Vec::new();
+            var j: i64 = 0;
+            val base: i64 = r * n;
+            while j < n {
+                row.push(x.get(base + j));
+                j = j + 1;
+            }
+            val y: Vec<f64> = infer_rmsnorm(row, w, 0.0);
+            last = y.get(n - 1);
+            r = r + 1;
+        }
+        rep = rep + 1;
+    }
+    val t: f64 = (now_s() - t0) / (reps as f64);
+    return Run {
+        secs: t, ok: last == 1.0
+    };
+}
+
+fn run_kernel(k: str, n: i64, reps: i64) -> Run {
+    if k == "matmul_f64" {
+        return run_matmul_f64(n, reps);
+    }
+    if k == "matmul_f64_fd" {
+        return run_matmul_f64_fd(n, reps);
+    }
+    if k == "matmul_f32_fd" {
+        return run_matmul_f32_fd(n, reps);
+    }
+    if k == "qmatmul_q8" {
+        return run_qmatmul(n, reps);
+    }
+    if k == "attention" {
+        return run_attention(n, reps);
+    }
+    if k == "conv2d_fd" {
+        return run_conv2d(n, reps);
+    }
+    if k == "softmax" {
+        return run_softmax(n, reps);
+    }
+    if k == "layer_norm_fd" {
+        return run_layer_norm(n, reps);
+    }
+    return run_rms_norm(n, reps);
+}
+
+// flops and bytes of kernel k at size n; growth exponent in g.
+fn flops_of(k: str, n: i64) -> f64 {
+    val f: f64 = n as f64;
+    if str_starts_with(k, "matmul") || k == "qmatmul_q8" {
+        return 2.0 * f * f * f;
+    }
+    if k == "attention" {
+        return 4.0 * f * f * 64.0;
+    }
+    if k == "conv2d_fd" {
+        return 2.0 * 8.0 * 8.0 * 9.0 * f * f;
+    }
+    if k == "softmax" {
+        return 4.0 * f * f;
+    }
+    if k == "layer_norm_fd" {
+        return 7.0 * f * f;
+    }
+    return 4.0 * f * f;
+}
+
+fn bytes_of(k: str, n: i64) -> f64 {
+    val f: f64 = n as f64;
+    if k == "matmul_f32_fd" {
+        return 3.0 * 4.0 * f * f;
+    }
+    if k == "qmatmul_q8" {
+        return 2.0 * f * f + 8.0 * f * f;
+    }
+    if str_starts_with(k, "matmul") {
+        return 3.0 * 8.0 * f * f;
+    }
+    if k == "attention" {
+        return 4.0 * 8.0 * f * 64.0;
+    }
+    if k == "conv2d_fd" {
+        return 2.0 * 8.0 * 8.0 * f * f + 8.0 * 8.0 * 9.0 * 8.0;
+    }
+    return 2.0 * 8.0 * f * f;
+}
+
+fn growth(k: str) -> f64 {
+    if str_starts_with(k, "matmul") || k == "qmatmul_q8" {
+        return 8.0;
+    }
+    return 4.0;
+}
+
+// bytes of memory the kernel's data takes (for the 1 GiB cap)
+fn mem_of(k: str, n: i64) -> f64 {
+    val f: f64 = n as f64;
+    if k == "attention" {
+        return 3.0 * 8.0 * f * 64.0;
+    }
+    if k == "conv2d_fd" {
+        return 2.0 * 8.0 * 8.0 * f * f;
+    }
+    return 3.0 * 8.0 * f * f;
+}
+
+fn what_of(k: str) -> str {
+    if k == "matmul_f64" {
+        return "tensor.fd matmul (p_tensor_matmul)";
+    }
+    if k == "matmul_f64_fd" {
+        return "Fides loop, Vec<f64>";
+    }
+    if k == "matmul_f32_fd" {
+        return "Fides loop, Vec<f32>";
+    }
+    if k == "qmatmul_q8" {
+        return "quant.fd qmatmul (p_qmatmul)";
+    }
+    if k == "attention" {
+        return "infer.fd infer_attn x n, d=64";
+    }
+    if k == "conv2d_fd" {
+        return "Fides loop, 8->8 ch, 3x3";
+    }
+    if k == "softmax" {
+        return "activations.fd act_softmax, rows";
+    }
+    if k == "layer_norm_fd" {
+        return "Fides loop, rows";
+    }
+    return "infer.fd infer_rmsnorm, rows";
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    var limit: f64 = 2.0;
+    var maxn: i64 = 4096;
+    var only: str = "";
+    var i: i64 = 1;
+    while i < av.len() {
+        val a: str = av.get(i);
+        if a == "--limit" && i + 1 < av.len() {
+            limit = str_parse_float(av.get(i + 1));
+            i = i + 1;
+        } else if a == "--max" && i + 1 < av.len() {
+            maxn = str_parse_int(av.get(i + 1));
+            i = i + 1;
+        } else if a == "--only" && i + 1 < av.len() {
+            only = "," + av.get(i + 1) + ",";
+            i = i + 1;
+        }
+        i = i + 1;
+    }
+    var kernels: Vec<str> = Vec::new();
+    kernels.push("matmul_f64");
+    kernels.push("matmul_f64_fd");
+    kernels.push("matmul_f32_fd");
+    kernels.push("qmatmul_q8");
+    kernels.push("attention");
+    kernels.push("conv2d_fd");
+    kernels.push("softmax");
+    kernels.push("layer_norm_fd");
+    kernels.push("rms_norm");
+    var ki: i64 = 0;
+    while ki < kernels.len() {
+        val k: str = kernels.get(ki);
+        ki = ki + 1;
+        if str_len(only) > 0 && !str_contains(only, "," + k + ",") {
+            continue;
+        }
+        var prev: f64 = 0.0;
+        var n: i64 = 64;
+        while n <= maxn {
+            if mem_of(k, n) > 1073741824.0 {
+                println("SKIP  " + k + " " + int_to_str(n) + " data over 1 GiB");
+                n = n * 2;
+                continue;
+            }
+            if prev > 0.0 && prev * growth(k) > limit {
+                println("SKIP  " + k + " " + int_to_str(n) + " predicted " + fmt(prev * growth(k), 1) + " s > limit " + fmt(limit, 1) + " s");
+                prev = prev * growth(k);
+                n = n * 2;
+                continue;
+            }
+            // calibrate: repeat the kernel inside one timing until a
+            // timing takes 50 ms (the clock is coarse on Windows)
+            var reps: i64 = 1;
+            var r: Run = run_kernel(k, n, reps);
+            while r.secs * (reps as f64) < 0.05 && reps < 1000000 {
+                var mul: i64 = 10;
+                if r.secs * (reps as f64) > 0.005 {
+                    mul = 2;
+                }
+                reps = reps * mul;
+                r = run_kernel(k, n, reps);
+            }
+            var best: f64 = r.secs;
+            var ok: bool = r.ok;
+            var spent: f64 = r.secs * (reps as f64);
+            var tries: i64 = 1;
+            while tries < 3 && spent < 0.3 {
+                val r2: Run = run_kernel(k, n, reps);
+                if r2.secs < best {
+                    best = r2.secs;
+                }
+                if !r2.ok {
+                    ok = false;
+                }
+                spent = spent + r2.secs * (reps as f64);
+                tries = tries + 1;
+            }
+            if best < 0.000001 {
+                best = 0.000001;
+            }
+            var chk: str = "ok";
+            if !ok {
+                chk = "BAD";
+            }
+            println("BENCH " + k + " " + int_to_str(n) + " " + fmt(best, 6) + " " + fmt(flops_of(k, n) / best / 1000000000.0, 3) + " " + fmt(bytes_of(k, n) / best / 1000000000.0, 3) + " " + chk + " " + what_of(k));
+            prev = best;
+            n = n * 2;
+        }
+    }
+    return 0;
+}

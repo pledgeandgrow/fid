@@ -1,0 +1,838 @@
+// Loss functions and their gradients (aiml-roadmap AI80).
+//
+// Every function works on f64 values in flat Vecs in row-major (C) order.
+// The definitions are PyTorch's (torch.nn.functional), checked against
+// torch.autograd in float64 by tests/ml/test_losses*.fd.
+//
+// Reductions: LOSS_NONE gives one loss per element (per sample for the
+// losses that reduce a row first), LOSS_MEAN their mean and LOSS_SUM their
+// sum, both as a Vec of one value; loss_scalar reads it. LOSS_BATCHMEAN
+// (KL divergence only) is the sum divided by the batch size.
+//
+// Each forward function `loss_<f>` has a backward function
+// `loss_<f>_backward` taking the same arguments and the gradient `g` of
+// the final value with respect to the loss: one value for LOSS_MEAN,
+// LOSS_SUM and LOSS_BATCHMEAN (1.0 for d(loss)/d(input) itself), one per
+// unreduced loss for LOSS_NONE. It returns the gradient with respect to the
+// input (the prediction), the vector-Jacobian product torch.autograd
+// computes. The losses of two or three inputs (cosine embedding, triplet
+// margin) return a LossGrads with the gradient of each.
+//
+// The classification losses take the logits (or probabilities) with their
+// shape: (N, C) or (N, C, d1, ...), the classes along axis 1, as PyTorch.
+// They are stable for logits of any size: log-softmax by log-sum-exp, and
+// binary cross-entropy from logits as max(x, 0) - x y + log(1 + e^-|x|).
+
+module losses;
+use vec;
+use math;
+use activations;
+
+/// The reductions of a loss.
+pub const LOSS_NONE: i64 = 0;
+pub const LOSS_MEAN: i64 = 1;
+pub const LOSS_SUM: i64 = 2;
+pub const LOSS_BATCHMEAN: i64 = 3;
+
+/// The gradients of a loss of several inputs: `a`, `b` and (triplet margin)
+/// `c`, in the order of the inputs; an unused one is empty.
+pub struct LossGrads {
+    pub a: Vec<f64>,
+    pub b: Vec<f64>,
+    pub c: Vec<f64>,
+}
+
+// ─── Helpers (private) ──────────────────────────────────────────────────
+
+fn lo_abs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+fn lo_sign(x: f64) -> f64 {
+    if x > 0.0 {
+        return 1.0;
+    }
+    if x < 0.0 {
+        return -1.0;
+    }
+    return 0.0;
+}
+
+fn lo_same_len(a: Vec<f64>, b: Vec<f64>, what: str) {
+    if a.len() != b.len() {
+        panic("losses: " + what + ": " + int_to_str(a.len()) + " and " + int_to_str(b.len()) + " values");
+    }
+}
+
+fn lo_check_red(red: i64, batchmean: bool) {
+    if red == LOSS_NONE || red == LOSS_MEAN || red == LOSS_SUM {
+        return;
+    }
+    if red == LOSS_BATCHMEAN && batchmean {
+        return;
+    }
+    panic("losses: unknown reduction " + int_to_str(red));
+}
+
+// The losses `v` reduced: v itself, or a Vec of their mean (divided by
+// `count`) or sum.
+fn lo_reduce(v: Vec<f64>, red: i64, count: f64) -> Vec<f64> {
+    if red == LOSS_NONE {
+        return v;
+    }
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < v.len() {
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    var out: Vec<f64> = Vec::new();
+    if red == LOSS_SUM {
+        out.push(s);
+    } else {
+        out.push(s / count);
+    }
+    return out;
+}
+
+// The gradient reaching unreduced loss i: g[i], g[0] or g[0] / count.
+fn lo_up(g: Vec<f64>, red: i64, count: f64, i: i64) -> f64 {
+    if red == LOSS_NONE {
+        return g.get(i);
+    }
+    if red == LOSS_SUM {
+        return g.get(0);
+    }
+    return g.get(0) / count;
+}
+
+fn lo_check_g(g: Vec<f64>, red: i64, n: i64) {
+    var want: i64 = 1;
+    if red == LOSS_NONE {
+        want = n;
+    }
+    if g.len() != want {
+        panic("losses: the gradient of the loss has " + int_to_str(g.len()) + " values, not " + int_to_str(want));
+    }
+}
+
+/// The value of a reduced loss (the one value of the Vec a LOSS_MEAN,
+/// LOSS_SUM or LOSS_BATCHMEAN loss returns).
+pub fn loss_scalar(v: Vec<f64>) -> f64 {
+    if v.len() != 1 {
+        panic("losses: loss_scalar of " + int_to_str(v.len()) + " values");
+    }
+    return v.get(0);
+}
+
+/// The upstream gradient 1.0 of a reduced loss: pass it to a backward
+/// function to get d(loss)/d(input).
+pub fn loss_one() -> Vec<f64> {
+    var g: Vec<f64> = Vec::new();
+    g.push(1.0);
+    return g;
+}
+
+// ─── Regression: MSE, L1, Huber ─────────────────────────────────────────
+
+/// Mean squared error: (x - y)^2 per element, reduced.
+///
+/// Example:
+///   var x: Vec<f64> = Vec::new();
+///   x.push(1.0); x.push(3.0);
+///   var y: Vec<f64> = Vec::new();
+///   y.push(0.0); y.push(1.0);
+///   assert(loss_scalar(loss_mse(x, y, LOSS_MEAN)) == 2.5);
+///   assert(loss_mse_backward(x, y, LOSS_MEAN, loss_one()).get(1) == 2.0);
+pub fn loss_mse(x: Vec<f64>, y: Vec<f64>, red: i64) -> Vec<f64> {
+    lo_same_len(x, y, "mse");
+    lo_check_red(red, false);
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val d: f64 = x.get(i) - y.get(i);
+        v.push(d * d);
+        i = i + 1;
+    }
+    return lo_reduce(v, red, x.len() as f64);
+}
+
+/// The gradient of the mean squared error with respect to x: 2 (x - y),
+/// times the upstream gradient.
+pub fn loss_mse_backward(x: Vec<f64>, y: Vec<f64>, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_same_len(x, y, "mse");
+    lo_check_red(red, false);
+    lo_check_g(g, red, x.len());
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(2.0 * (x.get(i) - y.get(i)) * lo_up(g, red, x.len() as f64, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Absolute error (L1): |x - y| per element, reduced.
+pub fn loss_l1(x: Vec<f64>, y: Vec<f64>, red: i64) -> Vec<f64> {
+    lo_same_len(x, y, "l1");
+    lo_check_red(red, false);
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        v.push(lo_abs(x.get(i) - y.get(i)));
+        i = i + 1;
+    }
+    return lo_reduce(v, red, x.len() as f64);
+}
+
+/// The gradient of the absolute error: sign(x - y) (0 where x == y, as
+/// PyTorch), times the upstream gradient.
+pub fn loss_l1_backward(x: Vec<f64>, y: Vec<f64>, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_same_len(x, y, "l1");
+    lo_check_red(red, false);
+    lo_check_g(g, red, x.len());
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(lo_sign(x.get(i) - y.get(i)) * lo_up(g, red, x.len() as f64, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Huber loss with threshold `delta` (PyTorch's default is 1.0): with
+/// d = x - y, 0.5 d^2 where |d| < delta, else delta (|d| - 0.5 delta).
+pub fn loss_huber(x: Vec<f64>, y: Vec<f64>, delta: f64, red: i64) -> Vec<f64> {
+    lo_same_len(x, y, "huber");
+    lo_check_red(red, false);
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val d: f64 = x.get(i) - y.get(i);
+        val a: f64 = lo_abs(d);
+        if a < delta {
+            v.push(0.5 * d * d);
+        } else {
+            v.push(delta * (a - 0.5 * delta));
+        }
+        i = i + 1;
+    }
+    return lo_reduce(v, red, x.len() as f64);
+}
+
+/// The gradient of the Huber loss: d where |d| < delta, else delta
+/// sign(d), times the upstream gradient.
+pub fn loss_huber_backward(x: Vec<f64>, y: Vec<f64>, delta: f64, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_same_len(x, y, "huber");
+    lo_check_red(red, false);
+    lo_check_g(g, red, x.len());
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val d: f64 = x.get(i) - y.get(i);
+        var dd: f64 = d;
+        if d > delta {
+            dd = delta;
+        }
+        if d < 0.0 - delta {
+            dd = 0.0 - delta;
+        }
+        out.push(dd * lo_up(g, red, x.len() as f64, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Binary cross-entropy from logits ───────────────────────────────────
+
+// The pos_weight of element i: 1 when there is none, else
+// pos_weight[i % its length] (it runs along the last axis).
+fn lo_pos_weight(pw: Vec<f64>, i: i64) -> f64 {
+    if pw.len() == 0 {
+        return 1.0;
+    }
+    return pw.get(i % pw.len());
+}
+
+/// Binary cross-entropy from logits x with targets y in [0, 1]:
+/// (1 - y) x + l (log(1 + e^-|x|) + max(-x, 0)), l = 1 + (pos_weight - 1) y,
+/// per element, reduced. `pos_weight` is empty (no weight) or one weight
+/// per entry of the last axis (it repeats every pos_weight.len() elements),
+/// as PyTorch's pos_weight. Stable for logits of any size.
+pub fn loss_bce_logits(x: Vec<f64>, y: Vec<f64>, pos_weight: Vec<f64>, red: i64) -> Vec<f64> {
+    lo_same_len(x, y, "bce_logits");
+    lo_check_red(red, false);
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val xv: f64 = x.get(i);
+        val yv: f64 = y.get(i);
+        val l: f64 = 1.0 + (lo_pos_weight(pos_weight, i) - 1.0) * yv;
+        var negpart: f64 = 0.0;
+        if xv < 0.0 {
+            negpart = 0.0 - xv;
+        }
+        // -log(sigmoid(x)) = log(1 + e^-|x|) + max(-x, 0)
+        val nls: f64 = act_log1p1(math_exp(0.0 - lo_abs(xv))) + negpart;
+        v.push((1.0 - yv) * xv + l * nls);
+        i = i + 1;
+    }
+    return lo_reduce(v, red, x.len() as f64);
+}
+
+/// The gradient of binary cross-entropy from logits with respect to x:
+/// (1 - y) - l sigmoid(-x), which is sigmoid(x) - y without pos_weight,
+/// times the upstream gradient.
+pub fn loss_bce_logits_backward(x: Vec<f64>, y: Vec<f64>, pos_weight: Vec<f64>, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_same_len(x, y, "bce_logits");
+    lo_check_red(red, false);
+    lo_check_g(g, red, x.len());
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val xv: f64 = x.get(i);
+        val yv: f64 = y.get(i);
+        val l: f64 = 1.0 + (lo_pos_weight(pos_weight, i) - 1.0) * yv;
+        val d: f64 = (1.0 - yv) - l * act_sigmoid1(0.0 - xv);
+        out.push(d * lo_up(g, red, x.len() as f64, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Cross-entropy ──────────────────────────────────────────────────────
+
+// N, C and the product of the trailing axes D of a (N, C, d1, ...) shape.
+fn lo_ncd(x: Vec<f64>, shape: Vec<i64>) -> Vec<i64> {
+    if shape.len() < 2 {
+        panic("losses: a classification loss needs a shape (N, C) or (N, C, d1, ...)");
+    }
+    var d: i64 = 1;
+    var i: i64 = 2;
+    while i < shape.len() {
+        d = d * shape.get(i);
+        i = i + 1;
+    }
+    if shape.get(0) * shape.get(1) * d != x.len() {
+        panic("losses: " + int_to_str(x.len()) + " values do not fill the shape");
+    }
+    var out: Vec<i64> = Vec::new();
+    out.push(shape.get(0));
+    out.push(shape.get(1));
+    out.push(d);
+    return out;
+}
+
+// log_softmax of logits along axis 1 of (N, C, D).
+fn lo_log_softmax(x: Vec<f64>, shape: Vec<i64>) -> Vec<f64> {
+    return act_log_softmax(x, shape, 1);
+}
+
+/// Categorical cross-entropy from logits with class-probability targets
+/// (PyTorch's cross_entropy with a float target of the input's shape):
+/// -sum_c y_c log_softmax(x)_c at each position (n, d1, ...), reduced; the
+/// mean divides by the number of positions. Stable by log-sum-exp.
+pub fn loss_cross_entropy(x: Vec<f64>, shape: Vec<i64>, y: Vec<f64>, red: i64) -> Vec<f64> {
+    lo_same_len(x, y, "cross_entropy");
+    lo_check_red(red, false);
+    val ncd: Vec<i64> = lo_ncd(x, shape);
+    val n: i64 = ncd.get(0);
+    val c: i64 = ncd.get(1);
+    val d: i64 = ncd.get(2);
+    val ls: Vec<f64> = lo_log_softmax(x, shape);
+    var v: Vec<f64> = Vec::new();
+    var p: i64 = 0;
+    while p < n * d {
+        val base: i64 = (p / d) * c * d + p % d;
+        var s: f64 = 0.0;
+        var k: i64 = 0;
+        while k < c {
+            s = s - y.get(base + k * d) * ls.get(base + k * d);
+            k = k + 1;
+        }
+        v.push(s);
+        p = p + 1;
+    }
+    return lo_reduce(v, red, (n * d) as f64);
+}
+
+/// The gradient of cross-entropy from logits (probability targets) with
+/// respect to the logits: softmax(x)_c sum(y) - y_c at each position, times
+/// the upstream gradient.
+pub fn loss_cross_entropy_backward(x: Vec<f64>, shape: Vec<i64>, y: Vec<f64>, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_same_len(x, y, "cross_entropy");
+    lo_check_red(red, false);
+    val ncd: Vec<i64> = lo_ncd(x, shape);
+    val n: i64 = ncd.get(0);
+    val c: i64 = ncd.get(1);
+    val d: i64 = ncd.get(2);
+    lo_check_g(g, red, n * d);
+    val sm: Vec<f64> = act_softmax(x, shape, 1);
+    var out: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var p: i64 = 0;
+    while p < n * d {
+        val base: i64 = (p / d) * c * d + p % d;
+        val up: f64 = lo_up(g, red, (n * d) as f64, p);
+        var ys: f64 = 0.0;
+        var k: i64 = 0;
+        while k < c {
+            ys = ys + y.get(base + k * d);
+            k = k + 1;
+        }
+        k = 0;
+        while k < c {
+            val at: i64 = base + k * d;
+            out.set(at, (sm.get(at) * ys - y.get(at)) * up);
+            k = k + 1;
+        }
+        p = p + 1;
+    }
+    return out;
+}
+
+/// Categorical cross-entropy from probabilities p (already normalized,
+/// each > 0) with class-probability targets y: -sum_c y_c log(p_c) at each
+/// position, reduced; the mean divides by the number of positions. Nothing
+/// is clipped: a p of 0 with a y > 0 gives +inf.
+pub fn loss_cross_entropy_probs(p: Vec<f64>, shape: Vec<i64>, y: Vec<f64>, red: i64) -> Vec<f64> {
+    lo_same_len(p, y, "cross_entropy_probs");
+    lo_check_red(red, false);
+    val ncd: Vec<i64> = lo_ncd(p, shape);
+    val n: i64 = ncd.get(0);
+    val c: i64 = ncd.get(1);
+    val d: i64 = ncd.get(2);
+    var v: Vec<f64> = Vec::new();
+    var q: i64 = 0;
+    while q < n * d {
+        val base: i64 = (q / d) * c * d + q % d;
+        var s: f64 = 0.0;
+        var k: i64 = 0;
+        while k < c {
+            val yv: f64 = y.get(base + k * d);
+            if yv != 0.0 {
+                s = s - yv * math_log(p.get(base + k * d));
+            }
+            k = k + 1;
+        }
+        v.push(s);
+        q = q + 1;
+    }
+    return lo_reduce(v, red, (n * d) as f64);
+}
+
+/// The gradient of cross-entropy from probabilities with respect to p:
+/// -y_c / p_c, times the upstream gradient.
+pub fn loss_cross_entropy_probs_backward(p: Vec<f64>, shape: Vec<i64>, y: Vec<f64>, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_same_len(p, y, "cross_entropy_probs");
+    lo_check_red(red, false);
+    val ncd: Vec<i64> = lo_ncd(p, shape);
+    val n: i64 = ncd.get(0);
+    val c: i64 = ncd.get(1);
+    val d: i64 = ncd.get(2);
+    lo_check_g(g, red, n * d);
+    var out: Vec<f64> = Vec::filled(p.len(), 0.0);
+    var q: i64 = 0;
+    while q < n * d {
+        val base: i64 = (q / d) * c * d + q % d;
+        val up: f64 = lo_up(g, red, (n * d) as f64, q);
+        var k: i64 = 0;
+        while k < c {
+            val at: i64 = base + k * d;
+            out.set(at, (0.0 - y.get(at) / p.get(at)) * up);
+            k = k + 1;
+        }
+        q = q + 1;
+    }
+    return out;
+}
+
+// The weight of class t: 1 when there are no class weights.
+fn lo_class_weight(w: Vec<f64>, t: i64) -> f64 {
+    if w.len() == 0 {
+        return 1.0;
+    }
+    return w.get(t);
+}
+
+// The total weight of the counted targets (the divisor of the mean).
+fn lo_sparse_total(targets: Vec<i64>, w: Vec<f64>, ignore_index: i64) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < targets.len() {
+        val t: i64 = targets.get(i);
+        if t != ignore_index {
+            s = s + lo_class_weight(w, t);
+        }
+        i = i + 1;
+    }
+    return s;
+}
+
+fn lo_sparse_check(x: Vec<f64>, shape: Vec<i64>, targets: Vec<i64>, w: Vec<f64>, ignore_index: i64) -> Vec<i64> {
+    val ncd: Vec<i64> = lo_ncd(x, shape);
+    if targets.len() != ncd.get(0) * ncd.get(2) {
+        panic("losses: sparse cross-entropy needs one target per position (N * d1 * ...)");
+    }
+    if w.len() != 0 && w.len() != ncd.get(1) {
+        panic("losses: sparse cross-entropy needs no class weights or one per class");
+    }
+    var i: i64 = 0;
+    while i < targets.len() {
+        val t: i64 = targets.get(i);
+        if t != ignore_index && (t < 0 || t >= ncd.get(1)) {
+            panic("losses: target " + int_to_str(t) + " is not a class");
+        }
+        i = i + 1;
+    }
+    return ncd;
+}
+
+/// Sparse categorical cross-entropy from logits with class-index targets
+/// (PyTorch's cross_entropy with integer targets): -w[t] log_softmax(x)_t
+/// at each position, 0 where t == ignore_index. `w` is empty (no class
+/// weights) or one weight per class. The mean divides by the sum of w[t]
+/// over the positions not ignored, as PyTorch. Stable by log-sum-exp.
+pub fn loss_sparse_cross_entropy(x: Vec<f64>, shape: Vec<i64>, targets: Vec<i64>, w: Vec<f64>, ignore_index: i64, red: i64) -> Vec<f64> {
+    lo_check_red(red, false);
+    val ncd: Vec<i64> = lo_sparse_check(x, shape, targets, w, ignore_index);
+    val c: i64 = ncd.get(1);
+    val d: i64 = ncd.get(2);
+    val ls: Vec<f64> = lo_log_softmax(x, shape);
+    var v: Vec<f64> = Vec::new();
+    var p: i64 = 0;
+    while p < targets.len() {
+        val t: i64 = targets.get(p);
+        if t == ignore_index {
+            v.push(0.0);
+        } else {
+            val base: i64 = (p / d) * c * d + p % d;
+            v.push(0.0 - lo_class_weight(w, t) * ls.get(base + t * d));
+        }
+        p = p + 1;
+    }
+    return lo_reduce(v, red, lo_sparse_total(targets, w, ignore_index));
+}
+
+/// The gradient of sparse cross-entropy with respect to the logits:
+/// w[t] (softmax(x)_c - [c == t]) at each position not ignored, 0 at the
+/// others, times the upstream gradient.
+pub fn loss_sparse_cross_entropy_backward(x: Vec<f64>, shape: Vec<i64>, targets: Vec<i64>, w: Vec<f64>, ignore_index: i64, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_check_red(red, false);
+    val ncd: Vec<i64> = lo_sparse_check(x, shape, targets, w, ignore_index);
+    val c: i64 = ncd.get(1);
+    val d: i64 = ncd.get(2);
+    lo_check_g(g, red, targets.len());
+    val total: f64 = lo_sparse_total(targets, w, ignore_index);
+    val sm: Vec<f64> = act_softmax(x, shape, 1);
+    var out: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var p: i64 = 0;
+    while p < targets.len() {
+        val t: i64 = targets.get(p);
+        if t != ignore_index {
+            val base: i64 = (p / d) * c * d + p % d;
+            val f: f64 = lo_class_weight(w, t) * lo_up(g, red, total, p);
+            var k: i64 = 0;
+            while k < c {
+                val at: i64 = base + k * d;
+                var s: f64 = sm.get(at);
+                if k == t {
+                    s = s - 1.0;
+                }
+                out.set(at, s * f);
+                k = k + 1;
+            }
+        }
+        p = p + 1;
+    }
+    return out;
+}
+
+// ─── KL divergence ──────────────────────────────────────────────────────
+
+fn lo_kl_count(n: i64, red: i64, batch: i64) -> f64 {
+    if red == LOSS_BATCHMEAN {
+        return batch as f64;
+    }
+    return n as f64;
+}
+
+/// KL divergence (PyTorch's kl_div): `input` holds log-probabilities;
+/// `target` probabilities (log_target false: target (log target - input),
+/// 0 where target is 0) or log-probabilities (log_target true:
+/// e^target (target - input)), per element, reduced. LOSS_MEAN is the mean
+/// over every element; LOSS_BATCHMEAN divides the sum by `batch` (the size
+/// of axis 0), the mathematically right KL per sample.
+pub fn loss_kl_div(input: Vec<f64>, target: Vec<f64>, batch: i64, log_target: bool, red: i64) -> Vec<f64> {
+    lo_same_len(input, target, "kl_div");
+    lo_check_red(red, true);
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < input.len() {
+        val t: f64 = target.get(i);
+        if log_target {
+            v.push(math_exp(t) * (t - input.get(i)));
+        } else if t > 0.0 {
+            v.push(t * (math_log(t) - input.get(i)));
+        } else if t == 0.0 {
+            v.push(0.0);
+        } else {
+            v.push(t * (math_log(t) - input.get(i)));
+        }
+        i = i + 1;
+    }
+    var red2: i64 = red;
+    if red == LOSS_BATCHMEAN {
+        red2 = LOSS_MEAN;
+    }
+    return lo_reduce(v, red2, lo_kl_count(input.len(), red, batch));
+}
+
+/// The gradient of KL divergence with respect to `input`: -target (or
+/// -e^target with log_target), times the upstream gradient.
+pub fn loss_kl_div_backward(input: Vec<f64>, target: Vec<f64>, batch: i64, log_target: bool, red: i64, g: Vec<f64>) -> Vec<f64> {
+    lo_same_len(input, target, "kl_div");
+    lo_check_red(red, true);
+    lo_check_g(g, red, input.len());
+    var red2: i64 = red;
+    if red == LOSS_BATCHMEAN {
+        red2 = LOSS_MEAN;
+    }
+    val count: f64 = lo_kl_count(input.len(), red, batch);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < input.len() {
+        var t: f64 = target.get(i);
+        if log_target {
+            t = math_exp(t);
+        }
+        out.push((0.0 - t) * lo_up(g, red2, count, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Cosine embedding ───────────────────────────────────────────────────
+
+// For row r of (N, D): the dot product and the squared norms plus 1e-12
+// (PyTorch's EPSILON), as [dot, m1, m2].
+fn lo_cos_parts(x1: Vec<f64>, x2: Vec<f64>, r: i64, d: i64) -> Vec<f64> {
+    var dot: f64 = 0.0;
+    var m1: f64 = 0.0;
+    var m2: f64 = 0.0;
+    var k: i64 = 0;
+    while k < d {
+        val a: f64 = x1.get(r * d + k);
+        val b: f64 = x2.get(r * d + k);
+        dot = dot + a * b;
+        m1 = m1 + a * a;
+        m2 = m2 + b * b;
+        k = k + 1;
+    }
+    var out: Vec<f64> = Vec::new();
+    out.push(dot);
+    out.push(m1 + 0.000000000001);
+    out.push(m2 + 0.000000000001);
+    return out;
+}
+
+fn lo_cos_check(x1: Vec<f64>, x2: Vec<f64>, y: Vec<i64>) -> i64 {
+    lo_same_len(x1, x2, "cosine_embedding");
+    if y.len() == 0 || x1.len() % y.len() != 0 {
+        panic("losses: cosine embedding needs inputs (N, D) and N targets");
+    }
+    var i: i64 = 0;
+    while i < y.len() {
+        if y.get(i) != 1 && y.get(i) != -1 {
+            panic("losses: a cosine embedding target is 1 or -1");
+        }
+        i = i + 1;
+    }
+    return x1.len() / y.len();
+}
+
+/// Cosine embedding loss of rows x1, x2 of (N, D) with targets y of 1 or
+/// -1: 1 - cos where y = 1, max(0, cos - margin) where y = -1, per row,
+/// reduced; cos = x1.x2 / sqrt((|x1|^2 + 1e-12)(|x2|^2 + 1e-12)) as PyTorch.
+pub fn loss_cosine_embedding(x1: Vec<f64>, x2: Vec<f64>, y: Vec<i64>, margin: f64, red: i64) -> Vec<f64> {
+    lo_check_red(red, false);
+    val d: i64 = lo_cos_check(x1, x2, y);
+    var v: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < y.len() {
+        val pt: Vec<f64> = lo_cos_parts(x1, x2, r, d);
+        val cos: f64 = pt.get(0) / math_sqrt(pt.get(1) * pt.get(2));
+        if y.get(r) == 1 {
+            v.push(1.0 - cos);
+        } else if cos - margin > 0.0 {
+            v.push(cos - margin);
+        } else {
+            v.push(0.0);
+        }
+        r = r + 1;
+    }
+    return lo_reduce(v, red, y.len() as f64);
+}
+
+/// The gradients of the cosine embedding loss with respect to x1 (`a`) and
+/// x2 (`b`).
+pub fn loss_cosine_embedding_backward(x1: Vec<f64>, x2: Vec<f64>, y: Vec<i64>, margin: f64, red: i64, g: Vec<f64>) -> LossGrads {
+    lo_check_red(red, false);
+    val d: i64 = lo_cos_check(x1, x2, y);
+    lo_check_g(g, red, y.len());
+    var g1: Vec<f64> = Vec::filled(x1.len(), 0.0);
+    var g2: Vec<f64> = Vec::filled(x2.len(), 0.0);
+    var r: i64 = 0;
+    while r < y.len() {
+        val pt: Vec<f64> = lo_cos_parts(x1, x2, r, d);
+        val den: f64 = math_sqrt(pt.get(1) * pt.get(2));
+        val cos: f64 = pt.get(0) / den;
+        var f: f64 = 0.0;
+        if y.get(r) == 1 {
+            f = -1.0;
+        } else if cos - margin >= 0.0 {
+            f = 1.0;
+        }
+        f = f * lo_up(g, red, y.len() as f64, r);
+        var k: i64 = 0;
+        while k < d {
+            val at: i64 = r * d + k;
+            val a: f64 = x1.get(at);
+            val b: f64 = x2.get(at);
+            // d cos / d x1 = x2 / den - cos x1 / m1 (and the same for x2)
+            g1.set(at, f * (b / den - cos * a / pt.get(1)));
+            g2.set(at, f * (a / den - cos * b / pt.get(2)));
+            k = k + 1;
+        }
+        r = r + 1;
+    }
+    return LossGrads {
+        a: g1, b: g2, c: Vec::new()
+    };
+}
+
+// ─── Triplet margin ─────────────────────────────────────────────────────
+
+// || u_r - v_r + eps ||_p for row r of (N, D) (PyTorch's pairwise_distance).
+fn lo_pdist(u: Vec<f64>, v: Vec<f64>, r: i64, d: i64, p: f64, eps: f64) -> f64 {
+    var s: f64 = 0.0;
+    var k: i64 = 0;
+    while k < d {
+        val e: f64 = lo_abs(u.get(r * d + k) - v.get(r * d + k) + eps);
+        if p == 2.0 {
+            s = s + e * e;
+        } else if p == 1.0 {
+            s = s + e;
+        } else {
+            s = s + math_pow(e, p);
+        }
+        k = k + 1;
+    }
+    if p == 2.0 {
+        return math_sqrt(s);
+    }
+    if p == 1.0 {
+        return s;
+    }
+    return math_pow(s, 1.0 / p);
+}
+
+// Adds f * d||u_r - v_r + eps||_p / du_r to gu and its negative to gv.
+fn lo_pdist_grad(u: Vec<f64>, v: Vec<f64>, r: i64, d: i64, p: f64, eps: f64, f: f64, gu: &mut Vec<f64>, gv: &mut Vec<f64>) {
+    val dist: f64 = lo_pdist(u, v, r, d, p, eps);
+    var k: i64 = 0;
+    while k < d {
+        val at: i64 = r * d + k;
+        val e: f64 = u.get(at) - v.get(at) + eps;
+        var dd: f64 = 0.0;
+        if dist > 0.0 {
+            if p == 2.0 {
+                dd = e / dist;
+            } else if p == 1.0 {
+                dd = lo_sign(e);
+            } else {
+                dd = lo_sign(e) * math_pow(lo_abs(e) / dist, p - 1.0);
+            }
+        }
+        gu.set(at, gu.get(at) + f * dd);
+        gv.set(at, gv.get(at) - f * dd);
+        k = k + 1;
+    }
+}
+
+fn lo_triplet_check(a: Vec<f64>, pos: Vec<f64>, neg: Vec<f64>, n: i64) -> i64 {
+    lo_same_len(a, pos, "triplet_margin");
+    lo_same_len(a, neg, "triplet_margin");
+    if n <= 0 || a.len() % n != 0 {
+        panic("losses: triplet margin needs inputs (N, D)");
+    }
+    return a.len() / n;
+}
+
+/// Triplet margin loss of anchors, positives and negatives, rows of (N, D):
+/// max(margin + d(a, p) - d(a, n), 0) per row, reduced, with d the
+/// p-norm distance ||u - v + eps||_p (PyTorch's defaults: margin 1, p 2,
+/// eps 1e-6). With `swap`, d(a, n) is min(d(a, n), d(p, n)).
+pub fn loss_triplet_margin(a: Vec<f64>, pos: Vec<f64>, neg: Vec<f64>, n: i64, margin: f64, p: f64, eps: f64, swap: bool, red: i64) -> Vec<f64> {
+    lo_check_red(red, false);
+    val d: i64 = lo_triplet_check(a, pos, neg, n);
+    var v: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < n {
+        val dp: f64 = lo_pdist(a, pos, r, d, p, eps);
+        var dn: f64 = lo_pdist(a, neg, r, d, p, eps);
+        if swap {
+            val ds: f64 = lo_pdist(pos, neg, r, d, p, eps);
+            if ds < dn {
+                dn = ds;
+            }
+        }
+        val l: f64 = margin + dp - dn;
+        if l > 0.0 {
+            v.push(l);
+        } else {
+            v.push(0.0);
+        }
+        r = r + 1;
+    }
+    return lo_reduce(v, red, n as f64);
+}
+
+/// The gradients of the triplet margin loss with respect to the anchors
+/// (`a`), the positives (`b`) and the negatives (`c`).
+pub fn loss_triplet_margin_backward(a: Vec<f64>, pos: Vec<f64>, neg: Vec<f64>, n: i64, margin: f64, p: f64, eps: f64, swap: bool, red: i64, g: Vec<f64>) -> LossGrads {
+    lo_check_red(red, false);
+    val d: i64 = lo_triplet_check(a, pos, neg, n);
+    lo_check_g(g, red, n);
+    var ga: Vec<f64> = Vec::filled(a.len(), 0.0);
+    var gp: Vec<f64> = Vec::filled(a.len(), 0.0);
+    var gn: Vec<f64> = Vec::filled(a.len(), 0.0);
+    var r: i64 = 0;
+    while r < n {
+        val dp: f64 = lo_pdist(a, pos, r, d, p, eps);
+        var dn: f64 = lo_pdist(a, neg, r, d, p, eps);
+        var swapped: bool = false;
+        if swap {
+            val ds: f64 = lo_pdist(pos, neg, r, d, p, eps);
+            if ds < dn {
+                dn = ds;
+                swapped = true;
+            }
+        }
+        if margin + dp - dn >= 0.0 {
+            val f: f64 = lo_up(g, red, n as f64, r);
+            lo_pdist_grad(a, pos, r, d, p, eps, f, &mut ga, &mut gp);
+            if swapped {
+                lo_pdist_grad(pos, neg, r, d, p, eps, 0.0 - f, &mut gp, &mut gn);
+            } else {
+                lo_pdist_grad(a, neg, r, d, p, eps, 0.0 - f, &mut ga, &mut gn);
+            }
+        }
+        r = r + 1;
+    }
+    return LossGrads {
+        a: ga, b: gp, c: gn
+    };
+}

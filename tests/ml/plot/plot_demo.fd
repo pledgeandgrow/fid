@@ -1,0 +1,350 @@
+// tests/ml/plot/plot_demo.fd — the plots of stdlib/plot.fd (aiml-roadmap
+// AI55), written as SVG and PNG for tests/ml/plot/check.sh to look at.
+//
+//   plot_demo <dir>      writes <dir>/<plot>.svg, .png and .ppm (the raster
+//                        the PNG encodes, as a binary PPM) for line,
+//                        scatter, bar, histogram, heatmap, confusion, image
+//                        and loss, plus <dir>/index.html showing the SVGs,
+//                        and prints one line per plot.
+//
+// The data is computed here (no file input): a damped sine, a noisy line
+// from a fixed linear congruential generator, a bar chart, a histogram of
+// 2000 pseudo-normal values, an 8x8 attention map (softmax rows), a 4x4
+// confusion matrix, a 28x28 grayscale and a 16x16 RGB image, and the loss
+// curve of a small logistic regression trained here by gradient descent,
+// logged as lines of JSON and read back with plot_loss_jsonl.
+
+use args;
+use plot;
+
+struct Lcg {
+    s: i64,
+}
+
+@wrapping
+fn lcg_next(g: &mut Lcg) -> f64 {
+    g.s = g.s * 6364136223846793005 + 1442695040888963407;
+    val top: i64 = (g.s >> 11) & 0x1FFFFFFFFFFFFF;
+    return (top as f64) / 9007199254740992.0;
+}
+
+fn sin_approx(x: f64) -> f64 {
+    // reduce to [-pi, pi], then a Taylor series
+    var t: f64 = x;
+    val two_pi: f64 = 6.283185307179586;
+    while t > 3.141592653589793 {
+        t = t - two_pi;
+    }
+    while t < -3.141592653589793 {
+        t = t + two_pi;
+    }
+    var term: f64 = t;
+    var sum: f64 = 0.0;
+    var k: i64 = 1;
+    while k < 20 {
+        sum = sum + term;
+        term = 0.0 - term * t * t / (((2 * k) * (2 * k + 1)) as f64);
+        k = k + 1;
+    }
+    return sum;
+}
+
+fn exp_approx(x: f64) -> f64 {
+    // e^x = (e^(x/64))^64
+    val y: f64 = x / 64.0;
+    var term: f64 = 1.0;
+    var sum: f64 = 0.0;
+    var k: i64 = 1;
+    while k < 20 {
+        sum = sum + term;
+        term = term * y / (k as f64);
+        k = k + 1;
+    }
+    var i: i64 = 0;
+    while i < 6 {
+        sum = sum * sum;
+        i = i + 1;
+    }
+    return sum;
+}
+
+fn ln_approx(x: f64) -> f64 {
+    // Newton on exp
+    var y: f64 = 0.0;
+    var m: f64 = x;
+    while m > 2.0 {
+        m = m / 2.718281828459045;
+        y = y + 1.0;
+    }
+    while m < 0.5 {
+        m = m * 2.718281828459045;
+        y = y - 1.0;
+    }
+    var z: f64 = m - 1.0;
+    var i: i64 = 0;
+    while i < 30 {
+        z = z - 1.0 + m / exp_approx(z);
+        i = i + 1;
+    }
+    return y + z;
+}
+
+fn save(dir: str, name: str, s: &PlotScene) -> str {
+    val svg: str = plot_svg(s);
+    p_file_write(dir + "/" + name + ".svg", svg);
+    val px: Vec<i64> = plot_raster(s);
+    p_file_write_vec(dir + "/" + name + ".png", plot_png_pixels(px, s.w, s.h, 6));
+    // the raster as a binary PPM (P6), for the check to compare the PNG with
+    var ppm: Vec<i64> = str_bytes("P6\n" + int_to_str(s.w) + " " + int_to_str(s.h) + "\n255\n");
+    var i: i64 = 0;
+    while i < px.len() {
+        val c: i64 = px.get(i);
+        ppm.push((c >> 16) & 255);
+        ppm.push((c >> 8) & 255);
+        ppm.push(c & 255);
+        i = i + 1;
+    }
+    p_file_write_vec(dir + "/" + name + ".ppm", ppm);
+    println(name + " " + int_to_str(s.w) + "x" + int_to_str(s.h) + " items " + int_to_str(plot_items(s)) + " svg " + int_to_str(str_len(svg)) + " bytes");
+    return "<h3>" + name + "</h3>\n<img src=\"" + name + ".svg\"> <img src=\"" + name + ".png\">\n";
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    var dir: str = ".";
+    if av.len() > 1 {
+        dir = av.get(1);
+    }
+    var g: Lcg = Lcg {
+        s: 42
+    };
+    var html: str = "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>stdlib/plot.fd</title></head><body>\n";
+
+    // line: a damped sine
+    var xs: Vec<f64> = Vec::new();
+    var ys: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 200 {
+        val x: f64 = (i as f64) / 20.0;
+        xs.push(x);
+        ys.push(exp_approx(0.0 - x / 4.0) * sin_approx(2.0 * x));
+        i = i + 1;
+    }
+    var o: PlotOpts = plot_opts("Damped sine");
+    o.x_label = "t";
+    o.y_label = "exp(-t/4) sin(2t)";
+    html = html + save(dir, "line", &plot_line_scene(xs, ys, o));
+
+    // scatter: y = 2x + 1 + noise
+    var sx: Vec<f64> = Vec::new();
+    var sy: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 120 {
+        val x: f64 = lcg_next(&mut g) * 10.0;
+        sx.push(x);
+        sy.push(2.0 * x + 1.0 + (lcg_next(&mut g) - 0.5) * 6.0);
+        i = i + 1;
+    }
+    o = plot_opts("Scatter: y = 2x + 1 + noise");
+    o.x_label = "x";
+    o.y_label = "y";
+    o.color = PLOT_RED;
+    html = html + save(dir, "scatter", &plot_scatter_scene(sx, sy, o));
+
+    // bar
+    var bv: Vec<f64> = Vec::new();
+    var bl: Vec<str> = Vec::new();
+    bv.push(3.2);
+    bl.push("run");
+    bv.push(1.1);
+    bl.push("ccompile");
+    bv.push(0.9);
+    bl.push("emit");
+    bv.push(-0.4);
+    bl.push("delta");
+    o = plot_opts("Bars");
+    o.y_label = "value";
+    html = html + save(dir, "bar", &plot_bar_scene(bv, bl, o));
+
+    // histogram of a sum of 12 uniforms minus 6 (about N(0, 1))
+    var hd: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 2000 {
+        var t: f64 = 0.0;
+        var k: i64 = 0;
+        while k < 12 {
+            t = t + lcg_next(&mut g);
+            k = k + 1;
+        }
+        hd.push(t - 6.0);
+        i = i + 1;
+    }
+    o = plot_opts("Histogram of 2000 values, 30 bins");
+    o.x_label = "value";
+    o.y_label = "count";
+    o.color = PLOT_GREEN;
+    html = html + save(dir, "histogram", &plot_histogram(hd, 30, o));
+
+    // heatmap: an 8x8 causal attention map (softmax of each row)
+    var att: Vec<f64> = Vec::new();
+    var labels: Vec<str> = Vec::new();
+    var r: i64 = 0;
+    while r < 8 {
+        labels.push("t" + int_to_str(r));
+        var row: Vec<f64> = Vec::new();
+        var sum: f64 = 0.0;
+        var c: i64 = 0;
+        while c < 8 {
+            var e: f64 = 0.0;
+            if c <= r {
+                e = exp_approx(0.0 - ((r - c) as f64) * 0.7 + lcg_next(&mut g));
+            }
+            row.push(e);
+            sum = sum + e;
+            c = c + 1;
+        }
+        c = 0;
+        while c < 8 {
+            att.push(row.get(c) / sum);
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    o = plot_opts("Attention (causal, 8 tokens)");
+    html = html + save(dir, "heatmap", &plot_heatmap(att, 8, 8, labels, labels, o));
+
+    // confusion matrix, annotated
+    var cm: Vec<f64> = Vec::new();
+    cm.push(50.0);
+    cm.push(2.0);
+    cm.push(0.0);
+    cm.push(1.0);
+    cm.push(3.0);
+    cm.push(45.0);
+    cm.push(4.0);
+    cm.push(0.0);
+    cm.push(0.0);
+    cm.push(6.0);
+    cm.push(40.0);
+    cm.push(2.0);
+    cm.push(1.0);
+    cm.push(0.0);
+    cm.push(3.0);
+    cm.push(48.0);
+    var cl: Vec<str> = Vec::new();
+    cl.push("cat");
+    cl.push("dog");
+    cl.push("fox");
+    cl.push("owl");
+    o = plot_opts("Confusion matrix");
+    o.annotate = true;
+    o.w = 480;
+    html = html + save(dir, "confusion", &plot_heatmap(cm, 4, 4, cl, cl, o));
+
+    // image: a 28x28 gray digit-like ring, and a 16x16 RGB gradient
+    var img: Vec<f64> = Vec::new();
+    var y: i64 = 0;
+    while y < 28 {
+        var x: i64 = 0;
+        while x < 28 {
+            val dx: f64 = (x as f64) - 13.5;
+            val dy: f64 = (y as f64) - 13.5;
+            val d2: f64 = dx * dx + dy * dy;
+            var v: f64 = 0.0;
+            if d2 > 36.0 && d2 < 100.0 {
+                v = 1.0;
+            } else if d2 >= 100.0 && d2 < 130.0 {
+                v = 0.5;
+            }
+            img.push(v);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    o = plot_opts("Image 28x28 (gray)");
+    o.w = 320;
+    o.h = 340;
+    html = html + save(dir, "image", &plot_image(img, 28, 28, 1, o));
+    var rgb: Vec<f64> = Vec::new();
+    y = 0;
+    while y < 16 {
+        var x: i64 = 0;
+        while x < 16 {
+            rgb.push((x as f64) / 15.0);
+            rgb.push((y as f64) / 15.0);
+            rgb.push(0.5);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    o = plot_opts("Image 16x16 (RGB)");
+    o.w = 320;
+    o.h = 340;
+    html = html + save(dir, "image_rgb", &plot_image(rgb, 16, 16, 3, o));
+
+    // loss curve: logistic regression on two blobs, 300 steps of gradient
+    // descent, the log as lines of JSON
+    var fx: Vec<f64> = Vec::new();
+    var fy: Vec<f64> = Vec::new();
+    var lab: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 200 {
+        val cls: i64 = i % 2;
+        val m: f64 = (cls as f64) * 1.5 - 0.75;
+        fx.push(m + (lcg_next(&mut g) - 0.5) * 2.5);
+        fy.push(m + (lcg_next(&mut g) - 0.5) * 2.5);
+        lab.push(cls as f64);
+        i = i + 1;
+    }
+    var w0: f64 = 0.0;
+    var w1: f64 = 0.0;
+    var b: f64 = 0.0;
+    var log: str = "";
+    var step: i64 = 0;
+    while step <= 300 {
+        var loss: f64 = 0.0;
+        var vloss: f64 = 0.0;
+        var g0: f64 = 0.0;
+        var g1: f64 = 0.0;
+        var gb: f64 = 0.0;
+        var n: i64 = 0;
+        var nv: i64 = 0;
+        i = 0;
+        while i < 200 {
+            val z: f64 = w0 * fx.get(i) + w1 * fy.get(i) + b;
+            val p: f64 = 1.0 / (1.0 + exp_approx(0.0 - z));
+            val t: f64 = lab.get(i);
+            val l: f64 = 0.0 - (t * ln_approx(p + 1.0e-12) + (1.0 - t) * ln_approx(1.0 - p + 1.0e-12));
+            if i < 160 {
+                loss = loss + l;
+                g0 = g0 + (p - t) * fx.get(i);
+                g1 = g1 + (p - t) * fy.get(i);
+                gb = gb + (p - t);
+                n = n + 1;
+            } else {
+                vloss = vloss + l;
+                nv = nv + 1;
+            }
+            i = i + 1;
+        }
+        log = log + "{\"step\": " + int_to_str(step) + ", \"loss\": " + float_to_str(loss / (n as f64)) + "}\n";
+        if step % 25 == 0 {
+            log = log + "{\"step\": " + int_to_str(step) + ", \"val_loss\": " + float_to_str(vloss / (nv as f64)) + "}\n";
+        }
+        w0 = w0 - 0.05 * g0 / (n as f64);
+        w1 = w1 - 0.05 * g1 / (n as f64);
+        b = b - 0.05 * gb / (n as f64);
+        step = step + 5;
+    }
+    p_file_write(dir + "/loss.jsonl", log);
+    o = plot_opts("Loss: logistic regression, 300 steps");
+    html = html + save(dir, "loss", &plot_loss_jsonl(log, "step", "loss", "val_loss", o));
+    o.log_y = true;
+    o.title = "Loss (log scale)";
+    html = html + save(dir, "loss_log", &plot_loss_jsonl(log, "step", "loss", "val_loss", o));
+
+    html = html + "</body></html>\n";
+    p_file_write(dir + "/index.html", html);
+    println("wrote " + dir + "/index.html");
+    return 0;
+}

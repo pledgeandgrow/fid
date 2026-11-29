@@ -1,0 +1,102 @@
+// AI62: secrets in a model, the accepted side. The weights of the model
+// are a @secret field, the prompt of a request is a @secret field and the
+// user is a @sensitive one. Tokenizing, the forward pass and the logits
+// are secret (@secret functions); the request handler passes them on
+// without seeing them; the response writer is the one audited release
+// (@declassify): what it returns is public, so the server prints the
+// response and the request id, never the prompt, the user or a weight.
+// `fid audit --strict` passes on it (tests/tooling/ai62-secret-model-check.sh).
+// Expected output:
+// response 7: token 2
+// response 8: token 1
+// served 2 requests
+struct Model {
+    @secret w: Vec<f64>,
+    vocab: i64,
+}
+
+struct Request {
+    id: i64,
+    @secret prompt: str,
+    @sensitive user: str,
+}
+
+struct Response {
+    id: i64,
+    text: str,
+}
+
+@secret
+fn load_weights(vocab: i64) -> Vec<f64> {
+    var w: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < vocab * 256 {
+        w.push((((i * 7919) % 97) as f64) / 97.0);
+        i = i + 1;
+    }
+    return w;
+}
+
+@secret
+fn tokenize(req: &Request) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val b: Vec<i64> = str_bytes(req.prompt);
+    var i: i64 = 0;
+    while i < b.len() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The logits of the next token: secret (they come from the weights and
+/// the prompt).
+@secret
+fn forward(m: &Model, tokens: &Vec<i64>) -> Vec<f64> {
+    var logits: Vec<f64> = Vec::new();
+    var v: i64 = 0;
+    while v < m.vocab {
+        var s: f64 = 0.0;
+        var t: i64 = 0;
+        while t < tokens.len() {
+            s = s + m.w.get(v * 256 + tokens.get(t));
+            t = t + 1;
+        }
+        logits.push(s);
+        v = v + 1;
+    }
+    return logits;
+}
+
+/// The response writer: the audited release of what the model computed
+/// from the prompt.
+@declassify
+fn write_response(id: i64, @secret logits: Vec<f64>) -> Response {
+    var best: i64 = 0;
+    var i: i64 = 1;
+    while i < logits.len() {
+        if logits.get(i) > logits.get(best) {
+            best = i;
+        }
+        i = i + 1;
+    }
+    return Response { id: id, text: "token " + int_to_str(best) };
+}
+
+fn handle(m: &Model, req: Request) -> Response {
+    val toks: Vec<i64> = tokenize(&req);
+    val logits: Vec<f64> = forward(m, &toks);
+    return write_response(req.id, logits);
+}
+
+fn main() {
+    val m: Model = Model { w: load_weights(4), vocab: 4 };
+    var served: i64 = 0;
+    val r1: Response = handle(&m, Request { id: 7, prompt: "hello", user: "alice@example.com" });
+    println("response " + int_to_str(r1.id) + ": " + r1.text);
+    served = served + 1;
+    val r2: Response = handle(&m, Request { id: 8, prompt: "the weather", user: "bob@example.com" });
+    println("response " + int_to_str(r2.id) + ": " + r2.text);
+    served = served + 1;
+    println("served " + int_to_str(served) + " requests");
+}

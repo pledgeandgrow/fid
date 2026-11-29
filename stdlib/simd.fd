@@ -186,3 +186,483 @@ pub fn simd_lanes_xor_i64(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
     }
     return r;
 }
+
+// ---------------------------------------------------------------------------
+// f32 lanes (aiml-roadmap AI16): F32x4 (128 bits: SSE, NEON, SIMD128) and
+// F32x8 (256 bits: AVX2). A lane value is a struct of f32 fields; loads and
+// stores move 4 or 8 consecutive elements of a Vec<f32>. add, sub, mul and
+// div are IEEE binary32 operations, each lane rounded once to nearest, ties
+// to even, as the scalar `+ - * /` on f32 are: a lane function gives the bits
+// of the scalar loop over the same elements (f32_scalar_loop below is that
+// loop, kept for tests). min and max are IEEE 754-2019 minimum and maximum:
+// a NaN operand gives a NaN (the first NaN operand, as it is), and -0.0 is
+// below +0.0.
+//
+// The fused multiply-add f32_fma(a, b, c) is a * b + c rounded ONCE to f32.
+// The machine layer has a fused multiply-add only as the runtime primitive
+// `nat_fma` (compiler/nat_ir.fd: vfmadd213sd on x86-64, fmadd on AArch64,
+// fmadd.d on RISC-V; f64 only, and FMA3 on x86-64), and the IR has no
+// instruction for it, so a Fides program cannot reach it. f32_fma is written
+// in Fides arithmetic that every backend computes the same way: the product
+// of two f32 is exact in f64 (24 + 24 bits < 53), the sum with c is taken in
+// f64 with its exact rounding error (TwoSum), and the one case where rounding
+// that f64 sum to f32 would round twice (the sum lies exactly halfway between
+// two f32 and the error is not zero) is decided by the error's sign. The
+// result is the correctly rounded a*b+c on run, ccompile and emit alike
+// (tests/ml/test_simd_f32.fd checks it against an exact-rational oracle).
+//
+// Speed: these are plain loops over struct fields today. Whether the native
+// vectorizer turns them into vector instructions is not promised here (it
+// recognizes simd_lanes_* over Vec<f64> and Vec<i64> only, ng_simd_call).
+// ---------------------------------------------------------------------------
+
+/// Four f32 lanes.
+pub struct F32x4 {
+    pub l0: f32,
+    pub l1: f32,
+    pub l2: f32,
+    pub l3: f32,
+}
+
+/// Eight f32 lanes: `lo` holds lanes 0..3, `hi` lanes 4..7.
+pub struct F32x8 {
+    pub lo: F32x4,
+    pub hi: F32x4,
+}
+
+/// IEEE 754-2019 minimum of two f32: a NaN operand gives that NaN, -0.0 is
+/// below +0.0.
+///
+/// Example:
+///   assert((f32_min(1.0 as f32, 2.0 as f32) as f64) == 1.0);
+pub fn f32_min(a: f32, b: f32) -> f32 {
+    if a != a {
+        return a;
+    }
+    if b != b {
+        return b;
+    }
+    if a < b {
+        return a;
+    }
+    if b < a {
+        return b;
+    }
+    // equal: two zeros of either sign, or the same number
+    if (f32_bits(a) & 0x80000000) != 0 {
+        return a;
+    }
+    return b;
+}
+
+/// IEEE 754-2019 maximum of two f32: a NaN operand gives that NaN, +0.0 is
+/// above -0.0.
+///
+/// Example:
+///   assert((f32_max(1.0 as f32, 2.0 as f32) as f64) == 2.0);
+pub fn f32_max(a: f32, b: f32) -> f32 {
+    if a != a {
+        return a;
+    }
+    if b != b {
+        return b;
+    }
+    if a > b {
+        return a;
+    }
+    if b > a {
+        return b;
+    }
+    if (f32_bits(a) & 0x80000000) == 0 {
+        return a;
+    }
+    return b;
+}
+
+// The bits of an f32 and the f32 of some bits, through the f64 the f32
+// widens to exactly (p_f64_to_bits works on every backend; the f32 builtins
+// do not: p_f32_to_bits is missing from `fid run`, and p_f32_from_bits
+// returns the wrong value on ccompile and emit, Nov 28).
+@wrapping
+pub fn f32_bits(x: f32) -> i64 {
+    val b: i64 = p_f64_to_bits(x as f64);
+    val sign: i64 = (b >> 63) & 1;
+    val e: i64 = (b >> 52) & 0x7FF;
+    val m: i64 = b & 0xFFFFFFFFFFFFF;
+    if e == 0x7FF {
+        if m == 0 {
+            return (sign << 31) | 0x7F800000;
+        }
+        return (sign << 31) | 0x7F800000 | (m >> 29) | 0x400000;
+    }
+    if e == 0 {
+        return sign << 31;
+    }
+    val ex: i64 = e - 1023;
+    if ex >= -126 {
+        return (sign << 31) | ((ex + 127) << 23) | (m >> 29);
+    }
+    // a subnormal f32: the value is mant * 2^-149
+    return (sign << 31) | ((m | 0x10000000000000) >> (-97 - ex));
+}
+
+/// The f32 whose bits are the low 32 bits of `b`.
+@wrapping
+pub fn f32_from_bits(b: i64) -> f32 {
+    val sign: i64 = (b >> 31) & 1;
+    val e: i64 = (b >> 23) & 0xFF;
+    val m: i64 = b & 0x7FFFFF;
+    if e == 0xFF {
+        return p_f64_from_bits((sign << 63) | (0x7FF << 52) | (m << 29)) as f32;
+    }
+    if e == 0 {
+        // m * 2^-149, exact in f64
+        val v: f64 = (m as f64) * p_f64_from_bits((1023 - 149) << 52);
+        if sign == 1 {
+            return (0.0 - v) as f32;
+        }
+        return v as f32;
+    }
+    return p_f64_from_bits((sign << 63) | ((e - 127 + 1023) << 52) | (m << 29)) as f32;
+}
+
+// The f32 next to x towards +inf (up) or -inf (not up); x finite.
+fn f32_step(x: f32, up: bool) -> f32 {
+    if x == (0.0 as f32) {
+        if up {
+            return f32_from_bits(1);
+        }
+        return f32_from_bits(0x80000001);
+    }
+    val b: i64 = f32_bits(x);
+    if (x > (0.0 as f32)) == up {
+        return f32_from_bits(b + 1);
+    }
+    return f32_from_bits(b - 1);
+}
+
+/// a * b + c rounded once to f32 (IEEE 754 fusedMultiplyAdd, round to
+/// nearest, ties to even), the same bits on every backend (see above).
+///
+/// Example:
+///   val e: f32 = f32_from_bits(0x39800000);
+///   val one: f32 = 1.0 as f32;
+///   assert(f32_bits(f32_fma(one + e, one - e, 0.0 - one)) == f32_bits(0.0 - e * e));
+pub fn f32_fma(a: f32, b: f32, c: f32) -> f32 {
+    val p: f64 = (a as f64) * (b as f64);
+    val z: f64 = c as f64;
+    val s: f64 = p + z;
+    if s != s || s - s != 0.0 {
+        // NaN, or an infinity (an infinite operand: the sum is exact)
+        return s as f32;
+    }
+    // TwoSum: s + err == p + z exactly
+    val bb: f64 = s - p;
+    val err: f64 = (p - (s - bb)) + (z - bb);
+    val f: f32 = s as f32;
+    if err == 0.0 {
+        return f;
+    }
+    val fd: f64 = f as f64;
+    if fd == s {
+        // s is an f32 and err is far below half its ulp
+        return f;
+    }
+    if fd - fd != 0.0 {
+        // rounded to an infinity: only a sum exactly on the overflow
+        // threshold 2^128 - 2^103 with an error towards zero stays finite
+        val t: f64 = 340282356779733661637539395458142568448.0;
+        if s == t && err < 0.0 {
+            return f32_from_bits(0x7F7FFFFF);
+        }
+        if s == 0.0 - t && err > 0.0 {
+            return f32_from_bits(0xFF7FFFFF);
+        }
+        return f;
+    }
+    // the f32 on the other side of s
+    val g: f32 = f32_step(f, s > fd);
+    val gd: f64 = g as f64;
+    if s != (fd + gd) * 0.5 {
+        // not a tie: rounding s once is rounding p + z once
+        return f;
+    }
+    // a tie only because s was rounded: the exact sum is on err's side
+    if (err > 0.0) == (gd > fd) {
+        return g;
+    }
+    return f;
+}
+
+/// Four lanes of x.
+pub fn f32x4_splat(x: f32) -> F32x4 {
+    return F32x4 { l0: x, l1: x, l2: x, l3: x };
+}
+
+/// Lanes from four values.
+pub fn f32x4_new(a: f32, b: f32, c: f32, d: f32) -> F32x4 {
+    return F32x4 { l0: a, l1: b, l2: c, l3: d };
+}
+
+/// Lane i (0..3); another i panics.
+pub fn f32x4_lane(x: F32x4, i: i64) -> f32 {
+    if i == 0 {
+        return x.l0;
+    }
+    if i == 1 {
+        return x.l1;
+    }
+    if i == 2 {
+        return x.l2;
+    }
+    if i != 3 {
+        panic("f32x4_lane: lane " + int_to_str(i) + " of 4");
+    }
+    return x.l3;
+}
+
+/// v[at..at+4] as lanes (out of bounds panics).
+pub fn f32x4_load(v: Vec<f32>, at: i64) -> F32x4 {
+    return F32x4 { l0: v.get(at), l1: v.get(at + 1), l2: v.get(at + 2), l3: v.get(at + 3) };
+}
+
+/// Write the lanes to v[at..at+4] (out of bounds panics).
+pub fn f32x4_store(v: &mut Vec<f32>, at: i64, x: F32x4) {
+    v.set(at, x.l0);
+    v.set(at + 1, x.l1);
+    v.set(at + 2, x.l2);
+    v.set(at + 3, x.l3);
+}
+
+pub fn f32x4_add(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 { l0: a.l0 + b.l0, l1: a.l1 + b.l1, l2: a.l2 + b.l2, l3: a.l3 + b.l3 };
+}
+
+pub fn f32x4_sub(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 { l0: a.l0 - b.l0, l1: a.l1 - b.l1, l2: a.l2 - b.l2, l3: a.l3 - b.l3 };
+}
+
+pub fn f32x4_mul(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 { l0: a.l0 * b.l0, l1: a.l1 * b.l1, l2: a.l2 * b.l2, l3: a.l3 * b.l3 };
+}
+
+pub fn f32x4_div(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 { l0: a.l0 / b.l0, l1: a.l1 / b.l1, l2: a.l2 / b.l2, l3: a.l3 / b.l3 };
+}
+
+pub fn f32x4_min(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 { l0: f32_min(a.l0, b.l0), l1: f32_min(a.l1, b.l1), l2: f32_min(a.l2, b.l2), l3: f32_min(a.l3, b.l3) };
+}
+
+pub fn f32x4_max(a: F32x4, b: F32x4) -> F32x4 {
+    return F32x4 { l0: f32_max(a.l0, b.l0), l1: f32_max(a.l1, b.l1), l2: f32_max(a.l2, b.l2), l3: f32_max(a.l3, b.l3) };
+}
+
+/// a * b + c per lane, each rounded once (f32_fma).
+pub fn f32x4_fma(a: F32x4, b: F32x4, c: F32x4) -> F32x4 {
+    return F32x4 { l0: f32_fma(a.l0, b.l0, c.l0), l1: f32_fma(a.l1, b.l1, c.l1), l2: f32_fma(a.l2, b.l2, c.l2), l3: f32_fma(a.l3, b.l3, c.l3) };
+}
+
+/// The lanes added in order, lane 0 first (one f32 rounding per add).
+pub fn f32x4_sum(a: F32x4) -> f32 {
+    return ((a.l0 + a.l1) + a.l2) + a.l3;
+}
+
+/// Eight lanes of x.
+pub fn f32x8_splat(x: f32) -> F32x8 {
+    return F32x8 { lo: f32x4_splat(x), hi: f32x4_splat(x) };
+}
+
+/// Lane i (0..7); another i panics.
+pub fn f32x8_lane(x: F32x8, i: i64) -> f32 {
+    if i >= 4 {
+        return f32x4_lane(x.hi, i - 4);
+    }
+    return f32x4_lane(x.lo, i);
+}
+
+/// v[at..at+8] as lanes (out of bounds panics).
+pub fn f32x8_load(v: Vec<f32>, at: i64) -> F32x8 {
+    return F32x8 { lo: f32x4_load(v, at), hi: f32x4_load(v, at + 4) };
+}
+
+/// Write the lanes to v[at..at+8] (out of bounds panics).
+pub fn f32x8_store(v: &mut Vec<f32>, at: i64, x: F32x8) {
+    f32x4_store(v, at, x.lo);
+    f32x4_store(v, at + 4, x.hi);
+}
+
+pub fn f32x8_add(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 { lo: f32x4_add(a.lo, b.lo), hi: f32x4_add(a.hi, b.hi) };
+}
+
+pub fn f32x8_sub(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 { lo: f32x4_sub(a.lo, b.lo), hi: f32x4_sub(a.hi, b.hi) };
+}
+
+pub fn f32x8_mul(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 { lo: f32x4_mul(a.lo, b.lo), hi: f32x4_mul(a.hi, b.hi) };
+}
+
+pub fn f32x8_div(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 { lo: f32x4_div(a.lo, b.lo), hi: f32x4_div(a.hi, b.hi) };
+}
+
+pub fn f32x8_min(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 { lo: f32x4_min(a.lo, b.lo), hi: f32x4_min(a.hi, b.hi) };
+}
+
+pub fn f32x8_max(a: F32x8, b: F32x8) -> F32x8 {
+    return F32x8 { lo: f32x4_max(a.lo, b.lo), hi: f32x4_max(a.hi, b.hi) };
+}
+
+/// a * b + c per lane, each rounded once (f32_fma).
+pub fn f32x8_fma(a: F32x8, b: F32x8, c: F32x8) -> F32x8 {
+    return F32x8 { lo: f32x4_fma(a.lo, b.lo, c.lo), hi: f32x4_fma(a.hi, b.hi, c.hi) };
+}
+
+// The operation `op` (0 add, 1 sub, 2 mul, 3 div, 4 min, 5 max) on lanes.
+fn f32x8_op(op: i64, a: F32x8, b: F32x8) -> F32x8 {
+    if op == 0 {
+        return f32x8_add(a, b);
+    }
+    if op == 1 {
+        return f32x8_sub(a, b);
+    }
+    if op == 2 {
+        return f32x8_mul(a, b);
+    }
+    if op == 3 {
+        return f32x8_div(a, b);
+    }
+    if op == 4 {
+        return f32x8_min(a, b);
+    }
+    return f32x8_max(a, b);
+}
+
+fn f32x4_op(op: i64, a: F32x4, b: F32x4) -> F32x4 {
+    if op == 0 {
+        return f32x4_add(a, b);
+    }
+    if op == 1 {
+        return f32x4_sub(a, b);
+    }
+    if op == 2 {
+        return f32x4_mul(a, b);
+    }
+    if op == 3 {
+        return f32x4_div(a, b);
+    }
+    if op == 4 {
+        return f32x4_min(a, b);
+    }
+    return f32x4_max(a, b);
+}
+
+fn f32_op(op: i64, a: f32, b: f32) -> f32 {
+    if op == 0 {
+        return a + b;
+    }
+    if op == 1 {
+        return a - b;
+    }
+    if op == 2 {
+        return a * b;
+    }
+    if op == 3 {
+        return a / b;
+    }
+    if op == 4 {
+        return f32_min(a, b);
+    }
+    return f32_max(a, b);
+}
+
+// n zeros
+fn f32_zeros(n: i64) -> Vec<f32> {
+    var r: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        r.push(0.0 as f32);
+        i = i + 1;
+    }
+    return r;
+}
+
+// Elementwise over a's length: 8 lanes a step, then 4, then one at a time.
+fn f32_lanes(op: i64, a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    val n: i64 = a.len();
+    var r: Vec<f32> = f32_zeros(n);
+    var i: i64 = 0;
+    while i + 8 <= n {
+        f32x8_store(&mut r, i, f32x8_op(op, f32x8_load(a, i), f32x8_load(b, i)));
+        i = i + 8;
+    }
+    if i + 4 <= n {
+        f32x4_store(&mut r, i, f32x4_op(op, f32x4_load(a, i), f32x4_load(b, i)));
+        i = i + 4;
+    }
+    while i < n {
+        r.set(i, f32_op(op, a.get(i), b.get(i)));
+        i = i + 1;
+    }
+    return r;
+}
+
+/// Elementwise over Vec<f32> through the lanes (b at least as long as a).
+pub fn f32_add(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    return f32_lanes(0, a, b);
+}
+
+pub fn f32_sub(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    return f32_lanes(1, a, b);
+}
+
+pub fn f32_mul(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    return f32_lanes(2, a, b);
+}
+
+pub fn f32_div(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    return f32_lanes(3, a, b);
+}
+
+pub fn f32_vmin(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    return f32_lanes(4, a, b);
+}
+
+pub fn f32_vmax(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    return f32_lanes(5, a, b);
+}
+
+/// a[i] * b[i] + c[i], each rounded once, through the lanes.
+pub fn f32_vfma(a: Vec<f32>, b: Vec<f32>, c: Vec<f32>) -> Vec<f32> {
+    val n: i64 = a.len();
+    var r: Vec<f32> = f32_zeros(n);
+    var i: i64 = 0;
+    while i + 8 <= n {
+        f32x8_store(&mut r, i, f32x8_fma(f32x8_load(a, i), f32x8_load(b, i), f32x8_load(c, i)));
+        i = i + 8;
+    }
+    if i + 4 <= n {
+        f32x4_store(&mut r, i, f32x4_fma(f32x4_load(a, i), f32x4_load(b, i), f32x4_load(c, i)));
+        i = i + 4;
+    }
+    while i < n {
+        r.set(i, f32_fma(a.get(i), b.get(i), c.get(i)));
+        i = i + 1;
+    }
+    return r;
+}
+
+/// The scalar loop the lane functions are checked against: `op` 0 add,
+/// 1 sub, 2 mul, 3 div, 4 min, 5 max, one element at a time.
+pub fn f32_scalar_loop(op: i64, a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    var r: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        r.push(f32_op(op, a.get(i), b.get(i)));
+        i = i + 1;
+    }
+    return r;
+}

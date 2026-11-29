@@ -1,0 +1,127 @@
+// AI73: 200 points of each schedule of stdlib/lr_schedule.fd against
+// torch.optim.lr_scheduler within 1e-12 (tests/ml/oracle/lr_schedule.json).
+// Point 0 is the rate when the schedule is built, point k the rate after k
+// steps (ReduceLROnPlateau: after its k-th step with the case's metric).
+use ml_oracle;
+use json;
+use math;
+use lr_schedule;
+
+fn fget(d: &JsonDoc, c: i64, key: str) -> f64 {
+    return mlo_f64_of(d, jd_get(d, c, key));
+}
+
+fn iget(d: &JsonDoc, c: i64, key: str) -> i64 {
+    return mlo_int_of(d, jd_get(d, c, key));
+}
+
+fn check_point(r: &mut MlReport, id: str, k: i64, got: f64, want: &Vec<i64>, tol: &MlTol, worst: &mut f64) {
+    val w: f64 = p_f64_from_bits(want.get(k));
+    val diff: f64 = math_fabs(got - w);
+    if diff > *worst {
+        *worst = diff;
+    }
+    // the id is built only for a mismatch (string building is slow on
+    // `fid run`)
+    if mlo_f64_ok(got, w, tol) {
+        mlo_ok(r);
+    } else {
+        mlo_check_f64(r, id + "[" + int_to_str(k) + "]", got, w, tol);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("lr_schedule");
+    val d: JsonDoc = mlo_load("lr_schedule");
+    val n: i64 = mlo_int_of(&d, jd_get(&d, jd_root(&d), "points"));
+    val cases: Vec<i64> = mlo_cases(&d);
+    var worst: f64 = 0.0;
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val tol: MlTol = mlo_tol(&d, c);
+        val kind: str = mlo_str_of(&d, jd_get(&d, c, "kind"));
+        val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "lr"));
+        var k: i64 = 0;
+        if str_equal(kind, "step") {
+            var s: StepLr = step_lr_new(fget(&d, c, "base_lr"), iget(&d, c, "step_size"), fget(&d, c, "gamma"));
+            while k < n {
+                if k > 0 {
+                    step_lr_step(&mut s);
+                }
+                check_point(&mut r, id, k, s.lr, &want, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "exp") {
+            var s2: ExponentialLr = exp_lr_new(fget(&d, c, "base_lr"), fget(&d, c, "gamma"));
+            while k < n {
+                if k > 0 {
+                    exp_lr_step(&mut s2);
+                }
+                check_point(&mut r, id, k, s2.lr, &want, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "cosine") {
+            var s3: CosineLr = cosine_lr_new(fget(&d, c, "base_lr"), iget(&d, c, "t_max"), fget(&d, c, "eta_min"));
+            while k < n {
+                if k > 0 {
+                    cosine_lr_step(&mut s3);
+                }
+                check_point(&mut r, id, k, s3.lr, &want, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "restarts") {
+            var s4: CosineRestartsLr = cosine_restarts_new(fget(&d, c, "base_lr"), iget(&d, c, "t_0"), iget(&d, c, "t_mult"), fget(&d, c, "eta_min"));
+            while k < n {
+                if k > 0 {
+                    cosine_restarts_step(&mut s4);
+                }
+                check_point(&mut r, id, k, s4.lr, &want, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "linear") {
+            var s5: LinearLr = linear_lr_new(fget(&d, c, "base_lr"), fget(&d, c, "start_factor"), fget(&d, c, "end_factor"), iget(&d, c, "total_iters"));
+            while k < n {
+                if k > 0 {
+                    linear_lr_step(&mut s5);
+                }
+                check_point(&mut r, id, k, s5.lr, &want, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "warmup_decay") {
+            var s6: WarmupDecayLr = warmup_decay_new(fget(&d, c, "base_lr"), fget(&d, c, "start_factor"), iget(&d, c, "warmup_iters"), fget(&d, c, "end_factor"), iget(&d, c, "decay_iters"));
+            while k < n {
+                if k > 0 {
+                    warmup_decay_step(&mut s6);
+                }
+                check_point(&mut r, id, k, s6.lr, &want, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "one_cycle") {
+            val wm: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "momentum"));
+            var s7: OneCycleLr = one_cycle_new(fget(&d, c, "max_lr"), iget(&d, c, "total_steps"), fget(&d, c, "pct_start"), iget(&d, c, "anneal_cos") != 0, fget(&d, c, "div_factor"), fget(&d, c, "final_div_factor"), iget(&d, c, "three_phase") != 0, fget(&d, c, "base_momentum"), fget(&d, c, "max_momentum"));
+            while k < n {
+                if k > 0 {
+                    one_cycle_step(&mut s7);
+                }
+                check_point(&mut r, id, k, s7.lr, &want, &tol, &mut worst);
+                check_point(&mut r, id + "/momentum", k, s7.momentum, &wm, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "plateau") {
+            val metrics: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "metrics"));
+            var s8: PlateauLr = plateau_new(fget(&d, c, "base_lr"), iget(&d, c, "mode_max") != 0, fget(&d, c, "factor"), iget(&d, c, "patience"), fget(&d, c, "threshold"), iget(&d, c, "threshold_abs") != 0, iget(&d, c, "cooldown"), fget(&d, c, "min_lr"), fget(&d, c, "eps"));
+            while k < n {
+                plateau_step(&mut s8, p_f64_from_bits(metrics.get(k)));
+                check_point(&mut r, id, k, s8.lr, &want, &tol, &mut worst);
+                k = k + 1;
+            }
+        } else {
+            mlo_bad(&mut r, id, "kind " + kind, "a known kind");
+        }
+        ci = ci + 1;
+    }
+    println("largest |fides - torch| = " + mlo_show(worst));
+    return mlo_finish(&r);
+}

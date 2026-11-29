@@ -1,0 +1,450 @@
+// EV13: verified byte images (stdlib/bytes_image.fd). A scene (strings,
+// floats, a bool, an enum with payloads, a Vec of nodes, parent links
+// between nodes) is written in one buffer and read back equal. Then the
+// image is attacked: bytes changed with the checksum made right again
+// (bi_reseal, as an attacker would; every 11th byte, so the interpreter
+// runs it in time), shorter bodies, and
+// one hand-made image per check (wrong magic, damage, a huge length, a bad
+// variant, a forward link, a bool of 2, invalid UTF-8, a huge sequence,
+// trailing bytes). The decoder gives an error or a scene that is valid
+// (every variant in range, every link backward, every string UTF-8):
+// never a bad value.
+// Expected output:
+// round trip: 3 nodes, equal
+// mutations: 29 tried, 0 bad values
+// truncations: 11 tried, 11 refused
+// byte image: wrong magic (not an FDBI image)
+// byte image: the body's checksum differs (damaged or altered)
+// byte image: at byte 33: a str of 4611686018427387904 bytes, 1 are left
+// byte image: at byte 82: variant 7 of an enum of 3
+// byte image: at byte 116: a link to node 3, but only 1 nodes come before it
+// byte image: at byte 52: a bool is 2, not 0 or 1
+// byte image: at byte 41: a str that is not valid UTF-8
+// byte image: at byte 62: a sequence of 5000 elements of at least 20 bytes, 18 bytes are left
+// byte image: 9 bytes left over after the last item
+// byte image: at byte 32: tag i64 where a str was expected
+// file: round trip equal
+use bytes_image;
+
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+struct Node {
+    name: str,
+    shape: Shape,
+    parent: i64,
+    tags: Vec<str>,
+}
+
+struct Scene {
+    title: str,
+    scale: f64,
+    visible: bool,
+    nodes: Vec<Node>,
+}
+
+fn scene_to_bytes(s: &Scene) -> Vec<i64> {
+    var w: BiWriter = bi_writer();
+    bi_put_str(&mut w, s.title);
+    bi_put_f64(&mut w, s.scale);
+    bi_put_bool(&mut w, s.visible);
+    bi_put_len(&mut w, s.nodes.len());
+    var i: i64 = 0;
+    while i < s.nodes.len() {
+        val n: Node = s.nodes.get(i);
+        bi_put_node(&mut w);
+        bi_put_str(&mut w, n.name);
+        match n.shape {
+            Shape::Circle(r) => {
+                bi_put_variant(&mut w, 0, 3);
+                bi_put_f64(&mut w, r);
+            }
+            Shape::Rect(a, b) => {
+                bi_put_variant(&mut w, 1, 3);
+                bi_put_f64(&mut w, a);
+                bi_put_f64(&mut w, b);
+            }
+            Shape::Empty => {
+                bi_put_variant(&mut w, 2, 3);
+            }
+        }
+        if n.parent < 0 {
+            bi_put_variant(&mut w, 0, 2);
+        } else {
+            bi_put_variant(&mut w, 1, 2);
+            bi_put_link(&mut w, n.parent);
+        }
+        bi_put_len(&mut w, n.tags.len());
+        var t: i64 = 0;
+        while t < n.tags.len() {
+            bi_put_str(&mut w, n.tags.get(t));
+            t = t + 1;
+        }
+        i = i + 1;
+    }
+    return bi_finish(&w, 0);
+}
+
+fn scene_from_bytes(b: Vec<i64>) -> Result<Scene, str> {
+    var r: BiReader = bi_empty();
+    match bi_open(b) {
+        Result::Ok(rr) => {
+            r = rr;
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+    val title: str = bi_get_str(&mut r, 1000);
+    val scale: f64 = bi_get_f64(&mut r);
+    val visible: bool = bi_get_bool(&mut r);
+    val count: i64 = bi_get_len(&mut r, 10000, 20);
+    var nodes: Vec<Node> = Vec::new();
+    var i: i64 = 0;
+    while i < count && bi_ok(&r) {
+        bi_get_node(&mut r);
+        val name: str = bi_get_str(&mut r, 1000);
+        var shape: Shape = Shape::Empty;
+        val v: i64 = bi_get_variant(&mut r, 3);
+        if v == 0 {
+            shape = Shape::Circle(bi_get_f64(&mut r));
+        } else if v == 1 {
+            val a: f64 = bi_get_f64(&mut r);
+            shape = Shape::Rect(a, bi_get_f64(&mut r));
+        }
+        var parent: i64 = -1;
+        if bi_get_variant(&mut r, 2) == 1 {
+            parent = bi_get_link(&mut r);
+        }
+        val nt: i64 = bi_get_len(&mut r, 100, 9);
+        var tags: Vec<str> = Vec::new();
+        var t: i64 = 0;
+        while t < nt && bi_ok(&r) {
+            tags.push(bi_get_str(&mut r, 1000));
+            t = t + 1;
+        }
+        nodes.push(Node { name: name, shape: shape, parent: parent, tags: tags });
+        i = i + 1;
+    }
+    match bi_done(&r) {
+        Result::Ok(_) => {
+            return Result::Ok(Scene { title: title, scale: scale, visible: visible, nodes: nodes });
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+    return Result::Err("unreachable");
+}
+
+fn bi_empty() -> BiReader {
+    return BiReader { bytes: Vec::new(), pos: 0, end: 0, err: "", nodes: 0, schema: 0 };
+}
+
+fn utf8_ok(s: str) -> bool {
+    val b: Vec<i64> = str_bytes(s);
+    return bi_utf8_ok(&b, 0, b.len());
+}
+
+/// What a decoded scene must be whatever the bytes were.
+fn scene_valid(s: &Scene) -> bool {
+    if !utf8_ok(s.title) {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < s.nodes.len() {
+        val n: Node = s.nodes.get(i);
+        if !utf8_ok(n.name) || n.parent < -1 || n.parent > i {
+            return false;
+        }
+        var t: i64 = 0;
+        while t < n.tags.len() {
+            if !utf8_ok(n.tags.get(t)) {
+                return false;
+            }
+            t = t + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn shape_eq(a: Shape, b: Shape) -> bool {
+    match a {
+        Shape::Circle(r) => {
+            match b {
+                Shape::Circle(r2) => {
+                    return r == r2;
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+        Shape::Rect(x, y) => {
+            match b {
+                Shape::Rect(x2, y2) => {
+                    return x == x2 && y == y2;
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+        Shape::Empty => {
+            match b {
+                Shape::Empty => {
+                    return true;
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+fn scene_eq(a: &Scene, b: &Scene) -> bool {
+    if a.title != b.title || a.scale != b.scale || a.visible != b.visible || a.nodes.len() != b.nodes.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.nodes.len() {
+        val x: Node = a.nodes.get(i);
+        val y: Node = b.nodes.get(i);
+        if x.name != y.name || x.parent != y.parent || !shape_eq(x.shape, y.shape) || x.tags.len() != y.tags.len() {
+            return false;
+        }
+        var t: i64 = 0;
+        while t < x.tags.len() {
+            if x.tags.get(t) != y.tags.get(t) {
+                return false;
+            }
+            t = t + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn sample() -> Scene {
+    var nodes: Vec<Node> = Vec::new();
+    var t0: Vec<str> = Vec::new();
+    t0.push("root");
+    nodes.push(Node { name: "world", shape: Shape::Empty, parent: -1, tags: t0 });
+    var t1: Vec<str> = Vec::new();
+    t1.push("round");
+    t1.push("caf\u{e9}");
+    nodes.push(Node { name: "ball", shape: Shape::Circle(0.5), parent: 0, tags: t1 });
+    var t2: Vec<str> = Vec::new();
+    nodes.push(Node { name: "box", shape: Shape::Rect(2.0, -3.25), parent: 1, tags: t2 });
+    return Scene { title: "demo", scale: 1.5, visible: true, nodes: nodes };
+}
+
+fn copy(b: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < b.len() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn show_err(b: Vec<i64>) {
+    match scene_from_bytes(b) {
+        Result::Ok(_) => {
+            println("accepted (wrong)");
+        }
+        Result::Err(e) => {
+            println(e);
+        }
+    }
+}
+
+/// A one-item image: the writer's body as it is.
+fn image_of(w: &BiWriter) -> Vec<i64> {
+    return bi_finish(w, 0);
+}
+
+fn main() {
+    val s: Scene = sample();
+    val img: Vec<i64> = scene_to_bytes(&s);
+    match scene_from_bytes(copy(&img)) {
+        Result::Ok(back) => {
+            if scene_eq(&s, &back) {
+                println("round trip: " + int_to_str(back.nodes.len()) + " nodes, equal");
+            } else {
+                println("round trip: DIFFERENT");
+            }
+        }
+        Result::Err(e) => {
+            println("round trip failed: " + e);
+        }
+    }
+    // every 11th byte of the body (bit 0 or bit 7 flipped, in turn), the
+    // checksum made right again
+    // EV13_FULL=1: every byte and every length (tests/tooling/ev13-hostile-check.sh)
+    var mstep: i64 = 11;
+    var tstep: i64 = 29;
+    match env_var("EV13_FULL") {
+        Option::Some(v) => {
+            if v == "1" {
+                mstep = 1;
+                tstep = 1;
+            }
+        }
+        Option::None => {
+        }
+    }
+    var tried: i64 = 0;
+    var bad: i64 = 0;
+    var p: i64 = 32;
+    while p < img.len() {
+        var m: Vec<i64> = copy(&img);
+        if (p / mstep) % 2 == 0 {
+            m.set(p, img.get(p) ^ 1);
+        } else {
+            m.set(p, img.get(p) ^ 128);
+        }
+        match scene_from_bytes(bi_reseal(m)) {
+            Result::Ok(got) => {
+                if !scene_valid(&got) {
+                    bad = bad + 1;
+                }
+            }
+            Result::Err(_) => {
+            }
+        }
+        tried = tried + 1;
+        p = p + mstep;
+    }
+    println("mutations: " + int_to_str(tried) + " tried, " + int_to_str(bad) + " bad values");
+    // a shorter body every 29 bytes, its length and checksum made right
+    var cut: i64 = 0;
+    var refused: i64 = 0;
+    var len: i64 = 32;
+    while len < img.len() {
+        var t: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < len {
+            t.push(img.get(i));
+            i = i + 1;
+        }
+        match scene_from_bytes(bi_reseal(t)) {
+            Result::Ok(_) => {
+            }
+            Result::Err(_) => {
+                refused = refused + 1;
+            }
+        }
+        cut = cut + 1;
+        len = len + tstep;
+    }
+    println("truncations: " + int_to_str(cut) + " tried, " + int_to_str(refused) + " refused");
+    // wrong magic
+    var m1: Vec<i64> = copy(&img);
+    m1.set(0, 88);
+    show_err(m1);
+    // damage, checksum not made right
+    var m2: Vec<i64> = copy(&img);
+    m2.set(40, m2.get(40) ^ 4);
+    show_err(m2);
+    // a title of 2^62 bytes
+    var w3: BiWriter = bi_writer();
+    w3.body.push(BI_STR);
+    var k3: i64 = 0;
+    while k3 < 7 {
+        w3.body.push(0);
+        k3 = k3 + 1;
+    }
+    w3.body.push(64);
+    w3.body.push(65);
+    show_err(image_of(&w3));
+    // variant 7 of 3 (a scene with one node: its shape)
+    var w4: BiWriter = bi_writer();
+    bi_put_str(&mut w4, "t");
+    bi_put_f64(&mut w4, 1.0);
+    bi_put_bool(&mut w4, true);
+    bi_put_len(&mut w4, 1);
+    bi_put_node(&mut w4);
+    bi_put_str(&mut w4, "n");
+    bi_put_variant(&mut w4, 7, 3);
+    show_err(bi_finish(&w4, 0));
+    // a link forward
+    var w5: BiWriter = bi_writer();
+    bi_put_str(&mut w5, "t");
+    bi_put_f64(&mut w5, 1.0);
+    bi_put_bool(&mut w5, true);
+    bi_put_len(&mut w5, 1);
+    bi_put_node(&mut w5);
+    bi_put_str(&mut w5, "n");
+    bi_put_variant(&mut w5, 2, 3);
+    bi_put_variant(&mut w5, 1, 2);
+    bi_put_link(&mut w5, 3);
+    bi_put_len(&mut w5, 0);
+    show_err(bi_finish(&w5, 0));
+    // a bool of 2
+    var w6: BiWriter = bi_writer();
+    bi_put_str(&mut w6, "t");
+    bi_put_f64(&mut w6, 1.0);
+    w6.body.push(BI_BOOL);
+    w6.body.push(2);
+    show_err(bi_finish(&w6, 0));
+    // a title that is not UTF-8 (a lone continuation byte)
+    var w7: BiWriter = bi_writer();
+    var bad7: Vec<i64> = Vec::new();
+    bad7.push(104);
+    bad7.push(128);
+    bi_put_bytes(&mut w7, bad7);
+    w7.body.set(0, BI_STR);
+    show_err(bi_finish(&w7, 0));
+    // 5000 nodes in 18 bytes
+    var w8: BiWriter = bi_writer();
+    bi_put_str(&mut w8, "t");
+    bi_put_f64(&mut w8, 1.0);
+    bi_put_bool(&mut w8, true);
+    bi_put_len(&mut w8, 5000);
+    var k8: i64 = 0;
+    while k8 < 18 {
+        w8.body.push(0);
+        k8 = k8 + 1;
+    }
+    show_err(bi_finish(&w8, 0));
+    // trailing bytes: a full scene, then one more item
+    var w9: Vec<i64> = copy(&img);
+    w9.push(BI_I64);
+    var k9: i64 = 0;
+    while k9 < 8 {
+        w9.push(0);
+        k9 = k9 + 1;
+    }
+    show_err(bi_reseal(w9));
+    // an i64 where the title belongs
+    var w10: BiWriter = bi_writer();
+    bi_put_i64(&mut w10, 5);
+    show_err(bi_finish(&w10, 0));
+    // one write to a file and back
+    val path: str = "test_ev13_bytes_image.tmp";
+    if bi_save(path, img) {
+        match scene_from_bytes(bi_load(path)) {
+            Result::Ok(back2) => {
+                if scene_eq(&s, &back2) {
+                    println("file: round trip equal");
+                } else {
+                    println("file: DIFFERENT");
+                }
+            }
+            Result::Err(e) => {
+                println("file: " + e);
+            }
+        }
+        p_file_delete(path);
+    } else {
+        println("file: cannot write");
+    }
+}

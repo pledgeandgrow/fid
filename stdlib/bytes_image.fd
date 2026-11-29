@@ -1,0 +1,745 @@
+// bytes_image: verified byte images (EV13) and durable schema versions
+// (EV27).
+//
+// A byte image is a value written as bytes in one buffer (`bi_finish`
+// gives the whole file: one write) and read back by a decoder that checks
+// every tag, every length and every link before anything it read becomes a
+// value: a hostile or damaged file gives an error, never a wrong value.
+//
+// The image is a header of 32 bytes and a body:
+//
+//   0   "FDBI"                magic
+//   4   1                     format version (one byte)
+//   5   0 0 0                 reserved, must be zero
+//   8   schema hash           u64, little-endian (0: no schema, EV27)
+//   16  body length           u64: exactly the bytes after the header
+//   24  body checksum         FNV-1a 64 of the body
+//
+// The body is a sequence of items, each a tag byte and its payload:
+//
+//   1 u8      one byte, 0..255
+//   2 i64     8 bytes, little-endian two's complement
+//   3 f64     8 bytes, the IEEE-754 bits
+//   4 bool    one byte, 0 or 1 (anything else is refused)
+//   5 str     u64 length, then that many bytes of valid UTF-8
+//   6 bytes   u64 length, then that many bytes
+//   7 len     u64: the number of elements of a sequence that follows
+//   8 variant u64 variant index, u64 variant count: an enum's case
+//   9 node    u64 node id: the start of a value other items may link to
+//   10 link   u64 node id: a reference to a node written before it
+//
+// The decoder refuses (bi_done gives the first refusal; later reads give
+// zeros and change nothing): a wrong magic, version or reserved byte; a
+// body length that is not the rest of the file; a checksum that differs; a
+// schema that is not the one asked for (nor a declared migration); a tag
+// that is not the one the decoder reads next; a length past the end of the
+// image, or past the caller's limit, or (for a sequence) more elements than
+// the bytes left could hold; invalid UTF-8; a bool that is not 0 or 1; a
+// variant index not below its count, or a count not the decoder's; a node
+// id out of order; a link to a node not begun yet (a link points back, at
+// most to the node it is in, never forward or outside); bytes left over after the
+// last item. A decoder therefore reads the value item by item with
+// `bi_get_*`, builds the value, and keeps it only when `bi_done` is Ok.
+//
+// Durable schemas (EV27): a struct's schema is its normalized description
+// (`schema_struct("Point", names, types)` from `comptime field_names(T)`
+// and `comptime field_types(T)`: the type name, then each field's name and
+// type in declaration order, without spaces), its hash `schema_hash`
+// (FNV-1a 64, never 0). `bi_finish(w, hash)` writes it; a reader made with
+// `bi_open_schema(bytes, set)` accepts only the set's current hash or one
+// of the older hashes the set declares a migration for (`schema_accept`),
+// and `r.schema` says which one the image has, so the decoder reads the old
+// layout and migrates explicitly. A file written by an old binary cannot be
+// read as if it had the new layout.
+
+module bytes_image;
+use core;
+use vec;
+use fs;
+
+pub const BI_U8: i64 = 1;
+pub const BI_I64: i64 = 2;
+pub const BI_F64: i64 = 3;
+pub const BI_BOOL: i64 = 4;
+pub const BI_STR: i64 = 5;
+pub const BI_BYTES: i64 = 6;
+pub const BI_LEN: i64 = 7;
+pub const BI_VARIANT: i64 = 8;
+pub const BI_NODE: i64 = 9;
+pub const BI_LINK: i64 = 10;
+pub const BI_HEADER: i64 = 32;
+
+/// The writer: the body so far and the number of nodes begun.
+pub struct BiWriter {
+    pub body: Vec<i64>,
+    pub nodes: i64,
+}
+
+/// The reader: the image, the position in it, the end of the body, the
+/// first refusal ("" while there is none), the nodes read so far, and the
+/// schema hash of the image.
+pub struct BiReader {
+    pub bytes: Vec<i64>,
+    pub pos: i64,
+    pub end: i64,
+    pub err: str,
+    pub nodes: i64,
+    pub schema: i64,
+}
+
+/// The schemas a reader accepts: `current` and each hash of `old`, the
+/// layouts the program still reads and migrates (`names` says which).
+pub struct SchemaSet {
+    pub current: i64,
+    pub old: Vec<i64>,
+    pub names: Vec<str>,
+}
+
+// --- Hashes ------------------------------------------------------------------
+
+@wrapping
+fn bi_fnv_step(h: i64, b: i64) -> i64 {
+    return (h ^ (b & 255)) * 1099511628211;
+}
+
+/// FNV-1a 64 of `bytes[from..to]`.
+pub fn bi_fnv(bytes: &Vec<i64>, from: i64, to: i64) -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = from;
+    while i < to {
+        h = bi_fnv_step(h, bytes.get(i));
+        i = i + 1;
+    }
+    return h;
+}
+
+/// The schema hash of the normalized schema text `text` (never 0).
+pub fn schema_hash(text: str) -> i64 {
+    val b: Vec<i64> = str_bytes(text);
+    var h: i64 = bi_fnv(&b, 0, b.len());
+    if h == 0 {
+        h = 1;
+    }
+    return h;
+}
+
+fn bi_no_spaces(s: str) -> str {
+    var out: str = "";
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c != 32 && c != 9 && c != 10 && c != 13 {
+            out = out + str_slice(s, i, i + 1);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The normalized schema of struct `name` with fields `names` of types
+/// `types` (declaration order): `struct Name{f:T;g:U}`.
+pub fn schema_struct(name: str, names: Vec<str>, types: Vec<str>) -> str {
+    var out: str = "struct " + bi_no_spaces(name) + "{";
+    var i: i64 = 0;
+    while i < names.len() {
+        if i > 0 {
+            out = out + ";";
+        }
+        var t: str = "?";
+        if i < types.len() {
+            t = types.get(i);
+        }
+        out = out + bi_no_spaces(names.get(i)) + ":" + bi_no_spaces(t);
+        i = i + 1;
+    }
+    return out + "}";
+}
+
+/// The normalized schema of enum `name` whose variants are `variants`,
+/// each `Name` or `Name(T,U)`: `enum Name{A;B(T)}`.
+pub fn schema_enum(name: str, variants: Vec<str>) -> str {
+    var out: str = "enum " + bi_no_spaces(name) + "{";
+    var i: i64 = 0;
+    while i < variants.len() {
+        if i > 0 {
+            out = out + ";";
+        }
+        out = out + bi_no_spaces(variants.get(i));
+        i = i + 1;
+    }
+    return out + "}";
+}
+
+/// `schema` with the schema of a type it holds, `dep`, so a change in the
+/// held type changes the hash too.
+pub fn schema_with(schema: str, dep: str) -> str {
+    return schema + "+" + dep;
+}
+
+/// A set that accepts only `current` (a schema text).
+pub fn schema_set(current: str) -> SchemaSet {
+    return SchemaSet {
+        current: schema_hash(current), old: Vec::new(), names: Vec::new()
+    };
+}
+
+/// Declare that images of the older schema `old_text` are still read (the
+/// decoder migrates them); `label` names it in messages.
+pub fn schema_accept(set: &mut SchemaSet, old_text: str, label: str) {
+    set.old.push(schema_hash(old_text));
+    set.names.push(label);
+}
+
+pub fn bi_hex(v: i64) -> str {
+    val digits: str = "0123456789abcdef";
+    var out: str = "";
+    var k: i64 = 15;
+    while k >= 0 {
+        val d: i64 = (v >> (4 * k)) & 15;
+        out = out + str_slice(digits, d, d + 1);
+        k = k - 1;
+    }
+    return "0x" + out;
+}
+
+// --- Writing -----------------------------------------------------------------
+
+pub fn bi_writer() -> BiWriter {
+    return BiWriter {
+        body: Vec::new(), nodes: 0
+    };
+}
+
+fn bi_word(out: &mut Vec<i64>, v: i64) {
+    var k: i64 = 0;
+    while k < 8 {
+        out.push((v >> (8 * k)) & 255);
+        k = k + 1;
+    }
+}
+
+pub fn bi_put_u8(w: &mut BiWriter, v: i64) {
+    w.body.push(BI_U8);
+    w.body.push(v & 255);
+}
+
+pub fn bi_put_i64(w: &mut BiWriter, v: i64) {
+    w.body.push(BI_I64);
+    bi_word(&mut w.body, v);
+}
+
+pub fn bi_put_f64(w: &mut BiWriter, v: f64) {
+    w.body.push(BI_F64);
+    bi_word(&mut w.body, p_f64_to_bits(v));
+}
+
+pub fn bi_put_bool(w: &mut BiWriter, v: bool) {
+    w.body.push(BI_BOOL);
+    if v {
+        w.body.push(1);
+    } else {
+        w.body.push(0);
+    }
+}
+
+pub fn bi_put_str(w: &mut BiWriter, s: str) {
+    w.body.push(BI_STR);
+    bi_word(&mut w.body, str_len(s));
+    var i: i64 = 0;
+    while i < str_len(s) {
+        w.body.push(str_byte_at(s, i));
+        i = i + 1;
+    }
+}
+
+pub fn bi_put_bytes(w: &mut BiWriter, b: Vec<i64>) {
+    w.body.push(BI_BYTES);
+    bi_word(&mut w.body, b.len());
+    var i: i64 = 0;
+    while i < b.len() {
+        w.body.push(b.get(i) & 255);
+        i = i + 1;
+    }
+}
+
+/// The number of elements of a sequence whose items follow.
+pub fn bi_put_len(w: &mut BiWriter, n: i64) {
+    w.body.push(BI_LEN);
+    bi_word(&mut w.body, n);
+}
+
+/// An enum's case: variant `index` of `count`.
+pub fn bi_put_variant(w: &mut BiWriter, index: i64, count: i64) {
+    w.body.push(BI_VARIANT);
+    bi_word(&mut w.body, index);
+    bi_word(&mut w.body, count);
+}
+
+/// Begin a value later items may link to; its node id.
+pub fn bi_put_node(w: &mut BiWriter) -> i64 {
+    val id: i64 = w.nodes;
+    w.body.push(BI_NODE);
+    bi_word(&mut w.body, id);
+    w.nodes = id + 1;
+    return id;
+}
+
+/// A link to node `id`, begun before.
+pub fn bi_put_link(w: &mut BiWriter, id: i64) {
+    w.body.push(BI_LINK);
+    bi_word(&mut w.body, id);
+}
+
+/// The whole image: header (with schema hash `schema`, 0 for none) and
+/// body, ready for one write.
+pub fn bi_finish(w: &BiWriter, schema: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    out.push(70);
+    out.push(68);
+    out.push(66);
+    out.push(73);
+    out.push(1);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    bi_word(&mut out, schema);
+    bi_word(&mut out, w.body.len());
+    bi_word(&mut out, bi_fnv(&w.body, 0, w.body.len()));
+    var i: i64 = 0;
+    while i < w.body.len() {
+        out.push(w.body.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Write image `bytes` to `path` in one write.
+pub fn bi_save(path: str, bytes: Vec<i64>) -> bool {
+    return fs_write_bytes(path, bytes);
+}
+
+/// The bytes of the file at `path` (empty when it cannot be read).
+pub fn bi_load(path: str) -> Vec<i64> {
+    return fs_read_bytes(path);
+}
+
+// --- Reading -----------------------------------------------------------------
+
+fn bi_rword(b: &Vec<i64>, at: i64) -> i64 {
+    var v: i64 = 0;
+    var k: i64 = 0;
+    while k < 8 {
+        v = v | ((b.get(at + k) & 255) << (8 * k));
+        k = k + 1;
+    }
+    return v;
+}
+
+fn bi_tag_name(t: i64) -> str {
+    if t == BI_U8 {
+        return "u8";
+    }
+    if t == BI_I64 {
+        return "i64";
+    }
+    if t == BI_F64 {
+        return "f64";
+    }
+    if t == BI_BOOL {
+        return "bool";
+    }
+    if t == BI_STR {
+        return "str";
+    }
+    if t == BI_BYTES {
+        return "bytes";
+    }
+    if t == BI_LEN {
+        return "len";
+    }
+    if t == BI_VARIANT {
+        return "variant";
+    }
+    if t == BI_NODE {
+        return "node";
+    }
+    if t == BI_LINK {
+        return "link";
+    }
+    return "unknown tag " + int_to_str(t);
+}
+
+fn bi_empty_reader(bytes: Vec<i64>, err: str) -> BiReader {
+    return BiReader {
+        bytes: bytes, pos: 0, end: 0, err: err, nodes: 0, schema: 0
+    };
+}
+
+/// Check the header and the checksum of `bytes`; the reader at the first
+/// item, or the refusal.
+fn bi_open_raw(bytes: Vec<i64>) -> Result<BiReader, str> {
+    val n: i64 = bytes.len();
+    if n < BI_HEADER {
+        return Result::Err("byte image: " + int_to_str(n) + " bytes, shorter than the 32-byte header");
+    }
+    var i: i64 = 0;
+    while i < n {
+        if bytes.get(i) < 0 || bytes.get(i) > 255 {
+            return Result::Err("byte image: byte " + int_to_str(i) + " is not a byte (" + int_to_str(bytes.get(i)) + ")");
+        }
+        i = i + 1;
+    }
+    if bytes.get(0) != 70 || bytes.get(1) != 68 || bytes.get(2) != 66 || bytes.get(3) != 73 {
+        return Result::Err("byte image: wrong magic (not an FDBI image)");
+    }
+    if bytes.get(4) != 1 {
+        return Result::Err("byte image: unknown format version " + int_to_str(bytes.get(4)));
+    }
+    if bytes.get(5) != 0 || bytes.get(6) != 0 || bytes.get(7) != 0 {
+        return Result::Err("byte image: reserved header bytes are not zero");
+    }
+    val blen: i64 = bi_rword(&bytes, 16);
+    if blen < 0 || blen != n - BI_HEADER {
+        return Result::Err("byte image: the header gives a body of " + int_to_str(blen) + " bytes, the file has " + int_to_str(n - BI_HEADER));
+    }
+    val sum: i64 = bi_rword(&bytes, 24);
+    if sum != bi_fnv(&bytes, BI_HEADER, n) {
+        return Result::Err("byte image: the body's checksum differs (damaged or altered)");
+    }
+    var r: BiReader = bi_empty_reader(bytes, "");
+    r.pos = BI_HEADER;
+    r.end = n;
+    r.schema = bi_rword(&r.bytes, 8);
+    return Result::Ok(r);
+}
+
+/// A reader of an image with no schema (hash 0).
+pub fn bi_open(bytes: Vec<i64>) -> Result<BiReader, str> {
+    match bi_open_raw(bytes) {
+        Result::Ok(r) => {
+            if r.schema != 0 {
+                return Result::Err("byte image: it has schema " + bi_hex(r.schema) + ", read with bi_open_schema");
+            }
+            return Result::Ok(r);
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+    return Result::Err("byte image: unreachable");
+}
+
+/// A reader of an image whose schema is `set.current` or one the set
+/// declares a migration for; `r.schema` is the image's.
+pub fn bi_open_schema(bytes: Vec<i64>, set: &SchemaSet) -> Result<BiReader, str> {
+    match bi_open_raw(bytes) {
+        Result::Ok(r) => {
+            if r.schema == set.current {
+                return Result::Ok(r);
+            }
+            var i: i64 = 0;
+            while i < set.old.len() {
+                if r.schema == set.old.get(i) {
+                    return Result::Ok(r);
+                }
+                i = i + 1;
+            }
+            return Result::Err("byte image: schema " + bi_hex(r.schema) + " is neither this program's (" + bi_hex(set.current) + ") nor one it declares a migration for");
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+    return Result::Err("byte image: unreachable");
+}
+
+/// Whether nothing was refused so far.
+pub fn bi_ok(r: &BiReader) -> bool {
+    return str_len(r.err) == 0;
+}
+
+fn bi_fail(r: &mut BiReader, msg: str) {
+    if str_len(r.err) == 0 {
+        r.err = "byte image: at byte " + int_to_str(r.pos) + ": " + msg;
+    }
+}
+
+/// The next item must have tag `t` and `size` payload bytes: true when it
+/// does (the position is then at its payload), else the refusal recorded.
+fn bi_expect(r: &mut BiReader, t: i64, size: i64) -> bool {
+    if str_len(r.err) > 0 {
+        return false;
+    }
+    if r.pos >= r.end {
+        bi_fail(r, "the image ends where a " + bi_tag_name(t) + " was expected");
+        return false;
+    }
+    val got: i64 = r.bytes.get(r.pos);
+    if got != t {
+        bi_fail(r, "tag " + bi_tag_name(got) + " where a " + bi_tag_name(t) + " was expected");
+        return false;
+    }
+    if r.end - r.pos - 1 < size {
+        bi_fail(r, "a " + bi_tag_name(t) + " needs " + int_to_str(size) + " bytes, " + int_to_str(r.end - r.pos - 1) + " are left");
+        return false;
+    }
+    r.pos = r.pos + 1;
+    return true;
+}
+
+pub fn bi_get_u8(r: &mut BiReader) -> i64 {
+    if !bi_expect(r, BI_U8, 1) {
+        return 0;
+    }
+    val v: i64 = r.bytes.get(r.pos);
+    r.pos = r.pos + 1;
+    return v;
+}
+
+pub fn bi_get_i64(r: &mut BiReader) -> i64 {
+    if !bi_expect(r, BI_I64, 8) {
+        return 0;
+    }
+    val v: i64 = bi_rword(&r.bytes, r.pos);
+    r.pos = r.pos + 8;
+    return v;
+}
+
+pub fn bi_get_f64(r: &mut BiReader) -> f64 {
+    if !bi_expect(r, BI_F64, 8) {
+        return 0.0;
+    }
+    val v: i64 = bi_rword(&r.bytes, r.pos);
+    r.pos = r.pos + 8;
+    return p_f64_from_bits(v);
+}
+
+pub fn bi_get_bool(r: &mut BiReader) -> bool {
+    if !bi_expect(r, BI_BOOL, 1) {
+        return false;
+    }
+    val v: i64 = r.bytes.get(r.pos);
+    if v != 0 && v != 1 {
+        bi_fail(r, "a bool is " + int_to_str(v) + ", not 0 or 1");
+        return false;
+    }
+    r.pos = r.pos + 1;
+    return v == 1;
+}
+
+/// A length prefix at the position: it must fit in the bytes left and in
+/// `max`; -1 when refused.
+fn bi_length(r: &mut BiReader, what: str, max: i64) -> i64 {
+    val n: i64 = bi_rword(&r.bytes, r.pos);
+    if n < 0 || n > r.end - r.pos - 8 {
+        bi_fail(r, "a " + what + " of " + int_to_str(n) + " bytes, " + int_to_str(r.end - r.pos - 8) + " are left");
+        return 0 - 1;
+    }
+    if n > max {
+        bi_fail(r, "a " + what + " of " + int_to_str(n) + " bytes, more than the limit of " + int_to_str(max));
+        return 0 - 1;
+    }
+    r.pos = r.pos + 8;
+    return n;
+}
+
+/// Whether b[from..to] is valid UTF-8 (no overlong form, no surrogate, at
+/// most U+10FFFF).
+pub fn bi_utf8_ok(b: &Vec<i64>, from: i64, to: i64) -> bool {
+    var i: i64 = from;
+    while i < to {
+        val c: i64 = b.get(i);
+        var need: i64 = 0;
+        var min: i64 = 0;
+        var cp: i64 = 0;
+        if c < 128 {
+            i = i + 1;
+            continue;
+        } else if c >= 194 && c <= 223 {
+            need = 1;
+            min = 128;
+            cp = c & 31;
+        } else if c >= 224 && c <= 239 {
+            need = 2;
+            min = 2048;
+            cp = c & 15;
+        } else if c >= 240 && c <= 244 {
+            need = 3;
+            min = 65536;
+            cp = c & 7;
+        } else {
+            return false;
+        }
+        if i + need >= to {
+            return false;
+        }
+        var k: i64 = 1;
+        while k <= need {
+            val d: i64 = b.get(i + k);
+            if (d & 192) != 128 {
+                return false;
+            }
+            cp = (cp << 6) | (d & 63);
+            k = k + 1;
+        }
+        if cp < min || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+            return false;
+        }
+        i = i + need + 1;
+    }
+    return true;
+}
+
+/// A string of at most `max` bytes of valid UTF-8.
+pub fn bi_get_str(r: &mut BiReader, max: i64) -> str {
+    if !bi_expect(r, BI_STR, 8) {
+        return "";
+    }
+    val n: i64 = bi_length(r, "str", max);
+    if n < 0 {
+        return "";
+    }
+    if !bi_utf8_ok(&r.bytes, r.pos, r.pos + n) {
+        bi_fail(r, "a str that is not valid UTF-8");
+        return "";
+    }
+    var part: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        part.push(r.bytes.get(r.pos + i));
+        i = i + 1;
+    }
+    r.pos = r.pos + n;
+    return str_from_bytes(part);
+}
+
+/// At most `max` raw bytes.
+pub fn bi_get_bytes(r: &mut BiReader, max: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if !bi_expect(r, BI_BYTES, 8) {
+        return out;
+    }
+    val n: i64 = bi_length(r, "bytes", max);
+    if n < 0 {
+        return out;
+    }
+    var i: i64 = 0;
+    while i < n {
+        out.push(r.bytes.get(r.pos + i));
+        i = i + 1;
+    }
+    r.pos = r.pos + n;
+    return out;
+}
+
+/// The element count of a sequence: at most `max`, and no more than the
+/// bytes left could hold at `min_item` bytes each (an item is at least
+/// 2 bytes: a tag and a byte); 0 when refused.
+pub fn bi_get_len(r: &mut BiReader, max: i64, min_item: i64) -> i64 {
+    if !bi_expect(r, BI_LEN, 8) {
+        return 0;
+    }
+    val n: i64 = bi_rword(&r.bytes, r.pos);
+    r.pos = r.pos + 8;
+    var item: i64 = min_item;
+    if item < 2 {
+        item = 2;
+    }
+    if n < 0 || n > max {
+        bi_fail(r, "a sequence of " + int_to_str(n) + " elements, more than the limit of " + int_to_str(max));
+        return 0;
+    }
+    if n > (r.end - r.pos) / item {
+        bi_fail(r, "a sequence of " + int_to_str(n) + " elements of at least " + int_to_str(item) + " bytes, " + int_to_str(r.end - r.pos) + " bytes are left");
+        return 0;
+    }
+    return n;
+}
+
+/// The variant index of an enum with `count` variants: below `count`, and
+/// the image's count must be `count`; 0 when refused.
+pub fn bi_get_variant(r: &mut BiReader, count: i64) -> i64 {
+    if !bi_expect(r, BI_VARIANT, 16) {
+        return 0;
+    }
+    val v: i64 = bi_rword(&r.bytes, r.pos);
+    val c: i64 = bi_rword(&r.bytes, r.pos + 8);
+    if c != count {
+        bi_fail(r, "an enum of " + int_to_str(c) + " variants where one of " + int_to_str(count) + " was expected");
+        return 0;
+    }
+    if v < 0 || v >= count {
+        bi_fail(r, "variant " + int_to_str(v) + " of an enum of " + int_to_str(count));
+        return 0;
+    }
+    r.pos = r.pos + 16;
+    return v;
+}
+
+/// The start of a node: its id must be the number of nodes read so far.
+pub fn bi_get_node(r: &mut BiReader) -> i64 {
+    if !bi_expect(r, BI_NODE, 8) {
+        return 0;
+    }
+    val id: i64 = bi_rword(&r.bytes, r.pos);
+    if id != r.nodes {
+        bi_fail(r, "node " + int_to_str(id) + " where node " + int_to_str(r.nodes) + " comes next");
+        return 0;
+    }
+    r.pos = r.pos + 8;
+    r.nodes = r.nodes + 1;
+    return id;
+}
+
+/// A link: the id of a node begun before it (at most the node it is in;
+/// never a later one or one outside the image); 0 when refused.
+pub fn bi_get_link(r: &mut BiReader) -> i64 {
+    if !bi_expect(r, BI_LINK, 8) {
+        return 0;
+    }
+    val id: i64 = bi_rword(&r.bytes, r.pos);
+    if id < 0 || id >= r.nodes {
+        bi_fail(r, "a link to node " + int_to_str(id) + ", but only " + int_to_str(r.nodes) + " nodes come before it");
+        return 0;
+    }
+    r.pos = r.pos + 8;
+    return id;
+}
+
+/// `bytes` with its checksum computed again: what anyone who alters an
+/// image can do (the checksum finds damage, not tampering; the decoder's
+/// checks are what stand against a hostile image).
+pub fn bi_reseal(bytes: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < bytes.len() {
+        out.push(bytes.get(i));
+        i = i + 1;
+    }
+    if out.len() < BI_HEADER {
+        return out;
+    }
+    var len: Vec<i64> = Vec::new();
+    bi_word(&mut len, out.len() - BI_HEADER);
+    var sum: Vec<i64> = Vec::new();
+    bi_word(&mut sum, bi_fnv(&out, BI_HEADER, out.len()));
+    var k: i64 = 0;
+    while k < 8 {
+        out.set(16 + k, len.get(k));
+        out.set(24 + k, sum.get(k));
+        k = k + 1;
+    }
+    return out;
+}
+
+/// The verdict once every item is read: Ok(number of bytes read) when
+/// nothing was refused and nothing is left over, else the first refusal.
+pub fn bi_done(r: &BiReader) -> Result<i64, str> {
+    if str_len(r.err) > 0 {
+        return Result::Err(r.err);
+    }
+    if r.pos != r.end {
+        return Result::Err("byte image: " + int_to_str(r.end - r.pos) + " bytes left over after the last item");
+    }
+    return Result::Ok(r.end);
+}

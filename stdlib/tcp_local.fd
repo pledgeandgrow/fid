@@ -1,0 +1,270 @@
+// stdlib/tcp_local.fd — a TCP listening socket on the loopback address
+// only (127.0.0.1), for local services: model servers, test servers, admin
+// endpoints that must not be reachable from the network.
+//
+// p_socket_listen (what http.fd and http2.fd serve on) binds every address
+// (IPv6 and IPv4 "any"): fine for a public server, wrong for one that must
+// stay on this machine. tcp_listen_local binds 127.0.0.1 alone, and port 0
+// asks the system for a free port, which tcp_local_port reads back:
+//
+//   use tcp_local;
+//   val fd: i64 = tcp_listen_local(0);           // -1 on failure
+//   println("listening on 127.0.0.1:" + int_to_str(tcp_local_port(fd)));
+//   http_listen_tasks(fd, handler);              // or http2_listen_tasks
+//
+// The descriptor is the system's own socket (a SOCKET on Windows), as
+// p_socket_listen gives: p_co_accept, task_wait_read and p_socket_close
+// take it. Like udp.fd, the operating system's socket API is called
+// directly (Winsock, ws2_32, on Windows; the C library elsewhere), so this
+// works on `fid ccompile` and `fid emit` (Windows: pe_ir imports
+// ws2_32.dll; Linux: the C library bound at load time). `fid run` cannot
+// call the socket API (and fakes p_socket_listen): there tcp_listen_local
+// returns -1.
+
+module tcp_local;
+
+// SAFETY: each declaration names the system's own function, declared by
+// the headers every generated C file includes (hence `<stdint.h>`, which
+// only makes the C backend use the system's prototypes). Integers are
+// passed as i64 and pointers as i64 addresses of blocks this module
+// allocated, each at least as long as the length passed with it. The
+// Windows functions are only called from @cfg(windows) functions, the
+// others only from @cfg(unix) ones.
+extern "C" include "<stdint.h>" link "ws2_32" {
+    fn WSAStartup as tlw_startup(version: i64, data: i64) -> i32;
+    fn socket as tlw_socket(family: i64, kind: i64, proto: i64) -> i64;
+    fn bind as tlw_bind(s: i64, addr: i64, len: i64) -> i32;
+    fn listen as tlw_listen(s: i64, backlog: i64) -> i32;
+    fn getsockname as tlw_getsockname(s: i64, addr: i64, len: i64) -> i32;
+    fn setsockopt as tlw_setsockopt(s: i64, level: i64, name: i64, val: i64, len: i64) -> i32;
+    fn closesocket as tlw_close(s: i64) -> i32;
+}
+
+extern "C" include "<stdint.h>" link "" {
+    fn socket as tlx_socket(family: i64, kind: i64, proto: i64) -> i32;
+    fn bind as tlx_bind(s: i64, addr: i64, len: i64) -> i32;
+    fn listen as tlx_listen(s: i64, backlog: i64) -> i32;
+    fn getsockname as tlx_getsockname(s: i64, addr: i64, len: i64) -> i32;
+    fn setsockopt as tlx_setsockopt(s: i64, level: i64, name: i64, val: i64, len: i64) -> i32;
+    fn close as tlx_close(s: i64) -> i32;
+}
+
+/// A zeroed block of n bytes (0 when the allocation fails).
+fn tl_block(n: i64) -> i64 {
+    var b: i64 = 0;
+    // SAFETY: p_malloc only allocates a fresh n-byte block; it is zeroed
+    // below before anything reads it.
+    unsafe {
+        b = p_malloc(n);
+    }
+    if b == 0 {
+        return 0;
+    }
+    var i: i64 = 0;
+    while i < n {
+        p_volatile_store8(b + i, 0);
+        i = i + 1;
+    }
+    return b;
+}
+
+fn tl_free(b: i64) {
+    // SAFETY: a block of tl_block, freed once after the system call that
+    // used it returned.
+    unsafe {
+        p_free(b);
+    }
+}
+
+// sockaddr_in for 127.0.0.1:port in a 16-byte block. BSD systems put the
+// length in byte 0 and the family in byte 1; the others a 16-bit family.
+fn tl_sockaddr(b: i64, port: i64, len_byte: bool) {
+    if len_byte {
+        p_volatile_store8(b, 16);
+        p_volatile_store8(b + 1, 2);
+    } else {
+        p_volatile_store8(b, 2);
+        p_volatile_store8(b + 1, 0);
+    }
+    p_volatile_store8(b + 2, (port >> 8) & 255);
+    p_volatile_store8(b + 3, port & 255);
+    p_volatile_store8(b + 4, 127);
+    p_volatile_store8(b + 5, 0);
+    p_volatile_store8(b + 6, 0);
+    p_volatile_store8(b + 7, 1);
+}
+
+var g_tl_wsa: bool = false;
+
+@cfg(windows)
+fn tl_os_listen(port: i64) -> i64 {
+    if !g_tl_wsa {
+        val data: i64 = tl_block(512);
+        // SAFETY: WSAStartup writes one WSADATA (about 400 bytes on x64)
+        // at data, a zeroed 512-byte block of ours; freed right after.
+        unsafe {
+            tlw_startup(0x0202, data);
+        }
+        tl_free(data);
+        g_tl_wsa = true;
+    }
+    var s: i64 = 0;
+    // SAFETY: socket() takes three integers and returns a SOCKET or
+    // INVALID_SOCKET; no memory of ours is touched.
+    unsafe {
+        s = tlw_socket(2, 1, 6);
+    }
+    if s == -1 || s == 0 {
+        return -1;
+    }
+    // SO_EXCLUSIVEADDRUSE: no other socket may bind this address too
+    val opt: i64 = tl_block(8);
+    p_volatile_store8(opt, 1);
+    val sa: i64 = tl_block(16);
+    tl_sockaddr(sa, port, false);
+    var ok: bool = false;
+    // SAFETY: setsockopt reads 4 bytes at opt and bind 16 at sa, both
+    // blocks of ours of that size or more; listen takes integers.
+    unsafe {
+        tlw_setsockopt(s, 65535, -5, opt, 4);
+        ok = tlw_bind(s, sa, 16) == 0 && tlw_listen(s, 0x7FFFFFFF) == 0;
+    }
+    tl_free(opt);
+    tl_free(sa);
+    if !ok {
+        // SAFETY: closes the socket made above, used nowhere else.
+        unsafe {
+            tlw_close(s);
+        }
+        return -1;
+    }
+    return s;
+}
+
+@cfg(unix)
+fn tl_os_listen(port: i64) -> i64 {
+    var s: i64 = 0;
+    // SAFETY: socket() takes three integers and returns a descriptor or
+    // -1; no memory of ours is touched.
+    unsafe {
+        s = tlx_socket(2, 1, 6) as i64;
+    }
+    if s < 0 {
+        return -1;
+    }
+    val opt: i64 = tl_block(8);
+    p_volatile_store8(opt, 1);
+    val sa: i64 = tl_block(16);
+    var level: i64 = 1;
+    var reuse: i64 = 2;
+    var len_byte: bool = false;
+    if tl_bsd() {
+        level = 65535;
+        reuse = 4;
+        len_byte = true;
+    }
+    tl_sockaddr(sa, port, len_byte);
+    var ok: bool = false;
+    // SAFETY: setsockopt reads 4 bytes at opt and bind 16 at sa, both
+    // blocks of ours of that size or more; listen takes integers.
+    unsafe {
+        tlx_setsockopt(s, level, reuse, opt, 4);
+        ok = tlx_bind(s, sa, 16) == 0 && tlx_listen(s, 128) == 0;
+    }
+    tl_free(opt);
+    tl_free(sa);
+    if !ok {
+        // SAFETY: closes the descriptor made above, used nowhere else.
+        unsafe {
+            tlx_close(s);
+        }
+        return -1;
+    }
+    return s;
+}
+
+@cfg(macos)
+fn tl_bsd() -> bool {
+    return true;
+}
+
+@cfg(freebsd)
+fn tl_bsd() -> bool {
+    return true;
+}
+
+@cfg(linux)
+fn tl_bsd() -> bool {
+    return false;
+}
+
+@cfg(windows)
+fn tl_os_port(s: i64) -> i64 {
+    val sa: i64 = tl_block(32);
+    val len: i64 = tl_block(8);
+    p_volatile_store8(len, 16);
+    var r: i64 = -1;
+    // SAFETY: getsockname writes at most the 16 bytes len says into sa (a
+    // 32-byte block) and the length into len (an 8-byte block).
+    unsafe {
+        r = tlw_getsockname(s, sa, len) as i64;
+    }
+    var port: i64 = -1;
+    if r == 0 {
+        port = (p_volatile_load8(sa + 2) << 8) | p_volatile_load8(sa + 3);
+    }
+    tl_free(sa);
+    tl_free(len);
+    return port;
+}
+
+@cfg(unix)
+fn tl_os_port(s: i64) -> i64 {
+    val sa: i64 = tl_block(32);
+    val len: i64 = tl_block(8);
+    p_volatile_store8(len, 16);
+    var r: i64 = -1;
+    // SAFETY: as the Windows form: at most 16 bytes into a 32-byte block.
+    unsafe {
+        r = tlx_getsockname(s, sa, len) as i64;
+    }
+    var port: i64 = -1;
+    if r == 0 {
+        port = ((p_volatile_load8(sa + 2) & 255) << 8) | (p_volatile_load8(sa + 3) & 255);
+    }
+    tl_free(sa);
+    tl_free(len);
+    return port;
+}
+
+// Under `fid run` the program's argument 0 is its .fd source: the
+// interpreter has no socket API.
+fn tl_interpreted() -> bool {
+    match arg_at(0) {
+        Option::Some(a) => {
+            return str_ends_with(a, ".fd");
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+/// A TCP socket listening on 127.0.0.1:port only (port 0: a free port the
+/// system picks), or -1 when it cannot be opened (port in use, no socket
+/// API in this build).
+pub fn tcp_listen_local(port: i64) -> i64 {
+    if port < 0 || port > 65535 || tl_interpreted() {
+        return -1;
+    }
+    return tl_os_listen(port);
+}
+
+/// The port a listening socket of tcp_listen_local is bound to (-1 on
+/// failure).
+pub fn tcp_local_port(fd: i64) -> i64 {
+    if fd < 0 {
+        return -1;
+    }
+    return tl_os_port(fd);
+}

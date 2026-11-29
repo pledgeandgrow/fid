@@ -1,0 +1,174 @@
+// AI6: index_select, take, gather, scatter and scatter_add against NumPy
+// (np.take, np.take_along_axis, np.put_along_axis, np.add.at) and PyTorch
+// (tests/ml/oracle/tindex_index_select, take, gather, scatter, scatter_add).
+use ml_oracle;
+use json;
+use tensor;
+use tensor_index;
+
+// ─── helpers (the same in every test_tensor_index_*.fd) ───
+
+fn tensor_of(d: &JsonDoc, node: i64) -> Tensor {
+    val sh: Vec<i64> = mlo_int_list(d, jd_get(d, node, "shape"));
+    val bits: Vec<i64> = mlo_bits_list(d, jd_get(d, node, "data"));
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        v.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return tensor_from_flat(sh, v);
+}
+
+// an index tensor: {"shape", "ints"}
+fn index_of(d: &JsonDoc, node: i64) -> Tensor {
+    val sh: Vec<i64> = mlo_int_list(d, jd_get(d, node, "shape"));
+    val ints: Vec<i64> = mlo_int_list(d, jd_get(d, node, "ints"));
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < ints.len() {
+        v.push(ints.get(i) as f64);
+        i = i + 1;
+    }
+    return tensor_from_flat(sh, v);
+}
+
+fn tensor_field(d: &JsonDoc, c: i64, key: str) -> Tensor {
+    return tensor_of(d, jd_get(d, c, key));
+}
+
+fn int_field(d: &JsonDoc, c: i64, key: str) -> i64 {
+    return mlo_int_of(d, jd_get(d, c, key));
+}
+
+// an int, or TENSOR_NONE for null
+fn opt_int(d: &JsonDoc, node: i64) -> i64 {
+    if jd_kind(d, node) == JSON_NULL {
+        return TENSOR_NONE;
+    }
+    return mlo_int_of(d, node);
+}
+
+fn opt_ints(d: &JsonDoc, node: i64) -> Vec<i64> {
+    val kids: Vec<i64> = jd_children(d, node);
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(opt_int(d, kids.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// got against a wanted tensor node: the shape, then every element exactly
+fn check_tensor(r: &mut MlReport, id: str, got: Tensor, d: &JsonDoc, want: i64) {
+    val wsh: Vec<i64> = mlo_int_list(d, jd_get(d, want, "shape"));
+    val gsh: Vec<i64> = shape(got);
+    mlo_check_ints(r, id + "/shape", gsh.clone(), wsh.clone());
+    if gsh.len() != wsh.len() {
+        return;
+    }
+    var k: i64 = 0;
+    while k < gsh.len() {
+        if gsh.get(k) != wsh.get(k) {
+            return;
+        }
+        k = k + 1;
+    }
+    val bits: Vec<i64> = mlo_bits_list(d, jd_get(d, want, "data"));
+    val g: Vec<f64> = tensor_to_flat(got);
+    val t: MlTol = mlo_tol_exact();
+    var i: i64 = 0;
+    while i < bits.len() {
+        mlo_check_bits(r, id + "[" + int_to_str(i) + "]", g.get(i), bits.get(i), &t);
+        i = i + 1;
+    }
+}
+
+// a wanted index tensor ({"shape", "ints"}) against got
+fn check_index(r: &mut MlReport, id: str, got: Tensor, d: &JsonDoc, want: i64) {
+    val wsh: Vec<i64> = mlo_int_list(d, jd_get(d, want, "shape"));
+    mlo_check_ints(r, id + "/shape", shape(got), wsh);
+    val ints: Vec<i64> = mlo_int_list(d, jd_get(d, want, "ints"));
+    val g: Vec<f64> = tensor_to_flat(got);
+    if g.len() != ints.len() {
+        mlo_bad(r, id + "/size", int_to_str(g.len()), int_to_str(ints.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < ints.len() {
+        mlo_check_int(r, id + "[" + int_to_str(i) + "]", g.get(i) as i64, ints.get(i));
+        i = i + 1;
+    }
+}
+
+fn check_list(r: &mut MlReport, id: str, got: Vec<Tensor>, d: &JsonDoc, want: i64) {
+    val kids: Vec<i64> = jd_children(d, want);
+    mlo_check_int(r, id + "/pieces", got.len(), kids.len());
+    var i: i64 = 0;
+    while i < kids.len() && i < got.len() {
+        check_tensor(r, id + "/" + int_to_str(i), got.get(i), d, kids.get(i));
+        i = i + 1;
+    }
+}
+
+fn tensors_field(d: &JsonDoc, c: i64, key: str) -> Vec<Tensor> {
+    val kids: Vec<i64> = jd_children(d, jd_get(d, c, key));
+    var out: Vec<Tensor> = Vec::new();
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(tensor_of(d, kids.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("tensor_index_gather");
+    val d1: JsonDoc = mlo_open(&mut r, "tindex_index_select");
+    val c1: Vec<i64> = mlo_cases(&d1);
+    var i: i64 = 0;
+    while i < c1.len() {
+        val c: i64 = c1.get(i);
+        val got: Tensor = tensor_index_select(tensor_field(&d1, c, "x"), int_field(&d1, c, "axis"), mlo_int_list(&d1, jd_get(&d1, c, "idx")));
+        check_tensor(&mut r, mlo_id(&d1, c), got, &d1, jd_get(&d1, c, "want"));
+        i = i + 1;
+    }
+    val d2: JsonDoc = mlo_open(&mut r, "tindex_take");
+    val c2: Vec<i64> = mlo_cases(&d2);
+    i = 0;
+    while i < c2.len() {
+        val c: i64 = c2.get(i);
+        val got: Tensor = tensor_take(tensor_field(&d2, c, "x"), mlo_int_list(&d2, jd_get(&d2, c, "idx")));
+        check_tensor(&mut r, mlo_id(&d2, c), got, &d2, jd_get(&d2, c, "want"));
+        i = i + 1;
+    }
+    val d3: JsonDoc = mlo_open(&mut r, "tindex_gather");
+    val c3: Vec<i64> = mlo_cases(&d3);
+    i = 0;
+    while i < c3.len() {
+        val c: i64 = c3.get(i);
+        val got: Tensor = tensor_gather(tensor_field(&d3, c, "x"), int_field(&d3, c, "axis"), index_of(&d3, jd_get(&d3, c, "index")));
+        check_tensor(&mut r, mlo_id(&d3, c), got, &d3, jd_get(&d3, c, "want"));
+        i = i + 1;
+    }
+    val d4: JsonDoc = mlo_open(&mut r, "tindex_scatter");
+    val c4: Vec<i64> = mlo_cases(&d4);
+    i = 0;
+    while i < c4.len() {
+        val c: i64 = c4.get(i);
+        val got: Tensor = tensor_scatter(tensor_field(&d4, c, "x"), int_field(&d4, c, "axis"), index_of(&d4, jd_get(&d4, c, "index")), tensor_field(&d4, c, "src"));
+        check_tensor(&mut r, mlo_id(&d4, c), got, &d4, jd_get(&d4, c, "want"));
+        i = i + 1;
+    }
+    val d5: JsonDoc = mlo_open(&mut r, "tindex_scatter_add");
+    val c5: Vec<i64> = mlo_cases(&d5);
+    i = 0;
+    while i < c5.len() {
+        val c: i64 = c5.get(i);
+        val got: Tensor = tensor_scatter_add(tensor_field(&d5, c, "x"), int_field(&d5, c, "axis"), index_of(&d5, jd_get(&d5, c, "index")), tensor_field(&d5, c, "src"));
+        check_tensor(&mut r, mlo_id(&d5, c), got, &d5, jd_get(&d5, c, "want"));
+        i = i + 1;
+    }
+    return mlo_finish(&r);
+}

@@ -1,0 +1,54 @@
+// EV6: a spawn argument on its last use moves a deeply unique Vec with no
+// copy of its buffer, and falls back to a whole copy when another owner
+// shares the buffer. The thread compares only word 0 of the Vec header (its
+// data pointer), never the data through a stale owner.
+//
+// Expected output:
+// spawn unique zero copy
+// spawn shared copied
+fn rd(p: i64) -> i64 {
+    var x: i64 = 0;
+    unsafe {
+        var q: *mut i64 = p;
+        x = *q;
+    }
+    return x;
+}
+
+fn same_data(v: Vec<i64>, before: i64) -> bool {
+    var p: i64 = 0;
+    unsafe {
+        p = v as i64;
+    }
+    return rd(p) == before;
+}
+
+fn main() -> i64 {
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    var before: i64 = 0;
+    unsafe {
+        before = rd(v as i64);
+    }
+    val t = spawn same_data(v, before);
+    if await t {
+        println("spawn unique zero copy");
+    } else {
+        println("spawn unique copied");
+    }
+    var a: Vec<i64> = Vec::new();
+    a.push(7);
+    var b: Vec<i64> = a;
+    var shared_before: i64 = 0;
+    unsafe {
+        shared_before = rd(b as i64);
+    }
+    val t2 = spawn same_data(b, shared_before);
+    a.push(9);
+    if await t2 {
+        println("spawn shared zero copy");
+    } else {
+        println("spawn shared copied");
+    }
+    return 0;
+}

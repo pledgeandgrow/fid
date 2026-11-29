@@ -1,0 +1,62 @@
+// tests/ml/test_jinja.fd — the features of stdlib/jinja.fd one by one
+// (aiml-roadmap AI41): 48 small templates rendered as jinja2 renders them
+// with apply_chat_template's settings. Oracle:
+// tests/ml/oracle/jinja_features.json (gen_jinja.py). The chat templates
+// themselves are test_chat_template_<name>.fd.
+
+use jinja;
+use json;
+use ml_oracle;
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("jinja");
+    val d: JsonDoc = mlo_open(&mut r, "jinja_features");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = mlo_id(&d, c);
+        var j: Jinja = jinja_compile(jd_str(&d, jd_get(&d, c, "template")));
+        if j.ok {
+            val ctx: i64 = jd_get(&d, c, "context");
+            val kids: Vec<i64> = jd_children(&d, ctx);
+            var k: i64 = 0;
+            while k < kids.len() {
+                jinja_set_json(&mut j, jd_str(&d, kids.get(k) - 1), &d, kids.get(k));
+                k = k + 1;
+            }
+        }
+        val got: str = jinja_render(&mut j);
+        if jd_has(&d, c, "want") {
+            if !j.ok {
+                mlo_bad(&mut r, id, "error: " + j.error, "text");
+            } else {
+                mlo_check_str(&mut r, id, str_replace(got, "\n", "\\n"), str_replace(jd_str(&d, jd_get(&d, c, "want")), "\n", "\\n"));
+            }
+        } else if jd_has(&d, c, "error") {
+            if j.ok {
+                mlo_bad(&mut r, id, "rendered: " + got, "error");
+            } else {
+                mlo_check_str(&mut r, id, j.error, jd_str(&d, jd_get(&d, c, "error")));
+            }
+        } else {
+            if j.ok {
+                mlo_bad(&mut r, id, "rendered: " + got, "any error");
+            } else {
+                mlo_ok(&mut r);
+            }
+        }
+        i = i + 1;
+    }
+    // a template that does not parse
+    val bad: Jinja = jinja_compile("{% if x %}no end");
+    if bad.ok {
+        mlo_bad(&mut r, "compile_error", "compiled", "an error");
+    } else {
+        mlo_ok(&mut r);
+    }
+    // chat_template_render in one call
+    val res: JinjaResult = chat_template_render("{% for m in messages %}<{{ m.role }}>{{ m.content }}{% endfor %}{% if add_generation_prompt %}<assistant>{% endif %}{{ eos_token }}", "[{\"role\": \"user\", \"content\": \"hi\"}]", "", true, "{\"eos_token\": \"</s>\"}");
+    mlo_check_str(&mut r, "chat_template_render", res.text, "<user>hi<assistant></s>");
+    return mlo_finish(&r);
+}

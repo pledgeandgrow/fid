@@ -18,6 +18,12 @@
 # (optimizing it whole needs >16GB RAM with clang).
 set -u
 cd "$(dirname "$0")/.." || exit 1
+# CN6: a development build names its commit too (`fid version`: "<base>+dev",
+# then "commit: <commit>[+changes]" and "built: <date>"). build-info.sh
+# stamps the values into compiler/build_info.fd for the compile and the trap
+# puts the empty values back, as RELEASE=1 scripts/bootstrap.sh does.
+bash scripts/build-info.sh
+trap 'bash scripts/build-info.sh --reset' EXIT
 PUBLISH_DEV=0
 if [ -z "${OUT:-}" ]; then
   OUT=build/selfhost

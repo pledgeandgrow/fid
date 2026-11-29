@@ -1,0 +1,738 @@
+// Fides half-precision floats: f16 (IEEE binary16) and bf16 (bfloat16)
+// (aiml-roadmap AI7; docs/stdlib/half.md)
+//
+// A half value is held as its 16-bit pattern in an i64 (0..65535): the
+// language has no f16 or bf16 type yet (AI7's compiler part). This module
+// gives:
+//   - conversions to and from f32 and f64, rounded to nearest even, bit
+//     for bit NumPy's float16 (npy_halfbits_to_floatbits,
+//     npy_floatbits_to_halfbits, npy_doublebits_to_halfbits) and
+//     ml_dtypes.bfloat16; the integer-only conversions of safetensors.fd
+//     do the work, so a value read from or written to a safetensors file
+//     is the same value;
+//   - arithmetic by widening to f32: each operation is the f32 operation
+//     on the widened operands, rounded to the half format, as NumPy and
+//     ml_dtypes compute it. The f32 operation is computed exactly in f64
+//     and rounded once to f32 (for + - * / and sqrt of f32 operands the
+//     f64 result rounded to f32 is the correctly rounded f32 result), and
+//     the rounding is integer code: the same bits on every backend;
+//   - comparisons and classification;
+//   - printing: f16_to_str is NumPy's str(np.float16(x)), bf16_to_str is
+//     ml_dtypes' str(bfloat16(x));
+//   - storage helpers: a Vec<f64> or a Tensor rounded through the format
+//     (what storing it in f16 or bf16 and reading it back gives), and the
+//     encode/decode of a Vec of patterns.
+//
+// NaN: f16 conversions keep the payload, as NumPy does (so all 65,536
+// patterns go to f32 and back unchanged). bf16_from_f32_bits gives the
+// quiet NaN of the sign for every NaN, as ml_dtypes (Eigen) does, so the
+// 252 bf16 NaN patterns other than 0x7FC0 and 0xFFC0 do not come back
+// unchanged through it; bf16_from_f32_bits_keep keeps the top of the
+// payload, and with it every one of the 65,536 patterns comes back.
+//
+// Usage:
+//   use half;
+//   val a: i64 = f16_from_f64(0.1);        // 0x2E66
+//   val b: i64 = f16_add(a, a);            // 0x3266 (0.2 in f16)
+//   println(f16_to_str(b));                // 0.2
+//   val w: i64 = bf16_from_f64(3.14159);   // 0x4049
+//   println(bf16_to_str(w));               // 3.14062
+
+module half;
+use safetensors;
+use tensor;
+use math;
+
+// ─── f16: conversions ───────────────────────────────────────────────────
+
+/// f16 bits -> f32 bits, exact (the payload of a NaN kept).
+///
+/// Example:
+///   assert_eq(f16_to_f32_bits(0x3C00), 0x3F800000);
+///   assert_eq(f16_to_f32_bits(0x0001), 0x33800000);
+///   assert_eq(f16_to_f32_bits(0x7E01), 0x7FC02000);
+pub fn f16_to_f32_bits(h: i64) -> i64 {
+    return st_f16_to_f32_bits(h & 0xFFFF);
+}
+
+/// f32 bits -> f16 bits, rounded to nearest even; a NaN keeps the top 10
+/// bits of its payload (one bit set when they are all zero), as NumPy's
+/// npy_floatbits_to_halfbits.
+///
+/// Example:
+///   assert_eq(f16_from_f32_bits(0x3F800000), 0x3C00);
+///   assert_eq(f16_from_f32_bits(0x477FF000), 0x7C00);
+///   assert_eq(f16_from_f32_bits(0x33000000), 0x0000);
+///   assert_eq(f16_from_f32_bits(0x33000001), 0x0001);
+pub fn f16_from_f32_bits(f: i64) -> i64 {
+    return st_f32_to_f16_bits(f & 0xFFFFFFFF);
+}
+
+/// The f16 as an f64 (exact; a NaN's payload kept, quieted).
+///
+/// Example:
+///   assert(f16_to_f64(0x3C00) == 1.0);
+///   assert(f16_to_f64(0xC000) == -2.0);
+///   assert(f16_to_f64(0x7BFF) == 65504.0);
+pub fn f16_to_f64(h: i64) -> f64 {
+    return p_f64_from_bits(st_f32_to_f64_bits(f16_to_f32_bits(h), true));
+}
+
+/// An f64 rounded once to f16, nearest even (NumPy's
+/// npy_doublebits_to_halfbits, what np.float16(x) gives for a float).
+///
+/// Example:
+///   assert_eq(f16_from_f64(0.1), 0x2E66);
+///   assert_eq(f16_from_f64(65520.0), 0x7C00);
+///   assert_eq(f16_from_f64(-0.0), 0x8000);
+pub fn f16_from_f64(x: f64) -> i64 {
+    return st_f64_to_f16_bits(p_f64_to_bits(x));
+}
+
+/// The f16 as an f32 (exact). (Through the f64 value: p_f32_from_bits
+/// and p_f32_to_bits do not give the bits on every backend today.)
+pub fn f16_to_f32(h: i64) -> f32 {
+    return f16_to_f64(h) as f32;
+}
+
+/// An f32 rounded to f16: the same as f16_from_f32_bits of its bits (the
+/// widening to f64 is exact, so rounding from it is rounding once).
+pub fn f16_from_f32(x: f32) -> i64 {
+    return f16_from_f64(x as f64);
+}
+
+// ─── bf16: conversions ──────────────────────────────────────────────────
+
+/// bf16 bits -> f32 bits, exact (the top half of the word).
+///
+/// Example:
+///   assert_eq(bf16_to_f32_bits(0x3F80), 0x3F800000);
+///   assert_eq(bf16_to_f32_bits(0xFF81), 0xFF810000);
+pub fn bf16_to_f32_bits(h: i64) -> i64 {
+    return st_bf16_to_f32_bits(h & 0xFFFF);
+}
+
+/// f32 bits -> bf16 bits, rounded to nearest even; every NaN gives the
+/// quiet NaN of its sign (0x7FC0 or 0xFFC0), as ml_dtypes.bfloat16.
+///
+/// Example:
+///   assert_eq(bf16_from_f32_bits(0x3F808000), 0x3F80);
+///   assert_eq(bf16_from_f32_bits(0x3F818000), 0x3F82);
+///   assert_eq(bf16_from_f32_bits(0x7F810000), 0x7FC0);
+///   assert_eq(bf16_from_f32_bits(0x7F7FFFFF), 0x7F80);
+pub fn bf16_from_f32_bits(f: i64) -> i64 {
+    val w: i64 = f & 0xFFFFFFFF;
+    if ((w >> 23) & 255) == 255 && (w & 0x7FFFFF) != 0 {
+        return ((w >> 16) & 0x8000) | 0x7FC0;
+    }
+    return hf_bf16_rne(w);
+}
+
+// A non-NaN f32 pattern rounded to the bf16 above it or below it, to
+// nearest even: the low half plus 0x7FFF plus the last kept bit carries
+// into the kept half exactly when the low half is above the halfway point,
+// or at it with the kept half odd (an overflow carries into the infinity).
+// The same result as safetensors.fd's st_f32_to_bf16_bits, without its
+// general rounding (tests/ml/test_half_bf16_all.fd: all 65,536 back
+// patterns; test_half_round.fd: random f32).
+fn hf_bf16_rne(w: i64) -> i64 {
+    return ((w + 0x7FFF + ((w >> 16) & 1)) >> 16) & 0xFFFF;
+}
+
+/// f32 bits -> bf16 bits as bf16_from_f32_bits, except that a NaN keeps
+/// its sign and the top 7 bits of its payload (the quiet bit set when
+/// those are all zero), so bf16 -> f32 -> bf16 gives back every pattern.
+///
+/// Example:
+///   assert_eq(bf16_from_f32_bits_keep(0x7F810000), 0x7F81);
+///   assert_eq(bf16_from_f32_bits_keep(0xFF800001), 0xFFC0);
+///   assert_eq(bf16_from_f32_bits_keep(0x3F818000), 0x3F82);
+pub fn bf16_from_f32_bits_keep(f: i64) -> i64 {
+    val w: i64 = f & 0xFFFFFFFF;
+    if ((w >> 23) & 255) == 255 && (w & 0x7FFFFF) != 0 {
+        var top: i64 = (w >> 16) & 0xFFFF;
+        if (top & 127) == 0 {
+            top = top | 0x40;
+        }
+        return top;
+    }
+    return hf_bf16_rne(w);
+}
+
+/// The bf16 as an f64 (exact; a NaN's payload kept, quieted).
+///
+/// Example:
+///   assert(bf16_to_f64(0x3F80) == 1.0);
+///   assert(bf16_to_f64(0x4049) == 3.140625);
+pub fn bf16_to_f64(h: i64) -> f64 {
+    return p_f64_from_bits(st_f32_to_f64_bits(bf16_to_f32_bits(h), true));
+}
+
+/// An f64 rounded once to bf16, nearest even (ml_dtypes converts a
+/// float64 to bfloat16 the same way). A NaN gives the quiet NaN of its
+/// sign.
+///
+/// Example:
+///   assert_eq(bf16_from_f64(3.14159), 0x4049);
+///   assert_eq(bf16_from_f64(1.0), 0x3F80);
+pub fn bf16_from_f64(x: f64) -> i64 {
+    return st_f64_to_bf16_bits(p_f64_to_bits(x));
+}
+
+/// The bf16 as an f32 (exact).
+pub fn bf16_to_f32(h: i64) -> f32 {
+    return bf16_to_f64(h) as f32;
+}
+
+/// An f32 rounded to bf16 (as bf16_from_f32_bits of its bits).
+pub fn bf16_from_f32(x: f32) -> i64 {
+    return bf16_from_f64(x as f64);
+}
+
+// ─── Classification ─────────────────────────────────────────────────────
+
+/// True for the 2,046 f16 NaN patterns.
+pub fn f16_is_nan(h: i64) -> bool {
+    return ((h >> 10) & 31) == 31 && (h & 1023) != 0;
+}
+
+/// True for +inf (0x7C00) and -inf (0xFC00).
+pub fn f16_is_inf(h: i64) -> bool {
+    return (h & 0x7FFF) == 0x7C00;
+}
+
+pub fn f16_is_finite(h: i64) -> bool {
+    return ((h >> 10) & 31) != 31;
+}
+
+/// True for the 254 bf16 NaN patterns.
+pub fn bf16_is_nan(h: i64) -> bool {
+    return ((h >> 7) & 255) == 255 && (h & 127) != 0;
+}
+
+/// True for +inf (0x7F80) and -inf (0xFF80).
+pub fn bf16_is_inf(h: i64) -> bool {
+    return (h & 0x7FFF) == 0x7F80;
+}
+
+pub fn bf16_is_finite(h: i64) -> bool {
+    return ((h >> 7) & 255) != 255;
+}
+
+// ─── Arithmetic by widening to f32 ──────────────────────────────────────
+
+// An f64 holding the result of an f32 operation, rounded to f32: its bits.
+fn hf_r32(x: f64) -> i64 {
+    return st_f64_to_f32_bits(p_f64_to_bits(x));
+}
+
+/// a + b: the f32 sum of the widened operands, rounded to f16 (NumPy's
+/// float16 add).
+///
+/// Example:
+///   assert_eq(f16_add(0x3C00, 0x3C00), 0x4000);
+///   assert_eq(f16_add(0x2E66, 0x2E66), 0x3266);
+///   assert_eq(f16_add(0x7BFF, 0x7BFF), 0x7C00);
+pub fn f16_add(a: i64, b: i64) -> i64 {
+    return f16_from_f32_bits(hf_r32(f16_to_f64(a) + f16_to_f64(b)));
+}
+
+/// a - b (as f16_add).
+pub fn f16_sub(a: i64, b: i64) -> i64 {
+    return f16_from_f32_bits(hf_r32(f16_to_f64(a) - f16_to_f64(b)));
+}
+
+/// a * b (as f16_add).
+pub fn f16_mul(a: i64, b: i64) -> i64 {
+    return f16_from_f32_bits(hf_r32(f16_to_f64(a) * f16_to_f64(b)));
+}
+
+/// a / b (as f16_add).
+pub fn f16_div(a: i64, b: i64) -> i64 {
+    return f16_from_f32_bits(hf_r32(f16_to_f64(a) / f16_to_f64(b)));
+}
+
+/// sqrt(a) (as f16_add; NaN for a negative a).
+pub fn f16_sqrt(a: i64) -> i64 {
+    return f16_from_f32_bits(hf_r32(math_sqrt(f16_to_f64(a))));
+}
+
+/// -a (the sign bit flipped, a NaN included).
+pub fn f16_neg(a: i64) -> i64 {
+    return (a ^ 0x8000) & 0xFFFF;
+}
+
+/// |a| (the sign bit cleared).
+pub fn f16_abs(a: i64) -> i64 {
+    return a & 0x7FFF;
+}
+
+/// a + b in bf16 (the f32 sum rounded to bf16, as ml_dtypes computes it).
+///
+/// Example:
+///   assert_eq(bf16_add(0x3F80, 0x3F80), 0x4000);
+///   assert_eq(bf16_add(0x3F80, 0x3B80), 0x3F80);
+pub fn bf16_add(a: i64, b: i64) -> i64 {
+    return bf16_from_f32_bits(hf_r32(bf16_to_f64(a) + bf16_to_f64(b)));
+}
+
+pub fn bf16_sub(a: i64, b: i64) -> i64 {
+    return bf16_from_f32_bits(hf_r32(bf16_to_f64(a) - bf16_to_f64(b)));
+}
+
+pub fn bf16_mul(a: i64, b: i64) -> i64 {
+    return bf16_from_f32_bits(hf_r32(bf16_to_f64(a) * bf16_to_f64(b)));
+}
+
+pub fn bf16_div(a: i64, b: i64) -> i64 {
+    return bf16_from_f32_bits(hf_r32(bf16_to_f64(a) / bf16_to_f64(b)));
+}
+
+pub fn bf16_sqrt(a: i64) -> i64 {
+    return bf16_from_f32_bits(hf_r32(math_sqrt(bf16_to_f64(a))));
+}
+
+pub fn bf16_neg(a: i64) -> i64 {
+    return (a ^ 0x8000) & 0xFFFF;
+}
+
+pub fn bf16_abs(a: i64) -> i64 {
+    return a & 0x7FFF;
+}
+
+// ─── Comparisons (IEEE: a NaN is unordered, -0 == +0) ───────────────────
+
+pub fn f16_eq(a: i64, b: i64) -> bool {
+    return f16_to_f64(a) == f16_to_f64(b);
+}
+
+pub fn f16_lt(a: i64, b: i64) -> bool {
+    return f16_to_f64(a) < f16_to_f64(b);
+}
+
+pub fn f16_le(a: i64, b: i64) -> bool {
+    return f16_to_f64(a) <= f16_to_f64(b);
+}
+
+/// np.minimum: a NaN operand gives that NaN (the first when both are).
+pub fn f16_min(a: i64, b: i64) -> i64 {
+    if f16_is_nan(a) || f16_lt(a, b) {
+        return a & 0xFFFF;
+    }
+    if f16_is_nan(b) {
+        return b & 0xFFFF;
+    }
+    return b & 0xFFFF;
+}
+
+/// np.maximum: a NaN operand gives that NaN (the first when both are).
+pub fn f16_max(a: i64, b: i64) -> i64 {
+    if f16_is_nan(a) || f16_lt(b, a) {
+        return a & 0xFFFF;
+    }
+    return b & 0xFFFF;
+}
+
+pub fn bf16_eq(a: i64, b: i64) -> bool {
+    return bf16_to_f64(a) == bf16_to_f64(b);
+}
+
+pub fn bf16_lt(a: i64, b: i64) -> bool {
+    return bf16_to_f64(a) < bf16_to_f64(b);
+}
+
+pub fn bf16_le(a: i64, b: i64) -> bool {
+    return bf16_to_f64(a) <= bf16_to_f64(b);
+}
+
+pub fn bf16_min(a: i64, b: i64) -> i64 {
+    if bf16_is_nan(a) || bf16_lt(a, b) {
+        return a & 0xFFFF;
+    }
+    return b & 0xFFFF;
+}
+
+pub fn bf16_max(a: i64, b: i64) -> i64 {
+    if bf16_is_nan(a) || bf16_lt(b, a) {
+        return a & 0xFFFF;
+    }
+    return b & 0xFFFF;
+}
+
+// ─── Storage ────────────────────────────────────────────────────────────
+
+/// Each value rounded to f16 (once, from f64) and read back: what storing
+/// the values in f16 gives.
+pub fn f16_round_vec(v: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(f16_to_f64(f16_from_f64(v.get(i))));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Each value rounded to bf16 (once, from f64) and read back.
+pub fn bf16_round_vec(v: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(bf16_to_f64(bf16_from_f64(v.get(i))));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The f16 patterns of the values (each rounded once from f64).
+pub fn f16_encode(v: &Vec<f64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(f16_from_f64(v.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The values of f16 patterns.
+pub fn f16_decode(h: &Vec<i64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < h.len() {
+        out.push(f16_to_f64(h.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The bf16 patterns of the values (each rounded once from f64).
+pub fn bf16_encode(v: &Vec<f64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(bf16_from_f64(v.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The values of bf16 patterns.
+pub fn bf16_decode(h: &Vec<i64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < h.len() {
+        out.push(bf16_to_f64(h.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// The tensor's elements in row-major order, and a tensor of a shape
+// filled from them (get and set by index: tensor.fd has no flat access).
+fn hf_index(sh: &Vec<i64>, flat: i64) -> Vec<i64> {
+    val nd: i64 = sh.len();
+    var idx: Vec<i64> = Vec::filled(nd, 0);
+    var rest: i64 = flat;
+    var k: i64 = nd - 1;
+    while k >= 0 {
+        val dim: i64 = sh.get(k);
+        idx.set(k, rest % dim);
+        rest = rest / dim;
+        k = k - 1;
+    }
+    return idx;
+}
+
+/// A copy of the tensor with each element rounded through f16 (`bf16`
+/// false) or bf16 (`bf16` true): the tensor as a half-precision store
+/// holds it.
+pub fn half_round_tensor(t: Tensor, bf16: bool) -> Tensor {
+    val sh: Vec<i64> = shape(t);
+    val out: Tensor = zeros(sh);
+    val n: i64 = size(t);
+    var i: i64 = 0;
+    while i < n {
+        val idx: Vec<i64> = hf_index(&sh, i);
+        val x: f64 = get(t, idx);
+        var y: f64 = 0.0;
+        if bf16 {
+            y = bf16_to_f64(bf16_from_f64(x));
+        } else {
+            y = f16_to_f64(f16_from_f64(x));
+        }
+        set(out, idx, y);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Printing ───────────────────────────────────────────────────────────
+
+// q = round(n / d) to nearest even (n >= 0, d > 0).
+fn hf_rdiv(n: i64, d: i64) -> i64 {
+    var q: i64 = n / d;
+    val r: i64 = n - q * d;
+    if 2 * r > d || (2 * r == d && q % 2 == 1) {
+        q = q + 1;
+    }
+    return q;
+}
+
+fn hf_pow10(k: i64) -> i64 {
+    var p: i64 = 1;
+    var i: i64 = 0;
+    while i < k {
+        p = p * 10;
+        i = i + 1;
+    }
+    return p;
+}
+
+// The shortest digits of a finite nonzero f16 that read back as it (the
+// closest such when several): [D, E, p], value D * 10^E with p digits.
+// Every quantity is an integer in units of 2^-26 (f16's smallest
+// quarter-unit), which fits an i64 for every f16 (tests/ml/test_half.fd
+// checks all 65,536 against NumPy's Dragon4).
+fn hf_f16_digits(h: i64) -> Vec<i64> {
+    val e: i64 = (h >> 10) & 31;
+    val m: i64 = h & 1023;
+    var mm: i64 = m;
+    var q: i64 = -24;
+    if e != 0 {
+        mm = m | 1024;
+        q = e - 25;
+    }
+    val one: i64 = 67108864;
+    val v: i64 = mm << (q + 26);
+    val hi: i64 = (2 * mm + 1) << (q + 25);
+    var lo: i64 = (2 * mm - 1) << (q + 25);
+    if m == 0 && e > 1 {
+        lo = (4 * mm - 1) << (q + 24);
+    }
+    val incl: bool = mm % 2 == 0;
+    // 10^k <= value < 10^(k+1)
+    var k: i64 = -9;
+    var more: bool = true;
+    while more {
+        val kk: i64 = k + 1;
+        var ok: bool = false;
+        if kk >= 0 {
+            ok = hf_pow10(kk) * one <= v;
+        } else if v >= one {
+            ok = true;
+        } else {
+            ok = one <= v * hf_pow10(0 - kk);
+        }
+        if ok {
+            k = k + 1;
+        } else {
+            more = false;
+        }
+    }
+    var p: i64 = 1;
+    while p <= 5 {
+        var ex: i64 = k - p + 1;
+        var d: i64 = 0;
+        if ex <= 0 {
+            d = hf_rdiv(v * hf_pow10(0 - ex), one);
+        } else {
+            d = hf_rdiv(v, one * hf_pow10(ex));
+        }
+        if d == hf_pow10(p) {
+            d = hf_pow10(p - 1);
+            ex = ex + 1;
+        }
+        var j: i64 = 0;
+        while j < 3 {
+            var c: i64 = d;
+            if j == 1 {
+                c = d - 1;
+            } else if j == 2 {
+                c = d + 1;
+            }
+            if c >= hf_pow10(p - 1) && c < hf_pow10(p) && hf_inside(c, ex, lo, hi, incl, one) {
+                var out: Vec<i64> = Vec::new();
+                out.push(c);
+                out.push(ex);
+                out.push(p);
+                return out;
+            }
+            j = j + 1;
+        }
+        p = p + 1;
+    }
+    panic("f16_to_str: no digits");
+    return Vec::new();
+}
+
+// c * 10^ex inside (lo, hi) (in units of 1/one), the ends included when
+// `incl` (a decimal on a midpoint reads back as the even neighbour).
+fn hf_inside(c: i64, ex: i64, lo: i64, hi: i64, incl: bool, one: i64) -> bool {
+    var x: i64 = 0;
+    var l: i64 = lo;
+    var u: i64 = hi;
+    if ex >= 0 {
+        x = c * hf_pow10(ex) * one;
+    } else {
+        val f: i64 = hf_pow10(0 - ex);
+        x = c * one;
+        l = lo * f;
+        u = hi * f;
+    }
+    if x > l && x < u {
+        return true;
+    }
+    return incl && (x == l || x == u);
+}
+
+/// The f16 as NumPy prints it (str(np.float16(x))): the shortest digits
+/// that read back as the same f16, positional for 1e-4 <= |x| < 1e3
+/// ("0.3333", "1.0", "-0.0"), else scientific ("1e+03", "6.55e+04",
+/// "6e-08"); "nan", "inf", "-inf".
+///
+/// Example:
+///   assert_eq(f16_to_str(0x3C00), "1.0");
+///   assert_eq(f16_to_str(0x3555), "0.3333");
+///   assert_eq(f16_to_str(0x7BFF), "6.55e+04");
+///   assert_eq(f16_to_str(0x6400), "1e+03");
+///   assert_eq(f16_to_str(0x0001), "6e-08");
+///   assert_eq(f16_to_str(0x8000), "-0.0");
+///   assert_eq(f16_to_str(0xFE00), "nan");
+pub fn f16_to_str(h0: i64) -> str {
+    val h: i64 = h0 & 0xFFFF;
+    val s: i64 = (h >> 15) & 1;
+    val e: i64 = (h >> 10) & 31;
+    val m: i64 = h & 1023;
+    if e == 31 {
+        if m != 0 {
+            return "nan";
+        }
+        if s == 1 {
+            return "-inf";
+        }
+        return "inf";
+    }
+    var sign: str = "";
+    if s == 1 {
+        sign = "-";
+    }
+    if e == 0 && m == 0 {
+        return sign + "0.0";
+    }
+    val r: Vec<i64> = hf_f16_digits(h);
+    val ds: str = int_to_str(r.get(0));
+    val p: i64 = r.get(2);
+    val x: i64 = r.get(1) + p - 1;
+    val av: f64 = f16_to_f64(h & 0x7FFF);
+    // 1e-4 as the f64 nearest it: no f16 lies between the two
+    if av >= 0.0001 && av < 1000.0 {
+        var ip: str = "";
+        var fp: str = "";
+        if x >= 0 {
+            if p >= x + 1 {
+                ip = str_slice(ds, 0, x + 1);
+                fp = str_slice(ds, x + 1, p);
+            } else {
+                ip = ds + str_repeat("0", x + 1 - p);
+            }
+            if str_len(fp) == 0 {
+                fp = "0";
+            }
+        } else {
+            ip = "0";
+            fp = str_repeat("0", 0 - x - 1) + ds;
+        }
+        return sign + ip + "." + fp;
+    }
+    var mant: str = str_slice(ds, 0, 1);
+    if p > 1 {
+        mant = mant + "." + str_slice(ds, 1, p);
+    }
+    var esign: str = "+";
+    var ax: i64 = x;
+    if x < 0 {
+        esign = "-";
+        ax = 0 - x;
+    }
+    var es: str = int_to_str(ax);
+    if ax < 10 {
+        es = "0" + es;
+    }
+    return sign + mant + "e" + esign + es;
+}
+
+// Trailing zeros of a fraction removed, and the point when nothing is
+// left after it.
+fn hf_trim(t: str) -> str {
+    var has_point: bool = false;
+    var i: i64 = 0;
+    while i < str_len(t) {
+        if str_byte_at(t, i) == 46 {
+            has_point = true;
+        }
+        i = i + 1;
+    }
+    if !has_point {
+        return t;
+    }
+    var end: i64 = str_len(t);
+    while end > 0 && str_byte_at(t, end - 1) == 48 {
+        end = end - 1;
+    }
+    if end > 0 && str_byte_at(t, end - 1) == 46 {
+        end = end - 1;
+    }
+    return str_slice(t, 0, end);
+}
+
+/// The bf16 as ml_dtypes prints it (str(bfloat16(x))): C's "%g", six
+/// significant digits of the exact value rounded half to even, trailing
+/// zeros dropped ("1", "0.333984", "3.14062", "9.99922e+09", "-0");
+/// "nan", "inf", "-inf".
+///
+/// Example:
+///   assert_eq(bf16_to_str(0x3F80), "1");
+///   assert_eq(bf16_to_str(0x3EAB), "0.333984");
+///   assert_eq(bf16_to_str(0x4049), "3.14062");
+///   assert_eq(bf16_to_str(0x8000), "-0");
+///   assert_eq(bf16_to_str(0x7F7F), "3.38953e+38");
+pub fn bf16_to_str(h0: i64) -> str {
+    val h: i64 = h0 & 0xFFFF;
+    val s: i64 = (h >> 15) & 1;
+    val e: i64 = (h >> 7) & 255;
+    val m: i64 = h & 127;
+    if e == 255 {
+        if m != 0 {
+            return "nan";
+        }
+        if s == 1 {
+            return "-inf";
+        }
+        return "inf";
+    }
+    var sign: str = "";
+    if s == 1 {
+        sign = "-";
+    }
+    if e == 0 && m == 0 {
+        return sign + "0";
+    }
+    val av: f64 = bf16_to_f64(h & 0x7FFF);
+    // the exponent after rounding to 6 digits
+    val sci: str = tensor_fmt_sci(av, 5);
+    val n: i64 = str_len(sci);
+    var epos: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        if str_byte_at(sci, i) == 101 {
+            epos = i;
+        }
+        i = i + 1;
+    }
+    val x: i64 = str_parse_int(str_slice(sci, epos + 1, n));
+    if x >= -4 && x < 6 {
+        return sign + hf_trim(tensor_fmt_fixed(av, 5 - x));
+    }
+    return sign + hf_trim(str_slice(sci, 0, epos)) + str_slice(sci, epos, n);
+}

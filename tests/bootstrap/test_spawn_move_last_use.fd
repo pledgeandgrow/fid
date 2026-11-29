@@ -1,0 +1,62 @@
+// EV6: a spawn argument on its last use is consumed for the thread. When
+// the value is deeply unique the runtime moves it without a copy; either
+// way the receiving thread owns it and drops it exactly once.
+//
+// Expected output:
+// moved sum 6
+// moved words 3 abc
+// moved map 2
+// moved shared sum 11 3
+// moved fresh sum 12
+fn sum(v: Vec<i64>) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < v.len() { s = s + v.get(i); i = i + 1; }
+    return s;
+}
+
+fn words(ws: Vec<str>) -> str {
+    var out: str = "";
+    var i: i64 = 0;
+    while i < ws.len() { out = out + ws.get(i); i = i + 1; }
+    return int_to_str(ws.len()) + " " + out;
+}
+
+fn count(m: HashMap<str, i64>) -> i64 { return m.len(); }
+
+fn main() -> i64 {
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    var ws: Vec<str> = Vec::new();
+    ws.push("a");
+    ws.push("b");
+    ws.push("c");
+    var m: HashMap<str, i64> = HashMap::new();
+    m.insert("x", 1);
+    m.insert("y", 2);
+    // Each value's last use in the sender is its spawn argument.
+    val t1 = spawn sum(v);
+    val t2 = spawn words(ws);
+    val t3 = spawn count(m);
+    val r1: i64 = await t1;
+    val r2: str = await t2;
+    val r3: i64 = await t3;
+    println("moved sum " + int_to_str(r1));
+    println("moved words " + r2);
+    println("moved map " + int_to_str(r3));
+    var a: Vec<i64> = Vec::new();
+    a.push(5);
+    a.push(6);
+    var b: Vec<i64> = a;
+    // b's last use, but a still shares its buffer: the move copies whole
+    // and drops only this owner.
+    val t4 = spawn sum(b);
+    a.push(7);
+    println("moved shared sum " + int_to_str(await t4) + " " + int_to_str(a.len()));
+    // A fresh temporary is owned by the sending statement itself.
+    val t5 = spawn sum(Vec::filled(3, 4));
+    println("moved fresh sum " + int_to_str(await t5));
+    return 0;
+}

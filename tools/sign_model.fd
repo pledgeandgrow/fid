@@ -1,0 +1,188 @@
+// tools/sign_model.fd — sign and check model directories (aiml-roadmap
+// AI65): the command line of stdlib/model_sign.fd, and what a
+// `fid sign-model` command would run.
+//
+//   fid ccompile tools/sign_model.fd -o sign_model.exe     (or fid emit)
+//   sign_model keygen KEYFILE [--seed HEX]
+//   sign_model sign DIR --key KEYFILE [--name NAME] [--min-engine V] [--format-version N]
+//   sign_model verify DIR --pubkey HEX|FILE [--engine V] [--allow-unsigned]
+//   sign_model manifest DIR [--name NAME] [--min-engine V] [--format-version N]
+//
+// keygen writes a new secret key (32 random bytes from the operating
+// system, or the --seed given, as 64 hex digits) to KEYFILE and its public
+// key to KEYFILE.pub, and prints the public key: the key a loader pins.
+// sign writes DIR/fides-model.json (the size and SHA-256 of every file in
+// DIR) and DIR/fides-model.sig (an Ed25519 signature over the manifest).
+// verify checks DIR as a loader does (stdlib/model_sign.fd ms_verify_dir)
+// against the pinned public key and the engine version (default
+// MS_ENGINE_VERSION) and exits 0 when the model may be loaded, 1 when it
+// is refused (the reason on stderr). manifest writes the manifest alone,
+// for a model loaded with --allow-unsigned.
+//
+// Exit status: 0 done / the model loads; 1 refused or failed; 2 usage.
+
+use core;
+use args;
+use crypto;
+use fs;
+use io;
+use model_sign;
+
+fn sm_usage() -> i64 {
+    io_eprintln("usage: sign_model keygen KEYFILE [--seed HEX]");
+    io_eprintln("       sign_model sign DIR --key KEYFILE [--name NAME] [--min-engine V] [--format-version N]");
+    io_eprintln("       sign_model verify DIR --pubkey HEX|FILE [--engine V] [--allow-unsigned]");
+    io_eprintln("       sign_model manifest DIR [--name NAME] [--min-engine V] [--format-version N]");
+    return 2;
+}
+
+// The value of option `name` in av (after index 2), or `def`.
+fn sm_opt(av: &Vec<str>, name: str, def: str) -> str {
+    var i: i64 = 3;
+    while i < av.len() {
+        if av.get(i) == name && i + 1 < av.len() {
+            return av.get(i + 1);
+        }
+        i = i + 1;
+    }
+    return def;
+}
+
+fn sm_flag(av: &Vec<str>, name: str) -> bool {
+    var i: i64 = 3;
+    while i < av.len() {
+        if av.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Hex given directly, or the first line of a file holding it.
+fn sm_key_bytes(arg: str) -> Vec<i64> {
+    if fs_is_file(arg) {
+        val lines: Vec<str> = str_split(fs_read_text(arg), "\n");
+        if lines.len() > 0 {
+            return ms_unhex(lines.get(0));
+        }
+        return Vec::new();
+    }
+    return ms_unhex(arg);
+}
+
+fn sm_base(dir: str) -> str {
+    var i: i64 = str_len(dir) - 1;
+    while i >= 0 && (str_byte_at(dir, i) == 47 || str_byte_at(dir, i) == 92) {
+        i = i - 1;
+    }
+    val end: i64 = i + 1;
+    while i >= 0 {
+        val c: i64 = str_byte_at(dir, i);
+        if c == 47 || c == 92 {
+            return str_slice(dir, i + 1, end);
+        }
+        i = i - 1;
+    }
+    return str_slice(dir, 0, end);
+}
+
+fn sm_keygen(av: &Vec<str>) -> i64 {
+    if av.len() < 3 {
+        return sm_usage();
+    }
+    val keyfile: str = av.get(2);
+    var seed: Vec<i64> = Vec::new();
+    val given: str = sm_opt(av, "--seed", "");
+    if str_len(given) > 0 {
+        seed = ms_unhex(given);
+    } else {
+        seed = crypto_random_bytes(32);
+    }
+    if seed.len() != 32 {
+        io_eprintln("sign_model: --seed takes 64 hex digits");
+        return 2;
+    }
+    val pk: str = ms_hex(ms_public_key(seed));
+    if !fs_write_text(keyfile, ms_hex(seed) + "\n") || !fs_write_text(keyfile + ".pub", pk + "\n") {
+        io_eprintln("sign_model: cannot write " + keyfile);
+        return 1;
+    }
+    println(pk);
+    return 0;
+}
+
+fn sm_sign(av: &Vec<str>, sign: bool) -> i64 {
+    if av.len() < 3 {
+        return sm_usage();
+    }
+    val dir: str = av.get(2);
+    val name: str = sm_opt(av, "--name", sm_base(dir));
+    val engine: str = sm_opt(av, "--min-engine", MS_ENGINE_VERSION);
+    val fv: i64 = str_parse_int(sm_opt(av, "--format-version", int_to_str(MS_FORMAT_VERSION)));
+    var err: str = "";
+    if sign {
+        val keyarg: str = sm_opt(av, "--key", "");
+        if str_len(keyarg) == 0 {
+            io_eprintln("sign_model: sign needs --key KEYFILE");
+            return 2;
+        }
+        val seed: Vec<i64> = sm_key_bytes(keyarg);
+        err = ms_sign_dir(dir, seed, name, engine, fv);
+    } else {
+        err = ms_write_manifest(dir, name, engine, fv);
+    }
+    if str_len(err) > 0 {
+        io_eprintln("sign_model: " + err);
+        return 1;
+    }
+    val m: MsManifest = ms_parse_manifest(fs_read_text(dir + "/" + MS_MANIFEST));
+    if sign {
+        println("signed " + dir + ": " + int_to_str(m.files.len()) + " files, format " + int_to_str(m.format_version) + ", min engine " + m.min_engine);
+    } else {
+        println("manifest " + dir + ": " + int_to_str(m.files.len()) + " files (unsigned)");
+    }
+    return 0;
+}
+
+fn sm_verify(av: &Vec<str>) -> i64 {
+    if av.len() < 3 {
+        return sm_usage();
+    }
+    val dir: str = av.get(2);
+    val keyarg: str = sm_opt(av, "--pubkey", "");
+    val pk: Vec<i64> = sm_key_bytes(keyarg);
+    if str_len(keyarg) > 0 && pk.len() != 32 {
+        io_eprintln("sign_model: --pubkey takes 64 hex digits or a file holding them");
+        return 2;
+    }
+    val engine: str = sm_opt(av, "--engine", MS_ENGINE_VERSION);
+    val c: MsCheck = ms_verify_dir(dir, pk, engine, sm_flag(av, "--allow-unsigned"));
+    if !c.ok {
+        io_eprintln("refused " + dir + ": " + c.reason);
+        return 1;
+    }
+    println("ok " + dir + ": " + c.reason + " (" + int_to_str(c.files) + " files, format " + int_to_str(c.format_version) + ", min engine " + c.min_engine + ")");
+    return 0;
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    if av.len() < 2 {
+        return sm_usage();
+    }
+    val cmd: str = av.get(1);
+    if cmd == "keygen" {
+        return sm_keygen(&av);
+    }
+    if cmd == "sign" {
+        return sm_sign(&av, true);
+    }
+    if cmd == "manifest" {
+        return sm_sign(&av, false);
+    }
+    if cmd == "verify" {
+        return sm_verify(&av);
+    }
+    return sm_usage();
+}

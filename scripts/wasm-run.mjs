@@ -112,6 +112,9 @@ if (process.platform === 'win32') {
     return 0;
   };
 }
+// XT30: a trap's trace names the program's functions (the module's "name"
+// section): every WASM frame of the stack, not only the innermost ten
+Error.stackTraceLimit = 200;
 const module = await WebAssembly.compile(await readFile(file));
 const instance = await WebAssembly.instantiate(module, imports);
 memory = instance.exports.memory;
@@ -126,7 +129,32 @@ try {
   else if (/out of bounds/i.test(msg)) msg = 'Invalid memory access (null or dangling pointer)';
   else msg = 'WebAssembly trap: ' + msg;
   process.stderr.write('Panic: ' + msg + String.fromCharCode(10));
+  process.stderr.write(wasmTrace(e));
   process.exitCode = 1;
+}
+// XT30: the WASM frames of a trap, innermost first, as the runtime prints
+// a panic's trace (stdlib/linux_runtime/base.fd pe_trace_to): the
+// program's functions (not the runtime's pe_*, pert_*, lrt_*, nat_*, nor
+// _start), a run of the same function counted. "" when none is named.
+function wasmTrace(e) {
+  const nl = String.fromCharCode(10);
+  const names = [];
+  for (const line of String(e && e.stack || '').split(nl)) {
+    const m = /^\s+at (.+?) \(wasm:\/\//.exec(line);
+    if (!m) continue;
+    const n = m[1];
+    if (/^(pe_|pert_|pet_|ped_|lrt_|nat_)/.test(n) || n === '_start') continue;
+    names.push(n);
+  }
+  if (names.length === 0) return '';
+  let out = 'stack trace:' + nl + '    - ' + names[0] + nl;
+  for (let i = 1; i < names.length;) {
+    let j = i;
+    while (j < names.length && names[j] === names[i]) j++;
+    out += '    -| called from ' + names[i] + (j - i > 1 ? ' (' + (j - i) + ' times)' : '') + nl;
+    i = j;
+  }
+  return out;
 }
 // XT31: FID_WASM_MEMSTAT=1 prints the linear memory's size at exit (it
 // never shrinks: the program's peak) for tests/wasm/memory-check.sh

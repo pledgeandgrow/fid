@@ -4,15 +4,20 @@
 
 ## Contents
 
-- [METRIC_COUNTER:](#METRIC_COUNTER:) (const)
-- [METRIC_GAUGE:](#METRIC_GAUGE:) (const)
-- [METRIC_HISTOGRAM:](#METRIC_HISTOGRAM:) (const)
+- [METRIC_COUNTER](#METRIC_COUNTER) (const)
+- [METRIC_GAUGE](#METRIC_GAUGE) (const)
+- [METRIC_HISTOGRAM](#METRIC_HISTOGRAM) (const)
 - [Metrics](#Metrics) (struct)
 - [metrics_new](#metrics_new) (function)
 - [metrics_valid_name](#metrics_valid_name) (function)
 - [metrics_counter](#metrics_counter) (function)
 - [metrics_gauge](#metrics_gauge) (function)
 - [metrics_histogram](#metrics_histogram) (function)
+- [metrics_counter_labeled](#metrics_counter_labeled) (function)
+- [metrics_gauge_labeled](#metrics_gauge_labeled) (function)
+- [metrics_histogram_labeled](#metrics_histogram_labeled) (function)
+- [metrics_label](#metrics_label) (function)
+- [metrics_histogram_load](#metrics_histogram_load) (function)
 - [metrics_inc](#metrics_inc) (function)
 - [metrics_set](#metrics_set) (function)
 - [metrics_observe](#metrics_observe) (function)
@@ -23,7 +28,7 @@
 - [metrics_serve_set](#metrics_serve_set) (function)
 - [metrics_serve](#metrics_serve) (function)
 
-## METRIC_COUNTER:
+## METRIC_COUNTER
 
 ```fides
 pub const METRIC_COUNTER: i64 = 0;
@@ -33,7 +38,7 @@ pub const METRIC_COUNTER: i64 = 0;
 
 ---
 
-## METRIC_GAUGE:
+## METRIC_GAUGE
 
 ```fides
 pub const METRIC_GAUGE: i64 = 1;
@@ -43,7 +48,7 @@ pub const METRIC_GAUGE: i64 = 1;
 
 ---
 
-## METRIC_HISTOGRAM:
+## METRIC_HISTOGRAM
 
 ```fides
 pub const METRIC_HISTOGRAM: i64 = 2;
@@ -75,6 +80,7 @@ pub struct Metrics {
 | `nbounds` | `Vec<i64>` |
 | `bounds` | `Vec<i64>` |
 | `buckets` | `Vec<i64>` |
+| `labels` | `Vec<str>` |
 
 *Defined at line 22*
 
@@ -104,7 +110,7 @@ pub fn metrics_new() -> Metrics {
 
 **Returns:** `Metrics`
 
-*Defined at line 47*
+*Defined at line 49*
 
 ---
 
@@ -130,7 +136,7 @@ pub fn metrics_valid_name(name: str) -> bool {
 
 **Returns:** `bool`
 
-*Defined at line 58*
+*Defined at line 60*
 
 ---
 
@@ -150,7 +156,7 @@ pub fn metrics_counter(m: &mut Metrics, name: str, help: str) -> i64 {
 
 **Returns:** `i64`
 
-*Defined at line 97*
+*Defined at line 112*
 
 ---
 
@@ -181,7 +187,7 @@ pub fn metrics_gauge(m: &mut Metrics, name: str, help: str) -> i64 {
 
 **Returns:** `i64`
 
-*Defined at line 109*
+*Defined at line 124*
 
 ---
 
@@ -216,7 +222,131 @@ pub fn metrics_histogram(m: &mut Metrics, name: str, help: str, upper: Vec<i64>)
 
 **Returns:** `i64`
 
-*Defined at line 124*
+*Defined at line 139*
+
+---
+
+## metrics_counter_labeled
+
+A counter series with labels: `labels` is `key="value"` pairs joined by
+commas, without braces (metrics_label makes one pair). Series of one
+name are written under one HELP and TYPE.
+
+
+*Example -- run as a test by `scripts/doctest.py`:*
+
+```fides
+var m = metrics_new();
+var ok = metrics_counter_labeled(&mut m, "requests_total", metrics_label("code", "200"), "Requests.");
+var bad = metrics_counter_labeled(&mut m, "requests_total", metrics_label("code", "404"), "Requests.");
+metrics_inc(&mut m, ok, 3);
+metrics_inc(&mut m, bad, 1);
+val text = metrics_text(m);
+assert(str_contains(text, "requests_total{code=\"200\"} 3"));
+assert(str_contains(text, "requests_total{code=\"404\"} 1"));
+```
+
+```fides
+pub fn metrics_counter_labeled(m: &mut Metrics, name: str, labels: str, help: str) -> i64 {
+```
+
+**Parameters:**
+
+- `m`: `&mut Metrics`
+- `name`: `str`
+- `labels`: `str`
+- `help`: `str`
+
+**Returns:** `i64`
+
+*Defined at line 167*
+
+---
+
+## metrics_gauge_labeled
+
+A gauge series with labels (as metrics_counter_labeled).
+
+```fides
+pub fn metrics_gauge_labeled(m: &mut Metrics, name: str, labels: str, help: str) -> i64 {
+```
+
+**Parameters:**
+
+- `m`: `&mut Metrics`
+- `name`: `str`
+- `labels`: `str`
+- `help`: `str`
+
+**Returns:** `i64`
+
+*Defined at line 172*
+
+---
+
+## metrics_histogram_labeled
+
+A histogram series with labels and the given upper bounds (as
+metrics_counter_labeled and metrics_histogram).
+
+```fides
+pub fn metrics_histogram_labeled(m: &mut Metrics, name: str, labels: str, help: str, upper: Vec<i64>) -> i64 {
+```
+
+**Parameters:**
+
+- `m`: `&mut Metrics`
+- `name`: `str`
+- `labels`: `str`
+- `help`: `str`
+- `upper`: `Vec<i64>`
+
+**Returns:** `i64`
+
+*Defined at line 178*
+
+---
+
+## metrics_label
+
+One label pair `key="value"`, the value escaped as the text format asks
+(backslash, double quote, newline).
+
+```fides
+pub fn metrics_label(key: str, value: str) -> str {
+```
+
+**Parameters:**
+
+- `key`: `str`
+- `value`: `str`
+
+**Returns:** `str`
+
+*Defined at line 195*
+
+---
+
+## metrics_histogram_load
+
+Load a histogram's state kept elsewhere (atomic words shared by tasks,
+say): `in_bucket[i]` observations in bucket i alone (not cumulative;
+one per bound), `count` observations in all (those above the last
+bound included), `sum` their sum.
+
+```fides
+pub fn metrics_histogram_load(m: &mut Metrics, id: i64, in_bucket: Vec<i64>, count: i64, sum: i64) {
+```
+
+**Parameters:**
+
+- `m`: `&mut Metrics`
+- `id`: `i64`
+- `in_bucket`: `Vec<i64>`
+- `count`: `i64`
+- `sum`: `i64`
+
+*Defined at line 220*
 
 ---
 
@@ -234,7 +364,7 @@ pub fn metrics_inc(m: &mut Metrics, id: i64, by: i64) {
 - `id`: `i64`
 - `by`: `i64`
 
-*Defined at line 140*
+*Defined at line 234*
 
 ---
 
@@ -252,7 +382,7 @@ pub fn metrics_set(m: &mut Metrics, id: i64, value: i64) {
 - `id`: `i64`
 - `value`: `i64`
 
-*Defined at line 148*
+*Defined at line 242*
 
 ---
 
@@ -270,7 +400,7 @@ pub fn metrics_observe(m: &mut Metrics, id: i64, value: i64) {
 - `id`: `i64`
 - `value`: `i64`
 
-*Defined at line 156*
+*Defined at line 250*
 
 ---
 
@@ -289,7 +419,7 @@ pub fn metrics_get(m: Metrics, id: i64) -> i64 {
 
 **Returns:** `i64`
 
-*Defined at line 174*
+*Defined at line 268*
 
 ---
 
@@ -308,13 +438,14 @@ pub fn metrics_count(m: Metrics, id: i64) -> i64 {
 
 **Returns:** `i64`
 
-*Defined at line 179*
+*Defined at line 273*
 
 ---
 
 ## metrics_text
 
-Every metric in the Prometheus text format, version 0.0.4.
+Every metric in the Prometheus text format, version 0.0.4. Series of
+one name (metrics_*_labeled) come under the HELP and TYPE of the first.
 
 ```fides
 pub fn metrics_text(m: Metrics) -> str {
@@ -326,7 +457,7 @@ pub fn metrics_text(m: Metrics) -> str {
 
 **Returns:** `str`
 
-*Defined at line 184*
+*Defined at line 279*
 
 ---
 
@@ -344,7 +475,7 @@ pub fn metrics_http_handler(req: HttpRequest) -> str {
 
 **Returns:** `str`
 
-*Defined at line 221*
+*Defined at line 337*
 
 ---
 
@@ -360,7 +491,7 @@ pub fn metrics_serve_set(m: Metrics) {
 
 - `m`: `Metrics`
 
-*Defined at line 229*
+*Defined at line 345*
 
 ---
 
@@ -380,7 +511,7 @@ pub fn metrics_serve(m: Metrics, port: i64) -> bool {
 
 **Returns:** `bool`
 
-*Defined at line 235*
+*Defined at line 351*
 
 ---
 

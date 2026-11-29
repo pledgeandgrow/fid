@@ -39,6 +39,15 @@ if [ "$out" != "Hello, world!" ]; then
   echo "FAIL  size_hello runs: got '$out'"
   exit 1
 fi
+# and under wasmtime when it is on PATH (WASMTIME=0: not)
+if [ "${WASMTIME:-1}" != 0 ] && command -v wasmtime > /dev/null 2>&1; then
+  out=$(wasmtime run "$wasm" < /dev/null 2>&1 | tr -d '\r')
+  if [ "$out" != "Hello, world!" ]; then
+    echo "FAIL  size_hello runs under wasmtime: got '$out'"
+    exit 1
+  fi
+  echo "size_hello runs under Node and wasmtime"
+fi
 node tests/wasm/size.mjs "$wasm" "$TOP"
 size=$(wc -c < "$wasm" | tr -d ' ')
 if [ "$size" -gt "$LIMIT" ]; then

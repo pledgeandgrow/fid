@@ -1,0 +1,103 @@
+// AI75, label smoothing (stdlib/nn_reg.fd; tests/ml/oracle/nn_reg_smooth.json):
+// cross_entropy_smooth equals the formula -mean_b sum_j q_j log p_j
+// (q = (1 - eps) one_hot + eps / K; the oracle's value is that formula in
+// 50-digit arithmetic, which torch's F.cross_entropy(label_smoothing=)
+// matches), and equals the same formula computed here from smooth_labels;
+// the gradient equals torch's autograd; smooth_labels sums to 1; eps = 0
+// is the plain cross entropy.
+use ml_oracle;
+use json;
+use math;
+use nn_reg;
+
+fn f64_list(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// -mean_b sum_j q_j log softmax_j, q from smooth_labels (an independent
+// way to the same number)
+fn formula(logits: &Vec<f64>, batch: i64, k: i64, targets: &Vec<i64>, eps: f64) -> f64 {
+    var total: f64 = 0.0;
+    var b: i64 = 0;
+    while b < batch {
+        val q: Vec<f64> = smooth_labels(targets.get(b), k, eps);
+        var s: f64 = 0.0;
+        var j: i64 = 0;
+        while j < k {
+            s = s + math_exp(logits.get(b * k + j));
+            j = j + 1;
+        }
+        val lse: f64 = math_log(s);
+        j = 0;
+        while j < k {
+            total = total - q.get(j) * (logits.get(b * k + j) - lse);
+            j = j + 1;
+        }
+        b = b + 1;
+    }
+    return total / (batch as f64);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_reg_smooth");
+    val d: JsonDoc = mlo_load("nn_reg_smooth");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val tol: MlTol = mlo_tol(&d, c);
+        val batch: i64 = mlo_int_of(&d, jd_get(&d, c, "batch"));
+        val k: i64 = mlo_int_of(&d, jd_get(&d, c, "k"));
+        val eps: f64 = mlo_f64_of(&d, jd_get(&d, c, "eps"));
+        val logits: Vec<f64> = f64_list(&d, jd_get(&d, c, "logits"));
+        val targets: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "targets"));
+        val loss: f64 = cross_entropy_smooth(&logits, batch, k, &targets, eps);
+        mlo_check_f64(&mut r, id + "/loss", loss, mlo_f64_of(&d, jd_get(&d, c, "loss")), &tol);
+        mlo_check_f64(&mut r, id + "/loss~torch", loss, mlo_f64_of(&d, jd_get(&d, c, "torch_loss")), &tol);
+        // the formula from smooth_labels (no max shift: logits are small
+        // enough here except the large case, which still fits exp)
+        val tolf: MlTol = mlo_tol_close(0.000000000001, 0.000000000001);
+        mlo_check_f64(&mut r, id + "/formula", loss, formula(&logits, batch, k, &targets, eps), &tolf);
+        val g: Vec<f64> = cross_entropy_smooth_grad(&logits, batch, k, &targets, eps);
+        val gw: Vec<f64> = f64_list(&d, jd_get(&d, c, "grad"));
+        val tolg: MlTol = mlo_tol_close(0.000000000001, 0.000000000000001);
+        var i: i64 = 0;
+        while i < g.len() {
+            if mlo_f64_ok(g.get(i), gw.get(i), &tolg) {
+                mlo_ok(&mut r);
+            } else {
+                mlo_check_f64(&mut r, id + "/grad[" + int_to_str(i) + "]", g.get(i), gw.get(i), &tolg);
+            }
+            i = i + 1;
+        }
+        // q sums to 1
+        val q: Vec<f64> = smooth_labels(targets.get(0), k, eps);
+        var qs: f64 = 0.0;
+        i = 0;
+        while i < k {
+            qs = qs + q.get(i);
+            i = i + 1;
+        }
+        mlo_check_f64(&mut r, id + "/q_sum", qs, 1.0, &tolf);
+        ci = ci + 1;
+    }
+    // eps = 0: the plain cross entropy -log softmax_t
+    var z: Vec<f64> = Vec::new();
+    z.push(1.0);
+    z.push(2.0);
+    z.push(0.5);
+    var t: Vec<i64> = Vec::new();
+    t.push(1);
+    val plain: f64 = 0.0 - (2.0 - math_log(math_exp(1.0) + math_exp(2.0) + math_exp(0.5)));
+    val tol2: MlTol = mlo_tol_close(0.000000000000001, 0.0);
+    mlo_check_f64(&mut r, "eps0/plain_ce", cross_entropy_smooth(&z, 1, 3, &t, 0.0), plain, &tol2);
+    return mlo_finish(&r);
+}

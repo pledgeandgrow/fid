@@ -1,0 +1,1174 @@
+// npy: NumPy's .npy and .npz files (numpy.lib.format, versions 1.0, 2.0
+// and 3.0), read and written.
+//
+// A .npy file is the magic "\x93NUMPY", a version (major, minor), the
+// header length (2 bytes little-endian in 1.0, 4 in 2.0 and 3.0), the
+// header — a Python dict literal {'descr': '<f4', 'fortran_order': False,
+// 'shape': (2, 3), } padded with spaces and a newline so that the data
+// starts on a multiple of 64 — and the elements, in C (row-major) order, or
+// in Fortran (column-major) order when fortran_order is True. Version 3.0
+// only allows the header to be UTF-8 (1.0 and 2.0: latin-1).
+//
+// Reading (npy_parse, npy_load) keeps the elements as they are stored and
+// describes them with byte strides, as NumPy does: a Fortran-ordered array
+// arrives with its shape and Fortran strides over the unchanged bytes (a
+// transposed view, no copy); npy_c_order copies it into C order when a
+// contiguous row-major array is needed. npy_bits / npy_f64 / npy_i64 read
+// element i of the logical array in C order through the strides, whatever
+// the storage order.
+//
+// dtypes: b1 (bool), i1 i2 i4 i8, u1 u2 u4 u8, f2 f4 f8, c8 c16 (complex),
+// V<n> (raw bytes; NumPy writes ml_dtypes' bfloat16 as V2), in both byte
+// orders ('<', '>', '|', '='). Refused with a message: structured dtypes,
+// strings, objects, datetimes, long double. f16 and bf16 reach f32 through
+// npy_to_f32 / npy_bf16_to_f32 (exact; the conversions of safetensors.fd).
+//
+// Refused with a message (`ok` false, `err`): a wrong magic, an unknown
+// version, a header longer than the file or than NumPy's 10000-byte limit,
+// a header that is not a dict with exactly the keys descr, fortran_order
+// and shape, a shape that is not a tuple of non-negative integers, an
+// element count that overflows, data shorter than the shape needs.
+//
+// Writing (npy_encode, npy_save) gives the bytes numpy.lib.format.write_array
+// gives for the same array and version: the same header text, the same
+// padding (21 spare spaces for the growth axis, the data on a multiple of
+// 64).
+//
+// .npz files (npz_open, npz_load, npz_get) are zip archives of .npy files,
+// stored (np.savez) or deflated (np.savez_compressed), read through
+// zip.fd (CRC-32 checked); npz_writer / npz_add / npz_bytes write one.
+module npy;
+use vec;
+use fs;
+use zip;
+use safetensors;
+
+/// An array read from (or to be written to) a .npy file.
+pub struct NpyArray {
+    pub ok: bool,
+    pub err: str,
+    /// the file's version (write: npy_encode's argument decides)
+    pub major: i64,
+    pub minor: i64,
+    /// the header's descr, e.g. "<f4", "|b1", ">i8"
+    pub descr: str,
+    /// the kind character of the descr: 'b' 'i' 'u' 'f' 'c' 'V' (as a code)
+    pub kind: i64,
+    pub itemsize: i64,
+    /// the elements are big-endian
+    pub big: bool,
+    pub fortran: bool,
+    pub shape: Vec<i64>,
+    /// bytes between neighbours along each dimension, over `data`
+    pub strides: Vec<i64>,
+    /// the elements' bytes as stored
+    pub data: Vec<i64>,
+}
+
+/// NumPy's limit on a header it reads (numpy.lib.format max_header_size).
+pub const NPY_MAX_HEADER: i64 = 10000;
+
+fn np_fail(msg: str) -> NpyArray {
+    return NpyArray {
+        ok: false, err: "npy: " + msg, major: 0, minor: 0, descr: "", kind: 0, itemsize: 0, big: false, fortran: false, shape: Vec::new(), strides: Vec::new(), data: Vec::new()
+    };
+}
+
+// ─── The descr ──────────────────────────────────────────────────────────
+
+/// The element size a descr names (b1 i1..i8 u1..u8 f2 f4 f8 c8 c16 V<n>,
+/// after a byte-order character), 0 when it is not one npy reads.
+pub fn npy_descr_size(d: str) -> i64 {
+    val n: i64 = str_len(d);
+    if n < 2 {
+        return 0;
+    }
+    var i: i64 = 0;
+    val o: i64 = str_byte_at(d, 0);
+    if o == 60 || o == 62 || o == 124 || o == 61 {
+        i = 1;
+    }
+    if i >= n {
+        return 0;
+    }
+    val k: i64 = str_byte_at(d, i);
+    var size: i64 = 0;
+    var j: i64 = i + 1;
+    if j >= n || j > i + 6 + 1 {
+        return 0;
+    }
+    while j < n {
+        val c: i64 = str_byte_at(d, j);
+        if c < 48 || c > 57 {
+            return 0;
+        }
+        size = size * 10 + (c - 48);
+        if size > 1000000 {
+            return 0;
+        }
+        j = j + 1;
+    }
+    if k == 98 {
+        // b
+        if size == 1 {
+            return 1;
+        }
+        return 0;
+    }
+    if k == 105 || k == 117 {
+        // i, u
+        if size == 1 || size == 2 || size == 4 || size == 8 {
+            return size;
+        }
+        return 0;
+    }
+    if k == 102 {
+        // f
+        if size == 2 || size == 4 || size == 8 {
+            return size;
+        }
+        return 0;
+    }
+    if k == 99 {
+        // c
+        if size == 8 || size == 16 {
+            return size;
+        }
+        return 0;
+    }
+    if k == 86 {
+        // V
+        if size >= 1 {
+            return size;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// The kind character of a descr (after its byte order).
+fn np_kind(d: str) -> i64 {
+    val o: i64 = str_byte_at(d, 0);
+    if o == 60 || o == 62 || o == 124 || o == 61 {
+        return str_byte_at(d, 1);
+    }
+    return o;
+}
+
+// ─── The header: a small reader of Python literals ──────────────────────
+
+struct NpCur {
+    s: Vec<i64>,
+    p: i64,
+    // set by nc_string when there is no quoted string
+    bad: bool,
+}
+
+fn nc_ws(c: &mut NpCur) {
+    while c.p < c.s.len() {
+        val b: i64 = c.s.get(c.p);
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            c.p = c.p + 1;
+        } else {
+            return;
+        }
+    }
+}
+
+fn nc_peek(c: &NpCur) -> i64 {
+    if c.p < c.s.len() {
+        return c.s.get(c.p);
+    }
+    return -1;
+}
+
+// A quoted string ('...' or "..."; backslash escapes of the quote and of
+// backslash only): its text; c.bad set when it is not one.
+fn nc_string(c: &mut NpCur) -> str {
+    val q: i64 = nc_peek(c);
+    if q != 39 && q != 34 {
+        c.bad = true;
+        return "";
+    }
+    c.p = c.p + 1;
+    var out: Vec<i64> = Vec::new();
+    while c.p < c.s.len() {
+        val b: i64 = c.s.get(c.p);
+        if b == q {
+            c.p = c.p + 1;
+            return str_from_bytes(out);
+        }
+        if b == 92 && c.p + 1 < c.s.len() {
+            val e: i64 = c.s.get(c.p + 1);
+            if e == q || e == 92 {
+                out.push(e);
+                c.p = c.p + 2;
+            } else {
+                c.bad = true;
+                return "";
+            }
+        } else if b == 10 {
+            c.bad = true;
+            return "";
+        } else {
+            out.push(b);
+            c.p = c.p + 1;
+        }
+    }
+    c.bad = true;
+    return "";
+}
+
+// A word of letters (True, False, None).
+fn nc_word(c: &mut NpCur) -> str {
+    var out: Vec<i64> = Vec::new();
+    while c.p < c.s.len() {
+        val b: i64 = c.s.get(c.p);
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 {
+            out.push(b);
+            c.p = c.p + 1;
+        } else {
+            break;
+        }
+    }
+    return str_from_bytes(out);
+}
+
+// A non-negative integer (digits), -1 when there is none, -2 when it is
+// negative, -3 when it does not fit in i64.
+fn nc_int(c: &mut NpCur) -> i64 {
+    var neg: bool = false;
+    if nc_peek(c) == 45 {
+        neg = true;
+        c.p = c.p + 1;
+    } else if nc_peek(c) == 43 {
+        c.p = c.p + 1;
+    }
+    var v: i64 = 0;
+    var any: bool = false;
+    while c.p < c.s.len() {
+        val b: i64 = c.s.get(c.p);
+        if b < 48 || b > 57 {
+            break;
+        }
+        if v > (9223372036854775807 - (b - 48)) / 10 {
+            return -3;
+        }
+        v = v * 10 + (b - 48);
+        any = true;
+        c.p = c.p + 1;
+    }
+    if !any {
+        return -1;
+    }
+    if neg && v != 0 {
+        return -2;
+    }
+    return v;
+}
+
+// A shape tuple: (), (n,), (a, b, ...). `err` set when it is not one.
+fn nc_shape(c: &mut NpCur, err: &mut str) -> Vec<i64> {
+    var dims: Vec<i64> = Vec::new();
+    if nc_peek(c) != 40 {
+        *err = "shape is not a tuple";
+        return dims;
+    }
+    c.p = c.p + 1;
+    nc_ws(c);
+    if nc_peek(c) == 41 {
+        c.p = c.p + 1;
+        return dims;
+    }
+    while true {
+        nc_ws(c);
+        if nc_peek(c) == 41 && dims.len() > 0 {
+            // (n,) and (a, b,): a trailing comma
+            c.p = c.p + 1;
+            break;
+        }
+        val x: i64 = nc_int(c);
+        if x == -2 {
+            *err = "shape has a negative dimension";
+            return dims;
+        }
+        if x == -3 {
+            *err = "shape has a dimension too large";
+            return dims;
+        }
+        if x < 0 {
+            *err = "shape is not a tuple of integers";
+            return dims;
+        }
+        dims.push(x);
+        nc_ws(c);
+        val b: i64 = nc_peek(c);
+        if b == 44 {
+            c.p = c.p + 1;
+        } else if b == 41 {
+            c.p = c.p + 1;
+            if dims.len() == 1 {
+                // (n) is an int, not a tuple
+                *err = "shape is not a tuple";
+                return dims;
+            }
+            break;
+        } else {
+            *err = "shape is not a tuple of integers";
+            return dims;
+        }
+    }
+    return dims;
+}
+
+// The strides of a shape in C or Fortran order, in bytes.
+fn np_strides(shape: &Vec<i64>, itemsize: i64, fortran: bool) -> Vec<i64> {
+    val n: i64 = shape.len();
+    var st: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        st.push(0);
+        i = i + 1;
+    }
+    var acc: i64 = itemsize;
+    if fortran {
+        i = 0;
+        while i < n {
+            st.set(i, acc);
+            acc = acc * shape.get(i);
+            i = i + 1;
+        }
+    } else {
+        i = n - 1;
+        while i >= 0 {
+            st.set(i, acc);
+            acc = acc * shape.get(i);
+            i = i - 1;
+        }
+    }
+    return st;
+}
+
+// The element count of a shape, -1 when it overflows (with the item
+// size: the byte count must fit too).
+fn np_count(shape: &Vec<i64>, itemsize: i64) -> i64 {
+    var total: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        val x: i64 = shape.get(i);
+        if total > 0 && x > 9223372036854775807 / total {
+            return -1;
+        }
+        total = total * x;
+        i = i + 1;
+    }
+    if total > 0 && itemsize > 9223372036854775807 / total {
+        return -1;
+    }
+    return total;
+}
+
+/// Read a .npy file held in memory. Refused: `ok` false, `err` why.
+///
+/// Example:
+///   var sh: Vec<i64> = Vec::new();
+///   sh.push(2);
+///   var v: Vec<f64> = Vec::new();
+///   v.push(0.5);
+///   v.push(-3.0);
+///   val a: NpyArray = npy_from_f64("<f4", sh, v);
+///   val b: Vec<i64> = npy_encode(& a, 1);
+///   val r: NpyArray = npy_parse(b);
+///   assert(r.ok);
+///   assert_eq(r.descr, "<f4");
+///   assert(npy_f64(& r, 1) == -3.0);
+///   assert_eq(npy_count(& r), 2);
+pub fn npy_parse(b: Vec<i64>) -> NpyArray {
+    val n: i64 = b.len();
+    if n < 10 {
+        return np_fail("not a .npy file: " + int_to_str(n) + " bytes");
+    }
+    if (b.get(0) & 255) != 0x93 || b.get(1) != 78 || b.get(2) != 85 || b.get(3) != 77 || b.get(4) != 80 || b.get(5) != 89 {
+        return np_fail("not a .npy file: the magic string is not \\x93NUMPY");
+    }
+    val major: i64 = b.get(6) & 255;
+    val minor: i64 = b.get(7) & 255;
+    if minor != 0 || (major != 1 && major != 2 && major != 3) {
+        return np_fail("unknown format version " + int_to_str(major) + "." + int_to_str(minor) + " (1.0, 2.0 and 3.0 are read)");
+    }
+    var hlen: i64 = 0;
+    var hstart: i64 = 10;
+    if major == 1 {
+        hlen = (b.get(8) & 255) | ((b.get(9) & 255) << 8);
+    } else {
+        if n < 12 {
+            return np_fail("the header length is cut short");
+        }
+        hlen = (b.get(8) & 255) | ((b.get(9) & 255) << 8) | ((b.get(10) & 255) << 16) | ((b.get(11) & 255) << 24);
+        hstart = 12;
+    }
+    if hlen > n - hstart {
+        return np_fail("the header (" + int_to_str(hlen) + " bytes) runs past the end of the file (" + int_to_str(n) + " bytes)");
+    }
+    if hlen > NPY_MAX_HEADER {
+        return np_fail("the header is " + int_to_str(hlen) + " bytes, over NumPy's limit of " + int_to_str(NPY_MAX_HEADER));
+    }
+    var hb: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < hlen {
+        hb.push(b.get(hstart + i) & 255);
+        i = i + 1;
+    }
+    if major == 3 {
+        if !np_utf8_ok(&hb) {
+            return np_fail("a version 3.0 header must be UTF-8");
+        }
+    }
+    var c: NpCur = NpCur {
+        s: hb, p: 0, bad: false
+    };
+    nc_ws(&mut c);
+    if nc_peek(&c) != 123 {
+        return np_fail("the header is not a dict: " + np_show(&c.s));
+    }
+    c.p = c.p + 1;
+    var descr: str = "";
+    var fortran: bool = false;
+    var shape: Vec<i64> = Vec::new();
+    var have_d: bool = false;
+    var have_f: bool = false;
+    var have_s: bool = false;
+    var done: bool = false;
+    while !done {
+        nc_ws(&mut c);
+        if nc_peek(&c) == 125 {
+            c.p = c.p + 1;
+            break;
+        }
+        c.bad = false;
+        val key: str = nc_string(&mut c);
+        if c.bad {
+            return np_fail("the header is not a dict of quoted keys: " + np_show(&c.s));
+        }
+        nc_ws(&mut c);
+        if nc_peek(&c) != 58 {
+            return np_fail("the header is not a dict (no ':' after " + key + "): " + np_show(&c.s));
+        }
+        c.p = c.p + 1;
+        nc_ws(&mut c);
+        if str_equal(key, "descr") {
+            if nc_peek(&c) == 91 {
+                return np_fail("structured dtypes (a list descr) are not supported");
+            }
+            descr = nc_string(&mut c);
+            if c.bad {
+                return np_fail("descr is not a string: " + np_show(&c.s));
+            }
+            have_d = true;
+        } else if str_equal(key, "fortran_order") {
+            val w: str = nc_word(&mut c);
+            if str_equal(w, "True") {
+                fortran = true;
+            } else if str_equal(w, "False") {
+                fortran = false;
+            } else {
+                return np_fail("fortran_order is not a bool: " + np_show(&c.s));
+            }
+            have_f = true;
+        } else if str_equal(key, "shape") {
+            var e: str = "";
+            shape = nc_shape(&mut c, &mut e);
+            if str_len(e) > 0 {
+                return np_fail(e + ": " + np_show(&c.s));
+            }
+            have_s = true;
+        } else {
+            return np_fail("the header has a key other than descr, fortran_order and shape: " + key);
+        }
+        nc_ws(&mut c);
+        val sep: i64 = nc_peek(&c);
+        if sep == 44 {
+            c.p = c.p + 1;
+        } else if sep == 125 {
+            c.p = c.p + 1;
+            done = true;
+        } else {
+            return np_fail("the header is not a dict (no ',' or '}' after " + key + "): " + np_show(&c.s));
+        }
+    }
+    nc_ws(&mut c);
+    if c.p != c.s.len() {
+        return np_fail("text after the header's dict: " + np_show(&c.s));
+    }
+    if !have_d || !have_f || !have_s {
+        return np_fail("the header does not have the keys descr, fortran_order and shape: " + np_show(&c.s));
+    }
+    val itemsize: i64 = npy_descr_size(descr);
+    if itemsize == 0 {
+        return np_fail("dtype " + descr + " is not supported (b1, i1-i8, u1-u8, f2, f4, f8, c8, c16, V<n>)");
+    }
+    val count: i64 = np_count(&shape, itemsize);
+    if count < 0 {
+        return np_fail("the shape's element count overflows");
+    }
+    val need: i64 = count * itemsize;
+    val dstart: i64 = hstart + hlen;
+    if n - dstart < need {
+        return np_fail("the data is " + int_to_str(n - dstart) + " bytes, the shape and dtype need " + int_to_str(need));
+    }
+    var data: Vec<i64> = Vec::new();
+    i = 0;
+    while i < need {
+        data.push(b.get(dstart + i) & 255);
+        i = i + 1;
+    }
+    val big: bool = str_byte_at(descr, 0) == 62 && itemsize > 1;
+    return NpyArray {
+        ok: true, err: "", major: major, minor: minor, descr: descr, kind: np_kind(descr), itemsize: itemsize, big: big, fortran: fortran, shape: shape, strides: np_strides(&shape, itemsize, fortran), data: data
+    };
+}
+
+// At most 80 bytes of a header, for a message.
+fn np_show(h: &Vec<i64>) -> str {
+    var out: Vec<i64> = Vec::new();
+    var end: i64 = h.len();
+    while end > 0 && (h.get(end - 1) == 32 || h.get(end - 1) == 10) {
+        end = end - 1;
+    }
+    var i: i64 = 0;
+    while i < end && i < 80 {
+        val b: i64 = h.get(i);
+        if b >= 32 && b < 127 {
+            out.push(b);
+        } else {
+            out.push(63);
+        }
+        i = i + 1;
+    }
+    return str_from_bytes(out);
+}
+
+fn np_utf8_ok(b: &Vec<i64>) -> bool {
+    val n: i64 = b.len();
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = b.get(i);
+        var k: i64 = 0;
+        var lo: i64 = 0x80;
+        var hi: i64 = 0xBF;
+        if c < 0x80 {
+            k = 0;
+        } else if c >= 0xC2 && c <= 0xDF {
+            k = 1;
+        } else if c >= 0xE0 && c <= 0xEF {
+            k = 2;
+            if c == 0xE0 {
+                lo = 0xA0;
+            }
+            if c == 0xED {
+                hi = 0x9F;
+            }
+        } else if c >= 0xF0 && c <= 0xF4 {
+            k = 3;
+            if c == 0xF0 {
+                lo = 0x90;
+            }
+            if c == 0xF4 {
+                hi = 0x8F;
+            }
+        } else {
+            return false;
+        }
+        if i + k >= n && k > 0 {
+            return false;
+        }
+        var j: i64 = 1;
+        while j <= k {
+            val d: i64 = b.get(i + j);
+            if (j == 1 && (d < lo || d > hi)) || (j > 1 && (d < 0x80 || d > 0xBF)) {
+                return false;
+            }
+            j = j + 1;
+        }
+        i = i + k + 1;
+    }
+    return true;
+}
+
+/// Read the .npy file at `path` (refused with a message when it cannot be
+/// read).
+pub fn npy_load(path: str) -> NpyArray {
+    if !fs_exists(path) {
+        return np_fail("cannot read " + path);
+    }
+    return npy_parse(fs_read_bytes(path));
+}
+
+// ─── Elements ───────────────────────────────────────────────────────────
+
+/// The number of elements.
+pub fn npy_count(a: &NpyArray) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < a.shape.len() {
+        n = n * a.shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+// The word of `size` (1 to 8) bytes at byte `o` of the data, in the
+// array's byte order.
+@wrapping
+fn np_word(a: &NpyArray, o: i64, size: i64) -> i64 {
+    var v: i64 = 0;
+    var k: i64 = 0;
+    while k < size {
+        var src: i64 = o + k;
+        if a.big {
+            src = o + size - 1 - k;
+        }
+        v = v | ((a.data.get(src) & 255) << (8 * k));
+        k = k + 1;
+    }
+    return v;
+}
+
+/// The byte offset in `data` of element i of the logical array in C
+/// (row-major) order, through the strides (a Fortran-ordered array is read
+/// in place).
+pub fn npy_offset(a: &NpyArray, i: i64) -> i64 {
+    var rest: i64 = i;
+    var off: i64 = 0;
+    var d: i64 = a.shape.len() - 1;
+    while d >= 0 {
+        val n: i64 = a.shape.get(d);
+        off = off + (rest % n) * a.strides.get(d);
+        rest = rest / n;
+        d = d - 1;
+    }
+    return off;
+}
+
+/// The byte offset of the element at index `idx` (one index per dimension).
+pub fn npy_offset_at(a: &NpyArray, idx: Vec<i64>) -> i64 {
+    var off: i64 = 0;
+    var d: i64 = 0;
+    while d < idx.len() && d < a.strides.len() {
+        off = off + idx.get(d) * a.strides.get(d);
+        d = d + 1;
+    }
+    return off;
+}
+
+/// The raw bits of element i (C order), byte order resolved. For a
+/// complex dtype: the real part (npy_bits_part for the imaginary one);
+/// for V<n> with n over 8: the first 8 bytes.
+pub fn npy_bits(a: &NpyArray, i: i64) -> i64 {
+    return npy_bits_part(a, i, 0);
+}
+
+/// The raw bits of the real (part 0) or imaginary (part 1) half of a
+/// complex element i; for other dtypes part 0 is the element.
+pub fn npy_bits_part(a: &NpyArray, i: i64, part: i64) -> i64 {
+    var size: i64 = a.itemsize;
+    if a.kind == 99 {
+        size = size / 2;
+    } else if size > 8 {
+        size = 8;
+    }
+    return np_word(a, npy_offset(a, i) + part * size, size);
+}
+
+/// Element i (C order) as an f64: floats widened exactly (a complex
+/// element's real part), integers and bools converted (rounded to nearest
+/// even past 2^53).
+pub fn npy_f64(a: &NpyArray, i: i64) -> f64 {
+    return p_f64_from_bits(np_to_f64_bits(a, npy_bits(a, i)));
+}
+
+@wrapping
+fn np_to_f64_bits(a: &NpyArray, w: i64) -> i64 {
+    var from: str = np_st_dtype(a);
+    if a.kind == 99 {
+        if a.itemsize == 8 {
+            from = "F32";
+        } else {
+            from = "F64";
+        }
+    }
+    if str_len(from) == 0 {
+        return 0;
+    }
+    var one: Vec<i64> = Vec::new();
+    val size: i64 = st_dtype_size(from);
+    var k: i64 = 0;
+    while k < size {
+        one.push((w >> (8 * k)) & 255);
+        k = k + 1;
+    }
+    val c: StData = st_conv(&one, 0, 1, from, "F64");
+    if !c.ok {
+        return 0;
+    }
+    return st_word_at(&c.bytes, 0, 8);
+}
+
+/// Element i (C order) as an integer: integer dtypes sign- or
+/// zero-extended (u8 past 2^63 wraps), bools 0 or 1, floats truncated.
+@wrapping
+pub fn npy_i64(a: &NpyArray, i: i64) -> i64 {
+    val w: i64 = npy_bits(a, i);
+    if a.kind == 105 {
+        val sh: i64 = 64 - 8 * a.itemsize;
+        if sh == 0 {
+            return w;
+        }
+        return (w << sh) >> sh;
+    }
+    if a.kind == 117 {
+        return w;
+    }
+    if a.kind == 98 {
+        if w != 0 {
+            return 1;
+        }
+        return 0;
+    }
+    return npy_f64(a, i) as i64;
+}
+
+// The safetensors dtype name of an array's elements ("" when there is
+// none).
+fn np_st_dtype(a: &NpyArray) -> str {
+    val k: i64 = a.kind;
+    val s: i64 = a.itemsize;
+    if k == 98 {
+        return "BOOL";
+    }
+    if k == 102 {
+        if s == 2 {
+            return "F16";
+        }
+        if s == 4 {
+            return "F32";
+        }
+        return "F64";
+    }
+    if k == 105 {
+        if s == 1 {
+            return "I8";
+        }
+        if s == 2 {
+            return "I16";
+        }
+        if s == 4 {
+            return "I32";
+        }
+        return "I64";
+    }
+    if k == 117 {
+        if s == 1 {
+            return "U8";
+        }
+        if s == 2 {
+            return "U16";
+        }
+        if s == 4 {
+            return "U32";
+        }
+        return "U64";
+    }
+    return "";
+}
+
+// Every element's bits (C order) converted from dtype `from` to `to`.
+fn np_convert_all(a: &NpyArray, from: str, to: str) -> Vec<i64> {
+    val n: i64 = npy_count(a);
+    var raw: Vec<i64> = Vec::new();
+    val size: i64 = st_dtype_size(from);
+    var i: i64 = 0;
+    while i < n {
+        val w: i64 = npy_bits(a, i);
+        var k: i64 = 0;
+        while k < size {
+            raw.push((w >> (8 * k)) & 255);
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    val c: StData = st_conv(&raw, 0, n, from, to);
+    var out: Vec<i64> = Vec::new();
+    val ts: i64 = st_dtype_size(to);
+    i = 0;
+    while i < n {
+        out.push(st_word_at(&c.bytes, i * ts, ts));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Every element (C order) as f32 bits: f2 widened exactly, f4 as is, f8
+/// and integers rounded to nearest even (a complex array: empty).
+pub fn npy_to_f32(a: &NpyArray) -> Vec<i64> {
+    val from: str = np_st_dtype(a);
+    if str_len(from) == 0 {
+        return Vec::new();
+    }
+    return np_convert_all(a, from, "F32");
+}
+
+/// Every element (C order) of a 2-byte array (V2, u2 or i2: how NumPy
+/// stores ml_dtypes' bfloat16) read as bf16, as f32 bits.
+pub fn npy_bf16_to_f32(a: &NpyArray) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if a.itemsize != 2 {
+        return out;
+    }
+    val n: i64 = npy_count(a);
+    var i: i64 = 0;
+    while i < n {
+        out.push(st_bf16_to_f32_bits(npy_bits(a, i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// A copy in C order: the same values, `fortran` false, C strides (the
+/// "transposed by copy" form of a Fortran-ordered array).
+pub fn npy_c_order(a: &NpyArray) -> NpyArray {
+    val n: i64 = npy_count(a);
+    var data: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val o: i64 = npy_offset(a, i);
+        var k: i64 = 0;
+        while k < a.itemsize {
+            data.push(a.data.get(o + k));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return NpyArray {
+        ok: a.ok, err: a.err, major: a.major, minor: a.minor, descr: a.descr, kind: a.kind, itemsize: a.itemsize, big: a.big, fortran: false, shape: a.shape, strides: np_strides(&a.shape, a.itemsize, false), data: data
+    };
+}
+
+/// The transpose (dimensions reversed) as a view over the same bytes: a
+/// Fortran-ordered array's transpose is C-ordered (the bytes are copied,
+/// as Fides has no shared views yet; their order is unchanged).
+pub fn npy_transpose(a: &NpyArray) -> NpyArray {
+    var shape: Vec<i64> = Vec::new();
+    var strides: Vec<i64> = Vec::new();
+    var d: i64 = a.shape.len() - 1;
+    while d >= 0 {
+        shape.push(a.shape.get(d));
+        strides.push(a.strides.get(d));
+        d = d - 1;
+    }
+    return NpyArray {
+        ok: a.ok, err: a.err, major: a.major, minor: a.minor, descr: a.descr, kind: a.kind, itemsize: a.itemsize, big: a.big, fortran: !a.fortran, shape: shape, strides: strides, data: a.data
+    };
+}
+
+// ─── Making arrays ──────────────────────────────────────────────────────
+
+/// An array from its descr, shape, order and stored bytes (checked as a
+/// file's would be).
+pub fn npy_new(descr: str, shape: Vec<i64>, fortran: bool, data: Vec<i64>) -> NpyArray {
+    val itemsize: i64 = npy_descr_size(descr);
+    if itemsize == 0 {
+        return np_fail("dtype " + descr + " is not supported");
+    }
+    var i: i64 = 0;
+    while i < shape.len() {
+        if shape.get(i) < 0 {
+            return np_fail("a negative dimension");
+        }
+        i = i + 1;
+    }
+    val count: i64 = np_count(&shape, itemsize);
+    if count < 0 || data.len() != count * itemsize {
+        return np_fail("the data is " + int_to_str(data.len()) + " bytes, the shape and dtype need " + int_to_str(count * itemsize));
+    }
+    var d: Vec<i64> = Vec::new();
+    i = 0;
+    while i < data.len() {
+        d.push(data.get(i) & 255);
+        i = i + 1;
+    }
+    return NpyArray {
+        ok: true, err: "", major: 1, minor: 0, descr: descr, kind: np_kind(descr), itemsize: itemsize, big: str_byte_at(descr, 0) == 62 && itemsize > 1, fortran: fortran, shape: shape, strides: np_strides(&shape, itemsize, fortran), data: d
+    };
+}
+
+@wrapping
+fn np_push_word(out: &mut Vec<i64>, v: i64, size: i64, big: bool) {
+    var k: i64 = 0;
+    while k < size {
+        if big {
+            out.push((v >> (8 * (size - 1 - k))) & 255);
+        } else {
+            out.push((v >> (8 * k)) & 255);
+        }
+        k = k + 1;
+    }
+}
+
+/// A C-ordered float array (descr f2, f4 or f8, either byte order) of
+/// values given as f64, each rounded to the dtype (nearest even).
+pub fn npy_from_f64(descr: str, shape: Vec<i64>, vals: Vec<f64>) -> NpyArray {
+    val size: i64 = npy_descr_size(descr);
+    if size == 0 || np_kind(descr) != 102 {
+        return np_fail("npy_from_f64 needs a float descr, not " + descr);
+    }
+    var to: str = "F64";
+    if size == 2 {
+        to = "F16";
+    } else if size == 4 {
+        to = "F32";
+    }
+    var raw: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < vals.len() {
+        np_push_word(&mut raw, p_f64_to_bits(vals.get(i)), 8, false);
+        i = i + 1;
+    }
+    val c: StData = st_conv(&raw, 0, vals.len(), "F64", to);
+    val big: bool = str_byte_at(descr, 0) == 62;
+    var data: Vec<i64> = Vec::new();
+    i = 0;
+    while i < vals.len() {
+        np_push_word(&mut data, st_word_at(&c.bytes, i * size, size), size, big);
+        i = i + 1;
+    }
+    return npy_new(descr, shape, false, data);
+}
+
+/// A C-ordered integer or bool array (b1, i1-i8, u1-u8, either byte
+/// order): each value's low bytes (bool: 1 for non-zero).
+pub fn npy_from_i64(descr: str, shape: Vec<i64>, vals: Vec<i64>) -> NpyArray {
+    val size: i64 = npy_descr_size(descr);
+    val k: i64 = np_kind(descr);
+    if size == 0 || (k != 105 && k != 117 && k != 98) {
+        return np_fail("npy_from_i64 needs an integer or bool descr, not " + descr);
+    }
+    val big: bool = str_byte_at(descr, 0) == 62;
+    var data: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < vals.len() {
+        var v: i64 = vals.get(i);
+        if k == 98 && v != 0 {
+            v = 1;
+        }
+        np_push_word(&mut data, v, size, big);
+        i = i + 1;
+    }
+    return npy_new(descr, shape, false, data);
+}
+
+// ─── Writing ────────────────────────────────────────────────────────────
+
+// The header dict as numpy.lib.format writes it.
+fn np_header_text(a: &NpyArray) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("{'descr': '");
+    sb.append_str(a.descr);
+    sb.append_str("', 'fortran_order': ");
+    if a.fortran {
+        sb.append_str("True");
+    } else {
+        sb.append_str("False");
+    }
+    sb.append_str(", 'shape': (");
+    var i: i64 = 0;
+    while i < a.shape.len() {
+        if i > 0 {
+            sb.append_str(", ");
+        }
+        sb.append_str(int_to_str(a.shape.get(i)));
+        i = i + 1;
+    }
+    if a.shape.len() == 1 {
+        sb.append_str(",");
+    }
+    sb.append_str("), }");
+    // spare room to grow the array along its growth axis in place
+    if a.shape.len() > 0 {
+        var g: i64 = a.shape.get(0);
+        if a.fortran {
+            g = a.shape.get(a.shape.len() - 1);
+        }
+        var pad: i64 = 21 - str_len(int_to_str(g));
+        while pad > 0 {
+            sb.append_str(" ");
+            pad = pad - 1;
+        }
+    }
+    return sb.to_str();
+}
+
+/// The .npy file of an array in format version `major`.0 (1, 2 or 3),
+/// byte for byte what numpy.lib.format.write_array(f, a, version=(major,
+/// 0)) writes. Empty when the array is not ok, the version is unknown or
+/// the header does not fit version 1.0's 2-byte length.
+pub fn npy_encode(a: &NpyArray, major: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if !a.ok || (major != 1 && major != 2 && major != 3) {
+        return out;
+    }
+    val hb: Vec<i64> = str_bytes(np_header_text(a));
+    var lenw: i64 = 2;
+    if major > 1 {
+        lenw = 4;
+    }
+    val hlen: i64 = hb.len() + 1;
+    val padlen: i64 = 64 - ((8 + lenw + hlen) % 64);
+    val total: i64 = hlen + padlen;
+    if major == 1 && total > 65535 {
+        return out;
+    }
+    out.push(0x93);
+    out.push(78);
+    out.push(85);
+    out.push(77);
+    out.push(80);
+    out.push(89);
+    out.push(major);
+    out.push(0);
+    np_push_word(&mut out, total, lenw, false);
+    var i: i64 = 0;
+    while i < hb.len() {
+        out.push(hb.get(i) & 255);
+        i = i + 1;
+    }
+    i = 0;
+    while i < padlen {
+        out.push(32);
+        i = i + 1;
+    }
+    out.push(10);
+    i = 0;
+    while i < a.data.len() {
+        out.push(a.data.get(i) & 255);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Write an array to `path` as a version `major`.0 .npy file.
+pub fn npy_save(path: str, a: &NpyArray, major: i64) -> bool {
+    val b: Vec<i64> = npy_encode(a, major);
+    if b.len() == 0 {
+        return false;
+    }
+    return fs_write_bytes(path, b);
+}
+
+// ─── .npz ───────────────────────────────────────────────────────────────
+
+/// A .npz archive: its bytes, its zip directory and the array names (the
+/// members' names without ".npy", as numpy.load's NpzFile.files).
+pub struct Npz {
+    pub ok: bool,
+    pub err: str,
+    pub bytes: Vec<i64>,
+    pub zip: ZipArchive,
+    pub files: Vec<str>,
+}
+
+/// Open a .npz archive held in memory.
+///
+/// Example:
+///   var sh: Vec<i64> = Vec::new();
+///   sh.push(3);
+///   var v: Vec<i64> = Vec::new();
+///   v.push(1);
+///   v.push(-2);
+///   v.push(3);
+///   val a: NpyArray = npy_from_i64("<i8", sh, v);
+///   var w: ZipWriter = zip_writer_new();
+///   npz_add(&mut w, "x", & a, true);
+///   val z: Npz = npz_open(zip_finish(&mut w));
+///   assert(z.ok);
+///   assert_eq(z.files.get(0), "x");
+///   val r: NpyArray = npz_get(& z, "x");
+///   assert(r.ok);
+///   assert_eq(npy_i64(& r, 1), -2);
+pub fn npz_open(b: Vec<i64>) -> Npz {
+    val z: ZipArchive = zip_open(b);
+    var files: Vec<str> = Vec::new();
+    if z.ok {
+        var i: i64 = 0;
+        while i < z.entries.len() {
+            val nm: str = z.entries.get(i).name;
+            val n: i64 = str_len(nm);
+            if n > 4 && str_equal(str_slice(nm, n - 4, n), ".npy") {
+                files.push(str_slice(nm, 0, n - 4));
+            } else {
+                files.push(nm);
+            }
+            i = i + 1;
+        }
+    }
+    var err: str = "";
+    if !z.ok {
+        err = "npz: " + z.err;
+    }
+    return Npz {
+        ok: z.ok, err: err, bytes: b, zip: z, files: files
+    };
+}
+
+/// Open the .npz archive at `path`.
+pub fn npz_load(path: str) -> Npz {
+    return npz_open(fs_read_bytes(path));
+}
+
+/// The array named `name` (with or without ".npy"); refused with a
+/// message when it is missing, its zip entry is corrupt (a CRC-32 that
+/// differs, a broken deflate stream) or it is not a valid .npy file.
+pub fn npz_get(z: &Npz, name: str) -> NpyArray {
+    if !z.ok {
+        return np_fail("the archive is not valid: " + z.err);
+    }
+    var i: i64 = zip_find(&z.zip, name + ".npy");
+    if i < 0 {
+        i = zip_find(&z.zip, name);
+    }
+    if i < 0 {
+        return np_fail("no array named " + name + " in the archive");
+    }
+    val d: ZipData = zip_read(&z.bytes, &z.zip, i);
+    if !d.ok {
+        return np_fail(name + ": " + d.err);
+    }
+    return npy_parse(d.data);
+}
+
+/// The raw .npy bytes of member `name` (empty when it cannot be read).
+pub fn npz_member(z: &Npz, name: str) -> Vec<i64> {
+    var i: i64 = zip_find(&z.zip, name + ".npy");
+    if i < 0 {
+        i = zip_find(&z.zip, name);
+    }
+    if i < 0 {
+        return Vec::new();
+    }
+    return zip_read(&z.bytes, &z.zip, i).data;
+}
+
+/// Add an array to an archive being written (zip.fd's ZipWriter) as
+/// `name`.npy in format 1.0, deflated when `compressed` (as
+/// np.savez_compressed) or stored (np.savez).
+pub fn npz_add(w: &mut ZipWriter, name: str, a: &NpyArray, compressed: bool) -> bool {
+    val b: Vec<i64> = npy_encode(a, 1);
+    if b.len() == 0 {
+        return false;
+    }
+    var m: i64 = ZIP_STORED;
+    if compressed {
+        m = ZIP_DEFLATED;
+    }
+    return zip_add(w, name + ".npy", &b, m);
+}

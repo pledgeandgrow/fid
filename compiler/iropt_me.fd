@@ -4537,8 +4537,9 @@ var g_ime_vb_state: i64 = 0;
 /// Reads of a Vec<i64>'s element forwarding reused (FID_IROPT_STATS).
 var g_ime_vecalias_n: i64 = 0;
 
-/// Where an address comes from: kind 1 a local, 2 a parameter written
-/// through (`&mut`, or unmarked and not `*u8`), 4 a `&` parameter, 3 a
+/// Where an address comes from: kind 1 a local, 2 a parameter the
+/// lowering marked `&mut` (nothing else — an unmarked parameter is kind 0,
+/// since a raw pointer carries no borrow rule), 4 a `&` parameter, 3 a
 /// global, 5 an element of a Vec<i64>'s buffer (OP26, LF3: `base` the owner
 /// of its header, ime_vb_header_owner; FID_IROPT_OFF=vecalias: never), 0
 /// unknown; `base` the local or parameter (the global's GlobalAddr id);
@@ -4581,20 +4582,6 @@ fn ime_borrow(f: &IrFunction, v: i64) -> i64 {
         }
     }
     return 0;
-}
-
-fn ime_raw_ptr(t: IrType) -> bool {
-    if ir_type_eq(t, IrType::Ptr(Box::new(IrType::U8))) {
-        return true;
-    }
-    match t {
-        IrType::Ptr(_) => {
-            return false;
-        }
-        _ => {
-            return true;
-        }
-    }
 }
 
 fn ime_addr(f: &IrFunction, p0: i64) -> ImeAddr {
@@ -4671,11 +4658,13 @@ fn ime_addr(f: &IrFunction, p0: i64) -> ImeAddr {
                             kind: 4, base: p, path: path
                         };
                     }
-                    if !ime_raw_ptr(ime_type(f, p)) {
-                        return ImeAddr {
-                            kind: 2, base: p, path: path
-                        };
-                    }
+                    // An unmarked parameter is kind 0 (unknown): a typed
+                    // raw pointer carries no borrow rule, so two of them
+                    // may point to the same place (file-analysis audit,
+                    // MEDIUM). By-value struct parameters land here too;
+                    // safe code cannot write through them, so a future
+                    // refinement may class them read-only — until then
+                    // unknown is the sound answer.
                 }
                 return ImeAddr {
                     kind: 0, base: p, path: path

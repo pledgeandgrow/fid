@@ -1,0 +1,108 @@
+// AI81: the PReLU (act_prelu; the gradients of the input and of the weight,
+// one weight and one per channel) of stdlib/activations.fd, value and
+// gradient against torch.nn.functional.prelu and torch.autograd (float64)
+// within 1e-6: tests/ml/oracle/activations_prelu.json (gen_activations.py),
+// 100 random cases, exact zeros, small values, +-30, +-800 and +-1e4 among
+// the inputs. One case of the report is one value checked; the MAXERR line
+// gives the largest error seen (abs, and rel where |want| >= 1e-3).
+use ml_oracle;
+use json;
+use activations;
+
+// ─── Oracle reading (the hex digits read in place) ──────────────────────
+
+fn hexv(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    return c - 87;
+}
+
+@wrapping
+fn node_f64(d: &JsonDoc, node: i64) -> f64 {
+    val s: i64 = d.start.get(node) + 1;
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < 16 {
+        v = (v << 4) | hexv(str_byte_at(d.text, s + i));
+        i = i + 1;
+    }
+    return p_f64_from_bits(v);
+}
+
+fn f64s(d: &JsonDoc, c: i64, key: str) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    val kids: Vec<i64> = jd_children(d, jd_get(d, c, key));
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(node_f64(d, kids.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Comparing, with the largest errors ─────────────────────────────────
+
+struct ErrStat {
+    abs: f64,
+    rel: f64,
+}
+
+fn fabs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+fn check_vec(r: &mut MlReport, st: &mut ErrStat, id: str, got: Vec<f64>, want: Vec<f64>, t: &MlTol) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < got.len() {
+        val e: f64 = fabs(got.get(i) - want.get(i));
+        if e > st.abs {
+            st.abs = e;
+        }
+        if fabs(want.get(i)) >= 0.001 && e / fabs(want.get(i)) > st.rel {
+            st.rel = e / fabs(want.get(i));
+        }
+        mlo_check_f64(r, id + "[" + int_to_str(i) + "]", got.get(i), want.get(i), t);
+        i = i + 1;
+    }
+}
+
+fn report_err(name: str, n: i64, st: &ErrStat) {
+    print("MAXERR " + name + " cases " + int_to_str(n) + " abs " + float_to_str(st.abs) + " rel(|want|>=1e-3) " + float_to_str(st.rel) + "\n");
+}
+
+fn ints(d: &JsonDoc, c: i64, key: str) -> Vec<i64> {
+    return mlo_int_list(d, jd_get(d, c, key));
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("activations_prelu");
+    val d: JsonDoc = mlo_open(&mut r, "activations_prelu");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var st: ErrStat = ErrStat {
+        abs: 0.0, rel: 0.0
+    };
+    var k: i64 = 0;
+    while k < cases.len() {
+        val c: i64 = cases.get(k);
+        val id: str = mlo_id(&d, c);
+        val t: MlTol = mlo_tol(&d, c);
+        val shape: Vec<i64> = ints(&d, c, "shape");
+        val x: Vec<f64> = f64s(&d, c, "x");
+        val w: Vec<f64> = f64s(&d, c, "w");
+        val g: Vec<f64> = f64s(&d, c, "g");
+        check_vec(&mut r, &mut st, id + "/y", act_prelu(x, shape, w), f64s(&d, c, "y"), &t);
+        check_vec(&mut r, &mut st, id + "/dx", act_prelu_backward(x, shape, w, g), f64s(&d, c, "dx"), &t);
+        check_vec(&mut r, &mut st, id + "/dw", act_prelu_backward_weight(x, shape, w, g), f64s(&d, c, "dw"), &t);
+        k = k + 1;
+    }
+    report_err("prelu", cases.len(), &st);
+    return mlo_finish(&r);
+}

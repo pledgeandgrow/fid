@@ -1,0 +1,857 @@
+// Fides signed, versioned models (aiml-roadmap AI65)
+//
+// A model is a directory of files (weights, tokenizer, config). Signing
+// it writes two files beside them:
+//
+//   fides-model.json   the manifest: a format version, the minimum engine
+//                      version that may load it, a name, and the path,
+//                      size and SHA-256 of every other file in the
+//                      directory (sorted by path, '/' separators);
+//   fides-model.sig    {"alg": "ed25519", "public_key": <hex>,
+//                      "signature": <hex>}: an Ed25519 signature
+//                      (stdlib/ed25519.fd, RFC 8032) over the manifest
+//                      file's exact bytes.
+//
+// Loading refuses the model at the first failure of these checks
+// (ms_verify_dir), and loads it only when all of them pass:
+//   1. the manifest exists and parses;
+//   2. the signature file exists, unless the caller allows unsigned
+//      models (then the rest is still checked, the signature excepted);
+//   3. the signature's public key is the pinned key (the key in the file
+//      is never trusted on its own);
+//   4. the manifest's format version is one this engine reads
+//      (<= MS_FORMAT_VERSION) and its minimum engine version is <= the
+//      engine's;
+//   5. every path is relative, without "..", "\" or ":", and listed once;
+//   6. every listed file exists with the listed size and SHA-256;
+//   7. no file in the directory is missing from the manifest;
+//   8. the signature verifies under the pinned key.
+// The signature is checked last only because it is the dearest check that
+// is not a hash: nothing is loaded before all eight pass, so the order
+// changes which reason a bad model is refused with, never whether.
+// A bad signature is refused even when unsigned models are allowed: only
+// a model with no fides-model.sig at all is "unsigned".
+//
+// SHA-256 is computed here in a streaming form (64 KiB windows through
+// fs.fd's File), so a weight file of any size is hashed in constant
+// memory; crypto.fd's crypto_sha256_bytes needs the whole file as a Vec.
+//
+// Usage:
+//   use model_sign;
+//   val seed: Vec<i64> = ms_unhex(secret_hex);              // 32 bytes
+//   val err: str = ms_sign_dir("models/tiny", seed, "tiny", "0.8.7", 1);
+//   val c: MsCheck = ms_verify_dir("models/tiny", ms_unhex(pinned_pk_hex), MS_ENGINE_VERSION, false);
+//   if !c.ok { println("refused: " + c.reason); }
+//
+// tools/sign_model.fd is the command line (keygen, sign, verify,
+// manifest); `fid sign-model` would call the same functions.
+
+module model_sign;
+use vec;
+use ed25519;
+use fs;
+use json;
+
+/// The newest manifest format this engine reads.
+pub const MS_FORMAT_VERSION: i64 = 1;
+/// The engine version models are checked against by default.
+pub const MS_ENGINE_VERSION: str = "0.8.7";
+/// The manifest's file name in a model directory.
+pub const MS_MANIFEST: str = "fides-model.json";
+/// The signature's file name in a model directory.
+pub const MS_SIGNATURE: str = "fides-model.sig";
+
+/// Bytes read from a file at a time while hashing (a multiple of 64).
+const MS_CHUNK: i64 = 65536;
+
+/// One file of a manifest.
+pub struct MsFile {
+    pub path: str,
+    pub size: i64,
+    pub sha256: str,
+}
+
+/// A parsed manifest; `ok` false (and `error` set) when it is not one.
+pub struct MsManifest {
+    pub ok: bool,
+    pub error: str,
+    pub format_version: i64,
+    pub min_engine: str,
+    pub name: str,
+    pub files: Vec<MsFile>,
+}
+
+/// The result of checking a model directory.
+pub struct MsCheck {
+    pub ok: bool,
+    pub signed: bool,
+    pub reason: str,
+    pub name: str,
+    pub format_version: i64,
+    pub min_engine: str,
+    pub files: i64,
+}
+
+// ─── Hex ────────────────────────────────────────────────────────────────
+
+/// Bytes (0..255) as lowercase hex.
+///
+/// Example:
+///   var b: Vec<i64> = Vec::new();
+///   b.push(0); b.push(171); b.push(255);
+///   assert_eq(ms_hex(b), "00abff");
+pub fn ms_hex(bytes: Vec<i64>) -> str {
+    val digits: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < bytes.len() {
+        val b: i64 = bytes.get(i) & 255;
+        sb.append_char(str_byte_at(digits, b >> 4));
+        sb.append_char(str_byte_at(digits, b & 15));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn ms_nibble(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55;
+    }
+    return -1;
+}
+
+/// Hex text as bytes; empty when the text has an odd length or a
+/// character that is not a hex digit (surrounding blanks are ignored).
+///
+/// Example:
+///   assert_eq(ms_unhex("00abFF").len(), 3);
+///   assert_eq(ms_unhex("00abFF").get(1), 171);
+///   assert_eq(ms_unhex("abc").len(), 0);
+pub fn ms_unhex(text: str) -> Vec<i64> {
+    val s: str = str_trim(text);
+    var out: Vec<i64> = Vec::new();
+    val n: i64 = str_len(s);
+    if n % 2 != 0 {
+        return out;
+    }
+    var i: i64 = 0;
+    while i < n {
+        val hi: i64 = ms_nibble(str_byte_at(s, i));
+        val lo: i64 = ms_nibble(str_byte_at(s, i + 1));
+        if hi < 0 || lo < 0 {
+            var none: Vec<i64> = Vec::new();
+            return none;
+        }
+        out.push(hi * 16 + lo);
+        i = i + 2;
+    }
+    return out;
+}
+
+// ─── Streaming SHA-256 (FIPS 180-4) ─────────────────────────────────────
+
+fn ms_sha_k() -> Vec<i64> {
+    var k: Vec<i64> = Vec::new();
+    k.push(0x428a2f98);
+    k.push(0x71374491);
+    k.push(0xb5c0fbcf);
+    k.push(0xe9b5dba5);
+    k.push(0x3956c25b);
+    k.push(0x59f111f1);
+    k.push(0x923f82a4);
+    k.push(0xab1c5ed5);
+    k.push(0xd807aa98);
+    k.push(0x12835b01);
+    k.push(0x243185be);
+    k.push(0x550c7dc3);
+    k.push(0x72be5d74);
+    k.push(0x80deb1fe);
+    k.push(0x9bdc06a7);
+    k.push(0xc19bf174);
+    k.push(0xe49b69c1);
+    k.push(0xefbe4786);
+    k.push(0x0fc19dc6);
+    k.push(0x240ca1cc);
+    k.push(0x2de92c6f);
+    k.push(0x4a7484aa);
+    k.push(0x5cb0a9dc);
+    k.push(0x76f988da);
+    k.push(0x983e5152);
+    k.push(0xa831c66d);
+    k.push(0xb00327c8);
+    k.push(0xbf597fc7);
+    k.push(0xc6e00bf3);
+    k.push(0xd5a79147);
+    k.push(0x06ca6351);
+    k.push(0x14292967);
+    k.push(0x27b70a85);
+    k.push(0x2e1b2138);
+    k.push(0x4d2c6dfc);
+    k.push(0x53380d13);
+    k.push(0x650a7354);
+    k.push(0x766a0abb);
+    k.push(0x81c2c92e);
+    k.push(0x92722c85);
+    k.push(0xa2bfe8a1);
+    k.push(0xa81a664b);
+    k.push(0xc24b8b70);
+    k.push(0xc76c51a3);
+    k.push(0xd192e819);
+    k.push(0xd6990624);
+    k.push(0xf40e3585);
+    k.push(0x106aa070);
+    k.push(0x19a4c116);
+    k.push(0x1e376c08);
+    k.push(0x2748774c);
+    k.push(0x34b0bcb5);
+    k.push(0x391c0cb3);
+    k.push(0x4ed8aa4a);
+    k.push(0x5b9cca4f);
+    k.push(0x682e6ff3);
+    k.push(0x748f82ee);
+    k.push(0x78a5636f);
+    k.push(0x84c87814);
+    k.push(0x8cc70208);
+    k.push(0x90befffa);
+    k.push(0xa4506ceb);
+    k.push(0xbef9a3f7);
+    k.push(0xc67178f2);
+    return k;
+}
+
+fn ms_sha_init() -> Vec<i64> {
+    var h: Vec<i64> = Vec::new();
+    h.push(0x6a09e667);
+    h.push(0xbb67ae85);
+    h.push(0x3c6ef372);
+    h.push(0xa54ff53a);
+    h.push(0x510e527f);
+    h.push(0x9b05688c);
+    h.push(0x1f83d9ab);
+    h.push(0x5be0cd19);
+    return h;
+}
+
+fn ms_rotr(x: i64, n: i64) -> i64 {
+    return ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF;
+}
+
+// One 64-byte block of data[off..off+64] into the state h.
+fn ms_sha_block(h: &mut Vec<i64>, w: &mut Vec<i64>, k: &Vec<i64>, data: &Vec<i64>, off: i64) {
+    var t: i64 = 0;
+    while t < 16 {
+        val p: i64 = off + t * 4;
+        w.set(t, ((data.get(p) & 255) << 24) | ((data.get(p + 1) & 255) << 16) | ((data.get(p + 2) & 255) << 8) | (data.get(p + 3) & 255));
+        t = t + 1;
+    }
+    while t < 64 {
+        val w15: i64 = w.get(t - 15);
+        val w2: i64 = w.get(t - 2);
+        val s0: i64 = ms_rotr(w15, 7) ^ ms_rotr(w15, 18) ^ (w15 >> 3);
+        val s1: i64 = ms_rotr(w2, 17) ^ ms_rotr(w2, 19) ^ (w2 >> 10);
+        w.set(t, (w.get(t - 16) + s0 + w.get(t - 7) + s1) & 0xFFFFFFFF);
+        t = t + 1;
+    }
+    var a: i64 = h.get(0);
+    var b: i64 = h.get(1);
+    var c: i64 = h.get(2);
+    var d: i64 = h.get(3);
+    var e: i64 = h.get(4);
+    var f: i64 = h.get(5);
+    var g: i64 = h.get(6);
+    var hh: i64 = h.get(7);
+    t = 0;
+    while t < 64 {
+        val bs1: i64 = ms_rotr(e, 6) ^ ms_rotr(e, 11) ^ ms_rotr(e, 25);
+        val ch: i64 = (e & f) ^ ((e ^ 0xFFFFFFFF) & g);
+        val t1: i64 = (hh + bs1 + ch + k.get(t) + w.get(t)) & 0xFFFFFFFF;
+        val bs0: i64 = ms_rotr(a, 2) ^ ms_rotr(a, 13) ^ ms_rotr(a, 22);
+        val maj: i64 = (a & b) ^ (a & c) ^ (b & c);
+        val t2: i64 = (bs0 + maj) & 0xFFFFFFFF;
+        hh = g;
+        g = f;
+        f = e;
+        e = (d + t1) & 0xFFFFFFFF;
+        d = c;
+        c = b;
+        b = a;
+        a = (t1 + t2) & 0xFFFFFFFF;
+        t = t + 1;
+    }
+    h.set(0, (h.get(0) + a) & 0xFFFFFFFF);
+    h.set(1, (h.get(1) + b) & 0xFFFFFFFF);
+    h.set(2, (h.get(2) + c) & 0xFFFFFFFF);
+    h.set(3, (h.get(3) + d) & 0xFFFFFFFF);
+    h.set(4, (h.get(4) + e) & 0xFFFFFFFF);
+    h.set(5, (h.get(5) + f) & 0xFFFFFFFF);
+    h.set(6, (h.get(6) + g) & 0xFFFFFFFF);
+    h.set(7, (h.get(7) + hh) & 0xFFFFFFFF);
+}
+
+// The last bytes of a message (fewer than 64 left after the full blocks
+// of `data`, which are hashed here too), the padding and the length.
+fn ms_sha_tail(h: &mut Vec<i64>, w: &mut Vec<i64>, k: &Vec<i64>, data: &Vec<i64>, total: i64) {
+    val n: i64 = data.len();
+    var off: i64 = 0;
+    while off + 64 <= n {
+        ms_sha_block(h, w, k, data, off);
+        off = off + 64;
+    }
+    var last: Vec<i64> = Vec::new();
+    while off < n {
+        last.push(data.get(off) & 255);
+        off = off + 1;
+    }
+    last.push(0x80);
+    while last.len() % 64 != 56 {
+        last.push(0);
+    }
+    val bits: i64 = total * 8;
+    var sh: i64 = 56;
+    while sh >= 0 {
+        last.push((bits >> sh) & 255);
+        sh = sh - 8;
+    }
+    off = 0;
+    while off < last.len() {
+        ms_sha_block(h, w, k, &last, off);
+        off = off + 64;
+    }
+}
+
+fn ms_sha_digest(h: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 8 {
+        val v: i64 = h.get(i);
+        out.push((v >> 24) & 255);
+        out.push((v >> 16) & 255);
+        out.push((v >> 8) & 255);
+        out.push(v & 255);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// SHA-256 of bytes (0..255), 32 bytes.
+///
+/// Example:
+///   assert_eq(ms_hex(ms_sha256_bytes(str_bytes("abc"))), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+///   assert_eq(ms_hex(ms_sha256_bytes(Vec::new())), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+pub fn ms_sha256_bytes(data: Vec<i64>) -> Vec<i64> {
+    var h: Vec<i64> = ms_sha_init();
+    var w: Vec<i64> = Vec::filled(64, 0);
+    val k: Vec<i64> = ms_sha_k();
+    ms_sha_tail(&mut h, &mut w, &k, &data, data.len());
+    return ms_sha_digest(&h);
+}
+
+/// SHA-256 of a file's bytes as 64 hex digits, read MS_CHUNK bytes at a
+/// time; "" when the file cannot be opened.
+pub fn ms_sha256_file(path: str) -> str {
+    match File::open(path) {
+        Option::Some(fh) => {
+            var f: File = fh;
+            var h: Vec<i64> = ms_sha_init();
+            var w: Vec<i64> = Vec::filled(64, 0);
+            val k: Vec<i64> = ms_sha_k();
+            var total: i64 = 0;
+            var done: bool = false;
+            while !done {
+                val chunk: Vec<i64> = f.read(MS_CHUNK);
+                total = total + chunk.len();
+                if chunk.len() == MS_CHUNK && !f.at_eof() {
+                    var off: i64 = 0;
+                    while off < MS_CHUNK {
+                        ms_sha_block(&mut h, &mut w, &k, &chunk, off);
+                        off = off + 64;
+                    }
+                } else {
+                    ms_sha_tail(&mut h, &mut w, &k, &chunk, total);
+                    done = true;
+                }
+            }
+            f.close();
+            return ms_hex(ms_sha_digest(&h));
+        }
+        Option::None => {
+        }
+    }
+    return "";
+}
+
+// ─── Versions ───────────────────────────────────────────────────────────
+
+// The numeric fields of "1.2.3[-pre][+build]" ("1.2" is 1.2.0); a
+// non-numeric field counts as 0.
+fn ms_version_parts(v: str) -> Vec<i64> {
+    var core: str = v;
+    val plus: i64 = str_find(core, "+");
+    if plus >= 0 {
+        core = str_slice(core, 0, plus);
+    }
+    val dash: i64 = str_find(core, "-");
+    if dash >= 0 {
+        core = str_slice(core, 0, dash);
+    }
+    var out: Vec<i64> = Vec::new();
+    var cur: i64 = 0;
+    var i: i64 = 0;
+    val n: i64 = str_len(core);
+    while i < n {
+        val c: i64 = str_byte_at(core, i);
+        if c == 46 {
+            out.push(cur);
+            cur = 0;
+        } else if c >= 48 && c <= 57 {
+            if cur < 100000000 {
+                cur = cur * 10 + (c - 48);
+            }
+        }
+        i = i + 1;
+    }
+    out.push(cur);
+    while out.len() < 3 {
+        out.push(0);
+    }
+    return out;
+}
+
+fn ms_has_pre(v: str) -> bool {
+    var core: str = v;
+    val plus: i64 = str_find(core, "+");
+    if plus >= 0 {
+        core = str_slice(core, 0, plus);
+    }
+    return str_find(core, "-") >= 0;
+}
+
+/// Compares two versions "major.minor.patch[-pre][+build]": negative, 0 or
+/// positive. A pre-release ("0.8.7-unstable") comes before the release of
+/// the same numbers; build metadata is ignored; pre-release texts are not
+/// compared with each other.
+///
+/// Example:
+///   assert(ms_version_cmp("0.8.7", "0.8.10") < 0);
+///   assert(ms_version_cmp("1.0", "1.0.0") == 0);
+///   assert(ms_version_cmp("0.8.7-unstable", "0.8.7") < 0);
+///   assert(ms_version_cmp("0.9.0-unstable", "0.8.7") > 0);
+pub fn ms_version_cmp(a: str, b: str) -> i64 {
+    val pa: Vec<i64> = ms_version_parts(a);
+    val pb: Vec<i64> = ms_version_parts(b);
+    var n: i64 = pa.len();
+    if pb.len() > n {
+        n = pb.len();
+    }
+    var i: i64 = 0;
+    while i < n {
+        var x: i64 = 0;
+        var y: i64 = 0;
+        if i < pa.len() {
+            x = pa.get(i);
+        }
+        if i < pb.len() {
+            y = pb.get(i);
+        }
+        if x < y {
+            return -1;
+        }
+        if x > y {
+            return 1;
+        }
+        i = i + 1;
+    }
+    val qa: bool = ms_has_pre(a);
+    val qb: bool = ms_has_pre(b);
+    if qa && !qb {
+        return -1;
+    }
+    if qb && !qa {
+        return 1;
+    }
+    return 0;
+}
+
+// ─── The manifest ───────────────────────────────────────────────────────
+
+// A JSON string literal of s.
+fn ms_json_str(s: str) -> str {
+    val digits: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_char(34);
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i < n {
+        val c: i64 = str_byte_at(s, i);
+        if c == 34 {
+            sb.append_str("\\\"");
+        } else if c == 92 {
+            sb.append_str("\\\\");
+        } else if c == 10 {
+            sb.append_str("\\n");
+        } else if c == 13 {
+            sb.append_str("\\r");
+        } else if c == 9 {
+            sb.append_str("\\t");
+        } else if c < 32 {
+            sb.append_str("\\u00");
+            sb.append_char(str_byte_at(digits, c >> 4));
+            sb.append_char(str_byte_at(digits, c & 15));
+        } else {
+            sb.append_char(c);
+        }
+        i = i + 1;
+    }
+    sb.append_char(34);
+    return sb.to_str();
+}
+
+/// The manifest's text: one file per line, in the order of m.files, so
+/// the same files always give the same bytes (and the same signature).
+pub fn ms_manifest_text(m: &MsManifest) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("{\n  \"fides_model\": 1,\n  \"format_version\": ");
+    sb.append_str(int_to_str(m.format_version));
+    sb.append_str(",\n  \"min_engine\": ");
+    sb.append_str(ms_json_str(m.min_engine));
+    sb.append_str(",\n  \"name\": ");
+    sb.append_str(ms_json_str(m.name));
+    sb.append_str(",\n  \"files\": [");
+    var i: i64 = 0;
+    while i < m.files.len() {
+        val f: MsFile = m.files.get(i);
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str("\n    {\"path\": ");
+        sb.append_str(ms_json_str(f.path));
+        sb.append_str(", \"size\": ");
+        sb.append_str(int_to_str(f.size));
+        sb.append_str(", \"sha256\": ");
+        sb.append_str(ms_json_str(f.sha256));
+        sb.append_str("}");
+        i = i + 1;
+    }
+    if m.files.len() > 0 {
+        sb.append_str("\n  ");
+    }
+    sb.append_str("]\n}\n");
+    return sb.to_str();
+}
+
+fn ms_bad_manifest(error: str) -> MsManifest {
+    var files: Vec<MsFile> = Vec::new();
+    return MsManifest {
+        ok: false, error: error, format_version: 0, min_engine: "", name: "", files: files
+    };
+}
+
+/// Parses a manifest's text; `ok` false with `error` saying why when it is
+/// not one.
+pub fn ms_parse_manifest(text: str) -> MsManifest {
+    val d: JsonDoc = json_index(text);
+    if !d.ok {
+        return ms_bad_manifest("the manifest is not valid JSON");
+    }
+    val root: i64 = jd_root(&d);
+    if jd_kind(&d, root) != JSON_OBJECT {
+        return ms_bad_manifest("the manifest is not a JSON object");
+    }
+    if jd_int(&d, jd_get(&d, root, "fides_model"), 0) != 1 {
+        return ms_bad_manifest("the manifest has no \"fides_model\": 1");
+    }
+    val fv: i64 = jd_get(&d, root, "format_version");
+    if jd_kind(&d, fv) != JSON_NUMBER {
+        return ms_bad_manifest("the manifest has no format_version");
+    }
+    val me: i64 = jd_get(&d, root, "min_engine");
+    if jd_kind(&d, me) != JSON_STRING {
+        return ms_bad_manifest("the manifest has no min_engine");
+    }
+    val fl: i64 = jd_get(&d, root, "files");
+    if jd_kind(&d, fl) != JSON_ARRAY {
+        return ms_bad_manifest("the manifest has no files array");
+    }
+    var files: Vec<MsFile> = Vec::new();
+    val items: Vec<i64> = jd_children(&d, fl);
+    var i: i64 = 0;
+    while i < items.len() {
+        val it: i64 = items.get(i);
+        val p: i64 = jd_get(&d, it, "path");
+        val sz: i64 = jd_get(&d, it, "size");
+        val hs: i64 = jd_get(&d, it, "sha256");
+        if jd_kind(&d, p) != JSON_STRING || jd_kind(&d, sz) != JSON_NUMBER || jd_kind(&d, hs) != JSON_STRING {
+            return ms_bad_manifest("file " + int_to_str(i) + " of the manifest needs path, size and sha256");
+        }
+        files.push(MsFile {
+            path: jd_str(&d, p), size: jd_int(&d, sz, -1), sha256: jd_str(&d, hs)
+        });
+        i = i + 1;
+    }
+    var name: str = "";
+    val nm: i64 = jd_get(&d, root, "name");
+    if jd_kind(&d, nm) == JSON_STRING {
+        name = jd_str(&d, nm);
+    }
+    return MsManifest {
+        ok: true, error: "", format_version: jd_int(&d, fv, 0), min_engine: jd_str(&d, me), name: name, files: files
+    };
+}
+
+// Sorts paths byte by byte (insertion sort: a model has few files).
+fn ms_sort(v: &mut Vec<str>) {
+    var i: i64 = 1;
+    while i < v.len() {
+        val x: str = v.get(i);
+        var j: i64 = i - 1;
+        while j >= 0 && str_compare(v.get(j), x) > 0 {
+            v.set(j + 1, v.get(j));
+            j = j - 1;
+        }
+        v.set(j + 1, x);
+        i = i + 1;
+    }
+}
+
+// A path with '\' turned into '/'.
+fn ms_slashes(p: str) -> str {
+    return str_replace(p, "\\", "/");
+}
+
+/// The files of a model directory as paths relative to it ('/'
+/// separators, sorted), the manifest and the signature left out.
+pub fn ms_list_files(dir: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    val all: Vec<str> = fs_walk_files(dir);
+    val base: str = ms_slashes(dir);
+    var i: i64 = 0;
+    while i < all.len() {
+        var p: str = ms_slashes(all.get(i));
+        if str_starts_with(p, base) {
+            p = str_slice(p, str_len(base), str_len(p));
+        }
+        while str_starts_with(p, "/") {
+            p = str_slice(p, 1, str_len(p));
+        }
+        if p != MS_MANIFEST && p != MS_SIGNATURE {
+            out.push(p);
+        }
+        i = i + 1;
+    }
+    ms_sort(&mut out);
+    return out;
+}
+
+/// "" when a manifest path is safe to join to the model directory, else
+/// why not.
+pub fn ms_path_problem(p: str) -> str {
+    if str_len(p) == 0 {
+        return "an empty path";
+    }
+    if str_starts_with(p, "/") {
+        return "an absolute path: " + p;
+    }
+    if str_contains(p, "\\") || str_contains(p, ":") {
+        return "a path with '\\' or ':': " + p;
+    }
+    val parts: Vec<str> = str_split(p, "/");
+    var i: i64 = 0;
+    while i < parts.len() {
+        val s: str = parts.get(i);
+        if s == ".." || s == "." || str_len(s) == 0 {
+            return "a path with an empty, '.' or '..' part: " + p;
+        }
+        i = i + 1;
+    }
+    if p == MS_MANIFEST || p == MS_SIGNATURE {
+        return "the manifest lists itself or the signature";
+    }
+    return "";
+}
+
+/// The manifest of a directory as it is now: every file's size and
+/// SHA-256.
+pub fn ms_build_manifest(dir: str, name: str, min_engine: str, format_version: i64) -> MsManifest {
+    var files: Vec<MsFile> = Vec::new();
+    val paths: Vec<str> = ms_list_files(dir);
+    var i: i64 = 0;
+    while i < paths.len() {
+        val p: str = paths.get(i);
+        val full: str = dir + "/" + p;
+        files.push(MsFile {
+            path: p, size: fs_file_size(full), sha256: ms_sha256_file(full)
+        });
+        i = i + 1;
+    }
+    return MsManifest {
+        ok: true, error: "", format_version: format_version, min_engine: min_engine, name: name, files: files
+    };
+}
+
+/// Writes the manifest of `dir` (no signature); "" on success, else the
+/// error.
+pub fn ms_write_manifest(dir: str, name: str, min_engine: str, format_version: i64) -> str {
+    if !fs_is_dir(dir) {
+        return "no such directory: " + dir;
+    }
+    val m: MsManifest = ms_build_manifest(dir, name, min_engine, format_version);
+    if !fs_write_text(dir + "/" + MS_MANIFEST, ms_manifest_text(&m)) {
+        return "cannot write " + dir + "/" + MS_MANIFEST;
+    }
+    return "";
+}
+
+// ─── Keys and signatures ────────────────────────────────────────────────
+
+/// The 32-byte public key of a 32-byte secret seed.
+pub fn ms_public_key(seed: Vec<i64>) -> Vec<i64> {
+    return ed25519_public_key(seed);
+}
+
+/// The signature file's text for a signature of the manifest.
+pub fn ms_signature_text(public_key: Vec<i64>, sig: Vec<i64>) -> str {
+    return "{\"alg\": \"ed25519\", \"public_key\": \"" + ms_hex(public_key) + "\", \"signature\": \"" + ms_hex(sig) + "\"}\n";
+}
+
+/// Writes the manifest of `dir` and its signature with the 32-byte seed;
+/// "" on success, else the error.
+pub fn ms_sign_dir(dir: str, seed: Vec<i64>, name: str, min_engine: str, format_version: i64) -> str {
+    if seed.len() != 32 {
+        return "a secret key is 32 bytes (64 hex digits), got " + int_to_str(seed.len());
+    }
+    if !fs_is_dir(dir) {
+        return "no such directory: " + dir;
+    }
+    val m: MsManifest = ms_build_manifest(dir, name, min_engine, format_version);
+    val text: str = ms_manifest_text(&m);
+    val mpath: str = dir + "/" + MS_MANIFEST;
+    if !fs_write_text(mpath, text) {
+        return "cannot write " + mpath;
+    }
+    // sign the bytes as they are on disk
+    val bytes: Vec<i64> = fs_read_bytes(mpath);
+    val pk: Vec<i64> = ed25519_public_key(seed);
+    var kp: Vec<i64> = seed.clone();
+    var i: i64 = 0;
+    while i < 32 {
+        kp.push(pk.get(i));
+        i = i + 1;
+    }
+    val sig: Vec<i64> = ed25519_sign(kp, bytes);
+    if !fs_write_text(dir + "/" + MS_SIGNATURE, ms_signature_text(pk, sig)) {
+        return "cannot write " + dir + "/" + MS_SIGNATURE;
+    }
+    return "";
+}
+
+// ─── Verification ───────────────────────────────────────────────────────
+
+fn ms_refuse(reason: str, signed: bool, m: &MsManifest) -> MsCheck {
+    return MsCheck {
+        ok: false, signed: signed, reason: reason, name: m.name, format_version: m.format_version, min_engine: m.min_engine, files: m.files.len()
+    };
+}
+
+/// Checks a model directory (the steps in this file's header) against the
+/// pinned 32-byte public key and the engine version. `allow_unsigned`
+/// accepts a model that has no signature file at all (its files are still
+/// checked against the manifest). `ok` true when the model may be loaded;
+/// otherwise `reason` says why it is refused.
+pub fn ms_verify_dir(dir: str, pinned_key: Vec<i64>, engine: str, allow_unsigned: bool) -> MsCheck {
+    val none: MsManifest = ms_bad_manifest("");
+    if !fs_is_dir(dir) {
+        return ms_refuse("no such model directory: " + dir, false, &none);
+    }
+    val mpath: str = dir + "/" + MS_MANIFEST;
+    val spath: str = dir + "/" + MS_SIGNATURE;
+    if !fs_is_file(mpath) {
+        return ms_refuse("no manifest (" + MS_MANIFEST + "): an unsigned model", false, &none);
+    }
+    val mbytes: Vec<i64> = fs_read_bytes(mpath);
+    val m: MsManifest = ms_parse_manifest(str_from_bytes(mbytes));
+    if !m.ok {
+        return ms_refuse(m.error, false, &none);
+    }
+    var signed: bool = false;
+    var signature: Vec<i64> = Vec::new();
+    if fs_is_file(spath) {
+        val sd: JsonDoc = json_index(fs_read_text(spath));
+        if !sd.ok || jd_kind(&sd, jd_root(&sd)) != JSON_OBJECT {
+            return ms_refuse("the signature file is not valid JSON", false, &m);
+        }
+        val sroot: i64 = jd_root(&sd);
+        if jd_str(&sd, jd_get(&sd, sroot, "alg")) != "ed25519" {
+            return ms_refuse("the signature is not ed25519", false, &m);
+        }
+        val key: Vec<i64> = ms_unhex(jd_str(&sd, jd_get(&sd, sroot, "public_key")));
+        val sig: Vec<i64> = ms_unhex(jd_str(&sd, jd_get(&sd, sroot, "signature")));
+        if pinned_key.len() != 32 {
+            return ms_refuse("no pinned public key (32 bytes) to check the signature with", false, &m);
+        }
+        if ms_hex(key) != ms_hex(pinned_key) {
+            return ms_refuse("signed with another key (" + ms_hex(key) + "), not the pinned one", false, &m);
+        }
+        if sig.len() != 64 {
+            return ms_refuse("the signature is not 64 bytes of hex", false, &m);
+        }
+        signature = sig;
+        signed = true;
+    } else if !allow_unsigned {
+        return ms_refuse("unsigned model (no " + MS_SIGNATURE + "); allow unsigned models to load it", false, &m);
+    }
+    if m.format_version < 1 || m.format_version > MS_FORMAT_VERSION {
+        return ms_refuse("manifest format version " + int_to_str(m.format_version) + " is not one this engine reads (1.." + int_to_str(MS_FORMAT_VERSION) + ")", false, &m);
+    }
+    if ms_version_cmp(m.min_engine, engine) > 0 {
+        return ms_refuse("the model needs engine " + m.min_engine + " or newer, this is " + engine, false, &m);
+    }
+    var listed: HashMap<str, i64> = HashMap::new();
+    var i: i64 = 0;
+    while i < m.files.len() {
+        val f: MsFile = m.files.get(i);
+        val bad: str = ms_path_problem(f.path);
+        if str_len(bad) > 0 {
+            return ms_refuse("the manifest has " + bad, false, &m);
+        }
+        if listed.contains(f.path) {
+            return ms_refuse("the manifest lists " + f.path + " twice", false, &m);
+        }
+        listed.insert(f.path, i);
+        val full: str = dir + "/" + f.path;
+        if !fs_is_file(full) {
+            return ms_refuse("missing file: " + f.path, false, &m);
+        }
+        if fs_file_size(full) != f.size {
+            return ms_refuse("file " + f.path + " has " + int_to_str(fs_file_size(full)) + " bytes, the manifest says " + int_to_str(f.size), false, &m);
+        }
+        if ms_sha256_file(full) != str_to_lower(f.sha256) {
+            return ms_refuse("file " + f.path + " does not match its sha256 in the manifest", false, &m);
+        }
+        i = i + 1;
+    }
+    val present: Vec<str> = ms_list_files(dir);
+    i = 0;
+    while i < present.len() {
+        if !listed.contains(present.get(i)) {
+            return ms_refuse("file " + present.get(i) + " is not in the manifest", false, &m);
+        }
+        i = i + 1;
+    }
+    // last, the signature: every cheaper reason to refuse comes first
+    if signed && !ed25519_verify(pinned_key, mbytes, signature) {
+        return ms_refuse("the signature does not verify: the manifest was changed or signed by another key", false, &m);
+    }
+    var reason: str = "signed by the pinned key";
+    if !signed {
+        reason = "unsigned, allowed; files match the manifest";
+    }
+    return MsCheck {
+        ok: true, signed: signed, reason: reason, name: m.name, format_version: m.format_version, min_engine: m.min_engine, files: m.files.len()
+    };
+}

@@ -1,0 +1,296 @@
+// AI73, the state of a schedule: each schedule of stdlib/lr_schedule.fd,
+// on the cases of tests/ml/oracle/lr_schedule.json, is stopped at step 77,
+// its fields written as text (16 hex digits per float, decimal integers),
+// a new schedule built from that text alone, and run on to point 199: every
+// point equals the uninterrupted run's, bit for bit.
+use ml_oracle;
+use json;
+use lr_schedule;
+
+// ─── the text of a state: fields separated by ';' ───
+
+fn put_f(sb: &mut StringBuilder, x: f64) {
+    sb.append_str(mlo_f64_to_hex(x));
+    sb.append_str(";");
+}
+
+fn put_i(sb: &mut StringBuilder, x: i64) {
+    sb.append_str(int_to_str(x));
+    sb.append_str(";");
+}
+
+fn put_b(sb: &mut StringBuilder, x: bool) {
+    if x {
+        sb.append_str("1;");
+    } else {
+        sb.append_str("0;");
+    }
+}
+
+pub struct Reader {
+    pub parts: Vec<str>,
+    pub at: i64,
+}
+
+fn reader(text: str) -> Reader {
+    return Reader {
+        parts: str_split(text, ";"), at: 0
+    };
+}
+
+fn get_f(r: &mut Reader) -> f64 {
+    val s: str = r.parts.get(r.at);
+    r.at = r.at + 1;
+    return mlo_hex_to_f64(s);
+}
+
+fn get_i(r: &mut Reader) -> i64 {
+    val s: str = r.parts.get(r.at);
+    r.at = r.at + 1;
+    return str_parse_int(s);
+}
+
+fn get_b(r: &mut Reader) -> bool {
+    return get_i(r) != 0;
+}
+
+fn fget(d: &JsonDoc, c: i64, key: str) -> f64 {
+    return mlo_f64_of(d, jd_get(d, c, key));
+}
+
+fn iget(d: &JsonDoc, c: i64, key: str) -> i64 {
+    return mlo_int_of(d, jd_get(d, c, key));
+}
+
+const CUT: i64 = 77;
+
+fn same(r: &mut MlReport, id: str, k: i64, a: f64, b: f64) {
+    val t: MlTol = mlo_tol_exact();
+    if mlo_f64_ok(b, a, &t) {
+        mlo_ok(r);
+    } else {
+        mlo_check_f64(r, id + "/resumed[" + int_to_str(k) + "]", b, a, &t);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("lr_schedule_state");
+    val d: JsonDoc = mlo_load("lr_schedule");
+    val n: i64 = mlo_int_of(&d, jd_get(&d, jd_root(&d), "points"));
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val kind: str = mlo_str_of(&d, jd_get(&d, c, "kind"));
+        var k: i64 = 0;
+        if str_equal(kind, "step") {
+            var a: StepLr = step_lr_new(fget(&d, c, "base_lr"), iget(&d, c, "step_size"), fget(&d, c, "gamma"));
+            var b: StepLr = a;
+            while k < n {
+                if k > 0 {
+                    step_lr_step(&mut a);
+                    step_lr_step(&mut b);
+                }
+                if k == CUT {
+                    var sb: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb, b.base_lr);
+                    put_f(&mut sb, b.lr);
+                    put_i(&mut sb, b.step_size);
+                    put_f(&mut sb, b.gamma);
+                    put_i(&mut sb, b.last_epoch);
+                    var t: Reader = reader(sb.to_str());
+                    b = StepLr {
+                        base_lr: get_f(&mut t), lr: get_f(&mut t), step_size: get_i(&mut t), gamma: get_f(&mut t), last_epoch: get_i(&mut t)
+                    };
+                }
+                same(&mut r, id, k, a.lr, b.lr);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "exp") {
+            var a2: ExponentialLr = exp_lr_new(fget(&d, c, "base_lr"), fget(&d, c, "gamma"));
+            var b2: ExponentialLr = a2;
+            while k < n {
+                if k > 0 {
+                    exp_lr_step(&mut a2);
+                    exp_lr_step(&mut b2);
+                }
+                if k == CUT {
+                    var sb2: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb2, b2.base_lr);
+                    put_f(&mut sb2, b2.lr);
+                    put_f(&mut sb2, b2.gamma);
+                    put_i(&mut sb2, b2.last_epoch);
+                    var t2: Reader = reader(sb2.to_str());
+                    b2 = ExponentialLr {
+                        base_lr: get_f(&mut t2), lr: get_f(&mut t2), gamma: get_f(&mut t2), last_epoch: get_i(&mut t2)
+                    };
+                }
+                same(&mut r, id, k, a2.lr, b2.lr);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "cosine") {
+            var a3: CosineLr = cosine_lr_new(fget(&d, c, "base_lr"), iget(&d, c, "t_max"), fget(&d, c, "eta_min"));
+            var b3: CosineLr = a3;
+            while k < n {
+                if k > 0 {
+                    cosine_lr_step(&mut a3);
+                    cosine_lr_step(&mut b3);
+                }
+                if k == CUT {
+                    var sb3: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb3, b3.base_lr);
+                    put_f(&mut sb3, b3.lr);
+                    put_i(&mut sb3, b3.t_max);
+                    put_f(&mut sb3, b3.eta_min);
+                    put_i(&mut sb3, b3.last_epoch);
+                    var t3: Reader = reader(sb3.to_str());
+                    b3 = CosineLr {
+                        base_lr: get_f(&mut t3), lr: get_f(&mut t3), t_max: get_i(&mut t3), eta_min: get_f(&mut t3), last_epoch: get_i(&mut t3)
+                    };
+                }
+                same(&mut r, id, k, a3.lr, b3.lr);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "restarts") {
+            var a4: CosineRestartsLr = cosine_restarts_new(fget(&d, c, "base_lr"), iget(&d, c, "t_0"), iget(&d, c, "t_mult"), fget(&d, c, "eta_min"));
+            var b4: CosineRestartsLr = a4;
+            while k < n {
+                if k > 0 {
+                    cosine_restarts_step(&mut a4);
+                    cosine_restarts_step(&mut b4);
+                }
+                if k == CUT {
+                    var sb4: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb4, b4.base_lr);
+                    put_f(&mut sb4, b4.lr);
+                    put_i(&mut sb4, b4.t_0);
+                    put_i(&mut sb4, b4.t_i);
+                    put_i(&mut sb4, b4.t_mult);
+                    put_f(&mut sb4, b4.eta_min);
+                    put_i(&mut sb4, b4.t_cur);
+                    put_i(&mut sb4, b4.last_epoch);
+                    var t4: Reader = reader(sb4.to_str());
+                    b4 = CosineRestartsLr {
+                        base_lr: get_f(&mut t4), lr: get_f(&mut t4), t_0: get_i(&mut t4), t_i: get_i(&mut t4), t_mult: get_i(&mut t4), eta_min: get_f(&mut t4), t_cur: get_i(&mut t4), last_epoch: get_i(&mut t4)
+                    };
+                }
+                same(&mut r, id, k, a4.lr, b4.lr);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "linear") {
+            var a5: LinearLr = linear_lr_new(fget(&d, c, "base_lr"), fget(&d, c, "start_factor"), fget(&d, c, "end_factor"), iget(&d, c, "total_iters"));
+            var b5: LinearLr = a5;
+            while k < n {
+                if k > 0 {
+                    linear_lr_step(&mut a5);
+                    linear_lr_step(&mut b5);
+                }
+                if k == CUT {
+                    var sb5: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb5, b5.base_lr);
+                    put_f(&mut sb5, b5.lr);
+                    put_f(&mut sb5, b5.start_factor);
+                    put_f(&mut sb5, b5.end_factor);
+                    put_i(&mut sb5, b5.total_iters);
+                    put_i(&mut sb5, b5.last_epoch);
+                    var t5: Reader = reader(sb5.to_str());
+                    b5 = LinearLr {
+                        base_lr: get_f(&mut t5), lr: get_f(&mut t5), start_factor: get_f(&mut t5), end_factor: get_f(&mut t5), total_iters: get_i(&mut t5), last_epoch: get_i(&mut t5)
+                    };
+                }
+                same(&mut r, id, k, a5.lr, b5.lr);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "warmup_decay") {
+            var a6: WarmupDecayLr = warmup_decay_new(fget(&d, c, "base_lr"), fget(&d, c, "start_factor"), iget(&d, c, "warmup_iters"), fget(&d, c, "end_factor"), iget(&d, c, "decay_iters"));
+            var b6: WarmupDecayLr = a6;
+            while k < n {
+                if k > 0 {
+                    warmup_decay_step(&mut a6);
+                    warmup_decay_step(&mut b6);
+                }
+                if k == CUT {
+                    var sb6: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb6, b6.base_lr);
+                    put_f(&mut sb6, b6.lr);
+                    put_f(&mut sb6, b6.start_factor);
+                    put_i(&mut sb6, b6.warmup_iters);
+                    put_f(&mut sb6, b6.end_factor);
+                    put_i(&mut sb6, b6.decay_iters);
+                    put_i(&mut sb6, b6.last_epoch);
+                    var t6: Reader = reader(sb6.to_str());
+                    b6 = WarmupDecayLr {
+                        base_lr: get_f(&mut t6), lr: get_f(&mut t6), start_factor: get_f(&mut t6), warmup_iters: get_i(&mut t6), end_factor: get_f(&mut t6), decay_iters: get_i(&mut t6), last_epoch: get_i(&mut t6)
+                    };
+                }
+                same(&mut r, id, k, a6.lr, b6.lr);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "one_cycle") {
+            var a7: OneCycleLr = one_cycle_new(fget(&d, c, "max_lr"), iget(&d, c, "total_steps"), fget(&d, c, "pct_start"), iget(&d, c, "anneal_cos") != 0, fget(&d, c, "div_factor"), fget(&d, c, "final_div_factor"), iget(&d, c, "three_phase") != 0, fget(&d, c, "base_momentum"), fget(&d, c, "max_momentum"));
+            var b7: OneCycleLr = a7;
+            while k < n {
+                if k > 0 {
+                    one_cycle_step(&mut a7);
+                    one_cycle_step(&mut b7);
+                }
+                if k == CUT {
+                    var sb7: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb7, b7.max_lr);
+                    put_f(&mut sb7, b7.initial_lr);
+                    put_f(&mut sb7, b7.min_lr);
+                    put_i(&mut sb7, b7.total_steps);
+                    put_f(&mut sb7, b7.pct_start);
+                    put_b(&mut sb7, b7.anneal_cos);
+                    put_b(&mut sb7, b7.three_phase);
+                    put_f(&mut sb7, b7.base_momentum);
+                    put_f(&mut sb7, b7.max_momentum);
+                    put_f(&mut sb7, b7.lr);
+                    put_f(&mut sb7, b7.momentum);
+                    put_i(&mut sb7, b7.last_epoch);
+                    var t7: Reader = reader(sb7.to_str());
+                    b7 = OneCycleLr {
+                        max_lr: get_f(&mut t7), initial_lr: get_f(&mut t7), min_lr: get_f(&mut t7), total_steps: get_i(&mut t7), pct_start: get_f(&mut t7), anneal_cos: get_b(&mut t7), three_phase: get_b(&mut t7), base_momentum: get_f(&mut t7), max_momentum: get_f(&mut t7), lr: get_f(&mut t7), momentum: get_f(&mut t7), last_epoch: get_i(&mut t7)
+                    };
+                }
+                same(&mut r, id, k, a7.lr, b7.lr);
+                same(&mut r, id + "/momentum", k, a7.momentum, b7.momentum);
+                k = k + 1;
+            }
+        } else if str_equal(kind, "plateau") {
+            val metrics: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "metrics"));
+            var a8: PlateauLr = plateau_new(fget(&d, c, "base_lr"), iget(&d, c, "mode_max") != 0, fget(&d, c, "factor"), iget(&d, c, "patience"), fget(&d, c, "threshold"), iget(&d, c, "threshold_abs") != 0, iget(&d, c, "cooldown"), fget(&d, c, "min_lr"), fget(&d, c, "eps"));
+            var b8: PlateauLr = a8;
+            while k < n {
+                val m: f64 = p_f64_from_bits(metrics.get(k));
+                plateau_step(&mut a8, m);
+                plateau_step(&mut b8, m);
+                if k == CUT {
+                    var sb8: StringBuilder = StringBuilder::new();
+                    put_f(&mut sb8, b8.lr);
+                    put_b(&mut sb8, b8.mode_max);
+                    put_f(&mut sb8, b8.factor);
+                    put_i(&mut sb8, b8.patience);
+                    put_f(&mut sb8, b8.threshold);
+                    put_b(&mut sb8, b8.threshold_abs);
+                    put_i(&mut sb8, b8.cooldown);
+                    put_f(&mut sb8, b8.min_lr);
+                    put_f(&mut sb8, b8.eps);
+                    put_f(&mut sb8, b8.best);
+                    put_i(&mut sb8, b8.num_bad_epochs);
+                    put_i(&mut sb8, b8.cooldown_counter);
+                    put_i(&mut sb8, b8.last_epoch);
+                    var t8: Reader = reader(sb8.to_str());
+                    b8 = PlateauLr {
+                        lr: get_f(&mut t8), mode_max: get_b(&mut t8), factor: get_f(&mut t8), patience: get_i(&mut t8), threshold: get_f(&mut t8), threshold_abs: get_b(&mut t8), cooldown: get_i(&mut t8), min_lr: get_f(&mut t8), eps: get_f(&mut t8), best: get_f(&mut t8), num_bad_epochs: get_i(&mut t8), cooldown_counter: get_i(&mut t8), last_epoch: get_i(&mut t8)
+                    };
+                }
+                same(&mut r, id, k, a8.lr, b8.lr);
+                k = k + 1;
+            }
+        }
+        ci = ci + 1;
+    }
+    return mlo_finish(&r);
+}

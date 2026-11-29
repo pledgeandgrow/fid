@@ -1,0 +1,358 @@
+// AI77: save, resume, reproduce. A small MLP (4 -> 8 -> 1, ReLU, dropout
+// 0.25 from a seeded stream) trained two epochs (16 steps of 4 of 32
+// examples, the order shuffled each epoch from a second stream) by AdamW
+// (two parameter groups, gradient clipping) on a OneCycle schedule. The run
+// is interrupted after steps 2, 5, 7, 11 and 14: each time everything is
+// written to a checkpoint (stdlib/checkpoint.fd: the parameters, the
+// optimizer, the schedule, both streams, the epoch's order, the step and
+// the config) and thrown away, and the run goes on from what the file holds
+// alone. The final parameters equal the uninterrupted run's bit for bit,
+// and so do the bytes of the safetensors file of them. One of the
+// checkpoints goes through a file in the temporary folder.
+use ml_oracle;
+use json;
+use checkpoint;
+use safetensors;
+use optim;
+use lr_schedule;
+use nn_init;
+use fs;
+
+const NIN: i64 = 4;
+const NH: i64 = 8;
+const NDATA: i64 = 32;
+const BATCH: i64 = 4;
+const EPOCHS: i64 = 2;
+const DROP: f64 = 0.25;
+
+struct Run {
+    params: Vec<f64>,
+    opt: Optimizer,
+    sched: OneCycleLr,
+    drop: SeededStream,
+    shuffle: SeededStream,
+    order: Vec<i64>,
+    epoch: i64,
+    in_epoch: i64,
+    step: i64,
+    seed: i64,
+}
+
+// parameter layout: W1 [NH, NIN], b1 [NH], W2 [NH], b2 [1]
+fn n_w1() -> i64 {
+    return NH * NIN;
+}
+
+fn n_params() -> i64 {
+    return NH * NIN + NH + NH + 1;
+}
+
+fn shuffled(s: &mut SeededStream) -> Vec<i64> {
+    var o: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < NDATA {
+        o.push(i);
+        i = i + 1;
+    }
+    var k: i64 = NDATA - 1;
+    while k > 0 {
+        val u: f64 = stream_next_uniform(s);
+        var j: i64 = (u * ((k + 1) as f64)) as i64;
+        if j > k {
+            j = k;
+        }
+        val t: i64 = o.get(k);
+        o.set(k, o.get(j));
+        o.set(j, t);
+        k = k - 1;
+    }
+    return o;
+}
+
+fn config_text(seed: i64) -> str {
+    return "{\"seed\":" + int_to_str(seed) + ",\"batch\":4,\"epochs\":2,\"hidden\":8,\"dropout\":0.25,\"max_lr\":0.05}";
+}
+
+fn new_run(seed: i64) -> Run {
+    var s1: SeededStream = stream_new(seed, 1);
+    var s2: SeededStream = stream_new(seed, 2);
+    var w1sh: Vec<i64> = Vec::new();
+    w1sh.push(NH);
+    w1sh.push(NIN);
+    var w2sh: Vec<i64> = Vec::new();
+    w2sh.push(1);
+    w2sh.push(NH);
+    var p: Vec<f64> = kaiming_uniform(&mut s1, &w1sh, 0.0, false, "relu");
+    p.extend(zeros_init(NH));
+    p.extend(xavier_uniform(&mut s2, &w2sh, 1.0));
+    p.extend(zeros_init(1));
+    var opt: Optimizer = adamw(0.002, 0.9, 0.999, 0.00000001, 0.01);
+    optim_add_group(&mut opt, 0, n_w1());
+    val g2: i64 = optim_add_group(&mut opt, n_w1(), NH + NH + 1);
+    optim_set_weight_decay(&mut opt, g2, 0.0);
+    var sh: SeededStream = stream_new(seed, 11);
+    val order: Vec<i64> = shuffled(&mut sh);
+    return Run {
+        params: p, opt: opt, sched: one_cycle_new(0.05, EPOCHS * NDATA / BATCH, 0.3, true, 25.0, 10000.0, false, 0.85, 0.95), drop: stream_new(seed, 10), shuffle: sh, order: order, epoch: 0, in_epoch: 0, step: 0, seed: seed
+    };
+}
+
+// the data: x normal, t = a . x + 0.1 * noise (its own stream)
+fn data(seed: i64) -> Vec<f64> {
+    var s: SeededStream = stream_new(seed, 100);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < NDATA {
+        var t: f64 = 0.0;
+        var j: i64 = 0;
+        while j < NIN {
+            val x: f64 = stream_next_normal(&mut s);
+            out.push(x);
+            t = t + x * ((j + 1) as f64) * 0.5;
+            j = j + 1;
+        }
+        out.push(t + 0.1 * stream_next_normal(&mut s));
+        i = i + 1;
+    }
+    return out;
+}
+
+// one optimizer step on the next batch
+fn train_step(r: &mut Run, d: &Vec<f64>) {
+    val np: i64 = n_params();
+    var g: Vec<f64> = Vec::filled(np, 0.0);
+    val keep_scale: f64 = 1.0 / (1.0 - DROP);
+    var b: i64 = 0;
+    while b < BATCH {
+        val ex: i64 = r.order.get(r.in_epoch * BATCH + b);
+        val xo: i64 = ex * (NIN + 1);
+        var h: Vec<f64> = Vec::new();
+        var mask: Vec<f64> = Vec::new();
+        var y: f64 = r.params.get(np - 1);
+        var k: i64 = 0;
+        while k < NH {
+            var z: f64 = r.params.get(n_w1() + k);
+            var j: i64 = 0;
+            while j < NIN {
+                z = z + r.params.get(k * NIN + j) * d.get(xo + j);
+                j = j + 1;
+            }
+            // ReLU, then dropout (kept with probability 1 - DROP, scaled):
+            // m is the derivative of h by z
+            val kept: bool = stream_next_uniform(&mut r.drop) >= DROP;
+            var m: f64 = 0.0;
+            if kept && z > 0.0 {
+                m = keep_scale;
+            }
+            mask.push(m);
+            h.push(z * m);
+            y = y + r.params.get(n_w1() + NH + k) * h.get(k);
+            k = k + 1;
+        }
+        // loss 0.5 (y - t)^2 / BATCH
+        val dy: f64 = (y - d.get(xo + NIN)) / (BATCH as f64);
+        g.set(np - 1, g.get(np - 1) + dy);
+        k = 0;
+        while k < NH {
+            g.set(n_w1() + NH + k, g.get(n_w1() + NH + k) + dy * h.get(k));
+            // through dropout and the ReLU: m > 0 only where z > 0 and kept
+            val m: f64 = mask.get(k);
+            if m > 0.0 {
+                val dz: f64 = dy * r.params.get(n_w1() + NH + k) * m;
+                g.set(n_w1() + k, g.get(n_w1() + k) + dz);
+                var j: i64 = 0;
+                while j < NIN {
+                    g.set(k * NIN + j, g.get(k * NIN + j) + dz * d.get(xo + j));
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    clip_grad_norm(&mut g, 1.0);
+    optim_set_lr(&mut r.opt, 0, r.sched.lr);
+    optim_set_lr(&mut r.opt, 1, r.sched.lr);
+    optim_step(&mut r.opt, &mut r.params, &g);
+    one_cycle_step(&mut r.sched);
+    r.step = r.step + 1;
+    r.in_epoch = r.in_epoch + 1;
+    if r.in_epoch * BATCH >= NDATA {
+        r.in_epoch = 0;
+        r.epoch = r.epoch + 1;
+        if r.epoch < EPOCHS {
+            r.order = shuffled(&mut r.shuffle);
+        }
+    }
+}
+
+fn b2i(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn shapes1(n: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(n);
+    return s;
+}
+
+fn save(r: &Run) -> StWriter {
+    var w: StWriter = ckpt_writer(r.step, config_text(r.seed));
+    var w1sh: Vec<i64> = Vec::new();
+    w1sh.push(NH);
+    w1sh.push(NIN);
+    var p1: Vec<f64> = Vec::new();
+    var p2: Vec<f64> = Vec::new();
+    var p3: Vec<f64> = Vec::new();
+    var p4: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n_params() {
+        if i < n_w1() {
+            p1.push(r.params.get(i));
+        } else if i < n_w1() + NH {
+            p2.push(r.params.get(i));
+        } else if i < n_w1() + NH + NH {
+            p3.push(r.params.get(i));
+        } else {
+            p4.push(r.params.get(i));
+        }
+        i = i + 1;
+    }
+    ckpt_put_param(&mut w, "fc1.weight", w1sh, &p1);
+    ckpt_put_param(&mut w, "fc1.bias", shapes1(NH), &p2);
+    var w2sh: Vec<i64> = Vec::new();
+    w2sh.push(1);
+    w2sh.push(NH);
+    ckpt_put_param(&mut w, "fc2.weight", w2sh, &p3);
+    ckpt_put_param(&mut w, "fc2.bias", shapes1(1), &p4);
+    ckpt_put_optimizer(&mut w, &r.opt);
+    ckpt_put_one_cycle(&mut w, "lr", &r.sched);
+    ckpt_put_stream(&mut w, "dropout", &r.drop);
+    ckpt_put_stream(&mut w, "shuffle", &r.shuffle);
+    ckpt_put_i64s(&mut w, "order", &r.order);
+    var pos: Vec<i64> = Vec::new();
+    pos.push(r.epoch);
+    pos.push(r.in_epoch);
+    ckpt_put_i64s(&mut w, "position", &pos);
+    return w;
+}
+
+// everything from the checkpoint alone
+fn load(c: &Checkpoint) -> Run {
+    var p: Vec<f64> = ckpt_param(c, "fc1.weight");
+    p.extend(ckpt_param(c, "fc1.bias"));
+    p.extend(ckpt_param(c, "fc2.weight"));
+    p.extend(ckpt_param(c, "fc2.bias"));
+    val cfg: JsonDoc = json_index(c.config);
+    val pos: Vec<i64> = ckpt_get_i64s(c, "position");
+    return Run {
+        params: p, opt: ckpt_get_optimizer(c), sched: ckpt_get_one_cycle(c, "lr"), drop: ckpt_get_stream(c, "dropout"), shuffle: ckpt_get_stream(c, "shuffle"), order: ckpt_get_i64s(c, "order"), epoch: pos.get(0), in_epoch: pos.get(1), step: c.step, seed: jd_int(&cfg, jd_get(&cfg, jd_root(&cfg), "seed"), -1)
+    };
+}
+
+fn params_file(r: &Run) -> Vec<i64> {
+    var w: StWriter = st_writer();
+    st_put_f64(&mut w, "params", shapes1(r.params.len()), r.params.clone());
+    return st_bytes(&w);
+}
+
+fn temp_dir() -> str {
+    match env_var("TEMP") {
+        Option::Some(t) => {
+            return t;
+        }
+        Option::None => {
+        }
+    }
+    match env_var("TMPDIR") {
+        Option::Some(t) => {
+            return t;
+        }
+        Option::None => {
+        }
+    }
+    return "/tmp";
+}
+
+// Steps until the step count is `until`.
+fn train_until(r0: Run, until: i64, d: &Vec<f64>) -> Run {
+    var r: Run = r0;
+    while r.step < until {
+        train_step(&mut r, d);
+    }
+    return r;
+}
+
+// The checkpoint of r, read back (through a file at stop 2): the state the
+// run goes on from, and nothing of r.
+fn resume(r: &Run, si: i64, rep: &mut MlReport) -> Run {
+    val w: StWriter = save(r);
+    var bytes: Vec<i64> = ckpt_bytes(&w);
+    if si == 2 {
+        val path: str = fs_join(temp_dir(), "fides_ai77_resume.ckpt.safetensors");
+        mlo_check_int(rep, "file/saved", b2i(ckpt_save(&w, path)), 1);
+        val c0: Checkpoint = ckpt_open(path);
+        mlo_check_str(rep, "file/opened", c0.err, "");
+        mlo_check_int(rep, "file/same_size", c0.bytes.len(), bytes.len());
+        bytes = c0.bytes.clone();
+        fs_delete(path);
+    }
+    val c: Checkpoint = ckpt_load(bytes);
+    mlo_check_str(rep, "stop" + int_to_str(si) + "/load", c.err, "");
+    mlo_check_int(rep, "stop" + int_to_str(si) + "/version", c.version, CKPT_VERSION);
+    mlo_check_int(rep, "stop" + int_to_str(si) + "/step", c.step, r.step);
+    return load(&c);
+}
+
+fn main() -> i64 {
+    var rep: MlReport = mlo_report("checkpoint_resume");
+    val seed: i64 = 77;
+    val d: Vec<f64> = data(seed);
+    val total: i64 = EPOCHS * NDATA / BATCH;
+    var a: Run = new_run(seed);
+    while a.step < total {
+        train_step(&mut a, &d);
+    }
+    var stops: Vec<i64> = Vec::new();
+    stops.push(2);
+    stops.push(5);
+    stops.push(7);
+    stops.push(11);
+    stops.push(14);
+    // each segment's Run is a new binding (fid run's interpreter loses
+    // Vec fields on a whole-struct assignment, bugs-roadmap BG491)
+    val b1: Run = train_until(new_run(seed), stops.get(0), &d);
+    val b2: Run = train_until(resume(&b1, 0, &mut rep), stops.get(1), &d);
+    val b3: Run = train_until(resume(&b2, 1, &mut rep), stops.get(2), &d);
+    val b4: Run = train_until(resume(&b3, 2, &mut rep), stops.get(3), &d);
+    val b5: Run = train_until(resume(&b4, 3, &mut rep), stops.get(4), &d);
+    val b: Run = train_until(resume(&b5, 4, &mut rep), total, &d);
+    val si: i64 = 5;
+    mlo_check_int(&mut rep, "resumed_at", si, 5);
+    val t: MlTol = mlo_tol_exact();
+    var i: i64 = 0;
+    while i < a.params.len() {
+        mlo_check_f64(&mut rep, "param[" + int_to_str(i) + "]", b.params.get(i), a.params.get(i), &t);
+        i = i + 1;
+    }
+    val fa: Vec<i64> = params_file(&a);
+    val fb: Vec<i64> = params_file(&b);
+    var same: i64 = 0;
+    if fa.len() == fb.len() {
+        same = 1;
+        i = 0;
+        while i < fa.len() {
+            if fa.get(i) != fb.get(i) {
+                same = 0;
+            }
+            i = i + 1;
+        }
+    }
+    mlo_check_int(&mut rep, "parameter_file_bytes", same, 1);
+    mlo_check_int(&mut rep, "optimizer_steps", b.opt.steps, total);
+    println("final lr " + float_to_str(b.sched.lr) + ", " + int_to_str(fa.len()) + " bytes of parameters");
+    return mlo_finish(&rep);
+}

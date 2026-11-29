@@ -1,0 +1,108 @@
+// stdlib/gguf.fd on three public GGUF files of ggml-org/models (Hugging
+// Face, tinyllamas: stories260K F32, stories15M Q4_0 and Q8_0), pinned by
+// sha256 in tests/ml/oracle/gguf_public.json (tests/ml/oracle/gen_gguf_public.py).
+// Not run by check.sh: the files (46 MB) are not in the tree.
+//
+//   fid emit tests/ml/gguf_public.fd -o gp.exe && ./gp.exe <dir with the files>
+//
+// Every key's type path and leaves (a 64-bit hash of their canonical text)
+// equal gguf.GGUFReader's, every tensor's dims, type, offset and count, and
+// its dequantized values equal gguf.quants.dequantize bit for bit.
+use ml_oracle;
+use json;
+use fs;
+use args;
+use gguf;
+
+@wrapping
+fn wmul(a: i64, b: i64) -> i64 {
+    return a * b;
+}
+
+fn hash_words(v: &Vec<i64>) -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < v.len() {
+        h = wmul(h ^ v.get(i), 0x100000001b3);
+        i = i + 1;
+    }
+    return h;
+}
+
+fn hash_text(s: str) -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        h = wmul(h ^ (str_byte_at(s, i) & 255), 0x100000001b3);
+        i = i + 1;
+    }
+    return h;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("gguf_public");
+    val d: JsonDoc = mlo_open(&mut r, "gguf_public");
+    val dir: str = args_get(1);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        val cn: i64 = cases.get(c);
+        val id: str = mlo_id(&d, cn);
+        val f: GgufFile = gguf_open(fs_join(dir, id));
+        if !f.ok {
+            mlo_bad(&mut r, id + "/open", f.err, "ok");
+            c = c + 1;
+            continue;
+        }
+        if f.mapped {
+            println(id + ": mapped");
+        }
+        mlo_check_int(&mut r, id + "/size", f.size, mlo_int_of(&d, mlo_field(&d, cn, "size")));
+        mlo_check_int(&mut r, id + "/data_offset", f.data_start, mlo_int_of(&d, mlo_field(&d, cn, "data_offset")));
+        val kvs: Vec<i64> = jd_children(&d, mlo_field(&d, cn, "kvs"));
+        mlo_check_int(&mut r, id + "/kv_count", f.kvs.len(), kvs.len());
+        var k: i64 = 0;
+        while k < kvs.len() {
+            val kn: i64 = kvs.get(k);
+            val key: str = mlo_str_of(&d, mlo_field(&d, kn, "key"));
+            val vi: i64 = gguf_value_of(&f, key);
+            if vi < 0 {
+                mlo_bad(&mut r, id + "/" + key, "missing", "present");
+            } else {
+                mlo_check_ints(&mut r, id + "/" + key + "/types", gguf_type_path(&f, vi), mlo_int_list(&d, mlo_field(&d, kn, "types")));
+                val text: str = gguf_leaves_text(&f, vi);
+                mlo_check_int(&mut r, id + "/" + key + "/hash", hash_text(text), mlo_bits_of(&d, mlo_field(&d, kn, "hash")));
+            }
+            k = k + 1;
+        }
+        val ts: Vec<i64> = jd_children(&d, mlo_field(&d, cn, "tensors"));
+        mlo_check_int(&mut r, id + "/tensor_count", f.tensors.len(), ts.len());
+        var i: i64 = 0;
+        while i < ts.len() {
+            val tn: i64 = ts.get(i);
+            val name: str = mlo_str_of(&d, mlo_field(&d, tn, "name"));
+            val ti: i64 = gguf_find_tensor(&f, name);
+            if ti < 0 {
+                mlo_bad(&mut r, id + "/" + name, "missing", "present");
+            } else {
+                val t: GgufTensor = f.tensors.get(ti);
+                mlo_check_ints(&mut r, id + "/" + name + "/dims", t.dims, mlo_int_list(&d, mlo_field(&d, tn, "dims")));
+                mlo_check_int(&mut r, id + "/" + name + "/type", t.ggml_type, mlo_int_of(&d, mlo_field(&d, tn, "type")));
+                mlo_check_int(&mut r, id + "/" + name + "/offset", t.offset, mlo_int_of(&d, mlo_field(&d, tn, "offset")));
+                mlo_check_int(&mut r, id + "/" + name + "/count", t.count, mlo_int_of(&d, mlo_field(&d, tn, "count")));
+                val bits: Vec<i64> = gguf_tensor_f32_bits(&f, ti);
+                mlo_check_int(&mut r, id + "/" + name + "/hash", hash_words(&bits), mlo_bits_of(&d, mlo_field(&d, tn, "hash")));
+                val first: Vec<i64> = mlo_bits_list(&d, mlo_field(&d, tn, "first"));
+                val vals: Vec<f64> = gguf_tensor_values(&f, ti);
+                var j: i64 = 0;
+                while j < first.len() && j < vals.len() {
+                    mlo_check_bits(&mut r, id + "/" + name + "[" + int_to_str(j) + "]", vals.get(j), first.get(j), &mlo_tol_exact());
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    return mlo_finish(&r);
+}

@@ -1,0 +1,66 @@
+// AI82: GroupedQueryAttention of stdlib/nn_attention.fd against q/k/v/o
+// torch.nn.Linear projections around
+// torch.nn.functional.scaled_dot_product_attention(enable_gqa=True)
+// (float64, gradients by torch.autograd) within 1e-5:
+// tests/ml/oracle/nn_gqa.json (gen_nn_attention.py). Grouped-query
+// (4 heads, 2 key/value heads), multi-query with a causal mask, plain
+// multi-head with biases, cross-attention with a padding mask; the state
+// dict's names (q_proj.weight, ...) are the reference module's.
+use ml_oracle;
+use json;
+use nn_module;
+use nn_attention;
+use nn_check;
+use nn_check_attn;
+
+fn one(r: &mut MlReport, st: &mut NcStat, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val t: MlTol = mlo_tol(d, c);
+    var m: GroupedQueryAttention = grouped_query_attention(nc_int(d, c, "e", 0), nc_int(d, c, "h", 1), nc_int(d, c, "hk", 1), nc_int(d, c, "bias", 0) != 0);
+    val want_sd: StateDict = nc_state(d, jd_get(d, c, "state"));
+    val own_sd: StateDict = nn_state_dict(&m);
+    nc_check_names(r, id, &own_sd, &want_sd);
+    match nn_load_state_dict(&mut m, &want_sd, true) {
+        Result::Ok(n) => {
+            mlo_check_int(r, id + "/loaded", n, sd_len(&want_sd));
+        }
+        Result::Err(e) => {
+            mlo_bad(r, id + "/load", e, "ok");
+        }
+    }
+    val x: NdVec = nc_field_nd(d, c, "x");
+    val cross: bool = nc_int(d, c, "cross", 0) != 0;
+    var mem: NdVec = x.clone();
+    if cross {
+        mem = nc_field_nd(d, c, "mem");
+    }
+    val mask: AttnMask = nc_mask(d, jd_get(d, c, "mask"));
+    val y: NdVec = m.forward_cross(&x, &mem, &mask, nc_int(d, c, "causal", 0) != 0);
+    nc_check_nd(r, st, "gqa", id + "/out", &y, &nc_field_nd(d, c, "out"), &t);
+    val gy: NdVec = nc_field_nd(d, c, "gy");
+    val g: MhaGrads = m.backward(&gy);
+    val dkv: Vec<f64> = nc_add(&g.dkey.data, &g.dvalue.data);
+    if cross {
+        nc_check_vec(r, st, "gqa_backward", id + "/dx", &g.dquery.data, &nc_field_nd(d, c, "dx").data, &t);
+        nc_check_vec(r, st, "gqa_backward", id + "/dmem", &dkv, &nc_field_nd(d, c, "dmem").data, &t);
+    } else {
+        val dx: Vec<f64> = nc_add(&g.dquery.data, &dkv);
+        nc_check_vec(r, st, "gqa_backward", id + "/dx", &dx, &nc_field_nd(d, c, "dx").data, &t);
+    }
+    val after: StateDict = nn_state_dict(&m);
+    nc_check_grads(r, st, "gqa_backward", id, &after, d, jd_get(d, c, "grads"), &t);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_gqa");
+    val d: JsonDoc = mlo_open(&mut r, "nn_gqa");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var st: NcStat = nc_stat();
+    var k: i64 = 0;
+    while k < cases.len() {
+        one(&mut r, &mut st, &d, cases.get(k));
+        k = k + 1;
+    }
+    nc_report(&st);
+    return mlo_finish(&r);
+}

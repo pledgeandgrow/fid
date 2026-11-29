@@ -11,7 +11,17 @@ is checked today (`fid`):
 
 - A global written by a function that runs on another thread must be written
   under a lock or through an atomic: the compiler rejects the program
-  otherwise ("Race error ... writes the global ... with no lock").
+  otherwise ("Race error ... writes the global ... with no lock"). The
+  read side is checked too (Nov 29): a thread that *reads* a mutable
+  global another thread writes, without holding a lock, is rejected the
+  same way ("... reads the global ... which is written, with no lock").
+  A read may hold a read lock (a write may not). If either side slipped
+  past the check, a scalar torn read would be a wrong value and an owned
+  `str`/`Vec`/`HashMap` copied while written could tear the header word
+  of one value between reader and writer; the counts are atomic, so even
+  that stays a wrong-value race and cannot corrupt memory — but it is a
+  race, and the rule the checker enforces is the strict one: a mutable
+  global a thread touches, it touches under the lock.
 - A value sent to another thread (`spawn`, `p_thread_spawn`, a channel) must be
   `@send`: numbers, `bool`, `str`, enums, `@send` structs, structs whose fields
   are all `@send`, and `Vec`/`HashMap`/`Option`/`Result`/`Box`/`Future`/
@@ -20,15 +30,38 @@ is checked today (`fid`):
 - Shared memory between threads is meant to be `p_shared_alloc` blocks used
   through atomics, or data behind a mutex.
 
-Spawn arguments and channel sends are whole deep copies (`p_send_copy`,
-`compiler/lower.fd`): a `Vec`, `HashMap`, `str` or struct sent to another
-thread arrives with its own buffers, so sender and receiver cannot alias
-them. `Rc`/`Arc` counts and the share-box owner counts that back
-copy-on-write are **not atomic** — sending the same value from two threads
-at once, or mutating a value while a send copy walks it, is not checked.
-`Vec`, `HashMap` and `str` are not internally synchronized: a collection
-two threads can both reach (through a mutable global, or shared memory in
-`unsafe`) has no ordering of its own.
+Spawn arguments, raw `p_thread_spawn` arguments and channel sends of `str`,
+`Vec` and `HashMap` are isolated before the receiver can see them
+(`compiler/lower.fd`, `stdlib/core.fd`). When the sent expression is a value
+the sending statement owns outright — a fresh temporary or a variable moved
+on its last use — the compiler consumes it and `p_send_move` transfers it
+without a copy when every owner count it reaches is one (immutable strings
+need no count). Otherwise it is copied whole and that owner is dropped. A
+value still owned by the sender is copied whole with `p_send_copy` as before.
+Thus the fast path never shares an owner count, and the copy path shares no
+buffer. A plain struct, enum or array passed to `spawn` is heap-copied; one
+holding owned data is rejected. Channels and raw `p_thread_spawn` are
+stricter because they carry untyped words: primitive words, synchronization
+handles, and `str`/`Vec`/`HashMap` values may be sent, while structs, enums,
+tuples, arrays, `Option`/`Result` and `Box` are rejected rather than
+crossing as pointers into the sender.
+
+The owner counts that back copy-on-write — counted `str` headers and the
+`Vec`/`HashMap` share boxes — are **atomic**: increments, decrements and
+the first-share compare-and-swap go through the same atomic operations as
+`Arc` counts, so two threads that reach the same value through a route
+isolation does not close (a mutable global, shared memory in `unsafe`, a
+raw-word cast) cannot corrupt its ownership, and exactly the last owner
+frees. `Rc` and `Box` counts stay non-atomic by design: they are the
+single-threaded ownership types, the typechecker rejects them on every
+thread-crossing path, and `Arc` is the counted type meant to be shared.
+
+The counts being exact does not order the *contents*: mutating a value in
+one thread while another copies or reads it through such a route is still
+a data race (copy-on-write protects contents only when the mutation and
+the sharing are themselves ordered — inside one thread, or across a lock,
+a channel or a spawn). The race that remains is a data race on contents,
+not memory corruption.
 
 `unsafe` code that shares raw memory without these is responsible for its own
 ordering.

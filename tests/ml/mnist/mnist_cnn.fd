@@ -1,0 +1,827 @@
+// The CNN reference run of aiml-roadmap AI86 on MNIST, trained with
+// stdlib/train.fd's fit:
+//
+//   conv 5x5, 1 -> 16, ReLU, max-pool 2   28x28 -> 24x24x16 -> 12x12x16
+//   conv 5x5, 16 -> 32, ReLU, max-pool 2  -> 8x8x32 -> 4x4x32 = 512
+//   linear 512 -> 64, ReLU; linear 64 -> 10; softmax cross-entropy; Adam
+//
+// The convolutions are direct (im2col per sample: a patch matrix, then dot
+// products and axpy loops), not AI22's kernels, which do not exist yet. A
+// batch is split over T threads (spawn): each computes the summed gradient
+// of its samples on its own copy of the parameters, and the main thread
+// adds them up.
+//
+//   fid emit tests/ml/mnist/mnist_cnn.fd -o cnn.exe
+//   ./cnn.exe <mnist dir> [epochs] [metrics.jsonl] [threads] [max_samples]
+//
+// Feature maps are HWC (channels fastest). The last line is
+// `RESULT cnn test_accuracy <a> ... seconds <s>`.
+use train;
+use optim;
+use nn_init;
+use math;
+use time;
+use args;
+
+const C1: i64 = 16;
+const C2: i64 = 32;
+const H1: i64 = 64;
+// patches: conv1 25 x 1, conv2 25 x 16
+const K1: i64 = 25;
+const K2: i64 = 400;
+// parameter layout
+// W1 [K1 x C1] (patch-major), b1 [C1], W2 [C2 x K2], b2 [C2],
+// Wf1 [512 x H1] (input-major), bf1 [H1], Wf2 [H1 x 10], bf2 [10]
+const O_W1: i64 = 0;
+const O_B1: i64 = 400;
+const O_W2: i64 = 416;
+const O_B2: i64 = 13216;
+const O_F1: i64 = 13248;
+const O_BF1: i64 = 46016;
+const O_F2: i64 = 46080;
+const O_BF2: i64 = 46720;
+const NP: i64 = 46730;
+
+fn fill_uniform(p: &mut Vec<f64>, off: i64, n: i64, bound: f64, seed: i64, id: i64) {
+    var s: SeededStream = stream_new(seed, id);
+    val v: Vec<f64> = uniform_init(&mut s, n, 0.0 - bound, bound);
+    var i: i64 = 0;
+    while i < n {
+        p.set(off + i, v.get(i));
+        i = i + 1;
+    }
+}
+
+// torch's defaults: weights and biases uniform in +-1/sqrt(fan_in)
+fn cnn_init(seed: i64) -> Vec<f64> {
+    var p: Vec<f64> = Vec::filled(NP, 0.0);
+    val b1: f64 = 1.0 / math_sqrt(25.0);
+    fill_uniform(&mut p, O_W1, K1 * C1 + C1, b1, seed, 0);
+    val b2: f64 = 1.0 / math_sqrt(400.0);
+    fill_uniform(&mut p, O_W2, C2 * K2 + C2, b2, seed, 1);
+    val b3: f64 = 1.0 / math_sqrt(512.0);
+    fill_uniform(&mut p, O_F1, 512 * H1 + H1, b3, seed, 2);
+    val b4: f64 = 1.0 / math_sqrt(64.0);
+    fill_uniform(&mut p, O_F2, H1 * 10 + 10, b4, seed, 3);
+    return p;
+}
+
+// The activations of one sample (kept for its backward pass).
+struct Acts {
+    col1: Vec<f64>,   // 576 x 25
+    a1: Vec<f64>,     // 576 x 16 (after ReLU)
+    p1: Vec<f64>,     // 144 x 16
+    i1: Vec<i64>,     // which a1 element each p1 element came from
+    col2: Vec<f64>,   // 64 x 400
+    a2: Vec<f64>,     // 64 x 32 (after ReLU)
+    p2: Vec<f64>,     // 16 x 32 = 512
+    i2: Vec<i64>,
+    h: Vec<f64>,      // 64
+    lg: Vec<f64>,     // 10
+}
+
+fn acts_new() -> Acts {
+    return Acts {
+        col1: Vec::filled(576 * K1, 0.0), a1: Vec::filled(576 * C1, 0.0), p1: Vec::filled(144 * C1, 0.0), i1: Vec::filled(144 * C1, 0), col2: Vec::filled(64 * K2, 0.0), a2: Vec::filled(64 * C2, 0.0), p2: Vec::filled(512, 0.0), i2: Vec::filled(512, 0), h: Vec::filled(H1, 0.0), lg: Vec::filled(10, 0.0)
+    };
+}
+
+// max-pool 2x2 of a (hw x hw x c) HWC map into (hw/2)^2 x c, with the source
+// index of each maximum.
+fn pool2(a: &Vec<f64>, hw: i64, c: i64, out: &mut Vec<f64>, idx: &mut Vec<i64>) {
+    val oh: i64 = hw / 2;
+    var y: i64 = 0;
+    while y < oh {
+        var x: i64 = 0;
+        while x < oh {
+            val o: i64 = (y * oh + x) * c;
+            val s0: i64 = ((2 * y) * hw + 2 * x) * c;
+            val s1: i64 = s0 + c;
+            val s2: i64 = s0 + hw * c;
+            val s3: i64 = s2 + c;
+            var ch: i64 = 0;
+            while ch < c {
+                var best: i64 = s0 + ch;
+                var bv: f64 = a.get(best);
+                if a.get(s1 + ch) > bv {
+                    best = s1 + ch;
+                    bv = a.get(best);
+                }
+                if a.get(s2 + ch) > bv {
+                    best = s2 + ch;
+                    bv = a.get(best);
+                }
+                if a.get(s3 + ch) > bv {
+                    best = s3 + ch;
+                    bv = a.get(best);
+                }
+                out.set(o + ch, bv);
+                idx.set(o + ch, best);
+                ch = ch + 1;
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+}
+
+// The forward pass of sample `s` of x (784 pixels at s * 784).
+fn cnn_forward(p: &Vec<f64>, x: &Vec<f64>, s: i64, a: &mut Acts) {
+    val xb: i64 = s * 784;
+    // conv1 patches: col1[q][kh * 5 + kw] = x[(oy + kh) * 28 + ox + kw]
+    var oy: i64 = 0;
+    while oy < 24 {
+        var ox: i64 = 0;
+        while ox < 24 {
+            val q: i64 = (oy * 24 + ox) * K1;
+            var kh: i64 = 0;
+            while kh < 5 {
+                val src: i64 = xb + (oy + kh) * 28 + ox;
+                val dst: i64 = q + kh * 5;
+                a.col1.set(dst, x.get(src));
+                a.col1.set(dst + 1, x.get(src + 1));
+                a.col1.set(dst + 2, x.get(src + 2));
+                a.col1.set(dst + 3, x.get(src + 3));
+                a.col1.set(dst + 4, x.get(src + 4));
+                kh = kh + 1;
+            }
+            ox = ox + 1;
+        }
+        oy = oy + 1;
+    }
+    // conv1: a1[q][co] = relu(b1[co] + sum_k col1[q][k] W1[k][co]), zeros skipped
+    var q: i64 = 0;
+    while q < 576 {
+        val ob: i64 = q * C1;
+        var co: i64 = 0;
+        while co < C1 {
+            a.a1.set(ob + co, p.get(O_B1 + co));
+            co = co + 1;
+        }
+        var k: i64 = 0;
+        while k < K1 {
+            val v: f64 = a.col1.get(q * K1 + k);
+            if v != 0.0 {
+                val wb: i64 = O_W1 + k * C1;
+                co = 0;
+                while co < C1 {
+                    a.a1.set(ob + co, a.a1.get(ob + co) + v * p.get(wb + co));
+                    co = co + 1;
+                }
+            }
+            k = k + 1;
+        }
+        co = 0;
+        while co < C1 {
+            if a.a1.get(ob + co) < 0.0 {
+                a.a1.set(ob + co, 0.0);
+            }
+            co = co + 1;
+        }
+        q = q + 1;
+    }
+    pool2(&a.a1, 24, C1, &mut a.p1, &mut a.i1);
+    // conv2 patches: col2[q][(kh * 5 + kw) * 16 + ci] = p1[((oy + kh) * 12 + ox + kw) * 16 + ci]
+    oy = 0;
+    while oy < 8 {
+        var ox: i64 = 0;
+        while ox < 8 {
+            val qb: i64 = (oy * 8 + ox) * K2;
+            var kh: i64 = 0;
+            while kh < 5 {
+                var kw: i64 = 0;
+                while kw < 5 {
+                    val src: i64 = ((oy + kh) * 12 + ox + kw) * C1;
+                    val dst: i64 = qb + (kh * 5 + kw) * C1;
+                    var ci: i64 = 0;
+                    while ci < C1 {
+                        a.col2.set(dst + ci, a.p1.get(src + ci));
+                        ci = ci + 1;
+                    }
+                    kw = kw + 1;
+                }
+                kh = kh + 1;
+            }
+            ox = ox + 1;
+        }
+        oy = oy + 1;
+    }
+    // conv2: a2[q][co] = relu(b2[co] + dot(col2[q], W2[co]))
+    q = 0;
+    while q < 64 {
+        val cb: i64 = q * K2;
+        var co: i64 = 0;
+        while co < C2 {
+            val wb: i64 = O_W2 + co * K2;
+            var acc: f64 = p.get(O_B2 + co);
+            var k: i64 = 0;
+            while k < K2 {
+                acc = acc + a.col2.get(cb + k) * p.get(wb + k);
+                k = k + 1;
+            }
+            if acc < 0.0 {
+                acc = 0.0;
+            }
+            a.a2.set(q * C2 + co, acc);
+            co = co + 1;
+        }
+        q = q + 1;
+    }
+    pool2(&a.a2, 8, C2, &mut a.p2, &mut a.i2);
+    // fc1: h = relu(bf1 + p2 Wf1), zeros skipped
+    var j: i64 = 0;
+    while j < H1 {
+        a.h.set(j, p.get(O_BF1 + j));
+        j = j + 1;
+    }
+    var i: i64 = 0;
+    while i < 512 {
+        val v: f64 = a.p2.get(i);
+        if v != 0.0 {
+            val wb: i64 = O_F1 + i * H1;
+            j = 0;
+            while j < H1 {
+                a.h.set(j, a.h.get(j) + v * p.get(wb + j));
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    j = 0;
+    while j < H1 {
+        if a.h.get(j) < 0.0 {
+            a.h.set(j, 0.0);
+        }
+        j = j + 1;
+    }
+    // fc2: logits = bf2 + h Wf2
+    var c: i64 = 0;
+    while c < 10 {
+        a.lg.set(c, p.get(O_BF2 + c));
+        c = c + 1;
+    }
+    j = 0;
+    while j < H1 {
+        val v: f64 = a.h.get(j);
+        if v != 0.0 {
+            val wb: i64 = O_F2 + j * 10;
+            c = 0;
+            while c < 10 {
+                a.lg.set(c, a.lg.get(c) + v * p.get(wb + c));
+                c = c + 1;
+            }
+        }
+        j = j + 1;
+    }
+}
+
+// Backward pass of one sample from dlg (d loss / d logits), adding into g.
+fn cnn_backward(p: &Vec<f64>, a: &Acts, dlg: &Vec<f64>, g: &mut Vec<f64>, dh: &mut Vec<f64>, dp2: &mut Vec<f64>, da2: &mut Vec<f64>, dcol2: &mut Vec<f64>, dp1: &mut Vec<f64>, da1: &mut Vec<f64>) {
+    // fc2
+    var c: i64 = 0;
+    while c < 10 {
+        g.set(O_BF2 + c, g.get(O_BF2 + c) + dlg.get(c));
+        c = c + 1;
+    }
+    var j: i64 = 0;
+    while j < H1 {
+        val hv: f64 = a.h.get(j);
+        var d: f64 = 0.0;
+        if hv > 0.0 {
+            val wb: i64 = O_F2 + j * 10;
+            c = 0;
+            while c < 10 {
+                val gc: f64 = dlg.get(c);
+                g.set(wb + c, g.get(wb + c) + hv * gc);
+                d = d + p.get(wb + c) * gc;
+                c = c + 1;
+            }
+        }
+        dh.set(j, d);
+        g.set(O_BF1 + j, g.get(O_BF1 + j) + d);
+        j = j + 1;
+    }
+    // fc1: dWf1[i][j] += p2[i] dh[j]; dp2[i] = sum_j Wf1[i][j] dh[j]
+    var i: i64 = 0;
+    while i < 512 {
+        val v: f64 = a.p2.get(i);
+        var d: f64 = 0.0;
+        if v > 0.0 {
+            val wb: i64 = O_F1 + i * H1;
+            j = 0;
+            while j < H1 {
+                val dj: f64 = dh.get(j);
+                g.set(wb + j, g.get(wb + j) + v * dj);
+                d = d + p.get(wb + j) * dj;
+                j = j + 1;
+            }
+        }
+        // a zero pooled value is a ReLU-dead maximum: no gradient through it
+        dp2.set(i, d);
+        i = i + 1;
+    }
+    // pool2 and ReLU2: da2 at the argmax
+    i = 0;
+    while i < 64 * C2 {
+        da2.set(i, 0.0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < 512 {
+        val d: f64 = dp2.get(i);
+        if d != 0.0 {
+            val at: i64 = a.i2.get(i);
+            da2.set(at, da2.get(at) + d);
+        }
+        i = i + 1;
+    }
+    // conv2: dW2[co] += da2[q][co] col2[q]; dcol2[q] += da2[q][co] W2[co]
+    i = 0;
+    while i < 64 * K2 {
+        dcol2.set(i, 0.0);
+        i = i + 1;
+    }
+    var q: i64 = 0;
+    while q < 64 {
+        val cb: i64 = q * K2;
+        var co: i64 = 0;
+        while co < C2 {
+            val d: f64 = da2.get(q * C2 + co);
+            if d != 0.0 && a.a2.get(q * C2 + co) > 0.0 {
+                g.set(O_B2 + co, g.get(O_B2 + co) + d);
+                val wb: i64 = O_W2 + co * K2;
+                var k: i64 = 0;
+                while k < K2 {
+                    g.set(wb + k, g.get(wb + k) + d * a.col2.get(cb + k));
+                    dcol2.set(cb + k, dcol2.get(cb + k) + d * p.get(wb + k));
+                    k = k + 1;
+                }
+            }
+            co = co + 1;
+        }
+        q = q + 1;
+    }
+    // col2 back to p1 (sum over the patches that read each element)
+    i = 0;
+    while i < 144 * C1 {
+        dp1.set(i, 0.0);
+        i = i + 1;
+    }
+    var oy: i64 = 0;
+    while oy < 8 {
+        var ox: i64 = 0;
+        while ox < 8 {
+            val qb: i64 = (oy * 8 + ox) * K2;
+            var kh: i64 = 0;
+            while kh < 5 {
+                var kw: i64 = 0;
+                while kw < 5 {
+                    val dst: i64 = ((oy + kh) * 12 + ox + kw) * C1;
+                    val src: i64 = qb + (kh * 5 + kw) * C1;
+                    var ci: i64 = 0;
+                    while ci < C1 {
+                        dp1.set(dst + ci, dp1.get(dst + ci) + dcol2.get(src + ci));
+                        ci = ci + 1;
+                    }
+                    kw = kw + 1;
+                }
+                kh = kh + 1;
+            }
+            ox = ox + 1;
+        }
+        oy = oy + 1;
+    }
+    // pool1 and ReLU1
+    i = 0;
+    while i < 576 * C1 {
+        da1.set(i, 0.0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < 144 * C1 {
+        val d: f64 = dp1.get(i);
+        if d != 0.0 {
+            val at: i64 = a.i1.get(i);
+            if a.a1.get(at) > 0.0 {
+                da1.set(at, da1.get(at) + d);
+            }
+        }
+        i = i + 1;
+    }
+    // conv1: dW1[k][co] += col1[q][k] da1[q][co] (input zeros skipped)
+    q = 0;
+    while q < 576 {
+        val ob: i64 = q * C1;
+        var co: i64 = 0;
+        var any: bool = false;
+        while co < C1 {
+            val d: f64 = da1.get(ob + co);
+            if d != 0.0 {
+                g.set(O_B1 + co, g.get(O_B1 + co) + d);
+                any = true;
+            }
+            co = co + 1;
+        }
+        if any {
+            var k: i64 = 0;
+            while k < K1 {
+                val v: f64 = a.col1.get(q * K1 + k);
+                if v != 0.0 {
+                    val wb: i64 = O_W1 + k * C1;
+                    co = 0;
+                    while co < C1 {
+                        g.set(wb + co, g.get(wb + co) + v * da1.get(ob + co));
+                        co = co + 1;
+                    }
+                }
+                k = k + 1;
+            }
+        }
+        q = q + 1;
+    }
+}
+
+// A thread's result goes through a raw buffer of f64 bits, not a returned
+// Vec: a Vec returned by a spawned function is never freed after await
+// (emit and ccompile, Nov 28; reproducer in the AI86 report), which ran
+// the training out of memory after a few hundred steps.
+fn raw_put(addr: i64, i: i64, x: f64) {
+    val q: *mut i64 = (addr + 8 * i) as *mut i64;
+    // SAFETY: addr is a live block of at least 8 * (i + 1) bytes that
+    // raw_alloc made; one thread writes each block, the caller reads it after await.
+    unsafe {
+        *q = p_f64_to_bits(x);
+    }
+}
+
+fn raw_get(addr: i64, i: i64) -> f64 {
+    val q: *mut i64 = (addr + 8 * i) as *mut i64;
+    var b: i64 = 0;
+    // SAFETY: as raw_put; the writer has finished (awaited).
+    unsafe {
+        b = *q;
+    }
+    return p_f64_from_bits(b);
+}
+
+fn raw_alloc(words: i64) -> i64 {
+    var a: i64 = 0;
+    // SAFETY: a fresh block, freed by nothing (the buffers live as long as the model).
+    unsafe {
+        a = p_malloc(8 * words);
+    }
+    return a;
+}
+
+// The summed loss gradient of samples [0, n) of x into `out`: NP values,
+// then the summed loss and the number classified right.
+fn chunk_grad_to(p: Vec<f64>, x: Vec<f64>, y: Vec<i64>, n: i64, out: i64) -> i64 {
+    val g: Vec<f64> = chunk_grad(p, x, y, n);
+    var i: i64 = 0;
+    while i < NP + 2 {
+        raw_put(out, i, g.get(i));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn chunk_logits_to(p: Vec<f64>, x: Vec<f64>, n: i64, out: i64) -> i64 {
+    val lg: Vec<f64> = chunk_logits(p, x, n);
+    var i: i64 = 0;
+    while i < n * 10 {
+        raw_put(out, i, lg.get(i));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn chunk_grad(p: Vec<f64>, x: Vec<f64>, y: Vec<i64>, n: i64) -> Vec<f64> {
+    var g: Vec<f64> = Vec::filled(NP + 2, 0.0);
+    var a: Acts = acts_new();
+    var dlg: Vec<f64> = Vec::filled(10, 0.0);
+    var dh: Vec<f64> = Vec::filled(H1, 0.0);
+    var dp2: Vec<f64> = Vec::filled(512, 0.0);
+    var da2: Vec<f64> = Vec::filled(64 * C2, 0.0);
+    var dcol2: Vec<f64> = Vec::filled(64 * K2, 0.0);
+    var dp1: Vec<f64> = Vec::filled(144 * C1, 0.0);
+    var da1: Vec<f64> = Vec::filled(576 * C1, 0.0);
+    var one: Vec<i64> = Vec::filled(1, 0);
+    var loss: f64 = 0.0;
+    var correct: f64 = 0.0;
+    var s: i64 = 0;
+    while s < n {
+        cnn_forward(&p, &x, s, &mut a);
+        one.set(0, y.get(s));
+        // the gradient of the summed (not mean) loss: n = 1
+        loss = loss + softmax_ce_grad(&a.lg, &one, 1, 10, &mut dlg);
+        if argmax_row(&a.lg, 0, 10) == y.get(s) {
+            correct = correct + 1.0;
+        }
+        cnn_backward(&p, &a, &dlg, &mut g, &mut dh, &mut dp2, &mut da2, &mut dcol2, &mut dp1, &mut da1);
+        s = s + 1;
+    }
+    g.set(NP, loss);
+    g.set(NP + 1, correct);
+    return g;
+}
+
+fn chunk_logits(p: Vec<f64>, x: Vec<f64>, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(n * 10, 0.0);
+    var a: Acts = acts_new();
+    var s: i64 = 0;
+    while s < n {
+        cnn_forward(&p, &x, s, &mut a);
+        var c: i64 = 0;
+        while c < 10 {
+            out.set(s * 10 + c, a.lg.get(c));
+            c = c + 1;
+        }
+        s = s + 1;
+    }
+    return out;
+}
+
+fn slice_f(v: &Vec<f64>, from: i64, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        out.set(i, v.get(from + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn slice_i(v: &Vec<i64>, from: i64, n: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        out.set(i, v.get(from + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+struct Cnn {
+    p: Vec<f64>,
+    threads: i64,
+    // one result buffer per thread: NP + 2 words (gradients), or 10 per sample of an evaluation chunk
+    bufs: Vec<i64>,
+}
+
+const BUF_WORDS: i64 = 46732;
+
+// The gradients of the batch split into `threads` chunks (1, 2, 4 or 8),
+// one thread per chunk, in order.
+fn cnn_grads(m: &Cnn, x: &Vec<f64>, y: &Vec<i64>, n: i64) -> Vec<Vec<f64>> {
+    var t: i64 = m.threads;
+    if t > n {
+        t = 1;
+    }
+    var out: Vec<Vec<f64>> = Vec::new();
+    if t != 2 && t != 4 && t != 8 {
+        out.push(chunk_grad(m.p.clone(), x.clone(), y.clone(), n));
+        return out;
+    }
+    var xs: Vec<Vec<f64>> = Vec::new();
+    var ys: Vec<Vec<i64>> = Vec::new();
+    var cs: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < 8 {
+        // chunks t..7 are empty
+        var a: i64 = n;
+        var b: i64 = n;
+        if k < t {
+            a = (n * k) / t;
+            b = (n * (k + 1)) / t;
+        }
+        xs.push(slice_f(x, a * 784, (b - a) * 784));
+        ys.push(slice_i(y, a, b - a));
+        cs.push(b - a);
+        k = k + 1;
+    }
+    val p0: Vec<f64> = m.p.clone();
+    val p1: Vec<f64> = m.p.clone();
+    val x0: Vec<f64> = xs.get(0);
+    val x1: Vec<f64> = xs.get(1);
+    val y0: Vec<i64> = ys.get(0);
+    val y1: Vec<i64> = ys.get(1);
+    val n0: i64 = cs.get(0);
+    val n1: i64 = cs.get(1);
+    val b0: i64 = m.bufs.get(0);
+    val f0 = spawn chunk_grad_to(p0, x0, y0, n0, b0);
+    val b1: i64 = m.bufs.get(1);
+    val f1 = spawn chunk_grad_to(p1, x1, y1, n1, b1);
+    if t == 2 {
+        val d0: i64 = await f0;
+        val d1: i64 = await f1;
+        return raw_results(m, 2, d0 + d1);
+    }
+    val p2: Vec<f64> = m.p.clone();
+    val p3: Vec<f64> = m.p.clone();
+    val x2: Vec<f64> = xs.get(2);
+    val x3: Vec<f64> = xs.get(3);
+    val y2: Vec<i64> = ys.get(2);
+    val y3: Vec<i64> = ys.get(3);
+    val n2: i64 = cs.get(2);
+    val n3: i64 = cs.get(3);
+    val b2: i64 = m.bufs.get(2);
+    val f2 = spawn chunk_grad_to(p2, x2, y2, n2, b2);
+    val b3: i64 = m.bufs.get(3);
+    val f3 = spawn chunk_grad_to(p3, x3, y3, n3, b3);
+    if t == 4 {
+        val d0: i64 = await f0;
+        val d1: i64 = await f1;
+        val d2: i64 = await f2;
+        val d3: i64 = await f3;
+        return raw_results(m, 4, d0 + d1 + d2 + d3);
+    }
+    val p4: Vec<f64> = m.p.clone();
+    val p5: Vec<f64> = m.p.clone();
+    val p6: Vec<f64> = m.p.clone();
+    val p7: Vec<f64> = m.p.clone();
+    val x4: Vec<f64> = xs.get(4);
+    val x5: Vec<f64> = xs.get(5);
+    val x6: Vec<f64> = xs.get(6);
+    val x7: Vec<f64> = xs.get(7);
+    val y4: Vec<i64> = ys.get(4);
+    val y5: Vec<i64> = ys.get(5);
+    val y6: Vec<i64> = ys.get(6);
+    val y7: Vec<i64> = ys.get(7);
+    val n4: i64 = cs.get(4);
+    val n5: i64 = cs.get(5);
+    val n6: i64 = cs.get(6);
+    val n7: i64 = cs.get(7);
+    val b4: i64 = m.bufs.get(4);
+    val f4 = spawn chunk_grad_to(p4, x4, y4, n4, b4);
+    val b5: i64 = m.bufs.get(5);
+    val f5 = spawn chunk_grad_to(p5, x5, y5, n5, b5);
+    val b6: i64 = m.bufs.get(6);
+    val f6 = spawn chunk_grad_to(p6, x6, y6, n6, b6);
+    val b7: i64 = m.bufs.get(7);
+    val f7 = spawn chunk_grad_to(p7, x7, y7, n7, b7);
+    val d0: i64 = await f0;
+    val d1: i64 = await f1;
+    val d2: i64 = await f2;
+    val d3: i64 = await f3;
+    val d4: i64 = await f4;
+    val d5: i64 = await f5;
+    val d6: i64 = await f6;
+    val d7: i64 = await f7;
+    return raw_results(m, 8, d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7);
+}
+
+// The gradients the first t threads wrote (`zero` is the sum of their
+// return values, 0: it makes every await a use).
+fn raw_results(m: &Cnn, t: i64, zero: i64) -> Vec<Vec<f64>> {
+    var out: Vec<Vec<f64>> = Vec::new();
+    var k: i64 = 0;
+    while k < t {
+        var g: Vec<f64> = Vec::filled(NP + 2, 0.0);
+        val b: i64 = m.bufs.get(k);
+        var i: i64 = 0;
+        while i < NP + 2 {
+            g.set(i, raw_get(b, i) + (zero as f64));
+            i = i + 1;
+        }
+        out.push(g);
+        k = k + 1;
+    }
+    return out;
+}
+
+impl Trainable for Cnn {
+    fn param_count(self: &Cnn) -> i64 {
+        return NP;
+    }
+
+    fn loss_and_grad(self: &mut Cnn, x: &Vec<f64>, y: &Vec<i64>, n: i64, grads: &mut Vec<f64>) -> f64 {
+        val parts: Vec<Vec<f64>> = cnn_grads(self, x, y, n);
+        val inv: f64 = 1.0 / (n as f64);
+        var i: i64 = 0;
+        while i < NP {
+            grads.set(i, 0.0);
+            i = i + 1;
+        }
+        var loss: f64 = 0.0;
+        var k: i64 = 0;
+        while k < parts.len() {
+            val g: Vec<f64> = parts.get(k);
+            i = 0;
+            while i < NP {
+                grads.set(i, grads.get(i) + g.get(i));
+                i = i + 1;
+            }
+            loss = loss + g.get(NP);
+            k = k + 1;
+        }
+        i = 0;
+        while i < NP {
+            grads.set(i, grads.get(i) * inv);
+            i = i + 1;
+        }
+        return loss * inv;
+    }
+
+    fn logits(self: &mut Cnn, x: &Vec<f64>, n: i64) -> Vec<f64> {
+        if self.threads <= 1 || n < 4 || n * 10 > 4 * BUF_WORDS {
+            return chunk_logits(self.p.clone(), x.clone(), n);
+        }
+        val q: i64 = n / 4;
+        val p0: Vec<f64> = self.p.clone();
+        val p1: Vec<f64> = self.p.clone();
+        val p2: Vec<f64> = self.p.clone();
+        val p3: Vec<f64> = self.p.clone();
+        val x0: Vec<f64> = slice_f(x, 0, q * 784);
+        val x1: Vec<f64> = slice_f(x, q * 784, q * 784);
+        val x2: Vec<f64> = slice_f(x, 2 * q * 784, q * 784);
+        val x3: Vec<f64> = slice_f(x, 3 * q * 784, (n - 3 * q) * 784);
+        val n3: i64 = n - 3 * q;
+        val b0: i64 = self.bufs.get(0);
+        val b1: i64 = self.bufs.get(1);
+        val b2: i64 = self.bufs.get(2);
+        val b3: i64 = self.bufs.get(3);
+        val f0 = spawn chunk_logits_to(p0, x0, q, b0);
+        val f1 = spawn chunk_logits_to(p1, x1, q, b1);
+        val f2 = spawn chunk_logits_to(p2, x2, q, b2);
+        val f3 = spawn chunk_logits_to(p3, x3, n3, b3);
+        val d0: i64 = await f0;
+        val d1: i64 = await f1;
+        val d2: i64 = await f2;
+        val d3: i64 = await f3;
+        var out: Vec<f64> = Vec::filled(n * 10, 0.0);
+        var i: i64 = 0;
+        while i < q * 10 {
+            out.set(i, raw_get(b0, i));
+            out.set(q * 10 + i, raw_get(b1, i));
+            out.set(2 * q * 10 + i, raw_get(b2, i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < n3 * 10 {
+            out.set(3 * q * 10 + i, raw_get(b3, i) + ((d0 + d1 + d2 + d3) as f64));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    fn apply_step(self: &mut Cnn, opt: &mut Optimizer, grads: &Vec<f64>) {
+        optim_step(opt, &mut self.p, grads);
+    }
+
+    fn set_training(self: &mut Cnn, training: bool) {
+    }
+}
+
+fn main() -> i64 {
+    var dir: str = "data";
+    if args_len() > 1 {
+        dir = args_get(1);
+    }
+    var epochs: i64 = 6;
+    if args_len() > 2 {
+        epochs = str_parse_int(args_get(2));
+    }
+    var metrics: str = "";
+    if args_len() > 3 {
+        metrics = args_get(3);
+    }
+    var threads: i64 = 4;
+    if args_len() > 4 {
+        threads = str_parse_int(args_get(4));
+    }
+    if threads != 1 && threads != 2 && threads != 4 && threads != 8 {
+        threads = 4;
+    }
+    var maxs: i64 = 0;
+    if args_len() > 5 {
+        maxs = str_parse_int(args_get(5));
+    }
+    val t0: i64 = clock_now_ms();
+    var tr: Dataset = mnist_load(dir + "/train-images-idx3-ubyte", dir + "/train-labels-idx1-ubyte");
+    var te: Dataset = mnist_load(dir + "/t10k-images-idx3-ubyte", dir + "/t10k-labels-idx1-ubyte");
+    if !tr.ok || !te.ok {
+        println("cannot load MNIST: " + tr.err + te.err);
+        return 1;
+    }
+    dataset_normalize(&mut tr, 1.0 / 255.0, 0.0, 1.0);
+    dataset_normalize(&mut te, 1.0 / 255.0, 0.0, 1.0);
+    println(f"loaded {tr.n} train, {te.n} test in {clock_now_ms() - t0} ms; {threads} threads");
+    var cfg: TrainConfig = train_config(epochs, 64, 0.001);
+    cfg.run = "mnist_cnn";
+    cfg.metrics_path = metrics;
+    cfg.log_every = 100;
+    cfg.max_samples = maxs;
+    cfg.eval_batch = 1000;
+    var bufs: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < 8 {
+        bufs.push(raw_alloc(BUF_WORDS));
+        k = k + 1;
+    }
+    var m: Cnn = Cnn { p: cnn_init(1), threads: threads, bufs: bufs };
+    var opt: Optimizer = adam(cfg.lr, 0.9, 0.999, 0.00000001, 0.0);
+    val r: FitResult = fit(&mut m, &mut opt, &tr, &te, &cfg);
+    val secs: f64 = ((clock_now_ms() - t0) as f64) / 1000.0;
+    println(f"RESULT cnn test_accuracy {r.final_eval.accuracy} best {r.best_accuracy} epoch {r.best_epoch} train_s {r.seconds} seconds {secs}");
+    return 0;
+}

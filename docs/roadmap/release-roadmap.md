@@ -95,7 +95,11 @@ Each changes the work below. Recommendations first; none is taken yet.
    not an option for a first release.
 3. **Memory model:** compiler-inserted frees with escape analysis (recommended:
    matches "no GC"), or real ownership with moves checked everywhere. A garbage
-   collector contradicts `docs/reference/positioning.md`.
+   collector contradicts `docs/reference/positioning.md`. Precisely: no tracing
+   GC and no object-graph walking; counted sharing under value semantics is
+   allowed only where the semantics require it, and the compiler must remove
+   the count, share or drop it can prove unnecessary
+   (`docs/reference/safe-fast-contract.md`).
 4. **`async`:** stackful green threads (recommended: simplest, no function
    colouring, matches the existing `test_no_coloring`), or compiled state
    machines.

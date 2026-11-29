@@ -149,6 +149,54 @@ pub enum ResultF64 {
     Err(str)
 }
 
+/// AI59: a shape as Python writes a tuple: `(2, 3)`, `(6,)`, `()`. The
+/// shape errors of every runtime use it (compiler/codegen_c.fd
+/// p_tensor_shape_text, stdlib/pe_runtime/tensor.fd pet_shape_tuple).
+pub fn tensor_shape_text(s: Vec<i64>) -> str {
+    if s.len() == 0 {
+        return "()";
+    }
+    var out: str = "(";
+    var i: i64 = 0;
+    while i < s.len() {
+        if i > 0 {
+            out = out + ", ";
+        }
+        out = out + int_to_str(s.get(i));
+        i = i + 1;
+    }
+    if s.len() == 1 {
+        out = out + ",";
+    }
+    return out + ")";
+}
+
+/// AI59: an elementwise operation on two shapes that differ.
+pub fn tensor_err_elementwise(op: str, a: Vec<i64>, b: Vec<i64>) -> str {
+    return op + ": shapes " + tensor_shape_text(a) + " and " + tensor_shape_text(b) + " differ: an elementwise operation needs two tensors of one shape (there is no broadcasting yet)\n    Fix: reshape or transpose one side to the other's shape";
+}
+
+/// AI59: matmul of shapes that do not fit.
+pub fn tensor_err_matmul(a: Vec<i64>, b: Vec<i64>) -> str {
+    if a.len() != 2 || b.len() != 2 {
+        return "matmul: shapes " + tensor_shape_text(a) + " and " + tensor_shape_text(b) + ": matmul takes two 2-D tensors\n    Fix: reshape each side to 2-D (a row: reshape(v, [1, n]))";
+    }
+    return "matmul: shapes " + tensor_shape_text(a) + " and " + tensor_shape_text(b) + " do not fit: the inner dimensions " + int_to_str(a.get(1)) + " and " + int_to_str(b.get(0)) + " differ\n    Fix: make the first tensor's columns equal the second's rows (transpose one side, or reshape)";
+}
+
+/// AI59: dot of shapes that do not fit.
+pub fn tensor_err_dot(a: Vec<i64>, b: Vec<i64>) -> str {
+    if a.len() != 1 || b.len() != 1 {
+        return "dot: shapes " + tensor_shape_text(a) + " and " + tensor_shape_text(b) + ": dot takes two 1-D tensors\n    Fix: reshape both to 1-D, or use matmul for matrices";
+    }
+    return "dot: shapes " + tensor_shape_text(a) + " and " + tensor_shape_text(b) + " differ: dot takes two 1-D tensors of one length\n    Fix: give both the same length";
+}
+
+/// AI59: a reshape that changes the number of elements.
+pub fn tensor_err_reshape(old: Vec<i64>, new_shape: Vec<i64>, old_n: i64, new_n: i64) -> str {
+    return "reshape: shape " + tensor_shape_text(old) + " has " + int_to_str(old_n) + " elements, the new shape " + tensor_shape_text(new_shape) + " needs " + int_to_str(new_n) + "\n    Fix: give a shape whose dimensions multiply to " + int_to_str(old_n);
+}
+
 /// Reshape the tensor (total size must be preserved).
 pub fn Tensor_reshape(self: &TensorData, new_shape: Vec<i64>) -> ResultTensor {
     var new_size: i64 = 1;
@@ -158,7 +206,7 @@ pub fn Tensor_reshape(self: &TensorData, new_shape: Vec<i64>) -> ResultTensor {
         i = i + 1;
     }
     if new_size != Tensor_size(self) {
-        return ResultTensor::Err("reshape: size mismatch");
+        return ResultTensor::Err(tensor_err_reshape(self.shape, new_shape, Tensor_size(self), new_size));
     }
     var strides: Vec<i64> = row_major_strides(new_shape);
     return ResultTensor::Ok(Tensor_new(new_shape, strides, self.data));
@@ -219,7 +267,7 @@ pub fn Tensor_transpose(self: &TensorData) -> TensorData {
 /// Elementwise addition (shapes must match).
 pub fn Tensor_add(self: &TensorData, other: &TensorData) -> ResultTensor {
     if !shapes_equal(self.shape, other.shape) {
-        return ResultTensor::Err("add: shape mismatch");
+        return ResultTensor::Err(tensor_err_elementwise("add", self.shape, other.shape));
     }
     var data: Vec<f64> = Vec::new();
     var i: i64 = 0;
@@ -233,7 +281,7 @@ pub fn Tensor_add(self: &TensorData, other: &TensorData) -> ResultTensor {
 /// Elementwise subtraction.
 pub fn Tensor_sub(self: &TensorData, other: &TensorData) -> ResultTensor {
     if !shapes_equal(self.shape, other.shape) {
-        return ResultTensor::Err("sub: shape mismatch");
+        return ResultTensor::Err(tensor_err_elementwise("sub", self.shape, other.shape));
     }
     var data: Vec<f64> = Vec::new();
     var i: i64 = 0;
@@ -247,7 +295,7 @@ pub fn Tensor_sub(self: &TensorData, other: &TensorData) -> ResultTensor {
 /// Elementwise multiplication (Hadamard product).
 pub fn Tensor_mul(self: &TensorData, other: &TensorData) -> ResultTensor {
     if !shapes_equal(self.shape, other.shape) {
-        return ResultTensor::Err("mul: shape mismatch");
+        return ResultTensor::Err(tensor_err_elementwise("mul", self.shape, other.shape));
     }
     var data: Vec<f64> = Vec::new();
     var i: i64 = 0;
@@ -272,14 +320,14 @@ pub fn Tensor_scale(self: &TensorData, scalar: f64) -> TensorData {
 /// Matrix multiplication: (M, K) @ (K, N) -> (M, N). Both tensors must be 2D.
 pub fn Tensor_matmul(self: &TensorData, other: &TensorData) -> ResultTensor {
     if Tensor_ndim(self) != 2 || Tensor_ndim(other) != 2 {
-        return ResultTensor::Err("matmul: requires 2D tensors");
+        return ResultTensor::Err(tensor_err_matmul(self.shape, other.shape));
     }
     var m: i64 = self.shape.get(0);
     var k: i64 = self.shape.get(1);
     var k2: i64 = other.shape.get(0);
     var n: i64 = other.shape.get(1);
     if k != k2 {
-        return ResultTensor::Err("matmul: inner dimension mismatch");
+        return ResultTensor::Err(tensor_err_matmul(self.shape, other.shape));
     }
     var result_shape: Vec<i64> = Vec::new();
     result_shape.push(m);
@@ -316,10 +364,10 @@ pub fn Tensor_matmul(self: &TensorData, other: &TensorData) -> ResultTensor {
 /// Dot product (1D vectors).
 pub fn Tensor_dot(self: &TensorData, other: &TensorData) -> ResultF64 {
     if Tensor_ndim(self) != 1 || Tensor_ndim(other) != 1 {
-        return ResultF64::Err("dot: requires 1D tensors");
+        return ResultF64::Err(tensor_err_dot(self.shape, other.shape));
     }
     if self.shape.get(0) != other.shape.get(0) {
-        return ResultF64::Err("dot: size mismatch");
+        return ResultF64::Err(tensor_err_dot(self.shape, other.shape));
     }
     var sum: f64 = 0.0;
     var i: i64 = 0;

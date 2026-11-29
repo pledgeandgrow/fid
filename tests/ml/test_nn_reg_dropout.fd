@@ -1,0 +1,164 @@
+// AI75, dropout (stdlib/nn_reg.fd; tests/ml/oracle/nn_reg_dropout.json).
+// For each p: the kept fraction of 1e6 elements is 1 - p within 1% (of
+// 1 - p); every kept element is exactly x * (1 / (1 - p)) and every
+// dropped one 0; the first 64 mask values equal the Python replica's bit
+// for bit (the same masks on every backend); eval mode is the identity
+// (bit for bit) and leaves the stream where it was; two calls draw
+// different masks, a layer built again with the same seed and layer id
+// draws the same mask again (the replica's); the backward pass is grad * mask; p = 0 is the identity, p = 1
+// gives zeros.
+//
+// On a slow backend (`fid run`: 2,000 mask draws over a second; the
+// interpreter takes about 1 ms per loop iteration) every case uses 2,000
+// elements and the fraction's tolerance is widened by sqrt(1e6 / 2,000) =
+// 22.4 (the ratio of the standard errors); it prints which it did.
+use ml_oracle;
+use json;
+use nn_reg;
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_reg_dropout");
+    val d: JsonDoc = mlo_load("nn_reg_dropout");
+    val exact: MlTol = mlo_tol_exact();
+    val t0: i64 = p_clock_now_ms();
+    var probe: Dropout = dropout_new(0.5, 0, 0);
+    val pm: Vec<f64> = dropout_mask(&mut probe, 2000);
+    val slow: bool = p_clock_now_ms() - t0 > 1000 && pm.len() == 2000;
+    var widen: f64 = 1.0;
+    if slow {
+        widen = 22.360679774997898;
+        println("slow backend: 2000 elements per case, fraction tolerance x 22.4");
+    }
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val p: f64 = mlo_f64_of(&d, jd_get(&d, c, "p"));
+        val seed: i64 = mlo_int_of(&d, jd_get(&d, c, "seed"));
+        val layer: i64 = mlo_int_of(&d, jd_get(&d, c, "layer"));
+        var n: i64 = mlo_int_of(&d, jd_get(&d, c, "n"));
+        if slow {
+            n = 2000;
+        }
+        // x: values that are never 0, of both signs and many exponents
+        var x: Vec<f64> = Vec::filled(n, 0.0);
+        var ix: i64 = 0;
+        while ix < n {
+            var xv: f64 = ((ix % 97) as f64) * 0.0625 + 0.03125 + (ix as f64) * 0.000000001;
+            if ix % 2 == 1 {
+                xv = 0.0 - xv;
+            }
+            x.set(ix, xv);
+            ix = ix + 1;
+        }
+        var drop: Dropout = dropout_new(p, seed, layer);
+        val y: Vec<f64> = dropout_forward(&mut drop, &x);
+        val scale: f64 = dropout_scale(p);
+        var kept: i64 = 0;
+        var exact_ok: bool = true;
+        var i: i64 = 0;
+        while i < n {
+            val yi: f64 = y.get(i);
+            if yi != 0.0 {
+                kept = kept + 1;
+                if p_f64_to_bits(yi) != p_f64_to_bits(x.get(i) * scale) {
+                    exact_ok = false;
+                }
+            } else if p_f64_to_bits(yi) != 0 {
+                exact_ok = false;
+            }
+            i = i + 1;
+        }
+        // the kept fraction
+        val frac: f64 = (kept as f64) / (n as f64);
+        if p == 0.0 || p == 1.0 {
+            val tol0: MlTol = mlo_tol_exact();
+            mlo_check_f64(&mut r, id + "/fraction", frac, 1.0 - p, &tol0);
+        } else {
+            val tolf: MlTol = mlo_tol_close(0.01 * widen, 0.0);
+            mlo_check_f64(&mut r, id + "/fraction", frac, 1.0 - p, &tolf);
+        }
+        if exact_ok {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/rescale", "an element not x / (1 - p) or 0", "exact");
+        }
+        mlo_check_int(&mut r, id + "/counter", drop.counter, n);
+        // the first 64 mask values against the replica
+        var d2: Dropout = dropout_new(p, seed, layer);
+        val mask: Vec<f64> = dropout_mask(&mut d2, 64);
+        val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "first_mask"));
+        var k: i64 = 0;
+        while k < 64 {
+            if p_f64_to_bits(mask.get(k)) == want.get(k) {
+                mlo_ok(&mut r);
+            } else {
+                mlo_check_bits(&mut r, id + "/mask[" + int_to_str(k) + "]", mask.get(k), want.get(k), &exact);
+            }
+            k = k + 1;
+        }
+        // the next call draws another mask (unless p is 0 or 1)
+        val mask2: Vec<f64> = dropout_mask(&mut d2, 64);
+        var differs: bool = false;
+        k = 0;
+        while k < 64 {
+            if mask2.get(k) != mask.get(k) {
+                differs = true;
+            }
+            k = k + 1;
+        }
+        if differs == (p > 0.0 && p < 1.0) {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/next_call_differs", "same mask", "another mask");
+        }
+        // eval: the identity, bit for bit, and the stream does not move
+        dropout_set_train(&mut d2, false);
+        val before: i64 = d2.counter;
+        val ye: Vec<f64> = dropout_forward(&mut d2, &x);
+        var ident: bool = ye.len() == x.len();
+        i = 0;
+        while ident && i < n {
+            if p_f64_to_bits(ye.get(i)) != p_f64_to_bits(x.get(i)) {
+                ident = false;
+            }
+            i = i + 1;
+        }
+        if ident {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/eval_identity", "changed", "the identity");
+        }
+        mlo_check_int(&mut r, id + "/eval_counter", d2.counter, before);
+        // backward: grad * mask, with the forward's mask
+        var d3: Dropout = dropout_new(p, seed, layer);
+        val m3: Vec<f64> = dropout_mask(&mut d3, 64);
+        var g: Vec<f64> = Vec::new();
+        k = 0;
+        while k < 64 {
+            g.push((k as f64) * 0.25 - 3.0);
+            k = k + 1;
+        }
+        val gb: Vec<f64> = dropout_backward(&g, &m3);
+        var back_ok: bool = true;
+        k = 0;
+        while k < 64 {
+            var w: f64 = 0.0;
+            if m3.get(k) != 0.0 {
+                w = g.get(k) * m3.get(k);
+            }
+            if p_f64_to_bits(gb.get(k)) != p_f64_to_bits(w) {
+                back_ok = false;
+            }
+            k = k + 1;
+        }
+        if back_ok {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/backward", "differs", "grad * mask");
+        }
+        ci = ci + 1;
+    }
+    return mlo_finish(&r);
+}

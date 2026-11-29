@@ -1,0 +1,95 @@
+// tests/ml/test_chat_template_qwen2_5.fd — a chat template rendered by
+// stdlib/jinja.fd byte for byte as jinja2 renders it with Hugging Face's
+// apply_chat_template settings (aiml-roadmap AI41): the 20 conversations
+// of tests/ml/oracle/chat_template_qwen2_5.json (gen_chat_template.py). One
+// file per template (all eleven have the same body but this name): under
+// `fid run` one template takes 2 to 5 minutes, much of it reading the
+// oracle's JSON.
+
+use jinja;
+use json;
+use ml_oracle;
+
+fn first_diff(a: str, b: str) -> i64 {
+    var i: i64 = 0;
+    while i < str_len(a) && i < str_len(b) && str_byte_at(a, i) == str_byte_at(b, i) {
+        i = i + 1;
+    }
+    return i;
+}
+
+fn excerpt(s: str, at: i64) -> str {
+    var a: i64 = at - 20;
+    if a < 0 {
+        a = 0;
+    }
+    var b: i64 = at + 40;
+    if b > str_len(s) {
+        b = str_len(s);
+    }
+    return str_replace(str_slice(s, a, b), "\n", "\\n");
+}
+
+fn check_template(r: &mut MlReport, name: str) {
+    val d: JsonDoc = mlo_open(r, "chat_template_" + name);
+    if !d.ok {
+        return;
+    }
+    val root: i64 = jd_root(&d);
+    var j: Jinja = jinja_compile(jd_str(&d, jd_get(&d, root, "template")));
+    if !j.ok {
+        mlo_bad(r, name + "/compile", j.error, "compiles");
+        return;
+    }
+    mlo_ok(r);
+    val special: i64 = jd_get(&d, root, "special_tokens");
+    val sp: Vec<i64> = jd_children(&d, special);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = name + "/" + mlo_id(&d, c);
+        jinja_reset(&mut j);
+        var k: i64 = 0;
+        while k < sp.len() {
+            jinja_set_json(&mut j, jd_str(&d, sp.get(k) - 1), &d, sp.get(k));
+            k = k + 1;
+        }
+        jinja_set_json(&mut j, "messages", &d, jd_get(&d, c, "messages"));
+        jinja_set_json(&mut j, "tools", &d, jd_get(&d, c, "tools"));
+        jinja_set_none(&mut j, "documents");
+        jinja_set_bool(&mut j, "add_generation_prompt", jd_bool(&d, jd_get(&d, c, "add_generation_prompt"), false));
+        val got: str = jinja_render(&mut j);
+        if jd_has(&d, c, "want") {
+            val want: str = jd_str(&d, jd_get(&d, c, "want"));
+            if !j.ok {
+                mlo_bad(r, id, "error: " + j.error, "text");
+            } else if got != want {
+                val at: i64 = first_diff(got, want);
+                mlo_bad(r, id, "byte " + int_to_str(at) + ": \"" + excerpt(got, at) + "\"", "\"" + excerpt(want, at) + "\"");
+            } else {
+                mlo_ok(r);
+            }
+        } else if jd_has(&d, c, "error") {
+            val want: str = jd_str(&d, jd_get(&d, c, "error"));
+            if j.ok {
+                mlo_bad(r, id, "rendered", "error: " + want);
+            } else {
+                mlo_check_str(r, id, j.error, want);
+            }
+        } else {
+            if j.ok {
+                mlo_bad(r, id, "rendered", "any error (" + jd_str(&d, jd_get(&d, c, "error_any")) + ")");
+            } else {
+                mlo_ok(r);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("chat_template_qwen2_5");
+    check_template(&mut r, "qwen2_5");
+    return mlo_finish(&r);
+}

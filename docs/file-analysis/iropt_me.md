@@ -86,6 +86,14 @@ param", disjoint from the others). Raw `*mut i64` parameters in unsafe code carr
 guarantee and may point to the same place. Opt-in passes only (loadhoist, forward, matchfacts).
 Make an unmarked pointer kind 0 (unknown) before turning these on.
 
+**Fixed in the tree, uncommitted (Nov 28):** the branch is removed and `ime_raw_ptr` with it —
+an unmarked parameter is kind 0 (unknown); `fid check compiler/main.fd` passes. Not yet validated
+by a built compiler or a suite run. Note the passes are no longer opt-in: loadhoist, forward and
+matchfacts entered IME_DEFAULT_ON before the narrowing landed, so the window existed in
+default-on builds. Regression guard: tests/bootstrap/test_midend_alias_rawptr.fd. Follow-up
+worth considering: by-value struct parameters lower to typed pointers and now land in kind 0
+too, though safe code cannot write through them — a refinement could class them read-only.
+
 #### LOW — no suite run yet
 
 The header (:26-29) says the passes have not been run on the suite; the roadmap agrees (ME20-ME28,
@@ -101,7 +109,9 @@ LF5, LF6, LF23 "written, opt-in"). Treat any of them as unverified.
 ## Fix order
 
 1. Run the suite with `FID_IROPT_ON=all` and with each pass alone before enabling any.
-2. Narrow `ime_addr`'s "written parameter" to params the lowering marked `&mut`.
+2. Narrow `ime_addr`'s "written parameter" to params the lowering marked `&mut` — done in
+   the tree (Nov 28, uncommitted); what remains is the validation of item 1 on a build that
+   has it.
 
 ## Verification state
 

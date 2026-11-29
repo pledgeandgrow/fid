@@ -1,0 +1,144 @@
+// tests/ml: tensor::add, sub, mul, scale, relu, sigmoid against the oracle
+// (tests/ml/oracle/tensor_<fn>.json, written by gen_tensor.py).
+use vec;
+use tensor;
+use ml_oracle;
+
+// ─── tensor helpers (the same block in every test_tensor_*.fd) ──────────
+
+// The multi-index of flat (row-major) element i of a tensor of shape sh.
+fn unravel(i: i64, sh: Vec<i64>) -> Vec<i64> {
+    var rev: Vec<i64> = Vec::new();
+    var rest: i64 = i;
+    var k: i64 = sh.len() - 1;
+    while k >= 0 {
+        val dim: i64 = sh.get(k);
+        rev.push(rest % dim);
+        rest = rest / dim;
+        k = k - 1;
+    }
+    var idx: Vec<i64> = Vec::new();
+    var j: i64 = rev.len() - 1;
+    while j >= 0 {
+        idx.push(rev.get(j));
+        j = j - 1;
+    }
+    return idx;
+}
+
+fn same_ints(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// A tensor from an oracle node {"shape": [...], "data": [hex, ...]}:
+// zeros(shape), then every element set.
+fn mk(d: &JsonDoc, node: i64) -> Tensor {
+    val sh: Vec<i64> = mlo_int_list(d, mlo_field(d, node, "shape"));
+    val data: Vec<i64> = mlo_bits_list(d, mlo_field(d, node, "data"));
+    val t: Tensor = zeros(sh);
+    var i: i64 = 0;
+    while i < data.len() {
+        set(t, unravel(i, sh), p_f64_from_bits(data.get(i)));
+        i = i + 1;
+    }
+    return t;
+}
+
+// Checks tensor `got` against the oracle node `want`: one case for the
+// shape, then one per element (`<id>[<flat index>]`).
+fn check_t(r: &mut MlReport, d: &JsonDoc, id: str, got: Tensor, want: i64, tol: &MlTol) {
+    val ws: Vec<i64> = mlo_int_list(d, mlo_field(d, want, "shape"));
+    val gs: Vec<i64> = shape(got);
+    if !same_ints(gs, ws) {
+        mlo_bad(r, id + "/shape", mlo_ints_text(gs), mlo_ints_text(ws));
+        return;
+    }
+    mlo_ok(r);
+    val data: Vec<i64> = mlo_bits_list(d, mlo_field(d, want, "data"));
+    var i: i64 = 0;
+    while i < data.len() {
+        mlo_check_bits(r, id + "[" + int_to_str(i) + "]", get(got, unravel(i, ws)), data.get(i), tol);
+        i = i + 1;
+    }
+}
+
+// ─── the functions ──────────────────────────────────────────────────────
+
+// add (0), sub (1), mul (2): cases {a, b, want}
+fn run_binary(r: &mut MlReport, name: str, op: i64) {
+    val d: JsonDoc = mlo_open(r, name);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val tol: MlTol = mlo_tol(&d, c);
+        val a: Tensor = mk(&d, mlo_field(&d, c, "a"));
+        val b: Tensor = mk(&d, mlo_field(&d, c, "b"));
+        var got: Tensor = a;
+        if op == 0 {
+            got = add(a, b);
+        } else if op == 1 {
+            got = sub(a, b);
+        } else {
+            got = mul(a, b);
+        }
+        check_t(r, &d, mlo_id(&d, c), got, mlo_field(&d, c, "want"), &tol);
+        i = i + 1;
+    }
+}
+
+// relu (0), sigmoid (1): cases {t, want}
+fn run_unary(r: &mut MlReport, name: str, op: i64) {
+    val d: JsonDoc = mlo_open(r, name);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val tol: MlTol = mlo_tol(&d, c);
+        val t: Tensor = mk(&d, mlo_field(&d, c, "t"));
+        var got: Tensor = t;
+        if op == 0 {
+            got = relu(t);
+        } else {
+            got = sigmoid(t);
+        }
+        check_t(r, &d, mlo_id(&d, c), got, mlo_field(&d, c, "want"), &tol);
+        i = i + 1;
+    }
+}
+
+// scale: cases {t, s, want}
+fn run_scale(r: &mut MlReport) {
+    val d: JsonDoc = mlo_open(r, "tensor_scale");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val tol: MlTol = mlo_tol(&d, c);
+        val t: Tensor = mk(&d, mlo_field(&d, c, "t"));
+        val s: f64 = mlo_f64_of(&d, mlo_field(&d, c, "s"));
+        check_t(r, &d, mlo_id(&d, c), scale(t, s), mlo_field(&d, c, "want"), &tol);
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("tensor_elementwise");
+    run_binary(&mut r, "tensor_add", 0);
+    run_binary(&mut r, "tensor_sub", 1);
+    run_binary(&mut r, "tensor_mul", 2);
+    run_scale(&mut r);
+    run_unary(&mut r, "tensor_relu", 0);
+    run_unary(&mut r, "tensor_sigmoid", 1);
+    return mlo_finish(&r);
+}

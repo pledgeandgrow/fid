@@ -1,0 +1,203 @@
+// stdlib/gguf.fd against the gguf Python package (aiml-roadmap AI27):
+// five GGUF files written by gguf.GGUFWriter (tests/ml/oracle/gen_gguf.py),
+// one per family of dtypes. Per file: the header, every metadata key with
+// its type path and its leaves as gguf.GGUFReader reads them, and its tree
+// as written (nested arrays); per tensor: dims, type, offset, count, and the
+// dequantized f32 values equal to gguf.quants.dequantize bit for bit (a
+// 64-bit hash of every value's bits, and the first 8 values). Then every
+// file cut short at 13 points before the end of its last tensor is refused,
+// and so are a bad magic, version 1 and a bad alignment.
+use ml_oracle;
+use json;
+use fs;
+use gguf;
+
+fn hash_bits(v: &Vec<i64>) -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < v.len() {
+        h = wmul(h ^ v.get(i), 0x100000001b3);
+        i = i + 1;
+    }
+    return h;
+}
+
+@wrapping
+fn wmul(a: i64, b: i64) -> i64 {
+    return a * b;
+}
+
+fn check_file(r: &mut MlReport, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val path: str = mlo_str_of(d, mlo_field(d, c, "file"));
+    val f: GgufFile = gguf_open(path);
+    if !f.ok {
+        mlo_bad(r, id + "/open", f.err, "ok");
+        return;
+    }
+    mlo_ok(r);
+    mlo_check_int(r, id + "/version", f.version, mlo_int_of(d, mlo_field(d, c, "version")));
+    mlo_check_int(r, id + "/alignment", f.alignment, mlo_int_of(d, mlo_field(d, c, "alignment")));
+    mlo_check_int(r, id + "/data_offset", f.data_start, mlo_int_of(d, mlo_field(d, c, "data_offset")));
+    mlo_check_int(r, id + "/size", f.size, mlo_int_of(d, mlo_field(d, c, "size")));
+    val kvs: Vec<i64> = jd_children(d, mlo_field(d, c, "kvs"));
+    // the reader's own pseudo-keys are not in the file: one entry per key
+    mlo_check_int(r, id + "/kv_count", f.kvs.len(), kvs.len());
+    var k: i64 = 0;
+    while k < kvs.len() {
+        val kn: i64 = kvs.get(k);
+        val key: str = mlo_str_of(d, mlo_field(d, kn, "key"));
+        val vi: i64 = gguf_value_of(&f, key);
+        if vi < 0 {
+            mlo_bad(r, id + "/" + key, "missing", "present");
+        } else {
+            mlo_check_ints(r, id + "/" + key + "/types", gguf_type_path(&f, vi), mlo_int_list(d, mlo_field(d, kn, "types")));
+            mlo_check_str(r, id + "/" + key + "/leaves", gguf_leaves_text(&f, vi), mlo_str_of(d, mlo_field(d, kn, "leaves")));
+            val tn: i64 = mlo_field(d, kn, "tree");
+            if tn >= 0 {
+                mlo_check_str(r, id + "/" + key + "/tree", gguf_value_text(&f, vi), mlo_str_of(d, tn));
+            }
+        }
+        k = k + 1;
+    }
+    val ts: Vec<i64> = jd_children(d, mlo_field(d, c, "tensors"));
+    mlo_check_int(r, id + "/tensor_count", f.tensors.len(), ts.len());
+    var end: i64 = 0;
+    var i: i64 = 0;
+    while i < ts.len() {
+        val tn: i64 = ts.get(i);
+        val name: str = mlo_str_of(d, mlo_field(d, tn, "name"));
+        val ti: i64 = gguf_find_tensor(&f, name);
+        if ti < 0 {
+            mlo_bad(r, id + "/" + name, "missing", "present");
+        } else {
+            val t: GgufTensor = f.tensors.get(ti);
+            if t.start + t.nbytes > end {
+                end = t.start + t.nbytes;
+            }
+            mlo_check_ints(r, id + "/" + name + "/dims", t.dims, mlo_int_list(d, mlo_field(d, tn, "dims")));
+            mlo_check_int(r, id + "/" + name + "/type", t.ggml_type, mlo_int_of(d, mlo_field(d, tn, "type")));
+            mlo_check_int(r, id + "/" + name + "/offset", t.offset, mlo_int_of(d, mlo_field(d, tn, "offset")));
+            mlo_check_int(r, id + "/" + name + "/count", t.count, mlo_int_of(d, mlo_field(d, tn, "count")));
+            val first: Vec<i64> = mlo_bits_list(d, mlo_field(d, tn, "first"));
+            val h64: i64 = mlo_field(d, tn, "hash64");
+            if h64 >= 0 {
+                val vals: Vec<f64> = gguf_tensor_f64_values(&f, ti);
+                var bits: Vec<i64> = Vec::new();
+                var j: i64 = 0;
+                while j < vals.len() {
+                    bits.push(p_f64_to_bits(vals.get(j)));
+                    j = j + 1;
+                }
+                mlo_check_int(r, id + "/" + name + "/hash64", hash_bits(&bits), mlo_bits_of(d, h64));
+                j = 0;
+                while j < first.len() && j < vals.len() {
+                    mlo_check_bits(r, id + "/" + name + "[" + int_to_str(j) + "]", vals.get(j), first.get(j), &mlo_tol_exact());
+                    j = j + 1;
+                }
+            } else {
+                val bits: Vec<i64> = gguf_tensor_f32_bits(&f, ti);
+                mlo_check_int(r, id + "/" + name + "/values", bits.len(), t.count);
+                mlo_check_int(r, id + "/" + name + "/hash", hash_bits(&bits), mlo_bits_of(d, mlo_field(d, tn, "hash")));
+                val vals: Vec<f64> = gguf_tensor_values(&f, ti);
+                var j: i64 = 0;
+                while j < first.len() && j < vals.len() {
+                    mlo_check_bits(r, id + "/" + name + "[" + int_to_str(j) + "]", vals.get(j), first.get(j), &mlo_tol_exact());
+                    j = j + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    // the same file parsed from memory
+    val bytes: Vec<i64> = fs_read_bytes(path);
+    val g: GgufFile = gguf_parse(bytes.clone());
+    if g.ok && g.tensors.len() == f.tensors.len() && g.kvs.len() == f.kvs.len() {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id + "/parse", g.err, "ok");
+    }
+    // truncations before the end of the last tensor
+    var cuts: i64 = 0;
+    var refused: i64 = 0;
+    var p: i64 = 0;
+    while p < 12 {
+        val at: i64 = (end * p) / 12;
+        var cut: Vec<i64> = bytes.clone();
+        cut.truncate(at);
+        val h: GgufFile = gguf_parse(cut);
+        cuts = cuts + 1;
+        if !h.ok {
+            refused = refused + 1;
+        } else {
+            println("NOT REFUSED " + id + " cut at " + int_to_str(at));
+        }
+        p = p + 1;
+    }
+    var last: Vec<i64> = bytes.clone();
+    last.truncate(end - 1);
+    if !gguf_parse(last).ok {
+        refused = refused + 1;
+    }
+    cuts = cuts + 1;
+    mlo_check_int(r, id + "/truncated_refused", refused, cuts);
+}
+
+fn refused(r: &mut MlReport, id: str, b: Vec<i64>, want: str) {
+    val g: GgufFile = gguf_parse(b);
+    if g.ok {
+        mlo_bad(r, id, "accepted", "refused");
+        return;
+    }
+    if str_contains(g.err, want) {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, g.err, want);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("gguf");
+    val d: JsonDoc = mlo_open(&mut r, "gguf");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        check_file(&mut r, &d, cases.get(c));
+        c = c + 1;
+    }
+    // corrupted headers
+    val b: Vec<i64> = fs_read_bytes("tests/ml/data/gguf/q45.gguf");
+    var m: Vec<i64> = b.clone();
+    m.set(0, 72);
+    refused(&mut r, "bad/magic", m, "bad magic");
+    var v1: Vec<i64> = b.clone();
+    v1.set(4, 1);
+    refused(&mut r, "bad/version1", v1, "version 1");
+    var v9: Vec<i64> = b.clone();
+    v9.set(4, 9);
+    refused(&mut r, "bad/version9", v9, "unknown version");
+    var big: Vec<i64> = b.clone();
+    // a tensor count of 2^62
+    big.set(15, 64);
+    refused(&mut r, "bad/tensor_count", big, "do not fit");
+    val q8: Vec<i64> = fs_read_bytes("tests/ml/data/gguf/q8.gguf");
+    // general.alignment (the first key the writer puts) is 64: make it 48
+    val f8: GgufFile = gguf_parse(q8.clone());
+    var al: Vec<i64> = q8.clone();
+    var pos: i64 = 0;
+    var i: i64 = 0;
+    while i + 4 < al.len() {
+        if al.get(i) == 64 && al.get(i + 1) == 0 && al.get(i + 2) == 0 && al.get(i + 3) == 0 && al.get(i - 4) == 4 {
+            pos = i;
+            break;
+        }
+        i = i + 1;
+    }
+    if pos > 0 && f8.alignment == 64 {
+        al.set(pos, 48);
+        refused(&mut r, "bad/alignment", al, "not a power of two");
+    } else {
+        mlo_bad(r, "bad/alignment", "no alignment key found", "found");
+    }
+    return mlo_finish(&r);
+}

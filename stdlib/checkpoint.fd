@@ -1,0 +1,550 @@
+// Fides training checkpoints: save, resume, reproduce (aiml-roadmap AI77;
+// docs/stdlib/checkpoint.md)
+//
+// A checkpoint is a safetensors file (stdlib/safetensors.fd's writer and
+// reader, so PyTorch's safetensors.torch.load_file reads its tensors):
+//   - the parameters, each an F64 tensor "param/<name>" with its shape;
+//   - the optimizer of optim.fd (its kind, step count, parameter groups and
+//     buffers) as "optim/..." tensors;
+//   - learning-rate schedules of lr_schedule.fd, each "sched/<name>/f"
+//     (F64) and "sched/<name>/i" (I64) of its fields;
+//   - random streams: nn_init.fd's SeededStream (key and counter) and
+//     random.fd's RngState (state, seeded) as "stream/<name>" I64;
+//   - any other state as "state/<name>" (F64 or I64 vectors);
+//   - in __metadata__: "format" = "fides-checkpoint", "version", "step"
+//     and "config" (the run's settings as JSON text).
+// Every float is stored as its f64 bits, so a resumed run computes the same
+// bits as the run that never stopped (tests/ml/test_checkpoint_resume.fd).
+//
+// Versions: CKPT_VERSION (1) is written. Reading accepts version 1, and a
+// safetensors file with no "format" (version 0: a file of weights only, as
+// PyTorch or st_put_* write one), which it converts: its tensors become the
+// parameters (named as in the file), with no optimizer, schedule or stream
+// (`version` says 0 and ckpt_has_optimizer is false). Any other format or
+// version is refused with an error that names it.
+//
+// Usage:
+//   use checkpoint;
+//   var w: StWriter = ckpt_writer(step, "{\"lr\":0.001}");
+//   ckpt_put_param(&mut w, "fc1.weight", shape, &weights);
+//   ckpt_put_optimizer(&mut w, &opt);
+//   ckpt_put_cosine_lr(&mut w, "lr", &sched);
+//   ckpt_put_stream(&mut w, "dropout", &stream);
+//   ckpt_save(&w, "run.ckpt.safetensors");
+//   ...
+//   val c: Checkpoint = ckpt_open("run.ckpt.safetensors");
+//   if !c.ok { panic(c.err); }
+//   var opt: Optimizer = ckpt_get_optimizer(&c);
+
+module checkpoint;
+use safetensors;
+use optim;
+use lr_schedule;
+use nn_init;
+use random;
+use fs;
+
+/// The version this module writes.
+pub const CKPT_VERSION: i64 = 1;
+
+/// A checkpoint read back: `ok` false (and `err`) when it was refused.
+pub struct Checkpoint {
+    pub ok: bool,
+    pub err: str,
+    /// 1, or 0 for a weights-only file converted on reading
+    pub version: i64,
+    pub step: i64,
+    pub config: str,
+    pub bytes: Vec<i64>,
+    pub file: StFile,
+}
+
+// ─── Writing ────────────────────────────────────────────────────────────
+
+/// A writer with the checkpoint's metadata: format, version, step, config
+/// (JSON text; "" for none).
+pub fn ckpt_writer(step: i64, config: str) -> StWriter {
+    var w: StWriter = st_writer();
+    st_put_meta(&mut w, "format", "fides-checkpoint");
+    st_put_meta(&mut w, "version", int_to_str(CKPT_VERSION));
+    st_put_meta(&mut w, "step", int_to_str(step));
+    st_put_meta(&mut w, "config", config);
+    return w;
+}
+
+fn ck_shape1(n: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(n);
+    return s;
+}
+
+/// A parameter: "param/<name>", F64, of the shape (its element count must
+/// be vals.len()).
+pub fn ckpt_put_param(w: &mut StWriter, name: str, shape: Vec<i64>, vals: &Vec<f64>) -> bool {
+    return st_put_f64(w, "param/" + name, shape, vals.clone());
+}
+
+/// Any other float state: "state/<name>", F64, 1-D.
+pub fn ckpt_put_f64s(w: &mut StWriter, name: str, vals: &Vec<f64>) -> bool {
+    return st_put_f64(w, "state/" + name, ck_shape1(vals.len()), vals.clone());
+}
+
+/// Any other integer state: "state/<name>", I64, 1-D.
+pub fn ckpt_put_i64s(w: &mut StWriter, name: str, vals: &Vec<i64>) -> bool {
+    return st_put_ints(w, "state/" + name, "I64", ck_shape1(vals.len()), vals.clone());
+}
+
+fn ck_b(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+// A group's floats and its integers, in a fixed order.
+fn ck_group_f(g: &ParamGroup, out: &mut Vec<f64>) {
+    out.push(g.lr);
+    out.push(g.weight_decay);
+    out.push(g.momentum);
+    out.push(g.dampening);
+    out.push(g.beta1);
+    out.push(g.beta2);
+    out.push(g.eps);
+    out.push(g.alpha);
+    out.push(g.lr_decay);
+    out.push(g.initial_accumulator_value);
+}
+
+fn ck_group_i(g: &ParamGroup, out: &mut Vec<i64>) {
+    out.push(g.start);
+    out.push(g.len);
+    out.push(ck_b(g.nesterov));
+    out.push(ck_b(g.amsgrad));
+    out.push(ck_b(g.centered));
+    out.push(ck_b(g.maximize));
+}
+
+const CK_GF: i64 = 10;
+const CK_GI: i64 = 6;
+
+/// The optimizer: "optim/head" I64 [kind, steps, initialized, groups],
+/// "optim/groups_f" F64 and "optim/groups_i" I64 (the defaults first,
+/// then each group), "optim/buf_a", "optim/buf_b", "optim/buf_c" F64.
+pub fn ckpt_put_optimizer(w: &mut StWriter, o: &Optimizer) -> bool {
+    var head: Vec<i64> = Vec::new();
+    head.push(o.kind);
+    head.push(o.steps);
+    head.push(ck_b(o.initialized));
+    head.push(o.groups.len());
+    var gf: Vec<f64> = Vec::new();
+    var gi: Vec<i64> = Vec::new();
+    ck_group_f(&o.defaults, &mut gf);
+    ck_group_i(&o.defaults, &mut gi);
+    var i: i64 = 0;
+    while i < o.groups.len() {
+        val g: ParamGroup = o.groups.get(i);
+        ck_group_f(&g, &mut gf);
+        ck_group_i(&g, &mut gi);
+        i = i + 1;
+    }
+    var ok: bool = st_put_ints(w, "optim/head", "I64", ck_shape1(4), head);
+    var sf: Vec<i64> = Vec::new();
+    sf.push(o.groups.len() + 1);
+    sf.push(CK_GF);
+    ok = st_put_f64(w, "optim/groups_f", sf, gf) && ok;
+    var si: Vec<i64> = Vec::new();
+    si.push(o.groups.len() + 1);
+    si.push(CK_GI);
+    ok = st_put_ints(w, "optim/groups_i", "I64", si, gi) && ok;
+    ok = st_put_f64(w, "optim/buf_a", ck_shape1(o.buf_a.len()), o.buf_a.clone()) && ok;
+    ok = st_put_f64(w, "optim/buf_b", ck_shape1(o.buf_b.len()), o.buf_b.clone()) && ok;
+    ok = st_put_f64(w, "optim/buf_c", ck_shape1(o.buf_c.len()), o.buf_c.clone()) && ok;
+    return ok;
+}
+
+/// A SeededStream: "stream/<name>" I64 [key, counter].
+pub fn ckpt_put_stream(w: &mut StWriter, name: str, s: &SeededStream) -> bool {
+    var v: Vec<i64> = Vec::new();
+    v.push(s.key);
+    v.push(s.counter);
+    return st_put_ints(w, "stream/" + name, "I64", ck_shape1(2), v);
+}
+
+/// A random.fd generator: "stream/<name>" I64 [state, seeded].
+pub fn ckpt_put_rng(w: &mut StWriter, name: str, g: &RngState) -> bool {
+    var v: Vec<i64> = Vec::new();
+    v.push(g.state);
+    v.push(ck_b(g.seeded));
+    return st_put_ints(w, "stream/" + name, "I64", ck_shape1(2), v);
+}
+
+fn ck_put_sched(w: &mut StWriter, name: str, f: Vec<f64>, i: Vec<i64>) -> bool {
+    val ok: bool = st_put_f64(w, "sched/" + name + "/f", ck_shape1(f.len()), f.clone());
+    return st_put_ints(w, "sched/" + name + "/i", "I64", ck_shape1(i.len()), i.clone()) && ok;
+}
+
+pub fn ckpt_put_step_lr(w: &mut StWriter, name: str, s: &StepLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.base_lr);
+    f.push(s.lr);
+    f.push(s.gamma);
+    var i: Vec<i64> = Vec::new();
+    i.push(s.step_size);
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+pub fn ckpt_put_exp_lr(w: &mut StWriter, name: str, s: &ExponentialLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.base_lr);
+    f.push(s.lr);
+    f.push(s.gamma);
+    var i: Vec<i64> = Vec::new();
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+pub fn ckpt_put_cosine_lr(w: &mut StWriter, name: str, s: &CosineLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.base_lr);
+    f.push(s.lr);
+    f.push(s.eta_min);
+    var i: Vec<i64> = Vec::new();
+    i.push(s.t_max);
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+pub fn ckpt_put_cosine_restarts(w: &mut StWriter, name: str, s: &CosineRestartsLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.base_lr);
+    f.push(s.lr);
+    f.push(s.eta_min);
+    var i: Vec<i64> = Vec::new();
+    i.push(s.t_0);
+    i.push(s.t_i);
+    i.push(s.t_mult);
+    i.push(s.t_cur);
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+pub fn ckpt_put_linear_lr(w: &mut StWriter, name: str, s: &LinearLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.base_lr);
+    f.push(s.lr);
+    f.push(s.start_factor);
+    f.push(s.end_factor);
+    var i: Vec<i64> = Vec::new();
+    i.push(s.total_iters);
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+pub fn ckpt_put_warmup_decay(w: &mut StWriter, name: str, s: &WarmupDecayLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.base_lr);
+    f.push(s.lr);
+    f.push(s.start_factor);
+    f.push(s.end_factor);
+    var i: Vec<i64> = Vec::new();
+    i.push(s.warmup_iters);
+    i.push(s.decay_iters);
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+pub fn ckpt_put_one_cycle(w: &mut StWriter, name: str, s: &OneCycleLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.max_lr);
+    f.push(s.initial_lr);
+    f.push(s.min_lr);
+    f.push(s.pct_start);
+    f.push(s.base_momentum);
+    f.push(s.max_momentum);
+    f.push(s.lr);
+    f.push(s.momentum);
+    var i: Vec<i64> = Vec::new();
+    i.push(s.total_steps);
+    i.push(ck_b(s.anneal_cos));
+    i.push(ck_b(s.three_phase));
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+pub fn ckpt_put_plateau(w: &mut StWriter, name: str, s: &PlateauLr) -> bool {
+    var f: Vec<f64> = Vec::new();
+    f.push(s.lr);
+    f.push(s.factor);
+    f.push(s.threshold);
+    f.push(s.min_lr);
+    f.push(s.eps);
+    f.push(s.best);
+    var i: Vec<i64> = Vec::new();
+    i.push(ck_b(s.mode_max));
+    i.push(s.patience);
+    i.push(ck_b(s.threshold_abs));
+    i.push(s.cooldown);
+    i.push(s.num_bad_epochs);
+    i.push(s.cooldown_counter);
+    i.push(s.last_epoch);
+    return ck_put_sched(w, name, f, i);
+}
+
+/// The file's bytes (st_bytes) and writing it (st_save).
+pub fn ckpt_bytes(w: &StWriter) -> Vec<i64> {
+    return st_bytes(w);
+}
+
+pub fn ckpt_save(w: &StWriter, path: str) -> bool {
+    return st_save(w, path);
+}
+
+// ─── Reading ────────────────────────────────────────────────────────────
+
+fn ck_refuse(msg: str, f: StFile, b: Vec<i64>) -> Checkpoint {
+    return Checkpoint {
+        ok: false, err: "checkpoint: " + msg, version: -1, step: 0, config: "", bytes: b, file: f
+    };
+}
+
+/// A checkpoint from a file's bytes: version 1 as written here, version 0
+/// (a safetensors file without "format") converted, anything else
+/// refused naming its format or version.
+pub fn ckpt_load(b: Vec<i64>) -> Checkpoint {
+    val f: StFile = st_parse(b.clone());
+    if !f.ok {
+        return ck_refuse(f.err, f, b);
+    }
+    val format: str = st_meta_get(&f, "format");
+    if str_len(format) == 0 {
+        // version 0: weights only
+        return Checkpoint {
+            ok: true, err: "", version: 0, step: 0, config: "", bytes: b, file: f
+        };
+    }
+    if !str_equal(format, "fides-checkpoint") {
+        return ck_refuse("the format is " + format + ", not fides-checkpoint", f, b);
+    }
+    val vs: str = st_meta_get(&f, "version");
+    val v: i64 = str_parse_int(vs);
+    if !str_equal(int_to_str(v), vs) || v != CKPT_VERSION {
+        return ck_refuse("version " + vs + " of fides-checkpoint is not one this reader knows (it reads 1, and 0: a file of weights only)", f, b);
+    }
+    return Checkpoint {
+        ok: true, err: "", version: v, step: str_parse_int(st_meta_get(&f, "step")), config: st_meta_get(&f, "config"), bytes: b, file: f
+    };
+}
+
+/// ckpt_load of a file; refused when it cannot be read.
+pub fn ckpt_open(path: str) -> Checkpoint {
+    val b: Vec<i64> = fs_read_bytes(path);
+    if b.len() == 0 {
+        return ck_refuse("cannot read " + path + " (or it is empty)", st_parse(Vec::new()), Vec::new());
+    }
+    return ckpt_load(b);
+}
+
+fn ck_tensor(c: &Checkpoint, name: str) -> StTensor {
+    val t: StTensor = st_tensor(c.bytes, c.file, name);
+    if !t.found {
+        panic("checkpoint: no tensor " + name);
+    }
+    return t;
+}
+
+fn ck_f64s(c: &Checkpoint, name: str) -> Vec<f64> {
+    val t: StTensor = ck_tensor(c, name);
+    return st_values(&c.bytes, &t);
+}
+
+fn ck_i64s(c: &Checkpoint, name: str) -> Vec<i64> {
+    val t: StTensor = ck_tensor(c, name);
+    if !str_equal(t.dtype, "I64") {
+        panic("checkpoint: " + name + " is " + t.dtype + ", not I64");
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < st_elems(t) {
+        out.push(st_int(c.bytes, t, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ck_param_key(c: &Checkpoint, name: str) -> str {
+    if c.version == 0 {
+        return name;
+    }
+    return "param/" + name;
+}
+
+/// True when the checkpoint has the parameter.
+pub fn ckpt_has_param(c: &Checkpoint, name: str) -> bool {
+    return st_index(&c.file, ck_param_key(c, name)) >= 0;
+}
+
+/// The names of the parameters, in the file's order.
+pub fn ckpt_param_names(c: &Checkpoint) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < c.file.names.len() {
+        val n: str = c.file.names.get(i);
+        if c.version == 0 {
+            out.push(n);
+        } else if str_len(n) > 6 && str_equal(str_slice(n, 0, 6), "param/") {
+            out.push(str_slice(n, 6, str_len(n)));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// A parameter's values (a version 0 file's tensors of any float or
+/// integer dtype are widened to f64).
+pub fn ckpt_param(c: &Checkpoint, name: str) -> Vec<f64> {
+    return ck_f64s(c, ck_param_key(c, name));
+}
+
+pub fn ckpt_param_shape(c: &Checkpoint, name: str) -> Vec<i64> {
+    return ck_tensor(c, ck_param_key(c, name)).shape;
+}
+
+pub fn ckpt_get_f64s(c: &Checkpoint, name: str) -> Vec<f64> {
+    return ck_f64s(c, "state/" + name);
+}
+
+pub fn ckpt_get_i64s(c: &Checkpoint, name: str) -> Vec<i64> {
+    return ck_i64s(c, "state/" + name);
+}
+
+/// True when an optimizer was saved (false for a version 0 file).
+pub fn ckpt_has_optimizer(c: &Checkpoint) -> bool {
+    return st_index(&c.file, "optim/head") >= 0;
+}
+
+fn ck_group(f: &Vec<f64>, i: &Vec<i64>, row: i64) -> ParamGroup {
+    var g: ParamGroup = param_group_default();
+    val a: i64 = row * CK_GF;
+    val b: i64 = row * CK_GI;
+    g.lr = f.get(a);
+    g.weight_decay = f.get(a + 1);
+    g.momentum = f.get(a + 2);
+    g.dampening = f.get(a + 3);
+    g.beta1 = f.get(a + 4);
+    g.beta2 = f.get(a + 5);
+    g.eps = f.get(a + 6);
+    g.alpha = f.get(a + 7);
+    g.lr_decay = f.get(a + 8);
+    g.initial_accumulator_value = f.get(a + 9);
+    g.start = i.get(b);
+    g.len = i.get(b + 1);
+    g.nesterov = i.get(b + 2) != 0;
+    g.amsgrad = i.get(b + 3) != 0;
+    g.centered = i.get(b + 4) != 0;
+    g.maximize = i.get(b + 5) != 0;
+    return g;
+}
+
+/// The optimizer as it was saved (its next step is the one the saved
+/// optimizer would have taken).
+pub fn ckpt_get_optimizer(c: &Checkpoint) -> Optimizer {
+    val head: Vec<i64> = ck_i64s(c, "optim/head");
+    val gf: Vec<f64> = ck_f64s(c, "optim/groups_f");
+    val gi: Vec<i64> = ck_i64s(c, "optim/groups_i");
+    var groups: Vec<ParamGroup> = Vec::new();
+    var k: i64 = 0;
+    while k < head.get(3) {
+        groups.push(ck_group(&gf, &gi, k + 1));
+        k = k + 1;
+    }
+    return Optimizer {
+        kind: head.get(0), defaults: ck_group(&gf, &gi, 0), groups: groups, steps: head.get(1), initialized: head.get(2) != 0, buf_a: ck_f64s(c, "optim/buf_a"), buf_b: ck_f64s(c, "optim/buf_b"), buf_c: ck_f64s(c, "optim/buf_c")
+    };
+}
+
+pub fn ckpt_get_stream(c: &Checkpoint, name: str) -> SeededStream {
+    val v: Vec<i64> = ck_i64s(c, "stream/" + name);
+    return SeededStream {
+        key: v.get(0), counter: v.get(1)
+    };
+}
+
+pub fn ckpt_get_rng(c: &Checkpoint, name: str) -> RngState {
+    val v: Vec<i64> = ck_i64s(c, "stream/" + name);
+    return RngState {
+        state: v.get(0), seeded: v.get(1) != 0
+    };
+}
+
+fn ck_sf(c: &Checkpoint, name: str) -> Vec<f64> {
+    return ck_f64s(c, "sched/" + name + "/f");
+}
+
+fn ck_si(c: &Checkpoint, name: str) -> Vec<i64> {
+    return ck_i64s(c, "sched/" + name + "/i");
+}
+
+pub fn ckpt_get_step_lr(c: &Checkpoint, name: str) -> StepLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return StepLr {
+        base_lr: f.get(0), lr: f.get(1), gamma: f.get(2), step_size: i.get(0), last_epoch: i.get(1)
+    };
+}
+
+pub fn ckpt_get_exp_lr(c: &Checkpoint, name: str) -> ExponentialLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return ExponentialLr {
+        base_lr: f.get(0), lr: f.get(1), gamma: f.get(2), last_epoch: i.get(0)
+    };
+}
+
+pub fn ckpt_get_cosine_lr(c: &Checkpoint, name: str) -> CosineLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return CosineLr {
+        base_lr: f.get(0), lr: f.get(1), eta_min: f.get(2), t_max: i.get(0), last_epoch: i.get(1)
+    };
+}
+
+pub fn ckpt_get_cosine_restarts(c: &Checkpoint, name: str) -> CosineRestartsLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return CosineRestartsLr {
+        base_lr: f.get(0), lr: f.get(1), eta_min: f.get(2), t_0: i.get(0), t_i: i.get(1), t_mult: i.get(2), t_cur: i.get(3), last_epoch: i.get(4)
+    };
+}
+
+pub fn ckpt_get_linear_lr(c: &Checkpoint, name: str) -> LinearLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return LinearLr {
+        base_lr: f.get(0), lr: f.get(1), start_factor: f.get(2), end_factor: f.get(3), total_iters: i.get(0), last_epoch: i.get(1)
+    };
+}
+
+pub fn ckpt_get_warmup_decay(c: &Checkpoint, name: str) -> WarmupDecayLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return WarmupDecayLr {
+        base_lr: f.get(0), lr: f.get(1), start_factor: f.get(2), end_factor: f.get(3), warmup_iters: i.get(0), decay_iters: i.get(1), last_epoch: i.get(2)
+    };
+}
+
+pub fn ckpt_get_one_cycle(c: &Checkpoint, name: str) -> OneCycleLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return OneCycleLr {
+        max_lr: f.get(0), initial_lr: f.get(1), min_lr: f.get(2), total_steps: i.get(0), pct_start: f.get(3), anneal_cos: i.get(1) != 0, three_phase: i.get(2) != 0, base_momentum: f.get(4), max_momentum: f.get(5), lr: f.get(6), momentum: f.get(7), last_epoch: i.get(3)
+    };
+}
+
+pub fn ckpt_get_plateau(c: &Checkpoint, name: str) -> PlateauLr {
+    val f: Vec<f64> = ck_sf(c, name);
+    val i: Vec<i64> = ck_si(c, name);
+    return PlateauLr {
+        lr: f.get(0), mode_max: i.get(0) != 0, factor: f.get(1), patience: i.get(1), threshold: f.get(2), threshold_abs: i.get(2) != 0, cooldown: i.get(3), min_lr: f.get(3), eps: f.get(4), best: f.get(5), num_bad_epochs: i.get(4), cooldown_counter: i.get(5), last_epoch: i.get(6)
+    };
+}

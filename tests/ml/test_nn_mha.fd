@@ -1,0 +1,60 @@
+// AI82: MultiheadAttention of stdlib/nn_attention.fd against
+// torch.nn.MultiheadAttention(batch_first=True) (float64, gradients by
+// torch.autograd) within 1e-5: tests/ml/oracle/nn_mha.json
+// (gen_nn_attention.py). Self- and cross-attention, with and without
+// biases, key_padding_mask, boolean (causal) and float attn_mask; the
+// output, the head-averaged attention weights, the inputs' gradients and
+// the parameters' gradients; the state dict's names are torch's
+// (in_proj_weight, in_proj_bias, out_proj.weight, out_proj.bias).
+use ml_oracle;
+use json;
+use nn_module;
+use nn_attention;
+use nn_check;
+use nn_check_attn;
+
+fn one(r: &mut MlReport, st: &mut NcStat, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val t: MlTol = mlo_tol(d, c);
+    var m: MultiheadAttention = multihead_attention(nc_int(d, c, "e", 0), nc_int(d, c, "h", 1), nc_int(d, c, "bias", 1) != 0);
+    val want_sd: StateDict = nc_state(d, jd_get(d, c, "state"));
+    val own_sd: StateDict = nn_state_dict(&m);
+    nc_check_names(r, id, &own_sd, &want_sd);
+    match nn_load_state_dict(&mut m, &want_sd, true) {
+        Result::Ok(n) => {
+            mlo_check_int(r, id + "/loaded", n, sd_len(&want_sd));
+        }
+        Result::Err(e) => {
+            mlo_bad(r, id + "/load", e, "ok");
+        }
+    }
+    val q: NdVec = nc_field_nd(d, c, "query");
+    val k: NdVec = nc_field_nd(d, c, "key");
+    val v: NdVec = nc_field_nd(d, c, "value");
+    val kpm: AttnMask = nc_mask(d, jd_get(d, c, "kpm"));
+    val am: AttnMask = nc_mask(d, jd_get(d, c, "attn_mask"));
+    val o: AttnOut = m.forward_full(&q, &k, &v, &kpm, &am, false);
+    nc_check_nd(r, st, "mha", id + "/out", &o.out, &nc_field_nd(d, c, "out"), &t);
+    nc_check_nd(r, st, "mha_weights", id + "/weights", &o.weights, &nc_field_nd(d, c, "weights"), &t);
+    val gy: NdVec = nc_field_nd(d, c, "gy");
+    val g: MhaGrads = m.backward(&gy);
+    nc_check_nd(r, st, "mha_backward", id + "/dquery", &g.dquery, &nc_field_nd(d, c, "dquery"), &t);
+    nc_check_nd(r, st, "mha_backward", id + "/dkey", &g.dkey, &nc_field_nd(d, c, "dkey"), &t);
+    nc_check_nd(r, st, "mha_backward", id + "/dvalue", &g.dvalue, &nc_field_nd(d, c, "dvalue"), &t);
+    val after: StateDict = nn_state_dict(&m);
+    nc_check_grads(r, st, "mha_backward", id, &after, d, jd_get(d, c, "grads"), &t);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_mha");
+    val d: JsonDoc = mlo_open(&mut r, "nn_mha");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var st: NcStat = nc_stat();
+    var k: i64 = 0;
+    while k < cases.len() {
+        one(&mut r, &mut st, &d, cases.get(k));
+        k = k + 1;
+    }
+    nc_report(&st);
+    return mlo_finish(&r);
+}

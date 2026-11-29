@@ -1,0 +1,46 @@
+// AI82: sdpa_full and sdpa_backward of stdlib/nn_attention.fd against
+// torch.nn.functional.scaled_dot_product_attention (float64, gradients by
+// torch.autograd) within 1e-5: tests/ml/oracle/nn_sdpa.json
+// (gen_nn_attention.py). Masks: none, boolean [L, S], [N, 1, 1, S]
+// padding, [N, H, L, S], additive with and without -inf, a row nothing may
+// attend, causal (L = S, L > S, L < S) and causal aligned bottom right;
+// a custom scale; grouped-query attention with and without masks.
+use ml_oracle;
+use json;
+use nn_module;
+use nn_attention;
+use nn_check;
+use nn_check_attn;
+
+fn one(r: &mut MlReport, st: &mut NcStat, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val t: MlTol = mlo_tol(d, c);
+    val q: NdVec = nc_field_nd(d, c, "q");
+    val k: NdVec = nc_field_nd(d, c, "k");
+    val v: NdVec = nc_field_nd(d, c, "v");
+    val m: AttnMask = nc_mask(d, jd_get(d, c, "mask"));
+    val causal: bool = nc_int(d, c, "causal", 0) != 0;
+    val scale: f64 = nc_float(d, c, "scale", 0.0);
+    val gqa: bool = nc_int(d, c, "gqa", 0) != 0;
+    val o: AttnOut = sdpa_full(&q, &k, &v, &m, causal, scale, gqa);
+    nc_check_nd(r, st, "sdpa", id + "/out", &o.out, &nc_field_nd(d, c, "out"), &t);
+    val go: NdVec = nc_field_nd(d, c, "go");
+    val g: AttnGrads = sdpa_backward(&q, &k, &v, &m, causal, scale, gqa, &go);
+    nc_check_nd(r, st, "sdpa_backward", id + "/dq", &g.dq, &nc_field_nd(d, c, "dq"), &t);
+    nc_check_nd(r, st, "sdpa_backward", id + "/dk", &g.dk, &nc_field_nd(d, c, "dk"), &t);
+    nc_check_nd(r, st, "sdpa_backward", id + "/dv", &g.dv, &nc_field_nd(d, c, "dv"), &t);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_sdpa");
+    val d: JsonDoc = mlo_open(&mut r, "nn_sdpa");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var st: NcStat = nc_stat();
+    var k: i64 = 0;
+    while k < cases.len() {
+        one(&mut r, &mut st, &d, cases.get(k));
+        k = k + 1;
+    }
+    nc_report(&st);
+    return mlo_finish(&r);
+}

@@ -1,0 +1,135 @@
+// EV27: durable schema versions (stdlib/bytes_image.fd). The schema of a
+// struct is its normalized description from comptime reflection (type
+// name, field names and types in order); its hash goes into every image.
+// A reader accepts its own schema, or an older one only when it declares
+// a migration for it (schema_accept), and then knows which layout it is
+// reading: version 1 of Point (x, y) migrates to version 2 (x, y, z = 0).
+// An image of an undeclared schema is refused, also one whose fields have
+// the same names in another type, or the same layout under another name.
+// Expected output:
+// schema v2: struct Point{x:i64;y:i64;z:i64}
+// v2 image read as v2: 1 2 3
+// v1 image refused without a migration
+// v1 image migrated: 4 5 0
+// float image refused
+// renamed image refused
+// no-schema image refused
+// schema image refused by a plain reader
+use bytes_image;
+
+struct Point {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+
+/// The layout this program writes and reads.
+fn point_schema() -> str {
+    var names: Vec<str> = Vec::new();
+    for n in comptime field_names(Point) {
+        names.push(n);
+    }
+    var types: Vec<str> = Vec::new();
+    for t in comptime field_types(Point) {
+        types.push(t);
+    }
+    return schema_struct(comptime type_name(Point), names, types);
+}
+
+/// The layout version 1 of the program wrote (kept as text: the type it
+/// described no longer exists).
+const POINT_V1: str = "struct Point{x:i64;y:i64}";
+
+fn point_to_bytes(p: &Point) -> Vec<i64> {
+    var w: BiWriter = bi_writer();
+    bi_put_i64(&mut w, p.x);
+    bi_put_i64(&mut w, p.y);
+    bi_put_i64(&mut w, p.z);
+    return bi_finish(&w, schema_hash(point_schema()));
+}
+
+fn v1_to_bytes(x: i64, y: i64) -> Vec<i64> {
+    var w: BiWriter = bi_writer();
+    bi_put_i64(&mut w, x);
+    bi_put_i64(&mut w, y);
+    return bi_finish(&w, schema_hash(POINT_V1));
+}
+
+fn point_from_bytes(b: Vec<i64>, set: &SchemaSet) -> Result<Point, str> {
+    var r: BiReader = BiReader { bytes: Vec::new(), pos: 0, end: 0, err: "", nodes: 0, schema: 0 };
+    match bi_open_schema(b, set) {
+        Result::Ok(rr) => {
+            r = rr;
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+    val x: i64 = bi_get_i64(&mut r);
+    val y: i64 = bi_get_i64(&mut r);
+    var z: i64 = 0;
+    if r.schema == set.current {
+        z = bi_get_i64(&mut r);
+    }
+    match bi_done(&r) {
+        Result::Ok(_) => {
+            return Result::Ok(Point { x: x, y: y, z: z });
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+    return Result::Err("unreachable");
+}
+
+fn show(label: str, res: Result<Point, str>) {
+    match res {
+        Result::Ok(p) => {
+            println(label + ": " + int_to_str(p.x) + " " + int_to_str(p.y) + " " + int_to_str(p.z));
+        }
+        Result::Err(_) => {
+            println(label + " refused");
+        }
+    }
+}
+
+fn main() {
+    println("schema v2: " + point_schema());
+    val strict: SchemaSet = schema_set(point_schema());
+    var migrating: SchemaSet = schema_set(point_schema());
+    schema_accept(&mut migrating, POINT_V1, "Point v1");
+    show("v2 image read as v2", point_from_bytes(point_to_bytes(&Point { x: 1, y: 2, z: 3 }), &strict));
+    match point_from_bytes(v1_to_bytes(4, 5), &strict) {
+        Result::Ok(_) => {
+            println("v1 image accepted (wrong)");
+        }
+        Result::Err(_) => {
+            println("v1 image refused without a migration");
+        }
+    }
+    show("v1 image migrated", point_from_bytes(v1_to_bytes(4, 5), &migrating));
+    // the same field names, another type: another schema
+    var wf: BiWriter = bi_writer();
+    bi_put_f64(&mut wf, 1.0);
+    bi_put_f64(&mut wf, 2.0);
+    bi_put_f64(&mut wf, 3.0);
+    show("float image", point_from_bytes(bi_finish(&wf, schema_hash("struct Point{x:f64;y:f64;z:f64}")), &migrating));
+    // the same layout under another name
+    var wr: BiWriter = bi_writer();
+    bi_put_i64(&mut wr, 1);
+    bi_put_i64(&mut wr, 2);
+    bi_put_i64(&mut wr, 3);
+    show("renamed image", point_from_bytes(bi_finish(&wr, schema_hash("struct Vec3{x:i64;y:i64;z:i64}")), &migrating));
+    // an image with no schema, and a plain reader of one with a schema
+    var wn: BiWriter = bi_writer();
+    bi_put_i64(&mut wn, 1);
+    show("no-schema image", point_from_bytes(bi_finish(&wn, 0), &migrating));
+    match bi_open(point_to_bytes(&Point { x: 1, y: 2, z: 3 })) {
+        Result::Ok(_) => {
+            println("schema image accepted by a plain reader (wrong)");
+        }
+        Result::Err(_) => {
+            println("schema image refused by a plain reader");
+        }
+    }
+}

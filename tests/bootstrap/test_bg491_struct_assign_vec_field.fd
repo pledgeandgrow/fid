@@ -1,0 +1,52 @@
+// BG491: a whole-struct assignment `s = t` after a field of `s` was written
+// (`s.a = Vec::filled(..)`) kept that field's old value on `fid run`: the
+// interpreter keeps a Vec, map or string field in a side table by address,
+// and the struct copy moved the bytes only. ccompile and emit were right.
+// Expected output:
+// a written before: 3 3
+// b written before: 3 3
+// no field written: 3 3
+// values: 2 3
+// string field: copied
+// map field: 1
+// copy is independent: 3 4
+
+pub struct Two {
+    pub a: Vec<f64>,
+    pub b: Vec<f64>,
+}
+
+pub struct Named {
+    pub name: str,
+    pub tags: HashMap<str, i64>,
+}
+
+fn main() -> i64 {
+    val t: Two = Two { a: Vec::filled(3, 2.0), b: Vec::filled(3, 3.0) };
+    var s: Two = Two { a: Vec::new(), b: Vec::new() };
+    s.a = Vec::filled(3, 1.0);
+    s = t;
+    println("a written before: " + int_to_str(s.a.len()) + " " + int_to_str(s.b.len()));
+    var u: Two = Two { a: Vec::new(), b: Vec::new() };
+    u.b = Vec::filled(2, 1.0);
+    u = t;
+    println("b written before: " + int_to_str(u.a.len()) + " " + int_to_str(u.b.len()));
+    var w: Two = Two { a: Vec::new(), b: Vec::new() };
+    w = t;
+    println("no field written: " + int_to_str(w.a.len()) + " " + int_to_str(w.b.len()));
+    println("values: " + int_to_str(s.a.get(0) as i64) + " " + int_to_str(u.b.get(2) as i64));
+    var m: HashMap<str, i64> = HashMap::new();
+    m.insert("k", 1);
+    val n1: Named = Named { name: "copied", tags: m };
+    var n2: Named = Named { name: "old", tags: HashMap::new() };
+    n2.name = "changed";
+    n2 = n1;
+    println("string field: " + n2.name);
+    println("map field: " + int_to_str(n2.tags.len()));
+    var c: Two = Two { a: Vec::new(), b: Vec::new() };
+    c.a = Vec::new();
+    c = t;
+    c.a.push(9.0);
+    println("copy is independent: " + int_to_str(t.a.len()) + " " + int_to_str(c.a.len()));
+    return 0;
+}

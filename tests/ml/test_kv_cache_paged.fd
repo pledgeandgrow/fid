@@ -1,0 +1,302 @@
+// AI38: the paged KV cache. A toy decoder (tests/ml/oracle/kv_cache_paged.json)
+// generates greedily with the cache (a prefill of the prompt, then one
+// decode step per token) and without it (everything recomputed at every
+// step, the same kernel): the logits are the same bits at every step, and
+// equal NumPy's within 1e-12; with a sliding window, the cached windowed
+// attention (blocks behind the window freed) equals the full attention
+// masked to the window, bit for bit. Two sequences sharing one pool give
+// what each gives alone; freeing them gives every block back; a pool too
+// small refuses a reservation. (Steps few enough for `fid run`.)
+use ml_oracle;
+use json;
+use kv_cache;
+
+struct Model {
+    v: i64,
+    layers: i64,
+    heads: i64,
+    dim: i64,
+    dm: i64,
+    e: Vec<f64>,
+    w: Vec<f64>,
+    wout: Vec<f64>,
+}
+
+fn f64s(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// y_i = sum_j w[off + i * cols + j] * x[xoff + j]
+fn matvec(w: &Vec<f64>, off: i64, rows: i64, cols: i64, x: &Vec<f64>, xoff: i64) -> Vec<f64> {
+    var y: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < rows {
+        var acc: f64 = 0.0;
+        var j: i64 = 0;
+        while j < cols {
+            acc = acc + w.get(off + i * cols + j) * x.get(xoff + j);
+            j = j + 1;
+        }
+        y.push(acc);
+        i = i + 1;
+    }
+    return y;
+}
+
+// the offset of W[layer][which] (which 0..3: q, k, v, o)
+fn woff(m: &Model, layer: i64, which: i64) -> i64 {
+    return (layer * 4 + which) * m.dm * m.dm;
+}
+
+fn embed(m: &Model, toks: &Vec<i64>, from: i64) -> Vec<f64> {
+    var x: Vec<f64> = Vec::new();
+    var t: i64 = from;
+    while t < toks.len() {
+        var j: i64 = 0;
+        while j < m.dm {
+            x.push(m.e.get(toks.get(t) * m.dm + j));
+            j = j + 1;
+        }
+        t = t + 1;
+    }
+    return x;
+}
+
+fn logits_of(m: &Model, x: &Vec<f64>, row: i64) -> Vec<f64> {
+    return matvec(&m.wout, 0, m.v, m.dm, x, row * m.dm);
+}
+
+// x[row] += Wo a
+fn add_out(m: &Model, layer: i64, x: &mut Vec<f64>, row: i64, a: &Vec<f64>) {
+    val o: Vec<f64> = matvec(&m.w, woff(m, layer, 3), m.dm, m.dm, a, 0);
+    var j: i64 = 0;
+    while j < m.dm {
+        x.set(row * m.dm + j, x.get(row * m.dm + j) + o.get(j));
+        j = j + 1;
+    }
+}
+
+fn row_of(x: &Vec<f64>, row: i64, dm: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var j: i64 = 0;
+    while j < dm {
+        out.push(x.get(row * dm + j));
+        j = j + 1;
+    }
+    return out;
+}
+
+// No cache: every position of every layer recomputed; the attention of
+// position t over rows 0..t with the rows before the window masked.
+fn forward_full(m: &Model, toks: &Vec<i64>, window: i64) -> Vec<f64> {
+    val n: i64 = toks.len();
+    var x: Vec<f64> = embed(m, toks, 0);
+    var l: i64 = 0;
+    while l < m.layers {
+        var q: Vec<f64> = Vec::new();
+        var k: Vec<f64> = Vec::new();
+        var v: Vec<f64> = Vec::new();
+        var t: i64 = 0;
+        while t < n {
+            q.extend(matvec(&m.w, woff(m, l, 0), m.dm, m.dm, &x, t * m.dm));
+            k.extend(matvec(&m.w, woff(m, l, 1), m.dm, m.dm, &x, t * m.dm));
+            v.extend(matvec(&m.w, woff(m, l, 2), m.dm, m.dm, &x, t * m.dm));
+            t = t + 1;
+        }
+        t = 0;
+        while t < n {
+            val a: Vec<f64> = kv_attention(&row_of(&q, t, m.dm), &k, &v, t + 1, m.heads, m.dim, kv_window_start(t, window));
+            add_out(m, l, &mut x, t, &a);
+            t = t + 1;
+        }
+        l = l + 1;
+    }
+    return logits_of(m, &x, n - 1);
+}
+
+// With the cache: the tokens from `from` on are new (a prefill when many,
+// a decode step when one); returns the logits of the last.
+fn forward_cached(m: &Model, p: &mut KvPool, s: &mut KvSeq, toks: &Vec<i64>, from: i64) -> Vec<f64> {
+    val n: i64 = toks.len() - from;
+    if !kvp_reserve(p, s, n) {
+        panic("the pool is full");
+    }
+    var x: Vec<f64> = embed(m, toks, from);
+    var l: i64 = 0;
+    while l < m.layers {
+        var q: Vec<f64> = Vec::new();
+        var t: i64 = 0;
+        while t < n {
+            q.extend(matvec(&m.w, woff(m, l, 0), m.dm, m.dm, &x, t * m.dm));
+            val kr: Vec<f64> = matvec(&m.w, woff(m, l, 1), m.dm, m.dm, &x, t * m.dm);
+            val vr: Vec<f64> = matvec(&m.w, woff(m, l, 2), m.dm, m.dm, &x, t * m.dm);
+            kvp_write(p, s, l, from + t, &kr, &vr);
+            t = t + 1;
+        }
+        t = 0;
+        while t < n {
+            val a: Vec<f64> = kvp_attend(p, s, l, &row_of(&q, t, m.dm), from + t);
+            add_out(m, l, &mut x, t, &a);
+            t = t + 1;
+        }
+        l = l + 1;
+    }
+    return logits_of(m, &x, n - 1);
+}
+
+fn argmax(x: &Vec<f64>) -> i64 {
+    var b: i64 = 0;
+    var i: i64 = 1;
+    while i < x.len() {
+        if x.get(i) > x.get(b) {
+            b = i;
+        }
+        i = i + 1;
+    }
+    return b;
+}
+
+fn same_bits(a: &Vec<f64>, b: &Vec<f64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if p_f64_to_bits(a.get(i)) != p_f64_to_bits(b.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("kv_cache_paged");
+    val d: JsonDoc = mlo_open(&mut r, "kv_cache_paged");
+    val root: i64 = jd_root(&d);
+    val heads: i64 = mlo_int_of(&d, jd_get(&d, root, "heads"));
+    val dim: i64 = mlo_int_of(&d, jd_get(&d, root, "head_dim"));
+    val m: Model = Model {
+        v: mlo_int_of(&d, jd_get(&d, root, "vocab")), layers: mlo_int_of(&d, jd_get(&d, root, "layers")), heads: heads, dim: dim, dm: heads * dim, e: f64s(&d, jd_get(&d, root, "E")), w: f64s(&d, jd_get(&d, root, "W")), wout: f64s(&d, jd_get(&d, root, "Wout"))
+    };
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val t: MlTol = mlo_tol(&d, c);
+        val prompt: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "prompt"));
+        val steps: i64 = mlo_int_of(&d, jd_get(&d, c, "steps"));
+        val window: i64 = mlo_int_of(&d, jd_get(&d, c, "window"));
+        val bs: i64 = mlo_int_of(&d, jd_get(&d, c, "block_size"));
+        val want: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "want_tokens"));
+        val wl: Vec<i64> = mlo_bits_list(&d, jd_get(&d, c, "want_logits"));
+        var pool: KvPool = kvp_new(m.layers, heads, dim, bs, 16, window);
+        // sequence a alone first, then a and b (the same prompt) interleaved
+        var sa: KvSeq = kvp_seq_new(1);
+        var toks: Vec<i64> = prompt.clone();
+        var same: i64 = 0;
+        var from: i64 = 0;
+        var step: i64 = 0;
+        while step < steps {
+            val lc: Vec<f64> = forward_cached(&m, &mut pool, &mut sa, &toks, from);
+            val lf: Vec<f64> = forward_full(&m, &toks, window);
+            if same_bits(&lc, &lf) {
+                same = same + 1;
+            }
+            var j: i64 = 0;
+            while j < m.v {
+                mlo_check_bits(&mut r, id + "/step" + int_to_str(step) + "[" + int_to_str(j) + "]", lc.get(j), wl.get(step * m.v + j), &t);
+                j = j + 1;
+            }
+            from = toks.len();
+            toks.push(argmax(&lc));
+            step = step + 1;
+        }
+        mlo_check_int(&mut r, id + "/cached_eq_uncached_steps", same, steps);
+        mlo_check_ints(&mut r, id + "/tokens", toks.clone(), want);
+        val alone_peak: i64 = kvp_peak_blocks(&pool);
+        var bound: i64 = (prompt.len() + bs - 1) / bs + 1;
+        if window > 0 {
+            var span: i64 = window;
+            if prompt.len() > span {
+                span = prompt.len();
+            }
+            bound = (span + bs - 1) / bs + 1;
+        } else {
+            bound = (toks.len() + bs - 1) / bs;
+        }
+        println(id + ": peak " + int_to_str(alone_peak) + " blocks of " + int_to_str(kvp_block_bytes(m.layers, heads, dim, bs)) + " bytes (bound " + int_to_str(bound) + ")");
+        if alone_peak <= bound {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/peak_blocks", int_to_str(alone_peak), "<= " + int_to_str(bound));
+        }
+        kvp_free_seq(&mut pool, &mut sa);
+        mlo_check_int(&mut r, id + "/freed", kvp_blocks_used(&pool), 0);
+        // two sequences in one pool, step by step in turn (the first case;
+        // `fid run` is slow)
+        if ci > 0 {
+            ci = ci + 1;
+            continue;
+        }
+        var s1: KvSeq = kvp_seq_new(2);
+        var s2: KvSeq = kvp_seq_new(3);
+        var t1: Vec<i64> = prompt.clone();
+        var t2: Vec<i64> = prompt.clone();
+        var f1: i64 = 0;
+        var f2: i64 = 0;
+        var agree: i64 = 0;
+        step = 0;
+        while step < steps {
+            val l1: Vec<f64> = forward_cached(&m, &mut pool, &mut s1, &t1, f1);
+            val l2: Vec<f64> = forward_cached(&m, &mut pool, &mut s2, &t2, f2);
+            if same_bits(&l1, &l2) && argmax(&l1) == want.get(prompt.len() + step) {
+                agree = agree + 1;
+            }
+            f1 = t1.len();
+            f2 = t2.len();
+            t1.push(argmax(&l1));
+            t2.push(argmax(&l2));
+            step = step + 1;
+        }
+        mlo_check_int(&mut r, id + "/two_sequences", agree, steps);
+        kvp_free_seq(&mut pool, &mut s1);
+        kvp_free_seq(&mut pool, &mut s2);
+        mlo_check_int(&mut r, id + "/two_freed", kvp_blocks_used(&pool), 0);
+        ci = ci + 1;
+    }
+    // a pool of 2 blocks of 2 positions has no room for 5
+    var small: KvPool = kvp_new(1, 1, 2, 2, 2, 0);
+    var sq: KvSeq = kvp_seq_new(9);
+    var ok: i64 = 0;
+    if kvp_reserve(&mut small, &mut sq, 5) {
+        ok = 1;
+    }
+    mlo_check_int(&mut r, "pool_full/refused", ok, 0);
+    mlo_check_int(&mut r, "pool_full/len_unchanged", sq.len, 0);
+    ok = 0;
+    if kvp_reserve(&mut small, &mut sq, 4) {
+        ok = 1;
+    }
+    mlo_check_int(&mut r, "pool_full/fits", ok, 1);
+    // read back by position and layer
+    var row: Vec<f64> = Vec::new();
+    row.push(1.5);
+    row.push(-2.0);
+    var rv: Vec<f64> = Vec::new();
+    rv.push(0.25);
+    rv.push(8.0);
+    kvp_write(&mut small, &sq, 0, 3, &row, &rv);
+    val ex: MlTol = mlo_tol_exact();
+    mlo_check_bits(&mut r, "read/k", kvp_read_k(&small, &sq, 0, 3).get(1), p_f64_to_bits(-2.0), &ex);
+    mlo_check_bits(&mut r, "read/v", kvp_read_v(&small, &sq, 0, 3).get(0), p_f64_to_bits(0.25), &ex);
+    return mlo_finish(&r);
+}

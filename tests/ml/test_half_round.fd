@@ -1,0 +1,90 @@
+// AI7, rounding to f16 and bf16: random f32 patterns and random f64 values
+// (in and around each format's range; nn_init.fd's keyed stream makes the
+// same inputs gen_half.py made) rounded to nearest even equal NumPy's
+// float16 and ml_dtypes' bfloat16 (hashes), and spot cases one by one:
+// ties, overflow, subnormals, NaN (tests/ml/oracle/half_round.json).
+use ml_oracle;
+use json;
+use half;
+use nn_init;
+use tensor;
+
+@wrapping
+fn fnv(h: i64, w: i64) -> i64 {
+    return (h ^ w) * 1099511628211;
+}
+
+// a random f64: the sign and mantissa of w, the exponent e_lo + (w >> 52 & mask)
+fn r64(w: i64, e_lo: i64, mask: i64) -> f64 {
+    val e: i64 = e_lo + ((w >> 52) & mask);
+    val b: i64 = (w & (1 << 63)) | (e << 52) | (w & 4503599627370495);
+    return p_f64_from_bits(b);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("half_round");
+    val d: JsonDoc = mlo_open(&mut r, "half_round");
+    val root: i64 = jd_root(&d);
+    val seed: i64 = mlo_int_of(&d, jd_get(&d, root, "seed"));
+    val n32: i64 = mlo_int_of(&d, jd_get(&d, root, "n32"));
+    val n64: i64 = mlo_int_of(&d, jd_get(&d, root, "n64"));
+    val k1: i64 = stream_key(seed, 1);
+    var h16: i64 = -3750763034362895579;
+    var hbf: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < n32 {
+        val w: i64 = stream_draw(k1, i, 0) & 0xFFFFFFFF;
+        h16 = fnv(h16, f16_from_f32_bits(w));
+        hbf = fnv(hbf, bf16_from_f32_bits(w));
+        i = i + 1;
+    }
+    mlo_check_str(&mut r, "f32_to_f16/hash", mlo_bits_to_hex(h16), mlo_str_of(&d, jd_get(&d, root, "hash_f32_f16")));
+    mlo_check_str(&mut r, "f32_to_bf16/hash", mlo_bits_to_hex(hbf), mlo_str_of(&d, jd_get(&d, root, "hash_f32_bf16")));
+    val k2: i64 = stream_key(seed, 2);
+    val k3: i64 = stream_key(seed, 3);
+    var g16: i64 = -3750763034362895579;
+    var gbf: i64 = -3750763034362895579;
+    i = 0;
+    while i < n64 {
+        g16 = fnv(g16, f16_from_f64(r64(stream_draw(k2, i, 0), 990, 63)));
+        gbf = fnv(gbf, bf16_from_f64(r64(stream_draw(k3, i, 0), 896, 255)));
+        i = i + 1;
+    }
+    mlo_check_str(&mut r, "f64_to_f16/hash", mlo_bits_to_hex(g16), mlo_str_of(&d, jd_get(&d, root, "hash_f64_f16")));
+    mlo_check_str(&mut r, "f64_to_bf16/hash", mlo_bits_to_hex(gbf), mlo_str_of(&d, jd_get(&d, root, "hash_f64_bf16")));
+    val cases: Vec<i64> = mlo_cases(&d);
+    i = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = mlo_id(&d, c);
+        val w16: i64 = mlo_int_of(&d, jd_get(&d, c, "f16"));
+        val wbf: i64 = mlo_int_of(&d, jd_get(&d, c, "bf16"));
+        if str_equal(mlo_str_of(&d, jd_get(&d, c, "kind")), "f32") {
+            val x: i64 = mlo_int_of(&d, jd_get(&d, c, "x"));
+            mlo_check_int(&mut r, id + "/f16", f16_from_f32_bits(x), w16);
+            mlo_check_int(&mut r, id + "/bf16", bf16_from_f32_bits(x), wbf);
+        } else {
+            val x: f64 = mlo_f64_of(&d, jd_get(&d, c, "x"));
+            mlo_check_int(&mut r, id + "/f16", f16_from_f64(x), w16);
+            mlo_check_int(&mut r, id + "/bf16", bf16_from_f64(x), wbf);
+        }
+        i = i + 1;
+    }
+    // storage: a tensor and a Vec rounded through each format
+    var sh: Vec<i64> = Vec::new();
+    sh.push(2);
+    val t: Tensor = filled(sh, 0.1);
+    var ix: Vec<i64> = Vec::new();
+    ix.push(1);
+    val ex: MlTol = mlo_tol_exact();
+    mlo_check_f64(&mut r, "tensor/f16", get(half_round_tensor(t, false), ix.clone()), f16_to_f64(0x2E66), &ex);
+    mlo_check_f64(&mut r, "tensor/bf16", get(half_round_tensor(t, true), ix), bf16_to_f64(0x3DCD), &ex);
+    var v: Vec<f64> = Vec::new();
+    v.push(65520.0);
+    v.push(-0.0);
+    mlo_check_ints(&mut r, "vec/f16_encode", f16_encode(&v), f16_encode(&f16_round_vec(&v)));
+    mlo_check_int(&mut r, "vec/f16_overflow", f16_encode(&v).get(0), 0x7C00);
+    mlo_check_int(&mut r, "vec/bf16_negzero", bf16_encode(&v).get(1), 0x8000);
+    mlo_check_f64(&mut r, "vec/bf16_decode", bf16_decode(&bf16_encode(&v)).get(0), 65536.0, &ex);
+    return mlo_finish(&r);
+}

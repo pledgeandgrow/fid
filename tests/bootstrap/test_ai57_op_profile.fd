@@ -1,0 +1,75 @@
+// AI57 (first part): the operations of a model run, profiled
+// (stdlib/op_profile.fd). A two-layer forward pass written with the
+// wrapped tensor operations runs 5 times; the profile counts each
+// operation's calls, its total and self time (a layer's own time leaves
+// out the matmul, add and relu inside it), ranks the operations by self
+// time, records the peak of live tensor bytes, and writes the timeline as
+// Chrome Trace Event JSON (one complete event per call). The times differ
+// from run to run, so only what does not is printed.
+// Expected output:
+// operations: 5, calls: 35
+// matmul 10, add 10, relu 5, softmax 5, layer 5, scale 0
+// report lists 5 operations
+// self time: within total, leaves out nested operations
+// trace: 35 events, starts {"traceEvents":[, ends ]
+// peak bytes: softmax 12160, live 12160
+use tensor;
+use op_profile;
+
+fn shape(a: i64, b: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(a);
+    s.push(b);
+    return s;
+}
+
+fn layer(x: Tensor, w: Tensor, b: Tensor) -> Tensor {
+    val k: i64 = opp_begin("layer");
+    val h: Tensor = opp_relu(opp_add(opp_matmul(x, w), b));
+    opp_end(k, tensor::size(h) * 8);
+    return h;
+}
+
+fn main() {
+    val x: Tensor = tensor::filled(shape(4, 8), 0.5);
+    val w1: Tensor = tensor::filled(shape(8, 16), 0.25);
+    val b1: Tensor = tensor::zeros(shape(4, 16));
+    val w2: Tensor = tensor::filled(shape(16, 4), 0.125);
+    val b2: Tensor = tensor::zeros(shape(4, 4));
+    opp_reset();
+    var i: i64 = 0;
+    while i < 5 {
+        val h: Tensor = layer(x, w1, b1);
+        val y: Tensor = opp_softmax(opp_add(opp_matmul(h, w2), b2));
+        i = i + 1;
+    }
+    println("operations: " + int_to_str(opp_op_count()) + ", calls: " + int_to_str(opp_event_count()));
+    println("matmul " + int_to_str(opp_calls_of("matmul")) + ", add " + int_to_str(opp_calls_of("add")) + ", relu " + int_to_str(opp_calls_of("relu")) + ", softmax " + int_to_str(opp_calls_of("softmax")) + ", layer " + int_to_str(opp_calls_of("layer")) + ", scale " + int_to_str(opp_calls_of("scale")));
+    val rep: str = opp_report(10);
+    val lines: Vec<str> = str_split(rep, "\n");
+    var n: i64 = 0;
+    var li: i64 = 1;
+    while li < lines.len() {
+        if str_len(lines.get(li)) > 0 {
+            n = n + 1;
+        }
+        li = li + 1;
+    }
+    println("report lists " + int_to_str(n) + " operations");
+    if opp_self_us("layer") <= opp_total_us("layer") && opp_self_us("matmul") == opp_total_us("matmul") {
+        println("self time: within total, leaves out nested operations");
+    } else {
+        println("self time: WRONG");
+    }
+    val tr: str = opp_chrome_trace();
+    var events: i64 = 0;
+    var p: i64 = 0;
+    while p + 8 <= str_len(tr) {
+        if str_slice(tr, p, p + 8) == "\"ph\":\"X\"" {
+            events = events + 1;
+        }
+        p = p + 1;
+    }
+    println("trace: " + int_to_str(events) + " events, starts " + str_slice(tr, 0, 16) + ", ends " + str_slice(tr, str_len(tr) - 26, str_len(tr) - 25));
+    println("peak bytes: softmax " + int_to_str(opp_peak_bytes("softmax")) + ", live " + int_to_str(opp_live_bytes()));
+}

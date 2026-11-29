@@ -1,0 +1,133 @@
+// tests/ml: tensor::reshape, transpose, clone against the oracle
+// (tests/ml/oracle/tensor_<fn>.json, written by gen_tensor.py).
+use vec;
+use tensor;
+use ml_oracle;
+
+// ─── tensor helpers (the same block in every test_tensor_*.fd) ──────────
+
+// The multi-index of flat (row-major) element i of a tensor of shape sh.
+fn unravel(i: i64, sh: Vec<i64>) -> Vec<i64> {
+    var rev: Vec<i64> = Vec::new();
+    var rest: i64 = i;
+    var k: i64 = sh.len() - 1;
+    while k >= 0 {
+        val dim: i64 = sh.get(k);
+        rev.push(rest % dim);
+        rest = rest / dim;
+        k = k - 1;
+    }
+    var idx: Vec<i64> = Vec::new();
+    var j: i64 = rev.len() - 1;
+    while j >= 0 {
+        idx.push(rev.get(j));
+        j = j - 1;
+    }
+    return idx;
+}
+
+fn same_ints(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// A tensor from an oracle node {"shape": [...], "data": [hex, ...]}:
+// zeros(shape), then every element set.
+fn mk(d: &JsonDoc, node: i64) -> Tensor {
+    val sh: Vec<i64> = mlo_int_list(d, mlo_field(d, node, "shape"));
+    val data: Vec<i64> = mlo_bits_list(d, mlo_field(d, node, "data"));
+    val t: Tensor = zeros(sh);
+    var i: i64 = 0;
+    while i < data.len() {
+        set(t, unravel(i, sh), p_f64_from_bits(data.get(i)));
+        i = i + 1;
+    }
+    return t;
+}
+
+// Checks tensor `got` against the oracle node `want`: one case for the
+// shape, then one per element (`<id>[<flat index>]`).
+fn check_t(r: &mut MlReport, d: &JsonDoc, id: str, got: Tensor, want: i64, tol: &MlTol) {
+    val ws: Vec<i64> = mlo_int_list(d, mlo_field(d, want, "shape"));
+    val gs: Vec<i64> = shape(got);
+    if !same_ints(gs, ws) {
+        mlo_bad(r, id + "/shape", mlo_ints_text(gs), mlo_ints_text(ws));
+        return;
+    }
+    mlo_ok(r);
+    val data: Vec<i64> = mlo_bits_list(d, mlo_field(d, want, "data"));
+    var i: i64 = 0;
+    while i < data.len() {
+        mlo_check_bits(r, id + "[" + int_to_str(i) + "]", get(got, unravel(i, ws)), data.get(i), tol);
+        i = i + 1;
+    }
+}
+
+// ─── the functions ──────────────────────────────────────────────────────
+
+// reshape: cases {t, shape, want}
+fn run_reshape(r: &mut MlReport) {
+    val d: JsonDoc = mlo_open(r, "tensor_reshape");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val tol: MlTol = mlo_tol(&d, c);
+        val t: Tensor = mk(&d, mlo_field(&d, c, "t"));
+        val sh: Vec<i64> = mlo_int_list(&d, mlo_field(&d, c, "shape"));
+        check_t(r, &d, mlo_id(&d, c), reshape(t, sh), mlo_field(&d, c, "want"), &tol);
+        i = i + 1;
+    }
+}
+
+// transpose: cases {t, want}
+fn run_transpose(r: &mut MlReport) {
+    val d: JsonDoc = mlo_open(r, "tensor_transpose");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val tol: MlTol = mlo_tol(&d, c);
+        val t: Tensor = mk(&d, mlo_field(&d, c, "t"));
+        check_t(r, &d, mlo_id(&d, c), transpose(t), mlo_field(&d, c, "want"), &tol);
+        i = i + 1;
+    }
+}
+
+// clone: cases {t, want}; with {index, value, want_original}: the clone
+// is set at index, and the original must stay want_original
+fn run_clone(r: &mut MlReport) {
+    val d: JsonDoc = mlo_open(r, "tensor_clone");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val tol: MlTol = mlo_tol(&d, c);
+        val t: Tensor = mk(&d, mlo_field(&d, c, "t"));
+        val cl: Tensor = clone(t);
+        val wo: i64 = mlo_field(&d, c, "want_original");
+        if wo >= 0 {
+            set(cl, mlo_int_list(&d, mlo_field(&d, c, "index")), mlo_f64_of(&d, mlo_field(&d, c, "value")));
+            check_t(r, &d, mlo_id(&d, c) + "/original", t, wo, &tol);
+        }
+        check_t(r, &d, mlo_id(&d, c), cl, mlo_field(&d, c, "want"), &tol);
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("tensor_layout");
+    run_reshape(&mut r);
+    run_transpose(&mut r);
+    run_clone(&mut r);
+    return mlo_finish(&r);
+}

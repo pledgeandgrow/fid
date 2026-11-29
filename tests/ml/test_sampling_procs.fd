@@ -1,0 +1,121 @@
+// AI39: the logits processors (temperature, top-k, top-p, min-p, the
+// repetition penalty, the frequency and presence penalties, logit bias, and
+// the chain of them sampling_process applies) equal Hugging Face's on fixed
+// logits, bit for bit (tests/ml/oracle/sampling_procs.json); stop strings
+// as Python's str.find (sampling_stop.json).
+use ml_oracle;
+use json;
+use sampling;
+
+fn f64s(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn b2i(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn fget(d: &JsonDoc, c: i64, key: str) -> f64 {
+    return mlo_f64_of(d, jd_get(d, c, key));
+}
+
+fn check_vec(r: &mut MlReport, id: str, got: &Vec<f64>, d: &JsonDoc, c: i64, key: str) {
+    val want: Vec<i64> = mlo_bits_list(d, jd_get(d, c, key));
+    mlo_check_int(r, id + "/len", got.len(), want.len());
+    val t: MlTol = mlo_tol_exact();
+    var i: i64 = 0;
+    while i < want.len() && i < got.len() {
+        mlo_check_bits(r, id + "[" + int_to_str(i) + "]", got.get(i), want.get(i), &t);
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("sampling_procs");
+    val d: JsonDoc = mlo_open(&mut r, "sampling_procs");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val x: Vec<f64> = f64s(&d, jd_get(&d, c, "logits"));
+        val hist: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "history"));
+        val temp: f64 = fget(&d, c, "temperature");
+        val k: i64 = mlo_int_of(&d, jd_get(&d, c, "top_k"));
+        val p: f64 = fget(&d, c, "top_p");
+        val mp: f64 = fget(&d, c, "min_p");
+        val keep: i64 = mlo_int_of(&d, jd_get(&d, c, "min_keep"));
+        val rep: f64 = fget(&d, c, "repetition_penalty");
+        val fr: f64 = fget(&d, c, "frequency");
+        val pr: f64 = fget(&d, c, "presence");
+        val bids: Vec<i64> = mlo_int_list(&d, jd_get(&d, c, "bias_ids"));
+        val bias: Vec<f64> = f64s(&d, jd_get(&d, c, "bias"));
+        check_vec(&mut r, id + "/temperature", &sampling_temperature(&x, temp), &d, c, "want_temperature");
+        check_vec(&mut r, id + "/top_k", &sampling_top_k(&x, k, keep), &d, c, "want_top_k");
+        check_vec(&mut r, id + "/top_p", &sampling_top_p(&x, p, keep), &d, c, "want_top_p");
+        check_vec(&mut r, id + "/min_p", &sampling_min_p(&x, mp, keep), &d, c, "want_min_p");
+        check_vec(&mut r, id + "/repetition", &sampling_repetition_penalty(&x, &hist, rep), &d, c, "want_repetition");
+        check_vec(&mut r, id + "/freq_presence", &sampling_frequency_presence(&x, &hist, fr, pr), &d, c, "want_freq_presence");
+        check_vec(&mut r, id + "/bias", &sampling_logit_bias(&x, &bids, &bias), &d, c, "want_bias");
+        var cfg: SamplingConfig = sampling_config_default();
+        cfg.temperature = temp;
+        cfg.top_k = k;
+        cfg.top_p = p;
+        cfg.min_p = mp;
+        cfg.min_tokens_to_keep = keep;
+        cfg.repetition_penalty = rep;
+        cfg.frequency_penalty = fr;
+        cfg.presence_penalty = pr;
+        cfg.bias_ids = bids;
+        cfg.bias = bias;
+        check_vec(&mut r, id + "/chain", &sampling_process(&cfg, &x, &hist), &d, c, "want_chain");
+        ci = ci + 1;
+    }
+    val s: JsonDoc = mlo_open(&mut r, "sampling_stop");
+    val sc: Vec<i64> = mlo_cases(&s);
+    var i: i64 = 0;
+    while i < sc.len() {
+        val c: i64 = sc.get(i);
+        val id: str = mlo_id(&s, c);
+        val text: str = mlo_str_of(&s, jd_get(&s, c, "text"));
+        val kids: Vec<i64> = jd_children(&s, jd_get(&s, c, "stops"));
+        var stops: Vec<str> = Vec::new();
+        var j: i64 = 0;
+        while j < kids.len() {
+            stops.push(mlo_str_of(&s, kids.get(j)));
+            j = j + 1;
+        }
+        val f: Vec<i64> = sampling_find_stop(text, &stops);
+        mlo_check_int(&mut r, id + "/pos", f.get(0), mlo_int_of(&s, jd_get(&s, c, "want_pos")));
+        mlo_check_int(&mut r, id + "/which", f.get(1), mlo_int_of(&s, jd_get(&s, c, "want_which")));
+        mlo_check_str(&mut r, id + "/cut", sampling_cut_at_stop(text, &stops), mlo_str_of(&s, jd_get(&s, c, "want_cut")));
+        i = i + 1;
+    }
+    // stop tokens and greedy decoding
+    var stop_ids: Vec<i64> = Vec::new();
+    stop_ids.push(2);
+    stop_ids.push(7);
+    mlo_check_int(&mut r, "stop_token/7", b2i(sampling_is_stop_token(7, &stop_ids)), 1);
+    mlo_check_int(&mut r, "stop_token/3", b2i(sampling_is_stop_token(3, &stop_ids)), 0);
+    var g: Vec<f64> = Vec::new();
+    g.push(0.5);
+    g.push(2.0);
+    g.push(2.0);
+    g.push(-1.0);
+    var cfg0: SamplingConfig = sampling_config_default();
+    cfg0.temperature = 0.0;
+    var smp: Sampler = sampler_new(cfg0, 1);
+    val none: Vec<i64> = Vec::new();
+    mlo_check_int(&mut r, "greedy/first_of_ties", sampler_next(&mut smp, &g, &none), 1);
+    return mlo_finish(&r);
+}

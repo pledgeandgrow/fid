@@ -1,0 +1,150 @@
+// AI26: arrays NumPy writes, read and written back bit for bit. Each array of
+// tests/ml/oracle/npy.json (np.save in format 1.0, write_array in 2.0 and
+// 3.0, np.savez stored and np.savez_compressed deflated; every dtype npy.fd
+// reads, both byte orders, C and Fortran order, 0-d, empty) is read by
+// npy_parse or npz_get, and its version, descr, fortran_order, shape,
+// NumPy's strides and every element's bits in C order are checked; f2 and
+// bf16 (V2) arrays reach f32 through npy_to_f32 / npy_bf16_to_f32; then
+// npy_encode gives back the file (or the .npz member) byte for byte.
+// A Fortran-ordered array is read as a strided view over the stored bytes
+// (NumPy's strides, data unchanged); npy_c_order copies it into C order and
+// npy_transpose gives the C-ordered transpose over the same bytes.
+use ml_oracle;
+use npy;
+use zip;
+use fs;
+use json;
+use string;
+
+fn idx(id: str, i: i64) -> str {
+    return id + "[" + int_to_str(i) + "]";
+}
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}
+
+fn same(a: &Vec<i64>, a0: i64, b: &Vec<i64>, b0: i64, n: i64) -> bool {
+    if a0 + n > a.len() || b0 + n > b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < n {
+        if (a.get(a0 + i) & 255) != (b.get(b0 + i) & 255) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn check_bytes(r: &mut MlReport, id: str, got: &Vec<i64>, want: &Vec<i64>) {
+    if got.len() == want.len() && same(got, 0, want, 0, got.len()) {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, int_to_str(got.len()) + " bytes", int_to_str(want.len()) + " bytes, the same");
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("npy");
+    val d: JsonDoc = mlo_load("npy");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var zfile: str = "";
+    var z: Npz = npz_open(Vec::new());
+    var c: i64 = 0;
+    while c < cases.len() {
+        val cn: i64 = cases.get(c);
+        val id: str = mlo_id(&d, cn);
+        val file: str = jd_str(&d, jd_get(&d, cn, "file"));
+        val mn: i64 = jd_get(&d, cn, "member");
+        var raw: Vec<i64> = Vec::new();
+        var a: NpyArray = npy_parse(Vec::new());
+        if jd_kind(&d, mn) == JSON_STRING {
+            if !str_equal(zfile, file) {
+                z = npz_load(file);
+                zfile = file;
+                mlo_check_str(&mut r, id + "/npz", z.err, "");
+            }
+            val member: str = jd_str(&d, mn);
+            a = npz_get(&z, member);
+            raw = npz_member(&z, member);
+        } else {
+            raw = fs_read_bytes(file);
+            a = npy_parse(raw);
+        }
+        mlo_check_str(&mut r, id + "/err", a.err, "");
+        val ver: Vec<i64> = mlo_int_list(&d, jd_get(&d, cn, "version"));
+        mlo_check_int(&mut r, id + "/version", a.major, ver.get(0));
+        mlo_check_str(&mut r, id + "/descr", a.descr, jd_str(&d, jd_get(&d, cn, "descr")));
+        val fortran: bool = jd_bool(&d, jd_get(&d, cn, "fortran"), false);
+        mlo_check_int(&mut r, id + "/fortran", b2i(a.fortran), b2i(fortran));
+        mlo_check_ints(&mut r, id + "/shape", a.shape, mlo_int_list(&d, jd_get(&d, cn, "shape")));
+        mlo_check_ints(&mut r, id + "/strides", a.strides, mlo_int_list(&d, jd_get(&d, cn, "strides")));
+        val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, cn, "bits"));
+        mlo_check_int(&mut r, id + "/count", npy_count(&a), want.len());
+        val ok: bool = a.ok && npy_count(&a) == want.len();
+        var i: i64 = 0;
+        while ok && i < want.len() {
+            mlo_check_int(&mut r, idx(id, i), npy_bits(&a, i), want.get(i));
+            i = i + 1;
+        }
+        val imn: i64 = jd_get(&d, cn, "bits_im");
+        if imn >= 0 {
+            val wi: Vec<i64> = mlo_bits_list(&d, imn);
+            i = 0;
+            while ok && i < wi.len() {
+                mlo_check_int(&mut r, idx(id + "/im", i), npy_bits_part(&a, i, 1), wi.get(i));
+                i = i + 1;
+            }
+        }
+        val fn32: i64 = jd_get(&d, cn, "f32_bits");
+        if fn32 >= 0 {
+            val w32: Vec<i64> = mlo_bits_list(&d, fn32);
+            var got: Vec<i64> = Vec::new();
+            if a.kind == 86 {
+                got = npy_bf16_to_f32(&a);
+            } else {
+                got = npy_to_f32(&a);
+            }
+            mlo_check_int(&mut r, id + "/f32/count", got.len(), w32.len());
+            i = 0;
+            while i < w32.len() && i < got.len() {
+                mlo_check_int(&mut r, idx(id + "/f32", i), got.get(i), w32.get(i));
+                i = i + 1;
+            }
+        }
+        // written back: the same file, byte for byte
+        check_bytes(&mut r, id + "/encode_equals_numpy", &npy_encode(&a, a.major), &raw);
+        if a.fortran {
+            // a strided view: the stored bytes unchanged
+            val dstart: i64 = raw.len() - a.data.len();
+            if same(&a.data, 0, &raw, dstart, a.data.len()) {
+                mlo_ok(&mut r);
+            } else {
+                mlo_bad(&mut r, id + "/view_data_unchanged", "reordered", "the stored bytes");
+            }
+            val cc: NpyArray = npy_c_order(&a);
+            mlo_check_int(&mut r, id + "/c_order/fortran", b2i(cc.fortran), 0);
+            i = 0;
+            while i < want.len() {
+                mlo_check_int(&mut r, idx(id + "/c_order", i), npy_bits(&cc, i), want.get(i));
+                i = i + 1;
+            }
+            // the transpose of a Fortran array is C-ordered over the same bytes
+            val tt: NpyArray = npy_transpose(&a);
+            mlo_check_int(&mut r, id + "/transpose/fortran", b2i(tt.fortran), 0);
+            val tb: Vec<i64> = npy_encode(&tt, 1);
+            if same(&tb, tb.len() - a.data.len(), &a.data, 0, a.data.len()) {
+                mlo_ok(&mut r);
+            } else {
+                mlo_bad(&mut r, id + "/transpose/data", "other bytes", "the stored bytes");
+            }
+        }
+        c = c + 1;
+    }
+    return mlo_finish(&r);
+}

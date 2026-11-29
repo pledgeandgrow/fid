@@ -1,0 +1,329 @@
+// AI78: modules with state (stdlib/nn_module.fd) against torch (float64)
+// within 1e-5: tests/ml/oracle/nn_module.json (gen_nn_module.py).
+//
+// Two networks written with the `model` declaration (and one `layer`):
+//   Mlp:    fc1 Linear(4, 8), act ReLU, gain (a `layer`: x * 1/2),
+//           fc2 Linear(8, 3); Adam, lr 0.02;
+//   SeqNet: layers = Sequential(Linear(4, 6), BatchNorm1d(6), ReLU,
+//           Linear(6, 3)); SGD, momentum 0.9, lr 0.1.
+// For each: the state dict's names, kinds and shapes and the parameters'
+// names are torch's (fc1.weight, layers.1.running_mean, ...); torch's
+// initial state dict loads (strict); 12 training steps of cross-entropy
+// give torch's loss at every step; the state dict after training
+// (parameters, running statistics, num_batches_tracked) and the output in
+// eval mode are torch's. Then nn_load_state_dict refuses a missing key, an
+// unexpected key and a size mismatch with torch's messages.
+use ml_oracle;
+use json;
+use nn_module;
+use nn_layers;
+use losses;
+use optim;
+use nn_check;
+use nn_check_attn;
+
+// ─── The networks ───
+
+layer Gain {
+    num: i64,
+    den: i64,
+    fn forward(self: &mut Gain, x: &NdVec) -> NdVec {
+        val f: f64 = (self.num as f64) / (self.den as f64);
+        var y: Vec<f64> = Vec::new();
+        var i: i64 = 0;
+        while i < x.data.len() {
+            y.push(x.data.get(i) * f);
+            i = i + 1;
+        }
+        return NdVec { shape: x.shape.clone(), data: y };
+    }
+}
+
+impl Gain {
+    pub fn backward(self: &mut Gain, gy: &NdVec) -> NdVec {
+        return self.forward(gy);
+    }
+}
+
+impl Module for Gain {
+    pub fn visit(self: &Gain, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut Gain, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut Gain, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut Gain) {
+    }
+}
+
+model Mlp {
+    fc1: Linear(4, 8),
+    act: ReLU,
+    gain: Gain(1, 2),
+    fc2: Linear(8, 3),
+    fn forward(self: &mut Mlp, x: &NdVec) -> NdVec {
+        val h: NdVec = self.fc1.forward(x);
+        val a: NdVec = self.act.forward(&h);
+        val s: NdVec = self.gain.forward(&a);
+        return self.fc2.forward(&s);
+    }
+}
+
+impl Mlp {
+    pub fn backward(self: &mut Mlp, gy: &NdVec) -> NdVec {
+        val g1: NdVec = self.fc2.backward(gy);
+        val g2: NdVec = self.gain.backward(&g1);
+        val g3: NdVec = self.act.backward(&g2);
+        return self.fc1.backward(&g3);
+    }
+}
+
+impl Module for Mlp {
+    pub fn visit(self: &Mlp, prefix: str, sd: &mut StateDict) {
+        self.fc1.visit(prefix + "fc1.", sd);
+        self.act.visit(prefix + "act.", sd);
+        self.gain.visit(prefix + "gain.", sd);
+        self.fc2.visit(prefix + "fc2.", sd);
+    }
+    pub fn load(self: &mut Mlp, prefix: str, sd: &StateDict) {
+        self.fc1.load(prefix + "fc1.", sd);
+        self.act.load(prefix + "act.", sd);
+        self.gain.load(prefix + "gain.", sd);
+        self.fc2.load(prefix + "fc2.", sd);
+    }
+    pub fn set_training(self: &mut Mlp, flag: bool) {
+        self.fc1.set_training(flag);
+        self.act.set_training(flag);
+        self.gain.set_training(flag);
+        self.fc2.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut Mlp) {
+        self.fc1.zero_grad();
+        self.act.zero_grad();
+        self.gain.zero_grad();
+        self.fc2.zero_grad();
+    }
+}
+
+model SeqNet {
+    layers: Sequential,
+    fn forward(self: &mut SeqNet, x: &NdVec) -> NdVec {
+        return self.layers.forward(x);
+    }
+}
+
+impl SeqNet {
+    pub fn backward(self: &mut SeqNet, gy: &NdVec) -> NdVec {
+        return self.layers.backward(gy);
+    }
+}
+
+impl Module for SeqNet {
+    pub fn visit(self: &SeqNet, prefix: str, sd: &mut StateDict) {
+        self.layers.visit(prefix + "layers.", sd);
+    }
+    pub fn load(self: &mut SeqNet, prefix: str, sd: &StateDict) {
+        self.layers.load(prefix + "layers.", sd);
+    }
+    pub fn set_training(self: &mut SeqNet, flag: bool) {
+        self.layers.set_training(flag);
+    }
+    pub fn zero_grad(self: &mut SeqNet) {
+        self.layers.zero_grad();
+    }
+}
+
+fn seqnet() -> SeqNet {
+    var m: SeqNet = SeqNet_new();
+    m.layers.add(Layer::Lin(Linear_new(4, 6)));
+    m.layers.add(Layer::Bn1(BatchNorm1d_new(6)));
+    m.layers.add(Layer::Act(Activation_new(ACT_RELU)));
+    m.layers.add(Layer::Lin(Linear_new(6, 3)));
+    return m;
+}
+
+// ─── Checks ───
+
+fn check_str_list(r: &mut MlReport, id: str, got: &Vec<str>, d: &JsonDoc, node: i64) {
+    val kids: Vec<i64> = jd_children(d, node);
+    mlo_check_int(r, id + "/count", got.len(), kids.len());
+    var i: i64 = 0;
+    while i < got.len() && i < kids.len() {
+        mlo_check_str(r, id + "[" + int_to_str(i) + "]", got.get(i), mlo_str_of(d, kids.get(i)));
+        i = i + 1;
+    }
+}
+
+fn check_state_values(r: &mut MlReport, st: &mut NcStat, id: str, got: &StateDict, want: &StateDict, t: &MlTol) {
+    var i: i64 = 0;
+    while i < sd_len(want) {
+        val j: i64 = sd_find(got, want.names.get(i));
+        if j < 0 {
+            mlo_bad(r, id + "/" + want.names.get(i), "missing", "present");
+        } else {
+            nc_check_vec(r, st, "train_state", id + "/" + want.names.get(i), &sd_data(got, j), &sd_data(want, i), t);
+        }
+        i = i + 1;
+    }
+}
+
+fn make_opt(d: &JsonDoc, c: i64, n: i64) -> Optimizer {
+    val lr: f64 = nc_float(d, c, "lr", 0.01);
+    var opt: Optimizer = sgd(lr, 0.9, 0.0, 0.0, false);
+    if mlo_str_of(d, jd_get(d, c, "opt")) == "adam" {
+        opt = adam(lr, 0.9, 0.999, 0.00000001, 0.0);
+    }
+    optim_add_group(&mut opt, 0, n);
+    return opt;
+}
+
+fn ce(out: &NdVec, y: &Vec<i64>) -> f64 {
+    val none: Vec<f64> = Vec::new();
+    return loss_scalar(loss_sparse_cross_entropy(out.data.clone(), out.shape.clone(), y.clone(), none, -100, LOSS_MEAN));
+}
+
+fn ce_grad(out: &NdVec, y: &Vec<i64>) -> NdVec {
+    val none: Vec<f64> = Vec::new();
+    val g: Vec<f64> = loss_sparse_cross_entropy_backward(out.data.clone(), out.shape.clone(), y.clone(), none, -100, LOSS_MEAN, loss_one());
+    return NdVec { shape: out.shape.clone(), data: g };
+}
+
+fn load_init<M: Module>(r: &mut MlReport, id: str, m: &mut M, d: &JsonDoc, c: i64) {
+    val want: StateDict = nc_state(d, jd_get(d, c, "init"));
+    val own: StateDict = nn_state_dict(m);
+    nc_check_names(r, id + "/names", &own, &want);
+    check_str_list(r, id + "/param_names", &nn_named_parameters(m), d, jd_get(d, c, "param_names"));
+    check_str_list(r, id + "/keys", &sd_keys(&own), d, jd_get(d, c, "names"));
+    match nn_load_state_dict(m, &want, true) {
+        Result::Ok(n) => {
+            mlo_check_int(r, id + "/loaded", n, sd_len(&want));
+        }
+        Result::Err(e) => {
+            mlo_bad(r, id + "/load", e, "ok");
+        }
+    }
+}
+
+fn train_mlp(r: &mut MlReport, st: &mut NcStat, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val t: MlTol = mlo_tol(d, c);
+    nn_manual_seed(1);
+    var m: Mlp = Mlp_new();
+    load_init(r, id, &mut m, d, c);
+    nn_train(&mut m);
+    var opt: Optimizer = make_opt(d, c, nn_num_parameters(&m));
+    val x: NdVec = nc_field_nd(d, c, "x");
+    val y: Vec<i64> = mlo_int_list(d, jd_get(d, c, "y"));
+    val want_losses: Vec<f64> = nc_f64s(d, jd_get(d, c, "losses"));
+    var step: i64 = 0;
+    while step < nc_int(d, c, "steps", 0) {
+        nn_zero_grad(&mut m);
+        val out: NdVec = m.forward(&x);
+        val loss: f64 = ce(&out, &y);
+        nc_check_vec(r, st, "train_loss", id + "/loss" + int_to_str(step), &vec_of1(loss), &vec_of1(want_losses.get(step)), &t);
+        val g: NdVec = ce_grad(&out, &y);
+        m.backward(&g);
+        var p: Vec<f64> = nn_parameters(&m);
+        val gr: Vec<f64> = nn_grads(&m);
+        optim_step(&mut opt, &mut p, &gr);
+        nn_set_parameters(&mut m, &p);
+        step = step + 1;
+    }
+    val fin: StateDict = nc_state(d, jd_get(d, c, "final"));
+    val got: StateDict = nn_state_dict(&m);
+    check_state_values(r, st, id + "/final", &got, &fin, &t);
+    nn_eval(&mut m);
+    val ev: NdVec = m.forward(&x);
+    nc_check_nd(r, st, "train_eval", id + "/eval_out", &ev, &nc_field_nd(d, c, "eval_out"), &t);
+}
+
+fn train_seqnet(r: &mut MlReport, st: &mut NcStat, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val t: MlTol = mlo_tol(d, c);
+    nn_manual_seed(2);
+    var m: SeqNet = seqnet();
+    load_init(r, id, &mut m, d, c);
+    nn_train(&mut m);
+    var opt: Optimizer = make_opt(d, c, nn_num_parameters(&m));
+    val x: NdVec = nc_field_nd(d, c, "x");
+    val y: Vec<i64> = mlo_int_list(d, jd_get(d, c, "y"));
+    val want_losses: Vec<f64> = nc_f64s(d, jd_get(d, c, "losses"));
+    var step: i64 = 0;
+    while step < nc_int(d, c, "steps", 0) {
+        nn_zero_grad(&mut m);
+        val out: NdVec = m.forward(&x);
+        val loss: f64 = ce(&out, &y);
+        nc_check_vec(r, st, "train_loss", id + "/loss" + int_to_str(step), &vec_of1(loss), &vec_of1(want_losses.get(step)), &t);
+        val g: NdVec = ce_grad(&out, &y);
+        m.backward(&g);
+        var p: Vec<f64> = nn_parameters(&m);
+        val gr: Vec<f64> = nn_grads(&m);
+        optim_step(&mut opt, &mut p, &gr);
+        nn_set_parameters(&mut m, &p);
+        step = step + 1;
+    }
+    val fin: StateDict = nc_state(d, jd_get(d, c, "final"));
+    val got: StateDict = nn_state_dict(&m);
+    check_state_values(r, st, id + "/final", &got, &fin, &t);
+    nn_eval(&mut m);
+    val ev: NdVec = m.forward(&x);
+    nc_check_nd(r, st, "train_eval", id + "/eval_out", &ev, &nc_field_nd(d, c, "eval_out"), &t);
+}
+
+fn vec_of1(x: f64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    v.push(x);
+    return v;
+}
+
+fn load_error(r: &mut MlReport, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    var m: Mlp = Mlp_new();
+    val sd: StateDict = nc_state(d, jd_get(d, c, "state"));
+    val before: Vec<f64> = nn_parameters(&m);
+    match nn_load_state_dict(&mut m, &sd, true) {
+        Result::Ok(n) => {
+            mlo_bad(r, id + "/message", "loaded " + int_to_str(n), mlo_str_of(d, jd_get(d, c, "message")));
+        }
+        Result::Err(e) => {
+            mlo_check_str(r, id + "/message", e, mlo_str_of(d, jd_get(d, c, "message")));
+        }
+    }
+    // nothing was loaded
+    val after: Vec<f64> = nn_parameters(&m);
+    var same: bool = before.len() == after.len();
+    var i: i64 = 0;
+    while same && i < before.len() {
+        if before.get(i) != after.get(i) {
+            same = false;
+        }
+        i = i + 1;
+    }
+    if same {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id + "/unchanged", "changed", "unchanged");
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_module");
+    val d: JsonDoc = mlo_open(&mut r, "nn_module");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var st: NcStat = nc_stat();
+    var k: i64 = 0;
+    while k < cases.len() {
+        val c: i64 = cases.get(k);
+        val which: str = mlo_str_of(&d, jd_get(&d, c, "model"));
+        if which == "mlp" {
+            train_mlp(&mut r, &mut st, &d, c);
+        } else if which == "seqnet" {
+            train_seqnet(&mut r, &mut st, &d, c);
+        } else {
+            load_error(&mut r, &d, c);
+        }
+        k = k + 1;
+    }
+    nc_report(&st);
+    return mlo_finish(&r);
+}

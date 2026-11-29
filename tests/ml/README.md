@@ -1,0 +1,196 @@
+# tests/ml — numbers checked against an oracle (aiml-roadmap AI1)
+
+Every number an ML function of the standard library computes is checked
+against reference values that Python computes (NumPy, PyTorch, mpmath,
+exact rational arithmetic), kept in the tree in `tests/ml/oracle/`.
+Running the tests never needs Python; regenerating the oracle does.
+
+```bash
+bash tests/ml/check.sh                      # every test_*.fd on run, ccompile, emit
+BACKENDS=run bash tests/ml/check.sh         # one backend (comma or space list)
+FID=/path/to/fid.exe bash tests/ml/check.sh # the compiler (default: release/fid.exe, else fid)
+bash tests/ml/check.sh tensor_elementwise tensor_softmax   # only these tests
+python tests/ml/oracle/gen.py               # regenerate every oracle file (runs gen_*.py)
+```
+
+## Files
+
+| File | What |
+|---|---|
+| `test_<name>.fd` | A self-checking program (below). check.sh runs every `test_*.fd` in this folder. |
+| `oracle/gen_<name>.py` | Writes its oracle file(s) `oracle/<name>*.json`. Deterministic: fixed seeds, no time or machine dependence. |
+| `oracle/<name>.json` | The oracle: inputs, wanted outputs, tolerance. |
+| `oracle/gen.py` | Runs every `oracle/gen_*.py` (`python tests/ml/oracle/gen.py [name ...]`). |
+| `check.sh` | The runner. |
+| `xfail.txt` | Expected failures, one per test and backend, each with its reason. |
+| `stdlib/ml_oracle.fd` | The Fides helpers every test uses: hex floats, reading an oracle, tolerances, the report lines (API below). |
+
+## A test
+
+`tests/ml/test_<name>.fd` reads its oracle file `tests/ml/oracle/<name>.json`
+(a path relative to the repository root: check.sh runs every backend from
+there). A test that covers several functions may read one oracle file per
+function instead (`test_tensor_elementwise.fd` reads `tensor_add.json`,
+`tensor_sub.json`, ...); each function then has its own cases and its own
+file. The test computes every case, compares it within the oracle's
+tolerance, and prints:
+
+- one line per failing case: `MISMATCH <case> got <x> want <y>`
+  (`ml_oracle.fd` writes a float as its decimal text and its 16 hex digits:
+  `got 0.5 [3fe0000000000000] want 0.25 [3fd0000000000000]`);
+- other lines as it likes (they are ignored), except that
+- the LAST line is exactly one of `PASS <name> <n> cases` (and `main`
+  returns 0) or `FAIL <name> <k> of <n>` (and `main` returns 1), where
+  `<name>` is the file name without `test_` and `.fd`.
+
+A test passes on a backend when it builds, exits 0 and its last line is
+`PASS <name> ...`. Anything else (a build error, a crash, a timeout, a
+missing PASS line) fails.
+
+## The oracle file
+
+```json
+{
+  "name": "tensor_add",
+  "function": "tensor::add",
+  "reference": "numpy 2.4.0 float64 a + b",
+  "generator": "tests/ml/oracle/gen_tensor.py",
+  "tolerance": {"kind": "exact"},
+  "cases": [
+    {"id": "add/2x3_normal",
+     "a": {"shape": [2, 3], "data": ["3ff0000000000000", "..."]},
+     "b": {"shape": [2, 3], "data": ["..."]},
+     "want": {"shape": [2, 3], "data": ["..."]}}
+  ]
+}
+```
+
+- **Floats are strings of 16 lowercase hex digits**, the IEEE-754 binary64
+  bits (`"3ff0000000000000"` is 1.0, `"8000000000000000"` is -0.0,
+  `"7ff8000000000000"` a NaN). An f32 value is written as the bits of its
+  exact f64 widening. Nothing depends on decimal parsing or printing.
+  Python: `struct.pack('>d', x).hex()`; Fides: `mlo_f64_to_hex(x)`,
+  `mlo_hex_to_f64(h)`.
+- Integers, booleans and strings are plain JSON; a shape or an index is an
+  array of ints.
+- A tensor is `{"shape": [...], "data": [hex, ...]}`, data in row-major
+  (C) order.
+- Field names inside a case are the function's own (each test knows its
+  function's arguments); `id` is unique in the file and is what MISMATCH
+  prints, with `[i]` added for element i of a tensor.
+- **The tolerance** is stated per function at the top level and may be
+  overridden in a case (`"tolerance"` inside the case):
+  - `{"kind": "exact"}`: the bits are equal, except that any NaN matches
+    any NaN. +0.0 and -0.0 differ. For results where IEEE arithmetic is
+    exact or correctly rounded (add, sub, mul, scale, reshape, copies,
+    max/min).
+  - `{"kind": "close", "rel": hex, "abs": hex, "note": "rel 1e-12, abs 1e-300"}`:
+    `|got - want| <= max(abs, rel * |want|)`; a NaN matches only a NaN, an
+    infinity only the same infinity. For results that depend on the order
+    of a sum or on libm (matmul, dot, sum, mean, sigmoid, softmax).
+    `note` is for people; the hex values decide.
+- The wanted values are the mathematically exact result rounded once to
+  binary64 wherever the generator can compute it (Python `fractions` for
+  sums and products, mpmath at 60 digits for exp), and the generator
+  asserts that NumPy (or PyTorch) agrees within the stated tolerance. So a
+  "close" tolerance is a bound on Fides's error, not on NumPy's.
+- Keep each file under about 1 MB. A larger sampling run belongs in a
+  separate script that check.sh does not run.
+
+## xfail.txt
+
+```
+# <test> <backend> <reason ...>
+tensor_softmax ccompile softmax over all elements, not the last axis (aiml-roadmap table); until AI10
+```
+
+- `<test>` is the name without `test_` (`test_` is accepted too);
+  `<backend>` is `run`, `ccompile`, `emit` or `*` for all three.
+- A listed failure prints `XFAIL` and does not fail the run. A listed test
+  that passes prints `XPASS` and fails the run: remove its line.
+- The reason says what is wrong and which goal removes it.
+
+## check.sh
+
+- Environment: `FID` (the compiler; default `release/fid.exe`, else `fid`
+  on PATH), `BACKENDS` (default `run,ccompile,emit`), `JOBS` (default 1;
+  builds share a memory-tight machine), `TIMEOUT` (seconds per program run,
+  default 600), `OUT` (build folder, default `$TMPDIR/fid-ml-check`, never
+  in the tree), `CC` for ccompile (default `zig cc` when zig is on PATH).
+  `FID_HOME` is set to the repository so the tree's stdlib is used.
+  `ML_ORACLE_DIR=<dir>` makes every test read its oracle files from `<dir>`
+  instead of `tests/ml/oracle` (a native path: `cygpath -m` on Windows).
+  That is how to see the check catch a wrong number without touching the
+  tree: copy the oracle, change one value, run check.sh on the copy.
+- Prints one line per test per backend
+  (`PASS|FAIL|XFAIL|XPASS <backend> <name> <detail>`), the MISMATCH lines
+  of a failure (the first 10), and a summary; exits 0 only when every test
+  passes or fails as xfail.txt lists.
+
+## stdlib/ml_oracle.fd
+
+`use ml_oracle;` (it uses `json`, `fs` and `string`).
+
+| Function | What |
+|---|---|
+| `mlo_hex_to_bits(h: str) -> i64` | 16 hex digits to the 64-bit pattern |
+| `mlo_bits_to_hex(b: i64) -> str` | the pattern to 16 lowercase hex digits |
+| `mlo_hex_to_f64(h: str) -> f64` | 16 hex digits to the f64 |
+| `mlo_f64_to_hex(x: f64) -> str` | an f64 to its 16 hex digits |
+| `mlo_load(name: str) -> JsonDoc` | reads and indexes `tests/ml/oracle/<name>.json`; prints `ORACLE MISSING <path>` (and `!d.ok`) when it cannot |
+| `mlo_open(r: &mut MlReport, name: str) -> JsonDoc` | `mlo_load`, and one failing case `<name>/oracle` when the file is missing, invalid or has no case (use it: a test reading several files cannot then pass with one gone) |
+| `mlo_path(name: str) -> str` | `tests/ml/oracle/<name>.json`, or `$ML_ORACLE_DIR/<name>.json` when that is set |
+| `mlo_bits_of(d: &JsonDoc, node: i64) -> i64` | a hex string node as its bits (read in place, no copy) |
+| `mlo_bits_is_nan(b: i64)`, `mlo_bits_is_inf(b: i64)` | classify bits |
+| `mlo_show(x: f64) -> str`, `mlo_ints_text(v: Vec<i64>) -> str` | `0.5 [3fe0000000000000]`, `[2, 3]` |
+| `mlo_cases(d: &JsonDoc) -> Vec<i64>` | the nodes of the `cases` array |
+| `mlo_field(d: &JsonDoc, node: i64, key: str) -> i64` | a field's node (-1 when missing) |
+| `mlo_id(d: &JsonDoc, case: i64) -> str` | a case's `id` |
+| `mlo_f64_of(d: &JsonDoc, node: i64) -> f64` | a hex string node as an f64 |
+| `mlo_bits_list(d: &JsonDoc, node: i64) -> Vec<i64>` | an array of hex strings as bit patterns |
+| `mlo_int_list(d: &JsonDoc, node: i64) -> Vec<i64>` | an array of ints (a shape, an index) |
+| `mlo_int_of(d: &JsonDoc, node: i64) -> i64`, `mlo_str_of(d: &JsonDoc, node: i64) -> str` | plain values |
+| `MlTol`, `mlo_tol_exact()`, `mlo_tol_close(rel: f64, abs: f64)`, `mlo_tol(d: &JsonDoc, case: i64) -> MlTol` | tolerances; `mlo_tol` reads the case's `tolerance`, else the file's |
+| `mlo_f64_ok(got: f64, want: f64, t: &MlTol) -> bool` | the comparison above |
+| `MlReport`, `mlo_report(name: str) -> MlReport` | counts cases and failures |
+| `mlo_check_f64(r: &mut MlReport, id: str, got: f64, want: f64, t: &MlTol)` | one float case |
+| `mlo_check_bits(r: &mut MlReport, id: str, got: f64, want_bits: i64, t: &MlTol)` | the same, wanted value as bits |
+| `mlo_check_int(r: &mut MlReport, id: str, got: i64, want: i64)` | one integer case |
+| `mlo_check_str(r: &mut MlReport, id: str, got: str, want: str)` | one string case |
+| `mlo_check_ints(r: &mut MlReport, id: str, got: Vec<i64>, want: Vec<i64>)` | a shape or an index list |
+| `mlo_ok(r: &mut MlReport)`, `mlo_bad(r: &mut MlReport, id: str, got: str, want: str)` | count a case by hand |
+| `mlo_finish(r: &MlReport) -> i64` | prints the `PASS`/`FAIL` line, returns 0 or 1 (return it from `main`) |
+
+A case is one call of `mlo_check_*` (or `mlo_ok`/`mlo_bad`): a tensor of 6
+elements checked element by element counts 6 cases.
+
+Speed: `fid run` is slow on text (about a millisecond per byte to index
+JSON on the Nov 28 build): an 8 KB oracle takes some 8 s to index under
+`run` and milliseconds under ccompile and emit. Keep the oracle a test
+reads under `run` to tens of KB, and read floats with `mlo_bits_of` /
+`mlo_bits_list` (in place) rather than `jd_str` + `mlo_hex_to_bits`.
+
+## The tensor tests (AI1)
+
+`oracle/gen_tensor.py` writes one file per function of `stdlib/tensor.fd`
+(27: `tensor_<fn>.json`); eight tests read them:
+
+| Test | Functions (oracle files) |
+|---|---|
+| `test_tensor_create.fd` | zeros, ones, filled, from_vec |
+| `test_tensor_access.fd` | get, set, shape, ndim, size |
+| `test_tensor_layout.fd` | reshape, transpose, clone |
+| `test_tensor_elementwise.fd` | add, sub, mul, scale, relu, sigmoid |
+| `test_tensor_linalg.fd` | matmul, dot |
+| `test_tensor_reduce.fd` | sum, mean, max, min |
+| `test_tensor_softmax.fd` | softmax (its own test: xfail on ccompile until AI10) |
+| `test_tensor_text.fd` | to_str, to_json |
+
+Input tensors are built as `zeros(shape)` then `set` per element; results
+are read with `shape` and `get`. Tolerances: exact for creation, access,
+layout, add, sub, mul, scale, relu, max, min and the text functions;
+close for matmul and dot (rel 1e-12, abs 1e-13; exact for integer cases),
+sum and mean (rel 1e-12, abs 1e-12), sigmoid and softmax (rel 1e-14,
+abs 1e-300). Not covered because tensor.fd does not say what they give:
+NaN in max/min/relu, -0.0 in relu, 0-d tensors, to_str of more than two
+dimensions, transpose of more than two.

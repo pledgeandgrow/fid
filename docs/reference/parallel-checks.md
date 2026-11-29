@@ -33,10 +33,14 @@ sequential).
 
 ## Why the threads share nothing they change
 
-Owner counts of strings, Vecs and Boxes are not atomic (core.fd, "Copies
-for another thread"), so two threads must never copy or drop the same one
-at once. Keeping a value (a `let`, a field, an element, a return) copies
-it; reading it or passing it as an argument does not. So:
+Owner counts of strings, Vecs and HashMaps are atomic now (EV6: core.fd
+counts them with the same atomic operations as `Arc`; Box counts are not,
+Boxes staying single-threaded), so copying or dropping the same one on two
+threads at once cannot corrupt its ownership. Mutating one while another
+thread touches it is still a data race on its contents, so the rule stands
+that two threads never share a value they change. Keeping a value (a
+`let`, a field, an element, a return) copies it; reading it or passing it
+as an argument does not. So:
 
 * each worker makes its own checker and copies the pass's tables into
   buffers of its own (`par_own_*` in escape.fd), only reading the

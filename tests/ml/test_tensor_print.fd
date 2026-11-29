@@ -1,0 +1,155 @@
+// tests/ml: printed tensors (aiml-roadmap AI56) against PyTorch's text
+// (tests/ml/oracle/tensor_print.json, written by gen_tensor_print.py).
+// Each case builds its tensor, prints it with __tensor_fmt (default or
+// tensor_set_printoptions options) or tensor_format (explicit options)
+// and compares the text exactly; docs/stdlib/tensor-printing.md.
+use vec;
+use tensor;
+use ml_oracle;
+
+// The multi-index of flat (row-major) element i of a tensor of shape sh.
+fn unravel(i: i64, sh: Vec<i64>) -> Vec<i64> {
+    var rev: Vec<i64> = Vec::new();
+    var rest: i64 = i;
+    var k: i64 = sh.len() - 1;
+    while k >= 0 {
+        val dim: i64 = sh.get(k);
+        rev.push(rest % dim);
+        rest = rest / dim;
+        k = k - 1;
+    }
+    var idx: Vec<i64> = Vec::new();
+    var j: i64 = rev.len() - 1;
+    while j >= 0 {
+        idx.push(rev.get(j));
+        j = j - 1;
+    }
+    return idx;
+}
+
+// A tensor from an oracle node {"shape": [...], "data": [hex, ...]}, or
+// {"shape": [...], "gen": {a, b, m, c, k}}: element i is
+// (((i*a + b) % m) - c) * 2^-k (gen_tensor_print.py lcg).
+fn mk(d: &JsonDoc, node: i64) -> Tensor {
+    val sh: Vec<i64> = mlo_int_list(d, mlo_field(d, node, "shape"));
+    val g: i64 = mlo_field(d, node, "gen");
+    if g >= 0 {
+        val a: i64 = mlo_int_of(d, mlo_field(d, g, "a"));
+        val b: i64 = mlo_int_of(d, mlo_field(d, g, "b"));
+        val m: i64 = mlo_int_of(d, mlo_field(d, g, "m"));
+        val c: i64 = mlo_int_of(d, mlo_field(d, g, "c"));
+        var k: i64 = mlo_int_of(d, mlo_field(d, g, "k"));
+        var n: i64 = 1;
+        var j: i64 = 0;
+        while j < sh.len() {
+            n = n * sh.get(j);
+            j = j + 1;
+        }
+        var ints: Vec<i64> = Vec::new();
+        j = 0;
+        while j < n {
+            ints.push((j * a + b) % m - c);
+            j = j + 1;
+        }
+        var s: f64 = 1.0;
+        while k > 0 {
+            s = s * 0.5;
+            k = k - 1;
+        }
+        return scale(from_vec(ints, sh), s);
+    }
+    val data: Vec<i64> = mlo_bits_list(d, mlo_field(d, node, "data"));
+    if sh.len() == 0 {
+        // a 0-d tensor: the C runtime's p_tensor_set ignores an empty
+        // index (AI56 report), so it is made filled
+        return filled(sh, p_f64_from_bits(data.get(0)));
+    }
+    val t: Tensor = zeros(sh);
+    var i: i64 = 0;
+    while i < data.len() {
+        set(t, unravel(i, sh), p_f64_from_bits(data.get(i)));
+        i = i + 1;
+    }
+    return t;
+}
+
+fn opt(d: &JsonDoc, c: i64, key: str) -> i64 {
+    return mlo_int_of(d, mlo_field(d, mlo_field(d, c, "opts"), key));
+}
+
+// The first line where got and want differ, for the MISMATCH line.
+fn first_diff(got: str, want: str) -> str {
+    val g: Vec<str> = str_split(got, "\n");
+    val w: Vec<str> = str_split(want, "\n");
+    var i: i64 = 0;
+    while i < g.len() && i < w.len() {
+        if g.get(i) != w.get(i) {
+            return "line " + int_to_str(i + 1) + ": got |" + g.get(i) + "| want |" + w.get(i) + "|";
+        }
+        i = i + 1;
+    }
+    return "lines: got " + int_to_str(g.len()) + " want " + int_to_str(w.len());
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("tensor_print");
+    val d: JsonDoc = mlo_open(&mut r, "tensor_print");
+    val cases: Vec<i64> = mlo_cases(& d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = mlo_id(& d, c);
+        val call: str = mlo_str_of(& d, mlo_field(& d, c, "call"));
+        val t: Tensor = mk(& d, mlo_field(& d, c, "t"));
+        val p: i64 = opt(& d, c, "precision");
+        val th: i64 = opt(& d, c, "threshold");
+        val e: i64 = opt(& d, c, "edgeitems");
+        val lw: i64 = opt(& d, c, "linewidth");
+        val sci: i64 = opt(& d, c, "sci_mode");
+        var got: str = "";
+        if call == "format" {
+            got = tensor_format(t, p, th, e, lw, sci);
+        } else if call == "set" {
+            tensor_set_printoptions(p, th, e, lw, sci);
+            got = __tensor_fmt(t);
+            tensor_reset_printoptions();
+        } else {
+            got = __tensor_fmt(t);
+        }
+        val want: str = mlo_str_of(& d, mlo_field(& d, c, "want"));
+        if got == want {
+            mlo_ok(&mut r);
+        } else {
+            println("DIFF " + id + " " + first_diff(got, want));
+            println(got);
+            mlo_bad(&mut r, id, "(text above)", "(oracle)");
+        }
+        i = i + 1;
+    }
+    // the defaults are back after each "set" case
+    val cur: Vec<i64> = tensor_printoptions();
+    mlo_check_ints(&mut r, "printoptions/reset", cur, opts_default());
+    // the number formatting on its own (Python's format(v, ".Nf"/".Ne"))
+    mlo_check_str(&mut r, "fixed/2.675_p2", tensor_fmt_fixed(2.675, 2), "2.67");
+    mlo_check_str(&mut r, "fixed/0.5_p0", tensor_fmt_fixed(0.5, 0), "0");
+    mlo_check_str(&mut r, "fixed/1.5_p0", tensor_fmt_fixed(1.5, 0), "2");
+    mlo_check_str(&mut r, "fixed/9.99995_p4", tensor_fmt_fixed(9.99995, 4), "10.0000");
+    mlo_check_str(&mut r, "fixed/0.99996_p4", tensor_fmt_fixed(0.99996, 4), "1.0000");
+    mlo_check_str(&mut r, "fixed/1e22_p1", tensor_fmt_fixed(1.0e22, 1), "10000000000000000000000.0");
+    mlo_check_str(&mut r, "sci/9.99996_p4", tensor_fmt_sci(9.99996, 4), "1.0000e+01");
+    mlo_check_str(&mut r, "sci/min_subnormal_p3", tensor_fmt_sci(p_f64_from_bits(1), 3), "4.941e-324");
+    mlo_check_str(&mut r, "sci/max_p6", tensor_fmt_sci(p_f64_from_bits(9218868437227405311), 6), "1.797693e+308");
+    mlo_check_str(&mut r, "sci/0_p2", tensor_fmt_sci(0.0, 2), "0.00e+00");
+    mlo_check_str(&mut r, "sci/1_p0", tensor_fmt_sci(1.0, 0), "1e+00");
+    return mlo_finish(& r);
+}
+
+fn opts_default() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(4);
+    v.push(1000);
+    v.push(3);
+    v.push(80);
+    v.push(0);
+    return v;
+}

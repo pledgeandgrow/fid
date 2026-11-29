@@ -1,0 +1,57 @@
+// AI7, f16: every one of the 65,536 f16 patterns converts to f32 as NumPy's
+// float16 -> float32 does (the hash of the 65,536 f32 patterns equals the
+// oracle's) and back to the same pattern (NaN and infinities included);
+// spot values checked one by one (tests/ml/oracle/half_f16_all.json).
+use ml_oracle;
+use json;
+use half;
+
+// FNV-1a over 64-bit words (the Fnv class of gen_half.py)
+@wrapping
+fn fnv(h: i64, w: i64) -> i64 {
+    return (h ^ w) * 1099511628211;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("half_f16_all");
+    val d: JsonDoc = mlo_open(&mut r, "half_f16_all");
+    val root: i64 = jd_root(&d);
+    var hash: i64 = -3750763034362895579;
+    var changed: i64 = 0;
+    var first_bad: i64 = -1;
+    var h: i64 = 0;
+    while h < 65536 {
+        val f: i64 = f16_to_f32_bits(h);
+        hash = fnv(hash, f);
+        if f16_from_f32_bits(f) != h {
+            changed = changed + 1;
+            if first_bad < 0 {
+                first_bad = h;
+            }
+        }
+        h = h + 1;
+    }
+    mlo_check_str(&mut r, "f16/all/hash_f32", mlo_bits_to_hex(hash), mlo_str_of(&d, jd_get(&d, root, "hash_f32")));
+    mlo_check_int(&mut r, "f16/all/roundtrip_changed", changed, 0);
+    if first_bad >= 0 {
+        println("first pattern not back: " + int_to_str(first_bad));
+    }
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = mlo_id(&d, c);
+        val x: i64 = mlo_int_of(&d, jd_get(&d, c, "h"));
+        val want: i64 = mlo_int_of(&d, jd_get(&d, c, "want"));
+        mlo_check_int(&mut r, id + "/f32", f16_to_f32_bits(x), want);
+        mlo_check_int(&mut r, id + "/back", f16_from_f32_bits(want), x);
+        if !f16_is_nan(x) {
+            // the f32 and f64 value forms agree with the bits
+            mlo_check_int(&mut r, id + "/f32_value", f16_from_f32(f16_to_f32(x)), x);
+            mlo_check_int(&mut r, id + "/f32_widen", p_f64_to_bits(f16_to_f32(x) as f64), p_f64_to_bits(f16_to_f64(x)));
+            mlo_check_int(&mut r, id + "/f64_value", f16_from_f64(f16_to_f64(x)), x);
+        }
+        i = i + 1;
+    }
+    return mlo_finish(&r);
+}

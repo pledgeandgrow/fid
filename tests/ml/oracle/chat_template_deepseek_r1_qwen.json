@@ -1,0 +1,692 @@
+{
+ "name": "chat_template_deepseek_r1_qwen",
+ "function": "jinja::jinja_compile, jinja_render (chat templates)",
+ "reference": "jinja2 3.1.6, set up as transformers' apply_chat_template (see generator)",
+ "generator": "tests/ml/oracle/gen_chat_template.py",
+ "template_source": "https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B/blob/ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562/tokenizer_config.json",
+ "revision": "ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562",
+ "template": "{% if not add_generation_prompt is defined %}{% set add_generation_prompt = false %}{% endif %}{% set ns = namespace(is_first=false, is_tool=false, is_output_first=true, system_prompt='') %}{%- for message in messages %}{%- if message['role'] == 'system' %}{% set ns.system_prompt = message['content'] %}{%- endif %}{%- endfor %}{{bos_token}}{{ns.system_prompt}}{%- for message in messages %}{%- if message['role'] == 'user' %}{%- set ns.is_tool = false -%}{{'<｜User｜>' + message['content']}}{%- endif %}{%- if message['role'] == 'assistant' and message['content'] is none %}{%- set ns.is_tool = false -%}{%- for tool in message['tool_calls']%}{%- if not ns.is_first %}{{'<｜Assistant｜><｜tool▁calls▁begin｜><｜tool▁call▁begin｜>' + tool['type'] + '<｜tool▁sep｜>' + tool['function']['name'] + '\\n' + '```json' + '\\n' + tool['function']['arguments'] + '\\n' + '```' + '<｜tool▁call▁end｜>'}}{%- set ns.is_first = true -%}{%- else %}{{'\\n' + '<｜tool▁call▁begin｜>' + tool['type'] + '<｜tool▁sep｜>' + tool['function']['name'] + '\\n' + '```json' + '\\n' + tool['function']['arguments'] + '\\n' + '```' + '<｜tool▁call▁end｜>'}}{{'<｜tool▁calls▁end｜><｜end▁of▁sentence｜>'}}{%- endif %}{%- endfor %}{%- endif %}{%- if message['role'] == 'assistant' and message['content'] is not none %}{%- if ns.is_tool %}{{'<｜tool▁outputs▁end｜>' + message['content'] + '<｜end▁of▁sentence｜>'}}{%- set ns.is_tool = false -%}{%- else %}{% set content = message['content'] %}{% if '</think>' in content %}{% set content = content.split('</think>')[-1] %}{% endif %}{{'<｜Assistant｜>' + content + '<｜end▁of▁sentence｜>'}}{%- endif %}{%- endif %}{%- if message['role'] == 'tool' %}{%- set ns.is_tool = true -%}{%- if ns.is_output_first %}{{'<｜tool▁outputs▁begin｜><｜tool▁output▁begin｜>' + message['content'] + '<｜tool▁output▁end｜>'}}{%- set ns.is_output_first = false %}{%- else %}{{'\\n<｜tool▁output▁begin｜>' + message['content'] + '<｜tool▁output▁end｜>'}}{%- endif %}{%- endif %}{%- endfor -%}{% if ns.is_tool %}{{'<｜tool▁outputs▁end｜>'}}{% endif %}{% if add_generation_prompt and not ns.is_tool %}{{'<｜Assistant｜><think>\\n'}}{% endif %}",
+ "special_tokens": {
+  "bos_token": "<｜begin▁of▁sentence｜>",
+  "eos_token": "<｜end▁of▁sentence｜>",
+  "pad_token": "<｜end▁of▁sentence｜>"
+ },
+ "tolerance": {
+  "kind": "exact"
+ },
+ "cases": [
+  {
+   "id": "single_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello!"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>Hello!<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "system_user",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a terse assistant."
+    },
+    {
+     "role": "user",
+     "content": "What is 2+2?"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜>You are a terse assistant.<｜User｜>What is 2+2?<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "three_turns",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello! How can I help?"
+    },
+    {
+     "role": "user",
+     "content": "Tell me a joke."
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>Hi<｜Assistant｜>Hello! How can I help?<｜end▁of▁sentence｜><｜User｜>Tell me a joke.<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "system_three_turns_no_prompt",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be kind."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hi there."
+    },
+    {
+     "role": "user",
+     "content": "Bye"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": false,
+   "want": "<｜begin▁of▁sentence｜>Be kind.<｜User｜>Hi<｜Assistant｜>Hi there.<｜end▁of▁sentence｜><｜User｜>Bye"
+  },
+  {
+   "id": "padded_content",
+   "messages": [
+    {
+     "role": "user",
+     "content": "  spaced out  \n"
+    },
+    {
+     "role": "assistant",
+     "content": "\n\n  ok  "
+    },
+    {
+     "role": "user",
+     "content": "\tagain\t"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>  spaced out  \n<｜Assistant｜>\n\n  ok  <｜end▁of▁sentence｜><｜User｜>\tagain\t<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "unicode",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Café ☕ — naïve 日本語 😀 Ελληνικά"
+    },
+    {
+     "role": "assistant",
+     "content": "Très bien ✓"
+    },
+    {
+     "role": "user",
+     "content": "ok 👍"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>Café ☕ — naïve 日本語 😀 Ελληνικά<｜Assistant｜>Très bien ✓<｜end▁of▁sentence｜><｜User｜>ok 👍<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "quotes_backslashes",
+   "messages": [
+    {
+     "role": "user",
+     "content": "He said \"hi\" and 'bye'; path C:\\dir\\file \\n {\"k\": 1}\nsecond line"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>He said \"hi\" and 'bye'; path C:\\dir\\file \\n {\"k\": 1}\nsecond line<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "empty_content",
+   "messages": [
+    {
+     "role": "user",
+     "content": ""
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜><｜Assistant｜><think>\n"
+  },
+  {
+   "id": "ends_with_assistant",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Name a color."
+    },
+    {
+     "role": "assistant",
+     "content": "Blue."
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": false,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>Name a color.<｜Assistant｜>Blue.<｜end▁of▁sentence｜>"
+  },
+  {
+   "id": "six_messages",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1"
+    },
+    {
+     "role": "assistant",
+     "content": "one"
+    },
+    {
+     "role": "user",
+     "content": "2"
+    },
+    {
+     "role": "assistant",
+     "content": "two"
+    },
+    {
+     "role": "user",
+     "content": "3"
+    },
+    {
+     "role": "assistant",
+     "content": "three"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>1<｜Assistant｜>one<｜end▁of▁sentence｜><｜User｜>2<｜Assistant｜>two<｜end▁of▁sentence｜><｜User｜>3<｜Assistant｜>three<｜end▁of▁sentence｜><｜Assistant｜><think>\n"
+  },
+  {
+   "id": "tools_question",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What's the weather in Paris?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>What's the weather in Paris?<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "tool_call_round_trip",
+   "messages": [
+    {
+     "role": "user",
+     "content": "What's the weather in Paris?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "call12345",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "location": "Paris",
+         "unit": "celsius"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call12345",
+     "name": "get_weather",
+     "content": "{\"temperature\": 21.5, \"sky\": \"clear\"}"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>What's the weather in Paris?<｜Assistant｜><｜end▁of▁sentence｜><｜tool▁outputs▁begin｜><｜tool▁output▁begin｜>{\"temperature\": 21.5, \"sky\": \"clear\"}<｜tool▁output▁end｜><｜tool▁outputs▁end｜>"
+  },
+  {
+   "id": "two_tool_calls",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Weather in Paris and Rome?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "callAAAAA",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "location": "Paris"
+        }
+       }
+      },
+      {
+       "id": "callBBBBB",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "location": "Rome"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "callAAAAA",
+     "name": "get_weather",
+     "content": "18"
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "callBBBBB",
+     "name": "get_weather",
+     "content": "24"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>Weather in Paris and Rome?<｜Assistant｜><｜end▁of▁sentence｜><｜tool▁outputs▁begin｜><｜tool▁output▁begin｜>18<｜tool▁output▁end｜>\n<｜tool▁output▁begin｜>24<｜tool▁output▁end｜><｜tool▁outputs▁end｜>"
+  },
+  {
+   "id": "tool_args_nested",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Search for café prices"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "call00001",
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "query": "café \"prices\" ☕",
+         "max_results": 3,
+         "filters": {
+          "lang": [
+           "fr",
+           "en"
+          ],
+          "safe": true,
+          "since": null,
+          "score": 0.25
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call00001",
+     "name": "search",
+     "content": "[]"
+    },
+    {
+     "role": "assistant",
+     "content": "Nothing found."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": false,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>Search for café prices<｜Assistant｜><｜end▁of▁sentence｜><｜tool▁outputs▁begin｜><｜tool▁output▁begin｜>[]<｜tool▁output▁end｜><｜tool▁outputs▁end｜>Nothing found.<｜end▁of▁sentence｜>"
+  },
+  {
+   "id": "system_and_tools",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You can call tools."
+    },
+    {
+     "role": "user",
+     "content": "Find news about Fides."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Get the current weather in a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "The city, e.g. Paris"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "celsius",
+          "fahrenheit"
+         ]
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "description": "Search the web; returns the top hits.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "query": {
+         "type": "string"
+        },
+        "max_results": {
+         "type": "integer",
+         "default": 5
+        }
+       },
+       "required": [
+        "query"
+       ]
+      },
+      "return": {
+       "type": "array"
+      }
+     }
+    }
+   ],
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜>You can call tools.<｜User｜>Find news about Fides.<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "template_like_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": "{{ not a tag }} {% raw %} {# no #} <|eot_id|> [INST]"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>{{ not a tag }} {% raw %} {# no #} <|eot_id|> [INST]<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "two_users_in_a_row",
+   "messages": [
+    {
+     "role": "user",
+     "content": "first"
+    },
+    {
+     "role": "user",
+     "content": "second"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>first<｜User｜>second<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "system_only",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Only a system message."
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜>Only a system message.<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "assistant_first",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "I speak first."
+    },
+    {
+     "role": "user",
+     "content": "ok"
+    }
+   ],
+   "tools": null,
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜Assistant｜>I speak first.<｜end▁of▁sentence｜><｜User｜>ok<｜Assistant｜><think>\n"
+  },
+  {
+   "id": "tools_empty_list",
+   "messages": [
+    {
+     "role": "user",
+     "content": "No tools here."
+    }
+   ],
+   "tools": [],
+   "add_generation_prompt": true,
+   "want": "<｜begin▁of▁sentence｜><｜User｜>No tools here.<｜Assistant｜><think>\n"
+  }
+ ]
+}

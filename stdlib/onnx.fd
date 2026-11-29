@@ -1,0 +1,1073 @@
+// onnx: reading ONNX models (aiml-roadmap AI28) on top of stdlib/protobuf.fd.
+//
+// The messages of onnx.proto (IR version 3 to 10) that describe a model:
+//   ModelProto      ir_version, opset_import, producer, domain,
+//                   model_version, doc_string, metadata_props, graph
+//   GraphProto      nodes, initializers, inputs, outputs, value_info, name
+//   NodeProto       inputs, outputs, name, op_type, domain, attributes
+//   AttributeProto  FLOAT INT STRING TENSOR GRAPH FLOATS INTS STRINGS
+//                   TENSORS GRAPHS (SPARSE_TENSOR and TYPE_PROTO kept as
+//                   their type only)
+//   TensorProto     dims, data_type, raw_data (kept as a range of the
+//                   file, not copied), the typed fields (float_data,
+//                   int32_data, int64_data, double_data, uint64_data,
+//                   string_data), external data (location, offset, length)
+//   ValueInfoProto  name, elem type, shape (each dim a value or a parameter)
+// Fields this reader does not know are skipped, as protobuf requires.
+// Subgraphs (If, Loop, Scan) are graphs of their own in `graphs`; every
+// node of every graph is in `nodes`, every tensor (initializers and tensor
+// attributes) in `tensors`.
+//
+// A length that runs past its message, a bad wire type or a missing graph
+// refuses the model with a message (`ok` false). The values of a tensor
+// are read on demand: onnx_tensor_f64 (every numeric type as f64) and
+// onnx_tensor_words (the 64-bit words the tests hash); external data is
+// read from the file named by `location`, relative to the model's folder.
+//
+// Usage:
+//   use onnx;
+//   val m: OnnxModel = onnx_load("model.onnx");
+//   if !m.ok { println(m.err); }
+//   val g: OnnxGraph = m.graphs.get(0);
+//   val n: OnnxNode = m.nodes.get(g.nodes.get(0));
+//   println(n.op_type);
+module onnx;
+use vec;
+use fs;
+use protobuf;
+use safetensors;
+
+// TensorProto.DataType
+pub const ONNX_FLOAT: i64 = 1;
+pub const ONNX_UINT8: i64 = 2;
+pub const ONNX_INT8: i64 = 3;
+pub const ONNX_UINT16: i64 = 4;
+pub const ONNX_INT16: i64 = 5;
+pub const ONNX_INT32: i64 = 6;
+pub const ONNX_INT64: i64 = 7;
+pub const ONNX_STRING: i64 = 8;
+pub const ONNX_BOOL: i64 = 9;
+pub const ONNX_FLOAT16: i64 = 10;
+pub const ONNX_DOUBLE: i64 = 11;
+pub const ONNX_UINT32: i64 = 12;
+pub const ONNX_UINT64: i64 = 13;
+pub const ONNX_COMPLEX64: i64 = 14;
+pub const ONNX_COMPLEX128: i64 = 15;
+pub const ONNX_BFLOAT16: i64 = 16;
+
+// AttributeProto.AttributeType
+pub const ONNX_ATTR_FLOAT: i64 = 1;
+pub const ONNX_ATTR_INT: i64 = 2;
+pub const ONNX_ATTR_STRING: i64 = 3;
+pub const ONNX_ATTR_TENSOR: i64 = 4;
+pub const ONNX_ATTR_GRAPH: i64 = 5;
+pub const ONNX_ATTR_FLOATS: i64 = 6;
+pub const ONNX_ATTR_INTS: i64 = 7;
+pub const ONNX_ATTR_STRINGS: i64 = 8;
+pub const ONNX_ATTR_TENSORS: i64 = 9;
+pub const ONNX_ATTR_GRAPHS: i64 = 10;
+
+/// A graph input, output or value_info: the element type and the shape
+/// (`dims` -1 where `params` holds a parameter name, or "" for an unknown
+/// dimension); `has_shape` false when no shape is given.
+pub struct OnnxValueInfo {
+    pub name: str,
+    pub elem_type: i64,
+    pub has_shape: bool,
+    pub dims: Vec<i64>,
+    pub params: Vec<str>,
+}
+
+/// One attribute. `tensor` and `graph` index `tensors` and `graphs`
+/// (-1 when none); `tensor_list` and `graph_list` likewise.
+pub struct OnnxAttr {
+    pub name: str,
+    pub atype: i64,
+    pub f: f64,
+    pub i: i64,
+    pub s: str,
+    pub tensor: i64,
+    pub graph: i64,
+    pub floats: Vec<f64>,
+    pub ints: Vec<i64>,
+    pub strings: Vec<str>,
+    pub tensor_list: Vec<i64>,
+    pub graph_list: Vec<i64>,
+}
+
+pub struct OnnxNode {
+    pub name: str,
+    pub op_type: str,
+    pub domain: str,
+    pub inputs: Vec<str>,
+    pub outputs: Vec<str>,
+    pub attrs: Vec<OnnxAttr>,
+    pub doc_string: str,
+    /// the graph it belongs to (an index of `graphs`)
+    pub graph: i64,
+}
+
+/// A tensor: its raw data is bytes [raw_off, raw_off + raw_len) of the
+/// file (raw_len -1: none); external data is `location` (and offset and
+/// length, -1 when not given) beside the model.
+pub struct OnnxTensor {
+    pub name: str,
+    pub data_type: i64,
+    pub dims: Vec<i64>,
+    pub raw_off: i64,
+    pub raw_len: i64,
+    pub float_data: Vec<i64>,
+    pub int32_data: Vec<i64>,
+    pub int64_data: Vec<i64>,
+    pub double_data: Vec<i64>,
+    pub uint64_data: Vec<i64>,
+    pub string_data: Vec<str>,
+    pub external: bool,
+    pub location: str,
+    pub ext_offset: i64,
+    pub ext_length: i64,
+    pub ext_keys: Vec<str>,
+    pub ext_values: Vec<str>,
+}
+
+pub struct OnnxGraph {
+    pub name: str,
+    pub doc_string: str,
+    pub nodes: Vec<i64>,
+    pub initializers: Vec<i64>,
+    pub inputs: Vec<OnnxValueInfo>,
+    pub outputs: Vec<OnnxValueInfo>,
+    pub value_info: Vec<OnnxValueInfo>,
+}
+
+pub struct OnnxModel {
+    pub ok: bool,
+    pub err: str,
+    pub ir_version: i64,
+    pub producer_name: str,
+    pub producer_version: str,
+    pub domain: str,
+    pub model_version: i64,
+    pub doc_string: str,
+    pub opset_domains: Vec<str>,
+    pub opset_versions: Vec<i64>,
+    pub meta_keys: Vec<str>,
+    pub meta_values: Vec<str>,
+    /// graphs[0] is the model's graph; the others are subgraphs
+    pub graphs: Vec<OnnxGraph>,
+    pub nodes: Vec<OnnxNode>,
+    pub tensors: Vec<OnnxTensor>,
+    /// the folder external data is read from
+    pub dir: str,
+    pub bytes: Vec<i64>,
+}
+
+// ─── Cursor helpers on protobuf.fd's PbReader ───────────────────────────
+
+// The embedded message at the cursor as a reader over the same bytes
+// (shared, not copied); the cursor moves past it.
+fn ox_sub(r: &mut PbReader) -> PbReader {
+    val n: i64 = pb_read_varint(r);
+    if !r.ok || n < 0 || n > r.end - r.pos {
+        r.ok = false;
+        return PbReader { bytes: Vec::new(), pos: 0, end: 0, field: 0, wire: 0, ok: false };
+    }
+    val s: PbReader = PbReader { bytes: r.bytes, pos: r.pos, end: r.pos + n, field: 0, wire: 0, ok: true };
+    r.pos = r.pos + n;
+    return s;
+}
+
+// A length-delimited field as a string (its bytes, not decoded).
+fn ox_str(r: &mut PbReader) -> str {
+    val n: i64 = pb_read_varint(r);
+    if !r.ok || n < 0 || n > r.end - r.pos {
+        r.ok = false;
+        return "";
+    }
+    var b: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        b.set(i, r.bytes.get(r.pos + i));
+        i = i + 1;
+    }
+    r.pos = r.pos + n;
+    return str_from_bytes(b);
+}
+
+fn ox_want(r: &mut PbReader, wire: i64) -> bool {
+    if r.wire != wire {
+        r.ok = false;
+        return false;
+    }
+    return true;
+}
+
+// A repeated varint field, packed (wire 2) or not (wire 0), appended to v.
+fn ox_varints(r: &mut PbReader, v: &mut Vec<i64>) {
+    if r.wire == PB_VARINT {
+        v.push(pb_read_varint(r));
+        return;
+    }
+    if r.wire != PB_LEN {
+        r.ok = false;
+        return;
+    }
+    var s: PbReader = ox_sub(r);
+    while s.ok && s.pos < s.end {
+        v.push(pb_read_varint(&mut s));
+    }
+    if !s.ok {
+        r.ok = false;
+    }
+}
+
+// A repeated fixed field of `size` bytes (4 or 8), packed or not.
+fn ox_fixeds(r: &mut PbReader, v: &mut Vec<i64>, size: i64) {
+    var wire: i64 = PB_FIXED32;
+    if size == 8 {
+        wire = PB_FIXED64;
+    }
+    if r.wire == wire {
+        if size == 8 {
+            v.push(pb_read_fixed64(r));
+        } else {
+            v.push(pb_read_fixed32(r));
+        }
+        return;
+    }
+    if r.wire != PB_LEN {
+        r.ok = false;
+        return;
+    }
+    var s: PbReader = ox_sub(r);
+    if (s.end - s.pos) % size != 0 {
+        r.ok = false;
+        return;
+    }
+    while s.ok && s.pos < s.end {
+        if size == 8 {
+            v.push(pb_read_fixed64(&mut s));
+        } else {
+            v.push(pb_read_fixed32(&mut s));
+        }
+    }
+    if !s.ok {
+        r.ok = false;
+    }
+}
+
+fn ox_f32(bits: i64) -> f64 {
+    return p_f64_from_bits(st_f32_to_f64_bits(bits & 0xFFFFFFFF, false));
+}
+
+// ─── Messages ───────────────────────────────────────────────────────────
+
+fn ox_entry(r: &mut PbReader, keys: &mut Vec<str>, vals: &mut Vec<str>) {
+    if !ox_want(r, PB_LEN) {
+        return;
+    }
+    var s: PbReader = ox_sub(r);
+    var k: str = "";
+    var v: str = "";
+    while pb_next(&mut s) {
+        if s.field == 1 && s.wire == PB_LEN {
+            k = ox_str(&mut s);
+        } else if s.field == 2 && s.wire == PB_LEN {
+            v = ox_str(&mut s);
+        } else {
+            pb_skip(&mut s);
+        }
+    }
+    if !s.ok {
+        r.ok = false;
+    }
+    keys.push(k);
+    vals.push(v);
+}
+
+fn ox_tensor(m: &mut OnnxModel, r: &mut PbReader) -> i64 {
+    if !ox_want(r, PB_LEN) {
+        return -1;
+    }
+    var s: PbReader = ox_sub(r);
+    var t: OnnxTensor = OnnxTensor {
+        name: "", data_type: 0, dims: Vec::new(), raw_off: 0, raw_len: -1, float_data: Vec::new(), int32_data: Vec::new(), int64_data: Vec::new(), double_data: Vec::new(), uint64_data: Vec::new(), string_data: Vec::new(), external: false, location: "", ext_offset: -1, ext_length: -1, ext_keys: Vec::new(), ext_values: Vec::new()
+    };
+    while pb_next(&mut s) {
+        val f: i64 = s.field;
+        if f == 1 {
+            ox_varints(&mut s, &mut t.dims);
+        } else if f == 2 && s.wire == PB_VARINT {
+            t.data_type = pb_read_varint(&mut s);
+        } else if f == 4 {
+            ox_fixeds(&mut s, &mut t.float_data, 4);
+        } else if f == 5 {
+            ox_varints(&mut s, &mut t.int32_data);
+        } else if f == 6 && s.wire == PB_LEN {
+            t.string_data.push(ox_str(&mut s));
+        } else if f == 7 {
+            ox_varints(&mut s, &mut t.int64_data);
+        } else if f == 8 && s.wire == PB_LEN {
+            t.name = ox_str(&mut s);
+        } else if f == 9 && s.wire == PB_LEN {
+            val n: i64 = pb_read_varint(&mut s);
+            if !s.ok || n < 0 || n > s.end - s.pos {
+                s.ok = false;
+            } else {
+                t.raw_off = s.pos;
+                t.raw_len = n;
+                s.pos = s.pos + n;
+            }
+        } else if f == 10 {
+            ox_fixeds(&mut s, &mut t.double_data, 8);
+        } else if f == 11 {
+            ox_varints(&mut s, &mut t.uint64_data);
+        } else if f == 13 {
+            ox_entry(&mut s, &mut t.ext_keys, &mut t.ext_values);
+        } else if f == 14 && s.wire == PB_VARINT {
+            t.external = pb_read_varint(&mut s) == 1;
+        } else {
+            pb_skip(&mut s);
+        }
+    }
+    if !s.ok {
+        r.ok = false;
+        return -1;
+    }
+    // int32_data holds int32 values as varints of their int64 sign extension
+    var k: i64 = 0;
+    while k < t.ext_keys.len() {
+        val key: str = t.ext_keys.get(k);
+        if str_equal(key, "location") {
+            t.location = t.ext_values.get(k);
+        } else if str_equal(key, "offset") {
+            t.ext_offset = str_parse_int(t.ext_values.get(k));
+        } else if str_equal(key, "length") {
+            t.ext_length = str_parse_int(t.ext_values.get(k));
+        }
+        k = k + 1;
+    }
+    m.tensors.push(t);
+    return m.tensors.len() - 1;
+}
+
+fn ox_value_info(r: &mut PbReader) -> OnnxValueInfo {
+    var v: OnnxValueInfo = OnnxValueInfo { name: "", elem_type: 0, has_shape: false, dims: Vec::new(), params: Vec::new() };
+    if !ox_want(r, PB_LEN) {
+        return v;
+    }
+    var s: PbReader = ox_sub(r);
+    while pb_next(&mut s) {
+        if s.field == 1 && s.wire == PB_LEN {
+            v.name = ox_str(&mut s);
+        } else if s.field == 2 && s.wire == PB_LEN {
+            // TypeProto: tensor_type (1) holds elem_type (1) and shape (2)
+            var tp: PbReader = ox_sub(&mut s);
+            while pb_next(&mut tp) {
+                if tp.field == 1 && tp.wire == PB_LEN {
+                    var tt: PbReader = ox_sub(&mut tp);
+                    while pb_next(&mut tt) {
+                        if tt.field == 1 && tt.wire == PB_VARINT {
+                            v.elem_type = pb_read_varint(&mut tt);
+                        } else if tt.field == 2 && tt.wire == PB_LEN {
+                            v.has_shape = true;
+                            var sh: PbReader = ox_sub(&mut tt);
+                            while pb_next(&mut sh) {
+                                if sh.field == 1 && sh.wire == PB_LEN {
+                                    var d: PbReader = ox_sub(&mut sh);
+                                    var dv: i64 = -1;
+                                    var dp: str = "";
+                                    while pb_next(&mut d) {
+                                        if d.field == 1 && d.wire == PB_VARINT {
+                                            dv = pb_read_varint(&mut d);
+                                        } else if d.field == 2 && d.wire == PB_LEN {
+                                            dp = ox_str(&mut d);
+                                        } else {
+                                            pb_skip(&mut d);
+                                        }
+                                    }
+                                    if !d.ok {
+                                        sh.ok = false;
+                                    }
+                                    v.dims.push(dv);
+                                    v.params.push(dp);
+                                } else {
+                                    pb_skip(&mut sh);
+                                }
+                            }
+                            if !sh.ok {
+                                tt.ok = false;
+                            }
+                        } else {
+                            pb_skip(&mut tt);
+                        }
+                    }
+                    if !tt.ok {
+                        tp.ok = false;
+                    }
+                } else {
+                    pb_skip(&mut tp);
+                }
+            }
+            if !tp.ok {
+                s.ok = false;
+            }
+        } else {
+            pb_skip(&mut s);
+        }
+    }
+    if !s.ok {
+        r.ok = false;
+    }
+    return v;
+}
+
+fn ox_attr(m: &mut OnnxModel, r: &mut PbReader, depth: i64) -> OnnxAttr {
+    var a: OnnxAttr = OnnxAttr {
+        name: "", atype: 0, f: 0.0, i: 0, s: "", tensor: -1, graph: -1, floats: Vec::new(), ints: Vec::new(), strings: Vec::new(), tensor_list: Vec::new(), graph_list: Vec::new()
+    };
+    if !ox_want(r, PB_LEN) {
+        return a;
+    }
+    var s: PbReader = ox_sub(r);
+    var fl: Vec<i64> = Vec::new();
+    while pb_next(&mut s) {
+        val f: i64 = s.field;
+        if f == 1 && s.wire == PB_LEN {
+            a.name = ox_str(&mut s);
+        } else if f == 2 && s.wire == PB_FIXED32 {
+            a.f = ox_f32(pb_read_fixed32(&mut s));
+        } else if f == 3 && s.wire == PB_VARINT {
+            a.i = pb_read_varint(&mut s);
+        } else if f == 4 && s.wire == PB_LEN {
+            a.s = ox_str(&mut s);
+        } else if f == 5 {
+            a.tensor = ox_tensor(m, &mut s);
+        } else if f == 6 {
+            a.graph = ox_graph(m, &mut s, depth + 1);
+        } else if f == 7 {
+            ox_fixeds(&mut s, &mut fl, 4);
+        } else if f == 8 {
+            ox_varints(&mut s, &mut a.ints);
+        } else if f == 9 && s.wire == PB_LEN {
+            a.strings.push(ox_str(&mut s));
+        } else if f == 10 {
+            a.tensor_list.push(ox_tensor(m, &mut s));
+        } else if f == 11 {
+            a.graph_list.push(ox_graph(m, &mut s, depth + 1));
+        } else if f == 20 && s.wire == PB_VARINT {
+            a.atype = pb_read_varint(&mut s);
+        } else {
+            pb_skip(&mut s);
+        }
+    }
+    var k: i64 = 0;
+    while k < fl.len() {
+        a.floats.push(ox_f32(fl.get(k)));
+        k = k + 1;
+    }
+    if !s.ok || !m.ok {
+        r.ok = false;
+    }
+    return a;
+}
+
+fn ox_node(m: &mut OnnxModel, r: &mut PbReader, gi: i64, depth: i64) -> i64 {
+    if !ox_want(r, PB_LEN) {
+        return -1;
+    }
+    var s: PbReader = ox_sub(r);
+    var n: OnnxNode = OnnxNode {
+        name: "", op_type: "", domain: "", inputs: Vec::new(), outputs: Vec::new(), attrs: Vec::new(), doc_string: "", graph: gi
+    };
+    while pb_next(&mut s) {
+        val f: i64 = s.field;
+        if f == 1 && s.wire == PB_LEN {
+            n.inputs.push(ox_str(&mut s));
+        } else if f == 2 && s.wire == PB_LEN {
+            n.outputs.push(ox_str(&mut s));
+        } else if f == 3 && s.wire == PB_LEN {
+            n.name = ox_str(&mut s);
+        } else if f == 4 && s.wire == PB_LEN {
+            n.op_type = ox_str(&mut s);
+        } else if f == 5 {
+            n.attrs.push(ox_attr(m, &mut s, depth));
+        } else if f == 6 && s.wire == PB_LEN {
+            n.doc_string = ox_str(&mut s);
+        } else if f == 7 && s.wire == PB_LEN {
+            n.domain = ox_str(&mut s);
+        } else {
+            pb_skip(&mut s);
+        }
+    }
+    if !s.ok || !m.ok {
+        r.ok = false;
+        return -1;
+    }
+    m.nodes.push(n);
+    return m.nodes.len() - 1;
+}
+
+fn ox_graph(m: &mut OnnxModel, r: &mut PbReader, depth: i64) -> i64 {
+    if depth > 64 {
+        m.ok = false;
+        m.err = "onnx: subgraphs nested more than 64 deep";
+        r.ok = false;
+        return -1;
+    }
+    if !ox_want(r, PB_LEN) {
+        return -1;
+    }
+    var s: PbReader = ox_sub(r);
+    val gi: i64 = m.graphs.len();
+    m.graphs.push(OnnxGraph {
+        name: "", doc_string: "", nodes: Vec::new(), initializers: Vec::new(), inputs: Vec::new(), outputs: Vec::new(), value_info: Vec::new()
+    });
+    var name: str = "";
+    var doc: str = "";
+    var nodes: Vec<i64> = Vec::new();
+    var inits: Vec<i64> = Vec::new();
+    var ins: Vec<OnnxValueInfo> = Vec::new();
+    var outs: Vec<OnnxValueInfo> = Vec::new();
+    var vis: Vec<OnnxValueInfo> = Vec::new();
+    while pb_next(&mut s) {
+        val f: i64 = s.field;
+        if f == 1 {
+            nodes.push(ox_node(m, &mut s, gi, depth));
+        } else if f == 2 && s.wire == PB_LEN {
+            name = ox_str(&mut s);
+        } else if f == 5 {
+            inits.push(ox_tensor(m, &mut s));
+        } else if f == 10 && s.wire == PB_LEN {
+            doc = ox_str(&mut s);
+        } else if f == 11 {
+            ins.push(ox_value_info(&mut s));
+        } else if f == 12 {
+            outs.push(ox_value_info(&mut s));
+        } else if f == 13 {
+            vis.push(ox_value_info(&mut s));
+        } else {
+            pb_skip(&mut s);
+        }
+        if !m.ok {
+            break;
+        }
+    }
+    if !s.ok || !m.ok {
+        r.ok = false;
+        return -1;
+    }
+    m.graphs.set(gi, OnnxGraph {
+        name: name, doc_string: doc, nodes: nodes, initializers: inits, inputs: ins, outputs: outs, value_info: vis
+    });
+    return gi;
+}
+
+fn ox_fail(m: OnnxModel, msg: str) -> OnnxModel {
+    var g: OnnxModel = m;
+    g.ok = false;
+    g.err = "onnx: " + msg;
+    return g;
+}
+
+/// Parse an ONNX model held in memory; `dir` is the folder its external
+/// data is read from.
+pub fn onnx_parse(bytes: Vec<i64>, dir: str) -> OnnxModel {
+    var m: OnnxModel = OnnxModel {
+        ok: true, err: "", ir_version: 0, producer_name: "", producer_version: "", domain: "", model_version: 0, doc_string: "", opset_domains: Vec::new(), opset_versions: Vec::new(), meta_keys: Vec::new(), meta_values: Vec::new(), graphs: Vec::new(), nodes: Vec::new(), tensors: Vec::new(), dir: dir, bytes: bytes
+    };
+    var r: PbReader = pb_reader_new(m.bytes);
+    var graph_seen: bool = false;
+    while pb_next(&mut r) {
+        val f: i64 = r.field;
+        if f == 1 && r.wire == PB_VARINT {
+            m.ir_version = pb_read_varint(&mut r);
+        } else if f == 2 && r.wire == PB_LEN {
+            m.producer_name = ox_str(&mut r);
+        } else if f == 3 && r.wire == PB_LEN {
+            m.producer_version = ox_str(&mut r);
+        } else if f == 4 && r.wire == PB_LEN {
+            m.domain = ox_str(&mut r);
+        } else if f == 5 && r.wire == PB_VARINT {
+            m.model_version = pb_read_varint(&mut r);
+        } else if f == 6 && r.wire == PB_LEN {
+            m.doc_string = ox_str(&mut r);
+        } else if f == 7 && r.wire == PB_LEN && !graph_seen {
+            // the model's graph is graphs[0]: parsed first, wherever it is
+            val g: i64 = ox_graph(&mut m, &mut r, 0);
+            if g != 0 && m.ok && r.ok {
+                return ox_fail(m, "the graph is not the first graph read");
+            }
+            graph_seen = true;
+        } else if f == 8 && r.wire == PB_LEN {
+            var s: PbReader = ox_sub(&mut r);
+            var dom: str = "";
+            var ver: i64 = 0;
+            while pb_next(&mut s) {
+                if s.field == 1 && s.wire == PB_LEN {
+                    dom = ox_str(&mut s);
+                } else if s.field == 2 && s.wire == PB_VARINT {
+                    ver = pb_read_varint(&mut s);
+                } else {
+                    pb_skip(&mut s);
+                }
+            }
+            if !s.ok {
+                r.ok = false;
+            }
+            m.opset_domains.push(dom);
+            m.opset_versions.push(ver);
+        } else if f == 14 {
+            ox_entry(&mut r, &mut m.meta_keys, &mut m.meta_values);
+        } else {
+            pb_skip(&mut r);
+        }
+        if !m.ok {
+            return m;
+        }
+    }
+    if !r.ok {
+        return ox_fail(m, "malformed protobuf near byte " + int_to_str(r.pos) + " of " + int_to_str(r.end) + " (a truncated or corrupted file)");
+    }
+    if !graph_seen {
+        return ox_fail(m, "no graph");
+    }
+    // every tensor's raw data and every external range must be sane
+    var i: i64 = 0;
+    while i < m.tensors.len() {
+        val t: OnnxTensor = m.tensors.get(i);
+        if t.external && str_len(t.location) == 0 {
+            return ox_fail(m, "tensor " + t.name + " has external data and no location");
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+/// Read and parse the ONNX model at `path`.
+pub fn onnx_load(path: str) -> OnnxModel {
+    if !fs_exists(path) {
+        return ox_fail(onnx_parse(Vec::new(), ""), "cannot read " + path);
+    }
+    return onnx_parse(fs_read_bytes(path), fs_dirname(path));
+}
+
+// ─── Queries ────────────────────────────────────────────────────────────
+
+/// The opset version of a domain ("" is the default ONNX domain), -1 when
+/// the model does not import it.
+pub fn onnx_opset(m: &OnnxModel, domain: str) -> i64 {
+    var i: i64 = 0;
+    while i < m.opset_domains.len() {
+        if str_equal(m.opset_domains.get(i), domain) {
+            return m.opset_versions.get(i);
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The index of a tensor of the model's graph's initializers by name, -1
+/// when there is none.
+pub fn onnx_find_initializer(m: &OnnxModel, name: str) -> i64 {
+    if m.graphs.len() == 0 {
+        return -1;
+    }
+    val g: OnnxGraph = m.graphs.get(0);
+    var i: i64 = 0;
+    while i < g.initializers.len() {
+        val ti: i64 = g.initializers.get(i);
+        if str_equal(m.tensors.get(ti).name, name) {
+            return ti;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The number of elements of a tensor (1 for no dims: a scalar).
+pub fn onnx_tensor_count(t: &OnnxTensor) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < t.dims.len() {
+        n = n * t.dims.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+/// The size in bytes of one element of a data type in raw_data, 0 for
+/// strings and types this reader does not decode.
+pub fn onnx_elem_size(dt: i64) -> i64 {
+    if dt == ONNX_UINT8 || dt == ONNX_INT8 || dt == ONNX_BOOL { return 1; }
+    if dt == ONNX_UINT16 || dt == ONNX_INT16 || dt == ONNX_FLOAT16 || dt == ONNX_BFLOAT16 { return 2; }
+    if dt == ONNX_FLOAT || dt == ONNX_INT32 || dt == ONNX_UINT32 { return 4; }
+    if dt == ONNX_INT64 || dt == ONNX_UINT64 || dt == ONNX_DOUBLE || dt == ONNX_COMPLEX64 { return 8; }
+    if dt == ONNX_COMPLEX128 { return 16; }
+    return 0;
+}
+
+/// The bytes of a tensor's data: raw_data, or its external range (empty
+/// when it has neither or the external file cannot be read).
+pub fn onnx_tensor_bytes(m: &OnnxModel, t: &OnnxTensor) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if t.external {
+        val path: str = fs_join(m.dir, t.location);
+        val all: Vec<i64> = fs_read_bytes(path);
+        var off: i64 = 0;
+        if t.ext_offset > 0 {
+            off = t.ext_offset;
+        }
+        var n: i64 = all.len() - off;
+        if t.ext_length >= 0 {
+            n = t.ext_length;
+        }
+        if off < 0 || n < 0 || off + n > all.len() {
+            return out;
+        }
+        out = Vec::filled(n, 0);
+        var i: i64 = 0;
+        while i < n {
+            out.set(i, all.get(off + i));
+            i = i + 1;
+        }
+        return out;
+    }
+    if t.raw_len < 0 {
+        return out;
+    }
+    out = Vec::filled(t.raw_len, 0);
+    var i: i64 = 0;
+    while i < t.raw_len {
+        out.set(i, m.bytes.get(t.raw_off + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+@wrapping
+fn ox_le(b: &Vec<i64>, o: i64, size: i64) -> i64 {
+    var w: i64 = 0;
+    var k: i64 = size - 1;
+    while k >= 0 {
+        w = (w << 8) | (b.get(o + k) & 255);
+        k = k - 1;
+    }
+    return w;
+}
+
+@wrapping
+fn ox_sext(w: i64, bits: i64) -> i64 {
+    val sh: i64 = 64 - bits;
+    return (w << sh) >> sh;
+}
+
+// One element word from raw bytes: floats as f64 bits, integers as i64.
+fn ox_raw_word(dt: i64, b: &Vec<i64>, o: i64) -> i64 {
+    if dt == ONNX_FLOAT { return st_f32_to_f64_bits(ox_le(b, o, 4), false); }
+    if dt == ONNX_DOUBLE { return ox_le(b, o, 8); }
+    if dt == ONNX_FLOAT16 { return st_f32_to_f64_bits(st_f16_to_f32_bits(ox_le(b, o, 2)), false); }
+    if dt == ONNX_BFLOAT16 { return st_f32_to_f64_bits(st_bf16_to_f32_bits(ox_le(b, o, 2)), false); }
+    if dt == ONNX_INT8 { return ox_sext(ox_le(b, o, 1), 8); }
+    if dt == ONNX_INT16 { return ox_sext(ox_le(b, o, 2), 16); }
+    if dt == ONNX_INT32 { return ox_sext(ox_le(b, o, 4), 32); }
+    if dt == ONNX_BOOL {
+        if ox_le(b, o, 1) != 0 {
+            return 1;
+        }
+        return 0;
+    }
+    if dt == ONNX_UINT8 { return ox_le(b, o, 1); }
+    if dt == ONNX_UINT16 { return ox_le(b, o, 2); }
+    if dt == ONNX_UINT32 { return ox_le(b, o, 4); }
+    return ox_le(b, o, 8);
+}
+
+fn ox_is_float(dt: i64) -> bool {
+    return dt == ONNX_FLOAT || dt == ONNX_DOUBLE || dt == ONNX_FLOAT16 || dt == ONNX_BFLOAT16 || dt == ONNX_COMPLEX64 || dt == ONNX_COMPLEX128;
+}
+
+/// The values of tensor `ti` as 64-bit words in row-major order: floats
+/// (f32, f16, bf16 widened exactly) as f64 bits, complex numbers as two
+/// such words (real, imaginary), integers as i64 (u64 as its bit pattern),
+/// bools 0 or 1; a string tensor gives each string's length then its bytes.
+/// Empty when the data is missing or the type is not decoded.
+pub fn onnx_tensor_words(m: &OnnxModel, ti: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if ti < 0 || ti >= m.tensors.len() {
+        return out;
+    }
+    val t: OnnxTensor = m.tensors.get(ti);
+    val dt: i64 = t.data_type;
+    if dt == ONNX_STRING {
+        var i: i64 = 0;
+        while i < t.string_data.len() {
+            val s: str = t.string_data.get(i);
+            out.push(str_len(s));
+            var k: i64 = 0;
+            while k < str_len(s) {
+                out.push(str_byte_at(s, k) & 255);
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+    val size: i64 = onnx_elem_size(dt);
+    if size == 0 {
+        return out;
+    }
+    if t.external || t.raw_len >= 0 {
+        val b: Vec<i64> = onnx_tensor_bytes(m, &t);
+        var step: i64 = size;
+        if dt == ONNX_COMPLEX64 || dt == ONNX_COMPLEX128 {
+            step = size / 2;
+        }
+        var sub: i64 = dt;
+        if dt == ONNX_COMPLEX64 {
+            sub = ONNX_FLOAT;
+        } else if dt == ONNX_COMPLEX128 {
+            sub = ONNX_DOUBLE;
+        }
+        var o: i64 = 0;
+        while o + step <= b.len() {
+            out.push(ox_raw_word(sub, &b, o));
+            o = o + step;
+        }
+        return out;
+    }
+    var i: i64 = 0;
+    if dt == ONNX_FLOAT || dt == ONNX_COMPLEX64 {
+        while i < t.float_data.len() {
+            out.push(st_f32_to_f64_bits(t.float_data.get(i) & 0xFFFFFFFF, false));
+            i = i + 1;
+        }
+    } else if dt == ONNX_DOUBLE || dt == ONNX_COMPLEX128 {
+        while i < t.double_data.len() {
+            out.push(t.double_data.get(i));
+            i = i + 1;
+        }
+    } else if dt == ONNX_INT64 {
+        while i < t.int64_data.len() {
+            out.push(t.int64_data.get(i));
+            i = i + 1;
+        }
+    } else if dt == ONNX_UINT32 || dt == ONNX_UINT64 {
+        while i < t.uint64_data.len() {
+            out.push(t.uint64_data.get(i));
+            i = i + 1;
+        }
+    } else {
+        // int32_data: int32, int16, int8, uint16, uint8, bool, and the
+        // 16 bits of float16 and bfloat16
+        while i < t.int32_data.len() {
+            val w: i64 = t.int32_data.get(i);
+            if dt == ONNX_FLOAT16 {
+                out.push(st_f32_to_f64_bits(st_f16_to_f32_bits(w & 0xFFFF), false));
+            } else if dt == ONNX_BFLOAT16 {
+                out.push(st_f32_to_f64_bits(st_bf16_to_f32_bits(w & 0xFFFF), false));
+            } else if dt == ONNX_BOOL {
+                if w != 0 {
+                    out.push(1);
+                } else {
+                    out.push(0);
+                }
+            } else {
+                out.push(ox_sext(w, 32));
+            }
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+/// The values of a numeric tensor as f64 (integers converted; complex:
+/// the real parts and imaginary parts interleaved).
+pub fn onnx_tensor_f64(m: &OnnxModel, ti: i64) -> Vec<f64> {
+    val w: Vec<i64> = onnx_tensor_words(m, ti);
+    var out: Vec<f64> = Vec::filled(w.len(), 0.0);
+    if ti < 0 || ti >= m.tensors.len() {
+        return out;
+    }
+    val fl: bool = ox_is_float(m.tensors.get(ti).data_type);
+    var i: i64 = 0;
+    while i < w.len() {
+        if fl {
+            out.set(i, p_f64_from_bits(w.get(i)));
+        } else {
+            out.set(i, w.get(i) as f64);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Canonical text (for tests and dumps) ───────────────────────────────
+
+fn ox_hex(s: str) -> str {
+    val h: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val b: i64 = str_byte_at(s, i) & 255;
+        sb.append_str(str_slice(h, b / 16, b / 16 + 1));
+        sb.append_str(str_slice(h, b % 16, b % 16 + 1));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+/// 16 lowercase hex digits of a 64-bit word.
+pub fn onnx_hex64(b: i64) -> str {
+    val h: str = "0123456789abcdef";
+    var sb: StringBuilder = StringBuilder::new();
+    var k: i64 = 60;
+    while k >= 0 {
+        val d: i64 = (b >> k) & 15;
+        sb.append_str(str_slice(h, d, d + 1));
+        k = k - 4;
+    }
+    return sb.to_str();
+}
+
+/// The bytes of a string as lowercase hex.
+pub fn onnx_hex_bytes(s: str) -> str {
+    return ox_hex(s);
+}
+
+fn ox_join_ints(v: &Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str(int_to_str(v.get(i)));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+/// An attribute as text: `f:<hex of the f64>`, `i:<n>`, `s:<hex bytes>`,
+/// `t:<name>:<type>:<dims>`, `g:<name>:<nodes>`, `fs:`/`is:`/`ss:` lists,
+/// `ts:<n>`, `gs:<n>`, `type:<n>` for the rest.
+pub fn onnx_attr_text(m: &OnnxModel, a: &OnnxAttr) -> str {
+    val t: i64 = a.atype;
+    if t == ONNX_ATTR_FLOAT {
+        return "f:" + onnx_hex64(p_f64_to_bits(a.f));
+    }
+    if t == ONNX_ATTR_INT {
+        return "i:" + int_to_str(a.i);
+    }
+    if t == ONNX_ATTR_STRING {
+        return "s:" + ox_hex(a.s);
+    }
+    if t == ONNX_ATTR_TENSOR {
+        if a.tensor < 0 {
+            return "t:";
+        }
+        val tt: OnnxTensor = m.tensors.get(a.tensor);
+        return "t:" + tt.name + ":" + int_to_str(tt.data_type) + ":" + ox_join_ints(&tt.dims);
+    }
+    if t == ONNX_ATTR_GRAPH {
+        if a.graph < 0 {
+            return "g:";
+        }
+        val g: OnnxGraph = m.graphs.get(a.graph);
+        return "g:" + g.name + ":" + int_to_str(g.nodes.len());
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    if t == ONNX_ATTR_FLOATS {
+        sb.append_str("fs:");
+        var i: i64 = 0;
+        while i < a.floats.len() {
+            if i > 0 {
+                sb.append_str(",");
+            }
+            sb.append_str(onnx_hex64(p_f64_to_bits(a.floats.get(i))));
+            i = i + 1;
+        }
+        return sb.to_str();
+    }
+    if t == ONNX_ATTR_INTS {
+        return "is:" + ox_join_ints(&a.ints);
+    }
+    if t == ONNX_ATTR_STRINGS {
+        sb.append_str("ss:");
+        var i: i64 = 0;
+        while i < a.strings.len() {
+            if i > 0 {
+                sb.append_str(",");
+            }
+            sb.append_str(ox_hex(a.strings.get(i)));
+            i = i + 1;
+        }
+        return sb.to_str();
+    }
+    if t == ONNX_ATTR_TENSORS {
+        return "ts:" + int_to_str(a.tensor_list.len());
+    }
+    if t == ONNX_ATTR_GRAPHS {
+        return "gs:" + int_to_str(a.graph_list.len());
+    }
+    return "type:" + int_to_str(t);
+}
+
+/// The dims of a value info as text: a value, `?<param>`, or `?`.
+pub fn onnx_dims_text(v: &OnnxValueInfo) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < v.dims.len() {
+        if i > 0 {
+            sb.append_str(",");
+        }
+        if v.dims.get(i) >= 0 {
+            sb.append_str(int_to_str(v.dims.get(i)));
+        } else {
+            sb.append_str("?" + v.params.get(i));
+        }
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn ox_walk(m: &OnnxModel, gi: i64, path: str, order: &mut Vec<i64>, paths: &mut Vec<str>) {
+    val g: OnnxGraph = m.graphs.get(gi);
+    var i: i64 = 0;
+    while i < g.nodes.len() {
+        order.push(g.nodes.get(i));
+        paths.push(path);
+        i = i + 1;
+    }
+    i = 0;
+    while i < g.nodes.len() {
+        val n: OnnxNode = m.nodes.get(g.nodes.get(i));
+        var k: i64 = 0;
+        while k < n.attrs.len() {
+            val a: OnnxAttr = n.attrs.get(k);
+            if a.atype == ONNX_ATTR_GRAPH && a.graph >= 0 {
+                ox_walk(m, a.graph, path + "/" + n.name + "." + a.name, order, paths);
+            } else if a.atype == ONNX_ATTR_GRAPHS {
+                var j: i64 = 0;
+                while j < a.graph_list.len() {
+                    ox_walk(m, a.graph_list.get(j), path + "/" + n.name + "." + a.name + "[" + int_to_str(j) + "]", order, paths);
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+}
+
+/// Every node of the model: the main graph's in order, then, node by
+/// node, those of its subgraphs (depth first). `paths` gets each node's
+/// graph path ("" for the main graph, "/<node>.<attr>" for a subgraph,
+/// "[k]" added for an element of a GRAPHS attribute).
+pub fn onnx_all_nodes(m: &OnnxModel, paths: &mut Vec<str>) -> Vec<i64> {
+    var order: Vec<i64> = Vec::new();
+    if m.graphs.len() > 0 {
+        ox_walk(m, 0, "", &mut order, paths);
+    }
+    return order;
+}

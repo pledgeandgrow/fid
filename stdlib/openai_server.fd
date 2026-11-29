@@ -1,0 +1,1456 @@
+// stdlib/openai_server.fd — an OpenAI-compatible HTTP server (aiml-roadmap
+// AI45) with production behaviour (AI47): metrics, traces, timeouts, a
+// limit on concurrent requests, back-pressure, a draining shutdown.
+//
+//   use openai_server;
+//   var cfg: OaiConfig = oai_config_default();
+//   cfg.api_key = "sk-local";                     // "": no key asked
+//   val fd: i64 = tcp_listen_local(0);            // 127.0.0.1 only
+//   oai_serve(fd, cfg);                           // until shutdown
+//
+// Endpoints (the OpenAI REST API's shapes, v1):
+//   GET  /v1/models, /v1/models/<id>
+//   POST /v1/chat/completions   messages, max_tokens /
+//                               max_completion_tokens, stop, n, stream,
+//                               stream_options.include_usage
+//   POST /v1/completions        prompt (a string or an array of strings),
+//                               max_tokens, stop, n, stream, echo
+//   POST /v1/embeddings         input (a string, an array of strings, an
+//                               array of token ids or of arrays of them),
+//                               encoding_format "float" | "base64",
+//                               dimensions
+//   GET  /metrics               Prometheus text (metrics.fd)
+//   GET  /health                {"status":"ok"} (503 while draining)
+//   POST /admin/shutdown        X-Fides-Admin: <OaiConfig.admin_token>:
+//                               stop accepting, finish the running
+//                               requests, return from oai_serve
+// Errors are OpenAI's: {"error": {"message", "type", "param", "code"}}
+// with its status codes: 400 invalid_request_error (bad JSON, a missing or
+// wrong parameter, `context_length_exceeded`), 401 `invalid_api_key`, 404
+// `model_not_found` and unknown paths, 405 for another method, 413 for too
+// large a body, 429 `too_many_concurrent_requests` (the named refusal of
+// the concurrency limit), 503 `server_shutting_down`, 504
+// `request_timeout`.
+//
+// THE MODEL IS A STUB. No weights are loaded: "fides-stub-chat" writes a
+// deterministic text from a hash of its prompt (the same prompt gives the
+// same words), and "fides-stub-embed" makes a deterministic unit vector
+// from hashed tokens (texts that share words get close vectors). Tokens
+// are counted by the stub tokenizer (oai_token_count: runs of letters and
+// digits, and each other non-space byte). The server around it is the
+// real thing; a real engine (AI49) replaces oai_generate / oai_embed.
+//
+// Streaming: `stream: true` answers with Server-Sent Events (sse.fd) in a
+// chunked HTTP/1.1 body: one `chat.completion.chunk` (or `text_completion`)
+// event per token, a last chunk with finish_reason, a usage chunk when
+// stream_options.include_usage, then `data: [DONE]`. A token is written
+// when the one before is on the wire: a client that reads slowly holds back
+// generation (p_co_send waits for the socket), never the server's memory.
+// A client that goes away mid-stream cancels its request: the next write
+// fails and generation stops.
+//
+// Concurrency: each connection is a task (task.fd: M:N green threads over
+// a worker per CPU). Everything the tasks share is atomic words
+// (p_shared_alloc, p_atomic_*): counters, the in-flight count, the shutdown
+// flag; OaiConfig is written once, before the tasks start.
+//
+// Production behaviour (AI47):
+//   /metrics   fides_openai_requests_total{endpoint,code},
+//              fides_openai_request_duration_ms{endpoint} (histogram),
+//              fides_openai_in_flight, fides_openai_connections,
+//              fides_openai_tokens_generated_total,
+//              fides_openai_prompt_tokens_total,
+//              fides_openai_refused_total, fides_openai_timeouts_total,
+//              fides_openai_cancelled_total, fides_openai_streams_active
+//   traces     FIDES_TRACE=1: one JSON line per request on stderr
+//              (trace.fd, span "openai.request", detail "POST
+//              /v1/chat/completions 200"), with "openai.generate" child
+//              spans
+//   timeouts   a connection idle for OaiConfig.idle_ms is closed; a request
+//              whose generation passes request_timeout_ms ends with 504 (a
+//              stream with an error event)
+//   limit      at most max_concurrent requests to the model at once; the
+//              next ones get 429 at once
+//   shutdown   /admin/shutdown or SIGINT/SIGTERM: no new connection, new
+//              requests get 503, running ones finish, then oai_serve returns
+//
+// Not here: HTTP/2 (http2.fd serves handlers that return a whole response,
+// not streams); TLS (put it behind https.fd or a proxy); the real engine.
+
+module openai_server;
+use http;
+use json;
+use sse;
+use task;
+use trace;
+use metrics;
+use signal;
+use encoding;
+use simd;
+use tcp_local;
+use string;
+
+// ─── Configuration ──────────────────────────────────────────────────────
+
+pub struct OaiConfig {
+    pub chat_model: str,
+    pub embed_model: str,
+    // tokens: prompt + completion
+    pub context: i64,
+    pub default_max_tokens: i64,
+    pub max_concurrent: i64,
+    pub request_timeout_ms: i64,
+    pub idle_ms: i64,
+    // the stub's time per token (0: none)
+    pub token_ms: i64,
+    pub embed_dim: i64,
+    // "" : no Authorization asked
+    pub api_key: str,
+    // "" : /admin/shutdown refused
+    pub admin_token: str,
+}
+
+pub fn oai_config_default() -> OaiConfig {
+    return OaiConfig {
+        chat_model: "fides-stub-chat", embed_model: "fides-stub-embed", context: 512, default_max_tokens: 16, max_concurrent: 64, request_timeout_ms: 30000, idle_ms: 30000, token_ms: 0, embed_dim: 64, api_key: "", admin_token: "",
+    };
+}
+
+var g_cfg: OaiConfig = oai_config_default();
+
+// ─── Shared state: atomic words ─────────────────────────────────────────
+//
+// [0] shutdown, [1] in flight, [2] connections, [3] next id, [4] tokens
+// generated, [5] refused, [6] timeouts, [7] streams active, [8] prompt
+// tokens, [9] cancelled, [10] requests in all; from OAI_W_COUNTS the
+// request counters [endpoint][code]; from OAI_W_HIST each endpoint's
+// histogram: OAI_NB buckets, then the count and the sum.
+
+const OAI_W_SHUT: i64 = 0;
+const OAI_W_INFLIGHT: i64 = 1;
+const OAI_W_CONNS: i64 = 2;
+const OAI_W_ID: i64 = 3;
+const OAI_W_TOKENS: i64 = 4;
+const OAI_W_REFUSED: i64 = 5;
+const OAI_W_TIMEOUTS: i64 = 6;
+const OAI_W_STREAMS: i64 = 7;
+const OAI_W_PROMPT: i64 = 8;
+const OAI_W_CANCELLED: i64 = 9;
+const OAI_W_REQUESTS: i64 = 10;
+const OAI_NE: i64 = 6;
+const OAI_NS: i64 = 12;
+const OAI_NB: i64 = 12;
+const OAI_W_COUNTS: i64 = 16;
+const OAI_W_HIST: i64 = 16 + 72;
+const OAI_WORDS: i64 = 16 + 72 + 6 * 14;
+var g_oai: i64 = oai_state_new();
+fn oai_state_new() -> i64 {
+    var st: i64 = 0;
+    // SAFETY: p_shared_alloc hands out raw memory; these OAI_WORDS words
+    // live as long as the program and are only touched as atomic words
+    // through oai_w / oai_add / oai_get.
+    unsafe {
+        st = p_shared_alloc(8 * OAI_WORDS);
+    }
+    var i: i64 = 0;
+    while i < OAI_WORDS {
+        p_atomic_store(st + 8 * i, 0);
+        i = i + 1;
+    }
+    return st;
+}
+
+fn oai_add(w: i64, by: i64) -> i64 {
+    return p_atomic_add(g_oai + 8 * w, by);
+}
+
+fn oai_get(w: i64) -> i64 {
+    return p_atomic_load(g_oai + 8 * w);
+}
+
+/// The endpoints counted apart: 0 chat, 1 completions, 2 embeddings, 3
+/// models, 4 the server's own (/metrics, /health, /admin), 5 any other.
+pub fn oai_endpoint_name(e: i64) -> str {
+    if e == 0 {
+        return "chat_completions";
+    }
+    if e == 1 {
+        return "completions";
+    }
+    if e == 2 {
+        return "embeddings";
+    }
+    if e == 3 {
+        return "models";
+    }
+    if e == 4 {
+        return "server";
+    }
+    return "other";
+}
+
+fn oai_codes() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(200);
+    v.push(400);
+    v.push(401);
+    v.push(404);
+    v.push(405);
+    v.push(408);
+    v.push(413);
+    v.push(429);
+    v.push(500);
+    v.push(503);
+    v.push(504);
+    return v;
+}
+
+fn oai_code_index(code: i64) -> i64 {
+    val cs: Vec<i64> = oai_codes();
+    var i: i64 = 0;
+    while i < cs.len() {
+        if cs.get(i) == code {
+            return i;
+        }
+        i = i + 1;
+    }
+    return OAI_NS - 1;
+}
+
+/// The histogram's upper bounds (ms).
+pub fn oai_latency_bounds() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    v.push(5);
+    v.push(10);
+    v.push(25);
+    v.push(50);
+    v.push(100);
+    v.push(250);
+    v.push(500);
+    v.push(1000);
+    v.push(2500);
+    v.push(10000);
+    return v;
+}
+
+fn oai_record(e: i64, code: i64, ms: i64) {
+    oai_add(OAI_W_REQUESTS, 1);
+    oai_add(OAI_W_COUNTS + e * OAI_NS + oai_code_index(code), 1);
+    val base: i64 = OAI_W_HIST + e * (OAI_NB + 2);
+    val b: Vec<i64> = oai_latency_bounds();
+    var i: i64 = 0;
+    while i < OAI_NB {
+        if ms <= b.get(i) {
+            oai_add(base + i, 1);
+            i = OAI_NB;
+        }
+        i = i + 1;
+    }
+    oai_add(base + OAI_NB, 1);
+    oai_add(base + OAI_NB + 1, ms);
+}
+
+/// Requests answered so far (all endpoints and codes).
+pub fn oai_requests_total() -> i64 {
+    return oai_get(OAI_W_REQUESTS);
+}
+
+/// Requests answered with `code` at endpoint `e` (oai_endpoint_name).
+pub fn oai_requests_with(e: i64, code: i64) -> i64 {
+    return oai_get(OAI_W_COUNTS + e * OAI_NS + oai_code_index(code));
+}
+
+/// The metrics in the Prometheus text format (what GET /metrics serves).
+pub fn oai_metrics_text() -> str {
+    var m: Metrics = metrics_new();
+    val codes: Vec<i64> = oai_codes();
+    var e: i64 = 0;
+    while e < OAI_NE {
+        var s: i64 = 0;
+        while s < OAI_NS {
+            val n: i64 = oai_get(OAI_W_COUNTS + e * OAI_NS + s);
+            if n > 0 {
+                var code: str = "other";
+                if s < codes.len() {
+                    code = int_to_str(codes.get(s));
+                }
+                val id: i64 = metrics_counter_labeled(&mut m, "fides_openai_requests_total", metrics_label("endpoint", oai_endpoint_name(e)) + "," + metrics_label("code", code), "Requests answered, by endpoint and HTTP status.");
+                metrics_inc(&mut m, id, n);
+            }
+            s = s + 1;
+        }
+        e = e + 1;
+    }
+    e = 0;
+    while e < OAI_NE {
+        val base: i64 = OAI_W_HIST + e * (OAI_NB + 2);
+        val count: i64 = oai_get(base + OAI_NB);
+        if count > 0 {
+            val h: i64 = metrics_histogram_labeled(&mut m, "fides_openai_request_duration_ms", metrics_label("endpoint", oai_endpoint_name(e)), "Time from a request's head to its last byte written, ms.", oai_latency_bounds());
+            var bk: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i < OAI_NB {
+                bk.push(oai_get(base + i));
+                i = i + 1;
+            }
+            metrics_histogram_load(&mut m, h, bk, count, oai_get(base + OAI_NB + 1));
+        }
+        e = e + 1;
+    }
+    val g1: i64 = metrics_gauge(&mut m, "fides_openai_in_flight", "Requests to the model being served now.");
+    metrics_set(&mut m, g1, oai_get(OAI_W_INFLIGHT));
+    val g2: i64 = metrics_gauge(&mut m, "fides_openai_connections", "Open client connections.");
+    metrics_set(&mut m, g2, oai_get(OAI_W_CONNS));
+    val g3: i64 = metrics_gauge(&mut m, "fides_openai_streams_active", "Streamed responses being written now.");
+    metrics_set(&mut m, g3, oai_get(OAI_W_STREAMS));
+    val c1: i64 = metrics_counter(&mut m, "fides_openai_tokens_generated_total", "Completion tokens generated.");
+    metrics_inc(&mut m, c1, oai_get(OAI_W_TOKENS));
+    val c2: i64 = metrics_counter(&mut m, "fides_openai_prompt_tokens_total", "Prompt tokens read.");
+    metrics_inc(&mut m, c2, oai_get(OAI_W_PROMPT));
+    val c3: i64 = metrics_counter(&mut m, "fides_openai_refused_total", "Requests refused by the concurrency limit (429).");
+    metrics_inc(&mut m, c3, oai_get(OAI_W_REFUSED));
+    val c4: i64 = metrics_counter(&mut m, "fides_openai_timeouts_total", "Requests that passed the request timeout (504).");
+    metrics_inc(&mut m, c4, oai_get(OAI_W_TIMEOUTS));
+    val c5: i64 = metrics_counter(&mut m, "fides_openai_cancelled_total", "Streams whose client went away before the end.");
+    metrics_inc(&mut m, c5, oai_get(OAI_W_CANCELLED));
+    return metrics_text(m);
+}
+
+/// Ask a running server to stop (as /admin/shutdown).
+pub fn oai_shutdown() {
+    p_atomic_store(g_oai + 8 * OAI_W_SHUT, 1);
+}
+
+fn oai_stopping() -> bool {
+    return oai_get(OAI_W_SHUT) != 0;
+}
+
+// ─── The stub model ─────────────────────────────────────────────────────
+
+/// Tokens of `s` as the stub counts them: each run of ASCII letters and
+/// digits (and bytes from 128 up) is one, each other byte that is not a
+/// space one.
+pub fn oai_token_count(s: str) -> i64 {
+    var n: i64 = 0;
+    var in_word: bool = false;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        val word: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128;
+        if word {
+            if !in_word {
+                n = n + 1;
+            }
+            in_word = true;
+        } else {
+            in_word = false;
+            if c != 32 && c != 9 && c != 10 && c != 13 {
+                n = n + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+// The tokens of `s` as strings (oai_token_count's split).
+fn oai_tokens(s: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var start: i64 = -1;
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i <= n {
+        var c: i64 = 32;
+        if i < n {
+            c = str_byte_at(s, i);
+        }
+        val word: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128;
+        if word {
+            if start < 0 {
+                start = i;
+            }
+        } else {
+            if start >= 0 {
+                out.push(str_to_lower(str_slice(s, start, i)));
+                start = -1;
+            }
+            if i < n && c != 32 && c != 9 && c != 10 && c != 13 {
+                out.push(str_slice(s, i, i + 1));
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// FNV-1a 64 of a string.
+@wrapping
+pub fn oai_hash(s: str) -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        h = (h ^ str_byte_at(s, i)) * 1099511628211;
+        i = i + 1;
+    }
+    return h;
+}
+
+@wrapping
+fn oai_mix(x: i64) -> i64 {
+    var z: i64 = x + -7046029254386353131;
+    z = (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687;
+    z = (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685;
+    return z ^ ((z >> 31) & 8589934591);
+}
+
+fn oai_vocab() -> Vec<str> {
+    return str_split("the of plant line pump flow runs steady and model answers with a deterministic stub reply from fides server tokens stream here every word comes in order so tests can check them later on local machine data value signal check works well today", " ");
+}
+
+/// The stub's completion of a prompt: the words it would write, at most
+/// `max_tokens` of them (each word one token, with a space before all but
+/// the first), and whether it stopped by itself (finish "stop") rather than
+/// at the limit ("length"). The same prompt gives the same words.
+pub struct OaiGen {
+    pub words: Vec<str>,
+    pub natural_stop: bool,
+}
+
+pub fn oai_generate(prompt: str, max_tokens: i64) -> OaiGen {
+    val vocab: Vec<str> = oai_vocab();
+    var h: i64 = oai_mix(oai_hash(prompt));
+    // the stub's own length: 6 to 21 words
+    val own: i64 = 6 + ((h >> 8) & 15);
+    var words: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < own && i < max_tokens {
+        h = oai_mix(h + i);
+        var w: str = vocab.get(((h >> 16) & 1048575) % vocab.len());
+        if i > 0 {
+            w = " " + w;
+        }
+        if i == own - 1 {
+            w = w + ".";
+        }
+        words.push(w);
+        i = i + 1;
+    }
+    return OaiGen { words: words, natural_stop: own <= max_tokens };
+}
+
+// sqrt by Newton's method from the halved exponent (no libm: the module
+// stays free of unsafe calls); exact enough for a unit vector.
+fn oai_sqrt(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    var g: f64 = p_f64_from_bits((p_f64_to_bits(x) >> 1) + 2305843009213693952);
+    var i: i64 = 0;
+    while i < 8 {
+        g = 0.5 * (g + x / g);
+        i = i + 1;
+    }
+    return g;
+}
+
+/// The stub's embedding of a text: `dim` floats (f32 values), a unit
+/// vector summed from one pseudo-random vector per token.
+pub fn oai_embed(text: str, dim: i64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::filled(dim, 0.0);
+    val toks: Vec<str> = oai_tokens(text);
+    var t: i64 = 0;
+    while t < toks.len() {
+        var h: i64 = oai_hash(toks.get(t));
+        var k: i64 = 0;
+        while k < dim {
+            h = oai_mix(h + k);
+            val u: f64 = (((h >> 11) & 9007199254740991) as f64) / 9007199254740992.0;
+            v.set(k, v.get(k) + (u - 0.5));
+            k = k + 1;
+        }
+        t = t + 1;
+    }
+    var norm: f64 = 0.0;
+    var k: i64 = 0;
+    while k < dim {
+        norm = norm + v.get(k) * v.get(k);
+        k = k + 1;
+    }
+    norm = oai_sqrt(norm);
+    var out: Vec<f64> = Vec::new();
+    k = 0;
+    while k < dim {
+        var x: f64 = 0.0;
+        if norm > 0.0 {
+            x = v.get(k) / norm;
+        }
+        // the API's floats are f32
+        out.push((x as f32) as f64);
+        k = k + 1;
+    }
+    return out;
+}
+
+/// The stub's embedding of a list of token ids (as text: the ids joined by
+/// spaces).
+fn oai_embed_ids(ids: Vec<i64>, dim: i64) -> Vec<f64> {
+    var s: str = "";
+    var i: i64 = 0;
+    while i < ids.len() {
+        s = s + " t" + int_to_str(ids.get(i));
+        i = i + 1;
+    }
+    return oai_embed(s, dim);
+}
+
+// ─── JSON pieces ────────────────────────────────────────────────────────
+
+fn oai_null_or(s: str) -> str {
+    if str_len(s) == 0 {
+        return "null";
+    }
+    return json_string(s);
+}
+
+/// An OpenAI error body.
+pub fn oai_error_json(message: str, kind: str, param: str, code: str) -> str {
+    return "{\"error\":{\"message\":" + json_string(message) + ",\"type\":" + json_string(kind) + ",\"param\":" + oai_null_or(param) + ",\"code\":" + oai_null_or(code) + "}}";
+}
+
+fn oai_float(x: f64) -> str {
+    val s: str = float_to_str(x);
+    if str_find(s, "e") >= 0 || str_find(s, ".") >= 0 || str_find(s, "n") >= 0 {
+        return s;
+    }
+    return s + ".0";
+}
+
+fn oai_usage(prompt: i64, completion: i64) -> str {
+    return "{\"prompt_tokens\":" + int_to_str(prompt) + ",\"completion_tokens\":" + int_to_str(completion) + ",\"total_tokens\":" + int_to_str(prompt + completion) + "}";
+}
+
+fn oai_now_s() -> i64 {
+    return p_clock_now_ms() / 1000;
+}
+
+fn oai_next_id(prefix: str) -> str {
+    return prefix + "-fides-" + int_to_str(oai_add(OAI_W_ID, 1) + 1);
+}
+
+// ─── Responses ──────────────────────────────────────────────────────────
+
+// What a handler did: the status sent.
+struct OaiOut {
+    status: i64,
+    ok: bool,
+}
+
+fn oai_send(c: i64, status: i64, ctype: str, body: str, close: bool) -> OaiOut {
+    var extra: str = "";
+    if close {
+        extra = "Connection: close\r\n";
+    }
+    val sent: bool = http_conn_write(c, build_response_headers(status, ctype, extra, body));
+    return OaiOut { status: status, ok: sent };
+}
+
+fn oai_fail(c: i64, status: i64, message: str, kind: str, param: str, code: str, close: bool) -> OaiOut {
+    return oai_send(c, status, "application/json", oai_error_json(message, kind, param, code), close);
+}
+
+fn oai_bad(c: i64, message: str, param: str, close: bool) -> OaiOut {
+    return oai_fail(c, 400, message, "invalid_request_error", param, "", close);
+}
+
+fn oai_chunk(data: str) -> str {
+    val ev: str = sse_encode(sse_event("", data, ""));
+    return int_to_hex(str_len(ev)) + "\r\n" + ev + "\r\n";
+}
+
+fn int_to_hex(n: i64) -> str {
+    if n == 0 {
+        return "0";
+    }
+    val digits: str = "0123456789abcdef";
+    var s: str = "";
+    var v: i64 = n;
+    while v > 0 {
+        s = str_slice(digits, v & 15, (v & 15) + 1) + s;
+        v = v >> 4;
+    }
+    return s;
+}
+
+// ─── Requests ───────────────────────────────────────────────────────────
+
+fn oai_known_model(id: str) -> bool {
+    return id == g_cfg.chat_model || id == g_cfg.embed_model;
+}
+
+fn oai_model_json(id: str) -> str {
+    return "{\"id\":" + json_string(id) + ",\"object\":\"model\",\"created\":1764288000,\"owned_by\":\"fides\"}";
+}
+
+fn oai_no_model(c: i64, id: str, close: bool) -> OaiOut {
+    return oai_fail(c, 404, "The model `" + id + "` does not exist or you do not have access to it.", "invalid_request_error", "model", "model_not_found", close);
+}
+
+fn oai_models(c: i64, path: str, close: bool) -> OaiOut {
+    if path == "/v1/models" {
+        val body: str = "{\"object\":\"list\",\"data\":[" + oai_model_json(g_cfg.chat_model) + "," + oai_model_json(g_cfg.embed_model) + "]}";
+        return oai_send(c, 200, "application/json", body, close);
+    }
+    val id: str = str_slice(path, 11, str_len(path));
+    if !oai_known_model(id) {
+        return oai_no_model(c, id, close);
+    }
+    return oai_send(c, 200, "application/json", oai_model_json(id), close);
+}
+
+// A non-negative integer node (an absent node gives `def`); -1 when it is
+// present but not a whole number of at most 9 digits.
+fn oai_uint(d: &JsonDoc, node: i64, def: i64) -> i64 {
+    if node < 0 || jd_is_null(d, node) {
+        return def;
+    }
+    if jd_kind(d, node) != JSON_NUMBER {
+        return -1;
+    }
+    val raw: str = jd_raw(d, node);
+    if str_len(raw) > 9 || str_find(raw, ".") >= 0 || str_find(raw, "e") >= 0 || str_find(raw, "E") >= 0 || str_find(raw, "-") >= 0 {
+        return -1;
+    }
+    return str_parse_int(raw);
+}
+
+// The stop sequences: a string or an array of up to 4 strings. ok false on
+// anything else.
+struct OaiStops {
+    ok: bool,
+    seqs: Vec<str>,
+}
+
+fn oai_stops(d: &JsonDoc, node: i64) -> OaiStops {
+    var r: OaiStops = OaiStops { ok: true, seqs: Vec::new() };
+    if node < 0 || jd_is_null(d, node) {
+        return r;
+    }
+    if jd_kind(d, node) == JSON_STRING {
+        r.seqs.push(jd_str(d, node));
+        return r;
+    }
+    if jd_kind(d, node) != JSON_ARRAY || jd_len(d, node) > 4 {
+        r.ok = false;
+        return r;
+    }
+    val kids: Vec<i64> = jd_children(d, node);
+    var i: i64 = 0;
+    while i < kids.len() {
+        if jd_kind(d, kids.get(i)) != JSON_STRING {
+            r.ok = false;
+            return r;
+        }
+        r.seqs.push(jd_str(d, kids.get(i)));
+        i = i + 1;
+    }
+    return r;
+}
+
+// The text of a generation cut at the first stop sequence; `cut` true when
+// one was found.
+struct OaiText {
+    text: str,
+    cut: bool,
+}
+
+fn oai_apply_stops(text: str, stops: &Vec<str>) -> OaiText {
+    var best: i64 = -1;
+    var i: i64 = 0;
+    while i < stops.len() {
+        val s: str = stops.get(i);
+        if str_len(s) > 0 {
+            val at: i64 = str_find(text, s);
+            if at >= 0 && (best < 0 || at < best) {
+                best = at;
+            }
+        }
+        i = i + 1;
+    }
+    if best < 0 {
+        return OaiText { text: text, cut: false };
+    }
+    return OaiText { text: str_slice(text, 0, best), cut: true };
+}
+
+// One completion as the stub writes it: text, tokens, finish reason.
+struct OaiChoice {
+    text: str,
+    tokens: i64,
+    finish: str,
+    timed_out: bool,
+}
+
+// Generate (non-streamed) with the stub, the token pacing and the deadline
+// `deadline_ms` (a clock reading; 0: none).
+fn oai_complete(prompt: str, max_tokens: i64, stops: &Vec<str>, deadline_ms: i64) -> OaiChoice {
+    val g: OaiGen = oai_generate(prompt, max_tokens);
+    var text: str = "";
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < g.words.len() {
+        if g_cfg.token_ms > 0 {
+            task_sleep(g_cfg.token_ms);
+        }
+        if deadline_ms > 0 && p_clock_now_ms() > deadline_ms {
+            oai_add(OAI_W_TOKENS, n);
+            return OaiChoice { text: text, tokens: n, finish: "", timed_out: true };
+        }
+        val cut: OaiText = oai_apply_stops(text + g.words.get(i), stops);
+        n = n + 1;
+        if cut.cut {
+            oai_add(OAI_W_TOKENS, n);
+            return OaiChoice { text: cut.text, tokens: n, finish: "stop", timed_out: false };
+        }
+        text = cut.text;
+        i = i + 1;
+    }
+    oai_add(OAI_W_TOKENS, n);
+    var finish: str = "length";
+    if g.natural_stop {
+        finish = "stop";
+    }
+    return OaiChoice { text: text, tokens: n, finish: finish, timed_out: false };
+}
+
+fn oai_auth_ok(req: HttpRequest) -> bool {
+    if str_len(g_cfg.api_key) == 0 {
+        return true;
+    }
+    return http_header(req, "authorization") == "Bearer " + g_cfg.api_key;
+}
+
+// The prompt of a chat: its messages as "role: content" lines, and the
+// tokens it counts (4 a message, 3 for the reply's start). An error message
+// in `error` when the messages are not valid.
+struct OaiPrompt {
+    error: str,
+    param: str,
+    text: str,
+    tokens: i64,
+}
+
+fn oai_chat_prompt(d: &JsonDoc, msgs: i64) -> OaiPrompt {
+    var p: OaiPrompt = OaiPrompt { error: "", param: "", text: "", tokens: 3 };
+    if msgs < 0 {
+        p.error = "Missing required parameter: 'messages'.";
+        p.param = "messages";
+        return p;
+    }
+    if jd_kind(d, msgs) != JSON_ARRAY {
+        p.error = "Invalid type for 'messages': expected an array of objects.";
+        p.param = "messages";
+        return p;
+    }
+    if jd_len(d, msgs) == 0 {
+        p.error = "Invalid 'messages': empty array. Expected an array with minimum length 1, but got an empty array instead.";
+        p.param = "messages";
+        return p;
+    }
+    val kids: Vec<i64> = jd_children(d, msgs);
+    // pieces joined once (StringBuilder's buffer is never freed by the
+    // runtime: not on a per-request path)
+    var lines: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < kids.len() {
+        val m: i64 = kids.get(i);
+        val at: str = "messages[" + int_to_str(i) + "]";
+        if jd_kind(d, m) != JSON_OBJECT {
+            p.error = "Invalid type for '" + at + "': expected an object.";
+            p.param = at;
+            return p;
+        }
+        val rn: i64 = jd_get(d, m, "role");
+        val role: str = jd_str(d, rn);
+        if rn < 0 {
+            p.error = "Missing required parameter: '" + at + ".role'.";
+            p.param = at + ".role";
+            return p;
+        }
+        if role != "system" && role != "developer" && role != "user" && role != "assistant" && role != "tool" {
+            p.error = "Invalid value: '" + role + "'. Supported values are: 'system', 'developer', 'user', 'assistant' and 'tool'.";
+            p.param = at + ".role";
+            return p;
+        }
+        val cn: i64 = jd_get(d, m, "content");
+        var content: str = "";
+        if jd_kind(d, cn) == JSON_STRING {
+            content = jd_str(d, cn);
+        } else if jd_kind(d, cn) == JSON_ARRAY {
+            // content parts: the text ones
+            val parts: Vec<i64> = jd_children(d, cn);
+            var k: i64 = 0;
+            while k < parts.len() {
+                content = content + jd_str(d, jd_get(d, parts.get(k), "text"));
+                k = k + 1;
+            }
+        } else if !(role == "assistant" && (cn < 0 || jd_is_null(d, cn))) {
+            p.error = "Invalid type for '" + at + ".content': expected a string or an array of content parts.";
+            p.param = at + ".content";
+            return p;
+        }
+        lines.push(role + ": " + content + "\n");
+        p.tokens = p.tokens + 4 + oai_token_count(content);
+        i = i + 1;
+    }
+    p.text = str_join(lines, "");
+    return p;
+}
+
+// The common checks of a generation request: the body parses, model given
+// and known, n, max_tokens, stop, the context. -1 in `status` when it may
+// go on.
+struct OaiGenReq {
+    status: i64,
+    model: str,
+    n: i64,
+    max_tokens: i64,
+    stream: bool,
+    include_usage: bool,
+    stops: Vec<str>,
+}
+
+fn oai_too_long(c: i64, prompt_tokens: i64, max_tokens: i64, what: str, close: bool) -> OaiOut {
+    return oai_fail(c, 400, "This model's maximum context length is " + int_to_str(g_cfg.context) + " tokens. However, you requested " + int_to_str(prompt_tokens + max_tokens) + " tokens (" + int_to_str(prompt_tokens) + " in the " + what + ", " + int_to_str(max_tokens) + " in the completion). Please reduce the length of the " + what + " or completion.", "invalid_request_error", what, "context_length_exceeded", close);
+}
+
+// Write a streamed generation: the SSE head, the role chunk (chat), one
+// chunk per token, the finish chunk, the usage chunk, [DONE].
+fn oai_stream(c: i64, chat: bool, id: str, model: str, created: i64, prompts: Vec<str>, prompt_tokens: i64, gr: &OaiGenReq, deadline_ms: i64) -> OaiOut {
+    val head: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nx-request-id: " + id + "\r\n\r\n";
+    if !http_conn_write(c, head) {
+        return OaiOut { status: 200, ok: false };
+    }
+    oai_add(OAI_W_STREAMS, 1);
+    var obj: str = "text_completion";
+    if chat {
+        obj = "chat.completion.chunk";
+    }
+    val pre: str = "{\"id\":" + json_string(id) + ",\"object\":\"" + obj + "\",\"created\":" + int_to_str(created) + ",\"model\":" + json_string(model) + ",\"system_fingerprint\":\"fides-stub\",\"choices\":[";
+    var ok: bool = true;
+    var completion: i64 = 0;
+    var timed_out: bool = false;
+    var ci: i64 = 0;
+    while ci < gr.n && ok && !timed_out {
+        val prompt: str = prompts.get(ci % prompts.len());
+        if chat {
+            ok = http_conn_write(c, oai_chunk(pre + "{\"index\":" + int_to_str(ci) + ",\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"logprobs\":null,\"finish_reason\":null}]}"));
+        }
+        val g: OaiGen = oai_generate(prompt + "#" + int_to_str(ci / prompts.len()), gr.max_tokens);
+        var text: str = "";
+        var finish: str = "length";
+        if g.natural_stop {
+            finish = "stop";
+        }
+        var i: i64 = 0;
+        while i < g.words.len() && ok {
+            if g_cfg.token_ms > 0 {
+                task_sleep(g_cfg.token_ms);
+            }
+            if deadline_ms > 0 && p_clock_now_ms() > deadline_ms {
+                timed_out = true;
+                i = g.words.len();
+            } else {
+                val cut: OaiText = oai_apply_stops(text + g.words.get(i), &gr.stops);
+                var piece: str = str_slice(cut.text, str_len(text), str_len(cut.text));
+                completion = completion + 1;
+                oai_add(OAI_W_TOKENS, 1);
+                if str_len(piece) > 0 {
+                    if chat {
+                        ok = http_conn_write(c, oai_chunk(pre + "{\"index\":" + int_to_str(ci) + ",\"delta\":{\"content\":" + json_string(piece) + "},\"logprobs\":null,\"finish_reason\":null}]}"));
+                    } else {
+                        ok = http_conn_write(c, oai_chunk(pre + "{\"text\":" + json_string(piece) + ",\"index\":" + int_to_str(ci) + ",\"logprobs\":null,\"finish_reason\":null}]}"));
+                    }
+                }
+                text = cut.text;
+                if cut.cut {
+                    finish = "stop";
+                    i = g.words.len();
+                }
+                i = i + 1;
+            }
+        }
+        if ok && !timed_out {
+            if chat {
+                ok = http_conn_write(c, oai_chunk(pre + "{\"index\":" + int_to_str(ci) + ",\"delta\":{},\"logprobs\":null,\"finish_reason\":\"" + finish + "\"}]}"));
+            } else {
+                ok = http_conn_write(c, oai_chunk(pre + "{\"text\":\"\",\"index\":" + int_to_str(ci) + ",\"logprobs\":null,\"finish_reason\":\"" + finish + "\"}]}"));
+            }
+        }
+        ci = ci + 1;
+    }
+    var status: i64 = 200;
+    if timed_out && ok {
+        oai_add(OAI_W_TIMEOUTS, 1);
+        status = 504;
+        ok = http_conn_write(c, oai_chunk(oai_error_json("The request passed its time limit of " + int_to_str(g_cfg.request_timeout_ms) + " ms.", "timeout", "", "request_timeout")));
+    }
+    if ok && !timed_out && gr.include_usage {
+        ok = http_conn_write(c, oai_chunk(pre + "],\"usage\":" + oai_usage(prompt_tokens, completion) + "}"));
+    }
+    if ok {
+        ok = http_conn_write(c, oai_chunk("[DONE]") + "0\r\n\r\n");
+    }
+    if !ok {
+        oai_add(OAI_W_CANCELLED, 1);
+    }
+    oai_add(OAI_W_STREAMS, -1);
+    return OaiOut { status: status, ok: ok };
+}
+
+// The checks every generation request shares. status -1: go on.
+fn oai_gen_checks(c: i64, d: &JsonDoc, root: i64, chat: bool, prompt_tokens: i64, gr: &mut OaiGenReq, close: bool) -> OaiOut {
+    var what: str = "prompt";
+    if chat {
+        what = "messages";
+    }
+    val n: i64 = oai_uint(d, jd_get(d, root, "n"), 1);
+    if n < 1 || n > 8 {
+        return oai_bad(c, "Invalid 'n': expected an integer from 1 to 8.", "n", close);
+    }
+    gr.n = n;
+    var mt_node: i64 = jd_get(d, root, "max_tokens");
+    var mt_name: str = "max_tokens";
+    if chat && jd_get(d, root, "max_completion_tokens") >= 0 {
+        mt_node = jd_get(d, root, "max_completion_tokens");
+        mt_name = "max_completion_tokens";
+    }
+    var mt: i64 = oai_uint(d, mt_node, -2);
+    if mt == -1 || mt == 0 {
+        return oai_bad(c, "Invalid '" + mt_name + "': expected an integer of at least 1.", mt_name, close);
+    }
+    if mt == -2 {
+        mt = g_cfg.default_max_tokens;
+        if prompt_tokens + mt > g_cfg.context {
+            mt = g_cfg.context - prompt_tokens;
+        }
+    }
+    if prompt_tokens >= g_cfg.context || prompt_tokens + mt > g_cfg.context {
+        return oai_too_long(c, prompt_tokens, mt, what, close);
+    }
+    gr.max_tokens = mt;
+    val st: OaiStops = oai_stops(d, jd_get(d, root, "stop"));
+    if !st.ok {
+        return oai_bad(c, "Invalid 'stop': expected a string or an array of at most 4 strings.", "stop", close);
+    }
+    gr.stops = st.seqs;
+    val sn: i64 = jd_get(d, root, "stream");
+    if sn >= 0 && !jd_is_null(d, sn) && jd_kind(d, sn) != JSON_TRUE && jd_kind(d, sn) != JSON_FALSE {
+        return oai_bad(c, "Invalid type for 'stream': expected a boolean.", "stream", close);
+    }
+    gr.stream = jd_bool(d, sn, false);
+    gr.include_usage = jd_bool(d, jd_path(d, root, "stream_options.include_usage"), false);
+    return OaiOut { status: -1, ok: true };
+}
+
+// Whether a body is a JSON object (else the 400 is sent).
+fn oai_body_ok(c: i64, d: &JsonDoc, close: bool) -> OaiOut {
+    if !d.ok || jd_kind(d, jd_root(d)) != JSON_OBJECT {
+        return oai_bad(c, "We could not parse the JSON body of your request. (HINT: This likely means you aren't using your HTTP library correctly. The OpenAI API expects a JSON payload, but what was sent was not valid JSON.)", "", close);
+    }
+    return OaiOut { status: -1, ok: true };
+}
+
+// The model of a request ("" when an error was sent).
+fn oai_model_of(c: i64, d: &JsonDoc, root: i64, close: bool, want_embed: bool) -> OaiModel {
+    val mn: i64 = jd_get(d, root, "model");
+    if mn < 0 || jd_is_null(d, mn) {
+        return OaiModel { out: oai_bad(c, "You must provide a model parameter.", "model", close), model: "" };
+    }
+    if jd_kind(d, mn) != JSON_STRING {
+        return OaiModel { out: oai_bad(c, "Invalid type for 'model': expected a string.", "model", close), model: "" };
+    }
+    val id: str = jd_str(d, mn);
+    if !oai_known_model(id) {
+        return OaiModel { out: oai_no_model(c, id, close), model: "" };
+    }
+    if want_embed && id != g_cfg.embed_model {
+        return OaiModel { out: oai_fail(c, 400, "The model `" + id + "` does not support embeddings: use `" + g_cfg.embed_model + "`.", "invalid_request_error", "model", "model_not_supported", close), model: "" };
+    }
+    if !want_embed && id != g_cfg.chat_model {
+        return OaiModel { out: oai_fail(c, 400, "The model `" + id + "` is an embedding model: use `" + g_cfg.chat_model + "` for completions.", "invalid_request_error", "model", "model_not_supported", close), model: "" };
+    }
+    return OaiModel { out: OaiOut { status: -1, ok: true }, model: id };
+}
+
+struct OaiModel {
+    out: OaiOut,
+    model: str,
+}
+
+fn oai_chat(c: i64, req: HttpRequest, close: bool) -> OaiOut {
+    val d: JsonDoc = json_index(req.body);
+    val pb: OaiOut = oai_body_ok(c, &d, close);
+    if pb.status >= 0 {
+        return pb;
+    }
+    val root: i64 = jd_root(&d);
+    val mo: OaiModel = oai_model_of(c, &d, root, close, false);
+    if mo.out.status >= 0 {
+        return mo.out;
+    }
+    val model: str = mo.model;
+    val p: OaiPrompt = oai_chat_prompt(&d, jd_get(&d, root, "messages"));
+    if str_len(p.error) > 0 {
+        return oai_bad(c, p.error, p.param, close);
+    }
+    var gr: OaiGenReq = OaiGenReq { status: -1, model: model, n: 1, max_tokens: 0, stream: false, include_usage: false, stops: Vec::new() };
+    val ck: OaiOut = oai_gen_checks(c, &d, root, true, p.tokens, &mut gr, close);
+    if ck.status >= 0 {
+        return ck;
+    }
+    oai_add(OAI_W_PROMPT, p.tokens);
+    val id: str = oai_next_id("chatcmpl");
+    val created: i64 = oai_now_s();
+    var deadline: i64 = 0;
+    if g_cfg.request_timeout_ms > 0 {
+        deadline = p_clock_now_ms() + g_cfg.request_timeout_ms;
+    }
+    val span: i64 = trace_span_begin();
+    if gr.stream {
+        var prompts: Vec<str> = Vec::new();
+        prompts.push(p.text);
+        val o: OaiOut = oai_stream(c, true, id, model, created, prompts, p.tokens, &gr, deadline);
+        trace_span_end(span, "openai.generate", "chat stream " + int_to_str(gr.n), o.ok);
+        return o;
+    }
+    var choices: str = "";
+    var completion: i64 = 0;
+    var i: i64 = 0;
+    while i < gr.n {
+        val ch: OaiChoice = oai_complete(p.text + "#" + int_to_str(i), gr.max_tokens, &gr.stops, deadline);
+        if ch.timed_out {
+            oai_add(OAI_W_TIMEOUTS, 1);
+            trace_span_end(span, "openai.generate", "chat timeout", false);
+            return oai_fail(c, 504, "The request passed its time limit of " + int_to_str(g_cfg.request_timeout_ms) + " ms.", "timeout", "", "request_timeout", close);
+        }
+        if i > 0 {
+            choices = choices + ",";
+        }
+        choices = choices + "{\"index\":" + int_to_str(i) + ",\"message\":{\"role\":\"assistant\",\"content\":" + json_string(ch.text) + ",\"refusal\":null},\"logprobs\":null,\"finish_reason\":\"" + ch.finish + "\"}";
+        completion = completion + ch.tokens;
+        i = i + 1;
+    }
+    trace_span_end(span, "openai.generate", "chat " + int_to_str(gr.n), true);
+    val body: str = "{\"id\":" + json_string(id) + ",\"object\":\"chat.completion\",\"created\":" + int_to_str(created) + ",\"model\":" + json_string(model) + ",\"system_fingerprint\":\"fides-stub\",\"choices\":[" + choices + "],\"usage\":" + oai_usage(p.tokens, completion) + "}";
+    return oai_send(c, 200, "application/json", body, close);
+}
+
+fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
+    val d: JsonDoc = json_index(req.body);
+    val pb: OaiOut = oai_body_ok(c, &d, close);
+    if pb.status >= 0 {
+        return pb;
+    }
+    val root: i64 = jd_root(&d);
+    val mo: OaiModel = oai_model_of(c, &d, root, close, false);
+    if mo.out.status >= 0 {
+        return mo.out;
+    }
+    val model: str = mo.model;
+    val pn: i64 = jd_get(&d, root, "prompt");
+    var prompts: Vec<str> = Vec::new();
+    if pn < 0 || jd_is_null(&d, pn) {
+        return oai_bad(c, "Missing required parameter: 'prompt'.", "prompt", close);
+    }
+    if jd_kind(&d, pn) == JSON_STRING {
+        prompts.push(jd_str(&d, pn));
+    } else if jd_kind(&d, pn) == JSON_ARRAY && jd_len(&d, pn) > 0 {
+        val kids: Vec<i64> = jd_children(&d, pn);
+        var k: i64 = 0;
+        while k < kids.len() {
+            if jd_kind(&d, kids.get(k)) != JSON_STRING {
+                return oai_bad(c, "Invalid type for 'prompt[" + int_to_str(k) + "]': expected a string.", "prompt", close);
+            }
+            prompts.push(jd_str(&d, kids.get(k)));
+            k = k + 1;
+        }
+    } else {
+        return oai_bad(c, "Invalid type for 'prompt': expected a string or an array of strings.", "prompt", close);
+    }
+    // the longest prompt decides the context check; usage counts them all
+    var longest: i64 = 0;
+    var all_tokens: i64 = 0;
+    var k: i64 = 0;
+    while k < prompts.len() {
+        val t: i64 = oai_token_count(prompts.get(k));
+        all_tokens = all_tokens + t;
+        if t > longest {
+            longest = t;
+        }
+        k = k + 1;
+    }
+    var gr: OaiGenReq = OaiGenReq { status: -1, model: model, n: 1, max_tokens: 0, stream: false, include_usage: false, stops: Vec::new() };
+    val ck: OaiOut = oai_gen_checks(c, &d, root, false, longest, &mut gr, close);
+    if ck.status >= 0 {
+        return ck;
+    }
+    val echo: bool = jd_bool(&d, jd_get(&d, root, "echo"), false);
+    oai_add(OAI_W_PROMPT, all_tokens);
+    val id: str = oai_next_id("cmpl");
+    val created: i64 = oai_now_s();
+    var deadline: i64 = 0;
+    if g_cfg.request_timeout_ms > 0 {
+        deadline = p_clock_now_ms() + g_cfg.request_timeout_ms;
+    }
+    // n choices for each prompt
+    var gr2: OaiGenReq = gr;
+    gr2.n = gr.n * prompts.len();
+    val span: i64 = trace_span_begin();
+    if gr.stream {
+        val o: OaiOut = oai_stream(c, false, id, model, created, prompts, all_tokens, &gr2, deadline);
+        trace_span_end(span, "openai.generate", "completions stream " + int_to_str(gr2.n), o.ok);
+        return o;
+    }
+    var choices: str = "";
+    var completion: i64 = 0;
+    var i: i64 = 0;
+    while i < gr2.n {
+        val prompt: str = prompts.get(i % prompts.len());
+        val ch: OaiChoice = oai_complete(prompt + "#" + int_to_str(i / prompts.len()), gr.max_tokens, &gr.stops, deadline);
+        if ch.timed_out {
+            oai_add(OAI_W_TIMEOUTS, 1);
+            trace_span_end(span, "openai.generate", "completions timeout", false);
+            return oai_fail(c, 504, "The request passed its time limit of " + int_to_str(g_cfg.request_timeout_ms) + " ms.", "timeout", "", "request_timeout", close);
+        }
+        if i > 0 {
+            choices = choices + ",";
+        }
+        var text: str = ch.text;
+        if echo {
+            text = prompt + text;
+        }
+        choices = choices + "{\"text\":" + json_string(text) + ",\"index\":" + int_to_str(i) + ",\"logprobs\":null,\"finish_reason\":\"" + ch.finish + "\"}";
+        completion = completion + ch.tokens;
+        i = i + 1;
+    }
+    trace_span_end(span, "openai.generate", "completions " + int_to_str(gr2.n), true);
+    val body: str = "{\"id\":" + json_string(id) + ",\"object\":\"text_completion\",\"created\":" + int_to_str(created) + ",\"model\":" + json_string(model) + ",\"system_fingerprint\":\"fides-stub\",\"choices\":[" + choices + "],\"usage\":" + oai_usage(all_tokens, completion) + "}";
+    return oai_send(c, 200, "application/json", body, close);
+}
+
+// An embedding as base64 of little-endian f32.
+fn oai_b64_f32(v: &Vec<f64>) -> str {
+    var b: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        val w: i64 = f32_bits(v.get(i) as f32);
+        b.push(w & 255);
+        b.push((w >> 8) & 255);
+        b.push((w >> 16) & 255);
+        b.push((w >> 24) & 255);
+        i = i + 1;
+    }
+    return b64_encode_bytes(b);
+}
+
+fn oai_embeddings(c: i64, req: HttpRequest, close: bool) -> OaiOut {
+    val d: JsonDoc = json_index(req.body);
+    val pb: OaiOut = oai_body_ok(c, &d, close);
+    if pb.status >= 0 {
+        return pb;
+    }
+    val root: i64 = jd_root(&d);
+    val mo: OaiModel = oai_model_of(c, &d, root, close, true);
+    if mo.out.status >= 0 {
+        return mo.out;
+    }
+    val model: str = mo.model;
+    val dim: i64 = oai_uint(&d, jd_get(&d, root, "dimensions"), g_cfg.embed_dim);
+    if dim < 1 || dim > 4096 {
+        return oai_bad(c, "Invalid 'dimensions': expected an integer from 1 to 4096.", "dimensions", close);
+    }
+    val fmt_node: i64 = jd_get(&d, root, "encoding_format");
+    var fmt: str = "float";
+    if fmt_node >= 0 && !jd_is_null(&d, fmt_node) {
+        fmt = jd_str(&d, fmt_node);
+        if fmt != "float" && fmt != "base64" {
+            return oai_bad(c, "Invalid value for 'encoding_format': expected 'float' or 'base64'.", "encoding_format", close);
+        }
+    }
+    val inp: i64 = jd_get(&d, root, "input");
+    if inp < 0 || jd_is_null(&d, inp) {
+        return oai_bad(c, "Missing required parameter: 'input'.", "input", close);
+    }
+    // the inputs as texts or as token lists
+    var texts: Vec<str> = Vec::new();
+    var ids: Vec<Vec<i64>> = Vec::new();
+    var tokens: i64 = 0;
+    val bad_input: str = "'$.input' is invalid. Please check the API reference: https://platform.openai.com/docs/api-reference.";
+    if jd_kind(&d, inp) == JSON_STRING {
+        val s: str = jd_str(&d, inp);
+        if str_len(s) == 0 {
+            return oai_bad(c, bad_input, "input", close);
+        }
+        texts.push(s);
+    } else if jd_kind(&d, inp) == JSON_ARRAY && jd_len(&d, inp) > 0 && jd_len(&d, inp) <= 2048 {
+        val kids: Vec<i64> = jd_children(&d, inp);
+        val k0: i64 = jd_kind(&d, kids.get(0));
+        var k: i64 = 0;
+        if k0 == JSON_NUMBER {
+            var one: Vec<i64> = Vec::new();
+            while k < kids.len() {
+                val t: i64 = oai_uint(&d, kids.get(k), -1);
+                if t < 0 {
+                    return oai_bad(c, bad_input, "input", close);
+                }
+                one.push(t);
+                k = k + 1;
+            }
+            ids.push(one);
+        } else {
+            while k < kids.len() {
+                val kn: i64 = kids.get(k);
+                if jd_kind(&d, kn) == JSON_STRING && str_len(jd_str(&d, kn)) > 0 {
+                    texts.push(jd_str(&d, kn));
+                } else if jd_kind(&d, kn) == JSON_ARRAY && jd_len(&d, kn) > 0 {
+                    var one: Vec<i64> = Vec::new();
+                    val tk: Vec<i64> = jd_children(&d, kn);
+                    var j: i64 = 0;
+                    while j < tk.len() {
+                        val t: i64 = oai_uint(&d, tk.get(j), -1);
+                        if t < 0 {
+                            return oai_bad(c, bad_input, "input", close);
+                        }
+                        one.push(t);
+                        j = j + 1;
+                    }
+                    ids.push(one);
+                } else {
+                    return oai_bad(c, bad_input, "input", close);
+                }
+                k = k + 1;
+            }
+            if texts.len() > 0 && ids.len() > 0 {
+                return oai_bad(c, bad_input, "input", close);
+            }
+        }
+    } else {
+        return oai_bad(c, bad_input, "input", close);
+    }
+    // each input within the context
+    var data: str = "";
+    var idx: i64 = 0;
+    var i: i64 = 0;
+    while i < texts.len() + ids.len() {
+        var v: Vec<f64> = Vec::new();
+        var t: i64 = 0;
+        if i < texts.len() {
+            t = oai_token_count(texts.get(i));
+            if t > g_cfg.context {
+                return oai_fail(c, 400, "This model's maximum context length is " + int_to_str(g_cfg.context) + " tokens, however you requested " + int_to_str(t) + " tokens (" + int_to_str(t) + " in your prompt; 0 for the completion). Please reduce your prompt; or completion length.", "invalid_request_error", "input", "context_length_exceeded", close);
+            }
+            v = oai_embed(texts.get(i), dim);
+        } else {
+            val one: Vec<i64> = ids.get(i - texts.len());
+            t = one.len();
+            if t > g_cfg.context {
+                return oai_fail(c, 400, "This model's maximum context length is " + int_to_str(g_cfg.context) + " tokens, however you requested " + int_to_str(t) + " tokens (" + int_to_str(t) + " in your prompt; 0 for the completion). Please reduce your prompt; or completion length.", "invalid_request_error", "input", "context_length_exceeded", close);
+            }
+            v = oai_embed_ids(one, dim);
+        }
+        tokens = tokens + t;
+        if idx > 0 {
+            data = data + ",";
+        }
+        var emb: str = "";
+        if fmt == "base64" {
+            emb = json_string(oai_b64_f32(&v));
+        } else {
+            var parts: Vec<str> = Vec::new();
+            var k: i64 = 0;
+            while k < v.len() {
+                parts.push(oai_float(v.get(k)));
+                k = k + 1;
+            }
+            emb = "[" + str_join(parts, ",") + "]";
+        }
+        data = data + "{\"object\":\"embedding\",\"index\":" + int_to_str(idx) + ",\"embedding\":" + emb + "}";
+        idx = idx + 1;
+        i = i + 1;
+    }
+    oai_add(OAI_W_PROMPT, tokens);
+    val body: str = "{\"object\":\"list\",\"data\":[" + data + "],\"model\":" + json_string(model) + ",\"usage\":{\"prompt_tokens\":" + int_to_str(tokens) + ",\"total_tokens\":" + int_to_str(tokens) + "}}";
+    return oai_send(c, 200, "application/json", body, close);
+}
+
+// ─── Dispatch ───────────────────────────────────────────────────────────
+
+/// Which endpoint a path is (oai_endpoint_name).
+pub fn oai_endpoint_of(path: str) -> i64 {
+    if path == "/v1/chat/completions" {
+        return 0;
+    }
+    if path == "/v1/completions" {
+        return 1;
+    }
+    if path == "/v1/embeddings" {
+        return 2;
+    }
+    if path == "/v1/models" || str_starts_with(path, "/v1/models/") {
+        return 3;
+    }
+    if path == "/metrics" || path == "/health" || path == "/admin/shutdown" {
+        return 4;
+    }
+    return 5;
+}
+
+fn oai_handle(c: i64, req: HttpRequest, e: i64, close: bool) -> OaiOut {
+    val method: str = req.method;
+    if e == 4 {
+        if req.path == "/metrics" && method == "GET" {
+            return oai_send(c, 200, "text/plain; version=0.0.4; charset=utf-8", oai_metrics_text(), close);
+        }
+        if req.path == "/health" && method == "GET" {
+            if oai_stopping() {
+                return oai_send(c, 503, "application/json", "{\"status\":\"draining\"}", true);
+            }
+            return oai_send(c, 200, "application/json", "{\"status\":\"ok\"}", close);
+        }
+        if req.path == "/admin/shutdown" && method == "POST" {
+            if str_len(g_cfg.admin_token) == 0 || http_header(req, "x-fides-admin") != g_cfg.admin_token {
+                return oai_fail(c, 401, "Shutting down needs the admin token in X-Fides-Admin.", "invalid_request_error", "", "invalid_admin_token", close);
+            }
+            oai_shutdown();
+            return oai_send(c, 200, "application/json", "{\"status\":\"shutting down\"}", true);
+        }
+        return oai_fail(c, 405, "Method " + method + " is not allowed for " + req.path + ".", "invalid_request_error", "", "method_not_allowed", close);
+    }
+    if e == 5 {
+        return oai_fail(c, 404, "Invalid URL (" + method + " " + req.path + ")", "invalid_request_error", "", "", close);
+    }
+    if !oai_auth_ok(req) {
+        val got: str = http_header(req, "authorization");
+        var shown: str = "";
+        if str_starts_with(got, "Bearer ") {
+            shown = str_slice(got, 7, str_len(got));
+            if str_len(shown) > 8 {
+                shown = str_slice(shown, 0, 3) + "*****" + str_slice(shown, str_len(shown) - 4, str_len(shown));
+            }
+        }
+        if str_len(shown) == 0 {
+            return oai_fail(c, 401, "You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY).", "invalid_request_error", "", "", close);
+        }
+        return oai_fail(c, 401, "Incorrect API key provided: " + shown + ".", "invalid_request_error", "", "invalid_api_key", close);
+    }
+    if e == 3 {
+        if method != "GET" {
+            return oai_fail(c, 405, "Method " + method + " is not allowed for " + req.path + ".", "invalid_request_error", "", "method_not_allowed", close);
+        }
+        return oai_models(c, req.path, close);
+    }
+    if method != "POST" {
+        return oai_fail(c, 405, "Method " + method + " is not allowed for " + req.path + ": use POST.", "invalid_request_error", "", "method_not_allowed", close);
+    }
+    if oai_stopping() {
+        return oai_fail(c, 503, "The server is shutting down; retry on another one.", "server_error", "", "server_shutting_down", true);
+    }
+    // the concurrency limit: a slot or a named refusal
+    if oai_add(OAI_W_INFLIGHT, 1) >= g_cfg.max_concurrent {
+        oai_add(OAI_W_INFLIGHT, -1);
+        oai_add(OAI_W_REFUSED, 1);
+        return oai_fail(c, 429, "The server is serving " + int_to_str(g_cfg.max_concurrent) + " requests, its limit: retry later.", "server_overloaded", "", "too_many_concurrent_requests", close);
+    }
+    var o: OaiOut = OaiOut { status: 500, ok: false };
+    if e == 0 {
+        o = oai_chat(c, req, close);
+    } else if e == 1 {
+        o = oai_completions(c, req, close);
+    } else {
+        o = oai_embeddings(c, req, close);
+    }
+    oai_add(OAI_W_INFLIGHT, -1);
+    return o;
+}
+
+/// Serve one connection until it closes, the client goes idle, or the
+/// server drains. (A task: task_go needs the name.)
+pub fn oai_conn_task(c: i64) -> i64 {
+    oai_add(OAI_W_CONNS, 1);
+    while true {
+        var idle: i64 = g_cfg.idle_ms;
+        if oai_stopping() {
+            idle = 300;
+        }
+        val req: HttpRequest = http_read_message(c, idle, false);
+        val t0: i64 = p_clock_now_ms();
+        if req.method == "" {
+            // too large a body (413) or broken framing (400), in OpenAI's shape
+            if req.target != "" {
+                val code: i64 = str_parse_int(req.target);
+                var msg: str = "We could not parse the body of your request.";
+                if code == 413 {
+                    msg = "The request body is larger than this server takes.";
+                }
+                oai_fail(c, code, msg, "invalid_request_error", "", "", true);
+                oai_record(5, code, p_clock_now_ms() - t0);
+            }
+            break;
+        }
+        val span: i64 = trace_span_begin_under(0);
+        val e: i64 = oai_endpoint_of(req.path);
+        val close: bool = !http_keep_alive(req) || oai_stopping();
+        val o: OaiOut = oai_handle(c, req, e, close);
+        val ms: i64 = p_clock_now_ms() - t0;
+        oai_record(e, o.status, ms);
+        if span >= 0 {
+            trace_span_end(span, "openai.request", req.method + " " + req.path + " " + int_to_str(o.status), o.ok && o.status < 500);
+        }
+        if !o.ok || close {
+            break;
+        }
+    }
+    http_conn_close(c);
+    oai_add(OAI_W_CONNS, -1);
+    return 0;
+}
+
+/// Take connections off `fd` until shutdown, each its own task; then wait
+/// for the open connections to finish and close the socket.
+pub fn oai_accept_task(fd: i64) -> i64 {
+    while !oai_stopping() {
+        if sig_shutdown_requested() {
+            oai_shutdown();
+        } else if task_wait_read(fd, 200) {
+            val client: i64 = p_co_accept(fd);
+            if client >= 0 {
+                task_detach(task_go("oai_conn_task", http_conn_new(client, 0)));
+            }
+        }
+    }
+    p_socket_close(fd);
+    while oai_get(OAI_W_CONNS) > 0 {
+        task_sleep(20);
+    }
+    return 0;
+}
+
+/// Serve on a listening socket (tcp_listen_local for 127.0.0.1 only) with
+/// `cfg` until /admin/shutdown, oai_shutdown(), SIGINT or SIGTERM; the
+/// running requests finish first. Returns the number of requests answered.
+pub fn oai_serve(fd: i64, cfg: OaiConfig) -> i64 {
+    g_cfg = cfg;
+    sig_register_shutdown();
+    task_go("oai_accept_task", fd);
+    task_run();
+    return oai_requests_total();
+}
+
+/// Start serving on tasks and return at once (for a program that runs its
+/// own tasks too, a test client say): task_run() or an await serves.
+pub fn oai_serve_tasks(fd: i64, cfg: OaiConfig) -> i64 {
+    g_cfg = cfg;
+    return task_go("oai_accept_task", fd);
+}

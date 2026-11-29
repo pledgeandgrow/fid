@@ -1,0 +1,147 @@
+// AI25: the Fides writer. The tensors of tests/ml/oracle/safetensors_write.json
+// (every dtype st_put_* writes, values that round in each float format,
+// names that sort by byte, an empty and a 0-d tensor, metadata with JSON
+// escapes) written by st_writer / st_put_* / st_bytes give, byte for byte,
+// the files the reference writes for them (write_ref.safetensors with
+// safetensors.torch.save, write_np_ref.safetensors with
+// safetensors.numpy.save_file); st_parse reads its own file back with the
+// same element bits. With ML_IO_OUT set to a folder, the two files are also
+// written there (fides_all.safetensors, fides_np.safetensors) for
+// tests/ml/oracle/check_io_python.py to load in Python.
+use ml_oracle;
+use safetensors;
+use fs;
+use json;
+use string;
+
+fn idx(id: str, i: i64) -> str {
+    return id + "[" + int_to_str(i) + "]";
+}
+
+// Byte-for-byte comparison as one case.
+fn check_same(r: &mut MlReport, id: str, got: &Vec<i64>, want: &Vec<i64>) {
+    var first: i64 = -1;
+    var i: i64 = 0;
+    while i < got.len() && i < want.len() {
+        if (got.get(i) & 255) != (want.get(i) & 255) {
+            first = i;
+            break;
+        }
+        i = i + 1;
+    }
+    if first < 0 && got.len() == want.len() {
+        mlo_ok(r);
+        return;
+    }
+    if first < 0 {
+        first = i;
+    }
+    mlo_bad(r, id, int_to_str(got.len()) + " bytes, first difference at byte " + int_to_str(first), int_to_str(want.len()) + " bytes");
+}
+
+// Add tensor node `tn` of the spec to the writer.
+fn put(d: &JsonDoc, tn: i64, w: &mut StWriter) -> bool {
+    val name: str = jd_str(d, jd_get(d, tn, "name"));
+    val dt: str = jd_str(d, jd_get(d, tn, "dtype"));
+    val shape: Vec<i64> = mlo_int_list(d, jd_get(d, tn, "shape"));
+    val vn: i64 = jd_get(d, tn, "values");
+    if vn >= 0 {
+        val bits: Vec<i64> = mlo_bits_list(d, vn);
+        var vals: Vec<f64> = Vec::new();
+        var i: i64 = 0;
+        while i < bits.len() {
+            vals.push(p_f64_from_bits(bits.get(i)));
+            i = i + 1;
+        }
+        if str_equal(dt, "F64") {
+            return st_put_f64(w, name, shape, vals);
+        }
+        if str_equal(dt, "F32") {
+            return st_put_f32(w, name, shape, vals);
+        }
+        if str_equal(dt, "F16") {
+            return st_put_f16(w, name, shape, vals);
+        }
+        return st_put_bf16(w, name, shape, vals);
+    }
+    return st_put_ints(w, name, dt, shape, mlo_bits_list(d, jd_get(d, tn, "ints")));
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("safetensors_write");
+    val d: JsonDoc = mlo_load("safetensors_write");
+    val root: i64 = jd_root(&d);
+    val tensors: Vec<i64> = jd_children(&d, jd_get(&d, root, "tensors"));
+    var all: StWriter = st_writer();
+    var np: StWriter = st_writer();
+    var i: i64 = 0;
+    while i < tensors.len() {
+        val tn: i64 = tensors.get(i);
+        val name: str = jd_str(&d, jd_get(&d, tn, "name"));
+        if !put(&d, tn, &mut all) {
+            mlo_bad(&mut r, "write/put/" + name, all.err, "added");
+        }
+        if !str_equal(jd_str(&d, jd_get(&d, tn, "dtype")), "BF16") {
+            put(&d, tn, &mut np);
+        }
+        i = i + 1;
+    }
+    val am: i64 = jd_get(&d, root, "ref_all_meta");
+    st_put_meta(&mut all, jd_key(&d, am, 0), jd_str(&d, jd_member(&d, am, 0)));
+    val nm: i64 = jd_get(&d, root, "ref_np_meta");
+    st_put_meta(&mut np, jd_key(&d, nm, 0), jd_str(&d, jd_member(&d, nm, 0)));
+    val ball: Vec<i64> = st_bytes(&all);
+    val bnp: Vec<i64> = st_bytes(&np);
+    val ref_all: Vec<i64> = fs_read_bytes(jd_str(&d, jd_get(&d, root, "ref_all")));
+    val ref_np: Vec<i64> = fs_read_bytes(jd_str(&d, jd_get(&d, root, "ref_np")));
+    check_same(&mut r, "write/all_bytes_equal_reference", &ball, &ref_all);
+    check_same(&mut r, "write/np_bytes_equal_reference", &bnp, &ref_np);
+    // read back
+    val f: StFile = st_parse(ball);
+    mlo_check_str(&mut r, "write/parse_back", f.err, "");
+    mlo_check_str(&mut r, "write/meta_back", st_meta_get(&f, jd_key(&d, am, 0)), jd_str(&d, jd_member(&d, am, 0)));
+    i = 0;
+    while i < tensors.len() {
+        val tn: i64 = tensors.get(i);
+        val name: str = jd_str(&d, jd_get(&d, tn, "name"));
+        val id: str = "write/" + name;
+        val t: StTensor = st_tensor(ball, f, name);
+        mlo_check_str(&mut r, id + "/dtype", t.dtype, jd_str(&d, jd_get(&d, tn, "dtype")));
+        mlo_check_ints(&mut r, id + "/shape", t.shape, mlo_int_list(&d, jd_get(&d, tn, "shape")));
+        val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, tn, "bits"));
+        var k: i64 = 0;
+        while k < want.len() {
+            mlo_check_int(&mut r, idx(id, k), st_bits(&ball, &t, k), want.get(k));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    // a writer refuses what the format cannot hold
+    var bad: StWriter = st_writer();
+    var sh: Vec<i64> = Vec::new();
+    sh.push(3);
+    var three: Vec<i64> = Vec::new();
+    three.push(1);
+    three.push(2);
+    mlo_check_int(&mut r, "write/refuse_size", b2i(st_put(&mut bad, "x", "F32", sh, three)), 0);
+    mlo_check_int(&mut r, "write/refused_bytes", st_bytes(&bad).len(), 0);
+    match env_var("ML_IO_OUT") {
+        Option::Some(dir) => {
+            if str_len(dir) > 0 {
+                val ok1: bool = st_save(&all, dir + "/fides_all.safetensors");
+                val ok2: bool = st_save(&np, dir + "/fides_np.safetensors");
+                print("wrote " + dir + "/fides_all.safetensors and fides_np.safetensors: " + int_to_str(b2i(ok1 && ok2)) + "\n");
+            }
+        }
+        Option::None => {
+        }
+    }
+    return mlo_finish(&r);
+}
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}

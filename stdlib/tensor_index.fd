@@ -1,0 +1,1489 @@
+// Fides tensor indexing and selection (aiml-roadmap AI6;
+// docs/stdlib/tensor_index.md)
+//
+// Reads and writes by n indices, a range (start, stop, step) per
+// dimension, gather / scatter / scatter_add, index_select / take,
+// index_put with and without accumulation, boolean masks (masked_select,
+// masked_fill, masked_assign), where, nonzero, concat / stack / split /
+// chunk, pad (constant, reflect, edge, wrap), flip, expand, roll, tile,
+// repeat, permute, squeeze / unsqueeze, tril / triu, diagonal. Each
+// function is NumPy's (or PyTorch's, named in its comment) on the f64
+// tensors of stdlib/tensor.fd, element for element and bit for bit
+// (tests/ml/test_tensor_index_*.fd against the 36 files
+// tests/ml/oracle/tindex_*.json; tests/ml/panic/tindex_*.fd for the panics).
+//
+// Conventions (NumPy's):
+//   - an index may be negative: -1 is the last (index_select, take,
+//     gather, scatter, index_put, get/set); one out of range panics;
+//   - an axis may be negative (-1 is the last);
+//   - a boolean mask is a tensor whose nonzero elements are true (a NaN is
+//     true, as NumPy's bool() of it); a mask must have the tensor's shape
+//     exactly, else the function panics naming both shapes
+//     (tensor_mask_error gives the message without panicking);
+//   - an index tensor (gather, scatter, index_put) holds integer values;
+//   - results are new tensors: the arguments are not changed, except by
+//     tensor_set_at, which writes in place as tensor.fd's `set` does;
+//   - TENSOR_NONE in a slice is Python's None (the default start or stop).
+//
+// The syntax t[i, j] and ranges inside the brackets wait for slices
+// (evolution-roadmap EV12); these functions are what it will lower to.
+//
+// Usage:
+//   use tensor;
+//   use tensor_index;
+//   val t: Tensor = tensor_from_flat(tensor_index_of2(2, 3), values);  // 6 f64
+//   // t[:, 1:3]
+//   var st: Vec<i64> = Vec::new(); st.push(TENSOR_NONE); st.push(1);
+//   var en: Vec<i64> = Vec::new(); en.push(TENSOR_NONE); en.push(3);
+//   var sp: Vec<i64> = Vec::new(); sp.push(1); sp.push(1);
+//   val cols: Tensor = tensor_slice(t, st, en, sp);
+//   val g: Tensor = tensor_gather(t, 1, idx);   // np.take_along_axis(t, idx, 1)
+
+module tensor_index;
+use tensor;
+
+/// Python's None in a slice: the default start or stop of its dimension.
+pub const TENSOR_NONE: i64 = -9223372036854775807;
+
+/// Modes of tensor_pad: np.pad's "constant", "reflect", "edge", "wrap".
+pub const PAD_CONSTANT: i64 = 0;
+pub const PAD_REFLECT: i64 = 1;
+pub const PAD_EDGE: i64 = 2;
+pub const PAD_WRAP: i64 = 3;
+
+// A tensor's elements in row-major order with its shape.
+struct TiArr {
+    shape: Vec<i64>,
+    data: Vec<f64>,
+}
+
+// ─── Shapes ─────────────────────────────────────────────────────────────
+
+fn ti_numel(sh: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < sh.len() {
+        n = n * sh.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+fn ti_strides(sh: &Vec<i64>) -> Vec<i64> {
+    val nd: i64 = sh.len();
+    var st: Vec<i64> = Vec::filled(nd, 1);
+    var acc: i64 = 1;
+    var k: i64 = nd - 1;
+    while k >= 0 {
+        st.set(k, acc);
+        acc = acc * sh.get(k);
+        k = k - 1;
+    }
+    return st;
+}
+
+/// A shape as text: "[2, 3]", "[]".
+pub fn tensor_shape_text(sh: &Vec<i64>) -> str {
+    var s: str = "[";
+    var i: i64 = 0;
+    while i < sh.len() {
+        if i > 0 {
+            s = s + ", ";
+        }
+        s = s + int_to_str(sh.get(i));
+        i = i + 1;
+    }
+    return s + "]";
+}
+
+fn ti_same_shape(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// The multi-index of flat position `flat` in a shape with strides st.
+fn ti_unravel(flat: i64, sh: &Vec<i64>, st: &Vec<i64>) -> Vec<i64> {
+    val nd: i64 = sh.len();
+    var idx: Vec<i64> = Vec::filled(nd, 0);
+    var rest: i64 = flat;
+    var k: i64 = 0;
+    while k < nd {
+        val s: i64 = st.get(k);
+        idx.set(k, rest / s);
+        rest = rest % s;
+        k = k + 1;
+    }
+    return idx;
+}
+
+fn ti_offset(idx: &Vec<i64>, st: &Vec<i64>) -> i64 {
+    var off: i64 = 0;
+    var k: i64 = 0;
+    while k < idx.len() {
+        off = off + idx.get(k) * st.get(k);
+        k = k + 1;
+    }
+    return off;
+}
+
+fn ti_one(i: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(i);
+    return v;
+}
+
+// An axis in [-nd, nd) as an index in [0, nd).
+fn ti_axis(op: str, axis: i64, nd: i64) -> i64 {
+    var a: i64 = axis;
+    if a < 0 {
+        a = a + nd;
+    }
+    if a < 0 || a >= nd {
+        panic(op + ": axis " + int_to_str(axis) + " is out of range for a tensor of " + int_to_str(nd) + " dimensions");
+    }
+    return a;
+}
+
+// An index in [-n, n) as one in [0, n).
+fn ti_index(op: str, i: i64, n: i64) -> i64 {
+    var j: i64 = i;
+    if j < 0 {
+        j = j + n;
+    }
+    if j < 0 || j >= n {
+        panic(op + ": index " + int_to_str(i) + " is out of range for an axis of size " + int_to_str(n));
+    }
+    return j;
+}
+
+// An f64 holding an index, as the index (it must be an integer).
+fn ti_index_value(op: str, x: f64) -> i64 {
+    val i: i64 = x as i64;
+    if (i as f64) != x {
+        panic(op + ": an index tensor holds " + float_to_str(x) + ", not an integer");
+    }
+    return i;
+}
+
+// ─── Flat access ────────────────────────────────────────────────────────
+
+/// A tensor of the shape filled from `data` in row-major order (its
+/// length must be the shape's element count).
+///
+/// Example:
+///   var sh: Vec<i64> = Vec::new();
+///   sh.push(2);
+///   sh.push(2);
+///   var d: Vec<f64> = Vec::new();
+///   d.push(1.0); d.push(2.0); d.push(3.0); d.push(4.0);
+///   val t = tensor_from_flat(sh, d);
+///   assert(tensor_get_at(t, tensor_index_of2(1, 0)) == 3.0);
+pub fn tensor_from_flat(sh: Vec<i64>, data: Vec<f64>) -> Tensor {
+    val n: i64 = ti_numel(&sh);
+    if data.len() != n {
+        panic("tensor_from_flat: " + int_to_str(data.len()) + " values for a shape of " + tensor_shape_text(&sh));
+    }
+    if n == 0 || sh.len() == 1 {
+        val t: Tensor = zeros(sh);
+        var i: i64 = 0;
+        while i < n {
+            set(t, ti_one(i), data.get(i));
+            i = i + 1;
+        }
+        return t;
+    }
+    val flat: Tensor = zeros(ti_one(n));
+    var i: i64 = 0;
+    while i < n {
+        set(flat, ti_one(i), data.get(i));
+        i = i + 1;
+    }
+    return reshape(flat, sh);
+}
+
+/// The elements in row-major order.
+pub fn tensor_to_flat(t: Tensor) -> Vec<f64> {
+    val sh: Vec<i64> = shape(t);
+    val n: i64 = size(t);
+    var out: Vec<f64> = Vec::new();
+    if n == 0 {
+        return out;
+    }
+    var flat: Tensor = t;
+    if sh.len() != 1 {
+        flat = reshape(t, ti_one(n));
+    }
+    var i: i64 = 0;
+    while i < n {
+        out.push(get(flat, ti_one(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ti_load(t: Tensor) -> TiArr {
+    return TiArr {
+        shape: shape(t), data: tensor_to_flat(t)
+    };
+}
+
+fn ti_store(a: TiArr) -> Tensor {
+    return tensor_from_flat(a.shape, a.data);
+}
+
+/// [i, j] (an index or a shape of two).
+pub fn tensor_index_of2(i: i64, j: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(i);
+    v.push(j);
+    return v;
+}
+
+// ─── Element access by n indices ────────────────────────────────────────
+
+/// t[i0, i1, ...]: one index per dimension, negative from the end.
+pub fn tensor_get_at(t: Tensor, idx: Vec<i64>) -> f64 {
+    val sh: Vec<i64> = shape(t);
+    if idx.len() != sh.len() {
+        panic("tensor_get_at: " + int_to_str(idx.len()) + " indices for a tensor of shape " + tensor_shape_text(&sh));
+    }
+    var n: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < idx.len() {
+        n.push(ti_index("tensor_get_at", idx.get(k), sh.get(k)));
+        k = k + 1;
+    }
+    return get(t, n);
+}
+
+/// t[i0, i1, ...] = v, in place (as tensor.fd's set).
+pub fn tensor_set_at(t: Tensor, idx: Vec<i64>, v: f64) {
+    val sh: Vec<i64> = shape(t);
+    if idx.len() != sh.len() {
+        panic("tensor_set_at: " + int_to_str(idx.len()) + " indices for a tensor of shape " + tensor_shape_text(&sh));
+    }
+    var n: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < idx.len() {
+        n.push(ti_index("tensor_set_at", idx.get(k), sh.get(k)));
+        k = k + 1;
+    }
+    set(t, n, v);
+}
+
+// ─── Slices ─────────────────────────────────────────────────────────────
+
+// Python's slice(start, stop, step).indices(n): [first, count].
+fn ti_slice_range(op: str, start: i64, stop: i64, step: i64, n: i64) -> Vec<i64> {
+    if step == 0 {
+        panic(op + ": a slice step cannot be zero");
+    }
+    var s: i64 = 0;
+    var e: i64 = 0;
+    var count: i64 = 0;
+    if step > 0 {
+        s = 0;
+        if start != TENSOR_NONE {
+            s = start;
+            if s < 0 {
+                s = s + n;
+            }
+            if s < 0 {
+                s = 0;
+            }
+            if s > n {
+                s = n;
+            }
+        }
+        e = n;
+        if stop != TENSOR_NONE {
+            e = stop;
+            if e < 0 {
+                e = e + n;
+            }
+            if e < 0 {
+                e = 0;
+            }
+            if e > n {
+                e = n;
+            }
+        }
+        if e > s {
+            count = (e - s + step - 1) / step;
+        }
+    } else {
+        s = n - 1;
+        if start != TENSOR_NONE {
+            s = start;
+            if s < 0 {
+                s = s + n;
+            }
+            if s < 0 {
+                s = -1;
+            }
+            if s >= n {
+                s = n - 1;
+            }
+        }
+        e = -1;
+        if stop != TENSOR_NONE {
+            e = stop;
+            if e < 0 {
+                e = e + n;
+            }
+            if e < 0 {
+                e = -1;
+            }
+            if e >= n {
+                e = n - 1;
+            }
+        }
+        val st: i64 = 0 - step;
+        if s > e {
+            count = (s - e + st - 1) / st;
+        }
+    }
+    var out: Vec<i64> = Vec::new();
+    out.push(s);
+    out.push(count);
+    return out;
+}
+
+// The first index and the count of each dimension of a slice (dimensions
+// past the lists' length taken whole).
+struct TiSlice {
+    first: Vec<i64>,
+    count: Vec<i64>,
+    step: Vec<i64>,
+}
+
+fn ti_slice_of(op: str, sh: &Vec<i64>, starts: &Vec<i64>, stops: &Vec<i64>, steps: &Vec<i64>) -> TiSlice {
+    val nd: i64 = sh.len();
+    if starts.len() > nd || stops.len() != starts.len() || steps.len() != starts.len() {
+        panic(op + ": " + int_to_str(starts.len()) + " starts, " + int_to_str(stops.len()) + " stops and " + int_to_str(steps.len()) + " steps for a tensor of shape " + tensor_shape_text(sh));
+    }
+    var first: Vec<i64> = Vec::new();
+    var count: Vec<i64> = Vec::new();
+    var step: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < nd {
+        if k < starts.len() {
+            val r: Vec<i64> = ti_slice_range(op, starts.get(k), stops.get(k), steps.get(k), sh.get(k));
+            first.push(r.get(0));
+            count.push(r.get(1));
+            step.push(steps.get(k));
+        } else {
+            first.push(0);
+            count.push(sh.get(k));
+            step.push(1);
+        }
+        k = k + 1;
+    }
+    return TiSlice {
+        first: first, count: count, step: step
+    };
+}
+
+// The source offset of element j (multi-index) of a slice.
+fn ti_slice_src(j: &Vec<i64>, sl: &TiSlice, st: &Vec<i64>) -> i64 {
+    var off: i64 = 0;
+    var k: i64 = 0;
+    while k < j.len() {
+        off = off + (sl.first.get(k) + j.get(k) * sl.step.get(k)) * st.get(k);
+        k = k + 1;
+    }
+    return off;
+}
+
+/// t[start0:stop0:step0, start1:stop1:step1, ...] (Python's slice rules:
+/// negative positions from the end, clamped to the axis, TENSOR_NONE for
+/// a default, a negative step walks backwards). Lists shorter than the
+/// tensor's dimensions leave the rest whole.
+///
+/// Example:
+///   // t[:, ::-1] of a 2 x 3 tensor
+///   var a: Vec<i64> = Vec::new();
+///   a.push(TENSOR_NONE); a.push(TENSOR_NONE);
+///   var st: Vec<i64> = Vec::new();
+///   st.push(1); st.push(-1);
+///   val r = tensor_slice(t, a, a, st);
+pub fn tensor_slice(t: Tensor, starts: Vec<i64>, stops: Vec<i64>, steps: Vec<i64>) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val sl: TiSlice = ti_slice_of("tensor_slice", &a.shape, &starts, &stops, &steps);
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val n: i64 = ti_numel(&sl.count);
+    val ost: Vec<i64> = ti_strides(&sl.count);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val j: Vec<i64> = ti_unravel(i, &sl.count, &ost);
+        out.push(a.data.get(ti_slice_src(&j, &sl, &st)));
+        i = i + 1;
+    }
+    return tensor_from_flat(sl.count, out);
+}
+
+/// A copy of t with t[slices] = src, src broadcast to the slice's shape
+/// (NumPy's assignment to a basic slice).
+pub fn tensor_slice_assign(t: Tensor, starts: Vec<i64>, stops: Vec<i64>, steps: Vec<i64>, src: Tensor) -> Tensor {
+    var a: TiArr = ti_load(t);
+    val sl: TiSlice = ti_slice_of("tensor_slice_assign", &a.shape, &starts, &stops, &steps);
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val s: TiArr = ti_broadcast_to("tensor_slice_assign", ti_load(src), &sl.count);
+    val n: i64 = ti_numel(&sl.count);
+    val ost: Vec<i64> = ti_strides(&sl.count);
+    var i: i64 = 0;
+    while i < n {
+        val j: Vec<i64> = ti_unravel(i, &sl.count, &ost);
+        a.data.set(ti_slice_src(&j, &sl, &st), s.data.get(i));
+        i = i + 1;
+    }
+    return ti_store(a);
+}
+
+/// t.select(axis, index) / np.take(t, index, axis) with one index: the
+/// axis removed.
+pub fn tensor_select(t: Tensor, axis: i64, index: i64) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val ax: i64 = ti_axis("tensor_select", axis, a.shape.len());
+    val i: i64 = ti_index("tensor_select", index, a.shape.get(ax));
+    val r: TiArr = ti_take_axis(&a, ax, ti_one(i));
+    var sh: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < a.shape.len() {
+        if k != ax {
+            sh.push(a.shape.get(k));
+        }
+        k = k + 1;
+    }
+    return tensor_from_flat(sh, r.data);
+}
+
+/// torch.narrow: `length` elements of the axis from `start` (negative
+/// from the end).
+pub fn tensor_narrow(t: Tensor, axis: i64, start: i64, length: i64) -> Tensor {
+    val sh: Vec<i64> = shape(t);
+    val ax: i64 = ti_axis("tensor_narrow", axis, sh.len());
+    val n: i64 = sh.get(ax);
+    var s: i64 = start;
+    if s < 0 {
+        s = s + n;
+    }
+    if s < 0 || s > n || length < 0 || s + length > n {
+        panic("tensor_narrow: start " + int_to_str(start) + " and length " + int_to_str(length) + " are out of range for an axis of size " + int_to_str(n));
+    }
+    var idx: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < length {
+        idx.push(s + i);
+        i = i + 1;
+    }
+    return ti_store(ti_take_axis(&ti_load(t), ax, idx));
+}
+
+// ─── Selection by index lists ───────────────────────────────────────────
+
+// The elements at indices idx (already in range) along axis ax.
+fn ti_take_axis(a: &TiArr, ax: i64, idx: Vec<i64>) -> TiArr {
+    var sh: Vec<i64> = a.shape.clone();
+    sh.set(ax, idx.len());
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val ost: Vec<i64> = ti_strides(&sh);
+    val n: i64 = ti_numel(&sh);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var j: Vec<i64> = ti_unravel(i, &sh, &ost);
+        j.set(ax, idx.get(j.get(ax)));
+        out.push(a.data.get(ti_offset(&j, &st)));
+        i = i + 1;
+    }
+    return TiArr {
+        shape: sh, data: out
+    };
+}
+
+/// np.take(t, idx, axis) / torch.index_select: the slices at the indices
+/// (negative from the end, repeats allowed), in their order.
+pub fn tensor_index_select(t: Tensor, axis: i64, idx: Vec<i64>) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val ax: i64 = ti_axis("tensor_index_select", axis, a.shape.len());
+    val n: i64 = a.shape.get(ax);
+    var ix: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < idx.len() {
+        ix.push(ti_index("tensor_index_select", idx.get(i), n));
+        i = i + 1;
+    }
+    return ti_store(ti_take_axis(&a, ax, ix));
+}
+
+/// np.take(t, idx): elements of the flattened tensor, a 1-D result.
+pub fn tensor_take(t: Tensor, idx: Vec<i64>) -> Tensor {
+    val d: Vec<f64> = tensor_to_flat(t);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < idx.len() {
+        out.push(d.get(ti_index("tensor_take", idx.get(i), d.len())));
+        i = i + 1;
+    }
+    return tensor_from_flat(ti_one(idx.len()), out);
+}
+
+// The index tensor of gather / scatter checked against t: the same number
+// of dimensions, no larger than t (than src for scatter) off the axis.
+fn ti_check_index(op: str, ish: &Vec<i64>, tsh: &Vec<i64>, ax: i64, all_dims: bool) {
+    if ish.len() != tsh.len() {
+        panic(op + ": an index of shape " + tensor_shape_text(ish) + " for a tensor of shape " + tensor_shape_text(tsh));
+    }
+    var k: i64 = 0;
+    while k < ish.len() {
+        if (k != ax || all_dims) && ish.get(k) > tsh.get(k) {
+            panic(op + ": an index of shape " + tensor_shape_text(ish) + " is larger than " + tensor_shape_text(tsh) + " in dimension " + int_to_str(k));
+        }
+        k = k + 1;
+    }
+}
+
+/// torch.gather / np.take_along_axis: out[p] = t[p with p[axis] =
+/// index[p]], out shaped as index (same number of dimensions as t, no
+/// larger than t off the axis); negative indices from the end.
+pub fn tensor_gather(t: Tensor, axis: i64, index: Tensor) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val ix: TiArr = ti_load(index);
+    val ax: i64 = ti_axis("tensor_gather", axis, a.shape.len());
+    ti_check_index("tensor_gather", &ix.shape, &a.shape, ax, false);
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val ist: Vec<i64> = ti_strides(&ix.shape);
+    val n: i64 = ix.data.len();
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var j: Vec<i64> = ti_unravel(i, &ix.shape, &ist);
+        j.set(ax, ti_index("tensor_gather", ti_index_value("tensor_gather", ix.data.get(i)), a.shape.get(ax)));
+        out.push(a.data.get(ti_offset(&j, &st)));
+        i = i + 1;
+    }
+    return tensor_from_flat(ix.shape, out);
+}
+
+fn ti_scatter(op: str, t: Tensor, axis: i64, index: Tensor, src: Tensor, add: bool) -> Tensor {
+    var a: TiArr = ti_load(t);
+    val ix: TiArr = ti_load(index);
+    val s: TiArr = ti_load(src);
+    val ax: i64 = ti_axis(op, axis, a.shape.len());
+    ti_check_index(op, &ix.shape, &a.shape, ax, false);
+    ti_check_index(op, &ix.shape, &s.shape, ax, true);
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val ist: Vec<i64> = ti_strides(&ix.shape);
+    val sst: Vec<i64> = ti_strides(&s.shape);
+    val n: i64 = ix.data.len();
+    var i: i64 = 0;
+    while i < n {
+        var j: Vec<i64> = ti_unravel(i, &ix.shape, &ist);
+        val v: f64 = s.data.get(ti_offset(&j, &sst));
+        j.set(ax, ti_index(op, ti_index_value(op, ix.data.get(i)), a.shape.get(ax)));
+        val off: i64 = ti_offset(&j, &st);
+        if add {
+            a.data.set(off, a.data.get(off) + v);
+        } else {
+            a.data.set(off, v);
+        }
+        i = i + 1;
+    }
+    return ti_store(a);
+}
+
+/// torch.scatter / np.put_along_axis: a copy of t with out[p with p[axis]
+/// = index[p]] = src[p] for every p of index (in row-major order: of a
+/// repeated target the last write stays, as np.put_along_axis).
+pub fn tensor_scatter(t: Tensor, axis: i64, index: Tensor, src: Tensor) -> Tensor {
+    return ti_scatter("tensor_scatter", t, axis, index, src, false);
+}
+
+/// torch.scatter_add / np.add.at along an axis: like tensor_scatter, the
+/// values added, a repeated target accumulating (in row-major order of
+/// index, the order np.add.at adds in).
+pub fn tensor_scatter_add(t: Tensor, axis: i64, index: Tensor, src: Tensor) -> Tensor {
+    return ti_scatter("tensor_scatter_add", t, axis, index, src, true);
+}
+
+/// t[index] = values with advanced indexing, or with accumulate np.add.at
+/// / torch.index_put_(accumulate=True): index is [k, m] (row r the
+/// coordinates of the first m dimensions; a 1-D index is [k, 1]), values
+/// broadcast to [k] + shape[m:]. A repeated coordinate keeps the last
+/// value, or with accumulate adds them all, in row order.
+pub fn tensor_index_put(t: Tensor, index: Tensor, values: Tensor, accumulate: bool) -> Tensor {
+    val op: str = "tensor_index_put";
+    var a: TiArr = ti_load(t);
+    val ix: TiArr = ti_load(index);
+    var k: i64 = 0;
+    var m: i64 = 1;
+    if ix.shape.len() == 1 {
+        k = ix.shape.get(0);
+    } else if ix.shape.len() == 2 {
+        k = ix.shape.get(0);
+        m = ix.shape.get(1);
+    } else {
+        panic(op + ": an index of shape " + tensor_shape_text(&ix.shape) + ", not [k, m]");
+    }
+    val nd: i64 = a.shape.len();
+    if m > nd || m < 1 {
+        panic(op + ": " + int_to_str(m) + " coordinates per index for a tensor of shape " + tensor_shape_text(&a.shape));
+    }
+    var rest: Vec<i64> = Vec::new();
+    var vsh: Vec<i64> = Vec::new();
+    vsh.push(k);
+    var d: i64 = m;
+    while d < nd {
+        rest.push(a.shape.get(d));
+        vsh.push(a.shape.get(d));
+        d = d + 1;
+    }
+    val v: TiArr = ti_broadcast_to(op, ti_load(values), &vsh);
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val blk: i64 = ti_numel(&rest);
+    var r: i64 = 0;
+    while r < k {
+        var base: i64 = 0;
+        var c: i64 = 0;
+        while c < m {
+            val raw: i64 = ti_index_value(op, ix.data.get(r * m + c));
+            base = base + ti_index(op, raw, a.shape.get(c)) * st.get(c);
+            c = c + 1;
+        }
+        var e: i64 = 0;
+        while e < blk {
+            val x: f64 = v.data.get(r * blk + e);
+            if accumulate {
+                a.data.set(base + e, a.data.get(base + e) + x);
+            } else {
+                a.data.set(base + e, x);
+            }
+            e = e + 1;
+        }
+        r = r + 1;
+    }
+    return ti_store(a);
+}
+
+/// np.argwhere / torch.nonzero: the coordinates of the nonzero elements
+/// (a NaN counts), [k, ndim], in row-major order.
+pub fn tensor_nonzero(t: Tensor) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val nd: i64 = a.shape.len();
+    var out: Vec<f64> = Vec::new();
+    var k: i64 = 0;
+    var i: i64 = 0;
+    while i < a.data.len() {
+        if a.data.get(i) != 0.0 {
+            val j: Vec<i64> = ti_unravel(i, &a.shape, &st);
+            var c: i64 = 0;
+            while c < nd {
+                out.push(j.get(c) as f64);
+                c = c + 1;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return tensor_from_flat(tensor_index_of2(k, nd), out);
+}
+
+// ─── Masks ──────────────────────────────────────────────────────────────
+
+/// The error a mask of the wrong shape gives ("" when the shapes are the
+/// same): what tensor_masked_select, tensor_masked_fill and
+/// tensor_masked_assign panic with.
+///
+/// Example:
+///   assert_eq(tensor_mask_error(zeros(tensor_index_of2(2, 3)), zeros(tensor_index_of2(3, 2))),
+///             "mask of shape [3, 2] for a tensor of shape [2, 3]");
+pub fn tensor_mask_error(t: Tensor, mask: Tensor) -> str {
+    val a: Vec<i64> = shape(t);
+    val b: Vec<i64> = shape(mask);
+    if ti_same_shape(&a, &b) {
+        return "";
+    }
+    return "mask of shape " + tensor_shape_text(&b) + " for a tensor of shape " + tensor_shape_text(&a);
+}
+
+fn ti_mask_check(op: str, t: Tensor, mask: Tensor) {
+    val e: str = tensor_mask_error(t, mask);
+    if str_len(e) > 0 {
+        panic(op + ": " + e);
+    }
+}
+
+/// t[mask] (NumPy): the elements where mask is nonzero, a 1-D result in
+/// row-major order. The mask must have t's shape.
+pub fn tensor_masked_select(t: Tensor, mask: Tensor) -> Tensor {
+    ti_mask_check("tensor_masked_select", t, mask);
+    val a: Vec<f64> = tensor_to_flat(t);
+    val m: Vec<f64> = tensor_to_flat(mask);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        if m.get(i) != 0.0 {
+            out.push(a.get(i));
+        }
+        i = i + 1;
+    }
+    return tensor_from_flat(ti_one(out.len()), out);
+}
+
+/// A copy of t with value where mask is nonzero (t[mask] = value). The
+/// mask must have t's shape.
+pub fn tensor_masked_fill(t: Tensor, mask: Tensor, value: f64) -> Tensor {
+    ti_mask_check("tensor_masked_fill", t, mask);
+    var a: TiArr = ti_load(t);
+    val m: Vec<f64> = tensor_to_flat(mask);
+    var i: i64 = 0;
+    while i < a.data.len() {
+        if m.get(i) != 0.0 {
+            a.data.set(i, value);
+        }
+        i = i + 1;
+    }
+    return ti_store(a);
+}
+
+/// A copy of t with t[mask] = values (NumPy): values is 1-D, one per
+/// nonzero of the mask in row-major order, or a single value for all.
+pub fn tensor_masked_assign(t: Tensor, mask: Tensor, values: Tensor) -> Tensor {
+    ti_mask_check("tensor_masked_assign", t, mask);
+    var a: TiArr = ti_load(t);
+    val m: Vec<f64> = tensor_to_flat(mask);
+    val v: Vec<f64> = tensor_to_flat(values);
+    var count: i64 = 0;
+    var i: i64 = 0;
+    while i < m.len() {
+        if m.get(i) != 0.0 {
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    if v.len() != count && v.len() != 1 {
+        panic("tensor_masked_assign: " + int_to_str(v.len()) + " values for a mask with " + int_to_str(count) + " true elements");
+    }
+    var j: i64 = 0;
+    i = 0;
+    while i < m.len() {
+        if m.get(i) != 0.0 {
+            if v.len() == 1 {
+                a.data.set(i, v.get(0));
+            } else {
+                a.data.set(i, v.get(j));
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return ti_store(a);
+}
+
+// ─── Broadcasting (for where, expand, slice_assign, index_put) ──────────
+
+/// The shape a and b broadcast to (NumPy's rules: dimensions from the
+/// right, equal or one of them 1); panics naming both shapes when they
+/// cannot.
+pub fn tensor_broadcast_shape(a: &Vec<i64>, b: &Vec<i64>) -> Vec<i64> {
+    var nd: i64 = a.len();
+    if b.len() > nd {
+        nd = b.len();
+    }
+    var out: Vec<i64> = Vec::filled(nd, 1);
+    var k: i64 = 0;
+    while k < nd {
+        var x: i64 = 1;
+        var y: i64 = 1;
+        val ia: i64 = a.len() - nd + k;
+        val ib: i64 = b.len() - nd + k;
+        if ia >= 0 {
+            x = a.get(ia);
+        }
+        if ib >= 0 {
+            y = b.get(ib);
+        }
+        if x == y || y == 1 {
+            out.set(k, x);
+        } else if x == 1 {
+            out.set(k, y);
+        } else {
+            panic("shapes " + tensor_shape_text(a) + " and " + tensor_shape_text(b) + " cannot be broadcast together");
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
+// a broadcast to shape sh (a's shape must broadcast to exactly sh).
+fn ti_broadcast_to(op: str, a: TiArr, sh: &Vec<i64>) -> TiArr {
+    val nd: i64 = sh.len();
+    val ad: i64 = a.shape.len();
+    var ok: bool = ad <= nd;
+    var k: i64 = 0;
+    while ok && k < ad {
+        val x: i64 = a.shape.get(k);
+        val y: i64 = sh.get(nd - ad + k);
+        if x != y && x != 1 {
+            ok = false;
+        }
+        k = k + 1;
+    }
+    if !ok {
+        panic(op + ": a tensor of shape " + tensor_shape_text(&a.shape) + " cannot be broadcast to " + tensor_shape_text(sh));
+    }
+    if ti_same_shape(&a.shape, sh) {
+        return a;
+    }
+    val ast: Vec<i64> = ti_strides(&a.shape);
+    val ost: Vec<i64> = ti_strides(sh);
+    val n: i64 = ti_numel(sh);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val j: Vec<i64> = ti_unravel(i, sh, &ost);
+        var off: i64 = 0;
+        k = 0;
+        while k < ad {
+            if a.shape.get(k) != 1 {
+                off = off + j.get(nd - ad + k) * ast.get(k);
+            }
+            k = k + 1;
+        }
+        out.push(a.data.get(off));
+        i = i + 1;
+    }
+    return TiArr {
+        shape: sh.clone(), data: out
+    };
+}
+
+/// np.where(cond, a, b): a where cond is nonzero, else b, the three
+/// broadcast together.
+pub fn tensor_where(cond: Tensor, a: Tensor, b: Tensor) -> Tensor {
+    val c: TiArr = ti_load(cond);
+    val x: TiArr = ti_load(a);
+    val y: TiArr = ti_load(b);
+    val sh: Vec<i64> = tensor_broadcast_shape(&tensor_broadcast_shape(&c.shape, &x.shape), &y.shape);
+    val cb: TiArr = ti_broadcast_to("tensor_where", c, &sh);
+    val xb: TiArr = ti_broadcast_to("tensor_where", x, &sh);
+    val yb: TiArr = ti_broadcast_to("tensor_where", y, &sh);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < cb.data.len() {
+        if cb.data.get(i) != 0.0 {
+            out.push(xb.data.get(i));
+        } else {
+            out.push(yb.data.get(i));
+        }
+        i = i + 1;
+    }
+    return tensor_from_flat(sh, out);
+}
+
+/// np.broadcast_to / torch.expand: t repeated along its size-1 (or
+/// missing leading) dimensions to the shape; -1 in the shape keeps t's
+/// size (torch).
+pub fn tensor_expand(t: Tensor, sh: Vec<i64>) -> Tensor {
+    val a: TiArr = ti_load(t);
+    var target: Vec<i64> = sh.clone();
+    val off: i64 = sh.len() - a.shape.len();
+    var k: i64 = 0;
+    while k < sh.len() {
+        if sh.get(k) == -1 {
+            if k < off {
+                panic("tensor_expand: -1 in a new leading dimension of " + tensor_shape_text(&sh));
+            }
+            target.set(k, a.shape.get(k - off));
+        }
+        k = k + 1;
+    }
+    return ti_store(ti_broadcast_to("tensor_expand", a, &target));
+}
+
+// ─── Joining and splitting ──────────────────────────────────────────────
+
+/// np.concatenate / torch.cat along an axis: the shapes equal except on
+/// the axis.
+pub fn tensor_concat(ts: Vec<Tensor>, axis: i64) -> Tensor {
+    if ts.len() == 0 {
+        panic("tensor_concat: no tensors");
+    }
+    val first: Vec<i64> = shape(ts.get(0));
+    val nd: i64 = first.len();
+    val ax: i64 = ti_axis("tensor_concat", axis, nd);
+    var parts: Vec<TiArr> = Vec::new();
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < ts.len() {
+        val a: TiArr = ti_load(ts.get(i));
+        var ok: bool = a.shape.len() == nd;
+        var k: i64 = 0;
+        while ok && k < nd {
+            if k != ax && a.shape.get(k) != first.get(k) {
+                ok = false;
+            }
+            k = k + 1;
+        }
+        if !ok {
+            panic("tensor_concat: a tensor of shape " + tensor_shape_text(&a.shape) + " cannot join one of shape " + tensor_shape_text(&first) + " along axis " + int_to_str(ax));
+        }
+        total = total + a.shape.get(ax);
+        parts.push(a);
+        i = i + 1;
+    }
+    var sh: Vec<i64> = first.clone();
+    sh.set(ax, total);
+    // outer blocks before the axis, inner block after it
+    var outer: i64 = 1;
+    var k: i64 = 0;
+    while k < ax {
+        outer = outer * first.get(k);
+        k = k + 1;
+    }
+    var inner: i64 = 1;
+    k = ax + 1;
+    while k < nd {
+        inner = inner * first.get(k);
+        k = k + 1;
+    }
+    var out: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < outer {
+        var p: i64 = 0;
+        while p < parts.len() {
+            val pa: TiArr = parts.get(p);
+            val blk: i64 = pa.shape.get(ax) * inner;
+            var e: i64 = 0;
+            while e < blk {
+                out.push(pa.data.get(o * blk + e));
+                e = e + 1;
+            }
+            p = p + 1;
+        }
+        o = o + 1;
+    }
+    return tensor_from_flat(sh, out);
+}
+
+/// np.stack / torch.stack: the tensors (all of one shape) along a new
+/// axis (in [-(ndim+1), ndim]).
+pub fn tensor_stack(ts: Vec<Tensor>, axis: i64) -> Tensor {
+    if ts.len() == 0 {
+        panic("tensor_stack: no tensors");
+    }
+    val first: Vec<i64> = shape(ts.get(0));
+    val ax: i64 = ti_axis("tensor_stack", axis, first.len() + 1);
+    var parts: Vec<Tensor> = Vec::new();
+    var i: i64 = 0;
+    while i < ts.len() {
+        val sh: Vec<i64> = shape(ts.get(i));
+        if !ti_same_shape(&sh, &first) {
+            panic("tensor_stack: a tensor of shape " + tensor_shape_text(&sh) + " with one of shape " + tensor_shape_text(&first));
+        }
+        parts.push(tensor_unsqueeze(ts.get(i), ax));
+        i = i + 1;
+    }
+    return tensor_concat(parts, ax);
+}
+
+/// torch.split with a list: pieces of the given sizes along the axis
+/// (they must add up to its size).
+pub fn tensor_split(t: Tensor, sizes: Vec<i64>, axis: i64) -> Vec<Tensor> {
+    val a: TiArr = ti_load(t);
+    val ax: i64 = ti_axis("tensor_split", axis, a.shape.len());
+    var sum: i64 = 0;
+    var i: i64 = 0;
+    while i < sizes.len() {
+        if sizes.get(i) < 0 {
+            panic("tensor_split: a negative size");
+        }
+        sum = sum + sizes.get(i);
+        i = i + 1;
+    }
+    if sum != a.shape.get(ax) {
+        panic("tensor_split: sizes adding up to " + int_to_str(sum) + " for an axis of size " + int_to_str(a.shape.get(ax)));
+    }
+    var out: Vec<Tensor> = Vec::new();
+    var start: i64 = 0;
+    i = 0;
+    while i < sizes.len() {
+        var idx: Vec<i64> = Vec::new();
+        var j: i64 = 0;
+        while j < sizes.get(i) {
+            idx.push(start + j);
+            j = j + 1;
+        }
+        out.push(ti_store(ti_take_axis(&a, ax, idx)));
+        start = start + sizes.get(i);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// torch.split with an int: pieces of `size` along the axis, the last
+/// smaller when the axis does not divide.
+pub fn tensor_split_size(t: Tensor, size: i64, axis: i64) -> Vec<Tensor> {
+    if size <= 0 {
+        panic("tensor_split_size: a size of " + int_to_str(size));
+    }
+    val sh: Vec<i64> = shape(t);
+    val n: i64 = sh.get(ti_axis("tensor_split_size", axis, sh.len()));
+    var sizes: Vec<i64> = Vec::new();
+    var left: i64 = n;
+    while left > 0 {
+        if left >= size {
+            sizes.push(size);
+        } else {
+            sizes.push(left);
+        }
+        left = left - size;
+    }
+    return tensor_split(t, sizes, axis);
+}
+
+/// torch.chunk: at most `chunks` pieces of ceil(n / chunks) along the
+/// axis (fewer when the last ones would be empty).
+pub fn tensor_chunk(t: Tensor, chunks: i64, axis: i64) -> Vec<Tensor> {
+    if chunks <= 0 {
+        panic("tensor_chunk: " + int_to_str(chunks) + " chunks");
+    }
+    val sh: Vec<i64> = shape(t);
+    val n: i64 = sh.get(ti_axis("tensor_chunk", axis, sh.len()));
+    var size: i64 = (n + chunks - 1) / chunks;
+    if size == 0 {
+        size = 1;
+    }
+    return tensor_split_size(t, size, axis);
+}
+
+// ─── Padding ────────────────────────────────────────────────────────────
+
+// The source index of padded position p (in [-before, n + after)) of an
+// axis of size n.
+fn ti_pad_src(p: i64, n: i64, mode: i64) -> i64 {
+    if p >= 0 && p < n {
+        return p;
+    }
+    if mode == PAD_EDGE {
+        if p < 0 {
+            return 0;
+        }
+        return n - 1;
+    }
+    if mode == PAD_WRAP {
+        var q: i64 = p % n;
+        if q < 0 {
+            q = q + n;
+        }
+        return q;
+    }
+    // reflect: the period 2(n - 1), mirrored at both ends
+    if n == 1 {
+        return 0;
+    }
+    val per: i64 = 2 * (n - 1);
+    var q: i64 = p % per;
+    if q < 0 {
+        q = q + per;
+    }
+    if q >= n {
+        q = per - q;
+    }
+    return q;
+}
+
+/// np.pad: before[k] and after[k] elements added at each end of
+/// dimension k, filled with `value` (PAD_CONSTANT), the mirror image
+/// without the edge (PAD_REFLECT), the edge value (PAD_EDGE) or the
+/// other end (PAD_WRAP).
+pub fn tensor_pad(t: Tensor, before: Vec<i64>, after: Vec<i64>, mode: i64, value: f64) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val nd: i64 = a.shape.len();
+    if before.len() != nd || after.len() != nd {
+        panic("tensor_pad: pad widths for " + int_to_str(before.len()) + " and " + int_to_str(after.len()) + " dimensions for a tensor of shape " + tensor_shape_text(&a.shape));
+    }
+    var sh: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < nd {
+        if before.get(k) < 0 || after.get(k) < 0 {
+            panic("tensor_pad: a negative pad width");
+        }
+        if mode != PAD_CONSTANT && a.shape.get(k) == 0 && before.get(k) + after.get(k) > 0 {
+            panic("tensor_pad: an empty axis can only be padded with a constant");
+        }
+        sh.push(a.shape.get(k) + before.get(k) + after.get(k));
+        k = k + 1;
+    }
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val ost: Vec<i64> = ti_strides(&sh);
+    val n: i64 = ti_numel(&sh);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val j: Vec<i64> = ti_unravel(i, &sh, &ost);
+        var off: i64 = 0;
+        var inside: bool = true;
+        k = 0;
+        while k < nd {
+            val p: i64 = j.get(k) - before.get(k);
+            if p < 0 || p >= a.shape.get(k) {
+                inside = false;
+            }
+            if mode != PAD_CONSTANT {
+                off = off + ti_pad_src(p, a.shape.get(k), mode) * st.get(k);
+            } else if inside {
+                off = off + p * st.get(k);
+            }
+            k = k + 1;
+        }
+        if mode == PAD_CONSTANT && !inside {
+            out.push(value);
+        } else {
+            out.push(a.data.get(off));
+        }
+        i = i + 1;
+    }
+    return tensor_from_flat(sh, out);
+}
+
+// ─── Rearranging ────────────────────────────────────────────────────────
+
+/// np.flip / torch.flip over the axes listed.
+pub fn tensor_flip(t: Tensor, axes: Vec<i64>) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val nd: i64 = a.shape.len();
+    var flip: Vec<bool> = Vec::filled(nd, false);
+    var i: i64 = 0;
+    while i < axes.len() {
+        val ax: i64 = ti_axis("tensor_flip", axes.get(i), nd);
+        if flip.get(ax) {
+            panic("tensor_flip: axis " + int_to_str(ax) + " listed twice");
+        }
+        flip.set(ax, true);
+        i = i + 1;
+    }
+    val st: Vec<i64> = ti_strides(&a.shape);
+    var out: Vec<f64> = Vec::new();
+    i = 0;
+    while i < a.data.len() {
+        var j: Vec<i64> = ti_unravel(i, &a.shape, &st);
+        var k: i64 = 0;
+        while k < nd {
+            if flip.get(k) {
+                j.set(k, a.shape.get(k) - 1 - j.get(k));
+            }
+            k = k + 1;
+        }
+        out.push(a.data.get(ti_offset(&j, &st)));
+        i = i + 1;
+    }
+    return tensor_from_flat(a.shape, out);
+}
+
+/// np.roll: the elements shifted `shift` places along the axis (or over
+/// the flattened tensor when axis is TENSOR_NONE), those past the end
+/// coming back at the start.
+pub fn tensor_roll(t: Tensor, shift: i64, axis: i64) -> Tensor {
+    val a: TiArr = ti_load(t);
+    if axis == TENSOR_NONE {
+        val n: i64 = a.data.len();
+        var out: Vec<f64> = Vec::new();
+        var i: i64 = 0;
+        while i < n {
+            var q: i64 = (i - shift) % n;
+            if q < 0 {
+                q = q + n;
+            }
+            out.push(a.data.get(q));
+            i = i + 1;
+        }
+        return tensor_from_flat(a.shape, out);
+    }
+    val ax: i64 = ti_axis("tensor_roll", axis, a.shape.len());
+    val n: i64 = a.shape.get(ax);
+    var idx: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var q: i64 = (i - shift) % n;
+        if q < 0 {
+            q = q + n;
+        }
+        idx.push(q);
+        i = i + 1;
+    }
+    return ti_store(ti_take_axis(&a, ax, idx));
+}
+
+/// np.tile: t repeated reps[k] times along dimension k (reps and the
+/// shape aligned from the right, the shorter padded with 1s).
+pub fn tensor_tile(t: Tensor, reps: Vec<i64>) -> Tensor {
+    val a0: TiArr = ti_load(t);
+    var nd: i64 = a0.shape.len();
+    if reps.len() > nd {
+        nd = reps.len();
+    }
+    var ash: Vec<i64> = Vec::new();
+    var rp: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < nd {
+        val ia: i64 = a0.shape.len() - nd + k;
+        val ir: i64 = reps.len() - nd + k;
+        if ia >= 0 {
+            ash.push(a0.shape.get(ia));
+        } else {
+            ash.push(1);
+        }
+        if ir >= 0 {
+            if reps.get(ir) < 0 {
+                panic("tensor_tile: a negative repetition");
+            }
+            rp.push(reps.get(ir));
+        } else {
+            rp.push(1);
+        }
+        k = k + 1;
+    }
+    var sh: Vec<i64> = Vec::new();
+    k = 0;
+    while k < nd {
+        sh.push(ash.get(k) * rp.get(k));
+        k = k + 1;
+    }
+    val st: Vec<i64> = ti_strides(&ash);
+    val ost: Vec<i64> = ti_strides(&sh);
+    val n: i64 = ti_numel(&sh);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var j: Vec<i64> = ti_unravel(i, &sh, &ost);
+        k = 0;
+        while k < nd {
+            j.set(k, j.get(k) % ash.get(k));
+            k = k + 1;
+        }
+        out.push(a0.data.get(ti_offset(&j, &st)));
+        i = i + 1;
+    }
+    return tensor_from_flat(sh, out);
+}
+
+/// np.repeat / torch.repeat_interleave along an axis: element i repeated
+/// repeats[i] times (one count for all, or one per element of the axis).
+pub fn tensor_repeat(t: Tensor, repeats: Vec<i64>, axis: i64) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val ax: i64 = ti_axis("tensor_repeat", axis, a.shape.len());
+    val n: i64 = a.shape.get(ax);
+    if repeats.len() != 1 && repeats.len() != n {
+        panic("tensor_repeat: " + int_to_str(repeats.len()) + " counts for an axis of size " + int_to_str(n));
+    }
+    var idx: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = repeats.get(0);
+        if repeats.len() == n {
+            c = repeats.get(i);
+        }
+        if c < 0 {
+            panic("tensor_repeat: a negative count");
+        }
+        var j: i64 = 0;
+        while j < c {
+            idx.push(i);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return ti_store(ti_take_axis(&a, ax, idx));
+}
+
+/// np.transpose(t, axes) / torch.permute: dimension k of the result is
+/// dimension axes[k] of t.
+pub fn tensor_permute(t: Tensor, axes: Vec<i64>) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val nd: i64 = a.shape.len();
+    if axes.len() != nd {
+        panic("tensor_permute: " + int_to_str(axes.len()) + " axes for a tensor of shape " + tensor_shape_text(&a.shape));
+    }
+    var perm: Vec<i64> = Vec::new();
+    var seen: Vec<bool> = Vec::filled(nd, false);
+    var sh: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < nd {
+        val ax: i64 = ti_axis("tensor_permute", axes.get(k), nd);
+        if seen.get(ax) {
+            panic("tensor_permute: axis " + int_to_str(ax) + " listed twice");
+        }
+        seen.set(ax, true);
+        perm.push(ax);
+        sh.push(a.shape.get(ax));
+        k = k + 1;
+    }
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val ost: Vec<i64> = ti_strides(&sh);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.data.len() {
+        val j: Vec<i64> = ti_unravel(i, &sh, &ost);
+        var off: i64 = 0;
+        k = 0;
+        while k < nd {
+            off = off + j.get(k) * st.get(perm.get(k));
+            k = k + 1;
+        }
+        out.push(a.data.get(off));
+        i = i + 1;
+    }
+    return tensor_from_flat(sh, out);
+}
+
+/// np.squeeze: the size-1 dimension `axis` removed (panics when it is not
+/// 1), or every size-1 dimension when axis is TENSOR_NONE.
+pub fn tensor_squeeze(t: Tensor, axis: i64) -> Tensor {
+    val sh: Vec<i64> = shape(t);
+    var out: Vec<i64> = Vec::new();
+    if axis == TENSOR_NONE {
+        var k: i64 = 0;
+        while k < sh.len() {
+            if sh.get(k) != 1 {
+                out.push(sh.get(k));
+            }
+            k = k + 1;
+        }
+    } else {
+        val ax: i64 = ti_axis("tensor_squeeze", axis, sh.len());
+        if sh.get(ax) != 1 {
+            panic("tensor_squeeze: axis " + int_to_str(ax) + " has size " + int_to_str(sh.get(ax)) + ", not 1");
+        }
+        var k: i64 = 0;
+        while k < sh.len() {
+            if k != ax {
+                out.push(sh.get(k));
+            }
+            k = k + 1;
+        }
+    }
+    return tensor_from_flat(out, tensor_to_flat(t));
+}
+
+/// np.expand_dims / torch.unsqueeze: a size-1 dimension inserted at axis
+/// (in [-(ndim+1), ndim]).
+pub fn tensor_unsqueeze(t: Tensor, axis: i64) -> Tensor {
+    val sh: Vec<i64> = shape(t);
+    val ax: i64 = ti_axis("tensor_unsqueeze", axis, sh.len() + 1);
+    var out: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k <= sh.len() {
+        if k == ax {
+            out.push(1);
+        }
+        if k < sh.len() {
+            out.push(sh.get(k));
+        }
+        k = k + 1;
+    }
+    return tensor_from_flat(out, tensor_to_flat(t));
+}
+
+// ─── Triangles and diagonals ────────────────────────────────────────────
+
+fn ti_tri(op: str, t: Tensor, k: i64, lower: bool) -> Tensor {
+    var a: TiArr = ti_load(t);
+    val nd: i64 = a.shape.len();
+    if nd < 2 {
+        panic(op + ": a tensor of shape " + tensor_shape_text(&a.shape) + " has fewer than 2 dimensions");
+    }
+    val rows: i64 = a.shape.get(nd - 2);
+    val cols: i64 = a.shape.get(nd - 1);
+    var i: i64 = 0;
+    while i < a.data.len() {
+        val c: i64 = i % cols;
+        val r: i64 = (i / cols) % rows;
+        var zero: bool = false;
+        if lower {
+            zero = c - r > k;
+        } else {
+            zero = c - r < k;
+        }
+        if zero {
+            a.data.set(i, 0.0);
+        }
+        i = i + 1;
+    }
+    return ti_store(a);
+}
+
+/// np.tril: the elements above diagonal k of the last two dimensions set
+/// to 0 (k = 0 the main diagonal, k > 0 above it).
+pub fn tensor_tril(t: Tensor, k: i64) -> Tensor {
+    return ti_tri("tensor_tril", t, k, true);
+}
+
+/// np.triu: the elements below diagonal k of the last two dimensions set
+/// to 0.
+pub fn tensor_triu(t: Tensor, k: i64) -> Tensor {
+    return ti_tri("tensor_triu", t, k, false);
+}
+
+/// np.diagonal(t, offset) (axes 0 and 1): t[i, i + offset, ...] for each
+/// i, the diagonal as the last dimension of the result (the other
+/// dimensions before it, in order).
+pub fn tensor_diagonal(t: Tensor, offset: i64) -> Tensor {
+    val a: TiArr = ti_load(t);
+    val nd: i64 = a.shape.len();
+    if nd < 2 {
+        panic("tensor_diagonal: a tensor of shape " + tensor_shape_text(&a.shape) + " has fewer than 2 dimensions");
+    }
+    val rows: i64 = a.shape.get(0);
+    val cols: i64 = a.shape.get(1);
+    var r0: i64 = 0;
+    var c0: i64 = offset;
+    if offset < 0 {
+        r0 = 0 - offset;
+        c0 = 0;
+    }
+    var len: i64 = 0;
+    if r0 < rows && c0 < cols {
+        len = rows - r0;
+        if cols - c0 < len {
+            len = cols - c0;
+        }
+    }
+    var sh: Vec<i64> = Vec::new();
+    var k: i64 = 2;
+    while k < nd {
+        sh.push(a.shape.get(k));
+        k = k + 1;
+    }
+    sh.push(len);
+    val st: Vec<i64> = ti_strides(&a.shape);
+    val ost: Vec<i64> = ti_strides(&sh);
+    val n: i64 = ti_numel(&sh);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val j: Vec<i64> = ti_unravel(i, &sh, &ost);
+        val d: i64 = j.get(sh.len() - 1);
+        var off: i64 = (r0 + d) * st.get(0) + (c0 + d) * st.get(1);
+        k = 2;
+        while k < nd {
+            off = off + j.get(k - 2) * st.get(k);
+            k = k + 1;
+        }
+        out.push(a.data.get(off));
+        i = i + 1;
+    }
+    return tensor_from_flat(sh, out);
+}

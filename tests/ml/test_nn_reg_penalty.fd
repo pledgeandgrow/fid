@@ -1,0 +1,84 @@
+// AI75, L1 and L2 penalties (stdlib/nn_reg.fd; tests/ml/oracle/nn_reg_penalty.json):
+// the values and gradients against torch float64 autograd, and the L2
+// gradient as weight decay: SGD on (grad + l2_penalty_grad) gives the same
+// bits as SGD with weight_decay = lambda (stdlib/optim.fd).
+use ml_oracle;
+use json;
+use nn_reg;
+use optim;
+
+fn f64_list(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("nn_reg_penalty");
+    val d: JsonDoc = mlo_load("nn_reg_penalty");
+    val exact: MlTol = mlo_tol_exact();
+    val cases: Vec<i64> = mlo_cases(&d);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val tol: MlTol = mlo_tol(&d, c);
+        val l1: bool = str_equal(mlo_str_of(&d, jd_get(&d, c, "kind")), "l1");
+        val lam: f64 = mlo_f64_of(&d, jd_get(&d, c, "lambda"));
+        val w: Vec<f64> = f64_list(&d, jd_get(&d, c, "w"));
+        var v: f64 = 0.0;
+        var g: Vec<f64> = Vec::filled(w.len(), 0.0);
+        if l1 {
+            v = l1_penalty(&w, lam);
+            l1_penalty_grad(&w, lam, &mut g);
+        } else {
+            v = l2_penalty(&w, lam);
+            l2_penalty_grad(&w, lam, &mut g);
+        }
+        mlo_check_f64(&mut r, id + "/value", v, mlo_f64_of(&d, jd_get(&d, c, "value")), &tol);
+        val gw: Vec<f64> = f64_list(&d, jd_get(&d, c, "grad"));
+        var i: i64 = 0;
+        while i < g.len() {
+            // lambda * sign(w) or lambda * w: one rounding, the same value
+            // (torch's 0 * w is -0.0 for a negative w, this 0 + 0 * w is
+            // +0.0: equal as numbers, so not compared bit for bit)
+            mlo_check_f64(&mut r, id + "/grad[" + int_to_str(i) + "]", g.get(i), gw.get(i), &tol);
+            i = i + 1;
+        }
+        // L2 = weight decay: three SGD steps both ways, the same bits
+        if !l1 {
+            var pa: Vec<f64> = w.clone();
+            var pb: Vec<f64> = w.clone();
+            var oa: Optimizer = sgd(0.1, 0.9, 0.0, lam, false);
+            var ob: Optimizer = sgd(0.1, 0.9, 0.0, 0.0, false);
+            var s: i64 = 0;
+            while s < 3 {
+                // the loss gradient of 0.5 * sum (w - 1)^2: w - 1
+                var ga: Vec<f64> = Vec::filled(w.len(), 0.0);
+                var gb: Vec<f64> = Vec::filled(w.len(), 0.0);
+                i = 0;
+                while i < w.len() {
+                    ga.set(i, pa.get(i) - 1.0);
+                    gb.set(i, pb.get(i) - 1.0);
+                    i = i + 1;
+                }
+                l2_penalty_grad(&pb, lam, &mut gb);
+                optim_step(&mut oa, &mut pa, &ga);
+                optim_step(&mut ob, &mut pb, &gb);
+                s = s + 1;
+            }
+            i = 0;
+            while i < w.len() {
+                mlo_check_f64(&mut r, id + "/as_weight_decay[" + int_to_str(i) + "]", pb.get(i), pa.get(i), &exact);
+                i = i + 1;
+            }
+        }
+        ci = ci + 1;
+    }
+    return mlo_finish(&r);
+}

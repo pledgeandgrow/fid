@@ -74,7 +74,10 @@ i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 bool str void
   stdlib-agent-bugs 13, `test_fix_type_word_idents.fd`). The type names
   above are reserved: `val f32 = 1;` is an error that says so
   (`test_fix_type_word_name_fail.fd`).
-- `move` and `where` are reserved but no grammar rule uses them.
+- `where` introduces bounds after a signature (§7.1). `move` before a
+  closure is an error that says why: a closure copies what it captures
+  already (CN51, `s1_4_move_closure_rejected.fd`); `move` may still name a
+  function or a variable.
 - `kernel` is used only as the annotation `@kernel`.
 - The word keywords (all but the type names) may also be used as the name of a
   function, method, parameter, field or local variable (`expect_ident_or_keyword`,
@@ -139,7 +142,7 @@ character (`read_char_lit`): `val c: i64 = 'A';` gives 65. Escapes: `\n` `\t`
   `\u{7b}` for `{`, `\x7D` or `\u{7d}` for `}` (`f"\x7Bx\x7D"` is the text
   `{x}`). `{{` is not an escape: it opens a nested block, so `f"{{x}}"`
   prints the value of `x`. Each expression is type-checked; it
-  may be text, a number, a bool or a `Vec` — a struct (or a reference to one)
+  may be text, a number, a bool, a `Vec` or a `Tensor` — a struct (or a reference to one)
   is an error, since it has no text form
   (`TypeChecker_check_fstring_part`; `test_frontend_fstring.fd`,
   `test_frontend_fstring_struct_fail.fd`). After the expression a `:` at
@@ -147,7 +150,12 @@ character (`read_char_lit`): `val c: i64 = 'A';` gives 65. Escapes: `\n` `\t`
   [width][.precision][x|X|b|o]` — so `f"{x:.2}"` prints `1.50` for `x = 1.5`,
   `f"{n:5}"` pads `7` to `"    7"`, and `f"{x:#x}"` prints `0xff`
   (`lower.fd:Lowerer_lower_fstr_fmt`, core's `fstr_fmt_*`). `:` inside
-  brackets or a `::` path stays part of the expression.
+  brackets or a `::` path stays part of the expression. A `Tensor` in
+  `print`, `println` or `f"{t}"` (a width or alignment spec pads its text as
+  a string) prints `__tensor_fmt(t)` of stdlib/tensor.fd when the program
+  uses `tensor` (AI56): PyTorch's `str(t)` with `shape=(..), dtype=f64` as
+  the suffixes, under `tensor_set_printoptions` (docs/stdlib/tensor-printing.md;
+  `tests/ml/test_tensor_fstring.fd`).
 - There are no byte-string literals (`b"…"`).
 
 ### 1.9 Operators and punctuation
@@ -241,8 +249,13 @@ effects    = "!" name | "!" "{" [name {"," name}] "}"
   `test_variadic_pack.fd`).
 - `given e` is a precondition. A call whose arguments are constants and make
   `e` false is a compile error (`TypeChecker_verify_contracts`,
-  `test_contracts_fail.fd`); there is no run-time check. `ensure e` is parsed and
-  not checked anywhere: not implemented.
+  `test_contracts_fail.fd`); there is no run-time check.
+- `ensure e` is a postcondition, checked at run time at every `return` of the
+  function (and at its end when it returns nothing), in every build: a false
+  one panics with `ensure <k> of '<f>' (line <n>) does not hold`. In `e`,
+  `result` is the value returned. The parser makes each `return x;` into
+  `{ val result = x; <checks>; return result; }` (`parser.fd:pd_ensure_body`;
+  CN49, `s2_1_ensure_result.fd`, `s2_1_ensure_fails_panics.fd`).
 - `async fn` is covered in §10, `comptime fn` in §4.11, `interrupt fn` in §11
   (`@interrupt`).
 - Functions cannot be nested. A `fn` inside a block is a closure expression
@@ -364,7 +377,8 @@ impl Show for Pt {
   `dyn T` where one of those is wanted, is a type error: the object exists only
   where the cast made it (`TypeChecker_dyn_incompatible`;
   `test_frontend_dyn_coerce_fail.fd`, `test_frontend_dyn_unwrap_fail.fd`).
-  Another `dyn` type and a type parameter stay compatible.
+  A type parameter stays compatible; a `dyn` of another trait is not (CN46,
+  `s2_5_dyn_other_trait_rejected.fd`).
 
 ### 2.6 Constants
 
@@ -473,11 +487,15 @@ These declarations are rewritten into ordinary items before type checking
 
 ### 2.12 `#[…]` attributes
 
-`#[name(arg, …)]` at the top level is parsed into a list of attributes that is
-not attached to the next item, and `fid` reads none of them. `@` annotations
-(§11) are the form the compiler uses. `fid test file.fd` runs the functions
-whose names start with `test_` and `bench_`, not `#[test]` functions
-(`main.fd:cmd_test_file`).
+`fid` reads three kinds of `#[name(arg, …)]`: `#[edition(N)]` at the top
+level (the file's edition), and `#[test]`, `#[should_panic]` and `#[ignore]`
+before a function, which are the annotations `@test`, `@should_panic` and
+`@ignore` on it. Any other attribute is an error ("unknown attribute"; before
+CN51 it was parsed and ignored). `@` annotations (§11) are the form the
+compiler uses. `fid test file.fd` runs the functions whose names start with
+`test_` and those marked `@test`, leaves out an `@ignore` one, passes a
+`@should_panic` one when it fails, and runs the `bench_` functions
+(`main.fd:cmd_test_file`, `test_fns`, `test_passed`).
 
 ---
 
@@ -506,8 +524,12 @@ prim = i8 | i16 | i32 | i64 | i128 | u8 | u16 | u32 | u64 | u128
 | `void` | no value |
 | `!` | never returns |
 
-There is no `char` (a character literal is an integer), `isize`, `usize` or
-slice type.
+`usize` and `isize` are the size and index integers: `u64` and `i64`, 64 bits
+on every target (sizes and indexes are 64-bit words in Fid everywhere). `char` is a Unicode scalar value, held as a
+`u32`; a character literal is an integer that fits it (`val c: char = 'a'`).
+The three are names for those types, not types of their own: a `char` is a
+`u32` to the checker (`parser.fd:parse_type_base`, CN66). A user struct or
+enum of one of these names keeps the name. Slices: `T[:]` (§3.2, EV12).
 
 ### 3.2 Compound types
 
@@ -521,8 +543,12 @@ slice type.
 - `Vec<T>`, `HashMap<K, V>`, `Option<T>`, `Result<T, E>`, `Box<T>`, `Rc<T>`,
   `Arc<T>`, `Future<T>`: library and runtime types (§13).
 - `Name<A, B>`: an instance of a generic struct or enum.
-- `T::Item`: an associated type. The type checker treats it as compatible with
-  every type.
+- `T::Item`: an associated type. For a concrete `T` it is the type `T`'s
+  impl binds (`impl Iter for Counter { type Item = i64; }`); for a type
+  parameter it is abstract: it matches the same associated type, a type
+  parameter, or a type not yet known, and nothing else
+  (`TypeChecker_assoc_concrete`; CN43). `Self::Item` inside a trait stays
+  compatible with any type.
 - `_`: a type to infer.
 - `Tensor<f64, [2, 3]>` is a shaped tensor type; dimensions are integers or
   names.
@@ -533,8 +559,17 @@ slice type.
 where another is declared. It accepts:
 
 - equal types (after aliases are resolved);
-- `!` and `_` on either side; `dyn T` and associated types on either side; a
-  type parameter of the current function on either side;
+- `!` and `_` on either side;
+- a `dyn T` where a `dyn T` of the same trait, a type parameter or an
+  unknown type is wanted (a `dyn A` is not a `dyn B`, and §2.5 lists what
+  else is rejected);
+- an associated type as §3.2 says;
+- a type parameter of the current function against itself, another type
+  parameter or an unknown type, not against a concrete type: in
+  `fn f<T>(x: T) -> i64`, `return x` is an error (CN46). `core` and `vec`,
+  whose generic code works on the words of `T`, keep the earlier rule (a type
+  parameter or an associated type on either side), and `FID_TC_LOOSE=1`
+  restores it everywhere, to compare against (`tc_strict_generics`);
 - `Name` against `Name<…>` (a generic used without arguments), and any two
   instances of `Vec`, `HashMap`, `Rc` or `Arc` of which at least one names no
   type arguments (`Vec`, or `HashMap<str, i64>`, the type of `HashMap::new()`
@@ -567,7 +602,7 @@ may treat `str` as an integer.
   ```
 
   A negative literal fits only a signed type.
-- In the program's own module, a value of a wider integer type, or a float,
+- A value of a wider integer type, or a float,
   given to a narrower integer variable is an error; `as` converts:
 
   ```fides
@@ -576,8 +611,9 @@ may treat `str` as an integer.
   var c: i32 = big as i32;
   ```
 
-  An expression with a literal operand (`x & 0xFF`) is exempt. Imported modules
-  are not checked.
+  An expression with a literal operand (`x & 0xFF`) is exempt. The check runs
+  in imported modules too (since Nov 28; before, only the program's own module
+  was checked).
 - The check applies to `val`/`var` declarations and to `x = e`. A plain
   assignment `x = e` (to a local, a parameter or a global) also checks that
   `e` has the variable's type, as a declaration does
@@ -627,12 +663,15 @@ in use (`parse_expr_iterative` is not called).
 
 Consequences:
 
-- `&&` binds tighter than `|`, `^`, `&`, `<<` and `>>`. `flags & 1 != 0`
-  parses as `flags & (1 != 0)`; write `(flags & 1) != 0`. Likewise
-  `(x & 255) >> 5 != m` is `(x & 255) >> (5 != m)`, a type error; write
-  `((x & 255) >> 5) != m`. This differs from Rust, where `&` and `>>` bind
-  tighter than `==`; it is the language's rule (stdlib-agent-bugs 7,
-  `test_fix_deref_cast.fd`), so parenthesise a masked or shifted operand.
+- `&&`, `==`, `!=`, `<`, `>`, `<=` and `>=` bind tighter than `|`, `^`, `&`,
+  `<<` and `>>` here, where C, Rust and Go have it the other way round. So
+  that no program means what its author did not read, an operand of `|`,
+  `^`, `&`, `<<` or `>>` that is a comparison or an `&&` written without
+  parentheses is a parse error that shows both groupings: `flags & 1 != 0`
+  is rejected; write `(flags & 1) != 0` (or `flags & (1 != 0)`), and
+  `a == b & c` is rejected the same way (`parser.fd:pd_bit_operand_err`;
+  CN57, `s4_1_bitand_of_comparison_rejected.fd`). Changing the levels
+  themselves to C's is for edition 2027.
 - `+` binds tighter than `<<`: `1 << 2 + 1` is `8`.
 - `as` is a postfix operator, so it binds tighter than any prefix or binary
   operator: `-x as i32` is `-(x as i32)`, `a + b as i64` is `a + (b as i64)`,
@@ -683,9 +722,11 @@ Consequences:
   associated function of a struct (`Vec::new()`, `Point::origin()`).
 - `Name { field: expr, …, ..base }`: a struct literal, when `Name` is a known
   struct (§2.2).
-- `[a, b, c]`: an array literal. The parser fixes its element type to `i64`, so
-  an array literal of floats or strings is a type error
-  (`array element type mismatch, expected i64, got f64`).
+- `[a, b, c]`: an array literal. Its element type is the first element's when
+  that is a float, string or bool literal, an f-string or a cast, else `i64`;
+  a declared `[T; n]` (`val a: [f64; 2] = [x, y]`) gives it too. Every
+  element must have that type (`array element type mismatch`)
+  (`parser.fd:pd_array_lit_type`, CN58).
 - `(e)` and the tuple `(a, b, …)`.
 - `{ stmts; expr }`: a block; its value is its last expression statement.
 - `if`, `match`, closures, `try { }`, `await`, `spawn`, `yield`, `comptime`:
@@ -703,7 +744,9 @@ Consequences:
   (`val (a, b) = p;`, §5.1; `test_fix_tuple_dot_fail.fd`).
 - `e.m(args)` calls a method. `Vec`, `HashMap`, `Rc`, `Arc` and the core
   struct `String` have built-in methods (§13); other types use their `impl`
-  blocks. `str` has no methods: use the `str_*` functions (§13.4).
+  blocks. A method of a `str` is core's `str_<method>` with the string first:
+  `s.len()`, `s.find(x)`, `s.split(",")` are `str_len(s)`, `str_find(s, x)`,
+  `str_split(s, ",")`, checked and lowered as those calls (§13.4; CN60).
 - `e[i]` indexes an array or a `Vec`; the index must be a number.
 
 ### 4.5 `?`, `??`, `?.` and `is`
@@ -918,9 +961,12 @@ place  = name | name "[" expr "]" | expr "." field | "*" expr
 op     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 ```
 
-- An index assignment needs a variable on the left: `v[i] = x` is valid,
-  `v[i][j] = x` and `s.items[i] = x` are parse errors
-  (`index assignment target must be an array variable`).
+- The left side is a place: a variable, `*p`, a field path, or an element of
+  any of these: `v[i] = x`, `v[i][j] = x`, `s.items[i] = x`,
+  `s.list[0].f = y`. An element of a place that is not a variable is changed
+  in a copy of that place, which is stored back, outermost last; each index
+  expression is evaluated once (`parser.fd:pd_place_assign`, CN59). A call's
+  result is not a place ("not a place").
 - `p.x.y = v` assigns a nested field.
 - `*p = v` writes through a reference, or through a raw pointer inside
   `unsafe`.
@@ -971,6 +1017,17 @@ not run it. (Until Nov 23 the blocks were attached by position: one in a
 branch that did not execute ran too, and one in a loop ran once per
 unrolled copy.)
 
+`errdefer { stmts }` (EV2; `errdefer` is a contextual keyword: the word
+followed by `{`) is a deferred block that runs only when the function leaves
+through an error: a `?` that passes an `Err` or a `None` up, or a `return`
+whose value is an `Err` or a `None` (a literal or any value holding one; the
+returned value's tag is read when the function returns). A normal return
+runs the `defer` blocks only. The `defer` and `errdefer` blocks of an error
+exit run together, last registered first, each only if its statement
+executed. `errdefer` in a function that returns no `Option` or `Result` is
+an error, since it could never run (`lower.fd:Lowerer_emit_defers_mode`;
+`test_ev2_errdefer.fd`, `test_ev2_errdefer_fail.fd`).
+
 ### 5.6 Blocks with a meaning
 
 | Statement | Meaning |
@@ -983,6 +1040,7 @@ unrolled copy.)
 | `handle { } with { … }`, `do E.op(args)`, `resume(cont, v)` | effect handlers (§9.4) |
 | `select { }`, `parallel { }`, `spawn scope { }`, `cancel scope;` | §10 |
 | `grad(x) { }`, `backward(loss)` | automatic differentiation; `backward` needs an `f64` or tensor |
+| `no_grad { }` | (AI70; a contextual keyword followed by `{`) autograd recording is off inside: tensor operations add nothing to the tape, and recording comes back after the block, after an early `return` or `?` out of it, and when blocks nest. A `break` or `continue` that leaves the block keeps recording off until the function returns. `p_ag_tape_len()` counts the tape's entries (`parser.fd:pd_no_grad_body`; `test_ai70_no_grad.fd`) |
 | `query (A, B) { }` | §2.11 |
 
 ---
@@ -1042,7 +1100,10 @@ gp             = T [":" Trait {"+" Trait}] | N ":" int-type | "const" N ":" int-
 ```
 
 - Functions, structs, enums, `impl` blocks and trait impls take type
-  parameters. `where` clauses are not part of the grammar.
+  parameters. A function's bounds may also follow its signature:
+  `fn f<T>(x: T) -> str where T: Show + Size` is `fn f<T: Show + Size>`. A
+  `where` clause names type parameters of the function; a bound on an
+  associated type (`T::Item: Show`) is not supported yet (CN62).
 - `T: A + B` bounds a type parameter by one or more traits; every bound is
   checked at each call.
 - `N: i64` (any integer type keyword) declares a const parameter; `[T; N]` in
@@ -1457,6 +1518,21 @@ the `handle` block after the `do`, and `resume(cont, v)` runs it
 - A struct, enum or tuple that holds a string or a collection is not
   accepted as a spawn argument (its copies would share it, CA5): pass the
   strings and Vecs as arguments of their own.
+- A `str`, `Vec` or `HashMap` argument is isolated before the thread
+  starts. If it is a fresh temporary or a variable on its last use, the
+  compiler consumes it for the thread and the runtime moves it without a
+  copy when it is deeply unique; otherwise it is copied whole. A value
+  still owned by the sender is always copied whole. Either way the two
+  threads share no buffer or owner count (`test_spawn_move_last_use.fd`,
+  `test_spawn_move_zero_copy.fd`).
+- The raw `p_thread_spawn(name, nargs, args...)` form carries its arguments
+  after `nargs` as untyped words. Primitive words, synchronization handles
+  and `str`/`Vec`/`HashMap` values may cross it; the owned values are
+  isolated as above, while aggregates such as structs, enums, tuples,
+  arrays, `Option`/`Result` and `Box` are rejected
+  (`test_thread_spawn_move_zero_copy.fd`,
+  `test_thread_spawn_struct_send_fail.fd`). Prefer `spawn f(x)`, which
+  keeps the argument types.
 
 ### 10.2 async and await
 
@@ -1489,7 +1565,9 @@ val r = await compute_value(1);
   impl is not supported.
   The stdlib module `task` provides `task_go`, `task_yield`, `task_run`,
   `task_sleep`, `task_result`, …
-- `yield e` evaluates `e`: not implemented as a suspension.
+- `yield` is reserved: Fid has no generators, and `yield e` is a parse error
+  that says what to write instead (a Vec, a channel, `task_yield()`). Before
+  CN51 it evaluated `e` and went on.
 
 ### 10.3 parallel
 
@@ -1523,7 +1601,15 @@ The `channel` module provides `channel_create(capacity)`, `channel_send`,
 `channel_recv`, `channel_try_recv`, `channel_close`, `channel_is_closed`
 (`test_channel.fd`). The builtins `p_chan_create`, `p_chan_send` and
 `p_chan_recv` are the runtime layer; the value given to `p_chan_send` must be
-`@send` (`test_send_fail.fd`).
+`@send` (`test_send_fail.fd`). Because a channel is untyped and carries one
+word, only primitive words, synchronization handles, and `str`/`Vec`/
+`HashMap` values may cross it. As with `spawn`, a `str`, `Vec` or `HashMap`
+sent on its last use is consumed and moves without a copy when deeply
+unique, and is otherwise copied whole (`test_chan_move_last_use.fd`,
+`test_chan_move_zero_copy.fd`). A struct, enum, tuple, array,
+`Option`/`Result` or `Box` is rejected: it
+would cross as a pointer into the sender rather than an isolated value
+(`test_chan_struct_send_fail.fd`).
 
 ```
 select = "select" "{" {"case" expr "=>" name "=>" block [","] | "default" "=>" block [","]} "}"
@@ -1537,8 +1623,17 @@ name; otherwise it runs `default` (`test_channels_select.fd`).
 A function that runs on another thread (named in `spawn` or `p_thread_spawn`),
 or any function it calls, may not assign a global of the program unless it
 calls a function whose name ends in `mutex_lock` or `write_lock`
-(`TypeChecker_verify_no_races`; `test_race_global_fail.fd`). Data shared
-through pointers is not checked.
+(`TypeChecker_verify_no_races`; `test_race_global_fail.fd`). Reads are
+checked too (Nov 29): a function that runs on another thread may not
+*read* a mutable global that is written anywhere, unless it calls a
+function whose name ends in `mutex_lock`, `write_lock` or `read_lock` —
+a read lock is enough for a read, not for a write
+(`test_cn52_race_read_fail.fd`, `test_cn52_race_write_readlock_fail.fd`).
+A write and the read of the same global in one function are reported once,
+as the write. Without the lock the read can race the write (a wrong value
+for a scalar, a torn header for an owned `str`/`Vec`/`HashMap` — a data
+race on contents, not memory corruption, the owner counts being atomic).
+Data shared through pointers is not checked.
 
 ### 10.7 Output of threads and tasks
 
@@ -1609,6 +1704,8 @@ Every annotation name is checked: a name not in the table below is an error
 | `@declassify` | fn | An audited release: the function may return, or write through reference parameters, secret or sensitive values, and its result is not secret | `secrecy.fd:sec_analyze_func`, `sec_ret` |
 | `@zeroize` | local | The variable (and the bytes of a `str` or `Vec` it holds) is overwritten with zeros at function exit | `lower.fd:Lowerer_lower_let_stmt`, `Lowerer_emit_zeroize` |
 | `@wrapping` | fn | Integer arithmetic wraps instead of panicking on overflow | `lower.fd:Lowerer_lower_func` |
+| `@must_use` | fn | (EV1) A statement that drops the function's value is a warning; so is one that drops any returned `Result`, marked or not. Only the program's own code is reported, on every build, run and check; `val _ = f();` drops it on purpose and says nothing (`test_ev1_must_use.fd`, `tests/tooling/ev1-must-use-check.sh`) | `typechecker.fd:TypeChecker_check_must_use` |
+| `@no_grad` | fn | (AI70) Autograd recording is off in the function's body, at every exit (`?` included) given back as it was; as `no_grad { }` (§5.6) | `parser.fd:pd_no_grad_body` |
 | `@deprecated[(use = "f")]`, `@deprecated("text")` | fn | Each call of the function (other than its own) is a warning, which names the replacement `f` or gives the text; `fid lint` prints it (`test_frontend_deprecated.fd`) | `typechecker.fd:TypeChecker_warn_deprecated` |
 | `@unsafe` | fn | The whole body is an `unsafe` block | `typechecker.fd:TypeChecker_check_func` |
 | `@allocator(name)` | fn | Requires an argument; nothing else | `typechecker.fd:TypeChecker_verify_allocator_params` |
@@ -1623,7 +1720,8 @@ Every annotation name is checked: a name not in the table below is an error
 | `@derive(…)` | struct | Generates `S_debug_str` (Debug), `S_clone` (Clone), `S_to_json` (Serialize), `S_default` (Default), `S_from_json` and `S_from_json_error` (Deserialize: each field read from its key; the error names a missing key or a wrong type), `S_equals` (PartialEq, Eq) | `compiler.fd:process_derive` |
 | `@cfg(…)` | fn, struct | §12 | `compiler.fd:apply_cfg_filter`, `check_cfg` |
 | `@panic_handler` | fn | In a bare-metal (`emit --bare`) or UEFI (`emit --uefi`) image, the function a panic or a failed check calls; elsewhere not read | `main.fd:cmd_build` (`pe_ir_generate_flat`, `pe_ir_generate_uefi`) |
-| `@test`, `@bounded`, `@cpu_local` | various | Accepted by the name check; no pass reads them: not implemented. `@cpu_local` is valid only on globals, which cannot carry annotations. | `typechecker.fd:annotation_target_mask` |
+| `@test`, `@should_panic`, `@ignore` | fn | `fid test` runs a `@test` function whatever its name, passes a `@should_panic` one when it fails, and skips an `@ignore` one (`#[test]` etc. are the same, §2.12) | `main.fd:test_fns`, `test_passed` |
+| `@cpu_local` | global | Accepted by the name check; no pass reads it: not implemented. It is valid only on globals, which cannot carry annotations. (`@bounded`, which no pass read either, is an unknown annotation since CN51.) | `typechecker.fd:annotation_target_mask` |
 
 A function with any of the safety primitives (`no-alloc`, `no-recursion`,
 `no-unbounded`, `no-indirect`, `no-panic`, `requires-audit`, `bounded-stack`,
@@ -1717,7 +1815,8 @@ type id). Nothing drops a handle by itself: `drop` does, once per copy.
 
 ### 13.4 Strings
 
-`str` has no methods. Core provides `str_len`, `str_byte_at`, `str_slice`,
+A `str`'s methods are these functions with the string first (`s.trim()` is
+`str_trim(s)`, §4.4). Core provides `str_len`, `str_byte_at`, `str_slice`,
 `str_concat`, `str_equal`, `str_compare`, `str_find`, `str_rfind`,
 `str_contains`, `str_starts_with`, `str_ends_with`, `str_trim`,
 `str_trim_start`, `str_trim_end`, `str_split`, `str_split_char`, `str_lines`,
@@ -1725,6 +1824,47 @@ type id). Nothing drops a handle by itself: `drop` does, once per copy.
 `str_parse_hex`, `str_parse_float`, `str_bytes`, `str_from_bytes`, and others;
 the module `string` adds `str_join` and more. `StringBuilder` builds strings
 (`StringBuilder::new()`, `append_str`, `to_str`; `test_method_concat.fd`).
+
+### 13.5 Special functions (`use special;`)
+
+Not in the prelude; stdlib/special.fd (AI11). `special_<f>(x: f64) -> f64`,
+`special_<f>_f32(x: f32) -> f32`, `special_<f>_tensor(t)` and
+`special_<f>_tensor_f32(t)` (the f32 Tensor form rounds each element to f32
+first), for `<f>` in tanh, sinh, cosh, asinh, atanh, erf, erfc, erfinv,
+tgamma, lgamma, digamma, gamma_sign, expm1, log1p, exp2, log2, cbrt,
+sigmoid, gelu, gelu_tanh; and `special_hypot(x, y)`, `special_atan2(y, x)`.
+The module calls no libm function, so the backends give the same bits; each
+result is within 1 ulp of the exact value (2 for erfinv, asinh, atanh;
+measured maxima in docs/stdlib/special.md). NaN and the infinities follow C99
+Annex F where C has the function:
+
+- A NaN argument gives a NaN (0x7ff8000000000000), except that `hypot` is
+  +inf when either argument is infinite.
+- tanh(±0)=±0, tanh(±inf)=±1; sinh(±0)=±0, sinh(±inf)=±inf; cosh(±0)=1,
+  cosh(±inf)=+inf; asinh(±0)=±0, asinh(±inf)=±inf; atanh(±0)=±0,
+  atanh(±1)=±inf, NaN for |x|>1.
+- erf(±0)=±0, erf(±inf)=±1; erfc(−inf)=2, erfc(+inf)=+0; erfinv(±0)=±0,
+  erfinv(±1)=±inf, NaN for |x|>1.
+- tgamma(±0)=±inf, NaN at the negative integers and at −inf,
+  tgamma(+inf)=+inf, +inf past 171.62…; lgamma(±0)=+inf, +inf at the
+  negative integers and at ±inf, lgamma(1)=lgamma(2)=+0; digamma(+0)=−inf,
+  digamma(−0)=+inf, NaN at the negative integers and at −inf,
+  digamma(+inf)=+inf; gamma_sign is ±1 (−1 at −0), NaN at the negative
+  integers and at −inf.
+- expm1(±0)=±0, expm1(+inf)=+inf, expm1(−inf)=−1; log1p(±0)=±0,
+  log1p(−1)=−inf, NaN below −1, log1p(+inf)=+inf; exp2(±0)=1,
+  exp2(−inf)=+0, exp2(+inf)=+inf, exact at the integers; log2(±0)=−inf,
+  log2(1)=+0, NaN below 0, log2(+inf)=+inf, exact at the powers of 2;
+  cbrt(±0)=±0, cbrt(±inf)=±inf.
+- hypot(±inf, y)=+inf for any y, NaN included; hypot(x, ±0)=|x|.
+- atan2(±0, −0)=±π, atan2(±0, +0)=±0, atan2(±0, x<0)=±π, atan2(±0,
+  x>0)=±0, atan2(y<0, ±0)=−π/2, atan2(y>0, ±0)=π/2, atan2(±y, −inf)=±π and
+  atan2(±y, +inf)=±0 for finite y>0, atan2(±inf, finite x)=±π/2,
+  atan2(±inf, −inf)=±3π/4, atan2(±inf, +inf)=±π/4.
+- sigmoid(±0)=0.5, sigmoid(+inf)=1, sigmoid(−inf)=+0; gelu and gelu_tanh:
+  f(±0)=±0, f(+inf)=+inf, f(−inf)=−0.
+- Overflow gives the infinity of the result's sign; a result below half the
+  smallest subnormal gives the zero of its sign.
 
 ---
 

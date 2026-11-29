@@ -1,0 +1,135 @@
+// AI25: a file the reference writes (safetensors.torch.save_file, every
+// dtype Fides converts, metadata) read by st_parse (in memory) and by st_map
+// (through a memory map where the back end has one): each tensor's dtype,
+// shape and raw element bits, the metadata, and the conversions chosen at
+// load (st_convert, st_map_convert) bit for bit against NumPy's astype and
+// PyTorch's .to. Oracle: tests/ml/oracle/safetensors_read.json
+// (gen_safetensors.py).
+use ml_oracle;
+use safetensors;
+use fs;
+use json;
+use string;
+
+fn idx(id: str, i: i64) -> str {
+    return id + "[" + int_to_str(i) + "]";
+}
+
+fn same_bytes(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if (a.get(i) & 255) != (b.get(i) & 255) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}
+
+fn size_of(dt: str) -> i64 {
+    return st_dtype_bits(dt) / 8;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("safetensors_read");
+    val d: JsonDoc = mlo_load("safetensors_read");
+    val root: i64 = jd_root(&d);
+    val file: str = jd_str(&d, jd_get(&d, root, "file"));
+    val b: Vec<i64> = fs_read_bytes(file);
+    val f: StFile = st_parse(b);
+    mlo_check_str(&mut r, "read/st_parse", f.err, "");
+    var m: StView = st_map(file);
+    mlo_check_str(&mut r, "read/st_map", m.err, "");
+    if m.mapped {
+        print("st_map: the file is memory-mapped\n");
+    } else {
+        print("st_map: no memory map on this back end; the file was read\n");
+    }
+    // metadata, through the checked reader and the first one (st_meta)
+    val meta: i64 = jd_get(&d, root, "metadata");
+    var k: i64 = 0;
+    while k < jd_len(&d, meta) {
+        val key: str = jd_key(&d, meta, k);
+        val want: str = jd_str(&d, jd_member(&d, meta, k));
+        mlo_check_str(&mut r, "read/meta/" + key, st_meta_get(&f, key), want);
+        mlo_check_str(&mut r, "read/meta_map/" + key, st_meta_get(&m.file, key), want);
+        mlo_check_str(&mut r, "read/st_meta/" + key, st_meta(f, key), want);
+        k = k + 1;
+    }
+    val cases: Vec<i64> = mlo_cases(&d);
+    mlo_check_int(&mut r, "read/count", f.names.len(), cases.len());
+    var c: i64 = 0;
+    while c < cases.len() {
+        val cn: i64 = cases.get(c);
+        val id: str = mlo_id(&d, cn);
+        val name: str = jd_str(&d, jd_get(&d, cn, "name"));
+        val dt: str = jd_str(&d, jd_get(&d, cn, "dtype"));
+        val t: StTensor = st_tensor(b, f, name);
+        mlo_check_int(&mut r, id + "/found", b2i(t.found), 1);
+        mlo_check_str(&mut r, id + "/dtype", t.dtype, dt);
+        mlo_check_ints(&mut r, id + "/shape", t.shape, mlo_int_list(&d, jd_get(&d, cn, "shape")));
+        val want: Vec<i64> = mlo_bits_list(&d, jd_get(&d, cn, "bits"));
+        mlo_check_int(&mut r, id + "/elems", st_elems(t), want.len());
+        var i: i64 = 0;
+        while i < want.len() && i < st_elems(t) {
+            mlo_check_int(&mut r, idx(id, i), st_bits(&b, &t, i), want.get(i));
+            i = i + 1;
+        }
+        // the same tensor read through the map
+        val tm: StTensor = st_tensor(b, m.file, name);
+        val raw: Vec<i64> = st_map_bytes(&m, &tm);
+        var own: Vec<i64> = Vec::new();
+        i = t.data_begin;
+        while i < t.data_end {
+            own.push(b.get(i));
+            i = i + 1;
+        }
+        if same_bytes(&raw, &own) {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/mapped", int_to_str(raw.len()) + " bytes", int_to_str(own.len()) + " bytes, the same");
+        }
+        // conversions chosen at load
+        val convs: Vec<i64> = jd_children(&d, jd_get(&d, cn, "conv"));
+        var j: i64 = 0;
+        while j < convs.len() {
+            val to: str = jd_str(&d, jd_get(&d, convs.get(j), "to"));
+            val cid: str = id + "/to_" + to;
+            val got: StData = st_convert(&b, &t, to);
+            mlo_check_str(&mut r, cid + "/err", got.err, "");
+            val wb: Vec<i64> = mlo_bits_list(&d, jd_get(&d, convs.get(j), "bits"));
+            val ts: i64 = size_of(to);
+            mlo_check_int(&mut r, cid + "/len", got.bytes.len(), wb.len() * ts);
+            i = 0;
+            while i < wb.len() && (i + 1) * ts <= got.bytes.len() {
+                mlo_check_int(&mut r, idx(cid, i), st_word_at(&got.bytes, i * ts, ts), wb.get(i));
+                i = i + 1;
+            }
+            val gm: StData = st_map_convert(&m, &tm, to);
+            if same_bytes(&gm.bytes, &got.bytes) {
+                mlo_ok(&mut r);
+            } else {
+                mlo_bad(&mut r, cid + "/mapped", int_to_str(gm.bytes.len()) + " bytes", "the bytes of st_convert");
+            }
+            j = j + 1;
+        }
+        c = c + 1;
+    }
+    // the first reader still reads the file
+    val old: StFile = st_open(b);
+    mlo_check_int(&mut r, "read/st_open", b2i(old.ok), 1);
+    val ot: StTensor = st_tensor(b, old, "w_f32");
+    mlo_check_int(&mut r, "read/st_open/w_f32", p_f64_to_bits(st_f32(b, ot, 6)), st_f32_to_f64_bits(st_bits(&b, &ot, 6), false));
+    st_unmap(&mut m);
+    return mlo_finish(&r);
+}

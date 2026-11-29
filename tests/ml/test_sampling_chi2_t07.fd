@@ -1,0 +1,97 @@
+// AI39: 100,000 tokens drawn by the seeded sampler from the softmax at temperature 0.7
+// (one case of tests/ml/oracle/sampling_chi2.json per test, as `fid run`
+// draws 100,000 in some minutes) pass a chi-square test against
+// the exact distribution (mpmath; tests/ml/oracle/sampling_chi2.json): the
+// statistic stays below scipy's critical value at p = 0.001, a removed
+// token is never drawn, and the probabilities sampling_process and
+// sampling_softmax give are within 1e-14 of the exact ones. The first 500
+// draws are sampler_next's own; the rest go through the same cumulative
+// distribution with sampling_draw_cdf, checked to agree with it.
+use ml_oracle;
+use json;
+use sampling;
+use nn_init;
+
+fn f64s(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("sampling_chi2_t07");
+    val d: JsonDoc = mlo_open(&mut r, "sampling_chi2");
+    val cases: Vec<i64> = mlo_cases(&d);
+    val close: MlTol = mlo_tol_close(0.00000000000001, 0.000000000000001);
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        if !str_equal(id, "chi2/softmax_t07") {
+            ci = ci + 1;
+            continue;
+        }
+        val logits: Vec<f64> = f64s(&d, jd_get(&d, c, "logits"));
+        val want: Vec<f64> = f64s(&d, jd_get(&d, c, "probs"));
+        val n: i64 = mlo_int_of(&d, jd_get(&d, c, "n"));
+        var cfg: SamplingConfig = sampling_config_default();
+        cfg.temperature = mlo_f64_of(&d, jd_get(&d, c, "temperature"));
+        cfg.top_k = mlo_int_of(&d, jd_get(&d, c, "top_k"));
+        cfg.top_p = mlo_f64_of(&d, jd_get(&d, c, "top_p"));
+        val none: Vec<i64> = Vec::new();
+        val probs: Vec<f64> = sampling_softmax(&sampling_process(&cfg, &logits, &none));
+        var j: i64 = 0;
+        while j < want.len() {
+            mlo_check_f64(&mut r, id + "/p[" + int_to_str(j) + "]", probs.get(j), want.get(j), &close);
+            j = j + 1;
+        }
+        val cdf: Vec<f64> = sampling_cdf(&probs);
+        var counts: Vec<i64> = Vec::filled(want.len(), 0);
+        var smp: Sampler = sampler_new(cfg, mlo_int_of(&d, jd_get(&d, c, "seed")));
+        var twin: SeededStream = smp.stream;
+        var agree: i64 = 0;
+        var i: i64 = 0;
+        while i < n {
+            var t: i64 = 0;
+            if i < 500 {
+                t = sampler_next(&mut smp, &logits, &none);
+                if sampling_draw_cdf(&cdf, stream_next_uniform(&mut twin)) == t {
+                    agree = agree + 1;
+                }
+            } else {
+                t = sampling_draw_cdf(&cdf, stream_next_uniform(&mut smp.stream));
+            }
+            counts.set(t, counts.get(t) + 1);
+            i = i + 1;
+        }
+        mlo_check_int(&mut r, id + "/sampler_next_agrees", agree, 500);
+        var chi2: f64 = 0.0;
+        var never: i64 = 0;
+        j = 0;
+        while j < want.len() {
+            val e: f64 = (n as f64) * want.get(j);
+            if want.get(j) > 0.0 {
+                val dlt: f64 = (counts.get(j) as f64) - e;
+                chi2 = chi2 + dlt * dlt / e;
+            } else {
+                never = never + counts.get(j);
+            }
+            j = j + 1;
+        }
+        val crit: f64 = mlo_f64_of(&d, jd_get(&d, c, "critical"));
+        println(id + ": chi2 " + float_to_str(chi2) + " (df " + int_to_str(mlo_int_of(&d, jd_get(&d, c, "df"))) + ", critical " + float_to_str(crit) + ")");
+        if chi2 < crit {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/chi2", float_to_str(chi2), "< " + float_to_str(crit));
+        }
+        mlo_check_int(&mut r, id + "/removed_drawn", never, 0);
+        ci = ci + 1;
+    }
+    return mlo_finish(&r);
+}

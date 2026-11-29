@@ -1,0 +1,311 @@
+// The checks shared by tests/ml/test_nn_*.fd (aiml-roadmap AI78, AI79,
+// AI82): reading NdVecs and state dicts from an oracle, comparing them
+// with the largest error kept per layer kind, and nc_run_layers, which
+// checks every case of a layer oracle written by oracle/gen_nn.py:
+//   - the layer's own state dict has torch's names, in torch's order;
+//   - torch's state dict loads into it (nn_load_state_dict, strict);
+//   - the output, the input's gradient and the parameters' gradients;
+//   - the state after the step (running statistics, num_batches_tracked).
+module nn_check;
+use ml_oracle;
+use json;
+use nn_module;
+use nn_layers;
+
+// ─── Reading ───
+
+fn nc_hexv(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    return c - 87;
+}
+
+@wrapping
+pub fn nc_node_f64(d: &JsonDoc, node: i64) -> f64 {
+    val s: i64 = d.start.get(node) + 1;
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < 16 {
+        v = (v << 4) | nc_hexv(str_byte_at(d.text, s + i));
+        i = i + 1;
+    }
+    return p_f64_from_bits(v);
+}
+
+/// An array of hex floats.
+pub fn nc_f64s(d: &JsonDoc, node: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    val kids: Vec<i64> = jd_children(d, node);
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(nc_node_f64(d, kids.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// A tensor node {"shape": [...], "data": [...]} as an NdVec.
+pub fn nc_nd(d: &JsonDoc, node: i64) -> NdVec {
+    val shape: Vec<i64> = mlo_int_list(d, jd_get(d, node, "shape"));
+    val data: Vec<f64> = nc_f64s(d, jd_get(d, node, "data"));
+    return nd(shape, data);
+}
+
+/// The tensor field `key` of a case.
+pub fn nc_field_nd(d: &JsonDoc, c: i64, key: str) -> NdVec {
+    return nc_nd(d, jd_get(d, c, key));
+}
+
+/// An int of an object (`def` when missing).
+pub fn nc_int(d: &JsonDoc, obj: i64, key: str, def: i64) -> i64 {
+    if !jd_has(d, obj, key) {
+        return def;
+    }
+    return mlo_int_of(d, jd_get(d, obj, key));
+}
+
+/// A hex float of an object (`def` when missing).
+pub fn nc_float(d: &JsonDoc, obj: i64, key: str, def: f64) -> f64 {
+    if !jd_has(d, obj, key) {
+        return def;
+    }
+    return nc_node_f64(d, jd_get(d, obj, key));
+}
+
+/// A state list [{"name", "kind", "shape", "data"}, ...] as a StateDict.
+pub fn nc_state(d: &JsonDoc, node: i64) -> StateDict {
+    var sd: StateDict = sd_new();
+    val kids: Vec<i64> = jd_children(d, node);
+    val none: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < kids.len() {
+        val e: i64 = kids.get(i);
+        val name: str = mlo_str_of(d, jd_get(d, e, "name"));
+        val kind: i64 = nc_int(d, e, "kind", 0);
+        val shape: Vec<i64> = mlo_int_list(d, jd_get(d, e, "shape"));
+        val data: Vec<f64> = nc_f64s(d, jd_get(d, e, "data"));
+        sd_add(&mut sd, name, kind, &shape, &data, &none);
+        i = i + 1;
+    }
+    return sd;
+}
+
+// ─── Comparing, with the largest errors per kind ───
+
+/// The largest absolute error seen per kind of layer.
+pub struct NcStat {
+    pub kinds: Vec<str>,
+    pub errs: Vec<f64>,
+    pub counts: Vec<i64>,
+}
+
+pub fn nc_stat() -> NcStat {
+    return NcStat {
+        kinds: Vec::new(), errs: Vec::new(), counts: Vec::new()
+    };
+}
+
+fn nc_abs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+fn nc_note(st: &mut NcStat, kind: str, e: f64) {
+    var i: i64 = 0;
+    while i < st.kinds.len() {
+        if st.kinds.get(i) == kind {
+            if e > st.errs.get(i) {
+                st.errs.set(i, e);
+            }
+            st.counts.set(i, st.counts.get(i) + 1);
+            return;
+        }
+        i = i + 1;
+    }
+    st.kinds.push(kind);
+    st.errs.push(e);
+    st.counts.push(1);
+}
+
+/// Compares two value lists element by element.
+pub fn nc_check_vec(r: &mut MlReport, st: &mut NcStat, kind: str, id: str, got: &Vec<f64>, want: &Vec<f64>, t: &MlTol) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < got.len() {
+        nc_note(st, kind, nc_abs(got.get(i) - want.get(i)));
+        mlo_check_f64(r, id + "[" + int_to_str(i) + "]", got.get(i), want.get(i), t);
+        i = i + 1;
+    }
+}
+
+/// Compares two NdVecs: the shape, then the values.
+pub fn nc_check_nd(r: &mut MlReport, st: &mut NcStat, kind: str, id: str, got: &NdVec, want: &NdVec, t: &MlTol) {
+    mlo_check_ints(r, id + "/shape", got.shape.clone(), want.shape.clone());
+    nc_check_vec(r, st, kind, id, &got.data, &want.data, t);
+}
+
+/// Prints one MAXERR line per kind.
+pub fn nc_report(st: &NcStat) {
+    var i: i64 = 0;
+    while i < st.kinds.len() {
+        print("MAXERR " + st.kinds.get(i) + " values " + int_to_str(st.counts.get(i)) + " abs " + float_to_str(st.errs.get(i)) + "\n");
+        i = i + 1;
+    }
+}
+
+/// The names of a state dict against the wanted ones, in order.
+pub fn nc_check_names(r: &mut MlReport, id: str, got: &StateDict, want: &StateDict) {
+    mlo_check_int(r, id + "/n_entries", sd_len(got), sd_len(want));
+    var i: i64 = 0;
+    while i < sd_len(got) && i < sd_len(want) {
+        mlo_check_str(r, id + "/name" + int_to_str(i), got.names.get(i), want.names.get(i));
+        mlo_check_int(r, id + "/kind" + int_to_str(i), got.kinds.get(i), want.kinds.get(i));
+        mlo_check_ints(r, id + "/shape" + int_to_str(i), sd_shape(got, i), sd_shape(want, i));
+        i = i + 1;
+    }
+}
+
+// ─── Layers from an oracle case ───
+
+fn nc_bool(d: &JsonDoc, cfg: i64, key: str) -> bool {
+    return nc_int(d, cfg, key, 0) != 0;
+}
+
+/// The layer a case of gen_nn.py describes.
+pub fn nc_build(d: &JsonDoc, c: i64) -> Layer {
+    val kind: str = mlo_str_of(d, jd_get(d, c, "kind"));
+    val g: i64 = jd_get(d, c, "cfg");
+    val f: i64 = jd_get(d, c, "fcfg");
+    if kind == "linear" {
+        return Layer::Lin(linear(nc_int(d, g, "in", 0), nc_int(d, g, "out", 0), nc_bool(d, g, "bias")));
+    }
+    if kind == "embedding" {
+        return Layer::Emb(embedding(nc_int(d, g, "num", 0), nc_int(d, g, "dim", 0), nc_int(d, g, "padding_idx", -1)));
+    }
+    if kind == "conv1d" {
+        return Layer::C1(conv1d(nc_int(d, g, "cin", 0), nc_int(d, g, "cout", 0), nc_int(d, g, "k", 1), nc_int(d, g, "stride", 1), nc_int(d, g, "padding", 0), nc_int(d, g, "dilation", 1), nc_int(d, g, "groups", 1), nc_bool(d, g, "bias")));
+    }
+    if kind == "conv2d" {
+        return Layer::C2(conv2d(nc_int(d, g, "cin", 0), nc_int(d, g, "cout", 0), nc_int(d, g, "kh", 1), nc_int(d, g, "kw", 1), nc_int(d, g, "sh", 1), nc_int(d, g, "sw", 1), nc_int(d, g, "ph", 0), nc_int(d, g, "pw", 0), nc_int(d, g, "dh", 1), nc_int(d, g, "dw", 1), nc_int(d, g, "groups", 1), nc_bool(d, g, "bias")));
+    }
+    if kind == "maxpool1d" {
+        return Layer::MaxP1(max_pool1d(nc_int(d, g, "k", 1), nc_int(d, g, "stride", 0), nc_int(d, g, "padding", 0), nc_int(d, g, "dilation", 1), nc_bool(d, g, "ceil")));
+    }
+    if kind == "maxpool2d" {
+        return Layer::MaxP2(max_pool2d(nc_int(d, g, "kh", 1), nc_int(d, g, "kw", 1), nc_int(d, g, "sh", 0), nc_int(d, g, "sw", 0), nc_int(d, g, "ph", 0), nc_int(d, g, "pw", 0), nc_int(d, g, "dh", 1), nc_int(d, g, "dw", 1), nc_bool(d, g, "ceil")));
+    }
+    if kind == "avgpool1d" {
+        return Layer::AvgP1(avg_pool1d(nc_int(d, g, "k", 1), nc_int(d, g, "stride", 0), nc_int(d, g, "padding", 0), nc_bool(d, g, "ceil"), nc_bool(d, g, "cip")));
+    }
+    if kind == "avgpool2d" {
+        return Layer::AvgP2(avg_pool2d(nc_int(d, g, "kh", 1), nc_int(d, g, "kw", 1), nc_int(d, g, "sh", 0), nc_int(d, g, "sw", 0), nc_int(d, g, "ph", 0), nc_int(d, g, "pw", 0), nc_bool(d, g, "ceil"), nc_bool(d, g, "cip")));
+    }
+    if kind == "batchnorm1d" {
+        return Layer::Bn1(batch_norm1d(nc_int(d, g, "c", 0), nc_float(d, f, "eps", 0.00001), nc_float(d, f, "momentum", 0.1), nc_bool(d, g, "affine"), nc_bool(d, g, "track")));
+    }
+    if kind == "batchnorm2d" {
+        return Layer::Bn2(batch_norm2d(nc_int(d, g, "c", 0), nc_float(d, f, "eps", 0.00001), nc_float(d, f, "momentum", 0.1), nc_bool(d, g, "affine"), nc_bool(d, g, "track")));
+    }
+    if kind == "layernorm" || kind == "rmsnorm" {
+        var ns: Vec<i64> = Vec::new();
+        ns.push(nc_int(d, g, "n0", 1));
+        if nc_int(d, g, "ndim", 1) > 1 {
+            ns.push(nc_int(d, g, "n1", 1));
+        }
+        if kind == "layernorm" {
+            return Layer::Ln(layer_norm(ns, nc_float(d, f, "eps", 0.00001), nc_bool(d, g, "affine"), nc_bool(d, g, "bias")));
+        }
+        return Layer::Rms(rms_norm(ns, nc_float(d, f, "eps", -1.0), nc_bool(d, g, "affine")));
+    }
+    if kind == "dropout" {
+        return Layer::Drop(dropout_layer(nc_float(d, f, "p", 0.5)));
+    }
+    if kind == "flatten" {
+        return Layer::Flat(flatten_layer(nc_int(d, g, "start", 1), nc_int(d, g, "end", -1)));
+    }
+    if kind == "act" {
+        return Layer::Act(activation(nc_int(d, g, "act", 0), nc_float(d, f, "param", 0.0)));
+    }
+    panic("nn_check: unknown layer kind " + kind);
+    return Layer::Flat(Flatten_new());
+}
+
+// One case of a layer oracle. (Its own function: a generic call such as
+// nn_state_dict(&ly) on a local declared inside a loop's body is
+// monomorphized for a type named after the variable, a compiler bug the
+// report of AI79 gives; a local at a function's top level is fine.)
+fn nc_case(r: &mut MlReport, st: &mut NcStat, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val t: MlTol = mlo_tol(d, c);
+    val kind: str = mlo_str_of(d, jd_get(d, c, "kind"));
+    var ly: Layer = nc_build(d, c);
+    // names, kinds and shapes of the state dict, then torch's values
+    val want_sd: StateDict = nc_state(d, jd_get(d, c, "state"));
+    val own_sd: StateDict = nn_state_dict(&ly);
+    nc_check_names(r, id, &own_sd, &want_sd);
+    match nn_load_state_dict(&mut ly, &want_sd, true) {
+        Result::Ok(n) => {
+            mlo_check_int(r, id + "/loaded", n, sd_len(&want_sd));
+        }
+        Result::Err(e) => {
+            mlo_bad(r, id + "/load", e, "ok");
+        }
+    }
+    ly.set_training(nc_int(d, c, "train", 1) != 0);
+    val x: NdVec = nc_field_nd(d, c, "x");
+    val y: NdVec = ly.forward(&x);
+    nc_check_nd(r, st, kind, id + "/y", &y, &nc_field_nd(d, c, "y"), &t);
+    val gy: NdVec = nc_field_nd(d, c, "gy");
+    val gx: NdVec = ly.backward(&gy);
+    if jd_has(d, c, "gx") {
+        nc_check_nd(r, st, kind, id + "/gx", &gx, &nc_field_nd(d, c, "gx"), &t);
+    }
+    val after: StateDict = nn_state_dict(&ly);
+    val gl: Vec<i64> = jd_children(d, jd_get(d, c, "grads"));
+    var i: i64 = 0;
+    while i < gl.len() {
+        val e: i64 = gl.get(i);
+        val pname: str = mlo_str_of(d, jd_get(d, e, "name"));
+        val j: i64 = sd_find(&after, pname);
+        if j < 0 {
+            mlo_bad(r, id + "/grad/" + pname, "missing", "present");
+        } else {
+            nc_check_vec(r, st, kind, id + "/grad/" + pname, &sd_grad(&after, j), &nc_f64s(d, jd_get(d, e, "data")), &t);
+        }
+        i = i + 1;
+    }
+    val al: Vec<i64> = jd_children(d, jd_get(d, c, "after"));
+    i = 0;
+    while i < al.len() {
+        val e: i64 = al.get(i);
+        val bname: str = mlo_str_of(d, jd_get(d, e, "name"));
+        val j: i64 = sd_find(&after, bname);
+        if j < 0 {
+            mlo_bad(r, id + "/after/" + bname, "missing", "present");
+        } else {
+            nc_check_vec(r, st, kind, id + "/after/" + bname, &sd_data(&after, j), &nc_f64s(d, jd_get(d, e, "data")), &t);
+        }
+        i = i + 1;
+    }
+}
+
+/// Every case of the layer oracle `name` (gen_nn.py); returns main's code.
+pub fn nc_run_layers(name: str) -> i64 {
+    var r: MlReport = mlo_report(name);
+    val d: JsonDoc = mlo_open(&mut r, name);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var st: NcStat = nc_stat();
+    var k: i64 = 0;
+    while k < cases.len() {
+        nc_case(&mut r, &mut st, &d, cases.get(k));
+        k = k + 1;
+    }
+    nc_report(&st);
+    return mlo_finish(&r);
+}

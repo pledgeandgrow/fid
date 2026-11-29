@@ -1,0 +1,872 @@
+// train: the training and the validation loops (aiml-roadmap AI86).
+//
+// A model is anything that implements `Trainable`: it keeps its parameters
+// as one flat Vec<f64> (the layout optim.fd steps), computes the mean loss
+// of a batch and its gradient, and the logits of a batch. The library
+// gives the rest:
+//
+//   - a Dataset (n samples of `dim` f64 features and an integer class
+//     each), slices of it, normalisation, MNIST from its IDX files;
+//   - the order of an epoch: a Fisher-Yates shuffle drawn from nn_init's
+//     counter-based stream, a function of (seed, epoch) alone, so a run is
+//     the same on every back end;
+//   - train_epoch, evaluate and fit: mini-batches, the learning-rate
+//     schedule (constant, cosine, linear warm-up then cosine, step),
+//     gradient clipping, accuracy and the mean cross-entropy;
+//   - metrics as lines of JSON (one object a line: a step's loss, an
+//     epoch's train and validation numbers), written to a file and/or
+//     printed; train_curves_svg draws the curves of such a log as SVG.
+//
+// Usage:
+//   use train;
+//   impl Trainable for Mlp { ... }
+//   val tr: Dataset = mnist_load(dir + "/train-images-idx3-ubyte", dir + "/train-labels-idx1-ubyte");
+//   var cfg: TrainConfig = train_config(5, 64, 0.001);
+//   cfg.metrics_path = "mlp.jsonl";
+//   var opt: Optimizer = adam(cfg.lr, 0.9, 0.999, 0.00000001, 0.0);
+//   val r: FitResult = fit(&mut model, &mut opt, &tr, &te, &cfg);
+module train;
+use vec;
+use string;
+use fs;
+use math;
+use time;
+use idx;
+use nn_init;
+use optim;
+
+pub const TRAIN_LR_CONST: i64 = 0;
+pub const TRAIN_LR_COSINE: i64 = 1;
+pub const TRAIN_LR_WARMUP_COSINE: i64 = 2;
+pub const TRAIN_LR_STEP: i64 = 3;
+
+// ─── Datasets ───────────────────────────────────────────────────────────
+
+/// `n` samples of `dim` features (row-major in `x`) and a class in
+/// [0, classes) each (`y`). `ok` false and `err` set when loading failed.
+pub struct Dataset {
+    pub ok: bool,
+    pub err: str,
+    pub n: i64,
+    pub dim: i64,
+    pub classes: i64,
+    pub x: Vec<f64>,
+    pub y: Vec<i64>,
+}
+
+/// A dataset from its features and classes (x.len() must be y.len() * dim).
+pub fn dataset_new(x: Vec<f64>, y: Vec<i64>, dim: i64, classes: i64) -> Dataset {
+    if dim <= 0 || x.len() != y.len() * dim {
+        return dataset_fail("train: " + int_to_str(x.len()) + " features are not " + int_to_str(y.len()) + " samples of " + int_to_str(dim));
+    }
+    return Dataset {
+        ok: true, err: "", n: y.len(), dim: dim, classes: classes, x: x, y: y
+    };
+}
+
+fn dataset_fail(msg: str) -> Dataset {
+    return Dataset {
+        ok: false, err: msg, n: 0, dim: 0, classes: 0, x: Vec::new(), y: Vec::new()
+    };
+}
+
+/// Samples [start, start + count) of a dataset (clamped), as a copy.
+pub fn dataset_slice(ds: &Dataset, start: i64, count: i64) -> Dataset {
+    var a: i64 = start;
+    if a < 0 {
+        a = 0;
+    }
+    var b: i64 = start + count;
+    if b > ds.n {
+        b = ds.n;
+    }
+    if b < a {
+        b = a;
+    }
+    var x: Vec<f64> = Vec::filled((b - a) * ds.dim, 0.0);
+    var y: Vec<i64> = Vec::filled(b - a, 0);
+    var i: i64 = 0;
+    val off: i64 = a * ds.dim;
+    while i < (b - a) * ds.dim {
+        x.set(i, ds.x.get(off + i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < b - a {
+        y.set(i, ds.y.get(a + i));
+        i = i + 1;
+    }
+    return Dataset {
+        ok: ds.ok, err: ds.err, n: b - a, dim: ds.dim, classes: ds.classes, x: x, y: y
+    };
+}
+
+/// x = (x * scale - mean) / std for every feature.
+pub fn dataset_normalize(ds: &mut Dataset, scale: f64, mean: f64, std: f64) {
+    var i: i64 = 0;
+    val n: i64 = ds.x.len();
+    while i < n {
+        ds.x.set(i, (ds.x.get(i) * scale - mean) / std);
+        i = i + 1;
+    }
+}
+
+/// MNIST (or any IDX pair of the same layout): the images file
+/// (n x rows x cols, u8) and the labels file (n, u8). The pixels stay
+/// 0..255 (dataset_normalize scales them); 10 classes.
+pub fn mnist_load(images_path: str, labels_path: str) -> Dataset {
+    val im: IdxArray = idx_load(images_path);
+    if !im.ok {
+        return dataset_fail(im.err);
+    }
+    val lb: IdxArray = idx_load(labels_path);
+    if !lb.ok {
+        return dataset_fail(lb.err);
+    }
+    if im.shape.len() < 2 || lb.shape.len() != 1 || im.shape.get(0) != lb.shape.get(0) {
+        return dataset_fail("train: images and labels do not match (" + int_to_str(im.shape.len()) + " and " + int_to_str(lb.shape.len()) + " dimensions)");
+    }
+    val n: i64 = lb.shape.get(0);
+    var dim: i64 = 1;
+    var d: i64 = 1;
+    while d < im.shape.len() {
+        dim = dim * im.shape.get(d);
+        d = d + 1;
+    }
+    var y: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = lb.data.get(i) as i64;
+        if c < 0 || c > 9 {
+            return dataset_fail("train: label " + int_to_str(c) + " of sample " + int_to_str(i) + " is not a digit");
+        }
+        y.set(i, c);
+        i = i + 1;
+    }
+    return Dataset {
+        ok: true, err: "", n: n, dim: dim, classes: 10, x: im.data, y: y
+    };
+}
+
+// ─── Order and batches ──────────────────────────────────────────────────
+
+// A uniform integer in [0, bound) from a 64-bit word (bound > 0).
+@wrapping
+fn tr_below(w: i64, bound: i64) -> i64 {
+    val u: i64 = (w >> 1) & 0x3fffffffffffffff;
+    return u % bound;
+}
+
+/// The order of epoch `epoch` of `n` samples: 0..n-1 shuffled by
+/// Fisher-Yates, each swap drawn from the stream (seed, 1000000 + epoch).
+/// `seed` < 0 gives 0..n-1 unshuffled.
+pub fn shuffled_order(n: i64, seed: i64, epoch: i64) -> Vec<i64> {
+    var order: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        order.set(i, i);
+        i = i + 1;
+    }
+    if seed < 0 {
+        return order;
+    }
+    val key: i64 = stream_key(seed, 1000000 + epoch);
+    i = n - 1;
+    while i > 0 {
+        val j: i64 = tr_below(stream_draw(key, i, 0), i + 1);
+        val t: i64 = order.get(i);
+        order.set(i, order.get(j));
+        order.set(j, t);
+        i = i - 1;
+    }
+    return order;
+}
+
+/// The features of samples order[start .. start + count), row-major.
+pub fn batch_inputs(ds: &Dataset, order: &Vec<i64>, start: i64, count: i64) -> Vec<f64> {
+    val dim: i64 = ds.dim;
+    var x: Vec<f64> = Vec::filled(count * dim, 0.0);
+    var b: i64 = 0;
+    while b < count {
+        val src: i64 = order.get(start + b) * dim;
+        val dst: i64 = b * dim;
+        var k: i64 = 0;
+        while k < dim {
+            x.set(dst + k, ds.x.get(src + k));
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return x;
+}
+
+/// The classes of samples order[start .. start + count).
+pub fn batch_targets(ds: &Dataset, order: &Vec<i64>, start: i64, count: i64) -> Vec<i64> {
+    var y: Vec<i64> = Vec::filled(count, 0);
+    var b: i64 = 0;
+    while b < count {
+        y.set(b, ds.y.get(order.get(start + b)));
+        b = b + 1;
+    }
+    return y;
+}
+
+// ─── The model ──────────────────────────────────────────────────────────
+
+/// A model the loops can train.
+pub cap Trainable {
+    /// The number of parameters (the length of the gradient vector).
+    fn param_count(self: &Self) -> i64;
+    /// The mean loss of a batch of n samples (x row-major, y the classes)
+    /// and, written into `grads` (param_count() values, overwritten), its
+    /// gradient with respect to the parameters.
+    fn loss_and_grad(self: &mut Self, x: &Vec<f64>, y: &Vec<i64>, n: i64, grads: &mut Vec<f64>) -> f64;
+    /// The logits of a batch of n samples, n x classes row-major.
+    fn logits(self: &mut Self, x: &Vec<f64>, n: i64) -> Vec<f64>;
+    /// One optimizer step on the parameters.
+    fn apply_step(self: &mut Self, opt: &mut Optimizer, grads: &Vec<f64>);
+    /// Training mode (dropout on, ...) or evaluation mode.
+    fn set_training(self: &mut Self, training: bool);
+}
+
+// ─── Metrics ────────────────────────────────────────────────────────────
+
+/// A JSON number: the shortest text that reads back as x; null for a NaN
+/// or an infinity (JSON has neither).
+pub fn train_json_num(x: f64) -> str {
+    if x != x || x - x != 0.0 {
+        return "null";
+    }
+    return float_to_str(x);
+}
+
+fn tr_json_esc(s: str) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c == 34 {
+            sb.append_str("\\\"");
+        } else if c == 92 {
+            sb.append_str("\\\\");
+        } else if c < 32 {
+            sb.append_str("\\u00");
+            val h: str = "0123456789abcdef";
+            sb.append_str(str_slice(h, c / 16, c / 16 + 1));
+            sb.append_str(str_slice(h, c % 16, c % 16 + 1));
+        } else {
+            sb.append_str(str_slice(s, i, i + 1));
+        }
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+/// One JSON object being written: `jl_new()`, then `jl_str`, `jl_int`,
+/// `jl_num` per field, then `jl_end` gives the line.
+pub struct JsonLine {
+    pub text: str,
+    pub fields: i64,
+}
+
+pub fn jl_new() -> JsonLine {
+    return JsonLine { text: "{", fields: 0 };
+}
+
+fn jl_key(j: &mut JsonLine, k: str) {
+    if j.fields > 0 {
+        j.text = j.text + ", ";
+    }
+    j.text = j.text + "\"" + tr_json_esc(k) + "\": ";
+    j.fields = j.fields + 1;
+}
+
+pub fn jl_str(j: &mut JsonLine, k: str, v: str) {
+    jl_key(j, k);
+    j.text = j.text + "\"" + tr_json_esc(v) + "\"";
+}
+
+pub fn jl_int(j: &mut JsonLine, k: str, v: i64) {
+    jl_key(j, k);
+    j.text = j.text + int_to_str(v);
+}
+
+pub fn jl_num(j: &mut JsonLine, k: str, v: f64) {
+    jl_key(j, k);
+    j.text = j.text + train_json_num(v);
+}
+
+pub fn jl_end(j: &JsonLine) -> str {
+    return j.text + "}";
+}
+
+/// Where metrics go: a file of JSON lines (path "" for none), echoed to
+/// stdout when `echo`.
+pub struct MetricsLog {
+    pub path: str,
+    pub echo: bool,
+    pub lines: i64,
+}
+
+/// Start a metrics log (the file is emptied).
+pub fn metrics_open(path: str, echo: bool) -> MetricsLog {
+    if str_len(path) > 0 {
+        fs_write_text(path, "");
+    }
+    return MetricsLog { path: path, echo: echo, lines: 0 };
+}
+
+/// Write one line of JSON to the log.
+pub fn metrics_write(log: &mut MetricsLog, line: str) {
+    if str_len(log.path) > 0 {
+        fs_append_text(log.path, line + "\n");
+    }
+    if log.echo {
+        println(line);
+    }
+    log.lines = log.lines + 1;
+}
+
+// ─── Loss and accuracy of logits ────────────────────────────────────────
+
+/// The class of the largest logit of row r (the first one on a tie).
+pub fn argmax_row(logits: &Vec<f64>, r: i64, classes: i64) -> i64 {
+    val base: i64 = r * classes;
+    var best: i64 = 0;
+    var bv: f64 = logits.get(base);
+    var k: i64 = 1;
+    while k < classes {
+        val v: f64 = logits.get(base + k);
+        if v > bv {
+            bv = v;
+            best = k;
+        }
+        k = k + 1;
+    }
+    return best;
+}
+
+/// How many of the n rows have their largest logit at the target.
+pub fn count_correct(logits: &Vec<f64>, y: &Vec<i64>, n: i64, classes: i64) -> i64 {
+    var c: i64 = 0;
+    var r: i64 = 0;
+    while r < n {
+        if argmax_row(logits, r, classes) == y.get(r) {
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return c;
+}
+
+/// The summed cross-entropy -log softmax(row)_target over n rows of logits
+/// (log-sum-exp, stable for logits of any size).
+pub fn cross_entropy_sum(logits: &Vec<f64>, y: &Vec<i64>, n: i64, classes: i64) -> f64 {
+    var total: f64 = 0.0;
+    var r: i64 = 0;
+    while r < n {
+        val base: i64 = r * classes;
+        var m: f64 = logits.get(base);
+        var k: i64 = 1;
+        while k < classes {
+            if logits.get(base + k) > m {
+                m = logits.get(base + k);
+            }
+            k = k + 1;
+        }
+        var s: f64 = 0.0;
+        k = 0;
+        while k < classes {
+            s = s + math_exp(logits.get(base + k) - m);
+            k = k + 1;
+        }
+        total = total + (m + math_log(s) - logits.get(base + y.get(r)));
+        r = r + 1;
+    }
+    return total;
+}
+
+/// Softmax cross-entropy of a batch: the mean loss over the n rows, and in
+/// `dlogits` (n x classes, overwritten) its gradient with respect to the
+/// logits, (softmax - one_hot) / n. The usual last step of loss_and_grad.
+pub fn softmax_ce_grad(logits: &Vec<f64>, y: &Vec<i64>, n: i64, classes: i64, dlogits: &mut Vec<f64>) -> f64 {
+    var total: f64 = 0.0;
+    val inv: f64 = 1.0 / (n as f64);
+    var r: i64 = 0;
+    while r < n {
+        val base: i64 = r * classes;
+        var m: f64 = logits.get(base);
+        var k: i64 = 1;
+        while k < classes {
+            if logits.get(base + k) > m {
+                m = logits.get(base + k);
+            }
+            k = k + 1;
+        }
+        var s: f64 = 0.0;
+        k = 0;
+        while k < classes {
+            val e: f64 = math_exp(logits.get(base + k) - m);
+            dlogits.set(base + k, e);
+            s = s + e;
+            k = k + 1;
+        }
+        val t: i64 = y.get(r);
+        total = total + (m + math_log(s) - logits.get(base + t));
+        k = 0;
+        while k < classes {
+            var p: f64 = dlogits.get(base + k) / s;
+            if k == t {
+                p = p - 1.0;
+            }
+            dlogits.set(base + k, p * inv);
+            k = k + 1;
+        }
+        r = r + 1;
+    }
+    return total * inv;
+}
+
+// ─── The loops ──────────────────────────────────────────────────────────
+
+/// How to train. `train_config` gives the defaults; set fields after.
+pub struct TrainConfig {
+    pub epochs: i64,
+    pub batch_size: i64,
+    /// batch size of evaluate
+    pub eval_batch: i64,
+    /// the base learning rate (each parameter group's lr is scaled from it)
+    pub lr: f64,
+    /// TRAIN_LR_CONST, TRAIN_LR_COSINE, TRAIN_LR_WARMUP_COSINE, TRAIN_LR_STEP
+    pub schedule: i64,
+    /// warm-up steps of TRAIN_LR_WARMUP_COSINE
+    pub warmup_steps: i64,
+    /// the floor of the cosine schedules, as a fraction of lr
+    pub min_lr_frac: f64,
+    /// TRAIN_LR_STEP: lr * step_gamma every step_epochs epochs
+    pub step_epochs: i64,
+    pub step_gamma: f64,
+    /// clip the gradient's L2 norm to this (0: no clipping)
+    pub clip_norm: f64,
+    /// the seed of the order of the samples (< 0: no shuffle)
+    pub seed: i64,
+    /// a JSON line every log_every steps (0: per epoch only)
+    pub log_every: i64,
+    /// the metrics file ("" for none) and whether lines are printed too
+    pub metrics_path: str,
+    pub echo: bool,
+    /// a name written in every line ("run")
+    pub run: str,
+    /// stop after this many samples of training per epoch (0: all)
+    pub max_samples: i64,
+}
+
+/// 5 epochs of batches of 64 at the given lr, cosine schedule, seed 1,
+/// a line every 100 steps, printed, no file.
+pub fn train_config(epochs: i64, batch_size: i64, lr: f64) -> TrainConfig {
+    return TrainConfig {
+        epochs: epochs, batch_size: batch_size, eval_batch: 1000, lr: lr, schedule: TRAIN_LR_COSINE, warmup_steps: 0, min_lr_frac: 0.0, step_epochs: 1, step_gamma: 0.5, clip_norm: 0.0, seed: 1, log_every: 100, metrics_path: "", echo: true, run: "run", max_samples: 0,
+    };
+}
+
+/// The learning rate at global step `step` (0-based) of `total` steps.
+pub fn train_lr_at(cfg: &TrainConfig, step: i64, total: i64, steps_per_epoch: i64) -> f64 {
+    val lr: f64 = cfg.lr;
+    val floor: f64 = lr * cfg.min_lr_frac;
+    if cfg.schedule == TRAIN_LR_COSINE {
+        if total <= 1 {
+            return lr;
+        }
+        val t: f64 = (step as f64) / ((total - 1) as f64);
+        return floor + (lr - floor) * 0.5 * (1.0 + math_cos(math_pi() * t));
+    }
+    if cfg.schedule == TRAIN_LR_WARMUP_COSINE {
+        val w: i64 = cfg.warmup_steps;
+        if step < w {
+            return lr * ((step + 1) as f64) / (w as f64);
+        }
+        if total - w <= 1 {
+            return lr;
+        }
+        val t: f64 = ((step - w) as f64) / ((total - w - 1) as f64);
+        return floor + (lr - floor) * 0.5 * (1.0 + math_cos(math_pi() * t));
+    }
+    if cfg.schedule == TRAIN_LR_STEP {
+        var e: i64 = 0;
+        if steps_per_epoch > 0 {
+            e = step / steps_per_epoch;
+        }
+        var k: i64 = 0;
+        if cfg.step_epochs > 0 {
+            k = e / cfg.step_epochs;
+        }
+        var f: f64 = 1.0;
+        var i: i64 = 0;
+        while i < k {
+            f = f * cfg.step_gamma;
+            i = i + 1;
+        }
+        return lr * f;
+    }
+    return lr;
+}
+
+/// The loss and accuracy of a model on a dataset.
+pub struct EvalResult {
+    /// mean cross-entropy
+    pub loss: f64,
+    /// correct / n
+    pub accuracy: f64,
+    pub correct: i64,
+    pub n: i64,
+    pub seconds: f64,
+}
+
+fn tr_seconds(t0: i64) -> f64 {
+    return ((clock_now_ms() - t0) as f64) / 1000.0;
+}
+
+/// Evaluate in batches of `batch` (evaluation mode; training mode is set
+/// back after).
+pub fn evaluate<M: Trainable>(m: &mut M, ds: &Dataset, batch: i64) -> EvalResult {
+    val t0: i64 = clock_now_ms();
+    m.set_training(false);
+    var bs: i64 = batch;
+    if bs <= 0 {
+        bs = 1000;
+    }
+    val order: Vec<i64> = shuffled_order(ds.n, -1, 0);
+    var correct: i64 = 0;
+    var total: f64 = 0.0;
+    var s: i64 = 0;
+    while s < ds.n {
+        var cnt: i64 = bs;
+        if s + cnt > ds.n {
+            cnt = ds.n - s;
+        }
+        val x: Vec<f64> = batch_inputs(ds, &order, s, cnt);
+        val y: Vec<i64> = batch_targets(ds, &order, s, cnt);
+        val lg: Vec<f64> = m.logits(&x, cnt);
+        correct = correct + count_correct(&lg, &y, cnt, ds.classes);
+        total = total + cross_entropy_sum(&lg, &y, cnt, ds.classes);
+        s = s + cnt;
+    }
+    m.set_training(true);
+    var acc: f64 = 0.0;
+    var loss: f64 = 0.0;
+    if ds.n > 0 {
+        acc = (correct as f64) / (ds.n as f64);
+        loss = total / (ds.n as f64);
+    }
+    return EvalResult {
+        loss: loss, accuracy: acc, correct: correct, n: ds.n, seconds: tr_seconds(t0)
+    };
+}
+
+/// The numbers of one epoch of training.
+pub struct EpochResult {
+    pub epoch: i64,
+    /// mean training loss over the epoch's batches
+    pub train_loss: f64,
+    /// accuracy on the training batches as they were trained (before
+    /// each step)
+    pub train_accuracy: f64,
+    pub steps: i64,
+    pub seconds: f64,
+    /// the learning rate of the last step
+    pub lr: f64,
+}
+
+/// Where a run is: the global step, the steps of the whole run, and the
+/// base learning rate of each parameter group.
+pub struct TrainState {
+    pub step: i64,
+    pub total_steps: i64,
+    pub steps_per_epoch: i64,
+    pub group_lr: Vec<f64>,
+    pub t0: i64,
+}
+
+fn tr_steps_per_epoch(ds: &Dataset, cfg: &TrainConfig) -> i64 {
+    var n: i64 = ds.n;
+    if cfg.max_samples > 0 && cfg.max_samples < n {
+        n = cfg.max_samples;
+    }
+    return (n + cfg.batch_size - 1) / cfg.batch_size;
+}
+
+/// A state at step 0 for `cfg` on `ds` (each group's lr is remembered as
+/// its share of cfg.lr).
+pub fn train_state(opt: &mut Optimizer, nparams: i64, ds: &Dataset, cfg: &TrainConfig) -> TrainState {
+    if opt.groups.len() == 0 {
+        optim_add_group(opt, 0, nparams);
+    }
+    var glr: Vec<f64> = Vec::new();
+    var g: i64 = 0;
+    while g < opt.groups.len() {
+        glr.push(optim_lr(opt, g) / cfg.lr);
+        g = g + 1;
+    }
+    val spe: i64 = tr_steps_per_epoch(ds, cfg);
+    return TrainState {
+        step: 0, total_steps: spe * cfg.epochs, steps_per_epoch: spe, group_lr: glr, t0: clock_now_ms()
+    };
+}
+
+/// One epoch over `ds` in the order of shuffled_order(n, seed, epoch).
+pub fn train_epoch<M: Trainable>(m: &mut M, opt: &mut Optimizer, ds: &Dataset, cfg: &TrainConfig, st: &mut TrainState, epoch: i64, log: &mut MetricsLog) -> EpochResult {
+    val t0: i64 = clock_now_ms();
+    m.set_training(true);
+    val order: Vec<i64> = shuffled_order(ds.n, cfg.seed, epoch);
+    var n: i64 = ds.n;
+    if cfg.max_samples > 0 && cfg.max_samples < n {
+        n = cfg.max_samples;
+    }
+    var grads: Vec<f64> = Vec::filled(m.param_count(), 0.0);
+    var loss_sum: f64 = 0.0;
+    var correct: i64 = 0;
+    var seen: i64 = 0;
+    var steps: i64 = 0;
+    var win_loss: f64 = 0.0;
+    var win_n: i64 = 0;
+    var lr: f64 = cfg.lr;
+    var s: i64 = 0;
+    while s < n {
+        var cnt: i64 = cfg.batch_size;
+        if s + cnt > n {
+            cnt = n - s;
+        }
+        lr = train_lr_at(cfg, st.step, st.total_steps, st.steps_per_epoch);
+        var g: i64 = 0;
+        while g < opt.groups.len() && g < st.group_lr.len() {
+            optim_set_lr(opt, g, lr * st.group_lr.get(g));
+            g = g + 1;
+        }
+        val x: Vec<f64> = batch_inputs(ds, &order, s, cnt);
+        val y: Vec<i64> = batch_targets(ds, &order, s, cnt);
+        val loss: f64 = m.loss_and_grad(&x, &y, cnt, &mut grads);
+        if cfg.clip_norm > 0.0 {
+            clip_grad_norm(&mut grads, cfg.clip_norm);
+        }
+        m.apply_step(opt, &grads);
+        loss_sum = loss_sum + loss * (cnt as f64);
+        win_loss = win_loss + loss;
+        win_n = win_n + 1;
+        seen = seen + cnt;
+        steps = steps + 1;
+        st.step = st.step + 1;
+        if cfg.log_every > 0 && st.step % cfg.log_every == 0 {
+            var j: JsonLine = jl_new();
+            jl_str(&mut j, "run", cfg.run);
+            jl_str(&mut j, "kind", "step");
+            jl_int(&mut j, "epoch", epoch);
+            jl_int(&mut j, "step", st.step);
+            jl_num(&mut j, "loss", win_loss / (win_n as f64));
+            jl_num(&mut j, "lr", lr);
+            jl_num(&mut j, "time_s", tr_seconds(st.t0));
+            metrics_write(log, jl_end(&j));
+            win_loss = 0.0;
+            win_n = 0;
+        }
+        s = s + cnt;
+    }
+    var mean: f64 = 0.0;
+    if seen > 0 {
+        mean = loss_sum / (seen as f64);
+    }
+    return EpochResult {
+        epoch: epoch, train_loss: mean, train_accuracy: 0.0, steps: steps, seconds: tr_seconds(t0), lr: lr
+    };
+}
+
+/// What fit did: the last epoch's validation numbers, the best validation
+/// accuracy and its epoch, the time of the whole run.
+pub struct FitResult {
+    pub epochs: i64,
+    pub final_eval: EvalResult,
+    pub best_accuracy: f64,
+    pub best_epoch: i64,
+    pub seconds: f64,
+    pub train_loss: f64,
+}
+
+/// Train for cfg.epochs epochs, evaluating on `val` after each; one JSON
+/// line per epoch (and per log_every steps) to the metrics log.
+pub fn fit<M: Trainable>(m: &mut M, opt: &mut Optimizer, tr: &Dataset, val: &Dataset, cfg: &TrainConfig) -> FitResult {
+    var log: MetricsLog = metrics_open(cfg.metrics_path, cfg.echo);
+    var st: TrainState = train_state(opt, m.param_count(), tr, cfg);
+    var best: f64 = -1.0;
+    var best_epoch: i64 = 0;
+    var last: EvalResult = EvalResult { loss: 0.0, accuracy: 0.0, correct: 0, n: 0, seconds: 0.0 };
+    var tl: f64 = 0.0;
+    var e: i64 = 1;
+    while e <= cfg.epochs {
+        val er: EpochResult = train_epoch(m, opt, tr, cfg, &mut st, e, &mut log);
+        last = evaluate(m, val, cfg.eval_batch);
+        tl = er.train_loss;
+        if last.accuracy > best {
+            best = last.accuracy;
+            best_epoch = e;
+        }
+        var j: JsonLine = jl_new();
+        jl_str(&mut j, "run", cfg.run);
+        jl_str(&mut j, "kind", "epoch");
+        jl_int(&mut j, "epoch", e);
+        jl_int(&mut j, "step", st.step);
+        jl_num(&mut j, "train_loss", er.train_loss);
+        jl_num(&mut j, "val_loss", last.loss);
+        jl_num(&mut j, "val_accuracy", last.accuracy);
+        jl_int(&mut j, "val_correct", last.correct);
+        jl_int(&mut j, "val_n", last.n);
+        jl_num(&mut j, "lr", er.lr);
+        jl_num(&mut j, "epoch_s", er.seconds);
+        jl_num(&mut j, "eval_s", last.seconds);
+        jl_num(&mut j, "time_s", tr_seconds(st.t0));
+        metrics_write(&mut log, jl_end(&j));
+        e = e + 1;
+    }
+    return FitResult {
+        epochs: cfg.epochs, final_eval: last, best_accuracy: best, best_epoch: best_epoch, seconds: tr_seconds(st.t0), train_loss: tl
+    };
+}
+
+// ─── Curves ─────────────────────────────────────────────────────────────
+
+/// The number after `"key": ` in a JSON line, or NaN when it is missing.
+pub fn jsonl_num(line: str, key: str) -> f64 {
+    val pat: str = "\"" + key + "\": ";
+    val p: i64 = str_find(line, pat);
+    if p < 0 {
+        return 0.0 / 0.0;
+    }
+    var a: i64 = p + str_len(pat);
+    var b: i64 = a;
+    while b < str_len(line) {
+        val c: i64 = str_byte_at(line, b);
+        if c == 44 || c == 125 || c == 32 {
+            break;
+        }
+        b = b + 1;
+    }
+    val t: str = str_slice(line, a, b);
+    if str_equal(t, "null") {
+        return 0.0 / 0.0;
+    }
+    return str_parse_float(t);
+}
+
+/// The text after `"key": "` up to the next quote, "" when missing.
+pub fn jsonl_str(line: str, key: str) -> str {
+    val pat: str = "\"" + key + "\": \"";
+    val p: i64 = str_find(line, pat);
+    if p < 0 {
+        return "";
+    }
+    val a: i64 = p + str_len(pat);
+    var b: i64 = a;
+    while b < str_len(line) && str_byte_at(line, b) != 34 {
+        b = b + 1;
+    }
+    return str_slice(line, a, b);
+}
+
+fn sv_num(x: f64) -> str {
+    return int_to_str(math_floor(x + 0.5) as i64);
+}
+
+fn sv_label(x: f64) -> str {
+    // three significant digits are enough for an axis
+    val a: f64 = math_fabs(x);
+    if a >= 100.0 {
+        return int_to_str(math_floor(x + 0.5) as i64);
+    }
+    if a >= 1.0 {
+        return float_to_str(math_floor(x * 100.0 + 0.5) / 100.0);
+    }
+    return float_to_str(math_floor(x * 10000.0 + 0.5) / 10000.0);
+}
+
+// One panel: a polyline of (xs, ys) in the box (x0, y0, w, h).
+fn sv_panel(xs: &Vec<f64>, ys: &Vec<f64>, x0: f64, y0: f64, w: f64, h: f64, title: str, color: str) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("<rect x=\"" + sv_num(x0) + "\" y=\"" + sv_num(y0) + "\" width=\"" + sv_num(w) + "\" height=\"" + sv_num(h) + "\" fill=\"none\" stroke=\"#888\"/>\n");
+    sb.append_str("<text x=\"" + sv_num(x0 + w / 2.0) + "\" y=\"" + sv_num(y0 - 8.0) + "\" text-anchor=\"middle\" font-size=\"13\">" + title + "</text>\n");
+    val n: i64 = xs.len();
+    if n == 0 {
+        return sb.to_str();
+    }
+    var xmin: f64 = xs.get(0);
+    var xmax: f64 = xs.get(0);
+    var ymin: f64 = ys.get(0);
+    var ymax: f64 = ys.get(0);
+    var i: i64 = 0;
+    while i < n {
+        if xs.get(i) < xmin { xmin = xs.get(i); }
+        if xs.get(i) > xmax { xmax = xs.get(i); }
+        if ys.get(i) < ymin { ymin = ys.get(i); }
+        if ys.get(i) > ymax { ymax = ys.get(i); }
+        i = i + 1;
+    }
+    if xmax == xmin {
+        xmax = xmin + 1.0;
+    }
+    if ymax == ymin {
+        ymax = ymin + 1.0;
+    }
+    sb.append_str("<text x=\"" + sv_num(x0 - 4.0) + "\" y=\"" + sv_num(y0 + 10.0) + "\" text-anchor=\"end\" font-size=\"11\">" + sv_label(ymax) + "</text>\n");
+    sb.append_str("<text x=\"" + sv_num(x0 - 4.0) + "\" y=\"" + sv_num(y0 + h) + "\" text-anchor=\"end\" font-size=\"11\">" + sv_label(ymin) + "</text>\n");
+    sb.append_str("<text x=\"" + sv_num(x0) + "\" y=\"" + sv_num(y0 + h + 14.0) + "\" font-size=\"11\">" + sv_label(xmin) + "</text>\n");
+    sb.append_str("<text x=\"" + sv_num(x0 + w) + "\" y=\"" + sv_num(y0 + h + 14.0) + "\" text-anchor=\"end\" font-size=\"11\">" + sv_label(xmax) + "</text>\n");
+    sb.append_str("<polyline fill=\"none\" stroke=\"" + color + "\" stroke-width=\"1.5\" points=\"");
+    i = 0;
+    while i < n {
+        val px: f64 = x0 + (xs.get(i) - xmin) / (xmax - xmin) * w;
+        val py: f64 = y0 + h - (ys.get(i) - ymin) / (ymax - ymin) * h;
+        if i > 0 {
+            sb.append_str(" ");
+        }
+        sb.append_str(sv_num(px) + "," + sv_num(py));
+        i = i + 1;
+    }
+    sb.append_str("\"/>\n");
+    return sb.to_str();
+}
+
+/// An SVG of a metrics log's curves: the step loss against the step, the
+/// validation loss and the validation accuracy against the epoch.
+pub fn train_curves_svg(lines: &Vec<str>, title: str) -> str {
+    var sx: Vec<f64> = Vec::new();
+    var sy: Vec<f64> = Vec::new();
+    var ex: Vec<f64> = Vec::new();
+    var el: Vec<f64> = Vec::new();
+    var ea: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < lines.len() {
+        val l: str = lines.get(i);
+        val k: str = jsonl_str(l, "kind");
+        if str_equal(k, "step") {
+            sx.push(jsonl_num(l, "step"));
+            sy.push(jsonl_num(l, "loss"));
+        } else if str_equal(k, "epoch") {
+            ex.push(jsonl_num(l, "epoch"));
+            el.push(jsonl_num(l, "val_loss"));
+            ea.push(jsonl_num(l, "val_accuracy") * 100.0);
+        }
+        i = i + 1;
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"900\" height=\"300\" font-family=\"sans-serif\">\n");
+    sb.append_str("<rect width=\"900\" height=\"300\" fill=\"white\"/>\n");
+    sb.append_str("<text x=\"450\" y=\"18\" text-anchor=\"middle\" font-size=\"15\">" + title + "</text>\n");
+    sb.append_str(sv_panel(&sx, &sy, 50.0, 50.0, 240.0, 200.0, "training loss / step", "#1f77b4"));
+    sb.append_str(sv_panel(&ex, &el, 350.0, 50.0, 240.0, 200.0, "validation loss / epoch", "#d62728"));
+    sb.append_str(sv_panel(&ex, &ea, 650.0, 50.0, 240.0, 200.0, "validation accuracy % / epoch", "#2ca02c"));
+    sb.append_str("</svg>\n");
+    return sb.to_str();
+}
+
+/// Read a metrics file and write its curves to `svg_path`.
+pub fn train_curves_file(metrics_path: str, svg_path: str, title: str) -> bool {
+    val lines: Vec<str> = fs_read_lines(metrics_path);
+    return fs_write_text(svg_path, train_curves_svg(&lines, title));
+}

@@ -159,13 +159,61 @@ impl Memory {
     }
 
     pub fn alloc(&mut self, size: u64) -> u64 {
+        // Blocks start 16-aligned, as a compiled allocator's do: the runtime
+        // layer tells a headered string by its data being 8-aligned, and a
+        // tightly packed block lands anywhere.
+        self.next_alloc = (self.next_alloc + 15) & !15;
         let addr = self.next_alloc;
         if size > 0 { self.add_block(addr); }
         self.next_alloc += size;
         if self.next_alloc as usize > self.data.len() {
-            self.data.resize(self.next_alloc as usize + 1024, 0);
+            // Geometric growth: an exact-fit resize copies the whole memory
+            // on nearly every allocation once a program churns (quadratic).
+            let need = self.next_alloc as usize;
+            let grown = (self.data.len() * 2).max(need + 1024);
+            self.data.resize(grown, 0);
         }
         addr
+    }
+
+    /// A block whose start is `align`-aligned. A headered string needs its
+    /// data 8-aligned 16 bytes in, so the block itself starts 8-aligned and
+    /// `p_free(data - 16)` finds it in the blocks table.
+    pub fn alloc_aligned(&mut self, size: u64, align: u64) -> u64 {
+        self.next_alloc = (self.next_alloc + align - 1) & !(align - 1);
+        self.alloc(size)
+    }
+
+    /// Copy `n` bytes inside the memory, as memcpy does where both ends
+    /// live. The runtime layer's copy loops run byte by byte when they are
+    /// interpreted; the native backends replace them with memcpy, and the
+    /// interpreter does the same here.
+    pub fn mem_copy(&mut self, dst: u64, src: u64, n: u64) {
+        if n == 0 { return; }
+        let end = (dst.max(src)) + n;
+        if end as usize > self.data.len() {
+            let grown = (self.data.len() * 2).max(end as usize + 1024);
+            self.data.resize(grown, 0);
+        }
+        self.data.copy_within(src as usize..(src + n) as usize, dst as usize);
+    }
+
+    /// Materialize a string into flat memory as a counted, headered string:
+    /// [P_STR_RC + 1][len] in front of the bytes, the data 8-aligned and the
+    /// block starting 16 bytes before it, as core's own string constructors
+    /// lay one out. The runtime layer (Str_dup/Str_drop/p_str_hdr_len) can
+    /// then count, share and free it exactly as in compiled code; the count
+    /// starts at 1, the owner being the value handed out here.
+    pub fn materialize_str(&mut self, text: &str) -> u64 {
+        const P_STR_RC: u64 = 0x4649444500000000;
+        let len = text.len() as u64;
+        let base = self.alloc_aligned(16 + len + 1, 8);
+        let data = base + 16;
+        self.store_i64(base, (P_STR_RC + 1) as i64);
+        self.store_i64(base + 8, len as i64);
+        self.store(data, text.as_bytes());
+        self.store(data + len, &[0]);
+        data
     }
 
     /// Memory is never reused, but a bad free fails as it does natively.
@@ -186,7 +234,8 @@ impl Memory {
         let start = addr as usize;
         let end = start + bytes.len();
         if end > self.data.len() {
-            self.data.resize(end + 1024, 0);
+            let grown = (self.data.len() * 2).max(end + 1024);
+            self.data.resize(grown, 0);
         }
         self.data[start..end].copy_from_slice(bytes);
     }
@@ -621,9 +670,8 @@ impl Interpreter {
                 Value::Ptr(v) => { self.memory.store_i64(addr, *v as i64); }
                 Value::Str(s) => {
                     // Allocate string in memory, store pointer
-                    let str_addr = self.memory.alloc(s.len() as u64 + 1);
-                    self.memory.store(str_addr, s.as_bytes());
-                    self.memory.store(str_addr + s.len() as u64, &[0]);
+                    let s_text = s.clone();
+                    let str_addr = self.memory.materialize_str(&s_text);
                     self.opaque_values.insert(str_addr, init_val.clone());
                     self.memory.store_i64(addr, str_addr as i64);
                 }
@@ -1211,9 +1259,8 @@ impl Interpreter {
                 let is_i64_or_ptr = matches!(param_ty, IrType::I64 | IrType::U64)
                     || matches!(param_ty, IrType::Ptr(_));
                 if is_i64_or_ptr {
-                    let str_addr = self.memory.alloc(s.len() as u64 + 1);
-                    self.memory.store(str_addr, s.as_bytes());
-                    self.memory.store(str_addr + s.len() as u64, &[0]);
+                    let s_text = s.clone();
+                    let str_addr = self.memory.materialize_str(&s_text);
                     // Store in opaque_values side-table so Load/Print handlers
                     // can recover the original string (handles non-printable chars)
                     self.opaque_values.insert(str_addr, Value::Str(s.clone()));
@@ -1521,9 +1568,8 @@ impl Interpreter {
                     Some(Value::Int(i)) => *i as u64,
                     Some(Value::Str(s)) => {
                         // Phase 10B: materialize string to memory on demand
-                        let str_addr = self.memory.alloc(s.len() as u64 + 1);
-                        self.memory.store(str_addr, s.as_bytes());
-                        self.memory.store(str_addr + s.len() as u64, &[0]);
+                        let s_text = s.clone();
+                        let str_addr = self.memory.materialize_str(&s_text);
                         str_addr
                     }
                     _ => 0,
@@ -1663,9 +1709,8 @@ impl Interpreter {
                             Value::Bool(b) => self.memory.store_bool(addr, *b),
                             Value::Ptr(p) => self.memory.store_i64(addr, *p as i64),
                             Value::Str(s) => {
-                                let str_addr = self.memory.alloc(s.len() as u64 + 1);
-                                self.memory.store(str_addr, s.as_bytes());
-                                self.memory.store(str_addr + s.len() as u64, &[0]);
+                                let s_text = s.clone();
+                                let str_addr = self.memory.materialize_str(&s_text);
                                 self.memory.store_i64(addr, str_addr as i64);
                             }
                             // Tensor, Json, Dyn, Vec, Map are already in side-table via opaque_values.insert above
@@ -1725,9 +1770,8 @@ impl Interpreter {
                     }
                     Some(Value::Str(s)) => {
                         // Store in byte memory as pointer (for closure env compat)
-                        let str_addr = self.memory.alloc(s.len() as u64 + 1);
-                        self.memory.store(str_addr, s.as_bytes());
-                        self.memory.store(str_addr + s.len() as u64, &[0]);
+                        let s_text = s.clone();
+                        let str_addr = self.memory.materialize_str(&s_text);
                         self.memory.store_i64(addr, str_addr as i64);
                         // Also store in opaque side-table (for String type load)
                         if let Some(v) = values.get(value) {
@@ -2743,6 +2787,15 @@ impl Interpreter {
                     BinOp::LtEq => Value::Bool((*a as i64) <= *b),
                     BinOp::Gt => Value::Bool((*a as i64) > *b),
                     BinOp::GtEq => Value::Bool((*a as i64) >= *b),
+                    // The runtime layer treats pointers as words (an
+                    // alignment check `s & 7`, a mask off a header): bitwise
+                    // operations on one are the operation on its address,
+                    // and what comes out is a word, not a pointer.
+                    BinOp::BitAnd => Value::Int(*a as i64 & *b),
+                    BinOp::BitOr => Value::Int(*a as i64 | *b),
+                    BinOp::BitXor => Value::Int(*a as i64 ^ *b),
+                    BinOp::Shl => Value::Int((*a as i64).wrapping_shl(*b as u32)),
+                    BinOp::Shr => Value::Int((*a as i64).wrapping_shr(*b as u32)),
                     _ => Value::Void,
                 }
             }
@@ -2755,6 +2808,11 @@ impl Interpreter {
                     BinOp::LtEq => Value::Bool(*a <= *b as i64),
                     BinOp::Gt => Value::Bool(*a > *b as i64),
                     BinOp::GtEq => Value::Bool(*a >= *b as i64),
+                    BinOp::BitAnd => Value::Int(*a & *b as i64),
+                    BinOp::BitOr => Value::Int(*a | *b as i64),
+                    BinOp::BitXor => Value::Int(*a ^ *b as i64),
+                    BinOp::Shl => Value::Int(a.wrapping_shl(*b as u32)),
+                    BinOp::Shr => Value::Int(a.wrapping_shr(*b as u32)),
                     _ => Value::Void,
                 }
             }
@@ -2763,10 +2821,14 @@ impl Interpreter {
                 match op {
                     BinOp::Eq => Value::Bool(a == b),
                     BinOp::Neq => Value::Bool(a != b),
+                    BinOp::Sub => Value::Int(*a as i64 - *b as i64),
                     BinOp::Lt => Value::Bool(a < b),
                     BinOp::LtEq => Value::Bool(a <= b),
                     BinOp::Gt => Value::Bool(a > b),
                     BinOp::GtEq => Value::Bool(a >= b),
+                    BinOp::BitAnd => Value::Int(*a as i64 & *b as i64),
+                    BinOp::BitOr => Value::Int(*a as i64 | *b as i64),
+                    BinOp::BitXor => Value::Int(*a as i64 ^ *b as i64),
                     _ => Value::Void,
                 }
             }
@@ -2817,10 +2879,8 @@ impl Interpreter {
     fn coerce_str_to_int(&mut self, v: &Value) -> Value {
         match v {
             Value::Str(s) => {
-                let str_addr = self.memory.alloc(s.len() as u64 + 1);
-                self.memory.store(str_addr, s.as_bytes());
-                self.memory.store(str_addr + s.len() as u64, &[0]);
-                Value::Int(str_addr as i64)
+                let data = self.memory.materialize_str(s);
+                Value::Int(data as i64)
             }
             other => other.clone(),
         }
@@ -2841,6 +2901,9 @@ impl Interpreter {
     fn is_runtime_func(&self, name: &str) -> bool {
         self.module.extern_functions.contains_key(name)
             || name == "print"
+            || name == "p_mem_copy"
+            || name == "p_str_copy_n"
+            || name == "p_mem_resident"
             || name.starts_with("p_vec_")
             || name.starts_with("p_map_")
             || name.starts_with("p_string_")
@@ -2896,6 +2959,34 @@ impl Interpreter {
             }
         }
         match name {
+            "p_mem_resident" => {
+                // What the process holds: in the interpreter, the bytes its
+                // flat memory has grown to.
+                ExecOutcome::Value(Value::Int(self.memory.allocated_bytes() as i64))
+            }
+            "p_mem_copy" | "p_str_copy_n" => {
+                // core's bodies copy byte by byte for the interpreter's
+                // benefit; natively the same copy is one memory move, as the
+                // C and native backends already replace it with memcpy.
+                let word = |v: Option<&Value>| -> i64 {
+                    match v {
+                        Some(Value::Int(n)) => *n,
+                        Some(Value::Ptr(a)) => *a as i64,
+                        _ => 0,
+                    }
+                };
+                // Interpreted core calls carry a leading zero word before
+                // the declared parameters (nargs is 4 here), so the copy's
+                // arguments are the last three.
+                let k = args.len();
+                let dst = word(args.get(k.wrapping_sub(3)));
+                let src = word(args.get(k.wrapping_sub(2)));
+                let n = word(args.get(k.wrapping_sub(1)));
+                if n > 0 && k >= 3 {
+                    self.memory.mem_copy(dst as u64, src as u64, n as u64);
+                }
+                ExecOutcome::Value(Value::Void)
+            }
             "p_print_int" => {
                 if let Some(Value::Int(i)) = args.first() {
                     print!("{}", i);
@@ -3487,9 +3578,8 @@ impl Interpreter {
                             for k in m.borrow().keys() {
                                 if let Some(ref push_fn) = vec_push_fn {
                                     // Store the string as a null-terminated string in memory
-                                    let str_addr = self.memory.alloc(k.len() as u64 + 1);
-                                    self.memory.store(str_addr, k.as_bytes());
-                                    self.memory.store(str_addr + k.len() as u64, &[0]);
+                                    let k_text = k.clone();
+                                    let str_addr = self.memory.materialize_str(&k_text);
                                     let push_args = vec![Value::Int(0), Value::Int(vec_ptr as i64), Value::Int(str_addr as i64)];
                                     let _ = self.run_function(push_fn, &push_args);
                                 }
@@ -3633,9 +3723,7 @@ impl Interpreter {
                         if vec_ptr != 0 {
                             if let Some(ref push_fn) = vec_push_fn {
                                 for part in s.split(delim.as_str()) {
-                                    let str_addr = self.memory.alloc(part.len() as u64 + 1);
-                                    self.memory.store(str_addr, part.as_bytes());
-                                    self.memory.store(str_addr + part.len() as u64, &[0]);
+                                    let str_addr = self.memory.materialize_str(part);
                                     let _ = self.run_function(push_fn, &[Value::Int(0), Value::Int(vec_ptr), Value::Int(str_addr as i64)]);
                                 }
                             }
@@ -6052,10 +6140,18 @@ impl Interpreter {
             }
             "p_atomic_load" => {
                 // p_atomic_load(addr: i64) -> i64
+                // EV6: addresses below the shared-memory base are flat memory
+                // (str/Vec/HashMap owner counts take atomic increments there);
+                // one task runs at a time, so a plain access is atomic.
                 let addr = match args.first() {
                     Some(Value::Int(n)) => *n,
                     _ => 0,
                 };
+                if addr < 0x10000000 {
+                    let bytes = self.memory.load(addr as u64, 8);
+                    let val = i64::from_le_bytes(bytes.try_into().unwrap_or([0u8; 8]));
+                    return ExecOutcome::Value(Value::Int(val));
+                }
                 let val = self
                     .shared_memory
                     .lock()
@@ -6075,6 +6171,10 @@ impl Interpreter {
                     Some(Value::Int(n)) => *n,
                     _ => 0,
                 };
+                if addr < 0x10000000 {
+                    self.memory.store(addr as u64, &val.to_le_bytes());
+                    return ExecOutcome::Continue;
+                }
                 self.shared_memory.lock().unwrap().insert(addr, val);
                 ExecOutcome::Continue
             }
@@ -6092,6 +6192,15 @@ impl Interpreter {
                     Some(Value::Int(n)) => *n,
                     _ => 0,
                 };
+                if addr < 0x10000000 {
+                    let bytes = self.memory.load(addr as u64, 8);
+                    let current = i64::from_le_bytes(bytes.try_into().unwrap_or([0u8; 8]));
+                    if current == expected {
+                        self.memory.store(addr as u64, &new.to_le_bytes());
+                        return ExecOutcome::Value(Value::Bool(true));
+                    }
+                    return ExecOutcome::Value(Value::Bool(false));
+                }
                 let mut shared = self.shared_memory.lock().unwrap();
                 let current = shared.get(&addr).copied().unwrap_or(0);
                 if current == expected {
@@ -6111,6 +6220,12 @@ impl Interpreter {
                     Some(Value::Int(n)) => *n,
                     _ => 0,
                 };
+                if addr < 0x10000000 {
+                    let bytes = self.memory.load(addr as u64, 8);
+                    let old = i64::from_le_bytes(bytes.try_into().unwrap_or([0u8; 8]));
+                    self.memory.store(addr as u64, &(old + val).to_le_bytes());
+                    return ExecOutcome::Value(Value::Int(old));
+                }
                 let mut shared = self.shared_memory.lock().unwrap();
                 let old = shared.get(&addr).copied().unwrap_or(0);
                 shared.insert(addr, old + val);
@@ -6126,6 +6241,12 @@ impl Interpreter {
                     Some(Value::Int(n)) => *n,
                     _ => 0,
                 };
+                if addr < 0x10000000 {
+                    let bytes = self.memory.load(addr as u64, 8);
+                    let old = i64::from_le_bytes(bytes.try_into().unwrap_or([0u8; 8]));
+                    self.memory.store(addr as u64, &(old - val).to_le_bytes());
+                    return ExecOutcome::Value(Value::Int(old));
+                }
                 let mut shared = self.shared_memory.lock().unwrap();
                 let old = shared.get(&addr).copied().unwrap_or(0);
                 shared.insert(addr, old - val);

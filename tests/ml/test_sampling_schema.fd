@@ -1,0 +1,200 @@
+// AI39: JSON-schema guided generation (tests/ml/oracle/sampling_schema.json).
+// The compiled schema accepts exactly the documents json.loads and the
+// schema's rules accept, and every guided generation (random logits from a
+// seeded stream, the tokens the schema does not allow masked at each step)
+// is a document json.fd parses and the schema's rules accept. 5
+// generations here (the interpreter is slow); FID_ML_SCHEMA_N=1000 for
+// more: tests/ml/sampling_schema_1000.sh.
+use ml_oracle;
+use json;
+use sampling;
+use nn_init;
+
+fn vocab() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    var c: i64 = 32;
+    while c <= 126 {
+        v.push(char_to_str(c));
+        c = c + 1;
+    }
+    v.push("{\"");
+    v.push("\":");
+    v.push(",\"");
+    v.push("true");
+    v.push("false");
+    v.push("null");
+    v.push("\"red\"");
+    v.push("\"green\"");
+    v.push("\"blue\"");
+    v.push("[]");
+    v.push("[1");
+    v.push(",2");
+    v.push("12");
+    v.push("name");
+    v.push("count");
+    v.push("\":{\"v\":1");
+    v.push("}}");
+    v.push("ab");
+    v.push("xyz");
+    v.push("");
+    return v;
+}
+
+fn is_int_text(t: str, max_digits: i64) -> bool {
+    var i: i64 = 0;
+    val n: i64 = str_len(t);
+    if n > 0 && str_byte_at(t, 0) == 45 {
+        i = 1;
+    }
+    if n - i < 1 || n - i > max_digits {
+        return false;
+    }
+    if n - i > 1 && str_byte_at(t, i) == 48 {
+        return false;
+    }
+    while i < n {
+        val c: i64 = str_byte_at(t, i);
+        if c < 48 || c > 57 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// The schema's rules, checked on the parsed document (independently of the
+// grammar): keys in order, types, bounds, the enum, the constant.
+fn valid(text: str) -> bool {
+    val d: JsonDoc = json_index(text);
+    if !d.ok {
+        return false;
+    }
+    val root: i64 = jd_root(&d);
+    if jd_kind(&d, root) != JSON_OBJECT || jd_len(&d, root) != 6 {
+        return false;
+    }
+    if !str_equal(jd_key(&d, root, 0), "name") || !str_equal(jd_key(&d, root, 1), "count") || !str_equal(jd_key(&d, root, 2), "ok") {
+        return false;
+    }
+    if !str_equal(jd_key(&d, root, 3), "color") || !str_equal(jd_key(&d, root, 4), "tags") || !str_equal(jd_key(&d, root, 5), "meta") {
+        return false;
+    }
+    val name: i64 = jd_member(&d, root, 0);
+    if jd_kind(&d, name) != JSON_STRING || str_len(jd_str(&d, name)) > 6 {
+        return false;
+    }
+    // characters 32..126 but '"' and '': the raw text has no escape
+    val raw: str = jd_raw(&d, name);
+    var q: i64 = 1;
+    while q < str_len(raw) - 1 {
+        val ch: i64 = str_byte_at(raw, q);
+        if ch < 32 || ch > 126 || ch == 92 {
+            return false;
+        }
+        q = q + 1;
+    }
+    val count: i64 = jd_member(&d, root, 1);
+    if jd_kind(&d, count) != JSON_NUMBER || !is_int_text(jd_raw(&d, count), 4) {
+        return false;
+    }
+    val ok: i64 = jd_kind(&d, jd_member(&d, root, 2));
+    if ok != JSON_TRUE && ok != JSON_FALSE {
+        return false;
+    }
+    val color: str = jd_raw(&d, jd_member(&d, root, 3));
+    if !str_equal(color, "\"red\"") && !str_equal(color, "\"green\"") && !str_equal(color, "\"blue\"") {
+        return false;
+    }
+    val tags: i64 = jd_member(&d, root, 4);
+    if jd_kind(&d, tags) != JSON_ARRAY || jd_len(&d, tags) > 3 {
+        return false;
+    }
+    val items: Vec<i64> = jd_children(&d, tags);
+    var i: i64 = 0;
+    while i < items.len() {
+        if jd_kind(&d, items.get(i)) != JSON_NUMBER || !is_int_text(jd_raw(&d, items.get(i)), 2) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return str_equal(jd_raw(&d, jd_member(&d, root, 5)), "{\"v\":1,\"n\":null}");
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("sampling_schema");
+    val d: JsonDoc = mlo_open(&mut r, "sampling_schema");
+    val root: i64 = jd_root(&d);
+    val g: SchemaGrammar = schema_compile(mlo_str_of(&d, jd_get(&d, root, "schema")));
+    mlo_check_str(&mut r, "schema/compiled", g.err, "");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val doc: str = mlo_str_of(&d, jd_get(&d, c, "doc"));
+        var s: SchemaState = schema_start(&g);
+        var acc: i64 = 0;
+        if schema_feed_text(&g, &mut s, doc) && schema_can_end(&g, &s) {
+            acc = 1;
+        }
+        mlo_check_int(&mut r, mlo_id(&d, c) + "/grammar", acc, mlo_int_of(&d, jd_get(&d, c, "want")));
+        var v: i64 = 0;
+        if valid(doc) {
+            v = 1;
+        }
+        mlo_check_int(&mut r, mlo_id(&d, c) + "/rules", v, mlo_int_of(&d, jd_get(&d, c, "want")));
+        i = i + 1;
+    }
+    var n: i64 = mlo_int_of(&d, jd_get(&d, root, "generations"));
+    match env_var("FID_ML_SCHEMA_N") {
+        Option::Some(e) => {
+            n = str_parse_int(e);
+        }
+        Option::None => {
+        }
+    }
+    val voc: Vec<str> = vocab();
+    var total_tokens: i64 = 0;
+    var gi: i64 = 0;
+    while gi < n {
+        var st: SeededStream = stream_new(39, gi);
+        var s: SchemaState = schema_start(&g);
+        var text: str = "";
+        var steps: i64 = 0;
+        var ended: bool = false;
+        while !ended && steps < 400 {
+            val allowed: Vec<bool> = schema_allowed(&g, &s, &voc);
+            var logits: Vec<f64> = Vec::new();
+            var k: i64 = 0;
+            while k < voc.len() {
+                logits.push(stream_next_normal(&mut st));
+                k = k + 1;
+            }
+            val p: Vec<f64> = sampling_softmax(&schema_mask_logits(&logits, &allowed));
+            val t: i64 = sampling_draw(&p, stream_next_uniform(&mut st));
+            if t < 0 {
+                ended = true;
+            } else if str_len(voc.get(t)) == 0 {
+                ended = true;
+            } else {
+                if !schema_feed_text(&g, &mut s, voc.get(t)) {
+                    println("guided token not accepted: " + voc.get(t));
+                    ended = true;
+                }
+                text = text + voc.get(t);
+                total_tokens = total_tokens + 1;
+            }
+            steps = steps + 1;
+        }
+        if gi < 3 {
+            println(text);
+        }
+        if valid(text) {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, "generation/" + int_to_str(gi), text, "a document of the schema");
+        }
+        gi = gi + 1;
+    }
+    println(int_to_str(n) + " generations, " + int_to_str(total_tokens) + " tokens");
+    return mlo_finish(&r);
+}

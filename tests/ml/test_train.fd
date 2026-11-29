@@ -1,0 +1,289 @@
+// stdlib/train.fd and stdlib/idx.fd (aiml-roadmap AI86) against
+// tests/ml/oracle/gen_train.py: IDX files of every element type read
+// exactly and broken ones refused; softmax cross-entropy (mean and sum) and
+// its gradient against torch.autograd (float64); the count of correct rows
+// against torch.argmax; the learning-rate schedules and the epoch shuffle
+// against Python replicas. Then fit trains a softmax regression on a
+// separable toy set to accuracy 1 and writes one JSON line per step logged
+// and per epoch, each of which json.fd parses.
+use ml_oracle;
+use json;
+use fs;
+use idx;
+use train;
+use optim;
+
+fn check_idx(r: &mut MlReport, d: &JsonDoc, c: i64, id: str) {
+    val a: IdxArray = idx_load(mlo_str_of(d, mlo_field(d, c, "file")));
+    val rn: i64 = mlo_field(d, c, "refused");
+    if rn >= 0 {
+        val why: str = jd_str(d, rn);
+        if a.ok {
+            mlo_bad(r, id, "accepted", why);
+        } else if str_contains(a.err, why) {
+            mlo_ok(r);
+        } else {
+            mlo_bad(r, id, a.err, why);
+        }
+        return;
+    }
+    if !a.ok {
+        mlo_bad(r, id, a.err, "ok");
+        return;
+    }
+    mlo_check_int(r, id + "/dtype", a.dtype, mlo_int_of(d, mlo_field(d, c, "dtype")));
+    mlo_check_ints(r, id + "/shape", a.shape, mlo_int_list(d, mlo_field(d, c, "shape")));
+    val want: Vec<i64> = mlo_bits_list(d, mlo_field(d, c, "data"));
+    mlo_check_int(r, id + "/count", a.data.len(), want.len());
+    var i: i64 = 0;
+    while i < want.len() && i < a.data.len() {
+        mlo_check_bits(r, id + "[" + int_to_str(i) + "]", a.data.get(i), want.get(i), &mlo_tol_exact());
+        i = i + 1;
+    }
+}
+
+fn check_ce(r: &mut MlReport, d: &JsonDoc, c: i64, id: str) {
+    val t: MlTol = mlo_tol(d, c);
+    val n: i64 = mlo_int_of(d, mlo_field(d, c, "n"));
+    val lb: Vec<i64> = mlo_bits_list(d, mlo_field(d, c, "logits"));
+    var x: Vec<f64> = Vec::filled(lb.len(), 0.0);
+    var i: i64 = 0;
+    while i < lb.len() {
+        x.set(i, p_f64_from_bits(lb.get(i)));
+        i = i + 1;
+    }
+    val y: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "targets"));
+    var g: Vec<f64> = Vec::filled(n * 10, 0.0);
+    val loss: f64 = softmax_ce_grad(&x, &y, n, 10, &mut g);
+    mlo_check_bits(r, id + "/loss", loss, mlo_bits_of(d, mlo_field(d, c, "loss")), &t);
+    mlo_check_bits(r, id + "/sum", cross_entropy_sum(&x, &y, n, 10), mlo_bits_of(d, mlo_field(d, c, "sum")), &t);
+    val gw: Vec<i64> = mlo_bits_list(d, mlo_field(d, c, "grad"));
+    i = 0;
+    while i < gw.len() {
+        mlo_check_bits(r, id + "/grad[" + int_to_str(i) + "]", g.get(i), gw.get(i), &t);
+        i = i + 1;
+    }
+    mlo_check_int(r, id + "/correct", count_correct(&x, &y, n, 10), mlo_int_of(d, mlo_field(d, c, "correct")));
+}
+
+fn check_lr(r: &mut MlReport, d: &JsonDoc, c: i64, id: str) {
+    var cfg: TrainConfig = train_config(4, 10, 0.1);
+    if str_equal(id, "lr/cosine") {
+        cfg.schedule = TRAIN_LR_COSINE;
+    } else if str_equal(id, "lr/warmup_cosine") {
+        cfg.schedule = TRAIN_LR_WARMUP_COSINE;
+        cfg.warmup_steps = 4;
+        cfg.min_lr_frac = 0.1;
+    } else {
+        cfg.schedule = TRAIN_LR_STEP;
+        cfg.step_epochs = 2;
+        cfg.step_gamma = 0.5;
+    }
+    val t: MlTol = mlo_tol(d, c);
+    val w: Vec<i64> = mlo_bits_list(d, mlo_field(d, c, "lr"));
+    var s: i64 = 0;
+    while s < w.len() {
+        mlo_check_bits(r, id + "[" + int_to_str(s) + "]", train_lr_at(&cfg, s, 20, 5), w.get(s), &t);
+        s = s + 1;
+    }
+}
+
+// Softmax regression: logits = x W + b, W [dim x classes].
+struct Softmax {
+    p: Vec<f64>,
+    dim: i64,
+    k: i64,
+}
+
+fn sm_logits(m: &Softmax, x: &Vec<f64>, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(n * m.k, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        var c: i64 = 0;
+        while c < m.k {
+            var s: f64 = m.p.get(m.dim * m.k + c);
+            var i: i64 = 0;
+            while i < m.dim {
+                s = s + x.get(b * m.dim + i) * m.p.get(i * m.k + c);
+                i = i + 1;
+            }
+            out.set(b * m.k + c, s);
+            c = c + 1;
+        }
+        b = b + 1;
+    }
+    return out;
+}
+
+impl Trainable for Softmax {
+    fn param_count(self: &Softmax) -> i64 {
+        return self.p.len();
+    }
+
+    fn loss_and_grad(self: &mut Softmax, x: &Vec<f64>, y: &Vec<i64>, n: i64, grads: &mut Vec<f64>) -> f64 {
+        val lg: Vec<f64> = sm_logits(self, x, n);
+        var dl: Vec<f64> = Vec::filled(n * self.k, 0.0);
+        val loss: f64 = softmax_ce_grad(&lg, y, n, self.k, &mut dl);
+        var i: i64 = 0;
+        while i < grads.len() {
+            grads.set(i, 0.0);
+            i = i + 1;
+        }
+        var b: i64 = 0;
+        while b < n {
+            var c: i64 = 0;
+            while c < self.k {
+                val g: f64 = dl.get(b * self.k + c);
+                grads.set(self.dim * self.k + c, grads.get(self.dim * self.k + c) + g);
+                i = 0;
+                while i < self.dim {
+                    grads.set(i * self.k + c, grads.get(i * self.k + c) + g * x.get(b * self.dim + i));
+                    i = i + 1;
+                }
+                c = c + 1;
+            }
+            b = b + 1;
+        }
+        return loss;
+    }
+
+    fn logits(self: &mut Softmax, x: &Vec<f64>, n: i64) -> Vec<f64> {
+        return sm_logits(self, x, n);
+    }
+
+    fn apply_step(self: &mut Softmax, opt: &mut Optimizer, grads: &Vec<f64>) {
+        optim_step(opt, &mut self.p, grads);
+    }
+
+    fn set_training(self: &mut Softmax, training: bool) {
+    }
+}
+
+fn check_fit(r: &mut MlReport) {
+    // three classes around the corners (0,0), (4,0), (0,4)
+    var x: Vec<f64> = Vec::new();
+    var y: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 90 {
+        val c: i64 = i % 3;
+        val jx: f64 = ((i * 7) % 10) as f64 / 10.0 - 0.5;
+        val jy: f64 = ((i * 3) % 10) as f64 / 10.0 - 0.5;
+        var cx: f64 = 0.0;
+        var cy: f64 = 0.0;
+        if c == 1 {
+            cx = 4.0;
+        }
+        if c == 2 {
+            cy = 4.0;
+        }
+        x.push(cx + jx);
+        x.push(cy + jy);
+        y.push(c);
+        i = i + 1;
+    }
+    val ds: Dataset = dataset_new(x, y, 2, 3);
+    mlo_check_int(r, "fit/dataset", ds.n, 90);
+    val half: Dataset = dataset_slice(&ds, 30, 30);
+    mlo_check_int(r, "fit/slice", half.n, 30);
+    mlo_check_int(r, "fit/slice_y", half.y.get(0), 0);
+    var m: Softmax = Softmax { p: Vec::filled(9, 0.0), dim: 2, k: 3 };
+    var cfg: TrainConfig = train_config(5, 10, 0.1);
+    // a scratch file outside the tree (TMPDIR, TEMP, else the current folder)
+    var dir: str = ".";
+    match env_var("TMPDIR") {
+        Option::Some(v) => {
+            dir = v;
+        }
+        Option::None => {
+            match env_var("TEMP") {
+                Option::Some(v) => {
+                    dir = v;
+                }
+                Option::None => {
+                }
+            }
+        }
+    }
+    cfg.metrics_path = fs_join(dir, "fid_test_train_metrics.jsonl");
+    cfg.echo = false;
+    cfg.log_every = 3;
+    cfg.run = "toy";
+    var opt: Optimizer = adam(cfg.lr, 0.9, 0.999, 0.00000001, 0.0);
+    val res: FitResult = fit(&mut m, &mut opt, &ds, &ds, &cfg);
+    mlo_check_int(r, "fit/correct", res.final_eval.correct, 90);
+    mlo_check_int(r, "fit/epochs", res.epochs, 5);
+    // 45 steps: a line every 3 steps and one per epoch
+    val all: Vec<str> = fs_read_lines(cfg.metrics_path);
+    var lines: Vec<str> = Vec::new();
+    i = 0;
+    while i < all.len() {
+        if str_len(all.get(i)) > 0 {
+            lines.push(all.get(i));
+        }
+        i = i + 1;
+    }
+    mlo_check_int(r, "fit/lines", lines.len(), 15 + 5);
+    var parsed: i64 = 0;
+    i = 0;
+    while i < lines.len() {
+        val jd: JsonDoc = json_index(lines.get(i));
+        if jd.ok && str_equal(jsonl_str(lines.get(i), "run"), "toy") {
+            parsed = parsed + 1;
+        }
+        i = i + 1;
+    }
+    mlo_check_int(r, "fit/json", parsed, lines.len());
+    if lines.len() == 20 {
+        mlo_check_str(r, "fit/last_kind", jsonl_str(lines.get(19), "kind"), "epoch");
+        mlo_check_int(r, "fit/last_epoch", jsonl_num(lines.get(19), "epoch") as i64, 5);
+        mlo_check_int(r, "fit/last_val_correct", jsonl_num(lines.get(19), "val_correct") as i64, 90);
+    }
+    val svg: str = train_curves_svg(&lines, "toy");
+    if str_contains(svg, "<polyline") && str_starts_with(svg, "<svg") {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "fit/svg", "no curve", "polyline");
+    }
+    fs_delete(cfg.metrics_path);
+    // JSON numbers
+    mlo_check_str(r, "json/nan", train_json_num(0.0 / 0.0), "null");
+    mlo_check_str(r, "json/inf", train_json_num(1.0 / 0.0), "null");
+    var j: JsonLine = jl_new();
+    jl_str(&mut j, "a\"b", "c\\d\n");
+    jl_int(&mut j, "n", -3);
+    mlo_check_str(r, "json/line", jl_end(&j), "{\"a\\\"b\": \"c\\\\d\\u000a\", \"n\": -3}");
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("train");
+    val d: JsonDoc = mlo_open(&mut r, "train");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        val id: str = mlo_id(&d, cases.get(c));
+        if str_starts_with(id, "idx/") {
+            check_idx(&mut r, &d, cases.get(c), id);
+        } else if str_starts_with(id, "ce/") {
+            check_ce(&mut r, &d, cases.get(c), id);
+        } else if str_starts_with(id, "lr/") {
+            check_lr(&mut r, &d, cases.get(c), id);
+        } else if str_equal(id, "shuffle") {
+            val o: Vec<i64> = shuffled_order(1000, 7, 3);
+            var first: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            var sum: i64 = 0;
+            while i < o.len() {
+                if i < 20 {
+                    first.push(o.get(i));
+                }
+                sum = sum + o.get(i);
+                i = i + 1;
+            }
+            mlo_check_ints(&mut r, "shuffle/first", first, mlo_int_list(&d, mlo_field(&d, cases.get(c), "first")));
+            mlo_check_int(&mut r, "shuffle/sum", sum, mlo_int_of(&d, mlo_field(&d, cases.get(c), "sum")));
+        }
+        c = c + 1;
+    }
+    check_fit(&mut r);
+    return mlo_finish(&r);
+}

@@ -1,0 +1,308 @@
+// Fides regularisation (AI75)
+//
+//   Dropout          train mode: each element is kept with probability
+//                    1 - p and scaled by 1 / (1 - p), else 0 (inverted
+//                    dropout, torch.nn.Dropout); eval mode: the identity.
+//                    The mask comes from a seeded counter-based stream
+//                    (nn_init's SeededStream): a seed and a layer id give
+//                    the same masks on every backend and in any thread
+//                    order; each call takes the next elements of the
+//                    stream, so two calls draw different masks.
+//   label smoothing  the target distribution (1 - eps) one_hot + eps / K,
+//                    and the cross entropy against it from logits
+//                    (torch.nn.functional.cross_entropy(label_smoothing=)),
+//                    with its gradient.
+//   L1, L2           penalties lambda sum |w| and lambda/2 sum w^2 and
+//                    their gradients (lambda sign(w), lambda w: the L2
+//                    gradient is torch's weight_decay = lambda).
+//   EarlyStopping    stop when a validation metric has not improved by
+//                    more than min_delta for `patience` epochs; remembers
+//                    the best epoch.
+//
+// Vectors are `Vec<f64>`; a batch of logits is batch x classes row-major.
+// Every struct is plain fields (its state, for a checkpoint).
+//
+// Usage:
+//   use nn_reg;
+//   var drop: Dropout = dropout_new(0.5, 42, 3);     // p, seed, layer id
+//   val h2: Vec<f64> = dropout_forward(&mut drop, &h);
+//   dropout_set_train(&mut drop, false);             // evaluation
+//   val loss: f64 = cross_entropy_smooth(&logits, batch, classes, &targets, 0.1);
+//   var es: EarlyStopping = early_stopping_new(5, 0.0, false);
+//   if early_stopping_step(&mut es, val_loss) { /* stop; es.best_epoch */ }
+
+module nn_reg;
+use math;
+use nn_init;
+
+// ─── Dropout ───
+
+/// A dropout layer: drop probability `p`, mode, and its mask stream.
+pub struct Dropout {
+    pub p: f64,
+    pub train: bool,
+    pub key: i64,
+    /// The next element of the stream
+    pub counter: i64,
+}
+
+/// A dropout layer in train mode whose masks come from stream
+/// (seed, layer_id). p must be in [0, 1].
+pub fn dropout_new(p: f64, seed: i64, layer_id: i64) -> Dropout {
+    if p < 0.0 || p > 1.0 {
+        panic("dropout: p must be in [0, 1]");
+    }
+    return Dropout {
+        p: p, train: true, key: stream_key(seed, layer_id), counter: 0
+    };
+}
+
+/// Train (true) or eval (false) mode.
+pub fn dropout_set_train(d: &mut Dropout, train: bool) {
+    d.train = train;
+}
+
+/// The factor kept elements are multiplied by: 1 / (1 - p) (0 when p = 1).
+pub fn dropout_scale(p: f64) -> f64 {
+    if p >= 1.0 {
+        return 0.0;
+    }
+    return 1.0 / (1.0 - p);
+}
+
+/// The next mask of n elements: each 1 / (1 - p) (kept) or 0 (dropped);
+/// element i is kept when uniform i of the stream is >= p. Advances the
+/// stream by n. In eval mode: all ones, and the stream does not move.
+pub fn dropout_mask(d: &mut Dropout, n: i64) -> Vec<f64> {
+    if !d.train {
+        return Vec::filled(n, 1.0);
+    }
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    val scale: f64 = dropout_scale(d.p);
+    var i: i64 = 0;
+    while i < n {
+        if stream_uniform_at(d.key, d.counter + i) >= d.p {
+            out.set(i, scale);
+        }
+        i = i + 1;
+    }
+    d.counter = d.counter + n;
+    return out;
+}
+
+/// x times the next mask (train), or a copy of x (eval: the identity).
+pub fn dropout_forward(d: &mut Dropout, x: &Vec<f64>) -> Vec<f64> {
+    if !d.train {
+        return x.clone();
+    }
+    val mask: Vec<f64> = dropout_mask(d, x.len());
+    return dropout_apply(x, &mask);
+}
+
+/// x * mask element by element (a dropped element is 0 even when x is
+/// infinite or NaN, as torch's mask multiplication is not: here the
+/// element is set, not multiplied).
+pub fn dropout_apply(x: &Vec<f64>, mask: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var i: i64 = 0;
+    while i < x.len() {
+        val m: f64 = mask.get(i);
+        if m != 0.0 {
+            out.set(i, x.get(i) * m);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The gradient through dropout: grad_out * mask (the mask of the
+/// forward pass).
+pub fn dropout_backward(grad_out: &Vec<f64>, mask: &Vec<f64>) -> Vec<f64> {
+    return dropout_apply(grad_out, mask);
+}
+
+// ─── Label smoothing ───
+
+/// The smoothed target of class `target` among k: (1 - eps) on the class
+/// plus eps / k on every class.
+pub fn smooth_labels(target: i64, k: i64, eps: f64) -> Vec<f64> {
+    val off: f64 = eps / (k as f64);
+    var out: Vec<f64> = Vec::filled(k, off);
+    out.set(target, (1.0 - eps) + off);
+    return out;
+}
+
+// log softmax of row b of a batch x k matrix
+fn log_softmax_row(logits: &Vec<f64>, b: i64, k: i64) -> Vec<f64> {
+    var mx: f64 = logits.get(b * k);
+    var j: i64 = 1;
+    while j < k {
+        val z: f64 = logits.get(b * k + j);
+        if z > mx {
+            mx = z;
+        }
+        j = j + 1;
+    }
+    var s: f64 = 0.0;
+    j = 0;
+    while j < k {
+        s = s + math_exp(logits.get(b * k + j) - mx);
+        j = j + 1;
+    }
+    val lse: f64 = mx + math_log(s);
+    var out: Vec<f64> = Vec::filled(k, 0.0);
+    j = 0;
+    while j < k {
+        out.set(j, logits.get(b * k + j) - lse);
+        j = j + 1;
+    }
+    return out;
+}
+
+/// The mean over the batch of the cross entropy between softmax(logits
+/// row) and the smoothed target: (1 - eps) (-log p_t) + eps mean_j(-log
+/// p_j). eps = 0 is the plain cross entropy. torch:
+/// F.cross_entropy(logits, targets, label_smoothing=eps).
+pub fn cross_entropy_smooth(logits: &Vec<f64>, batch: i64, k: i64, targets: &Vec<i64>, eps: f64) -> f64 {
+    var total: f64 = 0.0;
+    var b: i64 = 0;
+    while b < batch {
+        val lp: Vec<f64> = log_softmax_row(logits, b, k);
+        var smooth: f64 = 0.0;
+        var j: i64 = 0;
+        while j < k {
+            smooth = smooth - lp.get(j);
+            j = j + 1;
+        }
+        val nll: f64 = 0.0 - lp.get(targets.get(b));
+        total = total + (1.0 - eps) * nll + eps * (smooth / (k as f64));
+        b = b + 1;
+    }
+    return total / (batch as f64);
+}
+
+/// The gradient of cross_entropy_smooth by the logits: (softmax - q) /
+/// batch, q the smoothed target.
+pub fn cross_entropy_smooth_grad(logits: &Vec<f64>, batch: i64, k: i64, targets: &Vec<i64>, eps: f64) -> Vec<f64> {
+    var g: Vec<f64> = Vec::filled(batch * k, 0.0);
+    val off: f64 = eps / (k as f64);
+    var b: i64 = 0;
+    while b < batch {
+        val lp: Vec<f64> = log_softmax_row(logits, b, k);
+        var j: i64 = 0;
+        while j < k {
+            var q: f64 = off;
+            if j == targets.get(b) {
+                q = (1.0 - eps) + off;
+            }
+            g.set(b * k + j, (math_exp(lp.get(j)) - q) / (batch as f64));
+            j = j + 1;
+        }
+        b = b + 1;
+    }
+    return g;
+}
+
+// ─── L1 and L2 penalties ───
+
+/// lambda * sum |w|.
+pub fn l1_penalty(w: &Vec<f64>, lambda: f64) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < w.len() {
+        s = s + math_fabs(w.get(i));
+        i = i + 1;
+    }
+    return lambda * s;
+}
+
+/// Add the L1 gradient lambda * sign(w) to grads (sign(0) = 0).
+pub fn l1_penalty_grad(w: &Vec<f64>, lambda: f64, grads: &mut Vec<f64>) {
+    var i: i64 = 0;
+    while i < w.len() {
+        val x: f64 = w.get(i);
+        if x > 0.0 {
+            grads.set(i, grads.get(i) + lambda);
+        } else if x < 0.0 {
+            grads.set(i, grads.get(i) - lambda);
+        }
+        i = i + 1;
+    }
+}
+
+/// lambda / 2 * sum w^2.
+pub fn l2_penalty(w: &Vec<f64>, lambda: f64) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < w.len() {
+        val x: f64 = w.get(i);
+        s = s + x * x;
+        i = i + 1;
+    }
+    return 0.5 * lambda * s;
+}
+
+/// Add the L2 gradient lambda * w to grads (what an optimizer's
+/// weight_decay = lambda adds: grad + lambda * w).
+pub fn l2_penalty_grad(w: &Vec<f64>, lambda: f64, grads: &mut Vec<f64>) {
+    var i: i64 = 0;
+    while i < w.len() {
+        grads.set(i, grads.get(i) + lambda * w.get(i));
+        i = i + 1;
+    }
+}
+
+// ─── Early stopping ───
+
+/// Early stopping on a validation metric (lower is better, or higher with
+/// mode_max). An epoch improves when the metric beats the best by more
+/// than min_delta; `stopped` is set once `patience` epochs in a row have
+/// not improved.
+pub struct EarlyStopping {
+    pub patience: i64,
+    pub min_delta: f64,
+    pub mode_max: bool,
+    /// Best metric so far (+inf, or -inf in max mode, before the first)
+    pub best: f64,
+    /// Epoch (1-based) of the best metric, 0 before the first
+    pub best_epoch: i64,
+    /// Epochs in a row without improvement
+    pub bad_epochs: i64,
+    pub epoch: i64,
+    pub stopped: bool,
+}
+
+pub fn early_stopping_new(patience: i64, min_delta: f64, mode_max: bool) -> EarlyStopping {
+    var worst: f64 = p_f64_from_bits(0x7FF0000000000000);
+    if mode_max {
+        worst = 0.0 - worst;
+    }
+    return EarlyStopping {
+        patience: patience, min_delta: min_delta, mode_max: mode_max, best: worst, best_epoch: 0, bad_epochs: 0, epoch: 0, stopped: false,
+    };
+}
+
+/// Whether `metric` improves on the best.
+pub fn early_stopping_improves(es: &EarlyStopping, metric: f64) -> bool {
+    if es.mode_max {
+        return metric > es.best + es.min_delta;
+    }
+    return metric < es.best - es.min_delta;
+}
+
+/// Record one epoch's metric; returns true when training should stop
+/// (and stays true after).
+pub fn early_stopping_step(es: &mut EarlyStopping, metric: f64) -> bool {
+    es.epoch = es.epoch + 1;
+    if early_stopping_improves(es, metric) {
+        es.best = metric;
+        es.best_epoch = es.epoch;
+        es.bad_epochs = 0;
+    } else {
+        es.bad_epochs = es.bad_epochs + 1;
+    }
+    if es.bad_epochs >= es.patience {
+        es.stopped = true;
+    }
+    return es.stopped;
+}

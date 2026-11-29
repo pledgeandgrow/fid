@@ -101,7 +101,8 @@ Current plans: `release-roadmap.md`, `competitive-roadmap.md`,
 `evolution-roadmap.md` (language features from other languages, Nov 24),
 `target-roadmap.md` (100 goals: every major platform with no toolchain, Nov 24),
 `aiml-roadmap.md` (100 goals: AI and machine learning, Nov 27; outside the
-1.0 gate).
+1.0 gate), `cons-roadmap.md` (100 goals: the weaknesses of the Nov 28
+analysis removed, Nov 28; sections A, B and E proposed for the 1.0 gate).
 
 **Triage of the open items (Nov 15).** Every `[ ]` in this file was checked
 against the code (`compiler/*.fd`, `stdlib/`, `tests/`) and the newer

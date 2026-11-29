@@ -1,0 +1,179 @@
+// AI72: ten steps of each optimizer of stdlib/optim.fd on the fixed
+// least-squares problem of tests/ml/oracle/optim.json, against torch.optim
+// (float64) within 1e-6: SGD (momentum, dampening, Nesterov, maximize),
+// Adam (AMSGrad), AdamW, RMSprop (momentum, centered), Adagrad, Lion,
+// parameter groups, weight decay, clipping by norm and by value.
+use ml_oracle;
+use json;
+use math;
+use optim;
+
+fn kind_of(name: str) -> i64 {
+    if str_equal(name, "sgd") {
+        return OPT_SGD;
+    }
+    if str_equal(name, "adam") {
+        return OPT_ADAM;
+    }
+    if str_equal(name, "adamw") {
+        return OPT_ADAMW;
+    }
+    if str_equal(name, "rmsprop") {
+        return OPT_RMSPROP;
+    }
+    if str_equal(name, "adagrad") {
+        return OPT_ADAGRAD;
+    }
+    return OPT_LION;
+}
+
+fn new_opt(kind: i64) -> Optimizer {
+    if kind == OPT_SGD {
+        return sgd(0.1, 0.0, 0.0, 0.0, false);
+    }
+    if kind == OPT_ADAM {
+        return adam(0.001, 0.9, 0.999, 0.00000001, 0.0);
+    }
+    if kind == OPT_ADAMW {
+        return adamw(0.001, 0.9, 0.999, 0.00000001, 0.01);
+    }
+    if kind == OPT_RMSPROP {
+        return rmsprop(0.01, 0.99, 0.00000001, 0.0, 0.0, false);
+    }
+    if kind == OPT_ADAGRAD {
+        return adagrad(0.01, 0.0, 0.0, 0.0, 0.0000000001);
+    }
+    return lion(0.0001, 0.9, 0.99, 0.0);
+}
+
+fn fget(d: &JsonDoc, node: i64, key: str) -> f64 {
+    return mlo_f64_of(d, jd_get(d, node, key));
+}
+
+fn bget(d: &JsonDoc, node: i64, key: str) -> bool {
+    return mlo_int_of(d, jd_get(d, node, key)) != 0;
+}
+
+fn f64_list(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// grad of 0.5 * ||A x - b||^2 (negated when the objective is)
+fn gradient(a: &Vec<f64>, b: &Vec<f64>, x: &Vec<f64>, m: i64, n: i64, negate: bool) -> Vec<f64> {
+    var r: Vec<f64> = Vec::filled(m, 0.0);
+    var i: i64 = 0;
+    while i < m {
+        var s: f64 = 0.0;
+        var j: i64 = 0;
+        while j < n {
+            s = s + a.get(i * n + j) * x.get(j);
+            j = j + 1;
+        }
+        r.set(i, s - b.get(i));
+        i = i + 1;
+    }
+    var g: Vec<f64> = Vec::filled(n, 0.0);
+    var j2: i64 = 0;
+    while j2 < n {
+        var s2: f64 = 0.0;
+        var k: i64 = 0;
+        while k < m {
+            s2 = s2 + a.get(k * n + j2) * r.get(k);
+            k = k + 1;
+        }
+        if negate {
+            s2 = 0.0 - s2;
+        }
+        g.set(j2, s2);
+        j2 = j2 + 1;
+    }
+    return g;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("optim");
+    val d: JsonDoc = mlo_load("optim");
+    val root: i64 = jd_root(&d);
+    val prob: i64 = jd_get(&d, root, "problem");
+    val n: i64 = mlo_int_of(&d, jd_get(&d, prob, "n"));
+    val m: i64 = mlo_int_of(&d, jd_get(&d, prob, "m"));
+    val a: Vec<f64> = f64_list(&d, jd_get(&d, prob, "A"));
+    val b: Vec<f64> = f64_list(&d, jd_get(&d, prob, "b"));
+    val x0: Vec<f64> = f64_list(&d, jd_get(&d, prob, "x0"));
+    val nsteps: i64 = mlo_int_of(&d, jd_get(&d, root, "steps"));
+    val cases: Vec<i64> = mlo_cases(&d);
+    var worst: f64 = 0.0;
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val tol: MlTol = mlo_tol(&d, c);
+        val kind: i64 = kind_of(mlo_str_of(&d, jd_get(&d, c, "opt")));
+        var opt: Optimizer = new_opt(kind);
+        val groups: Vec<i64> = jd_children(&d, jd_get(&d, c, "groups"));
+        var gi: i64 = 0;
+        while gi < groups.len() {
+            val gn: i64 = groups.get(gi);
+            val idx: i64 = optim_add_group(&mut opt, mlo_int_of(&d, jd_get(&d, gn, "start")), mlo_int_of(&d, jd_get(&d, gn, "len")));
+            var g: ParamGroup = optim_group(&opt, idx);
+            g.lr = fget(&d, gn, "lr");
+            g.weight_decay = fget(&d, gn, "weight_decay");
+            g.momentum = fget(&d, gn, "momentum");
+            g.dampening = fget(&d, gn, "dampening");
+            g.nesterov = bget(&d, gn, "nesterov");
+            g.beta1 = fget(&d, gn, "beta1");
+            g.beta2 = fget(&d, gn, "beta2");
+            g.eps = fget(&d, gn, "eps");
+            g.amsgrad = bget(&d, gn, "amsgrad");
+            g.alpha = fget(&d, gn, "alpha");
+            g.centered = bget(&d, gn, "centered");
+            g.lr_decay = fget(&d, gn, "lr_decay");
+            g.initial_accumulator_value = fget(&d, gn, "initial_accumulator_value");
+            g.maximize = bget(&d, gn, "maximize");
+            optim_set_group(&mut opt, idx, g);
+            gi = gi + 1;
+        }
+        val clip: i64 = mlo_int_of(&d, jd_get(&d, c, "clip"));
+        val clip_v: f64 = fget(&d, c, "clip_value");
+        val negate: bool = bget(&d, c, "negate");
+        val want_steps: Vec<i64> = jd_children(&d, jd_get(&d, c, "steps"));
+        var x: Vec<f64> = x0.clone();
+        var s: i64 = 0;
+        while s < nsteps {
+            var g2: Vec<f64> = gradient(&a, &b, &x, m, n, negate);
+            if clip == 1 {
+                clip_grad_norm(&mut g2, clip_v);
+            } else if clip == 2 {
+                clip_grad_value(&mut g2, clip_v);
+            }
+            optim_step(&mut opt, &mut x, &g2);
+            val want: Vec<i64> = mlo_bits_list(&d, want_steps.get(s));
+            var k: i64 = 0;
+            while k < n {
+                val wv: f64 = p_f64_from_bits(want.get(k));
+                val diff: f64 = math_fabs(x.get(k) - wv);
+                if diff > worst {
+                    worst = diff;
+                }
+                // the id is built only for a mismatch (slow on `fid run`)
+                if mlo_f64_ok(x.get(k), wv, &tol) {
+                    mlo_ok(&mut r);
+                } else {
+                    mlo_check_f64(&mut r, id + "/step" + int_to_str(s + 1) + "[" + int_to_str(k) + "]", x.get(k), wv, &tol);
+                }
+                k = k + 1;
+            }
+            s = s + 1;
+        }
+        ci = ci + 1;
+    }
+    println("largest |fides - torch| = " + mlo_show(worst));
+    return mlo_finish(&r);
+}

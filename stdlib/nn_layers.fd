@@ -1,0 +1,2600 @@
+// Fides layers (aiml-roadmap AI79)
+//
+// torch.nn's layers as modules of nn_module.fd: Linear, Embedding, Conv1d
+// and Conv2d (direct loops, see below), MaxPool1d/2d, AvgPool1d/2d,
+// BatchNorm1d/2d (training with running statistics, and inference),
+// LayerNorm, RMSNorm, Dropout, Flatten, the activations as layers (ReLU,
+// Tanh, Sigmoid, GELU, SiLU and `Activation` for any of activations.fd's
+// elementwise ones and softmax), and Sequential.
+//
+// Every layer has
+//   - a constructor `<Layer>_new(ints...)` with torch's defaults (the form
+//     the `model` declaration calls: `fc1: Linear(4, 8)` is
+//     `Linear_new(4, 8)`), and a full one in lower case (`linear(in, out,
+//     bias)`, `conv2d(...)`, `batch_norm1d(...)`);
+//   - `forward(&mut self, x: &NdVec) -> NdVec`, which keeps what the
+//     backward pass needs, and `backward(&mut self, gy: &NdVec) -> NdVec`,
+//     which returns the gradient of the input and adds the parameters'
+//     gradients to their `grad_*` fields (torch's .grad);
+//   - `impl Module`: its parameters and buffers under torch's names
+//     (`weight`, `bias`, `running_mean`, `running_var`,
+//     `num_batches_tracked`), training mode, zero_grad.
+//
+// Shapes are torch's: Linear [..., in]; Conv1d/pools 1d [N, C, L];
+// Conv2d/pools 2d [N, C, H, W]; BatchNorm1d [N, C] or [N, C, L];
+// BatchNorm2d [N, C, H, W]; LayerNorm/RMSNorm [..., *normalized_shape];
+// Embedding reads indices (as integral f64 values, or `forward_idx` with
+// a Vec<i64>) and gives [..., dim].
+//
+// Initialisation is torch's distributions over nn_init.fd streams keyed by
+// nn_module's global seed (nn_manual_seed): Linear and Conv weights and
+// biases U(-1/sqrt(fan_in), 1/sqrt(fan_in)) (kaiming_uniform with a =
+// sqrt(5)), Embedding N(0, 1), the norms' weights 1 and biases 0.
+//
+// Conv1d and Conv2d are direct loops (stride, zero padding, dilation,
+// groups), not the fast path of AI22. Pools: kernel, stride, padding,
+// dilation (max), ceil_mode, count_include_pad (avg). Not here:
+// padding='same', padding modes other than zeros, return_indices,
+// divisor_override, Embedding's max_norm and sparse gradients.
+
+module nn_layers;
+use math;
+use nn_init;
+use nn_module;
+use nn_reg;
+use activations;
+
+// ─── Helpers ───
+
+fn nl_sqrt(x: f64) -> f64 {
+    return math_sqrt(x);
+}
+
+@wrapping
+fn nl_neg_inf() -> f64 {
+    return p_f64_from_bits(0 - 4503599627370496);
+}
+
+fn nl_zeros(n: i64) -> Vec<f64> {
+    return Vec::filled(n, 0.0);
+}
+
+fn nl_ones(n: i64) -> Vec<f64> {
+    return Vec::filled(n, 1.0);
+}
+
+fn nl_last(shape: &Vec<i64>) -> i64 {
+    if shape.len() == 0 {
+        return 1;
+    }
+    return shape.get(shape.len() - 1);
+}
+
+fn nl_with_last(shape: &Vec<i64>, v: i64) -> Vec<i64> {
+    var s: Vec<i64> = shape.clone();
+    if s.len() == 0 {
+        s.push(v);
+    } else {
+        s.set(s.len() - 1, v);
+    }
+    return s;
+}
+
+fn nl_add_into(dst: &mut Vec<f64>, src: &Vec<f64>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.set(i, dst.get(i) + src.get(i));
+        i = i + 1;
+    }
+}
+
+fn nl_check_grad(name: str, gy: &NdVec, n: i64) {
+    if gy.data.len() != n {
+        panic(name + ": the gradient has " + int_to_str(gy.data.len()) + " values, the output " + int_to_str(n));
+    }
+}
+
+// U(-1/sqrt(fan_in), 1/sqrt(fan_in)) from the next stream of the seed.
+fn nl_fan_uniform(n: i64, fan_in: i64) -> Vec<f64> {
+    var s: SeededStream = nn_next_stream();
+    var b: f64 = 0.0;
+    if fan_in > 0 {
+        b = 1.0 / nl_sqrt(fan_in as f64);
+    }
+    return uniform_init(&mut s, n, 0.0 - b, b);
+}
+
+// ═══ Linear ═══
+
+/// y = x W^T + b over the last axis: weight [out, in], bias [out].
+pub struct Linear {
+    pub in_features: i64,
+    pub out_features: i64,
+    pub has_bias: bool,
+    pub weight: Vec<f64>,
+    pub bias: Vec<f64>,
+    pub grad_weight: Vec<f64>,
+    pub grad_bias: Vec<f64>,
+    pub training: bool,
+    /// The input of the last forward
+    pub x: NdVec,
+}
+
+/// A Linear layer (torch.nn.Linear(in, out, bias)).
+pub fn linear(in_features: i64, out_features: i64, bias: bool) -> Linear {
+    val w: Vec<f64> = nl_fan_uniform(in_features * out_features, in_features);
+    var b: Vec<f64> = Vec::new();
+    var gb: Vec<f64> = Vec::new();
+    if bias {
+        b = nl_fan_uniform(out_features, in_features);
+        gb = nl_zeros(out_features);
+    }
+    return Linear {
+        in_features: in_features, out_features: out_features, has_bias: bias, weight: w, bias: b, grad_weight: nl_zeros(in_features * out_features), grad_bias: gb, training: true, x: nd_empty()
+    };
+}
+
+/// Linear(in, out) with a bias.
+pub fn Linear_new(in_features: i64, out_features: i64) -> Linear {
+    return linear(in_features, out_features, true);
+}
+
+impl Linear {
+    pub fn forward(self: &mut Linear, x: &NdVec) -> NdVec {
+        val nin: i64 = self.in_features;
+        val nout: i64 = self.out_features;
+        if nl_last(&x.shape) != nin || x.shape.len() == 0 {
+            panic("Linear: the input's last axis is " + int_to_str(nl_last(&x.shape)) + ", in_features " + int_to_str(nin));
+        }
+        self.x = x.clone();
+        val rows: i64 = x.data.len() / nin;
+        var y: Vec<f64> = nl_zeros(rows * nout);
+        var r: i64 = 0;
+        while r < rows {
+            var o: i64 = 0;
+            while o < nout {
+                var s: f64 = 0.0;
+                var i: i64 = 0;
+                while i < nin {
+                    s = s + x.data.get(r * nin + i) * self.weight.get(o * nin + i);
+                    i = i + 1;
+                }
+                if self.has_bias {
+                    s = s + self.bias.get(o);
+                }
+                y.set(r * nout + o, s);
+                o = o + 1;
+            }
+            r = r + 1;
+        }
+        return NdVec {
+            shape: nl_with_last(&x.shape, nout), data: y
+        };
+    }
+
+    pub fn backward(self: &mut Linear, gy: &NdVec) -> NdVec {
+        val nin: i64 = self.in_features;
+        val nout: i64 = self.out_features;
+        val rows: i64 = self.x.data.len() / nin;
+        nl_check_grad("Linear", gy, rows * nout);
+        var gx: Vec<f64> = nl_zeros(rows * nin);
+        var r: i64 = 0;
+        while r < rows {
+            var o: i64 = 0;
+            while o < nout {
+                val g: f64 = gy.data.get(r * nout + o);
+                var i: i64 = 0;
+                while i < nin {
+                    gx.set(r * nin + i, gx.get(r * nin + i) + g * self.weight.get(o * nin + i));
+                    self.grad_weight.set(o * nin + i, self.grad_weight.get(o * nin + i) + g * self.x.data.get(r * nin + i));
+                    i = i + 1;
+                }
+                if self.has_bias {
+                    self.grad_bias.set(o, self.grad_bias.get(o) + g);
+                }
+                o = o + 1;
+            }
+            r = r + 1;
+        }
+        return NdVec {
+            shape: self.x.shape.clone(), data: gx
+        };
+    }
+}
+
+impl Module for Linear {
+    pub fn visit(self: &Linear, prefix: str, sd: &mut StateDict) {
+        val ws: Vec<i64> = nn_shape2(self.out_features, self.in_features);
+        sd_param(sd, prefix + "weight", &ws, &self.weight, &self.grad_weight);
+        if self.has_bias {
+            val bs: Vec<i64> = nn_shape1(self.out_features);
+            sd_param(sd, prefix + "bias", &bs, &self.bias, &self.grad_bias);
+        }
+    }
+    pub fn load(self: &mut Linear, prefix: str, sd: &StateDict) {
+        val ws: Vec<i64> = nn_shape2(self.out_features, self.in_features);
+        self.weight = sd_read(sd, prefix + "weight", &ws, &self.weight);
+        if self.has_bias {
+            val bs: Vec<i64> = nn_shape1(self.out_features);
+            self.bias = sd_read(sd, prefix + "bias", &bs, &self.bias);
+        }
+    }
+    pub fn set_training(self: &mut Linear, flag: bool) {
+        self.training = flag;
+    }
+    pub fn zero_grad(self: &mut Linear) {
+        self.grad_weight = nl_zeros(self.weight.len());
+        self.grad_bias = nl_zeros(self.bias.len());
+    }
+}
+
+// ═══ Embedding ═══
+
+/// A lookup table: weight [num_embeddings, embedding_dim]; row
+/// `padding_idx` (when >= 0) starts at zero and gets no gradient.
+pub struct Embedding {
+    pub num_embeddings: i64,
+    pub embedding_dim: i64,
+    pub padding_idx: i64,
+    pub weight: Vec<f64>,
+    pub grad_weight: Vec<f64>,
+    pub training: bool,
+    pub idx: Vec<i64>,
+    pub idx_shape: Vec<i64>,
+}
+
+/// An Embedding (torch.nn.Embedding(num, dim, padding_idx); -1: none).
+pub fn embedding(num_embeddings: i64, embedding_dim: i64, padding_idx: i64) -> Embedding {
+    var s: SeededStream = nn_next_stream();
+    var w: Vec<f64> = normal_init(&mut s, num_embeddings * embedding_dim, 0.0, 1.0);
+    var pi: i64 = padding_idx;
+    if pi < -1 {
+        pi = pi + num_embeddings;
+    }
+    if pi >= 0 {
+        var j: i64 = 0;
+        while j < embedding_dim {
+            w.set(pi * embedding_dim + j, 0.0);
+            j = j + 1;
+        }
+    }
+    return Embedding {
+        num_embeddings: num_embeddings, embedding_dim: embedding_dim, padding_idx: pi, weight: w, grad_weight: nl_zeros(num_embeddings * embedding_dim), training: true, idx: Vec::new(), idx_shape: Vec::new()
+    };
+}
+
+/// Embedding(num, dim) without a padding index.
+pub fn Embedding_new(num_embeddings: i64, embedding_dim: i64) -> Embedding {
+    return embedding(num_embeddings, embedding_dim, -1);
+}
+
+impl Embedding {
+    /// The rows of the indices `idx` (of shape `shape`): [..., dim].
+    pub fn forward_idx(self: &mut Embedding, idx: &Vec<i64>, shape: &Vec<i64>) -> NdVec {
+        val d: i64 = self.embedding_dim;
+        var y: Vec<f64> = nl_zeros(idx.len() * d);
+        var k: i64 = 0;
+        while k < idx.len() {
+            val r: i64 = idx.get(k);
+            if r < 0 || r >= self.num_embeddings {
+                panic("Embedding: index " + int_to_str(r) + " out of range for " + int_to_str(self.num_embeddings) + " rows");
+            }
+            var j: i64 = 0;
+            while j < d {
+                y.set(k * d + j, self.weight.get(r * d + j));
+                j = j + 1;
+            }
+            k = k + 1;
+        }
+        self.idx = idx.clone();
+        self.idx_shape = shape.clone();
+        var s: Vec<i64> = shape.clone();
+        s.push(d);
+        return NdVec {
+            shape: s, data: y
+        };
+    }
+
+    /// The same, the indices given as integral f64 values.
+    pub fn forward(self: &mut Embedding, x: &NdVec) -> NdVec {
+        var idx: Vec<i64> = Vec::new();
+        var k: i64 = 0;
+        while k < x.data.len() {
+            idx.push(x.data.get(k) as i64);
+            k = k + 1;
+        }
+        return self.forward_idx(&idx, &x.shape);
+    }
+
+    /// Adds gy's rows to the rows of the weight they came from (not the
+    /// padding row); the indices have no gradient (zeros).
+    pub fn backward(self: &mut Embedding, gy: &NdVec) -> NdVec {
+        val d: i64 = self.embedding_dim;
+        nl_check_grad("Embedding", gy, self.idx.len() * d);
+        var k: i64 = 0;
+        while k < self.idx.len() {
+            val r: i64 = self.idx.get(k);
+            if r != self.padding_idx {
+                var j: i64 = 0;
+                while j < d {
+                    self.grad_weight.set(r * d + j, self.grad_weight.get(r * d + j) + gy.data.get(k * d + j));
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        return NdVec {
+            shape: self.idx_shape.clone(), data: nl_zeros(self.idx.len())
+        };
+    }
+}
+
+impl Module for Embedding {
+    pub fn visit(self: &Embedding, prefix: str, sd: &mut StateDict) {
+        val ws: Vec<i64> = nn_shape2(self.num_embeddings, self.embedding_dim);
+        sd_param(sd, prefix + "weight", &ws, &self.weight, &self.grad_weight);
+    }
+    pub fn load(self: &mut Embedding, prefix: str, sd: &StateDict) {
+        val ws: Vec<i64> = nn_shape2(self.num_embeddings, self.embedding_dim);
+        self.weight = sd_read(sd, prefix + "weight", &ws, &self.weight);
+    }
+    pub fn set_training(self: &mut Embedding, flag: bool) {
+        self.training = flag;
+    }
+    pub fn zero_grad(self: &mut Embedding) {
+        self.grad_weight = nl_zeros(self.weight.len());
+    }
+}
+
+// ═══ Convolution (direct loops) ═══
+
+/// The convolution both Conv1d and Conv2d run: input [N, C, H, W],
+/// weight [out, C / groups, kh, kw] (Conv1d: H = kh = 1).
+pub struct ConvCore {
+    pub in_channels: i64,
+    pub out_channels: i64,
+    pub kh: i64,
+    pub kw: i64,
+    pub sh: i64,
+    pub sw: i64,
+    pub ph: i64,
+    pub pw: i64,
+    pub dh: i64,
+    pub dw: i64,
+    pub groups: i64,
+    pub has_bias: bool,
+    pub weight: Vec<f64>,
+    pub bias: Vec<f64>,
+    pub grad_weight: Vec<f64>,
+    pub grad_bias: Vec<f64>,
+    pub training: bool,
+    /// The input of the last forward, as [N, C, H, W]
+    pub x: NdVec,
+    pub oh: i64,
+    pub ow: i64,
+}
+
+fn nl_conv_core(cin: i64, cout: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, dh: i64, dw: i64, groups: i64, bias: bool) -> ConvCore {
+    if groups < 1 || cin % groups != 0 || cout % groups != 0 {
+        panic("Conv: in_channels and out_channels must be divisible by groups");
+    }
+    val fan_in: i64 = (cin / groups) * kh * kw;
+    val nw: i64 = cout * (cin / groups) * kh * kw;
+    val w: Vec<f64> = nl_fan_uniform(nw, fan_in);
+    var b: Vec<f64> = Vec::new();
+    var gb: Vec<f64> = Vec::new();
+    if bias {
+        b = nl_fan_uniform(cout, fan_in);
+        gb = nl_zeros(cout);
+    }
+    return ConvCore {
+        in_channels: cin, out_channels: cout, kh: kh, kw: kw, sh: sh, sw: sw, ph: ph, pw: pw, dh: dh, dw: dw, groups: groups, has_bias: bias, weight: w, bias: b, grad_weight: nl_zeros(nw), grad_bias: gb, training: true, x: nd_empty(), oh: 0, ow: 0
+    };
+}
+
+fn nl_conv_out(n: i64, k: i64, s: i64, p: i64, d: i64) -> i64 {
+    val num: i64 = n + 2 * p - d * (k - 1) - 1;
+    if num < 0 {
+        panic("Conv: the kernel is larger than the padded input");
+    }
+    return num / s + 1;
+}
+
+impl ConvCore {
+    // x4: [N, C, H, W]
+    pub fn run(self: &mut ConvCore, x4: &NdVec) -> NdVec {
+        val n: i64 = x4.shape.get(0);
+        val c: i64 = x4.shape.get(1);
+        val h: i64 = x4.shape.get(2);
+        val w: i64 = x4.shape.get(3);
+        if c != self.in_channels {
+            panic("Conv: the input has " + int_to_str(c) + " channels, in_channels " + int_to_str(self.in_channels));
+        }
+        val oh: i64 = nl_conv_out(h, self.kh, self.sh, self.ph, self.dh);
+        val ow: i64 = nl_conv_out(w, self.kw, self.sw, self.pw, self.dw);
+        self.x = x4.clone();
+        self.oh = oh;
+        self.ow = ow;
+        val co: i64 = self.out_channels;
+        val cg: i64 = c / self.groups;
+        val og: i64 = co / self.groups;
+        var y: Vec<f64> = nl_zeros(n * co * oh * ow);
+        var b: i64 = 0;
+        while b < n {
+            var oc: i64 = 0;
+            while oc < co {
+                val g: i64 = oc / og;
+                var yi: i64 = 0;
+                while yi < oh {
+                    var xi: i64 = 0;
+                    while xi < ow {
+                        var s: f64 = 0.0;
+                        if self.has_bias {
+                            s = self.bias.get(oc);
+                        }
+                        var icl: i64 = 0;
+                        while icl < cg {
+                            val ic: i64 = g * cg + icl;
+                            var i: i64 = 0;
+                            while i < self.kh {
+                                val ih: i64 = yi * self.sh - self.ph + i * self.dh;
+                                if ih >= 0 && ih < h {
+                                    var j: i64 = 0;
+                                    while j < self.kw {
+                                        val iw: i64 = xi * self.sw - self.pw + j * self.dw;
+                                        if iw >= 0 && iw < w {
+                                            s = s + x4.data.get(((b * c + ic) * h + ih) * w + iw) * self.weight.get(((oc * cg + icl) * self.kh + i) * self.kw + j);
+                                        }
+                                        j = j + 1;
+                                    }
+                                }
+                                i = i + 1;
+                            }
+                            icl = icl + 1;
+                        }
+                        y.set(((b * co + oc) * oh + yi) * ow + xi, s);
+                        xi = xi + 1;
+                    }
+                    yi = yi + 1;
+                }
+                oc = oc + 1;
+            }
+            b = b + 1;
+        }
+        return NdVec {
+            shape: nn_shape4(n, co, oh, ow), data: y
+        };
+    }
+
+    // gy as [N, out, OH, OW]; returns gx as [N, C, H, W]
+    pub fn back(self: &mut ConvCore, gy: &Vec<f64>) -> Vec<f64> {
+        val n: i64 = self.x.shape.get(0);
+        val c: i64 = self.x.shape.get(1);
+        val h: i64 = self.x.shape.get(2);
+        val w: i64 = self.x.shape.get(3);
+        val oh: i64 = self.oh;
+        val ow: i64 = self.ow;
+        val co: i64 = self.out_channels;
+        val cg: i64 = c / self.groups;
+        val og: i64 = co / self.groups;
+        if gy.len() != n * co * oh * ow {
+            panic("Conv: the gradient has " + int_to_str(gy.len()) + " values, the output " + int_to_str(n * co * oh * ow));
+        }
+        var gx: Vec<f64> = nl_zeros(n * c * h * w);
+        var b: i64 = 0;
+        while b < n {
+            var oc: i64 = 0;
+            while oc < co {
+                val g: i64 = oc / og;
+                var yi: i64 = 0;
+                while yi < oh {
+                    var xi: i64 = 0;
+                    while xi < ow {
+                        val gv: f64 = gy.get(((b * co + oc) * oh + yi) * ow + xi);
+                        if self.has_bias {
+                            self.grad_bias.set(oc, self.grad_bias.get(oc) + gv);
+                        }
+                        var icl: i64 = 0;
+                        while icl < cg {
+                            val ic: i64 = g * cg + icl;
+                            var i: i64 = 0;
+                            while i < self.kh {
+                                val ih: i64 = yi * self.sh - self.ph + i * self.dh;
+                                if ih >= 0 && ih < h {
+                                    var j: i64 = 0;
+                                    while j < self.kw {
+                                        val iw: i64 = xi * self.sw - self.pw + j * self.dw;
+                                        if iw >= 0 && iw < w {
+                                            val xk: i64 = ((b * c + ic) * h + ih) * w + iw;
+                                            val wk: i64 = ((oc * cg + icl) * self.kh + i) * self.kw + j;
+                                            gx.set(xk, gx.get(xk) + gv * self.weight.get(wk));
+                                            self.grad_weight.set(wk, self.grad_weight.get(wk) + gv * self.x.data.get(xk));
+                                        }
+                                        j = j + 1;
+                                    }
+                                }
+                                i = i + 1;
+                            }
+                            icl = icl + 1;
+                        }
+                        xi = xi + 1;
+                    }
+                    yi = yi + 1;
+                }
+                oc = oc + 1;
+            }
+            b = b + 1;
+        }
+        return gx;
+    }
+
+    pub fn zero(self: &mut ConvCore) {
+        self.grad_weight = nl_zeros(self.weight.len());
+        self.grad_bias = nl_zeros(self.bias.len());
+    }
+}
+
+/// A 1-d convolution over [N, C, L] (torch.nn.Conv1d): weight [out, in /
+/// groups, k], bias [out].
+pub struct Conv1d {
+    pub core: ConvCore,
+}
+
+/// Conv1d(in, out, kernel, stride, padding, dilation, groups, bias).
+pub fn conv1d(cin: i64, cout: i64, k: i64, stride: i64, padding: i64, dilation: i64, groups: i64, bias: bool) -> Conv1d {
+    return Conv1d {
+        core: nl_conv_core(cin, cout, 1, k, 1, stride, 0, padding, 1, dilation, groups, bias)
+    };
+}
+
+/// Conv1d(in, out, kernel): stride 1, no padding, a bias.
+pub fn Conv1d_new(cin: i64, cout: i64, k: i64) -> Conv1d {
+    return conv1d(cin, cout, k, 1, 0, 1, 1, true);
+}
+
+impl Conv1d {
+    pub fn forward(self: &mut Conv1d, x: &NdVec) -> NdVec {
+        if x.shape.len() != 3 {
+            panic("Conv1d: the input must be [N, C, L]");
+        }
+        val x4: NdVec = NdVec {
+            shape: nn_shape4(x.shape.get(0), x.shape.get(1), 1, x.shape.get(2)), data: x.data.clone()
+        };
+        val y: NdVec = self.core.run(&x4);
+        return NdVec {
+            shape: nn_shape3(y.shape.get(0), y.shape.get(1), y.shape.get(3)), data: y.data
+        };
+    }
+    pub fn backward(self: &mut Conv1d, gy: &NdVec) -> NdVec {
+        val gx: Vec<f64> = self.core.back(&gy.data);
+        val s: Vec<i64> = nn_shape3(self.core.x.shape.get(0), self.core.x.shape.get(1), self.core.x.shape.get(3));
+        return NdVec {
+            shape: s, data: gx
+        };
+    }
+}
+
+impl Module for Conv1d {
+    pub fn visit(self: &Conv1d, prefix: str, sd: &mut StateDict) {
+        val ws: Vec<i64> = nn_shape3(self.core.out_channels, self.core.in_channels / self.core.groups, self.core.kw);
+        sd_param(sd, prefix + "weight", &ws, &self.core.weight, &self.core.grad_weight);
+        if self.core.has_bias {
+            val bs: Vec<i64> = nn_shape1(self.core.out_channels);
+            sd_param(sd, prefix + "bias", &bs, &self.core.bias, &self.core.grad_bias);
+        }
+    }
+    pub fn load(self: &mut Conv1d, prefix: str, sd: &StateDict) {
+        val ws: Vec<i64> = nn_shape3(self.core.out_channels, self.core.in_channels / self.core.groups, self.core.kw);
+        self.core.weight = sd_read(sd, prefix + "weight", &ws, &self.core.weight);
+        if self.core.has_bias {
+            val bs: Vec<i64> = nn_shape1(self.core.out_channels);
+            self.core.bias = sd_read(sd, prefix + "bias", &bs, &self.core.bias);
+        }
+    }
+    pub fn set_training(self: &mut Conv1d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut Conv1d) {
+        self.core.zero();
+    }
+}
+
+/// A 2-d convolution over [N, C, H, W] (torch.nn.Conv2d): weight [out,
+/// in / groups, kh, kw], bias [out].
+pub struct Conv2d {
+    pub core: ConvCore,
+}
+
+/// Conv2d with every argument (kernel, stride, padding, dilation per axis).
+pub fn conv2d(cin: i64, cout: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, dh: i64, dw: i64, groups: i64, bias: bool) -> Conv2d {
+    return Conv2d {
+        core: nl_conv_core(cin, cout, kh, kw, sh, sw, ph, pw, dh, dw, groups, bias)
+    };
+}
+
+/// Conv2d(in, out, k): a k x k kernel, stride 1, no padding, a bias.
+pub fn Conv2d_new(cin: i64, cout: i64, k: i64) -> Conv2d {
+    return conv2d(cin, cout, k, k, 1, 1, 0, 0, 1, 1, 1, true);
+}
+
+impl Conv2d {
+    pub fn forward(self: &mut Conv2d, x: &NdVec) -> NdVec {
+        if x.shape.len() != 4 {
+            panic("Conv2d: the input must be [N, C, H, W]");
+        }
+        return self.core.run(x);
+    }
+    pub fn backward(self: &mut Conv2d, gy: &NdVec) -> NdVec {
+        val gx: Vec<f64> = self.core.back(&gy.data);
+        return NdVec {
+            shape: self.core.x.shape.clone(), data: gx
+        };
+    }
+}
+
+impl Module for Conv2d {
+    pub fn visit(self: &Conv2d, prefix: str, sd: &mut StateDict) {
+        val ws: Vec<i64> = nn_shape4(self.core.out_channels, self.core.in_channels / self.core.groups, self.core.kh, self.core.kw);
+        sd_param(sd, prefix + "weight", &ws, &self.core.weight, &self.core.grad_weight);
+        if self.core.has_bias {
+            val bs: Vec<i64> = nn_shape1(self.core.out_channels);
+            sd_param(sd, prefix + "bias", &bs, &self.core.bias, &self.core.grad_bias);
+        }
+    }
+    pub fn load(self: &mut Conv2d, prefix: str, sd: &StateDict) {
+        val ws: Vec<i64> = nn_shape4(self.core.out_channels, self.core.in_channels / self.core.groups, self.core.kh, self.core.kw);
+        self.core.weight = sd_read(sd, prefix + "weight", &ws, &self.core.weight);
+        if self.core.has_bias {
+            val bs: Vec<i64> = nn_shape1(self.core.out_channels);
+            self.core.bias = sd_read(sd, prefix + "bias", &bs, &self.core.bias);
+        }
+    }
+    pub fn set_training(self: &mut Conv2d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut Conv2d) {
+        self.core.zero();
+    }
+}
+
+// ═══ Pooling ═══
+
+/// Pooling kinds (PoolCore.kind).
+pub const POOL_MAX: i64 = 0;
+pub const POOL_AVG: i64 = 1;
+
+/// The pooling the four pool layers run, over [N, C, H, W].
+pub struct PoolCore {
+    pub kind: i64,
+    pub kh: i64,
+    pub kw: i64,
+    pub sh: i64,
+    pub sw: i64,
+    pub ph: i64,
+    pub pw: i64,
+    pub dh: i64,
+    pub dw: i64,
+    pub ceil_mode: bool,
+    pub count_include_pad: bool,
+    pub training: bool,
+    pub in_shape: Vec<i64>,
+    pub oh: i64,
+    pub ow: i64,
+    /// Max: the input index each output came from
+    pub argmax: Vec<i64>,
+}
+
+fn nl_pool_core(kind: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, dh: i64, dw: i64, ceil_mode: bool, count_include_pad: bool) -> PoolCore {
+    if 2 * ph > kh || 2 * pw > kw {
+        panic("pool: padding should be at most half of the kernel size");
+    }
+    return PoolCore {
+        kind: kind, kh: kh, kw: kw, sh: sh, sw: sw, ph: ph, pw: pw, dh: dh, dw: dw, ceil_mode: ceil_mode, count_include_pad: count_include_pad, training: true, in_shape: Vec::new(), oh: 0, ow: 0, argmax: Vec::new()
+    };
+}
+
+// torch's pooling_output_shape
+fn nl_pool_out(n: i64, k: i64, s: i64, p: i64, d: i64, ceil_mode: bool) -> i64 {
+    var num: i64 = n + 2 * p - d * (k - 1) - 1;
+    if ceil_mode {
+        num = num + s - 1;
+    }
+    if num < 0 {
+        panic("pool: the kernel is larger than the padded input");
+    }
+    var o: i64 = num / s + 1;
+    if ceil_mode && (o - 1) * s >= n + p {
+        o = o - 1;
+    }
+    return o;
+}
+
+impl PoolCore {
+    pub fn run(self: &mut PoolCore, x4: &NdVec) -> NdVec {
+        val n: i64 = x4.shape.get(0);
+        val c: i64 = x4.shape.get(1);
+        val h: i64 = x4.shape.get(2);
+        val w: i64 = x4.shape.get(3);
+        val oh: i64 = nl_pool_out(h, self.kh, self.sh, self.ph, self.dh, self.ceil_mode);
+        val ow: i64 = nl_pool_out(w, self.kw, self.sw, self.pw, self.dw, self.ceil_mode);
+        self.in_shape = x4.shape.clone();
+        self.oh = oh;
+        self.ow = ow;
+        var y: Vec<f64> = nl_zeros(n * c * oh * ow);
+        var am: Vec<i64> = Vec::filled(n * c * oh * ow, 0);
+        var nc: i64 = 0;
+        while nc < n * c {
+            val base: i64 = nc * h * w;
+            var yi: i64 = 0;
+            while yi < oh {
+                var xi: i64 = 0;
+                while xi < ow {
+                    val oi: i64 = (nc * oh + yi) * ow + xi;
+                    if self.kind == POOL_MAX {
+                        val hs: i64 = yi * self.sh - self.ph;
+                        val ws: i64 = xi * self.sw - self.pw;
+                        // torch's scan: the first maximum, a NaN wins
+                        var best: f64 = nl_neg_inf();
+                        var bi: i64 = -1;
+                        var i: i64 = 0;
+                        while i < self.kh {
+                            val ih: i64 = hs + i * self.dh;
+                            if ih >= 0 && ih < h {
+                                var j: i64 = 0;
+                                while j < self.kw {
+                                    val iw: i64 = ws + j * self.dw;
+                                    if iw >= 0 && iw < w {
+                                        val v: f64 = x4.data.get(base + ih * w + iw);
+                                        if bi < 0 {
+                                            bi = ih * w + iw;
+                                        }
+                                        if v > best || v != v {
+                                            best = v;
+                                            bi = ih * w + iw;
+                                        }
+                                    }
+                                    j = j + 1;
+                                }
+                            }
+                            i = i + 1;
+                        }
+                        y.set(oi, best);
+                        am.set(oi, bi);
+                    } else {
+                        var hs: i64 = yi * self.sh - self.ph;
+                        var ws: i64 = xi * self.sw - self.pw;
+                        var he: i64 = hs + self.kh;
+                        if he > h + self.ph {
+                            he = h + self.ph;
+                        }
+                        var we: i64 = ws + self.kw;
+                        if we > w + self.pw {
+                            we = w + self.pw;
+                        }
+                        val pool_size: i64 = (he - hs) * (we - ws);
+                        if hs < 0 {
+                            hs = 0;
+                        }
+                        if ws < 0 {
+                            ws = 0;
+                        }
+                        if he > h {
+                            he = h;
+                        }
+                        if we > w {
+                            we = w;
+                        }
+                        var div: i64 = pool_size;
+                        if !self.count_include_pad {
+                            div = (he - hs) * (we - ws);
+                        }
+                        var s: f64 = 0.0;
+                        var ih: i64 = hs;
+                        while ih < he {
+                            var iw: i64 = ws;
+                            while iw < we {
+                                s = s + x4.data.get(base + ih * w + iw);
+                                iw = iw + 1;
+                            }
+                            ih = ih + 1;
+                        }
+                        y.set(oi, s / (div as f64));
+                    }
+                    xi = xi + 1;
+                }
+                yi = yi + 1;
+            }
+            nc = nc + 1;
+        }
+        self.argmax = am;
+        return NdVec {
+            shape: nn_shape4(n, c, oh, ow), data: y
+        };
+    }
+
+    pub fn back(self: &PoolCore, gy: &Vec<f64>) -> Vec<f64> {
+        val n: i64 = self.in_shape.get(0);
+        val c: i64 = self.in_shape.get(1);
+        val h: i64 = self.in_shape.get(2);
+        val w: i64 = self.in_shape.get(3);
+        val oh: i64 = self.oh;
+        val ow: i64 = self.ow;
+        if gy.len() != n * c * oh * ow {
+            panic("pool: the gradient has " + int_to_str(gy.len()) + " values, the output " + int_to_str(n * c * oh * ow));
+        }
+        var gx: Vec<f64> = nl_zeros(n * c * h * w);
+        var nc: i64 = 0;
+        while nc < n * c {
+            val base: i64 = nc * h * w;
+            var yi: i64 = 0;
+            while yi < oh {
+                var xi: i64 = 0;
+                while xi < ow {
+                    val oi: i64 = (nc * oh + yi) * ow + xi;
+                    val g: f64 = gy.get(oi);
+                    if self.kind == POOL_MAX {
+                        val bi: i64 = self.argmax.get(oi);
+                        if bi >= 0 {
+                            gx.set(base + bi, gx.get(base + bi) + g);
+                        }
+                    } else {
+                        var hs: i64 = yi * self.sh - self.ph;
+                        var ws: i64 = xi * self.sw - self.pw;
+                        var he: i64 = hs + self.kh;
+                        if he > h + self.ph {
+                            he = h + self.ph;
+                        }
+                        var we: i64 = ws + self.kw;
+                        if we > w + self.pw {
+                            we = w + self.pw;
+                        }
+                        val pool_size: i64 = (he - hs) * (we - ws);
+                        if hs < 0 {
+                            hs = 0;
+                        }
+                        if ws < 0 {
+                            ws = 0;
+                        }
+                        if he > h {
+                            he = h;
+                        }
+                        if we > w {
+                            we = w;
+                        }
+                        var div: i64 = pool_size;
+                        if !self.count_include_pad {
+                            div = (he - hs) * (we - ws);
+                        }
+                        val share: f64 = g / (div as f64);
+                        var ih: i64 = hs;
+                        while ih < he {
+                            var iw: i64 = ws;
+                            while iw < we {
+                                gx.set(base + ih * w + iw, gx.get(base + ih * w + iw) + share);
+                                iw = iw + 1;
+                            }
+                            ih = ih + 1;
+                        }
+                    }
+                    xi = xi + 1;
+                }
+                yi = yi + 1;
+            }
+            nc = nc + 1;
+        }
+        return gx;
+    }
+}
+
+fn nl_pool1_forward(core: &mut PoolCore, x: &NdVec, name: str) -> NdVec {
+    if x.shape.len() != 3 {
+        panic(name + ": the input must be [N, C, L]");
+    }
+    val x4: NdVec = NdVec {
+        shape: nn_shape4(x.shape.get(0), x.shape.get(1), 1, x.shape.get(2)), data: x.data.clone()
+    };
+    val y: NdVec = core.run(&x4);
+    return NdVec {
+        shape: nn_shape3(y.shape.get(0), y.shape.get(1), y.shape.get(3)), data: y.data
+    };
+}
+
+fn nl_pool1_backward(core: &PoolCore, gy: &NdVec) -> NdVec {
+    val gx: Vec<f64> = core.back(&gy.data);
+    return NdVec {
+        shape: nn_shape3(core.in_shape.get(0), core.in_shape.get(1), core.in_shape.get(3)), data: gx
+    };
+}
+
+fn nl_pool2_forward(core: &mut PoolCore, x: &NdVec, name: str) -> NdVec {
+    if x.shape.len() != 4 {
+        panic(name + ": the input must be [N, C, H, W]");
+    }
+    return core.run(x);
+}
+
+fn nl_pool2_backward(core: &PoolCore, gy: &NdVec) -> NdVec {
+    val gx: Vec<f64> = core.back(&gy.data);
+    return NdVec {
+        shape: core.in_shape.clone(), data: gx
+    };
+}
+
+/// torch.nn.MaxPool1d over [N, C, L].
+pub struct MaxPool1d {
+    pub core: PoolCore,
+}
+
+/// MaxPool1d(kernel, stride, padding, dilation, ceil_mode); stride 0 is the kernel.
+pub fn max_pool1d(k: i64, stride: i64, padding: i64, dilation: i64, ceil_mode: bool) -> MaxPool1d {
+    var s: i64 = stride;
+    if s <= 0 {
+        s = k;
+    }
+    return MaxPool1d {
+        core: nl_pool_core(POOL_MAX, 1, k, 1, s, 0, padding, 1, dilation, ceil_mode, true)
+    };
+}
+
+/// MaxPool1d(kernel): the stride is the kernel.
+pub fn MaxPool1d_new(k: i64) -> MaxPool1d {
+    return max_pool1d(k, k, 0, 1, false);
+}
+
+impl MaxPool1d {
+    pub fn forward(self: &mut MaxPool1d, x: &NdVec) -> NdVec {
+        return nl_pool1_forward(&mut self.core, x, "MaxPool1d");
+    }
+    pub fn backward(self: &mut MaxPool1d, gy: &NdVec) -> NdVec {
+        return nl_pool1_backward(&self.core, gy);
+    }
+}
+
+/// torch.nn.MaxPool2d over [N, C, H, W].
+pub struct MaxPool2d {
+    pub core: PoolCore,
+}
+
+/// MaxPool2d with every argument per axis; a stride of 0 is the kernel.
+pub fn max_pool2d(kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, dh: i64, dw: i64, ceil_mode: bool) -> MaxPool2d {
+    var a: i64 = sh;
+    if a <= 0 {
+        a = kh;
+    }
+    var b: i64 = sw;
+    if b <= 0 {
+        b = kw;
+    }
+    return MaxPool2d {
+        core: nl_pool_core(POOL_MAX, kh, kw, a, b, ph, pw, dh, dw, ceil_mode, true)
+    };
+}
+
+/// MaxPool2d(k): a k x k window, stride k.
+pub fn MaxPool2d_new(k: i64) -> MaxPool2d {
+    return max_pool2d(k, k, k, k, 0, 0, 1, 1, false);
+}
+
+impl MaxPool2d {
+    pub fn forward(self: &mut MaxPool2d, x: &NdVec) -> NdVec {
+        return nl_pool2_forward(&mut self.core, x, "MaxPool2d");
+    }
+    pub fn backward(self: &mut MaxPool2d, gy: &NdVec) -> NdVec {
+        return nl_pool2_backward(&self.core, gy);
+    }
+}
+
+/// torch.nn.AvgPool1d over [N, C, L].
+pub struct AvgPool1d {
+    pub core: PoolCore,
+}
+
+/// AvgPool1d(kernel, stride, padding, ceil_mode, count_include_pad); stride 0 is the kernel.
+pub fn avg_pool1d(k: i64, stride: i64, padding: i64, ceil_mode: bool, count_include_pad: bool) -> AvgPool1d {
+    var s: i64 = stride;
+    if s <= 0 {
+        s = k;
+    }
+    return AvgPool1d {
+        core: nl_pool_core(POOL_AVG, 1, k, 1, s, 0, padding, 1, 1, ceil_mode, count_include_pad)
+    };
+}
+
+/// AvgPool1d(kernel): stride the kernel, padding counted.
+pub fn AvgPool1d_new(k: i64) -> AvgPool1d {
+    return avg_pool1d(k, k, 0, false, true);
+}
+
+impl AvgPool1d {
+    pub fn forward(self: &mut AvgPool1d, x: &NdVec) -> NdVec {
+        return nl_pool1_forward(&mut self.core, x, "AvgPool1d");
+    }
+    pub fn backward(self: &mut AvgPool1d, gy: &NdVec) -> NdVec {
+        return nl_pool1_backward(&self.core, gy);
+    }
+}
+
+/// torch.nn.AvgPool2d over [N, C, H, W].
+pub struct AvgPool2d {
+    pub core: PoolCore,
+}
+
+/// AvgPool2d with every argument per axis; a stride of 0 is the kernel.
+pub fn avg_pool2d(kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, ceil_mode: bool, count_include_pad: bool) -> AvgPool2d {
+    var a: i64 = sh;
+    if a <= 0 {
+        a = kh;
+    }
+    var b: i64 = sw;
+    if b <= 0 {
+        b = kw;
+    }
+    return AvgPool2d {
+        core: nl_pool_core(POOL_AVG, kh, kw, a, b, ph, pw, 1, 1, ceil_mode, count_include_pad)
+    };
+}
+
+/// AvgPool2d(k): a k x k window, stride k.
+pub fn AvgPool2d_new(k: i64) -> AvgPool2d {
+    return avg_pool2d(k, k, k, k, 0, 0, false, true);
+}
+
+impl AvgPool2d {
+    pub fn forward(self: &mut AvgPool2d, x: &NdVec) -> NdVec {
+        return nl_pool2_forward(&mut self.core, x, "AvgPool2d");
+    }
+    pub fn backward(self: &mut AvgPool2d, gy: &NdVec) -> NdVec {
+        return nl_pool2_backward(&self.core, gy);
+    }
+}
+
+impl Module for MaxPool1d {
+    pub fn visit(self: &MaxPool1d, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut MaxPool1d, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut MaxPool1d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut MaxPool1d) {
+    }
+}
+
+impl Module for MaxPool2d {
+    pub fn visit(self: &MaxPool2d, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut MaxPool2d, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut MaxPool2d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut MaxPool2d) {
+    }
+}
+
+impl Module for AvgPool1d {
+    pub fn visit(self: &AvgPool1d, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut AvgPool1d, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut AvgPool1d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut AvgPool1d) {
+    }
+}
+
+impl Module for AvgPool2d {
+    pub fn visit(self: &AvgPool2d, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut AvgPool2d, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut AvgPool2d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut AvgPool2d) {
+    }
+}
+
+// ═══ Batch normalization ═══
+
+/// The batch normalization of BatchNorm1d and BatchNorm2d: channel axis
+/// 1, statistics over every other axis.
+pub struct BnCore {
+    pub num_features: i64,
+    pub eps: f64,
+    /// The running statistics' factor; < 0: torch's momentum=None (the
+    /// cumulative average, 1 / num_batches_tracked)
+    pub momentum: f64,
+    pub affine: bool,
+    pub track_running_stats: bool,
+    pub weight: Vec<f64>,
+    pub bias: Vec<f64>,
+    pub grad_weight: Vec<f64>,
+    pub grad_bias: Vec<f64>,
+    pub running_mean: Vec<f64>,
+    pub running_var: Vec<f64>,
+    pub num_batches_tracked: i64,
+    pub training: bool,
+    /// The last forward: input, and the mean and 1 / sqrt(var + eps) used
+    pub x: NdVec,
+    pub mean: Vec<f64>,
+    pub invstd: Vec<f64>,
+    pub batch_stats: bool,
+}
+
+fn nl_bn_core(c: i64, eps: f64, momentum: f64, affine: bool, track: bool) -> BnCore {
+    var w: Vec<f64> = Vec::new();
+    var b: Vec<f64> = Vec::new();
+    if affine {
+        w = nl_ones(c);
+        b = nl_zeros(c);
+    }
+    var rm: Vec<f64> = Vec::new();
+    var rv: Vec<f64> = Vec::new();
+    if track {
+        rm = nl_zeros(c);
+        rv = nl_ones(c);
+    }
+    return BnCore {
+        num_features: c, eps: eps, momentum: momentum, affine: affine, track_running_stats: track, weight: w, bias: b, grad_weight: nl_zeros(w.len()), grad_bias: nl_zeros(b.len()), running_mean: rm, running_var: rv, num_batches_tracked: 0, training: true, x: nd_empty(), mean: Vec::new(), invstd: Vec::new(), batch_stats: true
+    };
+}
+
+impl BnCore {
+    pub fn run(self: &mut BnCore, x: &NdVec) -> NdVec {
+        if x.shape.len() < 2 || x.shape.get(1) != self.num_features {
+            panic("BatchNorm: the input's axis 1 must have num_features = " + int_to_str(self.num_features));
+        }
+        val n: i64 = x.shape.get(0);
+        val c: i64 = self.num_features;
+        val sp: i64 = x.data.len() / (n * c);
+        val m: i64 = n * sp;
+        self.x = x.clone();
+        val use_batch: bool = self.training || !self.track_running_stats;
+        self.batch_stats = use_batch;
+        var mean: Vec<f64> = nl_zeros(c);
+        var invstd: Vec<f64> = nl_zeros(c);
+        var ch: i64 = 0;
+        while ch < c {
+            if use_batch {
+                if self.training && m <= 1 {
+                    panic("BatchNorm: expected more than 1 value per channel when training, got input of size " + nn_shape_text(&x.shape));
+                }
+                var s: f64 = 0.0;
+                var b: i64 = 0;
+                while b < n {
+                    var k: i64 = 0;
+                    while k < sp {
+                        s = s + x.data.get((b * c + ch) * sp + k);
+                        k = k + 1;
+                    }
+                    b = b + 1;
+                }
+                val mu: f64 = s / (m as f64);
+                var v: f64 = 0.0;
+                b = 0;
+                while b < n {
+                    var k: i64 = 0;
+                    while k < sp {
+                        val d: f64 = x.data.get((b * c + ch) * sp + k) - mu;
+                        v = v + d * d;
+                        k = k + 1;
+                    }
+                    b = b + 1;
+                }
+                val var_b: f64 = v / (m as f64);
+                mean.set(ch, mu);
+                invstd.set(ch, 1.0 / nl_sqrt(var_b + self.eps));
+                if self.training && self.track_running_stats {
+                    var f: f64 = self.momentum;
+                    if f < 0.0 {
+                        f = 1.0 / ((self.num_batches_tracked + 1) as f64);
+                    }
+                    val var_u: f64 = v / ((m - 1) as f64);
+                    self.running_mean.set(ch, (1.0 - f) * self.running_mean.get(ch) + f * mu);
+                    self.running_var.set(ch, (1.0 - f) * self.running_var.get(ch) + f * var_u);
+                }
+            } else {
+                mean.set(ch, self.running_mean.get(ch));
+                invstd.set(ch, 1.0 / nl_sqrt(self.running_var.get(ch) + self.eps));
+            }
+            ch = ch + 1;
+        }
+        if self.training && self.track_running_stats {
+            self.num_batches_tracked = self.num_batches_tracked + 1;
+        }
+        var y: Vec<f64> = nl_zeros(x.data.len());
+        var b: i64 = 0;
+        while b < n {
+            ch = 0;
+            while ch < c {
+                var k: i64 = 0;
+                while k < sp {
+                    val i: i64 = (b * c + ch) * sp + k;
+                    var v: f64 = (x.data.get(i) - mean.get(ch)) * invstd.get(ch);
+                    if self.affine {
+                        v = v * self.weight.get(ch) + self.bias.get(ch);
+                    }
+                    y.set(i, v);
+                    k = k + 1;
+                }
+                ch = ch + 1;
+            }
+            b = b + 1;
+        }
+        self.mean = mean;
+        self.invstd = invstd;
+        return NdVec {
+            shape: x.shape.clone(), data: y
+        };
+    }
+
+    pub fn back(self: &mut BnCore, gy: &NdVec) -> NdVec {
+        val n: i64 = self.x.shape.get(0);
+        val c: i64 = self.num_features;
+        val sp: i64 = self.x.data.len() / (n * c);
+        val m: i64 = n * sp;
+        nl_check_grad("BatchNorm", gy, self.x.data.len());
+        var gx: Vec<f64> = nl_zeros(self.x.data.len());
+        var ch: i64 = 0;
+        while ch < c {
+            val mu: f64 = self.mean.get(ch);
+            val istd: f64 = self.invstd.get(ch);
+            var w: f64 = 1.0;
+            if self.affine {
+                w = self.weight.get(ch);
+            }
+            var sg: f64 = 0.0;
+            var sgx: f64 = 0.0;
+            var b: i64 = 0;
+            while b < n {
+                var k: i64 = 0;
+                while k < sp {
+                    val i: i64 = (b * c + ch) * sp + k;
+                    val xh: f64 = (self.x.data.get(i) - mu) * istd;
+                    sg = sg + gy.data.get(i);
+                    sgx = sgx + gy.data.get(i) * xh;
+                    k = k + 1;
+                }
+                b = b + 1;
+            }
+            if self.affine {
+                self.grad_weight.set(ch, self.grad_weight.get(ch) + sgx);
+                self.grad_bias.set(ch, self.grad_bias.get(ch) + sg);
+            }
+            b = 0;
+            while b < n {
+                var k: i64 = 0;
+                while k < sp {
+                    val i: i64 = (b * c + ch) * sp + k;
+                    val g: f64 = gy.data.get(i);
+                    if self.batch_stats {
+                        val xh: f64 = (self.x.data.get(i) - mu) * istd;
+                        gx.set(i, w * istd * (g - sg / (m as f64) - xh * sgx / (m as f64)));
+                    } else {
+                        gx.set(i, w * istd * g);
+                    }
+                    k = k + 1;
+                }
+                b = b + 1;
+            }
+            ch = ch + 1;
+        }
+        return NdVec {
+            shape: self.x.shape.clone(), data: gx
+        };
+    }
+
+    pub fn visit(self: &BnCore, prefix: str, sd: &mut StateDict) {
+        val cs: Vec<i64> = nn_shape1(self.num_features);
+        if self.affine {
+            sd_param(sd, prefix + "weight", &cs, &self.weight, &self.grad_weight);
+            sd_param(sd, prefix + "bias", &cs, &self.bias, &self.grad_bias);
+        }
+        if self.track_running_stats {
+            sd_buffer(sd, prefix + "running_mean", &cs, &self.running_mean);
+            sd_buffer(sd, prefix + "running_var", &cs, &self.running_var);
+            sd_buffer_int(sd, prefix + "num_batches_tracked", self.num_batches_tracked);
+        }
+    }
+
+    pub fn load(self: &mut BnCore, prefix: str, sd: &StateDict) {
+        val cs: Vec<i64> = nn_shape1(self.num_features);
+        if self.affine {
+            self.weight = sd_read(sd, prefix + "weight", &cs, &self.weight);
+            self.bias = sd_read(sd, prefix + "bias", &cs, &self.bias);
+        }
+        if self.track_running_stats {
+            self.running_mean = sd_read(sd, prefix + "running_mean", &cs, &self.running_mean);
+            self.running_var = sd_read(sd, prefix + "running_var", &cs, &self.running_var);
+            self.num_batches_tracked = sd_read_int(sd, prefix + "num_batches_tracked", self.num_batches_tracked);
+        }
+    }
+
+    pub fn zero(self: &mut BnCore) {
+        self.grad_weight = nl_zeros(self.weight.len());
+        self.grad_bias = nl_zeros(self.bias.len());
+    }
+}
+
+/// torch.nn.BatchNorm1d over [N, C] or [N, C, L].
+pub struct BatchNorm1d {
+    pub core: BnCore,
+}
+
+/// BatchNorm1d(num_features, eps, momentum (< 0: None), affine, track_running_stats).
+pub fn batch_norm1d(c: i64, eps: f64, momentum: f64, affine: bool, track: bool) -> BatchNorm1d {
+    return BatchNorm1d {
+        core: nl_bn_core(c, eps, momentum, affine, track)
+    };
+}
+
+/// BatchNorm1d(c): eps 1e-5, momentum 0.1, affine, running statistics.
+pub fn BatchNorm1d_new(c: i64) -> BatchNorm1d {
+    return batch_norm1d(c, 0.00001, 0.1, true, true);
+}
+
+impl BatchNorm1d {
+    pub fn forward(self: &mut BatchNorm1d, x: &NdVec) -> NdVec {
+        if x.shape.len() != 2 && x.shape.len() != 3 {
+            panic("BatchNorm1d: expected 2D or 3D input (got " + int_to_str(x.shape.len()) + "D input)");
+        }
+        return self.core.run(x);
+    }
+    pub fn backward(self: &mut BatchNorm1d, gy: &NdVec) -> NdVec {
+        return self.core.back(gy);
+    }
+}
+
+impl Module for BatchNorm1d {
+    pub fn visit(self: &BatchNorm1d, prefix: str, sd: &mut StateDict) {
+        self.core.visit(prefix, sd);
+    }
+    pub fn load(self: &mut BatchNorm1d, prefix: str, sd: &StateDict) {
+        self.core.load(prefix, sd);
+    }
+    pub fn set_training(self: &mut BatchNorm1d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut BatchNorm1d) {
+        self.core.zero();
+    }
+}
+
+/// torch.nn.BatchNorm2d over [N, C, H, W].
+pub struct BatchNorm2d {
+    pub core: BnCore,
+}
+
+/// BatchNorm2d(num_features, eps, momentum (< 0: None), affine, track_running_stats).
+pub fn batch_norm2d(c: i64, eps: f64, momentum: f64, affine: bool, track: bool) -> BatchNorm2d {
+    return BatchNorm2d {
+        core: nl_bn_core(c, eps, momentum, affine, track)
+    };
+}
+
+/// BatchNorm2d(c): eps 1e-5, momentum 0.1, affine, running statistics.
+pub fn BatchNorm2d_new(c: i64) -> BatchNorm2d {
+    return batch_norm2d(c, 0.00001, 0.1, true, true);
+}
+
+impl BatchNorm2d {
+    pub fn forward(self: &mut BatchNorm2d, x: &NdVec) -> NdVec {
+        if x.shape.len() != 4 {
+            panic("BatchNorm2d: expected 4D input (got " + int_to_str(x.shape.len()) + "D input)");
+        }
+        return self.core.run(x);
+    }
+    pub fn backward(self: &mut BatchNorm2d, gy: &NdVec) -> NdVec {
+        return self.core.back(gy);
+    }
+}
+
+impl Module for BatchNorm2d {
+    pub fn visit(self: &BatchNorm2d, prefix: str, sd: &mut StateDict) {
+        self.core.visit(prefix, sd);
+    }
+    pub fn load(self: &mut BatchNorm2d, prefix: str, sd: &StateDict) {
+        self.core.load(prefix, sd);
+    }
+    pub fn set_training(self: &mut BatchNorm2d, flag: bool) {
+        self.core.training = flag;
+    }
+    pub fn zero_grad(self: &mut BatchNorm2d) {
+        self.core.zero();
+    }
+}
+
+// ═══ LayerNorm and RMSNorm ═══
+
+/// torch.nn.LayerNorm over the last axes (normalized_shape): weight and
+/// bias of that shape.
+pub struct LayerNorm {
+    pub normalized_shape: Vec<i64>,
+    pub eps: f64,
+    pub elementwise_affine: bool,
+    pub has_bias: bool,
+    pub weight: Vec<f64>,
+    pub bias: Vec<f64>,
+    pub grad_weight: Vec<f64>,
+    pub grad_bias: Vec<f64>,
+    pub training: bool,
+    pub x: NdVec,
+    pub mean: Vec<f64>,
+    pub invstd: Vec<f64>,
+}
+
+/// LayerNorm(normalized_shape, eps, elementwise_affine, bias).
+pub fn layer_norm(normalized_shape: Vec<i64>, eps: f64, elementwise_affine: bool, bias: bool) -> LayerNorm {
+    val d: i64 = nn_numel(&normalized_shape);
+    var w: Vec<f64> = Vec::new();
+    var b: Vec<f64> = Vec::new();
+    if elementwise_affine {
+        w = nl_ones(d);
+        if bias {
+            b = nl_zeros(d);
+        }
+    }
+    return LayerNorm {
+        normalized_shape: normalized_shape, eps: eps, elementwise_affine: elementwise_affine, has_bias: elementwise_affine && bias, weight: w, bias: b, grad_weight: nl_zeros(w.len()), grad_bias: nl_zeros(b.len()), training: true, x: nd_empty(), mean: Vec::new(), invstd: Vec::new()
+    };
+}
+
+/// LayerNorm(d) over the last axis: eps 1e-5, weight and bias.
+pub fn LayerNorm_new(d: i64) -> LayerNorm {
+    return layer_norm(nn_shape1(d), 0.00001, true, true);
+}
+
+fn nl_check_trailing(name: str, shape: &Vec<i64>, ns: &Vec<i64>) {
+    var ok: bool = shape.len() >= ns.len();
+    if ok {
+        var i: i64 = 0;
+        while i < ns.len() {
+            if shape.get(shape.len() - ns.len() + i) != ns.get(i) {
+                ok = false;
+            }
+            i = i + 1;
+        }
+    }
+    if !ok {
+        panic(name + ": the input " + nn_shape_text(shape) + " does not end with normalized_shape " + nn_shape_text(ns));
+    }
+}
+
+impl LayerNorm {
+    pub fn forward(self: &mut LayerNorm, x: &NdVec) -> NdVec {
+        nl_check_trailing("LayerNorm", &x.shape, &self.normalized_shape);
+        val d: i64 = nn_numel(&self.normalized_shape);
+        val rows: i64 = x.data.len() / d;
+        self.x = x.clone();
+        var y: Vec<f64> = nl_zeros(x.data.len());
+        var mean: Vec<f64> = nl_zeros(rows);
+        var invstd: Vec<f64> = nl_zeros(rows);
+        var r: i64 = 0;
+        while r < rows {
+            var s: f64 = 0.0;
+            var k: i64 = 0;
+            while k < d {
+                s = s + x.data.get(r * d + k);
+                k = k + 1;
+            }
+            val mu: f64 = s / (d as f64);
+            var v: f64 = 0.0;
+            k = 0;
+            while k < d {
+                val e: f64 = x.data.get(r * d + k) - mu;
+                v = v + e * e;
+                k = k + 1;
+            }
+            val istd: f64 = 1.0 / nl_sqrt(v / (d as f64) + self.eps);
+            mean.set(r, mu);
+            invstd.set(r, istd);
+            k = 0;
+            while k < d {
+                var o: f64 = (x.data.get(r * d + k) - mu) * istd;
+                if self.elementwise_affine {
+                    o = o * self.weight.get(k);
+                }
+                if self.has_bias {
+                    o = o + self.bias.get(k);
+                }
+                y.set(r * d + k, o);
+                k = k + 1;
+            }
+            r = r + 1;
+        }
+        self.mean = mean;
+        self.invstd = invstd;
+        return NdVec {
+            shape: x.shape.clone(), data: y
+        };
+    }
+
+    pub fn backward(self: &mut LayerNorm, gy: &NdVec) -> NdVec {
+        val d: i64 = nn_numel(&self.normalized_shape);
+        val rows: i64 = self.x.data.len() / d;
+        nl_check_grad("LayerNorm", gy, self.x.data.len());
+        var gx: Vec<f64> = nl_zeros(self.x.data.len());
+        var r: i64 = 0;
+        while r < rows {
+            val mu: f64 = self.mean.get(r);
+            val istd: f64 = self.invstd.get(r);
+            var sg: f64 = 0.0;
+            var sgx: f64 = 0.0;
+            var k: i64 = 0;
+            while k < d {
+                val i: i64 = r * d + k;
+                val xh: f64 = (self.x.data.get(i) - mu) * istd;
+                var gh: f64 = gy.data.get(i);
+                if self.elementwise_affine {
+                    self.grad_weight.set(k, self.grad_weight.get(k) + gh * xh);
+                    gh = gh * self.weight.get(k);
+                }
+                if self.has_bias {
+                    self.grad_bias.set(k, self.grad_bias.get(k) + gy.data.get(i));
+                }
+                sg = sg + gh;
+                sgx = sgx + gh * xh;
+                k = k + 1;
+            }
+            k = 0;
+            while k < d {
+                val i: i64 = r * d + k;
+                val xh: f64 = (self.x.data.get(i) - mu) * istd;
+                var gh: f64 = gy.data.get(i);
+                if self.elementwise_affine {
+                    gh = gh * self.weight.get(k);
+                }
+                gx.set(i, istd * (gh - sg / (d as f64) - xh * sgx / (d as f64)));
+                k = k + 1;
+            }
+            r = r + 1;
+        }
+        return NdVec {
+            shape: self.x.shape.clone(), data: gx
+        };
+    }
+}
+
+impl Module for LayerNorm {
+    pub fn visit(self: &LayerNorm, prefix: str, sd: &mut StateDict) {
+        if self.elementwise_affine {
+            sd_param(sd, prefix + "weight", &self.normalized_shape, &self.weight, &self.grad_weight);
+        }
+        if self.has_bias {
+            sd_param(sd, prefix + "bias", &self.normalized_shape, &self.bias, &self.grad_bias);
+        }
+    }
+    pub fn load(self: &mut LayerNorm, prefix: str, sd: &StateDict) {
+        if self.elementwise_affine {
+            self.weight = sd_read(sd, prefix + "weight", &self.normalized_shape, &self.weight);
+        }
+        if self.has_bias {
+            self.bias = sd_read(sd, prefix + "bias", &self.normalized_shape, &self.bias);
+        }
+    }
+    pub fn set_training(self: &mut LayerNorm, flag: bool) {
+        self.training = flag;
+    }
+    pub fn zero_grad(self: &mut LayerNorm) {
+        self.grad_weight = nl_zeros(self.weight.len());
+        self.grad_bias = nl_zeros(self.bias.len());
+    }
+}
+
+/// The eps torch's RMSNorm takes when it is None: float64's machine epsilon.
+pub const RMS_EPS_DEFAULT: f64 = 0.0000000000000002220446049250313;
+
+/// torch.nn.RMSNorm over the last axes: y = x / sqrt(mean(x^2) + eps) * weight.
+pub struct RMSNorm {
+    pub normalized_shape: Vec<i64>,
+    pub eps: f64,
+    pub elementwise_affine: bool,
+    pub weight: Vec<f64>,
+    pub grad_weight: Vec<f64>,
+    pub training: bool,
+    pub x: NdVec,
+    pub rinv: Vec<f64>,
+}
+
+/// RMSNorm(normalized_shape, eps (< 0: None, float64's epsilon), elementwise_affine).
+pub fn rms_norm(normalized_shape: Vec<i64>, eps: f64, elementwise_affine: bool) -> RMSNorm {
+    val d: i64 = nn_numel(&normalized_shape);
+    var w: Vec<f64> = Vec::new();
+    if elementwise_affine {
+        w = nl_ones(d);
+    }
+    var e: f64 = eps;
+    if e < 0.0 {
+        e = RMS_EPS_DEFAULT;
+    }
+    return RMSNorm {
+        normalized_shape: normalized_shape, eps: e, elementwise_affine: elementwise_affine, weight: w, grad_weight: nl_zeros(w.len()), training: true, x: nd_empty(), rinv: Vec::new()
+    };
+}
+
+/// RMSNorm(d) over the last axis: eps None, a weight.
+pub fn RMSNorm_new(d: i64) -> RMSNorm {
+    return rms_norm(nn_shape1(d), -1.0, true);
+}
+
+impl RMSNorm {
+    pub fn forward(self: &mut RMSNorm, x: &NdVec) -> NdVec {
+        nl_check_trailing("RMSNorm", &x.shape, &self.normalized_shape);
+        val d: i64 = nn_numel(&self.normalized_shape);
+        val rows: i64 = x.data.len() / d;
+        self.x = x.clone();
+        var y: Vec<f64> = nl_zeros(x.data.len());
+        var rinv: Vec<f64> = nl_zeros(rows);
+        var r: i64 = 0;
+        while r < rows {
+            var s: f64 = 0.0;
+            var k: i64 = 0;
+            while k < d {
+                val v: f64 = x.data.get(r * d + k);
+                s = s + v * v;
+                k = k + 1;
+            }
+            val ri: f64 = 1.0 / nl_sqrt(s / (d as f64) + self.eps);
+            rinv.set(r, ri);
+            k = 0;
+            while k < d {
+                var o: f64 = x.data.get(r * d + k) * ri;
+                if self.elementwise_affine {
+                    o = o * self.weight.get(k);
+                }
+                y.set(r * d + k, o);
+                k = k + 1;
+            }
+            r = r + 1;
+        }
+        self.rinv = rinv;
+        return NdVec {
+            shape: x.shape.clone(), data: y
+        };
+    }
+
+    pub fn backward(self: &mut RMSNorm, gy: &NdVec) -> NdVec {
+        val d: i64 = nn_numel(&self.normalized_shape);
+        val rows: i64 = self.x.data.len() / d;
+        nl_check_grad("RMSNorm", gy, self.x.data.len());
+        var gx: Vec<f64> = nl_zeros(self.x.data.len());
+        var r: i64 = 0;
+        while r < rows {
+            val ri: f64 = self.rinv.get(r);
+            var dot: f64 = 0.0;
+            var k: i64 = 0;
+            while k < d {
+                val i: i64 = r * d + k;
+                var g0: f64 = gy.data.get(i);
+                if self.elementwise_affine {
+                    self.grad_weight.set(k, self.grad_weight.get(k) + g0 * self.x.data.get(i) * ri);
+                    g0 = g0 * self.weight.get(k);
+                }
+                dot = dot + g0 * self.x.data.get(i);
+                k = k + 1;
+            }
+            k = 0;
+            while k < d {
+                val i: i64 = r * d + k;
+                var g0: f64 = gy.data.get(i);
+                if self.elementwise_affine {
+                    g0 = g0 * self.weight.get(k);
+                }
+                gx.set(i, ri * g0 - ri * ri * ri * self.x.data.get(i) * dot / (d as f64));
+                k = k + 1;
+            }
+            r = r + 1;
+        }
+        return NdVec {
+            shape: self.x.shape.clone(), data: gx
+        };
+    }
+}
+
+impl Module for RMSNorm {
+    pub fn visit(self: &RMSNorm, prefix: str, sd: &mut StateDict) {
+        if self.elementwise_affine {
+            sd_param(sd, prefix + "weight", &self.normalized_shape, &self.weight, &self.grad_weight);
+        }
+    }
+    pub fn load(self: &mut RMSNorm, prefix: str, sd: &StateDict) {
+        if self.elementwise_affine {
+            self.weight = sd_read(sd, prefix + "weight", &self.normalized_shape, &self.weight);
+        }
+    }
+    pub fn set_training(self: &mut RMSNorm, flag: bool) {
+        self.training = flag;
+    }
+    pub fn zero_grad(self: &mut RMSNorm) {
+        self.grad_weight = nl_zeros(self.weight.len());
+    }
+}
+
+// ═══ Dropout ═══
+
+/// torch.nn.Dropout as a module over nn_reg.fd's Dropout (its mask stream:
+/// the global seed and the layer's stream id). Train: x * mask / (1 - p);
+/// eval: the identity.
+pub struct DropoutLayer {
+    pub d: Dropout,
+    pub mask: Vec<f64>,
+}
+
+/// Dropout(p).
+pub fn dropout_layer(p: f64) -> DropoutLayer {
+    return DropoutLayer {
+        d: dropout_new(p, nn_seed(), nn_next_id()), mask: Vec::new()
+    };
+}
+
+/// Dropout with p given in percent (the `model` declaration takes integers).
+pub fn DropoutLayer_new(percent: i64) -> DropoutLayer {
+    return dropout_layer((percent as f64) / 100.0);
+}
+
+impl DropoutLayer {
+    pub fn forward(self: &mut DropoutLayer, x: &NdVec) -> NdVec {
+        self.mask = dropout_mask(&mut self.d, x.data.len());
+        if !self.d.train {
+            return x.clone();
+        }
+        return NdVec {
+            shape: x.shape.clone(), data: dropout_apply(&x.data, &self.mask)
+        };
+    }
+    pub fn backward(self: &mut DropoutLayer, gy: &NdVec) -> NdVec {
+        if !self.d.train {
+            return gy.clone();
+        }
+        return NdVec {
+            shape: gy.shape.clone(), data: dropout_backward(&gy.data, &self.mask)
+        };
+    }
+}
+
+impl Module for DropoutLayer {
+    pub fn visit(self: &DropoutLayer, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut DropoutLayer, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut DropoutLayer, flag: bool) {
+        self.d.train = flag;
+    }
+    pub fn zero_grad(self: &mut DropoutLayer) {
+    }
+}
+
+// ═══ Flatten ═══
+
+/// torch.nn.Flatten(start_dim, end_dim): axes start..end become one.
+pub struct Flatten {
+    pub start_dim: i64,
+    pub end_dim: i64,
+    pub in_shape: Vec<i64>,
+}
+
+/// Flatten(start_dim, end_dim) (negative axes count from the end).
+pub fn flatten_layer(start_dim: i64, end_dim: i64) -> Flatten {
+    return Flatten {
+        start_dim: start_dim, end_dim: end_dim, in_shape: Vec::new()
+    };
+}
+
+/// Flatten(): start_dim 1, end_dim -1.
+pub fn Flatten_new() -> Flatten {
+    return flatten_layer(1, -1);
+}
+
+/// The shape Flatten gives.
+pub fn flatten_shape(shape: &Vec<i64>, start_dim: i64, end_dim: i64) -> Vec<i64> {
+    val nd0: i64 = shape.len();
+    var s: i64 = start_dim;
+    var e: i64 = end_dim;
+    if s < 0 {
+        s = s + nd0;
+    }
+    if e < 0 {
+        e = e + nd0;
+    }
+    if nd0 == 0 {
+        return nn_shape1(1);
+    }
+    if s < 0 || e >= nd0 || s > e {
+        panic("Flatten: start_dim " + int_to_str(start_dim) + " and end_dim " + int_to_str(end_dim) + " do not fit " + nn_shape_text(shape));
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < s {
+        out.push(shape.get(i));
+        i = i + 1;
+    }
+    var p: i64 = 1;
+    while i <= e {
+        p = p * shape.get(i);
+        i = i + 1;
+    }
+    out.push(p);
+    while i < nd0 {
+        out.push(shape.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+impl Flatten {
+    pub fn forward(self: &mut Flatten, x: &NdVec) -> NdVec {
+        self.in_shape = x.shape.clone();
+        return NdVec {
+            shape: flatten_shape(&x.shape, self.start_dim, self.end_dim), data: x.data.clone()
+        };
+    }
+    pub fn backward(self: &mut Flatten, gy: &NdVec) -> NdVec {
+        return NdVec {
+            shape: self.in_shape.clone(), data: gy.data.clone()
+        };
+    }
+}
+
+impl Module for Flatten {
+    pub fn visit(self: &Flatten, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut Flatten, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut Flatten, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut Flatten) {
+    }
+}
+
+// ═══ Activations as layers ═══
+
+/// Activation kinds (Activation.kind).
+pub const ACT_RELU: i64 = 0;
+pub const ACT_TANH: i64 = 1;
+pub const ACT_SIGMOID: i64 = 2;
+pub const ACT_GELU: i64 = 3;
+pub const ACT_GELU_TANH: i64 = 4;
+pub const ACT_SILU: i64 = 5;
+/// param: negative_slope
+pub const ACT_LEAKY_RELU: i64 = 6;
+/// param: alpha
+pub const ACT_ELU: i64 = 7;
+pub const ACT_MISH: i64 = 8;
+/// Over the last axis
+pub const ACT_SOFTMAX: i64 = 9;
+/// Over the last axis
+pub const ACT_LOG_SOFTMAX: i64 = 10;
+
+/// One of activations.fd's functions as a layer (no parameters).
+pub struct Activation {
+    pub kind: i64,
+    pub param: f64,
+    pub x: NdVec,
+}
+
+/// An activation of a kind (ACT_*) and its parameter (slope, alpha; else ignored).
+pub fn activation(kind: i64, param: f64) -> Activation {
+    return Activation {
+        kind: kind, param: param, x: nd_empty()
+    };
+}
+
+/// Activation(kind) with torch's default parameter (LeakyReLU 0.01, ELU 1).
+pub fn Activation_new(kind: i64) -> Activation {
+    var p: f64 = 0.0;
+    if kind == ACT_LEAKY_RELU {
+        p = 0.01;
+    }
+    if kind == ACT_ELU {
+        p = 1.0;
+    }
+    return activation(kind, p);
+}
+
+impl Activation {
+    pub fn forward(self: &mut Activation, x: &NdVec) -> NdVec {
+        self.x = x.clone();
+        val k: i64 = self.kind;
+        var y: Vec<f64> = Vec::new();
+        if k == ACT_RELU {
+            y = act_relu(x.data.clone());
+        } else if k == ACT_TANH {
+            y = act_tanh(x.data.clone());
+        } else if k == ACT_SIGMOID {
+            y = act_sigmoid(x.data.clone());
+        } else if k == ACT_GELU {
+            y = act_gelu(x.data.clone());
+        } else if k == ACT_GELU_TANH {
+            y = act_gelu_tanh(x.data.clone());
+        } else if k == ACT_SILU {
+            y = act_silu(x.data.clone());
+        } else if k == ACT_LEAKY_RELU {
+            y = act_leaky_relu(x.data.clone(), self.param);
+        } else if k == ACT_ELU {
+            y = act_elu(x.data.clone(), self.param);
+        } else if k == ACT_MISH {
+            y = act_mish(x.data.clone());
+        } else if k == ACT_SOFTMAX {
+            y = act_softmax(x.data.clone(), x.shape.clone(), -1);
+        } else if k == ACT_LOG_SOFTMAX {
+            y = act_log_softmax(x.data.clone(), x.shape.clone(), -1);
+        } else {
+            panic("Activation: unknown kind " + int_to_str(k));
+        }
+        return NdVec {
+            shape: x.shape.clone(), data: y
+        };
+    }
+
+    pub fn backward(self: &mut Activation, gy: &NdVec) -> NdVec {
+        val k: i64 = self.kind;
+        val x: Vec<f64> = self.x.data.clone();
+        val g: Vec<f64> = gy.data.clone();
+        nl_check_grad("Activation", gy, x.len());
+        var gx: Vec<f64> = Vec::new();
+        if k == ACT_RELU {
+            gx = act_relu_backward(x, g);
+        } else if k == ACT_TANH {
+            gx = act_tanh_backward(x, g);
+        } else if k == ACT_SIGMOID {
+            gx = act_sigmoid_backward(x, g);
+        } else if k == ACT_GELU {
+            gx = act_gelu_backward(x, g);
+        } else if k == ACT_GELU_TANH {
+            gx = act_gelu_tanh_backward(x, g);
+        } else if k == ACT_SILU {
+            gx = act_silu_backward(x, g);
+        } else if k == ACT_LEAKY_RELU {
+            gx = act_leaky_relu_backward(x, self.param, g);
+        } else if k == ACT_ELU {
+            gx = act_elu_backward(x, self.param, g);
+        } else if k == ACT_MISH {
+            gx = act_mish_backward(x, g);
+        } else if k == ACT_SOFTMAX {
+            gx = act_softmax_backward(x, self.x.shape.clone(), -1, g);
+        } else {
+            gx = act_log_softmax_backward(x, self.x.shape.clone(), -1, g);
+        }
+        return NdVec {
+            shape: self.x.shape.clone(), data: gx
+        };
+    }
+}
+
+impl Module for Activation {
+    pub fn visit(self: &Activation, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut Activation, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut Activation, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut Activation) {
+    }
+}
+
+/// torch.nn.ReLU, Tanh, Sigmoid, GELU and SiLU as their own types (the
+/// `model` declaration names a layer by its type: `act: ReLU`).
+pub struct ReLU {
+    pub a: Activation,
+}
+
+pub fn ReLU_new() -> ReLU {
+    return ReLU {
+        a: activation(ACT_RELU, 0.0)
+    };
+}
+
+impl ReLU {
+    pub fn forward(self: &mut ReLU, x: &NdVec) -> NdVec {
+        return self.a.forward(x);
+    }
+    pub fn backward(self: &mut ReLU, gy: &NdVec) -> NdVec {
+        return self.a.backward(gy);
+    }
+}
+
+impl Module for ReLU {
+    pub fn visit(self: &ReLU, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut ReLU, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut ReLU, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut ReLU) {
+    }
+}
+
+pub struct Tanh {
+    pub a: Activation,
+}
+
+pub fn Tanh_new() -> Tanh {
+    return Tanh {
+        a: activation(ACT_TANH, 0.0)
+    };
+}
+
+impl Tanh {
+    pub fn forward(self: &mut Tanh, x: &NdVec) -> NdVec {
+        return self.a.forward(x);
+    }
+    pub fn backward(self: &mut Tanh, gy: &NdVec) -> NdVec {
+        return self.a.backward(gy);
+    }
+}
+
+impl Module for Tanh {
+    pub fn visit(self: &Tanh, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut Tanh, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut Tanh, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut Tanh) {
+    }
+}
+
+pub struct Sigmoid {
+    pub a: Activation,
+}
+
+pub fn Sigmoid_new() -> Sigmoid {
+    return Sigmoid {
+        a: activation(ACT_SIGMOID, 0.0)
+    };
+}
+
+impl Sigmoid {
+    pub fn forward(self: &mut Sigmoid, x: &NdVec) -> NdVec {
+        return self.a.forward(x);
+    }
+    pub fn backward(self: &mut Sigmoid, gy: &NdVec) -> NdVec {
+        return self.a.backward(gy);
+    }
+}
+
+impl Module for Sigmoid {
+    pub fn visit(self: &Sigmoid, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut Sigmoid, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut Sigmoid, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut Sigmoid) {
+    }
+}
+
+pub struct GELU {
+    pub a: Activation,
+}
+
+pub fn GELU_new() -> GELU {
+    return GELU {
+        a: activation(ACT_GELU, 0.0)
+    };
+}
+
+impl GELU {
+    pub fn forward(self: &mut GELU, x: &NdVec) -> NdVec {
+        return self.a.forward(x);
+    }
+    pub fn backward(self: &mut GELU, gy: &NdVec) -> NdVec {
+        return self.a.backward(gy);
+    }
+}
+
+impl Module for GELU {
+    pub fn visit(self: &GELU, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut GELU, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut GELU, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut GELU) {
+    }
+}
+
+pub struct SiLU {
+    pub a: Activation,
+}
+
+pub fn SiLU_new() -> SiLU {
+    return SiLU {
+        a: activation(ACT_SILU, 0.0)
+    };
+}
+
+impl SiLU {
+    pub fn forward(self: &mut SiLU, x: &NdVec) -> NdVec {
+        return self.a.forward(x);
+    }
+    pub fn backward(self: &mut SiLU, gy: &NdVec) -> NdVec {
+        return self.a.backward(gy);
+    }
+}
+
+impl Module for SiLU {
+    pub fn visit(self: &SiLU, prefix: str, sd: &mut StateDict) {
+    }
+    pub fn load(self: &mut SiLU, prefix: str, sd: &StateDict) {
+    }
+    pub fn set_training(self: &mut SiLU, flag: bool) {
+    }
+    pub fn zero_grad(self: &mut SiLU) {
+    }
+}
+
+// ═══ Sequential ═══
+
+/// A layer of a Sequential.
+pub enum Layer {
+    Lin(Linear),
+    Emb(Embedding),
+    C1(Conv1d),
+    C2(Conv2d),
+    MaxP1(MaxPool1d),
+    MaxP2(MaxPool2d),
+    AvgP1(AvgPool1d),
+    AvgP2(AvgPool2d),
+    Bn1(BatchNorm1d),
+    Bn2(BatchNorm2d),
+    Ln(LayerNorm),
+    Rms(RMSNorm),
+    Drop(DropoutLayer),
+    Flat(Flatten),
+    Act(Activation),
+}
+
+/// torch.nn.Sequential: the layers in order; child i is named "i"
+/// (`0.weight`, `2.bias`).
+pub struct Sequential {
+    pub layers: Vec<Layer>,
+}
+
+/// An empty Sequential (add layers with `add`).
+pub fn Sequential_new() -> Sequential {
+    return Sequential {
+        layers: Vec::new()
+    };
+}
+
+fn nl_layer_forward(l: Layer, x: &NdVec, out: &mut NdVec) -> Layer {
+    match l {
+        Layer::Lin(a) => {
+            var b: Linear = a;
+            *out = b.forward(x);
+            return Layer::Lin(b);
+        }
+        Layer::Emb(a) => {
+            var b: Embedding = a;
+            *out = b.forward(x);
+            return Layer::Emb(b);
+        }
+        Layer::C1(a) => {
+            var b: Conv1d = a;
+            *out = b.forward(x);
+            return Layer::C1(b);
+        }
+        Layer::C2(a) => {
+            var b: Conv2d = a;
+            *out = b.forward(x);
+            return Layer::C2(b);
+        }
+        Layer::MaxP1(a) => {
+            var b: MaxPool1d = a;
+            *out = b.forward(x);
+            return Layer::MaxP1(b);
+        }
+        Layer::MaxP2(a) => {
+            var b: MaxPool2d = a;
+            *out = b.forward(x);
+            return Layer::MaxP2(b);
+        }
+        Layer::AvgP1(a) => {
+            var b: AvgPool1d = a;
+            *out = b.forward(x);
+            return Layer::AvgP1(b);
+        }
+        Layer::AvgP2(a) => {
+            var b: AvgPool2d = a;
+            *out = b.forward(x);
+            return Layer::AvgP2(b);
+        }
+        Layer::Bn1(a) => {
+            var b: BatchNorm1d = a;
+            *out = b.forward(x);
+            return Layer::Bn1(b);
+        }
+        Layer::Bn2(a) => {
+            var b: BatchNorm2d = a;
+            *out = b.forward(x);
+            return Layer::Bn2(b);
+        }
+        Layer::Ln(a) => {
+            var b: LayerNorm = a;
+            *out = b.forward(x);
+            return Layer::Ln(b);
+        }
+        Layer::Rms(a) => {
+            var b: RMSNorm = a;
+            *out = b.forward(x);
+            return Layer::Rms(b);
+        }
+        Layer::Drop(a) => {
+            var b: DropoutLayer = a;
+            *out = b.forward(x);
+            return Layer::Drop(b);
+        }
+        Layer::Flat(a) => {
+            var b: Flatten = a;
+            *out = b.forward(x);
+            return Layer::Flat(b);
+        }
+        Layer::Act(a) => {
+            var b: Activation = a;
+            *out = b.forward(x);
+            return Layer::Act(b);
+        }
+    }
+}
+
+fn nl_layer_backward(l: Layer, gy: &NdVec, out: &mut NdVec) -> Layer {
+    match l {
+        Layer::Lin(a) => {
+            var b: Linear = a;
+            *out = b.backward(gy);
+            return Layer::Lin(b);
+        }
+        Layer::Emb(a) => {
+            var b: Embedding = a;
+            *out = b.backward(gy);
+            return Layer::Emb(b);
+        }
+        Layer::C1(a) => {
+            var b: Conv1d = a;
+            *out = b.backward(gy);
+            return Layer::C1(b);
+        }
+        Layer::C2(a) => {
+            var b: Conv2d = a;
+            *out = b.backward(gy);
+            return Layer::C2(b);
+        }
+        Layer::MaxP1(a) => {
+            var b: MaxPool1d = a;
+            *out = b.backward(gy);
+            return Layer::MaxP1(b);
+        }
+        Layer::MaxP2(a) => {
+            var b: MaxPool2d = a;
+            *out = b.backward(gy);
+            return Layer::MaxP2(b);
+        }
+        Layer::AvgP1(a) => {
+            var b: AvgPool1d = a;
+            *out = b.backward(gy);
+            return Layer::AvgP1(b);
+        }
+        Layer::AvgP2(a) => {
+            var b: AvgPool2d = a;
+            *out = b.backward(gy);
+            return Layer::AvgP2(b);
+        }
+        Layer::Bn1(a) => {
+            var b: BatchNorm1d = a;
+            *out = b.backward(gy);
+            return Layer::Bn1(b);
+        }
+        Layer::Bn2(a) => {
+            var b: BatchNorm2d = a;
+            *out = b.backward(gy);
+            return Layer::Bn2(b);
+        }
+        Layer::Ln(a) => {
+            var b: LayerNorm = a;
+            *out = b.backward(gy);
+            return Layer::Ln(b);
+        }
+        Layer::Rms(a) => {
+            var b: RMSNorm = a;
+            *out = b.backward(gy);
+            return Layer::Rms(b);
+        }
+        Layer::Drop(a) => {
+            var b: DropoutLayer = a;
+            *out = b.backward(gy);
+            return Layer::Drop(b);
+        }
+        Layer::Flat(a) => {
+            var b: Flatten = a;
+            *out = b.backward(gy);
+            return Layer::Flat(b);
+        }
+        Layer::Act(a) => {
+            var b: Activation = a;
+            *out = b.backward(gy);
+            return Layer::Act(b);
+        }
+    }
+}
+
+fn nl_layer_visit(l: &Layer, prefix: str, sd: &mut StateDict) {
+    match l {
+        Layer::Lin(a) => {
+            a.visit(prefix, sd);
+        }
+        Layer::Emb(a) => {
+            a.visit(prefix, sd);
+        }
+        Layer::C1(a) => {
+            a.visit(prefix, sd);
+        }
+        Layer::C2(a) => {
+            a.visit(prefix, sd);
+        }
+        Layer::Bn1(a) => {
+            a.visit(prefix, sd);
+        }
+        Layer::Bn2(a) => {
+            a.visit(prefix, sd);
+        }
+        Layer::Ln(a) => {
+            a.visit(prefix, sd);
+        }
+        Layer::Rms(a) => {
+            a.visit(prefix, sd);
+        }
+        _ => {
+        }
+    }
+}
+
+// What: 0 load, 1 set_training, 2 zero_grad
+fn nl_layer_mut(l: Layer, what: i64, prefix: str, sd: &StateDict, flag: bool) -> Layer {
+    match l {
+        Layer::Lin(a) => {
+            var b: Linear = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::Lin(b);
+        }
+        Layer::Emb(a) => {
+            var b: Embedding = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::Emb(b);
+        }
+        Layer::C1(a) => {
+            var b: Conv1d = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::C1(b);
+        }
+        Layer::C2(a) => {
+            var b: Conv2d = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::C2(b);
+        }
+        Layer::Bn1(a) => {
+            var b: BatchNorm1d = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::Bn1(b);
+        }
+        Layer::Bn2(a) => {
+            var b: BatchNorm2d = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::Bn2(b);
+        }
+        Layer::Ln(a) => {
+            var b: LayerNorm = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::Ln(b);
+        }
+        Layer::Rms(a) => {
+            var b: RMSNorm = a;
+            if what == 0 {
+                b.load(prefix, sd);
+            } else if what == 1 {
+                b.set_training(flag);
+            } else {
+                b.zero_grad();
+            }
+            return Layer::Rms(b);
+        }
+        Layer::Drop(a) => {
+            var b: DropoutLayer = a;
+            if what == 1 {
+                b.set_training(flag);
+            }
+            return Layer::Drop(b);
+        }
+        Layer::MaxP1(a) => {
+            var b: MaxPool1d = a;
+            if what == 1 {
+                b.set_training(flag);
+            }
+            return Layer::MaxP1(b);
+        }
+        Layer::MaxP2(a) => {
+            var b: MaxPool2d = a;
+            if what == 1 {
+                b.set_training(flag);
+            }
+            return Layer::MaxP2(b);
+        }
+        Layer::AvgP1(a) => {
+            var b: AvgPool1d = a;
+            if what == 1 {
+                b.set_training(flag);
+            }
+            return Layer::AvgP1(b);
+        }
+        Layer::AvgP2(a) => {
+            var b: AvgPool2d = a;
+            if what == 1 {
+                b.set_training(flag);
+            }
+            return Layer::AvgP2(b);
+        }
+        Layer::Flat(a) => {
+            return Layer::Flat(a);
+        }
+        Layer::Act(a) => {
+            return Layer::Act(a);
+        }
+    }
+}
+
+impl Layer {
+    /// The layer's forward pass (it keeps what backward needs).
+    pub fn forward(self: &mut Layer, x: &NdVec) -> NdVec {
+        var out: NdVec = nd_empty();
+        val l: Layer = nl_layer_forward(*self, x, &mut out);
+        *self = l;
+        return out;
+    }
+
+    /// The layer's backward pass.
+    pub fn backward(self: &mut Layer, gy: &NdVec) -> NdVec {
+        var out: NdVec = nd_empty();
+        val l: Layer = nl_layer_backward(*self, gy, &mut out);
+        *self = l;
+        return out;
+    }
+}
+
+impl Module for Layer {
+    pub fn visit(self: &Layer, prefix: str, sd: &mut StateDict) {
+        nl_layer_visit(self, prefix, sd);
+    }
+    pub fn load(self: &mut Layer, prefix: str, sd: &StateDict) {
+        val l: Layer = nl_layer_mut(*self, 0, prefix, sd, false);
+        *self = l;
+    }
+    pub fn set_training(self: &mut Layer, flag: bool) {
+        val none: StateDict = sd_new();
+        val l: Layer = nl_layer_mut(*self, 1, "", &none, flag);
+        *self = l;
+    }
+    pub fn zero_grad(self: &mut Layer) {
+        val none: StateDict = sd_new();
+        val l: Layer = nl_layer_mut(*self, 2, "", &none, false);
+        *self = l;
+    }
+}
+
+impl Sequential {
+    /// Appends a layer.
+    pub fn add(self: &mut Sequential, l: Layer) {
+        self.layers.push(l);
+    }
+
+    /// The number of layers.
+    pub fn count(self: &Sequential) -> i64 {
+        return self.layers.len();
+    }
+
+    pub fn forward(self: &mut Sequential, x: &NdVec) -> NdVec {
+        var cur: NdVec = x.clone();
+        var i: i64 = 0;
+        while i < self.layers.len() {
+            var nxt: NdVec = nd_empty();
+            val l: Layer = nl_layer_forward(self.layers.get(i), &cur, &mut nxt);
+            self.layers.set(i, l);
+            cur = nxt;
+            i = i + 1;
+        }
+        return cur;
+    }
+
+    pub fn backward(self: &mut Sequential, gy: &NdVec) -> NdVec {
+        var cur: NdVec = gy.clone();
+        var i: i64 = self.layers.len() - 1;
+        while i >= 0 {
+            var nxt: NdVec = nd_empty();
+            val l: Layer = nl_layer_backward(self.layers.get(i), &cur, &mut nxt);
+            self.layers.set(i, l);
+            cur = nxt;
+            i = i - 1;
+        }
+        return cur;
+    }
+}
+
+impl Module for Sequential {
+    pub fn visit(self: &Sequential, prefix: str, sd: &mut StateDict) {
+        var i: i64 = 0;
+        while i < self.layers.len() {
+            val l: Layer = self.layers.get(i);
+            nl_layer_visit(&l, prefix + int_to_str(i) + ".", sd);
+            i = i + 1;
+        }
+    }
+    pub fn load(self: &mut Sequential, prefix: str, sd: &StateDict) {
+        var i: i64 = 0;
+        while i < self.layers.len() {
+            val l: Layer = nl_layer_mut(self.layers.get(i), 0, prefix + int_to_str(i) + ".", sd, false);
+            self.layers.set(i, l);
+            i = i + 1;
+        }
+    }
+    pub fn set_training(self: &mut Sequential, flag: bool) {
+        val none: StateDict = sd_new();
+        var i: i64 = 0;
+        while i < self.layers.len() {
+            val l: Layer = nl_layer_mut(self.layers.get(i), 1, "", &none, flag);
+            self.layers.set(i, l);
+            i = i + 1;
+        }
+    }
+    pub fn zero_grad(self: &mut Sequential) {
+        val none: StateDict = sd_new();
+        var i: i64 = 0;
+        while i < self.layers.len() {
+            val l: Layer = nl_layer_mut(self.layers.get(i), 2, "", &none, false);
+            self.layers.set(i, l);
+            i = i + 1;
+        }
+    }
+}

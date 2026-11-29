@@ -1,0 +1,132 @@
+// stdlib/torch_pt.fd against torch.load(weights_only=True) (aiml-roadmap
+// AI34): five files saved by torch.save (tests/ml/oracle/gen_torch_pt.py),
+// each read without running pickle, its whole value tree equal to torch's
+// (as canonical text) and every tensor's values equal bit for bit (a hash of
+// their 64-bit words and the first four); three files that call another
+// callable (os.system, a class of the saving script, builtins.eval) refused
+// by name; truncated and corrupted pickles refused.
+use ml_oracle;
+use json;
+use fs;
+use zip;
+use torch_pt;
+
+@wrapping
+fn wmul(a: i64, b: i64) -> i64 {
+    return a * b;
+}
+
+fn hash_words(v: &Vec<i64>) -> i64 {
+    var h: i64 = -3750763034362895579;
+    var i: i64 = 0;
+    while i < v.len() {
+        h = wmul(h ^ v.get(i), 0x100000001b3);
+        i = i + 1;
+    }
+    return h;
+}
+
+fn check_case(r: &mut MlReport, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val f: PtFile = pt_load(mlo_str_of(d, mlo_field(d, c, "file")));
+    val rn: i64 = mlo_field(d, c, "refused");
+    if rn >= 0 {
+        val want: str = "refused global '" + jd_str(d, rn) + "'";
+        if f.ok {
+            mlo_bad(r, id + "/refused", "loaded", want);
+        } else if str_contains(f.err, want) {
+            mlo_ok(r);
+        } else {
+            mlo_bad(r, id + "/refused", f.err, want);
+        }
+        return;
+    }
+    if !f.ok {
+        mlo_bad(r, id + "/load", f.err, "ok");
+        return;
+    }
+    mlo_ok(r);
+    var order: Vec<i64> = Vec::new();
+    val text: str = pt_value_text(&f, f.root, &mut order);
+    mlo_check_str(r, id + "/text", text, jd_str(d, mlo_field(d, c, "text")));
+    val ts: Vec<i64> = jd_children(d, mlo_field(d, c, "tensors"));
+    mlo_check_int(r, id + "/tensors", order.len(), ts.len());
+    var i: i64 = 0;
+    while i < ts.len() && i < order.len() {
+        val t: PtTensor = f.tensors.get(order.get(i));
+        val tid: str = id + "/tensor" + int_to_str(i);
+        val words: Vec<i64> = pt_tensor_words(&f, order.get(i));
+        mlo_check_int(r, tid + "/count", pt_numel(&t), mlo_int_of(d, mlo_field(d, ts.get(i), "count")));
+        mlo_check_int(r, tid + "/hash", hash_words(&words), mlo_bits_of(d, mlo_field(d, ts.get(i), "hash")));
+        val first: Vec<i64> = mlo_bits_list(d, mlo_field(d, ts.get(i), "first"));
+        var k: i64 = 0;
+        while k < first.len() {
+            var got: i64 = 0;
+            if k < words.len() {
+                got = words.get(k);
+            }
+            mlo_check_str(r, tid + "[" + int_to_str(k) + "]", pt_hex64(got), pt_hex64(first.get(k)));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn refused(r: &mut MlReport, id: str, f: PtFile) {
+    if f.ok {
+        mlo_bad(r, id, "accepted", "refused");
+    } else {
+        mlo_ok(r);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("torch_pt");
+    val d: JsonDoc = mlo_open(&mut r, "torch_pt");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        check_case(&mut r, &d, cases.get(c));
+        c = c + 1;
+    }
+    // the state_dict of the MLP by name
+    val f: PtFile = pt_load("tests/ml/data/torch_pt/mlp_state.pt");
+    var names: Vec<str> = Vec::new();
+    val named: Vec<i64> = pt_named_tensors(&f, f.root, "", &mut names);
+    mlo_check_int(r, "mlp_state/named", named.len(), 4);
+    if names.len() == 4 {
+        mlo_check_str(r, "mlp_state/name0", names.get(0), "0.weight");
+        mlo_check_str(r, "mlp_state/name3", names.get(3), "2.bias");
+    }
+    if pt_dict_get(&f, f.root, "2.weight") >= 0 {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "mlp_state/get", "missing", "2.weight");
+    }
+    // the pickle of mixed.pt cut short, and corrupted
+    val b: Vec<i64> = fs_read_bytes("tests/ml/data/torch_pt/mixed.pt");
+    val z: ZipArchive = zip_open(b.clone());
+    val pd: ZipData = zip_read_name(&b, &z, "mixed/data.pkl");
+    val whole: PtFile = pt_unpickle(pd.data.clone());
+    if whole.ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "mixed/unpickle", whole.err, "ok");
+    }
+    var p: i64 = 0;
+    while p < 16 {
+        var cut: Vec<i64> = pd.data.clone();
+        cut.truncate((pd.data.len() * p) / 16);
+        refused(&mut r, "cut/" + int_to_str(p), pt_unpickle(cut));
+        p = p + 1;
+    }
+    var bad_op: Vec<i64> = pd.data.clone();
+    // an opcode outside the set (INST) right after PROTO
+    bad_op.set(2, 105);
+    refused(&mut r, "bad_opcode", pt_unpickle(bad_op));
+    // a whole-file truncation: the zip reader refuses it
+    var cutz: Vec<i64> = b.clone();
+    cutz.truncate(b.len() / 2);
+    refused(&mut r, "zip_cut", pt_parse(cutz));
+    return mlo_finish(&r);
+}

@@ -1,0 +1,128 @@
+// AI26: the Fides writer. Each array of tests/ml/oracle/npy_write.json is
+// made from its values (npy_from_f64 rounds to the descr's float type as
+// NumPy's astype does; npy_from_i64 keeps the low bytes) and npy_encode
+// gives, byte for byte, the file np.save writes for it. The arrays are also
+// put in two .npz archives written by zip.fd (all of them stored; five
+// deflated by compress.fd, which is slow on the interpreter), which npz_open / npz_get read back to the same bytes. With
+// ML_IO_OUT set to a folder, the .npy files and both archives are written
+// there for tests/ml/oracle/check_io_python.py to load with NumPy.
+use ml_oracle;
+use npy;
+use zip;
+use fs;
+use json;
+use string;
+
+fn same_bytes(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if (a.get(i) & 255) != (b.get(i) & 255) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn deflated_one(name: str) -> bool {
+    return str_equal(name, "f4") || str_equal(name, "f2_be") || str_equal(name, "i8") || str_equal(name, "b1") || str_equal(name, "empty");
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("npy_write");
+    val d: JsonDoc = mlo_load("npy_write");
+    val specs: Vec<i64> = jd_children(&d, jd_get(&d, jd_root(&d), "arrays"));
+    var out_dir: str = "";
+    match env_var("ML_IO_OUT") {
+        Option::Some(dir) => {
+            out_dir = dir;
+        }
+        Option::None => {
+        }
+    }
+    var ws: ZipWriter = zip_writer_new();
+    var wd: ZipWriter = zip_writer_new();
+    var names: Vec<str> = Vec::new();
+    var files: Vec<str> = Vec::new();
+    var s: i64 = 0;
+    while s < specs.len() {
+        val sn: i64 = specs.get(s);
+        val id: str = mlo_id(&d, sn);
+        val descr: str = jd_str(&d, jd_get(&d, sn, "descr"));
+        val shape: Vec<i64> = mlo_int_list(&d, jd_get(&d, sn, "shape"));
+        var a: NpyArray = npy_parse(Vec::new());
+        val vn: i64 = jd_get(&d, sn, "values");
+        if vn >= 0 {
+            val bits: Vec<i64> = mlo_bits_list(&d, vn);
+            var vals: Vec<f64> = Vec::new();
+            var i: i64 = 0;
+            while i < bits.len() {
+                vals.push(p_f64_from_bits(bits.get(i)));
+                i = i + 1;
+            }
+            a = npy_from_f64(descr, shape, vals);
+        } else {
+            a = npy_from_i64(descr, shape, mlo_bits_list(&d, jd_get(&d, sn, "ints")));
+        }
+        mlo_check_str(&mut r, id + "/err", a.err, "");
+        val file: str = jd_str(&d, jd_get(&d, sn, "file"));
+        val want: Vec<i64> = fs_read_bytes(file);
+        val got: Vec<i64> = npy_encode(&a, 1);
+        if same_bytes(&got, &want) {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id + "/bytes_equal_np_save", int_to_str(got.len()) + " bytes", int_to_str(want.len()) + " bytes, the same");
+        }
+        val short: str = str_slice(id, 6, str_len(id));
+        names.push(short);
+        files.push(file);
+        npz_add(&mut ws, short, &a, false);
+        // deflate on the interpreter is slow: five arrays (every float kind,
+        // an integer, a bool, the empty one) go into the deflated archive
+        if deflated_one(short) {
+            npz_add(&mut wd, short, &a, true);
+        }
+        if str_len(out_dir) > 0 {
+            npy_save(out_dir + "/fides_" + short + ".npy", &a, 1);
+        }
+        s = s + 1;
+    }
+    val zs: Vec<i64> = zip_finish(&mut ws);
+    val zd: Vec<i64> = zip_finish(&mut wd);
+    val ns: Npz = npz_open(zs);
+    val nd: Npz = npz_open(zd);
+    mlo_check_str(&mut r, "write/npz_stored", ns.err, "");
+    mlo_check_str(&mut r, "write/npz_deflated", nd.err, "");
+    if zd.len() < zs.len() {
+        mlo_ok(&mut r);
+    } else {
+        mlo_bad(&mut r, "write/npz_deflated_smaller", int_to_str(zd.len()), "less than " + int_to_str(zs.len()));
+    }
+    var k: i64 = 0;
+    while k < names.len() {
+        val want: Vec<i64> = fs_read_bytes(files.get(k));
+        val a1: NpyArray = npz_get(&ns, names.get(k));
+        val a2: NpyArray = npz_get(&nd, names.get(k));
+        mlo_check_str(&mut r, "write/npz_stored/" + names.get(k), a1.err, "");
+        var ok2: bool = true;
+        if deflated_one(names.get(k)) {
+            mlo_check_str(&mut r, "write/npz_deflated/" + names.get(k), a2.err, "");
+            ok2 = same_bytes(&npy_encode(&a2, 1), &want);
+        }
+        if same_bytes(&npy_encode(&a1, 1), &want) && ok2 {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, "write/npz_roundtrip/" + names.get(k), "other bytes", "the np.save bytes");
+        }
+        k = k + 1;
+    }
+    if str_len(out_dir) > 0 {
+        fs_write_bytes(out_dir + "/fides_stored.npz", zs);
+        fs_write_bytes(out_dir + "/fides_deflated.npz", zd);
+        print("wrote " + int_to_str(names.len()) + " .npy files and 2 .npz archives to " + out_dir + "\n");
+    }
+    return mlo_finish(&r);
+}

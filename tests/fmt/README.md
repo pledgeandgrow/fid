@@ -56,3 +56,5 @@ under `fid run`.
   and keeps no space. The printer took it for a binary `*` and wrote
   `as * mut u8`, which kept the 19 stdlib modules with such a cast from
   passing `fid fmt --check`. Both files print `4096`, `4096`, `4097`, `6`.
+- `deref_after_block`: a `*` after a block's `}` is a deref that starts the
+  next statement (BG494); it was written `* bad = true;`.

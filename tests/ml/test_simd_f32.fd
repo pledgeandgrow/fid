@@ -1,0 +1,223 @@
+// AI16: the f32 lanes of stdlib/simd.fd (F32x4, F32x8, the Vec<f32>
+// functions through them, and the fused multiply-add f32_fma) against
+// tests/ml/oracle/simd_f32.json (gen_simd_f32.py). Exact bits:
+//   - add, sub, mul, div, min, max over 13-element vectors (an 8-lane step,
+//     a 4-lane step and one scalar element) give NumPy float32's bits (IEEE
+//     754-2019 minimum/maximum for min/max), and the bits of the scalar loop
+//     f32_scalar_loop over the same elements;
+//   - f32x4_* and f32x8_* on the first lanes give the same bits again;
+//   - f32_fma and f32_vfma give a*b+c rounded once (an exact-rational
+//     oracle), 40 of the cases being ones where rounding twice (to f64, then
+//     to f32) gives another f32: the line TWICE counts how many of them the
+//     plain `((a as f64) * (b as f64) + (c as f64)) as f32` gets wrong.
+use ml_oracle;
+use json;
+use simd;
+
+fn hexv(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    return c - 87;
+}
+
+@wrapping
+fn node_bits(d: &JsonDoc, node: i64) -> i64 {
+    val s: i64 = d.start.get(node) + 1;
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < 16 {
+        v = (v << 4) | hexv(str_byte_at(d.text, s + i));
+        i = i + 1;
+    }
+    return v;
+}
+
+fn node_f32(d: &JsonDoc, node: i64) -> f32 {
+    return p_f64_from_bits(node_bits(d, node)) as f32;
+}
+
+fn f32s(d: &JsonDoc, c: i64, key: str) -> Vec<f32> {
+    var out: Vec<f32> = Vec::new();
+    val kids: Vec<i64> = jd_children(d, jd_get(d, c, key));
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(node_f32(d, kids.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn bits_list(d: &JsonDoc, c: i64, key: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val kids: Vec<i64> = jd_children(d, jd_get(d, c, key));
+    var i: i64 = 0;
+    while i < kids.len() {
+        out.push(node_bits(d, kids.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn op_code(op: str) -> i64 {
+    if op == "add" {
+        return 0;
+    }
+    if op == "sub" {
+        return 1;
+    }
+    if op == "mul" {
+        return 2;
+    }
+    if op == "div" {
+        return 3;
+    }
+    if op == "min" {
+        return 4;
+    }
+    return 5;
+}
+
+fn lanes(op: i64, a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    if op == 0 {
+        return f32_add(a, b);
+    }
+    if op == 1 {
+        return f32_sub(a, b);
+    }
+    if op == 2 {
+        return f32_mul(a, b);
+    }
+    if op == 3 {
+        return f32_div(a, b);
+    }
+    if op == 4 {
+        return f32_vmin(a, b);
+    }
+    return f32_vmax(a, b);
+}
+
+fn x4(op: i64, a: F32x4, b: F32x4) -> F32x4 {
+    if op == 0 {
+        return f32x4_add(a, b);
+    }
+    if op == 1 {
+        return f32x4_sub(a, b);
+    }
+    if op == 2 {
+        return f32x4_mul(a, b);
+    }
+    if op == 3 {
+        return f32x4_div(a, b);
+    }
+    if op == 4 {
+        return f32x4_min(a, b);
+    }
+    return f32x4_max(a, b);
+}
+
+fn x8(op: i64, a: F32x8, b: F32x8) -> F32x8 {
+    if op == 0 {
+        return f32x8_add(a, b);
+    }
+    if op == 1 {
+        return f32x8_sub(a, b);
+    }
+    if op == 2 {
+        return f32x8_mul(a, b);
+    }
+    if op == 3 {
+        return f32x8_div(a, b);
+    }
+    if op == 4 {
+        return f32x8_min(a, b);
+    }
+    return f32x8_max(a, b);
+}
+
+// The widened bits of an f32 (NaN compares as any NaN in mlo_check_bits).
+fn wide(x: f32) -> f64 {
+    return x as f64;
+}
+
+fn check_same(r: &mut MlReport, id: str, got: f32, want: f32) {
+    val gb: i64 = f32_bits(got);
+    val wb: i64 = f32_bits(want);
+    if gb == wb {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, mlo_show(wide(got)), mlo_show(wide(want)));
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("simd_f32");
+    val d: JsonDoc = mlo_open(&mut r, "simd_f32");
+    val t: MlTol = mlo_tol_exact();
+    // ─── Elementwise ops over vectors
+    val vec_cases: Vec<i64> = jd_children(&d, jd_get(&d, jd_root(&d), "vec"));
+    var k: i64 = 0;
+    while k < vec_cases.len() {
+        val c: i64 = vec_cases.get(k);
+        val id: str = mlo_id(&d, c);
+        val op: i64 = op_code(jd_str(&d, jd_get(&d, c, "op")));
+        val a: Vec<f32> = f32s(&d, c, "a");
+        val b: Vec<f32> = f32s(&d, c, "b");
+        val want: Vec<i64> = bits_list(&d, c, "want");
+        val got: Vec<f32> = lanes(op, a, b);
+        val scalar: Vec<f32> = f32_scalar_loop(op, a, b);
+        val g8: F32x8 = x8(op, f32x8_load(a, 0), f32x8_load(b, 0));
+        val g4: F32x4 = x4(op, f32x4_load(a, 8), f32x4_load(b, 8));
+        var i: i64 = 0;
+        while i < a.len() {
+            val ei: str = id + "[" + int_to_str(i) + "]";
+            mlo_check_bits(&mut r, ei + "/oracle", wide(got.get(i)), want.get(i), &t);
+            check_same(&mut r, ei + "/scalar", got.get(i), scalar.get(i));
+            if i < 8 {
+                check_same(&mut r, ei + "/x8", f32x8_lane(g8, i), scalar.get(i));
+            } else if i < 12 {
+                check_same(&mut r, ei + "/x4", f32x4_lane(g4, i - 8), scalar.get(i));
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    // ─── Fused multiply-add, one rounding
+    val cases: Vec<i64> = mlo_cases(&d);
+    var va: Vec<f32> = Vec::new();
+    var vb: Vec<f32> = Vec::new();
+    var vc: Vec<f32> = Vec::new();
+    var vw: Vec<i64> = Vec::new();
+    var twice_wrong: i64 = 0;
+    var twice_cases: i64 = 0;
+    k = 0;
+    while k < cases.len() {
+        val c: i64 = cases.get(k);
+        val a: f32 = node_f32(&d, jd_get(&d, c, "a"));
+        val b: f32 = node_f32(&d, jd_get(&d, c, "b"));
+        val z: f32 = node_f32(&d, jd_get(&d, c, "c"));
+        val w: i64 = node_bits(&d, jd_get(&d, c, "want"));
+        mlo_check_bits(&mut r, mlo_id(&d, c) + "/f32_fma", wide(f32_fma(a, b, z)), w, &t);
+        if jd_bool(&d, jd_get(&d, c, "twice_differs"), false) {
+            twice_cases = twice_cases + 1;
+            val naive: f32 = ((a as f64) * (b as f64) + (z as f64)) as f32;
+            if p_f64_to_bits(wide(naive)) != w {
+                twice_wrong = twice_wrong + 1;
+            }
+        }
+        va.push(a);
+        vb.push(b);
+        vc.push(z);
+        vw.push(w);
+        k = k + 1;
+    }
+    // the same cases through the lanes (8 at a time, then 4, then scalar)
+    val vg: Vec<f32> = f32_vfma(va, vb, vc);
+    var i: i64 = 0;
+    while i < vg.len() {
+        mlo_check_bits(&mut r, "vfma[" + int_to_str(i) + "]", wide(vg.get(i)), vw.get(i), &t);
+        i = i + 1;
+    }
+    print("TWICE " + int_to_str(twice_wrong) + " of " + int_to_str(twice_cases) + " double-rounding cases are wrong when rounded twice\n");
+    return mlo_finish(&r);
+}

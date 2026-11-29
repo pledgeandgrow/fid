@@ -4,7 +4,9 @@
 # `fid wasm`, run in an empty folder, and checked: its output
 # (tests/wasm/<name>.expected), its exit code, its panic or limit message,
 # and the memory at exit (FID_WASM_MEMSTAT=1: WASM memory never shrinks,
-# so that is the program's peak) against a ceiling.
+# so that is the program's peak) against a ceiling. With wasmtime on PATH
+# (WASMTIME=0: not) each also runs under wasmtime, checked the same but
+# for the memory, which wasmtime does not print.
 #
 #   mem_grow_reuse  200 MB held at once in three rounds of four block
 #                   sizes: freed pages reused (stdlib/linux_runtime/wasi.fd
@@ -28,6 +30,8 @@ case "$FID" in /*|[A-Za-z]:*) ;; *) FID="$ROOT/$FID" ;; esac
 OUT="${OUT:-build/wasm-memory}"
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
+WT=""
+if [ "${WASMTIME:-1}" != 0 ] && command -v wasmtime > /dev/null 2>&1; then WT=wasmtime; fi
 pass=0; fail=0
 
 # check <name> <source> <want rc> <max pages> <stderr line or ""> [VAR=value ...]
@@ -42,6 +46,21 @@ check() {
   (cd "$OUT/run_$name" && env FID_WASM_MEMSTAT=1 "$@" timeout 300 node "$ROOT/scripts/wasm-run.mjs" "$OUT/$name.wasm" \
       < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err")
   local rc=$? ok=1 why=""
+  if [ -n "$WT" ]; then
+    local wenv=() e
+    for e in "$@"; do wenv+=(--env "$e"); done
+    rm -rf "$OUT/run_$name.wt"; mkdir -p "$OUT/run_$name.wt"
+    (cd "$OUT/run_$name.wt" && timeout 300 wasmtime run --dir .::. "${wenv[@]}" "$OUT/$name.wasm" \
+        < /dev/null > "$OUT/$name.wt.out" 2> "$OUT/$name.wt.err")
+    local wrc=$?
+    [ "$wrc" = "$want_rc" ] || { ok=0; why="wasmtime: rc $wrc, want $want_rc"; }
+    if [ -f "tests/wasm/$name.expected" ] && ! cmp -s <(tr -d '\r' < "tests/wasm/$name.expected") <(tr -d '\r' < "$OUT/$name.wt.out"); then
+      ok=0; why="$why; wasmtime: output differs"
+    fi
+    if [ -n "$want_err" ] && ! grep -aqF "$want_err" "$OUT/$name.wt.err"; then
+      ok=0; why="$why; wasmtime: no '$want_err' on stderr"
+    fi
+  fi
   [ "$rc" = "$want_rc" ] || { ok=0; why="rc $rc, want $want_rc"; }
   local exp="tests/wasm/$name.expected"
   if [ -f "$exp" ] && ! cmp -s <(tr -d '\r' < "$exp") <(tr -d '\r' < "$OUT/$name.out"); then
@@ -60,7 +79,7 @@ check() {
     ok=0; why="$why; $pages pages, at most $max_pages"
   fi
   if [ $ok = 1 ]; then
-    echo "PASS  $name ($pages pages, $((pages / 16)) MB)"; pass=$((pass+1))
+    echo "PASS  $name ($pages pages, $((pages / 16)) MB$([ -n "$WT" ] && echo '; wasmtime too'))"; pass=$((pass+1))
   else
     echo "FAIL  $name ($why)"
     [ -f "$exp" ] && diff <(tr -d '\r' < "$exp") <(tr -d '\r' < "$OUT/$name.out") | head -10
@@ -74,5 +93,6 @@ check mem_str_free tests/wasm/mem_str_free.fd 0 512 ""
 check mem_oom tests/wasm/mem_oom.fd 1 512 "Panic: out of memory (4294705152 bytes requested)"
 check test_alloc_oom_panic tests/bootstrap/test_alloc_oom_panic.fd 1 512 "Panic: out of memory (1099511627776 bytes requested)"
 check mem_hog tests/limits/mem_hog.fd 125 512 "fid: memory limit of 4194304 bytes exceeded (FID_MEM_LIMIT)" FID_MEM_LIMIT=4M
+[ -n "$WT" ] || echo "(wasmtime not on PATH: Node only)"
 echo "fid wasm memory checks: $pass passed, $fail failed"
 [ $fail = 0 ]

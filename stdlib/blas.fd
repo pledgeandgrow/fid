@@ -1,0 +1,637 @@
+// stdlib/blas.fd — BLAS through FFI (aiml-roadmap AI14)
+//
+// gemm, gemv, axpy, dot and syrk in f32 and f64 over row-major Vec<f32> /
+// Vec<f64>, run by the CBLAS of a BLAS library when one is found at run
+// time, else by kernels written in Fides. The library is looked for when
+// the first function is called, through the OS loader (stdlib/dynlib.fd:
+// LoadLibraryA / dlopen), so the same program runs on a machine without it
+// and says which path it took (blas_backend):
+//
+//   FIDES_BLAS=<file>   that library first (a path or a name the loader
+//                       searches for)
+//   FIDES_BLAS=none     no library: the Fides kernels
+//   otherwise           OpenBLAS (libopenblas.dll, openblas.dll,
+//                       libopenblas.so.0, libopenblas.so,
+//                       libopenblas.dylib), then BLIS (libblis.dll,
+//                       libblis.so.4, libblis.so), MKL's runtime
+//                       (mkl_rt.2.dll, mkl_rt.dll, libmkl_rt.so.2,
+//                       libmkl_rt.so) and Accelerate
+//                       (/System/Library/Frameworks/Accelerate.framework/
+//                       Accelerate)
+//
+// The symbols bound are the CBLAS ones (cblas_sgemm, cblas_dgemm, ...),
+// with the prototypes of `fid parse-header` on OpenBLAS's cblas.h (32-bit
+// ints, the LP64 interface; stdlib/blas_cblas.fd has the whole binding as
+// `extern "C" link "openblas"`, for a program linked with the library at
+// build time). Matrices are row-major, no transposition: A is m x k, B is
+// k x n, C is m x n. Each call copies its operands into C arrays and the
+// result back (the Vec element layout is not the C one).
+//
+// Backends: `fid ccompile` and `fid emit` on Windows load the library
+// through the OS. `fid run` can load a library but not call a C function
+// through a pointer, so it always takes the Fides kernels (as does a static
+// Linux `fid emit` executable, which has no loader).
+//
+//   use blas;
+//   val c: Vec<f32> = blas_sgemm(2, 2, 2, 1.0 as f32, a, b, 0.0 as f32, c0);
+//   println(blas_backend());   // "openblas (libopenblas.dll)" or "fides (...)"
+//
+// The Fides kernels are plain loops (i, p, j order for gemm, one f32 or f64
+// rounding per multiply and per add, sums in order of p). They are what
+// runs when no library is found, until the blocked kernel of AI15 exists.
+
+module blas;
+use dynlib;
+use simd;
+
+pub const CBLAS_ROW_MAJOR: i64 = 101;
+pub const CBLAS_NO_TRANS: i64 = 111;
+pub const CBLAS_TRANS: i64 = 112;
+pub const CBLAS_UPPER: i64 = 121;
+pub const CBLAS_LOWER: i64 = 122;
+
+// ─── The library ─────────────────────────────────────────────────────────
+
+var g_blas_state: i64 = 0;
+// 0: not looked for yet, 1: a library, 2: the Fides kernels
+var g_blas_name: str = "";
+var g_blas_why: str = "";
+var g_blas_handle: i64 = 0;
+var g_sgemm: i64 = 0;
+var g_dgemm: i64 = 0;
+var g_sgemv: i64 = 0;
+var g_dgemv: i64 = 0;
+var g_saxpy: i64 = 0;
+var g_daxpy: i64 = 0;
+var g_sdot: i64 = 0;
+var g_ddot: i64 = 0;
+var g_ssyrk: i64 = 0;
+var g_dsyrk: i64 = 0;
+/// The library names tried, in order (FIDES_BLAS first when set).
+pub fn blas_candidates() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    match env_var("FIDES_BLAS") {
+        Option::Some(p) => {
+            if str_len(p) > 0 && p != "none" {
+                v.push(p);
+            }
+        }
+        Option::None => {
+        }
+    }
+    v.push("libopenblas.dll");
+    v.push("openblas.dll");
+    v.push("libopenblas.so.0");
+    v.push("libopenblas.so");
+    v.push("libopenblas.dylib");
+    v.push("libblis.dll");
+    v.push("libblis.so.4");
+    v.push("libblis.so");
+    v.push("mkl_rt.2.dll");
+    v.push("mkl_rt.dll");
+    v.push("libmkl_rt.so.2");
+    v.push("libmkl_rt.so");
+    v.push("/System/Library/Frameworks/Accelerate.framework/Accelerate");
+    return v;
+}
+
+fn blas_forced_off() -> bool {
+    match env_var("FIDES_BLAS") {
+        Option::Some(p) => {
+            return p == "none";
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+// Under `fid run` the program's argument 0 is its .fd source (a built
+// executable's is the executable): the interpreter loads libraries but
+// cannot call a function found in one through a typed pointer.
+fn blas_interpreted() -> bool {
+    match arg_at(0) {
+        Option::Some(a) => {
+            return str_ends_with(a, ".fd");
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+// Look for the library once.
+fn blas_init() {
+    if g_blas_state != 0 {
+        return;
+    }
+    g_blas_state = 2;
+    if blas_forced_off() {
+        g_blas_why = "FIDES_BLAS=none";
+        return;
+    }
+    if blas_interpreted() {
+        g_blas_why = "fid run cannot call a C function pointer";
+        return;
+    }
+    val names: Vec<str> = blas_candidates();
+    var i: i64 = 0;
+    while i < names.len() {
+        val h: i64 = p_dl_load(names.get(i));
+        if h != 0 {
+            val sg: i64 = p_dl_find(h, "cblas_sgemm");
+            if sg != 0 {
+                g_blas_handle = h;
+                g_blas_name = names.get(i);
+                g_sgemm = sg;
+                g_dgemm = p_dl_find(h, "cblas_dgemm");
+                g_sgemv = p_dl_find(h, "cblas_sgemv");
+                g_dgemv = p_dl_find(h, "cblas_dgemv");
+                g_saxpy = p_dl_find(h, "cblas_saxpy");
+                g_daxpy = p_dl_find(h, "cblas_daxpy");
+                g_sdot = p_dl_find(h, "cblas_sdot");
+                g_ddot = p_dl_find(h, "cblas_ddot");
+                g_ssyrk = p_dl_find(h, "cblas_ssyrk");
+                g_dsyrk = p_dl_find(h, "cblas_dsyrk");
+                g_blas_state = 1;
+                return;
+            }
+            p_dl_unload(h);
+        }
+        i = i + 1;
+    }
+    g_blas_why = "no BLAS library found";
+}
+
+/// Whether a BLAS library runs the calls (false: the Fides kernels).
+pub fn blas_available() -> bool {
+    blas_init();
+    return g_blas_state == 1;
+}
+
+/// The path the calls take: "openblas (<library>)" (or the library's name
+/// for another one) when a library was loaded, else "fides (<why>)".
+pub fn blas_backend() -> str {
+    blas_init();
+    if g_blas_state == 1 {
+        if str_contains(g_blas_name, "openblas") {
+            return "openblas (" + g_blas_name + ")";
+        }
+        if str_contains(g_blas_name, "blis") {
+            return "blis (" + g_blas_name + ")";
+        }
+        if str_contains(g_blas_name, "mkl") {
+            return "mkl (" + g_blas_name + ")";
+        }
+        if str_contains(g_blas_name, "Accelerate") {
+            return "accelerate (" + g_blas_name + ")";
+        }
+        return "cblas (" + g_blas_name + ")";
+    }
+    return "fides (" + g_blas_why + ")";
+}
+
+// ─── C arrays ────────────────────────────────────────────────────────────
+
+// A block of n words (8 bytes each: room for n f64 or 2n f32), zeroed.
+fn blas_block(n: i64) -> i64 {
+    var b: i64 = 0;
+    // SAFETY: a fresh block of 8n + 8 bytes; the functions below write and
+    // read only the first 4n (f32) or 8n (f64) of them, and the caller
+    // frees it once the C call has returned.
+    unsafe {
+        b = p_malloc(8 * n + 8);
+    }
+    return b;
+}
+
+fn blas_free(b: i64) {
+    // SAFETY: a block of blas_block, freed once, after the last C call
+    // that used it returned.
+    unsafe {
+        p_free(b);
+    }
+}
+
+fn blas_put_f32(v: Vec<f32>, n: i64) -> i64 {
+    val b: i64 = blas_block(n);
+    var i: i64 = 0;
+    while i < n {
+        p_volatile_store32(b + 4 * i, f32_bits(v.get(i)));
+        i = i + 1;
+    }
+    return b;
+}
+
+fn blas_get_f32(b: i64, n: i64) -> Vec<f32> {
+    var r: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        r.push(f32_from_bits(p_volatile_load32(b + 4 * i)));
+        i = i + 1;
+    }
+    return r;
+}
+
+fn blas_put_f64(v: Vec<f64>, n: i64) -> i64 {
+    val b: i64 = blas_block(n);
+    var i: i64 = 0;
+    while i < n {
+        p_volatile_store(b + 8 * i, p_f64_to_bits(v.get(i)));
+        i = i + 1;
+    }
+    return b;
+}
+
+fn blas_get_f64(b: i64, n: i64) -> Vec<f64> {
+    var r: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        r.push(p_f64_from_bits(p_volatile_load(b + 8 * i)));
+        i = i + 1;
+    }
+    return r;
+}
+
+fn blas_need(what: str, v_len: i64, n: i64) {
+    if v_len < n {
+        panic("blas: " + what + " has " + int_to_str(v_len) + " elements, needs " + int_to_str(n));
+    }
+}
+
+fn blas_i32(x: i64) -> i32 {
+    return x as i32;
+}
+
+// ─── gemm ────────────────────────────────────────────────────────────────
+
+/// alpha * A * B + beta * C, row-major, A m x k, B k x n, C m x n (f32).
+pub fn blas_sgemm(m: i64, n: i64, k: i64, alpha: f32, a: Vec<f32>, b: Vec<f32>, beta: f32, c: Vec<f32>) -> Vec<f32> {
+    blas_need("A", a.len(), m * k);
+    blas_need("B", b.len(), k * n);
+    blas_need("C", c.len(), m * n);
+    blas_init();
+    if g_blas_state == 1 {
+        val pa: i64 = blas_put_f32(a, m * k);
+        val pb: i64 = blas_put_f32(b, k * n);
+        val pc: i64 = blas_put_f32(c, m * n);
+        val f: fn(i32, i32, i32, i32, i32, i32, f32, i64, i32, i64, i32, f32, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_sgemm");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_NO_TRANS), blas_i32(CBLAS_NO_TRANS), blas_i32(m), blas_i32(n), blas_i32(k), alpha, pa, blas_i32(k), pb, blas_i32(n), beta, pc, blas_i32(n));
+        val r: Vec<f32> = blas_get_f32(pc, m * n);
+        blas_free(pa);
+        blas_free(pb);
+        blas_free(pc);
+        return r;
+    }
+    return blas_fides_sgemm(m, n, k, alpha, a, b, beta, c);
+}
+
+/// The Fides kernel of blas_sgemm (what runs without a library).
+pub fn blas_fides_sgemm(m: i64, n: i64, k: i64, alpha: f32, a: Vec<f32>, b: Vec<f32>, beta: f32, c: Vec<f32>) -> Vec<f32> {
+    var acc: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < m * n {
+        acc.push(0.0 as f32);
+        i = i + 1;
+    }
+    i = 0;
+    while i < m {
+        var p: i64 = 0;
+        while p < k {
+            val aip: f32 = a.get(i * k + p);
+            var j: i64 = 0;
+            val row: i64 = i * n;
+            val brow: i64 = p * n;
+            while j < n {
+                acc.set(row + j, acc.get(row + j) + aip * b.get(brow + j));
+                j = j + 1;
+            }
+            p = p + 1;
+        }
+        i = i + 1;
+    }
+    var r: Vec<f32> = Vec::new();
+    i = 0;
+    while i < m * n {
+        if beta == (0.0 as f32) {
+            r.push(alpha * acc.get(i));
+        } else {
+            r.push(alpha * acc.get(i) + beta * c.get(i));
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+/// alpha * A * B + beta * C, row-major, A m x k, B k x n, C m x n (f64).
+pub fn blas_dgemm(m: i64, n: i64, k: i64, alpha: f64, a: Vec<f64>, b: Vec<f64>, beta: f64, c: Vec<f64>) -> Vec<f64> {
+    blas_need("A", a.len(), m * k);
+    blas_need("B", b.len(), k * n);
+    blas_need("C", c.len(), m * n);
+    blas_init();
+    if g_blas_state == 1 && g_dgemm != 0 {
+        val pa: i64 = blas_put_f64(a, m * k);
+        val pb: i64 = blas_put_f64(b, k * n);
+        val pc: i64 = blas_put_f64(c, m * n);
+        val f: fn(i32, i32, i32, i32, i32, i32, f64, i64, i32, i64, i32, f64, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_dgemm");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_NO_TRANS), blas_i32(CBLAS_NO_TRANS), blas_i32(m), blas_i32(n), blas_i32(k), alpha, pa, blas_i32(k), pb, blas_i32(n), beta, pc, blas_i32(n));
+        val r: Vec<f64> = blas_get_f64(pc, m * n);
+        blas_free(pa);
+        blas_free(pb);
+        blas_free(pc);
+        return r;
+    }
+    return blas_fides_dgemm(m, n, k, alpha, a, b, beta, c);
+}
+
+/// The Fides kernel of blas_dgemm.
+pub fn blas_fides_dgemm(m: i64, n: i64, k: i64, alpha: f64, a: Vec<f64>, b: Vec<f64>, beta: f64, c: Vec<f64>) -> Vec<f64> {
+    var acc: Vec<f64> = Vec::filled(m * n, 0.0);
+    var i: i64 = 0;
+    while i < m {
+        var p: i64 = 0;
+        while p < k {
+            val aip: f64 = a.get(i * k + p);
+            var j: i64 = 0;
+            val row: i64 = i * n;
+            val brow: i64 = p * n;
+            while j < n {
+                acc.set(row + j, acc.get(row + j) + aip * b.get(brow + j));
+                j = j + 1;
+            }
+            p = p + 1;
+        }
+        i = i + 1;
+    }
+    var r: Vec<f64> = Vec::new();
+    i = 0;
+    while i < m * n {
+        if beta == 0.0 {
+            r.push(alpha * acc.get(i));
+        } else {
+            r.push(alpha * acc.get(i) + beta * c.get(i));
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+// ─── gemv ────────────────────────────────────────────────────────────────
+
+/// alpha * A * x + beta * y, A m x n row-major, x of n, y of m (f32).
+pub fn blas_sgemv(m: i64, n: i64, alpha: f32, a: Vec<f32>, x: Vec<f32>, beta: f32, y: Vec<f32>) -> Vec<f32> {
+    blas_need("A", a.len(), m * n);
+    blas_need("x", x.len(), n);
+    blas_need("y", y.len(), m);
+    blas_init();
+    if g_blas_state == 1 && g_sgemv != 0 {
+        val pa: i64 = blas_put_f32(a, m * n);
+        val px: i64 = blas_put_f32(x, n);
+        val py: i64 = blas_put_f32(y, m);
+        val f: fn(i32, i32, i32, i32, f32, i64, i32, i64, i32, f32, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_sgemv");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_NO_TRANS), blas_i32(m), blas_i32(n), alpha, pa, blas_i32(n), px, blas_i32(1), beta, py, blas_i32(1));
+        val r: Vec<f32> = blas_get_f32(py, m);
+        blas_free(pa);
+        blas_free(px);
+        blas_free(py);
+        return r;
+    }
+    var r: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < m {
+        var s: f32 = 0.0 as f32;
+        var j: i64 = 0;
+        while j < n {
+            s = s + a.get(i * n + j) * x.get(j);
+            j = j + 1;
+        }
+        if beta == (0.0 as f32) {
+            r.push(alpha * s);
+        } else {
+            r.push(alpha * s + beta * y.get(i));
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+/// alpha * A * x + beta * y, A m x n row-major, x of n, y of m (f64).
+pub fn blas_dgemv(m: i64, n: i64, alpha: f64, a: Vec<f64>, x: Vec<f64>, beta: f64, y: Vec<f64>) -> Vec<f64> {
+    blas_need("A", a.len(), m * n);
+    blas_need("x", x.len(), n);
+    blas_need("y", y.len(), m);
+    blas_init();
+    if g_blas_state == 1 && g_dgemv != 0 {
+        val pa: i64 = blas_put_f64(a, m * n);
+        val px: i64 = blas_put_f64(x, n);
+        val py: i64 = blas_put_f64(y, m);
+        val f: fn(i32, i32, i32, i32, f64, i64, i32, i64, i32, f64, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_dgemv");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_NO_TRANS), blas_i32(m), blas_i32(n), alpha, pa, blas_i32(n), px, blas_i32(1), beta, py, blas_i32(1));
+        val r: Vec<f64> = blas_get_f64(py, m);
+        blas_free(pa);
+        blas_free(px);
+        blas_free(py);
+        return r;
+    }
+    var r: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < m {
+        var s: f64 = 0.0;
+        var j: i64 = 0;
+        while j < n {
+            s = s + a.get(i * n + j) * x.get(j);
+            j = j + 1;
+        }
+        if beta == 0.0 {
+            r.push(alpha * s);
+        } else {
+            r.push(alpha * s + beta * y.get(i));
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+// ─── axpy, dot ───────────────────────────────────────────────────────────
+
+/// alpha * x + y (f32), over x's length.
+pub fn blas_saxpy(alpha: f32, x: Vec<f32>, y: Vec<f32>) -> Vec<f32> {
+    val n: i64 = x.len();
+    blas_need("y", y.len(), n);
+    blas_init();
+    if g_blas_state == 1 && g_saxpy != 0 {
+        val px: i64 = blas_put_f32(x, n);
+        val py: i64 = blas_put_f32(y, n);
+        val f: fn(i32, f32, i64, i32, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_saxpy");
+        f(blas_i32(n), alpha, px, blas_i32(1), py, blas_i32(1));
+        val r: Vec<f32> = blas_get_f32(py, n);
+        blas_free(px);
+        blas_free(py);
+        return r;
+    }
+    var r: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        r.push(alpha * x.get(i) + y.get(i));
+        i = i + 1;
+    }
+    return r;
+}
+
+/// alpha * x + y (f64), over x's length.
+pub fn blas_daxpy(alpha: f64, x: Vec<f64>, y: Vec<f64>) -> Vec<f64> {
+    val n: i64 = x.len();
+    blas_need("y", y.len(), n);
+    blas_init();
+    if g_blas_state == 1 && g_daxpy != 0 {
+        val px: i64 = blas_put_f64(x, n);
+        val py: i64 = blas_put_f64(y, n);
+        val f: fn(i32, f64, i64, i32, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_daxpy");
+        f(blas_i32(n), alpha, px, blas_i32(1), py, blas_i32(1));
+        val r: Vec<f64> = blas_get_f64(py, n);
+        blas_free(px);
+        blas_free(py);
+        return r;
+    }
+    var r: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        r.push(alpha * x.get(i) + y.get(i));
+        i = i + 1;
+    }
+    return r;
+}
+
+/// x . y (f32), over x's length.
+pub fn blas_sdot(x: Vec<f32>, y: Vec<f32>) -> f32 {
+    val n: i64 = x.len();
+    blas_need("y", y.len(), n);
+    blas_init();
+    if g_blas_state == 1 && g_sdot != 0 {
+        val px: i64 = blas_put_f32(x, n);
+        val py: i64 = blas_put_f32(y, n);
+        val f: fn(i32, i64, i32, i64, i32) -> f32 = p_dl_find(g_blas_handle, "cblas_sdot");
+        val d: f32 = f(blas_i32(n), px, blas_i32(1), py, blas_i32(1));
+        blas_free(px);
+        blas_free(py);
+        return d;
+    }
+    var s: f32 = 0.0 as f32;
+    var i: i64 = 0;
+    while i < n {
+        s = s + x.get(i) * y.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+/// x . y (f64), over x's length.
+pub fn blas_ddot(x: Vec<f64>, y: Vec<f64>) -> f64 {
+    val n: i64 = x.len();
+    blas_need("y", y.len(), n);
+    blas_init();
+    if g_blas_state == 1 && g_ddot != 0 {
+        val px: i64 = blas_put_f64(x, n);
+        val py: i64 = blas_put_f64(y, n);
+        val f: fn(i32, i64, i32, i64, i32) -> f64 = p_dl_find(g_blas_handle, "cblas_ddot");
+        val d: f64 = f(blas_i32(n), px, blas_i32(1), py, blas_i32(1));
+        blas_free(px);
+        blas_free(py);
+        return d;
+    }
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < n {
+        s = s + x.get(i) * y.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+// ─── syrk ────────────────────────────────────────────────────────────────
+
+/// alpha * A * A^T + beta * C on the upper triangle of C (n x n, row-major;
+/// A n x k); the strict lower triangle of the result is C's (f32).
+pub fn blas_ssyrk(n: i64, k: i64, alpha: f32, a: Vec<f32>, beta: f32, c: Vec<f32>) -> Vec<f32> {
+    blas_need("A", a.len(), n * k);
+    blas_need("C", c.len(), n * n);
+    blas_init();
+    if g_blas_state == 1 && g_ssyrk != 0 {
+        val pa: i64 = blas_put_f32(a, n * k);
+        val pc: i64 = blas_put_f32(c, n * n);
+        val f: fn(i32, i32, i32, i32, i32, f32, i64, i32, f32, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_ssyrk");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_UPPER), blas_i32(CBLAS_NO_TRANS), blas_i32(n), blas_i32(k), alpha, pa, blas_i32(k), beta, pc, blas_i32(n));
+        val r: Vec<f32> = blas_get_f32(pc, n * n);
+        blas_free(pa);
+        blas_free(pc);
+        return r;
+    }
+    var r: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var j: i64 = 0;
+        while j < n {
+            if j < i {
+                r.push(c.get(i * n + j));
+            } else {
+                var s: f32 = 0.0 as f32;
+                var p: i64 = 0;
+                while p < k {
+                    s = s + a.get(i * k + p) * a.get(j * k + p);
+                    p = p + 1;
+                }
+                if beta == (0.0 as f32) {
+                    r.push(alpha * s);
+                } else {
+                    r.push(alpha * s + beta * c.get(i * n + j));
+                }
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+/// alpha * A * A^T + beta * C on the upper triangle of C (f64; as
+/// blas_ssyrk).
+pub fn blas_dsyrk(n: i64, k: i64, alpha: f64, a: Vec<f64>, beta: f64, c: Vec<f64>) -> Vec<f64> {
+    blas_need("A", a.len(), n * k);
+    blas_need("C", c.len(), n * n);
+    blas_init();
+    if g_blas_state == 1 && g_dsyrk != 0 {
+        val pa: i64 = blas_put_f64(a, n * k);
+        val pc: i64 = blas_put_f64(c, n * n);
+        val f: fn(i32, i32, i32, i32, i32, f64, i64, i32, f64, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_dsyrk");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_UPPER), blas_i32(CBLAS_NO_TRANS), blas_i32(n), blas_i32(k), alpha, pa, blas_i32(k), beta, pc, blas_i32(n));
+        val r: Vec<f64> = blas_get_f64(pc, n * n);
+        blas_free(pa);
+        blas_free(pc);
+        return r;
+    }
+    var r: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var j: i64 = 0;
+        while j < n {
+            if j < i {
+                r.push(c.get(i * n + j));
+            } else {
+                var s: f64 = 0.0;
+                var p: i64 = 0;
+                while p < k {
+                    s = s + a.get(i * k + p) * a.get(j * k + p);
+                    p = p + 1;
+                }
+                if beta == 0.0 {
+                    r.push(alpha * s);
+                } else {
+                    r.push(alpha * s + beta * c.get(i * n + j));
+                }
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return r;
+}

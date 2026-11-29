@@ -1,0 +1,40 @@
+// AI7, printing of all 65,536 patterns of each type (tests/ml/half_print_all.sh
+// builds this with `fid emit`; too slow for `fid run`, so not a check.sh
+// test): the FNV-1a hash of f16_to_str and of bf16_to_str over every
+// pattern equals the hash of str(numpy.float16) and str(ml_dtypes.bfloat16)
+// in tests/ml/oracle/half_print.json; the first difference is printed.
+use ml_oracle;
+use json;
+use half;
+
+@wrapping
+fn fnv(h: i64, w: i64) -> i64 {
+    return (h ^ w) * 1099511628211;
+}
+
+fn fnv_text(h0: i64, s: str) -> i64 {
+    var h: i64 = h0;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        h = fnv(h, str_byte_at(s, i));
+        i = i + 1;
+    }
+    return fnv(h, 256);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("half_print_all");
+    val d: JsonDoc = mlo_open(&mut r, "half_print");
+    val root: i64 = jd_root(&d);
+    var h16: i64 = -3750763034362895579;
+    var hbf: i64 = -3750763034362895579;
+    var h: i64 = 0;
+    while h < 65536 {
+        h16 = fnv_text(h16, f16_to_str(h));
+        hbf = fnv_text(hbf, bf16_to_str(h));
+        h = h + 1;
+    }
+    mlo_check_str(&mut r, "f16_to_str/all/hash", mlo_bits_to_hex(h16), mlo_str_of(&d, jd_get(&d, root, "hash_f16_all")));
+    mlo_check_str(&mut r, "bf16_to_str/all/hash", mlo_bits_to_hex(hbf), mlo_str_of(&d, jd_get(&d, root, "hash_bf16_all")));
+    return mlo_finish(&r);
+}

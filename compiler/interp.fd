@@ -2005,6 +2005,36 @@ pub fn Interpreter_set_opaque(self: &mut Interpreter, addr: i64, value: Value) {
     I64Table_set(&mut self.opaque_values, addr, value);
 }
 
+/// BG491: a struct copied byte by byte (Memory_copy, StructCopy) carries its
+/// opaque slots too. A Vec, map or string field lives in the side table at
+/// its address; a whole-struct assignment `s = t` copied the bytes only, so
+/// a field of `s` written before (`s.a = Vec::filled(..)`) kept its old
+/// side-table entry and read back the old (dropped) value. Each word of
+/// [dst, dst+size) now takes the source word's entry, or loses its own.
+fn Interpreter_copy_opaque_range(self: &mut Interpreter, dst: i64, src: i64, size: i64) {
+    if dst == src || size <= 0 || dst <= 0 || src <= 0 {
+        return;
+    }
+    var off: i64 = 0;
+    while off < size {
+        match Interpreter_lookup_opaque(self, src + off) {
+            OptValue::Some(sv) => {
+                Interpreter_set_opaque(self, dst + off, sv);
+            }
+            OptValue::None => {
+                match Interpreter_lookup_opaque(self, dst + off) {
+                    OptValue::Some(_) => {
+                        Interpreter_remove_opaque(self, dst + off);
+                    }
+                    OptValue::None => {
+                    }
+                }
+            }
+        }
+        off = off + 8;
+    }
+}
+
 pub fn Interpreter_remove_opaque(self: &mut Interpreter, addr: i64) {
     if Memory_own_any(&self.memory) {
         Interpreter_own_slot_change(self, addr, Value::Void);
@@ -3837,6 +3867,7 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
                             }
                             if src >= 0 {
                                 Memory_copy(&mut self.memory, addr, src, esize);
+                                Interpreter_copy_opaque_range(self, addr, src, esize);
                                 return ExecOutcome::Continue;
                             }
                         }
@@ -3975,6 +4006,7 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
                         Value::Ptr(src_addr) => {
                             var ssize: i64 = IrModule_type_size(&self.module, sty);
                             Memory_copy(&mut self.memory, addr, src_addr, ssize);
+                            Interpreter_copy_opaque_range(self, addr, src_addr, ssize);
                             return ExecOutcome::Continue;
                         }
                         // 2g.60: an address held as an Int (p_vec_get of a
@@ -3984,6 +4016,7 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
                             if src_int > 0 && interp_ty_is_ptr(has_val_ty, val_ty) && Memory_is_valid_addr(&self.memory, src_int) {
                                 var src_size: i64 = IrModule_type_size(&self.module, sty);
                                 Memory_copy(&mut self.memory, addr, src_int, src_size);
+                                Interpreter_copy_opaque_range(self, addr, src_int, src_size);
                                 return ExecOutcome::Continue;
                             }
                         }
@@ -5098,6 +5131,7 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
                 Memory_store_byte(&mut self.memory, dst_addr + ci, b);
                 ci = ci + 1;
             }
+            Interpreter_copy_opaque_range(self, dst_addr, src_addr, size);
             return ExecOutcome::Continue;
         }
     }
@@ -7583,6 +7617,29 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
 
     // ─── Autograd (ML3) ───
+    // AI70: `no_grad` pauses the tape and gives back the state it had
+    if name == "p_ag_pause" {
+        var ag_was: i64 = g_interp_ag_paused;
+        g_interp_ag_paused = 1;
+        return ExecOutcome::Value(Value::Int(ag_was));
+    }
+    if name == "p_ag_tape_len" {
+        return ExecOutcome::Value(Value::Int(self.ag_tape.len()));
+    }
+    if name == "p_ag_restore" {
+        var ag_to: i64 = 0;
+        if args.len() > 0 {
+            match args.get(0) {
+                Value::Int(n) => {
+                    ag_to = n;
+                }
+                _ => {
+                }
+            }
+        }
+        g_interp_ag_paused = ag_to;
+        return ExecOutcome::Value(Value::Void);
+    }
     if name == "p_grad_get" {
         return ExecOutcome::Value(Value::Int(0));
     }
@@ -12764,42 +12821,73 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
     // slots) and the word a pointer or a string (`resp as i64`): before,
     // arg_int read both as 0, so every slot was address 0 and every word
     // stored 0 (test_http2_tasks: the handlers' responses came back empty)
+    // EV6: atomics operate on the memory the address belongs to. Shared
+    // memory (p_shared_alloc) starts at 0x10000000; everything below it is
+    // the flat memory, where str/Vec/HashMap owner counts now take atomic
+    // increments (stdlib/core.fd). The interpreter runs one task at a time,
+    // so a plain read-modify-write there is atomic.
     if name == "p_atomic_load" {
-        return ExecOutcome::Value(Value::Int(Interpreter_shared_get(self, arg_int_or_ptr(args, 0))));
+        var laddr: i64 = arg_int_or_ptr(args, 0);
+        if laddr >= 0x10000000 {
+            return ExecOutcome::Value(Value::Int(Interpreter_shared_get(self, laddr)));
+        }
+        return ExecOutcome::Value(Value::Int(Memory_load_i64(&self.memory, laddr)));
     }
     if name == "p_atomic_store" {
         var st_word: i64 = 0;
         if args.len() > 1 {
             st_word = Interpreter_value_word(self, args.get(1));
         }
-        I64Table_set(&mut self.shared_mem, arg_int_or_ptr(args, 0), Value::Int(st_word));
+        var staddr: i64 = arg_int_or_ptr(args, 0);
+        if staddr >= 0x10000000 {
+            I64Table_set(&mut self.shared_mem, staddr, Value::Int(st_word));
+        } else {
+            Memory_store_i64(&mut self.memory, staddr, st_word);
+        }
         return ExecOutcome::Continue;
     }
     if name == "p_atomic_cas" {
         var caddr: i64 = arg_int_or_ptr(args, 0);
-        var cur: i64 = Interpreter_shared_get(self, caddr);
         var cas_old: i64 = 0;
         var cas_new: i64 = 0;
         if args.len() > 2 {
             cas_old = Interpreter_value_word(self, args.get(1));
             cas_new = Interpreter_value_word(self, args.get(2));
         }
-        if cur == cas_old {
-            I64Table_set(&mut self.shared_mem, caddr, Value::Int(cas_new));
+        if caddr >= 0x10000000 {
+            var cur: i64 = Interpreter_shared_get(self, caddr);
+            if cur == cas_old {
+                I64Table_set(&mut self.shared_mem, caddr, Value::Int(cas_new));
+                return ExecOutcome::Value(Value::Bool(true));
+            }
+            return ExecOutcome::Value(Value::Bool(false));
+        }
+        var mcur: i64 = Memory_load_i64(&self.memory, caddr);
+        if mcur == cas_old {
+            Memory_store_i64(&mut self.memory, caddr, cas_new);
             return ExecOutcome::Value(Value::Bool(true));
         }
         return ExecOutcome::Value(Value::Bool(false));
     }
     if name == "p_atomic_add" || name == "p_atomic_sub" {
         var aaddr: i64 = arg_int_or_ptr(args, 0);
-        var old: i64 = Interpreter_shared_get(self, aaddr);
         var delta: i64 = arg_int(args, 1, 0);
-        if name == "p_atomic_add" {
-            I64Table_set(&mut self.shared_mem, aaddr, Value::Int(old + delta));
-        } else {
-            I64Table_set(&mut self.shared_mem, aaddr, Value::Int(old - delta));
+        if aaddr >= 0x10000000 {
+            var old: i64 = Interpreter_shared_get(self, aaddr);
+            if name == "p_atomic_add" {
+                I64Table_set(&mut self.shared_mem, aaddr, Value::Int(old + delta));
+            } else {
+                I64Table_set(&mut self.shared_mem, aaddr, Value::Int(old - delta));
+            }
+            return ExecOutcome::Value(Value::Int(old));
         }
-        return ExecOutcome::Value(Value::Int(old));
+        var mold: i64 = Memory_load_i64(&self.memory, aaddr);
+        if name == "p_atomic_add" {
+            Memory_store_i64(&mut self.memory, aaddr, mold + delta);
+        } else {
+            Memory_store_i64(&mut self.memory, aaddr, mold - delta);
+        }
+        return ExecOutcome::Value(Value::Int(mold));
     }
     if name == "p_rc_incr" {
         var rca: i64 = arg_int_or_ptr(args, 0);
@@ -14199,8 +14287,11 @@ fn tensor_addr_of(v: Value) -> i64 {
     return 0;
 }
 
+/// AI70: `no_grad` pauses the tape (p_ag_pause / p_ag_restore)
+var g_interp_ag_paused: i64 = 0;
+
 pub fn Interpreter_record_ag(self: &mut Interpreter, e: AgEntry) {
-    if self.ag_enabled {
+    if self.ag_enabled && g_interp_ag_paused == 0 {
         self.ag_tape.push(e);
     }
 }
@@ -14513,7 +14604,7 @@ pub fn Interpreter_call_tensor(self: &mut Interpreter, name: str, args: Vec<Valu
             res = Tensor_mean(&tsum);
             mop = agop_mean();
         }
-        if self.ag_enabled {
+        if self.ag_enabled && g_interp_ag_paused == 0 {
             var me: AgEntry = AgEntry_new(0, mop, tensor_addr_of(args.get(0)), 0);
             me.a_shape = tsum.shape.clone();
             me.a_size = Tensor_size(&tsum);

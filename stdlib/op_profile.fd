@@ -1,0 +1,390 @@
+// op_profile: a profile of the operations of a model run (AI57, first
+// part): for each operation (a tensor function) the number of calls, the
+// total and the self time, its share of the run, and the peak of the
+// tensor memory live while it ran; and a timeline in the Chrome Trace
+// Event format (chrome://tracing, ui.perfetto.dev, speedscope open it).
+//
+// An operation is timed between opp_begin(name) and opp_end(token,
+// bytes), `bytes` the memory of what it returns; nested operations are
+// subtracted from the self time of the one around them. The opp_* tensor
+// wrappers (opp_matmul, opp_add, ...) do that for tensor.fd's operations,
+// so a forward pass written with them is profiled as it runs:
+//
+//   use op_profile;
+//   opp_reset();
+//   val y = opp_softmax(opp_matmul(x, w));
+//   print(opp_report(10));                 // the ten operations that take the most time
+//   opp_write_trace("trace.json");          // the timeline
+//
+// Live tensor memory is counted from the results of the wrapped operations
+// (8 bytes an element) and from opp_alloc/opp_free; nothing else of the
+// heap is seen. The clock is the OS clock in microseconds.
+
+module op_profile;
+use core;
+use vec;
+use tensor;
+
+var opp_names: Vec<str> = Vec::new();
+var opp_calls: Vec<i64> = Vec::new();
+var opp_total: Vec<i64> = Vec::new();
+var opp_self: Vec<i64> = Vec::new();
+var opp_peak: Vec<i64> = Vec::new();
+// the open operations: op index, start (us), time of nested ops (us),
+// live bytes at the start
+var opp_st_op: Vec<i64> = Vec::new();
+var opp_st_t0: Vec<i64> = Vec::new();
+var opp_st_child: Vec<i64> = Vec::new();
+var opp_st_peak: Vec<i64> = Vec::new();
+// the timeline: one complete event per call
+var opp_ev_op: Vec<i64> = Vec::new();
+var opp_ev_ts: Vec<i64> = Vec::new();
+var opp_ev_dur: Vec<i64> = Vec::new();
+var opp_ev_bytes: Vec<i64> = Vec::new();
+var opp_live: i64 = 0;
+var opp_origin: i64 = 0;
+var opp_run_t0: i64 = 0;
+
+fn opp_now() -> i64 {
+    return p_clock_now_us();
+}
+
+/// Forget every recorded operation; the run starts now.
+pub fn opp_reset() {
+    opp_names = Vec::new();
+    opp_calls = Vec::new();
+    opp_total = Vec::new();
+    opp_self = Vec::new();
+    opp_peak = Vec::new();
+    opp_st_op = Vec::new();
+    opp_st_t0 = Vec::new();
+    opp_st_child = Vec::new();
+    opp_st_peak = Vec::new();
+    opp_ev_op = Vec::new();
+    opp_ev_ts = Vec::new();
+    opp_ev_dur = Vec::new();
+    opp_ev_bytes = Vec::new();
+    opp_live = 0;
+    opp_origin = opp_now();
+    opp_run_t0 = opp_origin;
+}
+
+fn opp_index(name: str) -> i64 {
+    var i: i64 = 0;
+    while i < opp_names.len() {
+        if opp_names.get(i) == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    opp_names.push(name);
+    opp_calls.push(0);
+    opp_total.push(0);
+    opp_self.push(0);
+    opp_peak.push(0);
+    return opp_names.len() - 1;
+}
+
+fn opp_note_peak() {
+    var k: i64 = 0;
+    while k < opp_st_peak.len() {
+        if opp_live > opp_st_peak.get(k) {
+            opp_st_peak.set(k, opp_live);
+        }
+        k = k + 1;
+    }
+}
+
+/// `bytes` of tensor memory became live (outside a wrapped operation).
+pub fn opp_alloc(bytes: i64) {
+    opp_live = opp_live + bytes;
+    opp_note_peak();
+}
+
+/// `bytes` of tensor memory were freed.
+pub fn opp_free(bytes: i64) {
+    opp_live = opp_live - bytes;
+}
+
+/// Live tensor memory as counted (bytes).
+pub fn opp_live_bytes() -> i64 {
+    return opp_live;
+}
+
+/// Operation `name` starts; its token for opp_end.
+pub fn opp_begin(name: str) -> i64 {
+    opp_st_op.push(opp_index(name));
+    opp_st_t0.push(opp_now());
+    opp_st_child.push(0);
+    opp_st_peak.push(opp_live);
+    return opp_st_op.len() - 1;
+}
+
+/// The operation of `tok` ends, its result holding `bytes`.
+pub fn opp_end(tok: i64, bytes: i64) {
+    if tok != opp_st_op.len() - 1 {
+        return;
+    }
+    opp_alloc(bytes);
+    val op: i64 = opp_st_op.get(tok);
+    val t0: i64 = opp_st_t0.get(tok);
+    val dur: i64 = opp_now() - t0;
+    val child: i64 = opp_st_child.get(tok);
+    val peak: i64 = opp_st_peak.get(tok);
+    opp_st_op.pop();
+    opp_st_t0.pop();
+    opp_st_child.pop();
+    opp_st_peak.pop();
+    if opp_st_child.len() > 0 {
+        val up: i64 = opp_st_child.len() - 1;
+        opp_st_child.set(up, opp_st_child.get(up) + dur);
+    }
+    opp_calls.set(op, opp_calls.get(op) + 1);
+    opp_total.set(op, opp_total.get(op) + dur);
+    opp_self.set(op, opp_self.get(op) + dur - child);
+    if peak > opp_peak.get(op) {
+        opp_peak.set(op, peak);
+    }
+    opp_ev_op.push(op);
+    opp_ev_ts.push(t0 - opp_origin);
+    opp_ev_dur.push(dur);
+    opp_ev_bytes.push(bytes);
+}
+
+/// The number of operations recorded (names), and of calls in all.
+pub fn opp_op_count() -> i64 {
+    return opp_names.len();
+}
+
+pub fn opp_event_count() -> i64 {
+    return opp_ev_op.len();
+}
+
+/// The calls of operation `name` so far (0 when it never ran).
+pub fn opp_calls_of(name: str) -> i64 {
+    var i: i64 = 0;
+    while i < opp_names.len() {
+        if opp_names.get(i) == name {
+            return opp_calls.get(i);
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn opp_find(name: str) -> i64 {
+    var i: i64 = 0;
+    while i < opp_names.len() {
+        if opp_names.get(i) == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+/// The total and the self time (us) and the peak live bytes of `name`.
+pub fn opp_total_us(name: str) -> i64 {
+    val i: i64 = opp_find(name);
+    if i < 0 {
+        return 0;
+    }
+    return opp_total.get(i);
+}
+
+pub fn opp_self_us(name: str) -> i64 {
+    val i: i64 = opp_find(name);
+    if i < 0 {
+        return 0;
+    }
+    return opp_self.get(i);
+}
+
+pub fn opp_peak_bytes(name: str) -> i64 {
+    val i: i64 = opp_find(name);
+    if i < 0 {
+        return 0;
+    }
+    return opp_peak.get(i);
+}
+
+/// The operations by self time, most first (equal times: by name).
+pub fn opp_ranking() -> Vec<str> {
+    var idx: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < opp_names.len() {
+        idx.push(i);
+        i = i + 1;
+    }
+    var a: i64 = 1;
+    while a < idx.len() {
+        var b: i64 = a;
+        while b > 0 && opp_before(idx.get(b), idx.get(b - 1)) {
+            val t: i64 = idx.get(b);
+            idx.set(b, idx.get(b - 1));
+            idx.set(b - 1, t);
+            b = b - 1;
+        }
+        a = a + 1;
+    }
+    var out: Vec<str> = Vec::new();
+    var k: i64 = 0;
+    while k < idx.len() {
+        out.push(opp_names.get(idx.get(k)));
+        k = k + 1;
+    }
+    return out;
+}
+
+fn opp_before(x: i64, y: i64) -> bool {
+    if opp_self.get(x) != opp_self.get(y) {
+        return opp_self.get(x) > opp_self.get(y);
+    }
+    return str_compare(opp_names.get(x), opp_names.get(y)) < 0;
+}
+
+fn opp_ms(us: i64) -> str {
+    val whole: i64 = us / 1000;
+    val frac: i64 = (us % 1000) / 10;
+    var f: str = int_to_str(frac);
+    if frac < 10 {
+        f = "0" + f;
+    }
+    return int_to_str(whole) + "." + f;
+}
+
+fn opp_pad(s: str, w: i64) -> str {
+    var out: str = s;
+    while str_len(out) < w {
+        out = " " + out;
+    }
+    return out;
+}
+
+/// The `top` operations that take the most self time: calls, total and
+/// self milliseconds, the share of the run's operation time, peak bytes.
+pub fn opp_report(top: i64) -> str {
+    var all_self: i64 = 0;
+    var i: i64 = 0;
+    while i < opp_self.len() {
+        all_self = all_self + opp_self.get(i);
+        i = i + 1;
+    }
+    var r: str = "operation                 calls   total ms    self ms   share   peak bytes\n";
+    val rank: Vec<str> = opp_ranking();
+    var k: i64 = 0;
+    while k < rank.len() && k < top {
+        val op: i64 = opp_index(rank.get(k));
+        var share: i64 = 0;
+        if all_self > 0 {
+            share = opp_self.get(op) * 1000 / all_self;
+        }
+        var name: str = rank.get(k);
+        while str_len(name) < 24 {
+            name = name + " ";
+        }
+        r = r + name + opp_pad(int_to_str(opp_calls.get(op)), 7) + opp_pad(opp_ms(opp_total.get(op)), 11) + opp_pad(opp_ms(opp_self.get(op)), 11) + opp_pad(int_to_str(share / 10) + "." + int_to_str(share % 10) + "%", 8) + opp_pad(int_to_str(opp_peak.get(op)), 13) + "\n";
+        k = k + 1;
+    }
+    return r;
+}
+
+fn opp_json_str(s: str) -> str {
+    var out: str = "\"";
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c == 34 || c == 92 {
+            out = out + "\\";
+        }
+        if c >= 32 {
+            out = out + str_slice(s, i, i + 1);
+        }
+        i = i + 1;
+    }
+    return out + "\"";
+}
+
+/// The timeline as Chrome Trace Event JSON: one complete event ("ph":"X")
+/// per call, time stamps and durations in microseconds from opp_reset,
+/// the result bytes in "args".
+pub fn opp_chrome_trace() -> str {
+    var r: str = "{\"traceEvents\":[";
+    var i: i64 = 0;
+    while i < opp_ev_op.len() {
+        if i > 0 {
+            r = r + ",";
+        }
+        r = r + "\n{\"name\":" + opp_json_str(opp_names.get(opp_ev_op.get(i))) + ",\"cat\":\"op\",\"ph\":\"X\",\"ts\":" + int_to_str(opp_ev_ts.get(i)) + ",\"dur\":" + int_to_str(opp_ev_dur.get(i)) + ",\"pid\":1,\"tid\":1,\"args\":{\"bytes\":" + int_to_str(opp_ev_bytes.get(i)) + "}}";
+        i = i + 1;
+    }
+    return r + "\n],\"displayTimeUnit\":\"ms\"}\n";
+}
+
+/// Write the timeline to `path`.
+pub fn opp_write_trace(path: str) -> bool {
+    p_file_write(path, opp_chrome_trace());
+    return true;
+}
+
+// --- Wrapped tensor operations ----------------------------------------------
+
+fn opp_tbytes(t: Tensor) -> i64 {
+    return tensor::size(t) * 8;
+}
+
+pub fn opp_matmul(a: Tensor, b: Tensor) -> Tensor {
+    val k: i64 = opp_begin("matmul");
+    val r: Tensor = tensor::matmul(a, b);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}
+
+pub fn opp_add(a: Tensor, b: Tensor) -> Tensor {
+    val k: i64 = opp_begin("add");
+    val r: Tensor = tensor::add(a, b);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}
+
+pub fn opp_mul(a: Tensor, b: Tensor) -> Tensor {
+    val k: i64 = opp_begin("mul");
+    val r: Tensor = tensor::mul(a, b);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}
+
+pub fn opp_scale(t: Tensor, s: f64) -> Tensor {
+    val k: i64 = opp_begin("scale");
+    val r: Tensor = tensor::scale(t, s);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}
+
+pub fn opp_relu(t: Tensor) -> Tensor {
+    val k: i64 = opp_begin("relu");
+    val r: Tensor = tensor::relu(t);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}
+
+pub fn opp_sigmoid(t: Tensor) -> Tensor {
+    val k: i64 = opp_begin("sigmoid");
+    val r: Tensor = tensor::sigmoid(t);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}
+
+pub fn opp_softmax(t: Tensor) -> Tensor {
+    val k: i64 = opp_begin("softmax");
+    val r: Tensor = tensor::softmax(t);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}
+
+pub fn opp_transpose(t: Tensor) -> Tensor {
+    val k: i64 = opp_begin("transpose");
+    val r: Tensor = tensor::transpose(t);
+    opp_end(k, opp_tbytes(r));
+    return r;
+}

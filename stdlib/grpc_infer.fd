@@ -1,0 +1,542 @@
+// stdlib/grpc_infer.fd — a gRPC inference service over HTTP/2 cleartext
+// (h2c, prior knowledge), on stdlib/grpc.fd (framing, status, trailers, the
+// service registry) and stdlib/http2.fd (frames, HPACK, flow control)
+// (aiml-roadmap AI46).
+//
+//   use grpc_infer;
+//   val fd: i64 = tcp_listen_local(0);        // 127.0.0.1 only
+//   gi_serve(fd, gi_config_default());        // until SIGINT / SIGTERM
+//
+// The service, as protobuf (tests/tooling/grpc_infer/infer.proto has the
+// same text for the client's generated code):
+//
+//   syntax = "proto3";
+//   package fides.infer.v1;
+//   message Tensor { repeated int64 shape = 1; repeated float data = 2; }
+//   message PredictRequest { string model = 1; Tensor input = 2; }
+//   message PredictResponse { string model = 1; Tensor output = 2; }
+//   message GenerateRequest { string prompt = 1; int32 max_tokens = 2; }
+//   message Token { string text = 1; int32 index = 2; bool last = 3; }
+//   service Inference {
+//     rpc Predict(PredictRequest) returns (PredictResponse);          // unary
+//     rpc Generate(GenerateRequest) returns (stream Token);           // server streaming
+//   }
+//
+// The tensors travel as protobuf messages: shape as packed int64 varints,
+// data as packed little-endian float32 (unpacked fields are read too).
+//
+// THE MODELS ARE STUBS (no weights are loaded). Predict runs "fides-linear":
+// y = W x + b on each row of an [n, 4] f32 input, W and b fixed (gi_weights,
+// gi_bias), giving [n, 2]; each output element is b[j] then + W[j][k] *
+// x[k] for k = 0..3 in order, one f32 rounding per operation, so a client
+// can compute the same bits. Generate streams the words of the
+// deterministic stub of openai_server.fd (oai_generate: the same prompt
+// gives the same words as the REST API), one Token message per word, the
+// last one with last = true.
+//
+// Status codes: NOT_FOUND for another model, INVALID_ARGUMENT for a tensor
+// that is not [n, 4] with n * 4 values (or n > 4096), or max_tokens above
+// 512 (0, proto3's unset, means 16); UNIMPLEMENTED for another method (grpc.fd); RESOURCE_EXHAUSTED
+// for a message over 4 MiB.
+//
+// The connection: each is a task (task.fd); its streams are answered one
+// after the other, in the order their requests end (a Generate stream holds
+// back the next request on the same connection until it is written; other
+// connections go on). DATA is sent within the peer's flow-control windows,
+// reading WINDOW_UPDATE frames while waiting. TLS is not offered (h2c);
+// put the service behind a proxy for it.
+
+module grpc_infer;
+use vec;
+use http2;
+use hpack;
+use grpc;
+use protobuf;
+use task;
+use signal;
+use simd;
+use openai_server;
+
+pub const GI_SERVICE: str = "fides.infer.v1.Inference";
+pub const GI_MODEL: str = "fides-linear";
+
+pub struct GiConfig {
+    // pause between streamed tokens (ms)
+    pub token_ms: i64,
+    // stop serving after this many seconds (0: never)
+    pub max_seconds: i64,
+}
+
+pub fn gi_config_default() -> GiConfig {
+    return GiConfig { token_ms: 0, max_seconds: 0 };
+}
+
+var g_gi: GiConfig = gi_config_default();
+
+// [0] stop, [1] connections, [2] calls in all
+var g_gi_st: i64 = gi_state_new();
+fn gi_state_new() -> i64 {
+    var st: i64 = 0;
+    // SAFETY: p_shared_alloc hands out raw memory: 3 words, touched only
+    // as atomic words below.
+    unsafe {
+        st = p_shared_alloc(24);
+    }
+    p_atomic_store(st, 0);
+    p_atomic_store(st + 8, 0);
+    p_atomic_store(st + 16, 0);
+    return st;
+}
+
+/// Ask the server to stop: the accept loop ends within 200 ms, connections
+/// finish their streams.
+pub fn gi_stop() {
+    p_atomic_store(g_gi_st, 1);
+}
+
+/// Calls answered so far.
+pub fn gi_calls() -> i64 {
+    return p_atomic_load(g_gi_st + 16);
+}
+
+// ─── The stub model ─────────────────────────────────────────────────────
+
+/// W (2 x 4, row-major) of "fides-linear".
+pub fn gi_weights() -> Vec<f32> {
+    var w: Vec<f32> = Vec::new();
+    w.push(0.5 as f32);
+    w.push(-1.25 as f32);
+    w.push(2.0 as f32);
+    w.push(0.125 as f32);
+    w.push(-0.75 as f32);
+    w.push(1.5 as f32);
+    w.push(0.25 as f32);
+    w.push(-2.0 as f32);
+    return w;
+}
+
+/// b (2) of "fides-linear".
+pub fn gi_bias() -> Vec<f32> {
+    var b: Vec<f32> = Vec::new();
+    b.push(0.1 as f32);
+    b.push(-0.3 as f32);
+    return b;
+}
+
+/// y = W x + b for each of the n rows of x (n x 4 values), n x 2 values.
+pub fn gi_linear(x: Vec<f32>, n: i64) -> Vec<f32> {
+    val w: Vec<f32> = gi_weights();
+    val b: Vec<f32> = gi_bias();
+    var y: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var j: i64 = 0;
+        while j < 2 {
+            var s: f32 = b.get(j);
+            var k: i64 = 0;
+            while k < 4 {
+                s = s + w.get(j * 4 + k) * x.get(i * 4 + k);
+                k = k + 1;
+            }
+            y.push(s);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return y;
+}
+
+// ─── Messages ───────────────────────────────────────────────────────────
+
+pub struct GiTensor {
+    pub ok: bool,
+    pub shape: Vec<i64>,
+    pub data: Vec<f32>,
+}
+
+fn gi_le32(b: &Vec<i64>, at: i64) -> i64 {
+    return b.get(at) | (b.get(at + 1) << 8) | (b.get(at + 2) << 16) | (b.get(at + 3) << 24);
+}
+
+/// A Tensor message.
+pub fn gi_tensor_decode(bytes: Vec<i64>) -> GiTensor {
+    var t: GiTensor = GiTensor { ok: true, shape: Vec::new(), data: Vec::new() };
+    var r: PbReader = pb_reader_new(bytes);
+    while pb_next(&mut r) {
+        if r.field == 1 && r.wire == 2 {
+            val vs: Vec<i64> = pb_read_packed(&mut r);
+            var i: i64 = 0;
+            while i < vs.len() {
+                t.shape.push(vs.get(i));
+                i = i + 1;
+            }
+        } else if r.field == 1 && r.wire == 0 {
+            t.shape.push(pb_read_varint(&mut r));
+        } else if r.field == 2 && r.wire == 2 {
+            val raw: Vec<i64> = pb_read_bytes(&mut r);
+            if raw.len() % 4 != 0 {
+                t.ok = false;
+            }
+            var i: i64 = 0;
+            while i + 3 < raw.len() {
+                t.data.push(f32_from_bits(gi_le32(&raw, i)));
+                i = i + 4;
+            }
+        } else if r.field == 2 && r.wire == 5 {
+            t.data.push(f32_from_bits(pb_read_fixed32(&mut r)));
+        } else {
+            pb_skip(&mut r);
+        }
+    }
+    if !r.ok {
+        t.ok = false;
+    }
+    return t;
+}
+
+/// A Tensor message of `shape` and `data` (packed fields).
+pub fn gi_tensor_encode(shape: Vec<i64>, data: Vec<f32>) -> PbWriter {
+    var w: PbWriter = pb_writer_new();
+    pb_write_packed(&mut w, 1, shape);
+    var raw: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < data.len() {
+        val b: i64 = f32_bits(data.get(i));
+        raw.push(b & 255);
+        raw.push((b >> 8) & 255);
+        raw.push((b >> 16) & 255);
+        raw.push((b >> 24) & 255);
+        i = i + 1;
+    }
+    pb_write_bytes(&mut w, 2, raw);
+    return w;
+}
+
+/// The Predict handler (grpc.fd's registry calls it).
+pub fn gi_predict(call: &GrpcCall, reply: &mut GrpcReply) -> bool {
+    var model: str = "";
+    var input: GiTensor = GiTensor { ok: false, shape: Vec::new(), data: Vec::new() };
+    var r: PbReader = pb_reader_new(call.message);
+    while pb_next(&mut r) {
+        if r.field == 1 && r.wire == 2 {
+            model = pb_read_string(&mut r);
+        } else if r.field == 2 && r.wire == 2 {
+            input = gi_tensor_decode(pb_read_bytes(&mut r));
+        } else {
+            pb_skip(&mut r);
+        }
+    }
+    if !r.ok {
+        grpc_reply_error(reply, GRPC_INVALID_ARGUMENT, "malformed PredictRequest");
+        return false;
+    }
+    if model != GI_MODEL {
+        grpc_reply_error(reply, GRPC_NOT_FOUND, "model `" + model + "` not found; this server has `" + GI_MODEL + "`");
+        return false;
+    }
+    if !input.ok || input.shape.len() != 2 || input.shape.get(1) != 4 || input.shape.get(0) < 1 || input.shape.get(0) > 4096 || input.data.len() != input.shape.get(0) * 4 {
+        grpc_reply_error(reply, GRPC_INVALID_ARGUMENT, "input must be a [n, 4] float tensor with n * 4 values, 1 <= n <= 4096");
+        return false;
+    }
+    val n: i64 = input.shape.get(0);
+    var shape: Vec<i64> = Vec::new();
+    shape.push(n);
+    shape.push(2);
+    var w: PbWriter = pb_writer_new();
+    pb_write_string(&mut w, 1, GI_MODEL);
+    pb_write_message(&mut w, 2, gi_tensor_encode(shape, gi_linear(input.data, n)));
+    grpc_reply_ok(reply, w);
+    return true;
+}
+
+// ─── HTTP/2 output within the flow-control windows ──────────────────────
+
+// Read and process one frame (waiting up to `ms`); false when the
+// connection is done.
+fn gi_pump_in(c: &mut H2Conn, ms: i64) -> bool {
+    val f: H2Frame = h2_read_frame(c, ms);
+    if f.ftype < 0 {
+        // a timeout or the end of the input: the caller counts its waits
+        return c.ok;
+    }
+    return h2_process(c, f);
+}
+
+// Send `data` on stream `id` as DATA frames within the windows (waiting
+// for WINDOW_UPDATE frames when they are closed), END_STREAM on the last
+// when `end`. False when the connection or the stream is gone.
+fn gi_send_data(c: &mut H2Conn, id: i64, data: Vec<i64>, end: bool) -> bool {
+    var at: i64 = 0;
+    var waits: i64 = 0;
+    while at < data.len() || (at == 0 && data.len() == 0) {
+        val k: i64 = h2_stream_index(c, id);
+        if k < 0 || !c.ok {
+            return false;
+        }
+        val s: H2Stream = c.streams.get(k);
+        if s.reset >= 0 {
+            return false;
+        }
+        var n: i64 = data.len() - at;
+        if n > c.peer_max_frame {
+            n = c.peer_max_frame;
+        }
+        if n > c.send_window {
+            n = c.send_window;
+        }
+        if n > s.send_window {
+            n = s.send_window;
+        }
+        if n <= 0 && data.len() > 0 {
+            // a window is shut: flush, read the peer's frames
+            if !h2_flush(c) {
+                return false;
+            }
+            if !gi_pump_in(c, 1000) {
+                return false;
+            }
+            waits = waits + 1;
+            if waits > 30 {
+                return false;
+            }
+        } else {
+            var part: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i < n {
+                part.push(data.get(at + i));
+                i = i + 1;
+            }
+            val last: bool = end && at + n == data.len();
+            h2_send(c, h2_data_frame(id, part, last, 0));
+            c.send_window = c.send_window - n;
+            var t: H2Stream = c.streams.get(k);
+            t.send_window = t.send_window - n;
+            c.streams.set(k, t);
+            at = at + n;
+            if data.len() == 0 {
+                return h2_flush(c);
+            }
+        }
+    }
+    return h2_flush(c);
+}
+
+fn gi_done(c: &mut H2Conn, id: i64) {
+    val k: i64 = h2_stream_index(c, id);
+    if k >= 0 {
+        c.streams.remove(k);
+    }
+}
+
+fn gi_trailers(c: &mut H2Conn, id: i64, status: i64, message: str) -> bool {
+    var names: Vec<str> = Vec::new();
+    var vals: Vec<str> = Vec::new();
+    names.push("grpc-status");
+    vals.push(int_to_str(status));
+    if str_len(message) > 0 {
+        names.push("grpc-message");
+        vals.push(grpc_message_encode(message));
+    }
+    h2_send_headers(c, id, names, vals, true);
+    return h2_flush(c);
+}
+
+fn gi_field(names: &Vec<str>, vals: &Vec<str>, name: str) -> str {
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == name {
+            return vals.get(i);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// Generate: a server-streaming call.
+fn gi_generate(c: &mut H2Conn, id: i64, data: Vec<i64>) -> bool {
+    var d: GrpcDeframer = grpc_deframer_new(GRPC_MAX_MESSAGE);
+    grpc_deframer_feed(&mut d, data);
+    var head_n: Vec<str> = Vec::new();
+    var head_v: Vec<str> = Vec::new();
+    head_n.push(":status");
+    head_v.push("200");
+    head_n.push("content-type");
+    head_v.push("application/grpc");
+    if !d.ok || d.messages.len() != 1 || grpc_deframer_pending(&d) != 0 || d.compressed.get(0) {
+        h2_send_headers(c, id, head_n, head_v, false);
+        return gi_trailers(c, id, GRPC_INTERNAL, "Generate takes exactly one uncompressed message");
+    }
+    var prompt: str = "";
+    var max_tokens: i64 = 16;
+    var r: PbReader = pb_reader_new(d.messages.get(0));
+    while pb_next(&mut r) {
+        if r.field == 1 && r.wire == 2 {
+            prompt = pb_read_string(&mut r);
+        } else if r.field == 2 && r.wire == 0 {
+            max_tokens = pb_read_varint(&mut r);
+            if max_tokens == 0 {
+                max_tokens = 16;
+            }
+        } else {
+            pb_skip(&mut r);
+        }
+    }
+    h2_send_headers(c, id, head_n, head_v, false);
+    if !r.ok {
+        return gi_trailers(c, id, GRPC_INVALID_ARGUMENT, "malformed GenerateRequest");
+    }
+    if max_tokens < 1 || max_tokens > 512 {
+        return gi_trailers(c, id, GRPC_INVALID_ARGUMENT, "max_tokens must be from 1 to 512 (0: 16)");
+    }
+    val g: OaiGen = oai_generate(prompt, max_tokens);
+    var i: i64 = 0;
+    while i < g.words.len() {
+        if g_gi.token_ms > 0 {
+            task_sleep(g_gi.token_ms);
+        }
+        var w: PbWriter = pb_writer_new();
+        pb_write_string(&mut w, 1, g.words.get(i));
+        pb_write_varint(&mut w, 2, i);
+        pb_write_bool(&mut w, 3, i == g.words.len() - 1);
+        if !gi_send_data(c, id, grpc_frame(w.bytes, false), false) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return gi_trailers(c, id, GRPC_OK, "");
+}
+
+// Answer one complete request stream.
+fn gi_answer(c: &mut H2Conn, srv: &mut GrpcServer, s: H2Stream) -> bool {
+    p_atomic_add(g_gi_st + 16, 1);
+    val path: str = gi_field(&s.names, &s.vals, ":path");
+    if path == "/" + GI_SERVICE + "/Generate" && gi_field(&s.names, &s.vals, ":method") == "POST" && str_starts_with(gi_field(&s.names, &s.vals, "content-type"), "application/grpc") {
+        return gi_generate(c, s.id, s.body);
+    }
+    val resp: GrpcServerResponse = grpc_server_handle(srv, s.names, s.vals, s.body);
+    if resp.trailers_only {
+        h2_send_headers(c, s.id, resp.names, resp.vals, true);
+        return h2_flush(c);
+    }
+    h2_send_headers(c, s.id, resp.names, resp.vals, false);
+    if !gi_send_data(c, s.id, resp.body, false) {
+        return false;
+    }
+    h2_send_headers(c, s.id, resp.trailer_names, resp.trailer_vals, true);
+    return h2_flush(c);
+}
+
+/// Serve one accepted connection: the client preface, SETTINGS, then the
+/// streams until the peer closes or the server stops. (A task.)
+pub fn gi_conn_task(fd: i64) -> i64 {
+    p_atomic_add(g_gi_st + 8, 1);
+    // the 24 bytes of the client preface, before any frame
+    val magic: Vec<i64> = h2_preface();
+    var buf: i64 = 0;
+    // SAFETY: a fresh 32-byte block; p_co_recv writes at most the 24 - got
+    // bytes asked into it, each read once below, then it is freed.
+    unsafe {
+        buf = p_malloc(32);
+    }
+    var got: i64 = 0;
+    var good: bool = true;
+    while got < 24 && good {
+        val n: i64 = p_co_recv(fd, buf + got, 24 - got, 10000);
+        if n <= 0 {
+            good = false;
+        } else {
+            got = got + n;
+        }
+    }
+    var i: i64 = 0;
+    while good && i < 24 {
+        if (p_volatile_load8(buf + i) & 255) != magic.get(i) {
+            good = false;
+        }
+        i = i + 1;
+    }
+    // SAFETY: the block above, freed once; nothing keeps a pointer to it.
+    unsafe {
+        p_free(buf);
+    }
+    if !good {
+        p_socket_close(fd);
+        p_atomic_add(g_gi_st + 8, -1);
+        return 0;
+    }
+    var c: H2Conn = h2_conn_new(fd, false, "");
+    var srv: GrpcServer = grpc_server_new();
+    grpc_server_add(&mut srv, GI_SERVICE, "Predict", gi_predict);
+    h2_conn_start(&mut c);
+    h2_flush(&mut c);
+    while c.ok {
+        val f: H2Frame = h2_read_frame(&mut c, 30000);
+        if f.ftype < 0 {
+            break;
+        }
+        if !h2_process(&mut c, f) {
+            break;
+        }
+        // the complete requests, in order
+        var k: i64 = 0;
+        while k < c.streams.len() && c.ok {
+            val s: H2Stream = c.streams.get(k);
+            if !s.handled && s.got_headers && s.state == H2_HALF_CLOSED_REMOTE && s.reset < 0 {
+                var t: H2Stream = s;
+                t.handled = true;
+                c.streams.set(k, t);
+                gi_answer(&mut c, &mut srv, s);
+                gi_done(&mut c, s.id);
+                k = 0;
+            } else {
+                k = k + 1;
+            }
+        }
+        if !h2_flush(&mut c) {
+            break;
+        }
+        if c.goaway {
+            break;
+        }
+    }
+    if c.fd >= 0 {
+        p_socket_close(c.fd);
+    }
+    p_atomic_add(g_gi_st + 8, -1);
+    return 0;
+}
+
+/// Take connections until gi_stop(), SIGINT or SIGTERM (or max_seconds).
+pub fn gi_accept_task(fd: i64) -> i64 {
+    val t0: i64 = p_clock_now_ms();
+    while p_atomic_load(g_gi_st) == 0 {
+        if sig_shutdown_requested() {
+            gi_stop();
+        } else if g_gi.max_seconds > 0 && p_clock_now_ms() - t0 > g_gi.max_seconds * 1000 {
+            gi_stop();
+        } else if task_wait_read(fd, 200) {
+            val client: i64 = p_co_accept(fd);
+            if client >= 0 {
+                task_detach(task_go("gi_conn_task", client));
+            }
+        }
+    }
+    p_socket_close(fd);
+    var waited: i64 = 0;
+    while p_atomic_load(g_gi_st + 8) > 0 && waited < 100 {
+        task_sleep(50);
+        waited = waited + 1;
+    }
+    return 0;
+}
+
+/// Serve the Inference service on a listening socket (tcp_listen_local)
+/// until gi_stop(), SIGINT, SIGTERM or cfg.max_seconds. Returns the calls
+/// answered.
+pub fn gi_serve(fd: i64, cfg: GiConfig) -> i64 {
+    g_gi = cfg;
+    sig_register_shutdown();
+    task_go("gi_accept_task", fd);
+    task_run();
+    return gi_calls();
+}

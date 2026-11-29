@@ -54,8 +54,10 @@ the switch on it hands each function it would emit to `ng_par_add` instead.
 
 ## What a thread may touch
 
-Owner counts of strings, Vecs and Boxes are not atomic (core.fd "Copies
-for another thread"), and module globals are shared. So:
+Owner counts of strings, Vecs and HashMaps are atomic now (EV6: core.fd,
+as `Arc`; Box counts are not), so a copy or drop on two threads at once
+cannot corrupt ownership; mutating one shared across threads is still a
+data race on its contents. And module globals are shared. So:
 
 * **No module global is written** by anything a thread runs. What the
   emission of one function keeps is in `NatGen`: `sw_pro`/`sw_ep` (RA12's
