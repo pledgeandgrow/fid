@@ -554,6 +554,13 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       a Fortran-ordered array arrives with its shape and NumPy's strides over
       a copy of its bytes, not as a view (views are AI4); ZIP64 end records
       never ran (NumPy does not write them for small files).
+      Nov 30: ZIP64 ran. tests/ml/test_npy_zip64.fd builds a one-member
+      stored archive by hand — every EOCD field saturated, the member's
+      sizes, header offset and disk all in the ZIP64 extra record — and
+      reads it back through the zip and npz layers into a parsed NpyArray;
+      a saturated EOCD with no locator is refused with its named message.
+      17 cases pass on run and emit. Left: only the Fortran-order view
+      (AI4).
 
 - [~] AI27. GGUF (M).
       A reader for version 3: the header, the metadata values (strings,
@@ -1611,9 +1618,13 @@ trained in Fides, and a run that resumes bit for bit.
       trimmed; pert_alloc_thread_end now runs the release pass itself).
       After the fix: emit PASSES the bar — test accuracy 0.9903 (99.03% >
       99%) in 322 s (< 15 min), 6 epochs, 8 threads, no OOM.
-      Open: the ccompile leg of both bars (MLP trained identically but in
-      510 s — over the 5-minute bar on that backend; the CNN leg not yet
-      run), and the curves in docs.
+      CNN ccompile Nov 29 (same build, 8 threads): PASSES the bar — test
+      accuracy 0.9903 (99.03% > 99%) in 814.5 s (13.6 min < 15 min), 6
+      epochs, ~121 s/epoch (2.5x emit, not the MLP's ~6x — the CNN is
+      conv-compute-bound where the MLP is call-bound).
+      Open: the ccompile leg of the MLP bar (trained identically at 0.9759
+      but in 510 s — over the 5-minute bar on that backend), and the
+      curves in docs.
 
 ## I. GPU (AI87–AI96)
 

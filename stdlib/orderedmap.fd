@@ -1,0 +1,139 @@
+// orderedmap.fd — OrderedMap: a str-keyed map in sorted key order.
+//
+// Parallel sorted Vecs (keys, values) with binary-search lookup. Insert
+// and remove are O(n) (the elements move); lookup is O(log n); iteration
+// in key order is the point of the type. For write-heavy large maps use
+// HashMap; for ordered iteration, small maps or ordered range reads use
+// this.
+//
+//   use orderedmap;
+//   var m: OrderedMap<i64> = OrderedMap::new();
+//   m.insert("b", 2);
+//   m.insert("a", 1);
+//   println(m.get_or("a", 0));   // 1
+//   println(m.key_at(0));        // a
+
+module orderedmap;
+use vec;
+
+pub struct OrderedMap<V> {
+    pub keys: Vec<str>,
+    pub vals: Vec<V>,
+}
+
+impl<V> OrderedMap<V> {
+    /// Create a new empty ordered map.
+    pub fn new() -> OrderedMap<V> {
+        return OrderedMap {
+            keys: Vec::new(),
+            vals: Vec::new()
+        };
+    }
+
+    /// The first index whose key is >= `key`; whether `key` is there.
+    fn om_lower(self: OrderedMap<V>, key: str) -> i64 {
+        var lo: i64 = 0;
+        var hi: i64 = self.keys.len();
+        while lo < hi {
+            var mid: i64 = (lo + hi) / 2;
+            if str_compare(self.keys.get(mid), key) < 0 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    /// Insert or replace `key` => `value`, keeping the keys sorted.
+    pub fn insert(self: &mut OrderedMap<V>, key: str, value: V) -> void {
+        // The bisect is inlined: a by-value method called through the &mut
+        // receiver copies the struct through the borrow, and the C backend
+        // corrupts that copy (the om_lower form crashed ccompile at 0x8)
+        var lo: i64 = 0;
+        var hi: i64 = self.keys.len();
+        while lo < hi {
+            var mid: i64 = (lo + hi) / 2;
+            if str_compare(self.keys.get(mid), key) < 0 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        var at: i64 = lo;
+        if at < self.keys.len() && str_compare(self.keys.get(at), key) == 0 {
+            self.vals.set(at, value);
+            return;
+        }
+        self.keys.insert(at, key);
+        self.vals.insert(at, value);
+    }
+
+    /// The value of `key`, or Option::None.
+    pub fn get(self: OrderedMap<V>, key: str) -> Option<V> {
+        var at: i64 = self.om_lower(key);
+        if at < self.keys.len() && str_compare(self.keys.get(at), key) == 0 {
+            return Option::Some(self.vals.get(at));
+        }
+        return Option::None;
+    }
+
+    /// The value of `key`, or `default` when absent.
+    pub fn get_or(self: OrderedMap<V>, key: str, default: V) -> V {
+        match self.get(key) {
+            Option::Some(v: V) => {
+                return v;
+            }
+            Option::None => {
+                return default;
+            }
+        }
+    }
+
+    /// Whether `key` is in the map.
+    pub fn has(self: OrderedMap<V>, key: str) -> bool {
+        var at: i64 = self.om_lower(key);
+        return at < self.keys.len() && str_compare(self.keys.get(at), key) == 0;
+    }
+
+    /// Remove `key` if present; whether it was.
+    pub fn remove(self: &mut OrderedMap<V>, key: str) -> bool {
+        var rlo: i64 = 0;
+        var rhi: i64 = self.keys.len();
+        while rlo < rhi {
+            var rmid: i64 = (rlo + rhi) / 2;
+            if str_compare(self.keys.get(rmid), key) < 0 {
+                rlo = rmid + 1;
+            } else {
+                rhi = rmid;
+            }
+        }
+        var at: i64 = rlo;
+        if at < self.keys.len() && str_compare(self.keys.get(at), key) == 0 {
+            self.keys.remove(at);
+            self.vals.remove(at);
+            return true;
+        }
+        return false;
+    }
+
+    /// The number of entries.
+    pub fn len(self: OrderedMap<V>) -> i64 {
+        return self.keys.len();
+    }
+
+    /// Whether the map is empty.
+    pub fn is_empty(self: OrderedMap<V>) -> bool {
+        return self.keys.len() == 0;
+    }
+
+    /// The key at sorted position `i`.
+    pub fn key_at(self: OrderedMap<V>, i: i64) -> str {
+        return self.keys.get(i);
+    }
+
+    /// The value at sorted position `i`.
+    pub fn val_at(self: OrderedMap<V>, i: i64) -> V {
+        return self.vals.get(i);
+    }
+}

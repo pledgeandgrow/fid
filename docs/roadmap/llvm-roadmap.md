@@ -1200,6 +1200,18 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       Nov 27 (day): not touched here. Another session is building the port
       onto MIR (build/tg16-fid-v5: its fid-dev.exe runs the suite's
       WebAssembly programs through `fid wasm` this afternoon).
+      Nov 30: the port landed — `FID_WASM_MIR=1 fid wasm` runs
+      nat_select_mir + wm_init/wm_gen_function + the stackifier over
+      NatFnRec (valid module, correct output, ~3× the IR build's bytes:
+      wnull/wtrace/wsimd were off in MIR mode). Wired the first two in:
+      MIR mode now honours the wnull bias (g.bias, wwrap_a at the
+      MIR store/import/scratch address sites) and wtrace frame records
+      (tr_off/tr_name in wm_prologue/epilogue); wsimd stays off — MIR
+      vector ops lower to byte copies. One marshaling fix along the
+      way: wm_call_import_mir wraps only wg_wasi_ptrs-marked i32 args
+      (fd_write's fd is a value, not an address), matching wg_call_import.
+      Verification pending: fid-tg16 built; a MIR-mode stackify-check /
+      suite leg has not run.
 - [x] TG17. Peephole rules per target as data, after allocation: redundant moves,
       load after store, branch to next block (M).
       Already (verified Nov 15): branch to the next block, jump threading
@@ -2443,6 +2455,19 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       afternoon (BG203, BG228, BG230, BG241). Left as written: the
       data-dependent and unbounded producers, Vec::new()+push buffers, the
       suite legs.
+      Nov 30: four more bounded producers joined — core Str_slice_into /
+      Str_slice_len_into (String_slice/String_slice_len), Str_repeat_into
+      (String_repeat) and Str_map_case_into (String_to_uppercase/
+      String_to_lowercase through p_str_map_case), all rendering
+      [P_STR_STATIC][len] bytes NUL into the caller's 128-byte area with
+      the heap fallback. lw_rc_stack_strs_fn takes the module now and
+      lw_rc_stack_str_rewrite maps str_slice / String_slice(_len) /
+      String_repeat / String_to_upper|lowercase calls to them (each arm
+      gated on lw_module_has_fn). Verified Nov 30 (fid-tg16): a local
+      `str_slice`/`str_to_upper`/`str_repeat` in main reports "no heap
+      allocations" under `explain --alloc` and prints right on run and
+      emit. Left: the data-dependent producers
+      (float_to_str next per the Nov 22 audit), Vec::new()+push buffers.
 - [x] LF14. Scalar replacement of a non-escaping `Vec` of known small length (M).
       Nov 16: built and tested (test_midend_vec_sroa.fd, `fid run` and
       `fid emit` with FID_IROPT_ON=vecsroa and without): iropt.fd `iro_vec_sroa` (run by

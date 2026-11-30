@@ -490,7 +490,8 @@ fn interp_vec_own(mem: &mut Memory, vec_addr: i64) {
     // byte at a time by the zeroing its reuse does, and the earliest note
     // wins the reverse-order restore).
     var k: i64 = 0;
-    if mem.tx_serial != 0 {
+    if Memory_bulk_copy(mem, nd, data, len * esz) {
+    } else if mem.tx_serial != 0 {
         while k < len * esz {
             mem.data.set(nd + k, mem.data.get(data + k));
             k = k + 1;
@@ -563,6 +564,33 @@ pub fn Memory_put(self: &mut Memory, addr: i64, b: i64) {
         Memory_tx_note(self, addr);
     }
     self.data.set(addr, b);
+}
+
+/// BG229: `n` bytes of Memory.data from `src` to `dst` at native speed —
+/// one p_mem_copy (the compiled runtimes' pert_mem_copy, msvcrt's memcpy
+/// on Windows), not a bounds-checked element per byte. The caller notes
+/// what a rollback needs itself (the dst range a byte at a time, or a
+/// range that needs no notes); this only writes, and only when both
+/// ranges lie inside the Vec — callers keep their per-byte path for the
+/// rest, so an out-of-range end still fails where it used to.
+/// (Memory.data is never shared — no clone of it exists — so the buffer
+/// write needs no own-takeover.)
+fn Memory_bulk_copy(self: &mut Memory, dst: i64, src: i64, n: i64) -> bool {
+    if n <= 0 {
+        return true;
+    }
+    if src < 0 || dst < 0 || src + n > self.data.len() || dst + n > self.data.len() {
+        return false;
+    }
+    var buf: i64 = 0;
+    // SAFETY: word 0 of a Vec's header is its data pointer (core.fd's
+    // layout); the range ends were checked against len above, and each
+    // element is an 8-byte word holding a byte.
+    unsafe {
+        buf = *((self.data as i64) as *mut i64);
+        p_mem_copy(buf + dst * 8, buf + src * 8, n * 8);
+    }
+    return true;
 }
 
 fn Memory_tx_note(self: &mut Memory, addr: i64) {
@@ -990,6 +1018,19 @@ pub fn Memory_load_byte(self: &Memory, addr: i64) -> i64 {
 
 // Store an i64 (8 bytes, little-endian) at addr
 pub fn Memory_store_i64(self: &mut Memory, addr: i64, val: i64) {
+    // CN93: as the load -- one range check on the common path. Inside a
+    // txn the byte loop keeps Memory_put's rollback tracking
+    if addr >= 0 && addr + 8 <= self.data.len() && self.tx_serial == 0 {
+        self.data.set(addr, val & 0xFF);
+        self.data.set(addr + 1, (val >> 8) & 0xFF);
+        self.data.set(addr + 2, (val >> 16) & 0xFF);
+        self.data.set(addr + 3, (val >> 24) & 0xFF);
+        self.data.set(addr + 4, (val >> 32) & 0xFF);
+        self.data.set(addr + 5, (val >> 40) & 0xFF);
+        self.data.set(addr + 6, (val >> 48) & 0xFF);
+        self.data.set(addr + 7, (val >> 56) & 0xFF);
+        return;
+    }
     var v: i64 = val;
     var i: i64 = 0;
     while i < 8 {
@@ -1001,6 +1042,11 @@ pub fn Memory_store_i64(self: &mut Memory, addr: i64, val: i64) {
 
 // Load an i64 (8 bytes, little-endian) from addr
 pub fn Memory_load_i64(self: &Memory, addr: i64) -> i64 {
+    // CN93: fully in bounds is the common case -- one range check and no
+    // per-byte calls; the edges keep the byte loop's partial semantics
+    if addr >= 0 && addr + 8 <= self.data.len() {
+        return self.data.get(addr) | (self.data.get(addr + 1) << 8) | (self.data.get(addr + 2) << 16) | (self.data.get(addr + 3) << 24) | (self.data.get(addr + 4) << 32) | (self.data.get(addr + 5) << 40) | (self.data.get(addr + 6) << 48) | (self.data.get(addr + 7) << 56);
+    }
     var result: i64 = 0;
     var i: i64 = 0;
     while i < 8 {
@@ -1269,6 +1315,18 @@ pub fn Memory_copy(self: &mut Memory, dst: i64, src: i64, size: i64) {
             Memory_put(self, dst + j, Memory_load_byte(self, src + j));
             j = j - 1;
         }
+        return;
+    }
+    // BG229: in a txn the dst bytes are noted first (Memory_bulk_copy does
+    // not note); then the copy is one p_mem_copy where the runtime has it
+    if self.tx_serial != 0 {
+        var ni: i64 = 0;
+        while ni < size {
+            Memory_tx_note(self, dst + ni);
+            ni = ni + 1;
+        }
+    }
+    if Memory_bulk_copy(self, dst, src, size) {
         return;
     }
     var i: i64 = 0;
@@ -6341,6 +6399,12 @@ pub fn Interpreter_is_runtime_func_uncached(self: &Interpreter, name: str) -> bo
     // core defines as a Fides function runs that function (core implements
     // p_str_equal, p_str_length, ... itself): the builtins below are only
     // for names nothing defines.
+    // BG229: p_mem_copy IS defined in core (a byte loop); the native copy
+    // in call_runtime must win anyway — without it the calls behind a
+    // write-txn next to a large shared Vec run the interpreted word loop.
+    if name == "p_mem_copy" {
+        return true;
+    }
     match Interpreter_get_function(self, name) {
         OptIrFunction::Some(_) => {
             return false;
@@ -6774,7 +6838,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         if addr == 0 {
             // as the native p_malloc fails, not by growing the host's memory
             // until it cannot (stdlib-agent-bugs 20, 51, 52)
-            return ExecOutcome::Panic("p_malloc: OOM allocating " + int_to_str(size) + " bytes (the interpreter holds at most " + int_to_str(INTERP_MEM_LIMIT) + ")");
+            return ExecOutcome::Panic("out of memory (" + int_to_str(size) + " bytes requested; the interpreter holds at most " + int_to_str(INTERP_MEM_LIMIT) + ")");
         }
         return ExecOutcome::Value(Value::Ptr(addr));
     }
@@ -7096,59 +7160,50 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         // unless the whole range is memory the heap made after the
         // outermost txn began: a rollback that could touch it restores the
         // heap end below it, so the bytes never need putting back.
+        // The addresses are words of either kind: p_malloc's result is a
+        // Value::Ptr (vec_own's new buffer), arithmetic gives a Value::Int.
+        // Matching Int alone copied nothing into a fresh buffer, and every
+        // copy-on-write of a Vec read zeros (conformance s8_1_*). And core
+        // defines p_mem_copy as a Fides function, so its calls are lowered
+        // with the `__env` word first: (env, dst, src, n). The copy's three
+        // are the last three -- taking the first three copied `s` bytes
+        // from dst to address 0 and wiped the caller's locals.
         if args.len() >= 3 {
-            match args.get(0) {
-                Value::Int(mcd) => {
-                    match args.get(1) {
-                        Value::Int(mcs) => {
-                            match args.get(2) {
-                                Value::Int(mcn) => {
-                                    // BG229: a copy into memory handed out
-                                    // inside this txn needs no byte notes:
-                                    // new memory vanishes with the heap-end
-                                    // rollback, and a reused block was
-                                    // either free garbage before the txn or
-                                    // is noted a byte at a time by the
-                                    // zeroing the reuse itself does — the
-                                    // earliest note wins the reverse-order
-                                    // restore, so the copy's bytes add
-                                    // nothing. (vec_own's takeover copy is
-                                    // the hot case: every txn next to a
-                                    // large live Vec.)
-                                    var fresh: bool = false;
-                                    if self.memory.tx_serial != 0 {
-                                        var tai: i64 = 0;
-                                        while tai + 1 < self.memory.tx_allocs.len() {
-                                            val taa: i64 = self.memory.tx_allocs.get(tai);
-                                            val tas: i64 = self.memory.tx_allocs.get(tai + 1);
-                                            if mcd >= taa && mcd + mcn <= taa + tas {
-                                                fresh = true;
-                                            }
-                                            tai = tai + 2;
-                                        }
-                                    }
-                                    var mci: i64 = 0;
-                                    if self.memory.tx_serial != 0 && !fresh {
-                                        while mci < mcn {
-                                            Memory_tx_note(&mut self.memory, mcd + mci);
-                                            mci = mci + 1;
-                                        }
-                                    }
-                                    mci = 0;
-                                    while mci < mcn {
-                                        self.memory.data.set(mcd + mci, self.memory.data.get(mcs + mci));
-                                        mci = mci + 1;
-                                    }
-                                }
-                                _ => {
-                                }
-                            }
-                        }
-                        _ => {
-                        }
+            val mca: i64 = args.len() - 3;
+            val mcd: i64 = tensor_addr_of(args.get(mca));
+            val mcs: i64 = tensor_addr_of(args.get(mca + 1));
+            val mcn: i64 = tensor_addr_of(args.get(mca + 2));
+            // BG229: a copy into memory handed out inside this txn needs no
+            // byte notes: new memory vanishes with the heap-end rollback,
+            // and a reused block was either free garbage before the txn or
+            // is noted a byte at a time by the zeroing the reuse itself
+            // does — the earliest note wins the reverse-order restore, so
+            // the copy's bytes add nothing. (vec_own's takeover copy is the
+            // hot case: every txn next to a large live Vec.)
+            var fresh: bool = false;
+            if self.memory.tx_serial != 0 {
+                var tai: i64 = 0;
+                while tai + 1 < self.memory.tx_allocs.len() {
+                    val taa: i64 = self.memory.tx_allocs.get(tai);
+                    val tas: i64 = self.memory.tx_allocs.get(tai + 1);
+                    if mcd >= taa && mcd + mcn <= taa + tas {
+                        fresh = true;
                     }
+                    tai = tai + 2;
                 }
-                _ => {
+            }
+            var mci: i64 = 0;
+            if self.memory.tx_serial != 0 && !fresh {
+                while mci < mcn {
+                    Memory_tx_note(&mut self.memory, mcd + mci);
+                    mci = mci + 1;
+                }
+            }
+            if !Memory_bulk_copy(&mut self.memory, mcd, mcs, mcn) {
+                mci = 0;
+                while mci < mcn {
+                    self.memory.data.set(mcd + mci, self.memory.data.get(mcs + mci));
+                    mci = mci + 1;
                 }
             }
         }

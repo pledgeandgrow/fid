@@ -15108,7 +15108,11 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
 
     // Determine return type
     var ret_ty: IrType = Lowerer_lookup_func_ret_ty_ir(self, mangled_name);
-    if ir_type_eq(ret_ty, IrType::I64) {
+    // the bare method name only when the method itself is not known: a
+    // StrView_find that returns i64 took the result type of the program's
+    // own `fn find` (-> Option, a struct return) and was called with a
+    // result pointer it does not take (test_thumb_core)
+    if ir_type_eq(ret_ty, IrType::I64) && HashMap_get(self.func_info_at, mangled_name) == 0 && lw_fn_at(& self.module, mangled_name) < 0 && Lowerer_extern_at(self, mangled_name) < 0 {
         ret_ty = Lowerer_lookup_func_ret_ty_ir(self, method);
     }
     if str_starts_with(mangled_name, "String_") {
@@ -31019,7 +31023,7 @@ fn lw_rc_stack_vecs(module: & mut IrModule) {
     // concatenated strings that stay in their frame, where core has the
     // entry points
     var vbuf_ok: bool = LOWER_STACK_VBUFS && lw_module_has_fn(module, "Vec_init_filled_at") && lw_module_has_fn(module, "Vec_drop_stackbuf");
-    var strs_ok: bool = LOWER_STACK_STRS && (lw_module_has_fn(module, "Str_concat_into") || lw_module_has_fn(module, "Int_to_str_into") || lw_module_has_fn(module, "Bool_to_str_into"));
+    var strs_ok: bool = LOWER_STACK_STRS && (lw_module_has_fn(module, "Str_concat_into") || lw_module_has_fn(module, "Int_to_str_into") || lw_module_has_fn(module, "Bool_to_str_into") || lw_module_has_fn(module, "Str_slice_into") || lw_module_has_fn(module, "Str_repeat_into") || lw_module_has_fn(module, "Str_map_case_into"));
     // OP27: Boxes that stay in their frame, where core can drop what a
     // Box holds in place
     var boxes_ok: bool = LOWER_STACK_BOXES && lw_module_has_fn(module, "__p_mem_drop");
@@ -31034,7 +31038,7 @@ fn lw_rc_stack_vecs(module: & mut IrModule) {
                 if boxes_ok && !str_starts_with(fentry.name, "Box_") && !str_starts_with(fentry.name, "rg_") && lw_rc_stack_boxes_fn(& mut f) {
                     fch = true;
                 }
-                if strs_ok && lw_rc_stack_str_candidate(fentry.name) && lw_rc_stack_strs_fn(& mut f) {
+                if strs_ok && lw_rc_stack_str_candidate(fentry.name) && lw_rc_stack_strs_fn(& mut f, module) {
                     fch = true;
                 }
                 if fch {
@@ -31988,11 +31992,18 @@ fn lw_rc_str_reader(cn: str) -> bool {
 /// S, every other store to S is a literal (or null), S is only loaded and
 /// stored, and every value loaded from S is only printed, an argument of
 /// lw_rc_str_reader's calls, or cast and dropped (Str_drop).
-pub fn lw_rc_stack_strs_fn(f: & mut IrFunction) -> bool {
+pub fn lw_rc_stack_strs_fn(f: & mut IrFunction, module: & IrModule) -> bool {
     var nv: i64 = f.next_value;
     if nv <= 0 || f.blocks.len() == 0 {
         return false;
     }
+    // the producers this module can build in a stack area (LF13, Nov 30:
+    // slice, repeat and the case maps joined concat, to_str and
+    // bool_to_str — each only where its `*_into` entry point was merged)
+    var slice_into: bool = lw_module_has_fn(module, "Str_slice_into");
+    var slice_len_into: bool = lw_module_has_fn(module, "Str_slice_len_into");
+    var repeat_into: bool = lw_module_has_fn(module, "Str_repeat_into");
+    var case_into: bool = lw_module_has_fn(module, "Str_map_case_into");
     var created: Vec<i64> = Vec::new();
     var slot_of: Vec<i64> = Vec::new();
     var h_of: Vec<i64> = Vec::new();
@@ -32018,6 +32029,10 @@ pub fn lw_rc_stack_strs_fn(f: & mut IrFunction) -> bool {
             match f.insts.get(i).inst {
                 Inst::Call(cn, cargs, _, _) => {
                     if (cn == "p_str_concat" && cargs.len() == 2) || (cn == "p_to_str" && cargs.len() == 1) || ((cn == "p_bool_to_str" || cn == "p_to_str_bool") && cargs.len() == 1) {
+                        created.set(ve_id, 1);
+                        any = true;
+                    }
+                    if (slice_into && ((cn == "String_slice" || cn == "str_slice") && cargs.len() == 3)) || (slice_len_into && ((cn == "String_slice_len" || cn == "str_slice_len") && cargs.len() == 4)) || (repeat_into && cn == "String_repeat" && cargs.len() == 2) || (case_into && (cn == "String_to_uppercase" || cn == "String_to_lowercase") && cargs.len() == 1) {
                         created.set(ve_id, 1);
                         any = true;
                     }
@@ -32244,7 +32259,12 @@ fn lw_rc_stack_str_rewrite(f: & mut IrFunction, h: i64, pro: & mut Vec<i64>) -> 
         Inst::Call(cn, cargs, cty, ceff) => {
             var to_str: bool = cn == "p_to_str" && cargs.len() == 1;
             var to_bool: bool = (cn == "p_bool_to_str" || cn == "p_to_str_bool") && cargs.len() == 1;
-            if (cn != "p_str_concat" || cargs.len() != 2) && !to_str && !to_bool {
+            var slice3: bool = (cn == "String_slice" || cn == "str_slice") && cargs.len() == 3;
+            var slice4: bool = (cn == "String_slice_len" || cn == "str_slice_len") && cargs.len() == 4;
+            var repeat: bool = cn == "String_repeat" && cargs.len() == 2;
+            var to_upper: bool = cn == "String_to_uppercase" && cargs.len() == 1;
+            var to_lower: bool = cn == "String_to_lowercase" && cargs.len() == 1;
+            if (cn != "p_str_concat" || cargs.len() != 2) && !to_str && !to_bool && !slice3 && !slice4 && !repeat && !to_upper && !to_lower {
                 return false;
             }
             var words: i64 = LOWER_STACK_STR_BYTES / 8;
@@ -32268,6 +32288,44 @@ fn lw_rc_stack_str_rewrite(f: & mut IrFunction, h: i64, pro: & mut Vec<i64>) -> 
                 // LF13 (Nov 22): bool_to_str of a local, into the area
                 na.push(cargs.get(0));
                 e.inst = Inst::Call("Bool_to_str_into", na, cty, ceff);
+            } else if slice3 || slice4 || repeat || to_upper || to_lower {
+                // LF13 (Nov 30): slice / repeat / case-map of a local, into
+                // the area — the string operand as the word core takes,
+                // cast right before the call as the concat operands are
+                var sa: i64 = lw_detached(f, Inst::BitCast(cargs.get(0), IrType::Ptr(Box::new(IrType::U8)), IrType::I64));
+                var scasts: Vec<i64> = Vec::new();
+                scasts.push(sa);
+                lw_rc_insert_before(f, hb, h, scasts);
+                na.push(sa);
+                if slice3 {
+                    na.push(cargs.get(1));
+                    na.push(cargs.get(2));
+                    e.inst = Inst::Call("Str_slice_into", na, cty, ceff);
+                } else if slice4 {
+                    na.push(cargs.get(1));
+                    na.push(cargs.get(2));
+                    na.push(cargs.get(3));
+                    e.inst = Inst::Call("Str_slice_len_into", na, cty, ceff);
+                } else if repeat {
+                    na.push(cargs.get(1));
+                    e.inst = Inst::Call("Str_repeat_into", na, cty, ceff);
+                } else {
+                    var lo: i64 = lw_detached(f, Inst::ConstInt(65, IrType::I64));
+                    var hi: i64 = lw_detached(f, Inst::ConstInt(90, IrType::I64));
+                    var dl: i64 = lw_detached(f, Inst::ConstInt(32, IrType::I64));
+                    if to_upper {
+                        lo = lw_detached(f, Inst::ConstInt(97, IrType::I64));
+                        hi = lw_detached(f, Inst::ConstInt(122, IrType::I64));
+                        dl = lw_detached(f, Inst::ConstInt(0 - 32, IrType::I64));
+                    }
+                    pro.push(lo);
+                    pro.push(hi);
+                    pro.push(dl);
+                    na.push(lo);
+                    na.push(hi);
+                    na.push(dl);
+                    e.inst = Inst::Call("Str_map_case_into", na, cty, ceff);
+                }
             } else {
                 // the operands as the words core takes (as p_str_append's
                 // are), cast right before the call

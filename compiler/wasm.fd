@@ -6962,10 +6962,15 @@ fn wm_push_args(g: &mut WasmGen, n: i64) {
 fn wm_call_import_mir(g: &mut WasmGen, ix: i64) {
     var sig: str = g.imp_sigs.get(ix);
     var gt: i64 = str_find(sig, ">");
+    // XT28: pointer arguments only (wg_wasi_ptrs): fd_write's fd and
+    // counts are i32 values, not addresses to unbias
+    var ptrs: i64 = wg_wasi_ptrs(g.imp_names.get(ix));
     var i: i64 = 0;
     while i < gt {
         wm_rget(g, wm_arg_phys(i));
-        if str_byte_at(sig, i) == 105 { wwrap(g); }
+        if str_byte_at(sig, i) == 105 {
+            if (ptrs & (1 << i)) != 0 { wwrap_a(g); } else { wwrap(g); }
+        }
         i = i + 1;
     }
     wcall(g, ix);
@@ -7041,7 +7046,7 @@ fn wm_copy(g: &mut WasmGen, n: i64, dr: i64, sr: i64) {
     wm_rget(g, dr);
     wlget(g, g.t0);
     w(g, 0x7C);
-    wwrap(g);
+    wwrap_a(g);
     wm_rget(g, sr);
     wlget(g, g.t0);
     w(g, 0x7C);
@@ -7238,7 +7243,7 @@ fn wm_emit_inst(g: &mut WasmGen, rec: &NatFnRec, m: MInst, module: &IrModule) {
         wload(g, m.i1, (m.i2 & 1) != 0, m.i0); wm_rset(g, m.r0); return;
     }
     if op == MO_STX {
-        wm_rget(g, m.r0); wm_rget(g, m.r2); wi64(g, m.i2 >> 1); w(g, 0x86); w(g, 0x7C); wwrap(g);
+        wm_rget(g, m.r0); wm_rget(g, m.r2); wi64(g, m.i2 >> 1); w(g, 0x86); w(g, 0x7C); wwrap_a(g);
         wm_rget(g, m.r1); wstore(g, m.i1, m.i0); return;
     }
     if op == MO_SETCC { wm_cmp_cond(g, m.r1, m.r2, m.i0); wextu(g); wm_rset(g, m.r0); return; }
@@ -7258,9 +7263,9 @@ fn wm_emit_inst(g: &mut WasmGen, rec: &NatFnRec, m: MInst, module: &IrModule) {
     }
     if op == MO_SLOTADDR { wlget(g, g.fp); wi64(g, m.i0); w(g, 0x7C); wm_rset(g, m.r0); return; }
     if op == MO_LDSLOT { wlget(g, g.fp); wload(g, 8, false, m.i0); wm_rset(g, m.r0); return; }
-    if op == MO_STSLOT { wlget(g, g.fp); wwrap(g); wm_rget(g, m.r0); wstore(g, 8, m.i0); return; }
+    if op == MO_STSLOT { wlget(g, g.fp); wwrap_a(g); wm_rget(g, m.r0); wstore(g, 8, m.i0); return; }
     if op == MO_LOAD { wm_rget(g, m.r1); wload(g, m.i1, m.i2 != 0, m.i0); wm_rset(g, m.r0); return; }
-    if op == MO_STORE { wm_rget(g, m.r0); wwrap(g); wm_rget(g, m.r1); wstore(g, m.i1, m.i0); return; }
+    if op == MO_STORE { wm_rget(g, m.r0); wwrap_a(g); wm_rget(g, m.r1); wstore(g, m.i1, m.i0); return; }
     if op == MO_ADDR { wm_addr(g, m.i0, module); wm_rset(g, m.r0); return; }
     if op == MO_CALL {
         wm_call_mir(g, rec, m.i0);
@@ -7340,7 +7345,7 @@ fn wm_emit_inst(g: &mut WasmGen, rec: &NatFnRec, m: MInst, module: &IrModule) {
         wlget(g, g.fp); wi64(g, g.frame); w(g, 0x7C); wload(g, 8, false, m.i0 * 8); wm_rset(g, m.r0); return;
     }
     if op == MO_STOUT {
-        wlget(g, g.fp); wwrap(g); wm_rget(g, m.r0); wstore(g, 8, m.i0 * 8); return;
+        wlget(g, g.fp); wwrap_a(g); wm_rget(g, m.r0); wstore(g, 8, m.i0 * 8); return;
     }
     if op == MO_VLD || op == MO_VST {
         // WASM has no vector registers in this backend yet. Vector values live
@@ -7351,11 +7356,11 @@ fn wm_emit_inst(g: &mut WasmGen, rec: &NatFnRec, m: MInst, module: &IrModule) {
         var vo: i64 = 0;
         while vo < vw {
             if op == MO_VLD {
-                wi64(g, voff + vo); wwrap(g);
+                wi64(g, voff + vo); wwrap_a(g);
                 wm_rget(g, m.r1); wload(g, 1, false, m.i0 + vo);
                 wstore(g, 1, 0);
             } else {
-                wm_rget(g, m.r0); wwrap(g);
+                wm_rget(g, m.r0); wwrap_a(g);
                 wi64(g, voff + vo); wload(g, 1, false, 0);
                 wstore(g, 1, m.i0 + vo);
             }
@@ -7522,8 +7527,31 @@ fn wm_prologue(g: &mut WasmGen) {
         wif(g);
         wi64(g, WG_STACK_TOP);
         wgset(g, 0);
+        // XT30: the records at the top of the stack are the panic's
+        // frames now: no trace
+        wi64(g, 0);
+        wgset(g, WG_G_FP);
         wg_panic_msg(g, "Stack overflow");
         wendif(g);
+    }
+    if g.tr_off >= 0 {
+        // XT30: [record] = this function's code, [record + 8] = the
+        // caller's record; this one is the innermost
+        wlget(g, g.fp);
+        wwrap_a(g);
+        wi64(g, (g.tr_names.len() + 1) * 16 + 4);
+        wstore(g, 8, g.tr_off);
+        g.tr_names.push(g.cur_name);
+        wlget(g, g.fp);
+        wwrap_a(g);
+        wgget(g, WG_G_FP);
+        wstore(g, 8, g.tr_off + 8);
+        wlget(g, g.fp);
+        if g.tr_off != 0 {
+            wi64(g, g.tr_off);
+            w(g, 0x7C);
+        }
+        wgset(g, WG_G_FP);
     }
     if g.as_fn {
         wendif(g);
@@ -7532,6 +7560,12 @@ fn wm_prologue(g: &mut WasmGen) {
 
 fn wm_epilogue(g: &mut WasmGen) {
     wm_rget(g, wm_arg_phys(0));
+    // XT30: the caller's frame record is the innermost again
+    if g.tr_off >= 0 {
+        wlget(g, g.fp);
+        wload(g, 8, false, g.tr_off + 8);
+        wgset(g, WG_G_FP);
+    }
     if g.frame > 0 {
         wlget(g, g.fp); wi64(g, g.frame); w(g, 0x7C); wgset(g, 0);
     }
@@ -7640,6 +7674,12 @@ fn wm_gen_function(g: &mut WasmGen, name: str, module: &IrModule) {
         name: rec0.name, mir: rmir, nvreg: rec0.nvreg, base_frame: rec0.base_frame, slots: rec0.slots, is_ct: rec0.is_ct, sret_v: rec0.sret_v, sret_size: rec0.sret_size, secret: rec0.secret
     };
     g.frame = (rec.base_frame + 15) & (0 - 16);
+    // XT30: a traced function's 16-byte record above the MIR frame
+    g.tr_off = 0 - 1;
+    if g.tr_on && wg_traced(name) {
+        g.tr_off = g.frame;
+        g.frame = g.frame + 16;
+    }
     g.mir_nvreg = rec.nvreg;
     var base: i64 = WM_ARGS + rec.nvreg;
     g.fp = base;
@@ -7779,13 +7819,13 @@ fn wm_gen_function(g: &mut WasmGen, name: str, module: &IrModule) {
         var sj: i64 = 0;
         while sj < as_nl {
             wgget(g, WG_G_PTR);
-            wwrap(g);
+            wwrap_a(g);
             wlget(g, sj);
             wstore(g, 8, sj * 8);
             sj = sj + 1;
         }
         wgget(g, WG_G_PTR);
-        wwrap(g);
+        wwrap_a(g);
         wlget(g, g.cur);
         wextu(g);
         wstore(g, 8, as_nl * 8);
@@ -7811,11 +7851,12 @@ pub fn wasm_generate(module: IrModule) -> ResultBytes {
     g.cf_switch_only = wg_switch_only();
     // XT28 / XT30 / XT38: the null trap, the panic traces, the vector
     // loops (FID_NAT_OFF=wnull, wtrace, wsimd: not); the MIR target has
-    // none of them
-    if wg_off("wnull") || wm_mir_on() {
+    // the trap and the traces, but its loops are not vectorized (MIR
+    // vector ops lower to byte copies, MO_VLD/MO_VST)
+    if wg_off("wnull") {
         g.bias = 0;
     }
-    g.tr_on = !wg_off("wtrace") && !wm_mir_on();
+    g.tr_on = !wg_off("wtrace");
     g.wv_on = !wg_off("wsimd") && !wm_mir_on();
     var fi: i64 = 0;
     while fi < module.functions.len() {

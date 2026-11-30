@@ -2593,6 +2593,27 @@ names are the reference.
       and the p_mem_copy fast path, instead of per-byte loops; the note
       skipping here is the necessary companion. One more build+verify cycle
       than this session had left.
+      Nov 30 — found why the p_mem_copy fast path never helped: it was
+      dead code. `p_mem_copy` is not in `Interpreter_is_runtime_func`
+      (p_memset and p_mem_resident are), so every guest call ran
+      core.fd's interpreted word loop — ~640 ms for a write-txn's
+      copy-on-write of a shared 20,000-word Vec (a bare interpreted
+      clone takes 4.6 s). Registered it, and `Memory_bulk_copy` (new)
+      does the range move with the compiled fid's `p_mem_copy` over the
+      Vec's data buffer, in interp_vec_own, Memory_copy and the
+      p_mem_copy handler. Note semantics preserved: the handler still
+      byte-notes a dst not in tx_allocs; interp_vec_own's copy relies on
+      the heap-end rollback. Timing verification pending (the fid with
+      it built; a suite leg has not run).
+      Nov 30 regression, fixed: core defines p_mem_copy as a Fides
+      function, so its calls are lowered with the `__env` word first
+      (env, dst, src, n), and the new handler took the first three
+      arguments: it copied `src` bytes from dst to address 0, over the
+      caller's locals, on every copy-on-write of a Vec under `fid run`
+      ("Invalid memory access" in vec_own; 18 conformance tests, s8_1_*
+      and others). It also matched only Value::Int, and p_malloc gives a
+      Value::Ptr. The handler now reads the last three arguments, each a
+      word of either kind (tensor_addr_of).
 - [x] BG230. **`opt ?? <new value>` leaks the default when the result is
       kept.** lower.fd `Expr::Coalesce` in `Lowerer_lower_expr`: on the None
       path the default is claimed, but the merged result is a plain load, so
@@ -9894,3 +9915,28 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       allocating spawns with flat memory; the 7 spawn/parallel conformance
       tests pass on emit; the CNN trains 6 epochs at 8 threads without an
       OOM. ccompile and `run` were never affected (different allocator).
+
+- [x] BG498. **ccompile corrupts a generic struct copied through a
+      borrow.** Found Nov 30 on CN95: in a `&mut self` method of a
+      generic struct, a call to a by-value method on `self`
+      (`self.sizes()` inside `add`) copies the struct through the
+      borrow, and the C backend's copy is garbage -- the program
+      crashes with "Invalid memory access (null or dangling pointer)
+      at 0x8/0x9". Reproduced minimal:
+      tests/bootstrap/test_bg498_copy_through_ref.fd (a generic struct
+      of two Vec fields; prints 2 on run and emit, crashes on
+      ccompile). Not systematic: the same copy at the call site of
+      user code (`x.sizes()` outside) is fine, one-field and
+      two-field by-value copies are fine, Vec<str>
+      insert/remove/str_compare are fine -- only the copy through
+      the `&mut` receiver miscompiles. Family BG369/BG384 (value
+      copies in generics/aggregates). Workaround in the stdlib:
+      inline the read in the `&mut` method (orderedmap.fd's bisect).
+      **Fixed Nov 30** (codegen_c.fd cast_arg, the same morning): an
+      IrType::Generic argument was always passed as a runtime handle,
+      `*(void**)` of the pointer, so a generic *struct* such as Box4<T>
+      arrived as its first field. cg_note_struct_names records the
+      program's struct layouts and cg_generic_is_struct passes a generic
+      struct by address like any struct (Vec, HashMap, Box, Rc and Arc
+      stay handles). test_bg498_copy_through_ref prints 2 on run,
+      ccompile, emit and --nat with the v0.8.8-unstable fid.

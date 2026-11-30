@@ -12,9 +12,9 @@
 // Usage:
 //   use sqlite;
 //   var db = SQLite::open("test.db");
-//   db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
-//   db.exec("INSERT INTO users (name) VALUES ('Alice')");
-//   val rows = db.query("SELECT * FROM users");
+//   db.exec(SQLString::literal("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"));
+//   db.exec(SQLString::literal("INSERT INTO users (name) VALUES ('Alice')"));
+//   val rows = db.query(SQLString::literal("SELECT * FROM users"));
 //   // rows is a JSON array: [{"id":1,"name":"Alice"}]
 //   db.close();
 //
@@ -23,6 +23,7 @@
 // system.
 
 module sqlite;
+use typed_strings;
 use json;
 use trace;
 // ─── FFI declarations: bind to the SQLite3 C library ───
@@ -142,7 +143,7 @@ impl SQLite {
     /// Execute a SELECT query and return results as a JSON array string.
     /// Each row is a JSON object with column names as keys.
     /// Example: [{"id":1,"name":"Alice"},{"id":2,"name":"Bob"}]
-    pub fn query (self: SQLite, sql: str) -> str {
+    pub fn query (self: SQLite, sql: SQLString) -> str {
         var none: Vec<str> = Vec::new();
         return self.query_params(sql, none);
     }
@@ -151,7 +152,7 @@ impl SQLite {
     /// data, never SQL: this is the safe way to use anything from outside.
     /// Run on `fid emit` (winsqlite3.dll) and ccompile (linked against
     /// winsqlite3 through an import library) by test_sqlite_params.fd.
-    pub fn query_params(self: SQLite, sql: str, params: Vec<str>) -> str {
+    pub fn query_params(self: SQLite, sql: SQLString, params: Vec<str>) -> str {
         // CO2: a "sqlite.query" span under FIDES_TRACE (the SQL, not the
         // bound values)
         val t0: i64 = trace_span_begin();
@@ -159,7 +160,7 @@ impl SQLite {
         // Out-parameters are word slots: `&s` of a str is the (borrowed)
         // string itself, so SQLite would write its pointer over the text
         var tail: i64 = 0;
-        var rc = p_sqlite3_prepare_v2(self.handle, sql, -1, &stmt, &tail);
+        var rc = p_sqlite3_prepare_v2(self.handle, sql.raw(), -1, &stmt, &tail);
         if rc != SQLITE_OK {
             var msg = p_sqlite3_errmsg(self.handle);
             p_panic(msg);
@@ -221,18 +222,18 @@ impl SQLite {
 
         result = result + "]";
         p_sqlite3_finalize(stmt);
-        trace_span_end(t0, "sqlite.query", sql, rc == SQLITE_DONE);
+        trace_span_end(t0, "sqlite.query", sql.raw(), rc == SQLITE_DONE);
         return result;
     }
 
     /// Execute a non-query SQL statement (INSERT/UPDATE/DELETE/CREATE TABLE, etc.)
     /// Returns the number of rows affected.
-    pub fn exec(self: SQLite, sql: str) -> i64 {
+    pub fn exec(self: SQLite, sql: SQLString) -> i64 {
         // CO2: a "sqlite.exec" span under FIDES_TRACE (the SQL)
         val t0: i64 = trace_span_begin();
         var errmsg: i64 = 0;
-        var rc = p_sqlite3_exec(self.handle, sql, 0, 0, &errmsg);
-        trace_span_end(t0, "sqlite.exec", sql, rc == SQLITE_OK);
+        var rc = p_sqlite3_exec(self.handle, sql.raw(), 0, 0, &errmsg);
+        trace_span_end(t0, "sqlite.exec", sql.raw(), rc == SQLITE_OK);
         if rc != SQLITE_OK {
             var msg: str = "";
             if errmsg != 0 {

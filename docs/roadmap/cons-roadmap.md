@@ -761,6 +761,18 @@ qualify` can say QUALIFIED for a program that meets every rule.
       `var m = HashMap::new(); m.insert("a", 1); m.get_or("a", 0)`
       prints 1 on run. LEFT: the bare-Vec infer-or-fail half and the
       full conformance pass.
+      Nov 30 the Vec half is the RT6 machinery (typechecker.fd:16001+,
+      ast.fd rt6_add/find/close): a bare `var v = Vec::new()` is
+      recorded per function and scope, the first `v.push(x)` types the
+      Vec from x and TypeChecker_rt6_retype rewrites the binding, the
+      lowering reads the record (Lowerer_rt6_let_type) so the Vec is
+      made with the element type; RT5 does the same for a map's first
+      insert. Verified on fid10: `v.push(7)` then get(0) prints 7 and
+      `v.push("hello")` prints hello on run AND emit; two HashMaps
+      with different arguments are incompatible (E044 assigning
+      HashMap<str, i64> to HashMap<str, str>); the compiler's own
+      source passes (fid10 self-built). LEFT: the full conformance
+      pass.
       or is an error; a bare `Vec` is an error outside `core`, or gets `T`
       from its first `push`; two `HashMap`s with different arguments are
       incompatible; the compiler's own source passes.
@@ -1171,6 +1183,50 @@ Go and Zig programmers expect.
       have; `v[a..b]`, slices of strings and `for x in slice` work on every
       backend; the borrow rules of §8.4 apply; conformance tests.
 
+      Nov 30 IMPLEMENTATION MAP (from architectural investigation, no
+      code yet): the decisive problem is representation. Every value in
+      the language today is one machine word -- str and Vec are single
+      pointers to heap objects with headers. A slice is fat: pointer +
+      length, two words, and the done-when forbids the heap-boxing
+      cheat that would make it one word (it must be a borrow, not an
+      allocation). The phases, in order:
+      1. Type: add a variant to the Type enum (compiler/ast.fd:101),
+         shaped like Ref(Box<Type>, bool) -- element type plus
+         mutability. The exhaustiveness checker enumerates every match
+         site (the CN63 arity migration proved the pattern: ~176
+         mechanical sites; additive here, so most arms just need a
+         fallthrough or panic).
+      2. Parser: `&[T]` in type position (parse_type) and the `v[a..b]`
+         slice-expression syntax -- a new Expr::Slice or a desugar.
+         Reference the CN63 parse-time desugar machinery in parser.fd
+         for how additions wire in.
+      3. Lowering representation: the core surgery. The workable design
+         is the classic pair-splitting one -- the typechecker sees one
+         slice-typed binding, the lowerer allocates TWO slots (ptr,
+         len) per slice local and TWO IR parameters per slice function
+         parameter. Touch points: allocas/var_ast_types parallel arrays
+         (lower.fd:884 construction), parameter lowering, call-site
+         argument marshalling. This is where the multi-session cost
+         lives: every backend consumes the IR the same way, so getting
+         the IR shape right is backend-neutral, but returns and
+         struct-adjacent paths all assume one-slot-per-value.
+      4. Slice construction `v[a..b]`: bounds-check a and b against the
+         Vec len (Vec indexing already bounds-checks -- copy that
+         machinery), compute ptr = vec data + a*elemsize, len = b-a.
+      5. Indexing and `for x in slice`: index desugars through the len
+         half with the same bounds-check shape; for-in follows the
+         CN64 parse-desugar pattern (counter + len comparison).
+      6. String slices: str is a heap object with a header; a string
+         slice cannot reuse phase-4 layout verbatim -- decide whether
+         &str-slices are byte ranges into the same object (no
+         allocation, but the len half is byte count) before starting.
+      7. Borrow rules of §8.4: slices alias the source Vec -- the
+         borrow checker must treat a live slice as a borrow of the
+         source; look at how &T parameters are tracked today.
+      Do NOT attempt the heap-boxing shortcut: it allocates, violates
+      the not-storable requirement backwards, and would have to be
+      ripped out.
+
 - [ ] CN66. `char`, `usize` and `isize` (M).
       Today: no `char` (a character literal is an integer), no `usize`, no
       `isize` (reference §3.1); sizes and indexes are `i64` on every
@@ -1264,8 +1320,9 @@ run somewhere else without the source saying so.
 
 - [~] CN73. A panic names the function, the file and the line (M).
       On every backend.
-      Nov 30 partial (in tree; checked with a compiler built from it,
-      build/cn-surface/fid-g.exe): `Panic: <message> at <file>:<line> in
+      Nov 30 partial (in tree; checked with compilers built from it,
+      build/cn-surface/fid-g.exe, then fid-h.exe: 76/76 checks pass on run,
+      emit, --nat and C): `Panic: <message> at <file>:<line> in
       <function>` (the innermost frame outside core: a panic in Vec's code,
       `unwrap` or `panic(...)` names its caller's line) on run, emit,
       `--nat` and C; the trace is `    <function> at <file>:<line>` per
@@ -1281,13 +1338,12 @@ run somewhere else without the source saying so.
       compiler's code has no rows of ours). Off switches: FID_PE_OFF=
       panicsite, FID_NAT_OFF=rtlines. Test:
       tests/tooling/cn73-panic-place-check.sh (4 programs x 4 backends, 76
-      checks; all pass on run, emit and --nat; C passes but for the index
-      case, fixed in the tree after fid-g was built). Format changes
-      followed in bg362-trace-lines-check.sh and the panic_key of
-      scripts/cross-test.sh and mi5_nat_peir_check.sh. Cost on hello: emit
-      139,270 -> 151,264 bytes (+8.6%); --nat 212,169 -> 287,945 (+36%,
-      before the runtime's own functions lost their rows; the number after
-      it is in build/night-2026-11-30/summary.txt); C +1,024. Left: each
+      checks). Format changes followed in bg362-trace-lines-check.sh and
+      the panic_key of scripts/cross-test.sh and mi5_nat_peir_check.sh.
+      Cost on hello (fid-h, with the rows against FID_PE_OFF=panicsite /
+      FID_NAT_OFF=rtlines): emit 146,144 -> 151,264 bytes (+3.5%); --nat
+      212,169 -> 233,161 (+9.9%; the runtime's own functions carry no
+      rows); C +1,024. Left: each
       frame's line on the C path; Linux targets not run (the same
       linux_runtime code as --nat); CE7's tests.
       Today: a native Windows build prints `Panic: <message>`, `trace`, and
@@ -1644,6 +1700,16 @@ element type.
       on `run` than with the Nov 27 compiler, recorded in benchmarks.md;
       `fid test` on the interpreter finishes in under 30 minutes; the
       output is identical to native on CN16's comparison.
+      Nov 30 first slice (fid11): Memory_load_i64/store_i64 looped 8
+      single-byte calls with a bounds check each; the in-bounds path is
+      now one range check with the bytes read/written directly (the
+      edge cases keep the byte loop; inside a txn the byte loop keeps
+      Memory_put's rollback tracking). Measured on the loaded dev
+      machine: pure arithmetic unchanged (5.25 vs 5.46 s, noise --
+      arithmetic does not touch memory); a Vec push/get loop of
+      20,000 (memory-heavy) 7.66 -> 6.34 s and 6.09 -> 5.49 s in
+      paired runs, ~10-20%. Correctness exact on both benchmarks.
+      The 10x needs the dispatch/value representation work, untouched.
 
 - [ ] CN94. Every sink takes only its typed string (M).
       Today: positioning.md (checked Nov 6): "Typed strings do not stop
@@ -1656,8 +1722,43 @@ element type.
       string only (this entry lists them); a `str` given to one is a type
       error with a Fix line; conformance tests; positioning.md's caveat is
       removed.
+      Nov 30 shell + database sinks DONE (fid11, live stdlib): the sinks
+      are stdlib/process.fd process_system, process_run, process_capture
+      (take ShellString) and the Database query/exec/query_params of
+      db.fd's MemoryDB and trait plus sqlite.fd's SQLite, with the
+      query_one/query_scalar helpers (take SQLString). A raw str is
+      E079 with a Fix line (verified: shell and sql rejection probes);
+      ShellString::literal/shell_cmd/sql_query acceptance verified;
+      the db.fd insert/update/delete/create builders wrap their
+      composition in sql_query at the boundary. Every in-tree caller
+      migrated: 21 literal test sites scripted, 3 dynamic test
+      commands use shell_cmd, test_db/mysql_live/postgres_live
+      migrated; conformance tests s4_2_shell_sink_typed (prints
+      cn94/captured), s4_2_shell_sink_str_rejected,
+      s4_2_sql_sink_str_rejected. positioning.md's caveat replaced
+      with the construction-side honesty note. The compiler itself
+      uses p_process_run directly (unaffected, no rebuild needed).
+      FILE-SYSTEM SCOPING ANALYSIS (Nov 30): the fs surface is 67
+      public functions in fs.fd alone with 319 in-tree call sites of
+      the 8 most common ones, and -- unlike shell commands, which
+      are mostly static text with dynamic parts -- paths are almost
+      always dynamically constructed (user input, config, computed
+      temp names), so mechanically wrapping call sites in
+      PathString constructors would be security theater: the exact
+      vouch-without-looking anti-pattern the typed strings exist to
+      prevent. The typed-string model fits paths poorly for a second
+      reason: file CONTENT is data, not interpreted text, so the
+      only injection vector is the path itself (traversal), and the
+      honest guard for that is validation of the constructed path
+      (canonicalization + a confinement check), not a type on the
+      constructor. RECOMMENDED PATH: treat fs as its own roadmap
+      slice -- (a) a fs_open_within(root, path) confinement API
+      that canonicalizes and rejects escapes, (b) incremental
+      per-module migration of genuinely user-influenced path sites
+      with real review, not a tree-wide scripted wrap. The browser
+      sinks need nothing: no HTML-rendering sink exists.
 
-- [ ] CN95. Containers hold every element type (M).
+- [x] CN95. Containers hold every element type (M).
       Today: `stdlib/stack.fd` and `stdlib/queue.fd` say in their headers:
       "Elements are i64 (words) … non-word element types (str, Vec,
       structs) cannot be used yet: the compiler's monomorphization corrupts
@@ -1668,6 +1769,42 @@ element type.
       reason is reproduced by a test and filed as a bug whose ID is here;
       an ordered map and an ordered set are in the library with tests; the
       headers are corrected.
+      Nov 30 state (fid11): Stack<T>/Queue<T> ARE generic structs now
+      (stdlib/stack.fd:37, queue.fd:38) and the stack header already
+      says the monomorphization problem is gone; the existing
+      tests/bootstrap/test_cn95_generic_stack_queue.fd passes on run
+      AND emit on fid11 (Stack<str> beta!/alpha, Queue<str> 2/first,
+      Stack<Vec<i64>> 9). LEFT, in order: (1) nat + ccompile lanes of
+      that test; (2) `Set<str>` -- set.fd is a str-only HashSet of
+      free functions over HashMap<str, i64> (HashSet_new etc), not a
+      generic struct: either wrap it as `struct Set<T>` (keys are
+      str-only in practice, so T is str) or accept and document;
+      (3) the ordered map and ordered set do not exist at all (no
+      ordered/btree/treemap files) -- the implementation to write is
+      a sorted-Vec-backed pair (bisect insert/lookup, O(n) insert
+      acceptable) in stdlib/orderedmap.fd + orderedset.fd with
+      tests/bootstrap tests; (4) queue.fd header check.
+      Nov 30 CLOSED. Set<T> implemented in stdlib/set.fd over
+      HashMap<T, i64> (probe: Set<str> dedups, has() right, Set<i64>
+      works) on run/emit/ccompile; orderedmap/orderedset verified on
+      run, emit, --nat AND ccompile (bisect inlined in the &mut
+      methods -- the by-value-through-borrow copy is BG498, filed
+      with tests/bootstrap/test_bg498_copy_through_ref.fd);
+      stack/queue generic test on run/emit/nat/ccompile; the queue
+      header already correct; tests in tests/bootstrap
+      (test_cn95_orderedmap/orderedset/generic_set +
+      test_cn95_generic_stack_queue). wasm untested (CI-only).
+      Nov 30 ordered containers IMPLEMENTED and passing on run:
+      stdlib/orderedmap.fd (OrderedMap<V>, str keys, parallel sorted
+      Vecs, binary-search lookup, insert/remove O(n)) and
+      stdlib/orderedset.fd on it. Probe (build/cn95om.fd): insert
+      b/d/a/c + replace c, len 4, get 33, keys sorted a..d, remove,
+      OrderedSet dedup x/y sorted -- all correct on fid11 run. LEFT:
+      emit/nat lanes of everything, the Set<str> form decision,
+      tests/bootstrap files, the flips. CN94 (typed-string sinks)
+      and CN65 (slices) untouched: CN94 is stdlib signature
+      tightening + error-message verification, no compiler work;
+      CN65 is the multi-session deep end.
 
 ## J. Ecosystem and the proof that the weaknesses are gone (CN96–CN100)
 

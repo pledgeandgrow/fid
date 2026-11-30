@@ -3662,6 +3662,9 @@ fn mono_share_count(orig: str, canon: str) {
 
 var g_mono_ret_index: i64 = 0;
 var g_mono_ret_types: Vec<Type> = Vec::new();
+// the parameter types of the same functions, at the same index: an
+// identifier naming one is a function value (infer_expr_type)
+var g_mono_fn_params: Vec<Vec<Type>> = Vec::new();
 // BG183: the generic trait impls, "Trait::Type" and the names of the
 // methods each defines: a cast of an instance to `dyn Trait` instantiates
 // all of them (mono_dyn_methods), not only those called directly
@@ -3883,10 +3886,18 @@ pub fn monomorphize(program: Program) -> Program {
     mono_share_setup(program);
     g_mono_ret_index = HashMap_new();
     g_mono_ret_types = Vec::new();
+    g_mono_fn_params = Vec::new();
     var ri: i64 = 0;
     while ri < program.funcs.len() {
         if program.funcs.get(ri).type_params.len() == 0 {
             g_mono_ret_types.push(program.funcs.get(ri).ret_ty);
+            var fps: Vec<Type> = Vec::new();
+            var fpi: i64 = 0;
+            while fpi < program.funcs.get(ri).params.len() {
+                fps.push(program.funcs.get(ri).params.get(fpi).ty);
+                fpi = fpi + 1;
+            }
+            g_mono_fn_params.push(fps);
             HashMap_insert(g_mono_ret_index, program.funcs.get(ri).name, g_mono_ret_types.len());
         }
         ri = ri + 1;
@@ -6082,6 +6093,16 @@ pub fn infer_expr_type(expr: Expr, func: Func) -> Type {
                     }
                 }
                 i = i + 1;
+            }
+            // a function of the program: its value's type, so a generic
+            // parameter `f: fn(T) -> U` binds U from it (`m.map(dbl)` with
+            // `fn dbl(x: f64) -> f64` made Option::map<f64, i64>, whose
+            // indirect call found no function returning a word: abort())
+            if g_mono_ret_index != 0 {
+                var fat: i64 = HashMap_get(g_mono_ret_index, name);
+                if fat > 0 && fat <= g_mono_fn_params.len() {
+                    return Type::Func(g_mono_fn_params.get(fat - 1), Box::new(g_mono_ret_types.get(fat - 1)));
+                }
             }
             return Type::Named(name);
         }

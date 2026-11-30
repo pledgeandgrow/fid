@@ -1382,6 +1382,41 @@ fn is_void_or_never(ty: IrType) -> bool {
 }
 
 // Cast a call argument from its IR type to the called function's parameter type.
+/// The program's struct layouts by name (cg_note_struct_names): a
+/// generic struct's instance is IrType::Generic("Queue", ..) laid out as
+/// struct Queue, passed by address like any struct, not a handle word.
+var g_cg_struct_names: i64 = 0;
+
+fn cg_note_struct_names(module: IrModule) {
+    if g_cg_struct_names == 0 {
+        g_cg_struct_names = HashMap_new();
+    } else {
+        HashMap_clear(g_cg_struct_names);
+    }
+    var i: i64 = 0;
+    while i < module.struct_layouts.len() {
+        HashMap_insert(g_cg_struct_names, module.struct_layouts.get(i).name, 1);
+        i = i + 1;
+    }
+}
+
+/// Whether `ty` is IrType::Generic of a struct of the program (Queue<T>),
+/// not of a runtime handle (Vec, HashMap, Box, Rc, Arc).
+fn cg_generic_is_struct(ty: IrType) -> bool {
+    match ty {
+        IrType::Generic(gname, _) => {
+            if gname == "Vec" || gname == "HashMap" || gname == "Box" || gname == "Rc" || gname == "Arc" {
+                return false;
+            }
+            return g_cg_struct_names != 0 && HashMap_get(g_cg_struct_names, gname) != 0;
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
 fn cast_arg(val: str, from: IrType, to: IrType) -> str {
     var from_is_ptr: bool = is_ptr_type(from);
     var from_is_float: bool = is_float_type(from);
@@ -1407,7 +1442,10 @@ fn cast_arg(val: str, from: IrType, to: IrType) -> str {
     var to_is_handle: bool = false;
     match to {
         IrType::Generic(_, _) => {
-            to_is_handle = true;
+            // a generic struct (Queue<T>) is passed by address: `*(void**)`
+            // gave its first field (Queue::drain's `self.is_empty()` read
+            // the inbox Vec as the queue and never saw it empty)
+            to_is_handle = !cg_generic_is_struct(to);
         }
         IrType::Opaque(_) => {
             to_is_handle = true;
@@ -2014,6 +2052,11 @@ fn sanitize_c_name(self: &CCodeGen, name: str) -> str {
     if !str_contains(name, "_") && cg_libc_clash(name) {
         return "p_" + name + "_user";
     }
+    // sched.h's sched_yield (stdlib/sched.fd has its own): the names above
+    // have no underscore, this one does
+    if name == "sched_yield" {
+        return "p_sched_yield_user";
+    }
     // A function named like the generator's own value names (`fn v4`):
     // inside a function with a local v4 the call `v4(..)` called the local
     // (C: "called object type 'void *' is not a function")
@@ -2079,7 +2122,7 @@ fn cg_libc_clash(name: str) -> bool {
         return true;
     }
     // string.h, strings.h
-    if name == "strncmp" || name == "strncpy" || name == "strchr" || name == "strrchr" || name == "strstr" || name == "strdup" || name == "memmove" || name == "memcmp" || name == "memchr" || name == "strtok" || name == "strerror" || name == "index" || name == "rindex" {
+    if name == "strncmp" || name == "strncpy" || name == "strchr" || name == "strrchr" || name == "strstr" || name == "strdup" || name == "memmove" || name == "memcmp" || name == "memchr" || name == "strtok" || name == "strerror" || name == "index" || name == "rindex" || name == "strlen" || name == "strcmp" || name == "strcpy" || name == "strcat" {
         return true;
     }
     // ctype.h, math.h
@@ -2087,7 +2130,7 @@ fn cg_libc_clash(name: str) -> bool {
         return true;
     }
     // unistd.h, fcntl.h, sys/stat.h, sys/wait.h, sys/mman.h, dirent.h
-    if name == "read" || name == "write" || name == "open" || name == "close" || name == "lseek" || name == "unlink" || name == "rmdir" || name == "chdir" || name == "getcwd" || name == "sleep" || name == "usleep" || name == "getpid" || name == "fork" || name == "pipe" || name == "dup" || name == "dup2" || name == "access" || name == "isatty" || name == "stat" || name == "mkdir" || name == "chmod" || name == "wait" || name == "waitpid" || name == "mmap" || name == "munmap" || name == "opendir" || name == "readdir" || name == "closedir" || name == "alloca" || name == "errno" {
+    if name == "read" || name == "write" || name == "open" || name == "close" || name == "lseek" || name == "unlink" || name == "rmdir" || name == "chdir" || name == "getcwd" || name == "sleep" || name == "usleep" || name == "getpid" || name == "fork" || name == "pipe" || name == "dup" || name == "dup2" || name == "access" || name == "isatty" || name == "stat" || name == "mkdir" || name == "chmod" || name == "wait" || name == "waitpid" || name == "mmap" || name == "munmap" || name == "opendir" || name == "readdir" || name == "closedir" || name == "alloca" || name == "errno" || name == "link" || name == "symlink" || name == "readlink" {
         return true;
     }
     // sockets, poll.h, signal.h, time.h
@@ -3008,10 +3051,192 @@ fn cg_is_ext_fn_param(name: str, index: i64) -> bool {
     return HashMap_contains(g_c_ext_fn_params, name + "#" + int_to_str(index));
 }
 
+/// The `extern "C" link "<lib>"` libraries nothing a run can reach calls:
+/// a HashMap lib -> 1 (empty when every library is linked). Reachable is
+/// as cg_compute_live takes it, on the IR alone: from main (everything in a
+/// module without one, and in a --lib build), the generated `__` functions,
+/// C callbacks and cg_runtime_root, through calls, function references,
+/// strings naming functions and dynamic calls. A library is used when a
+/// reachable function calls one of its functions or takes its address, and
+/// always when one of its declarations has an include (the header declares
+/// the function: no stub of ours can stand in for it). Such a library gets
+/// no `// PLINK:` line, so a build works on a machine without it (the FFI
+/// seams of vulkan, webgpu, metal, objc, android_ndk, motion); its
+/// functions are stubs that panic (emit_extern_decls), for the C of the
+/// functions that are compiled but never run. ccompile --inc's PLINK
+/// summary (compiler.fd ccompile_inc_prepare) uses the same set.
+pub fn cg_unused_link_libs(module: IrModule) -> i64 {
+    var unused: i64 = HashMap_new();
+    var has_lib: bool = false;
+    var e0: i64 = 0;
+    while e0 < module.extern_decls.len() {
+        match module.extern_decls.get(e0).link_lib {
+            OptStr::Some(lb) => {
+                if str_len(lb) > 0 {
+                    has_lib = true;
+                }
+            }
+            OptStr::None => {
+            }
+        }
+        e0 = e0 + 1;
+    }
+    if !has_lib || g_c_lib || g_c_register_all {
+        return unused;
+    }
+    var pos: i64 = HashMap_new();
+    var main_found: bool = false;
+    var f: i64 = 0;
+    while f < module.functions.len() {
+        var nm: str = module.functions.get(f).name;
+        if HashMap_get(pos, nm) == 0 {
+            HashMap_insert(pos, nm, f + 1);
+        }
+        if nm == "main" {
+            main_found = true;
+        }
+        f = f + 1;
+    }
+    if !main_found {
+        HashMap_drop(pos);
+        return unused;
+    }
+    var live: i64 = HashMap_new();
+    var called: i64 = HashMap_new();
+    var work: Vec<i64> = Vec::new();
+    f = 0;
+    while f < module.functions.len() {
+        var rn: str = module.functions.get(f).name;
+        if rn == "main" || str_starts_with(rn, "__") || cg_runtime_root(rn) {
+            cg_ul_push(pos, live, &mut work, rn);
+        }
+        f = f + 1;
+    }
+    var cb: i64 = 0;
+    while cb < module.c_callbacks.len() {
+        cg_ul_push(pos, live, &mut work, module.c_callbacks.get(cb));
+        cb = cb + 1;
+    }
+    var dyn_done: i64 = HashMap_new();
+    while work.len() > 0 {
+        var at: i64 = work.get(work.len() - 1);
+        work.pop();
+        var func: IrFunction = module.functions.get(at).func;
+        var k: i64 = 0;
+        while k < func.insts.len() {
+            var vi: ValueIdInst = func.insts.get(k);
+            match vi.inst {
+                Inst::Call(cn, _, _, _) => {
+                    HashMap_insert(called, cn, 1);
+                    cg_ul_push(pos, live, &mut work, cn);
+                }
+                Inst::ConstFnRef(rn) => {
+                    HashMap_insert(called, rn, 1);
+                    HashMap_insert(called, c_fn_target(rn), 1);
+                    cg_ul_push(pos, live, &mut work, c_fn_target(rn));
+                }
+                Inst::ConstStr(sv) => {
+                    if str_len(sv) > 0 && str_len(sv) < 256 {
+                        cg_ul_push(pos, live, &mut work, sv);
+                    }
+                }
+                Inst::DynCall(_, method, _, _, _) => {
+                    if HashMap_get(dyn_done, method) == 0 {
+                        HashMap_insert(dyn_done, method, 1);
+                        var suffix: str = "_" + method;
+                        var di: i64 = 0;
+                        while di < module.functions.len() {
+                            var dn: str = module.functions.get(di).name;
+                            if str_ends_with(dn, suffix) {
+                                cg_ul_push(pos, live, &mut work, dn);
+                            }
+                            di = di + 1;
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            k = k + 1;
+        }
+    }
+    // a library is used when any of its functions is called, or declared
+    // through a header
+    var used: i64 = HashMap_new();
+    var ed: i64 = 0;
+    while ed < module.extern_decls.len() {
+        var ext: ExternDecl = module.extern_decls.get(ed);
+        match ext.link_lib {
+            OptStr::Some(lib) => {
+                var by_header: bool = false;
+                match ext.include {
+                    OptStr::Some(_) => {
+                        by_header = true;
+                    }
+                    OptStr::None => {
+                    }
+                }
+                if by_header || HashMap_get(called, ext.pledge_name) != 0 || HashMap_get(called, ext.c_name) != 0 {
+                    HashMap_insert(used, lib, 1);
+                }
+            }
+            OptStr::None => {
+            }
+        }
+        ed = ed + 1;
+    }
+    ed = 0;
+    while ed < module.extern_decls.len() {
+        match module.extern_decls.get(ed).link_lib {
+            OptStr::Some(lib) => {
+                if str_len(lib) > 0 && HashMap_get(used, lib) == 0 {
+                    HashMap_insert(unused, lib, 1);
+                }
+            }
+            OptStr::None => {
+            }
+        }
+        ed = ed + 1;
+    }
+    HashMap_drop(used);
+    HashMap_drop(dyn_done);
+    HashMap_drop(called);
+    HashMap_drop(live);
+    HashMap_drop(pos);
+    return unused;
+}
+
+fn cg_ul_push(pos: i64, live: i64, work: &mut Vec<i64>, name: str) {
+    if HashMap_get(live, name) != 0 {
+        return;
+    }
+    var at: i64 = HashMap_get(pos, name);
+    if at == 0 {
+        return;
+    }
+    HashMap_insert(live, name, 1);
+    work.push(at - 1);
+}
+
+/// Whether extern `ext` belongs to a library of `unused`
+/// (cg_unused_link_libs).
+fn cg_ext_unlinked(ext: ExternDecl, unused: i64) -> bool {
+    match ext.link_lib {
+        OptStr::Some(lib) => {
+            return HashMap_get(unused, lib) != 0;
+        }
+        OptStr::None => {
+            return false;
+        }
+    }
+    return false;
+}
+
 fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
     if module.extern_decls.len() == 0 {
         return;
     }
+    var unused_libs: i64 = cg_unused_link_libs(module);
 
     var missing_includes: Vec<str> = Vec::new();
     var emitted_includes: Vec<str> = Vec::new();
@@ -3056,7 +3281,11 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
         match ext.link_lib {
             OptStr::Some(lib) => {
                 if !vec_contains_str(emitted_libs, lib) {
-                    wln(self, "// PLINK: " + lib);
+                    if HashMap_get(unused_libs, lib) != 0 {
+                        wln(self, "// not linked (nothing a run reaches calls it): " + lib);
+                    } else {
+                        wln(self, "// PLINK: " + lib);
+                    }
                     vec_push_unique(&mut emitted_libs, lib);
                 }
             }
@@ -3196,6 +3425,30 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
             if ext.pledge_name != ext.c_name {
                 wln(self, "#define " + ext.pledge_name + " " + ext.c_name);
             }
+        } else if cg_ext_unlinked(ext, unused_libs) {
+            // its library is not linked (cg_unused_link_libs): a stub, so
+            // the C of a function that is never run still links
+            var lib_s: str = "";
+            match ext.link_lib {
+                OptStr::Some(lb) => {
+                    lib_s = lb;
+                }
+                OptStr::None => {
+                }
+            }
+            var why: str = "\"" + ext.pledge_name + ": the library " + lib_s + " is not linked (nothing the program reaches calls it)\"";
+            wln(self, "void p_panic(const char* msg);");
+            match ext.ret_ty {
+                Type::Void => {
+                    wln(self, ret_c + " " + ext.c_name + "(" + params_str + ") { p_panic(" + why + "); }");
+                }
+                _ => {
+                    wln(self, ret_c + " " + ext.c_name + "(" + params_str + ") { " + ret_c + " __r; memset(&__r, 0, sizeof __r); p_panic(" + why + "); return __r; }");
+                }
+            }
+            if ext.pledge_name != ext.c_name {
+                wln(self, "#define " + ext.pledge_name + " " + ext.c_name);
+            }
         } else {
             wln(self, ret_c + " " + ext.c_name + "(" + params_str + ");");
             if ext.pledge_name != ext.c_name {
@@ -3204,6 +3457,7 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
         }
         ed = ed + 1;
     }
+    HashMap_drop(unused_libs);
     wln(self, "");
 }
 
@@ -10195,6 +10449,7 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
         wln(self, "#define P_LIB 1");
         cg_lib_collect(self, module);
     }
+    cg_note_struct_names(module);
     cg_emit_ffi_feature_macros(self, module);
     emit_runtime_header(self);
     emit_extern_decls(self, module);
@@ -12981,7 +13236,8 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "        || (__p_task_guard && a >= __p_task_guard && a < __p_task_guard + 65536)))");
     wln(self, "        snprintf(why, sizeof why, \"Stack overflow\");");
     wln(self, "    else if (sig == SIGSEGV || sig == SIGBUS) {");
-    wln(self, "        snprintf(why, sizeof why, \"Invalid memory access (null or dangling pointer) at %p\", (void*)a);");
+    // as on Windows: %p of null is "0" in musl and "(nil)" in glibc
+    wln(self, "        snprintf(why, sizeof why, \"Invalid memory access (null or dangling pointer) at 0x%llX\", (unsigned long long)(uintptr_t)a);");
     wln(self, "    }");
     wln(self, "    else");
     wln(self, "        snprintf(why, sizeof why, \"signal %d (%s)\", sig, name);");
@@ -13266,7 +13522,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "#endif");
     // C5: running out of memory is a panic (a message, exit code 1), not an
     // abort; defined before __p_block_recommit and p_malloc, which call it
-    wln(self, "static void __p_oom(size_t n) { fprintf(stderr, \"Panic: out of memory (allocating %zu bytes)\\n\", n); fflush(stdout); exit(1); }");
+    wln(self, "static void __p_oom(size_t n) { fprintf(stderr, \"Panic: out of memory (%zu bytes requested)\\n\", n); fflush(stdout); exit(1); }");
     // RT7: empty chunks and free blocks of 256 KB and more go back to the
     // system (__p_mem_trim, run by p_free past a threshold)
     emit_mem_return_runtime(self);

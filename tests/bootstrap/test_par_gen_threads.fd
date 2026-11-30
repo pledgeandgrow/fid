@@ -72,7 +72,9 @@ fn gen_new(arch: i64, keys: i64) -> Gen {
 // One job into a buffer of its own, with w a fresh copy of its thread's
 // generator holding the thread's label table.
 fn emit_job(w: & mut Gen, ji: i64) -> Buf {
-    var job: Job = g_jobs.get(ji);
+    var job: Job;
+    // SAFETY: g_jobs is written before the workers spawn and read-only after.
+    unsafe { job = g_jobs.get(ji); }
     w.name = job.name;
     w.log = "";
     var k: i64 = HashMap_get_i(w.keys, 11);
@@ -82,7 +84,10 @@ fn emit_job(w: & mut Gen, ji: i64) -> Buf {
         w.e.code.push(op * w.arch + k + w.regs.get(op % 8));
         i = i + 1;
     }
-    var lab: i64 = ji % g_n0;
+    var n0: i64;
+    // SAFETY: g_n0 is written before the workers spawn and read-only after.
+    unsafe { n0 = g_n0; }
+    var lab: i64 = ji % n0;
     w.e.labels.set(lab, job.base + w.e.code.len());
     w.e.last = w.e.code.len();
     w.log = w.log + w.name + ";";
@@ -98,14 +103,19 @@ fn emit_job(w: & mut Gen, ji: i64) -> Buf {
 pub fn par_thread(wi: i64, s: i64, e: i64) -> Vec<Buf> {
     var out: Vec<Buf> = Vec::new();
     var scratch: Vec<i64> = Vec::new();
+    var n0: i64;
+    // SAFETY: g_n0 is written before the workers spawn and read-only after.
+    unsafe { n0 = g_n0; }
     var i: i64 = 0;
-    while i < g_n0 {
+    while i < n0 {
         scratch.push(0 - 1);
         i = i + 1;
     }
     var ji: i64 = s;
     while ji < e {
-        var w: Gen = g_gens.get(wi);
+        var w: Gen;
+        // SAFETY: g_gens is written before the workers spawn and read-only after.
+        unsafe { w = g_gens.get(wi); }
         w.e.labels = scratch;
         scratch = Vec::new();
         var b: Buf = emit_job(& mut w, ji);

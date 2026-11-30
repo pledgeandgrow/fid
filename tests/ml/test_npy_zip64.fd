@@ -1,0 +1,187 @@
+// AI26: the ZIP64 path of zip.fd — NumPy never writes a ZIP64 end of
+// central directory record for a small archive, so the reader's ZIP64
+// half (the locator, the END64 record, the per-entry ZIP64 extra field)
+// is exercised on archives built here by hand: every EOCD field
+// saturated, and one member whose sizes, header offset and disk all come
+// out of the ZIP64 extra record. The member is a real .npy file, so the
+// npz layer reads it end to end.
+use ml_oracle;
+use npy;
+use zip;
+use compress;
+use string;
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}
+
+fn w16(b: &mut Vec<i64>, v: i64) {
+    b.push(v & 255);
+    b.push((v >> 8) & 255);
+}
+
+fn w32(b: &mut Vec<i64>, v: i64) {
+    w16(b, v);
+    w16(b, v >> 16);
+}
+
+fn w64(b: &mut Vec<i64>, v: i64) {
+    w32(b, v);
+    w32(b, v >> 32);
+}
+
+fn wname(b: &mut Vec<i64>, s: str) {
+    var i: i64 = 0;
+    while i < str_len(s) {
+        b.push(str_byte_at(s, i) & 255);
+        i = i + 1;
+    }
+}
+
+fn same(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if (a.get(i) & 255) != (b.get(i) & 255) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// One stored member `name` holding `data` in an archive whose EOCD is
+/// the ZIP64 one (locator + END64 record) and whose central entry keeps
+/// its sizes, header offset and disk in the ZIP64 extra field. `with_loc`
+/// drops the locator for the refusal case.
+fn zip64_archive(name: str, data: &Vec<i64>, with_loc: bool) -> Vec<i64> {
+    var b: Vec<i64> = Vec::new();
+    val crc: i64 = crc32_bytes(data.clone());
+    val nlen: i64 = str_len(name);
+    // local header (the reader checks its signature and name only)
+    w32(&mut b, 0x04034b50);
+    w16(&mut b, 45);
+    w16(&mut b, 0);
+    w16(&mut b, 0);
+    w16(&mut b, 0);
+    w16(&mut b, 0);
+    w32(&mut b, crc);
+    w32(&mut b, data.len());
+    w32(&mut b, data.len());
+    w16(&mut b, nlen);
+    w16(&mut b, 0);
+    wname(&mut b, name);
+    var i: i64 = 0;
+    while i < data.len() {
+        b.push(data.get(i));
+        i = i + 1;
+    }
+    // central directory: every size field saturated, the real values in
+    // the ZIP64 extra field
+    val cd_off: i64 = b.len();
+    w32(&mut b, 0x02014b50);
+    w16(&mut b, 45);
+    w16(&mut b, 45);
+    w16(&mut b, 0);
+    w16(&mut b, 0);
+    w16(&mut b, 0);
+    w16(&mut b, 0);
+    w32(&mut b, crc);
+    w32(&mut b, 0xFFFFFFFF);
+    w32(&mut b, 0xFFFFFFFF);
+    w16(&mut b, nlen);
+    w16(&mut b, 32);
+    w16(&mut b, 0);
+    w16(&mut b, 0xFFFF);
+    w16(&mut b, 0);
+    w32(&mut b, 0);
+    w32(&mut b, 0xFFFFFFFF);
+    wname(&mut b, name);
+    // ZIP64 extra (id 1): usize, csize, header offset, disk start
+    w16(&mut b, 1);
+    w16(&mut b, 28);
+    w64(&mut b, data.len());
+    w64(&mut b, data.len());
+    w64(&mut b, 0);
+    w32(&mut b, 0);
+    val cd_size: i64 = b.len() - cd_off;
+    // the ZIP64 end of central directory record, then its locator, then
+    // the classic end record with every field saturated
+    val r: i64 = b.len();
+    w32(&mut b, 0x06064b50);
+    w64(&mut b, 44);
+    w16(&mut b, 45);
+    w16(&mut b, 45);
+    w32(&mut b, 0);
+    w32(&mut b, 0);
+    w64(&mut b, 1);
+    w64(&mut b, 1);
+    w64(&mut b, cd_size);
+    w64(&mut b, cd_off);
+    if with_loc {
+        w32(&mut b, 0x07064b50);
+        w32(&mut b, 0);
+        w64(&mut b, r);
+        w32(&mut b, 1);
+    }
+    w32(&mut b, 0x06054b50);
+    w16(&mut b, 0);
+    w16(&mut b, 0);
+    w16(&mut b, 0xFFFF);
+    w16(&mut b, 0xFFFF);
+    w32(&mut b, 0xFFFFFFFF);
+    w32(&mut b, 0xFFFFFFFF);
+    w16(&mut b, 0);
+    return b;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("npy_zip64");
+    // a real .npy member: <i8 shape [3] = 42, -7, 100
+    var shape: Vec<i64> = Vec::new();
+    shape.push(3);
+    var vals: Vec<i64> = Vec::new();
+    vals.push(42);
+    vals.push(0 - 7);
+    vals.push(100);
+    val arr: NpyArray = npy_from_i64("<i8", shape, vals);
+    mlo_check_int(&mut r, "member/new", b2i(arr.ok), 1);
+    val member: Vec<i64> = npy_encode(&arr, 1);
+    mlo_check_int(&mut r, "member/encode", b2i(member.len() > 0), 1);
+
+    val b: Vec<i64> = zip64_archive("a.npy", &member, true);
+    // the zip layer: opens, one entry, its bytes CRC-checked back
+    val z: ZipArchive = zip_open(b.clone());
+    mlo_check_str(&mut r, "zip/err", z.err, "");
+    mlo_check_int(&mut r, "zip/entries", z.entries.len(), 1);
+    mlo_check_int(&mut r, "zip/find", zip_find(&z, "a.npy"), 0);
+    val d: ZipData = zip_read_name(&b, &z, "a.npy");
+    mlo_check_int(&mut r, "zip/read", b2i(d.ok), 1);
+    mlo_check_int(&mut r, "zip/bytes", b2i(same(&d.data, &member)), 1);
+
+    // the npz layer on the same bytes: the member parses as the array
+    val z2: Npz = npz_open(b);
+    mlo_check_str(&mut r, "npz/err", z2.err, "");
+    val a2: NpyArray = npz_get(&z2, "a");
+    mlo_check_str(&mut r, "npz/get", a2.err, "");
+    mlo_check_int(&mut r, "npz/descr_ok", b2i(str_equal(a2.descr, "<i8")), 1);
+    mlo_check_int(&mut r, "npz/shape", a2.shape.get(0), 3);
+    mlo_check_int(&mut r, "npz/v0", npy_i64(&a2, 0), 42);
+    mlo_check_int(&mut r, "npz/v1", npy_i64(&a2, 1), 0 - 7);
+    mlo_check_int(&mut r, "npz/v2", npy_i64(&a2, 2), 100);
+    mlo_check_int(&mut r, "npz/raw", b2i(same(&npz_member(&z2, "a"), &member)), 1);
+
+    // saturated EOCD fields with no locator before the end record is a
+    // named refusal, not a read past the file
+    val bad: Vec<i64> = zip64_archive("a.npy", &member, false);
+    val zb: ZipArchive = zip_open(bad);
+    mlo_check_int(&mut r, "no_loc/refused", b2i(zb.ok), 0);
+    mlo_check_str(&mut r, "no_loc/msg", zb.err, "zip: ZIP64 fields without a ZIP64 end of central directory locator");
+
+    return mlo_finish(&r);
+}

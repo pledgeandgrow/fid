@@ -148,6 +148,7 @@ interp_no_ref() {
            -e '^Panic: Unknown runtime function' \
            -e 'the interpreter holds at most' \
            -e '^Panic: out of memory (allocating [0-9]* bytes)' \
+           -e '^Panic: out of memory ([0-9]* bytes requested)' \
            -e '^Panic: Recursion depth limit ([0-9]*) exceeded' "$1" 2>/dev/null
 }
 # The test's `// Expected output:` block (scripts/cross-test.sh): each `// `

@@ -68,6 +68,68 @@ its results are not kept in the repository.
 
 ## Results
 
+### Nov 30, 2026 — default, Benchmarks Game and real work sets (busy Windows machine)
+
+All three sets in one night, with a fid built natively from the Nov 29
+tree (`fid emit compiler/main.fd`, the compiler of v0.8.8-unstable less
+the day's fixes). Rivals: rustc 1.97.0, zig 0.16.0, clang++ 21.1.0, g++
+15.2.0, go 1.27.3. Windows 11, MINGW64. Seconds, wall clock, best of 5
+(default) or 3 (game, work), ± the spread of the runs. The machine was
+busy: the load average rose from 1.4 to 6.3 during the game set, and most
+programs run under a second, so differences under ~20% are noise.
+
+Default set (best of 5):
+
+| Benchmark | Fides native | Fides via C | Rust | Zig | C++ (Clang) | C++ (GCC) | Go |
+|---|---|---|---|---|---|---|---|
+| fib | 0.83 ±2% | 0.62 ±26% | 0.42 ±67% | 0.44 ±41% | 0.45 ±59% | 0.34 ±57% | 0.60 ±12% |
+| hashmap | 1.59 ±16% | 1.01 ±18% | 0.95 ±17% | - | 0.73 ±28% | 0.94 ±6% | 0.65 ±17% |
+| loop | 1.63 ±4% | 1.81 ±9% | 1.61 ±9% | 1.82 ±10% | 1.91 ±11% | 1.79 ±4% | 1.63 ±12% |
+| sieve | 0.35 ±17% | 0.29 ±21% | 0.30 ±245% | 0.28 ±54% | 0.28 ±39% | 0.28 ±48% | 0.28 ±37% |
+
+Benchmarks Game set (best of 3):
+
+| Benchmark | Fides native | Fides via C | Rust | Zig | C++ (Clang) | C++ (GCC) | Go |
+|---|---|---|---|---|---|---|---|
+| binarytrees | 0.76 ±9% | 0.51 ±16% | 1.09 ±33% | 0.36 ±24% | 0.67 ±13% | 0.64 ±19% | 0.41 ±4% |
+| fannkuch | 4.50 ±4% | 2.44 ±6% | 2.08 ±7% | 2.63 ±2% | 2.46 ±15% | 2.04 ±5% | 2.05 ±7% |
+| fasta | 0.55 ±23% | 0.53 ±20% | 0.45 ±35% | 0.51 ±4% | 0.44 ±56% | 0.46 ±22% | 0.44 ±28% |
+| knucleotide | 3.79 ±5% | 1.49 ±52% | 0.59 ±34% | 0.52 ±35% | 0.61 ±59% | 0.43 ±13% | 0.59 ±41% |
+| mandelbrot | 1.10 ±16% | 0.94 ±15% | 0.93 ±18% | 0.94 ±1% | 0.93 ±27% | 0.98 ±4% | 1.05 ±6% |
+| nbody | 1.51 ±9% | 1.20 ±11% | 0.37 ±26% | 0.34 ±26% | 0.43 ±29% | 0.45 ±35% | 0.52 ±10% |
+| pidigits | 20.66 ±2% | 10.25 ±1% | 2.50 ±11% | 2.32 ±4% | 6.77 ±4% | 1.95 ±7% | 1.46 ±15% |
+| regexredux | 1.29 ±24% | 0.92 ±5% | 0.65 ±48% | 0.77 ±11% | 0.68 ±51% | 0.64 ±9% | 0.79 ±28% |
+| revcomp | 0.61 ±28% | 0.51 ±25% | 0.54 ±48% | 0.46 ±14% | 0.47 ±80% | 0.50 ±4% | 0.55 ±55% |
+| spectral | 0.47 ±18% | 0.49 ±24% | 0.43 ±15% | 0.37 ±47% | 0.38 ±40% | 0.42 ±2% | 0.38 ±39% |
+
+Real work (best of 3):
+
+| Benchmark | Fides native | Fides via C | Rust | Zig | C++ (Clang) | C++ (GCC) | Go |
+|---|---|---|---|---|---|---|---|
+| compiler | 0.59 ±5% | 0.41 ±6% | 0.40 ±23% | 0.41 ±14% | 0.43 ±73% | 0.38 ±9% | 0.35 ±48% |
+| fileread | 1.78 ±9% | 0.58 ±33% | 0.36 ±96% | 0.32 ±19% | 0.37 ±121% | 0.32 ±20% | 0.38 ±31% |
+| hash | 0.59 ±28% | 0.53 ±35% | 0.41 ±94% | 0.42 ±16% | 0.39 ±61% | 0.42 ±32% | 0.40 ±24% |
+| json | 1.33 ±15% | 0.94 ±7% | 0.78 ±18% | 0.92 ±10% | 0.85 ±44% | 0.82 ±3% | 0.78 ±20% |
+| regex | 2.65 ±7% | 1.05 ±4% | 0.71 ±13% | 0.86 ±1% | 0.77 ±40% | 0.91 ±3% | 0.70 ±20% |
+| sort | 2.51 ±3% | 1.45 ±15% | 0.31 ±289% | 0.66 ±11% | 0.52 ±95% | 0.47 ±18% | 0.54 ±31% |
+| strings | 0.63 ±21% | 0.42 ±16% | 0.29 ±70% | - | 0.27 ±106% | 0.34 ±28% | 0.35 ±47% |
+
+Geometric mean of the time against Rust's, over the 21 programs (lower is
+faster; Zig over the 19 it has):
+
+| Fides native | Fides via C | Rust | Zig | C++ (Clang) | C++ (GCC) | Go |
+|---|---|---|---|---|---|---|
+| 2.09 | 1.42 | 1.00 | 1.00 | 1.06 | 0.98 | 0.98 |
+
+What it says: through C, Fides is within the noise of the others on loop,
+sieve, fasta, mandelbrot, revcomp, spectral, compiler and
+hash, and 1.4x Rust overall. The native backend is about twice Rust's time
+overall. The losses are big and real on pidigits (bignum arithmetic in
+Fid: 4x Rust through C, 8x native), nbody (float code: 3–4x), knucleotide
+(hash maps of strings: 2.5x through C, 6x native), sort (5x through C) and
+regex and fileread natively. Reproduce with `./bench/run.sh`,
+`SUITE=game ./bench/run.sh` and `SUITE=work ./bench/run.sh`.
+
 ### Nov 27, 2026 — compile time, Nov 25 tree against Nov 27 tree (busy Windows machine)
 
 Both compilers built fully with gcc -O2 for a fair comparison: "before" is

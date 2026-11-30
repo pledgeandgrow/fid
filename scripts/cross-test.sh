@@ -165,6 +165,25 @@ if [ -f "$LANE_SKIPS" ]; then
     [ "$smatch" != "$sneg" ] && LSKIP="$LSKIP$stest|${swhy:-skipped on $TARGET}"$'\n'
   done < "$LANE_SKIPS"
 fi
+# A test's own `//@ backends:` line (scripts/verify/expect.py): a C lane
+# (not NATIVE) skips a test whose line does not name ccompile (a feature the
+# C path lacks by design: test_bg374_ct_ok's indirect call in @constant_time
+# code). A test whose line leaves out `run` is checked against its
+# `// Expected output:` block, whatever `fid run` prints (a test the
+# interpreter cannot run by design), as scripts/wasm-test.sh does. Native
+# lanes keep running such tests: a line that names no Linux target does not
+# mean the machine layer cannot (test_float_text_long).
+BLK_BY_LINE=$'\n'
+if [ "${#TESTS[@]}" -gt 0 ]; then
+  while IFS='|' read -r bf bl; do
+    [ -n "$bf" ] || continue
+    bb="${bf##*/}"; bb="${bb%.fd}"
+    if [ "${NATIVE:-}" != 1 ]; then
+      case ",$bl," in *,ccompile,*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac
+    fi
+    case ",$bl," in *,run,*) ;; *) BLK_BY_LINE="$BLK_BY_LINE$bb"$'\n' ;; esac
+  done < <(awk '{ sub(/\r$/, "") } /^\/\/@ backends:/ { v = $0; sub(/^\/\/@ backends: */, "", v); gsub(/[ \t]/, "", v); print FILENAME "|" v; nextfile }' "${TESTS[@]}" 2>/dev/null)
+fi
 # A test that imports the compiler's own modules (`use compiler::ast`)
 # finds them in compiler/ of the project root (compiler.fd
 # find_project_root: the directory holding stdlib/core.fd). A copy of
@@ -332,7 +351,10 @@ fi
 # native and C runtimes end "Invalid memory access ..." with " at 0x<addr>";
 # CN73: every backend ends it with its place, " at <file>:<line> in <fn>")
 panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/( at [^ ]+:[0-9]+| at line [0-9]+)? in [A-Za-z_][A-Za-z0-9_]*( \([^)]*\))?$//; s/^(Panic: [^:]*).*/\1/; s/ at line [0-9]+$//; s/ at 0x[0-9A-Fa-f]+$//'; }
-# The interpreter cannot run a program that calls C: an extern "C" function
+# What the interpreter cannot do, so that its run is no reference (as
+# scripts/wasm-test.sh interp_no_ref): a builtin it does not have, its own
+# memory or recursion limit, the fid process itself out of memory, and a
+# program that calls C: an extern "C" function
 # other than the few libc calls it has (compiler/interp.fd "FFI function
 # ... is not available in the interpreter") or a C function pointer made
 # with `as fn(..)` ("... can only be called in a C build"). Its panic is no
@@ -342,8 +364,13 @@ panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/( 
 # (default 0); lines are compared without their leading and trailing
 # blanks, since the blocks indent them. With no block: no reference.
 interp_cannot_call_c() {
-  grep -aq -e '^Panic: FFI function .* is not available in the interpreter' \
-           -e '^Panic: a C function pointer .* can only be called in a C build' "$1" 2>/dev/null
+  grep -aq -e 'is not available in the interpreter' \
+           -e '^Panic: a C function pointer .* can only be called in a C build' \
+           -e '^Panic: Unknown runtime function' \
+           -e 'the interpreter holds at most' \
+           -e '^Panic: out of memory (allocating [0-9]* bytes)' \
+           -e '^Panic: out of memory ([0-9]* bytes requested)' \
+           -e '^Panic: Recursion depth limit ([0-9]*) exceeded' "$1" 2>/dev/null
 }
 block_of() {   # $1 = test file: its expected lines, trimmed
   awk '
@@ -394,14 +421,17 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
   # test with its own `// Expected output:` block is still checked against
   # that block (as for a program the interpreter cannot run: below)
   byblock=0; whyblock="fid run cannot call C"
-  if [ "$erc" = 124 ] && has_block "$f"; then
+  if [[ "$BLK_BY_LINE" == *$'\n'"$b"$'\n'* ]] && has_block "$f"; then
+    byblock=1; whyblock="its //@ backends: line leaves out run"
+  elif [ "$erc" = 124 ] && has_block "$f"; then
     byblock=1; whyblock="fid run timed out"
   elif [ "$erc" = 124 ] || grep -q '^Compilation error\|^Compilation errors\|^error: ' "$OUT/$b.expected" 2>/dev/null; then
     echo "SKIP  $b (fid run gives no reference: rc $erc)" >> "$OUT/results.txt"; skip=$((skip+1)); continue
   fi
   if [ "$byblock" = 0 ] && interp_cannot_call_c "$OUT/$b.expected_err"; then
+    whyblock="fid run: $(grep -a -m1 '^Panic:' "$OUT/$b.expected_err" | tr -d '\r' | cut -c8-80)"
     if ! has_block "$f"; then
-      echo "SKIP  $b (fid run cannot call C, and the test has no Expected output)" >> "$OUT/results.txt"; skip=$((skip+1)); continue
+      echo "SKIP  $b (no reference: $whyblock, and the test has no Expected output)" >> "$OUT/results.txt"; skip=$((skip+1)); continue
     fi
     byblock=1
   fi

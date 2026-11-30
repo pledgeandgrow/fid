@@ -7567,6 +7567,144 @@ pub fn Str_concat_into(buf: i64, cap: i64, a: i64, b: i64) -> str {
     return r;
 }
 
+/// `String_slice(s, start, end)` built in a caller's stack area `buf` of
+/// `cap` bytes (LF13: a local slice that never leaves its function) as
+/// [P_STR_STATIC][len] bytes NUL, as Str_concat_into does for `a + b`. A
+/// result that does not fit, an operand inside the area, or an area that
+/// is not ours gives the counted heap string String_slice_len makes; the
+/// one-byte and empty cases stay String_slice's.
+pub fn Str_slice_into(buf: i64, cap: i64, s: i64, start: i64, end: i64) -> str {
+    if s == 0 {
+        return "";
+    }
+    var len: i64 = p_str_length(s);
+    return Str_slice_len_into(buf, cap, s, len, start, end);
+}
+
+/// `String_slice_len(s, len, start, end)` built in a caller's stack area
+/// `buf` of `cap` bytes: the caller already knows `s` is `len` bytes.
+pub fn Str_slice_len_into(buf: i64, cap: i64, s: i64, len: i64, start: i64, end: i64) -> str {
+    var st: i64 = start;
+    var en: i64 = end;
+    if st < 0 {
+        st = 0;
+    }
+    if en > len {
+        en = len;
+    }
+    if st >= en {
+        return "";
+    }
+    // RT3: a one-byte slice is p_char_to_str's string, on the area or not
+    if en == st + 1 {
+        return p_char_to_str(p_byte_of(s, st));
+    }
+    var n: i64 = en - st;
+    var bend: i64 = buf + cap;
+    var s_in: bool = s >= buf && s < bend;
+    if buf == 0 || (buf & 7) != 0 || n + 17 > cap || s_in {
+        return String_slice_len(s, len, st, en);
+    }
+    var hp: *mut i64 = buf;
+    var lp: *mut i64 = buf + 8;
+    // SAFETY: the two header words at the start of the cap-byte area
+    // (cap >= n + 17 > 16).
+    unsafe {
+        *hp = P_STR_STATIC;
+        *lp = n;
+    }
+    var r: i64 = buf + 16;
+    p_str_copy_n(r, s + st, n);
+    var ep: *mut u8 = r + n;
+    // SAFETY: r + n = buf + 16 + n < buf + cap (n + 17 <= cap).
+    unsafe {
+        *ep = 0;
+    }
+    return r;
+}
+
+/// `String_repeat(s, n)` built in a caller's stack area `buf` of `cap`
+/// bytes (LF13): a repeat that fits, [P_STR_STATIC][len*n] then the copies
+/// and a NUL; anything else is String_repeat's heap string.
+pub fn Str_repeat_into(buf: i64, cap: i64, s: i64, n: i64) -> str {
+    if s == 0 || n <= 0 {
+        return "";
+    }
+    var len: i64 = p_str_length(s);
+    var bend: i64 = buf + cap;
+    var s_in: bool = s >= buf && s < bend;
+    if buf == 0 || (buf & 7) != 0 || len * n + 17 > cap || s_in {
+        return String_repeat(s, n);
+    }
+    var hp: *mut i64 = buf;
+    var lp: *mut i64 = buf + 8;
+    // SAFETY: the two header words (cap >= len * n + 17 > 16).
+    unsafe {
+        *hp = P_STR_STATIC;
+        *lp = len * n;
+    }
+    var r: i64 = buf + 16;
+    var i: i64 = 0;
+    while i < n {
+        p_str_copy_n(r + i * len, s, len);
+        i = i + 1;
+    }
+    var ep: *mut u8 = r + len * n;
+    // SAFETY: r + len * n = buf + 16 + len * n < buf + cap.
+    unsafe {
+        *ep = 0;
+    }
+    return r;
+}
+
+/// `p_str_map_case(s, lo, hi, delta)` built in a caller's stack area `buf`
+/// of `cap` bytes (LF13: String_to_uppercase/String_to_lowercase of a
+/// local); a result that does not fit is the heap copy p_str_map_case
+/// makes.
+pub fn Str_map_case_into(buf: i64, cap: i64, s: i64, lo: i64, hi: i64, delta: i64) -> str {
+    if s == 0 {
+        return "";
+    }
+    var len: i64 = p_str_length(s);
+    var bend: i64 = buf + cap;
+    var s_in: bool = s >= buf && s < bend;
+    if buf == 0 || (buf & 7) != 0 || len + 17 > cap || s_in {
+        return p_str_map_case(s, lo, hi, delta);
+    }
+    var hp: *mut i64 = buf;
+    var lp: *mut i64 = buf + 8;
+    // SAFETY: the two header words (cap >= len + 17 > 16).
+    unsafe {
+        *hp = P_STR_STATIC;
+        *lp = len;
+    }
+    var r: i64 = buf + 16;
+    var i: i64 = 0;
+    while i < len {
+        var src_ptr: *mut u8 = s + i;
+        var dst_ptr: *mut u8 = r + i;
+        var b: i64 = 0;
+        // SAFETY: i < len = p_str_length(s): a byte of s.
+        unsafe {
+            b = *src_ptr;
+        }
+        if b >= lo && b <= hi {
+            b = b + delta;
+        }
+        // SAFETY: r + i = buf + 16 + i < buf + cap (len + 17 <= cap).
+        unsafe {
+            *dst_ptr = b;
+        }
+        i = i + 1;
+    }
+    var ep: *mut u8 = r + len;
+    // SAFETY: r + len = buf + 16 + len < buf + cap (len + 17 <= cap).
+    unsafe {
+        *ep = 0;
+    }
+    return r;
+}
+
 // strlen: header len when the magic matches, else count to NUL.
 fn p_str_length(s: i64) -> i64 {
     if s == 0 {

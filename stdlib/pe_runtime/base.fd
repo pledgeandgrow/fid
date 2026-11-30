@@ -507,7 +507,7 @@ pub fn pert_to_str_float(val: f64) -> str {
         }
         return "0";
     }
-    // Digits needed: 17 significant ones, after any leading zeros
+    // the magnitude
     var a: f64 = val;
     if a < 0.0 {
         a = 0.0 - a;
@@ -517,41 +517,405 @@ pub fn pert_to_str_float(val: f64) -> str {
     if a >= 9007199254740992.0 {
         return pe_big_integer_text(val < 0.0, a);
     }
-    var exp: i64 = 0;
-    if a >= 1.0 {
-        while a >= 10.0 {
-            a = a / 10.0;
-            exp = exp + 1;
+    // The fewest fraction digits p with round(a * 10^p) / 10^p == a. While
+    // the scaled value stays under 2^53 and 10^p is exact (p <= 22), the
+    // division is correctly rounded (linux_runtime's pert_to_str_float).
+    // Before, msvcrt's printf("%.*f") made the digits, which are not exact
+    // past 17 significant ones: 2^-60 ended in ...036 for ...035, and
+    // 2^51 - 0.25 in .7 for .8 (test_float_text_long through `fid run` of
+    // a natively built fid)
+    val neg: bool = val < 0.0;
+    var p: i64 = 0;
+    var pow: f64 = 1.0;
+    while p <= 22 {
+        var scaled: f64 = a * pow;
+        if scaled >= 9007199254740992.0 {
+            break;
+        }
+        var r: i64 = pe_fx_round(scaled);
+        if (r as f64) / pow == a {
+            return pe_fx_fixed(neg, r, p);
+        }
+        p = p + 1;
+        pow = pow * 10.0;
+    }
+    return pe_fx_text_exact(neg, a);
+}
+
+/// round(x) for 0 <= x < 2^53, half to even
+fn pe_fx_round(x: f64) -> i64 {
+    var r: i64 = x as i64;
+    var frac: f64 = x - (r as f64);
+    if frac > 0.5 {
+        return r + 1;
+    }
+    if frac == 0.5 && (r & 1) == 1 {
+        return r + 1;
+    }
+    return r;
+}
+
+/// "-"? the digits of r (0 <= r < 2^53) with its last p after a point, no
+/// zeros at the end of the fraction
+fn pe_fx_fixed(neg: bool, r: i64, p: i64) -> str {
+    // the digits, least significant first
+    var dig: i64 = p_malloc(32);
+    var nd: i64 = 0;
+    var x: i64 = r;
+    if x == 0 {
+        pe_set_byte(dig, 0, 48);
+        nd = 1;
+    }
+    while x > 0 {
+        pe_set_byte(dig, nd, 48 + (x % 10));
+        x = x / 10;
+        nd = nd + 1;
+    }
+    var buf: i64 = p_malloc(nd + p + 8);
+    var at: i64 = 0;
+    if neg {
+        pe_set_byte(buf, 0, 45);
+        at = 1;
+    }
+    if p == 0 {
+        var j0: i64 = nd - 1;
+        while j0 >= 0 {
+            pe_set_byte(buf, at, pe_byte_at(dig, j0));
+            at = at + 1;
+            j0 = j0 - 1;
         }
     } else {
-        while a < 1.0 {
-            a = a * 10.0;
-            exp = exp - 1;
+        if nd <= p {
+            // 0.000ddd
+            pe_set_byte(buf, at, 48);
+            pe_set_byte(buf, at + 1, 46);
+            at = at + 2;
+            var z: i64 = 0;
+            while z < p - nd {
+                pe_set_byte(buf, at, 48);
+                at = at + 1;
+                z = z + 1;
+            }
+            var j1: i64 = nd - 1;
+            while j1 >= 0 {
+                pe_set_byte(buf, at, pe_byte_at(dig, j1));
+                at = at + 1;
+                j1 = j1 - 1;
+            }
+        } else {
+            var j2: i64 = nd - 1;
+            while j2 >= 0 {
+                if j2 == p - 1 {
+                    pe_set_byte(buf, at, 46);
+                    at = at + 1;
+                }
+                pe_set_byte(buf, at, pe_byte_at(dig, j2));
+                at = at + 1;
+                j2 = j2 - 1;
+            }
+        }
+        while pe_byte_at(buf, at - 1) == 48 {
+            at = at - 1;
+        }
+        if pe_byte_at(buf, at - 1) == 46 {
+            at = at - 1;
         }
     }
-    var max_prec: i64 = 17;
-    if exp < 0 {
-        max_prec = 17 - exp;
-    }
-    if max_prec > 350 {
-        max_prec = 350;
-    }
-    var buf: i64 = p_malloc(512);
-    var prec: i64 = 0;
-    while prec <= max_prec {
-        pe_c_fmt_prec(buf, 511, "%.*f", prec, val);
-        // M7: no str local owns buf: it would be dropped at the function's
-        // end, after pe_trim_fraction_zeros freed buf (Str_drop then read
-        // buf - 16 of the freed block); the temporary goes at this statement
-        val same: bool = pe_c_strtod(buf, 0) == val;
-        if same {
-            return pe_trim_fraction_zeros(buf);
-        }
-        prec = prec + 1;
-    }
-    pe_c_fmt_prec(buf, 511, "%.*f", max_prec, val);
-    return p_str_adopt(buf);
+    p_free(dig);
+    return pe_fx_take(buf, at);
 }
+
+/// A counted string of the first n bytes of buf; buf is freed
+fn pe_fx_take(buf: i64, n: i64) -> str {
+    var out: i64 = p_str_buf(n);
+    var i: i64 = 0;
+    while i < n {
+        pe_set_byte(out, i, pe_byte_at(buf, i));
+        i = i + 1;
+    }
+    p_free(buf);
+    return p_str_adopt(out);
+}
+
+// The exact shortest digits (pert_to_str_float's slow path), as
+// linux_runtime/base.fd pe_float_text_exact: Steele & White / Burger &
+// Dybvig's free-format algorithm over integers in base-10^9 limbs
+// (little-endian Vec<i64>, no zero limb on top), as Rust's Display prints
+// a float: the fewest digits that read back as the number, the closer one
+// of two candidates.
+
+fn pe_fx_bn_from(x: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    var y: i64 = x;
+    v.push(y % 1000000000);
+    y = y / 1000000000;
+    while y > 0 {
+        v.push(y % 1000000000);
+        y = y / 1000000000;
+    }
+    return v;
+}
+
+/// a * k for 0 <= k <= 2^30
+fn pe_fx_bn_mul_small(a: Vec<i64>, k: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var carry: i64 = 0;
+    var i: i64 = 0;
+    while i < a.len() {
+        var x: i64 = a.get(i) * k + carry;
+        out.push(x % 1000000000);
+        carry = x / 1000000000;
+        i = i + 1;
+    }
+    while carry > 0 {
+        out.push(carry % 1000000000);
+        carry = carry / 1000000000;
+    }
+    while out.len() > 1 && out.get(out.len() - 1) == 0 {
+        out.pop();
+    }
+    return out;
+}
+
+/// a * 2^n
+fn pe_fx_bn_shl(a: Vec<i64>, n: i64) -> Vec<i64> {
+    var out: Vec<i64> = pe_fx_bn_mul_small(a, 1);
+    var left: i64 = n;
+    while left >= 30 {
+        out = pe_fx_bn_mul_small(out, 1073741824);
+        left = left - 30;
+    }
+    if left > 0 {
+        out = pe_fx_bn_mul_small(out, 1 << left);
+    }
+    return out;
+}
+
+fn pe_fx_bn_add(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var n: i64 = a.len();
+    if b.len() > n {
+        n = b.len();
+    }
+    var carry: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        var x: i64 = carry;
+        if i < a.len() {
+            x = x + a.get(i);
+        }
+        if i < b.len() {
+            x = x + b.get(i);
+        }
+        out.push(x % 1000000000);
+        carry = x / 1000000000;
+        i = i + 1;
+    }
+    if carry > 0 {
+        out.push(carry);
+    }
+    return out;
+}
+
+/// a - b for a >= b
+fn pe_fx_bn_sub(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var borrow: i64 = 0;
+    var i: i64 = 0;
+    while i < a.len() {
+        var x: i64 = a.get(i) - borrow;
+        if i < b.len() {
+            x = x - b.get(i);
+        }
+        if x < 0 {
+            x = x + 1000000000;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
+        out.push(x);
+        i = i + 1;
+    }
+    while out.len() > 1 && out.get(out.len() - 1) == 0 {
+        out.pop();
+    }
+    return out;
+}
+
+/// -1, 0 or 1 as a <, == or > b
+fn pe_fx_bn_cmp(a: Vec<i64>, b: Vec<i64>) -> i64 {
+    if a.len() != b.len() {
+        if a.len() < b.len() {
+            return 0 - 1;
+        }
+        return 1;
+    }
+    var i: i64 = a.len() - 1;
+    while i >= 0 {
+        if a.get(i) != b.get(i) {
+            if a.get(i) < b.get(i) {
+                return 0 - 1;
+            }
+            return 1;
+        }
+        i = i - 1;
+    }
+    return 0;
+}
+
+/// r + m reaches the next power s: r + m >= s (inclusive bounds) or > s
+fn pe_fx_bn_reach(r: Vec<i64>, m: Vec<i64>, s: Vec<i64>, inclusive: bool) -> bool {
+    val c: i64 = pe_fx_bn_cmp(pe_fx_bn_add(r, m), s);
+    if inclusive {
+        return c >= 0;
+    }
+    return c > 0;
+}
+
+/// The shortest text of a (0 < a < 2^53, finite), fixed-point as
+/// pe_fx_fixed writes it
+fn pe_fx_text_exact(neg: bool, a: f64) -> str {
+    var bits: i64 = pe_f64_to_bits(a);
+    var be: i64 = (bits >> 52) & 2047;
+    var f: i64 = bits & 4503599627370495;
+    var e: i64 = 0 - 1074;
+    if be != 0 {
+        f = f | 4503599627370496;
+        e = be - 1075;
+    }
+    val inclusive: bool = (f & 1) == 0;
+    // the lower neighbour is half as far for a power of two above the
+    // smallest normal exponent
+    val uneven: bool = f == 4503599627370496 && be > 1;
+    // a = r / s; the bounds (halfway to the neighbours) are (r - mm) / s
+    // and (r + mp) / s
+    var r: Vec<i64> = pe_fx_bn_from(f);
+    var s: Vec<i64> = pe_fx_bn_from(1);
+    var mp: Vec<i64> = pe_fx_bn_from(1);
+    var mm: Vec<i64> = pe_fx_bn_from(1);
+    if e >= 0 {
+        mm = pe_fx_bn_shl(pe_fx_bn_from(1), e);
+        if uneven {
+            r = pe_fx_bn_shl(r, e + 2);
+            s = pe_fx_bn_from(4);
+            mp = pe_fx_bn_shl(pe_fx_bn_from(1), e + 1);
+        } else {
+            r = pe_fx_bn_shl(r, e + 1);
+            s = pe_fx_bn_from(2);
+            mp = pe_fx_bn_shl(pe_fx_bn_from(1), e);
+        }
+    } else {
+        if uneven {
+            r = pe_fx_bn_shl(r, 2);
+            s = pe_fx_bn_shl(pe_fx_bn_from(1), 2 - e);
+            mp = pe_fx_bn_from(2);
+        } else {
+            r = pe_fx_bn_shl(r, 1);
+            s = pe_fx_bn_shl(pe_fx_bn_from(1), 1 - e);
+        }
+    }
+    // k: a = 0.d1 d2 ... * 10^k, the upper bound below 10^k
+    var k: i64 = 0;
+    while pe_fx_bn_reach(r, mp, s, inclusive) {
+        s = pe_fx_bn_mul_small(s, 10);
+        k = k + 1;
+    }
+    while !pe_fx_bn_reach(pe_fx_bn_mul_small(r, 10), pe_fx_bn_mul_small(mp, 10), s, inclusive) {
+        r = pe_fx_bn_mul_small(r, 10);
+        mp = pe_fx_bn_mul_small(mp, 10);
+        mm = pe_fx_bn_mul_small(mm, 10);
+        k = k - 1;
+    }
+    var dig: i64 = p_malloc(800);
+    var nd: i64 = 0;
+    var going: bool = true;
+    while going && nd < 790 {
+        r = pe_fx_bn_mul_small(r, 10);
+        mp = pe_fx_bn_mul_small(mp, 10);
+        mm = pe_fx_bn_mul_small(mm, 10);
+        var d: i64 = 0;
+        while pe_fx_bn_cmp(r, s) >= 0 {
+            r = pe_fx_bn_sub(r, s);
+            d = d + 1;
+        }
+        val cl: i64 = pe_fx_bn_cmp(r, mm);
+        var low: bool = cl < 0;
+        if inclusive {
+            low = cl <= 0;
+        }
+        val high: bool = pe_fx_bn_reach(r, mp, s, inclusive);
+        if low || high {
+            going = false;
+            if high && (!low || pe_fx_bn_cmp(pe_fx_bn_mul_small(r, 2), s) >= 0) {
+                d = d + 1;
+            }
+        }
+        pe_set_byte(dig, nd, d);
+        nd = nd + 1;
+    }
+    // a last digit rounded up to 10 carries into the ones before it
+    var ci: i64 = nd - 1;
+    while ci > 0 && pe_byte_at(dig, ci) >= 10 {
+        pe_set_byte(dig, ci, 0);
+        pe_set_byte(dig, ci - 1, pe_byte_at(dig, ci - 1) + 1);
+        ci = ci - 1;
+    }
+    if pe_byte_at(dig, 0) >= 10 {
+        pe_set_byte(dig, 0, 0);
+        var sh: i64 = nd;
+        while sh > 0 {
+            pe_set_byte(dig, sh, pe_byte_at(dig, sh - 1));
+            sh = sh - 1;
+        }
+        pe_set_byte(dig, 0, 1);
+        nd = nd + 1;
+        k = k + 1;
+    }
+    while nd > 1 && pe_byte_at(dig, nd - 1) == 0 {
+        nd = nd - 1;
+    }
+    var buf: i64 = p_malloc(nd + 820);
+    var at: i64 = 0;
+    if neg {
+        pe_set_byte(buf, 0, 45);
+        at = 1;
+    }
+    if k <= 0 {
+        pe_set_byte(buf, at, 48);
+        pe_set_byte(buf, at + 1, 46);
+        at = at + 2;
+        var z: i64 = 0;
+        while z < 0 - k {
+            pe_set_byte(buf, at, 48);
+            at = at + 1;
+            z = z + 1;
+        }
+        var j: i64 = 0;
+        while j < nd {
+            pe_set_byte(buf, at, 48 + pe_byte_at(dig, j));
+            at = at + 1;
+            j = j + 1;
+        }
+    } else {
+        var j2: i64 = 0;
+        while j2 < nd || j2 < k {
+            if j2 == k {
+                pe_set_byte(buf, at, 46);
+                at = at + 1;
+            }
+            var dd: i64 = 0;
+            if j2 < nd {
+                dd = pe_byte_at(dig, j2);
+            }
+            pe_set_byte(buf, at, 48 + dd);
+            at = at + 1;
+            j2 = j2 + 1;
+        }
+    }
+    p_free(dig);
+    return pe_fx_take(buf, at);
+}
+
 
 /// The exact digits of a whole value from 2^53: a double there is its 53
 /// significant bits times a power of two, so the digits of those bits are

@@ -79,8 +79,13 @@
 > - **Fides has `unsafe`:** raw pointers (`*mut T`), writes through them and
 >   C calls inside `unsafe { }`, also inside `!{}` functions and `sandbox`.
 >   "No bypass" is wrong.
-> - **Typed strings do not stop injection by themselves:** `sql_query("… id
->   = " + user)` takes any string; only `SQLString + str` is rejected.
+> - **Typed strings stop injection at the sink, not at construction:**
+>   the shell and database sinks (`process_system/run/capture`, the
+>   `Database` query/exec of db.fd and sqlite.fd) take only their typed
+>   string since Nov 30 (CN94) — a raw `str` is a type error. What a
+>   `ShellString::literal`/`sql_query` is built from remains the
+>   caller's responsibility: untrusted parts belong in
+>   `shell_escape`/`sql_escape` or bound parameters.
 > - **`txn { }`** (Nov 15): `abort;` inside it restores every local
 >   variable of the function as it was at the txn's start and leaves the
 >   block, the same on every backend. Globals, memory behind `&mut` or

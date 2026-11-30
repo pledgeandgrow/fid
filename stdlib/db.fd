@@ -14,14 +14,15 @@
 
 module db;
 use json;
+use typed_strings;
 /// Database driver capability — any database connection implements this.
 /// Methods:
 ///   query(sql: str) -> str       — execute SELECT, return JSON array of rows
 ///   exec(sql: str) -> i64        — execute INSERT/UPDATE/DELETE, return rows affected
 ///   close() -> void              — close the connection
 cap Database {
-    fn query (self, sql: str) -> str;
-    fn exec(self, sql: str) -> i64;
+    fn query (self, sql: SQLString) -> str;
+    fn exec(self, sql: SQLString) -> i64;
     fn close(self);
 }
 
@@ -47,12 +48,12 @@ pub fn new() -> MemoryDB {
 }
 
 impl Database for MemoryDB {
-    pub fn query (self: MemoryDB, sql: str) -> str {
-        return p_db_mem_query(self.dbh, sql);
+    pub fn query (self: MemoryDB, sql: SQLString) -> str {
+        return p_db_mem_query(self.dbh, sql.raw());
     }
 
-    pub fn exec(self: MemoryDB, sql: str) -> i64 {
-        return p_db_mem_exec(self.dbh, sql);
+    pub fn exec(self: MemoryDB, sql: SQLString) -> i64 {
+        return p_db_mem_exec(self.dbh, sql.raw());
     }
 
     pub fn close(self: MemoryDB) {
@@ -61,7 +62,7 @@ impl Database for MemoryDB {
 }
 
 /// Helper: query a single row as a JSON object. Returns "" if no rows.
-pub fn query_one<T: Database>(db: T, sql: str) -> str {
+pub fn query_one<T: Database>(db: T, sql: SQLString) -> str {
     var rows = db.query (sql);
     var count = json_len(rows);
     if count == 0 {
@@ -71,7 +72,7 @@ pub fn query_one<T: Database>(db: T, sql: str) -> str {
 }
 
 /// Helper: query a scalar value (first column of first row).
-pub fn query_scalar<T: Database>(db: T, sql: str) -> str {
+pub fn query_scalar<T: Database>(db: T, sql: SQLString) -> str {
     var row = query_one(db, sql);
     if row == "" {
         return "";
@@ -86,21 +87,23 @@ pub fn query_scalar<T: Database>(db: T, sql: str) -> str {
 pub fn insert<T: Database>(db: T, table: str, values: str) -> i64 {
     var sql = "INSERT INTO ";
     sql = sql + table + " VALUES " + values;
-    return db.exec(sql);
+    // CN94: the builder vouches for its composition; the caller for the
+    // identifiers and values it passes (escape those with sql_escape)
+    return db.exec(sql_query(sql));
 }
 
 /// Helper: execute a DELETE statement and return rows affected.
 pub fn delete<T: Database>(db: T, table: str, condition: str) -> i64 {
     var sql = "DELETE FROM ";
     sql = sql + table + " WHERE " + condition;
-    return db.exec(sql);
+    return db.exec(sql_query(sql));
 }
 
 /// Helper: execute an UPDATE statement and return rows affected.
 pub fn update<T: Database>(db: T, table: str, set_clause: str, condition: str) -> i64 {
     var sql = "UPDATE ";
     sql = sql + table + " SET " + set_clause + " WHERE " + condition;
-    return db.exec(sql);
+    return db.exec(sql_query(sql));
 }
 
 // ─── ORM via comptime (Phase 15.2) ────────────────────────────────────────
@@ -322,5 +325,5 @@ pub fn create_table<T: Database>(db: T, table: str, schema: str) -> i64 {
         i = i + 1;
     }
     sql = sql + ")";
-    return db.exec(sql);
+    return db.exec(sql_query(sql));
 }
