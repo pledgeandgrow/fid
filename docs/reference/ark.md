@@ -371,6 +371,35 @@ checks the grants.
 The check runs in ark only. `fid build` run directly does not check
 `[capabilities]` yet. That needs the driver to call the same check.
 
+## The effects of each pact, locked (EV21)
+
+ark.lock records the effects each pact's code has, in its `[[pact]]` block:
+
+```toml
+[[pact]]
+name = "jsonpact"
+effects = []                 # or ["IO", "Net"]
+```
+
+The effects are `Net` (sockets, HTTP, DNS, TLS), `IO` (files, directories,
+the environment, printing), `Spawn` (processes, threads, `spawn`) and `FFI`
+(C functions, `link`), found by a scan of the pact's `.fd` files with
+comments left out (a socket call in a comment is not one). The first lock
+records what each pact has. After that, `ark install`, `ark update`, `ark
+build`, `ark test` and `ark audit` fail when a pact has an effect its record
+lacks (a JSON library that starts opening sockets), naming the pact, the
+effect, the file and the text, until a person accepts it:
+
+```
+ark approve jsonpact     # record the effects jsonpact has now
+ark approve --all        # every pact
+```
+
+A pact that loses an effect has its record narrowed at the next install
+(`compiler/ark.fd`, `ark_effect_gate`; `tests/tooling/ev21-ark-effects-check.sh`).
+Unlike `[capabilities]`, which says what a pact may use, the record says
+what it did use when a person last looked.
+
 ## Binary packages (L5E)
 
 A package can ship a prebuilt library for each target. A project that

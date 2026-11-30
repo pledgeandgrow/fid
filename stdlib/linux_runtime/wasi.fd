@@ -45,6 +45,7 @@ extern "C" {
     fn nat_wasm_grow(pages: i64) -> i64;
     fn nat_wasm_size() -> i64;
     fn nat_wasm_zero(addr: i64, n: i64);
+    fn nat_wasm_bias() -> i64;
 }
 
 // Scratch words for the calls (iovecs, results), the process image, the
@@ -62,7 +63,7 @@ var pe_wasi_dir_buf: i64 = 0;
 /// lock held): scratch words at 0, the free regions at 1024
 fn pe_wasi_scratch() -> i64 {
     if pe_wasi_tmp == 0 {
-        pe_wasi_tmp = nat_wasm_grow(1) * 65536;
+        pe_wasi_tmp = nat_wasm_grow(1) * 65536 + nat_wasm_bias();
     }
     return pe_wasi_tmp;
 }
@@ -145,7 +146,7 @@ fn pe_wasi_mmap(len: i64) -> i64 {
         var last: i64 = pe_wasi_nreg - 1;
         var la: i64 = pe_ld(tab + last * 16);
         var ls: i64 = pe_ld(tab + last * 16 + 8);
-        if la + ls == nat_wasm_size() * 65536 {
+        if la + ls == nat_wasm_size() * 65536 + nat_wasm_bias() {
             if nat_wasm_grow((size - ls) / 65536) < 0 {
                 return 0 - 12;
             }
@@ -158,7 +159,7 @@ fn pe_wasi_mmap(len: i64) -> i64 {
     if old < 0 {
         return 0 - 12;
     }
-    return old * 65536;
+    return old * 65536 + nat_wasm_bias();
 }
 
 /// mmap of a file (XT32: WASI has no mappings): `len` new pages holding
@@ -210,9 +211,11 @@ fn pe_wasi_munmap(addr: i64, len: i64) -> i64 {
     if len <= 0 {
         return 0 - 22;
     }
-    var start: i64 = ((addr + 65535) / 65536) * 65536;
-    var end: i64 = ((addr + len + 65535) / 65536) * 65536;
-    if end <= start || start <= 0 {
+    // pages are 64 KB in WASM addresses (a program address is one + bias)
+    val bias: i64 = nat_wasm_bias();
+    var start: i64 = ((addr - bias + 65535) / 65536) * 65536 + bias;
+    var end: i64 = ((addr - bias + len + 65535) / 65536) * 65536 + bias;
+    if end <= start || start <= bias {
         return 0;
     }
     var tab: i64 = pe_wasi_scratch() + 1024;
@@ -607,14 +610,14 @@ pub fn pe_wasi_start_sp() -> i64 {
     pe_st(sp, argc);
     var i: i64 = 0;
     while i < argc {
-        pe_st(sp + 8 + i * 8, pe_wasi_ld32(aptrs + i * 4));
+        pe_st(sp + 8 + i * 8, pe_wasi_ld32(aptrs + i * 4) + nat_wasm_bias());
         i = i + 1;
     }
     pe_st(sp + 8 + argc * 8, 0);
     var at: i64 = sp + 16 + argc * 8;
     i = 0;
     while i < envc {
-        pe_st(at + i * 8, pe_wasi_ld32(eptrs + i * 4));
+        pe_st(at + i * 8, pe_wasi_ld32(eptrs + i * 4) + nat_wasm_bias());
         i = i + 1;
     }
     pe_st(at + envc * 8, 0);
@@ -625,7 +628,7 @@ pub fn pe_wasi_start_sp() -> i64 {
 /// One iovec {buf, len} at the scratch words; fd_write / fd_read of it
 fn pe_wasi_rw(write: bool, fd: i64, buf: i64, n: i64) -> i64 {
     var t: i64 = pe_wasi_scratch();
-    pe_st(t, (buf & 4294967295) | (n << 32));
+    pe_st(t, ((buf - nat_wasm_bias()) & 4294967295) | (n << 32));
     pe_st(t + 8, 0);
     var e: i64 = 0;
     if write {

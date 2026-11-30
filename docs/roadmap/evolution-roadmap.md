@@ -74,7 +74,7 @@ Two costs come on top of every entry:
       taken, the order with defer) and test_ev2_errdefer_fail.fd pass on run,
       ccompile and emit with a fid built from the tree. Reference section 5.5.
 
-- [ ] EV3. Tuple, struct and or-patterns (S-M). From Rust, ML.
+- [x] EV3. Tuple, struct and or-patterns (S-M). From Rust, ML.
       Reference §6: "there are no tuple, struct or `|` patterns". The
       parser already rewrites nested constructor patterns into inner
       matches (parser.fd `pd_desugar_arms`); these extend it. The
@@ -89,6 +89,16 @@ Two costs come on top of every entry:
       Nov 28 (evening), first run ever: a `fid emit` build of the tree runs
       test_ev3_patterns (prints its expected output) and every ev3 _fail
       test is rejected with an error, on `run`. Not yet run on emit/ccompile.
+      Done Nov 29 (the first version: or-, tuple and struct patterns, nested,
+      checked for exhaustiveness). Verified with the fid built from the tree
+      (build/cn-surface/fid-cn2.exe, Nov 29): test_ev3_patterns matches its
+      expected output on run, emit, --nat and ccompile, and the eight
+      test_ev3_*_fail files are rejected with their messages (non-exhaustive
+      tuple, struct, `|` and enum-in-tuple matches; `|` alternatives binding
+      different names; a type on a tuple binding). Conformance: s6_or_pattern,
+      s6_tuple_pattern, s6_struct_pattern,
+      s6_tuple_pattern_nonexhaustive_rejected; reference section 6 describes
+      them.
 
 - [ ] EV4. Generators (M). From Python, C#.
       `yield` is a keyword, but `yield e` "evaluates `e`: not implemented
@@ -138,9 +148,13 @@ Two costs come on top of every entry:
       is still a data race, though no longer memory corruption.
       Left for the solid version:
       static region/unique types rather than a run-time uniqueness scan,
-      values held in struct fields and globals (reads of owned globals
-      from threads are unchecked; writes already are), typed channels that
-      can own aggregates, and the stdlib audit. Mutable data meant to be
+      values held in struct fields (typed channels that can own
+      aggregates), and the stdlib audit.
+      Nov 29: the globals clause is now partly closed -- the CN52 read
+      side checks reads of written globals from threads on both backends,
+      with `unsafe` as the documented publish-before-spawn escape, and
+      Mutex<T> (private fields, get/set/update) exists in sync.fd as the
+      first guarded-state type. Mutable data meant to be
       shared remains behind mutexes, atomics or controlled shared memory.
       First version: about 2 weeks. Solid: 1-2 months.
       Stdlib audit so far: the concurrency modules proper (async, atomic,
@@ -174,13 +188,17 @@ Two costs come on top of every entry:
 
 ## Later, if users ask for them
 
-- [ ] EV8. Memory reuse in place (M). From Koka, Roc, Lean 4 (Perceus).
+- [~] EV8. Memory reuse in place (M). From Koka, Roc, Lean 4 (Perceus).
       Half of it exists: `vec_own` (stdlib/core.fd) already writes in
       place when a Vec has one owner. Left: hand the last owner over
       instead of sharing then copying, and reuse a freed cell for the next
       allocation of its size. The work is in lower.fd's ownership code,
       where bugs have clustered (BG32, BG82, BG125). Measure the gain
       before starting: it may be small.
+      Dec measurement (emit backend): a Vec moved by value into a fn and
+      back (`v = grow(v)`, push per call) copies its buffer every call �
+      300k pushes on a growing Vec: 82 s; the same loop on fresh Vecs:
+      0.35 s. The gain is large on this shape, not small.
       First version: about a week. Solid: 2-3 weeks.
 
 - [ ] EV9. Struct-of-arrays layout (M-L). From Jai, Odin, Zig's
@@ -285,8 +303,21 @@ model, so it is not proposed. These parts fit on their own:
       (Vec<&i64>) still error, test_borrow_valid_patterns still runs.
       EV12's remaining gaps are the ones this validation does not cover:
       suite legs on the other backends.
+      Nov 29 (legs, build/fid-tcheck.exe): all six ev12 _fail tests reject
+      on check; test_ev12_slices and test_ev12_slice_after_use emit and
+      run byte-identically. Two findings: (a) the expected-output comment
+      line for tail_of(mid).len() says 3 but the correct value is 2 --
+      sub_from gives n = self.n - a, and the Nov-28 build that printed 3
+      had the stale-length bug; the comment is stale spec, not a
+      divergence. (b) `fs[0]` on an `f64[:]` prints the element's raw
+      bits (4612811918334230528) instead of 2.5, on run AND emit -- the
+      generic-reference f64-return bug slice.fd:30 already documents as
+      worked-around (slice_elem); the workaround no longer holds on the
+      current tree, so a real regression sits in mono/lower's generic
+      reference-method f64 return. Left open as a tree bug, not an EV12
+      gap.
 
-- [ ] EV13. Verified byte images (M). `to_bytes` writes a structure in one
+- [x] EV13. Verified byte images (M). `to_bytes` writes a structure in one
       write; `from_bytes` checks every tag, length and link before the
       bytes become a value, so a hostile file returns an error, never a
       bad value. Parsing untrusted input with no parser to get wrong fits
@@ -297,6 +328,13 @@ model, so it is not proposed. These parts fit on their own:
       Nov 28 (evening), first run ever: test_ev13_bytes_image passes on
       `run` ("round trip: 3 nodes, equal") with the tree's `fid emit`
       build. ev13-hostile-check.sh not run yet.
+      Done Nov 29 (the first version). Verified with the fid built from the
+      tree (build/cn-surface/fid-cn2.exe, Nov 29): test_ev13_bytes_image
+      matches its expected output on run, emit, --nat and ccompile, and
+      tests/tooling/ev13-hostile-check.sh passes: 314 one-byte changes give no
+      bad value, 314 cut bodies and 10 hand-made hostile images are all
+      refused. The format is documented in the header of
+      stdlib/bytes_image.fd.
 
 - [ ] EV14. Variable-size enums (M-L). Each value takes the size of its
       own variant instead of `(1 + max payload)` words; Goose reports 4x
@@ -307,7 +345,7 @@ model, so it is not proposed. These parts fit on their own:
       load` leaves a function any number of frames up the stack, checked
       statically, with no `Result` or `?` on each call.
 
-- [ ] EV16. Case functions (S-M). One overload per enum variant; the
+- [x] EV16. Case functions (S-M). One overload per enum variant; the
       compiler checks they cover every variant and dispatches through a
       jump table.
       Nov 28, stopped by request before verification:
@@ -325,6 +363,13 @@ effects of every function, four independent backends, and checks run on
 the final machine code. No language is known to do these; each entry names
 the closest existing tool. Checked against the repo on Nov 24: none is
 done, some are half there.
+      Done Nov 29 (the first version). Verified with the fid built from the
+      tree (build/cn-surface/fid-cn2.exe, Nov 29): test_ev16_case_functions
+      matches its expected output on run, emit, --nat and ccompile, and the
+      five test_ev16_*_fail files are rejected with their messages (a missing
+      variant, a second case, different signatures, a method, a plain
+      definition beside cases). Reference section 2.1 describes case
+      functions.
 
 - [ ] EV17. The compiler writes the OS sandbox (M-L).
       The effects of everything `main` reaches (reference §9.1) become a
@@ -378,7 +423,7 @@ done, some are half there.
 
 ## The pieces exist already
 
-- [ ] EV21. A lockfile for the effects of dependencies (M).
+- [x] EV21. A lockfile for the effects of dependencies (M).
       `ark.lock` records each dependency's effects and capabilities; an
       update in which a package gains `Net`, `IO` or `Spawn` (a JSON
       library that starts opening sockets) fails the build until a person
@@ -391,6 +436,14 @@ done, some are half there.
       and tests/tooling/ev21-ark-effects-check.sh exist. Not run by the
       parent; the compiler changes are not in any built fid (the tree
       type-checks: `check compiler/main.fd` no errors).
+      Done Nov 29 (the first version). Verified with the fid built from the
+      tree (build/cn-surface/fid-cn2.exe, Nov 29): tests/tooling/ev21-ark-
+      effects-check.sh passes 9 of 9 (a pure pact records `effects = []`, a
+      socket call in a comment is not an effect, a pact that starts opening
+      sockets fails install, build and audit naming the pact, Net and the
+      file, `ark approve` records it, and a pact that drops it is narrowed).
+      docs/reference/ark.md has the section "The effects of each pact,
+      locked".
 
 - [ ] EV22. A privacy data map from `@sensitive` (M).
       The compiler already tracks where personal data flows
@@ -408,6 +461,10 @@ done, some are half there.
       Nov 28 (evening), first run ever: test_ev22_declared_destinations
       passes on `run` and all three ev22 _fail tests are rejected, with
       the tree's `fid emit` build.
+      Nov 29 (legs, build/fid-tcheck.exe): test_ev22_declared_destinations
+      emits and runs its expected output; the three _fail tests reject on
+      check. First-version behaviour verified on run and emit; ccompile
+      leg still open.
 
 - [ ] EV23. Verified secret wiping (M).
       Secret functions zero their scratch registers at each return
@@ -438,6 +495,9 @@ done, some are half there.
       verified.
       Nov 28 (evening), first run ever: passes on `run` ("seeds 1..20: 5
       lose an update, 9 lose an audit") with the tree's `fid emit` build.
+      Nov 29 (legs, build/fid-tcheck.exe): emits and prints the identical
+      deterministic output (same seeds, same counts) as run. ccompile leg
+      still open.
 
 Picks: EV17 and EV19 fit the security niche best and are the clearest "no
 other language does this"; EV18 turns four backends from a maintenance
@@ -489,7 +549,7 @@ predictable native code. These parts fit Fides:
       2-3 weeks. Solid (dependency identity and semantic rename): 1-2
       months.
 
-- [ ] EV27. Durable schema versions (M). From Unison's typed durable
+- [x] EV27. Durable schema versions (M). From Unison's typed durable
       storage, narrowed to files and messages.
       Builds on EV13 rather than duplicating it. A struct or enum marked
       `@schema` gets a normalized schema hash; `to_bytes` writes it, and
@@ -509,6 +569,12 @@ predictable native code. These parts fit Fides:
       Not verified.
       Nov 28 (evening), first run ever: passes on `run` with the tree's
       `fid emit` build.
+      Done Nov 29 (the first version, and the explicit migrations of the solid
+      one). Verified with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe, Nov 29): test_ev27_schema matches its expected output on run,
+      emit, --nat and ccompile. Note: there is no `@schema` annotation; a
+      schema is built by `schema_struct` from `comptime field_names(T)` and
+      checked by `schema_accept` (stdlib/bytes_image.fd).
 
 - [ ] EV28. Typed service boundaries (M-L). From Unison's typed service
       calls, without mobile computation.

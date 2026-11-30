@@ -40,10 +40,11 @@ command.
 | `{}`, `d[k] = v` | `HashMap::new()`, `m.insert(k, v)` |
 | `d.get(k, 0)` | `m.get_or(k, 0)` |
 | `k in d` | `m.contains(k)` |
-| `len(s)` | `str_len(s)` (bytes, not characters) |
-| `s.upper()`, `s.split(",")`, `s[1:4]` | `str_to_upper(s)`, `str_split(s, ",")`, `str_slice(s, 1, 4)` |
+| `len(s)` | `s.len()` (bytes, not characters) |
+| `s.upper()`, `s.split(",")`, `s[1:4]` | `s.to_upper()`, `s.split(",")`, `s.slice(1, 4)` |
+| `s.strip()`, `s.find("x")`, `"x" in s`, `s.startswith("a")` | `s.trim()`, `s.find("x")` (-1 if absent), `s.contains("x")`, `s.starts_with("a")` |
 | `", ".join(parts)` | `str_join(parts, ", ")` (`use string;`) |
-| `str(n)`, `int(s)` | `int_to_str(n)`, `str_parse_int(s)` (0 if `s` is not a number) |
+| `str(n)`, `int(s)` | `int_to_str(n)`, `s.parse_int()` (0 if `s` is not a number) |
 | `f"{name} is {age}"` | `f"{name} is {age}"` — same, but no `:4` or `:.2f` specs |
 | `print(a, b)` | `println(a + " " + b)`, or `println(f"{a} {b}")` |
 | `class P:` + `def m(self)` | `struct P { … }` + `impl P { pub fn m(self: P) … }` |

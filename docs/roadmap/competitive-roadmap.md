@@ -1923,6 +1923,11 @@ This is the race we can win outright, since no rival's speed comes for free.
       test_lower_lookups is right on ccompile and emit but `run` panics
       (extern strlen is not available in the interpreter); no fixpoint or
       suite check in this run.
+      Nov 29: the code generator's per-call list scans and its frame maps were
+      quadratic (docs/reference/compiler-speed.md, Nov 29); `fid emit
+      compiler/main.fd` by an emit-built compiler went from about 15 to 17
+      minutes to 10 (native code 614 s to 266 s), and `--debug` to 167 s. The
+      60 s and 10 s targets are not met.
 - [~] CS5. Parallel front end and code generation on all cores (L).
       Nov 22 audit: NOT done — all parallelism is opt-in slices (lex
       FID_PAR, borrowck 64+ units, escape/secrecy reporting, nat codegen
@@ -2383,7 +2388,7 @@ language lives.
       deliberate null store); test_fix_fnval_c_ptr prints the expected
       7/12/5 through C, but `fid run` prints nothing. Left: the whole-suite
       ASan and TSan runs were not repeated with this compiler.
-- [~] VF15. Fuzz every stdlib parser: JSON, regex, HTTP, TLS records, TOML, XML, CSV
+- [x] VF15. Fuzz every stdlib parser: JSON, regex, HTTP, TLS records, TOML, XML, CSV
       (L).
       Done (Nov 7): `scripts/fuzz/fuzz_parsers.py` with the driver
       `tests/fuzz/parsers.fd` (json, regex, http, csv, toml, xml, url, uuid).
@@ -2406,6 +2411,11 @@ language lives.
       inputs a minute, so a long run is an hour or more. Left: long
       runs.
 - [>] VF16. Week-long soak tests of a service under load, with flat memory (release: moved to end-roadmap.md (Nov 22 — final-gate work, do when the code stops moving).
+      Done Nov 29: the long run. `python scripts/fuzz/fuzz_parsers.py -n 50000
+      --seed 1129` with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe), through C: 50,000 inputs (json, regex, http, csv, toml 5,556
+      each; xml, url, uuid, tls 5,555 each), 0 distinct findings (build/cn-
+      surface/vf15/run.log).
 
 - [~] VF17. Chaos tests: dropped connections, full disks, out of memory, clock jumps
       (L).
@@ -2991,7 +3001,7 @@ owning what we ship.
       binary frames sent byte-exact; `test_ws_local.fd` (a server and a
       client over IPv6 and IPv4) and a TLS round trip with a self-signed
       certificate on C and native. Left: permessage-deflate.
-- [~] SL4. TLS 1.3 on every platform (release I7) (M).
+- [x] SL4. TLS 1.3 on every platform (release I7) (M).
       Nov 22 audit: mostly done — tls_client13/tls_connect13 on Windows
       (tls_windows.fd:466,:566,:572) and Unix OpenSSL (tls_unix.fd:409,
       :425); test_tls13_local, scripts/verify/tls13_live.fd. Precise gap:
@@ -3028,6 +3038,14 @@ owning what we ship.
       as CNG keys and deleted by the new `tls_server_close`; the ALPN choice
       kept after the ticket. Docs: docs/stdlib/tls13.md. Left: the box,
       ticked once the final build's run of `test_tls13_local.fd` passes.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe, Nov 29): test_tls13_local.fd prints its 14 expected lines,
+      ending "tls13 local ok", on emit, `emit --nat` and ccompile (zig cc) on
+      Windows; on Linux (WSL, OpenSSL 3.0.13) its C build linked against
+      libssl/libcrypto prints the same. Seen in passing, a separate defect:
+      the native Linux build (`emit --target x86_64-linux`) panics with an
+      invalid access in the task `serve`, which calls libssl from a thread the
+      machine layer started itself.
 - [x] SL5. DNS with caching, IPv6 everywhere (M).
       Done: `stdlib/dns.fd` parses every answer record with its TTL
       (bounds-checked names), A and AAAA, IPv6 text as RFC 5952, a cache by

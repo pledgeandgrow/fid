@@ -501,3 +501,49 @@ impl SyncChannel {
         return sync_channel_is_closed(self.handle);
     }
 }
+
+// ─── Mutex<T>: a value behind its lock ──────────────────────────────────
+//
+// The typed shape of shared mutable state (CN52): the value and the mutex
+// that guards it are one object, the fields are private, and every way to
+// the value goes through the lock. A mutable global of this type is what
+// the race check wants to see where plain data would cross threads.
+// Access copies the value out (get) or replaces it (set); update is the
+// read-modify-write under one hold of the lock, since a get followed by a
+// set is a check-then-act race.
+//
+// Example:
+//   var counter: Mutex<i64> = mutex_new(0);
+//   // in a thread: counter.update(fn(x: i64) -> i64 { x + 1 });
+pub struct Mutex<T> {
+    handle: i64,
+    value: T,
+}
+
+pub fn mutex_new<T>(v: T) -> Mutex<T> {
+    return Mutex { handle: sync_mutex_create(), value: v };
+}
+
+impl<T> Mutex<T> {
+    /// Copy the value out under the lock.
+    pub fn get(self: &Mutex<T>) -> T {
+        sync_mutex_lock(self.handle);
+        val v: T = self.value;
+        sync_mutex_unlock(self.handle);
+        return v;
+    }
+
+    /// Replace the value under the lock.
+    pub fn set(self: &mut Mutex<T>, v: T) -> void {
+        sync_mutex_lock(self.handle);
+        self.value = v;
+        sync_mutex_unlock(self.handle);
+    }
+
+    /// Read, transform and store under one hold of the lock.
+    pub fn update(self: &mut Mutex<T>, f: fn(T) -> T) -> void {
+        sync_mutex_lock(self.handle);
+        self.value = f(self.value);
+        sync_mutex_unlock(self.handle);
+    }
+}

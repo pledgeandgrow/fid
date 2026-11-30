@@ -496,6 +496,8 @@ pub struct Parser {
     // parse_block); past 256 levels "nested too deeply" (nest_hit: reported)
     pub nest_depth: i64,
     pub nest_hit: bool,
+    /// CN63: the labels of the loops being parsed, innermost last
+    pub pd_labels: Vec<str>,
     // LG3: every lifetime name parse_type consumed (`&'a T`), in order; a
     // signature reads the ones each parameter's and the result's type added
     pub lt_seen: Vec<str>,
@@ -547,6 +549,16 @@ pub struct Parser {
     pub pd_slice_used: bool,
     pub pd_slice_names: str,
     pub pd_ref_names: str,
+    // CN67: the file's unit structs and tuple structs (name -> number of
+    // fields + 1), its struct-like variants ("Enum::V" and their field
+    // names in order), and the discriminant constants parse_enum made for
+    // the item loop to add
+    pub pd_unit_structs: i64,
+    pub pd_tuple_structs: i64,
+    pub pd_any_tuple_struct: bool,
+    pub pd_sv_keys: Vec<str>,
+    pub pd_sv_fields: Vec<Vec<str>>,
+    pub pd_disc_consts: Vec<ConstDef>,
 }
 
 /// SP9: a Parser over `tokens` knowing these struct and enum names (sn_set
@@ -555,10 +567,11 @@ pub struct Parser {
 /// theirs here.
 pub fn pd_parser_make(tokens: Vec<Token>, sn: Vec<str>, en: Vec<str>, sn_set: i64, en_set: i64) -> Parser {
     return Parser {
-        tokens: tokens, pos: 0, struct_names: sn, enum_names: en, struct_name_set: sn_set, enum_name_set: en_set, alias_set: HashMap_new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256, nest_depth: 0, nest_hit: false, lt_seen: Vec::new(), p_ct_type_params: Vec::new(), g_sequential_type: false,
+        tokens: tokens, pos: 0, struct_names: sn, enum_names: en, struct_name_set: sn_set, enum_name_set: en_set, alias_set: HashMap_new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256, nest_depth: 0, nest_hit: false, pd_labels: Vec::new(), lt_seen: Vec::new(), p_ct_type_params: Vec::new(), g_sequential_type: false,
         pd_last_impl_self: Vec::new(), pd_impl_selfs: Vec::new(), pd_last_timpl_self: Vec::new(), pd_timpl_selfs: Vec::new(), pd_impl_lts: Vec::new(),
         own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false,
         pd_slice_used: false, pd_slice_names: ",", pd_ref_names: ",",
+        pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(),
     };
 }
 
@@ -1024,6 +1037,9 @@ impl Parser {
         var program: Program = program_new();
         self.pd_impl_selfs = Vec::new();
         self.pd_timpl_selfs = Vec::new();
+        // CN67: unit and tuple structs and struct-like variants may be used
+        // before they are declared
+        self.pd_cn67_prescan();
 
         while !self.is_at_end() {
             // CF1 (reference §1.10): a `;` after an item (`struct P { .. };`,
@@ -1138,6 +1154,15 @@ impl Parser {
                     var me = e;
                     me.is_pub = is_pub;
                     program.enums.push(me);
+                    // CN67: `A = 1`: a constant per variant
+                    var dci: i64 = 0;
+                    while dci < self.pd_disc_consts.len() {
+                        var dc: ConstDef = self.pd_disc_consts.get(dci);
+                        dc.is_pub = is_pub;
+                        program.consts.push(dc);
+                        dci = dci + 1;
+                    }
+                    self.pd_disc_consts = Vec::new();
                     return ParseResultUnit::Ok;
                 }
                 ParseResultEnumDef::Err(e) => {
@@ -1720,6 +1745,47 @@ impl Parser {
             }
         }
 
+        // CN67: a unit struct `struct E;` (no fields; `E` is its value) and a
+        // tuple struct `struct M(i64, pub str);` (fields `_0`, `_1`, ...;
+        // `M(5, "a")` makes one, `m.0` reads a field)
+        if self.check(TokenKind::Semicolon) || self.check(TokenKind::LParen) {
+            var tfields: Vec<Param> = Vec::new();
+            if self.match_tok(TokenKind::LParen) {
+                while !self.check(TokenKind::RParen) && !self.is_at_end() {
+                    var tpub: bool = self.match_tok(TokenKind::Pub);
+                    match self.parse_type() {
+                        ParseResultType::Ok(t) => {
+                            tfields.push(Param_new("_" + int_to_str(tfields.len()), t, tpub));
+                        }
+                        ParseResultType::Err(e) => {
+                            return ParseResultStructDef::Err(e);
+                        }
+                    }
+                    if !self.match_tok(TokenKind::Comma) {
+                        break;
+                    }
+                }
+                match self.expect(TokenKind::RParen, ")") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultStructDef::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                HashMap_insert(self.pd_tuple_structs, name, tfields.len() + 1);
+                self.pd_any_tuple_struct = true;
+            } else {
+                HashMap_insert(self.pd_unit_structs, name, 1);
+            }
+            self.match_tok(TokenKind::Semicolon);
+            self.struct_names.push(name);
+            HashMap_insert(self.struct_name_set, name, 1);
+            var tsd: StructDef = StructDef_new(name, false);
+            tsd.fields = tfields;
+            tsd.type_params = type_params;
+            return ParseResultStructDef::Ok(tsd);
+        }
+
         match self.expect(TokenKind::LBrace, "{") {
             ParseResultUnit::Err(e) => {
                 return ParseResultStructDef::Err(e);
@@ -1880,6 +1946,11 @@ impl Parser {
         }
 
         var variants: Vec<EnumVariant> = Vec::new();
+        // CN67: explicit discriminants (`A = 1`); a variant without one is
+        // the one before it plus 1 (the first 0)
+        var discs: Vec<i64> = Vec::new();
+        var any_disc: bool = false;
+        var next_disc: i64 = 0;
         while !self.check(TokenKind::RBrace) && !self.is_at_end() {
             var vname: str = "";
             match self.expect_ident() {
@@ -1891,6 +1962,82 @@ impl Parser {
                 }
             }
             var data: OptParams = OptParams::None;
+            // CN67: a struct-like variant `V { x: i64, y: i64 }`: a payload
+            // with named fields, as `V(x: i64, y: i64)`, made with
+            // `E::V { x: 1, y: 2 }` and matched with `E::V { x, .. }`
+            if self.match_tok(TokenKind::LBrace) {
+                var sparams: Vec<Param> = Vec::new();
+                var snames: Vec<str> = Vec::new();
+                while !self.check(TokenKind::RBrace) && !self.is_at_end() {
+                    var sfn: str = "";
+                    match self.expect_ident_or_keyword() {
+                        ParseResultStr::Ok(s) => {
+                            sfn = s;
+                        }
+                        ParseResultStr::Err(e) => {
+                            return ParseResultEnumDef::Err(e);
+                        }
+                    }
+                    match self.expect(TokenKind::Colon, ":") {
+                        ParseResultUnit::Err(e) => {
+                            return ParseResultEnumDef::Err(e);
+                        }
+                        ParseResultUnit::Ok => {
+                        }
+                    }
+                    match self.parse_type() {
+                        ParseResultType::Ok(t) => {
+                            sparams.push(Param_new(sfn, t, false));
+                            snames.push(sfn);
+                        }
+                        ParseResultType::Err(e) => {
+                            return ParseResultEnumDef::Err(e);
+                        }
+                    }
+                    if !self.match_tok(TokenKind::Comma) {
+                        break;
+                    }
+                }
+                match self.expect(TokenKind::RBrace, "}") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultEnumDef::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                self.pd_sv_add(name + "::" + vname, snames);
+                data = OptParams::Some(sparams);
+            }
+            if self.check(TokenKind::Eq) {
+                var eq_tok: Token = self.peek_token();
+                self.advance();
+                var dneg: bool = self.match_tok(TokenKind::Minus);
+                var dtok: Token = self.peek_token();
+                var dval: i64 = 0;
+                match dtok.kind {
+                    TokenKind::IntLit(n: i64) => {
+                        dval = n;
+                    }
+                    _ => {
+                        return ParseResultEnumDef::Err("Parse error at " + int_to_str(dtok.line) + ":" + int_to_str(dtok.col) + ": expected an integer after `" + vname + " =` but got '" + token_kind_to_str(dtok.kind) + "'\n    Fix: give the variant an integer discriminant, `" + vname + " = 1`");
+                    }
+                }
+                self.advance();
+                match data {
+                    OptParams::Some(_) => {
+                        return ParseResultEnumDef::Err("Parse error at " + int_to_str(eq_tok.line) + ":" + int_to_str(eq_tok.col) + ": variant '" + vname + "' has a payload and a discriminant; only a variant without a payload has one\n    Fix: remove `= ...`, or the payload");
+                    }
+                    OptParams::None => {
+                    }
+                }
+                if dneg {
+                    dval = 0 - dval;
+                }
+                next_disc = dval;
+                any_disc = true;
+            }
+            discs.push(next_disc);
+            next_disc = next_disc + 1;
             if self.match_tok(TokenKind::LParen) {
                 var params: Vec<Param> = Vec::new();
                 if !self.check(TokenKind::RParen) {
@@ -1978,9 +2125,258 @@ impl Parser {
 
         self.enum_names.push(name);
         HashMap_insert(self.enum_name_set, name, 1);
+        // CN67: the discriminants, as constants `e as i64` reads (lower.fd
+        // Lowerer_cn67_enum_cast); a variant's value without them is its
+        // position
+        if any_disc {
+            var vdi: i64 = 0;
+            while vdi < variants.len() {
+                var pdup: i64 = 0;
+                while pdup < vdi {
+                    if discs.get(pdup) == discs.get(vdi) {
+                        return ParseResultEnumDef::Err("Parse error: variants '" + variants.get(pdup).name + "' and '" + variants.get(vdi).name + "' of enum '" + name + "' have the same discriminant " + int_to_str(discs.get(vdi)) + "\n    Fix: give each variant its own value");
+                    }
+                    pdup = pdup + 1;
+                }
+                self.pd_disc_consts.push(ConstDef_new("__disc_" + name + "_" + variants.get(vdi).name, Type::I64, Expr::IntLit(discs.get(vdi)), false));
+                vdi = vdi + 1;
+            }
+        }
         var __ret_EnumDef: EnumDef = EnumDef_new(name, variants, false);
         __ret_EnumDef.type_params = type_params;
         return ParseResultEnumDef::Ok(__ret_EnumDef);
+    }
+
+    // --- CN67: unit structs, tuple structs, struct-like variants ----------
+
+    /// Record struct-like variant `key` ("Enum::V") with its field names.
+    fn pd_sv_add(self: &mut Parser, key: str, fields: Vec<str>) {
+        if self.pd_sv_index(key) >= 0 {
+            return;
+        }
+        self.pd_sv_keys.push(key);
+        self.pd_sv_fields.push(fields);
+    }
+
+    /// The position of struct-like variant `key` in pd_sv_keys, or -1.
+    fn pd_sv_index(self: &Parser, key: str) -> i64 {
+        var i: i64 = 0;
+        while i < self.pd_sv_keys.len() {
+            if self.pd_sv_keys.get(i) == key {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /// Before the items are parsed: the file's `struct E;`, `struct M(..)`
+    /// and struct-like variants, so a use before the declaration is read
+    /// the same way (from the tokens; parse_struct and parse_enum record
+    /// them again, which changes nothing).
+    fn pd_cn67_prescan(self: &mut Parser) {
+        var i: i64 = 0;
+        val n: i64 = self.tokens.len();
+        while i + 2 < n {
+            var k: TokenKind = self.tokens.get(i).kind;
+            if token_kind_eq(k, TokenKind::Struct) {
+                var sname: str = "";
+                match self.tokens.get(i + 1).kind {
+                    TokenKind::Ident(s: str) => {
+                        sname = s;
+                    }
+                    _ => {
+                    }
+                }
+                if str_len(sname) > 0 {
+                    var j: i64 = i + 2;
+                    if token_kind_eq(self.tokens.get(j).kind, TokenKind::Lt) {
+                        var ad: i64 = 0;
+                        while j < n {
+                            if token_kind_eq(self.tokens.get(j).kind, TokenKind::Lt) {
+                                ad = ad + 1;
+                            } else if token_kind_eq(self.tokens.get(j).kind, TokenKind::Gt) {
+                                ad = ad - 1;
+                                if ad == 0 {
+                                    break;
+                                }
+                            }
+                            j = j + 1;
+                        }
+                        j = j + 1;
+                    }
+                    if j < n && token_kind_eq(self.tokens.get(j).kind, TokenKind::Semicolon) {
+                        HashMap_insert(self.pd_unit_structs, sname, 1);
+                    } else if j < n && token_kind_eq(self.tokens.get(j).kind, TokenKind::LParen) {
+                        // the number of fields: commas at the top level + 1
+                        var cnt: i64 = 0;
+                        var pd: i64 = 0;
+                        var q: i64 = j;
+                        var any: bool = false;
+                        while q < n {
+                            var qk: TokenKind = self.tokens.get(q).kind;
+                            if token_kind_eq(qk, TokenKind::LParen) || token_kind_eq(qk, TokenKind::Lt) || token_kind_eq(qk, TokenKind::LBracket) {
+                                pd = pd + 1;
+                            } else if token_kind_eq(qk, TokenKind::RParen) || token_kind_eq(qk, TokenKind::Gt) || token_kind_eq(qk, TokenKind::RBracket) {
+                                pd = pd - 1;
+                                if pd == 0 {
+                                    break;
+                                }
+                            } else if pd == 1 && token_kind_eq(qk, TokenKind::Comma) {
+                                cnt = cnt + 1;
+                            } else {
+                                any = true;
+                            }
+                            q = q + 1;
+                        }
+                        if any {
+                            cnt = cnt + 1;
+                        }
+                        HashMap_insert(self.pd_tuple_structs, sname, cnt + 1);
+                        self.pd_any_tuple_struct = true;
+                    }
+                }
+            } else if token_kind_eq(k, TokenKind::Enum) {
+                var ename: str = "";
+                match self.tokens.get(i + 1).kind {
+                    TokenKind::Ident(s: str) => {
+                        ename = s;
+                    }
+                    _ => {
+                    }
+                }
+                var j: i64 = i + 2;
+                while j < n && !token_kind_eq(self.tokens.get(j).kind, TokenKind::LBrace) {
+                    j = j + 1;
+                }
+                // the variants: depth 1 of the enum's braces
+                var bd: i64 = 0;
+                var pdp: i64 = 0;
+                while str_len(ename) > 0 && j < n {
+                    var jk: TokenKind = self.tokens.get(j).kind;
+                    if token_kind_eq(jk, TokenKind::LBrace) {
+                        bd = bd + 1;
+                    } else if token_kind_eq(jk, TokenKind::RBrace) {
+                        bd = bd - 1;
+                        if bd == 0 {
+                            break;
+                        }
+                    } else if token_kind_eq(jk, TokenKind::LParen) {
+                        pdp = pdp + 1;
+                    } else if token_kind_eq(jk, TokenKind::RParen) {
+                        pdp = pdp - 1;
+                    }
+                    if bd == 1 && pdp == 0 && j + 1 < n && token_kind_eq(self.tokens.get(j + 1).kind, TokenKind::LBrace) {
+                        var vname: str = "";
+                        match jk {
+                            TokenKind::Ident(s: str) => {
+                                vname = s;
+                            }
+                            _ => {
+                            }
+                        }
+                        if str_len(vname) > 0 {
+                            var fnames: Vec<str> = Vec::new();
+                            var q: i64 = j + 2;
+                            var fd: i64 = 1;
+                            var prev_open: bool = true;
+                            while q < n {
+                                var qk: TokenKind = self.tokens.get(q).kind;
+                                if token_kind_eq(qk, TokenKind::LBrace) || token_kind_eq(qk, TokenKind::LParen) || token_kind_eq(qk, TokenKind::Lt) || token_kind_eq(qk, TokenKind::LBracket) {
+                                    fd = fd + 1;
+                                } else if token_kind_eq(qk, TokenKind::RBrace) || token_kind_eq(qk, TokenKind::RParen) || token_kind_eq(qk, TokenKind::Gt) || token_kind_eq(qk, TokenKind::RBracket) {
+                                    fd = fd - 1;
+                                    if fd == 0 {
+                                        break;
+                                    }
+                                }
+                                if fd == 1 && prev_open && q + 1 < n && token_kind_eq(self.tokens.get(q + 1).kind, TokenKind::Colon) {
+                                    match qk {
+                                        TokenKind::Ident(s: str) => {
+                                            fnames.push(s);
+                                        }
+                                        _ => {
+                                        }
+                                    }
+                                }
+                                prev_open = fd == 1 && token_kind_eq(qk, TokenKind::Comma);
+                                q = q + 1;
+                            }
+                            self.pd_sv_add(ename + "::" + vname, fnames);
+                        }
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    /// The fields of a struct-like variant's literal `{ x: e, y }` (after
+    /// the `{`), as the variant's arguments in declaration order.
+    fn pd_sv_literal(self: &mut Parser, en: str, vn: str, decl: Vec<str>) -> ParseResultExprs {
+        var names: Vec<str> = Vec::new();
+        var vals: Vec<Expr> = Vec::new();
+        while !self.check(TokenKind::RBrace) && !self.is_at_end() {
+            var ftok: Token = self.peek_token();
+            var fname: str = "";
+            match self.expect_ident_or_keyword() {
+                ParseResultStr::Ok(s) => {
+                    fname = s;
+                }
+                ParseResultStr::Err(e) => {
+                    return ParseResultExprs::Err(e);
+                }
+            }
+            if !str_vec_contains(decl, fname) {
+                return ParseResultExprs::Err("Parse error at " + int_to_str(ftok.line) + ":" + int_to_str(ftok.col) + ": variant '" + en + "::" + vn + "' has no field '" + fname + "'\n    Fix: its fields are " + vec_str_join(decl, ", "));
+            }
+            if str_vec_contains(names, fname) {
+                return ParseResultExprs::Err("Parse error at " + int_to_str(ftok.line) + ":" + int_to_str(ftok.col) + ": field '" + fname + "' of '" + en + "::" + vn + "' is given twice\n    Fix: give each field once");
+            }
+            var fv: Expr = Expr::Ident(fname);
+            if self.match_tok(TokenKind::Colon) {
+                match self.parse_expr() {
+                    ParseResultExpr::Ok(e) => {
+                        fv = e;
+                    }
+                    ParseResultExpr::Err(e) => {
+                        return ParseResultExprs::Err(e);
+                    }
+                }
+            }
+            names.push(fname);
+            vals.push(fv);
+            if !self.match_tok(TokenKind::Comma) {
+                break;
+            }
+        }
+        var etok: Token = self.peek_token();
+        match self.expect(TokenKind::RBrace, "}") {
+            ParseResultUnit::Err(e) => {
+                return ParseResultExprs::Err(e);
+            }
+            ParseResultUnit::Ok => {
+            }
+        }
+        var args: Vec<Expr> = Vec::new();
+        var di: i64 = 0;
+        while di < decl.len() {
+            var found: bool = false;
+            var ni: i64 = 0;
+            while ni < names.len() {
+                if names.get(ni) == decl.get(di) {
+                    args.push(vals.get(ni));
+                    found = true;
+                }
+                ni = ni + 1;
+            }
+            if !found {
+                return ParseResultExprs::Err("Parse error at " + int_to_str(etok.line) + ":" + int_to_str(etok.col) + ": field '" + decl.get(di) + "' of '" + en + "::" + vn + "' is not given\n    Fix: give it, `" + decl.get(di) + ": ...`");
+            }
+            di = di + 1;
+        }
+        return ParseResultExprs::Ok(args);
     }
 
     fn parse_const(self: &mut Parser) -> ParseResultConstDef {
@@ -2956,6 +3352,17 @@ impl Parser {
         return ParseResultExternDecl::Ok(__ret_ExternDecl);
     }
 
+    /// CN49: the source text of the tokens from `from` to before `to`.
+    fn pd_tokens_text(self: &Parser, from: i64, to: i64) -> str {
+        var parts: Vec<str> = Vec::new();
+        var i: i64 = from;
+        while i < to && i < self.tokens.len() {
+            parts.push(pd_token_text(self.tokens.get(i).kind));
+            i = i + 1;
+        }
+        return pd_tokens_join(parts);
+    }
+
     fn parse_func(self: &mut Parser) -> ParseResultFunc {
         // TL2: the line of `fn`, for diagnostics about the whole function
         val fn_line: i64 = self.peek_token().line;
@@ -3202,12 +3609,16 @@ impl Parser {
         // F10: Parse given/ensure contracts (Design by Contract)
         var preconditions: Vec<Expr> = Vec::new();
         var postconditions: Vec<Expr> = Vec::new();
+        var ensure_texts: Vec<str> = Vec::new();
+        var given_texts: Vec<str> = Vec::new();
         loop {
             if self.check(TokenKind::Given) {
                 self.advance();
+                val giv_from: i64 = self.pos;
                 match self.parse_expr() {
                     ParseResultExpr::Ok(e) => {
                         preconditions.push(e);
+                        given_texts.push(self.pd_tokens_text(giv_from, self.pos));
                     }
                     ParseResultExpr::Err(e) => {
                         return ParseResultFunc::Err(e);
@@ -3220,9 +3631,11 @@ impl Parser {
             }
             if self.check(TokenKind::Ensure) {
                 self.advance();
+                val ens_from: i64 = self.pos;
                 match self.parse_expr() {
                     ParseResultExpr::Ok(e) => {
                         postconditions.push(e);
+                        ensure_texts.push(self.pd_tokens_text(ens_from, self.pos));
                     }
                     ParseResultExpr::Err(e) => {
                         return ParseResultFunc::Err(e);
@@ -3247,8 +3660,18 @@ impl Parser {
                             return ParseResultFunc::Err(e);
                         }
                     }
-                    if self.check(TokenKind::DoubleColon) {
-                        return ParseResultFunc::Err("Parse error at line " + int_to_str(wline) + ": a `where` bound on an associated type (`" + wname + "::Item: Trait`) is not supported yet\n    Fix: bound the type parameter itself, `where " + wname + ": Trait`");
+                    // CN62: `where T::Item: Show` bounds an associated type
+                    // (checked at each call, through T's impl)
+                    var wassoc: str = "";
+                    if self.match_tok(TokenKind::DoubleColon) {
+                        match self.expect_ident_or_keyword() {
+                            ParseResultStr::Ok(an) => {
+                                wassoc = an;
+                            }
+                            ParseResultStr::Err(e) => {
+                                return ParseResultFunc::Err(e);
+                            }
+                        }
                     }
                     if !str_vec_has(type_params, wname) {
                         return ParseResultFunc::Err("Parse error at line " + int_to_str(wline) + ": `where " + wname + ": ...` names no type parameter of '" + name + "'\n    Fix: declare it, `fn " + name + "<" + wname + ">(...)`, or bound one of its type parameters");
@@ -3263,7 +3686,11 @@ impl Parser {
                     loop {
                         match self.expect_ident_or_keyword() {
                             ParseResultStr::Ok(wb) => {
-                                type_param_bounds.push(StrPair_new(wname, wb));
+                                if str_len(wassoc) > 0 {
+                                    type_param_bounds.push(StrPair_new(wname + "::" + wassoc, wb));
+                                } else {
+                                    type_param_bounds.push(StrPair_new(wname, wb));
+                                }
                             }
                             ParseResultStr::Err(e) => {
                                 return ParseResultFunc::Err(e);
@@ -3313,10 +3740,20 @@ impl Parser {
         // CN49: each `ensure e` is checked at every return (and at the end
         // of a function that returns nothing); `result` names the value
         // returned (pd_ensure_body)
-        if postconditions.len() > 0 {
-            body = pd_ensure_body(body, postconditions, name, fn_line);
+        // CN50: each `given` is checked at run time when the function is
+        // entered (a call whose arguments are constants is checked at
+        // compile time too, TypeChecker_verify_contracts); FID_ENSURE_OFF=1
+        // turns both run-time checks off
+        if preconditions.len() > 0 && !pd_ensure_off() {
+            var gchecks: Vec<Stmt> = pd_contract_checks(preconditions, given_texts, "given", name, fn_line);
+            pd_stmts_append(&mut gchecks, body);
+            body = gchecks;
+        }
+        // FID_ENSURE_OFF=1: no run-time check of `ensure` (kill-switches.md)
+        if postconditions.len() > 0 && !pd_ensure_off() {
+            body = pd_ensure_body(body, postconditions, ensure_texts, name, fn_line);
             if pd_type_is_void(ret_ty) {
-                pd_stmts_append(&mut body, pd_ensure_checks(postconditions, name, fn_line));
+                pd_stmts_append(&mut body, pd_ensure_checks(postconditions, ensure_texts, name, fn_line));
             }
         }
         var mfunc: Func = Func_new(name, ret_ty);
@@ -3402,6 +3839,31 @@ impl Parser {
             var is_variadic: bool = false;
             if self.match_tok(TokenKind::DotDotDot) {
                 is_variadic = true;
+            }
+            // CN67: `&self` and `&mut self` are `self: &Self` and
+            // `self: &mut Self` (Self is the impl's type)
+            if self.check(TokenKind::Ampersand) && self.pos + 1 < self.tokens.len() {
+                var sref_mut: bool = false;
+                var sk: i64 = self.pos + 1;
+                if token_kind_eq(self.tokens.get(sk).kind, TokenKind::Mut) && sk + 1 < self.tokens.len() {
+                    sref_mut = true;
+                    sk = sk + 1;
+                }
+                if pd_token_is_self(self.tokens.get(sk).kind) {
+                    while self.pos <= sk {
+                        self.advance();
+                    }
+                    var sparam: Param = Param_new("self", Type::Ref(Box::new(Type::Named("Self")), sref_mut), false);
+                    sparam.annotations = param_annotations;
+                    params.push(sparam);
+                    if !self.match_tok(TokenKind::Comma) {
+                        break;
+                    }
+                    if self.check(TokenKind::RParen) {
+                        break;
+                    }
+                    continue;
+                }
             }
             var name: str = "";
             match self.expect_ident_or_keyword() {
@@ -4773,9 +5235,32 @@ impl Parser {
         if token_kind_eq(k, TokenKind::Loop) {
             return self.parse_loop();
         }
+        // CN63: `'outer: loop { .. }` (also `while`, `for`)
+        match k {
+            TokenKind::Lifetime(lbl: str) => {
+                if self.pos + 1 < self.tokens.len() && token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::Colon) {
+                    return self.pd_labeled_loop(lbl);
+                }
+            }
+            _ => {
+            }
+        }
         if token_kind_eq(k, TokenKind::Break) {
             var line: i64 = self.peek_token().line;
             self.advance();
+            // CN63: `break 'outer`
+            match self.peek() {
+                TokenKind::Lifetime(blbl: str) => {
+                    self.advance();
+                    self.match_tok(TokenKind::Semicolon);
+                    if !str_vec_has(self.pd_labels, blbl) {
+                        return ParseResultStmt::Err("Parse error at line " + int_to_str(line) + ": `break " + blbl + "` is inside no loop labeled " + blbl + "\n    Fix: label the loop, `" + blbl + ": loop { .. }`, or break the innermost loop with `break`");
+                    }
+                    return ParseResultStmt::Ok(Stmt::Break(OptBoxExpr::Some(Box::new(Expr::Ident(pd_label_marker("brk", blbl)))), line));
+                }
+                _ => {
+                }
+            }
             if self.check(TokenKind::Semicolon) || self.check(TokenKind::RBrace) {
                 self.match_tok(TokenKind::Semicolon);
                 return ParseResultStmt::Ok(Stmt::Break(OptBoxExpr::None, line));
@@ -4795,6 +5280,19 @@ impl Parser {
         if token_kind_eq(k, TokenKind::Continue) {
             var line: i64 = self.peek_token().line;
             self.advance();
+            // CN63: `continue 'outer`
+            match self.peek() {
+                TokenKind::Lifetime(clbl: str) => {
+                    self.advance();
+                    self.match_tok(TokenKind::Semicolon);
+                    if !str_vec_has(self.pd_labels, clbl) {
+                        return ParseResultStmt::Err("Parse error at line " + int_to_str(line) + ": `continue " + clbl + "` is inside no loop labeled " + clbl + "\n    Fix: label the loop, `" + clbl + ": loop { .. }`, or continue the innermost loop with `continue`");
+                    }
+                    return ParseResultStmt::Ok(Stmt::Break(OptBoxExpr::Some(Box::new(Expr::Ident(pd_label_marker("cnt", clbl)))), line));
+                }
+                _ => {
+                }
+            }
             self.match_tok(TokenKind::Semicolon);
             return ParseResultStmt::Ok(Stmt::Continue(line));
         }
@@ -5332,6 +5830,19 @@ impl Parser {
                 return ParseResultStmt::Err(e);
             }
         }
+        // CN64: `for i, x in e`: `i` counts the iterations from 0 (an i64)
+        var index_var: str = "";
+        if self.match_tok(TokenKind::Comma) {
+            index_var = loop_var;
+            match self.expect_ident() {
+                ParseResultStr::Ok(s2) => {
+                    loop_var = s2;
+                }
+                ParseResultStr::Err(e) => {
+                    return ParseResultStmt::Err(e);
+                }
+            }
+        }
         match self.expect(TokenKind::In, "in") {
             ParseResultUnit::Err(e) => {
                 return ParseResultStmt::Err(e);
@@ -5371,37 +5882,120 @@ impl Parser {
             ParseResultUnit::Ok => {
             }
         }
-        // EV12: `for x in s` over a slice: `{ var __fi = 0; while __fi <
-        // s.len() { val x = s.get(__fi); __fi += 1; body } }`
+        // CN64: `for i, x in e { body }` is `{ var __fn = 0; for x in e {
+        // val i: i64 = __fn; __fn += 1; body } }`: the loop itself is the
+        // plain one (so are its borrow rules), and `continue` still counts
+        if str_len(index_var) > 0 {
+            val cn: str = "__fn" + int_to_str(line) + "_" + index_var;
+            var ibody: Vec<Stmt> = Vec::new();
+            ibody.push(Stmt::Let(index_var, OptType::Some(Type::I64), Expr::Ident(cn), false, false, Vec::new(), line));
+            ibody.push(Stmt::Assign(cn, AssignOp::AddAssign, Expr::IntLit(1), line));
+            pd_stmts_append(&mut ibody, body);
+            body = ibody;
+            var outer: Vec<Stmt> = Vec::new();
+            outer.push(Stmt::Let(cn, OptType::Some(Type::I64), Expr::IntLit(0), true, false, Vec::new(), line));
+            if self.pd_is_slice_expr(iterator) {
+                match self.pd_slice_for(loop_var, iterator, body, line) {
+                    ParseResultStmt::Ok(fs) => {
+                        outer.push(fs);
+                    }
+                    ParseResultStmt::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                }
+            } else {
+                outer.push(Stmt::For(loop_var, iterator, body, line));
+            }
+            return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), outer, OptStmts::None, line));
+        }
         if self.pd_is_slice_expr(iterator) {
-            var fstmts: Vec<Stmt> = Vec::new();
-            var sv: str = "";
-            match iterator {
-                Expr::Ident(sn) => {
-                    sv = sn;
-                }
-                _ => {
-                    sv = "__fs" + int_to_str(line) + "_" + loop_var;
-                    fstmts.push(Stmt::Let(sv, OptType::None, iterator, false, false, Vec::new(), line));
-                }
-            }
-            var iv: str = "__fi" + int_to_str(line) + "_" + loop_var;
-            fstmts.push(Stmt::Let(iv, OptType::None, Expr::IntLit(0), true, false, Vec::new(), line));
-            var gargs: Vec<Expr> = Vec::new();
-            gargs.push(Expr::Ident(iv));
-            var wbody: Vec<Stmt> = Vec::new();
-            wbody.push(Stmt::Let(loop_var, OptType::None, Expr::MethodCall(Box::new(Expr::Ident(sv)), "get", gargs), false, false, Vec::new(), line));
-            wbody.push(Stmt::Assign(iv, AssignOp::AddAssign, Expr::IntLit(1), line));
-            var bi: i64 = 0;
-            while bi < body.len() {
-                wbody.push(body.get(bi));
-                bi = bi + 1;
-            }
-            var cond: Expr = Expr::Binary(BinOp::Lt, Box::new(Expr::Ident(iv)), Box::new(Expr::MethodCall(Box::new(Expr::Ident(sv)), "len", Vec::new())));
-            fstmts.push(Stmt::While(cond, wbody, line));
-            return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), fstmts, OptStmts::None, line));
+            return self.pd_slice_for(loop_var, iterator, body, line);
         }
         return ParseResultStmt::Ok(Stmt::For(loop_var, iterator, body, line));
+    }
+
+    // EV12: `for x in s` over a slice: `{ var __fi = 0; while __fi <
+    // s.len() { val x = s.get(__fi); __fi += 1; body } }`
+    fn pd_slice_for(self: &mut Parser, loop_var: str, iterator: Expr, body: Vec<Stmt>, line: i64) -> ParseResultStmt {
+        var fstmts: Vec<Stmt> = Vec::new();
+        var sv: str = "";
+        match iterator {
+            Expr::Ident(sn) => {
+                sv = sn;
+            }
+            _ => {
+                sv = "__fs" + int_to_str(line) + "_" + loop_var;
+                fstmts.push(Stmt::Let(sv, OptType::None, iterator, false, false, Vec::new(), line));
+            }
+        }
+        var iv: str = "__fi" + int_to_str(line) + "_" + loop_var;
+        fstmts.push(Stmt::Let(iv, OptType::None, Expr::IntLit(0), true, false, Vec::new(), line));
+        var gargs: Vec<Expr> = Vec::new();
+        gargs.push(Expr::Ident(iv));
+        var wbody: Vec<Stmt> = Vec::new();
+        wbody.push(Stmt::Let(loop_var, OptType::None, Expr::MethodCall(Box::new(Expr::Ident(sv)), "get", gargs), false, false, Vec::new(), line));
+        wbody.push(Stmt::Assign(iv, AssignOp::AddAssign, Expr::IntLit(1), line));
+        var bi: i64 = 0;
+        while bi < body.len() {
+            wbody.push(body.get(bi));
+            bi = bi + 1;
+        }
+        var cond: Expr = Expr::Binary(BinOp::Lt, Box::new(Expr::Ident(iv)), Box::new(Expr::MethodCall(Box::new(Expr::Ident(sv)), "len", Vec::new())));
+        fstmts.push(Stmt::While(cond, wbody, line));
+        return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), fstmts, OptStmts::None, line));
+    }
+
+    /// CN63: `'L: <loop>`: the loop, with `break 'L` and `continue 'L` in
+    /// loops inside it made plain ones through a flag: `var __lbl_L = 0;`
+    /// before it, `__lbl_L = 1; break;` (2 for continue) where they are,
+    /// and after each inner loop that holds one `if __lbl_L != 0 { break; }`
+    /// (in L itself: break for 1, `__lbl_L = 0; continue;` for 2).
+    fn pd_labeled_loop(self: &mut Parser, lbl: str) -> ParseResultStmt {
+        val line: i64 = self.peek_token().line;
+        self.advance();
+        self.advance();
+        if !(self.check(TokenKind::Loop) || self.check(TokenKind::While) || self.check(TokenKind::For)) {
+            return ParseResultStmt::Err("Parse error at line " + int_to_str(line) + ": the label " + lbl + " is not on a loop\n    Fix: put it before `loop`, `while` or `for`: `" + lbl + ": loop { .. }`");
+        }
+        self.pd_labels.push(lbl);
+        var inner: Stmt = Stmt::Continue(line);
+        if self.check(TokenKind::Loop) {
+            match self.parse_loop() {
+                ParseResultStmt::Ok(s) => {
+                    inner = s;
+                }
+                ParseResultStmt::Err(e) => {
+                    self.pd_labels.pop();
+                    return ParseResultStmt::Err(e);
+                }
+            }
+        } else if self.check(TokenKind::While) {
+            match self.parse_stmt() {
+                ParseResultStmt::Ok(s) => {
+                    inner = s;
+                }
+                ParseResultStmt::Err(e) => {
+                    self.pd_labels.pop();
+                    return ParseResultStmt::Err(e);
+                }
+            }
+        } else {
+            match self.parse_for() {
+                ParseResultStmt::Ok(s) => {
+                    inner = s;
+                }
+                ParseResultStmt::Err(e) => {
+                    self.pd_labels.pop();
+                    return ParseResultStmt::Err(e);
+                }
+            }
+        }
+        self.pd_labels.pop();
+        val flag: str = "__lbl_" + str_slice(lbl, 1, str_len(lbl)) + "_" + int_to_str(line);
+        var out: Vec<Stmt> = Vec::new();
+        out.push(Stmt::Let(flag, OptType::Some(Type::I64), Expr::IntLit(0), true, false, Vec::new(), line));
+        out.push(pd_label_loop(inner, lbl, flag, line));
+        return ParseResultStmt::Ok(Stmt::If(Expr::BoolLit(true), out, OptStmts::None, line));
     }
 
     fn parse_loop(self: &mut Parser) -> ParseResultStmt {
@@ -5915,6 +6509,44 @@ impl Parser {
             }
         }
         var expr: Expr = Expr::IntLit(0);
+        // CN63: `val x: T = loop { .. break v; .. }`: the value of the loop
+        // is what its `break v` gives: `{ var __lv: T; loop { .. { __lv = v;
+        // break; } .. }; __lv }`
+        if self.check(TokenKind::Loop) {
+            var lv_ty: Type = Type::Void;
+            var has_ty: bool = false;
+            match ty {
+                OptType::Some(t0) => {
+                    lv_ty = t0;
+                    has_ty = true;
+                }
+                OptType::None => {
+                }
+            }
+            if !has_ty {
+                return ParseResultStmt::Err("Parse error at line " + int_to_str(line) + ": a `loop` that gives a value needs the variable's type\n    Fix: write it, `val " + name + ": i64 = loop { .. break v; };`");
+            }
+            var lstmt: Stmt = Stmt::Continue(line);
+            match self.parse_loop() {
+                ParseResultStmt::Ok(s) => {
+                    lstmt = s;
+                }
+                ParseResultStmt::Err(e) => {
+                    return ParseResultStmt::Err(e);
+                }
+            }
+            if pd_loop_has_plain_break(lstmt) {
+                return ParseResultStmt::Err("Parse error at line " + int_to_str(line) + ": a `loop` that gives the value of '" + name + "' has a `break` with no value
+    Fix: give every `break` of this loop a value, `break v;`");
+            }
+            val lv: str = "__lv_" + name + "_" + int_to_str(line);
+            var bstmts: Vec<Stmt> = Vec::new();
+            bstmts.push(Stmt::LetUninit(lv, lv_ty, Vec::new(), line));
+            bstmts.push(pd_loop_value(lstmt, lv, line));
+            bstmts.push(Stmt::Expr(Expr::Ident(lv), line));
+            self.match_tok(TokenKind::Semicolon);
+            return ParseResultStmt::Ok(Stmt::Let(name, ty, Expr::Block(bstmts), is_mut, false, Vec::new(), line));
+        }
         match self.parse_expr() {
             ParseResultExpr::Ok(e) => {
                 expr = e;
@@ -6963,6 +7595,14 @@ impl Parser {
     fn parse_pattern(self: &mut Parser, nests: &mut Vec<PatNest>, ctr: &mut i64) -> ParseResultPattern {
         var tok: Token = self.peek_token();
         var k: TokenKind = tok.kind;
+        // CN58: `-1 =>`, `-5..=-1 =>`: a negative integer pattern
+        var pat_neg: bool = false;
+        if token_kind_eq(k, TokenKind::Minus) && self.pos + 1 < self.tokens.len() && token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::IntLit(0)) {
+            self.advance();
+            pat_neg = true;
+            tok = self.peek_token();
+            k = tok.kind;
+        }
 
         // EV3: a tuple pattern `(p, q, ...)`; `(p)` is `p`, `()` matches the
         // empty tuple. The elements are parsed as constructor arguments
@@ -7030,14 +7670,26 @@ impl Parser {
                 _ => {
                 }
             }
+            if pat_neg {
+                n = 0 - n;
+            }
             self.advance();
             // Range pattern: 1..=3 or 1..5
             if self.check(TokenKind::DotDotEq) {
                 self.advance();
+                var end_neg: bool = false;
+                if self.check(TokenKind::Minus) {
+                    self.advance();
+                    end_neg = true;
+                }
                 var end_tok: Token = self.peek_token();
                 match end_tok.kind {
-                    TokenKind::IntLit(m: i64) => {
+                    TokenKind::IntLit(m0: i64) => {
                         self.advance();
+                        var m: i64 = m0;
+                        if end_neg {
+                            m = 0 - m0;
+                        }
                         return ParseResultPattern::Ok(Pattern::Range(Box::new(Pattern::IntLit(n)), Box::new(Pattern::IntLit(m + 1))));
                     }
                     _ => {
@@ -7047,10 +7699,19 @@ impl Parser {
             }
             if self.check(TokenKind::DotDot) {
                 self.advance();
+                var end_neg: bool = false;
+                if self.check(TokenKind::Minus) {
+                    self.advance();
+                    end_neg = true;
+                }
                 var end_tok: Token = self.peek_token();
                 match end_tok.kind {
-                    TokenKind::IntLit(m: i64) => {
+                    TokenKind::IntLit(m0: i64) => {
                         self.advance();
+                        var m: i64 = m0;
+                        if end_neg {
+                            m = 0 - m0;
+                        }
                         return ParseResultPattern::Ok(Pattern::Range(Box::new(Pattern::IntLit(n)), Box::new(Pattern::IntLit(m))));
                     }
                     _ => {
@@ -7108,6 +7769,68 @@ impl Parser {
                     }
                 }
                 var bindings: Vec<Binding> = Vec::new();
+                // CN67: `E::V { x, y: p, .. }` of a struct-like variant: its
+                // payload by position, `_` for each field not named
+                val psvi: i64 = self.pd_sv_index(name + "::" + variant);
+                if psvi >= 0 && self.match_tok(TokenKind::LBrace) {
+                    var pdecl: Vec<str> = self.pd_sv_fields.get(psvi);
+                    var pnames: Vec<str> = Vec::new();
+                    var pbinds: Vec<Binding> = Vec::new();
+                    while !self.check(TokenKind::RBrace) && !self.is_at_end() {
+                        if self.match_tok(TokenKind::DotDot) {
+                            break;
+                        }
+                        var pftok: Token = self.peek_token();
+                        var pfn: str = "";
+                        match self.expect_ident_or_keyword() {
+                            ParseResultStr::Ok(s) => {
+                                pfn = s;
+                            }
+                            ParseResultStr::Err(e) => {
+                                return ParseResultPattern::Err(e);
+                            }
+                        }
+                        if !str_vec_contains(pdecl, pfn) {
+                            return ParseResultPattern::Err("Parse error at " + int_to_str(pftok.line) + ":" + int_to_str(pftok.col) + ": variant '" + name + "::" + variant + "' has no field '" + pfn + "'\n    Fix: its fields are " + vec_str_join(pdecl, ", "));
+                        }
+                        if self.match_tok(TokenKind::Colon) {
+                            match self.parse_pat_arg(&mut pbinds, nests, ctr) {
+                                ParseResultUnit::Err(e) => {
+                                    return ParseResultPattern::Err(e);
+                                }
+                                ParseResultUnit::Ok => {
+                                }
+                            }
+                        } else {
+                            pbinds.push(Binding_new(pfn, ""));
+                        }
+                        pnames.push(pfn);
+                        if !self.match_tok(TokenKind::Comma) {
+                            break;
+                        }
+                    }
+                    match self.expect(TokenKind::RBrace, "}") {
+                        ParseResultUnit::Err(e) => {
+                            return ParseResultPattern::Err(e);
+                        }
+                        ParseResultUnit::Ok => {
+                        }
+                    }
+                    var pdi: i64 = 0;
+                    while pdi < pdecl.len() {
+                        var pb: Binding = Binding_new("_", "");
+                        var pni: i64 = 0;
+                        while pni < pnames.len() {
+                            if pnames.get(pni) == pdecl.get(pdi) {
+                                pb = pbinds.get(pni);
+                            }
+                            pni = pni + 1;
+                        }
+                        bindings.push(pb);
+                        pdi = pdi + 1;
+                    }
+                    return ParseResultPattern::Ok(Pattern::EnumVariant(name, variant, bindings));
+                }
                 if self.match_tok(TokenKind::LParen) {
                     loop {
                         match self.parse_pat_arg(&mut bindings, nests, ctr) {
@@ -7152,6 +7875,17 @@ impl Parser {
                     }
                     ParseResultUnit::Ok => {
                     }
+                }
+                // CN67: `M(a, b)` of a tuple struct is the struct pattern
+                // `M { _0: a, _1: b }`
+                if HashMap_get(self.pd_tuple_structs, name) != 0 {
+                    var tsn: str = name;
+                    var tsi: i64 = 0;
+                    while tsi < bindings.len() {
+                        tsn = tsn + "|_" + int_to_str(tsi);
+                        tsi = tsi + 1;
+                    }
+                    return ParseResultPattern::Ok(Pattern::EnumVariant("__st", tsn, bindings));
                 }
                 return ParseResultPattern::Ok(Pattern::EnumVariant("", name, bindings));
             }
@@ -7727,6 +8461,11 @@ impl Parser {
     /// read. `start` is the operand's first token; the operand ends before
     /// the current one. "" when the operand is fine.
     fn pd_bit_operand_err(self: &Parser, start: i64, operand: Expr, op_text: str) -> str {
+        return self.pd_bit_operand_err_to(start, self.pos, operand, op_text);
+    }
+
+    /// pd_bit_operand_err for the operand written in tokens [start, end).
+    fn pd_bit_operand_err_to(self: &Parser, start: i64, end: i64, operand: Expr, op_text: str) -> str {
         var inner: str = "";
         match operand {
             Expr::Binary(bop, _, _) => {
@@ -7738,7 +8477,7 @@ impl Parser {
         if str_len(inner) == 0 {
             return "";
         }
-        if self.pd_parenthesized(start) {
+        if self.pd_parenthesized_to(start, end) {
             return "";
         }
         var line: i64 = 0;
@@ -7751,7 +8490,12 @@ impl Parser {
     /// Whether the tokens from `start` to the one before the current are one
     /// parenthesized group, `( ... )`.
     fn pd_parenthesized(self: &Parser, start: i64) -> bool {
-        val last: i64 = self.pos - 1;
+        return self.pd_parenthesized_to(start, self.pos);
+    }
+
+    /// Whether tokens [start, end) are one parenthesized group.
+    fn pd_parenthesized_to(self: &Parser, start: i64, end: i64) -> bool {
+        val last: i64 = end - 1;
         if start < 0 || last <= start || last >= self.tokens.len() {
             return false;
         }
@@ -7775,414 +8519,169 @@ impl Parser {
         return depth == 0;
     }
 
+    // The binary operators, lowest level first (reference 4.1): 1 `||`,
+    // 2 `|`, 3 `^`, 4 `&`, 5 `<<` `>>`, 6 `&&`, 7 `==` `!=`, 8 `<` `>` `<=`
+    // `>=` `is`, 9 `+` `-`, 10 `*` `/` `%`; each level associates to the
+    // left. One precedence-climbing loop parses them (pd_binary): an operand
+    // went down ten functions, one per level, each handing the expression
+    // back by value (about a fifth of a `--debug` build of the compiler).
+    // It builds the trees the ten functions did.
     fn parse_or(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        match self.parse_bit_or() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        while self.match_tok(TokenKind::Or) {
-            var right: Expr = Expr::IntLit(0);
-            match self.parse_bit_or() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            left = Expr::Binary(BinOp::Or, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
+        return self.pd_binary(1);
     }
 
-    fn parse_bit_or(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
+    /// The level of the binary operator `k` (0: not one), and its BinOp.
+    fn pd_binop_level(self: &Parser, k: TokenKind) -> i64 {
+        match k {
+            TokenKind::Or => { return 1; }
+            TokenKind::Pipe => { return 2; }
+            TokenKind::Caret => { return 3; }
+            TokenKind::Ampersand => { return 4; }
+            TokenKind::Shl => { return 5; }
+            TokenKind::Shr => { return 5; }
+            TokenKind::And => { return 6; }
+            TokenKind::EqEq => { return 7; }
+            TokenKind::BangEq => { return 7; }
+            TokenKind::Lt => { return 8; }
+            TokenKind::Gt => { return 8; }
+            TokenKind::LtEq => { return 8; }
+            TokenKind::GtEq => { return 8; }
+            TokenKind::Is => { return 8; }
+            TokenKind::Plus => { return 9; }
+            TokenKind::Minus => { return 9; }
+            TokenKind::Star => { return 10; }
+            TokenKind::Slash => { return 10; }
+            TokenKind::Percent => { return 10; }
+            _ => {
+            }
+        }
+        return 0;
+    }
+
+    fn pd_binop_of(self: &Parser, k: TokenKind) -> BinOp {
+        match k {
+            TokenKind::Or => { return BinOp::Or; }
+            TokenKind::Pipe => { return BinOp::BitOr; }
+            TokenKind::Caret => { return BinOp::BitXor; }
+            TokenKind::Ampersand => { return BinOp::BitAnd; }
+            TokenKind::Shl => { return BinOp::Shl; }
+            TokenKind::Shr => { return BinOp::Shr; }
+            TokenKind::And => { return BinOp::And; }
+            TokenKind::EqEq => { return BinOp::Eq; }
+            TokenKind::BangEq => { return BinOp::Neq; }
+            TokenKind::Lt => { return BinOp::Lt; }
+            TokenKind::Gt => { return BinOp::Gt; }
+            TokenKind::LtEq => { return BinOp::LtEq; }
+            TokenKind::GtEq => { return BinOp::GtEq; }
+            TokenKind::Plus => { return BinOp::Add; }
+            TokenKind::Minus => { return BinOp::Sub; }
+            TokenKind::Star => { return BinOp::Mul; }
+            TokenKind::Slash => { return BinOp::Div; }
+            _ => {
+            }
+        }
+        return BinOp::Mod;
+    }
+
+    /// The text of a bitwise operator, for pd_bit_operand_err.
+    fn pd_bitop_text(self: &Parser, k: TokenKind) -> str {
+        match k {
+            TokenKind::Pipe => { return "|"; }
+            TokenKind::Caret => { return "^"; }
+            TokenKind::Ampersand => { return "&"; }
+            TokenKind::Shl => { return "<<"; }
+            TokenKind::Shr => { return ">>"; }
+            _ => {
+            }
+        }
+        return "";
+    }
+
+    /// The type name after `is` (`x is i64`, `v is Point`).
+    fn pd_is_type_name(self: &mut Parser) -> ParseResultStr {
+        var peek_k: TokenKind = self.peek();
+        var type_name: str = "";
+        match peek_k {
+            TokenKind::Ident(name: str) => {
+                self.advance();
+                type_name = name;
+            }
+            TokenKind::I8 => {
+                self.advance();
+                type_name = "i8";
+            }
+            TokenKind::I16 => {
+                self.advance();
+                type_name = "i16";
+            }
+            TokenKind::I32 => {
+                self.advance();
+                type_name = "i32";
+            }
+            TokenKind::I64 => {
+                self.advance();
+                type_name = "i64";
+            }
+            TokenKind::I128 => {
+                self.advance();
+                type_name = "i128";
+            }
+            TokenKind::U8 => {
+                self.advance();
+                type_name = "u8";
+            }
+            TokenKind::U16 => {
+                self.advance();
+                type_name = "u16";
+            }
+            TokenKind::U32 => {
+                self.advance();
+                type_name = "u32";
+            }
+            TokenKind::U64 => {
+                self.advance();
+                type_name = "u64";
+            }
+            TokenKind::U128 => {
+                self.advance();
+                type_name = "u128";
+            }
+            TokenKind::F32 => {
+                self.advance();
+                type_name = "f32";
+            }
+            TokenKind::F64 => {
+                self.advance();
+                type_name = "f64";
+            }
+            TokenKind::Bool => {
+                self.advance();
+                type_name = "bool";
+            }
+            TokenKind::Str => {
+                self.advance();
+                type_name = "str";
+            }
+            TokenKind::Void => {
+                self.advance();
+                type_name = "void";
+            }
+            _ => {
+            }
+        }
+        if str_len(type_name) == 0 {
+            return ParseResultStr::Err("expected type name after 'is'");
+        }
+        return ParseResultStr::Ok(type_name);
+    }
+
+    /// An expression of binary operators of level `min_level` and above.
+    /// The rules the level functions had: `is` is taken only right after
+    /// the first operand of a comparison, and nothing of that level after
+    /// it; an operand of `|`, `^`, `&`, `<<` or `>>` that is a comparison or
+    /// `&&` must be in parentheses (CN57, pd_bit_operand_err).
+    fn pd_binary(self: &mut Parser, min_level: i64) -> ParseResultExpr {
         val lstart: i64 = self.pos;
-        match self.parse_bit_xor() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        var first: bool = true;
-        while self.match_tok(TokenKind::Pipe) {
-            if first {
-                val lerr: str = self.pd_bit_operand_err(lstart, left, "|");
-                if str_len(lerr) > 0 {
-                    return ParseResultExpr::Err(lerr);
-                }
-                first = false;
-            }
-            var right: Expr = Expr::IntLit(0);
-            val rstart: i64 = self.pos;
-            match self.parse_bit_xor() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            val rerr: str = self.pd_bit_operand_err(rstart, right, "|");
-            if str_len(rerr) > 0 {
-                return ParseResultExpr::Err(rerr);
-            }
-            left = Expr::Binary(BinOp::BitOr, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_bit_xor(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        val lstart: i64 = self.pos;
-        match self.parse_bit_and() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        var first: bool = true;
-        while self.match_tok(TokenKind::Caret) {
-            if first {
-                val lerr: str = self.pd_bit_operand_err(lstart, left, "^");
-                if str_len(lerr) > 0 {
-                    return ParseResultExpr::Err(lerr);
-                }
-                first = false;
-            }
-            var right: Expr = Expr::IntLit(0);
-            val rstart: i64 = self.pos;
-            match self.parse_bit_and() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            val rerr: str = self.pd_bit_operand_err(rstart, right, "^");
-            if str_len(rerr) > 0 {
-                return ParseResultExpr::Err(rerr);
-            }
-            left = Expr::Binary(BinOp::BitXor, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_bit_and(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        val lstart: i64 = self.pos;
-        match self.parse_shift() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        var first: bool = true;
-        while self.match_tok(TokenKind::Ampersand) {
-            if first {
-                val lerr: str = self.pd_bit_operand_err(lstart, left, "&");
-                if str_len(lerr) > 0 {
-                    return ParseResultExpr::Err(lerr);
-                }
-                first = false;
-            }
-            var right: Expr = Expr::IntLit(0);
-            val rstart: i64 = self.pos;
-            match self.parse_shift() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            val rerr: str = self.pd_bit_operand_err(rstart, right, "&");
-            if str_len(rerr) > 0 {
-                return ParseResultExpr::Err(rerr);
-            }
-            left = Expr::Binary(BinOp::BitAnd, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_shift(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        val lstart: i64 = self.pos;
-        var first: bool = true;
-        match self.parse_and() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        loop {
-            var op: BinOp = BinOp::Shl;
-            var k: TokenKind = self.peek();
-            if token_kind_eq(k, TokenKind::Shl) {
-                op = BinOp::Shl;
-            } else if token_kind_eq(k, TokenKind::Shr) {
-                op = BinOp::Shr;
-            } else {
-                break;
-            }
-            var stext: str = "<<";
-            if token_kind_eq(k, TokenKind::Shr) {
-                stext = ">>";
-            }
-            self.advance();
-            if first {
-                val lerr: str = self.pd_bit_operand_err(lstart, left, stext);
-                if str_len(lerr) > 0 {
-                    return ParseResultExpr::Err(lerr);
-                }
-                first = false;
-            }
-            var right: Expr = Expr::IntLit(0);
-            val rstart: i64 = self.pos;
-            match self.parse_and() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            val rerr: str = self.pd_bit_operand_err(rstart, right, stext);
-            if str_len(rerr) > 0 {
-                return ParseResultExpr::Err(rerr);
-            }
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_and(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        match self.parse_equality() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        while self.match_tok(TokenKind::And) {
-            var right: Expr = Expr::IntLit(0);
-            match self.parse_equality() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            left = Expr::Binary(BinOp::And, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_equality(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        match self.parse_comparison() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        loop {
-            var op: BinOp = BinOp::Eq;
-            var k: TokenKind = self.peek();
-            if token_kind_eq(k, TokenKind::EqEq) {
-                op = BinOp::Eq;
-            } else if token_kind_eq(k, TokenKind::BangEq) {
-                op = BinOp::Neq;
-            } else {
-                break;
-            }
-            self.advance();
-            var right: Expr = Expr::IntLit(0);
-            match self.parse_comparison() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_comparison(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        match self.parse_addition() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        // `is` type/variant check
-        if self.match_tok(TokenKind::Is) {
-            var peek_k: TokenKind = self.peek();
-            var type_name: str = "";
-            var got_name: bool = true;
-            match peek_k {
-                TokenKind::Ident(name: str) => {
-                    self.advance();
-                    type_name = name;
-                }
-                TokenKind::I8 => {
-                    self.advance();
-                    type_name = "i8";
-                }
-                TokenKind::I16 => {
-                    self.advance();
-                    type_name = "i16";
-                }
-                TokenKind::I32 => {
-                    self.advance();
-                    type_name = "i32";
-                }
-                TokenKind::I64 => {
-                    self.advance();
-                    type_name = "i64";
-                }
-                TokenKind::I128 => {
-                    self.advance();
-                    type_name = "i128";
-                }
-                TokenKind::U8 => {
-                    self.advance();
-                    type_name = "u8";
-                }
-                TokenKind::U16 => {
-                    self.advance();
-                    type_name = "u16";
-                }
-                TokenKind::U32 => {
-                    self.advance();
-                    type_name = "u32";
-                }
-                TokenKind::U64 => {
-                    self.advance();
-                    type_name = "u64";
-                }
-                TokenKind::U128 => {
-                    self.advance();
-                    type_name = "u128";
-                }
-                TokenKind::F32 => {
-                    self.advance();
-                    type_name = "f32";
-                }
-                TokenKind::F64 => {
-                    self.advance();
-                    type_name = "f64";
-                }
-                TokenKind::Bool => {
-                    self.advance();
-                    type_name = "bool";
-                }
-                TokenKind::Str => {
-                    self.advance();
-                    type_name = "str";
-                }
-                TokenKind::Void => {
-                    self.advance();
-                    type_name = "void";
-                }
-                _ => {
-                }
-            }
-            if str_len(type_name) == 0 {
-                return ParseResultExpr::Err("expected type name after 'is'");
-            }
-            return ParseResultExpr::Ok(Expr::IsCheck(Box::new(left), type_name));
-        }
-        loop {
-            var op: BinOp = BinOp::Lt;
-            var k: TokenKind = self.peek();
-            if token_kind_eq(k, TokenKind::Lt) {
-                op = BinOp::Lt;
-            } else if token_kind_eq(k, TokenKind::Gt) {
-                op = BinOp::Gt;
-            } else if token_kind_eq(k, TokenKind::LtEq) {
-                op = BinOp::LtEq;
-            } else if token_kind_eq(k, TokenKind::GtEq) {
-                op = BinOp::GtEq;
-            } else {
-                break;
-            }
-            self.advance();
-            var right: Expr = Expr::IntLit(0);
-            match self.parse_addition() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_addition(self: &mut Parser) -> ParseResultExpr {
-        var left: Expr = Expr::IntLit(0);
-        match self.parse_multiplication() {
-            ParseResultExpr::Ok(e) => {
-                left = e;
-            }
-            ParseResultExpr::Err(e) => {
-                return ParseResultExpr::Err(e);
-            }
-        }
-        loop {
-            var op: BinOp = BinOp::Add;
-            var k: TokenKind = self.peek();
-            if token_kind_eq(k, TokenKind::Plus) {
-                op = BinOp::Add;
-            } else if token_kind_eq(k, TokenKind::Minus) {
-                op = BinOp::Sub;
-            } else {
-                break;
-            }
-            self.advance();
-            var right: Expr = Expr::IntLit(0);
-            match self.parse_multiplication() {
-                ParseResultExpr::Ok(e) => {
-                    right = e;
-                }
-                ParseResultExpr::Err(e) => {
-                    return ParseResultExpr::Err(e);
-                }
-            }
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
-        }
-        return ParseResultExpr::Ok(left);
-    }
-
-    fn parse_multiplication(self: &mut Parser) -> ParseResultExpr {
         var left: Expr = Expr::IntLit(0);
         match self.parse_unary() {
             ParseResultExpr::Ok(e) => {
@@ -8192,21 +8691,53 @@ impl Parser {
                 return ParseResultExpr::Err(e);
             }
         }
+        // the level of the last operator applied in this loop (0: none yet)
+        var last_level: i64 = 0;
+        var cmp_closed: bool = false;
         loop {
-            var op: BinOp = BinOp::Mul;
-            var k: TokenKind = self.peek();
-            if token_kind_eq(k, TokenKind::Star) {
-                op = BinOp::Mul;
-            } else if token_kind_eq(k, TokenKind::Slash) {
-                op = BinOp::Div;
-            } else if token_kind_eq(k, TokenKind::Percent) {
-                op = BinOp::Mod;
-            } else {
+            val k: TokenKind = self.peek();
+            val lvl: i64 = self.pd_binop_level(k);
+            if lvl == 0 || lvl < min_level {
                 break;
             }
+            // what the level functions did with `is`: only after the first
+            // operand of its comparison level, and that level ends with it
+            if lvl == 8 && cmp_closed {
+                break;
+            }
+            if token_kind_eq(k, TokenKind::Is) {
+                if last_level == 8 {
+                    break;
+                }
+                self.advance();
+                var type_name: str = "";
+                match self.pd_is_type_name() {
+                    ParseResultStr::Ok(tn) => {
+                        type_name = tn;
+                    }
+                    ParseResultStr::Err(e) => {
+                        return ParseResultExpr::Err(e);
+                    }
+                }
+                left = Expr::IsCheck(Box::new(left), type_name);
+                cmp_closed = true;
+                last_level = 8;
+                continue;
+            }
+            // CN57: the left operand of a bitwise operator, as written from
+            // lstart to here (only for the first operator of its level: the
+            // left side of the next one is this operator's own expression)
+            val bit_text: str = self.pd_bitop_text(k);
+            if str_len(bit_text) > 0 && last_level != lvl {
+                val lerr: str = self.pd_bit_operand_err_to(lstart, self.pos, left, bit_text);
+                if str_len(lerr) > 0 {
+                    return ParseResultExpr::Err(lerr);
+                }
+            }
             self.advance();
+            val rstart: i64 = self.pos;
             var right: Expr = Expr::IntLit(0);
-            match self.parse_unary() {
+            match self.pd_binary(lvl + 1) {
                 ParseResultExpr::Ok(e) => {
                     right = e;
                 }
@@ -8214,7 +8745,14 @@ impl Parser {
                     return ParseResultExpr::Err(e);
                 }
             }
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+            if str_len(bit_text) > 0 {
+                val rerr: str = self.pd_bit_operand_err_to(rstart, self.pos, right, bit_text);
+                if str_len(rerr) > 0 {
+                    return ParseResultExpr::Err(rerr);
+                }
+            }
+            left = Expr::Binary(self.pd_binop_of(k), Box::new(left), Box::new(right));
+            last_level = lvl;
         }
         return ParseResultExpr::Ok(left);
     }
@@ -8553,6 +9091,18 @@ impl Parser {
                 // `p.0`: reference §3.2/§5.1 reads a tuple by destructuring,
                 // there is no `.N` (bugs 16); say so
                 var dot_tok: Token = self.peek_token();
+                // CN67: `m.0` of a tuple struct reads its field `_0`
+                if self.pd_any_tuple_struct {
+                    match dot_tok.kind {
+                        TokenKind::IntLit(tix: i64) => {
+                            self.advance();
+                            expr = Expr::FieldAccess(Box::new(expr), "_" + int_to_str(tix));
+                            continue;
+                        }
+                        _ => {
+                        }
+                    }
+                }
                 if token_kind_eq(dot_tok.kind, TokenKind::IntLit(0)) || token_kind_eq(dot_tok.kind, TokenKind::FloatLit(0.0)) {
                     return ParseResultExpr::Err("Parse error at " + int_to_str(dot_tok.line) + ":" + int_to_str(dot_tok.col) + ": a tuple element is not read with `.N` (reference §5.1).\n    Fix: destructure it, `val (a, b) = p;`, or use a struct with named fields.");
                 }
@@ -8965,6 +9515,17 @@ impl Parser {
                         return ParseResultExpr::Err(e);
                     }
                 }
+                // CN67: `Point { x, y }` is `Point { x: x, y: y }`
+                if self.check(TokenKind::Comma) || self.check(TokenKind::RBrace) {
+                    fields.push(FieldInit_new(fname, Expr::Ident(fname)));
+                    if !self.match_tok(TokenKind::Comma) {
+                        break;
+                    }
+                    if self.check(TokenKind::RBrace) {
+                        break;
+                    }
+                    continue;
+                }
                 match self.expect(TokenKind::Colon, ":") {
                     ParseResultUnit::Err(e) => {
                         return ParseResultExpr::Err(e);
@@ -9272,6 +9833,24 @@ impl Parser {
             if name == "asm" && self.match_tok(TokenKind::Bang) {
                 return self.parse_asm();
             }
+            // CN67: `M(a, b)` of a tuple struct is `M { _0: a, _1: b }`
+            if HashMap_get(self.pd_tuple_structs, name) != 0 && self.check(TokenKind::LParen) {
+                self.advance();
+                match self.parse_expr_list() {
+                    ParseResultExprs::Ok(targs) => {
+                        var tinits: Vec<FieldInit> = Vec::new();
+                        var tai: i64 = 0;
+                        while tai < targs.len() {
+                            tinits.push(FieldInit_new("_" + int_to_str(tai), targs.get(tai)));
+                            tai = tai + 1;
+                        }
+                        return ParseResultExpr::Ok(Expr::StructLit(name, tinits, OptBoxExpr::None));
+                    }
+                    ParseResultExprs::Err(e) => {
+                        return ParseResultExpr::Err(e);
+                    }
+                }
+            }
             if self.match_tok(TokenKind::LParen) {
                 return self.parse_call_expr(name);
             }
@@ -9353,11 +9932,30 @@ impl Parser {
                     self.pd_qcall(qcall);
                     return ParseResultExpr::Ok(Expr::Call(qcall, args));
                 }
+                // CN67: `E::V { x: 1, y }` of a struct-like variant
+                if !called && self.check(TokenKind::LBrace) {
+                    val svi: i64 = self.pd_sv_index(name + "::" + variant_or_method);
+                    if svi >= 0 {
+                        self.advance();
+                        match self.pd_sv_literal(name, variant_or_method, self.pd_sv_fields.get(svi)) {
+                            ParseResultExprs::Ok(sva) => {
+                                return ParseResultExpr::Ok(Expr::EnumLit(name, variant_or_method, sva));
+                            }
+                            ParseResultExprs::Err(e) => {
+                                return ParseResultExpr::Err(e);
+                            }
+                        }
+                    }
+                }
                 if self.is_enum_name(name) {
                     return ParseResultExpr::Ok(Expr::EnumLit(name, variant_or_method, args));
                 } else {
                     return ParseResultExpr::Ok(Expr::MethodCall(Box::new(Expr::Ident(name)), variant_or_method, args));
                 }
+            }
+            // CN67: a unit struct's name is its value
+            if HashMap_get(self.pd_unit_structs, name) != 0 {
+                return ParseResultExpr::Ok(Expr::StructLit(name, Vec::new(), OptBoxExpr::None));
             }
             return ParseResultExpr::Ok(Expr::Ident(name));
         }
@@ -12159,14 +12757,103 @@ fn pd_is_vec_new(e: Expr) -> bool {
 }
 
 /// The type of a literal: f64, str or bool (Infer for anything else).
+/// CN49: FID_ENSURE_OFF=1 leaves the `ensure` conditions unchecked.
+var g_pd_ensure_off: i64 = -1;
+
+fn pd_ensure_off() -> bool {
+    if g_pd_ensure_off < 0 {
+        g_pd_ensure_off = 0;
+        val ev: str = p_getenv("FID_ENSURE_OFF");
+        if (ev as i64) != 0 {
+            if ev == "1" {
+                g_pd_ensure_off = 1;
+            }
+        }
+    }
+    return g_pd_ensure_off == 1;
+}
+
+/// CN49: the source text of a token, as the program wrote it (operators
+/// and punctuation by their symbol), for the message of a failed `ensure`.
+fn pd_token_text(k: TokenKind) -> str {
+    match k {
+        TokenKind::Plus => { return "+"; }
+        TokenKind::Minus => { return "-"; }
+        TokenKind::Star => { return "*"; }
+        TokenKind::Slash => { return "/"; }
+        TokenKind::Percent => { return "%"; }
+        TokenKind::EqEq => { return "=="; }
+        TokenKind::BangEq => { return "!="; }
+        TokenKind::Lt => { return "<"; }
+        TokenKind::Gt => { return ">"; }
+        TokenKind::LtEq => { return "<="; }
+        TokenKind::GtEq => { return ">="; }
+        TokenKind::Bang => { return "!"; }
+        TokenKind::And => { return "&&"; }
+        TokenKind::Or => { return "||"; }
+        TokenKind::Ampersand => { return "&"; }
+        TokenKind::Pipe => { return "|"; }
+        TokenKind::Caret => { return "^"; }
+        TokenKind::Tilde => { return "~"; }
+        TokenKind::Shl => { return "<<"; }
+        TokenKind::Shr => { return ">>"; }
+        TokenKind::Dot => { return "."; }
+        TokenKind::Comma => { return ","; }
+        TokenKind::LParen => { return "("; }
+        TokenKind::RParen => { return ")"; }
+        TokenKind::LBracket => { return "["; }
+        TokenKind::RBracket => { return "]"; }
+        TokenKind::DoubleColon => { return "::"; }
+        TokenKind::FloatLit(f: f64) => { return float_to_str(f); }
+        _ => {
+        }
+    }
+    return token_kind_to_str(k);
+}
+
+/// CN49: the first-level text of a token stretch: `result >= 0`.
+fn pd_tokens_join(texts: Vec<str>) -> str {
+    var out: str = "";
+    var i: i64 = 0;
+    while i < texts.len() {
+        val t: str = texts.get(i);
+        val glue: bool = t == "." || t == "(" || t == ")" || t == "[" || t == "]" || t == "," || t == "::";
+        var prev_glue: bool = false;
+        if i > 0 {
+            val pt: str = texts.get(i - 1);
+            prev_glue = pt == "." || pt == "(" || pt == "[" || pt == "::" || pt == "!";
+        }
+        if i > 0 && !glue && !prev_glue {
+            out = out + " ";
+        }
+        if t == "," {
+            out = out + ", ";
+        } else {
+            out = out + t;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
 /// CN49: the checks of a function's `ensure` conditions: each false one
 /// panics with the function's name and the condition's number.
-fn pd_ensure_checks(conds: Vec<Expr>, fname: str, line: i64) -> Vec<Stmt> {
+fn pd_ensure_checks(conds: Vec<Expr>, texts: Vec<str>, fname: str, line: i64) -> Vec<Stmt> {
+    return pd_contract_checks(conds, texts, "ensure", fname, line);
+}
+
+/// The checks of a function's `given` or `ensure` conditions (`kind`): a
+/// false one panics with its text, the function's name and its line.
+fn pd_contract_checks(conds: Vec<Expr>, texts: Vec<str>, kind: str, fname: str, line: i64) -> Vec<Stmt> {
     var out: Vec<Stmt> = Vec::new();
     var i: i64 = 0;
     while i < conds.len() {
         var msg: Vec<Expr> = Vec::new();
-        msg.push(Expr::StringLit("ensure " + int_to_str(i + 1) + " of '" + fname + "' (line " + int_to_str(line) + ") does not hold"));
+        var what: str = kind + " " + int_to_str(i + 1);
+        if i < texts.len() && str_len(texts.get(i)) > 0 {
+            what = kind + " " + texts.get(i);
+        }
+        msg.push(Expr::StringLit(what + " of '" + fname + "' (line " + int_to_str(line) + ") does not hold"));
         var fail: Vec<Stmt> = Vec::new();
         fail.push(Stmt::Expr(Expr::Call("panic", msg), line));
         out.push(Stmt::If(Expr::Unary(UnaryOp::Not, Box::new(conds.get(i))), fail, OptStmts::None, line));
@@ -12177,20 +12864,20 @@ fn pd_ensure_checks(conds: Vec<Expr>, fname: str, line: i64) -> Vec<Stmt> {
 
 /// CN49: `body` with each `return e;` in it (not in a closure, which is an
 /// expression) made `{ val result = e; <checks>; return result; }`.
-fn pd_ensure_body(body: Vec<Stmt>, conds: Vec<Expr>, fname: str, line: i64) -> Vec<Stmt> {
+fn pd_ensure_body(body: Vec<Stmt>, conds: Vec<Expr>, texts: Vec<str>, fname: str, line: i64) -> Vec<Stmt> {
     var out: Vec<Stmt> = Vec::new();
     var i: i64 = 0;
     while i < body.len() {
-        out.push(pd_ensure_stmt(body.get(i), conds, fname, line));
+        out.push(pd_ensure_stmt(body.get(i), conds, texts, fname, line));
         i = i + 1;
     }
     return out;
 }
 
-fn pd_ensure_opt(os: OptStmts, conds: Vec<Expr>, fname: str, line: i64) -> OptStmts {
+fn pd_ensure_opt(os: OptStmts, conds: Vec<Expr>, texts: Vec<str>, fname: str, line: i64) -> OptStmts {
     match os {
         OptStmts::Some(ss) => {
-            return OptStmts::Some(pd_ensure_body(ss, conds, fname, line));
+            return OptStmts::Some(pd_ensure_body(ss, conds, texts, fname, line));
         }
         OptStmts::None => {
         }
@@ -12198,65 +12885,404 @@ fn pd_ensure_opt(os: OptStmts, conds: Vec<Expr>, fname: str, line: i64) -> OptSt
     return OptStmts::None;
 }
 
-fn pd_ensure_stmt(s: Stmt, conds: Vec<Expr>, fname: str, line: i64) -> Stmt {
+fn pd_ensure_stmt(s: Stmt, conds: Vec<Expr>, texts: Vec<str>, fname: str, line: i64) -> Stmt {
     match s {
         Stmt::Return(oe, rl) => {
             var blk: Vec<Stmt> = Vec::new();
             match oe {
                 OptBoxExpr::Some(e) => {
                     blk.push(Stmt::Let("result", OptType::None, box_expr_deref(e), false, false, Vec::new(), rl));
-                    pd_stmts_append(&mut blk, pd_ensure_checks(conds, fname, line));
+                    pd_stmts_append(&mut blk, pd_ensure_checks(conds, texts, fname, line));
                     blk.push(Stmt::Return(OptBoxExpr::Some(Box::new(Expr::Ident("result"))), rl));
                 }
                 OptBoxExpr::None => {
-                    pd_stmts_append(&mut blk, pd_ensure_checks(conds, fname, line));
+                    pd_stmts_append(&mut blk, pd_ensure_checks(conds, texts, fname, line));
                     blk.push(Stmt::Return(OptBoxExpr::None, rl));
                 }
             }
             return Stmt::If(Expr::BoolLit(true), blk, OptStmts::None, rl);
         }
         Stmt::If(c, t, e, l) => {
-            return Stmt::If(c, pd_ensure_body(t, conds, fname, line), pd_ensure_opt(e, conds, fname, line), l);
+            return Stmt::If(c, pd_ensure_body(t, conds, texts, fname, line), pd_ensure_opt(e, conds, texts, fname, line), l);
         }
         Stmt::While(c, b, l) => {
-            return Stmt::While(c, pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::While(c, pd_ensure_body(b, conds, texts, fname, line), l);
         }
         Stmt::For(n, e, b, l) => {
-            return Stmt::For(n, e, pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::For(n, e, pd_ensure_body(b, conds, texts, fname, line), l);
         }
         Stmt::Loop(b, l) => {
-            return Stmt::Loop(pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::Loop(pd_ensure_body(b, conds, texts, fname, line), l);
         }
         Stmt::Match(e, arms, l) => {
             var na: Vec<MatchArm> = Vec::new();
             var ai: i64 = 0;
             while ai < arms.len() {
                 var arm: MatchArm = arms.get(ai);
-                arm.body = pd_ensure_body(arm.body, conds, fname, line);
+                arm.body = pd_ensure_body(arm.body, conds, texts, fname, line);
                 na.push(arm);
                 ai = ai + 1;
             }
             return Stmt::Match(e, na, l);
         }
         Stmt::Unsafe(b, l) => {
-            return Stmt::Unsafe(pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::Unsafe(pd_ensure_body(b, conds, texts, fname, line), l);
         }
         Stmt::Sandbox(b, l) => {
-            return Stmt::Sandbox(pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::Sandbox(pd_ensure_body(b, conds, texts, fname, line), l);
         }
         Stmt::Txn(b, l) => {
-            return Stmt::Txn(pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::Txn(pd_ensure_body(b, conds, texts, fname, line), l);
         }
         Stmt::RegionBlock(rn, a, b1, b2, c, b, l) => {
-            return Stmt::RegionBlock(rn, a, b1, b2, c, pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::RegionBlock(rn, a, b1, b2, c, pd_ensure_body(b, conds, texts, fname, line), l);
         }
         Stmt::SpawnScope(b, l) => {
-            return Stmt::SpawnScope(pd_ensure_body(b, conds, fname, line), l);
+            return Stmt::SpawnScope(pd_ensure_body(b, conds, texts, fname, line), l);
         }
         _ => {
         }
     }
     return s;
+}
+
+/// CN63: the name a labeled break or continue is carried by until its
+/// loop is rewritten (pd_label_loop).
+fn pd_label_marker(kind: str, lbl: str) -> str {
+    return "__" + kind + "_label " + lbl;
+}
+
+/// The label of a marker `break`, and whether it is a continue ("" when it
+/// is no marker).
+fn pd_marker_of(s: Stmt, lbl: str) -> i64 {
+    match s {
+        Stmt::Break(oe, _) => {
+            match oe {
+                OptBoxExpr::Some(e) => {
+                    match box_expr_deref(e) {
+                        Expr::Ident(n) => {
+                            if n == pd_label_marker("brk", lbl) {
+                                return 1;
+                            }
+                            if n == pd_label_marker("cnt", lbl) {
+                                return 2;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptBoxExpr::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+fn pd_is_loop_stmt(s: Stmt) -> bool {
+    match s {
+        Stmt::While(_, _, _) => {
+            return true;
+        }
+        Stmt::For(_, _, _, _) => {
+            return true;
+        }
+        Stmt::Loop(_, _) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN63: the loop statement `lp` (L itself) with L's marker breaks made
+/// plain ones. Also used for the loops CN64 and slices desugar into an
+/// `if true { .. }` block around them.
+fn pd_label_loop(lp: Stmt, lbl: str, flag: str, line: i64) -> Stmt {
+    match lp {
+        Stmt::While(c, b, l) => {
+            return Stmt::While(c, pd_label_body(b, lbl, flag, 0, line), l);
+        }
+        Stmt::For(n, e, b, l) => {
+            return Stmt::For(n, e, pd_label_body(b, lbl, flag, 0, line), l);
+        }
+        Stmt::Loop(b, l) => {
+            return Stmt::Loop(pd_label_body(b, lbl, flag, 0, line), l);
+        }
+        Stmt::If(c, t, e, l) => {
+            // a desugared loop (`for i, x`, a slice): its statements
+            var nt: Vec<Stmt> = Vec::new();
+            var i: i64 = 0;
+            while i < t.len() {
+                if pd_is_loop_stmt(t.get(i)) {
+                    nt.push(pd_label_loop(t.get(i), lbl, flag, line));
+                } else {
+                    nt.push(t.get(i));
+                }
+                i = i + 1;
+            }
+            return Stmt::If(c, nt, e, l);
+        }
+        _ => {
+        }
+    }
+    return lp;
+}
+
+/// The statements of a body `depth` loops inside L (0: L's own body).
+fn pd_label_body(body: Vec<Stmt>, lbl: str, flag: str, depth: i64, line: i64) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    var i: i64 = 0;
+    while i < body.len() {
+        val s: Stmt = body.get(i);
+        val mk: i64 = pd_marker_of(s, lbl);
+        if mk > 0 {
+            if depth == 0 {
+                if mk == 1 {
+                    out.push(Stmt::Break(OptBoxExpr::None, line));
+                } else {
+                    out.push(Stmt::Continue(line));
+                }
+            } else {
+                var blk: Vec<Stmt> = Vec::new();
+                blk.push(Stmt::Assign(flag, AssignOp::Assign, Expr::IntLit(mk), line));
+                blk.push(Stmt::Break(OptBoxExpr::None, line));
+                out.push(Stmt::If(Expr::BoolLit(true), blk, OptStmts::None, line));
+            }
+            i = i + 1;
+            continue;
+        }
+        if pd_is_loop_stmt(s) {
+            out.push(pd_label_inner_loop(s, lbl, flag, depth + 1, line));
+            out.push(pd_label_after(flag, depth, line));
+            i = i + 1;
+            continue;
+        }
+        out.push(pd_label_nested(s, lbl, flag, depth, line));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn pd_label_inner_loop(s: Stmt, lbl: str, flag: str, depth: i64, line: i64) -> Stmt {
+    match s {
+        Stmt::While(c, b, l) => {
+            return Stmt::While(c, pd_label_body(b, lbl, flag, depth, line), l);
+        }
+        Stmt::For(n, e, b, l) => {
+            return Stmt::For(n, e, pd_label_body(b, lbl, flag, depth, line), l);
+        }
+        Stmt::Loop(b, l) => {
+            return Stmt::Loop(pd_label_body(b, lbl, flag, depth, line), l);
+        }
+        _ => {
+        }
+    }
+    return s;
+}
+
+/// After an inner loop: L's body breaks or continues as the flag says, a
+/// deeper loop's body breaks while the flag is set.
+fn pd_label_after(flag: str, depth: i64, line: i64) -> Stmt {
+    var out: Vec<Stmt> = Vec::new();
+    if depth == 0 {
+        var b1: Vec<Stmt> = Vec::new();
+        b1.push(Stmt::Break(OptBoxExpr::None, line));
+        out.push(Stmt::If(Expr::Binary(BinOp::Eq, Box::new(Expr::Ident(flag)), Box::new(Expr::IntLit(1))), b1, OptStmts::None, line));
+        var b2: Vec<Stmt> = Vec::new();
+        b2.push(Stmt::Assign(flag, AssignOp::Assign, Expr::IntLit(0), line));
+        b2.push(Stmt::Continue(line));
+        out.push(Stmt::If(Expr::Binary(BinOp::Eq, Box::new(Expr::Ident(flag)), Box::new(Expr::IntLit(2))), b2, OptStmts::None, line));
+    } else {
+        var b3: Vec<Stmt> = Vec::new();
+        b3.push(Stmt::Break(OptBoxExpr::None, line));
+        out.push(Stmt::If(Expr::Binary(BinOp::Neq, Box::new(Expr::Ident(flag)), Box::new(Expr::IntLit(0))), b3, OptStmts::None, line));
+    }
+    return Stmt::If(Expr::BoolLit(true), out, OptStmts::None, line);
+}
+
+/// A statement that is not a loop: its blocks, at the same depth (an `if
+/// true` block a desugar made holds loops too).
+fn pd_label_nested(s: Stmt, lbl: str, flag: str, depth: i64, line: i64) -> Stmt {
+    match s {
+        Stmt::If(c, t, e, l) => {
+            var ne: OptStmts = OptStmts::None;
+            match e {
+                OptStmts::Some(es) => {
+                    ne = OptStmts::Some(pd_label_body(es, lbl, flag, depth, line));
+                }
+                OptStmts::None => {
+                }
+            }
+            return Stmt::If(c, pd_label_body(t, lbl, flag, depth, line), ne, l);
+        }
+        Stmt::Match(e, arms, l) => {
+            var na: Vec<MatchArm> = Vec::new();
+            var ai: i64 = 0;
+            while ai < arms.len() {
+                var arm: MatchArm = arms.get(ai);
+                arm.body = pd_label_body(arm.body, lbl, flag, depth, line);
+                na.push(arm);
+                ai = ai + 1;
+            }
+            return Stmt::Match(e, na, l);
+        }
+        Stmt::Unsafe(b, l) => {
+            return Stmt::Unsafe(pd_label_body(b, lbl, flag, depth, line), l);
+        }
+        _ => {
+        }
+    }
+    return s;
+}
+
+/// CN63: whether loop `lp` has a `break;` of its own (not of a loop inside
+/// it), which would leave its value unassigned.
+fn pd_loop_has_plain_break(lp: Stmt) -> bool {
+    match lp {
+        Stmt::Loop(b, _) => {
+            return pd_body_has_plain_break(b);
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn pd_body_has_plain_break(body: Vec<Stmt>) -> bool {
+    var i: i64 = 0;
+    while i < body.len() {
+        match body.get(i) {
+            Stmt::Break(oe, _) => {
+                match oe {
+                    OptBoxExpr::None => {
+                        return true;
+                    }
+                    OptBoxExpr::Some(_) => {
+                    }
+                }
+            }
+            Stmt::If(_, t, e, _) => {
+                if pd_body_has_plain_break(t) {
+                    return true;
+                }
+                match e {
+                    OptStmts::Some(es) => {
+                        if pd_body_has_plain_break(es) {
+                            return true;
+                        }
+                    }
+                    OptStmts::None => {
+                    }
+                }
+            }
+            Stmt::Match(_, arms, _) => {
+                var a: i64 = 0;
+                while a < arms.len() {
+                    if pd_body_has_plain_break(arms.get(a).body) {
+                        return true;
+                    }
+                    a = a + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// CN63: a value loop: each `break v` of this loop (not of a loop inside
+/// it) is `{ lv = v; break; }`.
+fn pd_loop_value(lp: Stmt, lv: str, line: i64) -> Stmt {
+    match lp {
+        Stmt::Loop(b, l) => {
+            return Stmt::Loop(pd_value_body(b, lv, line), l);
+        }
+        _ => {
+        }
+    }
+    return lp;
+}
+
+fn pd_value_body(body: Vec<Stmt>, lv: str, line: i64) -> Vec<Stmt> {
+    var out: Vec<Stmt> = Vec::new();
+    var i: i64 = 0;
+    while i < body.len() {
+        val s: Stmt = body.get(i);
+        match s {
+            Stmt::Break(oe, bl) => {
+                match oe {
+                    OptBoxExpr::Some(e) => {
+                        var be: Expr = box_expr_deref(e);
+                        var is_marker: bool = false;
+                        match be {
+                            Expr::Ident(n) => {
+                                is_marker = str_starts_with(n, "__brk_label ") || str_starts_with(n, "__cnt_label ");
+                            }
+                            _ => {
+                            }
+                        }
+                        if !is_marker {
+                            var blk: Vec<Stmt> = Vec::new();
+                            blk.push(Stmt::Assign(lv, AssignOp::Assign, be, bl));
+                            blk.push(Stmt::Break(OptBoxExpr::None, bl));
+                            out.push(Stmt::If(Expr::BoolLit(true), blk, OptStmts::None, bl));
+                            i = i + 1;
+                            continue;
+                        }
+                    }
+                    OptBoxExpr::None => {
+                    }
+                }
+                out.push(s);
+            }
+            Stmt::If(c, t, e, l) => {
+                var ne: OptStmts = OptStmts::None;
+                match e {
+                    OptStmts::Some(es) => {
+                        ne = OptStmts::Some(pd_value_body(es, lv, line));
+                    }
+                    OptStmts::None => {
+                    }
+                }
+                out.push(Stmt::If(c, pd_value_body(t, lv, line), ne, l));
+            }
+            Stmt::Match(e, arms, l) => {
+                var na: Vec<MatchArm> = Vec::new();
+                var ai: i64 = 0;
+                while ai < arms.len() {
+                    var arm: MatchArm = arms.get(ai);
+                    arm.body = pd_value_body(arm.body, lv, line);
+                    na.push(arm);
+                    ai = ai + 1;
+                }
+                out.push(Stmt::Match(e, na, l));
+            }
+            _ => {
+                out.push(s);
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// CN67: the token `self`.
+fn pd_token_is_self(k: TokenKind) -> bool {
+    match k {
+        TokenKind::Ident(s: str) => {
+            return s == "self";
+        }
+        _ => {
+        }
+    }
+    return false;
 }
 
 /// CN59: what pd_place_assign builds on.
@@ -13048,6 +14074,53 @@ fn pd_imports_module(p: Program, name: str) -> bool {
 /// Whether one of the programs `progs` at the indexes `from` has a public
 /// generic function of `f`'s name whose parameters take `f`'s, `f` being
 /// strictly more specific (ast.fd spec_at_least).
+/// C35: the names program `p` has a generic definition of, as a set:
+/// public generic functions (`name`), methods of generic impls
+/// (`Struct.method`), generic trait impls (`Trait|Type`). A superset of
+/// what pd_cm_spec_of_fn/_method/_timpl can match, so a name not in it
+/// matches nothing there.
+fn pd_cm_generic_names(p: Program) -> i64 {
+    var set: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < p.funcs.len() {
+        if p.funcs.get(i).type_params.len() > 0 {
+            HashMap_insert(set, p.funcs.get(i).name, 1);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < p.impls.len() {
+        if p.impls.get(i).type_params.len() > 0 {
+            var k: i64 = 0;
+            while k < p.impls.get(i).methods.len() {
+                HashMap_insert(set, p.impls.get(i).struct_name + "." + p.impls.get(i).methods.get(k).name, 1);
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < p.trait_impls.len() {
+        if p.trait_impls.get(i).type_params.len() > 0 {
+            HashMap_insert(set, p.trait_impls.get(i).trait_name + "|" + p.trait_impls.get(i).type_name, 1);
+        }
+        i = i + 1;
+    }
+    return set;
+}
+
+/// Whether one of the programs at `from` has `key` in its generic-name set.
+fn pd_cm_any(gen_names: Vec<i64>, from: Vec<i64>, key: str) -> bool {
+    var i: i64 = 0;
+    while i < from.len() {
+        if HashMap_contains(gen_names.get(from.get(i)), key) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
 fn pd_cm_spec_of_fn(progs: Vec<Program>, from: Vec<i64>, f: Func) -> bool {
     var i: i64 = 0;
     while i < from.len() {
@@ -13169,6 +14242,17 @@ pub fn pd_cross_module_specializations(mods: &mut Vec<Program>, names: Vec<str>,
         pd_note_method_spec_numbers(m_n, progs.get(p).impls);
         p = p + 1;
     }
+    // the names each program has a generic definition of (fn name, Struct.method,
+    // Trait|Type): a definition elsewhere of a name not in the set of an
+    // imported module specializes nothing, so its comparisons are skipped
+    // (they were every function against every function of each import:
+    // quadratic in the program, a third of a large program's front end)
+    var gen_names: Vec<i64> = Vec::new();
+    var gp: i64 = 0;
+    while gp < total {
+        gen_names.push(pd_cm_generic_names(progs.get(gp)));
+        gp = gp + 1;
+    }
     var changed: Vec<bool> = Vec::new();
     var s: i64 = 0;
     while s < total {
@@ -13189,7 +14273,7 @@ pub fn pd_cross_module_specializations(mods: &mut Vec<Program>, names: Vec<str>,
             var fi2: i64 = 0;
             while fi2 < sp.funcs.len() {
                 var f: Func = sp.funcs.get(fi2);
-                if !pd_has_cfg(f) && spec_base_name(f.name) == "" && pd_cm_spec_of_fn(progs, from, f) {
+                if !pd_has_cfg(f) && spec_base_name(f.name) == "" && pd_cm_any(gen_names, from, f.name) && pd_cm_spec_of_fn(progs, from, f) {
                     val fk: i64 = HashMap_get(fn_n, f.name) + 1;
                     HashMap_insert(fn_n, f.name, fk);
                     f.name = f.name + "__spec" + int_to_str(fk);
@@ -13208,7 +14292,7 @@ pub fn pd_cross_module_specializations(mods: &mut Vec<Program>, names: Vec<str>,
                     var mi: i64 = 0;
                     while mi < imp.methods.len() {
                         var m: Func = imp.methods.get(mi);
-                        if m.params.len() > 0 && m.params.get(0).name == "self" && spec_base_name(m.name) == "" && pd_cm_spec_of_method(progs, from, imp.struct_name, m.name) {
+                        if m.params.len() > 0 && m.params.get(0).name == "self" && spec_base_name(m.name) == "" && pd_cm_any(gen_names, from, imp.struct_name + "." + m.name) && pd_cm_spec_of_method(progs, from, imp.struct_name, m.name) {
                             val key: str = imp.struct_name + "." + m.name;
                             val mk: i64 = HashMap_get(m_n, key) + 1;
                             HashMap_insert(m_n, key, mk);
@@ -13229,7 +14313,7 @@ pub fn pd_cross_module_specializations(mods: &mut Vec<Program>, names: Vec<str>,
             while ti_i < sp.trait_impls.len() {
                 val ti: TraitImpl = sp.trait_impls.get(ti_i);
                 val st: Type = pd_impl_narrow_self(ti.type_name, ti.type_params, ti.methods);
-                if !pd_type_is_void(st) && pd_cm_spec_of_timpl(progs, from, ti.trait_name, ti.type_name) {
+                if !pd_type_is_void(st) && pd_cm_any(gen_names, from, ti.trait_name + "|" + ti.type_name) && pd_cm_spec_of_timpl(progs, from, ti.trait_name, ti.type_name) {
                     var trait_ms: Vec<str> = Vec::new();
                     var check_ms: bool = pd_trait_methods_of(sp.traits, ti.trait_name, &mut trait_ms);
                     var tf: i64 = 0;
@@ -13544,8 +14628,12 @@ fn pp_prefix(names: Vec<str>, n: i64) -> Vec<str> {
 
 /// Parse module `k` of the g_pp_* tables, knowing these names.
 pub fn pp_parse_one(k: i64, sn: Vec<str>, en: Vec<str>, inames: Vec<str>) -> PreParse {
-    var p: Parser = Parser_side(g_pp_tokens.get(k), sn, en, inames);
-    var words: Vec<str> = pp_text_words(pp_own_str(g_pp_texts.get(k)));
+    var p: Parser;
+    // SAFETY: g_pp_tokens is written before the workers spawn and read-only after.
+    unsafe { p = Parser_side(g_pp_tokens.get(k), sn, en, inames); }
+    var words: Vec<str>;
+    // SAFETY: g_pp_texts is written before the workers spawn and read-only after.
+    unsafe { words = pp_text_words(pp_own_str(g_pp_texts.get(k))); }
     var bits: Vec<i64> = Vec::new();
     var i: i64 = 0;
     while i < words.len() {
@@ -13577,17 +14665,34 @@ pub fn pp_parse_worker(w: i64) -> Vec<PreParse> {
     var me: i64 = 0;
     var mi: i64 = 0;
     var j: i64 = 0;
-    while j < g_pp_plan.get(w).len() {
-        var k: i64 = g_pp_plan.get(w).get(j);
+    var sr_pl: i64;
+    // SAFETY: g_pp_plan is written before the workers spawn and read-only after.
+    unsafe { sr_pl = g_pp_plan.get(w).len(); }
+    while j < sr_pl {
+        var k: i64;
+        // SAFETY: g_pp_plan is written before the workers spawn and read-only after.
+        unsafe { k = g_pp_plan.get(w).get(j); }
         mine.push(k);
-        if g_pp_sn_n.get(k) > ms {
-            ms = g_pp_sn_n.get(k);
+        var sr_sn: i64;
+            // SAFETY: g_pp_sn_n is written before the workers spawn and read-only after.
+            unsafe { sr_sn = g_pp_sn_n.get(k); }
+            if sr_sn > ms {
+            // SAFETY: g_pp_sn_n is written before the workers spawn and read-only after.
+            unsafe { ms = g_pp_sn_n.get(k); }
         }
-        if g_pp_en_n.get(k) > me {
-            me = g_pp_en_n.get(k);
+        var sr_en: i64;
+            // SAFETY: g_pp_en_n is written before the workers spawn and read-only after.
+            unsafe { sr_en = g_pp_en_n.get(k); }
+            if sr_en > me {
+            // SAFETY: g_pp_en_n is written before the workers spawn and read-only after.
+            unsafe { me = g_pp_en_n.get(k); }
         }
-        if g_pp_in_n.get(k) > mi {
-            mi = g_pp_in_n.get(k);
+        var sr_in: i64;
+            // SAFETY: g_pp_in_n is written before the workers spawn and read-only after.
+            unsafe { sr_in = g_pp_in_n.get(k); }
+            if sr_in > mi {
+            // SAFETY: g_pp_in_n is written before the workers spawn and read-only after.
+            unsafe { mi = g_pp_in_n.get(k); }
         }
         j = j + 1;
     }
@@ -13597,24 +14702,37 @@ pub fn pp_parse_worker(w: i64) -> Vec<PreParse> {
     var en: Vec<str> = Vec::new();
     var inames: Vec<str> = Vec::new();
     var c: i64 = 0;
-    while c < ms && c < g_pp_snames.len() {
-        sn.push(pp_own_str(g_pp_snames.get(c)));
+    var sr_sl: i64;
+    // SAFETY: g_pp_snames is written before the workers spawn and read-only after.
+    unsafe { sr_sl = g_pp_snames.len(); }
+    while c < ms && c < sr_sl {
+        // SAFETY: g_pp_snames is written before the workers spawn and read-only after.
+        unsafe { sn.push(pp_own_str(g_pp_snames.get(c))); }
         c = c + 1;
     }
     c = 0;
-    while c < me && c < g_pp_enames.len() {
-        en.push(pp_own_str(g_pp_enames.get(c)));
+    var sr_el: i64;
+    // SAFETY: g_pp_enames is written before the workers spawn and read-only after.
+    unsafe { sr_el = g_pp_enames.len(); }
+    while c < me && c < sr_el {
+        // SAFETY: g_pp_enames is written before the workers spawn and read-only after.
+        unsafe { en.push(pp_own_str(g_pp_enames.get(c))); }
         c = c + 1;
     }
     c = 0;
-    while c < mi && c < g_pp_inames.len() {
-        inames.push(pp_own_str(g_pp_inames.get(c)));
+    var sr_il: i64;
+    // SAFETY: g_pp_inames is written before the workers spawn and read-only after.
+    unsafe { sr_il = g_pp_inames.len(); }
+    while c < mi && c < sr_il {
+        // SAFETY: g_pp_inames is written before the workers spawn and read-only after.
+        unsafe { inames.push(pp_own_str(g_pp_inames.get(c))); }
         c = c + 1;
     }
     j = 0;
     while j < mine.len() {
         var k2: i64 = mine.get(j);
-        out.push(pp_parse_one(k2, pp_prefix(sn, g_pp_sn_n.get(k2)), pp_prefix(en, g_pp_en_n.get(k2)), pp_prefix(inames, g_pp_in_n.get(k2))));
+        // SAFETY: g_pp_sn_n/g_pp_en_n/g_pp_in_n is written before the workers spawn and read-only after.
+        unsafe { out.push(pp_parse_one(k2, pp_prefix(sn, g_pp_sn_n.get(k2)), pp_prefix(en, g_pp_en_n.get(k2)), pp_prefix(inames, g_pp_in_n.get(k2)))); }
         j = j + 1;
     }
     return out;

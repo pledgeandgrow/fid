@@ -372,6 +372,8 @@ the fastest build-to-native among compiled languages, and native code within
       Measured Nov 6: 3.2–3.7 s (front end 2.2 s, then lowering and codegen of
       the whole stdlib). Left: the checked stdlib cached in a binary form
       (competitive CS2) and lowering only what is reached.
+      Dec: `fid emit hello.fd` = 2.57 s on this machine (fid built from
+      this tree) — improved but still 5x the goal.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       partly — `d9-emit-time-check.sh` (RUNS=3) passes: the cache key is
       the executable's hash on a development build, and pruned and

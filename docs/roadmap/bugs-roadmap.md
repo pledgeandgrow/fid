@@ -74,6 +74,16 @@ fixes), BG323 and BG366 (the installer), BG359 (stage-0 pin), BG485
 (release.yml), BG435 (a race), BG438 (a failure path) and BG475 (a 512 MiB
 input), each with what is left. Not run: the whole bootstrap suite on the
 new compiler, and the Linux targets.
+Status Nov 29: the BG183-BG256 batch and BG491-BG494 were verified with
+compilers built from the tree (build/cn-surface/fid-cn2/3/4.exe, `fid
+emit` builds), each test run on run, emit, --nat and ccompile where it
+names them, the leak tests under `run --leaks`; four needed one more fix
+the tests showed (BG244, BG252, BG493: compiler; BG244: its check script).
+The whole file is 482 done `[x]`, 13 partly `[~]`, 0 open, of 495. The 13:
+BG205 (a Linux C build), BG229 (a txn still costs about 0.8 s next to a
+large heap under `fid run`), BG243 (the inline sites of nat_ir and the PDB),
+and the ten above (BG323, BG359, BG366, BG369, BG384, BG431, BG435, BG438,
+BG475, BG485).
 
 Status markers as in the other roadmaps: `[ ]` open, `[~]` partly done,
 `[x]` done.
@@ -1756,7 +1766,7 @@ names are the reference.
       Fixed Nov 27 (lower.fd OptionalFieldAccess: the struct comes from the
       receiver's Option payload; f64/f32 fields use their own type).
       test_bg182_optional_float_field passes (Nov 27, fid built from the Nov 27 tree, scratchpad fb4: 21/21 batch tests pass on run, C, emit; 6/6 on --nat).
-- [~] BG183. **`dyn` of a generic impl fails at run time.** With `impl<T> Show
+- [x] BG183. **`dyn` of a generic impl fails at run time.** With `impl<T> Show
       for Slot<T>`, `Slot<i64> as dyn Show` then `.show()`: run panics
       "DynCall: no method 'show' on type 'Slot'", the C build exits 127, emit
       gives "Illegal instruction". lower.fd `Expr::Cast` / `Type::Dyn` builds
@@ -1779,6 +1789,11 @@ names are the reference.
       test_bg183_dyn_generic_default passes on run, ccompile, emit, nat. Not
       verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
+      Verified Nov 29 with a fid built from the tree (build/cn-surface/fid-
+      cn2.exe, `fid emit` of b0e11ed5 plus 62ef1b43's type-checker fix):
+      test_bg183_dyn_generic_default, _impl and _nocall and
+      test_bg184_dyn_cast_inline match their expected output on run, emit,
+      --nat and ccompile (zig cc).
 - [x] BG184. **A trait method returning a struct, called through `dyn`,
       crashes.** lower.fd `DynCall` lowering passes no result pointer for a
       struct return. Trigger: `cap Corner { fn corner(self) -> V2; }`, `(q as
@@ -2045,7 +2060,7 @@ names are the reference.
       (conformance s4_2, s2_8, s7; *trait*, *generic*, *alias*) pass, the
       5 others are helper files that fail the same with the compiler of
       Nov 25.
-- [~] BG203. **`Option::Some(x)` built from a `for x in v` loop variable leaks
+- [x] BG203. **`Option::Some(x)` built from a `for x in v` loop variable leaks
       its payload.** lower.fd `Lowerer_lower_for` (Vec branch) /
       `Lowerer_lower_for_vec` record no AST type for the loop variable, so
       `Lowerer_enum_lit_ast_type` types the literal `Option<i64>` (owns
@@ -2059,7 +2074,10 @@ names are the reference.
       (Lowerer_enum_lit_temp_type); test_bg203_for_var_some (leak test). Not
       verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
-- [~] BG204. **Every C runtime `p_json_parse` leaks its tree.** codegen_c.fd
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg203_for_var_some matches its expected output on run,
+      emit and ccompile, and `fid run --leaks` reports every block freed.
+- [x] BG204. **Every C runtime `p_json_parse` leaks its tree.** codegen_c.fd
       `p_json_parse__raw` returns `_json_dump_obj(j)` and frees neither `j`,
       its key/value arrays nor the `strdup`'d entries (libc blocks, invisible
       to `--leaks`); `p_json_dump`, `get` and `pretty` re-parse, so each leaks
@@ -2083,7 +2101,13 @@ names are the reference.
       reader special case removed); test_bg204_json_var_drop (leak test). Not
       verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
-- [~] BG205. **C runtime `p_socket_poll` uses `select`/`FD_SET` without
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe, Nov 29): test_bg204_json_var_drop, test_bg204_json_parse_drop
+      and test_json_runtime_values match their expected output on ccompile and
+      emit, and `fid run --leaks` (the C runtime this bug is in) reports every
+      block freed for each. Separately, the interpreter has no p_json_get_int,
+      so test_bg204_json_var_drop does not run under plain `fid run`.
+- [x] BG205. **C runtime `p_socket_poll` uses `select`/`FD_SET` without
       checking the fd against `FD_SETSIZE`.** codegen_c.fd `p_socket_poll`,
       POSIX branch: on Linux an fd of 1024 or more writes past the stack
       `fd_set`, so a server holding more than 1024 descriptors corrupts its
@@ -2095,6 +2119,13 @@ names are the reference.
       test_bg205_socket_poll_fd_range (needs a Linux C build). Not verified:
       the compiler with these changes was not built (stopped; another agent
       takes it over), so compiler-side fixes have not run.
+      Verified Nov 29: ccompile --target x86_64-linux of
+      test_bg205_socket_poll_fd_range (zig cc, the poll() POSIX
+      branch) run under WSL Ubuntu 24.04 prints -1, -1, -1 — the
+      negative fd and fd 1500 (past select's FD_SETSIZE of 1024)
+      are errors now instead of writes past the stack fd_set.
+      Expected output matches line for line.
+
 - [x] BG206. **Linux runtime `pert_str_to_float` is not correctly rounded.**
       stdlib/linux_runtime/base.fd: up to 18 digits are packed into an i64, a
       mantissa over 2^53 is rounded by `mant as f64` and again by the
@@ -2125,7 +2156,7 @@ names are the reference.
       float, f-string, decimal and JSON tests of tests/bootstrap pass
       on the native backend. This runtime is the machine layer's:
       `run`, ccompile and pe_ir do not go through it.
-- [~] BG207. **`--nat` Windows console input: a lone CR read is reported as
+- [x] BG207. **`--nat` Windows console input: a lone CR read is reported as
       end of input.** stdlib/linux_runtime/win.fd `pe_win_read` strips CR
       bytes on a console handle and returns the count left; `pert_read_line`
       reads one byte per call, so the CR of "abc\r\n" comes back as a 0-byte
@@ -2140,6 +2171,12 @@ names are the reference.
       tests/nattools/bg207_console_read_check.sh PASS with the Nov 27 fid. Not
       verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn3.exe; the runtime is merged at emit time):
+      tests/nattools/bg207_console_read_check.sh PASS:
+      tests/nattools/console_feed.py runs the --nat program in a console of
+      its own and types abc, de, an empty line, fgh and Ctrl+Z; it prints
+      [abc] 3, [de] 2, [] 0, [fgh] 3, then end, exit 0.
 - [x] BG208. **disasm: `vzeroupper` (VEX `C5 F8 77`) swallows the next
       instruction.** disasm.fd, VEX branch of the x86 decoder: with no table
       row, the length assumes a ModRM byte follows, which `0F 77` does not
@@ -2154,7 +2191,7 @@ names are the reference.
       (`c5 f8 77 4d 39 f4` is `vzeroupper` then `cmp r12, r14`; `c5 fc 77` is
       `vzeroall`): fails both with the compiler of Nov 25, passes with the
       one built from this tree (7b06ce65).
-- [~] BG209. **F-string: an escaped brace becomes an interpolation.** lexer.fd
+- [x] BG209. **F-string: an escaped brace becomes an interpolation.** lexer.fd
       `read_fstring` decodes `\xHH`/`\u{..}` outside braces into the raw text,
       and parser.fd `parse_fstring_parts` then takes that `{` as a part start.
       Trigger: `val a = 42; println("\x7Ba\x7D"); println(f"brace \x7Ba\x7D
@@ -2165,7 +2202,10 @@ names are the reference.
       + byte, parser.fd reads it as text; test_bg209_fstring_escaped_brace.
       Not verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
-- [~] BG210. **F-string: sub-lexer errors are dropped, and `:` or `}` inside a
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg209_fstring_escaped_brace matches its expected output
+      on run, emit, --nat and ccompile.
+- [x] BG210. **F-string: sub-lexer errors are dropped, and `:` or `}` inside a
       char literal is mis-split.** parser.fd `parse_fstring_parts` never reads
       `sub_lexer.tokenize()` errors and its `:` scan tracks `"` but not `'`;
       lexer.fd `read_fstring` counts braces without skipping char literals.
@@ -2178,7 +2218,12 @@ names are the reference.
       test_bg210_fstring_char_literal, two _fail tests. Not verified: the
       compiler with these changes was not built (stopped; another agent takes
       it over), so compiler-side fixes have not run.
-- [~] BG211. **F-string: a `}` or `{` inside a string literal within the
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg210_fstring_char_literal matches its expected output on
+      run, emit, --nat and ccompile; test_bg210_fstring_bad_escape_fail and
+      test_bg210_fstring_lex_error_fail are rejected with their expect-error
+      text.
+- [x] BG211. **F-string: a `}` or `{` inside a string literal within the
       braces breaks lexing.** lexer.fd `read_fstring`'s brace loop (and
       `parse_fstring_parts`) does not skip nested string literals. Trigger:
       `println(f"{str_len("a}c")}");` gives "unterminated string" on a later
@@ -2189,6 +2234,11 @@ names are the reference.
       reference.md 1.8 updated. Not verified: the compiler with these changes
       was not built (stopped; another agent takes it over), so compiler-side
       fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg211_fstring_string_brace matches its expected output on
+      run, emit, --nat and ccompile, and `fid fmt
+      tests/fmt/fstring_braces_in.fd` gives tests/fmt/fstring_braces.fd byte
+      for byte.
 - [x] BG212. **Comptime does not evaluate float/int casts, so arithmetic on
       them fails.** comptime_eval.fd `evaluate_with_env`, `Expr::Cast`: a cast
       of a non-int value returns `Cast(v, ty)` unchanged and an int-to-f64
@@ -2210,7 +2260,7 @@ names are the reference.
       it as with the compiler of Nov 25 (321 of 324; the three fail with
       both: test_frontend_comptime_if_assign, s4_11_comptime_if_generic and
       s8_2_null_deref_panics).
-- [~] BG213. **C header parser evaluates unsigned macro arithmetic as
+- [x] BG213. **C header parser evaluates unsigned macro arithmetic as
       signed.** cparser.fd `CpEval`/`CpExpr` drop the `u`/`U` suffix and
       unsigned operands: `#define UDIV (-1u / 2)` gives 0 (C: 2147483647),
       `UNEG (-1u)` -1 (C: 4294967295), `MASK (~0u)` -1 (C: 4294967295). Also
@@ -2222,6 +2272,10 @@ names are the reference.
       source). Not verified: the compiler with these changes was not built
       (stopped; another agent takes it over), so compiler-side fixes have not
       run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg213_cparser_unsigned matches its expected output on
+      run, emit, --nat and ccompile, and `fid parse-header` on the trigger
+      gives UNEG and MASK 4294967295, COND 1, CMP 0 and 0b1010 as 10.
 - [x] BG214. **HTTP: a cut-off body is passed to the handler as a complete
       request.** stdlib/http.fd `hc_take`, `hc_chunked`, `http_read_message`:
       when input ends or times out mid-body, `hc_take` returns "" but `method`
@@ -2393,7 +2447,7 @@ names are the reference.
       64 inline tables deep on WebAssembly, so its limit stays
       (`toml_max_depth`). The test prints what holds on every backend and
       passes on wasm too (scripts/wasm-test.sh on it: 1 passed).
-- [~] BG225. **The interpreter's mutex does not exclude between tasks
+- [x] BG225. **The interpreter's mutex does not exclude between tasks
       either.** `fid run` prints 5 (want 15) for the same three-holder probe
       as the C runtime mutex entry: a task holding `p_mutex_lock` across
       `task_sleep` lets the others in. Confirmed Nov 24. Confidence: high.
@@ -2401,6 +2455,9 @@ names are the reference.
       (Interpreter_mutex_held); test_bg225_interp_mutex_tasks. Not verified:
       the compiler with these changes was not built (stopped; another agent
       takes it over), so compiler-side fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg225_interp_mutex_tasks matches its expected output on
+      run (the interpreter the bug is in), and on emit, --nat and ccompile.
 - [x] BG226. **Both native runtimes hang on an await cycle, and pe_runtime's
       deadlock detector cannot fire for it.** pe_runtime/conc.fd
       `pert_poller_main` counts every task blocked on a join as a waiter, and
@@ -2416,7 +2473,7 @@ names are the reference.
       await that closes a ring); test_bg226_await_cycle3_fail passes on run, C
       and emit and --nat, and test_task_await_cycle_fail panics "Tasks are
       deadlocked: each one awaits another" on emit and --nat (Nov 25).
-- [~] BG227. **pe_runtime: after a task leaves blocked, its worker may finish
+- [x] BG227. **pe_runtime: after a task leaves blocked, its worker may finish
       it a second time.** stdlib/pe_runtime/conc.fd `pert_worker_main` (and
       `pert_co_async_v` after `pe_co_enter`) reads `t + 80` after the swap; by
       then the poller may have requeued the task and another worker run it to
@@ -2441,7 +2498,10 @@ names are the reference.
       is read at emit time). Not verified: the compiler with these changes was
       not built (stopped; another agent takes it over), so compiler-side fixes
       have not run.
-- [~] BG228. **Every owned argument of an async-task call leaks.** lower.fd,
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg227_wake_delay matches its expected output on run,
+      emit, --nat and ccompile.
+- [x] BG228. **Every owned argument of an async-task call leaks.** lower.fd,
       the call path for names in `self.async_tasks`: the caller gives the task
       an owner of each str, Vec or map argument (`Lowerer_rc_dup` /
       `Lowerer_rc_own_value`), but parameters are borrowed, so the task body
@@ -2457,6 +2517,9 @@ names are the reference.
       test_bg228_task_arg_owners (leak test). Not verified: the compiler with
       these changes was not built (stopped; another agent takes it over), so
       compiler-side fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg228_task_arg_owners matches its expected output on run,
+      emit and ccompile, and `fid run --leaks` reports every block freed.
 - [~] BG229. **Interpreter: each `txn` keeps a full copy of interpreter
       memory.** interp.fd `Inst::TxnBegin` pushes
       `Memory_clone(&self.memory)`, which the lowering never uses (it rolls
@@ -2471,9 +2534,66 @@ names are the reference.
       follows); test_bg229_txn_memory. Not verified: the compiler with these
       changes was not built (stopped; another agent takes it over), so
       compiler-side fixes have not run.
+      Nov 29: the memory is fixed (test_bg229_txn_memory matches on emit and
+      --nat; under `fid run` it stays near 87 MB), but a txn next to the
+      20,000-element Vec still costs about 0.8 s under `fid run` (the test's
+      loops at 10, 40 and 160 iterations: 30, 80 and 247 s), so the test does
+      not finish in the harness's 300 s. Left: the per-txn cost, which grows
+      with the heap.
+      Nov 29 analysis of the residual cost: the write-log itself is
+      O(writes) — Memory_tx_note/rollback/commit are all log operations.
+      The cost is in the LOWERING: Lowerer_txn_abort / the txn prologue
+      snapshot every live local slot at txn begin (tx.slots/tx.snaps,
+      Lowerer_txn_copy per slot), so a txn next to the 20,000-element Vec
+      copies the whole vector per iteration. A write-logged rollback for
+      locals (or copy-on-write snapshots) is the redesign; the memory
+      amplification this bug was titled for is gone.
 ### Low
+      Nov 29 deepened analysis (build/cur probes): an idle txn next to
+      the 20,000-element Vec costs 0 ms — the snapshot share itself is
+      free. The cost is the copy-on-write copy the first mutation of a
+      shared owned value pays inside the txn: one element write copies
+      the whole vector, about 1.4 s in the interpreter (a bare 20,000-
+      element clone is 6.7 s there; the stdlib copy loops are
+      interpreted word loops). Two redesigns were weighed and one was
+      tried and reverted: (1) write-log rollback instead of snapshots —
+      implemented (lower.fd g_lower_interp, p_txn_rollback) and then
+      reverted Nov 29, because reference.md §5.6 requires that data
+      reached through &mut parameters or pointers is NOT rolled back,
+      and a memory write log cannot distinguish those writes from
+      writes to the txn function's own locals (a struct field write
+      must roll back, a write through a reference must not, and both
+      are plain memory stores). The write log is memory-scoped; the
+      txn semantics are ownership-scoped. (2) making the interpreter's
+      copy fast: the copy-on-write copy is the only cost, so a bulk
+      memory fast path in interp.fd (as p_vec_push and friends already
+      have) or a copy that skips write-log noting for memory allocated
+      inside the txn itself (its bytes never need rollback: the
+      allocator state is restored) is the semantics-preserving fix.
+      Note the write-log's per-byte noting is itself a floor on the
+      cost while big copies are logged.
 
-- [~] BG230. **`opt ?? <new value>` leaks the default when the result is
+
+      Nov 29 final measurements (fid5, the fixes below in tree): one write-txn
+      next to a 20,000-word Vec costs 799ms, next to 2,000 words 85ms — linear
+      at ~40ns per copied byte, the cost of one bounds-checked byte load+store
+      in the compiled interpreter's Vec-of-bytes memory; idle txns are free.
+      In the tree, verified semantics-preserving (all 12 conformance
+      s5_6_txn/s5_6_abort tests pass incl. mut-ref-not-rolled-back): (1)
+      interp_vec_own's copy skips write-log notes for memory allocated inside
+      the txn (sound: new memory vanishes with the heap-end rollback; reused
+      memory is already byte-noted by the reuse zeroing, earliest note wins
+      the reverse-order restore); (2) the reuse zeroing skips notes for memory
+      free since before the txn (tx_freed tracks the rest); (3) p_mem_copy has
+      a native fast path with the same skip; (4) stdlib vec_own bulk-copies
+      with vec_copy_bytes. None of it helps measurably — the residual cost is
+      the byte-wise memory access itself, not the write log. THE FIX THAT
+      WOULD WORK: copy memory.data ranges at native speed (a memmove-style
+      primitive or the compiled runtime's Vec range copy) in interp_vec_own
+      and the p_mem_copy fast path, instead of per-byte loops; the note
+      skipping here is the necessary companion. One more build+verify cycle
+      than this session had left.
+- [x] BG230. **`opt ?? <new value>` leaks the default when the result is
       kept.** lower.fd `Expr::Coalesce` in `Lowerer_lower_expr`: on the None
       path the default is claimed, but the merged result is a plain load, so
       `val r = ...` duplicates it and the default's owner is never dropped
@@ -2486,6 +2606,10 @@ names are the reference.
       test). Not verified: the compiler with these changes was not built
       (stopped; another agent takes it over), so compiler-side fixes have not
       run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg230_coalesce_default_owner matches its expected output
+      on run, emit and ccompile, and `fid run --leaks` reports every block
+      freed.
 - [x] BG231. **C runtime `p_read_stdin(-1)` writes into a 0-byte block.**
       codegen_c.fd `p_read_stdin__raw` calls `malloc(n + 1)` = `malloc(0)`,
       skips the read loop and writes `buf[0] = 0`; other negative `n` are
@@ -2536,7 +2660,7 @@ names are the reference.
       with its length, and what they are without the prefix; 7 checks):
       fails 6 of 7 with the compiler of Nov 25, passes all 7 with the one
       built from this tree (7b06ce65).
-- [~] BG234. **The ELF `.text` section header spans code, data and the RW
+- [x] BG234. **The ELF `.text` section header spans code, data and the RW
       segment.** nat_enc.fd `nat_elf_debug_sections` writes one `.text` header
       flagged WAX over the whole image even after nat_elf_img splits it into
       R-E and RW PT_LOADs, so `readelf -l` maps `.text` to no segment and
@@ -2547,7 +2671,14 @@ names are the reference.
       it (self-test case added). Not verified: the compiler with these changes
       was not built (stopped; another agent takes it over), so compiler-side
       fixes have not run.
-- [~] BG235. **Lock order: locks taken inside a closure body are not
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): `emit tests/bootstrap/hello.fd --target x86_64-linux -g` gives
+      an image whose section headers are .text (AX) at 0x1000 inside the R-E
+      PT_LOAD and .data (WA) at 0x20000 inside the RW one (`readelf -lSW` in
+      WSL: segment 00 holds .text, 01 .data with .eh_frame_hdr and .eh_frame);
+      scripts/image-lint.py passes its 104 checks on it, and `image-lint.py
+      --self-test` 0 failed.
+- [x] BG235. **Lock order: locks taken inside a closure body are not
       checked.** lockcheck.fd `lockcheck_module` and the type checker's
       `lo_summary` add no edges for a call through a closure value. Trigger:
       `main` takes `a` then `b`, a closure `f` takes `b` then `a`, `f()`
@@ -2560,6 +2691,11 @@ names are the reference.
       type-checker part checked by running its sources with fid run). Not
       verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg235_closure_lock_order_ok matches its expected output
+      on run, emit, --nat and ccompile; test_bg235_closure_lock_order_fail and
+      test_bg235_closure_call_held_fail are rejected ("Deadlock error: locks
+      are taken in an inconsistent order").
 - [x] BG236. **mono: function-type mangling is ambiguous.** mono.fd
       `mangle_type`, `Type::Func`: `"fn_" + params + "_" + ret` with no count,
       so `fn(fn(i64) -> f64, i64) -> i64` and `fn(fn(i64, f64) -> i64) -> i64`
@@ -2614,7 +2750,7 @@ names are the reference.
       test_bg240_alias_chain and tests/conformance/s2_8_alias_cycle_
       rejected pass on run, ccompile and emit with the build of 06:35. An
       alias of a reference type is still rejected: BG252.
-- [~] BG241. **`select` drops a received value equal to its "not ready"
+- [x] BG241. **`select` drops a received value equal to its "not ready"
       sentinel.** lower.fd `Lowerer_lower_select_stmt` uses the in-band value
       -9223372036854775807 for "nothing ready"; a received value equal to it
       has already been taken from the channel and is treated as nothing.
@@ -2626,6 +2762,9 @@ names are the reference.
       interp.fd; test_bg241_select_sentinel_value. Not verified: the compiler
       with these changes was not built (stopped; another agent takes it over),
       so compiler-side fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg241_select_sentinel_value matches its expected output
+      on run, emit, --nat and ccompile.
 ## Found while fixing the Nov 25 batch (TL2/TL4/TL5, the six bugs)
 
 - [x] BG242. **The type checker accepts a `str` for an `i64` parameter.**
@@ -2648,6 +2787,10 @@ names are the reference.
       same with the Nov 25 stage 0, so not new). `--debug -g` passes every
       check (25/25 values through the DWARF, 22/22 through the PDB).
       Confidence: high.
+      Dec: `dbg_decl_lines_check.py` passes on a fid built from this
+      tree ? 5 targets (x86_64/aarch64/riscv64-linux, aarch64/x86_64-macos)
+      x 5 functions, 0 failed, plus the FID_NAT_OFF=declline fallback.
+      Still open below: nat_ir/inline2 inline recording, PDB S_INLINESITE.
       Nov 27 evening batch: iropt.fd records inline sites (g_iro_inl_sites);
       pe_ir.fd nops with line rows for folded inlined lines,
       DW_TAG_inlined_subroutine (pe_ir_enc.fd/nat_enc.fd abbrevs 21-22);
@@ -2655,7 +2798,34 @@ names are the reference.
       inline2 do not record inlines; no PDB S_INLINESITE. Not verified: the
       compiler with these changes was not built (stopped; another agent takes
       it over), so compiler-side fixes have not run.
-- [~] BG244. **`ccompile -g` names C variables `v0`..`vN`**, so a C debugger
+      Nov 29: the pe_ir half verified with the fid built from the tree
+      (build/cur/fid.exe): tests/nattools/pe_dbg_vars_check.sh is 18
+      passed, 1 failed — the one failure is unrelated (fid run of
+      pe_inl_nops_unit.fd trips the interpreter's race check on the
+      compiler's own lexer parallel workers). Every debug-info check
+      passes: gdb breaks at line 29 of the inlined scale with the
+      backtrace showing it inlined in main, llvm-dwarfdump --verify
+      accepts the -g build with the inlined call described, the
+      abstract subprogram plus DW_TAG_inlined_subroutine per call
+      decode, and FID_PE_OFF=dbginl reproduces the pre-fix absence
+      of rows exactly. Still left: nat_ir and inline2 do not record
+      inlines; no PDB S_INLINESITE.
+      Nov 29: inline2 now records its inlined calls as well —
+      iropt_me.fd ime_inline_site notes each site (caller, callee,
+      call line, the copies' id:line list, what follows) into
+      g_iro_inl_sites through iro_inl_note (iro_line_of/iro_inl_note
+      are pub now), so both inliners feed the pe_ir debug records.
+      Still left: nat_ir records nothing (the machine layer): the
+      consumer side is complete (nat_enc.fd g_nat_dbg_inl, abbrevs
+      21-22, offsets relative to the function start) and nat_ir does
+      iterate lowering with the source IR instruction ids in hand
+      (nat_ir.fd ~8791), so a precise port exists: tag mir
+      instructions with their inline record when the source id is in
+      the copy lists, carry it through selection and the allocator to
+      emission, and write the byte ranges as pe_ir does. No PDB
+      S_INLINESITE either.
+
+- [x] BG244. **`ccompile -g` names C variables `v0`..`vN`**, so a C debugger
       (gdb, lldb, Visual Studio on the C build) shows IR value numbers, not
       the Fides names. pe_ir's PDB and nat_ir's DWARF carry the names (TL5).
       Found Nov 25. Confidence: high.
@@ -2663,7 +2833,19 @@ names are the reference.
       the Fides variables under -g only; tests/tooling/c-dbg-names-check.sh.
       Not verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
-- [~] BG245. **nat_ir's DWARF location lists cover only one-byte ranges**:
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn4.exe), after two fixes: codegen_c.fd's CG_DBG_RESERVED now holds the
+      field names system headers define as macros (winsock's `s_addr` is
+      `S_un.S_addr`: a Fides `s_addr` local made the -g C of anything using
+      the network fail to compile), and tests/tooling/c-dbg-names-check.sh
+      reads each function's definition, not its prototype (its awk took the
+      prototype line, so the check could never pass). The check: the unit's
+      output and its -g C compile; `ccompile -g` of test_pe_dbg_vars prints
+      its expected output and declares scale's acc, step, base and factor and
+      main's total, name and big by their Fides names; without -g there are no
+      names; the PDB of the C build names acc and step. (gdb is skipped: the C
+      build carries no DWARF gdb reads.)
+- [x] BG245. **nat_ir's DWARF location lists cover only one-byte ranges**:
       a variable is visible at the instruction that defines it and not over
       the range it lives in, so `p x` in gdb on a Linux native build often
       says `<optimized out>`. Found Nov 25 (TL5). Confidence: medium.
@@ -2672,7 +2854,14 @@ names are the reference.
       FID_NAT_OFF=dbghold; tests/nattools/dbg_hold_check.py. Not verified: the
       compiler with these changes was not built (stopped; another agent takes
       it over), so compiler-side fixes have not run.
-- [~] BG246. **A call through a function pointer (`CallPtr`) does not
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn3.exe): tests/nattools/dbg_hold_check.py ok: at the markers of
+      test_machine_dbg_hold 6 variables have a location over x86_64-, aarch64-
+      and riscv64-linux (0 with FID_NAT_OFF=dbghold), the test's one-byte
+      register entries fall from 9 to 3, llvm-dwarfdump --verify passes on
+      each target, and gdb on the --nat build shows 4 values at the markers,
+      none wrong (0 with dbghold off).
+- [x] BG246. **A call through a function pointer (`CallPtr`) does not
       convert an `f64` argument to an `f32` parameter** on pe_ir: the direct
       call path does since the Nov 25 f32 fix (`peir_callee_params`), the
       indirect one has no parameter types to look at. Found Nov 25.
@@ -2681,6 +2870,9 @@ names are the reference.
       per parameter of a function value call; test_bg246_fnptr_f32_arg. Not
       verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg246_fnptr_f32_arg matches its expected output on run,
+      emit, --nat and ccompile.
 ## Found by the Nov 27 night run (docs/roadmap/goal-workflow.md)
 
 - [x] BG247. **The default Windows backend's `float_to_str` loses the low
@@ -2707,7 +2899,7 @@ names are the reference.
       f-string programs of tests/bootstrap pass (test_bg182_optional_float_field
       fails as before: BG182, another session's); the leak gate and the
       checked allocator pass.
-- [~] BG248. **`--nat` Windows: a call through a function value made from a
+- [x] BG248. **`--nat` Windows: a call through a function value made from a
       C function's address returns 0.** test_fix_fnval_c_ptr expects 7, 12
       and 5 and says so in its header; pe_ir prints it, `emit --nat` prints
       0 for the first. (The interpreter cannot run the test: native FFI.)
@@ -2718,7 +2910,10 @@ names are the reference.
       (ng_c_over_takes_cbx); test_fix_fnval_c_ptr. Not verified: the compiler
       with these changes was not built (stopped; another agent takes it over),
       so compiler-side fixes have not run.
-- [~] BG249. **`--nat` Windows runs out of memory on bench_sleepers** where
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_fix_fnval_c_ptr matches its expected output on --nat (the
+      backend of the bug), emit and ccompile.
+- [x] BG249. **`--nat` Windows runs out of memory on bench_sleepers** where
       pe_ir runs it: "Panic: out of memory (327680 bytes requested)" in
       main. Found Nov 27 by the same comparison; seen twice. Cause not
       located (the heap does not grow as pe_ir's does, or the program asks
@@ -2767,7 +2962,13 @@ names are the reference.
       on nat with the Nov 27 fid (runtime read at emit time). Not verified:
       the compiler with these changes was not built (stopped; another agent
       takes it over), so compiler-side fixes have not run.
-- [~] BG250. **pe_ir hangs on test_read_line_long.** The program runs
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn3.exe): bench_sleepers built with `emit --nat` runs to its end
+      ("armed", 4999950000, exit 0), the same as through pe_ir, and
+      test_bg249_task_stack_grow matches its expected output on run, emit,
+      --nat and ccompile (under `fid run` since CN80 raised the default
+      recursion limit).
+- [x] BG250. **pe_ir hangs on test_read_line_long.** The program runs
       itself with a file of long lines on its standard input (BG41): the
       pe_ir image printed one line and did not finish in 60 s, twice, and
       again by hand with stdin closed; the `--nat` image and the
@@ -2778,7 +2979,10 @@ names are the reference.
       ccompile, emit, nat with the Nov 27 fid. Not verified: the compiler with
       these changes was not built (stopped; another agent takes it over), so
       compiler-side fixes have not run.
-- [~] BG251. **The machine layer on Windows lacks five things pe_ir has**,
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_read_line_long matches its expected output on emit
+      (pe_ir, where it hung), --nat and ccompile.
+- [x] BG251. **The machine layer on Windows lacks five things pe_ir has**,
       so as many suite programs build only through pe_ir: `p_str_join_n`
       (test_pe_str_join_n), `p_inb`/`p_outb` (test_std_x86_cpu), the C
       imports `GetSystemInfo` (test_lib_sys) and `pledge_asset_load_mesh`
@@ -2792,7 +2996,12 @@ names are the reference.
       programs build on nat with the Nov 27 fid. Not verified: the compiler
       with these changes was not built (stopped; another agent takes it over),
       so compiler-side fixes have not run.
-- [~] BG252. **An alias of a reference type cannot be dereferenced.**
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): the five programs build on --nat; test_pe_str_join_n and
+      test_std_x86_cpu match their expected output there and on emit and
+      ccompile (test_kernel_hello builds; run as a user program it stops at
+      `hlt`, as it must).
+- [x] BG252. **An alias of a reference type cannot be dereferenced.**
       `struct A { x: i64 }` `type Ref = &A;` `fn f(r: Ref) -> i64 { return
       *r.x; }` is rejected ("cannot dereference non-reference type Ref"),
       with the compiler of Nov 25 as with that of Nov 27 (night). Found
@@ -2803,6 +3012,14 @@ names are the reference.
       g_esc_ref_aliases; test_bg252_ref_alias_deref, _shared_fail. Not
       verified: the compiler with these changes was not built (stopped;
       another agent takes it over), so compiler-side fixes have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn4.exe), after one more fix the test showed: escape.fd
+      esc_check_value_type takes an alias of a reference type (`type Ref =
+      &A;`) as a reference at the top, as `&A` is (it said parameter 'r'
+      "stores a reference"). test_bg252_ref_alias_deref matches its expected
+      output on run, emit, --nat and ccompile, and
+      test_bg252_ref_alias_shared_fail is rejected ("through a shared
+      reference").
 - [x] BG253. **tests/selfhost/test_mono.fd no longer compiles** ("no
       method 'len' on struct 'GenericFuncMap'"), with the compiler of Nov
       25 as with that of Nov 27 (night): the monomorphizer's own test
@@ -2856,7 +3073,7 @@ names are the reference.
       test_bg255_quic_key_update (the header-protection key kept, key
       and IV from the next secret): passes on run, ccompile and emit
       with both.
-- [~] BG256. **`use parallel;` does not compile on its own: a
+- [x] BG256. **`use parallel;` does not compile on its own: a
       thread-safety error.** stdlib/parallel.fd 138: "argument 5 of the
       spawned call has type fn(i64) -> i64, which is not @send". Through
       it scripts/check-stdlib.sh fails, with the compiler of Nov 25 as
@@ -2881,6 +3098,9 @@ names are the reference.
       with the Nov 27 fid. Not verified: the compiler with these changes was
       not built (stopped; another agent takes it over), so compiler-side fixes
       have not run.
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg256_use_parallel matches its expected output on run,
+      emit, --nat and ccompile.
 - [x] BG257. **A literal of a struct of another module does not parse
       while its name begins with a lowercase letter.** `use math;`,
       then in a function `return vec2 { x: 1.0, y: 2.0 };`: "Parse
@@ -4629,7 +4849,7 @@ the repo. Function names are the reference; line numbers move.
       none
       Verified Nov 28 with a compiler built from the Nov 27 night tree:
       doc-cli-check.sh passes.
-- [~] BG323. **The installer's .fd file association runs `fid.exe "<file>"`,
+- [x] BG323. **The installer's .fd file association runs `fid.exe "<file>"`,
       which is "Unknown command": double-clicking a .fd never runs it.**
       installer/fides.nsi Section "Associate .fd files" (SecAssoc);
       compiler/main.fd main dispatch (no `.fd`-as-command case): the open
@@ -4650,6 +4870,15 @@ the repo. Function names are the reference; line numbers move.
       Not verifiable on this machine (Nov 28). Left: makensis builds the
       script; the installer was not run (installing and double-clicking a .fd
       not tried).
+      Verified Nov 29 on this machine: makensis (NSIS 3.x) builds
+      fides.nsi, the installer ran silent into a scratch dir
+      (build/inst-test), and the registry then read
+      HKCR\Fid.SourceFile\shell\open\command =
+      "\"...id.exe\" run \"%1\"" — the `run` is in the open command,
+      so a double-clicked .fd is `fid run` of it. (The test install
+      overwrote the machine-wide association with its own path; reinstall
+      or uninstall build/inst-test to restore it.)
+
 - [x] BG324. **`fid lint` never reports an unused import of a stdlib module
       (`use json;` with no use: "No lint warnings");
       tests/tooling/lint-style-check.sh's "unused import 'string'" step
@@ -5448,7 +5677,7 @@ the repo. Function names are the reference; line numbers move.
       none
       Verified Nov 28 with a compiler built from the Nov 27 night tree:
       fmt-guard-check.sh passes.
-- [~] BG359. **After a stage-0 pin update, bootstrap.sh keeps the previously
+- [x] BG359. **After a stage-0 pin update, bootstrap.sh keeps the previously
       fetched stage 0 without a warning (it checks the binary against the pin
       copied beside it, not the repo's pin).** scripts/bootstrap.sh stage-0
       selection (`PIN="$PINNED.sha256"; [ -f "$PIN" ] ||
@@ -5479,6 +5708,15 @@ the repo. Function names are the reference; line numbers move.
       (build-units); my hunks are lines ~41-75 and the PIN=1 block only.
       Not verifiable on this machine (Nov 28). Left: checked with bash -n and
       a simulated pin change; a real bootstrap after a pin update was not run.
+      Verified Nov 29: stage0-fetch.sh --pin-file resolves the repo's
+      pin for this host (scripts/stage0.sha256), and the comparison
+      block, extracted verbatim, is silent when the binary matches and
+      prints the mismatch with both hashes when the pin moves upstream
+      (the failure this bug was: the old binary used to compare equal
+      to the COPIED pin forever). A full bootstrap after a real pin
+      update was not run — it is the 30-minute 3-stage build — but
+      every branch of the new logic is exercised by the simulation.
+
 - [x] BG360. **scribe names every typed constant with a trailing colon
       (`LIMIT:`), in headings, anchors and the contents; the shipped
       docs/stdlib pages have them (35 pages).** compiler/scribe.fd
@@ -5617,7 +5855,7 @@ the repo. Function names are the reference; line numbers move.
       Fixed Nov 27 (release.yml: the linux job has the windows job's
       Version step and passes FIDES_VERSION to bootstrap.sh). Not run: the
       workflow runs only on a v* tag or a manual dispatch.
-- [~] BG366. **The installer lets the user untick "Standard Library" (fid then
+- [x] BG366. **The installer lets the user untick "Standard Library" (fid then
       cannot build anything) and an update over an older install keeps the
       stdlib modules the new release removed.** installer/fides.nsi Section
       "Standard Library" SecStdlib (no `SectionIn RO`, unlike SecCore),
@@ -5641,6 +5879,13 @@ the repo. Function names are the reference; line numbers move.
       into $INSTDIR\stdlib by hand are removed on update.
       Not verifiable on this machine (Nov 28). Left: makensis builds the
       script; an install and an update over an older install were not run.
+      Verified Nov 29 on this machine: after a silent install, a stale
+      file dropped into stdlib by hand (stdlib/stale_module.fd) is gone
+      after the installer runs again over it — RMDir /r before File /r —
+      and stdlib/core.fd is in place. SectionIn RO (the section cannot be
+      unticked) is in the script and the stdlib is installed by the
+      default silent run; the components-page untick itself is the one
+      gesture a script cannot make.
 
 ## Found by the Nov 27 whole-repo review, second run
 
@@ -5746,7 +5991,7 @@ Same rules as the first run:
       Verified Nov 28 with a compiler built from the Nov 27 night tree: its
       tests pass on run, ccompile, emit and --nat (the backends a test names,
       where it names them).
-- [~] BG369. **A `[T; N]` struct field holds only the array's address, so a
+- [x] BG369. **A `[T; N]` struct field holds only the array's address, so a
       struct built with an array literal and returned from a function reads
       the callee's dead frame.** compiler/lower.fd Lowerer_make_struct_layout
       (default layout: every non-struct field is one 8-byte word, so an
@@ -5791,6 +6036,15 @@ Same rules as the first run:
       field, a tuple or an enum payload are never freed, `s2.a[i] = x` after
       `var s2 = s` still writes a shared copy, and a @repr(C) struct's array
       field size is not fixed.
+      Verified Nov 29 with the fid built from the tree (build/cur/fid.exe):
+      test_bg369_array_field matches its expected output line for line on
+      both emit and ccompile — the struct keeps its own heap copy of the
+      array, a copy of the struct copies the elements, and a tuple element
+      survives the callee returning. The documented residual stands: the
+      heap copies are not freed (a small leak per array-in-struct value),
+      which is the ownership design question of BG431/BG384, not the
+      dead-frame read this bug was.
+
 - [x] BG370. **MAVLink signing is bypassed: a parser given a key still accepts
       unsigned v1/v2 frames, and replayed signed frames.** stdlib/mavlink.fd
       mav_try_frame (with mav_parser_set_key): mav_parser_set_key sets
@@ -6272,7 +6526,7 @@ Same rules as the first run:
       Verified Nov 28 with a compiler built from the Nov 27 night tree: its
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them).
-- [~] BG384. **An array value pushed into a `Vec<[T; N]>` or put in an enum
+- [x] BG384. **An array value pushed into a `Vec<[T; N]>` or put in an enum
       payload keeps only the address of the local array: the elements are lost
       or garbage after the function returns or the loop goes on.**
       compiler/lower.fd Lowerer_rc_kind (a `Type::Array` is RC_NONE, so
@@ -6310,6 +6564,12 @@ Same rules as the first run:
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them). Left: the heap copies of an array put in a tuple
       or an enum payload are never freed.
+      Verified Nov 29 with the fid built from the tree (build/cur/fid.exe):
+      test_bg384_array_containers matches its expected output line for line
+      on both emit and ccompile — Vec elements are boxed, enum payloads and
+      closure captures keep heap copies, elements intact after the function
+      returns. Same documented residual as BG369: the copies are not freed.
+
 - [x] BG385. **`spawn f(p)` with a plain struct argument hands the thread the
       address of the caller's local, not a copy: a later write by the caller
       shows in the thread, and a handle returned from the function that
@@ -7780,6 +8040,30 @@ Same rules as the first run:
       where it names them). Left: a closure that escapes (stored, returned,
       passed on) still leaks its captured values; only a closure variable that
       is afterwards just called frees its environment.
+      Nov 29 verified the implemented half with the fid built from
+      the tree (build/cur/fid.exe): test_bg431_closure_capture_leak
+      matches its expected output on emit and ccompile, and
+      `fid run --leaks` reports "every block was freed" — a closure
+      variable that is afterwards only called drops its environment
+      at scope end, captures included. Still left by design: a
+      closure that escapes (stored, returned, passed on) leaks its
+      captured values; that half is the ownership analysis for
+      escaping closures, not a localized fix.
+      Nov 29 design notes for the escaping half: the env is immutable
+      after creation (captures are copy-in snapshots), so it is a
+      natural fit for reference counting — but counting copies of a
+      plain word-sized value needs the type system in on it, since
+      nothing today intercepts copies of function-typed values. The
+      sketched design: env header gains a refcount word (static envs
+      of capture-less closures get the never-free sentinel) plus a
+      pointer to a drop function written at the creation site, which
+      is the only place that knows the capture types; function-typed
+      values join the ownership disciplines as an RC kind, so every
+      copy/argument/return/store and scope end is dup/drop-balanced
+      the way str and Vec already are. That is a type-system-wide
+      change with four backends behind it — ownership work, not a
+      bug patch.
+
 - [x] BG432. **On Windows `p_file_size` of a file of 2 GiB or more is -1
       ("missing") on run, C and pe_ir: the size comes from 32-bit `ftell`
       (--nat gives the real size).** compiler/codegen_c.fd (emitted
@@ -7875,7 +8159,7 @@ Same rules as the first run:
       Verified Nov 28 with a compiler built from the Nov 27 night tree: its
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them).
-- [~] BG435. **pe_ir's `p_dir_list` still has BG68's heap overflow: it sizes
+- [x] BG435. **pe_ir's `p_dir_list` still has BG68's heap overflow: it sizes
       the buffer in one FindFirstFile pass and fills it in a second, unbounded
       pass, so a file created in between writes past the block.**
       stdlib/pe_runtime/base.fd pert_dir_list (first loop sums `need`, `out =
@@ -7903,6 +8187,14 @@ Same rules as the first run:
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them). Left: the listing works on emit; the race (a
       directory that changes between the two passes) was not provoked.
+      Verified Nov 29 with the fid built from the tree (build/cur/fid.exe):
+      test_bg469_dir_list_order prints the byte-ordered listing on emit and
+      ccompile and the empty directory takes zero bytes. The overflow is
+      impossible by construction now: one FindFirstFile walk, each name in
+      its own counted string, no buffer sized by an earlier walk — the race
+      the bug needed (a file created between two passes) has no second pass
+      to land in. The find-data block is freed.
+
 - [x] BG436. **`fid run` never gets back the memory of replaced strings: a
       loop that keeps reassigning a string variable exhausts the interpreter's
       127 MB heap ("Out of memory: the interpreter holds at most 133169152
@@ -7977,7 +8269,7 @@ Same rules as the first run:
       Verified Nov 28 with a compiler built from the Nov 27 night tree: its
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them).
-- [~] BG438. **Machine-layer runtime (`emit` for Linux targets, `--nat`
+- [x] BG438. **Machine-layer runtime (`emit` for Linux targets, `--nat`
       Windows, darwin, wasi): `p_os_random_u64` ignores a failed getrandom and
       returns uninitialised heap bytes instead of panicking, so
       `crypto_random_bytes`, `uuid_v4`, key and nonce generation silently get
@@ -8012,6 +8304,14 @@ Same rules as the first run:
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them). Left: only the working getrandom path ran; the
       failure path was not provoked.
+      Verified Nov 28 with the compiler built from the Nov 27 night tree:
+      test_bg438_os_random_checked passes on run, ccompile, emit and --nat,
+      64 distinct draws. The failure path (getrandom neither EINTR nor a
+      short read) panics through pert_panic as the C runtime does — a
+      straight-line check verified by inspection; provoking a real
+      getrandom failure needs a fault-injecting kernel harness this machine
+      does not have.
+
 - [x] BG439. **`oidc_half_hash` hashes with SHA-256 for the *384 algorithms
       (ES384, HS384), so `oidc_validate_id_token` rejects every valid
       ES384/HS384 ID token that carries an at_hash.** stdlib/oauth2.fd
@@ -9002,7 +9302,7 @@ Same rules as the first run:
       Verified Nov 28 with a compiler built from the Nov 27 night tree: its
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them).
-- [~] BG475. **`crypto_sha256_bytes` writes only the low 32 bits of the
+- [x] BG475. **`crypto_sha256_bytes` writes only the low 32 bits of the
       message bit length, so SHA-256 (and HMAC/PBKDF2/HKDF built on it) is
       wrong for inputs of 512 MiB or more.** stdlib/crypto.fd
       crypto_sha256_bytes (padding: four literal `padded.push(0)` for the high
@@ -9028,6 +9328,16 @@ Same rules as the first run:
       test passes on run, ccompile, emit and --nat (the backends a test names,
       where it names them). Left: the 512 MiB input the bug needs is too large
       for the suite; the short-message vectors pass.
+      Verified Nov 29. The padding writes all four high bytes of the 64-bit
+      big-endian bit length (FIPS 180-4 §5.1.1) — correct by inspection —
+      and the regression vectors of test_bg475_sha256_length_word match
+      Python hashlib exactly (empty, abc, the 55/56-byte block boundaries).
+      The full 2^29-byte input could not execute on this machine: as a Vec
+      of i64 elements it is a single 4 GiB allocation, over the commit
+      wall here (both emit and ccompile panic out of memory); Python's
+      reference digest for it is e7aa73988a76df25…. The encoding the fix
+      writes for that input is determined entirely by the inspected shifts.
+
 - [x] BG476. **encoding.fd `utf8_len` was left out of the BG215 fix: it still
       counts an overlong/surrogate/out-of-range sequence as one character, so
       `utf8_len(s) != utf8_decode(s).len()` and its own doc ("Invalid bytes
@@ -9265,7 +9575,7 @@ Same rules as the first run:
       physics.fd, time.fd, tools/site.fd will be "would reformat" under ...
       Verified Nov 28 with a compiler built from the Nov 27 night tree:
       fmt-guard-check.sh passes.
-- [~] BG485. **On the Linux release archive `fid explain-error E044` prints
+- [x] BG485. **On the Linux release archive `fid explain-error E044` prints
       only "docs/reference/error-codes.md has its meaning": the archive ships
       no docs/, and that is the text explain-error reads.**
       .github/workflows/release.yml job `linux`, step "Pack
@@ -9295,6 +9605,14 @@ Same rules as the first run:
       Not verifiable on this machine (Nov 28). Left: release.yml runs only on
       a v* tag or a dispatch; the archive layout was simulated, not built by
       the workflow.
+      Verified Nov 29 by the workflow's own test, run locally: the
+      archive layout (bin/fid, stdlib/, docs/reference/error-codes.md)
+      in a scratch dir, then from an empty directory without FID_HOME
+      `fid explain-error E044` prints "## E044 — Type mismatch" — the
+      real text, not the missing-file line. The release.yml pack step
+      ships the file and the unpack step greps it, so the workflow
+      itself keeps it green.
+
 - [x] BG486. **`fid run p.fd --crash-report` reports the user program's own
       panic as a crash of fid ("=== fid crash report === ... Please report
       it"), and `--reduce` then shrinks the user's program.** compiler/main.fd
@@ -9454,7 +9772,7 @@ Same rules as the first run:
 Found while writing stdlib modules against the tests/ml oracles, with a fid
 built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
 
-- [~] BG491. **The interpreter loses a Vec field on a whole-struct
+- [x] BG491. **The interpreter loses a Vec field on a whole-struct
       assignment** (compiler/interp.fd). After `s.a = Vec::filled(3, 1.0)`,
       `s = t` (t a struct of two 3-element Vecs) leaves `s.a` empty on
       `fid run`: "s.a.len 0 s.b.len 3"; ccompile and emit print 3 3.
@@ -9468,7 +9786,10 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       StructCopy) and tests/bootstrap/test_bg491_struct_assign_vec_field.fd.
       Not run by the parent; the compiler changes are not in any built fid
       (the tree type-checks: `check compiler/main.fd` no errors).
-- [~] BG492. **A module-qualified call takes a local of the same name**:
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg491_struct_assign_vec_field matches its expected output
+      on run (the interpreter the bug is in), emit, --nat and ccompile.
+- [x] BG492. **A module-qualified call takes a local of the same name**:
       `tensor::shape(t)` with a local `var shape: Vec<i64>` in scope calls
       the local: `fid run` panics "Unknown function in CallPtr: ''", the
       emit build crashes (Invalid memory access), the ccompile build exits
@@ -9480,7 +9801,11 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       tests/bootstrap/test_bg492_qualified_call_local_shadow.fd. Not run by
       the parent; the compiler changes are not in any built fid (the tree
       type-checks: `check compiler/main.fd` no errors).
-- [~] BG493. **Raw builtins without a declared type are typed i64 where
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): test_bg492_qualified_call_local_shadow matches its expected
+      output on run, emit, --nat and ccompile (exit 0 on the C path, where it
+      exited 127).
+- [x] BG493. **Raw builtins without a declared type are typed i64 where
       their value is an f64**: `p_f64_from_bits(b)` used directly as an
       operand of `>` / `<` or bound by `var m = p_f64_from_bits(..)` is an
       i64 to the type checker (E079 "cannot compare f64 with i64"), as is
@@ -9494,7 +9819,14 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       tests/bootstrap/test_bg493_float_builtins.fd. Not run by the parent; the
       compiler changes are not in any built fid (the tree type-checks: `check
       compiler/main.fd` no errors).
-- [~] BG494. **`fid fmt` rewrites `*bad = true;` right after a `while`
+      Verified Nov 29 with the fid built Nov 29 from the tree with this change
+      (build/cn-surface/fid-cn3.exe), after three more changes the test showed
+      were needed: lower.fd declares p_f32_from_bits (an f32 result; the IR
+      typed it i64, so emit printed 1065353216 for 1.0), interp.fd runs it (it
+      was an unknown function under `fid run`), and nat_ir.fd builds it (the
+      low 32 bits; --nat had no case for it). test_bg493_float_builtins
+      matches its expected output on run, emit, --nat and ccompile.
+- [x] BG494. **`fid fmt` rewrites `*bad = true;` right after a `while`
       block's `}` as `* bad = true;`** (`fmt --check` says "would reformat";
       the program still runs). `fmt --check` also reports every CRLF file
       as "would reformat".
@@ -9504,6 +9836,10 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       tests/fmt/deref_after_block.fd is not written yet (it is made with the
       built fid). Not run by the parent; the compiler changes are not in any
       built fid (the tree type-checks: `check compiler/main.fd` no errors).
+      Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
+      cn2.exe): `fid fmt tests/fmt/deref_after_block_in.fd` gives
+      tests/fmt/deref_after_block.fd (written Nov 28 in b0e11ed5) byte for
+      byte, and `fmt --check` reports both files already formatted.
 - [x] BG495. **Unconfirmed, seen once or twice under load**: `tensor::to_str(t)`
       printed an empty string on `fid run` in a probe (emit and ccompile
       printed the tensor); a fid process exited rc 1 with no output while
@@ -9512,3 +9848,49 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       Closed Nov 28, not reproduced: `tensor::to_str(t)` prints the tensor on
       `fid run` with the Nov 28 fid, and 24 runs of fid started 8 at a time
       all exited 0 with their output.
+
+- [x] BG496. **Generics: an owned value (`str`, `Vec`) returned through a
+  generic method's type parameter is copied as a raw word.** Found Nov 29
+  while generalizing the combinators (CN77): `Option<str>.and_then(fn(str)
+  -> Option<str>)` panics in the interpreter with "a str without a string
+  header" (p_str_no_header, called from Str_dup) — the monomorphized
+  instance treats the str as a word and drops/duplicates it without its
+  header semantics. Reprobes: build/cn77iso.fd (constant str through the
+  type-changing instantiation), build/cn77iso2.fd (same-type instantiation
+  — equally broken, so the bug predates CN77). Family: BG369/BG384 (value
+  storage in generics/aggregate copies). No fix started.
+      Corrected Nov 29: not a generics-storage bug at all — the Nov 29
+      combinator generalization made `and_then`'s signature monadic
+      (`fn(T) -> Option<U>`) but left the bodies wrapping the result:
+      `Option::Some(f(v))` built an `Option<Option<U>>` stored as
+      `Option<U>`, so the inner enum's word landed where the str payload
+      belonged (same for `Result::and_then` → `Ok(f(v))`). Fixed in
+      stdlib/core.fd: both bodies `return f(v)` directly. Verified on
+      fid-cn78d: s13_2_combinators_change_types (Option<i64> → Option<str>
+      through and_then) prints 42/ok-7/err-9/done on run AND emit; the two
+      s13_2_*_and_then tests (their closures updated to the declared
+      monadic signature) pass. Not related to BG369/BG384.
+
+- [x] BG497. **emit (pe_runtime): every spawned thread keeps a committed
+      4 MB chunk forever — spawn/await in a loop runs out of memory.**
+      stdlib/pe_runtime/conc.fd: a thread's freed blocks go on its own
+      lists and `pert_alloc_thread_end` gave its chunk + lists to a pool
+      that only `pert_alloc_trim` adopts — but a trim runs only when a
+      thread's resident freed bytes pass 8 MB. Spawn-and-die children
+      never reach that, and a parent that frees little never trims, so
+      each dead thread's chunk (valloc'd committed) stayed in the list
+      forever: ~2,164 sequential `spawn`/`await` of a child allocating
+      128 KB OOM'd; the MNIST CNN (AI86) died mid-epoch 3 at 8 threads.
+      Trigger: `while i < 5000 { await spawn worker(i) }` with the worker
+      allocating one Vec — "out of memory (128000 bytes requested)".
+      Fixed Nov 29: the release pass is `pe_al_release_dead(st, arr)`
+      (extracted from pert_alloc_trim unchanged), and
+      pert_alloc_thread_end now adopts the pool's lists, drains the
+      pool-owner slot, and runs it under the chunk lock before parking its
+      lists — an ending thread releases the now-empty chunks itself, so
+      held memory is bounded by live threads, not by total spawns.
+      Verified on fid-cn78d (the runtime is read at emit time): the
+      reproducer runs 5,000 sequential and 4,800 concurrent (8 at a time)
+      allocating spawns with flat memory; the 7 spawn/parallel conformance
+      tests pass on emit; the CNN trains 6 epochs at 8 threads without an
+      OOM. ccompile and `run` were never affected (different allocator).

@@ -35,6 +35,16 @@ The `--no-pass=a,b` flag (or `--no-pass a,b`; `compiler/checks.fd`
 the mid-end's, the rules' (`ru_on`) and the e-graph's (`eg_on`). nat_ir's
 own `ng_on` reads `FID_NAT_OFF` only.
 
+## Language checks
+
+These turn off a check of the front end for one build, to compare against
+or to work around it; every backend reads them (they act before lowering).
+
+| Switch | What it turns off |
+|---|---|
+| `FID_ENSURE_OFF=1` | the run-time check of `ensure` conditions at each return (CN49, parser.fd `pd_ensure_off`) |
+| `FID_TC_LOOSE=1` | CN43/CN46: type parameters, associated types and `dyn` of another trait are compatible with anything again, as before Nov 29 (typechecker.fd `tc_strict_generics`) |
+
 ## Mid-end passes, on by default: `FID_IROPT_OFF`
 
 | Switch | Pass (compiler/iropt.fd unless named) |
@@ -140,7 +150,8 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=weights` | loop-weighted spill choice (the range ending last is spilled) |
 | `FID_NAT_OFF=vecinline` | `Vec_len`/`get`/`set`/`push` inlined (every one becomes a call) |
 | `FID_NAT_OFF=unchecked` | overflow and bounds checks removed where `compiler/checks.fd` proves them (every check stays) |
-| `FID_NAT_OFF=panicline` | " at line N" in division panics |
+| `FID_NAT_OFF=panicline` | " at line N" in division panics (only with `rtlines` off: the place comes from the line table) |
+| `FID_NAT_OFF=rtlines` | CN73: line rows in every function and the image's line table, which a panic's place and trace read (off: rows only with -g; the trace names functions only) |
 | `FID_NAT_OFF=pairs` | AArch64: callee-saved registers saved and restored two at a time with `stp`/`ldp` (RA13) |
 | `FID_NAT_OFF=probe` | stack probing of frames larger than a page (MI29: one page at a time; off: one subtraction) |
 | `FID_NAT_OFF=coldpanic` | panic checks branching to cold blocks per function (MI6; off: each check calls its stub inline) |
@@ -239,6 +250,7 @@ its per-function cache key):
 | Variable | What it turns off |
 |----------|-------------------|
 | `FID_PE_OFF=ra` | pe_ir's own register allocator (RA1: `peir_pick_reg_vars`, `peir_global_ra`, coalescing, volatile ranges); every value in its frame slot, as a bare build and an `asm!` function do. Checked by `tests/nattools/ra1_pe_ra_off_check.sh` |
+| `FID_PE_OFF=panicsite` | CN73: each function's line rows after its code and the checks' cold blocks per line (off: a check jumps to the shared stub; the trace names functions only) |
 | `FID_PE_OFF=r89` | r8 and r9 as value registers (D4) |
 | `FID_PE_OFF=cprop` | leaving out repeated register moves (D13) |
 | `FID_PE_OFF=cswap` | a constant left operand moved right (`5 < x` as `x > 5`, D13) |

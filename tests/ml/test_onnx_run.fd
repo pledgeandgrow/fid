@@ -1,0 +1,111 @@
+// tests/ml/test_onnx_run.fd — aiml-roadmap AI29: the models of AI28 run
+// against onnxruntime's outputs (tests/ml/oracle/onnxrun.json) within 1e-4.
+// attrs (a Custom op) and mnist-12-int8 (the quantized operators, AI42)
+// are out of the oracle, documented in gen_onnxrun.py.
+
+use onnx;
+use onnx_run;
+use json;
+use ml_oracle;
+use math;
+
+fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ints_of(d: &JsonDoc, node: i64) -> Vec<i64> {
+    return mlo_int_list(d, node);
+}
+
+fn keys_of(d: &JsonDoc, node: i64) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < jd_len(d, node) {
+        out.push(jd_key(d, node, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn run_case(r: &mut MlReport, d: &JsonDoc, cases: i64, name: str, tol: &MlTol) {
+    val c: i64 = jd_get(d, cases, name);
+    val m: OnnxModel = onnx_load("tests/ml/data/onnx/" + name + ".onnx");
+    if !m.ok {
+        mlo_bad(r, name + " load", "parse error", "ok");
+        return;
+    }
+    // gather the oracle inputs
+    val inode: i64 = jd_get(d, c, "inputs");
+    val ikeys: Vec<str> = keys_of(d, inode);
+    var inames: Vec<str> = Vec::new();
+    var ivals: Vec<RTen> = Vec::new();
+    var i: i64 = 0;
+    while i < ikeys.len() {
+        val one: i64 = jd_get(d, inode, ikeys.get(i));
+        val shape: Vec<i64> = ints_of(d, jd_get(d, one, "shape"));
+        val data: Vec<f64> = hexs(d, jd_get(d, one, "data"));
+        inames.push(ikeys.get(i));
+        ivals.push(RTen { shape: shape, data: data });
+        i = i + 1;
+    }
+    println("running " + name);
+    val res: RunResult = onnx_run(&m, &inames, &ivals);
+    if !res.ok {
+        mlo_bad(r, name + " run", "unimplemented " + res.err, "ok");
+        return;
+    }
+    // compare every output
+    val onode: i64 = jd_get(d, c, "outputs");
+    val okeys: Vec<str> = keys_of(d, onode);
+    i = 0;
+    while i < okeys.len() {
+        val one2: i64 = jd_get(d, onode, okeys.get(i));
+        val want: Vec<f64> = hexs(d, jd_get(d, one2, "data"));
+        var gi: i64 = 0;
+        var found: bool = false;
+        while gi < res.env_names.len() {
+            if res.env_names.get(gi) == okeys.get(i) {
+                found = true;
+                val got: RTen = res.env_vals.get(gi);
+                var j: i64 = 0;
+                while j < want.len() && j < got.data.len() {
+                    mlo_check_f64(r, name + "/" + okeys.get(i) + "[" + int_to_str(j) + "]", got.data.get(j), want.get(j), tol);
+                    j = j + 1;
+                }
+                if got.data.len() != want.len() {
+                    mlo_bad(r, name + "/" + okeys.get(i) + " len", int_to_str(got.data.len()), int_to_str(want.len()));
+                }
+            }
+            gi = gi + 1;
+        }
+        if !found {
+            mlo_bad(r, name + "/" + okeys.get(i), "missing output", "present");
+        }
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("onnxrun");
+    val d: JsonDoc = mlo_open(&mut r, "onnxrun");
+    val cases: i64 = jd_get(&d, 0, "cases");
+    val tol: MlTol = mlo_tol_close(0.0001, 0.0001);
+    val names: Vec<str> = keys_of(&d, cases);
+    var i: i64 = 0;
+    while i < names.len() {
+        run_case(&mut r, &d, cases, names.get(i), &tol);
+        i = i + 1;
+    }
+    println("PASS onnxrun " + int_to_str(r.n - r.bad) + " of " + int_to_str(r.n) + " cases");
+    if r.bad > 0 {
+        return 1;
+    }
+    return 0;
+}

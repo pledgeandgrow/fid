@@ -74,7 +74,7 @@ printf '%s\n' "${TESTS[@]}" | xargs -P "$JOBS" -I{} bash -c 'one "$@"' _ {}
 
 # The panic's message without its details (the interpreter also prints the
 # operands and the source line), as scripts/cross-test.sh compares it
-panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/^(Panic: [^:]*).*/\1/; s/ at line [0-9]+$//'; }
+panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/( at [^ ]+:[0-9]+| at line [0-9]+)? in [A-Za-z_][A-Za-z0-9_]*( \([^)]*\))?$//; s/^(Panic: [^:]*).*/\1/; s/ at line [0-9]+$//'; }
 # same <b> <kind1> <kind2>: same exit code, panic message and stdout
 same() {
   [ "$(cat "$OUT/$1.$2.rc" 2>/dev/null)" = "$(cat "$OUT/$1.$3.rc" 2>/dev/null)" ] \

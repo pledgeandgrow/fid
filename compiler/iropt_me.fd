@@ -798,6 +798,32 @@ fn ime_panic_frame(callee: str, called: str) -> bool {
 /// (its parameters are the arguments, its allocas go to f's entry block),
 /// each return stores the result and jumps to the rest, and the call
 /// becomes a load of the result there.
+/// CF36: a block's instructions up to and including its first terminator
+/// (what follows it never runs).
+fn ime_live_prefix(g: &IrFunction, ids: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < ids.len() {
+        // CF34: an id listed with no instruction (a closure's body ended
+        // with one) is skipped, as every backend skips it; copied, it read
+        // as Unreachable (peir_inst_of) and the caller trapped (ud2)
+        match IrFunction_get_inst(g, ids.get(i)) {
+            OptInst::None => {
+                i = i + 1;
+                continue;
+            }
+            OptInst::Some(_) => {
+            }
+        }
+        out.push(ids.get(i));
+        if inst_is_terminator(peir_inst_of(g, ids.get(i))) {
+            return out;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
 fn ime_inline_site(f: &mut IrFunction, g: &IrFunction, bi: i64, k: i64, call_id: i64, args: Vec<i64>) {
     // K10: @simd rides along — the annotation's guards and checked-op
     // vectorization then cover the copied loops (without this, inlining a
@@ -928,15 +954,28 @@ fn ime_inline_site(f: &mut IrFunction, g: &IrFunction, bi: i64, k: i64, call_id:
         new_idx.push(f.blocks.len() - 1);
         gb = gb + 1;
     }
+    // CF36: a block's instructions after its first terminator never run
+    // (a `return` inside a `comptime if` left the function's end code after
+    // it in the same block); copied, its second Return became a second
+    // Store to the result slot, and DSE then kept the dead one's value
     // pass 1: every instruction gets its id (with its own type)
+    // BG243: the copies and their lines for iro_inl_note, as the main
+    // inliner records them (inline2 inlined without a record: a debug
+    // build had no inlined_subroutine for its calls)
+    var inl_body: Vec<str> = Vec::new();
     gb = 0;
     while gb < g.blocks.len() {
-        var gids: Vec<i64> = g.blocks.get(gb).instructions;
+        var gids: Vec<i64> = ime_live_prefix(g, g.blocks.get(gb).instructions);
         var q: i64 = 0;
         while q < gids.len() {
             var gi: i64 = gids.get(q);
             var nv: i64 = ime_detached(f, peir_inst_of(g, gi));
             ime_copy_line(f, g, gi, nv);
+            var inl_ln: i64 = iro_line_of(g, gi);
+            if str_len(ir_value_file_rec(g.name, gi)) > 0 {
+                inl_ln = 0;
+            }
+            inl_body.push(int_to_str(nv) + ":" + int_to_str(inl_ln));
             if gi >= 0 && gi < vm.len() {
                 vm.set(gi, nv + 1);
             }
@@ -947,7 +986,7 @@ fn ime_inline_site(f: &mut IrFunction, g: &IrFunction, bi: i64, k: i64, call_id:
     // pass 2: operands, targets, returns; allocas to the entry block
     gb = 0;
     while gb < g.blocks.len() {
-        var gids2: Vec<i64> = g.blocks.get(gb).instructions;
+        var gids2: Vec<i64> = ime_live_prefix(g, g.blocks.get(gb).instructions);
         var out: Vec<i64> = Vec::new();
         var q2: i64 = 0;
         while q2 < gids2.len() {
@@ -992,6 +1031,14 @@ fn ime_inline_site(f: &mut IrFunction, g: &IrFunction, bi: i64, k: i64, call_id:
     var hb: BasicBlock = f.blocks.get(bi);
     hb.instructions.push(jid);
     f.blocks.set(bi, hb);
+    // BG243: record the inlined call for the debug build, as the main
+    // inliner does (iropt.fd): caller, callee, call line, the copies and
+    // what follows them in the call's block
+    var inl_call: i64 = iro_line_of(f, call_id);
+    if str_len(ir_value_file_rec(f.name, call_id)) > 0 {
+        inl_call = 0;
+    }
+    iro_inl_note(f, g.name, inl_call, inl_body, &all, k, call_id);
     ime_recompute_preds(f);
 }
 

@@ -3378,7 +3378,53 @@ pub fn pe_module_has_fn(module: &IrModule, name: str) -> bool {
 /// "C"` function `name`: `pert_c_<C name>` (putchar, puts: stdout goes
 /// through this backend's own output, unbuffered and in order with print,
 /// as all of it goes through C stdio in the C backend).  "" = no override.
+/// pe_ir_c_override's index: pledge_name -> its extern_decls position + 1,
+/// for the module whose extern_decls it was built from (their count and
+/// first and last names; a different module builds it again). A scan of
+/// every extern per call looked up was a cost per call that grew with the
+/// program.
+var g_pco_index: i64 = 0;
+var g_pco_sig: str = "";
+
+fn pe_ir_c_override_sig(module: &IrModule) -> str {
+    val ne: i64 = module.extern_decls.len();
+    if ne == 0 {
+        return "0";
+    }
+    return int_to_str(ne) + "|" + module.extern_decls.get(0).pledge_name + "|" + module.extern_decls.get(ne - 1).pledge_name;
+}
+
 pub fn pe_ir_c_override(module: &IrModule, name: str) -> str {
+    val sig: str = pe_ir_c_override_sig(module);
+    if g_pco_index == 0 || sig != g_pco_sig {
+        if g_pco_index == 0 {
+            g_pco_index = HashMap_new();
+        } else {
+            HashMap_clear(g_pco_index);
+        }
+        var bi: i64 = 0;
+        while bi < module.extern_decls.len() {
+            val pn: str = module.extern_decls.get(bi).pledge_name;
+            if !HashMap_contains(g_pco_index, pn) {
+                HashMap_insert(g_pco_index, pn, bi + 1);
+            }
+            bi = bi + 1;
+        }
+        g_pco_sig = sig;
+    }
+    val at: i64 = HashMap_get(g_pco_index, name);
+    if at <= 0 {
+        return "";
+    }
+    var over: str = "pert_c_" + module.extern_decls.get(at - 1).c_name;
+    if pe_module_has_fn(module, over) {
+        return over;
+    }
+    return "";
+}
+
+/// The scan pe_ir_c_override replaced (kept for the comparison above).
+pub fn pe_ir_c_override_scan(module: &IrModule, name: str) -> str {
     var i: i64 = 0;
     while i < module.extern_decls.len() {
         // SP3: the fields read in place (a `var` of the element copied
@@ -3640,6 +3686,10 @@ pub fn pe_ir_needed_functions(module: &IrModule) -> Vec<str> {
     // so a bare build never has it.
     if pe_module_has_fn(module, "pert_crash_report") {
         roots.push("pert_crash_report");
+    }
+    // CN73: and pert_panic_tail (the panic's place and trace)
+    if pe_module_has_fn(module, "pert_panic_tail") {
+        roots.push("pert_panic_tail");
     }
     // P12: the entry point calls pert_limits_boot; p_malloc / p_free call
     // pert_lim_take / pert_lim_give (PeirGen_gen_lim_call)
@@ -5050,6 +5100,39 @@ pub fn ir_note_program_files(prog: &Program, path: str) {
         }
         i = i + 1;
     }
+}
+
+/// CN73: a source path as a panic names it: with `/` between its parts; a
+/// relative path as it is (it is under the directory the build ran in); a
+/// file of a standard library from its `stdlib/`; any other absolute path
+/// by the file's name alone (an image does not carry the build's own
+/// directories, RL13).
+pub fn ir_shown_path(p: str) -> str {
+    if str_len(p) == 0 {
+        return p;
+    }
+    var q: str = str_replace(p, "\\", "/");
+    while str_starts_with(q, "./") {
+        q = str_slice(q, 2, str_len(q));
+    }
+    var absolute: bool = str_starts_with(q, "/") || (str_len(q) > 1 && str_slice(q, 1, 2) == ":");
+    if !absolute && !str_contains(q, "../") {
+        return q;
+    }
+    var si: i64 = str_rfind(q, "/stdlib/");
+    if si >= 0 {
+        return str_slice(q, si + 1, str_len(q));
+    }
+    var s: i64 = str_rfind(q, "/");
+    if s >= 0 {
+        return str_slice(q, s + 1, str_len(q));
+    }
+    return q;
+}
+
+/// CN73: the file of function `name` as a panic names it ("" unknown).
+pub fn ir_fn_shown_file(name: str) -> str {
+    return ir_shown_path(ir_fn_src_file(name));
 }
 
 // --- DB1: the library's files ----------------------------------------------

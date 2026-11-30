@@ -3865,7 +3865,9 @@ fn pe_pf_framed(at: i64) -> bool {
 // slots made before sampling starts, [key][count][depth][bucket]*; only
 // the sampler thread writes it. Printed root first, `main;work;fib 123`
 // (flamegraph.pl, speedscope).
-const PE_PF_STACKS: i64 = 4096;
+// 32,768 distinct stacks (26 MB, allocated only under FID_PROF=folded): at
+// 4,096 the compiler's own emit lost 93% of its samples to the overflow row
+const PE_PF_STACKS: i64 = 32768;
 const PE_PF_FDEPTH: i64 = 96;
 const PE_PF_SLOT: i64 = 99;  // words per slot: 3 + PE_PF_FDEPTH
 var pe_pf_stk: i64 = 0;  // the stack table (0: not folded)
@@ -4964,6 +4966,26 @@ pub fn pert_alloc_trim(st: i64, arr: i64) -> i64 {
     if tab != 0 {
         pe_al_drain(arr, tab, 0);
     }
+    pe_al_release_dead(st, arr);
+    pe_k_unlock(st + PE_AL_ST_LOCK);
+    var resident: i64 = pe_load(arr + PE_AL_FREE);
+    var next: i64 = resident + resident / 4;
+    if next < PE_AL_TRIM_MIN {
+        next = PE_AL_TRIM_MIN;
+    }
+    pe_store(arr + PE_AL_NEXT, next);
+    return 0;
+}
+
+/// The release pass over the free lists of `arr` (under the chunk lock):
+/// the chunks whose every handed-out byte is on these lists and no thread
+/// bumps from are unlinked and given back to the system, keeping
+/// PE_AL_KEEP_EMPTY of them; the inside pages of big free blocks left are
+/// decommitted; [408] of `arr` kept in step. Called by pert_alloc_trim and
+/// by pert_alloc_thread_end — an ending thread runs it itself so the
+/// chunks of spawn-and-die threads are released at exit, not left for a
+/// trim no live thread may ever run.
+fn pe_al_release_dead(st: i64, arr: i64) {
     // each chunk's bytes on this thread's lists
     var c: i64 = pe_load(st + PE_AL_ST_CHUNKS);
     while c != 0 {
@@ -5051,13 +5073,6 @@ pub fn pert_alloc_trim(st: i64, arr: i64) -> i64 {
             c = nc;
         }
     }
-    pe_k_unlock(st + PE_AL_ST_LOCK);
-    var next: i64 = resident + resident / 4;
-    if next < PE_AL_TRIM_MIN {
-        next = PE_AL_TRIM_MIN;
-    }
-    pe_store(arr + PE_AL_NEXT, next);
-    return 0;
 }
 
 /// The OS thread running this ends (pert_thread_main): its chunk is retired
@@ -5100,6 +5115,21 @@ pub fn pert_alloc_thread_end() {
         pe_al_drain(arr, slot, 1);
     }
     pe_store(arr + PE_AL_SLOT, 0);
+    // An ending thread runs the release pass itself: it adopts the lists
+    // the threads before it left (a spawn-and-die program's pool would
+    // otherwise wait for a trim no live thread may ever run — every child
+    // took a committed 4 MB chunk whose freed blocks sat unreleased), then
+    // gives the now-empty chunks back, its own included.
+    val pool0: i64 = pe_load(st + PE_AL_ST_POOL);
+    if pool0 != 0 {
+        pe_al_splice(pool0, arr);
+        pe_store(st + PE_AL_ST_POOL, 0);
+    }
+    val tab0: i64 = pe_load(st + PE_AL_ST_OWNERS);
+    if tab0 != 0 {
+        pe_al_drain(arr, tab0, 0);
+    }
+    pe_al_release_dead(st, arr);
     val pool: i64 = pe_load(st + PE_AL_ST_POOL);
     if pool == 0 {
         pe_store(arr + PE_AL_NEXT, 0);

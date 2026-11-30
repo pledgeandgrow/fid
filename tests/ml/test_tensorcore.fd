@@ -1,0 +1,304 @@
+// AI2-AI10 proof: stdlib/tensorcore.fd — the tensor core in Fides — gives
+// NumPy's bits for the elementwise set in f64 and in f32, and NumPy's
+// values (within 1e-12 or 1e-5 for accumulation-order ops) for
+// reductions, matmul on dense and strided views, softmax, norms, conv2d,
+// pools, embedding, where/clip/pow and the q8/q4 round trip. Views keep
+// NumPy's shape+order. Oracle: tests/ml/oracle/tensorcore.json
+// (gen_tensorcore.py). One case of the report is one tensor checked.
+use ml_oracle;
+use json;
+use tensorcore;
+
+fn shape_of(d: &JsonDoc, c: i64, key: str) -> Vec<i64> {
+    return mlo_int_list(d, jd_get(d, c, key));
+}
+
+fn dtype_of(d: &JsonDoc, c: i64) -> i64 {
+    val s: str = mlo_str_of(d, jd_get(d, c, "dtype"));
+    if s == "f32" { return TC_F32; }
+    if s == "i64" { return TC_I64; }
+    if s == "i32" { return TC_I32; }
+    if s == "i8" { return TC_I8; }
+    if s == "u8" { return TC_U8; }
+    return TC_F64;
+}
+
+// Build a tensor of dtype `dt` from f64-bit words (each word is the f64 of
+// the logical value; f32 cases store the widened f32 exactly).
+fn ten_of(d: &JsonDoc, c: i64, key: str, shape: Vec<i64>, dt: i64) -> TcTensor {
+    val bits: Vec<i64> = mlo_bits_list(d, jd_get(d, c, key));
+    var t: TcTensor = tc_zeros_dt(shape, dt);
+    var i: i64 = 0;
+    while i < bits.len() {
+        tc_write_f64(t, i, p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return t;
+}
+
+fn want_of(d: &JsonDoc, c: i64, key: str) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, jd_get(d, c, key));
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tol_of(d: &JsonDoc, c: i64) -> MlTol {
+    val t: i64 = jd_get(d, c, "tol");
+    if t < 0 {
+        return mlo_tol_exact();
+    }
+    val tol: f64 = jd_num(d, t, 0.0);
+    if tol <= 0.0 {
+        return mlo_tol_exact();
+    }
+    return mlo_tol_close(tol, tol);
+}
+
+fn check_flat(r: &mut MlReport, id: str, got: TcTensor, want: Vec<f64>, t: &MlTol) {
+    val flat: Vec<f64> = tc_flatten_f64(got);
+    if flat.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(flat.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        mlo_check_f64(r, id + "[" + int_to_str(i) + "]", flat.get(i), want.get(i), t);
+        i = i + 1;
+    }
+}
+
+fn check_shape(r: &mut MlReport, id: str, got: TcTensor, want: Vec<i64>) {
+    val sh: Vec<i64> = tc_shape(got);
+    var same: bool = sh.len() == want.len();
+    if same {
+        var i: i64 = 0;
+        while i < want.len() {
+            if sh.get(i) != want.get(i) { same = false; }
+            i = i + 1;
+        }
+    }
+    if !same {
+        var s: str = "(";
+        var i: i64 = 0;
+        while i < sh.len() {
+            if i > 0 { s = s + ","; }
+            s = s + int_to_str(sh.get(i));
+            i = i + 1;
+        }
+        mlo_bad(r, id + "/shape", s + ")", int_to_str(want.len()) + " dims");
+    }
+}
+
+fn ids_tensor(d: &JsonDoc, c: i64) -> TcTensor {
+    val ids: Vec<i64> = mlo_int_list(d, jd_get(d, c, "ids"));
+    val ishape: Vec<i64> = shape_of(d, c, "ids_shape");
+    return tc_from_i64s(ids, ishape, TC_I64);
+}
+
+fn run_case(r: &mut MlReport, d: &JsonDoc, c: i64, k: i64) {
+    val op: str = mlo_str_of(d, jd_get(d, c, "op"));
+    val id: str = op + "/" + int_to_str(k);
+    val tol: MlTol = tol_of(d, c);
+    val dt: i64 = dtype_of(d, c);
+    val ash: Vec<i64> = shape_of(d, c, "a_shape");
+    var a: TcTensor = tc_zeros_dt(ash, dt);
+    if op != "one_hot" {
+        a = ten_of(d, c, "a", ash, dt);
+    }
+    if jd_get(d, c, "a_view") >= 0 {
+        val vw: i64 = jd_get(d, c, "a_view");
+        val sl: i64 = jd_get(d, vw, "slice");
+        if sl >= 0 {
+            val pr: Vec<i64> = jd_children(d, sl);
+            a = tc_slice(a, mlo_int_list(d, pr.get(0)), mlo_int_list(d, pr.get(1)));
+        }
+        val pm: i64 = jd_get(d, vw, "permute");
+        if pm >= 0 {
+            a = tc_permute(a, mlo_int_list(d, pm));
+        }
+    }
+    if op == "add" { check_flat(r, id, tc_add(a, ten_of(d, c, "b", shape_of(d, c, "b_shape"), dt)), want_of(d, c, "out"), &tol); }
+    else if op == "sub" { check_flat(r, id, tc_sub(a, ten_of(d, c, "b", shape_of(d, c, "b_shape"), dt)), want_of(d, c, "out"), &tol); }
+    else if op == "mul" { check_flat(r, id, tc_mul(a, ten_of(d, c, "b", shape_of(d, c, "b_shape"), dt)), want_of(d, c, "out"), &tol); }
+    else if op == "div" { check_flat(r, id, tc_div(a, ten_of(d, c, "b", shape_of(d, c, "b_shape"), dt)), want_of(d, c, "out"), &tol); }
+    else if op == "add_s" { check_flat(r, id, tc_add_s(a, jd_num(d, jd_get(d, c, "scalar"), 0.0)), want_of(d, c, "out"), &tol); }
+    else if op == "sub_s" { check_flat(r, id, tc_sub_s(a, jd_num(d, jd_get(d, c, "scalar"), 0.0)), want_of(d, c, "out"), &tol); }
+    else if op == "mul_s" { check_flat(r, id, tc_mul_s(a, jd_num(d, jd_get(d, c, "scalar"), 0.0)), want_of(d, c, "out"), &tol); }
+    else if op == "div_s" { check_flat(r, id, tc_div_s(a, jd_num(d, jd_get(d, c, "scalar"), 0.0)), want_of(d, c, "out"), &tol); }
+    else if op == "pow_s" { check_flat(r, id, tc_pow_s(a, jd_num(d, jd_get(d, c, "scalar"), 0.0)), want_of(d, c, "out"), &tol); }
+    else if op == "sqrt" { check_flat(r, id, tc_sqrt(a), want_of(d, c, "out"), &tol); }
+    else if op == "abs" { check_flat(r, id, tc_abs(a), want_of(d, c, "out"), &tol); }
+    else if op == "neg" { check_flat(r, id, tc_neg(a), want_of(d, c, "out"), &tol); }
+    else if op == "exp" { check_flat(r, id, tc_exp(a), want_of(d, c, "out"), &tol); }
+    else if op == "tanh" { check_flat(r, id, tc_tanh(a), want_of(d, c, "out"), &tol); }
+    else if op == "sigmoid" { check_flat(r, id, tc_sigmoid(a), want_of(d, c, "out"), &tol); }
+    else if op == "relu" { check_flat(r, id, tc_relu(a), want_of(d, c, "out"), &tol); }
+    else if op == "silu" { check_flat(r, id, tc_silu(a), want_of(d, c, "out"), &tol); }
+    else if op == "sum_axis" { check_flat(r, id, tc_sum_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), mlo_int_of(d, jd_get(d, c, "keepdims")) == 1), want_of(d, c, "out"), &tol); }
+    else if op == "mean_axis" { check_flat(r, id, tc_mean_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), mlo_int_of(d, jd_get(d, c, "keepdims")) == 1), want_of(d, c, "out"), &tol); }
+    else if op == "var_axis" { check_flat(r, id, tc_var_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), false), want_of(d, c, "out"), &tol); }
+    else if op == "max_axis" { check_flat(r, id, tc_max_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), false), want_of(d, c, "out"), &tol); }
+    else if op == "argmax_axis" { check_flat(r, id, tc_argmax_axis(a, mlo_int_of(d, jd_get(d, c, "axis")), false), want_of(d, c, "out"), &tol); }
+    else if op == "cumsum" { check_flat(r, id, tc_cumsum(a, mlo_int_of(d, jd_get(d, c, "axis"))), want_of(d, c, "out"), &tol); }
+    else if op == "matmul" {
+        var b: TcTensor = ten_of(d, c, "b", shape_of(d, c, "b_shape"), dt);
+        val out: TcTensor = tc_matmul(a, b);
+        if jd_get(d, c, "out_shape") >= 0 {
+            check_shape(r, id, out, shape_of(d, c, "out_shape"));
+        }
+        check_flat(r, id, out, want_of(d, c, "out"), &tol);
+    }
+    else if op == "softmax" { check_flat(r, id, tc_softmax(a, mlo_int_of(d, jd_get(d, c, "axis"))), want_of(d, c, "out"), &tol); }
+    else if op == "log_softmax" { check_flat(r, id, tc_log_softmax(a, mlo_int_of(d, jd_get(d, c, "axis"))), want_of(d, c, "out"), &tol); }
+    else if op == "conv2d" {
+        var w: TcTensor = ten_of(d, c, "b", shape_of(d, c, "b_shape"), TC_F64);
+        var bias: TcTensor = ten_of(d, c, "bias", shape_1d(3), TC_F64);
+        check_flat(r, id, tc_conv2d(a, w, bias, 1), want_of(d, c, "out"), &tol);
+    }
+    else if op == "maxpool2d" { check_flat(r, id, tc_maxpool2d(a, mlo_int_of(d, jd_get(d, c, "k"))), want_of(d, c, "out"), &tol); }
+    else if op == "avgpool2d" { check_flat(r, id, tc_avgpool2d(a, mlo_int_of(d, jd_get(d, c, "k"))), want_of(d, c, "out"), &tol); }
+    else if op == "layernorm" {
+        var w: TcTensor = ten_of(d, c, "weight", shape_1d(4), TC_F64);
+        var b: TcTensor = ten_of(d, c, "bias", shape_1d(4), TC_F64);
+        check_flat(r, id, tc_layernorm(a, w, b, jd_num(d, jd_get(d, c, "eps"), 0.0), mlo_int_of(d, jd_get(d, c, "nd"))), want_of(d, c, "out"), &tol);
+    }
+    else if op == "rmsnorm" {
+        var w: TcTensor = ten_of(d, c, "weight", shape_1d(4), TC_F64);
+        check_flat(r, id, tc_rmsnorm(a, w, jd_num(d, jd_get(d, c, "eps"), 0.0)), want_of(d, c, "out"), &tol);
+    }
+    else if op == "batchnorm" {
+        var w: TcTensor = ten_of(d, c, "weight", shape_1d(2), TC_F64);
+        var b: TcTensor = ten_of(d, c, "bias", shape_1d(2), TC_F64);
+        check_flat(r, id, tc_batchnorm_infer(a, w, b, jd_num(d, jd_get(d, c, "eps"), 0.0)), want_of(d, c, "out"), &tol);
+    }
+    else if op == "conv1d" {
+        var w: TcTensor = ten_of(d, c, "b", shape_of(d, c, "b_shape"), TC_F64);
+        var bias: TcTensor = ten_of(d, c, "bias", shape_1d(3), TC_F64);
+        check_flat(r, id, tc_conv1d(a, w, bias, 1), want_of(d, c, "out"), &tol);
+    }
+    else if op == "conv2d_dw" {
+        var w: TcTensor = ten_of(d, c, "b", shape_of(d, c, "b_shape"), TC_F64);
+        var bias: TcTensor = ten_of(d, c, "bias", shape_1d(2), TC_F64);
+        check_flat(r, id, tc_conv2d_depthwise(a, w, bias, 1), want_of(d, c, "out"), &tol);
+    }
+    else if op == "embedding" { check_flat(r, id, tc_embedding(a, ids_tensor(d, c)), want_of(d, c, "out"), &tol); }
+    else if op == "one_hot" { check_flat(r, id, tc_one_hot(ids_tensor(d, c), mlo_int_of(d, jd_get(d, c, "depth"))), want_of(d, c, "out"), &tol); }
+    else if op == "where" {
+        var cond: TcTensor = ten_of(d, c, "cond", ash, TC_F64);
+        var b: TcTensor = ten_of(d, c, "b", shape_of(d, c, "b_shape"), TC_F64);
+        check_flat(r, id, tc_where(cond, a, b), want_of(d, c, "out"), &tol);
+    }
+    else if op == "clip" {
+        check_flat(r, id, tc_clip(a, jd_num(d, jd_get(d, c, "lo"), 0.0), jd_num(d, jd_get(d, c, "hi"), 0.0)), want_of(d, c, "out"), &tol);
+    }
+    else if op == "cast_sat" {
+        check_flat(r, id, tc_cast(a, TC_I8), want_of(d, c, "out"), &tol);
+    }
+    else if op == "q8_roundtrip" {
+        var sym: bool = mlo_int_of(d, jd_get(d, c, "symmetric")) == 1;
+        var q: TcTensor = tc_quantize_q8(a, sym);
+        var dq: TcTensor = tc_dequantize(q);
+        val step: f64 = jd_num(d, jd_get(d, c, "step"), 0.0);
+        val flat: Vec<f64> = tc_flatten_f64(dq);
+        val want: Vec<f64> = want_of(d, c, "out");
+        var i: i64 = 0;
+        var tt: MlTol = mlo_tol_close(step, step);
+        while i < want.len() {
+            mlo_check_f64(r, id + "[" + int_to_str(i) + "]", flat.get(i), want.get(i), &tt);
+            i = i + 1;
+        }
+    }
+    else if op == "q4_roundtrip" {
+        var dq: TcTensor = tc_dequantize(tc_quantize_q4(a));
+        val step: f64 = jd_num(d, jd_get(d, c, "step"), 0.0);
+        val flat: Vec<f64> = tc_flatten_f64(dq);
+        val want: Vec<f64> = want_of(d, c, "out");
+        var tt: MlTol = mlo_tol_close(step, step);
+        var i: i64 = 0;
+        while i < want.len() {
+            mlo_check_f64(r, id + "[" + int_to_str(i) + "]", flat.get(i), want.get(i), &tt);
+            i = i + 1;
+        }
+    }
+    else { mlo_bad(r, id, "unknown op", op); }
+}
+
+fn shape_1d(n: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(n);
+    return v;
+}
+
+fn run_views(r: &mut MlReport, d: &JsonDoc) {
+    val vw: i64 = jd_get(d, jd_root(d), "views");
+    val ash: Vec<i64> = mlo_int_list(d, jd_get(d, vw, "a_shape"));
+    var a: TcTensor = tc_zeros_dt(ash, TC_F64);
+    val bits: Vec<i64> = mlo_bits_list(d, jd_get(d, vw, "a"));
+    var i: i64 = 0;
+    while i < bits.len() {
+        tc_write_f64(a, i, p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    val views: Vec<i64> = jd_children(d, jd_get(d, vw, "views"));
+    var k: i64 = 0;
+    while k < views.len() {
+        val c: i64 = views.get(k);
+        val op: str = mlo_str_of(d, jd_get(d, c, "op"));
+        val id: str = "view/" + op + int_to_str(k);
+        var src: TcTensor = a;
+        val sl: i64 = jd_get(d, c, "slice");
+        if sl >= 0 {
+            val pr: Vec<i64> = jd_children(d, sl);
+            src = tc_slice(src, mlo_int_list(d, pr.get(0)), mlo_int_list(d, pr.get(1)));
+        }
+        var out: TcTensor = src;
+        if op == "transpose" { out = tc_transpose(src); }
+        else if op == "permute" { out = tc_permute(src, mlo_int_list(d, jd_get(d, c, "args"))); }
+        else if op == "slice" {
+            val pr: Vec<i64> = jd_children(d, jd_get(d, c, "args"));
+            out = tc_slice(src, mlo_int_list(d, pr.get(0)), mlo_int_list(d, pr.get(1)));
+        }
+        else if op == "reshape" { out = tc_reshape(src, mlo_int_list(d, jd_get(d, c, "args"))); }
+        else if op == "unsqueeze" { out = tc_unsqueeze(src, mlo_int_list(d, jd_get(d, c, "args")).get(0)); }
+        else if op == "squeeze" { out = tc_squeeze(src); }
+        else if op == "broadcast_to" { out = tc_broadcast_to(src, mlo_int_list(d, jd_get(d, c, "args"))); }
+        else { mlo_bad(r, id, "unknown view", op); }
+        check_shape(r, id, out, mlo_int_list(d, jd_get(d, c, "out_shape")));
+        var etol: MlTol = mlo_tol_exact();
+        check_flat(r, id, out, want_of(d, c, "out"), &etol);
+        k = k + 1;
+    }
+}
+
+fn run_fail_pairs(r: &mut MlReport, d: &JsonDoc) {
+    val pairs: Vec<i64> = jd_children(d, jd_get(d, jd_root(d), "fail_pairs"));
+    var i: i64 = 0;
+    while i < pairs.len() {
+        val pr: Vec<i64> = jd_children(d, pairs.get(i));
+        val a: Vec<i64> = mlo_int_list(d, pr.get(0));
+        val b: Vec<i64> = mlo_int_list(d, pr.get(1));
+        if tc_broadcast_ok(a, b) {
+            mlo_bad(r, "failpair/" + int_to_str(i), "broadcasts", "must not");
+        }
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("tensorcore");
+    val d: JsonDoc = mlo_open(&mut r, "tensorcore");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var k: i64 = 0;
+    while k < cases.len() {
+        run_case(&mut r, &d, cases.get(k), k);
+        k = k + 1;
+    }
+    run_views(&mut r, &d);
+    run_fail_pairs(&mut r, &d);
+    return mlo_finish(&r);
+}

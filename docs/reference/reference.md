@@ -258,6 +258,15 @@ effects    = "!" name | "!" "{" [name {"," name}] "}"
   CN49, `s2_1_ensure_result.fd`, `s2_1_ensure_fails_panics.fd`).
 - `async fn` is covered in §10, `comptime fn` in §4.11, `interrupt fn` in §11
   (`@interrupt`).
+- Case functions (EV16): `fn area(Shape::Circle(r), scale: i64) -> i64`
+  is one case of `area`. The cases of one name, one per variant of an enum,
+  with the same other parameters and result, are one function that
+  dispatches on the variant (`area(s, 2)`); a case may name the other
+  parameters differently, and its last expression is its result. They must
+  cover every variant (`no case for: Shape::Dot`), have one case per variant
+  and the same signature, be free functions (not methods), and the name may
+  not also have a plain definition (parser.fd `pd_case_functions`;
+  `test_ev16_case_functions.fd` and five `test_ev16_*_fail.fd`).
 - Functions cannot be nested. A `fn` inside a block is a closure expression
   (§4.10).
 
@@ -270,12 +279,16 @@ struct = "struct" Name ["<" T {"," T} ">"] "{" {["pub"] field ":" type ["=" expr
 - A field without `pub` is private to the module that declares the struct:
   reading it from another module is an error (`TypeChecker_check_expr_inner`,
   `Expr::FieldAccess`; `test_field_privacy_fail.fd`).
-- There are no tuple structs (`struct C(u8, u8)`) and no unit structs
-  (`struct E;`).
-- A struct literal names every field it sets: `Point { x: 1, y: 2 }`. A field
-  left out is not reported. `..base` copies the remaining fields from another
-  value of the same struct (`parse_struct_lit_expr`, `test_spread.fd`). There
-  is no shorthand `Point { x, y }`.
+- A tuple struct `struct C(u8, pub str);` has fields `_0`, `_1`, ...:
+  `C(1, "a")` makes one, `c.0` reads a field, `C(a, b)` is a pattern. A unit
+  struct `struct E;` has no fields and its name is its value (`E`, `E.m()`).
+  Both are parser desugars (CN67, `pd_cn67_prescan`, which also finds the
+  ones used before their declaration in the file); `c.0` reads `_0` in a file
+  that declares a tuple struct.
+- A struct literal names every field it sets: `Point { x: 1, y: 2 }`;
+  `Point { x, y }` is `Point { x: x, y: y }`. A field left out that has no
+  default is an error. `..base` copies the remaining fields from another
+  value of the same struct (`parse_struct_lit_expr`, `test_spread.fd`).
 - A field may declare a default: `port: i64 = 8080`. A literal ending in a
   bare `..` (`Config { port: 80, .. }`) gives every field it leaves out its
   default; a field left out that has none is an error
@@ -295,8 +308,14 @@ variant = Name ["(" [ [name ":"] type {"," [name ":"] type} ] ")"]
 ```
 
 - A variant has no payload or a parenthesised payload list; a payload may be
-  named (`V(x: i64)`). There are no struct-like variants (`V { x: i64 }`) and no
-  explicit discriminants (`A = 1`).
+  named (`V(x: i64)`). A struct-like variant `V { x: i64, y: i64 }` is a
+  variant with named fields: `E::V { y: 2, x }` makes one (every field, in
+  any order), `E::V { x, y: p, .. }` matches it (CN67).
+- A variant without a payload may give its discriminant, `A = 1` (negative
+  too); one without is the one before it plus 1, the first 0; two variants
+  with the same value are an error. `e as i64` (or any integer type) of an
+  enum none of whose variants has a payload is its variant's discriminant,
+  or its position when the enum gives none (`Lowerer_cn67_enum_cast`).
 - A variant is constructed with its enum's name: `Option::Some(5)`,
   `Shape::Empty`. A bare `Some(5)` is a call of an undefined function `Some`.
 - `==` on enum values compares the tag and the payload
@@ -574,8 +593,10 @@ where another is declared. It accepts:
   (`tc_strict_generics`);
 - `Name` against `Name<…>` (a generic used without arguments), and any two
   instances of `Vec`, `HashMap`, `Rc` or `Arc` of which at least one names no
-  type arguments (`Vec`, or `HashMap<str, i64>`, the type of `HashMap::new()`
-  where no declared type says otherwise). Two instances that name different
+  type arguments (`Vec`, or `HashMap::new()` where nothing says what K and V
+  are; CN45: an untyped `var m = HashMap::new();` is a `HashMap<str, i64>`,
+  which no longer matches every HashMap outside core, vec and the compiler,
+  `tc_strict_generics`). Two instances that name different
   type arguments are not compatible (`Vec<str>` is not a `Vec<i64>`;
   `tc_collection_instances_compatible`. Until Nov 23 any two were, and a
   `Vec<str>` passed as a `Vec<i64>` had its strings read as numbers);
@@ -996,13 +1017,18 @@ guard  = "guard" expr "=>" (block | statement)
 ```
 
 - `for x in a..b` and `for x in a..=b` iterate a range; `for x in v` iterates a
-  `Vec` (elements), an array (elements) or a `HashMap` (keys). The loop
-  variable is a single name; `for (i, x) in …` is a parse error.
+  `Vec` (elements), an array (elements) or a `HashMap` (keys).
+  `for i, x in v` also gives `i` the iteration count from 0 (an i64).
 - Changing the `Vec` a `for` loop walks is an error
   (`test_iter_invalidation_fail.fd`).
-- `loop` is a statement, not an expression. `break expr` parses; the value is
-  evaluated and discarded.
-- `break` and `continue` apply to the innermost loop; there are no labels.
+- A loop can carry a label, `'outer: loop`, `'outer: while` or `'outer: for`;
+  `break 'outer` leaves the loop the label is on from however deep inside,
+  and `continue 'outer` iterates it. Without a label `break` and `continue`
+  apply to the innermost loop.
+- `loop` is an expression where a value is wanted: `val x: i64 = loop { ..
+  break v; .. }` binds what `break v` gives. The type annotation is required,
+  and every `break` of such a loop must carry a value. In statement position
+  `break expr` still evaluates and discards the value.
 - `guard c => s` is `if !c { s }`.
 - `return [expr]`.
 
@@ -1078,14 +1104,22 @@ binding = name [":" type-name]
   from the scrutinee's type or is unique (`TypeChecker_resolve_pattern_enum`).
 - Bindings are names (`_` allowed), optionally with a type name
   (`Some(v: i64)`). Constructor patterns nest (`Some(Ok(x))`, LG8: parser.fd
-  `pd_desugar_arms` makes inner matches); there are no tuple, struct or `|`
-  patterns.
+  `pd_desugar_arms` makes inner matches).
+- `A | B =>` matches any of its alternatives, which must bind the same names;
+  an alternative inside another pattern holds no pattern of its own
+  (`1 | 2 =>`, `Day::Sat | Day::Sun =>`). `(a, b) =>` is a tuple pattern
+  (its names take no type), `Point { x, .. } =>` a struct pattern, and they
+  nest (`(Some(a), _) =>`). EV3, CN61; `test_ev3_patterns.fd`,
+  `s6_or_pattern.fd`, `s6_tuple_pattern.fd`, `s6_struct_pattern.fd`.
 - An arm guard `if expr` is checked after the pattern matches
   (`test_match_guard.fd`).
 - A `match` on an enum must cover every variant, and one on `bool` both values,
   unless an arm is `_` or a name (`TypeChecker_check_exhaustive`;
-  `test_match_nonexhaustive_fail.fd`). A `match` on integers or strings is not
-  checked for exhaustiveness.
+  `test_match_nonexhaustive_fail.fd`); a match of tuple or struct patterns,
+  and of `|` alternatives, is checked element by element and field by field
+  the same way (`test_ev3_tuple_nonexhaustive_fail.fd`,
+  `test_ev3_struct_nonexhaustive_fail.fd`, `test_ev3_or_nonexhaustive_fail.fd`).
+  A `match` on integers or strings is not checked for exhaustiveness.
 
 ---
 
@@ -1190,11 +1224,40 @@ status 1 (`safety/test_oob_vec_get.fd`, `test_unwrap_none.fd`,
 - It prints `Panic: <message>` and the stack trace on stderr, flushes
   stdout (what the program printed before is not lost), and exits with
   status 1.
+- The message ends with the panic's place, ` at <file>:<line> in
+  <function>`: the innermost frame of the program outside core, so a panic
+  inside `Vec`'s code, `unwrap` or `panic(...)` names the line that called
+  it (CN73). The trace that follows has a line per frame, innermost first,
+  core's `panic` left out, a repeated frame counted:
+
+  ```
+  Panic: Integer overflow on addition at src/calc.fd:13 in add
+  stack trace:
+      add at src/calc.fd:13
+      main at src/calc.fd:19
+  ```
+
+  The file is as the build was given it when relative, from `stdlib/` for
+  the standard library, else by its name alone. `fid run`, `emit` (Windows)
+  and `--nat`/Linux targets print each frame's line from the line rows the
+  image carries; a C build (`ccompile`) prints the place with its line and
+  each frame with its file only (`    add (src/calc.fd)`). Code inlined
+  into its caller is that caller's frame. `fid run` also prints an
+  overflow's operands (`... on addition: 9223372036854775800 + 100 at
+  ...`). Test: tests/tooling/cn73-panic-place-check.sh.
 - Nothing unwinds: no drop or cleanup code runs after a panic. Memory, files
   and sockets are given back by the operating system when the process ends.
 - A stack overflow is a panic: `Panic: Stack overflow` (an OS guard page
-  catches it; status 1). `fid run` stops at its recursion limit instead
-  (1000 nested calls by default, `--max-recursion N`). A memory fault in
+  catches it; status 1). `fid run` stops at its recursion limit first, a
+  panic that names the flag (CN80):
+
+  | Build | How deep a recursion may go | What stops it |
+  |---|---|---|
+  | `fid run` | 20,000 nested calls by default; `--max-recursion N` sets it, `0` removes it | `Panic: Recursion depth limit (N) exceeded ...`, then (with `0`) the host stack: `Panic: Stack overflow` |
+  | `ccompile`, `emit`, `--nat`, Linux targets | as deep as the thread's stack holds (10,000 frames of a small function fit, the test below) | `Panic: Stack overflow` |
+
+  `tests/bootstrap/test_cn80_deep_recursion.fd` recurses 10,000 deep with the
+  same result on every backend. A memory fault in
   `unsafe` code is reported the same way, as `Panic: Invalid memory access
   (null or dangling pointer)`.
 - In a bare-metal build (`fid emit --bare`) a panic calls the program's

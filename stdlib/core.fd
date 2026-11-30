@@ -27,6 +27,28 @@ pub fn println(s: str) -> void {
     print("\n");
 }
 
+// CN78: the epilogue of `fn main() -> Result<i64, str>` (lower.fd
+// lw_cn78_wrap_main builds a main that returns this). Done in typed code —
+// the Err string binds correctly here, where extracting it in generated
+// AST handed the interpreter a raw pointer it could not read back.
+pub fn __cn78_main_epilogue(r: Result<i64, str>) -> i64 {
+    match r {
+        Result::Err(e) => {
+            // Three calls, not "Error: " + e + "\n": under `fid run` a
+            // computed str passed straight to a p_* extern gets a dead
+            // pointer (the interpreter marshals only literal/param args
+            // into cstr memory)
+            p_eprint_str("Error: ");
+            p_eprint_str(e);
+            p_eprint_str("\n");
+            return 1;
+        }
+        Result::Ok(v) => {
+            return v;
+        }
+    }
+}
+
 // Builtin: assert — crash if condition is false
 pub fn assert(cond: bool) -> void {
     if !cond {
@@ -134,7 +156,7 @@ impl < T > Option {
         }
     }
 
-    pub fn map(self: Option<T>, f: fn(T) -> T) -> Option<T> {
+    pub fn map<U>(self: Option<T>, f: fn(T) -> U) -> Option<U> {
         match self {
             Option::Some(v) => {
                 return Option::Some(f(v));
@@ -145,10 +167,10 @@ impl < T > Option {
         }
     }
 
-    pub fn and_then(self: Option<T>, f: fn(T) -> T) -> Option<T> {
+    pub fn and_then<U>(self: Option<T>, f: fn(T) -> Option<U>) -> Option<U> {
         match self {
             Option::Some(v) => {
-                return Option::Some(f(v));
+                return f(v);
             }
             Option::None => {
                 return Option::None;
@@ -267,7 +289,7 @@ impl < T, E > Result {
         }
     }
 
-    pub fn map(self: Result<T, E>, f: fn(T) -> T) -> Result<T, E> {
+    pub fn map<U>(self: Result<T, E>, f: fn(T) -> U) -> Result<U, E> {
         match self {
             Result::Ok(v) => {
                 return Result::Ok(f(v));
@@ -278,7 +300,7 @@ impl < T, E > Result {
         }
     }
 
-    pub fn map_err(self: Result<T, E>, f: fn(E) -> E) -> Result<T, E> {
+    pub fn map_err<F>(self: Result<T, E>, f: fn(E) -> F) -> Result<T, F> {
         match self {
             Result::Ok(v) => {
                 return Result::Ok(v);
@@ -289,10 +311,10 @@ impl < T, E > Result {
         }
     }
 
-    pub fn and_then(self: Result<T, E>, f: fn(T) -> T) -> Result<T, E> {
+    pub fn and_then<U>(self: Result<T, E>, f: fn(T) -> Result<U, E>) -> Result<U, E> {
         match self {
             Result::Ok(v) => {
-                return Result::Ok(f(v));
+                return f(v);
             }
             Result::Err(e) => {
                 return Result::Err(e);
@@ -2553,22 +2575,27 @@ pub fn vec_own(v: i64) {
     var tid: i64 = vec_tid(v);
     // RT8: as above (the len words are written below)
     var nd: i64 = vec_buf_alloc_uninit(cap * 8);
-    var i: i64 = 0;
-    while i < len {
-        var src: *mut i64 = data + i * 8;
-        var dst: *mut i64 = nd + i * 8;
-        var e: i64 = 0;
-        // SAFETY: i < len: inside the shared buffer, which holds at least len
-        // elements.
-        unsafe {
-            e = *src;
+    // BG229: the words go over in one bulk copy (p_mem_copy, which the
+    // native runtimes memcpy and the interpreter fast-paths) instead of an
+    // element loop; the dup pass below is what the loop was for, so a Vec
+    // of plain words (tid 0: vec_elem_dup is the identity) is a pure copy.
+    // The takeover this is in fires on the first write to a shared Vec —
+    // a txn snapshot shares every live owned Vec — and the element loop
+    // cost the interpreter about a second per 20,000 elements per txn.
+    vec_copy_bytes(nd, data, len * 8);
+    if tid != 0 {
+        var i: i64 = 0;
+        while i < len {
+            var dst: *mut i64 = nd + i * 8;
+            var e: i64 = 0;
+            // SAFETY: i < len <= cap: inside nd, which holds cap words (the
+            // bulk copy just wrote the shared buffer's element here).
+            unsafe {
+                e = *dst;
+                *dst = vec_elem_dup(tid, e);
+            }
+            i = i + 1;
         }
-        e = vec_elem_dup(tid, e);
-        // SAFETY: i < len <= cap: inside nd, which holds cap words.
-        unsafe {
-            *dst = e;
-        }
-        i = i + 1;
     }
     // SAFETY: header words 0 and 2 of v.
     unsafe {

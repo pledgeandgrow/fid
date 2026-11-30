@@ -60,9 +60,10 @@ if "$FID" ccompile "$T" -g -o "$EXE" > "$D/cc.txt" 2>&1; then
     got=$("./$EXE" 2>&1 | tr -d '\r')
     if [ "$got" = "$(expected "$T")" ]; then ok "ccompile -g: output"; else no "ccompile -g printed: $got"; fi
     if [ -f "$C" ]; then
-        # the C of scale and of main (main_entry)
-        awk '/^[a-z_0-9 ]+ scale\(/{on=1} on{print} on && /^}/{exit}' "$C" > "$D/scale.c"
-        awk '/^[a-z_0-9 ]+ main_entry\(/{on=1} on{print} on && /^}/{exit}' "$C" > "$D/main.c"
+        # the C of scale and of main (main_entry): the definitions, whose
+        # line ends in `{` (the prototypes above them end in `;`)
+        awk '/^[a-z_0-9 ]+ scale\(.*\) *\{/{on=1} on{print} on && /^}/{exit}' "$C" > "$D/scale.c"
+        awk '/^[a-z_0-9 ]+ main_entry\(.*\) *\{/{on=1} on{print} on && /^}/{exit}' "$C" > "$D/main.c"
         want_ok=1
         for pat in '    int64_t acc = 0;' '= (void\*)&acc;' '    int64_t step = 0;' '= (void\*)&step;' '    int64_t base = (int64_t)v' '    int64_t factor = (int64_t)v'; do
             grep -q -- "$pat" "$D/scale.c" || { no "scale's C has no \`$pat\`"; want_ok=0; }
@@ -80,7 +81,7 @@ fi
 
 # 3. without -g: the C of before
 if "$FID" dump-c "$T" > "$D/plain.c" 2> "$D/plain.err"; then
-    awk '/^[a-z_0-9 ]+ scale\(/{on=1} on{print} on && /^}/{exit}' "$D/plain.c" > "$D/plain_scale.c"
+    awk '/^[a-z_0-9 ]+ scale\(.*\) *\{/{on=1} on{print} on && /^}/{exit}' "$D/plain.c" > "$D/plain_scale.c"
     if [ -s "$D/plain_scale.c" ] && ! grep -q "acc\|(void\*)&" "$D/plain_scale.c" && grep -q "= alloca(8);" "$D/plain_scale.c"; then
         ok "without -g: no names, the slots are alloca()s"
     else

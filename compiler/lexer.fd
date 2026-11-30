@@ -62,11 +62,27 @@ impl Lexer {
             } else if c == 114 && (self.peek_at(1) == 34 || self.peek_at(1) == 35) {
                 // r"..." or r#"..."# raw string
                 tokens.push(self.read_raw_string());
+            } else if c == 98 && self.peek_at(1) == 34 {
+                // CN58: b"..." is the bytes of the string: `str_bytes("...")`
+                // (a Vec<i64> of byte values, core)
+                val bline: i64 = self.line;
+                val bcol: i64 = self.col;
+                self.advance();
+                tokens.push(token_new(TokenKind::Ident("str_bytes"), bline, bcol));
+                tokens.push(token_new(TokenKind::LParen, bline, bcol));
+                tokens.push(self.read_string());
+                tokens.push(token_new(TokenKind::RParen, bline, bcol));
             } else if lex_is_alpha(c) || c == 95 {
                 // 'a'..'z' | 'A'..'Z' | '_'
                 tokens.push(self.read_identifier_or_keyword());
             } else if lex_is_digit(c) {
                 tokens.push(self.read_number());
+                self.read_number_suffix(&mut tokens);
+            } else if c == 46 && lex_is_digit(self.peek_at(1)) && !lex_ends_operand(tokens) {
+                // CN58: `.5` is 0.5 where an operand starts (after `x` or
+                // `)` a `.` stays field access, so `p.0` keeps its error)
+                tokens.push(self.read_number());
+                self.read_number_suffix(&mut tokens);
             } else if c == 34 {
                 // '"'
                 tokens.push(self.read_string());
@@ -378,6 +394,15 @@ impl Lexer {
         var line: i64 = self.line;
         var col: i64 = self.col;
         var start_pos: i64 = self.pos;
+        // CN58: `.5` (tokenize calls this only where an operand starts)
+        if self.peek() == 46 {
+            self.advance();
+            while self.pos < self.src_len && (lex_is_digit(self.peek()) || self.peek() == 95) {
+                self.advance();
+            }
+            var fraw: str = str_slice_len(self.source, self.src_len, start_pos, self.pos);
+            return token_new(TokenKind::FloatLit(str_parse_float("0" + str_filter_underscores(fraw))), line, col);
+        }
 
         // Hex / binary / octal prefixes
         if self.peek() == 48 {
@@ -389,10 +414,11 @@ impl Lexer {
                 // 0
                 self.advance();
                 // x
-                while self.pos < self.src_len && lex_is_hexdigit(self.peek()) {
+                // CN58: `_` separates digits here too (`0xFF_FF`)
+                while self.pos < self.src_len && (lex_is_hexdigit(self.peek()) || self.peek() == 95) {
                     self.advance();
                 }
-                var s: str = str_slice_len(self.source, self.src_len, start_pos, self.pos);
+                var s: str = str_filter_underscores(str_slice_len(self.source, self.src_len, start_pos, self.pos));
                 self.check_radix_end(self.pos - start_pos - 2, "hexadecimal", "0x", "0-9 and a-f", line, col);
                 var val: i64 = str_parse_hex(str_slice(s, 2, str_len(s)));
                 self.check_int_fits(str_slice(s, 2, str_len(s)), 16, s, line, col);
@@ -404,10 +430,11 @@ impl Lexer {
                 // 0
                 self.advance();
                 // b
-                while self.pos < self.src_len && (self.peek() == 48 || self.peek() == 49) {
+                // CN58: `_` separates digits here too (`0xFF_FF`)
+                while self.pos < self.src_len && ((self.peek() == 48 || self.peek() == 49) || self.peek() == 95) {
                     self.advance();
                 }
-                var s: str = str_slice_len(self.source, self.src_len, start_pos, self.pos);
+                var s: str = str_filter_underscores(str_slice_len(self.source, self.src_len, start_pos, self.pos));
                 self.check_radix_end(self.pos - start_pos - 2, "binary", "0b", "0 and 1", line, col);
                 var val: i64 = parse_radix(str_slice(s, 2, str_len(s)), 2);
                 self.check_int_fits(str_slice(s, 2, str_len(s)), 2, s, line, col);
@@ -419,10 +446,11 @@ impl Lexer {
                 // 0
                 self.advance();
                 // o
-                while self.pos < self.src_len && self.peek() >= 48 && self.peek() <= 55 {
+                // CN58: `_` separates digits here too (`0xFF_FF`)
+                while self.pos < self.src_len && (self.peek() >= 48 && self.peek() <= 55 || self.peek() == 95) {
                     self.advance();
                 }
-                var s: str = str_slice_len(self.source, self.src_len, start_pos, self.pos);
+                var s: str = str_filter_underscores(str_slice_len(self.source, self.src_len, start_pos, self.pos));
                 self.check_radix_end(self.pos - start_pos - 2, "octal", "0o", "0-7", line, col);
                 var val: i64 = parse_radix(str_slice(s, 2, str_len(s)), 8);
                 self.check_int_fits(str_slice(s, 2, str_len(s)), 8, s, line, col);
@@ -466,6 +494,14 @@ impl Lexer {
             return token_new(TokenKind::FloatLit(val), line, col);
         }
 
+        // CN58: `1.` is the float 1.0: a `.` that no digit, `.` (a range),
+        // letter or `_` (a method or field) follows
+        if self.peek() == 46 && !lex_is_digit(self.peek_at(1)) && self.peek_at(1) != 46 && !lex_is_alpha(self.peek_at(1)) && self.peek_at(1) != 95 {
+            var draw: str = str_slice_len(self.source, self.src_len, start_pos, self.pos);
+            self.advance();
+            return token_new(TokenKind::FloatLit(str_parse_float(str_filter_underscores(draw) + ".0")), line, col);
+        }
+
         // Float with an exponent and no fraction: `5e3`, `1E-9` (known-bugs
         // 2g.18: lexed as 5 then the name e3). Only when digits follow the
         // e (after an optional sign), so `5.e` and names stay as they were.
@@ -495,6 +531,54 @@ impl Lexer {
         var val: i64 = lex_parse_int(s);
         self.check_int_fits(s, 10, raw, line, col);
         return token_new(TokenKind::IntLit(val), line, col);
+    }
+
+    /// CN58: a type written right after a number (`42u8`, `7i64`, `1.5f32`)
+    /// is `as` that type: the tokens `as` and the type follow the number's.
+    /// An integer that does not fit the type is an error (`300u8`); an
+    /// integer type after a float is one too.
+    fn read_number_suffix(self: &mut Lexer, tokens: &mut Vec<Token>) {
+        if !(self.pos < self.src_len && (lex_is_alpha(self.peek()) || self.peek() == 95)) {
+            return;
+        }
+        var k: i64 = 0;
+        while self.pos + k < self.src_len && lex_is_alphanumeric(self.peek_at(k)) {
+            k = k + 1;
+        }
+        val suffix: str = str_slice_len(self.source, self.src_len, self.pos, self.pos + k);
+        val bits: i64 = lex_suffix_bits(suffix);
+        if bits == 0 {
+            return;
+        }
+        val line: i64 = self.line;
+        val col: i64 = self.col;
+        val lit: Token = tokens.get(tokens.len() - 1);
+        var i: i64 = 0;
+        while i < k {
+            self.advance();
+            i = i + 1;
+        }
+        val is_float_suffix: bool = suffix == "f32" || suffix == "f64";
+        match lit.kind {
+            TokenKind::FloatLit(_) => {
+                if !is_float_suffix {
+                    self.errors.push(lex_error(line, col, "a float literal with the integer suffix `" + suffix + "`\n    Fix: write an integer (`3" + suffix + "`), or a float suffix (`f32`, `f64`)"));
+                }
+            }
+            TokenKind::IntLit(v: i64) => {
+                if !is_float_suffix && !lex_fits_suffix(v, suffix, bits) {
+                    self.errors.push(lex_error(line, col, "integer literal " + int_to_str(v) + suffix + " does not fit in " + suffix + "\n    Fix: use a wider type, or a value in its range"));
+                }
+            }
+            _ => {
+            }
+        }
+        tokens.push(token_new(TokenKind::As, line, col));
+        if suffix == "usize" || suffix == "isize" {
+            tokens.push(token_new(TokenKind::Ident(suffix), line, col));
+        } else {
+            tokens.push(token_new(keyword_or_ident(suffix), line, col));
+        }
     }
 
     /// BG61: an integer literal of 2^64 or more is an error (it wrapped
@@ -1403,6 +1487,79 @@ pub fn lex_is_whitespace(c: i64) -> bool {
     return c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11;
 }
 
+/// CN58: the width of a number suffix's type (0: not one).
+fn lex_suffix_bits(s: str) -> i64 {
+    if s == "i8" || s == "u8" {
+        return 8;
+    }
+    if s == "i16" || s == "u16" {
+        return 16;
+    }
+    if s == "i32" || s == "u32" || s == "f32" {
+        return 32;
+    }
+    if s == "i64" || s == "u64" || s == "f64" || s == "usize" || s == "isize" {
+        return 64;
+    }
+    return 0;
+}
+
+/// CN58: whether the literal `v` (as lexed: never negative, a minus is an
+/// operator) fits the suffix's type.
+fn lex_fits_suffix(v: i64, suffix: str, bits: i64) -> bool {
+    if bits == 64 {
+        if str_starts_with(suffix, "u") || suffix == "usize" {
+            return true;
+        }
+        return v >= 0;
+    }
+    val unsigned: bool = str_starts_with(suffix, "u");
+    var limit: i64 = 1;
+    var b: i64 = 0;
+    while b < bits {
+        limit = limit * 2;
+        b = b + 1;
+    }
+    if !unsigned {
+        limit = limit / 2;
+    }
+    return v >= 0 && v < limit;
+}
+
+/// CN58: whether the last token ends an operand (a `.` after it is a field
+/// or method access, not the start of `.5`).
+fn lex_ends_operand(tokens: Vec<Token>) -> bool {
+    if tokens.len() == 0 {
+        return false;
+    }
+    match tokens.get(tokens.len() - 1).kind {
+        TokenKind::Ident(_) => {
+            return true;
+        }
+        TokenKind::IntLit(_) => {
+            return true;
+        }
+        TokenKind::FloatLit(_) => {
+            return true;
+        }
+        TokenKind::StringLit(_) => {
+            return true;
+        }
+        TokenKind::RParen => {
+            return true;
+        }
+        TokenKind::RBracket => {
+            return true;
+        }
+        TokenKind::RBrace => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 pub fn lex_is_alpha(c: i64) -> bool {
     // 'a'..'z' | 'A'..'Z'  (Rust's is_alphabetic covers all Unicode; the lexer
     // only ever sees ASCII identifiers, so ASCII suffices.)
@@ -1744,9 +1901,15 @@ pub fn lex_text_alone(text: str) -> LexedText {
 pub fn lex_par_worker(w: i64) -> Vec<LexedText> {
     var out: Vec<LexedText> = Vec::new();
     var k: i64 = 0;
-    while k < g_lex_par_plan.get(w).len() {
-        var at: i64 = g_lex_par_plan.get(w).get(k);
-        out.push(lex_text_alone(lex_own_str(g_lex_par_texts.get(at))));
+    var sr_ll: i64;
+    // SAFETY: g_lex_par_plan is written before the workers spawn and read-only after.
+    unsafe { sr_ll = g_lex_par_plan.get(w).len(); }
+    while k < sr_ll {
+        var at: i64;
+        // SAFETY: g_lex_par_plan is written before the workers spawn and read-only after.
+        unsafe { at = g_lex_par_plan.get(w).get(k); }
+        // SAFETY: g_lex_par_texts is written before the workers spawn and read-only after.
+        unsafe { out.push(lex_text_alone(lex_own_str(g_lex_par_texts.get(at)))); }
         k = k + 1;
     }
     return out;

@@ -1818,7 +1818,7 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       (WP14's note of the evening): none of its 7 `--nat`-only failures
       (MI14's entry) is one of argument passing, and wp6_args_check.sh is
       23 ok. Left: AArch64's pool (the note of the day).
-- [~] WP7. `__env` dropped from functions that never read it, at every call (S).
+- [x] WP7. `__env` dropped from functions that never read it, at every call (S).
       `iro_env_trim` (`compiler/iropt.fd`): removes `params[0]` and the
       matching `args[0]` at every direct `Inst::Call`. Address-taken
       (`ConstFnRef`), functions named in strings, `Type_method` dyn targets,
@@ -1865,6 +1865,14 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       pe_ir and --nat, and test_brotli/test_simd/test_simd_i64/
       test_machine_simd all print the same with the passes on and off.
       Left: the whole-suite comparison (the SUITE=1 leg), running.
+      Done Nov 29: the whole-suite comparison. The Nov 27 whole-suite run with
+      envtrim on by default (release/fid-night.exe, emit and --nat,
+      build/llvm19/suite-on.raw) passed 2,011 of the 2,056 programs; its 45
+      failures, run again with FID_IROPT_OFF=envtrim and with it on (the same
+      compiler and backends, build/cn-surface/wp7/off.raw and on.raw), give
+      the same verdicts both ways: 42 fail, and the same 3 now pass
+      (test_autodiff_grad, test_ml_full, test_verify_bm_regexredux: failures
+      of the loaded Nov 27 machine). No program's verdict depends on envtrim.
 - [x] WP8. Leaf functions without frames, with no frame record where traces do not
       need it (S).
       `g.leaf` in nat_ir: a function with no calls, no callee-saved spills
@@ -3141,6 +3149,12 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       scratchpad fb3/fb4 fidg.exe, measured on the same machine):
       `emit --debug hello`: total 898 -> 767 ms, wall 1250 -> 967 ms; still
       not 5x release (front end the same in both modes).
+      Nov 29: `--debug` also skips the check-removal range analysis (every
+      check stays); with the code generator's quadratic lookups fixed
+      (docs/reference/compiler-speed.md, Nov 29), compiler/main.fd builds with
+      `--debug` in 167 s against 10 min by default (3.6x), veil in 88 s
+      against 246 s (2.8x). Left: 5x; the parser and lowering are most of what
+      remains.
 - [x] SP14. The e-graph bounded so the release mode stays within 2x of debug (S).
       Bounded: egraph.fd `EG_MAX_NODES` (20,000) and `EG_MAX_ROUNDS` (8).
       Left: the 2x measured (hello: e-graph 140 of 631 ms, CS1).
@@ -3283,6 +3297,16 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       run's 3 "differs" were OOM build failures under parallel load, all
       seeds' `run` output matches the C oracle). Left: the recorded
       `--backends all` run (nat + per-target lanes).
+      Nov 29: a recorded `--backends all` run (all 11 backends, 16 seeds from
+      1129, clang oracle, build/cn-surface/fid-cn4.exe, WSL Ubuntu-24.04 for
+      the Linux lanes; build/cn-surface/rl1/rl1.log): 15 of 16 agree with C on
+      every backend. Seed 1129 does not build on any backend: fid rejects it
+      ("cannot compare i8 with i64" at `k8 >= v7 as i64`, where k8 is the
+      variable of `for k8 in 0..4`), and `run` only "agreed" because its
+      compile error and the C program both exit 1. Every fid back to 0.8.7
+      rejects it: a range loop over literals types its variable i8, against
+      the rule that a literal naming no type is an i64. Left: that typing (or
+      the generator avoiding it), and a run with no seed that fails to build.
 - [x] RL2. The suite run on every backend and target on every change: Windows x64,
       Linux x64, AArch64 and RISC-V under QEMU, WASM (M).
       Done (Nov 15): `scripts/suite-all.sh` runs the suite on every lane the

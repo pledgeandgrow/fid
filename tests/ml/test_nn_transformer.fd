@@ -101,6 +101,88 @@ fn check_alibi() {
     okf(b.get(3), 0.0, 0.0000001, "alibi bias diag 2");
 }
 
+// AI83: learned positions — the pe matrix is an Embedding's weight, a
+// parameter like any other: each of its elements is added once a sample,
+// so the gradient of a summed loss is n a row, the Embedding's backward
+// accumulates it into grad_weight, and a step on the weight moves the loss.
+fn check_learned_positions() {
+    var l: i64 = 3;
+    var d: i64 = 4;
+    var n: i64 = 2;
+    var pos: Embedding = Embedding_new(l, d);
+    // pe = the embedding's rows, [l, d] (idx recorded for backward)
+    var li: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < l {
+        li.push(i);
+        i = i + 1;
+    }
+    var pesh: Vec<i64> = Vec::new();
+    pesh.push(l);
+    pesh.push(d);
+    // forward_idx appends the row dim to the index shape: [l] -> [l, d]
+    var lsh: Vec<i64> = Vec::new();
+    lsh.push(l);
+    val pe: NdVec = pos.forward_idx(&li, &lsh);
+    var e0d: Vec<f64> = Vec::new();
+    i = 0;
+    while i < n * l * d {
+        e0d.push(((i % 7) - 3) as f64 * 0.1);
+        i = i + 1;
+    }
+    var bsh: Vec<i64> = Vec::new();
+    bsh.push(n);
+    bsh.push(l);
+    bsh.push(d);
+    val e0: NdVec = nd(bsh, e0d);
+    val o: NdVec = tr_add_positions(&e0, &pe);
+    i = 0;
+    while i < o.data.len() {
+        okf(o.data.get(i), e0.data.get(i) + pos.weight.get(i % (l * d)), 0.0000001, "learned pe forward");
+        i = i + 1;
+    }
+    // loss = sum of the output: d(pe[j]) = n, checked by a perturbation
+    val eps: f64 = 0.0001;
+    var wp: Vec<f64> = pos.weight.clone();
+    wp.set(5, wp.get(5) + eps);
+    val pe2: NdVec = nd(pesh.clone(), wp);
+    val o2: NdVec = tr_add_positions(&e0, &pe2);
+    var lo: f64 = 0.0;
+    var lp: f64 = 0.0;
+    i = 0;
+    while i < o.data.len() {
+        lo = lo + o.data.get(i);
+        lp = lp + o2.data.get(i);
+        i = i + 1;
+    }
+    okf((lp - lo) / eps, n as f64, 0.001, "learned pe grad");
+    // back through the Embedding: grad_weight accumulates per row
+    var gpe: Vec<f64> = Vec::new();
+    i = 0;
+    while i < l * d {
+        gpe.push(n as f64);
+        i = i + 1;
+    }
+    pos.backward(&nd(pesh.clone(), gpe));
+    okf(pos.grad_weight.get(5), n as f64, 0.0000001, "learned pe grad_weight");
+    // a step on the weight moves the loss: each output element drops lr*n
+    var lr: f64 = 0.25;
+    var w2: Vec<f64> = Vec::new();
+    i = 0;
+    while i < pos.weight.len() {
+        w2.push(pos.weight.get(i) - lr * pos.grad_weight.get(i));
+        i = i + 1;
+    }
+    val o3: NdVec = tr_add_positions(&e0, &nd(pesh, w2));
+    var l3: f64 = 0.0;
+    i = 0;
+    while i < o3.data.len() {
+        l3 = l3 + o3.data.get(i);
+        i = i + 1;
+    }
+    okf(lo - l3, (n * l * d) as f64 * lr * (n as f64), 0.001, "learned pe step lowers loss");
+}
+
 // ─── the toy models ───
 
 pub struct ToyEnc {
@@ -498,7 +580,8 @@ fn main() -> i64 {
     check_positions();
     check_rope();
     check_alibi();
-    println("positions, rope, alibi: formulas hold");
+    check_learned_positions();
+    println("positions, rope, alibi: formulas hold; learned positions are parameters");
     fd_check_enc(true);
     fd_check_enc(false);
     println("encoder backward: finite differences match, pre-norm and post-norm");

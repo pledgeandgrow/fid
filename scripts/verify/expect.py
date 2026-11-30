@@ -278,6 +278,7 @@ def main():
     ap.add_argument("--backends", default="run,ccompile,emit")
     ap.add_argument("-j", type=int, default=3)
     ap.add_argument("-q", action="store_true", help="print failures only")
+    ap.add_argument("--summary", default="", help="write the summary table to this file too (CN90)")
     a = ap.parse_args()
     # a panic message or a test's text may hold characters the console's
     # code page lacks (cp1252 on Windows): print them replaced, not crash
@@ -299,8 +300,10 @@ def main():
     work = tempfile.mkdtemp(prefix="expect")
     backends = a.backends.split(",")
     bad = 0
+    results = []
     with ThreadPoolExecutor(a.j) as ex:
         for path, problems, _ in ex.map(lambda f: check_file(a.fid, f, backends, work), files):
+            results.append((path, problems))
             if problems:
                 bad += 1
                 print(f"FAIL {path}")
@@ -309,7 +312,31 @@ def main():
             elif not a.q:
                 print(f"ok   {path}")
             sys.stdout.flush()
-    print(f"{len(files) - bad} of {len(files)} files pass on {a.backends}")
+    # CN90: a suite run ends with a table a person can read: per backend
+    # the pass/fail counts, then each failing file with its first problem
+    per_backend = {b: [0, 0] for b in backends}
+    for path, problems in results:
+        if not problems:
+            for b in backends:
+                per_backend[b][0] += 1
+        else:
+            for b in {pr.split(":", 1)[0] for pr in problems}:
+                if b in per_backend:
+                    per_backend[b][1] += 1
+    lines = ["backend       pass  fail"]
+    for b in backends:
+        lines.append(f"{b:<12} {per_backend[b][0]:>5} {per_backend[b][1]:>5}")
+    lines.append(f"{len(files) - bad} of {len(files)} files pass on {a.backends}")
+    if bad:
+        lines.append("failing files:")
+        for path, problems in results:
+            if problems:
+                lines.append(f"  {path}: {problems[0]}")
+    text = "\n".join(lines)
+    print(text)
+    if a.summary:
+        with open(a.summary, "w", errors="replace") as sf:
+            sf.write(text + "\n")
     sys.exit(1 if bad else 0)
 
 

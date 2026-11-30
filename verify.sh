@@ -6,7 +6,7 @@
 #   ./verify.sh              Build + run all tests, compare to baseline
 #   ./verify.sh --save       Build + run all tests, save as new baseline
 #   ./verify.sh --quick      Build only (no tests) — fast syntax/type check
-#   ./verify.sh --golden     Regenerate golden files for intermediate IR/PIR/asm
+#   ./verify.sh --golden     (gone: says so and exits 2; CN10)
 #   ./verify.sh --help       Show this help
 #
 # A C or PE failure of a whole-compiler test (scripts/long-tests.txt) is
@@ -43,7 +43,7 @@ Commands:
   (default)  Build release + run fidesc test + diff against baseline
   --save     Build release + run fidesc test + save results as new baseline
   --quick    Build release only (no tests) — fast check
-  --golden   Regenerate golden files (IR/PIR/asm) for key tests
+  --golden   Gone (no generator exists): prints so and exits 2
   --help     This help message
 
 Baseline is stored in tests/bootstrap/baseline/test_results.txt
@@ -69,8 +69,10 @@ fi
 
 # --- Golden mode: regenerate golden files ---
 if [[ "$1" == "--golden" ]]; then
-    echo -e "${YELLOW}Regenerating golden files...${NC}"
-    ./scripts/gen_golden.sh
+    # CN10: there is no golden-file generator (scripts/gen_golden.sh was
+    # never written); the option is kept only to say so
+    echo -e "${RED}--golden is gone: no script regenerates golden files. Capture the dump-* output by hand into tests/bootstrap/golden/ (AGENTS.md, \"What To Do After Every Change\").${NC}"
+    exit 2
     echo -e "${GREEN}Golden files regenerated${NC}"
     exit 0
 fi

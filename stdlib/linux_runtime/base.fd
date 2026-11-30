@@ -2333,10 +2333,16 @@ pub fn pert_flush_stdout() {
 pub fn pert_panic(msg: i64) {
     pe_write_all(2, "Panic: " as i64, 7);
     pert_eprint_str(msg);
+    // CN73: " at <file>:<line> in <function>"
+    pe_ln_walk(nat_frame_fp(), 0);
     pe_write_all(2, "\n" as i64, 1);
     // CE8: -g: the failing frame's values before the trace
     pe_dbg_frame_print(nat_frame_fp());
-    pe_trace_from(nat_frame_fp());
+    // CN73: the trace with each frame's file and line (a crash report's
+    // keeps pe_trace_to's form)
+    if !pe_ln_walk(nat_frame_fp(), 1) {
+        pe_trace_from(nat_frame_fp());
+    }
     // CA9: the tasks the panicking one runs for (conc.fd)
     pe_co_print_chain(2);
     // CO9: FID_CRASH_REPORT=<file>: the same in a report `fid inspect` reads
@@ -2779,6 +2785,187 @@ fn pe_fd_str(fd: i64, s: i64) {
 /// nat_frame_next) and the function table (nat_fn_names): each frame named
 /// by the function its return address is in, runtime functions left out,
 /// repeats counted. Allocates nothing.
+// ─── CN73: the place of a panic and its trace with lines ────────────────
+// The image's line table (compiler/nat_ir.fd ng_gen_line_table): its pair
+// [PE_LINES_MAGIC, address] right after nat_fn_names' [end of code, 0];
+// one word per function, the address of its rows or 0; rows [count u32,
+// files u32], the files' addresses, then [offset u32, file << 24 | line
+// u32] per row. Allocates nothing.
+
+const PE_LINES_MAGIC: i64 = 0x31454E494C444946;
+
+/// The line table, 0 when the image has none. `tab` is nat_fn_names(),
+/// `m` its function count.
+fn pe_ln_tab(tab: i64, m: i64) -> i64 {
+    if pe_ld(tab + m * 16 + 16) != PE_LINES_MAGIC {
+        return 0;
+    }
+    return pe_ld(tab + m * 16 + 24);
+}
+
+/// The 32-bit word at addr.
+fn pe_ld32(addr: i64) -> i64 {
+    return pe_ldb(addr) | (pe_ldb(addr + 1) << 8) | (pe_ldb(addr + 2) << 16) | (pe_ldb(addr + 3) << 24);
+}
+
+/// The row of pc in function `ix` (start s): its line, and its file in
+/// pe_ln_file (0: none). 0 when it has no rows.
+var pe_ln_file: i64 = 0;
+fn pe_ln_find(lt: i64, ix: i64, s: i64, pc: i64) -> i64 {
+    pe_ln_file = 0;
+    if lt == 0 {
+        return 0;
+    }
+    var b: i64 = pe_ld(lt + ix * 8);
+    if b == 0 {
+        return 0;
+    }
+    var n: i64 = pe_ld32(b);
+    var k: i64 = pe_ld32(b + 4);
+    var rows: i64 = b + 8 + k * 8;
+    var off: i64 = pc - s;
+    if n == 0 || off < pe_ld32(rows) {
+        return 0;
+    }
+    var lo: i64 = 0;
+    var hi: i64 = n - 1;
+    while lo < hi {
+        var mid: i64 = (lo + hi + 1) / 2;
+        if pe_ld32(rows + mid * 8) <= off {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    var v: i64 = pe_ld32(rows + lo * 8 + 4);
+    var fx: i64 = (v >> 24) & 255;
+    if fx < k {
+        pe_ln_file = pe_ld(b + 8 + fx * 8);
+    }
+    return v & 16777215;
+}
+
+/// core's file as the table names it.
+fn pe_ln_is_core(f: i64) -> bool {
+    if f == 0 || pe_len(f) != 14 {
+        return false;
+    }
+    return pert_str_equal(f, "stdlib/core.fd" as i64);
+}
+
+/// " at <file>:<line>" / " at line <line>" / " (<file>)" / nothing.
+fn pe_ln_put_place(line: i64, file: i64) {
+    var has_file: bool = file != 0 && pe_len(file) > 0;
+    if line > 0 && has_file {
+        pe_fd_str(2, " at " as i64);
+        pe_fd_str(2, file);
+        pe_fd_str(2, ":" as i64);
+        pe_fd_int(2, line);
+    } else if line > 0 {
+        pe_fd_str(2, " at line " as i64);
+        pe_fd_int(2, line);
+    } else if has_file {
+        pe_fd_str(2, " (" as i64);
+        pe_fd_str(2, file);
+        pe_fd_str(2, ")" as i64);
+    }
+}
+
+/// pass 0: " at <file>:<line> in <function>" of the innermost frame of the
+/// program outside core (a panic in Vec_get or unwrap is its caller's);
+/// pass 1: "stack trace:" and "    <function> at <file>:<line>" per frame.
+/// False when the image has no line table (pass 1: pe_trace_from then).
+fn pe_ln_walk(fp0: i64, pass: i64) -> bool {
+    if pe_sigbuf == 0 {
+        return false;
+    }
+    var tab: i64 = nat_fn_names();
+    var m: i64 = 0;
+    while pe_ld(tab + m * 16 + 8) != 0 {
+        m = m + 1;
+    }
+    if m == 0 {
+        return false;
+    }
+    var lt: i64 = pe_ln_tab(tab, m);
+    if lt == 0 && pass == 1 {
+        return false;
+    }
+    var lo_code: i64 = pe_ld(tab);
+    var end_code: i64 = pe_ld(tab + m * 16);
+    var fp: i64 = fp0;
+    var k: i64 = 0;
+    var shown: i64 = 0;
+    var last: i64 = 0;
+    var last_line: i64 = 0 - 1;
+    var reps: i64 = 0;
+    while fp != 0 && (fp & 7) == 0 && k < 100000 {
+        var pc: i64 = nat_frame_ret(fp) - 1;
+        fp = nat_frame_next(fp);
+        k = k + 1;
+        if pc >= lo_code && pc < end_code {
+            var lo: i64 = 0;
+            var hi: i64 = m - 1;
+            while lo < hi {
+                var mid: i64 = (lo + hi + 1) / 2;
+                if pe_ld(tab + mid * 16) <= pc {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            var name: i64 = pe_ld(tab + lo * 16 + 8);
+            if !pe_is_rt_name(name) {
+                var line: i64 = pe_ln_find(lt, lo, pe_ld(tab + lo * 16), pc);
+                var file: i64 = pe_ln_file;
+                var core: bool = pe_ln_is_core(file);
+                if pass == 0 {
+                    if !core {
+                        pe_ln_put_place(line, file);
+                        pe_fd_str(2, " in " as i64);
+                        pe_fd_str(2, name);
+                        return true;
+                    }
+                } else if core && pe_len(name) == 5 && pert_str_equal(name, "panic" as i64) {
+                    // core's panic: the trace starts at its caller
+                } else if name == last && line == last_line {
+                    reps = reps + 1;
+                } else {
+                    pe_ln_reps(reps);
+                    reps = 1;
+                    last = name;
+                    last_line = line;
+                    if shown < 64 {
+                        if shown == 0 {
+                            pe_fd_str(2, "stack trace:\n" as i64);
+                        }
+                        pe_fd_str(2, "    " as i64);
+                        pe_fd_str(2, name);
+                        pe_ln_put_place(line, file);
+                        pe_fd_str(2, "\n" as i64);
+                    } else if shown == 64 {
+                        pe_fd_str(2, "    ...\n" as i64);
+                    }
+                    shown = shown + 1;
+                }
+            }
+        }
+    }
+    if pass == 1 {
+        pe_ln_reps(reps);
+        return true;
+    }
+    return false;
+}
+
+fn pe_ln_reps(reps: i64) {
+    if reps > 1 {
+        pe_fd_str(2, "    (the frame above " as i64);
+        pe_fd_int(2, reps - 1);
+        pe_fd_str(2, " more times)\n" as i64);
+    }
+}
+
 fn pe_trace_from(fp0: i64) {
     pe_trace_to(2, fp0, true);
 }
@@ -3012,10 +3199,15 @@ var lrt_dbg_frames_busy: i64 = 0;
 /// The frames array of the image's frame table, 0 when it has none (a
 /// build without -g). `tab` is nat_fn_names(), `m` its function count.
 fn pe_dbg_frames_tab(tab: i64, m: i64) -> i64 {
-    if pe_ld(tab + m * 16 + 16) != PE_DBG_FRAMES_MAGIC {
+    var at: i64 = tab + m * 16 + 16;
+    // CN73: the line table's pair comes first when the image has one
+    if pe_ld(at) == PE_LINES_MAGIC {
+        at = at + 16;
+    }
+    if pe_ld(at) != PE_DBG_FRAMES_MAGIC {
         return 0;
     }
-    return pe_ld(tab + m * 16 + 24);
+    return pe_ld(at + 8);
 }
 
 /// The CFA of the frame whose frame pointer is fp: x86-64 and AArch64

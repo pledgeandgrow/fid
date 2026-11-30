@@ -28,13 +28,21 @@ if ! command -v "$QEMU" >/dev/null 2>&1 || [ -z "$OVMF" ]; then
   echo "SKIP"
   exit 3
 fi
+# Git Bash on Windows: a Windows qemu-system-* cannot read a POSIX path
+# (/tmp/..., /c/...); convert the paths the drive arguments carry when the
+# binary is a Windows .exe (cygpath is Git Bash's own).
+wesp="$esp"
+wovmf="$OVMF"
+if command -v cygpath >/dev/null 2>&1; then
+  case "$QEMU" in *.exe) wesp=$(cygpath -m "$esp"); wovmf=$(cygpath -m "$OVMF") ;; esac
+fi
 # a firmware-only image (…_CODE…) goes in flash; a whole one is the BIOS
 case "$(basename "$OVMF")" in
-  *CODE*|*code*) fw=(-drive "if=pflash,format=raw,readonly=on,file=$OVMF") ;;
-  *) fw=(-bios "$OVMF") ;;
+  *CODE*|*code*) fw=(-drive "if=pflash,format=raw,readonly=on,file=$wovmf") ;;
+  *) fw=(-bios "$wovmf") ;;
 esac
 "$QEMU" -machine q35 -m 256 -nographic -no-reboot -net none "${fw[@]}" \
-  -drive "format=raw,file=fat:rw:$esp" > "$con" 2>&1 < /dev/null &
+  -drive "format=raw,file=fat:rw:$wesp" > "$con" 2>&1 < /dev/null &
 pid=$!
 n=0
 while [ "$n" -lt "$t" ] && kill -0 "$pid" 2>/dev/null; do

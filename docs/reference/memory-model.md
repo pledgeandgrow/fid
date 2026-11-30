@@ -22,6 +22,13 @@ is checked today (`fid`):
   that stays a wrong-value race and cannot corrupt memory — but it is a
   race, and the rule the checker enforces is the strict one: a mutable
   global a thread touches, it touches under the lock.
+  The check cannot see a happens-before edge the program establishes by
+  other means — the publish-before-spawn pattern, where a table is written
+  in setup and only read by the workers afterwards, looks identical to a
+  race. The escape is `unsafe`: reads and writes of a mutable global
+  inside an `unsafe` block (or an `@unsafe` function) are exempt, and the
+  SAFETY comment is where the edge is stated (Nov 29 — the compiler's own
+  parallel workers use exactly this for their published tables).
 - A value sent to another thread (`spawn`, `p_thread_spawn`, a channel) must be
   `@send`: numbers, `bool`, `str`, enums, `@send` structs, structs whose fields
   are all `@send`, and `Vec`/`HashMap`/`Option`/`Result`/`Box`/`Future`/

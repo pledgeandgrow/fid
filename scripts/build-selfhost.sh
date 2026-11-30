@@ -46,6 +46,11 @@ if [ -z "$STAGE0" ]; then
   fi
   STAGE0="${STAGE0:-./target/release/fidesc}"
 fi
+
+# CN2: a pinned stage-0 fid checks the tree before it compiles it — a
+# source it cannot check is named, file and line (STAGE0_CHECK=0 opts out)
+STAGE0="$STAGE0" bash scripts/stage0-check.sh || exit 1
+
 mkdir -p "$OUT"
 
 if [ -n "${CC:-}" ]; then

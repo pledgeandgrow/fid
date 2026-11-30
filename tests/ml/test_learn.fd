@@ -228,6 +228,40 @@ fn main() -> i64 {
     var vsum: f64 = pm.variances.get(0) + pm.variances.get(1);
     mlo_check_f64(&mut r, "pca ratio0", pm.variances.get(0) / vsum, wratio.get(0), &t9);
 
+    // --- decision tree ---
+    val ct: i64 = jd_get(&d, cases, "dtree");
+    val xt: Vec<f64> = hexs(&d, jd_get(&d, ct, "x"));
+    val yt: Vec<i64> = mlo_int_list(&d, jd_get(&d, ct, "y"));
+    val nt: i64 = mlo_int_of(&d, jd_get(&d, ct, "n"));
+    val dt_: i64 = mlo_int_of(&d, jd_get(&d, ct, "d"));
+    val kt: i64 = mlo_int_of(&d, jd_get(&d, ct, "k"));
+    val mdt: i64 = mlo_int_of(&d, jd_get(&d, ct, "max_depth"));
+    val tm: DtModel = tree_fit(&xt, &yt, nt, dt_, kt, mdt);
+    mlo_check_int(&mut r, "dtree nodes", tm.nodes.len(), mlo_int_of(&d, jd_get(&d, ct, "node_count")));
+    val wfeat: Vec<i64> = mlo_int_list(&d, jd_get(&d, ct, "feature"));
+    val wthr: Vec<f64> = hexs(&d, jd_get(&d, ct, "threshold"));
+    val wleft: Vec<i64> = mlo_int_list(&d, jd_get(&d, ct, "children_left"));
+    val wright: Vec<i64> = mlo_int_list(&d, jd_get(&d, ct, "children_right"));
+    val wcls: Vec<i64> = mlo_int_list(&d, jd_get(&d, ct, "value_cls"));
+    var ni: i64 = 0;
+    while ni < tm.nodes.len() && ni < wfeat.len() {
+        val nd: DtNode = tm.nodes.get(ni);
+        mlo_check_int(&mut r, "dtree feat " + int_to_str(ni), nd.feature, wfeat.get(ni));
+        if nd.feature >= 0 {
+            mlo_check_f64(&mut r, "dtree thr " + int_to_str(ni), nd.threshold, wthr.get(ni), &t9);
+        }
+        mlo_check_int(&mut r, "dtree left " + int_to_str(ni), nd.left, wleft.get(ni));
+        mlo_check_int(&mut r, "dtree right " + int_to_str(ni), nd.right, wright.get(ni));
+        mlo_check_int(&mut r, "dtree cls " + int_to_str(ni), nd.cls, wcls.get(ni));
+        ni = ni + 1;
+    }
+    val wpredt: Vec<i64> = mlo_int_list(&d, jd_get(&d, ct, "pred"));
+    var pi: i64 = 0;
+    while pi < nt {
+        mlo_check_int(&mut r, "dtree pred " + int_to_str(pi), tree_predict_one(&tm, &xt, pi), wpredt.get(pi));
+        pi = pi + 1;
+    }
+
     println("PASS learn " + int_to_str(r.n - r.bad) + " of " + int_to_str(r.n) + " cases");
     if r.bad > 0 {
         return 1;

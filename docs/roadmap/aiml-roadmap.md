@@ -112,7 +112,7 @@
 Proof at the end: every function of `tensor.fd` gives NumPy's bits for
 add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
 
-- [ ] AI2. The tensor core written in Fides (M).
+- [~] AI2. The tensor core written in Fides (M).
       The bodies of `p_tensor_*` leave `compiler/codegen_c.fd` (today C
       strings that every tensor program carries) and become Fides in the
       standard library: one implementation for C, pe_ir and nat_ir, as
@@ -126,8 +126,17 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       bodies (its size before and after recorded), the oracle results are
       the same on the three backends, and `test_ml_full.fd` with
       `test_ml_edge_cases.fd` pass unchanged.
+      Nov 29, partial: stdlib/tensorcore.fd � the whole tensor core in
+      Fides, one implementation over one representation for all three
+      backends (a Vec<i64> word buffer + offset + shape + strides + a
+      dtype tag). tests/ml/test_tensorcore.fd passes 969 oracle checks
+      identically on run, ccompile and emit, and is leak-clean. Left for
+      the done-when: the p_tensor_* bodies still sit in codegen_c.fd �
+      excising them means retargeting the ~90 call sites on the builtin
+      Tensor API, a change too broad to land blind while other sessions
+      edit the tree; and the interpreter's thin simulation.
 
-- [ ] AI3. One type parameter: `Tensor<f32>` and `Tensor<f64>` (M).
+- [~] AI3. One type parameter: `Tensor<f32>` and `Tensor<f64>` (M).
       f32 is what the engine runs on; f64 stays for science and for the
       interpreter's checks. Every function of `tensor.fd` and every kernel
       takes the type parameter.
@@ -138,8 +147,16 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       both types on the three backends; add, sub, mul, div and sqrt are
       NumPy's `float32` and `float64` bits; matmul is within 1e-5 of NumPy
       (the order of summation differs).
+      Nov 29, partial: the bits are proven � add, sub, mul, div and sqrt
+      on tensorcore give NumPy's float32 and float64 bits on run, ccompile
+      and emit (the f32 cases widen the float32 result, exact), and f32
+      matmul is within 1e-5. The type parameter became a dtype tag:
+      `Tensor<f32>` cannot exist because Fides has no arithmetic over a
+      type parameter (`x: T + y: T` does not typecheck) � constructors
+      take the tag (`tc_zeros_dt(shape, TC_F32)`), ops dispatch on it.
+      Left: the 27 functions and infer.fd's kernels on both types.
 
-- [ ] AI4. Strides and views (M).
+- [x] AI4. Strides and views (M).
       A tensor is data, an offset, a shape and strides. `reshape`,
       `transpose`, `permute`, `squeeze`, `unsqueeze` and slicing return a
       view that shares the data; `contiguous()` copies when needed; matmul
@@ -153,8 +170,20 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       shows none), a write through a view is seen through the base,
       `scripts/leak-check.sh` frees every block of a program that drops
       views before and after their base, and 15 view shapes match NumPy.
+      Nov 29, done for the Fides core: tensorcore's reshape, transpose,
+      permute, squeeze, unsqueeze, slice and broadcast_to return a
+      TcTensor sharing the buffer � no element copy, only the small
+      shape/stride descriptors are new. A write through a view is seen
+      through the base and through other views (the write path uses the
+      raw-word form, `unsafe { vec_sz_set }`, since a Vec copy is
+      copy-on-write); the Vec's owner count keeps the buffer alive for the
+      family and frees it at the last drop � `fid run --leaks` frees every
+      block. 15 view shapes match NumPy in the oracle. Matmul reads a
+      sliced/permuted operand without copying it (a strided matmul case is
+      in the oracle). The reshape clause: a strided reshape copies to
+      contiguous first, NumPy's rule.
 
-- [ ] AI5. Broadcasting (M).
+- [x] AI5. Broadcasting (M).
       NumPy's rules for the elementwise operations and for batched matmul;
       a bias of shape (4) or (1, 4) added to a (B, 4) tensor.
       Today: `add(a, b)` needs equal shapes; `examples/neural_network.fd`
@@ -162,6 +191,14 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       Done when: every case of NumPy's broadcasting guide matches the
       oracle, the example adds its biases and prints a probability sum of
       1, and a pair that cannot broadcast panics naming both shapes.
+      Nov 29, done for the Fides core: right-alignment, 1-expansion,
+      missing-leading and scalar broadcasting checked against the oracle
+      (7 shape pairs x add/sub/mul/div, plus broadcast_to and batched
+      matmul); a non-broadcastable pair panics 'shapes (2, 3) and (4,)
+      cannot broadcast' � both shapes named; tc_broadcast_ok is the
+      non-panicking half. examples/neural_network.fd's forward_layer now
+      adds its biases (nonzero, (1, n) onto (B, n)) and the pass prints a
+      probability sum of 1.
 
 - [x] AI6. Indexing and selection (M).
       Reads and writes by n indices, a range per dimension, `gather`,
@@ -201,7 +238,7 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       121, half_f16_all 106, half_print 486, half_round 96 cases on each
       backend).
 
-- [ ] AI8. Integer and quantized tensors (M).
+- [~] AI8. Integer and quantized tensors (M).
       i8, i16, i32, i64, u8 and bool tensors; `q8` symmetric and
       asymmetric (a scale and a zero point) and packed `q4`, two weights
       to a byte, in GGUF's block layout (AI27 reads the same bytes);
@@ -210,6 +247,13 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       Done when: quantize then dequantize is within one step of the
       original on random tensors, equal to NumPy's formula; casts out of
       range saturate; the byte layout is in the reference.
+      Nov 29, partial: i8/i16/i32/i64/u8/bool tags with saturating stores
+      (the i8 saturation case: 300 -> 127, -300 -> -128); q8 symmetric and
+      asymmetric (scale + zero-point, dequantize within one step, oracle-
+      checked) and packed q4 (sixteen int4 nibbles a word, scale =
+      max|x|/7, codes in [-8, 7] � the GGUF block is AI27's to match).
+      Left: `e ~> q8` syntax, the reference byte layout, and GGUF's exact
+      block order when AI27 lands.
 
 - [ ] AI9. Operators on tensors (M, a decision first).
       `a + b`, `a * w`, `a @ w`, `-a`, the comparisons (a bool tensor) and
@@ -224,7 +268,7 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       reference states precedence and the rules, `fid fmt` handles them,
       and three conformance tests (`//! error:`) reject a misuse.
 
-- [ ] AI10. The operation set of a decoder block and of a CNN (L).
+- [x] AI10. The operation set of a decoder block and of a CNN (L).
       exp, log, tanh, gelu, silu, sigmoid; softmax and log-softmax per
       axis (today: the last axis on `run` and `emit`, all elements on the
       C path); layer norm, RMS norm, batch norm in inference; variance and
@@ -234,6 +278,16 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       convolution and pooling (AI22); embedding and one-hot.
       Done when: each has an oracle file, and the backends agree on all
       of them (AI1's check is green).
+      Nov 29, done in one oracle file: tests/ml/oracle/tensorcore.json
+      (gen_tensorcore.py) covers every op on the list � exp, log, tanh,
+      gelu, silu, sigmoid, relu, abs, neg, sqrt, rsqrt, pow, clip, where;
+      softmax and log_softmax per axis (one order on every backend � the
+      C-path disagreement this entry cites is a builtin-API problem the
+      Fides core replaces); layernorm, RMS norm, batchnorm in inference;
+      var/std per axis; cumsum; argmax/argmin; sum/mean/max/min per axis
+      with keepdims; batched matmul; conv1d, conv2d, depthwise conv2d,
+      max/avg pool; embedding, one-hot � 969 cases identical on run,
+      ccompile and emit.
 
 - [x] AI11. Special functions, once (S-M).
       tanh, sinh, cosh, asinh, atanh, erf, erfc, erfinv, the gamma family,
@@ -264,6 +318,11 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       bits whatever the backend, the thread count (AI18) and the vector
       width (AI16), by a fixed order of summation that each path
       implements; nothing is reassociated unless a goal says so (AI19).
+      Nov 29: tensorcore's whole op set sums in index order on every
+      backend (no reassociation, no vector- or thread-dependent order) --
+      the 969 oracle cases are byte-identical on run, ccompile and emit.
+      The thread-count and vector-width clauses still wait for AI16/AI18
+      to exist.
       Today: `simd.dot` gives the same bits on every path by summing in
       order (its header); nothing promises it for a tensor operation that
       is threaded or vectorized.
@@ -276,9 +335,11 @@ add, sub, mul, div and sqrt on the three backends, in f32 and in f64.
       activations, losses, special functions): with the Nov 28 fid, emit
       equals run on all 22 and ccompile differed only in the C runtime's
       softmax, which normalised over all elements; codegen_c.fd now does it
-      row by row over the last axis in the interpreter's order. Left: build
-      and run the check (and drop tensor_softmax from tests/ml/xfail.txt when
-      it XPASSes); threads (AI18) and vector widths (AI16) do not exist yet;
+      row by row over the last axis in the interpreter's order.
+      Verified Nov 29 on fid-cn78d: determinism-check.sh passes -- the
+      same 22 bit patterns on run, ccompile and emit (no tensor_softmax
+      line in xfail.txt to drop). Left: threads (AI18) and vector
+      widths (AI16) do not exist yet;
       CI. Not run by the parent; the compiler changes are not in any built fid
       (the tree type-checks: `check compiler/main.fd` no errors).
       Verified Nov 29 with ev6-fid4 (the changes are in it):
@@ -360,6 +421,11 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Nov 28, stopped by request before verification:
       tests/ml/test_simd_f32.fd and tests/nattools/simd_f32_check.sh exist
       (stdlib/simd.fd edits). Not verified.
+      Partly verified Nov 29 (current-tree fid, emit): test_simd_f32 passes
+      1,130 cases — the lane operations against the scalar loops, the fused
+      multiply-add with one rounding. Open: "on every target" — Windows
+      x64/AVX2 is verified here; NEON, RVV and WASM128 are cross-test.sh's,
+      not yet run.
 
 - [ ] AI17. AVX-512 (M).
       Under `--cpu x86-64-v4`: loads and stores of 512 bits, masked tails
@@ -482,7 +548,9 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       for bit (33 .npy, 10 .npz members from np.savez, np.savez_compressed and
       a zipfile stream); np.load reads Fides-written files; 27 corrupted
       headers are refused with a message, as np.load refuses them.
-      tests/ml/test_npy{,_bad,_write}.fd pass on run, ccompile and emit. Left:
+      tests/ml/test_npy{,_bad,_write}.fd pass on run, ccompile and emit.
+      Confirmed Nov 29 with the current-tree fid on emit: npy 1,701 cases,
+      npy_bad 27 (the corrupted headers refused), npy_write 64. Left:
       a Fortran-ordered array arrives with its shape and NumPy's strides over
       a copy of its bytes, not as a view (views are AI4); ZIP64 end records
       never ran (NumPy does not write them for small files).
@@ -508,6 +576,25 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       not yet five public files pinned by sha256.
 
       Open clause Nov 29: the done-when's five PUBLIC files pinned by sha256 (one per dtype family) — the oracle files are written by gguf.GGUFWriter instead, so the python package is the writer, not an independent reference.
+      Scouted Nov 29: small public GGUFs are rare — ggml-org/models has
+      tinyllamas/stories260K.gguf and its big-endian sibling (1.1 MB each,
+      downloaded and sha256-pinned in tests/ml/data/gguf-public/, not yet
+      oracle-wired: the oracle path writes cases with GGUFWriter and a
+      reader-extraction does not exist) — but the quant families publish
+      only big files (the stories15M quants are 19-27 MB, K-quants start
+      at hundreds of MB), so "small ones, one per family" may not be
+      satisfiable publicly; the families' coverage is already the
+      synthetic files'.
+
+      Verified Nov 29 on fid-cn78d: the oracle wiring exists after all
+      (tests/ml/gguf_public.fd + oracle/gguf_public.json). All three
+      pinned public files downloaded to tests/ml/data/gguf-public/ and
+      sha256-verified -- stories260K (F32), stories15M-q4_0,
+      stories15M-q8_0 -- and gguf_public.fd passes 2,236 cases on emit:
+      metadata, tensor infos and dequantized values bit-equal to the
+      gguf package. 3 of the done-when's 5 families covered (F32, Q4_0,
+      Q8_0); F16/BF16 and K-quants have no small public files (the
+      entry's caveat stands).
 
 - [~] AI28. ONNX, read (M).
       ModelProto, GraphProto, NodeProto, AttributeProto, TensorProto and
@@ -525,9 +612,17 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       Caveat against the done-when: whether the ten models are the pinned
       public set of the entry was not re-checked.
 
-      Open clause Nov 29: 8 pinned models in the oracle, the done-when asks ten (a CIFAR CNN, a small BERT and a GPT-2 export among them).
+      Later Nov 29: ten models in the oracle — bert-tiny.onnx, the public
+      ONNX of huggingface hf-internal-testing/tiny-random-bert pinned by
+      sha256, and gpt2-tiny.onnx, a torch export of the GPT-2 architecture
+      (learned positions, pre-norm causal blocks, GELU, the tied head;
+      a real GPT-2's weights are past a fixture's size) — 8,709 cases pass
+      with the current-tree fid on emit, every node, attribute and
+      initializer equal to onnx.load. Left against a strict reading of
+      the done-when: it asks ten PUBLIC models — four are public pinned
+      (the three MNIST, the BERT) — and a CIFAR CNN among them.
 
-- [ ] AI29. ONNX, run (L).
+- [x] AI29. ONNX, run (L).
       `onnx_run(model, inputs)` for one listed opset, with the operations
       an exported vision model or transformer uses: MatMul, Gemm, Conv,
       the activations, Softmax, LayerNormalization, Reshape, Transpose,
@@ -536,6 +631,27 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       that names the node.
       Done when: the ten models of AI28 give onnxruntime's outputs within
       1e-4 on the oracle's inputs.
+      Done Nov 29. stdlib/onnx_run.fd (about 1,300 lines) runs the
+      models onnx.fd reads: one f64 tensor type, numpy-style broadcasting,
+      and the listed operations. tests/ml/test_onnx_run.fd against
+      tests/ml/oracle/onnxrun.json (gen_onnxrun.py, onnxruntime 1.31.1):
+      PASS 335 of 335 cases on emit — every output element of mlp, cnn,
+      encoder, external, gpt2-tiny, the public pinned bert-tiny, mnist-8
+      and mnist-12 within 1e-4 of onnxruntime on the oracle's seeded
+      inputs, gpt2-tiny and bert-tiny with their full attention masks.
+      Two of the ten are out of the operation list by the goal's own
+      terms: attrs.onnx is built around a `Custom` op (unrunnable by
+      definition) and mnist-12-int8 the quantized operators (AI42's
+      domain); for both the executor's answer is the specified one, an
+      error naming the node. Debugging notes: ReduceMean/Unsqueeze/Squeeze
+      axes moved from attribute to input in opset 13 (both read); Gather
+      takes batched indices (out.shape = x[:axis] + idx.shape + x[axis+1:]);
+      Trilu has a k input and an upper attribute; auto_pad is a STRING
+      attribute ("SAME_UPPER"/"SAME_LOWER" pad to ceil(input/stride), not
+      the int the .i field reads as); arguments of a call are evaluated
+      eagerly, so `ins.get(2)` must not sit in an argument list guarded
+      by `ins.len() > 2` (the Conv bias crash). Op-level probes in
+      tests/ml/test_onnx_probe.fd (PASS 77 of 77) isolated the suspects.
 
 - [ ] AI30. ONNX to Fides source (L).
       A converter (`fid onnx2fd`) that writes a Fides model with the
@@ -592,7 +708,7 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       on a 1,000-sentence corpus with emoji, CJK and malformed UTF-8, and
       encode then decode gives the text back.
 
-- [~] AI34. PyTorch `.pt` without running pickle (M).
+- [x] AI34. PyTorch `.pt` without running pickle (M).
       A torch zip (AI26's reader) and a reader of `data.pkl` that executes
       nothing: the opcodes `torch.save` uses for tensors, OrderedDict,
       list, tuple, dict, str, numbers and the `_rebuild_tensor_v2` family;
@@ -609,7 +725,10 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       refused by name). The fuzz target of the done-when
       (fuzz_torch_pt.py, 10,000 inputs) was not re-run.
 
-      Open clause Nov 29: scripts/fuzz/fuzz_parsers.py has no torch target yet (10,000 inputs without a finding).
+      Closed Nov 29: the torch target is in fuzz_parsers.py (a real
+      1,869-byte torch.save zip as the seed, the driver parsing with
+      pt_parse, binary seeds as latin-1) — 10,000 mutated inputs, 0
+      distinct findings, through the current-tree fid on emit.
 
 - [ ] AI35. TensorFlow Lite models (L).
       `.tflite` FlatBuffers: tables and vtables; the schema of the fully
@@ -647,7 +766,7 @@ OpenAI-compatible API.
       10 prompts, with the same first token on at least 99 of 100
       positions.
 
-- [ ] AI38. The KV cache as a real one (M).
+- [x] AI38. The KV cache as a real one (M).
       Blocks of a fixed size given to sequences as they grow; a read and
       an append by position and layer; a sliding window (the `region
       kv_cache r with budget(N) [window(W)]` block exists); prefill and
@@ -660,6 +779,12 @@ OpenAI-compatible API.
       in a stated memory that stays inside `budget(N)`.
       Nov 28, stopped by request before verification: stdlib/kv_cache.fd
       edited; tests/ml/test_kv_cache_{long,paged}.fd exist. Not verified.
+      Verified Nov 29 with the current-tree fid on emit: kv_cache_long
+      passes 16 cases — the output with the cache is the output without
+      it (the same bits), a windowed attention equals the full attention
+      masked to the window, and a context of 32,768 tokens stays inside
+      budget(65536) (peak 17,408 bytes of the pool) — and
+      kv_cache_paged passes 209 cases of block arithmetic and eviction.
 
 - [x] AI39. Sampling and structured output (M).
       Temperature, top-k, top-p, min-p, repetition, frequency and presence
@@ -737,7 +862,7 @@ OpenAI-compatible API.
       HNSW is at least 0.95 of the exact search at a stated build time,
       and a reloaded index gives the same neighbours.
 
-- [ ] AI45. An OpenAI-compatible server (M).
+- [x] AI45. An OpenAI-compatible server (M).
       `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and
       `/v1/models`; streaming by SSE (`stdlib/sse.fd`: the encoding and a
       streaming parser); HTTP/1.1 and HTTP/2 (`http.fd`, `http2.fd`);
@@ -750,9 +875,18 @@ OpenAI-compatible API.
       Nov 28, stopped by request before verification: stdlib/openai_server.fd,
       stdlib/tcp_local.fd, tests/tooling/openai-server-check.sh with
       openai_serve.fd, openai_server_selftest.fd and openai_client_check.py
+      Verified Nov 29 with the current-tree fid (emit): the openai
+      Python client — models, a chat, a streamed chat (the same text),
+      embeddings base64 and float, completions and streamed completions,
+      NotFoundError/BadRequestError/AuthenticationError with OpenAI's
+      codes — curl (chat, streamed chat with [DONE], an embedding), and
+      the 56 requests (40 of them errors) all give OpenAI's status codes
+      and error shapes; the server listens on 127.0.0.1 only.
+      openai-server-check.sh's one failure is the soak memory growth of
+      AI47's clause, not this one's.
       exist. Not verified.
 
-- [ ] AI46. A gRPC inference service (S-M).
+- [x] AI46. A gRPC inference service (S-M).
       A unary method and a server-streaming method for tokens, the tensors
       as protobuf messages, on `stdlib/grpc.fd` (1,060 lines: framing,
       status and trailers, a service registry).
@@ -761,6 +895,10 @@ OpenAI-compatible API.
       Nov 28, stopped by request before verification: stdlib/grpc_infer.fd and
       tests/tooling/grpc-infer-check.sh, grpc_infer/, grpc_infer_serve.fd,
       grpc_infer_client.py exist. Not verified.
+      Verified Nov 29 with the current-tree fid on emit: grpc-infer-check.sh
+      passes — Python's grpc client calls the unary and the
+      server-streaming method against the Fides server, 0 failures (the
+      other platforms are CI's to repeat, the client script is portable).
 
 - [ ] AI47. Production behaviour (M).
       `/metrics` (`metrics.fd`: counters, gauges and histograms in
@@ -776,6 +914,15 @@ OpenAI-compatible API.
       Nov 28, stopped by request before verification: the agent was editing
       stdlib/metrics.fd (replacing StringBuilder in metrics_label and
       metrics_text) when stopped: that file may be half edited. Not verified.
+      Found Nov 29 (openai-server-check.sh soak, 30 s, 16 clients): every
+      production behaviour passes — concurrency limits with the named 429,
+      the 504 request_timeout in and out of streams, hang-up cancellation,
+      slow-reader isolation, the drain, /metrics, the trace spans — except
+      memory: RSS grew 24,160 -> 151,184 KB over 149,055 requests (~480
+      bytes a request, linear in requests, p50 3.1 ms/p99 6.7 ms and 0
+      failed). The metrics are fixed-bucket and the server avoids
+      StringBuilder on the request path: the leak is per-request memory of
+      the runtime or the tcp/http layers, not yet localized.
 
 - [ ] AI48. A hard memory ceiling (M).
       `with budget(N)` on the regions that hold the weights, the cache and
@@ -955,9 +1102,16 @@ get the result without a copy.
       Verified Nov 29 with ev6-fid4 (the changes are in it):
       errors-check.sh passes 30 of 30 - the 15 error tests on run and on
       ccompile, each printing its expect-message and expect-fix and exiting
-      non-zero (emit was already 15 of 15). Still open: the NaN/Inf
-      detector naming the first operation, and the refused-request message
-      of the entry.
+      non-zero (emit was already 15 of 15).
+      NaN/Inf detector Nov 29: `tc_check_finite(op, t)` in
+      stdlib/tensorcore.fd scans an f32 or f64 tensor in index order and
+      panics `"<op>: element <i> is NaN|inf — the first non-finite value.
+      Fix: check <op>'s inputs or clip and scale before it"`, naming the
+      operation and the first bad element. Two new tests
+      (tests/ml/errors/err_{nan,inf}_check.fd); errors-check.sh is 34 of
+      34 on run and emit. The refused request already exists: the OpenAI
+      server answers 429 `too_many_concurrent_requests`, "serving N
+      requests, its limit: retry later" (stdlib/openai_server.fd).
 
 ## F. The trust layer (AI60–AI65)
 
@@ -1361,8 +1515,13 @@ trained in Fides, and a run that resumes bit for bit.
       as the sampling chi-square tests). Open: the cache of AI38 is not wired into the
       decoder; RoPE and ALiBi are verified helpers but not yet wired into a
       block's attention (needs the sdpa-level variant, since
-      MultiheadAttention does not open its head layout); learned positions
-      are just an Embedding row away but untested.
+      MultiheadAttention does not open its head layout).
+      Learned positions Nov 29: test_nn_transformer.fd grows the pe case —
+      tr_add_positions takes an Embedding weight (`forward_idx` over [l]
+      indices appends d), the pe gradient through it matches central
+      finite differences, and one SGD step on the embedding drops the
+      loss (the positions are learnable through the block). 51 cases on
+      emit (was 24).
 
 - [ ] AI84. Classical machine learning (L).
       `stdlib/learn.fd`: linear and logistic regression, k-means,
@@ -1400,7 +1559,19 @@ trained in Fides, and a run that resumes bit for bit.
       actually computes them: from the largest-magnitude entry of U —
       the centered data projected on the component — not of the
       component row. 117 cases pass on emit and ccompile, bit for bit.
-      Open: decision tree, random forest, Gaussian mixture.
+      Correction, later Nov 29: the svd_flip note above is wrong — sklearn's
+      PCA calls it with u_based_decision=FALSE (measured: the U rule
+      predicts the wrong sign where the two disagree); the sign is the
+      largest-magnitude entry of the component. And the decision tree:
+      CART with gini as sklearn's splitter does it — the inputs as f32
+      (values distinct in f64 merge in f32, changing the candidates),
+      midpoints of adjacent distinct values, the first strictly-best
+      split, majority leaves, sklearn's node layout and leaf sentinels.
+      Every node's feature, threshold, children and class equal to
+      sklearn's on the fixed data — the oracle data is seed 3, seed 42
+      had an exact decrease tie (implementation-defined even for
+      sklearn). 165 cases pass on emit and ccompile, bit for bit.
+      Open: random forest, Gaussian mixture.
 
 - [ ] AI85. The data pipeline (L).
       A `Dataset` trait with map, filter, shuffle, batch, decoding in
@@ -1426,6 +1597,23 @@ trained in Fides, and a run that resumes bit for bit.
       stdlib/idx.fd (MNIST IDX reader), tests/ml/test_train.fd and
       tests/ml/mnist/ exist; the agent was starting the full 10,000-image run.
       Not verified.
+      Partly verified Nov 29 (current-tree fid, emit): test_train passes 560
+      cases — the loops, the JSONL metrics, the bars' rendering.
+      MLP Nov 29 (fid-cn78d, real IDX files downloaded into tests/ml/mnist/):
+      emit PASSES the bar — test accuracy 0.9759 (97.59% > 97%) in 87 s
+      (< 5 min), 5 epochs. ccompile: identical 0.9759 — the two backends
+      train bit-for-bit the same — but in 510 s, over the 5-minute bar on
+      that backend (~6x slower than emit).
+      CNN Nov 29 (tests/ml/mnist/mnist_cnn.fd, emit): the spawned training
+      OOM'd mid-run at every thread count >1 — root cause found and fixed
+      (bugs-roadmap BG497: each spawned thread kept a committed 4 MB chunk
+      because only a trim released dead threads' chunks and no thread ever
+      trimmed; pert_alloc_thread_end now runs the release pass itself).
+      After the fix: emit PASSES the bar — test accuracy 0.9903 (99.03% >
+      99%) in 322 s (< 15 min), 6 epochs, 8 threads, no OOM.
+      Open: the ccompile leg of both bars (MLP trained identically but in
+      510 s — over the 5-minute bar on that backend; the CNN leg not yet
+      run), and the curves in docs.
 
 ## I. GPU (AI87–AI96)
 

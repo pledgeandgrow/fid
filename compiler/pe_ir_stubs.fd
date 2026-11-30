@@ -184,6 +184,11 @@ pub struct PeirGen {
     pub unresolved: Vec<UnresolvedCall>,
     /// The program's Fides functions (they take `__env` first); sorted names
     pub module_fns: Vec<str>,
+    /// module_fns as a set (HashMap name -> 1): every call instruction asked
+    /// whether its target is a module function by scanning module_fns, a
+    /// cost per call that grew with the program (CS: 614 s of the
+    /// compiler's own emit went to code generation)
+    pub module_fn_set: i64,
     /// `extern "C"` functions called through the import table
     pub c_thunks: Vec<CThunk>,
     pub c_adapters: Vec<CAdapter>,
@@ -302,7 +307,7 @@ pub const PEFC_CRASH: i64 = 7;
 
 pub fn PeirGen_new() -> PeirGen {
     return PeirGen {
-        enc: PeirEnc_new(), func_labels: HashMap_new(), string_rdata_offsets: HashMap_new(), global_rdata_offsets: HashMap_new(), iat_rdata_offsets: Vec::new(), block_labels: HashMap_new(), entry_offset: 0, bare_mode: false, cur_func: "", cur_wrapping: false, unchecked: Vec::new(), cur_unchecked: false, arith_panics: Vec::new(), crash_filter: 0, saved_regs: Vec::new(), dyn_type_ids: Vec::new(), unresolved: Vec::new(), module_fns: Vec::new(), c_thunks: Vec::new(), c_adapters: Vec::new(), alloc_rdata_off: 0, stub_externs: Vec::new(), c_overrides: Vec::new(), named_fns: Vec::new(), pending_cmp_cc: -1, pending_cmp_vid: -1, flags_only: false, use_count: Vec::new(), next_block: -1, calls_reserved: false, tail_next: false, tail_done: false, tail_ok: false, wipe_frame: false, has_asm: false, cold_fns: HashMap_new(), line_fns: HashMap_new(), lines_cur_fn: false, cur_line: 0, lrows: Vec::new(), dbg_names: Vec::new(), dbg_starts: Vec::new(), dbg_ends: Vec::new(), fc_on: false, fc_path: "", fc_salt: 0, fc_key: 0, fc_old: Vec::new(), fc_ix: HashMap_new(), fc_new: Vec::new(), fc_rev: Vec::new(), fc_rip: HashMap_new(), fc_rip_kind: Vec::new(), fc_rip_k: Vec::new(), fc_rip_s: Vec::new(), fc_hits: 0, fc_misses: 0, unres_adds: 0, nat_own: HashMap_new(), nat_wanted: HashMap_new(), nat_names_tab: 0 - 1, nat_fntab_tab: 0 - 1, nat_abs_fix: Vec::new(), nat_missing: "",
+        enc: PeirEnc_new(), func_labels: HashMap_new(), string_rdata_offsets: HashMap_new(), global_rdata_offsets: HashMap_new(), iat_rdata_offsets: Vec::new(), block_labels: HashMap_new(), entry_offset: 0, bare_mode: false, cur_func: "", cur_wrapping: false, unchecked: Vec::new(), cur_unchecked: false, arith_panics: Vec::new(), crash_filter: 0, saved_regs: Vec::new(), dyn_type_ids: Vec::new(), unresolved: Vec::new(), module_fns: Vec::new(), module_fn_set: HashMap_new(), c_thunks: Vec::new(), c_adapters: Vec::new(), alloc_rdata_off: 0, stub_externs: Vec::new(), c_overrides: Vec::new(), named_fns: Vec::new(), pending_cmp_cc: -1, pending_cmp_vid: -1, flags_only: false, use_count: Vec::new(), next_block: -1, calls_reserved: false, tail_next: false, tail_done: false, tail_ok: false, wipe_frame: false, has_asm: false, cold_fns: HashMap_new(), line_fns: HashMap_new(), lines_cur_fn: false, cur_line: 0, lrows: Vec::new(), dbg_names: Vec::new(), dbg_starts: Vec::new(), dbg_ends: Vec::new(), fc_on: false, fc_path: "", fc_salt: 0, fc_key: 0, fc_old: Vec::new(), fc_ix: HashMap_new(), fc_new: Vec::new(), fc_rev: Vec::new(), fc_rip: HashMap_new(), fc_rip_kind: Vec::new(), fc_rip_k: Vec::new(), fc_rip_s: Vec::new(), fc_hits: 0, fc_misses: 0, unres_adds: 0, nat_own: HashMap_new(), nat_wanted: HashMap_new(), nat_names_tab: 0 - 1, nat_fntab_tab: 0 - 1, nat_abs_fix: Vec::new(), nat_missing: "",
     };
 }
 
@@ -895,7 +900,7 @@ pub fn PeirGen_resolve_call(self: &PeirGen, name: str) -> str {
         return alias;
     }
     var p: str = pert_name(name);
-    if p != "" && pe_strs_contains(self.module_fns, p) {
+    if p != "" && HashMap_contains(self.module_fn_set, p) {
         return p;
     }
     // RT8: core's p_malloc_uninit (its Fides body is p_malloc's zeroed
@@ -913,7 +918,7 @@ pub fn PeirGen_resolve_call(self: &PeirGen, name: str) -> str {
 /// move up one register and rcx gets a null environment.
 pub fn PeirGen_call_builtin(self: &mut PeirGen, name: str, nargs: i64) -> void {
     var target: str = PeirGen_resolve_call(self, name);
-    if pe_strs_contains(self.module_fns, target) && !pe_strs_contains(self.module_fns, name) {
+    if HashMap_contains(self.module_fn_set, target) && !HashMap_contains(self.module_fn_set, name) {
         // debug_assert!(nargs <= 3)
         if nargs > 2 {
             PeirEnc_mov_rr(&mut self.enc, PEIR_R9, PEIR_R8);
@@ -4094,6 +4099,17 @@ pub fn PeirGen_gen_panic(self: &mut PeirGen) -> void {
     PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_R12);
     PeirGen_gen_panic_write(self);
 
+    // CN73: the runtime's pert_panic_tail(env 0, this stub's frame) prints
+    // " at <file>:<line> in <function>", the newline and the trace with
+    // each frame's file and line (pe_runtime/base.fd; rsp is 16-aligned
+    // here, as for WriteFile). Without it (a bare image): the newline and
+    // the return addresses in hex.
+    var tail_fn: bool = HashMap_contains(self.func_labels, "pert_panic_tail") && !self.bare_mode;
+    if tail_fn {
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RBP);
+        PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
+        PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "pert_panic_tail"));
+    } else {
     PeirEnc_mov_imm64(&mut self.enc, PEIR_RAX, 0x0A);
     PeirEnc_mov_mem_rbp_reg(&mut self.enc, -48, PEIR_RAX);
     PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -48);
@@ -4194,6 +4210,7 @@ pub fn PeirGen_gen_panic(self: &mut PeirGen) -> void {
     PeirEnc_pop(&mut self.enc, PEIR_RSI);
     PeirEnc_pop(&mut self.enc, PEIR_R15);
     PeirEnc_pop(&mut self.enc, PEIR_R14);
+    }
 
     // CA9: the tasks the panicking one ran for (pe_runtime/conc.fd
     // pert_task_chain; it prints nothing outside a task; ir.fd

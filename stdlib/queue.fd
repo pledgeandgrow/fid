@@ -5,14 +5,13 @@
 // rather than a placeholder; `dequeue_or`/`peek_or` supply a default when
 // that is more convenient.
 //
-// Elements are i64 (words). The struct is declared generic for
-// compatibility, but non-word element types (str, Vec, structs) cannot be
-// used yet: the compiler's monomorphization corrupts heap-typed values
-// passed through generic functions and generic impl methods.
+// Generic over the element type (CN95): `Queue<str>`, `Queue<Vec<i64>>`
+// and queues of structs hold their values whole. `Queue::new()` with
+// nothing to say otherwise is a queue of i64.
 //
 // Usage:
 //   use queue;
-//   var q = Queue::new();
+//   var q: Queue<i64> = Queue::new();
 //   q.enqueue(1);
 //   q.enqueue(2);
 //   println(q.dequeue_or(0));      // 1
@@ -23,7 +22,7 @@
 
 module queue;
 use vec;
-/// A FIFO queue of i64 values backed by an inbox and an outbox stack.
+/// A FIFO queue of T values backed by an inbox and an outbox stack.
 ///
 /// Example:
 ///   var q = Queue::new();
@@ -37,39 +36,39 @@ use vec;
 ///   q.clear();
 ///   assert(q.is_empty());
 pub struct Queue<T> {
-    pub inbox: Vec<i64>,
-    pub outbox: Vec<i64>,
+    pub inbox: Vec<T>,
+    pub outbox: Vec<T>,
 }
 
-impl Queue {
+impl<T> Queue<T> {
     /// Create a new empty queue.
-    pub fn new() -> Queue {
+    pub fn new() -> Queue<T> {
         return Queue {
             inbox: Vec::new(), outbox: Vec::new()
         };
     }
 
     /// A queue holding the elements of `v` in order (v[0] dequeues first).
-    pub fn from_vec(v: Vec<i64>) -> Queue {
+    pub fn from_vec(v: Vec<T>) -> Queue<T> {
         return Queue {
             inbox: v, outbox: Vec::new()
         };
     }
 
     /// Add a value to the back of the queue.
-    pub fn enqueue(self: &mut Queue, value: i64) -> void {
+    pub fn enqueue(self: &mut Queue<T>, value: T) -> void {
         self.inbox.push(value);
     }
 
     // Move pending inbox items onto the outbox, restoring FIFO order.
-    fn refill(self: &mut Queue) -> void {
+    fn refill(self: &mut Queue<T>) -> void {
         while !self.inbox.is_empty() {
             self.outbox.push(self.inbox.pop());
         }
     }
 
     /// Remove and return the front value, or Option::None if empty.
-    pub fn dequeue(self: &mut Queue) -> Option<i64> {
+    pub fn dequeue(self: &mut Queue<T>) -> Option<T> {
         if self.outbox.is_empty() {
             self.refill();
         }
@@ -80,9 +79,9 @@ impl Queue {
     }
 
     /// dequeue, or `default` when the queue is empty.
-    pub fn dequeue_or(self: &mut Queue, default: i64) -> i64 {
+    pub fn dequeue_or(self: &mut Queue<T>, default: T) -> T {
         match self.dequeue() {
-            Option::Some(v) => {
+            Option::Some(v: T) => {
                 return v;
             }
             Option::None => {
@@ -92,7 +91,7 @@ impl Queue {
     }
 
     /// Peek at the front value without removing it, or Option::None.
-    pub fn peek(self: &mut Queue) -> Option<i64> {
+    pub fn peek(self: &mut Queue<T>) -> Option<T> {
         if self.outbox.is_empty() {
             self.refill();
         }
@@ -103,9 +102,9 @@ impl Queue {
     }
 
     /// peek, or `default` when the queue is empty.
-    pub fn peek_or(self: &mut Queue, default: i64) -> i64 {
+    pub fn peek_or(self: &mut Queue<T>, default: T) -> T {
         match self.peek() {
-            Option::Some(v) => {
+            Option::Some(v: T) => {
                 return v;
             }
             Option::None => {
@@ -115,23 +114,23 @@ impl Queue {
     }
 
     /// Check if the queue is empty.
-    pub fn is_empty(self: Queue) -> bool {
+    pub fn is_empty(self: Queue<T>) -> bool {
         return self.inbox.is_empty() && self.outbox.is_empty();
     }
 
     /// Get the number of elements in the queue.
-    pub fn len(self: Queue) -> i64 {
+    pub fn len(self: Queue<T>) -> i64 {
         return self.inbox.len() + self.outbox.len();
     }
 
     /// Clear all elements from the queue.
-    pub fn clear(self: &mut Queue) -> void {
+    pub fn clear(self: &mut Queue<T>) -> void {
         self.inbox.clear();
         self.outbox.clear();
     }
 
     /// Check if the queue contains a value.
-    pub fn contains(self: Queue, value: i64) -> bool {
+    pub fn contains(self: Queue<T>, value: T) -> bool {
         var i = 0;
         while i < self.inbox.len() {
             if self.inbox.get(i) == value {
@@ -150,8 +149,8 @@ impl Queue {
     }
 
     /// Drain all elements into a Vec (front = first element).
-    pub fn drain(self: &mut Queue) -> Vec<i64> {
-        var result = Vec::new();
+    pub fn drain(self: &mut Queue<T>) -> Vec<T> {
+        var result: Vec<T> = Vec::new();
         while !self.is_empty() {
             result.push(self.dequeue_or(0));
         }

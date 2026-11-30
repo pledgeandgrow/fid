@@ -19,8 +19,14 @@ and a few genuinely different ideas (effects, `cap`, annotations).
 | `x.unwrap_or(0)` | `x ?? 0` |
 | `println!("{}", v)` | `println(f"{v}")` or `println(int_to_str(v))`; specifiers exist (`f"{x:.2}"`, `f"{n:5}"`, `f"{x:#x}"`) but not `{:?}` |
 | `Vec<T>` methods | `Vec::new()`, `v.push`, `v.get`, `v.len` — same idea |
+| `s.len()`, `s.trim()`, `s.find("x")`, `s.split(',')`, `s.contains("x")` on `&str` | the same on `str`: `s.len()`, `s.trim()`, `s.find("x")` (`-1` if absent, not `None`), `s.split(",")`, `s.contains("x")`; `s.parse::<i64>()` is `s.parse_int()` (0 if not a number) |
+| `for (i, x) in v.iter().enumerate()` | `for i, x in v` (`i` is an `i64`) |
+| `usize`, `isize`, `char` | the same names: `u64`, `i64` and `u32` (a char is a Unicode scalar value) |
+| `fn f<T>(x: T) where T: Show` | the same |
+| `A \| B =>`, `(a, b) =>`, `P { x, .. } =>` | the same patterns |
+| `flags & 1 != 0` | write `(flags & 1) != 0`: without the parentheses it is an error, because `&` binds looser than `!=` in Fid |
 | `use crate::m` | `use m;` or `use compiler::m;` (path namespaced) |
-| `#[derive]` | none — write the impl |
+| `#[derive(Debug, Clone)]` | `@derive(Debug, Clone)` (also `Serialize`, `Deserialize`, `Default`, `PartialEq`); any `#[…]` but `#[test]`, `#[should_panic]`, `#[ignore]` and `#[edition(N)]` is an error |
 | `cargo build` | `fid emit file.fd` (native) / `fid run` (interp) |
 
 ## Ownership — what carried over

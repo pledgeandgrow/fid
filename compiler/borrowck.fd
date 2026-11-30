@@ -479,12 +479,15 @@ pub fn bc_par_workers() -> i64 {
 // the only places where two functions' ASTs share pieces.
 pub fn bc_par_worker(s: i64, e: i64) -> Vec<str> {
     var bc: BorrowChecker = BorrowChecker_new(BorrowckMode::On);
-    bc.lt_ties = par_own_i64ss(g_bc_lt_ties);
-    bc.lt_self_mut = par_own_bools(g_bc_lt_self_mut);
+    // SAFETY: g_bc_lt_ties is written before the workers spawn and read-only after.
+    unsafe { bc.lt_ties = par_own_i64ss(g_bc_lt_ties); }
+    // SAFETY: g_bc_lt_self_mut is written before the workers spawn and read-only after.
+    unsafe { bc.lt_self_mut = par_own_bools(g_bc_lt_self_mut); }
     bc.par_lt = true;
     var i: i64 = s;
     while i < e {
-        check_func(&mut bc, g_bc_units.get(i));
+        // SAFETY: g_bc_units is written before the workers spawn and read-only after.
+        unsafe { check_func(&mut bc, g_bc_units.get(i)); }
         i = i + 1;
     }
     var out: Vec<str> = bc.errors;
@@ -519,14 +522,16 @@ fn bc_lt_ties_at(self: &BorrowChecker, k: i64) -> Vec<i64> {
     if self.par_lt {
         return self.lt_ties.get(k);
     }
-    return g_bc_lt_ties.get(k);
+    // SAFETY: g_bc_lt_ties is written before the workers spawn and read-only after.
+    unsafe { return g_bc_lt_ties.get(k); }
 }
 
 fn bc_lt_self_mut_at(self: &BorrowChecker, k: i64) -> bool {
     if self.par_lt {
         return self.lt_self_mut.get(k);
     }
-    return g_bc_lt_self_mut.get(k);
+    // SAFETY: g_bc_lt_self_mut is written before the workers spawn and read-only after.
+    unsafe { return g_bc_lt_self_mut.get(k); }
 }
 
 /// LG3: the parameters `f`'s result borrows from. With lifetimes, those its
@@ -619,10 +624,14 @@ fn bc_builtin_mut_method(m: str) -> bool {
 /// LG3: whether `recv.m(..)` only reads `recv` because every user method
 /// called `m` takes `self` as `&` or by value (a struct value is a copy).
 fn bc_user_read_method(m: str) -> bool {
-    if g_bc_meth_kind == 0 || bc_builtin_mut_method(m) {
+    var sr_mk0: bool;
+    // SAFETY: g_bc_meth_kind is written before the workers spawn and read-only after.
+    unsafe { sr_mk0 = g_bc_meth_kind == 0; }
+    if sr_mk0 || bc_builtin_mut_method(m) {
         return false;
     }
-    return HashMap_get(g_bc_meth_kind, m) == 1;
+    // SAFETY: g_bc_meth_kind is written before the workers spawn and read-only after.
+    unsafe { return HashMap_get(g_bc_meth_kind, m) == 1; }
 }
 
 fn bc_param0_mut(f: Func) -> bool {
@@ -803,7 +812,10 @@ fn bc_held_borrows(self: &BorrowChecker, n: str) -> Vec<BorrowOfEntry> {
     if bi > 0 {
         out.push(self.borrow_of.get(bi - 1));
     }
-    if g_bc_lt_multi || self.alias_seen {
+    var sr_lm: bool;
+    // SAFETY: g_bc_lt_multi is written before the workers spawn and read-only after.
+    unsafe { sr_lm = g_bc_lt_multi; }
+    if sr_lm || self.alias_seen {
         var k: i64 = 1;
         var ai: i64 = HashMap_get(self.bo_ix, n + "#1");
         while ai > 0 {
@@ -912,10 +924,15 @@ fn bc_tie_one(self: &mut BorrowChecker, name: str, e: Expr, count: i64, line: i6
 /// (`val q = &a; q.m()`) passes on what it points to and is not borrowed
 /// itself: the result points where `q` does.
 fn bc_record_method_borrow(self: &mut BorrowChecker, name: str, recv: Expr, method: str, args: Vec<Expr>, line: i64) -> void {
-    if self.unsafe_depth > 0 || g_bc_lt_index == 0 {
+    var sr_li0: bool;
+    // SAFETY: g_bc_lt_index is written before the workers spawn and read-only after.
+    unsafe { sr_li0 = g_bc_lt_index == 0; }
+    if self.unsafe_depth > 0 || sr_li0 {
         return;
     }
-    var slot: i64 = HashMap_get(g_bc_lt_index, "." + method);
+    var slot: i64;
+    // SAFETY: g_bc_lt_index is written before the workers spawn and read-only after.
+    unsafe { slot = HashMap_get(g_bc_lt_index, "." + method); }
     if slot == 0 {
         return;
     }
@@ -960,10 +977,15 @@ fn bc_record_method_borrow(self: &mut BorrowChecker, name: str, recv: Expr, meth
 // changing any of them while name is live is the error it is for
 // `val r = &a`.
 fn bc_record_call_borrow(self: &mut BorrowChecker, name: str, callee: str, args: Vec<Expr>, line: i64) -> void {
-    if self.unsafe_depth > 0 || g_bc_lt_index == 0 {
+    var sr_li0: bool;
+    // SAFETY: g_bc_lt_index is written before the workers spawn and read-only after.
+    unsafe { sr_li0 = g_bc_lt_index == 0; }
+    if self.unsafe_depth > 0 || sr_li0 {
         return;
     }
-    var slot: i64 = HashMap_get(g_bc_lt_index, callee);
+    var slot: i64;
+    // SAFETY: g_bc_lt_index is written before the workers spawn and read-only after.
+    unsafe { slot = HashMap_get(g_bc_lt_index, callee); }
     if slot == 0 {
         return;
     }
@@ -982,10 +1004,16 @@ fn bc_record_call_borrow(self: &mut BorrowChecker, name: str, callee: str, args:
 /// LG3: `val name = S { f: &a, g: q, .. }` for a struct with lifetime
 /// parameters: name borrows what each field value borrows (bc_tie_one).
 fn bc_record_struct_borrow(self: &mut BorrowChecker, name: str, sname: str, fields: Vec<FieldInit>, line: i64) -> void {
-    if self.unsafe_depth > 0 || g_bc_lt_structs == 0 {
+    var sr_ls0: bool;
+    // SAFETY: g_bc_lt_structs is written before the workers spawn and read-only after.
+    unsafe { sr_ls0 = g_bc_lt_structs == 0; }
+    if self.unsafe_depth > 0 || sr_ls0 {
         return;
     }
-    if HashMap_get(g_bc_lt_structs, sname) == 0 {
+    var sr_lsg: bool;
+    // SAFETY: g_bc_lt_structs is written before the workers spawn and read-only after.
+    unsafe { sr_lsg = HashMap_get(g_bc_lt_structs, sname) == 0; }
+    if sr_lsg {
         return;
     }
     var count: i64 = 0;
@@ -1861,7 +1889,10 @@ fn scope_stack_remove_name(self: &mut BorrowChecker, name: str) -> void {
 fn release_borrow_by(self: &mut BorrowChecker, borrower: str) -> void {
     // LG3: a call tying its result to several arguments made `borrower#k`
     // hold the further borrows: they end with `borrower`
-    if g_bc_lt_multi || self.alias_seen {
+    var sr_lm: bool;
+    // SAFETY: g_bc_lt_multi is written before the workers spawn and read-only after.
+    unsafe { sr_lm = g_bc_lt_multi; }
+    if sr_lm || self.alias_seen {
         var k: i64 = 1;
         var alias: str = borrower + "#1";
         while HashMap_get(self.bo_ix, alias) > 0 {
@@ -2852,7 +2883,10 @@ fn check_stmt(self: &mut BorrowChecker, stmt: Stmt) -> void {
             }
             // LG3: `v.r = &b` into a struct with lifetime parameters: v
             // borrows b too, as long as v lives
-            if g_bc_lt_structs != 0 && self.unsafe_depth == 0 {
+            var sr_ls2: bool;
+            // SAFETY: g_bc_lt_structs is written before the workers spawn and read-only after.
+            unsafe { sr_ls2 = g_bc_lt_structs != 0; }
+            if sr_ls2 && self.unsafe_depth == 0 {
                 match object {
                     Expr::Ident(fbase) => {
                         bc_record_field_borrow(self, fbase, expr, fline);
@@ -3264,8 +3298,14 @@ fn check_expr(self: &mut BorrowChecker, expr: Expr) -> void {
             // as long as the variable it is bound to lives
             // (bc_record_struct_borrow), not as temporaries to the end of
             // the scope
-            if g_bc_lt_structs != 0 && !self.in_reservation_phase {
-                if HashMap_get(g_bc_lt_structs, slname) != 0 {
+            var sr_ls: bool;
+            // SAFETY: g_bc_lt_structs is written before the workers spawn and read-only after.
+            unsafe { sr_ls = g_bc_lt_structs != 0; }
+            if sr_ls && !self.in_reservation_phase {
+                var sr_lsg2: bool;
+                // SAFETY: g_bc_lt_structs is written before the workers spawn and read-only after.
+                unsafe { sr_lsg2 = HashMap_get(g_bc_lt_structs, slname) != 0; }
+                if sr_lsg2 {
                     release_temps_since(self, lt_checkpoint);
                 }
             }

@@ -221,7 +221,8 @@ var g_esc_lt_structs: i64 = 0;
 var g_esc_lt_fields: i64 = 0;
 
 fn esc_is_lt_struct(name: str) -> bool {
-    return g_esc_lt_structs != 0 && HashMap_get(g_esc_lt_structs, name) != 0;
+    // SAFETY: g_esc_lt_structs is written before the workers spawn and read-only after.
+    unsafe { return g_esc_lt_structs != 0 && HashMap_get(g_esc_lt_structs, name) != 0; }
 }
 
 fn esc_lt_struct_type(t: Type) -> bool {
@@ -253,7 +254,8 @@ fn esc_ident_of(e: Expr) -> str {
 }
 
 fn esc_is_lt_field(name: str) -> bool {
-    return g_esc_lt_fields != 0 && HashMap_get(g_esc_lt_fields, name) != 0;
+    // SAFETY: g_esc_lt_fields is written before the workers spawn and read-only after.
+    unsafe { return g_esc_lt_fields != 0 && HashMap_get(g_esc_lt_fields, name) != 0; }
 }
 
 fn esc_collect_lt_structs(program: Program) {
@@ -298,10 +300,14 @@ fn esc_collect_lt_structs(program: Program) {
 var g_esc_ref_aliases: i64 = 0;
 
 fn esc_alias_flags(name: str) -> i64 {
-    if g_esc_ref_aliases == 0 {
+    var sr_ra0: bool;
+    // SAFETY: g_esc_ref_aliases is written before the workers spawn and read-only after.
+    unsafe { sr_ra0 = g_esc_ref_aliases == 0; }
+    if sr_ra0 {
         return 0;
     }
-    return HashMap_get(g_esc_ref_aliases, name);
+    // SAFETY: g_esc_ref_aliases is written before the workers spawn and read-only after.
+    unsafe { return HashMap_get(g_esc_ref_aliases, name); }
 }
 
 fn esc_collect_ref_aliases(program: Program) {
@@ -1048,6 +1054,11 @@ fn esc_check_value_type(self: &mut EscapeChecker, t: Type, what: str) {
             }
         }
         Type::Named(sn) => {
+            // BG252: an alias of a reference type (`type Ref = &A;`) is a
+            // reference at the top, as `&A` is (bit 2 of its flags)
+            if (esc_alias_flags(sn) / 2) % 2 == 1 {
+                return;
+            }
             if !esc_is_lt_struct(sn) {
                 esc_check_storage_type(self, t, what);
             }
@@ -2786,10 +2797,13 @@ fn esc_par_copy(c: EscapeChecker, tys: Vec<Vec<str>>) -> EscapeChecker {
 /// with a checker of its own; its messages in order. The units are passed
 /// to esc_analyze_func, never kept (that would copy what the master holds).
 pub fn esc_par_worker(s: i64, e: i64) -> Vec<str> {
-    var c: EscapeChecker = esc_par_copy(g_esc_par_master.get(0), g_esc_par_tys);
+    var c: EscapeChecker;
+    // SAFETY: g_esc_par_master/g_esc_par_tys is written before the workers spawn and read-only after.
+    unsafe { c = esc_par_copy(g_esc_par_master.get(0), g_esc_par_tys); }
     var i: i64 = s;
     while i < e {
-        esc_analyze_func(&mut c, g_esc_par_units.get(i).key, g_esc_par_units.get(i).func);
+        // SAFETY: g_esc_par_units is written before the workers spawn and read-only after.
+        unsafe { esc_analyze_func(&mut c, g_esc_par_units.get(i).key, g_esc_par_units.get(i).func); }
         i = i + 1;
     }
     var out: Vec<str> = c.errors;

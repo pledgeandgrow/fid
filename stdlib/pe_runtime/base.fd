@@ -2612,6 +2612,213 @@ pub fn pert_crash_report(msg: i64) {
     pe_cr_puts(err, cell, ")\n" as i64);
 }
 
+// ─── CN73: the place of a panic and its trace ───────────────────────────
+// pe_ir keeps each function's line rows after its code, inside its bytes
+// (compiler/pe_ir.fd PeirGen_emit_line_trailer): [offset u32, file << 24 |
+// line u32]* from the function's start, its files NUL-ended, zeros, then 16
+// bytes that end where the next function starts: the rows' offset, their
+// count, the files' offset and 'FLN1'. pe_ir's p_panic stub calls
+// pert_panic_tail(its frame) after "Panic: <message>": the place, " at
+// <file>:<line> in <function>" (the innermost frame of the program, core's
+// left out: a panic in Vec_get or unwrap is its caller's), the newline,
+// then "stack trace:" and "    <function> at <file>:<line>" per frame. A
+// frame is followed as pe_cr_trace does (VirtualQuery before each read).
+
+/// The function of nat_fn_names (`m` entries) holding pc: its entry's
+/// index, or -1.
+fn pe_ln_fn_ix(tab: i64, m: i64, pc: i64) -> i64 {
+    if m == 0 || pc < pe_cr_ld(tab) || pc >= pe_cr_ld(tab + m * 16) {
+        return 0 - 1;
+    }
+    var lo: i64 = 0;
+    var hi: i64 = m - 1;
+    while lo < hi {
+        var mid: i64 = (lo + hi + 1) / 2;
+        if pe_cr_ld(tab + mid * 16) <= pc {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return lo;
+}
+
+/// The row of pc in the function [s, e): out[0] its line, out[1] its file
+/// (a NUL-ended text, "" unknown). False when the function has no rows.
+fn pe_ln_find(s: i64, e: i64, pc: i64, out: i64) -> bool {
+    if e - s < 32 || (e & 15) != 0 {
+        return false;
+    }
+    var w2: i64 = pe_cr_ld(e - 8);
+    if ((w2 >> 32) & 4294967295) != 827214918 {  // 'FLN1'
+        return false;
+    }
+    var w1: i64 = pe_cr_ld(e - 16);
+    var rows: i64 = w1 & 4294967295;
+    var n: i64 = (w1 >> 32) & 4294967295;
+    var files: i64 = w2 & 4294967295;
+    if n == 0 || rows + n * 8 > files || files > e - s - 16 {
+        return false;
+    }
+    var off: i64 = pc - s;
+    if off < (pe_cr_ld(s + rows) & 4294967295) {
+        return false;
+    }
+    var lo: i64 = 0;
+    var hi: i64 = n - 1;
+    while lo < hi {
+        var mid: i64 = (lo + hi + 1) / 2;
+        if (pe_cr_ld(s + rows + mid * 8) & 4294967295) <= off {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    var v: i64 = (pe_cr_ld(s + rows + lo * 8) >> 32) & 4294967295;
+    var fx: i64 = (v >> 24) & 255;
+    var f: i64 = s + files;
+    var lim: i64 = e - 16;
+    while fx > 0 && f < lim {
+        while f < lim && pe_byte_at(f, 0) != 0 {
+            f = f + 1;
+        }
+        f = f + 1;
+        fx = fx - 1;
+    }
+    pe_set_word(out, 0, v & 16777215);
+    if f >= lim {
+        f = "" as i64;
+    }
+    pe_set_word(out, 1, f);
+    return true;
+}
+
+fn pe_set_word(p: i64, i: i64, v: i64) {
+    var q: *mut i64 = p + i * 8;
+    // SAFETY: NOT checked here: p is pert_panic_tail's scratch block.
+    unsafe {
+        *q = v;
+    }
+}
+
+/// core's file as pe_ir names it (ir.fd ir_shown_path).
+fn pe_ln_is_core(f: i64) -> bool {
+    return f != 0 && pe_c_strlen(f) == 14 && pe_c_memcmp(f, "stdlib/core.fd" as i64, 14) == 0;
+}
+
+/// " at <file>:<line>" / " at line <line>" / " (<file>)" / nothing.
+fn pe_ln_put_place(h: i64, cell: i64, buf: i64, line: i64, file: i64) {
+    var has_file: bool = file != 0 && pe_byte_at(file, 0) != 0;
+    if line > 0 && has_file {
+        pe_cr_puts(h, cell, " at " as i64);
+        pe_cr_puts(h, cell, file);
+        pe_cr_puts(h, cell, ":" as i64);
+        pe_cr_put_int(h, cell, buf, line);
+    } else if line > 0 {
+        pe_cr_puts(h, cell, " at line " as i64);
+        pe_cr_put_int(h, cell, buf, line);
+    } else if has_file {
+        pe_cr_puts(h, cell, " (" as i64);
+        pe_cr_puts(h, cell, file);
+        pe_cr_puts(h, cell, ")" as i64);
+    }
+}
+
+/// pass 0: the place of the innermost frame of the program outside core;
+/// pass 1: the trace. fp0: the p_panic stub's frame.
+fn pe_ln_walk(h: i64, scratch: i64, fp0: i64, pass: i64) -> bool {
+    var cell: i64 = scratch;
+    var buf: i64 = scratch + 8;
+    var out: i64 = scratch + 48;
+    var mbi: i64 = scratch + 64;
+    var tab: i64 = nat_fn_names();
+    if tab == 0 {
+        return false;
+    }
+    var m: i64 = 0;
+    while pe_cr_ld(tab + m * 16 + 8) != 0 {
+        m = m + 1;
+    }
+    var fp: i64 = fp0;
+    var k: i64 = 0;
+    var shown: i64 = 0;
+    var last: i64 = 0;
+    var last_line: i64 = 0 - 1;
+    var reps: i64 = 0;
+    while fp != 0 && (fp & 7) == 0 && k < 100000 && pe_cr_readable(mbi, fp) {
+        var ret: i64 = pe_cr_ld(fp + 8);
+        var next: i64 = pe_cr_ld(fp);
+        k = k + 1;
+        var ix: i64 = pe_ln_fn_ix(tab, m, ret - 1);
+        if ix >= 0 {
+            var name: i64 = pe_cr_ld(tab + ix * 16 + 8);
+            if !pe_cr_rt_name(name) {
+                var line: i64 = 0;
+                var file: i64 = 0;
+                if pe_ln_find(pe_cr_ld(tab + ix * 16), pe_cr_ld(tab + (ix + 1) * 16), ret - 1, out) {
+                    line = pe_cr_ld(out);
+                    file = pe_cr_ld(out + 8);
+                }
+                if pass == 0 {
+                    if !pe_ln_is_core(file) {
+                        pe_ln_put_place(h, cell, buf, line, file);
+                        pe_cr_puts(h, cell, " in " as i64);
+                        pe_cr_puts(h, cell, name);
+                        return true;
+                    }
+                } else if name == last && line == last_line {
+                    reps = reps + 1;
+                } else {
+                    if reps > 1 {
+                        pe_cr_puts(h, cell, "    (the frame above " as i64);
+                        pe_cr_put_int(h, cell, buf, reps - 1);
+                        pe_cr_puts(h, cell, " more times)\n" as i64);
+                    }
+                    reps = 1;
+                    last = name;
+                    last_line = line;
+                    if shown < 64 {
+                        if shown == 0 {
+                            pe_cr_puts(h, cell, "stack trace:\n" as i64);
+                        }
+                        pe_cr_puts(h, cell, "    " as i64);
+                        pe_cr_puts(h, cell, name);
+                        pe_ln_put_place(h, cell, buf, line, file);
+                        pe_cr_puts(h, cell, "\n" as i64);
+                    } else if shown == 64 {
+                        pe_cr_puts(h, cell, "    ...\n" as i64);
+                    }
+                    shown = shown + 1;
+                }
+            }
+        }
+        if next <= fp {
+            fp = 0;
+        } else {
+            fp = next;
+        }
+    }
+    if pass == 1 && reps > 1 {
+        pe_cr_puts(h, cell, "    (the frame above " as i64);
+        pe_cr_put_int(h, cell, buf, reps - 1);
+        pe_cr_puts(h, cell, " more times)\n" as i64);
+    }
+    return false;
+}
+
+/// CN73: called by pe_ir's p_panic stub (fp: its frame) after it printed
+/// "Panic: <message>": the place, the newline and the trace, on stderr.
+pub fn pert_panic_tail(fp: i64) {
+    var err: i64 = pe_k_std_handle(-12);
+    var scratch: i64 = p_malloc(128);
+    if scratch == 0 {
+        return;
+    }
+    pe_ln_walk(err, scratch, fp, 0);
+    pe_cr_puts(err, scratch, "\n" as i64);
+    pe_ln_walk(err, scratch, fp, 1);
+}
+
 // ─── Child processes (roadmap AD4) ──────────────────────────────────────
 // stdlib/process.fd's fid_proc_* (process_spawn, process_wait,
 // process_kill), as the C runtime's (compiler/codegen_c.fd, "AD4"): argv

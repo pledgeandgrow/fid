@@ -13,6 +13,7 @@ from sklearn.metrics import (accuracy_score, precision_score, recall_score,
 from sklearn.naive_bayes import GaussianNB
 from sklearn.model_selection import cross_val_score, KFold
 from sklearn.decomposition import PCA
+from sklearn.tree import DecisionTreeClassifier
 
 import struct
 
@@ -122,9 +123,11 @@ out["cases"]["nb"] = {
 # --- cross-validation: knn k=3 on the cluster data, 3 contiguous folds ---
 # overlapping two-class data: cross-validation must make real errors,
 # otherwise the harness check is vacuous
-np.random.seed(42)
-xo = np.concatenate([np.random.randn(8, 2) * 0.8 + np.array([0.0, 0.0]),
-                     np.random.randn(8, 2) * 0.8 + np.array([1.5, 1.5])])
+# seed 3: the tree's splits have no exact decrease ties (seed 42's did —
+# a tie is implementation-defined even for sklearn)
+rng = np.random.RandomState(3)
+xo = np.concatenate([rng.randn(8, 2) * 0.8 + np.array([0.0, 0.0]),
+                     rng.randn(8, 2) * 0.8 + np.array([1.5, 1.5])])
 yo = np.array([0] * 8 + [1] * 8)
 # NB: bare cv=4 would be StratifiedKFold for a classifier; the harness is
 # the contiguous KFold, so the oracle must say so
@@ -144,6 +147,22 @@ out["cases"]["pca"] = {
     "variances": fv(pc.explained_variance_),
     "ratio": fv(pc.explained_variance_ratio_),
     "mean": fv(pc.mean_),
+}
+
+# --- decision tree on the overlapping data, depth 3 ---
+dt = DecisionTreeClassifier(max_depth=3, random_state=0).fit(xo, yo)
+t = dt.tree_
+out["cases"]["dtree"] = {
+    "x": fv(xo), "y": [int(v) for v in yo], "n": 16, "d": 2, "k": 2,
+    "max_depth": 3,
+    "node_count": int(t.node_count),
+    "feature": [int(v) for v in t.feature],
+    "threshold": fv(t.threshold),
+    "children_left": [int(v) for v in t.children_left],
+    "children_right": [int(v) for v in t.children_right],
+    "pred": [int(v) for v in dt.predict(xo)],
+    # the majority class per node (argmax of value, lowest index on ties)
+    "value_cls": [int(np.argmax(t.value[i][0])) for i in range(t.node_count)],
 }
 
 with open("tests/ml/oracle/learn.json", "w") as fp:

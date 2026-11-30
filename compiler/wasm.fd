@@ -448,6 +448,11 @@ fn wg_off(name: str) -> bool {
 /// XT30: function `name` keeps a frame record (not the runtime, core's
 /// collections and strings, the builtins)
 fn wg_traced(name: str) -> bool {
+    // XT30: core's `panic` is where a trace starts, not a frame of it (the
+    // machine layer's traces leave it out too)
+    if name == "panic" {
+        return false;
+    }
     if name == "_start" || str_starts_with(name, "pe_") || str_starts_with(name, "pert_") || str_starts_with(name, "pet_") || str_starts_with(name, "ped_") || str_starts_with(name, "lrt_") || str_starts_with(name, "nat_") || str_starts_with(name, "p_") || str_starts_with(name, "__p_") {
         return false;
     }
@@ -682,7 +687,7 @@ fn wget_fx(g: &mut WasmGen, func: &IrFunction, id: i64, is32: bool, dflt32: bool
 /// (lowering leaves `0.1` an f64 ConstFloat where the target is f32)
 /// demoted, any other as it is. Its low 4 bytes were stored before.
 fn wget_f32bits(g: &mut WasmGen, func: &IrFunction, id: i64) {
-    if ir_type_eq(wg_meta_ty(func, id), IrType::F64) {
+    if ir_type_eq(wg_meta_ty(func, id), IrType::F64) || wg_is_f64_bits_of_f64(func, id) {
         wget_f(g, id, false);
         w(g, 0xB6);
         wf_bits(g, true);
@@ -1577,6 +1582,15 @@ fn wg_gen_call(g: &mut WasmGen, id: i64, call_name: str, args: Vec<i64>, func: &
         wset(g, id);
         return;
     }
+    // BG493: an f32 lives in its slot as its 32-bit pattern (the low word,
+    // zero-extended): wrap the argument to i32 and zero-extend it back.
+    if call_name == "p_f32_from_bits" && args.len() == 1 {
+        wget(g, args.get(0));
+        wwrap(g);
+        wextu(g);
+        wset(g, id);
+        return;
+    }
     // Bare-metal builtins (PL4): a WASI program has no ports, control
     // registers or serial line; they do nothing, as in the interpreter
     // (compiler/interp.fd "Bare-metal stubs")
@@ -1737,6 +1751,13 @@ fn wg_gen_call(g: &mut WasmGen, id: i64, call_name: str, args: Vec<i64>, func: &
 /// (nat_ir's ng_f32_arg_mask). Zero when there is none.
 fn wg_f32_arg_mask(func: &IrFunction, module: &IrModule, call_name: str, args: Vec<i64>) -> i64 {
     var na: i64 = args.len();
+    // BG299 (as nat_ir's ng_f32_arg_mask): `Vec::filled(n, 1.5)` of a
+    // Vec<f32> (lower.fd Lowerer_lower_vec_filled: Vec_filled_typed(0, n,
+    // p_f64_to_bits(x), code, tid)): the element word is the double's
+    // bits, narrowed to the f32's.
+    if call_name == "Vec_filled_typed" && na == 5 && g_wg_call_ret_f32vec && wg_is_f64_bits_of_f64(func, args.get(2)) {
+        return 1 << 2;
+    }
     var any: bool = false;
     var k: i64 = 0;
     while k < na && k < 63 {
@@ -1750,7 +1771,8 @@ fn wg_f32_arg_mask(func: &IrFunction, module: &IrModule, call_name: str, args: V
     }
     var mask: i64 = 0;
     var vec_ix: i64 = 0 - 1;
-    if (call_name == "Vec_push" || call_name == "p_vec_push") && na >= 2 {
+    // BG299: `contains(1.5)` of a Vec<f32> compares f32 words too
+    if (call_name == "Vec_push" || call_name == "p_vec_push" || call_name == "Vec_contains" || call_name == "p_vec_contains") && na >= 2 {
         vec_ix = na - 2;
     }
     if (call_name == "Vec_set" || call_name == "Vec_insert" || call_name == "p_vec_set" || call_name == "p_vec_insert") && na >= 3 {
@@ -1790,6 +1812,45 @@ fn wg_vec_f32_typed(func: &IrFunction, v: i64) -> bool {
         _ => {
         }
     }
+    match t {
+        IrType::Generic(n, targs) => {
+            if n == "Vec" && targs.len() == 1 {
+                return ir_type_eq(targs.get(0), IrType::F32);
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+// BG299: the IR result type of the Call wg_f32_arg_mask is asked about is
+// Vec<f32> (set around the call where Inst::Call is generated)
+var g_wg_call_ret_f32vec: bool = false;
+
+/// BG299: value v is `p_f64_to_bits(x)` of an f64 x (an f64 stored as an
+/// element word), as nat_ir's ng_is_f64_bits_of_f64.
+fn wg_is_f64_bits_of_f64(func: &IrFunction, v: i64) -> bool {
+    match IrFunction_get_inst(func, v) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Call(cn, cargs, _, _) => {
+                    if cn == "p_f64_to_bits" && cargs.len() == 1 {
+                        return ir_type_eq(wg_meta_ty(func, cargs.get(0)), IrType::F64);
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+/// BG299: an IR type is Vec<f32>.
+fn wg_ir_vec_f32(t: IrType) -> bool {
     match t {
         IrType::Generic(n, targs) => {
             if n == "Vec" && targs.len() == 1 {
@@ -4501,10 +4562,12 @@ fn wg_gen_inst(g: &mut WasmGen, id: i64, inst: Inst, last: bool, func: &IrFuncti
         Inst::Unreachable => {
             w(g, 0x00);
         }
-        Inst::Call(call_name, args, _, _) => {
+        Inst::Call(call_name, args, call_ret, _) => {
             // BG137: f64 arguments of f32 parameters and Vec<f32> elements
             // demoted as they are passed (wg_gen_call)
+            g_wg_call_ret_f32vec = wg_ir_vec_f32(call_ret);
             g_wg_f32_args = wg_f32_arg_mask(func, module, call_name, args);
+            g_wg_call_ret_f32vec = false;
             wg_gen_call(g, id, call_name, args, func);
             g_wg_f32_args = 0;
         }

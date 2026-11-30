@@ -39,6 +39,11 @@ pub struct SecSummary {
     // its callees (sec_kind_of bits: 1 logs, 2 files, 4 network,
     // 8 processes, 16 database, 32 memory)
     pub kinds: i64,
+    // EV22: per parameter p, the destinations its value reaches (the bits
+    // of `kinds`); a call applies these to its arguments, not `kinds`, so a
+    // parameter that only reaches the network is not reported as reaching
+    // the logs and files the function also writes
+    pub pkinds: Vec<i64>,
 }
 
 pub struct SecFunc {
@@ -108,6 +113,7 @@ pub struct SecrecyChecker {
     pub tnames: Vec<str>,
     pub var_ty: i64,
     pub cur_kinds: i64,
+    pub cur_pkinds: Vec<i64>,
     // EV22: the flows of released personal data to a destination
     // (sec_note_flow), collected when g_sec_collect_flows is set
     pub flows: Vec<str>,
@@ -393,7 +399,7 @@ pub fn SecrecyChecker_new(program: Program) -> SecrecyChecker {
     }
     var no_flows: Vec<str> = Vec::new();
     return SecrecyChecker {
-        sfields: sfields, stypes: stypes, tnames: tnames, var_ty: HashMap_new(), cur_kinds: 0, flows: no_flows,
+        sfields: sfields, stypes: stypes, tnames: tnames, var_ty: HashMap_new(), cur_kinds: 0, cur_pkinds: Vec::new(), flows: no_flows,
         param_names: param_names, fn_anns: fn_anns, all: all, func_index: func_index, method_index: method_index, method_keys: method_keys, globals: globals, summary_index: HashMap_new(), summaries: Vec::new(), var_index: HashMap_new(), var_labels: Vec::new(), ref_params: Vec::new(), ref_param_idx: Vec::new(), pc: Vec::new(), early: Vec::new(), loop_early: Vec::new(), func_name: "", may_return_secret: false, may_return_sensitive: false, gen_fn: false, declassify: false, cur_leaks: Vec::new(), cur_returns: Vec::new(), cur_outputs: false, cur_writes: Vec::new(), changed: false, line: 0, report: false, errors: Vec::new(),
     };
 }
@@ -414,7 +420,7 @@ fn sec_summary(self: &SecrecyChecker, key: str) -> SecSummary {
         var empty2: Vec<i64> = Vec::new();
         var empty3: Vec<i64> = Vec::new();
         return SecSummary {
-            leaks: empty, returns: empty2, outputs: false, writes: empty3, kinds: 0
+            leaks: empty, returns: empty2, outputs: false, writes: empty3, kinds: 0, pkinds: Vec::new()
         };
     }
     return self.summaries.get(slot - 1);
@@ -437,6 +443,11 @@ fn sec_summary_total(self: &SecrecyChecker) -> i64 {
     while i < self.summaries.len() {
         var s: SecSummary = self.summaries.get(i);
         n = n + s.leaks.len() + s.returns.len() + s.writes.len() + s.kinds;
+        var pki: i64 = 0;
+        while pki < s.pkinds.len() {
+            n = n + s.pkinds.get(pki);
+            pki = pki + 1;
+        }
         if s.outputs {
             n = n + 1;
         }
@@ -532,6 +543,26 @@ fn sec_note_leak(self: &mut SecrecyChecker, i: i64) {
     }
 }
 
+/// EV22: each parameter whose label is in `data` reaches the destinations
+/// `kind` (cur_pkinds, the function's per-parameter destinations).
+fn sec_note_param_kinds(self: &mut SecrecyChecker, data: Vec<i64>, kind: i64) {
+    var i: i64 = 0;
+    while i < data.len() {
+        val p: i64 = data.get(i);
+        if p >= 0 && p < 4096 {
+            while self.cur_pkinds.len() <= p {
+                self.cur_pkinds.push(0);
+            }
+            val old: i64 = self.cur_pkinds.get(p);
+            if (old | kind) != old {
+                self.cur_pkinds.set(p, old | kind);
+                self.changed = true;
+            }
+        }
+        i = i + 1;
+    }
+}
+
 fn sec_note_output(self: &mut SecrecyChecker) {
     if !self.cur_outputs {
         self.cur_outputs = true;
@@ -547,6 +578,7 @@ fn sec_sink(self: &mut SecrecyChecker, what: str, data: Vec<i64>, pc: Vec<i64>) 
         self.cur_kinds = self.cur_kinds | kind;
         self.changed = true;
     }
+    sec_note_param_kinds(self, data, kind);
     sec_released_flow(self, data, kind, what);
     if sec_has(data, -1) {
         sec_error(self, "@secret", "a secret value reaches " + what + "\n    Fix: output a value computed without the secret, or put the output in a function marked @declassify (an audited release).");
@@ -882,7 +914,10 @@ fn sec_released_flow(self: &mut SecrecyChecker, data: Vec<i64>, kind: i64, what:
             if mask != 0 && kind != 0 && (mask & kind) == 0 {
                 sec_error(self, "@sensitive", "personal data released by " + rname + " for " + sec_kind_names(mask) + " reaches " + what + " (" + sec_kind_names(kind) + ")\n    Fix: add the destination to the release's `@declassify(to = \"...\")`, or do not send the value to " + what + ".");
             }
-            if self.report && g_sec_collect_flows && kind != 0 {
+            var sr_cf: bool;
+            // SAFETY: g_sec_collect_flows is written before the workers spawn and read-only after.
+            unsafe { sr_cf = g_sec_collect_flows; }
+            if self.report && sr_cf && kind != 0 {
                 var dl: str = "declared";
                 if mask == 0 {
                     dl = "undeclared";
@@ -890,8 +925,11 @@ fn sec_released_flow(self: &mut SecrecyChecker, data: Vec<i64>, kind: i64, what:
                     dl = "partly declared (" + sec_kind_names(mask) + ")";
                 }
                 var rec: str = sec_kind_names(kind) + "\t" + self.func_name + "\t" + int_to_str(self.line) + "\t" + what + "\t" + rname + "\t" + dl;
-                if !str_vec_contains(g_sec_flows, rec) {
-                    g_sec_flows.push(rec);
+                var sr_hv: bool;
+                // SAFETY: g_sec_flows is written before the workers spawn and read-only after.
+                unsafe { sr_hv = str_vec_contains(g_sec_flows, rec); }
+                if !sr_hv {
+                    unsafe { g_sec_flows.push(rec); }
                 }
             }
         }
@@ -908,8 +946,11 @@ fn sec_note_category(bits: i64, what: str, name: str, extra: str) {
         kind = "secret, sensitive";
     }
     var rec: str = kind + "\t" + what + "\t" + name + extra;
-    if !str_vec_contains(g_sec_categories, rec) {
-        g_sec_categories.push(rec);
+    var sr_hc: bool;
+    // SAFETY: g_sec_categories is written before the workers spawn and read-only after.
+    unsafe { sr_hc = str_vec_contains(g_sec_categories, rec); }
+    if !sr_hc {
+        unsafe { g_sec_categories.push(rec); }
     }
 }
 
@@ -930,6 +971,7 @@ fn sec_analyze_func(self: &mut SecrecyChecker, key: str, f: Func) {
     self.cur_outputs = prev.outputs;
     self.cur_writes = prev.writes;
     self.cur_kinds = prev.kinds;
+    self.cur_pkinds = prev.pkinds;
     self.var_index = HashMap_new();
     self.var_ty = HashMap_new();
     if self.report && self.declassify {
@@ -948,7 +990,10 @@ fn sec_analyze_func(self: &mut SecrecyChecker, key: str, f: Func) {
             sec_assign(self, p.name, sec_one(-1));
         } else if sec_has_annotation(p.annotations, "sensitive") {
             sec_assign(self, p.name, sec_one(-2));
-            if self.report && g_sec_collect_flows {
+            var sr_cf: bool;
+            // SAFETY: g_sec_collect_flows is written before the workers spawn and read-only after.
+            unsafe { sr_cf = g_sec_collect_flows; }
+            if self.report && sr_cf {
                 sec_note_category(2, "parameter", f.name + "(" + p.name + ")", "");
             }
         } else {
@@ -1002,7 +1047,7 @@ fn sec_analyze_func(self: &mut SecrecyChecker, key: str, f: Func) {
     // it cannot grow; it writes none (a parallel worker of it must not)
     if !self.report {
         sec_set_summary(self, key, SecSummary {
-            leaks: self.cur_leaks, returns: self.cur_returns, outputs: self.cur_outputs, writes: self.cur_writes, kinds: self.cur_kinds
+            leaks: self.cur_leaks, returns: self.cur_returns, outputs: self.cur_outputs, writes: self.cur_writes, kinds: self.cur_kinds, pkinds: self.cur_pkinds
         });
     }
 }
@@ -1215,7 +1260,10 @@ fn sec_stmt(self: &mut SecrecyChecker, s: Stmt) {
             }
             if sec_has_annotation(annotations, "sensitive") {
                 l = sec_union(l, sec_one(-2));
-                if self.report && g_sec_collect_flows {
+                var sr_cf: bool;
+                // SAFETY: g_sec_collect_flows is written before the workers spawn and read-only after.
+                unsafe { sr_cf = g_sec_collect_flows; }
+                if self.report && sr_cf {
                     sec_note_category(2, "local", self.func_name + ": " + name, "");
                 }
             }
@@ -1746,8 +1794,16 @@ fn sec_apply_summary(self: &mut SecrecyChecker, name: str, slot: i64, summ: SecS
     }
     var fli: i64 = 0;
     while fli < summ.leaks.len() {
-        if summ.leaks.get(fli) < ls.len() {
-            sec_released_flow(self, ls.get(summ.leaks.get(fli)), summ.kinds, "'" + name + "'");
+        val lp: i64 = summ.leaks.get(fli);
+        if lp < ls.len() {
+            // EV22: what this parameter of the callee reaches (all of the
+            // callee's destinations when no entry was recorded for it)
+            var pk: i64 = summ.kinds;
+            if lp >= 0 && lp < summ.pkinds.len() && summ.pkinds.get(lp) != 0 {
+                pk = summ.pkinds.get(lp);
+            }
+            sec_note_param_kinds(self, ls.get(lp), pk);
+            sec_released_flow(self, ls.get(lp), pk, "'" + name + "'");
         }
         fli = fli + 1;
     }
@@ -1897,7 +1953,7 @@ fn sec_own_summaries(v: Vec<SecSummary>) -> Vec<SecSummary> {
     var i: i64 = 0;
     while i < v.len() {
         out.push(SecSummary {
-            leaks: par_own_i64s(v.get(i).leaks), returns: par_own_i64s(v.get(i).returns), outputs: v.get(i).outputs, writes: par_own_i64s(v.get(i).writes), kinds: v.get(i).kinds
+            leaks: par_own_i64s(v.get(i).leaks), returns: par_own_i64s(v.get(i).returns), outputs: v.get(i).outputs, writes: par_own_i64s(v.get(i).writes), kinds: v.get(i).kinds, pkinds: par_own_i64s(v.get(i).pkinds)
         });
         i = i + 1;
     }
@@ -1920,7 +1976,7 @@ fn sec_par_copy(c: SecrecyChecker) -> SecrecyChecker {
     var no_writes: Vec<i64> = Vec::new();
     var no_flows: Vec<str> = Vec::new();
     return SecrecyChecker {
-        sfields: c.sfields, stypes: c.stypes, tnames: par_own_strs(c.tnames), var_ty: HashMap_new(), cur_kinds: 0, flows: no_flows,
+        sfields: c.sfields, stypes: c.stypes, tnames: par_own_strs(c.tnames), var_ty: HashMap_new(), cur_kinds: 0, cur_pkinds: Vec::new(), flows: no_flows,
         all: no_all, func_index: c.func_index, method_index: c.method_index, method_keys: par_own_strss(c.method_keys), globals: c.globals, summary_index: c.summary_index, summaries: sec_own_summaries(c.summaries), var_index: HashMap_new(), var_labels: no_labels, ref_params: no_refs, ref_param_idx: no_ridx, pc: no_pc, early: no_early, loop_early: no_loop_early, func_name: "", may_return_secret: false, may_return_sensitive: false, gen_fn: false, declassify: false, cur_leaks: no_leaks, cur_returns: no_returns, cur_outputs: false, cur_writes: no_writes, changed: false, line: 0, report: true, errors: no_errors, param_names: par_own_strss(c.param_names), fn_anns: par_own_i64s(c.fn_anns),
     };
 }
@@ -1928,10 +1984,13 @@ fn sec_par_copy(c: SecrecyChecker) -> SecrecyChecker {
 /// A worker: units s..e of g_sec_par_units with a checker of its own; its
 /// messages in order. The units are passed, never kept.
 pub fn sec_par_worker(s: i64, e: i64) -> Vec<str> {
-    var c: SecrecyChecker = sec_par_copy(g_sec_par_master.get(0));
+    var c: SecrecyChecker;
+    // SAFETY: g_sec_par_master is written before the workers spawn and read-only after.
+    unsafe { c = sec_par_copy(g_sec_par_master.get(0)); }
     var i: i64 = s;
     while i < e {
-        sec_analyze_func(&mut c, g_sec_par_units.get(i).key, g_sec_par_units.get(i).func);
+        // SAFETY: g_sec_par_units is written before the workers spawn and read-only after.
+        unsafe { sec_analyze_func(&mut c, g_sec_par_units.get(i).key, g_sec_par_units.get(i).func); }
         i = i + 1;
     }
     var out: Vec<str> = c.errors;

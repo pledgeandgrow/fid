@@ -721,8 +721,11 @@ fn cg_dbg_prologue(self: &mut CCodeGen, name: str, func: IrFunction) {
 // not built yet for this -g build
 var g_cg_dbg_taken: i64 = 0;
 
-const CG_DBG_RESERVED: str = "auto,break,case,char,const,continue,default,do,double,else,enum,extern,float,for,goto,if,inline,int,long,register,restrict,return,short,signed,sizeof,static,struct,switch,typedef,union,unsigned,void,volatile,while,bool,true,false,asm,typeof,alignas,alignof,noreturn,static_assert,thread_local,nullptr,constexpr,main,errno,stdin,stdout,stderr,environ,unix,linux,i386,near,far,small,pascal,cdecl,interface,hyper,min,max,abs,labs,div,exit,abort,assert,offsetof,setjmp,longjmp,jmp_buf,alloca,malloc,calloc,realloc,free,memset,memcpy,memmove,memcmp,memchr,strlen,strcmp,strncmp,strcpy,strncpy,strcat,strchr,strrchr,strstr,strdup,printf,fprintf,sprintf,snprintf,vsnprintf,puts,putchar,fputs,fputc,fwrite,fread,fopen,fclose,fflush,fseek,ftell,fileno,getchar,getenv,system,atexit,qsort,bsearch,atoi,atol,atof,strtol,strtoll,strtoul,strtoull,strtod,sqrt,pow,floor,ceil,fabs,fmod,round,trunc,sin,cos,tan,asin,acos,atan,atan2,exp,log,log2,log10,isnan,isinf,time,clock,rand,srand,signal,raise,sleep,usleep,read,write,open,close,poll,select,socket,bind,listen,accept,connect,send,recv,shutdown,setsockopt,getsockopt,pipe,fork,kill,wait,index,rindex,y0,y1,yn,j0,j1,jn,gamma,size_t,ssize_t,ptrdiff_t,intptr_t,uintptr_t,int8_t,int16_t,int32_t,int64_t,uint8_t,uint16_t,uint32_t,uint64_t,va_list,FILE,NULL,EOF,SOCKET,TRUE,FALSE,IN,OUT,OPTIONAL,CONST,VOID,BOOL,BYTE,WORD,DWORD,ERROR,DELETE,INFINITE,MAX_PATH,INFINITY,NAN,HUGE_VAL,INT_MAX,INT_MIN,LLONG_MAX,LLONG_MIN,INT64_MAX,INT64_MIN,UINT64_MAX,SEEK_SET,SEEK_CUR,SEEK_END,BUFSIZ,CHAR_BIT,panic,alloc,vec_ld,vec_tid,vec_elem_dup";
+const CG_DBG_RESERVED: str = "auto,break,case,char,const,continue,default,do,double,else,enum,extern,float,for,goto,if,inline,int,long,register,restrict,return,short,signed,sizeof,static,struct,switch,typedef,union,unsigned,void,volatile,while,bool,true,false,asm,typeof,alignas,alignof,noreturn,static_assert,thread_local,nullptr,constexpr,main,errno,stdin,stdout,stderr,environ,unix,linux,i386,near,far,small,pascal,cdecl,interface,hyper,min,max,abs,labs,div,exit,abort,assert,offsetof,setjmp,longjmp,jmp_buf,alloca,malloc,calloc,realloc,free,memset,memcpy,memmove,memcmp,memchr,strlen,strcmp,strncmp,strcpy,strncpy,strcat,strchr,strrchr,strstr,strdup,printf,fprintf,sprintf,snprintf,vsnprintf,puts,putchar,fputs,fputc,fwrite,fread,fopen,fclose,fflush,fseek,ftell,fileno,getchar,getenv,system,atexit,qsort,bsearch,atoi,atol,atof,strtol,strtoll,strtoul,strtoull,strtod,sqrt,pow,floor,ceil,fabs,fmod,round,trunc,sin,cos,tan,asin,acos,atan,atan2,exp,log,log2,log10,isnan,isinf,time,clock,rand,srand,signal,raise,sleep,usleep,read,write,open,close,poll,select,socket,bind,listen,accept,connect,send,recv,shutdown,setsockopt,getsockopt,pipe,fork,kill,wait,index,rindex,y0,y1,yn,j0,j1,jn,gamma,size_t,ssize_t,ptrdiff_t,intptr_t,uintptr_t,int8_t,int16_t,int32_t,int64_t,uint8_t,uint16_t,uint32_t,uint64_t,va_list,FILE,NULL,EOF,SOCKET,TRUE,FALSE,IN,OUT,OPTIONAL,CONST,VOID,BOOL,BYTE,WORD,DWORD,ERROR,DELETE,INFINITE,MAX_PATH,INFINITY,NAN,HUGE_VAL,INT_MAX,INT_MIN,LLONG_MAX,LLONG_MIN,INT64_MAX,INT64_MIN,UINT64_MAX,SEEK_SET,SEEK_CUR,SEEK_END,BUFSIZ,CHAR_BIT,s_addr,s_host,s_net,s_imp,s_impno,s_lh,s6_addr,s6_bytes,s6_words,h_addr,sa_handler,sa_sigaction,st_atime,st_mtime,st_ctime,panic,alloc,vec_ld,vec_tid,vec_elem_dup";
 
+/// (CG_DBG_RESERVED also holds the field names the system headers define as
+/// macros: winsock's `s_addr` is `S_un.S_addr`, so a Fides `s_addr` local
+/// broke the -g C of anything using the network.)
 /// BG244: may a C local of a -g build be called `n`? Not a C keyword or a
 /// name the generated C or what it includes may use (CG_DBG_RESERVED, the
 /// module's functions and externs), not the compiler's own kinds of names
@@ -3687,6 +3690,10 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "void p_eprint_str(const char* s);");
     wln(self, "void p_flush_stdout(void);");
     wln(self, "void p_panic(const char* msg);");
+    // CN73: a check's panic with its source line; the line of a call of
+    // core's panic, written just before it
+    wln(self, "void p_panic_ln(const char* msg, int64_t ln);");
+    wln(self, "extern int64_t __p_panic_line;");
     gen_arith_helpers(self);
     wln(self, "// Per-thread runtime state (arena, tasks): no locks needed.");
     wln(self, "#if defined(_MSC_VER)");
@@ -7518,7 +7525,8 @@ fn cg_vec_get_word(self: &mut CCodeGen, func: IrFunction, id: i64, vec: str, idx
         wln(self, "        int64_t __gw = __p_vec_get_u(0, (int64_t)(intptr_t)__gh, __gi);");
     } else {
         // V1c: an index out of range panics, as core's Vec_get (§8.2)
-        wln(self, "        if (__gh && (__gi < 0 || __gi >= __gh[1])) p_panic(\"Vec index out of bounds\");");
+        // CN73: with its line, for the panic's place
+        wln(self, "        if (__gh && (__gi < 0 || __gi >= __gh[1])) p_panic_ln(\"Vec index out of bounds\", " + int_to_str(cg_src_line(&func, id)) + ");");
         wln(self, "        int64_t __gw = __gh ? __p_vec_get_u(0, (int64_t)(intptr_t)__gh, __gi) : 0;");
     }
     var conv: str = "(" + c_type(dst_ty) + ")__gw";
@@ -7874,7 +7882,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 int_n = c_int_helper(ty);
             }
             var unsigned_cmp: bool = ir_type_eq(l_ty, IrType::U64) || ir_type_eq(r_ty, IrType::U64);
-            if str_len(int_n) > 0 && gen_int_arith(self, func.is_wrapping || cg_unchecked(self, id), dst, op, int_n, c_type(ty), l, r) {  // done
+            if str_len(int_n) > 0 && gen_int_arith(self, func.is_wrapping || cg_unchecked(self, id), dst, op, int_n, c_type(ty), l, r, cg_src_line(&func, id)) {  // done
             } else if unsigned_cmp && c_is_ordered_cmp(op) {
                 wln(self, "    " + dst + " = (uint64_t)" + l + " " + cop + " (uint64_t)" + r + ";");
             } else if is_float_mod {
@@ -8090,6 +8098,14 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
         }
         Inst::Call(fname, args, ret_ty, _) => {
             var c_fname: str = sanitize_c_name(self, fname);
+            // CN73: core's panic never returns: the line of its call, for
+            // p_panic's message (one store, on the way to the panic)
+            if fname == "panic" && ir_fn_shown_file(fname) == "stdlib/core.fd" {
+                val pln: i64 = cg_src_line(&func, id);
+                if pln > 0 {
+                    wln(self, "    __p_panic_line = " + int_to_str(pln) + ";");
+                }
+            }
             // Counting a string: inline, a call only at the last owner
             // (proposal 0004; Str_dup gives back its argument)
             if (fname == "Str_dup" || fname == "Str_drop") && args.len() == 2 {
@@ -9823,6 +9839,24 @@ fn cgct_unsigned(ty: IrType) -> bool {
     return ir_type_eq(ty, IrType::U8) || ir_type_eq(ty, IrType::U16) || ir_type_eq(ty, IrType::U32) || ir_type_eq(ty, IrType::U64);
 }
 
+/// CN73: the source line of instruction `id` (0: none).
+fn cg_src_line(func: &IrFunction, id: i64) -> i64 {
+    match IrFunction_get_meta(func, id) {
+        OptValueMeta::Some(m) => {
+            match m.source_line {
+                OptU64::Some(v) => {
+                    return v as i64;
+                }
+                OptU64::None => {
+                }
+            }
+        }
+        OptValueMeta::None => {
+        }
+    }
+    return 0;
+}
+
 fn cgct_line(func: &IrFunction, id: i64) -> str {
     match IrFunction_get_meta(func, id) {
         OptValueMeta::Some(m) => {
@@ -10214,6 +10248,22 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
     }
     wln(self, "};");
     wln(self, "const int __p_fn_count = " + int_to_str(n_listed) + ";");
+    // CN73: the file of each function of __p_fns, in its order
+    wln(self, "const char* const __p_fn_files[] = {");
+    tf = 0;
+    var n_files: i64 = 0;
+    while tf < module.functions.len() {
+        var fname2: str = module.functions.get(tf).name;
+        if cg_is_live(fname2) {
+            wln(self, "    \"" + escape_c_string(ir_fn_shown_file(fname2)) + "\",");
+            n_files = n_files + 1;
+        }
+        tf = tf + 1;
+    }
+    if n_files == 0 {
+        wln(self, "    0,");
+    }
+    wln(self, "};");
     // CO5: where `fid profile --pid` finds the table ("FIDPROF1ANCHOR!!")
     wln(self, "const __p_prof_anchor_t __p_prof_anchor = { { 0x31464F5250444946ULL, 0x2121524F48434E41ULL }, &__p_prof_anchor, __p_fns, &__p_fn_count };");
     // Convert the string builder to the final output string
@@ -12671,6 +12721,12 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "typedef struct { uint64_t magic[2]; const void* self; const __p_fn_entry* fns; const int* count; } __p_prof_anchor_t;");
     wln(self, "extern const __p_prof_anchor_t __p_prof_anchor;");
     wln(self, "static __p_fn_entry* __p_fns_sorted = NULL;");
+    // CN73: the file of a function __p_fn_name named ("" unknown)
+    wln(self, "extern const char* const __p_fn_files[];");
+    wln(self, "static const char* __p_fn_file(const char* name) {");
+    wln(self, "    for (int i = 0; i < __p_fn_count; i++) if (__p_fns[i].name == name) return __p_fn_files[i] ? __p_fn_files[i] : \"\";");
+    wln(self, "    return \"\";");
+    wln(self, "}");
     // VF14 (ThreadSanitizer, Nov 17: "signal-unsafe call inside of a
     // signal" in test_std_hpet, test_std_netcode, test_std_wav): a crash
     // handler naming frames before anything sorted the table called malloc
@@ -12780,6 +12836,24 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    }");
     wln(self, "    if (m == 0) { if (__p_trace_tasks) __p_trace_tasks(out); return; }");
     wln(self, "    if (head) fprintf(out, \"stack trace:\\n\");");
+    // CN73: on stderr each frame with its file (this path has no line of
+    // a frame: only the panic's own place has one)
+    wln(self, "    if (head == 2) {");
+    wln(self, "        for (int i = 0; i < m; ) {");
+    wln(self, "            int j = i + 1;");
+    wln(self, "            while (j < m && strcmp(names[j], names[i]) == 0) j++;");
+    wln(self, "            const char* fl = __p_fn_file(names[i]);");
+    wln(self, "            if (!(strcmp(names[i], \"panic\") == 0 && strcmp(fl, \"stdlib/core.fd\") == 0)) {");
+    wln(self, "                fprintf(out, \"    %s\", names[i]);");
+    wln(self, "                if (*fl) fprintf(out, \" (%s)\", fl);");
+    wln(self, "                if (j - i > 1) fprintf(out, \" (%d times)\", j - i);");
+    wln(self, "                fprintf(out, \"\\n\");");
+    wln(self, "            }");
+    wln(self, "            i = j;");
+    wln(self, "        }");
+    wln(self, "        if (__p_trace_tasks) __p_trace_tasks(out);");
+    wln(self, "        return;");
+    wln(self, "    }");
     wln(self, "    fprintf(out, \"    - %s\\n\", names[0]);");
     wln(self, "    for (int i = 1; i < m; ) {");
     wln(self, "        int j = i + 1;");
@@ -12790,7 +12864,26 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    }");
     wln(self, "    if (__p_trace_tasks) __p_trace_tasks(out);");
     wln(self, "}");
-    wln(self, "void __p_print_trace_ctx(void* ctx, int exact) { __p_print_trace_to(stderr, ctx, exact, 1); }");
+    wln(self, "void __p_print_trace_ctx(void* ctx, int exact) { __p_print_trace_to(stderr, ctx, exact, 2); }");
+    // CN73: the place of a panic: the innermost Fides frame (skip_core:
+    // the innermost outside core, the caller of its panic) with `ln`
+    wln(self, "static void __p_panic_site(FILE* out, int64_t ln, int skip_core) {");
+    wln(self, "    uintptr_t f[64];");
+    wln(self, "    int n = __p_frames(NULL, 0, f, 64);");
+    wln(self, "    for (int i = 0; i < n; i++) {");
+    wln(self, "        const char* name = __p_fn_name(f[i]);");
+    wln(self, "        if (!name) continue;");
+    wln(self, "        const char* fl = __p_fn_file(name);");
+    wln(self, "        int core = strcmp(fl, \"stdlib/core.fd\") == 0;");
+    wln(self, "        if (core && (skip_core || ln <= 0)) continue;");
+    wln(self, "        if (ln > 0 && *fl) fprintf(out, \" at %s:%lld in %s\", fl, (long long)ln, name);");
+    wln(self, "        else if (ln > 0) fprintf(out, \" at line %lld in %s\", (long long)ln, name);");
+    wln(self, "        else if (*fl) fprintf(out, \" in %s (%s)\", name, fl);");
+    wln(self, "        else fprintf(out, \" in %s\", name);");
+    wln(self, "        return;");
+    wln(self, "    }");
+    wln(self, "    if (ln > 0) fprintf(out, \" at line %lld\", (long long)ln);");
+    wln(self, "}");
     // CO9: with FID_CRASH_REPORT=<file>, a panic or a crash also writes a
     // report there (the build, the program, the message, the trace), which
     // `fid inspect <file>` prints (main.fd inspect_crash_report)
@@ -13032,16 +13125,25 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "#endif");
     wln(self, "#endif");
     emit_prof_api_runtime(self);
-    wln(self, "void p_panic(const char* msg) {");
+    // CN73: "Panic: <message> at <file>:<line> in <function>", then the
+    // trace; a check passes its line (p_panic_ln), a call of core's panic
+    // wrote its own (__p_panic_line) and its place is its caller's
+    wln(self, "int64_t __p_panic_line = 0;");
+    wln(self, "static void __p_panic_do(const char* msg, int64_t ln, int skip_core);");
+    wln(self, "void p_panic_ln(const char* msg, int64_t ln) { __p_panic_do(msg, ln, 0); }");
+    wln(self, "void p_panic(const char* msg) { int64_t ln = __p_panic_line; __p_panic_line = 0; __p_panic_do(msg, ln, ln > 0); }");
+    wln(self, "static void __p_panic_do(const char* msg, int64_t ln, int skip_core) {");
     wln(self, "#ifdef P_LIB");
     // CI6: a panic inside fides_call goes back to its caller, not exit()
     wln(self, "    if (__p_embed_jb) { snprintf(__p_embed_err, sizeof __p_embed_err, \"panic: %s\", msg ? msg : \"\"); fflush(stdout); longjmp(*__p_embed_jb, 1); }");
     wln(self, "#endif");
-    wln(self, "    fprintf(stderr, \"Panic: %s\\n\", msg);");
+    wln(self, "    fprintf(stderr, \"Panic: %s\", msg);");
+    wln(self, "    __p_panic_site(stderr, ln, skip_core);");
+    wln(self, "    fprintf(stderr, \"\\n\");");
     wln(self, "#ifdef P_DEBUG_FRAMES");
     wln(self, "    __p_dbg_print_frame();");
     wln(self, "#endif");
-    wln(self, "    __p_print_trace_ctx(NULL, 0);");
+    wln(self, "    __p_print_trace_to(stderr, NULL, 0, 2);");
     wln(self, "    __p_crash_report(msg, NULL, 0);");
     wln(self, "    fflush(stdout);");
     wln(self, "    exit(1);");
@@ -19693,17 +19795,17 @@ fn gen_arith_helpers(self: &mut CCodeGen) -> void {
     wln(self, "#define P_OVF_MUL \"Integer overflow on multiplication\"");
     wln(self, "#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)");
     wln(self, "#define P_ARITH(T, N) \\");
-    wln(self, "static inline T p_add_##N(T a, T b) { T r; if (__builtin_add_overflow(a, b, &r)) p_panic(P_OVF_ADD); return r; } \\");
-    wln(self, "static inline T p_sub_##N(T a, T b) { T r; if (__builtin_sub_overflow(a, b, &r)) p_panic(P_OVF_SUB); return r; } \\");
-    wln(self, "static inline T p_mul_##N(T a, T b) { T r; if (__builtin_mul_overflow(a, b, &r)) p_panic(P_OVF_MUL); return r; }");
+    wln(self, "static inline T p_add_##N(T a, T b, int64_t ln) { T r; if (__builtin_add_overflow(a, b, &r)) p_panic_ln(P_OVF_ADD, ln); return r; } \\");
+    wln(self, "static inline T p_sub_##N(T a, T b, int64_t ln) { T r; if (__builtin_sub_overflow(a, b, &r)) p_panic_ln(P_OVF_SUB, ln); return r; } \\");
+    wln(self, "static inline T p_mul_##N(T a, T b, int64_t ln) { T r; if (__builtin_mul_overflow(a, b, &r)) p_panic_ln(P_OVF_MUL, ln); return r; }");
     wln(self, "P_ARITH(int8_t, i8) P_ARITH(int16_t, i16) P_ARITH(int32_t, i32) P_ARITH(int64_t, i64)");
     wln(self, "P_ARITH(uint8_t, u8) P_ARITH(uint16_t, u16) P_ARITH(uint32_t, u32) P_ARITH(uint64_t, u64)");
     wln(self, "#else");
     wln(self, "#define P_NARROW(T, N, LO, HI) \\");
-    wln(self, "static inline T p_add_##N(T a, T b) { int64_t r = (int64_t)a + b; if (r < (LO) || r > (HI)) p_panic(P_OVF_ADD); return (T)r; } \\");
-    wln(self, "static inline T p_sub_##N(T a, T b) { int64_t r = (int64_t)a - b; if (r < (LO) || r > (HI)) p_panic(P_OVF_SUB); return (T)r; }");
+    wln(self, "static inline T p_add_##N(T a, T b, int64_t ln) { int64_t r = (int64_t)a + b; if (r < (LO) || r > (HI)) p_panic_ln(P_OVF_ADD, ln); return (T)r; } \\");
+    wln(self, "static inline T p_sub_##N(T a, T b, int64_t ln) { int64_t r = (int64_t)a - b; if (r < (LO) || r > (HI)) p_panic_ln(P_OVF_SUB, ln); return (T)r; }");
     wln(self, "#define P_NARROW_MUL(T, N, LO, HI) \\");
-    wln(self, "static inline T p_mul_##N(T a, T b) { int64_t r = (int64_t)a * b; if (r < (LO) || r > (HI)) p_panic(P_OVF_MUL); return (T)r; }");
+    wln(self, "static inline T p_mul_##N(T a, T b, int64_t ln) { int64_t r = (int64_t)a * b; if (r < (LO) || r > (HI)) p_panic_ln(P_OVF_MUL, ln); return (T)r; }");
     wln(self, "P_NARROW(int8_t, i8, -128, 127) P_NARROW_MUL(int8_t, i8, -128, 127)");
     wln(self, "P_NARROW(int16_t, i16, -32768, 32767) P_NARROW_MUL(int16_t, i16, -32768, 32767)");
     wln(self, "P_NARROW(int32_t, i32, -2147483648LL, 2147483647LL) P_NARROW_MUL(int32_t, i32, -2147483648LL, 2147483647LL)");
@@ -19711,23 +19813,23 @@ fn gen_arith_helpers(self: &mut CCodeGen) -> void {
     wln(self, "P_NARROW(uint16_t, u16, 0, 65535) P_NARROW_MUL(uint16_t, u16, 0, 65535)");
     wln(self, "P_NARROW(uint32_t, u32, 0, 4294967295LL)");
     wln(self, "#define P_WIDE \\");
-    wln(self, "static inline uint32_t p_mul_u32(uint32_t a, uint32_t b) { uint64_t r = (uint64_t)a * b; if (r > 4294967295ULL) p_panic(P_OVF_MUL); return (uint32_t)r; } \\");
-    wln(self, "static inline int64_t p_add_i64(int64_t a, int64_t b) { int64_t r = (int64_t)((uint64_t)a + (uint64_t)b); if (((a ^ r) & (b ^ r)) < 0) p_panic(P_OVF_ADD); return r; } \\");
-    wln(self, "static inline int64_t p_sub_i64(int64_t a, int64_t b) { int64_t r = (int64_t)((uint64_t)a - (uint64_t)b); if (((a ^ b) & (a ^ r)) < 0) p_panic(P_OVF_SUB); return r; } \\");
-    wln(self, "static inline int64_t p_mul_i64(int64_t a, int64_t b) { int64_t r = (int64_t)((uint64_t)a * (uint64_t)b); if (a != 0 && ((a == -1 && b == INT64_MIN) || r / a != b)) p_panic(P_OVF_MUL); return r; } \\");
-    wln(self, "static inline uint64_t p_add_u64(uint64_t a, uint64_t b) { uint64_t r = a + b; if (r < a) p_panic(P_OVF_ADD); return r; } \\");
-    wln(self, "static inline uint64_t p_sub_u64(uint64_t a, uint64_t b) { if (b > a) p_panic(P_OVF_SUB); return a - b; } \\");
-    wln(self, "static inline uint64_t p_mul_u64(uint64_t a, uint64_t b) { uint64_t r = a * b; if (a != 0 && r / a != b) p_panic(P_OVF_MUL); return r; }");
+    wln(self, "static inline uint32_t p_mul_u32(uint32_t a, uint32_t b, int64_t ln) { uint64_t r = (uint64_t)a * b; if (r > 4294967295ULL) p_panic_ln(P_OVF_MUL, ln); return (uint32_t)r; } \\");
+    wln(self, "static inline int64_t p_add_i64(int64_t a, int64_t b, int64_t ln) { int64_t r = (int64_t)((uint64_t)a + (uint64_t)b); if (((a ^ r) & (b ^ r)) < 0) p_panic_ln(P_OVF_ADD, ln); return r; } \\");
+    wln(self, "static inline int64_t p_sub_i64(int64_t a, int64_t b, int64_t ln) { int64_t r = (int64_t)((uint64_t)a - (uint64_t)b); if (((a ^ b) & (a ^ r)) < 0) p_panic_ln(P_OVF_SUB, ln); return r; } \\");
+    wln(self, "static inline int64_t p_mul_i64(int64_t a, int64_t b, int64_t ln) { int64_t r = (int64_t)((uint64_t)a * (uint64_t)b); if (a != 0 && ((a == -1 && b == INT64_MIN) || r / a != b)) p_panic_ln(P_OVF_MUL, ln); return r; } \\");
+    wln(self, "static inline uint64_t p_add_u64(uint64_t a, uint64_t b, int64_t ln) { uint64_t r = a + b; if (r < a) p_panic_ln(P_OVF_ADD, ln); return r; } \\");
+    wln(self, "static inline uint64_t p_sub_u64(uint64_t a, uint64_t b, int64_t ln) { if (b > a) p_panic_ln(P_OVF_SUB, ln); return a - b; } \\");
+    wln(self, "static inline uint64_t p_mul_u64(uint64_t a, uint64_t b, int64_t ln) { uint64_t r = a * b; if (a != 0 && r / a != b) p_panic_ln(P_OVF_MUL, ln); return r; }");
     wln(self, "P_WIDE");
     wln(self, "#endif");
     wln(self, "#define P_DIVS(T, N) \\");
-    wln(self, "static inline T p_div_##N(T a, T b) { if (b == 0) p_panic(\"Division by zero\"); if (b == -1) { if (a == (T)((uint64_t)1 << (sizeof(T) * 8 - 1))) p_panic(\"Integer overflow on division\"); return (T)(0 - (uint64_t)a); } return (T)(a / b); } \\");
-    wln(self, "static inline T p_wdiv_##N(T a, T b) { if (b == 0) p_panic(\"Division by zero\"); if (b == -1) return (T)(0 - (uint64_t)a); return (T)(a / b); } \\");
-    wln(self, "static inline T p_mod_##N(T a, T b) { if (b == 0) p_panic(\"Modulo by zero\"); if (b == -1) return 0; return (T)(a % b); }");
+    wln(self, "static inline T p_div_##N(T a, T b, int64_t ln) { if (b == 0) p_panic_ln(\"Division by zero\", ln); if (b == -1) { if (a == (T)((uint64_t)1 << (sizeof(T) * 8 - 1))) p_panic_ln(\"Integer overflow on division\", ln); return (T)(0 - (uint64_t)a); } return (T)(a / b); } \\");
+    wln(self, "static inline T p_wdiv_##N(T a, T b, int64_t ln) { if (b == 0) p_panic_ln(\"Division by zero\", ln); if (b == -1) return (T)(0 - (uint64_t)a); return (T)(a / b); } \\");
+    wln(self, "static inline T p_mod_##N(T a, T b, int64_t ln) { if (b == 0) p_panic_ln(\"Modulo by zero\", ln); if (b == -1) return 0; return (T)(a % b); }");
     wln(self, "#define P_DIVU(T, N) \\");
-    wln(self, "static inline T p_div_##N(T a, T b) { if (b == 0) p_panic(\"Division by zero\"); return (T)(a / b); } \\");
-    wln(self, "static inline T p_wdiv_##N(T a, T b) { return p_div_##N(a, b); } \\");
-    wln(self, "static inline T p_mod_##N(T a, T b) { if (b == 0) p_panic(\"Modulo by zero\"); return (T)(a % b); }");
+    wln(self, "static inline T p_div_##N(T a, T b, int64_t ln) { if (b == 0) p_panic_ln(\"Division by zero\", ln); return (T)(a / b); } \\");
+    wln(self, "static inline T p_wdiv_##N(T a, T b, int64_t ln) { return p_div_##N(a, b, ln); } \\");
+    wln(self, "static inline T p_mod_##N(T a, T b, int64_t ln) { if (b == 0) p_panic_ln(\"Modulo by zero\", ln); return (T)(a % b); }");
     wln(self, "P_DIVS(int8_t, i8) P_DIVS(int16_t, i16) P_DIVS(int32_t, i32) P_DIVS(int64_t, i64)");
     wln(self, "P_DIVU(uint8_t, u8) P_DIVU(uint16_t, u16) P_DIVU(uint32_t, u32) P_DIVU(uint64_t, u64)");
 }
@@ -19787,7 +19889,9 @@ fn c_is_ordered_cmp(op: BinOp) -> bool {
 
 /// `dst = l op r` in integer type `t` (helper suffix `n`). False when `op`
 /// is not arithmetic.
-fn gen_int_arith(self: &mut CCodeGen, wrapping: bool, dst: str, op: BinOp, n: str, t: str, l: str, r: str) -> bool {
+fn gen_int_arith(self: &mut CCodeGen, wrapping: bool, dst: str, op: BinOp, n: str, t: str, l: str, r: str, ln: i64) -> bool {
+    // CN73: the source line, for the helper's panic
+    var lns: str = ", " + int_to_str(ln);
     var u64l: str = "(uint64_t)" + l;
     var u64r: str = "(uint64_t)" + r;
     match op {
@@ -19795,32 +19899,32 @@ fn gen_int_arith(self: &mut CCodeGen, wrapping: bool, dst: str, op: BinOp, n: st
             if wrapping {
                 wln(self, "    " + dst + " = (" + t + ")(" + u64l + " + " + u64r + ");");
             } else {
-                wln(self, "    " + dst + " = p_add_" + n + "(" + l + ", " + r + ");");
+                wln(self, "    " + dst + " = p_add_" + n + "(" + l + ", " + r + lns + ");");
             }
         }
         BinOp::Sub => {
             if wrapping {
                 wln(self, "    " + dst + " = (" + t + ")(" + u64l + " - " + u64r + ");");
             } else {
-                wln(self, "    " + dst + " = p_sub_" + n + "(" + l + ", " + r + ");");
+                wln(self, "    " + dst + " = p_sub_" + n + "(" + l + ", " + r + lns + ");");
             }
         }
         BinOp::Mul => {
             if wrapping {
                 wln(self, "    " + dst + " = (" + t + ")(" + u64l + " * " + u64r + ");");
             } else {
-                wln(self, "    " + dst + " = p_mul_" + n + "(" + l + ", " + r + ");");
+                wln(self, "    " + dst + " = p_mul_" + n + "(" + l + ", " + r + lns + ");");
             }
         }
         BinOp::Div => {
             if wrapping {
-                wln(self, "    " + dst + " = p_wdiv_" + n + "(" + l + ", " + r + ");");
+                wln(self, "    " + dst + " = p_wdiv_" + n + "(" + l + ", " + r + lns + ");");
             } else {
-                wln(self, "    " + dst + " = p_div_" + n + "(" + l + ", " + r + ");");
+                wln(self, "    " + dst + " = p_div_" + n + "(" + l + ", " + r + lns + ");");
             }
         }
         BinOp::Mod => {
-            wln(self, "    " + dst + " = p_mod_" + n + "(" + l + ", " + r + ");");
+            wln(self, "    " + dst + " = p_mod_" + n + "(" + l + ", " + r + lns + ");");
         }
         BinOp::Shl => {
             wln(self, "    " + dst + " = (" + t + ")(" + u64l + " << (" + r + " & 63));");

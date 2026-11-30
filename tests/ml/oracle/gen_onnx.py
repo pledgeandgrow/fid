@@ -69,6 +69,9 @@ PINNED = {
     "mnist-8.onnx": "2f06e72de813a8635c9bc0397ac447a601bdbfa7df4bebc278723b958831c9bf",
     "mnist-12.onnx": "5c688690f8bacf667d4c2074af5ad0646ca328d7ab03eccf944a65b320171bdd",
     "mnist-12-int8.onnx": "5eac0752eecf4991a5e4157cf31a186f2c61090494019e87979ac17df1dae253",
+    # huggingface.co/hf-internal-testing/tiny-random-bert, onnx/model.onnx
+    # (a public small BERT), downloaded Nov 29
+    "bert-tiny.onnx": "083459756ab4f6e37a2ebbd0c9ab4cebbda7638d2015958dd2a7ac9047588f93",
 }
 
 
@@ -281,6 +284,56 @@ def make_torch_models():
     enc = Encoder()
     export(enc, (torch.randn(1, 5, 16),), "encoder.onnx", input_names=["tokens"], output_names=["hidden"],
            opset_version=17)
+
+    # a GPT-2-architecture export (the weights of a real GPT-2 are far past
+    # a test fixture's size; the architecture — learned positions, pre-norm
+    # blocks, causal attention, the GELU MLP, the tied head — is what the
+    # parser must cover)
+    class GPT2Block(torch.nn.Module):
+        def __init__(self, dm, nh):
+            super().__init__()
+            self.nh = nh
+            self.ln1 = torch.nn.LayerNorm(dm)
+            self.qkv = torch.nn.Linear(dm, 3 * dm)
+            self.proj = torch.nn.Linear(dm, dm)
+            self.ln2 = torch.nn.LayerNorm(dm)
+            self.fc = torch.nn.Linear(dm, 4 * dm)
+            self.out = torch.nn.Linear(4 * dm, dm)
+
+        def forward(self, x, mask):
+            b, l, dm = x.shape
+            h = self.ln1(x)
+            qkv = self.qkv(h).reshape(b, l, 3, self.nh, dm // self.nh).permute(2, 0, 3, 1, 4)
+            q, k, v = qkv[0], qkv[1], qkv[2]
+            att = torch.matmul(q, k.transpose(-1, -2)) / (dm // self.nh) ** 0.5 + mask
+            att = torch.softmax(att, dim=-1)
+            h = torch.matmul(att, v).permute(0, 2, 1, 3).reshape(b, l, dm)
+            x = x + self.proj(h)
+            x = x + self.out(torch.nn.functional.gelu(self.fc(self.ln2(x))))
+            return x
+
+    class GPT2(torch.nn.Module):
+        def __init__(self, vocab=32, dm=16, nh=2, nl=2, maxlen=12):
+            super().__init__()
+            self.tok = torch.nn.Embedding(vocab, dm)
+            self.pos = torch.nn.Embedding(maxlen, dm)
+            self.blocks = torch.nn.ModuleList([GPT2Block(dm, nh) for _ in range(nl)])
+            self.lnf = torch.nn.LayerNorm(dm)
+
+        def forward(self, idx):
+            b, l = idx.shape
+            pos = torch.arange(l).unsqueeze(0)
+            x = self.tok(idx) + self.pos(pos)
+            mask = torch.triu(torch.full((l, l), -1e9), diagonal=1)
+            for blk in self.blocks:
+                x = blk(x, mask)
+            x = self.lnf(x)
+            return torch.matmul(x, self.tok.weight.t())
+
+    torch.manual_seed(2)
+    gpt = GPT2().eval()
+    export(gpt, (torch.randint(0, 32, (1, 6)),), "gpt2-tiny.onnx", input_names=["idx"], output_names=["logits"],
+           opset_version=17)
     # the MLP again, its initializers in an external file
     m = onnx.load(p("mlp.onnx"))
     m.graph.name = "mlp_external"
@@ -357,7 +410,7 @@ def main():
         assert got == h, "%s: sha256 %s, pinned %s" % (name, got, h)
     make_torch_models()
     make_attrs_model()
-    names = list(PINNED.keys()) + ["mlp.onnx", "cnn.onnx", "encoder.onnx", "attrs.onnx", "external.onnx"]
+    names = list(PINNED.keys()) + ["mlp.onnx", "cnn.onnx", "encoder.onnx", "attrs.onnx", "external.onnx", "gpt2-tiny.onnx"]
     cases = [case_for(n) for n in names]
     doc = {
         "name": "onnx",

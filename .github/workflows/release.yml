@@ -280,6 +280,108 @@ jobs:
           path: build/fides-stdlib-docs.zip
           if-no-files-found: error
 
+  macos:
+    name: macOS archive (${{ matrix.target }})
+    # XT13: the same archive contract as the linux job, on both hosted
+    # macOS arch runners. The installer companion (`fid.pkg` /
+    # `fid-macos.pkg`) stays with the installer tooling; this job ships
+    # the tar.gz archives.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-macos
+          - os: macos-15-intel
+            target: x86_64-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - name: coreutils (GNU timeout for the suite scripts)
+        run: |
+          brew install coreutils || true
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Build the Rust bootstrap compiler
+        run: cargo build --release
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          v="${INPUT_VERSION:-}"
+          if [ -z "$v" ]; then
+            case "$GITHUB_REF" in
+              refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;;
+              *) v="0.0.0-ci" ;;
+            esac
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "version $v"
+      - name: Release bootstrap, 3 stages, fixpoint checked (A10)
+        env:
+          CC: zig cc
+          RELEASE: "1"
+          FIDES_VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/bootstrap.sh
+      - name: The bootstrap's logs (when a stage fails)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-logs-${{ runner.os }}-${{ github.run_id }}
+          path: |
+            build/bootstrap/*.log
+            build/bootstrap/*/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: release/fid is this source's release build
+        run: |
+          bash scripts/release-fresh.sh release/fid
+          ./release/fid version
+      - name: "Release gate (CN5): version line, placeholders, README link"
+        env:
+          FIDES_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash scripts/release-gate.sh "$FIDES_VERSION" --fid release/fid --tag "$GITHUB_REF_NAME"
+      - name: Pack fid-${{ matrix.target }}.tar.gz
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          rm -rf stage && mkdir -p stage/bin
+          cp release/fid stage/bin/fid
+          cp -r stdlib stage/stdlib
+          cp -r runtime stage/runtime
+          cp LICENSE stage/LICENSE
+          # BG485: explain-error's text ships in the archive
+          mkdir -p stage/docs/reference
+          cp docs/reference/error-codes.md stage/docs/reference/error-codes.md
+          tar -czf "fid-${TARGET}.tar.gz" -C stage .
+          ls -l "fid-${TARGET}.tar.gz"
+      - name: Unpack into a fresh directory and check it (A10, N12)
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -eu
+          home="$(mktemp -d)"
+          tar -xzf "fid-${TARGET}.tar.gz" -C "$home"
+          bash scripts/install-layout-check.sh --installed "$home/bin"
+          (cd "$(mktemp -d)" && env -u FID_HOME "$home/bin/fid" explain-error E044 | grep -q '^## E044')
+          tar -xzf "fid-${TARGET}.tar.gz" -C "$home"
+          bash scripts/install-layout-check.sh --installed "$home/bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-archive-${{ matrix.target }}
+          path: fid-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
   crater:
     name: Known projects (crater)
     needs: linux

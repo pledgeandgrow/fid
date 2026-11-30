@@ -186,7 +186,7 @@ in memory. This track is where most of the speed is.
       a 24-hour run and a rerun with the release compiler of this tree.
       Keep partial.
 
-- [~] N9. Source-level debugging of native Windows builds: line tables a standard
+- [x] N9. Source-level debugging of native Windows builds: line tables a standard
       debugger can read (L).
       Done: `fidesc emit -g` writes DWARF v4 sections (`.debug_line` etc.) into
       the PE with per-instruction line tables; `ccompile -g` annotates generated
@@ -221,6 +221,15 @@ in memory. This track is where most of the speed is.
       a PDB for `emit -g` on the pe_ir and --nat paths (llvm DB3, marked
       done today). Variable locations in optimized builds and a real
       gdb/lldb/WinDbg session stay open.
+      Done Nov 29 (the rest moved to cons-roadmap CN88, as decided Nov 29).
+      With the fid built from the tree (build/cn-surface/fid-cn4.exe)
+      tests/nattools/pe_dbg_vars_check.sh passes 20 of 20: `--debug` reads 25
+      of 25 values; `-g` reads 2 of 22 and none wrong (it showed wrong values
+      before); FID_PE_DEBUG_RA=1 reads 14 of 25, none wrong; gdb breaks, steps
+      and prints the locals of a --debug build, and on the -g build breaks at
+      line 29 of the inlined scale with a backtrace naming it; llvm-dwarfdump
+      --verify passes. lldb is not installed. Left, in CN88: more variables
+      visible in optimized builds.
 
 ## From roadmap.md
 

@@ -4396,6 +4396,49 @@ pub fn subst_with_result(gen_func: Func, arg_types: Vec<Type>, type_params: Vec<
 /// A direct call to a generic function whose result has a declared type:
 /// renamed with that type for what the arguments leave unbound. One
 /// expression, or none.
+/// CN95: for `Name::f(..)`, an associated function (no `self`) of a
+/// generic impl of `Name`, called where the type wanted is `Name<..>`
+/// (`val s: Stack<str> = Stack::new()`): that type (it gives the impl's
+/// type parameters), else Type::Infer.
+fn mn_assoc_hint(recv: Expr, sn: str, method: str, gm: GenericMethodMap, hint: OptType) -> Type {
+    match recv {
+        Expr::Ident(rn) => {
+            if rn != sn {
+                return Type::Infer;
+            }
+        }
+        _ => {
+            return Type::Infer;
+        }
+    }
+    match generic_methods_get(gm, sn, method) {
+        OptGenericMethod::Some(gen) => {
+            if gen.func.params.len() > 0 && gen.func.params.get(0).name == "self" {
+                return Type::Infer;
+            }
+        }
+        OptGenericMethod::None => {
+            return Type::Infer;
+        }
+    }
+    match hint {
+        OptType::Some(h) => {
+            match h {
+                Type::Generic(hn, _) => {
+                    if hn == sn {
+                        return h;
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        OptType::None => {
+        }
+    }
+    return Type::Infer;
+}
+
 pub fn fixup_hinted_call(expr: Expr, hint: OptType, generics: GenericFuncMap, gm: GenericMethodMap, current_func: Func) -> Vec<Expr> {
     var out: Vec<Expr> = Vec::new();
     if g_mono_tf_only {
@@ -4411,6 +4454,43 @@ pub fn fixup_hinted_call(expr: Expr, hint: OptType, generics: GenericFuncMap, gm
         }
     }
     match expr {
+        Expr::MethodCall(mrecv, mname, margs) => {
+            var mr: Expr = mn_box_expr_deref(mrecv);
+            match mr {
+                Expr::Ident(msn) => {
+                    val mh: Type = mn_assoc_hint(mr, msn, mname, gm, hint);
+                    match mh {
+                        Type::Generic(_, _) => {
+                            match generic_methods_get(gm, msn, mname) {
+                                OptGenericMethod::Some(mgen) => {
+                                    var mnew_args: Vec<Expr> = Vec::new();
+                                    var marg_types: Vec<Type> = Vec::new();
+                                    var mi: i64 = 0;
+                                    while mi < margs.len() {
+                                        var mna: Expr = fixup_generic_calls_expr(margs.get(mi), generics, gm, current_func);
+                                        mnew_args.push(mna);
+                                        marg_types.push(infer_expr_type_with_hint(margs.get(mi), current_func, hint));
+                                        mi = mi + 1;
+                                    }
+                                    var msubst: Vec<SubstEntry> = method_subst(mgen.func, mgen.type_params, marg_types, mh);
+                                    if g_mono_share_on {
+                                        msubst = mono_share_key(msubst, mono_share_method_ok(msn, mname));
+                                    }
+                                    out.push(Expr::Call(mangle_method(msn, mname, msubst, mgen.type_params), mnew_args));
+                                    return out;
+                                }
+                                OptGenericMethod::None => {
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
         Expr::Call(callee, args) => {
             match generic_funcs_get(generics, callee) {
                 OptGenericFunc::Some(entry) => {
@@ -4547,6 +4627,46 @@ pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: Generi
             if !mono_gm_has_name(gm, method) {
                 return Expr::MethodCall(mn_box_expr_new(new_recv), method, new_args);
             }
+            // CN95: `W::from_vec(v)`: an associated function (no `self`) of a
+            // generic impl, called on the type's name: the instance is chosen
+            // by the arguments' types alone, and the type name is no argument
+            match recv_expr {
+                Expr::Ident(tyname) => {
+                    match generic_methods_get(gm, tyname, method) {
+                        OptGenericMethod::Some(agen) => {
+                            var has_self: bool = agen.func.params.len() > 0 && agen.func.params.get(0).name == "self";
+                            if !has_self {
+                                var aarg_types: Vec<Type> = Vec::new();
+                                var aj: i64 = 0;
+                                while aj < new_args.len() {
+                                    aarg_types.push(infer_expr_type(new_args.get(aj), current_func));
+                                    aj = aj + 1;
+                                }
+                                // every parameter (method_subst skips the
+                                // first as `self`)
+                                var apts: Vec<Type> = Vec::new();
+                                var ap: i64 = 0;
+                                while ap < agen.func.params.len() {
+                                    apts.push(agen.func.params.get(ap).ty);
+                                    ap = ap + 1;
+                                }
+                                var asubst: Vec<SubstEntry> = infer_subst(apts, aarg_types, agen.type_params);
+                                // only when the arguments give every type
+                                // parameter (`Stack::new()` gives none: it
+                                // stays the plain call it was)
+                                if asubst.len() >= agen.type_params.len() && agen.type_params.len() > 0 {
+                                    asubst = mono_share_key(asubst, mono_share_method_ok(tyname, method));
+                                    return Expr::Call(mangle_method(tyname, method, asubst, agen.type_params), new_args);
+                                }
+                            }
+                        }
+                        OptGenericMethod::None => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
             // A generic impl method: a call to the instantiation for this
             // receiver's type, with the receiver as first argument
             match infer_receiver_struct_name(recv_expr, current_func) {
@@ -4563,7 +4683,11 @@ pub fn fixup_generic_calls_expr(expr: Expr, generics: GenericFuncMap, gm: Generi
                             // WP19: the instance process_func made (keyed as lowered)
                             msubst = mono_share_key(msubst, mono_share_method_ok(sn, method));
                             var all_args: Vec<Expr> = Vec::new();
-                            all_args.push(new_recv);
+                            // CN95: `Name::f(..)` with no `self`: the type's
+                            // name is no argument
+                            if gen.func.params.len() > 0 && gen.func.params.get(0).name == "self" {
+                                all_args.push(new_recv);
+                            }
                             j = 0;
                             while j < new_args.len() {
                                 all_args.push(new_args.get(j));
@@ -5405,7 +5529,16 @@ pub fn collect_generic_calls_expr_with_hint(expr: Expr, generics: GenericFuncMap
                                 arg_types.push(infer_expr_type_with_hint(args.get(i), current_func, expected_ty));
                                 i = i + 1;
                             }
-                            method_calls.push(GenericMethodCallEntry_new(sn, method, arg_types, infer_expr_type(recv_expr, current_func)));
+                            var crecv: Type = infer_expr_type(recv_expr, current_func);
+                            val chint: Type = mn_assoc_hint(recv_expr, sn, method, generic_methods, expected_ty);
+                            match chint {
+                                Type::Generic(_, _) => {
+                                    crecv = chint;
+                                }
+                                _ => {
+                                }
+                            }
+                            method_calls.push(GenericMethodCallEntry_new(sn, method, arg_types, crecv));
                         }
                     }
                     OptStr::None => {

@@ -55,10 +55,23 @@
 - [ ] XT11. Native self-host on macOS (M): `fid emit compiler/main.fd`
       on a Mac builds a `fid` that rebuilds itself byte for byte, as the
       Windows native fixpoint of Nov 24.
-- [ ] XT12. CI blocks on the macOS native suite (S): macos-native.yml
+- [~] XT12. CI blocks on the macOS native suite (S): macos-native.yml
       required on every PR; platforms.md moves macOS native to tier 1.
-- [ ] XT13. Installer and release archive for macOS (S-M): release.yml
+      Done: macos-native.yml exists and runs on every push/PR -
+      3-stage fixpoint bootstrap on macos-15 and macos-15-intel, then
+      native emit+run of a starter set plus the F7 machine-services
+      test, with UDP and lldb checks on path changes. Left: the branch
+      protection flag that makes it required, and the tier-1 move in
+      platforms.md once the native suite is the whole suite (XT1/XT2).
+- [~] XT13. Installer and release archive for macOS (S-M): release.yml
       builds and signs `fid` for both architectures.
+      Done: release.yml has a macos job (matrix macos-15 /
+      macos-15-intel) modeled on the linux archive job — fixpoint
+      bootstrap, release-fresh + release-gate, packs
+      fid-aarch64-macos.tar.gz / fid-x86_64-macos.tar.gz, unpacks and
+      layout-checks them, uploads macos-archive-* artifacts. Left: a
+      green run on the runners; codesigning/notarization (the "signs"
+      clause) still has no tooling.
 
 ## B. Windows ARM64 native (XT14-XT27)
 
@@ -94,8 +107,14 @@
       (tests/nattools/xt_ios_target_check.sh ok; cross-compilation.md and
       platforms.md updated). Left: it builds nothing until the PE writer
       has ARM64 (XT14-XT18); the check then wants machine 0xAA64.
-- [ ] XT23. A CI runner for Windows ARM64 (M): GitHub's windows-11-arm
+- [~] XT23. A CI runner for Windows ARM64 (M): GitHub's windows-11-arm
       runner or an emulated one; the suite on it.
+      Done: .github/workflows/windows-arm.yml - windows-11-arm, builds
+      fid in one stage, runs the suite through the interpreter and the
+      aarch64-windows C path, and asserts `emit --target
+      aarch64-windows` still refuses with the honest XT14 error rather
+      than writing a broken PE. Left: its first run on the hosted
+      runner; the emit lane once XT14-XT22 land.
 - [ ] XT24. PDB debug info for ARM64 (M): compiler/pdb.fd's records for
       ARM64 registers, so WinDbg and Visual Studio debug the output.
 - [ ] XT25. C callbacks on Windows ARM64 (S): BG166's entry adapters for
@@ -278,8 +297,15 @@
       through `--target aarch64-freebsd` on the arm64 kernel the same. The
       machine-layer image execs there (XT44) and faults at its first
       system call, as expected without XT43.
-- [ ] XT51. CI in a FreeBSD VM (M): the suite under a FreeBSD image
+- [~] XT51. CI in a FreeBSD VM (M): the suite under a FreeBSD image
       (qemu or a hosted runner).
+      Done: .github/workflows/freebsd-vm.yml exists - a matrix job that
+      downloads the FreeBSD RELEASE bootonly ISO (x86_64 and aarch64,
+      checksum checked), builds fid in one stage, checks the XT44/XT50
+      ELF branding, and runs a 6-test subset (hello, arithmetic,
+      strings, file, fs, time, env_var_unset) inside the VM under QEMU
+      via tests/nattools/xt_freebsd_vm_check.sh. Left: a green CI run;
+      the subset growing toward the suite.
 - [ ] XT52. Tier 1 (S): platforms.md, cross-compilation.md updated.
 
 ## E. OpenBSD and NetBSD (XT53-XT63)
@@ -468,11 +494,17 @@
 - [ ] XT98. Raspberry Pi 4/5 (ARM64) bare-metal example (M): boots on
       real hardware and under qemu's raspi machine.
 - [ ] XT99. A RISC-V board example (M): VisionFive 2 or qemu virt.
-- [ ] XT100. CI for both (S): bare-metal.yml boots the ARM64 and
+- [~] XT100. CI for both (S): bare-metal.yml boots the ARM64 and
       RISC-V tests under qemu, as it does for x86.
       Nov 28, stopped by request before verification:
       .github/workflows/bare-metal.yml edited and
       tests/nattools/xt_bare_arm_rv_check.sh exists; not run on CI.
+      Dec: verified locally under QEMU on Windows: the aarch64 and
+      riscv64 harness images both print their line and exit with status
+      3 (UART + semihosting / SiFive test device). The bare tests skip:
+      `--bare --target aarch64-none|riscv64-none` still writes the x86
+      Multiboot kernel (XT93/XT94), which the script reports rather
+      than fails. Left: a green CI run, then XT93/XT94 make step 2 real.
 
 ## Order
 

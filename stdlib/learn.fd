@@ -1004,41 +1004,30 @@ pub fn pca_fit(x: &Vec<f64>, n: i64, d: i64) -> PcaModel {
     while r < d {
         val src: i64 = idx.get(r);
         vars.set(r, evals.get(src));
-        // component row r = eigenvector column src. sklearn's svd_flip
-        // decides the sign from U — the centered data projected on the
-        // component: the largest-magnitude PROJECTION is positive.
+        // component row r = eigenvector column src. sklearn's svd_flip in
+        // PCA is u_based_decision=FALSE (measured Nov 29: the U rule
+        // predicts the wrong sign where the two disagree): the sign makes
+        // the largest-magnitude entry OF THE COMPONENT positive.
         var mi: i64 = 0;
         var mv: f64 = 0.0;
-        var ri: i64 = 0;
-        while ri < n {
-            var proj: f64 = 0.0;
-            var ax: i64 = 0;
-            while ax < d {
-                proj = proj + (x.get(ri * d + ax) - mean.get(ax)) * evecs.get(src * d + ax);
-                ax = ax + 1;
-            }
-            if proj < 0.0 {
-                if 0.0 - proj > mv {
-                    mv = 0.0 - proj;
-                    mi = ri;
+        var ax: i64 = 0;
+        while ax < d {
+            val vv: f64 = evecs.get(src * d + ax);
+            if vv < 0.0 {
+                if 0.0 - vv > mv {
+                    mv = 0.0 - vv;
+                    mi = ax;
                 }
             } else {
-                if proj > mv {
-                    mv = proj;
-                    mi = ri;
+                if vv > mv {
+                    mv = vv;
+                    mi = ax;
                 }
             }
-            ri = ri + 1;
+            ax = ax + 1;
         }
         var sign: f64 = 1.0;
-        // the sign of the projection at row mi
-        var pm: f64 = 0.0;
-        var ay: i64 = 0;
-        while ay < d {
-            pm = pm + (x.get(mi * d + ay) - mean.get(ay)) * evecs.get(src * d + ay);
-            ay = ay + 1;
-        }
-        if pm < 0.0 {
+        if evecs.get(src * d + mi) < 0.0 {
             sign = 0.0 - 1.0;
         }
         var a4: i64 = 0;
@@ -1049,4 +1038,194 @@ pub fn pca_fit(x: &Vec<f64>, n: i64, d: i64) -> PcaModel {
         r = r + 1;
     }
     return PcaModel { mean: mean, components: comps, variances: vars, k: d, d: d };
+}
+
+// ---------------------------------------------------------------------------
+// The decision tree: sklearn's DecisionTreeClassifier CART, gini, the
+// splitter's exact habits — features in order, thresholds the midpoints of
+// adjacent distinct sorted values, the first strictly-best split kept,
+// majority leaves with ties to the lowest class index. The tree is flat:
+// nodes in pre-order of creation, children by index, -1 for a leaf.
+// ---------------------------------------------------------------------------
+
+pub struct DtNode {
+    pub feature: i64,
+    pub threshold: f64,
+    pub left: i64,
+    pub right: i64,
+    pub cls: i64,      // the majority class (leaves; the prediction at a node)
+    pub counts: Vec<f64>,  // per class, weighted — sklearn's value
+}
+
+pub struct DtModel {
+    pub nodes: Vec<DtNode>,
+    pub k: i64,
+    pub d: i64,
+}
+
+fn gini_of(cnt: &Vec<f64>, total: f64) -> f64 {
+    var s: f64 = 0.0;
+    var c: i64 = 0;
+    while c < cnt.len() {
+        val p: f64 = cnt.get(c) / total;
+        s = s + p * p;
+        c = c + 1;
+    }
+    return 1.0 - s;
+}
+
+fn dt_build(m: &mut DtModel, x: &Vec<f64>, y: &Vec<i64>, rows: &Vec<i64>, depth: i64, max_depth: i64) -> i64 {
+    val k: i64 = m.k;
+    val d: i64 = m.d;
+    // counts for the node
+    val cts: Vec<f64> = Vec::filled(k, 0.0);
+    var i: i64 = 0;
+    while i < rows.len() {
+        val cc: i64 = y.get(rows.get(i));
+        cts.set(cc, cts.get(cc) + 1.0);
+        i = i + 1;
+    }
+    // the majority, ties to the lowest index
+    var best: i64 = 0;
+    var bestv: f64 = -1.0;
+    var c2: i64 = 0;
+    while c2 < k {
+        if cts.get(c2) > bestv {
+            bestv = cts.get(c2);
+            best = c2;
+        }
+        c2 = c2 + 1;
+    }
+    val nn: i64 = rows.len() as i64;
+    // count distinct classes
+    var nclass: i64 = 0;
+    c2 = 0;
+    while c2 < k {
+        if cts.get(c2) > 0.0 {
+            nclass = nclass + 1;
+        }
+        c2 = c2 + 1;
+    }
+    val myi: i64 = m.nodes.len() as i64;
+    // find the best split over every feature
+    var bf: i64 = -1;
+    var bt: f64 = 0.0;
+    var bimp: f64 = 0.0;
+    if nclass > 1 && depth < max_depth && rows.len() >= 2 {
+        val total: f64 = rows.len() as f64;
+        val pimp: f64 = gini_of(&cts, total);
+        var a: i64 = 0;
+        while a < d {
+            // the rows sorted by feature a (insertion sort of indices)
+            val ord: Vec<i64> = Vec::new();
+            i = 0;
+            while i < rows.len() {
+                ord.push(rows.get(i));
+                i = i + 1;
+            }
+            var s1: i64 = 1;
+            while s1 < ord.len() {
+                val key: i64 = ord.get(s1);
+                val kv: f64 = x.get(key * d + a);
+                var s2: i64 = s1 - 1;
+                while s2 >= 0 && x.get(ord.get(s2) * d + a) > kv {
+                    ord.set(s2 + 1, ord.get(s2));
+                    s2 = s2 - 1;
+                }
+                ord.set(s2 + 1, key);
+                s1 = s1 + 1;
+            }
+            // sweep: left counts grow row by row; a candidate split after
+            // position j is valid when the values at j and j+1 differ
+            val lc: Vec<f64> = Vec::filled(k, 0.0);
+            var nl: f64 = 0.0;
+            var j: i64 = 0;
+            while j + 1 < rows.len() {
+                val rc: i64 = y.get(ord.get(j));
+                lc.set(rc, lc.get(rc) + 1.0);
+                nl = nl + 1.0;
+                val v0: f64 = x.get(ord.get(j) * d + a);
+                val v1: f64 = x.get(ord.get(j + 1) * d + a);
+                if v1 != v0 {
+                    // left = lc (nl rows), right = cts - lc
+                    val rc2: Vec<f64> = Vec::filled(k, 0.0);
+                    c2 = 0;
+                    while c2 < k {
+                        rc2.set(c2, cts.get(c2) - lc.get(c2));
+                        c2 = c2 + 1;
+                    }
+                    val nr: f64 = total - nl;
+                    val wl: f64 = nl / total;
+                    val dec: f64 = pimp - wl * gini_of(&lc, nl) - (1.0 - wl) * gini_of(&rc2, nr);
+                    if dec > bimp {
+                        bimp = dec;
+                        bf = a;
+                        bt = (v0 + v1) / 2.0;
+                    }
+                }
+                j = j + 1;
+            }
+            a = a + 1;
+        }
+    }
+    if bf < 0 {
+        m.nodes.push(DtNode { feature: -2, threshold: -2.0, left: -1, right: -1, cls: best, counts: cts });
+        return myi;
+    }
+    // split the rows
+    val lr: Vec<i64> = Vec::new();
+    val rr: Vec<i64> = Vec::new();
+    i = 0;
+    while i < rows.len() {
+        if x.get(rows.get(i) * d + bf) <= bt {
+            lr.push(rows.get(i));
+        } else {
+            rr.push(rows.get(i));
+        }
+        i = i + 1;
+    }
+    m.nodes.push(DtNode { feature: bf, threshold: bt, left: -1, right: -1, cls: best, counts: cts });
+    val li: i64 = dt_build(m, x, y, &lr, depth + 1, max_depth);
+    val ri2: i64 = dt_build(m, x, y, &rr, depth + 1, max_depth);
+    var self_nd: DtNode = m.nodes.get(myi);
+    self_nd.left = li;
+    self_nd.right = ri2;
+    m.nodes.set(myi, self_nd);
+    return myi;
+}
+
+pub fn tree_fit(x: &Vec<f64>, y: &Vec<i64>, n: i64, d: i64, k: i64, max_depth: i64) -> DtModel {
+    var m: DtModel = DtModel { nodes: Vec::new(), k: k, d: d };
+    val rows: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        rows.push(i);
+        i = i + 1;
+    }
+    // sklearn's splitter works on the inputs as float32: values distinct
+    // in f64 can be the same in f32, which changes the candidates
+    var xf: Vec<f64> = Vec::filled(n * d, 0.0);
+    i = 0;
+    while i < n * d {
+        xf.set(i, x.get(i) as f32 as f64);
+        i = i + 1;
+    }
+    dt_build(&mut m, &xf, y, &rows, 0, max_depth);
+    return m;
+}
+
+pub fn tree_predict_one(m: &DtModel, x: &Vec<f64>, row: i64) -> i64 {
+    var at: i64 = 0;
+    while at >= 0 {
+        val nd: DtNode = m.nodes.get(at);
+        if nd.feature == -2 || nd.feature < 0 {
+            return nd.cls;
+        }
+        if x.get(row * m.d + nd.feature) <= nd.threshold {
+            at = nd.left;
+        } else {
+            at = nd.right;
+        }
+    }
+    return 0;
 }

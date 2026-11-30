@@ -307,6 +307,8 @@ pub struct Memory {
     // lists' changes, so a rollback puts back what was written and nothing
     // else is copied. tx_serial is the innermost open txn's id (0: none).
     pub tx_marks: Vec<MemTxMark>,
+    pub tx_allocs: Vec<i64>,
+    pub tx_freed: Vec<i64>,
     pub tx_serial: i64,
     pub tx_next: i64,
     pub tx_addr: Vec<i64>,
@@ -324,6 +326,8 @@ pub struct Memory {
 pub struct MemTxMark {
     pub serial: i64,
     pub log_len: i64,
+    pub allocs_len: i64,
+    pub freed_len: i64,
     pub blk_len: i64,
     pub head_len: i64,
     pub next_alloc: i64,
@@ -476,10 +480,26 @@ fn interp_vec_own(mem: &mut Memory, vec_addr: i64) {
         ncap = 8;
     }
     var nd: i64 = Memory_alloc(mem, ncap * esz);
+    // BG229: inside a txn the byte loop above Memory_store_byte noted every
+    // copied byte — about a second for a 20,000-word Vec, per txn, since a
+    // txn snapshot shares every live Vec and the first write copies it.
+    // The copy needs none of them: nd came out of Memory_alloc inside this
+    // txn, so it is memory the txn made — new memory vanishes with the
+    // heap-end rollback, and a reused block free since before the txn held
+    // garbage nothing restores (a block freed *inside* the txn is noted a
+    // byte at a time by the zeroing its reuse does, and the earliest note
+    // wins the reverse-order restore).
     var k: i64 = 0;
-    while k < len * esz {
-        Memory_store_byte(mem, nd + k, Memory_load_byte(mem, data + k));
-        k = k + 1;
+    if mem.tx_serial != 0 {
+        while k < len * esz {
+            mem.data.set(nd + k, mem.data.get(data + k));
+            k = k + 1;
+        }
+    } else {
+        while k < len * esz {
+            Memory_store_byte(mem, nd + k, Memory_load_byte(mem, data + k));
+            k = k + 1;
+        }
     }
     Memory_store_i64(mem, vec_addr, nd);
     Memory_store_i64(mem, vec_addr + 16, ncap);
@@ -531,7 +551,7 @@ pub fn Memory_new() -> Memory {
         hi = hi + 1;
     }
     return Memory {
-        data: data, next_alloc: 0x1000, blocks: I64Table_new(), free_heads: heads, cstr_cache: I64Table_new(), cstr_own: I64Table_new(), cstr_keep: I64Table_new(), lim_max: 0, lim_used: 0, lim_sizes: I64Table_new(), lim_hit_used: 0, lim_hit_want: 0, oom_hit: 0, tx_marks: Vec::new(), tx_serial: 0, tx_next: 0, tx_addr: Vec::new(), tx_old: Vec::new(), tx_seen: I64Table_new(), tx_blk_addr: Vec::new(), tx_blk_old: Vec::new(), tx_blk_had: Vec::new(), tx_head_cls: Vec::new(), tx_head_old: Vec::new()
+        data: data, next_alloc: 0x1000, blocks: I64Table_new(), free_heads: heads, cstr_cache: I64Table_new(), cstr_own: I64Table_new(), cstr_keep: I64Table_new(), lim_max: 0, lim_used: 0, lim_sizes: I64Table_new(), lim_hit_used: 0, lim_hit_want: 0, oom_hit: 0, tx_marks: Vec::new(), tx_allocs: Vec::new(), tx_freed: Vec::new(), tx_serial: 0, tx_next: 0, tx_addr: Vec::new(), tx_old: Vec::new(), tx_seen: I64Table_new(), tx_blk_addr: Vec::new(), tx_blk_old: Vec::new(), tx_blk_had: Vec::new(), tx_head_cls: Vec::new(), tx_head_old: Vec::new()
     };
 }
 
@@ -606,7 +626,7 @@ pub fn Memory_tx_depth(self: &Memory) -> i64 {
 pub fn Memory_tx_begin(self: &mut Memory) {
     self.tx_next = self.tx_next + 1;
     self.tx_marks.push(MemTxMark {
-        serial: self.tx_serial, log_len: self.tx_addr.len(), blk_len: self.tx_blk_addr.len(), head_len: self.tx_head_cls.len(), next_alloc: self.next_alloc, oom_hit: self.oom_hit
+        serial: self.tx_serial, log_len: self.tx_addr.len(), allocs_len: self.tx_allocs.len(), freed_len: self.tx_freed.len(), blk_len: self.tx_blk_addr.len(), head_len: self.tx_head_cls.len(), next_alloc: self.next_alloc, oom_hit: self.oom_hit
     });
     self.tx_serial = self.tx_next;
 }
@@ -617,6 +637,8 @@ fn Memory_tx_clear_if_closed(self: &mut Memory) {
         return;
     }
     self.tx_serial = 0;
+    self.tx_allocs = Vec::new();
+    self.tx_freed = Vec::new();
     self.tx_addr = Vec::new();
     self.tx_old = Vec::new();
     self.tx_seen = I64Table_new();
@@ -678,6 +700,12 @@ pub fn Memory_tx_rollback(self: &mut Memory) {
         self.tx_head_cls.pop();
         self.tx_head_old.pop();
         hi = hi - 1;
+    }
+    while self.tx_allocs.len() > mk.allocs_len {
+        self.tx_allocs.pop();
+    }
+    while self.tx_freed.len() > mk.freed_len {
+        self.tx_freed.pop();
     }
     self.next_alloc = mk.next_alloc;
     self.oom_hit = mk.oom_hit;
@@ -762,12 +790,38 @@ fn Memory_alloc_in(self: &mut Memory, size: i64, counted: bool) -> i64 {
             var after: i64 = Memory_load_i64(self, head);
             Memory_set_head(self, cls, after);
             // zeroed, as new memory is (C's alloca slots are memset too)
+            // BG229: inside a txn the zeroing writes are the byte notes of
+            // last resort for a block freed *inside* this txn, whose live
+            // pre-txn bytes a rollback must put back — those writes keep
+            // their notes. A block free since before the txn held garbage:
+            // nothing restores it, so the zeroing runs as raw stores.
+            var znote: bool = false;
+            if self.tx_serial != 0 {
+                var tfi: i64 = 0;
+                while tfi < self.tx_freed.len() {
+                    if self.tx_freed.get(tfi) == head {
+                        znote = true;
+                    }
+                    tfi = tfi + 1;
+                }
+            }
             var zi: i64 = 0;
-            while zi < csize {
-                Memory_put(self, head + zi, 0);
-                zi = zi + 1;
+            if znote {
+                while zi < csize {
+                    Memory_put(self, head + zi, 0);
+                    zi = zi + 1;
+                }
+            } else {
+                while zi < csize {
+                    self.data.set(head + zi, 0);
+                    zi = zi + 1;
+                }
             }
             Memory_set_block(self, head, Value::Int(csize));
+            if self.tx_serial != 0 {
+                self.tx_allocs.push(head);
+                self.tx_allocs.push(csize);
+            }
             if counted && self.lim_max > 0 {
                 Memory_lim_take(self, head, size);
             }
@@ -785,6 +839,10 @@ fn Memory_alloc_in(self: &mut Memory, size: i64, counted: bool) -> i64 {
         return 0;
     }
     Memory_set_block(self, addr, Value::Int(csize));
+    if self.tx_serial != 0 {
+        self.tx_allocs.push(addr);
+        self.tx_allocs.push(csize);
+    }
     // blocks start 8-byte aligned, as malloc's do: core takes an unaligned
     // string pointer for one without a header (p_str_hdr_len)
     self.next_alloc = addr + csize;
@@ -853,6 +911,9 @@ fn Memory_free_in(self: &mut Memory, addr: i64, counted: bool) -> str {
     if csize >= 8 {
         var cls: i64 = interp_mem_class(csize);
         if cls < self.free_heads.len() {
+            if self.tx_serial != 0 {
+                self.tx_freed.push(addr);
+            }
             var next_free: i64 = self.free_heads.get(cls);
             Memory_store_i64(self, addr, next_free);
             Memory_set_head(self, cls, addr);
@@ -1018,6 +1079,41 @@ pub fn f64_from_bits_i(bits: i64) -> f64 {
         p_free(cell);
     }
     return f;
+}
+
+/// C's atoll: an optional sign and the digits that start `s` (0 if none).
+fn interp_atoll(s: str) -> i64 {
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i < n && (str_byte_at(s, i) == 32 || str_byte_at(s, i) == 9) {
+        i = i + 1;
+    }
+    var neg: bool = false;
+    if i < n && (str_byte_at(s, i) == 45 || str_byte_at(s, i) == 43) {
+        neg = str_byte_at(s, i) == 45;
+        i = i + 1;
+    }
+    var v: i64 = 0;
+    while i < n && str_byte_at(s, i) >= 48 && str_byte_at(s, i) <= 57 {
+        v = v * 10 + (str_byte_at(s, i) - 48);
+        i = i + 1;
+    }
+    if neg {
+        return 0 - v;
+    }
+    return v;
+}
+
+/// C's atof for a JSON number's text ("null" and other words: 0.0).
+fn interp_atof(s: str) -> f64 {
+    if str_len(s) == 0 {
+        return 0.0;
+    }
+    val c: i64 = str_byte_at(s, 0);
+    if (c >= 48 && c <= 57) || c == 45 || c == 43 || c == 46 {
+        return str_parse_float(s);
+    }
+    return 0.0;
 }
 
 pub fn f32_from_bits_i(bits: i64) -> f64 {
@@ -1926,7 +2022,7 @@ pub struct Interpreter {
 
 pub fn Interpreter_new(module: IrModule) -> Interpreter {
     var interp: Interpreter = Interpreter {
-        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), cur_wrapping: false, vec_side_table: Vec::new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 1000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), alloc_ptr: 0x10000, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
+        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), cur_wrapping: false, vec_side_table: Vec::new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 20000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), alloc_ptr: 0x10000, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
     };
     // Function index (first definition wins, as IrModule_get_function)
     var fi: i64 = 0;
@@ -2764,33 +2860,56 @@ pub fn Interpreter_format_call_stack(self: &Interpreter) -> str {
 /// call_site_lines[i+1]; the innermost frame's is `top_line` (the panicking
 /// instruction's, 0 when not known: no line rather than its caller's).
 pub fn Interpreter_format_call_stack_at(self: &Interpreter, top_line: i64) -> str {
+    g_ip_panic_site = "";
+    g_ip_site_used = false;
     if self.call_stack.len() == 0 {
         return "";
     }
+    // CN73: each frame as `<function> at <file>:<line>`, innermost first,
+    // as every backend prints it; core's `panic` is left out (the trace
+    // starts at its caller, as the native traces do). The panic's place
+    // (g_ip_panic_site, added to its message) is the innermost frame
+    // outside core.
     var out: str = "stack trace:\n";
     var i: i64 = self.call_stack.len() - 1;
-    var idx: i64 = 0;
     while i >= 0 {
         var name: str = self.call_stack.get(i);
-        var suffix: str = "";
         var line: i64 = 0;
         if i == self.call_stack.len() - 1 {
             line = top_line;
         } else if i + 1 < self.call_site_lines.len() {
             line = self.call_site_lines.get(i + 1);
         }
-        if line > 0 {
-            suffix = " at line " + int_to_str(line);
+        var file: str = ir_fn_shown_file(name);
+        var in_core: bool = file == "stdlib/core.fd";
+        if !(in_core && name == "panic") {
+            out = out + "    " + name + ip_place(file, line) + "\n";
         }
-        if idx == 0 {
-            out = out + "    → " + name + suffix + "\n";
-        } else {
-            out = out + "    ↳ called from " + name + suffix + "\n";
+        if str_len(g_ip_panic_site) == 0 && !in_core && (line > 0 || str_len(file) > 0) {
+            g_ip_panic_site = ip_place(file, line) + " in " + name;
         }
         i = i - 1;
-        idx = idx + 1;
     }
     return out;
+}
+
+/// CN73: the place of a panic (" at f.fd:7 in main"), set with its trace
+/// and added to its message once (g_ip_site_used).
+var g_ip_panic_site: str = "";
+var g_ip_site_used: bool = false;
+
+/// " at <file>:<line>", " at line <line>" or " (<file>)", as known.
+fn ip_place(file: str, line: i64) -> str {
+    if line > 0 && str_len(file) > 0 {
+        return " at " + file + ":" + int_to_str(line);
+    }
+    if line > 0 {
+        return " at line " + int_to_str(line);
+    }
+    if str_len(file) > 0 {
+        return " (" + file + ")";
+    }
+    return "";
 }
 
 // ===========================================================================
@@ -2822,7 +2941,7 @@ pub fn Interpreter_run_function(self: &mut Interpreter, func: IrFunction, args: 
             caller = self.call_stack.get(self.call_stack.len() - 1);
         }
         self.panic_stack_trace = OptStr::Some(Interpreter_format_call_stack(self));
-        return RunResult::Panic("Recursion depth limit (" + int_to_str(depth) + ") exceeded in function '" + func.name + "' (called from '" + caller + "')");
+        return RunResult::Panic("Recursion depth limit (" + int_to_str(depth) + ") exceeded in function '" + func.name + "' (called from '" + caller + "'); raise it with `fid run --max-recursion N` (0: no limit)");
     }
     // LG11: in a task on a small stack, its calls stay within its budget
     if g_itask_top != 0 && g_itask_budget != 0 {
@@ -3195,12 +3314,17 @@ pub fn Interpreter_run_function(self: &mut Interpreter, func: IrFunction, args: 
                             // The panicking instruction's source line (as
                             // src/interp.rs), unless the message has one
                             var pmsg: str = msg;
-                            if !str_contains(pmsg, " at line ") {
+                            // CN73: the place the trace found, once
+                            if !g_ip_site_used && str_len(g_ip_panic_site) > 0 && !str_contains(pmsg, " at line ") {
+                                pmsg = pmsg + g_ip_panic_site;
+                                g_ip_site_used = true;
+                            } else if !g_ip_site_used && !str_contains(pmsg, " at line ") {
                                 match IrFunction_get_meta(&func, inst_id) {
                                     OptValueMeta::Some(pm) => {
                                         match pm.source_line {
                                             OptU64::Some(pl) => {
                                                 pmsg = pmsg + " at line " + int_to_str(pl);
+                                                g_ip_site_used = true;
                                             }
                                             OptU64::None => {
                                             }
@@ -3838,7 +3962,12 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
                     if ni == 0 {
                         return ExecOutcome::Panic("Invalid memory access (null or dangling pointer)");
                     }
+                    // CN59: `*ps[i] = x`: an address held as a word (a Vec
+                    // of raw pointers gives an i64), as Load reads one
                     addr = 0;
+                    if Memory_is_valid_addr(&self.memory, ni) {
+                        addr = ni;
+                    }
                 }
                 _ => {
                     addr = 0;
@@ -6583,17 +6712,12 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
     if name == "p_eprint_str" {
         if args.len() > 0 {
-            match args.get(0) {
-                Value::Str(s) => {
-                    p_eprint_str(s);
-                }
-                Value::Ptr(addr) => {
-                    var loaded: str = Memory_load_cstr(&self.memory, addr);
-                    p_eprint_str(loaded);
-                }
-                _ => {
-                }
-            }
+            // CN78: through value_to_string -- a str that reached here
+            // through an i64 parameter or an enum payload is a Value::Int
+            // address, which the bare Str/Ptr match dropped silently (the
+            // Result-returning main wrapper's `Error: ...` never printed
+            // under run).
+            p_eprint_str(Interpreter_value_to_string(self, args.get(0)));
         }
         return ExecOutcome::Value(Value::Void);
     }
@@ -6962,6 +7086,73 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         // known by address to the side table: never reused
         Memory_set_block(&mut self.memory, vec_addr, Value::Int(1));
         return ExecOutcome::Value(Value::Int(vec_addr));
+    }
+    if name == "p_mem_copy" {
+        // BG229: memcpy as the native runtimes have it (pert_mem_copy,
+        // OP23), not the interpreted word loop: the copy-on-write takeover
+        // of a shared Vec routes through here (core.fd vec_own), so a txn
+        // next to a large live Vec no longer interprets an element loop
+        // per entry. Inside a txn the destination bytes are noted first,
+        // unless the whole range is memory the heap made after the
+        // outermost txn began: a rollback that could touch it restores the
+        // heap end below it, so the bytes never need putting back.
+        if args.len() >= 3 {
+            match args.get(0) {
+                Value::Int(mcd) => {
+                    match args.get(1) {
+                        Value::Int(mcs) => {
+                            match args.get(2) {
+                                Value::Int(mcn) => {
+                                    // BG229: a copy into memory handed out
+                                    // inside this txn needs no byte notes:
+                                    // new memory vanishes with the heap-end
+                                    // rollback, and a reused block was
+                                    // either free garbage before the txn or
+                                    // is noted a byte at a time by the
+                                    // zeroing the reuse itself does — the
+                                    // earliest note wins the reverse-order
+                                    // restore, so the copy's bytes add
+                                    // nothing. (vec_own's takeover copy is
+                                    // the hot case: every txn next to a
+                                    // large live Vec.)
+                                    var fresh: bool = false;
+                                    if self.memory.tx_serial != 0 {
+                                        var tai: i64 = 0;
+                                        while tai + 1 < self.memory.tx_allocs.len() {
+                                            val taa: i64 = self.memory.tx_allocs.get(tai);
+                                            val tas: i64 = self.memory.tx_allocs.get(tai + 1);
+                                            if mcd >= taa && mcd + mcn <= taa + tas {
+                                                fresh = true;
+                                            }
+                                            tai = tai + 2;
+                                        }
+                                    }
+                                    var mci: i64 = 0;
+                                    if self.memory.tx_serial != 0 && !fresh {
+                                        while mci < mcn {
+                                            Memory_tx_note(&mut self.memory, mcd + mci);
+                                            mci = mci + 1;
+                                        }
+                                    }
+                                    mci = 0;
+                                    while mci < mcn {
+                                        self.memory.data.set(mcd + mci, self.memory.data.get(mcs + mci));
+                                        mci = mci + 1;
+                                    }
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        return ExecOutcome::Value(Value::Void);
     }
     if name == "p_vec_push" {
         // p_vec_push(vec_addr, elem) — elem is an i64 (raw value)
@@ -11472,6 +11663,11 @@ pub fn interpret_ir_module_with_options(ir_mod: IrModule, max_recursion: i64, ma
     if max_recursion > 0 {
         Interpreter_set_max_recursion(&mut interp_inst, max_recursion);
     }
+    // CN80: 0 is no limit (the host stack's guard page stops it:
+    // "Panic: Stack overflow"); before, 0 kept the default
+    if max_recursion == 0 {
+        Interpreter_set_max_recursion(&mut interp_inst, 4611686018427387904);
+    }
     if max_steps > 0 {
         Interpreter_set_max_steps(&mut interp_inst, max_steps);
     }
@@ -13393,6 +13589,35 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
             }
             return ExecOutcome::Panic("json_get: not an object");
         }
+        // BG204: the typed readers the C runtime has (atoll, atof, "true"
+        // of the member's text); `fid run` called them unknown functions
+        if name == "p_json_get_int" || name == "p_json_get_float" || name == "p_json_get_bool" {
+            if args.len() < 2 || !Interpreter_arg_str_ok(self, args.get(1)) {
+                return ExecOutcome::Panic("json_get: key must be string");
+            }
+            var tkey: str = Interpreter_arg_str(self, args.get(1));
+            var text: str = "null";
+            match jv {
+                Json::Obj(to) => {
+                    if to.contains(tkey) {
+                        text = json_dump(to.get(tkey), false);
+                    }
+                }
+                _ => {
+                    return ExecOutcome::Panic("json_get: not an object");
+                }
+            }
+            if name == "p_json_get_bool" {
+                if text == "true" {
+                    return ExecOutcome::Value(Value::Int(1));
+                }
+                return ExecOutcome::Value(Value::Int(0));
+            }
+            if name == "p_json_get_float" {
+                return ExecOutcome::Value(Value::Float(interp_atof(text)));
+            }
+            return ExecOutcome::Value(Value::Int(interp_atoll(text)));
+        }
         if name == "p_json_len" {
             match jv {
                 Json::Arr(ja) => {
@@ -14031,6 +14256,11 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
             }
         }
         return ExecOutcome::Value(Value::Int(0));
+    }
+    // BG493: the single whose bit pattern is the low 32 bits (held, as every
+    // float of the interpreter, as an f64)
+    if name == "p_f32_from_bits" {
+        return ExecOutcome::Value(Value::Float(f32_from_bits_i(arg_int(args, 0, 0))));
     }
     if name == "p_f64_from_bits" {
         // an f64 already (a word the interpreter read back as one)

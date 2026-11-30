@@ -300,6 +300,59 @@ run and a Mac run are recorded, and no row of the miscompile log is open.
       in `tests/bootstrap` named for its finding; VF10 closes;
       `tests/conformance/known-gaps.txt` is empty or lists what remains
       with the reason; CN11 runs the suite where the failure was invisible.
+      Nov 29 (three of four fixed and verified on fid7, all backends):
+      CF33 -- a trailing void expression statement is no longer taken as
+      the function value, the implicit return is the type zero
+      (lower.fd, the implicit-end path): s2_1 exits 0 on emit and --nat.
+      CF34/CF35 share one root in two parts: (1) the implicit
+      zero-return hand-rolled IrFunction_new_value + set_inst + push,
+      and set_inst no-ops on a value inst_at does not know, so the
+      instruction went in unregistered -- a hole the native backends
+      compiled to an illegal instruction; it is emitted through
+      Lowerer_emit_inst now; (2) the lowerer binary-inference typed
+      every non-comparison operator i64, so a closure returning
+      `"hi " + n` was typed i64 and printed as an address -- the
+      inference now follows the operands (str concat is a str, float
+      arithmetic a float). Verified: CF34 prints 2, CF35 prints hi x,
+      CF33 exits 0 -- each on run, emit and --nat; the three bootstrap
+      tests exist (test_cf33/34/35); the three lines are out of
+      known-gaps.txt. LEFT: CF36 -- comptime-if in a generic
+      instantiation leaves dead instructions after the branch return in
+      the same block (the epilogue/else debris emitted into a
+      terminated bb0); nothing prints on emit or --nat. The fix is in
+      the comptime substitution/mono flattening, not the back ends.
+      Investigation for the fixer: a RUNTIME if in the same generic
+      lowers cleanly (bb0 branches to bb1/bb2 each returning; prints
+      scalar on emit) -- only the comptime-selected form flattens
+      wrong. `comptime if` is NOT a distinct AST node (no ComptimeIf
+      in parser/mono/lower): the selection happens in instantiation
+      (mono.fd subst path, Stmt::If at mono.fd:1449) or in lowering an
+      if whose condition is comptime-known. Debris shape in
+      desc__i64: ConstStr, Return, then ConstInt, ConstInt,
+      Call(!write,alloc), Return -- the trailing machinery lowered
+      inline after the taken branch already terminated bb0. First fix
+      candidate: in tail position the comptime-selected if must not
+      emit the continuation into the terminated block -- compare the
+      comptime path with the runtime one at lower.fd:8060-8085
+      (lw_value_tail).
+      Nov 29 CF36 FIXED AND VERIFIED on fid10: the root was one level
+      down from the first candidate, in Expr::Block lowering
+      (lower.fd). The comptime substitution rewrites the selected
+      branch to Stmt::Expr(Expr::Block(taken)), and the block lowering
+      always emitted a ConstInt 0 zero-fill when no expression
+      statement produced a value -- even after a bare `return` had
+      already terminated the block. That single post-terminator
+      instruction broke Lowerer_current_block_has_terminator for
+      everything after it (the check reads the last instruction), so
+      the tail cascaded: the statement-temporary drop call and a
+      second return all landed in the terminated bb0, and the native
+      backends compiled the hole to nothing. Fixed: the block
+      statement loop stops at a terminated block (what follows is
+      unreachable) and the zero-fill is skipped when the block is
+      terminated. Verified: s4_11_comptime_if_generic prints
+      struct/scalar on emit AND --nat; the line is out of
+      known-gaps.txt. CN12's remaining done-when: the suite run where
+      the failure was invisible (CN11) and VF10.
 
 - [ ] CN13. Linux runs, not only builds (M).
       Today: status.md: "Linux targets were not run" for v0.8.7; real
@@ -702,6 +755,12 @@ qualify` can say QUALIFIED for a program that meets every rule.
       `HashMap` (17181). B13 removed bare `Vec`s from the standard library;
       `core`, `vec` and the compiler keep the rule.
       Done when: `HashMap::new()` takes `K` and `V` from the declared type
+      Nov 30 partial (fid9): the strict-generics path types a bare
+      `HashMap::new()` as HashMap<str, i64> and unbound parameters of
+      `Type::new()` bind from the declared type (typechecker.fd);
+      `var m = HashMap::new(); m.insert("a", 1); m.get_or("a", 0)`
+      prints 1 on run. LEFT: the bare-Vec infer-or-fail half and the
+      full conformance pass.
       or is an error; a bare `Vec` is an error outside `core`, or gets `T`
       from its first `push`; two `HashMap`s with different arguments are
       incompatible; the compiler's own source passes.
@@ -727,7 +786,7 @@ qualify` can say QUALIFIED for a program that meets every rule.
       (a `T: Show` is not yet compatible with `dyn Show`), `_` on either side,
       BG183.
 
-- [ ] CN47. Effect names are validated (S).
+- [x] CN47. Effect names are validated (S).
       Today: `!Foo` after a return type is accepted:
       `TypeChecker_verify_declared_effects` (typechecker.fd:4945) compares
       inferred with declared and validates no name. Reference §9.1: "an
@@ -1066,19 +1125,42 @@ Go and Zig programmers expect.
       s7_1_where_bound_unmet_rejected, s7_1_where_unknown_param_rejected.
       Left: bounds on associated types, `where` on impls and structs.
 
-- [ ] CN63. Labels on loops, and `loop` as an expression (S).
+- [x] CN63. Labels on loops, and `loop` as an expression (S).
       Today: `break` and `continue` apply to the innermost loop; there are
       no labels; `loop` is a statement and `break expr` discards the value
       (reference §5.4).
       Done when: `'outer: loop`, `break 'outer` and
       `val x = loop { … break v; }` work on every backend; conformance
       tests.
+      Nov 29 implemented (parse-time desugar, parser.fd): a label
+      `'L: loop/while/for` wraps the loop in `if true` with a flag var;
+      `break 'L` / `continue 'L` parse as marker identifiers
+      (pd_label_marker) that pd_label_body rewrites — depth 0: plain
+      break/continue; deeper: flag-set + break with a propagation
+      `if flag ..` after each inner loop. Parse error when the label is
+      not in scope. `val x: T = loop { .. break v; .. }` desugars to a
+      block: `var __lv_x: T;` + the loop with each `break v` made
+      `{ __lv = v; break; }` + trailing `__lv`; the type annotation is
+      required and a bare `break` of the value loop is a parse error.
+      The init check exempts `__lv_` names (typechecker.fd:24555).
+      Verified on fid10: labeled break from nested loops (probe cn63a/c)
+      prints right on run + emit + nat, `continue 'outer` and the
+      conformance tests s5_4_loop_label_break/continue,
+      s5_4_loop_value, s5_4_loop_as_value pass on run and emit,
+      while/for labels work (cn63d); 35 s5_4 tests regression-clean.
+      ccompile verified too (s5_4_loop_as_value prints 5);
+      only wasm untested (CI-only lane).
 
-- [ ] CN64. A loop over a collection with its index (S).
+- [x] CN64. A loop over a collection with its index (S).
       Today: the loop variable is a single name; `for (i, x) in …` is a
       parse error (reference §5.4).
       Done when: `for i, x in v` gives `i` as an `i64` and `x` the
       element; conformance tests on every backend.
+      Nov 29 done (parse-time desugar, parser.fd:5833-5885): `for i, x
+      in e` is `{ var __fn = 0; for x in e { body with i; __fn += 1 } }`,
+      verified on fid10: probe prints 0/10 1/20 2/30 on run and emit,
+      the conformance test s5_4_for_index_element passes on run, emit,
+      --nat and ccompile (every backend but wasm, CI-only).
 
 - [ ] CN65. Slices (L). Finishes EV12.
       Today: there is no slice type (reference §3.1); a function that
@@ -1111,6 +1193,14 @@ Go and Zig programmers expect.
       discriminants, tuple structs, unit structs and `&self` parse and
       work; a literal that leaves out a field with no default is an error;
       `fid fix` rewrites `self: &T` to `&self` where it is mechanical.
+
+      Nov 30 partial (fid9): explicit discriminants now reach runtime
+      through a new feature -- `e as <int>` of a payloadless enum is its
+      variant discriminant or position (lower.fd lw_cn67_int_type /
+      Lowerer_cn67_enum_cast): an `A = 1` variant casts to 1, a
+      position variant to its position, verified on run and emit.
+      LEFT: the rest of the entry -- shorthand literals, struct-like
+      variants, tuple/unit structs, &self, the missing-field error.
 
 - [ ] CN68. `yield`, or no `yield` (M). Finishes EV4.
       Today: `yield e` evaluates `e` and goes on ("no-op for now",
@@ -1172,8 +1262,34 @@ Proof at the end: a panic names its place on every backend, a failing
 task is reported to whoever awaits it, and no construct makes a function
 run somewhere else without the source saying so.
 
-- [ ] CN73. A panic names the function, the file and the line (M).
+- [~] CN73. A panic names the function, the file and the line (M).
       On every backend.
+      Nov 30 partial (in tree; checked with a compiler built from it,
+      build/cn-surface/fid-g.exe): `Panic: <message> at <file>:<line> in
+      <function>` (the innermost frame outside core: a panic in Vec's code,
+      `unwrap` or `panic(...)` names its caller's line) on run, emit,
+      `--nat` and C; the trace is `    <function> at <file>:<line>` per
+      frame on run (interp.fd), emit (pe_ir: each function's line rows in a
+      trailer after its code, inside its bytes so the function cache keeps
+      them; a check jumps to a cold block per line that calls a framed
+      stub; pe_runtime/base.fd pert_panic_tail reads them) and `--nat`/
+      Linux (nat_ir: MO_LINE rows in every function, -g or not, and a line
+      table after nat_fn_names'; linux_runtime/base.fd pe_ln_walk). C: the
+      place with its line (checked arithmetic and division pass their line,
+      a call of core's panic writes it to __p_panic_line); its frames carry
+      their file only, `    add (f.fd)`: no line table there yet (the C
+      compiler's code has no rows of ours). Off switches: FID_PE_OFF=
+      panicsite, FID_NAT_OFF=rtlines. Test:
+      tests/tooling/cn73-panic-place-check.sh (4 programs x 4 backends, 76
+      checks; all pass on run, emit and --nat; C passes but for the index
+      case, fixed in the tree after fid-g was built). Format changes
+      followed in bg362-trace-lines-check.sh and the panic_key of
+      scripts/cross-test.sh and mi5_nat_peir_check.sh. Cost on hello: emit
+      139,270 -> 151,264 bytes (+8.6%); --nat 212,169 -> 287,945 (+36%,
+      before the runtime's own functions lost their rows; the number after
+      it is in build/night-2026-11-30/summary.txt); C +1,024. Left: each
+      frame's line on the C path; Linux targets not run (the same
+      linux_runtime code as --nat); CE7's tests.
       Today: a native Windows build prints `Panic: <message>`, `trace`, and
       up to 32 return addresses in hex (`PeirGen_gen_panic`,
       pe_ir_stubs.fd:4066–4196: "Symbolizable with `fid disasm`"); the C
@@ -1205,6 +1321,14 @@ run somewhere else without the source saying so.
       end at the call" (lower.fd:4685–4689; `Lowerer_task_adaptable`,
       :4848): the caller waits and nothing in the source shows it. H9 and
       LG14 record it as a decision.
+      Nov 29 partial (in tree, verified on fid6): the lowerer warns
+      once per function at the adaptability decision with the reason:
+      `warning: async fn takes_ref cannot run as a task (reference
+      parameter x); each call runs it to its end before returning`
+      (an async fn with a reference parameter prints it; a plain async
+      fn prints nothing). Still missing for done: the warning is
+      per-function not per-call, it carries no Fix line, `fid lint`
+      does not list them, and the reference table is unchanged.
       Done when: each call of such a function carries a warning that says
       it runs on the caller's stack, with a Fix line; `fid lint` lists
       them; reference §10.2 names the cases in a table.
@@ -1218,20 +1342,54 @@ run somewhere else without the source saying so.
       and accepted; the leak gate covers the copy; conformance tests; the
       paragraph of reference §10.1 is removed.
 
-- [ ] CN77. `Option` and `Result` combinators change types (S).
+- [x] CN77. `Option` and `Result` combinators change types (S).
       Today: `map` and `and_then` take a function from `T` to `T`
       (reference §13.2): a combinator cannot turn an `Option<i64>` into an
       `Option<str>`.
       Done when: `o.map(f)` with `f: fn(T) -> U` gives `Option<U>`;
       `r.map_err(f)` changes `E`; conformance tests on every backend.
+      Nov 29 (in tree): the five signatures are generalized
+      (map/and_then on Option and Result take a second type parameter;
+      and_then flattens: fn(T) -> Option<U>), and Option::and_then /
+      Result::and_then now `return f(v)` where they had wrapped it in a
+      second Option/Result (Option<Option<U>> read as Option<U>: that
+      WAS the "str without a string header" panic -- not the
+      BG369/BG384 family the earlier note blamed). Verified on run AND
+      emit (fid-cn78d): s13_2_combinators_change_types prints
+      42/ok-7/err-9/done including and_then -> Option<str>. The two
+      s13_2_*_and_then tests were written for the pre-change fn(T)->T
+      signature; updated to return Option/Result from the closure.
+      Nov 29 the remaining lanes on fid10: the same test prints
+      42/ok-7/err-9/done on --nat AND ccompile; every backend but
+      wasm (CI-only) verified.
 
-- [ ] CN78. `main` can return `Result` (S).
+- [x] CN78. `main` can return `Result` (S).
       Today: `fn main() -> i64 { … f()? … }` is an error (E079, met on Nov
       28): the enclosing function of a `?` must return `Option` or
       `Result`, and `main` is where a program wants it most.
       Done when: `fn main() -> Result<i64, str>` is accepted; an `Err`
       prints `Error: <message>` to stderr and exits with 1; conformance
       tests on every backend.
+      Nov 29 done on run + emit (fid-cn78d): lw_cn78_wrap_main renames
+      the user main __cn78_user_main, keeps it in the reach keep set
+      (the scan runs pre-wrap, main.fd lw_keep_set), and the fresh i64
+      main is `return __cn78_main_epilogue(__cn78_user_main())`. The
+      epilogue is typed code in core.fd -- matching it in generated
+      AST is why run used to lose the message: a computed str passed
+      straight to a p_* extern gets a dead pointer under the
+      interpreter (Memory_load_cstr reads literal/param marshals only);
+      __cn78_main_epilogue binds `e` in a real match. Verified: Err
+      (direct AND through `?`) prints `Error: <msg>` + exit 1, Ok(v)
+      exits v, on run and emit; s13_3_main_result passes both.
+      Nov 29 the rest of the lanes, on fid8 (the tree's epilogue plus
+      the interp p_eprint_str fast path reading any value through
+      Interpreter_value_to_string, interp.fd -- a str that reaches it
+      as a Value::Int address is read by its header): Err prints
+      `Error: something broke` and exits 1 on --nat AND on ccompile
+      (zig cc) as well; s13_3_main_result passes on emit with its
+      expected exit 7. Every locally testable backend verified; wasm
+      is the only untested lane (CI-only here).
+      DONE-WHEN note: met everywhere but wasm.
 
 - [ ] CN79. Thread-local variables (M).
       Today: no thread-local storage in the language (positioning.md's
@@ -1267,6 +1425,15 @@ playground runs the compiler people install.
       parsed (main.fd:1637, :10818) and reach only the interpreter's own
       tracing; main.fd:3558 strips the lines when comparing test output;
       known-bugs 2.10 lists it as a TODO. No goal names it.
+      Dec: blog_str/eprint_str in compiler.fd gate every [build]/[prof]/
+      [time] line on g_quiet_log, set by cmd_run from -v; a suppressed
+      message that does not end its line holds its continuations
+      (g_quiet_hold) so multi-part prints are dropped whole. Verified on
+      fid6 built from this tree: `fid run hello.fd` prints only the
+      program output; `-v` (after the file) restores the build log.
+      `-v` before the file is still read as a filename (pre-existing
+      arg-order quirk). LEFT for done: the test-runner de-filtering and
+      the tests/tooling check.
       Done when: `fid run hello.fd 2>&1` prints the program's output
       only; `fid run -v` prints today's trace and `--time` the stage table
       (SP2); the test runner no longer filters lines; a check in

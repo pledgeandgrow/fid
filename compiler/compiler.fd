@@ -455,6 +455,40 @@ fn cached_lex(token_cache: &mut Vec<PathTokens>, content_cache: &mut Vec<PathCon
     return toks;
 }
 
+// CN81: `fid run` is quiet unless -v; the build pipeline's
+// [build]/[prof]/[time] lines go through blog_str, which honors
+// g_quiet_log. emit/ccompile leave it false. A suppressed message that
+// does not end its line suppresses its continuation prints too:
+// g_quiet_hold holds until a print carrying the newline.
+var g_quiet_log: bool = false;
+var g_quiet_hold: bool = false;
+
+pub fn log_set_quiet(q: bool) {
+    g_quiet_log = q;
+    g_quiet_hold = false;
+}
+
+pub fn blog_str(s: i64) {
+    if !g_quiet_log {
+        p_eprint_str(s);
+        return;
+    }
+    g_quiet_hold = !str_ends_with(s, "\n");
+}
+
+/// eprint_str is p_eprint_str through the quiet-run hold: every
+/// diagnostic goes through it, and only the continuation of a
+/// suppressed build-log message is ever dropped.
+pub fn eprint_str(s: i64) {
+    if g_quiet_log && g_quiet_hold {
+        if str_ends_with(s, "\n") {
+            g_quiet_hold = false;
+        }
+        return;
+    }
+    p_eprint_str(s);
+}
+
 // 2g.18: lexer errors of the module cached_lex just tokenized (the import
 // loop returns them before the parse turns them into a vaguer error)
 var g_import_lex_errors: Vec<str> = Vec::new();
@@ -761,7 +795,7 @@ fn pp_verify(path: str, k: i64, res: ParseResultProgram, tf0: i64, pc0: i64, in0
     }
     if str_len(why) > 0 {
         g_pp_differ = g_pp_differ + 1;
-        p_eprint_str("[pp] verify: " + path + ": the parse ahead differs:" + why + "\n");
+        eprint_str("[pp] verify: " + path + ": the parse ahead differs:" + why + "\n");
     }
 }
 
@@ -3467,7 +3501,7 @@ pub fn build_program_no_std(source: str, source_path: OptStr) -> ResultProgram {
 /// No-std build that honors the borrow-checker mode ("off", "warn", "on")
 /// exactly like build_program_with_path_borrowck does for the stdlib path.
 pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_mode: str) -> ResultProgram {
-    p_eprint_str("[build] No-stdlib mode: skipping stdlib/core.fd\n");
+    blog_str("[build] No-stdlib mode: skipping stdlib/core.fd\n");
     // CB1: counts as a build (its parses fill the parser's import set); its
     // own import loop does not use the import cache
     imp_build_start();
@@ -3525,7 +3559,7 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
             }
 
             if has_source_path && user.imports.len() > 0 {
-                p_eprint_str("[build] No-std: resolving imports...\n");
+                blog_str("[build] No-std: resolving imports...\n");
                 var project_root: str = find_project_root(base_dir);
                 var imports_to_process: Vec<str> = Vec::new();
                 var ui: i64 = user.imports.len() - 1;
@@ -3577,9 +3611,9 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                     }
 
                     if found {
-                        p_eprint_str("[build] No-std: loading import: ");
-                        p_eprint_str(found_path);
-                        p_eprint_str("\n");
+                        blog_str("[build] No-std: loading import: ");
+                        eprint_str(found_path);
+                        eprint_str("\n");
                         var module_source: str = "";
                         var module_source__ok: bool = false;
                         match read_file(found_path) {
@@ -3591,9 +3625,9 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                             }
                         }
                         if !module_source__ok {
-                            p_eprint_str("[build] Warning: could not read: ");
-                            p_eprint_str(found_path);
-                            p_eprint_str("\n");
+                            blog_str("[build] Warning: could not read: ");
+                            eprint_str(found_path);
+                            eprint_str("\n");
                             continue;
                         }
                         var empty_struct_names: Vec<str> = Vec::new();
@@ -3671,7 +3705,7 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
             program = mono_desugar_variadics(program);
 
             // Typecheck — register imported modules first, then user
-            p_eprint_str("[build] No-std: typechecking (no stdlib)...\n");
+            blog_str("[build] No-std: typechecking (no stdlib)...\n");
             var tc: TypeChecker = TypeChecker::new();
             // Register imported modules first so their functions are visible
             var mi2: i64 = 0;
@@ -3741,9 +3775,9 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
             //   "warn" : report errors as warnings, don't fail
             //   "on"   : report errors and fail compilation
             if borrowck_mode != "off" {
-                p_eprint_str("[build] No-std: borrow checking (mode=");
-                p_eprint_str(borrowck_mode);
-                p_eprint_str(")...\n");
+                blog_str("[build] No-std: borrow checking (mode=");
+                eprint_str(borrowck_mode);
+                eprint_str(")...\n");
                 var bc_mode: BorrowckMode = BorrowckMode::On;
                 if borrowck_mode == "warn" {
                     bc_mode = BorrowckMode::Warn;
@@ -3754,9 +3788,9 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                 // printed, the code below reads bc.errors only)
                 var wi: i64 = 0;
                 while wi < bc.warnings.len() {
-                    p_eprint_str("warning: ");
-                    p_eprint_str(bc.warnings.get(wi));
-                    p_eprint_str("
+                    eprint_str("warning: ");
+                    eprint_str(bc.warnings.get(wi));
+                    eprint_str("
 ");
                     wi = wi + 1;
                 }
@@ -3772,9 +3806,9 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                     if borrowck_mode == "warn" {
                         var ei: i64 = 0;
                         while ei < bc.errors.len() {
-                            p_eprint_str("warning: ");
-                            p_eprint_str(bc.errors.get(ei));
-                            p_eprint_str("\n");
+                            eprint_str("warning: ");
+                            eprint_str(bc.errors.get(ei));
+                            eprint_str("\n");
                             ei = ei + 1;
                         }
                     } else {
@@ -3782,10 +3816,10 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                     }
                 }
             } else {
-                p_eprint_str("[build] No-std: borrow checking skipped (mode=off).\n");
+                blog_str("[build] No-std: borrow checking skipped (mode=off).\n");
             }
             // Monomorphize
-            p_eprint_str("[build] No-std: monomorphizing...\n");
+            blog_str("[build] No-std: monomorphizing...\n");
             var mono_result: Program = monomorphize(program);
             return ResultProgram::Ok(mono_result);
         }
@@ -3993,13 +4027,13 @@ pub fn time_report() {
     }
     var i: i64 = 0;
     while i < g_time_names.len() {
-        p_eprint_str("[time] " + g_time_names.get(i) + ": " + int_to_str(g_time_ms.get(i)) + " ms\n");
+        blog_str("[time] " + g_time_names.get(i) + ": " + int_to_str(g_time_ms.get(i)) + " ms\n");
         i = i + 1;
     }
     // SP11: the per-function arenas (inc.fd fn_arena_*), when any was used
     var far: str = fn_arena_report();
     if str_len(far) > 0 {
-        p_eprint_str("[time] " + far + "\n");
+        blog_str("[time] " + far + "\n");
     }
 }
 
@@ -5059,7 +5093,7 @@ pub fn cb2_skip_set(skip0: i64, user_text: str, source_path: OptStr, user_toks: 
                             all = true;
                         }
                         if g_cb2_debug {
-                            p_eprint_str("cb2: changed " + m.path + " " + it.key + "\n");
+                            eprint_str("cb2: changed " + m.path + " " + it.key + "\n");
                         }
                     }
                     k = k + 1;
@@ -5073,7 +5107,7 @@ pub fn cb2_skip_set(skip0: i64, user_text: str, source_path: OptStr, user_toks: 
                             all = true;
                         }
                         if g_cb2_debug {
-                            p_eprint_str("cb2: removed " + m.path + " " + bit.key + "\n");
+                            eprint_str("cb2: removed " + m.path + " " + bit.key + "\n");
                         }
                     }
                     bi = bi + 1;
@@ -5229,7 +5263,7 @@ pub fn cb2_skip_set(skip0: i64, user_text: str, source_path: OptStr, user_toks: 
                 } else {
                     checked = checked + 1;
                     if g_cb2_debug {
-                        p_eprint_str("cb2: check " + sm.path + " " + sit.key + "\n");
+                        eprint_str("cb2: check " + sm.path + " " + sit.key + "\n");
                     }
                 }
             }
@@ -5356,7 +5390,7 @@ fn astcache_load() -> OptProgram {
             }
         }
         if !rt_raw__ok {
-            p_eprint_str("[build] PE runtime source not found: " + rt_path + "\n");
+            blog_str("[build] PE runtime source not found: " + rt_path + "\n");
             return OptProgram::None;
         }
         // CO9: a native crash report names the version `fid version` prints
@@ -5452,7 +5486,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
     var stdlib_opt: OptProgram = astcache_load();
     match stdlib_opt {
         OptProgram::None => {
-            p_eprint_str("[build] FAILED: stdlib/core.fd not found or parse error\n");
+            blog_str("[build] FAILED: stdlib/core.fd not found or parse error\n");
             return ResultProgram::Err(c_vec1("Stdlib not found: stdlib/core.fd (CWD must be project root)"));
         }
         OptProgram::Some(stdlib_parsed) => {
@@ -5467,7 +5501,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
             // checked again until core, a runtime file or the compiler changes
             var lib_hash: i64 = g_astcache_lib_hash;
             t_t = time_mark("stdlib", t_t);
-            p_eprint_str("[build] Stdlib parsed ok (cached). Extracting names...\n");
+            blog_str("[build] Stdlib parsed ok (cached). Extracting names...\n");
             // Extract stdlib struct/enum names for parser
             var struct_names: Vec<str> = Vec::new();
             var enum_names: Vec<str> = Vec::new();
@@ -5533,19 +5567,19 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
 
             t_t = time_mark("runtime", t_t);
             // Parse user code with stdlib names pre-populated
-            p_eprint_str("[build] Lexing user code...\n");
+            blog_str("[build] Lexing user code...\n");
             var t3: i64 = p_clock_now_ms();
             var lex: Lexer = Lexer::new(source);
             var tokens: Vec<Token> = lex.tokenize();
             var t4: i64 = p_clock_now_ms();
-            p_eprint_str("[prof] user lex: ");
-            p_eprint_str(int_to_str(t4 - t3));
-            p_eprint_str("ms\n");
-            p_eprint_str("[build] User code lexed. Checking errors...\n");
+            blog_str("[prof] user lex: ");
+            eprint_str(int_to_str(t4 - t3));
+            eprint_str("ms\n");
+            blog_str("[build] User code lexed. Checking errors...\n");
 
             // Check for lexer errors
             if lex.errors.len() > 0 {
-                p_eprint_str("[build] FAILED: lexer errors\n");
+                blog_str("[build] FAILED: lexer errors\n");
                 var file: str = "<stdin>";
                 match source_path {
                     OptStr::Some(p) => {
@@ -5556,17 +5590,17 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                 }
                 return ResultProgram::Err(enrich_errors(lex.errors, source, file));
             }
-            p_eprint_str("[build] Parsing user code...\n");
+            blog_str("[build] Parsing user code...\n");
             var t5: i64 = p_clock_now_ms();
             var p: Parser = Parser_with_names(tokens, struct_names, enum_names);
-            p_eprint_str("[build] Parser created. Calling parse()...\n");
+            blog_str("[build] Parser created. Calling parse()...\n");
             var user_result: ParseResultProgram = p.parse();
             var t6: i64 = p_clock_now_ms();
             t_t = time_mark("user lex+parse", t_t);
-            p_eprint_str("[prof] user parse: ");
-            p_eprint_str(int_to_str(t6 - t5));
-            p_eprint_str("ms\n");
-            p_eprint_str("[build] Parse done.\n");
+            blog_str("[prof] user parse: ");
+            eprint_str(int_to_str(t6 - t5));
+            eprint_str("ms\n");
+            blog_str("[build] Parse done.\n");
             match user_result {
                 ParseResultProgram::Err(e) => {
                     var file2: str = "<stdin>";
@@ -5583,6 +5617,15 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // CB1: the user file's `use` names are in the parser's
                     // import set before any module is parsed
                     imp_note_imports(user);
+                    // CN73: the input file's functions by its path (a
+                    // panic names the file of each frame)
+                    match source_path {
+                        OptStr::Some(user_path) => {
+                            ir_note_program_files(&user, user_path);
+                        }
+                        OptStr::None => {
+                        }
+                    }
                     // Collect all known struct/enum names
                     i = 0;
                     while i < user.structs.len() {
@@ -5652,14 +5695,14 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         return ResultProgram::Err(c_vec1(user_ed_err));
                     }
                     if has_source_path {
-                        p_eprint_str("[build] Resolving imports...\n");
+                        blog_str("[build] Resolving imports...\n");
                         // Collect imports to process (LIFO -- reversed so earlier
                         // imports are processed first via pop())
                         var imports_to_process: Vec<str> = Vec::new();
                         var ui: i64 = user.imports.len() - 1;
-                        p_eprint_str("[build] user.imports.len() = ");
-                        p_eprint_str(int_to_str(user.imports.len()));
-                        p_eprint_str("\n");
+                        blog_str("[build] user.imports.len() = ");
+                        eprint_str(int_to_str(user.imports.len()));
+                        eprint_str("\n");
                         while ui >= 0 {
                             imports_to_process.push(user.imports.get(ui).path);
                             ui = ui - 1;
@@ -5701,9 +5744,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         while imports_to_process.len() > 0 {
                             var import_path: str = imports_to_process.get(imports_to_process.len() - 1);
                             imports_to_process.pop();
-                            p_eprint_str("[build] Processing import: ");
-                            p_eprint_str(import_path);
-                            p_eprint_str("\n");
+                            blog_str("[build] Processing import: ");
+                            eprint_str(import_path);
+                            eprint_str("\n");
 
                             // Skip "core" -- auto-included
                             if import_path == "core" {
@@ -5791,9 +5834,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                                 var pre_result_opt: OptProgram = OptProgram::None;
                                 var pre_toks: Vec<Token> = Vec::new();
                                 if is_header {
-                                    p_eprint_str("[build] C header import: ");
-                                    p_eprint_str(found_path);
-                                    p_eprint_str("\n");
+                                    blog_str("[build] C header import: ");
+                                    eprint_str(found_path);
+                                    eprint_str("\n");
                                     var hsrc: str = cparse_header_file_for(found_path, "", "", sys_include, source);
                                     var hlex: Lexer = Lexer::new(hsrc);
                                     var htoks: Vec<Token> = hlex.tokenize();
@@ -5889,9 +5932,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                                             // Cycle detection: if this module is already deferred,
                                             // it means we're in a cyclic import chain.
                                             if cc_c_str_vec_contains(currently_deferred, import_path) {
-                                                p_eprint_str("[build] WARNING: cyclic import detected involving '");
-                                                p_eprint_str(import_path);
-                                                p_eprint_str("' -- skipping\n");
+                                                blog_str("[build] WARNING: cyclic import detected involving '");
+                                                eprint_str(import_path);
+                                                eprint_str("' -- skipping\n");
                                                 continue;
                                             }
                                             // Defer: push this module back, then push deps
@@ -6046,7 +6089,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         // CB1: how many modules came from the import cache
                         var imp_sum: str = impcache_summary();
                         if str_len(imp_sum) > 0 {
-                            p_eprint_str("[build] " + imp_sum + "\n");
+                            blog_str("[build] " + imp_sum + "\n");
                         }
                     }
 
@@ -6138,7 +6181,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                             fzi = fzi + 1;
                         }
                         imported_modules = fz_mods;
-                        p_eprint_str("[build] fuzz coverage: " + int_to_str(fuzz_cov_sites()) + " blocks\n");
+                        blog_str("[build] fuzz coverage: " + int_to_str(fuzz_cov_sites()) + " blocks\n");
                     }
 
                     // Merge: start with stdlib, then imported modules, then user
@@ -6260,7 +6303,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     }
 
                     t_t = time_mark("merge+desugar", t_t);
-                    p_eprint_str("[build] Type checking...\n");
+                    blog_str("[build] Type checking...\n");
                     var t_tc: i64 = p_clock_now_ms();
                     // Type check -- register each module with its own name
                     var tc: TypeChecker = TypeChecker::new();
@@ -6334,7 +6377,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     t_t = time_mark("typecheck", t_t);
 
                     if tc.errors.len() > 0 {
-                        p_eprint_str("[build] FAILED: type errors\n");
+                        blog_str("[build] FAILED: type errors\n");
                         var file3: str = "<stdin>";
                         match source_path {
                             OptStr::Some(p3) => {
@@ -6348,7 +6391,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // References are second-class: none may outlive what it points to.
                     var escape_errors: Vec<str> = escape_check_skipped(program, core_skip);
                     if escape_errors.len() > 0 {
-                        p_eprint_str("[build] FAILED: reference errors\n");
+                        blog_str("[build] FAILED: reference errors\n");
                         var file5: str = "<stdin>";
                         match source_path {
                             OptStr::Some(p5) => {
@@ -6361,7 +6404,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     }
                     var secret_errors: Vec<str> = secrecy_check_skipped(program, core_skip);
                     if secret_errors.len() > 0 {
-                        p_eprint_str("[build] FAILED: @secret/@sensitive errors\n");
+                        blog_str("[build] FAILED: @secret/@sensitive errors\n");
                         var file8: str = "<stdin>";
                         match source_path {
                             OptStr::Some(p8) => {
@@ -6378,14 +6421,14 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     // that section), from what the checker inferred
                     var cap_errors: Vec<str> = cd1_check(program, &tc, imported_modules, imported_module_names);
                     if cap_errors.len() > 0 {
-                        p_eprint_str("[build] FAILED: pact capabilities not granted\n");
+                        blog_str("[build] FAILED: pact capabilities not granted\n");
                         return ResultProgram::Err(cap_errors);
                     }
-                    p_eprint_str("[build] Type check ok.\n");
+                    blog_str("[build] Type check ok.\n");
                     var t_bc: i64 = p_clock_now_ms();
-                    p_eprint_str("[prof] typecheck: ");
-                    p_eprint_str(int_to_str(t_bc - t_tc));
-                    p_eprint_str("ms\n");
+                    blog_str("[prof] typecheck: ");
+                    eprint_str(int_to_str(t_bc - t_tc));
+                    eprint_str("ms\n");
 
                     // Run lints (warnings only; CB2: not for a serve check
                     // request, whose answer holds errors only)
@@ -6406,8 +6449,8 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         // CA10: a blocking call in async code, likewise
                         // EV1: an ignored Result or @must_use value, likewise
                         if str_contains(dw, "' is deprecated") || str_contains(dw, "which blocks the worker thread") || str_contains(dw, "' is ignored\n") || str_contains(dw, "(marked @must_use) is ignored") {
-                            p_eprint_str(dw);
-                            p_eprint_str("\n");
+                            eprint_str(dw);
+                            eprint_str("\n");
                         }
                         dwi = dwi + 1;
                     }
@@ -6420,9 +6463,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     //   "warn" : report errors as warnings, don't fail
                     //   "on"  : report errors and fail compilation (default)
                     if borrowck_mode != "off" {
-                        p_eprint_str("[build] Borrow checking (mode=");
-                        p_eprint_str(borrowck_mode);
-                        p_eprint_str(")...\n");
+                        blog_str("[build] Borrow checking (mode=");
+                        eprint_str(borrowck_mode);
+                        eprint_str(")...\n");
                         var bc_mode: BorrowckMode = BorrowckMode::On;
                         if borrowck_mode == "warn" {
                             bc_mode = BorrowckMode::Warn;
@@ -6434,9 +6477,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         // printed, the code below reads bc.errors only)
                         var wi: i64 = 0;
                         while wi < bc.warnings.len() {
-                            p_eprint_str("warning: ");
-                            p_eprint_str(bc.warnings.get(wi));
-                            p_eprint_str("
+                            eprint_str("warning: ");
+                            eprint_str(bc.warnings.get(wi));
+                            eprint_str("
 ");
                             wi = wi + 1;
                         }
@@ -6454,9 +6497,9 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                                 // Report as warnings, don't fail
                                 var ei: i64 = 0;
                                 while ei < bc.errors.len() {
-                                    p_eprint_str("warning: ");
-                                    p_eprint_str(bc.errors.get(ei));
-                                    p_eprint_str("\n");
+                                    eprint_str("warning: ");
+                                    eprint_str(bc.errors.get(ei));
+                                    eprint_str("\n");
                                     ei = ei + 1;
                                 }
                             } else {
@@ -6464,7 +6507,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                             }
                         }
                     } else {
-                        p_eprint_str("[build] Borrow checking skipped (mode=off).\n");
+                        blog_str("[build] Borrow checking skipped (mode=off).\n");
                     }
                     t_t = time_mark("borrowck", t_t);
 
@@ -6475,11 +6518,11 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         var cow_reports: Vec<str> = cow_check_program(program);
                         var cri: i64 = 0;
                         while cri < cow_reports.len() {
-                            p_eprint_str("cow: " + cow_reports.get(cri) + "
+                            eprint_str("cow: " + cow_reports.get(cri) + "
 ");
                             cri = cri + 1;
                         }
-                        p_eprint_str("cow: " + int_to_str(cow_reports.len()) + " place(s)
+                        eprint_str("cow: " + int_to_str(cow_reports.len()) + " place(s)
 ");
                     }
 
@@ -6495,7 +6538,7 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         cb2_commit();
                         // SP8: a build request goes on to the program
                         if !g_cb2_build {
-                            p_eprint_str("[build] Done (check only).\n");
+                            blog_str("[build] Done (check only).\n");
                             return ResultProgram::Ok(program);
                         }
                     }
@@ -6517,11 +6560,11 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                     }
                     t_t = time_mark("comptime", t_t);
 
-                    p_eprint_str("[build] Monomorphizing...\n");
+                    blog_str("[build] Monomorphizing...\n");
                     var t_mono: i64 = p_clock_now_ms();
-                    p_eprint_str("[prof] borrowck: ");
-                    p_eprint_str(int_to_str(t_mono - t_bc));
-                    p_eprint_str("ms\n");
+                    blog_str("[prof] borrowck: ");
+                    eprint_str(int_to_str(t_mono - t_bc));
+                    eprint_str("ms\n");
                     // Monomorphize generics
                     var mono_result: Program = monomorphize(program);
                     var t_mono_end: i64 = p_clock_now_ms();
@@ -6545,13 +6588,13 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         }
                         return ResultProgram::Err(enrich_errors(cts2_errors, source, file_cts2));
                     }
-                    p_eprint_str("[prof] mono: ");
-                    p_eprint_str(int_to_str(t_mono_end - t_mono));
-                    p_eprint_str("ms\n");
-                    p_eprint_str("[build] Done. Program built successfully.\n");
-                    p_eprint_str("[prof] total build: ");
-                    p_eprint_str(int_to_str(t_mono_end - t0));
-                    p_eprint_str("ms\n");
+                    blog_str("[prof] mono: ");
+                    eprint_str(int_to_str(t_mono_end - t_mono));
+                    eprint_str("ms\n");
+                    blog_str("[build] Done. Program built successfully.\n");
+                    blog_str("[prof] total build: ");
+                    eprint_str(int_to_str(t_mono_end - t0));
+                    eprint_str("ms\n");
                     return ResultProgram::Ok(mono_result);
                 }
             }
@@ -6584,7 +6627,7 @@ pub fn ccompile_source_with_path(source: str, source_path: str, borrowck_mode: s
     var src_hash: i64 = ir_cache_key(source, source_path, borrowck_mode);
     match global_cache_get(source_path, src_hash) {
         OptIrModule::Some(cached_module) => {
-            p_eprint_str("[ccompile] Cache HIT -- skipping parse/typecheck/lower/optimize\n");
+            eprint_str("[ccompile] Cache HIT -- skipping parse/typecheck/lower/optimize\n");
             var t_codegen: i64 = p_clock_now_ms();
             var cg: CCodeGen = CCodeGen_new();
             var c_code: str = CCodeGen_generate(&mut cg, cached_module);
@@ -6595,16 +6638,16 @@ pub fn ccompile_source_with_path(source: str, source_path: str, borrowck_mode: s
                 return ResultStr::Err(ct_errs_hit);
             }
             var t_cg_end: i64 = time_mark("C generation", t_codegen);
-            p_eprint_str("[prof] codegen (cached): ");
-            p_eprint_str(int_to_str(t_cg_end - t_codegen));
-            p_eprint_str("ms\n");
+            blog_str("[prof] codegen (cached): ");
+            eprint_str(int_to_str(t_cg_end - t_codegen));
+            eprint_str("ms\n");
             return ResultStr::Ok(c_code);
         }
         OptIrModule::None => {
         }
     }
 
-    p_eprint_str("[ccompile] Building program...\n");
+    eprint_str("[ccompile] Building program...\n");
     // Built and lowered in a function of its own: the program's tree and
     // the checkers' tables are freed before C generation (release item 10)
     var t_lower: i64 = p_clock_now_ms();
@@ -6613,20 +6656,20 @@ pub fn ccompile_source_with_path(source: str, source_path: str, borrowck_mode: s
     g_c_reach = false;
     match lowered {
         ResultIrModule::Err(errs) => {
-            p_eprint_str("[ccompile] Building program FAILED\n");
+            eprint_str("[ccompile] Building program FAILED\n");
             return ResultStr::Err(errs);
         }
         ResultIrModule::Ok(lmod) => {
             var t_codegen: i64 = p_clock_now_ms();
-            p_eprint_str("[prof] lower: ");
-            p_eprint_str(int_to_str(t_codegen - t_lower));
-            p_eprint_str("ms\n");
+            blog_str("[prof] lower: ");
+            eprint_str(int_to_str(t_codegen - t_lower));
+            eprint_str("ms\n");
             // Note: The Rust compiler's ccompile_source_traced does NOT run
             // IrModule_optimize (DCE/const-fold) before C codegen. We match
             // that behavior to produce identical C output.
             // Store in incremental cache for future invocations
             global_cache_store(source_path, src_hash, lmod);
-            p_eprint_str("[ccompile] Generating C code...\n");
+            eprint_str("[ccompile] Generating C code...\n");
             var cg: CCodeGen = CCodeGen_new();
             var c_code: str = CCodeGen_generate(&mut cg, lmod);
             // LF18: as above
@@ -6635,10 +6678,10 @@ pub fn ccompile_source_with_path(source: str, source_path: str, borrowck_mode: s
                 return ResultStr::Err(ct_errs);
             }
             var t_cg_end: i64 = time_mark("C generation", t_codegen);
-            p_eprint_str("[prof] codegen: ");
-            p_eprint_str(int_to_str(t_cg_end - t_codegen));
-            p_eprint_str("ms\n");
-            p_eprint_str("[ccompile] C codegen done.\n");
+            blog_str("[prof] codegen: ");
+            eprint_str(int_to_str(t_cg_end - t_codegen));
+            eprint_str("ms\n");
+            eprint_str("[ccompile] C codegen done.\n");
             return ResultStr::Ok(c_code);
         }
     }
@@ -9395,7 +9438,7 @@ pub fn interpret_source(source: str) -> i64 {
                 msg = msg + errs.get(i) + "\n";
                 i = i + 1;
             }
-            p_eprint_str(msg);
+            eprint_str(msg);
             return 1;
         }
         ResultIrModule::Ok(ir_mod) => {
@@ -9420,7 +9463,7 @@ pub fn interpret_source_with_options(source: str, max_recursion: i64, max_steps:
                 msg = msg + errs.get(i) + "\n";
                 i = i + 1;
             }
-            p_eprint_str(msg);
+            eprint_str(msg);
             return 1;
         }
         ResultIrModule::Ok(ir_mod2) => {
@@ -9508,7 +9551,7 @@ pub fn interpret_source_with_path(source: str, source_path: str, max_recursion: 
                 msg = msg + errs.get(i) + "\n";
                 i = i + 1;
             }
-            p_eprint_str(msg);
+            eprint_str(msg);
             return 1;
         }
         ResultIrModule::Ok(ir_mod2) => {
@@ -11460,7 +11503,7 @@ fn cc_parse_funcs(src: str) -> Vec<Func> {
             return prog.funcs;
         }
         ParseResultProgram::Err(e) => {
-            p_eprint_str("[build] @derive(Deserialize): generated code does not parse: " + e + "\n");
+            blog_str("[build] @derive(Deserialize): generated code does not parse: " + e + "\n");
         }
     }
     var none: Vec<Func> = Vec::new();
@@ -14713,7 +14756,7 @@ fn c_place_instances_at_callers(full: str, full_len: i64, snames: Vec<str>, cnam
             }
             i = i + 1;
         }
-        p_eprint_str("[inc] instances: " + int_to_str(moved) + " of " + int_to_str(n_inst) + " placed in their caller's unit\n");
+        eprint_str("[inc] instances: " + int_to_str(moved) + " of " + int_to_str(n_inst) + " placed in their caller's unit\n");
     }
 }
 
@@ -14962,7 +15005,7 @@ fn c_copy_instances_to_callers(full: str, full_len: i64, tail_at: i64, snames: V
             n_taken = n_taken + taken.get(tk);
             tk = tk + 1;
         }
-        p_eprint_str("[inc] instance copies: " + int_to_str(copy_fn.len()) + " static copies of " + int_to_str(n_copied) + " of " + int_to_str(n_inst) + " instances (" + int_to_str(n_taken) + " address-taken, never copied)\n");
+        eprint_str("[inc] instance copies: " + int_to_str(copy_fn.len()) + " static copies of " + int_to_str(n_copied) + " of " + int_to_str(n_inst) + " instances (" + int_to_str(n_taken) + " address-taken, never copied)\n");
     }
 }
 
@@ -15666,7 +15709,7 @@ pub fn split_c_units(full: str) -> Vec<CUnit> {
             // (B1: an IR unit's line is ccompile_inc_prepare's, over the
             // whole program's layouts)
             if str_len(env_or_empty("FIDES_INC_DEBUG")) > 0 && str_len(g_split_only) == 0 {
-                p_eprint_str("[inc] layouts " + unit_names.get(idx) + ": " + int_to_str(n_struct) + " of " + int_to_str(n_struct_all) + " structs, " + int_to_str(n_ext) + " of " + int_to_str(lay_text.len() - n_struct_all) + " externs\n");
+                eprint_str("[inc] layouts " + unit_names.get(idx) + ": " + int_to_str(n_struct) + " of " + int_to_str(n_struct_all) + " structs, " + int_to_str(n_ext) + " of " + int_to_str(lay_text.len() - n_struct_all) + " externs\n");
             }
         } else {
             code.append_str(common);
@@ -15691,7 +15734,7 @@ pub fn split_c_units(full: str) -> Vec<CUnit> {
             // The effect-edge table, inspectable (inc-roadmap C1, as
             // fidesc): unit -> how many of the protos it names.
             if str_len(env_or_empty("FIDES_INC_DEBUG")) > 0 {
-                p_eprint_str("[inc] unit " + unit_names.get(idx) + ": " + int_to_str(n_proto) + " of " + int_to_str(proto_lines.len()) + " protos\n");
+                eprint_str("[inc] unit " + unit_names.get(idx) + ": " + int_to_str(n_proto) + " of " + int_to_str(proto_lines.len()) + " protos\n");
             }
         }
         var d: i64 = 0;
@@ -16135,7 +16178,7 @@ fn incu_place_instances(module: &IrModule, units: &mut Vec<i64>) {
             }
             i = i + 1;
         }
-        p_eprint_str("[inc] ir instances: " + int_to_str(moved) + " of " + int_to_str(inst_ix.len()) + " placed in their caller's unit\n");
+        eprint_str("[inc] ir instances: " + int_to_str(moved) + " of " + int_to_str(inst_ix.len()) + " placed in their caller's unit\n");
     }
 }
 
@@ -16664,7 +16707,7 @@ fn incu_copy_instances(module: &IrModule, unames: Vec<str>, units: &mut Vec<i64>
             n_taken = n_taken + taken.get(tk);
             tk = tk + 1;
         }
-        p_eprint_str("[inc] instance copies: " + int_to_str(copy_fn.len()) + " static copies of " + int_to_str(n_copied) + " of " + int_to_str(n_inst) + " instances (" + int_to_str(n_taken) + " address-taken, never copied)\n");
+        eprint_str("[inc] instance copies: " + int_to_str(copy_fn.len()) + " static copies of " + int_to_str(n_copied) + " of " + int_to_str(n_inst) + " instances (" + int_to_str(n_taken) + " address-taken, never copied)\n");
     }
 }
 
@@ -16801,7 +16844,7 @@ pub fn ccompile_inc_prepare(source: str, source_path: str, borrowck_mode: str, b
     var problems: Vec<str> = ir_units_check(&t);
     if problems.len() > 0 || t.units.len() == 0 {
         if problems.len() > 0 {
-            p_eprint_str("[inc] IR units: " + problems.get(0) + "; cutting the program's C instead\n");
+            eprint_str("[inc] IR units: " + problems.get(0) + "; cutting the program's C instead\n");
         }
         HashMap_drop(t.owner);
         incu_reset();
@@ -17159,7 +17202,7 @@ pub fn ccompile_inc_prepare(source: str, source_path: str, borrowck_mode: str, b
         }
         var key: i64 = incu_hash(body, incu_hash(lay_bytes, hash_source(opts + role)));
         if str_len(env_or_empty("FIDES_INC_DEBUG")) > 0 {
-            p_eprint_str("[inc] ir unit " + un.name + ": " + int_to_str(un.module.functions.len()) + " functions, " + int_to_str(cg.functions.len() - un.module.functions.len()) + " stubs, " + int_to_str(used.len()) + " of " + int_to_str(module.struct_layouts.len()) + " layouts\n");
+            eprint_str("[inc] ir unit " + un.name + ": " + int_to_str(un.module.functions.len()) + " functions, " + int_to_str(cg.functions.len() - un.module.functions.len()) + " stubs, " + int_to_str(used.len()) + " of " + int_to_str(module.struct_layouts.len()) + " layouts\n");
             // B2: the layout table of the unit, as split_c_units prints it
             // on the C text path (the structs of the program it carries,
             // the FFI declarations), tests/tooling/inc-layouts-check.sh
@@ -17171,7 +17214,7 @@ pub fn ccompile_inc_prepare(source: str, source_path: str, borrowck_mode: str, b
                 }
                 lc = lc + 1;
             }
-            p_eprint_str("[inc] layouts " + un.name + ": " + int_to_str(used.len()) + " of " + int_to_str(n_lay_all) + " structs, " + int_to_str(cg.extern_decls.len()) + " of " + int_to_str(module.extern_decls.len()) + " externs\n");
+            eprint_str("[inc] layouts " + un.name + ": " + int_to_str(used.len()) + " of " + int_to_str(n_lay_all) + " structs, " + int_to_str(cg.extern_decls.len()) + " of " + int_to_str(module.extern_decls.len()) + " externs\n");
         }
         g_incu_names.push(un.name);
         g_incu_copies.push(str_join(copy_names, "\n"));

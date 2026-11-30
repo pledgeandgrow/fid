@@ -580,3 +580,77 @@ CSE (compiler/rules.fd) merges two `task_run()` calls (and two
 `task_run()` returned at once, with the old queues as with the new ones.
 The Linux targets were not run: stage 0 cannot build them with today's
 runtime (`undefined symbol: nat_tls_set` from its x86-64 and AArch64 ELF).
+
+## The code generator's lookups, and `--debug` without check removal (Nov 29)
+
+### How it was found
+
+The per-function cost of `fid emit` grew with the size of the program,
+which is the mark of a quadratic (an `fid emit` build of the tree,
+`[prof]` lines):
+
+| Program | Functions | iropt | native code |
+|---|---|---|---|
+| tools/ark.fd | 1,261 | 9.3 s (7 ms each) | 5.2 s (4 ms each) |
+| tools/veil.fd | 8,168 | 155 s (19 ms each) | 157 s (19 ms each) |
+| compiler/main.fd | 10,955 | 372 s (34 ms each) | 614 s (56 ms each) |
+
+`FID_IROPT_STATS=1` shows that the mid-end is linear: from ark to veil the
+instructions grow 15x (84K to 1.25M), and midend, paramrange, iv and
+inline2 grow 14x to 16x each (promote 21x), about 127 us an instruction, a
+constant factor of copying, not an algorithm. The code generator grew 33x.
+`FID_PROF=folded` on the compiler itself (a `fid emit` build profiles
+itself) located it: three lookups that scanned a list per call
+instruction (pe_ir.fd `pe_ir_strs_contains(self.module_fns, ..)` against
+every function of the program, ir.fd `pe_ir_c_override` against every
+`extern` declaration, pe_ir_stubs.fd `PeirGen_resolve_call`'s
+`pe_strs_contains`), and pe_ir.fd's per-function id maps (`pe_idmap_get`:
+a value's frame slot found by a scan of the function's slots, once per
+operand, quadratic in a function's size).
+
+### What changed
+
+- `PeirGen.module_fn_set`: the module's function names as a set, built
+  with `module_fns`; `PeirGen_is_module_fn` and `resolve_call` read it.
+- `pe_ir_c_override`: an index name -> extern, built once per module
+  (its extern count and first and last names; another module builds it
+  again).
+- `pe_idmap_put/get/has`: the frame maps (offsets, alloca_slots,
+  const_vals, reg_vars) are indexed by the value id (entry `id` holds
+  `PeOffEnt(id, value)`, an absent one `PeOffEnt(-1, 0)`); a negative id
+  keeps the scan. The three places that pushed onto `frame.offsets` go
+  through `pe_idmap_put_first`, which keeps the first entry as the scan
+  did.
+- `emit --debug` also skips `peir_unchecked_ops`, the range analysis that
+  proves bounds and overflow checks away (`g_peir_debug_build`, checks.fd;
+  pe_ir and nat_ir): every check stays, which is always correct.
+- pe_runtime's folded-stack table holds 32,768 stacks (it held 4,096, and
+  the compiler's own emit lost 93% of its samples to the overflow row).
+
+### Measured (Windows, a busy machine; compilers built by `fid emit`)
+
+| Build | Before (fid-cn4) | After |
+|---|---|---|
+| veil, default | 375 s (native code 170 s) | 246 s (84 s) |
+| veil, `--debug` | | 88 s |
+| compiler/main.fd, `--debug` | | 167 s (native code 80 s; was 120 s before the id maps) |
+| compiler/main.fd, default (the compiler building itself) | about 15 to 17 min (native code 614 s) | 10 min (native code 266 s) |
+| hello, warm cache (best of 3) | | 329 ms (release fid.exe 323 ms) |
+
+Correctness: conformance on `emit` 1,639 of 1,644 (the five are CF33 to
+CF36 and the stale s9_1_unknown_effect_name_accepted); on `run` 1,643 of
+1,644; a compiler built with `--debug` runs programs, builds native ones,
+and checks compiler/main.fd with no new error.
+
+### Left
+
+- The mid-end's constant factor (127 us an instruction): instructions
+  copied out of `IrFunction` (`peir_inst_of`, `var g: IrFunction =
+  module.functions.get(fi).func` in peir_note_param_ranges, which also
+  runs the whole range analysis twice over the module).
+- The parser: about a fifth of a `--debug` self-build. Each operand goes
+  down 14 precedence functions, each returning the expression by value; a
+  precedence-climbing parse would make it one.
+- Code generation and the mid-end in parallel per function (each thread
+  needs its own encoder and the relocations merged), and a one-line edit
+  that re-checks only what depends on the changed signature (CS6, SP8).

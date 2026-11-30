@@ -329,8 +329,9 @@ fi
 # A panic's message without its details: "Panic: Integer overflow on
 # addition" (the interpreter also prints the operands, and the source line:
 # "Panic: Division by zero at line 6", which compiled code does not; the
-# native and C runtimes end "Invalid memory access ..." with " at 0x<addr>")
-panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/^(Panic: [^:]*).*/\1/; s/ at line [0-9]+$//; s/ at 0x[0-9A-Fa-f]+$//'; }
+# native and C runtimes end "Invalid memory access ..." with " at 0x<addr>";
+# CN73: every backend ends it with its place, " at <file>:<line> in <fn>")
+panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/( at [^ ]+:[0-9]+| at line [0-9]+)? in [A-Za-z_][A-Za-z0-9_]*( \([^)]*\))?$//; s/^(Panic: [^:]*).*/\1/; s/ at line [0-9]+$//; s/ at 0x[0-9A-Fa-f]+$//'; }
 # The interpreter cannot run a program that calls C: an extern "C" function
 # other than the few libc calls it has (compiler/interp.fd "FFI function
 # ... is not available in the interpreter") or a C function pointer made

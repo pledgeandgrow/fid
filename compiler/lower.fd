@@ -1431,6 +1431,96 @@ pub fn Lowerer_lookup_var_ast_type(self: & Lowerer, name: str) -> OptType {
     return OptType::None;
 }
 
+/// CN59: a number or bool slot (not a pointer, struct, string or collection).
+fn lw_cn59_scalar_ir(t: IrType) -> bool {
+    match t {
+        IrType::I8 => { return true; }
+        IrType::I16 => { return true; }
+        IrType::I32 => { return true; }
+        IrType::I64 => { return true; }
+        IrType::U8 => { return true; }
+        IrType::U16 => { return true; }
+        IrType::U32 => { return true; }
+        IrType::U64 => { return true; }
+        IrType::F32 => { return true; }
+        IrType::F64 => { return true; }
+        IrType::Bool => { return true; }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN67: an integer type (the target of an enum's `as`).
+fn lw_cn67_int_type(t: Type) -> bool {
+    match t {
+        Type::I64 => { return true; }
+        Type::I32 => { return true; }
+        Type::I16 => { return true; }
+        Type::I8 => { return true; }
+        Type::U64 => { return true; }
+        Type::U32 => { return true; }
+        Type::U16 => { return true; }
+        Type::U8 => { return true; }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN67: `e as <int>` of an enum none of whose variants has a payload:
+/// `match e { E::A => d_A, ... }`, each d the variant's discriminant
+/// constant (`__disc_E_A`, parser.fd parse_enum) or its position.
+fn Lowerer_cn67_enum_cast(self: & Lowerer, e: Expr) -> OptExpr {
+    var en: str = "";
+    match lw_rc_strip_ref(Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, e))) {
+        Type::Named(n) => {
+            en = n;
+        }
+        _ => {
+        }
+    }
+    if str_len(en) == 0 {
+        return OptExpr::None;
+    }
+    match Lowerer_lookup_enum(self, en) {
+        OptEnumDef::Some(def) => {
+            if def.variants.len() == 0 || def.type_params.len() > 0 {
+                return OptExpr::None;
+            }
+            var arms: Vec<MatchArm> = Vec::new();
+            var i: i64 = 0;
+            while i < def.variants.len() {
+                match def.variants.get(i).data {
+                    OptParams::Some(_) => {
+                        return OptExpr::None;
+                    }
+                    OptParams::None => {
+                    }
+                }
+                var dv: Expr = Expr::IntLit(i);
+                match Lowerer_lookup_constant(self, "__disc_" + en + "_" + def.variants.get(i).name) {
+                    OptExpr::Some(c) => {
+                        dv = c;
+                    }
+                    OptExpr::None => {
+                    }
+                }
+                var body: Vec<Stmt> = Vec::new();
+                body.push(Stmt::Expr(dv, 0));
+                arms.push(MatchArm {
+                    pattern: Pattern::EnumVariant(en, def.variants.get(i).name, Vec::new()), guard: OptBoxExpr::None, body: body
+                });
+                i = i + 1;
+            }
+            return OptExpr::Some(Expr::Match(Box::new(e), arms));
+        }
+        OptEnumDef::None => {
+        }
+    }
+    return OptExpr::None;
+}
+
 pub fn Lowerer_lookup_constant(self: & Lowerer, name: str) -> OptExpr {
     var i: i64 = 0;
     while i < self.constants.len() {
@@ -3790,6 +3880,7 @@ pub fn Lowerer_register_runtime(self: & mut Lowerer) {
     Lowerer_add_extern_1(self, "p_f64_to_bits", IrType::F64, IrType::I64);
     Lowerer_add_extern_1(self, "p_f64_from_bits", IrType::I64, IrType::F64);
     Lowerer_add_extern_1(self, "p_f32_to_bits", IrType::F32, IrType::I64);
+    Lowerer_add_extern_1(self, "p_f32_from_bits", IrType::I64, IrType::F32);
 
     // String operations
     Lowerer_add_extern_2(self, "p_string_contains", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
@@ -4402,6 +4493,53 @@ fn lw_dflt_bind(d: Expr, names: Vec<str>, got: Vec<Expr>, recv: OptBoxExpr) -> E
     return d;
 }
 
+/// CN78: `fn main() -> Result<T, E>` compiles to a main of the same
+/// behavior with an i64 exit: the user's main is renamed and a wrapper
+/// prints `Error: <message>` to stderr and exits 1 on Err, or exits with
+/// the Ok value. One place, every backend.
+fn lw_cn78_wrap_main(program_in: Program) -> Program {
+    var program: Program = program_in;
+    var main_ix: i64 = 0 - 1;
+    var i: i64 = 0;
+    while i < program.funcs.len() {
+        if program.funcs.get(i).name == "main" {
+            match program.funcs.get(i).ret_ty {
+                Type::Generic(gn, gargs) => {
+                    if gn == "Result" && gargs.len() == 2 {
+                        main_ix = i;
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if main_ix < 0 {
+        return program;
+    }
+    var umain: Func = program.funcs.get(main_ix);
+    umain.name = "__cn78_user_main";
+    program.funcs.set(main_ix, umain);
+    // The reach keep set (main.fd lw_keep_set) ran before the wrap and
+    // knows `main`; the renamed body must stay or a native build drops it.
+    if g_lower_keep != 0 {
+        HashMap_insert(g_lower_keep, "fn:__cn78_user_main", 1);
+    }
+    var no_args: Vec<Expr> = Vec::new();
+    var body: Vec<Stmt> = Vec::new();
+    // return __cn78_main_epilogue(__cn78_user_main()); — the match on the
+    // Result lives in typed code (core.fd), not in generated AST
+    var ep_args: Vec<Expr> = Vec::new();
+    ep_args.push(Expr::Call("__cn78_user_main", no_args));
+    body.push(Stmt::Return(OptBoxExpr::Some(Box::new(Expr::Call("__cn78_main_epilogue", ep_args))), 0));
+    var wrapper: Func = Func {
+        name: "main", type_params: Vec::new(), type_param_bounds: Vec::new(), const_params: Vec::new(), params: Vec::new(), ret_ty: Type::I64, body: body, is_pub: true, is_comptime: false, declared_effects: Vec::new(), has_effect_annotation: false, is_interrupt: false, annotations: Vec::new(), preconditions: Vec::new(), postconditions: Vec::new(), is_async: false, line: 0
+    };
+    program.funcs.push(wrapper);
+    return program;
+}
+
 pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModule {
     // 0008: the parser's sequential vars (Vec<E..>) route to VecV_*
     g_lw_sequential_vars = Vec::new();
@@ -4414,6 +4552,7 @@ pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModu
     var program: Program = lw_apply_infer_rets(program_in);
     // BG424: defaults that name something are computed in the callee's scope
     program = Lowerer_dflt_helpers(self, program);
+    program = lw_cn78_wrap_main(program);
     // Register constants
     var i: i64 = 0;
     while i < program.consts.len() {
@@ -4714,6 +4853,28 @@ pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModu
             } else if Lowerer_task_adaptable(self, func) {
                 self.async_tasks.push(func.name);
                 self.async_adapted.push(func.name);
+            } else {
+                // CN75: an async fn that cannot run as a task runs to its
+                // end at the call — say so, and why, instead of silence.
+                var cn75why: str = "it returns or takes what a task cannot carry";
+                if func.params.len() > 8 {
+                    cn75why = "more than 8 parameters";
+                }
+                var cn75pi: i64 = 0;
+                while cn75pi < func.params.len() {
+                    var cn75pt: Type = func.params.get(cn75pi).ty;
+                    match cn75pt {
+                        Type::Ref(_, _) => {
+                            cn75why = "reference parameter " + func.params.get(cn75pi).name;
+                        }
+                        _ => {
+                        }
+                    }
+                    cn75pi = cn75pi + 1;
+                }
+                // (the type checker warns at each call, with its line and a
+                // Fix line: TypeChecker_cn75_call_note)
+                val _cn75: str = cn75why;
             }
         }
         // Store parameter names for named argument resolution
@@ -8021,6 +8182,21 @@ fn Lowerer_lower_func_body(self: & mut Lowerer, func: Func) {
 
     // Ensure the function ends with a return
     if !Lowerer_current_block_has_terminator(self) {
+        // CF33: a trailing expression statement of void type
+        // (`println(x);`) is not the function's value: a `main` (the one
+        // function the reference lets fall off its end) returning the
+        // void of its last print exits with whatever the return register
+        // held. Treat it as no value: the implicit return is the zero of
+        // the return type below.
+        match last_expr_val {
+            OptValueId::Some(cf33v) => {
+                if ir_type_eq(Lowerer_get_value_type(self, cf33v), IrType::Void) {
+                    last_expr_val = OptValueId::None;
+                }
+            }
+            OptValueId::None => {
+            }
+        }
         // Emit drops, defers, and persist saves
         Lowerer_emit_drops(self);
         Lowerer_emit_defers(self);
@@ -8044,17 +8220,34 @@ fn Lowerer_lower_func_body(self: & mut Lowerer, func: Func) {
                 if ir_type_eq(self.current_func.ret_ty, IrType::Void) {
                     Lowerer_emit_terminator(self, Inst::Return(OptValueId::None));
                 } else {
+                    // CF33: a body that ends with a call returning nothing
+                    // (`println(..)` as `main`'s last statement) returns 0,
+                    // not that call's value (pe_ir loaded whatever its slot held)
+                    var end_val: OptValueId = last_expr_val;
                     match last_expr_val {
+                        OptValueId::Some(lv0) => {
+                            if ir_type_eq(Lowerer_get_value_type(self, lv0), IrType::Void) {
+                                end_val = OptValueId::None;
+                            }
+                        }
+                        OptValueId::None => {
+                        }
+                    }
+                    match end_val {
                         OptValueId::Some(ret_val) => {
                             var coerced: i64 = Lowerer_coerce_return(self, ret_val);
                             Lowerer_emit_terminator(self, Inst::Return(OptValueId::Some(coerced)));
                         }
                         OptValueId::None => {
-                            // Implicit return of 0 for non-void functions
+                            // Implicit return of 0 for non-void functions.
+                            // CF34/CF33: emitted through Lowerer_emit_inst
+                            // as every instruction is -- the hand-rolled
+                            // new_value + set_inst + push this was never
+                            // registered the instruction (set_inst no-ops
+                            // on a value inst_at does not know), leaving a
+                            // hole the native backends compiled to an
+                            // illegal instruction.
                             var ret_ty2: IrType = self.current_func.ret_ty;
-                            var zero_meta: ValueMeta = ValueMeta_new(ret_ty2);
-                            zero_meta.region = Lowerer_current_region(self);
-                            var zid: i64 = IrFunction_new_value(& mut self.current_func, zero_meta);
                             var zero_inst: Inst;
                             match ret_ty2 {
                                 IrType::F32 => {
@@ -8070,9 +8263,7 @@ fn Lowerer_lower_func_body(self: & mut Lowerer, func: Func) {
                                     zero_inst = Inst::ConstInt(0, ret_ty2);
                                 }
                             }
-                            IrFunction_set_inst(& mut self.current_func, zid, zero_inst);
-                            // Add to current block
-                            self.current_func.blocks.get(self.current_block).instructions.push(zid);
+                            var zid: i64 = Lowerer_emit_inst(self, zero_inst);
                             Lowerer_emit_terminator(self, Inst::Return(OptValueId::Some(zid)));
                         }
                     }
@@ -11780,6 +11971,14 @@ fn Lowerer_lower_select_stmt(self: & mut Lowerer, cases: Vec<SelectCase>, defaul
             }
         }
         OptStmts::None => {
+            // CN70: with no `default`, `select` waits: nothing was ready, so
+            // let the other tasks run and poll the cases again (a closed
+            // channel counts as ready: the wait ends). Before, it fell
+            // through, and a `select` without `default` waited for nothing.
+            var yeff: EffectSet = EffectSet_new();
+            EffectSet_add(& mut yeff, Effect::IO);
+            var _yv: i64 = Lowerer_emit_inst(self, Inst::Call("p_co_yield", Vec::new(), IrType::Void, yeff));
+            Lowerer_emit_terminator(self, Inst::Jump(next_poll_blocks.get(0)));
         }
     }
     if !Lowerer_current_block_has_terminator(self) {
@@ -15094,8 +15293,10 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
     }
 
     // Box struct elements before pushing/inserting into Vec, or (release
-    // D15) give core the struct's size to store it in the Vec's buffer
-    if method == "push" || method == "insert" || method == "set" {
+    // D15) give core the struct's size to store it in the Vec's buffer.
+    // Only with an argument: a user method `set(&mut self)` with none had
+    // its receiver (the last argument) boxed, so it changed a heap copy
+    if (method == "push" || method == "insert" || method == "set") && args.len() > 0 {
         var msize: i64 = Lowerer_box_vec_element(self, & mut call_args, recv_ty, receiver, mangled_name);
         if msize > 0 {
             mangled_name = mangled_name + "_mem";
@@ -21344,6 +21545,16 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
             var result: i64 = 0;
             var i: i64 = 0;
             while i < stmts.len() {
+                // CF36: control that has left the block (a return, a
+                // break) ends it: what follows is unreachable, and one
+                // instruction emitted past the terminator breaks the
+                // terminated check of everything after it (a generic's
+                // comptime-selected `comptime if` branch, flattened to
+                // a block of a bare return, cascaded into a dead call
+                // and a second return the native backends miscompiled)
+                if Lowerer_current_block_has_terminator(self) {
+                    break;
+                }
                 match stmts.get(i) {
                     Stmt::Expr(e, _) => {
                         result = Lowerer_lower_expr(self, e);
@@ -21358,12 +21569,26 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
             self.alloca_types.truncate(blk_alloca_types_len);
             self.var_ast_types.truncate(blk_var_ast_types_len);
             self.current_func.locals.truncate(blk_locals_len);
-            if result == 0 {
+            if result == 0 && !Lowerer_current_block_has_terminator(self) {
                 result = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
             }
             return result;
         }
         Expr::Cast(e, ty) => {
+            // CN67: `e as i64` of an enum without payloads is its variant's
+            // discriminant (`A = 1`) or position (it was the value's word)
+            if lw_cn67_int_type(ty) {
+                match Lowerer_cn67_enum_cast(self, lw_box_expr_unbox(e)) {
+                    OptExpr::Some(dm) => {
+                        if type_eq(ty, Type::I64) {
+                            return Lowerer_lower_expr(self, dm);
+                        }
+                        return Lowerer_lower_expr(self, Expr::Cast(Box::new(dm), ty));
+                    }
+                    OptExpr::None => {
+                    }
+                }
+            }
             // Casting to a trait object (dyn Trait) creates a Dyn value
             match ty {
                 Type::Dyn(trait_name) => {
@@ -21673,6 +21898,33 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                     }
                     if raw && lw_ir_struct_or_ptr(Lowerer_infer_expr_type(self, lw_box_expr_unbox(ce))) {
                         return Lowerer_lower_expr(self, Expr::Cast(ce, cty));
+                    }
+                    // CN59: `&mut a as *mut i64` of a number local: the
+                    // local's address (`(&mut a) as *mut i64`), so a write
+                    // through the pointer changes `a`; it was the address of
+                    // a temporary holding a's value
+                    if raw {
+                        match lw_box_expr_unbox(ce) {
+                            Expr::Ident(cn) => {
+                                match Lowerer_lookup_alloca(self, cn) {
+                                    OptValueId::Some(cal) => {
+                                        match Lowerer_lookup_alloca_type(self, cal) {
+                                            OptIrType::Some(cat) => {
+                                                if lw_cn59_scalar_ir(cat) {
+                                                    return Lowerer_lower_expr(self, Expr::Cast(Box::new(Expr::Ref(ce, is_mut)), cty));
+                                                }
+                                            }
+                                            OptIrType::None => {
+                                            }
+                                        }
+                                    }
+                                    OptValueId::None => {
+                                    }
+                                }
+                            }
+                            _ => {
+                            }
+                        }
                     }
                 }
                 Expr::Index(rarr, ridx) => {
@@ -26889,9 +27141,41 @@ pub fn Lowerer_infer_expr_ast_type(self: & Lowerer, expr: Expr) -> Type {
         // As src/lower.rs infer_expr_ast_type: comparisons and logic are
         // bool, other binary ops and negation i64, a variable its recorded
         // AST type.
-        Expr::Binary(op, _, _) => {
+        Expr::Binary(op, bl, br) => {
             if binop_eq(op, BinOp::Lt) || binop_eq(op, BinOp::LtEq) || binop_eq(op, BinOp::Gt) || binop_eq(op, BinOp::GtEq) || binop_eq(op, BinOp::Eq) || binop_eq(op, BinOp::Neq) || binop_eq(op, BinOp::And) || binop_eq(op, BinOp::Or) {
                 return Type::Bool;
+            }
+            // CF35: the value of `+` and its kin has its operands' type:
+            // `"hi " + n` is a str (an unannotated closure returning one
+            // was typed i64 and a native backend printed the address),
+            // arithmetic on floats a float.
+            var cfl: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(bl));
+            var cfr: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(br));
+            match cfl {
+                Type::Str => {
+                    return Type::Str;
+                }
+                Type::F64 => {
+                    return Type::F64;
+                }
+                Type::F32 => {
+                    return Type::F32;
+                }
+                _ => {
+                }
+            }
+            match cfr {
+                Type::Str => {
+                    return Type::Str;
+                }
+                Type::F64 => {
+                    return Type::F64;
+                }
+                Type::F32 => {
+                    return Type::F32;
+                }
+                _ => {
+                }
             }
             return Type::I64;
         }

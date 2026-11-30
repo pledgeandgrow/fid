@@ -556,8 +556,12 @@ fn ng_fregs_init() {
 }
 
 fn ng_fregs_on(g: &NatGen) -> bool {
-    var st: i64 = g_ng_fregs;
-    var winf: bool = g_ng_winfregs;
+    var st: i64;
+    // SAFETY: g_ng_fregs is written before the workers spawn and read-only after.
+    unsafe { st = g_ng_fregs; }
+    var winf: bool;
+    // SAFETY: g_ng_winfregs is written before the workers spawn and read-only after.
+    unsafe { winf = g_ng_winfregs; }
     if st == 0 {
         // (before ng_fregs_init: read now, kept by nothing)
         st = ng_fregs_state();
@@ -1574,7 +1578,10 @@ fn ng_a64(g: &NatGen) -> bool {
 const NG_ALIGN_FN: i64 = 0;
 const NG_ALIGN_LOOP: i64 = 1;
 fn ng_code_align(g: &NatGen, kind: i64) -> i64 {
-    if kind == NG_ALIGN_LOOP && ng_x64(g) && !g_nat_size {
+    var sr_ns: bool;
+    // SAFETY: g_nat_size is written before the workers spawn and read-only after.
+    unsafe { sr_ns = g_nat_size; }
+    if kind == NG_ALIGN_LOOP && ng_x64(g) && !sr_ns {
         return 16;
     }
     return 4;
@@ -2313,7 +2320,8 @@ fn ng_rv_zb(g: &NatGen) -> bool {
     if g.arch != NAT_RV64 {
         return false;
     }
-    return g_nat_cpu == "rva22u64" || g_nat_cpu == "rva23u64" || g_nat_cpu == "rv64gc_zba_zbb";
+    // SAFETY: g_nat_cpu is written from the command line before the workers spawn and read-only after.
+    unsafe { return g_nat_cpu == "rva22u64" || g_nat_cpu == "rva23u64" || g_nat_cpu == "rv64gc_zba_zbb"; }
 }
 
 /// TG9/TG19: RVC, the 2-byte instructions of RV64C, for a Linux RISC-V
@@ -2540,7 +2548,8 @@ fn ng_opw(g: &mut NatGen, d: i64, a: i64, b: i64, op: i64) {
 /// OP20: BMI1 (ANDN, BLSR) comes with x86-64-v3; like BMI2 (TG7) only
 /// under an explicit `--cpu x86-64-v3|v4`.
 fn ng_x64_bmi1(g: &NatGen) -> bool {
-    return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4");
+    // SAFETY: g_nat_cpu is written from the command line before the workers spawn and read-only after.
+    unsafe { return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4"); }
 }
 
 /// MI3: d = ~s & o (MO_ANDN). Only selected where ng_sel_has says so; the
@@ -2635,7 +2644,8 @@ fn ng_blsr(g: &mut NatGen, d: i64, a: i64, kind: i64) {
 /// MI24: RISC-V Zicond (czero.eqz / czero.nez) comes with RVA23; only
 /// under an explicit `--cpu rva23u64`.
 fn ng_rv_zicond(g: &NatGen) -> bool {
-    return g.arch == NAT_RV64 && g_nat_cpu == "rva23u64";
+    // SAFETY: g_nat_cpu is written from the command line before the workers spawn and read-only after.
+    unsafe { return g.arch == NAT_RV64 && g_nat_cpu == "rva23u64"; }
 }
 
 /// MI24: d = (c != 0) ? t : d (MO_CSEL, inv 0), or d = (c == 0) ? t : d
@@ -4197,12 +4207,18 @@ fn ng_isel_emit(g: &mut NatGen, form: i64, arg: i64, m: MInst, d0: i64, a0: i64,
     var d: i64 = d0;
     var a: i64 = a0;
     var b: i64 = b0;
-    if g_ng_isel_mut && op == MO_SUB {
+    var sr_im: bool;
+    // SAFETY: g_ng_isel_mut is written before the workers spawn and read-only after.
+    unsafe { sr_im = g_ng_isel_mut; }
+    if sr_im && op == MO_SUB {
         // TG2 mutation: the operands the wrong way round
         a = b0;
         b = a0;
     }
-    if g_ng_isel_mut_imm && (op == MO_LI || op == MO_ADDI || op == MO_SHI) {
+    var sr_ii: bool;
+    // SAFETY: g_ng_isel_mut_imm is written before the workers spawn and read-only after.
+    unsafe { sr_ii = g_ng_isel_mut_imm; }
+    if sr_ii && (op == MO_LI || op == MO_ADDI || op == MO_SHI) {
         imm = imm + 1;
     }
     if form >= NG_IF_X64_F7RDX {
@@ -4312,23 +4328,41 @@ fn ng_isel_mi(g: &mut NatGen, m: MInst, d: i64, a: i64, b: i64) -> bool {
     // SP5: only reads: the state is set and the table built by
     // ng_isel_init (NatGen_new), so the emission's worker threads can run
     // this; a check that turns the table off sets the state to 2
-    if g.rec || op < 0 || op >= 64 || g_ng_isel_state != 1 || g_ng_isel_ix.len() == 0 {
+    var sr_st: bool;
+    // SAFETY: g_ng_isel_state is written before the workers spawn and read-only after.
+    unsafe { sr_st = g_ng_isel_state != 1; }
+    var sr_ixl: i64;
+    // SAFETY: g_ng_isel_ix is written before the workers spawn and read-only after.
+    unsafe { sr_ixl = g_ng_isel_ix.len(); }
+    if g.rec || op < 0 || op >= 64 || sr_st || sr_ixl == 0 {
         return false;
     }
     var key: i64 = g.arch * 64 + op;
-    if key < 0 || key >= g_ng_isel_ix.len() {
+    if key < 0 || key >= sr_ixl {
         return false;
     }
-    var first: i64 = g_ng_isel_ix.get(key);
+    var first: i64;
+    // SAFETY: g_ng_isel_ix is written before the workers spawn and read-only after.
+    unsafe { first = g_ng_isel_ix.get(key); }
     if first == 0 {
         return false;
     }
-    var n: i64 = g_ng_isel_n.get(key);
+    var n: i64;
+    // SAFETY: g_ng_isel_n is written before the workers spawn and read-only after.
+    unsafe { n = g_ng_isel_n.get(key); }
     var i: i64 = 0;
     while i < n {
         var at: i64 = (first - 1 + i) * NG_IS_W;
-        if ng_isel_pre(g, g_ng_isel.get(at + 4), g_ng_isel.get(at + 6), m, d, a, b) {
-            if ng_isel_emit(g, g_ng_isel.get(at + 2), g_ng_isel.get(at + 5), m, d, a, b) {
+        var sr_p4: i64;
+        var sr_p6: i64;
+        // SAFETY: g_ng_isel is written before the workers spawn and read-only after.
+        unsafe { sr_p4 = g_ng_isel.get(at + 4); sr_p6 = g_ng_isel.get(at + 6); }
+        if ng_isel_pre(g, sr_p4, sr_p6, m, d, a, b) {
+            var sr_e2: i64;
+            var sr_e5: i64;
+            // SAFETY: g_ng_isel is written before the workers spawn and read-only after.
+            unsafe { sr_e2 = g_ng_isel.get(at + 2); sr_e5 = g_ng_isel.get(at + 5); }
+            if ng_isel_emit(g, sr_e2, sr_e5, m, d, a, b) {
                 return true;
             }
         }
@@ -4462,7 +4496,10 @@ fn ng_isel_emit_tg1(g: &mut NatGen, form: i64, arg: i64, m: MInst, d: i64, a: i6
     // Compares
     var cc: i64 = ng_isel_cc(m);
     var carg: i64 = arg;
-    if g_ng_isel_mut_cc && (op == MO_SETCC || op == MO_BRCC) {
+    var sr_cc: bool;
+    // SAFETY: g_ng_isel_mut_cc is written before the workers spawn and read-only after.
+    unsafe { sr_cc = g_ng_isel_mut_cc; }
+    if sr_cc && (op == MO_SETCC || op == MO_BRCC) {
         // TG2 mutation: the inverse condition
         cc = ng_cc_inverse(cc);
         if form == NG_IF_RV_SLT {
@@ -4578,7 +4615,10 @@ fn ng_isel_emit_tg1(g: &mut NatGen, form: i64, arg: i64, m: MInst, d: i64, a: i6
 @wrapping
 fn ng_isel_emit_tg1b(g: &mut NatGen, form: i64, arg0: i64, m: MInst, d: i64, a: i64, b: i64) -> bool {
     var arg: i64 = arg0;
-    if g_ng_isel_mut_div {
+    var sr_id: bool;
+    // SAFETY: g_ng_isel_mut_div is written before the workers spawn and read-only after.
+    unsafe { sr_id = g_ng_isel_mut_div; }
+    if sr_id {
         // TG1 mutation (FID_NAT_MUTATE=iseldiv): the other result register
         // or the other signedness
         if form == NG_IF_X64_F7RDX {
@@ -9197,11 +9237,17 @@ fn ng_env_dump() -> str {
 pub var g_nat_wasm_select: bool = false;
 
 pub fn ng_on(name: str) -> bool {
-    if g_nat_wasm_select && (name == "vectorize" || name == "vzsimd" || name == "vzunroll") {
+    var sr_ws: bool;
+    // SAFETY: g_nat_wasm_select is written before the workers spawn and read-only after.
+    unsafe { sr_ws = g_nat_wasm_select; }
+    if sr_ws && (name == "vectorize" || name == "vzsimd" || name == "vzunroll") {
         return false;
     }
-    if g_ng_env_ok {
-        return str_len(g_ng_env_off) == 0 || !str_contains(g_ng_env_off, "," + name + ",");
+    // SAFETY: g_ng_env_ok/g_ng_env_off are written before the workers spawn and read-only after.
+    unsafe {
+        if g_ng_env_ok {
+            return str_len(g_ng_env_off) == 0 || !str_contains(g_ng_env_off, "," + name + ",");
+        }
     }
     var off: str = p_getenv("FID_NAT_OFF");
     if (off as i64) == 0 || str_len(off) == 0 {
@@ -9220,8 +9266,11 @@ pub fn ng_on(name: str) -> bool {
 /// register is taken even when a move in between wrote it). Never set in
 /// a real build.
 fn ng_mutant(name: str) -> bool {
-    if g_ng_env_ok {
-        return str_len(g_ng_env_mut) > 0 && str_contains(g_ng_env_mut, "," + name + ",");
+    // SAFETY: g_ng_env_ok/g_ng_env_mut are written before the workers spawn and read-only after.
+    unsafe {
+        if g_ng_env_ok {
+            return str_len(g_ng_env_mut) > 0 && str_contains(g_ng_env_mut, "," + name + ",");
+        }
     }
     var mu: str = p_getenv("FID_NAT_MUTATE");
     if (mu as i64) == 0 || str_len(mu) == 0 {
@@ -9231,12 +9280,18 @@ fn ng_mutant(name: str) -> bool {
 }
 
 fn ng_verify_on() -> bool {
-    if g_ng_verify_unit {
+    var sr_vu: bool;
+    // SAFETY: g_ng_verify_unit is written before the workers spawn and read-only after.
+    unsafe { sr_vu = g_ng_verify_unit; }
+    if sr_vu {
         // RA4: tests/nattools/split_alloc_unit.fd (nat_split_alloc_unit)
         return true;
     }
-    if g_ng_env_ok {
-        return g_ng_env_verify;
+    // SAFETY: g_ng_env_ok/g_ng_env_verify are written before the workers spawn and read-only after.
+    unsafe {
+        if g_ng_env_ok {
+            return g_ng_env_verify;
+        }
     }
     var v: str = p_getenv("FID_VERIFY");
     return (v as i64) != 0 && str_len(v) > 0;
@@ -21386,14 +21441,22 @@ fn ng_ret_ext_note(name: str, ty: IrType) {
 /// staying a call on AArch64 and RISC-V, tests/nattools/tailcall_deep.fd.
 fn ng_tail_ext_kept(g: &NatGen, label: i64, kind: i64) -> bool {
     var key: str = int_to_str(label);
-    if g_ng_ret_ext == 0 || !HashMap_contains(g.label_fn, key) {
+    var sr_re0: bool;
+    // SAFETY: g_ng_ret_ext is written before the workers spawn and read-only after.
+    unsafe { sr_re0 = g_ng_ret_ext == 0; }
+    if sr_re0 || !HashMap_contains(g.label_fn, key) {
         return false;
     }
     var name: str = HashMap_get(g.label_fn, key);
-    if !HashMap_contains(g_ng_ret_ext, name) {
+    var sr_rc: bool;
+    // SAFETY: g_ng_ret_ext is written before the workers spawn and read-only after.
+    unsafe { sr_rc = HashMap_contains(g_ng_ret_ext, name); }
+    if !sr_rc {
         return false;
     }
-    var ck: i64 = HashMap_get(g_ng_ret_ext, name) - 1;
+    var ck: i64;
+    // SAFETY: g_ng_ret_ext is written before the workers spawn and read-only after.
+    unsafe { ck = HashMap_get(g_ng_ret_ext, name) - 1; }
     return kind >= NEXT_SB && kind <= NEXT_ZW && ng_ext_keeps(ck, kind);
 }
 
@@ -21526,7 +21589,10 @@ fn ng_mir_emit_w(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc) {
     var cf0: i64 = g.cfi_rows.len();
     var open0: bool = g.lrow_open;
     var lf0: i64 = g.ldfwd_n;
-    if g_nat_stats {
+    var sr_gs: bool;
+    // SAFETY: g_nat_stats is written from the command line before the workers spawn and read-only after.
+    unsafe { sr_gs = g_nat_stats; }
+    if sr_gs {
         // RA12: what the prologue saves, and at how many other places the
         // rest are saved (`fid emit --stats`)
         var swp: Vec<i64> = ng_sw_plan(g, rec, al);
@@ -22166,10 +22232,164 @@ fn ng_mir_emit_pass(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc, short: &Vec<i
     }
 }
 
+/// CN73: whether function `name` gets line rows for a panic's trace: it
+/// has a source file (ir.fd ir_fn_src_file). `FID_NAT_OFF=rtlines`: rows
+/// only with -g, as before.
+fn ng_rt_rows_fn(name: str) -> bool {
+    // the runtime's own functions (pe_, pert_, lrt_, nat_): a trace
+    // leaves them out (base.fd pe_is_rt_name), so they need no rows
+    if str_starts_with(name, "pe_") || str_starts_with(name, "pert_") || str_starts_with(name, "lrt_") || str_starts_with(name, "nat_") {
+        return false;
+    }
+    return ng_on("rtlines") && str_len(ir_fn_src_file(name)) > 0;
+}
+
+const NG_LINES_MAGIC: i64 = 0x31454E494C444946;  // "FIDLINE1"
+
+/// CN73: the line table, after nat_fn_names' [end of code, 0]: [magic,
+/// address of the table], then the table, one word per function of
+/// placed_fns (nat_fn_names' order): the address of its rows or 0. A
+/// function's rows: [count u32, files u32], its files (addresses of
+/// static strings, as the names), then [offset from the function's start
+/// u32, file << 24 | line u32] per row (line 0: no line). Read by
+/// stdlib/linux_runtime/base.fd pe_ln_find. Nothing when no function has
+/// rows (`FID_NAT_OFF=rtlines` without -g).
+fn ng_gen_line_table(g: &mut NatGen) {
+    if g.lrows.len() < 3 || g.placed_fns.len() == 0 {
+        return;
+    }
+    var nf: i64 = g.placed_fns.len();
+    var starts: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nf {
+        starts.push(NatEnc_label_offset(&g.e, HashMap_get(g.fn_labels, g.placed_fns.get(i))));
+        i = i + 1;
+    }
+    var code_end: i64 = NatEnc_label_offset(&g.e, g.code_end_label);
+    // each function's rows: [first, last) indexes of g.lrows' rows
+    var r0: Vec<i64> = Vec::new();
+    var r1: Vec<i64> = Vec::new();
+    var nrows: i64 = g.lrows.len() / 3;
+    var r: i64 = 0;
+    i = 0;
+    while i < nf {
+        var s: i64 = starts.get(i);
+        var e: i64 = code_end;
+        if i + 1 < nf {
+            e = starts.get(i + 1);
+        }
+        while r < nrows && g.lrows.get(r * 3) < s {
+            r = r + 1;
+        }
+        var a: i64 = r;
+        while r < nrows && g.lrows.get(r * 3) < e {
+            r = r + 1;
+        }
+        r0.push(a);
+        r1.push(r);
+        i = i + 1;
+    }
+    NatEnc_align(&mut g.e, 8);
+    NatEnc_quad(&mut g.e, NG_LINES_MAGIC);
+    var tab: i64 = NatEnc_label(&mut g.e);
+    NatEnc_fix(&mut g.e, tab, NATFIX_ABS64);
+    NatEnc_quad(&mut g.e, 0);
+    NatEnc_place(&mut g.e, tab);
+    var labs: Vec<i64> = Vec::new();
+    i = 0;
+    while i < nf {
+        var lab: i64 = 0 - 1;
+        if r1.get(i) > r0.get(i) {
+            lab = NatEnc_label(&mut g.e);
+            NatEnc_fix(&mut g.e, lab, NATFIX_ABS64);
+        }
+        NatEnc_quad(&mut g.e, 0);
+        labs.push(lab);
+        i = i + 1;
+    }
+    i = 0;
+    while i < nf {
+        if labs.get(i) >= 0 {
+            // the function's files, in the order its rows name them
+            var fixs: Vec<i64> = Vec::new();
+            var k: i64 = r0.get(i);
+            while k < r1.get(i) {
+                var w: i64 = g.lrows.get(k * 3 + 2);
+                if (w & 1) == 0 {
+                    var fx: i64 = w / 2;
+                    var seen: bool = false;
+                    var q: i64 = 0;
+                    while q < fixs.len() {
+                        if fixs.get(q) == fx {
+                            seen = true;
+                        }
+                        q = q + 1;
+                    }
+                    if !seen && fixs.len() < 255 {
+                        fixs.push(fx);
+                    }
+                }
+                k = k + 1;
+            }
+            NatEnc_align(&mut g.e, 8);
+            NatEnc_place(&mut g.e, labs.get(i));
+            var cnt: i64 = r1.get(i) - r0.get(i);
+            NatEnc_word(&mut g.e, cnt);
+            NatEnc_word(&mut g.e, fixs.len());
+            var q2: i64 = 0;
+            while q2 < fixs.len() {
+                NatEnc_fix(&mut g.e, ng_str_label(g, ng_line_file_shown(fixs.get(q2))), NATFIX_ABS64);
+                NatEnc_quad(&mut g.e, 0);
+                q2 = q2 + 1;
+            }
+            k = r0.get(i);
+            while k < r1.get(i) {
+                var off: i64 = g.lrows.get(k * 3) - starts.get(i);
+                var ln: i64 = g.lrows.get(k * 3 + 1);
+                var w2: i64 = g.lrows.get(k * 3 + 2);
+                var lx: i64 = 0;
+                if (w2 & 1) == 0 {
+                    var q3: i64 = 0;
+                    while q3 < fixs.len() {
+                        if fixs.get(q3) == w2 / 2 {
+                            lx = q3;
+                        }
+                        q3 = q3 + 1;
+                    }
+                } else {
+                    ln = 0;
+                }
+                if ln < 0 || ln > 16777215 {
+                    ln = 0;
+                }
+                NatEnc_word(&mut g.e, off);
+                NatEnc_word(&mut g.e, (lx << 24) | ln);
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+}
+
+/// File `fx` of nat_enc.fd's line table as a panic names it (ir.fd
+/// ir_shown_path; index 0 with no name: the input file).
+fn ng_line_file_shown(fx: i64) -> str {
+    var f: str = "";
+    if fx >= 0 && fx < g_nat_line_files.len() {
+        f = g_nat_line_files.get(fx);
+    }
+    if str_len(f) == 0 && fx == 0 {
+        f = g_nat_lines_file;
+    }
+    return ir_shown_path(f);
+}
+
 /// A line row at the current position.
 fn ng_line_row(g: &mut NatGen, line: i64) {
     // SP5: a worker's generator carries its function's file (line_fix)
-    var fix: i64 = g_nat_line_file_ix;
+    var fix: i64;
+    // SAFETY: g_nat_line_file_ix is written before the workers spawn and read-only after.
+    unsafe { fix = g_nat_line_file_ix; }
     if g.par_w {
         fix = g.line_fix;
     }
@@ -22966,7 +23186,7 @@ fn ng_rr_name_ok(g: &NatGen, name: str) -> bool {
     if name == "main" || name == "main_entry" || pe_runtime_alias_target(name) {
         return false;
     }
-    if str_starts_with(name, "p_") || str_starts_with(name, "pe_") || str_starts_with(name, "pet_") || str_starts_with(name, "ped_") || str_starts_with(name, "pert_") || str_starts_with(name, "nat_") || str_starts_with(name, "__") {
+    if str_starts_with(name, "p_") || str_starts_with(name, "pe_") || str_starts_with(name, "pet_") || str_starts_with(name, "ped_") || str_starts_with(name, "pert_") || str_starts_with(name, "nat_") {
         return false;
     }
     if str_starts_with(name, "Vec_") || str_starts_with(name, "HashMap_") {
@@ -24510,16 +24730,24 @@ pub fn ng_par_thread(wi: i64, s: i64, e: i64) -> Vec<NatParBuf> {
     var out: Vec<NatParBuf> = Vec::new();
     var scratch: Vec<i64> = Vec::new();
     var i: i64 = 0;
-    while i < g_ng_par_n0 {
+    var sr_n0: i64;
+    // SAFETY: g_ng_par_n0 is written before the workers spawn and read-only after.
+    unsafe { sr_n0 = g_ng_par_n0; }
+    while i < sr_n0 {
         scratch.push(0 - 1);
         i = i + 1;
     }
     var ji: i64 = s;
     while ji < e {
-        if g_ng_par_fold.get(ji) >= 0 {
+        var sr_pf: bool;
+        // SAFETY: g_ng_par_fold is written before the workers spawn and read-only after.
+        unsafe { sr_pf = g_ng_par_fold.get(ji) >= 0; }
+        if sr_pf {
             out.push(ng_par_buf_new());
         } else {
-            var w: NatGen = g_ng_par_gens.get(wi);
+            var w: NatGen;
+            // SAFETY: g_ng_par_gens is written before the workers spawn and read-only after.
+            unsafe { w = g_ng_par_gens.get(wi); }
             w.e.labels = scratch;
             scratch = Vec::new();
             var b: NatParBuf = ng_par_emit_job(&mut w, ji);
@@ -24538,14 +24766,23 @@ pub fn ng_par_thread(wi: i64, s: i64, e: i64) -> Vec<NatParBuf> {
 /// places are reset afterwards, so the next job sees the table unplaced
 /// again.
 fn ng_par_emit_job(w: &mut NatGen, ji: i64) -> NatParBuf {
-    var rec: NatFnRec = g_ng_par_recs.get(ji);
-    var al: NatAlloc = g_ng_par_als.get(ji);
-    var taint: Vec<i64> = g_ng_par_taints.get(ji);
-    var n0: i64 = g_ng_par_n0;
+    var rec: NatFnRec;
+    // SAFETY: g_ng_par_recs is written before the workers spawn and read-only after.
+    unsafe { rec = g_ng_par_recs.get(ji); }
+    var al: NatAlloc;
+    // SAFETY: g_ng_par_als is written before the workers spawn and read-only after.
+    unsafe { al = g_ng_par_als.get(ji); }
+    var taint: Vec<i64>;
+    // SAFETY: g_ng_par_taints is written before the workers spawn and read-only after.
+    unsafe { taint = g_ng_par_taints.get(ji); }
+    var n0: i64;
+    // SAFETY: g_ng_par_n0 is written before the workers spawn and read-only after.
+    unsafe { n0 = g_ng_par_n0; }
     w.pl_keys = HashMap_new();
     w.lrow_open = false;
     w.cur_name = rec.name;
-    w.line_fix = g_ng_par_fix.get(ji);
+    // SAFETY: g_ng_par_fix is written before the workers spawn and read-only after.
+    unsafe { w.line_fix = g_ng_par_fix.get(ji); }
     w.tc_taint = taint;
     w.ldfwd_n = 0;
     w.par_log = "";
@@ -26626,7 +26863,8 @@ fn ng_fuse_rmw(g: &NatGen, mir: &mut Vec<MInst>, nvreg: i64, keep: i64) -> i64 {
 /// TG7: BMI2 is used under `--cpu x86-64-v3` / `x86-64-v4` only (the
 /// default and `baseline` keep to what every x86-64 the runtime runs on has).
 fn ng_x64_bmi2(g: &NatGen) -> bool {
-    return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4");
+    // SAFETY: g_nat_cpu is written from the command line before the workers spawn and read-only after.
+    unsafe { return ng_x64(g) && (g_nat_cpu == "x86-64-v3" || g_nat_cpu == "x86-64-v4"); }
 }
 
 fn ng_x64_cc(cc: i64) -> i64 {
@@ -30511,6 +30749,13 @@ fn ng_gen_call_std(g: &mut NatGen, id: i64, call_name: str, args: Vec<i64>, func
         ng_st_val(g, id, g.t0);
         return;
     }
+    // BG493: an f32 lives in its slot as its 32-bit pattern: the low word
+    if call_name == "p_f32_from_bits" && args.len() == 1 {
+        ng_ld_val(g, g.t0, args.get(0));
+        ng_ext(g, g.t0, g.t0, NEXT_ZW);
+        ng_st_val(g, id, g.t0);
+        return;
+    }
     if call_name == "p_f32_to_bits" && args.len() == 1 {
         // MI25: an f32 argument already is its 32-bit pattern (the machine
         // layer never widens one); an f64 argument (the C path converts it
@@ -31982,6 +32227,14 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
         g.lines_cur_fn = true;
         g_nat_line_file_ix = nat_line_file_index(ir_fn_src_file(name));
     }
+    // CN73: the rows a panic's trace reads (ng_gen_line_table), in every
+    // function with a file; what only a debugger reads (variables, their
+    // positions) stays -g's (dbg_fn)
+    var dbg_fn: bool = g.lines_cur_fn;
+    if !g.lines_cur_fn && ng_rt_rows_fn(name) {
+        g.lines_cur_fn = true;
+        g_nat_line_file_ix = nat_line_file_index(ir_fn_src_file(name));
+    }
     nat_line_fn_set(name, g_nat_line_file_ix);
     g.cur_line = 0;
     // The runtime's arithmetic wraps, as pe_ir's does
@@ -31995,7 +32248,7 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
     // Counted loops and integer ranges (checks.fd, shared with pe_ir and C):
     // the operations that cannot overflow or index out of bounds
     // (`FID_NAT_OFF=unchecked`: every check stays)
-    if ng_on("unchecked") {
+    if ng_on("unchecked") && !g_peir_debug_build {
         g.unchecked = peir_unchecked_ops(func, func.value_metas.len() + func.insts.len() + 16);
     } else {
         g.unchecked = Vec::new();
@@ -32259,7 +32512,7 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
             }
             if g.lines_cur_fn {
                 ng_note_line(g, func, iid);
-                if !mir_on {
+                if !mir_on && dbg_fn {
                     ng_dbg_dpos_mark(g);
                 }
             }
@@ -32272,7 +32525,7 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
             }
             ii = ii + 1;
         }
-        if g.lines_cur_fn && !mir_on {
+        if dbg_fn && !mir_on {
             ng_dbg_dpos_mark(g);
         }
         bi = bi + 1;
@@ -32282,7 +32535,7 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
     ng_epilogue(g);
     // DB4: the direct path's variables (FID_NAT_OFF=mir), now that its
     // code is in place
-    if !mir_on && g.lines_cur_fn && ng_on("dbgvars") {
+    if !mir_on && dbg_fn && ng_on("dbgvars") {
         ng_dbg_vars_direct(g, name, func, module, frame);
     }
     if mir_on {
@@ -32312,7 +32565,7 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
         // DB4: the source variables of a function that gets line rows;
         // CE8: on `--nat` Windows (no line rows) those of the input file's
         // functions too when -g asks for the frame table (ng_dbg_frames_on)
-        if (g.lines_cur_fn || (g.win && ng_dbg_frames_on() && HashMap_contains(g.line_fns, name))) && ng_on("dbgvars") {
+        if (dbg_fn || (g.win && ng_dbg_frames_on() && HashMap_contains(g.line_fns, name))) && ng_on("dbgvars") {
             ng_dbg_vars_note(g, name, func, module);
         }
         // DB7: the MIR as instruction selection recorded it
@@ -33175,7 +33428,7 @@ fn ng_gen_primitives2(g: &mut NatGen) {
 /// `FID_NAT_OFF=panicline`: never.
 fn ng_panic_label(g: &mut NatGen, which: i64) -> i64 {
     var line: i64 = g.cur_inst_line;
-    if line <= 0 || which < NP_DIV_OVF || !ng_on("panicline") {
+    if line <= 0 || which < NP_DIV_OVF || !ng_on("panicline") || ng_on("rtlines") {
         return g.panic_labels.get(which);
     }
     var key: str = int_to_str(which) + ":" + int_to_str(line);
@@ -33348,6 +33601,8 @@ fn ng_gen_data(g: &mut NatGen, module: &IrModule) {
     NatEnc_fix(&mut g.e, g.code_end_label, NATFIX_ABS64);
     NatEnc_quad(&mut g.e, 0);
     NatEnc_quad(&mut g.e, 0);
+    // CN73: the line table a panic's trace reads, right after it
+    ng_gen_line_table(g);
     // CE8 (`-g`): the frame table a panic reads, right after it
     if ng_dbg_frames_on() {
         ng_dbg_frames_data(g);
@@ -33427,8 +33682,11 @@ fn ng_collect_dyn_types(g: &mut NatGen, module: &IrModule) {
 
 /// A backend switch that is off unless FID_NAT_ON names it.
 fn ng_opt_in(name: str) -> bool {
-    if g_ng_env_ok {
-        return str_len(g_ng_env_on) > 0 && str_contains(g_ng_env_on, "," + name + ",");
+    // SAFETY: g_ng_env_ok/g_ng_env_on are written before the workers spawn and read-only after.
+    unsafe {
+        if g_ng_env_ok {
+            return str_len(g_ng_env_on) > 0 && str_contains(g_ng_env_on, "," + name + ",");
+        }
     }
     var on: str = p_getenv("FID_NAT_ON");
     if (on as i64) == 0 || str_len(on) == 0 {
@@ -36700,7 +36958,8 @@ fn ng_dbg_reg(g: &NatGen, r: i64, size: str, enc: str) -> i64 {
 /// relaxation, wins).
 fn ng_dbg_mark(g: &mut NatGen, rec: &NatFnRec, k: i64) {
     if k == 0 {
-        g.dbg_mark_on = g_ng_dbg_pend != 0 && HashMap_contains(g_ng_dbg_pend, rec.name);
+        // SAFETY: g_ng_dbg_pend is written before the workers spawn and read-only after.
+        unsafe { g.dbg_mark_on = g_ng_dbg_pend != 0 && HashMap_contains(g_ng_dbg_pend, rec.name); }
         var fresh: Vec<i64> = Vec::new();
         if g.dbg_mark_on {
             var i: i64 = 0;
@@ -39311,6 +39570,10 @@ fn nc_hit_at(g: &NatGen, name: str) -> i64 {
 /// entry carries rows).
 fn nc_key_of(g: &NatGen, f: &IrFunction) -> i64 {
     var rows: bool = ng_dbg_lines_ok(g) && ng_on("debug") && (HashMap_contains(g.line_fns, f.name) || (str_len(g_nat_lines_file) > 0 && str_len(ir_fn_src_file(f.name)) > 0));
+    // CN73: a panic's rows
+    if !rows && ng_rt_rows_fn(f.name) {
+        rows = true;
+    }
     var lw: i64 = 3;
     if rows {
         lw = 5;
@@ -39742,6 +40005,11 @@ fn nc_skel_fn(g: &mut NatGen, name: str, ix: i64, is_ct: bool) {
     var lon: bool = ng_dbg_lines_ok(g) && ng_on("debug") && HashMap_contains(g.line_fns, name);
     var lix: i64 = 0;
     if !lon && ng_dbg_lines_ok(g) && ng_on("debug") && str_len(g_nat_lines_file) > 0 && str_len(ir_fn_src_file(name)) > 0 {
+        lon = true;
+        lix = nat_line_file_index(ir_fn_src_file(name));
+    }
+    // CN73: a panic's rows (ng_gen_function's decision)
+    if !lon && ng_rt_rows_fn(name) {
         lon = true;
         lix = nat_line_file_index(ir_fn_src_file(name));
     }

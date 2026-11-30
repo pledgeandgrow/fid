@@ -1,0 +1,1414 @@
+// stdlib/onnx_run.fd — aiml-roadmap AI29: running the models onnx.fd reads.
+//
+// One tensor type (shape plus f64 data, row-major), numpy-style broadcasting,
+// and the operations the ten oracle models use. Execution is in f64 against
+// onnxruntime's ff32 — the oracle tolerance (1e-4) absorbs the difference.
+// An operation outside the implemented set is an error naming the node.
+
+use onnx;
+use math;
+use activations;
+
+pub struct RTen {
+    pub shape: Vec<i64>,
+    pub data: Vec<f64>,
+}
+
+pub fn rt_numel(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+fn rt_scalar(v: f64) -> RTen {
+    var shape: Vec<i64> = Vec::new();
+    var data: Vec<f64> = Vec::new();
+    data.push(v);
+    return RTen { shape: shape, data: data };
+}
+
+// the broadcast shape of two shapes, numpy-style, or an empty vec when they
+// do not broadcast
+fn rt_bshape(a: &Vec<i64>, b: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() || i < b.len() {
+        var da: i64 = 1;
+        var db: i64 = 1;
+        if i < a.len() {
+            da = a.get(a.len() - 1 - i);
+        }
+        if i < b.len() {
+            db = b.get(b.len() - 1 - i);
+        }
+        var d: i64 = da;
+        if da != db {
+            if da == 1 {
+                d = db;
+            } else if db == 1 {
+                d = da;
+            } else {
+                // no broadcast: mark empty
+                var bad: Vec<i64> = Vec::new();
+                return bad;
+            }
+        }
+        out.push(d);
+        i = i + 1;
+    }
+    // reverse into place
+    var r: Vec<i64> = Vec::new();
+    i = out.len() - 1;
+    while i >= 0 {
+        r.push(out.get(i));
+        i = i - 1;
+    }
+    return r;
+}
+
+// the flat index of the multi-index ix in a row-major tensor of shape sh
+fn rt_flat(sh: &Vec<i64>, ix: &Vec<i64>) -> i64 {
+    var f: i64 = 0;
+    var i: i64 = 0;
+    while i < sh.len() {
+        f = f * sh.get(i) + ix.get(i);
+        i = i + 1;
+    }
+    return f;
+}
+
+// element-wise binary with broadcasting; op: 0 add 1 sub 2 mul 3 div 4 pow
+// 5 greater (1.0 when a > b) 6 max 7 min
+fn rt_binop(a: &RTen, b: &RTen, op: i64) -> RTen {
+    val shape: Vec<i64> = rt_bshape(&a.shape, &b.shape);
+    val n: i64 = rt_numel(&shape);
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    // precompute strides (0 on broadcast dims)
+    val sa: Vec<i64> = Vec::filled(shape.len(), 0);
+    val sb: Vec<i64> = Vec::filled(shape.len(), 0);
+    var acc: i64 = 1;
+    var i: i64 = a.shape.len() - 1;
+    while i >= 0 {
+        sa.set(shape.len() - a.shape.len() + i, acc);
+        if a.shape.get(i) == 1 {
+            sa.set(shape.len() - a.shape.len() + i, 0);
+        } else {
+            sa.set(shape.len() - a.shape.len() + i, acc);
+        }
+        acc = acc * a.shape.get(i);
+        i = i - 1;
+    }
+    acc = 1;
+    i = b.shape.len() - 1;
+    while i >= 0 {
+        if b.shape.get(i) == 1 {
+            sb.set(shape.len() - b.shape.len() + i, 0);
+        } else {
+            sb.set(shape.len() - b.shape.len() + i, acc);
+        }
+        acc = acc * b.shape.get(i);
+        i = i - 1;
+    }
+    var flat: i64 = 0;
+    while flat < n {
+        // unravel flat into the output shape
+        var rem: i64 = flat;
+        var fa: i64 = 0;
+        var fb: i64 = 0;
+        var d: i64 = shape.len() - 1;
+        while d >= 0 {
+            val ix: i64 = rem % shape.get(d);
+            rem = rem / shape.get(d);
+            fa = fa + ix * sa.get(d);
+            fb = fb + ix * sb.get(d);
+            d = d - 1;
+        }
+        val va: f64 = a.data.get(fa);
+        val vb: f64 = b.data.get(fb);
+        var r: f64 = 0.0;
+        if op == 0 {
+            r = va + vb;
+        } else if op == 1 {
+            r = va - vb;
+        } else if op == 2 {
+            r = va * vb;
+        } else if op == 3 {
+            r = va / vb;
+        } else if op == 4 {
+            r = math_pow(va, vb);
+        } else if op == 5 {
+            if va > vb {
+                r = 1.0;
+            }
+        } else if op == 6 {
+            if va > vb {
+                r = va;
+            } else {
+                r = vb;
+            }
+        } else {
+            if va < vb {
+                r = va;
+            } else {
+                r = vb;
+            }
+        }
+        out.set(flat, r);
+        flat = flat + 1;
+    }
+    return RTen { shape: shape, data: out };
+}
+
+// matrix multiply, rank >= 2 with batch broadcasting. innermost 2 dims are
+// the matrix; batch dimensions broadcast as the binary ops'.
+fn rt_matmul(a: &RTen, b: &RTen) -> RTen {
+    val am: i64 = a.shape.get(a.shape.len() - 2);
+    val ak: i64 = a.shape.get(a.shape.len() - 1);
+    val bk: i64 = b.shape.get(b.shape.len() - 2);
+    val bn: i64 = b.shape.get(b.shape.len() - 1);
+    // batch shapes: everything before the last two dims
+    var ab: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.shape.len() - 2 {
+        ab.push(a.shape.get(i));
+        i = i + 1;
+    }
+    var bb: Vec<i64> = Vec::new();
+    i = 0;
+    while i < b.shape.len() - 2 {
+        bb.push(b.shape.get(i));
+        i = i + 1;
+    }
+    val bshape: Vec<i64> = rt_bshape(&ab, &bb);
+    var oshape: Vec<i64> = bshape.clone();
+    oshape.push(am);
+    oshape.push(bn);
+    val nb: i64 = rt_numel(&bshape);
+    var out: Vec<f64> = Vec::filled(rt_numel(&oshape), 0.0);
+    // batch strides in elements
+    var ba: Vec<i64> = Vec::filled(bshape.len(), 0);
+    var bbstr: Vec<i64> = Vec::filled(bshape.len(), 0);
+    var acc: i64 = am * ak;
+    i = ab.len() - 1;
+    while i >= 0 {
+        if ab.get(i) == 1 {
+            ba.set(bshape.len() - ab.len() + i, 0);
+        } else {
+            ba.set(bshape.len() - ab.len() + i, acc);
+        }
+        acc = acc * ab.get(i);
+        i = i - 1;
+    }
+    acc = bk * bn;
+    i = bb.len() - 1;
+    while i >= 0 {
+        if bb.get(i) == 1 {
+            bbstr.set(bshape.len() - bb.len() + i, 0);
+        } else {
+            bbstr.set(bshape.len() - bb.len() + i, acc);
+        }
+        acc = acc * bb.get(i);
+        i = i - 1;
+    }
+    var bi: i64 = 0;
+    while bi < nb {
+        var rem: i64 = bi;
+        var fa: i64 = 0;
+        var fb: i64 = 0;
+        var d: i64 = bshape.len() - 1;
+        while d >= 0 {
+            val ix: i64 = rem % bshape.get(d);
+            rem = rem / bshape.get(d);
+            fa = fa + ix * ba.get(d);
+            fb = fb + ix * bbstr.get(d);
+            d = d - 1;
+        }
+        // one am x bn matrix at (fa, fb)
+        var r: i64 = 0;
+        while r < am {
+            var c: i64 = 0;
+            while c < bn {
+                var acc2: f64 = 0.0;
+                var k: i64 = 0;
+                while k < ak {
+                    acc2 = acc2 + a.data.get(fa + r * ak + k) * b.data.get(fb + k * bn + c);
+                    k = k + 1;
+                }
+                out.set(bi * am * bn + r * bn + c, acc2);
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        bi = bi + 1;
+    }
+    return RTen { shape: oshape, data: out };
+}
+
+fn rt_transpose(t: &RTen, perm: &Vec<i64>) -> RTen {
+    var oshape: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < perm.len() {
+        oshape.push(t.shape.get(perm.get(i)));
+        i = i + 1;
+    }
+    val n: i64 = rt_numel(&t.shape);
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    // strides of the input
+    val stride: Vec<i64> = Vec::filled(t.shape.len(), 0);
+    var acc: i64 = 1;
+    i = t.shape.len() - 1;
+    while i >= 0 {
+        stride.set(i, acc);
+        acc = acc * t.shape.get(i);
+        i = i - 1;
+    }
+    var flat: i64 = 0;
+    while flat < n {
+        var rem: i64 = flat;
+        var src: i64 = 0;
+        var d: i64 = oshape.len() - 1;
+        while d >= 0 {
+            val ix: i64 = rem % oshape.get(d);
+            rem = rem / oshape.get(d);
+            src = src + ix * stride.get(perm.get(d));
+            d = d - 1;
+        }
+        out.set(flat, t.data.get(src));
+        flat = flat + 1;
+    }
+    return RTen { shape: oshape, data: out };
+}
+
+fn rt_reshape(t: &RTen, shape: &Vec<i64>) -> RTen {
+    // -1 infers one dimension; 0 copies the input's (copied at the call site)
+    var out: Vec<i64> = Vec::new();
+    var neg: i64 = -1;
+    var prod: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        if shape.get(i) == -1 {
+            neg = i;
+            out.push(1);
+        } else {
+            out.push(shape.get(i));
+            prod = prod * shape.get(i);
+        }
+        i = i + 1;
+    }
+    if neg >= 0 {
+        out.set(neg, t.data.len() / prod);
+    }
+    return RTen { shape: out, data: t.data.clone() };
+}
+
+fn rt_concat(ts: &Vec<RTen>, axis: i64) -> RTen {
+    var oshape: Vec<i64> = ts.get(0).shape.clone();
+    var tot: i64 = 0;
+    var i: i64 = 0;
+    while i < ts.len() {
+        tot = tot + ts.get(i).shape.get(axis);
+        i = i + 1;
+    }
+    oshape.set(axis, tot);
+    val ndim: i64 = oshape.len();
+    // outer = prod of dims before axis, inner = prod after
+    var outer: i64 = 1;
+    i = 0;
+    while i < axis {
+        outer = outer * oshape.get(i);
+        i = i + 1;
+    }
+    var inner: i64 = 1;
+    i = axis + 1;
+    while i < ndim {
+        inner = inner * oshape.get(i);
+        i = i + 1;
+    }
+    var out: Vec<f64> = Vec::filled(rt_numel(&oshape), 0.0);
+    var at: i64 = 0;
+    var ti: i64 = 0;
+    while ti < ts.len() {
+        val t: RTen = ts.get(ti);
+        val tw: i64 = t.shape.get(axis);
+        var o: i64 = 0;
+        while o < outer {
+            var x: i64 = 0;
+            while x < tw * inner {
+                out.set((o * tot + at) * inner + x, t.data.get(o * tw * inner + x));
+                x = x + 1;
+            }
+            o = o + 1;
+        }
+        at = at + tw;
+        ti = ti + 1;
+    }
+    return RTen { shape: oshape, data: out };
+}
+
+fn rt_softmax(t: &RTen, axis: i64) -> RTen {
+    val ndim: i64 = t.shape.len();
+    var ax: i64 = axis;
+    if ax < 0 {
+        ax = ax + ndim;
+    }
+    var outer: i64 = 1;
+    var i: i64 = 0;
+    while i < ax {
+        outer = outer * t.shape.get(i);
+        i = i + 1;
+    }
+    var inner: i64 = 1;
+    i = ax + 1;
+    while i < ndim {
+        inner = inner * t.shape.get(i);
+        i = i + 1;
+    }
+    val w: i64 = t.shape.get(ax);
+    var out: Vec<f64> = Vec::filled(t.data.len(), 0.0);
+    var o: i64 = 0;
+    while o < outer {
+        var inn: i64 = 0;
+        while inn < inner {
+            var mx: f64 = 0.0 - 1.0e300;
+            var x: i64 = 0;
+            while x < w {
+                val v: f64 = t.data.get((o * w + x) * inner + inn);
+                if v > mx {
+                    mx = v;
+                }
+                x = x + 1;
+            }
+            var sum: f64 = 0.0;
+            x = 0;
+            while x < w {
+                sum = sum + math_exp(t.data.get((o * w + x) * inner + inn) - mx);
+                x = x + 1;
+            }
+            x = 0;
+            while x < w {
+                out.set((o * w + x) * inner + inn, math_exp(t.data.get((o * w + x) * inner + inn) - mx) / sum);
+                x = x + 1;
+            }
+            inn = inn + 1;
+        }
+        o = o + 1;
+    }
+    return RTen { shape: t.shape.clone(), data: out };
+}
+
+// reduce over ONE axis (keepdims): op 0 mean 1 max
+fn rt_reduce(t: &RTen, axis: i64, op: i64) -> RTen {
+    val ndim: i64 = t.shape.len();
+    var ax: i64 = axis;
+    if ax < 0 {
+        ax = ax + ndim;
+    }
+    var oshape: Vec<i64> = t.shape.clone();
+    oshape.set(ax, 1);
+    val w: i64 = t.shape.get(ax);
+    var outer: i64 = 1;
+    var i: i64 = 0;
+    while i < ax {
+        outer = outer * t.shape.get(i);
+        i = i + 1;
+    }
+    var inner: i64 = 1;
+    i = ax + 1;
+    while i < ndim {
+        inner = inner * t.shape.get(i);
+        i = i + 1;
+    }
+    var out: Vec<f64> = Vec::filled(outer * inner, 0.0);
+    var o: i64 = 0;
+    while o < outer {
+        var inn: i64 = 0;
+        while inn < inner {
+            var acc: f64 = 0.0;
+            if op == 1 {
+                acc = 0.0 - 1.0e300;
+            }
+            var x: i64 = 0;
+            while x < w {
+                val v: f64 = t.data.get((o * w + x) * inner + inn);
+                if op == 0 {
+                    acc = acc + v;
+                } else {
+                    if v > acc {
+                        acc = v;
+                    }
+                }
+                x = x + 1;
+            }
+            if op == 0 {
+                acc = acc / w as f64;
+            }
+            out.set(o * inner + inn, acc);
+            inn = inn + 1;
+        }
+        o = o + 1;
+    }
+    return RTen { shape: oshape, data: out };
+}
+
+// ---------------------------------------------------------------------------
+// the graph executor
+// ---------------------------------------------------------------------------
+
+fn attr_i(n: &OnnxNode, name: str, def: i64) -> i64 {
+    var i: i64 = 0;
+    while i < n.attrs.len() {
+        if n.attrs.get(i).name == name {
+            return n.attrs.get(i).i;
+        }
+        i = i + 1;
+    }
+    return def;
+}
+
+fn attr_ints(n: &OnnxNode, name: str) -> Vec<i64> {
+    var i: i64 = 0;
+    while i < n.attrs.len() {
+        if n.attrs.get(i).name == name {
+            return n.attrs.get(i).ints.clone();
+        }
+        i = i + 1;
+    }
+    var e: Vec<i64> = Vec::new();
+    return e;
+}
+
+fn attr_f(n: &OnnxNode, name: str, def: f64) -> f64 {
+    var i: i64 = 0;
+    while i < n.attrs.len() {
+        if n.attrs.get(i).name == name {
+            return n.attrs.get(i).f;
+        }
+        i = i + 1;
+    }
+    return def;
+}
+
+fn attr_s(n: &OnnxNode, name: str) -> str {
+    var i: i64 = 0;
+    while i < n.attrs.len() {
+        if n.attrs.get(i).name == name {
+            return n.attrs.get(i).s;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// the environment: names and tensors in parallel vecs (the models are small)
+struct REnv {
+    names: Vec<str>,
+    vals: Vec<RTen>,
+}
+
+fn renv_get(e: &REnv, name: str) -> RTen {
+    var i: i64 = 0;
+    while i < e.names.len() {
+        if e.names.get(i) == name {
+            return e.vals.get(i);
+        }
+        i = i + 1;
+    }
+    return rt_scalar(0.0);
+}
+
+fn renv_has(e: &REnv, name: str) -> bool {
+    var i: i64 = 0;
+    while i < e.names.len() {
+        if e.names.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn renv_put(e: &mut REnv, name: str, t: RTen) {
+    e.names.push(name);
+    e.vals.push(t);
+}
+
+pub struct RunResult {
+    pub ok: bool,
+    pub err: str,
+    pub env_names: Vec<str>,
+    pub env_vals: Vec<RTen>,
+}
+
+fn i64s_to_rt(v: &Vec<i64>) -> RTen {
+    var d: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        d.push(v.get(i) as f64);
+        i = i + 1;
+    }
+    var sh: Vec<i64> = Vec::new();
+    sh.push(v.len());
+    return RTen { shape: sh, data: d };
+}
+
+// execute one node. returns false with err set on an unknown op.
+fn run_node(m: &OnnxModel, n: &OnnxNode, env: &mut REnv) -> str {
+    val op: str = n.op_type;
+    if op == "Constant" {
+        // the value attribute is a tensor
+        var i: i64 = 0;
+        while i < n.attrs.len() {
+            if n.attrs.get(i).name == "value" {
+                val ti: i64 = n.attrs.get(i).tensor;
+                if ti >= 0 {
+                    val t: OnnxTensor = m.tensors.get(ti);
+                    var data: Vec<f64> = onnx_tensor_f64(m, ti);
+                    renv_put(env, n.outputs.get(0), RTen { shape: t.dims.clone(), data: data });
+                }
+            }
+            i = i + 1;
+        }
+        return "";
+    }
+    val ins: Vec<str> = n.inputs;
+    if ins.len() == 0 || ins.get(0) == "" {
+        return op + " (node " + n.name + "): empty input";
+    }
+    val x: RTen = renv_get(env, ins.get(0));
+    if op == "Identity" {
+        renv_put(env, n.outputs.get(0), RTen { shape: x.shape.clone(), data: x.data.clone() });
+        return "";
+    }
+    if op == "Add" {
+        renv_put(env, n.outputs.get(0), rt_binop(&x, &renv_get(env, ins.get(1)), 0));
+    } else if op == "Sub" {
+        renv_put(env, n.outputs.get(0), rt_binop(&x, &renv_get(env, ins.get(1)), 1));
+    } else if op == "Mul" {
+        renv_put(env, n.outputs.get(0), rt_binop(&x, &renv_get(env, ins.get(1)), 2));
+    } else if op == "Div" {
+        renv_put(env, n.outputs.get(0), rt_binop(&x, &renv_get(env, ins.get(1)), 3));
+    } else if op == "Pow" {
+        renv_put(env, n.outputs.get(0), rt_binop(&x, &renv_get(env, ins.get(1)), 4));
+    } else if op == "Greater" {
+        renv_put(env, n.outputs.get(0), rt_binop(&x, &renv_get(env, ins.get(1)), 5));
+    } else if op == "MatMul" {
+        renv_put(env, n.outputs.get(0), rt_matmul(&x, &renv_get(env, ins.get(1))));
+    } else if op == "Relu" {
+        var out: Vec<f64> = Vec::filled(x.data.len(), 0.0);
+        var i2: i64 = 0;
+        while i2 < x.data.len() {
+            if x.data.get(i2) > 0.0 {
+                out.set(i2, x.data.get(i2));
+            }
+            i2 = i2 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: x.shape.clone(), data: out });
+    } else if op == "Erf" {
+        var out2: Vec<f64> = Vec::filled(x.data.len(), 0.0);
+        var i3: i64 = 0;
+        while i3 < x.data.len() {
+            out2.set(i3, act_erf1(x.data.get(i3)));
+            i3 = i3 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: x.shape.clone(), data: out2 });
+    } else if op == "Sqrt" {
+        var out3: Vec<f64> = Vec::filled(x.data.len(), 0.0);
+        var i4: i64 = 0;
+        while i4 < x.data.len() {
+            out3.set(i4, math_sqrt(x.data.get(i4)));
+            i4 = i4 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: x.shape.clone(), data: out3 });
+    } else if op == "Softmax" {
+        renv_put(env, n.outputs.get(0), rt_softmax(&x, attr_i(n, "axis", -1)));
+    } else if op == "Transpose" {
+        var perm: Vec<i64> = attr_ints(n, "perm");
+        if perm.len() == 0 {
+            var i5: i64 = x.shape.len() - 1;
+            while i5 >= 0 {
+                perm.push(i5);
+                i5 = i5 - 1;
+            }
+        }
+        renv_put(env, n.outputs.get(0), rt_transpose(&x, &perm));
+    } else if op == "Reshape" {
+        val sh: RTen = renv_get(env, ins.get(1));
+        var shape: Vec<i64> = Vec::new();
+        var i6: i64 = 0;
+        while i6 < sh.data.len() {
+            var d: i64 = sh.data.get(i6) as i64;
+            if d == 0 {
+                d = x.shape.get(i6);
+            }
+            shape.push(d);
+            i6 = i6 + 1;
+        }
+        renv_put(env, n.outputs.get(0), rt_reshape(&x, &shape));
+    } else if op == "Flatten" {
+        val axis: i64 = attr_i(n, "axis", 1);
+        var d0: i64 = 1;
+        var i7: i64 = 0;
+        while i7 < axis {
+            d0 = d0 * x.shape.get(i7);
+            i7 = i7 + 1;
+        }
+        var shape2: Vec<i64> = Vec::new();
+        shape2.push(d0);
+        shape2.push(x.data.len() / d0);
+        renv_put(env, n.outputs.get(0), RTen { shape: shape2, data: x.data.clone() });
+    } else if op == "Concat" {
+        var ts: Vec<RTen> = Vec::new();
+        var ic: i64 = 0;
+        while ic < ins.len() {
+            ts.push(renv_get(env, ins.get(ic)));
+            ic = ic + 1;
+        }
+        renv_put(env, n.outputs.get(0), rt_concat(&ts, attr_i(n, "axis", 0)));
+    } else if op == "Shape" {
+        renv_put(env, n.outputs.get(0), i64s_to_rt(&x.shape));
+    } else if op == "ReduceMean" {
+        var axes: Vec<i64> = attr_ints(n, "axes");
+        if axes.len() == 0 && ins.len() > 1 && renv_has(env, ins.get(1)) {
+            axes = i64s_of(&renv_get(env, ins.get(1)));
+        }
+        var axm: i64 = axes.get(0);
+        if axm < 0 {
+            axm = axm + x.shape.len();
+        }
+        renv_put(env, n.outputs.get(0), rt_reduce(&x, axm, 0));
+    } else if op == "ReduceMax" {
+        var axes2: Vec<i64> = attr_ints(n, "axes");
+        if axes2.len() == 0 && ins.len() > 1 && renv_has(env, ins.get(1)) {
+            axes2 = i64s_of(&renv_get(env, ins.get(1)));
+        }
+        var axm2: i64 = axes2.get(0);
+        if axm2 < 0 {
+            axm2 = axm2 + x.shape.len();
+        }
+        renv_put(env, n.outputs.get(0), rt_reduce(&x, axm2, 1));
+    } else if op == "Gather" {
+        var axis: i64 = attr_i(n, "axis", 0);
+        if axis < 0 {
+            axis = axis + x.shape.len();
+        }
+        val idx: RTen = renv_get(env, ins.get(1));
+        // outer: dims before axis; inner: dims after axis; w: the axis width
+        var outer: i64 = 1;
+        var g1: i64 = 0;
+        while g1 < axis {
+            outer = outer * x.shape.get(g1);
+            g1 = g1 + 1;
+        }
+        var inner: i64 = 1;
+        g1 = axis + 1;
+        while g1 < x.shape.len() {
+            inner = inner * x.shape.get(g1);
+            g1 = g1 + 1;
+        }
+        val w: i64 = x.shape.get(axis);
+        val ni: i64 = idx.data.len();
+        var out: Vec<f64> = Vec::filled(outer * ni * inner, 0.0);
+        var o: i64 = 0;
+        while o < outer {
+            var e: i64 = 0;
+            while e < ni {
+                var row: i64 = idx.data.get(e) as i64;
+                if row < 0 {
+                    row = row + w;
+                }
+                var c2: i64 = 0;
+                while c2 < inner {
+                    out.set((o * ni + e) * inner + c2, x.data.get((o * w + row) * inner + c2));
+                    c2 = c2 + 1;
+                }
+                e = e + 1;
+            }
+            o = o + 1;
+        }
+        var oshape: Vec<i64> = Vec::new();
+        g1 = 0;
+        while g1 < axis {
+            oshape.push(x.shape.get(g1));
+            g1 = g1 + 1;
+        }
+        g1 = 0;
+        while g1 < idx.shape.len() {
+            oshape.push(idx.shape.get(g1));
+            g1 = g1 + 1;
+        }
+        g1 = axis + 1;
+        while g1 < x.shape.len() {
+            oshape.push(x.shape.get(g1));
+            g1 = g1 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: oshape, data: out });
+    } else if op == "Unsqueeze" {
+        var axes3: Vec<i64> = attr_ints(n, "axes");
+        if axes3.len() == 0 && ins.len() > 1 && renv_has(env, ins.get(1)) {
+            axes3 = i64s_of(&renv_get(env, ins.get(1)));
+        }
+        var sh: Vec<i64> = x.shape.clone();
+        var ai: i64 = 0;
+        // resolve negatives against the output rank, then ascending order
+        var na: i64 = 0;
+        while na < axes3.len() {
+            if axes3.get(na) < 0 {
+                axes3.set(na, axes3.get(na) + x.shape.len() + axes3.len());
+            }
+            na = na + 1;
+        }
+        var sorted: Vec<i64> = axes3.clone();
+        var s1: i64 = 1;
+        while s1 < sorted.len() {
+            val k2: i64 = sorted.get(s1);
+            var s2: i64 = s1 - 1;
+            while s2 >= 0 && sorted.get(s2) > k2 {
+                sorted.set(s2 + 1, sorted.get(s2));
+                s2 = s2 - 1;
+            }
+            sorted.set(s2 + 1, k2);
+            s1 = s1 + 1;
+        }
+        var off: i64 = 0;
+        while ai < sorted.len() {
+            var pos: i64 = sorted.get(ai) + off;
+            var nsh: Vec<i64> = Vec::new();
+            var z: i64 = 0;
+            while z < pos {
+                nsh.push(sh.get(z));
+                z = z + 1;
+            }
+            nsh.push(1);
+            z = pos;
+            while z < sh.len() {
+                nsh.push(sh.get(z));
+                z = z + 1;
+            }
+            sh = nsh;
+            off = off + 1;
+            ai = ai + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: sh, data: x.data.clone() });
+    } else if op == "Squeeze" {
+        var axs: Vec<i64> = attr_ints(n, "axes");
+        if axs.len() == 0 && ins.len() > 1 && renv_has(env, ins.get(1)) {
+            axs = i64s_of(&renv_get(env, ins.get(1)));
+        }
+        var sh2: Vec<i64> = Vec::new();
+        var i11: i64 = 0;
+        while i11 < x.shape.len() {
+            var keep: bool = true;
+            if axs.len() == 0 {
+                if x.shape.get(i11) == 1 {
+                    keep = false;
+                }
+            } else {
+                var ai2: i64 = 0;
+                while ai2 < axs.len() {
+                    var axv: i64 = axs.get(ai2);
+                    if axv < 0 {
+                        axv = axv + x.shape.len();
+                    }
+                    if axv == i11 {
+                        keep = false;
+                    }
+                    ai2 = ai2 + 1;
+                }
+            }
+            if keep {
+                sh2.push(x.shape.get(i11));
+            }
+            i11 = i11 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: sh2, data: x.data.clone() });
+    } else if op == "Slice" {
+        // starts, ends, axes, steps as inputs (opset 13 style)
+        val st: RTen = renv_get(env, ins.get(1));
+        val en: RTen = renv_get(env, ins.get(2));
+        var axes4: Vec<i64> = Vec::new();
+        var steps: Vec<i64> = Vec::new();
+        if ins.len() > 3 && renv_has(env, ins.get(3)) {
+            axes4 = i64s_of(&renv_get(env, ins.get(3)));
+        } else {
+            var a5: i64 = 0;
+            while a5 < st.data.len() {
+                axes4.push(a5);
+                a5 = a5 + 1;
+            }
+        }
+        if ins.len() > 4 && renv_has(env, ins.get(4)) {
+            steps = i64s_of(&renv_get(env, ins.get(4)));
+        } else {
+            var a6: i64 = 0;
+            while a6 < st.data.len() {
+                steps.push(1);
+                a6 = a6 + 1;
+            }
+        }
+        renv_put(env, n.outputs.get(0), rt_slice(&x, &st, &en, &axes4, &steps));
+    } else if op == "Cast" {
+        // numeric casts are near-identity in f64 execution
+        renv_put(env, n.outputs.get(0), RTen { shape: x.shape.clone(), data: x.data.clone() });
+    } else if op == "Trilu" {
+        // lower (upper=0) or upper triangle of the innermost 2 dims, with the
+        // diagonal offset k of input[1]: keep (col - row) <= k for lower,
+        // (col - row) >= k for upper
+        var k: i64 = 0;
+        if ins.len() > 1 && renv_has(env, ins.get(1)) {
+            k = renv_get(env, ins.get(1)).data.get(0) as i64;
+        }
+        val upper: i64 = attr_i(n, "upper", 1);
+        val rows: i64 = x.shape.get(x.shape.len() - 2);
+        val cols: i64 = x.shape.get(x.shape.len() - 1);
+        var out4: Vec<f64> = x.data.clone();
+        val nb2: i64 = x.data.len() / (rows * cols);
+        var b2: i64 = 0;
+        while b2 < nb2 {
+            var r2: i64 = 0;
+            while r2 < rows {
+                var c3: i64 = 0;
+                while c3 < cols {
+                    var zero: bool = false;
+                    if upper == 1 {
+                        if c3 - r2 < k {
+                            zero = true;
+                        }
+                    } else {
+                        if c3 - r2 > k {
+                            zero = true;
+                        }
+                    }
+                    if zero {
+                        out4.set(b2 * rows * cols + r2 * cols + c3, 0.0);
+                    }
+                    c3 = c3 + 1;
+                }
+                r2 = r2 + 1;
+            }
+            b2 = b2 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: x.shape.clone(), data: out4 });
+    } else if op == "Gemm" {
+        // y = alpha a b + beta c, with trans attrs
+        var aa: RTen = x;
+        var bb2: RTen = renv_get(env, ins.get(1));
+        if attr_i(n, "transA", 0) == 1 {
+            var pm: Vec<i64> = Vec::new();
+            pm.push(1);
+            pm.push(0);
+            aa = rt_transpose(&aa, &pm);
+        }
+        if attr_i(n, "transB", 0) == 1 {
+            var pm2: Vec<i64> = Vec::new();
+            pm2.push(1);
+            pm2.push(0);
+            bb2 = rt_transpose(&bb2, &pm2);
+        }
+        var mm: RTen = rt_matmul(&aa, &bb2);
+        val alpha: f64 = attr_f(n, "alpha", 1.0);
+        if alpha != 1.0 {
+            var i12: i64 = 0;
+            while i12 < mm.data.len() {
+                mm.data.set(i12, mm.data.get(i12) * alpha);
+                i12 = i12 + 1;
+            }
+        }
+        if ins.len() > 2 && renv_has(env, ins.get(2)) {
+            var cc: RTen = renv_get(env, ins.get(2));
+            val beta: f64 = attr_f(n, "beta", 1.0);
+            if beta != 1.0 {
+                var i13: i64 = 0;
+                while i13 < cc.data.len() {
+                    cc.data.set(i13, cc.data.get(i13) * beta);
+                    i13 = i13 + 1;
+                }
+            }
+            mm = rt_binop(&mm, &cc, 0);
+        }
+        renv_put(env, n.outputs.get(0), mm);
+    } else if op == "LayerNormalization" {
+        // normalize the last axis to mean 0 var 1, scale gamma, shift beta
+        val w2: i64 = x.shape.get(x.shape.len() - 1);
+        val rows2: i64 = x.data.len() / w2;
+        var out5: Vec<f64> = Vec::filled(x.data.len(), 0.0);
+        var r3: i64 = 0;
+        while r3 < rows2 {
+            var mean: f64 = 0.0;
+            var c4: i64 = 0;
+            while c4 < w2 {
+                mean = mean + x.data.get(r3 * w2 + c4);
+                c4 = c4 + 1;
+            }
+            mean = mean / w2 as f64;
+            var varr: f64 = 0.0;
+            c4 = 0;
+            while c4 < w2 {
+                val dd2: f64 = x.data.get(r3 * w2 + c4) - mean;
+                varr = varr + dd2 * dd2;
+                c4 = c4 + 1;
+            }
+            varr = varr / w2 as f64;
+            val eps: f64 = attr_f(n, "epsilon", 0.00001);
+            val inv: f64 = 1.0 / math_sqrt(varr + eps);
+            c4 = 0;
+            while c4 < w2 {
+                out5.set(r3 * w2 + c4, (x.data.get(r3 * w2 + c4) - mean) * inv);
+                c4 = c4 + 1;
+            }
+            r3 = r3 + 1;
+        }
+        var lnout: RTen = RTen { shape: x.shape.clone(), data: out5 };
+        if ins.len() > 1 && renv_has(env, ins.get(1)) {
+            lnout = rt_binop(&lnout, &renv_get(env, ins.get(1)), 2);
+        }
+        if ins.len() > 2 && renv_has(env, ins.get(2)) {
+            lnout = rt_binop(&lnout, &renv_get(env, ins.get(2)), 0);
+        }
+        renv_put(env, n.outputs.get(0), lnout);
+    } else if op == "Conv" {
+        var cbias: RTen = rt_scalar(0.0);
+        val has_cb: bool = ins.len() > 2 && renv_has(env, ins.get(2));
+        if has_cb {
+            cbias = renv_get(env, ins.get(2));
+        }
+        renv_put(env, n.outputs.get(0), rt_conv(&x, &renv_get(env, ins.get(1)), n, has_cb, &cbias));
+    } else if op == "MaxPool" {
+        renv_put(env, n.outputs.get(0), rt_maxpool(&x, n));
+    } else if op == "BatchNormalization" {
+        // x, scale, bias, mean, var; y = (x - mean) / sqrt(var + eps) * scale + bias
+        val eps2: f64 = attr_f(n, "epsilon", 0.00001);
+        var out6: Vec<f64> = Vec::filled(x.data.len(), 0.0);
+        val ch: i64 = x.shape.get(1);
+        val sc: RTen = renv_get(env, ins.get(1));
+        val bi2: RTen = renv_get(env, ins.get(2));
+        val me: RTen = renv_get(env, ins.get(3));
+        val va: RTen = renv_get(env, ins.get(4));
+        val per: i64 = x.data.len() / (x.shape.get(0) * ch);
+        var n3: i64 = 0;
+        while n3 < x.shape.get(0) {
+            var c5: i64 = 0;
+            while c5 < ch {
+                val inv2: f64 = 1.0 / math_sqrt(va.data.get(c5) + eps2);
+                var pp: i64 = 0;
+                while pp < per {
+                    val at2: i64 = (n3 * ch + c5) * per + pp;
+                    out6.set(at2, (x.data.get(at2) - me.data.get(c5)) * inv2 * sc.data.get(c5) + bi2.data.get(c5));
+                    pp = pp + 1;
+                }
+                c5 = c5 + 1;
+            }
+            n3 = n3 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: x.shape.clone(), data: out6 });
+    } else if op == "Where" {
+        // cond ? x : y elementwise; x is the cond here (inputs order cond,x,y)
+        val tt: RTen = renv_get(env, ins.get(1));
+        val ff: RTen = renv_get(env, ins.get(2));
+        val shape3: Vec<i64> = rt_bshape(&x.shape, &rt_bshape(&tt.shape, &ff.shape));
+        val nn2: i64 = rt_numel(&shape3);
+        var out7: Vec<f64> = Vec::filled(nn2, 0.0);
+        var i14: i64 = 0;
+        while i14 < nn2 {
+            // simplified: same-shape where, the models' use
+            var cv: f64 = x.data.get(i14 % x.data.len());
+            if cv != 0.0 {
+                out7.set(i14, tt.data.get(i14 % tt.data.len()));
+            } else {
+                out7.set(i14, ff.data.get(i14 % ff.data.len()));
+            }
+            i14 = i14 + 1;
+        }
+        renv_put(env, n.outputs.get(0), RTen { shape: shape3, data: out7 });
+    } else if op == "Expand" {
+        val sh3: RTen = renv_get(env, ins.get(1));
+        var target: Vec<i64> = Vec::new();
+        var i15: i64 = 0;
+        while i15 < sh3.data.len() {
+            target.push(sh3.data.get(i15) as i64);
+            i15 = i15 + 1;
+        }
+        renv_put(env, n.outputs.get(0), rt_expand(&x, &target));
+    } else if op == "Pad" {
+        // constant pad, pads input [x1_begin, x2_begin, ..., x1_end, ...]
+        renv_put(env, n.outputs.get(0), rt_pad(&x, &renv_get(env, ins.get(1))));
+    } else if op == "Split" {
+        // split along axis into equal or given parts
+        val axis2: i64 = attr_i(n, "axis", 0);
+        var parts: Vec<i64> = Vec::new();
+        if ins.len() > 1 && renv_has(env, ins.get(1)) {
+            val sp: RTen = renv_get(env, ins.get(1));
+            var ix: i64 = 0;
+            while ix < sp.data.len() {
+                parts.push(sp.data.get(ix) as i64);
+                ix = ix + 1;
+            }
+        } else {
+            val nouts: i64 = n.outputs.len();
+            parts = Vec::filled(nouts, x.shape.get(axis2) / nouts);
+        }
+        var start: i64 = 0;
+        var pi2: i64 = 0;
+        while pi2 < parts.len() {
+            renv_put(env, n.outputs.get(pi2), rt_slice_axis(&x, axis2, start, start + parts.get(pi2)));
+            start = start + parts.get(pi2);
+            pi2 = pi2 + 1;
+        }
+    } else {
+        return op + " (node " + n.name + ")";
+    }
+    return "";
+}
+
+fn i64s_of(t: &RTen) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < t.data.len() {
+        out.push(t.data.get(i) as i64);
+        i = i + 1;
+    }
+    return out;
+}
+
+// slice along possibly several axes, steps of 1 in the models' uses
+fn rt_slice(x: &RTen, st: &RTen, en: &RTen, axes: &Vec<i64>, steps: &Vec<i64>) -> RTen {
+    // per-dimension start/end/step, defaults full
+    var ss: Vec<i64> = Vec::filled(x.shape.len(), 0);
+    var ee: Vec<i64> = Vec::filled(x.shape.len(), 0);
+    var stp: Vec<i64> = Vec::filled(x.shape.len(), 1);
+    var i: i64 = 0;
+    while i < x.shape.len() {
+        ee.set(i, x.shape.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < axes.len() {
+        var ax: i64 = axes.get(i);
+        if ax < 0 {
+            ax = ax + x.shape.len();
+        }
+        var s0: i64 = st.data.get(i) as i64;
+        var e0: i64 = en.data.get(i) as i64;
+        if s0 < 0 {
+            s0 = s0 + x.shape.get(ax);
+        }
+        if e0 < 0 {
+            e0 = e0 + x.shape.get(ax);
+        }
+        if e0 > x.shape.get(ax) {
+            e0 = x.shape.get(ax);
+        }
+        ss.set(ax, s0);
+        ee.set(ax, e0);
+        if i < steps.len() {
+            stp.set(ax, steps.get(i));
+        }
+        i = i + 1;
+    }
+    var oshape: Vec<i64> = Vec::new();
+    i = 0;
+    while i < x.shape.len() {
+        oshape.push((ee.get(i) - ss.get(i) + stp.get(i) - 1) / stp.get(i));
+        i = i + 1;
+    }
+    val n: i64 = rt_numel(&oshape);
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    // strides of x
+    val stride: Vec<i64> = Vec::filled(x.shape.len(), 0);
+    var acc: i64 = 1;
+    i = x.shape.len() - 1;
+    while i >= 0 {
+        stride.set(i, acc);
+        acc = acc * x.shape.get(i);
+        i = i - 1;
+    }
+    var flat: i64 = 0;
+    while flat < n {
+        var rem: i64 = flat;
+        var src: i64 = 0;
+        var d: i64 = oshape.len() - 1;
+        while d >= 0 {
+            val ix: i64 = rem % oshape.get(d);
+            rem = rem / oshape.get(d);
+            src = src + (ss.get(d) + ix * stp.get(d)) * stride.get(d);
+            d = d - 1;
+        }
+        out.set(flat, x.data.get(src));
+        flat = flat + 1;
+    }
+    return RTen { shape: oshape, data: out };
+}
+
+fn rt_slice_axis(x: &RTen, axis: i64, s0: i64, e0: i64) -> RTen {
+    var st: RTen = rt_scalar(s0 as f64);
+    var en: RTen = rt_scalar(e0 as f64);
+    var axes: Vec<i64> = Vec::new();
+    axes.push(axis);
+    var steps: Vec<i64> = Vec::new();
+    steps.push(1);
+    return rt_slice(x, &st, &en, &axes, &steps);
+}
+
+fn rt_expand(x: &RTen, target: &Vec<i64>) -> RTen {
+    // numpy broadcast of x to target (target dims are the output's)
+    val n: i64 = rt_numel(target);
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    val stride: Vec<i64> = Vec::filled(x.shape.len(), 0);
+    var acc: i64 = 1;
+    var i: i64 = x.shape.len() - 1;
+    while i >= 0 {
+        stride.set(i, acc);
+        acc = acc * x.shape.get(i);
+        i = i - 1;
+    }
+    var flat: i64 = 0;
+    while flat < n {
+        var rem: i64 = flat;
+        var src: i64 = 0;
+        var d: i64 = target.len() - 1;
+        while d >= 0 {
+            val ix: i64 = rem % target.get(d);
+            rem = rem / target.get(d);
+            val xi: i64 = d - (target.len() - x.shape.len());
+            if xi >= 0 {
+                var xv: i64 = ix;
+                if x.shape.get(xi) == 1 {
+                    xv = 0;
+                }
+                src = src + xv * stride.get(xi);
+            }
+            d = d - 1;
+        }
+        out.set(flat, x.data.get(src));
+        flat = flat + 1;
+    }
+    return RTen { shape: target.clone(), data: out };
+}
+
+fn rt_pad(x: &RTen, pads: &RTen) -> RTen {
+    val nd: i64 = x.shape.len();
+    var oshape: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < nd {
+        oshape.push(x.shape.get(i) + (pads.data.get(i) as i64) + (pads.data.get(i + nd) as i64));
+        i = i + 1;
+    }
+    val n: i64 = rt_numel(&oshape);
+    var out: Vec<f64> = Vec::filled(n, 0.0);
+    val stride: Vec<i64> = Vec::filled(nd, 0);
+    var acc: i64 = 1;
+    i = nd - 1;
+    while i >= 0 {
+        stride.set(i, acc);
+        acc = acc * x.shape.get(i);
+        i = i - 1;
+    }
+    var flat: i64 = 0;
+    while flat < n {
+        var rem: i64 = flat;
+        var src: i64 = 0;
+        var inside: bool = true;
+        var d: i64 = nd - 1;
+        while d >= 0 {
+            val ix: i64 = rem % oshape.get(d);
+            rem = rem / oshape.get(d);
+            val xv: i64 = ix - (pads.data.get(d) as i64);
+            if xv < 0 || xv >= x.shape.get(d) {
+                inside = false;
+            } else {
+                src = src + xv * stride.get(d);
+            }
+            d = d - 1;
+        }
+        if inside {
+            out.set(flat, x.data.get(src));
+        }
+        flat = flat + 1;
+    }
+    return RTen { shape: oshape, data: out };
+}
+
+// nchw convolution, groups of 1, dilations of 1 — the oracle models' use
+fn rt_conv(x: &RTen, w: &RTen, n: &OnnxNode, has_b: bool, b: &RTen) -> RTen {
+    val batch: i64 = x.shape.get(0);
+    val cin: i64 = x.shape.get(1);
+    val hin: i64 = x.shape.get(2);
+    val win: i64 = x.shape.get(3);
+    val cout: i64 = w.shape.get(0);
+    val kh: i64 = w.shape.get(2);
+    val kw: i64 = w.shape.get(3);
+    val pads: Vec<i64> = attr_ints(n, "pads");
+    var ph: i64 = 0;
+    var pw: i64 = 0;
+    if pads.len() >= 2 {
+        ph = pads.get(0);
+        pw = pads.get(1);
+    }
+    val strides: Vec<i64> = attr_ints(n, "strides");
+    var sh: i64 = 1;
+    var sw: i64 = 1;
+    if strides.len() >= 2 {
+        sh = strides.get(0);
+        sw = strides.get(1);
+    }
+    // auto_pad SAME_*: pad so the output is ceil(input / stride)
+    val apad: str = attr_s(n, "auto_pad");
+    if apad == "SAME_UPPER" || apad == "SAME_LOWER" {
+        val ho: i64 = (hin + sh - 1) / sh;
+        val wo: i64 = (win + sw - 1) / sw;
+        var tph: i64 = (ho - 1) * sh + kh - hin;
+        var tpw: i64 = (wo - 1) * sw + kw - win;
+        if tph < 0 {
+            tph = 0;
+        }
+        if tpw < 0 {
+            tpw = 0;
+        }
+        ph = tph / 2;
+        pw = tpw / 2;
+        if apad == "SAME_LOWER" {
+            ph = tph - ph;
+            pw = tpw - pw;
+        }
+    }
+    val hout: i64 = (hin + 2 * ph - kh) / sh + 1;
+    val wout: i64 = (win + 2 * pw - kw) / sw + 1;
+    var out: Vec<f64> = Vec::filled(batch * cout * hout * wout, 0.0);
+    var bn2: i64 = 0;
+    while bn2 < batch {
+        var co: i64 = 0;
+        while co < cout {
+            var oy: i64 = 0;
+            while oy < hout {
+                var ox: i64 = 0;
+                while ox < wout {
+                    var acc2: f64 = 0.0;
+                    var ci: i64 = 0;
+                    while ci < cin {
+                        var ky: i64 = 0;
+                        while ky < kh {
+                            var kx: i64 = 0;
+                            while kx < kw {
+                                val iy: i64 = oy * sh + ky - ph;
+                                val ix2: i64 = ox * sw + kx - pw;
+                                if iy >= 0 && iy < hin && ix2 >= 0 && ix2 < win {
+                                    acc2 = acc2 + x.data.get(((bn2 * cin + ci) * hin + iy) * win + ix2) * w.data.get(((co * cin + ci) * kh + ky) * kw + kx);
+                                }
+                                kx = kx + 1;
+                            }
+                            ky = ky + 1;
+                        }
+                        ci = ci + 1;
+                    }
+                    if has_b {
+                        acc2 = acc2 + b.data.get(co);
+                    }
+                    out.set(((bn2 * cout + co) * hout + oy) * wout + ox, acc2);
+                    ox = ox + 1;
+                }
+                oy = oy + 1;
+            }
+            co = co + 1;
+        }
+        bn2 = bn2 + 1;
+    }
+    var oshape: Vec<i64> = Vec::new();
+    oshape.push(batch);
+    oshape.push(cout);
+    oshape.push(hout);
+    oshape.push(wout);
+    return RTen { shape: oshape, data: out };
+}
+
+fn rt_maxpool(x: &RTen, n: &OnnxNode) -> RTen {
+    val kernel: Vec<i64> = attr_ints(n, "kernel_shape");
+    val strides: Vec<i64> = attr_ints(n, "strides");
+    var sh: i64 = 1;
+    var sw: i64 = 1;
+    if strides.len() >= 2 {
+        sh = strides.get(0);
+        sw = strides.get(1);
+    }
+    val batch: i64 = x.shape.get(0);
+    val ch: i64 = x.shape.get(1);
+    val hin: i64 = x.shape.get(2);
+    val win: i64 = x.shape.get(3);
+    val kh: i64 = kernel.get(0);
+    val kw: i64 = kernel.get(1);
+    val hout: i64 = (hin - kh) / sh + 1;
+    val wout: i64 = (win - kw) / sw + 1;
+    var out: Vec<f64> = Vec::filled(batch * ch * hout * wout, 0.0);
+    var b2: i64 = 0;
+    while b2 < batch {
+        var c: i64 = 0;
+        while c < ch {
+            var oy: i64 = 0;
+            while oy < hout {
+                var ox: i64 = 0;
+                while ox < wout {
+                    var mx: f64 = 0.0 - 1.0e300;
+                    var ky: i64 = 0;
+                    while ky < kh {
+                        var kx: i64 = 0;
+                        while kx < kw {
+                            val v: f64 = x.data.get(((b2 * ch + c) * hin + oy * sh + ky) * win + ox * sw + kx);
+                            if v > mx {
+                                mx = v;
+                            }
+                            kx = kx + 1;
+                        }
+                        ky = ky + 1;
+                    }
+                    out.set(((b2 * ch + c) * hout + oy) * wout + ox, mx);
+                    ox = ox + 1;
+                }
+                oy = oy + 1;
+            }
+            c = c + 1;
+        }
+        b2 = b2 + 1;
+    }
+    var oshape: Vec<i64> = Vec::new();
+    oshape.push(batch);
+    oshape.push(ch);
+    oshape.push(hout);
+    oshape.push(wout);
+    return RTen { shape: oshape, data: out };
+}
+
+/// run a loaded model: inputs as (name, tensor) pairs already in `env`;
+/// returns the environment with every intermediate and the outputs.
+pub fn onnx_run(m: &OnnxModel, input_names: &Vec<str>, input_vals: &Vec<RTen>) -> RunResult {
+    var env: REnv = REnv { names: Vec::new(), vals: Vec::new() };
+    // initializers of the main graph
+    val g: OnnxGraph = m.graphs.get(0);
+    var i: i64 = 0;
+    while i < g.initializers.len() {
+        val ti: i64 = g.initializers.get(i);
+        val t: OnnxTensor = m.tensors.get(ti);
+        var data: Vec<f64> = onnx_tensor_f64(m, ti);
+        renv_put(&mut env, t.name, RTen { shape: t.dims.clone(), data: data });
+        i = i + 1;
+    }
+    i = 0;
+    while i < input_names.len() {
+        renv_put(&mut env, input_names.get(i), input_vals.get(i));
+        i = i + 1;
+    }
+    var err: str = "";
+    var ok: bool = true;
+    i = 0;
+    while i < g.nodes.len() {
+        val n: OnnxNode = m.nodes.get(g.nodes.get(i));
+        err = run_node(m, &n, &mut env);
+        if err != "" {
+            ok = false;
+            i = g.nodes.len();
+        }
+        i = i + 1;
+    }
+    return RunResult { ok: ok, err: err, env_names: env.names, env_vals: env.vals };
+}

@@ -21,6 +21,14 @@
 > CommittedBytes`, not only the free memory; `SPLIT_OPT=-O1 JOBS=1
 > ./scripts/build-selfhost.sh` builds every unit where -O2 does not fit.
 
+> **Nov 29 build-provenance note:** the working tree's typechecker exempts
+> race-checked global reads inside `unsafe { }` blocks (uncommitted), and
+> the parallel lexer/borrowck workers rely on that exemption. A fid binary
+> built BEFORE the exemption (e.g. build/cur/fid.exe of Nov 29 03:47)
+> fails to compile the tree with E082 race errors; use a binary built from
+> the current tree (build/cn-surface/fid-cn4.exe or newer) for self-emit
+> builds. `fid emit compiler/main.fd` then takes about 9 minutes.
+
 ## Build & Test Commands
 
 ### Self-hosted compiler
