@@ -35,17 +35,27 @@ Ark package manager. The Rust bootstrap (`src/*.rs`, 57 files,
 function that enforces it: [language reference](reference.md). The
 frozen `fidesc` checks less: [language-guide.md § 10](language-guide.md).
 
-**Tests.** On the **v0.8.8 compiler** (Nov 30): conformance 1,675 of 1,675,
-the leak gate 11 of 11, `fid check compiler/main.fd` with no errors. The
-night before, with the compiler of Nov 29, the C lanes of the suite ran
-under QEMU (`scripts/suite-all.sh`): 1,467 programs pass on x86-64 Linux
-and 1,466 on AArch64 Linux, of about 1,560 each; the failures were
-mostly tests that need sockets, signals or system libraries under QEMU,
-and task-order tests whose reference came from a natively built `fid`
-(the reference must be a C-built `fid`: a native one runs interpreted
-tasks to completion). The Nov 30 fixes turned 47 of them into passes in
-a 304-program sample. The Windows lanes and RISC-V were not run on this
-compiler. On the **v0.8.7 compiler** (Nov 28): the 302
+**Tests.** On the **v0.8.8 compiler** (Nov 30): conformance 1,675 of
+1,675, the leak gate 11 of 11, `fid check compiler/main.fd` with no
+errors. The night before, with the compiler of Nov 29, the C lanes of
+the suite ran under QEMU (`scripts/suite-all.sh`): 1,467 programs pass
+on x86-64 Linux and 1,466 on AArch64 Linux, of about 1,560 each; the
+failures were mostly tests that need sockets, signals or system
+libraries under QEMU, and task-order tests whose reference came from a
+natively built `fid` (the reference must be a C-built `fid`: a native
+one runs interpreted tasks to completion). The Nov 30 fixes turned 47 of
+them into passes in a 304-program sample. On Dec 1 the three Windows
+lanes ran on the release `fid.exe` itself, of about 1,560 programs each:
+1,532 pass through C, 1,525 on `emit` (pe_ir) and 1,536 on `--nat`. The
+rest need a system library (SDL2, sqlite3), are checked against the
+wrong reference (the interpreter cannot open sockets or run drops) or
+are pe_ir gaps that 0.8.7 has too. The run found two bugs that shipped
+in 0.8.8 (BG499, BG500): `--nat` built no program, and the MySQL and
+Postgres `Database` drivers did not compile. Both are fixed in the
+repository's `stdlib/` (Dec 1), which `fid` reads at run time; the 0.8.8
+installer's `stdlib/` does not have the fixes. RISC-V was not run on
+this compiler.
+On the **v0.8.7 compiler** (Nov 28): the 302
 BG258–BG490 regression tests on run, ccompile, emit and `--nat` (all
 pass), conformance 1,618 of 1,618 on run, the leak gate 11 of 11,
 `fid check compiler/main.fd` with no errors; `verify-selfhost.sh` as in
@@ -62,12 +72,13 @@ programs, 1,675 conformance programs (one per rule of reference.md
 §1–§13), 47 selfhost, 11 leak-gate programs.
 
 **Bugs.** The whole-repo reviews (Nov 22, Nov 24, Nov 27) fill
-[bugs-roadmap.md](../roadmap/bugs-roadmap.md): 498 entries on Nov 30,
-495 done, 3 partly done, **0 open**. The partly done: BG229 (the
+[bugs-roadmap.md](../roadmap/bugs-roadmap.md): 502 entries on Dec 1,
+499 done, 3 partly done, **0 open**. The partly done: BG229 (the
 interpreter's `txn` memory), BG243 (debug lines of inlined calls) and
 BG431 (closures that capture a `str` or `Vec` still leak). 42 entries
 were closed between v0.8.7 and v0.8.8, among them nine of the ten that
-v0.8.7 left partly done and BG491–BG498. Known-bugs.md additionally lists the open 2g.* items. The reviews read code rather than run programs; entries
+v0.8.7 left partly done and BG491–BG498; BG499–BG502, found by the
+Windows lanes on Dec 1, are fixed. Known-bugs.md additionally lists the open 2g.* items. The reviews read code rather than run programs; entries
 marked "confirmed" were reproduced.
 
 **CI.** `ci.yml`, `tier1.yml` and `macos-native.yml` have not had a
@@ -146,8 +157,10 @@ Mac**.
   build but have never run.
 - **Ecosystem:** the pacts index is just starting (`ark add textkit`
   is the one published pact); few libraries exist beyond the stdlib.
-- **v0.8.8 known issues (Nov 30):** the Windows suite lanes and RISC-V
-  were not run on this compiler; the installer is not code-signed; the
+- **v0.8.8 known issues (Nov 30, Dec 1):** `--nat` builds nothing and
+  the MySQL and Postgres drivers do not compile with the installer's
+  `stdlib/` (BG499, BG500: fixed in the repository); RISC-V was not run
+  on this compiler; the installer is not code-signed; the
   playground still runs the 0.8.7 compiler. (v0.8.7, Nov 28: BG484's
   formatter style flags 67 existing lines.)
 - **Not for safety-critical use.** `fid qualify` produces evidence

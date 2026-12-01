@@ -84,6 +84,10 @@ BG205 (a Linux C build), BG229 (a txn still costs about 0.8 s next to a
 large heap under `fid run`), BG243 (the inline sites of nat_ir and the PDB),
 and the ten above (BG323, BG359, BG366, BG369, BG384, BG431, BG435, BG438,
 BG475, BG485).
+Status Dec 1: the three Windows lanes of the suite (scripts/suite-all.sh:
+C, emit, --nat) ran on the v0.8.8-unstable fid.exe and found BG499-BG502,
+all fixed the same day. The file is 502 entries: 499 done, 3 partly
+(BG229, BG243, BG431), 0 open.
 
 Status markers as in the other roadmaps: `[ ]` open, `[~]` partly done,
 `[x]` done.
@@ -9946,3 +9950,44 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       struct by address like any struct (Vec, HashMap, Box, Rc and Arc
       stay handles). test_bg498_copy_through_ref prints 2 on run,
       ccompile, emit and --nat with the v0.8.8-unstable fid.
+- [x] BG499. **`--nat` builds no program with the v0.8.8 stdlib.** Found
+      Dec 1 by the `--nat` Windows lane: all 1,546 programs failed to
+      build with "Type error (module 'core', line 936): undefined
+      variable 'f'" (the line is wrong: the merged runtime is reported
+      as core). The Nov 30 sendto/recvfrom change in
+      stdlib/linux_runtime/win.fd called `pe_win_sendto(a, b, c, d, e,
+      f)` and `pe_win_recvfrom(..., f)` inside `pe_win_socket_call`,
+      which takes five arguments after `n`. Linux targets merge sys.fd,
+      not win.fd, so only `--nat` Windows saw it, and no lane ran it
+      before the release. **Fixed Dec 1:** `pe_win_socket_call` takes
+      `f`, and `pe_win_syscall` passes it. The `--nat` lane then: 1,536
+      passed, 8 failed, 2 did not build.
+- [x] BG500. **The MySQL and Postgres `Database` drivers do not compile.**
+      Found Dec 1 by the C and emit Windows lanes (test_stdlib_mysql_db,
+      test_stdlib_postgres_io: error E079, "parameter 'sql' is str; the
+      trait's method says SQLString"). 187310fe (Nov 30) changed db.fd's
+      `Database` trait and MemoryDB to take `SQLString`; mysql_db.fd's
+      and postgres_db.fd's impls kept `str`, and the two tests still
+      called `query_one(c, "...")` with a plain string. **Fixed Dec 1:**
+      both impls take `SQLString` and pass `sql.raw()` on; the tests and
+      the usage comments use `SQLString::literal`. Both tests pass on
+      ccompile and emit and match their Expected output (`fid run`
+      cannot open the replayed MySQL session's socket).
+- [x] BG501. **No 16-bit volatile load or store on pe_ir or the native
+      Linux runtime.** test_std_aarch64_sys, test_std_cortex_m,
+      test_std_regmap, test_std_riscv_csr and test_std_svd did not build
+      on emit ("not available in native Windows executables:
+      p_volatile_load16, p_volatile_store16"); only the C backend and the
+      WASI layer had them. **Fixed Dec 1:** `pert_volatile_load16` /
+      `pert_volatile_store16` in stdlib/pe_runtime/base.fd and
+      stdlib/linux_runtime/sys.fd (every native Linux target, `--nat`
+      and WASI, which merges sys.fd; wasi.fd's own copy removed). The
+      five tests pass on emit and print what `fid run` prints;
+      test_std_regmap also on `--nat`, x86_64-linux and wasm builds.
+- [x] BG502. **`p_read_stdin` with a negative length returns "" on the
+      native Linux runtime and `--nat`.** test_bg231_read_stdin_negative
+      printed false on the `--nat` lane: stdlib/linux_runtime/base.fd
+      `pert_read_stdin` clamped the length to 0, where the C and pe_ir
+      runtimes return the null str (BG231). **Fixed Dec 1:** a negative
+      length returns `pe_null_str()`. The test prints true on ccompile,
+      emit and `--nat`.

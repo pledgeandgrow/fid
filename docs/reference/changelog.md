@@ -68,8 +68,24 @@ emit identical C (147,323,390 bytes). `fid version` prints `fid
   built by `fid emit` rebuilt itself to an identical 34,288,187-byte
   executable) and the C lanes ran under QEMU: 1,467 programs pass on
   x86-64 Linux and 1,466 on AArch64 Linux, of about 1,560 each.
-- **Known issues:** the Windows lanes of the suite (C, `emit`, `--nat`)
-  and RISC-V were not run on this compiler; the Linux C-lane failures
+- **Found after the release (Dec 1):** the Windows lanes of the suite on
+  the release `fid.exe`, of about 1,560 programs each: 1,532 pass
+  through C, 1,525 on `emit` (pe_ir), 1,536 on `--nat`. They found two
+  bugs that shipped: `--nat` built no program (BG499:
+  stdlib/linux_runtime/win.fd passed a sixth socket argument that
+  `pe_win_socket_call` did not take) and the MySQL and Postgres
+  `Database` drivers did not compile (BG500: db.fd's trait takes
+  `SQLString` since Nov 30, the two impls kept `str`). Also fixed: the
+  16-bit volatile loads and stores on pe_ir and the native Linux runtime
+  (BG501, five MMIO tests), and `p_read_stdin` with a negative length on
+  the native Linux runtime and `--nat` (BG502). Three tests were wrong:
+  `test_ws_local` and `test_tzif` expected `p_to_str` of a bool to print
+  `true` (it prints `1`; f-strings print `true`), and
+  `test_verify_abi_c_tls` declared C's `strtol` as returning `i64`
+  (`long` is 32 bits on Windows). The fixes are in the repository's
+  `stdlib/`, which `fid` reads at run time; the 0.8.8 installer's
+  `stdlib/` does not have them.
+- **Known issues:** RISC-V was not run on this compiler; the Linux C-lane failures
   are mostly tests that need sockets, signals or system libraries under
   QEMU. GitHub Actions CI has not passed since Nov 22. The installer is
   not code-signed. The playground still runs the 0.8.7 compiler.

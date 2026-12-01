@@ -304,13 +304,18 @@ FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh aarch64-linux
 > compiler/main.fd` clean. The night before (compiler of Nov 29): the
 > native fixpoint (`fid emit` stage 2 == stage 3), the C lanes under QEMU
 > (1,467 / 1,466 of ~1,560 pass on x86-64 / AArch64 Linux), benchmarks
-> (docs/benchmarks.md). Not run: the Windows suite lanes, RISC-V. Two
+> (docs/benchmarks.md). Dec 1, on the release fid.exe itself: the
+> Windows lanes, of ~1,560 each, 1,532 pass on C, 1,525 on emit (pe_ir),
+> 1,536 on --nat; they found BG499 (--nat built nothing: win.fd passed a
+> sixth socket argument pe_win_socket_call did not take) and BG500 (the
+> MySQL/Postgres Database impls kept `str` when db.fd took SQLString),
+> fixed in stdlib/. Not run: RISC-V. Two
 > traps found that day: the suite's reference (`fid run` of FID) must be
 > a C-built fid, since a natively built one runs interpreted tasks to
 > completion and every task-order test then "fails"; and a runtime
 > builtin that core also defines as a Fides function (p_mem_copy) gets
 > its arguments with the `__env` word first -- read the last N.
-> Bugs roadmap 498 entries: 495 done, 3 partly, 0 open.
+> Bugs roadmap 502 entries: 499 done, 3 partly, 0 open.
 >
 > Nov 28: v0.8.7-unstable released from e1115799 (Fid-Setup-0.8.7.exe).
 > Its fid.exe comes from the 3-stage release bootstrap (RELEASE=1
