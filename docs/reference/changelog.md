@@ -1,5 +1,79 @@
 # Fides Language Changelog
 
+## v0.8.8-unstable, language additions, the AI/ML library and fixes (Nov 30, 2026)
+
+v0.8.8-unstable is released on Nov 30 (Fid-Setup-0.8.8.exe). Its
+`fid.exe` comes from the 3-stage release bootstrap (`RELEASE=1
+scripts/bootstrap.sh`) with the fixpoint checked: stage 2 and stage 3
+emit identical C (147,323,390 bytes). `fid version` prints `fid
+0.8.8-unstable`.
+
+- **Language** (cons-roadmap, evolution-roadmap): labels on loops and
+  `loop` as an expression (CN63); `for (i, x) in …` (CN64); `Option` and
+  `Result` combinators that change types (CN77); `main` may return
+  `Result` (CN78); effect names are validated (CN47); an `async fn`
+  that cannot run as a task says so (CN75); containers hold
+  every element type (CN95); `must_use` results (EV1); `errdefer` (EV2);
+  tuple, struct and or-patterns (EV3); verified byte images (EV13); case
+  functions (EV16); a lockfile for the effects of dependencies (EV21);
+  durable schema versions (EV27); associated types and variadic packs in
+  the type checker. A panic names the function, the file and the line on
+  every backend (CN73, partly done: hello grows 3.5% on emit, 9.9% on
+  `--nat`).
+- **AI/ML library** (aiml-roadmap, 31 entries done, 14 partly): strides,
+  views, broadcasting and indexing for tensors; bf16 and f16; the
+  operation set of a decoder block and a CNN; special functions;
+  safetensors, ONNX, PyTorch `.pt` without pickle, the Hugging Face Hub,
+  GGUF; a KV cache, sampling and structured output, chat templates; an
+  OpenAI-compatible server and a gRPC inference service; layers,
+  attention modules, losses, activations, initialisers, optimizers,
+  learning-rate schedules, regularisation, checkpoints and `@no_grad`;
+  signed, versioned models and secrets in a model; anomaly detection. 35
+  new stdlib modules (activations, blas, gguf, nn_*, onnx, optim, train,
+  torch_pt, …), each checked against a reference oracle in tests/ml.
+- **Bugs roadmap:** 498 entries, 495 done, 3 partly done (BG229, the
+  interpreter's `txn` memory; BG243, debug lines of inlined calls;
+  BG431, closures that capture a `str` or `Vec` still leak), none open.
+  42 entries closed since 0.8.7, among them nine of the ten BG258–BG490
+  entries 0.8.7 left partly done (BG323, BG359, BG366, BG369, BG384,
+  BG435, BG438, BG475, BG485) and BG491–BG498. BG498 (a generic struct
+  passed by value through `&mut self` was corrupted on the C path) is
+  fixed by the C generator passing generic structs by address.
+- **Other roadmaps:** every stdlib parser fuzzed (VF15); TLS 1.3 on every
+  platform (SL4); source-level debugging of native Windows builds (N9);
+  `__env` dropped from functions that never read it (WP7); the
+  kill-switch ledger complete (CN17).
+- **Fixes of Nov 30:** native Windows float printing is exact (shortest
+  round-trip digits computed in Fid, no msvcrt printf); a `link` library
+  that nothing a program reaches calls is not linked, and its functions
+  panic with the library's name if called; C names that clash with libc
+  (`link`, `symlink`, `readlink`, `strlen`, `strcmp`, `strcpy`, `strcat`,
+  `sched_yield`); a method's return type no longer comes from another
+  type's method of the same name; a function name used as a value has a
+  function type (`Option<f64>.map(dbl)`); nested blocks count once in the
+  parser's depth limit; out-of-memory messages give the size requested;
+  the interpreter's native `p_mem_copy` reads its arguments after the
+  `__env` word (it had wiped the caller's locals on every copy-on-write
+  of a Vec under `fid run`); the native generator's inlined-call line
+  tables (BG243) read their tables on the main thread only. The
+  cross-target harness honours a test's `//@ backends:` line and says
+  why it skips a test.
+- **Benchmarks** (Nov 30, busy Windows machine, docs/benchmarks.md):
+  geometric mean of the time against Rust over 21 programs: Fides
+  through C 1.42, Fides native 2.09, Zig 1.00, Clang 1.06, GCC 0.98, Go
+  0.98. The big losses are pidigits, nbody, knucleotide and sort.
+- **Checked** with the release compiler (Nov 30): conformance 1,675 of 1,675;
+  leak gate 11 of 11; `fid check compiler/main.fd` no errors. The night
+  before, with the compiler of Nov 29, the native fixpoint held (a `fid`
+  built by `fid emit` rebuilt itself to an identical 34,288,187-byte
+  executable) and the C lanes ran under QEMU: 1,467 programs pass on
+  x86-64 Linux and 1,466 on AArch64 Linux, of about 1,560 each.
+- **Known issues:** the Windows lanes of the suite (C, `emit`, `--nat`)
+  and RISC-V were not run on this compiler; the Linux C-lane failures
+  are mostly tests that need sockets, signals or system libraries under
+  QEMU. GitHub Actions CI has not passed since Nov 22. The installer is
+  not code-signed. The playground still runs the 0.8.7 compiler.
+
 ## v0.8.7-unstable, fixes for every open bugs-roadmap entry (Nov 28, 2026)
 
 v0.8.7-unstable is released from e1115799 (Fid-Setup-0.8.7.exe). Its

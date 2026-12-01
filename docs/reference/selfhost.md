@@ -9,9 +9,10 @@
 > into 8 units compiled at -O2 when the previous stage has `fid split-c`,
 > checks that stages 2 and 3 emit identical C, installs `release/fid.exe` and
 > runs a program from an installed layout; the installer ships it as
-> `fid.exe`. The fixpoint was last reached on Nov 28 (142,939,506 bytes of
-> C, e1115799): the `fid.exe` of v0.8.7-unstable comes from that 3-stage
-> build. Before that Nov 21 (123,338,942 bytes, from the pinned self-hosted
+> `fid.exe`. The fixpoint was last reached on Nov 30 (147,323,390 bytes of
+> C): the `fid.exe` of v0.8.8-unstable comes from that 3-stage build, as
+> v0.8.7's came from the one of Nov 28 (142,939,506 bytes, e1115799).
+> Before that Nov 21 (123,338,942 bytes, from the pinned self-hosted
 > stage 0) and Nov 8 (67 MB); between Nov 21 and Nov 28 changes were
 > checked on one-stage builds from a self-hosted stage 0 (Nov 25, Nov 27),
 > and v0.8.1–v0.8.6-unstable shipped such one-stage builds. A `fid` built by `fidesc` runs
@@ -116,6 +117,18 @@ cargo build --release
 The one place project counts and measurements are kept (other docs round
 them and link here). Counted with `wc -l` on Nov 28, 2026 (HEAD e1115799, the
 v0.8.7-unstable commit); measurements are dated in each row.
+
+Nov 30 (v0.8.8-unstable): compiler 65 modules, 379,269 lines; stdlib 443
+top-level modules (455 files with the runtimes, 359,893 lines); src/*.rs
+57 files, 115,076 lines; tools 43 files, 40,799 lines; tests/bootstrap
+2,543 programs, conformance 1,675. The installer's `fid.exe` comes from
+the 3-stage release bootstrap, stage 2 and stage 3 emitting identical C
+(147,323,390 bytes). Checked with it: conformance 1,675 of 1,675, the leak gate
+11 of 11, `fid check compiler/main.fd` with no errors. The night before
+(the compiler of Nov 29): the native fixpoint (`fid emit` stage 2 ==
+stage 3, 34,288,187 bytes), the C lanes under QEMU (1,467 pass on
+x86-64 Linux, 1,466 on AArch64 Linux, of about 1,560 each) and the
+benchmarks of docs/benchmarks.md (Nov 30).
 
 Nov 28 (v0.8.7-unstable, e1115799): the installer's `fid.exe` comes from
 the 3-stage release bootstrap (`RELEASE=1 scripts/bootstrap.sh`), stage 2

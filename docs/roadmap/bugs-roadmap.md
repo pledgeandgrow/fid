@@ -2845,6 +2845,12 @@ names are the reference.
       the copy lists, carry it through selection and the allocator to
       emission, and write the byte ranges as pe_ir does. No PDB
       S_INLINESITE either.
+      Nov 30: the nat_ir work for it (ng_inl_setup/ng_inl_load/
+      ng_inl_note) failed the race check (E082): ng_inl_decl_line built
+      g_ng_decl_map lazily from a worker's generator. The map is now
+      built by ng_inl_decl_init on the main thread (from ng_inl_setup),
+      and the workers read g_ng_decl_map and g_ng_inl_fndata inside
+      `unsafe` with a SAFETY note, as nat_ir's other read-only globals.
 
 - [x] BG244. **`ccompile -g` names C variables `v0`..`vN`**, so a C debugger
       (gdb, lldb, Visual Studio on the C build) shows IR value numbers, not

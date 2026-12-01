@@ -1617,6 +1617,15 @@ val r = await compute_value(1);
   a reference parameter, since a reference cannot reach another task
   (§8.4): the function runs on its caller's stack, and where it waits its
   caller waits (`test_lowering_async_ref.fd`).
+  Each call of such a function carries a warning saying it runs there,
+  with the reason (`TypeChecker_cn75_call_note`; `fid lint` lists them):
+
+  | `async fn` has | What happens |
+  |---|---|
+  | a parameter or result of a number, `bool`, `str`, `f64`, a `Vec`, a `HashMap`, or a struct | carried; the function runs as a task |
+  | a reference parameter (`x: &T`) | runs to its end at each call; warning |
+  | a parameter or result of a `Box`, `Future`, `dyn` type, function type, enum or tuple | runs to its end at each call; warning |
+  | more than 8 parameters | error E079 at the declaration |
 - An `async fn` may be a method of an impl block or a trait impl, and a
   `cap` may declare `async fn m(..) -> Future<T>;`. The method runs as a
   task as an async function does, through `dyn` too

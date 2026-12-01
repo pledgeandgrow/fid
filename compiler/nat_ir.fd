@@ -244,6 +244,17 @@ pub struct NatGen {
     pub wipe_on: bool,
     pub wipe_regs: i64,
     pub wipe_keep1: bool,
+    // BG243: the inline records of the function being recorded/emitted
+    // (ng_inl_setup, as pe_ir's g_pe_inl_*): which record the MO_LINE of
+    // the instruction being emitted carries (0: none), its callee and call
+    // line, its code range (-1: none yet), and the note the emit leaves
+    // for g_ng_inl_fns
+    pub cur_inl: i64,
+    pub inl_names: Vec<str>,
+    pub inl_calls: Vec<i64>,
+    pub inl_lo: Vec<i64>,
+    pub inl_hi: Vec<i64>,
+    pub inl_note: str,
 }
 
 /// RA14: the fast allocator of debug builds (ng_fast_alloc_on), for main.fd
@@ -299,12 +310,15 @@ fn ng_mem_mode() -> i64 {
 /// main.fd for the line table; empty: no line rows.
 pub var g_nat_lines_file: str = "";
 pub var g_nat_lines_names: str = "";
+/// The functions' `fn` lines, in g_nat_lines_names' order (main.fd's
+/// parse; BG243's records name each inlined callee's declaration).
+pub var g_nat_lines_decl: str = "";
 /// --cpu <name> (TG10) and --stats (RA17), set by main.fd.
 pub var g_nat_cpu: str = "";
 pub var g_nat_stats: bool = false;
 pub fn NatGen_new(arch: i64) -> NatGen {
     var g: NatGen = NatGen {
-        arch: arch, e: NatEnc_new(), fn_labels: HashMap_new(), ct_labels: HashMap_new(), all_fns: HashMap_new(), queue: Vec::new(), queued: HashMap_new(), str_labels: HashMap_new(), strs: Vec::new(), glob_labels: HashMap_new(), globs: Vec::new(), panic_labels: Vec::new(), start_sp_label: 0, entry_label: 0, unresolved: Vec::new(), unresolved_seen: HashMap_new(), dyn_types: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), fn_table_label: 0, c_names: HashMap_new(), c_list: Vec::new(), tramp_label: 0, va_off: 0 - 1, vreg: Vec::new(), save_regs: Vec::new(), save_off: 0, names_label: 0, code_end_label: 0, placed_fns: Vec::new(), rec: false, mir: Vec::new(), nvreg: 0, promoted: Vec::new(), frame: 16, recs: Vec::new(), label_fn: HashMap_new(), fn_mask: HashMap_new(), n_folded: 0, n_peep: 0, cur_name: "", cur_wrapping: false, cur_crashfree: false, leaf: 0, wipe: 0, rr_size: HashMap_new(), internal: HashMap_new(), fact_path: "", lib_mask: HashMap_new(), slots: Vec::new(), alloca_data: Vec::new(), block_labels: HashMap_new(), next_block_label: -1, t0: 9, t1: 10, t2: 11, t3: 12, ad: 16, ad2: 17, zr: 31, arg0: 0, win: false, mac: false, mac_got_label: 0, win_slot_labels: Vec::new(), win_slots_label: 0, win_tls_label: 0, win_imp_label: 0, win_imp_end: 0, win_iat_label: 0, win_iat_end: 0, line_fns: HashMap_new(), lrows: Vec::new(), lrow_open: false, lines_cur_fn: false, cur_line: 0, cfi_rows: Vec::new(), unchecked: Vec::new(), cur_inst_line: 0, pl_keys: HashMap_new(), pl_list: Vec::new(), x0_reg: 0 - 1, x1_reg: 0 - 1, br_short: false, pie_table: 0, nc_on: false, nc_path: "", nc_old: Vec::new(), nc_ix: HashMap_new(), nc_new: Vec::new(), nc_hit: HashMap_new(), nc_key: HashMap_new(), nc_salt: 0, label_id: HashMap_new(), fn_label_names: Vec::new(), pl_names: Vec::new(), nc_hit_names: Vec::new(), td: nat_target_desc(arch), cf_fns: HashMap_new(), ld: NatLdyn_new(), sw_pro: 0 - 1, sw_ep: 0 - 1, ldfwd_n: 0, dbg_mpos: Vec::new(), dbg_mark_on: false, tc_taint: Vec::new(), par_w: false, line_fix: 0, par_log: "", wipe_on: false, wipe_regs: 0, wipe_keep1: false,
+        arch: arch, e: NatEnc_new(), fn_labels: HashMap_new(), ct_labels: HashMap_new(), all_fns: HashMap_new(), queue: Vec::new(), queued: HashMap_new(), str_labels: HashMap_new(), strs: Vec::new(), glob_labels: HashMap_new(), globs: Vec::new(), panic_labels: Vec::new(), start_sp_label: 0, entry_label: 0, unresolved: Vec::new(), unresolved_seen: HashMap_new(), dyn_types: Vec::new(), named_fns: Vec::new(), named_seen: HashMap_new(), fn_table_label: 0, c_names: HashMap_new(), c_list: Vec::new(), tramp_label: 0, va_off: 0 - 1, vreg: Vec::new(), save_regs: Vec::new(), save_off: 0, names_label: 0, code_end_label: 0, placed_fns: Vec::new(), rec: false, mir: Vec::new(), nvreg: 0, promoted: Vec::new(), frame: 16, recs: Vec::new(), label_fn: HashMap_new(), fn_mask: HashMap_new(), n_folded: 0, n_peep: 0, cur_name: "", cur_wrapping: false, cur_crashfree: false, leaf: 0, wipe: 0, rr_size: HashMap_new(), internal: HashMap_new(), fact_path: "", lib_mask: HashMap_new(), slots: Vec::new(), alloca_data: Vec::new(), block_labels: HashMap_new(), next_block_label: -1, t0: 9, t1: 10, t2: 11, t3: 12, ad: 16, ad2: 17, zr: 31, arg0: 0, win: false, mac: false, mac_got_label: 0, win_slot_labels: Vec::new(), win_slots_label: 0, win_tls_label: 0, win_imp_label: 0, win_imp_end: 0, win_iat_label: 0, win_iat_end: 0, line_fns: HashMap_new(), lrows: Vec::new(), lrow_open: false, lines_cur_fn: false, cur_line: 0, cfi_rows: Vec::new(), unchecked: Vec::new(), cur_inst_line: 0, pl_keys: HashMap_new(), pl_list: Vec::new(), x0_reg: 0 - 1, x1_reg: 0 - 1, br_short: false, pie_table: 0, nc_on: false, nc_path: "", nc_old: Vec::new(), nc_ix: HashMap_new(), nc_new: Vec::new(), nc_hit: HashMap_new(), nc_key: HashMap_new(), nc_salt: 0, label_id: HashMap_new(), fn_label_names: Vec::new(), pl_names: Vec::new(), nc_hit_names: Vec::new(), td: nat_target_desc(arch), cf_fns: HashMap_new(), ld: NatLdyn_new(), sw_pro: 0 - 1, sw_ep: 0 - 1, ldfwd_n: 0, dbg_mpos: Vec::new(), dbg_mark_on: false, tc_taint: Vec::new(), par_w: false, line_fix: 0, par_log: "", wipe_on: false, wipe_regs: 0, wipe_keep1: false, cur_inl: 0, inl_names: Vec::new(), inl_calls: Vec::new(), inl_lo: Vec::new(), inl_hi: Vec::new(), inl_note: "",
     };
     // MI4: the scratch registers come from the target description
     g.t0 = g.td.t0;
@@ -21741,6 +21755,11 @@ fn ng_mir_emit_pass(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc, short: &Vec<i
     var ldfwdmov_on: bool = fwd_on && ng_post_rule(g, "ldfwdmov");
     g.br_short = false;
     g.rec = false;
+    // BG243: the function's inlined calls this pass marks (each pass
+    // starts over: the second's ranges are the ones kept), its start
+    // where the ranges count from
+    ng_inl_load(g, rec);
+    var inl_f0: i64 = NatEnc_pos(&g.e);
     g.save_regs = al.save_regs;
     g.save_off = al.save_off;
     g.frame = al.frame;
@@ -21839,6 +21858,9 @@ fn ng_mir_emit_pass(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc, short: &Vec<i
     var k: i64 = 0;
     while k < rec.mir.len() {
         var m: MInst = rec.mir.get(k);
+        // BG243: where this instruction's code starts (an inlined call's
+        // record extends over it below)
+        var inl_s: i64 = NatEnc_pos(&g.e);
         // CT6: where instruction k starts (its variables' live ranges)
         ng_dbg_mark(g, rec, k);
         // DB6: a block's state where its code starts (a label's: after
@@ -22203,6 +22225,10 @@ fn ng_mir_emit_pass(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc, short: &Vec<i
         }
         g.sw_pro = 0 - 1;
         g.sw_ep = 0 - 1;
+        if g.cur_inl > 0 {
+            // BG243: the instruction's code extends the inlined call's
+            ng_inl_span(g, g.cur_inl - 1, inl_s, NatEnc_pos(&g.e));
+        }
         k = k + 1;
     }
     // MI6: the cold panic blocks, after the function's last instruction and
@@ -22210,6 +22236,7 @@ fn ng_mir_emit_pass(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc, short: &Vec<i
     // return address; the trap after the call keeps that address inside
     // the function even for its last block). Each calls the shared stub
     // with the message, and the line when the panic has one.
+    g.cur_inl = 0;
     var ci: i64 = 0;
     while ci + 2 < cold_list.len() {
         var cwhich: i64 = cold_list.get(ci);
@@ -22230,6 +22257,9 @@ fn ng_mir_emit_pass(g: &mut NatGen, rec: &NatFnRec, al: &NatAlloc, short: &Vec<i
         ng_trap(g);
         ci = ci + 3;
     }
+    // BG243: the inlined calls this pass marked, relative to the
+    // function's start (a second pass, when it runs, replaces them)
+    g.inl_note = ng_inl_note(g, inl_f0);
 }
 
 /// CN73: whether function `name` gets line rows for a panic's trace: it
@@ -22458,15 +22488,326 @@ fn ng_note_line(g: &mut NatGen, func: &IrFunction, id: i64) {
     // DB1: code inlined from another file has its rows against that file
     // (MO_LINE's i1: 0 the function's own, else 1 + the file's index)
     var fx: i64 = ng_dbg_inst_file(func, id);
-    if l == g.cur_line && fx == g_ng_dbg_line_fx {
+    // BG243: the inlined body this instruction is a copy of (0: the
+    // function's own); the record's index rides in MO_LINE's i2
+    var inl: i64 = 0;
+    if g_ng_inl_of != 0 {
+        var key: str = int_to_str(id);
+        if HashMap_contains(g_ng_inl_of, key) {
+            inl = HashMap_get(g_ng_inl_of, key);
+        }
+    }
+    if l == g.cur_line && fx == g_ng_dbg_line_fx && inl == g.cur_inl {
         return;
     }
     g.cur_line = l;
     g_ng_dbg_line_fx = fx;
+    g.cur_inl = inl;
     if g.rec {
-        ng_rec(g, MO_LINE, 0, 0, 0, l, fx, 0);
+        ng_rec(g, MO_LINE, 0, 0, 0, l, fx, inl);
     } else {
         ng_dbg_line_row_fx(g, l, fx);
+    }
+}
+
+// --- BG243: the calls inlined into a function of a debug build -------------
+// The records iropt's inliners write (iropt.fd g_iro_inl_sites), read the
+// way pe_ir.fd reads them (peir_inl_setup): each instruction an inlined
+// body copied keeps its source id, which ng_note_line carries as a MO_LINE
+// whose i2 is the record's index + 1, and each emitted instruction's code
+// then extends its record's range (ng_mir_emit_pass marks it). A function's
+// records go to nat_enc.fd's g_nat_dbg_inl ("I", callee, call line, the
+// callee's `fn` line, start and end from the function's start), one entry
+// per name of NatGen.placed_fns (g_ng_inl_fns). `FID_NAT_OFF=dbginl`:
+// none.
+/// The lines of an inlined body no instruction of the final IR kept:
+/// instruction id -> "ri|line,...;..." (before it).
+var g_ng_inl_before: i64 = 0;
+/// ... and id -> 1 + the record of the inlined body it is a copy of.
+var g_ng_inl_of: i64 = 0;
+/// caller -> the positions of its records in g_iro_inl_sites ("i,j,..."),
+/// made for g_ng_inl_index_n records of generation g_ng_inl_index_gen
+/// (iropt.fd g_iro_inl_gen); 0: not made yet.
+var g_ng_inl_index: i64 = 0;
+var g_ng_inl_index_n: i64 = 0 - 1;
+var g_ng_inl_index_gen: i64 = 0 - 1;
+/// caller -> its surviving records as "call\tname\ncall\tname" (made at
+/// the record, read where the function is emitted — a worker's generator
+/// then; read-only by then).
+var g_ng_inl_fndata: i64 = 0;
+/// name -> the line of its `fn` (g_nat_lines_names/g_nat_lines_decl, the
+/// input file's functions; as pe_ir.fd's g_pe_lines_decl).
+var g_ng_decl_map: i64 = 0;
+/// The emitted functions' records, one per NatGen.placed_fns entry.
+var g_ng_inl_fns: Vec<str> = Vec::new();
+
+/// The `fn` line of function `name` of the input file (0: unknown), as
+/// pe_ir.fd's peir_dbg_decl_line.
+fn ng_inl_decl_line(name: str) -> i64 {
+    var m: i64 = 0;
+    // SAFETY: g_ng_decl_map is built by ng_inl_decl_init from ng_inl_setup,
+    // before the workers spawn, and read-only after (ng_inl_note reads it
+    // from a worker's generator).
+    unsafe { m = g_ng_decl_map; }
+    if m == 0 || !HashMap_contains(m, name) {
+        return 0;
+    }
+    return HashMap_get(m, name);
+}
+
+/// Build g_ng_decl_map (name -> the line of its `fn`) once, on the main
+/// thread: ng_inl_setup calls it before ng_inl_decl_line is read.
+fn ng_inl_decl_init() {
+    if g_ng_decl_map != 0 {
+        return;
+    }
+    g_ng_decl_map = HashMap_new();
+    if str_len(g_nat_lines_names) > 0 {
+        var names: Vec<str> = str_split(g_nat_lines_names, ",");
+        var decls: Vec<str> = str_split(g_nat_lines_decl, ",");
+        var i: i64 = 0;
+        while i < names.len() && i < decls.len() {
+            HashMap_insert(g_ng_decl_map, names.get(i), str_parse_int(decls.get(i)));
+            i = i + 1;
+        }
+    }
+}
+
+/// BG243: the records and rows of the calls inlined into `name`, whose
+/// final IR is `func` (pe_ir.fd's peir_inl_setup).
+fn ng_inl_setup(name: str, func: &IrFunction) {
+    g_ng_inl_before = 0;
+    g_ng_inl_of = 0;
+    if g_iro_inl_sites.len() == 0 || !ng_on("dbginl") {
+        return;
+    }
+    ng_inl_decl_init();
+    // the records by caller, indexed once per set of records
+    if g_ng_inl_index == 0 || g_ng_inl_index_n != g_iro_inl_sites.len() || g_ng_inl_index_gen != g_iro_inl_gen {
+        g_ng_inl_index = HashMap_new();
+        g_ng_inl_index_n = g_iro_inl_sites.len();
+        g_ng_inl_index_gen = g_iro_inl_gen;
+        g_ng_inl_fndata = HashMap_new();
+        var x: i64 = 0;
+        while x < g_iro_inl_sites.len() {
+            var rec: str = g_iro_inl_sites.get(x);
+            var tab: i64 = str_find(rec, "\t");
+            if tab > 0 {
+                var caller: str = str_slice(rec, 0, tab);
+                var at: str = int_to_str(x);
+                if HashMap_contains(g_ng_inl_index, caller) {
+                    var was: str = HashMap_get(g_ng_inl_index, caller);
+                    at = was + "," + at;
+                }
+                HashMap_insert(g_ng_inl_index, caller, at);
+            }
+            x = x + 1;
+        }
+    }
+    if !HashMap_contains(g_ng_inl_index, name) {
+        return;
+    }
+    var idx_s: str = HashMap_get(g_ng_inl_index, name);
+    var idx: Vec<str> = str_split(idx_s, ",");
+    var recs: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < idx.len() {
+        recs.push(g_iro_inl_sites.get(str_parse_int(idx.get(i))));
+        i = i + 1;
+    }
+    // the instructions generated, and the lines they give rows
+    var present: i64 = HashMap_new();
+    var lines: i64 = HashMap_new();
+    var b: i64 = 0;
+    while b < func.blocks.len() {
+        var ids: Vec<i64> = func.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            HashMap_insert(present, int_to_str(ids.get(k)), 1);
+            var ln: i64 = ng_meta_line(func, ids.get(k));
+            if ln > 0 {
+                HashMap_insert(lines, int_to_str(ln), 1);
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    g_ng_inl_before = HashMap_new();
+    g_ng_inl_of = HashMap_new();
+    var kept: Vec<str> = Vec::new();
+    var r: i64 = 0;
+    while r < recs.len() {
+        var p: Vec<str> = str_split(recs.get(r), "\t");
+        r = r + 1;
+        if p.len() < 5 || ng_inl_decl_line(p.get(1)) <= 0 {
+            continue;
+        }
+        var ri: i64 = kept.len();
+        kept.push(p.get(2) + "\t" + p.get(1));
+        // the body's lines without code, each before the next copy kept
+        var pending: Vec<str> = Vec::new();
+        var seen: i64 = HashMap_new();
+        var body: Vec<str> = str_split(p.get(3), ",");
+        var e: i64 = 0;
+        while e < body.len() {
+            var kv: Vec<str> = str_split(body.get(e), ":");
+            e = e + 1;
+            if kv.len() != 2 {
+                continue;
+            }
+            var key: str = kv.get(0);
+            var lt: str = kv.get(1);
+            if HashMap_contains(present, key) {
+                HashMap_insert(g_ng_inl_of, key, ri + 1);
+                ng_inl_put(key, ri, pending);
+                pending = Vec::new();
+            } else if str_parse_int(lt) > 0 && !HashMap_contains(lines, lt) && !HashMap_contains(seen, lt) {
+                pending.push(lt);
+                HashMap_insert(seen, lt, 1);
+            }
+        }
+        // the rest before the first instruction kept after the body
+        if pending.len() > 0 {
+            var after: Vec<str> = str_split(p.get(4), ",");
+            var a: i64 = 0;
+            while a < after.len() {
+                if HashMap_contains(present, after.get(a)) {
+                    ng_inl_put(after.get(a), ri, pending);
+                    a = after.len();
+                }
+                a = a + 1;
+            }
+        }
+        HashMap_drop(seen);
+    }
+    if kept.len() > 0 {
+        HashMap_insert(g_ng_inl_fndata, name, str_join(kept, "\n"));
+    }
+    HashMap_drop(present);
+    HashMap_drop(lines);
+}
+
+/// BG243: rows for the lines `pending` of record `ri` before instruction
+/// `key`.
+fn ng_inl_put(key: str, ri: i64, pending: Vec<str>) {
+    if pending.len() == 0 {
+        return;
+    }
+    var s: str = int_to_str(ri) + "|" + str_join(pending, ",");
+    if HashMap_contains(g_ng_inl_before, key) {
+        var old: str = HashMap_get(g_ng_inl_before, key);
+        s = old + ";" + s;
+    }
+    HashMap_insert(g_ng_inl_before, key, s);
+}
+
+/// BG243: the rows (a MO_LINE each; pe_ir.fd puts a one-byte nop, which
+/// gives the line an address) ng_inl_setup put before instruction `id`.
+fn ng_inl_nops(g: &mut NatGen, func: &IrFunction, id: i64) {
+    if !g.rec || g_ng_inl_before == 0 {
+        return;
+    }
+    var key: str = int_to_str(id);
+    if !HashMap_contains(g_ng_inl_before, key) {
+        return;
+    }
+    var spec: str = HashMap_get(g_ng_inl_before, key);
+    var fx: i64 = ng_dbg_inst_file(func, id);
+    var groups: Vec<str> = str_split(spec, ";");
+    var gi: i64 = 0;
+    while gi < groups.len() {
+        var rl: Vec<str> = str_split(groups.get(gi), "|");
+        gi = gi + 1;
+        if rl.len() != 2 {
+            continue;
+        }
+        var ri: i64 = str_parse_int(rl.get(0));
+        var ls: Vec<str> = str_split(rl.get(1), ",");
+        var j: i64 = 0;
+        while j < ls.len() {
+            var ln: i64 = str_parse_int(ls.get(j));
+            j = j + 1;
+            if ln <= 0 {
+                continue;
+            }
+            g.cur_line = ln;
+            g_ng_dbg_line_fx = fx;
+            g.cur_inl = ri + 1;
+            ng_rec(g, MO_LINE, 0, 0, 0, ln, fx, ri + 1);
+        }
+    }
+}
+
+/// BG243: record `ri`'s code includes [s, e).
+fn ng_inl_span(g: &mut NatGen, ri: i64, s: i64, e: i64) {
+    if ri < 0 || ri >= g.inl_lo.len() || e <= s {
+        return;
+    }
+    if g.inl_lo.get(ri) < 0 || s < g.inl_lo.get(ri) {
+        g.inl_lo.set(ri, s);
+    }
+    if e > g.inl_hi.get(ri) {
+        g.inl_hi.set(ri, e);
+    }
+}
+
+/// BG243: the emitted functions' inlined calls, aligned with `names` —
+/// the debug sections index it by a function's position there (empty
+/// when the two fell out of step: the records are dropped then, not
+/// misplaced).
+fn ng_inl_fns_for(names: &Vec<str>) -> Vec<str> {
+    if g_ng_inl_fns.len() == names.len() {
+        return g_ng_inl_fns;
+    }
+    var none: Vec<str> = Vec::new();
+    return none;
+}
+
+/// BG243: the function's inlined calls with code, in nat_enc.fd
+/// g_nat_dbg_inl's format (pe_ir.fd's peir_inl_note).
+fn ng_inl_note(g: &mut NatGen, fstart: i64) -> str {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < g.inl_names.len() {
+        var lo: i64 = g.inl_lo.get(i);
+        var hi: i64 = g.inl_hi.get(i);
+        if lo >= fstart && hi > lo {
+            var callee: str = g.inl_names.get(i);
+            out.push("I\t" + callee + "\t" + int_to_str(g.inl_calls.get(i)) + "\t" + int_to_str(ng_inl_decl_line(callee)) + "\t" + int_to_str(lo - fstart) + "\t" + int_to_str(hi - fstart));
+        }
+        i = i + 1;
+    }
+    return str_join(out, "\n");
+}
+
+/// BG243: the records of the function `rec` is, for the emission about to
+/// start (a pass over it marks them; a second one, made over the same
+/// records, leaves the second's).
+fn ng_inl_load(g: &mut NatGen, rec: &NatFnRec) {
+    g.cur_inl = 0;
+    g.inl_note = "";
+    g.inl_names = Vec::new();
+    g.inl_calls = Vec::new();
+    g.inl_lo = Vec::new();
+    g.inl_hi = Vec::new();
+    var fd: i64 = 0;
+    // SAFETY: g_ng_inl_fndata is made by ng_inl_setup on the main thread,
+    // before the workers spawn, and read-only after.
+    unsafe { fd = g_ng_inl_fndata; }
+    if fd == 0 || !HashMap_contains(fd, rec.name) {
+        return;
+    }
+    var rows: Vec<str> = str_split(HashMap_get(fd, rec.name), "\n");
+    var i: i64 = 0;
+    while i < rows.len() {
+        var p: Vec<str> = str_split(rows.get(i), "\t");
+        if p.len() == 2 {
+            g.inl_calls.push(str_parse_int(p.get(0)));
+            g.inl_names.push(p.get(1));
+            g.inl_lo.push(0 - 1);
+            g.inl_hi.push(0 - 1);
+        }
+        i = i + 1;
     }
 }
 
@@ -22631,6 +22972,8 @@ fn ng_mi_dispatch(g: &mut NatGen, m: MInst, p0: i64, p1: i64, p2: i64) {
     if m.op == MO_LINE {
         // DB1: i1 is the row's file (ng_note_line)
         ng_dbg_line_row_fx(g, m.i0, m.i1);
+        // BG243: i2 the inlined call the code now belongs to (0: none)
+        g.cur_inl = m.i2;
         return;
     }
     var op: i64 = m.op;
@@ -24400,6 +24743,8 @@ pub struct NatParBuf {
     pub dbg_mpos: Vec<i64>,
     pub dbg_on: bool,
     pub log: str,
+    // BG243: the function's inlined calls (g_ng_inl_fns' entry for it)
+    pub inl: str,
 }
 
 /// FID_NAT_PAR set and not "0". Not with the function cache (CS6, whose
@@ -24445,7 +24790,7 @@ fn ng_par_state_new() -> NatParState {
 
 fn ng_par_buf_new() -> NatParBuf {
     return NatParBuf {
-        code: Vec::new(), fixups: Vec::new(), placed: Vec::new(), fresh: Vec::new(), pl_list: Vec::new(), pl_names: Vec::new(), lrows: Vec::new(), cfi_rows: Vec::new(), lrow_open: false, last_place: 0 - 1, mul_end: 0 - 1, ldfwd: 0, save_regs: Vec::new(), save_off: 0, frame: 0, leaf: 0, wipe: 0, x0_reg: 0 - 1, x1_reg: 0 - 1, br_short: false, err: "", dbg_mpos: Vec::new(), dbg_on: false, log: "",
+        code: Vec::new(), fixups: Vec::new(), placed: Vec::new(), fresh: Vec::new(), pl_list: Vec::new(), pl_names: Vec::new(), lrows: Vec::new(), cfi_rows: Vec::new(), lrow_open: false, last_place: 0 - 1, mul_end: 0 - 1, ldfwd: 0, save_regs: Vec::new(), save_off: 0, frame: 0, leaf: 0, wipe: 0, x0_reg: 0 - 1, x1_reg: 0 - 1, br_short: false, err: "", dbg_mpos: Vec::new(), dbg_on: false, log: "", inl: "",
     };
 }
 
@@ -24833,7 +25178,7 @@ fn ng_par_emit_job(w: &mut NatGen, ji: i64) -> NatParBuf {
         }
     }
     return NatParBuf {
-        code: w.e.code, fixups: w.e.fixups, placed: placed, fresh: fresh, pl_list: w.pl_list, pl_names: w.pl_names, lrows: w.lrows, cfi_rows: w.cfi_rows, lrow_open: w.lrow_open, last_place: w.e.last_place, mul_end: w.e.mul_end, ldfwd: w.ldfwd_n, save_regs: w.save_regs, save_off: w.save_off, frame: w.frame, leaf: w.leaf, wipe: w.wipe, x0_reg: w.x0_reg, x1_reg: w.x1_reg, br_short: w.br_short, err: err, dbg_mpos: w.dbg_mpos, dbg_on: w.dbg_mark_on, log: w.par_log,
+        code: w.e.code, fixups: w.e.fixups, placed: placed, fresh: fresh, pl_list: w.pl_list, pl_names: w.pl_names, lrows: w.lrows, cfi_rows: w.cfi_rows, lrow_open: w.lrow_open, last_place: w.e.last_place, mul_end: w.e.mul_end, ldfwd: w.ldfwd_n, save_regs: w.save_regs, save_off: w.save_off, frame: w.frame, leaf: w.leaf, wipe: w.wipe, x0_reg: w.x0_reg, x1_reg: w.x1_reg, br_short: w.br_short, err: err, dbg_mpos: w.dbg_mpos, dbg_on: w.dbg_mark_on, log: w.par_log, inl: w.inl_note,
     };
 }
 
@@ -25083,9 +25428,11 @@ fn ng_par_finish(g: &mut NatGen, st: &mut NatParState) -> str {
                 ng_mir_emit_w(g, &rec, &al);
                 g_nat_ldfwd_n = g_nat_ldfwd_n + g.ldfwd_n - lfr;
                 st.n_redo = st.n_redo + 1;
+                g_ng_inl_fns.push(g.inl_note);
             } else {
                 ng_par_join(g, &b, base, st.n0);
                 n_joined = n_joined + 1;
+                g_ng_inl_fns.push(b.inl);
             }
             // DB4: its variables' locations, now that its frame and place
             // are known (here, not in the worker: it fills module state)
@@ -25452,6 +25799,8 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
                 NatEnc_place(&mut g.e, label2);
             }
             g.placed_fns.push(rec2.name);
+            // BG243: a replayed function's records were its build's
+            g_ng_inl_fns.push("");
             var fbase: i64 = g.e.code.len();
             if nl_at >= 0 {
                 fbase = nl_at;
@@ -25550,6 +25899,7 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
                 var pre_cf: i64 = g.cfi_rows.len();
                 var nl_lab0: i64 = g.e.labels.len();
                 ng_mir_emit(g, &rec2, &al);
+                g_ng_inl_fns.push(g.inl_note);
                 // DB4: its variables' locations, now that its frame is known
                 ng_dbg_vars_resolve(g, &rec2, &al);
                 if g.nc_on {
@@ -32237,6 +32587,9 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
     }
     nat_line_fn_set(name, g_nat_line_file_ix);
     g.cur_line = 0;
+    // BG243: the calls iropt inlined into this function, for the line
+    // rows to mark (cleared per function)
+    ng_inl_setup(name, func);
     // The runtime's arithmetic wraps, as pe_ir's does
     g.cur_wrapping = func.is_wrapping || is_pe_runtime_fn(name);
     // WP11: @crashfree asserts no panic path exists; the checks left after
@@ -32262,6 +32615,8 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
         NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
         NatEnc_place(&mut g.e, HashMap_get(g.fn_labels, name));
         g.placed_fns.push(name);
+        // BG243: only the machine IR's emission marks the inlined calls
+        g_ng_inl_fns.push("");
         // DB4: where each position's code starts (ng_dbg_vars_direct)
         g_ng_dbg_dpos = Vec::new();
     }
@@ -32511,6 +32866,7 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
                 ng_fresh_temps(g);
             }
             if g.lines_cur_fn {
+                ng_inl_nops(g, func, iid);
                 ng_note_line(g, func, iid);
                 if !mir_on && dbg_fn {
                     ng_dbg_dpos_mark(g);
@@ -34212,6 +34568,9 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
         return ResultBytes::Err(c_vec1("native backend: the program has no `main` function"));
     }
     nat_enc_image_start(g_nat_lines_file);
+    // BG243: a new image's inlined calls (a build before may have left
+    // its records, fid serve / LSP)
+    g_ng_inl_fns = Vec::new();
     // RA14: the switch variables, once per image
     ng_env_cache_load();
     if ng_verify_on() {
@@ -34635,6 +34994,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
             g_nat_dbg_types = ng_dbg_type_descs(&module);
             g_nat_dbg_ext = ng_on("dbgvars");
             g_nat_dbg_vars = ng_dbg_vars_for(dnames);
+            g_nat_dbg_inl = ng_inl_fns_for(&dnames);
             return ResultBytes::Ok(nat_pe_debug(pe_img, g.e.code, dnames, dstarts, dends, g_nat_lines_file, g.lrows, g.cfi_rows));
         }
         if ng_on("debug") {
@@ -34692,6 +35052,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
             g_nat_dbg_types = ng_dbg_type_descs(&module);
             g_nat_dbg_ext = ng_on("dbgvars");
             g_nat_dbg_vars = ng_dbg_vars_for(dnames);
+            g_nat_dbg_inl = ng_inl_fns_for(&dnames);
             return ResultBytes::Ok(nat_macho_debug_cfi(arch, g.e.code, entry_off, data_off, rebase_offs, imp_names, imp_offs, mnames, mstarts, dends, g_nat_lines_file, g.lrows, g.cfi_rows));
         }
         return ResultBytes::Ok(nat_macho(arch, g.e.code, entry_off, data_off, rebase_offs, imp_names, imp_offs, mnames, mstarts));
@@ -34711,6 +35072,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     // DB2/DB4: frame bases, declaration lines, variables
     g_nat_dbg_ext = ng_on("dbgvars");
     g_nat_dbg_vars = ng_dbg_vars_for(dnames);
+    g_nat_dbg_inl = ng_inl_fns_for(&dnames);
     return ResultBytes::Ok(nat_elf_debug(arch, g.e.code, entry_off, dnames, dstarts, dends, g_nat_lines_file, g.lrows, g.cfi_rows));
 }
 
@@ -37828,6 +38190,10 @@ fn ng_win_imports() -> Vec<str> {
     // 80: a file's identity (win.fd PE_W_FILE_INFO: pe_win_stat fills st_dev
     // and st_ino, which sys.fd's pe_zc_same_file compares, RT14)
     v.push("kernel32.dll|GetFileInformationByHandle");
+    // 81-82: datagrams to a named peer and with the peer's address (win.fd
+    // PE_W_SENDTO, PE_W_RECVFROM — MI16's sendto/recvfrom with an address)
+    v.push("ws2_32.dll|sendto");
+    v.push("ws2_32.dll|recvfrom");
     return v;
 }
 

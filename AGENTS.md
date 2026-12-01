@@ -293,10 +293,24 @@ FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh aarch64-linux
 # Manual trigger: gh workflow run release.yml -f version=1.0.0
 ```
 
-## Current Baseline (Nov 28 2026 — v0.8.7-unstable, 3-stage fixpoint checked; whole suite on `run` Nov 25)
+## Current Baseline (Nov 30 2026 — v0.8.8-unstable, 3-stage fixpoint checked; C lanes under QEMU Nov 30)
 
 > Project-wide numbers are kept in docs/reference/selfhost.md → "Numbers"
 > (CURRENT.md was removed on Nov 8); keep the two in step.
+>
+> Nov 30: v0.8.8-unstable (Fid-Setup-0.8.8.exe). Its fid.exe comes from
+> the 3-stage release bootstrap, stage 2 == stage 3 (147,323,390 bytes of
+> C). Checked with it: conformance 1,675 of 1,675, leak gate 11 of 11, `check
+> compiler/main.fd` clean. The night before (compiler of Nov 29): the
+> native fixpoint (`fid emit` stage 2 == stage 3), the C lanes under QEMU
+> (1,467 / 1,466 of ~1,560 pass on x86-64 / AArch64 Linux), benchmarks
+> (docs/benchmarks.md). Not run: the Windows suite lanes, RISC-V. Two
+> traps found that day: the suite's reference (`fid run` of FID) must be
+> a C-built fid, since a natively built one runs interpreted tasks to
+> completion and every task-order test then "fails"; and a runtime
+> builtin that core also defines as a Fides function (p_mem_copy) gets
+> its arguments with the `__env` word first -- read the last N.
+> Bugs roadmap 498 entries: 495 done, 3 partly, 0 open.
 >
 > Nov 28: v0.8.7-unstable released from e1115799 (Fid-Setup-0.8.7.exe).
 > Its fid.exe comes from the 3-stage release bootstrap (RELEASE=1

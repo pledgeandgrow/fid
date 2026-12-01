@@ -1371,7 +1371,7 @@ run somewhere else without the source saying so.
       still ends the program; or this entry records why the abort rule
       stays, and status.md's Limits say what a service must do instead.
 
-- [ ] CN75. An `async fn` that cannot run as a task says so (S).
+- [x] CN75. An `async fn` that cannot run as a task says so (S).
       Today: an `async fn` with a reference parameter, with more than 8
       parameters, or with a parameter the task cannot carry "runs to its
       end at the call" (lower.fd:4685–4689; `Lowerer_task_adaptable`,
@@ -1388,6 +1388,18 @@ run somewhere else without the source saying so.
       Done when: each call of such a function carries a warning that says
       it runs on the caller's stack, with a Fix line; `fid lint` lists
       them; reference §10.2 names the cases in a table.
+      Done Nov 30: `TypeChecker_cn75_call_note` (in tree Nov 29) warns
+      per call with its line, the reason and a Fix line
+      ("this call of async fn 'takes_ref' runs it to its end here, on
+      the caller's stack: it cannot run as a task (its parameter 'x'
+      is a reference)"), and `fid lint` lists it — `lint_source`
+      returns tc.warnings, which check_bodies fills. Verified with
+      fid-tg16: `&i64` param warns per call, an enum param warns ("a
+      Opt, which a task cannot carry"), a struct param is carried
+      silently, >8 params stays error E079 at the declaration.
+      reference §10.2 now names the cases in a table (carried:
+      numbers/bool/str/f64/Vec/HashMap/struct; warned: reference
+      params, Box/Future/dyn/fn/enum/tuple; error: >8 params).
 
 - [ ] CN76. A struct with a string or a collection can go to a task (M).
       Today: `TypeChecker_thread_copy_err` (typechecker.fd:20910–20951)

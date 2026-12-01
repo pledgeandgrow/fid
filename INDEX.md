@@ -12,8 +12,8 @@
 >
 > **Stats (Nov 28, e1115799; exact figures in [selfhost.md → Numbers](docs/reference/selfhost.md#numbers)):** 65 self-hosted `.fd` compiler modules (~369K lines) · 57 `.rs` bootstrap files (~114K lines) ·
 > 414 stdlib modules (~317K lines) · 2,433 `.fd` tests in `tests/bootstrap/` (2,356 top level, 709 with an `// expect-error` line) + 47 in `tests/selfhost/` + 1,622 in `tests/conformance/` + hundreds more in `tests/{projects,verify,nattools,tooling,...}` · 12 examples · 42 `.fd` files in `tools/`.
-> Fixpoint: VERIFIED byte-for-byte (stage 2 == stage 3, checked by `RELEASE=1 scripts/bootstrap.sh`): Nov 8 (67 MB of C), Nov 21 (123,338,942 bytes, from the pinned self-hosted stage 0) and Nov 28 (142,939,506 bytes, e1115799, the v0.8.7-unstable build). The builds between Nov 21 and Nov 28 (Nov 25, Nov 27, v0.8.5/v0.8.6) were one stage from a self-hosted stage 0. A 3-stage bootstrap that starts cold from `fidesc` stops at stage 2 (out of memory, known-bugs 2g.79).
-> v1.0.0 released Sep 9, 2026 with Windows installer (Fides-Setup-1.0.0.exe, 2.5 MB). v0.8.0-unstable prerelease Nov 10, 2026 (Fides-Setup-0.8.0.exe, 6.6 MB); v0.8.1- to v0.8.4-unstable Nov 21–23; v0.8.5-unstable and v0.8.6-unstable Nov 27, their `fid.exe` one-stage builds from a self-hosted stage 0, not a 3-stage fixpoint; v0.8.7-unstable Nov 28 (Fid-Setup-0.8.7.exe), its `fid.exe` from the 3-stage release bootstrap with the fixpoint checked. `fid version` prints `fid 0.8.7-unstable` on v0.8.7; earlier installers printed `1.0.0+dev`.
+> Fixpoint: VERIFIED byte-for-byte (stage 2 == stage 3, checked by `RELEASE=1 scripts/bootstrap.sh`): Nov 8 (67 MB of C), Nov 21 (123,338,942 bytes, from the pinned self-hosted stage 0) Nov 28 (142,939,506 bytes, e1115799, the v0.8.7-unstable build) and Nov 30 (147,323,390 bytes, the v0.8.8-unstable build). The builds between Nov 21 and Nov 28 (Nov 25, Nov 27, v0.8.5/v0.8.6) were one stage from a self-hosted stage 0. A 3-stage bootstrap that starts cold from `fidesc` stops at stage 2 (out of memory, known-bugs 2g.79).
+> v1.0.0 released Sep 9, 2026 with Windows installer (Fides-Setup-1.0.0.exe, 2.5 MB). v0.8.0-unstable prerelease Nov 10, 2026 (Fides-Setup-0.8.0.exe, 6.6 MB); v0.8.1- to v0.8.4-unstable Nov 21–23; v0.8.5-unstable and v0.8.6-unstable Nov 27, their `fid.exe` one-stage builds from a self-hosted stage 0, not a 3-stage fixpoint; v0.8.7-unstable Nov 28 (Fid-Setup-0.8.7.exe), its `fid.exe` from the 3-stage release bootstrap with the fixpoint checked; v0.8.8-unstable Nov 30 (Fid-Setup-0.8.8.exe), built the same way. `fid version` prints `fid 0.8.7-unstable` on v0.8.7 and `fid 0.8.8-unstable` on v0.8.8; earlier installers printed `1.0.0+dev`.
 
 ---
 
@@ -158,9 +158,9 @@ and `AGENTS.md` first when working on the compiler.
 
 ## Self-Hosted Compiler (compiler/) — PRIMARY
 
-> **This is the primary compiler.** 65 Fid modules (~369K lines) that compile
+> **This is the primary compiler.** 65 Fid modules (~379K lines) that compile
 > themselves to byte-identical C across generations (bootstrap fixpoint
-> verified, stage 2 == stage 3 — last verified Nov 28 for v0.8.7-unstable;
+> verified, stage 2 == stage 3 — last verified Nov 30 for v0.8.8-unstable;
 > the Nov 25 and Nov 27 builds, v0.8.5/v0.8.6-unstable's included, were one
 > stage from a self-hosted stage 0). The release build
 > (`RELEASE=1 scripts/bootstrap.sh` → `release/fid.exe`) is what the

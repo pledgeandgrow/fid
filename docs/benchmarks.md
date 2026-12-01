@@ -123,7 +123,7 @@ faster; Zig over the 19 it has):
 
 What it says: through C, Fides is within the noise of the others on loop,
 sieve, fasta, mandelbrot, revcomp, spectral, compiler and
-hash, and 1.4x Rust overall. The native backend is about twice Rust's time
+hashmap, and 1.4x Rust overall. The native backend is about twice Rust's time
 overall. The losses are big and real on pidigits (bignum arithmetic in
 Fid: 4x Rust through C, 8x native), nbody (float code: 3–4x), knucleotide
 (hash maps of strings: 2.5x through C, 6x native), sort (5x through C) and

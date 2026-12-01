@@ -108,6 +108,9 @@ const PE_W_MEM_INFO: i64 = 79;  // kernel32 K32GetProcessMemoryInfo
 
 const PE_W_FILE_INFO: i64 = 80;  // kernel32 GetFileInformationByHandle
 
+const PE_W_SENDTO: i64 = 81;  // ws2_32 sendto (MI16)
+const PE_W_RECVFROM: i64 = 82;  // ws2_32 recvfrom (MI16)
+
 const PE_WTAG_SOCK: i64 = 281474976710656;  // 1 << 48
 const PE_WTAG_DIR: i64 = 562949953421312;  // 2 << 48
 const PE_WTAG_MASK: i64 = 0 - 281474976710656;
@@ -755,6 +758,83 @@ fn pe_win_send(fd: i64, buf: i64, n: i64) -> i64 {
     return r;
 }
 
+/// The Linux message flags Windows keeps: MSG_OOB (1), MSG_PEEK (2) and
+/// MSG_DONTROUTE (4) coincide; MSG_NOSIGNAL (16384) and MSG_DONTWAIT (64)
+/// have no bit to translate (non-blocking is the socket's mode).
+fn pe_win_msg_flags(flags: i64) -> i64 {
+    return flags & 7;
+}
+
+/// sendto (Linux 206): `to`/`tolen` address the datagram. A sockaddr's
+/// family is Linux's numbering (AF_INET6 10 where Windows' is 23), so it
+/// goes through a translated copy, as connect's does.
+fn pe_win_sendto(fd: i64, buf: i64, n: i64, flags: i64, to: i64, tolen: i64) -> i64 {
+    var sa: i64 = to;
+    var tmp: i64 = 0;
+    if to != 0 && tolen > 0 {
+        tmp = pert_malloc(tolen + 8);
+        pe_copy(tmp, to, tolen);
+        if (pe_ld(tmp) & 65535) == 10 {
+            pe_win_st16(tmp, 23);
+        }
+        sa = tmp;
+    }
+    var r: i64 = pe_w32(nat_win_call(PE_W_SENDTO, pe_win_sock(fd), buf, n, pe_win_msg_flags(flags), sa, tolen, 0, 0, 0, 0));
+    if tmp != 0 {
+        pert_free(tmp);
+    }
+    if r < 0 {
+        return pe_win_sock_errno();
+    }
+    return r;
+}
+
+/// recvfrom (Linux 207): `from`/`fromlen` take the peer's address when
+/// `from` is not 0 (`fromlen` points at an i64 holding the room given).
+/// Windows wants the length as int* and numbers AF_INET6 23 where Linux's
+/// is 10: the address goes through a scratch buffer and back.
+fn pe_win_recvfrom(fd: i64, buf: i64, n: i64, flags: i64, from: i64, fromlen: i64) -> i64 {
+    var cap: i64 = 128;
+    if fromlen != 0 {
+        var want: i64 = pe_ld(fromlen);
+        if want > cap {
+            cap = want;
+        }
+    }
+    var tmp: i64 = 0;
+    var sa: i64 = 0;
+    var sl: i64 = 0;
+    if from != 0 {
+        tmp = pert_malloc(cap + 8);
+        pe_win_st32(tmp + cap, cap);
+        sa = tmp;
+        sl = tmp + cap;
+    }
+    var r: i64 = pe_w32(nat_win_call(PE_W_RECVFROM, pe_win_sock(fd), buf, n, pe_win_msg_flags(flags), sa, sl, 0, 0, 0, 0));
+    if from != 0 && r >= 0 {
+        var got: i64 = pe_win_ld32(tmp + cap);
+        if got > cap {
+            got = cap;
+        }
+        if got > 0 {
+            if (pe_ld(tmp) & 65535) == 23 {
+                pe_win_st16(tmp, 10);
+            }
+            pe_copy(from, tmp, got);
+        }
+        if fromlen != 0 {
+            pe_st(fromlen, got);
+        }
+    }
+    if tmp != 0 {
+        pert_free(tmp);
+    }
+    if r < 0 {
+        return pe_win_sock_errno();
+    }
+    return r;
+}
+
 /// ppoll of one pollfd (fd as 32 bits, events, revents): the runtime polls
 /// sockets only, so the fd is a SOCKET.
 fn pe_win_poll(pfd: i64, ts: i64) -> i64 {
@@ -852,9 +932,15 @@ fn pe_win_socket_call(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
         return cs + PE_WTAG_SOCK;
     }
     if n == 206 {
+        if e != 0 {
+            return pe_win_sendto(a, b, c, d, e, f);
+        }
         return pe_win_send(a, b, c);
     }  // sendto
     if n == 207 {
+        if e != 0 {
+            return pe_win_recvfrom(a, b, c, d, e, f);
+        }
         return pe_win_recv(a, b, c);
     }  // recvfrom
     if n == 208 {  // setsockopt
