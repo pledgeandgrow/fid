@@ -42,8 +42,10 @@ or to work around it; every backend reads them (they act before lowering).
 
 | Switch | What it turns off |
 |---|---|
-| `FID_ENSURE_OFF=1` | the run-time check of `ensure` conditions at each return (CN49, parser.fd `pd_ensure_off`) |
+| `FID_ENSURE_OFF=1` | the run-time checks of `given` conditions on entry (CN50) and of `ensure` conditions at each return (CN49, parser.fd `pd_ensure_off`) |
+| `FID_OWN_MOVE_OFF=1` | EV8: `x = f(x)` calls an owned variant of f that adopts the caller's owner (lower.fd `lw_own_variants`); off: the plain call, which copies the buffer the first time f changes it |
 | `FID_TC_LOOSE=1` | CN43/CN46: type parameters, associated types and `dyn` of another trait are compatible with anything again, as before Nov 29 (typechecker.fd `tc_strict_generics`) |
+| `FID_UNSAFE_COMPILER=0` | CN55: the compiler's own modules (`compiler::*`) are exempt from the `unsafe` rule again, as before Dec 1 (typechecker.fd `tc_unsafe_compiler_mode`). `FID_UNSAFE_COMPILER=2` is the other way: in those modules an i64 no longer becomes a str without a cast either (the compiler's old "a str is a word" conversion), to count the sites that do it |
 
 ## Mid-end passes, on by default: `FID_IROPT_OFF`
 
@@ -55,6 +57,8 @@ or to work around it; every backend reads them (they act before lowering).
 | `FID_IROPT_OFF=fold` | constant folding |
 | `FID_IROPT_OFF=dce` | dead-code elimination |
 | `FID_IROPT_OFF=tailcall` | self tail calls become loops (also off when `IRO_TAILCALL` is false) |
+| `FID_IROPT_OFF=specvec` | CN24: `spec` (WP14) leaves Vec_get, Vec_set, Vec_len and Vec_push alone, which pe_ir and nat_ir expand at the call site by name (`iro_spec_backend_inline`); off: they are cloned per constant argument (`Vec_get_sc2_0`), a whole call each |
+| `FID_IROPT_OFF=tailacc` | CN22: `return x + f(args)` in f becomes a loop with an accumulator (fib), only when every added and returned value is >= 0 and nothing else in f can panic (`iro_tacc_ok`); also off when `IRO_TAILACC` is false or `tailcall` is off. Tests: test_cn22_tailacc.fd, test_cn22_tailacc_overflow_fail.fd |
 | `FID_IROPT_OFF=gvn` | global value numbering (also `IRO_GVN`) |
 | `FID_IROPT_OFF=licm` | loop-invariant code motion (also `IRO_LICM`) |
 | `FID_IROPT_OFF=iv` | induction variables (also `IRO_IV`) |
@@ -229,6 +233,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=dbgbraces` | a scope runs to its block's `}` (DB4); off: only the lines that define or read it |
 | `FID_NAT_OFF=dbgranges` | the code ranges where each variable is live (CT6); off: the whole function |
 | `FID_NAT_OFF=dbghold` | a value held in a register stays in the location lists past its last use, until the register is written (BG245); off: where it is live only |
+| `FID_NAT_OFF=dbginl` | a debug build's inlined calls on the machine layer (BG243): the line rows of an inlined body and its DW_TAG_inlined_subroutine entries, as `FID_PE_OFF=dbginl` on pe_ir; off: none |
 | `FID_NAT_OFF=unwind` | `--nat` Windows: .pdata / .xdata, the exception directory debuggers, profilers and the dispatcher walk (DB6) |
 | `FID_NAT_OFF=wxsplit` | Linux: the data on pages of its own (read/execute .text, read/write .data) instead of one RWX segment |
 | `FID_NAT_OFF=ldyn` | C functions imported through the dynamic linker (TG15: ELF dynamic section, dyld GOT slots, `--nat` Windows IAT) |
@@ -260,6 +265,8 @@ its per-function cache key):
 | `FID_PE_OFF=layout` | block layout with cold blocks last (OP15) |
 | `FID_PE_OFF=dbgvars` | variables, types and frames in the debug information (N9; line tables and functions stay) |
 | `FID_PE_OFF=dbginl` | a debug build's inlined calls (BG243): the nops that keep line rows for an inlined body folded away, and the DW_TAG_inlined_subroutine entries |
+| `FID_PE_OFF=sqrt` | CN23: the C library's `sqrt` of an f64 (math_sqrt) as the `sqrtsd` instruction (`peir_is_c_sqrt`); off: the call through the msvcrt thunk. Test: test_cn23_sqrt_inline.fd |
+| `FID_PE_OFF=deadalloca` | CN22: an `Alloca` no instruction reads (its loads and stores promoted) gets no address in its slot; off: `lea` + store as before |
 
 ## Opt-in parts of the backend
 
@@ -384,6 +391,7 @@ Other run-time switches:
 | `FID_NAT_PAR=<n>` | SP5: nat_ir's functions compiled on n threads (1..16; not with the function cache) |
 | `FID_PE_CT_OFF=1` | pe_ir's machine-code `@constant_time` check off |
 | `FID_C_CT_OFF=1` | the C path's `@constant_time` check off (LF18) |
+| `FID_C_PRUNE=0` | the C backend emits every lowered function, global, struct and extern again (OM31–OM40). `FID_C_REACH=0` and `FID_LOWER_ALL=1` select the same conservative fallback; `FID_C_PRUNE_DIAG=1` prints the live/total function count |
 | `FID_RC_SLOTS_OFF=1` | lower.fd: copies into parameter slots stay counted (LF15, to compare) |
 | `FID_MONO_SHARE_OFF=1` | generic instances keyed by their spelled types, not shared (mono.fd) |
 | `FID_PE_PRUNE=0` | `emit` keeps every function before pe_ir or nat_ir (PE88) |

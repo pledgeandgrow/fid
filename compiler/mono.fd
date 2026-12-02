@@ -4092,6 +4092,36 @@ pub fn monomorphize(program: Program) -> Program {
     }
     g_mono_sdef_fn_names = Vec::new();
     g_mono_sdef_fns = Vec::new();
+    // CN52: global initializers too. A generic call there (`var m:
+    // Mutex<i64> = mutex_new(0);`, sync.fd's typed lock) was never
+    // instantiated: "Unknown function 'mutex_new'" at run time. Each one is
+    // processed as the body of a function returning it, and taken back.
+    var new_globals: Vec<GlobalVar> = Vec::new();
+    var mgi: i64 = 0;
+    while mgi < program.globals.len() {
+        var gv: GlobalVar = program.globals.get(mgi);
+        var gbody: Vec<Stmt> = Vec::new();
+        gbody.push(Stmt::Return(OptBoxExpr::Some(Box::new(gv.init)), 0));
+        var gfn: Func = Func_new_full("__global_init_" + gv.name, Vec::new(), gv.ty, gbody, false);
+        var pg: Func = process_func(gfn, &mut ctx);
+        if pg.body.len() == 1 {
+            match pg.body.get(0) {
+                Stmt::Return(ore, _) => {
+                    match ore {
+                        OptBoxExpr::Some(be) => {
+                            gv.init = box_expr_deref(be);
+                        }
+                        OptBoxExpr::None => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        new_globals.push(gv);
+        mgi = mgi + 1;
+    }
     // Add all instantiated functions
     i = 0;
     while i < ctx.instantiated.len() {
@@ -4105,7 +4135,7 @@ pub fn monomorphize(program: Program) -> Program {
     result.enums = program.enums;
     result.funcs = new_funcs;
     result.consts = program.consts;
-    result.globals = mn_emit_globals(program.globals);
+    result.globals = mn_emit_globals(new_globals);
     result.type_aliases = program.type_aliases;
     result.impls = new_impls;
     result.imports = program.imports;
@@ -4290,8 +4320,29 @@ pub fn fixup_generic_calls_stmt(stmt: Stmt, generics: GenericFuncMap, gm: Generi
             }
             return Stmt::Handle(fixup_generic_calls(body, generics, gm, current_func), nh, line);
         }
-        other => {
-            return other;
+        // FC54: `resume(k, f(x))` with a generic f kept the unmangled name
+        // (the catch-all returned the statement as it was)
+        Stmt::Resume(cont, value, line) => {
+            return Stmt::Resume(fixup_generic_calls_expr(cont, generics, gm, current_func), fixup_generic_calls_expr(value, generics, gm, current_func), line);
+        }
+        // FC54: the statements with no expression are listed one by one, so
+        // a new statement form must say what it does here (no catch-all)
+        Stmt::LetUninit(name, ty, annotations, line) => {
+            return Stmt::LetUninit(name, ty, annotations, line);
+        }
+        Stmt::CancelScope(line) => {
+            return Stmt::CancelScope(line);
+        }
+        Stmt::Continue(line) => {
+            return Stmt::Continue(line);
+        }
+        Stmt::Use(path, names, line) => {
+            return Stmt::Use(path, names, line);
+        }
+        // A `comptime gen { }` block runs at compile time and is expanded
+        // before monomorphization; it is kept as written
+        Stmt::ComptimeGen(body, line) => {
+            return Stmt::ComptimeGen(body, line);
         }
     }
     return stmt;

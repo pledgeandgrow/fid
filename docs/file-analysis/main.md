@@ -76,7 +76,7 @@ Nothing imports it; it is the binary. It imports 40 modules (main.fd:11-50).
 | `gpu` | `cmd_gpu` :2303 | PIR L3 → SPIR-V (`--text`) or PTX. |
 | `verify` | `cmd_verify` :2665 | `IrModule_verify` on the lowered module. |
 | `audit` | `cmd_audit` :2570 | Text scan of the file and its `use` modules for `unsafe {`, `@unsafe`, `extern "C"` and their `// SAFETY:` comments; `--stdlib`, `--strict`. |
-| `qualify` | `cmd_qualify` :2425 | JSON safety evidence: rule table (`qualify_rules` :2387), tests present, annotated functions; always "NOT_QUALIFIED". |
+| `qualify` | `cmd_qualify` :2425 | JSON safety evidence: rule table (`qualify_rules` :2387), tests present, annotated functions; "QUALIFIED" when the checks pass, no unsafe code outside the stdlib is reached (`qualify_unsafe_sites`) and lint has no warning, else "NOT_QUALIFIED" with the reasons (CN56). |
 | `sourcemap` | `cmd_sourcemap` :2706 | `IrModule_source_map`. |
 | `parse-header` | `cmd_parse_header` :2737 | C header → Fides bindings (`cparse_header_file`), `-o`, `--link`. |
 | `notebook` | `cmd_notebook` :1447 | Writes an HTML page: `///` lines as markdown cells, each other line as a code cell. Nothing is evaluated (the usage text says it is). |

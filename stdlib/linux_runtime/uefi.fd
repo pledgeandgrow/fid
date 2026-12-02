@@ -1,0 +1,403 @@
+// stdlib/linux_runtime/uefi.fd — the Linux runtime as a UEFI application
+// on AArch64 and RISC-V 64 (target roadmap XT89-XT91).
+//
+// `fid emit <file.fd> --target aarch64-uefi|riscv64-uefi` (or `--uefi
+// --target aarch64|riscv64`): the machine layer's code (compiler/nat_ir.fd
+// ng_gen_primitives_uefi) in a relocatable PE32+ of subsystem
+// EFI_APPLICATION (compiler/nat_enc.fd nat_pe_efi), the Fides runtime of
+// this directory unchanged over this layer. x86-64 UEFI applications are
+// pe_ir's (`--uefi`, pe_ir_generate_uefi, no stdlib); these have the whole
+// stdlib, and the same behaviour where the two meet: print and eprint on
+// ConOut (UTF-8 to UCS-2, "\n" as "\r\n", U+FFFD for what UCS-2 cannot
+// hold), memory from the boot services' page allocator, main's result as
+// the image's EFI_STATUS, returned to whoever started the image.
+//
+// The entry point (nat_ir) saves the firmware's callee-saved registers on
+// the firmware's stack, calls pe_uefi_init(ImageHandle, SystemTable, save
+// area) — which turns the watchdog off and allocates a stack of our own —
+// moves to that stack, and runs the program as on Linux (pe_rt_init,
+// main, exit). The program's system calls (nat_syscall, Linux's generic
+// numbers) come to pe_uefi_syscall below:
+//   write      ConOut->OutputString (after ExitBootServices: the UART)
+//   mmap       BootServices->AllocatePages (EfiLoaderData), zeroed with
+//              SetMem; MAP_FIXED is refused (-ENOSYS: no decommit)
+//   munmap     BootServices->FreePages
+//   mprotect   0 (nothing to change: the pages stay read/write)
+//   exit, exit_group   back to the firmware with the code as EFI_STATUS
+//              (nat_uefi_return: the saved registers, the saved stack)
+//   getpid, gettid     1
+//   anything else      -ENOSYS, as on bare metal
+// Firmware functions are called through nat_efi_call(fn, a..f): the
+// platform's C convention (AAPCS64 / LP64D), which UEFI uses on both.
+//
+// What a program can call besides the builtins (only on these targets):
+//   uefi_system_table(), uefi_image_handle()  the entry point's arguments
+//   uefi_call(fn, a, b, c, d, e, f)    a firmware function by address
+//   uefi_exit_boot_services() -> bool  GetMemoryMap + ExitBootServices
+//                                      (retried when the map key changed);
+//                                      afterwards print goes to the UART
+//                                      (PL011 at 0x09000000 / 16550 at
+//                                      0x10000000, QEMU virt) and mmap fails
+//   uefi_shutdown(status)              RuntimeServices->ResetSystem
+//                                      (EfiResetShutdown): QEMU exits
+//   uefi_stall(microseconds)           BootServices->Stall
+// Merged only for these targets (compiler.fd g_native_rt_uefi).
+
+extern "C" {
+    fn nat_efi_call(f: i64, a: i64, b: i64, c: i64, d: i64, e: i64, g: i64) -> i64;
+    fn nat_uefi_return(save: i64, status: i64);
+    fn nat_arch() -> i64;
+}
+
+// EFI_SYSTEM_TABLE
+const UE_ST_CONOUT: i64 = 64;
+const UE_ST_RUNTIME: i64 = 88;
+const UE_ST_BOOT: i64 = 96;
+// EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL
+const UE_CON_OUTPUT_STRING: i64 = 8;
+// EFI_BOOT_SERVICES
+const UE_BS_ALLOCATE_PAGES: i64 = 40;
+const UE_BS_FREE_PAGES: i64 = 48;
+const UE_BS_GET_MEMORY_MAP: i64 = 56;
+const UE_BS_EXIT_BOOT_SERVICES: i64 = 232;
+const UE_BS_STALL: i64 = 248;
+const UE_BS_SET_WATCHDOG_TIMER: i64 = 256;
+const UE_BS_SET_MEM: i64 = 360;
+// EFI_RUNTIME_SERVICES
+const UE_RT_RESET_SYSTEM: i64 = 104;
+// AllocateAnyPages, EfiLoaderData, EfiResetShutdown
+const UE_ALLOCATE_ANY_PAGES: i64 = 0;
+const UE_LOADER_DATA: i64 = 2;
+const UE_RESET_SHUTDOWN: i64 = 2;
+// Our own stack: 16 MB, halved down to 1 MB when the firmware has less
+const UE_STACK_PAGES: i64 = 4096;
+const UE_STACK_PAGES_MIN: i64 = 256;
+// The scratch page: out-parameter cells at 0..63, the UCS-2 buffer after
+const UE_BUF_AT: i64 = 64;
+const UE_BUF_CHARS: i64 = 2000;
+
+var ue_image: i64 = 0;
+var ue_st: i64 = 0;
+var ue_bs: i64 = 0;
+var ue_rt: i64 = 0;
+var ue_con: i64 = 0;
+var ue_save: i64 = 0;
+var ue_scratch: i64 = 0;
+var ue_ebs: i64 = 0;
+var ue_stack: i64 = 0;
+var ue_stack_pages: i64 = 0;
+
+fn pe_ue_ld(addr: i64) -> i64 {
+    var p: *mut i64 = addr;
+    var v: i64 = 0;
+    // SAFETY: NOT checked here: a word of a firmware table (the system
+    // table, the boot and runtime services, a protocol) or of a page this
+    // layer allocated.
+    unsafe {
+        v = *p;
+    }
+    return v;
+}
+
+fn pe_ue_st(addr: i64, value: i64) {
+    var p: *mut i64 = addr;
+    // SAFETY: NOT checked here: a word of this layer's scratch page or the
+    // entry point's save area.
+    unsafe {
+        *p = value;
+    }
+}
+
+fn pe_ue_ldb(addr: i64) -> i64 {
+    var p: *mut u8 = addr;
+    var v: i64 = 0;
+    // SAFETY: NOT checked here: a byte of the buffer write() was given.
+    unsafe {
+        v = *p;
+    }
+    return v;
+}
+
+fn pe_ue_stb(addr: i64, value: i64) {
+    var p: *mut u8 = addr;
+    // SAFETY: NOT checked here: the UART's data register (after
+    // ExitBootServices).
+    unsafe {
+        *p = value;
+    }
+}
+
+fn pe_ue_st16(addr: i64, value: i64) {
+    var p: *mut u16 = addr;
+    // SAFETY: NOT checked here: a UCS-2 unit of the scratch page's buffer.
+    unsafe {
+        *p = value;
+    }
+}
+
+/// The boot service at `off` of EFI_BOOT_SERVICES
+fn pe_ue_bs(off: i64) -> i64 {
+    return pe_ue_ld(ue_bs + off);
+}
+
+/// The out-parameter cell `k` (0..7): the scratch page's, or before it
+/// exists the entry point's save area (its first 16 bytes are free)
+fn pe_ue_cell(k: i64) -> i64 {
+    if ue_scratch != 0 {
+        return ue_scratch + k * 8;
+    }
+    return ue_save + (k & 1) * 8;
+}
+
+/// `n` pages of EfiLoaderData anywhere (not zeroed), 0 when refused
+fn pe_ue_alloc_pages(n: i64) -> i64 {
+    val cell: i64 = pe_ue_cell(0);
+    pe_ue_st(cell, 0);
+    val status: i64 = nat_efi_call(pe_ue_bs(UE_BS_ALLOCATE_PAGES), UE_ALLOCATE_ANY_PAGES, UE_LOADER_DATA, n, cell, 0, 0);
+    if status != 0 {
+        return 0;
+    }
+    return pe_ue_ld(cell);
+}
+
+/// The entry point's first call (nat_ir ng_gen_primitives_uefi), on the
+/// firmware's stack, before the runtime is initialized: keeps the image
+/// handle, the system table and the save area, turns the watchdog off,
+/// allocates the scratch page and our own stack. Its result is the top of
+/// that stack, 0 when there is not enough memory (the entry point then
+/// returns EFI_OUT_OF_RESOURCES).
+pub fn pe_uefi_init(handle: i64, st: i64, save: i64) -> i64 {
+    ue_image = handle;
+    ue_st = st;
+    ue_save = save;
+    ue_ebs = 0;
+    ue_con = pe_ue_ld(st + UE_ST_CONOUT);
+    ue_rt = pe_ue_ld(st + UE_ST_RUNTIME);
+    ue_bs = pe_ue_ld(st + UE_ST_BOOT);
+    // the watchdog the boot manager armed (5 minutes) would reset the
+    // machine under a long program
+    nat_efi_call(pe_ue_bs(UE_BS_SET_WATCHDOG_TIMER), 0, 0, 0, 0, 0, 0);
+    ue_scratch = 0;
+    val page: i64 = pe_ue_alloc_pages(1);
+    if page == 0 {
+        return 0;
+    }
+    ue_scratch = page;
+    var pages: i64 = UE_STACK_PAGES;
+    while pages >= UE_STACK_PAGES_MIN {
+        val stack: i64 = pe_ue_alloc_pages(pages);
+        if stack != 0 {
+            ue_stack = stack;
+            ue_stack_pages = pages;
+            return stack + pages * 4096;
+        }
+        pages = pages / 2;
+    }
+    return 0;
+}
+
+/// OutputString of the `k` UCS-2 units in the buffer (NUL-terminated here)
+fn pe_ue_flush(k: i64) {
+    if k == 0 {
+        return;
+    }
+    val buf: i64 = ue_scratch + UE_BUF_AT;
+    pe_ue_st16(buf + k * 2, 0);
+    nat_efi_call(pe_ue_ld(ue_con + UE_CON_OUTPUT_STRING), ue_con, buf, 0, 0, 0, 0);
+}
+
+fn pe_ue_cont(b: i64) -> bool {
+    return (b & 0xC0) == 0x80;
+}
+
+/// write(fd, buf, len) on the console: UTF-8 to UCS-2, "\n" as "\r\n"
+fn pe_ue_write(buf: i64, len: i64) -> i64 {
+    if ue_ebs != 0 {
+        pe_ue_uart(buf, len);
+        return len;
+    }
+    val out: i64 = ue_scratch + UE_BUF_AT;
+    var k: i64 = 0;
+    var i: i64 = 0;
+    while i < len {
+        val b: i64 = pe_ue_ldb(buf + i);
+        var cp: i64 = 0xFFFD;
+        var adv: i64 = 1;
+        if b < 0x80 {
+            cp = b;
+        } else if b >= 0xC2 && b < 0xE0 && i + 1 < len && pe_ue_cont(pe_ue_ldb(buf + i + 1)) {
+            cp = ((b & 31) << 6) | (pe_ue_ldb(buf + i + 1) & 63);
+            adv = 2;
+        } else if b >= 0xE0 && b < 0xF0 && i + 2 < len && pe_ue_cont(pe_ue_ldb(buf + i + 1)) && pe_ue_cont(pe_ue_ldb(buf + i + 2)) {
+            cp = ((b & 15) << 12) | ((pe_ue_ldb(buf + i + 1) & 63) << 6) | (pe_ue_ldb(buf + i + 2) & 63);
+            if cp < 0x800 || (cp >= 0xD800 && cp < 0xE000) {
+                cp = 0xFFFD;
+            }
+            adv = 3;
+        } else if b >= 0xF0 && b < 0xF5 && i + 3 < len && pe_ue_cont(pe_ue_ldb(buf + i + 1)) && pe_ue_cont(pe_ue_ldb(buf + i + 2)) && pe_ue_cont(pe_ue_ldb(buf + i + 3)) {
+            // outside the BMP: UCS-2 has no unit for it
+            adv = 4;
+        }
+        if cp == 10 {
+            pe_ue_st16(out + k * 2, 13);
+            k = k + 1;
+        }
+        pe_ue_st16(out + k * 2, cp);
+        k = k + 1;
+        i = i + adv;
+        if k >= UE_BUF_CHARS {
+            pe_ue_flush(k);
+            k = 0;
+        }
+    }
+    pe_ue_flush(k);
+    return len;
+}
+
+/// After ExitBootServices: the bytes on QEMU virt's UART (AArch64: the
+/// PL011's data register at 0x09000000; RISC-V: the 16550's at
+/// 0x10000000), "\n" as "\r\n". QEMU's UARTs take every byte at once, so
+/// there is no polling.
+fn pe_ue_uart(buf: i64, len: i64) {
+    var uart: i64 = 0x09000000;
+    if nat_arch() == 2 {
+        uart = 0x10000000;
+    }
+    var i: i64 = 0;
+    while i < len {
+        val b: i64 = pe_ue_ldb(buf + i);
+        if b == 10 {
+            pe_ue_stb(uart, 13);
+        }
+        pe_ue_stb(uart, b);
+        i = i + 1;
+    }
+}
+
+/// mmap(addr, len, prot, flags, fd, off): fresh zeroed pages; a fixed
+/// address (the runtime's decommit) is refused
+fn pe_ue_mmap(len: i64, flags: i64) -> i64 {
+    if (flags & 16) != 0 {
+        return 0 - 38;
+    }
+    if ue_ebs != 0 || len <= 0 {
+        return 0 - 12;
+    }
+    val pages: i64 = (len + 4095) / 4096;
+    val a: i64 = pe_ue_alloc_pages(pages);
+    if a == 0 {
+        return 0 - 12;
+    }
+    nat_efi_call(pe_ue_bs(UE_BS_SET_MEM), a, pages * 4096, 0, 0, 0, 0);
+    return a;
+}
+
+fn pe_ue_munmap(addr: i64, len: i64) -> i64 {
+    if ue_ebs == 0 && (addr & 4095) == 0 && len > 0 {
+        nat_efi_call(pe_ue_bs(UE_BS_FREE_PAGES), addr, (len + 4095) / 4096, 0, 0, 0, 0);
+    }
+    return 0;
+}
+
+/// The program is done: back to the firmware with `code` as the image's
+/// EFI_STATUS (0: EFI_SUCCESS), through the save area of the entry point
+/// (registers and stack of whoever started the image). Our stack is the
+/// one being left, so its pages stay allocated (EfiLoaderData).
+fn pe_ue_finish(code: i64) {
+    nat_uefi_return(ue_save, code);
+}
+
+/// nat_syscall(n, a..f) on UEFI (nat_ir: the primitive forwards here)
+pub fn pe_uefi_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if n == 64 {
+        return pe_ue_write(b, c);
+    }
+    if n == 222 {
+        return pe_ue_mmap(b, d);
+    }
+    if n == 215 {
+        return pe_ue_munmap(a, b);
+    }
+    if n == 226 {
+        return 0;
+    }
+    if n == 93 || n == 94 {
+        pe_ue_finish(a);
+        return 0;
+    }
+    if n == 172 || n == 178 {
+        return 1;
+    }
+    return 0 - 38;
+}
+
+// ─── What a UEFI program can call ───────────────────────────────────────
+
+/// The EFI_SYSTEM_TABLE the firmware handed the image
+pub fn uefi_system_table() -> i64 {
+    return ue_st;
+}
+
+/// The image's EFI_HANDLE
+pub fn uefi_image_handle() -> i64 {
+    return ue_image;
+}
+
+/// A firmware function by address, with up to six arguments (the UEFI
+/// calling convention: the platform's C one); its EFI_STATUS or result
+pub fn uefi_call(f: i64, a: i64, b: i64, c: i64, d: i64, e: i64, g: i64) -> i64 {
+    return nat_efi_call(f, a, b, c, d, e, g);
+}
+
+/// BootServices->Stall(microseconds)
+pub fn uefi_stall(us: i64) {
+    if ue_ebs == 0 {
+        nat_efi_call(pe_ue_bs(UE_BS_STALL), us, 0, 0, 0, 0, 0);
+    }
+}
+
+/// GetMemoryMap, then ExitBootServices with its map key; GetMemoryMap
+/// again when the key changed in between (a firmware event allocated),
+/// up to 8 times. Nothing in between allocates or prints. Afterwards the
+/// boot services are gone: print goes to the UART, mmap fails, the runtime
+/// services (uefi_shutdown) remain. true when the boot services are gone.
+pub fn uefi_exit_boot_services() -> bool {
+    if ue_ebs != 0 {
+        return true;
+    }
+    val size_cell: i64 = ue_scratch;
+    val key_cell: i64 = ue_scratch + 8;
+    val dsize_cell: i64 = ue_scratch + 16;
+    val dver_cell: i64 = ue_scratch + 24;
+    // the size the map takes now, then room for what our own allocation
+    // and the firmware add to it
+    pe_ue_st(size_cell, 0);
+    nat_efi_call(pe_ue_bs(UE_BS_GET_MEMORY_MAP), size_cell, 0, key_cell, dsize_cell, dver_cell, 0);
+    val pages: i64 = (pe_ue_ld(size_cell) + 8192) / 4096 + 1;
+    val map: i64 = pe_ue_alloc_pages(pages);
+    if map == 0 {
+        return false;
+    }
+    var tries: i64 = 0;
+    while tries < 8 {
+        pe_ue_st(size_cell, pages * 4096);
+        val gs: i64 = nat_efi_call(pe_ue_bs(UE_BS_GET_MEMORY_MAP), size_cell, map, key_cell, dsize_cell, dver_cell, 0);
+        if gs == 0 {
+            val es: i64 = nat_efi_call(pe_ue_bs(UE_BS_EXIT_BOOT_SERVICES), ue_image, pe_ue_ld(key_cell), 0, 0, 0, 0);
+            if es == 0 {
+                ue_ebs = 1;
+                return true;
+            }
+        }
+        tries = tries + 1;
+    }
+    return false;
+}
+
+/// RuntimeServices->ResetSystem(EfiResetShutdown, status): the machine
+/// powers off (QEMU exits). Should the firmware return, the image returns
+/// `status` to whoever started it.
+pub fn uefi_shutdown(status: i64) {
+    nat_efi_call(pe_ue_ld(ue_rt + UE_RT_RESET_SYSTEM), UE_RESET_SHUTDOWN, status, 0, 0, 0, 0);
+    pe_ue_finish(status);
+}

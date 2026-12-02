@@ -114,7 +114,7 @@ absent "no copy in app/" ws/app/ark_modules
 absent "no ark.lock in app/" ws/app/ark.lock
 absent "no copy in libs/one/" ws/libs/one/ark_modules
 expect_ok "ark audit in the root (each member)" ws ws-audit.log audit
-has "app audited against the root's lock" "$W/ws-audit.log" 'locked  fnv:'
+has "app audited against the root's lock" "$W/ws-audit.log" 'locked  sha256:'
 expect_ok "ark install in a member" ws/app ws-member.log install
 has "it runs the workspace's" "$W/ws-member.log" 'This is a member of the workspace at ..'
 count "still one lock entry" "$W/ws/ark.lock" 'name = "shared"' 1

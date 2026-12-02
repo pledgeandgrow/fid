@@ -1,0 +1,86 @@
+# XT75 (target roadmap): the suite on Android through the emulator. fid is
+# built in one stage (as ci.yml's selfhost job does), then
+# tests/android/adb-test.sh builds each test with
+# `fid emit --target x86_64-android` (the machine layer, no C compiler),
+# pushes the binaries to the emulator in one batch, runs them with
+# adb shell and compares output, exit code and panic with `fid run` —
+# the harness of XT68, verified locally on the API 35 emulator (Dec 1).
+#
+# ubuntu-latest has KVM, so the emulator runs hardware-accelerated; the
+# x86_64 image matches the host and needs no translation.
+
+name: Android (XT75)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    # about 30 minutes of this is the one-stage build (the heavy C units one
+    # at a time: scripts/build-units.sh); the suite through adb is the rest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - name: mold, KVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold qemu-kvm libvirt-daemon-system libvirt-clients bridge-utils cpu-checker
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: The compiler's sources parse with stage 0
+        run: bash scripts/stage0-names-check.sh
+      - name: Build the Rust bootstrap compiler
+        run: cargo build --release
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: ./scripts/build-selfhost.sh
+      # the Android SDK is preinstalled on the runner; the emulator and the
+      # API 35 x86_64 image may need installing
+      - name: Android emulator and system image
+        run: |
+          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64' 'platforms;android-35'
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+      - name: Boot the emulator
+        run: |
+          avdmanager create avd -n fid_test -k 'system-images;android-35;google_apis;x86_64' -d pixel_6 --force
+          "$ANDROID_HOME/emulator/emulator" -avd fid_test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -accel on &
+          adb wait-for-device
+          for i in $(seq 1 60); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            sleep 5
+          done
+          adb shell getprop sys.boot_completed
+      - name: The suite through adb (XT68)
+        env:
+          FID: release/fid-dev
+          JOBS: "4"
+          ALL: "1"
+        run: bash tests/android/adb-test.sh
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ github.run_id }}
+          path: build/android-test/x86_64-android/results.txt
+          if-no-files-found: ignore

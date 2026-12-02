@@ -77,6 +77,11 @@ same() { # same <label> <file>: the file (CRs dropped) is the expected output
 echo "== ark-check ($FID)"
 step "ark init" init.log "$FID" ark init app
 if [ -f "$WORK/app/ark.toml" ]; then ok "ark.toml written"; else bad "no ark.toml"; fi
+# CN82: init is a working project template, not only a manifest.
+for f in src/main.fd tests/test_add.fd .github/workflows/ci.yml; do
+  if [ -f "$WORK/app/$f" ]; then ok "init wrote $f"; else bad "init did not write $f"; fi
+done
+step "the scaffold test passes" scaffold-test.log "$FID" test tests/test_add.fd
 step "ark add --path" add.log "$FID" ark add textkit --path ../textkit
 has "the manifest names the pact" "$WORK/app/ark.toml" "textkit"
 step "ark install" install.log "$FID" ark install
@@ -87,7 +92,7 @@ else
   bad "the pact is not in ark_modules/textkit/"
 fi
 if [ -f "$WORK/app/ark.lock" ]; then
-  has "ark.lock records its hash" "$WORK/app/ark.lock" "resolved = \"fnv:"
+  has "ark.lock records its hash" "$WORK/app/ark.lock" "resolved = \"sha256:"
 else
   bad "no ark.lock"
 fi

@@ -4,34 +4,34 @@
 
 ## Contents
 
-- [GT_PUNCT:](#GT_PUNCT:) (const)
-- [GT_NAME:](#GT_NAME:) (const)
-- [GT_INT:](#GT_INT:) (const)
-- [GT_FLOAT:](#GT_FLOAT:) (const)
-- [GT_STRING:](#GT_STRING:) (const)
-- [GT_EOF:](#GT_EOF:) (const)
-- [GT_ERROR:](#GT_ERROR:) (const)
+- [GT_PUNCT](#GT_PUNCT) (const)
+- [GT_NAME](#GT_NAME) (const)
+- [GT_INT](#GT_INT) (const)
+- [GT_FLOAT](#GT_FLOAT) (const)
+- [GT_STRING](#GT_STRING) (const)
+- [GT_EOF](#GT_EOF) (const)
+- [GT_ERROR](#GT_ERROR) (const)
 - [GqlTok](#GqlTok) (struct)
 - [gql_lex](#gql_lex) (function)
-- [GN_DOCUMENT:](#GN_DOCUMENT:) (const)
-- [GN_OPERATION:](#GN_OPERATION:) (const)
-- [GN_VARDEF:](#GN_VARDEF:) (const)
-- [GN_SELSET:](#GN_SELSET:) (const)
-- [GN_FIELD:](#GN_FIELD:) (const)
-- [GN_SPREAD:](#GN_SPREAD:) (const)
-- [GN_INLINE:](#GN_INLINE:) (const)
-- [GN_FRAGMENT:](#GN_FRAGMENT:) (const)
-- [GN_ARG:](#GN_ARG:) (const)
-- [GN_DIRECTIVE:](#GN_DIRECTIVE:) (const)
-- [GN_VAR:](#GN_VAR:) (const)
-- [GN_INT:](#GN_INT:) (const)
-- [GN_FLOAT:](#GN_FLOAT:) (const)
-- [GN_STRING:](#GN_STRING:) (const)
-- [GN_BOOL:](#GN_BOOL:) (const)
-- [GN_NULL:](#GN_NULL:) (const)
-- [GN_ENUM:](#GN_ENUM:) (const)
-- [GN_LIST:](#GN_LIST:) (const)
-- [GN_OBJECT:](#GN_OBJECT:) (const)
+- [GN_DOCUMENT](#GN_DOCUMENT) (const)
+- [GN_OPERATION](#GN_OPERATION) (const)
+- [GN_VARDEF](#GN_VARDEF) (const)
+- [GN_SELSET](#GN_SELSET) (const)
+- [GN_FIELD](#GN_FIELD) (const)
+- [GN_SPREAD](#GN_SPREAD) (const)
+- [GN_INLINE](#GN_INLINE) (const)
+- [GN_FRAGMENT](#GN_FRAGMENT) (const)
+- [GN_ARG](#GN_ARG) (const)
+- [GN_DIRECTIVE](#GN_DIRECTIVE) (const)
+- [GN_VAR](#GN_VAR) (const)
+- [GN_INT](#GN_INT) (const)
+- [GN_FLOAT](#GN_FLOAT) (const)
+- [GN_STRING](#GN_STRING) (const)
+- [GN_BOOL](#GN_BOOL) (const)
+- [GN_NULL](#GN_NULL) (const)
+- [GN_ENUM](#GN_ENUM) (const)
+- [GN_LIST](#GN_LIST) (const)
+- [GN_OBJECT](#GN_OBJECT) (const)
 - [GqlNode](#GqlNode) (struct)
 - [GqlDoc](#GqlDoc) (struct)
 - [gql_parse](#gql_parse) (function)
@@ -45,7 +45,7 @@
 - [gql_field_names](#gql_field_names) (function)
 - [gql_execute](#gql_execute) (function)
 
-## GT_PUNCT:
+## GT_PUNCT
 
 ```fides
 pub const GT_PUNCT: i64 = 0;
@@ -55,7 +55,7 @@ pub const GT_PUNCT: i64 = 0;
 
 ---
 
-## GT_NAME:
+## GT_NAME
 
 ```fides
 pub const GT_NAME: i64 = 1;
@@ -65,7 +65,7 @@ pub const GT_NAME: i64 = 1;
 
 ---
 
-## GT_INT:
+## GT_INT
 
 ```fides
 pub const GT_INT: i64 = 2;
@@ -75,7 +75,7 @@ pub const GT_INT: i64 = 2;
 
 ---
 
-## GT_FLOAT:
+## GT_FLOAT
 
 ```fides
 pub const GT_FLOAT: i64 = 3;
@@ -85,7 +85,7 @@ pub const GT_FLOAT: i64 = 3;
 
 ---
 
-## GT_STRING:
+## GT_STRING
 
 ```fides
 pub const GT_STRING: i64 = 4;
@@ -95,7 +95,7 @@ pub const GT_STRING: i64 = 4;
 
 ---
 
-## GT_EOF:
+## GT_EOF
 
 ```fides
 pub const GT_EOF: i64 = 5;
@@ -105,7 +105,7 @@ pub const GT_EOF: i64 = 5;
 
 ---
 
-## GT_ERROR:
+## GT_ERROR
 
 ```fides
 pub const GT_ERROR: i64 = 6;
@@ -153,7 +153,7 @@ pub fn gql_lex(src: str) -> Vec<GqlTok> {
 
 ---
 
-## GN_DOCUMENT:
+## GN_DOCUMENT
 
 ```fides
 pub const GN_DOCUMENT: i64 = 0;
@@ -163,7 +163,7 @@ pub const GN_DOCUMENT: i64 = 0;
 
 ---
 
-## GN_OPERATION:
+## GN_OPERATION
 
 ```fides
 pub const GN_OPERATION: i64 = 1;  // op: query | mutation | subscription
@@ -173,7 +173,7 @@ pub const GN_OPERATION: i64 = 1;  // op: query | mutation | subscription
 
 ---
 
-## GN_VARDEF:
+## GN_VARDEF
 
 ```fides
 pub const GN_VARDEF: i64 = 2;  // name, type_ref, a = default value or -1
@@ -183,7 +183,7 @@ pub const GN_VARDEF: i64 = 2;  // name, type_ref, a = default value or -1
 
 ---
 
-## GN_SELSET:
+## GN_SELSET
 
 ```fides
 pub const GN_SELSET: i64 = 3;  // children = selections
@@ -193,7 +193,7 @@ pub const GN_SELSET: i64 = 3;  // children = selections
 
 ---
 
-## GN_FIELD:
+## GN_FIELD
 
 ```fides
 pub const GN_FIELD: i64 = 4;  // name, alias, args, dirs, sel
@@ -203,7 +203,7 @@ pub const GN_FIELD: i64 = 4;  // name, alias, args, dirs, sel
 
 ---
 
-## GN_SPREAD:
+## GN_SPREAD
 
 ```fides
 pub const GN_SPREAD: i64 = 5;  // name, dirs
@@ -213,7 +213,7 @@ pub const GN_SPREAD: i64 = 5;  // name, dirs
 
 ---
 
-## GN_INLINE:
+## GN_INLINE
 
 ```fides
 pub const GN_INLINE: i64 = 6;  // type_cond, dirs, sel
@@ -223,7 +223,7 @@ pub const GN_INLINE: i64 = 6;  // type_cond, dirs, sel
 
 ---
 
-## GN_FRAGMENT:
+## GN_FRAGMENT
 
 ```fides
 pub const GN_FRAGMENT: i64 = 7;  // name, type_cond, dirs, sel
@@ -233,7 +233,7 @@ pub const GN_FRAGMENT: i64 = 7;  // name, type_cond, dirs, sel
 
 ---
 
-## GN_ARG:
+## GN_ARG
 
 ```fides
 pub const GN_ARG: i64 = 8;  // name, a = value
@@ -243,7 +243,7 @@ pub const GN_ARG: i64 = 8;  // name, a = value
 
 ---
 
-## GN_DIRECTIVE:
+## GN_DIRECTIVE
 
 ```fides
 pub const GN_DIRECTIVE: i64 = 9;  // name, args
@@ -253,7 +253,7 @@ pub const GN_DIRECTIVE: i64 = 9;  // name, args
 
 ---
 
-## GN_VAR:
+## GN_VAR
 
 ```fides
 pub const GN_VAR: i64 = 10;  // value: $name
@@ -263,7 +263,7 @@ pub const GN_VAR: i64 = 10;  // value: $name
 
 ---
 
-## GN_INT:
+## GN_INT
 
 ```fides
 pub const GN_INT: i64 = 11;
@@ -273,7 +273,7 @@ pub const GN_INT: i64 = 11;
 
 ---
 
-## GN_FLOAT:
+## GN_FLOAT
 
 ```fides
 pub const GN_FLOAT: i64 = 12;
@@ -283,7 +283,7 @@ pub const GN_FLOAT: i64 = 12;
 
 ---
 
-## GN_STRING:
+## GN_STRING
 
 ```fides
 pub const GN_STRING: i64 = 13;
@@ -293,7 +293,7 @@ pub const GN_STRING: i64 = 13;
 
 ---
 
-## GN_BOOL:
+## GN_BOOL
 
 ```fides
 pub const GN_BOOL: i64 = 14;
@@ -303,7 +303,7 @@ pub const GN_BOOL: i64 = 14;
 
 ---
 
-## GN_NULL:
+## GN_NULL
 
 ```fides
 pub const GN_NULL: i64 = 15;
@@ -313,7 +313,7 @@ pub const GN_NULL: i64 = 15;
 
 ---
 
-## GN_ENUM:
+## GN_ENUM
 
 ```fides
 pub const GN_ENUM: i64 = 16;
@@ -323,7 +323,7 @@ pub const GN_ENUM: i64 = 16;
 
 ---
 
-## GN_LIST:
+## GN_LIST
 
 ```fides
 pub const GN_LIST: i64 = 17;  // children = values
@@ -333,7 +333,7 @@ pub const GN_LIST: i64 = 17;  // children = values
 
 ---
 
-## GN_OBJECT:
+## GN_OBJECT
 
 ```fides
 pub const GN_OBJECT: i64 = 18;  // children = object fields (GN_ARG)
@@ -591,4 +591,4 @@ pub fn gql_execute(schema: &GqlSchema, query: str, variables: str, op_name: str,
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

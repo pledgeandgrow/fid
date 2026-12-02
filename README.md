@@ -199,7 +199,7 @@ Beside it: `ark` (packages: a path, a git repository, or [the pacts index](https
 | WebAssembly       |             |    🟡     |         🟡          |
 | Bare metal x86-64 |             |           |         🟡 ²        |
 
-¹ Programs built for the target and run under QEMU. ² Multiboot kernels booted and verified under QEMU in CI (`bare-metal.yml`, last green Nov 22). macOS: Mach-O executables build from any host, and CI runs the suite on Apple runners (the `macos-arm64` lane of `tier1.yml`, and `macos-native.yml` for native executables), but neither has passed yet, so nothing has been confirmed on a Mac. The 0.8.8 compiler was checked on Windows x64; the Linux x86-64 and AArch64 C lanes ran under QEMU on Nov 30 with the compiler of the night before. No CI lane has passed since Nov 21 (see [Honest status](#honest-status)).
+¹ Programs built for the target and run under QEMU. ² Multiboot kernels booted and verified under QEMU in CI (`bare-metal.yml`, last green Nov 22). macOS: Mach-O executables build from any host, and CI runs the suite on Apple runners (the `macos-arm64` lane of `tier1.yml`, and `macos-native.yml` for native executables), but neither has passed yet, so nothing has been confirmed on a Mac. The 0.8.8 compiler was checked on Windows x64; the Linux x86-64 and AArch64 C lanes ran under QEMU on Nov 30 with the compiler of the night before. The main CI and suite workflows have not passed since Nov 21 (see [Honest status](#honest-status)).
 
 🟢 supported · 🟡 partly tested · ⚪ experimental. Details and test counts: [platforms](docs/reference/platforms.md).
 
@@ -229,7 +229,7 @@ More in [verification](docs/verification/README.md) and the [contributor walkthr
 
 ## Standard library
 
-443 modules, written in Fid. A sample:
+Hundreds of modules, written in Fid; the exact current count is generated in [counts.md](docs/reference/counts.md). A sample:
 
 | Area | Modules |
 | --- | --- |
@@ -252,24 +252,24 @@ Signatures for every module: [API reference](https://fid-lang.org/reference).
 
 Fid is young and moving fast.
 
-- **Releases:** the newest is the **[v0.8.8-unstable](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.8-unstable)** prerelease (Nov 30). Its `fid.exe` comes from the 3-stage release bootstrap with the fixpoint checked, as 0.8.7's did (0.8.1 to 0.8.6 were one-stage builds). The first published build, Sep 9, was tagged v1.0.0 and is now listed as 0.7. The stable 1.0 is planned for January 2027, not December as first announced: the latest prereleases have not been stable enough (0.8.8 shipped with `--nat` building no program and the MySQL and Postgres drivers not compiling; both are fixed on main, BG499 and BG500). `fid version` prints `fid 0.8.8-unstable`; installers before 0.8.7 printed `fid 1.0.0+dev`. The installer is not code-signed.
+- **Releases:** the newest is the **[v0.8.8-unstable](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.8-unstable)** prerelease (built Nov 30, published Dec 1). Its `fid.exe` comes from the 3-stage release bootstrap with the fixpoint checked, as 0.8.7's did (0.8.1 to 0.8.6 were one-stage builds). The first published build, Sep 9, was tagged v1.0.0 and is now listed as 0.7. The stable 1.0 is planned for January 2027, not December as first announced: the latest prereleases have not been stable enough (0.8.8 shipped with `--nat` building no program, the MySQL and Postgres drivers not compiling, no 16-bit volatile loads and stores in native executables, and `read_stdin` with a negative length returning `""` instead of null on `--nat`; all four are fixed on main, BG499–BG502). `fid version` prints `fid 0.8.8-unstable`; installers before 0.8.7 printed `fid 1.0.0+dev`. The installer is not code-signed.
 - **Generated code is slower than Rust's.** Nov 30, 21 programs on a busy Windows machine, against Rust, Zig, C++ (Clang and GCC) and Go. The geometric mean of the time, Rust = 1.00: Fides through C 1.42, Fides native 2.09, Zig 1.00, Clang 1.06, GCC 0.98, Go 0.98.
   - **Through C:** level with the others (within the noise) on loop, sieve, fasta, mandelbrot, revcomp, spectral, a small compiler and hash maps; faster than Rust on binary-trees; 1.2–1.6x behind on fannkuch, JSON, hashing, string building, regex and file reading; 2.5x on knucleotide, 3x on nbody, 3–5x on sorting and 4x on pidigits, where its big integers are slow.
-  - **Natively (`fid emit`):** slower than through C on almost every program, about twice Rust's time overall. A hello from the 0.8.8 compiler is 151,264 bytes (146,144 without the line tables that let a panic name its line).
+  - **Natively (`fid emit`):** slower than through C on almost every program, about twice Rust's time overall. A hello from the 0.8.8 compiler is 221,021 bytes (202,589 without the line tables that let a panic name its line; Dec 1).
   - [Benchmarks, losses included](docs/benchmarks.md).
 - **The package index is just starting.** `ark` installs from a path, a git repository or [the pacts index](https://github.com/pledgeandgrow/pacts) (`fid ark add textkit`); textkit is the only pact published so far. The CI steps that install from the index on Linux, Windows and macOS have not passed yet.
-- **The fixpoint was last verified on Nov 30, 2026:** for v0.8.8-unstable, stage 2 and stage 3 emitted identical C (147,323,390 bytes) on the ~379K-line tree. The same night the native fixpoint held too: a `fid` built by `fid emit` rebuilt itself to an identical executable (34,288,187 bytes). Before that, Nov 28 (v0.8.7) and Nov 21.
+- **The fixpoint was last verified on Nov 30, 2026:** for v0.8.8-unstable, stage 2 and stage 3 emitted identical C (147,323,390 bytes) on the ~379K-line tree. The night before, with the compiler of Nov 29, the native fixpoint held too: a `fid` built by `fid emit` rebuilt itself to an identical executable (34,288,187 bytes). Before that, Nov 28 (v0.8.7) and Nov 21.
 - **The whole test suite on each backend.**
-  - **Nov 30 compiler (v0.8.8):** conformance 1,675 of 1,675, the leak gate 11 of 11. The night before, with the compiler of Nov 29, the C lanes ran under QEMU: 1,467 programs pass on x86-64 Linux and 1,466 on AArch64 Linux, of about 1,560 each; the failures were mostly tests that need sockets, signals or system libraries under QEMU, and task-order tests whose reference came from a natively built `fid`. The fixes of Nov 30 turned 47 of them into passes in a 304-program sample. On Dec 1 the three Windows lanes ran on the release `fid.exe` itself, of about 1,560 programs each: 1,532 pass through C, 1,525 on `emit` (pe_ir) and 1,536 on `--nat`. The rest need a system library (SDL2, sqlite3), are checked against the wrong reference (the interpreter cannot open sockets or run drops) or are pe_ir gaps that 0.8.7 has too. The run found two bugs that shipped in 0.8.8 (BG499, BG500): `--nat` built no program, and the MySQL and Postgres `Database` drivers did not compile. Both are fixed in the repository's `stdlib/` (Dec 1), which `fid` reads at run time; the 0.8.8 installer's `stdlib/` does not have the fixes. RISC-V was not run on this compiler.
+  - **Nov 30 compiler (v0.8.8):** conformance 1,675 of 1,675, the leak gate 11 of 11. The night before, with the compiler of Nov 29, the C lanes ran under QEMU: 1,467 programs pass on x86-64 Linux and 1,466 on AArch64 Linux, of about 1,560 each; the failures were mostly tests that need sockets, signals or system libraries under QEMU, and task-order tests whose reference came from a natively built `fid`. The fixes of Nov 30 turned 47 of them into passes in a 304-program sample. On Dec 1 the three Windows lanes ran on the release `fid.exe` itself, of about 1,560 programs each: 1,532 pass through C, 1,525 on `emit` (pe_ir) and 1,536 on `--nat`. The rest need a system library (SDL2, sqlite3), are checked against the wrong reference (the interpreter cannot open sockets or run drops) or are pe_ir gaps that 0.8.7 has too. The run found four bugs that shipped in 0.8.8 (BG499–BG502): `--nat` built no program, the MySQL and Postgres `Database` drivers did not compile, native executables had no 16-bit volatile load or store, and `read_stdin` with a negative length returned `""` instead of null on `--nat`. All four are fixed in the repository's `stdlib/` (Dec 1), which `fid` reads at run time; the 0.8.8 installer's `stdlib/` does not have the fixes. RISC-V was not run on this compiler.
   - **Nov 28 compiler (v0.8.7):** the 302 BG258–BG490 regression tests on `run`, `ccompile`, `emit` and `--nat` (all pass), conformance 1,618 of 1,618 on `run`, the leak gate 11 of 11, `fid check compiler/main.fd` with no errors.
   - **Interpreter (Nov 25):** 1,897 of 1,983 pass on `run`, with `fid` as the compiler. 82 of the failures fail the same with the earlier compiler; 4 are timeouts.
   - **Native, both backends (Nov 27, the first such run):** 2,011 of the 2,056 programs in `tests/bootstrap` pass on `emit` and on `--nat`.
     - 38 fail on both: 13 don't compile, 8 hit PE generation errors, and the rest are bare-metal or boot programs and tests that need SDL2 or a C header.
     - 7 fail on `--nat` only.
     - Details in the [LLVM roadmap](docs/roadmap/llvm-roadmap.md), WP14.
-  - **C:** not rerun.
+  - **C, whole suite:** on the Dec 1 Windows lane and the Nov 29 QEMU lanes above.
 - **CI is red.**
-  - None of the runs GitHub still has for `ci.yml` (91), `tier1.yml` (92) or `macos-native.yml` (22), going back to Nov 21, has passed (Nov 28).
+  - None of the runs GitHub still has for `ci.yml` (105), `tier1.yml` (106) or `macos-native.yml` (28), going back to Nov 21, has passed (Dec 1).
   - Most jobs stop while building `fid`, on the stage-0 binaries and the memory of GitHub's runners.
   - `bare-metal.yml` and `pages.yml` last passed on Nov 22.
   - On the v0.8.7 and later commits the workflows failed too.
@@ -293,12 +293,14 @@ The details: [status](docs/reference/status.md) · [known bugs](docs/reference/k
 
 ## Repository layout
 
+Exact current file and test counts: [generated project counts](docs/reference/counts.md).
+
 ```
-compiler/    the compiler, in Fid: 65 modules, about 379K lines
-stdlib/      the standard library: 443 modules
+compiler/    the compiler, in Fid (exact counts: docs/reference/counts.md)
+stdlib/      the standard library, in Fid
 src/         the earlier compiler in Rust, frozen; it builds stage 1 and runs the test harness
-tests/       bootstrap (2,543 programs), conformance (1,675), selfhost (47),
-             plus projects, verify, nattools, tooling and leak checks
+tests/       bootstrap, conformance, selfhost, projects, verify,
+             nattools, tooling and leak checks
 examples/    twelve complete programs
 tools/       ark, scribe, veil and friends, written in Fid
 docs/        book, guides, reference, proposals, roadmap, verification

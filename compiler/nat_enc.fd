@@ -23,7 +23,8 @@ pub const NAT_IMAGE_BASE: i64 = 0x401000;
 /// The address NATFIX_ABS64 adds to an image offset: NAT_IMAGE_BASE for
 /// ELF and PE; the Mach-O writer (F7) sets the unslid address of its image
 /// (NAT_MACHO_IMAGE) and dyld rebases each such word by the slide.
-pub var g_nat_abs_base: i64 = 0x401000;  // Fixup kinds
+pub var g_nat_abs_base: i64 = 0x401000;
+pub var g_nat_bare_base: i64 = 0;  // XT93/XT94: `<arch>-none` links at this base instead (qemu virt's kernel entry), 0: nat_elf_image_base() as usual
 pub const NATFIX_A64_B26: i64 = 1;  // B, BL: imm26 words
 pub const NATFIX_A64_B19: i64 = 2;  // B.cond, CBZ, CBNZ: imm19 at bit 5
 pub const NATFIX_A64_ADRP_ADD: i64 = 3;  // ADRP + ADD lo12: the label's address
@@ -149,7 +150,7 @@ pub fn NatEnc_resolve(e: &mut NatEnc) -> str {
         var f: NatFix = e.fixups.get(i);
         var target: i64 = e.labels.get(f.label);
         if target < 0 {
-            return "native backend: a label was never placed (fixup " + int_to_str(i) + ")";
+            return "native backend: a label was never placed (fixup " + int_to_str(i) + ", label " + int_to_str(f.label) + ", pos " + int_to_str(f.pos) + ", kind " + int_to_str(f.kind) + ")";
         }
         var delta: i64 = target - f.pos;
         if f.kind == NATFIX_A64_B26 {
@@ -165,6 +166,10 @@ pub fn NatEnc_resolve(e: &mut NatEnc) -> str {
         } else if f.kind == NATFIX_A64_ADRP_ADD {
             // The image base is page-aligned: pages follow from offsets
             var pd: i64 = ((target >> 12) - (f.pos >> 12));
+            // FC98: ADRP reaches +-4 GB, a signed 21-bit page count
+            if pd < 0 - 1048576 || pd >= 1048576 {
+                return "native backend: address (ADRP) out of range";
+            }
             nat_or32(e, f.pos, ((pd & 3) << 29) | (((pd >> 2) & 0x7FFFF) << 5));
             nat_or32(e, f.pos + 4, (target & 0xFFF) << 10);
         } else if f.kind == NATFIX_RV_JAL {
@@ -176,11 +181,19 @@ pub fn NatEnc_resolve(e: &mut NatEnc) -> str {
         } else if f.kind == NATFIX_RV_AUIPC_I {
             var hi: i64 = (delta + 0x800) >> 12;
             var lo: i64 = delta - (hi << 12);
+            // FC98: AUIPC's upper part is a signed 20-bit immediate (+-2 GB)
+            if hi < 0 - 524288 || hi >= 524288 {
+                return "native backend: pc-relative address (AUIPC) out of range";
+            }
             nat_or32(e, f.pos, (hi & 0xFFFFF) << 12);
             nat_or32(e, f.pos + 4, (lo & 0xFFF) << 20);
         } else if f.kind == NATFIX_X64_REL32 {
             // relative to the end of the 4-byte field
             var rel: i64 = target - (f.pos + 4);
+            // FC98: a signed 32-bit displacement
+            if rel < 0 - 2147483648 || rel > 2147483647 {
+                return "native backend: rel32 target out of range";
+            }
             var kk: i64 = 0;
             while kk < 4 {
                 e.code.set(f.pos + kk, (rel >> (kk * 8)) & 0xFF);
@@ -189,6 +202,10 @@ pub fn NatEnc_resolve(e: &mut NatEnc) -> str {
         } else if f.kind == NATFIX_RVA32 {
             // a PE relative virtual address: the image sits at RVA 0x1000
             var rva: i64 = 0x1000 + target;
+            // FC98: an RVA is an unsigned 32-bit word
+            if rva < 0 || rva > 4294967295 {
+                return "native backend: RVA out of range";
+            }
             var kr: i64 = 0;
             while kr < 4 {
                 e.code.set(f.pos + kr, (rva >> (kr * 8)) & 0xFF);
@@ -227,6 +244,9 @@ pub fn NatEnc_resolve(e: &mut NatEnc) -> str {
                 e.code.set(f.pos + k, (abs >> (k * 8)) & 0xFF);
                 k = k + 1;
             }
+        } else {
+            // FC98: a kind no case patches would leave the bytes as they are
+            return "native backend: unknown fixup kind " + int_to_str(f.kind) + " (fixup " + int_to_str(i) + ", pos " + int_to_str(f.pos) + ")";
         }
         i = i + 1;
     }
@@ -2701,6 +2721,10 @@ pub fn nat_elf_page(arch: i64) -> i64 {
 /// The link address of image offset 0 in the ELF: NAT_IMAGE_BASE, or 0x1000
 /// for a position-independent executable.
 pub fn nat_elf_image_base() -> i64 {
+    if g_nat_bare_base != 0 {
+        // XT93/XT94: bare metal links at qemu virt's kernel entry
+        return g_nat_bare_base;
+    }
     if g_nat_pie {
         return 0x1000;
     }
@@ -3220,8 +3244,15 @@ pub fn nat_elf_img(arch: i64, image: &Vec<i64>, entry: i64) -> Vec<i64> {
         load_len = 0x1000 + dsplit;
         load_flags = 5;
     }
-    // PT_LOAD from file offset 0: RWX, or R+X for the headers and code
-    img_elf_phdr(&mut out, 1, load_flags, 0, base - 0x1000, load_len, load_len, 0x10000);
+    // PT_LOAD from file offset 0: RWX, or R+X for the headers and code.
+    // XT93/XT94: a bare-metal image maps no headers — qemu's kernel boot
+    // jumps to the first segment's start, not e_entry, so the entry code
+    // is the segment's first byte (the image at base, file offset 0x1000)
+    if g_nat_bare_base != 0 {
+        img_elf_phdr(&mut out, 1, load_flags, 0x1000, base, load_len - 0x1000, load_len - 0x1000, 0x1000);
+    } else {
+        img_elf_phdr(&mut out, 1, load_flags, 0, base - 0x1000, load_len, load_len, 0x10000);
+    }
     if dsplit > 0 {
         // PT_LOAD of the data, read/write, from a page boundary
         img_elf_phdr(&mut out, 1, 6, 0x1000 + dsplit, base + dsplit, image.len() - dsplit, image.len() - dsplit, 0x10000);
@@ -3680,6 +3711,95 @@ pub fn nat_pe(image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size
     return nat_pe_img(&image, entry, data_off, imp_off, imp_size, iat_off, iat_size);
 }
 
+// --- XT14 / XT89 / XT90: PE32+ images of the machine layer for ARM64 and
+// RISC-V 64 (UEFI applications, `--target aarch64-uefi|riscv64-uefi`) ------
+// The image is linked as nat_pe's: ImageBase 0x400000, image offset k at
+// RVA 0x1000 + k (g_nat_abs_base 0x401000). Unlike nat_pe's --nat Windows
+// executable, the relocations are kept: the firmware loads the image
+// wherever it has memory (QEMU's AArch64 EDK2 around 0x4F000000, RISC-V
+// around 0x8E000000), so every absolute word the machine layer wrote
+// (NATFIX_ABS64: the function and name tables, string and global
+// addresses in data) gets an IMAGE_REL_BASED_DIR64 entry in .reloc; the
+// code itself is pc-relative (ADRP+ADD, AUIPC+ADDI).
+
+/// XT14: the COFF machine of a machine-layer architecture: 0xAA64
+/// (IMAGE_FILE_MACHINE_ARM64), 0x5064 (IMAGE_FILE_MACHINE_RISCV64), 0x8664.
+pub fn nat_pe_machine(arch: i64) -> i64 {
+    if arch == NAT_A64 {
+        return 0xAA64;
+    }
+    if arch == NAT_RV64 {
+        return 0x5064;
+    }
+    return 0x8664;
+}
+
+/// XT14/XT89/XT90: a relocatable PE32+ of `image` for `arch`: DOS stub,
+/// COFF header (EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE, relocations not
+/// stripped), the optional header (subsystem `subsystem`: 10
+/// EFI_APPLICATION; DYNAMIC_BASE | NX_COMPAT; the base relocation table in
+/// directory 5), then .text (the code, image offsets [0, data_off), read and
+/// execute), .data ([data_off, end), read/write) and .reloc (a DIR64 entry,
+/// type 10, for each image offset in `abs`). `data_off` is a page boundary
+/// of the image (nat_ir's wxsplit) or 0 (one read/write/execute section).
+/// The headers fill file offsets 0..0x200; image offset k is at file
+/// offset 0x200 + k.
+pub fn nat_pe_efi(arch: i64, image: &Vec<i64>, entry: i64, data_off: i64, abs: &Vec<i64>, subsystem: i64) -> Vec<i64> {
+    var rvas: Vec<i64> = Vec::new();
+    var ai: i64 = 0;
+    while ai < abs.len() {
+        rvas.push(0x1000 + abs.get(ai));
+        ai = ai + 1;
+    }
+    var reloc: Vec<i64> = img_pe_base_relocs(&rvas, 0x1000);
+    var ilen: i64 = image.len();
+    var vsize: i64 = (ilen + 0xFFF) & (0 - 0x1000);
+    var fsize: i64 = (ilen + 0x1FF) & (0 - 0x200);
+    var reloc_rva: i64 = 0x1000 + vsize;
+    var reloc_raw: i64 = (reloc.len() + 0x1FF) & (0 - 0x200);
+    var reloc_off: i64 = 0x200 + fsize;
+    var image_size: i64 = reloc_rva + ((reloc.len() + 0xFFF) & (0 - 0x1000));
+    var one: bool = data_off <= 0 || data_off >= ilen;
+    var nsect: i64 = 3;
+    if one {
+        nsect = 2;
+    }
+    var out: Vec<i64> = Vec::new();
+    img_pe_dos(&mut out, false);
+    img_pe_signature(&mut out);
+    img_coff_header(&mut out, nat_pe_machine(arch), nsect, 0, 0, 240, 0x0022);
+    var code_size: i64 = data_off;
+    var init_size: i64 = (ilen - data_off + 0x1FF) & (0 - 0x200);
+    if one {
+        code_size = fsize;
+        init_size = 0;
+    }
+    init_size = init_size + reloc_raw;
+    var o: ImgPeOpt = ImgPeOpt {
+        linker_major: 14, code_size: code_size, init_size: init_size, entry: 0x1000 + entry, base_of_code: 0x1000, image_base: 0x400000, sect_align: 0x1000, file_align: 0x200, os_major: 0, subsys_major: 0, image_size: image_size, header_size: 0x200, subsystem: subsystem, dll_chars: 0x0140, stack_reserve: 0x100000, stack_commit: 0x1000, heap_reserve: 0x100000, heap_commit: 0x1000
+    };
+    var dirs: Vec<i64> = img_pe_dirs();
+    img_pe_dir(&mut dirs, 5, reloc_rva, reloc.len());
+    img_pe_optional(&mut out, &o, &dirs);
+    if one {
+        img_pe_section(&mut out, ".text", ilen, 0x1000, fsize, 0x200, 0xE0000020);
+        // CODE | EXECUTE | READ | WRITE
+    } else {
+        img_pe_section(&mut out, ".text", data_off, 0x1000, data_off, 0x200, 0x60000020);
+        // CODE | EXECUTE | READ (data_off is page-aligned: file and memory agree)
+        img_pe_section(&mut out, ".data", ilen - data_off, 0x1000 + data_off, fsize - data_off, 0x200 + data_off, 0xC0000040);
+        // INITIALIZED_DATA | READ | WRITE
+    }
+    img_pe_section(&mut out, ".reloc", reloc.len(), reloc_rva, reloc_raw, reloc_off, 0x42000040);
+    // INITIALIZED_DATA | DISCARDABLE | READ
+    img_pad_to(&mut out, 0x200);
+    img_append(&mut out, image);
+    img_pad_to(&mut out, reloc_off);
+    img_append(&mut out, &reloc);
+    img_pad_to(&mut out, reloc_off + reloc_raw);
+    return out;
+}
+
 /// DB10 for `--nat` (as pe_ir_enc.fd's pe_append_coff_symbols does for
 /// pe_ir's images, DB3): a COFF symbol table after nat_pe's sections, one
 /// function symbol (section 1, .text; type 0x20, EXTERNAL) per name at its
@@ -3888,6 +4008,10 @@ pub fn nat_pe_debug(pe: Vec<i64>, image: Vec<i64>, names: Vec<str>, starts: Vec<
     if dw.dloc.len() > 0 {
         snames.push(".debug_loc");
         parts.push(dw.dloc);
+    }
+    if dw.dranges.len() > 0 {
+        snames.push(".debug_ranges");
+        parts.push(dw.dranges);
     }
     var out: Vec<i64> = nat_pe_add_sections(pe, snames, parts);
     if (out.get(70) | (out.get(71) << 8)) > 2 {
@@ -5308,7 +5432,7 @@ fn nat_dbg_var_key(tname: str, size: str, enc: str) -> str {
 /// holding the variables whose seventh field is its id; the variables
 /// without one are the function's. A range is cut to the function's
 /// `flen` bytes; one left empty is dropped with what it holds.
-fn nat_dbg_put_vars(info: &mut Vec<i64>, fi: i64, type_at: i64, fpc: i64, dloc: &mut Vec<i64>, lists: bool, upc: i64, flen: i64) {
+fn nat_dbg_put_vars(info: &mut Vec<i64>, fi: i64, type_at: i64, fpc: i64, dloc: &mut Vec<i64>, lists: bool, upc: i64, flen: i64, dranges: &mut Vec<i64>) {
     if fi < g_nat_dbg_vars.len() {
         var lines: Vec<str> = str_split(g_nat_dbg_vars.get(fi), "\n");
         var pass: i64 = 0;
@@ -5378,7 +5502,7 @@ fn nat_dbg_put_vars(info: &mut Vec<i64>, fi: i64, type_at: i64, fpc: i64, dloc: 
         }
     }
     // BG243: the calls inlined into it
-    nat_dbg_put_inl(info, fi, upc + fpc, flen);
+    nat_dbg_put_inl(info, fi, upc + fpc, flen, dranges);
     info.push(0);
 }
 
@@ -5432,6 +5556,24 @@ fn nat_dbg_abbrevs_inl(abbrev: &mut Vec<i64>) {
     // call_line, data4
     abbrev.push(0);
     abbrev.push(0);
+    // BG503: 23, the same call with DW_AT_ranges (sec_offset) in place of
+    // low_pc/high_pc: block layout spreads an inlined body over runs that
+    // are not contiguous, and one hull around them overlaps the siblings
+    abbrev.push(23);
+    abbrev.push(0x1D);
+    abbrev.push(0);
+    abbrev.push(0x31);
+    abbrev.push(0x13);
+    // abstract_origin, ref4
+    abbrev.push(0x55);
+    abbrev.push(0x17);
+    // ranges, sec_offset
+    abbrev.push(0x58);
+    abbrev.push(0x05);
+    abbrev.push(0x59);
+    abbrev.push(0x06);
+    abbrev.push(0);
+    abbrev.push(0);
 }
 
 /// BG243: the abstract entry of each callee g_nat_dbg_inl names (its
@@ -5463,15 +5605,19 @@ fn nat_dbg_inl_abstract(info: &mut Vec<i64>) -> i64 {
 
 /// BG243: the inlined calls of function `fi` (at address `pc0`, `flen`
 /// bytes long): a DW_TAG_inlined_subroutine each, its range cut to the
-/// function.
-fn nat_dbg_put_inl(info: &mut Vec<i64>, fi: i64, pc0: i64, flen: i64) {
+/// function. BG503: a record whose seventh field gives the runs the
+/// copies make ("s:e,s:e,...") is written with DW_AT_ranges into
+/// `dranges` (.debug_ranges): one hull around them overlaps the sibling
+/// calls when block layout spreads the copies apart.
+fn nat_dbg_put_inl(info: &mut Vec<i64>, fi: i64, pc0: i64, flen: i64, dranges: &mut Vec<i64>) {
     if g_nat_dbg_inl_at == 0 || fi >= g_nat_dbg_inl.len() || str_len(g_nat_dbg_inl.get(fi)) == 0 {
         return;
     }
-    var lines: Vec<str> = str_split(g_nat_dbg_inl.get(fi), "\n");
+    var lines: Vec<str> = str_split(g_nat_dbg_inl.get(fi), "
+");
     var j: i64 = 0;
     while j < lines.len() {
-        var p: Vec<str> = str_split(lines.get(j), "\t");
+        var p: Vec<str> = str_split(lines.get(j), "	");
         j = j + 1;
         if p.len() < 6 || p.get(0) != "I" || !HashMap_contains(g_nat_dbg_inl_at, p.get(1)) {
             continue;
@@ -5487,10 +5633,59 @@ fn nat_dbg_put_inl(info: &mut Vec<i64>, fi: i64, pc0: i64, flen: i64) {
         if e <= s {
             continue;
         }
-        info.push(22);
+        var runs: str = "";
+        if p.len() > 6 {
+            runs = p.get(6);
+        }
+        var nr: i64 = 0;
+        if str_len(runs) > 0 {
+            var rl: Vec<str> = str_split(runs, ",");
+            var ri: i64 = 0;
+            while ri < rl.len() {
+                var se: Vec<str> = str_split(rl.get(ri), ":");
+                ri = ri + 1;
+                if se.len() == 2 && str_parse_int(se.get(1)) > str_parse_int(se.get(0)) {
+                    nr = nr + 1;
+                }
+            }
+        }
+        if nr == 0 || (nr == 1 && runs == int_to_str(s) + ":" + int_to_str(e)) {
+            info.push(22);
+            nat_put_u32(info, HashMap_get(g_nat_dbg_inl_at, p.get(1)));
+            nat_put_u64(info, pc0 + s);
+            nat_put_u64(info, e - s);
+            nat_put_u16(info, g_nat_dbg_inl_file);
+            nat_put_u32(info, str_parse_int(p.get(2)));
+            continue;
+        }
+        // BG503: the runs, each cut to the function, then a terminator
+        info.push(23);
         nat_put_u32(info, HashMap_get(g_nat_dbg_inl_at, p.get(1)));
-        nat_put_u64(info, pc0 + s);
-        nat_put_u64(info, e - s);
+        nat_put_u32(info, dranges.len());
+        var rl2: Vec<str> = str_split(runs, ",");
+        var ri2: i64 = 0;
+        while ri2 < rl2.len() {
+            var se2: Vec<str> = str_split(rl2.get(ri2), ":");
+            ri2 = ri2 + 1;
+            if se2.len() != 2 {
+                continue;
+            }
+            var rs: i64 = str_parse_int(se2.get(0));
+            var re: i64 = str_parse_int(se2.get(1));
+            if rs < 0 {
+                rs = 0;
+            }
+            if re > flen {
+                re = flen;
+            }
+            if re <= rs {
+                continue;
+            }
+            nat_put_u64(dranges, pc0 + rs);
+            nat_put_u64(dranges, pc0 + re);
+        }
+        nat_put_u64(dranges, 0);
+        nat_put_u64(dranges, 0);
         nat_put_u16(info, g_nat_dbg_inl_file);
         nat_put_u32(info, str_parse_int(p.get(2)));
     }
@@ -5634,6 +5829,7 @@ pub fn nat_elf_debug(arch: i64, image: Vec<i64>, entry: i64, names: Vec<str>, st
     var info: Vec<i64> = dw.info;
     var frame: Vec<i64> = dw.frame;
     var dloc: Vec<i64> = dw.dloc;
+    var dranges: Vec<i64> = dw.dranges;
     // DB6: .eh_frame and .eh_frame_hdr (PT_GNU_EH_FRAME) right after the
     // image, for the unwinders that read only those (nat_elf_eh_frame;
     // `FID_NAT_OFF=ehframe`: none)
@@ -5644,7 +5840,7 @@ pub fn nat_elf_debug(arch: i64, image: Vec<i64>, entry: i64, names: Vec<str>, st
     // TG13: the sections and their headers from image_writer (the old
     // body, checked byte for byte against it on Nov 17 with
     // FID_NAT_OFF=ehframe, is gone: docs/reference/image-writer.md)
-    return nat_elf_debug_sections(arch, out, image.len(), base, symtab, strtab, abbrev, info, frame, file, lrows, dloc, eh);
+    return nat_elf_debug_sections(arch, out, image.len(), base, symtab, strtab, abbrev, info, frame, file, lrows, dloc, dranges, eh);
 }
 
 /// CT6: the DWARF of a native image that an ELF (nat_elf_debug) and a
@@ -5658,6 +5854,7 @@ pub struct NatDwarf {
     pub info: Vec<i64>,
     pub frame: Vec<i64>,
     pub dloc: Vec<i64>,
+    pub dranges: Vec<i64>,
 }
 
 /// CT6: the DWARF sections of `image` (code offset 0 at address `base`)
@@ -5761,6 +5958,9 @@ pub fn nat_dwarf_build(arch: i64, image: Vec<i64>, base: i64, names: Vec<str>, s
     // CT6: the location lists of values held in registers (.debug_loc;
     // only with image_writer's sections, nat_elf_debug_sections)
     var dloc: Vec<i64> = Vec::new();
+    // BG503: the address ranges of inlined calls whose copies are split
+    // into more than one run (.debug_ranges)
+    var dranges: Vec<i64> = Vec::new();
     if g_nat_dbg_ext {
         dbg_vat = nat_dbg_var_types(&mut info, g_nat_dbg_vars, dbg_sat);
     }
@@ -5832,7 +6032,7 @@ pub fn nat_dwarf_build(arch: i64, image: Vec<i64>, base: i64, names: Vec<str>, s
                 nat_put_u16(&mut info, dfile);
                 nat_put_u32(&mut info, dline);
                 g_nat_dbg_inl_file = dfile;
-                nat_dbg_put_vars(&mut info, i, dbg_vat, starts.get(i) - lo, &mut dloc, lists, base + lo, ends.get(i) - starts.get(i));
+                nat_dbg_put_vars(&mut info, i, dbg_vat, starts.get(i) - lo, &mut dloc, lists, base + lo, ends.get(i) - starts.get(i), &mut dranges);
             }
         }
         i = i + 1;
@@ -5965,7 +6165,7 @@ pub fn nat_dwarf_build(arch: i64, image: Vec<i64>, base: i64, names: Vec<str>, s
         i = i + 1;
     }
     return NatDwarf {
-        abbrev: abbrev, info: info, frame: frame, dloc: dloc
+        abbrev: abbrev, info: info, frame: frame, dloc: dloc, dranges: dranges
     };
 }
 
@@ -5976,7 +6176,7 @@ pub fn nat_dwarf_build(arch: i64, image: Vec<i64>, base: i64, names: Vec<str>, s
 /// DB6: `eh`, when not empty, places .eh_frame_hdr and .eh_frame in the
 /// loaded image (nat_elf_eh_frame's [hdr offset, length, address, frame
 /// offset, length, address]); their headers come last.
-fn nat_elf_debug_sections(arch: i64, elf: Vec<i64>, image_len: i64, base: i64, symtab: Vec<i64>, strtab: Vec<i64>, abbrev: Vec<i64>, info: Vec<i64>, frame: Vec<i64>, file: str, lrows: Vec<i64>, dloc: Vec<i64>, eh: Vec<i64>) -> Vec<i64> {
+fn nat_elf_debug_sections(arch: i64, elf: Vec<i64>, image_len: i64, base: i64, symtab: Vec<i64>, strtab: Vec<i64>, abbrev: Vec<i64>, info: Vec<i64>, frame: Vec<i64>, file: str, lrows: Vec<i64>, dloc: Vec<i64>, dranges: Vec<i64>, eh: Vec<i64>) -> Vec<i64> {
     var out: Vec<i64> = elf;
     // BG234: an image nat_elf_img maps as two PT_LOADs (TG14: the code R+X,
     // the data RW from g_nat_elf_data_off, the same test as there) gets a
@@ -6008,6 +6208,9 @@ fn nat_elf_debug_sections(arch: i64, elf: Vec<i64>, image_len: i64, base: i64, s
     shnames.push(".debug_line");
     if dloc.len() > 0 {
         shnames.push(".debug_loc");
+    }
+    if dranges.len() > 0 {
+        shnames.push(".debug_ranges");
     }
     var has_eh: bool = eh.len() >= 6;
     if has_eh {
@@ -6054,8 +6257,15 @@ fn nat_elf_debug_sections(arch: i64, elf: Vec<i64>, image_len: i64, base: i64, s
     parts.push(frame);
     parts.push(img_elf_shstrtab(&shnames));
     parts.push(nat_debug_line(fname, lrows));
+    var next_part: i64 = 7;
     if dloc.len() > 0 {
         parts.push(dloc);
+        next_part = 8;
+    }
+    var ranges_part: i64 = -1;
+    if dranges.len() > 0 {
+        ranges_part = next_part;
+        parts.push(dranges);
     }
     var offs: Vec<i64> = img_place_parts(&mut out, &parts, 8);
     var secs: Vec<ImgSec> = Vec::new();
@@ -6080,6 +6290,9 @@ fn nat_elf_debug_sections(arch: i64, elf: Vec<i64>, image_len: i64, base: i64, s
     secs.push(img_sec(".debug_line", 1, 0, 0, offs.get(6), parts.get(6).len(), 0, 0, 1, 0));
     if dloc.len() > 0 {
         secs.push(img_sec(".debug_loc", 1, 0, 0, offs.get(7), parts.get(7).len(), 0, 0, 1, 0));
+    }
+    if ranges_part >= 0 {
+        secs.push(img_sec(".debug_ranges", 1, 0, 0, offs.get(ranges_part), parts.get(ranges_part).len(), 0, 0, 1, 0));
     }
     if has_eh {
         // DB6: PROGBITS, ALLOC: inside the image's last PT_LOAD
@@ -8831,8 +9044,11 @@ pub fn nat_macho_dwarf_full(arch: i64, image: Vec<i64>, names: Vec<str>, starts:
     parts.push(dw.info);
     parts.push(nat_debug_line_at(fname, lrows, abase));
     parts.push(dw.frame);
-    if dw.dloc.len() > 0 {
+    if dw.dloc.len() > 0 || dw.dranges.len() > 0 {
         parts.push(dw.dloc);
+    }
+    if dw.dranges.len() > 0 {
+        parts.push(dw.dranges);
     }
     return parts;
 }
@@ -9013,6 +9229,7 @@ fn nat_macho_dwarf_seg(lc: &mut Vec<i64>, parts: &Vec<Vec<i64>>, vmaddr: i64, fi
     // CT9: nat_macho_dwarf_full's frames and location lists
     snames.push("__debug_frame");
     snames.push("__debug_loc");
+    snames.push("__debug_ranges");
     var n: i64 = parts.len();
     if n > snames.len() {
         n = snames.len();
@@ -9907,9 +10124,10 @@ pub fn nat_macho_object(arch: i64, e: &NatEnc, entry: i64, data_off: i64, imp_na
 
 // ===========================================================================
 // LG13: asm! in a process on the machine-layer targets, by pe_ir's rule
-// (nat_ir.fd ng_gen_asm): a template with a privileged instruction, or one
-// the encoders do not know, gives 0 as before, so test_asm.fd (which
-// writes `hlt` and `cli`) keeps working; FID_NAT_OFF=asm: always 0. Each
+// (nat_ir.fd ng_gen_asm): a template with a privileged instruction gives 0
+// as before, so test_asm.fd (which writes `hlt` and `cli`) keeps working;
+// one the encoders do not know, or an operand register they do not know,
+// is a compile error (FC105); FID_NAT_OFF=asm: always 0. Each
 // asm! site becomes a call to a thunk of its own placed after the code:
 // the thunk saves the callee-saved registers, moves the inputs from the
 // argument registers (input i arrives in argument register i) into the

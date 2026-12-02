@@ -4,32 +4,32 @@
 
 ## Contents
 
-- [BIO_STRONG:](#BIO_STRONG:) (const)
-- [BIO_WEAK:](#BIO_WEAK:) (const)
-- [BIO_DEVICE_CREDENTIAL:](#BIO_DEVICE_CREDENTIAL:) (const)
-- [BIO_AVAILABLE:](#BIO_AVAILABLE:) (const)
-- [BIO_NO_HARDWARE:](#BIO_NO_HARDWARE:) (const)
-- [BIO_HW_UNAVAILABLE:](#BIO_HW_UNAVAILABLE:) (const)
-- [BIO_NOT_ENROLLED:](#BIO_NOT_ENROLLED:) (const)
-- [BIO_SECURITY_UPDATE:](#BIO_SECURITY_UPDATE:) (const)
-- [BIO_PASSCODE_NOT_SET:](#BIO_PASSCODE_NOT_SET:) (const)
-- [BIO_LOCKED_OUT:](#BIO_LOCKED_OUT:) (const)
-- [BIO_UNSUPPORTED:](#BIO_UNSUPPORTED:) (const)
-- [BIO_UNKNOWN:](#BIO_UNKNOWN:) (const)
-- [BIO_KIND_NONE:](#BIO_KIND_NONE:) (const)
-- [BIO_KIND_FINGERPRINT:](#BIO_KIND_FINGERPRINT:) (const)
-- [BIO_KIND_FACE:](#BIO_KIND_FACE:) (const)
-- [BIO_KIND_IRIS:](#BIO_KIND_IRIS:) (const)
-- [BIO_SUCCESS:](#BIO_SUCCESS:) (const)
-- [BIO_NOT_RECOGNIZED:](#BIO_NOT_RECOGNIZED:) (const)
-- [BIO_USER_CANCELED:](#BIO_USER_CANCELED:) (const)
-- [BIO_FALLBACK:](#BIO_FALLBACK:) (const)
-- [BIO_LOCKOUT:](#BIO_LOCKOUT:) (const)
-- [BIO_LOCKOUT_PERMANENT:](#BIO_LOCKOUT_PERMANENT:) (const)
-- [BIO_NOT_AVAILABLE:](#BIO_NOT_AVAILABLE:) (const)
-- [BIO_SYSTEM_CANCELED:](#BIO_SYSTEM_CANCELED:) (const)
-- [BIO_TIMEOUT:](#BIO_TIMEOUT:) (const)
-- [BIO_ERROR:](#BIO_ERROR:) (const)
+- [BIO_STRONG](#BIO_STRONG) (const)
+- [BIO_WEAK](#BIO_WEAK) (const)
+- [BIO_DEVICE_CREDENTIAL](#BIO_DEVICE_CREDENTIAL) (const)
+- [BIO_AVAILABLE](#BIO_AVAILABLE) (const)
+- [BIO_NO_HARDWARE](#BIO_NO_HARDWARE) (const)
+- [BIO_HW_UNAVAILABLE](#BIO_HW_UNAVAILABLE) (const)
+- [BIO_NOT_ENROLLED](#BIO_NOT_ENROLLED) (const)
+- [BIO_SECURITY_UPDATE](#BIO_SECURITY_UPDATE) (const)
+- [BIO_PASSCODE_NOT_SET](#BIO_PASSCODE_NOT_SET) (const)
+- [BIO_LOCKED_OUT](#BIO_LOCKED_OUT) (const)
+- [BIO_UNSUPPORTED](#BIO_UNSUPPORTED) (const)
+- [BIO_UNKNOWN](#BIO_UNKNOWN) (const)
+- [BIO_KIND_NONE](#BIO_KIND_NONE) (const)
+- [BIO_KIND_FINGERPRINT](#BIO_KIND_FINGERPRINT) (const)
+- [BIO_KIND_FACE](#BIO_KIND_FACE) (const)
+- [BIO_KIND_IRIS](#BIO_KIND_IRIS) (const)
+- [BIO_SUCCESS](#BIO_SUCCESS) (const)
+- [BIO_NOT_RECOGNIZED](#BIO_NOT_RECOGNIZED) (const)
+- [BIO_USER_CANCELED](#BIO_USER_CANCELED) (const)
+- [BIO_FALLBACK](#BIO_FALLBACK) (const)
+- [BIO_LOCKOUT](#BIO_LOCKOUT) (const)
+- [BIO_LOCKOUT_PERMANENT](#BIO_LOCKOUT_PERMANENT) (const)
+- [BIO_NOT_AVAILABLE](#BIO_NOT_AVAILABLE) (const)
+- [BIO_SYSTEM_CANCELED](#BIO_SYSTEM_CANCELED) (const)
+- [BIO_TIMEOUT](#BIO_TIMEOUT) (const)
+- [BIO_ERROR](#BIO_ERROR) (const)
 - [bio_availability_name](#bio_availability_name) (function)
 - [bio_result_name](#bio_result_name) (function)
 - [bio_android_availability](#bio_android_availability) (function)
@@ -45,11 +45,11 @@
 - [bio_android_error](#bio_android_error) (function)
 - [bio_ios_error](#bio_ios_error) (function)
 - [bio_next_action](#bio_next_action) (function)
-- [BIO_STATE_IDLE:](#BIO_STATE_IDLE:) (const)
-- [BIO_STATE_PROMPTING:](#BIO_STATE_PROMPTING:) (const)
-- [BIO_STATE_SUCCEEDED:](#BIO_STATE_SUCCEEDED:) (const)
-- [BIO_STATE_FAILED:](#BIO_STATE_FAILED:) (const)
-- [BIO_STATE_LOCKED:](#BIO_STATE_LOCKED:) (const)
+- [BIO_STATE_IDLE](#BIO_STATE_IDLE) (const)
+- [BIO_STATE_PROMPTING](#BIO_STATE_PROMPTING) (const)
+- [BIO_STATE_SUCCEEDED](#BIO_STATE_SUCCEEDED) (const)
+- [BIO_STATE_FAILED](#BIO_STATE_FAILED) (const)
+- [BIO_STATE_LOCKED](#BIO_STATE_LOCKED) (const)
 - [BioSession](#BioSession) (struct)
 - [bio_session_new](#bio_session_new) (function)
 - [bio_session_start](#bio_session_start) (function)
@@ -61,7 +61,7 @@
 - [bio_android_calls](#bio_android_calls) (function)
 - [bio_ios_calls](#bio_ios_calls) (function)
 
-## BIO_STRONG:
+## BIO_STRONG
 
 ```fides
 pub const BIO_STRONG: i64 = 0x000F;
@@ -71,7 +71,7 @@ pub const BIO_STRONG: i64 = 0x000F;
 
 ---
 
-## BIO_WEAK:
+## BIO_WEAK
 
 ```fides
 pub const BIO_WEAK: i64 = 0x00FF;
@@ -81,7 +81,7 @@ pub const BIO_WEAK: i64 = 0x00FF;
 
 ---
 
-## BIO_DEVICE_CREDENTIAL:
+## BIO_DEVICE_CREDENTIAL
 
 ```fides
 pub const BIO_DEVICE_CREDENTIAL: i64 = 0x8000;
@@ -91,7 +91,7 @@ pub const BIO_DEVICE_CREDENTIAL: i64 = 0x8000;
 
 ---
 
-## BIO_AVAILABLE:
+## BIO_AVAILABLE
 
 ```fides
 pub const BIO_AVAILABLE: i64 = 0;
@@ -101,7 +101,7 @@ pub const BIO_AVAILABLE: i64 = 0;
 
 ---
 
-## BIO_NO_HARDWARE:
+## BIO_NO_HARDWARE
 
 ```fides
 pub const BIO_NO_HARDWARE: i64 = 1;
@@ -111,7 +111,7 @@ pub const BIO_NO_HARDWARE: i64 = 1;
 
 ---
 
-## BIO_HW_UNAVAILABLE:
+## BIO_HW_UNAVAILABLE
 
 ```fides
 pub const BIO_HW_UNAVAILABLE: i64 = 2;
@@ -121,7 +121,7 @@ pub const BIO_HW_UNAVAILABLE: i64 = 2;
 
 ---
 
-## BIO_NOT_ENROLLED:
+## BIO_NOT_ENROLLED
 
 ```fides
 pub const BIO_NOT_ENROLLED: i64 = 3;
@@ -131,7 +131,7 @@ pub const BIO_NOT_ENROLLED: i64 = 3;
 
 ---
 
-## BIO_SECURITY_UPDATE:
+## BIO_SECURITY_UPDATE
 
 ```fides
 pub const BIO_SECURITY_UPDATE: i64 = 4;
@@ -141,7 +141,7 @@ pub const BIO_SECURITY_UPDATE: i64 = 4;
 
 ---
 
-## BIO_PASSCODE_NOT_SET:
+## BIO_PASSCODE_NOT_SET
 
 ```fides
 pub const BIO_PASSCODE_NOT_SET: i64 = 5;
@@ -151,7 +151,7 @@ pub const BIO_PASSCODE_NOT_SET: i64 = 5;
 
 ---
 
-## BIO_LOCKED_OUT:
+## BIO_LOCKED_OUT
 
 ```fides
 pub const BIO_LOCKED_OUT: i64 = 6;
@@ -161,7 +161,7 @@ pub const BIO_LOCKED_OUT: i64 = 6;
 
 ---
 
-## BIO_UNSUPPORTED:
+## BIO_UNSUPPORTED
 
 ```fides
 pub const BIO_UNSUPPORTED: i64 = 7;
@@ -171,7 +171,7 @@ pub const BIO_UNSUPPORTED: i64 = 7;
 
 ---
 
-## BIO_UNKNOWN:
+## BIO_UNKNOWN
 
 ```fides
 pub const BIO_UNKNOWN: i64 = 8;
@@ -181,7 +181,7 @@ pub const BIO_UNKNOWN: i64 = 8;
 
 ---
 
-## BIO_KIND_NONE:
+## BIO_KIND_NONE
 
 ```fides
 pub const BIO_KIND_NONE: i64 = 0;
@@ -191,7 +191,7 @@ pub const BIO_KIND_NONE: i64 = 0;
 
 ---
 
-## BIO_KIND_FINGERPRINT:
+## BIO_KIND_FINGERPRINT
 
 ```fides
 pub const BIO_KIND_FINGERPRINT: i64 = 1;
@@ -201,7 +201,7 @@ pub const BIO_KIND_FINGERPRINT: i64 = 1;
 
 ---
 
-## BIO_KIND_FACE:
+## BIO_KIND_FACE
 
 ```fides
 pub const BIO_KIND_FACE: i64 = 2;
@@ -211,7 +211,7 @@ pub const BIO_KIND_FACE: i64 = 2;
 
 ---
 
-## BIO_KIND_IRIS:
+## BIO_KIND_IRIS
 
 ```fides
 pub const BIO_KIND_IRIS: i64 = 3;
@@ -221,7 +221,7 @@ pub const BIO_KIND_IRIS: i64 = 3;
 
 ---
 
-## BIO_SUCCESS:
+## BIO_SUCCESS
 
 ```fides
 pub const BIO_SUCCESS: i64 = 0;
@@ -231,7 +231,7 @@ pub const BIO_SUCCESS: i64 = 0;
 
 ---
 
-## BIO_NOT_RECOGNIZED:
+## BIO_NOT_RECOGNIZED
 
 ```fides
 pub const BIO_NOT_RECOGNIZED: i64 = 1;  // try again, prompt still up
@@ -241,7 +241,7 @@ pub const BIO_NOT_RECOGNIZED: i64 = 1;  // try again, prompt still up
 
 ---
 
-## BIO_USER_CANCELED:
+## BIO_USER_CANCELED
 
 ```fides
 pub const BIO_USER_CANCELED: i64 = 2;
@@ -251,7 +251,7 @@ pub const BIO_USER_CANCELED: i64 = 2;
 
 ---
 
-## BIO_FALLBACK:
+## BIO_FALLBACK
 
 ```fides
 pub const BIO_FALLBACK: i64 = 3;  // user chose password / passcode
@@ -261,7 +261,7 @@ pub const BIO_FALLBACK: i64 = 3;  // user chose password / passcode
 
 ---
 
-## BIO_LOCKOUT:
+## BIO_LOCKOUT
 
 ```fides
 pub const BIO_LOCKOUT: i64 = 4;  // temporary
@@ -271,7 +271,7 @@ pub const BIO_LOCKOUT: i64 = 4;  // temporary
 
 ---
 
-## BIO_LOCKOUT_PERMANENT:
+## BIO_LOCKOUT_PERMANENT
 
 ```fides
 pub const BIO_LOCKOUT_PERMANENT: i64 = 5;  // device credential needed
@@ -281,7 +281,7 @@ pub const BIO_LOCKOUT_PERMANENT: i64 = 5;  // device credential needed
 
 ---
 
-## BIO_NOT_AVAILABLE:
+## BIO_NOT_AVAILABLE
 
 ```fides
 pub const BIO_NOT_AVAILABLE: i64 = 6;
@@ -291,7 +291,7 @@ pub const BIO_NOT_AVAILABLE: i64 = 6;
 
 ---
 
-## BIO_SYSTEM_CANCELED:
+## BIO_SYSTEM_CANCELED
 
 ```fides
 pub const BIO_SYSTEM_CANCELED: i64 = 7;  // app went to background, another prompt
@@ -301,7 +301,7 @@ pub const BIO_SYSTEM_CANCELED: i64 = 7;  // app went to background, another prom
 
 ---
 
-## BIO_TIMEOUT:
+## BIO_TIMEOUT
 
 ```fides
 pub const BIO_TIMEOUT: i64 = 8;
@@ -311,7 +311,7 @@ pub const BIO_TIMEOUT: i64 = 8;
 
 ---
 
-## BIO_ERROR:
+## BIO_ERROR
 
 ```fides
 pub const BIO_ERROR: i64 = 9;
@@ -606,7 +606,7 @@ pub fn bio_next_action(result: i64) -> str {
 
 ---
 
-## BIO_STATE_IDLE:
+## BIO_STATE_IDLE
 
 ```fides
 pub const BIO_STATE_IDLE: i64 = 0;
@@ -616,7 +616,7 @@ pub const BIO_STATE_IDLE: i64 = 0;
 
 ---
 
-## BIO_STATE_PROMPTING:
+## BIO_STATE_PROMPTING
 
 ```fides
 pub const BIO_STATE_PROMPTING: i64 = 1;
@@ -626,7 +626,7 @@ pub const BIO_STATE_PROMPTING: i64 = 1;
 
 ---
 
-## BIO_STATE_SUCCEEDED:
+## BIO_STATE_SUCCEEDED
 
 ```fides
 pub const BIO_STATE_SUCCEEDED: i64 = 2;
@@ -636,7 +636,7 @@ pub const BIO_STATE_SUCCEEDED: i64 = 2;
 
 ---
 
-## BIO_STATE_FAILED:
+## BIO_STATE_FAILED
 
 ```fides
 pub const BIO_STATE_FAILED: i64 = 3;
@@ -646,7 +646,7 @@ pub const BIO_STATE_FAILED: i64 = 3;
 
 ---
 
-## BIO_STATE_LOCKED:
+## BIO_STATE_LOCKED
 
 ```fides
 pub const BIO_STATE_LOCKED: i64 = 4;
@@ -833,4 +833,4 @@ pub fn bio_ios_calls() -> Vec<BioCall> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -2524,7 +2524,7 @@ names are the reference.
       Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
       cn2.exe): test_bg228_task_arg_owners matches its expected output on run,
       emit and ccompile, and `fid run --leaks` reports every block freed.
-- [~] BG229. **Interpreter: each `txn` keeps a full copy of interpreter
+- [x] BG229. **Interpreter: each `txn` keeps a full copy of interpreter
       memory.** interp.fd `Inst::TxnBegin` pushes
       `Memory_clone(&self.memory)`, which the lowering never uses (it rolls
       back itself, `Lowerer_txn_abort`), and memory still grows by about one
@@ -2552,6 +2552,19 @@ names are the reference.
       copies the whole vector per iteration. A write-logged rollback for
       locals (or copy-on-write snapshots) is the redesign; the memory
       amplification this bug was titled for is gone.
+      Done Dec 1 (built from the tree, build/cn-batch2/fid-dev.exe): a txn
+      saves locals only when its body can `abort;`, and only the locals the
+      body names (or that a reference is taken to anywhere). The parser counts
+      each `abort;` (Parser.pd_aborts) and starts a txn body that gained one,
+      its own or a nested txn's, with a `__txn_saves()` marker (no-op for the
+      type checker and the lowering); Lowerer_txn_open reads it
+      (lw_txn_can_abort) and filters by cow_uses_stmts. The residual cost was
+      not the snapshot but what it caused: the snapshot shared the
+      20,000-element Vec, and the body's v.set then copied it whole on every
+      txn. test_bg229_txn_memory now runs in 60 s under `fid run` (before:
+      over the harness's 300 s; 160 iterations took 247 s) with its expected
+      output, and with test_txn_abort and the six s5_6 txn/abort conformance
+      tests passes on run, ccompile, emit and --nat (8 of 8 on each).
 ### Low
       Nov 29 deepened analysis (build/cur probes): an idle txn next to
       the 20,000-element Vec costs 0 ms — the snapshot share itself is
@@ -9991,3 +10004,43 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       runtimes return the null str (BG231). **Fixed Dec 1:** a negative
       length returns `pe_null_str()`. The test prints true on ccompile,
       emit and `--nat`.
+- [ ] BG503. **pe_ir's DWARF gives an inlined call the hull of its code as
+      one range, overlapping its siblings.** Found Dec 1 by
+      tests/nattools/pe_dbg_vars_check.sh (19 passed, 1 failed, with the
+      v0.8.8-unstable fid as with a fid built from the tree):
+      `llvm-dwarfdump --verify` of `fid emit tests/bootstrap/test_pe_dbg_vars.fd
+      -g` says "DIEs have overlapping address ranges": count_bytes's
+      DW_TAG_inlined_subroutine runs 0x821 bytes from its first inlined
+      instruction to its last, over scale's inlined call and main's own
+      code. The inlined copies are spread by block layout; one
+      low_pc/high_pc pair cannot describe them. The Nov 29 check passed
+      (the copies were laid out together then). Fix: DW_AT_ranges with a
+      range per run of the copies' instructions (pe_ir.fd's inline notes
+      carry their ids). The PDB is not affected: pdb.fd's S_INLINESITE
+      keeps only the rows of the callee's own lines in the hull (BG243).
+- [ ] BG504. **`Vec<u64>.sort()` sorts as signed on every backend.** Found
+      Dec 2 by the CN27 work (sorting speed): the lowering calls `Vec_sort`
+      for every integer element type, and only the HashMap path for u64
+      keys uses the unsigned comparison, so values of 2^63 and above sort
+      before 0. Fix: send a Vec whose element type is u64 (or another
+      unsigned type at 64 bits) to an unsigned sort, in core's Vec_sort by
+      its element code or in the lowering; a test with values above 2^63 on
+      run, ccompile, emit and --nat.
+- [ ] BG505. **pe_ir's `-g` build records 1 of the 4 inlined calls of
+      test_pe_dbg_vars.fd.** Found Dec 2 verifying BG243: `fid emit
+      tests/bootstrap/test_pe_dbg_vars.fd -g` gives 4 DW_TAG_inlined_subroutine
+      entries (scale, area twice, count_bytes) with the build of Dec 1 21:51
+      (build/cn-batch3) and with build/perf-cg (13:53 Dec 2, a snapshot without
+      the language batch), but 1 (scale) with build/lang-a and build/lang-b
+      (the tree with the Dec 2 language batch: CN43, CN45, CN58, CN59, CN66).
+      All four functions are still inlined (the same subprograms in the
+      DWARF, the same inliner counts); what is lost is their record in
+      pe_ir's inline notes (pe_ir.fd peir_inl_setup reads iropt's
+      g_iro_inl_sites; a record is dropped when the callee's declaration line
+      is unknown or none of its copies is present). Not from ICF, inline2,
+      the specializer or EV8 (FID_IROPT_OFF=icf / inline2 / specialize,
+      FID_OWN_MOVE_OFF=1: still 1). tests/nattools/pe_pdb_inline_check.py
+      then reports area and count_bytes missing; the PDB code itself is right
+      (it writes what the DWARF has). Next: bisect the Dec 2 changes to
+      lower.fd/parser.fd/typechecker.fd with one build each, or print
+      g_iro_inl_sites and the copies' ids at peir_inl_setup.

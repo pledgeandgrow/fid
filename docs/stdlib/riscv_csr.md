@@ -4,76 +4,76 @@
 
 ## Contents
 
-- [CSR_SSTATUS:](#CSR_SSTATUS:) (const)
-- [CSR_SIE:](#CSR_SIE:) (const)
-- [CSR_STVEC:](#CSR_STVEC:) (const)
-- [CSR_SSCRATCH:](#CSR_SSCRATCH:) (const)
-- [CSR_SEPC:](#CSR_SEPC:) (const)
-- [CSR_SCAUSE:](#CSR_SCAUSE:) (const)
-- [CSR_STVAL:](#CSR_STVAL:) (const)
-- [CSR_SIP:](#CSR_SIP:) (const)
-- [CSR_SATP:](#CSR_SATP:) (const)
-- [CSR_MSTATUS:](#CSR_MSTATUS:) (const)
-- [CSR_MISA:](#CSR_MISA:) (const)
-- [CSR_MEDELEG:](#CSR_MEDELEG:) (const)
-- [CSR_MIDELEG:](#CSR_MIDELEG:) (const)
-- [CSR_MIE:](#CSR_MIE:) (const)
-- [CSR_MTVEC:](#CSR_MTVEC:) (const)
-- [CSR_MCOUNTEREN:](#CSR_MCOUNTEREN:) (const)
-- [CSR_MSCRATCH:](#CSR_MSCRATCH:) (const)
-- [CSR_MEPC:](#CSR_MEPC:) (const)
-- [CSR_MCAUSE:](#CSR_MCAUSE:) (const)
-- [CSR_MTVAL:](#CSR_MTVAL:) (const)
-- [CSR_MIP:](#CSR_MIP:) (const)
-- [CSR_PMPCFG0:](#CSR_PMPCFG0:) (const)
-- [CSR_PMPADDR0:](#CSR_PMPADDR0:) (const)
-- [CSR_MCYCLE:](#CSR_MCYCLE:) (const)
-- [CSR_MINSTRET:](#CSR_MINSTRET:) (const)
-- [CSR_CYCLE:](#CSR_CYCLE:) (const)
-- [CSR_TIME:](#CSR_TIME:) (const)
-- [CSR_INSTRET:](#CSR_INSTRET:) (const)
-- [CSR_MVENDORID:](#CSR_MVENDORID:) (const)
-- [CSR_MARCHID:](#CSR_MARCHID:) (const)
-- [CSR_MIMPID:](#CSR_MIMPID:) (const)
-- [CSR_MHARTID:](#CSR_MHARTID:) (const)
+- [CSR_SSTATUS](#CSR_SSTATUS) (const)
+- [CSR_SIE](#CSR_SIE) (const)
+- [CSR_STVEC](#CSR_STVEC) (const)
+- [CSR_SSCRATCH](#CSR_SSCRATCH) (const)
+- [CSR_SEPC](#CSR_SEPC) (const)
+- [CSR_SCAUSE](#CSR_SCAUSE) (const)
+- [CSR_STVAL](#CSR_STVAL) (const)
+- [CSR_SIP](#CSR_SIP) (const)
+- [CSR_SATP](#CSR_SATP) (const)
+- [CSR_MSTATUS](#CSR_MSTATUS) (const)
+- [CSR_MISA](#CSR_MISA) (const)
+- [CSR_MEDELEG](#CSR_MEDELEG) (const)
+- [CSR_MIDELEG](#CSR_MIDELEG) (const)
+- [CSR_MIE](#CSR_MIE) (const)
+- [CSR_MTVEC](#CSR_MTVEC) (const)
+- [CSR_MCOUNTEREN](#CSR_MCOUNTEREN) (const)
+- [CSR_MSCRATCH](#CSR_MSCRATCH) (const)
+- [CSR_MEPC](#CSR_MEPC) (const)
+- [CSR_MCAUSE](#CSR_MCAUSE) (const)
+- [CSR_MTVAL](#CSR_MTVAL) (const)
+- [CSR_MIP](#CSR_MIP) (const)
+- [CSR_PMPCFG0](#CSR_PMPCFG0) (const)
+- [CSR_PMPADDR0](#CSR_PMPADDR0) (const)
+- [CSR_MCYCLE](#CSR_MCYCLE) (const)
+- [CSR_MINSTRET](#CSR_MINSTRET) (const)
+- [CSR_CYCLE](#CSR_CYCLE) (const)
+- [CSR_TIME](#CSR_TIME) (const)
+- [CSR_INSTRET](#CSR_INSTRET) (const)
+- [CSR_MVENDORID](#CSR_MVENDORID) (const)
+- [CSR_MARCHID](#CSR_MARCHID) (const)
+- [CSR_MIMPID](#CSR_MIMPID) (const)
+- [CSR_MHARTID](#CSR_MHARTID) (const)
 - [rv_csr_name](#rv_csr_name) (function)
 - [rv_csr_readonly](#rv_csr_readonly) (function)
 - [rv_csr_priv](#rv_csr_priv) (function)
-- [RV_PRIV_U:](#RV_PRIV_U:) (const)
-- [RV_PRIV_S:](#RV_PRIV_S:) (const)
-- [RV_PRIV_M:](#RV_PRIV_M:) (const)
+- [RV_PRIV_U](#RV_PRIV_U) (const)
+- [RV_PRIV_S](#RV_PRIV_S) (const)
+- [RV_PRIV_M](#RV_PRIV_M) (const)
 - [rv_priv_name](#rv_priv_name) (function)
-- [MSTATUS_SIE:](#MSTATUS_SIE:) (const)
-- [MSTATUS_MIE:](#MSTATUS_MIE:) (const)
-- [MSTATUS_SPIE:](#MSTATUS_SPIE:) (const)
-- [MSTATUS_MPIE:](#MSTATUS_MPIE:) (const)
-- [MSTATUS_SPP:](#MSTATUS_SPP:) (const)
-- [MSTATUS_MPP:](#MSTATUS_MPP:) (const)
-- [MSTATUS_FS:](#MSTATUS_FS:) (const)
-- [MSTATUS_XS:](#MSTATUS_XS:) (const)
-- [MSTATUS_MPRV:](#MSTATUS_MPRV:) (const)
-- [MSTATUS_SUM:](#MSTATUS_SUM:) (const)
-- [MSTATUS_MXR:](#MSTATUS_MXR:) (const)
-- [MSTATUS_TVM:](#MSTATUS_TVM:) (const)
-- [MSTATUS_TW:](#MSTATUS_TW:) (const)
-- [MSTATUS_TSR:](#MSTATUS_TSR:) (const)
+- [MSTATUS_SIE](#MSTATUS_SIE) (const)
+- [MSTATUS_MIE](#MSTATUS_MIE) (const)
+- [MSTATUS_SPIE](#MSTATUS_SPIE) (const)
+- [MSTATUS_MPIE](#MSTATUS_MPIE) (const)
+- [MSTATUS_SPP](#MSTATUS_SPP) (const)
+- [MSTATUS_MPP](#MSTATUS_MPP) (const)
+- [MSTATUS_FS](#MSTATUS_FS) (const)
+- [MSTATUS_XS](#MSTATUS_XS) (const)
+- [MSTATUS_MPRV](#MSTATUS_MPRV) (const)
+- [MSTATUS_SUM](#MSTATUS_SUM) (const)
+- [MSTATUS_MXR](#MSTATUS_MXR) (const)
+- [MSTATUS_TVM](#MSTATUS_TVM) (const)
+- [MSTATUS_TW](#MSTATUS_TW) (const)
+- [MSTATUS_TSR](#MSTATUS_TSR) (const)
 - [rv_mstatus_mpp](#rv_mstatus_mpp) (function)
 - [rv_mstatus_with_mpp](#rv_mstatus_with_mpp) (function)
 - [rv_ext_state_name](#rv_ext_state_name) (function)
 - [rv_mstatus_sd](#rv_mstatus_sd) (function)
 - [rv_mstatus_decode](#rv_mstatus_decode) (function)
-- [RV_IRQ_SSI:](#RV_IRQ_SSI:) (const)
-- [RV_IRQ_MSI:](#RV_IRQ_MSI:) (const)
-- [RV_IRQ_STI:](#RV_IRQ_STI:) (const)
-- [RV_IRQ_MTI:](#RV_IRQ_MTI:) (const)
-- [RV_IRQ_SEI:](#RV_IRQ_SEI:) (const)
-- [RV_IRQ_MEI:](#RV_IRQ_MEI:) (const)
-- [RV_IRQ_LCOFI:](#RV_IRQ_LCOFI:) (const)
+- [RV_IRQ_SSI](#RV_IRQ_SSI) (const)
+- [RV_IRQ_MSI](#RV_IRQ_MSI) (const)
+- [RV_IRQ_STI](#RV_IRQ_STI) (const)
+- [RV_IRQ_MTI](#RV_IRQ_MTI) (const)
+- [RV_IRQ_SEI](#RV_IRQ_SEI) (const)
+- [RV_IRQ_MEI](#RV_IRQ_MEI) (const)
+- [RV_IRQ_LCOFI](#RV_IRQ_LCOFI) (const)
 - [rv_irq_name](#rv_irq_name) (function)
 - [rv_ip_decode](#rv_ip_decode) (function)
 - [rv_irq_select](#rv_irq_select) (function)
-- [MTVEC_DIRECT:](#MTVEC_DIRECT:) (const)
-- [MTVEC_VECTORED:](#MTVEC_VECTORED:) (const)
+- [MTVEC_DIRECT](#MTVEC_DIRECT) (const)
+- [MTVEC_VECTORED](#MTVEC_VECTORED) (const)
 - [rv_mtvec](#rv_mtvec) (function)
 - [rv_mtvec_target](#rv_mtvec_target) (function)
 - [rv_mcause_is_interrupt](#rv_mcause_is_interrupt) (function)
@@ -84,37 +84,37 @@
 - [rv_mtval_is_address](#rv_mtval_is_address) (function)
 - [rv_misa_decode](#rv_misa_decode) (function)
 - [rv_misa](#rv_misa) (function)
-- [SATP_BARE:](#SATP_BARE:) (const)
-- [SATP_SV39:](#SATP_SV39:) (const)
-- [SATP_SV48:](#SATP_SV48:) (const)
-- [SATP_SV57:](#SATP_SV57:) (const)
+- [SATP_BARE](#SATP_BARE) (const)
+- [SATP_SV39](#SATP_SV39) (const)
+- [SATP_SV48](#SATP_SV48) (const)
+- [SATP_SV57](#SATP_SV57) (const)
 - [rv_satp](#rv_satp) (function)
 - [rv_satp_decode](#rv_satp_decode) (function)
-- [PMP_R:](#PMP_R:) (const)
-- [PMP_W:](#PMP_W:) (const)
-- [PMP_X:](#PMP_X:) (const)
-- [PMP_OFF:](#PMP_OFF:) (const)
-- [PMP_TOR:](#PMP_TOR:) (const)
-- [PMP_NA4:](#PMP_NA4:) (const)
-- [PMP_NAPOT:](#PMP_NAPOT:) (const)
-- [PMP_L:](#PMP_L:) (const)
+- [PMP_R](#PMP_R) (const)
+- [PMP_W](#PMP_W) (const)
+- [PMP_X](#PMP_X) (const)
+- [PMP_OFF](#PMP_OFF) (const)
+- [PMP_TOR](#PMP_TOR) (const)
+- [PMP_NA4](#PMP_NA4) (const)
+- [PMP_NAPOT](#PMP_NAPOT) (const)
+- [PMP_L](#PMP_L) (const)
 - [rv_pmpcfg](#rv_pmpcfg) (function)
 - [rv_pmp_napot](#rv_pmp_napot) (function)
 - [rv_pmp_napot_decode](#rv_pmp_napot_decode) (function)
 - [rv_pmpcfg_decode](#rv_pmpcfg_decode) (function)
-- [CSR_OP_WRITE:](#CSR_OP_WRITE:) (const)
-- [CSR_OP_SET:](#CSR_OP_SET:) (const)
-- [CSR_OP_CLEAR:](#CSR_OP_CLEAR:) (const)
+- [CSR_OP_WRITE](#CSR_OP_WRITE) (const)
+- [CSR_OP_SET](#CSR_OP_SET) (const)
+- [CSR_OP_CLEAR](#CSR_OP_CLEAR) (const)
 - [CsrOp](#CsrOp) (struct)
 - [csr_op](#csr_op) (function)
 - [rv_csr_insn](#rv_csr_insn) (function)
 - [rv_csrr](#rv_csrr) (function)
 - [rv_csrw](#rv_csrw) (function)
-- [RV_MRET:](#RV_MRET:) (const)
-- [RV_SRET:](#RV_SRET:) (const)
-- [RV_WFI:](#RV_WFI:) (const)
-- [RV_ECALL:](#RV_ECALL:) (const)
-- [RV_EBREAK:](#RV_EBREAK:) (const)
+- [RV_MRET](#RV_MRET) (const)
+- [RV_SRET](#RV_SRET) (const)
+- [RV_WFI](#RV_WFI) (const)
+- [RV_ECALL](#RV_ECALL) (const)
+- [RV_EBREAK](#RV_EBREAK) (const)
 - [rv_csr_disasm](#rv_csr_disasm) (function)
 - [rv_reg_name](#rv_reg_name) (function)
 - [CsrFile](#CsrFile) (struct)
@@ -158,7 +158,7 @@
 - [clint_read_mtime32](#clint_read_mtime32) (function)
 - [clint_deadline](#clint_deadline) (function)
 
-## CSR_SSTATUS:
+## CSR_SSTATUS
 
 ```fides
 pub const CSR_SSTATUS: i64 = 0x100;
@@ -168,7 +168,7 @@ pub const CSR_SSTATUS: i64 = 0x100;
 
 ---
 
-## CSR_SIE:
+## CSR_SIE
 
 ```fides
 pub const CSR_SIE: i64 = 0x104;
@@ -178,7 +178,7 @@ pub const CSR_SIE: i64 = 0x104;
 
 ---
 
-## CSR_STVEC:
+## CSR_STVEC
 
 ```fides
 pub const CSR_STVEC: i64 = 0x105;
@@ -188,7 +188,7 @@ pub const CSR_STVEC: i64 = 0x105;
 
 ---
 
-## CSR_SSCRATCH:
+## CSR_SSCRATCH
 
 ```fides
 pub const CSR_SSCRATCH: i64 = 0x140;
@@ -198,7 +198,7 @@ pub const CSR_SSCRATCH: i64 = 0x140;
 
 ---
 
-## CSR_SEPC:
+## CSR_SEPC
 
 ```fides
 pub const CSR_SEPC: i64 = 0x141;
@@ -208,7 +208,7 @@ pub const CSR_SEPC: i64 = 0x141;
 
 ---
 
-## CSR_SCAUSE:
+## CSR_SCAUSE
 
 ```fides
 pub const CSR_SCAUSE: i64 = 0x142;
@@ -218,7 +218,7 @@ pub const CSR_SCAUSE: i64 = 0x142;
 
 ---
 
-## CSR_STVAL:
+## CSR_STVAL
 
 ```fides
 pub const CSR_STVAL: i64 = 0x143;
@@ -228,7 +228,7 @@ pub const CSR_STVAL: i64 = 0x143;
 
 ---
 
-## CSR_SIP:
+## CSR_SIP
 
 ```fides
 pub const CSR_SIP: i64 = 0x144;
@@ -238,7 +238,7 @@ pub const CSR_SIP: i64 = 0x144;
 
 ---
 
-## CSR_SATP:
+## CSR_SATP
 
 ```fides
 pub const CSR_SATP: i64 = 0x180;
@@ -248,7 +248,7 @@ pub const CSR_SATP: i64 = 0x180;
 
 ---
 
-## CSR_MSTATUS:
+## CSR_MSTATUS
 
 ```fides
 pub const CSR_MSTATUS: i64 = 0x300;
@@ -258,7 +258,7 @@ pub const CSR_MSTATUS: i64 = 0x300;
 
 ---
 
-## CSR_MISA:
+## CSR_MISA
 
 ```fides
 pub const CSR_MISA: i64 = 0x301;
@@ -268,7 +268,7 @@ pub const CSR_MISA: i64 = 0x301;
 
 ---
 
-## CSR_MEDELEG:
+## CSR_MEDELEG
 
 ```fides
 pub const CSR_MEDELEG: i64 = 0x302;
@@ -278,7 +278,7 @@ pub const CSR_MEDELEG: i64 = 0x302;
 
 ---
 
-## CSR_MIDELEG:
+## CSR_MIDELEG
 
 ```fides
 pub const CSR_MIDELEG: i64 = 0x303;
@@ -288,7 +288,7 @@ pub const CSR_MIDELEG: i64 = 0x303;
 
 ---
 
-## CSR_MIE:
+## CSR_MIE
 
 ```fides
 pub const CSR_MIE: i64 = 0x304;
@@ -298,7 +298,7 @@ pub const CSR_MIE: i64 = 0x304;
 
 ---
 
-## CSR_MTVEC:
+## CSR_MTVEC
 
 ```fides
 pub const CSR_MTVEC: i64 = 0x305;
@@ -308,7 +308,7 @@ pub const CSR_MTVEC: i64 = 0x305;
 
 ---
 
-## CSR_MCOUNTEREN:
+## CSR_MCOUNTEREN
 
 ```fides
 pub const CSR_MCOUNTEREN: i64 = 0x306;
@@ -318,7 +318,7 @@ pub const CSR_MCOUNTEREN: i64 = 0x306;
 
 ---
 
-## CSR_MSCRATCH:
+## CSR_MSCRATCH
 
 ```fides
 pub const CSR_MSCRATCH: i64 = 0x340;
@@ -328,7 +328,7 @@ pub const CSR_MSCRATCH: i64 = 0x340;
 
 ---
 
-## CSR_MEPC:
+## CSR_MEPC
 
 ```fides
 pub const CSR_MEPC: i64 = 0x341;
@@ -338,7 +338,7 @@ pub const CSR_MEPC: i64 = 0x341;
 
 ---
 
-## CSR_MCAUSE:
+## CSR_MCAUSE
 
 ```fides
 pub const CSR_MCAUSE: i64 = 0x342;
@@ -348,7 +348,7 @@ pub const CSR_MCAUSE: i64 = 0x342;
 
 ---
 
-## CSR_MTVAL:
+## CSR_MTVAL
 
 ```fides
 pub const CSR_MTVAL: i64 = 0x343;
@@ -358,7 +358,7 @@ pub const CSR_MTVAL: i64 = 0x343;
 
 ---
 
-## CSR_MIP:
+## CSR_MIP
 
 ```fides
 pub const CSR_MIP: i64 = 0x344;
@@ -368,7 +368,7 @@ pub const CSR_MIP: i64 = 0x344;
 
 ---
 
-## CSR_PMPCFG0:
+## CSR_PMPCFG0
 
 ```fides
 pub const CSR_PMPCFG0: i64 = 0x3A0;
@@ -378,7 +378,7 @@ pub const CSR_PMPCFG0: i64 = 0x3A0;
 
 ---
 
-## CSR_PMPADDR0:
+## CSR_PMPADDR0
 
 ```fides
 pub const CSR_PMPADDR0: i64 = 0x3B0;
@@ -388,7 +388,7 @@ pub const CSR_PMPADDR0: i64 = 0x3B0;
 
 ---
 
-## CSR_MCYCLE:
+## CSR_MCYCLE
 
 ```fides
 pub const CSR_MCYCLE: i64 = 0xB00;
@@ -398,7 +398,7 @@ pub const CSR_MCYCLE: i64 = 0xB00;
 
 ---
 
-## CSR_MINSTRET:
+## CSR_MINSTRET
 
 ```fides
 pub const CSR_MINSTRET: i64 = 0xB02;
@@ -408,7 +408,7 @@ pub const CSR_MINSTRET: i64 = 0xB02;
 
 ---
 
-## CSR_CYCLE:
+## CSR_CYCLE
 
 ```fides
 pub const CSR_CYCLE: i64 = 0xC00;
@@ -418,7 +418,7 @@ pub const CSR_CYCLE: i64 = 0xC00;
 
 ---
 
-## CSR_TIME:
+## CSR_TIME
 
 ```fides
 pub const CSR_TIME: i64 = 0xC01;
@@ -428,7 +428,7 @@ pub const CSR_TIME: i64 = 0xC01;
 
 ---
 
-## CSR_INSTRET:
+## CSR_INSTRET
 
 ```fides
 pub const CSR_INSTRET: i64 = 0xC02;
@@ -438,7 +438,7 @@ pub const CSR_INSTRET: i64 = 0xC02;
 
 ---
 
-## CSR_MVENDORID:
+## CSR_MVENDORID
 
 ```fides
 pub const CSR_MVENDORID: i64 = 0xF11;
@@ -448,7 +448,7 @@ pub const CSR_MVENDORID: i64 = 0xF11;
 
 ---
 
-## CSR_MARCHID:
+## CSR_MARCHID
 
 ```fides
 pub const CSR_MARCHID: i64 = 0xF12;
@@ -458,7 +458,7 @@ pub const CSR_MARCHID: i64 = 0xF12;
 
 ---
 
-## CSR_MIMPID:
+## CSR_MIMPID
 
 ```fides
 pub const CSR_MIMPID: i64 = 0xF13;
@@ -468,7 +468,7 @@ pub const CSR_MIMPID: i64 = 0xF13;
 
 ---
 
-## CSR_MHARTID:
+## CSR_MHARTID
 
 ```fides
 pub const CSR_MHARTID: i64 = 0xF14;
@@ -531,7 +531,7 @@ pub fn rv_csr_priv(c: i64) -> i64 {
 
 ---
 
-## RV_PRIV_U:
+## RV_PRIV_U
 
 ```fides
 pub const RV_PRIV_U: i64 = 0;
@@ -541,7 +541,7 @@ pub const RV_PRIV_U: i64 = 0;
 
 ---
 
-## RV_PRIV_S:
+## RV_PRIV_S
 
 ```fides
 pub const RV_PRIV_S: i64 = 1;
@@ -551,7 +551,7 @@ pub const RV_PRIV_S: i64 = 1;
 
 ---
 
-## RV_PRIV_M:
+## RV_PRIV_M
 
 ```fides
 pub const RV_PRIV_M: i64 = 3;
@@ -577,7 +577,7 @@ pub fn rv_priv_name(p: i64) -> str {
 
 ---
 
-## MSTATUS_SIE:
+## MSTATUS_SIE
 
 ```fides
 pub const MSTATUS_SIE: i64 = 0x2;
@@ -587,7 +587,7 @@ pub const MSTATUS_SIE: i64 = 0x2;
 
 ---
 
-## MSTATUS_MIE:
+## MSTATUS_MIE
 
 ```fides
 pub const MSTATUS_MIE: i64 = 0x8;
@@ -597,7 +597,7 @@ pub const MSTATUS_MIE: i64 = 0x8;
 
 ---
 
-## MSTATUS_SPIE:
+## MSTATUS_SPIE
 
 ```fides
 pub const MSTATUS_SPIE: i64 = 0x20;
@@ -607,7 +607,7 @@ pub const MSTATUS_SPIE: i64 = 0x20;
 
 ---
 
-## MSTATUS_MPIE:
+## MSTATUS_MPIE
 
 ```fides
 pub const MSTATUS_MPIE: i64 = 0x80;
@@ -617,7 +617,7 @@ pub const MSTATUS_MPIE: i64 = 0x80;
 
 ---
 
-## MSTATUS_SPP:
+## MSTATUS_SPP
 
 ```fides
 pub const MSTATUS_SPP: i64 = 0x100;
@@ -627,7 +627,7 @@ pub const MSTATUS_SPP: i64 = 0x100;
 
 ---
 
-## MSTATUS_MPP:
+## MSTATUS_MPP
 
 ```fides
 pub const MSTATUS_MPP: i64 = 0x1800;
@@ -637,7 +637,7 @@ pub const MSTATUS_MPP: i64 = 0x1800;
 
 ---
 
-## MSTATUS_FS:
+## MSTATUS_FS
 
 ```fides
 pub const MSTATUS_FS: i64 = 0x6000;
@@ -647,7 +647,7 @@ pub const MSTATUS_FS: i64 = 0x6000;
 
 ---
 
-## MSTATUS_XS:
+## MSTATUS_XS
 
 ```fides
 pub const MSTATUS_XS: i64 = 0x18000;
@@ -657,7 +657,7 @@ pub const MSTATUS_XS: i64 = 0x18000;
 
 ---
 
-## MSTATUS_MPRV:
+## MSTATUS_MPRV
 
 ```fides
 pub const MSTATUS_MPRV: i64 = 0x20000;
@@ -667,7 +667,7 @@ pub const MSTATUS_MPRV: i64 = 0x20000;
 
 ---
 
-## MSTATUS_SUM:
+## MSTATUS_SUM
 
 ```fides
 pub const MSTATUS_SUM: i64 = 0x40000;
@@ -677,7 +677,7 @@ pub const MSTATUS_SUM: i64 = 0x40000;
 
 ---
 
-## MSTATUS_MXR:
+## MSTATUS_MXR
 
 ```fides
 pub const MSTATUS_MXR: i64 = 0x80000;
@@ -687,7 +687,7 @@ pub const MSTATUS_MXR: i64 = 0x80000;
 
 ---
 
-## MSTATUS_TVM:
+## MSTATUS_TVM
 
 ```fides
 pub const MSTATUS_TVM: i64 = 0x100000;
@@ -697,7 +697,7 @@ pub const MSTATUS_TVM: i64 = 0x100000;
 
 ---
 
-## MSTATUS_TW:
+## MSTATUS_TW
 
 ```fides
 pub const MSTATUS_TW: i64 = 0x200000;
@@ -707,7 +707,7 @@ pub const MSTATUS_TW: i64 = 0x200000;
 
 ---
 
-## MSTATUS_TSR:
+## MSTATUS_TSR
 
 ```fides
 pub const MSTATUS_TSR: i64 = 0x400000;
@@ -804,7 +804,7 @@ pub fn rv_mstatus_decode(v: i64) -> str {
 
 ---
 
-## RV_IRQ_SSI:
+## RV_IRQ_SSI
 
 ```fides
 pub const RV_IRQ_SSI: i64 = 1;
@@ -814,7 +814,7 @@ pub const RV_IRQ_SSI: i64 = 1;
 
 ---
 
-## RV_IRQ_MSI:
+## RV_IRQ_MSI
 
 ```fides
 pub const RV_IRQ_MSI: i64 = 3;
@@ -824,7 +824,7 @@ pub const RV_IRQ_MSI: i64 = 3;
 
 ---
 
-## RV_IRQ_STI:
+## RV_IRQ_STI
 
 ```fides
 pub const RV_IRQ_STI: i64 = 5;
@@ -834,7 +834,7 @@ pub const RV_IRQ_STI: i64 = 5;
 
 ---
 
-## RV_IRQ_MTI:
+## RV_IRQ_MTI
 
 ```fides
 pub const RV_IRQ_MTI: i64 = 7;
@@ -844,7 +844,7 @@ pub const RV_IRQ_MTI: i64 = 7;
 
 ---
 
-## RV_IRQ_SEI:
+## RV_IRQ_SEI
 
 ```fides
 pub const RV_IRQ_SEI: i64 = 9;
@@ -854,7 +854,7 @@ pub const RV_IRQ_SEI: i64 = 9;
 
 ---
 
-## RV_IRQ_MEI:
+## RV_IRQ_MEI
 
 ```fides
 pub const RV_IRQ_MEI: i64 = 11;
@@ -864,7 +864,7 @@ pub const RV_IRQ_MEI: i64 = 11;
 
 ---
 
-## RV_IRQ_LCOFI:
+## RV_IRQ_LCOFI
 
 ```fides
 pub const RV_IRQ_LCOFI: i64 = 13;
@@ -928,7 +928,7 @@ pub fn rv_irq_select(mip: i64, mie: i64) -> i64 {
 
 ---
 
-## MTVEC_DIRECT:
+## MTVEC_DIRECT
 
 ```fides
 pub const MTVEC_DIRECT: i64 = 0;
@@ -938,7 +938,7 @@ pub const MTVEC_DIRECT: i64 = 0;
 
 ---
 
-## MTVEC_VECTORED:
+## MTVEC_VECTORED
 
 ```fides
 pub const MTVEC_VECTORED: i64 = 1;
@@ -1135,7 +1135,7 @@ pub fn rv_misa(mxl: i64, exts: str, xlen: i64) -> i64 {
 
 ---
 
-## SATP_BARE:
+## SATP_BARE
 
 ```fides
 pub const SATP_BARE: i64 = 0;
@@ -1145,7 +1145,7 @@ pub const SATP_BARE: i64 = 0;
 
 ---
 
-## SATP_SV39:
+## SATP_SV39
 
 ```fides
 pub const SATP_SV39: i64 = 8;
@@ -1155,7 +1155,7 @@ pub const SATP_SV39: i64 = 8;
 
 ---
 
-## SATP_SV48:
+## SATP_SV48
 
 ```fides
 pub const SATP_SV48: i64 = 9;
@@ -1165,7 +1165,7 @@ pub const SATP_SV48: i64 = 9;
 
 ---
 
-## SATP_SV57:
+## SATP_SV57
 
 ```fides
 pub const SATP_SV57: i64 = 10;
@@ -1212,7 +1212,7 @@ pub fn rv_satp_decode(v: i64) -> str {
 
 ---
 
-## PMP_R:
+## PMP_R
 
 ```fides
 pub const PMP_R: i64 = 1;
@@ -1222,7 +1222,7 @@ pub const PMP_R: i64 = 1;
 
 ---
 
-## PMP_W:
+## PMP_W
 
 ```fides
 pub const PMP_W: i64 = 2;
@@ -1232,7 +1232,7 @@ pub const PMP_W: i64 = 2;
 
 ---
 
-## PMP_X:
+## PMP_X
 
 ```fides
 pub const PMP_X: i64 = 4;
@@ -1242,7 +1242,7 @@ pub const PMP_X: i64 = 4;
 
 ---
 
-## PMP_OFF:
+## PMP_OFF
 
 ```fides
 pub const PMP_OFF: i64 = 0;
@@ -1252,7 +1252,7 @@ pub const PMP_OFF: i64 = 0;
 
 ---
 
-## PMP_TOR:
+## PMP_TOR
 
 ```fides
 pub const PMP_TOR: i64 = 1;
@@ -1262,7 +1262,7 @@ pub const PMP_TOR: i64 = 1;
 
 ---
 
-## PMP_NA4:
+## PMP_NA4
 
 ```fides
 pub const PMP_NA4: i64 = 2;
@@ -1272,7 +1272,7 @@ pub const PMP_NA4: i64 = 2;
 
 ---
 
-## PMP_NAPOT:
+## PMP_NAPOT
 
 ```fides
 pub const PMP_NAPOT: i64 = 3;
@@ -1282,7 +1282,7 @@ pub const PMP_NAPOT: i64 = 3;
 
 ---
 
-## PMP_L:
+## PMP_L
 
 ```fides
 pub const PMP_L: i64 = 0x80;
@@ -1368,7 +1368,7 @@ pub fn rv_pmpcfg_decode(c: i64) -> str {
 
 ---
 
-## CSR_OP_WRITE:
+## CSR_OP_WRITE
 
 ```fides
 pub const CSR_OP_WRITE: i64 = 1;
@@ -1378,7 +1378,7 @@ pub const CSR_OP_WRITE: i64 = 1;
 
 ---
 
-## CSR_OP_SET:
+## CSR_OP_SET
 
 ```fides
 pub const CSR_OP_SET: i64 = 2;
@@ -1388,7 +1388,7 @@ pub const CSR_OP_SET: i64 = 2;
 
 ---
 
-## CSR_OP_CLEAR:
+## CSR_OP_CLEAR
 
 ```fides
 pub const CSR_OP_CLEAR: i64 = 3;
@@ -1497,7 +1497,7 @@ pub fn rv_csrw(csr: i64, rs: i64) -> i64 {
 
 ---
 
-## RV_MRET:
+## RV_MRET
 
 ```fides
 pub const RV_MRET: i64 = 0x30200073;
@@ -1507,7 +1507,7 @@ pub const RV_MRET: i64 = 0x30200073;
 
 ---
 
-## RV_SRET:
+## RV_SRET
 
 ```fides
 pub const RV_SRET: i64 = 0x10200073;
@@ -1517,7 +1517,7 @@ pub const RV_SRET: i64 = 0x10200073;
 
 ---
 
-## RV_WFI:
+## RV_WFI
 
 ```fides
 pub const RV_WFI: i64 = 0x10500073;
@@ -1527,7 +1527,7 @@ pub const RV_WFI: i64 = 0x10500073;
 
 ---
 
-## RV_ECALL:
+## RV_ECALL
 
 ```fides
 pub const RV_ECALL: i64 = 0x00000073;
@@ -1537,7 +1537,7 @@ pub const RV_ECALL: i64 = 0x00000073;
 
 ---
 
-## RV_EBREAK:
+## RV_EBREAK
 
 ```fides
 pub const RV_EBREAK: i64 = 0x00100073;
@@ -2336,4 +2336,4 @@ pub fn clint_deadline(now: i64, ms: i64, freq: i64) -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

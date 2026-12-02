@@ -1,0 +1,178 @@
+// EV6: a typed channel, Chan<T> (stdlib/channel.fd), carries values of T
+// whole between threads: structs whose fields own strings and collections,
+// enums, tuples, Option, strings, Vecs, maps, floats. recv() gives the
+// receiver a value of its own, and None once the channel is closed and
+// empty.
+//
+// Expected output:
+// job0 0 2
+// job1 10 2
+// job2 20 2
+// produced 3
+// sum 3
+// text hi
+// nums 2
+// quit
+// words a,b
+// map 2
+// float 2.5
+// pair 7 seven
+// some 4
+// none
+// closed
+use channel;
+
+struct Job {
+    id: i64,
+    name: str,
+    data: Vec<i64>,
+}
+
+enum Msg {
+    Text(str),
+    Nums(Vec<i64>),
+    Quit,
+}
+
+fn producer(c: Chan<Job>, n: i64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        var d: Vec<i64> = Vec::new();
+        d.push(i * 10);
+        d.push(i);
+        c.send(Job { id: i, name: "job" + int_to_str(i), data: d });
+        i = i + 1;
+    }
+    c.close();
+    return n;
+}
+
+fn main() -> i64 {
+    val jobs: Chan<Job> = chan_new(2);
+    val t = spawn producer(jobs, 3);
+    var sum: i64 = 0;
+    var done: bool = false;
+    while !done {
+        match jobs.recv() {
+            Option::Some(j) => {
+                println(j.name + " " + int_to_str(j.data.get(0)) + " " + int_to_str(j.data.len()));
+                sum = sum + j.id;
+            }
+            Option::None => {
+                done = true;
+            }
+        }
+    }
+    println("produced " + int_to_str(await t));
+    println("sum " + int_to_str(sum));
+
+    val msgs: Chan<Msg> = chan_new(4);
+    msgs.send(Msg::Text("h" + "i"));
+    var nv: Vec<i64> = Vec::new();
+    nv.push(1);
+    nv.push(2);
+    msgs.send(Msg::Nums(nv));
+    msgs.send(Msg::Quit);
+    var k: i64 = 0;
+    while k < 3 {
+        match msgs.recv() {
+            Option::Some(m) => {
+                match m {
+                    Msg::Text(s) => {
+                        println("text " + s);
+                    }
+                    Msg::Nums(v) => {
+                        println("nums " + int_to_str(v.len()));
+                    }
+                    Msg::Quit => {
+                        println("quit");
+                    }
+                }
+            }
+            Option::None => {
+                println("closed early");
+            }
+        }
+        k = k + 1;
+    }
+
+    val words: Chan<Vec<str>> = chan_new(1);
+    var w: Vec<str> = Vec::new();
+    w.push("a");
+    w.push("b");
+    words.send(w);
+    match words.recv() {
+        Option::Some(ws) => {
+            println("words " + ws.get(0) + "," + ws.get(1));
+        }
+        Option::None => {
+        }
+    }
+
+    val maps: Chan<HashMap<str, i64>> = chan_new(1);
+    var hm: HashMap<str, i64> = HashMap::new();
+    hm.insert("x", 1);
+    hm.insert("y", 2);
+    maps.send(hm);
+    match maps.recv() {
+        Option::Some(got) => {
+            println("map " + int_to_str(got.len()));
+        }
+        Option::None => {
+        }
+    }
+
+    val floats: Chan<f64> = chan_new(1);
+    floats.send(2.5);
+    match floats.recv() {
+        Option::Some(f) => {
+            println("float " + float_to_str(f));
+        }
+        Option::None => {
+        }
+    }
+
+    val pairs: Chan<(i64, str)> = chan_new(1);
+    pairs.send((7, "sev" + "en"));
+    match pairs.recv() {
+        Option::Some(p) => {
+            println("pair " + int_to_str(p.0) + " " + p.1);
+        }
+        Option::None => {
+        }
+    }
+
+    val opts: Chan<Option<i64>> = chan_new(2);
+    opts.send(Option::Some(4));
+    opts.send(Option::None);
+    var oi: i64 = 0;
+    while oi < 2 {
+        match opts.recv() {
+            Option::Some(o) => {
+                match o {
+                    Option::Some(x) => {
+                        println("some " + int_to_str(x));
+                    }
+                    Option::None => {
+                        println("none");
+                    }
+                }
+            }
+            Option::None => {
+            }
+        }
+        oi = oi + 1;
+    }
+
+    val strs: Chan<str> = chan_new(1);
+    strs.close();
+    match strs.recv() {
+        Option::Some(_) => {
+            println("unexpected");
+        }
+        Option::None => {
+            println("closed");
+        }
+    }
+    return 0;
+}

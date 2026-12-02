@@ -1156,6 +1156,9 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
         rdata.data.push(peir_alloc_state_byte(az));
         az = az + 1;
     }
+    // FC66: a value word and a saved flag per persist variable (writable
+    // .rdata, zero at start), named in global_rdata_offsets
+    peir_persist_layout(self, module, &mut rdata);
 
     // 3. Pre-allocate labels for all functions (sorted for deterministic layout)
     fi = 0;
@@ -1475,6 +1478,15 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
     }
 
     // 7. Resolve local labels (jumps/calls within .text)
+    // FC94: a reference to a label never placed fails the build, naming
+    // what the label is and the function the reference sits in.
+    // FID_PE_TEST_UNPLACED=1 adds one (a jump to a label never placed,
+    // after the code) so that tests can see the error
+    if peir_test_unplaced() {
+        var tul: i64 = PeirEnc_alloc_label(&mut self.enc);
+        PeirEnc_jmp_label(&mut self.enc, tul);
+    }
+    PeirGen_report_unplaced(self);
     PeirEnc_resolve_labels(&mut self.enc);
 
     // A flat binary (release G2): [code][int3 to a 4 KB boundary][data],
@@ -1690,6 +1702,119 @@ fn PeirGen_append_symbols(self: &mut PeirGen, image: &mut Vec<i64>, dwarf: bool)
 }
 
 // ===========================================================================
+// FC94 (known-bugs 2g.114): every named piece of .text (as the symbols),
+// placed or not, for naming an unplaced label and the code referring to it
+fn PeirGen_label_names(self: &mut PeirGen) -> Vec<str> {
+    var all: Vec<str> = Vec::new();
+    var mfns: Vec<str> = self.module_fns;
+    var i: i64 = 0;
+    while i < mfns.len() {
+        all.push(mfns.get(i));
+        i = i + 1;
+    }
+    var stubs: Vec<str> = pe_runtime_stub_names();
+    i = 0;
+    while i < stubs.len() {
+        all.push(stubs.get(i));
+        i = i + 1;
+    }
+    var prims: Vec<str> = pe_primitive_names();
+    i = 0;
+    while i < prims.len() {
+        all.push(prims.get(i));
+        i = i + 1;
+    }
+    var thunks: Vec<CThunk> = self.c_thunks;
+    i = 0;
+    while i < thunks.len() {
+        var th: CThunk = thunks.get(i);
+        all.push(th.name);
+        i = i + 1;
+    }
+    var adapters: Vec<CAdapter> = self.c_adapters;
+    i = 0;
+    while i < adapters.len() {
+        var ad: CAdapter = adapters.get(i);
+        all.push(ad.name);
+        i = i + 1;
+    }
+    var sexts: Vec<str> = self.stub_externs;
+    i = 0;
+    while i < sexts.len() {
+        all.push(sexts.get(i));
+        i = i + 1;
+    }
+    return all;
+}
+
+/// FC94: FID_PE_TEST_UNPLACED=1 (tests only): one jump to a label never placed
+fn peir_test_unplaced() -> bool {
+    match env_var("FID_PE_TEST_UNPLACED") {
+        Option::Some(sw) => {
+            return sw == "1";
+        }
+        Option::None => {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// FC94: the build's references to labels never placed (an internal error
+/// each: the jump or call would land on its own next instruction)
+pub var g_pe_label_errors: Vec<str> = Vec::new();
+
+/// FC94: an error (g_pe_label_errors) for each reference to a label that
+/// was never placed, naming the label (a function's, or "a local label")
+/// and the function whose code refers to it; the number of such references.
+fn PeirGen_report_unplaced(self: &mut PeirGen) -> i64 {
+    var bad: i64 = 0;
+    var ri: i64 = 0;
+    while ri < self.enc.pending_labels.len() {
+        var rl: PeirReloc = self.enc.pending_labels.get(ri);
+        var t: i64 = rl.target_label;
+        if t < 0 || t >= self.enc.labels.len() || self.enc.labels.get(t) < 0 {
+            bad = bad + 1;
+        }
+        ri = ri + 1;
+    }
+    if bad == 0 {
+        return 0;
+    }
+    var names: Vec<str> = PeirGen_label_names(self);
+    ri = 0;
+    while ri < self.enc.pending_labels.len() {
+        var r: PeirReloc = self.enc.pending_labels.get(ri);
+        var tl: i64 = r.target_label;
+        if tl < 0 || tl >= self.enc.labels.len() || self.enc.labels.get(tl) < 0 {
+            var what: str = "a local label";
+            var in_fn: str = "?";
+            var best: i64 = 0 - 1;
+            var ni: i64 = 0;
+            while ni < names.len() {
+                var nm: str = names.get(ni);
+                if HashMap_contains(self.func_labels, nm) {
+                    var l: i64 = HashMap_get(self.func_labels, nm);
+                    if l == tl {
+                        what = "function " + nm;
+                    }
+                    if l >= 0 && l < self.enc.labels.len() {
+                        var off: i64 = self.enc.labels.get(l);
+                        if off >= 0 && off <= r.code_offset && off > best {
+                            best = off;
+                            in_fn = nm;
+                        }
+                    }
+                }
+                ni = ni + 1;
+            }
+            g_pe_label_errors.push("internal compiler error: a jump or call in " + in_fn + " (code offset 0x" + pe_to_hex(r.code_offset) + ", reference kind " + int_to_str(r.kind) + ") goes to label " + int_to_str(tl) + " (" + what + "), which no code was placed at");
+        }
+        ri = ri + 1;
+    }
+    return bad;
+}
+
 // MI20: nat_fn_names / nat_fn_table, and the interface check
 // ===========================================================================
 
@@ -1860,6 +1985,9 @@ fn PeirGen_nat_patch_abs(self: &mut PeirGen) {
         var va: i64 = 0;
         if off >= 0 {
             va = PE_IMAGE_BASE + PE_TEXT_RVA + off;
+        } else {
+            // FC94: an address of nothing would be 0 in the table
+            g_pe_label_errors.push("internal compiler error: the function tables (nat_fn_names / nat_fn_table) name label " + int_to_str(self.nat_abs_fix.get(i + 1)) + ", which no code was placed at (table slot at code offset 0x" + pe_to_hex(pos) + ")");
         }
         var b: i64 = 0;
         while b < 8 {
@@ -4813,6 +4941,12 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             if pe_idmap_has(&frame.reg_vars, id) {
                 return;
             }
+            // CN22: an alloca no instruction reads (the mid-end's ssa
+            // promoted its loads and stores) needs no address in its slot
+            // (FID_PE_OFF=deadalloca: it gets one)
+            if id >= 0 && id < self.use_count.len() && self.use_count.get(id) == 0 && peir_on("deadalloca") {
+                return;
+            }
             var data_offset: i64 = pe_idmap_get(&frame.alloca_slots, id);
             PeirEnc_lea_rbp(&mut self.enc, PEIR_RAX, data_offset);
             PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RAX);
@@ -5197,6 +5331,17 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                 iva = iva + 1;
             }
             if !iv_f32 && PeirGen_inline_vec_call(self, call_name, args, dst, frame, func) {
+                return;
+            }
+            // CN23: the C library's sqrt of an f64 (math_sqrt's `fn sqrt as
+            // pledge_sqrt`) is one instruction: sqrtsd rounds as sqrt does
+            // (IEEE 754 asks both for the correctly rounded root; a negative
+            // gives the same NaN), where the call went through a thunk to
+            // msvcrt (FID_PE_OFF=sqrt: the call)
+            if args.len() == 1 && !self.bare_mode && ir_type_eq(peir_operand_ty(func, id), IrType::F64) && ir_type_eq(peir_operand_ty(func, args.get(0)), IrType::F64) && peir_on("sqrt") && peir_is_c_sqrt(self, module, call_name) {
+                PeirEnc_movsd_xmm_mem_rbp(&mut self.enc, 0, PeStackFrame_offset(frame, args.get(0)));
+                PeirEnc_sqrtsd(&mut self.enc, 0, 0);
+                PeirEnc_movsd_mem_rbp_xmm(&mut self.enc, dst, 0);
                 return;
             }
             // An f64 lives in its slot as its bits: these copy the word (the
@@ -5934,14 +6079,42 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
         }
 
-        Inst::PersistLoad(_, default, _) => {
-            // Persistent load — just copy default value to destination
+        Inst::PersistLoad(pname, default, pty) => {
+            // FC66: the value the last call saved (its data word, when the
+            // flag after it is set), else the default, as `fid run` keeps
+            // it; a str/Vec/struct persist: the default (as on C)
             var doff: i64 = PeStackFrame_offset(frame, default);
-            PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, doff);
-            PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RAX);
+            var pkey: str = pe_persist_key(func_name, pname);
+            if pe_persist_word(pty) && HashMap_contains(self.global_rdata_offsets, pkey) {
+                var poff: i64 = HashMap_get(self.global_rdata_offsets, pkey);
+                var l_def: i64 = PeirEnc_alloc_label(&mut self.enc);
+                var l_done: i64 = PeirEnc_alloc_label(&mut self.enc);
+                PeirEnc_mov_reg_rip(&mut self.enc, PEIR_RAX, poff + 8);
+                PeirEnc_test_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
+                PeirEnc_jcc_label(&mut self.enc, 0x4, l_def);
+                // je: never saved
+                PeirEnc_mov_reg_rip(&mut self.enc, PEIR_RAX, poff);
+                PeirEnc_jmp_label(&mut self.enc, l_done);
+                PeirEnc_place_label(&mut self.enc, l_def);
+                PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, doff);
+                PeirEnc_place_label(&mut self.enc, l_done);
+                PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RAX);
+            } else {
+                PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, doff);
+                PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RAX);
+            }
         }
 
-        Inst::PersistSave(_, _) => {  // No-op in PE emitter
+        Inst::PersistSave(pname, pvalue) => {
+            // FC66: the value into its data word, and the flag set
+            var skey: str = pe_persist_key(func_name, pname);
+            if HashMap_contains(self.global_rdata_offsets, skey) {
+                var soff: i64 = HashMap_get(self.global_rdata_offsets, skey);
+                PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, PeStackFrame_offset(frame, pvalue));
+                PeirEnc_mov_rip_reg(&mut self.enc, soff, PEIR_RAX);
+                PeirEnc_mov_imm(&mut self.enc, PEIR_RAX, 1);
+                PeirEnc_mov_rip_reg(&mut self.enc, soff + 8, PEIR_RAX);
+            }
         }
 
         Inst::TxnBegin => {  // No-op in PE emitter (rollback/unsafe not supported)
@@ -6021,15 +6194,32 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                         PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, outr);
                     }
                 }
-            } else if self.has_asm && peir_asm_runs(template) {
-                // LG13: a Windows process runs the template too
-                PeirGen_gen_asm_process(self, template, inputs, outputs, asm_ty, dst, frame);
             } else {
-                // A template a process may not run (a privileged
-                // instruction, LG13) or one the encoder does not know
-                // gives 0, as before (and as the interpreter does)
-                PeirEnc_xor_self(&mut self.enc, PEIR_RAX);
-                PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RAX);
+                if self.has_asm {
+                    // FC105: an operand register or an instruction nothing
+                    // knows is a compile error, no longer a silent 0
+                    var aline: i64 = peir_inst_line(func, id);
+                    var rerr: str = peir_asm_reg_error(&inputs, &outputs);
+                    if rerr != "" {
+                        g_pe_asm_errors.push(peir_asm_error(template, func_name, aline, rerr, "name a 64-bit general register: rax, rbx, rcx, rdx, rsi, rdi, rbp or r8 to r15"));
+                    }
+                    if !pe_asm_privileged(template) {
+                        var penc: PeAsmResult = pe_asm_encode(template);
+                        if penc.error != "" {
+                            g_pe_asm_errors.push(peir_asm_error(template, func_name, aline, penc.error, peir_asm_insn_fix()));
+                        }
+                    }
+                }
+                if self.has_asm && peir_asm_runs(template) {
+                    // LG13: a Windows process runs the template too
+                    PeirGen_gen_asm_process(self, template, inputs, outputs, asm_ty, dst, frame);
+                } else {
+                    // A template a process may not run (a privileged
+                    // instruction, LG13) gives 0, as before (and as the
+                    // interpreter did); FID_PE_OFF=asm: always 0
+                    PeirEnc_xor_self(&mut self.enc, PEIR_RAX);
+                    PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RAX);
+                }
             }
         }
 
@@ -7148,6 +7338,24 @@ fn PeirGen_vec_load_byte(self: &mut PeirGen) {
     PeirEnc_movzx_r_byte_idx(&mut self.enc, PEIR_RDX, PEIR_RDX, PEIR_RCX);
 }
 
+/// CN23: whether a call to `name` is the C library's sqrt: an extern
+/// declaration whose C name is `sqrt`, no runtime override (`pert_c_sqrt`)
+/// and no Fides function of that name.
+fn peir_is_c_sqrt(self: &PeirGen, module: &IrModule, name: str) -> bool {
+    if PeirGen_is_module_fn(self, name) || pe_ir_c_override(module, name) != "" {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < module.extern_decls.len() {
+        var xd: ExternDecl = module.extern_decls.get(i);
+        if xd.pledge_name == name {
+            return xd.c_name == "sqrt";
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
 /// Vec_len, Vec_get, Vec_set and Vec_push (core.fd), the hottest calls of
 /// most programs: their common case at the call site, the rest a call to
 /// core's function out of line (after the function, so the common case
@@ -7955,6 +8163,76 @@ fn peir_asm_runs(template: str) -> bool {
     }
     var r: PeAsmResult = pe_asm_encode(template);
     return r.error == "";
+}
+
+/// FC66: the data words of the module's persist variables (pe_ir_stubs.fd
+/// pe_persist_key / pe_persist_word): 16 bytes each, the value then the
+/// saved flag, both 0 at start, at the offset global_rdata_offsets holds
+/// under the key. A function's PersistLoad of a word type decides; its
+/// PersistSave writes only where that slot exists.
+fn peir_persist_layout(self: &mut PeirGen, module: &IrModule, rdata: &mut PeirRdata) {
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var fe: IrFunctionEntry = module.functions.get(fi);
+        var i: i64 = 0;
+        while i < fe.func.insts.len() {
+            match fe.func.insts.get(i).inst {
+                Inst::PersistLoad(pname, _, pty) => {
+                    var key: str = pe_persist_key(fe.name, pname);
+                    if pe_persist_word(pty) && !HashMap_contains(self.global_rdata_offsets, key) {
+                        while rdata.data.len() % 8 != 0 {
+                            rdata.data.push(0);
+                        }
+                        HashMap_insert(self.global_rdata_offsets, key, rdata.data.len());
+                        var z: i64 = 0;
+                        while z < 16 {
+                            rdata.data.push(0);
+                            z = z + 1;
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            i = i + 1;
+        }
+        fi = fi + 1;
+    }
+}
+
+/// FC105: the compile error of an asm! site: the template, the function,
+/// the source line (0: unknown) and a Fix line.
+pub fn peir_asm_error(template: str, func_name: str, line: i64, why: str, fix: str) -> str {
+    var at: str = " in " + func_name;
+    if line > 0 {
+        at = at + " (line " + int_to_str(line) + ")";
+    }
+    return "asm!(\"" + template + "\")" + at + ": " + why + "\n    Fix: " + fix;
+}
+
+/// FC105: the Fix line of an instruction the x86-64 encoder does not know.
+pub fn peir_asm_insn_fix() -> str {
+    return "write the template with the instructions the x86-64 asm! encoder knows (mov, add, sub, and, or, xor, cmp, test, imul, lea, inc, dec, neg, not, shl, shr, sar, push, pop, jmp/call reg, the fences, pause, nop, cpuid, rdtsc, ...), or move the code into a C function called through extern \"C\"";
+}
+
+/// FC105: "" or why an in()/out() operand of an asm! site in a process
+/// names no 64-bit general register (a clobber names what it likes).
+fn peir_asm_reg_error(inputs: &Vec<StringValueId>, outputs: &Vec<StringValueId>) -> str {
+    var i: i64 = 0;
+    while i < inputs.len() {
+        if inputs.get(i).id >= 0 && pe_asm_reg64(inputs.get(i).name) < 0 {
+            return "in(\"" + inputs.get(i).name + "\") is not a 64-bit register";
+        }
+        i = i + 1;
+    }
+    var o: i64 = 0;
+    while o < outputs.len() {
+        if pe_asm_reg64(outputs.get(o).name) < 0 {
+            return "out(\"" + outputs.get(o).name + "\") is not a 64-bit register";
+        }
+        o = o + 1;
+    }
+    return "";
 }
 
 /// LG13: asm! in a process. The function keeps every value in its slot and
@@ -9044,6 +9322,14 @@ fn peir_fc_cacheable(func: &IrFunction) -> bool {
             Inst::DynCall(_, _, _, _, _) => {
                 return false;
             }
+            // FC66: its persist words are .rdata offsets the cache's
+            // references do not name
+            Inst::PersistLoad(_, _, _) => {
+                return false;
+            }
+            Inst::PersistSave(_, _) => {
+                return false;
+            }
             _ => {
             }
         }
@@ -9657,6 +9943,7 @@ pub fn pe_ir_generate_flat(module: IrModule, panic_handler: str) -> ResultBytes 
     g_pe_bare_panic_handler = panic_handler;
     g_pe_asm_errors = Vec::new();
     g_pe_ct_errors = Vec::new();
+    g_pe_label_errors = Vec::new();
     var gen: PeirGen = PeirGen_new();
     gen.bare_mode = true;
     // A bootable image is loaded at g_pe_bare_boot_load (release G1)
@@ -9674,6 +9961,9 @@ pub fn pe_ir_generate_flat(module: IrModule, panic_handler: str) -> ResultBytes 
     }
     if g_pe_asm_errors.len() > 0 {
         return ResultBytes::Err(g_pe_asm_errors);
+    }
+    if g_pe_label_errors.len() > 0 {
+        return ResultBytes::Err(g_pe_label_errors);
     }
     if g_pe_ct_errors.len() > 0 {
         return ResultBytes::Err(peir_ct_report(g_pe_ct_errors, "bare-metal build"));
@@ -9836,8 +10126,18 @@ pub fn pe_ir_generate_pe(module: IrModule) -> ResultBytes {
         return ResultBytes::Err(c_vec1("PE backend: the program has no `main` function"));
     }
     g_pe_ct_errors = Vec::new();
+    // FC105: asm! sites with an unknown instruction or register
+    g_pe_asm_errors = Vec::new();
+    g_pe_label_errors = Vec::new();
     var gen: PeirGen = PeirGen_new();
     var bytes: Vec = PeirGen_generate(&mut gen, &module);
+    if g_pe_asm_errors.len() > 0 {
+        return ResultBytes::Err(g_pe_asm_errors);
+    }
+    // FC94: a jump or call to a label no code was placed at
+    if g_pe_label_errors.len() > 0 {
+        return ResultBytes::Err(g_pe_label_errors);
+    }
     if g_pe_ct_errors.len() > 0 {
         return ResultBytes::Err(peir_ct_report(g_pe_ct_errors, "PE backend"));
     }

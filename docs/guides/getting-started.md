@@ -4,7 +4,7 @@ This guide takes you from zero to a running program in five minutes.
 
 ## Install
 
-Download the installer for your platform from [fides-lang.org](https://fides-lang.org)
+Download the installer for your platform from [fid-lang.org](https://fid-lang.org/docs/install)
 or build from source:
 
 ```

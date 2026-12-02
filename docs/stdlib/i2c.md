@@ -4,28 +4,28 @@
 
 ## Contents
 
-- [I2C_RETRIES:](#I2C_RETRIES:) (const)
-- [I2C_TIMEOUT:](#I2C_TIMEOUT:) (const)
-- [I2C_SLAVE:](#I2C_SLAVE:) (const)
-- [I2C_TENBIT:](#I2C_TENBIT:) (const)
-- [I2C_FUNCS:](#I2C_FUNCS:) (const)
-- [I2C_SLAVE_FORCE:](#I2C_SLAVE_FORCE:) (const)
-- [I2C_RDWR:](#I2C_RDWR:) (const)
-- [I2C_PEC:](#I2C_PEC:) (const)
-- [I2C_SMBUS:](#I2C_SMBUS:) (const)
-- [I2C_RDWR_MAX_MSGS:](#I2C_RDWR_MAX_MSGS:) (const)
-- [I2C_M_RD:](#I2C_M_RD:) (const)
-- [I2C_M_TEN:](#I2C_M_TEN:) (const)
-- [I2C_M_DMA_SAFE:](#I2C_M_DMA_SAFE:) (const)
-- [I2C_M_RECV_LEN:](#I2C_M_RECV_LEN:) (const)
-- [I2C_M_NO_RD_ACK:](#I2C_M_NO_RD_ACK:) (const)
-- [I2C_M_IGNORE_NAK:](#I2C_M_IGNORE_NAK:) (const)
-- [I2C_M_REV_DIR_ADDR:](#I2C_M_REV_DIR_ADDR:) (const)
-- [I2C_M_NOSTART:](#I2C_M_NOSTART:) (const)
-- [I2C_M_STOP:](#I2C_M_STOP:) (const)
-- [I2C_O_RDWR:](#I2C_O_RDWR:) (const)
-- [I2C_BUS_FAKE:](#I2C_BUS_FAKE:) (const)
-- [I2C_BUS_FN:](#I2C_BUS_FN:) (const)
+- [I2C_RETRIES](#I2C_RETRIES) (const)
+- [I2C_TIMEOUT](#I2C_TIMEOUT) (const)
+- [I2C_SLAVE](#I2C_SLAVE) (const)
+- [I2C_TENBIT](#I2C_TENBIT) (const)
+- [I2C_FUNCS](#I2C_FUNCS) (const)
+- [I2C_SLAVE_FORCE](#I2C_SLAVE_FORCE) (const)
+- [I2C_RDWR](#I2C_RDWR) (const)
+- [I2C_PEC](#I2C_PEC) (const)
+- [I2C_SMBUS](#I2C_SMBUS) (const)
+- [I2C_RDWR_MAX_MSGS](#I2C_RDWR_MAX_MSGS) (const)
+- [I2C_M_RD](#I2C_M_RD) (const)
+- [I2C_M_TEN](#I2C_M_TEN) (const)
+- [I2C_M_DMA_SAFE](#I2C_M_DMA_SAFE) (const)
+- [I2C_M_RECV_LEN](#I2C_M_RECV_LEN) (const)
+- [I2C_M_NO_RD_ACK](#I2C_M_NO_RD_ACK) (const)
+- [I2C_M_IGNORE_NAK](#I2C_M_IGNORE_NAK) (const)
+- [I2C_M_REV_DIR_ADDR](#I2C_M_REV_DIR_ADDR) (const)
+- [I2C_M_NOSTART](#I2C_M_NOSTART) (const)
+- [I2C_M_STOP](#I2C_M_STOP) (const)
+- [I2C_O_RDWR](#I2C_O_RDWR) (const)
+- [I2C_BUS_FAKE](#I2C_BUS_FAKE) (const)
+- [I2C_BUS_FN](#I2C_BUS_FN) (const)
 - [I2cMsg](#I2cMsg) (struct)
 - [i2c_msg_write](#i2c_msg_write) (function)
 - [i2c_msg_read](#i2c_msg_read) (function)
@@ -75,7 +75,7 @@
 - [i2c_linux_open](#i2c_linux_open) (function)
 - [i2c_linux_close](#i2c_linux_close) (function)
 
-## I2C_RETRIES:
+## I2C_RETRIES
 
 ```fides
 pub const I2C_RETRIES: i64 = 0x0701;
@@ -85,7 +85,7 @@ pub const I2C_RETRIES: i64 = 0x0701;
 
 ---
 
-## I2C_TIMEOUT:
+## I2C_TIMEOUT
 
 ```fides
 pub const I2C_TIMEOUT: i64 = 0x0702;
@@ -95,7 +95,7 @@ pub const I2C_TIMEOUT: i64 = 0x0702;
 
 ---
 
-## I2C_SLAVE:
+## I2C_SLAVE
 
 ```fides
 pub const I2C_SLAVE: i64 = 0x0703;
@@ -105,7 +105,7 @@ pub const I2C_SLAVE: i64 = 0x0703;
 
 ---
 
-## I2C_TENBIT:
+## I2C_TENBIT
 
 ```fides
 pub const I2C_TENBIT: i64 = 0x0704;
@@ -115,7 +115,7 @@ pub const I2C_TENBIT: i64 = 0x0704;
 
 ---
 
-## I2C_FUNCS:
+## I2C_FUNCS
 
 ```fides
 pub const I2C_FUNCS: i64 = 0x0705;
@@ -125,7 +125,7 @@ pub const I2C_FUNCS: i64 = 0x0705;
 
 ---
 
-## I2C_SLAVE_FORCE:
+## I2C_SLAVE_FORCE
 
 ```fides
 pub const I2C_SLAVE_FORCE: i64 = 0x0706;
@@ -135,7 +135,7 @@ pub const I2C_SLAVE_FORCE: i64 = 0x0706;
 
 ---
 
-## I2C_RDWR:
+## I2C_RDWR
 
 ```fides
 pub const I2C_RDWR: i64 = 0x0707;
@@ -145,7 +145,7 @@ pub const I2C_RDWR: i64 = 0x0707;
 
 ---
 
-## I2C_PEC:
+## I2C_PEC
 
 ```fides
 pub const I2C_PEC: i64 = 0x0708;
@@ -155,7 +155,7 @@ pub const I2C_PEC: i64 = 0x0708;
 
 ---
 
-## I2C_SMBUS:
+## I2C_SMBUS
 
 ```fides
 pub const I2C_SMBUS: i64 = 0x0720;
@@ -165,7 +165,7 @@ pub const I2C_SMBUS: i64 = 0x0720;
 
 ---
 
-## I2C_RDWR_MAX_MSGS:
+## I2C_RDWR_MAX_MSGS
 
 ```fides
 pub const I2C_RDWR_MAX_MSGS: i64 = 42;
@@ -175,7 +175,7 @@ pub const I2C_RDWR_MAX_MSGS: i64 = 42;
 
 ---
 
-## I2C_M_RD:
+## I2C_M_RD
 
 ```fides
 pub const I2C_M_RD: i64 = 0x0001;
@@ -185,7 +185,7 @@ pub const I2C_M_RD: i64 = 0x0001;
 
 ---
 
-## I2C_M_TEN:
+## I2C_M_TEN
 
 ```fides
 pub const I2C_M_TEN: i64 = 0x0010;
@@ -195,7 +195,7 @@ pub const I2C_M_TEN: i64 = 0x0010;
 
 ---
 
-## I2C_M_DMA_SAFE:
+## I2C_M_DMA_SAFE
 
 ```fides
 pub const I2C_M_DMA_SAFE: i64 = 0x0200;
@@ -205,7 +205,7 @@ pub const I2C_M_DMA_SAFE: i64 = 0x0200;
 
 ---
 
-## I2C_M_RECV_LEN:
+## I2C_M_RECV_LEN
 
 ```fides
 pub const I2C_M_RECV_LEN: i64 = 0x0400;
@@ -215,7 +215,7 @@ pub const I2C_M_RECV_LEN: i64 = 0x0400;
 
 ---
 
-## I2C_M_NO_RD_ACK:
+## I2C_M_NO_RD_ACK
 
 ```fides
 pub const I2C_M_NO_RD_ACK: i64 = 0x0800;
@@ -225,7 +225,7 @@ pub const I2C_M_NO_RD_ACK: i64 = 0x0800;
 
 ---
 
-## I2C_M_IGNORE_NAK:
+## I2C_M_IGNORE_NAK
 
 ```fides
 pub const I2C_M_IGNORE_NAK: i64 = 0x1000;
@@ -235,7 +235,7 @@ pub const I2C_M_IGNORE_NAK: i64 = 0x1000;
 
 ---
 
-## I2C_M_REV_DIR_ADDR:
+## I2C_M_REV_DIR_ADDR
 
 ```fides
 pub const I2C_M_REV_DIR_ADDR: i64 = 0x2000;
@@ -245,7 +245,7 @@ pub const I2C_M_REV_DIR_ADDR: i64 = 0x2000;
 
 ---
 
-## I2C_M_NOSTART:
+## I2C_M_NOSTART
 
 ```fides
 pub const I2C_M_NOSTART: i64 = 0x4000;
@@ -255,7 +255,7 @@ pub const I2C_M_NOSTART: i64 = 0x4000;
 
 ---
 
-## I2C_M_STOP:
+## I2C_M_STOP
 
 ```fides
 pub const I2C_M_STOP: i64 = 0x8000;
@@ -265,7 +265,7 @@ pub const I2C_M_STOP: i64 = 0x8000;
 
 ---
 
-## I2C_O_RDWR:
+## I2C_O_RDWR
 
 ```fides
 pub const I2C_O_RDWR: i64 = 2;
@@ -275,7 +275,7 @@ pub const I2C_O_RDWR: i64 = 2;
 
 ---
 
-## I2C_BUS_FAKE:
+## I2C_BUS_FAKE
 
 ```fides
 pub const I2C_BUS_FAKE: i64 = 0;
@@ -285,7 +285,7 @@ pub const I2C_BUS_FAKE: i64 = 0;
 
 ---
 
-## I2C_BUS_FN:
+## I2C_BUS_FN
 
 ```fides
 pub const I2C_BUS_FN: i64 = 1;
@@ -1199,4 +1199,4 @@ pub fn i2c_linux_close(bus: &mut I2cBus) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

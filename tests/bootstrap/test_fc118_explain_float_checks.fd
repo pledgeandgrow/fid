@@ -1,0 +1,48 @@
+// FC118: `fid explain` (compiler/checks.fd explain_check_kind) listed
+// every Add/Sub/Mul/Div/Mod as a runtime check, whatever its type: f64
+// and f32 arithmetic (which never checks) and the add/sub/mul of a
+// @wrapping function (which wrap) were counted as kept overflow checks
+// (nbody's "99 kept" was mostly f64 arithmetic). Now only integer
+// operations count; in a @wrapping function only Div/Mod (they still
+// check for 0); and a Div/Mod by a constant other than 0 and -1 not at
+// all (the native backends divide by it without a check).
+//
+// Tooling check:
+//   fid explain tests/bootstrap/test_fc118_explain_float_checks.fd fx_
+// Expected (main's call sites give the parameters ranges, so the integer
+// add/mul are proved):
+//   fn fx_wrap: 0 check(s) removed, 1 kept
+//       kept div check (...)
+//   fn fx_int: 2 check(s) removed, 0 kept
+//       removed add overflow check (..., range analysis)
+//       removed mul overflow check (..., range analysis)
+// and no line for fx_float. Before: "fn fx_float: 0 check(s) removed, 4
+// kept" (add, mul, div, sub of f64), fx_wrap with a removed add and mul,
+// and fx_int with a kept div check on its constant divisor 4.
+//
+// As a program it prints the same on every backend.
+//
+// Expected output:
+// 8.5
+// 3
+// 4
+
+fn fx_float(a: f64, b: f64) -> f64 {
+    return (a + b) * 2.0 - a / b;
+}
+
+@wrapping
+fn fx_wrap(a: i64, b: i64) -> i64 {
+    return (a + b) * 3 / b;
+}
+
+fn fx_int(a: i64, b: i64) -> i64 {
+    return (a + b) * 2 / 4;
+}
+
+fn main() -> i64 {
+    println(fx_float(2.0, 4.0) - 3.0);
+    println(fx_wrap(1, 2) - 1);
+    println(fx_int(3, 5));
+    return 0;
+}

@@ -8344,7 +8344,7 @@ Fides's effect system is the foundation — effect handlers can replace async/aw
 - [-] **Not built:** This is new
 
 ##### L10D — Playground
-- [x] Web-based Fides IDE (run in browser) — fides-lang.org/playground, a WASI build of the compiler in a worker (competitive TL8).
+- [x] Web-based Fides IDE (run in browser) — fid-lang.org/playground, a WASI build of the compiler in a worker (competitive TL8).
 - [x] Edit, compile (to WASM), run, share — TL8 (run, tokens, AST, IR, effects). Sharing links: not checked here.
 - [~] Embeddable (like Rust Playground)
   Nov 22: the local implementation passes `node
@@ -9216,7 +9216,7 @@ escapes verified. Random seed time verified.
   files, PATH works, file association works, uninstall works.
 - GitHub Actions workflow at `.github/workflows/build-installer.yml`
   builds the installer on tagged releases and manual dispatch.
-- Release published at https://github.com/pledgeandgrow/fid/releases/tag/v1.0.0
+- Release published at https://github.com/pledgeandgrow/fid/releases/tag/v0.7
 - 38/38 self-host tests pass on all 3 backends. No regressions.
 
 ---

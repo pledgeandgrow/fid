@@ -1,0 +1,74 @@
+// CN29: StringBuilder.append_int and append_char write their bytes straight
+// into the builder's buffer (stdlib/core.fd sb_room, sb_put_int,
+// sb_put_byte) on the compiled backends; `fid run` keeps the old path. The
+// edge cases: zero, negatives, the largest and smallest i64 (i64::MIN goes
+// the old way), a byte 0 and bytes above 127, a character above 255 (UTF-8,
+// the old way), and a builder grown many times past its first buffer.
+//
+// Expected output:
+// 0|-1|7|-42|1234567890|9223372036854775807|-9223372036854775808|-9223372036854775807
+// 3 1 65 128 255 3
+// 226 130 172
+// 120 10 180000 325676
+// 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,
+fn main() -> i64 {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_int(0);
+    sb.append_char(124);
+    sb.append_int(-1);
+    sb.append_char(124);
+    sb.append_int(7);
+    sb.append_char(124);
+    sb.append_int(-42);
+    sb.append_char(124);
+    sb.append_int(1234567890);
+    sb.append_char(124);
+    sb.append_int(9223372036854775807);
+    sb.append_char(124);
+    sb.append_int(-9223372036854775807 - 1);
+    sb.append_char(124);
+    sb.append_int(-9223372036854775807);
+    println(sb.to_str());
+
+    // bytes: 0, 65, 128, 255 (one byte each)
+    var b: StringBuilder = StringBuilder::new();
+    b.append_char(0);
+    b.append_char(65);
+    b.append_char(128);
+    b.append_char(255);
+    val bs: str = b.to_str();
+    println(int_to_str(str_len(bs) - 1) + " " + int_to_str(b.len() - 3) + " " + int_to_str(str_byte_at(bs, 1)) + " " + int_to_str(str_byte_at(bs, 2)) + " " + int_to_str(str_byte_at(bs, 3)) + " " + int_to_str(str_byte_at(bs, 3) - 252));
+
+    // a character above 255: its UTF-8 bytes
+    var e: StringBuilder = StringBuilder::new();
+    e.append_char(8364);
+    val es: str = e.to_str();
+    println(int_to_str(str_byte_at(es, 0)) + " " + int_to_str(str_byte_at(es, 1)) + " " + int_to_str(str_byte_at(es, 2)));
+
+    // grown many times: 20,000 numbers, then the length, a checksum
+    var g: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < 20000 {
+        g.append_int(i * 17 - 3000000);
+        g.append_char(10);
+        i = i + 1;
+    }
+    val gs: str = g.to_str();
+    var h: i64 = 0;
+    var j: i64 = 0;
+    while j < str_len(gs) {
+        h = (h * 31 + str_byte_at(gs, j)) % 1999993;
+        j = j + 1;
+    }
+    println(int_to_str(str_byte_at(gs, 0) + 75) + " " + int_to_str(str_byte_at(gs, str_len(gs) - 1)) + " " + int_to_str(str_len(gs)) + " " + int_to_str(h));
+
+    var s: StringBuilder = StringBuilder::new();
+    i = 0;
+    while i <= 20 {
+        s.append_int(i);
+        s.append_char(44);
+        i = i + 1;
+    }
+    println(s.to_str());
+    return 0;
+}

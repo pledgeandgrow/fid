@@ -57,7 +57,9 @@ missing toolchain shows as `-`; a run over `LIMIT` seconds (default 120) as
 Zig and the C++ fallback), and `rustc`, `clang++`, `g++` and `go` for those
 columns. `bench/versions.txt` pins the versions.
 
-`./bench/check.sh` measures the Fides programs only and fails when one is more
+`./bench/check.sh` measures the Fides programs only (`bench/fides/*.fd` and,
+since Dec 2, the rows `ROWS` names: by default `game/fides/pidigits.fd`, the
+big-integer row of CN26) and fails when one is more
 than `LIMIT_PCT` (default 10) percent slower than `bench/baseline.txt`
 (`--save` records it; the file is not in the repository: a baseline is only
 meaningful on the machine that recorded it). `bench/compile-check.sh` and
@@ -68,7 +70,150 @@ its results are not kept in the repository.
 
 ## Results
 
-### Nov 30, 2026 — default, Benchmarks Game and real work sets (busy Windows machine)
+### Dec 2, 2026 — native code generation: CN22, CN23, CN24 (busy Windows machine)
+
+Two compilers, each program built by both from the same source with the
+standard library of HEAD (53c6e0cf), run in turn (A, B, A, B, ...),
+best of 5, ± the spread. **A**: release/fid.exe (v0.8.8-unstable,
+187310fe+changes). **B**: build/perf-cg/fid-cg1.exe, HEAD plus this day's
+native-code changes only (one stage from A, `scripts/build-selfhost.sh`,
+16 units at -O1 and -O0): accumulating tail calls become loops (CN22,
+iropt.fd `iro_tailcalls`), `math_sqrt` is `sqrtsd` on pe_ir (CN23,
+`peir_is_c_sqrt`), the `spec` pass no longer clones Vec_get / Vec_set /
+Vec_len / Vec_push, which the backends expand at the call site by name
+(CN24, `iro_spec_backend_inline`: `v.get(0)` had become a whole call to
+`Vec_get_sc2_0`), and pe_ir gives an `Alloca` nothing reads no address
+(`deadalloca`). build/perf-cg/fid-cg2.exe, the same plus the fix of a
+wrong loop the first version made of `return f(n - 1) + n` (a parameter
+read on the add), emits fib, fannkuch and nbody byte for byte as B did.
+Other compiler builds ran on the machine the whole time:
+spreads up to ±120%, so only differences well past them count. pidigits
+is left out (bench/game/fides/pidigits.fd now calls bigint functions
+HEAD's library does not have). Every program printed the same with A and
+B.
+
+| Program | pe_ir A | pe_ir B | B/A | `--nat` A | `--nat` B | B/A |
+|---|---|---|---|---|---|---|
+| fib | 0.607 ±34% | 0.297 ±77% | **0.49** | 0.564 ±22% | 0.319 ±34% | **0.56** |
+| regex | 2.602 ±13% | 1.482 ±23% | **0.57** | 2.055 ±5% | 1.468 ±18% | **0.71** |
+| compiler | 0.394 ±69% | 0.324 ±84% | 0.82 | 0.442 ±40% | 0.302 ±64% | **0.68** |
+| fannkuch | 5.653 ±6% | 4.557 ±5% | **0.81** | 4.402 ±6% | 4.310 ±5% | 0.98 |
+| nbody | 1.439 ±23% | 1.258 ±31% | 0.87 | 1.084 ±23% | 1.107 ±16% | 1.02 |
+| json | 1.233 ±19% | 1.096 ±7% | 0.89 | 1.001 ±25% | 0.914 ±21% | 0.91 |
+| sieve | 0.160 ±121% | 0.156 ±118% | 0.97 | 0.840 ±21% | 0.151 ±113% | 0.18 |
+| binarytrees | 0.634 | 0.643 | 1.01 | 0.848 | 0.868 | 1.02 |
+| fasta | 0.357 | 0.360 | 1.01 | 0.468 | 0.466 | 1.00 |
+| fileread | 1.717 | 1.754 | 1.02 | 1.241 | 1.218 | 0.98 |
+| hash | 0.407 | 0.401 | 0.99 | 0.446 | 0.451 | 1.01 |
+| hashmap | 1.622 | 1.574 | 0.97 | 1.366 | 1.425 | 1.04 |
+| knucleotide | 4.572 | 4.806 | 1.05 | 2.981 | 2.781 | 0.93 |
+| loop | 1.567 | 1.556 | 0.99 | 4.067 | 4.074 | 1.00 |
+| mandelbrot | 0.957 | 0.951 | 0.99 | 1.706 | 1.708 | 1.00 |
+| regexredux | 1.206 | 1.189 | 0.99 | 1.033 | 1.086 | 1.05 |
+| revcomp | 0.435 | 0.435 | 1.00 | 0.551 | 0.561 | 1.02 |
+| sort | 3.178 | 3.064 | 0.96 | 3.782 | 4.045 | 1.07 |
+| spectral | 0.231 | 0.232 | 1.00 | 0.680 | 0.676 | 0.99 |
+| strings | 0.372 | 0.384 | 1.03 | 0.374 | 0.375 | 1.00 |
+
+(The `--nat` sieve row is the same cause: A's `--nat` build had cloned
+`is.set(m, 0)` of the inner loop into `Vec_set_sc3_0`, a whole call per
+element; B's has no clone. A's pe_ir build had none, so its row does not
+move.)
+
+Against Rust (rustc 1.97.0 -C opt-level=3) and through C (`fid ccompile`,
+zig cc), with B, interleaved best of 7 (Rust) and 5 (C), same session:
+
+| Program | Rust | B pe_ir | ratio | B `--nat` | ratio | CN goal |
+|---|---|---|---|---|---|---|
+| fib | 0.183 ±93% | 0.268 ±5% | 1.47 | 0.315 ±5% | 1.67 | CN22: 1.25 |
+| loop | 1.423 ±7% | 1.419 ±5% | 1.00 | 3.461 ±15% | 2.32 | CN24: 1.5 |
+| sieve | 0.061 (±1328%) | 0.145 ±16% | 2.4 | 0.132 ±17% | 2.1 | CN24: 1.5 |
+| fannkuch | 1.905 ±9% | 4.211 ±14% | 2.21 | 4.232 ±48% | 2.23 | CN24: 1.5 |
+| nbody | 0.164 ±25% | 1.171 ±2% | 7.15 | 1.090 ±2% | 6.28 | CN23: 1.5 |
+| spectral | 0.165 ±30% | 0.225 ±6% | 1.36 | 0.674 ±2% | 3.90 | CN23: 1.5 |
+
+| Work program | through C | A pe_ir | A/C | B pe_ir | B/C |
+|---|---|---|---|---|---|
+| compiler | 0.201 | 0.383 | 1.91 | 0.326 | 1.62 |
+| fileread | 0.370 | 1.623 | 4.39 | 1.608 | 4.24 |
+| hash | 0.251 | 0.395 | 1.57 | 0.389 | 1.55 |
+| json | 0.703 | 1.180 | 1.68 | 0.997 | 1.49 |
+| regex | 0.837 | 2.484 | 2.97 | 1.372 | 1.68 |
+| sort | 1.224 | 2.642 | 2.16 | 2.577 | 2.18 |
+| strings | 0.197 | 0.379 | 1.92 | 0.372 | 1.91 |
+
+What it says: fib natively is twice as fast (the recursion `fib(n - 1) +
+fib(n - 2)` keeps one call and loops for the other, as LLVM does for Rust;
+here only because every added value is provably >= 0, so a checked add
+overflows in the new order exactly when it did in the old), but still
+1.47x Rust on pe_ir: the rest is the frame (rbp, two callee-saved
+registers saved and restored around each call, 0xc0 bytes of frame).
+regex, json, compiler and fannkuch lose the `Vec_get_sc2_0` calls. nbody
+gets sqrtsd but stays 6-7x Rust: every `v.get(i)` / `v.set(i, x)` of its
+seven `Vec<f64>`s keeps its header checks and its values in memory, where
+Rust keeps five bodies in registers. Reproduce: build both sets with
+`fid emit` / `fid emit --nat` and time them in turn (the scripts used are
+plain loops over bench/*/fides/*.fd).
+
+### Dec 2, 2026 — big integers, k-nucleotide, sort, file reading, string building (CN25–CN29, busy Windows machine)
+
+Five programs before and after the day's standard-library changes, built
+by the same compilers: through C and `emit` (pe_ir) by `release/fid.exe`
+(the v0.8.8-unstable build of Nov 30, `187310fe+changes`), `--nat` by a fid
+built from the Dec 2 tree (`build/noleak/fid.exe`, `53c6e0cf+changes`;
+`release/fid.exe`'s `--nat` cannot link the tree's Linux runtime, which
+calls `nat_panic_hook`). "Before" is the stdlib of the morning (the
+binaries built at 10:00), "after" the stdlib at 11:15; `zig cc` at -O2.
+The rivals are the Nov 30 binaries in `bench/out/`. Best of 5, the
+programs of a row run in turn, wall clock in seconds; Windows 11, load
+74–91% (other sessions' compiler builds) all the while: the rows compare
+with each other, not with the quiet-machine tables CN21 asks for. Every
+program printed the same number as the rivals.
+
+| Program | Before C / pe_ir / --nat | After C / pe_ir / --nat | Rust | Zig | C++ (Clang) | Go |
+|---|---|---|---|---|---|---|
+| pidigits | 16.06 / 32.61 / 50.62 | 1.17 / 1.82 / 1.15 | 2.45 | 2.37 | 9.59 | 1.50 |
+| knucleotide | 1.92 / 5.64 / 4.08 | 1.18 / 2.79 / 2.78 | 0.79 | 0.45 | 1.03 | 0.63 |
+| sort | 1.83 / 4.20 / 5.09 | 0.21 / 0.23 / 0.24 | 0.21 | 0.62 | 0.49 | 0.49 |
+| fileread | 0.49 / 1.79 / 1.37 | 0.54 / 1.59 / 1.30 | 0.24 | 0.23 | 0.25 | 0.24 |
+| strings | 0.30 / 0.52 / 0.50 | 0.19 / 0.26 / 0.27 | 0.19 | - | 0.17 | 0.20 |
+
+What changed:
+
+- **pidigits** (`stdlib/bigint.fd`): limbs are base 2^30 (were 10^9): a
+  limb product splits with a shift and a mask instead of a division by
+  10^9; the limb loops read and write the buffer through its address
+  (`Vec_elem_addr`, copy-on-write kept) and are `@wrapping` (every value is
+  bounded by the representation); a quotient that the top three limbs fix
+  (a digit, here) costs O(1) in `bigint_div`/`bigint_divmod`
+  (`bi_quot_top`); and in-place functions (`bigint_mul_i64_in`,
+  `bigint_add_mul_i64_in`, `bigint_copy_in`, `bigint_add_in`,
+  `bigint_sub_in`) update a number in its own limbs. The benchmark now uses
+  them, as the Rust, C++ and Zig versions update theirs in place and Go's
+  `math/big` does with receivers; the algorithm and its order of operations
+  are unchanged. The functional API alone (the old benchmark program) went from
+  20 to 13 s through C with the first changes (base 10^9 still, unchecked
+  limb loops and the O(1) quotient).
+- **knucleotide** (`stdlib/core.fd`): `HashMap_insert_i`, `get_or_i` and
+  `contains_i` of a map with integer keys and word values probe it in one
+  function (`hm_int_fast_find`, `hm_int_fast_put`) instead of through
+  `HashMap_insert`/`hm_put`/`hm_hash`/`hm_ctrl_find` and their checks of
+  what kind of map it is; the probe, the hash (`hm_int_hash`) and the
+  control bytes are the same. Two lookups per k-mer remain (the program
+  writes `m.insert(key, m.get_or(key, 0) + 1)`; Rust uses `entry`).
+- **sort** (`stdlib/core.fd` `vec_raw_sort`): from 512 elements a radix sort,
+  8 bits a pass over only the bytes in which the words differ (4 passes for
+  numbers below 2^31), through a buffer of n words; heapsort below that.
+- **strings** (`stdlib/core.fd` `StringBuilder`): `append_int` and
+  `append_char` write their bytes straight into the builder's buffer
+  (`sb_room`, `sb_put_int`, `sb_put_byte`) instead of making a string per
+  call; `fid run` keeps the old path.
+- **fileread**: `String_byte_at` checks a headered string in one short body
+  (the old one called `p_str_hdr_len` per byte); through C the per-byte call
+  stays (zig cc does not inline it while it keeps its overflow checks), and
+  the native backends call it for every byte (iropt inlines only one-block
+  callees). The read itself is 0.2 s of the 0.5 s through C.
+
 
 All three sets in one night, with a fid built natively from the Nov 29
 tree (`fid emit compiler/main.fd`, the compiler of v0.8.8-unstable less
@@ -404,6 +549,26 @@ languages (the functions are `w0, w1, ...` since).
 | 100000 (100062 lines) | clean | 70.44 | 327.10 | 223.90 | 14.54 | 3.43 | 11.43 | 9.85 |
 | 100000 (100062 lines) | change | - | 319.31 | 251.78 | 8.92 | 3.50 | 11.60 | 9.60 |
 | 1000000 (1000662 lines), Nov 17 | clean | 3421.86 | over 20000 (stopped) | not run | 184.52 | 81.87 | 101.69 | 107.52 |
+
+Dec 2 (cons-roadmap CN35), `FID=build/lang-b/fid-dev.exe SIZES="hello 10000
+100000" bash bench/compile-speed.sh`: `fid` is the main session's
+one-stage development build of the Dec 2 working tree (not the -O2 release
+build), on the same busy machine (load average 7.8 before, 12.6 after);
+rustc 1.97, zig 0.16.0, Go 1.27.3; every executable prints the same.
+
+| Program | Build | fid check | Fides native | Fides via C | Rust | Go | Zig | C++ (Clang) | C++ (GCC) |
+|---|---|---|---|---|---|---|---|---|---|
+| hello (5 lines) | clean | 0.24 | 1.14 | 6.42 | 1.49 | 6.45 | 4.30 | 7.57 | 0.93 |
+| 10000 (10002 lines) | clean | 0.95 | 5.35 | 18.51 | 1.56 | 1.11 | 3.22 | 1.01 | 1.34 |
+| 10000 (10002 lines) | change | - | 4.88 | 16.58 | 0.89 | 1.22 | 3.02 | 0.90 | 1.12 |
+| 100000 (100062 lines) | clean | 6.86 | 46.05 | 39.28 | 12.03 | 2.71 | 9.72 | 6.72 | 12.57 |
+| 100000 (100062 lines) | change | - | 48.16 | 40.18 | 7.18 | 2.56 | 10.84 | 8.61 | 13.06 |
+| 1000000 (1000662 lines), Dec 2, release/fid.exe | clean | 37.62 (FID_LOCKCHECK=off: the same work as the Dec 2 compiler's check) | not run (about 14 GB of memory) | not run | | | | | |
+
+At 100k lines `fid check` is within 3x of Rust and Zig and within 10x of
+Go (6.9 s; 3.2 s with release/fid.exe, 2.0 s of it without the lock-check
+lowering CN34 removed); the native build is not (46 s against 29 s, 3x
+Zig, and 27 s, 10x Go): iropt is 80% of it (docs/perf/compile-speed-2026-12-02.md).
 
 What it says: at 100k lines Fides takes 15–95x the rivals' debug builds, and
 a one-line change costs as much as a clean build (the build cache keys the

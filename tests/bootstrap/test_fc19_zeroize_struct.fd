@@ -1,0 +1,67 @@
+// FC19: `@zeroize` on a struct or fixed-array local was skipped, silently:
+// lowering registered the local only when ir_type_size of its slot was
+// above 0, and ir_type_size gives a struct 0 (an array variable's slot is
+// the 8-byte address of its elements, so only that address was wiped).
+// Now the size comes from the module's layout (IrModule_type_size, which
+// also learned Array), an array variable's elements are wiped through
+// its address, and a @zeroize local whose size is not known is an error.
+//
+// The wipe runs at the function's exit, after the returned value is
+// made: every result below must still be right (a struct returned by
+// value, an array returned through its result block, values read just
+// before the return). Expected the same on run, ccompile, emit and --nat.
+//
+// Tooling check: `fid dump-c tests/bootstrap/test_fc19_zeroize_struct.fd`
+// shows, in `key_sum`, a `p_memset(..., 0, 24)` of the Key slot (three
+// i64 fields), and in `arr_sum` a `p_memset(..., 0, 32)` of the
+// `[i64; 4]` elements beside the 8-byte wipe of the variable itself.
+// Before, only the 8-byte wipe of the array variable was there. (An array
+// of structs, `[Key; 2]`, is left out: the C generator does not size one
+// yet, see test_fc20_array_of_struct_result.fd.)
+//
+// Expected output:
+// 21
+// 10
+// 7 8 9
+// 5 6 7
+// done
+struct Key {
+    a: i64,
+    b: i64,
+    c: i64,
+}
+
+fn key_sum(x: i64) -> i64 {
+    @zeroize
+    var k: Key = Key { a: x, b: x * 2, c: x * 3 };
+    return k.a + k.b + k.c;
+}
+
+fn arr_sum() -> i64 {
+    @zeroize
+    var arr: [i64; 4] = [1, 2, 3, 4];
+    return arr[0] + arr[1] + arr[2] + arr[3];
+}
+
+fn make_key(x: i64) -> Key {
+    @zeroize
+    var k: Key = Key { a: x, b: x + 1, c: x + 2 };
+    return k;
+}
+
+fn make_arr(x: i64) -> [i64; 3] {
+    @zeroize
+    var arr: [i64; 3] = [x, x + 1, x + 2];
+    return arr;
+}
+
+fn main() -> i64 {
+    println(key_sum(3) + 3);
+    println(arr_sum());
+    val k: Key = make_key(7);
+    println(f"{k.a} {k.b} {k.c}");
+    val a: [i64; 3] = make_arr(5);
+    println(f"{a[0]} {a[1]} {a[2]}");
+    println("done");
+    return 0;
+}

@@ -1,0 +1,67 @@
+// FC112: iro_ipcp (compiler/iropt.fd) kept a constant argument as
+// `value + 2`, with 0 meaning "no call seen yet". A call passing -2 stored
+// 0, so the slot still read as unseen, and a later f(5) made 5 the
+// constant of every call: f(-2) then printed as f(5). The state (unseen,
+// constant, varies) is now kept apart from the value. `scale` is called
+// with -2 first and 5 after: the parameter varies and must stay one; `off`
+// gets -3 at every site (folding it is right); `wide` gets i64::MAX - 2 at
+// every site (the old encoding overflowed to i64::MIN there). The callees
+// loop, so the inliner leaves them as calls and ipcp sees the call sites.
+// ipcp is opt-in, so the file turns it on (expect.py reads the line
+// below): run it on emit and --nat with FID_IROPT_ON=ipcp; every backend
+// prints the same.
+//
+//@ env: FID_IROPT_ON=ipcp
+//
+// Expected output:
+// -6 15
+// -3 -6
+// 9223372036854775805
+
+fn scale(k: i64, n: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        s = s + k;
+        i = i + 1;
+    }
+    if s > 1000000 {
+        println("unreachable");
+    }
+    return s;
+}
+
+fn off(k: i64, n: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        s = s + k;
+        i = i + 1;
+    }
+    if s > 1000000 {
+        println("unreachable");
+    }
+    return s;
+}
+
+fn wide(k: i64, n: i64) -> i64 {
+    var s: i64 = k;
+    var i: i64 = 0;
+    while i < n {
+        s = s - 1;
+        i = i + 1;
+    }
+    if s < 0 {
+        println("unreachable");
+    }
+    return s + n;
+}
+
+fn main() -> i64 {
+    val a: i64 = scale(-2, 3);
+    val b: i64 = scale(5, 3);
+    println(f"{a} {b}");
+    println(f"{off(-3, 1)} {off(-3, 2)}");
+    println(wide(9223372036854775805, 4));
+    return 0;
+}

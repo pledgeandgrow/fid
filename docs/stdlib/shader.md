@@ -4,20 +4,20 @@
 
 ## Contents
 
-- [UNIFORM_FLOAT:](#UNIFORM_FLOAT:) (const)
-- [UNIFORM_INT:](#UNIFORM_INT:) (const)
-- [UNIFORM_VEC3:](#UNIFORM_VEC3:) (const)
-- [UNIFORM_VEC4:](#UNIFORM_VEC4:) (const)
-- [UNIFORM_MAT4:](#UNIFORM_MAT4:) (const)
-- [UNIFORM_TEXTURE:](#UNIFORM_TEXTURE:) (const)
+- [UNIFORM_FLOAT](#UNIFORM_FLOAT) (const)
+- [UNIFORM_INT](#UNIFORM_INT) (const)
+- [UNIFORM_VEC3](#UNIFORM_VEC3) (const)
+- [UNIFORM_VEC4](#UNIFORM_VEC4) (const)
+- [UNIFORM_MAT4](#UNIFORM_MAT4) (const)
+- [UNIFORM_TEXTURE](#UNIFORM_TEXTURE) (const)
 - [UniformValue](#UniformValue) (struct)
 - [Material](#Material) (struct)
-- [BLEND_OPAQUE:](#BLEND_OPAQUE:) (const)
-- [BLEND_ALPHA:](#BLEND_ALPHA:) (const)
-- [BLEND_ADDITIVE:](#BLEND_ADDITIVE:) (const)
-- [CULL_NONE:](#CULL_NONE:) (const)
-- [CULL_BACK:](#CULL_BACK:) (const)
-- [CULL_FRONT:](#CULL_FRONT:) (const)
+- [BLEND_OPAQUE](#BLEND_OPAQUE) (const)
+- [BLEND_ALPHA](#BLEND_ALPHA) (const)
+- [BLEND_ADDITIVE](#BLEND_ADDITIVE) (const)
+- [CULL_NONE](#CULL_NONE) (const)
+- [CULL_BACK](#CULL_BACK) (const)
+- [CULL_FRONT](#CULL_FRONT) (const)
 - [material_create](#material_create) (function)
 - [material_create_custom](#material_create_custom) (function)
 - [material_set_float](#material_set_float) (function)
@@ -34,14 +34,14 @@
 - [material_program](#material_program) (function)
 - [material_is_valid](#material_is_valid) (function)
 - [material_uniform_count](#material_uniform_count) (function)
-- [SHADER_UNLIT_VERT:](#SHADER_UNLIT_VERT:) (const)
-- [SHADER_UNLIT_FRAG:](#SHADER_UNLIT_FRAG:) (const)
-- [SHADER_DIFFUSE_VERT:](#SHADER_DIFFUSE_VERT:) (const)
-- [SHADER_DIFFUSE_FRAG:](#SHADER_DIFFUSE_FRAG:) (const)
-- [SHADER_TEXT_VERT:](#SHADER_TEXT_VERT:) (const)
-- [SHADER_TEXT_FRAG:](#SHADER_TEXT_FRAG:) (const)
-- [SHADER_POST_VERT:](#SHADER_POST_VERT:) (const)
-- [SHADER_POST_FRAG:](#SHADER_POST_FRAG:) (const)
+- [SHADER_UNLIT_VERT](#SHADER_UNLIT_VERT) (const)
+- [SHADER_UNLIT_FRAG](#SHADER_UNLIT_FRAG) (const)
+- [SHADER_DIFFUSE_VERT](#SHADER_DIFFUSE_VERT) (const)
+- [SHADER_DIFFUSE_FRAG](#SHADER_DIFFUSE_FRAG) (const)
+- [SHADER_TEXT_VERT](#SHADER_TEXT_VERT) (const)
+- [SHADER_TEXT_FRAG](#SHADER_TEXT_FRAG) (const)
+- [SHADER_POST_VERT](#SHADER_POST_VERT) (const)
+- [SHADER_POST_FRAG](#SHADER_POST_FRAG) (const)
 - [MaterialCache](#MaterialCache) (struct)
 - [material_cache_create](#material_cache_create) (function)
 - [material_cache_get](#material_cache_get) (function)
@@ -49,7 +49,7 @@
 - [material_cache_clear](#material_cache_clear) (function)
 - [material_cache_count](#material_cache_count) (function)
 
-## UNIFORM_FLOAT:
+## UNIFORM_FLOAT
 
 ```fides
 pub const UNIFORM_FLOAT: i64 = 0;
@@ -59,7 +59,7 @@ pub const UNIFORM_FLOAT: i64 = 0;
 
 ---
 
-## UNIFORM_INT:
+## UNIFORM_INT
 
 ```fides
 pub const UNIFORM_INT: i64 = 1;
@@ -69,7 +69,7 @@ pub const UNIFORM_INT: i64 = 1;
 
 ---
 
-## UNIFORM_VEC3:
+## UNIFORM_VEC3
 
 ```fides
 pub const UNIFORM_VEC3: i64 = 2;
@@ -79,7 +79,7 @@ pub const UNIFORM_VEC3: i64 = 2;
 
 ---
 
-## UNIFORM_VEC4:
+## UNIFORM_VEC4
 
 ```fides
 pub const UNIFORM_VEC4: i64 = 3;
@@ -89,7 +89,7 @@ pub const UNIFORM_VEC4: i64 = 3;
 
 ---
 
-## UNIFORM_MAT4:
+## UNIFORM_MAT4
 
 ```fides
 pub const UNIFORM_MAT4: i64 = 4;
@@ -99,7 +99,7 @@ pub const UNIFORM_MAT4: i64 = 4;
 
 ---
 
-## UNIFORM_TEXTURE:
+## UNIFORM_TEXTURE
 
 ```fides
 pub const UNIFORM_TEXTURE: i64 = 5;
@@ -155,7 +155,7 @@ pub struct Material {
 
 ---
 
-## BLEND_OPAQUE:
+## BLEND_OPAQUE
 
 ```fides
 pub const BLEND_OPAQUE: i64 = 0;
@@ -165,7 +165,7 @@ pub const BLEND_OPAQUE: i64 = 0;
 
 ---
 
-## BLEND_ALPHA:
+## BLEND_ALPHA
 
 ```fides
 pub const BLEND_ALPHA: i64 = 1;
@@ -175,7 +175,7 @@ pub const BLEND_ALPHA: i64 = 1;
 
 ---
 
-## BLEND_ADDITIVE:
+## BLEND_ADDITIVE
 
 ```fides
 pub const BLEND_ADDITIVE: i64 = 2;
@@ -185,7 +185,7 @@ pub const BLEND_ADDITIVE: i64 = 2;
 
 ---
 
-## CULL_NONE:
+## CULL_NONE
 
 ```fides
 pub const CULL_NONE: i64 = 0;
@@ -195,7 +195,7 @@ pub const CULL_NONE: i64 = 0;
 
 ---
 
-## CULL_BACK:
+## CULL_BACK
 
 ```fides
 pub const CULL_BACK: i64 = 1;
@@ -205,7 +205,7 @@ pub const CULL_BACK: i64 = 1;
 
 ---
 
-## CULL_FRONT:
+## CULL_FRONT
 
 ```fides
 pub const CULL_FRONT: i64 = 2;
@@ -532,7 +532,7 @@ pub fn material_uniform_count(mat: &Material) -> i64 {
 
 ---
 
-## SHADER_UNLIT_VERT:
+## SHADER_UNLIT_VERT
 
 ```fides
 pub const SHADER_UNLIT_VERT: str = "#version 330 core\nlayout(location = 0) in vec3 aPos;\nuniform mat4 model;\nuniform mat4 view;\nuniform mat4 projection;\nvoid main() {\n    gl_Position = projection * view * model * vec4(aPos, 1.0);\n}\n";
@@ -542,7 +542,7 @@ pub const SHADER_UNLIT_VERT: str = "#version 330 core\nlayout(location = 0) in v
 
 ---
 
-## SHADER_UNLIT_FRAG:
+## SHADER_UNLIT_FRAG
 
 ```fides
 pub const SHADER_UNLIT_FRAG: str = "#version 330 core\nuniform vec3 color;\nout vec4 FragColor;\nvoid main() {\n    FragColor = vec4(color, 1.0);\n}\n";
@@ -552,7 +552,7 @@ pub const SHADER_UNLIT_FRAG: str = "#version 330 core\nuniform vec3 color;\nout 
 
 ---
 
-## SHADER_DIFFUSE_VERT:
+## SHADER_DIFFUSE_VERT
 
 ```fides
 pub const SHADER_DIFFUSE_VERT: str = "#version 330 core\nlayout(location = 0) in vec3 aPos;\nlayout(location = 1) in vec3 aNormal;\nuniform mat4 model;\nuniform mat4 view;\nuniform mat4 projection;\nout vec3 Normal;\nout vec3 FragPos;\nvoid main() {\n    FragPos = vec3(model * vec4(aPos, 1.0));\n    Normal = mat3(transpose(inverse(model))) * aNormal;\n    gl_Position = projection * view * vec4(FragPos, 1.0);\n}\n";
@@ -562,7 +562,7 @@ pub const SHADER_DIFFUSE_VERT: str = "#version 330 core\nlayout(location = 0) in
 
 ---
 
-## SHADER_DIFFUSE_FRAG:
+## SHADER_DIFFUSE_FRAG
 
 ```fides
 pub const SHADER_DIFFUSE_FRAG: str = "#version 330 core\nin vec3 Normal;\nin vec3 FragPos;\nuniform vec3 lightPos;\nuniform vec3 lightColor;\nuniform vec3 objectColor;\nout vec4 FragColor;\nvoid main() {\n    vec3 ambient = 0.1 * lightColor;\n    vec3 norm = normalize(Normal);\n    vec3 lightDir = normalize(lightPos - FragPos);\n    float diff = max(dot(norm, lightDir), 0.0);\n    vec3 diffuse = diff * lightColor;\n    vec3 result = (ambient + diffuse) * objectColor;\n    FragColor = vec4(result, 1.0);\n}\n";
@@ -572,7 +572,7 @@ pub const SHADER_DIFFUSE_FRAG: str = "#version 330 core\nin vec3 Normal;\nin vec
 
 ---
 
-## SHADER_TEXT_VERT:
+## SHADER_TEXT_VERT
 
 ```fides
 pub const SHADER_TEXT_VERT: str = "#version 330 core\nlayout(location = 0) in vec2 aPos;\nlayout(location = 1) in vec2 aTexCoord;\nout vec2 TexCoord;\nuniform mat4 projection;\nvoid main() {\n    gl_Position = projection * vec4(aPos, 0.0, 1.0);\n    TexCoord = aTexCoord;\n}\n";
@@ -582,7 +582,7 @@ pub const SHADER_TEXT_VERT: str = "#version 330 core\nlayout(location = 0) in ve
 
 ---
 
-## SHADER_TEXT_FRAG:
+## SHADER_TEXT_FRAG
 
 ```fides
 pub const SHADER_TEXT_FRAG: str = "#version 330 core\nin vec2 TexCoord;\nout vec4 FragColor;\nuniform sampler2D text;\nuniform vec3 textColor;\nvoid main() {\n    vec4 sampled = vec4(1.0, 1.0, 1.0, texture(text, TexCoord).r);\n    FragColor = vec4(textColor, 1.0) * sampled;\n}\n";
@@ -592,7 +592,7 @@ pub const SHADER_TEXT_FRAG: str = "#version 330 core\nin vec2 TexCoord;\nout vec
 
 ---
 
-## SHADER_POST_VERT:
+## SHADER_POST_VERT
 
 ```fides
 pub const SHADER_POST_VERT: str = "#version 330 core\nlayout(location = 0) in vec2 aPos;\nlayout(location = 1) in vec2 aTexCoord;\nout vec2 TexCoord;\nvoid main() {\n    gl_Position = vec4(aPos, 0.0, 1.0);\n    TexCoord = aTexCoord;\n}\n";
@@ -602,7 +602,7 @@ pub const SHADER_POST_VERT: str = "#version 330 core\nlayout(location = 0) in ve
 
 ---
 
-## SHADER_POST_FRAG:
+## SHADER_POST_FRAG
 
 ```fides
 pub const SHADER_POST_FRAG: str = "#version 330 core\nin vec2 TexCoord;\nout vec4 FragColor;\nuniform sampler2D screenTexture;\nvoid main() {\n    FragColor = texture(screenTexture, TexCoord);\n}\n";
@@ -717,4 +717,4 @@ pub fn material_cache_count(cache: &MaterialCache) -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

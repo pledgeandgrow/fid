@@ -4,7 +4,7 @@
 compiler `fidesc` (`src/*.rs`), which is now frozen; the language is what the
 self-hosted `fid` (`compiler/*.fd`) accepts. Where a row disagrees with
 [reference.md](reference.md) (written Nov 4 from the compiler source),
-reference.md is right. Counts: [selfhost.md → Numbers](selfhost.md#numbers).*
+reference.md is right. Current counts: [counts.md](counts.md); historical measurements: [selfhost.md → Numbers](selfhost.md#numbers).*
 *See `docs/reference/syntax.md` for the language syntax and
 [safety-rules.md](safety-rules.md) for the safety annotations.*
 
@@ -56,7 +56,7 @@ reference.md is right. Counts: [selfhost.md → Numbers](selfhost.md#numbers).*
 | `async fn` with f64/struct | ✅ | Runs as a task in the interpreter, C and native (`test_async_float_struct`; native fixed Nov 9, known-bugs 2f.2) |
 | Per-thread allocation | ⚠️ | C runtime: per-thread arenas and free lists; native runtime: per-thread free lists. Written Nov 4, exercised by every native test; no multi-thread stress test run |
 | Safety annotations | ✅ | `@no-alloc` sees `.push()`, `Vec::new()`, string `+`; `@no-indirect` rejects calls through function parameters; `@firmware` rejects OS runtime calls; `@gas` counts literal loop trip counts; `@tainted` on parameters; `@no-recursion`, `@bounded-stack`. 17 rules, each with a negative test |
-| `fid qualify <file.fd> [-o out.json]` | ✅ | JSON evidence (compiler and source hashes, check result, annotated functions, each rule with its requirement and tests). Always `NOT_QUALIFIED`: evidence, not a certificate |
+| `fid qualify <file.fd> [-o out.json]` | ✅ | JSON evidence (compiler and source hashes, check result, annotated functions, each rule with its requirement and tests). `QUALIFIED` when every check holds, no `unsafe` code outside the stdlib is reached and no lint warning is open, else `NOT_QUALIFIED` with the reasons (CN56); not a certificate`: evidence, not a certificate |
 | Owned and borrowed strings, `@scoped` | ✅ | `str` owned, `&str` borrowed; `@scoped` struct `str` fields read as `&str`; `str_clone`; `http_serve_scoped` frees request memory after each response and is no longer `@unsafe` (`test_borrowed_str`, `test_borrowed_str_return_fail`, `test_borrowed_str_pass_fail`, `test_scoped_store_fail`) |
 | HashMap integer keys | ✅ | Was a crash; `test_hashmap_int_keys` on all 3 backends. 0 and -1 are ordinary keys; `0x5DEECE66D1234567` and its complement are reserved and panic |
 | Native IR optimizer | ✅ | `fid emit`: inlining of small single-block functions, constant folding, dead code removal (`compiler/iropt.fd`) |
@@ -152,7 +152,7 @@ reference.md is right. Counts: [selfhost.md → Numbers](selfhost.md#numbers).*
 | `fidesc diff-test <file> --stage <s>` | ✅ | Differential testing: tokens, ast, ir, pir1/2/3, c, output |
 | `fidesc run <file> --trace` | ✅ | Per-stage compiler timing (Frontend/Lower/Backend/Total) |
 | `fidesc run <file> --max-recursion N` | ✅ | Set recursion depth limit (0 = unlimited, default 1000) |
-| `fid qualify <file> [-o out.json]` | ✅ | Safety evidence as JSON; always `NOT_QUALIFIED` |
+| `fid qualify <file> [-o out.json]` | ✅ | Safety evidence as JSON; `QUALIFIED` or `NOT_QUALIFIED` with the reasons (CN56) |
 | `fid audit <file> [--stdlib] [--strict]` | ✅ | Unsafe code a program reaches |
 | `fid run <file> --leaks` / `--checked-alloc` | ✅ | Leak report / use-after-free detection (C runtime debug allocator) |
 

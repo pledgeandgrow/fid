@@ -4,31 +4,31 @@
 
 ## Contents
 
-- [UA_BOOLEAN:](#UA_BOOLEAN:) (const)
-- [UA_SBYTE:](#UA_SBYTE:) (const)
-- [UA_BYTE:](#UA_BYTE:) (const)
-- [UA_INT16:](#UA_INT16:) (const)
-- [UA_UINT16:](#UA_UINT16:) (const)
-- [UA_INT32:](#UA_INT32:) (const)
-- [UA_UINT32:](#UA_UINT32:) (const)
-- [UA_INT64:](#UA_INT64:) (const)
-- [UA_UINT64:](#UA_UINT64:) (const)
-- [UA_FLOAT:](#UA_FLOAT:) (const)
-- [UA_DOUBLE:](#UA_DOUBLE:) (const)
-- [UA_STRING:](#UA_STRING:) (const)
-- [UA_DATETIME:](#UA_DATETIME:) (const)
-- [UA_BYTESTRING:](#UA_BYTESTRING:) (const)
-- [UA_STATUSCODE:](#UA_STATUSCODE:) (const)
-- [UA_ID_NUMERIC:](#UA_ID_NUMERIC:) (const)
-- [UA_ID_STRING:](#UA_ID_STRING:) (const)
-- [UA_ID_GUID:](#UA_ID_GUID:) (const)
-- [UA_ID_OPAQUE:](#UA_ID_OPAQUE:) (const)
-- [UA_ATTR_VALUE:](#UA_ATTR_VALUE:) (const)
-- [UA_GOOD:](#UA_GOOD:) (const)
-- [UA_BAD_NODE_ID_UNKNOWN:](#UA_BAD_NODE_ID_UNKNOWN:) (const)
-- [UA_READ_REQUEST_ID:](#UA_READ_REQUEST_ID:) (const)
-- [UA_READ_RESPONSE_ID:](#UA_READ_RESPONSE_ID:) (const)
-- [UA_EPOCH_DELTA:](#UA_EPOCH_DELTA:) (const)
+- [UA_BOOLEAN](#UA_BOOLEAN) (const)
+- [UA_SBYTE](#UA_SBYTE) (const)
+- [UA_BYTE](#UA_BYTE) (const)
+- [UA_INT16](#UA_INT16) (const)
+- [UA_UINT16](#UA_UINT16) (const)
+- [UA_INT32](#UA_INT32) (const)
+- [UA_UINT32](#UA_UINT32) (const)
+- [UA_INT64](#UA_INT64) (const)
+- [UA_UINT64](#UA_UINT64) (const)
+- [UA_FLOAT](#UA_FLOAT) (const)
+- [UA_DOUBLE](#UA_DOUBLE) (const)
+- [UA_STRING](#UA_STRING) (const)
+- [UA_DATETIME](#UA_DATETIME) (const)
+- [UA_BYTESTRING](#UA_BYTESTRING) (const)
+- [UA_STATUSCODE](#UA_STATUSCODE) (const)
+- [UA_ID_NUMERIC](#UA_ID_NUMERIC) (const)
+- [UA_ID_STRING](#UA_ID_STRING) (const)
+- [UA_ID_GUID](#UA_ID_GUID) (const)
+- [UA_ID_OPAQUE](#UA_ID_OPAQUE) (const)
+- [UA_ATTR_VALUE](#UA_ATTR_VALUE) (const)
+- [UA_GOOD](#UA_GOOD) (const)
+- [UA_BAD_NODE_ID_UNKNOWN](#UA_BAD_NODE_ID_UNKNOWN) (const)
+- [UA_READ_REQUEST_ID](#UA_READ_REQUEST_ID) (const)
+- [UA_READ_RESPONSE_ID](#UA_READ_RESPONSE_ID) (const)
+- [UA_EPOCH_DELTA](#UA_EPOCH_DELTA) (const)
 - [ua_put_uint](#ua_put_uint) (function)
 - [ua_put_bool](#ua_put_bool) (function)
 - [ua_put_byte](#ua_put_byte) (function)
@@ -102,32 +102,32 @@
 - [ua_read_response](#ua_read_response) (function)
 - [ua_encode_read_response](#ua_encode_read_response) (function)
 - [ua_decode_read_response](#ua_decode_read_response) (function)
-- [UA_POLICY_NONE:](#UA_POLICY_NONE:) (const)
-- [UA_POLICY_BASIC256SHA256:](#UA_POLICY_BASIC256SHA256:) (const)
-- [UA_ALG_RSA_OAEP:](#UA_ALG_RSA_OAEP:) (const)
-- [UA_ALG_RSA_SHA256:](#UA_ALG_RSA_SHA256:) (const)
-- [UA_MODE_NONE:](#UA_MODE_NONE:) (const)
-- [UA_MODE_SIGN:](#UA_MODE_SIGN:) (const)
-- [UA_MODE_SIGN_ENCRYPT:](#UA_MODE_SIGN_ENCRYPT:) (const)
-- [UA_OPN_REQUEST_ID:](#UA_OPN_REQUEST_ID:) (const)
-- [UA_OPN_RESPONSE_ID:](#UA_OPN_RESPONSE_ID:) (const)
-- [UA_CLO_REQUEST_ID:](#UA_CLO_REQUEST_ID:) (const)
-- [UA_SERVICE_FAULT_ID:](#UA_SERVICE_FAULT_ID:) (const)
-- [UA_CREATE_SESSION_REQUEST_ID:](#UA_CREATE_SESSION_REQUEST_ID:) (const)
-- [UA_CREATE_SESSION_RESPONSE_ID:](#UA_CREATE_SESSION_RESPONSE_ID:) (const)
-- [UA_ACTIVATE_SESSION_REQUEST_ID:](#UA_ACTIVATE_SESSION_REQUEST_ID:) (const)
-- [UA_ACTIVATE_SESSION_RESPONSE_ID:](#UA_ACTIVATE_SESSION_RESPONSE_ID:) (const)
-- [UA_CLOSE_SESSION_REQUEST_ID:](#UA_CLOSE_SESSION_REQUEST_ID:) (const)
-- [UA_CLOSE_SESSION_RESPONSE_ID:](#UA_CLOSE_SESSION_RESPONSE_ID:) (const)
-- [UA_ANONYMOUS_TOKEN_ID:](#UA_ANONYMOUS_TOKEN_ID:) (const)
-- [UA_USERNAME_TOKEN_ID:](#UA_USERNAME_TOKEN_ID:) (const)
-- [UA_TOKEN_ANONYMOUS:](#UA_TOKEN_ANONYMOUS:) (const)
-- [UA_TOKEN_USERNAME:](#UA_TOKEN_USERNAME:) (const)
-- [UA_BAD_SECURITY_CHECKS_FAILED:](#UA_BAD_SECURITY_CHECKS_FAILED:) (const)
-- [UA_BAD_USER_ACCESS_DENIED:](#UA_BAD_USER_ACCESS_DENIED:) (const)
-- [UA_BAD_IDENTITY_TOKEN_INVALID:](#UA_BAD_IDENTITY_TOKEN_INVALID:) (const)
-- [UA_BAD_IDENTITY_TOKEN_REJECTED:](#UA_BAD_IDENTITY_TOKEN_REJECTED:) (const)
-- [UA_BAD_SESSION_ID_INVALID:](#UA_BAD_SESSION_ID_INVALID:) (const)
+- [UA_POLICY_NONE](#UA_POLICY_NONE) (const)
+- [UA_POLICY_BASIC256SHA256](#UA_POLICY_BASIC256SHA256) (const)
+- [UA_ALG_RSA_OAEP](#UA_ALG_RSA_OAEP) (const)
+- [UA_ALG_RSA_SHA256](#UA_ALG_RSA_SHA256) (const)
+- [UA_MODE_NONE](#UA_MODE_NONE) (const)
+- [UA_MODE_SIGN](#UA_MODE_SIGN) (const)
+- [UA_MODE_SIGN_ENCRYPT](#UA_MODE_SIGN_ENCRYPT) (const)
+- [UA_OPN_REQUEST_ID](#UA_OPN_REQUEST_ID) (const)
+- [UA_OPN_RESPONSE_ID](#UA_OPN_RESPONSE_ID) (const)
+- [UA_CLO_REQUEST_ID](#UA_CLO_REQUEST_ID) (const)
+- [UA_SERVICE_FAULT_ID](#UA_SERVICE_FAULT_ID) (const)
+- [UA_CREATE_SESSION_REQUEST_ID](#UA_CREATE_SESSION_REQUEST_ID) (const)
+- [UA_CREATE_SESSION_RESPONSE_ID](#UA_CREATE_SESSION_RESPONSE_ID) (const)
+- [UA_ACTIVATE_SESSION_REQUEST_ID](#UA_ACTIVATE_SESSION_REQUEST_ID) (const)
+- [UA_ACTIVATE_SESSION_RESPONSE_ID](#UA_ACTIVATE_SESSION_RESPONSE_ID) (const)
+- [UA_CLOSE_SESSION_REQUEST_ID](#UA_CLOSE_SESSION_REQUEST_ID) (const)
+- [UA_CLOSE_SESSION_RESPONSE_ID](#UA_CLOSE_SESSION_RESPONSE_ID) (const)
+- [UA_ANONYMOUS_TOKEN_ID](#UA_ANONYMOUS_TOKEN_ID) (const)
+- [UA_USERNAME_TOKEN_ID](#UA_USERNAME_TOKEN_ID) (const)
+- [UA_TOKEN_ANONYMOUS](#UA_TOKEN_ANONYMOUS) (const)
+- [UA_TOKEN_USERNAME](#UA_TOKEN_USERNAME) (const)
+- [UA_BAD_SECURITY_CHECKS_FAILED](#UA_BAD_SECURITY_CHECKS_FAILED) (const)
+- [UA_BAD_USER_ACCESS_DENIED](#UA_BAD_USER_ACCESS_DENIED) (const)
+- [UA_BAD_IDENTITY_TOKEN_INVALID](#UA_BAD_IDENTITY_TOKEN_INVALID) (const)
+- [UA_BAD_IDENTITY_TOKEN_REJECTED](#UA_BAD_IDENTITY_TOKEN_REJECTED) (const)
+- [UA_BAD_SESSION_ID_INVALID](#UA_BAD_SESSION_ID_INVALID) (const)
 - [ua_p_sha256](#ua_p_sha256) (function)
 - [UaKeys](#UaKeys) (struct)
 - [ua_no_private_key](#ua_no_private_key) (function)
@@ -195,15 +195,15 @@
 - [ua_session_verify](#ua_session_verify) (function)
 - [ua_password_encrypt](#ua_password_encrypt) (function)
 - [ua_password_decrypt](#ua_password_decrypt) (function)
-- [UA_CL_IDLE:](#UA_CL_IDLE:) (const)
-- [UA_CL_HELLO:](#UA_CL_HELLO:) (const)
-- [UA_CL_OPENING:](#UA_CL_OPENING:) (const)
-- [UA_CL_CREATING:](#UA_CL_CREATING:) (const)
-- [UA_CL_ACTIVATING:](#UA_CL_ACTIVATING:) (const)
-- [UA_CL_ACTIVE:](#UA_CL_ACTIVE:) (const)
-- [UA_CL_CLOSING:](#UA_CL_CLOSING:) (const)
-- [UA_CL_CLOSED:](#UA_CL_CLOSED:) (const)
-- [UA_CL_FAILED:](#UA_CL_FAILED:) (const)
+- [UA_CL_IDLE](#UA_CL_IDLE) (const)
+- [UA_CL_HELLO](#UA_CL_HELLO) (const)
+- [UA_CL_OPENING](#UA_CL_OPENING) (const)
+- [UA_CL_CREATING](#UA_CL_CREATING) (const)
+- [UA_CL_ACTIVATING](#UA_CL_ACTIVATING) (const)
+- [UA_CL_ACTIVE](#UA_CL_ACTIVE) (const)
+- [UA_CL_CLOSING](#UA_CL_CLOSING) (const)
+- [UA_CL_CLOSED](#UA_CL_CLOSED) (const)
+- [UA_CL_FAILED](#UA_CL_FAILED) (const)
 - [UaClient](#UaClient) (struct)
 - [ua_client](#ua_client) (function)
 - [ua_client_start](#ua_client_start) (function)
@@ -214,7 +214,7 @@
 - [ua_take_frame](#ua_take_frame) (function)
 - [ua_client_feed](#ua_client_feed) (function)
 
-## UA_BOOLEAN:
+## UA_BOOLEAN
 
 ```fides
 pub const UA_BOOLEAN: i64 = 1;
@@ -224,7 +224,7 @@ pub const UA_BOOLEAN: i64 = 1;
 
 ---
 
-## UA_SBYTE:
+## UA_SBYTE
 
 ```fides
 pub const UA_SBYTE: i64 = 2;
@@ -234,7 +234,7 @@ pub const UA_SBYTE: i64 = 2;
 
 ---
 
-## UA_BYTE:
+## UA_BYTE
 
 ```fides
 pub const UA_BYTE: i64 = 3;
@@ -244,7 +244,7 @@ pub const UA_BYTE: i64 = 3;
 
 ---
 
-## UA_INT16:
+## UA_INT16
 
 ```fides
 pub const UA_INT16: i64 = 4;
@@ -254,7 +254,7 @@ pub const UA_INT16: i64 = 4;
 
 ---
 
-## UA_UINT16:
+## UA_UINT16
 
 ```fides
 pub const UA_UINT16: i64 = 5;
@@ -264,7 +264,7 @@ pub const UA_UINT16: i64 = 5;
 
 ---
 
-## UA_INT32:
+## UA_INT32
 
 ```fides
 pub const UA_INT32: i64 = 6;
@@ -274,7 +274,7 @@ pub const UA_INT32: i64 = 6;
 
 ---
 
-## UA_UINT32:
+## UA_UINT32
 
 ```fides
 pub const UA_UINT32: i64 = 7;
@@ -284,7 +284,7 @@ pub const UA_UINT32: i64 = 7;
 
 ---
 
-## UA_INT64:
+## UA_INT64
 
 ```fides
 pub const UA_INT64: i64 = 8;
@@ -294,7 +294,7 @@ pub const UA_INT64: i64 = 8;
 
 ---
 
-## UA_UINT64:
+## UA_UINT64
 
 ```fides
 pub const UA_UINT64: i64 = 9;
@@ -304,7 +304,7 @@ pub const UA_UINT64: i64 = 9;
 
 ---
 
-## UA_FLOAT:
+## UA_FLOAT
 
 ```fides
 pub const UA_FLOAT: i64 = 10;
@@ -314,7 +314,7 @@ pub const UA_FLOAT: i64 = 10;
 
 ---
 
-## UA_DOUBLE:
+## UA_DOUBLE
 
 ```fides
 pub const UA_DOUBLE: i64 = 11;
@@ -324,7 +324,7 @@ pub const UA_DOUBLE: i64 = 11;
 
 ---
 
-## UA_STRING:
+## UA_STRING
 
 ```fides
 pub const UA_STRING: i64 = 12;
@@ -334,7 +334,7 @@ pub const UA_STRING: i64 = 12;
 
 ---
 
-## UA_DATETIME:
+## UA_DATETIME
 
 ```fides
 pub const UA_DATETIME: i64 = 13;
@@ -344,7 +344,7 @@ pub const UA_DATETIME: i64 = 13;
 
 ---
 
-## UA_BYTESTRING:
+## UA_BYTESTRING
 
 ```fides
 pub const UA_BYTESTRING: i64 = 15;
@@ -354,7 +354,7 @@ pub const UA_BYTESTRING: i64 = 15;
 
 ---
 
-## UA_STATUSCODE:
+## UA_STATUSCODE
 
 ```fides
 pub const UA_STATUSCODE: i64 = 19;
@@ -364,7 +364,7 @@ pub const UA_STATUSCODE: i64 = 19;
 
 ---
 
-## UA_ID_NUMERIC:
+## UA_ID_NUMERIC
 
 ```fides
 pub const UA_ID_NUMERIC: i64 = 0;
@@ -374,7 +374,7 @@ pub const UA_ID_NUMERIC: i64 = 0;
 
 ---
 
-## UA_ID_STRING:
+## UA_ID_STRING
 
 ```fides
 pub const UA_ID_STRING: i64 = 1;
@@ -384,7 +384,7 @@ pub const UA_ID_STRING: i64 = 1;
 
 ---
 
-## UA_ID_GUID:
+## UA_ID_GUID
 
 ```fides
 pub const UA_ID_GUID: i64 = 2;
@@ -394,7 +394,7 @@ pub const UA_ID_GUID: i64 = 2;
 
 ---
 
-## UA_ID_OPAQUE:
+## UA_ID_OPAQUE
 
 ```fides
 pub const UA_ID_OPAQUE: i64 = 3;
@@ -404,7 +404,7 @@ pub const UA_ID_OPAQUE: i64 = 3;
 
 ---
 
-## UA_ATTR_VALUE:
+## UA_ATTR_VALUE
 
 ```fides
 pub const UA_ATTR_VALUE: i64 = 13;
@@ -414,7 +414,7 @@ pub const UA_ATTR_VALUE: i64 = 13;
 
 ---
 
-## UA_GOOD:
+## UA_GOOD
 
 ```fides
 pub const UA_GOOD: i64 = 0;
@@ -424,7 +424,7 @@ pub const UA_GOOD: i64 = 0;
 
 ---
 
-## UA_BAD_NODE_ID_UNKNOWN:
+## UA_BAD_NODE_ID_UNKNOWN
 
 ```fides
 pub const UA_BAD_NODE_ID_UNKNOWN: i64 = 0x80340000;
@@ -434,7 +434,7 @@ pub const UA_BAD_NODE_ID_UNKNOWN: i64 = 0x80340000;
 
 ---
 
-## UA_READ_REQUEST_ID:
+## UA_READ_REQUEST_ID
 
 ```fides
 pub const UA_READ_REQUEST_ID: i64 = 631;
@@ -444,7 +444,7 @@ pub const UA_READ_REQUEST_ID: i64 = 631;
 
 ---
 
-## UA_READ_RESPONSE_ID:
+## UA_READ_RESPONSE_ID
 
 ```fides
 pub const UA_READ_RESPONSE_ID: i64 = 634;
@@ -454,7 +454,7 @@ pub const UA_READ_RESPONSE_ID: i64 = 634;
 
 ---
 
-## UA_EPOCH_DELTA:
+## UA_EPOCH_DELTA
 
 Ticks (100 ns) from 1601-01-01 to 1970-01-01.
 
@@ -1744,7 +1744,7 @@ pub fn ua_decode_read_response(b: Vec<i64>) -> UaReadResponse {
 
 ---
 
-## UA_POLICY_NONE:
+## UA_POLICY_NONE
 
 ```fides
 pub const UA_POLICY_NONE: str = "http://opcfoundation.org/UA/SecurityPolicy#None";
@@ -1754,7 +1754,7 @@ pub const UA_POLICY_NONE: str = "http://opcfoundation.org/UA/SecurityPolicy#None
 
 ---
 
-## UA_POLICY_BASIC256SHA256:
+## UA_POLICY_BASIC256SHA256
 
 ```fides
 pub const UA_POLICY_BASIC256SHA256: str = "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256";
@@ -1764,7 +1764,7 @@ pub const UA_POLICY_BASIC256SHA256: str = "http://opcfoundation.org/UA/SecurityP
 
 ---
 
-## UA_ALG_RSA_OAEP:
+## UA_ALG_RSA_OAEP
 
 ```fides
 pub const UA_ALG_RSA_OAEP: str = "http://www.w3.org/2001/04/xmlenc#rsa-oaep";
@@ -1774,7 +1774,7 @@ pub const UA_ALG_RSA_OAEP: str = "http://www.w3.org/2001/04/xmlenc#rsa-oaep";
 
 ---
 
-## UA_ALG_RSA_SHA256:
+## UA_ALG_RSA_SHA256
 
 ```fides
 pub const UA_ALG_RSA_SHA256: str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
@@ -1784,7 +1784,7 @@ pub const UA_ALG_RSA_SHA256: str = "http://www.w3.org/2001/04/xmldsig-more#rsa-s
 
 ---
 
-## UA_MODE_NONE:
+## UA_MODE_NONE
 
 ```fides
 pub const UA_MODE_NONE: i64 = 1;
@@ -1794,7 +1794,7 @@ pub const UA_MODE_NONE: i64 = 1;
 
 ---
 
-## UA_MODE_SIGN:
+## UA_MODE_SIGN
 
 ```fides
 pub const UA_MODE_SIGN: i64 = 2;
@@ -1804,7 +1804,7 @@ pub const UA_MODE_SIGN: i64 = 2;
 
 ---
 
-## UA_MODE_SIGN_ENCRYPT:
+## UA_MODE_SIGN_ENCRYPT
 
 ```fides
 pub const UA_MODE_SIGN_ENCRYPT: i64 = 3;
@@ -1814,7 +1814,7 @@ pub const UA_MODE_SIGN_ENCRYPT: i64 = 3;
 
 ---
 
-## UA_OPN_REQUEST_ID:
+## UA_OPN_REQUEST_ID
 
 ```fides
 pub const UA_OPN_REQUEST_ID: i64 = 446;
@@ -1824,7 +1824,7 @@ pub const UA_OPN_REQUEST_ID: i64 = 446;
 
 ---
 
-## UA_OPN_RESPONSE_ID:
+## UA_OPN_RESPONSE_ID
 
 ```fides
 pub const UA_OPN_RESPONSE_ID: i64 = 449;
@@ -1834,7 +1834,7 @@ pub const UA_OPN_RESPONSE_ID: i64 = 449;
 
 ---
 
-## UA_CLO_REQUEST_ID:
+## UA_CLO_REQUEST_ID
 
 ```fides
 pub const UA_CLO_REQUEST_ID: i64 = 452;
@@ -1844,7 +1844,7 @@ pub const UA_CLO_REQUEST_ID: i64 = 452;
 
 ---
 
-## UA_SERVICE_FAULT_ID:
+## UA_SERVICE_FAULT_ID
 
 ```fides
 pub const UA_SERVICE_FAULT_ID: i64 = 397;
@@ -1854,7 +1854,7 @@ pub const UA_SERVICE_FAULT_ID: i64 = 397;
 
 ---
 
-## UA_CREATE_SESSION_REQUEST_ID:
+## UA_CREATE_SESSION_REQUEST_ID
 
 ```fides
 pub const UA_CREATE_SESSION_REQUEST_ID: i64 = 461;
@@ -1864,7 +1864,7 @@ pub const UA_CREATE_SESSION_REQUEST_ID: i64 = 461;
 
 ---
 
-## UA_CREATE_SESSION_RESPONSE_ID:
+## UA_CREATE_SESSION_RESPONSE_ID
 
 ```fides
 pub const UA_CREATE_SESSION_RESPONSE_ID: i64 = 464;
@@ -1874,7 +1874,7 @@ pub const UA_CREATE_SESSION_RESPONSE_ID: i64 = 464;
 
 ---
 
-## UA_ACTIVATE_SESSION_REQUEST_ID:
+## UA_ACTIVATE_SESSION_REQUEST_ID
 
 ```fides
 pub const UA_ACTIVATE_SESSION_REQUEST_ID: i64 = 467;
@@ -1884,7 +1884,7 @@ pub const UA_ACTIVATE_SESSION_REQUEST_ID: i64 = 467;
 
 ---
 
-## UA_ACTIVATE_SESSION_RESPONSE_ID:
+## UA_ACTIVATE_SESSION_RESPONSE_ID
 
 ```fides
 pub const UA_ACTIVATE_SESSION_RESPONSE_ID: i64 = 470;
@@ -1894,7 +1894,7 @@ pub const UA_ACTIVATE_SESSION_RESPONSE_ID: i64 = 470;
 
 ---
 
-## UA_CLOSE_SESSION_REQUEST_ID:
+## UA_CLOSE_SESSION_REQUEST_ID
 
 ```fides
 pub const UA_CLOSE_SESSION_REQUEST_ID: i64 = 473;
@@ -1904,7 +1904,7 @@ pub const UA_CLOSE_SESSION_REQUEST_ID: i64 = 473;
 
 ---
 
-## UA_CLOSE_SESSION_RESPONSE_ID:
+## UA_CLOSE_SESSION_RESPONSE_ID
 
 ```fides
 pub const UA_CLOSE_SESSION_RESPONSE_ID: i64 = 476;
@@ -1914,7 +1914,7 @@ pub const UA_CLOSE_SESSION_RESPONSE_ID: i64 = 476;
 
 ---
 
-## UA_ANONYMOUS_TOKEN_ID:
+## UA_ANONYMOUS_TOKEN_ID
 
 ```fides
 pub const UA_ANONYMOUS_TOKEN_ID: i64 = 321;
@@ -1924,7 +1924,7 @@ pub const UA_ANONYMOUS_TOKEN_ID: i64 = 321;
 
 ---
 
-## UA_USERNAME_TOKEN_ID:
+## UA_USERNAME_TOKEN_ID
 
 ```fides
 pub const UA_USERNAME_TOKEN_ID: i64 = 324;
@@ -1934,7 +1934,7 @@ pub const UA_USERNAME_TOKEN_ID: i64 = 324;
 
 ---
 
-## UA_TOKEN_ANONYMOUS:
+## UA_TOKEN_ANONYMOUS
 
 ```fides
 pub const UA_TOKEN_ANONYMOUS: i64 = 0;
@@ -1944,7 +1944,7 @@ pub const UA_TOKEN_ANONYMOUS: i64 = 0;
 
 ---
 
-## UA_TOKEN_USERNAME:
+## UA_TOKEN_USERNAME
 
 ```fides
 pub const UA_TOKEN_USERNAME: i64 = 1;
@@ -1954,7 +1954,7 @@ pub const UA_TOKEN_USERNAME: i64 = 1;
 
 ---
 
-## UA_BAD_SECURITY_CHECKS_FAILED:
+## UA_BAD_SECURITY_CHECKS_FAILED
 
 ```fides
 pub const UA_BAD_SECURITY_CHECKS_FAILED: i64 = 0x80130000;
@@ -1964,7 +1964,7 @@ pub const UA_BAD_SECURITY_CHECKS_FAILED: i64 = 0x80130000;
 
 ---
 
-## UA_BAD_USER_ACCESS_DENIED:
+## UA_BAD_USER_ACCESS_DENIED
 
 ```fides
 pub const UA_BAD_USER_ACCESS_DENIED: i64 = 0x801F0000;
@@ -1974,7 +1974,7 @@ pub const UA_BAD_USER_ACCESS_DENIED: i64 = 0x801F0000;
 
 ---
 
-## UA_BAD_IDENTITY_TOKEN_INVALID:
+## UA_BAD_IDENTITY_TOKEN_INVALID
 
 ```fides
 pub const UA_BAD_IDENTITY_TOKEN_INVALID: i64 = 0x80200000;
@@ -1984,7 +1984,7 @@ pub const UA_BAD_IDENTITY_TOKEN_INVALID: i64 = 0x80200000;
 
 ---
 
-## UA_BAD_IDENTITY_TOKEN_REJECTED:
+## UA_BAD_IDENTITY_TOKEN_REJECTED
 
 ```fides
 pub const UA_BAD_IDENTITY_TOKEN_REJECTED: i64 = 0x80210000;
@@ -1994,7 +1994,7 @@ pub const UA_BAD_IDENTITY_TOKEN_REJECTED: i64 = 0x80210000;
 
 ---
 
-## UA_BAD_SESSION_ID_INVALID:
+## UA_BAD_SESSION_ID_INVALID
 
 ```fides
 pub const UA_BAD_SESSION_ID_INVALID: i64 = 0x80250000;
@@ -3286,7 +3286,7 @@ pub fn ua_password_decrypt(key: RsaPrivateKey, secret: &Vec<i64>, server_nonce: 
 
 ---
 
-## UA_CL_IDLE:
+## UA_CL_IDLE
 
 ```fides
 pub const UA_CL_IDLE: i64 = 0;
@@ -3296,7 +3296,7 @@ pub const UA_CL_IDLE: i64 = 0;
 
 ---
 
-## UA_CL_HELLO:
+## UA_CL_HELLO
 
 ```fides
 pub const UA_CL_HELLO: i64 = 1;  // HEL sent
@@ -3306,7 +3306,7 @@ pub const UA_CL_HELLO: i64 = 1;  // HEL sent
 
 ---
 
-## UA_CL_OPENING:
+## UA_CL_OPENING
 
 ```fides
 pub const UA_CL_OPENING: i64 = 2;  // OPN sent
@@ -3316,7 +3316,7 @@ pub const UA_CL_OPENING: i64 = 2;  // OPN sent
 
 ---
 
-## UA_CL_CREATING:
+## UA_CL_CREATING
 
 ```fides
 pub const UA_CL_CREATING: i64 = 3;  // CreateSession sent
@@ -3326,7 +3326,7 @@ pub const UA_CL_CREATING: i64 = 3;  // CreateSession sent
 
 ---
 
-## UA_CL_ACTIVATING:
+## UA_CL_ACTIVATING
 
 ```fides
 pub const UA_CL_ACTIVATING: i64 = 4;  // ActivateSession sent
@@ -3336,7 +3336,7 @@ pub const UA_CL_ACTIVATING: i64 = 4;  // ActivateSession sent
 
 ---
 
-## UA_CL_ACTIVE:
+## UA_CL_ACTIVE
 
 ```fides
 pub const UA_CL_ACTIVE: i64 = 5;  // session active
@@ -3346,7 +3346,7 @@ pub const UA_CL_ACTIVE: i64 = 5;  // session active
 
 ---
 
-## UA_CL_CLOSING:
+## UA_CL_CLOSING
 
 ```fides
 pub const UA_CL_CLOSING: i64 = 6;  // CloseSession sent
@@ -3356,7 +3356,7 @@ pub const UA_CL_CLOSING: i64 = 6;  // CloseSession sent
 
 ---
 
-## UA_CL_CLOSED:
+## UA_CL_CLOSED
 
 ```fides
 pub const UA_CL_CLOSED: i64 = 7;  // CLO sent
@@ -3366,7 +3366,7 @@ pub const UA_CL_CLOSED: i64 = 7;  // CLO sent
 
 ---
 
-## UA_CL_FAILED:
+## UA_CL_FAILED
 
 ```fides
 pub const UA_CL_FAILED: i64 = 8;
@@ -3566,4 +3566,4 @@ pub fn ua_client_feed(c: &mut UaClient, bytes: &Vec<i64>) -> Vec<Vec<i64>> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

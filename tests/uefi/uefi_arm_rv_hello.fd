@@ -1,0 +1,87 @@
+// Target roadmap XT89-XT92: a UEFI application of the machine layer for
+// AArch64 and RISC-V 64, with the whole stdlib over the runtime's UEFI
+// layer (stdlib/linux_runtime/uefi.fd). tests/uefi/run_arm_rv.sh builds it
+//   fid emit tests/uefi/uefi_arm_rv_hello.fd --target aarch64-uefi -o a.efi
+//   fid emit tests/uefi/uefi_arm_rv_hello.fd --target riscv64-uefi -o r.efi
+// and boots each under QEMU with EDK2 as EFI/BOOT/BOOTAA64.EFI /
+// BOOTRISCV64.EFI: the lines below on the console (ConOut, then after
+// ExitBootServices the UART), then ResetSystem(EfiResetShutdown) powers the
+// machine off and QEMU exits.
+//
+// Expected output:
+// hello from UEFI on the machine layer
+// fib(20) = 6765
+// squares: 1000 in a Vec, sum 332833500
+// big: 200000 words, last 199999
+// text: Fides-UEFI-Fides-UEFI-Fides-UEFI
+// point: (5, 7) area 35
+// f64: 2.5
+// boot services exited: true
+// after ExitBootServices: 42
+// shutting down
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn area(p: Point) -> i64 {
+    return p.x * p.y;
+}
+
+fn main() -> i64 {
+    print("hello from UEFI on the machine layer\n");
+    print("fib(20) = " + int_to_str(fib(20)) + "\n");
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 1000 {
+        v.push(i * i);
+        i = i + 1;
+    }
+    var s: i64 = 0;
+    i = 0;
+    while i < v.len() {
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    print("squares: " + int_to_str(v.len()) + " in a Vec, sum " + int_to_str(s) + "\n");
+    // a few megabytes: the heap grows through AllocatePages
+    var big: Vec<i64> = Vec::new();
+    i = 0;
+    while i < 200000 {
+        big.push(i);
+        i = i + 1;
+    }
+    print("big: " + int_to_str(big.len()) + " words, last " + int_to_str(big.get(big.len() - 1)) + "\n");
+    var t: str = "";
+    i = 0;
+    while i < 3 {
+        if i > 0 {
+            t = t + "-";
+        }
+        t = t + "Fides-UEFI";
+        i = i + 1;
+    }
+    print("text: " + t + "\n");
+    var p = Point { x: 5, y: 7 };
+    print("point: (" + int_to_str(p.x) + ", " + int_to_str(p.y) + ") area " + int_to_str(area(p)) + "\n");
+    var h: f64 = 5.0 / 2.0;
+    print("f64: ");
+    print(h);
+    print("\n");
+    var ok: bool = uefi_exit_boot_services();
+    print("boot services exited: ");
+    print(ok);
+    print("\n");
+    print("after ExitBootServices: " + int_to_str(6 * 7) + "\n");
+    print("shutting down\n");
+    uefi_shutdown(0);
+    return 0;
+}

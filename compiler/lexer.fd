@@ -344,7 +344,8 @@ impl Lexer {
             self.errors.push(lex_error(line, col, "unterminated char literal\n    Fix: a char literal holds one character: 'a', or use a string \"ab\""));
         }
 
-        return token_new(TokenKind::IntLit(v), line, col);
+        // CN66: flagged, so the parser gives an expression `'a'` the type char
+        return token_new_char(v, line, col);
     }
 
     fn skip_line_comment(self: &mut Lexer) {
@@ -354,6 +355,9 @@ impl Lexer {
     }
 
     fn skip_block_comment(self: &mut Lexer) {
+        // FC93: where the comment opened, for the error when it never closes
+        val line: i64 = self.line;
+        val col: i64 = self.col;
         self.advance();
         // consume '/'
         self.advance();
@@ -367,6 +371,7 @@ impl Lexer {
             }
             self.advance();
         }
+        self.errors.push(lex_error(line, col, "unterminated block comment (opened at " + int_to_str(line) + ":" + int_to_str(col) + ")\n    Fix: close the comment with `*/`"));
     }
 
     fn read_identifier_or_keyword(self: &mut Lexer) -> Token {
@@ -1879,7 +1884,12 @@ pub var g_lex_par_plan: Vec<Vec<i64>> = Vec::new();
 
 /// `s` in a buffer of its own: it shares no owner count with `s`.
 fn lex_own_str(s: str) -> str {
-    return p_str_adopt(p_str_send_copy(s as i64));
+    var out: str = "";
+    // SAFETY: p_str_send_copy gives a new counted string no one else owns; p_str_adopt hands that one block to `out`.
+    unsafe {
+        out = p_str_adopt(p_str_send_copy(s as i64));
+    }
+    return out;
 }
 
 /// What Lexer::new(text).tokenize() gives, and its messages, lexed with a

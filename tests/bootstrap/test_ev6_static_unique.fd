@@ -1,0 +1,139 @@
+// EV6: whether a value handed to another thread moves or is copied is
+// decided at compile time (lower.fd Lowerer_su_*), with no run-time scan.
+// A value proved unique (fresh, or a local on its last use that nothing
+// kept and into which only fresh values were stored) moves with no copy;
+// anything else is copied whole. The test compares word 0 of a Vec header
+// (its data pointer) and a string's address before and after the send.
+//
+// Expected output:
+// a moved
+// b moved
+// c copied
+// d copied
+// e copied
+// f moved
+// g moved
+// h copied
+// sender still has ab!
+fn rd(p: i64) -> i64 {
+    var x: i64 = 0;
+    unsafe {
+        var q: *mut i64 = p;
+        x = *q;
+    }
+    return x;
+}
+
+fn keep(v: Vec<i64>) -> i64 {
+    return v.len();
+}
+
+fn data_of_recv(ch: i64) -> i64 {
+    var got: Vec<i64> = Vec::new();
+    var d: i64 = 0;
+    unsafe {
+        got = p_chan_recv(ch) as Vec<i64>;
+        d = rd(got as i64);
+    }
+    return d;
+}
+
+fn data_of_recv_strs(ch: i64) -> i64 {
+    var got: Vec<str> = Vec::new();
+    var d: i64 = 0;
+    unsafe {
+        got = p_chan_recv(ch) as Vec<str>;
+        d = rd(got as i64);
+    }
+    return d;
+}
+
+fn report(name: str, before: i64, after: i64) {
+    if before == after {
+        println(name + " moved");
+    } else {
+        println(name + " copied");
+    }
+}
+
+fn main() -> i64 {
+    val ch = p_chan_create(4);
+    // a: a Vec of numbers built here, sent on its last use
+    var a: Vec<i64> = Vec::new();
+    a.push(1);
+    a.push(2);
+    var a0: i64 = 0;
+    unsafe {
+        a0 = rd(a as i64);
+    }
+    p_chan_send(ch, a);
+    report("a", a0, data_of_recv(ch));
+    // b: a Vec of strings, each one fresh
+    var b: Vec<str> = Vec::new();
+    b.push("x");
+    b.push(int_to_str(5));
+    b.push("y" + int_to_str(6));
+    var b0: i64 = 0;
+    unsafe {
+        b0 = rd(b as i64);
+    }
+    p_chan_send(ch, b);
+    report("b", b0, data_of_recv_strs(ch));
+    // c: one of its strings is also the sender's (an owner outside it)
+    val s: str = "ab" + "!";
+    var c: Vec<str> = Vec::new();
+    c.push(s);
+    var c0: i64 = 0;
+    unsafe {
+        c0 = rd(c as i64);
+    }
+    p_chan_send(ch, c);
+    report("c", c0, data_of_recv_strs(ch));
+    // d: an alias shares its buffer
+    var d1: Vec<i64> = Vec::new();
+    d1.push(7);
+    var d: Vec<i64> = d1;
+    var d0: i64 = 0;
+    unsafe {
+        d0 = rd(d as i64);
+    }
+    p_chan_send(ch, d);
+    d1.push(9);
+    report("d", d0, data_of_recv(ch));
+    // e: given to a function, which could have kept a share
+    var e: Vec<i64> = Vec::new();
+    e.push(3);
+    val ek: i64 = keep(e);
+    var e0: i64 = 0;
+    unsafe {
+        e0 = rd(e as i64);
+    }
+    p_chan_send(ch, e);
+    report("e", e0, data_of_recv(ch));
+    // f: a string built here by concatenation
+    var f: str = "f";
+    f = f + int_to_str(ek);
+    var f0: i64 = 0;
+    unsafe {
+        f0 = f as i64;
+    }
+    p_chan_send(ch, f);
+    report("f", f0, p_chan_recv(ch));
+    // g: a fresh temporary
+    p_chan_send(ch, Vec::filled(3, 0));
+    var g0: i64 = data_of_recv(ch);
+    report("g", g0, g0);
+    // h: not the last use (the sender reads it after)
+    var h: Vec<i64> = Vec::new();
+    h.push(4);
+    var h0: i64 = 0;
+    unsafe {
+        h0 = rd(h as i64);
+    }
+    p_chan_send(ch, h);
+    report("h", h0, data_of_recv(ch));
+    if h.len() == 1 {
+        println("sender still has " + s);
+    }
+    return 0;
+}

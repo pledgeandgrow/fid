@@ -4,69 +4,69 @@
 
 ## Contents
 
-- [JNI_VERSION_1_6:](#JNI_VERSION_1_6:) (const)
-- [JNI_VERSION_1_8:](#JNI_VERSION_1_8:) (const)
-- [JNI_VERSION_9:](#JNI_VERSION_9:) (const)
-- [JNI_VERSION_10:](#JNI_VERSION_10:) (const)
-- [JNI_VERSION_21:](#JNI_VERSION_21:) (const)
-- [JNI_OK:](#JNI_OK:) (const)
-- [JNI_ERR:](#JNI_ERR:) (const)
-- [JNI_EDETACHED:](#JNI_EDETACHED:) (const)
-- [JNI_EVERSION:](#JNI_EVERSION:) (const)
-- [JNI_ENOMEM:](#JNI_ENOMEM:) (const)
-- [JNI_EEXIST:](#JNI_EEXIST:) (const)
-- [JNI_EINVAL:](#JNI_EINVAL:) (const)
-- [JNI_COMMIT:](#JNI_COMMIT:) (const)
-- [JNI_ABORT:](#JNI_ABORT:) (const)
-- [JNI_INVALID_REF:](#JNI_INVALID_REF:) (const)
-- [JNI_LOCAL_REF:](#JNI_LOCAL_REF:) (const)
-- [JNI_GLOBAL_REF:](#JNI_GLOBAL_REF:) (const)
-- [JNI_WEAK_GLOBAL_REF:](#JNI_WEAK_GLOBAL_REF:) (const)
-- [JNI_KIND_OBJECT:](#JNI_KIND_OBJECT:) (const)
-- [JNI_KIND_BOOLEAN:](#JNI_KIND_BOOLEAN:) (const)
-- [JNI_KIND_BYTE:](#JNI_KIND_BYTE:) (const)
-- [JNI_KIND_CHAR:](#JNI_KIND_CHAR:) (const)
-- [JNI_KIND_SHORT:](#JNI_KIND_SHORT:) (const)
-- [JNI_KIND_INT:](#JNI_KIND_INT:) (const)
-- [JNI_KIND_LONG:](#JNI_KIND_LONG:) (const)
-- [JNI_KIND_FLOAT:](#JNI_KIND_FLOAT:) (const)
-- [JNI_KIND_DOUBLE:](#JNI_KIND_DOUBLE:) (const)
-- [JNI_KIND_VOID:](#JNI_KIND_VOID:) (const)
-- [JNI_FN_GET_VERSION:](#JNI_FN_GET_VERSION:) (const)
-- [JNI_FN_FIND_CLASS:](#JNI_FN_FIND_CLASS:) (const)
-- [JNI_FN_THROW_NEW:](#JNI_FN_THROW_NEW:) (const)
-- [JNI_FN_EXCEPTION_OCCURRED:](#JNI_FN_EXCEPTION_OCCURRED:) (const)
-- [JNI_FN_EXCEPTION_DESCRIBE:](#JNI_FN_EXCEPTION_DESCRIBE:) (const)
-- [JNI_FN_EXCEPTION_CLEAR:](#JNI_FN_EXCEPTION_CLEAR:) (const)
-- [JNI_FN_PUSH_LOCAL_FRAME:](#JNI_FN_PUSH_LOCAL_FRAME:) (const)
-- [JNI_FN_POP_LOCAL_FRAME:](#JNI_FN_POP_LOCAL_FRAME:) (const)
-- [JNI_FN_NEW_GLOBAL_REF:](#JNI_FN_NEW_GLOBAL_REF:) (const)
-- [JNI_FN_DELETE_GLOBAL_REF:](#JNI_FN_DELETE_GLOBAL_REF:) (const)
-- [JNI_FN_DELETE_LOCAL_REF:](#JNI_FN_DELETE_LOCAL_REF:) (const)
-- [JNI_FN_NEW_OBJECT_A:](#JNI_FN_NEW_OBJECT_A:) (const)
-- [JNI_FN_GET_OBJECT_CLASS:](#JNI_FN_GET_OBJECT_CLASS:) (const)
-- [JNI_FN_GET_METHOD_ID:](#JNI_FN_GET_METHOD_ID:) (const)
-- [JNI_FN_GET_FIELD_ID:](#JNI_FN_GET_FIELD_ID:) (const)
-- [JNI_FN_GET_STATIC_METHOD_ID:](#JNI_FN_GET_STATIC_METHOD_ID:) (const)
-- [JNI_FN_NEW_STRING:](#JNI_FN_NEW_STRING:) (const)
-- [JNI_FN_GET_STRING_LENGTH:](#JNI_FN_GET_STRING_LENGTH:) (const)
-- [JNI_FN_NEW_STRING_UTF:](#JNI_FN_NEW_STRING_UTF:) (const)
-- [JNI_FN_GET_STRING_UTF_LENGTH:](#JNI_FN_GET_STRING_UTF_LENGTH:) (const)
-- [JNI_FN_GET_STRING_UTF_CHARS:](#JNI_FN_GET_STRING_UTF_CHARS:) (const)
-- [JNI_FN_RELEASE_STRING_UTF_CHARS:](#JNI_FN_RELEASE_STRING_UTF_CHARS:) (const)
-- [JNI_FN_GET_ARRAY_LENGTH:](#JNI_FN_GET_ARRAY_LENGTH:) (const)
-- [JNI_FN_REGISTER_NATIVES:](#JNI_FN_REGISTER_NATIVES:) (const)
-- [JNI_FN_GET_JAVA_VM:](#JNI_FN_GET_JAVA_VM:) (const)
-- [JNI_FN_NEW_WEAK_GLOBAL_REF:](#JNI_FN_NEW_WEAK_GLOBAL_REF:) (const)
-- [JNI_FN_DELETE_WEAK_GLOBAL_REF:](#JNI_FN_DELETE_WEAK_GLOBAL_REF:) (const)
-- [JNI_FN_EXCEPTION_CHECK:](#JNI_FN_EXCEPTION_CHECK:) (const)
-- [JNI_FN_GET_OBJECT_REF_TYPE:](#JNI_FN_GET_OBJECT_REF_TYPE:) (const)
-- [JNI_TABLE_LEN:](#JNI_TABLE_LEN:) (const)
-- [JNI_VM_DESTROY:](#JNI_VM_DESTROY:) (const)
-- [JNI_VM_ATTACH_CURRENT_THREAD:](#JNI_VM_ATTACH_CURRENT_THREAD:) (const)
-- [JNI_VM_DETACH_CURRENT_THREAD:](#JNI_VM_DETACH_CURRENT_THREAD:) (const)
-- [JNI_VM_GET_ENV:](#JNI_VM_GET_ENV:) (const)
-- [JNI_VM_ATTACH_AS_DAEMON:](#JNI_VM_ATTACH_AS_DAEMON:) (const)
+- [JNI_VERSION_1_6](#JNI_VERSION_1_6) (const)
+- [JNI_VERSION_1_8](#JNI_VERSION_1_8) (const)
+- [JNI_VERSION_9](#JNI_VERSION_9) (const)
+- [JNI_VERSION_10](#JNI_VERSION_10) (const)
+- [JNI_VERSION_21](#JNI_VERSION_21) (const)
+- [JNI_OK](#JNI_OK) (const)
+- [JNI_ERR](#JNI_ERR) (const)
+- [JNI_EDETACHED](#JNI_EDETACHED) (const)
+- [JNI_EVERSION](#JNI_EVERSION) (const)
+- [JNI_ENOMEM](#JNI_ENOMEM) (const)
+- [JNI_EEXIST](#JNI_EEXIST) (const)
+- [JNI_EINVAL](#JNI_EINVAL) (const)
+- [JNI_COMMIT](#JNI_COMMIT) (const)
+- [JNI_ABORT](#JNI_ABORT) (const)
+- [JNI_INVALID_REF](#JNI_INVALID_REF) (const)
+- [JNI_LOCAL_REF](#JNI_LOCAL_REF) (const)
+- [JNI_GLOBAL_REF](#JNI_GLOBAL_REF) (const)
+- [JNI_WEAK_GLOBAL_REF](#JNI_WEAK_GLOBAL_REF) (const)
+- [JNI_KIND_OBJECT](#JNI_KIND_OBJECT) (const)
+- [JNI_KIND_BOOLEAN](#JNI_KIND_BOOLEAN) (const)
+- [JNI_KIND_BYTE](#JNI_KIND_BYTE) (const)
+- [JNI_KIND_CHAR](#JNI_KIND_CHAR) (const)
+- [JNI_KIND_SHORT](#JNI_KIND_SHORT) (const)
+- [JNI_KIND_INT](#JNI_KIND_INT) (const)
+- [JNI_KIND_LONG](#JNI_KIND_LONG) (const)
+- [JNI_KIND_FLOAT](#JNI_KIND_FLOAT) (const)
+- [JNI_KIND_DOUBLE](#JNI_KIND_DOUBLE) (const)
+- [JNI_KIND_VOID](#JNI_KIND_VOID) (const)
+- [JNI_FN_GET_VERSION](#JNI_FN_GET_VERSION) (const)
+- [JNI_FN_FIND_CLASS](#JNI_FN_FIND_CLASS) (const)
+- [JNI_FN_THROW_NEW](#JNI_FN_THROW_NEW) (const)
+- [JNI_FN_EXCEPTION_OCCURRED](#JNI_FN_EXCEPTION_OCCURRED) (const)
+- [JNI_FN_EXCEPTION_DESCRIBE](#JNI_FN_EXCEPTION_DESCRIBE) (const)
+- [JNI_FN_EXCEPTION_CLEAR](#JNI_FN_EXCEPTION_CLEAR) (const)
+- [JNI_FN_PUSH_LOCAL_FRAME](#JNI_FN_PUSH_LOCAL_FRAME) (const)
+- [JNI_FN_POP_LOCAL_FRAME](#JNI_FN_POP_LOCAL_FRAME) (const)
+- [JNI_FN_NEW_GLOBAL_REF](#JNI_FN_NEW_GLOBAL_REF) (const)
+- [JNI_FN_DELETE_GLOBAL_REF](#JNI_FN_DELETE_GLOBAL_REF) (const)
+- [JNI_FN_DELETE_LOCAL_REF](#JNI_FN_DELETE_LOCAL_REF) (const)
+- [JNI_FN_NEW_OBJECT_A](#JNI_FN_NEW_OBJECT_A) (const)
+- [JNI_FN_GET_OBJECT_CLASS](#JNI_FN_GET_OBJECT_CLASS) (const)
+- [JNI_FN_GET_METHOD_ID](#JNI_FN_GET_METHOD_ID) (const)
+- [JNI_FN_GET_FIELD_ID](#JNI_FN_GET_FIELD_ID) (const)
+- [JNI_FN_GET_STATIC_METHOD_ID](#JNI_FN_GET_STATIC_METHOD_ID) (const)
+- [JNI_FN_NEW_STRING](#JNI_FN_NEW_STRING) (const)
+- [JNI_FN_GET_STRING_LENGTH](#JNI_FN_GET_STRING_LENGTH) (const)
+- [JNI_FN_NEW_STRING_UTF](#JNI_FN_NEW_STRING_UTF) (const)
+- [JNI_FN_GET_STRING_UTF_LENGTH](#JNI_FN_GET_STRING_UTF_LENGTH) (const)
+- [JNI_FN_GET_STRING_UTF_CHARS](#JNI_FN_GET_STRING_UTF_CHARS) (const)
+- [JNI_FN_RELEASE_STRING_UTF_CHARS](#JNI_FN_RELEASE_STRING_UTF_CHARS) (const)
+- [JNI_FN_GET_ARRAY_LENGTH](#JNI_FN_GET_ARRAY_LENGTH) (const)
+- [JNI_FN_REGISTER_NATIVES](#JNI_FN_REGISTER_NATIVES) (const)
+- [JNI_FN_GET_JAVA_VM](#JNI_FN_GET_JAVA_VM) (const)
+- [JNI_FN_NEW_WEAK_GLOBAL_REF](#JNI_FN_NEW_WEAK_GLOBAL_REF) (const)
+- [JNI_FN_DELETE_WEAK_GLOBAL_REF](#JNI_FN_DELETE_WEAK_GLOBAL_REF) (const)
+- [JNI_FN_EXCEPTION_CHECK](#JNI_FN_EXCEPTION_CHECK) (const)
+- [JNI_FN_GET_OBJECT_REF_TYPE](#JNI_FN_GET_OBJECT_REF_TYPE) (const)
+- [JNI_TABLE_LEN](#JNI_TABLE_LEN) (const)
+- [JNI_VM_DESTROY](#JNI_VM_DESTROY) (const)
+- [JNI_VM_ATTACH_CURRENT_THREAD](#JNI_VM_ATTACH_CURRENT_THREAD) (const)
+- [JNI_VM_DETACH_CURRENT_THREAD](#JNI_VM_DETACH_CURRENT_THREAD) (const)
+- [JNI_VM_GET_ENV](#JNI_VM_GET_ENV) (const)
+- [JNI_VM_ATTACH_AS_DAEMON](#JNI_VM_ATTACH_AS_DAEMON) (const)
 - [jni_table_len](#jni_table_len) (function)
 - [jni_fn_name](#jni_fn_name) (function)
 - [jni_fn_index](#jni_fn_index) (function)
@@ -79,9 +79,9 @@
 - [jni_parse_sig](#jni_parse_sig) (function)
 - [jni_valid_field_desc](#jni_valid_field_desc) (function)
 - [jni_desc_kind](#jni_desc_kind) (function)
-- [JNI_CALL_VIRTUAL:](#JNI_CALL_VIRTUAL:) (const)
-- [JNI_CALL_NONVIRTUAL:](#JNI_CALL_NONVIRTUAL:) (const)
-- [JNI_CALL_STATIC:](#JNI_CALL_STATIC:) (const)
+- [JNI_CALL_VIRTUAL](#JNI_CALL_VIRTUAL) (const)
+- [JNI_CALL_NONVIRTUAL](#JNI_CALL_NONVIRTUAL) (const)
+- [JNI_CALL_STATIC](#JNI_CALL_STATIC) (const)
 - [jni_call_slot](#jni_call_slot) (function)
 - [jni_get_field_slot](#jni_get_field_slot) (function)
 - [jni_set_field_slot](#jni_set_field_slot) (function)
@@ -121,7 +121,7 @@
 - [jni_pop_local_frame](#jni_pop_local_frame) (function)
 - [jni_leak_report](#jni_leak_report) (function)
 
-## JNI_VERSION_1_6:
+## JNI_VERSION_1_6
 
 ```fides
 pub const JNI_VERSION_1_6: i64 = 0x00010006;
@@ -131,7 +131,7 @@ pub const JNI_VERSION_1_6: i64 = 0x00010006;
 
 ---
 
-## JNI_VERSION_1_8:
+## JNI_VERSION_1_8
 
 ```fides
 pub const JNI_VERSION_1_8: i64 = 0x00010008;
@@ -141,7 +141,7 @@ pub const JNI_VERSION_1_8: i64 = 0x00010008;
 
 ---
 
-## JNI_VERSION_9:
+## JNI_VERSION_9
 
 ```fides
 pub const JNI_VERSION_9: i64 = 0x00090000;
@@ -151,7 +151,7 @@ pub const JNI_VERSION_9: i64 = 0x00090000;
 
 ---
 
-## JNI_VERSION_10:
+## JNI_VERSION_10
 
 ```fides
 pub const JNI_VERSION_10: i64 = 0x000a0000;
@@ -161,7 +161,7 @@ pub const JNI_VERSION_10: i64 = 0x000a0000;
 
 ---
 
-## JNI_VERSION_21:
+## JNI_VERSION_21
 
 ```fides
 pub const JNI_VERSION_21: i64 = 0x00150000;
@@ -171,7 +171,7 @@ pub const JNI_VERSION_21: i64 = 0x00150000;
 
 ---
 
-## JNI_OK:
+## JNI_OK
 
 ```fides
 pub const JNI_OK: i64 = 0;
@@ -181,7 +181,7 @@ pub const JNI_OK: i64 = 0;
 
 ---
 
-## JNI_ERR:
+## JNI_ERR
 
 ```fides
 pub const JNI_ERR: i64 = -1;
@@ -191,7 +191,7 @@ pub const JNI_ERR: i64 = -1;
 
 ---
 
-## JNI_EDETACHED:
+## JNI_EDETACHED
 
 ```fides
 pub const JNI_EDETACHED: i64 = -2;
@@ -201,7 +201,7 @@ pub const JNI_EDETACHED: i64 = -2;
 
 ---
 
-## JNI_EVERSION:
+## JNI_EVERSION
 
 ```fides
 pub const JNI_EVERSION: i64 = -3;
@@ -211,7 +211,7 @@ pub const JNI_EVERSION: i64 = -3;
 
 ---
 
-## JNI_ENOMEM:
+## JNI_ENOMEM
 
 ```fides
 pub const JNI_ENOMEM: i64 = -4;
@@ -221,7 +221,7 @@ pub const JNI_ENOMEM: i64 = -4;
 
 ---
 
-## JNI_EEXIST:
+## JNI_EEXIST
 
 ```fides
 pub const JNI_EEXIST: i64 = -5;
@@ -231,7 +231,7 @@ pub const JNI_EEXIST: i64 = -5;
 
 ---
 
-## JNI_EINVAL:
+## JNI_EINVAL
 
 ```fides
 pub const JNI_EINVAL: i64 = -6;
@@ -241,7 +241,7 @@ pub const JNI_EINVAL: i64 = -6;
 
 ---
 
-## JNI_COMMIT:
+## JNI_COMMIT
 
 ```fides
 pub const JNI_COMMIT: i64 = 1;
@@ -251,7 +251,7 @@ pub const JNI_COMMIT: i64 = 1;
 
 ---
 
-## JNI_ABORT:
+## JNI_ABORT
 
 ```fides
 pub const JNI_ABORT: i64 = 2;
@@ -261,7 +261,7 @@ pub const JNI_ABORT: i64 = 2;
 
 ---
 
-## JNI_INVALID_REF:
+## JNI_INVALID_REF
 
 ```fides
 pub const JNI_INVALID_REF: i64 = 0;
@@ -271,7 +271,7 @@ pub const JNI_INVALID_REF: i64 = 0;
 
 ---
 
-## JNI_LOCAL_REF:
+## JNI_LOCAL_REF
 
 ```fides
 pub const JNI_LOCAL_REF: i64 = 1;
@@ -281,7 +281,7 @@ pub const JNI_LOCAL_REF: i64 = 1;
 
 ---
 
-## JNI_GLOBAL_REF:
+## JNI_GLOBAL_REF
 
 ```fides
 pub const JNI_GLOBAL_REF: i64 = 2;
@@ -291,7 +291,7 @@ pub const JNI_GLOBAL_REF: i64 = 2;
 
 ---
 
-## JNI_WEAK_GLOBAL_REF:
+## JNI_WEAK_GLOBAL_REF
 
 ```fides
 pub const JNI_WEAK_GLOBAL_REF: i64 = 3;
@@ -301,7 +301,7 @@ pub const JNI_WEAK_GLOBAL_REF: i64 = 3;
 
 ---
 
-## JNI_KIND_OBJECT:
+## JNI_KIND_OBJECT
 
 ```fides
 pub const JNI_KIND_OBJECT: i64 = 0;
@@ -311,7 +311,7 @@ pub const JNI_KIND_OBJECT: i64 = 0;
 
 ---
 
-## JNI_KIND_BOOLEAN:
+## JNI_KIND_BOOLEAN
 
 ```fides
 pub const JNI_KIND_BOOLEAN: i64 = 1;
@@ -321,7 +321,7 @@ pub const JNI_KIND_BOOLEAN: i64 = 1;
 
 ---
 
-## JNI_KIND_BYTE:
+## JNI_KIND_BYTE
 
 ```fides
 pub const JNI_KIND_BYTE: i64 = 2;
@@ -331,7 +331,7 @@ pub const JNI_KIND_BYTE: i64 = 2;
 
 ---
 
-## JNI_KIND_CHAR:
+## JNI_KIND_CHAR
 
 ```fides
 pub const JNI_KIND_CHAR: i64 = 3;
@@ -341,7 +341,7 @@ pub const JNI_KIND_CHAR: i64 = 3;
 
 ---
 
-## JNI_KIND_SHORT:
+## JNI_KIND_SHORT
 
 ```fides
 pub const JNI_KIND_SHORT: i64 = 4;
@@ -351,7 +351,7 @@ pub const JNI_KIND_SHORT: i64 = 4;
 
 ---
 
-## JNI_KIND_INT:
+## JNI_KIND_INT
 
 ```fides
 pub const JNI_KIND_INT: i64 = 5;
@@ -361,7 +361,7 @@ pub const JNI_KIND_INT: i64 = 5;
 
 ---
 
-## JNI_KIND_LONG:
+## JNI_KIND_LONG
 
 ```fides
 pub const JNI_KIND_LONG: i64 = 6;
@@ -371,7 +371,7 @@ pub const JNI_KIND_LONG: i64 = 6;
 
 ---
 
-## JNI_KIND_FLOAT:
+## JNI_KIND_FLOAT
 
 ```fides
 pub const JNI_KIND_FLOAT: i64 = 7;
@@ -381,7 +381,7 @@ pub const JNI_KIND_FLOAT: i64 = 7;
 
 ---
 
-## JNI_KIND_DOUBLE:
+## JNI_KIND_DOUBLE
 
 ```fides
 pub const JNI_KIND_DOUBLE: i64 = 8;
@@ -391,7 +391,7 @@ pub const JNI_KIND_DOUBLE: i64 = 8;
 
 ---
 
-## JNI_KIND_VOID:
+## JNI_KIND_VOID
 
 ```fides
 pub const JNI_KIND_VOID: i64 = 9;
@@ -401,7 +401,7 @@ pub const JNI_KIND_VOID: i64 = 9;
 
 ---
 
-## JNI_FN_GET_VERSION:
+## JNI_FN_GET_VERSION
 
 ```fides
 pub const JNI_FN_GET_VERSION: i64 = 4;
@@ -411,7 +411,7 @@ pub const JNI_FN_GET_VERSION: i64 = 4;
 
 ---
 
-## JNI_FN_FIND_CLASS:
+## JNI_FN_FIND_CLASS
 
 ```fides
 pub const JNI_FN_FIND_CLASS: i64 = 6;
@@ -421,7 +421,7 @@ pub const JNI_FN_FIND_CLASS: i64 = 6;
 
 ---
 
-## JNI_FN_THROW_NEW:
+## JNI_FN_THROW_NEW
 
 ```fides
 pub const JNI_FN_THROW_NEW: i64 = 14;
@@ -431,7 +431,7 @@ pub const JNI_FN_THROW_NEW: i64 = 14;
 
 ---
 
-## JNI_FN_EXCEPTION_OCCURRED:
+## JNI_FN_EXCEPTION_OCCURRED
 
 ```fides
 pub const JNI_FN_EXCEPTION_OCCURRED: i64 = 15;
@@ -441,7 +441,7 @@ pub const JNI_FN_EXCEPTION_OCCURRED: i64 = 15;
 
 ---
 
-## JNI_FN_EXCEPTION_DESCRIBE:
+## JNI_FN_EXCEPTION_DESCRIBE
 
 ```fides
 pub const JNI_FN_EXCEPTION_DESCRIBE: i64 = 16;
@@ -451,7 +451,7 @@ pub const JNI_FN_EXCEPTION_DESCRIBE: i64 = 16;
 
 ---
 
-## JNI_FN_EXCEPTION_CLEAR:
+## JNI_FN_EXCEPTION_CLEAR
 
 ```fides
 pub const JNI_FN_EXCEPTION_CLEAR: i64 = 17;
@@ -461,7 +461,7 @@ pub const JNI_FN_EXCEPTION_CLEAR: i64 = 17;
 
 ---
 
-## JNI_FN_PUSH_LOCAL_FRAME:
+## JNI_FN_PUSH_LOCAL_FRAME
 
 ```fides
 pub const JNI_FN_PUSH_LOCAL_FRAME: i64 = 19;
@@ -471,7 +471,7 @@ pub const JNI_FN_PUSH_LOCAL_FRAME: i64 = 19;
 
 ---
 
-## JNI_FN_POP_LOCAL_FRAME:
+## JNI_FN_POP_LOCAL_FRAME
 
 ```fides
 pub const JNI_FN_POP_LOCAL_FRAME: i64 = 20;
@@ -481,7 +481,7 @@ pub const JNI_FN_POP_LOCAL_FRAME: i64 = 20;
 
 ---
 
-## JNI_FN_NEW_GLOBAL_REF:
+## JNI_FN_NEW_GLOBAL_REF
 
 ```fides
 pub const JNI_FN_NEW_GLOBAL_REF: i64 = 21;
@@ -491,7 +491,7 @@ pub const JNI_FN_NEW_GLOBAL_REF: i64 = 21;
 
 ---
 
-## JNI_FN_DELETE_GLOBAL_REF:
+## JNI_FN_DELETE_GLOBAL_REF
 
 ```fides
 pub const JNI_FN_DELETE_GLOBAL_REF: i64 = 22;
@@ -501,7 +501,7 @@ pub const JNI_FN_DELETE_GLOBAL_REF: i64 = 22;
 
 ---
 
-## JNI_FN_DELETE_LOCAL_REF:
+## JNI_FN_DELETE_LOCAL_REF
 
 ```fides
 pub const JNI_FN_DELETE_LOCAL_REF: i64 = 23;
@@ -511,7 +511,7 @@ pub const JNI_FN_DELETE_LOCAL_REF: i64 = 23;
 
 ---
 
-## JNI_FN_NEW_OBJECT_A:
+## JNI_FN_NEW_OBJECT_A
 
 ```fides
 pub const JNI_FN_NEW_OBJECT_A: i64 = 30;
@@ -521,7 +521,7 @@ pub const JNI_FN_NEW_OBJECT_A: i64 = 30;
 
 ---
 
-## JNI_FN_GET_OBJECT_CLASS:
+## JNI_FN_GET_OBJECT_CLASS
 
 ```fides
 pub const JNI_FN_GET_OBJECT_CLASS: i64 = 31;
@@ -531,7 +531,7 @@ pub const JNI_FN_GET_OBJECT_CLASS: i64 = 31;
 
 ---
 
-## JNI_FN_GET_METHOD_ID:
+## JNI_FN_GET_METHOD_ID
 
 ```fides
 pub const JNI_FN_GET_METHOD_ID: i64 = 33;
@@ -541,7 +541,7 @@ pub const JNI_FN_GET_METHOD_ID: i64 = 33;
 
 ---
 
-## JNI_FN_GET_FIELD_ID:
+## JNI_FN_GET_FIELD_ID
 
 ```fides
 pub const JNI_FN_GET_FIELD_ID: i64 = 94;
@@ -551,7 +551,7 @@ pub const JNI_FN_GET_FIELD_ID: i64 = 94;
 
 ---
 
-## JNI_FN_GET_STATIC_METHOD_ID:
+## JNI_FN_GET_STATIC_METHOD_ID
 
 ```fides
 pub const JNI_FN_GET_STATIC_METHOD_ID: i64 = 113;
@@ -561,7 +561,7 @@ pub const JNI_FN_GET_STATIC_METHOD_ID: i64 = 113;
 
 ---
 
-## JNI_FN_NEW_STRING:
+## JNI_FN_NEW_STRING
 
 ```fides
 pub const JNI_FN_NEW_STRING: i64 = 163;
@@ -571,7 +571,7 @@ pub const JNI_FN_NEW_STRING: i64 = 163;
 
 ---
 
-## JNI_FN_GET_STRING_LENGTH:
+## JNI_FN_GET_STRING_LENGTH
 
 ```fides
 pub const JNI_FN_GET_STRING_LENGTH: i64 = 164;
@@ -581,7 +581,7 @@ pub const JNI_FN_GET_STRING_LENGTH: i64 = 164;
 
 ---
 
-## JNI_FN_NEW_STRING_UTF:
+## JNI_FN_NEW_STRING_UTF
 
 ```fides
 pub const JNI_FN_NEW_STRING_UTF: i64 = 167;
@@ -591,7 +591,7 @@ pub const JNI_FN_NEW_STRING_UTF: i64 = 167;
 
 ---
 
-## JNI_FN_GET_STRING_UTF_LENGTH:
+## JNI_FN_GET_STRING_UTF_LENGTH
 
 ```fides
 pub const JNI_FN_GET_STRING_UTF_LENGTH: i64 = 168;
@@ -601,7 +601,7 @@ pub const JNI_FN_GET_STRING_UTF_LENGTH: i64 = 168;
 
 ---
 
-## JNI_FN_GET_STRING_UTF_CHARS:
+## JNI_FN_GET_STRING_UTF_CHARS
 
 ```fides
 pub const JNI_FN_GET_STRING_UTF_CHARS: i64 = 169;
@@ -611,7 +611,7 @@ pub const JNI_FN_GET_STRING_UTF_CHARS: i64 = 169;
 
 ---
 
-## JNI_FN_RELEASE_STRING_UTF_CHARS:
+## JNI_FN_RELEASE_STRING_UTF_CHARS
 
 ```fides
 pub const JNI_FN_RELEASE_STRING_UTF_CHARS: i64 = 170;
@@ -621,7 +621,7 @@ pub const JNI_FN_RELEASE_STRING_UTF_CHARS: i64 = 170;
 
 ---
 
-## JNI_FN_GET_ARRAY_LENGTH:
+## JNI_FN_GET_ARRAY_LENGTH
 
 ```fides
 pub const JNI_FN_GET_ARRAY_LENGTH: i64 = 171;
@@ -631,7 +631,7 @@ pub const JNI_FN_GET_ARRAY_LENGTH: i64 = 171;
 
 ---
 
-## JNI_FN_REGISTER_NATIVES:
+## JNI_FN_REGISTER_NATIVES
 
 ```fides
 pub const JNI_FN_REGISTER_NATIVES: i64 = 215;
@@ -641,7 +641,7 @@ pub const JNI_FN_REGISTER_NATIVES: i64 = 215;
 
 ---
 
-## JNI_FN_GET_JAVA_VM:
+## JNI_FN_GET_JAVA_VM
 
 ```fides
 pub const JNI_FN_GET_JAVA_VM: i64 = 219;
@@ -651,7 +651,7 @@ pub const JNI_FN_GET_JAVA_VM: i64 = 219;
 
 ---
 
-## JNI_FN_NEW_WEAK_GLOBAL_REF:
+## JNI_FN_NEW_WEAK_GLOBAL_REF
 
 ```fides
 pub const JNI_FN_NEW_WEAK_GLOBAL_REF: i64 = 226;
@@ -661,7 +661,7 @@ pub const JNI_FN_NEW_WEAK_GLOBAL_REF: i64 = 226;
 
 ---
 
-## JNI_FN_DELETE_WEAK_GLOBAL_REF:
+## JNI_FN_DELETE_WEAK_GLOBAL_REF
 
 ```fides
 pub const JNI_FN_DELETE_WEAK_GLOBAL_REF: i64 = 227;
@@ -671,7 +671,7 @@ pub const JNI_FN_DELETE_WEAK_GLOBAL_REF: i64 = 227;
 
 ---
 
-## JNI_FN_EXCEPTION_CHECK:
+## JNI_FN_EXCEPTION_CHECK
 
 ```fides
 pub const JNI_FN_EXCEPTION_CHECK: i64 = 228;
@@ -681,7 +681,7 @@ pub const JNI_FN_EXCEPTION_CHECK: i64 = 228;
 
 ---
 
-## JNI_FN_GET_OBJECT_REF_TYPE:
+## JNI_FN_GET_OBJECT_REF_TYPE
 
 ```fides
 pub const JNI_FN_GET_OBJECT_REF_TYPE: i64 = 232;
@@ -691,7 +691,7 @@ pub const JNI_FN_GET_OBJECT_REF_TYPE: i64 = 232;
 
 ---
 
-## JNI_TABLE_LEN:
+## JNI_TABLE_LEN
 
 Slots in the table of JNI 21 (GetModule is 233, IsVirtualThread 234).
 
@@ -703,7 +703,7 @@ pub const JNI_TABLE_LEN: i64 = 235;
 
 ---
 
-## JNI_VM_DESTROY:
+## JNI_VM_DESTROY
 
 ```fides
 pub const JNI_VM_DESTROY: i64 = 3;
@@ -713,7 +713,7 @@ pub const JNI_VM_DESTROY: i64 = 3;
 
 ---
 
-## JNI_VM_ATTACH_CURRENT_THREAD:
+## JNI_VM_ATTACH_CURRENT_THREAD
 
 ```fides
 pub const JNI_VM_ATTACH_CURRENT_THREAD: i64 = 4;
@@ -723,7 +723,7 @@ pub const JNI_VM_ATTACH_CURRENT_THREAD: i64 = 4;
 
 ---
 
-## JNI_VM_DETACH_CURRENT_THREAD:
+## JNI_VM_DETACH_CURRENT_THREAD
 
 ```fides
 pub const JNI_VM_DETACH_CURRENT_THREAD: i64 = 5;
@@ -733,7 +733,7 @@ pub const JNI_VM_DETACH_CURRENT_THREAD: i64 = 5;
 
 ---
 
-## JNI_VM_GET_ENV:
+## JNI_VM_GET_ENV
 
 ```fides
 pub const JNI_VM_GET_ENV: i64 = 6;
@@ -743,7 +743,7 @@ pub const JNI_VM_GET_ENV: i64 = 6;
 
 ---
 
-## JNI_VM_ATTACH_AS_DAEMON:
+## JNI_VM_ATTACH_AS_DAEMON
 
 ```fides
 pub const JNI_VM_ATTACH_AS_DAEMON: i64 = 7;
@@ -974,7 +974,7 @@ pub fn jni_desc_kind(d: str) -> i64 {
 
 ---
 
-## JNI_CALL_VIRTUAL:
+## JNI_CALL_VIRTUAL
 
 Call style for jni_call_slot.
 
@@ -986,7 +986,7 @@ pub const JNI_CALL_VIRTUAL: i64 = 0;
 
 ---
 
-## JNI_CALL_NONVIRTUAL:
+## JNI_CALL_NONVIRTUAL
 
 ```fides
 pub const JNI_CALL_NONVIRTUAL: i64 = 1;
@@ -996,7 +996,7 @@ pub const JNI_CALL_NONVIRTUAL: i64 = 1;
 
 ---
 
-## JNI_CALL_STATIC:
+## JNI_CALL_STATIC
 
 ```fides
 pub const JNI_CALL_STATIC: i64 = 2;
@@ -1730,4 +1730,4 @@ pub fn jni_leak_report(e: &JniEnv) -> str {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -111,3 +111,138 @@ pub fn uart_init_seq(baud: i64) -> Vec<i64> {
     // DTR+RTS+OUT2
     return seq;
 }
+
+// ─── PL011 (ARM PrimeCell) — the UART of qemu's virt machine, the
+// Raspberry Pi's full UART, most ARM SoCs. 32-bit registers at 4-byte
+// offsets from the base (qemu virt: 0x09000000, Pi 3/4: 0x3F201000).
+// Register offsets in bytes.
+pub fn PL011_DR() -> i64 {
+    return 0;
+}
+// data register
+pub fn PL011_FR() -> i64 {
+    return 24;
+}
+// flag register (0x18)
+pub fn PL011_IBRD() -> i64 {
+    return 36;
+}
+// integer baud rate divisor (0x24)
+pub fn PL011_FBRD() -> i64 {
+    return 40;
+}
+// fractional baud rate divisor (0x28)
+pub fn PL011_LCRH() -> i64 {
+    return 44;
+}
+// line control (0x2C)
+pub fn PL011_CR() -> i64 {
+    return 48;
+}
+// control register (0x30)
+pub fn PL011_IMSC() -> i64 {
+    return 56;
+}
+// interrupt mask (0x38)
+pub fn PL011_ICR() -> i64 {
+    return 68;
+}
+// interrupt clear (0x44)
+
+// FR bits.
+pub fn PL011_FR_BUSY() -> i64 {
+    return 8;
+}
+// UART busy transmitting
+pub fn PL011_FR_RXFE() -> i64 {
+    return 16;
+}
+// receive FIFO empty
+pub fn PL011_FR_TXFF() -> i64 {
+    return 32;
+}
+// transmit FIFO full
+pub fn PL011_FR_TXFE() -> i64 {
+    return 128;
+}
+// transmit FIFO empty
+
+// CR bits.
+pub fn PL011_CR_EN() -> i64 {
+    return 1;
+}
+// UART enable
+pub fn PL011_CR_TXE() -> i64 {
+    return 256;
+}
+// transmit enable
+pub fn PL011_CR_RXE() -> i64 {
+    return 512;
+}
+// receive enable
+
+/// The base address of qemu's virt machine PL011.
+pub fn pl011_qemu_virt_base() -> i64 {
+    return 150994944;
+}
+// 0x09000000
+
+/// The integer baud divisor: divisor = uartclk / (16 * baud).
+///
+/// Example:
+///   assert_eq(pl011_ibrd(24000000, 115200), 13);
+///   assert_eq(pl011_fbrd(24000000, 115200), 1);
+///   assert_eq(pl011_lcrh_8n1(), 112);
+///   assert_eq(pl011_cr_std(), 769);
+pub fn pl011_ibrd(uartclk: i64, baud: i64) -> i64 {
+    if baud <= 0 {
+        return 1;
+    }
+    return (pl011_div64(uartclk, baud) >> 6) & 65535;
+}
+
+/// The fractional baud divisor (6 bits): round(frac * 64).
+pub fn pl011_fbrd(uartclk: i64, baud: i64) -> i64 {
+    if baud <= 0 {
+        return 0;
+    }
+    return pl011_div64(uartclk, baud) & 63;
+}
+
+// divisor in fixed point with 6 fractional bits, rounded:
+// clk / (16 * baud) * 64 = clk * 4 / baud
+fn pl011_div64(uartclk: i64, baud: i64) -> i64 {
+    return (uartclk * 4 + baud / 2) / baud;
+}
+
+/// LCRH for 8 data bits, no parity, 1 stop bit, FIFOs on:
+/// WLEN=11 (bits 6:5 = 0x60) plus FEN (0x10).
+pub fn pl011_lcrh_8n1() -> i64 {
+    return 112;
+}
+
+/// The control value for a running UART: enable + TX + RX.
+pub fn pl011_cr_std() -> i64 {
+    return 769;
+}
+
+/// The polled-mode init sequence: the register writes in order, each
+/// packed as offset*65536+value (the offsets are bytes from the base,
+/// the values fit 16 bits) — UART off, interrupts cleared, the baud
+/// divisors, 8N1 with FIFOs, interrupts masked, UART on.
+pub fn pl011_init_seq(uartclk: i64, baud: i64) -> Vec<i64> {
+    var seq: Vec<i64> = Vec::new();
+    seq.push(PL011_CR() * 65536 + 0);
+    // UART off
+    seq.push(PL011_ICR() * 65536 + 0x7FF);
+    // interrupts cleared
+    seq.push(PL011_IBRD() * 65536 + pl011_ibrd(uartclk, baud));
+    seq.push(PL011_FBRD() * 65536 + pl011_fbrd(uartclk, baud));
+    seq.push(PL011_LCRH() * 65536 + pl011_lcrh_8n1());
+    // 8N1, FIFOs on
+    seq.push(PL011_IMSC() * 65536 + 0);
+    // interrupts masked: polled mode
+    seq.push(PL011_CR() * 65536 + pl011_cr_std());
+    // UART on, TX+RX
+    return seq;
+}

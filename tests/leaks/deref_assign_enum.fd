@@ -1,0 +1,114 @@
+// FC18: replacing an enum through a mutable reference drops the old value,
+// and the bindings of a `match` whose arm replaces the value it matched
+// (`*p = ..` or `x = ..`) own copies, so they stay valid after the drop
+// (the comptime pass's `*expr = Expr::Call(callee, args)` pattern).
+
+enum E {
+    Lit(i64),
+    Name(str),
+    Bin(str, Box<E>, Box<E>),
+    Call(str, Vec<E>),
+}
+
+fn unbox(b: Box<E>) -> E {
+    match b {
+        E::Lit(v) => {
+            return E::Lit(v);
+        }
+        E::Name(s) => {
+            return E::Name(s);
+        }
+        E::Bin(o, l, r) => {
+            return E::Bin(o, l, r);
+        }
+        E::Call(c, a) => {
+            return E::Call(c, a);
+        }
+    }
+    return E::Lit(0);
+}
+
+fn show(e: E) -> str {
+    match e {
+        E::Lit(v) => {
+            return int_to_str(v);
+        }
+        E::Name(s) => {
+            return s;
+        }
+        E::Bin(o, l, r) => {
+            return "(" + show(unbox(l)) + o + show(unbox(r)) + ")";
+        }
+        E::Call(c, a) => {
+            var s: str = c + "[";
+            var i: i64 = 0;
+            while i < a.len() {
+                s = s + show(a.get(i)) + ";";
+                i = i + 1;
+            }
+            return s + "]";
+        }
+    }
+    return "";
+}
+
+// as aggressive_comptime_expr: rebuild the node from its own bindings
+fn walk(x: &mut E) {
+    match x {
+        E::Bin(op, left, right) => {
+            var l: E = unbox(left);
+            walk(&mut l);
+            var r: E = unbox(right);
+            walk(&mut r);
+            *x = E::Bin(op, Box::new(l), Box::new(r));
+            // read after the replacement: the binding owns a copy
+            if op == "?" {
+                println(op);
+            }
+        }
+        E::Call(callee, args) => {
+            var i: i64 = 0;
+            while i < args.len() {
+                var a: E = args.get(i);
+                walk(&mut a);
+                args.set(i, a);
+                i = i + 1;
+            }
+            *x = E::Call(callee, args);
+            if callee == "one" && args.len() == 0 {
+                *x = E::Lit(1);
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+fn set_name(p: &mut E, n: i64) {
+    *p = E::Name(f"name{n}");
+}
+
+fn main() {
+    var args: Vec<E> = Vec::new();
+    args.push(E::Name(f"n{1}"));
+    args.push(E::Call(f"one", Vec::new()));
+    var w: E = E::Bin(f"+", Box::new(E::Call(f"f{3}", args)), Box::new(E::Lit(4)));
+    walk(&mut w);
+    println(show(w));
+    var n: E = E::Lit(0);
+    set_name(&mut n, 1);
+    set_name(&mut n, 2);
+    println(show(n));
+    var v: Vec<str> = Vec::new();
+    v.push(f"a{1}");
+    var x: E = E::Call(f"f{2}", Vec::new());
+    match x {
+        E::Call(callee, cargs) => {
+            x = E::Lit(cargs.len());
+            println(callee);
+        }
+        _ => {
+        }
+    }
+    println(f"{show(x)} {v.get(0)}");
+}

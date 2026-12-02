@@ -4,8 +4,8 @@
 
 ## Contents
 
-- [SENSOR_I2C:](#SENSOR_I2C:) (const)
-- [SENSOR_SPI:](#SENSOR_SPI:) (const)
+- [SENSOR_I2C](#SENSOR_I2C) (const)
+- [SENSOR_SPI](#SENSOR_SPI) (const)
 - [SensorBus](#SensorBus) (struct)
 - [sensor_on_i2c](#sensor_on_i2c) (function)
 - [sensor_on_spi](#sensor_on_spi) (function)
@@ -14,20 +14,20 @@
 - [sensor_read_reg](#sensor_read_reg) (function)
 - [sensor_command](#sensor_command) (function)
 - [sensor_read_raw](#sensor_read_raw) (function)
-- [BME280_ADDR:](#BME280_ADDR:) (const)
-- [BME280_ADDR_ALT:](#BME280_ADDR_ALT:) (const)
-- [BME280_CHIP_ID:](#BME280_CHIP_ID:) (const)
-- [BMP280_CHIP_ID:](#BMP280_CHIP_ID:) (const)
-- [BME280_REG_ID:](#BME280_REG_ID:) (const)
-- [BME280_REG_RESET:](#BME280_REG_RESET:) (const)
-- [BME280_REG_CTRL_HUM:](#BME280_REG_CTRL_HUM:) (const)
-- [BME280_REG_STATUS:](#BME280_REG_STATUS:) (const)
-- [BME280_REG_CTRL_MEAS:](#BME280_REG_CTRL_MEAS:) (const)
-- [BME280_REG_CONFIG:](#BME280_REG_CONFIG:) (const)
-- [BME280_REG_DATA:](#BME280_REG_DATA:) (const)
-- [BME280_MODE_SLEEP:](#BME280_MODE_SLEEP:) (const)
-- [BME280_MODE_FORCED:](#BME280_MODE_FORCED:) (const)
-- [BME280_MODE_NORMAL:](#BME280_MODE_NORMAL:) (const)
+- [BME280_ADDR](#BME280_ADDR) (const)
+- [BME280_ADDR_ALT](#BME280_ADDR_ALT) (const)
+- [BME280_CHIP_ID](#BME280_CHIP_ID) (const)
+- [BMP280_CHIP_ID](#BMP280_CHIP_ID) (const)
+- [BME280_REG_ID](#BME280_REG_ID) (const)
+- [BME280_REG_RESET](#BME280_REG_RESET) (const)
+- [BME280_REG_CTRL_HUM](#BME280_REG_CTRL_HUM) (const)
+- [BME280_REG_STATUS](#BME280_REG_STATUS) (const)
+- [BME280_REG_CTRL_MEAS](#BME280_REG_CTRL_MEAS) (const)
+- [BME280_REG_CONFIG](#BME280_REG_CONFIG) (const)
+- [BME280_REG_DATA](#BME280_REG_DATA) (const)
+- [BME280_MODE_SLEEP](#BME280_MODE_SLEEP) (const)
+- [BME280_MODE_FORCED](#BME280_MODE_FORCED) (const)
+- [BME280_MODE_NORMAL](#BME280_MODE_NORMAL) (const)
 - [Bme280Cal](#Bme280Cal) (struct)
 - [bme280_parse_cal](#bme280_parse_cal) (function)
 - [bme280_t_fine](#bme280_t_fine) (function)
@@ -40,75 +40,75 @@
 - [Bme280](#Bme280) (struct)
 - [bme280_init](#bme280_init) (function)
 - [bme280_read](#bme280_read) (function)
-- [MPU6050_ADDR:](#MPU6050_ADDR:) (const)
-- [MPU6050_WHO_AM_I_VALUE:](#MPU6050_WHO_AM_I_VALUE:) (const)
-- [MPU6050_REG_SMPLRT_DIV:](#MPU6050_REG_SMPLRT_DIV:) (const)
-- [MPU6050_REG_CONFIG:](#MPU6050_REG_CONFIG:) (const)
-- [MPU6050_REG_GYRO_CONFIG:](#MPU6050_REG_GYRO_CONFIG:) (const)
-- [MPU6050_REG_ACCEL_CONFIG:](#MPU6050_REG_ACCEL_CONFIG:) (const)
-- [MPU6050_REG_ACCEL_XOUT_H:](#MPU6050_REG_ACCEL_XOUT_H:) (const)
-- [MPU6050_REG_PWR_MGMT_1:](#MPU6050_REG_PWR_MGMT_1:) (const)
-- [MPU6050_REG_WHO_AM_I:](#MPU6050_REG_WHO_AM_I:) (const)
+- [MPU6050_ADDR](#MPU6050_ADDR) (const)
+- [MPU6050_WHO_AM_I_VALUE](#MPU6050_WHO_AM_I_VALUE) (const)
+- [MPU6050_REG_SMPLRT_DIV](#MPU6050_REG_SMPLRT_DIV) (const)
+- [MPU6050_REG_CONFIG](#MPU6050_REG_CONFIG) (const)
+- [MPU6050_REG_GYRO_CONFIG](#MPU6050_REG_GYRO_CONFIG) (const)
+- [MPU6050_REG_ACCEL_CONFIG](#MPU6050_REG_ACCEL_CONFIG) (const)
+- [MPU6050_REG_ACCEL_XOUT_H](#MPU6050_REG_ACCEL_XOUT_H) (const)
+- [MPU6050_REG_PWR_MGMT_1](#MPU6050_REG_PWR_MGMT_1) (const)
+- [MPU6050_REG_WHO_AM_I](#MPU6050_REG_WHO_AM_I) (const)
 - [mpu6050_accel_lsb_per_g](#mpu6050_accel_lsb_per_g) (function)
 - [mpu6050_gyro_lsb10](#mpu6050_gyro_lsb10) (function)
 - [Mpu6050](#Mpu6050) (struct)
 - [mpu6050_init](#mpu6050_init) (function)
 - [mpu6050_scale](#mpu6050_scale) (function)
 - [mpu6050_read](#mpu6050_read) (function)
-- [VL53L0X_ADDR:](#VL53L0X_ADDR:) (const)
-- [VL53L0X_REG_SYSRANGE_START:](#VL53L0X_REG_SYSRANGE_START:) (const)
-- [VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR:](#VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR:) (const)
-- [VL53L0X_REG_RESULT_INTERRUPT_STATUS:](#VL53L0X_REG_RESULT_INTERRUPT_STATUS:) (const)
-- [VL53L0X_REG_RESULT_RANGE_STATUS:](#VL53L0X_REG_RESULT_RANGE_STATUS:) (const)
-- [VL53L0X_REG_MODEL_ID:](#VL53L0X_REG_MODEL_ID:) (const)
-- [VL53L0X_REG_REVISION_ID:](#VL53L0X_REG_REVISION_ID:) (const)
-- [VL53L0X_MODEL_ID_VALUE:](#VL53L0X_MODEL_ID_VALUE:) (const)
+- [VL53L0X_ADDR](#VL53L0X_ADDR) (const)
+- [VL53L0X_REG_SYSRANGE_START](#VL53L0X_REG_SYSRANGE_START) (const)
+- [VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR](#VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR) (const)
+- [VL53L0X_REG_RESULT_INTERRUPT_STATUS](#VL53L0X_REG_RESULT_INTERRUPT_STATUS) (const)
+- [VL53L0X_REG_RESULT_RANGE_STATUS](#VL53L0X_REG_RESULT_RANGE_STATUS) (const)
+- [VL53L0X_REG_MODEL_ID](#VL53L0X_REG_MODEL_ID) (const)
+- [VL53L0X_REG_REVISION_ID](#VL53L0X_REG_REVISION_ID) (const)
+- [VL53L0X_MODEL_ID_VALUE](#VL53L0X_MODEL_ID_VALUE) (const)
 - [vl53l0x_range_status](#vl53l0x_range_status) (function)
 - [vl53l0x_present](#vl53l0x_present) (function)
 - [vl53l0x_start_single](#vl53l0x_start_single) (function)
 - [vl53l0x_read_result](#vl53l0x_read_result) (function)
-- [SHT3X_ADDR:](#SHT3X_ADDR:) (const)
-- [SHT3X_ADDR_ALT:](#SHT3X_ADDR_ALT:) (const)
-- [SHT3X_MEAS_HIGH_STRETCH:](#SHT3X_MEAS_HIGH_STRETCH:) (const)
-- [SHT3X_MEAS_MED_STRETCH:](#SHT3X_MEAS_MED_STRETCH:) (const)
-- [SHT3X_MEAS_LOW_STRETCH:](#SHT3X_MEAS_LOW_STRETCH:) (const)
-- [SHT3X_MEAS_HIGH:](#SHT3X_MEAS_HIGH:) (const)
-- [SHT3X_MEAS_MED:](#SHT3X_MEAS_MED:) (const)
-- [SHT3X_MEAS_LOW:](#SHT3X_MEAS_LOW:) (const)
-- [SHT3X_SOFT_RESET:](#SHT3X_SOFT_RESET:) (const)
-- [SHT3X_HEATER_ON:](#SHT3X_HEATER_ON:) (const)
-- [SHT3X_HEATER_OFF:](#SHT3X_HEATER_OFF:) (const)
-- [SHT3X_READ_STATUS:](#SHT3X_READ_STATUS:) (const)
-- [SHT3X_CLEAR_STATUS:](#SHT3X_CLEAR_STATUS:) (const)
+- [SHT3X_ADDR](#SHT3X_ADDR) (const)
+- [SHT3X_ADDR_ALT](#SHT3X_ADDR_ALT) (const)
+- [SHT3X_MEAS_HIGH_STRETCH](#SHT3X_MEAS_HIGH_STRETCH) (const)
+- [SHT3X_MEAS_MED_STRETCH](#SHT3X_MEAS_MED_STRETCH) (const)
+- [SHT3X_MEAS_LOW_STRETCH](#SHT3X_MEAS_LOW_STRETCH) (const)
+- [SHT3X_MEAS_HIGH](#SHT3X_MEAS_HIGH) (const)
+- [SHT3X_MEAS_MED](#SHT3X_MEAS_MED) (const)
+- [SHT3X_MEAS_LOW](#SHT3X_MEAS_LOW) (const)
+- [SHT3X_SOFT_RESET](#SHT3X_SOFT_RESET) (const)
+- [SHT3X_HEATER_ON](#SHT3X_HEATER_ON) (const)
+- [SHT3X_HEATER_OFF](#SHT3X_HEATER_OFF) (const)
+- [SHT3X_READ_STATUS](#SHT3X_READ_STATUS) (const)
+- [SHT3X_CLEAR_STATUS](#SHT3X_CLEAR_STATUS) (const)
 - [sht3x_crc8](#sht3x_crc8) (function)
 - [sht3x_command_bytes](#sht3x_command_bytes) (function)
 - [sht3x_temp_c100](#sht3x_temp_c100) (function)
 - [sht3x_rh100](#sht3x_rh100) (function)
 - [sht3x_decode](#sht3x_decode) (function)
 - [sht3x_measure](#sht3x_measure) (function)
-- [BH1750_ADDR:](#BH1750_ADDR:) (const)
-- [BH1750_ADDR_ALT:](#BH1750_ADDR_ALT:) (const)
-- [BH1750_POWER_DOWN:](#BH1750_POWER_DOWN:) (const)
-- [BH1750_POWER_ON:](#BH1750_POWER_ON:) (const)
-- [BH1750_RESET:](#BH1750_RESET:) (const)
-- [BH1750_CONT_H:](#BH1750_CONT_H:) (const)
-- [BH1750_CONT_H2:](#BH1750_CONT_H2:) (const)
-- [BH1750_CONT_L:](#BH1750_CONT_L:) (const)
-- [BH1750_ONE_H:](#BH1750_ONE_H:) (const)
-- [BH1750_ONE_H2:](#BH1750_ONE_H2:) (const)
-- [BH1750_ONE_L:](#BH1750_ONE_L:) (const)
-- [BH1750_MTREG_DEFAULT:](#BH1750_MTREG_DEFAULT:) (const)
+- [BH1750_ADDR](#BH1750_ADDR) (const)
+- [BH1750_ADDR_ALT](#BH1750_ADDR_ALT) (const)
+- [BH1750_POWER_DOWN](#BH1750_POWER_DOWN) (const)
+- [BH1750_POWER_ON](#BH1750_POWER_ON) (const)
+- [BH1750_RESET](#BH1750_RESET) (const)
+- [BH1750_CONT_H](#BH1750_CONT_H) (const)
+- [BH1750_CONT_H2](#BH1750_CONT_H2) (const)
+- [BH1750_CONT_L](#BH1750_CONT_L) (const)
+- [BH1750_ONE_H](#BH1750_ONE_H) (const)
+- [BH1750_ONE_H2](#BH1750_ONE_H2) (const)
+- [BH1750_ONE_L](#BH1750_ONE_L) (const)
+- [BH1750_MTREG_DEFAULT](#BH1750_MTREG_DEFAULT) (const)
 - [bh1750_mtreg_commands](#bh1750_mtreg_commands) (function)
 - [bh1750_lux100](#bh1750_lux100) (function)
 - [bh1750_read_lux100](#bh1750_read_lux100) (function)
-- [INA219_ADDR:](#INA219_ADDR:) (const)
-- [INA219_REG_CONFIG:](#INA219_REG_CONFIG:) (const)
-- [INA219_REG_SHUNT:](#INA219_REG_SHUNT:) (const)
-- [INA219_REG_BUS:](#INA219_REG_BUS:) (const)
-- [INA219_REG_POWER:](#INA219_REG_POWER:) (const)
-- [INA219_REG_CURRENT:](#INA219_REG_CURRENT:) (const)
-- [INA219_REG_CAL:](#INA219_REG_CAL:) (const)
-- [INA219_CONFIG_DEFAULT:](#INA219_CONFIG_DEFAULT:) (const)
+- [INA219_ADDR](#INA219_ADDR) (const)
+- [INA219_REG_CONFIG](#INA219_REG_CONFIG) (const)
+- [INA219_REG_SHUNT](#INA219_REG_SHUNT) (const)
+- [INA219_REG_BUS](#INA219_REG_BUS) (const)
+- [INA219_REG_POWER](#INA219_REG_POWER) (const)
+- [INA219_REG_CURRENT](#INA219_REG_CURRENT) (const)
+- [INA219_REG_CAL](#INA219_REG_CAL) (const)
+- [INA219_CONFIG_DEFAULT](#INA219_CONFIG_DEFAULT) (const)
 - [ina219_config](#ina219_config) (function)
 - [ina219_calibration](#ina219_calibration) (function)
 - [ina219_shunt_uv](#ina219_shunt_uv) (function)
@@ -123,7 +123,7 @@
 - [ina219_init](#ina219_init) (function)
 - [ina219_read](#ina219_read) (function)
 
-## SENSOR_I2C:
+## SENSOR_I2C
 
 ```fides
 pub const SENSOR_I2C: i64 = 0;
@@ -133,7 +133,7 @@ pub const SENSOR_I2C: i64 = 0;
 
 ---
 
-## SENSOR_SPI:
+## SENSOR_SPI
 
 ```fides
 pub const SENSOR_SPI: i64 = 1;
@@ -287,7 +287,7 @@ pub fn sensor_read_raw(s: &mut SensorBus, n: i64) -> Result<Vec<i64>, str> {
 
 ---
 
-## BME280_ADDR:
+## BME280_ADDR
 
 ```fides
 pub const BME280_ADDR: i64 = 0x76;
@@ -297,7 +297,7 @@ pub const BME280_ADDR: i64 = 0x76;
 
 ---
 
-## BME280_ADDR_ALT:
+## BME280_ADDR_ALT
 
 ```fides
 pub const BME280_ADDR_ALT: i64 = 0x77;
@@ -307,7 +307,7 @@ pub const BME280_ADDR_ALT: i64 = 0x77;
 
 ---
 
-## BME280_CHIP_ID:
+## BME280_CHIP_ID
 
 ```fides
 pub const BME280_CHIP_ID: i64 = 0x60;
@@ -317,7 +317,7 @@ pub const BME280_CHIP_ID: i64 = 0x60;
 
 ---
 
-## BMP280_CHIP_ID:
+## BMP280_CHIP_ID
 
 ```fides
 pub const BMP280_CHIP_ID: i64 = 0x58;
@@ -327,7 +327,7 @@ pub const BMP280_CHIP_ID: i64 = 0x58;
 
 ---
 
-## BME280_REG_ID:
+## BME280_REG_ID
 
 ```fides
 pub const BME280_REG_ID: i64 = 0xD0;
@@ -337,7 +337,7 @@ pub const BME280_REG_ID: i64 = 0xD0;
 
 ---
 
-## BME280_REG_RESET:
+## BME280_REG_RESET
 
 ```fides
 pub const BME280_REG_RESET: i64 = 0xE0;
@@ -347,7 +347,7 @@ pub const BME280_REG_RESET: i64 = 0xE0;
 
 ---
 
-## BME280_REG_CTRL_HUM:
+## BME280_REG_CTRL_HUM
 
 ```fides
 pub const BME280_REG_CTRL_HUM: i64 = 0xF2;
@@ -357,7 +357,7 @@ pub const BME280_REG_CTRL_HUM: i64 = 0xF2;
 
 ---
 
-## BME280_REG_STATUS:
+## BME280_REG_STATUS
 
 ```fides
 pub const BME280_REG_STATUS: i64 = 0xF3;
@@ -367,7 +367,7 @@ pub const BME280_REG_STATUS: i64 = 0xF3;
 
 ---
 
-## BME280_REG_CTRL_MEAS:
+## BME280_REG_CTRL_MEAS
 
 ```fides
 pub const BME280_REG_CTRL_MEAS: i64 = 0xF4;
@@ -377,7 +377,7 @@ pub const BME280_REG_CTRL_MEAS: i64 = 0xF4;
 
 ---
 
-## BME280_REG_CONFIG:
+## BME280_REG_CONFIG
 
 ```fides
 pub const BME280_REG_CONFIG: i64 = 0xF5;
@@ -387,7 +387,7 @@ pub const BME280_REG_CONFIG: i64 = 0xF5;
 
 ---
 
-## BME280_REG_DATA:
+## BME280_REG_DATA
 
 ```fides
 pub const BME280_REG_DATA: i64 = 0xF7;
@@ -397,7 +397,7 @@ pub const BME280_REG_DATA: i64 = 0xF7;
 
 ---
 
-## BME280_MODE_SLEEP:
+## BME280_MODE_SLEEP
 
 ```fides
 pub const BME280_MODE_SLEEP: i64 = 0;
@@ -407,7 +407,7 @@ pub const BME280_MODE_SLEEP: i64 = 0;
 
 ---
 
-## BME280_MODE_FORCED:
+## BME280_MODE_FORCED
 
 ```fides
 pub const BME280_MODE_FORCED: i64 = 1;
@@ -417,7 +417,7 @@ pub const BME280_MODE_FORCED: i64 = 1;
 
 ---
 
-## BME280_MODE_NORMAL:
+## BME280_MODE_NORMAL
 
 ```fides
 pub const BME280_MODE_NORMAL: i64 = 3;
@@ -669,7 +669,7 @@ pub fn bme280_read(dev: &mut Bme280) -> Result<Vec<i64>, str> {
 
 ---
 
-## MPU6050_ADDR:
+## MPU6050_ADDR
 
 ```fides
 pub const MPU6050_ADDR: i64 = 0x68;
@@ -679,7 +679,7 @@ pub const MPU6050_ADDR: i64 = 0x68;
 
 ---
 
-## MPU6050_WHO_AM_I_VALUE:
+## MPU6050_WHO_AM_I_VALUE
 
 ```fides
 pub const MPU6050_WHO_AM_I_VALUE: i64 = 0x68;
@@ -689,7 +689,7 @@ pub const MPU6050_WHO_AM_I_VALUE: i64 = 0x68;
 
 ---
 
-## MPU6050_REG_SMPLRT_DIV:
+## MPU6050_REG_SMPLRT_DIV
 
 ```fides
 pub const MPU6050_REG_SMPLRT_DIV: i64 = 0x19;
@@ -699,7 +699,7 @@ pub const MPU6050_REG_SMPLRT_DIV: i64 = 0x19;
 
 ---
 
-## MPU6050_REG_CONFIG:
+## MPU6050_REG_CONFIG
 
 ```fides
 pub const MPU6050_REG_CONFIG: i64 = 0x1A;
@@ -709,7 +709,7 @@ pub const MPU6050_REG_CONFIG: i64 = 0x1A;
 
 ---
 
-## MPU6050_REG_GYRO_CONFIG:
+## MPU6050_REG_GYRO_CONFIG
 
 ```fides
 pub const MPU6050_REG_GYRO_CONFIG: i64 = 0x1B;
@@ -719,7 +719,7 @@ pub const MPU6050_REG_GYRO_CONFIG: i64 = 0x1B;
 
 ---
 
-## MPU6050_REG_ACCEL_CONFIG:
+## MPU6050_REG_ACCEL_CONFIG
 
 ```fides
 pub const MPU6050_REG_ACCEL_CONFIG: i64 = 0x1C;
@@ -729,7 +729,7 @@ pub const MPU6050_REG_ACCEL_CONFIG: i64 = 0x1C;
 
 ---
 
-## MPU6050_REG_ACCEL_XOUT_H:
+## MPU6050_REG_ACCEL_XOUT_H
 
 ```fides
 pub const MPU6050_REG_ACCEL_XOUT_H: i64 = 0x3B;
@@ -739,7 +739,7 @@ pub const MPU6050_REG_ACCEL_XOUT_H: i64 = 0x3B;
 
 ---
 
-## MPU6050_REG_PWR_MGMT_1:
+## MPU6050_REG_PWR_MGMT_1
 
 ```fides
 pub const MPU6050_REG_PWR_MGMT_1: i64 = 0x6B;
@@ -749,7 +749,7 @@ pub const MPU6050_REG_PWR_MGMT_1: i64 = 0x6B;
 
 ---
 
-## MPU6050_REG_WHO_AM_I:
+## MPU6050_REG_WHO_AM_I
 
 ```fides
 pub const MPU6050_REG_WHO_AM_I: i64 = 0x75;
@@ -871,7 +871,7 @@ pub fn mpu6050_read(dev: &mut Mpu6050) -> Result<Vec<i64>, str> {
 
 ---
 
-## VL53L0X_ADDR:
+## VL53L0X_ADDR
 
 ```fides
 pub const VL53L0X_ADDR: i64 = 0x29;
@@ -881,7 +881,7 @@ pub const VL53L0X_ADDR: i64 = 0x29;
 
 ---
 
-## VL53L0X_REG_SYSRANGE_START:
+## VL53L0X_REG_SYSRANGE_START
 
 ```fides
 pub const VL53L0X_REG_SYSRANGE_START: i64 = 0x00;
@@ -891,7 +891,7 @@ pub const VL53L0X_REG_SYSRANGE_START: i64 = 0x00;
 
 ---
 
-## VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR:
+## VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR
 
 ```fides
 pub const VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR: i64 = 0x0B;
@@ -901,7 +901,7 @@ pub const VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR: i64 = 0x0B;
 
 ---
 
-## VL53L0X_REG_RESULT_INTERRUPT_STATUS:
+## VL53L0X_REG_RESULT_INTERRUPT_STATUS
 
 ```fides
 pub const VL53L0X_REG_RESULT_INTERRUPT_STATUS: i64 = 0x13;
@@ -911,7 +911,7 @@ pub const VL53L0X_REG_RESULT_INTERRUPT_STATUS: i64 = 0x13;
 
 ---
 
-## VL53L0X_REG_RESULT_RANGE_STATUS:
+## VL53L0X_REG_RESULT_RANGE_STATUS
 
 ```fides
 pub const VL53L0X_REG_RESULT_RANGE_STATUS: i64 = 0x14;
@@ -921,7 +921,7 @@ pub const VL53L0X_REG_RESULT_RANGE_STATUS: i64 = 0x14;
 
 ---
 
-## VL53L0X_REG_MODEL_ID:
+## VL53L0X_REG_MODEL_ID
 
 ```fides
 pub const VL53L0X_REG_MODEL_ID: i64 = 0xC0;
@@ -931,7 +931,7 @@ pub const VL53L0X_REG_MODEL_ID: i64 = 0xC0;
 
 ---
 
-## VL53L0X_REG_REVISION_ID:
+## VL53L0X_REG_REVISION_ID
 
 ```fides
 pub const VL53L0X_REG_REVISION_ID: i64 = 0xC2;
@@ -941,7 +941,7 @@ pub const VL53L0X_REG_REVISION_ID: i64 = 0xC2;
 
 ---
 
-## VL53L0X_MODEL_ID_VALUE:
+## VL53L0X_MODEL_ID_VALUE
 
 ```fides
 pub const VL53L0X_MODEL_ID_VALUE: i64 = 0xEE;
@@ -1027,7 +1027,7 @@ pub fn vl53l0x_read_result(s: &mut SensorBus, max_polls: i64) -> Result<Vec<i64>
 
 ---
 
-## SHT3X_ADDR:
+## SHT3X_ADDR
 
 ```fides
 pub const SHT3X_ADDR: i64 = 0x44;
@@ -1037,7 +1037,7 @@ pub const SHT3X_ADDR: i64 = 0x44;
 
 ---
 
-## SHT3X_ADDR_ALT:
+## SHT3X_ADDR_ALT
 
 ```fides
 pub const SHT3X_ADDR_ALT: i64 = 0x45;
@@ -1047,7 +1047,7 @@ pub const SHT3X_ADDR_ALT: i64 = 0x45;
 
 ---
 
-## SHT3X_MEAS_HIGH_STRETCH:
+## SHT3X_MEAS_HIGH_STRETCH
 
 ```fides
 pub const SHT3X_MEAS_HIGH_STRETCH: i64 = 0x2C06;
@@ -1057,7 +1057,7 @@ pub const SHT3X_MEAS_HIGH_STRETCH: i64 = 0x2C06;
 
 ---
 
-## SHT3X_MEAS_MED_STRETCH:
+## SHT3X_MEAS_MED_STRETCH
 
 ```fides
 pub const SHT3X_MEAS_MED_STRETCH: i64 = 0x2C0D;
@@ -1067,7 +1067,7 @@ pub const SHT3X_MEAS_MED_STRETCH: i64 = 0x2C0D;
 
 ---
 
-## SHT3X_MEAS_LOW_STRETCH:
+## SHT3X_MEAS_LOW_STRETCH
 
 ```fides
 pub const SHT3X_MEAS_LOW_STRETCH: i64 = 0x2C10;
@@ -1077,7 +1077,7 @@ pub const SHT3X_MEAS_LOW_STRETCH: i64 = 0x2C10;
 
 ---
 
-## SHT3X_MEAS_HIGH:
+## SHT3X_MEAS_HIGH
 
 ```fides
 pub const SHT3X_MEAS_HIGH: i64 = 0x2400;
@@ -1087,7 +1087,7 @@ pub const SHT3X_MEAS_HIGH: i64 = 0x2400;
 
 ---
 
-## SHT3X_MEAS_MED:
+## SHT3X_MEAS_MED
 
 ```fides
 pub const SHT3X_MEAS_MED: i64 = 0x240B;
@@ -1097,7 +1097,7 @@ pub const SHT3X_MEAS_MED: i64 = 0x240B;
 
 ---
 
-## SHT3X_MEAS_LOW:
+## SHT3X_MEAS_LOW
 
 ```fides
 pub const SHT3X_MEAS_LOW: i64 = 0x2416;
@@ -1107,7 +1107,7 @@ pub const SHT3X_MEAS_LOW: i64 = 0x2416;
 
 ---
 
-## SHT3X_SOFT_RESET:
+## SHT3X_SOFT_RESET
 
 ```fides
 pub const SHT3X_SOFT_RESET: i64 = 0x30A2;
@@ -1117,7 +1117,7 @@ pub const SHT3X_SOFT_RESET: i64 = 0x30A2;
 
 ---
 
-## SHT3X_HEATER_ON:
+## SHT3X_HEATER_ON
 
 ```fides
 pub const SHT3X_HEATER_ON: i64 = 0x306D;
@@ -1127,7 +1127,7 @@ pub const SHT3X_HEATER_ON: i64 = 0x306D;
 
 ---
 
-## SHT3X_HEATER_OFF:
+## SHT3X_HEATER_OFF
 
 ```fides
 pub const SHT3X_HEATER_OFF: i64 = 0x3066;
@@ -1137,7 +1137,7 @@ pub const SHT3X_HEATER_OFF: i64 = 0x3066;
 
 ---
 
-## SHT3X_READ_STATUS:
+## SHT3X_READ_STATUS
 
 ```fides
 pub const SHT3X_READ_STATUS: i64 = 0xF32D;
@@ -1147,7 +1147,7 @@ pub const SHT3X_READ_STATUS: i64 = 0xF32D;
 
 ---
 
-## SHT3X_CLEAR_STATUS:
+## SHT3X_CLEAR_STATUS
 
 ```fides
 pub const SHT3X_CLEAR_STATUS: i64 = 0x3041;
@@ -1263,7 +1263,7 @@ pub fn sht3x_measure(s: &mut SensorBus) -> Result<Vec<i64>, str> {
 
 ---
 
-## BH1750_ADDR:
+## BH1750_ADDR
 
 ```fides
 pub const BH1750_ADDR: i64 = 0x23;
@@ -1273,7 +1273,7 @@ pub const BH1750_ADDR: i64 = 0x23;
 
 ---
 
-## BH1750_ADDR_ALT:
+## BH1750_ADDR_ALT
 
 ```fides
 pub const BH1750_ADDR_ALT: i64 = 0x5C;
@@ -1283,7 +1283,7 @@ pub const BH1750_ADDR_ALT: i64 = 0x5C;
 
 ---
 
-## BH1750_POWER_DOWN:
+## BH1750_POWER_DOWN
 
 ```fides
 pub const BH1750_POWER_DOWN: i64 = 0x00;
@@ -1293,7 +1293,7 @@ pub const BH1750_POWER_DOWN: i64 = 0x00;
 
 ---
 
-## BH1750_POWER_ON:
+## BH1750_POWER_ON
 
 ```fides
 pub const BH1750_POWER_ON: i64 = 0x01;
@@ -1303,7 +1303,7 @@ pub const BH1750_POWER_ON: i64 = 0x01;
 
 ---
 
-## BH1750_RESET:
+## BH1750_RESET
 
 ```fides
 pub const BH1750_RESET: i64 = 0x07;
@@ -1313,7 +1313,7 @@ pub const BH1750_RESET: i64 = 0x07;
 
 ---
 
-## BH1750_CONT_H:
+## BH1750_CONT_H
 
 ```fides
 pub const BH1750_CONT_H: i64 = 0x10;
@@ -1323,7 +1323,7 @@ pub const BH1750_CONT_H: i64 = 0x10;
 
 ---
 
-## BH1750_CONT_H2:
+## BH1750_CONT_H2
 
 ```fides
 pub const BH1750_CONT_H2: i64 = 0x11;
@@ -1333,7 +1333,7 @@ pub const BH1750_CONT_H2: i64 = 0x11;
 
 ---
 
-## BH1750_CONT_L:
+## BH1750_CONT_L
 
 ```fides
 pub const BH1750_CONT_L: i64 = 0x13;
@@ -1343,7 +1343,7 @@ pub const BH1750_CONT_L: i64 = 0x13;
 
 ---
 
-## BH1750_ONE_H:
+## BH1750_ONE_H
 
 ```fides
 pub const BH1750_ONE_H: i64 = 0x20;
@@ -1353,7 +1353,7 @@ pub const BH1750_ONE_H: i64 = 0x20;
 
 ---
 
-## BH1750_ONE_H2:
+## BH1750_ONE_H2
 
 ```fides
 pub const BH1750_ONE_H2: i64 = 0x21;
@@ -1363,7 +1363,7 @@ pub const BH1750_ONE_H2: i64 = 0x21;
 
 ---
 
-## BH1750_ONE_L:
+## BH1750_ONE_L
 
 ```fides
 pub const BH1750_ONE_L: i64 = 0x23;
@@ -1373,7 +1373,7 @@ pub const BH1750_ONE_L: i64 = 0x23;
 
 ---
 
-## BH1750_MTREG_DEFAULT:
+## BH1750_MTREG_DEFAULT
 
 ```fides
 pub const BH1750_MTREG_DEFAULT: i64 = 69;
@@ -1440,7 +1440,7 @@ pub fn bh1750_read_lux100(s: &mut SensorBus, mtreg: i64, mode: i64) -> Result<i6
 
 ---
 
-## INA219_ADDR:
+## INA219_ADDR
 
 ```fides
 pub const INA219_ADDR: i64 = 0x40;
@@ -1450,7 +1450,7 @@ pub const INA219_ADDR: i64 = 0x40;
 
 ---
 
-## INA219_REG_CONFIG:
+## INA219_REG_CONFIG
 
 ```fides
 pub const INA219_REG_CONFIG: i64 = 0x00;
@@ -1460,7 +1460,7 @@ pub const INA219_REG_CONFIG: i64 = 0x00;
 
 ---
 
-## INA219_REG_SHUNT:
+## INA219_REG_SHUNT
 
 ```fides
 pub const INA219_REG_SHUNT: i64 = 0x01;
@@ -1470,7 +1470,7 @@ pub const INA219_REG_SHUNT: i64 = 0x01;
 
 ---
 
-## INA219_REG_BUS:
+## INA219_REG_BUS
 
 ```fides
 pub const INA219_REG_BUS: i64 = 0x02;
@@ -1480,7 +1480,7 @@ pub const INA219_REG_BUS: i64 = 0x02;
 
 ---
 
-## INA219_REG_POWER:
+## INA219_REG_POWER
 
 ```fides
 pub const INA219_REG_POWER: i64 = 0x03;
@@ -1490,7 +1490,7 @@ pub const INA219_REG_POWER: i64 = 0x03;
 
 ---
 
-## INA219_REG_CURRENT:
+## INA219_REG_CURRENT
 
 ```fides
 pub const INA219_REG_CURRENT: i64 = 0x04;
@@ -1500,7 +1500,7 @@ pub const INA219_REG_CURRENT: i64 = 0x04;
 
 ---
 
-## INA219_REG_CAL:
+## INA219_REG_CAL
 
 ```fides
 pub const INA219_REG_CAL: i64 = 0x05;
@@ -1510,7 +1510,7 @@ pub const INA219_REG_CAL: i64 = 0x05;
 
 ---
 
-## INA219_CONFIG_DEFAULT:
+## INA219_CONFIG_DEFAULT
 
 ```fides
 pub const INA219_CONFIG_DEFAULT: i64 = 0x399F;
@@ -1762,4 +1762,4 @@ pub fn ina219_read(dev: &mut Ina219) -> Vec<i64> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

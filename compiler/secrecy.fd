@@ -929,6 +929,7 @@ fn sec_released_flow(self: &mut SecrecyChecker, data: Vec<i64>, kind: i64, what:
                 // SAFETY: g_sec_flows is written before the workers spawn and read-only after.
                 unsafe { sr_hv = str_vec_contains(g_sec_flows, rec); }
                 if !sr_hv {
+                    // SAFETY: flows are pushed only while g_sec_collect_flows is set, and then the reporting pass runs on one thread (nw = 1 in the checker's entry).
                     unsafe { g_sec_flows.push(rec); }
                 }
             }
@@ -950,11 +951,16 @@ fn sec_note_category(bits: i64, what: str, name: str, extra: str) {
     // SAFETY: g_sec_categories is written before the workers spawn and read-only after.
     unsafe { sr_hc = str_vec_contains(g_sec_categories, rec); }
     if !sr_hc {
+        // SAFETY: categories are noted only while g_sec_collect_flows is set, and then the reporting pass runs on one thread (nw = 1 in the checker's entry).
         unsafe { g_sec_categories.push(rec); }
     }
 }
 
 // --- Functions ------------------------------------------------------------
+
+// FC52: the most passes sec_analyze_func makes over one body; a body whose
+// labels still change after them is an internal error.
+const SEC_MAX_PASSES: i64 = 256;
 
 fn sec_analyze_func(self: &mut SecrecyChecker, key: str, f: Func) {
     self.func_name = f.name;
@@ -1023,9 +1029,15 @@ fn sec_analyze_func(self: &mut SecrecyChecker, key: str, f: Func) {
         _ => {
         }
     }
-    // Labels only grow, so a few passes reach the function's fixpoint.
+    // Labels only grow (sec_assign, sec_note_*, sec_ret: every set they
+    // change is a union), and their universe is finite, so the passes reach
+    // the function's fixpoint. FC52: they run until a pass changes nothing
+    // (they stopped after 8 whether or not they had: a label could still be
+    // missing); SEC_MAX_PASSES is a guard, and reaching it is an internal
+    // error, not a silent pass.
     var pass: i64 = 0;
-    while pass < 8 {
+    var converged: bool = false;
+    while pass < SEC_MAX_PASSES && !converged {
         self.changed = false;
         var no_pc: Vec<Vec<i64>> = Vec::new();
         self.pc = no_pc;
@@ -1039,9 +1051,15 @@ fn sec_analyze_func(self: &mut SecrecyChecker, key: str, f: Func) {
             sec_ret(self, tail);
         }
         if !self.changed {
-            pass = 8;
+            converged = true;
         }
         pass = pass + 1;
+    }
+    if !converged {
+        var nc_msg: str = "Internal error (secrecy): the labels of '" + f.name + "' still changed after " + int_to_str(SEC_MAX_PASSES) + " passes, so its @secret/@sensitive check did not reach a fixpoint.\n    Fix: report this compiler bug (compiler/secrecy.fd sec_analyze_func); split '" + f.name + "' into smaller functions to work around it.";
+        if !str_vec_contains(self.errors, nc_msg) {
+            self.errors.push(nc_msg);
+        }
     }
     // CS5: the reporting pass starts from the fixpoint's summaries, which
     // it cannot grow; it writes none (a parallel worker of it must not)
@@ -1680,11 +1698,85 @@ fn sec_expr(self: &mut SecrecyChecker, e: Expr) -> Vec<i64> {
             }
             return pl;
         }
-        _ => {
+        // FC52: the forms the catch-all below gave no label (sec_none), so a
+        // secret through them was lost
+        Expr::Yield(yx) => {
+            // A yielded value leaves the generator for its consumer, as a
+            // returned one does: the same rule (a secret needs @secret or
+            // @declassify on the function), under the branch's pc
+            var yl: Vec<i64> = sec_union(sec_expr(self, box_expr_deref(yx)), sec_pc(self));
+            sec_ret(self, yl);
+            return yl;
+        }
+        Expr::Asm(_, ops) => {
+            // What asm! computes is opaque: its result and every output
+            // operand carry every input operand's label (and the pc's)
+            var al: Vec<i64> = sec_pc(self);
+            var ai: i64 = 0;
+            while ai < ops.len() {
+                al = sec_union(al, sec_expr(self, ops.get(ai).expr));
+                ai = ai + 1;
+            }
+            var ao: i64 = 0;
+            while ao < ops.len() {
+                val aop: AsmOperand = ops.get(ao);
+                match aop.direction {
+                    AsmDir::Out => {
+                        match aop.expr {
+                            Expr::Ident(an) => {
+                                sec_assign(self, an, al);
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                ao = ao + 1;
+            }
+            return al;
+        }
+        Expr::Comptime(cx) => {
+            return sec_expr(self, box_expr_deref(cx));
+        }
+        Expr::ComptimeBlock(cb) => {
+            return sec_stmts_value(self, cb);
+        }
+        Expr::IntLit(_) => {
             return sec_none();
+        }
+        Expr::FloatLit(_) => {
+            return sec_none();
+        }
+        Expr::StringLit(_) => {
+            return sec_none();
+        }
+        Expr::BoolLit(_) => {
+            return sec_none();
+        }
+        Expr::ComptimeReflect(_, _) => {
+            return sec_none();
+        }
+        _ => {
+            // FC52: a form not listed above (one added later) fails closed:
+            // it may carry any label in scope
+            return sec_all_labels(self);
         }
     }
     return sec_none();
+}
+
+/// FC52: the union of every variable's label and the pc: what an expression
+/// sec_expr does not know may carry.
+fn sec_all_labels(self: &SecrecyChecker) -> Vec<i64> {
+    var out: Vec<i64> = sec_pc(self);
+    var i: i64 = 0;
+    while i < self.var_labels.len() {
+        out = sec_union(out, self.var_labels.get(i));
+        i = i + 1;
+    }
+    return out;
 }
 
 fn sec_closure(self: &mut SecrecyChecker, params: Vec<Param>, body: Vec<Stmt>) -> Vec<i64> {

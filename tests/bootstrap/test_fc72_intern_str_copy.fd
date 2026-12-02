@@ -1,0 +1,83 @@
+//@ backends: ccompile
+// FC72: the C runtime's p_intern_str kept the caller's pointer as the
+// table's key without copying it, and grew and probed the table with no
+// lock. A key interned from a temporary (make(n), dropped at the end of
+// its statement) dangled: the next block allocated could overwrite it,
+// and a second p_intern_str of the same text missed it or matched
+// garbage. Two threads interning at once could both grow the table. The
+// key is copied now (never freed, a literal's header) and the table is
+// under a lock. p_intern_str is a C runtime builtin: `fid run` and the
+// native backends do not have it.
+// Expected output:
+// first: key7
+// same pointer: true
+// after other strings: key7
+// still same: true
+// literal finds it: true
+// worker 0: 400
+// worker 1: 400
+// worker 2: 400
+// worker 3: 400
+// shared with main: true
+
+fn tf(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn make(n: i64) -> str {
+    return "key" + int_to_str(n);
+}
+
+fn churn() -> i64 {
+    // allocate and drop strings of the same size as the key
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < 200 {
+        val s: str = "xey" + int_to_str(i % 10);
+        total = total + str_len(s);
+        i = i + 1;
+    }
+    return total;
+}
+
+fn worker(base: i64) -> i64 {
+    var ok: i64 = 0;
+    var i: i64 = 0;
+    while i < 400 {
+        val a: str = p_intern_str(make(1000 + i));
+        val b: str = p_intern_str(make(1000 + i));
+        if (a as i64) == (b as i64) && a == make(1000 + i) {
+            ok = ok + 1;
+        }
+        i = i + 1;
+    }
+    return ok + base * 0;
+}
+
+fn main() -> i64 {
+    val a: str = p_intern_str(make(7));
+    println("first: " + a);
+    val b: str = p_intern_str(make(7));
+    println("same pointer: " + tf((a as i64) == (b as i64)));
+    val _c: i64 = churn();
+    val again: str = p_intern_str(make(7));
+    println("after other strings: " + again);
+    println("still same: " + tf((again as i64) == (a as i64)));
+    println("literal finds it: " + tf((p_intern_str("key7") as i64) == (a as i64)));
+
+    val t0 = spawn worker(0);
+    val t1 = spawn worker(1);
+    val t2 = spawn worker(2);
+    val t3 = spawn worker(3);
+    println("worker 0: " + int_to_str(await t0));
+    println("worker 1: " + int_to_str(await t1));
+    println("worker 2: " + int_to_str(await t2));
+    println("worker 3: " + int_to_str(await t3));
+    val m: str = p_intern_str(make(1123));
+    val w: str = p_intern_str("key1123");
+    println("shared with main: " + tf((m as i64) == (w as i64)));
+    return 0;
+}

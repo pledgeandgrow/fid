@@ -4,50 +4,50 @@
 
 ## Contents
 
-- [PS2_DATA:](#PS2_DATA:) (const)
-- [PS2_CMD:](#PS2_CMD:) (const)
-- [PS2_ST_OBF:](#PS2_ST_OBF:) (const)
-- [PS2_ST_IBF:](#PS2_ST_IBF:) (const)
-- [PS2_ST_SYS:](#PS2_ST_SYS:) (const)
-- [PS2_ST_CMD:](#PS2_ST_CMD:) (const)
-- [PS2_ST_AUX:](#PS2_ST_AUX:) (const)
-- [PS2_ST_TIMEOUT:](#PS2_ST_TIMEOUT:) (const)
-- [PS2_ST_PARITY:](#PS2_ST_PARITY:) (const)
-- [PS2C_READ_CONFIG:](#PS2C_READ_CONFIG:) (const)
-- [PS2C_WRITE_CONFIG:](#PS2C_WRITE_CONFIG:) (const)
-- [PS2C_DISABLE_P2:](#PS2C_DISABLE_P2:) (const)
-- [PS2C_ENABLE_P2:](#PS2C_ENABLE_P2:) (const)
-- [PS2C_TEST_P2:](#PS2C_TEST_P2:) (const)
-- [PS2C_SELF_TEST:](#PS2C_SELF_TEST:) (const)
-- [PS2C_TEST_P1:](#PS2C_TEST_P1:) (const)
-- [PS2C_DISABLE_P1:](#PS2C_DISABLE_P1:) (const)
-- [PS2C_ENABLE_P1:](#PS2C_ENABLE_P1:) (const)
-- [PS2C_WRITE_P2:](#PS2C_WRITE_P2:) (const)
-- [PS2C_RESET_CPU:](#PS2C_RESET_CPU:) (const)
-- [PS2_CFG_IRQ1:](#PS2_CFG_IRQ1:) (const)
-- [PS2_CFG_IRQ12:](#PS2_CFG_IRQ12:) (const)
-- [PS2_CFG_SYS:](#PS2_CFG_SYS:) (const)
-- [PS2_CFG_CLK1_OFF:](#PS2_CFG_CLK1_OFF:) (const)
-- [PS2_CFG_CLK2_OFF:](#PS2_CFG_CLK2_OFF:) (const)
-- [PS2_CFG_TRANSLATE:](#PS2_CFG_TRANSLATE:) (const)
-- [KBD_SET_LEDS:](#KBD_SET_LEDS:) (const)
-- [KBD_ECHO:](#KBD_ECHO:) (const)
-- [KBD_SCANCODE_SET:](#KBD_SCANCODE_SET:) (const)
-- [DEV_IDENTIFY:](#DEV_IDENTIFY:) (const)
-- [KBD_TYPEMATIC:](#KBD_TYPEMATIC:) (const)
-- [MOUSE_SAMPLE_RATE:](#MOUSE_SAMPLE_RATE:) (const)
-- [DEV_ENABLE:](#DEV_ENABLE:) (const)
-- [DEV_DISABLE:](#DEV_DISABLE:) (const)
-- [DEV_DEFAULTS:](#DEV_DEFAULTS:) (const)
-- [DEV_RESET:](#DEV_RESET:) (const)
-- [MOUSE_RESOLUTION:](#MOUSE_RESOLUTION:) (const)
-- [PS2_ACK:](#PS2_ACK:) (const)
-- [PS2_RESEND:](#PS2_RESEND:) (const)
-- [PS2_SELF_TEST_OK:](#PS2_SELF_TEST_OK:) (const)
-- [PS2_CTRL_TEST_OK:](#PS2_CTRL_TEST_OK:) (const)
-- [LED_SCROLL:](#LED_SCROLL:) (const)
-- [LED_NUM:](#LED_NUM:) (const)
-- [LED_CAPS:](#LED_CAPS:) (const)
+- [PS2_DATA](#PS2_DATA) (const)
+- [PS2_CMD](#PS2_CMD) (const)
+- [PS2_ST_OBF](#PS2_ST_OBF) (const)
+- [PS2_ST_IBF](#PS2_ST_IBF) (const)
+- [PS2_ST_SYS](#PS2_ST_SYS) (const)
+- [PS2_ST_CMD](#PS2_ST_CMD) (const)
+- [PS2_ST_AUX](#PS2_ST_AUX) (const)
+- [PS2_ST_TIMEOUT](#PS2_ST_TIMEOUT) (const)
+- [PS2_ST_PARITY](#PS2_ST_PARITY) (const)
+- [PS2C_READ_CONFIG](#PS2C_READ_CONFIG) (const)
+- [PS2C_WRITE_CONFIG](#PS2C_WRITE_CONFIG) (const)
+- [PS2C_DISABLE_P2](#PS2C_DISABLE_P2) (const)
+- [PS2C_ENABLE_P2](#PS2C_ENABLE_P2) (const)
+- [PS2C_TEST_P2](#PS2C_TEST_P2) (const)
+- [PS2C_SELF_TEST](#PS2C_SELF_TEST) (const)
+- [PS2C_TEST_P1](#PS2C_TEST_P1) (const)
+- [PS2C_DISABLE_P1](#PS2C_DISABLE_P1) (const)
+- [PS2C_ENABLE_P1](#PS2C_ENABLE_P1) (const)
+- [PS2C_WRITE_P2](#PS2C_WRITE_P2) (const)
+- [PS2C_RESET_CPU](#PS2C_RESET_CPU) (const)
+- [PS2_CFG_IRQ1](#PS2_CFG_IRQ1) (const)
+- [PS2_CFG_IRQ12](#PS2_CFG_IRQ12) (const)
+- [PS2_CFG_SYS](#PS2_CFG_SYS) (const)
+- [PS2_CFG_CLK1_OFF](#PS2_CFG_CLK1_OFF) (const)
+- [PS2_CFG_CLK2_OFF](#PS2_CFG_CLK2_OFF) (const)
+- [PS2_CFG_TRANSLATE](#PS2_CFG_TRANSLATE) (const)
+- [KBD_SET_LEDS](#KBD_SET_LEDS) (const)
+- [KBD_ECHO](#KBD_ECHO) (const)
+- [KBD_SCANCODE_SET](#KBD_SCANCODE_SET) (const)
+- [DEV_IDENTIFY](#DEV_IDENTIFY) (const)
+- [KBD_TYPEMATIC](#KBD_TYPEMATIC) (const)
+- [MOUSE_SAMPLE_RATE](#MOUSE_SAMPLE_RATE) (const)
+- [DEV_ENABLE](#DEV_ENABLE) (const)
+- [DEV_DISABLE](#DEV_DISABLE) (const)
+- [DEV_DEFAULTS](#DEV_DEFAULTS) (const)
+- [DEV_RESET](#DEV_RESET) (const)
+- [MOUSE_RESOLUTION](#MOUSE_RESOLUTION) (const)
+- [PS2_ACK](#PS2_ACK) (const)
+- [PS2_RESEND](#PS2_RESEND) (const)
+- [PS2_SELF_TEST_OK](#PS2_SELF_TEST_OK) (const)
+- [PS2_CTRL_TEST_OK](#PS2_CTRL_TEST_OK) (const)
+- [LED_SCROLL](#LED_SCROLL) (const)
+- [LED_NUM](#LED_NUM) (const)
+- [LED_CAPS](#LED_CAPS) (const)
 - [Ps2Io](#Ps2Io) (struct)
 - [ps2_status](#ps2_status) (function)
 - [ps2_read](#ps2_read) (function)
@@ -65,7 +65,7 @@
 - [ps2_kbd_get_scancode_set](#ps2_kbd_get_scancode_set) (function)
 - [ps2_typematic_rate_x10](#ps2_typematic_rate_x10) (function)
 - [ps2_typematic_byte](#ps2_typematic_byte) (function)
-- [PS2_SET2_TO_SET1:](#PS2_SET2_TO_SET1:) (const)
+- [PS2_SET2_TO_SET1](#PS2_SET2_TO_SET1) (const)
 - [ps2_set2_to_set1](#ps2_set2_to_set1) (function)
 - [KeyEvent](#KeyEvent) (struct)
 - [KbdDecoder](#KbdDecoder) (struct)
@@ -81,7 +81,7 @@
 - [mouse_feed](#mouse_feed) (function)
 - [mouse_packet](#mouse_packet) (function)
 
-## PS2_DATA:
+## PS2_DATA
 
 ```fides
 pub const PS2_DATA: i64 = 0x60;
@@ -91,7 +91,7 @@ pub const PS2_DATA: i64 = 0x60;
 
 ---
 
-## PS2_CMD:
+## PS2_CMD
 
 ```fides
 pub const PS2_CMD: i64 = 0x64;
@@ -101,7 +101,7 @@ pub const PS2_CMD: i64 = 0x64;
 
 ---
 
-## PS2_ST_OBF:
+## PS2_ST_OBF
 
 ```fides
 pub const PS2_ST_OBF: i64 = 0x01;
@@ -111,7 +111,7 @@ pub const PS2_ST_OBF: i64 = 0x01;
 
 ---
 
-## PS2_ST_IBF:
+## PS2_ST_IBF
 
 ```fides
 pub const PS2_ST_IBF: i64 = 0x02;
@@ -121,7 +121,7 @@ pub const PS2_ST_IBF: i64 = 0x02;
 
 ---
 
-## PS2_ST_SYS:
+## PS2_ST_SYS
 
 ```fides
 pub const PS2_ST_SYS: i64 = 0x04;
@@ -131,7 +131,7 @@ pub const PS2_ST_SYS: i64 = 0x04;
 
 ---
 
-## PS2_ST_CMD:
+## PS2_ST_CMD
 
 ```fides
 pub const PS2_ST_CMD: i64 = 0x08;
@@ -141,7 +141,7 @@ pub const PS2_ST_CMD: i64 = 0x08;
 
 ---
 
-## PS2_ST_AUX:
+## PS2_ST_AUX
 
 ```fides
 pub const PS2_ST_AUX: i64 = 0x20;
@@ -151,7 +151,7 @@ pub const PS2_ST_AUX: i64 = 0x20;
 
 ---
 
-## PS2_ST_TIMEOUT:
+## PS2_ST_TIMEOUT
 
 ```fides
 pub const PS2_ST_TIMEOUT: i64 = 0x40;
@@ -161,7 +161,7 @@ pub const PS2_ST_TIMEOUT: i64 = 0x40;
 
 ---
 
-## PS2_ST_PARITY:
+## PS2_ST_PARITY
 
 ```fides
 pub const PS2_ST_PARITY: i64 = 0x80;
@@ -171,7 +171,7 @@ pub const PS2_ST_PARITY: i64 = 0x80;
 
 ---
 
-## PS2C_READ_CONFIG:
+## PS2C_READ_CONFIG
 
 ```fides
 pub const PS2C_READ_CONFIG: i64 = 0x20;
@@ -181,7 +181,7 @@ pub const PS2C_READ_CONFIG: i64 = 0x20;
 
 ---
 
-## PS2C_WRITE_CONFIG:
+## PS2C_WRITE_CONFIG
 
 ```fides
 pub const PS2C_WRITE_CONFIG: i64 = 0x60;
@@ -191,7 +191,7 @@ pub const PS2C_WRITE_CONFIG: i64 = 0x60;
 
 ---
 
-## PS2C_DISABLE_P2:
+## PS2C_DISABLE_P2
 
 ```fides
 pub const PS2C_DISABLE_P2: i64 = 0xA7;
@@ -201,7 +201,7 @@ pub const PS2C_DISABLE_P2: i64 = 0xA7;
 
 ---
 
-## PS2C_ENABLE_P2:
+## PS2C_ENABLE_P2
 
 ```fides
 pub const PS2C_ENABLE_P2: i64 = 0xA8;
@@ -211,7 +211,7 @@ pub const PS2C_ENABLE_P2: i64 = 0xA8;
 
 ---
 
-## PS2C_TEST_P2:
+## PS2C_TEST_P2
 
 ```fides
 pub const PS2C_TEST_P2: i64 = 0xA9;
@@ -221,7 +221,7 @@ pub const PS2C_TEST_P2: i64 = 0xA9;
 
 ---
 
-## PS2C_SELF_TEST:
+## PS2C_SELF_TEST
 
 ```fides
 pub const PS2C_SELF_TEST: i64 = 0xAA;
@@ -231,7 +231,7 @@ pub const PS2C_SELF_TEST: i64 = 0xAA;
 
 ---
 
-## PS2C_TEST_P1:
+## PS2C_TEST_P1
 
 ```fides
 pub const PS2C_TEST_P1: i64 = 0xAB;
@@ -241,7 +241,7 @@ pub const PS2C_TEST_P1: i64 = 0xAB;
 
 ---
 
-## PS2C_DISABLE_P1:
+## PS2C_DISABLE_P1
 
 ```fides
 pub const PS2C_DISABLE_P1: i64 = 0xAD;
@@ -251,7 +251,7 @@ pub const PS2C_DISABLE_P1: i64 = 0xAD;
 
 ---
 
-## PS2C_ENABLE_P1:
+## PS2C_ENABLE_P1
 
 ```fides
 pub const PS2C_ENABLE_P1: i64 = 0xAE;
@@ -261,7 +261,7 @@ pub const PS2C_ENABLE_P1: i64 = 0xAE;
 
 ---
 
-## PS2C_WRITE_P2:
+## PS2C_WRITE_P2
 
 ```fides
 pub const PS2C_WRITE_P2: i64 = 0xD4;
@@ -271,7 +271,7 @@ pub const PS2C_WRITE_P2: i64 = 0xD4;
 
 ---
 
-## PS2C_RESET_CPU:
+## PS2C_RESET_CPU
 
 ```fides
 pub const PS2C_RESET_CPU: i64 = 0xFE;
@@ -281,7 +281,7 @@ pub const PS2C_RESET_CPU: i64 = 0xFE;
 
 ---
 
-## PS2_CFG_IRQ1:
+## PS2_CFG_IRQ1
 
 ```fides
 pub const PS2_CFG_IRQ1: i64 = 0x01;
@@ -291,7 +291,7 @@ pub const PS2_CFG_IRQ1: i64 = 0x01;
 
 ---
 
-## PS2_CFG_IRQ12:
+## PS2_CFG_IRQ12
 
 ```fides
 pub const PS2_CFG_IRQ12: i64 = 0x02;
@@ -301,7 +301,7 @@ pub const PS2_CFG_IRQ12: i64 = 0x02;
 
 ---
 
-## PS2_CFG_SYS:
+## PS2_CFG_SYS
 
 ```fides
 pub const PS2_CFG_SYS: i64 = 0x04;
@@ -311,7 +311,7 @@ pub const PS2_CFG_SYS: i64 = 0x04;
 
 ---
 
-## PS2_CFG_CLK1_OFF:
+## PS2_CFG_CLK1_OFF
 
 ```fides
 pub const PS2_CFG_CLK1_OFF: i64 = 0x10;
@@ -321,7 +321,7 @@ pub const PS2_CFG_CLK1_OFF: i64 = 0x10;
 
 ---
 
-## PS2_CFG_CLK2_OFF:
+## PS2_CFG_CLK2_OFF
 
 ```fides
 pub const PS2_CFG_CLK2_OFF: i64 = 0x20;
@@ -331,7 +331,7 @@ pub const PS2_CFG_CLK2_OFF: i64 = 0x20;
 
 ---
 
-## PS2_CFG_TRANSLATE:
+## PS2_CFG_TRANSLATE
 
 ```fides
 pub const PS2_CFG_TRANSLATE: i64 = 0x40;
@@ -341,7 +341,7 @@ pub const PS2_CFG_TRANSLATE: i64 = 0x40;
 
 ---
 
-## KBD_SET_LEDS:
+## KBD_SET_LEDS
 
 ```fides
 pub const KBD_SET_LEDS: i64 = 0xED;
@@ -351,7 +351,7 @@ pub const KBD_SET_LEDS: i64 = 0xED;
 
 ---
 
-## KBD_ECHO:
+## KBD_ECHO
 
 ```fides
 pub const KBD_ECHO: i64 = 0xEE;
@@ -361,7 +361,7 @@ pub const KBD_ECHO: i64 = 0xEE;
 
 ---
 
-## KBD_SCANCODE_SET:
+## KBD_SCANCODE_SET
 
 ```fides
 pub const KBD_SCANCODE_SET: i64 = 0xF0;
@@ -371,7 +371,7 @@ pub const KBD_SCANCODE_SET: i64 = 0xF0;
 
 ---
 
-## DEV_IDENTIFY:
+## DEV_IDENTIFY
 
 ```fides
 pub const DEV_IDENTIFY: i64 = 0xF2;
@@ -381,7 +381,7 @@ pub const DEV_IDENTIFY: i64 = 0xF2;
 
 ---
 
-## KBD_TYPEMATIC:
+## KBD_TYPEMATIC
 
 ```fides
 pub const KBD_TYPEMATIC: i64 = 0xF3;
@@ -391,7 +391,7 @@ pub const KBD_TYPEMATIC: i64 = 0xF3;
 
 ---
 
-## MOUSE_SAMPLE_RATE:
+## MOUSE_SAMPLE_RATE
 
 ```fides
 pub const MOUSE_SAMPLE_RATE: i64 = 0xF3;
@@ -401,7 +401,7 @@ pub const MOUSE_SAMPLE_RATE: i64 = 0xF3;
 
 ---
 
-## DEV_ENABLE:
+## DEV_ENABLE
 
 ```fides
 pub const DEV_ENABLE: i64 = 0xF4;
@@ -411,7 +411,7 @@ pub const DEV_ENABLE: i64 = 0xF4;
 
 ---
 
-## DEV_DISABLE:
+## DEV_DISABLE
 
 ```fides
 pub const DEV_DISABLE: i64 = 0xF5;
@@ -421,7 +421,7 @@ pub const DEV_DISABLE: i64 = 0xF5;
 
 ---
 
-## DEV_DEFAULTS:
+## DEV_DEFAULTS
 
 ```fides
 pub const DEV_DEFAULTS: i64 = 0xF6;
@@ -431,7 +431,7 @@ pub const DEV_DEFAULTS: i64 = 0xF6;
 
 ---
 
-## DEV_RESET:
+## DEV_RESET
 
 ```fides
 pub const DEV_RESET: i64 = 0xFF;
@@ -441,7 +441,7 @@ pub const DEV_RESET: i64 = 0xFF;
 
 ---
 
-## MOUSE_RESOLUTION:
+## MOUSE_RESOLUTION
 
 ```fides
 pub const MOUSE_RESOLUTION: i64 = 0xE8;
@@ -451,7 +451,7 @@ pub const MOUSE_RESOLUTION: i64 = 0xE8;
 
 ---
 
-## PS2_ACK:
+## PS2_ACK
 
 ```fides
 pub const PS2_ACK: i64 = 0xFA;
@@ -461,7 +461,7 @@ pub const PS2_ACK: i64 = 0xFA;
 
 ---
 
-## PS2_RESEND:
+## PS2_RESEND
 
 ```fides
 pub const PS2_RESEND: i64 = 0xFE;
@@ -471,7 +471,7 @@ pub const PS2_RESEND: i64 = 0xFE;
 
 ---
 
-## PS2_SELF_TEST_OK:
+## PS2_SELF_TEST_OK
 
 ```fides
 pub const PS2_SELF_TEST_OK: i64 = 0xAA;
@@ -481,7 +481,7 @@ pub const PS2_SELF_TEST_OK: i64 = 0xAA;
 
 ---
 
-## PS2_CTRL_TEST_OK:
+## PS2_CTRL_TEST_OK
 
 ```fides
 pub const PS2_CTRL_TEST_OK: i64 = 0x55;
@@ -491,7 +491,7 @@ pub const PS2_CTRL_TEST_OK: i64 = 0x55;
 
 ---
 
-## LED_SCROLL:
+## LED_SCROLL
 
 ```fides
 pub const LED_SCROLL: i64 = 1;
@@ -501,7 +501,7 @@ pub const LED_SCROLL: i64 = 1;
 
 ---
 
-## LED_NUM:
+## LED_NUM
 
 ```fides
 pub const LED_NUM: i64 = 2;
@@ -511,7 +511,7 @@ pub const LED_NUM: i64 = 2;
 
 ---
 
-## LED_CAPS:
+## LED_CAPS
 
 ```fides
 pub const LED_CAPS: i64 = 4;
@@ -836,7 +836,7 @@ pub fn ps2_typematic_byte(rate_x10: i64, delay_ms: i64) -> i64 {
 
 ---
 
-## PS2_SET2_TO_SET1:
+## PS2_SET2_TO_SET1
 
 The 8042 translation table: scancode set 2 -> set 1, indexed by the
 set-2 code (0x00..0x83); 0 = no key.
@@ -1112,4 +1112,4 @@ pub fn mouse_packet(a: &MouseAssembler) -> MousePacket {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -4,21 +4,21 @@
 
 ## Contents
 
-- [OW_READ_ROM:](#OW_READ_ROM:) (const)
-- [OW_MATCH_ROM:](#OW_MATCH_ROM:) (const)
-- [OW_SKIP_ROM:](#OW_SKIP_ROM:) (const)
-- [OW_SEARCH_ROM:](#OW_SEARCH_ROM:) (const)
-- [OW_ALARM_SEARCH:](#OW_ALARM_SEARCH:) (const)
-- [DS18B20_FAMILY:](#DS18B20_FAMILY:) (const)
-- [DS18B20_CONVERT_T:](#DS18B20_CONVERT_T:) (const)
-- [DS18B20_WRITE_SCRATCHPAD:](#DS18B20_WRITE_SCRATCHPAD:) (const)
-- [DS18B20_READ_SCRATCHPAD:](#DS18B20_READ_SCRATCHPAD:) (const)
-- [DS18B20_COPY_SCRATCHPAD:](#DS18B20_COPY_SCRATCHPAD:) (const)
-- [DS18B20_RECALL_E2:](#DS18B20_RECALL_E2:) (const)
-- [DS18B20_READ_POWER:](#DS18B20_READ_POWER:) (const)
-- [OW_STEP_LOW:](#OW_STEP_LOW:) (const)
-- [OW_STEP_RELEASE:](#OW_STEP_RELEASE:) (const)
-- [OW_STEP_SAMPLE:](#OW_STEP_SAMPLE:) (const)
+- [OW_READ_ROM](#OW_READ_ROM) (const)
+- [OW_MATCH_ROM](#OW_MATCH_ROM) (const)
+- [OW_SKIP_ROM](#OW_SKIP_ROM) (const)
+- [OW_SEARCH_ROM](#OW_SEARCH_ROM) (const)
+- [OW_ALARM_SEARCH](#OW_ALARM_SEARCH) (const)
+- [DS18B20_FAMILY](#DS18B20_FAMILY) (const)
+- [DS18B20_CONVERT_T](#DS18B20_CONVERT_T) (const)
+- [DS18B20_WRITE_SCRATCHPAD](#DS18B20_WRITE_SCRATCHPAD) (const)
+- [DS18B20_READ_SCRATCHPAD](#DS18B20_READ_SCRATCHPAD) (const)
+- [DS18B20_COPY_SCRATCHPAD](#DS18B20_COPY_SCRATCHPAD) (const)
+- [DS18B20_RECALL_E2](#DS18B20_RECALL_E2) (const)
+- [DS18B20_READ_POWER](#DS18B20_READ_POWER) (const)
+- [OW_STEP_LOW](#OW_STEP_LOW) (const)
+- [OW_STEP_RELEASE](#OW_STEP_RELEASE) (const)
+- [OW_STEP_SAMPLE](#OW_STEP_SAMPLE) (const)
 - [ow_crc8](#ow_crc8) (function)
 - [ow_rom_valid](#ow_rom_valid) (function)
 - [ow_rom_make](#ow_rom_make) (function)
@@ -33,19 +33,19 @@
 - [ow_steps_ns](#ow_steps_ns) (function)
 - [OwPins](#OwPins) (struct)
 - [ow_run_steps](#ow_run_steps) (function)
-- [OWF_ROM:](#OWF_ROM:) (const)
-- [OWF_SEARCH:](#OWF_SEARCH:) (const)
-- [OWF_MATCH:](#OWF_MATCH:) (const)
-- [OWF_SEND:](#OWF_SEND:) (const)
-- [OWF_FUNC:](#OWF_FUNC:) (const)
-- [OWF_RECV:](#OWF_RECV:) (const)
-- [OWF_DONE:](#OWF_DONE:) (const)
-- [OWF_IDLE:](#OWF_IDLE:) (const)
+- [OWF_ROM](#OWF_ROM) (const)
+- [OWF_SEARCH](#OWF_SEARCH) (const)
+- [OWF_MATCH](#OWF_MATCH) (const)
+- [OWF_SEND](#OWF_SEND) (const)
+- [OWF_FUNC](#OWF_FUNC) (const)
+- [OWF_RECV](#OWF_RECV) (const)
+- [OWF_DONE](#OWF_DONE) (const)
+- [OWF_IDLE](#OWF_IDLE) (const)
 - [OwFakeDev](#OwFakeDev) (struct)
 - [ow_fake_rom](#ow_fake_rom) (function)
 - [ow_fake_ds18b20](#ow_fake_ds18b20) (function)
-- [OW_BUS_FAKE:](#OW_BUS_FAKE:) (const)
-- [OW_BUS_PINS:](#OW_BUS_PINS:) (const)
+- [OW_BUS_FAKE](#OW_BUS_FAKE) (const)
+- [OW_BUS_PINS](#OW_BUS_PINS) (const)
 - [OneWire](#OneWire) (struct)
 - [ow_bus_fake](#ow_bus_fake) (function)
 - [ow_bus_pins](#ow_bus_pins) (function)
@@ -76,7 +76,7 @@
 - [ds18b20_read_temp](#ds18b20_read_temp) (function)
 - [ds18b20_write_config](#ds18b20_write_config) (function)
 
-## OW_READ_ROM:
+## OW_READ_ROM
 
 ```fides
 pub const OW_READ_ROM: i64 = 0x33;
@@ -86,7 +86,7 @@ pub const OW_READ_ROM: i64 = 0x33;
 
 ---
 
-## OW_MATCH_ROM:
+## OW_MATCH_ROM
 
 ```fides
 pub const OW_MATCH_ROM: i64 = 0x55;
@@ -96,7 +96,7 @@ pub const OW_MATCH_ROM: i64 = 0x55;
 
 ---
 
-## OW_SKIP_ROM:
+## OW_SKIP_ROM
 
 ```fides
 pub const OW_SKIP_ROM: i64 = 0xCC;
@@ -106,7 +106,7 @@ pub const OW_SKIP_ROM: i64 = 0xCC;
 
 ---
 
-## OW_SEARCH_ROM:
+## OW_SEARCH_ROM
 
 ```fides
 pub const OW_SEARCH_ROM: i64 = 0xF0;
@@ -116,7 +116,7 @@ pub const OW_SEARCH_ROM: i64 = 0xF0;
 
 ---
 
-## OW_ALARM_SEARCH:
+## OW_ALARM_SEARCH
 
 ```fides
 pub const OW_ALARM_SEARCH: i64 = 0xEC;
@@ -126,7 +126,7 @@ pub const OW_ALARM_SEARCH: i64 = 0xEC;
 
 ---
 
-## DS18B20_FAMILY:
+## DS18B20_FAMILY
 
 ```fides
 pub const DS18B20_FAMILY: i64 = 0x28;
@@ -136,7 +136,7 @@ pub const DS18B20_FAMILY: i64 = 0x28;
 
 ---
 
-## DS18B20_CONVERT_T:
+## DS18B20_CONVERT_T
 
 ```fides
 pub const DS18B20_CONVERT_T: i64 = 0x44;
@@ -146,7 +146,7 @@ pub const DS18B20_CONVERT_T: i64 = 0x44;
 
 ---
 
-## DS18B20_WRITE_SCRATCHPAD:
+## DS18B20_WRITE_SCRATCHPAD
 
 ```fides
 pub const DS18B20_WRITE_SCRATCHPAD: i64 = 0x4E;
@@ -156,7 +156,7 @@ pub const DS18B20_WRITE_SCRATCHPAD: i64 = 0x4E;
 
 ---
 
-## DS18B20_READ_SCRATCHPAD:
+## DS18B20_READ_SCRATCHPAD
 
 ```fides
 pub const DS18B20_READ_SCRATCHPAD: i64 = 0xBE;
@@ -166,7 +166,7 @@ pub const DS18B20_READ_SCRATCHPAD: i64 = 0xBE;
 
 ---
 
-## DS18B20_COPY_SCRATCHPAD:
+## DS18B20_COPY_SCRATCHPAD
 
 ```fides
 pub const DS18B20_COPY_SCRATCHPAD: i64 = 0x48;
@@ -176,7 +176,7 @@ pub const DS18B20_COPY_SCRATCHPAD: i64 = 0x48;
 
 ---
 
-## DS18B20_RECALL_E2:
+## DS18B20_RECALL_E2
 
 ```fides
 pub const DS18B20_RECALL_E2: i64 = 0xB8;
@@ -186,7 +186,7 @@ pub const DS18B20_RECALL_E2: i64 = 0xB8;
 
 ---
 
-## DS18B20_READ_POWER:
+## DS18B20_READ_POWER
 
 ```fides
 pub const DS18B20_READ_POWER: i64 = 0xB4;
@@ -196,7 +196,7 @@ pub const DS18B20_READ_POWER: i64 = 0xB4;
 
 ---
 
-## OW_STEP_LOW:
+## OW_STEP_LOW
 
 ```fides
 pub const OW_STEP_LOW: i64 = 0;
@@ -206,7 +206,7 @@ pub const OW_STEP_LOW: i64 = 0;
 
 ---
 
-## OW_STEP_RELEASE:
+## OW_STEP_RELEASE
 
 ```fides
 pub const OW_STEP_RELEASE: i64 = 1;
@@ -216,7 +216,7 @@ pub const OW_STEP_RELEASE: i64 = 1;
 
 ---
 
-## OW_STEP_SAMPLE:
+## OW_STEP_SAMPLE
 
 ```fides
 pub const OW_STEP_SAMPLE: i64 = 2;
@@ -473,7 +473,7 @@ pub fn ow_run_steps(p: &OwPins, steps: &Vec<OwStep>) -> i64 {
 
 ---
 
-## OWF_ROM:
+## OWF_ROM
 
 ```fides
 pub const OWF_ROM: i64 = 0;
@@ -483,7 +483,7 @@ pub const OWF_ROM: i64 = 0;
 
 ---
 
-## OWF_SEARCH:
+## OWF_SEARCH
 
 ```fides
 pub const OWF_SEARCH: i64 = 1;
@@ -493,7 +493,7 @@ pub const OWF_SEARCH: i64 = 1;
 
 ---
 
-## OWF_MATCH:
+## OWF_MATCH
 
 ```fides
 pub const OWF_MATCH: i64 = 2;
@@ -503,7 +503,7 @@ pub const OWF_MATCH: i64 = 2;
 
 ---
 
-## OWF_SEND:
+## OWF_SEND
 
 ```fides
 pub const OWF_SEND: i64 = 3;
@@ -513,7 +513,7 @@ pub const OWF_SEND: i64 = 3;
 
 ---
 
-## OWF_FUNC:
+## OWF_FUNC
 
 ```fides
 pub const OWF_FUNC: i64 = 4;
@@ -523,7 +523,7 @@ pub const OWF_FUNC: i64 = 4;
 
 ---
 
-## OWF_RECV:
+## OWF_RECV
 
 ```fides
 pub const OWF_RECV: i64 = 5;
@@ -533,7 +533,7 @@ pub const OWF_RECV: i64 = 5;
 
 ---
 
-## OWF_DONE:
+## OWF_DONE
 
 ```fides
 pub const OWF_DONE: i64 = 6;
@@ -543,7 +543,7 @@ pub const OWF_DONE: i64 = 6;
 
 ---
 
-## OWF_IDLE:
+## OWF_IDLE
 
 ```fides
 pub const OWF_IDLE: i64 = 7;
@@ -620,7 +620,7 @@ pub fn ow_fake_ds18b20(serial: i64, temp_raw: i64) -> OwFakeDev {
 
 ---
 
-## OW_BUS_FAKE:
+## OW_BUS_FAKE
 
 ```fides
 pub const OW_BUS_FAKE: i64 = 0;
@@ -630,7 +630,7 @@ pub const OW_BUS_FAKE: i64 = 0;
 
 ---
 
-## OW_BUS_PINS:
+## OW_BUS_PINS
 
 ```fides
 pub const OW_BUS_PINS: i64 = 1;
@@ -1155,4 +1155,4 @@ pub fn ds18b20_write_config(bus: &mut OneWire, rom: &Vec<i64>, th: i64, tl: i64,
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -114,8 +114,8 @@ cargo build --release
 
 ### Numbers
 
-The one place project counts and measurements are kept (other docs round
-them and link here). Counted with `wc -l` on Nov 28, 2026 (HEAD e1115799, the
+The one place project measurements are kept. File and test counts are
+kept in the generated [counts.md](counts.md); other docs round or link. Counted with `wc -l` on Nov 28, 2026 (HEAD e1115799, the
 v0.8.7-unstable commit); measurements are dated in each row.
 
 Nov 30 (v0.8.8-unstable): compiler 65 modules, 379,269 lines; stdlib 443
@@ -163,25 +163,9 @@ push/get on run and ccompile (OP21), the str-copy counts (LF15), and
 promote-after-ssa (ME3). pe_ir's f32 print, --nat's f32 boundary and
 OP23's vblk search lowering are the known left items.
 
-| Component | Files | Lines |
-|-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 (58 reached from `main.fd`, Nov 24) | 368,955 (Nov 28; 361,317 on Nov 27, 348,330 on Nov 24) |
-| Rust compiler (`src/*.rs`, frozen) | 57 | 114,901 |
-| Stdlib (`stdlib/*.fd`) | 403 top level (396 with a `module` line); 414 with the runtimes | 285,744 top level; 316,518 with the runtimes (Nov 28; 259,299 before the formatter repair was applied to the tree, a1bede6) |
-| Native runtimes (`stdlib/pe_runtime/`, `stdlib/linux_runtime/`) | 4 + 7 | 12,258 + 17,161 |
-| Tools (`tools/*.fd`) | 42 (12 on Nov 22; the AD4 ports of Nov 25 and 4 helper libraries) | 40,605 |
-| Tests (`tests/bootstrap/`) | 2,433 .fd (2,356 top level: 709 with an `// expect-error` line, 754 named `*_fail.fd`; 77 in subdirs) | — |
-| Tests (`tests/selfhost/`) | 47 .fd | — |
-| Tests (`tests/conformance/`) | 1,622 .fd (each checks a rule of reference.md §1–§13; 4 helper modules live in `_modules/`) | — |
-| Tests (`tests/leaks/`) | 11 .fd + .expected (`scripts/leak-check.sh`) | — |
-| Tests (`tests/nattools/`) | 79 .fd + 102 .sh check scripts | — |
-| Tests (`tests/projects/`) | 52 .fd | — |
-| Tests (`tests/verify/`) | 49 .fd | — |
-| Tests (`tests/tooling/`) | 15 .fd + 146 scripts | — |
-| Examples (`examples/`) | 12 .fd | — |
-| Installer (`installer/`) | 5 tracked (built `*-Setup-*.exe` files are git-ignored) | — |
-| Compiler module docs (`docs/file-analysis/`) | 64 of 65 modules (lockcheck missing) | — |
-| CI workflows (`.github/workflows/`) | 14 (cross.yml Nov 25, stage0-native.yml Nov 27) | — |
+Current file and test counts are generated in [counts.md](counts.md)
+(`python3 scripts/counts.py --write docs/reference/counts.md`; CI checks it
+with `scripts/counts-check.sh`). Do not copy them into other documents.
 
 | Measurement | Value |
 |-------------|-------|
@@ -209,7 +193,7 @@ compiler 68 / 158,516, stdlib 146 / 51,496, 543 bootstrap tests.
 - **🎉 v1.0.0 RELEASED!** — Windows installer (`Fides-Setup-1.0.0.exe`, 2.5 MB)
   tested and working on Windows. Users can download, install, and compile
   `.fd` files immediately. Available at
-  [GitHub Releases](https://github.com/pledgeandgrow/fid/releases/tag/v1.0.0).
+  [GitHub Releases](https://github.com/pledgeandgrow/fid/releases/tag/v0.7).
 - **🎉 GitHub Actions CI** — automated installer builds on tagged releases
   (`.github/workflows/build-installer.yml`).
 - **Bootstrap fixpoint (VERIFIED, re-verified session 29)** — The fixpoint was
@@ -2088,7 +2072,7 @@ Also a compiled artifact. The source is `compiler/lower.fd`.
 #### Download (end users)
 
 Download `Fides-Setup-1.0.0.exe` from
-[GitHub Releases](https://github.com/pledgeandgrow/fid/releases/tag/v1.0.0)
+[GitHub Releases](https://github.com/pledgeandgrow/fid/releases/tag/v0.7)
 and run it. This installs:
 - the compilers to `C:\Program Files\Fides\` (`C:\Program Files\Fid\` today; `installer/fides.nsi` ships `fid.exe`, the self-hosted compiler, plus `fidesc.exe`, `ark.exe`, `scribe.exe`, `veil.exe`)
 - Standard library to `C:\Program Files\Fides\stdlib\` (99 modules in v1.0.0; 403 in the tree on Nov 21)

@@ -22,30 +22,30 @@
 - [cpuid_has](#cpuid_has) (function)
 - [cpuid_brand](#cpuid_brand) (function)
 - [cpuid_signature](#cpuid_signature) (function)
-- [MSR_IA32_TSC:](#MSR_IA32_TSC:) (const)
-- [MSR_IA32_APIC_BASE:](#MSR_IA32_APIC_BASE:) (const)
-- [MSR_IA32_FEATURE_CONTROL:](#MSR_IA32_FEATURE_CONTROL:) (const)
-- [MSR_IA32_MTRRCAP:](#MSR_IA32_MTRRCAP:) (const)
-- [MSR_IA32_SYSENTER_CS:](#MSR_IA32_SYSENTER_CS:) (const)
-- [MSR_IA32_SYSENTER_ESP:](#MSR_IA32_SYSENTER_ESP:) (const)
-- [MSR_IA32_SYSENTER_EIP:](#MSR_IA32_SYSENTER_EIP:) (const)
-- [MSR_IA32_MISC_ENABLE:](#MSR_IA32_MISC_ENABLE:) (const)
-- [MSR_IA32_PAT:](#MSR_IA32_PAT:) (const)
-- [MSR_IA32_TSC_DEADLINE:](#MSR_IA32_TSC_DEADLINE:) (const)
-- [MSR_X2APIC_BASE:](#MSR_X2APIC_BASE:) (const)
-- [MSR_EFER:](#MSR_EFER:) (const)
-- [MSR_STAR:](#MSR_STAR:) (const)
-- [MSR_LSTAR:](#MSR_LSTAR:) (const)
-- [MSR_CSTAR:](#MSR_CSTAR:) (const)
-- [MSR_FMASK:](#MSR_FMASK:) (const)
-- [MSR_FS_BASE:](#MSR_FS_BASE:) (const)
-- [MSR_GS_BASE:](#MSR_GS_BASE:) (const)
-- [MSR_KERNEL_GS_BASE:](#MSR_KERNEL_GS_BASE:) (const)
-- [MSR_TSC_AUX:](#MSR_TSC_AUX:) (const)
-- [EFER_SCE:](#EFER_SCE:) (const)
-- [EFER_LME:](#EFER_LME:) (const)
-- [EFER_LMA:](#EFER_LMA:) (const)
-- [EFER_NXE:](#EFER_NXE:) (const)
+- [MSR_IA32_TSC](#MSR_IA32_TSC) (const)
+- [MSR_IA32_APIC_BASE](#MSR_IA32_APIC_BASE) (const)
+- [MSR_IA32_FEATURE_CONTROL](#MSR_IA32_FEATURE_CONTROL) (const)
+- [MSR_IA32_MTRRCAP](#MSR_IA32_MTRRCAP) (const)
+- [MSR_IA32_SYSENTER_CS](#MSR_IA32_SYSENTER_CS) (const)
+- [MSR_IA32_SYSENTER_ESP](#MSR_IA32_SYSENTER_ESP) (const)
+- [MSR_IA32_SYSENTER_EIP](#MSR_IA32_SYSENTER_EIP) (const)
+- [MSR_IA32_MISC_ENABLE](#MSR_IA32_MISC_ENABLE) (const)
+- [MSR_IA32_PAT](#MSR_IA32_PAT) (const)
+- [MSR_IA32_TSC_DEADLINE](#MSR_IA32_TSC_DEADLINE) (const)
+- [MSR_X2APIC_BASE](#MSR_X2APIC_BASE) (const)
+- [MSR_EFER](#MSR_EFER) (const)
+- [MSR_STAR](#MSR_STAR) (const)
+- [MSR_LSTAR](#MSR_LSTAR) (const)
+- [MSR_CSTAR](#MSR_CSTAR) (const)
+- [MSR_FMASK](#MSR_FMASK) (const)
+- [MSR_FS_BASE](#MSR_FS_BASE) (const)
+- [MSR_GS_BASE](#MSR_GS_BASE) (const)
+- [MSR_KERNEL_GS_BASE](#MSR_KERNEL_GS_BASE) (const)
+- [MSR_TSC_AUX](#MSR_TSC_AUX) (const)
+- [EFER_SCE](#EFER_SCE) (const)
+- [EFER_LME](#EFER_LME) (const)
+- [EFER_LMA](#EFER_LMA) (const)
+- [EFER_NXE](#EFER_NXE) (const)
 - [x86_msr_name](#x86_msr_name) (function)
 - [x86_efer_decode](#x86_efer_decode) (function)
 - [x86_star](#x86_star) (function)
@@ -54,20 +54,20 @@
 - [x86_memtype_name](#x86_memtype_name) (function)
 - [x86_pat](#x86_pat) (function)
 - [x86_pat_decode](#x86_pat_decode) (function)
-- [SEG_KERNEL_CODE:](#SEG_KERNEL_CODE:) (const)
-- [SEG_KERNEL_DATA:](#SEG_KERNEL_DATA:) (const)
-- [SEG_USER_CODE:](#SEG_USER_CODE:) (const)
-- [SEG_USER_DATA:](#SEG_USER_DATA:) (const)
-- [SEG_TSS64:](#SEG_TSS64:) (const)
-- [SEG_FLAGS_LONG:](#SEG_FLAGS_LONG:) (const)
-- [SEG_FLAGS_32:](#SEG_FLAGS_32:) (const)
+- [SEG_KERNEL_CODE](#SEG_KERNEL_CODE) (const)
+- [SEG_KERNEL_DATA](#SEG_KERNEL_DATA) (const)
+- [SEG_USER_CODE](#SEG_USER_CODE) (const)
+- [SEG_USER_DATA](#SEG_USER_DATA) (const)
+- [SEG_TSS64](#SEG_TSS64) (const)
+- [SEG_FLAGS_LONG](#SEG_FLAGS_LONG) (const)
+- [SEG_FLAGS_32](#SEG_FLAGS_32) (const)
 - [gdt_entry](#gdt_entry) (function)
 - [gdt_decode](#gdt_decode) (function)
 - [tss_desc_low](#tss_desc_low) (function)
 - [tss_desc_high](#tss_desc_high) (function)
 - [x86_selector](#x86_selector) (function)
-- [GATE_INTERRUPT:](#GATE_INTERRUPT:) (const)
-- [GATE_TRAP:](#GATE_TRAP:) (const)
+- [GATE_INTERRUPT](#GATE_INTERRUPT) (const)
+- [GATE_TRAP](#GATE_TRAP) (const)
 - [idt_gate_low](#idt_gate_low) (function)
 - [idt_gate_high](#idt_gate_high) (function)
 - [idt_gate_target](#idt_gate_target) (function)
@@ -86,15 +86,15 @@
 - [portio_out](#portio_out) (function)
 - [x86_inb](#x86_inb) (function)
 - [x86_outb](#x86_outb) (function)
-- [PIC1_CMD:](#PIC1_CMD:) (const)
-- [PIC1_DATA:](#PIC1_DATA:) (const)
-- [PIC2_CMD:](#PIC2_CMD:) (const)
-- [PIC2_DATA:](#PIC2_DATA:) (const)
-- [PIC_EOI:](#PIC_EOI:) (const)
+- [PIC1_CMD](#PIC1_CMD) (const)
+- [PIC1_DATA](#PIC1_DATA) (const)
+- [PIC2_CMD](#PIC2_CMD) (const)
+- [PIC2_DATA](#PIC2_DATA) (const)
+- [PIC_EOI](#PIC_EOI) (const)
 - [pic_remap](#pic_remap) (function)
 - [pic_set_mask](#pic_set_mask) (function)
 - [pic_eoi](#pic_eoi) (function)
-- [PIT_HZ:](#PIT_HZ:) (const)
+- [PIT_HZ](#PIT_HZ) (const)
 - [pit_divisor](#pit_divisor) (function)
 - [pit_set_rate](#pit_set_rate) (function)
 - [cmos_read](#cmos_read) (function)
@@ -428,7 +428,7 @@ pub fn cpuid_signature(eax: i64) -> str {
 
 ---
 
-## MSR_IA32_TSC:
+## MSR_IA32_TSC
 
 ```fides
 pub const MSR_IA32_TSC: i64 = 0x10;
@@ -438,7 +438,7 @@ pub const MSR_IA32_TSC: i64 = 0x10;
 
 ---
 
-## MSR_IA32_APIC_BASE:
+## MSR_IA32_APIC_BASE
 
 ```fides
 pub const MSR_IA32_APIC_BASE: i64 = 0x1B;
@@ -448,7 +448,7 @@ pub const MSR_IA32_APIC_BASE: i64 = 0x1B;
 
 ---
 
-## MSR_IA32_FEATURE_CONTROL:
+## MSR_IA32_FEATURE_CONTROL
 
 ```fides
 pub const MSR_IA32_FEATURE_CONTROL: i64 = 0x3A;
@@ -458,7 +458,7 @@ pub const MSR_IA32_FEATURE_CONTROL: i64 = 0x3A;
 
 ---
 
-## MSR_IA32_MTRRCAP:
+## MSR_IA32_MTRRCAP
 
 ```fides
 pub const MSR_IA32_MTRRCAP: i64 = 0xFE;
@@ -468,7 +468,7 @@ pub const MSR_IA32_MTRRCAP: i64 = 0xFE;
 
 ---
 
-## MSR_IA32_SYSENTER_CS:
+## MSR_IA32_SYSENTER_CS
 
 ```fides
 pub const MSR_IA32_SYSENTER_CS: i64 = 0x174;
@@ -478,7 +478,7 @@ pub const MSR_IA32_SYSENTER_CS: i64 = 0x174;
 
 ---
 
-## MSR_IA32_SYSENTER_ESP:
+## MSR_IA32_SYSENTER_ESP
 
 ```fides
 pub const MSR_IA32_SYSENTER_ESP: i64 = 0x175;
@@ -488,7 +488,7 @@ pub const MSR_IA32_SYSENTER_ESP: i64 = 0x175;
 
 ---
 
-## MSR_IA32_SYSENTER_EIP:
+## MSR_IA32_SYSENTER_EIP
 
 ```fides
 pub const MSR_IA32_SYSENTER_EIP: i64 = 0x176;
@@ -498,7 +498,7 @@ pub const MSR_IA32_SYSENTER_EIP: i64 = 0x176;
 
 ---
 
-## MSR_IA32_MISC_ENABLE:
+## MSR_IA32_MISC_ENABLE
 
 ```fides
 pub const MSR_IA32_MISC_ENABLE: i64 = 0x1A0;
@@ -508,7 +508,7 @@ pub const MSR_IA32_MISC_ENABLE: i64 = 0x1A0;
 
 ---
 
-## MSR_IA32_PAT:
+## MSR_IA32_PAT
 
 ```fides
 pub const MSR_IA32_PAT: i64 = 0x277;
@@ -518,7 +518,7 @@ pub const MSR_IA32_PAT: i64 = 0x277;
 
 ---
 
-## MSR_IA32_TSC_DEADLINE:
+## MSR_IA32_TSC_DEADLINE
 
 ```fides
 pub const MSR_IA32_TSC_DEADLINE: i64 = 0x6E0;
@@ -528,7 +528,7 @@ pub const MSR_IA32_TSC_DEADLINE: i64 = 0x6E0;
 
 ---
 
-## MSR_X2APIC_BASE:
+## MSR_X2APIC_BASE
 
 ```fides
 pub const MSR_X2APIC_BASE: i64 = 0x800;
@@ -538,7 +538,7 @@ pub const MSR_X2APIC_BASE: i64 = 0x800;
 
 ---
 
-## MSR_EFER:
+## MSR_EFER
 
 ```fides
 pub const MSR_EFER: i64 = 0xC0000080;
@@ -548,7 +548,7 @@ pub const MSR_EFER: i64 = 0xC0000080;
 
 ---
 
-## MSR_STAR:
+## MSR_STAR
 
 ```fides
 pub const MSR_STAR: i64 = 0xC0000081;
@@ -558,7 +558,7 @@ pub const MSR_STAR: i64 = 0xC0000081;
 
 ---
 
-## MSR_LSTAR:
+## MSR_LSTAR
 
 ```fides
 pub const MSR_LSTAR: i64 = 0xC0000082;
@@ -568,7 +568,7 @@ pub const MSR_LSTAR: i64 = 0xC0000082;
 
 ---
 
-## MSR_CSTAR:
+## MSR_CSTAR
 
 ```fides
 pub const MSR_CSTAR: i64 = 0xC0000083;
@@ -578,7 +578,7 @@ pub const MSR_CSTAR: i64 = 0xC0000083;
 
 ---
 
-## MSR_FMASK:
+## MSR_FMASK
 
 ```fides
 pub const MSR_FMASK: i64 = 0xC0000084;
@@ -588,7 +588,7 @@ pub const MSR_FMASK: i64 = 0xC0000084;
 
 ---
 
-## MSR_FS_BASE:
+## MSR_FS_BASE
 
 ```fides
 pub const MSR_FS_BASE: i64 = 0xC0000100;
@@ -598,7 +598,7 @@ pub const MSR_FS_BASE: i64 = 0xC0000100;
 
 ---
 
-## MSR_GS_BASE:
+## MSR_GS_BASE
 
 ```fides
 pub const MSR_GS_BASE: i64 = 0xC0000101;
@@ -608,7 +608,7 @@ pub const MSR_GS_BASE: i64 = 0xC0000101;
 
 ---
 
-## MSR_KERNEL_GS_BASE:
+## MSR_KERNEL_GS_BASE
 
 ```fides
 pub const MSR_KERNEL_GS_BASE: i64 = 0xC0000102;
@@ -618,7 +618,7 @@ pub const MSR_KERNEL_GS_BASE: i64 = 0xC0000102;
 
 ---
 
-## MSR_TSC_AUX:
+## MSR_TSC_AUX
 
 ```fides
 pub const MSR_TSC_AUX: i64 = 0xC0000103;
@@ -628,7 +628,7 @@ pub const MSR_TSC_AUX: i64 = 0xC0000103;
 
 ---
 
-## EFER_SCE:
+## EFER_SCE
 
 ```fides
 pub const EFER_SCE: i64 = 0x1;
@@ -638,7 +638,7 @@ pub const EFER_SCE: i64 = 0x1;
 
 ---
 
-## EFER_LME:
+## EFER_LME
 
 ```fides
 pub const EFER_LME: i64 = 0x100;
@@ -648,7 +648,7 @@ pub const EFER_LME: i64 = 0x100;
 
 ---
 
-## EFER_LMA:
+## EFER_LMA
 
 ```fides
 pub const EFER_LMA: i64 = 0x400;
@@ -658,7 +658,7 @@ pub const EFER_LMA: i64 = 0x400;
 
 ---
 
-## EFER_NXE:
+## EFER_NXE
 
 ```fides
 pub const EFER_NXE: i64 = 0x800;
@@ -809,7 +809,7 @@ pub fn x86_pat_decode(v: i64) -> str {
 
 ---
 
-## SEG_KERNEL_CODE:
+## SEG_KERNEL_CODE
 
 Access byte values.
 
@@ -821,7 +821,7 @@ pub const SEG_KERNEL_CODE: i64 = 0x9A;
 
 ---
 
-## SEG_KERNEL_DATA:
+## SEG_KERNEL_DATA
 
 ```fides
 pub const SEG_KERNEL_DATA: i64 = 0x92;
@@ -831,7 +831,7 @@ pub const SEG_KERNEL_DATA: i64 = 0x92;
 
 ---
 
-## SEG_USER_CODE:
+## SEG_USER_CODE
 
 ```fides
 pub const SEG_USER_CODE: i64 = 0xFA;
@@ -841,7 +841,7 @@ pub const SEG_USER_CODE: i64 = 0xFA;
 
 ---
 
-## SEG_USER_DATA:
+## SEG_USER_DATA
 
 ```fides
 pub const SEG_USER_DATA: i64 = 0xF2;
@@ -851,7 +851,7 @@ pub const SEG_USER_DATA: i64 = 0xF2;
 
 ---
 
-## SEG_TSS64:
+## SEG_TSS64
 
 ```fides
 pub const SEG_TSS64: i64 = 0x89;
@@ -861,7 +861,7 @@ pub const SEG_TSS64: i64 = 0x89;
 
 ---
 
-## SEG_FLAGS_LONG:
+## SEG_FLAGS_LONG
 
 Flags nibble: G (8), D/B (4), L (2).
 
@@ -873,7 +873,7 @@ pub const SEG_FLAGS_LONG: i64 = 0xA;
 
 ---
 
-## SEG_FLAGS_32:
+## SEG_FLAGS_32
 
 ```fides
 pub const SEG_FLAGS_32: i64 = 0xC;
@@ -978,7 +978,7 @@ pub fn x86_selector(index: i64, ldt: bool, rpl: i64) -> i64 {
 
 ---
 
-## GATE_INTERRUPT:
+## GATE_INTERRUPT
 
 Gate types.
 
@@ -990,7 +990,7 @@ pub const GATE_INTERRUPT: i64 = 0xE;
 
 ---
 
-## GATE_TRAP:
+## GATE_TRAP
 
 ```fides
 pub const GATE_TRAP: i64 = 0xF;
@@ -1319,7 +1319,7 @@ pub fn x86_outb(io: &mut PortIo, port: i64, v: i64) {
 
 ---
 
-## PIC1_CMD:
+## PIC1_CMD
 
 ```fides
 pub const PIC1_CMD: i64 = 0x20;
@@ -1329,7 +1329,7 @@ pub const PIC1_CMD: i64 = 0x20;
 
 ---
 
-## PIC1_DATA:
+## PIC1_DATA
 
 ```fides
 pub const PIC1_DATA: i64 = 0x21;
@@ -1339,7 +1339,7 @@ pub const PIC1_DATA: i64 = 0x21;
 
 ---
 
-## PIC2_CMD:
+## PIC2_CMD
 
 ```fides
 pub const PIC2_CMD: i64 = 0xA0;
@@ -1349,7 +1349,7 @@ pub const PIC2_CMD: i64 = 0xA0;
 
 ---
 
-## PIC2_DATA:
+## PIC2_DATA
 
 ```fides
 pub const PIC2_DATA: i64 = 0xA1;
@@ -1359,7 +1359,7 @@ pub const PIC2_DATA: i64 = 0xA1;
 
 ---
 
-## PIC_EOI:
+## PIC_EOI
 
 ```fides
 pub const PIC_EOI: i64 = 0x20;
@@ -1424,7 +1424,7 @@ pub fn pic_eoi(io: &mut PortIo, irq: i64) {
 
 ---
 
-## PIT_HZ:
+## PIT_HZ
 
 ```fides
 pub const PIT_HZ: i64 = 1193182;
@@ -1505,4 +1505,4 @@ pub fn cmos_write(io: &mut PortIo, reg: i64, v: i64) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -11,62 +11,62 @@
 - [write_bit](#write_bit) (function)
 - [get](#get) (function)
 - [set](#set) (function)
-- [CR0_PE:](#CR0_PE:) (const)
-- [CR0_MP:](#CR0_MP:) (const)
-- [CR0_EM:](#CR0_EM:) (const)
-- [CR0_TS:](#CR0_TS:) (const)
-- [CR0_ET:](#CR0_ET:) (const)
-- [CR0_NE:](#CR0_NE:) (const)
-- [CR0_WP:](#CR0_WP:) (const)
-- [CR0_AM:](#CR0_AM:) (const)
-- [CR0_NW:](#CR0_NW:) (const)
-- [CR0_CD:](#CR0_CD:) (const)
-- [CR0_PG:](#CR0_PG:) (const)
-- [CR4_VME:](#CR4_VME:) (const)
-- [CR4_PVI:](#CR4_PVI:) (const)
-- [CR4_TSD:](#CR4_TSD:) (const)
-- [CR4_DE:](#CR4_DE:) (const)
-- [CR4_PSE:](#CR4_PSE:) (const)
-- [CR4_PAE:](#CR4_PAE:) (const)
-- [CR4_MCE:](#CR4_MCE:) (const)
-- [CR4_PGE:](#CR4_PGE:) (const)
-- [CR4_PCE:](#CR4_PCE:) (const)
-- [CR4_OSFXSR:](#CR4_OSFXSR:) (const)
-- [CR4_OSXMMEXCPT:](#CR4_OSXMMEXCPT:) (const)
-- [CR4_SMEP:](#CR4_SMEP:) (const)
-- [CR4_SMAP:](#CR4_SMAP:) (const)
-- [EFER_SCE:](#EFER_SCE:) (const)
-- [EFER_LME:](#EFER_LME:) (const)
-- [EFER_LMA:](#EFER_LMA:) (const)
-- [EFER_NXE:](#EFER_NXE:) (const)
-- [EFER_SVME:](#EFER_SVME:) (const)
-- [PTE_PRESENT:](#PTE_PRESENT:) (const)
-- [PTE_WRITABLE:](#PTE_WRITABLE:) (const)
-- [PTE_USER:](#PTE_USER:) (const)
-- [PTE_WRITE_THROUGH:](#PTE_WRITE_THROUGH:) (const)
-- [PTE_CACHE_DISABLE:](#PTE_CACHE_DISABLE:) (const)
-- [PTE_ACCESSED:](#PTE_ACCESSED:) (const)
-- [PTE_DIRTY:](#PTE_DIRTY:) (const)
-- [PTE_HUGE:](#PTE_HUGE:) (const)
-- [PTE_GLOBAL:](#PTE_GLOBAL:) (const)
-- [PTE_NX:](#PTE_NX:) (const)
-- [GDT_PRESENT:](#GDT_PRESENT:) (const)
-- [GDT_DPL:](#GDT_DPL:) (const)
-- [GDT_S:](#GDT_S:) (const)
-- [GDT_EXECUTABLE:](#GDT_EXECUTABLE:) (const)
-- [GDT_DC:](#GDT_DC:) (const)
-- [GDT_RW:](#GDT_RW:) (const)
-- [GDT_ACCESSED:](#GDT_ACCESSED:) (const)
-- [GDT_GRANULARITY:](#GDT_GRANULARITY:) (const)
-- [GDT_DB:](#GDT_DB:) (const)
-- [GDT_L:](#GDT_L:) (const)
-- [GDT_AVL:](#GDT_AVL:) (const)
-- [IDT_TASK_GATE:](#IDT_TASK_GATE:) (const)
-- [IDT_INT_GATE_16:](#IDT_INT_GATE_16:) (const)
-- [IDT_TRAP_GATE_16:](#IDT_TRAP_GATE_16:) (const)
-- [IDT_INT_GATE_32:](#IDT_INT_GATE_32:) (const)
-- [IDT_TRAP_GATE_32:](#IDT_TRAP_GATE_32:) (const)
-- [IDT_PRESENT:](#IDT_PRESENT:) (const)
+- [CR0_PE](#CR0_PE) (const)
+- [CR0_MP](#CR0_MP) (const)
+- [CR0_EM](#CR0_EM) (const)
+- [CR0_TS](#CR0_TS) (const)
+- [CR0_ET](#CR0_ET) (const)
+- [CR0_NE](#CR0_NE) (const)
+- [CR0_WP](#CR0_WP) (const)
+- [CR0_AM](#CR0_AM) (const)
+- [CR0_NW](#CR0_NW) (const)
+- [CR0_CD](#CR0_CD) (const)
+- [CR0_PG](#CR0_PG) (const)
+- [CR4_VME](#CR4_VME) (const)
+- [CR4_PVI](#CR4_PVI) (const)
+- [CR4_TSD](#CR4_TSD) (const)
+- [CR4_DE](#CR4_DE) (const)
+- [CR4_PSE](#CR4_PSE) (const)
+- [CR4_PAE](#CR4_PAE) (const)
+- [CR4_MCE](#CR4_MCE) (const)
+- [CR4_PGE](#CR4_PGE) (const)
+- [CR4_PCE](#CR4_PCE) (const)
+- [CR4_OSFXSR](#CR4_OSFXSR) (const)
+- [CR4_OSXMMEXCPT](#CR4_OSXMMEXCPT) (const)
+- [CR4_SMEP](#CR4_SMEP) (const)
+- [CR4_SMAP](#CR4_SMAP) (const)
+- [EFER_SCE](#EFER_SCE) (const)
+- [EFER_LME](#EFER_LME) (const)
+- [EFER_LMA](#EFER_LMA) (const)
+- [EFER_NXE](#EFER_NXE) (const)
+- [EFER_SVME](#EFER_SVME) (const)
+- [PTE_PRESENT](#PTE_PRESENT) (const)
+- [PTE_WRITABLE](#PTE_WRITABLE) (const)
+- [PTE_USER](#PTE_USER) (const)
+- [PTE_WRITE_THROUGH](#PTE_WRITE_THROUGH) (const)
+- [PTE_CACHE_DISABLE](#PTE_CACHE_DISABLE) (const)
+- [PTE_ACCESSED](#PTE_ACCESSED) (const)
+- [PTE_DIRTY](#PTE_DIRTY) (const)
+- [PTE_HUGE](#PTE_HUGE) (const)
+- [PTE_GLOBAL](#PTE_GLOBAL) (const)
+- [PTE_NX](#PTE_NX) (const)
+- [GDT_PRESENT](#GDT_PRESENT) (const)
+- [GDT_DPL](#GDT_DPL) (const)
+- [GDT_S](#GDT_S) (const)
+- [GDT_EXECUTABLE](#GDT_EXECUTABLE) (const)
+- [GDT_DC](#GDT_DC) (const)
+- [GDT_RW](#GDT_RW) (const)
+- [GDT_ACCESSED](#GDT_ACCESSED) (const)
+- [GDT_GRANULARITY](#GDT_GRANULARITY) (const)
+- [GDT_DB](#GDT_DB) (const)
+- [GDT_L](#GDT_L) (const)
+- [GDT_AVL](#GDT_AVL) (const)
+- [IDT_TASK_GATE](#IDT_TASK_GATE) (const)
+- [IDT_INT_GATE_16](#IDT_INT_GATE_16) (const)
+- [IDT_TRAP_GATE_16](#IDT_TRAP_GATE_16) (const)
+- [IDT_INT_GATE_32](#IDT_INT_GATE_32) (const)
+- [IDT_TRAP_GATE_32](#IDT_TRAP_GATE_32) (const)
+- [IDT_PRESENT](#IDT_PRESENT) (const)
 
 ## bit
 
@@ -213,7 +213,7 @@ pub fn set(value: i64, offset: i64, width: i64, field_val: i64) -> i64 {
 
 ---
 
-## CR0_PE:
+## CR0_PE
 
 ```fides
 pub const CR0_PE: i64 = 0;  // Protection Enable
@@ -223,7 +223,7 @@ pub const CR0_PE: i64 = 0;  // Protection Enable
 
 ---
 
-## CR0_MP:
+## CR0_MP
 
 ```fides
 pub const CR0_MP: i64 = 1;  // Monitor coProcessor
@@ -233,7 +233,7 @@ pub const CR0_MP: i64 = 1;  // Monitor coProcessor
 
 ---
 
-## CR0_EM:
+## CR0_EM
 
 ```fides
 pub const CR0_EM: i64 = 2;  // Emulation
@@ -243,7 +243,7 @@ pub const CR0_EM: i64 = 2;  // Emulation
 
 ---
 
-## CR0_TS:
+## CR0_TS
 
 ```fides
 pub const CR0_TS: i64 = 3;  // Task Switched
@@ -253,7 +253,7 @@ pub const CR0_TS: i64 = 3;  // Task Switched
 
 ---
 
-## CR0_ET:
+## CR0_ET
 
 ```fides
 pub const CR0_ET: i64 = 4;  // Extension Type
@@ -263,7 +263,7 @@ pub const CR0_ET: i64 = 4;  // Extension Type
 
 ---
 
-## CR0_NE:
+## CR0_NE
 
 ```fides
 pub const CR0_NE: i64 = 5;  // Numeric Error
@@ -273,7 +273,7 @@ pub const CR0_NE: i64 = 5;  // Numeric Error
 
 ---
 
-## CR0_WP:
+## CR0_WP
 
 ```fides
 pub const CR0_WP: i64 = 16;  // Write Protect
@@ -283,7 +283,7 @@ pub const CR0_WP: i64 = 16;  // Write Protect
 
 ---
 
-## CR0_AM:
+## CR0_AM
 
 ```fides
 pub const CR0_AM: i64 = 18;  // Alignment Mask
@@ -293,7 +293,7 @@ pub const CR0_AM: i64 = 18;  // Alignment Mask
 
 ---
 
-## CR0_NW:
+## CR0_NW
 
 ```fides
 pub const CR0_NW: i64 = 29;  // Not Write-through
@@ -303,7 +303,7 @@ pub const CR0_NW: i64 = 29;  // Not Write-through
 
 ---
 
-## CR0_CD:
+## CR0_CD
 
 ```fides
 pub const CR0_CD: i64 = 30;  // Cache Disable
@@ -313,7 +313,7 @@ pub const CR0_CD: i64 = 30;  // Cache Disable
 
 ---
 
-## CR0_PG:
+## CR0_PG
 
 ```fides
 pub const CR0_PG: i64 = 31;  // Paging Enable
@@ -323,7 +323,7 @@ pub const CR0_PG: i64 = 31;  // Paging Enable
 
 ---
 
-## CR4_VME:
+## CR4_VME
 
 ```fides
 pub const CR4_VME: i64 = 0;  // Virtual 8086 Mode Extensions
@@ -333,7 +333,7 @@ pub const CR4_VME: i64 = 0;  // Virtual 8086 Mode Extensions
 
 ---
 
-## CR4_PVI:
+## CR4_PVI
 
 ```fides
 pub const CR4_PVI: i64 = 1;  // Protected-Mode Virtual Interrupts
@@ -343,7 +343,7 @@ pub const CR4_PVI: i64 = 1;  // Protected-Mode Virtual Interrupts
 
 ---
 
-## CR4_TSD:
+## CR4_TSD
 
 ```fides
 pub const CR4_TSD: i64 = 2;  // Time Stamp Disable
@@ -353,7 +353,7 @@ pub const CR4_TSD: i64 = 2;  // Time Stamp Disable
 
 ---
 
-## CR4_DE:
+## CR4_DE
 
 ```fides
 pub const CR4_DE: i64 = 3;  // Debugging Extensions
@@ -363,7 +363,7 @@ pub const CR4_DE: i64 = 3;  // Debugging Extensions
 
 ---
 
-## CR4_PSE:
+## CR4_PSE
 
 ```fides
 pub const CR4_PSE: i64 = 4;  // Page Size Extension
@@ -373,7 +373,7 @@ pub const CR4_PSE: i64 = 4;  // Page Size Extension
 
 ---
 
-## CR4_PAE:
+## CR4_PAE
 
 ```fides
 pub const CR4_PAE: i64 = 5;  // Physical Address Extension
@@ -383,7 +383,7 @@ pub const CR4_PAE: i64 = 5;  // Physical Address Extension
 
 ---
 
-## CR4_MCE:
+## CR4_MCE
 
 ```fides
 pub const CR4_MCE: i64 = 6;  // Machine Check Enable
@@ -393,7 +393,7 @@ pub const CR4_MCE: i64 = 6;  // Machine Check Enable
 
 ---
 
-## CR4_PGE:
+## CR4_PGE
 
 ```fides
 pub const CR4_PGE: i64 = 7;  // Page Global Enable
@@ -403,7 +403,7 @@ pub const CR4_PGE: i64 = 7;  // Page Global Enable
 
 ---
 
-## CR4_PCE:
+## CR4_PCE
 
 ```fides
 pub const CR4_PCE: i64 = 8;  // Performance Counter Enable
@@ -413,7 +413,7 @@ pub const CR4_PCE: i64 = 8;  // Performance Counter Enable
 
 ---
 
-## CR4_OSFXSR:
+## CR4_OSFXSR
 
 ```fides
 pub const CR4_OSFXSR: i64 = 9;  // OS FXSAVE/FXRSTOR Support
@@ -423,7 +423,7 @@ pub const CR4_OSFXSR: i64 = 9;  // OS FXSAVE/FXRSTOR Support
 
 ---
 
-## CR4_OSXMMEXCPT:
+## CR4_OSXMMEXCPT
 
 ```fides
 pub const CR4_OSXMMEXCPT: i64 = 10;  // OS XMM Exception Support
@@ -433,7 +433,7 @@ pub const CR4_OSXMMEXCPT: i64 = 10;  // OS XMM Exception Support
 
 ---
 
-## CR4_SMEP:
+## CR4_SMEP
 
 ```fides
 pub const CR4_SMEP: i64 = 20;  // Supervisor Mode Execution Prevention
@@ -443,7 +443,7 @@ pub const CR4_SMEP: i64 = 20;  // Supervisor Mode Execution Prevention
 
 ---
 
-## CR4_SMAP:
+## CR4_SMAP
 
 ```fides
 pub const CR4_SMAP: i64 = 21;  // Supervisor Mode Access Prevention
@@ -453,7 +453,7 @@ pub const CR4_SMAP: i64 = 21;  // Supervisor Mode Access Prevention
 
 ---
 
-## EFER_SCE:
+## EFER_SCE
 
 ```fides
 pub const EFER_SCE: i64 = 0;  // System Call Extensions
@@ -463,7 +463,7 @@ pub const EFER_SCE: i64 = 0;  // System Call Extensions
 
 ---
 
-## EFER_LME:
+## EFER_LME
 
 ```fides
 pub const EFER_LME: i64 = 8;  // Long Mode Enable
@@ -473,7 +473,7 @@ pub const EFER_LME: i64 = 8;  // Long Mode Enable
 
 ---
 
-## EFER_LMA:
+## EFER_LMA
 
 ```fides
 pub const EFER_LMA: i64 = 10;  // Long Mode Active
@@ -483,7 +483,7 @@ pub const EFER_LMA: i64 = 10;  // Long Mode Active
 
 ---
 
-## EFER_NXE:
+## EFER_NXE
 
 ```fides
 pub const EFER_NXE: i64 = 11;  // No-Execute Enable
@@ -493,7 +493,7 @@ pub const EFER_NXE: i64 = 11;  // No-Execute Enable
 
 ---
 
-## EFER_SVME:
+## EFER_SVME
 
 ```fides
 pub const EFER_SVME: i64 = 12;  // Secure Virtual Machine Enable
@@ -503,7 +503,7 @@ pub const EFER_SVME: i64 = 12;  // Secure Virtual Machine Enable
 
 ---
 
-## PTE_PRESENT:
+## PTE_PRESENT
 
 ```fides
 pub const PTE_PRESENT: i64 = 0;  // Present bit
@@ -513,7 +513,7 @@ pub const PTE_PRESENT: i64 = 0;  // Present bit
 
 ---
 
-## PTE_WRITABLE:
+## PTE_WRITABLE
 
 ```fides
 pub const PTE_WRITABLE: i64 = 1;  // Read/Write bit
@@ -523,7 +523,7 @@ pub const PTE_WRITABLE: i64 = 1;  // Read/Write bit
 
 ---
 
-## PTE_USER:
+## PTE_USER
 
 ```fides
 pub const PTE_USER: i64 = 2;  // User/Supervisor bit
@@ -533,7 +533,7 @@ pub const PTE_USER: i64 = 2;  // User/Supervisor bit
 
 ---
 
-## PTE_WRITE_THROUGH:
+## PTE_WRITE_THROUGH
 
 ```fides
 pub const PTE_WRITE_THROUGH: i64 = 3;  // Page-level Write-Through
@@ -543,7 +543,7 @@ pub const PTE_WRITE_THROUGH: i64 = 3;  // Page-level Write-Through
 
 ---
 
-## PTE_CACHE_DISABLE:
+## PTE_CACHE_DISABLE
 
 ```fides
 pub const PTE_CACHE_DISABLE: i64 = 4;  // Page-level Cache Disable
@@ -553,7 +553,7 @@ pub const PTE_CACHE_DISABLE: i64 = 4;  // Page-level Cache Disable
 
 ---
 
-## PTE_ACCESSED:
+## PTE_ACCESSED
 
 ```fides
 pub const PTE_ACCESSED: i64 = 5;  // Accessed bit
@@ -563,7 +563,7 @@ pub const PTE_ACCESSED: i64 = 5;  // Accessed bit
 
 ---
 
-## PTE_DIRTY:
+## PTE_DIRTY
 
 ```fides
 pub const PTE_DIRTY: i64 = 6;  // Dirty bit
@@ -573,7 +573,7 @@ pub const PTE_DIRTY: i64 = 6;  // Dirty bit
 
 ---
 
-## PTE_HUGE:
+## PTE_HUGE
 
 ```fides
 pub const PTE_HUGE: i64 = 7;  // Huge page (PS bit)
@@ -583,7 +583,7 @@ pub const PTE_HUGE: i64 = 7;  // Huge page (PS bit)
 
 ---
 
-## PTE_GLOBAL:
+## PTE_GLOBAL
 
 ```fides
 pub const PTE_GLOBAL: i64 = 8;  // Global page
@@ -593,7 +593,7 @@ pub const PTE_GLOBAL: i64 = 8;  // Global page
 
 ---
 
-## PTE_NX:
+## PTE_NX
 
 ```fides
 pub const PTE_NX: i64 = 63;  // No-Execute bit (in PAE mode)
@@ -603,7 +603,7 @@ pub const PTE_NX: i64 = 63;  // No-Execute bit (in PAE mode)
 
 ---
 
-## GDT_PRESENT:
+## GDT_PRESENT
 
 ```fides
 pub const GDT_PRESENT: i64 = 7;  // Present bit (bit 7 of access byte)
@@ -613,7 +613,7 @@ pub const GDT_PRESENT: i64 = 7;  // Present bit (bit 7 of access byte)
 
 ---
 
-## GDT_DPL:
+## GDT_DPL
 
 ```fides
 pub const GDT_DPL: i64 = 5;  // Descriptor Privilege Level (bits 5-6)
@@ -623,7 +623,7 @@ pub const GDT_DPL: i64 = 5;  // Descriptor Privilege Level (bits 5-6)
 
 ---
 
-## GDT_S:
+## GDT_S
 
 ```fides
 pub const GDT_S: i64 = 4;  // Descriptor type (1 = code/data)
@@ -633,7 +633,7 @@ pub const GDT_S: i64 = 4;  // Descriptor type (1 = code/data)
 
 ---
 
-## GDT_EXECUTABLE:
+## GDT_EXECUTABLE
 
 ```fides
 pub const GDT_EXECUTABLE: i64 = 3;  // Executable (1 = code, 0 = data)
@@ -643,7 +643,7 @@ pub const GDT_EXECUTABLE: i64 = 3;  // Executable (1 = code, 0 = data)
 
 ---
 
-## GDT_DC:
+## GDT_DC
 
 ```fides
 pub const GDT_DC: i64 = 2;  // Direction/Conforming
@@ -653,7 +653,7 @@ pub const GDT_DC: i64 = 2;  // Direction/Conforming
 
 ---
 
-## GDT_RW:
+## GDT_RW
 
 ```fides
 pub const GDT_RW: i64 = 1;  // Read/Write
@@ -663,7 +663,7 @@ pub const GDT_RW: i64 = 1;  // Read/Write
 
 ---
 
-## GDT_ACCESSED:
+## GDT_ACCESSED
 
 ```fides
 pub const GDT_ACCESSED: i64 = 0;  // Accessed bit
@@ -673,7 +673,7 @@ pub const GDT_ACCESSED: i64 = 0;  // Accessed bit
 
 ---
 
-## GDT_GRANULARITY:
+## GDT_GRANULARITY
 
 ```fides
 pub const GDT_GRANULARITY: i64 = 7;  // Granularity (1 = 4KB)
@@ -683,7 +683,7 @@ pub const GDT_GRANULARITY: i64 = 7;  // Granularity (1 = 4KB)
 
 ---
 
-## GDT_DB:
+## GDT_DB
 
 ```fides
 pub const GDT_DB: i64 = 6;  // Default operation size (1 = 32-bit)
@@ -693,7 +693,7 @@ pub const GDT_DB: i64 = 6;  // Default operation size (1 = 32-bit)
 
 ---
 
-## GDT_L:
+## GDT_L
 
 ```fides
 pub const GDT_L: i64 = 5;  // Long mode (1 = 64-bit)
@@ -703,7 +703,7 @@ pub const GDT_L: i64 = 5;  // Long mode (1 = 64-bit)
 
 ---
 
-## GDT_AVL:
+## GDT_AVL
 
 ```fides
 pub const GDT_AVL: i64 = 4;  // Available for use by system
@@ -713,7 +713,7 @@ pub const GDT_AVL: i64 = 4;  // Available for use by system
 
 ---
 
-## IDT_TASK_GATE:
+## IDT_TASK_GATE
 
 ```fides
 pub const IDT_TASK_GATE: i64 = 0x5;
@@ -723,7 +723,7 @@ pub const IDT_TASK_GATE: i64 = 0x5;
 
 ---
 
-## IDT_INT_GATE_16:
+## IDT_INT_GATE_16
 
 ```fides
 pub const IDT_INT_GATE_16: i64 = 0x6;
@@ -733,7 +733,7 @@ pub const IDT_INT_GATE_16: i64 = 0x6;
 
 ---
 
-## IDT_TRAP_GATE_16:
+## IDT_TRAP_GATE_16
 
 ```fides
 pub const IDT_TRAP_GATE_16: i64 = 0x7;
@@ -743,7 +743,7 @@ pub const IDT_TRAP_GATE_16: i64 = 0x7;
 
 ---
 
-## IDT_INT_GATE_32:
+## IDT_INT_GATE_32
 
 ```fides
 pub const IDT_INT_GATE_32: i64 = 0xE;
@@ -753,7 +753,7 @@ pub const IDT_INT_GATE_32: i64 = 0xE;
 
 ---
 
-## IDT_TRAP_GATE_32:
+## IDT_TRAP_GATE_32
 
 ```fides
 pub const IDT_TRAP_GATE_32: i64 = 0xF;
@@ -763,7 +763,7 @@ pub const IDT_TRAP_GATE_32: i64 = 0xF;
 
 ---
 
-## IDT_PRESENT:
+## IDT_PRESENT
 
 ```fides
 pub const IDT_PRESENT: i64 = 7;
@@ -773,4 +773,4 @@ pub const IDT_PRESENT: i64 = 7;
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

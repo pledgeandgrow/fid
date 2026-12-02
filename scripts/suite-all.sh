@@ -126,5 +126,28 @@ for py in python3 python; do
     break
   fi
 done
+# CN90: keep the evidence a person needs beside the table. For every
+# FAIL/BUILD row copy the test's expected/actual output, stderr, exit-code
+# files and build log (when present) into $OUT/failures/<lane>/.
+FAILDIR="$OUT/failures"
+rm -rf "$FAILDIR" 2>/dev/null || true
+for i in "${!LANES[@]}"; do
+  res="${RES[$i]}"
+  [ -f "$res" ] || continue
+  lane_name="${LANES[$i]//\//_}"
+  lane_name="${lane_name//:/_}"
+  lane_dir="$(dirname "$res")"
+  while IFS= read -r row; do
+    case "$row" in FAIL*|BUILD*) ;; *) continue ;; esac
+    base="$(printf '%s\n' "$row" | awk '{print $2}')"
+    [ -n "$base" ] || continue
+    mkdir -p "$FAILDIR/$lane_name"
+    printf '%s\n' "$row" > "$FAILDIR/$lane_name/$base.result"
+    for suffix in expected expected_err expected_rc expected_block actual stderr actual_rc build.err build.log c stderr_c; do
+      [ -f "$lane_dir/$base.$suffix" ] && cp "$lane_dir/$base.$suffix" "$FAILDIR/$lane_name/$base.$suffix"
+    done
+  done < "$res"
+done
+
 echo "suite-all: ${#LANES[@]} lanes, $failing failing$([ -n "$disagree" ] && echo ", $(echo "$disagree" | wc -l) tests disagree")"
 exit $st

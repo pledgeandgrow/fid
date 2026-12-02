@@ -4,54 +4,54 @@
 
 ## Contents
 
-- [COAP_CON:](#COAP_CON:) (const)
-- [COAP_NON:](#COAP_NON:) (const)
-- [COAP_ACK:](#COAP_ACK:) (const)
-- [COAP_RST:](#COAP_RST:) (const)
-- [COAP_EMPTY:](#COAP_EMPTY:) (const)
-- [COAP_GET:](#COAP_GET:) (const)
-- [COAP_POST:](#COAP_POST:) (const)
-- [COAP_PUT:](#COAP_PUT:) (const)
-- [COAP_DELETE:](#COAP_DELETE:) (const)
-- [COAP_CREATED:](#COAP_CREATED:) (const)
-- [COAP_DELETED:](#COAP_DELETED:) (const)
-- [COAP_VALID:](#COAP_VALID:) (const)
-- [COAP_CHANGED:](#COAP_CHANGED:) (const)
-- [COAP_CONTENT:](#COAP_CONTENT:) (const)
-- [COAP_CONTINUE:](#COAP_CONTINUE:) (const)
-- [COAP_BAD_REQUEST:](#COAP_BAD_REQUEST:) (const)
-- [COAP_NOT_FOUND:](#COAP_NOT_FOUND:) (const)
-- [COAP_METHOD_NOT_ALLOWED:](#COAP_METHOD_NOT_ALLOWED:) (const)
-- [COAP_REQUEST_INCOMPLETE:](#COAP_REQUEST_INCOMPLETE:) (const)
-- [COAP_TOO_LARGE:](#COAP_TOO_LARGE:) (const)
-- [COAP_INTERNAL_ERROR:](#COAP_INTERNAL_ERROR:) (const)
-- [COAP_O_IF_MATCH:](#COAP_O_IF_MATCH:) (const)
-- [COAP_O_URI_HOST:](#COAP_O_URI_HOST:) (const)
-- [COAP_O_ETAG:](#COAP_O_ETAG:) (const)
-- [COAP_O_IF_NONE_MATCH:](#COAP_O_IF_NONE_MATCH:) (const)
-- [COAP_O_OBSERVE:](#COAP_O_OBSERVE:) (const)
-- [COAP_O_URI_PORT:](#COAP_O_URI_PORT:) (const)
-- [COAP_O_LOCATION_PATH:](#COAP_O_LOCATION_PATH:) (const)
-- [COAP_O_URI_PATH:](#COAP_O_URI_PATH:) (const)
-- [COAP_O_CONTENT_FORMAT:](#COAP_O_CONTENT_FORMAT:) (const)
-- [COAP_O_MAX_AGE:](#COAP_O_MAX_AGE:) (const)
-- [COAP_O_URI_QUERY:](#COAP_O_URI_QUERY:) (const)
-- [COAP_O_ACCEPT:](#COAP_O_ACCEPT:) (const)
-- [COAP_O_LOCATION_QUERY:](#COAP_O_LOCATION_QUERY:) (const)
-- [COAP_O_BLOCK2:](#COAP_O_BLOCK2:) (const)
-- [COAP_O_BLOCK1:](#COAP_O_BLOCK1:) (const)
-- [COAP_O_SIZE2:](#COAP_O_SIZE2:) (const)
-- [COAP_O_PROXY_URI:](#COAP_O_PROXY_URI:) (const)
-- [COAP_O_PROXY_SCHEME:](#COAP_O_PROXY_SCHEME:) (const)
-- [COAP_O_SIZE1:](#COAP_O_SIZE1:) (const)
-- [COAP_O_NO_RESPONSE:](#COAP_O_NO_RESPONSE:) (const)
-- [COAP_CF_TEXT:](#COAP_CF_TEXT:) (const)
-- [COAP_CF_LINK:](#COAP_CF_LINK:) (const)
-- [COAP_CF_JSON:](#COAP_CF_JSON:) (const)
-- [COAP_CF_CBOR:](#COAP_CF_CBOR:) (const)
-- [COAP_ACK_TIMEOUT:](#COAP_ACK_TIMEOUT:) (const)
-- [COAP_MAX_RETRANSMIT:](#COAP_MAX_RETRANSMIT:) (const)
-- [COAP_EXCHANGE_LIFETIME:](#COAP_EXCHANGE_LIFETIME:) (const)
+- [COAP_CON](#COAP_CON) (const)
+- [COAP_NON](#COAP_NON) (const)
+- [COAP_ACK](#COAP_ACK) (const)
+- [COAP_RST](#COAP_RST) (const)
+- [COAP_EMPTY](#COAP_EMPTY) (const)
+- [COAP_GET](#COAP_GET) (const)
+- [COAP_POST](#COAP_POST) (const)
+- [COAP_PUT](#COAP_PUT) (const)
+- [COAP_DELETE](#COAP_DELETE) (const)
+- [COAP_CREATED](#COAP_CREATED) (const)
+- [COAP_DELETED](#COAP_DELETED) (const)
+- [COAP_VALID](#COAP_VALID) (const)
+- [COAP_CHANGED](#COAP_CHANGED) (const)
+- [COAP_CONTENT](#COAP_CONTENT) (const)
+- [COAP_CONTINUE](#COAP_CONTINUE) (const)
+- [COAP_BAD_REQUEST](#COAP_BAD_REQUEST) (const)
+- [COAP_NOT_FOUND](#COAP_NOT_FOUND) (const)
+- [COAP_METHOD_NOT_ALLOWED](#COAP_METHOD_NOT_ALLOWED) (const)
+- [COAP_REQUEST_INCOMPLETE](#COAP_REQUEST_INCOMPLETE) (const)
+- [COAP_TOO_LARGE](#COAP_TOO_LARGE) (const)
+- [COAP_INTERNAL_ERROR](#COAP_INTERNAL_ERROR) (const)
+- [COAP_O_IF_MATCH](#COAP_O_IF_MATCH) (const)
+- [COAP_O_URI_HOST](#COAP_O_URI_HOST) (const)
+- [COAP_O_ETAG](#COAP_O_ETAG) (const)
+- [COAP_O_IF_NONE_MATCH](#COAP_O_IF_NONE_MATCH) (const)
+- [COAP_O_OBSERVE](#COAP_O_OBSERVE) (const)
+- [COAP_O_URI_PORT](#COAP_O_URI_PORT) (const)
+- [COAP_O_LOCATION_PATH](#COAP_O_LOCATION_PATH) (const)
+- [COAP_O_URI_PATH](#COAP_O_URI_PATH) (const)
+- [COAP_O_CONTENT_FORMAT](#COAP_O_CONTENT_FORMAT) (const)
+- [COAP_O_MAX_AGE](#COAP_O_MAX_AGE) (const)
+- [COAP_O_URI_QUERY](#COAP_O_URI_QUERY) (const)
+- [COAP_O_ACCEPT](#COAP_O_ACCEPT) (const)
+- [COAP_O_LOCATION_QUERY](#COAP_O_LOCATION_QUERY) (const)
+- [COAP_O_BLOCK2](#COAP_O_BLOCK2) (const)
+- [COAP_O_BLOCK1](#COAP_O_BLOCK1) (const)
+- [COAP_O_SIZE2](#COAP_O_SIZE2) (const)
+- [COAP_O_PROXY_URI](#COAP_O_PROXY_URI) (const)
+- [COAP_O_PROXY_SCHEME](#COAP_O_PROXY_SCHEME) (const)
+- [COAP_O_SIZE1](#COAP_O_SIZE1) (const)
+- [COAP_O_NO_RESPONSE](#COAP_O_NO_RESPONSE) (const)
+- [COAP_CF_TEXT](#COAP_CF_TEXT) (const)
+- [COAP_CF_LINK](#COAP_CF_LINK) (const)
+- [COAP_CF_JSON](#COAP_CF_JSON) (const)
+- [COAP_CF_CBOR](#COAP_CF_CBOR) (const)
+- [COAP_ACK_TIMEOUT](#COAP_ACK_TIMEOUT) (const)
+- [COAP_MAX_RETRANSMIT](#COAP_MAX_RETRANSMIT) (const)
+- [COAP_EXCHANGE_LIFETIME](#COAP_EXCHANGE_LIFETIME) (const)
 - [CoapMsg](#CoapMsg) (struct)
 - [coap_msg](#coap_msg) (function)
 - [coap_code_str](#coap_code_str) (function)
@@ -97,10 +97,10 @@
 - [coap_observers_next_seq](#coap_observers_next_seq) (function)
 - [coap_observers_notify](#coap_observers_notify) (function)
 - [coap_observers_cancel](#coap_observers_cancel) (function)
-- [COAP_EV_RESPONSE:](#COAP_EV_RESPONSE:) (const)
-- [COAP_EV_TIMEOUT:](#COAP_EV_TIMEOUT:) (const)
-- [COAP_EV_RESET:](#COAP_EV_RESET:) (const)
-- [COAP_EV_REQUEST:](#COAP_EV_REQUEST:) (const)
+- [COAP_EV_RESPONSE](#COAP_EV_RESPONSE) (const)
+- [COAP_EV_TIMEOUT](#COAP_EV_TIMEOUT) (const)
+- [COAP_EV_RESET](#COAP_EV_RESET) (const)
+- [COAP_EV_REQUEST](#COAP_EV_REQUEST) (const)
 - [CoapEvent](#CoapEvent) (struct)
 - [CoapEndpoint](#CoapEndpoint) (struct)
 - [coap_ep_new](#coap_ep_new) (function)
@@ -117,7 +117,7 @@
 - [coap_ep_send](#coap_ep_send) (function)
 - [coap_ep_tick](#coap_ep_tick) (function)
 
-## COAP_CON:
+## COAP_CON
 
 ```fides
 pub const COAP_CON: i64 = 0;
@@ -127,7 +127,7 @@ pub const COAP_CON: i64 = 0;
 
 ---
 
-## COAP_NON:
+## COAP_NON
 
 ```fides
 pub const COAP_NON: i64 = 1;
@@ -137,7 +137,7 @@ pub const COAP_NON: i64 = 1;
 
 ---
 
-## COAP_ACK:
+## COAP_ACK
 
 ```fides
 pub const COAP_ACK: i64 = 2;
@@ -147,7 +147,7 @@ pub const COAP_ACK: i64 = 2;
 
 ---
 
-## COAP_RST:
+## COAP_RST
 
 ```fides
 pub const COAP_RST: i64 = 3;
@@ -157,7 +157,7 @@ pub const COAP_RST: i64 = 3;
 
 ---
 
-## COAP_EMPTY:
+## COAP_EMPTY
 
 ```fides
 pub const COAP_EMPTY: i64 = 0;
@@ -167,7 +167,7 @@ pub const COAP_EMPTY: i64 = 0;
 
 ---
 
-## COAP_GET:
+## COAP_GET
 
 ```fides
 pub const COAP_GET: i64 = 1;
@@ -177,7 +177,7 @@ pub const COAP_GET: i64 = 1;
 
 ---
 
-## COAP_POST:
+## COAP_POST
 
 ```fides
 pub const COAP_POST: i64 = 2;
@@ -187,7 +187,7 @@ pub const COAP_POST: i64 = 2;
 
 ---
 
-## COAP_PUT:
+## COAP_PUT
 
 ```fides
 pub const COAP_PUT: i64 = 3;
@@ -197,7 +197,7 @@ pub const COAP_PUT: i64 = 3;
 
 ---
 
-## COAP_DELETE:
+## COAP_DELETE
 
 ```fides
 pub const COAP_DELETE: i64 = 4;
@@ -207,7 +207,7 @@ pub const COAP_DELETE: i64 = 4;
 
 ---
 
-## COAP_CREATED:
+## COAP_CREATED
 
 ```fides
 pub const COAP_CREATED: i64 = 65;  // 2.01
@@ -217,7 +217,7 @@ pub const COAP_CREATED: i64 = 65;  // 2.01
 
 ---
 
-## COAP_DELETED:
+## COAP_DELETED
 
 ```fides
 pub const COAP_DELETED: i64 = 66;  // 2.02
@@ -227,7 +227,7 @@ pub const COAP_DELETED: i64 = 66;  // 2.02
 
 ---
 
-## COAP_VALID:
+## COAP_VALID
 
 ```fides
 pub const COAP_VALID: i64 = 67;  // 2.03
@@ -237,7 +237,7 @@ pub const COAP_VALID: i64 = 67;  // 2.03
 
 ---
 
-## COAP_CHANGED:
+## COAP_CHANGED
 
 ```fides
 pub const COAP_CHANGED: i64 = 68;  // 2.04
@@ -247,7 +247,7 @@ pub const COAP_CHANGED: i64 = 68;  // 2.04
 
 ---
 
-## COAP_CONTENT:
+## COAP_CONTENT
 
 ```fides
 pub const COAP_CONTENT: i64 = 69;  // 2.05
@@ -257,7 +257,7 @@ pub const COAP_CONTENT: i64 = 69;  // 2.05
 
 ---
 
-## COAP_CONTINUE:
+## COAP_CONTINUE
 
 ```fides
 pub const COAP_CONTINUE: i64 = 95;  // 2.31 (RFC 7959)
@@ -267,7 +267,7 @@ pub const COAP_CONTINUE: i64 = 95;  // 2.31 (RFC 7959)
 
 ---
 
-## COAP_BAD_REQUEST:
+## COAP_BAD_REQUEST
 
 ```fides
 pub const COAP_BAD_REQUEST: i64 = 128;  // 4.00
@@ -277,7 +277,7 @@ pub const COAP_BAD_REQUEST: i64 = 128;  // 4.00
 
 ---
 
-## COAP_NOT_FOUND:
+## COAP_NOT_FOUND
 
 ```fides
 pub const COAP_NOT_FOUND: i64 = 132;  // 4.04
@@ -287,7 +287,7 @@ pub const COAP_NOT_FOUND: i64 = 132;  // 4.04
 
 ---
 
-## COAP_METHOD_NOT_ALLOWED:
+## COAP_METHOD_NOT_ALLOWED
 
 ```fides
 pub const COAP_METHOD_NOT_ALLOWED: i64 = 133;  // 4.05
@@ -297,7 +297,7 @@ pub const COAP_METHOD_NOT_ALLOWED: i64 = 133;  // 4.05
 
 ---
 
-## COAP_REQUEST_INCOMPLETE:
+## COAP_REQUEST_INCOMPLETE
 
 ```fides
 pub const COAP_REQUEST_INCOMPLETE: i64 = 136;  // 4.08
@@ -307,7 +307,7 @@ pub const COAP_REQUEST_INCOMPLETE: i64 = 136;  // 4.08
 
 ---
 
-## COAP_TOO_LARGE:
+## COAP_TOO_LARGE
 
 ```fides
 pub const COAP_TOO_LARGE: i64 = 141;  // 4.13
@@ -317,7 +317,7 @@ pub const COAP_TOO_LARGE: i64 = 141;  // 4.13
 
 ---
 
-## COAP_INTERNAL_ERROR:
+## COAP_INTERNAL_ERROR
 
 ```fides
 pub const COAP_INTERNAL_ERROR: i64 = 160;  // 5.00
@@ -327,7 +327,7 @@ pub const COAP_INTERNAL_ERROR: i64 = 160;  // 5.00
 
 ---
 
-## COAP_O_IF_MATCH:
+## COAP_O_IF_MATCH
 
 ```fides
 pub const COAP_O_IF_MATCH: i64 = 1;
@@ -337,7 +337,7 @@ pub const COAP_O_IF_MATCH: i64 = 1;
 
 ---
 
-## COAP_O_URI_HOST:
+## COAP_O_URI_HOST
 
 ```fides
 pub const COAP_O_URI_HOST: i64 = 3;
@@ -347,7 +347,7 @@ pub const COAP_O_URI_HOST: i64 = 3;
 
 ---
 
-## COAP_O_ETAG:
+## COAP_O_ETAG
 
 ```fides
 pub const COAP_O_ETAG: i64 = 4;
@@ -357,7 +357,7 @@ pub const COAP_O_ETAG: i64 = 4;
 
 ---
 
-## COAP_O_IF_NONE_MATCH:
+## COAP_O_IF_NONE_MATCH
 
 ```fides
 pub const COAP_O_IF_NONE_MATCH: i64 = 5;
@@ -367,7 +367,7 @@ pub const COAP_O_IF_NONE_MATCH: i64 = 5;
 
 ---
 
-## COAP_O_OBSERVE:
+## COAP_O_OBSERVE
 
 ```fides
 pub const COAP_O_OBSERVE: i64 = 6;
@@ -377,7 +377,7 @@ pub const COAP_O_OBSERVE: i64 = 6;
 
 ---
 
-## COAP_O_URI_PORT:
+## COAP_O_URI_PORT
 
 ```fides
 pub const COAP_O_URI_PORT: i64 = 7;
@@ -387,7 +387,7 @@ pub const COAP_O_URI_PORT: i64 = 7;
 
 ---
 
-## COAP_O_LOCATION_PATH:
+## COAP_O_LOCATION_PATH
 
 ```fides
 pub const COAP_O_LOCATION_PATH: i64 = 8;
@@ -397,7 +397,7 @@ pub const COAP_O_LOCATION_PATH: i64 = 8;
 
 ---
 
-## COAP_O_URI_PATH:
+## COAP_O_URI_PATH
 
 ```fides
 pub const COAP_O_URI_PATH: i64 = 11;
@@ -407,7 +407,7 @@ pub const COAP_O_URI_PATH: i64 = 11;
 
 ---
 
-## COAP_O_CONTENT_FORMAT:
+## COAP_O_CONTENT_FORMAT
 
 ```fides
 pub const COAP_O_CONTENT_FORMAT: i64 = 12;
@@ -417,7 +417,7 @@ pub const COAP_O_CONTENT_FORMAT: i64 = 12;
 
 ---
 
-## COAP_O_MAX_AGE:
+## COAP_O_MAX_AGE
 
 ```fides
 pub const COAP_O_MAX_AGE: i64 = 14;
@@ -427,7 +427,7 @@ pub const COAP_O_MAX_AGE: i64 = 14;
 
 ---
 
-## COAP_O_URI_QUERY:
+## COAP_O_URI_QUERY
 
 ```fides
 pub const COAP_O_URI_QUERY: i64 = 15;
@@ -437,7 +437,7 @@ pub const COAP_O_URI_QUERY: i64 = 15;
 
 ---
 
-## COAP_O_ACCEPT:
+## COAP_O_ACCEPT
 
 ```fides
 pub const COAP_O_ACCEPT: i64 = 17;
@@ -447,7 +447,7 @@ pub const COAP_O_ACCEPT: i64 = 17;
 
 ---
 
-## COAP_O_LOCATION_QUERY:
+## COAP_O_LOCATION_QUERY
 
 ```fides
 pub const COAP_O_LOCATION_QUERY: i64 = 20;
@@ -457,7 +457,7 @@ pub const COAP_O_LOCATION_QUERY: i64 = 20;
 
 ---
 
-## COAP_O_BLOCK2:
+## COAP_O_BLOCK2
 
 ```fides
 pub const COAP_O_BLOCK2: i64 = 23;
@@ -467,7 +467,7 @@ pub const COAP_O_BLOCK2: i64 = 23;
 
 ---
 
-## COAP_O_BLOCK1:
+## COAP_O_BLOCK1
 
 ```fides
 pub const COAP_O_BLOCK1: i64 = 27;
@@ -477,7 +477,7 @@ pub const COAP_O_BLOCK1: i64 = 27;
 
 ---
 
-## COAP_O_SIZE2:
+## COAP_O_SIZE2
 
 ```fides
 pub const COAP_O_SIZE2: i64 = 28;
@@ -487,7 +487,7 @@ pub const COAP_O_SIZE2: i64 = 28;
 
 ---
 
-## COAP_O_PROXY_URI:
+## COAP_O_PROXY_URI
 
 ```fides
 pub const COAP_O_PROXY_URI: i64 = 35;
@@ -497,7 +497,7 @@ pub const COAP_O_PROXY_URI: i64 = 35;
 
 ---
 
-## COAP_O_PROXY_SCHEME:
+## COAP_O_PROXY_SCHEME
 
 ```fides
 pub const COAP_O_PROXY_SCHEME: i64 = 39;
@@ -507,7 +507,7 @@ pub const COAP_O_PROXY_SCHEME: i64 = 39;
 
 ---
 
-## COAP_O_SIZE1:
+## COAP_O_SIZE1
 
 ```fides
 pub const COAP_O_SIZE1: i64 = 60;
@@ -517,7 +517,7 @@ pub const COAP_O_SIZE1: i64 = 60;
 
 ---
 
-## COAP_O_NO_RESPONSE:
+## COAP_O_NO_RESPONSE
 
 ```fides
 pub const COAP_O_NO_RESPONSE: i64 = 258;
@@ -527,7 +527,7 @@ pub const COAP_O_NO_RESPONSE: i64 = 258;
 
 ---
 
-## COAP_CF_TEXT:
+## COAP_CF_TEXT
 
 ```fides
 pub const COAP_CF_TEXT: i64 = 0;
@@ -537,7 +537,7 @@ pub const COAP_CF_TEXT: i64 = 0;
 
 ---
 
-## COAP_CF_LINK:
+## COAP_CF_LINK
 
 ```fides
 pub const COAP_CF_LINK: i64 = 40;
@@ -547,7 +547,7 @@ pub const COAP_CF_LINK: i64 = 40;
 
 ---
 
-## COAP_CF_JSON:
+## COAP_CF_JSON
 
 ```fides
 pub const COAP_CF_JSON: i64 = 50;
@@ -557,7 +557,7 @@ pub const COAP_CF_JSON: i64 = 50;
 
 ---
 
-## COAP_CF_CBOR:
+## COAP_CF_CBOR
 
 ```fides
 pub const COAP_CF_CBOR: i64 = 60;
@@ -567,7 +567,7 @@ pub const COAP_CF_CBOR: i64 = 60;
 
 ---
 
-## COAP_ACK_TIMEOUT:
+## COAP_ACK_TIMEOUT
 
 ```fides
 pub const COAP_ACK_TIMEOUT: i64 = 2000;
@@ -577,7 +577,7 @@ pub const COAP_ACK_TIMEOUT: i64 = 2000;
 
 ---
 
-## COAP_MAX_RETRANSMIT:
+## COAP_MAX_RETRANSMIT
 
 ```fides
 pub const COAP_MAX_RETRANSMIT: i64 = 4;
@@ -587,7 +587,7 @@ pub const COAP_MAX_RETRANSMIT: i64 = 4;
 
 ---
 
-## COAP_EXCHANGE_LIFETIME:
+## COAP_EXCHANGE_LIFETIME
 
 ```fides
 pub const COAP_EXCHANGE_LIFETIME: i64 = 247000;
@@ -1418,7 +1418,7 @@ pub fn coap_observers_cancel(o: &mut CoapObservers, token: &Vec<i64>) {
 
 ---
 
-## COAP_EV_RESPONSE:
+## COAP_EV_RESPONSE
 
 What happened to a request (CoapEvent.kind).
 
@@ -1430,7 +1430,7 @@ pub const COAP_EV_RESPONSE: i64 = 1;  // a response (or notification)
 
 ---
 
-## COAP_EV_TIMEOUT:
+## COAP_EV_TIMEOUT
 
 ```fides
 pub const COAP_EV_TIMEOUT: i64 = 2;  // no ACK after MAX_RETRANSMIT
@@ -1440,7 +1440,7 @@ pub const COAP_EV_TIMEOUT: i64 = 2;  // no ACK after MAX_RETRANSMIT
 
 ---
 
-## COAP_EV_RESET:
+## COAP_EV_RESET
 
 ```fides
 pub const COAP_EV_RESET: i64 = 3;  // the peer answered with RST
@@ -1450,7 +1450,7 @@ pub const COAP_EV_RESET: i64 = 3;  // the peer answered with RST
 
 ---
 
-## COAP_EV_REQUEST:
+## COAP_EV_REQUEST
 
 ```fides
 pub const COAP_EV_REQUEST: i64 = 4;  // a request for us (server side)
@@ -1743,4 +1743,4 @@ pub fn coap_ep_tick(e: &mut CoapEndpoint, now: i64) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -4,52 +4,52 @@
 
 ## Contents
 
-- [H2_DATA:](#H2_DATA:) (const)
-- [H2_HEADERS:](#H2_HEADERS:) (const)
-- [H2_PRIORITY:](#H2_PRIORITY:) (const)
-- [H2_RST_STREAM:](#H2_RST_STREAM:) (const)
-- [H2_SETTINGS:](#H2_SETTINGS:) (const)
-- [H2_PUSH_PROMISE:](#H2_PUSH_PROMISE:) (const)
-- [H2_PING:](#H2_PING:) (const)
-- [H2_GOAWAY:](#H2_GOAWAY:) (const)
-- [H2_WINDOW_UPDATE:](#H2_WINDOW_UPDATE:) (const)
-- [H2_CONTINUATION:](#H2_CONTINUATION:) (const)
-- [H2_FLAG_END_STREAM:](#H2_FLAG_END_STREAM:) (const)
-- [H2_FLAG_ACK:](#H2_FLAG_ACK:) (const)
-- [H2_FLAG_END_HEADERS:](#H2_FLAG_END_HEADERS:) (const)
-- [H2_FLAG_PADDED:](#H2_FLAG_PADDED:) (const)
-- [H2_FLAG_PRIORITY:](#H2_FLAG_PRIORITY:) (const)
-- [H2_NO_ERROR:](#H2_NO_ERROR:) (const)
-- [H2_PROTOCOL_ERROR:](#H2_PROTOCOL_ERROR:) (const)
-- [H2_INTERNAL_ERROR:](#H2_INTERNAL_ERROR:) (const)
-- [H2_FLOW_CONTROL_ERROR:](#H2_FLOW_CONTROL_ERROR:) (const)
-- [H2_SETTINGS_TIMEOUT:](#H2_SETTINGS_TIMEOUT:) (const)
-- [H2_STREAM_CLOSED:](#H2_STREAM_CLOSED:) (const)
-- [H2_FRAME_SIZE_ERROR:](#H2_FRAME_SIZE_ERROR:) (const)
-- [H2_REFUSED_STREAM:](#H2_REFUSED_STREAM:) (const)
-- [H2_CANCEL:](#H2_CANCEL:) (const)
-- [H2_COMPRESSION_ERROR:](#H2_COMPRESSION_ERROR:) (const)
-- [H2_CONNECT_ERROR:](#H2_CONNECT_ERROR:) (const)
-- [H2_ENHANCE_YOUR_CALM:](#H2_ENHANCE_YOUR_CALM:) (const)
-- [H2_INADEQUATE_SECURITY:](#H2_INADEQUATE_SECURITY:) (const)
-- [H2_HTTP_1_1_REQUIRED:](#H2_HTTP_1_1_REQUIRED:) (const)
-- [H2_SETTINGS_HEADER_TABLE_SIZE:](#H2_SETTINGS_HEADER_TABLE_SIZE:) (const)
-- [H2_SETTINGS_ENABLE_PUSH:](#H2_SETTINGS_ENABLE_PUSH:) (const)
-- [H2_SETTINGS_MAX_CONCURRENT_STREAMS:](#H2_SETTINGS_MAX_CONCURRENT_STREAMS:) (const)
-- [H2_SETTINGS_INITIAL_WINDOW_SIZE:](#H2_SETTINGS_INITIAL_WINDOW_SIZE:) (const)
-- [H2_SETTINGS_MAX_FRAME_SIZE:](#H2_SETTINGS_MAX_FRAME_SIZE:) (const)
-- [H2_SETTINGS_MAX_HEADER_LIST_SIZE:](#H2_SETTINGS_MAX_HEADER_LIST_SIZE:) (const)
-- [H2_IDLE:](#H2_IDLE:) (const)
-- [H2_OPEN:](#H2_OPEN:) (const)
-- [H2_HALF_CLOSED_LOCAL:](#H2_HALF_CLOSED_LOCAL:) (const)
-- [H2_HALF_CLOSED_REMOTE:](#H2_HALF_CLOSED_REMOTE:) (const)
-- [H2_CLOSED:](#H2_CLOSED:) (const)
-- [H2_DEFAULT_WINDOW:](#H2_DEFAULT_WINDOW:) (const)
-- [H2_MAX_WINDOW:](#H2_MAX_WINDOW:) (const)
-- [H2_DEFAULT_FRAME:](#H2_DEFAULT_FRAME:) (const)
-- [H2_MAX_FRAME:](#H2_MAX_FRAME:) (const)
-- [H2_OUR_MAX_HEADER_LIST:](#H2_OUR_MAX_HEADER_LIST:) (const)
-- [H2_SETTINGS_ACK_MS:](#H2_SETTINGS_ACK_MS:) (const)
+- [H2_DATA](#H2_DATA) (const)
+- [H2_HEADERS](#H2_HEADERS) (const)
+- [H2_PRIORITY](#H2_PRIORITY) (const)
+- [H2_RST_STREAM](#H2_RST_STREAM) (const)
+- [H2_SETTINGS](#H2_SETTINGS) (const)
+- [H2_PUSH_PROMISE](#H2_PUSH_PROMISE) (const)
+- [H2_PING](#H2_PING) (const)
+- [H2_GOAWAY](#H2_GOAWAY) (const)
+- [H2_WINDOW_UPDATE](#H2_WINDOW_UPDATE) (const)
+- [H2_CONTINUATION](#H2_CONTINUATION) (const)
+- [H2_FLAG_END_STREAM](#H2_FLAG_END_STREAM) (const)
+- [H2_FLAG_ACK](#H2_FLAG_ACK) (const)
+- [H2_FLAG_END_HEADERS](#H2_FLAG_END_HEADERS) (const)
+- [H2_FLAG_PADDED](#H2_FLAG_PADDED) (const)
+- [H2_FLAG_PRIORITY](#H2_FLAG_PRIORITY) (const)
+- [H2_NO_ERROR](#H2_NO_ERROR) (const)
+- [H2_PROTOCOL_ERROR](#H2_PROTOCOL_ERROR) (const)
+- [H2_INTERNAL_ERROR](#H2_INTERNAL_ERROR) (const)
+- [H2_FLOW_CONTROL_ERROR](#H2_FLOW_CONTROL_ERROR) (const)
+- [H2_SETTINGS_TIMEOUT](#H2_SETTINGS_TIMEOUT) (const)
+- [H2_STREAM_CLOSED](#H2_STREAM_CLOSED) (const)
+- [H2_FRAME_SIZE_ERROR](#H2_FRAME_SIZE_ERROR) (const)
+- [H2_REFUSED_STREAM](#H2_REFUSED_STREAM) (const)
+- [H2_CANCEL](#H2_CANCEL) (const)
+- [H2_COMPRESSION_ERROR](#H2_COMPRESSION_ERROR) (const)
+- [H2_CONNECT_ERROR](#H2_CONNECT_ERROR) (const)
+- [H2_ENHANCE_YOUR_CALM](#H2_ENHANCE_YOUR_CALM) (const)
+- [H2_INADEQUATE_SECURITY](#H2_INADEQUATE_SECURITY) (const)
+- [H2_HTTP_1_1_REQUIRED](#H2_HTTP_1_1_REQUIRED) (const)
+- [H2_SETTINGS_HEADER_TABLE_SIZE](#H2_SETTINGS_HEADER_TABLE_SIZE) (const)
+- [H2_SETTINGS_ENABLE_PUSH](#H2_SETTINGS_ENABLE_PUSH) (const)
+- [H2_SETTINGS_MAX_CONCURRENT_STREAMS](#H2_SETTINGS_MAX_CONCURRENT_STREAMS) (const)
+- [H2_SETTINGS_INITIAL_WINDOW_SIZE](#H2_SETTINGS_INITIAL_WINDOW_SIZE) (const)
+- [H2_SETTINGS_MAX_FRAME_SIZE](#H2_SETTINGS_MAX_FRAME_SIZE) (const)
+- [H2_SETTINGS_MAX_HEADER_LIST_SIZE](#H2_SETTINGS_MAX_HEADER_LIST_SIZE) (const)
+- [H2_IDLE](#H2_IDLE) (const)
+- [H2_OPEN](#H2_OPEN) (const)
+- [H2_HALF_CLOSED_LOCAL](#H2_HALF_CLOSED_LOCAL) (const)
+- [H2_HALF_CLOSED_REMOTE](#H2_HALF_CLOSED_REMOTE) (const)
+- [H2_CLOSED](#H2_CLOSED) (const)
+- [H2_DEFAULT_WINDOW](#H2_DEFAULT_WINDOW) (const)
+- [H2_MAX_WINDOW](#H2_MAX_WINDOW) (const)
+- [H2_DEFAULT_FRAME](#H2_DEFAULT_FRAME) (const)
+- [H2_MAX_FRAME](#H2_MAX_FRAME) (const)
+- [H2_OUR_MAX_HEADER_LIST](#H2_OUR_MAX_HEADER_LIST) (const)
+- [H2_SETTINGS_ACK_MS](#H2_SETTINGS_ACK_MS) (const)
 - [h2_preface](#h2_preface) (function)
 - [h2_type_name](#h2_type_name) (function)
 - [h2_error_name](#h2_error_name) (function)
@@ -129,7 +129,7 @@
 - [http2_post](#http2_post) (function)
 - [http2_get_many](#http2_get_many) (function)
 
-## H2_DATA:
+## H2_DATA
 
 ```fides
 pub const H2_DATA: i64 = 0;
@@ -139,7 +139,7 @@ pub const H2_DATA: i64 = 0;
 
 ---
 
-## H2_HEADERS:
+## H2_HEADERS
 
 ```fides
 pub const H2_HEADERS: i64 = 1;
@@ -149,7 +149,7 @@ pub const H2_HEADERS: i64 = 1;
 
 ---
 
-## H2_PRIORITY:
+## H2_PRIORITY
 
 ```fides
 pub const H2_PRIORITY: i64 = 2;
@@ -159,7 +159,7 @@ pub const H2_PRIORITY: i64 = 2;
 
 ---
 
-## H2_RST_STREAM:
+## H2_RST_STREAM
 
 ```fides
 pub const H2_RST_STREAM: i64 = 3;
@@ -169,7 +169,7 @@ pub const H2_RST_STREAM: i64 = 3;
 
 ---
 
-## H2_SETTINGS:
+## H2_SETTINGS
 
 ```fides
 pub const H2_SETTINGS: i64 = 4;
@@ -179,7 +179,7 @@ pub const H2_SETTINGS: i64 = 4;
 
 ---
 
-## H2_PUSH_PROMISE:
+## H2_PUSH_PROMISE
 
 ```fides
 pub const H2_PUSH_PROMISE: i64 = 5;
@@ -189,7 +189,7 @@ pub const H2_PUSH_PROMISE: i64 = 5;
 
 ---
 
-## H2_PING:
+## H2_PING
 
 ```fides
 pub const H2_PING: i64 = 6;
@@ -199,7 +199,7 @@ pub const H2_PING: i64 = 6;
 
 ---
 
-## H2_GOAWAY:
+## H2_GOAWAY
 
 ```fides
 pub const H2_GOAWAY: i64 = 7;
@@ -209,7 +209,7 @@ pub const H2_GOAWAY: i64 = 7;
 
 ---
 
-## H2_WINDOW_UPDATE:
+## H2_WINDOW_UPDATE
 
 ```fides
 pub const H2_WINDOW_UPDATE: i64 = 8;
@@ -219,7 +219,7 @@ pub const H2_WINDOW_UPDATE: i64 = 8;
 
 ---
 
-## H2_CONTINUATION:
+## H2_CONTINUATION
 
 ```fides
 pub const H2_CONTINUATION: i64 = 9;
@@ -229,7 +229,7 @@ pub const H2_CONTINUATION: i64 = 9;
 
 ---
 
-## H2_FLAG_END_STREAM:
+## H2_FLAG_END_STREAM
 
 ```fides
 pub const H2_FLAG_END_STREAM: i64 = 1;
@@ -239,7 +239,7 @@ pub const H2_FLAG_END_STREAM: i64 = 1;
 
 ---
 
-## H2_FLAG_ACK:
+## H2_FLAG_ACK
 
 ```fides
 pub const H2_FLAG_ACK: i64 = 1;
@@ -249,7 +249,7 @@ pub const H2_FLAG_ACK: i64 = 1;
 
 ---
 
-## H2_FLAG_END_HEADERS:
+## H2_FLAG_END_HEADERS
 
 ```fides
 pub const H2_FLAG_END_HEADERS: i64 = 4;
@@ -259,7 +259,7 @@ pub const H2_FLAG_END_HEADERS: i64 = 4;
 
 ---
 
-## H2_FLAG_PADDED:
+## H2_FLAG_PADDED
 
 ```fides
 pub const H2_FLAG_PADDED: i64 = 8;
@@ -269,7 +269,7 @@ pub const H2_FLAG_PADDED: i64 = 8;
 
 ---
 
-## H2_FLAG_PRIORITY:
+## H2_FLAG_PRIORITY
 
 ```fides
 pub const H2_FLAG_PRIORITY: i64 = 32;
@@ -279,7 +279,7 @@ pub const H2_FLAG_PRIORITY: i64 = 32;
 
 ---
 
-## H2_NO_ERROR:
+## H2_NO_ERROR
 
 ```fides
 pub const H2_NO_ERROR: i64 = 0;
@@ -289,7 +289,7 @@ pub const H2_NO_ERROR: i64 = 0;
 
 ---
 
-## H2_PROTOCOL_ERROR:
+## H2_PROTOCOL_ERROR
 
 ```fides
 pub const H2_PROTOCOL_ERROR: i64 = 1;
@@ -299,7 +299,7 @@ pub const H2_PROTOCOL_ERROR: i64 = 1;
 
 ---
 
-## H2_INTERNAL_ERROR:
+## H2_INTERNAL_ERROR
 
 ```fides
 pub const H2_INTERNAL_ERROR: i64 = 2;
@@ -309,7 +309,7 @@ pub const H2_INTERNAL_ERROR: i64 = 2;
 
 ---
 
-## H2_FLOW_CONTROL_ERROR:
+## H2_FLOW_CONTROL_ERROR
 
 ```fides
 pub const H2_FLOW_CONTROL_ERROR: i64 = 3;
@@ -319,7 +319,7 @@ pub const H2_FLOW_CONTROL_ERROR: i64 = 3;
 
 ---
 
-## H2_SETTINGS_TIMEOUT:
+## H2_SETTINGS_TIMEOUT
 
 ```fides
 pub const H2_SETTINGS_TIMEOUT: i64 = 4;
@@ -329,7 +329,7 @@ pub const H2_SETTINGS_TIMEOUT: i64 = 4;
 
 ---
 
-## H2_STREAM_CLOSED:
+## H2_STREAM_CLOSED
 
 ```fides
 pub const H2_STREAM_CLOSED: i64 = 5;
@@ -339,7 +339,7 @@ pub const H2_STREAM_CLOSED: i64 = 5;
 
 ---
 
-## H2_FRAME_SIZE_ERROR:
+## H2_FRAME_SIZE_ERROR
 
 ```fides
 pub const H2_FRAME_SIZE_ERROR: i64 = 6;
@@ -349,7 +349,7 @@ pub const H2_FRAME_SIZE_ERROR: i64 = 6;
 
 ---
 
-## H2_REFUSED_STREAM:
+## H2_REFUSED_STREAM
 
 ```fides
 pub const H2_REFUSED_STREAM: i64 = 7;
@@ -359,7 +359,7 @@ pub const H2_REFUSED_STREAM: i64 = 7;
 
 ---
 
-## H2_CANCEL:
+## H2_CANCEL
 
 ```fides
 pub const H2_CANCEL: i64 = 8;
@@ -369,7 +369,7 @@ pub const H2_CANCEL: i64 = 8;
 
 ---
 
-## H2_COMPRESSION_ERROR:
+## H2_COMPRESSION_ERROR
 
 ```fides
 pub const H2_COMPRESSION_ERROR: i64 = 9;
@@ -379,7 +379,7 @@ pub const H2_COMPRESSION_ERROR: i64 = 9;
 
 ---
 
-## H2_CONNECT_ERROR:
+## H2_CONNECT_ERROR
 
 ```fides
 pub const H2_CONNECT_ERROR: i64 = 10;
@@ -389,7 +389,7 @@ pub const H2_CONNECT_ERROR: i64 = 10;
 
 ---
 
-## H2_ENHANCE_YOUR_CALM:
+## H2_ENHANCE_YOUR_CALM
 
 ```fides
 pub const H2_ENHANCE_YOUR_CALM: i64 = 11;
@@ -399,7 +399,7 @@ pub const H2_ENHANCE_YOUR_CALM: i64 = 11;
 
 ---
 
-## H2_INADEQUATE_SECURITY:
+## H2_INADEQUATE_SECURITY
 
 ```fides
 pub const H2_INADEQUATE_SECURITY: i64 = 12;
@@ -409,7 +409,7 @@ pub const H2_INADEQUATE_SECURITY: i64 = 12;
 
 ---
 
-## H2_HTTP_1_1_REQUIRED:
+## H2_HTTP_1_1_REQUIRED
 
 ```fides
 pub const H2_HTTP_1_1_REQUIRED: i64 = 13;
@@ -419,7 +419,7 @@ pub const H2_HTTP_1_1_REQUIRED: i64 = 13;
 
 ---
 
-## H2_SETTINGS_HEADER_TABLE_SIZE:
+## H2_SETTINGS_HEADER_TABLE_SIZE
 
 ```fides
 pub const H2_SETTINGS_HEADER_TABLE_SIZE: i64 = 1;
@@ -429,7 +429,7 @@ pub const H2_SETTINGS_HEADER_TABLE_SIZE: i64 = 1;
 
 ---
 
-## H2_SETTINGS_ENABLE_PUSH:
+## H2_SETTINGS_ENABLE_PUSH
 
 ```fides
 pub const H2_SETTINGS_ENABLE_PUSH: i64 = 2;
@@ -439,7 +439,7 @@ pub const H2_SETTINGS_ENABLE_PUSH: i64 = 2;
 
 ---
 
-## H2_SETTINGS_MAX_CONCURRENT_STREAMS:
+## H2_SETTINGS_MAX_CONCURRENT_STREAMS
 
 ```fides
 pub const H2_SETTINGS_MAX_CONCURRENT_STREAMS: i64 = 3;
@@ -449,7 +449,7 @@ pub const H2_SETTINGS_MAX_CONCURRENT_STREAMS: i64 = 3;
 
 ---
 
-## H2_SETTINGS_INITIAL_WINDOW_SIZE:
+## H2_SETTINGS_INITIAL_WINDOW_SIZE
 
 ```fides
 pub const H2_SETTINGS_INITIAL_WINDOW_SIZE: i64 = 4;
@@ -459,7 +459,7 @@ pub const H2_SETTINGS_INITIAL_WINDOW_SIZE: i64 = 4;
 
 ---
 
-## H2_SETTINGS_MAX_FRAME_SIZE:
+## H2_SETTINGS_MAX_FRAME_SIZE
 
 ```fides
 pub const H2_SETTINGS_MAX_FRAME_SIZE: i64 = 5;
@@ -469,7 +469,7 @@ pub const H2_SETTINGS_MAX_FRAME_SIZE: i64 = 5;
 
 ---
 
-## H2_SETTINGS_MAX_HEADER_LIST_SIZE:
+## H2_SETTINGS_MAX_HEADER_LIST_SIZE
 
 ```fides
 pub const H2_SETTINGS_MAX_HEADER_LIST_SIZE: i64 = 6;
@@ -479,7 +479,7 @@ pub const H2_SETTINGS_MAX_HEADER_LIST_SIZE: i64 = 6;
 
 ---
 
-## H2_IDLE:
+## H2_IDLE
 
 Stream states (5.1); reserved states never occur (no push).
 
@@ -491,7 +491,7 @@ pub const H2_IDLE: i64 = 0;
 
 ---
 
-## H2_OPEN:
+## H2_OPEN
 
 ```fides
 pub const H2_OPEN: i64 = 1;
@@ -501,7 +501,7 @@ pub const H2_OPEN: i64 = 1;
 
 ---
 
-## H2_HALF_CLOSED_LOCAL:
+## H2_HALF_CLOSED_LOCAL
 
 ```fides
 pub const H2_HALF_CLOSED_LOCAL: i64 = 2;
@@ -511,7 +511,7 @@ pub const H2_HALF_CLOSED_LOCAL: i64 = 2;
 
 ---
 
-## H2_HALF_CLOSED_REMOTE:
+## H2_HALF_CLOSED_REMOTE
 
 ```fides
 pub const H2_HALF_CLOSED_REMOTE: i64 = 3;
@@ -521,7 +521,7 @@ pub const H2_HALF_CLOSED_REMOTE: i64 = 3;
 
 ---
 
-## H2_CLOSED:
+## H2_CLOSED
 
 ```fides
 pub const H2_CLOSED: i64 = 4;
@@ -531,7 +531,7 @@ pub const H2_CLOSED: i64 = 4;
 
 ---
 
-## H2_DEFAULT_WINDOW:
+## H2_DEFAULT_WINDOW
 
 The default and largest window, the default frame size (6.5.2).
 
@@ -543,7 +543,7 @@ pub const H2_DEFAULT_WINDOW: i64 = 65535;
 
 ---
 
-## H2_MAX_WINDOW:
+## H2_MAX_WINDOW
 
 ```fides
 pub const H2_MAX_WINDOW: i64 = 2147483647;
@@ -553,7 +553,7 @@ pub const H2_MAX_WINDOW: i64 = 2147483647;
 
 ---
 
-## H2_DEFAULT_FRAME:
+## H2_DEFAULT_FRAME
 
 ```fides
 pub const H2_DEFAULT_FRAME: i64 = 16384;
@@ -563,7 +563,7 @@ pub const H2_DEFAULT_FRAME: i64 = 16384;
 
 ---
 
-## H2_MAX_FRAME:
+## H2_MAX_FRAME
 
 ```fides
 pub const H2_MAX_FRAME: i64 = 16777215;
@@ -573,7 +573,7 @@ pub const H2_MAX_FRAME: i64 = 16777215;
 
 ---
 
-## H2_OUR_MAX_HEADER_LIST:
+## H2_OUR_MAX_HEADER_LIST
 
 SETTINGS_MAX_HEADER_LIST_SIZE we announce and enforce (6.5.2): the
 decoded size of a field section, each field's name and value and 32.
@@ -586,7 +586,7 @@ pub const H2_OUR_MAX_HEADER_LIST: i64 = 65536;
 
 ---
 
-## H2_SETTINGS_ACK_MS:
+## H2_SETTINGS_ACK_MS
 
 How long the peer has to acknowledge our SETTINGS (6.5.3), ms.
 
@@ -2156,4 +2156,4 @@ pub fn http2_get_many(host: str, port: i64, paths: Vec<str>) -> Vec<Http2Respons
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

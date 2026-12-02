@@ -18,7 +18,7 @@
 
 ## Before any of this
 
-- [~] EV0. Fix BG108 (the SSA round trip miscompiles loops that rotate
+- [x] EV0. Fix BG108 (the SSA round trip miscompiles loops that rotate
       their variables, on pe_ir and nat) and run the full suite with `fid`
       as the compiler. Building new features on a compiler that miscompiles
       loops makes every estimate below slip.
@@ -41,6 +41,15 @@ Two costs come on top of every entry:
 - **Using a feature in the compiler.** compiler/*.fd is built by the
   pinned stage 0 (scripts/stage0.sha256): new syntax cannot appear in the
   compiler's own source until stage 0 is re-pinned to a fid that has it.
+      Done Dec 1: the whole suite ran with `fid` as the compiler, the
+      v0.8.8-unstable fid.exe (a 3-stage, fixpoint-checked build), on the
+      three Windows lanes (scripts/suite-all.sh, `fid run` of the same C-built
+      fid as the reference, so the run lane is compared with each): of about
+      1,560 programs, 1,532 pass through C, 1,525 on emit (pe_ir), 1,536 on
+      --nat. Every failure was sorted: wrong reference (the interpreter has no
+      sockets or drops), missing system libraries, pe_ir gaps 0.8.7 has too,
+      and four bugs, BG499-BG502, fixed the same day. BG108's tests
+      (test_midend_rotate, test_verify_peir_rotate) pass on all three lanes.
 
 ## Phase 1 — small, low risk (about a month)
 
@@ -188,7 +197,7 @@ Two costs come on top of every entry:
 
 ## Later, if users ask for them
 
-- [~] EV8. Memory reuse in place (M). From Koka, Roc, Lean 4 (Perceus).
+- [x] EV8. Memory reuse in place (M). From Koka, Roc, Lean 4 (Perceus).
       Half of it exists: `vec_own` (stdlib/core.fd) already writes in
       place when a Vec has one owner. Left: hand the last owner over
       instead of sharing then copying, and reuse a freed cell for the next
@@ -200,6 +209,23 @@ Two costs come on top of every entry:
       300k pushes on a growing Vec: 82 s; the same loop on fresh Vecs:
       0.35 s. The gain is large on this shape, not small.
       First version: about a week. Solid: 2-3 weeks.
+      Done Dec 2 (built from the tree, build/lang-b/fid-dev.exe): the last
+      owner is handed over. In `x = f(.., x, ..)`, f's parameter (a str, Vec
+      or HashMap the body reads) adopts the caller's owner in a variant
+      `f__own<k>` (compiler/lower.fd lw_own_variants, lw_own_param_of): its
+      prologue takes no owner of its own and gives the parameter an owned
+      slot, so `var w = v; w.push(x); return w;` moves instead of copying; the
+      call passes `__move_local(x)`, which moves x out of its slot
+      (Lowerer_rc_try_move; one more owner when it cannot). Not into txn,
+      defer, regions, spawn scopes; variants are kept out of OP27's
+      stack-header analysis. FID_OWN_MOVE_OFF=1 keeps the plain call
+      (kill-switches.md). Measured on emit: 300,000 pushes through `v =
+      grow(v, i)` take 68 ms, against 70.8 s with FID_OWN_MOVE_OFF=1 (the 82 s
+      above). tests/bootstrap/test_ev8_own_move.fd (Vec, str, HashMap,
+      recursion, a caller that keeps its value) passes on run, ccompile, emit
+      and --nat, and `fid run --leaks` says every block was freed. The other
+      half was there already: a freed cell goes to the next allocation of its
+      size class (the free lists of the C, pe_ir and native Linux allocators).
 
 - [ ] EV9. Struct-of-arrays layout (M-L). From Jai, Odin, Zig's
       `MultiArrayList`.

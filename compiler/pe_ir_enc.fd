@@ -1916,6 +1916,15 @@ pub fn PeirEnc_divsd(self: &mut PeirEnc, dst: i64, src: i64) -> void {
     PeirEnc_modrm(self, 3, dst, src);
 }
 
+/// sqrtsd xmm, xmm (CN23)
+pub fn PeirEnc_sqrtsd(self: &mut PeirEnc, dst: i64, src: i64) -> void {
+    self.code.push(0xF2);
+    PeirEnc_rex_sse(self, dst, src);
+    self.code.push(0x0F);
+    self.code.push(0x51);
+    PeirEnc_modrm(self, 3, dst, src);
+}
+
 /// xorpd xmm, [rbp + disp]
 pub fn PeirEnc_xorpd_xmm_mem_rbp(self: &mut PeirEnc, xmm: i64, disp: i64) -> void {
     // 66 [REX.R for xmm8-15, BG89] 0F 57 /r
@@ -2050,9 +2059,9 @@ pub fn PeirEnc_resolve_labels(self: &mut PeirEnc) -> void {
                 self.code.set(reloc.code_offset + j, (disp >> (j * 8)) & 0xFF);
                 j = j + 1;
             }
-        } else {
-            p_eprint_str("[PE] WARNING: unresolved label " + int_to_str(reloc.target_label) + " at code offset 0x" + pe_to_hex(reloc.code_offset) + "\n");
         }
+        // (FC94: a label never placed is an error the caller reported,
+        // pe_ir.fd PeirGen_report_unplaced: the build fails)
         i = i + 1;
     }
 }
@@ -2914,8 +2923,10 @@ pub fn pe_build_file_img(text: &Vec<i64>, rdata: &Vec<i64>, entry_point_rva: i64
         linker_major: 14, code_size: text_raw_size, init_size: rdata_raw_size, entry: entry_point_rva, base_of_code: PE_TEXT_RVA, image_base: PE_IMAGE_BASE, sect_align: PE_SECTION_ALIGN, file_align: PE_FILE_ALIGN, os_major: 6, subsys_major: 6, image_size: size_of_image, header_size: header_size, subsystem: 3, dll_chars: 0, stack_reserve: 0x100000000, stack_commit: 0x100000, heap_reserve: 0x100000, heap_commit: 0x1000
     };
     var dirs: Vec<i64> = img_pe_dirs();
-    img_pe_dir(&mut dirs, 1, import_dir_rva, 20);
-    // one descriptor + the null one
+    // FC107: one 20-byte descriptor per DLL the loader binds (kernel32,
+    // msvcrt) + the null one that ends the table (PeirRdata_build; the
+    // `link` DLLs' descriptors stay zero, so the first of them is it)
+    img_pe_dir(&mut dirs, 1, import_dir_rva, (PE_STATIC_DLLS + 1) * 20);
     img_pe_dir(&mut dirs, 12, iat_rva, iat_size);
     img_pe_optional(&mut pe, &o, &dirs);
     img_pe_section(&mut pe, ".text", text_virt_size, PE_TEXT_RVA, text_raw_size, PE_FILE_ALIGN, 0x60000020);

@@ -94,6 +94,36 @@ This writes the executable directly, with no C compiler.
 fides run hello.fd
 ```
 
+## Your First Project and Test
+
+`ark init` starts a small project in the current directory: a manifest, a
+program, a test and a CI skeleton. Existing files are not overwritten.
+
+```bash
+fid ark init hello
+```
+
+Output:
+```
+Created src/main.fd
+Created tests/test_add.fd
+Created .github/workflows/ci.yml
+Created ark.toml for package 'hello'
+Edit ark.toml to add pacts.
+```
+
+Run its test:
+
+```bash
+fid test tests/test_add.fd
+```
+
+Output:
+```
+ok    test_add
+1 passed, 0 failed
+```
+
 ## Use the Standard Library
 
 Create `vec.fd`:

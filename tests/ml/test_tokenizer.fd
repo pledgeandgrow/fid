@@ -1,0 +1,192 @@
+// tests/ml: tokenizers against Hugging Face tokenizers and sentencepiece
+// (aiml-roadmap AI33). Oracle: tests/ml/oracle/tokenizer_*.json, written by
+// oracle/gen_tokenizer.py. One report case is one sentence's whole id list,
+// one decoded string, or one lossless byte-level round trip.
+use vec;
+use json;
+use tokenizer;
+use ml_oracle;
+
+fn same_ints(a: Vec<i64>, b: Vec<i64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if a.get(i) != b.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn first_diff(a: Vec<i64>, b: Vec<i64>) -> i64 {
+    var n: i64 = a.len();
+    if b.len() < n {
+        n = b.len();
+    }
+    var i: i64 = 0;
+    while i < n {
+        if a.get(i) != b.get(i) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn check_ids(r: &mut MlReport, id: str, got: Vec<i64>, want: Vec<i64>) -> bool {
+    if same_ints(got, want) {
+        mlo_ok(r);
+        return true;
+    }
+    val at: i64 = first_diff(got, want);
+    var g: str = "end";
+    var w: str = "end";
+    if at < got.len() {
+        g = int_to_str(got.get(at));
+    }
+    if at < want.len() {
+        w = int_to_str(want.get(at));
+    }
+    mlo_bad(r, id, "len " + int_to_str(got.len()) + " at " + int_to_str(at) + " id " + g,
+        "len " + int_to_str(want.len()) + " at " + int_to_str(at) + " id " + w);
+    return false;
+}
+
+fn corpus_texts(d: &JsonDoc) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    val cases: Vec<i64> = mlo_cases(d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        out.push(mlo_str_of(d, mlo_field(d, cases.get(i), "text")));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn run_model(r: &mut MlReport, texts: Vec<str>, name: str, path: str, sp_model: bool, lossless: bool) {
+    val d: JsonDoc = mlo_open(r, "tokenizer_" + name);
+    if !d.ok {
+        return;
+    }
+    var t: Tokenizer = tokenizer_load_json(path);
+    if sp_model {
+        t = tokenizer_load_sentencepiece(path);
+    }
+    if !t.ok {
+        mlo_bad(r, name + "/load", t.err, "load");
+        return;
+    }
+    val cases: Vec<i64> = mlo_cases(&d);
+    if cases.len() != texts.len() {
+        mlo_bad(r, name + "/cases", int_to_str(cases.len()), int_to_str(texts.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = name + "/" + mlo_id(&d, c);
+        val text: str = texts.get(i);
+        val got: Vec<i64> = tokenizer_encode_full(&t, text, true).ids;
+        val want: Vec<i64> = mlo_int_list(&d, mlo_field(&d, c, "ids"));
+        if check_ids(r, id + "/ids", got, want) {
+            val gotdec: str = tokenizer_decode_full(&t, got, true);
+            mlo_check_str(r, id + "/decode", gotdec, mlo_str_of(&d, mlo_field(&d, c, "decode")));
+            if lossless {
+                mlo_check_str(r, id + "/roundtrip", gotdec, text);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn push_ids(dst: &mut Vec<i64>, src: Vec<i64>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(src.get(i));
+        i = i + 1;
+    }
+}
+
+fn check_stream(r: &mut MlReport, t: &Tokenizer, id: str, a: str, b: str, c: str, d: str) {
+    var st: TokStream = tokenizer_stream_new();
+    var got: Vec<i64> = Vec::new();
+    push_ids(&mut got, tokenizer_stream_feed(t, &mut st, a));
+    push_ids(&mut got, tokenizer_stream_feed(t, &mut st, b));
+    push_ids(&mut got, tokenizer_stream_feed(t, &mut st, c));
+    push_ids(&mut got, tokenizer_stream_feed(t, &mut st, d));
+    push_ids(&mut got, tokenizer_stream_finish(t, &mut st));
+    val want: Vec<i64> = tokenizer_encode_full(t, a + b + c + d, true).ids;
+    check_ids(r, id, got, want);
+}
+
+fn run_stream_tests(r: &mut MlReport) {
+    var g: Tokenizer = tokenizer_load_json("tests/ml/data/tokenizers/gpt2.json");
+    check_stream(r, &g, "stream/gpt2 words", "hel", "lo wo", "rld ag", "ain");
+    check_stream(r, &g, "stream/gpt2 spaces", "alpha  ", " beta", "   gamma", " delta");
+    var l: Tokenizer = tokenizer_load_json("tests/ml/data/tokenizers/llama3.json");
+    check_stream(r, &l, "stream/llama3 punct", "Order 5: al", "pha,beta\n", "\nnext 12", "3 end");
+    check_stream(r, &l, "stream/llama3 unicode", "héllo ", "世界", "😀 test", " done");
+    var b: Tokenizer = tokenizer_load_json("tests/ml/data/tokenizers/bert-base-uncased.json");
+    check_stream(r, &b, "stream/bert buffered", "Hello, ", "wor", "ld!", " 42");
+    var s: Tokenizer = tokenizer_load_sentencepiece("tests/ml/data/tokenizers/t5-base.model");
+    check_stream(r, &s, "stream/t5 buffered", "hello ", "wor", "ld again", "");
+}
+
+fn bytes3(a: i64, b: i64, c: i64) -> str {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    return str_from_bytes(v);
+}
+
+fn ids4(a: i64, b: i64, c: i64, d: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    v.push(d);
+    return v;
+}
+
+fn run_malformed_tests(r: &mut MlReport) {
+    var t: Tokenizer = tokenizer_load_sentencepiece("tests/ml/data/tokenizers/t5-base.model");
+    // sentencepiece consumes one malformed byte as one unknown piece rather
+    // than rewriting it to the valid U+FFFD character.
+    check_ids(r, "malformed/t5 isolated ff", tokenizer_encode_ids(&t, bytes3(97, 255, 98)), ids4(3, 9, 2, 115));
+    check_ids(r, "malformed/t5 truncated lead", tokenizer_encode_ids(&t, bytes3(120, 195, 121)), ids4(3, 226, 2, 63));
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("tokenizer");
+    val cd: JsonDoc = mlo_open(&mut r, "tokenizer_corpus");
+    if !cd.ok {
+        return mlo_finish(&r);
+    }
+    val texts: Vec<str> = corpus_texts(&cd);
+    if texts.len() != 1000 {
+        mlo_bad(&mut r, "corpus/cases", int_to_str(texts.len()), "1000");
+    }
+
+    run_model(&mut r, texts, "gpt2", "tests/ml/data/tokenizers/gpt2.json", false, true);
+    run_model(&mut r, texts, "bert", "tests/ml/data/tokenizers/bert-base-uncased.json", false, false);
+    run_model(&mut r, texts, "llama3", "tests/ml/data/tokenizers/llama3.json", false, true);
+    run_model(&mut r, texts, "mistral_json", "tests/ml/data/tokenizers/mistral.json", false, false);
+    run_model(&mut r, texts, "qwen2", "tests/ml/data/tokenizers/qwen2.json", false, false);
+    run_model(&mut r, texts, "roberta", "tests/ml/data/tokenizers/roberta-base.json", false, true);
+    run_model(&mut r, texts, "phi2", "tests/ml/data/tokenizers/phi-2.json", false, true);
+    run_model(&mut r, texts, "t5_json", "tests/ml/data/tokenizers/t5-base.json", false, false);
+    run_model(&mut r, texts, "xlm_json", "tests/ml/data/tokenizers/xlm-roberta-base.json", false, false);
+    run_model(&mut r, texts, "falcon", "tests/ml/data/tokenizers/falcon-7b.json", false, false);
+    run_model(&mut r, texts, "mistral_sp", "tests/ml/data/tokenizers/mistral.model", true, false);
+    run_model(&mut r, texts, "gemma_sp", "tests/ml/data/tokenizers/gemma.model", true, false);
+    run_model(&mut r, texts, "t5_sp", "tests/ml/data/tokenizers/t5-base.model", true, false);
+    run_model(&mut r, texts, "xlm_sp", "tests/ml/data/tokenizers/xlm-roberta-base.model", true, false);
+    run_stream_tests(&mut r);
+    run_malformed_tests(&mut r);
+
+    return mlo_finish(&r);
+}

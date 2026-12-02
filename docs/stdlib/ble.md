@@ -13,21 +13,21 @@
 - [ble_uuid_wire](#ble_uuid_wire) (function)
 - [ble_uuid_from_wire](#ble_uuid_from_wire) (function)
 - [ble_uuid_eq](#ble_uuid_eq) (function)
-- [AD_FLAGS:](#AD_FLAGS:) (const)
-- [AD_UUID16_INCOMPLETE:](#AD_UUID16_INCOMPLETE:) (const)
-- [AD_UUID16_COMPLETE:](#AD_UUID16_COMPLETE:) (const)
-- [AD_UUID128_INCOMPLETE:](#AD_UUID128_INCOMPLETE:) (const)
-- [AD_UUID128_COMPLETE:](#AD_UUID128_COMPLETE:) (const)
-- [AD_NAME_SHORT:](#AD_NAME_SHORT:) (const)
-- [AD_NAME_COMPLETE:](#AD_NAME_COMPLETE:) (const)
-- [AD_TX_POWER:](#AD_TX_POWER:) (const)
-- [AD_APPEARANCE:](#AD_APPEARANCE:) (const)
-- [AD_SERVICE_DATA16:](#AD_SERVICE_DATA16:) (const)
-- [AD_MANUFACTURER:](#AD_MANUFACTURER:) (const)
-- [AD_FLAG_LE_LIMITED:](#AD_FLAG_LE_LIMITED:) (const)
-- [AD_FLAG_LE_GENERAL:](#AD_FLAG_LE_GENERAL:) (const)
-- [AD_FLAG_NO_BREDR:](#AD_FLAG_NO_BREDR:) (const)
-- [BLE_ADV_MAX:](#BLE_ADV_MAX:) (const)
+- [AD_FLAGS](#AD_FLAGS) (const)
+- [AD_UUID16_INCOMPLETE](#AD_UUID16_INCOMPLETE) (const)
+- [AD_UUID16_COMPLETE](#AD_UUID16_COMPLETE) (const)
+- [AD_UUID128_INCOMPLETE](#AD_UUID128_INCOMPLETE) (const)
+- [AD_UUID128_COMPLETE](#AD_UUID128_COMPLETE) (const)
+- [AD_NAME_SHORT](#AD_NAME_SHORT) (const)
+- [AD_NAME_COMPLETE](#AD_NAME_COMPLETE) (const)
+- [AD_TX_POWER](#AD_TX_POWER) (const)
+- [AD_APPEARANCE](#AD_APPEARANCE) (const)
+- [AD_SERVICE_DATA16](#AD_SERVICE_DATA16) (const)
+- [AD_MANUFACTURER](#AD_MANUFACTURER) (const)
+- [AD_FLAG_LE_LIMITED](#AD_FLAG_LE_LIMITED) (const)
+- [AD_FLAG_LE_GENERAL](#AD_FLAG_LE_GENERAL) (const)
+- [AD_FLAG_NO_BREDR](#AD_FLAG_NO_BREDR) (const)
+- [BLE_ADV_MAX](#BLE_ADV_MAX) (const)
 - [AdStruct](#AdStruct) (struct)
 - [ad_struct](#ad_struct) (function)
 - [ad_flags](#ad_flags) (function)
@@ -41,35 +41,35 @@
 - [ad_find](#ad_find) (function)
 - [ad_find_name](#ad_find_name) (function)
 - [ad_ibeacon](#ad_ibeacon) (function)
-- [ATT_ERROR_RSP:](#ATT_ERROR_RSP:) (const)
-- [ATT_MTU_REQ:](#ATT_MTU_REQ:) (const)
-- [ATT_MTU_RSP:](#ATT_MTU_RSP:) (const)
-- [ATT_FIND_INFO_REQ:](#ATT_FIND_INFO_REQ:) (const)
-- [ATT_FIND_INFO_RSP:](#ATT_FIND_INFO_RSP:) (const)
-- [ATT_READ_BY_TYPE_REQ:](#ATT_READ_BY_TYPE_REQ:) (const)
-- [ATT_READ_BY_TYPE_RSP:](#ATT_READ_BY_TYPE_RSP:) (const)
-- [ATT_READ_REQ:](#ATT_READ_REQ:) (const)
-- [ATT_READ_RSP:](#ATT_READ_RSP:) (const)
-- [ATT_READ_BLOB_REQ:](#ATT_READ_BLOB_REQ:) (const)
-- [ATT_READ_BLOB_RSP:](#ATT_READ_BLOB_RSP:) (const)
-- [ATT_READ_BY_GROUP_REQ:](#ATT_READ_BY_GROUP_REQ:) (const)
-- [ATT_READ_BY_GROUP_RSP:](#ATT_READ_BY_GROUP_RSP:) (const)
-- [ATT_WRITE_REQ:](#ATT_WRITE_REQ:) (const)
-- [ATT_WRITE_RSP:](#ATT_WRITE_RSP:) (const)
-- [ATT_WRITE_CMD:](#ATT_WRITE_CMD:) (const)
-- [ATT_NOTIFY:](#ATT_NOTIFY:) (const)
-- [ATT_INDICATE:](#ATT_INDICATE:) (const)
-- [ATT_CONFIRM:](#ATT_CONFIRM:) (const)
-- [ATT_ERR_INVALID_HANDLE:](#ATT_ERR_INVALID_HANDLE:) (const)
-- [ATT_ERR_READ_NOT_PERMITTED:](#ATT_ERR_READ_NOT_PERMITTED:) (const)
-- [ATT_ERR_WRITE_NOT_PERMITTED:](#ATT_ERR_WRITE_NOT_PERMITTED:) (const)
-- [ATT_ERR_INVALID_PDU:](#ATT_ERR_INVALID_PDU:) (const)
-- [ATT_ERR_REQUEST_NOT_SUPPORTED:](#ATT_ERR_REQUEST_NOT_SUPPORTED:) (const)
-- [ATT_ERR_INVALID_OFFSET:](#ATT_ERR_INVALID_OFFSET:) (const)
-- [ATT_ERR_ATTRIBUTE_NOT_FOUND:](#ATT_ERR_ATTRIBUTE_NOT_FOUND:) (const)
-- [ATT_ERR_INVALID_VALUE_LENGTH:](#ATT_ERR_INVALID_VALUE_LENGTH:) (const)
-- [ATT_ERR_UNSUPPORTED_GROUP_TYPE:](#ATT_ERR_UNSUPPORTED_GROUP_TYPE:) (const)
-- [ATT_DEFAULT_MTU:](#ATT_DEFAULT_MTU:) (const)
+- [ATT_ERROR_RSP](#ATT_ERROR_RSP) (const)
+- [ATT_MTU_REQ](#ATT_MTU_REQ) (const)
+- [ATT_MTU_RSP](#ATT_MTU_RSP) (const)
+- [ATT_FIND_INFO_REQ](#ATT_FIND_INFO_REQ) (const)
+- [ATT_FIND_INFO_RSP](#ATT_FIND_INFO_RSP) (const)
+- [ATT_READ_BY_TYPE_REQ](#ATT_READ_BY_TYPE_REQ) (const)
+- [ATT_READ_BY_TYPE_RSP](#ATT_READ_BY_TYPE_RSP) (const)
+- [ATT_READ_REQ](#ATT_READ_REQ) (const)
+- [ATT_READ_RSP](#ATT_READ_RSP) (const)
+- [ATT_READ_BLOB_REQ](#ATT_READ_BLOB_REQ) (const)
+- [ATT_READ_BLOB_RSP](#ATT_READ_BLOB_RSP) (const)
+- [ATT_READ_BY_GROUP_REQ](#ATT_READ_BY_GROUP_REQ) (const)
+- [ATT_READ_BY_GROUP_RSP](#ATT_READ_BY_GROUP_RSP) (const)
+- [ATT_WRITE_REQ](#ATT_WRITE_REQ) (const)
+- [ATT_WRITE_RSP](#ATT_WRITE_RSP) (const)
+- [ATT_WRITE_CMD](#ATT_WRITE_CMD) (const)
+- [ATT_NOTIFY](#ATT_NOTIFY) (const)
+- [ATT_INDICATE](#ATT_INDICATE) (const)
+- [ATT_CONFIRM](#ATT_CONFIRM) (const)
+- [ATT_ERR_INVALID_HANDLE](#ATT_ERR_INVALID_HANDLE) (const)
+- [ATT_ERR_READ_NOT_PERMITTED](#ATT_ERR_READ_NOT_PERMITTED) (const)
+- [ATT_ERR_WRITE_NOT_PERMITTED](#ATT_ERR_WRITE_NOT_PERMITTED) (const)
+- [ATT_ERR_INVALID_PDU](#ATT_ERR_INVALID_PDU) (const)
+- [ATT_ERR_REQUEST_NOT_SUPPORTED](#ATT_ERR_REQUEST_NOT_SUPPORTED) (const)
+- [ATT_ERR_INVALID_OFFSET](#ATT_ERR_INVALID_OFFSET) (const)
+- [ATT_ERR_ATTRIBUTE_NOT_FOUND](#ATT_ERR_ATTRIBUTE_NOT_FOUND) (const)
+- [ATT_ERR_INVALID_VALUE_LENGTH](#ATT_ERR_INVALID_VALUE_LENGTH) (const)
+- [ATT_ERR_UNSUPPORTED_GROUP_TYPE](#ATT_ERR_UNSUPPORTED_GROUP_TYPE) (const)
+- [ATT_DEFAULT_MTU](#ATT_DEFAULT_MTU) (const)
 - [att_error_rsp](#att_error_rsp) (function)
 - [att_mtu_req](#att_mtu_req) (function)
 - [att_find_info_req](#att_find_info_req) (function)
@@ -83,19 +83,19 @@
 - [att_indicate](#att_indicate) (function)
 - [AttEntry](#AttEntry) (struct)
 - [att_decode_list](#att_decode_list) (function)
-- [GATT_PRIMARY_SERVICE:](#GATT_PRIMARY_SERVICE:) (const)
-- [GATT_SECONDARY_SERVICE:](#GATT_SECONDARY_SERVICE:) (const)
-- [GATT_INCLUDE:](#GATT_INCLUDE:) (const)
-- [GATT_CHARACTERISTIC:](#GATT_CHARACTERISTIC:) (const)
-- [GATT_CCCD:](#GATT_CCCD:) (const)
-- [GATT_PROP_BROADCAST:](#GATT_PROP_BROADCAST:) (const)
-- [GATT_PROP_READ:](#GATT_PROP_READ:) (const)
-- [GATT_PROP_WRITE_NR:](#GATT_PROP_WRITE_NR:) (const)
-- [GATT_PROP_WRITE:](#GATT_PROP_WRITE:) (const)
-- [GATT_PROP_NOTIFY:](#GATT_PROP_NOTIFY:) (const)
-- [GATT_PROP_INDICATE:](#GATT_PROP_INDICATE:) (const)
-- [GATT_PERM_READ:](#GATT_PERM_READ:) (const)
-- [GATT_PERM_WRITE:](#GATT_PERM_WRITE:) (const)
+- [GATT_PRIMARY_SERVICE](#GATT_PRIMARY_SERVICE) (const)
+- [GATT_SECONDARY_SERVICE](#GATT_SECONDARY_SERVICE) (const)
+- [GATT_INCLUDE](#GATT_INCLUDE) (const)
+- [GATT_CHARACTERISTIC](#GATT_CHARACTERISTIC) (const)
+- [GATT_CCCD](#GATT_CCCD) (const)
+- [GATT_PROP_BROADCAST](#GATT_PROP_BROADCAST) (const)
+- [GATT_PROP_READ](#GATT_PROP_READ) (const)
+- [GATT_PROP_WRITE_NR](#GATT_PROP_WRITE_NR) (const)
+- [GATT_PROP_WRITE](#GATT_PROP_WRITE) (const)
+- [GATT_PROP_NOTIFY](#GATT_PROP_NOTIFY) (const)
+- [GATT_PROP_INDICATE](#GATT_PROP_INDICATE) (const)
+- [GATT_PERM_READ](#GATT_PERM_READ) (const)
+- [GATT_PERM_WRITE](#GATT_PERM_WRITE) (const)
 - [GattAttr](#GattAttr) (struct)
 - [GattDb](#GattDb) (struct)
 - [gatt_db_new](#gatt_db_new) (function)
@@ -106,20 +106,20 @@
 - [gatt_subscription](#gatt_subscription) (function)
 - [gatt_update](#gatt_update) (function)
 - [gatt_handle](#gatt_handle) (function)
-- [L2CAP_CID_ATT:](#L2CAP_CID_ATT:) (const)
-- [L2CAP_CID_SIGNALING:](#L2CAP_CID_SIGNALING:) (const)
-- [L2CAP_CID_SMP:](#L2CAP_CID_SMP:) (const)
+- [L2CAP_CID_ATT](#L2CAP_CID_ATT) (const)
+- [L2CAP_CID_SIGNALING](#L2CAP_CID_SIGNALING) (const)
+- [L2CAP_CID_SMP](#L2CAP_CID_SMP) (const)
 - [l2cap_frame](#l2cap_frame) (function)
 - [l2cap_unframe](#l2cap_unframe) (function)
-- [HCI_COMMAND_PKT:](#HCI_COMMAND_PKT:) (const)
-- [HCI_ACL_PKT:](#HCI_ACL_PKT:) (const)
-- [HCI_EVENT_PKT:](#HCI_EVENT_PKT:) (const)
-- [HCI_EV_DISCONN_COMPLETE:](#HCI_EV_DISCONN_COMPLETE:) (const)
-- [HCI_EV_CMD_COMPLETE:](#HCI_EV_CMD_COMPLETE:) (const)
-- [HCI_EV_CMD_STATUS:](#HCI_EV_CMD_STATUS:) (const)
-- [HCI_EV_LE_META:](#HCI_EV_LE_META:) (const)
-- [HCI_LE_ADV_REPORT:](#HCI_LE_ADV_REPORT:) (const)
-- [HCI_LE_CONN_COMPLETE:](#HCI_LE_CONN_COMPLETE:) (const)
+- [HCI_COMMAND_PKT](#HCI_COMMAND_PKT) (const)
+- [HCI_ACL_PKT](#HCI_ACL_PKT) (const)
+- [HCI_EVENT_PKT](#HCI_EVENT_PKT) (const)
+- [HCI_EV_DISCONN_COMPLETE](#HCI_EV_DISCONN_COMPLETE) (const)
+- [HCI_EV_CMD_COMPLETE](#HCI_EV_CMD_COMPLETE) (const)
+- [HCI_EV_CMD_STATUS](#HCI_EV_CMD_STATUS) (const)
+- [HCI_EV_LE_META](#HCI_EV_LE_META) (const)
+- [HCI_LE_ADV_REPORT](#HCI_LE_ADV_REPORT) (const)
+- [HCI_LE_CONN_COMPLETE](#HCI_LE_CONN_COMPLETE) (const)
 - [hci_opcode](#hci_opcode) (function)
 - [hci_op_reset](#hci_op_reset) (function)
 - [hci_op_le_set_adv_params](#hci_op_le_set_adv_params) (function)
@@ -298,7 +298,7 @@ pub fn ble_uuid_eq(a: &BleUuid, b: &BleUuid) -> bool {
 
 ---
 
-## AD_FLAGS:
+## AD_FLAGS
 
 ```fides
 pub const AD_FLAGS: i64 = 0x01;
@@ -308,7 +308,7 @@ pub const AD_FLAGS: i64 = 0x01;
 
 ---
 
-## AD_UUID16_INCOMPLETE:
+## AD_UUID16_INCOMPLETE
 
 ```fides
 pub const AD_UUID16_INCOMPLETE: i64 = 0x02;
@@ -318,7 +318,7 @@ pub const AD_UUID16_INCOMPLETE: i64 = 0x02;
 
 ---
 
-## AD_UUID16_COMPLETE:
+## AD_UUID16_COMPLETE
 
 ```fides
 pub const AD_UUID16_COMPLETE: i64 = 0x03;
@@ -328,7 +328,7 @@ pub const AD_UUID16_COMPLETE: i64 = 0x03;
 
 ---
 
-## AD_UUID128_INCOMPLETE:
+## AD_UUID128_INCOMPLETE
 
 ```fides
 pub const AD_UUID128_INCOMPLETE: i64 = 0x06;
@@ -338,7 +338,7 @@ pub const AD_UUID128_INCOMPLETE: i64 = 0x06;
 
 ---
 
-## AD_UUID128_COMPLETE:
+## AD_UUID128_COMPLETE
 
 ```fides
 pub const AD_UUID128_COMPLETE: i64 = 0x07;
@@ -348,7 +348,7 @@ pub const AD_UUID128_COMPLETE: i64 = 0x07;
 
 ---
 
-## AD_NAME_SHORT:
+## AD_NAME_SHORT
 
 ```fides
 pub const AD_NAME_SHORT: i64 = 0x08;
@@ -358,7 +358,7 @@ pub const AD_NAME_SHORT: i64 = 0x08;
 
 ---
 
-## AD_NAME_COMPLETE:
+## AD_NAME_COMPLETE
 
 ```fides
 pub const AD_NAME_COMPLETE: i64 = 0x09;
@@ -368,7 +368,7 @@ pub const AD_NAME_COMPLETE: i64 = 0x09;
 
 ---
 
-## AD_TX_POWER:
+## AD_TX_POWER
 
 ```fides
 pub const AD_TX_POWER: i64 = 0x0A;
@@ -378,7 +378,7 @@ pub const AD_TX_POWER: i64 = 0x0A;
 
 ---
 
-## AD_APPEARANCE:
+## AD_APPEARANCE
 
 ```fides
 pub const AD_APPEARANCE: i64 = 0x19;
@@ -388,7 +388,7 @@ pub const AD_APPEARANCE: i64 = 0x19;
 
 ---
 
-## AD_SERVICE_DATA16:
+## AD_SERVICE_DATA16
 
 ```fides
 pub const AD_SERVICE_DATA16: i64 = 0x16;
@@ -398,7 +398,7 @@ pub const AD_SERVICE_DATA16: i64 = 0x16;
 
 ---
 
-## AD_MANUFACTURER:
+## AD_MANUFACTURER
 
 ```fides
 pub const AD_MANUFACTURER: i64 = 0xFF;
@@ -408,7 +408,7 @@ pub const AD_MANUFACTURER: i64 = 0xFF;
 
 ---
 
-## AD_FLAG_LE_LIMITED:
+## AD_FLAG_LE_LIMITED
 
 ```fides
 pub const AD_FLAG_LE_LIMITED: i64 = 0x01;
@@ -418,7 +418,7 @@ pub const AD_FLAG_LE_LIMITED: i64 = 0x01;
 
 ---
 
-## AD_FLAG_LE_GENERAL:
+## AD_FLAG_LE_GENERAL
 
 ```fides
 pub const AD_FLAG_LE_GENERAL: i64 = 0x02;
@@ -428,7 +428,7 @@ pub const AD_FLAG_LE_GENERAL: i64 = 0x02;
 
 ---
 
-## AD_FLAG_NO_BREDR:
+## AD_FLAG_NO_BREDR
 
 ```fides
 pub const AD_FLAG_NO_BREDR: i64 = 0x04;
@@ -438,7 +438,7 @@ pub const AD_FLAG_NO_BREDR: i64 = 0x04;
 
 ---
 
-## BLE_ADV_MAX:
+## BLE_ADV_MAX
 
 ```fides
 pub const BLE_ADV_MAX: i64 = 31;
@@ -675,7 +675,7 @@ pub fn ad_ibeacon(uuid_be: &Vec<i64>, major: i64, minor: i64, power: i64) -> AdS
 
 ---
 
-## ATT_ERROR_RSP:
+## ATT_ERROR_RSP
 
 ```fides
 pub const ATT_ERROR_RSP: i64 = 0x01;
@@ -685,7 +685,7 @@ pub const ATT_ERROR_RSP: i64 = 0x01;
 
 ---
 
-## ATT_MTU_REQ:
+## ATT_MTU_REQ
 
 ```fides
 pub const ATT_MTU_REQ: i64 = 0x02;
@@ -695,7 +695,7 @@ pub const ATT_MTU_REQ: i64 = 0x02;
 
 ---
 
-## ATT_MTU_RSP:
+## ATT_MTU_RSP
 
 ```fides
 pub const ATT_MTU_RSP: i64 = 0x03;
@@ -705,7 +705,7 @@ pub const ATT_MTU_RSP: i64 = 0x03;
 
 ---
 
-## ATT_FIND_INFO_REQ:
+## ATT_FIND_INFO_REQ
 
 ```fides
 pub const ATT_FIND_INFO_REQ: i64 = 0x04;
@@ -715,7 +715,7 @@ pub const ATT_FIND_INFO_REQ: i64 = 0x04;
 
 ---
 
-## ATT_FIND_INFO_RSP:
+## ATT_FIND_INFO_RSP
 
 ```fides
 pub const ATT_FIND_INFO_RSP: i64 = 0x05;
@@ -725,7 +725,7 @@ pub const ATT_FIND_INFO_RSP: i64 = 0x05;
 
 ---
 
-## ATT_READ_BY_TYPE_REQ:
+## ATT_READ_BY_TYPE_REQ
 
 ```fides
 pub const ATT_READ_BY_TYPE_REQ: i64 = 0x08;
@@ -735,7 +735,7 @@ pub const ATT_READ_BY_TYPE_REQ: i64 = 0x08;
 
 ---
 
-## ATT_READ_BY_TYPE_RSP:
+## ATT_READ_BY_TYPE_RSP
 
 ```fides
 pub const ATT_READ_BY_TYPE_RSP: i64 = 0x09;
@@ -745,7 +745,7 @@ pub const ATT_READ_BY_TYPE_RSP: i64 = 0x09;
 
 ---
 
-## ATT_READ_REQ:
+## ATT_READ_REQ
 
 ```fides
 pub const ATT_READ_REQ: i64 = 0x0A;
@@ -755,7 +755,7 @@ pub const ATT_READ_REQ: i64 = 0x0A;
 
 ---
 
-## ATT_READ_RSP:
+## ATT_READ_RSP
 
 ```fides
 pub const ATT_READ_RSP: i64 = 0x0B;
@@ -765,7 +765,7 @@ pub const ATT_READ_RSP: i64 = 0x0B;
 
 ---
 
-## ATT_READ_BLOB_REQ:
+## ATT_READ_BLOB_REQ
 
 ```fides
 pub const ATT_READ_BLOB_REQ: i64 = 0x0C;
@@ -775,7 +775,7 @@ pub const ATT_READ_BLOB_REQ: i64 = 0x0C;
 
 ---
 
-## ATT_READ_BLOB_RSP:
+## ATT_READ_BLOB_RSP
 
 ```fides
 pub const ATT_READ_BLOB_RSP: i64 = 0x0D;
@@ -785,7 +785,7 @@ pub const ATT_READ_BLOB_RSP: i64 = 0x0D;
 
 ---
 
-## ATT_READ_BY_GROUP_REQ:
+## ATT_READ_BY_GROUP_REQ
 
 ```fides
 pub const ATT_READ_BY_GROUP_REQ: i64 = 0x10;
@@ -795,7 +795,7 @@ pub const ATT_READ_BY_GROUP_REQ: i64 = 0x10;
 
 ---
 
-## ATT_READ_BY_GROUP_RSP:
+## ATT_READ_BY_GROUP_RSP
 
 ```fides
 pub const ATT_READ_BY_GROUP_RSP: i64 = 0x11;
@@ -805,7 +805,7 @@ pub const ATT_READ_BY_GROUP_RSP: i64 = 0x11;
 
 ---
 
-## ATT_WRITE_REQ:
+## ATT_WRITE_REQ
 
 ```fides
 pub const ATT_WRITE_REQ: i64 = 0x12;
@@ -815,7 +815,7 @@ pub const ATT_WRITE_REQ: i64 = 0x12;
 
 ---
 
-## ATT_WRITE_RSP:
+## ATT_WRITE_RSP
 
 ```fides
 pub const ATT_WRITE_RSP: i64 = 0x13;
@@ -825,7 +825,7 @@ pub const ATT_WRITE_RSP: i64 = 0x13;
 
 ---
 
-## ATT_WRITE_CMD:
+## ATT_WRITE_CMD
 
 ```fides
 pub const ATT_WRITE_CMD: i64 = 0x52;
@@ -835,7 +835,7 @@ pub const ATT_WRITE_CMD: i64 = 0x52;
 
 ---
 
-## ATT_NOTIFY:
+## ATT_NOTIFY
 
 ```fides
 pub const ATT_NOTIFY: i64 = 0x1B;
@@ -845,7 +845,7 @@ pub const ATT_NOTIFY: i64 = 0x1B;
 
 ---
 
-## ATT_INDICATE:
+## ATT_INDICATE
 
 ```fides
 pub const ATT_INDICATE: i64 = 0x1D;
@@ -855,7 +855,7 @@ pub const ATT_INDICATE: i64 = 0x1D;
 
 ---
 
-## ATT_CONFIRM:
+## ATT_CONFIRM
 
 ```fides
 pub const ATT_CONFIRM: i64 = 0x1E;
@@ -865,7 +865,7 @@ pub const ATT_CONFIRM: i64 = 0x1E;
 
 ---
 
-## ATT_ERR_INVALID_HANDLE:
+## ATT_ERR_INVALID_HANDLE
 
 ```fides
 pub const ATT_ERR_INVALID_HANDLE: i64 = 0x01;
@@ -875,7 +875,7 @@ pub const ATT_ERR_INVALID_HANDLE: i64 = 0x01;
 
 ---
 
-## ATT_ERR_READ_NOT_PERMITTED:
+## ATT_ERR_READ_NOT_PERMITTED
 
 ```fides
 pub const ATT_ERR_READ_NOT_PERMITTED: i64 = 0x02;
@@ -885,7 +885,7 @@ pub const ATT_ERR_READ_NOT_PERMITTED: i64 = 0x02;
 
 ---
 
-## ATT_ERR_WRITE_NOT_PERMITTED:
+## ATT_ERR_WRITE_NOT_PERMITTED
 
 ```fides
 pub const ATT_ERR_WRITE_NOT_PERMITTED: i64 = 0x03;
@@ -895,7 +895,7 @@ pub const ATT_ERR_WRITE_NOT_PERMITTED: i64 = 0x03;
 
 ---
 
-## ATT_ERR_INVALID_PDU:
+## ATT_ERR_INVALID_PDU
 
 ```fides
 pub const ATT_ERR_INVALID_PDU: i64 = 0x04;
@@ -905,7 +905,7 @@ pub const ATT_ERR_INVALID_PDU: i64 = 0x04;
 
 ---
 
-## ATT_ERR_REQUEST_NOT_SUPPORTED:
+## ATT_ERR_REQUEST_NOT_SUPPORTED
 
 ```fides
 pub const ATT_ERR_REQUEST_NOT_SUPPORTED: i64 = 0x06;
@@ -915,7 +915,7 @@ pub const ATT_ERR_REQUEST_NOT_SUPPORTED: i64 = 0x06;
 
 ---
 
-## ATT_ERR_INVALID_OFFSET:
+## ATT_ERR_INVALID_OFFSET
 
 ```fides
 pub const ATT_ERR_INVALID_OFFSET: i64 = 0x07;
@@ -925,7 +925,7 @@ pub const ATT_ERR_INVALID_OFFSET: i64 = 0x07;
 
 ---
 
-## ATT_ERR_ATTRIBUTE_NOT_FOUND:
+## ATT_ERR_ATTRIBUTE_NOT_FOUND
 
 ```fides
 pub const ATT_ERR_ATTRIBUTE_NOT_FOUND: i64 = 0x0A;
@@ -935,7 +935,7 @@ pub const ATT_ERR_ATTRIBUTE_NOT_FOUND: i64 = 0x0A;
 
 ---
 
-## ATT_ERR_INVALID_VALUE_LENGTH:
+## ATT_ERR_INVALID_VALUE_LENGTH
 
 ```fides
 pub const ATT_ERR_INVALID_VALUE_LENGTH: i64 = 0x0D;
@@ -945,7 +945,7 @@ pub const ATT_ERR_INVALID_VALUE_LENGTH: i64 = 0x0D;
 
 ---
 
-## ATT_ERR_UNSUPPORTED_GROUP_TYPE:
+## ATT_ERR_UNSUPPORTED_GROUP_TYPE
 
 ```fides
 pub const ATT_ERR_UNSUPPORTED_GROUP_TYPE: i64 = 0x10;
@@ -955,7 +955,7 @@ pub const ATT_ERR_UNSUPPORTED_GROUP_TYPE: i64 = 0x10;
 
 ---
 
-## ATT_DEFAULT_MTU:
+## ATT_DEFAULT_MTU
 
 ```fides
 pub const ATT_DEFAULT_MTU: i64 = 23;
@@ -1191,7 +1191,7 @@ pub fn att_decode_list(pdu: &Vec<i64>) -> Vec<AttEntry> {
 
 ---
 
-## GATT_PRIMARY_SERVICE:
+## GATT_PRIMARY_SERVICE
 
 ```fides
 pub const GATT_PRIMARY_SERVICE: i64 = 0x2800;
@@ -1201,7 +1201,7 @@ pub const GATT_PRIMARY_SERVICE: i64 = 0x2800;
 
 ---
 
-## GATT_SECONDARY_SERVICE:
+## GATT_SECONDARY_SERVICE
 
 ```fides
 pub const GATT_SECONDARY_SERVICE: i64 = 0x2801;
@@ -1211,7 +1211,7 @@ pub const GATT_SECONDARY_SERVICE: i64 = 0x2801;
 
 ---
 
-## GATT_INCLUDE:
+## GATT_INCLUDE
 
 ```fides
 pub const GATT_INCLUDE: i64 = 0x2802;
@@ -1221,7 +1221,7 @@ pub const GATT_INCLUDE: i64 = 0x2802;
 
 ---
 
-## GATT_CHARACTERISTIC:
+## GATT_CHARACTERISTIC
 
 ```fides
 pub const GATT_CHARACTERISTIC: i64 = 0x2803;
@@ -1231,7 +1231,7 @@ pub const GATT_CHARACTERISTIC: i64 = 0x2803;
 
 ---
 
-## GATT_CCCD:
+## GATT_CCCD
 
 ```fides
 pub const GATT_CCCD: i64 = 0x2902;
@@ -1241,7 +1241,7 @@ pub const GATT_CCCD: i64 = 0x2902;
 
 ---
 
-## GATT_PROP_BROADCAST:
+## GATT_PROP_BROADCAST
 
 ```fides
 pub const GATT_PROP_BROADCAST: i64 = 0x01;
@@ -1251,7 +1251,7 @@ pub const GATT_PROP_BROADCAST: i64 = 0x01;
 
 ---
 
-## GATT_PROP_READ:
+## GATT_PROP_READ
 
 ```fides
 pub const GATT_PROP_READ: i64 = 0x02;
@@ -1261,7 +1261,7 @@ pub const GATT_PROP_READ: i64 = 0x02;
 
 ---
 
-## GATT_PROP_WRITE_NR:
+## GATT_PROP_WRITE_NR
 
 ```fides
 pub const GATT_PROP_WRITE_NR: i64 = 0x04;
@@ -1271,7 +1271,7 @@ pub const GATT_PROP_WRITE_NR: i64 = 0x04;
 
 ---
 
-## GATT_PROP_WRITE:
+## GATT_PROP_WRITE
 
 ```fides
 pub const GATT_PROP_WRITE: i64 = 0x08;
@@ -1281,7 +1281,7 @@ pub const GATT_PROP_WRITE: i64 = 0x08;
 
 ---
 
-## GATT_PROP_NOTIFY:
+## GATT_PROP_NOTIFY
 
 ```fides
 pub const GATT_PROP_NOTIFY: i64 = 0x10;
@@ -1291,7 +1291,7 @@ pub const GATT_PROP_NOTIFY: i64 = 0x10;
 
 ---
 
-## GATT_PROP_INDICATE:
+## GATT_PROP_INDICATE
 
 ```fides
 pub const GATT_PROP_INDICATE: i64 = 0x20;
@@ -1301,7 +1301,7 @@ pub const GATT_PROP_INDICATE: i64 = 0x20;
 
 ---
 
-## GATT_PERM_READ:
+## GATT_PERM_READ
 
 ```fides
 pub const GATT_PERM_READ: i64 = 1;
@@ -1311,7 +1311,7 @@ pub const GATT_PERM_READ: i64 = 1;
 
 ---
 
-## GATT_PERM_WRITE:
+## GATT_PERM_WRITE
 
 ```fides
 pub const GATT_PERM_WRITE: i64 = 2;
@@ -1512,7 +1512,7 @@ pub fn gatt_handle(db: &mut GattDb, pdu: Vec<i64>) -> Vec<i64> {
 
 ---
 
-## L2CAP_CID_ATT:
+## L2CAP_CID_ATT
 
 ```fides
 pub const L2CAP_CID_ATT: i64 = 0x0004;
@@ -1522,7 +1522,7 @@ pub const L2CAP_CID_ATT: i64 = 0x0004;
 
 ---
 
-## L2CAP_CID_SIGNALING:
+## L2CAP_CID_SIGNALING
 
 ```fides
 pub const L2CAP_CID_SIGNALING: i64 = 0x0005;
@@ -1532,7 +1532,7 @@ pub const L2CAP_CID_SIGNALING: i64 = 0x0005;
 
 ---
 
-## L2CAP_CID_SMP:
+## L2CAP_CID_SMP
 
 ```fides
 pub const L2CAP_CID_SMP: i64 = 0x0006;
@@ -1578,7 +1578,7 @@ pub fn l2cap_unframe(frame: &Vec<i64>) -> Vec<i64> {
 
 ---
 
-## HCI_COMMAND_PKT:
+## HCI_COMMAND_PKT
 
 ```fides
 pub const HCI_COMMAND_PKT: i64 = 0x01;
@@ -1588,7 +1588,7 @@ pub const HCI_COMMAND_PKT: i64 = 0x01;
 
 ---
 
-## HCI_ACL_PKT:
+## HCI_ACL_PKT
 
 ```fides
 pub const HCI_ACL_PKT: i64 = 0x02;
@@ -1598,7 +1598,7 @@ pub const HCI_ACL_PKT: i64 = 0x02;
 
 ---
 
-## HCI_EVENT_PKT:
+## HCI_EVENT_PKT
 
 ```fides
 pub const HCI_EVENT_PKT: i64 = 0x04;
@@ -1608,7 +1608,7 @@ pub const HCI_EVENT_PKT: i64 = 0x04;
 
 ---
 
-## HCI_EV_DISCONN_COMPLETE:
+## HCI_EV_DISCONN_COMPLETE
 
 ```fides
 pub const HCI_EV_DISCONN_COMPLETE: i64 = 0x05;
@@ -1618,7 +1618,7 @@ pub const HCI_EV_DISCONN_COMPLETE: i64 = 0x05;
 
 ---
 
-## HCI_EV_CMD_COMPLETE:
+## HCI_EV_CMD_COMPLETE
 
 ```fides
 pub const HCI_EV_CMD_COMPLETE: i64 = 0x0E;
@@ -1628,7 +1628,7 @@ pub const HCI_EV_CMD_COMPLETE: i64 = 0x0E;
 
 ---
 
-## HCI_EV_CMD_STATUS:
+## HCI_EV_CMD_STATUS
 
 ```fides
 pub const HCI_EV_CMD_STATUS: i64 = 0x0F;
@@ -1638,7 +1638,7 @@ pub const HCI_EV_CMD_STATUS: i64 = 0x0F;
 
 ---
 
-## HCI_EV_LE_META:
+## HCI_EV_LE_META
 
 ```fides
 pub const HCI_EV_LE_META: i64 = 0x3E;
@@ -1648,7 +1648,7 @@ pub const HCI_EV_LE_META: i64 = 0x3E;
 
 ---
 
-## HCI_LE_ADV_REPORT:
+## HCI_LE_ADV_REPORT
 
 ```fides
 pub const HCI_LE_ADV_REPORT: i64 = 0x02;
@@ -1658,7 +1658,7 @@ pub const HCI_LE_ADV_REPORT: i64 = 0x02;
 
 ---
 
-## HCI_LE_CONN_COMPLETE:
+## HCI_LE_CONN_COMPLETE
 
 ```fides
 pub const HCI_LE_CONN_COMPLETE: i64 = 0x01;
@@ -2077,4 +2077,4 @@ pub fn hci_send_command(t: &HciTransport, cmd: Vec<i64>, max_packets: i64) -> Hc
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

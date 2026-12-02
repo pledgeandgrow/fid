@@ -76,3 +76,65 @@ pub fn channel_close(ch: i64) -> void {
 pub fn channel_is_closed(ch: i64) -> bool {
     return p_chan_is_closed(ch) != 0;
 }
+
+// ─── Chan<T>: a typed channel (EV6) ─────────────────────────────────────
+//
+// A channel that carries values of one type T, whole: numbers, bool, str,
+// Vec and HashMap of such values, and structs, enums, tuples, Option and
+// Result of such values -- including structs whose fields own strings and
+// collections. A value sent crosses to the receiving thread isolated: it
+// moves as it is when the compiler proves at compile time that nothing
+// else owns it (a fresh value, or a local on its last use that nothing
+// kept), and is otherwise copied whole, so the two threads never share a
+// buffer or an owner count (lower.fd Lowerer_su_*, core p_send_copy). The
+// receiver owns what recv gives it. A Box, an Rc, a reference, a pointer
+// or a function is rejected at the send (reference §10.5).
+//
+// Example:
+//   use channel;
+//   struct Job { id: i64, name: str, data: Vec<i64> }
+//   val jobs: Chan<Job> = chan_new(16);
+//   jobs.send(Job { id: 1, name: "a", data: Vec::new() });
+//   match jobs.recv() { Option::Some(j) => println(j.name), Option::None => {} }
+//
+// Limits: a Chan<i64> cannot tell the value CHAN_CLOSED() from "closed and
+// empty" (as channel_recv); values still queued when the program drops a
+// channel are not freed.
+pub struct Chan<T> {
+    handle: i64,
+}
+
+/// A typed channel with room for `capacity` values before send blocks.
+pub fn chan_new<T>(capacity: i64) -> Chan<T> {
+    return Chan { handle: p_chan_create(capacity) };
+}
+
+impl<T> Chan<T> {
+    /// Send `v` (blocks while the channel is full); false when it is
+    /// closed. The value is the receiver's from here on.
+    pub fn send(self: &Chan<T>, v: T) -> bool {
+        return p_chan_send(self.handle, v) != 0;
+    }
+
+    /// The next value (blocks while the channel is empty), or None once
+    /// it is closed and empty.
+    pub fn recv(self: &Chan<T>) -> Option<T> {
+        val w: i64 = p_chan_recv(self.handle);
+        if w == CHAN_CLOSED() {
+            return Option::None;
+        }
+        val v: T = p_chan_take(w);
+        return Option::Some(v);
+    }
+
+    /// Close the channel: sends fail from now on; what is queued can
+    /// still be received.
+    pub fn close(self: &Chan<T>) -> void {
+        p_chan_close(self.handle);
+    }
+
+    /// Whether the channel is closed.
+    pub fn is_closed(self: &Chan<T>) -> bool {
+        return p_chan_is_closed(self.handle) != 0;
+    }
+}

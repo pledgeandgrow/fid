@@ -4,10 +4,10 @@
 
 ## Contents
 
-- [IAP_CONSUMABLE:](#IAP_CONSUMABLE:) (const)
-- [IAP_NON_CONSUMABLE:](#IAP_NON_CONSUMABLE:) (const)
-- [IAP_AUTO_RENEWABLE:](#IAP_AUTO_RENEWABLE:) (const)
-- [IAP_NON_RENEWING:](#IAP_NON_RENEWING:) (const)
+- [IAP_CONSUMABLE](#IAP_CONSUMABLE) (const)
+- [IAP_NON_CONSUMABLE](#IAP_NON_CONSUMABLE) (const)
+- [IAP_AUTO_RENEWABLE](#IAP_AUTO_RENEWABLE) (const)
+- [IAP_NON_RENEWING](#IAP_NON_RENEWING) (const)
 - [IapProduct](#IapProduct) (struct)
 - [iap_currency_exponent](#iap_currency_exponent) (function)
 - [iap_format_price](#iap_format_price) (function)
@@ -16,27 +16,27 @@
 - [iap_parse_period](#iap_parse_period) (function)
 - [iap_add_period](#iap_add_period) (function)
 - [iap_parse_rfc3339](#iap_parse_rfc3339) (function)
-- [IAP_IDLE:](#IAP_IDLE:) (const)
-- [IAP_PURCHASING:](#IAP_PURCHASING:) (const)
-- [IAP_PENDING:](#IAP_PENDING:) (const)
-- [IAP_PURCHASED:](#IAP_PURCHASED:) (const)
-- [IAP_VERIFIED:](#IAP_VERIFIED:) (const)
-- [IAP_DELIVERED:](#IAP_DELIVERED:) (const)
-- [IAP_FINISHED:](#IAP_FINISHED:) (const)
-- [IAP_FAILED:](#IAP_FAILED:) (const)
-- [IAP_CANCELED:](#IAP_CANCELED:) (const)
-- [IAP_REFUNDED:](#IAP_REFUNDED:) (const)
-- [IAP_EV_BUY:](#IAP_EV_BUY:) (const)
-- [IAP_EV_DEFERRED:](#IAP_EV_DEFERRED:) (const)
-- [IAP_EV_STORE_OK:](#IAP_EV_STORE_OK:) (const)
-- [IAP_EV_STORE_FAILED:](#IAP_EV_STORE_FAILED:) (const)
-- [IAP_EV_USER_CANCELED:](#IAP_EV_USER_CANCELED:) (const)
-- [IAP_EV_VERIFY_OK:](#IAP_EV_VERIFY_OK:) (const)
-- [IAP_EV_VERIFY_FAILED:](#IAP_EV_VERIFY_FAILED:) (const)
-- [IAP_EV_DELIVER:](#IAP_EV_DELIVER:) (const)
-- [IAP_EV_FINISH:](#IAP_EV_FINISH:) (const)
-- [IAP_EV_REFUND:](#IAP_EV_REFUND:) (const)
-- [IAP_PLAY_ACK_WINDOW_MS:](#IAP_PLAY_ACK_WINDOW_MS:) (const)
+- [IAP_IDLE](#IAP_IDLE) (const)
+- [IAP_PURCHASING](#IAP_PURCHASING) (const)
+- [IAP_PENDING](#IAP_PENDING) (const)
+- [IAP_PURCHASED](#IAP_PURCHASED) (const)
+- [IAP_VERIFIED](#IAP_VERIFIED) (const)
+- [IAP_DELIVERED](#IAP_DELIVERED) (const)
+- [IAP_FINISHED](#IAP_FINISHED) (const)
+- [IAP_FAILED](#IAP_FAILED) (const)
+- [IAP_CANCELED](#IAP_CANCELED) (const)
+- [IAP_REFUNDED](#IAP_REFUNDED) (const)
+- [IAP_EV_BUY](#IAP_EV_BUY) (const)
+- [IAP_EV_DEFERRED](#IAP_EV_DEFERRED) (const)
+- [IAP_EV_STORE_OK](#IAP_EV_STORE_OK) (const)
+- [IAP_EV_STORE_FAILED](#IAP_EV_STORE_FAILED) (const)
+- [IAP_EV_USER_CANCELED](#IAP_EV_USER_CANCELED) (const)
+- [IAP_EV_VERIFY_OK](#IAP_EV_VERIFY_OK) (const)
+- [IAP_EV_VERIFY_FAILED](#IAP_EV_VERIFY_FAILED) (const)
+- [IAP_EV_DELIVER](#IAP_EV_DELIVER) (const)
+- [IAP_EV_FINISH](#IAP_EV_FINISH) (const)
+- [IAP_EV_REFUND](#IAP_EV_REFUND) (const)
+- [IAP_PLAY_ACK_WINDOW_MS](#IAP_PLAY_ACK_WINDOW_MS) (const)
 - [iap_state_name](#iap_state_name) (function)
 - [iap_next](#iap_next) (function)
 - [IapPurchase](#IapPurchase) (struct)
@@ -45,11 +45,11 @@
 - [iap_play_ack_overdue](#iap_play_ack_overdue) (function)
 - [IapTransaction](#IapTransaction) (struct)
 - [iap_transaction_empty](#iap_transaction_empty) (function)
-- [IAP_SUB_ACTIVE:](#IAP_SUB_ACTIVE:) (const)
-- [IAP_SUB_EXPIRED:](#IAP_SUB_EXPIRED:) (const)
-- [IAP_SUB_BILLING_RETRY:](#IAP_SUB_BILLING_RETRY:) (const)
-- [IAP_SUB_GRACE_PERIOD:](#IAP_SUB_GRACE_PERIOD:) (const)
-- [IAP_SUB_REVOKED:](#IAP_SUB_REVOKED:) (const)
+- [IAP_SUB_ACTIVE](#IAP_SUB_ACTIVE) (const)
+- [IAP_SUB_EXPIRED](#IAP_SUB_EXPIRED) (const)
+- [IAP_SUB_BILLING_RETRY](#IAP_SUB_BILLING_RETRY) (const)
+- [IAP_SUB_GRACE_PERIOD](#IAP_SUB_GRACE_PERIOD) (const)
+- [IAP_SUB_REVOKED](#IAP_SUB_REVOKED) (const)
 - [iap_sub_status_name](#iap_sub_status_name) (function)
 - [iap_subscription_status](#iap_subscription_status) (function)
 - [iap_entitled](#iap_entitled) (function)
@@ -80,7 +80,7 @@
 - [IapPlayLocal](#IapPlayLocal) (struct)
 - [iap_play_local](#iap_play_local) (function)
 
-## IAP_CONSUMABLE:
+## IAP_CONSUMABLE
 
 ```fides
 pub const IAP_CONSUMABLE: i64 = 0;
@@ -90,7 +90,7 @@ pub const IAP_CONSUMABLE: i64 = 0;
 
 ---
 
-## IAP_NON_CONSUMABLE:
+## IAP_NON_CONSUMABLE
 
 ```fides
 pub const IAP_NON_CONSUMABLE: i64 = 1;
@@ -100,7 +100,7 @@ pub const IAP_NON_CONSUMABLE: i64 = 1;
 
 ---
 
-## IAP_AUTO_RENEWABLE:
+## IAP_AUTO_RENEWABLE
 
 ```fides
 pub const IAP_AUTO_RENEWABLE: i64 = 2;
@@ -110,7 +110,7 @@ pub const IAP_AUTO_RENEWABLE: i64 = 2;
 
 ---
 
-## IAP_NON_RENEWING:
+## IAP_NON_RENEWING
 
 ```fides
 pub const IAP_NON_RENEWING: i64 = 3;
@@ -274,7 +274,7 @@ pub fn iap_parse_rfc3339(s: str) -> i64 {
 
 ---
 
-## IAP_IDLE:
+## IAP_IDLE
 
 ```fides
 pub const IAP_IDLE: i64 = 0;
@@ -284,7 +284,7 @@ pub const IAP_IDLE: i64 = 0;
 
 ---
 
-## IAP_PURCHASING:
+## IAP_PURCHASING
 
 ```fides
 pub const IAP_PURCHASING: i64 = 1;
@@ -294,7 +294,7 @@ pub const IAP_PURCHASING: i64 = 1;
 
 ---
 
-## IAP_PENDING:
+## IAP_PENDING
 
 ```fides
 pub const IAP_PENDING: i64 = 2;
@@ -304,7 +304,7 @@ pub const IAP_PENDING: i64 = 2;
 
 ---
 
-## IAP_PURCHASED:
+## IAP_PURCHASED
 
 ```fides
 pub const IAP_PURCHASED: i64 = 3;
@@ -314,7 +314,7 @@ pub const IAP_PURCHASED: i64 = 3;
 
 ---
 
-## IAP_VERIFIED:
+## IAP_VERIFIED
 
 ```fides
 pub const IAP_VERIFIED: i64 = 4;
@@ -324,7 +324,7 @@ pub const IAP_VERIFIED: i64 = 4;
 
 ---
 
-## IAP_DELIVERED:
+## IAP_DELIVERED
 
 ```fides
 pub const IAP_DELIVERED: i64 = 5;
@@ -334,7 +334,7 @@ pub const IAP_DELIVERED: i64 = 5;
 
 ---
 
-## IAP_FINISHED:
+## IAP_FINISHED
 
 ```fides
 pub const IAP_FINISHED: i64 = 6;  // StoreKit finish() / Play acknowledge / consume
@@ -344,7 +344,7 @@ pub const IAP_FINISHED: i64 = 6;  // StoreKit finish() / Play acknowledge / cons
 
 ---
 
-## IAP_FAILED:
+## IAP_FAILED
 
 ```fides
 pub const IAP_FAILED: i64 = 7;
@@ -354,7 +354,7 @@ pub const IAP_FAILED: i64 = 7;
 
 ---
 
-## IAP_CANCELED:
+## IAP_CANCELED
 
 ```fides
 pub const IAP_CANCELED: i64 = 8;
@@ -364,7 +364,7 @@ pub const IAP_CANCELED: i64 = 8;
 
 ---
 
-## IAP_REFUNDED:
+## IAP_REFUNDED
 
 ```fides
 pub const IAP_REFUNDED: i64 = 9;
@@ -374,7 +374,7 @@ pub const IAP_REFUNDED: i64 = 9;
 
 ---
 
-## IAP_EV_BUY:
+## IAP_EV_BUY
 
 ```fides
 pub const IAP_EV_BUY: i64 = 0;
@@ -384,7 +384,7 @@ pub const IAP_EV_BUY: i64 = 0;
 
 ---
 
-## IAP_EV_DEFERRED:
+## IAP_EV_DEFERRED
 
 ```fides
 pub const IAP_EV_DEFERRED: i64 = 1;
@@ -394,7 +394,7 @@ pub const IAP_EV_DEFERRED: i64 = 1;
 
 ---
 
-## IAP_EV_STORE_OK:
+## IAP_EV_STORE_OK
 
 ```fides
 pub const IAP_EV_STORE_OK: i64 = 2;
@@ -404,7 +404,7 @@ pub const IAP_EV_STORE_OK: i64 = 2;
 
 ---
 
-## IAP_EV_STORE_FAILED:
+## IAP_EV_STORE_FAILED
 
 ```fides
 pub const IAP_EV_STORE_FAILED: i64 = 3;
@@ -414,7 +414,7 @@ pub const IAP_EV_STORE_FAILED: i64 = 3;
 
 ---
 
-## IAP_EV_USER_CANCELED:
+## IAP_EV_USER_CANCELED
 
 ```fides
 pub const IAP_EV_USER_CANCELED: i64 = 4;
@@ -424,7 +424,7 @@ pub const IAP_EV_USER_CANCELED: i64 = 4;
 
 ---
 
-## IAP_EV_VERIFY_OK:
+## IAP_EV_VERIFY_OK
 
 ```fides
 pub const IAP_EV_VERIFY_OK: i64 = 5;
@@ -434,7 +434,7 @@ pub const IAP_EV_VERIFY_OK: i64 = 5;
 
 ---
 
-## IAP_EV_VERIFY_FAILED:
+## IAP_EV_VERIFY_FAILED
 
 ```fides
 pub const IAP_EV_VERIFY_FAILED: i64 = 6;
@@ -444,7 +444,7 @@ pub const IAP_EV_VERIFY_FAILED: i64 = 6;
 
 ---
 
-## IAP_EV_DELIVER:
+## IAP_EV_DELIVER
 
 ```fides
 pub const IAP_EV_DELIVER: i64 = 7;
@@ -454,7 +454,7 @@ pub const IAP_EV_DELIVER: i64 = 7;
 
 ---
 
-## IAP_EV_FINISH:
+## IAP_EV_FINISH
 
 ```fides
 pub const IAP_EV_FINISH: i64 = 8;
@@ -464,7 +464,7 @@ pub const IAP_EV_FINISH: i64 = 8;
 
 ---
 
-## IAP_EV_REFUND:
+## IAP_EV_REFUND
 
 ```fides
 pub const IAP_EV_REFUND: i64 = 9;
@@ -474,7 +474,7 @@ pub const IAP_EV_REFUND: i64 = 9;
 
 ---
 
-## IAP_PLAY_ACK_WINDOW_MS:
+## IAP_PLAY_ACK_WINDOW_MS
 
 ```fides
 pub const IAP_PLAY_ACK_WINDOW_MS: i64 = 259200000;  // 3 days
@@ -636,7 +636,7 @@ pub fn iap_transaction_empty() -> IapTransaction {
 
 ---
 
-## IAP_SUB_ACTIVE:
+## IAP_SUB_ACTIVE
 
 ```fides
 pub const IAP_SUB_ACTIVE: i64 = 1;
@@ -646,7 +646,7 @@ pub const IAP_SUB_ACTIVE: i64 = 1;
 
 ---
 
-## IAP_SUB_EXPIRED:
+## IAP_SUB_EXPIRED
 
 ```fides
 pub const IAP_SUB_EXPIRED: i64 = 2;
@@ -656,7 +656,7 @@ pub const IAP_SUB_EXPIRED: i64 = 2;
 
 ---
 
-## IAP_SUB_BILLING_RETRY:
+## IAP_SUB_BILLING_RETRY
 
 ```fides
 pub const IAP_SUB_BILLING_RETRY: i64 = 3;
@@ -666,7 +666,7 @@ pub const IAP_SUB_BILLING_RETRY: i64 = 3;
 
 ---
 
-## IAP_SUB_GRACE_PERIOD:
+## IAP_SUB_GRACE_PERIOD
 
 ```fides
 pub const IAP_SUB_GRACE_PERIOD: i64 = 4;
@@ -676,7 +676,7 @@ pub const IAP_SUB_GRACE_PERIOD: i64 = 4;
 
 ---
 
-## IAP_SUB_REVOKED:
+## IAP_SUB_REVOKED
 
 ```fides
 pub const IAP_SUB_REVOKED: i64 = 5;
@@ -1239,4 +1239,4 @@ pub fn iap_play_local(original_json: str, signature_b64: str, verify: fn(str, st
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

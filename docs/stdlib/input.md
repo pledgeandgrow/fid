@@ -4,114 +4,114 @@
 
 ## Contents
 
-- [KEY_UNKNOWN:](#KEY_UNKNOWN:) (const)
-- [KEY_SPACE:](#KEY_SPACE:) (const)
-- [KEY_APOSTROPHE:](#KEY_APOSTROPHE:) (const)
-- [KEY_COMMA:](#KEY_COMMA:) (const)
-- [KEY_MINUS:](#KEY_MINUS:) (const)
-- [KEY_PERIOD:](#KEY_PERIOD:) (const)
-- [KEY_SLASH:](#KEY_SLASH:) (const)
-- [KEY_0:](#KEY_0:) (const)
-- [KEY_1:](#KEY_1:) (const)
-- [KEY_2:](#KEY_2:) (const)
-- [KEY_3:](#KEY_3:) (const)
-- [KEY_4:](#KEY_4:) (const)
-- [KEY_5:](#KEY_5:) (const)
-- [KEY_6:](#KEY_6:) (const)
-- [KEY_7:](#KEY_7:) (const)
-- [KEY_8:](#KEY_8:) (const)
-- [KEY_9:](#KEY_9:) (const)
-- [KEY_SEMICOLON:](#KEY_SEMICOLON:) (const)
-- [KEY_EQUAL:](#KEY_EQUAL:) (const)
-- [KEY_A:](#KEY_A:) (const)
-- [KEY_B:](#KEY_B:) (const)
-- [KEY_C:](#KEY_C:) (const)
-- [KEY_D:](#KEY_D:) (const)
-- [KEY_E:](#KEY_E:) (const)
-- [KEY_F:](#KEY_F:) (const)
-- [KEY_G:](#KEY_G:) (const)
-- [KEY_H:](#KEY_H:) (const)
-- [KEY_I:](#KEY_I:) (const)
-- [KEY_J:](#KEY_J:) (const)
-- [KEY_K:](#KEY_K:) (const)
-- [KEY_L:](#KEY_L:) (const)
-- [KEY_M:](#KEY_M:) (const)
-- [KEY_N:](#KEY_N:) (const)
-- [KEY_O:](#KEY_O:) (const)
-- [KEY_P:](#KEY_P:) (const)
-- [KEY_Q:](#KEY_Q:) (const)
-- [KEY_R:](#KEY_R:) (const)
-- [KEY_S:](#KEY_S:) (const)
-- [KEY_T:](#KEY_T:) (const)
-- [KEY_U:](#KEY_U:) (const)
-- [KEY_V:](#KEY_V:) (const)
-- [KEY_W:](#KEY_W:) (const)
-- [KEY_X:](#KEY_X:) (const)
-- [KEY_Y:](#KEY_Y:) (const)
-- [KEY_Z:](#KEY_Z:) (const)
-- [KEY_LEFT_BRACKET:](#KEY_LEFT_BRACKET:) (const)
-- [KEY_BACKSLASH:](#KEY_BACKSLASH:) (const)
-- [KEY_RIGHT_BRACKET:](#KEY_RIGHT_BRACKET:) (const)
-- [KEY_BACKTICK:](#KEY_BACKTICK:) (const)
-- [KEY_ESCAPE:](#KEY_ESCAPE:) (const)
-- [KEY_ENTER:](#KEY_ENTER:) (const)
-- [KEY_TAB:](#KEY_TAB:) (const)
-- [KEY_BACKSPACE:](#KEY_BACKSPACE:) (const)
-- [KEY_INSERT:](#KEY_INSERT:) (const)
-- [KEY_DELETE:](#KEY_DELETE:) (const)
-- [KEY_RIGHT:](#KEY_RIGHT:) (const)
-- [KEY_LEFT:](#KEY_LEFT:) (const)
-- [KEY_DOWN:](#KEY_DOWN:) (const)
-- [KEY_UP:](#KEY_UP:) (const)
-- [KEY_PAGE_UP:](#KEY_PAGE_UP:) (const)
-- [KEY_PAGE_DOWN:](#KEY_PAGE_DOWN:) (const)
-- [KEY_HOME:](#KEY_HOME:) (const)
-- [KEY_END:](#KEY_END:) (const)
-- [KEY_CAPS_LOCK:](#KEY_CAPS_LOCK:) (const)
-- [KEY_SCROLL_LOCK:](#KEY_SCROLL_LOCK:) (const)
-- [KEY_NUM_LOCK:](#KEY_NUM_LOCK:) (const)
-- [KEY_PRINT_SCREEN:](#KEY_PRINT_SCREEN:) (const)
-- [KEY_PAUSE:](#KEY_PAUSE:) (const)
-- [KEY_F1:](#KEY_F1:) (const)
-- [KEY_F2:](#KEY_F2:) (const)
-- [KEY_F3:](#KEY_F3:) (const)
-- [KEY_F4:](#KEY_F4:) (const)
-- [KEY_F5:](#KEY_F5:) (const)
-- [KEY_F6:](#KEY_F6:) (const)
-- [KEY_F7:](#KEY_F7:) (const)
-- [KEY_F8:](#KEY_F8:) (const)
-- [KEY_F9:](#KEY_F9:) (const)
-- [KEY_F10:](#KEY_F10:) (const)
-- [KEY_F11:](#KEY_F11:) (const)
-- [KEY_F12:](#KEY_F12:) (const)
-- [KEY_LEFT_SHIFT:](#KEY_LEFT_SHIFT:) (const)
-- [KEY_LEFT_CONTROL:](#KEY_LEFT_CONTROL:) (const)
-- [KEY_LEFT_ALT:](#KEY_LEFT_ALT:) (const)
-- [KEY_LEFT_SUPER:](#KEY_LEFT_SUPER:) (const)
-- [KEY_RIGHT_SHIFT:](#KEY_RIGHT_SHIFT:) (const)
-- [KEY_RIGHT_CONTROL:](#KEY_RIGHT_CONTROL:) (const)
-- [KEY_RIGHT_ALT:](#KEY_RIGHT_ALT:) (const)
-- [KEY_RIGHT_SUPER:](#KEY_RIGHT_SUPER:) (const)
-- [MOUSE_LEFT:](#MOUSE_LEFT:) (const)
-- [MOUSE_RIGHT:](#MOUSE_RIGHT:) (const)
-- [MOUSE_MIDDLE:](#MOUSE_MIDDLE:) (const)
-- [MOUSE_X1:](#MOUSE_X1:) (const)
-- [MOUSE_X2:](#MOUSE_X2:) (const)
-- [GAMEPAD_A:](#GAMEPAD_A:) (const)
-- [GAMEPAD_B:](#GAMEPAD_B:) (const)
-- [GAMEPAD_X:](#GAMEPAD_X:) (const)
-- [GAMEPAD_Y:](#GAMEPAD_Y:) (const)
-- [GAMEPAD_LEFT_BUMPER:](#GAMEPAD_LEFT_BUMPER:) (const)
-- [GAMEPAD_RIGHT_BUMPER:](#GAMEPAD_RIGHT_BUMPER:) (const)
-- [GAMEPAD_BACK:](#GAMEPAD_BACK:) (const)
-- [GAMEPAD_START:](#GAMEPAD_START:) (const)
-- [GAMEPAD_GUIDE:](#GAMEPAD_GUIDE:) (const)
-- [GAMEPAD_LEFT_THUMB:](#GAMEPAD_LEFT_THUMB:) (const)
-- [GAMEPAD_RIGHT_THUMB:](#GAMEPAD_RIGHT_THUMB:) (const)
-- [GAMEPAD_DPAD_UP:](#GAMEPAD_DPAD_UP:) (const)
-- [GAMEPAD_DPAD_RIGHT:](#GAMEPAD_DPAD_RIGHT:) (const)
-- [GAMEPAD_DPAD_DOWN:](#GAMEPAD_DPAD_DOWN:) (const)
-- [GAMEPAD_DPAD_LEFT:](#GAMEPAD_DPAD_LEFT:) (const)
+- [KEY_UNKNOWN](#KEY_UNKNOWN) (const)
+- [KEY_SPACE](#KEY_SPACE) (const)
+- [KEY_APOSTROPHE](#KEY_APOSTROPHE) (const)
+- [KEY_COMMA](#KEY_COMMA) (const)
+- [KEY_MINUS](#KEY_MINUS) (const)
+- [KEY_PERIOD](#KEY_PERIOD) (const)
+- [KEY_SLASH](#KEY_SLASH) (const)
+- [KEY_0](#KEY_0) (const)
+- [KEY_1](#KEY_1) (const)
+- [KEY_2](#KEY_2) (const)
+- [KEY_3](#KEY_3) (const)
+- [KEY_4](#KEY_4) (const)
+- [KEY_5](#KEY_5) (const)
+- [KEY_6](#KEY_6) (const)
+- [KEY_7](#KEY_7) (const)
+- [KEY_8](#KEY_8) (const)
+- [KEY_9](#KEY_9) (const)
+- [KEY_SEMICOLON](#KEY_SEMICOLON) (const)
+- [KEY_EQUAL](#KEY_EQUAL) (const)
+- [KEY_A](#KEY_A) (const)
+- [KEY_B](#KEY_B) (const)
+- [KEY_C](#KEY_C) (const)
+- [KEY_D](#KEY_D) (const)
+- [KEY_E](#KEY_E) (const)
+- [KEY_F](#KEY_F) (const)
+- [KEY_G](#KEY_G) (const)
+- [KEY_H](#KEY_H) (const)
+- [KEY_I](#KEY_I) (const)
+- [KEY_J](#KEY_J) (const)
+- [KEY_K](#KEY_K) (const)
+- [KEY_L](#KEY_L) (const)
+- [KEY_M](#KEY_M) (const)
+- [KEY_N](#KEY_N) (const)
+- [KEY_O](#KEY_O) (const)
+- [KEY_P](#KEY_P) (const)
+- [KEY_Q](#KEY_Q) (const)
+- [KEY_R](#KEY_R) (const)
+- [KEY_S](#KEY_S) (const)
+- [KEY_T](#KEY_T) (const)
+- [KEY_U](#KEY_U) (const)
+- [KEY_V](#KEY_V) (const)
+- [KEY_W](#KEY_W) (const)
+- [KEY_X](#KEY_X) (const)
+- [KEY_Y](#KEY_Y) (const)
+- [KEY_Z](#KEY_Z) (const)
+- [KEY_LEFT_BRACKET](#KEY_LEFT_BRACKET) (const)
+- [KEY_BACKSLASH](#KEY_BACKSLASH) (const)
+- [KEY_RIGHT_BRACKET](#KEY_RIGHT_BRACKET) (const)
+- [KEY_BACKTICK](#KEY_BACKTICK) (const)
+- [KEY_ESCAPE](#KEY_ESCAPE) (const)
+- [KEY_ENTER](#KEY_ENTER) (const)
+- [KEY_TAB](#KEY_TAB) (const)
+- [KEY_BACKSPACE](#KEY_BACKSPACE) (const)
+- [KEY_INSERT](#KEY_INSERT) (const)
+- [KEY_DELETE](#KEY_DELETE) (const)
+- [KEY_RIGHT](#KEY_RIGHT) (const)
+- [KEY_LEFT](#KEY_LEFT) (const)
+- [KEY_DOWN](#KEY_DOWN) (const)
+- [KEY_UP](#KEY_UP) (const)
+- [KEY_PAGE_UP](#KEY_PAGE_UP) (const)
+- [KEY_PAGE_DOWN](#KEY_PAGE_DOWN) (const)
+- [KEY_HOME](#KEY_HOME) (const)
+- [KEY_END](#KEY_END) (const)
+- [KEY_CAPS_LOCK](#KEY_CAPS_LOCK) (const)
+- [KEY_SCROLL_LOCK](#KEY_SCROLL_LOCK) (const)
+- [KEY_NUM_LOCK](#KEY_NUM_LOCK) (const)
+- [KEY_PRINT_SCREEN](#KEY_PRINT_SCREEN) (const)
+- [KEY_PAUSE](#KEY_PAUSE) (const)
+- [KEY_F1](#KEY_F1) (const)
+- [KEY_F2](#KEY_F2) (const)
+- [KEY_F3](#KEY_F3) (const)
+- [KEY_F4](#KEY_F4) (const)
+- [KEY_F5](#KEY_F5) (const)
+- [KEY_F6](#KEY_F6) (const)
+- [KEY_F7](#KEY_F7) (const)
+- [KEY_F8](#KEY_F8) (const)
+- [KEY_F9](#KEY_F9) (const)
+- [KEY_F10](#KEY_F10) (const)
+- [KEY_F11](#KEY_F11) (const)
+- [KEY_F12](#KEY_F12) (const)
+- [KEY_LEFT_SHIFT](#KEY_LEFT_SHIFT) (const)
+- [KEY_LEFT_CONTROL](#KEY_LEFT_CONTROL) (const)
+- [KEY_LEFT_ALT](#KEY_LEFT_ALT) (const)
+- [KEY_LEFT_SUPER](#KEY_LEFT_SUPER) (const)
+- [KEY_RIGHT_SHIFT](#KEY_RIGHT_SHIFT) (const)
+- [KEY_RIGHT_CONTROL](#KEY_RIGHT_CONTROL) (const)
+- [KEY_RIGHT_ALT](#KEY_RIGHT_ALT) (const)
+- [KEY_RIGHT_SUPER](#KEY_RIGHT_SUPER) (const)
+- [MOUSE_LEFT](#MOUSE_LEFT) (const)
+- [MOUSE_RIGHT](#MOUSE_RIGHT) (const)
+- [MOUSE_MIDDLE](#MOUSE_MIDDLE) (const)
+- [MOUSE_X1](#MOUSE_X1) (const)
+- [MOUSE_X2](#MOUSE_X2) (const)
+- [GAMEPAD_A](#GAMEPAD_A) (const)
+- [GAMEPAD_B](#GAMEPAD_B) (const)
+- [GAMEPAD_X](#GAMEPAD_X) (const)
+- [GAMEPAD_Y](#GAMEPAD_Y) (const)
+- [GAMEPAD_LEFT_BUMPER](#GAMEPAD_LEFT_BUMPER) (const)
+- [GAMEPAD_RIGHT_BUMPER](#GAMEPAD_RIGHT_BUMPER) (const)
+- [GAMEPAD_BACK](#GAMEPAD_BACK) (const)
+- [GAMEPAD_START](#GAMEPAD_START) (const)
+- [GAMEPAD_GUIDE](#GAMEPAD_GUIDE) (const)
+- [GAMEPAD_LEFT_THUMB](#GAMEPAD_LEFT_THUMB) (const)
+- [GAMEPAD_RIGHT_THUMB](#GAMEPAD_RIGHT_THUMB) (const)
+- [GAMEPAD_DPAD_UP](#GAMEPAD_DPAD_UP) (const)
+- [GAMEPAD_DPAD_RIGHT](#GAMEPAD_DPAD_RIGHT) (const)
+- [GAMEPAD_DPAD_DOWN](#GAMEPAD_DPAD_DOWN) (const)
+- [GAMEPAD_DPAD_LEFT](#GAMEPAD_DPAD_LEFT) (const)
 - [InputState](#InputState) (struct)
 - [input_init](#input_init) (function)
 - [input_create](#input_create) (function)
@@ -147,7 +147,7 @@
 - [input_alt_held](#input_alt_held) (function)
 - [input_direction](#input_direction) (function)
 
-## KEY_UNKNOWN:
+## KEY_UNKNOWN
 
 ```fides
 pub const KEY_UNKNOWN: i64 = 0;
@@ -157,7 +157,7 @@ pub const KEY_UNKNOWN: i64 = 0;
 
 ---
 
-## KEY_SPACE:
+## KEY_SPACE
 
 ```fides
 pub const KEY_SPACE: i64 = 32;
@@ -167,7 +167,7 @@ pub const KEY_SPACE: i64 = 32;
 
 ---
 
-## KEY_APOSTROPHE:
+## KEY_APOSTROPHE
 
 ```fides
 pub const KEY_APOSTROPHE: i64 = 39;
@@ -177,7 +177,7 @@ pub const KEY_APOSTROPHE: i64 = 39;
 
 ---
 
-## KEY_COMMA:
+## KEY_COMMA
 
 ```fides
 pub const KEY_COMMA: i64 = 44;
@@ -187,7 +187,7 @@ pub const KEY_COMMA: i64 = 44;
 
 ---
 
-## KEY_MINUS:
+## KEY_MINUS
 
 ```fides
 pub const KEY_MINUS: i64 = 45;
@@ -197,7 +197,7 @@ pub const KEY_MINUS: i64 = 45;
 
 ---
 
-## KEY_PERIOD:
+## KEY_PERIOD
 
 ```fides
 pub const KEY_PERIOD: i64 = 46;
@@ -207,7 +207,7 @@ pub const KEY_PERIOD: i64 = 46;
 
 ---
 
-## KEY_SLASH:
+## KEY_SLASH
 
 ```fides
 pub const KEY_SLASH: i64 = 47;
@@ -217,7 +217,7 @@ pub const KEY_SLASH: i64 = 47;
 
 ---
 
-## KEY_0:
+## KEY_0
 
 ```fides
 pub const KEY_0: i64 = 48;
@@ -227,7 +227,7 @@ pub const KEY_0: i64 = 48;
 
 ---
 
-## KEY_1:
+## KEY_1
 
 ```fides
 pub const KEY_1: i64 = 49;
@@ -237,7 +237,7 @@ pub const KEY_1: i64 = 49;
 
 ---
 
-## KEY_2:
+## KEY_2
 
 ```fides
 pub const KEY_2: i64 = 50;
@@ -247,7 +247,7 @@ pub const KEY_2: i64 = 50;
 
 ---
 
-## KEY_3:
+## KEY_3
 
 ```fides
 pub const KEY_3: i64 = 51;
@@ -257,7 +257,7 @@ pub const KEY_3: i64 = 51;
 
 ---
 
-## KEY_4:
+## KEY_4
 
 ```fides
 pub const KEY_4: i64 = 52;
@@ -267,7 +267,7 @@ pub const KEY_4: i64 = 52;
 
 ---
 
-## KEY_5:
+## KEY_5
 
 ```fides
 pub const KEY_5: i64 = 53;
@@ -277,7 +277,7 @@ pub const KEY_5: i64 = 53;
 
 ---
 
-## KEY_6:
+## KEY_6
 
 ```fides
 pub const KEY_6: i64 = 54;
@@ -287,7 +287,7 @@ pub const KEY_6: i64 = 54;
 
 ---
 
-## KEY_7:
+## KEY_7
 
 ```fides
 pub const KEY_7: i64 = 55;
@@ -297,7 +297,7 @@ pub const KEY_7: i64 = 55;
 
 ---
 
-## KEY_8:
+## KEY_8
 
 ```fides
 pub const KEY_8: i64 = 56;
@@ -307,7 +307,7 @@ pub const KEY_8: i64 = 56;
 
 ---
 
-## KEY_9:
+## KEY_9
 
 ```fides
 pub const KEY_9: i64 = 57;
@@ -317,7 +317,7 @@ pub const KEY_9: i64 = 57;
 
 ---
 
-## KEY_SEMICOLON:
+## KEY_SEMICOLON
 
 ```fides
 pub const KEY_SEMICOLON: i64 = 59;
@@ -327,7 +327,7 @@ pub const KEY_SEMICOLON: i64 = 59;
 
 ---
 
-## KEY_EQUAL:
+## KEY_EQUAL
 
 ```fides
 pub const KEY_EQUAL: i64 = 61;
@@ -337,7 +337,7 @@ pub const KEY_EQUAL: i64 = 61;
 
 ---
 
-## KEY_A:
+## KEY_A
 
 ```fides
 pub const KEY_A: i64 = 65;
@@ -347,7 +347,7 @@ pub const KEY_A: i64 = 65;
 
 ---
 
-## KEY_B:
+## KEY_B
 
 ```fides
 pub const KEY_B: i64 = 66;
@@ -357,7 +357,7 @@ pub const KEY_B: i64 = 66;
 
 ---
 
-## KEY_C:
+## KEY_C
 
 ```fides
 pub const KEY_C: i64 = 67;
@@ -367,7 +367,7 @@ pub const KEY_C: i64 = 67;
 
 ---
 
-## KEY_D:
+## KEY_D
 
 ```fides
 pub const KEY_D: i64 = 68;
@@ -377,7 +377,7 @@ pub const KEY_D: i64 = 68;
 
 ---
 
-## KEY_E:
+## KEY_E
 
 ```fides
 pub const KEY_E: i64 = 69;
@@ -387,7 +387,7 @@ pub const KEY_E: i64 = 69;
 
 ---
 
-## KEY_F:
+## KEY_F
 
 ```fides
 pub const KEY_F: i64 = 70;
@@ -397,7 +397,7 @@ pub const KEY_F: i64 = 70;
 
 ---
 
-## KEY_G:
+## KEY_G
 
 ```fides
 pub const KEY_G: i64 = 71;
@@ -407,7 +407,7 @@ pub const KEY_G: i64 = 71;
 
 ---
 
-## KEY_H:
+## KEY_H
 
 ```fides
 pub const KEY_H: i64 = 72;
@@ -417,7 +417,7 @@ pub const KEY_H: i64 = 72;
 
 ---
 
-## KEY_I:
+## KEY_I
 
 ```fides
 pub const KEY_I: i64 = 73;
@@ -427,7 +427,7 @@ pub const KEY_I: i64 = 73;
 
 ---
 
-## KEY_J:
+## KEY_J
 
 ```fides
 pub const KEY_J: i64 = 74;
@@ -437,7 +437,7 @@ pub const KEY_J: i64 = 74;
 
 ---
 
-## KEY_K:
+## KEY_K
 
 ```fides
 pub const KEY_K: i64 = 75;
@@ -447,7 +447,7 @@ pub const KEY_K: i64 = 75;
 
 ---
 
-## KEY_L:
+## KEY_L
 
 ```fides
 pub const KEY_L: i64 = 76;
@@ -457,7 +457,7 @@ pub const KEY_L: i64 = 76;
 
 ---
 
-## KEY_M:
+## KEY_M
 
 ```fides
 pub const KEY_M: i64 = 77;
@@ -467,7 +467,7 @@ pub const KEY_M: i64 = 77;
 
 ---
 
-## KEY_N:
+## KEY_N
 
 ```fides
 pub const KEY_N: i64 = 78;
@@ -477,7 +477,7 @@ pub const KEY_N: i64 = 78;
 
 ---
 
-## KEY_O:
+## KEY_O
 
 ```fides
 pub const KEY_O: i64 = 79;
@@ -487,7 +487,7 @@ pub const KEY_O: i64 = 79;
 
 ---
 
-## KEY_P:
+## KEY_P
 
 ```fides
 pub const KEY_P: i64 = 80;
@@ -497,7 +497,7 @@ pub const KEY_P: i64 = 80;
 
 ---
 
-## KEY_Q:
+## KEY_Q
 
 ```fides
 pub const KEY_Q: i64 = 81;
@@ -507,7 +507,7 @@ pub const KEY_Q: i64 = 81;
 
 ---
 
-## KEY_R:
+## KEY_R
 
 ```fides
 pub const KEY_R: i64 = 82;
@@ -517,7 +517,7 @@ pub const KEY_R: i64 = 82;
 
 ---
 
-## KEY_S:
+## KEY_S
 
 ```fides
 pub const KEY_S: i64 = 83;
@@ -527,7 +527,7 @@ pub const KEY_S: i64 = 83;
 
 ---
 
-## KEY_T:
+## KEY_T
 
 ```fides
 pub const KEY_T: i64 = 84;
@@ -537,7 +537,7 @@ pub const KEY_T: i64 = 84;
 
 ---
 
-## KEY_U:
+## KEY_U
 
 ```fides
 pub const KEY_U: i64 = 85;
@@ -547,7 +547,7 @@ pub const KEY_U: i64 = 85;
 
 ---
 
-## KEY_V:
+## KEY_V
 
 ```fides
 pub const KEY_V: i64 = 86;
@@ -557,7 +557,7 @@ pub const KEY_V: i64 = 86;
 
 ---
 
-## KEY_W:
+## KEY_W
 
 ```fides
 pub const KEY_W: i64 = 87;
@@ -567,7 +567,7 @@ pub const KEY_W: i64 = 87;
 
 ---
 
-## KEY_X:
+## KEY_X
 
 ```fides
 pub const KEY_X: i64 = 88;
@@ -577,7 +577,7 @@ pub const KEY_X: i64 = 88;
 
 ---
 
-## KEY_Y:
+## KEY_Y
 
 ```fides
 pub const KEY_Y: i64 = 89;
@@ -587,7 +587,7 @@ pub const KEY_Y: i64 = 89;
 
 ---
 
-## KEY_Z:
+## KEY_Z
 
 ```fides
 pub const KEY_Z: i64 = 90;
@@ -597,7 +597,7 @@ pub const KEY_Z: i64 = 90;
 
 ---
 
-## KEY_LEFT_BRACKET:
+## KEY_LEFT_BRACKET
 
 ```fides
 pub const KEY_LEFT_BRACKET: i64 = 91;
@@ -607,7 +607,7 @@ pub const KEY_LEFT_BRACKET: i64 = 91;
 
 ---
 
-## KEY_BACKSLASH:
+## KEY_BACKSLASH
 
 ```fides
 pub const KEY_BACKSLASH: i64 = 92;
@@ -617,7 +617,7 @@ pub const KEY_BACKSLASH: i64 = 92;
 
 ---
 
-## KEY_RIGHT_BRACKET:
+## KEY_RIGHT_BRACKET
 
 ```fides
 pub const KEY_RIGHT_BRACKET: i64 = 93;
@@ -627,7 +627,7 @@ pub const KEY_RIGHT_BRACKET: i64 = 93;
 
 ---
 
-## KEY_BACKTICK:
+## KEY_BACKTICK
 
 ```fides
 pub const KEY_BACKTICK: i64 = 96;
@@ -637,7 +637,7 @@ pub const KEY_BACKTICK: i64 = 96;
 
 ---
 
-## KEY_ESCAPE:
+## KEY_ESCAPE
 
 ```fides
 pub const KEY_ESCAPE: i64 = 256;
@@ -647,7 +647,7 @@ pub const KEY_ESCAPE: i64 = 256;
 
 ---
 
-## KEY_ENTER:
+## KEY_ENTER
 
 ```fides
 pub const KEY_ENTER: i64 = 257;
@@ -657,7 +657,7 @@ pub const KEY_ENTER: i64 = 257;
 
 ---
 
-## KEY_TAB:
+## KEY_TAB
 
 ```fides
 pub const KEY_TAB: i64 = 258;
@@ -667,7 +667,7 @@ pub const KEY_TAB: i64 = 258;
 
 ---
 
-## KEY_BACKSPACE:
+## KEY_BACKSPACE
 
 ```fides
 pub const KEY_BACKSPACE: i64 = 259;
@@ -677,7 +677,7 @@ pub const KEY_BACKSPACE: i64 = 259;
 
 ---
 
-## KEY_INSERT:
+## KEY_INSERT
 
 ```fides
 pub const KEY_INSERT: i64 = 260;
@@ -687,7 +687,7 @@ pub const KEY_INSERT: i64 = 260;
 
 ---
 
-## KEY_DELETE:
+## KEY_DELETE
 
 ```fides
 pub const KEY_DELETE: i64 = 261;
@@ -697,7 +697,7 @@ pub const KEY_DELETE: i64 = 261;
 
 ---
 
-## KEY_RIGHT:
+## KEY_RIGHT
 
 ```fides
 pub const KEY_RIGHT: i64 = 262;
@@ -707,7 +707,7 @@ pub const KEY_RIGHT: i64 = 262;
 
 ---
 
-## KEY_LEFT:
+## KEY_LEFT
 
 ```fides
 pub const KEY_LEFT: i64 = 263;
@@ -717,7 +717,7 @@ pub const KEY_LEFT: i64 = 263;
 
 ---
 
-## KEY_DOWN:
+## KEY_DOWN
 
 ```fides
 pub const KEY_DOWN: i64 = 264;
@@ -727,7 +727,7 @@ pub const KEY_DOWN: i64 = 264;
 
 ---
 
-## KEY_UP:
+## KEY_UP
 
 ```fides
 pub const KEY_UP: i64 = 265;
@@ -737,7 +737,7 @@ pub const KEY_UP: i64 = 265;
 
 ---
 
-## KEY_PAGE_UP:
+## KEY_PAGE_UP
 
 ```fides
 pub const KEY_PAGE_UP: i64 = 266;
@@ -747,7 +747,7 @@ pub const KEY_PAGE_UP: i64 = 266;
 
 ---
 
-## KEY_PAGE_DOWN:
+## KEY_PAGE_DOWN
 
 ```fides
 pub const KEY_PAGE_DOWN: i64 = 267;
@@ -757,7 +757,7 @@ pub const KEY_PAGE_DOWN: i64 = 267;
 
 ---
 
-## KEY_HOME:
+## KEY_HOME
 
 ```fides
 pub const KEY_HOME: i64 = 268;
@@ -767,7 +767,7 @@ pub const KEY_HOME: i64 = 268;
 
 ---
 
-## KEY_END:
+## KEY_END
 
 ```fides
 pub const KEY_END: i64 = 269;
@@ -777,7 +777,7 @@ pub const KEY_END: i64 = 269;
 
 ---
 
-## KEY_CAPS_LOCK:
+## KEY_CAPS_LOCK
 
 ```fides
 pub const KEY_CAPS_LOCK: i64 = 280;
@@ -787,7 +787,7 @@ pub const KEY_CAPS_LOCK: i64 = 280;
 
 ---
 
-## KEY_SCROLL_LOCK:
+## KEY_SCROLL_LOCK
 
 ```fides
 pub const KEY_SCROLL_LOCK: i64 = 281;
@@ -797,7 +797,7 @@ pub const KEY_SCROLL_LOCK: i64 = 281;
 
 ---
 
-## KEY_NUM_LOCK:
+## KEY_NUM_LOCK
 
 ```fides
 pub const KEY_NUM_LOCK: i64 = 282;
@@ -807,7 +807,7 @@ pub const KEY_NUM_LOCK: i64 = 282;
 
 ---
 
-## KEY_PRINT_SCREEN:
+## KEY_PRINT_SCREEN
 
 ```fides
 pub const KEY_PRINT_SCREEN: i64 = 283;
@@ -817,7 +817,7 @@ pub const KEY_PRINT_SCREEN: i64 = 283;
 
 ---
 
-## KEY_PAUSE:
+## KEY_PAUSE
 
 ```fides
 pub const KEY_PAUSE: i64 = 284;
@@ -827,7 +827,7 @@ pub const KEY_PAUSE: i64 = 284;
 
 ---
 
-## KEY_F1:
+## KEY_F1
 
 ```fides
 pub const KEY_F1: i64 = 290;
@@ -837,7 +837,7 @@ pub const KEY_F1: i64 = 290;
 
 ---
 
-## KEY_F2:
+## KEY_F2
 
 ```fides
 pub const KEY_F2: i64 = 291;
@@ -847,7 +847,7 @@ pub const KEY_F2: i64 = 291;
 
 ---
 
-## KEY_F3:
+## KEY_F3
 
 ```fides
 pub const KEY_F3: i64 = 292;
@@ -857,7 +857,7 @@ pub const KEY_F3: i64 = 292;
 
 ---
 
-## KEY_F4:
+## KEY_F4
 
 ```fides
 pub const KEY_F4: i64 = 293;
@@ -867,7 +867,7 @@ pub const KEY_F4: i64 = 293;
 
 ---
 
-## KEY_F5:
+## KEY_F5
 
 ```fides
 pub const KEY_F5: i64 = 294;
@@ -877,7 +877,7 @@ pub const KEY_F5: i64 = 294;
 
 ---
 
-## KEY_F6:
+## KEY_F6
 
 ```fides
 pub const KEY_F6: i64 = 295;
@@ -887,7 +887,7 @@ pub const KEY_F6: i64 = 295;
 
 ---
 
-## KEY_F7:
+## KEY_F7
 
 ```fides
 pub const KEY_F7: i64 = 296;
@@ -897,7 +897,7 @@ pub const KEY_F7: i64 = 296;
 
 ---
 
-## KEY_F8:
+## KEY_F8
 
 ```fides
 pub const KEY_F8: i64 = 297;
@@ -907,7 +907,7 @@ pub const KEY_F8: i64 = 297;
 
 ---
 
-## KEY_F9:
+## KEY_F9
 
 ```fides
 pub const KEY_F9: i64 = 298;
@@ -917,7 +917,7 @@ pub const KEY_F9: i64 = 298;
 
 ---
 
-## KEY_F10:
+## KEY_F10
 
 ```fides
 pub const KEY_F10: i64 = 299;
@@ -927,7 +927,7 @@ pub const KEY_F10: i64 = 299;
 
 ---
 
-## KEY_F11:
+## KEY_F11
 
 ```fides
 pub const KEY_F11: i64 = 300;
@@ -937,7 +937,7 @@ pub const KEY_F11: i64 = 300;
 
 ---
 
-## KEY_F12:
+## KEY_F12
 
 ```fides
 pub const KEY_F12: i64 = 301;
@@ -947,7 +947,7 @@ pub const KEY_F12: i64 = 301;
 
 ---
 
-## KEY_LEFT_SHIFT:
+## KEY_LEFT_SHIFT
 
 ```fides
 pub const KEY_LEFT_SHIFT: i64 = 340;
@@ -957,7 +957,7 @@ pub const KEY_LEFT_SHIFT: i64 = 340;
 
 ---
 
-## KEY_LEFT_CONTROL:
+## KEY_LEFT_CONTROL
 
 ```fides
 pub const KEY_LEFT_CONTROL: i64 = 341;
@@ -967,7 +967,7 @@ pub const KEY_LEFT_CONTROL: i64 = 341;
 
 ---
 
-## KEY_LEFT_ALT:
+## KEY_LEFT_ALT
 
 ```fides
 pub const KEY_LEFT_ALT: i64 = 342;
@@ -977,7 +977,7 @@ pub const KEY_LEFT_ALT: i64 = 342;
 
 ---
 
-## KEY_LEFT_SUPER:
+## KEY_LEFT_SUPER
 
 ```fides
 pub const KEY_LEFT_SUPER: i64 = 343;
@@ -987,7 +987,7 @@ pub const KEY_LEFT_SUPER: i64 = 343;
 
 ---
 
-## KEY_RIGHT_SHIFT:
+## KEY_RIGHT_SHIFT
 
 ```fides
 pub const KEY_RIGHT_SHIFT: i64 = 344;
@@ -997,7 +997,7 @@ pub const KEY_RIGHT_SHIFT: i64 = 344;
 
 ---
 
-## KEY_RIGHT_CONTROL:
+## KEY_RIGHT_CONTROL
 
 ```fides
 pub const KEY_RIGHT_CONTROL: i64 = 345;
@@ -1007,7 +1007,7 @@ pub const KEY_RIGHT_CONTROL: i64 = 345;
 
 ---
 
-## KEY_RIGHT_ALT:
+## KEY_RIGHT_ALT
 
 ```fides
 pub const KEY_RIGHT_ALT: i64 = 346;
@@ -1017,7 +1017,7 @@ pub const KEY_RIGHT_ALT: i64 = 346;
 
 ---
 
-## KEY_RIGHT_SUPER:
+## KEY_RIGHT_SUPER
 
 ```fides
 pub const KEY_RIGHT_SUPER: i64 = 347;
@@ -1027,7 +1027,7 @@ pub const KEY_RIGHT_SUPER: i64 = 347;
 
 ---
 
-## MOUSE_LEFT:
+## MOUSE_LEFT
 
 ```fides
 pub const MOUSE_LEFT: i64 = 0;
@@ -1037,7 +1037,7 @@ pub const MOUSE_LEFT: i64 = 0;
 
 ---
 
-## MOUSE_RIGHT:
+## MOUSE_RIGHT
 
 ```fides
 pub const MOUSE_RIGHT: i64 = 1;
@@ -1047,7 +1047,7 @@ pub const MOUSE_RIGHT: i64 = 1;
 
 ---
 
-## MOUSE_MIDDLE:
+## MOUSE_MIDDLE
 
 ```fides
 pub const MOUSE_MIDDLE: i64 = 2;
@@ -1057,7 +1057,7 @@ pub const MOUSE_MIDDLE: i64 = 2;
 
 ---
 
-## MOUSE_X1:
+## MOUSE_X1
 
 ```fides
 pub const MOUSE_X1: i64 = 3;
@@ -1067,7 +1067,7 @@ pub const MOUSE_X1: i64 = 3;
 
 ---
 
-## MOUSE_X2:
+## MOUSE_X2
 
 ```fides
 pub const MOUSE_X2: i64 = 4;
@@ -1077,7 +1077,7 @@ pub const MOUSE_X2: i64 = 4;
 
 ---
 
-## GAMEPAD_A:
+## GAMEPAD_A
 
 ```fides
 pub const GAMEPAD_A: i64 = 0;
@@ -1087,7 +1087,7 @@ pub const GAMEPAD_A: i64 = 0;
 
 ---
 
-## GAMEPAD_B:
+## GAMEPAD_B
 
 ```fides
 pub const GAMEPAD_B: i64 = 1;
@@ -1097,7 +1097,7 @@ pub const GAMEPAD_B: i64 = 1;
 
 ---
 
-## GAMEPAD_X:
+## GAMEPAD_X
 
 ```fides
 pub const GAMEPAD_X: i64 = 2;
@@ -1107,7 +1107,7 @@ pub const GAMEPAD_X: i64 = 2;
 
 ---
 
-## GAMEPAD_Y:
+## GAMEPAD_Y
 
 ```fides
 pub const GAMEPAD_Y: i64 = 3;
@@ -1117,7 +1117,7 @@ pub const GAMEPAD_Y: i64 = 3;
 
 ---
 
-## GAMEPAD_LEFT_BUMPER:
+## GAMEPAD_LEFT_BUMPER
 
 ```fides
 pub const GAMEPAD_LEFT_BUMPER: i64 = 4;
@@ -1127,7 +1127,7 @@ pub const GAMEPAD_LEFT_BUMPER: i64 = 4;
 
 ---
 
-## GAMEPAD_RIGHT_BUMPER:
+## GAMEPAD_RIGHT_BUMPER
 
 ```fides
 pub const GAMEPAD_RIGHT_BUMPER: i64 = 5;
@@ -1137,7 +1137,7 @@ pub const GAMEPAD_RIGHT_BUMPER: i64 = 5;
 
 ---
 
-## GAMEPAD_BACK:
+## GAMEPAD_BACK
 
 ```fides
 pub const GAMEPAD_BACK: i64 = 6;
@@ -1147,7 +1147,7 @@ pub const GAMEPAD_BACK: i64 = 6;
 
 ---
 
-## GAMEPAD_START:
+## GAMEPAD_START
 
 ```fides
 pub const GAMEPAD_START: i64 = 7;
@@ -1157,7 +1157,7 @@ pub const GAMEPAD_START: i64 = 7;
 
 ---
 
-## GAMEPAD_GUIDE:
+## GAMEPAD_GUIDE
 
 ```fides
 pub const GAMEPAD_GUIDE: i64 = 8;
@@ -1167,7 +1167,7 @@ pub const GAMEPAD_GUIDE: i64 = 8;
 
 ---
 
-## GAMEPAD_LEFT_THUMB:
+## GAMEPAD_LEFT_THUMB
 
 ```fides
 pub const GAMEPAD_LEFT_THUMB: i64 = 9;
@@ -1177,7 +1177,7 @@ pub const GAMEPAD_LEFT_THUMB: i64 = 9;
 
 ---
 
-## GAMEPAD_RIGHT_THUMB:
+## GAMEPAD_RIGHT_THUMB
 
 ```fides
 pub const GAMEPAD_RIGHT_THUMB: i64 = 10;
@@ -1187,7 +1187,7 @@ pub const GAMEPAD_RIGHT_THUMB: i64 = 10;
 
 ---
 
-## GAMEPAD_DPAD_UP:
+## GAMEPAD_DPAD_UP
 
 ```fides
 pub const GAMEPAD_DPAD_UP: i64 = 11;
@@ -1197,7 +1197,7 @@ pub const GAMEPAD_DPAD_UP: i64 = 11;
 
 ---
 
-## GAMEPAD_DPAD_RIGHT:
+## GAMEPAD_DPAD_RIGHT
 
 ```fides
 pub const GAMEPAD_DPAD_RIGHT: i64 = 12;
@@ -1207,7 +1207,7 @@ pub const GAMEPAD_DPAD_RIGHT: i64 = 12;
 
 ---
 
-## GAMEPAD_DPAD_DOWN:
+## GAMEPAD_DPAD_DOWN
 
 ```fides
 pub const GAMEPAD_DPAD_DOWN: i64 = 13;
@@ -1217,7 +1217,7 @@ pub const GAMEPAD_DPAD_DOWN: i64 = 13;
 
 ---
 
-## GAMEPAD_DPAD_LEFT:
+## GAMEPAD_DPAD_LEFT
 
 ```fides
 pub const GAMEPAD_DPAD_LEFT: i64 = 14;
@@ -1884,4 +1884,4 @@ pub fn input_direction(state: InputState) -> (f64, f64) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

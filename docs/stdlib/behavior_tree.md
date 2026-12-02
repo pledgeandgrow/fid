@@ -4,31 +4,31 @@
 
 ## Contents
 
-- [BT_SUCCESS:](#BT_SUCCESS:) (const)
-- [BT_FAILURE:](#BT_FAILURE:) (const)
-- [BT_RUNNING:](#BT_RUNNING:) (const)
-- [BT_IDLE:](#BT_IDLE:) (const)
-- [BTK_SEQUENCE:](#BTK_SEQUENCE:) (const)
-- [BTK_SEQUENCE_MEM:](#BTK_SEQUENCE_MEM:) (const)
-- [BTK_REACTIVE_SEQUENCE:](#BTK_REACTIVE_SEQUENCE:) (const)
-- [BTK_FALLBACK:](#BTK_FALLBACK:) (const)
-- [BTK_REACTIVE_FALLBACK:](#BTK_REACTIVE_FALLBACK:) (const)
-- [BTK_PARALLEL:](#BTK_PARALLEL:) (const)
-- [BTK_INVERTER:](#BTK_INVERTER:) (const)
-- [BTK_FORCE_SUCCESS:](#BTK_FORCE_SUCCESS:) (const)
-- [BTK_FORCE_FAILURE:](#BTK_FORCE_FAILURE:) (const)
-- [BTK_REPEAT:](#BTK_REPEAT:) (const)
-- [BTK_RETRY:](#BTK_RETRY:) (const)
-- [BTK_TIMEOUT:](#BTK_TIMEOUT:) (const)
-- [BTK_ACTION:](#BTK_ACTION:) (const)
-- [BTK_CONDITION:](#BTK_CONDITION:) (const)
-- [BTK_ALWAYS_SUCCESS:](#BTK_ALWAYS_SUCCESS:) (const)
-- [BTK_ALWAYS_FAILURE:](#BTK_ALWAYS_FAILURE:) (const)
+- [BT_SUCCESS](#BT_SUCCESS) (const)
+- [BT_FAILURE](#BT_FAILURE) (const)
+- [BT_RUNNING](#BT_RUNNING) (const)
+- [BT_IDLE](#BT_IDLE) (const)
+- [BTK_SEQUENCE](#BTK_SEQUENCE) (const)
+- [BTK_SEQUENCE_MEM](#BTK_SEQUENCE_MEM) (const)
+- [BTK_REACTIVE_SEQUENCE](#BTK_REACTIVE_SEQUENCE) (const)
+- [BTK_FALLBACK](#BTK_FALLBACK) (const)
+- [BTK_REACTIVE_FALLBACK](#BTK_REACTIVE_FALLBACK) (const)
+- [BTK_PARALLEL](#BTK_PARALLEL) (const)
+- [BTK_INVERTER](#BTK_INVERTER) (const)
+- [BTK_FORCE_SUCCESS](#BTK_FORCE_SUCCESS) (const)
+- [BTK_FORCE_FAILURE](#BTK_FORCE_FAILURE) (const)
+- [BTK_REPEAT](#BTK_REPEAT) (const)
+- [BTK_RETRY](#BTK_RETRY) (const)
+- [BTK_TIMEOUT](#BTK_TIMEOUT) (const)
+- [BTK_ACTION](#BTK_ACTION) (const)
+- [BTK_CONDITION](#BTK_CONDITION) (const)
+- [BTK_ALWAYS_SUCCESS](#BTK_ALWAYS_SUCCESS) (const)
+- [BTK_ALWAYS_FAILURE](#BTK_ALWAYS_FAILURE) (const)
 - [bt_status_str](#bt_status_str) (function)
-- [BB_INT:](#BB_INT:) (const)
-- [BB_FLOAT:](#BB_FLOAT:) (const)
-- [BB_STR:](#BB_STR:) (const)
-- [BB_BOOL:](#BB_BOOL:) (const)
+- [BB_INT](#BB_INT) (const)
+- [BB_FLOAT](#BB_FLOAT) (const)
+- [BB_STR](#BB_STR) (const)
+- [BB_BOOL](#BB_BOOL) (const)
 - [bb_new](#bb_new) (function)
 - [bb_has](#bb_has) (function)
 - [bb_kind](#bb_kind) (function)
@@ -69,7 +69,7 @@
 - [BtLoad](#BtLoad) (struct)
 - [bt_from_xml](#bt_from_xml) (function)
 
-## BT_SUCCESS:
+## BT_SUCCESS
 
 ```fides
 pub const BT_SUCCESS: i64 = 0;
@@ -79,7 +79,7 @@ pub const BT_SUCCESS: i64 = 0;
 
 ---
 
-## BT_FAILURE:
+## BT_FAILURE
 
 ```fides
 pub const BT_FAILURE: i64 = 1;
@@ -89,7 +89,7 @@ pub const BT_FAILURE: i64 = 1;
 
 ---
 
-## BT_RUNNING:
+## BT_RUNNING
 
 ```fides
 pub const BT_RUNNING: i64 = 2;
@@ -99,7 +99,7 @@ pub const BT_RUNNING: i64 = 2;
 
 ---
 
-## BT_IDLE:
+## BT_IDLE
 
 ```fides
 pub const BT_IDLE: i64 = 3;
@@ -109,7 +109,7 @@ pub const BT_IDLE: i64 = 3;
 
 ---
 
-## BTK_SEQUENCE:
+## BTK_SEQUENCE
 
 ```fides
 pub const BTK_SEQUENCE: i64 = 1;
@@ -119,7 +119,7 @@ pub const BTK_SEQUENCE: i64 = 1;
 
 ---
 
-## BTK_SEQUENCE_MEM:
+## BTK_SEQUENCE_MEM
 
 ```fides
 pub const BTK_SEQUENCE_MEM: i64 = 2;
@@ -129,7 +129,7 @@ pub const BTK_SEQUENCE_MEM: i64 = 2;
 
 ---
 
-## BTK_REACTIVE_SEQUENCE:
+## BTK_REACTIVE_SEQUENCE
 
 ```fides
 pub const BTK_REACTIVE_SEQUENCE: i64 = 3;
@@ -139,7 +139,7 @@ pub const BTK_REACTIVE_SEQUENCE: i64 = 3;
 
 ---
 
-## BTK_FALLBACK:
+## BTK_FALLBACK
 
 ```fides
 pub const BTK_FALLBACK: i64 = 4;
@@ -149,7 +149,7 @@ pub const BTK_FALLBACK: i64 = 4;
 
 ---
 
-## BTK_REACTIVE_FALLBACK:
+## BTK_REACTIVE_FALLBACK
 
 ```fides
 pub const BTK_REACTIVE_FALLBACK: i64 = 5;
@@ -159,7 +159,7 @@ pub const BTK_REACTIVE_FALLBACK: i64 = 5;
 
 ---
 
-## BTK_PARALLEL:
+## BTK_PARALLEL
 
 ```fides
 pub const BTK_PARALLEL: i64 = 6;
@@ -169,7 +169,7 @@ pub const BTK_PARALLEL: i64 = 6;
 
 ---
 
-## BTK_INVERTER:
+## BTK_INVERTER
 
 ```fides
 pub const BTK_INVERTER: i64 = 10;
@@ -179,7 +179,7 @@ pub const BTK_INVERTER: i64 = 10;
 
 ---
 
-## BTK_FORCE_SUCCESS:
+## BTK_FORCE_SUCCESS
 
 ```fides
 pub const BTK_FORCE_SUCCESS: i64 = 11;
@@ -189,7 +189,7 @@ pub const BTK_FORCE_SUCCESS: i64 = 11;
 
 ---
 
-## BTK_FORCE_FAILURE:
+## BTK_FORCE_FAILURE
 
 ```fides
 pub const BTK_FORCE_FAILURE: i64 = 12;
@@ -199,7 +199,7 @@ pub const BTK_FORCE_FAILURE: i64 = 12;
 
 ---
 
-## BTK_REPEAT:
+## BTK_REPEAT
 
 ```fides
 pub const BTK_REPEAT: i64 = 13;
@@ -209,7 +209,7 @@ pub const BTK_REPEAT: i64 = 13;
 
 ---
 
-## BTK_RETRY:
+## BTK_RETRY
 
 ```fides
 pub const BTK_RETRY: i64 = 14;
@@ -219,7 +219,7 @@ pub const BTK_RETRY: i64 = 14;
 
 ---
 
-## BTK_TIMEOUT:
+## BTK_TIMEOUT
 
 ```fides
 pub const BTK_TIMEOUT: i64 = 15;
@@ -229,7 +229,7 @@ pub const BTK_TIMEOUT: i64 = 15;
 
 ---
 
-## BTK_ACTION:
+## BTK_ACTION
 
 ```fides
 pub const BTK_ACTION: i64 = 20;
@@ -239,7 +239,7 @@ pub const BTK_ACTION: i64 = 20;
 
 ---
 
-## BTK_CONDITION:
+## BTK_CONDITION
 
 ```fides
 pub const BTK_CONDITION: i64 = 21;
@@ -249,7 +249,7 @@ pub const BTK_CONDITION: i64 = 21;
 
 ---
 
-## BTK_ALWAYS_SUCCESS:
+## BTK_ALWAYS_SUCCESS
 
 ```fides
 pub const BTK_ALWAYS_SUCCESS: i64 = 22;
@@ -259,7 +259,7 @@ pub const BTK_ALWAYS_SUCCESS: i64 = 22;
 
 ---
 
-## BTK_ALWAYS_FAILURE:
+## BTK_ALWAYS_FAILURE
 
 ```fides
 pub const BTK_ALWAYS_FAILURE: i64 = 23;
@@ -285,7 +285,7 @@ pub fn bt_status_str(s: i64) -> str {
 
 ---
 
-## BB_INT:
+## BB_INT
 
 ```fides
 pub const BB_INT: i64 = 1;
@@ -295,7 +295,7 @@ pub const BB_INT: i64 = 1;
 
 ---
 
-## BB_FLOAT:
+## BB_FLOAT
 
 ```fides
 pub const BB_FLOAT: i64 = 2;
@@ -305,7 +305,7 @@ pub const BB_FLOAT: i64 = 2;
 
 ---
 
-## BB_STR:
+## BB_STR
 
 ```fides
 pub const BB_STR: i64 = 3;
@@ -315,7 +315,7 @@ pub const BB_STR: i64 = 3;
 
 ---
 
-## BB_BOOL:
+## BB_BOOL
 
 ```fides
 pub const BB_BOOL: i64 = 4;
@@ -1040,4 +1040,4 @@ pub fn bt_from_xml(text: str, leaves: &Vec<BtLeaf>, bb: i64) -> BtLoad {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

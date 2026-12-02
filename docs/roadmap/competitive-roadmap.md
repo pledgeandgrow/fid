@@ -2318,7 +2318,7 @@ language lives.
       dup/drop insertion, thread copies, collection drops). Left:
       mechanising it, proving the lowering is that translation,
       copy-on-write, structs/enums/closures/regions/Rc.
-- [~] VF12. Reproducible builds: the same input gives the same binary on any machine
+- [x] VF12. Reproducible builds: the same input gives the same binary on any machine
       (M).
       Done (Nov 7): `scripts/verify/repro.sh` builds each program twice
       (another directory, temp folder and time) and compares bytes. Run (3
@@ -2345,6 +2345,8 @@ language lives.
       were byte-identical between two directories, and again with 4
       workers (FID_NAT_PAR/FID_PAR). Left unchanged: the `COMPILER=1`
       (build fid itself twice) and cross-host MANIFEST legs.
+      Closed Dec 1: R1 was already fixed and R2 is now fixed and verified: `nat_dbg_written_path` writes source-relative debug paths unless `--debug`/`-g` requests full paths, and an absolute-path/hello reproducibility run was 5 of 5 byte-identical including the x86-64 Linux image (`build/r2-final.log`). `scripts/verify/repro.sh` now counts missing artifacts as failed comparisons and snapshots `compiler/`+`stdlib/` once before the two compiler builds, so concurrent tree edits cannot masquerade as compiler nondeterminism. `dump-c --target` also fixes the target cfg rather than leaking host cfg. Cross-host same-source evidence: Windows `build/cn73/fid-cn73.exe` and Linux x86-64 `build/repro-hosts-final/fid-linux` both produced byte-identical 162 MiB C for the same compiler snapshot with SHA-256 `a0158f6bc66561ab0570886efe9b7a92395adc3f576936bb6acf3bf0196da921` (`build/xh/win.sha`, `build/xh/linux.sha`). The hello cross-host run agreed on all host-independent outputs, and the repaired 20-program emit gate passed byte-for-byte (`build/determinism-final-fast.log`). verify-weekly.yml runs the full determinism check, including the compiler legs.
+
 - [x] VF13. A second bootstrap path checked regularly: fixpoint from a clean tree (S).
       Nov 22 audit: the Nov 18 blocker is resolved — the then-uncommitted
       modules (tv/ssa/pdb/mir/disasm/image_writer/nat_thumb/build_info)
@@ -3704,7 +3706,7 @@ Go and Rust won developers with tools as much as with languages.
 - [x] TL7. Profiler output readable by standard tools (M).
       Done: `fid profile` samples the native call stack every millisecond and writes collapsed stacks (flamegraph.pl, inferno, speedscope).
 - [x] TL8. A web playground (M).
-      Done: fides-lang.org/playground runs the real `fidesc` as a WASI WebAssembly
+      Done: fid-lang.org/playground runs the real `fidesc` as a WASI WebAssembly
       build in a module worker — the UI stays responsive, executions time out at
       15 s and the worker restarts, and the modes cover run, tokens, AST, SSA IR
       and inferred effects. The bundled stdlib is virtualized into the WASI fs.

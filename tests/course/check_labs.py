@@ -35,7 +35,7 @@
 #   - each lab has its four files and consistent `//! lab:` numbers; each
 #     week's notes link their lab;
 #   - each lab README has a playground link
-#     (https://fides-lang.org/playground#<share hash>) and an iframe
+#     (https://fid-lang.org/playground#<share hash>) and an iframe
 #     embed (.../playground/embed.html#<share hash>) whose hash decodes to
 #     starter.fd exactly (the playground's share form:
 #     btoa(encodeURIComponent(code))), and says whether the solution runs in
@@ -68,9 +68,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 COURSE = os.path.join(ROOT, "docs", "course")
 LABS = os.path.join(COURSE, "labs")
-PLAYGROUND = "https://fides-lang.org/playground"
-LINK_RE = re.compile(r"https://fides-lang\.org/playground#([A-Za-z0-9+/=]+)")
-EMBED_RE = re.compile(r"https://fides-lang\.org/playground/embed\.html#([A-Za-z0-9+/=]+)")
+PLAYGROUND = "https://fid-lang.org/playground"
+LINK_RE = re.compile(r"https://fid-lang\.org/playground#([A-Za-z0-9+/=]+)")
+EMBED_RE = re.compile(r"https://fid-lang\.org/playground/embed\.html#([A-Za-z0-9+/=]+)")
 DIRECTIVE_RE = re.compile(r"^//!\s*([a-z-]+):\s*(.*?)\s*$")
 # lines the compiler prints about itself, not the program's output
 NOISE = re.compile(r"^\[(build|prof|region|time)\]")

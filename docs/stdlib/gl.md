@@ -4,48 +4,48 @@
 
 ## Contents
 
-- [GL_DEPTH_TEST:](#GL_DEPTH_TEST:) (const)
-- [GL_CULL_FACE:](#GL_CULL_FACE:) (const)
-- [GL_BLEND:](#GL_BLEND:) (const)
-- [GL_TEXTURE_2D:](#GL_TEXTURE_2D:) (const)
-- [GL_TEXTURE0:](#GL_TEXTURE0:) (const)
-- [GL_TRIANGLES:](#GL_TRIANGLES:) (const)
-- [GL_TRIANGLE_STRIP:](#GL_TRIANGLE_STRIP:) (const)
-- [GL_TRIANGLE_FAN:](#GL_TRIANGLE_FAN:) (const)
-- [GL_LINES:](#GL_LINES:) (const)
-- [GL_LINE_STRIP:](#GL_LINE_STRIP:) (const)
-- [GL_POINTS:](#GL_POINTS:) (const)
-- [GL_COLOR_BUFFER_BIT:](#GL_COLOR_BUFFER_BIT:) (const)
-- [GL_DEPTH_BUFFER_BIT:](#GL_DEPTH_BUFFER_BIT:) (const)
-- [GL_ARRAY_BUFFER:](#GL_ARRAY_BUFFER:) (const)
-- [GL_ELEMENT_ARRAY_BUFFER:](#GL_ELEMENT_ARRAY_BUFFER:) (const)
-- [GL_STATIC_DRAW:](#GL_STATIC_DRAW:) (const)
-- [GL_DYNAMIC_DRAW:](#GL_DYNAMIC_DRAW:) (const)
-- [GL_STREAM_DRAW:](#GL_STREAM_DRAW:) (const)
-- [GL_FLOAT:](#GL_FLOAT:) (const)
-- [GL_UNSIGNED_INT:](#GL_UNSIGNED_INT:) (const)
-- [GL_UNSIGNED_BYTE:](#GL_UNSIGNED_BYTE:) (const)
-- [GL_RGB:](#GL_RGB:) (const)
-- [GL_RGBA:](#GL_RGBA:) (const)
-- [GL_TEXTURE_MIN_FILTER:](#GL_TEXTURE_MIN_FILTER:) (const)
-- [GL_TEXTURE_MAG_FILTER:](#GL_TEXTURE_MAG_FILTER:) (const)
-- [GL_TEXTURE_WRAP_S:](#GL_TEXTURE_WRAP_S:) (const)
-- [GL_TEXTURE_WRAP_T:](#GL_TEXTURE_WRAP_T:) (const)
-- [GL_LINEAR:](#GL_LINEAR:) (const)
-- [GL_NEAREST:](#GL_NEAREST:) (const)
-- [GL_CLAMP_TO_EDGE:](#GL_CLAMP_TO_EDGE:) (const)
-- [GL_REPEAT:](#GL_REPEAT:) (const)
-- [GL_NO_ERROR:](#GL_NO_ERROR:) (const)
-- [GL_INVALID_ENUM:](#GL_INVALID_ENUM:) (const)
-- [GL_INVALID_VALUE:](#GL_INVALID_VALUE:) (const)
-- [GL_INVALID_OPERATION:](#GL_INVALID_OPERATION:) (const)
-- [GL_OUT_OF_MEMORY:](#GL_OUT_OF_MEMORY:) (const)
-- [GL_FRONT:](#GL_FRONT:) (const)
-- [GL_BACK:](#GL_BACK:) (const)
-- [GL_CW:](#GL_CW:) (const)
-- [GL_CCW:](#GL_CCW:) (const)
-- [GL_SRC_ALPHA:](#GL_SRC_ALPHA:) (const)
-- [GL_ONE_MINUS_SRC_ALPHA:](#GL_ONE_MINUS_SRC_ALPHA:) (const)
+- [GL_DEPTH_TEST](#GL_DEPTH_TEST) (const)
+- [GL_CULL_FACE](#GL_CULL_FACE) (const)
+- [GL_BLEND](#GL_BLEND) (const)
+- [GL_TEXTURE_2D](#GL_TEXTURE_2D) (const)
+- [GL_TEXTURE0](#GL_TEXTURE0) (const)
+- [GL_TRIANGLES](#GL_TRIANGLES) (const)
+- [GL_TRIANGLE_STRIP](#GL_TRIANGLE_STRIP) (const)
+- [GL_TRIANGLE_FAN](#GL_TRIANGLE_FAN) (const)
+- [GL_LINES](#GL_LINES) (const)
+- [GL_LINE_STRIP](#GL_LINE_STRIP) (const)
+- [GL_POINTS](#GL_POINTS) (const)
+- [GL_COLOR_BUFFER_BIT](#GL_COLOR_BUFFER_BIT) (const)
+- [GL_DEPTH_BUFFER_BIT](#GL_DEPTH_BUFFER_BIT) (const)
+- [GL_ARRAY_BUFFER](#GL_ARRAY_BUFFER) (const)
+- [GL_ELEMENT_ARRAY_BUFFER](#GL_ELEMENT_ARRAY_BUFFER) (const)
+- [GL_STATIC_DRAW](#GL_STATIC_DRAW) (const)
+- [GL_DYNAMIC_DRAW](#GL_DYNAMIC_DRAW) (const)
+- [GL_STREAM_DRAW](#GL_STREAM_DRAW) (const)
+- [GL_FLOAT](#GL_FLOAT) (const)
+- [GL_UNSIGNED_INT](#GL_UNSIGNED_INT) (const)
+- [GL_UNSIGNED_BYTE](#GL_UNSIGNED_BYTE) (const)
+- [GL_RGB](#GL_RGB) (const)
+- [GL_RGBA](#GL_RGBA) (const)
+- [GL_TEXTURE_MIN_FILTER](#GL_TEXTURE_MIN_FILTER) (const)
+- [GL_TEXTURE_MAG_FILTER](#GL_TEXTURE_MAG_FILTER) (const)
+- [GL_TEXTURE_WRAP_S](#GL_TEXTURE_WRAP_S) (const)
+- [GL_TEXTURE_WRAP_T](#GL_TEXTURE_WRAP_T) (const)
+- [GL_LINEAR](#GL_LINEAR) (const)
+- [GL_NEAREST](#GL_NEAREST) (const)
+- [GL_CLAMP_TO_EDGE](#GL_CLAMP_TO_EDGE) (const)
+- [GL_REPEAT](#GL_REPEAT) (const)
+- [GL_NO_ERROR](#GL_NO_ERROR) (const)
+- [GL_INVALID_ENUM](#GL_INVALID_ENUM) (const)
+- [GL_INVALID_VALUE](#GL_INVALID_VALUE) (const)
+- [GL_INVALID_OPERATION](#GL_INVALID_OPERATION) (const)
+- [GL_OUT_OF_MEMORY](#GL_OUT_OF_MEMORY) (const)
+- [GL_FRONT](#GL_FRONT) (const)
+- [GL_BACK](#GL_BACK) (const)
+- [GL_CW](#GL_CW) (const)
+- [GL_CCW](#GL_CCW) (const)
+- [GL_SRC_ALPHA](#GL_SRC_ALPHA) (const)
+- [GL_ONE_MINUS_SRC_ALPHA](#GL_ONE_MINUS_SRC_ALPHA) (const)
 - [gl_init](#gl_init) (function)
 - [gl_clear_screen](#gl_clear_screen) (function)
 - [gl_set_viewport](#gl_set_viewport) (function)
@@ -61,10 +61,10 @@
 - [gl_set_texture_defaults](#gl_set_texture_defaults) (function)
 - [gl_enable_blend](#gl_enable_blend) (function)
 - [gl_error_string](#gl_error_string) (function)
-- [GL_VERTEX_SHADER:](#GL_VERTEX_SHADER:) (const)
-- [GL_FRAGMENT_SHADER:](#GL_FRAGMENT_SHADER:) (const)
-- [GL_COMPILE_STATUS:](#GL_COMPILE_STATUS:) (const)
-- [GL_LINK_STATUS:](#GL_LINK_STATUS:) (const)
+- [GL_VERTEX_SHADER](#GL_VERTEX_SHADER) (const)
+- [GL_FRAGMENT_SHADER](#GL_FRAGMENT_SHADER) (const)
+- [GL_COMPILE_STATUS](#GL_COMPILE_STATUS) (const)
+- [GL_LINK_STATUS](#GL_LINK_STATUS) (const)
 - [gl_compile_shader_src](#gl_compile_shader_src) (function)
 - [gl_create_program_from_src](#gl_create_program_from_src) (function)
 - [gl_set_uniform_mat4](#gl_set_uniform_mat4) (function)
@@ -72,11 +72,11 @@
 - [gl_set_uniform_i](#gl_set_uniform_i) (function)
 - [gl_get_uniform](#gl_get_uniform) (function)
 - [gl_get_attrib](#gl_get_attrib) (function)
-- [DEFAULT_VERT_SHADER:](#DEFAULT_VERT_SHADER:) (const)
-- [DEFAULT_FRAG_SHADER:](#DEFAULT_FRAG_SHADER:) (const)
+- [DEFAULT_VERT_SHADER](#DEFAULT_VERT_SHADER) (const)
+- [DEFAULT_FRAG_SHADER](#DEFAULT_FRAG_SHADER) (const)
 - [gl_create_default_program](#gl_create_default_program) (function)
 
-## GL_DEPTH_TEST:
+## GL_DEPTH_TEST
 
 ```fides
 pub const GL_DEPTH_TEST: i64 = 0x0B71;
@@ -86,7 +86,7 @@ pub const GL_DEPTH_TEST: i64 = 0x0B71;
 
 ---
 
-## GL_CULL_FACE:
+## GL_CULL_FACE
 
 ```fides
 pub const GL_CULL_FACE: i64 = 0x0B44;
@@ -96,7 +96,7 @@ pub const GL_CULL_FACE: i64 = 0x0B44;
 
 ---
 
-## GL_BLEND:
+## GL_BLEND
 
 ```fides
 pub const GL_BLEND: i64 = 0x0BE2;
@@ -106,7 +106,7 @@ pub const GL_BLEND: i64 = 0x0BE2;
 
 ---
 
-## GL_TEXTURE_2D:
+## GL_TEXTURE_2D
 
 ```fides
 pub const GL_TEXTURE_2D: i64 = 0x0DE1;
@@ -116,7 +116,7 @@ pub const GL_TEXTURE_2D: i64 = 0x0DE1;
 
 ---
 
-## GL_TEXTURE0:
+## GL_TEXTURE0
 
 ```fides
 pub const GL_TEXTURE0: i64 = 0x84C0;
@@ -126,7 +126,7 @@ pub const GL_TEXTURE0: i64 = 0x84C0;
 
 ---
 
-## GL_TRIANGLES:
+## GL_TRIANGLES
 
 ```fides
 pub const GL_TRIANGLES: i64 = 0x0004;
@@ -136,7 +136,7 @@ pub const GL_TRIANGLES: i64 = 0x0004;
 
 ---
 
-## GL_TRIANGLE_STRIP:
+## GL_TRIANGLE_STRIP
 
 ```fides
 pub const GL_TRIANGLE_STRIP: i64 = 0x0005;
@@ -146,7 +146,7 @@ pub const GL_TRIANGLE_STRIP: i64 = 0x0005;
 
 ---
 
-## GL_TRIANGLE_FAN:
+## GL_TRIANGLE_FAN
 
 ```fides
 pub const GL_TRIANGLE_FAN: i64 = 0x0006;
@@ -156,7 +156,7 @@ pub const GL_TRIANGLE_FAN: i64 = 0x0006;
 
 ---
 
-## GL_LINES:
+## GL_LINES
 
 ```fides
 pub const GL_LINES: i64 = 0x0001;
@@ -166,7 +166,7 @@ pub const GL_LINES: i64 = 0x0001;
 
 ---
 
-## GL_LINE_STRIP:
+## GL_LINE_STRIP
 
 ```fides
 pub const GL_LINE_STRIP: i64 = 0x0003;
@@ -176,7 +176,7 @@ pub const GL_LINE_STRIP: i64 = 0x0003;
 
 ---
 
-## GL_POINTS:
+## GL_POINTS
 
 ```fides
 pub const GL_POINTS: i64 = 0x0000;
@@ -186,7 +186,7 @@ pub const GL_POINTS: i64 = 0x0000;
 
 ---
 
-## GL_COLOR_BUFFER_BIT:
+## GL_COLOR_BUFFER_BIT
 
 ```fides
 pub const GL_COLOR_BUFFER_BIT: i64 = 0x4000;
@@ -196,7 +196,7 @@ pub const GL_COLOR_BUFFER_BIT: i64 = 0x4000;
 
 ---
 
-## GL_DEPTH_BUFFER_BIT:
+## GL_DEPTH_BUFFER_BIT
 
 ```fides
 pub const GL_DEPTH_BUFFER_BIT: i64 = 0x100;
@@ -206,7 +206,7 @@ pub const GL_DEPTH_BUFFER_BIT: i64 = 0x100;
 
 ---
 
-## GL_ARRAY_BUFFER:
+## GL_ARRAY_BUFFER
 
 ```fides
 pub const GL_ARRAY_BUFFER: i64 = 0x8892;
@@ -216,7 +216,7 @@ pub const GL_ARRAY_BUFFER: i64 = 0x8892;
 
 ---
 
-## GL_ELEMENT_ARRAY_BUFFER:
+## GL_ELEMENT_ARRAY_BUFFER
 
 ```fides
 pub const GL_ELEMENT_ARRAY_BUFFER: i64 = 0x8893;
@@ -226,7 +226,7 @@ pub const GL_ELEMENT_ARRAY_BUFFER: i64 = 0x8893;
 
 ---
 
-## GL_STATIC_DRAW:
+## GL_STATIC_DRAW
 
 ```fides
 pub const GL_STATIC_DRAW: i64 = 0x88E4;
@@ -236,7 +236,7 @@ pub const GL_STATIC_DRAW: i64 = 0x88E4;
 
 ---
 
-## GL_DYNAMIC_DRAW:
+## GL_DYNAMIC_DRAW
 
 ```fides
 pub const GL_DYNAMIC_DRAW: i64 = 0x88E8;
@@ -246,7 +246,7 @@ pub const GL_DYNAMIC_DRAW: i64 = 0x88E8;
 
 ---
 
-## GL_STREAM_DRAW:
+## GL_STREAM_DRAW
 
 ```fides
 pub const GL_STREAM_DRAW: i64 = 0x88E0;
@@ -256,7 +256,7 @@ pub const GL_STREAM_DRAW: i64 = 0x88E0;
 
 ---
 
-## GL_FLOAT:
+## GL_FLOAT
 
 ```fides
 pub const GL_FLOAT: i64 = 0x1406;
@@ -266,7 +266,7 @@ pub const GL_FLOAT: i64 = 0x1406;
 
 ---
 
-## GL_UNSIGNED_INT:
+## GL_UNSIGNED_INT
 
 ```fides
 pub const GL_UNSIGNED_INT: i64 = 0x1405;
@@ -276,7 +276,7 @@ pub const GL_UNSIGNED_INT: i64 = 0x1405;
 
 ---
 
-## GL_UNSIGNED_BYTE:
+## GL_UNSIGNED_BYTE
 
 ```fides
 pub const GL_UNSIGNED_BYTE: i64 = 0x1401;
@@ -286,7 +286,7 @@ pub const GL_UNSIGNED_BYTE: i64 = 0x1401;
 
 ---
 
-## GL_RGB:
+## GL_RGB
 
 ```fides
 pub const GL_RGB: i64 = 0x1907;
@@ -296,7 +296,7 @@ pub const GL_RGB: i64 = 0x1907;
 
 ---
 
-## GL_RGBA:
+## GL_RGBA
 
 ```fides
 pub const GL_RGBA: i64 = 0x1908;
@@ -306,7 +306,7 @@ pub const GL_RGBA: i64 = 0x1908;
 
 ---
 
-## GL_TEXTURE_MIN_FILTER:
+## GL_TEXTURE_MIN_FILTER
 
 ```fides
 pub const GL_TEXTURE_MIN_FILTER: i64 = 0x2801;
@@ -316,7 +316,7 @@ pub const GL_TEXTURE_MIN_FILTER: i64 = 0x2801;
 
 ---
 
-## GL_TEXTURE_MAG_FILTER:
+## GL_TEXTURE_MAG_FILTER
 
 ```fides
 pub const GL_TEXTURE_MAG_FILTER: i64 = 0x2800;
@@ -326,7 +326,7 @@ pub const GL_TEXTURE_MAG_FILTER: i64 = 0x2800;
 
 ---
 
-## GL_TEXTURE_WRAP_S:
+## GL_TEXTURE_WRAP_S
 
 ```fides
 pub const GL_TEXTURE_WRAP_S: i64 = 0x2802;
@@ -336,7 +336,7 @@ pub const GL_TEXTURE_WRAP_S: i64 = 0x2802;
 
 ---
 
-## GL_TEXTURE_WRAP_T:
+## GL_TEXTURE_WRAP_T
 
 ```fides
 pub const GL_TEXTURE_WRAP_T: i64 = 0x2803;
@@ -346,7 +346,7 @@ pub const GL_TEXTURE_WRAP_T: i64 = 0x2803;
 
 ---
 
-## GL_LINEAR:
+## GL_LINEAR
 
 ```fides
 pub const GL_LINEAR: i64 = 0x2601;
@@ -356,7 +356,7 @@ pub const GL_LINEAR: i64 = 0x2601;
 
 ---
 
-## GL_NEAREST:
+## GL_NEAREST
 
 ```fides
 pub const GL_NEAREST: i64 = 0x2600;
@@ -366,7 +366,7 @@ pub const GL_NEAREST: i64 = 0x2600;
 
 ---
 
-## GL_CLAMP_TO_EDGE:
+## GL_CLAMP_TO_EDGE
 
 ```fides
 pub const GL_CLAMP_TO_EDGE: i64 = 0x812F;
@@ -376,7 +376,7 @@ pub const GL_CLAMP_TO_EDGE: i64 = 0x812F;
 
 ---
 
-## GL_REPEAT:
+## GL_REPEAT
 
 ```fides
 pub const GL_REPEAT: i64 = 0x2901;
@@ -386,7 +386,7 @@ pub const GL_REPEAT: i64 = 0x2901;
 
 ---
 
-## GL_NO_ERROR:
+## GL_NO_ERROR
 
 ```fides
 pub const GL_NO_ERROR: i64 = 0;
@@ -396,7 +396,7 @@ pub const GL_NO_ERROR: i64 = 0;
 
 ---
 
-## GL_INVALID_ENUM:
+## GL_INVALID_ENUM
 
 ```fides
 pub const GL_INVALID_ENUM: i64 = 0x0500;
@@ -406,7 +406,7 @@ pub const GL_INVALID_ENUM: i64 = 0x0500;
 
 ---
 
-## GL_INVALID_VALUE:
+## GL_INVALID_VALUE
 
 ```fides
 pub const GL_INVALID_VALUE: i64 = 0x0501;
@@ -416,7 +416,7 @@ pub const GL_INVALID_VALUE: i64 = 0x0501;
 
 ---
 
-## GL_INVALID_OPERATION:
+## GL_INVALID_OPERATION
 
 ```fides
 pub const GL_INVALID_OPERATION: i64 = 0x0502;
@@ -426,7 +426,7 @@ pub const GL_INVALID_OPERATION: i64 = 0x0502;
 
 ---
 
-## GL_OUT_OF_MEMORY:
+## GL_OUT_OF_MEMORY
 
 ```fides
 pub const GL_OUT_OF_MEMORY: i64 = 0x0505;
@@ -436,7 +436,7 @@ pub const GL_OUT_OF_MEMORY: i64 = 0x0505;
 
 ---
 
-## GL_FRONT:
+## GL_FRONT
 
 ```fides
 pub const GL_FRONT: i64 = 0x0404;
@@ -446,7 +446,7 @@ pub const GL_FRONT: i64 = 0x0404;
 
 ---
 
-## GL_BACK:
+## GL_BACK
 
 ```fides
 pub const GL_BACK: i64 = 0x0405;
@@ -456,7 +456,7 @@ pub const GL_BACK: i64 = 0x0405;
 
 ---
 
-## GL_CW:
+## GL_CW
 
 ```fides
 pub const GL_CW: i64 = 0x0900;
@@ -466,7 +466,7 @@ pub const GL_CW: i64 = 0x0900;
 
 ---
 
-## GL_CCW:
+## GL_CCW
 
 ```fides
 pub const GL_CCW: i64 = 0x0901;
@@ -476,7 +476,7 @@ pub const GL_CCW: i64 = 0x0901;
 
 ---
 
-## GL_SRC_ALPHA:
+## GL_SRC_ALPHA
 
 ```fides
 pub const GL_SRC_ALPHA: i64 = 0x0302;
@@ -486,7 +486,7 @@ pub const GL_SRC_ALPHA: i64 = 0x0302;
 
 ---
 
-## GL_ONE_MINUS_SRC_ALPHA:
+## GL_ONE_MINUS_SRC_ALPHA
 
 ```fides
 pub const GL_ONE_MINUS_SRC_ALPHA: i64 = 0x0303;
@@ -746,7 +746,7 @@ pub fn gl_error_string(err: i64) -> str {
 
 ---
 
-## GL_VERTEX_SHADER:
+## GL_VERTEX_SHADER
 
 ```fides
 pub const GL_VERTEX_SHADER: i64 = 0x8B31;
@@ -756,7 +756,7 @@ pub const GL_VERTEX_SHADER: i64 = 0x8B31;
 
 ---
 
-## GL_FRAGMENT_SHADER:
+## GL_FRAGMENT_SHADER
 
 ```fides
 pub const GL_FRAGMENT_SHADER: i64 = 0x8B30;
@@ -766,7 +766,7 @@ pub const GL_FRAGMENT_SHADER: i64 = 0x8B30;
 
 ---
 
-## GL_COMPILE_STATUS:
+## GL_COMPILE_STATUS
 
 ```fides
 pub const GL_COMPILE_STATUS: i64 = 0x8B81;
@@ -776,7 +776,7 @@ pub const GL_COMPILE_STATUS: i64 = 0x8B81;
 
 ---
 
-## GL_LINK_STATUS:
+## GL_LINK_STATUS
 
 ```fides
 pub const GL_LINK_STATUS: i64 = 0x8B82;
@@ -921,7 +921,7 @@ pub fn gl_get_attrib(program: i64, name: str) -> i64 {
 
 ---
 
-## DEFAULT_VERT_SHADER:
+## DEFAULT_VERT_SHADER
 
 Basic vertex shader for 3D rendering with MVP matrix.
 
@@ -933,7 +933,7 @@ pub const DEFAULT_VERT_SHADER: str = "#version 330 core\nlayout(location = 0) in
 
 ---
 
-## DEFAULT_FRAG_SHADER:
+## DEFAULT_FRAG_SHADER
 
 Basic fragment shader with texture sampling.
 
@@ -959,4 +959,4 @@ pub fn gl_create_default_program() -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

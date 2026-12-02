@@ -4,85 +4,85 @@
 
 ## Contents
 
-- [AHCI_CAP:](#AHCI_CAP:) (const)
-- [AHCI_GHC:](#AHCI_GHC:) (const)
-- [AHCI_IS:](#AHCI_IS:) (const)
-- [AHCI_PI:](#AHCI_PI:) (const)
-- [AHCI_VS:](#AHCI_VS:) (const)
-- [AHCI_CCC_CTL:](#AHCI_CCC_CTL:) (const)
-- [AHCI_CCC_PORTS:](#AHCI_CCC_PORTS:) (const)
-- [AHCI_EM_LOC:](#AHCI_EM_LOC:) (const)
-- [AHCI_EM_CTL:](#AHCI_EM_CTL:) (const)
-- [AHCI_CAP2:](#AHCI_CAP2:) (const)
-- [AHCI_BOHC:](#AHCI_BOHC:) (const)
-- [AHCI_GHC_HR:](#AHCI_GHC_HR:) (const)
-- [AHCI_GHC_IE:](#AHCI_GHC_IE:) (const)
-- [AHCI_GHC_AE:](#AHCI_GHC_AE:) (const)
-- [AHCI_CAP_SNCQ:](#AHCI_CAP_SNCQ:) (const)
-- [AHCI_CAP_S64A:](#AHCI_CAP_S64A:) (const)
-- [AHCI_CAP_SSS:](#AHCI_CAP_SSS:) (const)
-- [AHCI_CAP_SCLO:](#AHCI_CAP_SCLO:) (const)
-- [AHCI_PX_CLB:](#AHCI_PX_CLB:) (const)
-- [AHCI_PX_CLBU:](#AHCI_PX_CLBU:) (const)
-- [AHCI_PX_FB:](#AHCI_PX_FB:) (const)
-- [AHCI_PX_FBU:](#AHCI_PX_FBU:) (const)
-- [AHCI_PX_IS:](#AHCI_PX_IS:) (const)
-- [AHCI_PX_IE:](#AHCI_PX_IE:) (const)
-- [AHCI_PX_CMD:](#AHCI_PX_CMD:) (const)
-- [AHCI_PX_TFD:](#AHCI_PX_TFD:) (const)
-- [AHCI_PX_SIG:](#AHCI_PX_SIG:) (const)
-- [AHCI_PX_SSTS:](#AHCI_PX_SSTS:) (const)
-- [AHCI_PX_SCTL:](#AHCI_PX_SCTL:) (const)
-- [AHCI_PX_SERR:](#AHCI_PX_SERR:) (const)
-- [AHCI_PX_SACT:](#AHCI_PX_SACT:) (const)
-- [AHCI_PX_CI:](#AHCI_PX_CI:) (const)
-- [AHCI_PX_SNTF:](#AHCI_PX_SNTF:) (const)
-- [AHCI_PX_FBS:](#AHCI_PX_FBS:) (const)
-- [AHCI_PXCMD_ST:](#AHCI_PXCMD_ST:) (const)
-- [AHCI_PXCMD_SUD:](#AHCI_PXCMD_SUD:) (const)
-- [AHCI_PXCMD_POD:](#AHCI_PXCMD_POD:) (const)
-- [AHCI_PXCMD_CLO:](#AHCI_PXCMD_CLO:) (const)
-- [AHCI_PXCMD_FRE:](#AHCI_PXCMD_FRE:) (const)
-- [AHCI_PXCMD_FR:](#AHCI_PXCMD_FR:) (const)
-- [AHCI_PXCMD_CR:](#AHCI_PXCMD_CR:) (const)
-- [AHCI_PXIS_DHRS:](#AHCI_PXIS_DHRS:) (const)
-- [AHCI_PXIS_PSS:](#AHCI_PXIS_PSS:) (const)
-- [AHCI_PXIS_DSS:](#AHCI_PXIS_DSS:) (const)
-- [AHCI_PXIS_SDBS:](#AHCI_PXIS_SDBS:) (const)
-- [AHCI_PXIS_DPS:](#AHCI_PXIS_DPS:) (const)
-- [AHCI_PXIS_TFES:](#AHCI_PXIS_TFES:) (const)
-- [ATA_SR_ERR:](#ATA_SR_ERR:) (const)
-- [ATA_SR_DRQ:](#ATA_SR_DRQ:) (const)
-- [ATA_SR_DF:](#ATA_SR_DF:) (const)
-- [ATA_SR_DRDY:](#ATA_SR_DRDY:) (const)
-- [ATA_SR_BSY:](#ATA_SR_BSY:) (const)
-- [AHCI_SIG_ATA:](#AHCI_SIG_ATA:) (const)
-- [AHCI_SIG_ATAPI:](#AHCI_SIG_ATAPI:) (const)
-- [AHCI_SIG_SEMB:](#AHCI_SIG_SEMB:) (const)
-- [AHCI_SIG_PM:](#AHCI_SIG_PM:) (const)
-- [FIS_TYPE_REG_H2D:](#FIS_TYPE_REG_H2D:) (const)
-- [FIS_TYPE_REG_D2H:](#FIS_TYPE_REG_D2H:) (const)
-- [FIS_TYPE_DMA_ACT:](#FIS_TYPE_DMA_ACT:) (const)
-- [FIS_TYPE_DMA_SETUP:](#FIS_TYPE_DMA_SETUP:) (const)
-- [FIS_TYPE_DATA:](#FIS_TYPE_DATA:) (const)
-- [FIS_TYPE_PIO_SETUP:](#FIS_TYPE_PIO_SETUP:) (const)
-- [FIS_TYPE_DEV_BITS:](#FIS_TYPE_DEV_BITS:) (const)
-- [ATA_CMD_READ_DMA_EXT:](#ATA_CMD_READ_DMA_EXT:) (const)
-- [ATA_CMD_WRITE_DMA_EXT:](#ATA_CMD_WRITE_DMA_EXT:) (const)
-- [ATA_CMD_IDENTIFY:](#ATA_CMD_IDENTIFY:) (const)
-- [ATA_CMD_FLUSH_EXT:](#ATA_CMD_FLUSH_EXT:) (const)
-- [ATA_CMD_READ_FPDMA:](#ATA_CMD_READ_FPDMA:) (const)
-- [AHCI_CMD_HEADER_SIZE:](#AHCI_CMD_HEADER_SIZE:) (const)
-- [AHCI_CMD_LIST_SIZE:](#AHCI_CMD_LIST_SIZE:) (const)
-- [AHCI_RFIS_SIZE:](#AHCI_RFIS_SIZE:) (const)
-- [AHCI_CMD_TABLE_PRDT:](#AHCI_CMD_TABLE_PRDT:) (const)
-- [AHCI_PRD_SIZE:](#AHCI_PRD_SIZE:) (const)
-- [AHCI_PRD_MAX:](#AHCI_PRD_MAX:) (const)
-- [AHCI_RFIS_DSFIS:](#AHCI_RFIS_DSFIS:) (const)
-- [AHCI_RFIS_PSFIS:](#AHCI_RFIS_PSFIS:) (const)
-- [AHCI_RFIS_RFIS:](#AHCI_RFIS_RFIS:) (const)
-- [AHCI_RFIS_SDBFIS:](#AHCI_RFIS_SDBFIS:) (const)
-- [AHCI_RFIS_UFIS:](#AHCI_RFIS_UFIS:) (const)
+- [AHCI_CAP](#AHCI_CAP) (const)
+- [AHCI_GHC](#AHCI_GHC) (const)
+- [AHCI_IS](#AHCI_IS) (const)
+- [AHCI_PI](#AHCI_PI) (const)
+- [AHCI_VS](#AHCI_VS) (const)
+- [AHCI_CCC_CTL](#AHCI_CCC_CTL) (const)
+- [AHCI_CCC_PORTS](#AHCI_CCC_PORTS) (const)
+- [AHCI_EM_LOC](#AHCI_EM_LOC) (const)
+- [AHCI_EM_CTL](#AHCI_EM_CTL) (const)
+- [AHCI_CAP2](#AHCI_CAP2) (const)
+- [AHCI_BOHC](#AHCI_BOHC) (const)
+- [AHCI_GHC_HR](#AHCI_GHC_HR) (const)
+- [AHCI_GHC_IE](#AHCI_GHC_IE) (const)
+- [AHCI_GHC_AE](#AHCI_GHC_AE) (const)
+- [AHCI_CAP_SNCQ](#AHCI_CAP_SNCQ) (const)
+- [AHCI_CAP_S64A](#AHCI_CAP_S64A) (const)
+- [AHCI_CAP_SSS](#AHCI_CAP_SSS) (const)
+- [AHCI_CAP_SCLO](#AHCI_CAP_SCLO) (const)
+- [AHCI_PX_CLB](#AHCI_PX_CLB) (const)
+- [AHCI_PX_CLBU](#AHCI_PX_CLBU) (const)
+- [AHCI_PX_FB](#AHCI_PX_FB) (const)
+- [AHCI_PX_FBU](#AHCI_PX_FBU) (const)
+- [AHCI_PX_IS](#AHCI_PX_IS) (const)
+- [AHCI_PX_IE](#AHCI_PX_IE) (const)
+- [AHCI_PX_CMD](#AHCI_PX_CMD) (const)
+- [AHCI_PX_TFD](#AHCI_PX_TFD) (const)
+- [AHCI_PX_SIG](#AHCI_PX_SIG) (const)
+- [AHCI_PX_SSTS](#AHCI_PX_SSTS) (const)
+- [AHCI_PX_SCTL](#AHCI_PX_SCTL) (const)
+- [AHCI_PX_SERR](#AHCI_PX_SERR) (const)
+- [AHCI_PX_SACT](#AHCI_PX_SACT) (const)
+- [AHCI_PX_CI](#AHCI_PX_CI) (const)
+- [AHCI_PX_SNTF](#AHCI_PX_SNTF) (const)
+- [AHCI_PX_FBS](#AHCI_PX_FBS) (const)
+- [AHCI_PXCMD_ST](#AHCI_PXCMD_ST) (const)
+- [AHCI_PXCMD_SUD](#AHCI_PXCMD_SUD) (const)
+- [AHCI_PXCMD_POD](#AHCI_PXCMD_POD) (const)
+- [AHCI_PXCMD_CLO](#AHCI_PXCMD_CLO) (const)
+- [AHCI_PXCMD_FRE](#AHCI_PXCMD_FRE) (const)
+- [AHCI_PXCMD_FR](#AHCI_PXCMD_FR) (const)
+- [AHCI_PXCMD_CR](#AHCI_PXCMD_CR) (const)
+- [AHCI_PXIS_DHRS](#AHCI_PXIS_DHRS) (const)
+- [AHCI_PXIS_PSS](#AHCI_PXIS_PSS) (const)
+- [AHCI_PXIS_DSS](#AHCI_PXIS_DSS) (const)
+- [AHCI_PXIS_SDBS](#AHCI_PXIS_SDBS) (const)
+- [AHCI_PXIS_DPS](#AHCI_PXIS_DPS) (const)
+- [AHCI_PXIS_TFES](#AHCI_PXIS_TFES) (const)
+- [ATA_SR_ERR](#ATA_SR_ERR) (const)
+- [ATA_SR_DRQ](#ATA_SR_DRQ) (const)
+- [ATA_SR_DF](#ATA_SR_DF) (const)
+- [ATA_SR_DRDY](#ATA_SR_DRDY) (const)
+- [ATA_SR_BSY](#ATA_SR_BSY) (const)
+- [AHCI_SIG_ATA](#AHCI_SIG_ATA) (const)
+- [AHCI_SIG_ATAPI](#AHCI_SIG_ATAPI) (const)
+- [AHCI_SIG_SEMB](#AHCI_SIG_SEMB) (const)
+- [AHCI_SIG_PM](#AHCI_SIG_PM) (const)
+- [FIS_TYPE_REG_H2D](#FIS_TYPE_REG_H2D) (const)
+- [FIS_TYPE_REG_D2H](#FIS_TYPE_REG_D2H) (const)
+- [FIS_TYPE_DMA_ACT](#FIS_TYPE_DMA_ACT) (const)
+- [FIS_TYPE_DMA_SETUP](#FIS_TYPE_DMA_SETUP) (const)
+- [FIS_TYPE_DATA](#FIS_TYPE_DATA) (const)
+- [FIS_TYPE_PIO_SETUP](#FIS_TYPE_PIO_SETUP) (const)
+- [FIS_TYPE_DEV_BITS](#FIS_TYPE_DEV_BITS) (const)
+- [ATA_CMD_READ_DMA_EXT](#ATA_CMD_READ_DMA_EXT) (const)
+- [ATA_CMD_WRITE_DMA_EXT](#ATA_CMD_WRITE_DMA_EXT) (const)
+- [ATA_CMD_IDENTIFY](#ATA_CMD_IDENTIFY) (const)
+- [ATA_CMD_FLUSH_EXT](#ATA_CMD_FLUSH_EXT) (const)
+- [ATA_CMD_READ_FPDMA](#ATA_CMD_READ_FPDMA) (const)
+- [AHCI_CMD_HEADER_SIZE](#AHCI_CMD_HEADER_SIZE) (const)
+- [AHCI_CMD_LIST_SIZE](#AHCI_CMD_LIST_SIZE) (const)
+- [AHCI_RFIS_SIZE](#AHCI_RFIS_SIZE) (const)
+- [AHCI_CMD_TABLE_PRDT](#AHCI_CMD_TABLE_PRDT) (const)
+- [AHCI_PRD_SIZE](#AHCI_PRD_SIZE) (const)
+- [AHCI_PRD_MAX](#AHCI_PRD_MAX) (const)
+- [AHCI_RFIS_DSFIS](#AHCI_RFIS_DSFIS) (const)
+- [AHCI_RFIS_PSFIS](#AHCI_RFIS_PSFIS) (const)
+- [AHCI_RFIS_RFIS](#AHCI_RFIS_RFIS) (const)
+- [AHCI_RFIS_SDBFIS](#AHCI_RFIS_SDBFIS) (const)
+- [AHCI_RFIS_UFIS](#AHCI_RFIS_UFIS) (const)
 - [ahci_port_base](#ahci_port_base) (function)
 - [ahci_port_reg](#ahci_port_reg) (function)
 - [ahci_cap_nports](#ahci_cap_nports) (function)
@@ -110,8 +110,8 @@
 - [ahci_identify_parse](#ahci_identify_parse) (function)
 - [AhciBus](#AhciBus) (struct)
 - [AhciPort](#AhciPort) (struct)
-- [AHCI_CT_STRIDE:](#AHCI_CT_STRIDE:) (const)
-- [AHCI_POLL_LIMIT:](#AHCI_POLL_LIMIT:) (const)
+- [AHCI_CT_STRIDE](#AHCI_CT_STRIDE) (const)
+- [AHCI_POLL_LIMIT](#AHCI_POLL_LIMIT) (const)
 - [ahci_rd](#ahci_rd) (function)
 - [ahci_wr](#ahci_wr) (function)
 - [ahci_wait](#ahci_wait) (function)
@@ -128,7 +128,7 @@
 - [ahci_write](#ahci_write) (function)
 - [ahci_blockdev](#ahci_blockdev) (function)
 
-## AHCI_CAP:
+## AHCI_CAP
 
 ```fides
 pub const AHCI_CAP: i64 = 0;
@@ -138,7 +138,7 @@ pub const AHCI_CAP: i64 = 0;
 
 ---
 
-## AHCI_GHC:
+## AHCI_GHC
 
 ```fides
 pub const AHCI_GHC: i64 = 4;
@@ -148,7 +148,7 @@ pub const AHCI_GHC: i64 = 4;
 
 ---
 
-## AHCI_IS:
+## AHCI_IS
 
 ```fides
 pub const AHCI_IS: i64 = 8;
@@ -158,7 +158,7 @@ pub const AHCI_IS: i64 = 8;
 
 ---
 
-## AHCI_PI:
+## AHCI_PI
 
 ```fides
 pub const AHCI_PI: i64 = 12;
@@ -168,7 +168,7 @@ pub const AHCI_PI: i64 = 12;
 
 ---
 
-## AHCI_VS:
+## AHCI_VS
 
 ```fides
 pub const AHCI_VS: i64 = 16;
@@ -178,7 +178,7 @@ pub const AHCI_VS: i64 = 16;
 
 ---
 
-## AHCI_CCC_CTL:
+## AHCI_CCC_CTL
 
 ```fides
 pub const AHCI_CCC_CTL: i64 = 20;
@@ -188,7 +188,7 @@ pub const AHCI_CCC_CTL: i64 = 20;
 
 ---
 
-## AHCI_CCC_PORTS:
+## AHCI_CCC_PORTS
 
 ```fides
 pub const AHCI_CCC_PORTS: i64 = 24;
@@ -198,7 +198,7 @@ pub const AHCI_CCC_PORTS: i64 = 24;
 
 ---
 
-## AHCI_EM_LOC:
+## AHCI_EM_LOC
 
 ```fides
 pub const AHCI_EM_LOC: i64 = 28;
@@ -208,7 +208,7 @@ pub const AHCI_EM_LOC: i64 = 28;
 
 ---
 
-## AHCI_EM_CTL:
+## AHCI_EM_CTL
 
 ```fides
 pub const AHCI_EM_CTL: i64 = 32;
@@ -218,7 +218,7 @@ pub const AHCI_EM_CTL: i64 = 32;
 
 ---
 
-## AHCI_CAP2:
+## AHCI_CAP2
 
 ```fides
 pub const AHCI_CAP2: i64 = 36;
@@ -228,7 +228,7 @@ pub const AHCI_CAP2: i64 = 36;
 
 ---
 
-## AHCI_BOHC:
+## AHCI_BOHC
 
 ```fides
 pub const AHCI_BOHC: i64 = 40;
@@ -238,7 +238,7 @@ pub const AHCI_BOHC: i64 = 40;
 
 ---
 
-## AHCI_GHC_HR:
+## AHCI_GHC_HR
 
 ```fides
 pub const AHCI_GHC_HR: i64 = 1;
@@ -248,7 +248,7 @@ pub const AHCI_GHC_HR: i64 = 1;
 
 ---
 
-## AHCI_GHC_IE:
+## AHCI_GHC_IE
 
 ```fides
 pub const AHCI_GHC_IE: i64 = 2;
@@ -258,7 +258,7 @@ pub const AHCI_GHC_IE: i64 = 2;
 
 ---
 
-## AHCI_GHC_AE:
+## AHCI_GHC_AE
 
 ```fides
 pub const AHCI_GHC_AE: i64 = 2147483648;
@@ -268,7 +268,7 @@ pub const AHCI_GHC_AE: i64 = 2147483648;
 
 ---
 
-## AHCI_CAP_SNCQ:
+## AHCI_CAP_SNCQ
 
 ```fides
 pub const AHCI_CAP_SNCQ: i64 = 1073741824;
@@ -278,7 +278,7 @@ pub const AHCI_CAP_SNCQ: i64 = 1073741824;
 
 ---
 
-## AHCI_CAP_S64A:
+## AHCI_CAP_S64A
 
 ```fides
 pub const AHCI_CAP_S64A: i64 = 2147483648;
@@ -288,7 +288,7 @@ pub const AHCI_CAP_S64A: i64 = 2147483648;
 
 ---
 
-## AHCI_CAP_SSS:
+## AHCI_CAP_SSS
 
 ```fides
 pub const AHCI_CAP_SSS: i64 = 134217728;
@@ -298,7 +298,7 @@ pub const AHCI_CAP_SSS: i64 = 134217728;
 
 ---
 
-## AHCI_CAP_SCLO:
+## AHCI_CAP_SCLO
 
 ```fides
 pub const AHCI_CAP_SCLO: i64 = 16777216;
@@ -308,7 +308,7 @@ pub const AHCI_CAP_SCLO: i64 = 16777216;
 
 ---
 
-## AHCI_PX_CLB:
+## AHCI_PX_CLB
 
 ```fides
 pub const AHCI_PX_CLB: i64 = 0;
@@ -318,7 +318,7 @@ pub const AHCI_PX_CLB: i64 = 0;
 
 ---
 
-## AHCI_PX_CLBU:
+## AHCI_PX_CLBU
 
 ```fides
 pub const AHCI_PX_CLBU: i64 = 4;
@@ -328,7 +328,7 @@ pub const AHCI_PX_CLBU: i64 = 4;
 
 ---
 
-## AHCI_PX_FB:
+## AHCI_PX_FB
 
 ```fides
 pub const AHCI_PX_FB: i64 = 8;
@@ -338,7 +338,7 @@ pub const AHCI_PX_FB: i64 = 8;
 
 ---
 
-## AHCI_PX_FBU:
+## AHCI_PX_FBU
 
 ```fides
 pub const AHCI_PX_FBU: i64 = 12;
@@ -348,7 +348,7 @@ pub const AHCI_PX_FBU: i64 = 12;
 
 ---
 
-## AHCI_PX_IS:
+## AHCI_PX_IS
 
 ```fides
 pub const AHCI_PX_IS: i64 = 16;
@@ -358,7 +358,7 @@ pub const AHCI_PX_IS: i64 = 16;
 
 ---
 
-## AHCI_PX_IE:
+## AHCI_PX_IE
 
 ```fides
 pub const AHCI_PX_IE: i64 = 20;
@@ -368,7 +368,7 @@ pub const AHCI_PX_IE: i64 = 20;
 
 ---
 
-## AHCI_PX_CMD:
+## AHCI_PX_CMD
 
 ```fides
 pub const AHCI_PX_CMD: i64 = 24;
@@ -378,7 +378,7 @@ pub const AHCI_PX_CMD: i64 = 24;
 
 ---
 
-## AHCI_PX_TFD:
+## AHCI_PX_TFD
 
 ```fides
 pub const AHCI_PX_TFD: i64 = 32;
@@ -388,7 +388,7 @@ pub const AHCI_PX_TFD: i64 = 32;
 
 ---
 
-## AHCI_PX_SIG:
+## AHCI_PX_SIG
 
 ```fides
 pub const AHCI_PX_SIG: i64 = 36;
@@ -398,7 +398,7 @@ pub const AHCI_PX_SIG: i64 = 36;
 
 ---
 
-## AHCI_PX_SSTS:
+## AHCI_PX_SSTS
 
 ```fides
 pub const AHCI_PX_SSTS: i64 = 40;
@@ -408,7 +408,7 @@ pub const AHCI_PX_SSTS: i64 = 40;
 
 ---
 
-## AHCI_PX_SCTL:
+## AHCI_PX_SCTL
 
 ```fides
 pub const AHCI_PX_SCTL: i64 = 44;
@@ -418,7 +418,7 @@ pub const AHCI_PX_SCTL: i64 = 44;
 
 ---
 
-## AHCI_PX_SERR:
+## AHCI_PX_SERR
 
 ```fides
 pub const AHCI_PX_SERR: i64 = 48;
@@ -428,7 +428,7 @@ pub const AHCI_PX_SERR: i64 = 48;
 
 ---
 
-## AHCI_PX_SACT:
+## AHCI_PX_SACT
 
 ```fides
 pub const AHCI_PX_SACT: i64 = 52;
@@ -438,7 +438,7 @@ pub const AHCI_PX_SACT: i64 = 52;
 
 ---
 
-## AHCI_PX_CI:
+## AHCI_PX_CI
 
 ```fides
 pub const AHCI_PX_CI: i64 = 56;
@@ -448,7 +448,7 @@ pub const AHCI_PX_CI: i64 = 56;
 
 ---
 
-## AHCI_PX_SNTF:
+## AHCI_PX_SNTF
 
 ```fides
 pub const AHCI_PX_SNTF: i64 = 60;
@@ -458,7 +458,7 @@ pub const AHCI_PX_SNTF: i64 = 60;
 
 ---
 
-## AHCI_PX_FBS:
+## AHCI_PX_FBS
 
 ```fides
 pub const AHCI_PX_FBS: i64 = 64;
@@ -468,7 +468,7 @@ pub const AHCI_PX_FBS: i64 = 64;
 
 ---
 
-## AHCI_PXCMD_ST:
+## AHCI_PXCMD_ST
 
 ```fides
 pub const AHCI_PXCMD_ST: i64 = 1;
@@ -478,7 +478,7 @@ pub const AHCI_PXCMD_ST: i64 = 1;
 
 ---
 
-## AHCI_PXCMD_SUD:
+## AHCI_PXCMD_SUD
 
 ```fides
 pub const AHCI_PXCMD_SUD: i64 = 2;
@@ -488,7 +488,7 @@ pub const AHCI_PXCMD_SUD: i64 = 2;
 
 ---
 
-## AHCI_PXCMD_POD:
+## AHCI_PXCMD_POD
 
 ```fides
 pub const AHCI_PXCMD_POD: i64 = 4;
@@ -498,7 +498,7 @@ pub const AHCI_PXCMD_POD: i64 = 4;
 
 ---
 
-## AHCI_PXCMD_CLO:
+## AHCI_PXCMD_CLO
 
 ```fides
 pub const AHCI_PXCMD_CLO: i64 = 8;
@@ -508,7 +508,7 @@ pub const AHCI_PXCMD_CLO: i64 = 8;
 
 ---
 
-## AHCI_PXCMD_FRE:
+## AHCI_PXCMD_FRE
 
 ```fides
 pub const AHCI_PXCMD_FRE: i64 = 16;
@@ -518,7 +518,7 @@ pub const AHCI_PXCMD_FRE: i64 = 16;
 
 ---
 
-## AHCI_PXCMD_FR:
+## AHCI_PXCMD_FR
 
 ```fides
 pub const AHCI_PXCMD_FR: i64 = 16384;
@@ -528,7 +528,7 @@ pub const AHCI_PXCMD_FR: i64 = 16384;
 
 ---
 
-## AHCI_PXCMD_CR:
+## AHCI_PXCMD_CR
 
 ```fides
 pub const AHCI_PXCMD_CR: i64 = 32768;
@@ -538,7 +538,7 @@ pub const AHCI_PXCMD_CR: i64 = 32768;
 
 ---
 
-## AHCI_PXIS_DHRS:
+## AHCI_PXIS_DHRS
 
 ```fides
 pub const AHCI_PXIS_DHRS: i64 = 1;
@@ -548,7 +548,7 @@ pub const AHCI_PXIS_DHRS: i64 = 1;
 
 ---
 
-## AHCI_PXIS_PSS:
+## AHCI_PXIS_PSS
 
 ```fides
 pub const AHCI_PXIS_PSS: i64 = 2;
@@ -558,7 +558,7 @@ pub const AHCI_PXIS_PSS: i64 = 2;
 
 ---
 
-## AHCI_PXIS_DSS:
+## AHCI_PXIS_DSS
 
 ```fides
 pub const AHCI_PXIS_DSS: i64 = 4;
@@ -568,7 +568,7 @@ pub const AHCI_PXIS_DSS: i64 = 4;
 
 ---
 
-## AHCI_PXIS_SDBS:
+## AHCI_PXIS_SDBS
 
 ```fides
 pub const AHCI_PXIS_SDBS: i64 = 8;
@@ -578,7 +578,7 @@ pub const AHCI_PXIS_SDBS: i64 = 8;
 
 ---
 
-## AHCI_PXIS_DPS:
+## AHCI_PXIS_DPS
 
 ```fides
 pub const AHCI_PXIS_DPS: i64 = 32;
@@ -588,7 +588,7 @@ pub const AHCI_PXIS_DPS: i64 = 32;
 
 ---
 
-## AHCI_PXIS_TFES:
+## AHCI_PXIS_TFES
 
 ```fides
 pub const AHCI_PXIS_TFES: i64 = 1073741824;
@@ -598,7 +598,7 @@ pub const AHCI_PXIS_TFES: i64 = 1073741824;
 
 ---
 
-## ATA_SR_ERR:
+## ATA_SR_ERR
 
 ```fides
 pub const ATA_SR_ERR: i64 = 1;
@@ -608,7 +608,7 @@ pub const ATA_SR_ERR: i64 = 1;
 
 ---
 
-## ATA_SR_DRQ:
+## ATA_SR_DRQ
 
 ```fides
 pub const ATA_SR_DRQ: i64 = 8;
@@ -618,7 +618,7 @@ pub const ATA_SR_DRQ: i64 = 8;
 
 ---
 
-## ATA_SR_DF:
+## ATA_SR_DF
 
 ```fides
 pub const ATA_SR_DF: i64 = 32;
@@ -628,7 +628,7 @@ pub const ATA_SR_DF: i64 = 32;
 
 ---
 
-## ATA_SR_DRDY:
+## ATA_SR_DRDY
 
 ```fides
 pub const ATA_SR_DRDY: i64 = 64;
@@ -638,7 +638,7 @@ pub const ATA_SR_DRDY: i64 = 64;
 
 ---
 
-## ATA_SR_BSY:
+## ATA_SR_BSY
 
 ```fides
 pub const ATA_SR_BSY: i64 = 128;
@@ -648,7 +648,7 @@ pub const ATA_SR_BSY: i64 = 128;
 
 ---
 
-## AHCI_SIG_ATA:
+## AHCI_SIG_ATA
 
 ```fides
 pub const AHCI_SIG_ATA: i64 = 257;
@@ -658,7 +658,7 @@ pub const AHCI_SIG_ATA: i64 = 257;
 
 ---
 
-## AHCI_SIG_ATAPI:
+## AHCI_SIG_ATAPI
 
 ```fides
 pub const AHCI_SIG_ATAPI: i64 = 3943956737;
@@ -668,7 +668,7 @@ pub const AHCI_SIG_ATAPI: i64 = 3943956737;
 
 ---
 
-## AHCI_SIG_SEMB:
+## AHCI_SIG_SEMB
 
 ```fides
 pub const AHCI_SIG_SEMB: i64 = 3275489537;
@@ -678,7 +678,7 @@ pub const AHCI_SIG_SEMB: i64 = 3275489537;
 
 ---
 
-## AHCI_SIG_PM:
+## AHCI_SIG_PM
 
 ```fides
 pub const AHCI_SIG_PM: i64 = 2523463937;
@@ -688,7 +688,7 @@ pub const AHCI_SIG_PM: i64 = 2523463937;
 
 ---
 
-## FIS_TYPE_REG_H2D:
+## FIS_TYPE_REG_H2D
 
 ```fides
 pub const FIS_TYPE_REG_H2D: i64 = 39;
@@ -698,7 +698,7 @@ pub const FIS_TYPE_REG_H2D: i64 = 39;
 
 ---
 
-## FIS_TYPE_REG_D2H:
+## FIS_TYPE_REG_D2H
 
 ```fides
 pub const FIS_TYPE_REG_D2H: i64 = 52;
@@ -708,7 +708,7 @@ pub const FIS_TYPE_REG_D2H: i64 = 52;
 
 ---
 
-## FIS_TYPE_DMA_ACT:
+## FIS_TYPE_DMA_ACT
 
 ```fides
 pub const FIS_TYPE_DMA_ACT: i64 = 57;
@@ -718,7 +718,7 @@ pub const FIS_TYPE_DMA_ACT: i64 = 57;
 
 ---
 
-## FIS_TYPE_DMA_SETUP:
+## FIS_TYPE_DMA_SETUP
 
 ```fides
 pub const FIS_TYPE_DMA_SETUP: i64 = 65;
@@ -728,7 +728,7 @@ pub const FIS_TYPE_DMA_SETUP: i64 = 65;
 
 ---
 
-## FIS_TYPE_DATA:
+## FIS_TYPE_DATA
 
 ```fides
 pub const FIS_TYPE_DATA: i64 = 70;
@@ -738,7 +738,7 @@ pub const FIS_TYPE_DATA: i64 = 70;
 
 ---
 
-## FIS_TYPE_PIO_SETUP:
+## FIS_TYPE_PIO_SETUP
 
 ```fides
 pub const FIS_TYPE_PIO_SETUP: i64 = 95;
@@ -748,7 +748,7 @@ pub const FIS_TYPE_PIO_SETUP: i64 = 95;
 
 ---
 
-## FIS_TYPE_DEV_BITS:
+## FIS_TYPE_DEV_BITS
 
 ```fides
 pub const FIS_TYPE_DEV_BITS: i64 = 161;
@@ -758,7 +758,7 @@ pub const FIS_TYPE_DEV_BITS: i64 = 161;
 
 ---
 
-## ATA_CMD_READ_DMA_EXT:
+## ATA_CMD_READ_DMA_EXT
 
 ```fides
 pub const ATA_CMD_READ_DMA_EXT: i64 = 37;
@@ -768,7 +768,7 @@ pub const ATA_CMD_READ_DMA_EXT: i64 = 37;
 
 ---
 
-## ATA_CMD_WRITE_DMA_EXT:
+## ATA_CMD_WRITE_DMA_EXT
 
 ```fides
 pub const ATA_CMD_WRITE_DMA_EXT: i64 = 53;
@@ -778,7 +778,7 @@ pub const ATA_CMD_WRITE_DMA_EXT: i64 = 53;
 
 ---
 
-## ATA_CMD_IDENTIFY:
+## ATA_CMD_IDENTIFY
 
 ```fides
 pub const ATA_CMD_IDENTIFY: i64 = 236;
@@ -788,7 +788,7 @@ pub const ATA_CMD_IDENTIFY: i64 = 236;
 
 ---
 
-## ATA_CMD_FLUSH_EXT:
+## ATA_CMD_FLUSH_EXT
 
 ```fides
 pub const ATA_CMD_FLUSH_EXT: i64 = 234;
@@ -798,7 +798,7 @@ pub const ATA_CMD_FLUSH_EXT: i64 = 234;
 
 ---
 
-## ATA_CMD_READ_FPDMA:
+## ATA_CMD_READ_FPDMA
 
 ```fides
 pub const ATA_CMD_READ_FPDMA: i64 = 96;
@@ -808,7 +808,7 @@ pub const ATA_CMD_READ_FPDMA: i64 = 96;
 
 ---
 
-## AHCI_CMD_HEADER_SIZE:
+## AHCI_CMD_HEADER_SIZE
 
 ```fides
 pub const AHCI_CMD_HEADER_SIZE: i64 = 32;
@@ -818,7 +818,7 @@ pub const AHCI_CMD_HEADER_SIZE: i64 = 32;
 
 ---
 
-## AHCI_CMD_LIST_SIZE:
+## AHCI_CMD_LIST_SIZE
 
 ```fides
 pub const AHCI_CMD_LIST_SIZE: i64 = 1024;
@@ -828,7 +828,7 @@ pub const AHCI_CMD_LIST_SIZE: i64 = 1024;
 
 ---
 
-## AHCI_RFIS_SIZE:
+## AHCI_RFIS_SIZE
 
 ```fides
 pub const AHCI_RFIS_SIZE: i64 = 256;
@@ -838,7 +838,7 @@ pub const AHCI_RFIS_SIZE: i64 = 256;
 
 ---
 
-## AHCI_CMD_TABLE_PRDT:
+## AHCI_CMD_TABLE_PRDT
 
 ```fides
 pub const AHCI_CMD_TABLE_PRDT: i64 = 128;
@@ -848,7 +848,7 @@ pub const AHCI_CMD_TABLE_PRDT: i64 = 128;
 
 ---
 
-## AHCI_PRD_SIZE:
+## AHCI_PRD_SIZE
 
 ```fides
 pub const AHCI_PRD_SIZE: i64 = 16;
@@ -858,7 +858,7 @@ pub const AHCI_PRD_SIZE: i64 = 16;
 
 ---
 
-## AHCI_PRD_MAX:
+## AHCI_PRD_MAX
 
 ```fides
 pub const AHCI_PRD_MAX: i64 = 4194304;
@@ -868,7 +868,7 @@ pub const AHCI_PRD_MAX: i64 = 4194304;
 
 ---
 
-## AHCI_RFIS_DSFIS:
+## AHCI_RFIS_DSFIS
 
 ```fides
 pub const AHCI_RFIS_DSFIS: i64 = 0;
@@ -878,7 +878,7 @@ pub const AHCI_RFIS_DSFIS: i64 = 0;
 
 ---
 
-## AHCI_RFIS_PSFIS:
+## AHCI_RFIS_PSFIS
 
 ```fides
 pub const AHCI_RFIS_PSFIS: i64 = 32;
@@ -888,7 +888,7 @@ pub const AHCI_RFIS_PSFIS: i64 = 32;
 
 ---
 
-## AHCI_RFIS_RFIS:
+## AHCI_RFIS_RFIS
 
 ```fides
 pub const AHCI_RFIS_RFIS: i64 = 64;
@@ -898,7 +898,7 @@ pub const AHCI_RFIS_RFIS: i64 = 64;
 
 ---
 
-## AHCI_RFIS_SDBFIS:
+## AHCI_RFIS_SDBFIS
 
 ```fides
 pub const AHCI_RFIS_SDBFIS: i64 = 88;
@@ -908,7 +908,7 @@ pub const AHCI_RFIS_SDBFIS: i64 = 88;
 
 ---
 
-## AHCI_RFIS_UFIS:
+## AHCI_RFIS_UFIS
 
 ```fides
 pub const AHCI_RFIS_UFIS: i64 = 96;
@@ -1425,7 +1425,7 @@ pub struct AhciPort {
 
 ---
 
-## AHCI_CT_STRIDE:
+## AHCI_CT_STRIDE
 
 ```fides
 pub const AHCI_CT_STRIDE: i64 = 256;
@@ -1435,7 +1435,7 @@ pub const AHCI_CT_STRIDE: i64 = 256;
 
 ---
 
-## AHCI_POLL_LIMIT:
+## AHCI_POLL_LIMIT
 
 ```fides
 pub const AHCI_POLL_LIMIT: i64 = 100000;
@@ -1742,4 +1742,4 @@ pub fn ahci_blockdev(bus: AhciBus, port: AhciPort, id: &AhciIdentify, buf: i64) 
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

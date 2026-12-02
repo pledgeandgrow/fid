@@ -38,8 +38,10 @@
 >   write), struct copies included (Nov 15); the full suite has not run
 >   with `fid` as the compiler.
 > - **Safety annotations** are 21 checked rules
->   ([safety-rules.md](safety-rules.md)); `fid qualify` writes evidence that
->   always says `NOT_QUALIFIED`. Fides is not suitable for medical,
+>   ([safety-rules.md](safety-rules.md)); `fid qualify` writes evidence and
+>   says `QUALIFIED` only when every check holds, no `unsafe` code outside
+>   the stdlib is reached and no warning is open: the compiler's own check,
+>   not a certificate. Fides is not suitable for medical,
 >   automotive or avionics use: the medical, automotive and avionics sections
 >   below describe a direction, not a product.
 > - **Tests:** the full suite last ran on Nov 2 (interp 339/339, C 343/343,
@@ -1718,8 +1720,8 @@ Step 6: (future) Submit for FDA certification — not possible today
 
 🔴 **Not usable for medical devices today.** Fides is not suitable for
 medical, automotive or avionics use: the compiler is not qualified, `fid
-qualify` produces evidence marked `NOT_QUALIFIED`, and the full test suite
-has not been rerun on the current compiler. `@deterministic`, `@audit` and
+qualify`'s `QUALIFIED` is the compiler's own check, not a certification, and
+no certification body has assessed the toolchain. `@deterministic`, `@audit` and
 `@crashfree` are checked rules that a future qualification effort could build
 on.
 

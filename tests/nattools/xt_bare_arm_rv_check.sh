@@ -18,7 +18,9 @@
 #               code << 16 | 0x3333: code); OpenSBI's banner comes first,
 #               so the program's lines are the output's last ones
 # 2. The bare tests (default: the ones that are not about x86's paging,
-#    interrupts or faults: test_bare_print, test_bare_panic_handler; a
+#    interrupts or faults: test_bare_print, test_bare_panic_handler, and
+#    test_bare_vectors, XT95's exception vectors: brk / ebreak to an
+#    @interrupt function that prints and returns; a
 #    test with no `// Expected output:` block is not run): `fid emit <t> --bare --target
 #    <arch>-none`, the image's machine checked (an ELF for EM_AARCH64 183 /
 #    EM_RISCV 243), booted as above, its output and exit status compared
@@ -138,7 +140,8 @@ done
 # --- 2. the bare tests ------------------------------------------------------
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-    TESTS=(tests/bootstrap/test_bare_print.fd tests/bootstrap/test_bare_panic_handler.fd)
+    TESTS=(tests/bootstrap/test_bare_print.fd tests/bootstrap/test_bare_panic_handler.fd
+        tests/bootstrap/test_bare_vectors.fd)
 fi
 for arch in $ARCHS; do
     want_m=183

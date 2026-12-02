@@ -39,6 +39,15 @@ grep -qE 'return "[0-9a-f]{12}(\+changes)?";' "$F" || fail "fid_build_commit doe
 grep -qE 'return "20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]";' "$F" || fail "fid_build_date does not hold a UTC date"
 grep -q 'return "src-[0-9a-f]\{16\}";' "$F" || fail "fid_build_source does not hold src-<hash>"
 
+# 1b. FIDES_DEV=1 is a development build even on a tagged commit: no release
+#     version is stamped unless FIDES_VERSION was explicitly supplied.
+bash scripts/build-info.sh --reset >/dev/null
+FIDES_DEV=1 bash scripts/build-info.sh >/dev/null || fail "FIDES_DEV=1 build-info.sh exited $?"
+awk '/^pub fn fid_build_release/{getline; if ($0 ~ /return "";/ ) ok=1} END{exit !ok}' "$F" || fail "FIDES_DEV=1 still stamps an implicit release version"
+bash scripts/build-info.sh --reset >/dev/null
+FIDES_DEV=1 FIDES_VERSION=9.9.9-test bash scripts/build-info.sh >/dev/null || fail "explicit FIDES_VERSION with FIDES_DEV exited $?"
+grep -q 'return "9.9.9-test";' "$F" || fail "explicit FIDES_VERSION does not win under FIDES_DEV"
+
 # 2. +changes exactly when the tree is dirty: with these build_info values
 #    written (themselves a change) the commit carries the suffix; reset
 #    first, then a clean tree (of the checkout the test runs in) does not —

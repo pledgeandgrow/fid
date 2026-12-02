@@ -4,7 +4,7 @@
 // through ark.toml manifests and installs them into ark_modules/.
 //
 // Commands:
-//   ark init [name]           Create a new ark.toml in the current directory
+//   ark init [name]           Create ark.toml, src/main.fd and a CI skeleton in the current directory
 //   ark add <name> [options]  Add a pact (dependency)
 //       --path <path>         Path dependency
 //       --git <url>           Git dependency
@@ -54,6 +54,8 @@ module compiler::ark;
 use core;
 use vec;
 use string;
+// FC140: SHA-256 of path pacts (ark_tree_hash)
+use sha256;  // crypto_sha256 (FC140): the hash alone, not crypto's HMAC with @secret keys
 // --- Constants ---
 
 const MANIFEST_FILE: str = "ark.toml";
@@ -865,7 +867,8 @@ fn LockEntry_with_features(e: LockEntry, features: Vec<str>) -> LockEntry {
 
 /// TL9: the entries of ark.lock (none when there is no lock file). Each
 /// `[[pact]]` block gives one entry; `resolved` is the git commit of a git
-/// pact and "fnv:<hash>" of the files of a path pact.
+/// pact and "sha256:<hash>" of the files of a path pact (FC140; an older
+/// lock's "fnv:<hash>" is accepted with a warning).
 fn lock_load() -> Vec<LockEntry> {
     // L5F: a workspace member reads the workspace's one ark.lock
     if str_len(g_ark_ws_root) > 0 {
@@ -1028,9 +1031,58 @@ fn ark_wrap_add(a: i64, b: i64) -> i64 {
     return a + b;
 }
 
-/// "fnv:<hash>" of the files under `dest`: each file's path relative to
-/// `dest` and its contents; the sum is independent of the listing order.
+/// FC140: every file under `dir` (recursively; not inside .git, nor a
+/// .fidcache build cache), appended to `out`.
+fn ark_collect_all(dir: str, out: &mut Vec<str>) {
+    var listing: str = p_dir_list(dir);
+    if str_len(listing) == 0 {
+        return;
+    }
+    var names: Vec<str> = str_split(listing, "\n");
+    var i: i64 = 0;
+    while i < names.len() {
+        var nm: str = str_trim(names[i]);
+        if str_len(nm) > 0 && nm != ".git" && nm != ".fidcache" {
+            var full: str = dir + "/" + nm;
+            if ark_is_dir(full) {
+                ark_collect_all(full, out);
+            } else {
+                out.push(full);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+/// FC140: "sha256:<hex>" of the pact installed at `dest` (a file or a
+/// directory) over every file of it, not only the .fd ones (C sources, data
+/// files and the pact's ark.toml count too): the files sorted by their path
+/// relative to `dest`, each path and the SHA-256 of its bytes hashed in
+/// that order.
 fn ark_tree_hash(dest: str) -> str {
+    var files: Vec<str> = Vec::new();
+    if ark_is_dir(dest) {
+        ark_collect_all(dest, &mut files);
+    } else if p_file_exists(dest) {
+        files.push(dest);
+    }
+    files = ark_sorted(files);
+    var listing: str = "";
+    var i: i64 = 0;
+    while i < files.len() {
+        var f: str = files[i];
+        var rel: str = str_slice(f, str_len(dest), str_len(f));
+        listing = listing + rel + "\n" + crypto_sha256_hex(crypto_sha256_bytes(p_file_read_bytes(f))) + "\n";
+        i = i + 1;
+    }
+    return "sha256:" + crypto_sha256_hex(crypto_sha256(listing));
+}
+
+/// The hash ark recorded for a path pact before FC140, "fnv:<hash>" of its
+/// .fd files: each file's path relative to `dest` and its contents; the
+/// sum is independent of the listing order. Read only to accept an old
+/// ark.lock (with a warning).
+fn ark_tree_hash_fnv(dest: str) -> str {
     var files: Vec<str> = ark_pact_files(dest);
     var total: i64 = 0;
     var i: i64 = 0;
@@ -1117,7 +1169,7 @@ fn ark_install_git_at(dest: str, name: str, url: str, gref: str, locked: str, up
 
 /// Install the path pact `name` from `src` (a file becomes
 /// ark_modules/<name>.fd, which `use <name>` finds; a directory is copied
-/// to ark_modules/<name>/). "fnv:<hash>" of what was installed, or "".
+/// to ark_modules/<name>/). "sha256:<hash>" of what was installed, or "".
 fn ark_install_path(name: str, src: str) -> str {
     return ark_install_path_in(MODULES_DIR, name, src);
 }
@@ -1239,7 +1291,9 @@ fn ark_count(s: str, pat: str) -> i64 {
 // The index is a Git repository (ARK_INDEX, else DEFAULT_INDEX) with one
 // file per package, one line per version: `version git-url tag commit`.
 // Versions never change once published; installing checks the commit. The
-// local copy is <home>/.ark/index (home: ARK_HOME, USERPROFILE or HOME).
+// local copy is <home>/.ark/index (home: ARK_HOME, USERPROFILE or HOME),
+// <home>/.ark/index-<hash of the URL> for an ARK_INDEX other than the
+// default (FC142).
 
 /// The index `ark` reads when ARK_INDEX is not set.
 fn ark_default_index() -> str {
@@ -1399,13 +1453,36 @@ fn ark_home() -> str {
     return "";
 }
 
+/// The index ark reads: ARK_INDEX when it is set, else ark_default_index.
+fn ark_index_url() -> str {
+    match env_var("ARK_INDEX") {
+        Option::Some(u) => {
+            if str_len(u) > 0 {
+                return u;
+            }
+        }
+        Option::None => {
+        }
+    }
+    return ark_default_index();
+}
+
 /// The local copy of the index ("" when there is no home directory).
+/// FC142: one copy per index URL (<home>/.ark/index for the default one,
+/// <home>/.ark/index-<hash of the URL> for another): it was always
+/// <home>/.ark/index, so after ARK_INDEX changed ark kept pulling the
+/// registry it had cloned first.
 fn ark_index_dir() -> str {
     var home: str = ark_home();
     if str_len(home) == 0 {
         return "";
     }
-    return home + "/.ark/index";
+    var url: str = ark_index_url();
+    if url == ark_default_index() {
+        return home + "/.ark/index";
+    }
+    var h: str = str_replace(int_to_str(ark_fnv(8834263827529598795, url)), "-", "n");
+    return home + "/.ark/index-" + h;
 }
 
 /// What `git <args>` run in `dir` prints on stdout, trimmed; `ok` is false
@@ -1461,16 +1538,8 @@ fn ark_update_index() -> str {
         p_eprint_str("ark: set ARK_HOME (no USERPROFILE or HOME to keep the index in)\n");
         return "";
     }
-    var url: str = ark_default_index();
-    match env_var("ARK_INDEX") {
-        Option::Some(u) => {
-            if str_len(u) > 0 {
-                url = u;
-            }
-        }
-        Option::None => {
-        }
-    }
+    // FC142: the same URL ark_index_dir keyed the copy by
+    var url: str = ark_index_url();
     if ark_is_dir(dir + "/.git") {
         var pull: ArkGitOut = ark_git_out(dir, "pull --ff-only -q");
         if !pull.ok {
@@ -3007,6 +3076,41 @@ fn ark_copy_tree(src: str, dest: str) -> i64 {
 
 // --- Commands ---
 
+
+/// CN82: the files `ark init` adds when they do not exist yet: a program
+/// with one test, and a three-platform CI skeleton. Existing files are
+/// never overwritten: init is additive in a directory the user may already
+/// have written in.
+fn ark_init_main_text(name: str) -> str {
+    return "// Created by ark init\n\nfn add(a: i64, b: i64) -> i64 {\n    return a + b;\n}\n\nfn main() -> void {\n    println(\"hello\");\n}\n";
+}
+
+fn ark_init_test_text() -> str {
+    return "// Smoke test created by ark init. Add tests for your own functions here.\n\nfn add(a: i64, b: i64) -> i64 {\n    return a + b;\n}\n\nfn test_add() {\n    assert_eq(add(2, 3), 5);\n}\n";
+}
+
+fn ark_init_ci_text() -> str {
+    return "name: ci\n\non:\n  push:\n  pull_request:\n\njobs:\n  test:\n    strategy:\n      matrix:\n        os: [windows-latest, ubuntu-latest, macos-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@v4\n      # Install fid here when a setup action or package URL is published.\n      # Locally this matrix expects `fid` on PATH and checks the scaffold test.\n      - name: Test\n        run: fid test tests/test_add.fd\n";
+}
+
+fn ark_init_scaffold(name: str) {
+    if p_file_exists("src/main.fd") == 0 {
+        ark_mkdirs("src");
+        p_file_write("src/main.fd", ark_init_main_text(name));
+        print("Created src/main.fd\n");
+    }
+    if p_file_exists("tests/test_add.fd") == 0 {
+        ark_mkdirs("tests");
+        p_file_write("tests/test_add.fd", ark_init_test_text());
+        print("Created tests/test_add.fd\n");
+    }
+    if p_file_exists(".github/workflows/ci.yml") == 0 {
+        ark_mkdirs(".github/workflows");
+        p_file_write(".github/workflows/ci.yml", ark_init_ci_text());
+        print("Created .github/workflows/ci.yml\n");
+    }
+}
+
 fn ark_cmd_init(args: Vec<str>) -> i64 {
     var name: str = "my-project";
     // L5A: [package] authors, description, license from the command line
@@ -3041,6 +3145,7 @@ fn ark_cmd_init(args: Vec<str>) -> i64 {
     m.pkg_description = description;
     m.pkg_license = license;
     manifest_save(m);
+    ark_init_scaffold(name);
     print("Created ");
     print(MANIFEST_FILE);
     print(" for package '");
@@ -3503,8 +3608,12 @@ fn ark_install_picks(m: Manifest, picks: Vec<ArkPick>, old_lock: Vec<LockEntry>,
                 p_eprint_str("Path pact '" + p.name + "' cannot be read: " + p.source + " (" + p.chain + ")\n");
                 return 1;
             }
-            if str_len(locked) > 0 && locked != rev && !upd {
-                print("OK (path, changed since ark.lock)\n");
+            if str_len(locked) > 0 && locked != rev && !upd && str_starts_with(locked, "fnv:") && ark_tree_hash_fnv(ark_pact_dest_in(base, p.name, "path")) == locked {
+                // FC140: a lock from before SHA-256 is accepted
+                print("OK (path)\n");
+                p_eprint_str("ark: warning: ark.lock records an old FNV hash of '" + p.name + "' (" + locked + "); it is recorded as " + rev + " now\n");
+            } else if str_len(locked) > 0 && locked != rev && !upd {
+                print("OK (path, changed since ark.lock: hash mismatch, ark.lock has " + locked + ", installed is " + rev + ")\n");
             } else {
                 print("OK (path)\n");
             }
@@ -3981,6 +4090,9 @@ fn ark_cmd_audit(args: Vec<str>) -> i64 {
             } else if str_len(locked) == 0 {
                 print("  NOT LOCKED: installed " + now + " (ark lock)\n");
                 problems = problems + 1;
+            } else if locked != now && kind == "path" && str_starts_with(locked, "fnv:") && ark_tree_hash_fnv(ark_pact_dest_in(p.base, p.name, kind)) == locked {
+                // FC140: a lock from before SHA-256 is accepted, with a warning
+                print("  locked  " + locked + " (warning: an old FNV hash; `ark install` records " + now + ")\n");
             } else if locked != now {
                 print("  CHANGED: ark.lock has " + locked + ", installed is " + now + "\n");
                 problems = problems + 1;
@@ -7540,7 +7652,7 @@ fn ark_print_help() -> void {
     print("USAGE:\n");
     print("    ark <command> [options]\n\n");
     print("COMMANDS:\n");
-    print("    init [name]              Create a new ark.toml in the current directory\n");
+    print("    init [name]              Create ark.toml, src/main.fd and a CI skeleton in the current directory\n");
     print("        --author <a>         An author (again for more); --description <d>, --license <spdx>\n");
     print("    add <name> [options]     Add a pact (dependency)\n");
     print("        --dev                As a dev-dependency (for fid test; ark_modules/.dev/)\n");

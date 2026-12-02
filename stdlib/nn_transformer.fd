@@ -9,14 +9,15 @@
 // and adds the parameters' gradients to their grad_* fields.
 //
 // RoPE and ALiBi act inside the attention computation (RoPE rotates the
-// heads of q and k, ALiBi biases the scores), which MultiheadAttention
-// does not open: tr_rope_* and tr_alibi_* are the helpers, checked against
-// their formulas; wiring them into a block's attention is the sdpa-level
-// variant noted in the roadmap entry.
+// heads of q and k, ALiBi biases the scores). MultiheadAttention has a
+// positional forward/backward path, the blocks expose it as
+// forward_positional, and DecBlock also has an inference-only
+// forward_cached_step over the paged KV cache of AI38.
 
 use nn_module;
 use nn_layers;
 use nn_attention;
+use kv_cache;
 use activations;
 use math;
 
@@ -298,6 +299,30 @@ impl EncBlock {
         return self.ln2.forward(&tr_nd_add(&self.r1, &self.r2in));
     }
 
+
+    /// x [n, l, e] -> [n, l, e], with RoPE and/or ALiBi wired into the
+    /// self-attention heads. `backward` is the same method as after
+    /// `forward`: MultiheadAttention records the positional mode.
+    pub fn forward_positional(self: &mut EncBlock, x: &NdVec, rope_theta: f64, use_alibi: bool) -> NdVec {
+        self.x_in = x.clone();
+        if self.prenorm {
+            self.n1 = self.ln1.forward(x);
+            self.att = self.mha.forward_positional(&self.n1, &self.n1, &self.n1, &mask_none(), &mask_none(), false, rope_theta, use_alibi).out;
+            self.r1 = tr_nd_add(x, &self.att);
+            self.n2 = self.ln2.forward(&self.r1);
+            self.a1 = self.fc1.forward(&self.n2);
+            self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+            self.r2in = self.fc2.forward(&self.act);
+            return tr_nd_add(&self.r1, &self.r2in);
+        }
+        self.att = self.mha.forward_positional(x, x, x, &mask_none(), &mask_none(), false, rope_theta, use_alibi).out;
+        self.r1 = self.ln1.forward(&tr_nd_add(x, &self.att));
+        self.a1 = self.fc1.forward(&self.r1);
+        self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+        self.r2in = self.fc2.forward(&self.act);
+        return self.ln2.forward(&tr_nd_add(&self.r1, &self.r2in));
+    }
+
     /// The gradient of the input; the parameters' gradients accumulate in
     /// the layers' grad_* fields.
     pub fn backward(self: &mut EncBlock, gy: &NdVec) -> NdVec {
@@ -335,6 +360,155 @@ impl EncBlock {
         self.fc1.zero_grad();
         self.fc2.zero_grad();
     }
+}
+
+
+// --- row inference helpers for the cached decoder ---
+
+fn tr_linear_row(l: &Linear, x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < l.out_features {
+        var acc: f64 = 0.0;
+        var i: i64 = 0;
+        while i < l.in_features {
+            acc = acc + x.get(i) * l.weight.get(o * l.in_features + i);
+            i = i + 1;
+        }
+        if l.has_bias {
+            acc = acc + l.bias.get(o);
+        }
+        out.push(acc);
+        o = o + 1;
+    }
+    return out;
+}
+
+fn tr_ln_row(ln: &LayerNorm, x: &Vec<f64>) -> Vec<f64> {
+    val d: i64 = x.len();
+    var sum: f64 = 0.0;
+    var i: i64 = 0;
+    while i < d {
+        sum = sum + x.get(i);
+        i = i + 1;
+    }
+    val mu: f64 = sum / d as f64;
+    var vv: f64 = 0.0;
+    i = 0;
+    while i < d {
+        val z: f64 = x.get(i) - mu;
+        vv = vv + z * z;
+        i = i + 1;
+    }
+    val istd: f64 = 1.0 / math_sqrt(vv / d as f64 + ln.eps);
+    var out: Vec<f64> = Vec::new();
+    i = 0;
+    while i < d {
+        var y: f64 = (x.get(i) - mu) * istd;
+        if ln.elementwise_affine {
+            y = y * ln.weight.get(i);
+        }
+        if ln.has_bias {
+            y = y + ln.bias.get(i);
+        }
+        out.push(y);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tr_mha_proj_row(m: &MultiheadAttention, x: &Vec<f64>, part: i64) -> Vec<f64> {
+    val e: i64 = m.embed_dim;
+    var out: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < e {
+        var acc: f64 = 0.0;
+        var i: i64 = 0;
+        while i < e {
+            acc = acc + x.get(i) * m.in_proj_weight.get((part * e + o) * e + i);
+            i = i + 1;
+        }
+        if m.has_bias {
+            acc = acc + m.in_proj_bias.get(part * e + o);
+        }
+        out.push(acc);
+        o = o + 1;
+    }
+    return out;
+}
+
+fn tr_rope_row(x: &Vec<f64>, pos: i64, h: i64, d: i64, theta: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var hh: i64 = 0;
+    while hh < h {
+        var i: i64 = 0;
+        while i < d / 2 {
+            val a: f64 = tr_rope_angle(pos, i, d, theta);
+            val ca: f64 = math_cos(a);
+            val sa: f64 = math_sin(a);
+            val at: i64 = hh * d + 2 * i;
+            val u: f64 = x.get(at);
+            val v: f64 = x.get(at + 1);
+            out.set(at, u * ca - v * sa);
+            out.set(at + 1, u * sa + v * ca);
+            i = i + 1;
+        }
+        hh = hh + 1;
+    }
+    return out;
+}
+
+fn tr_cached_attend(p: &KvPool, s: &KvSeq, layer: i64, q: &Vec<f64>, pos: i64, use_alibi: bool) -> Vec<f64> {
+    if !use_alibi {
+        return kvp_attend(p, s, layer, q, pos);
+    }
+    val lo: i64 = kv_window_start(pos, p.window);
+    val row: i64 = p.num_heads * p.head_dim;
+    val slopes: Vec<f64> = tr_alibi_slopes(p.num_heads);
+    var out: Vec<f64> = Vec::filled(row, 0.0);
+    var h: i64 = 0;
+    while h < p.num_heads {
+        var scores: Vec<f64> = Vec::new();
+        var m: f64 = 0.0;
+        var t: i64 = lo;
+        while t <= pos {
+            val rk: Vec<f64> = kvp_read_k(p, s, layer, t);
+            var acc: f64 = 0.0;
+            var d: i64 = 0;
+            while d < p.head_dim {
+                acc = acc + q.get(h * p.head_dim + d) * rk.get(h * p.head_dim + d);
+                d = d + 1;
+            }
+            val sc: f64 = acc / math_sqrt(p.head_dim as f64) - slopes.get(h) * (pos - t) as f64;
+            scores.push(sc);
+            if t == lo || sc > m {
+                m = sc;
+            }
+            t = t + 1;
+        }
+        var sum: f64 = 0.0;
+        var j: i64 = 0;
+        while j < scores.len() {
+            val ex: f64 = math_exp(scores.get(j) - m);
+            scores.set(j, ex);
+            sum = sum + ex;
+            j = j + 1;
+        }
+        var d2: i64 = 0;
+        while d2 < p.head_dim {
+            var acc2: f64 = 0.0;
+            t = lo;
+            while t <= pos {
+                val rv: Vec<f64> = kvp_read_v(p, s, layer, t);
+                acc2 = acc2 + scores.get(t - lo) / sum * rv.get(h * p.head_dim + d2);
+                t = t + 1;
+            }
+            out.set(h * p.head_dim + d2, acc2);
+            d2 = d2 + 1;
+        }
+        h = h + 1;
+    }
+    return out;
 }
 
 // --- the decoder block ---
@@ -388,11 +562,9 @@ impl DecBlock {
     /// x [n, l, e] -> [n, l, e] with causal self-attention.
     pub fn forward(self: &mut DecBlock, x: &NdVec) -> NdVec {
         self.x_in = x.clone();
-        val l: i64 = x.shape.get(x.shape.len() - 2);
-        val cm: AttnMask = mask_causal(l, l);
         if self.prenorm {
             self.n1 = self.ln1.forward(x);
-            self.att = self.mha.forward(&self.n1, &self.n1, &self.n1, &mask_none(), &cm, false);
+            self.att = self.mha.forward(&self.n1, &self.n1, &self.n1, &mask_none(), &mask_none(), true);
             self.r1 = tr_nd_add(x, &self.att);
             self.n2 = self.ln2.forward(&self.r1);
             self.a1 = self.fc1.forward(&self.n2);
@@ -400,12 +572,97 @@ impl DecBlock {
             self.r2in = self.fc2.forward(&self.act);
             return tr_nd_add(&self.r1, &self.r2in);
         }
-        self.att = self.mha.forward(x, x, x, &mask_none(), &cm, false);
+        self.att = self.mha.forward(x, x, x, &mask_none(), &mask_none(), true);
         self.r1 = self.ln1.forward(&tr_nd_add(x, &self.att));
         self.a1 = self.fc1.forward(&self.r1);
         self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
         self.r2in = self.fc2.forward(&self.act);
         return self.ln2.forward(&tr_nd_add(&self.r1, &self.r2in));
+    }
+
+
+    /// x [n, l, e] -> [n, l, e] with causal self-attention and RoPE/ALiBi
+    /// wired into the attention heads. `backward` is the same method as
+    /// after `forward` and includes the inverse rotations.
+    pub fn forward_positional(self: &mut DecBlock, x: &NdVec, rope_theta: f64, use_alibi: bool) -> NdVec {
+        self.x_in = x.clone();
+        if self.prenorm {
+            self.n1 = self.ln1.forward(x);
+            self.att = self.mha.forward_positional(&self.n1, &self.n1, &self.n1, &mask_none(), &mask_none(), true, rope_theta, use_alibi).out;
+            self.r1 = tr_nd_add(x, &self.att);
+            self.n2 = self.ln2.forward(&self.r1);
+            self.a1 = self.fc1.forward(&self.n2);
+            self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+            self.r2in = self.fc2.forward(&self.act);
+            return tr_nd_add(&self.r1, &self.r2in);
+        }
+        self.att = self.mha.forward_positional(x, x, x, &mask_none(), &mask_none(), true, rope_theta, use_alibi).out;
+        self.r1 = self.ln1.forward(&tr_nd_add(x, &self.att));
+        self.a1 = self.fc1.forward(&self.r1);
+        self.act = nd(self.a1.shape.clone(), act_relu(self.a1.data.clone()));
+        self.r2in = self.fc2.forward(&self.act);
+        return self.ln2.forward(&tr_nd_add(&self.r1, &self.r2in));
+    }
+
+
+    /// Inference-only cached decode step for one token embedding row x.
+    /// The position is seq.len (call prefill tokens in order, then each
+    /// decode token once); the projected, already-RoPE-rotated key and the
+    /// value are written into the AI38 paged cache. Returns the block's
+    /// output row. No backward state is kept.
+    pub fn forward_cached_step(self: &mut DecBlock, x: &Vec<f64>, pool: &mut KvPool, seq: &mut KvSeq, layer: i64, rope_theta: f64, use_alibi: bool) -> Vec<f64> {
+        val e: i64 = self.embed_dim;
+        val h: i64 = self.mha.num_heads;
+        val d: i64 = e / h;
+        if x.len() != e {
+            panic("DecBlock cached step: input row width");
+        }
+        if pool.num_heads != h || pool.head_dim != d {
+            panic("DecBlock cached step: pool attention shape");
+        }
+        if rope_theta > 0.0 && d % 2 != 0 {
+            panic("DecBlock cached step: RoPE needs an even head width");
+        }
+        val pos: i64 = seq.len;
+        var xn: Vec<f64> = x.clone();
+        if self.prenorm {
+            xn = tr_ln_row(&self.ln1, x);
+        }
+        var q: Vec<f64> = tr_mha_proj_row(&self.mha, &xn, 0);
+        var k: Vec<f64> = tr_mha_proj_row(&self.mha, &xn, 1);
+        val v: Vec<f64> = tr_mha_proj_row(&self.mha, &xn, 2);
+        if rope_theta > 0.0 {
+            q = tr_rope_row(&q, pos, h, d, rope_theta);
+            k = tr_rope_row(&k, pos, h, d, rope_theta);
+        }
+        if !kvp_reserve(pool, seq, 1) {
+            panic("DecBlock cached step: the KV pool is full");
+        }
+        kvp_write(pool, seq, layer, pos, &k, &v);
+        val ctx: Vec<f64> = tr_cached_attend(pool, seq, layer, &q, pos, use_alibi);
+        val ao: Vec<f64> = tr_linear_row(&self.mha.out_proj, &ctx);
+        var r1: Vec<f64> = tr_add(x, &ao);
+        var ff_in: Vec<f64> = r1.clone();
+        if self.prenorm {
+            ff_in = tr_ln_row(&self.ln2, &r1);
+        } else {
+            r1 = tr_ln_row(&self.ln1, &r1);
+            ff_in = r1.clone();
+        }
+        var a1: Vec<f64> = tr_linear_row(&self.fc1, &ff_in);
+        var i: i64 = 0;
+        while i < a1.len() {
+            if a1.get(i) < 0.0 {
+                a1.set(i, 0.0);
+            }
+            i = i + 1;
+        }
+        val a2: Vec<f64> = tr_linear_row(&self.fc2, &a1);
+        val r2: Vec<f64> = tr_add(&r1, &a2);
+        if self.prenorm {
+            return r2;
+        }
+        return tr_ln_row(&self.ln2, &r2);
     }
 
     /// The gradient of the input (same algebra as the encoder's).

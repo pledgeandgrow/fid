@@ -4,8 +4,9 @@
 > Fides compiler safely. Read this before making changes.
 >
 > **Fides is self-hosted and independent.** The primary compiler is in
-> `compiler/*.fd` (65 modules, ~357K lines). The Rust source in `src/*.rs`
-> (57 files, ~114K lines) is the bootstrap reference, frozen: it builds
+> `compiler/*.fd`; exact current counts are generated in
+> docs/reference/counts.md. The Rust source in `src/*.rs` is the bootstrap
+> reference, frozen: it builds
 > stage 1 when `compiler/*.fd` changes and runs the test harness. The
 > language is what `fid` accepts: docs/reference/reference.md.
 >
@@ -296,7 +297,8 @@ FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh aarch64-linux
 ## Current Baseline (Nov 30 2026 — v0.8.8-unstable, 3-stage fixpoint checked; C lanes under QEMU Nov 30)
 
 > Project-wide numbers are kept in docs/reference/selfhost.md → "Numbers"
-> (CURRENT.md was removed on Nov 8); keep the two in step.
+> and generated in docs/reference/counts.md (CURRENT.md was removed on
+> Nov 8); keep the sources in step.
 >
 > Nov 30: v0.8.8-unstable (Fid-Setup-0.8.8.exe). Its fid.exe comes from
 > the 3-stage release bootstrap, stage 2 == stage 3 (147,323,390 bytes of

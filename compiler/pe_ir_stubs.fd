@@ -1017,6 +1017,19 @@ pub fn PeirGen_call_runtime(self: &mut PeirGen, name: str) -> void {
 }
 
 /// Place the label of function `name` (16-byte aligned).
+/// FC94: primitive `name` (when it has a label not yet placed) at the code
+/// of label `at`, already placed: another entry to the same function.
+pub fn PeirGen_alias_prim(self: &mut PeirGen, name: str, at: i64) -> void {
+    if !HashMap_contains(self.func_labels, name) || at < 0 || at >= self.enc.labels.len() {
+        return;
+    }
+    var l: i64 = HashMap_get(self.func_labels, name);
+    if l < 0 || l >= self.enc.labels.len() || self.enc.labels.get(l) >= 0 || self.enc.labels.get(at) < 0 {
+        return;
+    }
+    PeirEnc_set_label(&mut self.enc, l, self.enc.labels.get(at));
+}
+
 pub fn PeirGen_place_fn(self: &mut PeirGen, name: str) -> void {
     var label: i64 = HashMap_get(self.func_labels, name);
     PeirEnc_align_to(&mut self.enc, 16);
@@ -5380,6 +5393,12 @@ pub fn PeirGen_gen_malloc(self: &mut PeirGen) -> void {
     if g_pe_leaks && !self.bare_mode && !g_pe_uefi {
         PeirGen_gen_leak_thunk(self, "pert_leak_malloc");
         PeirGen_place_fn(self, "pe_lk_raw_malloc");
+    } else {
+        // FC94 (known-bugs 2g.114): without --leaks the block allocator is
+        // p_malloc itself. pert_leak_malloc is still compiled in when a
+        // program names it in a string (the compiler does: the thunk call
+        // above), and its pe_lk_raw_malloc calls had no label to land on
+        PeirGen_alias_prim(self, "pe_lk_raw_malloc", label);
     }
 
     if self.bare_mode {
@@ -5437,6 +5456,9 @@ pub fn PeirGen_gen_free(self: &mut PeirGen) -> void {
     if g_pe_leaks && !self.bare_mode && !g_pe_uefi {
         PeirGen_gen_leak_thunk(self, "pert_leak_free");
         PeirGen_place_fn(self, "pe_lk_raw_free");
+    } else {
+        // FC94: without --leaks the block allocator is p_free itself
+        PeirGen_alias_prim(self, "pe_lk_raw_free", label);
     }
 
     if self.bare_mode {
@@ -10408,6 +10430,62 @@ fn pe_asm_fixed(m: str) -> Vec<i64> {
     return v;
 }
 
+/// FC105: `lea dst, [base]` or `lea dst, [base + index]` (no scale, no
+/// displacement); "" or the reason it is not supported.
+fn pe_asm_lea(o: &mut PeAsmOut, dst: i64, mem: str) -> str {
+    if !str_starts_with(mem, "[") || !str_ends_with(mem, "]") {
+        return "needs a [register] or [register + register] operand";
+    }
+    var inner: str = str_slice(mem, 1, str_len(mem) - 1);
+    var parts: Vec<str> = str_split(inner, "+");
+    var base: i64 = pe_asm_reg64(str_trim(parts.get(0)));
+    var idx: i64 = 0 - 1;
+    if parts.len() == 2 {
+        idx = pe_asm_reg64(str_trim(parts.get(1)));
+        if idx < 0 || idx == 4 {
+            // (rsp cannot be an index)
+            return "unsupported operands";
+        }
+    } else if parts.len() != 1 {
+        return "unsupported operands";
+    }
+    if base < 0 {
+        return "unsupported operands";
+    }
+    var rex: i64 = 0x48;
+    if dst >= 8 {
+        rex = rex | 4;
+    }
+    if idx >= 8 {
+        rex = rex | 2;
+    }
+    if base >= 8 {
+        rex = rex | 1;
+    }
+    o.b.push(rex);
+    o.b.push(0x8D);
+    var md: i64 = 0;
+    if (base & 7) == 5 {
+        // [rbp/r13] has no mod-0 form: [base + 0]
+        md = 0x40;
+    }
+    if idx >= 0 || (base & 7) == 4 {
+        // a SIB byte: the index (100: none, for [rsp/r12]) and the base
+        var sib_idx: i64 = 4;
+        if idx >= 0 {
+            sib_idx = idx & 7;
+        }
+        o.b.push(md | ((dst & 7) << 3) | 4);
+        o.b.push((sib_idx << 3) | (base & 7));
+    } else {
+        o.b.push(md | ((dst & 7) << 3) | (base & 7));
+    }
+    if md == 0x40 {
+        o.b.push(0);
+    }
+    return "";
+}
+
 /// Encode one instruction into `out`; "" or the reason it is not supported.
 fn pe_asm_one(o: &mut PeAsmOut, line: str) -> str {
     var s: str = str_trim(str_to_lower(line));
@@ -10661,6 +10739,22 @@ fn pe_asm_one(o: &mut PeAsmOut, line: str) -> str {
         o.b.push(0xC0 | (ext1 << 3) | (r1 & 7));
         return "";
     }
+    if m == "imul" && ops.len() == 2 && pe_asm_reg64(ops.get(0)) >= 0 && pe_asm_reg64(ops.get(1)) >= 0 {
+        // FC105: imul r64, r64 (REX.W 0F AF /r), so an unknown template is
+        // an error and test_asm_c's runs instead of giving 0
+        var md: i64 = pe_asm_reg64(ops.get(0));
+        var ms: i64 = pe_asm_reg64(ops.get(1));
+        o.b.push(pe_asm_rex(true, md, ms));
+        o.b.push(0x0F);
+        o.b.push(0xAF);
+        o.b.push(0xC0 | ((md & 7) << 3) | (ms & 7));
+        return "";
+    }
+    if m == "lea" && ops.len() == 2 && pe_asm_reg64(ops.get(0)) >= 0 {
+        // FC105: lea r64, [base] or [base + index] (REX.W 8D /r, a SIB byte
+        // for the index; rbp/r13 as base take a zero disp8)
+        return pe_asm_lea(o, pe_asm_reg64(ops.get(0)), ops.get(1));
+    }
     if ops.len() == 2 {
         var a: str = ops.get(0);
         var b: str = ops.get(1);
@@ -10862,8 +10956,82 @@ pub fn pe_asm_privileged(template: str) -> bool {
     return false;
 }
 
-/// Errors of asm! templates the bare build could not encode.
+/// Errors of asm! templates the bare build could not encode (FC105: and
+/// those of a Windows process, pe_ir_generate_pe).
 pub var g_pe_asm_errors: Vec<str> = Vec::new();
+
+// --- FC66: persist variables on the native backends ------------------------
+// `fid run` keeps a `persist var`'s value from one call of its function to
+// the next (interp.fd PersistLoad/PersistSave) and the C path keeps an
+// integer, float or bool in a static word of its function (codegen_c.fd
+// cg_persist_decls). pe_ir, nat_ir and wasm keep the same in a data word
+// per variable and function, beside a word that says it was saved: a
+// PersistLoad reads the saved word when the flag is set, else the default;
+// a PersistSave writes the word and sets the flag. A str, Vec, map or
+// struct persist still starts from its default (as on C).
+
+/// FC66: is a persist variable of type `ty` kept in a data word (an
+/// integer, a float or a bool; cg_persist_word's rule)?
+pub fn pe_persist_word(ty: IrType) -> bool {
+    match ty {
+        IrType::I8 => {
+            return true;
+        }
+        IrType::I16 => {
+            return true;
+        }
+        IrType::I32 => {
+            return true;
+        }
+        IrType::I64 => {
+            return true;
+        }
+        IrType::U8 => {
+            return true;
+        }
+        IrType::U16 => {
+            return true;
+        }
+        IrType::U32 => {
+            return true;
+        }
+        IrType::U64 => {
+            return true;
+        }
+        IrType::F32 => {
+            return true;
+        }
+        IrType::F64 => {
+            return true;
+        }
+        IrType::Bool => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC66: the name of the data words of persist variable `var` of function
+/// `func_name`: one pair per variable and function, the function a
+/// specialized clone was made from (iropt.fd iro_clone_function, recorded
+/// by ir_note_fn_clone) standing for the clone, so every copy of the
+/// function shares the value. ':' is in no global's name.
+pub fn pe_persist_key(func_name: str, var: str) -> str {
+    var f: str = func_name;
+    var n: i64 = 0;
+    while n < 16 {
+        var o: str = ir_fn_alias_of(f);
+        if str_len(o) == 0 {
+            n = 16;
+        } else {
+            f = o;
+            n = n + 1;
+        }
+    }
+    return "__persist:" + f + ":" + var;
+}
 
 /// DB3: the input file and its functions (comma-separated), set by
 /// pe_lines_setup for a debug build: pe_ir writes DWARF line tables for

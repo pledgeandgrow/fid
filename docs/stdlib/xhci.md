@@ -4,94 +4,94 @@
 
 ## Contents
 
-- [XHCI_CAPLENGTH:](#XHCI_CAPLENGTH:) (const)
-- [XHCI_HCIVERSION:](#XHCI_HCIVERSION:) (const)
-- [XHCI_HCSPARAMS1:](#XHCI_HCSPARAMS1:) (const)
-- [XHCI_HCSPARAMS2:](#XHCI_HCSPARAMS2:) (const)
-- [XHCI_HCSPARAMS3:](#XHCI_HCSPARAMS3:) (const)
-- [XHCI_HCCPARAMS1:](#XHCI_HCCPARAMS1:) (const)
-- [XHCI_DBOFF:](#XHCI_DBOFF:) (const)
-- [XHCI_RTSOFF:](#XHCI_RTSOFF:) (const)
-- [XHCI_HCCPARAMS2:](#XHCI_HCCPARAMS2:) (const)
-- [XHCI_USBCMD:](#XHCI_USBCMD:) (const)
-- [XHCI_USBSTS:](#XHCI_USBSTS:) (const)
-- [XHCI_PAGESIZE:](#XHCI_PAGESIZE:) (const)
-- [XHCI_DNCTRL:](#XHCI_DNCTRL:) (const)
-- [XHCI_CRCR:](#XHCI_CRCR:) (const)
-- [XHCI_DCBAAP:](#XHCI_DCBAAP:) (const)
-- [XHCI_CONFIG:](#XHCI_CONFIG:) (const)
-- [XHCI_PORTS:](#XHCI_PORTS:) (const)
-- [USBCMD_RS:](#USBCMD_RS:) (const)
-- [USBCMD_HCRST:](#USBCMD_HCRST:) (const)
-- [USBCMD_INTE:](#USBCMD_INTE:) (const)
-- [USBCMD_HSEE:](#USBCMD_HSEE:) (const)
-- [USBSTS_HCH:](#USBSTS_HCH:) (const)
-- [USBSTS_HSE:](#USBSTS_HSE:) (const)
-- [USBSTS_EINT:](#USBSTS_EINT:) (const)
-- [USBSTS_PCD:](#USBSTS_PCD:) (const)
-- [USBSTS_CNR:](#USBSTS_CNR:) (const)
-- [USBSTS_HCE:](#USBSTS_HCE:) (const)
-- [PORTSC_CCS:](#PORTSC_CCS:) (const)
-- [PORTSC_PED:](#PORTSC_PED:) (const)
-- [PORTSC_OCA:](#PORTSC_OCA:) (const)
-- [PORTSC_PR:](#PORTSC_PR:) (const)
-- [PORTSC_PP:](#PORTSC_PP:) (const)
-- [PORTSC_LWS:](#PORTSC_LWS:) (const)
-- [PORTSC_CSC:](#PORTSC_CSC:) (const)
-- [PORTSC_PEC:](#PORTSC_PEC:) (const)
-- [PORTSC_WRC:](#PORTSC_WRC:) (const)
-- [PORTSC_OCC:](#PORTSC_OCC:) (const)
-- [PORTSC_PRC:](#PORTSC_PRC:) (const)
-- [PORTSC_PLC:](#PORTSC_PLC:) (const)
-- [PORTSC_CEC:](#PORTSC_CEC:) (const)
-- [PORTSC_WPR:](#PORTSC_WPR:) (const)
-- [PORTSC_RW1C:](#PORTSC_RW1C:) (const)
-- [XHCI_SPEED_FULL:](#XHCI_SPEED_FULL:) (const)
-- [XHCI_SPEED_LOW:](#XHCI_SPEED_LOW:) (const)
-- [XHCI_SPEED_HIGH:](#XHCI_SPEED_HIGH:) (const)
-- [XHCI_SPEED_SUPER:](#XHCI_SPEED_SUPER:) (const)
-- [XHCI_SPEED_SUPER_PLUS:](#XHCI_SPEED_SUPER_PLUS:) (const)
-- [TRB_NORMAL:](#TRB_NORMAL:) (const)
-- [TRB_SETUP:](#TRB_SETUP:) (const)
-- [TRB_DATA:](#TRB_DATA:) (const)
-- [TRB_STATUS:](#TRB_STATUS:) (const)
-- [TRB_ISOCH:](#TRB_ISOCH:) (const)
-- [TRB_LINK:](#TRB_LINK:) (const)
-- [TRB_EVENT_DATA:](#TRB_EVENT_DATA:) (const)
-- [TRB_NOOP:](#TRB_NOOP:) (const)
-- [TRB_ENABLE_SLOT:](#TRB_ENABLE_SLOT:) (const)
-- [TRB_DISABLE_SLOT:](#TRB_DISABLE_SLOT:) (const)
-- [TRB_ADDRESS_DEVICE:](#TRB_ADDRESS_DEVICE:) (const)
-- [TRB_CONFIGURE_EP:](#TRB_CONFIGURE_EP:) (const)
-- [TRB_EVALUATE_CTX:](#TRB_EVALUATE_CTX:) (const)
-- [TRB_RESET_EP:](#TRB_RESET_EP:) (const)
-- [TRB_STOP_EP:](#TRB_STOP_EP:) (const)
-- [TRB_SET_TR_DEQ:](#TRB_SET_TR_DEQ:) (const)
-- [TRB_RESET_DEVICE:](#TRB_RESET_DEVICE:) (const)
-- [TRB_NOOP_CMD:](#TRB_NOOP_CMD:) (const)
-- [TRB_TRANSFER_EVENT:](#TRB_TRANSFER_EVENT:) (const)
-- [TRB_CMD_COMPLETION:](#TRB_CMD_COMPLETION:) (const)
-- [TRB_PORT_STATUS:](#TRB_PORT_STATUS:) (const)
-- [TRB_HC_EVENT:](#TRB_HC_EVENT:) (const)
-- [TRB_CYCLE:](#TRB_CYCLE:) (const)
-- [TRB_TC:](#TRB_TC:) (const)
-- [TRB_ENT:](#TRB_ENT:) (const)
-- [TRB_ISP:](#TRB_ISP:) (const)
-- [TRB_CH:](#TRB_CH:) (const)
-- [TRB_IOC:](#TRB_IOC:) (const)
-- [TRB_IDT:](#TRB_IDT:) (const)
-- [TRB_DIR_IN:](#TRB_DIR_IN:) (const)
-- [CC_SUCCESS:](#CC_SUCCESS:) (const)
-- [CC_DATA_BUFFER:](#CC_DATA_BUFFER:) (const)
-- [CC_BABBLE:](#CC_BABBLE:) (const)
-- [CC_TRANSACTION:](#CC_TRANSACTION:) (const)
-- [CC_TRB:](#CC_TRB:) (const)
-- [CC_STALL:](#CC_STALL:) (const)
-- [CC_NO_SLOTS:](#CC_NO_SLOTS:) (const)
-- [CC_SHORT_PACKET:](#CC_SHORT_PACKET:) (const)
-- [CC_PARAMETER:](#CC_PARAMETER:) (const)
-- [CC_CONTEXT_STATE:](#CC_CONTEXT_STATE:) (const)
-- [CC_STOPPED:](#CC_STOPPED:) (const)
+- [XHCI_CAPLENGTH](#XHCI_CAPLENGTH) (const)
+- [XHCI_HCIVERSION](#XHCI_HCIVERSION) (const)
+- [XHCI_HCSPARAMS1](#XHCI_HCSPARAMS1) (const)
+- [XHCI_HCSPARAMS2](#XHCI_HCSPARAMS2) (const)
+- [XHCI_HCSPARAMS3](#XHCI_HCSPARAMS3) (const)
+- [XHCI_HCCPARAMS1](#XHCI_HCCPARAMS1) (const)
+- [XHCI_DBOFF](#XHCI_DBOFF) (const)
+- [XHCI_RTSOFF](#XHCI_RTSOFF) (const)
+- [XHCI_HCCPARAMS2](#XHCI_HCCPARAMS2) (const)
+- [XHCI_USBCMD](#XHCI_USBCMD) (const)
+- [XHCI_USBSTS](#XHCI_USBSTS) (const)
+- [XHCI_PAGESIZE](#XHCI_PAGESIZE) (const)
+- [XHCI_DNCTRL](#XHCI_DNCTRL) (const)
+- [XHCI_CRCR](#XHCI_CRCR) (const)
+- [XHCI_DCBAAP](#XHCI_DCBAAP) (const)
+- [XHCI_CONFIG](#XHCI_CONFIG) (const)
+- [XHCI_PORTS](#XHCI_PORTS) (const)
+- [USBCMD_RS](#USBCMD_RS) (const)
+- [USBCMD_HCRST](#USBCMD_HCRST) (const)
+- [USBCMD_INTE](#USBCMD_INTE) (const)
+- [USBCMD_HSEE](#USBCMD_HSEE) (const)
+- [USBSTS_HCH](#USBSTS_HCH) (const)
+- [USBSTS_HSE](#USBSTS_HSE) (const)
+- [USBSTS_EINT](#USBSTS_EINT) (const)
+- [USBSTS_PCD](#USBSTS_PCD) (const)
+- [USBSTS_CNR](#USBSTS_CNR) (const)
+- [USBSTS_HCE](#USBSTS_HCE) (const)
+- [PORTSC_CCS](#PORTSC_CCS) (const)
+- [PORTSC_PED](#PORTSC_PED) (const)
+- [PORTSC_OCA](#PORTSC_OCA) (const)
+- [PORTSC_PR](#PORTSC_PR) (const)
+- [PORTSC_PP](#PORTSC_PP) (const)
+- [PORTSC_LWS](#PORTSC_LWS) (const)
+- [PORTSC_CSC](#PORTSC_CSC) (const)
+- [PORTSC_PEC](#PORTSC_PEC) (const)
+- [PORTSC_WRC](#PORTSC_WRC) (const)
+- [PORTSC_OCC](#PORTSC_OCC) (const)
+- [PORTSC_PRC](#PORTSC_PRC) (const)
+- [PORTSC_PLC](#PORTSC_PLC) (const)
+- [PORTSC_CEC](#PORTSC_CEC) (const)
+- [PORTSC_WPR](#PORTSC_WPR) (const)
+- [PORTSC_RW1C](#PORTSC_RW1C) (const)
+- [XHCI_SPEED_FULL](#XHCI_SPEED_FULL) (const)
+- [XHCI_SPEED_LOW](#XHCI_SPEED_LOW) (const)
+- [XHCI_SPEED_HIGH](#XHCI_SPEED_HIGH) (const)
+- [XHCI_SPEED_SUPER](#XHCI_SPEED_SUPER) (const)
+- [XHCI_SPEED_SUPER_PLUS](#XHCI_SPEED_SUPER_PLUS) (const)
+- [TRB_NORMAL](#TRB_NORMAL) (const)
+- [TRB_SETUP](#TRB_SETUP) (const)
+- [TRB_DATA](#TRB_DATA) (const)
+- [TRB_STATUS](#TRB_STATUS) (const)
+- [TRB_ISOCH](#TRB_ISOCH) (const)
+- [TRB_LINK](#TRB_LINK) (const)
+- [TRB_EVENT_DATA](#TRB_EVENT_DATA) (const)
+- [TRB_NOOP](#TRB_NOOP) (const)
+- [TRB_ENABLE_SLOT](#TRB_ENABLE_SLOT) (const)
+- [TRB_DISABLE_SLOT](#TRB_DISABLE_SLOT) (const)
+- [TRB_ADDRESS_DEVICE](#TRB_ADDRESS_DEVICE) (const)
+- [TRB_CONFIGURE_EP](#TRB_CONFIGURE_EP) (const)
+- [TRB_EVALUATE_CTX](#TRB_EVALUATE_CTX) (const)
+- [TRB_RESET_EP](#TRB_RESET_EP) (const)
+- [TRB_STOP_EP](#TRB_STOP_EP) (const)
+- [TRB_SET_TR_DEQ](#TRB_SET_TR_DEQ) (const)
+- [TRB_RESET_DEVICE](#TRB_RESET_DEVICE) (const)
+- [TRB_NOOP_CMD](#TRB_NOOP_CMD) (const)
+- [TRB_TRANSFER_EVENT](#TRB_TRANSFER_EVENT) (const)
+- [TRB_CMD_COMPLETION](#TRB_CMD_COMPLETION) (const)
+- [TRB_PORT_STATUS](#TRB_PORT_STATUS) (const)
+- [TRB_HC_EVENT](#TRB_HC_EVENT) (const)
+- [TRB_CYCLE](#TRB_CYCLE) (const)
+- [TRB_TC](#TRB_TC) (const)
+- [TRB_ENT](#TRB_ENT) (const)
+- [TRB_ISP](#TRB_ISP) (const)
+- [TRB_CH](#TRB_CH) (const)
+- [TRB_IOC](#TRB_IOC) (const)
+- [TRB_IDT](#TRB_IDT) (const)
+- [TRB_DIR_IN](#TRB_DIR_IN) (const)
+- [CC_SUCCESS](#CC_SUCCESS) (const)
+- [CC_DATA_BUFFER](#CC_DATA_BUFFER) (const)
+- [CC_BABBLE](#CC_BABBLE) (const)
+- [CC_TRANSACTION](#CC_TRANSACTION) (const)
+- [CC_TRB](#CC_TRB) (const)
+- [CC_STALL](#CC_STALL) (const)
+- [CC_NO_SLOTS](#CC_NO_SLOTS) (const)
+- [CC_SHORT_PACKET](#CC_SHORT_PACKET) (const)
+- [CC_PARAMETER](#CC_PARAMETER) (const)
+- [CC_CONTEXT_STATE](#CC_CONTEXT_STATE) (const)
+- [CC_STOPPED](#CC_STOPPED) (const)
 - [xhci_cc_name](#xhci_cc_name) (function)
 - [Trb](#Trb) (struct)
 - [trb_type](#trb_type) (function)
@@ -131,13 +131,13 @@
 - [xhci_event_pending](#xhci_event_pending) (function)
 - [xhci_event_pop](#xhci_event_pop) (function)
 - [xhci_erdp](#xhci_erdp) (function)
-- [EP_ISOCH_OUT:](#EP_ISOCH_OUT:) (const)
-- [EP_BULK_OUT:](#EP_BULK_OUT:) (const)
-- [EP_INTR_OUT:](#EP_INTR_OUT:) (const)
-- [EP_CONTROL:](#EP_CONTROL:) (const)
-- [EP_ISOCH_IN:](#EP_ISOCH_IN:) (const)
-- [EP_BULK_IN:](#EP_BULK_IN:) (const)
-- [EP_INTR_IN:](#EP_INTR_IN:) (const)
+- [EP_ISOCH_OUT](#EP_ISOCH_OUT) (const)
+- [EP_BULK_OUT](#EP_BULK_OUT) (const)
+- [EP_INTR_OUT](#EP_INTR_OUT) (const)
+- [EP_CONTROL](#EP_CONTROL) (const)
+- [EP_ISOCH_IN](#EP_ISOCH_IN) (const)
+- [EP_BULK_IN](#EP_BULK_IN) (const)
+- [EP_INTR_IN](#EP_INTR_IN) (const)
 - [xhci_dci](#xhci_dci) (function)
 - [xhci_ep_type](#xhci_ep_type) (function)
 - [xhci_ep0_max_packet](#xhci_ep0_max_packet) (function)
@@ -164,14 +164,14 @@
 - [xhci_portsc_preserve](#xhci_portsc_preserve) (function)
 - [xhci_port_reset](#xhci_port_reset) (function)
 - [xhci_port_ack](#xhci_port_ack) (function)
-- [XECP_LEGACY:](#XECP_LEGACY:) (const)
-- [XECP_PROTOCOL:](#XECP_PROTOCOL:) (const)
+- [XECP_LEGACY](#XECP_LEGACY) (const)
+- [XECP_PROTOCOL](#XECP_PROTOCOL) (const)
 - [xhci_ext_caps](#xhci_ext_caps) (function)
 - [xhci_legacy_handoff](#xhci_legacy_handoff) (function)
 - [XhciProtocol](#XhciProtocol) (struct)
 - [xhci_protocol](#xhci_protocol) (function)
 
-## XHCI_CAPLENGTH:
+## XHCI_CAPLENGTH
 
 ```fides
 pub const XHCI_CAPLENGTH: i64 = 0x00;
@@ -181,7 +181,7 @@ pub const XHCI_CAPLENGTH: i64 = 0x00;
 
 ---
 
-## XHCI_HCIVERSION:
+## XHCI_HCIVERSION
 
 ```fides
 pub const XHCI_HCIVERSION: i64 = 0x02;
@@ -191,7 +191,7 @@ pub const XHCI_HCIVERSION: i64 = 0x02;
 
 ---
 
-## XHCI_HCSPARAMS1:
+## XHCI_HCSPARAMS1
 
 ```fides
 pub const XHCI_HCSPARAMS1: i64 = 0x04;
@@ -201,7 +201,7 @@ pub const XHCI_HCSPARAMS1: i64 = 0x04;
 
 ---
 
-## XHCI_HCSPARAMS2:
+## XHCI_HCSPARAMS2
 
 ```fides
 pub const XHCI_HCSPARAMS2: i64 = 0x08;
@@ -211,7 +211,7 @@ pub const XHCI_HCSPARAMS2: i64 = 0x08;
 
 ---
 
-## XHCI_HCSPARAMS3:
+## XHCI_HCSPARAMS3
 
 ```fides
 pub const XHCI_HCSPARAMS3: i64 = 0x0C;
@@ -221,7 +221,7 @@ pub const XHCI_HCSPARAMS3: i64 = 0x0C;
 
 ---
 
-## XHCI_HCCPARAMS1:
+## XHCI_HCCPARAMS1
 
 ```fides
 pub const XHCI_HCCPARAMS1: i64 = 0x10;
@@ -231,7 +231,7 @@ pub const XHCI_HCCPARAMS1: i64 = 0x10;
 
 ---
 
-## XHCI_DBOFF:
+## XHCI_DBOFF
 
 ```fides
 pub const XHCI_DBOFF: i64 = 0x14;
@@ -241,7 +241,7 @@ pub const XHCI_DBOFF: i64 = 0x14;
 
 ---
 
-## XHCI_RTSOFF:
+## XHCI_RTSOFF
 
 ```fides
 pub const XHCI_RTSOFF: i64 = 0x18;
@@ -251,7 +251,7 @@ pub const XHCI_RTSOFF: i64 = 0x18;
 
 ---
 
-## XHCI_HCCPARAMS2:
+## XHCI_HCCPARAMS2
 
 ```fides
 pub const XHCI_HCCPARAMS2: i64 = 0x1C;
@@ -261,7 +261,7 @@ pub const XHCI_HCCPARAMS2: i64 = 0x1C;
 
 ---
 
-## XHCI_USBCMD:
+## XHCI_USBCMD
 
 ```fides
 pub const XHCI_USBCMD: i64 = 0x00;
@@ -271,7 +271,7 @@ pub const XHCI_USBCMD: i64 = 0x00;
 
 ---
 
-## XHCI_USBSTS:
+## XHCI_USBSTS
 
 ```fides
 pub const XHCI_USBSTS: i64 = 0x04;
@@ -281,7 +281,7 @@ pub const XHCI_USBSTS: i64 = 0x04;
 
 ---
 
-## XHCI_PAGESIZE:
+## XHCI_PAGESIZE
 
 ```fides
 pub const XHCI_PAGESIZE: i64 = 0x08;
@@ -291,7 +291,7 @@ pub const XHCI_PAGESIZE: i64 = 0x08;
 
 ---
 
-## XHCI_DNCTRL:
+## XHCI_DNCTRL
 
 ```fides
 pub const XHCI_DNCTRL: i64 = 0x14;
@@ -301,7 +301,7 @@ pub const XHCI_DNCTRL: i64 = 0x14;
 
 ---
 
-## XHCI_CRCR:
+## XHCI_CRCR
 
 ```fides
 pub const XHCI_CRCR: i64 = 0x18;
@@ -311,7 +311,7 @@ pub const XHCI_CRCR: i64 = 0x18;
 
 ---
 
-## XHCI_DCBAAP:
+## XHCI_DCBAAP
 
 ```fides
 pub const XHCI_DCBAAP: i64 = 0x30;
@@ -321,7 +321,7 @@ pub const XHCI_DCBAAP: i64 = 0x30;
 
 ---
 
-## XHCI_CONFIG:
+## XHCI_CONFIG
 
 ```fides
 pub const XHCI_CONFIG: i64 = 0x38;
@@ -331,7 +331,7 @@ pub const XHCI_CONFIG: i64 = 0x38;
 
 ---
 
-## XHCI_PORTS:
+## XHCI_PORTS
 
 ```fides
 pub const XHCI_PORTS: i64 = 0x400;
@@ -341,7 +341,7 @@ pub const XHCI_PORTS: i64 = 0x400;
 
 ---
 
-## USBCMD_RS:
+## USBCMD_RS
 
 ```fides
 pub const USBCMD_RS: i64 = 0x1;
@@ -351,7 +351,7 @@ pub const USBCMD_RS: i64 = 0x1;
 
 ---
 
-## USBCMD_HCRST:
+## USBCMD_HCRST
 
 ```fides
 pub const USBCMD_HCRST: i64 = 0x2;
@@ -361,7 +361,7 @@ pub const USBCMD_HCRST: i64 = 0x2;
 
 ---
 
-## USBCMD_INTE:
+## USBCMD_INTE
 
 ```fides
 pub const USBCMD_INTE: i64 = 0x4;
@@ -371,7 +371,7 @@ pub const USBCMD_INTE: i64 = 0x4;
 
 ---
 
-## USBCMD_HSEE:
+## USBCMD_HSEE
 
 ```fides
 pub const USBCMD_HSEE: i64 = 0x8;
@@ -381,7 +381,7 @@ pub const USBCMD_HSEE: i64 = 0x8;
 
 ---
 
-## USBSTS_HCH:
+## USBSTS_HCH
 
 ```fides
 pub const USBSTS_HCH: i64 = 0x1;
@@ -391,7 +391,7 @@ pub const USBSTS_HCH: i64 = 0x1;
 
 ---
 
-## USBSTS_HSE:
+## USBSTS_HSE
 
 ```fides
 pub const USBSTS_HSE: i64 = 0x4;
@@ -401,7 +401,7 @@ pub const USBSTS_HSE: i64 = 0x4;
 
 ---
 
-## USBSTS_EINT:
+## USBSTS_EINT
 
 ```fides
 pub const USBSTS_EINT: i64 = 0x8;
@@ -411,7 +411,7 @@ pub const USBSTS_EINT: i64 = 0x8;
 
 ---
 
-## USBSTS_PCD:
+## USBSTS_PCD
 
 ```fides
 pub const USBSTS_PCD: i64 = 0x10;
@@ -421,7 +421,7 @@ pub const USBSTS_PCD: i64 = 0x10;
 
 ---
 
-## USBSTS_CNR:
+## USBSTS_CNR
 
 ```fides
 pub const USBSTS_CNR: i64 = 0x800;
@@ -431,7 +431,7 @@ pub const USBSTS_CNR: i64 = 0x800;
 
 ---
 
-## USBSTS_HCE:
+## USBSTS_HCE
 
 ```fides
 pub const USBSTS_HCE: i64 = 0x1000;
@@ -441,7 +441,7 @@ pub const USBSTS_HCE: i64 = 0x1000;
 
 ---
 
-## PORTSC_CCS:
+## PORTSC_CCS
 
 ```fides
 pub const PORTSC_CCS: i64 = 0x1;
@@ -451,7 +451,7 @@ pub const PORTSC_CCS: i64 = 0x1;
 
 ---
 
-## PORTSC_PED:
+## PORTSC_PED
 
 ```fides
 pub const PORTSC_PED: i64 = 0x2;
@@ -461,7 +461,7 @@ pub const PORTSC_PED: i64 = 0x2;
 
 ---
 
-## PORTSC_OCA:
+## PORTSC_OCA
 
 ```fides
 pub const PORTSC_OCA: i64 = 0x8;
@@ -471,7 +471,7 @@ pub const PORTSC_OCA: i64 = 0x8;
 
 ---
 
-## PORTSC_PR:
+## PORTSC_PR
 
 ```fides
 pub const PORTSC_PR: i64 = 0x10;
@@ -481,7 +481,7 @@ pub const PORTSC_PR: i64 = 0x10;
 
 ---
 
-## PORTSC_PP:
+## PORTSC_PP
 
 ```fides
 pub const PORTSC_PP: i64 = 0x200;
@@ -491,7 +491,7 @@ pub const PORTSC_PP: i64 = 0x200;
 
 ---
 
-## PORTSC_LWS:
+## PORTSC_LWS
 
 ```fides
 pub const PORTSC_LWS: i64 = 0x10000;
@@ -501,7 +501,7 @@ pub const PORTSC_LWS: i64 = 0x10000;
 
 ---
 
-## PORTSC_CSC:
+## PORTSC_CSC
 
 ```fides
 pub const PORTSC_CSC: i64 = 0x20000;
@@ -511,7 +511,7 @@ pub const PORTSC_CSC: i64 = 0x20000;
 
 ---
 
-## PORTSC_PEC:
+## PORTSC_PEC
 
 ```fides
 pub const PORTSC_PEC: i64 = 0x40000;
@@ -521,7 +521,7 @@ pub const PORTSC_PEC: i64 = 0x40000;
 
 ---
 
-## PORTSC_WRC:
+## PORTSC_WRC
 
 ```fides
 pub const PORTSC_WRC: i64 = 0x80000;
@@ -531,7 +531,7 @@ pub const PORTSC_WRC: i64 = 0x80000;
 
 ---
 
-## PORTSC_OCC:
+## PORTSC_OCC
 
 ```fides
 pub const PORTSC_OCC: i64 = 0x100000;
@@ -541,7 +541,7 @@ pub const PORTSC_OCC: i64 = 0x100000;
 
 ---
 
-## PORTSC_PRC:
+## PORTSC_PRC
 
 ```fides
 pub const PORTSC_PRC: i64 = 0x200000;
@@ -551,7 +551,7 @@ pub const PORTSC_PRC: i64 = 0x200000;
 
 ---
 
-## PORTSC_PLC:
+## PORTSC_PLC
 
 ```fides
 pub const PORTSC_PLC: i64 = 0x400000;
@@ -561,7 +561,7 @@ pub const PORTSC_PLC: i64 = 0x400000;
 
 ---
 
-## PORTSC_CEC:
+## PORTSC_CEC
 
 ```fides
 pub const PORTSC_CEC: i64 = 0x800000;
@@ -571,7 +571,7 @@ pub const PORTSC_CEC: i64 = 0x800000;
 
 ---
 
-## PORTSC_WPR:
+## PORTSC_WPR
 
 ```fides
 pub const PORTSC_WPR: i64 = 0x80000000;
@@ -581,7 +581,7 @@ pub const PORTSC_WPR: i64 = 0x80000000;
 
 ---
 
-## PORTSC_RW1C:
+## PORTSC_RW1C
 
 Write-1-to-clear change bits (and PED, which a 1 would disable).
 
@@ -593,7 +593,7 @@ pub const PORTSC_RW1C: i64 = 0x00FE0002;
 
 ---
 
-## XHCI_SPEED_FULL:
+## XHCI_SPEED_FULL
 
 ```fides
 pub const XHCI_SPEED_FULL: i64 = 1;
@@ -603,7 +603,7 @@ pub const XHCI_SPEED_FULL: i64 = 1;
 
 ---
 
-## XHCI_SPEED_LOW:
+## XHCI_SPEED_LOW
 
 ```fides
 pub const XHCI_SPEED_LOW: i64 = 2;
@@ -613,7 +613,7 @@ pub const XHCI_SPEED_LOW: i64 = 2;
 
 ---
 
-## XHCI_SPEED_HIGH:
+## XHCI_SPEED_HIGH
 
 ```fides
 pub const XHCI_SPEED_HIGH: i64 = 3;
@@ -623,7 +623,7 @@ pub const XHCI_SPEED_HIGH: i64 = 3;
 
 ---
 
-## XHCI_SPEED_SUPER:
+## XHCI_SPEED_SUPER
 
 ```fides
 pub const XHCI_SPEED_SUPER: i64 = 4;
@@ -633,7 +633,7 @@ pub const XHCI_SPEED_SUPER: i64 = 4;
 
 ---
 
-## XHCI_SPEED_SUPER_PLUS:
+## XHCI_SPEED_SUPER_PLUS
 
 ```fides
 pub const XHCI_SPEED_SUPER_PLUS: i64 = 5;
@@ -643,7 +643,7 @@ pub const XHCI_SPEED_SUPER_PLUS: i64 = 5;
 
 ---
 
-## TRB_NORMAL:
+## TRB_NORMAL
 
 ```fides
 pub const TRB_NORMAL: i64 = 1;
@@ -653,7 +653,7 @@ pub const TRB_NORMAL: i64 = 1;
 
 ---
 
-## TRB_SETUP:
+## TRB_SETUP
 
 ```fides
 pub const TRB_SETUP: i64 = 2;
@@ -663,7 +663,7 @@ pub const TRB_SETUP: i64 = 2;
 
 ---
 
-## TRB_DATA:
+## TRB_DATA
 
 ```fides
 pub const TRB_DATA: i64 = 3;
@@ -673,7 +673,7 @@ pub const TRB_DATA: i64 = 3;
 
 ---
 
-## TRB_STATUS:
+## TRB_STATUS
 
 ```fides
 pub const TRB_STATUS: i64 = 4;
@@ -683,7 +683,7 @@ pub const TRB_STATUS: i64 = 4;
 
 ---
 
-## TRB_ISOCH:
+## TRB_ISOCH
 
 ```fides
 pub const TRB_ISOCH: i64 = 5;
@@ -693,7 +693,7 @@ pub const TRB_ISOCH: i64 = 5;
 
 ---
 
-## TRB_LINK:
+## TRB_LINK
 
 ```fides
 pub const TRB_LINK: i64 = 6;
@@ -703,7 +703,7 @@ pub const TRB_LINK: i64 = 6;
 
 ---
 
-## TRB_EVENT_DATA:
+## TRB_EVENT_DATA
 
 ```fides
 pub const TRB_EVENT_DATA: i64 = 7;
@@ -713,7 +713,7 @@ pub const TRB_EVENT_DATA: i64 = 7;
 
 ---
 
-## TRB_NOOP:
+## TRB_NOOP
 
 ```fides
 pub const TRB_NOOP: i64 = 8;
@@ -723,7 +723,7 @@ pub const TRB_NOOP: i64 = 8;
 
 ---
 
-## TRB_ENABLE_SLOT:
+## TRB_ENABLE_SLOT
 
 ```fides
 pub const TRB_ENABLE_SLOT: i64 = 9;
@@ -733,7 +733,7 @@ pub const TRB_ENABLE_SLOT: i64 = 9;
 
 ---
 
-## TRB_DISABLE_SLOT:
+## TRB_DISABLE_SLOT
 
 ```fides
 pub const TRB_DISABLE_SLOT: i64 = 10;
@@ -743,7 +743,7 @@ pub const TRB_DISABLE_SLOT: i64 = 10;
 
 ---
 
-## TRB_ADDRESS_DEVICE:
+## TRB_ADDRESS_DEVICE
 
 ```fides
 pub const TRB_ADDRESS_DEVICE: i64 = 11;
@@ -753,7 +753,7 @@ pub const TRB_ADDRESS_DEVICE: i64 = 11;
 
 ---
 
-## TRB_CONFIGURE_EP:
+## TRB_CONFIGURE_EP
 
 ```fides
 pub const TRB_CONFIGURE_EP: i64 = 12;
@@ -763,7 +763,7 @@ pub const TRB_CONFIGURE_EP: i64 = 12;
 
 ---
 
-## TRB_EVALUATE_CTX:
+## TRB_EVALUATE_CTX
 
 ```fides
 pub const TRB_EVALUATE_CTX: i64 = 13;
@@ -773,7 +773,7 @@ pub const TRB_EVALUATE_CTX: i64 = 13;
 
 ---
 
-## TRB_RESET_EP:
+## TRB_RESET_EP
 
 ```fides
 pub const TRB_RESET_EP: i64 = 14;
@@ -783,7 +783,7 @@ pub const TRB_RESET_EP: i64 = 14;
 
 ---
 
-## TRB_STOP_EP:
+## TRB_STOP_EP
 
 ```fides
 pub const TRB_STOP_EP: i64 = 15;
@@ -793,7 +793,7 @@ pub const TRB_STOP_EP: i64 = 15;
 
 ---
 
-## TRB_SET_TR_DEQ:
+## TRB_SET_TR_DEQ
 
 ```fides
 pub const TRB_SET_TR_DEQ: i64 = 16;
@@ -803,7 +803,7 @@ pub const TRB_SET_TR_DEQ: i64 = 16;
 
 ---
 
-## TRB_RESET_DEVICE:
+## TRB_RESET_DEVICE
 
 ```fides
 pub const TRB_RESET_DEVICE: i64 = 17;
@@ -813,7 +813,7 @@ pub const TRB_RESET_DEVICE: i64 = 17;
 
 ---
 
-## TRB_NOOP_CMD:
+## TRB_NOOP_CMD
 
 ```fides
 pub const TRB_NOOP_CMD: i64 = 23;
@@ -823,7 +823,7 @@ pub const TRB_NOOP_CMD: i64 = 23;
 
 ---
 
-## TRB_TRANSFER_EVENT:
+## TRB_TRANSFER_EVENT
 
 ```fides
 pub const TRB_TRANSFER_EVENT: i64 = 32;
@@ -833,7 +833,7 @@ pub const TRB_TRANSFER_EVENT: i64 = 32;
 
 ---
 
-## TRB_CMD_COMPLETION:
+## TRB_CMD_COMPLETION
 
 ```fides
 pub const TRB_CMD_COMPLETION: i64 = 33;
@@ -843,7 +843,7 @@ pub const TRB_CMD_COMPLETION: i64 = 33;
 
 ---
 
-## TRB_PORT_STATUS:
+## TRB_PORT_STATUS
 
 ```fides
 pub const TRB_PORT_STATUS: i64 = 34;
@@ -853,7 +853,7 @@ pub const TRB_PORT_STATUS: i64 = 34;
 
 ---
 
-## TRB_HC_EVENT:
+## TRB_HC_EVENT
 
 ```fides
 pub const TRB_HC_EVENT: i64 = 37;
@@ -863,7 +863,7 @@ pub const TRB_HC_EVENT: i64 = 37;
 
 ---
 
-## TRB_CYCLE:
+## TRB_CYCLE
 
 ```fides
 pub const TRB_CYCLE: i64 = 0x1;
@@ -873,7 +873,7 @@ pub const TRB_CYCLE: i64 = 0x1;
 
 ---
 
-## TRB_TC:
+## TRB_TC
 
 ```fides
 pub const TRB_TC: i64 = 0x2;
@@ -883,7 +883,7 @@ pub const TRB_TC: i64 = 0x2;
 
 ---
 
-## TRB_ENT:
+## TRB_ENT
 
 ```fides
 pub const TRB_ENT: i64 = 0x2;
@@ -893,7 +893,7 @@ pub const TRB_ENT: i64 = 0x2;
 
 ---
 
-## TRB_ISP:
+## TRB_ISP
 
 ```fides
 pub const TRB_ISP: i64 = 0x4;
@@ -903,7 +903,7 @@ pub const TRB_ISP: i64 = 0x4;
 
 ---
 
-## TRB_CH:
+## TRB_CH
 
 ```fides
 pub const TRB_CH: i64 = 0x10;
@@ -913,7 +913,7 @@ pub const TRB_CH: i64 = 0x10;
 
 ---
 
-## TRB_IOC:
+## TRB_IOC
 
 ```fides
 pub const TRB_IOC: i64 = 0x20;
@@ -923,7 +923,7 @@ pub const TRB_IOC: i64 = 0x20;
 
 ---
 
-## TRB_IDT:
+## TRB_IDT
 
 ```fides
 pub const TRB_IDT: i64 = 0x40;
@@ -933,7 +933,7 @@ pub const TRB_IDT: i64 = 0x40;
 
 ---
 
-## TRB_DIR_IN:
+## TRB_DIR_IN
 
 ```fides
 pub const TRB_DIR_IN: i64 = 0x10000;
@@ -943,7 +943,7 @@ pub const TRB_DIR_IN: i64 = 0x10000;
 
 ---
 
-## CC_SUCCESS:
+## CC_SUCCESS
 
 ```fides
 pub const CC_SUCCESS: i64 = 1;
@@ -953,7 +953,7 @@ pub const CC_SUCCESS: i64 = 1;
 
 ---
 
-## CC_DATA_BUFFER:
+## CC_DATA_BUFFER
 
 ```fides
 pub const CC_DATA_BUFFER: i64 = 2;
@@ -963,7 +963,7 @@ pub const CC_DATA_BUFFER: i64 = 2;
 
 ---
 
-## CC_BABBLE:
+## CC_BABBLE
 
 ```fides
 pub const CC_BABBLE: i64 = 3;
@@ -973,7 +973,7 @@ pub const CC_BABBLE: i64 = 3;
 
 ---
 
-## CC_TRANSACTION:
+## CC_TRANSACTION
 
 ```fides
 pub const CC_TRANSACTION: i64 = 4;
@@ -983,7 +983,7 @@ pub const CC_TRANSACTION: i64 = 4;
 
 ---
 
-## CC_TRB:
+## CC_TRB
 
 ```fides
 pub const CC_TRB: i64 = 5;
@@ -993,7 +993,7 @@ pub const CC_TRB: i64 = 5;
 
 ---
 
-## CC_STALL:
+## CC_STALL
 
 ```fides
 pub const CC_STALL: i64 = 6;
@@ -1003,7 +1003,7 @@ pub const CC_STALL: i64 = 6;
 
 ---
 
-## CC_NO_SLOTS:
+## CC_NO_SLOTS
 
 ```fides
 pub const CC_NO_SLOTS: i64 = 9;
@@ -1013,7 +1013,7 @@ pub const CC_NO_SLOTS: i64 = 9;
 
 ---
 
-## CC_SHORT_PACKET:
+## CC_SHORT_PACKET
 
 ```fides
 pub const CC_SHORT_PACKET: i64 = 13;
@@ -1023,7 +1023,7 @@ pub const CC_SHORT_PACKET: i64 = 13;
 
 ---
 
-## CC_PARAMETER:
+## CC_PARAMETER
 
 ```fides
 pub const CC_PARAMETER: i64 = 17;
@@ -1033,7 +1033,7 @@ pub const CC_PARAMETER: i64 = 17;
 
 ---
 
-## CC_CONTEXT_STATE:
+## CC_CONTEXT_STATE
 
 ```fides
 pub const CC_CONTEXT_STATE: i64 = 19;
@@ -1043,7 +1043,7 @@ pub const CC_CONTEXT_STATE: i64 = 19;
 
 ---
 
-## CC_STOPPED:
+## CC_STOPPED
 
 ```fides
 pub const CC_STOPPED: i64 = 26;
@@ -1767,7 +1767,7 @@ pub fn xhci_erdp(er: &XhciEventRing) -> i64 {
 
 ---
 
-## EP_ISOCH_OUT:
+## EP_ISOCH_OUT
 
 ```fides
 pub const EP_ISOCH_OUT: i64 = 1;
@@ -1777,7 +1777,7 @@ pub const EP_ISOCH_OUT: i64 = 1;
 
 ---
 
-## EP_BULK_OUT:
+## EP_BULK_OUT
 
 ```fides
 pub const EP_BULK_OUT: i64 = 2;
@@ -1787,7 +1787,7 @@ pub const EP_BULK_OUT: i64 = 2;
 
 ---
 
-## EP_INTR_OUT:
+## EP_INTR_OUT
 
 ```fides
 pub const EP_INTR_OUT: i64 = 3;
@@ -1797,7 +1797,7 @@ pub const EP_INTR_OUT: i64 = 3;
 
 ---
 
-## EP_CONTROL:
+## EP_CONTROL
 
 ```fides
 pub const EP_CONTROL: i64 = 4;
@@ -1807,7 +1807,7 @@ pub const EP_CONTROL: i64 = 4;
 
 ---
 
-## EP_ISOCH_IN:
+## EP_ISOCH_IN
 
 ```fides
 pub const EP_ISOCH_IN: i64 = 5;
@@ -1817,7 +1817,7 @@ pub const EP_ISOCH_IN: i64 = 5;
 
 ---
 
-## EP_BULK_IN:
+## EP_BULK_IN
 
 ```fides
 pub const EP_BULK_IN: i64 = 6;
@@ -1827,7 +1827,7 @@ pub const EP_BULK_IN: i64 = 6;
 
 ---
 
-## EP_INTR_IN:
+## EP_INTR_IN
 
 ```fides
 pub const EP_INTR_IN: i64 = 7;
@@ -2349,7 +2349,7 @@ pub fn xhci_port_ack(b: &XhciBus, c: &XhciCaps, port: i64, bits: i64) {
 
 ---
 
-## XECP_LEGACY:
+## XECP_LEGACY
 
 ```fides
 pub const XECP_LEGACY: i64 = 1;
@@ -2359,7 +2359,7 @@ pub const XECP_LEGACY: i64 = 1;
 
 ---
 
-## XECP_PROTOCOL:
+## XECP_PROTOCOL
 
 ```fides
 pub const XECP_PROTOCOL: i64 = 2;
@@ -2448,4 +2448,4 @@ pub fn xhci_protocol(b: &XhciBus, off: i64) -> XhciProtocol {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

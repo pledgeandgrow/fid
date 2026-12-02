@@ -50,9 +50,11 @@ if [ $# -eq 0 ]; then
 fi
 WSLX=(wsl.exe)
 [ -n "${DISTRO:-}" ] && WSLX=(wsl.exe -d "$DISTRO")
-# Git Bash rewrites arguments that look like paths: not for wsl.exe's
-export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-inwsl() { "${WSLX[@]}" -e bash -c "$1" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+# Git Bash rewrites arguments that look like paths: not for wsl.exe's.
+# Scope that suppression to wsl.exe itself: leaving it exported makes the
+# Windows fid receive MSYS paths such as /c/... that the native binary
+# cannot use, so every emit/ccompile leg of the Windows repro run fails.
+inwsl() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "${WSLX[@]}" -e bash -c "$1" | tr -d ''; return "${PIPESTATUS[0]}"; }
 # C:/x/y (pwd -W) -> /mnt/c/x/y
 to_mnt() { local w; w=$(cd "$(dirname "$1")" && pwd -W)/$(basename "$1")
   echo "/mnt/$(echo "${w:0:1}" | tr 'A-Z' 'a-z')${w:2}"; }

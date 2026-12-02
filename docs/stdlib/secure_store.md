@@ -4,22 +4,22 @@
 
 ## Contents
 
-- [SECURE_OK:](#SECURE_OK:) (const)
-- [SECURE_NOT_FOUND:](#SECURE_NOT_FOUND:) (const)
-- [SECURE_DUPLICATE:](#SECURE_DUPLICATE:) (const)
-- [SECURE_AUTH_FAILED:](#SECURE_AUTH_FAILED:) (const)
-- [SECURE_LOCKED:](#SECURE_LOCKED:) (const)
-- [SECURE_CANCELED:](#SECURE_CANCELED:) (const)
-- [SECURE_CORRUPT:](#SECURE_CORRUPT:) (const)
-- [SECURE_BAD_PARAM:](#SECURE_BAD_PARAM:) (const)
-- [SECURE_OTHER:](#SECURE_OTHER:) (const)
+- [SECURE_OK](#SECURE_OK) (const)
+- [SECURE_NOT_FOUND](#SECURE_NOT_FOUND) (const)
+- [SECURE_DUPLICATE](#SECURE_DUPLICATE) (const)
+- [SECURE_AUTH_FAILED](#SECURE_AUTH_FAILED) (const)
+- [SECURE_LOCKED](#SECURE_LOCKED) (const)
+- [SECURE_CANCELED](#SECURE_CANCELED) (const)
+- [SECURE_CORRUPT](#SECURE_CORRUPT) (const)
+- [SECURE_BAD_PARAM](#SECURE_BAD_PARAM) (const)
+- [SECURE_OTHER](#SECURE_OTHER) (const)
 - [secure_error_name](#secure_error_name) (function)
 - [secure_from_osstatus](#secure_from_osstatus) (function)
 - [secure_hmac_sha512](#secure_hmac_sha512) (function)
 - [secure_pbkdf2_sha512](#secure_pbkdf2_sha512) (function)
 - [secure_os_random](#secure_os_random) (function)
-- [SECURE_FILE_VERSION:](#SECURE_FILE_VERSION:) (const)
-- [SECURE_FILE_HEADER:](#SECURE_FILE_HEADER:) (const)
+- [SECURE_FILE_VERSION](#SECURE_FILE_VERSION) (const)
+- [SECURE_FILE_HEADER](#SECURE_FILE_HEADER) (const)
 - [SecureFile](#SecureFile) (struct)
 - [secure_file_new](#secure_file_new) (function)
 - [secure_put](#secure_put) (function)
@@ -39,20 +39,20 @@
 - [keystore_pack](#keystore_pack) (function)
 - [KeystorePacked](#KeystorePacked) (struct)
 - [keystore_unpack](#keystore_unpack) (function)
-- [KSEC_CLASS:](#KSEC_CLASS:) (const)
-- [KSEC_CLASS_GENERIC_PASSWORD:](#KSEC_CLASS_GENERIC_PASSWORD:) (const)
-- [KSEC_ATTR_SERVICE:](#KSEC_ATTR_SERVICE:) (const)
-- [KSEC_ATTR_ACCOUNT:](#KSEC_ATTR_ACCOUNT:) (const)
-- [KSEC_ATTR_ACCESSIBLE:](#KSEC_ATTR_ACCESSIBLE:) (const)
-- [KSEC_VALUE_DATA:](#KSEC_VALUE_DATA:) (const)
-- [KSEC_RETURN_DATA:](#KSEC_RETURN_DATA:) (const)
-- [KSEC_MATCH_LIMIT:](#KSEC_MATCH_LIMIT:) (const)
-- [KSEC_MATCH_LIMIT_ONE:](#KSEC_MATCH_LIMIT_ONE:) (const)
-- [KSEC_ACCESSIBLE_WHEN_UNLOCKED:](#KSEC_ACCESSIBLE_WHEN_UNLOCKED:) (const)
-- [KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK:](#KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK:) (const)
-- [KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE:](#KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE:) (const)
-- [KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE:](#KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE:) (const)
-- [KSEC_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE:](#KSEC_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE:) (const)
+- [KSEC_CLASS](#KSEC_CLASS) (const)
+- [KSEC_CLASS_GENERIC_PASSWORD](#KSEC_CLASS_GENERIC_PASSWORD) (const)
+- [KSEC_ATTR_SERVICE](#KSEC_ATTR_SERVICE) (const)
+- [KSEC_ATTR_ACCOUNT](#KSEC_ATTR_ACCOUNT) (const)
+- [KSEC_ATTR_ACCESSIBLE](#KSEC_ATTR_ACCESSIBLE) (const)
+- [KSEC_VALUE_DATA](#KSEC_VALUE_DATA) (const)
+- [KSEC_RETURN_DATA](#KSEC_RETURN_DATA) (const)
+- [KSEC_MATCH_LIMIT](#KSEC_MATCH_LIMIT) (const)
+- [KSEC_MATCH_LIMIT_ONE](#KSEC_MATCH_LIMIT_ONE) (const)
+- [KSEC_ACCESSIBLE_WHEN_UNLOCKED](#KSEC_ACCESSIBLE_WHEN_UNLOCKED) (const)
+- [KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK](#KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK) (const)
+- [KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE](#KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE) (const)
+- [KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE](#KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE) (const)
+- [KSEC_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE](#KSEC_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE) (const)
 - [KeychainQuery](#KeychainQuery) (struct)
 - [keychain_add_query](#keychain_add_query) (function)
 - [keychain_get_query](#keychain_get_query) (function)
@@ -61,7 +61,7 @@
 - [keychain_put_plan](#keychain_put_plan) (function)
 - [keychain_query_text](#keychain_query_text) (function)
 
-## SECURE_OK:
+## SECURE_OK
 
 ```fides
 pub const SECURE_OK: i64 = 0;
@@ -71,7 +71,7 @@ pub const SECURE_OK: i64 = 0;
 
 ---
 
-## SECURE_NOT_FOUND:
+## SECURE_NOT_FOUND
 
 ```fides
 pub const SECURE_NOT_FOUND: i64 = 1;
@@ -81,7 +81,7 @@ pub const SECURE_NOT_FOUND: i64 = 1;
 
 ---
 
-## SECURE_DUPLICATE:
+## SECURE_DUPLICATE
 
 ```fides
 pub const SECURE_DUPLICATE: i64 = 2;
@@ -91,7 +91,7 @@ pub const SECURE_DUPLICATE: i64 = 2;
 
 ---
 
-## SECURE_AUTH_FAILED:
+## SECURE_AUTH_FAILED
 
 ```fides
 pub const SECURE_AUTH_FAILED: i64 = 3;  // wrong passphrase, bad tag, biometrics failed
@@ -101,7 +101,7 @@ pub const SECURE_AUTH_FAILED: i64 = 3;  // wrong passphrase, bad tag, biometrics
 
 ---
 
-## SECURE_LOCKED:
+## SECURE_LOCKED
 
 ```fides
 pub const SECURE_LOCKED: i64 = 4;  // device locked / interaction not allowed
@@ -111,7 +111,7 @@ pub const SECURE_LOCKED: i64 = 4;  // device locked / interaction not allowed
 
 ---
 
-## SECURE_CANCELED:
+## SECURE_CANCELED
 
 ```fides
 pub const SECURE_CANCELED: i64 = 5;
@@ -121,7 +121,7 @@ pub const SECURE_CANCELED: i64 = 5;
 
 ---
 
-## SECURE_CORRUPT:
+## SECURE_CORRUPT
 
 ```fides
 pub const SECURE_CORRUPT: i64 = 6;
@@ -131,7 +131,7 @@ pub const SECURE_CORRUPT: i64 = 6;
 
 ---
 
-## SECURE_BAD_PARAM:
+## SECURE_BAD_PARAM
 
 ```fides
 pub const SECURE_BAD_PARAM: i64 = 7;
@@ -141,7 +141,7 @@ pub const SECURE_BAD_PARAM: i64 = 7;
 
 ---
 
-## SECURE_OTHER:
+## SECURE_OTHER
 
 ```fides
 pub const SECURE_OTHER: i64 = 8;
@@ -243,7 +243,7 @@ pub fn secure_os_random(n: i64) -> Vec<i64> {
 
 ---
 
-## SECURE_FILE_VERSION:
+## SECURE_FILE_VERSION
 
 ```fides
 pub const SECURE_FILE_VERSION: i64 = 1;
@@ -253,7 +253,7 @@ pub const SECURE_FILE_VERSION: i64 = 1;
 
 ---
 
-## SECURE_FILE_HEADER:
+## SECURE_FILE_HEADER
 
 ```fides
 pub const SECURE_FILE_HEADER: i64 = 37;  // 4 + 1 + 4 + 16 + 12
@@ -620,7 +620,7 @@ pub fn keystore_unpack(s: str) -> KeystorePacked {
 
 ---
 
-## KSEC_CLASS:
+## KSEC_CLASS
 
 ```fides
 pub const KSEC_CLASS: str = "class";
@@ -630,7 +630,7 @@ pub const KSEC_CLASS: str = "class";
 
 ---
 
-## KSEC_CLASS_GENERIC_PASSWORD:
+## KSEC_CLASS_GENERIC_PASSWORD
 
 ```fides
 pub const KSEC_CLASS_GENERIC_PASSWORD: str = "genp";
@@ -640,7 +640,7 @@ pub const KSEC_CLASS_GENERIC_PASSWORD: str = "genp";
 
 ---
 
-## KSEC_ATTR_SERVICE:
+## KSEC_ATTR_SERVICE
 
 ```fides
 pub const KSEC_ATTR_SERVICE: str = "svce";
@@ -650,7 +650,7 @@ pub const KSEC_ATTR_SERVICE: str = "svce";
 
 ---
 
-## KSEC_ATTR_ACCOUNT:
+## KSEC_ATTR_ACCOUNT
 
 ```fides
 pub const KSEC_ATTR_ACCOUNT: str = "acct";
@@ -660,7 +660,7 @@ pub const KSEC_ATTR_ACCOUNT: str = "acct";
 
 ---
 
-## KSEC_ATTR_ACCESSIBLE:
+## KSEC_ATTR_ACCESSIBLE
 
 ```fides
 pub const KSEC_ATTR_ACCESSIBLE: str = "pdmn";
@@ -670,7 +670,7 @@ pub const KSEC_ATTR_ACCESSIBLE: str = "pdmn";
 
 ---
 
-## KSEC_VALUE_DATA:
+## KSEC_VALUE_DATA
 
 ```fides
 pub const KSEC_VALUE_DATA: str = "v_Data";
@@ -680,7 +680,7 @@ pub const KSEC_VALUE_DATA: str = "v_Data";
 
 ---
 
-## KSEC_RETURN_DATA:
+## KSEC_RETURN_DATA
 
 ```fides
 pub const KSEC_RETURN_DATA: str = "r_Data";
@@ -690,7 +690,7 @@ pub const KSEC_RETURN_DATA: str = "r_Data";
 
 ---
 
-## KSEC_MATCH_LIMIT:
+## KSEC_MATCH_LIMIT
 
 ```fides
 pub const KSEC_MATCH_LIMIT: str = "m_Limit";
@@ -700,7 +700,7 @@ pub const KSEC_MATCH_LIMIT: str = "m_Limit";
 
 ---
 
-## KSEC_MATCH_LIMIT_ONE:
+## KSEC_MATCH_LIMIT_ONE
 
 ```fides
 pub const KSEC_MATCH_LIMIT_ONE: str = "m_LimitOne";
@@ -710,7 +710,7 @@ pub const KSEC_MATCH_LIMIT_ONE: str = "m_LimitOne";
 
 ---
 
-## KSEC_ACCESSIBLE_WHEN_UNLOCKED:
+## KSEC_ACCESSIBLE_WHEN_UNLOCKED
 
 ```fides
 pub const KSEC_ACCESSIBLE_WHEN_UNLOCKED: str = "ak";
@@ -720,7 +720,7 @@ pub const KSEC_ACCESSIBLE_WHEN_UNLOCKED: str = "ak";
 
 ---
 
-## KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK:
+## KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK
 
 ```fides
 pub const KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK: str = "ck";
@@ -730,7 +730,7 @@ pub const KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK: str = "ck";
 
 ---
 
-## KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE:
+## KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE
 
 ```fides
 pub const KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE: str = "aku";
@@ -740,7 +740,7 @@ pub const KSEC_ACCESSIBLE_WHEN_UNLOCKED_THIS_DEVICE: str = "aku";
 
 ---
 
-## KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE:
+## KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE
 
 ```fides
 pub const KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE: str = "cku";
@@ -750,7 +750,7 @@ pub const KSEC_ACCESSIBLE_AFTER_FIRST_UNLOCK_THIS_DEVICE: str = "cku";
 
 ---
 
-## KSEC_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE:
+## KSEC_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE
 
 ```fides
 pub const KSEC_ACCESSIBLE_WHEN_PASSCODE_SET_THIS_DEVICE: str = "akpu";
@@ -893,4 +893,4 @@ pub fn keychain_query_text(q: &KeychainQuery) -> str {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

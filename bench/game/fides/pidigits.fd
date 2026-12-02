@@ -6,35 +6,50 @@
 // acc = 10 (acc - d den), num = 10 num. Big integers from stdlib/bigint.fd.
 // Instead of printing the digits, the program folds them into a 32-bit hash,
 // h = h * 31 + d, and prints it (bench/game/reference.py gives the value).
+// The numbers are updated in place (bigint_mul_i64_in, bigint_add_mul_i64_in,
+// a scratch t for the quotients), as the Rust, C++ and Zig versions do and
+// Go's math/big does with receivers (CN26, Dec 2; before, every operation
+// made a new BigInt).
 // tests/bootstrap/test_verify_bm_pidigits.fd is this program with 50
 // digits.
 use bigint;
+
+// (3 num + acc) / den, with nth = 3 or 4: t = acc, t += nth num, then the
+// quotient, which is a digit (bigint_div finds it from the top limbs)
+fn extract(num: BigInt, acc: BigInt, den: BigInt, nth: i64, t: &mut BigInt) -> i64 {
+    bigint_copy_in(t, acc);
+    bigint_add_mul_i64_in(t, num, nth);
+    return bigint_to_i64(bigint_div(*t, den));
+}
 
 fn pidigits(count: i64) -> i64 {
     var num: BigInt = bigint_one();
     var acc: BigInt = bigint_zero();
     var den: BigInt = bigint_one();
+    var t: BigInt = bigint_zero();
     var k: i64 = 0;
     var i: i64 = 0;
     var h: i64 = 0;
     while i < count {
         k = k + 1;
         val k2: i64 = 2 * k + 1;
-        acc = bigint_mul_i64(bigint_add(acc, bigint_mul_i64(num, 2)), k2);
-        den = bigint_mul_i64(den, k2);
-        num = bigint_mul_i64(num, k);
+        bigint_add_mul_i64_in(&mut acc, num, 2);
+        bigint_mul_i64_in(&mut acc, k2);
+        bigint_mul_i64_in(&mut den, k2);
+        bigint_mul_i64_in(&mut num, k);
         if bigint_gt(num, acc) {
             continue;
         }
-        val d: i64 = bigint_to_i64(bigint_div(bigint_add(bigint_mul_i64(num, 3), acc), den));
-        val d4: i64 = bigint_to_i64(bigint_div(bigint_add(bigint_mul_i64(num, 4), acc), den));
+        val d: i64 = extract(num, acc, den, 3, &mut t);
+        val d4: i64 = extract(num, acc, den, 4, &mut t);
         if d != d4 {
             continue;
         }
         h = (h * 31 + d) & 4294967295;
         i = i + 1;
-        acc = bigint_mul_i64(bigint_sub(acc, bigint_mul_i64(den, d)), 10);
-        num = bigint_mul_i64(num, 10);
+        bigint_add_mul_i64_in(&mut acc, den, 0 - d);
+        bigint_mul_i64_in(&mut acc, 10);
+        bigint_mul_i64_in(&mut num, 10);
     }
     return h;
 }

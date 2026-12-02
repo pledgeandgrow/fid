@@ -4,79 +4,79 @@
 
 ## Contents
 
-- [SDL_INIT_VIDEO:](#SDL_INIT_VIDEO:) (const)
-- [SDL_INIT_AUDIO:](#SDL_INIT_AUDIO:) (const)
-- [SDL_INIT_EVENTS:](#SDL_INIT_EVENTS:) (const)
-- [SDL_INIT_GAMECONTROLLER:](#SDL_INIT_GAMECONTROLLER:) (const)
-- [SDL_WINDOWPOS_CENTERED:](#SDL_WINDOWPOS_CENTERED:) (const)
-- [SDL_WINDOWPOS_UNDEFINED:](#SDL_WINDOWPOS_UNDEFINED:) (const)
-- [SDL_WINDOW_FULLSCREEN:](#SDL_WINDOW_FULLSCREEN:) (const)
-- [SDL_WINDOW_OPENGL:](#SDL_WINDOW_OPENGL:) (const)
-- [SDL_WINDOW_RESIZABLE:](#SDL_WINDOW_RESIZABLE:) (const)
-- [SDL_WINDOW_SHOWN:](#SDL_WINDOW_SHOWN:) (const)
-- [SDL_RENDERER_ACCELERATED:](#SDL_RENDERER_ACCELERATED:) (const)
-- [SDL_RENDERER_VSYNC:](#SDL_RENDERER_VSYNC:) (const)
-- [SDL_RENDERER_SOFTWARE:](#SDL_RENDERER_SOFTWARE:) (const)
-- [SDL_QUIT:](#SDL_QUIT:) (const)
-- [SDL_KEYDOWN:](#SDL_KEYDOWN:) (const)
-- [SDL_KEYUP:](#SDL_KEYUP:) (const)
-- [SDL_MOUSEMOTION:](#SDL_MOUSEMOTION:) (const)
-- [SDL_MOUSEBUTTONDOWN:](#SDL_MOUSEBUTTONDOWN:) (const)
-- [SDL_MOUSEBUTTONUP:](#SDL_MOUSEBUTTONUP:) (const)
-- [SDL_SCANCODE_UNKNOWN:](#SDL_SCANCODE_UNKNOWN:) (const)
-- [SDL_SCANCODE_A:](#SDL_SCANCODE_A:) (const)
-- [SDL_SCANCODE_B:](#SDL_SCANCODE_B:) (const)
-- [SDL_SCANCODE_C:](#SDL_SCANCODE_C:) (const)
-- [SDL_SCANCODE_D:](#SDL_SCANCODE_D:) (const)
-- [SDL_SCANCODE_E:](#SDL_SCANCODE_E:) (const)
-- [SDL_SCANCODE_F:](#SDL_SCANCODE_F:) (const)
-- [SDL_SCANCODE_G:](#SDL_SCANCODE_G:) (const)
-- [SDL_SCANCODE_H:](#SDL_SCANCODE_H:) (const)
-- [SDL_SCANCODE_I:](#SDL_SCANCODE_I:) (const)
-- [SDL_SCANCODE_J:](#SDL_SCANCODE_J:) (const)
-- [SDL_SCANCODE_K:](#SDL_SCANCODE_K:) (const)
-- [SDL_SCANCODE_L:](#SDL_SCANCODE_L:) (const)
-- [SDL_SCANCODE_M:](#SDL_SCANCODE_M:) (const)
-- [SDL_SCANCODE_N:](#SDL_SCANCODE_N:) (const)
-- [SDL_SCANCODE_O:](#SDL_SCANCODE_O:) (const)
-- [SDL_SCANCODE_P:](#SDL_SCANCODE_P:) (const)
-- [SDL_SCANCODE_Q:](#SDL_SCANCODE_Q:) (const)
-- [SDL_SCANCODE_R:](#SDL_SCANCODE_R:) (const)
-- [SDL_SCANCODE_S:](#SDL_SCANCODE_S:) (const)
-- [SDL_SCANCODE_T:](#SDL_SCANCODE_T:) (const)
-- [SDL_SCANCODE_U:](#SDL_SCANCODE_U:) (const)
-- [SDL_SCANCODE_V:](#SDL_SCANCODE_V:) (const)
-- [SDL_SCANCODE_W:](#SDL_SCANCODE_W:) (const)
-- [SDL_SCANCODE_X:](#SDL_SCANCODE_X:) (const)
-- [SDL_SCANCODE_Y:](#SDL_SCANCODE_Y:) (const)
-- [SDL_SCANCODE_Z:](#SDL_SCANCODE_Z:) (const)
-- [SDL_SCANCODE_1:](#SDL_SCANCODE_1:) (const)
-- [SDL_SCANCODE_2:](#SDL_SCANCODE_2:) (const)
-- [SDL_SCANCODE_3:](#SDL_SCANCODE_3:) (const)
-- [SDL_SCANCODE_4:](#SDL_SCANCODE_4:) (const)
-- [SDL_SCANCODE_5:](#SDL_SCANCODE_5:) (const)
-- [SDL_SCANCODE_6:](#SDL_SCANCODE_6:) (const)
-- [SDL_SCANCODE_7:](#SDL_SCANCODE_7:) (const)
-- [SDL_SCANCODE_8:](#SDL_SCANCODE_8:) (const)
-- [SDL_SCANCODE_9:](#SDL_SCANCODE_9:) (const)
-- [SDL_SCANCODE_0:](#SDL_SCANCODE_0:) (const)
-- [SDL_SCANCODE_RETURN:](#SDL_SCANCODE_RETURN:) (const)
-- [SDL_SCANCODE_ESCAPE:](#SDL_SCANCODE_ESCAPE:) (const)
-- [SDL_SCANCODE_BACKSPACE:](#SDL_SCANCODE_BACKSPACE:) (const)
-- [SDL_SCANCODE_TAB:](#SDL_SCANCODE_TAB:) (const)
-- [SDL_SCANCODE_SPACE:](#SDL_SCANCODE_SPACE:) (const)
-- [SDL_SCANCODE_LEFT:](#SDL_SCANCODE_LEFT:) (const)
-- [SDL_SCANCODE_RIGHT:](#SDL_SCANCODE_RIGHT:) (const)
-- [SDL_SCANCODE_UP:](#SDL_SCANCODE_UP:) (const)
-- [SDL_SCANCODE_DOWN:](#SDL_SCANCODE_DOWN:) (const)
-- [SDL_SCANCODE_LSHIFT:](#SDL_SCANCODE_LSHIFT:) (const)
-- [SDL_SCANCODE_RSHIFT:](#SDL_SCANCODE_RSHIFT:) (const)
-- [SDL_SCANCODE_LCTRL:](#SDL_SCANCODE_LCTRL:) (const)
-- [SDL_SCANCODE_RCTRL:](#SDL_SCANCODE_RCTRL:) (const)
-- [SDL_BUTTON_LEFT:](#SDL_BUTTON_LEFT:) (const)
-- [SDL_BUTTON_MIDDLE:](#SDL_BUTTON_MIDDLE:) (const)
-- [SDL_BUTTON_RIGHT:](#SDL_BUTTON_RIGHT:) (const)
-- [AUDIO_S16SYS:](#AUDIO_S16SYS:) (const)
+- [SDL_INIT_VIDEO](#SDL_INIT_VIDEO) (const)
+- [SDL_INIT_AUDIO](#SDL_INIT_AUDIO) (const)
+- [SDL_INIT_EVENTS](#SDL_INIT_EVENTS) (const)
+- [SDL_INIT_GAMECONTROLLER](#SDL_INIT_GAMECONTROLLER) (const)
+- [SDL_WINDOWPOS_CENTERED](#SDL_WINDOWPOS_CENTERED) (const)
+- [SDL_WINDOWPOS_UNDEFINED](#SDL_WINDOWPOS_UNDEFINED) (const)
+- [SDL_WINDOW_FULLSCREEN](#SDL_WINDOW_FULLSCREEN) (const)
+- [SDL_WINDOW_OPENGL](#SDL_WINDOW_OPENGL) (const)
+- [SDL_WINDOW_RESIZABLE](#SDL_WINDOW_RESIZABLE) (const)
+- [SDL_WINDOW_SHOWN](#SDL_WINDOW_SHOWN) (const)
+- [SDL_RENDERER_ACCELERATED](#SDL_RENDERER_ACCELERATED) (const)
+- [SDL_RENDERER_VSYNC](#SDL_RENDERER_VSYNC) (const)
+- [SDL_RENDERER_SOFTWARE](#SDL_RENDERER_SOFTWARE) (const)
+- [SDL_QUIT](#SDL_QUIT) (const)
+- [SDL_KEYDOWN](#SDL_KEYDOWN) (const)
+- [SDL_KEYUP](#SDL_KEYUP) (const)
+- [SDL_MOUSEMOTION](#SDL_MOUSEMOTION) (const)
+- [SDL_MOUSEBUTTONDOWN](#SDL_MOUSEBUTTONDOWN) (const)
+- [SDL_MOUSEBUTTONUP](#SDL_MOUSEBUTTONUP) (const)
+- [SDL_SCANCODE_UNKNOWN](#SDL_SCANCODE_UNKNOWN) (const)
+- [SDL_SCANCODE_A](#SDL_SCANCODE_A) (const)
+- [SDL_SCANCODE_B](#SDL_SCANCODE_B) (const)
+- [SDL_SCANCODE_C](#SDL_SCANCODE_C) (const)
+- [SDL_SCANCODE_D](#SDL_SCANCODE_D) (const)
+- [SDL_SCANCODE_E](#SDL_SCANCODE_E) (const)
+- [SDL_SCANCODE_F](#SDL_SCANCODE_F) (const)
+- [SDL_SCANCODE_G](#SDL_SCANCODE_G) (const)
+- [SDL_SCANCODE_H](#SDL_SCANCODE_H) (const)
+- [SDL_SCANCODE_I](#SDL_SCANCODE_I) (const)
+- [SDL_SCANCODE_J](#SDL_SCANCODE_J) (const)
+- [SDL_SCANCODE_K](#SDL_SCANCODE_K) (const)
+- [SDL_SCANCODE_L](#SDL_SCANCODE_L) (const)
+- [SDL_SCANCODE_M](#SDL_SCANCODE_M) (const)
+- [SDL_SCANCODE_N](#SDL_SCANCODE_N) (const)
+- [SDL_SCANCODE_O](#SDL_SCANCODE_O) (const)
+- [SDL_SCANCODE_P](#SDL_SCANCODE_P) (const)
+- [SDL_SCANCODE_Q](#SDL_SCANCODE_Q) (const)
+- [SDL_SCANCODE_R](#SDL_SCANCODE_R) (const)
+- [SDL_SCANCODE_S](#SDL_SCANCODE_S) (const)
+- [SDL_SCANCODE_T](#SDL_SCANCODE_T) (const)
+- [SDL_SCANCODE_U](#SDL_SCANCODE_U) (const)
+- [SDL_SCANCODE_V](#SDL_SCANCODE_V) (const)
+- [SDL_SCANCODE_W](#SDL_SCANCODE_W) (const)
+- [SDL_SCANCODE_X](#SDL_SCANCODE_X) (const)
+- [SDL_SCANCODE_Y](#SDL_SCANCODE_Y) (const)
+- [SDL_SCANCODE_Z](#SDL_SCANCODE_Z) (const)
+- [SDL_SCANCODE_1](#SDL_SCANCODE_1) (const)
+- [SDL_SCANCODE_2](#SDL_SCANCODE_2) (const)
+- [SDL_SCANCODE_3](#SDL_SCANCODE_3) (const)
+- [SDL_SCANCODE_4](#SDL_SCANCODE_4) (const)
+- [SDL_SCANCODE_5](#SDL_SCANCODE_5) (const)
+- [SDL_SCANCODE_6](#SDL_SCANCODE_6) (const)
+- [SDL_SCANCODE_7](#SDL_SCANCODE_7) (const)
+- [SDL_SCANCODE_8](#SDL_SCANCODE_8) (const)
+- [SDL_SCANCODE_9](#SDL_SCANCODE_9) (const)
+- [SDL_SCANCODE_0](#SDL_SCANCODE_0) (const)
+- [SDL_SCANCODE_RETURN](#SDL_SCANCODE_RETURN) (const)
+- [SDL_SCANCODE_ESCAPE](#SDL_SCANCODE_ESCAPE) (const)
+- [SDL_SCANCODE_BACKSPACE](#SDL_SCANCODE_BACKSPACE) (const)
+- [SDL_SCANCODE_TAB](#SDL_SCANCODE_TAB) (const)
+- [SDL_SCANCODE_SPACE](#SDL_SCANCODE_SPACE) (const)
+- [SDL_SCANCODE_LEFT](#SDL_SCANCODE_LEFT) (const)
+- [SDL_SCANCODE_RIGHT](#SDL_SCANCODE_RIGHT) (const)
+- [SDL_SCANCODE_UP](#SDL_SCANCODE_UP) (const)
+- [SDL_SCANCODE_DOWN](#SDL_SCANCODE_DOWN) (const)
+- [SDL_SCANCODE_LSHIFT](#SDL_SCANCODE_LSHIFT) (const)
+- [SDL_SCANCODE_RSHIFT](#SDL_SCANCODE_RSHIFT) (const)
+- [SDL_SCANCODE_LCTRL](#SDL_SCANCODE_LCTRL) (const)
+- [SDL_SCANCODE_RCTRL](#SDL_SCANCODE_RCTRL) (const)
+- [SDL_BUTTON_LEFT](#SDL_BUTTON_LEFT) (const)
+- [SDL_BUTTON_MIDDLE](#SDL_BUTTON_MIDDLE) (const)
+- [SDL_BUTTON_RIGHT](#SDL_BUTTON_RIGHT) (const)
+- [AUDIO_S16SYS](#AUDIO_S16SYS) (const)
 - [sdl_init](#sdl_init) (function)
 - [sdl_quit](#sdl_quit) (function)
 - [sdl_create_window](#sdl_create_window) (function)
@@ -117,7 +117,7 @@
 - [sdl_audio_pause](#sdl_audio_pause) (function)
 - [sdl_audio_resume](#sdl_audio_resume) (function)
 
-## SDL_INIT_VIDEO:
+## SDL_INIT_VIDEO
 
 ```fides
 pub const SDL_INIT_VIDEO: i64 = 0x00000020;
@@ -127,7 +127,7 @@ pub const SDL_INIT_VIDEO: i64 = 0x00000020;
 
 ---
 
-## SDL_INIT_AUDIO:
+## SDL_INIT_AUDIO
 
 ```fides
 pub const SDL_INIT_AUDIO: i64 = 0x00000010;
@@ -137,7 +137,7 @@ pub const SDL_INIT_AUDIO: i64 = 0x00000010;
 
 ---
 
-## SDL_INIT_EVENTS:
+## SDL_INIT_EVENTS
 
 ```fides
 pub const SDL_INIT_EVENTS: i64 = 0x00004000;
@@ -147,7 +147,7 @@ pub const SDL_INIT_EVENTS: i64 = 0x00004000;
 
 ---
 
-## SDL_INIT_GAMECONTROLLER:
+## SDL_INIT_GAMECONTROLLER
 
 ```fides
 pub const SDL_INIT_GAMECONTROLLER: i64 = 0x00002000;
@@ -157,7 +157,7 @@ pub const SDL_INIT_GAMECONTROLLER: i64 = 0x00002000;
 
 ---
 
-## SDL_WINDOWPOS_CENTERED:
+## SDL_WINDOWPOS_CENTERED
 
 ```fides
 pub const SDL_WINDOWPOS_CENTERED: i64 = 0x2FFF0000;
@@ -167,7 +167,7 @@ pub const SDL_WINDOWPOS_CENTERED: i64 = 0x2FFF0000;
 
 ---
 
-## SDL_WINDOWPOS_UNDEFINED:
+## SDL_WINDOWPOS_UNDEFINED
 
 ```fides
 pub const SDL_WINDOWPOS_UNDEFINED: i64 = 0x1FFF0000;
@@ -177,7 +177,7 @@ pub const SDL_WINDOWPOS_UNDEFINED: i64 = 0x1FFF0000;
 
 ---
 
-## SDL_WINDOW_FULLSCREEN:
+## SDL_WINDOW_FULLSCREEN
 
 ```fides
 pub const SDL_WINDOW_FULLSCREEN: i64 = 0x00000001;
@@ -187,7 +187,7 @@ pub const SDL_WINDOW_FULLSCREEN: i64 = 0x00000001;
 
 ---
 
-## SDL_WINDOW_OPENGL:
+## SDL_WINDOW_OPENGL
 
 ```fides
 pub const SDL_WINDOW_OPENGL: i64 = 0x00000002;
@@ -197,7 +197,7 @@ pub const SDL_WINDOW_OPENGL: i64 = 0x00000002;
 
 ---
 
-## SDL_WINDOW_RESIZABLE:
+## SDL_WINDOW_RESIZABLE
 
 ```fides
 pub const SDL_WINDOW_RESIZABLE: i64 = 0x00000020;
@@ -207,7 +207,7 @@ pub const SDL_WINDOW_RESIZABLE: i64 = 0x00000020;
 
 ---
 
-## SDL_WINDOW_SHOWN:
+## SDL_WINDOW_SHOWN
 
 ```fides
 pub const SDL_WINDOW_SHOWN: i64 = 0x00000004;
@@ -217,7 +217,7 @@ pub const SDL_WINDOW_SHOWN: i64 = 0x00000004;
 
 ---
 
-## SDL_RENDERER_ACCELERATED:
+## SDL_RENDERER_ACCELERATED
 
 ```fides
 pub const SDL_RENDERER_ACCELERATED: i64 = 0x00000002;
@@ -227,7 +227,7 @@ pub const SDL_RENDERER_ACCELERATED: i64 = 0x00000002;
 
 ---
 
-## SDL_RENDERER_VSYNC:
+## SDL_RENDERER_VSYNC
 
 ```fides
 pub const SDL_RENDERER_VSYNC: i64 = 0x00000004;
@@ -237,7 +237,7 @@ pub const SDL_RENDERER_VSYNC: i64 = 0x00000004;
 
 ---
 
-## SDL_RENDERER_SOFTWARE:
+## SDL_RENDERER_SOFTWARE
 
 ```fides
 pub const SDL_RENDERER_SOFTWARE: i64 = 0x00000001;
@@ -247,7 +247,7 @@ pub const SDL_RENDERER_SOFTWARE: i64 = 0x00000001;
 
 ---
 
-## SDL_QUIT:
+## SDL_QUIT
 
 ```fides
 pub const SDL_QUIT: i64 = 0x100;
@@ -257,7 +257,7 @@ pub const SDL_QUIT: i64 = 0x100;
 
 ---
 
-## SDL_KEYDOWN:
+## SDL_KEYDOWN
 
 ```fides
 pub const SDL_KEYDOWN: i64 = 0x300;
@@ -267,7 +267,7 @@ pub const SDL_KEYDOWN: i64 = 0x300;
 
 ---
 
-## SDL_KEYUP:
+## SDL_KEYUP
 
 ```fides
 pub const SDL_KEYUP: i64 = 0x301;
@@ -277,7 +277,7 @@ pub const SDL_KEYUP: i64 = 0x301;
 
 ---
 
-## SDL_MOUSEMOTION:
+## SDL_MOUSEMOTION
 
 ```fides
 pub const SDL_MOUSEMOTION: i64 = 0x400;
@@ -287,7 +287,7 @@ pub const SDL_MOUSEMOTION: i64 = 0x400;
 
 ---
 
-## SDL_MOUSEBUTTONDOWN:
+## SDL_MOUSEBUTTONDOWN
 
 ```fides
 pub const SDL_MOUSEBUTTONDOWN: i64 = 0x401;
@@ -297,7 +297,7 @@ pub const SDL_MOUSEBUTTONDOWN: i64 = 0x401;
 
 ---
 
-## SDL_MOUSEBUTTONUP:
+## SDL_MOUSEBUTTONUP
 
 ```fides
 pub const SDL_MOUSEBUTTONUP: i64 = 0x402;
@@ -307,7 +307,7 @@ pub const SDL_MOUSEBUTTONUP: i64 = 0x402;
 
 ---
 
-## SDL_SCANCODE_UNKNOWN:
+## SDL_SCANCODE_UNKNOWN
 
 ```fides
 pub const SDL_SCANCODE_UNKNOWN: i64 = 0;
@@ -317,7 +317,7 @@ pub const SDL_SCANCODE_UNKNOWN: i64 = 0;
 
 ---
 
-## SDL_SCANCODE_A:
+## SDL_SCANCODE_A
 
 ```fides
 pub const SDL_SCANCODE_A: i64 = 4;
@@ -327,7 +327,7 @@ pub const SDL_SCANCODE_A: i64 = 4;
 
 ---
 
-## SDL_SCANCODE_B:
+## SDL_SCANCODE_B
 
 ```fides
 pub const SDL_SCANCODE_B: i64 = 5;
@@ -337,7 +337,7 @@ pub const SDL_SCANCODE_B: i64 = 5;
 
 ---
 
-## SDL_SCANCODE_C:
+## SDL_SCANCODE_C
 
 ```fides
 pub const SDL_SCANCODE_C: i64 = 6;
@@ -347,7 +347,7 @@ pub const SDL_SCANCODE_C: i64 = 6;
 
 ---
 
-## SDL_SCANCODE_D:
+## SDL_SCANCODE_D
 
 ```fides
 pub const SDL_SCANCODE_D: i64 = 7;
@@ -357,7 +357,7 @@ pub const SDL_SCANCODE_D: i64 = 7;
 
 ---
 
-## SDL_SCANCODE_E:
+## SDL_SCANCODE_E
 
 ```fides
 pub const SDL_SCANCODE_E: i64 = 8;
@@ -367,7 +367,7 @@ pub const SDL_SCANCODE_E: i64 = 8;
 
 ---
 
-## SDL_SCANCODE_F:
+## SDL_SCANCODE_F
 
 ```fides
 pub const SDL_SCANCODE_F: i64 = 9;
@@ -377,7 +377,7 @@ pub const SDL_SCANCODE_F: i64 = 9;
 
 ---
 
-## SDL_SCANCODE_G:
+## SDL_SCANCODE_G
 
 ```fides
 pub const SDL_SCANCODE_G: i64 = 10;
@@ -387,7 +387,7 @@ pub const SDL_SCANCODE_G: i64 = 10;
 
 ---
 
-## SDL_SCANCODE_H:
+## SDL_SCANCODE_H
 
 ```fides
 pub const SDL_SCANCODE_H: i64 = 11;
@@ -397,7 +397,7 @@ pub const SDL_SCANCODE_H: i64 = 11;
 
 ---
 
-## SDL_SCANCODE_I:
+## SDL_SCANCODE_I
 
 ```fides
 pub const SDL_SCANCODE_I: i64 = 12;
@@ -407,7 +407,7 @@ pub const SDL_SCANCODE_I: i64 = 12;
 
 ---
 
-## SDL_SCANCODE_J:
+## SDL_SCANCODE_J
 
 ```fides
 pub const SDL_SCANCODE_J: i64 = 13;
@@ -417,7 +417,7 @@ pub const SDL_SCANCODE_J: i64 = 13;
 
 ---
 
-## SDL_SCANCODE_K:
+## SDL_SCANCODE_K
 
 ```fides
 pub const SDL_SCANCODE_K: i64 = 14;
@@ -427,7 +427,7 @@ pub const SDL_SCANCODE_K: i64 = 14;
 
 ---
 
-## SDL_SCANCODE_L:
+## SDL_SCANCODE_L
 
 ```fides
 pub const SDL_SCANCODE_L: i64 = 15;
@@ -437,7 +437,7 @@ pub const SDL_SCANCODE_L: i64 = 15;
 
 ---
 
-## SDL_SCANCODE_M:
+## SDL_SCANCODE_M
 
 ```fides
 pub const SDL_SCANCODE_M: i64 = 16;
@@ -447,7 +447,7 @@ pub const SDL_SCANCODE_M: i64 = 16;
 
 ---
 
-## SDL_SCANCODE_N:
+## SDL_SCANCODE_N
 
 ```fides
 pub const SDL_SCANCODE_N: i64 = 17;
@@ -457,7 +457,7 @@ pub const SDL_SCANCODE_N: i64 = 17;
 
 ---
 
-## SDL_SCANCODE_O:
+## SDL_SCANCODE_O
 
 ```fides
 pub const SDL_SCANCODE_O: i64 = 18;
@@ -467,7 +467,7 @@ pub const SDL_SCANCODE_O: i64 = 18;
 
 ---
 
-## SDL_SCANCODE_P:
+## SDL_SCANCODE_P
 
 ```fides
 pub const SDL_SCANCODE_P: i64 = 19;
@@ -477,7 +477,7 @@ pub const SDL_SCANCODE_P: i64 = 19;
 
 ---
 
-## SDL_SCANCODE_Q:
+## SDL_SCANCODE_Q
 
 ```fides
 pub const SDL_SCANCODE_Q: i64 = 20;
@@ -487,7 +487,7 @@ pub const SDL_SCANCODE_Q: i64 = 20;
 
 ---
 
-## SDL_SCANCODE_R:
+## SDL_SCANCODE_R
 
 ```fides
 pub const SDL_SCANCODE_R: i64 = 21;
@@ -497,7 +497,7 @@ pub const SDL_SCANCODE_R: i64 = 21;
 
 ---
 
-## SDL_SCANCODE_S:
+## SDL_SCANCODE_S
 
 ```fides
 pub const SDL_SCANCODE_S: i64 = 22;
@@ -507,7 +507,7 @@ pub const SDL_SCANCODE_S: i64 = 22;
 
 ---
 
-## SDL_SCANCODE_T:
+## SDL_SCANCODE_T
 
 ```fides
 pub const SDL_SCANCODE_T: i64 = 23;
@@ -517,7 +517,7 @@ pub const SDL_SCANCODE_T: i64 = 23;
 
 ---
 
-## SDL_SCANCODE_U:
+## SDL_SCANCODE_U
 
 ```fides
 pub const SDL_SCANCODE_U: i64 = 24;
@@ -527,7 +527,7 @@ pub const SDL_SCANCODE_U: i64 = 24;
 
 ---
 
-## SDL_SCANCODE_V:
+## SDL_SCANCODE_V
 
 ```fides
 pub const SDL_SCANCODE_V: i64 = 25;
@@ -537,7 +537,7 @@ pub const SDL_SCANCODE_V: i64 = 25;
 
 ---
 
-## SDL_SCANCODE_W:
+## SDL_SCANCODE_W
 
 ```fides
 pub const SDL_SCANCODE_W: i64 = 26;
@@ -547,7 +547,7 @@ pub const SDL_SCANCODE_W: i64 = 26;
 
 ---
 
-## SDL_SCANCODE_X:
+## SDL_SCANCODE_X
 
 ```fides
 pub const SDL_SCANCODE_X: i64 = 27;
@@ -557,7 +557,7 @@ pub const SDL_SCANCODE_X: i64 = 27;
 
 ---
 
-## SDL_SCANCODE_Y:
+## SDL_SCANCODE_Y
 
 ```fides
 pub const SDL_SCANCODE_Y: i64 = 28;
@@ -567,7 +567,7 @@ pub const SDL_SCANCODE_Y: i64 = 28;
 
 ---
 
-## SDL_SCANCODE_Z:
+## SDL_SCANCODE_Z
 
 ```fides
 pub const SDL_SCANCODE_Z: i64 = 29;
@@ -577,7 +577,7 @@ pub const SDL_SCANCODE_Z: i64 = 29;
 
 ---
 
-## SDL_SCANCODE_1:
+## SDL_SCANCODE_1
 
 ```fides
 pub const SDL_SCANCODE_1: i64 = 30;
@@ -587,7 +587,7 @@ pub const SDL_SCANCODE_1: i64 = 30;
 
 ---
 
-## SDL_SCANCODE_2:
+## SDL_SCANCODE_2
 
 ```fides
 pub const SDL_SCANCODE_2: i64 = 31;
@@ -597,7 +597,7 @@ pub const SDL_SCANCODE_2: i64 = 31;
 
 ---
 
-## SDL_SCANCODE_3:
+## SDL_SCANCODE_3
 
 ```fides
 pub const SDL_SCANCODE_3: i64 = 32;
@@ -607,7 +607,7 @@ pub const SDL_SCANCODE_3: i64 = 32;
 
 ---
 
-## SDL_SCANCODE_4:
+## SDL_SCANCODE_4
 
 ```fides
 pub const SDL_SCANCODE_4: i64 = 33;
@@ -617,7 +617,7 @@ pub const SDL_SCANCODE_4: i64 = 33;
 
 ---
 
-## SDL_SCANCODE_5:
+## SDL_SCANCODE_5
 
 ```fides
 pub const SDL_SCANCODE_5: i64 = 34;
@@ -627,7 +627,7 @@ pub const SDL_SCANCODE_5: i64 = 34;
 
 ---
 
-## SDL_SCANCODE_6:
+## SDL_SCANCODE_6
 
 ```fides
 pub const SDL_SCANCODE_6: i64 = 35;
@@ -637,7 +637,7 @@ pub const SDL_SCANCODE_6: i64 = 35;
 
 ---
 
-## SDL_SCANCODE_7:
+## SDL_SCANCODE_7
 
 ```fides
 pub const SDL_SCANCODE_7: i64 = 36;
@@ -647,7 +647,7 @@ pub const SDL_SCANCODE_7: i64 = 36;
 
 ---
 
-## SDL_SCANCODE_8:
+## SDL_SCANCODE_8
 
 ```fides
 pub const SDL_SCANCODE_8: i64 = 37;
@@ -657,7 +657,7 @@ pub const SDL_SCANCODE_8: i64 = 37;
 
 ---
 
-## SDL_SCANCODE_9:
+## SDL_SCANCODE_9
 
 ```fides
 pub const SDL_SCANCODE_9: i64 = 38;
@@ -667,7 +667,7 @@ pub const SDL_SCANCODE_9: i64 = 38;
 
 ---
 
-## SDL_SCANCODE_0:
+## SDL_SCANCODE_0
 
 ```fides
 pub const SDL_SCANCODE_0: i64 = 39;
@@ -677,7 +677,7 @@ pub const SDL_SCANCODE_0: i64 = 39;
 
 ---
 
-## SDL_SCANCODE_RETURN:
+## SDL_SCANCODE_RETURN
 
 ```fides
 pub const SDL_SCANCODE_RETURN: i64 = 40;
@@ -687,7 +687,7 @@ pub const SDL_SCANCODE_RETURN: i64 = 40;
 
 ---
 
-## SDL_SCANCODE_ESCAPE:
+## SDL_SCANCODE_ESCAPE
 
 ```fides
 pub const SDL_SCANCODE_ESCAPE: i64 = 41;
@@ -697,7 +697,7 @@ pub const SDL_SCANCODE_ESCAPE: i64 = 41;
 
 ---
 
-## SDL_SCANCODE_BACKSPACE:
+## SDL_SCANCODE_BACKSPACE
 
 ```fides
 pub const SDL_SCANCODE_BACKSPACE: i64 = 42;
@@ -707,7 +707,7 @@ pub const SDL_SCANCODE_BACKSPACE: i64 = 42;
 
 ---
 
-## SDL_SCANCODE_TAB:
+## SDL_SCANCODE_TAB
 
 ```fides
 pub const SDL_SCANCODE_TAB: i64 = 43;
@@ -717,7 +717,7 @@ pub const SDL_SCANCODE_TAB: i64 = 43;
 
 ---
 
-## SDL_SCANCODE_SPACE:
+## SDL_SCANCODE_SPACE
 
 ```fides
 pub const SDL_SCANCODE_SPACE: i64 = 44;
@@ -727,7 +727,7 @@ pub const SDL_SCANCODE_SPACE: i64 = 44;
 
 ---
 
-## SDL_SCANCODE_LEFT:
+## SDL_SCANCODE_LEFT
 
 ```fides
 pub const SDL_SCANCODE_LEFT: i64 = 80;
@@ -737,7 +737,7 @@ pub const SDL_SCANCODE_LEFT: i64 = 80;
 
 ---
 
-## SDL_SCANCODE_RIGHT:
+## SDL_SCANCODE_RIGHT
 
 ```fides
 pub const SDL_SCANCODE_RIGHT: i64 = 79;
@@ -747,7 +747,7 @@ pub const SDL_SCANCODE_RIGHT: i64 = 79;
 
 ---
 
-## SDL_SCANCODE_UP:
+## SDL_SCANCODE_UP
 
 ```fides
 pub const SDL_SCANCODE_UP: i64 = 82;
@@ -757,7 +757,7 @@ pub const SDL_SCANCODE_UP: i64 = 82;
 
 ---
 
-## SDL_SCANCODE_DOWN:
+## SDL_SCANCODE_DOWN
 
 ```fides
 pub const SDL_SCANCODE_DOWN: i64 = 81;
@@ -767,7 +767,7 @@ pub const SDL_SCANCODE_DOWN: i64 = 81;
 
 ---
 
-## SDL_SCANCODE_LSHIFT:
+## SDL_SCANCODE_LSHIFT
 
 ```fides
 pub const SDL_SCANCODE_LSHIFT: i64 = 225;
@@ -777,7 +777,7 @@ pub const SDL_SCANCODE_LSHIFT: i64 = 225;
 
 ---
 
-## SDL_SCANCODE_RSHIFT:
+## SDL_SCANCODE_RSHIFT
 
 ```fides
 pub const SDL_SCANCODE_RSHIFT: i64 = 229;
@@ -787,7 +787,7 @@ pub const SDL_SCANCODE_RSHIFT: i64 = 229;
 
 ---
 
-## SDL_SCANCODE_LCTRL:
+## SDL_SCANCODE_LCTRL
 
 ```fides
 pub const SDL_SCANCODE_LCTRL: i64 = 224;
@@ -797,7 +797,7 @@ pub const SDL_SCANCODE_LCTRL: i64 = 224;
 
 ---
 
-## SDL_SCANCODE_RCTRL:
+## SDL_SCANCODE_RCTRL
 
 ```fides
 pub const SDL_SCANCODE_RCTRL: i64 = 228;
@@ -807,7 +807,7 @@ pub const SDL_SCANCODE_RCTRL: i64 = 228;
 
 ---
 
-## SDL_BUTTON_LEFT:
+## SDL_BUTTON_LEFT
 
 ```fides
 pub const SDL_BUTTON_LEFT: i64 = 1;
@@ -817,7 +817,7 @@ pub const SDL_BUTTON_LEFT: i64 = 1;
 
 ---
 
-## SDL_BUTTON_MIDDLE:
+## SDL_BUTTON_MIDDLE
 
 ```fides
 pub const SDL_BUTTON_MIDDLE: i64 = 2;
@@ -827,7 +827,7 @@ pub const SDL_BUTTON_MIDDLE: i64 = 2;
 
 ---
 
-## SDL_BUTTON_RIGHT:
+## SDL_BUTTON_RIGHT
 
 ```fides
 pub const SDL_BUTTON_RIGHT: i64 = 3;
@@ -837,7 +837,7 @@ pub const SDL_BUTTON_RIGHT: i64 = 3;
 
 ---
 
-## AUDIO_S16SYS:
+## AUDIO_S16SYS
 
 ```fides
 pub const AUDIO_S16SYS: i64 = 0x8010;
@@ -1579,4 +1579,4 @@ pub fn sdl_audio_resume(channel: i64) -> void {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

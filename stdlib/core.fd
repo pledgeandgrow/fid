@@ -692,7 +692,7 @@ fn rg_box_copy(b: i64, tid: i64) -> i64 {
     }
     var nbox: i64 = nb + 8;
     if tid != 0 {
-        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid >= P_TID_BOX {
+        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid == P_TID_CLOS || tid == P_TID_RC || tid == P_TID_ARC || tid >= P_TID_BOX {
             var wp: *mut i64 = nbox;
             var e: i64 = 0;
             // SAFETY: a Box of a handle type holds one word at nbox, inside
@@ -1015,6 +1015,18 @@ pub fn vec_elem_drop(tid: i64, e: i64) {
         HashMap_drop(e);
         return;
     }
+    if tid == P_TID_CLOS {
+        Clos_drop(e);
+        return;
+    }
+    if tid == P_TID_RC {
+        Rc_drop_t(e);
+        return;
+    }
+    if tid == P_TID_ARC {
+        Arc_drop_t(e);
+        return;
+    }
     if tid >= P_TID_BOX {
         Box_drop_t(e, tid - P_TID_BOX);
         return;
@@ -1035,6 +1047,15 @@ pub fn vec_elem_dup(tid: i64, e: i64) -> i64 {
     }
     if tid == P_TID_MAP {
         return HashMap_share(e);
+    }
+    if tid == P_TID_CLOS {
+        return Clos_dup(e);
+    }
+    if tid == P_TID_RC {
+        return Rc_dup(e);
+    }
+    if tid == P_TID_ARC {
+        return Arc_dup(e);
     }
     if tid >= P_TID_BOX {
         return Box_dup_t(e, tid - P_TID_BOX);
@@ -1128,7 +1149,7 @@ pub fn Box_drop_t(b: i64, tid: i64) {
         *hp = P_BOX_DEAD;
     }
     if tid != 0 {
-        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid >= P_TID_BOX {
+        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid == P_TID_CLOS || tid == P_TID_RC || tid == P_TID_ARC || tid >= P_TID_BOX {
             // a handle held as one word
             var wp: *mut i64 = b;
             var e: i64 = 0;
@@ -1146,20 +1167,135 @@ pub fn Box_drop_t(b: i64, tid: i64) {
     p_free(b - 8);
 }
 
+// BG431: a closure's heap env is counted (proposal 0004). lower.fd
+// Lowerer_make_fn_env makes it with Clos_alloc: the 24 bytes in front of the
+// env hold [P_CLOS_RC + count][shape][env + P_CLOS_KEY], then comes the env
+// itself (word 0 the function, the captures after it, as every backend reads
+// it). The shape (1 and up) says which captures the last owner releases
+// (__p_clos_drop, written by the lowering); 0: only the block. A function
+// value without that header -- a function's static env (`__fnenv_<name>`),
+// a C function's address (`addr as fn(..)`), an env moved to the stack
+// (LG6) -- is never counted: Clos_dup and Clos_drop leave it alone. The third
+// word ties the header to the env's own address, so whatever lies in front
+// of such a value never reads as a count.
+pub const P_TID_CLOS: i64 = 4;
+pub const P_TID_RC: i64 = 5;
+pub const P_TID_ARC: i64 = 6;
+const P_CLOS_RC: i64 = 0x4649444300000000;
+const P_CLOS_RC_MAX: i64 = 0x40000000;
+const P_CLOS_KEY: i64 = 0x464944434C4F5300;
+
+/// A counted closure env of `words` words (the function and its captures)
+/// whose last owner releases the captures of shape `shape`: the env's
+/// address, its count 1.
+pub fn Clos_alloc(words: i64, shape: i64) -> i64 {
+    var b: i64 = p_malloc(24 + words * 8);
+    if b == 0 {
+        p_panic("out of memory");
+    }
+    var e: i64 = b + 24;
+    var cp: *mut i64 = b;
+    var sp: *mut i64 = b + 8;
+    var kp: *mut i64 = b + 16;
+    // SAFETY: the three header words of the block p_malloc just made with
+    // room for them and the env after them.
+    unsafe {
+        *cp = P_CLOS_RC + 1;
+        *sp = shape;
+        *kp = e + P_CLOS_KEY;
+    }
+    return e;
+}
+
+/// The address of the count word of the counted closure env `e`, or 0 when
+/// `e` is no such env (a static env, a C function's address, null).
+fn clos_hdr(e: i64) -> i64 {
+    if e > 4095 {
+        var kp: *mut i64 = e - 8;
+        var cp: *mut i64 = e - 24;
+        var k: i64 = 0;
+        var c: i64 = 0;
+        // SAFETY: e is a function value, the address of an env: the three
+        // words in front of it are a Clos_alloc header, a heap block's or the
+        // globals before a static env; only read here, and only a header
+        // Clos_alloc wrote passes both tests below.
+        unsafe {
+            k = *kp;
+            c = *cp;
+        }
+        if k == e + P_CLOS_KEY {
+            if c > P_CLOS_RC && c < P_CLOS_RC + P_CLOS_RC_MAX {
+                return e - 24;
+            }
+        }
+    }
+    return 0;
+}
+
+/// One more owner of the function value `e`; returns `e`.
+pub fn Clos_dup(e: i64) -> i64 {
+    var h: i64 = clos_hdr(e);
+    if h != 0 {
+        // atomic (EV6): a closure reached from two threads counts safely
+        var _cu: i64 = p_atomic_add(h, 1);
+    }
+    return e;
+}
+
+/// Drop one owner of the function value `e`: the last owner releases the
+/// captures (__p_clos_drop) and frees the env.
+pub fn Clos_drop(e: i64) {
+    var h: i64 = clos_hdr(e);
+    if h == 0 {
+        return;
+    }
+    // a clean region's env: its end releases it (as a string's)
+    if p_region_word(0, 0) != 0 && rg_drop_waits(h - 8) {
+        return;
+    }
+    var old: i64 = p_atomic_sub(h, 1);
+    if old - P_CLOS_RC > 1 {
+        return;
+    }
+    var sp: *mut i64 = h + 8;
+    var kp: *mut i64 = h + 16;
+    var shape: i64 = 0;
+    // SAFETY: the header of the env whose last owner this was (the atomic
+    // count reached 0): its shape is read and its key cleared before the
+    // block is freed.
+    unsafe {
+        shape = *sp;
+        *kp = 0;
+    }
+    if shape > 0 {
+        __p_clos_drop(shape, e);
+    }
+    p_free(h);
+}
+
+/// The captures of the closure env `e` of shape `shape` released (BG431):
+/// the lowering writes the body (lower.fd Lowerer_rc_gen_clos_fn).
+pub fn __p_clos_drop(_shape: i64, _e: i64) {
+}
+
 // Rc<T> and Arc<T> (reference §13.3; lower.fd Lowerer_lower_rc_new): the
-// handle is the address of a block [count, value] that holds T's word. An Rc
+// handle is the address of a tagged block [count, tid, words, payload]. An Rc
 // counts plainly (its copies stay on one thread); an Arc counts with atomic
 // operations, so its copies may be shared between threads. Nothing drops a
 // handle by itself: `drop` does, once per copy (`clone` makes one).
 
 /// `Rc::new(x)`: the block [1, x], and its address.
 pub fn Rc_new(val: i64) -> i64 {
-    var h: i64 = p_malloc(16);
+    var h: i64 = p_malloc(32);
     var pc: *mut i64 = h as * mut i64;
-    var pv: *mut i64 = (h + 8) as * mut i64;
-    // SAFETY: the two words of the block p_malloc just returned.
+    var pt: *mut i64 = (h + 8) as * mut i64;
+    var pw: *mut i64 = (h + 16) as * mut i64;
+    var pv: *mut i64 = (h + 24) as * mut i64;
+    // SAFETY: the header and payload words of the block p_malloc just returned.
     unsafe {
         *pc = 1;
+        *pt = 0;
+        *pw = 1;
         *pv = val;
     }
     return h;
@@ -1167,27 +1303,12 @@ pub fn Rc_new(val: i64) -> i64 {
 
 /// One more owner of the block; the same handle.
 pub fn Rc_clone(h: i64) -> i64 {
-    if h != 0 {
-        var pc: *mut i64 = h as * mut i64;
-        // SAFETY: h is a block Rc_new made, or 0.
-        unsafe {
-            *pc = *pc + 1;
-        }
-    }
-    return h;
+    return Rc_dup(h);
 }
 
 /// The word the block holds.
 pub fn Rc_get(h: i64) -> i64 {
-    var out: i64 = 0;
-    if h != 0 {
-        var pv: *mut i64 = (h + 8) as * mut i64;
-        // SAFETY: h is a block Rc_new made.
-        unsafe {
-            out = *pv;
-        }
-    }
-    return out;
+    return Rc_get_t(h);
 }
 
 /// How many handles share the block (0 for no handle).
@@ -1206,32 +1327,20 @@ pub fn Rc_count(h: i64) -> i64 {
 
 /// One owner fewer; the last one frees the block.
 pub fn Rc_drop(h: i64) {
-    if h == 0 {
-        return;
-    }
-    var pc: *mut i64 = h as * mut i64;
-    var n: i64 = 0;
-    // SAFETY: h is a block Rc_new made.
-    unsafe {
-        *pc = *pc - 1;
-        n = *pc;
-    }
-    if n <= 0 {
-        // SAFETY: the count reached 0: no handle shares the block now, and
-        // p_malloc made it.
-        unsafe {
-            p_free(h);
-        }
-    }
+    Rc_drop_t(h);
 }
 
 /// `Arc::new(x)`: the block [1, x], and its address.
 pub fn Arc_new(val: i64) -> i64 {
-    var h: i64 = p_malloc(16);
+    var h: i64 = p_malloc(32);
     p_atomic_store(h, 1);
-    var pv: *mut i64 = (h + 8) as * mut i64;
-    // SAFETY: the second word of the block p_malloc just returned.
+    var pt: *mut i64 = (h + 8) as * mut i64;
+    var pw: *mut i64 = (h + 16) as * mut i64;
+    var pv: *mut i64 = (h + 24) as * mut i64;
+    // SAFETY: the header and payload words of the block p_malloc just returned.
     unsafe {
+        *pt = 0;
+        *pw = 1;
         *pv = val;
     }
     return h;
@@ -1239,15 +1348,12 @@ pub fn Arc_new(val: i64) -> i64 {
 
 /// One more owner of the block, counted atomically; the same handle.
 pub fn Arc_clone(h: i64) -> i64 {
-    if h != 0 {
-        p_atomic_add(h, 1);
-    }
-    return h;
+    return Arc_dup(h);
 }
 
 /// The word the block holds.
 pub fn Arc_get(h: i64) -> i64 {
-    return Rc_get(h);
+    return Rc_get_t(h);
 }
 
 /// How many handles share the block, read atomically (0 for no handle).
@@ -1260,17 +1366,151 @@ pub fn Arc_count(h: i64) -> i64 {
 
 /// One owner fewer, counted atomically; the last one frees the block.
 pub fn Arc_drop(h: i64) {
-    if h == 0 {
+    Arc_drop_t(h);
+}
+
+/// One more owner of every owned value in the payload copied into `h`.
+fn rc_payload_dup(h: i64) {
+    var tid: i64 = 0;
+    var w: i64 = 0;
+    // SAFETY: h is a tagged Rc/Arc block whose payload words were just copied.
+    unsafe {
+        tid = *((h + 8) as * mut i64);
+        w = *((h + 24) as * mut i64);
+    }
+    if tid == 0 {
         return;
     }
-    var old: i64 = p_atomic_sub(h, 1);
-    if old <= 1 {
-        // SAFETY: the atomic count reached 0: no handle shares the block
-        // now, and p_malloc made it.
+    if tid >= 16 && tid < P_TID_BOX {
+        __p_mem_dup(tid, h + 24);
+        return;
+    }
+    var nw: i64 = vec_elem_dup(tid, w);
+    if nw != w {
+        // SAFETY: the first payload word of the same block.
         unsafe {
-            p_free(h);
+            *((h + 24) as * mut i64) = nw;
         }
     }
+}
+
+/// A copy of Rc/Arc block `h` in the region current now, count 1. The
+/// payload is copied owner for owner, so nothing points back into a deeper
+/// region (proposal 0005).
+fn rc_copy_out(h: i64, atomic: bool) -> i64 {
+    var tid: i64 = 0;
+    var words: i64 = 0;
+    // SAFETY: h is a tagged Rc/Arc block.
+    unsafe {
+        tid = *((h + 8) as * mut i64);
+        words = *((h + 16) as * mut i64);
+    }
+    var nh: i64 = p_malloc(24 + words * 8);
+    var pt: *mut i64 = (nh + 8) as * mut i64;
+    var pw: *mut i64 = (nh + 16) as * mut i64;
+    // SAFETY: the header words of the block p_malloc just returned.
+    unsafe {
+        *pt = tid;
+        *pw = words;
+    }
+    if atomic {
+        p_atomic_store(nh, 1);
+    } else {
+        // SAFETY: the count word of the same block.
+        unsafe {
+            *(nh as * mut i64) = 1;
+        }
+    }
+    p_copy_words(nh + 24, h + 24, words);
+    rc_payload_dup(nh);
+    return nh;
+}
+
+/// One more owner of an Rc block; the same handle, or a copy in the current
+/// region when the block belongs to a deeper one.
+pub fn Rc_dup(h: i64) -> i64 {
+    if h == 0 {
+        return 0;
+    }
+    var cm: i64 = p_region_word(1, 0);
+    if cm != 0 {
+        var hd: i64 = rg_depth_at(h - 8);
+        if hd > cm {
+            return rc_copy_out(h, false);
+        }
+    }
+    // SAFETY: h is a block Rc_new made.
+    unsafe {
+        *((h) as * mut i64) = *((h) as * mut i64) + 1;
+    }
+    return h;
+}
+
+/// One more owner of an Arc block, counted atomically; the same handle, or a
+/// copy in the current region when the block belongs to a deeper one.
+pub fn Arc_dup(h: i64) -> i64 {
+    if h == 0 {
+        return 0;
+    }
+    var cm: i64 = p_region_word(1, 0);
+    if cm != 0 {
+        var hd: i64 = rg_depth_at(h - 8);
+        if hd > cm {
+            return rc_copy_out(h, true);
+        }
+    }
+    var _au: i64 = p_atomic_add(h, 1);
+    return h;
+}
+
+/// A copy of Rc/Arc block `h` for another thread, sharing neither the count
+/// nor the payload with the original (EV6).
+fn rc_send_copy(h: i64, atomic: bool) -> i64 {
+    if h == 0 {
+        return 0;
+    }
+    var tid: i64 = 0;
+    var words: i64 = 0;
+    // SAFETY: h is a tagged Rc/Arc block.
+    unsafe {
+        tid = *((h + 8) as * mut i64);
+        words = *((h + 16) as * mut i64);
+    }
+    var nh: i64 = p_malloc(24 + words * 8);
+    var pt: *mut i64 = (nh + 8) as * mut i64;
+    var pw: *mut i64 = (nh + 16) as * mut i64;
+    // SAFETY: the header words of the block p_malloc just returned.
+    unsafe {
+        *pt = tid;
+        *pw = words;
+    }
+    if atomic {
+        p_atomic_store(nh, 1);
+    } else {
+        // SAFETY: the count word of the same block.
+        unsafe {
+            *(nh as * mut i64) = 1;
+        }
+    }
+    p_copy_words(nh + 24, h + 24, words);
+    if tid == 0 {
+        return nh;
+    }
+    if tid >= 16 && tid < P_TID_BOX {
+        __p_mem_send(tid, nh + 24);
+        return nh;
+    }
+    var w: i64 = 0;
+    // SAFETY: the first payload word of the source block.
+    unsafe {
+        w = *((h + 24) as * mut i64);
+    }
+    var nw: i64 = p_send_copy(w, tid);
+    // SAFETY: the first payload word of the new block.
+    unsafe {
+        *((nh + 24) as * mut i64) = nw;
+    }
+    return nh;
 }
 
 // A payload that is not one word (OW4, reference §13.3): the lowering calls
@@ -1282,15 +1522,16 @@ pub fn Arc_drop(h: i64) {
 
 /// `Rc::new(x)` of a payload `tid` describes: the block [1, tid, x's words].
 pub fn Rc_new_t(p: i64, words: i64, tid: i64) -> i64 {
-    var h: i64 = p_malloc(16 + words * 8);
+    var h: i64 = p_malloc(24 + words * 8);
     var pc: *mut i64 = h as * mut i64;
     var pt: *mut i64 = (h + 8) as * mut i64;
     // SAFETY: the header words of the block p_malloc just returned.
     unsafe {
         *pc = 1;
         *pt = tid;
+        *((h + 16) as * mut i64) = words;
     }
-    p_copy_words(h + 16, p, words);
+    p_copy_words(h + 24, p, words);
     return h;
 }
 
@@ -1299,7 +1540,7 @@ pub fn Rc_get_p(h: i64) -> i64 {
     if h == 0 {
         return 0;
     }
-    return h + 16;
+    return h + 24;
 }
 
 /// The handle a tagged block holds, one more owner of it for the caller.
@@ -1312,7 +1553,7 @@ pub fn Rc_get_t(h: i64) -> i64 {
     // SAFETY: h is a block Rc_new_t made: [count, tid, word].
     unsafe {
         tid = *((h + 8) as * mut i64);
-        w = *((h + 16) as * mut i64);
+        w = *((h + 24) as * mut i64);
     }
     return vec_elem_dup(tid, w);
 }
@@ -1336,12 +1577,12 @@ pub fn Rc_drop_t(h: i64) {
         // SAFETY: the header words of the block whose count reached 0.
         unsafe {
             tid = *((h + 8) as * mut i64);
-            w = *((h + 16) as * mut i64);
+            w = *((h + 24) as * mut i64);
         }
-        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid >= P_TID_BOX {
+        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid == P_TID_CLOS || tid >= P_TID_BOX {
             vec_elem_drop(tid, w);
         } else if tid >= 16 {
-            __p_mem_drop(tid, h + 16);
+            __p_mem_drop(tid, h + 24);
         }
         // SAFETY: the count reached 0: p_malloc made the block.
         unsafe {
@@ -1353,14 +1594,15 @@ pub fn Rc_drop_t(h: i64) {
 /// `Arc::new(x)` of a payload `tid` describes: the block [1, tid, x's words],
 /// its count atomic.
 pub fn Arc_new_t(p: i64, words: i64, tid: i64) -> i64 {
-    var h: i64 = p_malloc(16 + words * 8);
+    var h: i64 = p_malloc(24 + words * 8);
     p_atomic_store(h, 1);
     var pt: *mut i64 = (h + 8) as * mut i64;
     // SAFETY: the tid word of the block p_malloc just returned.
     unsafe {
         *pt = tid;
+        *((h + 16) as * mut i64) = words;
     }
-    p_copy_words(h + 16, p, words);
+    p_copy_words(h + 24, p, words);
     return h;
 }
 
@@ -1387,12 +1629,12 @@ pub fn Arc_drop_t(h: i64) {
         // SAFETY: the header words of the block whose count reached 0.
         unsafe {
             tid = *((h + 8) as * mut i64);
-            w = *((h + 16) as * mut i64);
+            w = *((h + 24) as * mut i64);
         }
-        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid >= P_TID_BOX {
+        if tid == P_TID_STR || tid == P_TID_VEC || tid == P_TID_MAP || tid == P_TID_CLOS || tid >= P_TID_BOX {
             vec_elem_drop(tid, w);
         } else if tid >= 16 {
-            __p_mem_drop(tid, h + 16);
+            __p_mem_drop(tid, h + 24);
         }
         // SAFETY: the atomic count reached 0: p_malloc made the block.
         unsafe {
@@ -1554,6 +1796,19 @@ pub fn __p_elem_drop(_tid: i64, _e: i64) {
 
 pub fn __p_elem_dup(_tid: i64, _e: i64) -> i64 {
     return _e;
+}
+
+/// EV6: the copies for another thread of a struct or enum the compiler
+/// numbered (16 and up). __p_mem_send replaces each owned word of the one
+/// at `p` (its bytes were just copied there) by a whole copy that shares
+/// nothing with the original; __p_elem_send makes a heap copy of the
+/// element `e` that way. The lowering writes their bodies when the program
+/// sends values to threads (lower.fd Lowerer_rc_gen_send_fns).
+pub fn __p_mem_send(_tid: i64, _p: i64) {
+}
+
+pub fn __p_elem_send(_tid: i64, _e: i64) -> i64 {
+    return __p_elem_dup(_tid, _e);
 }
 
 // ─── Builtins that can fail (proposal 0004) ─────────────────────────────
@@ -2436,6 +2691,7 @@ pub fn Vec_share(v: i64) -> i64 {
                 // Another racer installed the box first, or the word moved:
                 // read it again. A shared Vec is joined with one more
                 // owner; anything else is tried again.
+                // SAFETY: p16 is header word 2 of the live Vec v, read as above.
                 unsafe {
                     cap = *p16;
                 }
@@ -3953,8 +4209,13 @@ pub fn Vec_to_str(v: i64) -> str {
     return result;
 }
 
-/// Sort ascending (elements compared as i64), in place: heapsort,
-/// O(n log n) time and no extra memory. Doubles: Vec_sort_f64 (BG179).
+/// Sort ascending (elements compared as i64), in place. From 512 elements
+/// a radix sort (vec_radix_sort, CN27: O(n) time a byte that differs, a
+/// buffer of n words while it runs); below that, or without the buffer,
+/// heapsort (O(n log n), no extra memory). Not stable in general (the
+/// heapsort); a Vec of words has nothing that could show it. Elements
+/// held in the buffer (u8 .. u32, structs: vec_sz_sort) heap-sort.
+/// Doubles: Vec_sort_f64 (BG179).
 pub fn Vec_sort(v: i64) {
     vec_own(v);
     vec_raw_sort(v);
@@ -3985,6 +4246,11 @@ pub fn vec_raw_sort(v: i64) {
     if len <= 1 {
         return;
     }
+    // CN27: a long Vec by radix (vec_radix_sort), a short one, or one whose
+    // buffer could not be had, by heapsort
+    if len >= 512 && vec_radix_sort(data, len) {
+        return;
+    }
 
     var start: i64 = len / 2 - 1;
     while start >= 0 {
@@ -3997,6 +4263,112 @@ pub fn vec_raw_sort(v: i64) {
         vec_sift_down(data, 0, end);
         end = end - 1;
     }
+}
+
+/// CN27: sort the `n` words at `data` ascending as i64: a least significant
+/// digit radix sort, 8 bits a pass, over only the bytes in which the words
+/// differ (5 million numbers below 2^31: 4 passes), through a buffer of `n`
+/// words that is freed before it returns. Equal words keep their order (it
+/// is stable; for plain words that cannot be seen). false when the buffer
+/// could not be had: the caller heap-sorts in place instead.
+@wrapping
+fn vec_radix_sort(data: i64, n: i64) -> bool {
+    var tmp: i64 = p_malloc_uninit(n * 8);
+    if tmp == 0 {
+        return false;
+    }
+    var cnt: i64 = p_malloc(256 * 8);
+    if cnt == 0 {
+        p_free(tmp);
+        return false;
+    }
+    var first: i64 = 0;
+    var fp: *mut i64 = data;
+    // SAFETY: n >= 2: word 0 of the n words at data.
+    unsafe {
+        first = *fp;
+    }
+    // the bits in which some word differs from the first
+    var diff: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        var dp: *mut i64 = data + i * 8;
+        // SAFETY: i < n: inside the n words at data.
+        unsafe {
+            diff = diff | (*dp ^ first);
+        }
+        i = i + 1;
+    }
+    var src: i64 = data;
+    var dst: i64 = tmp;
+    var shift: i64 = 0;
+    while shift < 64 {
+        if ((diff >> shift) & 255) != 0 {
+            // the top byte holds the sign: negative words come first
+            var flip: i64 = 0;
+            if shift == 56 {
+                flip = 128;
+            }
+            var j: i64 = 0;
+            while j < 256 {
+                var cz: *mut i64 = cnt + j * 8;
+                // SAFETY: j < 256: inside the 256-word count block.
+                unsafe {
+                    *cz = 0;
+                }
+                j = j + 1;
+            }
+            // the loops step an address by 8 (the native backends keep such a
+            // loop shorter than one that computes src + 8 i)
+            val send: i64 = src + n * 8;
+            var a: i64 = src;
+            while a < send {
+                // SAFETY: src <= a < src + 8 n: inside src (data or tmp, n
+                // words each); the byte (0..255) indexes the count block.
+                unsafe {
+                    var cp: *mut i64 = cnt + ((((*(a as *mut i64)) >> shift) & 255) ^ flip) * 8;
+                    *cp = *cp + 1;
+                }
+                a = a + 8;
+            }
+            // each byte's first slot, as its address in dst
+            var sum: i64 = dst;
+            j = 0;
+            while j < 256 {
+                var cs: *mut i64 = cnt + j * 8;
+                // SAFETY: j < 256: inside the count block.
+                unsafe {
+                    var c: i64 = *cs;
+                    *cs = sum;
+                    sum = sum + c * 8;
+                }
+                j = j + 1;
+            }
+            a = src;
+            while a < send {
+                // SAFETY: a inside src; the address a byte's slot holds stays
+                // below dst + 8 n (the counts add up to n): inside dst.
+                unsafe {
+                    var x: i64 = *(a as *mut i64);
+                    var bp: *mut i64 = cnt + (((x >> shift) & 255) ^ flip) * 8;
+                    var op: i64 = *bp;
+                    *(op as *mut i64) = x;
+                    *bp = op + 8;
+                }
+                a = a + 8;
+            }
+            var t: i64 = src;
+            src = dst;
+            dst = t;
+        }
+        shift = shift + 8;
+    }
+    if src != data {
+        p_mem_copy(data, src, n * 8);
+    }
+    p_free(cnt);
+    p_free(tmp);
+    return true;
 }
 
 fn vec_slot(data: i64, i: i64) -> i64 {
@@ -5095,7 +5467,177 @@ fn hm_store_i(m: i64, k: i64) -> i64 {
 }
 
 pub fn HashMap_insert_i(m: i64, key: i64, value: i64) {
+    if hm_int_fast_put(m, key ^ HM_INT_XOR, value) {
+        return;
+    }
     HashMap_insert(m, hm_store_i(m, key), value);
+}
+
+// --- Integer keys, the common case (CN25) -------------------------------
+// A map with integer keys and word values that HashMap_grow has given
+// control bytes, unseeded, not shared and outside a region: insert_i and
+// get_or_i/contains_i probe it here in one function, reading its header
+// once, instead of through HashMap_insert/hm_put/hm_hash/hm_ctrl_find and
+// their checks of what kind of map it is (k-nucleotide: 35 million of
+// them). The probe and the slot it fills are hm_ctrl_find's and hm_put's;
+// anything else (an empty or full map, a struct or string value, a flood,
+// a reserved key) goes the general way.
+
+/// The slot of the stored integer key `sk` in `m` when the map is of the
+/// kind above: >= 0 the slot, -1 not in the map, -2 not that kind of map
+/// (the caller takes the general path).
+@wrapping
+fn hm_int_fast_find(m: i64, sk: i64) -> i64 {
+    if sk == 0 || sk == -1 {
+        return -2;
+    }
+    var keys: i64 = 0;
+    var vals: i64 = 0;
+    var cap: i64 = 0;
+    var f: i64 = 0;
+    var w: i64 = 0;
+    // SAFETY: header words 0, 1, 3, 5 and 6 of the map m.
+    unsafe {
+        keys = *(m as *mut i64);
+        vals = *((m + 8) as *mut i64);
+        cap = *((m + 24) as *mut i64);
+        f = *((m + 40) as *mut i64);
+        w = *((m + 48) as *mut i64);
+    }
+    val t: i64 = w - P_TID_TAG;
+    if cap == 0 || (f & 3) != 1 || t <= 0 || t >= HM_TYPES_LIMIT || (t & HM_CTRL) == 0 || ((t >> HM_MEM_SHIFT) & 65535) != 0 {
+        return -2;
+    }
+    // hm_int_hash, hm_grp_match, hm_grp_lane and hm_grp_empty written out:
+    // a backend that does not inline them pays a call for each
+    var h: i64 = (sk ^ (sk >> 31)) * 0x7FB5D329728EA185;
+    h = (h ^ (h >> 27)) * 0x1B03738712FAD5C9;
+    h = (h ^ (h >> 33)) & 0x3FFFFFFFFFFFFFFF;
+    // control bytes after the cap values and cap hashes; cap a power of two
+    val ctrl: i64 = vals + cap * 16;
+    val gmask: i64 = (cap >> 3) - 1;
+    var g: i64 = (h & (cap - 1)) >> 3;
+    val h2l: i64 = ((h >> 50) & 0x7F) * HM_LO;
+    var n: i64 = 0;
+    while n <= gmask {
+        var cw: i64 = 0;
+        // SAFETY: g <= gmask: a word of the cap control bytes.
+        unsafe {
+            cw = *((ctrl + g * 8) as *mut i64);
+        }
+        val x: i64 = cw ^ h2l;
+        var hits: i64 = ((((((x & HM_LOW7) + HM_LOW7) | x | HM_LOW7) ^ -1) >> 7) & HM_LO);
+        while hits != 0 {
+            val b: i64 = hits & (0 - hits);
+            val idx: i64 = g * 8 + (((b * 283686952306183) >> 56) & 7);
+            var k: i64 = 0;
+            // SAFETY: idx = 8 g + lane < cap: inside the keys block.
+            unsafe {
+                k = *((keys + idx * 8) as *mut i64);
+            }
+            if k == sk {
+                return idx;
+            }
+            hits = hits ^ b;
+        }
+        if ((cw >> 7) & (cw >> 6) & HM_LO) != 0 {
+            return -1;
+        }
+        g = (g + 1) & gmask;
+        n = n + 1;
+    }
+    return -1;
+}
+
+/// insert_i of the stored key `sk` when the map is of the kind above, its
+/// values plain words (no type to drop or count) and below the 0.7 load
+/// it grows at; false when the general path must do it.
+@wrapping
+fn hm_int_fast_put(m: i64, sk: i64, value: i64) -> bool {
+    if sk == 0 || sk == -1 {
+        return false;
+    }
+    var keys: i64 = 0;
+    var vals: i64 = 0;
+    var len: i64 = 0;
+    var cap: i64 = 0;
+    var shared: i64 = 0;
+    var f: i64 = 0;
+    var w: i64 = 0;
+    // SAFETY: the seven words of the map m's header.
+    unsafe {
+        keys = *(m as *mut i64);
+        vals = *((m + 8) as *mut i64);
+        len = *((m + 16) as *mut i64);
+        cap = *((m + 24) as *mut i64);
+        shared = *((m + 32) as *mut i64);
+        f = *((m + 40) as *mut i64);
+        w = *((m + 48) as *mut i64);
+    }
+    val t: i64 = w - P_TID_TAG;
+    if cap == 0 || shared != 0 || (f & 3) != 1 || t <= 0 || t >= HM_TYPES_LIMIT || (t & HM_CTRL) == 0 || ((t >> HM_MEM_SHIFT) & 65535) != 0 || (t & 0xFFFF) != 0 || len * 10 >= cap * 7 || p_region_word(0, 0) != 0 {
+        return false;
+    }
+    // the helpers written out, as in hm_int_fast_find
+    var h: i64 = (sk ^ (sk >> 31)) * 0x7FB5D329728EA185;
+    h = (h ^ (h >> 27)) * 0x1B03738712FAD5C9;
+    h = (h ^ (h >> 33)) & 0x3FFFFFFFFFFFFFFF;
+    val ctrl: i64 = vals + cap * 16;
+    val gmask: i64 = (cap >> 3) - 1;
+    val home: i64 = (h & (cap - 1)) >> 3;
+    var g: i64 = home;
+    val h2: i64 = (h >> 50) & 0x7F;
+    val h2l: i64 = h2 * HM_LO;
+    var free_at: i64 = -1;
+    var n: i64 = 0;
+    while n <= gmask {
+        var cw: i64 = 0;
+        // SAFETY: g <= gmask: a word of the cap control bytes.
+        unsafe {
+            cw = *((ctrl + g * 8) as *mut i64);
+        }
+        val x: i64 = cw ^ h2l;
+        var hits: i64 = ((((((x & HM_LOW7) + HM_LOW7) | x | HM_LOW7) ^ -1) >> 7) & HM_LO);
+        while hits != 0 {
+            val b: i64 = hits & (0 - hits);
+            val idx: i64 = g * 8 + (((b * 283686952306183) >> 56) & 7);
+            // SAFETY: idx = 8 g + lane < cap: inside the keys and values
+            // blocks. The old value is a plain word: nothing to drop.
+            unsafe {
+                if *((keys + idx * 8) as *mut i64) == sk {
+                    *((vals + idx * 8) as *mut i64) = value;
+                    return true;
+                }
+            }
+            hits = hits ^ b;
+        }
+        if free_at < 0 {
+            val fr: i64 = (cw >> 7) & HM_LO;
+            if fr != 0 {
+                free_at = g * 8 + ((((fr & (0 - fr)) * 283686952306183) >> 56) & 7);
+            }
+        }
+        if ((cw >> 7) & (cw >> 6) & HM_LO) != 0 {
+            n = gmask + 1;
+        } else {
+            g = (g + 1) & gmask;
+            n = n + 1;
+        }
+    }
+    // a slot far from its home group: the general path reseeds (hm_flooded)
+    if free_at < 0 || (cap >= HM_FLOOD_GROUPS * 8 && (((free_at >> 3) - home) & gmask) >= HM_FLOOD_GROUPS) {
+        return false;
+    }
+    // SAFETY: free_at < cap: inside the keys block, the values block and
+    // the cap hashes after the values; word 2 of the header.
+    unsafe {
+        *((keys + free_at * 8) as *mut i64) = sk;
+        *((vals + free_at * 8) as *mut i64) = value;
+        *((vals + (cap + free_at) * 8) as *mut i64) = h;
+        *((m + 16) as *mut i64) = len + 1;
+    }
+    hm_ctrl_put(ctrl, free_at, h2);
+    return true;
 }
 
 pub fn HashMap_get_i(m: i64, key: i64) -> i64 {
@@ -5103,6 +5645,10 @@ pub fn HashMap_get_i(m: i64, key: i64) -> i64 {
 }
 
 pub fn HashMap_contains_i(m: i64, key: i64) -> bool {
+    val idx: i64 = hm_int_fast_find(m, key ^ HM_INT_XOR);
+    if idx != -2 {
+        return idx >= 0;
+    }
     return HashMap_contains(m, hm_store_i(m, key));
 }
 
@@ -5121,6 +5667,19 @@ pub fn HashMap_remove_i(m: i64, key: i64) {
 }
 
 pub fn HashMap_get_or_i(m: i64, key: i64, default: i64) -> i64 {
+    val idx: i64 = hm_int_fast_find(m, key ^ HM_INT_XOR);
+    if idx >= 0 {
+        var v: i64 = 0;
+        // SAFETY: a slot hm_int_fast_find found: below the capacity, inside
+        // the values block (header word 1).
+        unsafe {
+            v = *((*((m + 8) as *mut i64) + idx * 8) as *mut i64);
+        }
+        return v;
+    }
+    if idx == -1 {
+        return default;
+    }
     return HashMap_get_or(m, hm_store_i(m, key), default);
 }
 
@@ -5279,13 +5838,14 @@ fn hm_mem_copy(tid: i64, p: i64, size: i64) -> i64 {
     return nb;
 }
 
-/// A heap copy of the struct at `p` for another thread (p_send_copy: the
-/// compiler sends only structs of plain fields).
+/// A heap copy of the struct at `p` for another thread (p_send_copy): its
+/// strings and collections are whole copies of their own (EV6).
 fn hm_send_struct(p: i64, size: i64, tid: i64) -> i64 {
+    var nb: i64 = vec_mem_box(p, size);
     if hm_is_mem_tid(tid) {
-        return hm_mem_copy(tid, p, size);
+        __p_mem_send(tid, nb);
     }
-    return vec_mem_box(p, size);
+    return nb;
 }
 
 /// Push a copy of the `size`-byte struct of type `tid` at `p` onto the Vec
@@ -6573,9 +7133,10 @@ pub fn p_sandbox_exit() -> i64 {
 // A value handed to a spawned thread is copied whole first (in the parent,
 // before the thread starts): the copy shares no buffer and no owner count
 // with the original, so neither thread ever writes memory the other reads.
-// Owner counts are not atomic; sharing a buffer copy-on-write across
-// threads would race on them. The compiler allows only what these can copy
-// (numbers, strings, Vec and HashMap of those, structs of plain fields).
+// The compiler moves a value instead when it proves at compile time that
+// nothing else owns it (EV6, lower.fd Lowerer_su_*), and allows only what
+// these can copy (numbers, strings, Vec and HashMap of those, structs,
+// enums and tuples of such values).
 
 /// A copy of `e`, a value of element type `tid`, sharing nothing with it.
 pub fn p_send_copy(e: i64, tid: i64) -> i64 {
@@ -6591,12 +7152,23 @@ pub fn p_send_copy(e: i64, tid: i64) -> i64 {
     if tid == P_TID_MAP {
         return HashMap_send_copy(e);
     }
+    // BG431: a closure's env is shared, counted atomically (what it captured
+    // is only read)
+    if tid == P_TID_CLOS {
+        return Clos_dup(e);
+    }
+    if tid == P_TID_RC {
+        return rc_send_copy(e, false);
+    }
+    if tid == P_TID_ARC {
+        return rc_send_copy(e, true);
+    }
     if tid >= P_TID_BOX {
         p_panic("internal: a Box cannot be copied for another thread");
     }
-    // a struct element (16 and up): the compiler lets only structs of plain
-    // fields reach here, so its heap copy shares nothing
-    return __p_elem_dup(tid, e);
+    // a struct or enum element (16 and up): a heap copy whose strings and
+    // collections are copies of their own (EV6)
+    return __p_elem_send(tid, e);
 }
 
 /// A new string with the bytes of `s` (a literal is never freed: kept).
@@ -6637,6 +7209,21 @@ pub fn Vec_send_copy(v: i64) -> i64 {
         while ki < n {
             vec_sz_push(kv, kcode, vec_sz_get(v, ki));
             ki = ki + 1;
+        }
+        if kcode >= 16 && hm_is_mem_tid(tid) {
+            // EV6: structs held in the buffer whose fields own strings or
+            // collections: those are copied whole in the copy's elements
+            var kdp: *mut i64 = kv;
+            var kd: i64 = 0;
+            // SAFETY: header word 0 of the Vec kv just built.
+            unsafe {
+                kd = *kdp;
+            }
+            var mi: i64 = 0;
+            while mi < n {
+                __p_mem_send(tid, vec_ld(kd, mi, kcode));
+                mi = mi + 1;
+            }
         }
         return kv;
     }
@@ -6929,7 +7516,9 @@ fn hashmap_send_unique(m: i64, depth: i64) -> bool {
 /// Consume `e` for another thread. When `e` is deeply unique it crosses
 /// with no copy; otherwise it is copied whole first and this owner is
 /// dropped. Either way the result is owned by the receiving side, so the
-/// caller must not drop `e` again.
+/// caller must not drop `e` again. The compiler no longer emits it (EV6:
+/// uniqueness is proved at compile time, lower.fd Lowerer_su_*); kept for
+/// runtime code that hands a value over by hand.
 pub fn p_send_move(e: i64, tid: i64) -> i64 {
     if e == 0 || tid == 0 {
         return e;
@@ -8537,6 +9126,12 @@ impl StringBuilder {
     }
 
     pub fn append_char(self: &mut StringBuilder, c: i64) -> void {
+        // CN29: one byte written straight into the buffer, no string made
+        if c >= 0 && c < 256 && sb_room(self.handle, 1) {
+            sb_put_byte(self.handle, c);
+            self.len = self.len + 1;
+            return;
+        }
         // BG341: a character above 255 as its UTF-8 bytes (char_to_str)
         val text: str = char_to_str(c);
         p_sb_append(self.handle, text);
@@ -8544,6 +9139,13 @@ impl StringBuilder {
     }
 
     pub fn append_int(self: &mut StringBuilder, n: i64) -> void {
+        // CN29: the digits written straight into the buffer (no string made
+        // and freed per number); i64::MIN, which has no positive
+        // counterpart, the old way
+        if n != -9223372036854775807 - 1 && sb_room(self.handle, 20) {
+            self.len = self.len + sb_put_int(self.handle, n);
+            return;
+        }
         val text: str = int_to_str(n);
         p_sb_append(self.handle, text);
         self.len = self.len + String_len(text);
@@ -8567,11 +9169,152 @@ impl StringBuilder {
     }
 }
 
+// --- Writing into a builder in place (CN29) -----------------------------
+// The compiled runtimes (C, stdlib/pe_runtime, stdlib/linux_runtime) all
+// make a builder a three-word block {buf, len, cap} whose buffer has room
+// for len + 1 bytes (the C runtime keeps a NUL at buf[len]). append_int and
+// append_char write their bytes there instead of making a string, handing
+// it to p_sb_append and freeing it. `fid run` keeps builders as small
+// numbered handles (compiler/interp.fd, sb_strs): a handle below 65536 is
+// not a block, and sb_room says no to it.
+
+/// Whether `n` more bytes and the NUL after them fit in the builder `h`
+/// (making room with p_sb_append, which grows it as it would for any
+/// string); false for an interpreter handle.
+fn sb_room(h: i64, n: i64) -> bool {
+    if h < 65536 {
+        return false;
+    }
+    var len: i64 = 0;
+    var cap: i64 = 0;
+    // SAFETY: h >= 65536 is a compiled runtime's builder block: words 1
+    // (len) and 2 (cap).
+    unsafe {
+        len = *((h + 8) as *mut i64);
+        cap = *((h + 16) as *mut i64);
+    }
+    // not a block's words (64 is the least capacity a runtime gives): the
+    // general path
+    if cap < 64 || len < 0 || len >= cap {
+        return false;
+    }
+    if len + n + 1 <= cap {
+        return true;
+    }
+    // 32 bytes appended (more than any caller asks for) grow the buffer
+    // as the runtime grows it; the length is then set back
+    p_sb_append(h, "                                ");
+    // SAFETY: word 1 of the builder block.
+    unsafe {
+        *((h + 8) as *mut i64) = len;
+    }
+    return true;
+}
+
+/// Byte `c` at the end of the builder `h` (sb_room said there is room).
+fn sb_put_byte(h: i64, c: i64) {
+    // SAFETY: h is a builder block (sb_room): buf (word 0) has room for
+    // len + 1 bytes and the NUL after them.
+    unsafe {
+        val len: i64 = *((h + 8) as *mut i64);
+        val p: i64 = *(h as *mut i64) + len;
+        *(p as *mut u8) = c as u8;
+        *((p + 1) as *mut u8) = 0;
+        *((h + 8) as *mut i64) = len + 1;
+    }
+}
+
+/// The decimal digits of `n` (not i64::MIN) at the end of the builder `h`
+/// (sb_room said 20 bytes fit); how many bytes were written.
+fn sb_put_int(h: i64, n: i64) -> i64 {
+    var v: i64 = n;
+    var total: i64 = 0;
+    if v < 0 {
+        v = 0 - v;
+        total = 1;
+    }
+    var digits: i64 = 1;
+    var t: i64 = v;
+    while t >= 10 {
+        t = t / 10;
+        digits = digits + 1;
+    }
+    total = total + digits;
+    var len: i64 = 0;
+    var buf: i64 = 0;
+    // SAFETY: words 0 (buf) and 1 (len) of the builder block h (sb_room).
+    unsafe {
+        len = *((h + 8) as *mut i64);
+        buf = *(h as *mut i64);
+    }
+    if n < 0 {
+        // SAFETY: byte len of the buffer, which has room for 20 more.
+        unsafe {
+            *((buf + len) as *mut u8) = 45;
+        }
+    }
+    var q: i64 = buf + len + total - 1;
+    var k: i64 = 0;
+    while k < digits {
+        val dv: i64 = v / 10;
+        // SAFETY: q runs from the last digit's byte back to the first, all
+        // within the total (at most 20) bytes sb_room made room for.
+        unsafe {
+            *(q as *mut u8) = (48 + (v - dv * 10)) as u8;
+        }
+        v = dv;
+        q = q - 1;
+        k = k + 1;
+    }
+    // SAFETY: the NUL after the digits, inside the room for 20 + 1 bytes;
+    // word 1 of the block.
+    unsafe {
+        *((buf + len + total) as *mut u8) = 0;
+        *((h + 8) as *mut i64) = len + total;
+    }
+    return total;
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // Char iteration helpers
 // ═══════════════════════════════════════════════════════════════════════
 
 pub fn String_byte_at(s: i64, idx: i64) -> i64 {
+    // CN28: a headered string (every string a program holds, see "String
+    // header by construction") and an index inside it, checked in one short
+    // body the backends inline into a byte loop: p_str_hdr_len's tests
+    // written out (a counted string's word is P_STR_RC + count, the count
+    // 1 .. P_STR_RC_MAX - 1, P_STR_ROOM allowed). Anything else takes
+    // str_byte_at_slow, the checks as they were. (Not @wrapping: without
+    // the overflow branches zig cc inlines it into fileread's loop, 10%
+    // faster through C, but pe_ir's build was 15-25% slower; Dec 2.)
+    if s != 0 && (s & 7) == 0 && idx >= 0 {
+        var w: i64 = 0;
+        var l: i64 = 0;
+        // SAFETY: s != 0 and 8-aligned: the two words before it are a
+        // headered string's header, or for another pointer the bytes in
+        // front of it, only read (as p_str_hdr_len does).
+        unsafe {
+            w = *((s - 16) as *mut i64);
+            l = *((s - 8) as *mut i64);
+        }
+        // a counted string's word: the top half P_STR_RC's, bit 30 clear,
+        // a count in the low 30 bits
+        if idx < l && l < 0x10000000000 && (w == P_STR_MAGIC || w == P_STR_STATIC || ((w >> 32) == 0x46494445 && (w & P_STR_RC_MAX) == 0 && (w & 0x3FFFFFFF) != 0)) {
+            var b: i64 = 0;
+            // SAFETY: 0 <= idx < l, the string's own length: a byte of s.
+            unsafe {
+                b = *((s + idx) as *mut u8);
+            }
+            return b;
+        }
+    }
+    return str_byte_at_slow(s, idx);
+}
+
+/// String_byte_at for what its short body does not take: null, a negative
+/// or too large index, a string without a header.
+fn str_byte_at_slow(s: i64, idx: i64) -> i64 {
     if s == 0 {
         return -1;
     }

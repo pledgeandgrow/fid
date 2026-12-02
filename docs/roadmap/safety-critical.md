@@ -12,7 +12,7 @@ automotive or avionics use.
 
 | # | Item | Status | Stub Location |
 |---|------|--------|---------------|
-| 17 | Certified toolchain | Not certified. `fid qualify <file.fd> [-o out.json]` writes evidence: compiler and source hashes, the check result, annotated functions, each rule with its requirement and tests; always `NOT_QUALIFIED`. Rules and tests: `docs/reference/safety-rules.md` (17 rules, each with a negative test) | `compiler/main.fd` `cmd_qualify`; `src/main.rs` `generate_qualification_manifest` (frozen) |
+| 17 | Certified toolchain | Not certified. `fid qualify <file.fd> [-o out.json]` writes evidence: compiler and source hashes, the check result, annotated functions, each rule with its requirement and tests; `QUALIFIED` only when every check holds, no `unsafe` code outside the stdlib is reached and no lint warning is open (the compiler's own check, CN56). Rules and tests: `docs/reference/safety-rules.md` (17 rules, each with a negative test) | `compiler/main.fd` `cmd_qualify`; `src/main.rs` `generate_qualification_manifest` (frozen) |
 | 18 | Information-flow control | Data-flow taint tracking in `fidesc` only. In `fid`, `@tainted` is the coarse check: a tainted function or parameter reaches no IO or Net effect (SR-12) | `src/typechecker.rs`; `compiler/typechecker.fd` `TypeChecker_verify_tainted` |
 | 19 | SBOM export | Stub (`sbom` command), `fidesc` only | `src/main.rs` `generate_sbom` |
 | 20 | Post-codegen constant-time verification | Done in `fidesc` on the x86-64 ELF path only; not on the PE path, not in `fid` | `src/codegen_x64.rs` `verify_constant_time_asm` |

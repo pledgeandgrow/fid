@@ -49,13 +49,24 @@ fn go_holder(id: i64) -> i64 {
 }
 
 fn yielder(id: i64) -> i64 {
+    // CN52 (strict rule, Dec 1): a spawned function may not read a plain
+    // global that main writes, lock call or not; the handles are copied
+    // under `unsafe`, which states the ordering.
+    var m: i64 = 0;
+    var total: i64 = 0;
+    // SAFETY: main sets M and TOTAL before it spawns this thread and never
+    // after; the word behind TOTAL is changed only with M held.
+    unsafe {
+        m = M;
+        total = TOTAL;
+    }
     var i: i64 = 0;
     while i < 20 {
-        p_mutex_lock(M);
-        val v = p_atomic_load(TOTAL);
+        p_mutex_lock(m);
+        val v = p_atomic_load(total);
         task_yield();
-        p_atomic_store(TOTAL, v + 1);
-        p_mutex_unlock(M);
+        p_atomic_store(total, v + 1);
+        p_mutex_unlock(m);
         i = i + 1;
     }
     return id;

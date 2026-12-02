@@ -8,7 +8,8 @@
 # directories with different paths, then built in each (from that
 # directory, by its file name; the stdlib from FID_HOME, default the project
 # root) with a different TEMP/TMP and a pause between the builds:
-#   dump-c   the generated C text
+#   dump-c   the generated C text for DUMP_TARGET (default x86_64-linux,
+#            so cfg-dependent text is the same on every host)
 #   emit     the native executable (fid's own PE writer, no C compiler)
 #   ccompile the executable through the C compiler (CC, default `zig cc`)
 #   emit-<target>  the machine layer's image for each of NAT_TARGETS
@@ -63,6 +64,7 @@ fi
 bad=0
 total=0
 NAT_TARGETS="${NAT_TARGETS-x86_64-linux aarch64-linux riscv64-linux}"
+DUMP_TARGET="${DUMP_TARGET-x86_64-linux}"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) HOST=windows; X_EXE=".exe" ;; *) HOST=posix; X_EXE="" ;; esac
 OUTS="out.c emit.exe cc.exe"
 for t in $NAT_TARGETS; do OUTS="$OUTS emit-$t.bin"; done
@@ -117,6 +119,13 @@ compare() {  # name a b
   fi
 }
 
+# A missing artifact is a failed comparison, not a file to drop silently:
+# otherwise a build failure could still print "5 of 5 outputs reproducible".
+miss() {
+  total=$((total + 1)); bad=$((bad + 1))
+  echo "  missing   $1 (build failed)"
+}
+
 for f in "$@"; do
   [ -f "$f" ] || { echo "missing: $f"; continue; }
   name=$(basename "$f" .fd)
@@ -145,7 +154,7 @@ for f in "$@"; do
       fi
       src="$name.fd"
       if [ -n "${ABSPATH:-}" ]; then cd "$ROOT"; src="$d/$name.fd"; else cd "$d"; fi
-      "$FID" dump-c "$src" > "$d/out.c" 2> /dev/null
+      if [ -n "$DUMP_TARGET" ]; then "$FID" dump-c "$src" --target "$DUMP_TARGET" > "$d/out.c" 2> /dev/null; else "$FID" dump-c "$src" > "$d/out.c" 2> /dev/null; fi
       "$FID" emit "$src" -o "$d/emit.exe" > /dev/null 2>&1
       "$FID" ccompile "$src" -o "$d/cc.exe" > /dev/null 2>&1
       for t in $NAT_TARGETS; do
@@ -166,7 +175,7 @@ for f in "$@"; do
         [ -n "${MANIFEST:-}" ] && echo "$(sha256sum < "$A/$out" | cut -d' ' -f1)  $name/$out" >> "$MANIFEST" ;;
       esac
     else
-      echo "  missing   $name/$out (build failed)"
+      miss "$name/$out"
     fi
   done
   # PAR: side a's host-independent outputs again with worker threads
@@ -176,7 +185,7 @@ for f in "$@"; do
       export FID_NAT_PAR="$n" FID_PAR="$n"
       src="$name.fd"
       if [ -n "${ABSPATH:-}" ]; then cd "$ROOT"; src="$A/$name.fd"; else cd "$A"; fi
-      "$FID" dump-c "$src" > "$A/out.par$n.c" 2> /dev/null
+      if [ -n "$DUMP_TARGET" ]; then "$FID" dump-c "$src" --target "$DUMP_TARGET" > "$A/out.par$n.c" 2> /dev/null; else "$FID" dump-c "$src" > "$A/out.par$n.c" 2> /dev/null; fi
       for t in $NAT_TARGETS; do
         "$FID" emit "$src" --target "$t" -o "$A/emit-$t.par$n.bin" > /dev/null 2>&1
       done
@@ -194,7 +203,7 @@ for f in "$@"; do
       if [ -f "$A/$out" ] && [ -f "$A/$p" ]; then
         compare "$name/$out with $n workers" "$A/$out" "$A/$p"
       else
-        echo "  missing   $name/$p (build failed)"
+        miss "$name/$p"
       fi
     done
   done
@@ -210,14 +219,17 @@ if [ -n "${COMPILER:-}" ]; then
   # executable through CC; VF12 R1 makes it the same bytes). COMPILER_CC=0
   # leaves the executable out (it needs several GB and minutes per build).
   echo "compiler/main.fd"
+  snap="$WORK/fid-source-snapshot"
+  rm -rf "$snap"; mkdir -p "$snap"
+  cp -r "$ROOT/compiler" "$ROOT/stdlib" "$snap/"
   for side in a bb_longer_path; do
     d="$WORK/$side/fid-self"
     rm -rf "$d"; mkdir -p "$d/tmp"
-    cp -r "$ROOT/compiler" "$ROOT/stdlib" "$d/"
+    cp -r "$snap/compiler" "$snap/stdlib" "$d/"
     (
       cd "$d"
       export TEMP="$d/tmp" TMP="$d/tmp" TMPDIR="$d/tmp" FID_HOME="$d"
-      "$FID" dump-c compiler/main.fd > "$d/main.c" 2> "$d/dump-c.log"
+      if [ -n "$DUMP_TARGET" ]; then "$FID" dump-c compiler/main.fd --target "$DUMP_TARGET" > "$d/main.c" 2> "$d/dump-c.log"; else "$FID" dump-c compiler/main.fd > "$d/main.c" 2> "$d/dump-c.log"; fi
       if [ "${COMPILER_CC:-1}" != 0 ]; then
         "$FID" ccompile compiler/main.fd -o "$d/fid-built$X_EXE" > "$d/ccompile.log" 2>&1
       fi

@@ -4,101 +4,101 @@
 
 ## Contents
 
-- [NCC_EQ:](#NCC_EQ:) (const)
-- [NCC_NE:](#NCC_NE:) (const)
-- [NCC_LT:](#NCC_LT:) (const)
-- [NCC_LE:](#NCC_LE:) (const)
-- [NCC_GT:](#NCC_GT:) (const)
-- [NCC_GE:](#NCC_GE:) (const)
-- [NCC_LTU:](#NCC_LTU:) (const)
-- [NCC_LEU:](#NCC_LEU:) (const)
-- [NCC_GTU:](#NCC_GTU:) (const)
-- [NCC_GEU:](#NCC_GEU:) (const)
-- [NEXT_SB:](#NEXT_SB:) (const)
-- [NEXT_SH:](#NEXT_SH:) (const)
-- [NEXT_SW:](#NEXT_SW:) (const)
-- [NEXT_ZB:](#NEXT_ZB:) (const)
-- [NEXT_ZH:](#NEXT_ZH:) (const)
-- [NEXT_ZW:](#NEXT_ZW:) (const)
-- [NP_ADD:](#NP_ADD:) (const)
-- [NP_SUB:](#NP_SUB:) (const)
-- [NP_MUL:](#NP_MUL:) (const)
-- [NP_DIV_OVF:](#NP_DIV_OVF:) (const)
-- [NP_DIV_ZERO:](#NP_DIV_ZERO:) (const)
-- [NP_MOD_ZERO:](#NP_MOD_ZERO:) (const)
-- [NG_VBASE:](#NG_VBASE:) (const)
-- [MO_LI:](#MO_LI:) (const)
-- [MO_MOV:](#MO_MOV:) (const)
-- [MO_SLOTADDR:](#MO_SLOTADDR:) (const)
-- [MO_LDSLOT:](#MO_LDSLOT:) (const)
-- [MO_STSLOT:](#MO_STSLOT:) (const)
-- [MO_LOAD:](#MO_LOAD:) (const)
-- [MO_STORE:](#MO_STORE:) (const)
-- [MO_ADDR:](#MO_ADDR:) (const)
-- [MO_CALL:](#MO_CALL:) (const)
-- [MO_CALLR:](#MO_CALLR:) (const)
-- [MO_JMP:](#MO_JMP:) (const)
-- [MO_BNEZ:](#MO_BNEZ:) (const)
-- [MO_BEQZ:](#MO_BEQZ:) (const)
-- [MO_PANICIF:](#MO_PANICIF:) (const)
-- [MO_TRAP:](#MO_TRAP:) (const)
-- [MO_ADD:](#MO_ADD:) (const)
-- [MO_SUB:](#MO_SUB:) (const)
-- [MO_MUL:](#MO_MUL:) (const)
-- [MO_AND:](#MO_AND:) (const)
-- [MO_OR:](#MO_OR:) (const)
-- [MO_XOR:](#MO_XOR:) (const)
-- [MO_SHL:](#MO_SHL:) (const)
-- [MO_SAR:](#MO_SAR:) (const)
-- [MO_SHR:](#MO_SHR:) (const)
-- [MO_NEG:](#MO_NEG:) (const)
-- [MO_NOT:](#MO_NOT:) (const)
-- [MO_DIV:](#MO_DIV:) (const)
-- [MO_REM:](#MO_REM:) (const)
-- [MO_MULH:](#MO_MULH:) (const)
-- [MO_SETCC:](#MO_SETCC:) (const)
-- [MO_EXT:](#MO_EXT:) (const)
-- [MO_FBIN:](#MO_FBIN:) (const)
-- [MO_FCMP:](#MO_FCMP:) (const)
-- [MO_I2F:](#MO_I2F:) (const)
-- [MO_F2I:](#MO_F2I:) (const)
-- [MO_PROLOGUE:](#MO_PROLOGUE:) (const)
-- [MO_EPILOGUE:](#MO_EPILOGUE:) (const)
-- [MO_LDIN:](#MO_LDIN:) (const)
-- [MO_STOUT:](#MO_STOUT:) (const)
-- [MO_COPY:](#MO_COPY:) (const)
-- [MO_PLACE:](#MO_PLACE:) (const)
-- [MO_ASR63:](#MO_ASR63:) (const)
-- [MO_LINE:](#MO_LINE:) (const)
-- [MO_F32BITS:](#MO_F32BITS:) (const)
-- [MO_BRCC:](#MO_BRCC:) (const)
-- [MO_ADDSHL:](#MO_ADDSHL:) (const)
-- [MO_ANDN:](#MO_ANDN:) (const)
-- [MO_BLSR:](#MO_BLSR:) (const)
-- [MO_LDX:](#MO_LDX:) (const)
-- [MO_STX:](#MO_STX:) (const)
-- [MO_CSEL:](#MO_CSEL:) (const)
-- [MO_ADDI:](#MO_ADDI:) (const)
-- [MO_TBNZ:](#MO_TBNZ:) (const)
-- [MO_OPW:](#MO_OPW:) (const)
-- [MO_ALUM:](#MO_ALUM:) (const)
-- [MO_SHI:](#MO_SHI:) (const)
-- [MO_VLD:](#MO_VLD:) (const)
-- [MO_VST:](#MO_VST:) (const)
-- [MO_VBIN:](#MO_VBIN:) (const)
-- [MO_VSPLAT:](#MO_VSPLAT:) (const)
-- [MO_VLANE:](#MO_VLANE:) (const)
-- [MO_VZMASK:](#MO_VZMASK:) (const)
-- [MO_VEND:](#MO_VEND:) (const)
-- [MO_VBTEST:](#MO_VBTEST:) (const)
-- [MO_BRCCM:](#MO_BRCCM:) (const)
-- [MO_SETCCM:](#MO_SETCCM:) (const)
-- [MO_ALUMST:](#MO_ALUMST:) (const)
-- [MO_BPARAM:](#MO_BPARAM:) (const)
-- [MO_BARG:](#MO_BARG:) (const)
-- [MO_JTAB:](#MO_JTAB:) (const)
-- [MO_JTE:](#MO_JTE:) (const)
-- [MO_LAST:](#MO_LAST:) (const)
+- [NCC_EQ](#NCC_EQ) (const)
+- [NCC_NE](#NCC_NE) (const)
+- [NCC_LT](#NCC_LT) (const)
+- [NCC_LE](#NCC_LE) (const)
+- [NCC_GT](#NCC_GT) (const)
+- [NCC_GE](#NCC_GE) (const)
+- [NCC_LTU](#NCC_LTU) (const)
+- [NCC_LEU](#NCC_LEU) (const)
+- [NCC_GTU](#NCC_GTU) (const)
+- [NCC_GEU](#NCC_GEU) (const)
+- [NEXT_SB](#NEXT_SB) (const)
+- [NEXT_SH](#NEXT_SH) (const)
+- [NEXT_SW](#NEXT_SW) (const)
+- [NEXT_ZB](#NEXT_ZB) (const)
+- [NEXT_ZH](#NEXT_ZH) (const)
+- [NEXT_ZW](#NEXT_ZW) (const)
+- [NP_ADD](#NP_ADD) (const)
+- [NP_SUB](#NP_SUB) (const)
+- [NP_MUL](#NP_MUL) (const)
+- [NP_DIV_OVF](#NP_DIV_OVF) (const)
+- [NP_DIV_ZERO](#NP_DIV_ZERO) (const)
+- [NP_MOD_ZERO](#NP_MOD_ZERO) (const)
+- [NG_VBASE](#NG_VBASE) (const)
+- [MO_LI](#MO_LI) (const)
+- [MO_MOV](#MO_MOV) (const)
+- [MO_SLOTADDR](#MO_SLOTADDR) (const)
+- [MO_LDSLOT](#MO_LDSLOT) (const)
+- [MO_STSLOT](#MO_STSLOT) (const)
+- [MO_LOAD](#MO_LOAD) (const)
+- [MO_STORE](#MO_STORE) (const)
+- [MO_ADDR](#MO_ADDR) (const)
+- [MO_CALL](#MO_CALL) (const)
+- [MO_CALLR](#MO_CALLR) (const)
+- [MO_JMP](#MO_JMP) (const)
+- [MO_BNEZ](#MO_BNEZ) (const)
+- [MO_BEQZ](#MO_BEQZ) (const)
+- [MO_PANICIF](#MO_PANICIF) (const)
+- [MO_TRAP](#MO_TRAP) (const)
+- [MO_ADD](#MO_ADD) (const)
+- [MO_SUB](#MO_SUB) (const)
+- [MO_MUL](#MO_MUL) (const)
+- [MO_AND](#MO_AND) (const)
+- [MO_OR](#MO_OR) (const)
+- [MO_XOR](#MO_XOR) (const)
+- [MO_SHL](#MO_SHL) (const)
+- [MO_SAR](#MO_SAR) (const)
+- [MO_SHR](#MO_SHR) (const)
+- [MO_NEG](#MO_NEG) (const)
+- [MO_NOT](#MO_NOT) (const)
+- [MO_DIV](#MO_DIV) (const)
+- [MO_REM](#MO_REM) (const)
+- [MO_MULH](#MO_MULH) (const)
+- [MO_SETCC](#MO_SETCC) (const)
+- [MO_EXT](#MO_EXT) (const)
+- [MO_FBIN](#MO_FBIN) (const)
+- [MO_FCMP](#MO_FCMP) (const)
+- [MO_I2F](#MO_I2F) (const)
+- [MO_F2I](#MO_F2I) (const)
+- [MO_PROLOGUE](#MO_PROLOGUE) (const)
+- [MO_EPILOGUE](#MO_EPILOGUE) (const)
+- [MO_LDIN](#MO_LDIN) (const)
+- [MO_STOUT](#MO_STOUT) (const)
+- [MO_COPY](#MO_COPY) (const)
+- [MO_PLACE](#MO_PLACE) (const)
+- [MO_ASR63](#MO_ASR63) (const)
+- [MO_LINE](#MO_LINE) (const)
+- [MO_F32BITS](#MO_F32BITS) (const)
+- [MO_BRCC](#MO_BRCC) (const)
+- [MO_ADDSHL](#MO_ADDSHL) (const)
+- [MO_ANDN](#MO_ANDN) (const)
+- [MO_BLSR](#MO_BLSR) (const)
+- [MO_LDX](#MO_LDX) (const)
+- [MO_STX](#MO_STX) (const)
+- [MO_CSEL](#MO_CSEL) (const)
+- [MO_ADDI](#MO_ADDI) (const)
+- [MO_TBNZ](#MO_TBNZ) (const)
+- [MO_OPW](#MO_OPW) (const)
+- [MO_ALUM](#MO_ALUM) (const)
+- [MO_SHI](#MO_SHI) (const)
+- [MO_VLD](#MO_VLD) (const)
+- [MO_VST](#MO_VST) (const)
+- [MO_VBIN](#MO_VBIN) (const)
+- [MO_VSPLAT](#MO_VSPLAT) (const)
+- [MO_VLANE](#MO_VLANE) (const)
+- [MO_VZMASK](#MO_VZMASK) (const)
+- [MO_VEND](#MO_VEND) (const)
+- [MO_VBTEST](#MO_VBTEST) (const)
+- [MO_BRCCM](#MO_BRCCM) (const)
+- [MO_SETCCM](#MO_SETCCM) (const)
+- [MO_ALUMST](#MO_ALUMST) (const)
+- [MO_BPARAM](#MO_BPARAM) (const)
+- [MO_BARG](#MO_BARG) (const)
+- [MO_JTAB](#MO_JTAB) (const)
+- [MO_JTE](#MO_JTE) (const)
+- [MO_LAST](#MO_LAST) (const)
 - [MInst](#MInst) (struct)
 - [mi_new](#mi_new) (function)
 - [mi_defines](#mi_defines) (function)
@@ -127,7 +127,7 @@
 - [mir_par_moves](#mir_par_moves) (function)
 - [mir_bparams_lower](#mir_bparams_lower) (function)
 
-## NCC_EQ:
+## NCC_EQ
 
 ```fides
 pub const NCC_EQ: i64 = 0;
@@ -137,7 +137,7 @@ pub const NCC_EQ: i64 = 0;
 
 ---
 
-## NCC_NE:
+## NCC_NE
 
 ```fides
 pub const NCC_NE: i64 = 1;
@@ -147,7 +147,7 @@ pub const NCC_NE: i64 = 1;
 
 ---
 
-## NCC_LT:
+## NCC_LT
 
 ```fides
 pub const NCC_LT: i64 = 2;
@@ -157,7 +157,7 @@ pub const NCC_LT: i64 = 2;
 
 ---
 
-## NCC_LE:
+## NCC_LE
 
 ```fides
 pub const NCC_LE: i64 = 3;
@@ -167,7 +167,7 @@ pub const NCC_LE: i64 = 3;
 
 ---
 
-## NCC_GT:
+## NCC_GT
 
 ```fides
 pub const NCC_GT: i64 = 4;
@@ -177,7 +177,7 @@ pub const NCC_GT: i64 = 4;
 
 ---
 
-## NCC_GE:
+## NCC_GE
 
 ```fides
 pub const NCC_GE: i64 = 5;
@@ -187,7 +187,7 @@ pub const NCC_GE: i64 = 5;
 
 ---
 
-## NCC_LTU:
+## NCC_LTU
 
 ```fides
 pub const NCC_LTU: i64 = 6;
@@ -197,7 +197,7 @@ pub const NCC_LTU: i64 = 6;
 
 ---
 
-## NCC_LEU:
+## NCC_LEU
 
 ```fides
 pub const NCC_LEU: i64 = 7;
@@ -207,7 +207,7 @@ pub const NCC_LEU: i64 = 7;
 
 ---
 
-## NCC_GTU:
+## NCC_GTU
 
 ```fides
 pub const NCC_GTU: i64 = 8;
@@ -217,7 +217,7 @@ pub const NCC_GTU: i64 = 8;
 
 ---
 
-## NCC_GEU:
+## NCC_GEU
 
 ```fides
 pub const NCC_GEU: i64 = 9;
@@ -227,7 +227,7 @@ pub const NCC_GEU: i64 = 9;
 
 ---
 
-## NEXT_SB:
+## NEXT_SB
 
 ```fides
 pub const NEXT_SB: i64 = 1;
@@ -237,7 +237,7 @@ pub const NEXT_SB: i64 = 1;
 
 ---
 
-## NEXT_SH:
+## NEXT_SH
 
 ```fides
 pub const NEXT_SH: i64 = 2;
@@ -247,7 +247,7 @@ pub const NEXT_SH: i64 = 2;
 
 ---
 
-## NEXT_SW:
+## NEXT_SW
 
 ```fides
 pub const NEXT_SW: i64 = 3;
@@ -257,7 +257,7 @@ pub const NEXT_SW: i64 = 3;
 
 ---
 
-## NEXT_ZB:
+## NEXT_ZB
 
 ```fides
 pub const NEXT_ZB: i64 = 4;
@@ -267,7 +267,7 @@ pub const NEXT_ZB: i64 = 4;
 
 ---
 
-## NEXT_ZH:
+## NEXT_ZH
 
 ```fides
 pub const NEXT_ZH: i64 = 5;
@@ -277,7 +277,7 @@ pub const NEXT_ZH: i64 = 5;
 
 ---
 
-## NEXT_ZW:
+## NEXT_ZW
 
 ```fides
 pub const NEXT_ZW: i64 = 6;
@@ -287,7 +287,7 @@ pub const NEXT_ZW: i64 = 6;
 
 ---
 
-## NP_ADD:
+## NP_ADD
 
 ```fides
 pub const NP_ADD: i64 = 0;
@@ -297,7 +297,7 @@ pub const NP_ADD: i64 = 0;
 
 ---
 
-## NP_SUB:
+## NP_SUB
 
 ```fides
 pub const NP_SUB: i64 = 1;
@@ -307,7 +307,7 @@ pub const NP_SUB: i64 = 1;
 
 ---
 
-## NP_MUL:
+## NP_MUL
 
 ```fides
 pub const NP_MUL: i64 = 2;
@@ -317,7 +317,7 @@ pub const NP_MUL: i64 = 2;
 
 ---
 
-## NP_DIV_OVF:
+## NP_DIV_OVF
 
 ```fides
 pub const NP_DIV_OVF: i64 = 3;
@@ -327,7 +327,7 @@ pub const NP_DIV_OVF: i64 = 3;
 
 ---
 
-## NP_DIV_ZERO:
+## NP_DIV_ZERO
 
 ```fides
 pub const NP_DIV_ZERO: i64 = 4;
@@ -337,7 +337,7 @@ pub const NP_DIV_ZERO: i64 = 4;
 
 ---
 
-## NP_MOD_ZERO:
+## NP_MOD_ZERO
 
 ```fides
 pub const NP_MOD_ZERO: i64 = 5;
@@ -347,7 +347,7 @@ pub const NP_MOD_ZERO: i64 = 5;
 
 ---
 
-## NG_VBASE:
+## NG_VBASE
 
 ```fides
 pub const NG_VBASE: i64 = 64;
@@ -357,7 +357,7 @@ pub const NG_VBASE: i64 = 64;
 
 ---
 
-## MO_LI:
+## MO_LI
 
 ```fides
 pub const MO_LI: i64 = 1;
@@ -367,7 +367,7 @@ pub const MO_LI: i64 = 1;
 
 ---
 
-## MO_MOV:
+## MO_MOV
 
 ```fides
 pub const MO_MOV: i64 = 2;
@@ -377,7 +377,7 @@ pub const MO_MOV: i64 = 2;
 
 ---
 
-## MO_SLOTADDR:
+## MO_SLOTADDR
 
 ```fides
 pub const MO_SLOTADDR: i64 = 3;
@@ -387,7 +387,7 @@ pub const MO_SLOTADDR: i64 = 3;
 
 ---
 
-## MO_LDSLOT:
+## MO_LDSLOT
 
 ```fides
 pub const MO_LDSLOT: i64 = 4;
@@ -397,7 +397,7 @@ pub const MO_LDSLOT: i64 = 4;
 
 ---
 
-## MO_STSLOT:
+## MO_STSLOT
 
 ```fides
 pub const MO_STSLOT: i64 = 5;
@@ -407,7 +407,7 @@ pub const MO_STSLOT: i64 = 5;
 
 ---
 
-## MO_LOAD:
+## MO_LOAD
 
 ```fides
 pub const MO_LOAD: i64 = 6;
@@ -417,7 +417,7 @@ pub const MO_LOAD: i64 = 6;
 
 ---
 
-## MO_STORE:
+## MO_STORE
 
 ```fides
 pub const MO_STORE: i64 = 7;
@@ -427,7 +427,7 @@ pub const MO_STORE: i64 = 7;
 
 ---
 
-## MO_ADDR:
+## MO_ADDR
 
 ```fides
 pub const MO_ADDR: i64 = 8;
@@ -437,7 +437,7 @@ pub const MO_ADDR: i64 = 8;
 
 ---
 
-## MO_CALL:
+## MO_CALL
 
 ```fides
 pub const MO_CALL: i64 = 9;
@@ -447,7 +447,7 @@ pub const MO_CALL: i64 = 9;
 
 ---
 
-## MO_CALLR:
+## MO_CALLR
 
 ```fides
 pub const MO_CALLR: i64 = 10;
@@ -457,7 +457,7 @@ pub const MO_CALLR: i64 = 10;
 
 ---
 
-## MO_JMP:
+## MO_JMP
 
 ```fides
 pub const MO_JMP: i64 = 11;
@@ -467,7 +467,7 @@ pub const MO_JMP: i64 = 11;
 
 ---
 
-## MO_BNEZ:
+## MO_BNEZ
 
 ```fides
 pub const MO_BNEZ: i64 = 12;
@@ -477,7 +477,7 @@ pub const MO_BNEZ: i64 = 12;
 
 ---
 
-## MO_BEQZ:
+## MO_BEQZ
 
 ```fides
 pub const MO_BEQZ: i64 = 13;
@@ -487,7 +487,7 @@ pub const MO_BEQZ: i64 = 13;
 
 ---
 
-## MO_PANICIF:
+## MO_PANICIF
 
 ```fides
 pub const MO_PANICIF: i64 = 14;
@@ -497,7 +497,7 @@ pub const MO_PANICIF: i64 = 14;
 
 ---
 
-## MO_TRAP:
+## MO_TRAP
 
 ```fides
 pub const MO_TRAP: i64 = 15;
@@ -507,7 +507,7 @@ pub const MO_TRAP: i64 = 15;
 
 ---
 
-## MO_ADD:
+## MO_ADD
 
 ```fides
 pub const MO_ADD: i64 = 16;
@@ -517,7 +517,7 @@ pub const MO_ADD: i64 = 16;
 
 ---
 
-## MO_SUB:
+## MO_SUB
 
 ```fides
 pub const MO_SUB: i64 = 17;
@@ -527,7 +527,7 @@ pub const MO_SUB: i64 = 17;
 
 ---
 
-## MO_MUL:
+## MO_MUL
 
 ```fides
 pub const MO_MUL: i64 = 18;
@@ -537,7 +537,7 @@ pub const MO_MUL: i64 = 18;
 
 ---
 
-## MO_AND:
+## MO_AND
 
 ```fides
 pub const MO_AND: i64 = 19;
@@ -547,7 +547,7 @@ pub const MO_AND: i64 = 19;
 
 ---
 
-## MO_OR:
+## MO_OR
 
 ```fides
 pub const MO_OR: i64 = 20;
@@ -557,7 +557,7 @@ pub const MO_OR: i64 = 20;
 
 ---
 
-## MO_XOR:
+## MO_XOR
 
 ```fides
 pub const MO_XOR: i64 = 21;
@@ -567,7 +567,7 @@ pub const MO_XOR: i64 = 21;
 
 ---
 
-## MO_SHL:
+## MO_SHL
 
 ```fides
 pub const MO_SHL: i64 = 22;
@@ -577,7 +577,7 @@ pub const MO_SHL: i64 = 22;
 
 ---
 
-## MO_SAR:
+## MO_SAR
 
 ```fides
 pub const MO_SAR: i64 = 23;
@@ -587,7 +587,7 @@ pub const MO_SAR: i64 = 23;
 
 ---
 
-## MO_SHR:
+## MO_SHR
 
 ```fides
 pub const MO_SHR: i64 = 24;
@@ -597,7 +597,7 @@ pub const MO_SHR: i64 = 24;
 
 ---
 
-## MO_NEG:
+## MO_NEG
 
 ```fides
 pub const MO_NEG: i64 = 25;
@@ -607,7 +607,7 @@ pub const MO_NEG: i64 = 25;
 
 ---
 
-## MO_NOT:
+## MO_NOT
 
 ```fides
 pub const MO_NOT: i64 = 26;
@@ -617,7 +617,7 @@ pub const MO_NOT: i64 = 26;
 
 ---
 
-## MO_DIV:
+## MO_DIV
 
 ```fides
 pub const MO_DIV: i64 = 27;
@@ -627,7 +627,7 @@ pub const MO_DIV: i64 = 27;
 
 ---
 
-## MO_REM:
+## MO_REM
 
 ```fides
 pub const MO_REM: i64 = 28;
@@ -637,7 +637,7 @@ pub const MO_REM: i64 = 28;
 
 ---
 
-## MO_MULH:
+## MO_MULH
 
 ```fides
 pub const MO_MULH: i64 = 29;
@@ -647,7 +647,7 @@ pub const MO_MULH: i64 = 29;
 
 ---
 
-## MO_SETCC:
+## MO_SETCC
 
 ```fides
 pub const MO_SETCC: i64 = 30;
@@ -657,7 +657,7 @@ pub const MO_SETCC: i64 = 30;
 
 ---
 
-## MO_EXT:
+## MO_EXT
 
 ```fides
 pub const MO_EXT: i64 = 31;
@@ -667,7 +667,7 @@ pub const MO_EXT: i64 = 31;
 
 ---
 
-## MO_FBIN:
+## MO_FBIN
 
 ```fides
 pub const MO_FBIN: i64 = 32;
@@ -677,7 +677,7 @@ pub const MO_FBIN: i64 = 32;
 
 ---
 
-## MO_FCMP:
+## MO_FCMP
 
 ```fides
 pub const MO_FCMP: i64 = 33;
@@ -687,7 +687,7 @@ pub const MO_FCMP: i64 = 33;
 
 ---
 
-## MO_I2F:
+## MO_I2F
 
 ```fides
 pub const MO_I2F: i64 = 34;
@@ -697,7 +697,7 @@ pub const MO_I2F: i64 = 34;
 
 ---
 
-## MO_F2I:
+## MO_F2I
 
 ```fides
 pub const MO_F2I: i64 = 35;
@@ -707,7 +707,7 @@ pub const MO_F2I: i64 = 35;
 
 ---
 
-## MO_PROLOGUE:
+## MO_PROLOGUE
 
 ```fides
 pub const MO_PROLOGUE: i64 = 36;
@@ -717,7 +717,7 @@ pub const MO_PROLOGUE: i64 = 36;
 
 ---
 
-## MO_EPILOGUE:
+## MO_EPILOGUE
 
 ```fides
 pub const MO_EPILOGUE: i64 = 37;
@@ -727,7 +727,7 @@ pub const MO_EPILOGUE: i64 = 37;
 
 ---
 
-## MO_LDIN:
+## MO_LDIN
 
 ```fides
 pub const MO_LDIN: i64 = 38;
@@ -737,7 +737,7 @@ pub const MO_LDIN: i64 = 38;
 
 ---
 
-## MO_STOUT:
+## MO_STOUT
 
 ```fides
 pub const MO_STOUT: i64 = 39;
@@ -747,7 +747,7 @@ pub const MO_STOUT: i64 = 39;
 
 ---
 
-## MO_COPY:
+## MO_COPY
 
 ```fides
 pub const MO_COPY: i64 = 40;
@@ -757,7 +757,7 @@ pub const MO_COPY: i64 = 40;
 
 ---
 
-## MO_PLACE:
+## MO_PLACE
 
 ```fides
 pub const MO_PLACE: i64 = 41;
@@ -767,7 +767,7 @@ pub const MO_PLACE: i64 = 41;
 
 ---
 
-## MO_ASR63:
+## MO_ASR63
 
 ```fides
 pub const MO_ASR63: i64 = 42;
@@ -777,7 +777,7 @@ pub const MO_ASR63: i64 = 42;
 
 ---
 
-## MO_LINE:
+## MO_LINE
 
 ```fides
 pub const MO_LINE: i64 = 43;  // i0: a source line starts here (no code)
@@ -787,7 +787,7 @@ pub const MO_LINE: i64 = 43;  // i0: a source line starts here (no code)
 
 ---
 
-## MO_F32BITS:
+## MO_F32BITS
 
 ```fides
 pub const MO_F32BITS: i64 = 44;  // r0 = zero-extended f32 pattern of widened-f64 r1
@@ -797,7 +797,7 @@ pub const MO_F32BITS: i64 = 44;  // r0 = zero-extended f32 pattern of widened-f6
 
 ---
 
-## MO_BRCC:
+## MO_BRCC
 
 ```fides
 pub const MO_BRCC: i64 = 45;
@@ -807,7 +807,7 @@ pub const MO_BRCC: i64 = 45;
 
 ---
 
-## MO_ADDSHL:
+## MO_ADDSHL
 
 ```fides
 pub const MO_ADDSHL: i64 = 46;
@@ -817,7 +817,7 @@ pub const MO_ADDSHL: i64 = 46;
 
 ---
 
-## MO_ANDN:
+## MO_ANDN
 
 ```fides
 pub const MO_ANDN: i64 = 47;
@@ -827,7 +827,7 @@ pub const MO_ANDN: i64 = 47;
 
 ---
 
-## MO_BLSR:
+## MO_BLSR
 
 ```fides
 pub const MO_BLSR: i64 = 48;
@@ -837,7 +837,7 @@ pub const MO_BLSR: i64 = 48;
 
 ---
 
-## MO_LDX:
+## MO_LDX
 
 ```fides
 pub const MO_LDX: i64 = 49;
@@ -847,7 +847,7 @@ pub const MO_LDX: i64 = 49;
 
 ---
 
-## MO_STX:
+## MO_STX
 
 ```fides
 pub const MO_STX: i64 = 50;
@@ -857,7 +857,7 @@ pub const MO_STX: i64 = 50;
 
 ---
 
-## MO_CSEL:
+## MO_CSEL
 
 ```fides
 pub const MO_CSEL: i64 = 51;
@@ -867,7 +867,7 @@ pub const MO_CSEL: i64 = 51;
 
 ---
 
-## MO_ADDI:
+## MO_ADDI
 
 ```fides
 pub const MO_ADDI: i64 = 52;
@@ -877,7 +877,7 @@ pub const MO_ADDI: i64 = 52;
 
 ---
 
-## MO_TBNZ:
+## MO_TBNZ
 
 ```fides
 pub const MO_TBNZ: i64 = 53;
@@ -887,7 +887,7 @@ pub const MO_TBNZ: i64 = 53;
 
 ---
 
-## MO_OPW:
+## MO_OPW
 
 ```fides
 pub const MO_OPW: i64 = 54;
@@ -897,7 +897,7 @@ pub const MO_OPW: i64 = 54;
 
 ---
 
-## MO_ALUM:
+## MO_ALUM
 
 ```fides
 pub const MO_ALUM: i64 = 55;
@@ -907,7 +907,7 @@ pub const MO_ALUM: i64 = 55;
 
 ---
 
-## MO_SHI:
+## MO_SHI
 
 ```fides
 pub const MO_SHI: i64 = 56;
@@ -917,7 +917,7 @@ pub const MO_SHI: i64 = 56;
 
 ---
 
-## MO_VLD:
+## MO_VLD
 
 ```fides
 pub const MO_VLD: i64 = 57;
@@ -927,7 +927,7 @@ pub const MO_VLD: i64 = 57;
 
 ---
 
-## MO_VST:
+## MO_VST
 
 ```fides
 pub const MO_VST: i64 = 58;
@@ -937,7 +937,7 @@ pub const MO_VST: i64 = 58;
 
 ---
 
-## MO_VBIN:
+## MO_VBIN
 
 ```fides
 pub const MO_VBIN: i64 = 59;
@@ -947,7 +947,7 @@ pub const MO_VBIN: i64 = 59;
 
 ---
 
-## MO_VSPLAT:
+## MO_VSPLAT
 
 ```fides
 pub const MO_VSPLAT: i64 = 60;
@@ -957,7 +957,7 @@ pub const MO_VSPLAT: i64 = 60;
 
 ---
 
-## MO_VLANE:
+## MO_VLANE
 
 ```fides
 pub const MO_VLANE: i64 = 61;
@@ -967,7 +967,7 @@ pub const MO_VLANE: i64 = 61;
 
 ---
 
-## MO_VZMASK:
+## MO_VZMASK
 
 ```fides
 pub const MO_VZMASK: i64 = 62;
@@ -977,7 +977,7 @@ pub const MO_VZMASK: i64 = 62;
 
 ---
 
-## MO_VEND:
+## MO_VEND
 
 ```fides
 pub const MO_VEND: i64 = 63;
@@ -987,7 +987,7 @@ pub const MO_VEND: i64 = 63;
 
 ---
 
-## MO_VBTEST:
+## MO_VBTEST
 
 ```fides
 pub const MO_VBTEST: i64 = 71;
@@ -997,7 +997,7 @@ pub const MO_VBTEST: i64 = 71;
 
 ---
 
-## MO_BRCCM:
+## MO_BRCCM
 
 ```fides
 pub const MO_BRCCM: i64 = 64;
@@ -1007,7 +1007,7 @@ pub const MO_BRCCM: i64 = 64;
 
 ---
 
-## MO_SETCCM:
+## MO_SETCCM
 
 ```fides
 pub const MO_SETCCM: i64 = 65;
@@ -1017,7 +1017,7 @@ pub const MO_SETCCM: i64 = 65;
 
 ---
 
-## MO_ALUMST:
+## MO_ALUMST
 
 ```fides
 pub const MO_ALUMST: i64 = 66;
@@ -1027,7 +1027,7 @@ pub const MO_ALUMST: i64 = 66;
 
 ---
 
-## MO_BPARAM:
+## MO_BPARAM
 
 ```fides
 pub const MO_BPARAM: i64 = 67;
@@ -1037,7 +1037,7 @@ pub const MO_BPARAM: i64 = 67;
 
 ---
 
-## MO_BARG:
+## MO_BARG
 
 ```fides
 pub const MO_BARG: i64 = 68;
@@ -1047,7 +1047,7 @@ pub const MO_BARG: i64 = 68;
 
 ---
 
-## MO_JTAB:
+## MO_JTAB
 
 ```fides
 pub const MO_JTAB: i64 = 69;
@@ -1057,7 +1057,7 @@ pub const MO_JTAB: i64 = 69;
 
 ---
 
-## MO_JTE:
+## MO_JTE
 
 ```fides
 pub const MO_JTE: i64 = 70;
@@ -1067,7 +1067,7 @@ pub const MO_JTE: i64 = 70;
 
 ---
 
-## MO_LAST:
+## MO_LAST
 
 ```fides
 pub const MO_LAST: i64 = 71;
@@ -1642,4 +1642,4 @@ pub fn mir_bparams_lower(mir: &Vec<MInst>, nvreg: i64, label0: i64) -> MirBp {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

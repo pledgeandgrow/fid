@@ -4,26 +4,26 @@
 
 ## Contents
 
-- [SMP_OFFLINE:](#SMP_OFFLINE:) (const)
-- [SMP_STARTING:](#SMP_STARTING:) (const)
-- [SMP_ONLINE:](#SMP_ONLINE:) (const)
-- [SMP_FAILED:](#SMP_FAILED:) (const)
-- [SMP_INIT_DELAY_US:](#SMP_INIT_DELAY_US:) (const)
-- [SMP_SIPI_DELAY_US:](#SMP_SIPI_DELAY_US:) (const)
-- [SMP_CALLIN_TIMEOUT_US:](#SMP_CALLIN_TIMEOUT_US:) (const)
-- [SMP_CALLIN_POLL_US:](#SMP_CALLIN_POLL_US:) (const)
-- [SMP_CALLIN_MAGIC:](#SMP_CALLIN_MAGIC:) (const)
+- [SMP_OFFLINE](#SMP_OFFLINE) (const)
+- [SMP_STARTING](#SMP_STARTING) (const)
+- [SMP_ONLINE](#SMP_ONLINE) (const)
+- [SMP_FAILED](#SMP_FAILED) (const)
+- [SMP_INIT_DELAY_US](#SMP_INIT_DELAY_US) (const)
+- [SMP_SIPI_DELAY_US](#SMP_SIPI_DELAY_US) (const)
+- [SMP_CALLIN_TIMEOUT_US](#SMP_CALLIN_TIMEOUT_US) (const)
+- [SMP_CALLIN_POLL_US](#SMP_CALLIN_POLL_US) (const)
+- [SMP_CALLIN_MAGIC](#SMP_CALLIN_MAGIC) (const)
 - [smp_trampoline_ok](#smp_trampoline_ok) (function)
 - [smp_sipi_vector](#smp_sipi_vector) (function)
 - [ApParams](#ApParams) (struct)
-- [SMP_PARAMS_OFF:](#SMP_PARAMS_OFF:) (const)
-- [SMP_PARAMS_SIZE:](#SMP_PARAMS_SIZE:) (const)
+- [SMP_PARAMS_OFF](#SMP_PARAMS_OFF) (const)
+- [SMP_PARAMS_SIZE](#SMP_PARAMS_SIZE) (const)
 - [smp_params_encode](#smp_params_encode) (function)
 - [smp_params_decode](#smp_params_decode) (function)
-- [SMP_STEP_IPI:](#SMP_STEP_IPI:) (const)
-- [SMP_STEP_DELAY:](#SMP_STEP_DELAY:) (const)
-- [SMP_STEP_WAIT:](#SMP_STEP_WAIT:) (const)
-- [SMP_STEP_SIPI_IF_ABSENT:](#SMP_STEP_SIPI_IF_ABSENT:) (const)
+- [SMP_STEP_IPI](#SMP_STEP_IPI) (const)
+- [SMP_STEP_DELAY](#SMP_STEP_DELAY) (const)
+- [SMP_STEP_WAIT](#SMP_STEP_WAIT) (const)
+- [SMP_STEP_SIPI_IF_ABSENT](#SMP_STEP_SIPI_IF_ABSENT) (const)
 - [SmpStep](#SmpStep) (struct)
 - [smp_boot_plan](#smp_boot_plan) (function)
 - [SmpOps](#SmpOps) (struct)
@@ -38,17 +38,17 @@
 - [CpuTopo](#CpuTopo) (struct)
 - [smp_topology](#smp_topology) (function)
 - [smp_shift_for](#smp_shift_for) (function)
-- [PCPU_SELF:](#PCPU_SELF:) (const)
-- [PCPU_CPU:](#PCPU_CPU:) (const)
-- [PCPU_APIC_ID:](#PCPU_APIC_ID:) (const)
-- [PCPU_CURRENT:](#PCPU_CURRENT:) (const)
-- [PCPU_KSTACK:](#PCPU_KSTACK:) (const)
-- [PCPU_TSS:](#PCPU_TSS:) (const)
-- [PCPU_PREEMPT:](#PCPU_PREEMPT:) (const)
-- [PCPU_IRQ_DEPTH:](#PCPU_IRQ_DEPTH:) (const)
-- [PCPU_FIRST_FREE:](#PCPU_FIRST_FREE:) (const)
-- [MSR_GS_BASE:](#MSR_GS_BASE:) (const)
-- [MSR_KERNEL_GS_BASE:](#MSR_KERNEL_GS_BASE:) (const)
+- [PCPU_SELF](#PCPU_SELF) (const)
+- [PCPU_CPU](#PCPU_CPU) (const)
+- [PCPU_APIC_ID](#PCPU_APIC_ID) (const)
+- [PCPU_CURRENT](#PCPU_CURRENT) (const)
+- [PCPU_KSTACK](#PCPU_KSTACK) (const)
+- [PCPU_TSS](#PCPU_TSS) (const)
+- [PCPU_PREEMPT](#PCPU_PREEMPT) (const)
+- [PCPU_IRQ_DEPTH](#PCPU_IRQ_DEPTH) (const)
+- [PCPU_FIRST_FREE](#PCPU_FIRST_FREE) (const)
+- [MSR_GS_BASE](#MSR_GS_BASE) (const)
+- [MSR_KERNEL_GS_BASE](#MSR_KERNEL_GS_BASE) (const)
 - [PerCpu](#PerCpu) (struct)
 - [percpu_new](#percpu_new) (function)
 - [percpu_addr](#percpu_addr) (function)
@@ -59,7 +59,7 @@
 - [percpu_owner](#percpu_owner) (function)
 - [smp_ap_params](#smp_ap_params) (function)
 
-## SMP_OFFLINE:
+## SMP_OFFLINE
 
 ```fides
 pub const SMP_OFFLINE: i64 = 0;
@@ -69,7 +69,7 @@ pub const SMP_OFFLINE: i64 = 0;
 
 ---
 
-## SMP_STARTING:
+## SMP_STARTING
 
 ```fides
 pub const SMP_STARTING: i64 = 1;
@@ -79,7 +79,7 @@ pub const SMP_STARTING: i64 = 1;
 
 ---
 
-## SMP_ONLINE:
+## SMP_ONLINE
 
 ```fides
 pub const SMP_ONLINE: i64 = 2;
@@ -89,7 +89,7 @@ pub const SMP_ONLINE: i64 = 2;
 
 ---
 
-## SMP_FAILED:
+## SMP_FAILED
 
 ```fides
 pub const SMP_FAILED: i64 = 3;
@@ -99,7 +99,7 @@ pub const SMP_FAILED: i64 = 3;
 
 ---
 
-## SMP_INIT_DELAY_US:
+## SMP_INIT_DELAY_US
 
 ```fides
 pub const SMP_INIT_DELAY_US: i64 = 10000;
@@ -109,7 +109,7 @@ pub const SMP_INIT_DELAY_US: i64 = 10000;
 
 ---
 
-## SMP_SIPI_DELAY_US:
+## SMP_SIPI_DELAY_US
 
 ```fides
 pub const SMP_SIPI_DELAY_US: i64 = 200;
@@ -119,7 +119,7 @@ pub const SMP_SIPI_DELAY_US: i64 = 200;
 
 ---
 
-## SMP_CALLIN_TIMEOUT_US:
+## SMP_CALLIN_TIMEOUT_US
 
 ```fides
 pub const SMP_CALLIN_TIMEOUT_US: i64 = 100000;
@@ -129,7 +129,7 @@ pub const SMP_CALLIN_TIMEOUT_US: i64 = 100000;
 
 ---
 
-## SMP_CALLIN_POLL_US:
+## SMP_CALLIN_POLL_US
 
 ```fides
 pub const SMP_CALLIN_POLL_US: i64 = 100;
@@ -139,7 +139,7 @@ pub const SMP_CALLIN_POLL_US: i64 = 100;
 
 ---
 
-## SMP_CALLIN_MAGIC:
+## SMP_CALLIN_MAGIC
 
 ```fides
 pub const SMP_CALLIN_MAGIC: i64 = 0x41505550;
@@ -210,7 +210,7 @@ pub struct ApParams {
 
 ---
 
-## SMP_PARAMS_OFF:
+## SMP_PARAMS_OFF
 
 ```fides
 pub const SMP_PARAMS_OFF: i64 = 0xF00;
@@ -220,7 +220,7 @@ pub const SMP_PARAMS_OFF: i64 = 0xF00;
 
 ---
 
-## SMP_PARAMS_SIZE:
+## SMP_PARAMS_SIZE
 
 ```fides
 pub const SMP_PARAMS_SIZE: i64 = 52;
@@ -262,7 +262,7 @@ pub fn smp_params_decode(b: Vec<i64>) -> ApParams {
 
 ---
 
-## SMP_STEP_IPI:
+## SMP_STEP_IPI
 
 ```fides
 pub const SMP_STEP_IPI: i64 = 0;
@@ -272,7 +272,7 @@ pub const SMP_STEP_IPI: i64 = 0;
 
 ---
 
-## SMP_STEP_DELAY:
+## SMP_STEP_DELAY
 
 ```fides
 pub const SMP_STEP_DELAY: i64 = 1;
@@ -282,7 +282,7 @@ pub const SMP_STEP_DELAY: i64 = 1;
 
 ---
 
-## SMP_STEP_WAIT:
+## SMP_STEP_WAIT
 
 ```fides
 pub const SMP_STEP_WAIT: i64 = 2;
@@ -292,7 +292,7 @@ pub const SMP_STEP_WAIT: i64 = 2;
 
 ---
 
-## SMP_STEP_SIPI_IF_ABSENT:
+## SMP_STEP_SIPI_IF_ABSENT
 
 ```fides
 pub const SMP_STEP_SIPI_IF_ABSENT: i64 = 3;  // second SIPI, skipped when callin is seen
@@ -560,7 +560,7 @@ pub fn smp_shift_for(n: i64) -> i64 {
 
 ---
 
-## PCPU_SELF:
+## PCPU_SELF
 
 ```fides
 pub const PCPU_SELF: i64 = 0;
@@ -570,7 +570,7 @@ pub const PCPU_SELF: i64 = 0;
 
 ---
 
-## PCPU_CPU:
+## PCPU_CPU
 
 ```fides
 pub const PCPU_CPU: i64 = 8;
@@ -580,7 +580,7 @@ pub const PCPU_CPU: i64 = 8;
 
 ---
 
-## PCPU_APIC_ID:
+## PCPU_APIC_ID
 
 ```fides
 pub const PCPU_APIC_ID: i64 = 16;
@@ -590,7 +590,7 @@ pub const PCPU_APIC_ID: i64 = 16;
 
 ---
 
-## PCPU_CURRENT:
+## PCPU_CURRENT
 
 ```fides
 pub const PCPU_CURRENT: i64 = 24;
@@ -600,7 +600,7 @@ pub const PCPU_CURRENT: i64 = 24;
 
 ---
 
-## PCPU_KSTACK:
+## PCPU_KSTACK
 
 ```fides
 pub const PCPU_KSTACK: i64 = 32;
@@ -610,7 +610,7 @@ pub const PCPU_KSTACK: i64 = 32;
 
 ---
 
-## PCPU_TSS:
+## PCPU_TSS
 
 ```fides
 pub const PCPU_TSS: i64 = 40;
@@ -620,7 +620,7 @@ pub const PCPU_TSS: i64 = 40;
 
 ---
 
-## PCPU_PREEMPT:
+## PCPU_PREEMPT
 
 ```fides
 pub const PCPU_PREEMPT: i64 = 48;
@@ -630,7 +630,7 @@ pub const PCPU_PREEMPT: i64 = 48;
 
 ---
 
-## PCPU_IRQ_DEPTH:
+## PCPU_IRQ_DEPTH
 
 ```fides
 pub const PCPU_IRQ_DEPTH: i64 = 56;
@@ -640,7 +640,7 @@ pub const PCPU_IRQ_DEPTH: i64 = 56;
 
 ---
 
-## PCPU_FIRST_FREE:
+## PCPU_FIRST_FREE
 
 ```fides
 pub const PCPU_FIRST_FREE: i64 = 64;
@@ -650,7 +650,7 @@ pub const PCPU_FIRST_FREE: i64 = 64;
 
 ---
 
-## MSR_GS_BASE:
+## MSR_GS_BASE
 
 ```fides
 pub const MSR_GS_BASE: i64 = 0xC0000101;
@@ -660,7 +660,7 @@ pub const MSR_GS_BASE: i64 = 0xC0000101;
 
 ---
 
-## MSR_KERNEL_GS_BASE:
+## MSR_KERNEL_GS_BASE
 
 ```fides
 pub const MSR_KERNEL_GS_BASE: i64 = 0xC0000102;
@@ -845,4 +845,4 @@ pub fn smp_ap_params(p: &PerCpu, cpu: i64, cr3: i64, entry: i64, gdt_base: i64, 
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

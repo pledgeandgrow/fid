@@ -4,25 +4,25 @@
 
 ## Contents
 
-- [WG_CONSTRUCTION:](#WG_CONSTRUCTION:) (const)
-- [WG_IDENTIFIER:](#WG_IDENTIFIER:) (const)
-- [WG_REKEY_AFTER_MESSAGES:](#WG_REKEY_AFTER_MESSAGES:) (const)
-- [WG_REJECT_AFTER_MESSAGES:](#WG_REJECT_AFTER_MESSAGES:) (const)
-- [WG_REKEY_AFTER_TIME:](#WG_REKEY_AFTER_TIME:) (const)
-- [WG_REJECT_AFTER_TIME:](#WG_REJECT_AFTER_TIME:) (const)
-- [WG_REKEY_ATTEMPT_TIME:](#WG_REKEY_ATTEMPT_TIME:) (const)
-- [WG_REKEY_TIMEOUT:](#WG_REKEY_TIMEOUT:) (const)
-- [WG_KEEPALIVE_TIMEOUT:](#WG_KEEPALIVE_TIMEOUT:) (const)
-- [WG_COOKIE_LIFETIME:](#WG_COOKIE_LIFETIME:) (const)
-- [WG_WINDOW_WORDS:](#WG_WINDOW_WORDS:) (const)
-- [WG_MAC_OK:](#WG_MAC_OK:) (const)
-- [WG_MAC_BAD:](#WG_MAC_BAD:) (const)
-- [WG_MAC_NEED_COOKIE:](#WG_MAC_NEED_COOKIE:) (const)
-- [WG_TIMER_NONE:](#WG_TIMER_NONE:) (const)
-- [WG_TIMER_INITIATION:](#WG_TIMER_INITIATION:) (const)
-- [WG_TIMER_KEEPALIVE:](#WG_TIMER_KEEPALIVE:) (const)
-- [WG_TIMER_GAVE_UP:](#WG_TIMER_GAVE_UP:) (const)
-- [WG_TIMER_EXPIRED:](#WG_TIMER_EXPIRED:) (const)
+- [WG_CONSTRUCTION](#WG_CONSTRUCTION) (const)
+- [WG_IDENTIFIER](#WG_IDENTIFIER) (const)
+- [WG_REKEY_AFTER_MESSAGES](#WG_REKEY_AFTER_MESSAGES) (const)
+- [WG_REJECT_AFTER_MESSAGES](#WG_REJECT_AFTER_MESSAGES) (const)
+- [WG_REKEY_AFTER_TIME](#WG_REKEY_AFTER_TIME) (const)
+- [WG_REJECT_AFTER_TIME](#WG_REJECT_AFTER_TIME) (const)
+- [WG_REKEY_ATTEMPT_TIME](#WG_REKEY_ATTEMPT_TIME) (const)
+- [WG_REKEY_TIMEOUT](#WG_REKEY_TIMEOUT) (const)
+- [WG_KEEPALIVE_TIMEOUT](#WG_KEEPALIVE_TIMEOUT) (const)
+- [WG_COOKIE_LIFETIME](#WG_COOKIE_LIFETIME) (const)
+- [WG_WINDOW_WORDS](#WG_WINDOW_WORDS) (const)
+- [WG_MAC_OK](#WG_MAC_OK) (const)
+- [WG_MAC_BAD](#WG_MAC_BAD) (const)
+- [WG_MAC_NEED_COOKIE](#WG_MAC_NEED_COOKIE) (const)
+- [WG_TIMER_NONE](#WG_TIMER_NONE) (const)
+- [WG_TIMER_INITIATION](#WG_TIMER_INITIATION) (const)
+- [WG_TIMER_KEEPALIVE](#WG_TIMER_KEEPALIVE) (const)
+- [WG_TIMER_GAVE_UP](#WG_TIMER_GAVE_UP) (const)
+- [WG_TIMER_EXPIRED](#WG_TIMER_EXPIRED) (const)
 - [WgReplay](#WgReplay) (struct)
 - [WgKeypair](#WgKeypair) (struct)
 - [WgPeer](#WgPeer) (struct)
@@ -55,7 +55,7 @@
 - [wg_consume_cookie_reply](#wg_consume_cookie_reply) (function)
 - [wg_timers](#wg_timers) (function)
 
-## WG_CONSTRUCTION:
+## WG_CONSTRUCTION
 
 ```fides
 pub const WG_CONSTRUCTION: str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
@@ -65,7 +65,7 @@ pub const WG_CONSTRUCTION: str = "Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s";
 
 ---
 
-## WG_IDENTIFIER:
+## WG_IDENTIFIER
 
 ```fides
 pub const WG_IDENTIFIER: str = "WireGuard v1 zx2c4 Jason@zx2c4.com";
@@ -75,7 +75,7 @@ pub const WG_IDENTIFIER: str = "WireGuard v1 zx2c4 Jason@zx2c4.com";
 
 ---
 
-## WG_REKEY_AFTER_MESSAGES:
+## WG_REKEY_AFTER_MESSAGES
 
 ```fides
 pub const WG_REKEY_AFTER_MESSAGES: i64 = 1152921504606846976;
@@ -85,7 +85,7 @@ pub const WG_REKEY_AFTER_MESSAGES: i64 = 1152921504606846976;
 
 ---
 
-## WG_REJECT_AFTER_MESSAGES:
+## WG_REJECT_AFTER_MESSAGES
 
 ```fides
 pub const WG_REJECT_AFTER_MESSAGES: i64 = 4611686018427387904;
@@ -95,7 +95,7 @@ pub const WG_REJECT_AFTER_MESSAGES: i64 = 4611686018427387904;
 
 ---
 
-## WG_REKEY_AFTER_TIME:
+## WG_REKEY_AFTER_TIME
 
 ```fides
 pub const WG_REKEY_AFTER_TIME: i64 = 120;
@@ -105,7 +105,7 @@ pub const WG_REKEY_AFTER_TIME: i64 = 120;
 
 ---
 
-## WG_REJECT_AFTER_TIME:
+## WG_REJECT_AFTER_TIME
 
 ```fides
 pub const WG_REJECT_AFTER_TIME: i64 = 180;
@@ -115,7 +115,7 @@ pub const WG_REJECT_AFTER_TIME: i64 = 180;
 
 ---
 
-## WG_REKEY_ATTEMPT_TIME:
+## WG_REKEY_ATTEMPT_TIME
 
 ```fides
 pub const WG_REKEY_ATTEMPT_TIME: i64 = 90;
@@ -125,7 +125,7 @@ pub const WG_REKEY_ATTEMPT_TIME: i64 = 90;
 
 ---
 
-## WG_REKEY_TIMEOUT:
+## WG_REKEY_TIMEOUT
 
 ```fides
 pub const WG_REKEY_TIMEOUT: i64 = 5;
@@ -135,7 +135,7 @@ pub const WG_REKEY_TIMEOUT: i64 = 5;
 
 ---
 
-## WG_KEEPALIVE_TIMEOUT:
+## WG_KEEPALIVE_TIMEOUT
 
 ```fides
 pub const WG_KEEPALIVE_TIMEOUT: i64 = 10;
@@ -145,7 +145,7 @@ pub const WG_KEEPALIVE_TIMEOUT: i64 = 10;
 
 ---
 
-## WG_COOKIE_LIFETIME:
+## WG_COOKIE_LIFETIME
 
 ```fides
 pub const WG_COOKIE_LIFETIME: i64 = 120;
@@ -155,7 +155,7 @@ pub const WG_COOKIE_LIFETIME: i64 = 120;
 
 ---
 
-## WG_WINDOW_WORDS:
+## WG_WINDOW_WORDS
 
 Replay window: 64 words of 32 bits, 2016 counters behind the newest.
 
@@ -167,7 +167,7 @@ pub const WG_WINDOW_WORDS: i64 = 64;
 
 ---
 
-## WG_MAC_OK:
+## WG_MAC_OK
 
 ```fides
 pub const WG_MAC_OK: i64 = 0;
@@ -177,7 +177,7 @@ pub const WG_MAC_OK: i64 = 0;
 
 ---
 
-## WG_MAC_BAD:
+## WG_MAC_BAD
 
 ```fides
 pub const WG_MAC_BAD: i64 = 1;
@@ -187,7 +187,7 @@ pub const WG_MAC_BAD: i64 = 1;
 
 ---
 
-## WG_MAC_NEED_COOKIE:
+## WG_MAC_NEED_COOKIE
 
 ```fides
 pub const WG_MAC_NEED_COOKIE: i64 = 2;
@@ -197,7 +197,7 @@ pub const WG_MAC_NEED_COOKIE: i64 = 2;
 
 ---
 
-## WG_TIMER_NONE:
+## WG_TIMER_NONE
 
 ```fides
 pub const WG_TIMER_NONE: i64 = 0;
@@ -207,7 +207,7 @@ pub const WG_TIMER_NONE: i64 = 0;
 
 ---
 
-## WG_TIMER_INITIATION:
+## WG_TIMER_INITIATION
 
 ```fides
 pub const WG_TIMER_INITIATION: i64 = 1;
@@ -217,7 +217,7 @@ pub const WG_TIMER_INITIATION: i64 = 1;
 
 ---
 
-## WG_TIMER_KEEPALIVE:
+## WG_TIMER_KEEPALIVE
 
 ```fides
 pub const WG_TIMER_KEEPALIVE: i64 = 2;
@@ -227,7 +227,7 @@ pub const WG_TIMER_KEEPALIVE: i64 = 2;
 
 ---
 
-## WG_TIMER_GAVE_UP:
+## WG_TIMER_GAVE_UP
 
 ```fides
 pub const WG_TIMER_GAVE_UP: i64 = 3;
@@ -237,7 +237,7 @@ pub const WG_TIMER_GAVE_UP: i64 = 3;
 
 ---
 
-## WG_TIMER_EXPIRED:
+## WG_TIMER_EXPIRED
 
 ```fides
 pub const WG_TIMER_EXPIRED: i64 = 4;
@@ -887,4 +887,4 @@ pub fn wg_timers(p: &mut WgPeer, now: i64) -> WgTimerOut {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

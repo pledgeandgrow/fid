@@ -1,0 +1,65 @@
+//@ backends: run,ccompile,emit,nat,x86_64-linux,aarch64-linux,riscv64-linux,wasm
+// FC66: a `persist` variable keeps its value from one call of its function
+// to the next on `fid run` (interp.fd PersistLoad/PersistSave); through
+// ccompile the C loaded the default on every call and saved nothing, so
+// tick() printed 1 1. Each persist integer, float or bool now has a
+// static word in its function's C (codegen_c.fd cg_persist_decls), and a
+// data word with a saved flag on the native paths (pe_ir.fd
+// peir_persist_layout, nat_ir.fd and wasm.fd by pe_ir_stubs.fd
+// pe_persist_key). `early` is called with constant arguments, so the
+// optimizer may specialize it: the clone shares the original's words.
+// Expected output:
+// 1
+// 2
+// 3
+// total 2.5
+// total 5
+// flag true
+// flag false
+// early 10
+// early 20
+
+fn tick() {
+    persist var c: i64 = 0;
+    c += 1;
+    println(c);
+}
+
+fn add_half() {
+    persist var total: f64 = 0.0;
+    total = total + 2.5;
+    println("total " + float_to_str(total));
+}
+
+fn flip() {
+    persist var flag: bool = false;
+    flag = !flag;
+    if flag {
+        println("flag true");
+    } else {
+        println("flag false");
+    }
+}
+
+// the value is saved at an early return too
+fn early(stop: bool) -> i64 {
+    persist var n: i64 = 0;
+    n = n + 10;
+    if stop {
+        return n;
+    }
+    return n;
+}
+
+fn main() -> i64 {
+    tick();
+    tick();
+    tick();
+    add_half();
+    add_half();
+    flip();
+    flip();
+    println("early " + int_to_str(early(true)));
+    println("early " + int_to_str(early(false)));
+    return 0;
+}

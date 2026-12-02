@@ -25,11 +25,11 @@
 - [img_append_range](#img_append_range) (function)
 - [img_place_parts](#img_place_parts) (function)
 - [img_round](#img_round) (function)
-- [IMG_SYM_NONE:](#IMG_SYM_NONE:) (const)
-- [IMG_SYM_FUNC:](#IMG_SYM_FUNC:) (const)
-- [IMG_SYM_SECTION:](#IMG_SYM_SECTION:) (const)
-- [IMG_LOCAL:](#IMG_LOCAL:) (const)
-- [IMG_GLOBAL:](#IMG_GLOBAL:) (const)
+- [IMG_SYM_NONE](#IMG_SYM_NONE) (const)
+- [IMG_SYM_FUNC](#IMG_SYM_FUNC) (const)
+- [IMG_SYM_SECTION](#IMG_SYM_SECTION) (const)
+- [IMG_LOCAL](#IMG_LOCAL) (const)
+- [IMG_GLOBAL](#IMG_GLOBAL) (const)
 - [ImgSym](#ImgSym) (struct)
 - [img_sym](#img_sym) (function)
 - [img_func_syms](#img_func_syms) (function)
@@ -38,9 +38,9 @@
 - [img_elf_symtab](#img_elf_symtab) (function)
 - [img_elf_first_global](#img_elf_first_global) (function)
 - [img_elf_rela](#img_elf_rela) (function)
-- [IMG_ELF_SHOFF_AT:](#IMG_ELF_SHOFF_AT:) (const)
-- [IMG_ELF_SHNUM_AT:](#IMG_ELF_SHNUM_AT:) (const)
-- [IMG_ELF_SHSTRNDX_AT:](#IMG_ELF_SHSTRNDX_AT:) (const)
+- [IMG_ELF_SHOFF_AT](#IMG_ELF_SHOFF_AT) (const)
+- [IMG_ELF_SHNUM_AT](#IMG_ELF_SHNUM_AT) (const)
+- [IMG_ELF_SHSTRNDX_AT](#IMG_ELF_SHSTRNDX_AT) (const)
 - [img_elf_header](#img_elf_header) (function)
 - [img_elf_phdr](#img_elf_phdr) (function)
 - [ImgSec](#ImgSec) (struct)
@@ -50,11 +50,11 @@
 - [img_elf_sections](#img_elf_sections) (function)
 - [img_elf_sections_named](#img_elf_sections_named) (function)
 - [img_sec_names](#img_sec_names) (function)
-- [IMG_PE_NSECT_AT:](#IMG_PE_NSECT_AT:) (const)
-- [IMG_PE_SYMPTR_AT:](#IMG_PE_SYMPTR_AT:) (const)
-- [IMG_PE_NSYMS_AT:](#IMG_PE_NSYMS_AT:) (const)
-- [IMG_PE_OPT_AT:](#IMG_PE_OPT_AT:) (const)
-- [IMG_PE_DIRS_AT:](#IMG_PE_DIRS_AT:) (const)
+- [IMG_PE_NSECT_AT](#IMG_PE_NSECT_AT) (const)
+- [IMG_PE_SYMPTR_AT](#IMG_PE_SYMPTR_AT) (const)
+- [IMG_PE_NSYMS_AT](#IMG_PE_NSYMS_AT) (const)
+- [IMG_PE_OPT_AT](#IMG_PE_OPT_AT) (const)
+- [IMG_PE_DIRS_AT](#IMG_PE_DIRS_AT) (const)
 - [img_pe_dos](#img_pe_dos) (function)
 - [img_pe_signature](#img_pe_signature) (function)
 - [img_coff_header](#img_coff_header) (function)
@@ -65,8 +65,8 @@
 - [img_pe_section](#img_pe_section) (function)
 - [img_coff_section](#img_coff_section) (function)
 - [img_coff_reloc](#img_coff_reloc) (function)
-- [IMG_COFF_SYMPTR_AT:](#IMG_COFF_SYMPTR_AT:) (const)
-- [IMG_COFF_NSYMS_AT:](#IMG_COFF_NSYMS_AT:) (const)
+- [IMG_COFF_SYMPTR_AT](#IMG_COFF_SYMPTR_AT) (const)
+- [IMG_COFF_NSYMS_AT](#IMG_COFF_NSYMS_AT) (const)
 - [img_pe_section_at](#img_pe_section_at) (function)
 - [img_coff_symbols](#img_coff_symbols) (function)
 - [img_pe_base_relocs](#img_pe_base_relocs) (function)
@@ -434,7 +434,7 @@ pub fn img_round(v: i64, n: i64) -> i64 {
 
 ---
 
-## IMG_SYM_NONE:
+## IMG_SYM_NONE
 
 ```fides
 pub const IMG_SYM_NONE: i64 = 0;
@@ -444,7 +444,7 @@ pub const IMG_SYM_NONE: i64 = 0;
 
 ---
 
-## IMG_SYM_FUNC:
+## IMG_SYM_FUNC
 
 ```fides
 pub const IMG_SYM_FUNC: i64 = 2;
@@ -454,7 +454,7 @@ pub const IMG_SYM_FUNC: i64 = 2;
 
 ---
 
-## IMG_SYM_SECTION:
+## IMG_SYM_SECTION
 
 ```fides
 pub const IMG_SYM_SECTION: i64 = 3;  // = ELF STT_*
@@ -464,7 +464,7 @@ pub const IMG_SYM_SECTION: i64 = 3;  // = ELF STT_*
 
 ---
 
-## IMG_LOCAL:
+## IMG_LOCAL
 
 ```fides
 pub const IMG_LOCAL: i64 = 0;
@@ -474,7 +474,7 @@ pub const IMG_LOCAL: i64 = 0;
 
 ---
 
-## IMG_GLOBAL:
+## IMG_GLOBAL
 
 ```fides
 pub const IMG_GLOBAL: i64 = 1;  // = ELF STB_*
@@ -654,7 +654,7 @@ pub fn img_elf_rela(out: &mut Vec<i64>, offset: i64, sym: i64, rtype: i64, adden
 
 ---
 
-## IMG_ELF_SHOFF_AT:
+## IMG_ELF_SHOFF_AT
 
 Where the ELF header keeps e_shoff, e_shnum and e_shstrndx.
 
@@ -666,7 +666,7 @@ pub const IMG_ELF_SHOFF_AT: i64 = 0x28;
 
 ---
 
-## IMG_ELF_SHNUM_AT:
+## IMG_ELF_SHNUM_AT
 
 ```fides
 pub const IMG_ELF_SHNUM_AT: i64 = 0x3C;
@@ -676,7 +676,7 @@ pub const IMG_ELF_SHNUM_AT: i64 = 0x3C;
 
 ---
 
-## IMG_ELF_SHSTRNDX_AT:
+## IMG_ELF_SHSTRNDX_AT
 
 ```fides
 pub const IMG_ELF_SHSTRNDX_AT: i64 = 0x3E;
@@ -892,7 +892,7 @@ pub fn img_sec_names(secs: &Vec<ImgSec>) -> Vec<str> {
 
 ---
 
-## IMG_PE_NSECT_AT:
+## IMG_PE_NSECT_AT
 
 File offsets in a PE image whose DOS header is 64 bytes (e_lfanew 0x40):
 the COFF header's NumberOfSections, PointerToSymbolTable and
@@ -906,7 +906,7 @@ pub const IMG_PE_NSECT_AT: i64 = 70;
 
 ---
 
-## IMG_PE_SYMPTR_AT:
+## IMG_PE_SYMPTR_AT
 
 ```fides
 pub const IMG_PE_SYMPTR_AT: i64 = 76;
@@ -916,7 +916,7 @@ pub const IMG_PE_SYMPTR_AT: i64 = 76;
 
 ---
 
-## IMG_PE_NSYMS_AT:
+## IMG_PE_NSYMS_AT
 
 ```fides
 pub const IMG_PE_NSYMS_AT: i64 = 80;
@@ -926,7 +926,7 @@ pub const IMG_PE_NSYMS_AT: i64 = 80;
 
 ---
 
-## IMG_PE_OPT_AT:
+## IMG_PE_OPT_AT
 
 ```fides
 pub const IMG_PE_OPT_AT: i64 = 88;
@@ -936,7 +936,7 @@ pub const IMG_PE_OPT_AT: i64 = 88;
 
 ---
 
-## IMG_PE_DIRS_AT:
+## IMG_PE_DIRS_AT
 
 ```fides
 pub const IMG_PE_DIRS_AT: i64 = 0xC8;
@@ -1156,7 +1156,7 @@ pub fn img_coff_reloc(out: &mut Vec<i64>, va: i64, sym: i64, rtype: i64) {
 
 ---
 
-## IMG_COFF_SYMPTR_AT:
+## IMG_COFF_SYMPTR_AT
 
 Where a COFF object's header (no DOS header, no PE signature) keeps
 PointerToSymbolTable and NumberOfSymbols, for img_coff_symbols.
@@ -1169,7 +1169,7 @@ pub const IMG_COFF_SYMPTR_AT: i64 = 8;
 
 ---
 
-## IMG_COFF_NSYMS_AT:
+## IMG_COFF_NSYMS_AT
 
 ```fides
 pub const IMG_COFF_NSYMS_AT: i64 = 12;
@@ -1562,4 +1562,4 @@ pub fn img_fat_arch(out: &mut Vec<i64>, cputype: i64, cpusub: i64, offset: i64, 
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

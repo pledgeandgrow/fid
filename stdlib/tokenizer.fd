@@ -1,0 +1,2443 @@
+// Tokenizers for machine-learning models (aiml-roadmap AI33).
+//
+// This module reads Hugging Face `tokenizers.json` files and SentencePiece
+// `.model` protobufs directly:
+//   - byte-level BPE (GPT-2, Llama 3, Qwen2, RoBERTa, phi-2, Falcon),
+//     including byte fallback, added tokens and model-specific regex splitting;
+//   - WordPiece, including BertNormalizer, CJK/punctuation pretokenization
+//     and greedy longest-match encoding;
+//   - Unigram dynamic programming and SentencePiece BPE, including the
+//     precompiled Darts-trie normalizer and user-defined symbols;
+//   - decoding and a conservative chunked/streaming encoder.
+module tokenizer;
+use vec;
+use encoding;
+use fs;
+use json;
+use unicode;
+
+pub struct TokEncoding {
+    pub ids: Vec<i64>,
+    pub tokens: Vec<str>,
+}
+
+/// Incremental encoding state. `tokenizer_stream_feed` returns the ids that
+// became stable in that call; concatenating those with the result of
+/// `tokenizer_stream_finish` is the encoding of the concatenated chunks.
+pub struct TokStream {
+    pub buf: str,
+    pub opened: bool,
+}
+
+pub struct Tokenizer {
+    pub ok: bool,
+    pub err: str,
+    pub model_kind: str,
+    pub vocab: HashMap<str, i64>,
+    pub id2tok: Vec<str>,
+    pub merge_rank: HashMap<str, i64>,
+    pub scores: Vec<f64>,
+    pub piece_type: Vec<i64>,
+    pub min_score: f64,
+    pub sp_add_dummy_prefix: bool,
+    pub sp_remove_extra_ws: bool,
+    pub sp_escape_ws: bool,
+    pub sp_precompiled: bool,
+    pub precompiled_trie: Vec<i64>,
+    pub precompiled_norm: Vec<i64>,
+    pub unk_token: str,
+    pub unk_id: i64,
+    pub byte_fallback: bool,
+    pub fuse_unk: bool,
+    pub ignore_merges: bool,
+    pub continuing_prefix: str,
+    pub end_suffix: str,
+    pub max_input_chars: i64,
+    pub norm_kind: str,
+    pub norm_clean: bool,
+    pub norm_chinese: bool,
+    pub norm_strip_accents: i64,
+    pub norm_lowercase: bool,
+    pub pre_kind: str,
+    pub pre_add_prefix_space: bool,
+    pub pre_use_regex: bool,
+    pub pre_replacement: str,
+    pub pre_prepend_scheme: str,
+    pub pre_split: bool,
+    pub pre_pattern: str,
+    pub post_before: Vec<i64>,
+    pub post_after: Vec<i64>,
+    pub added_text: Vec<str>,
+    pub added_id: Vec<i64>,
+    pub added_special: Vec<i64>,
+}
+
+fn tok_err(err: str) -> Tokenizer {
+    return Tokenizer {
+        ok: false, err: err, model_kind: "", vocab: HashMap::new(), id2tok: Vec::new(),
+        merge_rank: HashMap::new(), scores: Vec::new(), piece_type: Vec::new(), min_score: 0.0,
+        sp_add_dummy_prefix: false, sp_remove_extra_ws: false, sp_escape_ws: false, sp_precompiled: false,
+        precompiled_trie: Vec::new(), precompiled_norm: Vec::new(),
+        unk_token: "", unk_id: -1, byte_fallback: false,
+        fuse_unk: false, ignore_merges: false, continuing_prefix: "", end_suffix: "",
+        max_input_chars: 100, norm_kind: "", norm_clean: false, norm_chinese: false,
+        norm_strip_accents: 0, norm_lowercase: false, pre_kind: "", pre_add_prefix_space: false,
+        pre_use_regex: true, pre_replacement: "▁", pre_prepend_scheme: "first", pre_split: false,
+        pre_pattern: "", post_before: Vec::new(), post_after: Vec::new(),
+        added_text: Vec::new(), added_id: Vec::new(), added_special: Vec::new()
+    };
+}
+
+fn tok_empty() -> Tokenizer {
+    var t: Tokenizer = tok_err("");
+    t.ok = true;
+    return t;
+}
+
+fn enc_empty() -> TokEncoding {
+    return TokEncoding { ids: Vec::new(), tokens: Vec::new() };
+}
+
+fn pair_key(a: str, b: str) -> str {
+    return a + "\u{0001}" + b;
+}
+
+// ─── JSON object/array walking ──────────────────────────────────────────
+// JsonDoc numbers nodes in document order. An object's children alternate
+// key-node, value-node; jd_member/jd_at walk from the first child each time,
+// so loading a large vocabulary uses these direct walks instead.
+
+fn tok_obj_entries(d: &JsonDoc, obj: i64) -> i64 {
+    if jd_kind(d, obj) != JSON_OBJECT {
+        return 0;
+    }
+    return jd_len(d, obj);
+}
+
+// ─── Loading ────────────────────────────────────────────────────────────
+
+fn tok_load_vocab(d: &JsonDoc, obj: i64, t: &mut Tokenizer) -> bool {
+    if jd_kind(d, obj) != JSON_OBJECT {
+        t.err = "tokenizer model vocab is not an object";
+        return false;
+    }
+    var count: i64 = tok_obj_entries(d, obj);
+    var maxid: i64 = -1;
+    var c: i64 = obj + 1;
+    var i: i64 = 0;
+    while i < count {
+        val id: i64 = jd_int(d, c + 1, -1);
+        if id > maxid {
+            maxid = id;
+        }
+        c = d.next.get(c + 1);
+        i = i + 1;
+    }
+    if maxid < 0 {
+        t.err = "tokenizer model vocab is empty";
+        return false;
+    }
+    i = 0;
+    while i <= maxid {
+        t.id2tok.push("");
+        i = i + 1;
+    }
+    c = obj + 1;
+    i = 0;
+    while i < count {
+        val key: str = jd_str(d, c);
+        val id: i64 = jd_int(d, c + 1, -1);
+        if id >= 0 && id < t.id2tok.len() {
+            t.vocab.insert(key, id);
+            t.id2tok.set(id, key);
+        }
+        c = d.next.get(c + 1);
+        i = i + 1;
+    }
+    return true;
+}
+
+fn tok_split_merge_text(s: str, left: &mut str, right: &mut str) -> bool {
+    val p: i64 = str_find(s, " ");
+    if p <= 0 || p + 1 >= str_len(s) {
+        return false;
+    }
+    *left = str_slice(s, 0, p);
+    *right = str_slice(s, p + 1, str_len(s));
+    return true;
+}
+
+fn tok_load_unigram_vocab(d: &JsonDoc, arr: i64, t: &mut Tokenizer) -> bool {
+    if jd_kind(d, arr) != JSON_ARRAY {
+        t.err = "unigram model vocab is not an array";
+        return false;
+    }
+    val count: i64 = jd_len(d, arr);
+    if count == 0 {
+        t.err = "unigram model vocab is empty";
+        return false;
+    }
+    var c: i64 = arr + 1;
+    var i: i64 = 0;
+    var first: bool = true;
+    while i < count {
+        var piece: str = "";
+        var score: f64 = 0.0;
+        if jd_kind(d, c) == JSON_ARRAY && jd_len(d, c) >= 2 {
+            piece = jd_str(d, jd_at(d, c, 0));
+            score = jd_num(d, jd_at(d, c, 1), 0.0);
+        }
+        t.vocab.insert(piece, i);
+        t.id2tok.push(piece);
+        t.scores.push(score);
+        if first || score < t.min_score {
+            t.min_score = score;
+            first = false;
+        }
+        c = d.next.get(c);
+        i = i + 1;
+    }
+    return true;
+}
+
+fn tok_load_merges(d: &JsonDoc, arr: i64, t: &mut Tokenizer) {
+    if jd_kind(d, arr) != JSON_ARRAY {
+        return;
+    }
+    val count: i64 = jd_len(d, arr);
+    var c: i64 = arr + 1;
+    var i: i64 = 0;
+    while i < count {
+        var a: str = "";
+        var b: str = "";
+        var good: bool = false;
+        if jd_kind(d, c) == JSON_STRING {
+            good = tok_split_merge_text(jd_str(d, c), &mut a, &mut b);
+        } else if jd_kind(d, c) == JSON_ARRAY && jd_len(d, c) == 2 {
+            a = jd_str(d, jd_at(d, c, 0));
+            b = jd_str(d, jd_at(d, c, 1));
+            good = true;
+        }
+        if good {
+            t.merge_rank.insert(pair_key(a, b), i);
+        }
+        c = d.next.get(c);
+        i = i + 1;
+    }
+}
+
+fn tok_load_added(d: &JsonDoc, arr: i64, t: &mut Tokenizer) {
+    if jd_kind(d, arr) != JSON_ARRAY {
+        return;
+    }
+    val count: i64 = jd_len(d, arr);
+    var c: i64 = arr + 1;
+    var i: i64 = 0;
+    while i < count {
+        if jd_kind(d, c) == JSON_OBJECT {
+            val content: str = jd_str(d, jd_get(d, c, "content"));
+            val id: i64 = jd_int(d, jd_get(d, c, "id"), -1);
+            var special: i64 = 0;
+            if jd_bool(d, jd_get(d, c, "special"), false) {
+                special = 1;
+            }
+            if id >= 0 && str_len(content) > 0 {
+                t.added_text.push(content);
+                t.added_id.push(id);
+                t.added_special.push(special);
+            }
+        }
+        c = d.next.get(c);
+        i = i + 1;
+    }
+    // Longest first, so a nested special token is not cut by its prefix.
+    i = 1;
+    while i < t.added_text.len() {
+        var j: i64 = i;
+        while j > 0 && str_len(t.added_text.get(j - 1)) < str_len(t.added_text.get(j)) {
+            val x: str = t.added_text.get(j);
+            t.added_text.set(j, t.added_text.get(j - 1));
+            t.added_text.set(j - 1, x);
+            val xi: i64 = t.added_id.get(j);
+            t.added_id.set(j, t.added_id.get(j - 1));
+            t.added_id.set(j - 1, xi);
+            val xs: i64 = t.added_special.get(j);
+            t.added_special.set(j, t.added_special.get(j - 1));
+            t.added_special.set(j - 1, xs);
+            j = j - 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn tok_parse_normalizer(d: &JsonDoc, node: i64, t: &mut Tokenizer) {
+    if node < 0 || jd_kind(d, node) == JSON_NULL {
+        return;
+    }
+    val kind: str = jd_str(d, jd_get(d, node, "type"));
+    if str_equal(kind, "Sequence") {
+        val items: i64 = jd_get(d, node, "normalizers");
+        if jd_kind(d, items) == JSON_ARRAY && jd_len(d, items) > 0 {
+            // The common tokenizer files use one normalizer or a sequence whose
+            // first member decides the shape. Keep the kind explicit.
+            tok_parse_normalizer(d, jd_at(d, items, 0), t);
+        }
+        return;
+    }
+    t.norm_kind = kind;
+    if str_equal(kind, "Precompiled") {
+        val encoded: str = jd_str(d, jd_get(d, node, "precompiled_charsmap"));
+        if str_len(encoded) > 0 {
+            tok_parse_precompiled_blob(b64_decode_bytes(encoded), &mut t.precompiled_trie, &mut t.precompiled_norm);
+            t.sp_precompiled = t.precompiled_trie.len() > 0;
+        }
+    }
+    if str_equal(kind, "BertNormalizer") {
+        t.norm_clean = jd_bool(d, jd_get(d, node, "clean_text"), true);
+        t.norm_chinese = jd_bool(d, jd_get(d, node, "handle_chinese_chars"), true);
+        // null means the historical BERT rule: strip when lowercasing.
+        val sn: i64 = jd_get(d, node, "strip_accents");
+        if jd_kind(d, sn) == JSON_NULL {
+            t.norm_strip_accents = 0;
+        } else if jd_bool(d, sn, false) {
+            t.norm_strip_accents = 1;
+        } else {
+            t.norm_strip_accents = 2;
+        }
+        t.norm_lowercase = jd_bool(d, jd_get(d, node, "lowercase"), false);
+    }
+}
+
+fn tok_parse_pre(d: &JsonDoc, node: i64, t: &mut Tokenizer) {
+    if node < 0 || jd_kind(d, node) == JSON_NULL {
+        return;
+    }
+    val kind: str = jd_str(d, jd_get(d, node, "type"));
+    if str_equal(kind, "Sequence") {
+        val items: i64 = jd_get(d, node, "pretokenizers");
+        if jd_kind(d, items) == JSON_ARRAY {
+            var saw_split: bool = false;
+            var saw_byte: bool = false;
+            var saw_ws: bool = false;
+            var saw_meta: bool = false;
+            var saw_punct: bool = false;
+            var saw_digits: bool = false;
+            var meta_node: i64 = -1;
+            var pat: str = "";
+            var c: i64 = items + 1;
+            var i: i64 = 0;
+            while i < jd_len(d, items) {
+                val k: str = jd_str(d, jd_get(d, c, "type"));
+                if str_equal(k, "Split") {
+                    saw_split = true;
+                    val pn: i64 = jd_path(d, c, "pattern.Regex");
+                    pat = jd_str(d, pn);
+                } else if str_equal(k, "ByteLevel") {
+                    saw_byte = true;
+                    t.pre_add_prefix_space = jd_bool(d, jd_get(d, c, "add_prefix_space"), false);
+                    t.pre_use_regex = jd_bool(d, jd_get(d, c, "use_regex"), true);
+                } else if str_equal(k, "Whitespace") || str_equal(k, "WhitespaceSplit") {
+                    saw_ws = true;
+                } else if str_equal(k, "Punctuation") {
+                    saw_punct = true;
+                } else if str_equal(k, "Digits") {
+                    saw_digits = true;
+                } else if str_equal(k, "Metaspace") {
+                    saw_meta = true;
+                    meta_node = c;
+                }
+                c = d.next.get(c);
+                i = i + 1;
+            }
+            if saw_punct && saw_byte && saw_digits && saw_split {
+                // Falcon-7B: Punctuation(Contiguous) -> ByteLevel(regex) ->
+                // Digits -> Split exactly-three-digits. The net input pieces
+                // are simpler to implement directly than as four rewrites.
+                t.pre_kind = "falcon";
+                return;
+            }
+            if saw_split && saw_byte {
+                t.pre_kind = "bytelevel_split";
+                t.pre_pattern = pat;
+                return;
+            }
+            if saw_ws && saw_meta {
+                t.pre_kind = "ws_metaspace";
+                t.pre_replacement = jd_str(d, jd_get(d, meta_node, "replacement"));
+                if str_len(t.pre_replacement) == 0 {
+                    t.pre_replacement = "▁";
+                }
+                if jd_bool(d, jd_get(d, meta_node, "add_prefix_space"), false) {
+                    t.pre_prepend_scheme = "first";
+                } else {
+                    t.pre_prepend_scheme = "never";
+                }
+                return;
+            }
+        }
+        return;
+    }
+    if str_equal(kind, "ByteLevel") {
+        t.pre_kind = "bytelevel";
+        t.pre_add_prefix_space = jd_bool(d, jd_get(d, node, "add_prefix_space"), false);
+        t.pre_use_regex = jd_bool(d, jd_get(d, node, "use_regex"), true);
+    } else if str_equal(kind, "BertPreTokenizer") {
+        t.pre_kind = "bert";
+    } else if str_equal(kind, "Whitespace") || str_equal(kind, "WhitespaceSplit") {
+        t.pre_kind = "whitespace";
+    } else if str_equal(kind, "Metaspace") {
+        t.pre_kind = "metaspace";
+        t.pre_replacement = jd_str(d, jd_get(d, node, "replacement"));
+        if str_len(t.pre_replacement) == 0 {
+            t.pre_replacement = "▁";
+        }
+        t.pre_prepend_scheme = jd_str(d, jd_get(d, node, "prepend_scheme"));
+        if jd_has(d, node, "add_prefix_space") {
+            if jd_bool(d, jd_get(d, node, "add_prefix_space"), false) {
+                t.pre_prepend_scheme = "first";
+            } else {
+                t.pre_prepend_scheme = "never";
+            }
+        }
+        if str_len(t.pre_prepend_scheme) == 0 {
+            t.pre_prepend_scheme = "first";
+        }
+        t.pre_split = jd_bool(d, jd_get(d, node, "split"), false);
+    } else {
+        t.pre_kind = kind;
+    }
+}
+
+fn tok_template_token_id(d: &JsonDoc, tmpl: i64, name: str) -> i64 {
+    val specs: i64 = jd_get(d, tmpl, "special_tokens");
+    val spec: i64 = jd_get(d, specs, name);
+    val ids: i64 = jd_get(d, spec, "ids");
+    if jd_kind(d, ids) == JSON_ARRAY && jd_len(d, ids) > 0 {
+        return jd_int(d, jd_at(d, ids, 0), -1);
+    }
+    return -1;
+}
+
+fn tok_parse_template(d: &JsonDoc, node: i64, t: &mut Tokenizer) -> bool {
+    if !str_equal(jd_str(d, jd_get(d, node, "type")), "TemplateProcessing") {
+        return false;
+    }
+    val single: i64 = jd_get(d, node, "single");
+    if jd_kind(d, single) != JSON_ARRAY {
+        return false;
+    }
+    var seen_sequence: bool = false;
+    var c: i64 = single + 1;
+    var i: i64 = 0;
+    while i < jd_len(d, single) {
+        val sp: i64 = jd_get(d, c, "SpecialToken");
+        if sp >= 0 {
+            val name: str = jd_str(d, jd_get(d, sp, "id"));
+            val id: i64 = tok_template_token_id(d, node, name);
+            if id >= 0 {
+                if seen_sequence {
+                    t.post_after.push(id);
+                } else {
+                    t.post_before.push(id);
+                }
+            }
+        } else if jd_get(d, c, "Sequence") >= 0 {
+            seen_sequence = true;
+        }
+        c = d.next.get(c);
+        i = i + 1;
+    }
+    return true;
+}
+
+fn tok_parse_post(d: &JsonDoc, node: i64, t: &mut Tokenizer) {
+    if node < 0 || jd_kind(d, node) == JSON_NULL {
+        return;
+    }
+    if str_equal(jd_str(d, jd_get(d, node, "type")), "RobertaProcessing") {
+        val cls: i64 = jd_get(d, node, "cls");
+        val sep: i64 = jd_get(d, node, "sep");
+        if jd_kind(d, cls) == JSON_ARRAY && jd_len(d, cls) >= 2 {
+            t.post_before.push(jd_int(d, jd_at(d, cls, 1), -1));
+        }
+        if jd_kind(d, sep) == JSON_ARRAY && jd_len(d, sep) >= 2 {
+            t.post_after.push(jd_int(d, jd_at(d, sep, 1), -1));
+        }
+        return;
+    }
+    if tok_parse_template(d, node, t) {
+        return;
+    }
+    if str_equal(jd_str(d, jd_get(d, node, "type")), "Sequence") {
+        val items: i64 = jd_get(d, node, "processors");
+        if jd_kind(d, items) == JSON_ARRAY {
+            var c: i64 = items + 1;
+            var i: i64 = 0;
+            while i < jd_len(d, items) {
+                if tok_parse_template(d, c, t) {
+                    return;
+                }
+                c = d.next.get(c);
+                i = i + 1;
+            }
+        }
+    }
+}
+
+/// Load a tokenizer from the text of a Hugging Face tokenizers.json file.
+pub fn tokenizer_load_json_text(text: str) -> Tokenizer {
+    var t: Tokenizer = tok_empty();
+    val d: JsonDoc = json_index(text);
+    if !d.ok {
+        return tok_err("tokenizers.json is not valid JSON");
+    }
+    val root: i64 = jd_root(&d);
+    tok_load_added(&d, jd_get(&d, root, "added_tokens"), &mut t);
+    tok_parse_normalizer(&d, jd_get(&d, root, "normalizer"), &mut t);
+    tok_parse_pre(&d, jd_get(&d, root, "pre_tokenizer"), &mut t);
+    tok_parse_post(&d, jd_get(&d, root, "post_processor"), &mut t);
+    val model: i64 = jd_get(&d, root, "model");
+    if jd_kind(&d, model) != JSON_OBJECT {
+        return tok_err("tokenizers.json has no model object");
+    }
+    t.model_kind = jd_str(&d, jd_get(&d, model, "type"));
+    val vocab_node: i64 = jd_get(&d, model, "vocab");
+    if str_len(t.model_kind) == 0 {
+        if jd_kind(&d, vocab_node) == JSON_ARRAY {
+            t.model_kind = "Unigram";
+        } else if jd_kind(&d, jd_get(&d, model, "merges")) == JSON_ARRAY {
+            t.model_kind = "BPE";
+        } else {
+            t.model_kind = "WordPiece";
+        }
+    }
+    if str_equal(t.model_kind, "Unigram") {
+        if !tok_load_unigram_vocab(&d, vocab_node, &mut t) {
+            return tok_err(t.err);
+        }
+        t.unk_id = jd_int(&d, jd_get(&d, model, "unk_id"), -1);
+        if t.unk_id >= 0 && t.unk_id < t.id2tok.len() {
+            t.unk_token = t.id2tok.get(t.unk_id);
+        }
+    } else {
+        if !tok_load_vocab(&d, vocab_node, &mut t) {
+            return tok_err(t.err);
+        }
+        t.unk_token = jd_str(&d, jd_get(&d, model, "unk_token"));
+        if str_len(t.unk_token) > 0 {
+            t.unk_id = t.vocab.get_or(t.unk_token, -1);
+        }
+    }
+    t.byte_fallback = jd_bool(&d, jd_get(&d, model, "byte_fallback"), false);
+    t.fuse_unk = jd_bool(&d, jd_get(&d, model, "fuse_unk"), false);
+    t.ignore_merges = jd_bool(&d, jd_get(&d, model, "ignore_merges"), false);
+    t.continuing_prefix = jd_str(&d, jd_get(&d, model, "continuing_subword_prefix"));
+    t.end_suffix = jd_str(&d, jd_get(&d, model, "end_of_word_suffix"));
+    t.max_input_chars = jd_int(&d, jd_get(&d, model, "max_input_chars_per_word"), 100);
+    tok_load_merges(&d, jd_get(&d, model, "merges"), &mut t);
+    if str_equal(t.model_kind, "BPE") || str_equal(t.model_kind, "WordPiece") || str_equal(t.model_kind, "Unigram") {
+        return t;
+    }
+    return tok_err("unsupported tokenizer model type: " + t.model_kind);
+}
+
+/// Load a tokenizers.json file by path.
+pub fn tokenizer_load_json(path: str) -> Tokenizer {
+    if !fs_exists(path) {
+        return tok_err("tokenizer file not found: " + path);
+    }
+    return tokenizer_load_json_text(fs_read_text(path));
+}
+
+// ─── SentencePiece .model loading ───────────────────────────────────────
+// A .model is a serialized proto2 ModelProto. Only the fields that decide
+// tokenization are read; unknown fields are skipped by wire type.
+
+fn pb_varint(b: &Vec<i64>, p: &mut i64) -> i64 {
+    var out: i64 = 0;
+    var shift: i64 = 0;
+    while *p < b.len() && shift < 70 {
+        val c: i64 = b.get(*p);
+        *p = *p + 1;
+        out = out | ((c & 127) << shift);
+        if c < 128 {
+            return out;
+        }
+        shift = shift + 7;
+    }
+    return out;
+}
+
+fn pb_subbytes(b: &Vec<i64>, start: i64, end: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = start;
+    while i < end && i < b.len() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn pb_skip(b: &Vec<i64>, p: &mut i64, wire: i64) -> bool {
+    if wire == 0 {
+        pb_varint(b, p);
+        return true;
+    }
+    if wire == 1 {
+        *p = *p + 8;
+        return *p <= b.len();
+    }
+    if wire == 2 {
+        val n: i64 = pb_varint(b, p);
+        *p = *p + n;
+        return *p <= b.len();
+    }
+    if wire == 5 {
+        *p = *p + 4;
+        return *p <= b.len();
+    }
+    return false;
+}
+
+@wrapping
+fn tok_f32_from_bits(bits: i64) -> f64 {
+    val sign: i64 = (bits >> 31) & 1;
+    val exp: i64 = (bits >> 23) & 255;
+    val mant: i64 = bits & 8388607;
+    if exp == 255 {
+        return p_f64_from_bits((sign << 63) | (2047 << 52) | (mant << 29));
+    }
+    if exp == 0 {
+        // Scores in real sentencepiece models are normal or zero; exact
+        // subnormals are immaterial here, and zero keeps ordering right.
+        if mant == 0 {
+            return 0.0 - (sign as f64) * 0.0;
+        }
+        return 0.0;
+    }
+    val e64: i64 = exp - 127 + 1023;
+    return p_f64_from_bits((sign << 63) | (e64 << 52) | (mant << 29));
+}
+
+fn pb_fixed32(b: &Vec<i64>, at: i64) -> i64 {
+    if at + 4 > b.len() {
+        return 0;
+    }
+    return b.get(at) | (b.get(at + 1) << 8) | (b.get(at + 2) << 16) | (b.get(at + 3) << 24);
+}
+
+// SentencePiece's precompiled normalizer blob:
+// <trie byte length u32le><Darts-clone u32 units><NUL-terminated replacements>.
+fn tok_parse_precompiled_blob(blob: Vec<i64>, trie: &mut Vec<i64>, norm: &mut Vec<i64>) {
+    if blob.len() < 4 {
+        return;
+    }
+    val n: i64 = pb_fixed32(&blob, 0);
+    if n < 0 || n > blob.len() - 4 || n % 4 != 0 {
+        return;
+    }
+    var i: i64 = 0;
+    while i < n {
+        trie.push(pb_fixed32(&blob, 4 + i));
+        i = i + 4;
+    }
+    i = 4 + n;
+    while i < blob.len() {
+        norm.push(blob.get(i));
+        i = i + 1;
+    }
+}
+
+fn tok_darts_has_leaf(unit: i64) -> bool {
+    return ((unit >> 8) & 1) == 1;
+}
+
+fn tok_darts_value(unit: i64) -> i64 {
+    return unit & 2147483647;
+}
+
+fn tok_darts_label(unit: i64) -> i64 {
+    return unit & (2147483648 | 255);
+}
+
+fn tok_darts_offset(unit: i64) -> i64 {
+    return (unit >> 10) << ((unit & 512) >> 6);
+}
+
+// Longest key of the Darts trie at byte offset `start`, with the value that
+// is the replacement's byte offset in precompiled_norm.
+fn tok_darts_longest(t: &Tokenizer, text: str, start: i64, longest_len: &mut i64, longest_value: &mut i64) {
+    *longest_len = 0;
+    *longest_value = 0;
+    if t.precompiled_trie.len() == 0 {
+        return;
+    }
+    var node: i64 = 0;
+    var unit: i64 = t.precompiled_trie.get(node);
+    node = node ^ tok_darts_offset(unit);
+    var i: i64 = start;
+    while i < str_len(text) {
+        node = node ^ str_byte_at(text, i);
+        if node < 0 || node >= t.precompiled_trie.len() {
+            return;
+        }
+        unit = t.precompiled_trie.get(node);
+        if tok_darts_label(unit) != str_byte_at(text, i) {
+            return;
+        }
+        node = node ^ tok_darts_offset(unit);
+        if tok_darts_has_leaf(unit) && node >= 0 && node < t.precompiled_trie.len() {
+            val v: i64 = tok_darts_value(t.precompiled_trie.get(node));
+            val l: i64 = i - start + 1;
+            if l >= *longest_len {
+                *longest_len = l;
+                *longest_value = v;
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn tok_utf8_one_len(s: str, at: i64) -> i64 {
+    val n: i64 = str_len(s);
+    if at >= n {
+        return 0;
+    }
+    val b: i64 = str_byte_at(s, at);
+    if b < 128 {
+        return 1;
+    }
+    if b >= 194 && b <= 223 && at + 1 < n {
+        val c: i64 = str_byte_at(s, at + 1);
+        if c >= 128 && c <= 191 {
+            return 2;
+        }
+        return 0;
+    }
+    if b >= 224 && b <= 239 && at + 2 < n {
+        val c1: i64 = str_byte_at(s, at + 1);
+        val c2: i64 = str_byte_at(s, at + 2);
+        if c2 < 128 || c2 > 191 {
+            return 0;
+        }
+        if b == 224 {
+            if c1 >= 160 && c1 <= 191 {
+                return 3;
+            }
+            return 0;
+        }
+        if b == 237 {
+            if c1 >= 128 && c1 <= 159 {
+                return 3;
+            }
+            return 0;
+        }
+        if c1 >= 128 && c1 <= 191 {
+            return 3;
+        }
+        return 0;
+    }
+    if b >= 240 && b <= 244 && at + 3 < n {
+        val c1: i64 = str_byte_at(s, at + 1);
+        val c2: i64 = str_byte_at(s, at + 2);
+        val c3: i64 = str_byte_at(s, at + 3);
+        if c2 < 128 || c2 > 191 || c3 < 128 || c3 > 191 {
+            return 0;
+        }
+        if b == 240 {
+            if c1 >= 144 && c1 <= 191 {
+                return 4;
+            }
+            return 0;
+        }
+        if b == 244 {
+            if c1 >= 128 && c1 <= 143 {
+                return 4;
+            }
+            return 0;
+        }
+        if c1 >= 128 && c1 <= 191 {
+            return 4;
+        }
+    }
+    return 0;
+}
+
+fn tok_push_replacement_cp(out: &mut Vec<i64>) {
+    out.push(239);
+    out.push(191);
+    out.push(189);
+}
+
+// Apply only the precompiled charsmap, byte by byte. Malformed UTF-8 is the
+// sentencepiece rule: U+FFFD, consuming one input byte.
+fn tok_precompiled_map(t: &Tokenizer, s: str) -> str {
+    if t.precompiled_trie.len() == 0 {
+        return uni_nfkc(s);
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        var ml: i64 = 0;
+        var mv: i64 = 0;
+        tok_darts_longest(t, s, i, &mut ml, &mut mv);
+        if ml > 0 && mv >= 0 && mv < t.precompiled_norm.len() {
+            var p: i64 = mv;
+            while p < t.precompiled_norm.len() && t.precompiled_norm.get(p) != 0 {
+                out.push(t.precompiled_norm.get(p));
+                p = p + 1;
+            }
+            i = i + ml;
+        } else {
+            val cl: i64 = tok_utf8_one_len(s, i);
+            if cl == 0 {
+                tok_push_replacement_cp(&mut out);
+                i = i + 1;
+            } else {
+                var k: i64 = 0;
+                while k < cl {
+                    out.push(str_byte_at(s, i + k));
+                    k = k + 1;
+                }
+                i = i + cl;
+            }
+        }
+    }
+    return str_from_bytes(out);
+}
+
+fn tok_sp_parse_piece(msg: &Vec<i64>, piece: &mut str, score: &mut f64, ty: &mut i64) {
+    var p: i64 = 0;
+    while p < msg.len() {
+        val key: i64 = pb_varint(msg, &mut p);
+        val field: i64 = key / 8;
+        val wire: i64 = key & 7;
+        if field == 1 && wire == 2 {
+            val n: i64 = pb_varint(msg, &mut p);
+            *piece = str_from_bytes(pb_subbytes(msg, p, p + n));
+            p = p + n;
+        } else if field == 2 && wire == 5 {
+            *score = tok_f32_from_bits(pb_fixed32(msg, p));
+            p = p + 4;
+        } else if field == 3 && wire == 0 {
+            *ty = pb_varint(msg, &mut p);
+        } else if !pb_skip(msg, &mut p, wire) {
+            return;
+        }
+    }
+}
+
+fn tok_sp_parse_trainer(msg: &Vec<i64>, model_type: &mut i64, byte_fallback: &mut i64, unk_id: &mut i64) {
+    var p: i64 = 0;
+    while p < msg.len() {
+        val key: i64 = pb_varint(msg, &mut p);
+        val field: i64 = key / 8;
+        val wire: i64 = key & 7;
+        if wire == 0 && field == 3 {
+            *model_type = pb_varint(msg, &mut p);
+        } else if wire == 0 && field == 35 {
+            *byte_fallback = pb_varint(msg, &mut p);
+        } else if wire == 0 && field == 40 {
+            *unk_id = pb_varint(msg, &mut p);
+        } else if !pb_skip(msg, &mut p, wire) {
+            return;
+        }
+    }
+}
+
+fn tok_sp_parse_normalizer(msg: &Vec<i64>, add_prefix: &mut i64, remove_extra: &mut i64, escape_ws: &mut i64, precompiled: &mut i64, trie: &mut Vec<i64>, norm: &mut Vec<i64>) {
+    var p: i64 = 0;
+    while p < msg.len() {
+        val key: i64 = pb_varint(msg, &mut p);
+        val field: i64 = key / 8;
+        val wire: i64 = key & 7;
+        if wire == 0 && field == 3 {
+            *add_prefix = pb_varint(msg, &mut p);
+        } else if wire == 0 && field == 4 {
+            *remove_extra = pb_varint(msg, &mut p);
+        } else if wire == 0 && field == 5 {
+            *escape_ws = pb_varint(msg, &mut p);
+        } else if wire == 2 && field == 2 {
+            val n: i64 = pb_varint(msg, &mut p);
+            if n > 0 {
+                tok_parse_precompiled_blob(pb_subbytes(msg, p, p + n), trie, norm);
+                if trie.len() > 0 {
+                    *precompiled = 1;
+                }
+            }
+            p = p + n;
+        } else if !pb_skip(msg, &mut p, wire) {
+            return;
+        }
+    }
+}
+
+fn tok_sort_added(t: &mut Tokenizer) {
+    var i: i64 = 1;
+    while i < t.added_text.len() {
+        var j: i64 = i;
+        while j > 0 && str_len(t.added_text.get(j - 1)) < str_len(t.added_text.get(j)) {
+            val x: str = t.added_text.get(j);
+            t.added_text.set(j, t.added_text.get(j - 1));
+            t.added_text.set(j - 1, x);
+            val xi: i64 = t.added_id.get(j);
+            t.added_id.set(j, t.added_id.get(j - 1));
+            t.added_id.set(j - 1, xi);
+            val xs: i64 = t.added_special.get(j);
+            t.added_special.set(j, t.added_special.get(j - 1));
+            t.added_special.set(j - 1, xs);
+            j = j - 1;
+        }
+        i = i + 1;
+    }
+}
+
+/// Load a SentencePiece .model file. BPE (model_type 2) is implemented with
+/// score-priority merging; Unigram uses the same Viterbi encoder as the
+/// tokenizers.json Unigram model.
+pub fn tokenizer_load_sentencepiece(path: str) -> Tokenizer {
+    if !fs_exists(path) {
+        return tok_err("sentencepiece model not found: " + path);
+    }
+    var t: Tokenizer = tok_empty();
+    var b: Vec<i64> = fs_read_bytes(path);
+    var model_type: i64 = 1;
+    var bf: i64 = 0;
+    var unk: i64 = 0;
+    var addp: i64 = 1;
+    var remx: i64 = 1;
+    var escw: i64 = 1;
+    var precomp: i64 = 0;
+    var first_score: bool = true;
+    var p: i64 = 0;
+    while p < b.len() {
+        val key: i64 = pb_varint(&b, &mut p);
+        val field: i64 = key / 8;
+        val wire: i64 = key & 7;
+        if wire == 2 && (field == 1 || field == 2 || field == 3) {
+            val n: i64 = pb_varint(&b, &mut p);
+            val msg: Vec<i64> = pb_subbytes(&b, p, p + n);
+            p = p + n;
+            if field == 1 {
+                var piece: str = "";
+                var score: f64 = 0.0;
+                var ty: i64 = 1;
+                tok_sp_parse_piece(&msg, &mut piece, &mut score, &mut ty);
+                val id: i64 = t.id2tok.len();
+                t.id2tok.push(piece);
+                t.vocab.insert(piece, id);
+                t.scores.push(score);
+                t.piece_type.push(ty);
+                if first_score || score < t.min_score {
+                    t.min_score = score;
+                    first_score = false;
+                }
+                if ty == 4 {
+                    t.added_text.push(piece);
+                    t.added_id.push(id);
+                    t.added_special.push(0);
+                }
+            } else if field == 2 {
+                tok_sp_parse_trainer(&msg, &mut model_type, &mut bf, &mut unk);
+            } else {
+                tok_sp_parse_normalizer(&msg, &mut addp, &mut remx, &mut escw, &mut precomp, &mut t.precompiled_trie, &mut t.precompiled_norm);
+            }
+        } else if !pb_skip(&b, &mut p, wire) {
+            return tok_err("malformed sentencepiece protobuf");
+        }
+    }
+    if t.id2tok.len() == 0 {
+        return tok_err("sentencepiece model has no pieces");
+    }
+    if model_type == 2 {
+        t.model_kind = "SP-BPE";
+    } else if model_type == 1 {
+        t.model_kind = "SP-Unigram";
+    } else {
+        return tok_err("unsupported sentencepiece model type: " + int_to_str(model_type));
+    }
+    t.pre_kind = "sentencepiece";
+    t.sp_add_dummy_prefix = addp != 0;
+    t.sp_remove_extra_ws = remx != 0;
+    t.sp_escape_ws = escw != 0;
+    t.sp_precompiled = precomp != 0;
+    t.byte_fallback = bf != 0;
+    // Gemma writes byte pieces without setting the trainer's byte_fallback
+    // flag, yet uses them for otherwise unknown bytes. Their presence is the
+    // useful operational test.
+    if !t.byte_fallback && t.vocab.contains("<0x00>") {
+        t.byte_fallback = true;
+    }
+    t.unk_id = unk;
+    if t.unk_id >= 0 && t.unk_id < t.id2tok.len() {
+        t.unk_token = t.id2tok.get(t.unk_id);
+    }
+    tok_sort_added(&mut t);
+    return t;
+}
+
+// ─── Unicode and byte-level helpers ─────────────────────────────────────
+
+fn tok_cp_slice(cps: Vec<i64>, start: i64, end: i64) -> str {
+    var out: str = "";
+    var i: i64 = start;
+    while i < end {
+        out = out + uni_encode_cp(cps.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tok_is_l(cp: i64) -> bool {
+    return uni_is_alpha(cp);
+}
+
+fn tok_is_n(cp: i64) -> bool {
+    return uni_is_digit(cp);
+}
+
+fn tok_is_ws(cp: i64) -> bool {
+    return uni_is_space(cp) || cp == 5760 || cp == 8239 || cp == 8287;
+}
+
+fn tok_ascii_lower_cp(cp: i64) -> i64 {
+    if cp >= 65 && cp <= 90 {
+        return cp + 32;
+    }
+    return cp;
+}
+
+fn tok_ascii_eq_ci(cps: Vec<i64>, at: i64, word: str) -> bool {
+    var i: i64 = 0;
+    while i < str_len(word) {
+        if at + i >= cps.len() {
+            return false;
+        }
+        if tok_ascii_lower_cp(cps.get(at + i)) != str_byte_at(word, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn tok_contraction_len(cps: Vec<i64>, at: i64) -> i64 {
+    if at >= cps.len() || cps.get(at) != 39 {
+        return 0;
+    }
+    // The GPT regex order: 's 't 're 've 'm 'll 'd, ASCII-case-insensitive.
+    if tok_ascii_eq_ci(cps, at + 1, "re") {
+        return 3;
+    }
+    if tok_ascii_eq_ci(cps, at + 1, "ve") {
+        return 3;
+    }
+    if tok_ascii_eq_ci(cps, at + 1, "ll") {
+        return 3;
+    }
+    if tok_ascii_eq_ci(cps, at + 1, "s") {
+        return 2;
+    }
+    if tok_ascii_eq_ci(cps, at + 1, "t") {
+        return 2;
+    }
+    if tok_ascii_eq_ci(cps, at + 1, "m") {
+        return 2;
+    }
+    if tok_ascii_eq_ci(cps, at + 1, "d") {
+        return 2;
+    }
+    return 0;
+}
+
+fn tok_push_piece(out: &mut Vec<str>, cps: Vec<i64>, a: i64, b: i64) {
+    if b > a {
+        out.push(tok_cp_slice(cps, a, b));
+    }
+}
+
+// The Unicode-aware part of the GPT-family regexes. Mode 0 is GPT-2's
+// optional-single-space form, mode 1 Llama 3's form (one non-newline,
+// non-alphanumeric character may precede a word; digits have no prefix and
+// group in threes), and mode 2 Qwen2's form (same word rule, single digits).
+fn tok_split_gpt_regex(text: str, mode: i64) -> Vec<str> {
+    var cps0: Vec = uni_to_codepoints(text);
+    var cps: Vec<i64> = Vec::new();
+    var z: i64 = 0;
+    while z < cps0.len() {
+        cps.push(cps0.get(z));
+        z = z + 1;
+    }
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    val n: i64 = cps.len();
+    while i < n {
+        val clen: i64 = tok_contraction_len(cps, i);
+        if clen > 0 {
+            tok_push_piece(&mut out, cps, i, i + clen);
+            i = i + clen;
+            continue;
+        }
+        var matched: bool = false;
+        var start: i64 = i;
+        var j: i64 = i;
+        val cp0: i64 = cps.get(i);
+
+        // Letters. Llama/Qwen permit any one non-newline, non-alphanumeric
+        // character before the word; GPT-2 permits only a plain space.
+        var lfirst: i64 = -1;
+        if tok_is_l(cp0) {
+            lfirst = i;
+        } else if i + 1 < n && tok_is_l(cps.get(i + 1)) {
+            if mode == 0 && cp0 == 32 {
+                lfirst = i + 1;
+            } else if mode > 0 && cp0 != 13 && cp0 != 10 && !tok_is_l(cp0) && !tok_is_n(cp0) {
+                lfirst = i + 1;
+            }
+        }
+        if lfirst >= 0 {
+            j = lfirst + 1;
+            while j < n && tok_is_l(cps.get(j)) {
+                j = j + 1;
+            }
+            tok_push_piece(&mut out, cps, start, j);
+            i = j;
+            matched = true;
+        } else {
+            // Digits. GPT-2 permits one leading plain space and groups at
+            // most three; Llama groups at most three without a prefix;
+            // Qwen isolates every digit.
+            var dfirst: i64 = -1;
+            if tok_is_n(cp0) {
+                dfirst = i;
+            } else if mode == 0 && cp0 == 32 && i + 1 < n && tok_is_n(cps.get(i + 1)) {
+                dfirst = i + 1;
+            }
+            if dfirst >= 0 {
+                var lim: i64 = n;
+                if mode == 1 {
+                    lim = dfirst + 3;
+                    if lim > n {
+                        lim = n;
+                    }
+                } else if mode == 2 {
+                    lim = dfirst + 1;
+                }
+                j = dfirst + 1;
+                while j < lim && tok_is_n(cps.get(j)) {
+                    j = j + 1;
+                }
+                tok_push_piece(&mut out, cps, start, j);
+                i = j;
+                matched = true;
+            } else {
+                // Non-space, non-letter, non-number runs. Every variant
+                // permits one leading plain space here.
+                var pfirst: i64 = -1;
+                if !tok_is_ws(cp0) && !tok_is_l(cp0) && !tok_is_n(cp0) {
+                    pfirst = i;
+                } else if cp0 == 32 && i + 1 < n && !tok_is_ws(cps.get(i + 1)) && !tok_is_l(cps.get(i + 1)) && !tok_is_n(cps.get(i + 1)) {
+                    pfirst = i + 1;
+                }
+                if pfirst >= 0 {
+                    j = pfirst + 1;
+                    while j < n && !tok_is_ws(cps.get(j)) && !tok_is_l(cps.get(j)) && !tok_is_n(cps.get(j)) {
+                        // A contraction is its own alternative; do not swallow it into punctuation.
+                        if cps.get(j) == 39 && tok_contraction_len(cps, j) > 0 {
+                            break;
+                        }
+                        j = j + 1;
+                    }
+                    if mode == 1 || mode == 2 {
+                        while j < n && (cps.get(j) == 13 || cps.get(j) == 10) {
+                            j = j + 1;
+                        }
+                    }
+                    tok_push_piece(&mut out, cps, start, j);
+                    i = j;
+                    matched = true;
+                }
+            }
+        }
+        if matched {
+            continue;
+        }
+        if !tok_is_ws(cps.get(i)) {
+            // Defensive fallback for a character class uni_is_alpha misses: keep it atomic.
+            tok_push_piece(&mut out, cps, i, i + 1);
+            i = i + 1;
+            continue;
+        }
+        // Whitespace. If the last whitespace is a plain space followed by text,
+        // leave it for the optional-space alternatives, except that newline
+        // runs end before trailing spaces in the Llama regex.
+        var jw: i64 = i;
+        while jw < n && tok_is_ws(cps.get(jw)) {
+            jw = jw + 1;
+        }
+        var end: i64 = jw;
+        if mode == 1 || mode == 2 {
+            var last_nl: i64 = -1;
+            var q: i64 = i;
+            while q < jw {
+                if cps.get(q) == 13 || cps.get(q) == 10 {
+                    last_nl = q;
+                }
+                q = q + 1;
+            }
+            if last_nl >= 0 {
+                end = last_nl + 1;
+            }
+        }
+        if end == jw && jw < n && jw - i > 1 && cps.get(jw - 1) == 32 {
+            end = jw - 1;
+        }
+        if end == i {
+            end = i + 1;
+        }
+        tok_push_piece(&mut out, cps, i, end);
+        i = end;
+    }
+    return out;
+}
+
+// Falcon-7B's four-step pre-tokenizer, flattened. ASCII punctuation is
+// contiguous and isolated; digit runs are isolated and then cut to at most
+// three digits; letters and non-punctuation symbols follow the GPT regex's
+// optional-single-space behavior. Contractions do not apply because the
+// punctuation step has already isolated the apostrophe.
+fn tok_split_falcon(text: str) -> Vec<str> {
+    var cps0: Vec = uni_to_codepoints(text);
+    var cps: Vec<i64> = Vec::new();
+    var z: i64 = 0;
+    while z < cps0.len() {
+        cps.push(cps0.get(z));
+        z = z + 1;
+    }
+    var out: Vec<str> = Vec::new();
+    val n: i64 = cps.len();
+    var i: i64 = 0;
+    while i < n {
+        var cp: i64 = cps.get(i);
+        // A single plain space joins a following letter or symbol. Digits
+        // and punctuation are exceptions because Falcon isolates them first.
+        if cp == 32 && i + 1 < n {
+            val nx0: i64 = cps.get(i + 1);
+            if tok_is_l(nx0) || (!tok_is_ws(nx0) && !tok_is_n(nx0) && !tok_is_unicode_punct(nx0)) {
+                var js: i64 = i + 2;
+                if tok_is_l(nx0) {
+                    while js < n && tok_is_l(cps.get(js)) {
+                        js = js + 1;
+                    }
+                } else {
+                    while js < n && !tok_is_ws(cps.get(js)) && !tok_is_l(cps.get(js)) && !tok_is_n(cps.get(js)) && !tok_is_unicode_punct(cps.get(js)) {
+                        js = js + 1;
+                    }
+                    while js < n && (cps.get(js) == 13 || cps.get(js) == 10) {
+                        js = js + 1;
+                    }
+                }
+                tok_push_piece(&mut out, cps, i, js);
+                i = js;
+                continue;
+            }
+        }
+        if tok_is_ws(cp) {
+            var jw: i64 = i;
+            while jw < n && tok_is_ws(cps.get(jw)) {
+                jw = jw + 1;
+            }
+            var end: i64 = jw;
+            // The whitespace regex backtracks by one plain space before
+            // non-space text. Even when Falcon's digit/punctuation steps
+            // keep that last space atomic, splitting it off changes the BPE
+            // merge boundary and is observable in the token ids.
+            if jw < n && jw - i > 1 && cps.get(jw - 1) == 32 && !tok_is_unicode_punct(cps.get(jw)) {
+                end = jw - 1;
+            }
+            if end == i {
+                end = i + 1;
+            }
+            tok_push_piece(&mut out, cps, i, end);
+            i = end;
+            continue;
+        }
+        if tok_is_unicode_punct(cp) {
+            var jp: i64 = i + 1;
+            while jp < n && tok_is_unicode_punct(cps.get(jp)) {
+                jp = jp + 1;
+            }
+            tok_push_piece(&mut out, cps, i, jp);
+            i = jp;
+            continue;
+        }
+        if tok_is_n(cp) {
+            var jd: i64 = i;
+            while jd < n && tok_is_n(cps.get(jd)) {
+                jd = jd + 1;
+            }
+            var q: i64 = i;
+            while q < jd {
+                var e: i64 = q + 3;
+                if e > jd {
+                    e = jd;
+                }
+                tok_push_piece(&mut out, cps, q, e);
+                q = e;
+            }
+            i = jd;
+            continue;
+        }
+        var start: i64 = i;
+        var j: i64 = i;
+        if cp == 32 && j + 1 < n {
+            j = j + 1;
+            cp = cps.get(j);
+        }
+        if tok_is_l(cp) {
+            j = j + 1;
+            while j < n && tok_is_l(cps.get(j)) {
+                j = j + 1;
+            }
+            tok_push_piece(&mut out, cps, start, j);
+            i = j;
+            continue;
+        }
+        if !tok_is_ws(cp) && !tok_is_n(cp) && !tok_is_unicode_punct(cp) {
+            j = j + 1;
+            while j < n && !tok_is_ws(cps.get(j)) && !tok_is_l(cps.get(j)) && !tok_is_n(cps.get(j)) && !tok_is_unicode_punct(cps.get(j)) {
+                j = j + 1;
+            }
+            while j < n && (cps.get(j) == 13 || cps.get(j) == 10) {
+                j = j + 1;
+            }
+            tok_push_piece(&mut out, cps, start, j);
+            i = j;
+            continue;
+        }
+        tok_push_piece(&mut out, cps, i, i + 1);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tok_byte_is_direct(b: i64) -> bool {
+    return (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || b >= 174;
+}
+
+// The GPT byte-to-unicode alphabet: printable bytes stand for themselves;
+// the others are U+0100 plus their ordinal among non-printable bytes.
+fn tok_byte_char(b: i64) -> str {
+    if tok_byte_is_direct(b) {
+        return uni_encode_cp(b);
+    }
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < b {
+        if !tok_byte_is_direct(i) {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return uni_encode_cp(256 + n);
+}
+
+fn tok_bytelevel_text(s: str) -> str {
+    var out: str = "";
+    var i: i64 = 0;
+    while i < str_len(s) {
+        out = out + tok_byte_char(str_byte_at(s, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn tok_is_cjk(cp: i64) -> bool {
+    return (cp >= 19968 && cp <= 40959)
+        || (cp >= 13312 && cp <= 19893)
+        || (cp >= 131072 && cp <= 173791)
+        || (cp >= 173824 && cp <= 177983)
+        || (cp >= 177984 && cp <= 178207)
+        || (cp >= 178208 && cp <= 183983)
+        || (cp >= 63744 && cp <= 64255)
+        || (cp >= 194560 && cp <= 195103);
+}
+
+fn tok_is_ascii_punct(cp: i64) -> bool {
+    return (cp >= 33 && cp <= 47) || (cp >= 58 && cp <= 64) || (cp >= 91 && cp <= 96) || (cp >= 123 && cp <= 126);
+}
+
+fn tok_is_format_control(cp: i64) -> bool {
+    return (cp >= 8203 && cp <= 8207)
+        || (cp >= 8234 && cp <= 8238)
+        || (cp >= 8288 && cp <= 8292)
+        || cp == 65279
+        || cp == 65529
+        || (cp >= 119155 && cp <= 119162)
+        || cp == 917505
+        || (cp >= 917536 && cp <= 917631);
+}
+
+fn tok_hex_nibble(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    return c - 55;
+}
+
+fn tok_hex6(s: str, at: i64) -> i64 {
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < 6 {
+        v = v * 16 + tok_hex_nibble(str_byte_at(s, at + i));
+        i = i + 1;
+    }
+    return v;
+}
+
+// Unicode category Mn (nonspacing marks), 6+6 lowercase hex digits per range.
+const TOK_MN_RANGES: str = "00030000036f0004830004870005910005bd0005bf0005bf0005c10005c20005c40005c50005c70005c700061000061a00064b00065f0006700006700006d60006dc0006df0006e40006e70006e80006ea0006ed00071100071100073000074a0007a60007b00007eb0007f30007fd0007fd00081600081900081b00082300082500082700082900082d00085900085b00089700089f0008ca0008e10008e300090200093a00093a00093c00093c00094100094800094d00094d0009510009570009620009630009810009810009bc0009bc0009c10009c40009cd0009cd0009e20009e30009fe0009fe000a01000a02000a3c000a3c000a41000a42000a47000a48000a4b000a4d000a51000a51000a70000a71000a75000a75000a81000a82000abc000abc000ac1000ac5000ac7000ac8000acd000acd000ae2000ae3000afa000aff000b01000b01000b3c000b3c000b3f000b3f000b41000b44000b4d000b4d000b55000b56000b62000b63000b82000b82000bc0000bc0000bcd000bcd000c00000c00000c04000c04000c3c000c3c000c3e000c40000c46000c48000c4a000c4d000c55000c56000c62000c63000c81000c81000cbc000cbc000cbf000cbf000cc6000cc6000ccc000ccd000ce2000ce3000d00000d01000d3b000d3c000d41000d44000d4d000d4d000d62000d63000d81000d81000dca000dca000dd2000dd4000dd6000dd6000e31000e31000e34000e3a000e47000e4e000eb1000eb1000eb4000ebc000ec8000ece000f18000f19000f35000f35000f37000f37000f39000f39000f71000f7e000f80000f84000f86000f87000f8d000f97000f99000fbc000fc6000fc600102d00103000103200103700103900103a00103d00103e00105800105900105e00106000107100107400108200108200108500108600108d00108d00109d00109d00135d00135f0017120017140017320017330017520017530017720017730017b40017b50017b70017bd0017c60017c60017c90017d30017dd0017dd00180b00180d00180f00180f0018850018860018a90018a900192000192200192700192800193200193200193900193b001a17001a18001a1b001a1b001a56001a56001a58001a5e001a60001a60001a62001a62001a65001a6c001a73001a7c001a7f001a7f001ab0001abd001abf001ace001b00001b03001b34001b34001b36001b3a001b3c001b3c001b42001b42001b6b001b73001b80001b81001ba2001ba5001ba8001ba9001bab001bad001be6001be6001be8001be9001bed001bed001bef001bf1001c2c001c33001c36001c37001cd0001cd2001cd4001ce0001ce2001ce8001ced001ced001cf4001cf4001cf8001cf9001dc0001dff0020d00020dc0020e10020e10020e50020f0002cef002cf1002d7f002d7f002de0002dff00302a00302d00309900309a00a66f00a66f00a67400a67d00a69e00a69f00a6f000a6f100a80200a80200a80600a80600a80b00a80b00a82500a82600a82c00a82c00a8c400a8c500a8e000a8f100a8ff00a8ff00a92600a92d00a94700a95100a98000a98200a9b300a9b300a9b600a9b900a9bc00a9bd00a9e500a9e500aa2900aa2e00aa3100aa3200aa3500aa3600aa4300aa4300aa4c00aa4c00aa7c00aa7c00aab000aab000aab200aab400aab700aab800aabe00aabf00aac100aac100aaec00aaed00aaf600aaf600abe500abe500abe800abe800abed00abed00fb1e00fb1e00fe0000fe0f00fe2000fe2f0101fd0101fd0102e00102e001037601037a010a01010a03010a05010a06010a0c010a0f010a38010a3a010a3f010a3f010ae5010ae6010d24010d27010d69010d6d010eab010eac010efc010eff010f46010f50010f82010f8501100101100101103801104601107001107001107301107401107f0110810110b30110b60110b90110ba0110c20110c201110001110201112701112b01112d0111340111730111730111800111810111b60111be0111c90111cc0111cf0111cf01122f01123101123401123401123601123701123e01123e0112410112410112df0112df0112e30112ea01130001130101133b01133c01134001134001136601136c0113700113740113bb0113c00113ce0113ce0113d00113d00113d20113d20113e10113e201143801143f01144201144401144601144601145e01145e0114b30114b80114ba0114ba0114bf0114c00114c20114c30115b20115b50115bc0115bd0115bf0115c00115dc0115dd01163301163a01163d01163d01163f0116400116ab0116ab0116ad0116ad0116b00116b50116b70116b701171d01171d01171f01171f01172201172501172701172b01182f01183701183901183a01193b01193c01193e01193e0119430119430119d40119d70119da0119db0119e00119e0011a01011a0a011a33011a38011a3b011a3e011a47011a47011a51011a56011a59011a5b011a8a011a96011a98011a99011c30011c36011c38011c3d011c3f011c3f011c92011ca7011caa011cb0011cb2011cb3011cb5011cb6011d31011d36011d3a011d3a011d3c011d3d011d3f011d45011d47011d47011d90011d91011d95011d95011d97011d97011ef3011ef4011f00011f01011f36011f3a011f40011f40011f42011f42011f5a011f5a01344001344001344701345501611e01612901612d01612f016af0016af4016b30016b36016f4f016f4f016f8f016f92016fe4016fe401bc9d01bc9e01cf0001cf2d01cf3001cf4601d16701d16901d17b01d18201d18501d18b01d1aa01d1ad01d24201d24401da0001da3601da3b01da6c01da7501da7501da8401da8401da9b01da9f01daa101daaf01e00001e00601e00801e01801e01b01e02101e02301e02401e02601e02a01e08f01e08f01e13001e13601e2ae01e2ae01e2ec01e2ef01e4ec01e4ef01e5ee01e5ef01e8d001e8d601e94401e94a0e01000e01ef";
+
+fn tok_is_mn(cp: i64) -> bool {
+    var lo: i64 = 0;
+    var hi: i64 = str_len(TOK_MN_RANGES) / 12 - 1;
+    while lo <= hi {
+        val mid: i64 = (lo + hi) / 2;
+        val at: i64 = mid * 12;
+        val a: i64 = tok_hex6(TOK_MN_RANGES, at);
+        val b: i64 = tok_hex6(TOK_MN_RANGES, at + 6);
+        if cp < a {
+            hi = mid - 1;
+        } else if cp > b {
+            lo = mid + 1;
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn tok_bert_normalize(t: &Tokenizer, s: str) -> str {
+    var x: str = s;
+    if t.norm_lowercase {
+        // U+0130 lowercases to i + U+0307; with accents stripped it is i.
+        x = str_replace(x, "İ", "i");
+        x = uni_lower(x);
+    }
+    var strip: bool = false;
+    if t.norm_strip_accents == 1 || (t.norm_strip_accents == 0 && t.norm_lowercase) {
+        strip = true;
+    }
+    if strip {
+        x = uni_nfd(x);
+        var cps0: Vec = uni_to_codepoints(x);
+        var keep: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < cps0.len() {
+            if !tok_is_mn(cps0.get(i)) {
+                keep.push(cps0.get(i));
+            }
+            i = i + 1;
+        }
+        x = uni_from_codepoints(keep);
+    }
+    var cps0: Vec = uni_to_codepoints(x);
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < cps0.len() {
+        var cp: i64 = cps0.get(i);
+        if t.norm_clean {
+            if cp == 0 || cp == 65533 {
+                i = i + 1;
+                continue;
+            }
+            if (cp >= 0 && cp <= 8) || (cp >= 11 && cp <= 12) || (cp >= 14 && cp <= 31) || (cp >= 127 && cp <= 159) || tok_is_format_control(cp) {
+                i = i + 1;
+                continue;
+            }
+            if tok_is_ws(cp) {
+                cp = 32;
+            }
+        }
+        if t.norm_chinese && tok_is_cjk(cp) {
+            out.push(32);
+            out.push(cp);
+            out.push(32);
+        } else {
+            out.push(cp);
+        }
+        i = i + 1;
+    }
+    return uni_from_codepoints(out);
+}
+
+fn tok_normalize(t: &Tokenizer, s: str) -> str {
+    if str_equal(t.pre_kind, "sentencepiece") {
+        var x: str = s;
+        if t.sp_precompiled {
+            x = tok_precompiled_map(t, x);
+        }
+        if t.sp_remove_extra_ws {
+            var cps0: Vec = uni_to_codepoints(x);
+            var out: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            var pending_space: bool = false;
+            var wrote: bool = false;
+            while i < cps0.len() {
+                var cp: i64 = cps0.get(i);
+                if uni_is_space(cp) {
+                    pending_space = true;
+                } else {
+                    if pending_space && wrote {
+                        out.push(32);
+                    }
+                    out.push(cp);
+                    wrote = true;
+                    pending_space = false;
+                }
+                i = i + 1;
+            }
+            x = uni_from_codepoints(out);
+        }
+        if t.sp_escape_ws {
+            x = str_replace(x, " ", "▁");
+        }
+        if t.sp_add_dummy_prefix && str_len(x) > 0 {
+            x = "▁" + x;
+        }
+        return x;
+    }
+    if str_equal(t.norm_kind, "BertNormalizer") {
+        return tok_bert_normalize(t, s);
+    }
+    if str_equal(t.norm_kind, "Lowercase") {
+        return uni_lower(s);
+    }
+    if str_equal(t.norm_kind, "NFC") {
+        return uni_nfc(s);
+    }
+    if str_equal(t.norm_kind, "NFD") {
+        return uni_nfd(s);
+    }
+    if str_equal(t.norm_kind, "NFKC") {
+        return uni_nfkc(s);
+    }
+    if str_equal(t.norm_kind, "Precompiled") {
+        return tok_precompiled_map(t, s);
+    }
+    if str_equal(t.norm_kind, "NFKD") {
+        return uni_nfkd(s);
+    }
+    return s;
+}
+
+fn tok_ws_split(s: str) -> Vec<str> {
+    var cps0: Vec = uni_to_codepoints(s);
+    var cps: Vec<i64> = Vec::new();
+    var z: i64 = 0;
+    while z < cps0.len() {
+        cps.push(cps0.get(z));
+        z = z + 1;
+    }
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < cps.len() {
+        while i < cps.len() && tok_is_ws(cps.get(i)) {
+            i = i + 1;
+        }
+        var a: i64 = i;
+        while i < cps.len() && !tok_is_ws(cps.get(i)) {
+            i = i + 1;
+        }
+        tok_push_piece(&mut out, cps, a, i);
+    }
+    return out;
+}
+
+fn tok_is_unicode_punct(cp: i64) -> bool {
+    return tok_is_ascii_punct(cp)
+        || (cp >= 8192 && cp <= 8303)
+        || (cp >= 11776 && cp <= 11903)
+        || (cp >= 12288 && cp <= 12351)
+        || (cp >= 65040 && cp <= 65055)
+        || (cp >= 65072 && cp <= 65103)
+        || (cp >= 65104 && cp <= 65135)
+        || (cp >= 65281 && cp <= 65295)
+        || (cp >= 65306 && cp <= 65312)
+        || (cp >= 65339 && cp <= 65344)
+        || (cp >= 65371 && cp <= 65374);
+}
+
+fn tok_bert_pretokenize(s: str) -> Vec<str> {
+    var words: Vec<str> = tok_ws_split(s);
+    var out: Vec<str> = Vec::new();
+    var wi: i64 = 0;
+    while wi < words.len() {
+        var cps0: Vec = uni_to_codepoints(words.get(wi));
+        var cps: Vec<i64> = Vec::new();
+        var z: i64 = 0;
+        while z < cps0.len() {
+            cps.push(cps0.get(z));
+            z = z + 1;
+        }
+        var i: i64 = 0;
+        var a: i64 = 0;
+        while i < cps.len() {
+            if tok_is_unicode_punct(cps.get(i)) || tok_is_cjk(cps.get(i)) {
+                tok_push_piece(&mut out, cps, a, i);
+                tok_push_piece(&mut out, cps, i, i + 1);
+                i = i + 1;
+                a = i;
+            } else {
+                i = i + 1;
+            }
+        }
+        tok_push_piece(&mut out, cps, a, i);
+        wi = wi + 1;
+    }
+    return out;
+}
+
+fn tok_metaspace_text(t: &Tokenizer, s: str) -> str {
+    var x: str = str_replace(s, " ", t.pre_replacement);
+    if str_equal(t.pre_prepend_scheme, "always") {
+        return t.pre_replacement + x;
+    }
+    if str_equal(t.pre_prepend_scheme, "first") && !str_starts_with(x, t.pre_replacement) {
+        return t.pre_replacement + x;
+    }
+    return x;
+}
+
+fn tok_pretokenize(t: &Tokenizer, s: str) -> Vec<str> {
+    if str_equal(t.pre_kind, "bytelevel") || str_equal(t.pre_kind, "bytelevel_split") || str_equal(t.pre_kind, "falcon") {
+        var mode: i64 = 0;
+        if str_equal(t.pre_kind, "bytelevel_split") {
+            if str_contains(t.pre_pattern, "\\p{N}{1,3}") {
+                mode = 1;
+            } else if str_contains(t.pre_pattern, "\\p{N}|") {
+                mode = 2;
+            }
+        }
+        var pieces: Vec<str> = Vec::new();
+        if str_equal(t.pre_kind, "falcon") {
+            pieces = tok_split_falcon(s);
+        } else {
+            pieces = tok_split_gpt_regex(s, mode);
+        }
+        var out: Vec<str> = Vec::new();
+        var i: i64 = 0;
+        while i < pieces.len() {
+            out.push(tok_bytelevel_text(pieces.get(i)));
+            i = i + 1;
+        }
+        return out;
+    }
+    if str_equal(t.pre_kind, "bert") {
+        return tok_bert_pretokenize(s);
+    }
+    if str_equal(t.pre_kind, "whitespace") {
+        return tok_ws_split(s);
+    }
+    if str_equal(t.pre_kind, "ws_metaspace") {
+        var words: Vec<str> = tok_ws_split(s);
+        var out: Vec<str> = Vec::new();
+        var wi: i64 = 0;
+        while wi < words.len() {
+            out.push(tok_metaspace_text(t, words.get(wi)));
+            wi = wi + 1;
+        }
+        return out;
+    }
+    if str_equal(t.pre_kind, "metaspace") {
+        var one: str = tok_metaspace_text(t, s);
+        var out: Vec<str> = Vec::new();
+        if t.pre_split {
+            return tok_ws_split(one);
+        }
+        out.push(one);
+        return out;
+    }
+    var whole: Vec<str> = Vec::new();
+    if str_len(s) > 0 {
+        whole.push(s);
+    }
+    return whole;
+}
+
+// ─── Model encoding ─────────────────────────────────────────────────────
+
+fn tok_hex2(b: i64) -> str {
+    val digits: str = "0123456789ABCDEF";
+    return str_slice(digits, b / 16, b / 16 + 1) + str_slice(digits, b % 16, b % 16 + 1);
+}
+
+fn tok_add_unknown(t: &Tokenizer, sym: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    if t.byte_fallback {
+        var i: i64 = 0;
+        while i < str_len(sym) {
+            val bt: str = "<0x" + tok_hex2(str_byte_at(sym, i)) + ">";
+            var id: i64 = t.vocab.get_or(bt, -1);
+            if id >= 0 {
+                ids.push(id);
+                tokens.push(bt);
+            } else if t.unk_id >= 0 {
+                ids.push(t.unk_id);
+                tokens.push(t.unk_token);
+            }
+            i = i + 1;
+        }
+        return;
+    }
+    if t.unk_id >= 0 {
+        if t.fuse_unk && ids.len() > 0 && ids.get(ids.len() - 1) == t.unk_id {
+            return;
+        }
+        ids.push(t.unk_id);
+        tokens.push(t.unk_token);
+    }
+}
+
+fn tok_bpe_piece(t: &Tokenizer, piece: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    if str_len(piece) == 0 {
+        return;
+    }
+    if t.ignore_merges && t.vocab.contains(piece) {
+        ids.push(t.vocab.get(piece));
+        tokens.push(piece);
+        return;
+    }
+    var cps0: Vec = uni_to_codepoints(piece);
+    var syms: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < cps0.len() {
+        syms.push(uni_encode_cp(cps0.get(i)));
+        i = i + 1;
+    }
+    while syms.len() > 1 {
+        var best: i64 = -1;
+        var best_rank: i64 = 9223372036854775807;
+        var ba: str = "";
+        var bb: str = "";
+        i = 0;
+        while i + 1 < syms.len() {
+            val r: i64 = t.merge_rank.get_or(pair_key(syms.get(i), syms.get(i + 1)), -1);
+            if r >= 0 && r < best_rank {
+                best_rank = r;
+                best = i;
+                ba = syms.get(i);
+                bb = syms.get(i + 1);
+            }
+            i = i + 1;
+        }
+        if best < 0 {
+            break;
+        }
+        var next: Vec<str> = Vec::new();
+        i = 0;
+        while i < syms.len() {
+            if i + 1 < syms.len() && str_equal(syms.get(i), ba) && str_equal(syms.get(i + 1), bb) {
+                next.push(ba + bb);
+                i = i + 2;
+            } else {
+                next.push(syms.get(i));
+                i = i + 1;
+            }
+        }
+        syms = next;
+    }
+    i = 0;
+    while i < syms.len() {
+        val sym: str = syms.get(i);
+        if t.vocab.contains(sym) {
+            ids.push(t.vocab.get(sym));
+            tokens.push(sym);
+        } else {
+            tok_add_unknown(t, sym, ids, tokens);
+        }
+        i = i + 1;
+    }
+}
+
+fn tok_wordpiece_piece(t: &Tokenizer, piece: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    var cps0: Vec = uni_to_codepoints(piece);
+    var cps: Vec<i64> = Vec::new();
+    var z: i64 = 0;
+    while z < cps0.len() {
+        cps.push(cps0.get(z));
+        z = z + 1;
+    }
+    if cps.len() == 0 {
+        return;
+    }
+    if cps.len() > t.max_input_chars {
+        tok_add_unknown(t, piece, ids, tokens);
+        return;
+    }
+    var start: i64 = 0;
+    while start < cps.len() {
+        var end: i64 = cps.len();
+        var found: bool = false;
+        var found_text: str = "";
+        var found_id: i64 = -1;
+        while end > start {
+            var sub: str = tok_cp_slice(cps, start, end);
+            if start > 0 {
+                sub = t.continuing_prefix + sub;
+            }
+            if t.vocab.contains(sub) {
+                found = true;
+                found_text = sub;
+                found_id = t.vocab.get(sub);
+                break;
+            }
+            end = end - 1;
+        }
+        if !found {
+            tok_add_unknown(t, piece, ids, tokens);
+            return;
+        }
+        ids.push(found_id);
+        tokens.push(found_text);
+        start = end;
+    }
+}
+
+fn tok_uni_emit(t: &Tokenizer, text: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    if t.vocab.contains(text) {
+        ids.push(t.vocab.get(text));
+        tokens.push(text);
+        return;
+    }
+    if t.byte_fallback {
+        var bi: i64 = 0;
+        while bi < str_len(text) {
+            val bt: str = "<0x" + tok_hex2(str_byte_at(text, bi)) + ">";
+            if t.vocab.contains(bt) {
+                ids.push(t.vocab.get(bt));
+                tokens.push(bt);
+            }
+            bi = bi + 1;
+        }
+        return;
+    }
+    if t.unk_id >= 0 {
+        ids.push(t.unk_id);
+        // The reference keeps the original unknown surface in Token::new;
+        // the id is what decode uses.
+        tokens.push(text);
+    }
+}
+
+// Hugging Face's optimized Unigram: best-path dynamic programming over the
+// UTF-8 characters, with an unknown character node (min_score - 10) only
+// where the vocabulary has no single-character node. Consecutive unknowns
+// are fused before byte fallback / unk conversion.
+fn tok_unigram_piece(t: &Tokenizer, piece: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    var cps0: Vec = uni_to_codepoints(piece);
+    var cps: Vec<i64> = Vec::new();
+    var z: i64 = 0;
+    while z < cps0.len() {
+        cps.push(cps0.get(z));
+        z = z + 1;
+    }
+    val n: i64 = cps.len();
+    if n == 0 {
+        return;
+    }
+    var best: Vec<f64> = Vec::new();
+    var prev: Vec<i64> = Vec::new();
+    var pid: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i <= n {
+        best.push(-1000000000000000000000000000000.0);
+        prev.push(-1);
+        pid.push(-1);
+        i = i + 1;
+    }
+    best.set(0, 0.0);
+    val unk_score: f64 = t.min_score - 10.0;
+    var st: i64 = 0;
+    while st < n {
+        if prev.get(st) >= 0 || st == 0 {
+            var has_single: bool = false;
+            var en: i64 = st + 1;
+            while en <= n {
+                val sub: str = tok_cp_slice(cps, st, en);
+                val id: i64 = t.vocab.get_or(sub, -1);
+                if id >= 0 && (t.piece_type.len() == 0 || t.piece_type.get(id) == 1) {
+                    if en == st + 1 {
+                        has_single = true;
+                    }
+                    val cand: f64 = best.get(st) + t.scores.get(id);
+                    if prev.get(en) < 0 || cand > best.get(en) {
+                        best.set(en, cand);
+                        prev.set(en, st);
+                        pid.set(en, id);
+                    }
+                }
+                en = en + 1;
+            }
+            if !has_single && t.unk_id >= 0 {
+                en = st + 1;
+                val cand2: f64 = best.get(st) + unk_score;
+                if prev.get(en) < 0 || cand2 > best.get(en) {
+                    best.set(en, cand2);
+                    prev.set(en, st);
+                    pid.set(en, t.unk_id);
+                }
+            }
+        }
+        st = st + 1;
+    }
+    if prev.get(n) < 0 {
+        tok_uni_emit(t, piece, ids, tokens);
+        return;
+    }
+    var rseg: Vec<str> = Vec::new();
+    var runk: Vec<i64> = Vec::new();
+    var pos: i64 = n;
+    while pos > 0 {
+        val a: i64 = prev.get(pos);
+        if a < 0 {
+            break;
+        }
+        rseg.push(tok_cp_slice(cps, a, pos));
+        if pid.get(pos) == t.unk_id {
+            runk.push(1);
+        } else {
+            runk.push(0);
+        }
+        pos = a;
+    }
+    var pending: str = "";
+    var ri: i64 = rseg.len() - 1;
+    while ri >= 0 {
+        if runk.get(ri) == 1 {
+            pending = pending + rseg.get(ri);
+        } else {
+            if str_len(pending) > 0 {
+                tok_uni_emit(t, pending, ids, tokens);
+                pending = "";
+            }
+            tok_uni_emit(t, rseg.get(ri), ids, tokens);
+        }
+        ri = ri - 1;
+    }
+    if str_len(pending) > 0 {
+        tok_uni_emit(t, pending, ids, tokens);
+    }
+}
+
+fn tok_model_piece(t: &Tokenizer, piece: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    if str_equal(t.model_kind, "BPE") {
+        tok_bpe_piece(t, piece, ids, tokens);
+    } else if str_equal(t.model_kind, "WordPiece") {
+        tok_wordpiece_piece(t, piece, ids, tokens);
+    } else if str_equal(t.model_kind, "Unigram") {
+        tok_unigram_piece(t, piece, ids, tokens);
+    }
+}
+
+// SentencePiece BPE: merge the adjacent pair whose concatenated NORMAL
+// piece has the largest score, one position at a time. USER_DEFINED pieces
+// are isolated before this and BYTE pieces are fallback leaves, so neither
+// is a merge candidate.
+fn tok_sp_bpe_piece(t: &Tokenizer, piece: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    var cps0: Vec = uni_to_codepoints(piece);
+    var syms: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < cps0.len() {
+        syms.push(uni_encode_cp(cps0.get(i)));
+        i = i + 1;
+    }
+    while syms.len() > 1 {
+        var best: i64 = -1;
+        var best_score: f64 = -1000000000000000000000000000000.0;
+        var best_text: str = "";
+        i = 0;
+        while i + 1 < syms.len() {
+            val z: str = syms.get(i) + syms.get(i + 1);
+            val id: i64 = t.vocab.get_or(z, -1);
+            if id >= 0 && id < t.piece_type.len() && t.piece_type.get(id) == 1 {
+                val sc: f64 = t.scores.get(id);
+                if best < 0 || sc > best_score {
+                    best = i;
+                    best_score = sc;
+                    best_text = z;
+                }
+            }
+            i = i + 1;
+        }
+        if best < 0 {
+            break;
+        }
+        syms.set(best, best_text);
+        i = best + 1;
+        while i + 1 < syms.len() {
+            syms.set(i, syms.get(i + 1));
+            i = i + 1;
+        }
+        syms.pop();
+    }
+    i = 0;
+    while i < syms.len() {
+        val sym: str = syms.get(i);
+        val id: i64 = t.vocab.get_or(sym, -1);
+        if id >= 0 && t.piece_type.get(id) != 5 {
+            ids.push(id);
+            tokens.push(sym);
+        } else {
+            tok_add_unknown(t, sym, ids, tokens);
+        }
+        i = i + 1;
+    }
+}
+
+fn tok_sp_encode_segment(t: &Tokenizer, piece: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    if str_len(piece) == 0 {
+        return;
+    }
+    if str_equal(t.model_kind, "SP-BPE") {
+        tok_sp_bpe_piece(t, piece, ids, tokens);
+    } else if str_equal(t.model_kind, "SP-Unigram") {
+        tok_unigram_piece(t, piece, ids, tokens);
+    }
+}
+
+// Isolate USER_DEFINED symbols (stored in added_*), longest first, then
+// encode the ordinary spans between them.
+fn tok_sp_encode_normalized(t: &Tokenizer, text: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    if t.added_text.len() == 0 {
+        tok_sp_encode_segment(t, text, ids, tokens);
+        return;
+    }
+    var seg: i64 = 0;
+    var pos: i64 = 0;
+    val n: i64 = str_len(text);
+    while pos < n {
+        var hit: i64 = -1;
+        var ai: i64 = 0;
+        while ai < t.added_text.len() {
+            val a: str = t.added_text.get(ai);
+            if str_len(a) > 0 && pos + str_len(a) <= n && str_byte_at(text, pos) == str_byte_at(a, 0) {
+                if str_starts_with(str_slice(text, pos, pos + str_len(a)), a) {
+                    hit = ai;
+                    break;
+                }
+            }
+            ai = ai + 1;
+        }
+        if hit >= 0 {
+            if pos > seg {
+                tok_sp_encode_segment(t, str_slice(text, seg, pos), ids, tokens);
+            }
+            ids.push(t.added_id.get(hit));
+            tokens.push(t.added_text.get(hit));
+            pos = pos + str_len(t.added_text.get(hit));
+            seg = pos;
+        } else {
+            pos = pos + 1;
+        }
+    }
+    if seg < n {
+        tok_sp_encode_segment(t, str_slice(text, seg, n), ids, tokens);
+    }
+}
+
+fn tok_encode_normal(t: &Tokenizer, text: str, ids: &mut Vec<i64>, tokens: &mut Vec<str>) {
+    if !t.ok || str_len(text) == 0 {
+        return;
+    }
+    val norm: str = tok_normalize(t, text);
+    if str_equal(t.pre_kind, "sentencepiece") {
+        tok_sp_encode_normalized(t, norm, ids, tokens);
+        return;
+    }
+    val pieces: Vec<str> = tok_pretokenize(t, norm);
+    var i: i64 = 0;
+    while i < pieces.len() {
+        tok_model_piece(t, pieces.get(i), ids, tokens);
+        i = i + 1;
+    }
+}
+
+fn tok_added_index(t: &Tokenizer, id: i64) -> i64 {
+    var i: i64 = 0;
+    while i < t.added_id.len() {
+        if t.added_id.get(i) == id {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn tok_is_added_id(t: &Tokenizer, id: i64) -> bool {
+    val i: i64 = tok_added_index(t, id);
+    return i >= 0 && t.added_special.get(i) == 1;
+}
+
+/// Encode text. When include_special is true the file's TemplateProcessing
+/// post-processor adds its outer tokens ([CLS]/[SEP], <s>, <|begin_of_text|>).
+pub fn tokenizer_encode_full(t: &Tokenizer, text: str, include_special: bool) -> TokEncoding {
+    var out: TokEncoding = enc_empty();
+    if !t.ok {
+        return out;
+    }
+    // Inline added-token recognition. Most tokenizer files have few added
+    // tokens; compare their first byte before paying for a slice.
+    if t.added_text.len() == 0 {
+        tok_encode_normal(t, text, &mut out.ids, &mut out.tokens);
+    } else {
+        var seg: i64 = 0;
+        var pos: i64 = 0;
+        val n: i64 = str_len(text);
+        while pos < n {
+            var hit: i64 = -1;
+            var ai: i64 = 0;
+            while ai < t.added_text.len() {
+                val a: str = t.added_text.get(ai);
+                if str_len(a) > 0 && pos + str_len(a) <= n && str_byte_at(text, pos) == str_byte_at(a, 0) {
+                    if str_starts_with(str_slice(text, pos, pos + str_len(a)), a) {
+                        hit = ai;
+                        break;
+                    }
+                }
+                ai = ai + 1;
+            }
+            if hit >= 0 {
+                if pos > seg {
+                    tok_encode_normal(t, str_slice(text, seg, pos), &mut out.ids, &mut out.tokens);
+                }
+                out.ids.push(t.added_id.get(hit));
+                out.tokens.push(t.added_text.get(hit));
+                pos = pos + str_len(t.added_text.get(hit));
+                seg = pos;
+            } else {
+                pos = pos + 1;
+            }
+        }
+        if seg < n {
+            tok_encode_normal(t, str_slice(text, seg, n), &mut out.ids, &mut out.tokens);
+        }
+    }
+    if include_special {
+        var ids2: Vec<i64> = Vec::new();
+        var toks2: Vec<str> = Vec::new();
+        var i: i64 = 0;
+        while i < t.post_before.len() {
+            ids2.push(t.post_before.get(i));
+            if t.post_before.get(i) >= 0 && t.post_before.get(i) < t.id2tok.len() {
+                toks2.push(t.id2tok.get(t.post_before.get(i)));
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while i < out.ids.len() {
+            ids2.push(out.ids.get(i));
+            toks2.push(out.tokens.get(i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < t.post_after.len() {
+            ids2.push(t.post_after.get(i));
+            if t.post_after.get(i) >= 0 && t.post_after.get(i) < t.id2tok.len() {
+                toks2.push(t.id2tok.get(t.post_after.get(i)));
+            }
+            i = i + 1;
+        }
+        out.ids = ids2;
+        out.tokens = toks2;
+    }
+    return out;
+}
+
+/// Encode and return only ids.
+pub fn tokenizer_encode_ids(t: &Tokenizer, text: str) -> Vec<i64> {
+    return tokenizer_encode_full(t, text, true).ids;
+}
+
+// ─── Streaming encoding ─────────────────────────────────────────────────
+
+pub fn tokenizer_stream_new() -> TokStream {
+    return TokStream { buf: "", opened: false };
+}
+
+fn tok_stream_ascii_ws(b: i64) -> bool {
+    return b == 32 || (b >= 9 && b <= 13);
+}
+
+fn tok_stream_incremental(t: &Tokenizer) -> bool {
+    if !(str_equal(t.pre_kind, "bytelevel") || str_equal(t.pre_kind, "bytelevel_split") || str_equal(t.pre_kind, "falcon")) {
+        return false;
+    }
+    if str_len(t.norm_kind) > 0 || t.pre_add_prefix_space {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < t.added_text.len() {
+        val a: str = t.added_text.get(i);
+        var j: i64 = 0;
+        while j < str_len(a) {
+            if tok_stream_ascii_ws(str_byte_at(a, j)) {
+                return false;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Feed one chunk. Byte-level tokenizers emit the part before the trailing
+/// ASCII whitespace run once it is provably stable; other models buffer
+/// conservatively. Either way chunked input and unchunked input produce the
+/// same final ids.
+pub fn tokenizer_stream_feed(t: &Tokenizer, st: &mut TokStream, chunk: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    st.buf = st.buf + chunk;
+    if !tok_stream_incremental(t) {
+        return out;
+    }
+    var cut: i64 = str_len(st.buf);
+    while cut > 0 && tok_stream_ascii_ws(str_byte_at(st.buf, cut - 1)) {
+        cut = cut - 1;
+    }
+    if cut <= 0 || cut == str_len(st.buf) {
+        return out;
+    }
+    // Llama/Qwen punctuation pieces may absorb following CR/LF bytes, so a
+    // newline-terminated run is not a safe point at which to commit the
+    // preceding piece. Space/tab runs are; newlines simply keep buffering.
+    var wi: i64 = cut;
+    while wi < str_len(st.buf) {
+        val wb: i64 = str_byte_at(st.buf, wi);
+        if wb == 13 || wb == 10 {
+            return out;
+        }
+        wi = wi + 1;
+    }
+    val stable: str = str_slice(st.buf, 0, cut);
+    val e: TokEncoding = tokenizer_encode_full(t, stable, false);
+    if !st.opened {
+        var h: i64 = 0;
+        while h < t.post_before.len() {
+            out.push(t.post_before.get(h));
+            h = h + 1;
+        }
+        st.opened = true;
+    }
+    var i: i64 = 0;
+    while i < e.ids.len() {
+        out.push(e.ids.get(i));
+        i = i + 1;
+    }
+    st.buf = str_slice(st.buf, cut, str_len(st.buf));
+    return out;
+}
+
+/// Finish a stream. The result is the remaining ids plus the closing
+/// post-processor tokens; concatenating every feed result with this result
+/// gives the unchunked encoding.
+pub fn tokenizer_stream_finish(t: &Tokenizer, st: &mut TokStream) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if !st.opened {
+        var h: i64 = 0;
+        while h < t.post_before.len() {
+            out.push(t.post_before.get(h));
+            h = h + 1;
+        }
+        st.opened = true;
+    }
+    val e: TokEncoding = tokenizer_encode_full(t, st.buf, false);
+    var i: i64 = 0;
+    while i < e.ids.len() {
+        out.push(e.ids.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < t.post_after.len() {
+        out.push(t.post_after.get(i));
+        i = i + 1;
+    }
+    st.buf = "";
+    st.opened = false;
+    return out;
+}
+
+// ─── Decoding ───────────────────────────────────────────────────────────
+
+fn tok_inverse_byte(cp: i64) -> i64 {
+    if cp < 256 && tok_byte_is_direct(cp) {
+        return cp;
+    }
+    if cp < 256 || cp > 511 {
+        return -1;
+    }
+    var want: i64 = cp - 256;
+    var n: i64 = -1;
+    var b: i64 = 0;
+    while b < 256 {
+        if !tok_byte_is_direct(b) {
+            n = n + 1;
+            if n == want {
+                return b;
+            }
+        }
+        b = b + 1;
+    }
+    return -1;
+}
+
+fn tok_decode_bytelevel(t: &Tokenizer, ids: Vec<i64>, skip_special: bool) -> str {
+    var bytes: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < ids.len() {
+        val id: i64 = ids.get(i);
+        if skip_special && tok_is_added_id(t, id) {
+            i = i + 1;
+            continue;
+        }
+        val ai: i64 = tok_added_index(t, id);
+        if ai >= 0 {
+            val a: str = t.added_text.get(ai);
+            var k: i64 = 0;
+            while k < str_len(a) {
+                bytes.push(str_byte_at(a, k));
+                k = k + 1;
+            }
+        } else if id >= 0 && id < t.id2tok.len() {
+            val s: str = t.id2tok.get(id);
+            var cps: Vec = uni_to_codepoints(s);
+            var j: i64 = 0;
+            while j < cps.len() {
+                val b: i64 = tok_inverse_byte(cps.get(j));
+                if b >= 0 {
+                    bytes.push(b);
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return str_from_bytes(bytes);
+}
+
+fn tok_decode_wordpiece(t: &Tokenizer, ids: Vec<i64>, skip_special: bool) -> str {
+    var out: str = "";
+    var i: i64 = 0;
+    while i < ids.len() {
+        val id: i64 = ids.get(i);
+        if skip_special && tok_is_added_id(t, id) {
+            i = i + 1;
+            continue;
+        }
+        if id < 0 || id >= t.id2tok.len() {
+            i = i + 1;
+            continue;
+        }
+        var tok: str = t.id2tok.get(id);
+        if str_starts_with(tok, t.continuing_prefix) && str_len(t.continuing_prefix) > 0 {
+            out = out + str_slice(tok, str_len(t.continuing_prefix), str_len(tok));
+        } else {
+            if str_len(out) > 0 {
+                out = out + " ";
+            }
+            out = out + tok;
+        }
+        i = i + 1;
+    }
+    // WordPiece decoder cleanup: no space before common punctuation.
+    out = str_replace(out, " .", ".");
+    out = str_replace(out, " ,", ",");
+    out = str_replace(out, " !", "!");
+    out = str_replace(out, " ?", "?");
+    return out;
+}
+
+fn tok_decode_metaspace(t: &Tokenizer, ids: Vec<i64>, skip_special: bool) -> str {
+    var bytes: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < ids.len() {
+        val id: i64 = ids.get(i);
+        if skip_special && tok_is_added_id(t, id) {
+            i = i + 1;
+            continue;
+        }
+        if id >= 0 && id < t.id2tok.len() {
+            var ty: i64 = 1;
+            if id < t.piece_type.len() {
+                ty = t.piece_type.get(id);
+            }
+            if str_equal(t.pre_kind, "sentencepiece") && ty == 3 {
+                i = i + 1;
+                continue;
+            }
+            if str_equal(t.pre_kind, "sentencepiece") && ty == 2 {
+                bytes.push(32);
+                bytes.push(226);
+                bytes.push(129);
+                bytes.push(135);
+                bytes.push(32);
+                i = i + 1;
+                continue;
+            }
+            var tok: str = t.id2tok.get(id);
+            if str_starts_with(tok, "<0x") && str_len(tok) == 6 {
+                val hv: i64 = str_parse_hex(str_slice(tok, 3, 5));
+                bytes.push(hv);
+            } else {
+                var k: i64 = 0;
+                while k < str_len(tok) {
+                    bytes.push(str_byte_at(tok, k));
+                    k = k + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    var out: str = str_from_bytes(bytes);
+    out = str_replace(out, "▁", " ");
+    var strip_first: bool = true;
+    if str_equal(t.pre_kind, "sentencepiece") {
+        strip_first = t.sp_add_dummy_prefix;
+    } else if str_equal(t.pre_prepend_scheme, "never") {
+        strip_first = false;
+    }
+    if strip_first && str_starts_with(out, " ") {
+        out = str_slice(out, 1, str_len(out));
+    }
+    return out;
+}
+
+/// Decode ids. Special added tokens are skipped by default, as HF's decode does.
+pub fn tokenizer_decode_full(t: &Tokenizer, ids: Vec<i64>, skip_special: bool) -> str {
+    if str_equal(t.pre_kind, "bytelevel") || str_equal(t.pre_kind, "bytelevel_split") || str_equal(t.pre_kind, "falcon") {
+        return tok_decode_bytelevel(t, ids, skip_special);
+    }
+    if str_equal(t.model_kind, "WordPiece") {
+        return tok_decode_wordpiece(t, ids, skip_special);
+    }
+    if str_equal(t.pre_kind, "metaspace") || str_equal(t.pre_kind, "ws_metaspace") || str_equal(t.pre_kind, "sentencepiece") {
+        return tok_decode_metaspace(t, ids, skip_special);
+    }
+    var out: str = "";
+    var i: i64 = 0;
+    while i < ids.len() {
+        val id: i64 = ids.get(i);
+        if !(skip_special && tok_is_added_id(t, id)) && id >= 0 && id < t.id2tok.len() {
+            out = out + t.id2tok.get(id);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Decode ids, skipping special tokens.
+pub fn tokenizer_decode(t: &Tokenizer, ids: Vec<i64>) -> str {
+    return tokenizer_decode_full(t, ids, true);
+}

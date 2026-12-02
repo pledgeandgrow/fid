@@ -41,16 +41,11 @@ for t in ovf index call div; do
         esac
         if [ $code -eq 1 ] && grep -qx "start" <(tr -d '\r' < "$D/out.txt"); then echo "ok   $t $b: prints start, exits 1"; else echo "FAIL $t $b: exit $code"; cat "$D/b.txt" "$D/err.txt" 2>/dev/null | head -8; fail=1; continue; fi
         has "$t $b: the message" "$D/err.txt" "Panic: ${MSG[$t]}"
-        if [ "$b" = c ]; then
-            # the C compiler inlines the small function into main at -O2:
-            # the line is the panic's, the function the frame it is in
-            has "$t $b: its place" "$D/err.txt" " at $P:$here in "
-            has "$t $b: main's frame" "$D/err.txt" "    main ($P)"
-        else
-            has "$t $b: its place" "$D/err.txt" " at $P:$here in $f"
-            has "$t $b: the frame's line" "$D/err.txt" "    $f at $P:$here"
-            has "$t $b: main's line" "$D/err.txt" "    main at $P:$call"
-        fi
+        # CN73: the C backend keeps logical Fides frames, so inlining or
+        # physical-frame loss no longer weakens the C requirement.
+        has "$t $b: its place" "$D/err.txt" " at $P:$here in $f"
+        has "$t $b: the frame's line" "$D/err.txt" "    $f at $P:$here"
+        has "$t $b: main's line" "$D/err.txt" "    main at $P:$call"
     done
 done
 exit $fail

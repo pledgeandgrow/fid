@@ -133,8 +133,8 @@ fi
 rej_line="skipped (NO_REJECT=1)"
 # expect_missing <test> <log>: the `// expect-error: <text>` texts of the test
 # its log does not contain, one per line (white space runs compared as one
-# space and the [build]/[prof]/[time] progress lines left out, as
-# scripts/diag-tests-check.py does); nothing when the test names no text
+# space); nothing when the test names no text. `fid run` is quiet (CN81),
+# so no progress-line filtering is needed or wanted here
 expect_missing() {
   awk '
     function ws(s) { gsub(/[ \t\r\n]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
@@ -144,7 +144,7 @@ expect_missing() {
       }
       next
     }
-    !/^\[(build|prof|time)\]/ { out = out " " $0 }
+    { out = out " " $0 }
     END { out = ws(out); for (i = 1; i <= ne; i++) if (index(out, want[i]) == 0) print want[i] }
   ' "$1" "$2"
 }

@@ -13,6 +13,7 @@ use nn_module;
 use nn_layers;
 use nn_attention;
 use nn_transformer;
+use kv_cache;
 use losses;
 use optim;
 use nn_init;
@@ -576,12 +577,119 @@ fn train_dec_next() {
     ok(last < 0.2, "decoder next-token reaches the stated loss");
 }
 
+
+// RoPE/ALiBi wired into MultiheadAttention: theta 0 without ALiBi is the
+// ordinary module bit for bit, and the backward including the inverse
+// rotations matches central finite differences.
+fn fd_check_positional_attention() {
+    nn_manual_seed(17);
+    var m: MultiheadAttention = multihead_attention(4, 2, true);
+    var shape: Vec<i64> = Vec::new();
+    shape.push(1);
+    shape.push(2);
+    shape.push(4);
+    var xd: Vec<f64> = Vec::new();
+    xd.push(0.3);
+    xd.push(-0.7);
+    xd.push(0.1);
+    xd.push(0.9);
+    xd.push(-0.4);
+    xd.push(0.2);
+    xd.push(0.6);
+    xd.push(-0.1);
+    var w: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 8 {
+        w.push((i as f64) * 0.2 - 0.7);
+        i = i + 1;
+    }
+    val x0: NdVec = nd(shape.clone(), xd.clone());
+    val plain: NdVec = m.forward(&x0, &x0, &x0, &mask_none(), &mask_none(), true);
+    val wired0: NdVec = m.forward_positional(&x0, &x0, &x0, &mask_none(), &mask_none(), true, 0.0, false).out;
+    okf(wired0.data.get(0), plain.data.get(0), 0.000000000001, "positional attention degenerates to plain");
+    val y: NdVec = m.forward_positional(&x0, &x0, &x0, &mask_none(), &mask_none(), true, 10000.0, true).out;
+    val gy: NdVec = nd(shape.clone(), w.clone());
+    val gr: MhaGrads = m.backward(&gy);
+    var gx: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 8 {
+        gx.push(gr.dquery.data.get(i) + gr.dkey.data.get(i) + gr.dvalue.data.get(i));
+        i = i + 1;
+    }
+    val eps: f64 = 0.00001;
+    var bad: i64 = 0;
+    i = 0;
+    while i < 8 {
+        var xp: Vec<f64> = xd.clone();
+        xp.set(i, xp.get(i) + eps);
+        val yp: NdVec = m.forward_positional(&nd(shape.clone(), xp), &nd(shape.clone(), xp), &nd(shape.clone(), xp), &mask_none(), &mask_none(), true, 10000.0, true).out;
+        val sp: f64 = dotflat(&yp.data, &w);
+        var xm: Vec<f64> = xd.clone();
+        xm.set(i, xm.get(i) - eps);
+        val ym: NdVec = m.forward_positional(&nd(shape.clone(), xm), &nd(shape.clone(), xm), &nd(shape.clone(), xm), &mask_none(), &mask_none(), true, 10000.0, true).out;
+        val sm: f64 = dotflat(&ym.data, &w);
+        val num: f64 = (sp - sm) / (2.0 * eps);
+        val dd: f64 = num - gx.get(i);
+        if dd > 0.002 || dd < -0.002 {
+            bad = bad + 1;
+        }
+        i = i + 1;
+    }
+    ok(bad == 0, "positional attention backward matches finite differences");
+}
+
+
+// A cached decoder step stream equals the whole-sequence positional
+// forward: same projected keys, RoPE positions, causal visibility, ALiBi
+// slopes, residuals, norms and feed-forward network.
+fn check_cached_decoder() {
+    nn_manual_seed(23);
+    var b: DecBlock = dec_block(4, 2, 8, true);
+    var shape: Vec<i64> = Vec::new();
+    shape.push(1);
+    shape.push(3);
+    shape.push(4);
+    var xd: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 12 {
+        xd.push(((i % 7) - 3) as f64 * 0.17 + 0.03);
+        i = i + 1;
+    }
+    val x: NdVec = nd(shape.clone(), xd.clone());
+    val full: NdVec = b.forward_positional(&x, 10000.0, true);
+    var pool: KvPool = kvp_new(1, 2, 2, 4, 8, 0);
+    var seq: KvSeq = kvp_seq_new(0);
+    var pos: i64 = 0;
+    while pos < 3 {
+        var row: Vec<f64> = Vec::new();
+        i = 0;
+        while i < 4 {
+            row.push(xd.get(pos * 4 + i));
+            i = i + 1;
+        }
+        val got: Vec<f64> = b.forward_cached_step(&row, &mut pool, &mut seq, 0, 10000.0, true);
+        i = 0;
+        while i < 4 {
+            val want: f64 = full.data.get(pos * 4 + i);
+            val dd: f64 = got.get(i) - want;
+            ok(dd < 0.000000001 && dd > -0.000000001, "cached decoder step equals full forward");
+            i = i + 1;
+        }
+        pos = pos + 1;
+    }
+    ok(seq.len == 3, "cached decoder sequence length");
+}
+
 fn main() -> i64 {
     check_positions();
     check_rope();
     check_alibi();
     check_learned_positions();
     println("positions, rope, alibi: formulas hold; learned positions are parameters");
+    fd_check_positional_attention();
+    println("positional attention: wired RoPE/ALiBi backward matches finite differences");
+    check_cached_decoder();
+    println("cached decoder: paged-cache steps equal the whole-sequence forward");
     fd_check_enc(true);
     fd_check_enc(false);
     println("encoder backward: finite differences match, pre-norm and post-norm");

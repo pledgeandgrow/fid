@@ -1,0 +1,115 @@
+// Bugs roadmap BG431 (the escaping half): a closure that escapes the scope
+// it was made in -- returned, kept in a struct or a Vec, passed to a
+// function that keeps it, captured by another closure, made in a loop --
+// never released its env, so the strings and Vecs it captured leaked.
+// Function values are counted now (stdlib/core.fd Clos_alloc / Clos_dup /
+// Clos_drop, compiler/lower.fd RC_FN): keeping one takes an owner, each
+// owner's end drops one, and the last frees the env and what it captured.
+// Leak gate: `fid run tests/bootstrap/test_bg431_escaping_closures.fd
+// --leaks` must report "every block was freed".
+//
+// Expected output:
+// hi!1
+// h1 hi!2
+// hi!3
+// pre0 pre1 pre2
+// 6
+// [x]hi!4
+// hi!5hi!6
+// 3
+// t1!7
+// done
+
+struct Holder {
+    name: str,
+    f: fn(i64) -> str,
+}
+
+fn make_greeter(greeting: str) -> fn(i64) -> str {
+    val g: str = greeting + "!";
+    return fn(k: i64) -> str {
+        return g + int_to_str(k);
+    };
+}
+
+fn keep(f: fn(i64) -> str, name: str) -> Holder {
+    return Holder { name: name, f: f };
+}
+
+fn wrap(f: fn(i64) -> str, tag: str) -> fn(i64) -> str {
+    return fn(k: i64) -> str {
+        return tag + f(k);
+    };
+}
+
+fn twice(f: fn(i64) -> str, x: i64) -> str {
+    return f(x) + f(x + 1);
+}
+
+fn makers(n: i64) -> Vec<fn(i64) -> str> {
+    var out: Vec<fn(i64) -> str> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val p: str = f"pre{i}";
+        out.push(fn(k: i64) -> str {
+            return p;
+        });
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() {
+    // returned from the function that made it
+    val hi = make_greeter("hi");
+    println(hi(1));
+    // kept in a struct by a function, and the struct copied
+    val h = keep(hi, "h1");
+    val hf = h.f;
+    println(h.name + " " + hf(2));
+    var copy: Holder = h;
+    val cf = copy.f;
+    println(cf(3));
+    // made in a loop and kept in a Vec that is returned
+    val fs = makers(3);
+    val f0 = fs.get(0);
+    val f1 = fs.get(1);
+    val f2 = fs.get(2);
+    println(f0(0) + " " + f1(0) + " " + f2(0));
+    // a closure over a Vec, kept in a Vec
+    var nums: Vec<i64> = Vec::new();
+    nums.push(1);
+    nums.push(2);
+    nums.push(3);
+    val sum = fn() -> i64 {
+        var s: i64 = 0;
+        var i: i64 = 0;
+        while i < nums.len() {
+            s = s + nums.get(i);
+            i = i + 1;
+        }
+        return s;
+    };
+    var keepers: Vec<fn() -> i64> = Vec::new();
+    keepers.push(sum);
+    val s0 = keepers.get(0);
+    println(s0());
+    // captured by another closure
+    val w = wrap(hi, "[x]");
+    println(w(4));
+    // passed on and only called
+    println(twice(hi, 5));
+    // a fresh closure handed to a function that keeps it, in a loop
+    var hs: Vec<Holder> = Vec::new();
+    var j: i64 = 0;
+    while j < 3 {
+        val t: str = f"t{j}";
+        hs.push(keep(make_greeter(t), t));
+        j = j + 1;
+    }
+    println(hs.len());
+    val h1 = hs.get(1);
+    val h1f = h1.f;
+    println(h1f(7));
+    println("done");
+}

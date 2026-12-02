@@ -4,24 +4,24 @@
 
 ## Contents
 
-- [PERM_CAMERA:](#PERM_CAMERA:) (const)
-- [PERM_LOCATION_FINE:](#PERM_LOCATION_FINE:) (const)
-- [PERM_LOCATION_COARSE:](#PERM_LOCATION_COARSE:) (const)
-- [PERM_LOCATION_BACKGROUND:](#PERM_LOCATION_BACKGROUND:) (const)
-- [PERM_MICROPHONE:](#PERM_MICROPHONE:) (const)
-- [PERM_NOTIFICATIONS:](#PERM_NOTIFICATIONS:) (const)
-- [PERM_BLUETOOTH:](#PERM_BLUETOOTH:) (const)
-- [PERM_PHOTOS:](#PERM_PHOTOS:) (const)
-- [PERM_COUNT:](#PERM_COUNT:) (const)
-- [PERM_NOT_DETERMINED:](#PERM_NOT_DETERMINED:) (const)
-- [PERM_GRANTED:](#PERM_GRANTED:) (const)
-- [PERM_DENIED:](#PERM_DENIED:) (const)
-- [PERM_PERMANENTLY_DENIED:](#PERM_PERMANENTLY_DENIED:) (const)
-- [PERM_RESTRICTED:](#PERM_RESTRICTED:) (const)
-- [PERM_LIMITED:](#PERM_LIMITED:) (const)
-- [PERM_PROVISIONAL:](#PERM_PROVISIONAL:) (const)
-- [PERM_ANDROID:](#PERM_ANDROID:) (const)
-- [PERM_IOS:](#PERM_IOS:) (const)
+- [PERM_CAMERA](#PERM_CAMERA) (const)
+- [PERM_LOCATION_FINE](#PERM_LOCATION_FINE) (const)
+- [PERM_LOCATION_COARSE](#PERM_LOCATION_COARSE) (const)
+- [PERM_LOCATION_BACKGROUND](#PERM_LOCATION_BACKGROUND) (const)
+- [PERM_MICROPHONE](#PERM_MICROPHONE) (const)
+- [PERM_NOTIFICATIONS](#PERM_NOTIFICATIONS) (const)
+- [PERM_BLUETOOTH](#PERM_BLUETOOTH) (const)
+- [PERM_PHOTOS](#PERM_PHOTOS) (const)
+- [PERM_COUNT](#PERM_COUNT) (const)
+- [PERM_NOT_DETERMINED](#PERM_NOT_DETERMINED) (const)
+- [PERM_GRANTED](#PERM_GRANTED) (const)
+- [PERM_DENIED](#PERM_DENIED) (const)
+- [PERM_PERMANENTLY_DENIED](#PERM_PERMANENTLY_DENIED) (const)
+- [PERM_RESTRICTED](#PERM_RESTRICTED) (const)
+- [PERM_LIMITED](#PERM_LIMITED) (const)
+- [PERM_PROVISIONAL](#PERM_PROVISIONAL) (const)
+- [PERM_ANDROID](#PERM_ANDROID) (const)
+- [PERM_IOS](#PERM_IOS) (const)
 - [perm_name](#perm_name) (function)
 - [perm_status_name](#perm_status_name) (function)
 - [perm_usable](#perm_usable) (function)
@@ -40,11 +40,11 @@
 - [PermCall](#PermCall) (struct)
 - [perm_android_call](#perm_android_call) (function)
 - [perm_ios_call](#perm_ios_call) (function)
-- [PERM_STEP_DONE:](#PERM_STEP_DONE:) (const)
-- [PERM_STEP_RATIONALE:](#PERM_STEP_RATIONALE:) (const)
-- [PERM_STEP_REQUEST:](#PERM_STEP_REQUEST:) (const)
-- [PERM_STEP_SETTINGS:](#PERM_STEP_SETTINGS:) (const)
-- [PERM_STEP_BLOCKED:](#PERM_STEP_BLOCKED:) (const)
+- [PERM_STEP_DONE](#PERM_STEP_DONE) (const)
+- [PERM_STEP_RATIONALE](#PERM_STEP_RATIONALE) (const)
+- [PERM_STEP_REQUEST](#PERM_STEP_REQUEST) (const)
+- [PERM_STEP_SETTINGS](#PERM_STEP_SETTINGS) (const)
+- [PERM_STEP_BLOCKED](#PERM_STEP_BLOCKED) (const)
 - [perm_step_name](#perm_step_name) (function)
 - [PermFlow](#PermFlow) (struct)
 - [perm_flow_new](#perm_flow_new) (function)
@@ -53,7 +53,7 @@
 - [perm_flow_result](#perm_flow_result) (function)
 - [perm_request_order](#perm_request_order) (function)
 
-## PERM_CAMERA:
+## PERM_CAMERA
 
 ```fides
 pub const PERM_CAMERA: i64 = 0;
@@ -63,7 +63,7 @@ pub const PERM_CAMERA: i64 = 0;
 
 ---
 
-## PERM_LOCATION_FINE:
+## PERM_LOCATION_FINE
 
 ```fides
 pub const PERM_LOCATION_FINE: i64 = 1;
@@ -73,7 +73,7 @@ pub const PERM_LOCATION_FINE: i64 = 1;
 
 ---
 
-## PERM_LOCATION_COARSE:
+## PERM_LOCATION_COARSE
 
 ```fides
 pub const PERM_LOCATION_COARSE: i64 = 2;
@@ -83,7 +83,7 @@ pub const PERM_LOCATION_COARSE: i64 = 2;
 
 ---
 
-## PERM_LOCATION_BACKGROUND:
+## PERM_LOCATION_BACKGROUND
 
 ```fides
 pub const PERM_LOCATION_BACKGROUND: i64 = 3;
@@ -93,7 +93,7 @@ pub const PERM_LOCATION_BACKGROUND: i64 = 3;
 
 ---
 
-## PERM_MICROPHONE:
+## PERM_MICROPHONE
 
 ```fides
 pub const PERM_MICROPHONE: i64 = 4;
@@ -103,7 +103,7 @@ pub const PERM_MICROPHONE: i64 = 4;
 
 ---
 
-## PERM_NOTIFICATIONS:
+## PERM_NOTIFICATIONS
 
 ```fides
 pub const PERM_NOTIFICATIONS: i64 = 5;
@@ -113,7 +113,7 @@ pub const PERM_NOTIFICATIONS: i64 = 5;
 
 ---
 
-## PERM_BLUETOOTH:
+## PERM_BLUETOOTH
 
 ```fides
 pub const PERM_BLUETOOTH: i64 = 6;
@@ -123,7 +123,7 @@ pub const PERM_BLUETOOTH: i64 = 6;
 
 ---
 
-## PERM_PHOTOS:
+## PERM_PHOTOS
 
 ```fides
 pub const PERM_PHOTOS: i64 = 7;
@@ -133,7 +133,7 @@ pub const PERM_PHOTOS: i64 = 7;
 
 ---
 
-## PERM_COUNT:
+## PERM_COUNT
 
 ```fides
 pub const PERM_COUNT: i64 = 8;
@@ -143,7 +143,7 @@ pub const PERM_COUNT: i64 = 8;
 
 ---
 
-## PERM_NOT_DETERMINED:
+## PERM_NOT_DETERMINED
 
 ```fides
 pub const PERM_NOT_DETERMINED: i64 = 0;
@@ -153,7 +153,7 @@ pub const PERM_NOT_DETERMINED: i64 = 0;
 
 ---
 
-## PERM_GRANTED:
+## PERM_GRANTED
 
 ```fides
 pub const PERM_GRANTED: i64 = 1;
@@ -163,7 +163,7 @@ pub const PERM_GRANTED: i64 = 1;
 
 ---
 
-## PERM_DENIED:
+## PERM_DENIED
 
 ```fides
 pub const PERM_DENIED: i64 = 2;  // may be asked again
@@ -173,7 +173,7 @@ pub const PERM_DENIED: i64 = 2;  // may be asked again
 
 ---
 
-## PERM_PERMANENTLY_DENIED:
+## PERM_PERMANENTLY_DENIED
 
 ```fides
 pub const PERM_PERMANENTLY_DENIED: i64 = 3;  // only the settings app can change it
@@ -183,7 +183,7 @@ pub const PERM_PERMANENTLY_DENIED: i64 = 3;  // only the settings app can change
 
 ---
 
-## PERM_RESTRICTED:
+## PERM_RESTRICTED
 
 ```fides
 pub const PERM_RESTRICTED: i64 = 4;  // parental controls / MDM
@@ -193,7 +193,7 @@ pub const PERM_RESTRICTED: i64 = 4;  // parental controls / MDM
 
 ---
 
-## PERM_LIMITED:
+## PERM_LIMITED
 
 ```fides
 pub const PERM_LIMITED: i64 = 5;  // approximate location, selected photos
@@ -203,7 +203,7 @@ pub const PERM_LIMITED: i64 = 5;  // approximate location, selected photos
 
 ---
 
-## PERM_PROVISIONAL:
+## PERM_PROVISIONAL
 
 ```fides
 pub const PERM_PROVISIONAL: i64 = 6;  // iOS quiet notifications
@@ -213,7 +213,7 @@ pub const PERM_PROVISIONAL: i64 = 6;  // iOS quiet notifications
 
 ---
 
-## PERM_ANDROID:
+## PERM_ANDROID
 
 ```fides
 pub const PERM_ANDROID: i64 = 0;
@@ -223,7 +223,7 @@ pub const PERM_ANDROID: i64 = 0;
 
 ---
 
-## PERM_IOS:
+## PERM_IOS
 
 ```fides
 pub const PERM_IOS: i64 = 1;
@@ -574,7 +574,7 @@ pub fn perm_ios_call(p: i64) -> PermCall {
 
 ---
 
-## PERM_STEP_DONE:
+## PERM_STEP_DONE
 
 ```fides
 pub const PERM_STEP_DONE: i64 = 0;
@@ -584,7 +584,7 @@ pub const PERM_STEP_DONE: i64 = 0;
 
 ---
 
-## PERM_STEP_RATIONALE:
+## PERM_STEP_RATIONALE
 
 ```fides
 pub const PERM_STEP_RATIONALE: i64 = 1;
@@ -594,7 +594,7 @@ pub const PERM_STEP_RATIONALE: i64 = 1;
 
 ---
 
-## PERM_STEP_REQUEST:
+## PERM_STEP_REQUEST
 
 ```fides
 pub const PERM_STEP_REQUEST: i64 = 2;
@@ -604,7 +604,7 @@ pub const PERM_STEP_REQUEST: i64 = 2;
 
 ---
 
-## PERM_STEP_SETTINGS:
+## PERM_STEP_SETTINGS
 
 ```fides
 pub const PERM_STEP_SETTINGS: i64 = 3;
@@ -614,7 +614,7 @@ pub const PERM_STEP_SETTINGS: i64 = 3;
 
 ---
 
-## PERM_STEP_BLOCKED:
+## PERM_STEP_BLOCKED
 
 ```fides
 pub const PERM_STEP_BLOCKED: i64 = 4;  // restricted or a prerequisite missing
@@ -758,4 +758,4 @@ pub fn perm_request_order(perms: Vec<i64>) -> Vec<i64> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -5,36 +5,36 @@
 ## Contents
 
 - [gp_sdl_poll](#gp_sdl_poll) (function)
-- [GP_BUTTON_A:](#GP_BUTTON_A:) (const)
-- [GP_BUTTON_B:](#GP_BUTTON_B:) (const)
-- [GP_BUTTON_X:](#GP_BUTTON_X:) (const)
-- [GP_BUTTON_Y:](#GP_BUTTON_Y:) (const)
-- [GP_BUTTON_BACK:](#GP_BUTTON_BACK:) (const)
-- [GP_BUTTON_GUIDE:](#GP_BUTTON_GUIDE:) (const)
-- [GP_BUTTON_START:](#GP_BUTTON_START:) (const)
-- [GP_BUTTON_LEFTSTICK:](#GP_BUTTON_LEFTSTICK:) (const)
-- [GP_BUTTON_RIGHTSTICK:](#GP_BUTTON_RIGHTSTICK:) (const)
-- [GP_BUTTON_LEFTSHOULDER:](#GP_BUTTON_LEFTSHOULDER:) (const)
-- [GP_BUTTON_RIGHTSHOULDER:](#GP_BUTTON_RIGHTSHOULDER:) (const)
-- [GP_BUTTON_DPAD_UP:](#GP_BUTTON_DPAD_UP:) (const)
-- [GP_BUTTON_DPAD_DOWN:](#GP_BUTTON_DPAD_DOWN:) (const)
-- [GP_BUTTON_DPAD_LEFT:](#GP_BUTTON_DPAD_LEFT:) (const)
-- [GP_BUTTON_DPAD_RIGHT:](#GP_BUTTON_DPAD_RIGHT:) (const)
-- [GP_BUTTON_MISC1:](#GP_BUTTON_MISC1:) (const)
-- [GP_BUTTON_TOUCHPAD:](#GP_BUTTON_TOUCHPAD:) (const)
-- [GP_BUTTON_COUNT:](#GP_BUTTON_COUNT:) (const)
-- [GP_AXIS_LEFTX:](#GP_AXIS_LEFTX:) (const)
-- [GP_AXIS_LEFTY:](#GP_AXIS_LEFTY:) (const)
-- [GP_AXIS_RIGHTX:](#GP_AXIS_RIGHTX:) (const)
-- [GP_AXIS_RIGHTY:](#GP_AXIS_RIGHTY:) (const)
-- [GP_AXIS_TRIGGERLEFT:](#GP_AXIS_TRIGGERLEFT:) (const)
-- [GP_AXIS_TRIGGERRIGHT:](#GP_AXIS_TRIGGERRIGHT:) (const)
-- [GP_AXIS_COUNT:](#GP_AXIS_COUNT:) (const)
+- [GP_BUTTON_A](#GP_BUTTON_A) (const)
+- [GP_BUTTON_B](#GP_BUTTON_B) (const)
+- [GP_BUTTON_X](#GP_BUTTON_X) (const)
+- [GP_BUTTON_Y](#GP_BUTTON_Y) (const)
+- [GP_BUTTON_BACK](#GP_BUTTON_BACK) (const)
+- [GP_BUTTON_GUIDE](#GP_BUTTON_GUIDE) (const)
+- [GP_BUTTON_START](#GP_BUTTON_START) (const)
+- [GP_BUTTON_LEFTSTICK](#GP_BUTTON_LEFTSTICK) (const)
+- [GP_BUTTON_RIGHTSTICK](#GP_BUTTON_RIGHTSTICK) (const)
+- [GP_BUTTON_LEFTSHOULDER](#GP_BUTTON_LEFTSHOULDER) (const)
+- [GP_BUTTON_RIGHTSHOULDER](#GP_BUTTON_RIGHTSHOULDER) (const)
+- [GP_BUTTON_DPAD_UP](#GP_BUTTON_DPAD_UP) (const)
+- [GP_BUTTON_DPAD_DOWN](#GP_BUTTON_DPAD_DOWN) (const)
+- [GP_BUTTON_DPAD_LEFT](#GP_BUTTON_DPAD_LEFT) (const)
+- [GP_BUTTON_DPAD_RIGHT](#GP_BUTTON_DPAD_RIGHT) (const)
+- [GP_BUTTON_MISC1](#GP_BUTTON_MISC1) (const)
+- [GP_BUTTON_TOUCHPAD](#GP_BUTTON_TOUCHPAD) (const)
+- [GP_BUTTON_COUNT](#GP_BUTTON_COUNT) (const)
+- [GP_AXIS_LEFTX](#GP_AXIS_LEFTX) (const)
+- [GP_AXIS_LEFTY](#GP_AXIS_LEFTY) (const)
+- [GP_AXIS_RIGHTX](#GP_AXIS_RIGHTX) (const)
+- [GP_AXIS_RIGHTY](#GP_AXIS_RIGHTY) (const)
+- [GP_AXIS_TRIGGERLEFT](#GP_AXIS_TRIGGERLEFT) (const)
+- [GP_AXIS_TRIGGERRIGHT](#GP_AXIS_TRIGGERRIGHT) (const)
+- [GP_AXIS_COUNT](#GP_AXIS_COUNT) (const)
 - [gp_button_name](#gp_button_name) (function)
 - [gp_axis_name](#gp_axis_name) (function)
-- [GP_SRC_BUTTON:](#GP_SRC_BUTTON:) (const)
-- [GP_SRC_AXIS:](#GP_SRC_AXIS:) (const)
-- [GP_SRC_HAT:](#GP_SRC_HAT:) (const)
+- [GP_SRC_BUTTON](#GP_SRC_BUTTON) (const)
+- [GP_SRC_AXIS](#GP_SRC_AXIS) (const)
+- [GP_SRC_HAT](#GP_SRC_HAT) (const)
 - [GpBinding](#GpBinding) (struct)
 - [GpMapping](#GpMapping) (struct)
 - [GpGuid](#GpGuid) (struct)
@@ -59,9 +59,9 @@
 - [gp_rumble_envelope](#gp_rumble_envelope) (function)
 - [gp_rumble_mix](#gp_rumble_mix) (function)
 - [gp_rumble_send](#gp_rumble_send) (function)
-- [GP_EVENT_CONNECTED:](#GP_EVENT_CONNECTED:) (const)
-- [GP_EVENT_DISCONNECTED:](#GP_EVENT_DISCONNECTED:) (const)
-- [GP_EVENT_RECONNECTED:](#GP_EVENT_RECONNECTED:) (const)
+- [GP_EVENT_CONNECTED](#GP_EVENT_CONNECTED) (const)
+- [GP_EVENT_DISCONNECTED](#GP_EVENT_DISCONNECTED) (const)
+- [GP_EVENT_RECONNECTED](#GP_EVENT_RECONNECTED) (const)
 - [GpEvent](#GpEvent) (struct)
 - [GpHub](#GpHub) (struct)
 - [gp_hub_new](#gp_hub_new) (function)
@@ -89,7 +89,7 @@ pub fn gp_sdl_poll(controller: i64) -> GpState {
 
 ---
 
-## GP_BUTTON_A:
+## GP_BUTTON_A
 
 ```fides
 pub const GP_BUTTON_A: i64 = 0;
@@ -99,7 +99,7 @@ pub const GP_BUTTON_A: i64 = 0;
 
 ---
 
-## GP_BUTTON_B:
+## GP_BUTTON_B
 
 ```fides
 pub const GP_BUTTON_B: i64 = 1;
@@ -109,7 +109,7 @@ pub const GP_BUTTON_B: i64 = 1;
 
 ---
 
-## GP_BUTTON_X:
+## GP_BUTTON_X
 
 ```fides
 pub const GP_BUTTON_X: i64 = 2;
@@ -119,7 +119,7 @@ pub const GP_BUTTON_X: i64 = 2;
 
 ---
 
-## GP_BUTTON_Y:
+## GP_BUTTON_Y
 
 ```fides
 pub const GP_BUTTON_Y: i64 = 3;
@@ -129,7 +129,7 @@ pub const GP_BUTTON_Y: i64 = 3;
 
 ---
 
-## GP_BUTTON_BACK:
+## GP_BUTTON_BACK
 
 ```fides
 pub const GP_BUTTON_BACK: i64 = 4;
@@ -139,7 +139,7 @@ pub const GP_BUTTON_BACK: i64 = 4;
 
 ---
 
-## GP_BUTTON_GUIDE:
+## GP_BUTTON_GUIDE
 
 ```fides
 pub const GP_BUTTON_GUIDE: i64 = 5;
@@ -149,7 +149,7 @@ pub const GP_BUTTON_GUIDE: i64 = 5;
 
 ---
 
-## GP_BUTTON_START:
+## GP_BUTTON_START
 
 ```fides
 pub const GP_BUTTON_START: i64 = 6;
@@ -159,7 +159,7 @@ pub const GP_BUTTON_START: i64 = 6;
 
 ---
 
-## GP_BUTTON_LEFTSTICK:
+## GP_BUTTON_LEFTSTICK
 
 ```fides
 pub const GP_BUTTON_LEFTSTICK: i64 = 7;
@@ -169,7 +169,7 @@ pub const GP_BUTTON_LEFTSTICK: i64 = 7;
 
 ---
 
-## GP_BUTTON_RIGHTSTICK:
+## GP_BUTTON_RIGHTSTICK
 
 ```fides
 pub const GP_BUTTON_RIGHTSTICK: i64 = 8;
@@ -179,7 +179,7 @@ pub const GP_BUTTON_RIGHTSTICK: i64 = 8;
 
 ---
 
-## GP_BUTTON_LEFTSHOULDER:
+## GP_BUTTON_LEFTSHOULDER
 
 ```fides
 pub const GP_BUTTON_LEFTSHOULDER: i64 = 9;
@@ -189,7 +189,7 @@ pub const GP_BUTTON_LEFTSHOULDER: i64 = 9;
 
 ---
 
-## GP_BUTTON_RIGHTSHOULDER:
+## GP_BUTTON_RIGHTSHOULDER
 
 ```fides
 pub const GP_BUTTON_RIGHTSHOULDER: i64 = 10;
@@ -199,7 +199,7 @@ pub const GP_BUTTON_RIGHTSHOULDER: i64 = 10;
 
 ---
 
-## GP_BUTTON_DPAD_UP:
+## GP_BUTTON_DPAD_UP
 
 ```fides
 pub const GP_BUTTON_DPAD_UP: i64 = 11;
@@ -209,7 +209,7 @@ pub const GP_BUTTON_DPAD_UP: i64 = 11;
 
 ---
 
-## GP_BUTTON_DPAD_DOWN:
+## GP_BUTTON_DPAD_DOWN
 
 ```fides
 pub const GP_BUTTON_DPAD_DOWN: i64 = 12;
@@ -219,7 +219,7 @@ pub const GP_BUTTON_DPAD_DOWN: i64 = 12;
 
 ---
 
-## GP_BUTTON_DPAD_LEFT:
+## GP_BUTTON_DPAD_LEFT
 
 ```fides
 pub const GP_BUTTON_DPAD_LEFT: i64 = 13;
@@ -229,7 +229,7 @@ pub const GP_BUTTON_DPAD_LEFT: i64 = 13;
 
 ---
 
-## GP_BUTTON_DPAD_RIGHT:
+## GP_BUTTON_DPAD_RIGHT
 
 ```fides
 pub const GP_BUTTON_DPAD_RIGHT: i64 = 14;
@@ -239,7 +239,7 @@ pub const GP_BUTTON_DPAD_RIGHT: i64 = 14;
 
 ---
 
-## GP_BUTTON_MISC1:
+## GP_BUTTON_MISC1
 
 ```fides
 pub const GP_BUTTON_MISC1: i64 = 15;
@@ -249,7 +249,7 @@ pub const GP_BUTTON_MISC1: i64 = 15;
 
 ---
 
-## GP_BUTTON_TOUCHPAD:
+## GP_BUTTON_TOUCHPAD
 
 ```fides
 pub const GP_BUTTON_TOUCHPAD: i64 = 20;
@@ -259,7 +259,7 @@ pub const GP_BUTTON_TOUCHPAD: i64 = 20;
 
 ---
 
-## GP_BUTTON_COUNT:
+## GP_BUTTON_COUNT
 
 ```fides
 pub const GP_BUTTON_COUNT: i64 = 21;
@@ -269,7 +269,7 @@ pub const GP_BUTTON_COUNT: i64 = 21;
 
 ---
 
-## GP_AXIS_LEFTX:
+## GP_AXIS_LEFTX
 
 ```fides
 pub const GP_AXIS_LEFTX: i64 = 0;
@@ -279,7 +279,7 @@ pub const GP_AXIS_LEFTX: i64 = 0;
 
 ---
 
-## GP_AXIS_LEFTY:
+## GP_AXIS_LEFTY
 
 ```fides
 pub const GP_AXIS_LEFTY: i64 = 1;
@@ -289,7 +289,7 @@ pub const GP_AXIS_LEFTY: i64 = 1;
 
 ---
 
-## GP_AXIS_RIGHTX:
+## GP_AXIS_RIGHTX
 
 ```fides
 pub const GP_AXIS_RIGHTX: i64 = 2;
@@ -299,7 +299,7 @@ pub const GP_AXIS_RIGHTX: i64 = 2;
 
 ---
 
-## GP_AXIS_RIGHTY:
+## GP_AXIS_RIGHTY
 
 ```fides
 pub const GP_AXIS_RIGHTY: i64 = 3;
@@ -309,7 +309,7 @@ pub const GP_AXIS_RIGHTY: i64 = 3;
 
 ---
 
-## GP_AXIS_TRIGGERLEFT:
+## GP_AXIS_TRIGGERLEFT
 
 ```fides
 pub const GP_AXIS_TRIGGERLEFT: i64 = 4;
@@ -319,7 +319,7 @@ pub const GP_AXIS_TRIGGERLEFT: i64 = 4;
 
 ---
 
-## GP_AXIS_TRIGGERRIGHT:
+## GP_AXIS_TRIGGERRIGHT
 
 ```fides
 pub const GP_AXIS_TRIGGERRIGHT: i64 = 5;
@@ -329,7 +329,7 @@ pub const GP_AXIS_TRIGGERRIGHT: i64 = 5;
 
 ---
 
-## GP_AXIS_COUNT:
+## GP_AXIS_COUNT
 
 ```fides
 pub const GP_AXIS_COUNT: i64 = 6;
@@ -371,7 +371,7 @@ pub fn gp_axis_name(a: i64) -> str {
 
 ---
 
-## GP_SRC_BUTTON:
+## GP_SRC_BUTTON
 
 ```fides
 pub const GP_SRC_BUTTON: i64 = 0;
@@ -381,7 +381,7 @@ pub const GP_SRC_BUTTON: i64 = 0;
 
 ---
 
-## GP_SRC_AXIS:
+## GP_SRC_AXIS
 
 ```fides
 pub const GP_SRC_AXIS: i64 = 1;
@@ -391,7 +391,7 @@ pub const GP_SRC_AXIS: i64 = 1;
 
 ---
 
-## GP_SRC_HAT:
+## GP_SRC_HAT
 
 ```fides
 pub const GP_SRC_HAT: i64 = 2;
@@ -858,7 +858,7 @@ pub fn gp_rumble_send(controller: i64, motors: &Vec<i64>, ms: i64) -> i64 {
 
 ---
 
-## GP_EVENT_CONNECTED:
+## GP_EVENT_CONNECTED
 
 ```fides
 pub const GP_EVENT_CONNECTED: i64 = 1;
@@ -868,7 +868,7 @@ pub const GP_EVENT_CONNECTED: i64 = 1;
 
 ---
 
-## GP_EVENT_DISCONNECTED:
+## GP_EVENT_DISCONNECTED
 
 ```fides
 pub const GP_EVENT_DISCONNECTED: i64 = 2;
@@ -878,7 +878,7 @@ pub const GP_EVENT_DISCONNECTED: i64 = 2;
 
 ---
 
-## GP_EVENT_RECONNECTED:
+## GP_EVENT_RECONNECTED
 
 ```fides
 pub const GP_EVENT_RECONNECTED: i64 = 3;
@@ -1036,4 +1036,4 @@ pub fn gp_hub_connected(h: &GpHub) -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

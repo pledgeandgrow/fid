@@ -4,18 +4,18 @@
 
 ## Contents
 
-- [LW_JOIN_REQUEST:](#LW_JOIN_REQUEST:) (const)
-- [LW_JOIN_ACCEPT:](#LW_JOIN_ACCEPT:) (const)
-- [LW_UNCONFIRMED_UP:](#LW_UNCONFIRMED_UP:) (const)
-- [LW_UNCONFIRMED_DOWN:](#LW_UNCONFIRMED_DOWN:) (const)
-- [LW_CONFIRMED_UP:](#LW_CONFIRMED_UP:) (const)
-- [LW_CONFIRMED_DOWN:](#LW_CONFIRMED_DOWN:) (const)
-- [LW_PROPRIETARY:](#LW_PROPRIETARY:) (const)
-- [LW_DIR_UP:](#LW_DIR_UP:) (const)
-- [LW_DIR_DOWN:](#LW_DIR_DOWN:) (const)
-- [LW_MAX_FCNT_GAP:](#LW_MAX_FCNT_GAP:) (const)
-- [LW_ADR_ACK_LIMIT:](#LW_ADR_ACK_LIMIT:) (const)
-- [LW_ADR_ACK_DELAY:](#LW_ADR_ACK_DELAY:) (const)
+- [LW_JOIN_REQUEST](#LW_JOIN_REQUEST) (const)
+- [LW_JOIN_ACCEPT](#LW_JOIN_ACCEPT) (const)
+- [LW_UNCONFIRMED_UP](#LW_UNCONFIRMED_UP) (const)
+- [LW_UNCONFIRMED_DOWN](#LW_UNCONFIRMED_DOWN) (const)
+- [LW_CONFIRMED_UP](#LW_CONFIRMED_UP) (const)
+- [LW_CONFIRMED_DOWN](#LW_CONFIRMED_DOWN) (const)
+- [LW_PROPRIETARY](#LW_PROPRIETARY) (const)
+- [LW_DIR_UP](#LW_DIR_UP) (const)
+- [LW_DIR_DOWN](#LW_DIR_DOWN) (const)
+- [LW_MAX_FCNT_GAP](#LW_MAX_FCNT_GAP) (const)
+- [LW_ADR_ACK_LIMIT](#LW_ADR_ACK_LIMIT) (const)
+- [LW_ADR_ACK_DELAY](#LW_ADR_ACK_DELAY) (const)
 - [lw_aes_encrypt](#lw_aes_encrypt) (function)
 - [lw_aes_sbox](#lw_aes_sbox) (function)
 - [lw_aes_decrypt](#lw_aes_decrypt) (function)
@@ -42,16 +42,16 @@
 - [lw_data_encode](#lw_data_encode) (function)
 - [lw_data_decode](#lw_data_decode) (function)
 - [lw_fcnt_extend](#lw_fcnt_extend) (function)
-- [LW_CID_LINK_CHECK:](#LW_CID_LINK_CHECK:) (const)
-- [LW_CID_LINK_ADR:](#LW_CID_LINK_ADR:) (const)
-- [LW_CID_DUTY_CYCLE:](#LW_CID_DUTY_CYCLE:) (const)
-- [LW_CID_RX_PARAM_SETUP:](#LW_CID_RX_PARAM_SETUP:) (const)
-- [LW_CID_DEV_STATUS:](#LW_CID_DEV_STATUS:) (const)
-- [LW_CID_NEW_CHANNEL:](#LW_CID_NEW_CHANNEL:) (const)
-- [LW_CID_RX_TIMING_SETUP:](#LW_CID_RX_TIMING_SETUP:) (const)
-- [LW_CID_TX_PARAM_SETUP:](#LW_CID_TX_PARAM_SETUP:) (const)
-- [LW_CID_DL_CHANNEL:](#LW_CID_DL_CHANNEL:) (const)
-- [LW_CID_DEVICE_TIME:](#LW_CID_DEVICE_TIME:) (const)
+- [LW_CID_LINK_CHECK](#LW_CID_LINK_CHECK) (const)
+- [LW_CID_LINK_ADR](#LW_CID_LINK_ADR) (const)
+- [LW_CID_DUTY_CYCLE](#LW_CID_DUTY_CYCLE) (const)
+- [LW_CID_RX_PARAM_SETUP](#LW_CID_RX_PARAM_SETUP) (const)
+- [LW_CID_DEV_STATUS](#LW_CID_DEV_STATUS) (const)
+- [LW_CID_NEW_CHANNEL](#LW_CID_NEW_CHANNEL) (const)
+- [LW_CID_RX_TIMING_SETUP](#LW_CID_RX_TIMING_SETUP) (const)
+- [LW_CID_TX_PARAM_SETUP](#LW_CID_TX_PARAM_SETUP) (const)
+- [LW_CID_DL_CHANNEL](#LW_CID_DL_CHANNEL) (const)
+- [LW_CID_DEVICE_TIME](#LW_CID_DEVICE_TIME) (const)
 - [lw_mac_len](#lw_mac_len) (function)
 - [LwMacCmd](#LwMacCmd) (struct)
 - [lw_mac_parse](#lw_mac_parse) (function)
@@ -68,7 +68,7 @@
 - [lw_adr_downlink](#lw_adr_downlink) (function)
 - [lw_time_on_air_us](#lw_time_on_air_us) (function)
 
-## LW_JOIN_REQUEST:
+## LW_JOIN_REQUEST
 
 ```fides
 pub const LW_JOIN_REQUEST: i64 = 0;
@@ -78,7 +78,7 @@ pub const LW_JOIN_REQUEST: i64 = 0;
 
 ---
 
-## LW_JOIN_ACCEPT:
+## LW_JOIN_ACCEPT
 
 ```fides
 pub const LW_JOIN_ACCEPT: i64 = 1;
@@ -88,7 +88,7 @@ pub const LW_JOIN_ACCEPT: i64 = 1;
 
 ---
 
-## LW_UNCONFIRMED_UP:
+## LW_UNCONFIRMED_UP
 
 ```fides
 pub const LW_UNCONFIRMED_UP: i64 = 2;
@@ -98,7 +98,7 @@ pub const LW_UNCONFIRMED_UP: i64 = 2;
 
 ---
 
-## LW_UNCONFIRMED_DOWN:
+## LW_UNCONFIRMED_DOWN
 
 ```fides
 pub const LW_UNCONFIRMED_DOWN: i64 = 3;
@@ -108,7 +108,7 @@ pub const LW_UNCONFIRMED_DOWN: i64 = 3;
 
 ---
 
-## LW_CONFIRMED_UP:
+## LW_CONFIRMED_UP
 
 ```fides
 pub const LW_CONFIRMED_UP: i64 = 4;
@@ -118,7 +118,7 @@ pub const LW_CONFIRMED_UP: i64 = 4;
 
 ---
 
-## LW_CONFIRMED_DOWN:
+## LW_CONFIRMED_DOWN
 
 ```fides
 pub const LW_CONFIRMED_DOWN: i64 = 5;
@@ -128,7 +128,7 @@ pub const LW_CONFIRMED_DOWN: i64 = 5;
 
 ---
 
-## LW_PROPRIETARY:
+## LW_PROPRIETARY
 
 ```fides
 pub const LW_PROPRIETARY: i64 = 7;
@@ -138,7 +138,7 @@ pub const LW_PROPRIETARY: i64 = 7;
 
 ---
 
-## LW_DIR_UP:
+## LW_DIR_UP
 
 ```fides
 pub const LW_DIR_UP: i64 = 0;
@@ -148,7 +148,7 @@ pub const LW_DIR_UP: i64 = 0;
 
 ---
 
-## LW_DIR_DOWN:
+## LW_DIR_DOWN
 
 ```fides
 pub const LW_DIR_DOWN: i64 = 1;
@@ -158,7 +158,7 @@ pub const LW_DIR_DOWN: i64 = 1;
 
 ---
 
-## LW_MAX_FCNT_GAP:
+## LW_MAX_FCNT_GAP
 
 ```fides
 pub const LW_MAX_FCNT_GAP: i64 = 16384;
@@ -168,7 +168,7 @@ pub const LW_MAX_FCNT_GAP: i64 = 16384;
 
 ---
 
-## LW_ADR_ACK_LIMIT:
+## LW_ADR_ACK_LIMIT
 
 ```fides
 pub const LW_ADR_ACK_LIMIT: i64 = 64;
@@ -178,7 +178,7 @@ pub const LW_ADR_ACK_LIMIT: i64 = 64;
 
 ---
 
-## LW_ADR_ACK_DELAY:
+## LW_ADR_ACK_DELAY
 
 ```fides
 pub const LW_ADR_ACK_DELAY: i64 = 32;
@@ -695,7 +695,7 @@ pub fn lw_fcnt_extend(last: i64, fcnt16: i64) -> i64 {
 
 ---
 
-## LW_CID_LINK_CHECK:
+## LW_CID_LINK_CHECK
 
 ```fides
 pub const LW_CID_LINK_CHECK: i64 = 0x02;
@@ -705,7 +705,7 @@ pub const LW_CID_LINK_CHECK: i64 = 0x02;
 
 ---
 
-## LW_CID_LINK_ADR:
+## LW_CID_LINK_ADR
 
 ```fides
 pub const LW_CID_LINK_ADR: i64 = 0x03;
@@ -715,7 +715,7 @@ pub const LW_CID_LINK_ADR: i64 = 0x03;
 
 ---
 
-## LW_CID_DUTY_CYCLE:
+## LW_CID_DUTY_CYCLE
 
 ```fides
 pub const LW_CID_DUTY_CYCLE: i64 = 0x04;
@@ -725,7 +725,7 @@ pub const LW_CID_DUTY_CYCLE: i64 = 0x04;
 
 ---
 
-## LW_CID_RX_PARAM_SETUP:
+## LW_CID_RX_PARAM_SETUP
 
 ```fides
 pub const LW_CID_RX_PARAM_SETUP: i64 = 0x05;
@@ -735,7 +735,7 @@ pub const LW_CID_RX_PARAM_SETUP: i64 = 0x05;
 
 ---
 
-## LW_CID_DEV_STATUS:
+## LW_CID_DEV_STATUS
 
 ```fides
 pub const LW_CID_DEV_STATUS: i64 = 0x06;
@@ -745,7 +745,7 @@ pub const LW_CID_DEV_STATUS: i64 = 0x06;
 
 ---
 
-## LW_CID_NEW_CHANNEL:
+## LW_CID_NEW_CHANNEL
 
 ```fides
 pub const LW_CID_NEW_CHANNEL: i64 = 0x07;
@@ -755,7 +755,7 @@ pub const LW_CID_NEW_CHANNEL: i64 = 0x07;
 
 ---
 
-## LW_CID_RX_TIMING_SETUP:
+## LW_CID_RX_TIMING_SETUP
 
 ```fides
 pub const LW_CID_RX_TIMING_SETUP: i64 = 0x08;
@@ -765,7 +765,7 @@ pub const LW_CID_RX_TIMING_SETUP: i64 = 0x08;
 
 ---
 
-## LW_CID_TX_PARAM_SETUP:
+## LW_CID_TX_PARAM_SETUP
 
 ```fides
 pub const LW_CID_TX_PARAM_SETUP: i64 = 0x09;
@@ -775,7 +775,7 @@ pub const LW_CID_TX_PARAM_SETUP: i64 = 0x09;
 
 ---
 
-## LW_CID_DL_CHANNEL:
+## LW_CID_DL_CHANNEL
 
 ```fides
 pub const LW_CID_DL_CHANNEL: i64 = 0x0A;
@@ -785,7 +785,7 @@ pub const LW_CID_DL_CHANNEL: i64 = 0x0A;
 
 ---
 
-## LW_CID_DEVICE_TIME:
+## LW_CID_DEVICE_TIME
 
 ```fides
 pub const LW_CID_DEVICE_TIME: i64 = 0x0D;
@@ -1092,4 +1092,4 @@ pub fn lw_time_on_air_us(pl: i64, sf: i64, bw_khz: i64, cr: i64, preamble: i64, 
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

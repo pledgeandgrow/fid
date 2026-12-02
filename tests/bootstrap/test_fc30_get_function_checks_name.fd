@@ -1,0 +1,60 @@
+// FC30: IrModule_get_function (compiler/ir.fd) returned
+// `functions[at - 1]` from the lazy name index without checking that the
+// position still held that name. A pass that replaces `module.functions`
+// without HashMap_clear(module.fn_index) (AGENTS.md item 14) then got
+// another function back for a name, or one for a name that is gone. It
+// now goes through IrModule_fn_pos, which checks the name and rebuilds a
+// stale index. Runs on every backend that compiles the compiler's own IR
+// module (run, ccompile, emit, --nat).
+//
+// Expected output:
+// before: b
+// reordered a: a
+// reordered b: b
+// reordered c: c
+// removed b: none
+// still a: a
+use core;
+use vec;
+use string;
+use compiler::ast;
+use compiler::ir;
+
+fn name_of(m: &IrModule, n: str) -> str {
+    match IrModule_get_function(m, n) {
+        OptIrFunction::Some(f) => {
+            return f.name;
+        }
+        OptIrFunction::None => {
+            return "none";
+        }
+    }
+    return "none";
+}
+
+fn main() -> i64 {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, IrFunction_new("a", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("b", IrType::I64));
+    IrModule_add_function(&mut m, IrFunction_new("c", IrType::I64));
+    // index every name: a -> 1, b -> 2, c -> 3
+    println("before: " + name_of(&m, "b"));
+    // the list replaced in another order, the index left as it was
+    var fs: Vec<IrFunctionEntry> = Vec::new();
+    fs.push(IrFunctionEntry_new("c", IrFunction_new("c", IrType::I64)));
+    fs.push(IrFunctionEntry_new("a", IrFunction_new("a", IrType::I64)));
+    fs.push(IrFunctionEntry_new("b", IrFunction_new("b", IrType::I64)));
+    m.functions = fs;
+    println("reordered a: " + name_of(&m, "a"));
+    println("reordered b: " + name_of(&m, "b"));
+    println("reordered c: " + name_of(&m, "c"));
+    // a name that is gone is not found (it read the entry now at its old
+    // position)
+    var fs2: Vec<IrFunctionEntry> = Vec::new();
+    fs2.push(IrFunctionEntry_new("c", IrFunction_new("c", IrType::I64)));
+    fs2.push(IrFunctionEntry_new("a", IrFunction_new("a", IrType::I64)));
+    m.functions = fs2;
+    println("removed b: " + name_of(&m, "b"));
+    println("still a: " + name_of(&m, "a"));
+    return 0;
+}

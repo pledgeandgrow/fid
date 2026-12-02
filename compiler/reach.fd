@@ -384,7 +384,7 @@ fn rc_collect_stmt(stmt: Stmt, names: i64) {
 fn rc_collect_expr(expr: Expr, names: i64) {
     match expr {
         Expr::StringLit(s) => {
-            if str_len(s) > 0 && str_len(s) < 128 {
+            if !g_rc_no_strings && str_len(s) > 0 && str_len(s) < 128 {
                 rc_name(names, s);
             }
         }
@@ -554,4 +554,65 @@ fn rc_collect_expr(expr: Expr, names: i64) {
         _ => {
         }
     }
+}
+
+/// OM31: collect the names an expression mentions for another
+/// reachability client (codegen_c's global-initializer edges).
+pub fn reach_collect_expr_names(expr: Expr, names: i64) {
+    rc_collect_expr(expr, names);
+}
+
+// CN34 (Dec 2): `fid check` lowered the whole program for the lock-order
+// check (lockcheck.fd), which only looks at functions that call a lock
+// acquire (p_mutex_lock, sync_mutex_lock, SyncMutex_lock) directly or
+// through calls. A program whose code mentions none of them has no such
+// function, so its check needs no lowering: 0.1 s of hello's check, 1.2 s
+// at 100k lines, 23 s of `check compiler/main.fd`. String literals are not
+// calls to the lock check (a name in a string, as the compiler's own tables
+// hold, starts nothing it follows), so they are not counted here.
+var g_rc_no_strings: bool = false;
+
+/// CN34: does any body of `program` (functions, impl and trait impl
+/// methods, global and constant initializers) mention a lock acquire, by
+/// a call, a path, a function value or a `.lock()` method call?
+pub fn reach_mentions_lock(program: Program) -> bool {
+    var names: i64 = HashMap_new();
+    g_rc_no_strings = true;
+    var fi: i64 = 0;
+    while fi < program.funcs.len() {
+        rc_collect_func(program.funcs.get(fi), names);
+        fi = fi + 1;
+    }
+    var ii: i64 = 0;
+    while ii < program.impls.len() {
+        var ms: Vec<Func> = program.impls.get(ii).methods;
+        var mi: i64 = 0;
+        while mi < ms.len() {
+            rc_collect_func(ms.get(mi), names);
+            mi = mi + 1;
+        }
+        ii = ii + 1;
+    }
+    var ti: i64 = 0;
+    while ti < program.trait_impls.len() {
+        var tms: Vec<Func> = program.trait_impls.get(ti).methods;
+        var tm: i64 = 0;
+        while tm < tms.len() {
+            rc_collect_func(tms.get(tm), names);
+            tm = tm + 1;
+        }
+        ti = ti + 1;
+    }
+    var gi: i64 = 0;
+    while gi < program.globals.len() {
+        rc_collect_expr(program.globals.get(gi).init, names);
+        gi = gi + 1;
+    }
+    var ki: i64 = 0;
+    while ki < program.consts.len() {
+        rc_collect_expr(program.consts.get(ki).expr, names);
+        ki = ki + 1;
+    }
+    g_rc_no_strings = false;
+    return HashMap_contains(names, "p_mutex_lock") || HashMap_contains(names, "sync_mutex_lock") || HashMap_contains(names, "SyncMutex_lock") || HashMap_contains(names, "#m:lock");
 }

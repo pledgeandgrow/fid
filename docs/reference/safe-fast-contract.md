@@ -85,9 +85,13 @@ carry an asterisk:
   copy-on-write are not atomic, so simultaneous sends of one value, or a
   mutation while a send copy walks it, are the edges the type system must
   exclude rather than the run time.
-- **Regions** (CN53): nothing yet prevents use of a region's memory after
-  the region ends; arenas exist only behind `FID_REGION_ARENA=1` on the C
-  path; the other backends treat regions as scopes.
+- **Regions** (CN53, Dec 1): a reference into a region cannot leave it
+  (escape rules), a handle made in a region needs `unsafe`, and a value
+  kept outside a region gets an owner of its own (copied out of the arena
+  where there is one; same output and no leaks on run, C with and without
+  arenas, pe_ir, `--nat` and the Linux targets). Arenas exist only behind
+  `FID_REGION_ARENA=1` on the C path; elsewhere a region allocates nothing
+  of its own, which is why it needs no copy-out (reference §8.6).
 - **The trusted base** (CN55): the `unsafe` rules are enforced in user
   code, while `stdlib/core.fd`, the runtimes and the compiler's own modules
   are exempt; calls through function values and methods of generic structs

@@ -4,19 +4,19 @@
 
 ## Contents
 
-- [NAT_A64:](#NAT_A64:) (const)
-- [NAT_RV64:](#NAT_RV64:) (const)
-- [NAT_IMAGE_BASE:](#NAT_IMAGE_BASE:) (const)
-- [NATFIX_A64_B26:](#NATFIX_A64_B26:) (const)
-- [NATFIX_A64_B19:](#NATFIX_A64_B19:) (const)
-- [NATFIX_A64_ADRP_ADD:](#NATFIX_A64_ADRP_ADD:) (const)
-- [NATFIX_RV_JAL:](#NATFIX_RV_JAL:) (const)
-- [NATFIX_RV_AUIPC_I:](#NATFIX_RV_AUIPC_I:) (const)
-- [NATFIX_ABS64:](#NATFIX_ABS64:) (const)
-- [NATFIX_X64_REL8:](#NATFIX_X64_REL8:) (const)
-- [NATFIX_RV_B12:](#NATFIX_RV_B12:) (const)
-- [NATFIX_A64_B14:](#NATFIX_A64_B14:) (const)
-- [NATFIX_SELF32:](#NATFIX_SELF32:) (const)
+- [NAT_A64](#NAT_A64) (const)
+- [NAT_RV64](#NAT_RV64) (const)
+- [NAT_IMAGE_BASE](#NAT_IMAGE_BASE) (const)
+- [NATFIX_A64_B26](#NATFIX_A64_B26) (const)
+- [NATFIX_A64_B19](#NATFIX_A64_B19) (const)
+- [NATFIX_A64_ADRP_ADD](#NATFIX_A64_ADRP_ADD) (const)
+- [NATFIX_RV_JAL](#NATFIX_RV_JAL) (const)
+- [NATFIX_RV_AUIPC_I](#NATFIX_RV_AUIPC_I) (const)
+- [NATFIX_ABS64](#NATFIX_ABS64) (const)
+- [NATFIX_X64_REL8](#NATFIX_X64_REL8) (const)
+- [NATFIX_RV_B12](#NATFIX_RV_B12) (const)
+- [NATFIX_A64_B14](#NATFIX_A64_B14) (const)
+- [NATFIX_SELF32](#NATFIX_SELF32) (const)
 - [NatFix](#NatFix) (struct)
 - [NatEnc](#NatEnc) (struct)
 - [NatEnc_new](#NatEnc_new) (function)
@@ -30,22 +30,22 @@
 - [NatEnc_fix](#NatEnc_fix) (function)
 - [NatEnc_fix_at](#NatEnc_fix_at) (function)
 - [NatEnc_resolve](#NatEnc_resolve) (function)
-- [A64_SP:](#A64_SP:) (const)
-- [A64_ZR:](#A64_ZR:) (const)
-- [A64_FP:](#A64_FP:) (const)
-- [A64_LR:](#A64_LR:) (const)
-- [A64_EQ:](#A64_EQ:) (const)
-- [A64_NE:](#A64_NE:) (const)
-- [A64_HS:](#A64_HS:) (const)
-- [A64_LO:](#A64_LO:) (const)
-- [A64_MI:](#A64_MI:) (const)
-- [A64_VS:](#A64_VS:) (const)
-- [A64_HI:](#A64_HI:) (const)
-- [A64_LS:](#A64_LS:) (const)
-- [A64_GE:](#A64_GE:) (const)
-- [A64_LT:](#A64_LT:) (const)
-- [A64_GT:](#A64_GT:) (const)
-- [A64_LE:](#A64_LE:) (const)
+- [A64_SP](#A64_SP) (const)
+- [A64_ZR](#A64_ZR) (const)
+- [A64_FP](#A64_FP) (const)
+- [A64_LR](#A64_LR) (const)
+- [A64_EQ](#A64_EQ) (const)
+- [A64_NE](#A64_NE) (const)
+- [A64_HS](#A64_HS) (const)
+- [A64_LO](#A64_LO) (const)
+- [A64_MI](#A64_MI) (const)
+- [A64_VS](#A64_VS) (const)
+- [A64_HI](#A64_HI) (const)
+- [A64_LS](#A64_LS) (const)
+- [A64_GE](#A64_GE) (const)
+- [A64_LT](#A64_LT) (const)
+- [A64_GT](#A64_GT) (const)
+- [A64_LE](#A64_LE) (const)
 - [a64_rrr](#a64_rrr) (function)
 - [a64_add](#a64_add) (function)
 - [a64_adds](#a64_adds) (function)
@@ -150,26 +150,26 @@
 - [a64_cbnz_words](#a64_cbnz_words) (function)
 - [a64_tbz_words](#a64_tbz_words) (function)
 - [a64_tbz_label](#a64_tbz_label) (function)
-- [RV_ZERO:](#RV_ZERO:) (const)
-- [RV_RA:](#RV_RA:) (const)
-- [RV_SP:](#RV_SP:) (const)
-- [RV_S0:](#RV_S0:) (const)
-- [RV_A0:](#RV_A0:) (const)
-- [RV_A7:](#RV_A7:) (const)
-- [RV_T0:](#RV_T0:) (const)
-- [RV_T6:](#RV_T6:) (const)
+- [RV_ZERO](#RV_ZERO) (const)
+- [RV_RA](#RV_RA) (const)
+- [RV_SP](#RV_SP) (const)
+- [RV_S0](#RV_S0) (const)
+- [RV_A0](#RV_A0) (const)
+- [RV_A7](#RV_A7) (const)
+- [RV_T0](#RV_T0) (const)
+- [RV_T6](#RV_T6) (const)
 - [rv_r](#rv_r) (function)
 - [rv_i](#rv_i) (function)
 - [rv_s](#rv_s) (function)
 - [rv_b_off](#rv_b_off) (function)
 - [rv_b_label](#rv_b_label) (function)
 - [rv_call_near](#rv_call_near) (function)
-- [RV_BEQ:](#RV_BEQ:) (const)
-- [RV_BNE:](#RV_BNE:) (const)
-- [RV_BLT:](#RV_BLT:) (const)
-- [RV_BGE:](#RV_BGE:) (const)
-- [RV_BLTU:](#RV_BLTU:) (const)
-- [RV_BGEU:](#RV_BGEU:) (const)
+- [RV_BEQ](#RV_BEQ) (const)
+- [RV_BNE](#RV_BNE) (const)
+- [RV_BLT](#RV_BLT) (const)
+- [RV_BGE](#RV_BGE) (const)
+- [RV_BLTU](#RV_BLTU) (const)
+- [RV_BGEU](#RV_BGEU) (const)
 - [rv_add](#rv_add) (function)
 - [rv_sub](#rv_sub) (function)
 - [rv_sll](#rv_sll) (function)
@@ -257,7 +257,7 @@
 - [nat_rvc_unit_check](#nat_rvc_unit_check) (function)
 - [nat_elf_page](#nat_elf_page) (function)
 - [nat_elf_image_base](#nat_elf_image_base) (function)
-- [NAT_ELF_NOTE_AT:](#NAT_ELF_NOTE_AT:) (const)
+- [NAT_ELF_NOTE_AT](#NAT_ELF_NOTE_AT) (const)
 - [nat_elf_osabi](#nat_elf_osabi) (function)
 - [nat_elf_note_name](#nat_elf_note_name) (function)
 - [nat_elf_note_section](#nat_elf_note_section) (function)
@@ -282,7 +282,7 @@
 - [nat_pe_unwind_pdata](#nat_pe_unwind_pdata) (function)
 - [nat_pe_unwind](#nat_pe_unwind) (function)
 - [nat_pe_set_dir](#nat_pe_set_dir) (function)
-- [NAT_PE_CODE_VA:](#NAT_PE_CODE_VA:) (const)
+- [NAT_PE_CODE_VA](#NAT_PE_CODE_VA) (const)
 - [nat_pe_add_sections](#nat_pe_add_sections) (function)
 - [nat_pe_symbols_pre](#nat_pe_symbols_pre) (function)
 - [nat_pe_debug](#nat_pe_debug) (function)
@@ -302,23 +302,23 @@
 - [nat_eh_frame](#nat_eh_frame) (function)
 - [nat_eh_frame_hdr](#nat_eh_frame_hdr) (function)
 - [nat_elf_eh_frame](#nat_elf_eh_frame) (function)
-- [NAT_X64:](#NAT_X64:) (const)
-- [NATFIX_X64_REL32:](#NATFIX_X64_REL32:) (const)
-- [NATFIX_RVA32:](#NATFIX_RVA32:) (const)
-- [X64_O:](#X64_O:) (const)
-- [X64_B:](#X64_B:) (const)
-- [X64_AE:](#X64_AE:) (const)
-- [X64_E:](#X64_E:) (const)
-- [X64_NE:](#X64_NE:) (const)
-- [X64_BE:](#X64_BE:) (const)
-- [X64_A:](#X64_A:) (const)
-- [X64_S:](#X64_S:) (const)
-- [X64_P:](#X64_P:) (const)
-- [X64_NP:](#X64_NP:) (const)
-- [X64_L:](#X64_L:) (const)
-- [X64_GE:](#X64_GE:) (const)
-- [X64_LE:](#X64_LE:) (const)
-- [X64_G:](#X64_G:) (const)
+- [NAT_X64](#NAT_X64) (const)
+- [NATFIX_X64_REL32](#NATFIX_X64_REL32) (const)
+- [NATFIX_RVA32](#NATFIX_RVA32) (const)
+- [X64_O](#X64_O) (const)
+- [X64_B](#X64_B) (const)
+- [X64_AE](#X64_AE) (const)
+- [X64_E](#X64_E) (const)
+- [X64_NE](#X64_NE) (const)
+- [X64_BE](#X64_BE) (const)
+- [X64_A](#X64_A) (const)
+- [X64_S](#X64_S) (const)
+- [X64_P](#X64_P) (const)
+- [X64_NP](#X64_NP) (const)
+- [X64_L](#X64_L) (const)
+- [X64_GE](#X64_GE) (const)
+- [X64_LE](#X64_LE) (const)
+- [X64_G](#X64_G) (const)
 - [x64_rex](#x64_rex) (function)
 - [x64_modrm_rr](#x64_modrm_rr) (function)
 - [NatEnc_u32](#NatEnc_u32) (function)
@@ -381,19 +381,19 @@
 - [x64_mfence](#x64_mfence) (function)
 - [x64_add_imm](#x64_add_imm) (function)
 - [x64_sub_imm](#x64_sub_imm) (function)
-- [NVK_ADD64:](#NVK_ADD64:) (const)
-- [NVK_SUB64:](#NVK_SUB64:) (const)
-- [NVK_ADD32:](#NVK_ADD32:) (const)
-- [NVK_SUB32:](#NVK_SUB32:) (const)
-- [NVK_MUL32:](#NVK_MUL32:) (const)
-- [NVK_AND:](#NVK_AND:) (const)
-- [NVK_OR:](#NVK_OR:) (const)
-- [NVK_XOR:](#NVK_XOR:) (const)
-- [NVK_FADD64:](#NVK_FADD64:) (const)
-- [NVK_FSUB64:](#NVK_FSUB64:) (const)
-- [NVK_FMUL64:](#NVK_FMUL64:) (const)
-- [NVK_FDIV64:](#NVK_FDIV64:) (const)
-- [NVK_LAST:](#NVK_LAST:) (const)
+- [NVK_ADD64](#NVK_ADD64) (const)
+- [NVK_SUB64](#NVK_SUB64) (const)
+- [NVK_ADD32](#NVK_ADD32) (const)
+- [NVK_SUB32](#NVK_SUB32) (const)
+- [NVK_MUL32](#NVK_MUL32) (const)
+- [NVK_AND](#NVK_AND) (const)
+- [NVK_OR](#NVK_OR) (const)
+- [NVK_XOR](#NVK_XOR) (const)
+- [NVK_FADD64](#NVK_FADD64) (const)
+- [NVK_FSUB64](#NVK_FSUB64) (const)
+- [NVK_FMUL64](#NVK_FMUL64) (const)
+- [NVK_FDIV64](#NVK_FDIV64) (const)
+- [NVK_LAST](#NVK_LAST) (const)
 - [nvk_commutes](#nvk_commutes) (function)
 - [x64_vec](#x64_vec) (function)
 - [x64_vld](#x64_vld) (function)
@@ -454,16 +454,16 @@
 - [t_nop](#t_nop) (function)
 - [t_udf](#t_udf) (function)
 - [t_bkpt](#t_bkpt) (function)
-- [TDP_AND:](#TDP_AND:) (const)
-- [TDP_BIC:](#TDP_BIC:) (const)
-- [TDP_ORR:](#TDP_ORR:) (const)
-- [TDP_ORN:](#TDP_ORN:) (const)
-- [TDP_EOR:](#TDP_EOR:) (const)
-- [TDP_ADD:](#TDP_ADD:) (const)
-- [TDP_ADC:](#TDP_ADC:) (const)
-- [TDP_SBC:](#TDP_SBC:) (const)
-- [TDP_SUB:](#TDP_SUB:) (const)
-- [TDP_RSB:](#TDP_RSB:) (const)
+- [TDP_AND](#TDP_AND) (const)
+- [TDP_BIC](#TDP_BIC) (const)
+- [TDP_ORR](#TDP_ORR) (const)
+- [TDP_ORN](#TDP_ORN) (const)
+- [TDP_EOR](#TDP_EOR) (const)
+- [TDP_ADD](#TDP_ADD) (const)
+- [TDP_ADC](#TDP_ADC) (const)
+- [TDP_SBC](#TDP_SBC) (const)
+- [TDP_SUB](#TDP_SUB) (const)
+- [TDP_RSB](#TDP_RSB) (const)
 - [t2_dp](#t2_dp) (function)
 - [t2_dpi](#t2_dpi) (function)
 - [t2_shift_imm](#t2_shift_imm) (function)
@@ -485,8 +485,8 @@
 - [x64_xchg_mem](#x64_xchg_mem) (function)
 - [x64_lock_xadd](#x64_lock_xadd) (function)
 - [x64_lock_cmpxchg](#x64_lock_cmpxchg) (function)
-- [NAT_MACHO_BASE:](#NAT_MACHO_BASE:) (const)
-- [NAT_MACHO_HDR:](#NAT_MACHO_HDR:) (const)
+- [NAT_MACHO_BASE](#NAT_MACHO_BASE) (const)
+- [NAT_MACHO_HDR](#NAT_MACHO_HDR) (const)
 - [nat_macho_set_platform](#nat_macho_set_platform) (function)
 - [nat_macho_dylib_path](#nat_macho_dylib_path) (function)
 - [nat_macho_import](#nat_macho_import) (function)
@@ -543,14 +543,14 @@
 - [nsf_f2i_ok](#nsf_f2i_ok) (function)
 - [nsf_f2i](#nsf_f2i) (function)
 - [nsf_i2f](#nsf_i2f) (function)
-- [NSEL_FBIN:](#NSEL_FBIN:) (const)
-- [NSEL_FCMP:](#NSEL_FCMP:) (const)
-- [NSEL_I2F:](#NSEL_I2F:) (const)
-- [NSEL_F2I:](#NSEL_F2I:) (const)
-- [NSEL_BNEZ:](#NSEL_BNEZ:) (const)
-- [NSEL_BEQZ:](#NSEL_BEQZ:) (const)
-- [NSEL_BRCC:](#NSEL_BRCC:) (const)
-- [NSEL_TBNZ:](#NSEL_TBNZ:) (const)
+- [NSEL_FBIN](#NSEL_FBIN) (const)
+- [NSEL_FCMP](#NSEL_FCMP) (const)
+- [NSEL_I2F](#NSEL_I2F) (const)
+- [NSEL_F2I](#NSEL_F2I) (const)
+- [NSEL_BNEZ](#NSEL_BNEZ) (const)
+- [NSEL_BEQZ](#NSEL_BEQZ) (const)
+- [NSEL_BRCC](#NSEL_BRCC) (const)
+- [NSEL_TBNZ](#NSEL_TBNZ) (const)
 - [nsf_values](#nsf_values) (function)
 - [nat_sel_fref](#nat_sel_fref) (function)
 - [nat_sel_eval_float](#nat_sel_eval_float) (function)
@@ -558,7 +558,7 @@
 - [nat_sel_eval_branch](#nat_sel_eval_branch) (function)
 - [nat_sel_eval_call](#nat_sel_eval_call) (function)
 
-## NAT_A64:
+## NAT_A64
 
 ```fides
 pub const NAT_A64: i64 = 1;
@@ -568,7 +568,7 @@ pub const NAT_A64: i64 = 1;
 
 ---
 
-## NAT_RV64:
+## NAT_RV64
 
 ```fides
 pub const NAT_RV64: i64 = 2;
@@ -578,7 +578,7 @@ pub const NAT_RV64: i64 = 2;
 
 ---
 
-## NAT_IMAGE_BASE:
+## NAT_IMAGE_BASE
 
 Where the image (code, then data) is mapped: file offset 0x1000 holds
 it, the ELF header is in front, one segment maps the file at 0x400000.
@@ -591,7 +591,7 @@ pub const NAT_IMAGE_BASE: i64 = 0x401000;
 
 ---
 
-## NATFIX_A64_B26:
+## NATFIX_A64_B26
 
 ```fides
 pub const NATFIX_A64_B26: i64 = 1;  // B, BL: imm26 words
@@ -601,7 +601,7 @@ pub const NATFIX_A64_B26: i64 = 1;  // B, BL: imm26 words
 
 ---
 
-## NATFIX_A64_B19:
+## NATFIX_A64_B19
 
 ```fides
 pub const NATFIX_A64_B19: i64 = 2;  // B.cond, CBZ, CBNZ: imm19 at bit 5
@@ -611,7 +611,7 @@ pub const NATFIX_A64_B19: i64 = 2;  // B.cond, CBZ, CBNZ: imm19 at bit 5
 
 ---
 
-## NATFIX_A64_ADRP_ADD:
+## NATFIX_A64_ADRP_ADD
 
 ```fides
 pub const NATFIX_A64_ADRP_ADD: i64 = 3;  // ADRP + ADD lo12: the label's address
@@ -621,7 +621,7 @@ pub const NATFIX_A64_ADRP_ADD: i64 = 3;  // ADRP + ADD lo12: the label's address
 
 ---
 
-## NATFIX_RV_JAL:
+## NATFIX_RV_JAL
 
 ```fides
 pub const NATFIX_RV_JAL: i64 = 4;  // JAL: J-type imm20
@@ -631,7 +631,7 @@ pub const NATFIX_RV_JAL: i64 = 4;  // JAL: J-type imm20
 
 ---
 
-## NATFIX_RV_AUIPC_I:
+## NATFIX_RV_AUIPC_I
 
 ```fides
 pub const NATFIX_RV_AUIPC_I: i64 = 5;  // AUIPC + I-type (ADDI, JALR): pc-relative
@@ -641,7 +641,7 @@ pub const NATFIX_RV_AUIPC_I: i64 = 5;  // AUIPC + I-type (ADDI, JALR): pc-relati
 
 ---
 
-## NATFIX_ABS64:
+## NATFIX_ABS64
 
 ```fides
 pub const NATFIX_ABS64: i64 = 6;  // 8 data bytes: the label's absolute address
@@ -651,7 +651,7 @@ pub const NATFIX_ABS64: i64 = 6;  // 8 data bytes: the label's absolute address
 
 ---
 
-## NATFIX_X64_REL8:
+## NATFIX_X64_REL8
 
 ```fides
 pub const NATFIX_X64_REL8: i64 = 9;  // 1 byte: rel8 from the end of that byte
@@ -661,7 +661,7 @@ pub const NATFIX_X64_REL8: i64 = 9;  // 1 byte: rel8 from the end of that byte
 
 ---
 
-## NATFIX_RV_B12:
+## NATFIX_RV_B12
 
 ```fides
 pub const NATFIX_RV_B12: i64 = 10;  // B-type word: imm[12:1], -4096..4094
@@ -671,7 +671,7 @@ pub const NATFIX_RV_B12: i64 = 10;  // B-type word: imm[12:1], -4096..4094
 
 ---
 
-## NATFIX_A64_B14:
+## NATFIX_A64_B14
 
 ```fides
 pub const NATFIX_A64_B14: i64 = 21;
@@ -681,7 +681,7 @@ pub const NATFIX_A64_B14: i64 = 21;
 
 ---
 
-## NATFIX_SELF32:
+## NATFIX_SELF32
 
 ```fides
 pub const NATFIX_SELF32: i64 = 22;
@@ -905,7 +905,7 @@ pub fn NatEnc_resolve(e: &mut NatEnc) -> str {
 
 ---
 
-## A64_SP:
+## A64_SP
 
 ```fides
 pub const A64_SP: i64 = 31;
@@ -915,7 +915,7 @@ pub const A64_SP: i64 = 31;
 
 ---
 
-## A64_ZR:
+## A64_ZR
 
 ```fides
 pub const A64_ZR: i64 = 31;
@@ -925,7 +925,7 @@ pub const A64_ZR: i64 = 31;
 
 ---
 
-## A64_FP:
+## A64_FP
 
 ```fides
 pub const A64_FP: i64 = 29;
@@ -935,7 +935,7 @@ pub const A64_FP: i64 = 29;
 
 ---
 
-## A64_LR:
+## A64_LR
 
 ```fides
 pub const A64_LR: i64 = 30;  // Condition codes
@@ -945,7 +945,7 @@ pub const A64_LR: i64 = 30;  // Condition codes
 
 ---
 
-## A64_EQ:
+## A64_EQ
 
 ```fides
 pub const A64_EQ: i64 = 0;
@@ -955,7 +955,7 @@ pub const A64_EQ: i64 = 0;
 
 ---
 
-## A64_NE:
+## A64_NE
 
 ```fides
 pub const A64_NE: i64 = 1;
@@ -965,7 +965,7 @@ pub const A64_NE: i64 = 1;
 
 ---
 
-## A64_HS:
+## A64_HS
 
 ```fides
 pub const A64_HS: i64 = 2;
@@ -975,7 +975,7 @@ pub const A64_HS: i64 = 2;
 
 ---
 
-## A64_LO:
+## A64_LO
 
 ```fides
 pub const A64_LO: i64 = 3;
@@ -985,7 +985,7 @@ pub const A64_LO: i64 = 3;
 
 ---
 
-## A64_MI:
+## A64_MI
 
 ```fides
 pub const A64_MI: i64 = 4;
@@ -995,7 +995,7 @@ pub const A64_MI: i64 = 4;
 
 ---
 
-## A64_VS:
+## A64_VS
 
 ```fides
 pub const A64_VS: i64 = 6;
@@ -1005,7 +1005,7 @@ pub const A64_VS: i64 = 6;
 
 ---
 
-## A64_HI:
+## A64_HI
 
 ```fides
 pub const A64_HI: i64 = 8;
@@ -1015,7 +1015,7 @@ pub const A64_HI: i64 = 8;
 
 ---
 
-## A64_LS:
+## A64_LS
 
 ```fides
 pub const A64_LS: i64 = 9;
@@ -1025,7 +1025,7 @@ pub const A64_LS: i64 = 9;
 
 ---
 
-## A64_GE:
+## A64_GE
 
 ```fides
 pub const A64_GE: i64 = 10;
@@ -1035,7 +1035,7 @@ pub const A64_GE: i64 = 10;
 
 ---
 
-## A64_LT:
+## A64_LT
 
 ```fides
 pub const A64_LT: i64 = 11;
@@ -1045,7 +1045,7 @@ pub const A64_LT: i64 = 11;
 
 ---
 
-## A64_GT:
+## A64_GT
 
 ```fides
 pub const A64_GT: i64 = 12;
@@ -1055,7 +1055,7 @@ pub const A64_GT: i64 = 12;
 
 ---
 
-## A64_LE:
+## A64_LE
 
 ```fides
 pub const A64_LE: i64 = 13;
@@ -2890,7 +2890,7 @@ pub fn a64_tbz_label(e: &mut NatEnc, t: i64, bit: i64, nz: bool, label: i64) {
 
 ---
 
-## RV_ZERO:
+## RV_ZERO
 
 ```fides
 pub const RV_ZERO: i64 = 0;
@@ -2900,7 +2900,7 @@ pub const RV_ZERO: i64 = 0;
 
 ---
 
-## RV_RA:
+## RV_RA
 
 ```fides
 pub const RV_RA: i64 = 1;
@@ -2910,7 +2910,7 @@ pub const RV_RA: i64 = 1;
 
 ---
 
-## RV_SP:
+## RV_SP
 
 ```fides
 pub const RV_SP: i64 = 2;
@@ -2920,7 +2920,7 @@ pub const RV_SP: i64 = 2;
 
 ---
 
-## RV_S0:
+## RV_S0
 
 ```fides
 pub const RV_S0: i64 = 8;
@@ -2930,7 +2930,7 @@ pub const RV_S0: i64 = 8;
 
 ---
 
-## RV_A0:
+## RV_A0
 
 ```fides
 pub const RV_A0: i64 = 10;
@@ -2940,7 +2940,7 @@ pub const RV_A0: i64 = 10;
 
 ---
 
-## RV_A7:
+## RV_A7
 
 ```fides
 pub const RV_A7: i64 = 17;
@@ -2950,7 +2950,7 @@ pub const RV_A7: i64 = 17;
 
 ---
 
-## RV_T0:
+## RV_T0
 
 ```fides
 pub const RV_T0: i64 = 5;
@@ -2960,7 +2960,7 @@ pub const RV_T0: i64 = 5;
 
 ---
 
-## RV_T6:
+## RV_T6
 
 ```fides
 pub const RV_T6: i64 = 31;
@@ -3085,7 +3085,7 @@ pub fn rv_call_near(e: &mut NatEnc, label: i64) {
 
 ---
 
-## RV_BEQ:
+## RV_BEQ
 
 ```fides
 pub const RV_BEQ: i64 = 0;
@@ -3095,7 +3095,7 @@ pub const RV_BEQ: i64 = 0;
 
 ---
 
-## RV_BNE:
+## RV_BNE
 
 ```fides
 pub const RV_BNE: i64 = 1;
@@ -3105,7 +3105,7 @@ pub const RV_BNE: i64 = 1;
 
 ---
 
-## RV_BLT:
+## RV_BLT
 
 ```fides
 pub const RV_BLT: i64 = 4;
@@ -3115,7 +3115,7 @@ pub const RV_BLT: i64 = 4;
 
 ---
 
-## RV_BGE:
+## RV_BGE
 
 ```fides
 pub const RV_BGE: i64 = 5;
@@ -3125,7 +3125,7 @@ pub const RV_BGE: i64 = 5;
 
 ---
 
-## RV_BLTU:
+## RV_BLTU
 
 ```fides
 pub const RV_BLTU: i64 = 6;
@@ -3135,7 +3135,7 @@ pub const RV_BLTU: i64 = 6;
 
 ---
 
-## RV_BGEU:
+## RV_BGEU
 
 ```fides
 pub const RV_BGEU: i64 = 7;
@@ -4625,7 +4625,7 @@ pub fn nat_elf_image_base() -> i64 {
 
 ---
 
-## NAT_ELF_NOTE_AT:
+## NAT_ELF_NOTE_AT
 
 The file offset of the identification note: in the header page, which
 the first PT_LOAD maps (R), at its end, so the room after the program
@@ -5160,7 +5160,7 @@ pub fn nat_pe_set_dir(pe: &mut Vec<i64>, idx: i64, rva: i64, size: i64) {
 
 ---
 
-## NAT_PE_CODE_VA:
+## NAT_PE_CODE_VA
 
 CT6: where code offset 0 of a nat_pe image is in memory (ImageBase
 0x400000, .text at RVA 0x1000).
@@ -5629,7 +5629,7 @@ pub fn nat_elf_eh_frame(elf: Vec<i64>, image_len: i64, frame: &Vec<i64>, eh: &mu
 
 ---
 
-## NAT_X64:
+## NAT_X64
 
 ```fides
 pub const NAT_X64: i64 = 3;
@@ -5639,7 +5639,7 @@ pub const NAT_X64: i64 = 3;
 
 ---
 
-## NATFIX_X64_REL32:
+## NATFIX_X64_REL32
 
 ```fides
 pub const NATFIX_X64_REL32: i64 = 7;
@@ -5649,7 +5649,7 @@ pub const NATFIX_X64_REL32: i64 = 7;
 
 ---
 
-## NATFIX_RVA32:
+## NATFIX_RVA32
 
 ```fides
 pub const NATFIX_RVA32: i64 = 8;  // 4 data bytes: the label's PE RVA
@@ -5659,7 +5659,7 @@ pub const NATFIX_RVA32: i64 = 8;  // 4 data bytes: the label's PE RVA
 
 ---
 
-## X64_O:
+## X64_O
 
 ```fides
 pub const X64_O: i64 = 0;
@@ -5669,7 +5669,7 @@ pub const X64_O: i64 = 0;
 
 ---
 
-## X64_B:
+## X64_B
 
 ```fides
 pub const X64_B: i64 = 2;
@@ -5679,7 +5679,7 @@ pub const X64_B: i64 = 2;
 
 ---
 
-## X64_AE:
+## X64_AE
 
 ```fides
 pub const X64_AE: i64 = 3;
@@ -5689,7 +5689,7 @@ pub const X64_AE: i64 = 3;
 
 ---
 
-## X64_E:
+## X64_E
 
 ```fides
 pub const X64_E: i64 = 4;
@@ -5699,7 +5699,7 @@ pub const X64_E: i64 = 4;
 
 ---
 
-## X64_NE:
+## X64_NE
 
 ```fides
 pub const X64_NE: i64 = 5;
@@ -5709,7 +5709,7 @@ pub const X64_NE: i64 = 5;
 
 ---
 
-## X64_BE:
+## X64_BE
 
 ```fides
 pub const X64_BE: i64 = 6;
@@ -5719,7 +5719,7 @@ pub const X64_BE: i64 = 6;
 
 ---
 
-## X64_A:
+## X64_A
 
 ```fides
 pub const X64_A: i64 = 7;
@@ -5729,7 +5729,7 @@ pub const X64_A: i64 = 7;
 
 ---
 
-## X64_S:
+## X64_S
 
 ```fides
 pub const X64_S: i64 = 8;
@@ -5739,7 +5739,7 @@ pub const X64_S: i64 = 8;
 
 ---
 
-## X64_P:
+## X64_P
 
 ```fides
 pub const X64_P: i64 = 10;
@@ -5749,7 +5749,7 @@ pub const X64_P: i64 = 10;
 
 ---
 
-## X64_NP:
+## X64_NP
 
 ```fides
 pub const X64_NP: i64 = 11;
@@ -5759,7 +5759,7 @@ pub const X64_NP: i64 = 11;
 
 ---
 
-## X64_L:
+## X64_L
 
 ```fides
 pub const X64_L: i64 = 12;
@@ -5769,7 +5769,7 @@ pub const X64_L: i64 = 12;
 
 ---
 
-## X64_GE:
+## X64_GE
 
 ```fides
 pub const X64_GE: i64 = 13;
@@ -5779,7 +5779,7 @@ pub const X64_GE: i64 = 13;
 
 ---
 
-## X64_LE:
+## X64_LE
 
 ```fides
 pub const X64_LE: i64 = 14;
@@ -5789,7 +5789,7 @@ pub const X64_LE: i64 = 14;
 
 ---
 
-## X64_G:
+## X64_G
 
 ```fides
 pub const X64_G: i64 = 15;
@@ -6922,7 +6922,7 @@ pub fn x64_sub_imm(e: &mut NatEnc, r: i64, v: i64) {
 
 ---
 
-## NVK_ADD64:
+## NVK_ADD64
 
 ```fides
 pub const NVK_ADD64: i64 = 0;
@@ -6932,7 +6932,7 @@ pub const NVK_ADD64: i64 = 0;
 
 ---
 
-## NVK_SUB64:
+## NVK_SUB64
 
 ```fides
 pub const NVK_SUB64: i64 = 1;
@@ -6942,7 +6942,7 @@ pub const NVK_SUB64: i64 = 1;
 
 ---
 
-## NVK_ADD32:
+## NVK_ADD32
 
 ```fides
 pub const NVK_ADD32: i64 = 2;
@@ -6952,7 +6952,7 @@ pub const NVK_ADD32: i64 = 2;
 
 ---
 
-## NVK_SUB32:
+## NVK_SUB32
 
 ```fides
 pub const NVK_SUB32: i64 = 3;
@@ -6962,7 +6962,7 @@ pub const NVK_SUB32: i64 = 3;
 
 ---
 
-## NVK_MUL32:
+## NVK_MUL32
 
 ```fides
 pub const NVK_MUL32: i64 = 4;
@@ -6972,7 +6972,7 @@ pub const NVK_MUL32: i64 = 4;
 
 ---
 
-## NVK_AND:
+## NVK_AND
 
 ```fides
 pub const NVK_AND: i64 = 5;
@@ -6982,7 +6982,7 @@ pub const NVK_AND: i64 = 5;
 
 ---
 
-## NVK_OR:
+## NVK_OR
 
 ```fides
 pub const NVK_OR: i64 = 6;
@@ -6992,7 +6992,7 @@ pub const NVK_OR: i64 = 6;
 
 ---
 
-## NVK_XOR:
+## NVK_XOR
 
 ```fides
 pub const NVK_XOR: i64 = 7;
@@ -7002,7 +7002,7 @@ pub const NVK_XOR: i64 = 7;
 
 ---
 
-## NVK_FADD64:
+## NVK_FADD64
 
 ```fides
 pub const NVK_FADD64: i64 = 8;
@@ -7012,7 +7012,7 @@ pub const NVK_FADD64: i64 = 8;
 
 ---
 
-## NVK_FSUB64:
+## NVK_FSUB64
 
 ```fides
 pub const NVK_FSUB64: i64 = 9;
@@ -7022,7 +7022,7 @@ pub const NVK_FSUB64: i64 = 9;
 
 ---
 
-## NVK_FMUL64:
+## NVK_FMUL64
 
 ```fides
 pub const NVK_FMUL64: i64 = 10;
@@ -7032,7 +7032,7 @@ pub const NVK_FMUL64: i64 = 10;
 
 ---
 
-## NVK_FDIV64:
+## NVK_FDIV64
 
 ```fides
 pub const NVK_FDIV64: i64 = 11;
@@ -7042,7 +7042,7 @@ pub const NVK_FDIV64: i64 = 11;
 
 ---
 
-## NVK_LAST:
+## NVK_LAST
 
 ```fides
 pub const NVK_LAST: i64 = 11;
@@ -8156,7 +8156,7 @@ pub fn t_bkpt(e: &mut NatEnc, imm: i64) {
 
 ---
 
-## TDP_AND:
+## TDP_AND
 
 ```fides
 pub const TDP_AND: i64 = 0;
@@ -8166,7 +8166,7 @@ pub const TDP_AND: i64 = 0;
 
 ---
 
-## TDP_BIC:
+## TDP_BIC
 
 ```fides
 pub const TDP_BIC: i64 = 1;
@@ -8176,7 +8176,7 @@ pub const TDP_BIC: i64 = 1;
 
 ---
 
-## TDP_ORR:
+## TDP_ORR
 
 ```fides
 pub const TDP_ORR: i64 = 2;
@@ -8186,7 +8186,7 @@ pub const TDP_ORR: i64 = 2;
 
 ---
 
-## TDP_ORN:
+## TDP_ORN
 
 ```fides
 pub const TDP_ORN: i64 = 3;
@@ -8196,7 +8196,7 @@ pub const TDP_ORN: i64 = 3;
 
 ---
 
-## TDP_EOR:
+## TDP_EOR
 
 ```fides
 pub const TDP_EOR: i64 = 4;
@@ -8206,7 +8206,7 @@ pub const TDP_EOR: i64 = 4;
 
 ---
 
-## TDP_ADD:
+## TDP_ADD
 
 ```fides
 pub const TDP_ADD: i64 = 8;
@@ -8216,7 +8216,7 @@ pub const TDP_ADD: i64 = 8;
 
 ---
 
-## TDP_ADC:
+## TDP_ADC
 
 ```fides
 pub const TDP_ADC: i64 = 10;
@@ -8226,7 +8226,7 @@ pub const TDP_ADC: i64 = 10;
 
 ---
 
-## TDP_SBC:
+## TDP_SBC
 
 ```fides
 pub const TDP_SBC: i64 = 11;
@@ -8236,7 +8236,7 @@ pub const TDP_SBC: i64 = 11;
 
 ---
 
-## TDP_SUB:
+## TDP_SUB
 
 ```fides
 pub const TDP_SUB: i64 = 13;
@@ -8246,7 +8246,7 @@ pub const TDP_SUB: i64 = 13;
 
 ---
 
-## TDP_RSB:
+## TDP_RSB
 
 ```fides
 pub const TDP_RSB: i64 = 14;
@@ -8645,7 +8645,7 @@ pub fn x64_lock_cmpxchg(e: &mut NatEnc, base: i64, r: i64) {
 
 ---
 
-## NAT_MACHO_BASE:
+## NAT_MACHO_BASE
 
 ```fides
 pub const NAT_MACHO_BASE: i64 = 0x100000000;
@@ -8655,7 +8655,7 @@ pub const NAT_MACHO_BASE: i64 = 0x100000000;
 
 ---
 
-## NAT_MACHO_HDR:
+## NAT_MACHO_HDR
 
 The header + load commands take one page; the code follows.
 
@@ -9852,7 +9852,7 @@ pub fn nsf_i2f(v: i64) -> i64 {
 
 ---
 
-## NSEL_FBIN:
+## NSEL_FBIN
 
 ```fides
 pub const NSEL_FBIN: i64 = 32;
@@ -9862,7 +9862,7 @@ pub const NSEL_FBIN: i64 = 32;
 
 ---
 
-## NSEL_FCMP:
+## NSEL_FCMP
 
 ```fides
 pub const NSEL_FCMP: i64 = 33;
@@ -9872,7 +9872,7 @@ pub const NSEL_FCMP: i64 = 33;
 
 ---
 
-## NSEL_I2F:
+## NSEL_I2F
 
 ```fides
 pub const NSEL_I2F: i64 = 34;
@@ -9882,7 +9882,7 @@ pub const NSEL_I2F: i64 = 34;
 
 ---
 
-## NSEL_F2I:
+## NSEL_F2I
 
 ```fides
 pub const NSEL_F2I: i64 = 35;
@@ -9892,7 +9892,7 @@ pub const NSEL_F2I: i64 = 35;
 
 ---
 
-## NSEL_BNEZ:
+## NSEL_BNEZ
 
 ```fides
 pub const NSEL_BNEZ: i64 = 12;
@@ -9902,7 +9902,7 @@ pub const NSEL_BNEZ: i64 = 12;
 
 ---
 
-## NSEL_BEQZ:
+## NSEL_BEQZ
 
 ```fides
 pub const NSEL_BEQZ: i64 = 13;
@@ -9912,7 +9912,7 @@ pub const NSEL_BEQZ: i64 = 13;
 
 ---
 
-## NSEL_BRCC:
+## NSEL_BRCC
 
 ```fides
 pub const NSEL_BRCC: i64 = 45;
@@ -9922,7 +9922,7 @@ pub const NSEL_BRCC: i64 = 45;
 
 ---
 
-## NSEL_TBNZ:
+## NSEL_TBNZ
 
 ```fides
 pub const NSEL_TBNZ: i64 = 53;
@@ -10067,4 +10067,4 @@ pub fn nat_sel_eval_call(arch: i64, code: Vec<i64>, init_r: Vec<i64>, init_v: Ve
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

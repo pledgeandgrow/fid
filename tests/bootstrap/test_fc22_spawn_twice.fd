@@ -1,0 +1,34 @@
+// Compiler roadmap FC22: lowering emitted its own runtime calls (the spawn's
+// p_thread_spawn, p_future_poll, the executor's, p_malloc, element reads)
+// with an empty effect set, so iropt, rules and tv saw a function that
+// spawns as pure, and the native mid-end could merge two calls of
+// `start(ch)` into one (rules.fd purecse). Each call spawns its own task:
+// both values arrive.
+// Expected output:
+// sum 2
+// 2 1
+
+fn work(ch: i64) -> i64 {
+    p_chan_send(ch, 1);
+    return 1;
+}
+
+fn start(ch: i64) {
+    spawn detached work(ch);
+}
+
+fn count(x: f64) -> i64 {
+    var v: Vec<f64> = Vec::new();
+    v.push(x);
+    v.push(x + 1.0);
+    return v.len();
+}
+
+fn main() {
+    val ch: i64 = p_chan_create(4);
+    start(ch);
+    start(ch);
+    val s: i64 = p_chan_recv(ch) + p_chan_recv(ch);
+    println(f"sum {s}");
+    println(f"{count(1.5)} {count(2.5) - 1}");
+}

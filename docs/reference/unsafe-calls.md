@@ -42,9 +42,43 @@ An `@unsafe` function's body is one `unsafe` block, so it may call other
   `stdlib/core.fd`, `stdlib/pe_runtime/` and `stdlib/linux_runtime/`
   (`tc_path_is_trusted_base`). Their `unsafe` blocks carry `// SAFETY:`
   comments, listed by `fid audit <file> --stdlib --strict`.
+- the compiler's own modules (`compiler::*`, CN55, Dec 1), `compiler/main.fd`
+  too when fid compiles itself. `FID_UNSAFE_COMPILER=0` exempts them again
+  (docs/verification/kill-switches.md).
 
-Not checked: the trusted base above and the compiler's own modules
-(`compiler::*`).
+Not checked: the trusted base (below).
+
+Every `unsafe` block needs a `// SAFETY:` comment, on its line or in the
+comment lines right above it: one without is an error of `fid lint`
+(CN55, compiler.fd `lint_unsafe_safety`; `fid lint` exits 1;
+tests/tooling/cn55-safety-lint-check.sh).
+
+## The trusted base, file by file (CN55)
+
+The trusted base is the code that implements the safe types and the
+builtins on raw words; it is merged into programs by the compiler, not
+imported. Holding it to the rule would put nearly every function body in an
+`unsafe` block, which says nothing a reader does not see from the file's
+name. It is kept, each file for the reason below, and its `unsafe` blocks
+(written where a raw pointer is read or written) carry `// SAFETY:`
+comments all the same.
+
+- `stdlib/core.fd`: Vec, str, HashMap and Box themselves: headers, buffers,
+  owner counts and the allocator calls behind every safe operation on them.
+  The functions of core a program could misuse are gated at their callers
+  instead (`tc_core_raw_memory_fn`, `tc_core_raw_writer_fn`: `p_mem_copy`,
+  `Str_drop`, `vec_st`, ...), and its allocators of unzeroed memory are
+  callable from core and the runtimes only (`TypeChecker_check_core_only`:
+  `p_malloc_uninit`, `p_str_alloc_uninit`).
+- `stdlib/pe_runtime/{base,conc,data,tensor}.fd`: the builtins of native
+  Windows executables (`pert_*`): strings, files, threads, tasks, channels,
+  JSON and tensors over raw words loaded and stored by address.
+- `stdlib/linux_runtime/{base,conc,math,sys,win,darwin,freebsd,wasi}.fd`:
+  the same for nat_ir's targets, on system calls (`nat_syscall`) and the
+  backend's primitives (`pe_ld`/`pe_st`, `nat_atomic_*`, `nat_ctx_swap`).
+  `math.fd` (4 raw-word uses in 452 lines) and `pe_runtime/tensor.fd` (5)
+  are the next candidates to leave the base: their raw uses are few enough
+  to wrap.
 
 ## How @unsafe functions are found
 
@@ -54,13 +88,13 @@ or associated function as `Struct_method`. A later program that defines the
 same name without `@unsafe` replaces the record, so the program's own safe
 function of the same name as a library's `@unsafe` one is not affected.
 
-Known limits:
-
-- a call through a function value (an `@unsafe` function passed by name and
-  called as a parameter) is not checked;
-- methods of generic structs are not checked (only `Type::Named`
-  receivers);
-- the stdlib's own calls are exempt with the rest of the stdlib.
+Closed on Dec 1 (CN55): taking an `@unsafe` function as a value (passing
+it by name, storing it) needs `unsafe` as a call does, so a call through a
+function value cannot reach one from safe code
+(`test_unsafe_call_fn_value_fail.fd`); an `@unsafe` method of a generic
+struct is checked at its calls (`test_unsafe_call_generic_method_fail.fd`).
+The stdlib's own calls are checked with the rest of the stdlib (M10); the
+trusted base's are not.
 
 ## Tests
 
@@ -71,4 +105,8 @@ Known limits:
   `test_unsafe_call_static_fail.fd`, `test_unsafe_call_qualified_fail.fd`,
   `test_unsafe_raw_apis_fail.fd` (M10: each call form outside `unsafe`);
 - `test_unsafe_call_ok.fd`, `test_unsafe_raw_apis.fd` (the same calls inside
-  `unsafe` and from `@unsafe` functions).
+  `unsafe` and from `@unsafe` functions);
+- `test_unsafe_call_fn_value_fail.fd`, `test_unsafe_call_generic_method_fail.fd`
+  (CN55: the two lookup holes);
+- `fid check compiler/main.fd` (CN55: the compiler's own modules, clean
+  under the rule) and tests/tooling/cn55-safety-lint-check.sh (the lint).

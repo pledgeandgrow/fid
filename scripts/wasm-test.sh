@@ -135,7 +135,7 @@ fi
 
 # The panic's message without its details (the interpreter also prints
 # the operands, and " at line N", which compiled code does not)
-panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/^(Panic: [^:]*).*/\1/; s/ at line [0-9]+$//; s/ at 0x[0-9A-Fa-f]+$//'; }
+panic_key() { grep -a -m1 '^Panic:' "$1" 2>/dev/null | tr -d '\r' | sed -E 's/( at [^ ]+:[0-9]+| at line [0-9]+)? in [A-Za-z_][A-Za-z0-9_]*( \([^)]*\))?$//; s/^(Panic: [^:]*).*/\1/; s/ at line [0-9]+$//; s/ at 0x[0-9A-Fa-f]+$//'; }
 # What the interpreter cannot do, so that its run is no reference: call C
 # (compiler/interp.fd "FFI function ... is not available in the
 # interpreter", a C function pointer), a builtin it does not have, its own

@@ -4,38 +4,38 @@
 
 ## Contents
 
-- [USB_DESC_DEVICE:](#USB_DESC_DEVICE:) (const)
-- [USB_DESC_CONFIG:](#USB_DESC_CONFIG:) (const)
-- [USB_DESC_STRING:](#USB_DESC_STRING:) (const)
-- [USB_DESC_INTERFACE:](#USB_DESC_INTERFACE:) (const)
-- [USB_DESC_ENDPOINT:](#USB_DESC_ENDPOINT:) (const)
-- [USB_DESC_QUALIFIER:](#USB_DESC_QUALIFIER:) (const)
-- [USB_DESC_IAD:](#USB_DESC_IAD:) (const)
-- [USB_DESC_CS_INTERFACE:](#USB_DESC_CS_INTERFACE:) (const)
-- [USB_REQ_GET_STATUS:](#USB_REQ_GET_STATUS:) (const)
-- [USB_REQ_CLEAR_FEATURE:](#USB_REQ_CLEAR_FEATURE:) (const)
-- [USB_REQ_SET_FEATURE:](#USB_REQ_SET_FEATURE:) (const)
-- [USB_REQ_SET_ADDRESS:](#USB_REQ_SET_ADDRESS:) (const)
-- [USB_REQ_GET_DESCRIPTOR:](#USB_REQ_GET_DESCRIPTOR:) (const)
-- [USB_REQ_SET_DESCRIPTOR:](#USB_REQ_SET_DESCRIPTOR:) (const)
-- [USB_REQ_GET_CONFIGURATION:](#USB_REQ_GET_CONFIGURATION:) (const)
-- [USB_REQ_SET_CONFIGURATION:](#USB_REQ_SET_CONFIGURATION:) (const)
-- [USB_REQ_GET_INTERFACE:](#USB_REQ_GET_INTERFACE:) (const)
-- [USB_REQ_SET_INTERFACE:](#USB_REQ_SET_INTERFACE:) (const)
-- [USB_FEAT_ENDPOINT_HALT:](#USB_FEAT_ENDPOINT_HALT:) (const)
-- [USB_FEAT_REMOTE_WAKEUP:](#USB_FEAT_REMOTE_WAKEUP:) (const)
-- [CDC_SET_LINE_CODING:](#CDC_SET_LINE_CODING:) (const)
-- [CDC_GET_LINE_CODING:](#CDC_GET_LINE_CODING:) (const)
-- [CDC_SET_CONTROL_LINE_STATE:](#CDC_SET_CONTROL_LINE_STATE:) (const)
-- [CDC_SEND_BREAK:](#CDC_SEND_BREAK:) (const)
-- [CDC_SERIAL_STATE:](#CDC_SERIAL_STATE:) (const)
-- [USB_STATE_DEFAULT:](#USB_STATE_DEFAULT:) (const)
-- [USB_STATE_ADDRESS:](#USB_STATE_ADDRESS:) (const)
-- [USB_STATE_CONFIGURED:](#USB_STATE_CONFIGURED:) (const)
-- [USB_EP_CONTROL:](#USB_EP_CONTROL:) (const)
-- [USB_EP_ISO:](#USB_EP_ISO:) (const)
-- [USB_EP_BULK:](#USB_EP_BULK:) (const)
-- [USB_EP_INTERRUPT:](#USB_EP_INTERRUPT:) (const)
+- [USB_DESC_DEVICE](#USB_DESC_DEVICE) (const)
+- [USB_DESC_CONFIG](#USB_DESC_CONFIG) (const)
+- [USB_DESC_STRING](#USB_DESC_STRING) (const)
+- [USB_DESC_INTERFACE](#USB_DESC_INTERFACE) (const)
+- [USB_DESC_ENDPOINT](#USB_DESC_ENDPOINT) (const)
+- [USB_DESC_QUALIFIER](#USB_DESC_QUALIFIER) (const)
+- [USB_DESC_IAD](#USB_DESC_IAD) (const)
+- [USB_DESC_CS_INTERFACE](#USB_DESC_CS_INTERFACE) (const)
+- [USB_REQ_GET_STATUS](#USB_REQ_GET_STATUS) (const)
+- [USB_REQ_CLEAR_FEATURE](#USB_REQ_CLEAR_FEATURE) (const)
+- [USB_REQ_SET_FEATURE](#USB_REQ_SET_FEATURE) (const)
+- [USB_REQ_SET_ADDRESS](#USB_REQ_SET_ADDRESS) (const)
+- [USB_REQ_GET_DESCRIPTOR](#USB_REQ_GET_DESCRIPTOR) (const)
+- [USB_REQ_SET_DESCRIPTOR](#USB_REQ_SET_DESCRIPTOR) (const)
+- [USB_REQ_GET_CONFIGURATION](#USB_REQ_GET_CONFIGURATION) (const)
+- [USB_REQ_SET_CONFIGURATION](#USB_REQ_SET_CONFIGURATION) (const)
+- [USB_REQ_GET_INTERFACE](#USB_REQ_GET_INTERFACE) (const)
+- [USB_REQ_SET_INTERFACE](#USB_REQ_SET_INTERFACE) (const)
+- [USB_FEAT_ENDPOINT_HALT](#USB_FEAT_ENDPOINT_HALT) (const)
+- [USB_FEAT_REMOTE_WAKEUP](#USB_FEAT_REMOTE_WAKEUP) (const)
+- [CDC_SET_LINE_CODING](#CDC_SET_LINE_CODING) (const)
+- [CDC_GET_LINE_CODING](#CDC_GET_LINE_CODING) (const)
+- [CDC_SET_CONTROL_LINE_STATE](#CDC_SET_CONTROL_LINE_STATE) (const)
+- [CDC_SEND_BREAK](#CDC_SEND_BREAK) (const)
+- [CDC_SERIAL_STATE](#CDC_SERIAL_STATE) (const)
+- [USB_STATE_DEFAULT](#USB_STATE_DEFAULT) (const)
+- [USB_STATE_ADDRESS](#USB_STATE_ADDRESS) (const)
+- [USB_STATE_CONFIGURED](#USB_STATE_CONFIGURED) (const)
+- [USB_EP_CONTROL](#USB_EP_CONTROL) (const)
+- [USB_EP_ISO](#USB_EP_ISO) (const)
+- [USB_EP_BULK](#USB_EP_BULK) (const)
+- [USB_EP_INTERRUPT](#USB_EP_INTERRUPT) (const)
 - [usb_state_name](#usb_state_name) (function)
 - [usb_device_desc](#usb_device_desc) (function)
 - [usb_config_desc](#usb_config_desc) (function)
@@ -63,7 +63,7 @@
 - [usb_cdc_serial_state](#usb_cdc_serial_state) (function)
 - [usb_ep0_packets](#usb_ep0_packets) (function)
 
-## USB_DESC_DEVICE:
+## USB_DESC_DEVICE
 
 ```fides
 pub const USB_DESC_DEVICE: i64 = 1;
@@ -73,7 +73,7 @@ pub const USB_DESC_DEVICE: i64 = 1;
 
 ---
 
-## USB_DESC_CONFIG:
+## USB_DESC_CONFIG
 
 ```fides
 pub const USB_DESC_CONFIG: i64 = 2;
@@ -83,7 +83,7 @@ pub const USB_DESC_CONFIG: i64 = 2;
 
 ---
 
-## USB_DESC_STRING:
+## USB_DESC_STRING
 
 ```fides
 pub const USB_DESC_STRING: i64 = 3;
@@ -93,7 +93,7 @@ pub const USB_DESC_STRING: i64 = 3;
 
 ---
 
-## USB_DESC_INTERFACE:
+## USB_DESC_INTERFACE
 
 ```fides
 pub const USB_DESC_INTERFACE: i64 = 4;
@@ -103,7 +103,7 @@ pub const USB_DESC_INTERFACE: i64 = 4;
 
 ---
 
-## USB_DESC_ENDPOINT:
+## USB_DESC_ENDPOINT
 
 ```fides
 pub const USB_DESC_ENDPOINT: i64 = 5;
@@ -113,7 +113,7 @@ pub const USB_DESC_ENDPOINT: i64 = 5;
 
 ---
 
-## USB_DESC_QUALIFIER:
+## USB_DESC_QUALIFIER
 
 ```fides
 pub const USB_DESC_QUALIFIER: i64 = 6;
@@ -123,7 +123,7 @@ pub const USB_DESC_QUALIFIER: i64 = 6;
 
 ---
 
-## USB_DESC_IAD:
+## USB_DESC_IAD
 
 ```fides
 pub const USB_DESC_IAD: i64 = 11;
@@ -133,7 +133,7 @@ pub const USB_DESC_IAD: i64 = 11;
 
 ---
 
-## USB_DESC_CS_INTERFACE:
+## USB_DESC_CS_INTERFACE
 
 ```fides
 pub const USB_DESC_CS_INTERFACE: i64 = 0x24;
@@ -143,7 +143,7 @@ pub const USB_DESC_CS_INTERFACE: i64 = 0x24;
 
 ---
 
-## USB_REQ_GET_STATUS:
+## USB_REQ_GET_STATUS
 
 ```fides
 pub const USB_REQ_GET_STATUS: i64 = 0;
@@ -153,7 +153,7 @@ pub const USB_REQ_GET_STATUS: i64 = 0;
 
 ---
 
-## USB_REQ_CLEAR_FEATURE:
+## USB_REQ_CLEAR_FEATURE
 
 ```fides
 pub const USB_REQ_CLEAR_FEATURE: i64 = 1;
@@ -163,7 +163,7 @@ pub const USB_REQ_CLEAR_FEATURE: i64 = 1;
 
 ---
 
-## USB_REQ_SET_FEATURE:
+## USB_REQ_SET_FEATURE
 
 ```fides
 pub const USB_REQ_SET_FEATURE: i64 = 3;
@@ -173,7 +173,7 @@ pub const USB_REQ_SET_FEATURE: i64 = 3;
 
 ---
 
-## USB_REQ_SET_ADDRESS:
+## USB_REQ_SET_ADDRESS
 
 ```fides
 pub const USB_REQ_SET_ADDRESS: i64 = 5;
@@ -183,7 +183,7 @@ pub const USB_REQ_SET_ADDRESS: i64 = 5;
 
 ---
 
-## USB_REQ_GET_DESCRIPTOR:
+## USB_REQ_GET_DESCRIPTOR
 
 ```fides
 pub const USB_REQ_GET_DESCRIPTOR: i64 = 6;
@@ -193,7 +193,7 @@ pub const USB_REQ_GET_DESCRIPTOR: i64 = 6;
 
 ---
 
-## USB_REQ_SET_DESCRIPTOR:
+## USB_REQ_SET_DESCRIPTOR
 
 ```fides
 pub const USB_REQ_SET_DESCRIPTOR: i64 = 7;
@@ -203,7 +203,7 @@ pub const USB_REQ_SET_DESCRIPTOR: i64 = 7;
 
 ---
 
-## USB_REQ_GET_CONFIGURATION:
+## USB_REQ_GET_CONFIGURATION
 
 ```fides
 pub const USB_REQ_GET_CONFIGURATION: i64 = 8;
@@ -213,7 +213,7 @@ pub const USB_REQ_GET_CONFIGURATION: i64 = 8;
 
 ---
 
-## USB_REQ_SET_CONFIGURATION:
+## USB_REQ_SET_CONFIGURATION
 
 ```fides
 pub const USB_REQ_SET_CONFIGURATION: i64 = 9;
@@ -223,7 +223,7 @@ pub const USB_REQ_SET_CONFIGURATION: i64 = 9;
 
 ---
 
-## USB_REQ_GET_INTERFACE:
+## USB_REQ_GET_INTERFACE
 
 ```fides
 pub const USB_REQ_GET_INTERFACE: i64 = 10;
@@ -233,7 +233,7 @@ pub const USB_REQ_GET_INTERFACE: i64 = 10;
 
 ---
 
-## USB_REQ_SET_INTERFACE:
+## USB_REQ_SET_INTERFACE
 
 ```fides
 pub const USB_REQ_SET_INTERFACE: i64 = 11;
@@ -243,7 +243,7 @@ pub const USB_REQ_SET_INTERFACE: i64 = 11;
 
 ---
 
-## USB_FEAT_ENDPOINT_HALT:
+## USB_FEAT_ENDPOINT_HALT
 
 ```fides
 pub const USB_FEAT_ENDPOINT_HALT: i64 = 0;
@@ -253,7 +253,7 @@ pub const USB_FEAT_ENDPOINT_HALT: i64 = 0;
 
 ---
 
-## USB_FEAT_REMOTE_WAKEUP:
+## USB_FEAT_REMOTE_WAKEUP
 
 ```fides
 pub const USB_FEAT_REMOTE_WAKEUP: i64 = 1;
@@ -263,7 +263,7 @@ pub const USB_FEAT_REMOTE_WAKEUP: i64 = 1;
 
 ---
 
-## CDC_SET_LINE_CODING:
+## CDC_SET_LINE_CODING
 
 ```fides
 pub const CDC_SET_LINE_CODING: i64 = 0x20;
@@ -273,7 +273,7 @@ pub const CDC_SET_LINE_CODING: i64 = 0x20;
 
 ---
 
-## CDC_GET_LINE_CODING:
+## CDC_GET_LINE_CODING
 
 ```fides
 pub const CDC_GET_LINE_CODING: i64 = 0x21;
@@ -283,7 +283,7 @@ pub const CDC_GET_LINE_CODING: i64 = 0x21;
 
 ---
 
-## CDC_SET_CONTROL_LINE_STATE:
+## CDC_SET_CONTROL_LINE_STATE
 
 ```fides
 pub const CDC_SET_CONTROL_LINE_STATE: i64 = 0x22;
@@ -293,7 +293,7 @@ pub const CDC_SET_CONTROL_LINE_STATE: i64 = 0x22;
 
 ---
 
-## CDC_SEND_BREAK:
+## CDC_SEND_BREAK
 
 ```fides
 pub const CDC_SEND_BREAK: i64 = 0x23;
@@ -303,7 +303,7 @@ pub const CDC_SEND_BREAK: i64 = 0x23;
 
 ---
 
-## CDC_SERIAL_STATE:
+## CDC_SERIAL_STATE
 
 ```fides
 pub const CDC_SERIAL_STATE: i64 = 0x20;
@@ -313,7 +313,7 @@ pub const CDC_SERIAL_STATE: i64 = 0x20;
 
 ---
 
-## USB_STATE_DEFAULT:
+## USB_STATE_DEFAULT
 
 ```fides
 pub const USB_STATE_DEFAULT: i64 = 0;
@@ -323,7 +323,7 @@ pub const USB_STATE_DEFAULT: i64 = 0;
 
 ---
 
-## USB_STATE_ADDRESS:
+## USB_STATE_ADDRESS
 
 ```fides
 pub const USB_STATE_ADDRESS: i64 = 1;
@@ -333,7 +333,7 @@ pub const USB_STATE_ADDRESS: i64 = 1;
 
 ---
 
-## USB_STATE_CONFIGURED:
+## USB_STATE_CONFIGURED
 
 ```fides
 pub const USB_STATE_CONFIGURED: i64 = 2;
@@ -343,7 +343,7 @@ pub const USB_STATE_CONFIGURED: i64 = 2;
 
 ---
 
-## USB_EP_CONTROL:
+## USB_EP_CONTROL
 
 ```fides
 pub const USB_EP_CONTROL: i64 = 0;
@@ -353,7 +353,7 @@ pub const USB_EP_CONTROL: i64 = 0;
 
 ---
 
-## USB_EP_ISO:
+## USB_EP_ISO
 
 ```fides
 pub const USB_EP_ISO: i64 = 1;
@@ -363,7 +363,7 @@ pub const USB_EP_ISO: i64 = 1;
 
 ---
 
-## USB_EP_BULK:
+## USB_EP_BULK
 
 ```fides
 pub const USB_EP_BULK: i64 = 2;
@@ -373,7 +373,7 @@ pub const USB_EP_BULK: i64 = 2;
 
 ---
 
-## USB_EP_INTERRUPT:
+## USB_EP_INTERRUPT
 
 ```fides
 pub const USB_EP_INTERRUPT: i64 = 3;
@@ -899,4 +899,4 @@ pub fn usb_ep0_packets(len: i64, wlength: i64, mps: i64) -> Vec<i64> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

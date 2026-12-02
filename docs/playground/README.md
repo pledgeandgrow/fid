@@ -20,8 +20,8 @@ fn main() {
     println("Hello from an embedded playground");
 }
 </pre>
-<script src="https://fides-lang.org/playground/embed.js"
-        data-assets="https://fides-lang.org/playground/"></script>
+<script src="https://fid-lang.org/playground/embed.js"
+        data-assets="https://fid-lang.org/playground/"></script>
 ```
 
 The element's text is the preset (indentation its lines share is removed).
@@ -40,7 +40,7 @@ sends a `fides-result` event (`detail`: `stdout`, `stderr`, `exitCode`, or
 ## Iframe
 
 ```html
-<iframe src="https://fides-lang.org/playground/embed.html#<share hash>"
+<iframe src="https://fid-lang.org/playground/embed.html#<share hash>"
         width="100%" height="360" style="border:0" title="Fides playground"></iframe>
 ```
 
@@ -71,4 +71,4 @@ they need `Access-Control-Allow-Origin: *`; the iframe form needs nothing.
 
 Left: copying `embed.js`/`embed.html` into the website's `public/playground/`
 (its `scripts/sync-playground-assets.mjs`) and the CORS header there, so the
-`fides-lang.org` URLs above serve them.
+`fid-lang.org` URLs above serve them.

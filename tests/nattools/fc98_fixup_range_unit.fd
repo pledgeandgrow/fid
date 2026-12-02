@@ -1,0 +1,57 @@
+// FC98 (docs/roadmap/compiler-roadmap.md): NatEnc_resolve range-checks
+// every fixup kind. ADRP+ADD, AUIPC+I, x86-64 rel32 and PE RVA32 used to be
+// patched with the high bits cut off; a fixup of a kind no case knows was
+// left unpatched. Each far label must now give an "out of range" error, an
+// unknown kind an error, and a near label must still resolve. Run:
+//   fid run tests/nattools/fc98_fixup_range_unit.fd
+// Expected output:
+// adrp far: out of range
+// adrp near: ok
+// auipc far: out of range
+// auipc near: ok
+// rel32 far: out of range
+// rel32 near: ok
+// rva32 far: out of range
+// rva32 near: ok
+// unknown kind: error
+// done
+use compiler::nat_enc;
+
+/// A fresh image of 16 zero bytes with one fixup of `kind` at 0 whose label
+/// sits at `target` (labels are offsets: no need to emit that much code).
+fn resolve_one(kind: i64, target: i64) -> str {
+    var e: NatEnc = NatEnc_new();
+    var k: i64 = 0;
+    while k < 16 {
+        NatEnc_byte(&mut e, 0);
+        k = k + 1;
+    }
+    var l: i64 = NatEnc_label(&mut e);
+    e.labels.set(l, target);
+    NatEnc_fix_at(&mut e, 0, l, kind);
+    return NatEnc_resolve(&mut e);
+}
+
+fn show(name: str, err: str) {
+    if err == "" {
+        println(name + ": ok");
+    } else if str_contains(err, "out of range") {
+        println(name + ": out of range");
+    } else {
+        println(name + ": error");
+    }
+}
+
+fn main() {
+    var four_gb: i64 = 4294967296;
+    show("adrp far", resolve_one(NATFIX_A64_ADRP_ADD, four_gb));
+    show("adrp near", resolve_one(NATFIX_A64_ADRP_ADD, 8));
+    show("auipc far", resolve_one(NATFIX_RV_AUIPC_I, 2147483648));
+    show("auipc near", resolve_one(NATFIX_RV_AUIPC_I, 8));
+    show("rel32 far", resolve_one(NATFIX_X64_REL32, four_gb));
+    show("rel32 near", resolve_one(NATFIX_X64_REL32, 8));
+    show("rva32 far", resolve_one(NATFIX_RVA32, four_gb));
+    show("rva32 near", resolve_one(NATFIX_RVA32, 8));
+    show("unknown kind", resolve_one(99, 8));
+    println("done");
+}

@@ -31,23 +31,23 @@
 - [webrtc_sha1](#webrtc_sha1) (function)
 - [webrtc_hmac_sha1](#webrtc_hmac_sha1) (function)
 - [webrtc_crc32](#webrtc_crc32) (function)
-- [STUN_BINDING:](#STUN_BINDING:) (const)
-- [STUN_REQUEST:](#STUN_REQUEST:) (const)
-- [STUN_INDICATION:](#STUN_INDICATION:) (const)
-- [STUN_SUCCESS:](#STUN_SUCCESS:) (const)
-- [STUN_ERROR:](#STUN_ERROR:) (const)
-- [STUN_MAGIC:](#STUN_MAGIC:) (const)
-- [STUN_MAPPED_ADDRESS:](#STUN_MAPPED_ADDRESS:) (const)
-- [STUN_USERNAME:](#STUN_USERNAME:) (const)
-- [STUN_MESSAGE_INTEGRITY:](#STUN_MESSAGE_INTEGRITY:) (const)
-- [STUN_ERROR_CODE:](#STUN_ERROR_CODE:) (const)
-- [STUN_XOR_MAPPED_ADDRESS:](#STUN_XOR_MAPPED_ADDRESS:) (const)
-- [STUN_PRIORITY:](#STUN_PRIORITY:) (const)
-- [STUN_USE_CANDIDATE:](#STUN_USE_CANDIDATE:) (const)
-- [STUN_SOFTWARE:](#STUN_SOFTWARE:) (const)
-- [STUN_FINGERPRINT:](#STUN_FINGERPRINT:) (const)
-- [STUN_ICE_CONTROLLED:](#STUN_ICE_CONTROLLED:) (const)
-- [STUN_ICE_CONTROLLING:](#STUN_ICE_CONTROLLING:) (const)
+- [STUN_BINDING](#STUN_BINDING) (const)
+- [STUN_REQUEST](#STUN_REQUEST) (const)
+- [STUN_INDICATION](#STUN_INDICATION) (const)
+- [STUN_SUCCESS](#STUN_SUCCESS) (const)
+- [STUN_ERROR](#STUN_ERROR) (const)
+- [STUN_MAGIC](#STUN_MAGIC) (const)
+- [STUN_MAPPED_ADDRESS](#STUN_MAPPED_ADDRESS) (const)
+- [STUN_USERNAME](#STUN_USERNAME) (const)
+- [STUN_MESSAGE_INTEGRITY](#STUN_MESSAGE_INTEGRITY) (const)
+- [STUN_ERROR_CODE](#STUN_ERROR_CODE) (const)
+- [STUN_XOR_MAPPED_ADDRESS](#STUN_XOR_MAPPED_ADDRESS) (const)
+- [STUN_PRIORITY](#STUN_PRIORITY) (const)
+- [STUN_USE_CANDIDATE](#STUN_USE_CANDIDATE) (const)
+- [STUN_SOFTWARE](#STUN_SOFTWARE) (const)
+- [STUN_FINGERPRINT](#STUN_FINGERPRINT) (const)
+- [STUN_ICE_CONTROLLED](#STUN_ICE_CONTROLLED) (const)
+- [STUN_ICE_CONTROLLING](#STUN_ICE_CONTROLLING) (const)
 - [stun_type](#stun_type) (function)
 - [stun_class](#stun_class) (function)
 - [stun_method](#stun_method) (function)
@@ -73,11 +73,11 @@
 - [stun_check_integrity](#stun_check_integrity) (function)
 - [stun_check_fingerprint](#stun_check_fingerprint) (function)
 - [stun_binding_response](#stun_binding_response) (function)
-- [WEBRTC_NEW:](#WEBRTC_NEW:) (const)
-- [WEBRTC_CHECKING:](#WEBRTC_CHECKING:) (const)
-- [WEBRTC_CONNECTED:](#WEBRTC_CONNECTED:) (const)
-- [WEBRTC_FAILED:](#WEBRTC_FAILED:) (const)
-- [WEBRTC_CLOSED:](#WEBRTC_CLOSED:) (const)
+- [WEBRTC_NEW](#WEBRTC_NEW) (const)
+- [WEBRTC_CHECKING](#WEBRTC_CHECKING) (const)
+- [WEBRTC_CONNECTED](#WEBRTC_CONNECTED) (const)
+- [WEBRTC_FAILED](#WEBRTC_FAILED) (const)
+- [WEBRTC_CLOSED](#WEBRTC_CLOSED) (const)
 - [WebrtcConfig](#WebrtcConfig) (struct)
 - [WebrtcDatagram](#WebrtcDatagram) (struct)
 - [WebrtcPeer](#WebrtcPeer) (struct)
@@ -619,7 +619,7 @@ pub fn webrtc_crc32(b: Vec<i64>) -> i64 {
 
 ---
 
-## STUN_BINDING:
+## STUN_BINDING
 
 ```fides
 pub const STUN_BINDING: i64 = 1;
@@ -629,7 +629,7 @@ pub const STUN_BINDING: i64 = 1;
 
 ---
 
-## STUN_REQUEST:
+## STUN_REQUEST
 
 ```fides
 pub const STUN_REQUEST: i64 = 0;
@@ -639,7 +639,7 @@ pub const STUN_REQUEST: i64 = 0;
 
 ---
 
-## STUN_INDICATION:
+## STUN_INDICATION
 
 ```fides
 pub const STUN_INDICATION: i64 = 1;
@@ -649,7 +649,7 @@ pub const STUN_INDICATION: i64 = 1;
 
 ---
 
-## STUN_SUCCESS:
+## STUN_SUCCESS
 
 ```fides
 pub const STUN_SUCCESS: i64 = 2;
@@ -659,7 +659,7 @@ pub const STUN_SUCCESS: i64 = 2;
 
 ---
 
-## STUN_ERROR:
+## STUN_ERROR
 
 ```fides
 pub const STUN_ERROR: i64 = 3;
@@ -669,7 +669,7 @@ pub const STUN_ERROR: i64 = 3;
 
 ---
 
-## STUN_MAGIC:
+## STUN_MAGIC
 
 ```fides
 pub const STUN_MAGIC: i64 = 554869826;
@@ -679,7 +679,7 @@ pub const STUN_MAGIC: i64 = 554869826;
 
 ---
 
-## STUN_MAPPED_ADDRESS:
+## STUN_MAPPED_ADDRESS
 
 ```fides
 pub const STUN_MAPPED_ADDRESS: i64 = 1;
@@ -689,7 +689,7 @@ pub const STUN_MAPPED_ADDRESS: i64 = 1;
 
 ---
 
-## STUN_USERNAME:
+## STUN_USERNAME
 
 ```fides
 pub const STUN_USERNAME: i64 = 6;
@@ -699,7 +699,7 @@ pub const STUN_USERNAME: i64 = 6;
 
 ---
 
-## STUN_MESSAGE_INTEGRITY:
+## STUN_MESSAGE_INTEGRITY
 
 ```fides
 pub const STUN_MESSAGE_INTEGRITY: i64 = 8;
@@ -709,7 +709,7 @@ pub const STUN_MESSAGE_INTEGRITY: i64 = 8;
 
 ---
 
-## STUN_ERROR_CODE:
+## STUN_ERROR_CODE
 
 ```fides
 pub const STUN_ERROR_CODE: i64 = 9;
@@ -719,7 +719,7 @@ pub const STUN_ERROR_CODE: i64 = 9;
 
 ---
 
-## STUN_XOR_MAPPED_ADDRESS:
+## STUN_XOR_MAPPED_ADDRESS
 
 ```fides
 pub const STUN_XOR_MAPPED_ADDRESS: i64 = 32;
@@ -729,7 +729,7 @@ pub const STUN_XOR_MAPPED_ADDRESS: i64 = 32;
 
 ---
 
-## STUN_PRIORITY:
+## STUN_PRIORITY
 
 ```fides
 pub const STUN_PRIORITY: i64 = 36;
@@ -739,7 +739,7 @@ pub const STUN_PRIORITY: i64 = 36;
 
 ---
 
-## STUN_USE_CANDIDATE:
+## STUN_USE_CANDIDATE
 
 ```fides
 pub const STUN_USE_CANDIDATE: i64 = 37;
@@ -749,7 +749,7 @@ pub const STUN_USE_CANDIDATE: i64 = 37;
 
 ---
 
-## STUN_SOFTWARE:
+## STUN_SOFTWARE
 
 ```fides
 pub const STUN_SOFTWARE: i64 = 32802;
@@ -759,7 +759,7 @@ pub const STUN_SOFTWARE: i64 = 32802;
 
 ---
 
-## STUN_FINGERPRINT:
+## STUN_FINGERPRINT
 
 ```fides
 pub const STUN_FINGERPRINT: i64 = 32808;
@@ -769,7 +769,7 @@ pub const STUN_FINGERPRINT: i64 = 32808;
 
 ---
 
-## STUN_ICE_CONTROLLED:
+## STUN_ICE_CONTROLLED
 
 ```fides
 pub const STUN_ICE_CONTROLLED: i64 = 32809;
@@ -779,7 +779,7 @@ pub const STUN_ICE_CONTROLLED: i64 = 32809;
 
 ---
 
-## STUN_ICE_CONTROLLING:
+## STUN_ICE_CONTROLLING
 
 ```fides
 pub const STUN_ICE_CONTROLLING: i64 = 32810;
@@ -1242,7 +1242,7 @@ pub fn stun_binding_response(req: &StunMsg, ip: str, port: i64, key: Vec<i64>) -
 
 ---
 
-## WEBRTC_NEW:
+## WEBRTC_NEW
 
 ```fides
 pub const WEBRTC_NEW: i64 = 0;
@@ -1252,7 +1252,7 @@ pub const WEBRTC_NEW: i64 = 0;
 
 ---
 
-## WEBRTC_CHECKING:
+## WEBRTC_CHECKING
 
 ```fides
 pub const WEBRTC_CHECKING: i64 = 1;
@@ -1262,7 +1262,7 @@ pub const WEBRTC_CHECKING: i64 = 1;
 
 ---
 
-## WEBRTC_CONNECTED:
+## WEBRTC_CONNECTED
 
 ```fides
 pub const WEBRTC_CONNECTED: i64 = 2;
@@ -1272,7 +1272,7 @@ pub const WEBRTC_CONNECTED: i64 = 2;
 
 ---
 
-## WEBRTC_FAILED:
+## WEBRTC_FAILED
 
 ```fides
 pub const WEBRTC_FAILED: i64 = 3;
@@ -1282,7 +1282,7 @@ pub const WEBRTC_FAILED: i64 = 3;
 
 ---
 
-## WEBRTC_CLOSED:
+## WEBRTC_CLOSED
 
 ```fides
 pub const WEBRTC_CLOSED: i64 = 4;
@@ -1667,4 +1667,4 @@ pub fn webrtc_peer_close(p: &mut WebrtcPeer) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

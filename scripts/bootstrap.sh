@@ -75,6 +75,9 @@ if [ -z "${STAGE0:-}" ]; then
   fi
 fi
 echo "stage 0: $STAGE0"
+# CN2: a pinned stage-0 fid must accept the tree before it compiles it.
+# STAGE0_CHECK=0 opts out; a fidesc fallback skips inside the check.
+STAGE0="$STAGE0" bash scripts/stage0-check.sh || exit 1
 mkdir -p "$OUT"
 
 if [ -n "${CC:-}" ]; then

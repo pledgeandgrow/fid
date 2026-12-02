@@ -1,0 +1,128 @@
+// FC128: the multiply and matmul gradients. Backward passed the output's
+// gradient unchanged to both inputs of a multiply (d(x*y)/dx came out 1,
+// not y) and gave matmul inputs all ones. The tape now keeps the forward
+// inputs: d(a*b)/da = g*b, d(a*b)/db = g*a, and for C = A.B,
+// dA = G.B^T, dB = A^T.G, on `fid run` and through C alike. The matmul
+// gradient is checked against finite differences of L = sum((A.B)*(A.B)).
+//@ backends: run,ccompile
+// Expected output:
+// grad x: 3
+// grad y: 2
+// dA: 3 7 3 7
+// dB: 4 4 6 6
+// fd A ok: true
+// fd B ok: true
+
+use tensor;
+
+fn v1(a: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    return v;
+}
+
+fn v2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn mat(a: f64, b: f64, c: f64, d: f64) -> Tensor {
+    val t = zeros(v2(2, 2));
+    set(t, v2(0, 0), a);
+    set(t, v2(0, 1), b);
+    set(t, v2(1, 0), c);
+    set(t, v2(1, 1), d);
+    return t;
+}
+
+fn loss_of(a: Tensor, b: Tensor) -> f64 {
+    val c = matmul(a, b);
+    return sum(mul(c, c));
+}
+
+fn fmt(x: f64) -> str {
+    // rounded to an integer: the expected gradients are whole numbers
+    if x < 0.0 {
+        return "-" + int_to_str(((0.0 - x) + 0.5) as i64);
+    }
+    return int_to_str((x + 0.5) as i64);
+}
+
+fn yes(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn absf(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+fn main() -> i64 {
+    // d(sum(x*y)) at x = 2, y = 3 is (y, x) = (3, 2)
+    val x = filled(v1(1), 2.0);
+    val y = filled(v1(1), 3.0);
+    grad(x) {
+        val l = sum(mul(x, y));
+        backward(l);
+    }
+    println("grad x: " + fmt(get(p_grad_get(x), v1(0))));
+    println("grad y: " + fmt(get(p_grad_get(y), v1(0))));
+
+    // L = sum(A.B): dA = ones.B^T (row sums of B), dB = A^T.ones
+    val a = mat(1.0, 2.0, 3.0, 4.0);
+    val b = mat(1.0, 2.0, 3.0, 4.0);
+    grad(a) {
+        val l2 = sum(matmul(a, b));
+        backward(l2);
+    }
+    val ga = p_grad_get(a);
+    val gb = p_grad_get(b);
+    println("dA: " + fmt(get(ga, v2(0, 0))) + " " + fmt(get(ga, v2(0, 1))) + " " + fmt(get(ga, v2(1, 0))) + " " + fmt(get(ga, v2(1, 1))));
+    println("dB: " + fmt(get(gb, v2(0, 0))) + " " + fmt(get(gb, v2(0, 1))) + " " + fmt(get(gb, v2(1, 0))) + " " + fmt(get(gb, v2(1, 1))));
+
+    // L = sum((A.B)*(A.B)) against finite differences
+    val p = mat(0.5, 0.0 - 1.0, 2.0, 1.5);
+    val q = mat(1.0, 0.25, 0.0 - 0.5, 2.0);
+    grad(p) {
+        val l3 = loss_of(p, q);
+        backward(l3);
+    }
+    val gp = p_grad_get(p);
+    val gq = p_grad_get(q);
+    val h: f64 = 0.0001;
+    var ok_a: bool = true;
+    var ok_b: bool = true;
+    var i: i64 = 0;
+    while i < 2 {
+        var j: i64 = 0;
+        while j < 2 {
+            val base = loss_of(p, q);
+            val pv = get(p, v2(i, j));
+            set(p, v2(i, j), pv + h);
+            val up = loss_of(p, q);
+            set(p, v2(i, j), pv);
+            if absf((up - base) / h - get(gp, v2(i, j))) > 0.01 {
+                ok_a = false;
+            }
+            val qv = get(q, v2(i, j));
+            set(q, v2(i, j), qv + h);
+            val uq = loss_of(p, q);
+            set(q, v2(i, j), qv);
+            if absf((uq - base) / h - get(gq, v2(i, j))) > 0.01 {
+                ok_b = false;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    println("fd A ok: " + yes(ok_a));
+    println("fd B ok: " + yes(ok_b));
+    return 0;
+}

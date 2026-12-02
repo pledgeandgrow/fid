@@ -23,6 +23,7 @@ use string;
 use compiler::ast;
 use compiler::ir;
 use compiler::checks;
+use compiler::reach;
 use compiler::build_info;
 // --- Vec-based map entry structs ------------------------------------------
 // Replace HashMap with Vec<Entry> + linear search.
@@ -120,11 +121,23 @@ pub struct CCodeGen {
     pub struct_layouts: Vec<StructLayoutEntry>,
     // Name -> position in struct_layouts + 1 (D10)
     pub layout_index: i64,
+    // OM61: per value of the current function: 1 when an Alloca of a scalar
+    // is emitted as a typed C local rather than as a stack slot. OM62:
+    // scalar_state is the value the local is known to hold in this block
+    // (0 unknown, -1 zero, otherwise value id + 1); scalar_dead marks stores
+    // overwritten before any read in their block.
+    pub scalar_slots: Vec<i64>,
+    pub scalar_state: Vec<i64>,
+    pub scalar_dead: Vec<i64>,
+    // OM65: blocks a branch or jump refers to after fall-through folding.
+    pub label_needed: Vec<i64>,
+    pub cur_block_index: i64,
+    pub cur_inst_index: i64,
 }
 
 pub fn CCodeGen_new() -> CCodeGen {
     var cg: CCodeGen = CCodeGen {
-        unchecked: Vec::new(), c_wrapped: Vec::new(), sb: p_sb_new(), out: "", value_names: Vec::new(), string_consts: Vec::new(), string_const_index: HashMap_new(), fn_param_index: HashMap_new(), fn_ret_index: HashMap_new(), label_counter: 0, temp_counter: 0, cur_fn_c_ret_is_void: true, cur_fn_c_ret_type: "void", fn_param_types: Vec::new(), user_functions: Vec::new(), user_fn_param_types: Vec::new(), fn_ret_types: Vec::new(), extern_func_names: Vec::new(), struct_layouts: Vec::new(), layout_index: HashMap_new(),
+        unchecked: Vec::new(), c_wrapped: Vec::new(), sb: p_sb_new(), out: "", value_names: Vec::new(), string_consts: Vec::new(), string_const_index: HashMap_new(), fn_param_index: HashMap_new(), fn_ret_index: HashMap_new(), label_counter: 0, temp_counter: 0, cur_fn_c_ret_is_void: true, cur_fn_c_ret_type: "void", fn_param_types: Vec::new(), user_functions: Vec::new(), user_fn_param_types: Vec::new(), fn_ret_types: Vec::new(), extern_func_names: Vec::new(), struct_layouts: Vec::new(), layout_index: HashMap_new(), scalar_slots: Vec::new(), scalar_state: Vec::new(), scalar_dead: Vec::new(), label_needed: Vec::new(), cur_block_index: -1, cur_inst_index: -1,
     };
     CCodeGen_insert_runtime_sigs(&mut cg);
     return cg;
@@ -163,6 +176,12 @@ fn cg_line_marks_on() -> bool {
 var g_c_register_all: bool = false;
 // HashMap: the functions a run can reach (cg_compute_live)
 var g_cg_live: i64 = 0;
+// OM33/OM36: ancillary live sets computed with g_cg_live. A zero map (or
+// g_c_register_all) means the conservative old behavior.
+var g_cg_live_globals: i64 = 0;
+var g_cg_live_externs: i64 = 0;
+var g_cg_live_structs: i64 = 0;
+var g_cg_prune_dead: bool = true;
 // --lib (CI7): a shared library; its exports (HashMap), the names the
 // driver added (",a,b,"), the header body written for the last module, the
 // exports left out (one per line)
@@ -2867,18 +2886,36 @@ fn emit_runtime_header(self: &mut CCodeGen) -> void {
     wln(self, "#elif defined(__GNUC__)");
     wln(self, "#pragma GCC optimize (\"fp-contract=off\")");
     wln(self, "#endif");
+    // FC57: the Microsoft C library defines M_PI only when asked, before
+    // the first header that may pull in <math.h>
+    wln(self, "#if defined(_WIN32) && !defined(_USE_MATH_DEFINES)");
+    wln(self, "#define _USE_MATH_DEFINES 1");
+    wln(self, "#endif");
     wln(self, "#include <stdio.h>");
     wln(self, "#include <stdlib.h>");
     wln(self, "#include <string.h>");
     // PL3: FreeBSD declares alloca in <stdlib.h> and has no <alloca.h>;
-    // nor has OpenBSD (XT54: `ccompile --target x86_64-openbsd`)
+    // nor has OpenBSD (XT54: `ccompile --target x86_64-openbsd`).
+    // FC57: Windows declares it in <malloc.h> (MinGW's <stdlib.h> brings
+    // it, the Microsoft headers do not: clang's default Windows target)
     wln(self, "#if !defined(_WIN32) && !defined(__FreeBSD__) && !defined(__OpenBSD__)");
     wln(self, "#include <alloca.h>");
+    wln(self, "#endif");
+    wln(self, "#ifdef _WIN32");
+    wln(self, "#include <malloc.h>");
     wln(self, "#endif");
     wln(self, "#include <stdint.h>");
     wln(self, "#include <stdbool.h>");
     wln(self, "#include <ctype.h>");
     wln(self, "#include <math.h>");
+    wln(self, "#ifndef M_PI");
+    wln(self, "#define M_PI 3.14159265358979323846");
+    wln(self, "#endif");
+    // FC57: POSIX's ssize_t, which MinGW has and the Microsoft headers lack
+    wln(self, "#if defined(_WIN32) && defined(_MSC_VER) && !defined(__MINGW32__) && !defined(P_HAVE_SSIZE_T)");
+    wln(self, "#define P_HAVE_SSIZE_T 1");
+    wln(self, "typedef intptr_t ssize_t;");
+    wln(self, "#endif");
     wln(self, "#ifdef _WIN32");
     wln(self, "#include <winsock2.h>");
     wln(self, "#include <ws2tcpip.h>");
@@ -3012,6 +3049,10 @@ fn cg_emit_ffi_feature_macros(self: &mut CCodeGen, module: IrModule) -> void {
     var ed: i64 = 0;
     while ed < module.extern_decls.len() {
         var ext: ExternDecl = module.extern_decls.get(ed);
+        if !cg_extern_is_live(ext) {
+            ed = ed + 1;
+            continue;
+        }
         match ext.include {
             OptStr::Some(inc) => {
                 if str_starts_with(inc, "<") {
@@ -3166,6 +3207,10 @@ pub fn cg_unused_link_libs(module: IrModule) -> i64 {
     var ed: i64 = 0;
     while ed < module.extern_decls.len() {
         var ext: ExternDecl = module.extern_decls.get(ed);
+        if !cg_extern_is_live(ext) {
+            ed = ed + 1;
+            continue;
+        }
         match ext.link_lib {
             OptStr::Some(lib) => {
                 var by_header: bool = false;
@@ -3300,6 +3345,10 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
     var ni: i64 = 0;
     while ni < module.extern_decls.len() {
         var nd: ExternDecl = module.extern_decls.get(ni);
+        if !cg_extern_is_live(nd) {
+            ni = ni + 1;
+            continue;
+        }
         var wrapped: bool = c_is_struct(module, nd.ret_ty);
         var has_include: bool = false;
         match nd.include {
@@ -3337,6 +3386,10 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
     ed = 0;
     while ed < module.extern_decls.len() {
         var ext: ExternDecl = module.extern_decls.get(ed);
+        if !cg_extern_is_live(ext) {
+            ed = ed + 1;
+            continue;
+        }
         var ret_c: str = c_type_from_ast(ext.ret_ty);
         var params_str: str = "";
         var p: i64 = 0;
@@ -4009,6 +4062,15 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "#define P_DBG_MAGIC 0x4644424746524D45LL");
     wln(self, "extern P_THREAD_LOCAL __p_dbg_frame* __p_dbg_cur;");
     wln(self, "#endif");
+    // CN73: the logical Fides frames of this thread. The C compiler may
+    // inline or reorder physical frames, but a panic must still name the
+    // source function and line. One node lives in each generated function's
+    // frame; line stores happen only when the source line changes.
+    wln(self, "typedef struct __p_trace_frame { struct __p_trace_frame* parent; const char* name; const char* file; int64_t line; } __p_trace_frame;");
+    wln(self, "extern P_THREAD_LOCAL __p_trace_frame* __p_trace_top;");
+    wln(self, "static P_THREAD_LOCAL int64_t __p_panic_trace_line;");
+    wln(self, "static inline void __p_trace_push(__p_trace_frame* f, const char* name, const char* file) { f->parent = __p_trace_top; f->name = name; f->file = file; f->line = 0; __p_trace_top = f; }");
+    wln(self, "static inline void __p_trace_pop(__p_trace_frame* f) { if (__p_trace_top == f) __p_trace_top = f->parent; }");
     // CM8 (--leaks, --mem): the source line of the next allocations
     wln(self, "#if defined(P_LEAKS) || defined(P_MEMPROF)");
     wln(self, "extern P_THREAD_LOCAL const char* __p_mc_at;");
@@ -4378,6 +4440,10 @@ fn emit_string_consts(self: &mut CCodeGen, module: IrModule) -> void {
     var f: i64 = 0;
     while f < module.functions.len() {
         var entry: IrFunctionEntry = module.functions.get(f);
+        if !cg_is_live(entry.name) {
+            f = f + 1;
+            continue;
+        }
         var func: IrFunction = entry.func;
         var b: i64 = 0;
         while b < func.blocks.len() {
@@ -4545,6 +4611,10 @@ fn emit_struct_defs(self: &mut CCodeGen, module: IrModule) -> void {
     while s < module.struct_layouts.len() {
         var entry: StructLayoutEntry = module.struct_layouts.get(s);
         var name: str = entry.name;
+        if !cg_struct_is_live(name) {
+            s = s + 1;
+            continue;
+        }
         // Skip duplicate struct definitions (struct_layouts is a Vec, not a HashMap)
         var is_dup: bool = false;
         var di: i64 = 0;
@@ -4905,6 +4975,10 @@ fn emit_globals(self: &mut CCodeGen, module: IrModule) -> void {
     var gi: i64 = 0;
     while gi < module.globals.len() {
         var entry: GlobalEntry = module.globals.get(gi);
+        if !cg_global_is_live(entry.name) {
+            gi = gi + 1;
+            continue;
+        }
         var c_ty: str = c_type_global(entry.ty);
         var c_name: str = global_c_name(entry.name);
         var is_struct: bool = false;
@@ -5047,7 +5121,7 @@ fn emit_global_init_function(self: &mut CCodeGen, module: IrModule) -> void {
     var gi: i64 = 0;
     while gi < module.globals.len() {
         var entry: GlobalEntry = module.globals.get(gi);
-        if !is_simple_init_expr(entry.init) && !cg_global_array_done(entry) {
+        if cg_global_is_live(entry.name) && !is_simple_init_expr(entry.init) && !cg_global_array_done(entry) {
             needs_init = true;
             break;
         }
@@ -5064,7 +5138,7 @@ fn emit_global_init_function(self: &mut CCodeGen, module: IrModule) -> void {
     gi = 0;
     while gi < module.globals.len() {
         var entry: GlobalEntry = module.globals.get(gi);
-        if !is_simple_init_expr(entry.init) && !cg_global_array_done(entry) {
+        if cg_global_is_live(entry.name) && !is_simple_init_expr(entry.init) && !cg_global_array_done(entry) {
             var c_name: str = global_c_name(entry.name);
             var is_struct_global: bool = false;
             // BG418: an array is not assignable: its literal's elements are
@@ -5128,6 +5202,10 @@ fn emit_prototypes(self: &mut CCodeGen, module: IrModule) -> void {
     var f: i64 = 0;
     while f < module.functions.len() {
         var entry: IrFunctionEntry = module.functions.get(f);
+        if !cg_is_live(entry.name) {
+            f = f + 1;
+            continue;
+        }
         var proto_name: str = sanitize_c_name(self, entry.name);
         var ret_ty: str;
         if entry.name == "main" {
@@ -5145,7 +5223,7 @@ fn emit_prototypes(self: &mut CCodeGen, module: IrModule) -> void {
             params = params + c_param_decl(vp.ty, "v" + int_to_str(vp.id));
             p = p + 1;
         }
-        wln(self, ret_ty + " " + proto_name + "(" + params + ");");
+        wln(self, "static " + ret_ty + " " + proto_name + "(" + params + ");");
         f = f + 1;
     }
     // C takes a struct by value and Fides has a pointer to it
@@ -5772,12 +5850,12 @@ fn cg_named_by_program(self: &CCodeGen, name: str) -> bool {
 /// A function the C runtime or the generated C calls by name without an IR
 /// call (printing a Vec or map, string counts, global initializers).
 fn cg_runtime_root(name: str) -> bool {
-    return name == "Vec_to_str" || name == "HashMap_to_str" || name == "Str_dup" || name == "Str_drop" || name == "Vec_new" || name == "HashMap_new" || name == "Vec_push" || name == "Vec_get" || name == "Vec_set" || name == "Vec_len" || name == "Vec_pop" || name == "Vec_is_empty" || name == "Vec_filled_typed";
+    return name == "Vec_to_str" || name == "HashMap_to_str" || name == "Str_dup" || name == "Str_drop" || name == "Vec_new" || name == "HashMap_new" || name == "Vec_push" || name == "Vec_get" || name == "Vec_set" || name == "Vec_len" || name == "Vec_pop" || name == "Vec_is_empty" || name == "Vec_remove" || name == "Vec_reverse" || name == "Vec_truncate" || name == "Vec_filled_typed";
 }
 
 /// Whether `name` is listed in __p_fns.
 fn cg_is_live(name: str) -> bool {
-    if g_c_register_all || g_cg_live == 0 {
+    if !g_cg_prune_dead || g_c_register_all || g_cg_live == 0 {
         return true;
     }
     return HashMap_contains(g_cg_live, name);
@@ -5795,6 +5873,249 @@ fn cg_live_push(pos: i64, work: &mut Vec<i64>, name: str) {
     work.push(at - 1);
 }
 
+/// Whether a module global is used by the live graph. The conservative
+/// fallback keeps every global.
+fn cg_global_is_live(name: str) -> bool {
+    if !g_cg_prune_dead || g_c_register_all || g_cg_live_globals == 0 {
+        return true;
+    }
+    return HashMap_contains(g_cg_live_globals, name);
+}
+
+/// Whether a user extern declaration is used by the final live graph.
+fn cg_extern_is_live(ext: ExternDecl) -> bool {
+    if !g_cg_prune_dead || g_c_register_all || g_cg_live_externs == 0 {
+        return true;
+    }
+    return HashMap_contains(g_cg_live_externs, ext.pledge_name) || HashMap_contains(g_cg_live_externs, ext.c_name);
+}
+
+fn cg_note_extern_name(module: IrModule, name: str) {
+    if g_cg_live_externs == 0 {
+        return;
+    }
+    var ed: i64 = 0;
+    while ed < module.extern_decls.len() {
+        var ext: ExternDecl = module.extern_decls.get(ed);
+        if ext.pledge_name == name || ext.c_name == name {
+            HashMap_insert(g_cg_live_externs, ext.pledge_name, 1);
+            HashMap_insert(g_cg_live_externs, ext.c_name, 1);
+        }
+        ed = ed + 1;
+    }
+}
+
+/// Record struct names occurring in an IR type.
+fn cg_note_ir_type_structs(ty: IrType, set: i64) {
+    match ty {
+        IrType::Struct(name) => {
+            HashMap_insert(set, name, 1);
+        }
+        IrType::Ptr(inner) => {
+            cg_note_ir_type_structs(cc_box_ir_type_unbox(inner), set);
+        }
+        IrType::Array(elem, _) => {
+            cg_note_ir_type_structs(cc_box_ir_type_unbox(elem), set);
+        }
+        IrType::Generic(name, args) => {
+            HashMap_insert(set, name, 1);
+            var ai: i64 = 0;
+            while ai < args.len() {
+                cg_note_ir_type_structs(args.get(ai), set);
+                ai = ai + 1;
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+/// Whether a struct layout is needed by live code or data.
+fn cg_struct_is_live(name: str) -> bool {
+    if !g_cg_prune_dead || g_c_register_all || g_cg_live_structs == 0 {
+        return true;
+    }
+    return HashMap_contains(g_cg_live_structs, name);
+}
+
+/// Compute the globals and extern declarations the just-completed function
+/// live graph can reference. Non-literal global initializers stay: they can
+/// allocate, call or otherwise observe an effect even when the global is not
+/// read. Literal-only globals are prunable when no live instruction or inline
+/// assembly mentions them.
+fn cg_compute_live_artifacts(module: IrModule, main_found: bool) {
+    if g_cg_live_globals == 0 {
+        g_cg_live_globals = HashMap_new();
+    } else {
+        HashMap_clear(g_cg_live_globals);
+    }
+    if g_cg_live_externs == 0 {
+        g_cg_live_externs = HashMap_new();
+    } else {
+        HashMap_clear(g_cg_live_externs);
+    }
+    if g_cg_live_structs == 0 {
+        g_cg_live_structs = HashMap_new();
+    } else {
+        HashMap_clear(g_cg_live_structs);
+    }
+
+    var gi: i64 = 0;
+    while gi < module.globals.len() {
+        var ge: GlobalEntry = module.globals.get(gi);
+        if !main_found || (!is_simple_init_expr(ge.init) && !cg_global_array_done(ge)) {
+            HashMap_insert(g_cg_live_globals, ge.name, 1);
+        }
+        gi = gi + 1;
+    }
+    if !main_found {
+        var xa: i64 = 0;
+        while xa < module.extern_decls.len() {
+            var ext0: ExternDecl = module.extern_decls.get(xa);
+            HashMap_insert(g_cg_live_externs, ext0.pledge_name, 1);
+            HashMap_insert(g_cg_live_externs, ext0.c_name, 1);
+            xa = xa + 1;
+        }
+    }
+
+    var f: i64 = 0;
+    while f < module.functions.len() {
+        var entry: IrFunctionEntry = module.functions.get(f);
+        if cg_is_live(entry.name) {
+            var func: IrFunction = entry.func;
+            cg_note_ir_type_structs(func.ret_ty, g_cg_live_structs);
+            var pi: i64 = 0;
+            while pi < func.params.len() {
+                cg_note_ir_type_structs(func.params.get(pi).ty, g_cg_live_structs);
+                pi = pi + 1;
+            }
+            var mi: i64 = 0;
+            while mi < func.value_metas.len() {
+                cg_note_ir_type_structs(func.value_metas.get(mi).meta.ty, g_cg_live_structs);
+                mi = mi + 1;
+            }
+            var ii: i64 = 0;
+            while ii < func.insts.len() {
+                var vi: ValueIdInst = func.insts.get(ii);
+                match vi.inst {
+                    Inst::GlobalAddr(gn, _) => {
+                        HashMap_insert(g_cg_live_globals, gn, 1);
+                    }
+                    Inst::Call(cn, _, _, _) => {
+                        cg_note_extern_name(module, cn);
+                    }
+                    Inst::ConstFnRef(rn) => {
+                        cg_note_extern_name(module, rn);
+                        cg_note_extern_name(module, c_fn_target(rn));
+                    }
+                    Inst::ConstStr(sv) => {
+                        if str_len(sv) > 0 && str_len(sv) < 256 {
+                            cg_note_extern_name(module, sv);
+                        }
+                    }
+                    Inst::MakeDyn(_, tname, _) => {
+                        HashMap_insert(g_cg_live_structs, tname, 1);
+                    }
+                    Inst::Asm(template, _, _, _) => {
+                        var ag: i64 = 0;
+                        while ag < module.globals.len() {
+                            var agn: str = module.globals.get(ag).name;
+                            if str_contains(template, agn) {
+                                HashMap_insert(g_cg_live_globals, agn, 1);
+                            }
+                            ag = ag + 1;
+                        }
+                        var ax: i64 = 0;
+                        while ax < module.extern_decls.len() {
+                            var axe: ExternDecl = module.extern_decls.get(ax);
+                            if str_contains(template, axe.pledge_name) || str_contains(template, axe.c_name) {
+                                HashMap_insert(g_cg_live_externs, axe.pledge_name, 1);
+                                HashMap_insert(g_cg_live_externs, axe.c_name, 1);
+                            }
+                            ax = ax + 1;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                ii = ii + 1;
+            }
+        }
+        f = f + 1;
+    }
+
+    gi = 0;
+    while gi < module.globals.len() {
+        var ge2: GlobalEntry = module.globals.get(gi);
+        if cg_global_is_live(ge2.name) {
+            cg_note_ir_type_structs(ge2.ty, g_cg_live_structs);
+        }
+        gi = gi + 1;
+    }
+    // Close over direct field types; cg_note_ir_type_structs itself recurses
+    // into pointers, arrays and generic arguments. Repeat until the monotone
+    // set stops growing so nested structs are covered in either layout order.
+    var closing: bool = true;
+    while closing {
+        var before_close: i64 = HashMap_len(g_cg_live_structs);
+        var si: i64 = 0;
+        while si < module.struct_layouts.len() {
+            var layout: StructLayout = module.struct_layouts.get(si).layout;
+            if HashMap_contains(g_cg_live_structs, layout.name) {
+                var fl: i64 = 0;
+                while fl < layout.fields.len() {
+                    cg_note_ir_type_structs(layout.fields.get(fl).ty, g_cg_live_structs);
+                    fl = fl + 1;
+                }
+            }
+            si = si + 1;
+        }
+        closing = HashMap_len(g_cg_live_structs) != before_close;
+    }
+    // AST types in extern declarations are not translated exactly yet; when
+    // a live extern interface exists, keep the layout set conservative.
+    var xe: i64 = 0;
+    while xe < module.extern_decls.len() {
+        if cg_extern_is_live(module.extern_decls.get(xe)) {
+            var xs: i64 = 0;
+            while xs < module.struct_layouts.len() {
+                HashMap_insert(g_cg_live_structs, module.struct_layouts.get(xs).name, 1);
+                xs = xs + 1;
+            }
+            break;
+        }
+        xe = xe + 1;
+    }
+}
+
+/// Root the functions an AST expression can name (a global initializer's
+/// calls, method calls, function values and strings). This is deliberately
+/// conservative for method names: an exact function-name hit wins, then a
+/// `#m:<method>` name keeps functions whose last `_` suffix is that method.
+fn cg_live_push_ast_expr(pos: i64, work: &mut Vec<i64>, expr: Expr, module: IrModule) {
+    var names: i64 = HashMap_new();
+    reach_collect_expr_names(expr, names);
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var nm: str = module.functions.get(fi).name;
+        var hit: bool = HashMap_contains(names, nm);
+        if !hit {
+            var us: i64 = str_rfind(nm, "_");
+            if us >= 0 && us + 1 < str_len(nm) {
+                var meth: str = str_slice(nm, us + 1, str_len(nm));
+                if HashMap_contains(names, "#m:" + meth) {
+                    hit = true;
+                }
+            }
+        }
+        if hit {
+            cg_live_push(pos, work, nm);
+        }
+        fi = fi + 1;
+    }
+    HashMap_drop(names);
+}
+
 /// g_cg_live: what is reachable from main (everything, in a module without
 /// one), the functions named by strings or function references, C
 /// callbacks, library exports and cg_runtime_root, through calls, function
@@ -5805,6 +6126,14 @@ fn cg_compute_live(self: &CCodeGen, module: IrModule) {
         g_cg_live = HashMap_new();
     } else {
         HashMap_clear(g_cg_live);
+    }
+    // OM39: the old whole-program emission is one environment lookup away.
+    // FID_C_REACH=0 already means "do not use C reachability" at lowering;
+    // honor it here too, with FID_C_PRUNE=0 as the backend-specific switch.
+    g_cg_prune_dead = p_getenv("FID_C_PRUNE") != "0" && p_getenv("FID_C_REACH") != "0" && p_getenv("FID_LOWER_ALL") != "1";
+    if !g_cg_prune_dead {
+        HashMap_clear(g_cg_live);
+        return;
     }
     var pos: i64 = HashMap_new();
     var work: Vec<i64> = Vec::new();
@@ -5822,11 +6151,24 @@ fn cg_compute_live(self: &CCodeGen, module: IrModule) {
     }
     f = 0;
     while f < module.functions.len() {
-        var rn: str = module.functions.get(f).name;
-        if !main_found || rn == "main" || cg_runtime_root(rn) || cg_named_by_program(self, rn) {
+        var root_entry: IrFunctionEntry = module.functions.get(f);
+        var rn: str = root_entry.name;
+        var export_key: str = "," + rn + ",";
+        // OM38: an export, interrupt or kernel entry is observable from
+        // outside the normal call graph. A name lookup is not needed as a
+        // seed here: a ConstStr/ConstFnRef edge of a live function roots it
+        // below, and scanning dead functions for names would keep everything.
+        if !main_found || rn == "main" || cg_runtime_root(rn) || str_contains(g_ir_exports, export_key) || root_entry.func.is_interrupt || root_entry.func.is_kernel || (g_c_lib && g_c_lib_exports != 0 && HashMap_contains(g_c_lib_exports, rn)) {
             cg_live_push(pos, &mut work, rn);
         }
         f = f + 1;
+    }
+    // Global initializers run before main. Their function/method/name edges
+    // are roots even though they are AST expressions, not IR instructions.
+    var rgi: i64 = 0;
+    while rgi < module.globals.len() {
+        cg_live_push_ast_expr(pos, &mut work, module.globals.get(rgi).init, module);
+        rgi = rgi + 1;
     }
     var cb: i64 = 0;
     while cb < module.c_callbacks.len() {
@@ -5874,6 +6216,19 @@ fn cg_compute_live(self: &CCodeGen, module: IrModule) {
         }
     }
     HashMap_drop(dyn_done);
+    cg_compute_live_artifacts(module, main_found);
+    if p_getenv("FID_C_PRUNE_DIAG") == "1" {
+        var lf: i64 = 0;
+        var tf: i64 = 0;
+        while tf < module.functions.len() {
+            if cg_is_live(module.functions.get(tf).name) {
+                lf = lf + 1;
+            }
+            tf = tf + 1;
+        }
+        p_eprint_str("[c-prune] functions live/total: " + int_to_str(lf) + "/" + int_to_str(module.functions.len()) + "
+");
+    }
     HashMap_drop(pos);
 }
 
@@ -6642,28 +6997,39 @@ fn unaryop_to_str(op: UnaryOp) -> str {
 
 // --- Function / instruction emission --------------------------------------
 
+/// The size of a value of `ty` in bytes, structs from struct_layouts and
+/// (FC20) arrays as count times their element's size: ir_type_size()
+/// gives a struct 0, so an array of structs was 0 bytes and its elements
+/// all at the same address.
+fn cg_type_size(self: &CCodeGen, ty: IrType) -> i64 {
+    match ty {
+        IrType::Struct(sname) => {
+            var si: i64 = 0;
+            while si < self.struct_layouts.len() {
+                if self.struct_layouts.get(si).name == sname {
+                    return self.struct_layouts.get(si).layout.size;
+                }
+                si = si + 1;
+            }
+            return 0;
+        }
+        IrType::Array(elem, count) => {
+            return cg_type_size(self, box_ir_type_unbox(elem)) * count;
+        }
+        _ => {
+            return ir_type_size(ty);
+        }
+    }
+    return 0;
+}
+
 fn alloca_size(self: &CCodeGen, ty: IrType) -> i64 {
     // For struct types, look up the actual size from struct_layouts.
     // ir_type_size() returns 0 for structs because it doesn't have
     // access to the module. Without this lookup, alloca only
     // allocates 8 bytes (the fallback), causing buffer overflows
     // when memcpy copies the full struct data.
-    var size: i64 = 0;
-    match ty {
-        IrType::Struct(sname) => {
-            var si: i64 = 0;
-            while si < self.struct_layouts.len() {
-                if self.struct_layouts.get(si).name == sname {
-                    size = self.struct_layouts.get(si).layout.size;
-                    break;
-                }
-                si = si + 1;
-            }
-        }
-        _ => {
-            size = ir_type_size(ty);
-        }
-    }
+    var size: i64 = cg_type_size(self, ty);
     if size == 0 {
         size = 8;
     }
@@ -7336,6 +7702,528 @@ fn fast_core_vec_body(name: str, func: IrFunction, c_ret: str) -> Vec<str> {
     return out;
 }
 
+fn cg_scalar_type_ok(ty: IrType) -> bool {
+    match ty {
+        IrType::I8 => { return true; }
+        IrType::I16 => { return true; }
+        IrType::I32 => { return true; }
+        IrType::I64 => { return true; }
+        IrType::U8 => { return true; }
+        IrType::U16 => { return true; }
+        IrType::U32 => { return true; }
+        IrType::U64 => { return true; }
+        IrType::F32 => { return true; }
+        IrType::F64 => { return true; }
+        IrType::Bool => { return true; }
+        _ => { return false; }
+    }
+}
+
+fn cg_alloca_type_of(func: IrFunction, id: i64) -> IrType {
+    match IrFunction_get_inst(&func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Alloca(ty, _) => {
+                    return ty;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return IrType::Void;
+}
+
+fn cg_scalar_allocas(func: IrFunction) -> Vec<i64> {
+    var slots: Vec<i64> = peir_zeros(func.next_value + 1);
+    if g_c_dbg {
+        return slots;
+    }
+    var i: i64 = 0;
+    while i < func.insts.len() {
+        var ve: ValueIdInst = func.insts.get(i);
+        match ve.inst {
+            Inst::Alloca(ty, _) => {
+                if cg_scalar_type_ok(ty) && ve.id >= 0 && ve.id < slots.len() {
+                    slots.set(ve.id, 1);
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < func.insts.len() {
+        var inst: Inst = func.insts.get(i).inst;
+        match inst {
+            Inst::Load(p, lty) => {
+                if p >= 0 && p < slots.len() && slots.get(p) == 1 && !ir_type_eq(lty, cg_alloca_type_of(func, p)) {
+                    slots.set(p, 0);
+                }
+            }
+            Inst::Store(p, _, sty) => {
+                if p >= 0 && p < slots.len() && slots.get(p) == 1 {
+                    match sty {
+                        OptIrType::Some(st) => {
+                            if !ir_type_eq(st, cg_alloca_type_of(func, p)) {
+                                slots.set(p, 0);
+                            }
+                        }
+                        OptIrType::None => {
+                        }
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        var ops: Vec<i64> = Vec::new();
+        peir_inst_operands(inst, &mut ops);
+        var o: i64 = 0;
+        while o < ops.len() {
+            var v: i64 = ops.get(o);
+            if v >= 0 && v < slots.len() && slots.get(v) == 1 {
+                var ok: bool = false;
+                match inst {
+                    Inst::Load(p, _) => {
+                        ok = p == v;
+                    }
+                    Inst::Store(p, sv, _) => {
+                        ok = p == v && sv != v;
+                    }
+                    _ => {
+                    }
+                }
+                if !ok {
+                    slots.set(v, 0);
+                }
+            }
+            o = o + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < func.drop_locals.len() {
+        var d: i64 = func.drop_locals.get(i).id;
+        if d >= 0 && d < slots.len() {
+            slots.set(d, 0);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < func.zeroize_locals.len() {
+        var z: i64 = func.zeroize_locals.get(i).id;
+        if z >= 0 && z < slots.len() {
+            slots.set(z, 0);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < func.persist_vars.len() {
+        var pv: i64 = func.persist_vars.get(i).id;
+        if pv >= 0 && pv < slots.len() {
+            slots.set(pv, 0);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < func.secret_values.len() {
+        var svv: i64 = func.secret_values.get(i);
+        if svv >= 0 && svv < slots.len() {
+            slots.set(svv, 0);
+        }
+        i = i + 1;
+    }
+    return slots;
+}
+
+fn cg_slot_is(self: &CCodeGen, id: i64) -> bool {
+    return id >= 0 && id < self.scalar_slots.len() && self.scalar_slots.get(id) == 1;
+}
+
+fn cg_scalar_dead_stores(func: IrFunction, slots: &Vec<i64>) -> Vec<i64> {
+    var dead: Vec<i64> = peir_zeros(func.next_value + 1);
+    var nvals: i64 = func.next_value + 1;
+    var si_of: Vec<i64> = peir_zeros(nvals);
+    var i: i64 = 0;
+    while i < nvals {
+        si_of.set(i, -1);
+        i = i + 1;
+    }
+    var nslots: i64 = 0;
+    i = 0;
+    while i < slots.len() {
+        if slots.get(i) == 1 {
+            si_of.set(i, nslots);
+            nslots = nslots + 1;
+        }
+        i = i + 1;
+    }
+    if nslots == 0 || func.blocks.len() == 0 {
+        return dead;
+    }
+
+    var nb: i64 = func.blocks.len();
+    var pos_of: Vec<i64> = peir_zeros(func.next_block + 1);
+    i = 0;
+    while i < pos_of.len() {
+        pos_of.set(i, -1);
+        i = i + 1;
+    }
+    var b: i64 = 0;
+    while b < nb {
+        var bid: i64 = func.blocks.get(b).id;
+        if bid >= 0 && bid < pos_of.len() {
+            pos_of.set(bid, b);
+        }
+        b = b + 1;
+    }
+
+    var succs: Vec<Vec<i64>> = Vec::new();
+    b = 0;
+    while b < nb {
+        var edges: Vec<i64> = Vec::new();
+        var ninst: i64 = func.blocks.get(b).instructions.len();
+        var terminated: bool = false;
+        if ninst > 0 {
+            var term_id: i64 = func.blocks.get(b).instructions.get(ninst - 1);
+            match IrFunction_get_inst(&func, term_id) {
+                OptInst::Some(tinst) => {
+                    match tinst {
+                        Inst::Jump(t) => {
+                            terminated = true;
+                            if t >= 0 && t < pos_of.len() && pos_of.get(t) >= 0 {
+                                edges.push(pos_of.get(t));
+                            }
+                        }
+                        Inst::Branch(_, t, e) => {
+                            terminated = true;
+                            if t >= 0 && t < pos_of.len() && pos_of.get(t) >= 0 {
+                                edges.push(pos_of.get(t));
+                            }
+                            if e >= 0 && e < pos_of.len() && pos_of.get(e) >= 0 {
+                                edges.push(pos_of.get(e));
+                            }
+                        }
+                        Inst::Switch(_, _, targets, dflt) => {
+                            terminated = true;
+                            var sw: i64 = 0;
+                            while sw < targets.len() {
+                                var st: i64 = targets.get(sw);
+                                if st >= 0 && st < pos_of.len() && pos_of.get(st) >= 0 {
+                                    edges.push(pos_of.get(st));
+                                }
+                                sw = sw + 1;
+                            }
+                            if dflt >= 0 && dflt < pos_of.len() && pos_of.get(dflt) >= 0 {
+                                edges.push(pos_of.get(dflt));
+                            }
+                        }
+                        Inst::TryUnwrap(_, _, ok, err) => {
+                            terminated = true;
+                            if ok >= 0 && ok < pos_of.len() && pos_of.get(ok) >= 0 {
+                                edges.push(pos_of.get(ok));
+                            }
+                            if err >= 0 && err < pos_of.len() && pos_of.get(err) >= 0 {
+                                edges.push(pos_of.get(err));
+                            }
+                        }
+                        _ => {
+                            terminated = inst_is_terminator(tinst);
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+        }
+        if !terminated && b + 1 < nb {
+            edges.push(b + 1);
+        }
+        succs.push(edges);
+        b = b + 1;
+    }
+
+    var total: i64 = nb * nslots;
+    var live_in: Vec<i64> = peir_zeros(total);
+    var changed: bool = true;
+    var iter: i64 = 0;
+    while changed && iter < 100 {
+        changed = false;
+        b = nb - 1;
+        while b >= 0 {
+            var cur: Vec<i64> = peir_zeros(nslots);
+            var ei: i64 = 0;
+            while ei < succs.get(b).len() {
+                var sp: i64 = succs.get(b).get(ei);
+                var si: i64 = 0;
+                while si < nslots {
+                    if live_in.get(sp * nslots + si) == 1 {
+                        cur.set(si, 1);
+                    }
+                    si = si + 1;
+                }
+                ei = ei + 1;
+            }
+            var j: i64 = func.blocks.get(b).instructions.len() - 1;
+            while j >= 0 {
+                var id: i64 = func.blocks.get(b).instructions.get(j);
+                match IrFunction_get_inst(&func, id) {
+                    OptInst::Some(inst) => {
+                        match inst {
+                            Inst::Alloca(_, _) => {
+                                if id >= 0 && id < si_of.len() && si_of.get(id) >= 0 {
+                                    cur.set(si_of.get(id), 0);
+                                }
+                            }
+                            Inst::Load(p, _) => {
+                                if p >= 0 && p < si_of.len() && si_of.get(p) >= 0 {
+                                    cur.set(si_of.get(p), 1);
+                                }
+                            }
+                            Inst::Store(p, _, _) => {
+                                if p >= 0 && p < si_of.len() && si_of.get(p) >= 0 {
+                                    cur.set(si_of.get(p), 0);
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    OptInst::None => {
+                    }
+                }
+                j = j - 1;
+            }
+            var ci: i64 = 0;
+            while ci < nslots {
+                if live_in.get(b * nslots + ci) != cur.get(ci) {
+                    live_in.set(b * nslots + ci, cur.get(ci));
+                    changed = true;
+                }
+                ci = ci + 1;
+            }
+            b = b - 1;
+        }
+        iter = iter + 1;
+    }
+
+    b = 0;
+    while b < nb {
+        var cur2: Vec<i64> = peir_zeros(nslots);
+        var ei2: i64 = 0;
+        while ei2 < succs.get(b).len() {
+            var sp2: i64 = succs.get(b).get(ei2);
+            var si2: i64 = 0;
+            while si2 < nslots {
+                if live_in.get(sp2 * nslots + si2) == 1 {
+                    cur2.set(si2, 1);
+                }
+                si2 = si2 + 1;
+            }
+            ei2 = ei2 + 1;
+        }
+        var j2: i64 = func.blocks.get(b).instructions.len() - 1;
+        while j2 >= 0 {
+            var id2: i64 = func.blocks.get(b).instructions.get(j2);
+            match IrFunction_get_inst(&func, id2) {
+                OptInst::Some(inst2) => {
+                    match inst2 {
+                        Inst::Alloca(_, _) => {
+                            if id2 >= 0 && id2 < si_of.len() && si_of.get(id2) >= 0 {
+                                cur2.set(si_of.get(id2), 0);
+                            }
+                        }
+                        Inst::Load(p2, _) => {
+                            if p2 >= 0 && p2 < si_of.len() && si_of.get(p2) >= 0 {
+                                cur2.set(si_of.get(p2), 1);
+                            }
+                        }
+                        Inst::Store(p2, _, _) => {
+                            if p2 >= 0 && p2 < si_of.len() && si_of.get(p2) >= 0 {
+                                var si3: i64 = si_of.get(p2);
+                                if cur2.get(si3) == 0 && id2 >= 0 && id2 < dead.len() {
+                                    dead.set(id2, 1);
+                                }
+                                cur2.set(si3, 0);
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            j2 = j2 - 1;
+        }
+        b = b + 1;
+    }
+    return dead;
+}
+
+fn cg_zero_value(func: IrFunction, id: i64) -> bool {
+    match IrFunction_get_inst(&func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    return v == 0;
+                }
+                Inst::ConstBool(v) => {
+                    return !v;
+                }
+                Inst::ConstFloat(v, _) => {
+                    return v == 0.0;
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+        OptInst::None => {
+            return false;
+        }
+    }
+}
+
+fn cg_scalar_zero_needed(func: IrFunction, slot: i64, b: i64, pos: i64) -> bool {
+    var j: i64 = pos + 1;
+    while j < func.blocks.get(b).instructions.len() {
+        var id: i64 = func.blocks.get(b).instructions.get(j);
+        match IrFunction_get_inst(&func, id) {
+            OptInst::Some(inst) => {
+                match inst {
+                    Inst::Load(p, _) => {
+                        if p == slot {
+                            return true;
+                        }
+                    }
+                    Inst::Store(p, _, _) => {
+                        if p == slot {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        if inst_is_terminator(inst) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            OptInst::None => {
+            }
+        }
+        j = j + 1;
+    }
+    return true;
+}
+
+fn cg_reset_scalar_state(self: &mut CCodeGen) {
+    var i: i64 = 0;
+    while i < self.scalar_state.len() {
+        self.scalar_state.set(i, 0);
+        i = i + 1;
+    }
+}
+
+fn cg_next_block_id(func: IrFunction, b: i64) -> i64 {
+    if b + 1 < func.blocks.len() {
+        return func.blocks.get(b + 1).id;
+    }
+    return -1;
+}
+
+fn cg_mark_label(needed: &mut Vec<i64>, id: i64) {
+    if id >= 0 && id < needed.len() {
+        needed.set(id, 1);
+    }
+}
+
+fn cg_label_needs(func: IrFunction) -> Vec<i64> {
+    var needed: Vec<i64> = peir_zeros(func.next_block + 1);
+    var b: i64 = 0;
+    while b < func.blocks.len() {
+        var next: i64 = cg_next_block_id(func, b);
+        var j: i64 = 0;
+        while j < func.blocks.get(b).instructions.len() {
+            var id: i64 = func.blocks.get(b).instructions.get(j);
+            match IrFunction_get_inst(&func, id) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Jump(t) => {
+                            if t != next {
+                                cg_mark_label(&mut needed, t);
+                            }
+                        }
+                        Inst::Branch(_, t, e) => {
+                            if t != e {
+                                if e == next {
+                                    cg_mark_label(&mut needed, t);
+                                } else if t == next {
+                                    cg_mark_label(&mut needed, e);
+                                } else {
+                                    cg_mark_label(&mut needed, t);
+                                    cg_mark_label(&mut needed, e);
+                                }
+                            }
+                        }
+                        Inst::Switch(_, _, targets, dflt) => {
+                            var k: i64 = 0;
+                            while k < targets.len() {
+                                if targets.get(k) != dflt {
+                                    cg_mark_label(&mut needed, targets.get(k));
+                                }
+                                k = k + 1;
+                            }
+                            cg_mark_label(&mut needed, dflt);
+                        }
+                        Inst::TryUnwrap(_, _, ok, err) => {
+                            cg_mark_label(&mut needed, ok);
+                            cg_mark_label(&mut needed, err);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            j = j + 1;
+        }
+        b = b + 1;
+    }
+    return needed;
+}
+
+fn cg_block_no_fallthrough(func: IrFunction, b: i64) -> bool {
+    var n: i64 = func.blocks.get(b).instructions.len();
+    if n == 0 {
+        return false;
+    }
+    var id: i64 = func.blocks.get(b).instructions.get(n - 1);
+    match IrFunction_get_inst(&func, id) {
+        OptInst::Some(inst) => {
+            if inst_is_terminator(inst) {
+                return true;
+            }
+            match inst {
+                Inst::TryUnwrap(_, _, _, _) => {
+                    return true;
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+        OptInst::None => {
+            return false;
+        }
+    }
+}
+
 fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     self.temp_counter = 0;
     self.label_counter = 0;
@@ -7371,7 +8259,7 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     if func.is_simd {
         simd_attr = "P_SIMD_FN ";
     }
-    wln(self, simd_attr + ret_ty + " " + c_name + "(" + params_str + ") {");
+    wln(self, "static " + simd_attr + ret_ty + " " + c_name + "(" + params_str + ") {");
     // Core's hottest Vec functions: a few C statements instead of the
     // lowered Fides body (much faster in the -O0 self-hosted build).
     self.unchecked = peir_unchecked_ops(&func, func.value_metas.len() + func.insts.len() + 16);
@@ -7390,25 +8278,36 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
         return;
     }
 
+    self.scalar_slots = cg_scalar_allocas(func);
+    self.scalar_dead = cg_scalar_dead_stores(func, &self.scalar_slots);
+    self.scalar_state = peir_zeros(func.next_value + 1);
+    self.label_needed = cg_label_needs(func);
+
+    var trace_file: str = ir_fn_shown_file(name);
+    wln(self, "    __p_trace_frame __p_tf;");
+    wln(self, "    __p_trace_push(&__p_tf, \"" + escape_c_string(name) + "\", \"" + escape_c_string(trace_file) + "\");");
+
     i = 0;
     while i < func.value_metas.len() {
         var vm: ValueIdMeta = func.value_metas.get(i);
         if !params_contains_id(func, vm.id) {
-            match vm.meta.ty {
-                IrType::Void => {
-                    wln(self, "    int64_t v" + int_to_str(vm.id) + " = 0; /* placeholder for void */");
-                }
-                IrType::Never => {
-                    wln(self, "    int64_t v" + int_to_str(vm.id) + " = 0; /* placeholder for void */");
-                }
-                IrType::Array(_, _) => {
-                    // CI5: a value typed `[T; N]` is the array's address (as
-                    // on wasm and the machine layer); `int64_t[N] v = 0` is
-                    // not C (a Load from the slot of `var a: [T; N] = ...`)
-                    wln(self, "    void* v" + int_to_str(vm.id) + " = 0;");
-                }
-                _ => {
-                    wln(self, "    " + c_type(vm.meta.ty) + " v" + int_to_str(vm.id) + " = 0;");
+            if cg_slot_is(self, vm.id) {
+                wln(self, "    " + c_type(cg_alloca_type_of(func, vm.id)) + " v" + int_to_str(vm.id) + " = 0;");
+            } else {
+                match vm.meta.ty {
+                    IrType::Void => {
+                    }
+                    IrType::Never => {
+                    }
+                    IrType::Array(_, _) => {
+                        // CI5: a value typed `[T; N]` is the array's address (as
+                        // on wasm and the machine layer); `int64_t[N] v = 0` is
+                        // not C (a Load from the slot of `var a: [T; N] = ...`)
+                        wln(self, "    void* v" + int_to_str(vm.id) + " = 0;");
+                    }
+                    _ => {
+                        wln(self, "    " + c_type(vm.meta.ty) + " v" + int_to_str(vm.id) + " = 0;");
+                    }
                 }
             }
             value_names_set(self, vm.id, "v" + int_to_str(vm.id));
@@ -7457,12 +8356,14 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
                 OptInst::Some(ait) => {
                     match ait {
                         Inst::Alloca(aty, _) => {
-                            if dbg_slot != 0 && HashMap_contains(dbg_slot, int_to_str(ainst_id)) {
-                                // BG244: the slot is the named variable
-                                var sp: Vec<str> = str_split(dbg_ents.get(HashMap_get(dbg_slot, int_to_str(ainst_id))), "\t");
-                                wln(self, "    v" + int_to_str(ainst_id) + " = (void*)&" + sp.get(2) + ";");
-                            } else {
-                                wln(self, "    v" + int_to_str(ainst_id) + " = alloca(" + int_to_str(alloca_size(self, aty)) + ");");
+                            if !cg_slot_is(self, ainst_id) {
+                                if dbg_slot != 0 && HashMap_contains(dbg_slot, int_to_str(ainst_id)) {
+                                    // BG244: the slot is the named variable
+                                    var sp: Vec<str> = str_split(dbg_ents.get(HashMap_get(dbg_slot, int_to_str(ainst_id))), "\t");
+                                    wln(self, "    v" + int_to_str(ainst_id) + " = (void*)&" + sp.get(2) + ";");
+                                } else {
+                                    wln(self, "    v" + int_to_str(ainst_id) + " = alloca(" + int_to_str(alloca_size(self, aty)) + ");");
+                                }
                             }
                         }
                         _ => {
@@ -7476,6 +8377,8 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
         }
         b = b + 1;
     }
+    // FC66: the static words of its persist variables
+    cg_persist_decls(self, func);
 
     // -g: the frame record a panic prints (CE8), and #line to the .fd
     // source for the functions of the input file (TL5)
@@ -7486,6 +8389,7 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     var dbg_file_esc: str = cg_lines_file_for(name);
     var dbg_lines: bool = str_len(dbg_file_esc) > 0;
     var last_line: i64 = 0;
+    var trace_line: i64 = 0;
     // CM8 (--leaks, --mem): the line of the next allocations, stored at
     // each new line, at each block's first line and after each call (the
     // callee stored its own)
@@ -7497,11 +8401,13 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
     b = 0;
     while b < func.blocks.len() {
         var block: BasicBlock = func.blocks.get(b);
-        if b > 0 {
+        if b > 0 && block.id < self.label_needed.len() && self.label_needed.get(block.id) == 1 {
             wln(self, "  bb" + int_to_str(block.id) + ":");
         }
+        cg_reset_scalar_state(self);
         mc_line = 0;
         cov_line = 0;
+        trace_line = 0;
         var j: i64 = 0;
         // println: the index of the Print that ends a line written under
         // the stdout lock (cg_println_pair), -1 outside one
@@ -7531,10 +8437,17 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
                             last_line = ln;
                         }
                     }
+                    var trln: i64 = cg_inst_line(func, inst_id);
+                    if trln > 0 && trln != trace_line {
+                        wln(self, "    if (__p_trace_top) __p_trace_top->line = " + int_to_str(trln) + ";");
+                        trace_line = trln;
+                    }
                     if line_end < 0 && cg_println_pair(func, block, j, it) {
                         wln(self, "    p_print_line_begin();");
                         line_end = j + 2;
                     }
+                    self.cur_block_index = b;
+                    self.cur_inst_index = j;
                     gen_inst(self, it, inst_id, func);
                     // BG244: a named value, copied into its C variable
                     if dbg_val != 0 && HashMap_contains(dbg_val, int_to_str(inst_id)) {
@@ -7573,10 +8486,14 @@ fn gen_function(self: &mut CCodeGen, name: str, func: IrFunction) -> void {
         HashMap_drop(dbg_val);
     }
 
-    if self.cur_fn_c_ret_is_void {
-        wln(self, "    return;");
-    } else {
-        wln(self, "    return 0;");
+    if func.blocks.len() == 0 || !cg_block_no_fallthrough(func, func.blocks.len() - 1) {
+        if self.cur_fn_c_ret_is_void {
+            wln(self, "    __p_trace_pop(&__p_tf);");
+            wln(self, "    return;");
+        } else {
+            wln(self, "    __p_trace_pop(&__p_tf);");
+            wln(self, "    return 0;");
+        }
     }
     wln(self, "}");
     wln(self, "");
@@ -8162,29 +9079,69 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             // iterations; only the zero-init stays here so each
             // iteration still sees cleared storage.
             var size: i64 = alloca_size(self, ty);
-            wln(self, "    memset(" + dst + ", 0, " + int_to_str(size) + ");");
+            if cg_slot_is(self, id) {
+                if cg_scalar_zero_needed(func, id, self.cur_block_index, self.cur_inst_index) {
+                    wln(self, "    " + dst + " = 0;");
+                    if id >= 0 && id < self.scalar_state.len() {
+                        self.scalar_state.set(id, -1);
+                    }
+                }
+            } else {
+                wln(self, "    memset(" + dst + ", 0, " + int_to_str(size) + ");");
+            }
         }
         Inst::Load(ptr, ty) => {
             var p: str = val_name(self, ptr);
-            var load_arr: bool = false;
-            match ty {
-                IrType::Array(_, _) => {
-                    // CI5: the word the slot holds, the array's address
-                    // (declared void* above)
-                    load_arr = true;
+            if cg_slot_is(self, ptr) {
+                var src: str = p;
+                if ptr < self.scalar_state.len() {
+                    var st: i64 = self.scalar_state.get(ptr);
+                    if st == -1 {
+                        src = "0";
+                    } else if st > 0 && ir_type_eq(value_ty_for_id(func, st - 1), ty) {
+                        src = val_name(self, st - 1);
+                    }
                 }
-                _ => {
-                }
-            }
-            if is_ptr_type(ty) || load_arr {
-                wln(self, "    " + dst + " = *(void**)" + p + ";");
+                wln(self, "    " + dst + " = " + src + ";");
             } else {
-                wln(self, "    " + dst + " = *(" + c_type(ty) + "*)" + p + ";");
+                var load_arr: bool = false;
+                match ty {
+                    IrType::Array(_, _) => {
+                        // CI5: the word the slot holds, the array's address
+                        // (declared void* above)
+                        load_arr = true;
+                    }
+                    _ => {
+                    }
+                }
+                if is_ptr_type(ty) || load_arr {
+                    wln(self, "    " + dst + " = *(void**)" + p + ";");
+                } else {
+                    wln(self, "    " + dst + " = *(" + c_type(ty) + "*)" + p + ";");
+                }
             }
         }
         Inst::Store(ptr, value, store_ty) => {
             var p: str = val_name(self, ptr);
             var v: str = val_name(self, value);
+            if cg_slot_is(self, ptr) {
+                var new_state: i64 = value + 1;
+                if cg_zero_value(func, value) {
+                    new_state = -1;
+                }
+                var same: bool = false;
+                if ptr < self.scalar_state.len() {
+                    same = self.scalar_state.get(ptr) == new_state;
+                }
+                var dead_store: bool = id >= 0 && id < self.scalar_dead.len() && self.scalar_dead.get(id) == 1;
+                if !same && !dead_store {
+                    wln(self, "    " + p + " = (" + c_type(cg_alloca_type_of(func, ptr)) + ")" + v + ";");
+                }
+                if ptr >= 0 && ptr < self.scalar_state.len() {
+                    self.scalar_state.set(ptr, new_state);
+                }
+            }
+            if !cg_slot_is(self, ptr) {
             // Determine the effective store type, matching the Rust codegen:
             // 1. If store_ty is explicitly set (e.g. by load_enum_field), use it
             // 2. If the pointer has a Ptr(T) type, use the pointee type T
@@ -8254,6 +9211,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                     }
                 }
             }
+            }
         }
         Inst::GetFieldPtr(struct_ptr, field_index, _) => {
             var s: str = val_name(self, struct_ptr);
@@ -8282,23 +9240,36 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
         Inst::GetElemPtr(array_ptr, index, elem_ty) => {
             var a: str = val_name(self, array_ptr);
             var i: str = val_name(self, index);
-            var size: i64 = ir_type_size(elem_ty);
+            var size: i64 = cg_type_size(self, elem_ty);
             wln(self, "    " + dst + " = (char*)" + a + " + (" + i + " * " + int_to_str(size) + ");");
         }
         Inst::Jump(target) => {
-            wln(self, "    goto bb" + int_to_str(target) + ";");
+            if target != cg_next_block_id(func, self.cur_block_index) {
+                wln(self, "    goto bb" + int_to_str(target) + ";");
+            }
         }
         Inst::Branch(cond, then, else_) => {
             var c: str = val_name(self, cond);
-            wln(self, "    if (" + c + ") goto bb" + int_to_str(then) + ";");
-            wln(self, "    else goto bb" + int_to_str(else_) + ";");
+            var next: i64 = cg_next_block_id(func, self.cur_block_index);
+            if then != else_ {
+                if else_ == next {
+                    wln(self, "    if (" + c + ") goto bb" + int_to_str(then) + ";");
+                } else if then == next {
+                    wln(self, "    if (!(" + c + ")) goto bb" + int_to_str(else_) + ";");
+                } else {
+                    wln(self, "    if (" + c + ") goto bb" + int_to_str(then) + ";");
+                    wln(self, "    else goto bb" + int_to_str(else_) + ";");
+                }
+            }
         }
         Inst::Switch(sv, keys, targets, dflt) => {
             // ME28: a C switch (the C compiler picks a jump table or a tree)
             wln(self, "    switch ((int64_t)" + val_name(self, sv) + ") {");
             var swi: i64 = 0;
             while swi < keys.len() && swi < targets.len() {
-                wln(self, "    case " + c_switch_key(keys.get(swi)) + ": goto bb" + int_to_str(targets.get(swi)) + ";");
+                if targets.get(swi) != dflt {
+                    wln(self, "    case " + c_switch_key(keys.get(swi)) + ": goto bb" + int_to_str(targets.get(swi)) + ";");
+                }
                 swi = swi + 1;
             }
             wln(self, "    default: goto bb" + int_to_str(dflt) + ";");
@@ -8335,13 +9306,19 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                         } else if !val_is_ptr && ret_is_ptr {
                             vn = "(void*)(intptr_t)" + vn;
                         }
-                        wln(self, "    return " + vn + ";");
+                        var rv: str = "__p_ret" + int_to_str(id);
+                        wln(self, "    { " + ret + " " + rv + " = " + vn + ";");
+                        wln(self, "      __p_trace_pop(&__p_tf);");
+                        wln(self, "      return " + rv + ";");
+                        wln(self, "    }");
                     }
                 }
                 OptValueId::None => {
                     if self.cur_fn_c_ret_is_void {
+                        wln(self, "    __p_trace_pop(&__p_tf);");
                         wln(self, "    return;");
                     } else {
+                        wln(self, "    __p_trace_pop(&__p_tf);");
                         wln(self, "    return 0;");
                     }
                 }
@@ -8716,7 +9693,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
             var ci: i64 = 0;
             while ci < self.user_functions.len() {
                 var name: str = self.user_functions.get(ci);
-                if name != "" {
+                if name != "" && cg_is_live(name) {
                     var pts_opt: OptVecIrType = fn_param_types_get(self, name);
                     match pts_opt {
                         OptVecIrType::Some(pts) => {
@@ -9032,11 +10009,13 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
         }
         Inst::IntExtend(value, _, _) => {
             var v: str = val_name(self, value);
-            wln(self, "    " + dst + " = (int64_t)" + v + ";");
+            var xto: IrType = value_ty_for_id(func, id);
+            wln(self, "    " + dst + " = (" + c_type(xto) + ")" + v + ";");
         }
         Inst::IntTrunc(value, _, _) => {
             var v: str = val_name(self, value);
-            wln(self, "    " + dst + " = (int32_t)" + v + ";");
+            var tto: IrType = value_ty_for_id(func, id);
+            wln(self, "    " + dst + " = (" + c_type(tto) + ")" + v + ";");
         }
         Inst::IntToFloat(value, _, ift_to) => {
             var v: str = val_name(self, value);
@@ -9126,11 +10105,27 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 wln(self, "    /* GPU region end: " + name + " (all GPU memory freed) */");
             }
         }
-        Inst::PersistLoad(_, default, _) => {
+        Inst::PersistLoad(pname, default, pty) => {
+            // FC66: the value the last call saved (the function's static
+            // slot, cg_persist_decls), else the default, as `fid run`
+            // keeps it (interp.fd PersistLoad)
             var d: str = val_name(self, default);
-            wln(self, "    " + dst + " = " + d + ";");
+            if cg_persist_word(pty) {
+                var ps: str = cg_persist_slot(pname);
+                wln(self, "    if (" + ps + "_set) memcpy(&" + dst + ", &" + ps + ", sizeof(" + dst + ")); else " + dst + " = " + d + ";");
+            } else {
+                // a struct or array value is the address of the frame's
+                // slot: not kept (FC66 left it as before)
+                wln(self, "    " + dst + " = " + d + ";");
+            }
         }
-        Inst::PersistSave(_, _) => {
+        Inst::PersistSave(pname, pvalue) => {
+            val pvty: IrType = cg_persist_value_ty(&func, pvalue);
+            if cg_persist_word(pvty) {
+                var ps: str = cg_persist_slot(pname);
+                var pv: str = val_name(self, pvalue);
+                wln(self, "    { " + c_type(pvty) + " __pv = " + pv + "; int64_t __pw = 0; memcpy(&__pw, &__pv, sizeof(__pv)); " + ps + " = __pw; " + ps + "_set = 1; }");
+            }
         }
         Inst::TxnBegin => {
         }
@@ -9166,7 +10161,7 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 }
                 // an array sret copy is elem*count bytes (ir_type_size)
                 IrType::Array(_, _) => {
-                    size = ir_type_size(ty);
+                    size = cg_type_size(self, ty);
                 }
                 _ => {
                 }
@@ -10093,6 +11088,136 @@ fn cgct_unsigned(ty: IrType) -> bool {
     return ir_type_eq(ty, IrType::U8) || ir_type_eq(ty, IrType::U16) || ir_type_eq(ty, IrType::U32) || ir_type_eq(ty, IrType::U64);
 }
 
+/// FC66: whether a `persist` variable of type `ty` is kept across calls in
+/// its function's static word: an integer, float or bool. A struct or
+/// array value is the address of a slot in the frame, and a str, Vec or
+/// map would need an owner the slot does not take; those still start from
+/// their default on each call.
+fn cg_persist_word(ty: IrType) -> bool {
+    match ty {
+        IrType::I8 => {
+            return true;
+        }
+        IrType::I16 => {
+            return true;
+        }
+        IrType::I32 => {
+            return true;
+        }
+        IrType::I64 => {
+            return true;
+        }
+        IrType::U8 => {
+            return true;
+        }
+        IrType::U16 => {
+            return true;
+        }
+        IrType::U32 => {
+            return true;
+        }
+        IrType::U64 => {
+            return true;
+        }
+        IrType::F32 => {
+            return true;
+        }
+        IrType::F64 => {
+            return true;
+        }
+        IrType::Bool => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC66: the C name of the static word that keeps persist variable `name`
+/// (each byte outside [A-Za-z0-9_] spelled as its code).
+fn cg_persist_slot(name: str) -> str {
+    var out: str = "__p_ps_";
+    var i: i64 = 0;
+    val n: i64 = str_len(name);
+    while i < n {
+        val b: i64 = String_byte_at(name, i);
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 {
+            out = out + char_to_str(b);
+        } else {
+            out = out + "_" + int_to_str(b) + "_";
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// FC66: the IR type of value `id` (Void when it has no record).
+fn cg_persist_value_ty(func: &IrFunction, id: i64) -> IrType {
+    match IrFunction_get_meta(func, id) {
+        OptValueMeta::Some(m) => {
+            return m.ty;
+        }
+        OptValueMeta::None => {
+        }
+    }
+    return IrType::Void;
+}
+
+/// FC66: the static words of the function's persist variables, declared
+/// once at its top: `fid run` keeps a persist variable's value from one
+/// call to the next (interp.fd PersistLoad/PersistSave), and the C path
+/// loaded the default on every call and saved nothing. A static is the
+/// function's own, so it goes with the function into any split unit.
+fn cg_persist_decls(self: &mut CCodeGen, func: IrFunction) {
+    var seen: i64 = 0;
+    var b: i64 = 0;
+    while b < func.blocks.len() {
+        val pblock: BasicBlock = func.blocks.get(b);
+        var j: i64 = 0;
+        while j < pblock.instructions.len() {
+            val pid: i64 = pblock.instructions.get(j);
+            var pn: str = "";
+            match find_inst(func.insts, pid) {
+                OptInst::Some(pit) => {
+                    match pit {
+                        Inst::PersistLoad(ln, _, lty) => {
+                            if cg_persist_word(lty) {
+                                pn = ln;
+                            }
+                        }
+                        Inst::PersistSave(sn, sv) => {
+                            if cg_persist_word(cg_persist_value_ty(&func, sv)) {
+                                pn = sn;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            if str_len(pn) > 0 {
+                if seen == 0 {
+                    seen = HashMap_new();
+                }
+                if !HashMap_contains(seen, pn) {
+                    HashMap_insert(seen, pn, 1);
+                    val ps: str = cg_persist_slot(pn);
+                    wln(self, "    static int64_t " + ps + " = 0;");
+                    wln(self, "    static int " + ps + "_set = 0;");
+                }
+            }
+            j = j + 1;
+        }
+        b = b + 1;
+    }
+    if seen != 0 {
+        HashMap_drop(seen);
+    }
+}
+
 /// CN73: the source line of instruction `id` (0: none).
 fn cg_src_line(func: &IrFunction, id: i64) -> i64 {
     match IrFunction_get_meta(func, id) {
@@ -10452,6 +11577,10 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
     cg_note_struct_names(module);
     cg_emit_ffi_feature_macros(self, module);
     emit_runtime_header(self);
+    // OM31: compute the live graph before anything emits declarations,
+    // strings, globals or bodies. The graph scans live instructions itself;
+    // it no longer depends on the emitted string table.
+    cg_compute_live(self, module);
     emit_extern_decls(self, module);
     emit_runtime_types(self);
     emit_string_consts(self, module);
@@ -10459,9 +11588,6 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
     emit_globals(self, module);
     emit_prototypes(self, module);
     emit_global_init_function(self, module);
-    // A9': what the program can reach (after emit_string_consts, which
-    // collects the names it holds as strings and function references)
-    cg_compute_live(self, module);
 
     f = 0;
     while f < module.functions.len() {
@@ -10470,11 +11596,14 @@ pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
             wln(self, "//@FN " + entry.name);
         }
         // ME28: dense matches become C switches (ir.fd; FID_SWITCH=off: no)
-        var gfunc: IrFunction = entry.func;
-        if ir_switch_on() {
-            IrFunction_form_switches(&mut gfunc);
+        if cg_is_live(entry.name) {
+            // ME28: dense matches become C switches (ir.fd; FID_SWITCH=off: no)
+            var gfunc: IrFunction = entry.func;
+            if ir_switch_on() {
+                IrFunction_form_switches(&mut gfunc);
+            }
+            gen_function(self, entry.name, gfunc);
         }
-        gen_function(self, entry.name, gfunc);
         f = f + 1;
     }
     if g_c_unit_marks {
@@ -13089,11 +14218,34 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "        const char* name = __p_fn_name(f[i]);");
     wln(self, "        if (name) names[m++] = name;");
     wln(self, "    }");
-    wln(self, "    if (m == 0) { if (__p_trace_tasks) __p_trace_tasks(out); return; }");
+    wln(self, "    if (m == 0 && !__p_trace_top) { if (__p_trace_tasks) __p_trace_tasks(out); return; }");
     wln(self, "    if (head) fprintf(out, \"stack trace:\\n\");");
     // CN73: on stderr each frame with its file (this path has no line of
     // a frame: only the panic's own place has one)
     wln(self, "    if (head == 2) {");
+    wln(self, "        if (__p_trace_top) {");
+    wln(self, "            __p_trace_frame* tf = __p_trace_top;");
+    wln(self, "            int first_frame = 1;");
+    wln(self, "            while (tf) {");
+    wln(self, "                __p_trace_frame* cur = tf;");
+    wln(self, "                const char* nm = cur->name ? cur->name : \"\";");
+    wln(self, "                const char* fl = cur->file ? cur->file : \"\";");
+    wln(self, "                tf = tf->parent;");
+    wln(self, "                if (strcmp(nm, \"panic\") == 0 && strcmp(fl, \"stdlib/core.fd\") == 0) continue;");
+    wln(self, "                int repeat = 1;");
+    wln(self, "                while (tf && tf->name && strcmp(tf->name, nm) == 0) { repeat++; tf = tf->parent; }");
+    wln(self, "                int64_t pl = cur->line;");
+    wln(self, "                if (first_frame && __p_panic_trace_line > 0) pl = __p_panic_trace_line;");
+    wln(self, "                fprintf(out, \"    %s\", nm);");
+    wln(self, "                if (*fl && pl > 0) fprintf(out, \" at %s:%lld\", fl, (long long)pl);");
+    wln(self, "                else if (*fl) fprintf(out, \" (%s)\", fl);");
+    wln(self, "                if (repeat > 1) fprintf(out, \" (%d times)\", repeat);");
+    wln(self, "                fprintf(out, \"\\n\");");
+    wln(self, "                first_frame = 0;");
+    wln(self, "            }");
+    wln(self, "            if (__p_trace_tasks) __p_trace_tasks(out);");
+    wln(self, "            return;");
+    wln(self, "        }");
     wln(self, "        for (int i = 0; i < m; ) {");
     wln(self, "            int j = i + 1;");
     wln(self, "            while (j < m && strcmp(names[j], names[i]) == 0) j++;");
@@ -13123,6 +14275,22 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // CN73: the place of a panic: the innermost Fides frame (skip_core:
     // the innermost outside core, the caller of its panic) with `ln`
     wln(self, "static void __p_panic_site(FILE* out, int64_t ln, int skip_core) {");
+    // __p_trace_site_file: logical panic-site frame
+    wln(self, "        if (__p_trace_top) {");
+    wln(self, "            __p_trace_frame* stf = __p_trace_top;");
+    wln(self, "            while (stf) {");
+    wln(self, "                const char* sn = stf->name ? stf->name : \"\";");
+    wln(self, "                const char* sf = stf->file ? stf->file : \"\";");
+    wln(self, "                int score = strcmp(sf, \"stdlib/core.fd\") == 0;");
+    wln(self, "                if (score && (skip_core || ln <= 0)) { stf = stf->parent; continue; }");
+    wln(self, "                int64_t sl = ln > 0 ? ln : stf->line;");
+    wln(self, "                if (sl > 0 && *sf) fprintf(out, \" at %s:%lld in %s\", sf, (long long)sl, sn);");
+    wln(self, "                else if (sl > 0) fprintf(out, \" at line %lld in %s\", (long long)sl, sn);");
+    wln(self, "                else if (*sf) fprintf(out, \" in %s (%s)\", sn, sf);");
+    wln(self, "                else fprintf(out, \" in %s\", sn);");
+    wln(self, "                return;");
+    wln(self, "            }");
+    wln(self, "        }");
     wln(self, "    uintptr_t f[64];");
     wln(self, "    int n = __p_frames(NULL, 0, f, 64);");
     wln(self, "    for (int i = 0; i < n; i++) {");
@@ -13384,14 +14552,16 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // CN73: "Panic: <message> at <file>:<line> in <function>", then the
     // trace; a check passes its line (p_panic_ln), a call of core's panic
     // wrote its own (__p_panic_line) and its place is its caller's
+    wln(self, "P_THREAD_LOCAL __p_trace_frame* __p_trace_top = 0;");
     wln(self, "int64_t __p_panic_line = 0;");
     wln(self, "static void __p_panic_do(const char* msg, int64_t ln, int skip_core);");
     wln(self, "void p_panic_ln(const char* msg, int64_t ln) { __p_panic_do(msg, ln, 0); }");
     wln(self, "void p_panic(const char* msg) { int64_t ln = __p_panic_line; __p_panic_line = 0; __p_panic_do(msg, ln, ln > 0); }");
     wln(self, "static void __p_panic_do(const char* msg, int64_t ln, int skip_core) {");
+    wln(self, "    __p_panic_trace_line = ln;");
     wln(self, "#ifdef P_LIB");
     // CI6: a panic inside fides_call goes back to its caller, not exit()
-    wln(self, "    if (__p_embed_jb) { snprintf(__p_embed_err, sizeof __p_embed_err, \"panic: %s\", msg ? msg : \"\"); fflush(stdout); longjmp(*__p_embed_jb, 1); }");
+    wln(self, "    if (__p_embed_jb) { snprintf(__p_embed_err, sizeof __p_embed_err, \"panic: %s\", msg ? msg : \"\"); __p_trace_top = 0; fflush(stdout); longjmp(*__p_embed_jb, 1); }");
     wln(self, "#endif");
     wln(self, "    fprintf(stderr, \"Panic: %s\", msg);");
     wln(self, "    __p_panic_site(stderr, ln, skip_core);");
@@ -14764,6 +15934,24 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // Interns strings so identical content - same pointer. Enables == (pointer
     // equality) instead of p_str_equal (byte-by-byte) in hot paths.
     // Uses a simple open-addressing hash table with linear probing.
+    // FC72: the table is under a spin lock of its own, made as the block
+    // pool's (__P_POOL_LOCK; two threads interning at once could both grow
+    // it or fill one slot), and a new key is copied (the caller's string could be
+    // a temporary dropped right after, leaving a dangling key). The copy is
+    // never freed and carries a literal's header ([P_STR_STATIC][len]), so
+    // a drop of the interned str does nothing.
+    wln(self, "static volatile long __p_intern_lk = 0;");
+    wln(self, "#if defined(__TINYC__)");
+    wln(self, "#define __P_INTERN_LOCK() ((void)0)");
+    wln(self, "#define __P_INTERN_UNLOCK() ((void)0)");
+    wln(self, "#elif defined(_MSC_VER)");
+    wln(self, "#include <intrin.h>");
+    wln(self, "#define __P_INTERN_LOCK() while (_InterlockedExchange(&__p_intern_lk, 1)) {}");
+    wln(self, "#define __P_INTERN_UNLOCK() _InterlockedExchange(&__p_intern_lk, 0)");
+    wln(self, "#else");
+    wln(self, "#define __P_INTERN_LOCK() while (__sync_lock_test_and_set(&__p_intern_lk, 1)) {}");
+    wln(self, "#define __P_INTERN_UNLOCK() __sync_lock_release(&__p_intern_lk)");
+    wln(self, "#endif");
     wln(self, "static char** __p_intern_table = NULL;");
     wln(self, "static int64_t __p_intern_cap = 0;");
     wln(self, "static int64_t __p_intern_count = 0;");
@@ -14789,18 +15977,29 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "}");
     wln(self, "const char* p_intern_str(const char* s) {");
     wln(self, "    if (!s) return NULL;");
+    wln(self, "    __P_INTERN_LOCK();");
     wln(self, "    if (__p_intern_count * 2 >= __p_intern_cap) __p_intern_grow();");
     wln(self, "    int64_t mask = __p_intern_cap - 1;");
     wln(self, "    int64_t h = __p_intern_hash(s) & mask;");
     wln(self, "    while (__p_intern_table[h]) {");
     wln(self, "        if (strcmp(__p_intern_table[h], s) == 0) {");
-    wln(self, "            return __p_intern_table[h];");
+    wln(self, "            const char* found = __p_intern_table[h];");
+    wln(self, "            __P_INTERN_UNLOCK();");
+    wln(self, "            return found;");
     wln(self, "        }");
     wln(self, "        h = (h + 1) & mask;");
     wln(self, "    }");
-    wln(self, "    __p_intern_table[h] = (char*)s;");
+    wln(self, "    size_t n = strlen(s);");
+    wln(self, "    int64_t* blk = (int64_t*)p_malloc_persistent((int64_t)(16 + n + 1));");
+    wln(self, "    if (!blk) { __P_INTERN_UNLOCK(); __p_oom(16 + n + 1); }");
+    wln(self, "    blk[0] = P_STR_STATIC_C;");
+    wln(self, "    blk[1] = (int64_t)n;");
+    wln(self, "    char* key = (char*)(blk + 2);");
+    wln(self, "    memcpy(key, s, n + 1);");
+    wln(self, "    __p_intern_table[h] = key;");
     wln(self, "    __p_intern_count++;");
-    wln(self, "    return s;");
+    wln(self, "    __P_INTERN_UNLOCK();");
+    wln(self, "    return key;");
     wln(self, "}");
     // Async/await runtime (Phase 7.6 + 8A)
     // Future model: p_future_ready wraps a value directly (eager).
@@ -14871,15 +16070,57 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "#include <stdarg.h>");
     // Thread entry point - calls a Fides function by name with i64 args.
     // The function lookup uses a simple dispatch table generated below.
+    // FC59: an open-addressing hash table (FNV-1a, linear probing, power
+    // of two slots, at most half full) that grows as C main / fides_init
+    // registers (cg_emit_registrations): a fixed 8,192 entries dropped
+    // every later function (the compiler's own C registers 9,355) and each
+    // spawn scanned the list with strcmp. The first registration of a
+    // name wins, as with the scan. Registration runs before any thread
+    // starts; lookups only read.
     wln(self, "typedef struct { const char* name; int64_t (*fn)(); } p_thread_entry_t;");
-    wln(self, "static p_thread_entry_t p_thread_entries[8192];");
-    wln(self, "static int p_thread_entry_count = 0;");
-    wln(self, "void p_thread_register(const char* name, int64_t (*fn)()) {");
-    wln(self, "    if (p_thread_entry_count < 8192) {");
-    wln(self, "        p_thread_entries[p_thread_entry_count].name = name;");
-    wln(self, "        p_thread_entries[p_thread_entry_count].fn = fn;");
-    wln(self, "        p_thread_entry_count++;");
+    wln(self, "static p_thread_entry_t* p_thread_entries = NULL;");
+    wln(self, "static int64_t p_thread_entry_cap = 0;");
+    wln(self, "static int64_t p_thread_entry_count = 0;");
+    wln(self, "static uint64_t __p_te_hash(const char* s) {");
+    wln(self, "    uint64_t h = 1469598103934665603ULL;");
+    wln(self, "    while (*s) { h ^= (unsigned char)*s++; h *= 1099511628211ULL; }");
+    wln(self, "    return h;");
+    wln(self, "}");
+    wln(self, "static int __p_te_put(p_thread_entry_t* t, int64_t cap, const char* name, int64_t (*fn)()) {");
+    wln(self, "    uint64_t i = __p_te_hash(name) & (uint64_t)(cap - 1);");
+    wln(self, "    while (t[i].name) {");
+    wln(self, "        if (strcmp(t[i].name, name) == 0) return 0;");
+    wln(self, "        i = (i + 1) & (uint64_t)(cap - 1);");
     wln(self, "    }");
+    wln(self, "    t[i].name = name;");
+    wln(self, "    t[i].fn = fn;");
+    wln(self, "    return 1;");
+    wln(self, "}");
+    wln(self, "void p_thread_register(const char* name, int64_t (*fn)()) {");
+    wln(self, "    if (!name || !fn) return;");
+    wln(self, "    if ((p_thread_entry_count + 1) * 2 > p_thread_entry_cap) {");
+    wln(self, "        int64_t ncap = p_thread_entry_cap ? p_thread_entry_cap * 2 : 1024;");
+    wln(self, "        p_thread_entry_t* nt = (p_thread_entry_t*)calloc((size_t)ncap, sizeof(p_thread_entry_t));");
+    wln(self, "        if (!nt) { fprintf(stderr, \"spawn registry: out of memory\\n\"); exit(1); }");
+    wln(self, "        for (int64_t k = 0; k < p_thread_entry_cap; k++) {");
+    wln(self, "            if (p_thread_entries[k].name) __p_te_put(nt, ncap, p_thread_entries[k].name, p_thread_entries[k].fn);");
+    wln(self, "        }");
+    wln(self, "        free(p_thread_entries);");
+    wln(self, "        p_thread_entries = nt;");
+    wln(self, "        p_thread_entry_cap = ncap;");
+    wln(self, "    }");
+    wln(self, "    p_thread_entry_count += __p_te_put(p_thread_entries, p_thread_entry_cap, name, fn);");
+    wln(self, "}");
+    // FC59: the function registered under `name`, or NULL
+    wln(self, "typedef int64_t (*p_thread_fn_t)();");
+    wln(self, "static p_thread_fn_t p_thread_find(const char* name) {");
+    wln(self, "    if (!name || p_thread_entry_cap == 0) return NULL;");
+    wln(self, "    uint64_t i = __p_te_hash(name) & (uint64_t)(p_thread_entry_cap - 1);");
+    wln(self, "    while (p_thread_entries[i].name) {");
+    wln(self, "        if (strcmp(p_thread_entries[i].name, name) == 0) return p_thread_entries[i].fn;");
+    wln(self, "        i = (i + 1) & (uint64_t)(p_thread_entry_cap - 1);");
+    wln(self, "    }");
+    wln(self, "    return NULL;");
     wln(self, "}");
     // CI6: caps, the capabilities of the code that started the thread (a
     // thread started inside fides_call can do no more than the call)
@@ -15413,10 +16654,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "static void __p_co_start(unsigned lo, unsigned hi) { __p_co_body((__p_co*)(((uintptr_t)hi << 32) | lo)); }");
     wln(self, "#endif");
     wln(self, "static P_MN_NOINLINE __p_co* __p_co_new(const char* name, int64_t nargs, const int64_t* args) {");
-    wln(self, "    int64_t (*fn)() = NULL;");
-    wln(self, "    for (int i = 0; i < p_thread_entry_count; i++) {");
-    wln(self, "        if (strcmp(p_thread_entries[i].name, name) == 0) { fn = p_thread_entries[i].fn; break; }");
-    wln(self, "    }");
+    wln(self, "    int64_t (*fn)() = p_thread_find(name);");
     wln(self, "    if (!fn) p_panic(\"task: no such function\");");
     wln(self, "#if defined(_WIN32) && !defined(P_OWN_CTX)");
     wln(self, "    if (!__p_co_sched) __p_co_sched = ConvertThreadToFiber(NULL);");
@@ -16575,10 +17813,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // p_co_pool_call(name, nargs, argv): the blocking pool exists only in
     // the native Windows runtime; here the call runs inline (as src/codegen_c.rs)
     wln(self, "int64_t p_co_pool_call(const char* name, int64_t nargs, const int64_t* argv) {");
-    wln(self, "    int64_t (*fn)() = NULL;");
-    wln(self, "    for (int i = 0; i < p_thread_entry_count; i++) {");
-    wln(self, "        if (strcmp(p_thread_entries[i].name, name) == 0) { fn = p_thread_entries[i].fn; break; }");
-    wln(self, "    }");
+    wln(self, "    int64_t (*fn)() = p_thread_find(name);");
     wln(self, "    if (!fn) { p_panic(\"pool call: no such function\"); return 0; }");
     wln(self, "    const int64_t* a = argv;");
     wln(self, "    switch (nargs) {");
@@ -17116,10 +18351,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "int64_t p_executor_new(void) { return (int64_t)atomic_load(&__p_ft_count); }");
     wln(self, "int64_t p_executor_spawn(int64_t exec, const char* func_name, int64_t num_args, ...) {");
     wln(self, "    (void)exec;");
-    wln(self, "    int64_t (*fn)() = NULL;");
-    wln(self, "    for (int i = 0; i < p_thread_entry_count; i++) {");
-    wln(self, "        if (strcmp(p_thread_entries[i].name, func_name) == 0) { fn = p_thread_entries[i].fn; break; }");
-    wln(self, "    }");
+    wln(self, "    int64_t (*fn)() = p_thread_find(func_name);");
     wln(self, "    if (!fn) return -1;");
     // BG133: a 9th argument was dropped (the function read garbage)
     wln(self, "    if (num_args > 8) p_panic(\"spawn: a function started by name takes at most 8 arguments\");");
@@ -17341,13 +18573,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "        return p_co_stack(bytes);");
     wln(self, "    }");
     wln(self, "    // Look up function by name");
-    wln(self, "    int64_t (*fn)() = NULL;");
-    wln(self, "    for (int i = 0; i < p_thread_entry_count; i++) {");
-    wln(self, "        if (strcmp(p_thread_entries[i].name, func_name) == 0) {");
-    wln(self, "            fn = p_thread_entries[i].fn;");
-    wln(self, "            break;");
-    wln(self, "        }");
-    wln(self, "    }");
+    wln(self, "    int64_t (*fn)() = p_thread_find(func_name);");
     wln(self, "    if (!fn) return -1;");
     // BG133: a 9th argument was dropped (the function read garbage)
     wln(self, "    if (num_args > 8) p_panic(\"spawn: a function started by name takes at most 8 arguments\");");
@@ -18599,6 +19825,9 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    int64_t a_shape[8]; int64_t a_ndim;");
     wln(self, "    int64_t b_shape[8]; int64_t b_ndim;");
     wln(self, "    double* stored_data; int64_t stored_len; int is_checkpoint;");
+    // FC128: the forward inputs of a mul or matmul, which their gradients
+    // read (g*b and g*a; G*B^T and A^T*G)
+    wln(self, "    double* a_data; double* b_data;");
     wln(self, "} AGEntry;");
     wln(self, "static AGEntry* ag_tape = NULL;");
     wln(self, "static int64_t ag_tape_cap = 0;");
@@ -18674,6 +19903,11 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    if (ta) { e->a_ndim = ta->ndim; for (int64_t i = 0; i < ta->ndim && i < 8; i++) e->a_shape[i] = ta->shape[i]; } else e->a_ndim = 0;");
     wln(self, "    PTensor* tb = (PTensor*)b;");
     wln(self, "    if (tb) { e->b_ndim = tb->ndim; for (int64_t i = 0; i < tb->ndim && i < 8; i++) e->b_shape[i] = tb->shape[i]; } else e->b_ndim = 0;");
+    wln(self, "    e->a_data = NULL; e->b_data = NULL;");
+    wln(self, "    if ((op == AG_MUL || op == AG_MATMUL) && ta && tb) {");
+    wln(self, "        e->a_data = (double*)malloc((ta->len > 0 ? ta->len : 1) * sizeof(double)); for (int64_t i = 0; i < ta->len; i++) e->a_data[i] = ta->data[i];");
+    wln(self, "        e->b_data = (double*)malloc((tb->len > 0 ? tb->len : 1) * sizeof(double)); for (int64_t i = 0; i < tb->len; i++) e->b_data[i] = tb->data[i];");
+    wln(self, "    }");
     wln(self, "}");
     wln(self, "static AGEntry* ag_grow(void) {");
     wln(self, "    if (!ag_mode || ag_paused) return NULL;");
@@ -18683,6 +19917,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "        if (!nt) return NULL;");
     wln(self, "        ag_tape = nt; ag_tape_cap = new_cap;");
     wln(self, "    }");
+    wln(self, "    ag_tape[ag_tape_len].a_data = NULL; ag_tape[ag_tape_len].b_data = NULL;");
     wln(self, "    return &ag_tape[ag_tape_len++];");
     wln(self, "}");
     wln(self, "");
@@ -19069,14 +20304,22 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "                ag_accum_grad(e->b, ng);");
     wln(self, "                break;");
     wln(self, "            }");
+    // FC128: d(a*b)/da = g*b, d(a*b)/db = g*a; for C = A.B with A (M, K),
+    // B (K, N): dA = G.B^T, dB = A^T.G (both inputs got g, or all ones)
     wln(self, "            case AG_MUL: {");
-    wln(self, "                ag_accum_grad(e->a, ag_clone_tensor(grad_out));");
-    wln(self, "                ag_accum_grad(e->b, ag_clone_tensor(grad_out));");
+    wln(self, "                PTensor* ga = ag_clone_tensor(grad_out); PTensor* gb = ag_clone_tensor(grad_out);");
+    wln(self, "                for (int64_t j = 0; j < ga->len; j++) { ga->data[j] *= e->b_data ? e->b_data[j] : 0.0; gb->data[j] *= e->a_data ? e->a_data[j] : 0.0; }");
+    wln(self, "                ag_accum_grad(e->a, ga); ag_accum_grad(e->b, gb);");
     wln(self, "                break;");
     wln(self, "            }");
     wln(self, "            case AG_MATMUL: {");
-    wln(self, "                PTensor* ag = ag_filled_shape(e->a_shape, e->a_ndim, 1.0);");
-    wln(self, "                PTensor* bg = ag_filled_shape(e->b_shape, e->b_ndim, 1.0);");
+    wln(self, "                PTensor* ag = ag_filled_shape(e->a_shape, e->a_ndim, 0.0);");
+    wln(self, "                PTensor* bg = ag_filled_shape(e->b_shape, e->b_ndim, 0.0);");
+    wln(self, "                int64_t M = e->a_shape[0], K = e->a_shape[1], N = e->b_shape[1];");
+    wln(self, "                if (e->a_data && e->b_data && grad_out->len >= M * N) {");
+    wln(self, "                    for (int64_t r = 0; r < M; r++) for (int64_t c = 0; c < K; c++) { double s = 0; for (int64_t j = 0; j < N; j++) s += grad_out->data[r*N+j] * e->b_data[c*N+j]; ag->data[r*K+c] = s; }");
+    wln(self, "                    for (int64_t r = 0; r < K; r++) for (int64_t c = 0; c < N; c++) { double s = 0; for (int64_t m = 0; m < M; m++) s += e->a_data[m*K+r] * grad_out->data[m*N+c]; bg->data[r*N+c] = s; }");
+    wln(self, "                }");
     wln(self, "                ag_accum_grad(e->a, ag); ag_accum_grad(e->b, bg);");
     wln(self, "                break;");
     wln(self, "            }");

@@ -94,19 +94,10 @@ pub fn GreenThreadScheduler_current_thread(self: &GreenThreadScheduler) -> i64 {
     return self.current;
 }
 
-pub fn GreenThreadScheduler_yield_current(self: &mut GreenThreadScheduler) -> bool {
-    if self.current < 0 {
-        return false;
-    }
-    var current_id: i64 = self.current;
-    // Mark current thread as suspended
-    var t: GreenThread = self.threads.get(current_id);
-    t.state = GT_SUSPENDED;
-    self.threads.set(current_id, t);
-    // Re-queue current thread
-    self.ready_queue.push(current_id);
-    self.current = -1;
-    // Find next ready or suspended thread
+/// FC79: the next thread that has not started (READY, in spawn order), taken
+/// off the ready queue; -1 when none. Entries of threads that already ran
+/// are dropped on the way.
+pub fn GreenThreadScheduler_take_ready(self: &mut GreenThreadScheduler) -> i64 {
     while self.ready_queue.len() > 0 {
         var next_id: i64 = self.ready_queue.get(0);
         // Remove from front of queue
@@ -116,16 +107,50 @@ pub fn GreenThreadScheduler_yield_current(self: &mut GreenThreadScheduler) -> bo
             qi = qi + 1;
         }
         self.ready_queue.pop();
-        // Check if this thread is ready or suspended
         var nt: GreenThread = self.threads.get(next_id);
-        if nt.active && (nt.state == GT_SUSPENDED || nt.state == GT_READY) {
-            nt.state = GT_RUNNING;
-            self.threads.set(next_id, nt);
-            self.current = next_id;
-            return true;
+        if nt.active && nt.state == GT_READY {
+            return next_id;
         }
     }
-    return false;
+    return -1;
+}
+
+/// A yield of the current thread. The runner (the interpreter runs a
+/// thread's body to its end, it cannot switch stacks) runs the thread this
+/// returns to completion, then gives the current one back with
+/// GreenThreadScheduler_resume. Returns -1 when no thread waits to start:
+/// the current thread just goes on. FC79: this used to mark the next thread
+/// RUNNING without anyone running it, and a thread that yielded twice lost
+/// it (run_all runs only READY threads).
+pub fn GreenThreadScheduler_yield_current(self: &mut GreenThreadScheduler) -> i64 {
+    if self.current < 0 {
+        return -1;
+    }
+    var current_id: i64 = self.current;
+    var next_id: i64 = GreenThreadScheduler_take_ready(self);
+    if next_id < 0 {
+        return -1;
+    }
+    // The current thread waits until next_id has run
+    var t: GreenThread = self.threads.get(current_id);
+    t.state = GT_SUSPENDED;
+    self.threads.set(current_id, t);
+    self.current = -1;
+    return next_id;
+}
+
+/// FC79: make `id` (a thread that yielded, or -1 for none) the running one
+/// again after the thread its yield started has finished.
+pub fn GreenThreadScheduler_resume(self: &mut GreenThreadScheduler, id: i64) {
+    self.current = id;
+    if id < 0 || id >= MAX_GREEN_THREADS {
+        return;
+    }
+    var t: GreenThread = self.threads.get(id);
+    if t.active && t.state == GT_SUSPENDED {
+        t.state = GT_RUNNING;
+        self.threads.set(id, t);
+    }
 }
 
 pub fn GreenThreadScheduler_finish_current(self: &mut GreenThreadScheduler, result: i64) {

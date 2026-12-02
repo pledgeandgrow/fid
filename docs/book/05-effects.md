@@ -311,8 +311,8 @@ $ fid run crashfree.fd
 
 `@medical`/`@dal-a`, `@safety-critical` and `@autosar` are bundles of the
 primitives above (see the reference §11). They are checks, not
-certification: `fid qualify x.fd` prints the evidence as JSON, and its
-verdict is always `NOT_QUALIFIED`.
+certification: `fid qualify x.fd` prints the evidence as JSON. Its verdict
+is `QUALIFIED` only when the program and all it imports pass every check, no `unsafe` code outside the stdlib is reached and `fid lint` has no warning for it, and `NOT_QUALIFIED` with each reason otherwise (CN56): the compiler's own check, not a certificate.
 
 ### Arithmetic: `@wrapping`
 

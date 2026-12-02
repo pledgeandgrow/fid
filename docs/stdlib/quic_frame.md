@@ -4,52 +4,52 @@
 
 ## Contents
 
-- [QF_PADDING:](#QF_PADDING:) (const)
-- [QF_PING:](#QF_PING:) (const)
-- [QF_ACK:](#QF_ACK:) (const)
-- [QF_ACK_ECN:](#QF_ACK_ECN:) (const)
-- [QF_RESET_STREAM:](#QF_RESET_STREAM:) (const)
-- [QF_STOP_SENDING:](#QF_STOP_SENDING:) (const)
-- [QF_CRYPTO:](#QF_CRYPTO:) (const)
-- [QF_NEW_TOKEN:](#QF_NEW_TOKEN:) (const)
-- [QF_STREAM:](#QF_STREAM:) (const)
-- [QF_MAX_DATA:](#QF_MAX_DATA:) (const)
-- [QF_MAX_STREAM_DATA:](#QF_MAX_STREAM_DATA:) (const)
-- [QF_MAX_STREAMS_BIDI:](#QF_MAX_STREAMS_BIDI:) (const)
-- [QF_MAX_STREAMS_UNI:](#QF_MAX_STREAMS_UNI:) (const)
-- [QF_DATA_BLOCKED:](#QF_DATA_BLOCKED:) (const)
-- [QF_STREAM_DATA_BLOCKED:](#QF_STREAM_DATA_BLOCKED:) (const)
-- [QF_STREAMS_BLOCKED_BIDI:](#QF_STREAMS_BLOCKED_BIDI:) (const)
-- [QF_STREAMS_BLOCKED_UNI:](#QF_STREAMS_BLOCKED_UNI:) (const)
-- [QF_NEW_CONNECTION_ID:](#QF_NEW_CONNECTION_ID:) (const)
-- [QF_RETIRE_CONNECTION_ID:](#QF_RETIRE_CONNECTION_ID:) (const)
-- [QF_PATH_CHALLENGE:](#QF_PATH_CHALLENGE:) (const)
-- [QF_PATH_RESPONSE:](#QF_PATH_RESPONSE:) (const)
-- [QF_CONNECTION_CLOSE:](#QF_CONNECTION_CLOSE:) (const)
-- [QF_CONNECTION_CLOSE_APP:](#QF_CONNECTION_CLOSE_APP:) (const)
-- [QF_HANDSHAKE_DONE:](#QF_HANDSHAKE_DONE:) (const)
-- [QE_NO_ERROR:](#QE_NO_ERROR:) (const)
-- [QE_INTERNAL_ERROR:](#QE_INTERNAL_ERROR:) (const)
-- [QE_CONNECTION_REFUSED:](#QE_CONNECTION_REFUSED:) (const)
-- [QE_FLOW_CONTROL_ERROR:](#QE_FLOW_CONTROL_ERROR:) (const)
-- [QE_STREAM_LIMIT_ERROR:](#QE_STREAM_LIMIT_ERROR:) (const)
-- [QE_STREAM_STATE_ERROR:](#QE_STREAM_STATE_ERROR:) (const)
-- [QE_FINAL_SIZE_ERROR:](#QE_FINAL_SIZE_ERROR:) (const)
-- [QE_FRAME_ENCODING_ERROR:](#QE_FRAME_ENCODING_ERROR:) (const)
-- [QE_TRANSPORT_PARAMETER_ERROR:](#QE_TRANSPORT_PARAMETER_ERROR:) (const)
-- [QE_CONNECTION_ID_LIMIT_ERROR:](#QE_CONNECTION_ID_LIMIT_ERROR:) (const)
-- [QE_PROTOCOL_VIOLATION:](#QE_PROTOCOL_VIOLATION:) (const)
-- [QE_INVALID_TOKEN:](#QE_INVALID_TOKEN:) (const)
-- [QE_APPLICATION_ERROR:](#QE_APPLICATION_ERROR:) (const)
-- [QE_CRYPTO_BUFFER_EXCEEDED:](#QE_CRYPTO_BUFFER_EXCEEDED:) (const)
-- [QE_KEY_UPDATE_ERROR:](#QE_KEY_UPDATE_ERROR:) (const)
-- [QE_AEAD_LIMIT_REACHED:](#QE_AEAD_LIMIT_REACHED:) (const)
-- [QE_NO_VIABLE_PATH:](#QE_NO_VIABLE_PATH:) (const)
-- [QE_CRYPTO_ERROR:](#QE_CRYPTO_ERROR:) (const)
-- [QL_INITIAL:](#QL_INITIAL:) (const)
-- [QL_HANDSHAKE:](#QL_HANDSHAKE:) (const)
-- [QL_APP:](#QL_APP:) (const)
-- [QL_0RTT:](#QL_0RTT:) (const)
+- [QF_PADDING](#QF_PADDING) (const)
+- [QF_PING](#QF_PING) (const)
+- [QF_ACK](#QF_ACK) (const)
+- [QF_ACK_ECN](#QF_ACK_ECN) (const)
+- [QF_RESET_STREAM](#QF_RESET_STREAM) (const)
+- [QF_STOP_SENDING](#QF_STOP_SENDING) (const)
+- [QF_CRYPTO](#QF_CRYPTO) (const)
+- [QF_NEW_TOKEN](#QF_NEW_TOKEN) (const)
+- [QF_STREAM](#QF_STREAM) (const)
+- [QF_MAX_DATA](#QF_MAX_DATA) (const)
+- [QF_MAX_STREAM_DATA](#QF_MAX_STREAM_DATA) (const)
+- [QF_MAX_STREAMS_BIDI](#QF_MAX_STREAMS_BIDI) (const)
+- [QF_MAX_STREAMS_UNI](#QF_MAX_STREAMS_UNI) (const)
+- [QF_DATA_BLOCKED](#QF_DATA_BLOCKED) (const)
+- [QF_STREAM_DATA_BLOCKED](#QF_STREAM_DATA_BLOCKED) (const)
+- [QF_STREAMS_BLOCKED_BIDI](#QF_STREAMS_BLOCKED_BIDI) (const)
+- [QF_STREAMS_BLOCKED_UNI](#QF_STREAMS_BLOCKED_UNI) (const)
+- [QF_NEW_CONNECTION_ID](#QF_NEW_CONNECTION_ID) (const)
+- [QF_RETIRE_CONNECTION_ID](#QF_RETIRE_CONNECTION_ID) (const)
+- [QF_PATH_CHALLENGE](#QF_PATH_CHALLENGE) (const)
+- [QF_PATH_RESPONSE](#QF_PATH_RESPONSE) (const)
+- [QF_CONNECTION_CLOSE](#QF_CONNECTION_CLOSE) (const)
+- [QF_CONNECTION_CLOSE_APP](#QF_CONNECTION_CLOSE_APP) (const)
+- [QF_HANDSHAKE_DONE](#QF_HANDSHAKE_DONE) (const)
+- [QE_NO_ERROR](#QE_NO_ERROR) (const)
+- [QE_INTERNAL_ERROR](#QE_INTERNAL_ERROR) (const)
+- [QE_CONNECTION_REFUSED](#QE_CONNECTION_REFUSED) (const)
+- [QE_FLOW_CONTROL_ERROR](#QE_FLOW_CONTROL_ERROR) (const)
+- [QE_STREAM_LIMIT_ERROR](#QE_STREAM_LIMIT_ERROR) (const)
+- [QE_STREAM_STATE_ERROR](#QE_STREAM_STATE_ERROR) (const)
+- [QE_FINAL_SIZE_ERROR](#QE_FINAL_SIZE_ERROR) (const)
+- [QE_FRAME_ENCODING_ERROR](#QE_FRAME_ENCODING_ERROR) (const)
+- [QE_TRANSPORT_PARAMETER_ERROR](#QE_TRANSPORT_PARAMETER_ERROR) (const)
+- [QE_CONNECTION_ID_LIMIT_ERROR](#QE_CONNECTION_ID_LIMIT_ERROR) (const)
+- [QE_PROTOCOL_VIOLATION](#QE_PROTOCOL_VIOLATION) (const)
+- [QE_INVALID_TOKEN](#QE_INVALID_TOKEN) (const)
+- [QE_APPLICATION_ERROR](#QE_APPLICATION_ERROR) (const)
+- [QE_CRYPTO_BUFFER_EXCEEDED](#QE_CRYPTO_BUFFER_EXCEEDED) (const)
+- [QE_KEY_UPDATE_ERROR](#QE_KEY_UPDATE_ERROR) (const)
+- [QE_AEAD_LIMIT_REACHED](#QE_AEAD_LIMIT_REACHED) (const)
+- [QE_NO_VIABLE_PATH](#QE_NO_VIABLE_PATH) (const)
+- [QE_CRYPTO_ERROR](#QE_CRYPTO_ERROR) (const)
+- [QL_INITIAL](#QL_INITIAL) (const)
+- [QL_HANDSHAKE](#QL_HANDSHAKE) (const)
+- [QL_APP](#QL_APP) (const)
+- [QL_0RTT](#QL_0RTT) (const)
 - [QuicFrame](#QuicFrame) (struct)
 - [QuicFrames](#QuicFrames) (struct)
 - [QuicParams](#QuicParams) (struct)
@@ -65,28 +65,28 @@
 - [quic_frames_parse](#quic_frames_parse) (function)
 - [quic_ranges_add](#quic_ranges_add) (function)
 - [quic_ranges_contain](#quic_ranges_contain) (function)
-- [QTP_ORIGINAL_DCID:](#QTP_ORIGINAL_DCID:) (const)
-- [QTP_MAX_IDLE_TIMEOUT:](#QTP_MAX_IDLE_TIMEOUT:) (const)
-- [QTP_STATELESS_RESET_TOKEN:](#QTP_STATELESS_RESET_TOKEN:) (const)
-- [QTP_MAX_UDP_PAYLOAD_SIZE:](#QTP_MAX_UDP_PAYLOAD_SIZE:) (const)
-- [QTP_INITIAL_MAX_DATA:](#QTP_INITIAL_MAX_DATA:) (const)
-- [QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL:](#QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL:) (const)
-- [QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE:](#QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE:) (const)
-- [QTP_INITIAL_MAX_STREAM_DATA_UNI:](#QTP_INITIAL_MAX_STREAM_DATA_UNI:) (const)
-- [QTP_INITIAL_MAX_STREAMS_BIDI:](#QTP_INITIAL_MAX_STREAMS_BIDI:) (const)
-- [QTP_INITIAL_MAX_STREAMS_UNI:](#QTP_INITIAL_MAX_STREAMS_UNI:) (const)
-- [QTP_ACK_DELAY_EXPONENT:](#QTP_ACK_DELAY_EXPONENT:) (const)
-- [QTP_MAX_ACK_DELAY:](#QTP_MAX_ACK_DELAY:) (const)
-- [QTP_DISABLE_ACTIVE_MIGRATION:](#QTP_DISABLE_ACTIVE_MIGRATION:) (const)
-- [QTP_PREFERRED_ADDRESS:](#QTP_PREFERRED_ADDRESS:) (const)
-- [QTP_ACTIVE_CONNECTION_ID_LIMIT:](#QTP_ACTIVE_CONNECTION_ID_LIMIT:) (const)
-- [QTP_INITIAL_SCID:](#QTP_INITIAL_SCID:) (const)
-- [QTP_RETRY_SCID:](#QTP_RETRY_SCID:) (const)
+- [QTP_ORIGINAL_DCID](#QTP_ORIGINAL_DCID) (const)
+- [QTP_MAX_IDLE_TIMEOUT](#QTP_MAX_IDLE_TIMEOUT) (const)
+- [QTP_STATELESS_RESET_TOKEN](#QTP_STATELESS_RESET_TOKEN) (const)
+- [QTP_MAX_UDP_PAYLOAD_SIZE](#QTP_MAX_UDP_PAYLOAD_SIZE) (const)
+- [QTP_INITIAL_MAX_DATA](#QTP_INITIAL_MAX_DATA) (const)
+- [QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL](#QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL) (const)
+- [QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE](#QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE) (const)
+- [QTP_INITIAL_MAX_STREAM_DATA_UNI](#QTP_INITIAL_MAX_STREAM_DATA_UNI) (const)
+- [QTP_INITIAL_MAX_STREAMS_BIDI](#QTP_INITIAL_MAX_STREAMS_BIDI) (const)
+- [QTP_INITIAL_MAX_STREAMS_UNI](#QTP_INITIAL_MAX_STREAMS_UNI) (const)
+- [QTP_ACK_DELAY_EXPONENT](#QTP_ACK_DELAY_EXPONENT) (const)
+- [QTP_MAX_ACK_DELAY](#QTP_MAX_ACK_DELAY) (const)
+- [QTP_DISABLE_ACTIVE_MIGRATION](#QTP_DISABLE_ACTIVE_MIGRATION) (const)
+- [QTP_PREFERRED_ADDRESS](#QTP_PREFERRED_ADDRESS) (const)
+- [QTP_ACTIVE_CONNECTION_ID_LIMIT](#QTP_ACTIVE_CONNECTION_ID_LIMIT) (const)
+- [QTP_INITIAL_SCID](#QTP_INITIAL_SCID) (const)
+- [QTP_RETRY_SCID](#QTP_RETRY_SCID) (const)
 - [quic_params_default](#quic_params_default) (function)
 - [quic_params_encode](#quic_params_encode) (function)
 - [quic_params_parse](#quic_params_parse) (function)
 
-## QF_PADDING:
+## QF_PADDING
 
 ```fides
 pub const QF_PADDING: i64 = 0x00;
@@ -96,7 +96,7 @@ pub const QF_PADDING: i64 = 0x00;
 
 ---
 
-## QF_PING:
+## QF_PING
 
 ```fides
 pub const QF_PING: i64 = 0x01;
@@ -106,7 +106,7 @@ pub const QF_PING: i64 = 0x01;
 
 ---
 
-## QF_ACK:
+## QF_ACK
 
 ```fides
 pub const QF_ACK: i64 = 0x02;
@@ -116,7 +116,7 @@ pub const QF_ACK: i64 = 0x02;
 
 ---
 
-## QF_ACK_ECN:
+## QF_ACK_ECN
 
 ```fides
 pub const QF_ACK_ECN: i64 = 0x03;
@@ -126,7 +126,7 @@ pub const QF_ACK_ECN: i64 = 0x03;
 
 ---
 
-## QF_RESET_STREAM:
+## QF_RESET_STREAM
 
 ```fides
 pub const QF_RESET_STREAM: i64 = 0x04;
@@ -136,7 +136,7 @@ pub const QF_RESET_STREAM: i64 = 0x04;
 
 ---
 
-## QF_STOP_SENDING:
+## QF_STOP_SENDING
 
 ```fides
 pub const QF_STOP_SENDING: i64 = 0x05;
@@ -146,7 +146,7 @@ pub const QF_STOP_SENDING: i64 = 0x05;
 
 ---
 
-## QF_CRYPTO:
+## QF_CRYPTO
 
 ```fides
 pub const QF_CRYPTO: i64 = 0x06;
@@ -156,7 +156,7 @@ pub const QF_CRYPTO: i64 = 0x06;
 
 ---
 
-## QF_NEW_TOKEN:
+## QF_NEW_TOKEN
 
 ```fides
 pub const QF_NEW_TOKEN: i64 = 0x07;
@@ -166,7 +166,7 @@ pub const QF_NEW_TOKEN: i64 = 0x07;
 
 ---
 
-## QF_STREAM:
+## QF_STREAM
 
 STREAM is 0x08..0x0f: OFF (0x04), LEN (0x02) and FIN (0x01) bits.
 
@@ -178,7 +178,7 @@ pub const QF_STREAM: i64 = 0x08;
 
 ---
 
-## QF_MAX_DATA:
+## QF_MAX_DATA
 
 ```fides
 pub const QF_MAX_DATA: i64 = 0x10;
@@ -188,7 +188,7 @@ pub const QF_MAX_DATA: i64 = 0x10;
 
 ---
 
-## QF_MAX_STREAM_DATA:
+## QF_MAX_STREAM_DATA
 
 ```fides
 pub const QF_MAX_STREAM_DATA: i64 = 0x11;
@@ -198,7 +198,7 @@ pub const QF_MAX_STREAM_DATA: i64 = 0x11;
 
 ---
 
-## QF_MAX_STREAMS_BIDI:
+## QF_MAX_STREAMS_BIDI
 
 ```fides
 pub const QF_MAX_STREAMS_BIDI: i64 = 0x12;
@@ -208,7 +208,7 @@ pub const QF_MAX_STREAMS_BIDI: i64 = 0x12;
 
 ---
 
-## QF_MAX_STREAMS_UNI:
+## QF_MAX_STREAMS_UNI
 
 ```fides
 pub const QF_MAX_STREAMS_UNI: i64 = 0x13;
@@ -218,7 +218,7 @@ pub const QF_MAX_STREAMS_UNI: i64 = 0x13;
 
 ---
 
-## QF_DATA_BLOCKED:
+## QF_DATA_BLOCKED
 
 ```fides
 pub const QF_DATA_BLOCKED: i64 = 0x14;
@@ -228,7 +228,7 @@ pub const QF_DATA_BLOCKED: i64 = 0x14;
 
 ---
 
-## QF_STREAM_DATA_BLOCKED:
+## QF_STREAM_DATA_BLOCKED
 
 ```fides
 pub const QF_STREAM_DATA_BLOCKED: i64 = 0x15;
@@ -238,7 +238,7 @@ pub const QF_STREAM_DATA_BLOCKED: i64 = 0x15;
 
 ---
 
-## QF_STREAMS_BLOCKED_BIDI:
+## QF_STREAMS_BLOCKED_BIDI
 
 ```fides
 pub const QF_STREAMS_BLOCKED_BIDI: i64 = 0x16;
@@ -248,7 +248,7 @@ pub const QF_STREAMS_BLOCKED_BIDI: i64 = 0x16;
 
 ---
 
-## QF_STREAMS_BLOCKED_UNI:
+## QF_STREAMS_BLOCKED_UNI
 
 ```fides
 pub const QF_STREAMS_BLOCKED_UNI: i64 = 0x17;
@@ -258,7 +258,7 @@ pub const QF_STREAMS_BLOCKED_UNI: i64 = 0x17;
 
 ---
 
-## QF_NEW_CONNECTION_ID:
+## QF_NEW_CONNECTION_ID
 
 ```fides
 pub const QF_NEW_CONNECTION_ID: i64 = 0x18;
@@ -268,7 +268,7 @@ pub const QF_NEW_CONNECTION_ID: i64 = 0x18;
 
 ---
 
-## QF_RETIRE_CONNECTION_ID:
+## QF_RETIRE_CONNECTION_ID
 
 ```fides
 pub const QF_RETIRE_CONNECTION_ID: i64 = 0x19;
@@ -278,7 +278,7 @@ pub const QF_RETIRE_CONNECTION_ID: i64 = 0x19;
 
 ---
 
-## QF_PATH_CHALLENGE:
+## QF_PATH_CHALLENGE
 
 ```fides
 pub const QF_PATH_CHALLENGE: i64 = 0x1a;
@@ -288,7 +288,7 @@ pub const QF_PATH_CHALLENGE: i64 = 0x1a;
 
 ---
 
-## QF_PATH_RESPONSE:
+## QF_PATH_RESPONSE
 
 ```fides
 pub const QF_PATH_RESPONSE: i64 = 0x1b;
@@ -298,7 +298,7 @@ pub const QF_PATH_RESPONSE: i64 = 0x1b;
 
 ---
 
-## QF_CONNECTION_CLOSE:
+## QF_CONNECTION_CLOSE
 
 ```fides
 pub const QF_CONNECTION_CLOSE: i64 = 0x1c;
@@ -308,7 +308,7 @@ pub const QF_CONNECTION_CLOSE: i64 = 0x1c;
 
 ---
 
-## QF_CONNECTION_CLOSE_APP:
+## QF_CONNECTION_CLOSE_APP
 
 ```fides
 pub const QF_CONNECTION_CLOSE_APP: i64 = 0x1d;
@@ -318,7 +318,7 @@ pub const QF_CONNECTION_CLOSE_APP: i64 = 0x1d;
 
 ---
 
-## QF_HANDSHAKE_DONE:
+## QF_HANDSHAKE_DONE
 
 ```fides
 pub const QF_HANDSHAKE_DONE: i64 = 0x1e;
@@ -328,7 +328,7 @@ pub const QF_HANDSHAKE_DONE: i64 = 0x1e;
 
 ---
 
-## QE_NO_ERROR:
+## QE_NO_ERROR
 
 ```fides
 pub const QE_NO_ERROR: i64 = 0x0;
@@ -338,7 +338,7 @@ pub const QE_NO_ERROR: i64 = 0x0;
 
 ---
 
-## QE_INTERNAL_ERROR:
+## QE_INTERNAL_ERROR
 
 ```fides
 pub const QE_INTERNAL_ERROR: i64 = 0x1;
@@ -348,7 +348,7 @@ pub const QE_INTERNAL_ERROR: i64 = 0x1;
 
 ---
 
-## QE_CONNECTION_REFUSED:
+## QE_CONNECTION_REFUSED
 
 ```fides
 pub const QE_CONNECTION_REFUSED: i64 = 0x2;
@@ -358,7 +358,7 @@ pub const QE_CONNECTION_REFUSED: i64 = 0x2;
 
 ---
 
-## QE_FLOW_CONTROL_ERROR:
+## QE_FLOW_CONTROL_ERROR
 
 ```fides
 pub const QE_FLOW_CONTROL_ERROR: i64 = 0x3;
@@ -368,7 +368,7 @@ pub const QE_FLOW_CONTROL_ERROR: i64 = 0x3;
 
 ---
 
-## QE_STREAM_LIMIT_ERROR:
+## QE_STREAM_LIMIT_ERROR
 
 ```fides
 pub const QE_STREAM_LIMIT_ERROR: i64 = 0x4;
@@ -378,7 +378,7 @@ pub const QE_STREAM_LIMIT_ERROR: i64 = 0x4;
 
 ---
 
-## QE_STREAM_STATE_ERROR:
+## QE_STREAM_STATE_ERROR
 
 ```fides
 pub const QE_STREAM_STATE_ERROR: i64 = 0x5;
@@ -388,7 +388,7 @@ pub const QE_STREAM_STATE_ERROR: i64 = 0x5;
 
 ---
 
-## QE_FINAL_SIZE_ERROR:
+## QE_FINAL_SIZE_ERROR
 
 ```fides
 pub const QE_FINAL_SIZE_ERROR: i64 = 0x6;
@@ -398,7 +398,7 @@ pub const QE_FINAL_SIZE_ERROR: i64 = 0x6;
 
 ---
 
-## QE_FRAME_ENCODING_ERROR:
+## QE_FRAME_ENCODING_ERROR
 
 ```fides
 pub const QE_FRAME_ENCODING_ERROR: i64 = 0x7;
@@ -408,7 +408,7 @@ pub const QE_FRAME_ENCODING_ERROR: i64 = 0x7;
 
 ---
 
-## QE_TRANSPORT_PARAMETER_ERROR:
+## QE_TRANSPORT_PARAMETER_ERROR
 
 ```fides
 pub const QE_TRANSPORT_PARAMETER_ERROR: i64 = 0x8;
@@ -418,7 +418,7 @@ pub const QE_TRANSPORT_PARAMETER_ERROR: i64 = 0x8;
 
 ---
 
-## QE_CONNECTION_ID_LIMIT_ERROR:
+## QE_CONNECTION_ID_LIMIT_ERROR
 
 ```fides
 pub const QE_CONNECTION_ID_LIMIT_ERROR: i64 = 0x9;
@@ -428,7 +428,7 @@ pub const QE_CONNECTION_ID_LIMIT_ERROR: i64 = 0x9;
 
 ---
 
-## QE_PROTOCOL_VIOLATION:
+## QE_PROTOCOL_VIOLATION
 
 ```fides
 pub const QE_PROTOCOL_VIOLATION: i64 = 0xa;
@@ -438,7 +438,7 @@ pub const QE_PROTOCOL_VIOLATION: i64 = 0xa;
 
 ---
 
-## QE_INVALID_TOKEN:
+## QE_INVALID_TOKEN
 
 ```fides
 pub const QE_INVALID_TOKEN: i64 = 0xb;
@@ -448,7 +448,7 @@ pub const QE_INVALID_TOKEN: i64 = 0xb;
 
 ---
 
-## QE_APPLICATION_ERROR:
+## QE_APPLICATION_ERROR
 
 ```fides
 pub const QE_APPLICATION_ERROR: i64 = 0xc;
@@ -458,7 +458,7 @@ pub const QE_APPLICATION_ERROR: i64 = 0xc;
 
 ---
 
-## QE_CRYPTO_BUFFER_EXCEEDED:
+## QE_CRYPTO_BUFFER_EXCEEDED
 
 ```fides
 pub const QE_CRYPTO_BUFFER_EXCEEDED: i64 = 0xd;
@@ -468,7 +468,7 @@ pub const QE_CRYPTO_BUFFER_EXCEEDED: i64 = 0xd;
 
 ---
 
-## QE_KEY_UPDATE_ERROR:
+## QE_KEY_UPDATE_ERROR
 
 ```fides
 pub const QE_KEY_UPDATE_ERROR: i64 = 0xe;
@@ -478,7 +478,7 @@ pub const QE_KEY_UPDATE_ERROR: i64 = 0xe;
 
 ---
 
-## QE_AEAD_LIMIT_REACHED:
+## QE_AEAD_LIMIT_REACHED
 
 ```fides
 pub const QE_AEAD_LIMIT_REACHED: i64 = 0xf;
@@ -488,7 +488,7 @@ pub const QE_AEAD_LIMIT_REACHED: i64 = 0xf;
 
 ---
 
-## QE_NO_VIABLE_PATH:
+## QE_NO_VIABLE_PATH
 
 ```fides
 pub const QE_NO_VIABLE_PATH: i64 = 0x10;
@@ -498,7 +498,7 @@ pub const QE_NO_VIABLE_PATH: i64 = 0x10;
 
 ---
 
-## QE_CRYPTO_ERROR:
+## QE_CRYPTO_ERROR
 
 CRYPTO_ERROR is 0x100 + the TLS alert (RFC 9001 §4.8).
 
@@ -510,7 +510,7 @@ pub const QE_CRYPTO_ERROR: i64 = 0x100;
 
 ---
 
-## QL_INITIAL:
+## QL_INITIAL
 
 Encryption levels, which are also the packet number spaces (RFC 9000
 §12.3) and where each frame may appear (§12.4): Initial, Handshake and
@@ -524,7 +524,7 @@ pub const QL_INITIAL: i64 = 0;
 
 ---
 
-## QL_HANDSHAKE:
+## QL_HANDSHAKE
 
 ```fides
 pub const QL_HANDSHAKE: i64 = 1;
@@ -534,7 +534,7 @@ pub const QL_HANDSHAKE: i64 = 1;
 
 ---
 
-## QL_APP:
+## QL_APP
 
 ```fides
 pub const QL_APP: i64 = 2;
@@ -544,7 +544,7 @@ pub const QL_APP: i64 = 2;
 
 ---
 
-## QL_0RTT:
+## QL_0RTT
 
 ```fides
 pub const QL_0RTT: i64 = 3;
@@ -904,7 +904,7 @@ pub fn quic_ranges_contain(ranges: Vec<i64>, pn: i64) -> bool {
 
 ---
 
-## QTP_ORIGINAL_DCID:
+## QTP_ORIGINAL_DCID
 
 ```fides
 pub const QTP_ORIGINAL_DCID: i64 = 0x00;
@@ -914,7 +914,7 @@ pub const QTP_ORIGINAL_DCID: i64 = 0x00;
 
 ---
 
-## QTP_MAX_IDLE_TIMEOUT:
+## QTP_MAX_IDLE_TIMEOUT
 
 ```fides
 pub const QTP_MAX_IDLE_TIMEOUT: i64 = 0x01;
@@ -924,7 +924,7 @@ pub const QTP_MAX_IDLE_TIMEOUT: i64 = 0x01;
 
 ---
 
-## QTP_STATELESS_RESET_TOKEN:
+## QTP_STATELESS_RESET_TOKEN
 
 ```fides
 pub const QTP_STATELESS_RESET_TOKEN: i64 = 0x02;
@@ -934,7 +934,7 @@ pub const QTP_STATELESS_RESET_TOKEN: i64 = 0x02;
 
 ---
 
-## QTP_MAX_UDP_PAYLOAD_SIZE:
+## QTP_MAX_UDP_PAYLOAD_SIZE
 
 ```fides
 pub const QTP_MAX_UDP_PAYLOAD_SIZE: i64 = 0x03;
@@ -944,7 +944,7 @@ pub const QTP_MAX_UDP_PAYLOAD_SIZE: i64 = 0x03;
 
 ---
 
-## QTP_INITIAL_MAX_DATA:
+## QTP_INITIAL_MAX_DATA
 
 ```fides
 pub const QTP_INITIAL_MAX_DATA: i64 = 0x04;
@@ -954,7 +954,7 @@ pub const QTP_INITIAL_MAX_DATA: i64 = 0x04;
 
 ---
 
-## QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL:
+## QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL
 
 ```fides
 pub const QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL: i64 = 0x05;
@@ -964,7 +964,7 @@ pub const QTP_INITIAL_MAX_STREAM_DATA_BIDI_LOCAL: i64 = 0x05;
 
 ---
 
-## QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE:
+## QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE
 
 ```fides
 pub const QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE: i64 = 0x06;
@@ -974,7 +974,7 @@ pub const QTP_INITIAL_MAX_STREAM_DATA_BIDI_REMOTE: i64 = 0x06;
 
 ---
 
-## QTP_INITIAL_MAX_STREAM_DATA_UNI:
+## QTP_INITIAL_MAX_STREAM_DATA_UNI
 
 ```fides
 pub const QTP_INITIAL_MAX_STREAM_DATA_UNI: i64 = 0x07;
@@ -984,7 +984,7 @@ pub const QTP_INITIAL_MAX_STREAM_DATA_UNI: i64 = 0x07;
 
 ---
 
-## QTP_INITIAL_MAX_STREAMS_BIDI:
+## QTP_INITIAL_MAX_STREAMS_BIDI
 
 ```fides
 pub const QTP_INITIAL_MAX_STREAMS_BIDI: i64 = 0x08;
@@ -994,7 +994,7 @@ pub const QTP_INITIAL_MAX_STREAMS_BIDI: i64 = 0x08;
 
 ---
 
-## QTP_INITIAL_MAX_STREAMS_UNI:
+## QTP_INITIAL_MAX_STREAMS_UNI
 
 ```fides
 pub const QTP_INITIAL_MAX_STREAMS_UNI: i64 = 0x09;
@@ -1004,7 +1004,7 @@ pub const QTP_INITIAL_MAX_STREAMS_UNI: i64 = 0x09;
 
 ---
 
-## QTP_ACK_DELAY_EXPONENT:
+## QTP_ACK_DELAY_EXPONENT
 
 ```fides
 pub const QTP_ACK_DELAY_EXPONENT: i64 = 0x0a;
@@ -1014,7 +1014,7 @@ pub const QTP_ACK_DELAY_EXPONENT: i64 = 0x0a;
 
 ---
 
-## QTP_MAX_ACK_DELAY:
+## QTP_MAX_ACK_DELAY
 
 ```fides
 pub const QTP_MAX_ACK_DELAY: i64 = 0x0b;
@@ -1024,7 +1024,7 @@ pub const QTP_MAX_ACK_DELAY: i64 = 0x0b;
 
 ---
 
-## QTP_DISABLE_ACTIVE_MIGRATION:
+## QTP_DISABLE_ACTIVE_MIGRATION
 
 ```fides
 pub const QTP_DISABLE_ACTIVE_MIGRATION: i64 = 0x0c;
@@ -1034,7 +1034,7 @@ pub const QTP_DISABLE_ACTIVE_MIGRATION: i64 = 0x0c;
 
 ---
 
-## QTP_PREFERRED_ADDRESS:
+## QTP_PREFERRED_ADDRESS
 
 ```fides
 pub const QTP_PREFERRED_ADDRESS: i64 = 0x0d;
@@ -1044,7 +1044,7 @@ pub const QTP_PREFERRED_ADDRESS: i64 = 0x0d;
 
 ---
 
-## QTP_ACTIVE_CONNECTION_ID_LIMIT:
+## QTP_ACTIVE_CONNECTION_ID_LIMIT
 
 ```fides
 pub const QTP_ACTIVE_CONNECTION_ID_LIMIT: i64 = 0x0e;
@@ -1054,7 +1054,7 @@ pub const QTP_ACTIVE_CONNECTION_ID_LIMIT: i64 = 0x0e;
 
 ---
 
-## QTP_INITIAL_SCID:
+## QTP_INITIAL_SCID
 
 ```fides
 pub const QTP_INITIAL_SCID: i64 = 0x0f;
@@ -1064,7 +1064,7 @@ pub const QTP_INITIAL_SCID: i64 = 0x0f;
 
 ---
 
-## QTP_RETRY_SCID:
+## QTP_RETRY_SCID
 
 ```fides
 pub const QTP_RETRY_SCID: i64 = 0x10;
@@ -1132,4 +1132,4 @@ pub fn quic_params_parse(b: Vec<i64>, from_server: bool) -> QuicParamsParsed {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

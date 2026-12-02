@@ -4,36 +4,36 @@
 
 ## Contents
 
-- [BPF_LD:](#BPF_LD:) (const)
-- [BPF_JMP:](#BPF_JMP:) (const)
-- [BPF_RET:](#BPF_RET:) (const)
-- [BPF_W:](#BPF_W:) (const)
-- [BPF_ABS:](#BPF_ABS:) (const)
-- [BPF_JEQ:](#BPF_JEQ:) (const)
-- [BPF_JGE:](#BPF_JGE:) (const)
-- [BPF_JGT:](#BPF_JGT:) (const)
-- [BPF_K:](#BPF_K:) (const)
-- [SB_RET_KILL_PROCESS:](#SB_RET_KILL_PROCESS:) (const)
-- [SB_RET_KILL_THREAD:](#SB_RET_KILL_THREAD:) (const)
-- [SB_RET_TRAP:](#SB_RET_TRAP:) (const)
-- [SB_RET_ERRNO:](#SB_RET_ERRNO:) (const)
-- [SB_RET_USER_NOTIF:](#SB_RET_USER_NOTIF:) (const)
-- [SB_RET_TRACE:](#SB_RET_TRACE:) (const)
-- [SB_RET_LOG:](#SB_RET_LOG:) (const)
-- [SB_RET_ALLOW:](#SB_RET_ALLOW:) (const)
-- [SB_RET_DATA:](#SB_RET_DATA:) (const)
-- [SB_VERDICT_ALLOW:](#SB_VERDICT_ALLOW:) (const)
-- [SB_VERDICT_KILL:](#SB_VERDICT_KILL:) (const)
-- [SB_VERDICT_TRAP:](#SB_VERDICT_TRAP:) (const)
-- [SB_VERDICT_LOG:](#SB_VERDICT_LOG:) (const)
-- [SB_VERDICT_NOTIFY:](#SB_VERDICT_NOTIFY:) (const)
-- [SB_VERDICT_ERRNO:](#SB_VERDICT_ERRNO:) (const)
-- [SB_ARCH_X86_64:](#SB_ARCH_X86_64:) (const)
-- [SB_ARCH_AARCH64:](#SB_ARCH_AARCH64:) (const)
-- [SB_ARCH_I386:](#SB_ARCH_I386:) (const)
-- [SB_OFF_NR:](#SB_OFF_NR:) (const)
-- [SB_OFF_ARCH:](#SB_OFF_ARCH:) (const)
-- [SB_OFF_ARG0:](#SB_OFF_ARG0:) (const)
+- [BPF_LD](#BPF_LD) (const)
+- [BPF_JMP](#BPF_JMP) (const)
+- [BPF_RET](#BPF_RET) (const)
+- [BPF_W](#BPF_W) (const)
+- [BPF_ABS](#BPF_ABS) (const)
+- [BPF_JEQ](#BPF_JEQ) (const)
+- [BPF_JGE](#BPF_JGE) (const)
+- [BPF_JGT](#BPF_JGT) (const)
+- [BPF_K](#BPF_K) (const)
+- [SB_RET_KILL_PROCESS](#SB_RET_KILL_PROCESS) (const)
+- [SB_RET_KILL_THREAD](#SB_RET_KILL_THREAD) (const)
+- [SB_RET_TRAP](#SB_RET_TRAP) (const)
+- [SB_RET_ERRNO](#SB_RET_ERRNO) (const)
+- [SB_RET_USER_NOTIF](#SB_RET_USER_NOTIF) (const)
+- [SB_RET_TRACE](#SB_RET_TRACE) (const)
+- [SB_RET_LOG](#SB_RET_LOG) (const)
+- [SB_RET_ALLOW](#SB_RET_ALLOW) (const)
+- [SB_RET_DATA](#SB_RET_DATA) (const)
+- [SB_VERDICT_ALLOW](#SB_VERDICT_ALLOW) (const)
+- [SB_VERDICT_KILL](#SB_VERDICT_KILL) (const)
+- [SB_VERDICT_TRAP](#SB_VERDICT_TRAP) (const)
+- [SB_VERDICT_LOG](#SB_VERDICT_LOG) (const)
+- [SB_VERDICT_NOTIFY](#SB_VERDICT_NOTIFY) (const)
+- [SB_VERDICT_ERRNO](#SB_VERDICT_ERRNO) (const)
+- [SB_ARCH_X86_64](#SB_ARCH_X86_64) (const)
+- [SB_ARCH_AARCH64](#SB_ARCH_AARCH64) (const)
+- [SB_ARCH_I386](#SB_ARCH_I386) (const)
+- [SB_OFF_NR](#SB_OFF_NR) (const)
+- [SB_OFF_ARCH](#SB_OFF_ARCH) (const)
+- [SB_OFF_ARG0](#SB_OFF_ARG0) (const)
 - [BpfInsn](#BpfInsn) (struct)
 - [bpf](#bpf) (function)
 - [sb_ret](#sb_ret) (function)
@@ -55,23 +55,23 @@
 - [sb_call_x64](#sb_call_x64) (function)
 - [sb_call_a64](#sb_call_a64) (function)
 - [bpf_allow_name](#bpf_allow_name) (function)
-- [LL_FS_EXECUTE:](#LL_FS_EXECUTE:) (const)
-- [LL_FS_WRITE_FILE:](#LL_FS_WRITE_FILE:) (const)
-- [LL_FS_READ_FILE:](#LL_FS_READ_FILE:) (const)
-- [LL_FS_READ_DIR:](#LL_FS_READ_DIR:) (const)
-- [LL_FS_REMOVE_DIR:](#LL_FS_REMOVE_DIR:) (const)
-- [LL_FS_REMOVE_FILE:](#LL_FS_REMOVE_FILE:) (const)
-- [LL_FS_MAKE_CHAR:](#LL_FS_MAKE_CHAR:) (const)
-- [LL_FS_MAKE_DIR:](#LL_FS_MAKE_DIR:) (const)
-- [LL_FS_MAKE_REG:](#LL_FS_MAKE_REG:) (const)
-- [LL_FS_MAKE_SOCK:](#LL_FS_MAKE_SOCK:) (const)
-- [LL_FS_MAKE_FIFO:](#LL_FS_MAKE_FIFO:) (const)
-- [LL_FS_MAKE_BLOCK:](#LL_FS_MAKE_BLOCK:) (const)
-- [LL_FS_MAKE_SYM:](#LL_FS_MAKE_SYM:) (const)
-- [LL_FS_REFER:](#LL_FS_REFER:) (const)
-- [LL_FS_TRUNCATE:](#LL_FS_TRUNCATE:) (const)
-- [LL_NET_BIND_TCP:](#LL_NET_BIND_TCP:) (const)
-- [LL_NET_CONNECT_TCP:](#LL_NET_CONNECT_TCP:) (const)
+- [LL_FS_EXECUTE](#LL_FS_EXECUTE) (const)
+- [LL_FS_WRITE_FILE](#LL_FS_WRITE_FILE) (const)
+- [LL_FS_READ_FILE](#LL_FS_READ_FILE) (const)
+- [LL_FS_READ_DIR](#LL_FS_READ_DIR) (const)
+- [LL_FS_REMOVE_DIR](#LL_FS_REMOVE_DIR) (const)
+- [LL_FS_REMOVE_FILE](#LL_FS_REMOVE_FILE) (const)
+- [LL_FS_MAKE_CHAR](#LL_FS_MAKE_CHAR) (const)
+- [LL_FS_MAKE_DIR](#LL_FS_MAKE_DIR) (const)
+- [LL_FS_MAKE_REG](#LL_FS_MAKE_REG) (const)
+- [LL_FS_MAKE_SOCK](#LL_FS_MAKE_SOCK) (const)
+- [LL_FS_MAKE_FIFO](#LL_FS_MAKE_FIFO) (const)
+- [LL_FS_MAKE_BLOCK](#LL_FS_MAKE_BLOCK) (const)
+- [LL_FS_MAKE_SYM](#LL_FS_MAKE_SYM) (const)
+- [LL_FS_REFER](#LL_FS_REFER) (const)
+- [LL_FS_TRUNCATE](#LL_FS_TRUNCATE) (const)
+- [LL_NET_BIND_TCP](#LL_NET_BIND_TCP) (const)
+- [LL_NET_CONNECT_TCP](#LL_NET_CONNECT_TCP) (const)
 - [ll_fs_mask_for_abi](#ll_fs_mask_for_abi) (function)
 - [LlPathRule](#LlPathRule) (struct)
 - [LlPortRule](#LlPortRule) (struct)
@@ -83,27 +83,27 @@
 - [ll_path_beneath_attr](#ll_path_beneath_attr) (function)
 - [ll_net_port_attr](#ll_net_port_attr) (function)
 - [ll_unsupported_fs](#ll_unsupported_fs) (function)
-- [JOB_LIMIT_ACTIVE_PROCESS:](#JOB_LIMIT_ACTIVE_PROCESS:) (const)
-- [JOB_LIMIT_PROCESS_MEMORY:](#JOB_LIMIT_PROCESS_MEMORY:) (const)
-- [JOB_LIMIT_JOB_MEMORY:](#JOB_LIMIT_JOB_MEMORY:) (const)
-- [JOB_LIMIT_KILL_ON_JOB_CLOSE:](#JOB_LIMIT_KILL_ON_JOB_CLOSE:) (const)
-- [JOB_LIMIT_BREAKAWAY_OK:](#JOB_LIMIT_BREAKAWAY_OK:) (const)
-- [JOB_LIMIT_SILENT_BREAKAWAY:](#JOB_LIMIT_SILENT_BREAKAWAY:) (const)
+- [JOB_LIMIT_ACTIVE_PROCESS](#JOB_LIMIT_ACTIVE_PROCESS) (const)
+- [JOB_LIMIT_PROCESS_MEMORY](#JOB_LIMIT_PROCESS_MEMORY) (const)
+- [JOB_LIMIT_JOB_MEMORY](#JOB_LIMIT_JOB_MEMORY) (const)
+- [JOB_LIMIT_KILL_ON_JOB_CLOSE](#JOB_LIMIT_KILL_ON_JOB_CLOSE) (const)
+- [JOB_LIMIT_BREAKAWAY_OK](#JOB_LIMIT_BREAKAWAY_OK) (const)
+- [JOB_LIMIT_SILENT_BREAKAWAY](#JOB_LIMIT_SILENT_BREAKAWAY) (const)
 - [JobLimits](#JobLimits) (struct)
 - [job_new](#job_new) (function)
 - [job_limit_flags](#job_limit_flags) (function)
 - [job_basic_limit_bytes](#job_basic_limit_bytes) (function)
-- [APPCAP_INTERNET_CLIENT:](#APPCAP_INTERNET_CLIENT:) (const)
-- [APPCAP_INTERNET_CLIENT_SERVER:](#APPCAP_INTERNET_CLIENT_SERVER:) (const)
-- [APPCAP_PRIVATE_NETWORK:](#APPCAP_PRIVATE_NETWORK:) (const)
-- [APPCAP_DOCUMENTS_LIBRARY:](#APPCAP_DOCUMENTS_LIBRARY:) (const)
-- [APPCAP_PICTURES_LIBRARY:](#APPCAP_PICTURES_LIBRARY:) (const)
+- [APPCAP_INTERNET_CLIENT](#APPCAP_INTERNET_CLIENT) (const)
+- [APPCAP_INTERNET_CLIENT_SERVER](#APPCAP_INTERNET_CLIENT_SERVER) (const)
+- [APPCAP_PRIVATE_NETWORK](#APPCAP_PRIVATE_NETWORK) (const)
+- [APPCAP_DOCUMENTS_LIBRARY](#APPCAP_DOCUMENTS_LIBRARY) (const)
+- [APPCAP_PICTURES_LIBRARY](#APPCAP_PICTURES_LIBRARY) (const)
 - [AppContainer](#AppContainer) (struct)
 - [appcontainer_new](#appcontainer_new) (function)
 - [appcontainer_add](#appcontainer_add) (function)
 - [appcap_sid_parts](#appcap_sid_parts) (function)
 
-## BPF_LD:
+## BPF_LD
 
 ```fides
 pub const BPF_LD: i64 = 0x00;
@@ -113,7 +113,7 @@ pub const BPF_LD: i64 = 0x00;
 
 ---
 
-## BPF_JMP:
+## BPF_JMP
 
 ```fides
 pub const BPF_JMP: i64 = 0x05;
@@ -123,7 +123,7 @@ pub const BPF_JMP: i64 = 0x05;
 
 ---
 
-## BPF_RET:
+## BPF_RET
 
 ```fides
 pub const BPF_RET: i64 = 0x06;
@@ -133,7 +133,7 @@ pub const BPF_RET: i64 = 0x06;
 
 ---
 
-## BPF_W:
+## BPF_W
 
 ```fides
 pub const BPF_W: i64 = 0x00;
@@ -143,7 +143,7 @@ pub const BPF_W: i64 = 0x00;
 
 ---
 
-## BPF_ABS:
+## BPF_ABS
 
 ```fides
 pub const BPF_ABS: i64 = 0x20;
@@ -153,7 +153,7 @@ pub const BPF_ABS: i64 = 0x20;
 
 ---
 
-## BPF_JEQ:
+## BPF_JEQ
 
 ```fides
 pub const BPF_JEQ: i64 = 0x10;
@@ -163,7 +163,7 @@ pub const BPF_JEQ: i64 = 0x10;
 
 ---
 
-## BPF_JGE:
+## BPF_JGE
 
 ```fides
 pub const BPF_JGE: i64 = 0x30;
@@ -173,7 +173,7 @@ pub const BPF_JGE: i64 = 0x30;
 
 ---
 
-## BPF_JGT:
+## BPF_JGT
 
 ```fides
 pub const BPF_JGT: i64 = 0x20;
@@ -183,7 +183,7 @@ pub const BPF_JGT: i64 = 0x20;
 
 ---
 
-## BPF_K:
+## BPF_K
 
 ```fides
 pub const BPF_K: i64 = 0x00;
@@ -193,7 +193,7 @@ pub const BPF_K: i64 = 0x00;
 
 ---
 
-## SB_RET_KILL_PROCESS:
+## SB_RET_KILL_PROCESS
 
 ```fides
 pub const SB_RET_KILL_PROCESS: i64 = 0x80000000;
@@ -203,7 +203,7 @@ pub const SB_RET_KILL_PROCESS: i64 = 0x80000000;
 
 ---
 
-## SB_RET_KILL_THREAD:
+## SB_RET_KILL_THREAD
 
 ```fides
 pub const SB_RET_KILL_THREAD: i64 = 0x00000000;
@@ -213,7 +213,7 @@ pub const SB_RET_KILL_THREAD: i64 = 0x00000000;
 
 ---
 
-## SB_RET_TRAP:
+## SB_RET_TRAP
 
 ```fides
 pub const SB_RET_TRAP: i64 = 0x00030000;
@@ -223,7 +223,7 @@ pub const SB_RET_TRAP: i64 = 0x00030000;
 
 ---
 
-## SB_RET_ERRNO:
+## SB_RET_ERRNO
 
 ```fides
 pub const SB_RET_ERRNO: i64 = 0x00050000;
@@ -233,7 +233,7 @@ pub const SB_RET_ERRNO: i64 = 0x00050000;
 
 ---
 
-## SB_RET_USER_NOTIF:
+## SB_RET_USER_NOTIF
 
 ```fides
 pub const SB_RET_USER_NOTIF: i64 = 0x7fc00000;
@@ -243,7 +243,7 @@ pub const SB_RET_USER_NOTIF: i64 = 0x7fc00000;
 
 ---
 
-## SB_RET_TRACE:
+## SB_RET_TRACE
 
 ```fides
 pub const SB_RET_TRACE: i64 = 0x7ff00000;
@@ -253,7 +253,7 @@ pub const SB_RET_TRACE: i64 = 0x7ff00000;
 
 ---
 
-## SB_RET_LOG:
+## SB_RET_LOG
 
 ```fides
 pub const SB_RET_LOG: i64 = 0x7ffc0000;
@@ -263,7 +263,7 @@ pub const SB_RET_LOG: i64 = 0x7ffc0000;
 
 ---
 
-## SB_RET_ALLOW:
+## SB_RET_ALLOW
 
 ```fides
 pub const SB_RET_ALLOW: i64 = 0x7fff0000;
@@ -273,7 +273,7 @@ pub const SB_RET_ALLOW: i64 = 0x7fff0000;
 
 ---
 
-## SB_RET_DATA:
+## SB_RET_DATA
 
 ```fides
 pub const SB_RET_DATA: i64 = 0x0000ffff;  // mask for ERRNO / TRACE data
@@ -283,7 +283,7 @@ pub const SB_RET_DATA: i64 = 0x0000ffff;  // mask for ERRNO / TRACE data
 
 ---
 
-## SB_VERDICT_ALLOW:
+## SB_VERDICT_ALLOW
 
 ```fides
 pub const SB_VERDICT_ALLOW: i64 = 0;
@@ -293,7 +293,7 @@ pub const SB_VERDICT_ALLOW: i64 = 0;
 
 ---
 
-## SB_VERDICT_KILL:
+## SB_VERDICT_KILL
 
 ```fides
 pub const SB_VERDICT_KILL: i64 = 1;
@@ -303,7 +303,7 @@ pub const SB_VERDICT_KILL: i64 = 1;
 
 ---
 
-## SB_VERDICT_TRAP:
+## SB_VERDICT_TRAP
 
 ```fides
 pub const SB_VERDICT_TRAP: i64 = 2;
@@ -313,7 +313,7 @@ pub const SB_VERDICT_TRAP: i64 = 2;
 
 ---
 
-## SB_VERDICT_LOG:
+## SB_VERDICT_LOG
 
 ```fides
 pub const SB_VERDICT_LOG: i64 = 3;
@@ -323,7 +323,7 @@ pub const SB_VERDICT_LOG: i64 = 3;
 
 ---
 
-## SB_VERDICT_NOTIFY:
+## SB_VERDICT_NOTIFY
 
 ```fides
 pub const SB_VERDICT_NOTIFY: i64 = 4;
@@ -333,7 +333,7 @@ pub const SB_VERDICT_NOTIFY: i64 = 4;
 
 ---
 
-## SB_VERDICT_ERRNO:
+## SB_VERDICT_ERRNO
 
 ```fides
 pub const SB_VERDICT_ERRNO: i64 = 100;  // + errno in the low part
@@ -343,7 +343,7 @@ pub const SB_VERDICT_ERRNO: i64 = 100;  // + errno in the low part
 
 ---
 
-## SB_ARCH_X86_64:
+## SB_ARCH_X86_64
 
 ```fides
 pub const SB_ARCH_X86_64: i64 = 0xC000003E;
@@ -353,7 +353,7 @@ pub const SB_ARCH_X86_64: i64 = 0xC000003E;
 
 ---
 
-## SB_ARCH_AARCH64:
+## SB_ARCH_AARCH64
 
 ```fides
 pub const SB_ARCH_AARCH64: i64 = 0xC00000B7;
@@ -363,7 +363,7 @@ pub const SB_ARCH_AARCH64: i64 = 0xC00000B7;
 
 ---
 
-## SB_ARCH_I386:
+## SB_ARCH_I386
 
 ```fides
 pub const SB_ARCH_I386: i64 = 0x40000003;
@@ -373,7 +373,7 @@ pub const SB_ARCH_I386: i64 = 0x40000003;
 
 ---
 
-## SB_OFF_NR:
+## SB_OFF_NR
 
 ```fides
 pub const SB_OFF_NR: i64 = 0;
@@ -383,7 +383,7 @@ pub const SB_OFF_NR: i64 = 0;
 
 ---
 
-## SB_OFF_ARCH:
+## SB_OFF_ARCH
 
 ```fides
 pub const SB_OFF_ARCH: i64 = 4;
@@ -393,7 +393,7 @@ pub const SB_OFF_ARCH: i64 = 4;
 
 ---
 
-## SB_OFF_ARG0:
+## SB_OFF_ARG0
 
 ```fides
 pub const SB_OFF_ARG0: i64 = 16;
@@ -801,7 +801,7 @@ pub fn bpf_allow_name(p: &mut BpfPolicy, name: str, arch: i64) {
 
 ---
 
-## LL_FS_EXECUTE:
+## LL_FS_EXECUTE
 
 ```fides
 pub const LL_FS_EXECUTE: i64 = 1;
@@ -811,7 +811,7 @@ pub const LL_FS_EXECUTE: i64 = 1;
 
 ---
 
-## LL_FS_WRITE_FILE:
+## LL_FS_WRITE_FILE
 
 ```fides
 pub const LL_FS_WRITE_FILE: i64 = 2;
@@ -821,7 +821,7 @@ pub const LL_FS_WRITE_FILE: i64 = 2;
 
 ---
 
-## LL_FS_READ_FILE:
+## LL_FS_READ_FILE
 
 ```fides
 pub const LL_FS_READ_FILE: i64 = 4;
@@ -831,7 +831,7 @@ pub const LL_FS_READ_FILE: i64 = 4;
 
 ---
 
-## LL_FS_READ_DIR:
+## LL_FS_READ_DIR
 
 ```fides
 pub const LL_FS_READ_DIR: i64 = 8;
@@ -841,7 +841,7 @@ pub const LL_FS_READ_DIR: i64 = 8;
 
 ---
 
-## LL_FS_REMOVE_DIR:
+## LL_FS_REMOVE_DIR
 
 ```fides
 pub const LL_FS_REMOVE_DIR: i64 = 16;
@@ -851,7 +851,7 @@ pub const LL_FS_REMOVE_DIR: i64 = 16;
 
 ---
 
-## LL_FS_REMOVE_FILE:
+## LL_FS_REMOVE_FILE
 
 ```fides
 pub const LL_FS_REMOVE_FILE: i64 = 32;
@@ -861,7 +861,7 @@ pub const LL_FS_REMOVE_FILE: i64 = 32;
 
 ---
 
-## LL_FS_MAKE_CHAR:
+## LL_FS_MAKE_CHAR
 
 ```fides
 pub const LL_FS_MAKE_CHAR: i64 = 64;
@@ -871,7 +871,7 @@ pub const LL_FS_MAKE_CHAR: i64 = 64;
 
 ---
 
-## LL_FS_MAKE_DIR:
+## LL_FS_MAKE_DIR
 
 ```fides
 pub const LL_FS_MAKE_DIR: i64 = 128;
@@ -881,7 +881,7 @@ pub const LL_FS_MAKE_DIR: i64 = 128;
 
 ---
 
-## LL_FS_MAKE_REG:
+## LL_FS_MAKE_REG
 
 ```fides
 pub const LL_FS_MAKE_REG: i64 = 256;
@@ -891,7 +891,7 @@ pub const LL_FS_MAKE_REG: i64 = 256;
 
 ---
 
-## LL_FS_MAKE_SOCK:
+## LL_FS_MAKE_SOCK
 
 ```fides
 pub const LL_FS_MAKE_SOCK: i64 = 512;
@@ -901,7 +901,7 @@ pub const LL_FS_MAKE_SOCK: i64 = 512;
 
 ---
 
-## LL_FS_MAKE_FIFO:
+## LL_FS_MAKE_FIFO
 
 ```fides
 pub const LL_FS_MAKE_FIFO: i64 = 1024;
@@ -911,7 +911,7 @@ pub const LL_FS_MAKE_FIFO: i64 = 1024;
 
 ---
 
-## LL_FS_MAKE_BLOCK:
+## LL_FS_MAKE_BLOCK
 
 ```fides
 pub const LL_FS_MAKE_BLOCK: i64 = 2048;
@@ -921,7 +921,7 @@ pub const LL_FS_MAKE_BLOCK: i64 = 2048;
 
 ---
 
-## LL_FS_MAKE_SYM:
+## LL_FS_MAKE_SYM
 
 ```fides
 pub const LL_FS_MAKE_SYM: i64 = 4096;
@@ -931,7 +931,7 @@ pub const LL_FS_MAKE_SYM: i64 = 4096;
 
 ---
 
-## LL_FS_REFER:
+## LL_FS_REFER
 
 ```fides
 pub const LL_FS_REFER: i64 = 8192;
@@ -941,7 +941,7 @@ pub const LL_FS_REFER: i64 = 8192;
 
 ---
 
-## LL_FS_TRUNCATE:
+## LL_FS_TRUNCATE
 
 ```fides
 pub const LL_FS_TRUNCATE: i64 = 16384;
@@ -951,7 +951,7 @@ pub const LL_FS_TRUNCATE: i64 = 16384;
 
 ---
 
-## LL_NET_BIND_TCP:
+## LL_NET_BIND_TCP
 
 ```fides
 pub const LL_NET_BIND_TCP: i64 = 1;
@@ -961,7 +961,7 @@ pub const LL_NET_BIND_TCP: i64 = 1;
 
 ---
 
-## LL_NET_CONNECT_TCP:
+## LL_NET_CONNECT_TCP
 
 ```fides
 pub const LL_NET_CONNECT_TCP: i64 = 2;
@@ -1181,7 +1181,7 @@ pub fn ll_unsupported_fs(r: &LlRuleset, abi: i64) -> i64 {
 
 ---
 
-## JOB_LIMIT_ACTIVE_PROCESS:
+## JOB_LIMIT_ACTIVE_PROCESS
 
 ```fides
 pub const JOB_LIMIT_ACTIVE_PROCESS: i64 = 0x00000008;
@@ -1191,7 +1191,7 @@ pub const JOB_LIMIT_ACTIVE_PROCESS: i64 = 0x00000008;
 
 ---
 
-## JOB_LIMIT_PROCESS_MEMORY:
+## JOB_LIMIT_PROCESS_MEMORY
 
 ```fides
 pub const JOB_LIMIT_PROCESS_MEMORY: i64 = 0x00000100;
@@ -1201,7 +1201,7 @@ pub const JOB_LIMIT_PROCESS_MEMORY: i64 = 0x00000100;
 
 ---
 
-## JOB_LIMIT_JOB_MEMORY:
+## JOB_LIMIT_JOB_MEMORY
 
 ```fides
 pub const JOB_LIMIT_JOB_MEMORY: i64 = 0x00000200;
@@ -1211,7 +1211,7 @@ pub const JOB_LIMIT_JOB_MEMORY: i64 = 0x00000200;
 
 ---
 
-## JOB_LIMIT_KILL_ON_JOB_CLOSE:
+## JOB_LIMIT_KILL_ON_JOB_CLOSE
 
 ```fides
 pub const JOB_LIMIT_KILL_ON_JOB_CLOSE: i64 = 0x00002000;
@@ -1221,7 +1221,7 @@ pub const JOB_LIMIT_KILL_ON_JOB_CLOSE: i64 = 0x00002000;
 
 ---
 
-## JOB_LIMIT_BREAKAWAY_OK:
+## JOB_LIMIT_BREAKAWAY_OK
 
 ```fides
 pub const JOB_LIMIT_BREAKAWAY_OK: i64 = 0x00000800;
@@ -1231,7 +1231,7 @@ pub const JOB_LIMIT_BREAKAWAY_OK: i64 = 0x00000800;
 
 ---
 
-## JOB_LIMIT_SILENT_BREAKAWAY:
+## JOB_LIMIT_SILENT_BREAKAWAY
 
 ```fides
 pub const JOB_LIMIT_SILENT_BREAKAWAY: i64 = 0x00001000;
@@ -1313,7 +1313,7 @@ pub fn job_basic_limit_bytes(j: &JobLimits) -> Vec<i64> {
 
 ---
 
-## APPCAP_INTERNET_CLIENT:
+## APPCAP_INTERNET_CLIENT
 
 ```fides
 pub const APPCAP_INTERNET_CLIENT: i64 = 3;
@@ -1323,7 +1323,7 @@ pub const APPCAP_INTERNET_CLIENT: i64 = 3;
 
 ---
 
-## APPCAP_INTERNET_CLIENT_SERVER:
+## APPCAP_INTERNET_CLIENT_SERVER
 
 ```fides
 pub const APPCAP_INTERNET_CLIENT_SERVER: i64 = 4;
@@ -1333,7 +1333,7 @@ pub const APPCAP_INTERNET_CLIENT_SERVER: i64 = 4;
 
 ---
 
-## APPCAP_PRIVATE_NETWORK:
+## APPCAP_PRIVATE_NETWORK
 
 ```fides
 pub const APPCAP_PRIVATE_NETWORK: i64 = 5;
@@ -1343,7 +1343,7 @@ pub const APPCAP_PRIVATE_NETWORK: i64 = 5;
 
 ---
 
-## APPCAP_DOCUMENTS_LIBRARY:
+## APPCAP_DOCUMENTS_LIBRARY
 
 ```fides
 pub const APPCAP_DOCUMENTS_LIBRARY: i64 = 7;
@@ -1353,7 +1353,7 @@ pub const APPCAP_DOCUMENTS_LIBRARY: i64 = 7;
 
 ---
 
-## APPCAP_PICTURES_LIBRARY:
+## APPCAP_PICTURES_LIBRARY
 
 ```fides
 pub const APPCAP_PICTURES_LIBRARY: i64 = 8;
@@ -1433,4 +1433,4 @@ pub fn appcap_sid_parts(rid: i64) -> Vec<i64> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

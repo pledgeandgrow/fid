@@ -7,6 +7,8 @@
 // Hosted backends print the same (the serial calls do nothing there and
 // asm! is not run, so the asm line is computed without it).
 //
+// (`fid run` refuses asm!, FC88: the native paths only)
+//@ backends: ccompile,emit
 // Expected output:
 // hello from bare metal
 // 6765
@@ -32,12 +34,38 @@ fn bump() {
     g_count = g_count + 10;
 }
 
+// The asm per architecture (FC105: an instruction a target's asm! encoder
+// does not know is a compile error), so the same lines print on x86's bare
+// image (scripts/bare-qemu-test.sh) and on `--bare --target aarch64-none`
+// / `riscv64-none` (tests/nattools/xt_bare_arm_rv_check.sh)
+@cfg(arch = "x86_64")
 @unsafe
 fn twice(v: i64) -> i64 {
     // In a bare build the asm computes it; elsewhere asm! gives 0
     val r = asm!("mov rax, rcx; add rax, rcx", in("rcx") v, out("rax") v);
     if r == 0 { return v + v; }
     return r;
+}
+
+@cfg(arch = "aarch64")
+@unsafe
+fn twice(v: i64) -> i64 {
+    val r = asm!("add x0, x1, x1", in("x1") v, out("x0") v);
+    if r == 0 { return v + v; }
+    return r;
+}
+
+@cfg(arch = "riscv64")
+@unsafe
+fn twice(v: i64) -> i64 {
+    val r = asm!("add a0, a1, a1", in("a1") v, out("a0") v);
+    if r == 0 { return v + v; }
+    return r;
+}
+
+@cfg(arch = "wasm32")
+fn twice(v: i64) -> i64 {
+    return v + v;
 }
 
 @unsafe

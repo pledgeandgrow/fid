@@ -10,9 +10,9 @@
 - [dma_line_start](#dma_line_start) (function)
 - [dma_line_count](#dma_line_count) (function)
 - [dma_needs_bounce](#dma_needs_bounce) (function)
-- [DMA_TO_DEVICE:](#DMA_TO_DEVICE:) (const)
-- [DMA_FROM_DEVICE:](#DMA_FROM_DEVICE:) (const)
-- [DMA_BIDIRECTIONAL:](#DMA_BIDIRECTIONAL:) (const)
+- [DMA_TO_DEVICE](#DMA_TO_DEVICE) (const)
+- [DMA_FROM_DEVICE](#DMA_FROM_DEVICE) (const)
+- [DMA_BIDIRECTIONAL](#DMA_BIDIRECTIONAL) (const)
 - [dma_cache_plan](#dma_cache_plan) (function)
 - [SgEntry](#SgEntry) (struct)
 - [dma_sg_split](#dma_sg_split) (function)
@@ -20,15 +20,15 @@
 - [dma_sg_coalesce](#dma_sg_coalesce) (function)
 - [dma_sg_total](#dma_sg_total) (function)
 - [dma_sg_to_str](#dma_sg_to_str) (function)
-- [DMAD_EOP:](#DMAD_EOP:) (const)
-- [DMAD_SOP:](#DMAD_SOP:) (const)
-- [DMAD_IRQ:](#DMAD_IRQ:) (const)
-- [DMAD_WRAP:](#DMAD_WRAP:) (const)
-- [DMAD_OWN:](#DMAD_OWN:) (const)
-- [DMAD_MAX_LEN:](#DMAD_MAX_LEN:) (const)
-- [DMAS_OK:](#DMAS_OK:) (const)
-- [DMAS_BUS_ERROR:](#DMAS_BUS_ERROR:) (const)
-- [DMAS_TRUNCATED:](#DMAS_TRUNCATED:) (const)
+- [DMAD_EOP](#DMAD_EOP) (const)
+- [DMAD_SOP](#DMAD_SOP) (const)
+- [DMAD_IRQ](#DMAD_IRQ) (const)
+- [DMAD_WRAP](#DMAD_WRAP) (const)
+- [DMAD_OWN](#DMAD_OWN) (const)
+- [DMAD_MAX_LEN](#DMAD_MAX_LEN) (const)
+- [DMAS_OK](#DMAS_OK) (const)
+- [DMAS_BUS_ERROR](#DMAS_BUS_ERROR) (const)
+- [DMAS_TRUNCATED](#DMAS_TRUNCATED) (const)
 - [DmaDesc](#DmaDesc) (struct)
 - [dmadesc_len](#dmadesc_len) (function)
 - [dmadesc_status](#dmadesc_status) (function)
@@ -47,20 +47,20 @@
 - [DmaSimDevice](#DmaSimDevice) (struct)
 - [dmasim_new](#dmasim_new) (function)
 - [dmasim_run](#dmasim_run) (function)
-- [DMACH_IDLE:](#DMACH_IDLE:) (const)
-- [DMACH_CONFIGURED:](#DMACH_CONFIGURED:) (const)
-- [DMACH_RUNNING:](#DMACH_RUNNING:) (const)
-- [DMACH_PAUSED:](#DMACH_PAUSED:) (const)
-- [DMACH_DONE:](#DMACH_DONE:) (const)
-- [DMACH_ERROR:](#DMACH_ERROR:) (const)
-- [DMAEV_CONFIGURE:](#DMAEV_CONFIGURE:) (const)
-- [DMAEV_START:](#DMAEV_START:) (const)
-- [DMAEV_PAUSE:](#DMAEV_PAUSE:) (const)
-- [DMAEV_RESUME:](#DMAEV_RESUME:) (const)
-- [DMAEV_COMPLETE:](#DMAEV_COMPLETE:) (const)
-- [DMAEV_FAULT:](#DMAEV_FAULT:) (const)
-- [DMAEV_ABORT:](#DMAEV_ABORT:) (const)
-- [DMAEV_RESET:](#DMAEV_RESET:) (const)
+- [DMACH_IDLE](#DMACH_IDLE) (const)
+- [DMACH_CONFIGURED](#DMACH_CONFIGURED) (const)
+- [DMACH_RUNNING](#DMACH_RUNNING) (const)
+- [DMACH_PAUSED](#DMACH_PAUSED) (const)
+- [DMACH_DONE](#DMACH_DONE) (const)
+- [DMACH_ERROR](#DMACH_ERROR) (const)
+- [DMAEV_CONFIGURE](#DMAEV_CONFIGURE) (const)
+- [DMAEV_START](#DMAEV_START) (const)
+- [DMAEV_PAUSE](#DMAEV_PAUSE) (const)
+- [DMAEV_RESUME](#DMAEV_RESUME) (const)
+- [DMAEV_COMPLETE](#DMAEV_COMPLETE) (const)
+- [DMAEV_FAULT](#DMAEV_FAULT) (const)
+- [DMAEV_ABORT](#DMAEV_ABORT) (const)
+- [DMAEV_RESET](#DMAEV_RESET) (const)
 - [dmach_state_name](#dmach_state_name) (function)
 - [dmach_event_name](#dmach_event_name) (function)
 - [dmach_next](#dmach_next) (function)
@@ -177,7 +177,7 @@ pub fn dma_needs_bounce(addr: i64, len: i64, line: i64) -> bool {
 
 ---
 
-## DMA_TO_DEVICE:
+## DMA_TO_DEVICE
 
 ```fides
 pub const DMA_TO_DEVICE: i64 = 1;
@@ -187,7 +187,7 @@ pub const DMA_TO_DEVICE: i64 = 1;
 
 ---
 
-## DMA_FROM_DEVICE:
+## DMA_FROM_DEVICE
 
 ```fides
 pub const DMA_FROM_DEVICE: i64 = 2;
@@ -197,7 +197,7 @@ pub const DMA_FROM_DEVICE: i64 = 2;
 
 ---
 
-## DMA_BIDIRECTIONAL:
+## DMA_BIDIRECTIONAL
 
 ```fides
 pub const DMA_BIDIRECTIONAL: i64 = 3;
@@ -341,7 +341,7 @@ pub fn dma_sg_to_str(list: Vec<SgEntry>) -> str {
 
 ---
 
-## DMAD_EOP:
+## DMAD_EOP
 
 ```fides
 pub const DMAD_EOP: i64 = 0x01000000;
@@ -351,7 +351,7 @@ pub const DMAD_EOP: i64 = 0x01000000;
 
 ---
 
-## DMAD_SOP:
+## DMAD_SOP
 
 ```fides
 pub const DMAD_SOP: i64 = 0x02000000;
@@ -361,7 +361,7 @@ pub const DMAD_SOP: i64 = 0x02000000;
 
 ---
 
-## DMAD_IRQ:
+## DMAD_IRQ
 
 ```fides
 pub const DMAD_IRQ: i64 = 0x04000000;
@@ -371,7 +371,7 @@ pub const DMAD_IRQ: i64 = 0x04000000;
 
 ---
 
-## DMAD_WRAP:
+## DMAD_WRAP
 
 ```fides
 pub const DMAD_WRAP: i64 = 0x08000000;
@@ -381,7 +381,7 @@ pub const DMAD_WRAP: i64 = 0x08000000;
 
 ---
 
-## DMAD_OWN:
+## DMAD_OWN
 
 ```fides
 pub const DMAD_OWN: i64 = 0x80000000;
@@ -391,7 +391,7 @@ pub const DMAD_OWN: i64 = 0x80000000;
 
 ---
 
-## DMAD_MAX_LEN:
+## DMAD_MAX_LEN
 
 ```fides
 pub const DMAD_MAX_LEN: i64 = 0xFFFF;
@@ -401,7 +401,7 @@ pub const DMAD_MAX_LEN: i64 = 0xFFFF;
 
 ---
 
-## DMAS_OK:
+## DMAS_OK
 
 Status codes in the control word after completion.
 
@@ -413,7 +413,7 @@ pub const DMAS_OK: i64 = 0;
 
 ---
 
-## DMAS_BUS_ERROR:
+## DMAS_BUS_ERROR
 
 ```fides
 pub const DMAS_BUS_ERROR: i64 = 1;
@@ -423,7 +423,7 @@ pub const DMAS_BUS_ERROR: i64 = 1;
 
 ---
 
-## DMAS_TRUNCATED:
+## DMAS_TRUNCATED
 
 ```fides
 pub const DMAS_TRUNCATED: i64 = 2;
@@ -773,7 +773,7 @@ pub fn dmasim_run(dev: &mut DmaSimDevice, r: &mut DmaRing, m: &mut DmaMem, budge
 
 ---
 
-## DMACH_IDLE:
+## DMACH_IDLE
 
 ```fides
 pub const DMACH_IDLE: i64 = 0;
@@ -783,7 +783,7 @@ pub const DMACH_IDLE: i64 = 0;
 
 ---
 
-## DMACH_CONFIGURED:
+## DMACH_CONFIGURED
 
 ```fides
 pub const DMACH_CONFIGURED: i64 = 1;
@@ -793,7 +793,7 @@ pub const DMACH_CONFIGURED: i64 = 1;
 
 ---
 
-## DMACH_RUNNING:
+## DMACH_RUNNING
 
 ```fides
 pub const DMACH_RUNNING: i64 = 2;
@@ -803,7 +803,7 @@ pub const DMACH_RUNNING: i64 = 2;
 
 ---
 
-## DMACH_PAUSED:
+## DMACH_PAUSED
 
 ```fides
 pub const DMACH_PAUSED: i64 = 3;
@@ -813,7 +813,7 @@ pub const DMACH_PAUSED: i64 = 3;
 
 ---
 
-## DMACH_DONE:
+## DMACH_DONE
 
 ```fides
 pub const DMACH_DONE: i64 = 4;
@@ -823,7 +823,7 @@ pub const DMACH_DONE: i64 = 4;
 
 ---
 
-## DMACH_ERROR:
+## DMACH_ERROR
 
 ```fides
 pub const DMACH_ERROR: i64 = 5;
@@ -833,7 +833,7 @@ pub const DMACH_ERROR: i64 = 5;
 
 ---
 
-## DMAEV_CONFIGURE:
+## DMAEV_CONFIGURE
 
 ```fides
 pub const DMAEV_CONFIGURE: i64 = 0;
@@ -843,7 +843,7 @@ pub const DMAEV_CONFIGURE: i64 = 0;
 
 ---
 
-## DMAEV_START:
+## DMAEV_START
 
 ```fides
 pub const DMAEV_START: i64 = 1;
@@ -853,7 +853,7 @@ pub const DMAEV_START: i64 = 1;
 
 ---
 
-## DMAEV_PAUSE:
+## DMAEV_PAUSE
 
 ```fides
 pub const DMAEV_PAUSE: i64 = 2;
@@ -863,7 +863,7 @@ pub const DMAEV_PAUSE: i64 = 2;
 
 ---
 
-## DMAEV_RESUME:
+## DMAEV_RESUME
 
 ```fides
 pub const DMAEV_RESUME: i64 = 3;
@@ -873,7 +873,7 @@ pub const DMAEV_RESUME: i64 = 3;
 
 ---
 
-## DMAEV_COMPLETE:
+## DMAEV_COMPLETE
 
 ```fides
 pub const DMAEV_COMPLETE: i64 = 4;
@@ -883,7 +883,7 @@ pub const DMAEV_COMPLETE: i64 = 4;
 
 ---
 
-## DMAEV_FAULT:
+## DMAEV_FAULT
 
 ```fides
 pub const DMAEV_FAULT: i64 = 5;
@@ -893,7 +893,7 @@ pub const DMAEV_FAULT: i64 = 5;
 
 ---
 
-## DMAEV_ABORT:
+## DMAEV_ABORT
 
 ```fides
 pub const DMAEV_ABORT: i64 = 6;
@@ -903,7 +903,7 @@ pub const DMAEV_ABORT: i64 = 6;
 
 ---
 
-## DMAEV_RESET:
+## DMAEV_RESET
 
 ```fides
 pub const DMAEV_RESET: i64 = 7;
@@ -1017,4 +1017,4 @@ pub fn dmach_event(c: &mut DmaChannel, e: i64) -> bool {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

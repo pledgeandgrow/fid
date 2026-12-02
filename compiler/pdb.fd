@@ -848,6 +848,10 @@ pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<
         fi = fi + 1;
     }
     var names_stream: Vec<i64> = pdb_string_table(&nbuf, &noffs);
+    // BG243: an LF_FUNC_ID per inlined callee (the IPI stream)
+    var ipi_recs: Vec<i64> = Vec::new();
+    var ipi_hashes: Vec<i64> = Vec::new();
+    var ipi: i64 = pdb_ipi_funcs(&dlocals, &mut ipi_recs, &mut ipi_hashes);
 
     // the module's symbols
     var msyms: Vec<i64> = Vec::new();
@@ -911,6 +915,11 @@ pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<
                     pdb_put_items(&mut msyms, at, &fitems);
                 }
                 li = li + 1;
+            }
+            // BG243: the calls inlined into it
+            if dlocals.inl_fn.len() > 0 {
+                var ifr: Vec<i64> = pdb_fn_rows(rows, st, en, fl.len());
+                pdb_put_inlines(&mut msyms, at, st, en, &dlocals, ipi, &ifr);
             }
             var end_at: i64 = pdb_rec_begin(&mut msyms, PDB_S_END);
             pdb_rec_end(&mut msyms, end_at);
@@ -979,6 +988,30 @@ pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<
             pdb_pad4(&mut c13);
         }
         i = i + 1;
+    }
+    // BG243: each inlined callee's file (the input file: pe_ir inlines the
+    // program's own functions) and declaration line
+    if ipi_hashes.len() > 0 {
+        var il: Vec<i64> = Vec::new();
+        pdb_u32(&mut il, 0);
+        // CV_INLINEE_SOURCE_LINE_SIGNATURE
+        var seen_inl: i64 = HashMap_new();
+        var ii: i64 = 0;
+        while ii < dlocals.inl_name.len() {
+            var inm: str = dlocals.inl_name.get(ii);
+            if !HashMap_contains(seen_inl, inm) {
+                HashMap_insert(seen_inl, inm, 1);
+                pdb_u32(&mut il, HashMap_get(ipi, inm));
+                pdb_u32(&mut il, chk_off.get(0));
+                pdb_u32(&mut il, dlocals.inl_decl.get(ii));
+            }
+            ii = ii + 1;
+        }
+        HashMap_drop(seen_inl);
+        pdb_u32(&mut c13, PDB_DEBUG_S_INLINEELINES);
+        pdb_u32(&mut c13, il.len());
+        pdb_append(&mut c13, &il);
+        pdb_pad4(&mut c13);
     }
     var mod_stream: Vec<i64> = Vec::new();
     pdb_append(&mut mod_stream, &msyms);
@@ -1265,7 +1298,12 @@ pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<
     streams.push(info);
     streams.push(pdb_tpi_stream(&dlocals.types, dlocals.ntypes, 11));
     streams.push(dbi);
-    streams.push(pdb_tpi_header());
+    // BG243: the IPI stream's LF_FUNC_ID records, their hashes in stream 12
+    if ipi_hashes.len() > 0 {
+        streams.push(pdb_tpi_stream(&ipi_recs, ipi_hashes.len(), 12));
+    } else {
+        streams.push(pdb_tpi_header());
+    }
     streams.push(names_stream);
     streams.push(mod_stream);
     streams.push(globals);
@@ -1275,8 +1313,194 @@ pub fn pdb_build(pe: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<
     // 11: the TPI hash stream (DB4), when there are type records
     if dlocals.ntypes > 0 {
         streams.push(pdb_tpi_hash_stream(&dlocals.hashes));
+    } else if ipi_hashes.len() > 0 {
+        streams.push(Vec::new());
+    }
+    // 12: the IPI hash stream (BG243)
+    if ipi_hashes.len() > 0 {
+        streams.push(pdb_tpi_hash_stream(&ipi_hashes));
     }
     return pdb_msf(&streams);
+}
+
+// --- BG243: inlined calls (S_INLINESITE) --------------------------------------
+// A call the compiler inlined is described as the DWARF does it
+// (DW_TAG_inlined_subroutine, pdb_dwarf_locals): per callee an LF_FUNC_ID
+// record in the IPI stream (index 0x1000 + k) and a DEBUG_S_INLINEELINES
+// entry with its file and declaration line; per inlined call, inside the
+// caller's S_GPROC32, an S_INLINESITE whose binary annotations give the
+// code ranges and their lines (relative to the declaration line), closed by
+// S_INLINESITE_END. Visual Studio and WinDbg show the callee as a frame of
+// its own at a stop in its inlined code.
+
+const PDB_S_INLINESITE: i64 = 0x114D;
+const PDB_S_INLINESITE_END: i64 = 0x114E;
+const PDB_DEBUG_S_INLINEELINES: i64 = 0xF6;
+const PDB_LF_FUNC_ID: i64 = 0x1601;
+
+/// A CodeView compressed unsigned integer (CVCompressData).
+fn pdb_cv_uint(out: &mut Vec<i64>, v: i64) {
+    if v <= 0x7F {
+        out.push(v);
+    } else if v <= 0x3FFF {
+        out.push(((v >> 8) & 0xFF) | 0x80);
+        out.push(v & 0xFF);
+    } else {
+        out.push(((v >> 24) & 0x1F) | 0xC0);
+        out.push((v >> 16) & 0xFF);
+        out.push((v >> 8) & 0xFF);
+        out.push(v & 0xFF);
+    }
+}
+
+/// A compressed signed integer: the sign in bit 0.
+fn pdb_cv_sint(out: &mut Vec<i64>, v: i64) {
+    if v >= 0 {
+        pdb_cv_uint(out, v << 1);
+    } else {
+        pdb_cv_uint(out, ((0 - v) << 1) | 1);
+    }
+}
+
+/// The binary annotations of one inlined call: the code in [lo, hi)
+/// (offsets from the start of the caller) whose line rows `fr` (the
+/// caller's, pdb_fn_rows: offset, line, file triples) are the callee's
+/// (lines from its declaration `decl` up to `dend`, the next function's;
+/// 0: no bound), as ranges, lines relative to `decl`. The inlined code is
+/// spread over [lo, hi) (a hull: other inlined calls and the caller's own
+/// code sit between its pieces), so each piece is a range of its own:
+/// ChangeCodeOffset to its start, ChangeCodeLength to its end.
+fn pdb_inl_annotations(fr: &Vec<i64>, lo: i64, hi: i64, decl: i64, dend: i64) -> Vec<i64> {
+    // the rows in [lo, hi): each runs to the next row (or to hi)
+    var ro: Vec<i64> = Vec::new();
+    var rl: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k + 2 < fr.len() {
+        var o: i64 = fr.get(k);
+        if o >= lo && o < hi && fr.get(k + 1) > 0 {
+            ro.push(o);
+            rl.push(fr.get(k + 1));
+        }
+        k = k + 3;
+    }
+    // the callee's pieces: [start, end) with a line
+    var ps: Vec<i64> = Vec::new();
+    var pe: Vec<i64> = Vec::new();
+    var pl: Vec<i64> = Vec::new();
+    var j: i64 = 0;
+    while j < ro.len() {
+        var ln: i64 = rl.get(j);
+        var mine: bool = ln >= decl && (dend == 0 || ln < dend);
+        var st: i64 = ro.get(j);
+        if j == 0 && st > lo && mine {
+            st = lo;
+        }
+        var en: i64 = hi;
+        if j + 1 < ro.len() {
+            en = ro.get(j + 1);
+        }
+        if mine && en > st {
+            if ps.len() > 0 && pe.get(pe.len() - 1) == st && pl.get(pl.len() - 1) == ln {
+                pe.set(pe.len() - 1, en);
+            } else {
+                ps.push(st);
+                pe.push(en);
+                pl.push(ln);
+            }
+        }
+        j = j + 1;
+    }
+    if ps.len() == 0 {
+        ps.push(lo);
+        pe.push(hi);
+        pl.push(decl);
+    }
+    var out: Vec<i64> = Vec::new();
+    var cur_off: i64 = 0;
+    var cur_line: i64 = decl;
+    var i: i64 = 0;
+    while i < ps.len() {
+        var dl: i64 = pl.get(i) - cur_line;
+        if dl != 0 {
+            // BA_OP_ChangeLineOffset
+            out.push(6);
+            pdb_cv_sint(&mut out, dl);
+            cur_line = pl.get(i);
+        }
+        // BA_OP_ChangeCodeOffset: a range starts here
+        out.push(3);
+        pdb_cv_uint(&mut out, ps.get(i) - cur_off);
+        // BA_OP_ChangeCodeLength: and ends here
+        out.push(4);
+        pdb_cv_uint(&mut out, pe.get(i) - ps.get(i));
+        cur_off = pe.get(i);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The IPI index of each callee of `dl` (LF_FUNC_ID records in `recs`,
+/// their hashes in `hashes`): name -> index.
+fn pdb_ipi_funcs(dl: &PdbLocals, recs: &mut Vec<i64>, hashes: &mut Vec<i64>) -> i64 {
+    var idx: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < dl.inl_name.len() {
+        var nm: str = dl.inl_name.get(i);
+        if !HashMap_contains(idx, nm) {
+            var rec: Vec<i64> = Vec::new();
+            pdb_u16(&mut rec, PDB_LF_FUNC_ID);
+            pdb_u32(&mut rec, 0);
+            // scope: global
+            pdb_u32(&mut rec, 0);
+            // type: none
+            pdb_cstr(&mut rec, nm);
+            while (rec.len() + 2) % 4 != 0 {
+                rec.push(0xF0 + (4 - (rec.len() + 2) % 4));
+            }
+            var full: Vec<i64> = Vec::new();
+            pdb_u16(&mut full, rec.len());
+            pdb_append(&mut full, &rec);
+            pdb_append(recs, &full);
+            hashes.push(pdb_jamcrc(&full));
+            HashMap_insert(idx, nm, 0x1000 + hashes.len() - 1);
+        }
+        i = i + 1;
+    }
+    return idx;
+}
+
+/// The S_INLINESITE / S_INLINESITE_END pairs of the function at .text
+/// offset `st` (`en` its end), inside the S_GPROC32 at `proc_at`.
+fn pdb_put_inlines(msyms: &mut Vec<i64>, proc_at: i64, st: i64, en: i64, dl: &PdbLocals, ipi: i64, fr: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < dl.inl_fn.len() {
+        if dl.inl_fn.get(i) == st && HashMap_contains(ipi, dl.inl_name.get(i)) {
+            var lo: i64 = dl.inl_lo.get(i) - st;
+            var hi: i64 = dl.inl_hi.get(i) - st;
+            if hi > en - st {
+                hi = en - st;
+            }
+            if lo >= 0 && hi > lo {
+                var at: i64 = pdb_rec_begin(msyms, PDB_S_INLINESITE);
+                pdb_u32(msyms, proc_at);
+                // parent: the procedure
+                pdb_u32(msyms, 0);
+                // end (set below)
+                pdb_u32(msyms, HashMap_get(ipi, dl.inl_name.get(i)));
+                var ann: Vec<i64> = pdb_inl_annotations(fr, lo, hi, dl.inl_decl.get(i), dl.inl_dend.get(i));
+                pdb_append(msyms, &ann);
+                // the annotations end with BA_OP_Invalid (0) padding
+                while (msyms.len() - at) % 4 != 0 {
+                    msyms.push(0);
+                }
+                pdb_rec_end(msyms, at);
+                var end_at: i64 = pdb_rec_begin(msyms, PDB_S_INLINESITE_END);
+                pdb_rec_end(msyms, end_at);
+                pdb_set_u32(msyms, at + 8, end_at);
+            }
+        }
+        i = i + 1;
+    }
 }
 
 /// A section contribution (28 bytes): .text (section 1) from offset 0 for
@@ -1384,6 +1608,18 @@ pub struct PdbLocals {
     // each record's hash (TPI hash stream: dbghelp will not read type
     // records without one)
     pub hashes: Vec<i64>,
+    // BG243: the inlined calls (DW_TAG_inlined_subroutine): the .text
+    // offset of the function they are in, the callee, its declaration
+    // line, and the inlined code's .text range [lo, hi)
+    pub inl_fn: Vec<i64>,
+    pub inl_name: Vec<str>,
+    pub inl_decl: Vec<i64>,
+    pub inl_lo: Vec<i64>,
+    pub inl_hi: Vec<i64>,
+    // the line where the callee's body ends (the next function's
+    // declaration line; 0: none): rows of other lines in [lo, hi) are not
+    // the callee's (the inlined code is spread, its range a hull)
+    pub inl_dend: Vec<i64>,
 }
 
 /// A section of a PE image found by name (a long name `/n` is in the COFF
@@ -1554,6 +1790,11 @@ pub struct PdbDies {
     pub loc_len: Vec<i64>,
     // the compile unit's base address (DW_AT_low_pc) of each entry
     pub cu_base: Vec<i64>,
+    // BG243: DW_AT_abstract_origin (an absolute .debug_info offset, -1:
+    // none), DW_AT_decl_line and DW_AT_call_line (0: none)
+    pub origin: Vec<i64>,
+    pub dline: Vec<i64>,
+    pub cline: Vec<i64>,
 }
 
 /// Every entry of every unit of .debug_info `info` (abbreviations from
@@ -1562,6 +1803,7 @@ pub struct PdbDies {
 fn pdb_read_dies(info: &Vec<i64>, ab: &Vec<i64>) -> PdbDies {
     var d: PdbDies = PdbDies {
         off: Vec::new(), tag: Vec::new(), parent: Vec::new(), name: Vec::new(), ty: Vec::new(), lo: Vec::new(), hi: Vec::new(), enc: Vec::new(), size: Vec::new(), memloc: Vec::new(), loc_kind: Vec::new(), loc_at: Vec::new(), loc_len: Vec::new(), cu_base: Vec::new(),
+        origin: Vec::new(), dline: Vec::new(), cline: Vec::new(),
     };
     var cu: i64 = 0;
     while cu + 11 <= info.len() {
@@ -1636,6 +1878,9 @@ fn pdb_read_dies(info: &Vec<i64>, ab: &Vec<i64>) -> PdbDies {
             var lk: i64 = 0;
             var lat: i64 = 0;
             var llen: i64 = 0;
+            var orig: i64 = -1;
+            var dln: i64 = 0;
+            var cln: i64 = 0;
             while true {
                 g_pdb_rd = a_pos;
                 var an2: i64 = pdb_uleb(ab);
@@ -1711,6 +1956,16 @@ fn pdb_read_dies(info: &Vec<i64>, ab: &Vec<i64>) -> PdbDies {
                     size = v;
                 } else if an2 == 0x38 {
                     memloc = v;
+                } else if an2 == 0x31 {
+                    if af2 == 0x10 {
+                        orig = v;
+                    } else {
+                        orig = cu + v;
+                    }
+                } else if an2 == 0x3B {
+                    dln = v;
+                } else if an2 == 0x59 {
+                    cln = v;
                 } else if an2 == 0x02 {
                     if ex_len >= 0 {
                         lk = 1;
@@ -1745,6 +2000,9 @@ fn pdb_read_dies(info: &Vec<i64>, ab: &Vec<i64>) -> PdbDies {
             d.loc_at.push(lat);
             d.loc_len.push(llen);
             d.cu_base.push(base);
+            d.origin.push(orig);
+            d.dline.push(dln);
+            d.cline.push(cln);
             if children != 0 {
                 stack.push(d.off.len() - 1);
             }
@@ -2143,6 +2401,7 @@ pub fn pdb_dwarf_locals(pe: &Vec<i64>) -> PdbLocals {
     g_pdb_tymap = HashMap_new();
     var res: PdbLocals = PdbLocals {
         fn_starts: Vec::new(), fn_items: Vec::new(), types: Vec::new(), ntypes: 0, hashes: Vec::new(),
+        inl_fn: Vec::new(), inl_name: Vec::new(), inl_decl: Vec::new(), inl_lo: Vec::new(), inl_hi: Vec::new(), inl_dend: Vec::new(),
     };
     var lay: Vec<i64> = pdb_pe_layout(pe);
     var si: Vec<i64> = pdb_pe_section(pe, ".debug_info");
@@ -2183,6 +2442,44 @@ pub fn pdb_dwarf_locals(pe: &Vec<i64>) -> PdbLocals {
             if items.len() > 0 {
                 res.fn_starts.push(lo - text_va);
                 res.fn_items.push(items);
+            }
+        }
+        i = i + 1;
+    }
+    // BG243: each inlined call, under the concrete function it is in.
+    // The declaration lines of every function, for where a callee ends.
+    var dls: Vec<i64> = Vec::new();
+    i = 0;
+    while i < d.tag.len() {
+        if d.tag.get(i) == 0x2E && d.dline.get(i) > 0 {
+            dls.push(d.dline.get(i));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < d.tag.len() {
+        if d.tag.get(i) == 0x1D && d.lo.get(i) >= text_va && d.hi.get(i) > 0 && d.origin.get(i) >= 0 {
+            var oi: i64 = pdb_die_at(&d, d.origin.get(i), map);
+            var fn_at: i64 = d.parent.get(i);
+            while fn_at >= 0 && !(d.tag.get(fn_at) == 0x2E && d.lo.get(fn_at) >= text_va && d.hi.get(fn_at) > 0) {
+                fn_at = d.parent.get(fn_at);
+            }
+            if oi >= 0 && fn_at >= 0 && d.name.get(oi) != "" {
+                res.inl_fn.push(d.lo.get(fn_at) - text_va);
+                res.inl_name.push(d.name.get(oi));
+                res.inl_decl.push(d.dline.get(oi));
+                res.inl_lo.push(d.lo.get(i) - text_va);
+                res.inl_hi.push(d.lo.get(i) - text_va + d.hi.get(i));
+                var dend: i64 = 0;
+                var di: i64 = 0;
+                while di < dls.len() {
+                    var dv: i64 = dls.get(di);
+                    if dv > d.dline.get(oi) && (dend == 0 || dv < dend) {
+                        dend = dv;
+                    }
+                    di = di + 1;
+                }
+                res.inl_dend.push(dend);
             }
         }
         i = i + 1;

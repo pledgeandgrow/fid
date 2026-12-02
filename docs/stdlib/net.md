@@ -4,14 +4,14 @@
 
 ## Contents
 
-- [AF_INET:](#AF_INET:) (const)
-- [SOCK_DGRAM:](#SOCK_DGRAM:) (const)
-- [SOCK_STREAM:](#SOCK_STREAM:) (const)
-- [SOL_SOCKET:](#SOL_SOCKET:) (const)
-- [SO_REUSEADDR:](#SO_REUSEADDR:) (const)
-- [SO_BROADCAST:](#SO_BROADCAST:) (const)
-- [SO_RCVTIMEO:](#SO_RCVTIMEO:) (const)
-- [MSG_DONTWAIT:](#MSG_DONTWAIT:) (const)
+- [AF_INET](#AF_INET) (const)
+- [SOCK_DGRAM](#SOCK_DGRAM) (const)
+- [SOCK_STREAM](#SOCK_STREAM) (const)
+- [SOL_SOCKET](#SOL_SOCKET) (const)
+- [SO_REUSEADDR](#SO_REUSEADDR) (const)
+- [SO_BROADCAST](#SO_BROADCAST) (const)
+- [SO_RCVTIMEO](#SO_RCVTIMEO) (const)
+- [MSG_DONTWAIT](#MSG_DONTWAIT) (const)
 - [NetAddr](#NetAddr) (struct)
 - [net_addr_create](#net_addr_create) (function)
 - [net_addr_any](#net_addr_any) (function)
@@ -43,17 +43,17 @@
 - [net_buffer_read_u32](#net_buffer_read_u32) (function)
 - [net_buffer_reset](#net_buffer_reset) (function)
 - [net_buffer_remaining](#net_buffer_remaining) (function)
-- [MSG_TYPE_DATA:](#MSG_TYPE_DATA:) (const)
-- [MSG_TYPE_ACK:](#MSG_TYPE_ACK:) (const)
-- [MSG_TYPE_PING:](#MSG_TYPE_PING:) (const)
-- [MSG_TYPE_PONG:](#MSG_TYPE_PONG:) (const)
-- [NET_RECV_IGNORED:](#NET_RECV_IGNORED:) (const)
-- [NET_RECV_ACK:](#NET_RECV_ACK:) (const)
-- [NET_RECV_DATA:](#NET_RECV_DATA:) (const)
-- [NET_RECV_DUPLICATE:](#NET_RECV_DUPLICATE:) (const)
-- [NET_RECV_PING:](#NET_RECV_PING:) (const)
-- [NET_RECV_PONG:](#NET_RECV_PONG:) (const)
-- [NET_RELIABLE_HEADER:](#NET_RELIABLE_HEADER:) (const)
+- [MSG_TYPE_DATA](#MSG_TYPE_DATA) (const)
+- [MSG_TYPE_ACK](#MSG_TYPE_ACK) (const)
+- [MSG_TYPE_PING](#MSG_TYPE_PING) (const)
+- [MSG_TYPE_PONG](#MSG_TYPE_PONG) (const)
+- [NET_RECV_IGNORED](#NET_RECV_IGNORED) (const)
+- [NET_RECV_ACK](#NET_RECV_ACK) (const)
+- [NET_RECV_DATA](#NET_RECV_DATA) (const)
+- [NET_RECV_DUPLICATE](#NET_RECV_DUPLICATE) (const)
+- [NET_RECV_PING](#NET_RECV_PING) (const)
+- [NET_RECV_PONG](#NET_RECV_PONG) (const)
+- [NET_RELIABLE_HEADER](#NET_RELIABLE_HEADER) (const)
 - [ReliableMessage](#ReliableMessage) (struct)
 - [ReliableConnection](#ReliableConnection) (struct)
 - [NetReceived](#NetReceived) (struct)
@@ -71,7 +71,7 @@
 - [net_reliable_pending_count](#net_reliable_pending_count) (function)
 - [net_reliable_rtt](#net_reliable_rtt) (function)
 
-## AF_INET:
+## AF_INET
 
 ```fides
 pub const AF_INET: i64 = 2;
@@ -81,7 +81,7 @@ pub const AF_INET: i64 = 2;
 
 ---
 
-## SOCK_DGRAM:
+## SOCK_DGRAM
 
 ```fides
 pub const SOCK_DGRAM: i64 = 2;
@@ -91,7 +91,7 @@ pub const SOCK_DGRAM: i64 = 2;
 
 ---
 
-## SOCK_STREAM:
+## SOCK_STREAM
 
 ```fides
 pub const SOCK_STREAM: i64 = 1;
@@ -101,7 +101,7 @@ pub const SOCK_STREAM: i64 = 1;
 
 ---
 
-## SOL_SOCKET:
+## SOL_SOCKET
 
 ```fides
 pub const SOL_SOCKET: i64 = 1;
@@ -111,7 +111,7 @@ pub const SOL_SOCKET: i64 = 1;
 
 ---
 
-## SO_REUSEADDR:
+## SO_REUSEADDR
 
 ```fides
 pub const SO_REUSEADDR: i64 = 2;
@@ -121,7 +121,7 @@ pub const SO_REUSEADDR: i64 = 2;
 
 ---
 
-## SO_BROADCAST:
+## SO_BROADCAST
 
 ```fides
 pub const SO_BROADCAST: i64 = 6;
@@ -131,7 +131,7 @@ pub const SO_BROADCAST: i64 = 6;
 
 ---
 
-## SO_RCVTIMEO:
+## SO_RCVTIMEO
 
 ```fides
 pub const SO_RCVTIMEO: i64 = 20;
@@ -141,7 +141,7 @@ pub const SO_RCVTIMEO: i64 = 20;
 
 ---
 
-## MSG_DONTWAIT:
+## MSG_DONTWAIT
 
 ```fides
 pub const MSG_DONTWAIT: i64 = 0x40;
@@ -716,7 +716,7 @@ pub fn net_buffer_remaining(buf: &NetBuffer) -> i64 {
 
 ---
 
-## MSG_TYPE_DATA:
+## MSG_TYPE_DATA
 
 ```fides
 pub const MSG_TYPE_DATA: i64 = 0;
@@ -726,7 +726,7 @@ pub const MSG_TYPE_DATA: i64 = 0;
 
 ---
 
-## MSG_TYPE_ACK:
+## MSG_TYPE_ACK
 
 ```fides
 pub const MSG_TYPE_ACK: i64 = 1;
@@ -736,7 +736,7 @@ pub const MSG_TYPE_ACK: i64 = 1;
 
 ---
 
-## MSG_TYPE_PING:
+## MSG_TYPE_PING
 
 ```fides
 pub const MSG_TYPE_PING: i64 = 2;
@@ -746,7 +746,7 @@ pub const MSG_TYPE_PING: i64 = 2;
 
 ---
 
-## MSG_TYPE_PONG:
+## MSG_TYPE_PONG
 
 ```fides
 pub const MSG_TYPE_PONG: i64 = 3;
@@ -756,7 +756,7 @@ pub const MSG_TYPE_PONG: i64 = 3;
 
 ---
 
-## NET_RECV_IGNORED:
+## NET_RECV_IGNORED
 
 What net_reliable_recv found in a packet (NetReceived.kind).
 
@@ -768,7 +768,7 @@ pub const NET_RECV_IGNORED: i64 = 0;
 
 ---
 
-## NET_RECV_ACK:
+## NET_RECV_ACK
 
 ```fides
 pub const NET_RECV_ACK: i64 = 1;
@@ -778,7 +778,7 @@ pub const NET_RECV_ACK: i64 = 1;
 
 ---
 
-## NET_RECV_DATA:
+## NET_RECV_DATA
 
 ```fides
 pub const NET_RECV_DATA: i64 = 2;
@@ -788,7 +788,7 @@ pub const NET_RECV_DATA: i64 = 2;
 
 ---
 
-## NET_RECV_DUPLICATE:
+## NET_RECV_DUPLICATE
 
 ```fides
 pub const NET_RECV_DUPLICATE: i64 = 3;
@@ -798,7 +798,7 @@ pub const NET_RECV_DUPLICATE: i64 = 3;
 
 ---
 
-## NET_RECV_PING:
+## NET_RECV_PING
 
 ```fides
 pub const NET_RECV_PING: i64 = 4;
@@ -808,7 +808,7 @@ pub const NET_RECV_PING: i64 = 4;
 
 ---
 
-## NET_RECV_PONG:
+## NET_RECV_PONG
 
 ```fides
 pub const NET_RECV_PONG: i64 = 5;
@@ -818,7 +818,7 @@ pub const NET_RECV_PONG: i64 = 5;
 
 ---
 
-## NET_RELIABLE_HEADER:
+## NET_RELIABLE_HEADER
 
 Bytes before the payload: the type byte and the u32 id.
 
@@ -1149,4 +1149,4 @@ pub fn net_reliable_rtt(conn: &ReliableConnection) -> f64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

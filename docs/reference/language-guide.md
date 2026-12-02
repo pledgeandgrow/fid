@@ -815,9 +815,9 @@ parameters), `@no-panic`, `@bounded-stack[(N)]`, `@firmware` (no OS runtime
 calls), `@tainted` (on parameters). There are 21 rules, each with a negative
 test: [safety-rules.md](safety-rules.md). `fid qualify <file.fd> [-o out.json]`
 writes JSON evidence (compiler and source hashes, check result, annotated
-functions, each rule with its requirement and tests). Its verdict is always
-`NOT_QUALIFIED`: it is evidence, not a certificate, and Fides is not suitable
-for medical, automotive or avionics use.
+functions, each rule with its requirement and tests). Its verdict is
+`QUALIFIED` only when the program and all it imports pass every check, no `unsafe` code outside the stdlib is reached and `fid lint` has no warning for it, and `NOT_QUALIFIED` with each reason otherwise (CN56). It is the compiler's own check, not a certificate, and Fides
+is not suitable for medical, automotive or avionics use.
 
 ### 5.4 Secrets (`@secret`)
 

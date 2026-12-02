@@ -121,8 +121,10 @@ Mac**.
   type inference (`val p: Pair<i64> = Pair { .. }`) — the turbofish
   literal `Pair<i64> { .. }` does not parse.
 - 21 safety rules ([safety-rules.md](safety-rules.md)), each with a
-  must-fail test; `fid qualify` writes the evidence as JSON and always
-  says `NOT_QUALIFIED` — evidence for a reviewer, not a certification.
+  must-fail test; `fid qualify` writes the evidence as JSON and says
+  `QUALIFIED` only when every check holds, no `unsafe` code outside the
+  stdlib is reached and no lint warning is open (CN56) — the compiler's
+  own check, not a certification.
 - One binary is the compiler, interpreter, test runner, formatter,
   linter, debugger, fuzzer and language server; `ark` (packages),
   `scribe` (docs) and `veil` (coverage) beside it.
@@ -170,5 +172,5 @@ Mac**.
 
 ## Numbers
 
-[selfhost.md → Numbers](selfhost.md#numbers) is the one place counts
-and measurements are kept.
+Generated file/test counts: [counts.md](counts.md). Measurements:
+[selfhost.md → Numbers](selfhost.md#numbers).

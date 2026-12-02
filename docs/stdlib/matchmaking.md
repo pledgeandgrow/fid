@@ -19,7 +19,7 @@
 - [elo_expected](#elo_expected) (function)
 - [elo_update](#elo_update) (function)
 - [Glicko2](#Glicko2) (struct)
-- [GLICKO2_SCALE:](#GLICKO2_SCALE:) (const)
+- [GLICKO2_SCALE](#GLICKO2_SCALE) (const)
 - [glicko2_new](#glicko2_new) (function)
 - [glicko2_update](#glicko2_update) (function)
 - [glicko2_expected](#glicko2_expected) (function)
@@ -34,28 +34,28 @@
 - [mm_sha1](#mm_sha1) (function)
 - [mm_hmac_sha1](#mm_hmac_sha1) (function)
 - [mm_crc32](#mm_crc32) (function)
-- [STUN_MAGIC:](#STUN_MAGIC:) (const)
-- [STUN_FINGERPRINT_XOR:](#STUN_FINGERPRINT_XOR:) (const)
-- [STUN_METHOD_BINDING:](#STUN_METHOD_BINDING:) (const)
-- [STUN_CLASS_REQUEST:](#STUN_CLASS_REQUEST:) (const)
-- [STUN_CLASS_INDICATION:](#STUN_CLASS_INDICATION:) (const)
-- [STUN_CLASS_SUCCESS:](#STUN_CLASS_SUCCESS:) (const)
-- [STUN_CLASS_ERROR:](#STUN_CLASS_ERROR:) (const)
-- [STUN_ATTR_MAPPED_ADDRESS:](#STUN_ATTR_MAPPED_ADDRESS:) (const)
-- [STUN_ATTR_USERNAME:](#STUN_ATTR_USERNAME:) (const)
-- [STUN_ATTR_MESSAGE_INTEGRITY:](#STUN_ATTR_MESSAGE_INTEGRITY:) (const)
-- [STUN_ATTR_ERROR_CODE:](#STUN_ATTR_ERROR_CODE:) (const)
-- [STUN_ATTR_UNKNOWN_ATTRIBUTES:](#STUN_ATTR_UNKNOWN_ATTRIBUTES:) (const)
-- [STUN_ATTR_REALM:](#STUN_ATTR_REALM:) (const)
-- [STUN_ATTR_NONCE:](#STUN_ATTR_NONCE:) (const)
-- [STUN_ATTR_XOR_MAPPED_ADDRESS:](#STUN_ATTR_XOR_MAPPED_ADDRESS:) (const)
-- [STUN_ATTR_PRIORITY:](#STUN_ATTR_PRIORITY:) (const)
-- [STUN_ATTR_USE_CANDIDATE:](#STUN_ATTR_USE_CANDIDATE:) (const)
-- [STUN_ATTR_SOFTWARE:](#STUN_ATTR_SOFTWARE:) (const)
-- [STUN_ATTR_ALTERNATE_SERVER:](#STUN_ATTR_ALTERNATE_SERVER:) (const)
-- [STUN_ATTR_FINGERPRINT:](#STUN_ATTR_FINGERPRINT:) (const)
-- [STUN_ATTR_ICE_CONTROLLED:](#STUN_ATTR_ICE_CONTROLLED:) (const)
-- [STUN_ATTR_ICE_CONTROLLING:](#STUN_ATTR_ICE_CONTROLLING:) (const)
+- [STUN_MAGIC](#STUN_MAGIC) (const)
+- [STUN_FINGERPRINT_XOR](#STUN_FINGERPRINT_XOR) (const)
+- [STUN_METHOD_BINDING](#STUN_METHOD_BINDING) (const)
+- [STUN_CLASS_REQUEST](#STUN_CLASS_REQUEST) (const)
+- [STUN_CLASS_INDICATION](#STUN_CLASS_INDICATION) (const)
+- [STUN_CLASS_SUCCESS](#STUN_CLASS_SUCCESS) (const)
+- [STUN_CLASS_ERROR](#STUN_CLASS_ERROR) (const)
+- [STUN_ATTR_MAPPED_ADDRESS](#STUN_ATTR_MAPPED_ADDRESS) (const)
+- [STUN_ATTR_USERNAME](#STUN_ATTR_USERNAME) (const)
+- [STUN_ATTR_MESSAGE_INTEGRITY](#STUN_ATTR_MESSAGE_INTEGRITY) (const)
+- [STUN_ATTR_ERROR_CODE](#STUN_ATTR_ERROR_CODE) (const)
+- [STUN_ATTR_UNKNOWN_ATTRIBUTES](#STUN_ATTR_UNKNOWN_ATTRIBUTES) (const)
+- [STUN_ATTR_REALM](#STUN_ATTR_REALM) (const)
+- [STUN_ATTR_NONCE](#STUN_ATTR_NONCE) (const)
+- [STUN_ATTR_XOR_MAPPED_ADDRESS](#STUN_ATTR_XOR_MAPPED_ADDRESS) (const)
+- [STUN_ATTR_PRIORITY](#STUN_ATTR_PRIORITY) (const)
+- [STUN_ATTR_USE_CANDIDATE](#STUN_ATTR_USE_CANDIDATE) (const)
+- [STUN_ATTR_SOFTWARE](#STUN_ATTR_SOFTWARE) (const)
+- [STUN_ATTR_ALTERNATE_SERVER](#STUN_ATTR_ALTERNATE_SERVER) (const)
+- [STUN_ATTR_FINGERPRINT](#STUN_ATTR_FINGERPRINT) (const)
+- [STUN_ATTR_ICE_CONTROLLED](#STUN_ATTR_ICE_CONTROLLED) (const)
+- [STUN_ATTR_ICE_CONTROLLING](#STUN_ATTR_ICE_CONTROLLING) (const)
 - [StunAttr](#StunAttr) (struct)
 - [StunMsg](#StunMsg) (struct)
 - [StunAddr](#StunAddr) (struct)
@@ -80,17 +80,17 @@
 - [stun_error_code_decode](#stun_error_code_decode) (function)
 - [stun_response_address](#stun_response_address) (function)
 - [stun_addr_eq](#stun_addr_eq) (function)
-- [NAT_NONE:](#NAT_NONE:) (const)
-- [NAT_ENDPOINT_INDEPENDENT:](#NAT_ENDPOINT_INDEPENDENT:) (const)
-- [NAT_ADDRESS_DEPENDENT:](#NAT_ADDRESS_DEPENDENT:) (const)
-- [NAT_ADDRESS_PORT_DEPENDENT:](#NAT_ADDRESS_PORT_DEPENDENT:) (const)
+- [NAT_NONE](#NAT_NONE) (const)
+- [NAT_ENDPOINT_INDEPENDENT](#NAT_ENDPOINT_INDEPENDENT) (const)
+- [NAT_ADDRESS_DEPENDENT](#NAT_ADDRESS_DEPENDENT) (const)
+- [NAT_ADDRESS_PORT_DEPENDENT](#NAT_ADDRESS_PORT_DEPENDENT) (const)
 - [nat_mapping_behaviour](#nat_mapping_behaviour) (function)
 - [nat_behaviour_name](#nat_behaviour_name) (function)
 - [nat_hole_punch_likely](#nat_hole_punch_likely) (function)
-- [ICE_TYPE_HOST:](#ICE_TYPE_HOST:) (const)
-- [ICE_TYPE_PEER_REFLEXIVE:](#ICE_TYPE_PEER_REFLEXIVE:) (const)
-- [ICE_TYPE_SERVER_REFLEXIVE:](#ICE_TYPE_SERVER_REFLEXIVE:) (const)
-- [ICE_TYPE_RELAYED:](#ICE_TYPE_RELAYED:) (const)
+- [ICE_TYPE_HOST](#ICE_TYPE_HOST) (const)
+- [ICE_TYPE_PEER_REFLEXIVE](#ICE_TYPE_PEER_REFLEXIVE) (const)
+- [ICE_TYPE_SERVER_REFLEXIVE](#ICE_TYPE_SERVER_REFLEXIVE) (const)
+- [ICE_TYPE_RELAYED](#ICE_TYPE_RELAYED) (const)
 - [ice_candidate_priority](#ice_candidate_priority) (function)
 - [ice_pair_priority](#ice_pair_priority) (function)
 
@@ -382,7 +382,7 @@ pub struct Glicko2 {
 
 ---
 
-## GLICKO2_SCALE:
+## GLICKO2_SCALE
 
 ```fides
 pub const GLICKO2_SCALE: f64 = 173.7178;
@@ -659,7 +659,7 @@ pub fn mm_crc32(bytes: &Vec<i64>, n: i64) -> i64 {
 
 ---
 
-## STUN_MAGIC:
+## STUN_MAGIC
 
 ```fides
 pub const STUN_MAGIC: i64 = 0x2112A442;
@@ -669,7 +669,7 @@ pub const STUN_MAGIC: i64 = 0x2112A442;
 
 ---
 
-## STUN_FINGERPRINT_XOR:
+## STUN_FINGERPRINT_XOR
 
 ```fides
 pub const STUN_FINGERPRINT_XOR: i64 = 0x5354554E;
@@ -679,7 +679,7 @@ pub const STUN_FINGERPRINT_XOR: i64 = 0x5354554E;
 
 ---
 
-## STUN_METHOD_BINDING:
+## STUN_METHOD_BINDING
 
 ```fides
 pub const STUN_METHOD_BINDING: i64 = 1;
@@ -689,7 +689,7 @@ pub const STUN_METHOD_BINDING: i64 = 1;
 
 ---
 
-## STUN_CLASS_REQUEST:
+## STUN_CLASS_REQUEST
 
 ```fides
 pub const STUN_CLASS_REQUEST: i64 = 0;
@@ -699,7 +699,7 @@ pub const STUN_CLASS_REQUEST: i64 = 0;
 
 ---
 
-## STUN_CLASS_INDICATION:
+## STUN_CLASS_INDICATION
 
 ```fides
 pub const STUN_CLASS_INDICATION: i64 = 1;
@@ -709,7 +709,7 @@ pub const STUN_CLASS_INDICATION: i64 = 1;
 
 ---
 
-## STUN_CLASS_SUCCESS:
+## STUN_CLASS_SUCCESS
 
 ```fides
 pub const STUN_CLASS_SUCCESS: i64 = 2;
@@ -719,7 +719,7 @@ pub const STUN_CLASS_SUCCESS: i64 = 2;
 
 ---
 
-## STUN_CLASS_ERROR:
+## STUN_CLASS_ERROR
 
 ```fides
 pub const STUN_CLASS_ERROR: i64 = 3;
@@ -729,7 +729,7 @@ pub const STUN_CLASS_ERROR: i64 = 3;
 
 ---
 
-## STUN_ATTR_MAPPED_ADDRESS:
+## STUN_ATTR_MAPPED_ADDRESS
 
 ```fides
 pub const STUN_ATTR_MAPPED_ADDRESS: i64 = 0x0001;
@@ -739,7 +739,7 @@ pub const STUN_ATTR_MAPPED_ADDRESS: i64 = 0x0001;
 
 ---
 
-## STUN_ATTR_USERNAME:
+## STUN_ATTR_USERNAME
 
 ```fides
 pub const STUN_ATTR_USERNAME: i64 = 0x0006;
@@ -749,7 +749,7 @@ pub const STUN_ATTR_USERNAME: i64 = 0x0006;
 
 ---
 
-## STUN_ATTR_MESSAGE_INTEGRITY:
+## STUN_ATTR_MESSAGE_INTEGRITY
 
 ```fides
 pub const STUN_ATTR_MESSAGE_INTEGRITY: i64 = 0x0008;
@@ -759,7 +759,7 @@ pub const STUN_ATTR_MESSAGE_INTEGRITY: i64 = 0x0008;
 
 ---
 
-## STUN_ATTR_ERROR_CODE:
+## STUN_ATTR_ERROR_CODE
 
 ```fides
 pub const STUN_ATTR_ERROR_CODE: i64 = 0x0009;
@@ -769,7 +769,7 @@ pub const STUN_ATTR_ERROR_CODE: i64 = 0x0009;
 
 ---
 
-## STUN_ATTR_UNKNOWN_ATTRIBUTES:
+## STUN_ATTR_UNKNOWN_ATTRIBUTES
 
 ```fides
 pub const STUN_ATTR_UNKNOWN_ATTRIBUTES: i64 = 0x000A;
@@ -779,7 +779,7 @@ pub const STUN_ATTR_UNKNOWN_ATTRIBUTES: i64 = 0x000A;
 
 ---
 
-## STUN_ATTR_REALM:
+## STUN_ATTR_REALM
 
 ```fides
 pub const STUN_ATTR_REALM: i64 = 0x0014;
@@ -789,7 +789,7 @@ pub const STUN_ATTR_REALM: i64 = 0x0014;
 
 ---
 
-## STUN_ATTR_NONCE:
+## STUN_ATTR_NONCE
 
 ```fides
 pub const STUN_ATTR_NONCE: i64 = 0x0015;
@@ -799,7 +799,7 @@ pub const STUN_ATTR_NONCE: i64 = 0x0015;
 
 ---
 
-## STUN_ATTR_XOR_MAPPED_ADDRESS:
+## STUN_ATTR_XOR_MAPPED_ADDRESS
 
 ```fides
 pub const STUN_ATTR_XOR_MAPPED_ADDRESS: i64 = 0x0020;
@@ -809,7 +809,7 @@ pub const STUN_ATTR_XOR_MAPPED_ADDRESS: i64 = 0x0020;
 
 ---
 
-## STUN_ATTR_PRIORITY:
+## STUN_ATTR_PRIORITY
 
 ```fides
 pub const STUN_ATTR_PRIORITY: i64 = 0x0024;
@@ -819,7 +819,7 @@ pub const STUN_ATTR_PRIORITY: i64 = 0x0024;
 
 ---
 
-## STUN_ATTR_USE_CANDIDATE:
+## STUN_ATTR_USE_CANDIDATE
 
 ```fides
 pub const STUN_ATTR_USE_CANDIDATE: i64 = 0x0025;
@@ -829,7 +829,7 @@ pub const STUN_ATTR_USE_CANDIDATE: i64 = 0x0025;
 
 ---
 
-## STUN_ATTR_SOFTWARE:
+## STUN_ATTR_SOFTWARE
 
 ```fides
 pub const STUN_ATTR_SOFTWARE: i64 = 0x8022;
@@ -839,7 +839,7 @@ pub const STUN_ATTR_SOFTWARE: i64 = 0x8022;
 
 ---
 
-## STUN_ATTR_ALTERNATE_SERVER:
+## STUN_ATTR_ALTERNATE_SERVER
 
 ```fides
 pub const STUN_ATTR_ALTERNATE_SERVER: i64 = 0x8023;
@@ -849,7 +849,7 @@ pub const STUN_ATTR_ALTERNATE_SERVER: i64 = 0x8023;
 
 ---
 
-## STUN_ATTR_FINGERPRINT:
+## STUN_ATTR_FINGERPRINT
 
 ```fides
 pub const STUN_ATTR_FINGERPRINT: i64 = 0x8028;
@@ -859,7 +859,7 @@ pub const STUN_ATTR_FINGERPRINT: i64 = 0x8028;
 
 ---
 
-## STUN_ATTR_ICE_CONTROLLED:
+## STUN_ATTR_ICE_CONTROLLED
 
 ```fides
 pub const STUN_ATTR_ICE_CONTROLLED: i64 = 0x8029;
@@ -869,7 +869,7 @@ pub const STUN_ATTR_ICE_CONTROLLED: i64 = 0x8029;
 
 ---
 
-## STUN_ATTR_ICE_CONTROLLING:
+## STUN_ATTR_ICE_CONTROLLING
 
 ```fides
 pub const STUN_ATTR_ICE_CONTROLLING: i64 = 0x802A;
@@ -1328,7 +1328,7 @@ pub fn stun_addr_eq(a: &StunAddr, b: &StunAddr) -> bool {
 
 ---
 
-## NAT_NONE:
+## NAT_NONE
 
 ```fides
 pub const NAT_NONE: i64 = 0;
@@ -1338,7 +1338,7 @@ pub const NAT_NONE: i64 = 0;
 
 ---
 
-## NAT_ENDPOINT_INDEPENDENT:
+## NAT_ENDPOINT_INDEPENDENT
 
 ```fides
 pub const NAT_ENDPOINT_INDEPENDENT: i64 = 1;
@@ -1348,7 +1348,7 @@ pub const NAT_ENDPOINT_INDEPENDENT: i64 = 1;
 
 ---
 
-## NAT_ADDRESS_DEPENDENT:
+## NAT_ADDRESS_DEPENDENT
 
 ```fides
 pub const NAT_ADDRESS_DEPENDENT: i64 = 2;
@@ -1358,7 +1358,7 @@ pub const NAT_ADDRESS_DEPENDENT: i64 = 2;
 
 ---
 
-## NAT_ADDRESS_PORT_DEPENDENT:
+## NAT_ADDRESS_PORT_DEPENDENT
 
 ```fides
 pub const NAT_ADDRESS_PORT_DEPENDENT: i64 = 3;
@@ -1428,7 +1428,7 @@ pub fn nat_hole_punch_likely(a: i64, b: i64) -> bool {
 
 ---
 
-## ICE_TYPE_HOST:
+## ICE_TYPE_HOST
 
 ```fides
 pub const ICE_TYPE_HOST: i64 = 126;
@@ -1438,7 +1438,7 @@ pub const ICE_TYPE_HOST: i64 = 126;
 
 ---
 
-## ICE_TYPE_PEER_REFLEXIVE:
+## ICE_TYPE_PEER_REFLEXIVE
 
 ```fides
 pub const ICE_TYPE_PEER_REFLEXIVE: i64 = 110;
@@ -1448,7 +1448,7 @@ pub const ICE_TYPE_PEER_REFLEXIVE: i64 = 110;
 
 ---
 
-## ICE_TYPE_SERVER_REFLEXIVE:
+## ICE_TYPE_SERVER_REFLEXIVE
 
 ```fides
 pub const ICE_TYPE_SERVER_REFLEXIVE: i64 = 100;
@@ -1458,7 +1458,7 @@ pub const ICE_TYPE_SERVER_REFLEXIVE: i64 = 100;
 
 ---
 
-## ICE_TYPE_RELAYED:
+## ICE_TYPE_RELAYED
 
 ```fides
 pub const ICE_TYPE_RELAYED: i64 = 0;
@@ -1508,4 +1508,4 @@ pub fn ice_pair_priority(g: i64, d: i64) -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -3,7 +3,7 @@
 // same output, same exit status:
 //
 //   fid ccompile tools/macho_check.fd -o macho_check.exe
-//   macho_check.exe <file> [--quiet]
+//   macho_check.exe <file> [--quiet] [--platform=N]   (N: 1 macOS, 2 iOS, 7 iOS simulator)
 //   fid run tools/macho_check.fd <file> [--quiet]      (slower)
 //
 // For `fid emit --target aarch64-macos|x86_64-macos` (F7): no Mac is at
@@ -636,8 +636,8 @@ fn mc_required(s: &mut Mc) {
     }
     if !s.has_bv {
         mc_bad(s, "no LC_BUILD_VERSION");
-    } else if s.bv.get(0) != 1 {
-        mc_bad(s, "platform " + mc_dec(s.bv.get(0)) + " not macOS");
+    } else if s.bv.get(0) != mc_want_platform {
+        mc_bad(s, "platform " + mc_dec(s.bv.get(0)) + ", expected " + mc_dec(mc_want_platform) + " (" + mc_platform_name(mc_want_platform) + ")");
     }
     if !s.has_symtab { mc_bad(s, "no LC_SYMTAB"); }
     if !s.has_dyld && mc_blob_at(s, LC_DYLD_CHAINED_FIXUPS) < 0 { mc_bad(s, "nothing binds imports"); }
@@ -1064,6 +1064,17 @@ pub fn mc_first_arg(av: Vec<str>) -> i64 {
     return 1;
 }
 
+/// XT78: the LC_BUILD_VERSION platform expected (`--platform=N`, as
+/// scripts/macho-check.py): 1 macOS (the default), 2 iOS, 7 iOS simulator
+var mc_want_platform: i64 = 1;
+
+fn mc_platform_name(p: i64) -> str {
+    if p == 1 { return "macOS"; }
+    if p == 2 { return "iOS"; }
+    if p == 7 { return "iOS simulator"; }
+    return "?";
+}
+
 fn main() -> i64 {
     val av: Vec<str> = args_all();
     var files: Vec<str> = Vec::new();
@@ -1072,11 +1083,12 @@ fn main() -> i64 {
     while i < av.len() {
         val a: str = av.get(i);
         if a == "--quiet" { quiet = true; }
+        if str_starts_with(a, "--platform=") { mc_want_platform = str_parse_int(str_slice(a, 11, str_len(a))); }
         if !str_starts_with(a, "--") { files.push(a); }
         i = i + 1;
     }
     if files.len() == 0 {
-        println("usage: macho_check <file> [--quiet]");
+        println("usage: macho_check <file> [--quiet] [--platform=N]");
         return 2;
     }
     val path: str = files.get(0);

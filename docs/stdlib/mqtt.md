@@ -4,44 +4,44 @@
 
 ## Contents
 
-- [MQTT_CONNECT:](#MQTT_CONNECT:) (const)
-- [MQTT_CONNACK:](#MQTT_CONNACK:) (const)
-- [MQTT_PUBLISH:](#MQTT_PUBLISH:) (const)
-- [MQTT_PUBACK:](#MQTT_PUBACK:) (const)
-- [MQTT_PUBREC:](#MQTT_PUBREC:) (const)
-- [MQTT_PUBREL:](#MQTT_PUBREL:) (const)
-- [MQTT_PUBCOMP:](#MQTT_PUBCOMP:) (const)
-- [MQTT_SUBSCRIBE:](#MQTT_SUBSCRIBE:) (const)
-- [MQTT_SUBACK:](#MQTT_SUBACK:) (const)
-- [MQTT_UNSUBSCRIBE:](#MQTT_UNSUBSCRIBE:) (const)
-- [MQTT_UNSUBACK:](#MQTT_UNSUBACK:) (const)
-- [MQTT_PINGREQ:](#MQTT_PINGREQ:) (const)
-- [MQTT_PINGRESP:](#MQTT_PINGRESP:) (const)
-- [MQTT_DISCONNECT:](#MQTT_DISCONNECT:) (const)
-- [MQTT_AUTH:](#MQTT_AUTH:) (const)
-- [MQTT_V311:](#MQTT_V311:) (const)
-- [MQTT_V5:](#MQTT_V5:) (const)
-- [MQTT_P_PAYLOAD_FORMAT:](#MQTT_P_PAYLOAD_FORMAT:) (const)
-- [MQTT_P_MESSAGE_EXPIRY:](#MQTT_P_MESSAGE_EXPIRY:) (const)
-- [MQTT_P_CONTENT_TYPE:](#MQTT_P_CONTENT_TYPE:) (const)
-- [MQTT_P_RESPONSE_TOPIC:](#MQTT_P_RESPONSE_TOPIC:) (const)
-- [MQTT_P_CORRELATION_DATA:](#MQTT_P_CORRELATION_DATA:) (const)
-- [MQTT_P_SUBSCRIPTION_ID:](#MQTT_P_SUBSCRIPTION_ID:) (const)
-- [MQTT_P_SESSION_EXPIRY:](#MQTT_P_SESSION_EXPIRY:) (const)
-- [MQTT_P_ASSIGNED_CLIENT_ID:](#MQTT_P_ASSIGNED_CLIENT_ID:) (const)
-- [MQTT_P_SERVER_KEEP_ALIVE:](#MQTT_P_SERVER_KEEP_ALIVE:) (const)
-- [MQTT_P_AUTH_METHOD:](#MQTT_P_AUTH_METHOD:) (const)
-- [MQTT_P_AUTH_DATA:](#MQTT_P_AUTH_DATA:) (const)
-- [MQTT_P_REASON_STRING:](#MQTT_P_REASON_STRING:) (const)
-- [MQTT_P_RECEIVE_MAXIMUM:](#MQTT_P_RECEIVE_MAXIMUM:) (const)
-- [MQTT_P_TOPIC_ALIAS_MAXIMUM:](#MQTT_P_TOPIC_ALIAS_MAXIMUM:) (const)
-- [MQTT_P_TOPIC_ALIAS:](#MQTT_P_TOPIC_ALIAS:) (const)
-- [MQTT_P_MAXIMUM_QOS:](#MQTT_P_MAXIMUM_QOS:) (const)
-- [MQTT_P_USER_PROPERTY:](#MQTT_P_USER_PROPERTY:) (const)
-- [MQTT_P_MAXIMUM_PACKET_SIZE:](#MQTT_P_MAXIMUM_PACKET_SIZE:) (const)
-- [MQTT_ST_DISCONNECTED:](#MQTT_ST_DISCONNECTED:) (const)
-- [MQTT_ST_CONNECTING:](#MQTT_ST_CONNECTING:) (const)
-- [MQTT_ST_CONNECTED:](#MQTT_ST_CONNECTED:) (const)
+- [MQTT_CONNECT](#MQTT_CONNECT) (const)
+- [MQTT_CONNACK](#MQTT_CONNACK) (const)
+- [MQTT_PUBLISH](#MQTT_PUBLISH) (const)
+- [MQTT_PUBACK](#MQTT_PUBACK) (const)
+- [MQTT_PUBREC](#MQTT_PUBREC) (const)
+- [MQTT_PUBREL](#MQTT_PUBREL) (const)
+- [MQTT_PUBCOMP](#MQTT_PUBCOMP) (const)
+- [MQTT_SUBSCRIBE](#MQTT_SUBSCRIBE) (const)
+- [MQTT_SUBACK](#MQTT_SUBACK) (const)
+- [MQTT_UNSUBSCRIBE](#MQTT_UNSUBSCRIBE) (const)
+- [MQTT_UNSUBACK](#MQTT_UNSUBACK) (const)
+- [MQTT_PINGREQ](#MQTT_PINGREQ) (const)
+- [MQTT_PINGRESP](#MQTT_PINGRESP) (const)
+- [MQTT_DISCONNECT](#MQTT_DISCONNECT) (const)
+- [MQTT_AUTH](#MQTT_AUTH) (const)
+- [MQTT_V311](#MQTT_V311) (const)
+- [MQTT_V5](#MQTT_V5) (const)
+- [MQTT_P_PAYLOAD_FORMAT](#MQTT_P_PAYLOAD_FORMAT) (const)
+- [MQTT_P_MESSAGE_EXPIRY](#MQTT_P_MESSAGE_EXPIRY) (const)
+- [MQTT_P_CONTENT_TYPE](#MQTT_P_CONTENT_TYPE) (const)
+- [MQTT_P_RESPONSE_TOPIC](#MQTT_P_RESPONSE_TOPIC) (const)
+- [MQTT_P_CORRELATION_DATA](#MQTT_P_CORRELATION_DATA) (const)
+- [MQTT_P_SUBSCRIPTION_ID](#MQTT_P_SUBSCRIPTION_ID) (const)
+- [MQTT_P_SESSION_EXPIRY](#MQTT_P_SESSION_EXPIRY) (const)
+- [MQTT_P_ASSIGNED_CLIENT_ID](#MQTT_P_ASSIGNED_CLIENT_ID) (const)
+- [MQTT_P_SERVER_KEEP_ALIVE](#MQTT_P_SERVER_KEEP_ALIVE) (const)
+- [MQTT_P_AUTH_METHOD](#MQTT_P_AUTH_METHOD) (const)
+- [MQTT_P_AUTH_DATA](#MQTT_P_AUTH_DATA) (const)
+- [MQTT_P_REASON_STRING](#MQTT_P_REASON_STRING) (const)
+- [MQTT_P_RECEIVE_MAXIMUM](#MQTT_P_RECEIVE_MAXIMUM) (const)
+- [MQTT_P_TOPIC_ALIAS_MAXIMUM](#MQTT_P_TOPIC_ALIAS_MAXIMUM) (const)
+- [MQTT_P_TOPIC_ALIAS](#MQTT_P_TOPIC_ALIAS) (const)
+- [MQTT_P_MAXIMUM_QOS](#MQTT_P_MAXIMUM_QOS) (const)
+- [MQTT_P_USER_PROPERTY](#MQTT_P_USER_PROPERTY) (const)
+- [MQTT_P_MAXIMUM_PACKET_SIZE](#MQTT_P_MAXIMUM_PACKET_SIZE) (const)
+- [MQTT_ST_DISCONNECTED](#MQTT_ST_DISCONNECTED) (const)
+- [MQTT_ST_CONNECTING](#MQTT_ST_CONNECTING) (const)
+- [MQTT_ST_CONNECTED](#MQTT_ST_CONNECTED) (const)
 - [MqttProps](#MqttProps) (struct)
 - [MqttPacket](#MqttPacket) (struct)
 - [mqtt_props_new](#mqtt_props_new) (function)
@@ -77,7 +77,7 @@
 - [mqtt_client_feed](#mqtt_client_feed) (function)
 - [mqtt_client_tick](#mqtt_client_tick) (function)
 
-## MQTT_CONNECT:
+## MQTT_CONNECT
 
 ```fides
 pub const MQTT_CONNECT: i64 = 1;
@@ -87,7 +87,7 @@ pub const MQTT_CONNECT: i64 = 1;
 
 ---
 
-## MQTT_CONNACK:
+## MQTT_CONNACK
 
 ```fides
 pub const MQTT_CONNACK: i64 = 2;
@@ -97,7 +97,7 @@ pub const MQTT_CONNACK: i64 = 2;
 
 ---
 
-## MQTT_PUBLISH:
+## MQTT_PUBLISH
 
 ```fides
 pub const MQTT_PUBLISH: i64 = 3;
@@ -107,7 +107,7 @@ pub const MQTT_PUBLISH: i64 = 3;
 
 ---
 
-## MQTT_PUBACK:
+## MQTT_PUBACK
 
 ```fides
 pub const MQTT_PUBACK: i64 = 4;
@@ -117,7 +117,7 @@ pub const MQTT_PUBACK: i64 = 4;
 
 ---
 
-## MQTT_PUBREC:
+## MQTT_PUBREC
 
 ```fides
 pub const MQTT_PUBREC: i64 = 5;
@@ -127,7 +127,7 @@ pub const MQTT_PUBREC: i64 = 5;
 
 ---
 
-## MQTT_PUBREL:
+## MQTT_PUBREL
 
 ```fides
 pub const MQTT_PUBREL: i64 = 6;
@@ -137,7 +137,7 @@ pub const MQTT_PUBREL: i64 = 6;
 
 ---
 
-## MQTT_PUBCOMP:
+## MQTT_PUBCOMP
 
 ```fides
 pub const MQTT_PUBCOMP: i64 = 7;
@@ -147,7 +147,7 @@ pub const MQTT_PUBCOMP: i64 = 7;
 
 ---
 
-## MQTT_SUBSCRIBE:
+## MQTT_SUBSCRIBE
 
 ```fides
 pub const MQTT_SUBSCRIBE: i64 = 8;
@@ -157,7 +157,7 @@ pub const MQTT_SUBSCRIBE: i64 = 8;
 
 ---
 
-## MQTT_SUBACK:
+## MQTT_SUBACK
 
 ```fides
 pub const MQTT_SUBACK: i64 = 9;
@@ -167,7 +167,7 @@ pub const MQTT_SUBACK: i64 = 9;
 
 ---
 
-## MQTT_UNSUBSCRIBE:
+## MQTT_UNSUBSCRIBE
 
 ```fides
 pub const MQTT_UNSUBSCRIBE: i64 = 10;
@@ -177,7 +177,7 @@ pub const MQTT_UNSUBSCRIBE: i64 = 10;
 
 ---
 
-## MQTT_UNSUBACK:
+## MQTT_UNSUBACK
 
 ```fides
 pub const MQTT_UNSUBACK: i64 = 11;
@@ -187,7 +187,7 @@ pub const MQTT_UNSUBACK: i64 = 11;
 
 ---
 
-## MQTT_PINGREQ:
+## MQTT_PINGREQ
 
 ```fides
 pub const MQTT_PINGREQ: i64 = 12;
@@ -197,7 +197,7 @@ pub const MQTT_PINGREQ: i64 = 12;
 
 ---
 
-## MQTT_PINGRESP:
+## MQTT_PINGRESP
 
 ```fides
 pub const MQTT_PINGRESP: i64 = 13;
@@ -207,7 +207,7 @@ pub const MQTT_PINGRESP: i64 = 13;
 
 ---
 
-## MQTT_DISCONNECT:
+## MQTT_DISCONNECT
 
 ```fides
 pub const MQTT_DISCONNECT: i64 = 14;
@@ -217,7 +217,7 @@ pub const MQTT_DISCONNECT: i64 = 14;
 
 ---
 
-## MQTT_AUTH:
+## MQTT_AUTH
 
 ```fides
 pub const MQTT_AUTH: i64 = 15;
@@ -227,7 +227,7 @@ pub const MQTT_AUTH: i64 = 15;
 
 ---
 
-## MQTT_V311:
+## MQTT_V311
 
 ```fides
 pub const MQTT_V311: i64 = 4;
@@ -237,7 +237,7 @@ pub const MQTT_V311: i64 = 4;
 
 ---
 
-## MQTT_V5:
+## MQTT_V5
 
 ```fides
 pub const MQTT_V5: i64 = 5;
@@ -247,7 +247,7 @@ pub const MQTT_V5: i64 = 5;
 
 ---
 
-## MQTT_P_PAYLOAD_FORMAT:
+## MQTT_P_PAYLOAD_FORMAT
 
 ```fides
 pub const MQTT_P_PAYLOAD_FORMAT: i64 = 0x01;
@@ -257,7 +257,7 @@ pub const MQTT_P_PAYLOAD_FORMAT: i64 = 0x01;
 
 ---
 
-## MQTT_P_MESSAGE_EXPIRY:
+## MQTT_P_MESSAGE_EXPIRY
 
 ```fides
 pub const MQTT_P_MESSAGE_EXPIRY: i64 = 0x02;
@@ -267,7 +267,7 @@ pub const MQTT_P_MESSAGE_EXPIRY: i64 = 0x02;
 
 ---
 
-## MQTT_P_CONTENT_TYPE:
+## MQTT_P_CONTENT_TYPE
 
 ```fides
 pub const MQTT_P_CONTENT_TYPE: i64 = 0x03;
@@ -277,7 +277,7 @@ pub const MQTT_P_CONTENT_TYPE: i64 = 0x03;
 
 ---
 
-## MQTT_P_RESPONSE_TOPIC:
+## MQTT_P_RESPONSE_TOPIC
 
 ```fides
 pub const MQTT_P_RESPONSE_TOPIC: i64 = 0x08;
@@ -287,7 +287,7 @@ pub const MQTT_P_RESPONSE_TOPIC: i64 = 0x08;
 
 ---
 
-## MQTT_P_CORRELATION_DATA:
+## MQTT_P_CORRELATION_DATA
 
 ```fides
 pub const MQTT_P_CORRELATION_DATA: i64 = 0x09;
@@ -297,7 +297,7 @@ pub const MQTT_P_CORRELATION_DATA: i64 = 0x09;
 
 ---
 
-## MQTT_P_SUBSCRIPTION_ID:
+## MQTT_P_SUBSCRIPTION_ID
 
 ```fides
 pub const MQTT_P_SUBSCRIPTION_ID: i64 = 0x0B;
@@ -307,7 +307,7 @@ pub const MQTT_P_SUBSCRIPTION_ID: i64 = 0x0B;
 
 ---
 
-## MQTT_P_SESSION_EXPIRY:
+## MQTT_P_SESSION_EXPIRY
 
 ```fides
 pub const MQTT_P_SESSION_EXPIRY: i64 = 0x11;
@@ -317,7 +317,7 @@ pub const MQTT_P_SESSION_EXPIRY: i64 = 0x11;
 
 ---
 
-## MQTT_P_ASSIGNED_CLIENT_ID:
+## MQTT_P_ASSIGNED_CLIENT_ID
 
 ```fides
 pub const MQTT_P_ASSIGNED_CLIENT_ID: i64 = 0x12;
@@ -327,7 +327,7 @@ pub const MQTT_P_ASSIGNED_CLIENT_ID: i64 = 0x12;
 
 ---
 
-## MQTT_P_SERVER_KEEP_ALIVE:
+## MQTT_P_SERVER_KEEP_ALIVE
 
 ```fides
 pub const MQTT_P_SERVER_KEEP_ALIVE: i64 = 0x13;
@@ -337,7 +337,7 @@ pub const MQTT_P_SERVER_KEEP_ALIVE: i64 = 0x13;
 
 ---
 
-## MQTT_P_AUTH_METHOD:
+## MQTT_P_AUTH_METHOD
 
 ```fides
 pub const MQTT_P_AUTH_METHOD: i64 = 0x15;
@@ -347,7 +347,7 @@ pub const MQTT_P_AUTH_METHOD: i64 = 0x15;
 
 ---
 
-## MQTT_P_AUTH_DATA:
+## MQTT_P_AUTH_DATA
 
 ```fides
 pub const MQTT_P_AUTH_DATA: i64 = 0x16;
@@ -357,7 +357,7 @@ pub const MQTT_P_AUTH_DATA: i64 = 0x16;
 
 ---
 
-## MQTT_P_REASON_STRING:
+## MQTT_P_REASON_STRING
 
 ```fides
 pub const MQTT_P_REASON_STRING: i64 = 0x1F;
@@ -367,7 +367,7 @@ pub const MQTT_P_REASON_STRING: i64 = 0x1F;
 
 ---
 
-## MQTT_P_RECEIVE_MAXIMUM:
+## MQTT_P_RECEIVE_MAXIMUM
 
 ```fides
 pub const MQTT_P_RECEIVE_MAXIMUM: i64 = 0x21;
@@ -377,7 +377,7 @@ pub const MQTT_P_RECEIVE_MAXIMUM: i64 = 0x21;
 
 ---
 
-## MQTT_P_TOPIC_ALIAS_MAXIMUM:
+## MQTT_P_TOPIC_ALIAS_MAXIMUM
 
 ```fides
 pub const MQTT_P_TOPIC_ALIAS_MAXIMUM: i64 = 0x22;
@@ -387,7 +387,7 @@ pub const MQTT_P_TOPIC_ALIAS_MAXIMUM: i64 = 0x22;
 
 ---
 
-## MQTT_P_TOPIC_ALIAS:
+## MQTT_P_TOPIC_ALIAS
 
 ```fides
 pub const MQTT_P_TOPIC_ALIAS: i64 = 0x23;
@@ -397,7 +397,7 @@ pub const MQTT_P_TOPIC_ALIAS: i64 = 0x23;
 
 ---
 
-## MQTT_P_MAXIMUM_QOS:
+## MQTT_P_MAXIMUM_QOS
 
 ```fides
 pub const MQTT_P_MAXIMUM_QOS: i64 = 0x24;
@@ -407,7 +407,7 @@ pub const MQTT_P_MAXIMUM_QOS: i64 = 0x24;
 
 ---
 
-## MQTT_P_USER_PROPERTY:
+## MQTT_P_USER_PROPERTY
 
 ```fides
 pub const MQTT_P_USER_PROPERTY: i64 = 0x26;
@@ -417,7 +417,7 @@ pub const MQTT_P_USER_PROPERTY: i64 = 0x26;
 
 ---
 
-## MQTT_P_MAXIMUM_PACKET_SIZE:
+## MQTT_P_MAXIMUM_PACKET_SIZE
 
 ```fides
 pub const MQTT_P_MAXIMUM_PACKET_SIZE: i64 = 0x27;
@@ -427,7 +427,7 @@ pub const MQTT_P_MAXIMUM_PACKET_SIZE: i64 = 0x27;
 
 ---
 
-## MQTT_ST_DISCONNECTED:
+## MQTT_ST_DISCONNECTED
 
 ```fides
 pub const MQTT_ST_DISCONNECTED: i64 = 0;
@@ -437,7 +437,7 @@ pub const MQTT_ST_DISCONNECTED: i64 = 0;
 
 ---
 
-## MQTT_ST_CONNECTING:
+## MQTT_ST_CONNECTING
 
 ```fides
 pub const MQTT_ST_CONNECTING: i64 = 1;
@@ -447,7 +447,7 @@ pub const MQTT_ST_CONNECTING: i64 = 1;
 
 ---
 
-## MQTT_ST_CONNECTED:
+## MQTT_ST_CONNECTED
 
 ```fides
 pub const MQTT_ST_CONNECTED: i64 = 2;
@@ -1140,4 +1140,4 @@ pub fn mqtt_client_tick(c: &mut MqttClient, now: i64) -> bool {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

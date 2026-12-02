@@ -2018,59 +2018,91 @@ fn peir_entry_guard(f: &IrFunction, head: i64, body: Vec<i64>, slot: i64, right:
 // inside the region), the Vec is the same local, and the index is already
 // known >= 0 (bit 2, set by peir_range_ops).
 
+/// CN37: blocks per word of peir_dominators' packed sets.
+const PEIR_DOM_BITS: i64 = 62;
+
 /// Dominator sets over the CFG: dom[x].get(g) == 1 means g dominates x.
+/// CN37 (Dec 2): the rounds run over packed sets (PEIR_DOM_BITS blocks a
+/// word): the same sets, in the same order, with the same round limit, as
+/// the element-by-element rounds before (one i64 per block: cubic in the
+/// blocks, 9% of `dump-c compiler/main.fd`); the matrix is filled at the end.
 fn peir_dominators(n: i64, preds: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
     var dom: Vec<Vec<i64>> = Vec::new();
-    var b: i64 = 0;
-    while b < n {
-        dom.push(peir_zeros(n));
-        b = b + 1;
-    }
     if n == 0 {
         return dom;
     }
-    dom.get(0).set(0, 1);
+    val w: i64 = (n + PEIR_DOM_BITS - 1) / PEIR_DOM_BITS;
+    // block b's set: words b * w .. b * w + w - 1
+    var dw: Vec<i64> = peir_zeros(n * w);
+    dw.set(0, 1);
+    var nb: Vec<i64> = peir_zeros(w);
     var changed: bool = true;
     var rounds: i64 = 0;
+    var b: i64 = 0;
+    var k: i64 = 0;
     while changed && rounds <= n {
         changed = false;
         b = 1;
         while b < n {
             var ps: Vec<i64> = preds.get(b);
-            var nb: Vec<i64> = peir_zeros(n);
-            var i: i64 = 0;
             if ps.len() == 0 {
-                nb.set(b, 1);
+                k = 0;
+                while k < w {
+                    nb.set(k, 0);
+                    k = k + 1;
+                }
             } else {
-                i = 0;
-                while i < n {
-                    nb.set(i, dom.get(ps.get(0)).get(i));
-                    i = i + 1;
+                var base0: i64 = ps.get(0) * w;
+                k = 0;
+                while k < w {
+                    nb.set(k, dw.get(base0 + k));
+                    k = k + 1;
                 }
                 var pi: i64 = 1;
                 while pi < ps.len() {
-                    i = 0;
-                    while i < n {
-                        if dom.get(ps.get(pi)).get(i) == 0 {
-                            nb.set(i, 0);
-                        }
-                        i = i + 1;
+                    var basep: i64 = ps.get(pi) * w;
+                    k = 0;
+                    while k < w {
+                        nb.set(k, nb.get(k) & dw.get(basep + k));
+                        k = k + 1;
                     }
                     pi = pi + 1;
                 }
-                nb.set(b, 1);
             }
-            i = 0;
-            while i < n {
-                if nb.get(i) != dom.get(b).get(i) {
-                    dom.get(b).set(i, nb.get(i));
+            var bw: i64 = b / PEIR_DOM_BITS;
+            nb.set(bw, nb.get(bw) | (1 << (b % PEIR_DOM_BITS)));
+            var base: i64 = b * w;
+            k = 0;
+            while k < w {
+                if nb.get(k) != dw.get(base + k) {
+                    dw.set(base + k, nb.get(k));
                     changed = true;
                 }
-                i = i + 1;
+                k = k + 1;
             }
             b = b + 1;
         }
         rounds = rounds + 1;
+    }
+    b = 0;
+    while b < n {
+        var row: Vec<i64> = peir_zeros(n);
+        var rbase: i64 = b * w;
+        k = 0;
+        while k < w {
+            var x: i64 = dw.get(rbase + k);
+            var j: i64 = 0;
+            while x != 0 && j < PEIR_DOM_BITS {
+                if ((x >> j) & 1) == 1 {
+                    row.set(k * PEIR_DOM_BITS + j, 1);
+                    x = x - (1 << j);
+                }
+                j = j + 1;
+            }
+            k = k + 1;
+        }
+        dom.push(row);
+        b = b + 1;
     }
     return dom;
 }
@@ -3005,6 +3037,20 @@ fn peir_range_why(what: str) {
 
 fn peir_join_stored(f: &IrFunction, preds: &Vec<Vec<i64>>, b: i64, q: i64, slot: i64, vid: i64, def_b: &Vec<i64>, st_ptr: &Vec<i64>, st_blk: &Vec<i64>) -> bool {
     var nb: i64 = f.blocks.len();
+    // CN37 (Dec 2): the blocks that store `slot`, marked once (the walk
+    // below scanned every store of the function for each block it visits)
+    var stores_slot: Vec<i64> = Vec::new();
+    if slot >= 0 {
+        stores_slot = peir_zeros(nb);
+        var mi: i64 = 0;
+        while mi < st_ptr.len() {
+            var mb: i64 = st_blk.get(mi);
+            if st_ptr.get(mi) == slot && mb >= 0 && mb < nb {
+                stores_slot.set(mb, 1);
+            }
+            mi = mi + 1;
+        }
+    }
     // BG3 (Nov 22): the walk below stops at b (w == b) without looking at
     // b's own stores, so a join block that stores the local itself (`loop {
     // n = n * 3; if n < 0 { .. } }`, the multiply and store in the header)
@@ -3035,14 +3081,8 @@ fn peir_join_stored(f: &IrFunction, preds: &Vec<Vec<i64>>, b: i64, q: i64, slot:
         }
         seen.set(w, 1);
         budget = budget - 1;
-        if slot >= 0 {
-            var si: i64 = 0;
-            while si < st_ptr.len() {
-                if st_blk.get(si) == w && st_ptr.get(si) == slot {
-                    return true;
-                }
-                si = si + 1;
-            }
+        if slot >= 0 && stores_slot.get(w) == 1 {
+            return true;
         }
         if vid >= 0 && vid < def_b.len() && def_b.get(vid) == w {
             return true;
@@ -5445,6 +5485,32 @@ fn peir_prm_seed(f: &IrFunction, r: &mut PeirRanges) {
     }
 }
 
+/// CN22 (iropt.fd iro_tailcalls): the lowest value LF10 found every call
+/// of `f` passes for its parameter of value id `pid` (an i64), or
+/// PEIR_I64_MIN when there is no fact.
+pub fn peir_prm_lo_of(f: &IrFunction, pid: i64) -> i64 {
+    if g_peir_prm_map == 0 || !HashMap_contains(g_peir_prm_map, f.name) {
+        return PEIR_I64_MIN;
+    }
+    var base: i64 = HashMap_get(g_peir_prm_map, f.name) - 1;
+    if base < 0 || base >= g_peir_prm_np.len() || g_peir_prm_np.get(base) != f.params.len() {
+        return PEIR_I64_MIN;
+    }
+    var k: i64 = 0;
+    while k < f.params.len() {
+        var e: i64 = base + k;
+        if e >= g_peir_prm_id.len() || g_peir_prm_fn.get(e) != base {
+            return PEIR_I64_MIN;
+        }
+        var p: ValueIdType = f.params.get(k);
+        if p.id == pid && g_peir_prm_id.get(e) >= 0 && g_peir_prm_id.get(e) == p.id && ir_type_eq(p.ty, IrType::I64) {
+            return g_peir_prm_lo.get(e);
+        }
+        k = k + 1;
+    }
+    return PEIR_I64_MIN;
+}
+
 // LF10 return ranges: an internal function returning i64 whose every
 // `return` gives a value in [lo, hi] has that range for the result of each
 // call to it (peir_ret_seed, in peir_range_scan). Found with the parameter
@@ -5803,9 +5869,35 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
 // function, the checks removed and the checks still emitted.
 
 /// The check an instruction would emit, or "" when it never emits one.
-fn explain_check_kind(inst: Inst) -> str {
+/// FC118: only integer arithmetic checks (f64/f32 operations never do);
+/// in a @wrapping function add/sub/mul do not either, while Div/Mod still
+/// check for 0 there; a Div/Mod by a constant other than 0 and -1 needs no
+/// check (pe_ir and nat_ir divide by it without one).
+fn explain_check_kind(f: &IrFunction, inst: Inst) -> str {
     match inst {
-        Inst::BinOp(op, _, _, _) => {
+        Inst::BinOp(op, _, r, ty) => {
+            if !ir_type_is_int(ty) {
+                return "";
+            }
+            if op == BinOp::Div || op == BinOp::Mod {
+                match IrFunction_get_inst(f, r) {
+                    OptInst::Some(ri) => {
+                        match ri {
+                            Inst::ConstInt(dv, _dt) => {
+                                if dv != 0 && dv != 0 - 1 {
+                                    return "";
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    OptInst::None => {
+                    }
+                }
+            } else if f.is_wrapping {
+                return "";
+            }
             if op == BinOp::Add {
                 return "add overflow check";
             }
@@ -5873,7 +5965,7 @@ pub fn explain_checks(module: IrModule, filt: str) -> Vec<str> {
             var ii: i64 = 0;
             while ii < ids.len() {
                 var id: i64 = ids.get(ii);
-                var kind: str = explain_check_kind(peir_inst_of(&f, id));
+                var kind: str = explain_check_kind(&f, peir_inst_of(&f, id));
                 if str_len(kind) > 0 {
                     var bit: i64 = 0;
                     if id >= 0 && id < flags.len() {

@@ -32,8 +32,8 @@ the same input. Each is a static check in the type checker
 
 Bundles name common combinations: `@safety-critical`, `@autosar`,
 `@medical`/`@dal-a` (reference §11). They are checks, not certification:
-`fid qualify x.fd` prints the evidence and always concludes
-`NOT_QUALIFIED`.
+`fid qualify x.fd` prints the evidence and concludes `QUALIFIED` only when the program and all it imports pass every check, no `unsafe` code outside the stdlib is reached and `fid lint` has no warning for it, and `NOT_QUALIFIED` with each reason otherwise (CN56).
+It is the compiler's own check, not a certificate.
 
 ## 2. Code that passes
 

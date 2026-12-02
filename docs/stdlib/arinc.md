@@ -4,31 +4,31 @@
 
 ## Contents
 
-- [ARINC_PARTITION_NORMAL:](#ARINC_PARTITION_NORMAL:) (const)
-- [ARINC_PARTITION_IDLE:](#ARINC_PARTITION_IDLE:) (const)
-- [ARINC_PARTITION_COLD_START:](#ARINC_PARTITION_COLD_START:) (const)
-- [ARINC_PARTITION_WARM_START:](#ARINC_PARTITION_WARM_START:) (const)
-- [ARINC_PARTITION_STOP:](#ARINC_PARTITION_STOP:) (const)
+- [ARINC_PARTITION_NORMAL](#ARINC_PARTITION_NORMAL) (const)
+- [ARINC_PARTITION_IDLE](#ARINC_PARTITION_IDLE) (const)
+- [ARINC_PARTITION_COLD_START](#ARINC_PARTITION_COLD_START) (const)
+- [ARINC_PARTITION_WARM_START](#ARINC_PARTITION_WARM_START) (const)
+- [ARINC_PARTITION_STOP](#ARINC_PARTITION_STOP) (const)
 - [arinc_partition_state_name](#arinc_partition_state_name) (function)
-- [ARINC_PORT_SOURCE:](#ARINC_PORT_SOURCE:) (const)
-- [ARINC_PORT_DESTINATION:](#ARINC_PORT_DESTINATION:) (const)
-- [ARINC_PORT_FIFO:](#ARINC_PORT_FIFO:) (const)
-- [ARINC_PORT_PRIORITY:](#ARINC_PORT_PRIORITY:) (const)
-- [ARINC_NO_ERROR:](#ARINC_NO_ERROR:) (const)
-- [ARINC_NOT_AVAILABLE:](#ARINC_NOT_AVAILABLE:) (const)
-- [ARINC_INVALID_PARAM:](#ARINC_INVALID_PARAM:) (const)
-- [ARINC_INVALID_CONFIG:](#ARINC_INVALID_CONFIG:) (const)
-- [ARINC_INVALID_MODE:](#ARINC_INVALID_MODE:) (const)
-- [ARINC_INVALID_POINTER:](#ARINC_INVALID_POINTER:) (const)
-- [ARINC_INVALID_SIZE:](#ARINC_INVALID_SIZE:) (const)
-- [ARINC_TOO_MANY_OBJECTS:](#ARINC_TOO_MANY_OBJECTS:) (const)
-- [ARINC_NOT_AVAILABLE_PART:](#ARINC_NOT_AVAILABLE_PART:) (const)
-- [ARINC_NO_ACTION:](#ARINC_NO_ACTION:) (const)
-- [ARINC_TIME_OUT:](#ARINC_TIME_OUT:) (const)
-- [ARINC_QUEUE_EMPTY:](#ARINC_QUEUE_EMPTY:) (const)
-- [ARINC_QUEUE_FULL:](#ARINC_QUEUE_FULL:) (const)
-- [ARINC_PORT_FULL:](#ARINC_PORT_FULL:) (const)
-- [ARINC_PORT_EMPTY:](#ARINC_PORT_EMPTY:) (const)
+- [ARINC_PORT_SOURCE](#ARINC_PORT_SOURCE) (const)
+- [ARINC_PORT_DESTINATION](#ARINC_PORT_DESTINATION) (const)
+- [ARINC_PORT_FIFO](#ARINC_PORT_FIFO) (const)
+- [ARINC_PORT_PRIORITY](#ARINC_PORT_PRIORITY) (const)
+- [ARINC_NO_ERROR](#ARINC_NO_ERROR) (const)
+- [ARINC_NOT_AVAILABLE](#ARINC_NOT_AVAILABLE) (const)
+- [ARINC_INVALID_PARAM](#ARINC_INVALID_PARAM) (const)
+- [ARINC_INVALID_CONFIG](#ARINC_INVALID_CONFIG) (const)
+- [ARINC_INVALID_MODE](#ARINC_INVALID_MODE) (const)
+- [ARINC_INVALID_POINTER](#ARINC_INVALID_POINTER) (const)
+- [ARINC_INVALID_SIZE](#ARINC_INVALID_SIZE) (const)
+- [ARINC_TOO_MANY_OBJECTS](#ARINC_TOO_MANY_OBJECTS) (const)
+- [ARINC_NOT_AVAILABLE_PART](#ARINC_NOT_AVAILABLE_PART) (const)
+- [ARINC_NO_ACTION](#ARINC_NO_ACTION) (const)
+- [ARINC_TIME_OUT](#ARINC_TIME_OUT) (const)
+- [ARINC_QUEUE_EMPTY](#ARINC_QUEUE_EMPTY) (const)
+- [ARINC_QUEUE_FULL](#ARINC_QUEUE_FULL) (const)
+- [ARINC_PORT_FULL](#ARINC_PORT_FULL) (const)
+- [ARINC_PORT_EMPTY](#ARINC_PORT_EMPTY) (const)
 - [arinc_error_name](#arinc_error_name) (function)
 - [QueuingPort](#QueuingPort) (struct)
 - [arinc_queuing_port_create](#arinc_queuing_port_create) (function)
@@ -53,22 +53,22 @@
 - [arinc_partition_duration](#arinc_partition_duration) (function)
 - [arinc_partition_time_capacity](#arinc_partition_time_capacity) (function)
 - [arinc_partition_name](#arinc_partition_name) (function)
-- [ARINC_HM_LEVEL_MODULE:](#ARINC_HM_LEVEL_MODULE:) (const)
-- [ARINC_HM_LEVEL_PARTITION:](#ARINC_HM_LEVEL_PARTITION:) (const)
-- [ARINC_HM_LEVEL_PROCESS:](#ARINC_HM_LEVEL_PROCESS:) (const)
-- [ARINC_HM_ERROR_MEMORY:](#ARINC_HM_ERROR_MEMORY:) (const)
-- [ARINC_HM_ERROR_PROGRAM:](#ARINC_HM_ERROR_PROGRAM:) (const)
-- [ARINC_HM_ERROR_TIME:](#ARINC_HM_ERROR_TIME:) (const)
-- [ARINC_HM_ERROR_IO:](#ARINC_HM_ERROR_IO:) (const)
-- [ARINC_HM_ERROR_POWER:](#ARINC_HM_ERROR_POWER:) (const)
-- [ARINC_HM_ERROR_FREE_RUN:](#ARINC_HM_ERROR_FREE_RUN:) (const)
-- [ARINC_HM_ERROR_APPLICATION:](#ARINC_HM_ERROR_APPLICATION:) (const)
-- [ARINC_HM_ACTION_IGNORE:](#ARINC_HM_ACTION_IGNORE:) (const)
-- [ARINC_HM_ACTION_PROCESS_RESTART:](#ARINC_HM_ACTION_PROCESS_RESTART:) (const)
-- [ARINC_HM_ACTION_PARTITION_RESTART:](#ARINC_HM_ACTION_PARTITION_RESTART:) (const)
-- [ARINC_HM_ACTION_PARTITION_STOP:](#ARINC_HM_ACTION_PARTITION_STOP:) (const)
-- [ARINC_HM_ACTION_MODULE_RESET:](#ARINC_HM_ACTION_MODULE_RESET:) (const)
-- [ARINC_HM_ACTION_MODULE_STOP:](#ARINC_HM_ACTION_MODULE_STOP:) (const)
+- [ARINC_HM_LEVEL_MODULE](#ARINC_HM_LEVEL_MODULE) (const)
+- [ARINC_HM_LEVEL_PARTITION](#ARINC_HM_LEVEL_PARTITION) (const)
+- [ARINC_HM_LEVEL_PROCESS](#ARINC_HM_LEVEL_PROCESS) (const)
+- [ARINC_HM_ERROR_MEMORY](#ARINC_HM_ERROR_MEMORY) (const)
+- [ARINC_HM_ERROR_PROGRAM](#ARINC_HM_ERROR_PROGRAM) (const)
+- [ARINC_HM_ERROR_TIME](#ARINC_HM_ERROR_TIME) (const)
+- [ARINC_HM_ERROR_IO](#ARINC_HM_ERROR_IO) (const)
+- [ARINC_HM_ERROR_POWER](#ARINC_HM_ERROR_POWER) (const)
+- [ARINC_HM_ERROR_FREE_RUN](#ARINC_HM_ERROR_FREE_RUN) (const)
+- [ARINC_HM_ERROR_APPLICATION](#ARINC_HM_ERROR_APPLICATION) (const)
+- [ARINC_HM_ACTION_IGNORE](#ARINC_HM_ACTION_IGNORE) (const)
+- [ARINC_HM_ACTION_PROCESS_RESTART](#ARINC_HM_ACTION_PROCESS_RESTART) (const)
+- [ARINC_HM_ACTION_PARTITION_RESTART](#ARINC_HM_ACTION_PARTITION_RESTART) (const)
+- [ARINC_HM_ACTION_PARTITION_STOP](#ARINC_HM_ACTION_PARTITION_STOP) (const)
+- [ARINC_HM_ACTION_MODULE_RESET](#ARINC_HM_ACTION_MODULE_RESET) (const)
+- [ARINC_HM_ACTION_MODULE_STOP](#ARINC_HM_ACTION_MODULE_STOP) (const)
 - [HealthEvent](#HealthEvent) (struct)
 - [arinc_hm_event](#arinc_hm_event) (function)
 - [arinc_hm_level_name](#arinc_hm_level_name) (function)
@@ -85,7 +85,7 @@
 - [arinc_schedule_partition_at](#arinc_schedule_partition_at) (function)
 - [arinc_schedule_print](#arinc_schedule_print) (function)
 
-## ARINC_PARTITION_NORMAL:
+## ARINC_PARTITION_NORMAL
 
 Partition states per ARINC 653 specification.
 
@@ -97,7 +97,7 @@ pub const ARINC_PARTITION_NORMAL: i64 = 0;
 
 ---
 
-## ARINC_PARTITION_IDLE:
+## ARINC_PARTITION_IDLE
 
 ```fides
 pub const ARINC_PARTITION_IDLE: i64 = 1;
@@ -107,7 +107,7 @@ pub const ARINC_PARTITION_IDLE: i64 = 1;
 
 ---
 
-## ARINC_PARTITION_COLD_START:
+## ARINC_PARTITION_COLD_START
 
 ```fides
 pub const ARINC_PARTITION_COLD_START: i64 = 2;
@@ -117,7 +117,7 @@ pub const ARINC_PARTITION_COLD_START: i64 = 2;
 
 ---
 
-## ARINC_PARTITION_WARM_START:
+## ARINC_PARTITION_WARM_START
 
 ```fides
 pub const ARINC_PARTITION_WARM_START: i64 = 3;
@@ -127,7 +127,7 @@ pub const ARINC_PARTITION_WARM_START: i64 = 3;
 
 ---
 
-## ARINC_PARTITION_STOP:
+## ARINC_PARTITION_STOP
 
 ```fides
 pub const ARINC_PARTITION_STOP: i64 = 4;
@@ -155,7 +155,7 @@ pub fn arinc_partition_state_name(state: i64) -> str {
 
 ---
 
-## ARINC_PORT_SOURCE:
+## ARINC_PORT_SOURCE
 
 Port directions
 
@@ -167,7 +167,7 @@ pub const ARINC_PORT_SOURCE: i64 = 0;
 
 ---
 
-## ARINC_PORT_DESTINATION:
+## ARINC_PORT_DESTINATION
 
 ```fides
 pub const ARINC_PORT_DESTINATION: i64 = 1;
@@ -177,7 +177,7 @@ pub const ARINC_PORT_DESTINATION: i64 = 1;
 
 ---
 
-## ARINC_PORT_FIFO:
+## ARINC_PORT_FIFO
 
 Port disciplines (queuing ports)
 
@@ -189,7 +189,7 @@ pub const ARINC_PORT_FIFO: i64 = 0;
 
 ---
 
-## ARINC_PORT_PRIORITY:
+## ARINC_PORT_PRIORITY
 
 ```fides
 pub const ARINC_PORT_PRIORITY: i64 = 1;
@@ -199,7 +199,7 @@ pub const ARINC_PORT_PRIORITY: i64 = 1;
 
 ---
 
-## ARINC_NO_ERROR:
+## ARINC_NO_ERROR
 
 Port status codes
 
@@ -211,7 +211,7 @@ pub const ARINC_NO_ERROR: i64 = 0;
 
 ---
 
-## ARINC_NOT_AVAILABLE:
+## ARINC_NOT_AVAILABLE
 
 ```fides
 pub const ARINC_NOT_AVAILABLE: i64 = 1;
@@ -221,7 +221,7 @@ pub const ARINC_NOT_AVAILABLE: i64 = 1;
 
 ---
 
-## ARINC_INVALID_PARAM:
+## ARINC_INVALID_PARAM
 
 ```fides
 pub const ARINC_INVALID_PARAM: i64 = 2;
@@ -231,7 +231,7 @@ pub const ARINC_INVALID_PARAM: i64 = 2;
 
 ---
 
-## ARINC_INVALID_CONFIG:
+## ARINC_INVALID_CONFIG
 
 ```fides
 pub const ARINC_INVALID_CONFIG: i64 = 3;
@@ -241,7 +241,7 @@ pub const ARINC_INVALID_CONFIG: i64 = 3;
 
 ---
 
-## ARINC_INVALID_MODE:
+## ARINC_INVALID_MODE
 
 ```fides
 pub const ARINC_INVALID_MODE: i64 = 4;
@@ -251,7 +251,7 @@ pub const ARINC_INVALID_MODE: i64 = 4;
 
 ---
 
-## ARINC_INVALID_POINTER:
+## ARINC_INVALID_POINTER
 
 ```fides
 pub const ARINC_INVALID_POINTER: i64 = 5;
@@ -261,7 +261,7 @@ pub const ARINC_INVALID_POINTER: i64 = 5;
 
 ---
 
-## ARINC_INVALID_SIZE:
+## ARINC_INVALID_SIZE
 
 ```fides
 pub const ARINC_INVALID_SIZE: i64 = 6;
@@ -271,7 +271,7 @@ pub const ARINC_INVALID_SIZE: i64 = 6;
 
 ---
 
-## ARINC_TOO_MANY_OBJECTS:
+## ARINC_TOO_MANY_OBJECTS
 
 ```fides
 pub const ARINC_TOO_MANY_OBJECTS: i64 = 7;
@@ -281,7 +281,7 @@ pub const ARINC_TOO_MANY_OBJECTS: i64 = 7;
 
 ---
 
-## ARINC_NOT_AVAILABLE_PART:
+## ARINC_NOT_AVAILABLE_PART
 
 ```fides
 pub const ARINC_NOT_AVAILABLE_PART: i64 = 8;
@@ -291,7 +291,7 @@ pub const ARINC_NOT_AVAILABLE_PART: i64 = 8;
 
 ---
 
-## ARINC_NO_ACTION:
+## ARINC_NO_ACTION
 
 ```fides
 pub const ARINC_NO_ACTION: i64 = 9;
@@ -301,7 +301,7 @@ pub const ARINC_NO_ACTION: i64 = 9;
 
 ---
 
-## ARINC_TIME_OUT:
+## ARINC_TIME_OUT
 
 ```fides
 pub const ARINC_TIME_OUT: i64 = 10;
@@ -311,7 +311,7 @@ pub const ARINC_TIME_OUT: i64 = 10;
 
 ---
 
-## ARINC_QUEUE_EMPTY:
+## ARINC_QUEUE_EMPTY
 
 ```fides
 pub const ARINC_QUEUE_EMPTY: i64 = 11;
@@ -321,7 +321,7 @@ pub const ARINC_QUEUE_EMPTY: i64 = 11;
 
 ---
 
-## ARINC_QUEUE_FULL:
+## ARINC_QUEUE_FULL
 
 ```fides
 pub const ARINC_QUEUE_FULL: i64 = 12;
@@ -331,7 +331,7 @@ pub const ARINC_QUEUE_FULL: i64 = 12;
 
 ---
 
-## ARINC_PORT_FULL:
+## ARINC_PORT_FULL
 
 ```fides
 pub const ARINC_PORT_FULL: i64 = 13;
@@ -341,7 +341,7 @@ pub const ARINC_PORT_FULL: i64 = 13;
 
 ---
 
-## ARINC_PORT_EMPTY:
+## ARINC_PORT_EMPTY
 
 ```fides
 pub const ARINC_PORT_EMPTY: i64 = 14;
@@ -851,7 +851,7 @@ pub fn arinc_partition_name(part: PartitionInfo) -> str {
 
 ---
 
-## ARINC_HM_LEVEL_MODULE:
+## ARINC_HM_LEVEL_MODULE
 
 Health monitoring error levels
 
@@ -863,7 +863,7 @@ pub const ARINC_HM_LEVEL_MODULE: i64 = 0;
 
 ---
 
-## ARINC_HM_LEVEL_PARTITION:
+## ARINC_HM_LEVEL_PARTITION
 
 ```fides
 pub const ARINC_HM_LEVEL_PARTITION: i64 = 1;
@@ -873,7 +873,7 @@ pub const ARINC_HM_LEVEL_PARTITION: i64 = 1;
 
 ---
 
-## ARINC_HM_LEVEL_PROCESS:
+## ARINC_HM_LEVEL_PROCESS
 
 ```fides
 pub const ARINC_HM_LEVEL_PROCESS: i64 = 2;
@@ -883,7 +883,7 @@ pub const ARINC_HM_LEVEL_PROCESS: i64 = 2;
 
 ---
 
-## ARINC_HM_ERROR_MEMORY:
+## ARINC_HM_ERROR_MEMORY
 
 Health monitoring error types
 
@@ -895,7 +895,7 @@ pub const ARINC_HM_ERROR_MEMORY: i64 = 0;
 
 ---
 
-## ARINC_HM_ERROR_PROGRAM:
+## ARINC_HM_ERROR_PROGRAM
 
 ```fides
 pub const ARINC_HM_ERROR_PROGRAM: i64 = 1;
@@ -905,7 +905,7 @@ pub const ARINC_HM_ERROR_PROGRAM: i64 = 1;
 
 ---
 
-## ARINC_HM_ERROR_TIME:
+## ARINC_HM_ERROR_TIME
 
 ```fides
 pub const ARINC_HM_ERROR_TIME: i64 = 2;
@@ -915,7 +915,7 @@ pub const ARINC_HM_ERROR_TIME: i64 = 2;
 
 ---
 
-## ARINC_HM_ERROR_IO:
+## ARINC_HM_ERROR_IO
 
 ```fides
 pub const ARINC_HM_ERROR_IO: i64 = 3;
@@ -925,7 +925,7 @@ pub const ARINC_HM_ERROR_IO: i64 = 3;
 
 ---
 
-## ARINC_HM_ERROR_POWER:
+## ARINC_HM_ERROR_POWER
 
 ```fides
 pub const ARINC_HM_ERROR_POWER: i64 = 4;
@@ -935,7 +935,7 @@ pub const ARINC_HM_ERROR_POWER: i64 = 4;
 
 ---
 
-## ARINC_HM_ERROR_FREE_RUN:
+## ARINC_HM_ERROR_FREE_RUN
 
 ```fides
 pub const ARINC_HM_ERROR_FREE_RUN: i64 = 5;
@@ -945,7 +945,7 @@ pub const ARINC_HM_ERROR_FREE_RUN: i64 = 5;
 
 ---
 
-## ARINC_HM_ERROR_APPLICATION:
+## ARINC_HM_ERROR_APPLICATION
 
 ```fides
 pub const ARINC_HM_ERROR_APPLICATION: i64 = 6;
@@ -955,7 +955,7 @@ pub const ARINC_HM_ERROR_APPLICATION: i64 = 6;
 
 ---
 
-## ARINC_HM_ACTION_IGNORE:
+## ARINC_HM_ACTION_IGNORE
 
 Health monitoring recovery actions
 
@@ -967,7 +967,7 @@ pub const ARINC_HM_ACTION_IGNORE: i64 = 0;
 
 ---
 
-## ARINC_HM_ACTION_PROCESS_RESTART:
+## ARINC_HM_ACTION_PROCESS_RESTART
 
 ```fides
 pub const ARINC_HM_ACTION_PROCESS_RESTART: i64 = 1;
@@ -977,7 +977,7 @@ pub const ARINC_HM_ACTION_PROCESS_RESTART: i64 = 1;
 
 ---
 
-## ARINC_HM_ACTION_PARTITION_RESTART:
+## ARINC_HM_ACTION_PARTITION_RESTART
 
 ```fides
 pub const ARINC_HM_ACTION_PARTITION_RESTART: i64 = 2;
@@ -987,7 +987,7 @@ pub const ARINC_HM_ACTION_PARTITION_RESTART: i64 = 2;
 
 ---
 
-## ARINC_HM_ACTION_PARTITION_STOP:
+## ARINC_HM_ACTION_PARTITION_STOP
 
 ```fides
 pub const ARINC_HM_ACTION_PARTITION_STOP: i64 = 3;
@@ -997,7 +997,7 @@ pub const ARINC_HM_ACTION_PARTITION_STOP: i64 = 3;
 
 ---
 
-## ARINC_HM_ACTION_MODULE_RESET:
+## ARINC_HM_ACTION_MODULE_RESET
 
 ```fides
 pub const ARINC_HM_ACTION_MODULE_RESET: i64 = 4;
@@ -1007,7 +1007,7 @@ pub const ARINC_HM_ACTION_MODULE_RESET: i64 = 4;
 
 ---
 
-## ARINC_HM_ACTION_MODULE_STOP:
+## ARINC_HM_ACTION_MODULE_STOP
 
 ```fides
 pub const ARINC_HM_ACTION_MODULE_STOP: i64 = 5;
@@ -1306,4 +1306,4 @@ pub fn arinc_schedule_print(schedule: CyclicSchedule) -> void {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

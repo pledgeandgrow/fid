@@ -68,6 +68,18 @@ R1–R3, R6, C1–C3 and C5 are as described.
   other session's allocator rewrite there; `--checked-alloc` closing a
   region's pages after its end. Raw pointers and `as i64` handles are not
   followed (§8.5).
+- **CN53 (Dec 1): why the native runtimes need no copy-out.** There
+  `pert_region_word` is 0, so a region allocates nothing of its own and
+  every check of core above falls through: each block is an ordinary heap
+  block, freed only by its last owner's drop (proposal 0004), and a value
+  kept outside a region already has that owner. The arenas there would
+  make regions faster, not safer, so they stay a performance item.
+  Handles: making one (`x as i64`, `x as *mut T` of a str, collection,
+  struct or function value) inside a region needs `unsafe`
+  (TypeChecker_check_cast), so a handle into a region is made and followed
+  only in code that vouches for it. The escape paths are tested on every
+  backend (tests/bootstrap/regions/test_region_escape_paths.fd,
+  tests/leaks/region_escapes.fd).
 
 ## Problem
 

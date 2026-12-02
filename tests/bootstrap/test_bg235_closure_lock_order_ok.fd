@@ -1,7 +1,7 @@
 // Bugs roadmap BG235: what the closure lock-order check must not reject.
 // Closures are now walked in their function's lock names; these take
 // their locks in the order main does, name no lock by their own
-// parameters, run spawned with nothing held, or run under with_lock in
+// parameters, run (a named function) spawned with nothing held, or run under with_lock in
 // the same order as elsewhere (test_bg235_closure_lock_order_fail.fd and
 // test_bg235_closure_call_held_fail.fd are the rejected forms).
 //
@@ -14,6 +14,11 @@ fn with_lock(m: i64, f: fn() -> i64) -> i64 {
     val r = f();
     p_mutex_unlock(m);
     return r;
+}
+fn take_one(m: i64) -> i64 {
+    p_mutex_lock(m);
+    p_mutex_unlock(m);
+    return 0;
 }
 fn main() -> i64 {
     A = p_mutex_init();
@@ -62,14 +67,12 @@ fn main() -> i64 {
     p_mutex_lock(B);
     p_mutex_unlock(B);
     p_mutex_unlock(A);
-    // a spawned closure call starts with nothing held
-    val k = fn() -> i64 {
-        p_mutex_lock(a);
-        p_mutex_unlock(a);
-        return 0;
-    };
+    // a spawned call starts with nothing held. (This was a spawned
+    // closure, `spawn k()`: since BG256's decision (Dec 1) a function value
+    // is not @send and that is rejected -- it never ran anyway, the thread
+    // was started by the name "k" and found no such function.)
     p_mutex_lock(b);
-    val t = spawn k();
+    val t = spawn take_one(a);
     p_mutex_unlock(b);
     await t;
     println("ok");

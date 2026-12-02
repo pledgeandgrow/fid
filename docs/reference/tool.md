@@ -370,8 +370,11 @@ In `fid` the name means something else: `fid audit <file.fd> [--stdlib]
 **Status: ✅ Implemented (`fid` only)** — `fid qualify <file.fd> [-o out.json]`
 writes JSON evidence: compiler and source hashes, the check result, the
 annotated functions, and each safety rule with its requirement and tests
-([safety-rules.md](safety-rules.md)). The verdict is always `NOT_QUALIFIED`:
-the file is evidence, not a certificate. Fides is not suitable for medical,
+([safety-rules.md](safety-rules.md)). The verdict is `QUALIFIED` when the
+program and all it imports pass every check, no `unsafe` code outside the
+stdlib is reached and `fid lint` has no warning for it, and `NOT_QUALIFIED`
+with each reason in `failed` otherwise (CN56): the compiler's own check, not
+a certificate. Fides is not suitable for medical,
 automotive or avionics use.
 
 ```
@@ -464,7 +467,7 @@ optimization level: `-O2` by default, `-O0` for a program over 16 MB of C
 | veil     | ✅ Implemented | Coverage tool — function/line/instruction coverage, text and HTML reports |
 | trial    | ⚠️ Partial (as `fidesc test`) | `fidesc test` runs `.fd` test files across 3 backends. Standalone runner pending |
 | audit    | ✅ Implemented (as `fidesc audit`) | IR verifier — checks block terminators, type consistency. `fid audit` lists reachable unsafe code |
-| qualify  | ✅ Implemented (as `fid qualify`) | Safety evidence as JSON; always `NOT_QUALIFIED` |
+| qualify  | ✅ Implemented (as `fid qualify`) | Safety evidence as JSON; `QUALIFIED` or `NOT_QUALIFIED` with the reasons (CN56) |
 
 > `fid` has `run`, `ccompile`, `emit`, `build`, `test`, `fmt`, `lint`,
 > `check`, `bench`, `profile`, `lsp`, `doc`/`scribe`, `veil`, `ark`, `repl`,

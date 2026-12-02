@@ -4,44 +4,44 @@
 
 ## Contents
 
-- [PEIR_RAX:](#PEIR_RAX:) (const)
-- [PEIR_RCX:](#PEIR_RCX:) (const)
-- [PEIR_RDX:](#PEIR_RDX:) (const)
-- [PEIR_RBX:](#PEIR_RBX:) (const)
-- [PEIR_RSP:](#PEIR_RSP:) (const)
-- [PEIR_RBP:](#PEIR_RBP:) (const)
-- [PEIR_RSI:](#PEIR_RSI:) (const)
-- [PEIR_RDI:](#PEIR_RDI:) (const)
-- [PEIR_R8:](#PEIR_R8:) (const)
-- [PEIR_R9:](#PEIR_R9:) (const)
-- [PEIR_R10:](#PEIR_R10:) (const)
-- [PEIR_R11:](#PEIR_R11:) (const)
-- [PEIR_R12:](#PEIR_R12:) (const)
-- [PEIR_R13:](#PEIR_R13:) (const)
-- [PEIR_R14:](#PEIR_R14:) (const)
-- [PEIR_R15:](#PEIR_R15:) (const)
-- [XMM0:](#XMM0:) (const)
-- [XMM1:](#XMM1:) (const)
-- [XMM2:](#XMM2:) (const)
-- [XMM3:](#XMM3:) (const)
-- [XMM4:](#XMM4:) (const)
-- [XMM5:](#XMM5:) (const)
-- [XMM6:](#XMM6:) (const)
-- [XMM7:](#XMM7:) (const)
-- [XMM8:](#XMM8:) (const)
-- [XMM9:](#XMM9:) (const)
-- [XMM10:](#XMM10:) (const)
-- [XMM11:](#XMM11:) (const)
-- [XMM12:](#XMM12:) (const)
-- [XMM13:](#XMM13:) (const)
-- [XMM14:](#XMM14:) (const)
-- [XMM15:](#XMM15:) (const)
+- [PEIR_RAX](#PEIR_RAX) (const)
+- [PEIR_RCX](#PEIR_RCX) (const)
+- [PEIR_RDX](#PEIR_RDX) (const)
+- [PEIR_RBX](#PEIR_RBX) (const)
+- [PEIR_RSP](#PEIR_RSP) (const)
+- [PEIR_RBP](#PEIR_RBP) (const)
+- [PEIR_RSI](#PEIR_RSI) (const)
+- [PEIR_RDI](#PEIR_RDI) (const)
+- [PEIR_R8](#PEIR_R8) (const)
+- [PEIR_R9](#PEIR_R9) (const)
+- [PEIR_R10](#PEIR_R10) (const)
+- [PEIR_R11](#PEIR_R11) (const)
+- [PEIR_R12](#PEIR_R12) (const)
+- [PEIR_R13](#PEIR_R13) (const)
+- [PEIR_R14](#PEIR_R14) (const)
+- [PEIR_R15](#PEIR_R15) (const)
+- [XMM0](#XMM0) (const)
+- [XMM1](#XMM1) (const)
+- [XMM2](#XMM2) (const)
+- [XMM3](#XMM3) (const)
+- [XMM4](#XMM4) (const)
+- [XMM5](#XMM5) (const)
+- [XMM6](#XMM6) (const)
+- [XMM7](#XMM7) (const)
+- [XMM8](#XMM8) (const)
+- [XMM9](#XMM9) (const)
+- [XMM10](#XMM10) (const)
+- [XMM11](#XMM11) (const)
+- [XMM12](#XMM12) (const)
+- [XMM13](#XMM13) (const)
+- [XMM14](#XMM14) (const)
+- [XMM15](#XMM15) (const)
 - [peir_reg_code](#peir_reg_code) (function)
 - [reg_ext](#reg_ext) (function)
 - [xmm_high](#xmm_high) (function)
-- [PEIR_RELOC_REL32:](#PEIR_RELOC_REL32:) (const)
-- [PEIR_RELOC_RIPREL32:](#PEIR_RELOC_RIPREL32:) (const)
-- [PEIR_RELOC_LEALABEL:](#PEIR_RELOC_LEALABEL:) (const)
+- [PEIR_RELOC_REL32](#PEIR_RELOC_REL32) (const)
+- [PEIR_RELOC_RIPREL32](#PEIR_RELOC_RIPREL32) (const)
+- [PEIR_RELOC_LEALABEL](#PEIR_RELOC_LEALABEL) (const)
 - [PeirReloc](#PeirReloc) (struct)
 - [PeirReloc_new](#PeirReloc_new) (function)
 - [PeirRipRef](#PeirRipRef) (struct)
@@ -92,11 +92,11 @@
 - [PeirEnc_mov_rr](#PeirEnc_mov_rr) (function)
 - [PeirEnc_mov_rr_cp](#PeirEnc_mov_rr_cp) (function)
 - [PeirEnc_mov_imm_cp](#PeirEnc_mov_imm_cp) (function)
-- [PEIR_REG_SLOT:](#PEIR_REG_SLOT:) (const)
-- [PEIR_VALUE_REGS:](#PEIR_VALUE_REGS:) (const)
-- [PEIR_ALL_REGS:](#PEIR_ALL_REGS:) (const)
-- [PEIR_ARG_VALUE_REGS:](#PEIR_ARG_VALUE_REGS:) (const)
-- [PEIR_XMM_SLOT:](#PEIR_XMM_SLOT:) (const)
+- [PEIR_REG_SLOT](#PEIR_REG_SLOT) (const)
+- [PEIR_VALUE_REGS](#PEIR_VALUE_REGS) (const)
+- [PEIR_ALL_REGS](#PEIR_ALL_REGS) (const)
+- [PEIR_ARG_VALUE_REGS](#PEIR_ARG_VALUE_REGS) (const)
+- [PEIR_XMM_SLOT](#PEIR_XMM_SLOT) (const)
 - [peir_value_reg](#peir_value_reg) (function)
 - [peir_is_xmm_slot](#peir_is_xmm_slot) (function)
 - [PeirEnc_movq_r64_xmm](#PeirEnc_movq_r64_xmm) (function)
@@ -218,24 +218,24 @@
 - [pe_clear_extra_imports](#pe_clear_extra_imports) (function)
 - [pe_add_extra_import](#pe_add_extra_import) (function)
 - [pe_link_dll](#pe_link_dll) (function)
-- [PE_STATIC_DLLS:](#PE_STATIC_DLLS:) (const)
+- [PE_STATIC_DLLS](#PE_STATIC_DLLS) (const)
 - [pe_link_dll_candidates](#pe_link_dll_candidates) (function)
 - [pe_dll_found](#pe_dll_found) (function)
 - [pe_dll_imports](#pe_dll_imports) (function)
 - [pe_import_slot](#pe_import_slot) (function)
-- [PIAT_GET_STD_HANDLE:](#PIAT_GET_STD_HANDLE:) (const)
-- [PIAT_WRITE_FILE:](#PIAT_WRITE_FILE:) (const)
-- [PIAT_EXIT_PROCESS:](#PIAT_EXIT_PROCESS:) (const)
-- [PIAT_GET_PROCESS_HEAP:](#PIAT_GET_PROCESS_HEAP:) (const)
-- [PIAT_HEAP_ALLOC:](#PIAT_HEAP_ALLOC:) (const)
-- [PIAT_HEAP_FREE:](#PIAT_HEAP_FREE:) (const)
-- [PIAT_CREATE_FILE_A:](#PIAT_CREATE_FILE_A:) (const)
-- [PIAT_READ_FILE:](#PIAT_READ_FILE:) (const)
-- [PIAT_CLOSE_HANDLE:](#PIAT_CLOSE_HANDLE:) (const)
-- [PIAT_GET_FILE_SIZE:](#PIAT_GET_FILE_SIZE:) (const)
-- [PIAT_GET_COMMAND_LINE_A:](#PIAT_GET_COMMAND_LINE_A:) (const)
-- [PIAT_CREATE_PROCESS_A:](#PIAT_CREATE_PROCESS_A:) (const)
-- [PIAT_WAIT_FOR_SINGLE_OBJECT:](#PIAT_WAIT_FOR_SINGLE_OBJECT:) (const)
+- [PIAT_GET_STD_HANDLE](#PIAT_GET_STD_HANDLE) (const)
+- [PIAT_WRITE_FILE](#PIAT_WRITE_FILE) (const)
+- [PIAT_EXIT_PROCESS](#PIAT_EXIT_PROCESS) (const)
+- [PIAT_GET_PROCESS_HEAP](#PIAT_GET_PROCESS_HEAP) (const)
+- [PIAT_HEAP_ALLOC](#PIAT_HEAP_ALLOC) (const)
+- [PIAT_HEAP_FREE](#PIAT_HEAP_FREE) (const)
+- [PIAT_CREATE_FILE_A](#PIAT_CREATE_FILE_A) (const)
+- [PIAT_READ_FILE](#PIAT_READ_FILE) (const)
+- [PIAT_CLOSE_HANDLE](#PIAT_CLOSE_HANDLE) (const)
+- [PIAT_GET_FILE_SIZE](#PIAT_GET_FILE_SIZE) (const)
+- [PIAT_GET_COMMAND_LINE_A](#PIAT_GET_COMMAND_LINE_A) (const)
+- [PIAT_CREATE_PROCESS_A](#PIAT_CREATE_PROCESS_A) (const)
+- [PIAT_WAIT_FOR_SINGLE_OBJECT](#PIAT_WAIT_FOR_SINGLE_OBJECT) (const)
 - [PeirRdata](#PeirRdata) (struct)
 - [PeirRdata_new](#PeirRdata_new) (function)
 - [PeirRdata_add_string](#PeirRdata_add_string) (function)
@@ -250,19 +250,19 @@
 - [pe_push_u16](#pe_push_u16) (function)
 - [pe_put_u32](#pe_put_u32) (function)
 - [pe_push_str](#pe_push_str) (function)
-- [PE_IMAGE_BASE:](#PE_IMAGE_BASE:) (const)
-- [PE_SECTION_ALIGN:](#PE_SECTION_ALIGN:) (const)
-- [PE_FILE_ALIGN:](#PE_FILE_ALIGN:) (const)
-- [PE_TEXT_RVA:](#PE_TEXT_RVA:) (const)
+- [PE_IMAGE_BASE](#PE_IMAGE_BASE) (const)
+- [PE_SECTION_ALIGN](#PE_SECTION_ALIGN) (const)
+- [PE_FILE_ALIGN](#PE_FILE_ALIGN) (const)
+- [PE_TEXT_RVA](#PE_TEXT_RVA) (const)
 - [pe_align_up](#pe_align_up) (function)
-- [PE_EFI_IMAGE_BASE:](#PE_EFI_IMAGE_BASE:) (const)
-- [PE_SUBSYSTEM_EFI_APPLICATION:](#PE_SUBSYSTEM_EFI_APPLICATION:) (const)
+- [PE_EFI_IMAGE_BASE](#PE_EFI_IMAGE_BASE) (const)
+- [PE_SUBSYSTEM_EFI_APPLICATION](#PE_SUBSYSTEM_EFI_APPLICATION) (const)
 - [pe_build_efi](#pe_build_efi) (function)
 - [pe_efi_relocs](#pe_efi_relocs) (function)
 - [pe_build_file](#pe_build_file) (function)
 - [pe_build_file_img](#pe_build_file_img) (function)
-- [PE_COFF_SYMTAB_PTR_AT:](#PE_COFF_SYMTAB_PTR_AT:) (const)
-- [PE_COFF_NSYMS_AT:](#PE_COFF_NSYMS_AT:) (const)
+- [PE_COFF_SYMTAB_PTR_AT](#PE_COFF_SYMTAB_PTR_AT) (const)
+- [PE_COFF_NSYMS_AT](#PE_COFF_NSYMS_AT) (const)
 - [pe_append_coff_symbols](#pe_append_coff_symbols) (function)
 - [pe_append_coff_symbols_pre](#pe_append_coff_symbols_pre) (function)
 - [pe_dwarf_section_names](#pe_dwarf_section_names) (function)
@@ -275,7 +275,7 @@
 - [pe_add_debug_sections_n](#pe_add_debug_sections_n) (function)
 - [pe_add_dwarf](#pe_add_dwarf) (function)
 
-## PEIR_RAX:
+## PEIR_RAX
 
 ```fides
 pub const PEIR_RAX: i64 = 0;
@@ -285,7 +285,7 @@ pub const PEIR_RAX: i64 = 0;
 
 ---
 
-## PEIR_RCX:
+## PEIR_RCX
 
 ```fides
 pub const PEIR_RCX: i64 = 1;
@@ -295,7 +295,7 @@ pub const PEIR_RCX: i64 = 1;
 
 ---
 
-## PEIR_RDX:
+## PEIR_RDX
 
 ```fides
 pub const PEIR_RDX: i64 = 2;
@@ -305,7 +305,7 @@ pub const PEIR_RDX: i64 = 2;
 
 ---
 
-## PEIR_RBX:
+## PEIR_RBX
 
 ```fides
 pub const PEIR_RBX: i64 = 3;
@@ -315,7 +315,7 @@ pub const PEIR_RBX: i64 = 3;
 
 ---
 
-## PEIR_RSP:
+## PEIR_RSP
 
 ```fides
 pub const PEIR_RSP: i64 = 4;
@@ -325,7 +325,7 @@ pub const PEIR_RSP: i64 = 4;
 
 ---
 
-## PEIR_RBP:
+## PEIR_RBP
 
 ```fides
 pub const PEIR_RBP: i64 = 5;
@@ -335,7 +335,7 @@ pub const PEIR_RBP: i64 = 5;
 
 ---
 
-## PEIR_RSI:
+## PEIR_RSI
 
 ```fides
 pub const PEIR_RSI: i64 = 6;
@@ -345,7 +345,7 @@ pub const PEIR_RSI: i64 = 6;
 
 ---
 
-## PEIR_RDI:
+## PEIR_RDI
 
 ```fides
 pub const PEIR_RDI: i64 = 7;
@@ -355,7 +355,7 @@ pub const PEIR_RDI: i64 = 7;
 
 ---
 
-## PEIR_R8:
+## PEIR_R8
 
 ```fides
 pub const PEIR_R8: i64 = 8;
@@ -365,7 +365,7 @@ pub const PEIR_R8: i64 = 8;
 
 ---
 
-## PEIR_R9:
+## PEIR_R9
 
 ```fides
 pub const PEIR_R9: i64 = 9;
@@ -375,7 +375,7 @@ pub const PEIR_R9: i64 = 9;
 
 ---
 
-## PEIR_R10:
+## PEIR_R10
 
 ```fides
 pub const PEIR_R10: i64 = 10;
@@ -385,7 +385,7 @@ pub const PEIR_R10: i64 = 10;
 
 ---
 
-## PEIR_R11:
+## PEIR_R11
 
 ```fides
 pub const PEIR_R11: i64 = 11;
@@ -395,7 +395,7 @@ pub const PEIR_R11: i64 = 11;
 
 ---
 
-## PEIR_R12:
+## PEIR_R12
 
 ```fides
 pub const PEIR_R12: i64 = 12;
@@ -405,7 +405,7 @@ pub const PEIR_R12: i64 = 12;
 
 ---
 
-## PEIR_R13:
+## PEIR_R13
 
 ```fides
 pub const PEIR_R13: i64 = 13;
@@ -415,7 +415,7 @@ pub const PEIR_R13: i64 = 13;
 
 ---
 
-## PEIR_R14:
+## PEIR_R14
 
 ```fides
 pub const PEIR_R14: i64 = 14;
@@ -425,7 +425,7 @@ pub const PEIR_R14: i64 = 14;
 
 ---
 
-## PEIR_R15:
+## PEIR_R15
 
 ```fides
 pub const PEIR_R15: i64 = 15;
@@ -435,7 +435,7 @@ pub const PEIR_R15: i64 = 15;
 
 ---
 
-## XMM0:
+## XMM0
 
 ```fides
 pub const XMM0: i64 = 0;
@@ -445,7 +445,7 @@ pub const XMM0: i64 = 0;
 
 ---
 
-## XMM1:
+## XMM1
 
 ```fides
 pub const XMM1: i64 = 1;
@@ -455,7 +455,7 @@ pub const XMM1: i64 = 1;
 
 ---
 
-## XMM2:
+## XMM2
 
 ```fides
 pub const XMM2: i64 = 2;
@@ -465,7 +465,7 @@ pub const XMM2: i64 = 2;
 
 ---
 
-## XMM3:
+## XMM3
 
 ```fides
 pub const XMM3: i64 = 3;
@@ -475,7 +475,7 @@ pub const XMM3: i64 = 3;
 
 ---
 
-## XMM4:
+## XMM4
 
 ```fides
 pub const XMM4: i64 = 4;
@@ -485,7 +485,7 @@ pub const XMM4: i64 = 4;
 
 ---
 
-## XMM5:
+## XMM5
 
 ```fides
 pub const XMM5: i64 = 5;
@@ -495,7 +495,7 @@ pub const XMM5: i64 = 5;
 
 ---
 
-## XMM6:
+## XMM6
 
 ```fides
 pub const XMM6: i64 = 6;
@@ -505,7 +505,7 @@ pub const XMM6: i64 = 6;
 
 ---
 
-## XMM7:
+## XMM7
 
 ```fides
 pub const XMM7: i64 = 7;
@@ -515,7 +515,7 @@ pub const XMM7: i64 = 7;
 
 ---
 
-## XMM8:
+## XMM8
 
 ```fides
 pub const XMM8: i64 = 8;
@@ -525,7 +525,7 @@ pub const XMM8: i64 = 8;
 
 ---
 
-## XMM9:
+## XMM9
 
 ```fides
 pub const XMM9: i64 = 9;
@@ -535,7 +535,7 @@ pub const XMM9: i64 = 9;
 
 ---
 
-## XMM10:
+## XMM10
 
 ```fides
 pub const XMM10: i64 = 10;
@@ -545,7 +545,7 @@ pub const XMM10: i64 = 10;
 
 ---
 
-## XMM11:
+## XMM11
 
 ```fides
 pub const XMM11: i64 = 11;
@@ -555,7 +555,7 @@ pub const XMM11: i64 = 11;
 
 ---
 
-## XMM12:
+## XMM12
 
 ```fides
 pub const XMM12: i64 = 12;
@@ -565,7 +565,7 @@ pub const XMM12: i64 = 12;
 
 ---
 
-## XMM13:
+## XMM13
 
 ```fides
 pub const XMM13: i64 = 13;
@@ -575,7 +575,7 @@ pub const XMM13: i64 = 13;
 
 ---
 
-## XMM14:
+## XMM14
 
 ```fides
 pub const XMM14: i64 = 14;
@@ -585,7 +585,7 @@ pub const XMM14: i64 = 14;
 
 ---
 
-## XMM15:
+## XMM15
 
 ```fides
 pub const XMM15: i64 = 15;
@@ -649,7 +649,7 @@ pub fn xmm_high(x: i64) -> bool {
 
 ---
 
-## PEIR_RELOC_REL32:
+## PEIR_RELOC_REL32
 
 Relative jump/call (rel32): disp32 = target - (code_offset + 4)
 
@@ -661,7 +661,7 @@ pub const PEIR_RELOC_REL32: i64 = 0;
 
 ---
 
-## PEIR_RELOC_RIPREL32:
+## PEIR_RELOC_RIPREL32
 
 RIP-relative data access: disp32 = target_rva - (code_rva + 4)
 (marker only — rip refs use PeirRipRef, not PeirReloc)
@@ -674,7 +674,7 @@ pub const PEIR_RELOC_RIPREL32: i64 = 1;
 
 ---
 
-## PEIR_RELOC_LEALABEL:
+## PEIR_RELOC_LEALABEL
 
 RIP-relative lea to a code label: disp32 = target_code - (code_offset + 4)
 
@@ -1685,7 +1685,7 @@ pub fn PeirEnc_mov_imm_cp(self: &mut PeirEnc, r: i64, val: i64) -> void {
 
 ---
 
-## PEIR_REG_SLOT:
+## PEIR_REG_SLOT
 
 ```fides
 pub const PEIR_REG_SLOT: i64 = 0x7F000000;
@@ -1695,7 +1695,7 @@ pub const PEIR_REG_SLOT: i64 = 0x7F000000;
 
 ---
 
-## PEIR_VALUE_REGS:
+## PEIR_VALUE_REGS
 
 ```fides
 pub const PEIR_VALUE_REGS: i64 = 7;
@@ -1705,7 +1705,7 @@ pub const PEIR_VALUE_REGS: i64 = 7;
 
 ---
 
-## PEIR_ALL_REGS:
+## PEIR_ALL_REGS
 
 Value registers 7 and 8 are r10 and r11: caller-saved, so only a value
 whose live range has no call (and nothing else that uses them) gets one
@@ -1721,7 +1721,7 @@ pub const PEIR_ALL_REGS: i64 = 11;
 
 ---
 
-## PEIR_ARG_VALUE_REGS:
+## PEIR_ARG_VALUE_REGS
 
 The first of the value registers that are argument registers (r8, r9)
 
@@ -1733,7 +1733,7 @@ pub const PEIR_ARG_VALUE_REGS: i64 = 9;
 
 ---
 
-## PEIR_XMM_SLOT:
+## PEIR_XMM_SLOT
 
 A frame offset at or above this names xmm register (offset -
 PEIR_XMM_SLOT): an f64 value kept in a register (competitive OP17).
@@ -4163,7 +4163,7 @@ pub fn pe_link_dll(lib: str) -> str {
 
 ---
 
-## PE_STATIC_DLLS:
+## PE_STATIC_DLLS
 
 The DLLs the loader binds before the program starts (kernel32, msvcrt).
 The others (`link "x"`) have IAT slots too, but the program loads them
@@ -4250,7 +4250,7 @@ pub fn pe_import_slot(name: str) -> i64 {
 
 ---
 
-## PIAT_GET_STD_HANDLE:
+## PIAT_GET_STD_HANDLE
 
 IAT indices for each imported function (first 13 kernel32 imports)
 
@@ -4262,7 +4262,7 @@ pub const PIAT_GET_STD_HANDLE: i64 = 0;
 
 ---
 
-## PIAT_WRITE_FILE:
+## PIAT_WRITE_FILE
 
 ```fides
 pub const PIAT_WRITE_FILE: i64 = 1;
@@ -4272,7 +4272,7 @@ pub const PIAT_WRITE_FILE: i64 = 1;
 
 ---
 
-## PIAT_EXIT_PROCESS:
+## PIAT_EXIT_PROCESS
 
 ```fides
 pub const PIAT_EXIT_PROCESS: i64 = 2;
@@ -4282,7 +4282,7 @@ pub const PIAT_EXIT_PROCESS: i64 = 2;
 
 ---
 
-## PIAT_GET_PROCESS_HEAP:
+## PIAT_GET_PROCESS_HEAP
 
 ```fides
 pub const PIAT_GET_PROCESS_HEAP: i64 = 3;
@@ -4292,7 +4292,7 @@ pub const PIAT_GET_PROCESS_HEAP: i64 = 3;
 
 ---
 
-## PIAT_HEAP_ALLOC:
+## PIAT_HEAP_ALLOC
 
 ```fides
 pub const PIAT_HEAP_ALLOC: i64 = 4;
@@ -4302,7 +4302,7 @@ pub const PIAT_HEAP_ALLOC: i64 = 4;
 
 ---
 
-## PIAT_HEAP_FREE:
+## PIAT_HEAP_FREE
 
 ```fides
 pub const PIAT_HEAP_FREE: i64 = 5;
@@ -4312,7 +4312,7 @@ pub const PIAT_HEAP_FREE: i64 = 5;
 
 ---
 
-## PIAT_CREATE_FILE_A:
+## PIAT_CREATE_FILE_A
 
 ```fides
 pub const PIAT_CREATE_FILE_A: i64 = 6;
@@ -4322,7 +4322,7 @@ pub const PIAT_CREATE_FILE_A: i64 = 6;
 
 ---
 
-## PIAT_READ_FILE:
+## PIAT_READ_FILE
 
 ```fides
 pub const PIAT_READ_FILE: i64 = 7;
@@ -4332,7 +4332,7 @@ pub const PIAT_READ_FILE: i64 = 7;
 
 ---
 
-## PIAT_CLOSE_HANDLE:
+## PIAT_CLOSE_HANDLE
 
 ```fides
 pub const PIAT_CLOSE_HANDLE: i64 = 8;
@@ -4342,7 +4342,7 @@ pub const PIAT_CLOSE_HANDLE: i64 = 8;
 
 ---
 
-## PIAT_GET_FILE_SIZE:
+## PIAT_GET_FILE_SIZE
 
 ```fides
 pub const PIAT_GET_FILE_SIZE: i64 = 9;
@@ -4352,7 +4352,7 @@ pub const PIAT_GET_FILE_SIZE: i64 = 9;
 
 ---
 
-## PIAT_GET_COMMAND_LINE_A:
+## PIAT_GET_COMMAND_LINE_A
 
 ```fides
 pub const PIAT_GET_COMMAND_LINE_A: i64 = 10;
@@ -4362,7 +4362,7 @@ pub const PIAT_GET_COMMAND_LINE_A: i64 = 10;
 
 ---
 
-## PIAT_CREATE_PROCESS_A:
+## PIAT_CREATE_PROCESS_A
 
 ```fides
 pub const PIAT_CREATE_PROCESS_A: i64 = 11;
@@ -4372,7 +4372,7 @@ pub const PIAT_CREATE_PROCESS_A: i64 = 11;
 
 ---
 
-## PIAT_WAIT_FOR_SINGLE_OBJECT:
+## PIAT_WAIT_FOR_SINGLE_OBJECT
 
 ```fides
 pub const PIAT_WAIT_FOR_SINGLE_OBJECT: i64 = 12;
@@ -4637,7 +4637,7 @@ pub fn pe_push_str(t: Vec<i64>, s: str) -> Vec<i64> {
 
 ---
 
-## PE_IMAGE_BASE:
+## PE_IMAGE_BASE
 
 ```fides
 pub const PE_IMAGE_BASE: i64 = 0x140000000;
@@ -4647,7 +4647,7 @@ pub const PE_IMAGE_BASE: i64 = 0x140000000;
 
 ---
 
-## PE_SECTION_ALIGN:
+## PE_SECTION_ALIGN
 
 ```fides
 pub const PE_SECTION_ALIGN: i64 = 0x1000;
@@ -4657,7 +4657,7 @@ pub const PE_SECTION_ALIGN: i64 = 0x1000;
 
 ---
 
-## PE_FILE_ALIGN:
+## PE_FILE_ALIGN
 
 ```fides
 pub const PE_FILE_ALIGN: i64 = 0x200;
@@ -4667,7 +4667,7 @@ pub const PE_FILE_ALIGN: i64 = 0x200;
 
 ---
 
-## PE_TEXT_RVA:
+## PE_TEXT_RVA
 
 ```fides
 pub const PE_TEXT_RVA: i64 = 0x1000;
@@ -4694,7 +4694,7 @@ pub fn pe_align_up(val: i64, align: i64) -> i64 {
 
 ---
 
-## PE_EFI_IMAGE_BASE:
+## PE_EFI_IMAGE_BASE
 
 ImageBase of a UEFI application. The firmware loads it where it likes
 and applies the .reloc section (pe_build_efi).
@@ -4707,7 +4707,7 @@ pub const PE_EFI_IMAGE_BASE: i64 = 0x400000;
 
 ---
 
-## PE_SUBSYSTEM_EFI_APPLICATION:
+## PE_SUBSYSTEM_EFI_APPLICATION
 
 PE subsystem of a UEFI application (EFI_APPLICATION)
 
@@ -4820,7 +4820,7 @@ pub fn pe_build_file_img(text: &Vec<i64>, rdata: &Vec<i64>, entry_point_rva: i64
 
 ---
 
-## PE_COFF_SYMTAB_PTR_AT:
+## PE_COFF_SYMTAB_PTR_AT
 
 File offsets in the COFF header of a pe_build_file image (DOS header 64
 bytes, "PE\0\0" 4, then Machine, NumberOfSections, TimeDateStamp).
@@ -4833,7 +4833,7 @@ pub const PE_COFF_SYMTAB_PTR_AT: i64 = 76;
 
 ---
 
-## PE_COFF_NSYMS_AT:
+## PE_COFF_NSYMS_AT
 
 ```fides
 pub const PE_COFF_NSYMS_AT: i64 = 80;
@@ -5084,4 +5084,4 @@ pub fn pe_add_dwarf(image: Vec<i64>, code: Vec<i64>, names: Vec<str>, starts: Ve
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -4,26 +4,26 @@
 
 ## Contents
 
-- [TLV_TAG_ANON:](#TLV_TAG_ANON:) (const)
-- [TLV_TAG_CONTEXT:](#TLV_TAG_CONTEXT:) (const)
-- [TLV_TAG_COMMON2:](#TLV_TAG_COMMON2:) (const)
-- [TLV_TAG_COMMON4:](#TLV_TAG_COMMON4:) (const)
-- [TLV_TAG_IMPLICIT2:](#TLV_TAG_IMPLICIT2:) (const)
-- [TLV_TAG_IMPLICIT4:](#TLV_TAG_IMPLICIT4:) (const)
-- [TLV_TAG_FULL6:](#TLV_TAG_FULL6:) (const)
-- [TLV_TAG_FULL8:](#TLV_TAG_FULL8:) (const)
-- [TLV_INT:](#TLV_INT:) (const)
-- [TLV_UINT:](#TLV_UINT:) (const)
-- [TLV_BOOL:](#TLV_BOOL:) (const)
-- [TLV_FLOAT:](#TLV_FLOAT:) (const)
-- [TLV_DOUBLE:](#TLV_DOUBLE:) (const)
-- [TLV_UTF8:](#TLV_UTF8:) (const)
-- [TLV_BYTES:](#TLV_BYTES:) (const)
-- [TLV_NULL:](#TLV_NULL:) (const)
-- [TLV_STRUCT:](#TLV_STRUCT:) (const)
-- [TLV_ARRAY:](#TLV_ARRAY:) (const)
-- [TLV_LIST:](#TLV_LIST:) (const)
-- [TLV_END:](#TLV_END:) (const)
+- [TLV_TAG_ANON](#TLV_TAG_ANON) (const)
+- [TLV_TAG_CONTEXT](#TLV_TAG_CONTEXT) (const)
+- [TLV_TAG_COMMON2](#TLV_TAG_COMMON2) (const)
+- [TLV_TAG_COMMON4](#TLV_TAG_COMMON4) (const)
+- [TLV_TAG_IMPLICIT2](#TLV_TAG_IMPLICIT2) (const)
+- [TLV_TAG_IMPLICIT4](#TLV_TAG_IMPLICIT4) (const)
+- [TLV_TAG_FULL6](#TLV_TAG_FULL6) (const)
+- [TLV_TAG_FULL8](#TLV_TAG_FULL8) (const)
+- [TLV_INT](#TLV_INT) (const)
+- [TLV_UINT](#TLV_UINT) (const)
+- [TLV_BOOL](#TLV_BOOL) (const)
+- [TLV_FLOAT](#TLV_FLOAT) (const)
+- [TLV_DOUBLE](#TLV_DOUBLE) (const)
+- [TLV_UTF8](#TLV_UTF8) (const)
+- [TLV_BYTES](#TLV_BYTES) (const)
+- [TLV_NULL](#TLV_NULL) (const)
+- [TLV_STRUCT](#TLV_STRUCT) (const)
+- [TLV_ARRAY](#TLV_ARRAY) (const)
+- [TLV_LIST](#TLV_LIST) (const)
+- [TLV_END](#TLV_END) (const)
 - [TlvTag](#TlvTag) (struct)
 - [tlv_anon](#tlv_anon) (function)
 - [tlv_ctx](#tlv_ctx) (function)
@@ -53,26 +53,26 @@
 - [tlv_member](#tlv_member) (function)
 - [tlv_members](#tlv_members) (function)
 - [tlv_text](#tlv_text) (function)
-- [MATTER_CLUSTER_ON_OFF:](#MATTER_CLUSTER_ON_OFF:) (const)
-- [MATTER_CLUSTER_LEVEL:](#MATTER_CLUSTER_LEVEL:) (const)
-- [MATTER_CLUSTER_DESCRIPTOR:](#MATTER_CLUSTER_DESCRIPTOR:) (const)
-- [MATTER_CLUSTER_BASIC_INFORMATION:](#MATTER_CLUSTER_BASIC_INFORMATION:) (const)
-- [MATTER_CLUSTER_TEMPERATURE:](#MATTER_CLUSTER_TEMPERATURE:) (const)
-- [MATTER_ATTR_CLUSTER_REVISION:](#MATTER_ATTR_CLUSTER_REVISION:) (const)
-- [MATTER_ATTR_FEATURE_MAP:](#MATTER_ATTR_FEATURE_MAP:) (const)
-- [MATTER_ATTR_ATTRIBUTE_LIST:](#MATTER_ATTR_ATTRIBUTE_LIST:) (const)
-- [MATTER_ATTR_ACCEPTED_COMMANDS:](#MATTER_ATTR_ACCEPTED_COMMANDS:) (const)
-- [MATTER_ATTR_GENERATED_COMMANDS:](#MATTER_ATTR_GENERATED_COMMANDS:) (const)
-- [MATTER_STATUS_SUCCESS:](#MATTER_STATUS_SUCCESS:) (const)
-- [MATTER_STATUS_UNSUPPORTED_ATTRIBUTE:](#MATTER_STATUS_UNSUPPORTED_ATTRIBUTE:) (const)
-- [MATTER_STATUS_UNSUPPORTED_ENDPOINT:](#MATTER_STATUS_UNSUPPORTED_ENDPOINT:) (const)
-- [MATTER_STATUS_UNSUPPORTED_CLUSTER:](#MATTER_STATUS_UNSUPPORTED_CLUSTER:) (const)
-- [MATTER_STATUS_INVALID_ACTION:](#MATTER_STATUS_INVALID_ACTION:) (const)
-- [MATTER_IM_REVISION:](#MATTER_IM_REVISION:) (const)
-- [MATTER_PROTOCOL_IM:](#MATTER_PROTOCOL_IM:) (const)
-- [MATTER_OP_STATUS_RESPONSE:](#MATTER_OP_STATUS_RESPONSE:) (const)
-- [MATTER_OP_READ_REQUEST:](#MATTER_OP_READ_REQUEST:) (const)
-- [MATTER_OP_REPORT_DATA:](#MATTER_OP_REPORT_DATA:) (const)
+- [MATTER_CLUSTER_ON_OFF](#MATTER_CLUSTER_ON_OFF) (const)
+- [MATTER_CLUSTER_LEVEL](#MATTER_CLUSTER_LEVEL) (const)
+- [MATTER_CLUSTER_DESCRIPTOR](#MATTER_CLUSTER_DESCRIPTOR) (const)
+- [MATTER_CLUSTER_BASIC_INFORMATION](#MATTER_CLUSTER_BASIC_INFORMATION) (const)
+- [MATTER_CLUSTER_TEMPERATURE](#MATTER_CLUSTER_TEMPERATURE) (const)
+- [MATTER_ATTR_CLUSTER_REVISION](#MATTER_ATTR_CLUSTER_REVISION) (const)
+- [MATTER_ATTR_FEATURE_MAP](#MATTER_ATTR_FEATURE_MAP) (const)
+- [MATTER_ATTR_ATTRIBUTE_LIST](#MATTER_ATTR_ATTRIBUTE_LIST) (const)
+- [MATTER_ATTR_ACCEPTED_COMMANDS](#MATTER_ATTR_ACCEPTED_COMMANDS) (const)
+- [MATTER_ATTR_GENERATED_COMMANDS](#MATTER_ATTR_GENERATED_COMMANDS) (const)
+- [MATTER_STATUS_SUCCESS](#MATTER_STATUS_SUCCESS) (const)
+- [MATTER_STATUS_UNSUPPORTED_ATTRIBUTE](#MATTER_STATUS_UNSUPPORTED_ATTRIBUTE) (const)
+- [MATTER_STATUS_UNSUPPORTED_ENDPOINT](#MATTER_STATUS_UNSUPPORTED_ENDPOINT) (const)
+- [MATTER_STATUS_UNSUPPORTED_CLUSTER](#MATTER_STATUS_UNSUPPORTED_CLUSTER) (const)
+- [MATTER_STATUS_INVALID_ACTION](#MATTER_STATUS_INVALID_ACTION) (const)
+- [MATTER_IM_REVISION](#MATTER_IM_REVISION) (const)
+- [MATTER_PROTOCOL_IM](#MATTER_PROTOCOL_IM) (const)
+- [MATTER_OP_STATUS_RESPONSE](#MATTER_OP_STATUS_RESPONSE) (const)
+- [MATTER_OP_READ_REQUEST](#MATTER_OP_READ_REQUEST) (const)
+- [MATTER_OP_REPORT_DATA](#MATTER_OP_REPORT_DATA) (const)
 - [MatterAttr](#MatterAttr) (struct)
 - [MatterClusterVersion](#MatterClusterVersion) (struct)
 - [MatterNode](#MatterNode) (struct)
@@ -96,9 +96,9 @@
 - [verhoeff_check_digit](#verhoeff_check_digit) (function)
 - [verhoeff_valid](#verhoeff_valid) (function)
 - [MatterSetup](#MatterSetup) (struct)
-- [MATTER_DISCOVERY_SOFTAP:](#MATTER_DISCOVERY_SOFTAP:) (const)
-- [MATTER_DISCOVERY_BLE:](#MATTER_DISCOVERY_BLE:) (const)
-- [MATTER_DISCOVERY_ON_NETWORK:](#MATTER_DISCOVERY_ON_NETWORK:) (const)
+- [MATTER_DISCOVERY_SOFTAP](#MATTER_DISCOVERY_SOFTAP) (const)
+- [MATTER_DISCOVERY_BLE](#MATTER_DISCOVERY_BLE) (const)
+- [MATTER_DISCOVERY_ON_NETWORK](#MATTER_DISCOVERY_ON_NETWORK) (const)
 - [matter_passcode_valid](#matter_passcode_valid) (function)
 - [matter_manual_code](#matter_manual_code) (function)
 - [matter_parse_manual_code](#matter_parse_manual_code) (function)
@@ -107,7 +107,7 @@
 - [matter_qr_payload](#matter_qr_payload) (function)
 - [matter_parse_qr](#matter_parse_qr) (function)
 
-## TLV_TAG_ANON:
+## TLV_TAG_ANON
 
 ```fides
 pub const TLV_TAG_ANON: i64 = 0;
@@ -117,7 +117,7 @@ pub const TLV_TAG_ANON: i64 = 0;
 
 ---
 
-## TLV_TAG_CONTEXT:
+## TLV_TAG_CONTEXT
 
 ```fides
 pub const TLV_TAG_CONTEXT: i64 = 1;
@@ -127,7 +127,7 @@ pub const TLV_TAG_CONTEXT: i64 = 1;
 
 ---
 
-## TLV_TAG_COMMON2:
+## TLV_TAG_COMMON2
 
 ```fides
 pub const TLV_TAG_COMMON2: i64 = 2;
@@ -137,7 +137,7 @@ pub const TLV_TAG_COMMON2: i64 = 2;
 
 ---
 
-## TLV_TAG_COMMON4:
+## TLV_TAG_COMMON4
 
 ```fides
 pub const TLV_TAG_COMMON4: i64 = 3;
@@ -147,7 +147,7 @@ pub const TLV_TAG_COMMON4: i64 = 3;
 
 ---
 
-## TLV_TAG_IMPLICIT2:
+## TLV_TAG_IMPLICIT2
 
 ```fides
 pub const TLV_TAG_IMPLICIT2: i64 = 4;
@@ -157,7 +157,7 @@ pub const TLV_TAG_IMPLICIT2: i64 = 4;
 
 ---
 
-## TLV_TAG_IMPLICIT4:
+## TLV_TAG_IMPLICIT4
 
 ```fides
 pub const TLV_TAG_IMPLICIT4: i64 = 5;
@@ -167,7 +167,7 @@ pub const TLV_TAG_IMPLICIT4: i64 = 5;
 
 ---
 
-## TLV_TAG_FULL6:
+## TLV_TAG_FULL6
 
 ```fides
 pub const TLV_TAG_FULL6: i64 = 6;
@@ -177,7 +177,7 @@ pub const TLV_TAG_FULL6: i64 = 6;
 
 ---
 
-## TLV_TAG_FULL8:
+## TLV_TAG_FULL8
 
 ```fides
 pub const TLV_TAG_FULL8: i64 = 7;
@@ -187,7 +187,7 @@ pub const TLV_TAG_FULL8: i64 = 7;
 
 ---
 
-## TLV_INT:
+## TLV_INT
 
 ```fides
 pub const TLV_INT: i64 = 0;
@@ -197,7 +197,7 @@ pub const TLV_INT: i64 = 0;
 
 ---
 
-## TLV_UINT:
+## TLV_UINT
 
 ```fides
 pub const TLV_UINT: i64 = 1;
@@ -207,7 +207,7 @@ pub const TLV_UINT: i64 = 1;
 
 ---
 
-## TLV_BOOL:
+## TLV_BOOL
 
 ```fides
 pub const TLV_BOOL: i64 = 2;
@@ -217,7 +217,7 @@ pub const TLV_BOOL: i64 = 2;
 
 ---
 
-## TLV_FLOAT:
+## TLV_FLOAT
 
 ```fides
 pub const TLV_FLOAT: i64 = 3;
@@ -227,7 +227,7 @@ pub const TLV_FLOAT: i64 = 3;
 
 ---
 
-## TLV_DOUBLE:
+## TLV_DOUBLE
 
 ```fides
 pub const TLV_DOUBLE: i64 = 4;
@@ -237,7 +237,7 @@ pub const TLV_DOUBLE: i64 = 4;
 
 ---
 
-## TLV_UTF8:
+## TLV_UTF8
 
 ```fides
 pub const TLV_UTF8: i64 = 5;
@@ -247,7 +247,7 @@ pub const TLV_UTF8: i64 = 5;
 
 ---
 
-## TLV_BYTES:
+## TLV_BYTES
 
 ```fides
 pub const TLV_BYTES: i64 = 6;
@@ -257,7 +257,7 @@ pub const TLV_BYTES: i64 = 6;
 
 ---
 
-## TLV_NULL:
+## TLV_NULL
 
 ```fides
 pub const TLV_NULL: i64 = 7;
@@ -267,7 +267,7 @@ pub const TLV_NULL: i64 = 7;
 
 ---
 
-## TLV_STRUCT:
+## TLV_STRUCT
 
 ```fides
 pub const TLV_STRUCT: i64 = 8;
@@ -277,7 +277,7 @@ pub const TLV_STRUCT: i64 = 8;
 
 ---
 
-## TLV_ARRAY:
+## TLV_ARRAY
 
 ```fides
 pub const TLV_ARRAY: i64 = 9;
@@ -287,7 +287,7 @@ pub const TLV_ARRAY: i64 = 9;
 
 ---
 
-## TLV_LIST:
+## TLV_LIST
 
 ```fides
 pub const TLV_LIST: i64 = 10;
@@ -297,7 +297,7 @@ pub const TLV_LIST: i64 = 10;
 
 ---
 
-## TLV_END:
+## TLV_END
 
 ```fides
 pub const TLV_END: i64 = 11;
@@ -802,7 +802,7 @@ pub fn tlv_text(es: &Vec<TlvElem>) -> str {
 
 ---
 
-## MATTER_CLUSTER_ON_OFF:
+## MATTER_CLUSTER_ON_OFF
 
 ```fides
 pub const MATTER_CLUSTER_ON_OFF: i64 = 0x0006;
@@ -812,7 +812,7 @@ pub const MATTER_CLUSTER_ON_OFF: i64 = 0x0006;
 
 ---
 
-## MATTER_CLUSTER_LEVEL:
+## MATTER_CLUSTER_LEVEL
 
 ```fides
 pub const MATTER_CLUSTER_LEVEL: i64 = 0x0008;
@@ -822,7 +822,7 @@ pub const MATTER_CLUSTER_LEVEL: i64 = 0x0008;
 
 ---
 
-## MATTER_CLUSTER_DESCRIPTOR:
+## MATTER_CLUSTER_DESCRIPTOR
 
 ```fides
 pub const MATTER_CLUSTER_DESCRIPTOR: i64 = 0x001D;
@@ -832,7 +832,7 @@ pub const MATTER_CLUSTER_DESCRIPTOR: i64 = 0x001D;
 
 ---
 
-## MATTER_CLUSTER_BASIC_INFORMATION:
+## MATTER_CLUSTER_BASIC_INFORMATION
 
 ```fides
 pub const MATTER_CLUSTER_BASIC_INFORMATION: i64 = 0x0028;
@@ -842,7 +842,7 @@ pub const MATTER_CLUSTER_BASIC_INFORMATION: i64 = 0x0028;
 
 ---
 
-## MATTER_CLUSTER_TEMPERATURE:
+## MATTER_CLUSTER_TEMPERATURE
 
 ```fides
 pub const MATTER_CLUSTER_TEMPERATURE: i64 = 0x0402;
@@ -852,7 +852,7 @@ pub const MATTER_CLUSTER_TEMPERATURE: i64 = 0x0402;
 
 ---
 
-## MATTER_ATTR_CLUSTER_REVISION:
+## MATTER_ATTR_CLUSTER_REVISION
 
 ```fides
 pub const MATTER_ATTR_CLUSTER_REVISION: i64 = 0xFFFD;
@@ -862,7 +862,7 @@ pub const MATTER_ATTR_CLUSTER_REVISION: i64 = 0xFFFD;
 
 ---
 
-## MATTER_ATTR_FEATURE_MAP:
+## MATTER_ATTR_FEATURE_MAP
 
 ```fides
 pub const MATTER_ATTR_FEATURE_MAP: i64 = 0xFFFC;
@@ -872,7 +872,7 @@ pub const MATTER_ATTR_FEATURE_MAP: i64 = 0xFFFC;
 
 ---
 
-## MATTER_ATTR_ATTRIBUTE_LIST:
+## MATTER_ATTR_ATTRIBUTE_LIST
 
 ```fides
 pub const MATTER_ATTR_ATTRIBUTE_LIST: i64 = 0xFFFB;
@@ -882,7 +882,7 @@ pub const MATTER_ATTR_ATTRIBUTE_LIST: i64 = 0xFFFB;
 
 ---
 
-## MATTER_ATTR_ACCEPTED_COMMANDS:
+## MATTER_ATTR_ACCEPTED_COMMANDS
 
 ```fides
 pub const MATTER_ATTR_ACCEPTED_COMMANDS: i64 = 0xFFF9;
@@ -892,7 +892,7 @@ pub const MATTER_ATTR_ACCEPTED_COMMANDS: i64 = 0xFFF9;
 
 ---
 
-## MATTER_ATTR_GENERATED_COMMANDS:
+## MATTER_ATTR_GENERATED_COMMANDS
 
 ```fides
 pub const MATTER_ATTR_GENERATED_COMMANDS: i64 = 0xFFF8;
@@ -902,7 +902,7 @@ pub const MATTER_ATTR_GENERATED_COMMANDS: i64 = 0xFFF8;
 
 ---
 
-## MATTER_STATUS_SUCCESS:
+## MATTER_STATUS_SUCCESS
 
 ```fides
 pub const MATTER_STATUS_SUCCESS: i64 = 0x00;
@@ -912,7 +912,7 @@ pub const MATTER_STATUS_SUCCESS: i64 = 0x00;
 
 ---
 
-## MATTER_STATUS_UNSUPPORTED_ATTRIBUTE:
+## MATTER_STATUS_UNSUPPORTED_ATTRIBUTE
 
 ```fides
 pub const MATTER_STATUS_UNSUPPORTED_ATTRIBUTE: i64 = 0x86;
@@ -922,7 +922,7 @@ pub const MATTER_STATUS_UNSUPPORTED_ATTRIBUTE: i64 = 0x86;
 
 ---
 
-## MATTER_STATUS_UNSUPPORTED_ENDPOINT:
+## MATTER_STATUS_UNSUPPORTED_ENDPOINT
 
 ```fides
 pub const MATTER_STATUS_UNSUPPORTED_ENDPOINT: i64 = 0x7F;
@@ -932,7 +932,7 @@ pub const MATTER_STATUS_UNSUPPORTED_ENDPOINT: i64 = 0x7F;
 
 ---
 
-## MATTER_STATUS_UNSUPPORTED_CLUSTER:
+## MATTER_STATUS_UNSUPPORTED_CLUSTER
 
 ```fides
 pub const MATTER_STATUS_UNSUPPORTED_CLUSTER: i64 = 0xC3;
@@ -942,7 +942,7 @@ pub const MATTER_STATUS_UNSUPPORTED_CLUSTER: i64 = 0xC3;
 
 ---
 
-## MATTER_STATUS_INVALID_ACTION:
+## MATTER_STATUS_INVALID_ACTION
 
 ```fides
 pub const MATTER_STATUS_INVALID_ACTION: i64 = 0x80;
@@ -952,7 +952,7 @@ pub const MATTER_STATUS_INVALID_ACTION: i64 = 0x80;
 
 ---
 
-## MATTER_IM_REVISION:
+## MATTER_IM_REVISION
 
 ```fides
 pub const MATTER_IM_REVISION: i64 = 11;
@@ -962,7 +962,7 @@ pub const MATTER_IM_REVISION: i64 = 11;
 
 ---
 
-## MATTER_PROTOCOL_IM:
+## MATTER_PROTOCOL_IM
 
 ```fides
 pub const MATTER_PROTOCOL_IM: i64 = 0x0001;
@@ -972,7 +972,7 @@ pub const MATTER_PROTOCOL_IM: i64 = 0x0001;
 
 ---
 
-## MATTER_OP_STATUS_RESPONSE:
+## MATTER_OP_STATUS_RESPONSE
 
 ```fides
 pub const MATTER_OP_STATUS_RESPONSE: i64 = 0x01;
@@ -982,7 +982,7 @@ pub const MATTER_OP_STATUS_RESPONSE: i64 = 0x01;
 
 ---
 
-## MATTER_OP_READ_REQUEST:
+## MATTER_OP_READ_REQUEST
 
 ```fides
 pub const MATTER_OP_READ_REQUEST: i64 = 0x02;
@@ -992,7 +992,7 @@ pub const MATTER_OP_READ_REQUEST: i64 = 0x02;
 
 ---
 
-## MATTER_OP_REPORT_DATA:
+## MATTER_OP_REPORT_DATA
 
 ```fides
 pub const MATTER_OP_REPORT_DATA: i64 = 0x05;
@@ -1429,7 +1429,7 @@ pub struct MatterSetup {
 
 ---
 
-## MATTER_DISCOVERY_SOFTAP:
+## MATTER_DISCOVERY_SOFTAP
 
 ```fides
 pub const MATTER_DISCOVERY_SOFTAP: i64 = 0x01;
@@ -1439,7 +1439,7 @@ pub const MATTER_DISCOVERY_SOFTAP: i64 = 0x01;
 
 ---
 
-## MATTER_DISCOVERY_BLE:
+## MATTER_DISCOVERY_BLE
 
 ```fides
 pub const MATTER_DISCOVERY_BLE: i64 = 0x02;
@@ -1449,7 +1449,7 @@ pub const MATTER_DISCOVERY_BLE: i64 = 0x02;
 
 ---
 
-## MATTER_DISCOVERY_ON_NETWORK:
+## MATTER_DISCOVERY_ON_NETWORK
 
 ```fides
 pub const MATTER_DISCOVERY_ON_NETWORK: i64 = 0x04;
@@ -1589,4 +1589,4 @@ pub fn matter_parse_qr(text: str) -> MatterSetup {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -514,8 +514,11 @@ The binary is trusted to be built from that source, which is the meaning
 of the source hash, and `ark prebuild --check` is the way to confirm it.
 Prebuilt IR is not shipped, so generic functions, methods and non-scalar
 types still need the source. In a workspace, `binary = true` is read from
-the root's ark.toml only, or use `--binary`. The hashes are FNV-1a like
-ark.lock's, not signatures.
+the root's ark.toml only, or use `--binary`. The hashes are FNV-1a, not
+signatures. ark.lock records a path pact as `sha256:<hex>` over every
+file of it (FC140: not only the .fd files; none inside `.git`), sorted by
+path; a lock written before that (`fnv:...`) is still accepted, with a
+warning, until `ark install` records the SHA-256.
 
 ## Checks
 

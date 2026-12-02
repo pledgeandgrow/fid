@@ -1,0 +1,101 @@
+// FC138 / FC139: scribe's extract_docs (compiler/scribe.fd).
+// FC138: a `///` doc block followed by `@annotation` lines was dropped (the
+// item came out with no doc); the annotations now go with the item and show
+// in its signature, for functions, structs and methods.
+// FC139: the parameters were split at every comma (`HashMap<str, i64>` and
+// `fn(i64, i64) -> i64` broke apart) and `@secret key` was taken for a name;
+// now only top-level commas split, and annotations are kept apart.
+// Expected output:
+// items: 5
+// f doc: doc
+// f signature: @pure|pub fn f(x: i64) -> i64 {
+// g doc: Two lines|of doc.
+// g signature: @secret|@wrapping @crashfree|pub fn g(@secret key: Vec<i64>, m: HashMap<str, i64>, h: fn(i64, i64) -> i64) -> i64 {
+// g params: 3
+// param 0: key | Vec<i64> | @secret
+// param 1: m | HashMap<str, i64> |
+// param 2: h | fn(i64, i64) -> i64 |
+// g returns: i64
+// S doc: A struct.
+// S signature: @repr(C)|pub struct S {
+// impl methods: 1
+// m doc: A method.
+// m signature: @pure|pub fn get(self) -> i64 {
+// plain doc: Plain.
+// plain signature: fn plain(a: [i64; 4], b: (i64, str)) {
+// plain params: 2
+// plain param 1: b | (i64, str)
+
+use core;
+use compiler::scribe;
+
+fn flat(s: str) -> str {
+    return str_replace(s, "\n", "|");
+}
+
+fn main() -> i64 {
+    var src: str = "";
+    src = src + "/// doc\n";
+    src = src + "@pure\n";
+    src = src + "pub fn f(x: i64) -> i64 {\n    return x;\n}\n\n";
+    src = src + "/// Two lines\n";
+    src = src + "/// of doc.\n";
+    src = src + "@secret\n";
+    src = src + "@wrapping @crashfree // a comment\n";
+    src = src + "pub fn g(@secret key: Vec<i64>, m: HashMap<str, i64>, h: fn(i64, i64) -> i64) -> i64 {\n    return 0;\n}\n\n";
+    src = src + "/// A struct.\n";
+    src = src + "@repr(C)\n";
+    src = src + "pub struct S {\n    pub a: i64,\n}\n\n";
+    src = src + "impl S {\n";
+    src = src + "    /// A method.\n";
+    src = src + "    @pure\n";
+    src = src + "    pub fn get(self) -> i64 {\n        return self.a;\n    }\n";
+    src = src + "}\n\n";
+    src = src + "/// Plain.\n";
+    src = src + "fn plain(a: [i64; 4], b: (i64, str)) {\n}\n";
+    val items: Vec<DocItem> = extract_docs(src);
+    println("items: " + int_to_str(items.len()));
+    var i: i64 = 0;
+    while i < items.len() {
+        val it: DocItem = items.get(i);
+        if it.name == "f" {
+            println("f doc: " + it.doc);
+            println("f signature: " + flat(it.signature));
+        } else if it.name == "g" {
+            println("g doc: " + flat(it.doc));
+            println("g signature: " + flat(it.signature));
+            println("g params: " + int_to_str(it.params.len()));
+            var k: i64 = 0;
+            while k < it.params.len() {
+                val p: StringPair = it.params.get(k);
+                var ann: str = "";
+                if k < it.param_annos.len() {
+                    ann = it.param_annos.get(k);
+                }
+                println(str_trim_end("param " + int_to_str(k) + ": " + p.a + " | " + p.b + " | " + ann));
+                k = k + 1;
+            }
+            println("g returns: " + it.ret_type);
+        } else if it.kind == "struct" && it.name == "S" {
+            println("S doc: " + it.doc);
+            println("S signature: " + flat(it.signature));
+        } else if it.kind == "impl" {
+            println("impl methods: " + int_to_str(it.methods.len()));
+            if it.methods.len() > 0 {
+                val m: DocItem = it.methods.get(0);
+                println("m doc: " + m.doc);
+                println("m signature: " + flat(m.signature));
+            }
+        } else if it.name == "plain" {
+            println("plain doc: " + it.doc);
+            println("plain signature: " + flat(it.signature));
+            println("plain params: " + int_to_str(it.params.len()));
+            if it.params.len() > 1 {
+                val p1: StringPair = it.params.get(1);
+                println("plain param 1: " + p1.a + " | " + p1.b);
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}

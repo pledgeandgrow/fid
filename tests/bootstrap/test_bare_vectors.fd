@@ -1,0 +1,80 @@
+// Target roadmap XT95: exception vectors on every bare target. A
+// synchronous exception goes to the program's @interrupt(N) function for
+// it, which returns, and the program continues after the trapping
+// instruction:
+//   x86-64   int3, vector 3 (the IDT of the bare image, release G1)
+//   aarch64  brk #0, ESR_EL1 exception class 0x3C (VBAR_EL1's table,
+//            compiler/nat_ir.fd ng_a64_bare_vectors)
+//   riscv64  ebreak, scause 3 (stvec in S-mode after OpenSBI,
+//            ng_rv_bare_trap)
+// Here the handler itself prints. Run it with scripts/bare-qemu-test.sh
+// (x86) and tests/nattools/xt_bare_arm_rv_check.sh (aarch64, riscv64).
+// Hosted backends print the same lines without the hardware.
+//
+// (`fid run` refuses asm!, FC88: the native paths only)
+//@ backends: ccompile,emit
+// Expected output:
+// before
+// exception 1
+// exception 2
+// after: 2
+
+var g_hits: i64 = 0;
+
+fn on_trap() {
+    g_hits = g_hits + 1;
+    print("exception "); print(g_hits); print("\n");
+}
+
+@cfg(arch = "x86_64")
+@interrupt(3) fn on_break() {
+    on_trap();
+}
+
+@cfg(arch = "aarch64")
+@interrupt(0x3C) fn on_break() {
+    on_trap();
+}
+
+@cfg(arch = "riscv64")
+@interrupt(3) fn on_break() {
+    on_trap();
+}
+
+@cfg(arch = "x86_64")
+@unsafe
+fn trap() {
+    asm!("int3");
+}
+
+@cfg(arch = "aarch64")
+@unsafe
+fn trap() {
+    asm!("brk #0");
+}
+
+@cfg(arch = "riscv64")
+@unsafe
+fn trap() {
+    asm!("ebreak");
+}
+
+@cfg(arch = "wasm32")
+fn trap() {
+    on_trap();
+}
+
+@unsafe
+fn main() -> i64 {
+    print("before\n");
+    if p_argc() == 0 {
+        // bare metal
+        trap();
+        trap();
+    } else {
+        on_trap();
+        on_trap();
+    }
+    print("after: "); print(g_hits); print("\n");
+    return 0;
+}

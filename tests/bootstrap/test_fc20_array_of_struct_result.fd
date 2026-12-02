@@ -1,0 +1,43 @@
+// FC20: a function returning an array of structs (`-> [P; 3]`) writes its
+// result into a block its caller allocates (sret). The block was
+// `p_malloc(ir_type_size(ret_ty))`, and ir_type_size gives a struct 0: a
+// 0-byte block the callee wrote three structs into. lower.fd now sizes it
+// through the module (IrModule_type_size, which learned Array: count times
+// the struct's layout size). Run it with `--checked-alloc` too: a write
+// past the block is reported there.
+//
+// Backends: run, emit, --nat (the interpreter, pe_ir and nat_ir size
+// allocas and element addresses through IrModule_type_size, so its Array
+// case fixes them too). ccompile needs the C generator's own sizes of an
+// array of structs through the module as well, outside this fix:
+// codegen_c.fd alloca_size (no Array case: an 8-byte alloca), the
+// GetElemPtr stride (ir_type_size of a struct: 0) and the array sret copy
+// (ir_type_size); until then ccompile is expected to fail this test.
+//
+// Expected output:
+// 1 10
+// 2 20
+// 3 30
+// sum 66
+struct P {
+    x: i64,
+    y: i64,
+}
+
+fn mk() -> [P; 3] {
+    val a: [P; 3] = [P { x: 1, y: 10 }, P { x: 2, y: 20 }, P { x: 3, y: 30 }];
+    return a;
+}
+
+fn main() -> i64 {
+    val ps: [P; 3] = mk();
+    var i: i64 = 0;
+    var sum: i64 = 0;
+    while i < 3 {
+        println(f"{ps[i].x} {ps[i].y}");
+        sum = sum + ps[i].x + ps[i].y;
+        i = i + 1;
+    }
+    println(f"sum {sum}");
+    return 0;
+}

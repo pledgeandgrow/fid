@@ -21,29 +21,29 @@
 - [rtc_valid](#rtc_valid) (function)
 - [rtc_iso](#rtc_iso) (function)
 - [rtc_diff](#rtc_diff) (function)
-- [CMOS_SECONDS:](#CMOS_SECONDS:) (const)
-- [CMOS_ALARM_SECONDS:](#CMOS_ALARM_SECONDS:) (const)
-- [CMOS_MINUTES:](#CMOS_MINUTES:) (const)
-- [CMOS_ALARM_MINUTES:](#CMOS_ALARM_MINUTES:) (const)
-- [CMOS_HOURS:](#CMOS_HOURS:) (const)
-- [CMOS_ALARM_HOURS:](#CMOS_ALARM_HOURS:) (const)
-- [CMOS_WEEKDAY:](#CMOS_WEEKDAY:) (const)
-- [CMOS_DAY:](#CMOS_DAY:) (const)
-- [CMOS_MONTH:](#CMOS_MONTH:) (const)
-- [CMOS_YEAR:](#CMOS_YEAR:) (const)
-- [CMOS_STATUS_A:](#CMOS_STATUS_A:) (const)
-- [CMOS_STATUS_B:](#CMOS_STATUS_B:) (const)
-- [CMOS_STATUS_C:](#CMOS_STATUS_C:) (const)
-- [CMOS_STATUS_D:](#CMOS_STATUS_D:) (const)
-- [CMOS_CENTURY:](#CMOS_CENTURY:) (const)
-- [CMOS_A_UIP:](#CMOS_A_UIP:) (const)
-- [CMOS_B_SET:](#CMOS_B_SET:) (const)
-- [CMOS_B_PIE:](#CMOS_B_PIE:) (const)
-- [CMOS_B_AIE:](#CMOS_B_AIE:) (const)
-- [CMOS_B_UIE:](#CMOS_B_UIE:) (const)
-- [CMOS_B_BINARY:](#CMOS_B_BINARY:) (const)
-- [CMOS_B_24H:](#CMOS_B_24H:) (const)
-- [CMOS_DONT_CARE:](#CMOS_DONT_CARE:) (const)
+- [CMOS_SECONDS](#CMOS_SECONDS) (const)
+- [CMOS_ALARM_SECONDS](#CMOS_ALARM_SECONDS) (const)
+- [CMOS_MINUTES](#CMOS_MINUTES) (const)
+- [CMOS_ALARM_MINUTES](#CMOS_ALARM_MINUTES) (const)
+- [CMOS_HOURS](#CMOS_HOURS) (const)
+- [CMOS_ALARM_HOURS](#CMOS_ALARM_HOURS) (const)
+- [CMOS_WEEKDAY](#CMOS_WEEKDAY) (const)
+- [CMOS_DAY](#CMOS_DAY) (const)
+- [CMOS_MONTH](#CMOS_MONTH) (const)
+- [CMOS_YEAR](#CMOS_YEAR) (const)
+- [CMOS_STATUS_A](#CMOS_STATUS_A) (const)
+- [CMOS_STATUS_B](#CMOS_STATUS_B) (const)
+- [CMOS_STATUS_C](#CMOS_STATUS_C) (const)
+- [CMOS_STATUS_D](#CMOS_STATUS_D) (const)
+- [CMOS_CENTURY](#CMOS_CENTURY) (const)
+- [CMOS_A_UIP](#CMOS_A_UIP) (const)
+- [CMOS_B_SET](#CMOS_B_SET) (const)
+- [CMOS_B_PIE](#CMOS_B_PIE) (const)
+- [CMOS_B_AIE](#CMOS_B_AIE) (const)
+- [CMOS_B_UIE](#CMOS_B_UIE) (const)
+- [CMOS_B_BINARY](#CMOS_B_BINARY) (const)
+- [CMOS_B_24H](#CMOS_B_24H) (const)
+- [CMOS_DONT_CARE](#CMOS_DONT_CARE) (const)
 - [cmos_update_in_progress](#cmos_update_in_progress) (function)
 - [cmos_snapshots_agree](#cmos_snapshots_agree) (function)
 - [cmos_decode](#cmos_decode) (function)
@@ -372,7 +372,7 @@ pub fn rtc_diff(a: RtcTime, b: RtcTime) -> i64 {
 
 ---
 
-## CMOS_SECONDS:
+## CMOS_SECONDS
 
 ```fides
 pub const CMOS_SECONDS: i64 = 0x00;
@@ -382,7 +382,7 @@ pub const CMOS_SECONDS: i64 = 0x00;
 
 ---
 
-## CMOS_ALARM_SECONDS:
+## CMOS_ALARM_SECONDS
 
 ```fides
 pub const CMOS_ALARM_SECONDS: i64 = 0x01;
@@ -392,7 +392,7 @@ pub const CMOS_ALARM_SECONDS: i64 = 0x01;
 
 ---
 
-## CMOS_MINUTES:
+## CMOS_MINUTES
 
 ```fides
 pub const CMOS_MINUTES: i64 = 0x02;
@@ -402,7 +402,7 @@ pub const CMOS_MINUTES: i64 = 0x02;
 
 ---
 
-## CMOS_ALARM_MINUTES:
+## CMOS_ALARM_MINUTES
 
 ```fides
 pub const CMOS_ALARM_MINUTES: i64 = 0x03;
@@ -412,7 +412,7 @@ pub const CMOS_ALARM_MINUTES: i64 = 0x03;
 
 ---
 
-## CMOS_HOURS:
+## CMOS_HOURS
 
 ```fides
 pub const CMOS_HOURS: i64 = 0x04;
@@ -422,7 +422,7 @@ pub const CMOS_HOURS: i64 = 0x04;
 
 ---
 
-## CMOS_ALARM_HOURS:
+## CMOS_ALARM_HOURS
 
 ```fides
 pub const CMOS_ALARM_HOURS: i64 = 0x05;
@@ -432,7 +432,7 @@ pub const CMOS_ALARM_HOURS: i64 = 0x05;
 
 ---
 
-## CMOS_WEEKDAY:
+## CMOS_WEEKDAY
 
 ```fides
 pub const CMOS_WEEKDAY: i64 = 0x06;
@@ -442,7 +442,7 @@ pub const CMOS_WEEKDAY: i64 = 0x06;
 
 ---
 
-## CMOS_DAY:
+## CMOS_DAY
 
 ```fides
 pub const CMOS_DAY: i64 = 0x07;
@@ -452,7 +452,7 @@ pub const CMOS_DAY: i64 = 0x07;
 
 ---
 
-## CMOS_MONTH:
+## CMOS_MONTH
 
 ```fides
 pub const CMOS_MONTH: i64 = 0x08;
@@ -462,7 +462,7 @@ pub const CMOS_MONTH: i64 = 0x08;
 
 ---
 
-## CMOS_YEAR:
+## CMOS_YEAR
 
 ```fides
 pub const CMOS_YEAR: i64 = 0x09;
@@ -472,7 +472,7 @@ pub const CMOS_YEAR: i64 = 0x09;
 
 ---
 
-## CMOS_STATUS_A:
+## CMOS_STATUS_A
 
 ```fides
 pub const CMOS_STATUS_A: i64 = 0x0A;
@@ -482,7 +482,7 @@ pub const CMOS_STATUS_A: i64 = 0x0A;
 
 ---
 
-## CMOS_STATUS_B:
+## CMOS_STATUS_B
 
 ```fides
 pub const CMOS_STATUS_B: i64 = 0x0B;
@@ -492,7 +492,7 @@ pub const CMOS_STATUS_B: i64 = 0x0B;
 
 ---
 
-## CMOS_STATUS_C:
+## CMOS_STATUS_C
 
 ```fides
 pub const CMOS_STATUS_C: i64 = 0x0C;
@@ -502,7 +502,7 @@ pub const CMOS_STATUS_C: i64 = 0x0C;
 
 ---
 
-## CMOS_STATUS_D:
+## CMOS_STATUS_D
 
 ```fides
 pub const CMOS_STATUS_D: i64 = 0x0D;
@@ -512,7 +512,7 @@ pub const CMOS_STATUS_D: i64 = 0x0D;
 
 ---
 
-## CMOS_CENTURY:
+## CMOS_CENTURY
 
 ```fides
 pub const CMOS_CENTURY: i64 = 0x32;
@@ -522,7 +522,7 @@ pub const CMOS_CENTURY: i64 = 0x32;
 
 ---
 
-## CMOS_A_UIP:
+## CMOS_A_UIP
 
 ```fides
 pub const CMOS_A_UIP: i64 = 0x80;
@@ -532,7 +532,7 @@ pub const CMOS_A_UIP: i64 = 0x80;
 
 ---
 
-## CMOS_B_SET:
+## CMOS_B_SET
 
 ```fides
 pub const CMOS_B_SET: i64 = 0x80;
@@ -542,7 +542,7 @@ pub const CMOS_B_SET: i64 = 0x80;
 
 ---
 
-## CMOS_B_PIE:
+## CMOS_B_PIE
 
 ```fides
 pub const CMOS_B_PIE: i64 = 0x40;
@@ -552,7 +552,7 @@ pub const CMOS_B_PIE: i64 = 0x40;
 
 ---
 
-## CMOS_B_AIE:
+## CMOS_B_AIE
 
 ```fides
 pub const CMOS_B_AIE: i64 = 0x20;
@@ -562,7 +562,7 @@ pub const CMOS_B_AIE: i64 = 0x20;
 
 ---
 
-## CMOS_B_UIE:
+## CMOS_B_UIE
 
 ```fides
 pub const CMOS_B_UIE: i64 = 0x10;
@@ -572,7 +572,7 @@ pub const CMOS_B_UIE: i64 = 0x10;
 
 ---
 
-## CMOS_B_BINARY:
+## CMOS_B_BINARY
 
 ```fides
 pub const CMOS_B_BINARY: i64 = 0x04;
@@ -582,7 +582,7 @@ pub const CMOS_B_BINARY: i64 = 0x04;
 
 ---
 
-## CMOS_B_24H:
+## CMOS_B_24H
 
 ```fides
 pub const CMOS_B_24H: i64 = 0x02;
@@ -592,7 +592,7 @@ pub const CMOS_B_24H: i64 = 0x02;
 
 ---
 
-## CMOS_DONT_CARE:
+## CMOS_DONT_CARE
 
 Alarm "don't care" values are 0xC0..0xFF.
 
@@ -858,4 +858,4 @@ pub fn rtc_prescalers(clk_hz: i64) -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

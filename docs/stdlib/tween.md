@@ -4,38 +4,38 @@
 
 ## Contents
 
-- [EASE_LINEAR:](#EASE_LINEAR:) (const)
-- [EASE_QUAD_IN:](#EASE_QUAD_IN:) (const)
-- [EASE_QUAD_OUT:](#EASE_QUAD_OUT:) (const)
-- [EASE_QUAD_INOUT:](#EASE_QUAD_INOUT:) (const)
-- [EASE_CUBIC_IN:](#EASE_CUBIC_IN:) (const)
-- [EASE_CUBIC_OUT:](#EASE_CUBIC_OUT:) (const)
-- [EASE_CUBIC_INOUT:](#EASE_CUBIC_INOUT:) (const)
-- [EASE_QUART_IN:](#EASE_QUART_IN:) (const)
-- [EASE_QUART_OUT:](#EASE_QUART_OUT:) (const)
-- [EASE_QUART_INOUT:](#EASE_QUART_INOUT:) (const)
-- [EASE_QUINT_IN:](#EASE_QUINT_IN:) (const)
-- [EASE_QUINT_OUT:](#EASE_QUINT_OUT:) (const)
-- [EASE_QUINT_INOUT:](#EASE_QUINT_INOUT:) (const)
-- [EASE_SINE_IN:](#EASE_SINE_IN:) (const)
-- [EASE_SINE_OUT:](#EASE_SINE_OUT:) (const)
-- [EASE_SINE_INOUT:](#EASE_SINE_INOUT:) (const)
-- [EASE_EXPO_IN:](#EASE_EXPO_IN:) (const)
-- [EASE_EXPO_OUT:](#EASE_EXPO_OUT:) (const)
-- [EASE_EXPO_INOUT:](#EASE_EXPO_INOUT:) (const)
-- [EASE_CIRC_IN:](#EASE_CIRC_IN:) (const)
-- [EASE_CIRC_OUT:](#EASE_CIRC_OUT:) (const)
-- [EASE_CIRC_INOUT:](#EASE_CIRC_INOUT:) (const)
-- [EASE_BACK_IN:](#EASE_BACK_IN:) (const)
-- [EASE_BACK_OUT:](#EASE_BACK_OUT:) (const)
-- [EASE_BACK_INOUT:](#EASE_BACK_INOUT:) (const)
-- [EASE_ELASTIC_IN:](#EASE_ELASTIC_IN:) (const)
-- [EASE_ELASTIC_OUT:](#EASE_ELASTIC_OUT:) (const)
-- [EASE_ELASTIC_INOUT:](#EASE_ELASTIC_INOUT:) (const)
-- [EASE_BOUNCE_IN:](#EASE_BOUNCE_IN:) (const)
-- [EASE_BOUNCE_OUT:](#EASE_BOUNCE_OUT:) (const)
-- [EASE_BOUNCE_INOUT:](#EASE_BOUNCE_INOUT:) (const)
-- [EASE_COUNT:](#EASE_COUNT:) (const)
+- [EASE_LINEAR](#EASE_LINEAR) (const)
+- [EASE_QUAD_IN](#EASE_QUAD_IN) (const)
+- [EASE_QUAD_OUT](#EASE_QUAD_OUT) (const)
+- [EASE_QUAD_INOUT](#EASE_QUAD_INOUT) (const)
+- [EASE_CUBIC_IN](#EASE_CUBIC_IN) (const)
+- [EASE_CUBIC_OUT](#EASE_CUBIC_OUT) (const)
+- [EASE_CUBIC_INOUT](#EASE_CUBIC_INOUT) (const)
+- [EASE_QUART_IN](#EASE_QUART_IN) (const)
+- [EASE_QUART_OUT](#EASE_QUART_OUT) (const)
+- [EASE_QUART_INOUT](#EASE_QUART_INOUT) (const)
+- [EASE_QUINT_IN](#EASE_QUINT_IN) (const)
+- [EASE_QUINT_OUT](#EASE_QUINT_OUT) (const)
+- [EASE_QUINT_INOUT](#EASE_QUINT_INOUT) (const)
+- [EASE_SINE_IN](#EASE_SINE_IN) (const)
+- [EASE_SINE_OUT](#EASE_SINE_OUT) (const)
+- [EASE_SINE_INOUT](#EASE_SINE_INOUT) (const)
+- [EASE_EXPO_IN](#EASE_EXPO_IN) (const)
+- [EASE_EXPO_OUT](#EASE_EXPO_OUT) (const)
+- [EASE_EXPO_INOUT](#EASE_EXPO_INOUT) (const)
+- [EASE_CIRC_IN](#EASE_CIRC_IN) (const)
+- [EASE_CIRC_OUT](#EASE_CIRC_OUT) (const)
+- [EASE_CIRC_INOUT](#EASE_CIRC_INOUT) (const)
+- [EASE_BACK_IN](#EASE_BACK_IN) (const)
+- [EASE_BACK_OUT](#EASE_BACK_OUT) (const)
+- [EASE_BACK_INOUT](#EASE_BACK_INOUT) (const)
+- [EASE_ELASTIC_IN](#EASE_ELASTIC_IN) (const)
+- [EASE_ELASTIC_OUT](#EASE_ELASTIC_OUT) (const)
+- [EASE_ELASTIC_INOUT](#EASE_ELASTIC_INOUT) (const)
+- [EASE_BOUNCE_IN](#EASE_BOUNCE_IN) (const)
+- [EASE_BOUNCE_OUT](#EASE_BOUNCE_OUT) (const)
+- [EASE_BOUNCE_INOUT](#EASE_BOUNCE_INOUT) (const)
+- [EASE_COUNT](#EASE_COUNT) (const)
 - [tween_ease_name](#tween_ease_name) (function)
 - [tween_ease](#tween_ease) (function)
 - [tween_lerp](#tween_lerp) (function)
@@ -55,8 +55,8 @@
 - [tween_value](#tween_value) (function)
 - [tween_value2](#tween_value2) (function)
 - [tween_value3](#tween_value3) (function)
-- [TWEEN_SEQUENCE:](#TWEEN_SEQUENCE:) (const)
-- [TWEEN_PARALLEL:](#TWEEN_PARALLEL:) (const)
+- [TWEEN_SEQUENCE](#TWEEN_SEQUENCE) (const)
+- [TWEEN_PARALLEL](#TWEEN_PARALLEL) (const)
 - [TweenGroup](#TweenGroup) (struct)
 - [tween_group_new](#tween_group_new) (function)
 - [tween_group_add](#tween_group_add) (function)
@@ -67,7 +67,7 @@
 - [tween_group_update](#tween_group_update) (function)
 - [tween_group_value](#tween_group_value) (function)
 
-## EASE_LINEAR:
+## EASE_LINEAR
 
 ```fides
 pub const EASE_LINEAR: i64 = 0;
@@ -77,7 +77,7 @@ pub const EASE_LINEAR: i64 = 0;
 
 ---
 
-## EASE_QUAD_IN:
+## EASE_QUAD_IN
 
 ```fides
 pub const EASE_QUAD_IN: i64 = 1;
@@ -87,7 +87,7 @@ pub const EASE_QUAD_IN: i64 = 1;
 
 ---
 
-## EASE_QUAD_OUT:
+## EASE_QUAD_OUT
 
 ```fides
 pub const EASE_QUAD_OUT: i64 = 2;
@@ -97,7 +97,7 @@ pub const EASE_QUAD_OUT: i64 = 2;
 
 ---
 
-## EASE_QUAD_INOUT:
+## EASE_QUAD_INOUT
 
 ```fides
 pub const EASE_QUAD_INOUT: i64 = 3;
@@ -107,7 +107,7 @@ pub const EASE_QUAD_INOUT: i64 = 3;
 
 ---
 
-## EASE_CUBIC_IN:
+## EASE_CUBIC_IN
 
 ```fides
 pub const EASE_CUBIC_IN: i64 = 4;
@@ -117,7 +117,7 @@ pub const EASE_CUBIC_IN: i64 = 4;
 
 ---
 
-## EASE_CUBIC_OUT:
+## EASE_CUBIC_OUT
 
 ```fides
 pub const EASE_CUBIC_OUT: i64 = 5;
@@ -127,7 +127,7 @@ pub const EASE_CUBIC_OUT: i64 = 5;
 
 ---
 
-## EASE_CUBIC_INOUT:
+## EASE_CUBIC_INOUT
 
 ```fides
 pub const EASE_CUBIC_INOUT: i64 = 6;
@@ -137,7 +137,7 @@ pub const EASE_CUBIC_INOUT: i64 = 6;
 
 ---
 
-## EASE_QUART_IN:
+## EASE_QUART_IN
 
 ```fides
 pub const EASE_QUART_IN: i64 = 7;
@@ -147,7 +147,7 @@ pub const EASE_QUART_IN: i64 = 7;
 
 ---
 
-## EASE_QUART_OUT:
+## EASE_QUART_OUT
 
 ```fides
 pub const EASE_QUART_OUT: i64 = 8;
@@ -157,7 +157,7 @@ pub const EASE_QUART_OUT: i64 = 8;
 
 ---
 
-## EASE_QUART_INOUT:
+## EASE_QUART_INOUT
 
 ```fides
 pub const EASE_QUART_INOUT: i64 = 9;
@@ -167,7 +167,7 @@ pub const EASE_QUART_INOUT: i64 = 9;
 
 ---
 
-## EASE_QUINT_IN:
+## EASE_QUINT_IN
 
 ```fides
 pub const EASE_QUINT_IN: i64 = 10;
@@ -177,7 +177,7 @@ pub const EASE_QUINT_IN: i64 = 10;
 
 ---
 
-## EASE_QUINT_OUT:
+## EASE_QUINT_OUT
 
 ```fides
 pub const EASE_QUINT_OUT: i64 = 11;
@@ -187,7 +187,7 @@ pub const EASE_QUINT_OUT: i64 = 11;
 
 ---
 
-## EASE_QUINT_INOUT:
+## EASE_QUINT_INOUT
 
 ```fides
 pub const EASE_QUINT_INOUT: i64 = 12;
@@ -197,7 +197,7 @@ pub const EASE_QUINT_INOUT: i64 = 12;
 
 ---
 
-## EASE_SINE_IN:
+## EASE_SINE_IN
 
 ```fides
 pub const EASE_SINE_IN: i64 = 13;
@@ -207,7 +207,7 @@ pub const EASE_SINE_IN: i64 = 13;
 
 ---
 
-## EASE_SINE_OUT:
+## EASE_SINE_OUT
 
 ```fides
 pub const EASE_SINE_OUT: i64 = 14;
@@ -217,7 +217,7 @@ pub const EASE_SINE_OUT: i64 = 14;
 
 ---
 
-## EASE_SINE_INOUT:
+## EASE_SINE_INOUT
 
 ```fides
 pub const EASE_SINE_INOUT: i64 = 15;
@@ -227,7 +227,7 @@ pub const EASE_SINE_INOUT: i64 = 15;
 
 ---
 
-## EASE_EXPO_IN:
+## EASE_EXPO_IN
 
 ```fides
 pub const EASE_EXPO_IN: i64 = 16;
@@ -237,7 +237,7 @@ pub const EASE_EXPO_IN: i64 = 16;
 
 ---
 
-## EASE_EXPO_OUT:
+## EASE_EXPO_OUT
 
 ```fides
 pub const EASE_EXPO_OUT: i64 = 17;
@@ -247,7 +247,7 @@ pub const EASE_EXPO_OUT: i64 = 17;
 
 ---
 
-## EASE_EXPO_INOUT:
+## EASE_EXPO_INOUT
 
 ```fides
 pub const EASE_EXPO_INOUT: i64 = 18;
@@ -257,7 +257,7 @@ pub const EASE_EXPO_INOUT: i64 = 18;
 
 ---
 
-## EASE_CIRC_IN:
+## EASE_CIRC_IN
 
 ```fides
 pub const EASE_CIRC_IN: i64 = 19;
@@ -267,7 +267,7 @@ pub const EASE_CIRC_IN: i64 = 19;
 
 ---
 
-## EASE_CIRC_OUT:
+## EASE_CIRC_OUT
 
 ```fides
 pub const EASE_CIRC_OUT: i64 = 20;
@@ -277,7 +277,7 @@ pub const EASE_CIRC_OUT: i64 = 20;
 
 ---
 
-## EASE_CIRC_INOUT:
+## EASE_CIRC_INOUT
 
 ```fides
 pub const EASE_CIRC_INOUT: i64 = 21;
@@ -287,7 +287,7 @@ pub const EASE_CIRC_INOUT: i64 = 21;
 
 ---
 
-## EASE_BACK_IN:
+## EASE_BACK_IN
 
 ```fides
 pub const EASE_BACK_IN: i64 = 22;
@@ -297,7 +297,7 @@ pub const EASE_BACK_IN: i64 = 22;
 
 ---
 
-## EASE_BACK_OUT:
+## EASE_BACK_OUT
 
 ```fides
 pub const EASE_BACK_OUT: i64 = 23;
@@ -307,7 +307,7 @@ pub const EASE_BACK_OUT: i64 = 23;
 
 ---
 
-## EASE_BACK_INOUT:
+## EASE_BACK_INOUT
 
 ```fides
 pub const EASE_BACK_INOUT: i64 = 24;
@@ -317,7 +317,7 @@ pub const EASE_BACK_INOUT: i64 = 24;
 
 ---
 
-## EASE_ELASTIC_IN:
+## EASE_ELASTIC_IN
 
 ```fides
 pub const EASE_ELASTIC_IN: i64 = 25;
@@ -327,7 +327,7 @@ pub const EASE_ELASTIC_IN: i64 = 25;
 
 ---
 
-## EASE_ELASTIC_OUT:
+## EASE_ELASTIC_OUT
 
 ```fides
 pub const EASE_ELASTIC_OUT: i64 = 26;
@@ -337,7 +337,7 @@ pub const EASE_ELASTIC_OUT: i64 = 26;
 
 ---
 
-## EASE_ELASTIC_INOUT:
+## EASE_ELASTIC_INOUT
 
 ```fides
 pub const EASE_ELASTIC_INOUT: i64 = 27;
@@ -347,7 +347,7 @@ pub const EASE_ELASTIC_INOUT: i64 = 27;
 
 ---
 
-## EASE_BOUNCE_IN:
+## EASE_BOUNCE_IN
 
 ```fides
 pub const EASE_BOUNCE_IN: i64 = 28;
@@ -357,7 +357,7 @@ pub const EASE_BOUNCE_IN: i64 = 28;
 
 ---
 
-## EASE_BOUNCE_OUT:
+## EASE_BOUNCE_OUT
 
 ```fides
 pub const EASE_BOUNCE_OUT: i64 = 29;
@@ -367,7 +367,7 @@ pub const EASE_BOUNCE_OUT: i64 = 29;
 
 ---
 
-## EASE_BOUNCE_INOUT:
+## EASE_BOUNCE_INOUT
 
 ```fides
 pub const EASE_BOUNCE_INOUT: i64 = 30;
@@ -377,7 +377,7 @@ pub const EASE_BOUNCE_INOUT: i64 = 30;
 
 ---
 
-## EASE_COUNT:
+## EASE_COUNT
 
 Number of easing kinds (0 .. EASE_COUNT - 1).
 
@@ -759,7 +759,7 @@ pub fn tween_value3(tw: &Tween) -> vec3 {
 
 ---
 
-## TWEEN_SEQUENCE:
+## TWEEN_SEQUENCE
 
 ```fides
 pub const TWEEN_SEQUENCE: i64 = 0;
@@ -769,7 +769,7 @@ pub const TWEEN_SEQUENCE: i64 = 0;
 
 ---
 
-## TWEEN_PARALLEL:
+## TWEEN_PARALLEL
 
 ```fides
 pub const TWEEN_PARALLEL: i64 = 1;
@@ -950,4 +950,4 @@ pub fn tween_group_value(g: &TweenGroup, i: i64, c: i64) -> f64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

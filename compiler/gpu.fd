@@ -30,6 +30,7 @@ use vec;
 use string;
 use compiler::ir;
 use compiler::ast;  // Wrapper structs for tuple-like data (Fides has no tuples)
+use compiler::checks;  // FC126: peir_inst_operands (the values a kernel reads)
 pub struct GpuStrI64 {
     pub a: str,
     pub b: i64,
@@ -115,6 +116,123 @@ const SPV_MODE_LOCAL_SIZE: i64 = 17;
 const SPV_SC_FUNCTION: i64 = 7;
 
 // --- Reading the IR (both generators) ---
+
+// FC126: an instruction left without a translation was a warning, its
+// result 0 (a kernel calling a helper computed 0): `fid gpu` now stops
+// unless --allow-untranslated asks for the old behaviour
+// (gpu_set_allow_untranslated); gpu_untranslated() is the count of the
+// last generation.
+var g_gpu_allow_untranslated: bool = false;
+var g_gpu_untranslated: i64 = 0;
+
+pub fn gpu_set_allow_untranslated(on: bool) {
+    g_gpu_allow_untranslated = on;
+}
+
+pub fn gpu_untranslated() -> i64 {
+    return g_gpu_untranslated;
+}
+
+/// FC126: does the kernel (gpu_kernel_index) call a function? `fid gpu`
+/// inlines first then (main.fd cmd_gpu).
+pub fn gpu_kernel_has_call(module: &IrModule) -> bool {
+    val ki: i64 = gpu_kernel_index(module);
+    if ki < 0 {
+        return false;
+    }
+    var f: IrFunction = module.functions.get(ki).func;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match IrFunction_get_inst(&f, ids.get(k)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Call(_, _, _, _) => {
+                            return true;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return false;
+}
+
+// FC126: the values some instruction of the function being written reads
+// (gpu_used_values, set by both generators' gen_function)
+var g_gpu_used: Vec<bool> = Vec::new();
+
+/// FC126: which values of `f` an instruction reads.
+fn gpu_used_values(f: &IrFunction) -> Vec<bool> {
+    var used: Vec<bool> = Vec::new();
+    var z: i64 = 0;
+    while z <= f.next_value {
+        used.push(false);
+        z = z + 1;
+    }
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            var ops: Vec<i64> = Vec::new();
+            peir_inst_operands(peir_inst_of(f, ids.get(k)), &mut ops);
+            var o: i64 = 0;
+            while o < ops.len() {
+                val v: i64 = ops.get(o);
+                if v >= 0 && v < used.len() {
+                    used.set(v, true);
+                }
+                o = o + 1;
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return used;
+}
+
+/// FC126: a constant or cast nothing reads (the inliner leaves the cast of
+/// the environment argument): not written, and not untranslated.
+fn gpu_dead(id: i64, inst: Inst) -> bool {
+    if id >= 0 && id < g_gpu_used.len() && g_gpu_used.get(id) {
+        return false;
+    }
+    match inst {
+        Inst::ConstInt(_, _) => {
+            return true;
+        }
+        Inst::ConstFloat(_, _) => {
+            return true;
+        }
+        Inst::ConstBool(_) => {
+            return true;
+        }
+        Inst::ConstNull(_) => {
+            return true;
+        }
+        Inst::BitCast(_, _, _) => {
+            return true;
+        }
+        Inst::IntExtend(_, _, _) => {
+            return true;
+        }
+        Inst::IntTrunc(_, _, _) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
 
 /// The kernel to write: the first @kernel function, else `main`, else -1.
 fn gpu_kernel_index(module: &IrModule) -> i64 {
@@ -291,9 +409,10 @@ fn gpu_is_slot(slots: &Vec<bool>, id: i64) -> bool {
 // block is one of our own: the variables, then a branch to the IR entry
 // block (an entry block may not be a branch target).
 //
-// Not translated (counted in `skipped`, reported on stderr): calls,
-// memory other than scalar slots, floats, prints, dyn values. Their results
-// are 0. Parameters are not bound to buffers (they start at 0). Branches
+// Not translated (counted in `skipped`, an error since FC126 unless
+// --allow-untranslated, then their results are 0): calls `fid gpu` could
+// not inline, memory other than scalar slots, floats, prints, dyn values.
+// Parameters are not bound to buffers (they start at 0). Branches
 // are written as an unstructured CFG: a Vulkan validator (Shader
 // capability) requires OpSelectionMerge / OpLoopMerge, which this
 // generator does not write; straight-line kernels are valid.
@@ -691,6 +810,7 @@ pub fn SpirVCodeGen_gen_function(self: &mut SpirVCodeGen, func: &IrFunction) -> 
         pi = pi + 1;
     }
     var slots: Vec<bool> = gpu_slots(func);
+    g_gpu_used = gpu_used_values(func);
     var order: Vec<i64> = gpu_block_order(func);
     var bi: i64 = 0;
     while bi < order.len() {
@@ -710,7 +830,9 @@ pub fn SpirVCodeGen_gen_block(self: &mut SpirVCodeGen, func: &IrFunction, block:
         var id: i64 = block.instructions.get(i);
         match IrFunction_get_inst(func, id) {
             OptInst::Some(inst) => {
-                ended = SpirVCodeGen_gen_inst(self, func, id, inst, slots);
+                if !gpu_dead(id, inst) {
+                    ended = SpirVCodeGen_gen_inst(self, func, id, inst, slots);
+                }
             }
             OptInst::None => {
             }
@@ -1135,6 +1257,7 @@ pub fn PtxCodeGen_gen_function(self: &mut PtxCodeGen, name: str, func: &IrFuncti
 
     // The entry block first: execution starts at the top
     var slots: Vec<bool> = gpu_slots(func);
+    g_gpu_used = gpu_used_values(func);
     var order: Vec<i64> = gpu_block_order(func);
     var bi: i64 = 0;
     while bi < order.len() {
@@ -1154,7 +1277,9 @@ pub fn PtxCodeGen_gen_block(self: &mut PtxCodeGen, func: &IrFunction, block: Bas
         var id: i64 = block.instructions.get(i);
         match IrFunction_get_inst(func, id) {
             OptInst::Some(inst) => {
-                ended = PtxCodeGen_gen_inst(self, func, id, inst, slots);
+                if !gpu_dead(id, inst) {
+                    ended = PtxCodeGen_gen_inst(self, func, id, inst, slots);
+                }
             }
             OptInst::None => {
             }
@@ -1354,8 +1479,13 @@ pub fn PtxCodeGen_gen_inst(self: &mut PtxCodeGen, func: &IrFunction, id: i64, in
 pub fn generate_spirv(module: &IrModule) -> Vec<i64> {
     var gen: SpirVCodeGen = SpirVCodeGen_new();
     SpirVCodeGen_gen_module(&mut gen, module);
+    g_gpu_untranslated = gen.skipped;
     if gen.skipped > 0 {
-        p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no SPIR-V translation (calls, memory, floats); their results are 0\n");
+        if g_gpu_allow_untranslated {
+            p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no SPIR-V translation (calls, memory, floats); their results are 0\n");
+        } else {
+            p_eprint_str("error: fid gpu: " + int_to_str(gen.skipped) + " instructions have no SPIR-V translation (calls the inliner could not remove, memory, floats)\n    Fix: keep the kernel to integer arithmetic on its parameters, locals and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
+        }
     }
     return gen.words;
 }
@@ -1370,8 +1500,13 @@ pub fn generate_spirv_text(module: &IrModule) -> str {
 pub fn generate_ptx(module: &IrModule) -> str {
     var gen: PtxCodeGen = PtxCodeGen_new();
     PtxCodeGen_gen_module(&mut gen, module);
+    g_gpu_untranslated = gen.skipped;
     if gen.skipped > 0 {
-        p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no PTX translation (calls, memory, floats); their results are 0\n");
+        if g_gpu_allow_untranslated {
+            p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no PTX translation (calls, memory, floats); their results are 0\n");
+        } else {
+            p_eprint_str("error: fid gpu: " + int_to_str(gen.skipped) + " instructions have no PTX translation (calls the inliner could not remove, memory, floats)\n    Fix: keep the kernel to integer arithmetic on its parameters, locals and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
+        }
     }
     return gen.output;
 }

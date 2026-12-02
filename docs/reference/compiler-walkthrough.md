@@ -82,7 +82,7 @@ cargo run -- test
 | `ccompile <file.fd> -o <out>` | C codegen pipeline: lex → parse → typecheck → lower → C source → `gcc`/`clang` → executable |
 | `run <file.fd> [--leaks] [--checked-alloc]` | Interpret the IR (no external tools). `--leaks` / `--checked-alloc` run the program through C with the debug allocator. |
 | `check <file.fd>` | Type, borrow and escape checks only |
-| `qualify <file.fd> [-o out.json]` | Safety evidence as JSON: compiler and source hashes, check result, annotated functions, each rule with its tests ([safety-rules.md](safety-rules.md)). Always "NOT_QUALIFIED". |
+| `qualify <file.fd> [-o out.json]` | Safety evidence as JSON: compiler and source hashes, check result, annotated functions, each rule with its tests ([safety-rules.md](safety-rules.md)). "QUALIFIED" when the checks pass, no unsafe code outside the stdlib is reached and lint has no warning, else "NOT_QUALIFIED" with the reasons (CN56). |
 | `audit <file.fd> [--stdlib] [--strict]` | List the `unsafe` code a program reaches, with its `// SAFETY:` comments |
 | `ir <file.fd>` | Lex → parse → typecheck → lower → print SSA IR |
 | `pir <file.fd> [1\|2\|3\|all] [--opt]` | `fidesc`: lower to PIR (L1/L2/L3) and print; `--opt` runs optimization passes. `fid` has no PIR path since Nov 17 (MI18): `pir` only says where its views went |

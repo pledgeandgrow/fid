@@ -1,0 +1,187 @@
+// MMU page-table layout math for ARM64 (4 KB granule, up to 48-bit VA)
+// and RISC-V (Sv39 and Sv48) — the bit layouts, index extraction,
+// descriptor construction and control-register values a bare-metal kernel
+// needs, as pure integer functions testable without hardware. The x86
+// model is tests/bootstrap/test_bare_paging.fd (inline PML4/PD writes);
+// this module is the ARM/RISC-V counterpart of stdlib/uart.fd: the layout
+// knowledge, so kernel code does not re-derive the bit fields.
+//
+// Writing the tables themselves is MMIO of ordinary memory: volatile.fd.
+module pagetable;
+use vec;
+
+// ─── ARM64, 4 KB granule ───────────────────────────────────────────────
+// One entry per level covers: L0 512 GB, L1 1 GB (block), L2 2 MB
+// (block), L3 4 KB (page). 512 entries a table, 9 bits an index.
+
+/// The level-0 index of a virtual address.
+///
+/// Example:
+///   assert_eq(arm64_l0_index(0), 0);
+///   assert_eq(arm64_l1_index(0x40000000), 1);
+///   assert_eq(arm64_l2_index(0x40000000), 0);
+///   assert_eq(arm64_l3_index(0x40001000), 1);
+///   assert_eq(arm64_pte_table(0x1000), 0x1003);
+pub fn arm64_l0_index(va: i64) -> i64 {
+    return (va >> 39) & 511;
+}
+
+/// The level-1 index (1 GB granularity).
+pub fn arm64_l1_index(va: i64) -> i64 {
+    return (va >> 30) & 511;
+}
+
+/// The level-2 index (2 MB granularity).
+pub fn arm64_l2_index(va: i64) -> i64 {
+    return (va >> 21) & 511;
+}
+
+/// The level-3 index (4 KB granularity).
+pub fn arm64_l3_index(va: i64) -> i64 {
+    return (va >> 12) & 511;
+}
+
+// Descriptor type bits: bit 0 valid; bit 1 set for a table (levels 0-2)
+// and for a page (level 3), clear for a block (levels 1-2).
+
+/// A table descriptor: the next table's 4 KB-aligned physical address
+/// plus valid+table.
+pub fn arm64_pte_table(next_phys: i64) -> i64 {
+    return (next_phys & 0xFFFFFFFFF000) + 3;
+}
+
+/// A block descriptor for level 1 (1 GB) or level 2 (2 MB): the physical
+/// base plus valid (bit 1 clear says block) plus the attribute bits
+/// (arm64_attrs_*).
+pub fn arm64_pte_block(phys: i64, attrs: i64) -> i64 {
+    return (phys & 0xFFFFFFFFF000) + 1 + attrs;
+}
+
+/// A page descriptor for level 3 (4 KB).
+///
+/// Example:
+///   assert_eq(arm64_pte_page(0x2000, 0), 0x2003);
+///   assert_eq(arm64_attrs_normal_rw(), 1792);
+///   assert_eq(arm64_attrs_device(), 1028);
+pub fn arm64_pte_page(phys: i64, attrs: i64) -> i64 {
+    return (phys & 0xFFFFFFFFF000) + 3 + attrs;
+}
+
+// Attribute bits (in the descriptor, not in the output address field):
+// AttrIndx bits 4:2, NS bit 5, AP bits 7:6, SH bits 9:8, AF bit 10,
+// nG bit 11, PXN bit 53, UXN bit 54. AP 00 is read/write at EL1 only;
+// SH 11 (bits 9:8) is inner shareable.
+
+/// Attributes of ordinary RAM at EL1: AF set, inner shareable,
+/// AttrIndx 0 (normal memory in arm64_mair_std), RW at EL1.
+pub fn arm64_attrs_normal_rw() -> i64 {
+    return 1024 + 768;
+}
+// AF | (SH=3 << 8)
+
+/// Attributes of device memory at EL1: AF set, AttrIndx 1
+/// (device-nGnRE in arm64_mair_std), not shareable.
+pub fn arm64_attrs_device() -> i64 {
+    return 1024 + 4;
+}
+// AF | (AttrIndx=1 << 2)
+
+/// The MAIR_EL1 value these attributes index: byte 0 = 0xFF (normal,
+/// write-back cacheable), byte 1 = 0x04 (device-nGnRE).
+pub fn arm64_mair_std() -> i64 {
+    return 255 + 1024;
+}
+// 0xFF | (0x04 << 8) = 0x04FF
+
+/// PXN+UXN as an attrs addition for memory no one may execute
+/// (bit 53 + bit 54).
+pub fn arm64_attrs_nx() -> i64 {
+    return 27021597764222976;
+}
+// 2^53 + 2^54
+
+/// PXN alone (bit 53): the kernel cannot execute it.
+pub fn arm64_bit_pxn() -> i64 {
+    return 9007199254740992;
+}
+
+/// UXN alone (bit 54): user mode cannot execute it.
+pub fn arm64_bit_uxn() -> i64 {
+    return 18014398509481984;
+}
+
+// ─── RISC-V Sv39 / Sv48 ────────────────────────────────────────────────
+// PTE: bits 9:0 flags, bits 53:10 the physical page number (phys >> 12).
+// Flags: V=1 R=2 W=4 X=8 U=16 G=32 A=64 D=128. A leaf has any of R/W/X;
+// a pointer to the next level is V alone.
+
+/// The flag bits.
+///
+/// Example:
+///   assert_eq(rv_flags_rw(), 199);
+///   assert_eq(rv_flags_rx(), 75);
+///   assert_eq(sv39_vpn0(0x1000), 1);
+///   assert_eq(sv39_vpn1(0x200000), 1);
+///   assert_eq(rv_pte(0x2000, 199), 2247);
+pub fn rv_flag_v() -> i64 {
+    return 1;
+}
+pub fn rv_flags_rw() -> i64 {
+    return 199;
+}
+// V|R|W|A|D: kernel read/write data
+pub fn rv_flags_rx() -> i64 {
+    return 75;
+}
+// V|R|X|A: kernel text
+pub fn rv_flags_rwx() -> i64 {
+    return 207;
+}
+// V|R|W|X|A|D: everything (a kernel bring-up convenience)
+
+/// A page-table entry: the physical address's page number in bits 53:10,
+/// plus flags.
+pub fn rv_pte(phys: i64, flags: i64) -> i64 {
+    return ((phys >> 12) << 10) + flags;
+}
+
+/// A pointer entry to the next level's table (valid, no R/W/X).
+pub fn rv_pte_table(next_phys: i64) -> i64 {
+    return rv_pte(next_phys, 1);
+}
+
+/// Sv39 virtual-address indices: 9 bits a level, three levels.
+pub fn sv39_vpn0(va: i64) -> i64 {
+    return (va >> 12) & 511;
+}
+pub fn sv39_vpn1(va: i64) -> i64 {
+    return (va >> 21) & 511;
+}
+pub fn sv39_vpn2(va: i64) -> i64 {
+    return (va >> 30) & 511;
+}
+
+/// Sv48 adds a fourth level over bits 47:39.
+pub fn sv48_vpn3(va: i64) -> i64 {
+    return (va >> 39) & 511;
+}
+
+// i64 min without an overflowing literal: the mode bits of satp set the
+// sign bit, so the value is negative as a signed i64 — the bit pattern is
+// what the hardware sees.
+fn rv_i64_min() -> i64 {
+    return 0 - 9223372036854775807 - 1;
+}
+
+/// The satp value for Sv39: mode 8 in bits 63:60 plus the root table's
+/// physical page number. Negative as a signed i64 (the sign bit is the
+/// mode's top bit); e.g. root 0x1000 gives -9223372036854775807.
+pub fn rv_satp_sv39(root_phys: i64) -> i64 {
+    return (root_phys >> 12) + rv_i64_min();
+}
+
+/// The satp value for Sv48: mode 9 (one more 2^60).
+pub fn rv_satp_sv48(root_phys: i64) -> i64 {
+    return (root_phys >> 12) + rv_i64_min() + 1152921504606846976;
+}
+// 2^60 = 1152921504606846976

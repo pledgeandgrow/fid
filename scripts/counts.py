@@ -1,31 +1,40 @@
 #!/usr/bin/env python3
-"""CN85 (cons-roadmap): the numbers the documents quote, printed from one
-place so docs stop repeating hand-typed counts.
+"""CN85: project counts have one generated source of truth.
 
-    python3 scripts/counts.py
+    python3 scripts/counts.py                         print the counts
+    python3 scripts/counts.py --write docs/reference/counts.md
+    python3 scripts/counts.py --check docs/reference/counts.md
 
-Prints: stdlib modules, compiler modules and lines, suite test files,
-bootstrap test files, roadmap goal counts (done/partial/open) per file.
+The generated Markdown deliberately has no date or commit hash: it changes
+only when a counted file changes, so CI can compare it byte for byte.
 """
+import argparse
 import glob
+import json
 import os
 import re
+import subprocess
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def files(pattern):
+    return sorted(glob.glob(os.path.join(ROOT, pattern), recursive=True))
+
+
 def count_lines(pattern):
     n = 0
-    for f in glob.glob(os.path.join(ROOT, pattern)):
+    fs = files(pattern)
+    for f in fs:
         with open(f, encoding="cp1252", errors="replace") as fh:
             n += sum(1 for _ in fh)
-    return n
+    return len(fs), n
 
 
 def roadmap(path):
     try:
-        text = open(os.path.join(ROOT, path), encoding="cp1252",
-                    errors="replace").read()
+        text = open(path, encoding="cp1252", errors="replace").read()
     except OSError:
         return None
     done = len(re.findall(r"^- \[x\]", text, re.M))
@@ -34,19 +43,230 @@ def roadmap(path):
     return done, part, open_
 
 
-stdlib = len(glob.glob(os.path.join(ROOT, "stdlib", "*.fd")))
-compiler = len(glob.glob(os.path.join(ROOT, "compiler", "*.fd")))
-tests = len(glob.glob(os.path.join(ROOT, "tests", "**", "*.fd"), recursive=True))
-bootstrap = len(glob.glob(os.path.join(ROOT, "tests", "bootstrap", "*.fd")))
+def collect():
+    d = {}
+    d["stdlib_modules"] = len(files("stdlib/*.fd"))
+    d["compiler_modules"] = len(files("compiler/*.fd"))
+    d["compiler_files"], d["compiler_lines"] = count_lines("compiler/*.fd")
+    d["stdlib_files"], d["stdlib_lines"] = count_lines("stdlib/*.fd")
+    d["rust_files"], d["rust_lines"] = count_lines("src/*.rs")
+    d["tools_files"], d["tools_lines"] = count_lines("tools/*.fd")
+    d["pe_runtime_files"], d["pe_runtime_lines"] = count_lines("stdlib/pe_runtime/*.fd")
+    d["linux_runtime_files"], d["linux_runtime_lines"] = count_lines("stdlib/linux_runtime/*.fd")
+    d["tests_all"] = len(files("tests/**/*.fd"))
+    d["bootstrap"] = len(files("tests/bootstrap/*.fd"))
+    d["selfhost"] = len(files("tests/selfhost/*.fd"))
+    d["conformance"] = len(files("tests/conformance/**/*.fd"))
+    d["conformance_helpers"] = len(files("tests/conformance/_modules/*.fd"))
+    d["leaks"] = len(files("tests/leaks/*.fd"))
+    d["nattools_fd"] = len(files("tests/nattools/*.fd"))
+    d["nattools_sh"] = len(files("tests/nattools/*.sh"))
+    d["projects"] = len(files("tests/projects/**/*.fd"))
+    d["verify"] = len(files("tests/verify/**/*.fd"))
+    d["tooling_fd"] = len(files("tests/tooling/*.fd"))
+    d["tooling_scripts"] = len(files("tests/tooling/*.sh")) + len(files("tests/tooling/*.py"))
+    d["examples"] = len(files("examples/*.fd"))
+    d["workflows"] = len(files(".github/workflows/*.yml")) + len(files(".github/workflows/*.yaml"))
+    d["module_docs"] = len(files("docs/file-analysis/*.md"))
+    d["installer_files"] = len(files("installer/*"))
+    maps = []
+    for f in sorted(files("docs/roadmap/*.md")):
+        r = roadmap(f)
+        if r:
+            maps.append((os.path.basename(f),) + r)
+    d["roadmaps"] = maps
+    return d
 
-print(f"stdlib modules:      {stdlib}")
-print(f"compiler modules:    {compiler}")
-print(f"compiler lines:      {count_lines('compiler/*.fd'):,}")
-print(f"stdlib lines:        {count_lines('stdlib/*.fd'):,}")
-print(f"test files (all):    {tests}")
-print(f"bootstrap tests:     {bootstrap}")
-print()
-for f in sorted(glob.glob(os.path.join(ROOT, "docs", "roadmap", "*.md"))):
-    r = roadmap(f)
-    if r:
-        print(f"{os.path.basename(f):<28} done {r[0]:>4}  partial {r[1]:>3}  open {r[2]:>3}")
+
+def text(d):
+    out = []
+    out.append(f"stdlib modules:      {d['stdlib_modules']}")
+    out.append(f"compiler modules:    {d['compiler_modules']}")
+    out.append(f"compiler lines:      {d['compiler_lines']:,}")
+    out.append(f"stdlib lines:        {d['stdlib_lines']:,}")
+    out.append(f"test files (all):    {d['tests_all']}")
+    out.append(f"bootstrap tests:     {d['bootstrap']}")
+    out.append("")
+    for name, done, part, open_ in d["roadmaps"]:
+        out.append(f"{name:<28} done {done:>4}  partial {part:>3}  open {open_:>3}")
+    return "\n".join(out) + "\n"
+
+
+def markdown(d):
+    out = []
+    out.append("# Generated project counts")
+    out.append("")
+    out.append("Generated by `python3 scripts/counts.py --write docs/reference/counts.md`.")
+    out.append("Do not copy these numbers into other documents: link here instead")
+    out.append("(cons-roadmap CN85). This file intentionally has no date or commit hash;")
+    out.append("it changes only when the counted files change. Live GitHub release and workflow counts come from `python3 scripts/counts.py --github` rather than this static table.")
+    out.append("")
+    out.append("| Component | Files | Lines |")
+    out.append("|-----------|-------|-------|")
+    rows = [
+        ("Self-hosted compiler (`compiler/*.fd`)", d["compiler_files"], d["compiler_lines"]),
+        ("Rust bootstrap compiler (`src/*.rs`, frozen)", d["rust_files"], d["rust_lines"]),
+        ("Standard library (`stdlib/*.fd`, top level)", d["stdlib_files"], d["stdlib_lines"]),
+        ("Native PE runtime (`stdlib/pe_runtime/*.fd`)", d["pe_runtime_files"], d["pe_runtime_lines"]),
+        ("Native Linux runtime (`stdlib/linux_runtime/*.fd`)", d["linux_runtime_files"], d["linux_runtime_lines"]),
+        ("Tools (`tools/*.fd`)", d["tools_files"], d["tools_lines"]),
+    ]
+    for label, nf, nl in rows:
+        out.append(f"| {label} | {nf} | {nl:,} |")
+    out.append("")
+    out.append("| Test/document area | Count |")
+    out.append("|--------------------|-------|")
+    rows = [
+        ("All `.fd` files under `tests/`", d["tests_all"]),
+        ("Bootstrap tests (`tests/bootstrap/*.fd`)", d["bootstrap"]),
+        ("Self-host tests (`tests/selfhost/*.fd`)", d["selfhost"]),
+        ("Conformance programs (`tests/conformance/**/*.fd`)", d["conformance"]),
+        ("Conformance helper modules (`tests/conformance/_modules/*.fd`)", d["conformance_helpers"]),
+        ("Leak-gate programs (`tests/leaks/*.fd`)", d["leaks"]),
+        ("Native-tool `.fd` files (`tests/nattools/*.fd`)", d["nattools_fd"]),
+        ("Native-tool shell checks (`tests/nattools/*.sh`)", d["nattools_sh"]),
+        ("Project tests (`tests/projects/**/*.fd`)", d["projects"]),
+        ("Verification tests (`tests/verify/**/*.fd`)", d["verify"]),
+        ("Tooling `.fd` files (`tests/tooling/*.fd`)", d["tooling_fd"]),
+        ("Tooling scripts (`tests/tooling/*.sh` + `*.py`)", d["tooling_scripts"]),
+        ("Examples (`examples/*.fd`)", d["examples"]),
+        ("Compiler module docs (`docs/file-analysis/*.md`)", d["module_docs"]),
+        ("CI workflows (`.github/workflows/*.yml` + `.yaml`)", d["workflows"]),
+        ("Installer directory entries (`installer/*`)", d["installer_files"]),
+    ]
+    for label, n in rows:
+        out.append(f"| {label} | {n} |")
+    out.append("")
+    out.append("| Roadmap file | Done | Partial | Open |")
+    out.append("|--------------|------|---------|------|")
+    for name, done, part, open_ in d["roadmaps"]:
+        out.append(f"| `{name}` | {done} | {part} | {open_} |")
+    out.append("")
+    return "\n".join(out)
+
+
+def gh_api_json(path):
+    raw = subprocess.check_output(["gh", "api", path], text=True)
+    return json.loads(raw)
+
+
+def github_counts():
+    """Live GitHub counts that status documents quote.
+
+    These are deliberately printed rather than written into counts.md: they
+    change outside the commit, so a byte-fresh generated file must not depend
+    on them. CI uses the tree audit; people and release checks use this mode
+    when they need the current GitHub numbers.
+    """
+    repo = subprocess.check_output(
+        ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+        text=True,
+    ).strip()
+    out = {"repository": repo}
+    rel = gh_api_json(f"repos/{repo}/releases?per_page=1")[0]
+    out["latest_release_tag"] = rel.get("tag_name", "")
+    out["latest_release_prerelease"] = bool(rel.get("prerelease"))
+    out["latest_release_assets"] = len(rel.get("assets", []))
+    workflows = {}
+    for wf in ["ci.yml", "tier1.yml", "macos-native.yml", "suite-all.yml", "verify-weekly.yml"]:
+        try:
+            data = gh_api_json(f"repos/{repo}/actions/workflows/{wf}/runs?per_page=1")
+            workflows[wf] = int(data.get("total_count", 0))
+        except Exception:
+            workflows[wf] = -1
+    out["workflow_runs"] = workflows
+    return out
+
+
+def github_text(g):
+    out = [f"github repository:  {g['repository']}"]
+    out.append(f"latest release:     {g['latest_release_tag']} ({'prerelease' if g['latest_release_prerelease'] else 'release'})")
+    out.append(f"release assets:     {g['latest_release_assets']}")
+    for name, count in sorted(g["workflow_runs"].items()):
+        out.append(f"{name + ' runs':<21}{count}")
+    return "\n".join(out) + "\n"
+
+
+def audit(d):
+    """Fail when a living document copies a volatile generated count.
+
+    Dated historical measurements are evidence and may stay. The audit looks
+    for exact current values of the volatile counts outside lines carrying a
+    date/version/commit marker, and requires the overview documents to link
+    to the generated table instead of maintaining a second current table.
+    """
+    docs = [
+        "README.md", "INDEX.md", "AGENTS.md", "docs/reference/status.md",
+        "docs/reference/selfhost.md", "docs/reference/features.md",
+    ]
+    volatile = [
+        ("compiler_lines", "compiler lines"), ("rust_lines", "Rust lines"),
+        ("stdlib_lines", "stdlib lines"), ("tests_all", "test files"),
+        ("bootstrap", "bootstrap tests"), ("conformance", "conformance programs"),
+    ]
+    marker = re.compile(r"(20\d\d|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|v0\.|\b[0-9a-f]{7,10}\b)")
+    bad = []
+    for doc in docs:
+        path = os.path.join(ROOT, doc)
+        try:
+            lines = open(path, encoding="cp1252", errors="replace").read().splitlines()
+        except OSError:
+            bad.append(f"{doc}: missing")
+            continue
+        if "counts.md" not in open(path, encoding="cp1252", errors="replace").read():
+            bad.append(f"{doc}: no link to the generated counts table")
+        for ln, line in enumerate(lines, 1):
+            if marker.search(line):
+                continue
+            for key, label in volatile:
+                v = d[key]
+                if str(v) in line or format(v, ",") in line:
+                    bad.append(f"{doc}:{ln}: copies current {label} ({v:,}); link counts.md instead")
+    if bad:
+        print("counts audit:")
+        for x in bad:
+            print("  " + x)
+        return 1
+    print("counts audit: living documents link the generated table and do not copy volatile counts")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--write", metavar="PATH")
+    ap.add_argument("--check", metavar="PATH")
+    ap.add_argument("--audit", action="store_true")
+    ap.add_argument("--github", action="store_true", help="print live GitHub counts through gh api")
+    a = ap.parse_args()
+    d = collect()
+    if a.github:
+        try:
+            sys.stdout.write(github_text(github_counts()))
+            return 0
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError, IndexError, KeyError) as e:
+            print(f"counts: gh api failed: {e}", file=sys.stderr)
+            return 1
+    if a.audit:
+        return audit(d)
+    if a.write:
+        with open(a.write, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(markdown(d))
+        return 0
+    if a.check:
+        try:
+            got = open(a.check, encoding="utf-8", newline="").read()
+        except OSError as e:
+            print(f"counts: cannot read {a.check}: {e}")
+            return 1
+        want = markdown(d)
+        if got != want:
+            print(f"counts: {a.check} is stale; run python3 scripts/counts.py --write {a.check}")
+            return 1
+        print(f"counts: {a.check} is current")
+        return 0
+    sys.stdout.write(text(d))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -407,8 +407,18 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       one, and it is what runs when AI14 has no library.
       Done when: the numbers are in `docs/perf`, and the result is within
       1e-5 of NumPy.
+      Progress Dec 2: `stdlib/blas.fd`'s Fides fallback now copies A/B once
+      into compact packed 4-row/4-column raw-f32 panels and runs a 4x4
+      register-blocked micro-kernel over those contiguous streams. Exact
+      oracle tests still pass (352 cases). `docs/perf/blas-2026-12-02.md`:
+      11 ms at N=256 (about 3.05 GFLOP/s) and 82 ms at N=512 (about 3.27),
+      roughly 13-19x the documented Nov 28 fallback. Open and structural:
+      NumPy/OpenBLAS is still about 30x faster here; Vec<f32> is not compact
+      contiguous f32, generated C keeps mutable locals in memory, and the
+      compiler has no f32 vector lane type/vectorizer. L2 blocking and the
+      full N=256..4096 comparison remain open.
 
-- [ ] AI16. f32 SIMD lanes (M).
+- [x] AI16. f32 SIMD lanes (M).
       f32x4 and f32x8 in `stdlib/simd.fd`: loads, stores, min, max and a
       fused multiply-add with one rounding (the machine layer has it,
       `nat_ir.fd`; the IR has no instruction for it). AVX2 gives 8 lanes,
@@ -421,11 +431,13 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Nov 28, stopped by request before verification:
       tests/ml/test_simd_f32.fd and tests/nattools/simd_f32_check.sh exist
       (stdlib/simd.fd edits). Not verified.
-      Partly verified Nov 29 (current-tree fid, emit): test_simd_f32 passes
-      1,130 cases — the lane operations against the scalar loops, the fused
-      multiply-add with one rounding. Open: "on every target" — Windows
-      x64/AVX2 is verified here; NEON, RVV and WASM128 are cross-test.sh's,
-      not yet run.
+      Verified Dec 2 with a current-tree compiler: 
+      `tests/nattools/simd_f32_check.sh build/ai16-current/fid.exe` passes
+      all six lanes — x86-64 Linux, AArch64 Linux (qemu), RISC-V 64 Linux
+      (qemu), native Windows (`--nat`), default Windows pe_ir and ccompile —
+      each with 1,130 exact cases, including the one-rounding f32 FMA
+      double-rounding oracle. The earlier `nat_panic_hook` link failures
+      were stale-compiler failures, not lane mismatches.
 
 - [ ] AI17. AVX-512 (M).
       Under `--cpu x86-64-v4`: loads and stores of 512 bits, masked tails
@@ -703,7 +715,7 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       are named errors, config.json (model_type gpt2, n_layer 12) and the
       safetensors index (88 tensors, 5 shards) are read.
 
-- [ ] AI33. Tokenizers (L).
+- [x] AI33. Tokenizers (L).
       SentencePiece Unigram and BPE (`tokenizer.model`), the
       `tokenizers.json` format (byte-level BPE, WordPiece, Unigram, with
       normalisers, pre-tokenizers and decoders), special tokens, an
@@ -714,6 +726,13 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       tokenizers (GPT-2, Llama 3, Qwen2, Mistral, BERT, Gemma among them)
       on a 1,000-sentence corpus with emoji, CJK and malformed UTF-8, and
       encode then decode gives the text back.
+      Verified Nov 30: `stdlib/tokenizer.fd` loads ten pinned
+      `tokenizers.json` files and four SentencePiece `.model` files;
+      `tests/ml/test_tokenizer.fd` passes 32,008 exact checks on both
+      ccompile and emit (ids and decode output for 1,000 corpus sentences,
+      streaming-chunk equivalence, and malformed UTF-8 probes). The run
+      backend is xfail because the interpreter cannot read the ~45 MB of
+      pinned tokenizer data within the harness timeout.
 
 - [x] AI34. PyTorch `.pt` without running pickle (M).
       A torch zip (AI26's reader) and a reader of `data.pkl` that executes
@@ -761,7 +780,7 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
 Proof at the end: a 0.5B model answers from one binary through an
 OpenAI-compatible API.
 
-- [ ] AI37. A decoder block in f32 (L).
+- [x] AI37. A decoder block in f32 (L).
       `stdlib/llm.fd`: from a config and weights to `forward(tokens)`,
       the logits: embedding, RMS norm, RoPE, grouped-query attention with
       a causal mask, a gated MLP (SwiGLU), the residual adds, the final
@@ -772,6 +791,20 @@ OpenAI-compatible API.
       model (weights through AI25) equal PyTorch's within 1e-2 absolute on
       10 prompts, with the same first token on at least 99 of 100
       positions.
+      Verified Dec 2: `stdlib/llm.fd` implements the f32 Llama/Qwen decoder
+      forward — embedding, RMSNorm, rotate-half RoPE, grouped-query causal
+      attention, SwiGLU, residual connections, final norm and tied or
+      untied output head. Weights load through safetensors in F32, BF16 or
+      F16 and Linear matrices are transposed once so prefill projections
+      run as the packed f32 GEMM of AI15. `tests/ml/test_llm.fd` passes
+      1,691 cases on ccompile and emit against a two-layer PyTorch oracle.
+      The real-model oracle is `tests/ml/test_llm_real.fd` (opt-in with
+      `LLM_REAL=1`): Qwen2.5-0.5B-Instruct loaded from its BF16 checkpoint,
+      converted to f32, passes all 10 prompts / 20 summary checks on
+      ccompile. Maximum absolute logit difference was 0.000787
+      (tolerance 0.01), and next-token argmax matched at every one of the
+      46 positions (0 mismatches), generated with
+      `tests/ml/oracle/gen_llm_real.py` from transformers in float32.
 
 - [x] AI38. The KV cache as a real one (M).
       Blocks of a fixed size given to sequences as they grow; a read and
@@ -1498,7 +1531,7 @@ trained in Fides, and a run that resumes bit for bit.
       run, ccompile and emit (test_nn_sdpa/mha/gqa.fd). float64 only (the
       library is f64); no dropout_p.
 
-- [~] AI83. Transformer blocks (M).
+- [x] AI83. Transformer blocks (M).
       An encoder block and a decoder block, pre-norm and post-norm, RoPE
       (`infer.fd` has a version in f64), ALiBi, learned and sinusoidal
       positions, the cache of AI38.
@@ -1519,10 +1552,15 @@ trained in Fides, and a run that resumes bit for bit.
       loss of the entry. ccompile passes the same 24 cases bit for bit;
       `run` passes the finite differences but the 250-step trainings do
       not finish in the harness timeout under the interpreter (xfail,
-      as the sampling chi-square tests). Open: the cache of AI38 is not wired into the
-      decoder; RoPE and ALiBi are verified helpers but not yet wired into a
-      block's attention (needs the sdpa-level variant, since
-      MultiheadAttention does not open its head layout).
+      as the sampling chi-square tests). Closed Nov 30: MultiheadAttention.forward_positional wires RoPE
+      rotations and ALiBi biases into the head-level sdpa path, with the
+      inverse rotations in backward; EncBlock/DecBlock.forward_positional
+      use it, and DecBlock.forward_cached_step performs inference-only
+      cached decoding through AI38's paged KvPool. The causal-mask convention
+      bug in DecBlock (an sdpa-convention mask passed as an MHA attn_mask)
+      is fixed. tests/ml/test_nn_transformer.fd passes 66 cases on ccompile:
+      positional finite differences, cached-step versus whole-sequence
+      equality, the old finite differences and both toy trainings.
       Learned positions Nov 29: test_nn_transformer.fd grows the pe case —
       tr_add_positions takes an Embedding weight (`forward_idx` over [l]
       indices appends d), the pe gradient through it matches central

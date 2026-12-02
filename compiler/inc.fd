@@ -507,24 +507,110 @@ pub fn inc_unit_build_key(command: str, n: i64, start: i64, keep_paths: bool) ->
 /// a unit's object is stored under the C compiler's name already, so its
 /// key leaves CC out: `with_cc` false).
 fn inc_key_env(with_cc: bool) -> str {
-    var k: str = " FIDES_CC_OPT=" + env_or_empty("FIDES_CC_OPT");
+    var k: str = "";
     if with_cc {
-        k = " CC=" + env_or_empty("CC") + k;
+        k = " CC=" + env_or_empty("CC");
     }
-    // Pass-selection env vars change the emitted code: a stamp written under
-    // one FID_IROPT_OFF/FID_IROPT_ON/FID_NAT_OFF set is not the same build.
-    k = k + " FID_IROPT_OFF=" + env_or_empty("FID_IROPT_OFF") + " FID_IROPT_ON=" + env_or_empty("FID_IROPT_ON") + " FID_NAT_OFF=" + env_or_empty("FID_NAT_OFF");
-    // RL5/VF6: a validated build (compiler/tv.fd) is not an unvalidated one
-    k = k + " FID_VALIDATE=" + env_or_empty("FID_VALIDATE");
-    // RL5: a build that runs the pairs of tests/verify/tv is not one that does not
-    k = k + " FID_TV_PAIRS=" + env_or_empty("FID_TV_PAIRS");
-    // VF6: the fault put in on purpose decides what the validation sees
-    k = k + " FID_TV_INJECT=" + env_or_empty("FID_TV_INJECT") + " FID_TV_INJECT_IN=" + env_or_empty("FID_TV_INJECT_IN");
-    // regions freed in one step (proposal 0005) change the lowering
-    k = k + " FID_REGION_ARENA=" + env_or_empty("FID_REGION_ARENA");
+    // FC21: every switch that changes what a build emits, from one registry
+    // (inc_build_env_names), shared with the IR cache's salt (ir_ser.fd
+    // irc_salt)
+    return k + inc_build_env_key();
+}
+
+/// FC21: the registry of the environment variables that change what a build
+/// emits or accepts: the stamp (inc_key_env) and the IR cache's salt
+/// (ir_ser.fd irc_salt) both hold their values, so a stamp or a cached IR
+/// written under one setting is not replayed under another. A new
+/// `env_or_empty("FID_…")` read goes here, or into the "does not change
+/// output" list of tests/tooling/fc21-env-registry-check.sh, which fails on
+/// a name in neither.
+pub fn inc_build_env_names() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    // the C compiler's flags
+    v.push("FIDES_CC_OPT");
+    v.push("FIDES_CFLAGS");
+    v.push("FIDES_NO_REPRO");
+    v.push("FIDES_BUILD_VIA_C");
+    v.push("FIDES_COW_CHECK");
+    // pass selection: iropt, the machine layer, the rewrite rules, the e-graph
+    v.push("FID_IROPT_OFF");
+    v.push("FID_IROPT_ON");
+    v.push("FID_INLINE2_LIMITS");
+    v.push("FID_NAT_OFF");
+    v.push("FID_NAT_ON");
+    v.push("FID_NAT_FAST");
+    v.push("FID_NAT_FRAMES");
+    v.push("FID_NAT_DEBUG");
+    v.push("FID_NAT_DWARF");
+    v.push("FID_NAT_LINES");
+    v.push("FID_NAT_LIBPATH");
+    v.push("FID_NAT_MUTATE");
+    v.push("FID_NAT_REJECT");
+    v.push("FID_RULES_ON");
+    v.push("FID_RULES_OFF");
+    v.push("FID_EGRAPH_OFF");
+    v.push("FID_LIBFACTS");
+    v.push("FID_LIBFACTS_IN");
+    v.push("FID_VERIFY");
+    v.push("FID_SWITCH");
+    // RL5/VF6: validation, its pairs and the fault put in on purpose
+    v.push("FID_VALIDATE");
+    v.push("FID_VALIDATE_SMT");
+    v.push("FID_TV_PAIRS");
+    v.push("FID_TV_INJECT");
+    v.push("FID_TV_INJECT_IN");
+    // lowering: regions freed in one step (proposal 0005), ownership moves,
+    // drop slots, static event loops, what is lowered at all
+    v.push("FID_REGION_ARENA");
+    v.push("FID_REGION_DEBUG");
+    v.push("FID_OWN_MOVE_OFF");
+    v.push("FID_RC_SLOTS_OFF");
+    v.push("FID_EV6_STATIC");
+    v.push("FID_LOWER_ALL");
+    v.push("FID_MONO_SHARE_OFF");
+    v.push("FID_PGO_BLOCKS");
+    // checks that accept or reject a program
+    v.push("FID_ENSURE_OFF");
+    v.push("FID_TC_LOOSE");
+    v.push("FID_UNSAFE_COMPILER");
+    v.push("FID_CAP_TRANSITIVE");
+    v.push("FID_LOCKCHECK");
+    v.push("FID_CT_FALLBACK");
+    v.push("FID_CT_FUEL");
+    // the C generator
+    v.push("FID_C_CT_OFF");
+    v.push("FID_C_PRUNE");
+    v.push("FID_C_REACH");
+    v.push("FID_C_LINE_MARKS");
     // pe_ir's switches (compiler/pe_ir.fd): passes off, the J7 check, the
-    // COFF symbols, a debug build's line tables
-    k = k + " FID_PE_OFF=" + env_or_empty("FID_PE_OFF") + " FID_PE_CT_OFF=" + env_or_empty("FID_PE_CT_OFF") + " FID_PE_SYMS=" + env_or_empty("FID_PE_SYMS") + " FID_PE_DEBUG=" + env_or_empty("FID_PE_DEBUG");
+    // COFF symbols, a debug build's line tables, pruning, its ELF path
+    v.push("FID_PE_OFF");
+    v.push("FID_PE_CT_OFF");
+    v.push("FID_PE_SYMS");
+    v.push("FID_PE_DEBUG");
+    v.push("FID_PE_PRUNE");
+    v.push("FID_PE_TEST_UNPLACED");
+    v.push("FID_ELF_PEIR");
+    // debug info, the host, WASM
+    v.push("FID_DEBUG_PREFIX_MAP");
+    v.push("FID_PDB");
+    v.push("FID_PDB_OUT");
+    v.push("FID_HOST_ARCH");
+    v.push("FID_IMAGE_ONLY");
+    v.push("FID_WASM_MIR");
+    v.push("FID_WASM_SWITCH");
+    return v;
+}
+
+/// FC21: " NAME=value" for each name of the registry, in its order.
+pub fn inc_build_env_key() -> str {
+    val names: Vec<str> = inc_build_env_names();
+    var k: str = "";
+    var i: i64 = 0;
+    while i < names.len() {
+        k = k + " " + names.get(i) + "=" + env_or_empty(names.get(i));
+        i = i + 1;
+    }
     return k;
 }
 
@@ -1674,10 +1760,16 @@ fn fna_hold_grow(need: i64) {
     while cap < need {
         cap = cap * 2;
     }
-    var nb: i64 = p_malloc(cap * 8);
-    if g_fna_hold != 0 {
-        p_mem_copy(nb, g_fna_hold, g_fna_len * 8);
-        p_free(g_fna_hold);
+    var nb: i64 = 0;
+    // SAFETY: a new block of cap >= need > g_fna_len words; the old block
+    // holds g_fna_len words written by fna_put and is freed once, here,
+    // after its words are copied (g_fna_hold is replaced right after).
+    unsafe {
+        nb = p_malloc(cap * 8);
+        if g_fna_hold != 0 {
+            p_mem_copy(nb, g_fna_hold, g_fna_len * 8);
+            p_free(g_fna_hold);
+        }
     }
     g_fna_hold = nb;
     g_fna_cap = cap;
@@ -1687,10 +1779,10 @@ fn fna_put(w: i64) {
     if g_fna_len >= g_fna_cap {
         fna_hold_grow(g_fna_len + 1);
     }
-    var p: *mut i64 = g_fna_hold + g_fna_len * 8;
     // SAFETY: g_fna_len < g_fna_cap: a word of the hold block, which holds
     // g_fna_cap words.
     unsafe {
+        var p: *mut i64 = g_fna_hold + g_fna_len * 8;
         *p = w;
     }
     g_fna_len = g_fna_len + 1;
@@ -1699,10 +1791,10 @@ fn fna_put(w: i64) {
 fn fna_get() -> i64 {
     var w: i64 = 0;
     if g_fna_pos < g_fna_len {
-        var p: *mut i64 = g_fna_hold + g_fna_pos * 8;
         // SAFETY: g_fna_pos < g_fna_len <= g_fna_cap: a word of the hold
         // block that fna_put wrote.
         unsafe {
+            var p: *mut i64 = g_fna_hold + g_fna_pos * 8;
             w = *p;
         }
     }
@@ -1738,7 +1830,11 @@ pub fn fn_arena_keep_str(s: str) {
     }
     fna_put(n);
     if n > 0 {
-        p_mem_copy(g_fna_hold + g_fna_len * 8, s as i64, n);
+        // SAFETY: the hold block has room for nw = ceil(n / 8) words past
+        // g_fna_len (grown above), and s has n bytes.
+        unsafe {
+            p_mem_copy(g_fna_hold + g_fna_len * 8, s as i64, n);
+        }
     }
     g_fna_len = g_fna_len + nw;
 }
@@ -1768,9 +1864,16 @@ pub fn fn_arena_take_str() -> str {
         return "";
     }
     var r: i64 = p_str_buf(n);
-    p_mem_copy(r, g_fna_hold + g_fna_pos * 8, n);
+    var out: str = "";
+    // SAFETY: r is a new counted string of n bytes no one else owns; the
+    // n bytes come from the nw words fn_arena_keep_str wrote, which lie
+    // before g_fna_len (checked above).
+    unsafe {
+        p_mem_copy(r, g_fna_hold + g_fna_pos * 8, n);
+        out = r as str;
+    }
     g_fna_pos = g_fna_pos + nw;
-    return r as str;
+    return out;
 }
 
 /// Windows ended so far, bytes their ends gave back, and ends that did
@@ -1798,7 +1901,11 @@ pub fn fn_arena_report() -> str {
 /// Give the hold block back (at exit, for --leaks builds of the compiler).
 pub fn fn_arena_close() {
     if g_fna_hold != 0 && g_fna_open == 0 {
-        p_free(g_fna_hold);
+        // SAFETY: the hold block fna_hold_grow made; it is freed once, and
+        // the global is cleared right after.
+        unsafe {
+            p_free(g_fna_hold);
+        }
         g_fna_hold = 0;
         g_fna_cap = 0;
         g_fna_len = 0;

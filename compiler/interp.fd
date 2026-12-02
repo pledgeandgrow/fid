@@ -1385,10 +1385,10 @@ pub fn Memory_store_cstr_at(self: &mut Memory, s: str, holder: i64) -> i64 {
     while i < slen {
         // Read byte from string using pointer arithmetic
         var s_addr: i64 = s + i;
-        var ptr: *mut u8 = s_addr;
         var b: i64 = 0;
         // SAFETY: ptr walks the caller's C string one byte at a time up to its NUL, which the extern cstring contract guarantees.
         unsafe {
+            var ptr: *mut u8 = s_addr;
             b = *ptr;
         }
         Memory_store_byte(self, addr + i, b);
@@ -1833,10 +1833,10 @@ fn str_hash_i(s: str) -> i64 {
     var i: i64 = 0;
     while i < n && i < 48 {
         var ap: i64 = s + i;
-        var bp: *mut u8 = ap;
         var b: i64 = 0;
         // SAFETY: bp walks s's bytes for i < str_len(s): in bounds of the string's allocation.
         unsafe {
+            var bp: *mut u8 = ap;
             b = *bp;
         }
         h = ((h * 31) + b) & 0x3FFFFFFFFFFF;
@@ -5189,19 +5189,15 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
         Inst::Panic(message) => {
             return ExecOutcome::Panic(message);
         }
-        Inst::Asm(_, _, _, ret_ty) => {
+        Inst::Asm(_, _, _, _) => {
             if self.revoked_caps.len() > 0 && Interpreter_cap_is_revoked(self, "FFI") {
                 return interp_sandbox_panic("asm!", "FFI");
             }
-            // Interpreter: no actual assembly execution
-            match ret_ty {
-                IrType::Void => {
-                    return ExecOutcome::Continue;
-                }
-                _ => {
-                    return ExecOutcome::Value(Value::Int(0));
-                }
-            }
+            // FC88: the interpreter cannot run machine code; refuse
+            // instead of returning 0 as if the asm had run (the wording
+            // "is not available in the interpreter" is what
+            // scripts/cross-test.sh takes for "no reference")
+            return ExecOutcome::Panic("asm! is not available in the interpreter: asm! needs a native build (fid emit/ccompile)");
         }
 
         // ─── Region Management ───
@@ -6104,7 +6100,12 @@ fn interp_empty_read() -> str {
     if g_interp_empty_read == 0 {
         g_interp_empty_read = p_str_buf(0);
     }
-    return g_interp_empty_read as str;
+    var er: str = "";
+    // SAFETY: the word is the counted string p_str_buf(0) made above and the global keeps for good, so the word always holds a string header.
+    unsafe {
+        er = g_interp_empty_read as str;
+    }
+    return er;
 }
 
 fn interp_is_empty_read(s: str) -> bool {
@@ -6684,6 +6685,62 @@ fn interp_prof_print() {
 // vectors, maps, and numeric conversions.
 // Advanced builtins (tensors, networking, threads, etc.) return defaults.
 
+/// FC79: run green thread `gi` (p_gt_spawn) to its end and mark it done
+/// with its result; the result. The thread's record is read again after
+/// the run: a yield inside it changes the scheduler.
+fn Interpreter_gt_run_thread(self: &mut Interpreter, gi: i64) -> i64 {
+    var gt: GreenThread = self.gt_scheduler.threads.get(gi);
+    gt.state = GT_RUNNING;
+    self.gt_scheduler.current = gi;
+    self.gt_scheduler.threads.set(gi, gt);
+    var gt_vals: Vec<Value> = Vec::new();
+    gt_vals.push(Value::Int(0));
+    // dummy __env
+    var gai: i64 = 0;
+    while gai < gt.args.len() {
+        gt_vals.push(Value::Int(gt.args.get(gai)));
+        gai = gai + 1;
+    }
+    var gt_result: Value = Value::Int(0);
+    match Interpreter_get_function(self, gt.func_name) {
+        OptIrFunction::Some(gfunc) => {
+            match Interpreter_run_function(self, gfunc, gt_vals) {
+                RunResult::Return(gv) => {
+                    gt_result = gv;
+                }
+                RunResult::Panic(gmsg) => {
+                    p_eprint_str("Green thread panic: " + gmsg + "\n");
+                }
+                RunResult::Paused => {
+                }
+            }
+        }
+        OptIrFunction::None => {
+            p_eprint_str("Green thread: unknown function '" + gt.func_name + "'\n");
+        }
+    }
+    var done: GreenThread = self.gt_scheduler.threads.get(gi);
+    match gt_result {
+        Value::Int(gn) => {
+            done.result = gn;
+        }
+        Value::Bool(gb) => {
+            if gb {
+                done.result = 1;
+            }
+        }
+        Value::Ptr(gp) => {
+            done.result = gp;
+        }
+        _ => {
+        }
+    }
+    done.state = GT_DONE;
+    self.gt_scheduler.current = -1;
+    self.gt_scheduler.threads.set(gi, done);
+    return done.result;
+}
+
 pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Vec<Value>) -> ExecOutcome {
     // A builtin whose capability was revoked at run time is not run (a
     // direct call, a call through a function value or pointer alike)
@@ -7089,18 +7146,17 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
                         var bc: i64 = 0;
                         if i < str_len(a_str) {
                             var ap: i64 = a_str + i;
-                            var aptr: *mut u8 = ap;
-                            // SAFETY: aptr reads one byte of b_str, guarded by i < str_len(b_str).
+                            // SAFETY: aptr reads one byte of a_str, guarded by i < str_len(a_str).
                             unsafe {
+                                var aptr: *mut u8 = ap;
                                 ac = *aptr;
                             }
                         }
-                            // SAFETY: aptr reads one byte of b_str, guarded by i < str_len(b_str).
                         if i < str_len(b_str) {
                             var bp: i64 = b_str + i;
-                            var bptr: *mut u8 = bp;
-                            // SAFETY: this block reads or writes memory through a raw pointer whose bounds are checked immediately above.
+                            // SAFETY: bptr reads one byte of b_str, guarded by i < str_len(b_str).
                             unsafe {
+                                var bptr: *mut u8 = bp;
                                 bc = *bptr;
                             }
                         }
@@ -7767,65 +7823,24 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         return ExecOutcome::Value(Value::Int(id));
     }
     if name == "p_gt_yield" {
-        GreenThreadScheduler_yield_current(&mut self.gt_scheduler);
+        // FC79: a thread that has not started runs now, to its end (the
+        // interpreter cannot switch stacks), then the yielding thread goes on
+        val gt_cur: i64 = self.gt_scheduler.current;
+        val gt_next: i64 = GreenThreadScheduler_yield_current(&mut self.gt_scheduler);
+        if gt_next >= 0 {
+            Interpreter_gt_run_thread(self, gt_next);
+            GreenThreadScheduler_resume(&mut self.gt_scheduler, gt_cur);
+        }
         return ExecOutcome::Value(Value::Void);
     }
     if name == "p_gt_run_all" {
+        // FC79: every thread not yet run, in spawn order; one a yield
+        // started has already run and is not in the queue any more
         var last_result: i64 = 0;
-        var gi: i64 = 0;
-        while gi < self.gt_scheduler.next_id {
-            var gt: GreenThread = self.gt_scheduler.threads.get(gi);
-            if gt.active && (gt.state == GT_READY || gt.state == GT_SUSPENDED) {
-                gt.state = GT_RUNNING;
-                self.gt_scheduler.current = gi;
-                self.gt_scheduler.threads.set(gi, gt);
-                var gt_vals: Vec<Value> = Vec::new();
-                gt_vals.push(Value::Int(0));
-                // dummy __env
-                var gai: i64 = 0;
-                while gai < gt.args.len() {
-                    gt_vals.push(Value::Int(gt.args.get(gai)));
-                    gai = gai + 1;
-                }
-                var gt_result: Value = Value::Int(0);
-                match Interpreter_get_function(self, gt.func_name) {
-                    OptIrFunction::Some(gfunc) => {
-                        match Interpreter_run_function(self, gfunc, gt_vals) {
-                            RunResult::Return(gv) => {
-                                gt_result = gv;
-                            }
-                            RunResult::Panic(gmsg) => {
-                                p_eprint_str("Green thread panic: " + gmsg + "\n");
-                            }
-                            RunResult::Paused => {
-                            }
-                        }
-                    }
-                    OptIrFunction::None => {
-                        p_eprint_str("Green thread: unknown function '" + gt.func_name + "'\n");
-                    }
-                }
-                match gt_result {
-                    Value::Int(gn) => {
-                        gt.result = gn;
-                    }
-                    Value::Bool(gb) => {
-                        if gb {
-                            gt.result = 1;
-                        }
-                    }
-                    Value::Ptr(gp) => {
-                        gt.result = gp;
-                    }
-                    _ => {
-                    }
-                }
-                gt.state = GT_DONE;
-                self.gt_scheduler.current = -1;
-                self.gt_scheduler.threads.set(gi, gt);
-                last_result = gt.result;
-            }
-            gi = gi + 1;
+        var gi: i64 = GreenThreadScheduler_take_ready(&mut self.gt_scheduler);
+        while gi >= 0 {
+            last_result = Interpreter_gt_run_thread(self, gi);
+            gi = GreenThreadScheduler_take_ready(&mut self.gt_scheduler);
         }
         return ExecOutcome::Value(Value::Int(last_result));
     }
@@ -8478,14 +8493,29 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
 
     // ─── String runtime functions (ported from src/interp.rs ~3288-3455) ───
+    // FC76: a `str` argument arrives as a Str, or as the string's address
+    // (a Ptr, or an Int: a `str` parameter or field). Every handler reads it
+    // with Interpreter_str_text, after Interpreter_string_args_bad has made
+    // the call panic on too few arguments or on one that is no string (they
+    // gave 0, true or "" without a word: 2g.45).
+    if str_starts_with(name, "p_string_") {
+        val sbad: str = Interpreter_string_args_bad(self, name, args);
+        if str_len(sbad) > 0 {
+            return ExecOutcome::Panic(sbad);
+        }
+    }
     if name == "p_string_from" {
         if args.len() > 0 {
+            match Interpreter_str_arg(self, args.get(0)) {
+                OptStr::Some(fs) => {
+                    // null (`0 as str`) is "", as the C runtime's p_str_alloc_c(0)
+                    return ExecOutcome::Value(Value::Str(fs));
+                }
+                OptStr::None => {
+                }
+            }
             match args.get(0) {
                 Value::Int(i) => {
-                    // null (`0 as str`): "" as the C runtime (p_str_alloc_c(0))
-                    if i == 0 {
-                        return ExecOutcome::Value(Value::Str(""));
-                    }
                     return ExecOutcome::Value(Value::Str(int_to_str(i)));
                 }
                 Value::Float(f) => {
@@ -8497,43 +8527,22 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
                     }
                     return ExecOutcome::Value(Value::Str("false"));
                 }
-                Value::Str(s) => {
-                    return ExecOutcome::Value(Value::Str(s));
-                }
                 _ => {
                 }
             }
         }
-        return ExecOutcome::Value(Value::Str(""));
+        return ExecOutcome::Panic("p_string_from: the argument is not a string");
     }
     if name == "p_string_len" {
-        if args.len() > 0 {
-            match args.get(0) {
-                Value::Str(s) => {
-                    return ExecOutcome::Value(Value::Int(str_len(s)));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
+        return ExecOutcome::Value(Value::Int(str_len(Interpreter_str_text(self, args.get(0)))));
     }
     if name == "p_string_is_empty" {
-        if args.len() > 0 {
-            match args.get(0) {
-                Value::Str(s) => {
-                    return ExecOutcome::Value(Value::Bool(str_len(s) == 0));
-                }
-                _ => {
-                }
-            }
-        }
-        return ExecOutcome::Value(Value::Bool(true));
+        return ExecOutcome::Value(Value::Bool(str_len(Interpreter_str_text(self, args.get(0))) == 0));
     }
     if name == "p_string_push_str" {
         if args.len() >= 2 {
-            var left: str = Interpreter_value_to_string(self, args.get(0));
-            var right: str = Interpreter_value_to_string(self, args.get(1));
+            var left: str = Interpreter_str_text(self, args.get(0));
+            var right: str = Interpreter_str_text(self, args.get(1));
             return ExecOutcome::Value(Value::Str(Interpreter_lim_str(self, left + right)));
         }
         return ExecOutcome::Value(Value::Str(""));
@@ -8548,7 +8557,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     // start clamped to 0, end to the length, empty when start > end
     if name == "p_string_slice" || name == "p_string_substring" {
         if args.len() >= 3 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             var start: i64 = 0;
             var end: i64 = str_len(s);
             match args.get(1) {
@@ -8581,39 +8590,39 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
     if name == "p_string_contains" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
-            var sub: str = Interpreter_value_to_string(self, args.get(1));
+            var s: str = Interpreter_str_text(self, args.get(0));
+            var sub: str = Interpreter_str_text(self, args.get(1));
             return ExecOutcome::Value(Value::Bool(str_contains(s, sub)));
         }
         return ExecOutcome::Value(Value::Bool(false));
     }
     if name == "p_string_starts_with" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
-            var prefix: str = Interpreter_value_to_string(self, args.get(1));
+            var s: str = Interpreter_str_text(self, args.get(0));
+            var prefix: str = Interpreter_str_text(self, args.get(1));
             return ExecOutcome::Value(Value::Bool(str_starts_with(s, prefix)));
         }
         return ExecOutcome::Value(Value::Bool(false));
     }
     if name == "p_string_ends_with" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
-            var suffix: str = Interpreter_value_to_string(self, args.get(1));
+            var s: str = Interpreter_str_text(self, args.get(0));
+            var suffix: str = Interpreter_str_text(self, args.get(1));
             return ExecOutcome::Value(Value::Bool(str_ends_with(s, suffix)));
         }
         return ExecOutcome::Value(Value::Bool(false));
     }
     if name == "p_string_trim" {
         if args.len() > 0 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             return ExecOutcome::Value(Value::Str(str_trim(s)));
         }
         return ExecOutcome::Value(Value::Str(""));
     }
     if name == "p_string_split" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
-            var delim: str = Interpreter_value_to_string(self, args.get(1));
+            var s: str = Interpreter_str_text(self, args.get(0));
+            var delim: str = Interpreter_str_text(self, args.get(1));
             // Create a new vec (same as p_vec_new)
             var vec_addr: i64 = Memory_alloc(&mut self.memory, 40);
             Memory_store_i64(&mut self.memory, vec_addr + 24, 0);
@@ -8658,16 +8667,16 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
     if name == "p_string_replace" {
         if args.len() >= 3 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
-            var from: str = Interpreter_value_to_string(self, args.get(1));
-            var to: str = Interpreter_value_to_string(self, args.get(2));
+            var s: str = Interpreter_str_text(self, args.get(0));
+            var from: str = Interpreter_str_text(self, args.get(1));
+            var to: str = Interpreter_str_text(self, args.get(2));
             return ExecOutcome::Value(Value::Str(str_replace(s, from, to)));
         }
         return ExecOutcome::Value(Value::Str(""));
     }
     if name == "p_string_char_at" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             var idx: i64 = -1;
             match args.get(1) {
                 Value::Int(i) => {
@@ -8685,44 +8694,44 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
     if name == "p_string_to_uppercase" {
         if args.len() > 0 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             return ExecOutcome::Value(Value::Str(str_to_upper(s)));
         }
         return ExecOutcome::Value(Value::Str(""));
     }
     if name == "p_string_to_lowercase" {
         if args.len() > 0 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             return ExecOutcome::Value(Value::Str(str_to_lower(s)));
         }
         return ExecOutcome::Value(Value::Str(""));
     }
     if name == "p_string_parse_int" {
         if args.len() > 0 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             return ExecOutcome::Value(Value::Int(str_parse_int(s)));
         }
         return ExecOutcome::Value(Value::Int(0));
     }
     if name == "p_string_find" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
-            var sub: str = Interpreter_value_to_string(self, args.get(1));
+            var s: str = Interpreter_str_text(self, args.get(0));
+            var sub: str = Interpreter_str_text(self, args.get(1));
             return ExecOutcome::Value(Value::Int(str_find(s, sub)));
         }
         return ExecOutcome::Value(Value::Int(-1));
     }
     if name == "p_string_rfind" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
-            var sub: str = Interpreter_value_to_string(self, args.get(1));
+            var s: str = Interpreter_str_text(self, args.get(0));
+            var sub: str = Interpreter_str_text(self, args.get(1));
             return ExecOutcome::Value(Value::Int(str_rfind(s, sub)));
         }
         return ExecOutcome::Value(Value::Int(-1));
     }
     if name == "p_string_repeat" {
         if args.len() >= 2 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             var n: i64 = 0;
             match args.get(1) {
                 Value::Int(i) => {
@@ -8737,7 +8746,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
     }
     if name == "p_string_bytes" {
         if args.len() > 0 {
-            var s: str = Interpreter_value_to_string(self, args.get(0));
+            var s: str = Interpreter_str_text(self, args.get(0));
             var slen: i64 = str_len(s);
             // Create a new vec to hold byte values
             var vec_addr: i64 = Memory_alloc(&mut self.memory, 40);
@@ -8780,10 +8789,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         return ExecOutcome::Value(Value::Int(0));
     }
     if name == "p_string_clone" {
-        if args.len() > 0 {
-            return ExecOutcome::Value(Value::Str(Interpreter_value_to_string(self, args.get(0))));
-        }
-        return ExecOutcome::Value(Value::Str(""));
+        return ExecOutcome::Value(Value::Str(Interpreter_str_text(self, args.get(0))));
     }
     if name == "p_string_to_str" {
         if args.len() > 0 {
@@ -11883,6 +11889,96 @@ fn arg_float(args: Vec<Value>, i: i64) -> f64 {
     return 0.0;
 }
 
+/// FC76: the text of a `str` argument of a string builtin: a Str, or the
+/// string's address (a Ptr, or an Int: a `str` parameter or field arrives
+/// as one), read as Interpreter_value_to_string reads it; null is "", as
+/// the C runtime's p_str_alloc_c(0). None for a value that is no string.
+pub fn Interpreter_str_arg(self: &Interpreter, v: Value) -> OptStr {
+    match v {
+        Value::Str(s) => {
+            return OptStr::Some(s);
+        }
+        Value::Ptr(a) => {
+            if a == 0 {
+                return OptStr::Some("");
+            }
+            if a > 0 && Memory_is_valid_addr(&self.memory, a) {
+                return OptStr::Some(Interpreter_value_to_string(self, Value::Ptr(a)));
+            }
+        }
+        Value::Int(i) => {
+            if i == 0 {
+                return OptStr::Some("");
+            }
+            if i > 0 && (Interpreter_arg_str_ok(self, Value::Int(i)) || Memory_is_valid_addr(&self.memory, i)) {
+                return OptStr::Some(Interpreter_value_to_string(self, Value::Int(i)));
+            }
+        }
+        _ => {
+        }
+    }
+    return OptStr::None;
+}
+
+/// FC76: the text of a string argument Interpreter_string_args_bad has
+/// checked.
+pub fn Interpreter_str_text(self: &Interpreter, v: Value) -> str {
+    match Interpreter_str_arg(self, v) {
+        OptStr::Some(s) => {
+            return s;
+        }
+        OptStr::None => {
+        }
+    }
+    return Interpreter_value_to_string(self, v);
+}
+
+/// FC76: why the p_string_* builtin `name` cannot run on `args` ("" when
+/// it can): fewer arguments than it takes, or a string argument (the
+/// leading ones, `const char*` in the C runtime) that is no string. The
+/// handlers gave 0, true or "" for those.
+pub fn Interpreter_string_args_bad(self: &Interpreter, name: str, args: Vec<Value>) -> str {
+    var nstr: i64 = 0;
+    var arity: i64 = 0;
+    if name == "p_string_len" || name == "p_string_is_empty" || name == "p_string_trim" || name == "p_string_to_uppercase" || name == "p_string_to_lowercase" || name == "p_string_parse_int" || name == "p_string_bytes" || name == "p_string_clone" {
+        nstr = 1;
+        arity = 1;
+    } else if name == "p_string_push_str" || name == "p_string_contains" || name == "p_string_starts_with" || name == "p_string_ends_with" || name == "p_string_find" || name == "p_string_rfind" || name == "p_string_split" {
+        nstr = 2;
+        arity = 2;
+    } else if name == "p_string_slice" || name == "p_string_substring" {
+        nstr = 1;
+        arity = 3;
+    } else if name == "p_string_replace" {
+        nstr = 3;
+        arity = 3;
+    } else if name == "p_string_char_at" || name == "p_string_repeat" {
+        nstr = 1;
+        arity = 2;
+    } else if name == "p_string_from" || name == "p_string_to_string" || name == "p_string_to_str" {
+        // any value: p_string_from refuses one that is no string, a number
+        // or a bool itself
+        arity = 1;
+    } else {
+        return "";
+    }
+    if args.len() < arity {
+        return name + ": expected " + int_to_str(arity) + " argument(s), got " + int_to_str(args.len());
+    }
+    var i: i64 = 0;
+    while i < nstr {
+        match Interpreter_str_arg(self, args.get(i)) {
+            OptStr::Some(_) => {
+            }
+            OptStr::None => {
+                return name + ": argument " + int_to_str(i + 1) + " is not a string";
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
 /// Rust's arg_string: Some(text) for a Str / Ptr / string-pointer Int.
 pub fn Interpreter_arg_str_ok(self: &Interpreter, v: Value) -> bool {
     match Interpreter_arg_string(self, v) {
@@ -13390,14 +13486,8 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         return ExecOutcome::Value(Value::Int(0));
     }
     if name == "printf" {
-        match arg_value(args, 0) {
-            Value::Str(ps) => {
-                p_print_str(ps);
-            }
-            _ => {
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
+        // FC75: formatted as C does (it printed the format as it was)
+        return Interpreter_c_printf(self, "printf", args);
     }
 
     // ─── Dynamic loading (simulated) ───
@@ -13567,14 +13657,8 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         return ExecOutcome::Value(Value::Int(0));
     }
     if name == "pledge_printf" {
-        match arg_value(args, 0) {
-            Value::Ptr(pa) => {
-                p_print_str(Memory_load_cstr(&self.memory, pa));
-            }
-            _ => {
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
+        // FC75: stdlib's printf (io.fd, os.fd), a format without arguments
+        return Interpreter_c_printf(self, "printf", args);
     }
     if name == "pledge_fgets" {
         return ExecOutcome::Value(Value::Ptr(0));
@@ -14553,11 +14637,15 @@ pub struct AgEntry {
     pub data: Vec<f64>,
     pub has_input: bool,
     pub input: Vec<f64>,
+    /// FC128: the forward inputs of a mul or matmul (row-major), which
+    /// their gradients need: d(a*b)/da = b, d(A·B)/dA = G·Bᵀ
+    pub a_data: Vec<f64>,
+    pub b_data: Vec<f64>,
 }
 
 fn AgEntry_new(result: i64, op: i64, a: i64, b: i64) -> AgEntry {
     return AgEntry {
-        result: result, op: op, a: a, b: b, s: 0.0, a_shape: Vec::new(), b_shape: Vec::new(), a_size: 0, data: Vec::new(), has_input: false, input: Vec::new()
+        result: result, op: op, a: a, b: b, s: 0.0, a_shape: Vec::new(), b_shape: Vec::new(), a_size: 0, data: Vec::new(), has_input: false, input: Vec::new(), a_data: Vec::new(), b_data: Vec::new()
     };
 }
 
@@ -14664,9 +14752,30 @@ pub fn Interpreter_run_backward(self: &mut Interpreter) {
         }
         var go: TensorData = vals.get(gi);
         var gout: TensorData = Tensor_new(go.shape.clone(), go.strides.clone(), go.data.clone());
-        if node.op == agop_add() || node.op == agop_mul() {
+        if node.op == agop_add() {
             Interpreter_accum_grad(self, &mut keys, &mut vals, node.a, gout);
             Interpreter_accum_grad(self, &mut keys, &mut vals, node.b, gout);
+        } else if node.op == agop_mul() {
+            // FC128: d(a*b)/da = g*b, d(a*b)/db = g*a (both inputs got g)
+            var ga: Vec<f64> = Vec::new();
+            var gb: Vec<f64> = Vec::new();
+            var im: i64 = 0;
+            while im < gout.data.len() {
+                var gv: f64 = gout.data.get(im);
+                var bv: f64 = 0.0;
+                var av: f64 = 0.0;
+                if im < node.b_data.len() {
+                    bv = node.b_data.get(im);
+                }
+                if im < node.a_data.len() {
+                    av = node.a_data.get(im);
+                }
+                ga.push(gv * bv);
+                gb.push(gv * av);
+                im = im + 1;
+            }
+            Interpreter_accum_grad(self, &mut keys, &mut vals, node.a, tensor_map_data(&gout, ga));
+            Interpreter_accum_grad(self, &mut keys, &mut vals, node.b, tensor_map_data(&gout, gb));
         } else if node.op == agop_sub() {
             Interpreter_accum_grad(self, &mut keys, &mut vals, node.a, gout);
             var neg: Vec<f64> = Vec::new();
@@ -14677,8 +14786,48 @@ pub fn Interpreter_run_backward(self: &mut Interpreter) {
             }
             Interpreter_accum_grad(self, &mut keys, &mut vals, node.b, tensor_map_data(&gout, neg));
         } else if node.op == agop_matmul() {
-            Interpreter_accum_grad(self, &mut keys, &mut vals, node.a, Tensor_filled(node.a_shape.clone(), 1.0));
-            Interpreter_accum_grad(self, &mut keys, &mut vals, node.b, Tensor_filled(node.b_shape.clone(), 1.0));
+            // FC128: C = A·B with A (m, k), B (k, n), G = dL/dC (m, n):
+            // dL/dA = G·Bᵀ, dL/dB = Aᵀ·G (all-ones before)
+            var mm: i64 = node.a_shape.get(0);
+            var mk: i64 = node.a_shape.get(1);
+            var mn: i64 = node.b_shape.get(1);
+            // a seed of another shape (no sum/mean: one 1.0) gives the
+            // inputs zero gradients, as the C runtime does
+            val mok: bool = gout.data.len() >= mm * mn && node.a_data.len() >= mm * mk && node.b_data.len() >= mk * mn;
+            var gam: Vec<f64> = Vec::new();
+            var r1: i64 = 0;
+            while r1 < mm {
+                var c1: i64 = 0;
+                while c1 < mk {
+                    var acc1: f64 = 0.0;
+                    var j1: i64 = 0;
+                    while mok && j1 < mn {
+                        acc1 = acc1 + gout.data.get(r1 * mn + j1) * node.b_data.get(c1 * mn + j1);
+                        j1 = j1 + 1;
+                    }
+                    gam.push(acc1);
+                    c1 = c1 + 1;
+                }
+                r1 = r1 + 1;
+            }
+            var gbm: Vec<f64> = Vec::new();
+            var r2: i64 = 0;
+            while r2 < mk {
+                var c2: i64 = 0;
+                while c2 < mn {
+                    var acc2: f64 = 0.0;
+                    var i2m: i64 = 0;
+                    while mok && i2m < mm {
+                        acc2 = acc2 + node.a_data.get(i2m * mk + r2) * gout.data.get(i2m * mn + c2);
+                        i2m = i2m + 1;
+                    }
+                    gbm.push(acc2);
+                    c2 = c2 + 1;
+                }
+                r2 = r2 + 1;
+            }
+            Interpreter_accum_grad(self, &mut keys, &mut vals, node.a, Tensor_from_vec(node.a_shape.clone(), gam));
+            Interpreter_accum_grad(self, &mut keys, &mut vals, node.b, Tensor_from_vec(node.b_shape.clone(), gbm));
         } else if node.op == agop_scale() {
             var sc: Vec<f64> = Vec::new();
             var i2: i64 = 0;
@@ -14857,6 +15006,12 @@ pub fn Interpreter_call_tensor(self: &mut Interpreter, name: str, args: Vec<Valu
                 if op == agop_matmul() {
                     e.a_shape = ta.shape.clone();
                     e.b_shape = tb.shape.clone();
+                }
+                // FC128: the inputs' values, for the mul/matmul gradients
+                // (only while the tape records)
+                if (op == agop_mul() || op == agop_matmul()) && self.ag_enabled && g_interp_ag_paused == 0 {
+                    e.a_data = ta.data.clone();
+                    e.b_data = tb.data.clone();
                 }
                 Interpreter_record_ag(self, e);
                 return ExecOutcome::Value(rv);
@@ -16017,6 +16172,629 @@ fn ipx_io_call(c_name: str, h: i64, timeout_ms: i64) -> i64 {
 /// An `extern "C"` call to the C library that the interpreter can make
 /// through its own runtime (getenv, printf of a plain string, system, exit,
 /// getpid); Jump(-99) for any other.
+// --- FC75: the C library's printf family under `fid run` ---------------------
+// printf printed its format as it was (the `printf` extern) or only its last
+// argument (an extern renamed `as`), known-bugs 2g.20. The format is now
+// formatted as C does it: %d %i %u %x %X %s %c %f %e %g %%, the flags
+// `- + space # 0`, a width and a precision (`*` too), and the length
+// modifiers hh h l ll z j t L (an int is read with the bits C reads: 32
+// without one, as on the native builds). Any other conversion is the FFI
+// panic. fprintf writes to stdout or stderr only (fdopen(1|2) and
+// __acrt_iob_func(1|2) give the interpreter's handles for them); sprintf
+// and snprintf write into the interpreter's memory.
+
+/// FC75: the FILE handles the interpreter models (stdout, stderr).
+const ICF_STDOUT: i64 = 0x7F00000000000001;
+const ICF_STDERR: i64 = 0x7F00000000000002;
+
+/// FC75: what Interpreter_c_format made of a C format: the text, or why it
+/// cannot (err not empty).
+pub struct InterpCFmt {
+    pub text: str,
+    pub err: str,
+}
+
+fn icf_err(msg: str) -> InterpCFmt {
+    return InterpCFmt { text: "", err: msg };
+}
+
+/// FC75: the panic of a C library call the interpreter cannot make, in the
+/// words of the FFI panic (Interpreter_call_runtime's default).
+fn icf_ffi_msg(c_name: str, what: str) -> str {
+    return "FFI function '" + c_name + "' (extern \"C\" " + c_name + "): " + what + " is not available in the interpreter — this program requires native FFI; build it with `fid ccompile` instead of `fid run`";
+}
+
+/// FC75: whether v can be an integer argument of a C format.
+fn icf_is_word(v: Value) -> bool {
+    match v {
+        Value::Int(_) => {
+            return true;
+        }
+        Value::Bool(_) => {
+            return true;
+        }
+        Value::Ptr(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn icf_word(v: Value) -> i64 {
+    match v {
+        Value::Int(n) => {
+            return n;
+        }
+        Value::Bool(b) => {
+            if b {
+                return 1;
+            }
+            return 0;
+        }
+        Value::Ptr(p) => {
+            return p;
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+/// FC75: v read as a C vararg of `bits` bits (8, 16, 32 or 64), signed or
+/// not: printf("%d", 5000000000) prints 705032704 natively.
+fn icf_trunc(v: i64, bits: i64, signed: bool) -> i64 {
+    if bits >= 64 {
+        return v;
+    }
+    val span: i64 = 1 << bits;
+    val low: i64 = v & (span - 1);
+    if signed && low >= (span / 2) {
+        return low - span;
+    }
+    return low;
+}
+
+/// FC75: the digits of v, read as an unsigned 64-bit number, in `base`.
+fn icf_udigits(v: i64, base: i64, upper: bool) -> str {
+    var x: u64 = v as u64;
+    val b: u64 = base as u64;
+    if v == 0 {
+        return "0";
+    }
+    var rev: Vec<i64> = Vec::new();
+    while x > 0 {
+        val d: i64 = (x % b) as i64;
+        var c: i64 = 48 + d;
+        if d >= 10 {
+            c = 87 + d;
+            if upper {
+                c = 55 + d;
+            }
+        }
+        rev.push(c);
+        x = x / b;
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = rev.len() - 1;
+    while i >= 0 {
+        out.push(rev.get(i));
+        i = i - 1;
+    }
+    return str_from_bytes(out);
+}
+
+/// FC75: `prefix` (a sign, 0x) and `body` padded to `width`: on the right
+/// with `left` (the `-` flag), with zeros after the prefix with `zero`,
+/// else with spaces in front.
+fn icf_pad(prefix: str, body: str, width: i64, left: bool, zero: bool) -> str {
+    val n: i64 = width - str_len(prefix) - str_len(body);
+    if n <= 0 {
+        return prefix + body;
+    }
+    if left {
+        return prefix + body + str_repeat(" ", n);
+    }
+    if zero {
+        return prefix + str_repeat("0", n) + body;
+    }
+    return str_repeat(" ", n) + prefix + body;
+}
+
+/// FC75: 10^k (k >= 0) as an f64, exact up to 10^22.
+fn icf_pow10(k: i64) -> f64 {
+    var r: f64 = 1.0;
+    var i: i64 = 0;
+    while i < k {
+        r = r * 10.0;
+        i = i + 1;
+    }
+    return r;
+}
+
+/// FC75: av (finite, >= 0) with `prec` decimals, rounded as C's printf
+/// rounds: to the nearest, an exact tie to even (printf("%.1f", 2.25) is
+/// 2.2). The fraction times 10^prec is kept exact as p + e (Dekker's
+/// two-product, as core's __fstr_round_scaled).
+fn icf_fixed(av: f64, prec: i64) -> str {
+    if av >= 9007199254740992.0 || prec > 15 {
+        return fstr_fmt_f64(av, "." + int_to_str(prec));
+    }
+    var ip: i64 = av as i64;
+    val f: f64 = av - (ip as f64);
+    val scale: f64 = icf_pow10(prec);
+    var ip10: i64 = 1;
+    var k: i64 = 0;
+    while k < prec {
+        ip10 = ip10 * 10;
+        k = k + 1;
+    }
+    val p: f64 = f * scale;
+    val sp: f64 = 134217729.0;
+    val c1: f64 = sp * f;
+    val fh: f64 = c1 - (c1 - f);
+    val fl: f64 = f - fh;
+    val c2: f64 = sp * scale;
+    val sh: f64 = c2 - (c2 - scale);
+    val sl: f64 = scale - sh;
+    val e: f64 = (((fh * sh - p) + fh * sl) + fl * sh) + fl * sl;
+    var frac: i64 = p as i64;
+    if p >= 0.25 {
+        // d = p - frac is exact, and so is d - 0.5; the exact fraction is d + e
+        val d: f64 = p - (frac as f64);
+        if d - 0.5 > 0.0 - e {
+            frac = frac + 1;
+        } else if d - 0.5 == 0.0 - e {
+            // a tie: to the even last digit (the units with no decimals)
+            var last: i64 = frac;
+            if prec == 0 {
+                last = ip;
+            }
+            if (last % 2) == 1 {
+                frac = frac + 1;
+            }
+        }
+    }
+    if frac >= ip10 {
+        frac = frac - ip10;
+        ip = ip + 1;
+    }
+    var s: str = int_to_str(ip);
+    if prec > 0 {
+        val fs: str = int_to_str(frac);
+        s = s + "." + str_repeat("0", prec - str_len(fs)) + fs;
+    }
+    return s;
+}
+
+/// FC75: av (finite, > 0) over 10^ex.
+fn icf_scaled(av: f64, ex: i64) -> f64 {
+    if ex >= 0 {
+        return av / icf_pow10(ex);
+    }
+    return av * icf_pow10(0 - ex);
+}
+
+/// FC75: the decimal exponent of av (finite, > 0) once its mantissa is
+/// rounded to `prec` decimals (9.96 at one decimal is 1.0e+01).
+fn icf_exp10(av: f64, prec: i64) -> i64 {
+    var ex: i64 = 0;
+    if av >= 1.0 {
+        while ex < 308 && icf_pow10(ex + 1) <= av {
+            ex = ex + 1;
+        }
+    } else {
+        while ex > 0 - 330 && av * icf_pow10(0 - ex) < 1.0 {
+            ex = ex - 1;
+        }
+    }
+    if str_starts_with(icf_fixed(icf_scaled(av, ex), prec), "10") {
+        ex = ex + 1;
+    }
+    return ex;
+}
+
+/// FC75: %e of av (finite, >= 0): d.ddde+XX, at least two exponent digits.
+fn icf_exp(av: f64, prec: i64, alt: bool) -> str {
+    var mant: str = icf_fixed(0.0, prec);
+    var ex: i64 = 0;
+    if av > 0.0 {
+        ex = icf_exp10(av, prec);
+        mant = icf_fixed(icf_scaled(av, ex), prec);
+    }
+    if alt && prec == 0 {
+        mant = mant + ".";
+    }
+    var es: str = "+";
+    var ea: i64 = ex;
+    if ex < 0 {
+        es = "-";
+        ea = 0 - ex;
+    }
+    var ed: str = int_to_str(ea);
+    if ea < 10 {
+        ed = "0" + ed;
+    }
+    return mant + "e" + es + ed;
+}
+
+/// FC75: s without the trailing zeros of its fraction (and a bare `.`),
+/// the exponent kept: %g without `#`.
+fn icf_trim_zeros(s: str) -> str {
+    var cut: i64 = str_find(s, "e");
+    var tail: str = "";
+    var head: str = s;
+    if cut >= 0 {
+        head = str_slice(s, 0, cut);
+        tail = str_slice(s, cut, str_len(s));
+    }
+    if str_find(head, ".") < 0 {
+        return s;
+    }
+    var end: i64 = str_len(head);
+    while end > 0 && str_byte_at(head, end - 1) == 48 {
+        end = end - 1;
+    }
+    if end > 0 && str_byte_at(head, end - 1) == 46 {
+        end = end - 1;
+    }
+    return str_slice(head, 0, end) + tail;
+}
+
+/// FC75: %f, %e or %g (`conv`) of av (finite, >= 0) with precision `prec`
+/// (-1: none given).
+fn icf_float_body(av: f64, conv: i64, prec: i64, alt: bool) -> str {
+    var p: i64 = prec;
+    if p < 0 {
+        p = 6;
+    }
+    if conv == 102 {
+        var fs: str = icf_fixed(av, p);
+        if alt && p == 0 {
+            fs = fs + ".";
+        }
+        return fs;
+    }
+    if conv == 101 {
+        return icf_exp(av, p, alt);
+    }
+    // %g: P significant digits, %e when the exponent is below -4 or not
+    // below P, else %f
+    if p == 0 {
+        p = 1;
+    }
+    var x: i64 = 0;
+    if av > 0.0 {
+        x = icf_exp10(av, p - 1);
+    }
+    var gs: str = "";
+    if p > x && x >= 0 - 4 {
+        gs = icf_fixed(av, p - 1 - x);
+    } else {
+        gs = icf_exp(av, p - 1, false);
+    }
+    if alt {
+        if str_find(gs, ".") < 0 {
+            var ge: i64 = str_find(gs, "e");
+            if ge < 0 {
+                gs = gs + ".";
+            } else {
+                gs = str_slice(gs, 0, ge) + "." + str_slice(gs, ge, str_len(gs));
+            }
+        }
+        return gs;
+    }
+    return icf_trim_zeros(gs);
+}
+
+/// FC75: the text C's printf makes of `fmt` with the arguments args[first..]
+/// (`c_name` names the call in an error).
+pub fn Interpreter_c_format(self: &Interpreter, c_name: str, fmt: str, args: Vec<Value>, first: i64) -> InterpCFmt {
+    var out: str = "";
+    var ai: i64 = first;
+    val n: i64 = str_len(fmt);
+    var i: i64 = 0;
+    var lit: i64 = 0;
+    val missing: str = c_name + ": the format has more conversions than arguments";
+    while i < n {
+        if str_byte_at(fmt, i) != 37 {
+            i = i + 1;
+            continue;
+        }
+        out = out + str_slice(fmt, lit, i);
+        i = i + 1;
+        // flags
+        var left: bool = false;
+        var plus: bool = false;
+        var space: bool = false;
+        var alt: bool = false;
+        var zero: bool = false;
+        var more: bool = true;
+        while more && i < n {
+            val fc: i64 = str_byte_at(fmt, i);
+            if fc == 45 {
+                left = true;
+            } else if fc == 43 {
+                plus = true;
+            } else if fc == 32 {
+                space = true;
+            } else if fc == 35 {
+                alt = true;
+            } else if fc == 48 {
+                zero = true;
+            } else {
+                more = false;
+            }
+            if more {
+                i = i + 1;
+            }
+        }
+        // width
+        var width: i64 = 0;
+        if i < n && str_byte_at(fmt, i) == 42 {
+            if ai >= args.len() || !icf_is_word(args.get(ai)) {
+                return icf_err(missing);
+            }
+            width = icf_trunc(icf_word(args.get(ai)), 32, true);
+            ai = ai + 1;
+            if width < 0 {
+                left = true;
+                width = 0 - width;
+            }
+            i = i + 1;
+        } else {
+            while i < n && str_byte_at(fmt, i) >= 48 && str_byte_at(fmt, i) <= 57 {
+                width = width * 10 + (str_byte_at(fmt, i) - 48);
+                i = i + 1;
+            }
+        }
+        // precision
+        var prec: i64 = -1;
+        if i < n && str_byte_at(fmt, i) == 46 {
+            i = i + 1;
+            prec = 0;
+            if i < n && str_byte_at(fmt, i) == 42 {
+                if ai >= args.len() || !icf_is_word(args.get(ai)) {
+                    return icf_err(missing);
+                }
+                prec = icf_trunc(icf_word(args.get(ai)), 32, true);
+                ai = ai + 1;
+                if prec < 0 {
+                    prec = -1;
+                }
+                i = i + 1;
+            } else {
+                while i < n && str_byte_at(fmt, i) >= 48 && str_byte_at(fmt, i) <= 57 {
+                    prec = prec * 10 + (str_byte_at(fmt, i) - 48);
+                    i = i + 1;
+                }
+            }
+        }
+        // length: an int is 32 bits, a long 32 on Windows and 64 elsewhere
+        var bits: i64 = 32;
+        if i < n {
+            val lc: i64 = str_byte_at(fmt, i);
+            if lc == 104 {
+                bits = 16;
+                i = i + 1;
+                if i < n && str_byte_at(fmt, i) == 104 {
+                    bits = 8;
+                    i = i + 1;
+                }
+            } else if lc == 108 {
+                bits = 64;
+                if ipx_windows() {
+                    bits = 32;
+                }
+                i = i + 1;
+                if i < n && str_byte_at(fmt, i) == 108 {
+                    bits = 64;
+                    i = i + 1;
+                }
+            } else if lc == 122 || lc == 106 || lc == 116 || lc == 76 || lc == 113 {
+                bits = 64;
+                i = i + 1;
+            }
+        }
+        if i >= n {
+            return icf_err(c_name + ": the format ends inside a conversion");
+        }
+        val conv: i64 = str_byte_at(fmt, i);
+        i = i + 1;
+        lit = i;
+        if conv == 37 {
+            out = out + "%";
+            continue;
+        }
+        if conv == 100 || conv == 105 || conv == 117 || conv == 120 || conv == 88 || conv == 99 {
+            if ai >= args.len() {
+                return icf_err(missing);
+            }
+            if !icf_is_word(args.get(ai)) {
+                return icf_err(c_name + ": %" + byte_to_str(conv) + " needs an integer argument");
+            }
+            val w: i64 = icf_word(args.get(ai));
+            ai = ai + 1;
+            if conv == 99 {
+                out = out + icf_pad("", byte_to_str(w & 255), width, left, false);
+                continue;
+            }
+            var prefix: str = "";
+            var digits: str = "";
+            var v: i64 = 0;
+            if conv == 100 || conv == 105 {
+                v = icf_trunc(w, bits, true);
+                if v < 0 {
+                    prefix = "-";
+                    if v == (0 - 9223372036854775807 - 1) {
+                        digits = "9223372036854775808";
+                    } else {
+                        digits = icf_udigits(0 - v, 10, false);
+                    }
+                } else {
+                    digits = icf_udigits(v, 10, false);
+                    if plus {
+                        prefix = "+";
+                    } else if space {
+                        prefix = " ";
+                    }
+                }
+            } else {
+                v = icf_trunc(w, bits, false);
+                if conv == 117 {
+                    digits = icf_udigits(v, 10, false);
+                } else {
+                    digits = icf_udigits(v, 16, conv == 88);
+                    if alt && v != 0 {
+                        prefix = "0x";
+                        if conv == 88 {
+                            prefix = "0X";
+                        }
+                    }
+                }
+            }
+            if prec >= 0 {
+                if prec == 0 && v == 0 {
+                    digits = "";
+                }
+                if str_len(digits) < prec {
+                    digits = str_repeat("0", prec - str_len(digits)) + digits;
+                }
+            }
+            out = out + icf_pad(prefix, digits, width, left, zero && !left && prec < 0);
+            continue;
+        }
+        if conv == 115 {
+            if ai >= args.len() {
+                return icf_err(missing);
+            }
+            var sv: str = "";
+            match Interpreter_str_arg(self, args.get(ai)) {
+                OptStr::Some(ss) => {
+                    sv = ss;
+                }
+                OptStr::None => {
+                    return icf_err(c_name + ": %s needs a string argument");
+                }
+            }
+            ai = ai + 1;
+            if prec >= 0 && str_len(sv) > prec {
+                sv = str_slice(sv, 0, prec);
+            }
+            out = out + icf_pad("", sv, width, left, false);
+            continue;
+        }
+        if conv == 102 || conv == 101 || conv == 103 {
+            if ai >= args.len() {
+                return icf_err(missing);
+            }
+            var fv: f64 = 0.0;
+            match args.get(ai) {
+                Value::Float(x) => {
+                    fv = x;
+                }
+                _ => {
+                    return icf_err(c_name + ": %" + byte_to_str(conv) + " needs a floating-point argument");
+                }
+            }
+            ai = ai + 1;
+            var fprefix: str = "";
+            var fbody: str = "";
+            var finite: bool = true;
+            if fv != fv {
+                fbody = "nan";
+                finite = false;
+            } else {
+                val fd: f64 = fv - fv;
+                if fd != fd {
+                    fbody = "inf";
+                    finite = false;
+                }
+            }
+            var av: f64 = fv;
+            if fv < 0.0 {
+                fprefix = "-";
+                av = 0.0 - fv;
+            } else if plus {
+                fprefix = "+";
+            } else if space {
+                fprefix = " ";
+            }
+            if finite {
+                fbody = icf_float_body(av, conv, prec, alt);
+            }
+            out = out + icf_pad(fprefix, fbody, width, left, zero && !left && finite);
+            continue;
+        }
+        return icf_err(icf_ffi_msg(c_name, "the conversion %" + byte_to_str(conv)));
+    }
+    out = out + str_slice(fmt, lit, n);
+    return InterpCFmt { text: out, err: "" };
+}
+
+/// FC75: printf, fprintf, sprintf and snprintf (`c_name`) on `args` as the
+/// C library makes them: the result is the length of the whole text.
+pub fn Interpreter_c_printf(self: &mut Interpreter, c_name: str, args: Vec<Value>) -> ExecOutcome {
+    var fi: i64 = 0;
+    if c_name == "fprintf" || c_name == "sprintf" {
+        fi = 1;
+    } else if c_name == "snprintf" {
+        fi = 2;
+    }
+    if args.len() <= fi {
+        return ExecOutcome::Panic(c_name + ": no format argument");
+    }
+    var fmt: str = "";
+    match Interpreter_str_arg(self, args.get(fi)) {
+        OptStr::Some(fs) => {
+            fmt = fs;
+        }
+        OptStr::None => {
+            return ExecOutcome::Panic(c_name + ": the format is not a string");
+        }
+    }
+    val r: InterpCFmt = Interpreter_c_format(self, c_name, fmt, args, fi + 1);
+    if str_len(r.err) > 0 {
+        return ExecOutcome::Panic(r.err);
+    }
+    val tlen: i64 = str_len(r.text);
+    if c_name == "printf" {
+        p_print_str(r.text);
+        return ExecOutcome::Value(Value::Int(tlen));
+    }
+    if c_name == "fprintf" {
+        val stream: i64 = arg_int_or_ptr(args, 0);
+        if stream == ICF_STDOUT {
+            p_print_str(r.text);
+        } else if stream == ICF_STDERR {
+            p_eprint_str(r.text);
+        } else {
+            return ExecOutcome::Panic(icf_ffi_msg(c_name, "a stream other than stdout or stderr"));
+        }
+        return ExecOutcome::Value(Value::Int(tlen));
+    }
+    // sprintf / snprintf: the bytes and a NUL into the buffer
+    val buf: i64 = arg_int_or_ptr(args, 0);
+    var cap: i64 = tlen + 1;
+    if c_name == "snprintf" {
+        cap = arg_int(args, 1, 0);
+    }
+    if cap <= 0 {
+        return ExecOutcome::Value(Value::Int(tlen));
+    }
+    if buf <= 0 || !Memory_is_valid_addr(&self.memory, buf) {
+        return ExecOutcome::Panic(icf_ffi_msg(c_name, "a buffer outside the interpreter's memory"));
+    }
+    var k: i64 = 0;
+    while k < tlen && k < cap - 1 {
+        Memory_store_byte(&mut self.memory, buf + k, str_byte_at(r.text, k));
+        k = k + 1;
+    }
+    Memory_store_byte(&mut self.memory, buf + k, 0);
+    return ExecOutcome::Value(Value::Int(tlen));
+}
+
 pub fn Interpreter_libc_call(self: &mut Interpreter, c_name: str, args: Vec<Value>) -> ExecOutcome {
     // AD4: stdlib/process.fd's child processes
     if c_name == "fid_proc_spawn" {
@@ -16089,14 +16867,34 @@ pub fn Interpreter_libc_call(self: &mut Interpreter, c_name: str, args: Vec<Valu
             }
         }
     }
-    if c_name == "printf" || c_name == "puts" {
+    // FC75: the printf family, formatted (printf printed its last argument)
+    if c_name == "printf" || c_name == "fprintf" || c_name == "sprintf" || c_name == "snprintf" {
+        return Interpreter_c_printf(self, c_name, args);
+    }
+    // FC75: the streams fprintf writes to: stdout and stderr only
+    if c_name == "fdopen" || c_name == "_fdopen" || c_name == "__acrt_iob_func" {
+        val sfd: i64 = arg_int(args, 0, -1);
+        if sfd == 1 {
+            return ExecOutcome::Value(Value::Int(ICF_STDOUT));
+        }
+        if sfd == 2 {
+            return ExecOutcome::Value(Value::Int(ICF_STDERR));
+        }
+        return ExecOutcome::Panic(icf_ffi_msg(c_name, "a stream other than stdout or stderr"));
+    }
+    if c_name == "fflush" {
+        val fls: i64 = arg_int_or_ptr(args, 0);
+        if fls == 0 || fls == ICF_STDOUT || fls == ICF_STDERR {
+            return ExecOutcome::Value(Value::Int(0));
+        }
+        return ExecOutcome::Panic(icf_ffi_msg(c_name, "a stream other than stdout or stderr"));
+    }
+    if c_name == "puts" {
         var ptext: str = "";
         if args.len() > 0 {
             ptext = Interpreter_value_to_string(self, args.get(args.len() - 1));
         }
-        if c_name == "puts" {
-            ptext = ptext + "\n";
-        }
+        ptext = ptext + "\n";
         p_print_str(ptext);
         return ExecOutcome::Value(Value::Int(str_len(ptext)));
     }

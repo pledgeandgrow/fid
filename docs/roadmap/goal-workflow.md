@@ -51,6 +51,11 @@
   OUT=build/selfhost-night STAGE0=release/stage0/fid.exe SPLIT=16 JOBS=2 CC="zig cc" bash scripts/build-selfhost.sh
   ```
 
+  `build-selfhost.sh` and `bootstrap.sh` first run `scripts/stage0-check.sh`
+  (CN2): the pinned stage 0 must still `check compiler/main.fd`. If it
+  fails, do not commit the compiler-source change as bootstrap-compatible;
+  either make the source stage-0-compatible or pin a newer stage 0 first.
+
   15 to 30 minutes with the machine shared. Its last line must be
   `OK: build/selfhost-night/fid-dev.exe` and the one before it must say
   `(16 units at -O2)`: anything else means the split was not taken. Then

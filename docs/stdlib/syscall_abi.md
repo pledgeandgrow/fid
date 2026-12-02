@@ -4,54 +4,54 @@
 
 ## Contents
 
-- [ABI_X86_64:](#ABI_X86_64:) (const)
-- [ABI_AARCH64:](#ABI_AARCH64:) (const)
-- [ABI_RISCV64:](#ABI_RISCV64:) (const)
-- [SARG_INT:](#SARG_INT:) (const)
-- [SARG_FD:](#SARG_FD:) (const)
-- [SARG_SIZE:](#SARG_SIZE:) (const)
-- [SARG_FLAGS:](#SARG_FLAGS:) (const)
-- [SARG_ADDR:](#SARG_ADDR:) (const)
-- [SARG_IN:](#SARG_IN:) (const)
-- [SARG_OUT:](#SARG_OUT:) (const)
-- [SARG_INPTR:](#SARG_INPTR:) (const)
-- [SARG_OUTPTR:](#SARG_OUTPTR:) (const)
-- [SARG_STR:](#SARG_STR:) (const)
-- [UPROT_READ:](#UPROT_READ:) (const)
-- [UPROT_WRITE:](#UPROT_WRITE:) (const)
-- [SYS_PATH_MAX:](#SYS_PATH_MAX:) (const)
-- [EPERM:](#EPERM:) (const)
-- [ENOENT:](#ENOENT:) (const)
-- [ESRCH:](#ESRCH:) (const)
-- [EINTR:](#EINTR:) (const)
-- [EIO:](#EIO:) (const)
-- [EBADF:](#EBADF:) (const)
-- [ECHILD:](#ECHILD:) (const)
-- [EAGAIN:](#EAGAIN:) (const)
-- [ENOMEM:](#ENOMEM:) (const)
-- [EACCES:](#EACCES:) (const)
-- [EFAULT:](#EFAULT:) (const)
-- [EBUSY:](#EBUSY:) (const)
-- [EEXIST:](#EEXIST:) (const)
-- [ENOTDIR:](#ENOTDIR:) (const)
-- [EISDIR:](#EISDIR:) (const)
-- [EINVAL:](#EINVAL:) (const)
-- [EMFILE:](#EMFILE:) (const)
-- [ENOSPC:](#ENOSPC:) (const)
-- [ESPIPE:](#ESPIPE:) (const)
-- [EROFS:](#EROFS:) (const)
-- [EPIPE:](#EPIPE:) (const)
-- [ERANGE:](#ERANGE:) (const)
-- [ENAMETOOLONG:](#ENAMETOOLONG:) (const)
-- [ENOSYS:](#ENOSYS:) (const)
-- [ENOTEMPTY:](#ENOTEMPTY:) (const)
-- [ELOOP:](#ELOOP:) (const)
-- [ENOTSOCK:](#ENOTSOCK:) (const)
-- [EOPNOTSUPP:](#EOPNOTSUPP:) (const)
-- [EADDRINUSE:](#EADDRINUSE:) (const)
-- [ECONNRESET:](#ECONNRESET:) (const)
-- [ETIMEDOUT:](#ETIMEDOUT:) (const)
-- [ECONNREFUSED:](#ECONNREFUSED:) (const)
+- [ABI_X86_64](#ABI_X86_64) (const)
+- [ABI_AARCH64](#ABI_AARCH64) (const)
+- [ABI_RISCV64](#ABI_RISCV64) (const)
+- [SARG_INT](#SARG_INT) (const)
+- [SARG_FD](#SARG_FD) (const)
+- [SARG_SIZE](#SARG_SIZE) (const)
+- [SARG_FLAGS](#SARG_FLAGS) (const)
+- [SARG_ADDR](#SARG_ADDR) (const)
+- [SARG_IN](#SARG_IN) (const)
+- [SARG_OUT](#SARG_OUT) (const)
+- [SARG_INPTR](#SARG_INPTR) (const)
+- [SARG_OUTPTR](#SARG_OUTPTR) (const)
+- [SARG_STR](#SARG_STR) (const)
+- [UPROT_READ](#UPROT_READ) (const)
+- [UPROT_WRITE](#UPROT_WRITE) (const)
+- [SYS_PATH_MAX](#SYS_PATH_MAX) (const)
+- [EPERM](#EPERM) (const)
+- [ENOENT](#ENOENT) (const)
+- [ESRCH](#ESRCH) (const)
+- [EINTR](#EINTR) (const)
+- [EIO](#EIO) (const)
+- [EBADF](#EBADF) (const)
+- [ECHILD](#ECHILD) (const)
+- [EAGAIN](#EAGAIN) (const)
+- [ENOMEM](#ENOMEM) (const)
+- [EACCES](#EACCES) (const)
+- [EFAULT](#EFAULT) (const)
+- [EBUSY](#EBUSY) (const)
+- [EEXIST](#EEXIST) (const)
+- [ENOTDIR](#ENOTDIR) (const)
+- [EISDIR](#EISDIR) (const)
+- [EINVAL](#EINVAL) (const)
+- [EMFILE](#EMFILE) (const)
+- [ENOSPC](#ENOSPC) (const)
+- [ESPIPE](#ESPIPE) (const)
+- [EROFS](#EROFS) (const)
+- [EPIPE](#EPIPE) (const)
+- [ERANGE](#ERANGE) (const)
+- [ENAMETOOLONG](#ENAMETOOLONG) (const)
+- [ENOSYS](#ENOSYS) (const)
+- [ENOTEMPTY](#ENOTEMPTY) (const)
+- [ELOOP](#ELOOP) (const)
+- [ENOTSOCK](#ENOTSOCK) (const)
+- [EOPNOTSUPP](#EOPNOTSUPP) (const)
+- [EADDRINUSE](#EADDRINUSE) (const)
+- [ECONNRESET](#ECONNRESET) (const)
+- [ETIMEDOUT](#ETIMEDOUT) (const)
+- [ECONNREFUSED](#ECONNREFUSED) (const)
 - [errno_name](#errno_name) (function)
 - [errno_message](#errno_message) (function)
 - [errno_from_name](#errno_from_name) (function)
@@ -86,7 +86,7 @@
 - [syscall_dispatch](#syscall_dispatch) (function)
 - [syscall_trap](#syscall_trap) (function)
 
-## ABI_X86_64:
+## ABI_X86_64
 
 ```fides
 pub const ABI_X86_64: i64 = 0;
@@ -96,7 +96,7 @@ pub const ABI_X86_64: i64 = 0;
 
 ---
 
-## ABI_AARCH64:
+## ABI_AARCH64
 
 ```fides
 pub const ABI_AARCH64: i64 = 1;
@@ -106,7 +106,7 @@ pub const ABI_AARCH64: i64 = 1;
 
 ---
 
-## ABI_RISCV64:
+## ABI_RISCV64
 
 ```fides
 pub const ABI_RISCV64: i64 = 2;
@@ -116,7 +116,7 @@ pub const ABI_RISCV64: i64 = 2;
 
 ---
 
-## SARG_INT:
+## SARG_INT
 
 ```fides
 pub const SARG_INT: i64 = 0;
@@ -126,7 +126,7 @@ pub const SARG_INT: i64 = 0;
 
 ---
 
-## SARG_FD:
+## SARG_FD
 
 ```fides
 pub const SARG_FD: i64 = 1;
@@ -136,7 +136,7 @@ pub const SARG_FD: i64 = 1;
 
 ---
 
-## SARG_SIZE:
+## SARG_SIZE
 
 ```fides
 pub const SARG_SIZE: i64 = 2;
@@ -146,7 +146,7 @@ pub const SARG_SIZE: i64 = 2;
 
 ---
 
-## SARG_FLAGS:
+## SARG_FLAGS
 
 ```fides
 pub const SARG_FLAGS: i64 = 3;
@@ -156,7 +156,7 @@ pub const SARG_FLAGS: i64 = 3;
 
 ---
 
-## SARG_ADDR:
+## SARG_ADDR
 
 ```fides
 pub const SARG_ADDR: i64 = 4;
@@ -166,7 +166,7 @@ pub const SARG_ADDR: i64 = 4;
 
 ---
 
-## SARG_IN:
+## SARG_IN
 
 ```fides
 pub const SARG_IN: i64 = 5;
@@ -176,7 +176,7 @@ pub const SARG_IN: i64 = 5;
 
 ---
 
-## SARG_OUT:
+## SARG_OUT
 
 ```fides
 pub const SARG_OUT: i64 = 6;
@@ -186,7 +186,7 @@ pub const SARG_OUT: i64 = 6;
 
 ---
 
-## SARG_INPTR:
+## SARG_INPTR
 
 ```fides
 pub const SARG_INPTR: i64 = 7;
@@ -196,7 +196,7 @@ pub const SARG_INPTR: i64 = 7;
 
 ---
 
-## SARG_OUTPTR:
+## SARG_OUTPTR
 
 ```fides
 pub const SARG_OUTPTR: i64 = 8;
@@ -206,7 +206,7 @@ pub const SARG_OUTPTR: i64 = 8;
 
 ---
 
-## SARG_STR:
+## SARG_STR
 
 ```fides
 pub const SARG_STR: i64 = 9;  // NUL-terminated user string
@@ -216,7 +216,7 @@ pub const SARG_STR: i64 = 9;  // NUL-terminated user string
 
 ---
 
-## UPROT_READ:
+## UPROT_READ
 
 ```fides
 pub const UPROT_READ: i64 = 1;
@@ -226,7 +226,7 @@ pub const UPROT_READ: i64 = 1;
 
 ---
 
-## UPROT_WRITE:
+## UPROT_WRITE
 
 ```fides
 pub const UPROT_WRITE: i64 = 2;
@@ -236,7 +236,7 @@ pub const UPROT_WRITE: i64 = 2;
 
 ---
 
-## SYS_PATH_MAX:
+## SYS_PATH_MAX
 
 ```fides
 pub const SYS_PATH_MAX: i64 = 4096;
@@ -246,7 +246,7 @@ pub const SYS_PATH_MAX: i64 = 4096;
 
 ---
 
-## EPERM:
+## EPERM
 
 ```fides
 pub const EPERM: i64 = 1;
@@ -256,7 +256,7 @@ pub const EPERM: i64 = 1;
 
 ---
 
-## ENOENT:
+## ENOENT
 
 ```fides
 pub const ENOENT: i64 = 2;
@@ -266,7 +266,7 @@ pub const ENOENT: i64 = 2;
 
 ---
 
-## ESRCH:
+## ESRCH
 
 ```fides
 pub const ESRCH: i64 = 3;
@@ -276,7 +276,7 @@ pub const ESRCH: i64 = 3;
 
 ---
 
-## EINTR:
+## EINTR
 
 ```fides
 pub const EINTR: i64 = 4;
@@ -286,7 +286,7 @@ pub const EINTR: i64 = 4;
 
 ---
 
-## EIO:
+## EIO
 
 ```fides
 pub const EIO: i64 = 5;
@@ -296,7 +296,7 @@ pub const EIO: i64 = 5;
 
 ---
 
-## EBADF:
+## EBADF
 
 ```fides
 pub const EBADF: i64 = 9;
@@ -306,7 +306,7 @@ pub const EBADF: i64 = 9;
 
 ---
 
-## ECHILD:
+## ECHILD
 
 ```fides
 pub const ECHILD: i64 = 10;
@@ -316,7 +316,7 @@ pub const ECHILD: i64 = 10;
 
 ---
 
-## EAGAIN:
+## EAGAIN
 
 ```fides
 pub const EAGAIN: i64 = 11;
@@ -326,7 +326,7 @@ pub const EAGAIN: i64 = 11;
 
 ---
 
-## ENOMEM:
+## ENOMEM
 
 ```fides
 pub const ENOMEM: i64 = 12;
@@ -336,7 +336,7 @@ pub const ENOMEM: i64 = 12;
 
 ---
 
-## EACCES:
+## EACCES
 
 ```fides
 pub const EACCES: i64 = 13;
@@ -346,7 +346,7 @@ pub const EACCES: i64 = 13;
 
 ---
 
-## EFAULT:
+## EFAULT
 
 ```fides
 pub const EFAULT: i64 = 14;
@@ -356,7 +356,7 @@ pub const EFAULT: i64 = 14;
 
 ---
 
-## EBUSY:
+## EBUSY
 
 ```fides
 pub const EBUSY: i64 = 16;
@@ -366,7 +366,7 @@ pub const EBUSY: i64 = 16;
 
 ---
 
-## EEXIST:
+## EEXIST
 
 ```fides
 pub const EEXIST: i64 = 17;
@@ -376,7 +376,7 @@ pub const EEXIST: i64 = 17;
 
 ---
 
-## ENOTDIR:
+## ENOTDIR
 
 ```fides
 pub const ENOTDIR: i64 = 20;
@@ -386,7 +386,7 @@ pub const ENOTDIR: i64 = 20;
 
 ---
 
-## EISDIR:
+## EISDIR
 
 ```fides
 pub const EISDIR: i64 = 21;
@@ -396,7 +396,7 @@ pub const EISDIR: i64 = 21;
 
 ---
 
-## EINVAL:
+## EINVAL
 
 ```fides
 pub const EINVAL: i64 = 22;
@@ -406,7 +406,7 @@ pub const EINVAL: i64 = 22;
 
 ---
 
-## EMFILE:
+## EMFILE
 
 ```fides
 pub const EMFILE: i64 = 24;
@@ -416,7 +416,7 @@ pub const EMFILE: i64 = 24;
 
 ---
 
-## ENOSPC:
+## ENOSPC
 
 ```fides
 pub const ENOSPC: i64 = 28;
@@ -426,7 +426,7 @@ pub const ENOSPC: i64 = 28;
 
 ---
 
-## ESPIPE:
+## ESPIPE
 
 ```fides
 pub const ESPIPE: i64 = 29;
@@ -436,7 +436,7 @@ pub const ESPIPE: i64 = 29;
 
 ---
 
-## EROFS:
+## EROFS
 
 ```fides
 pub const EROFS: i64 = 30;
@@ -446,7 +446,7 @@ pub const EROFS: i64 = 30;
 
 ---
 
-## EPIPE:
+## EPIPE
 
 ```fides
 pub const EPIPE: i64 = 32;
@@ -456,7 +456,7 @@ pub const EPIPE: i64 = 32;
 
 ---
 
-## ERANGE:
+## ERANGE
 
 ```fides
 pub const ERANGE: i64 = 34;
@@ -466,7 +466,7 @@ pub const ERANGE: i64 = 34;
 
 ---
 
-## ENAMETOOLONG:
+## ENAMETOOLONG
 
 ```fides
 pub const ENAMETOOLONG: i64 = 36;
@@ -476,7 +476,7 @@ pub const ENAMETOOLONG: i64 = 36;
 
 ---
 
-## ENOSYS:
+## ENOSYS
 
 ```fides
 pub const ENOSYS: i64 = 38;
@@ -486,7 +486,7 @@ pub const ENOSYS: i64 = 38;
 
 ---
 
-## ENOTEMPTY:
+## ENOTEMPTY
 
 ```fides
 pub const ENOTEMPTY: i64 = 39;
@@ -496,7 +496,7 @@ pub const ENOTEMPTY: i64 = 39;
 
 ---
 
-## ELOOP:
+## ELOOP
 
 ```fides
 pub const ELOOP: i64 = 40;
@@ -506,7 +506,7 @@ pub const ELOOP: i64 = 40;
 
 ---
 
-## ENOTSOCK:
+## ENOTSOCK
 
 ```fides
 pub const ENOTSOCK: i64 = 88;
@@ -516,7 +516,7 @@ pub const ENOTSOCK: i64 = 88;
 
 ---
 
-## EOPNOTSUPP:
+## EOPNOTSUPP
 
 ```fides
 pub const EOPNOTSUPP: i64 = 95;
@@ -526,7 +526,7 @@ pub const EOPNOTSUPP: i64 = 95;
 
 ---
 
-## EADDRINUSE:
+## EADDRINUSE
 
 ```fides
 pub const EADDRINUSE: i64 = 98;
@@ -536,7 +536,7 @@ pub const EADDRINUSE: i64 = 98;
 
 ---
 
-## ECONNRESET:
+## ECONNRESET
 
 ```fides
 pub const ECONNRESET: i64 = 104;
@@ -546,7 +546,7 @@ pub const ECONNRESET: i64 = 104;
 
 ---
 
-## ETIMEDOUT:
+## ETIMEDOUT
 
 ```fides
 pub const ETIMEDOUT: i64 = 110;
@@ -556,7 +556,7 @@ pub const ETIMEDOUT: i64 = 110;
 
 ---
 
-## ECONNREFUSED:
+## ECONNREFUSED
 
 ```fides
 pub const ECONNREFUSED: i64 = 111;
@@ -1186,4 +1186,4 @@ pub fn syscall_trap(t: &mut SyscallTable, us: &UserSpace, regs: &mut Vec<i64>, h
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -20,7 +20,7 @@ each target).
 | `aarch64-ios` / `ios-arm64` (target roadmap XT77) | the machine layer, runtime linux_runtime/darwin.fd | a Mach-O, LC_BUILD_VERSION platform iOS (2), ad-hoc signature: structure checked, not run (below) |
 | `aarch64-ios-simulator` / `iossim-arm64`, `x86_64-ios-simulator` (XT77) | the same | a Mach-O, platform iOS simulator (7) |
 | `aarch64-windows` / `windows-arm64` (XT22) | the machine layer, once it writes ARM64 PEs (XT14) | none yet: an error naming XT14 (below) |
-| `aarch64-android` / `android-arm64`, `aarch64-android<api>`, NDK's `aarch64-linux-android<api>` (XT64) | the machine layer, runtime stdlib/linux_runtime/ (Android is the Linux kernel) | a static PIE (ET_DYN, no PT_INTERP), `.note.android.ident` with the API level (34 by default): structure checked, not run (below) |
+| `aarch64-android` / `android-arm64`, `aarch64-android<api>`, NDK's `aarch64-linux-android<api>` (XT64), `x86_64-android` (XT73: for the emulator) | the machine layer, runtime stdlib/linux_runtime/ (Android is the Linux kernel) | a static PIE (ET_DYN, no PT_INTERP), `.note.android.ident` with the API level (34 by default): structure checked and run through `adb shell` on the emulator (tests/android/adb-test.sh, XT68/XT73; below) |
 | `x86_64-freebsd` / `freebsd-x64`, `aarch64-freebsd` (XT44, XT50) | the machine layer; no FreeBSD runtime yet (XT43) | none yet: an error naming XT43; `FID_IMAGE_ONLY=1` writes the branded ELF (EI_OSABI FreeBSD, `.note.tag`) over the Linux runtime, for its headers only (below) |
 | `x86_64-openbsd` / `openbsd-x64`, `aarch64-openbsd` (XT54) | the machine layer; no OpenBSD runtime (XT53, XT55) | none yet: an error naming XT53; `FID_IMAGE_ONLY=1` writes the ELF with `.note.openbsd.ident` and `PT_OPENBSD_NOBTCFI` (below) |
 
@@ -107,11 +107,17 @@ headers can be checked: it does not run on that system. `@cfg` sees
 
 Checked by `tests/nattools/xt_elf_notes_check.sh` (the bytes of EI_OSABI,
 the program headers and the notes; `llvm-readelf -h -l -n`;
-scripts/image-lint.py), on any host; nothing has run one on FreeBSD,
-OpenBSD or Android yet. Open on the real systems: a FreeBSD kernel
+scripts/image-lint.py), on any host. Android runs on the real system:
+tests/android/adb-test.sh (XT68) builds the suite with
+`fid emit --target x86_64-android` (or TARGET=aarch64-android), pushes
+the binaries to a booted emulator or device in one batch, runs them with
+`adb shell` — output redirected per test, since adb merges the streams —
+and compares output, exit code and panic with `fid run`, as
+scripts/wasm-test.sh does for WebAssembly; the starter set and the
+panic/vec/hashmap/closure/match sample pass byte for byte on the API 35
+x86_64 emulator (Dec 1). Still open on the real systems: a FreeBSD kernel
 accepting the brand (XT51's VM), OpenBSD's execute-only text (the machine
-layer may read constants from its R+X segment), Android under `adb shell`
-(XT68).
+layer may read constants from its R+X segment).
 
 Every backend in this table is Fides code inside `fid`: machine code, the
 object layout (ELF, PE, Mach-O) and the runtime are written by the compiler,

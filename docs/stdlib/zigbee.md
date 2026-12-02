@@ -4,70 +4,70 @@
 
 ## Contents
 
-- [ZCL_FRAME_GLOBAL:](#ZCL_FRAME_GLOBAL:) (const)
-- [ZCL_FRAME_CLUSTER:](#ZCL_FRAME_CLUSTER:) (const)
-- [ZCL_DIR_TO_SERVER:](#ZCL_DIR_TO_SERVER:) (const)
-- [ZCL_DIR_TO_CLIENT:](#ZCL_DIR_TO_CLIENT:) (const)
-- [ZCL_READ_ATTRIBUTES:](#ZCL_READ_ATTRIBUTES:) (const)
-- [ZCL_READ_ATTRIBUTES_RSP:](#ZCL_READ_ATTRIBUTES_RSP:) (const)
-- [ZCL_WRITE_ATTRIBUTES:](#ZCL_WRITE_ATTRIBUTES:) (const)
-- [ZCL_WRITE_ATTRIBUTES_UNDIVIDED:](#ZCL_WRITE_ATTRIBUTES_UNDIVIDED:) (const)
-- [ZCL_WRITE_ATTRIBUTES_RSP:](#ZCL_WRITE_ATTRIBUTES_RSP:) (const)
-- [ZCL_WRITE_ATTRIBUTES_NO_RSP:](#ZCL_WRITE_ATTRIBUTES_NO_RSP:) (const)
-- [ZCL_CONFIGURE_REPORTING:](#ZCL_CONFIGURE_REPORTING:) (const)
-- [ZCL_CONFIGURE_REPORTING_RSP:](#ZCL_CONFIGURE_REPORTING_RSP:) (const)
-- [ZCL_REPORT_ATTRIBUTES:](#ZCL_REPORT_ATTRIBUTES:) (const)
-- [ZCL_DEFAULT_RSP:](#ZCL_DEFAULT_RSP:) (const)
-- [ZCL_SUCCESS:](#ZCL_SUCCESS:) (const)
-- [ZCL_FAILURE:](#ZCL_FAILURE:) (const)
-- [ZCL_MALFORMED_COMMAND:](#ZCL_MALFORMED_COMMAND:) (const)
-- [ZCL_UNSUP_COMMAND:](#ZCL_UNSUP_COMMAND:) (const)
-- [ZCL_UNSUP_GENERAL_COMMAND:](#ZCL_UNSUP_GENERAL_COMMAND:) (const)
-- [ZCL_UNSUPPORTED_ATTRIBUTE:](#ZCL_UNSUPPORTED_ATTRIBUTE:) (const)
-- [ZCL_INVALID_VALUE:](#ZCL_INVALID_VALUE:) (const)
-- [ZCL_READ_ONLY:](#ZCL_READ_ONLY:) (const)
-- [ZCL_INVALID_DATA_TYPE:](#ZCL_INVALID_DATA_TYPE:) (const)
-- [ZCL_NODATA:](#ZCL_NODATA:) (const)
-- [ZCL_DATA8:](#ZCL_DATA8:) (const)
-- [ZCL_BOOL:](#ZCL_BOOL:) (const)
-- [ZCL_MAP8:](#ZCL_MAP8:) (const)
-- [ZCL_MAP16:](#ZCL_MAP16:) (const)
-- [ZCL_UINT8:](#ZCL_UINT8:) (const)
-- [ZCL_UINT16:](#ZCL_UINT16:) (const)
-- [ZCL_UINT24:](#ZCL_UINT24:) (const)
-- [ZCL_UINT32:](#ZCL_UINT32:) (const)
-- [ZCL_UINT48:](#ZCL_UINT48:) (const)
-- [ZCL_UINT64:](#ZCL_UINT64:) (const)
-- [ZCL_INT8:](#ZCL_INT8:) (const)
-- [ZCL_INT16:](#ZCL_INT16:) (const)
-- [ZCL_INT24:](#ZCL_INT24:) (const)
-- [ZCL_INT32:](#ZCL_INT32:) (const)
-- [ZCL_INT64:](#ZCL_INT64:) (const)
-- [ZCL_ENUM8:](#ZCL_ENUM8:) (const)
-- [ZCL_ENUM16:](#ZCL_ENUM16:) (const)
-- [ZCL_SINGLE:](#ZCL_SINGLE:) (const)
-- [ZCL_OCTSTR:](#ZCL_OCTSTR:) (const)
-- [ZCL_STRING:](#ZCL_STRING:) (const)
-- [ZCL_UTC:](#ZCL_UTC:) (const)
-- [ZCL_CLUSTER_ID:](#ZCL_CLUSTER_ID:) (const)
-- [ZCL_ATTRIB_ID:](#ZCL_ATTRIB_ID:) (const)
-- [ZCL_IEEE_ADDR:](#ZCL_IEEE_ADDR:) (const)
-- [ZCL_CLUSTER_BASIC:](#ZCL_CLUSTER_BASIC:) (const)
-- [ZCL_CLUSTER_ON_OFF:](#ZCL_CLUSTER_ON_OFF:) (const)
-- [ZCL_CLUSTER_LEVEL:](#ZCL_CLUSTER_LEVEL:) (const)
-- [ZCL_CLUSTER_TEMPERATURE:](#ZCL_CLUSTER_TEMPERATURE:) (const)
-- [ZCL_ATTR_ON_OFF:](#ZCL_ATTR_ON_OFF:) (const)
-- [ZCL_ATTR_CURRENT_LEVEL:](#ZCL_ATTR_CURRENT_LEVEL:) (const)
-- [ZCL_ATTR_MEASURED_VALUE:](#ZCL_ATTR_MEASURED_VALUE:) (const)
-- [ZCL_ATTR_MIN_MEASURED_VALUE:](#ZCL_ATTR_MIN_MEASURED_VALUE:) (const)
-- [ZCL_ATTR_MAX_MEASURED_VALUE:](#ZCL_ATTR_MAX_MEASURED_VALUE:) (const)
-- [ZCL_CMD_OFF:](#ZCL_CMD_OFF:) (const)
-- [ZCL_CMD_ON:](#ZCL_CMD_ON:) (const)
-- [ZCL_CMD_TOGGLE:](#ZCL_CMD_TOGGLE:) (const)
-- [ZCL_CMD_MOVE_TO_LEVEL:](#ZCL_CMD_MOVE_TO_LEVEL:) (const)
-- [ZCL_CMD_MOVE_TO_LEVEL_ON_OFF:](#ZCL_CMD_MOVE_TO_LEVEL_ON_OFF:) (const)
-- [ZCL_TEMPERATURE_INVALID:](#ZCL_TEMPERATURE_INVALID:) (const)
-- [ZIGBEE_PROFILE_HA:](#ZIGBEE_PROFILE_HA:) (const)
+- [ZCL_FRAME_GLOBAL](#ZCL_FRAME_GLOBAL) (const)
+- [ZCL_FRAME_CLUSTER](#ZCL_FRAME_CLUSTER) (const)
+- [ZCL_DIR_TO_SERVER](#ZCL_DIR_TO_SERVER) (const)
+- [ZCL_DIR_TO_CLIENT](#ZCL_DIR_TO_CLIENT) (const)
+- [ZCL_READ_ATTRIBUTES](#ZCL_READ_ATTRIBUTES) (const)
+- [ZCL_READ_ATTRIBUTES_RSP](#ZCL_READ_ATTRIBUTES_RSP) (const)
+- [ZCL_WRITE_ATTRIBUTES](#ZCL_WRITE_ATTRIBUTES) (const)
+- [ZCL_WRITE_ATTRIBUTES_UNDIVIDED](#ZCL_WRITE_ATTRIBUTES_UNDIVIDED) (const)
+- [ZCL_WRITE_ATTRIBUTES_RSP](#ZCL_WRITE_ATTRIBUTES_RSP) (const)
+- [ZCL_WRITE_ATTRIBUTES_NO_RSP](#ZCL_WRITE_ATTRIBUTES_NO_RSP) (const)
+- [ZCL_CONFIGURE_REPORTING](#ZCL_CONFIGURE_REPORTING) (const)
+- [ZCL_CONFIGURE_REPORTING_RSP](#ZCL_CONFIGURE_REPORTING_RSP) (const)
+- [ZCL_REPORT_ATTRIBUTES](#ZCL_REPORT_ATTRIBUTES) (const)
+- [ZCL_DEFAULT_RSP](#ZCL_DEFAULT_RSP) (const)
+- [ZCL_SUCCESS](#ZCL_SUCCESS) (const)
+- [ZCL_FAILURE](#ZCL_FAILURE) (const)
+- [ZCL_MALFORMED_COMMAND](#ZCL_MALFORMED_COMMAND) (const)
+- [ZCL_UNSUP_COMMAND](#ZCL_UNSUP_COMMAND) (const)
+- [ZCL_UNSUP_GENERAL_COMMAND](#ZCL_UNSUP_GENERAL_COMMAND) (const)
+- [ZCL_UNSUPPORTED_ATTRIBUTE](#ZCL_UNSUPPORTED_ATTRIBUTE) (const)
+- [ZCL_INVALID_VALUE](#ZCL_INVALID_VALUE) (const)
+- [ZCL_READ_ONLY](#ZCL_READ_ONLY) (const)
+- [ZCL_INVALID_DATA_TYPE](#ZCL_INVALID_DATA_TYPE) (const)
+- [ZCL_NODATA](#ZCL_NODATA) (const)
+- [ZCL_DATA8](#ZCL_DATA8) (const)
+- [ZCL_BOOL](#ZCL_BOOL) (const)
+- [ZCL_MAP8](#ZCL_MAP8) (const)
+- [ZCL_MAP16](#ZCL_MAP16) (const)
+- [ZCL_UINT8](#ZCL_UINT8) (const)
+- [ZCL_UINT16](#ZCL_UINT16) (const)
+- [ZCL_UINT24](#ZCL_UINT24) (const)
+- [ZCL_UINT32](#ZCL_UINT32) (const)
+- [ZCL_UINT48](#ZCL_UINT48) (const)
+- [ZCL_UINT64](#ZCL_UINT64) (const)
+- [ZCL_INT8](#ZCL_INT8) (const)
+- [ZCL_INT16](#ZCL_INT16) (const)
+- [ZCL_INT24](#ZCL_INT24) (const)
+- [ZCL_INT32](#ZCL_INT32) (const)
+- [ZCL_INT64](#ZCL_INT64) (const)
+- [ZCL_ENUM8](#ZCL_ENUM8) (const)
+- [ZCL_ENUM16](#ZCL_ENUM16) (const)
+- [ZCL_SINGLE](#ZCL_SINGLE) (const)
+- [ZCL_OCTSTR](#ZCL_OCTSTR) (const)
+- [ZCL_STRING](#ZCL_STRING) (const)
+- [ZCL_UTC](#ZCL_UTC) (const)
+- [ZCL_CLUSTER_ID](#ZCL_CLUSTER_ID) (const)
+- [ZCL_ATTRIB_ID](#ZCL_ATTRIB_ID) (const)
+- [ZCL_IEEE_ADDR](#ZCL_IEEE_ADDR) (const)
+- [ZCL_CLUSTER_BASIC](#ZCL_CLUSTER_BASIC) (const)
+- [ZCL_CLUSTER_ON_OFF](#ZCL_CLUSTER_ON_OFF) (const)
+- [ZCL_CLUSTER_LEVEL](#ZCL_CLUSTER_LEVEL) (const)
+- [ZCL_CLUSTER_TEMPERATURE](#ZCL_CLUSTER_TEMPERATURE) (const)
+- [ZCL_ATTR_ON_OFF](#ZCL_ATTR_ON_OFF) (const)
+- [ZCL_ATTR_CURRENT_LEVEL](#ZCL_ATTR_CURRENT_LEVEL) (const)
+- [ZCL_ATTR_MEASURED_VALUE](#ZCL_ATTR_MEASURED_VALUE) (const)
+- [ZCL_ATTR_MIN_MEASURED_VALUE](#ZCL_ATTR_MIN_MEASURED_VALUE) (const)
+- [ZCL_ATTR_MAX_MEASURED_VALUE](#ZCL_ATTR_MAX_MEASURED_VALUE) (const)
+- [ZCL_CMD_OFF](#ZCL_CMD_OFF) (const)
+- [ZCL_CMD_ON](#ZCL_CMD_ON) (const)
+- [ZCL_CMD_TOGGLE](#ZCL_CMD_TOGGLE) (const)
+- [ZCL_CMD_MOVE_TO_LEVEL](#ZCL_CMD_MOVE_TO_LEVEL) (const)
+- [ZCL_CMD_MOVE_TO_LEVEL_ON_OFF](#ZCL_CMD_MOVE_TO_LEVEL_ON_OFF) (const)
+- [ZCL_TEMPERATURE_INVALID](#ZCL_TEMPERATURE_INVALID) (const)
+- [ZIGBEE_PROFILE_HA](#ZIGBEE_PROFILE_HA) (const)
 - [ZclFrame](#ZclFrame) (struct)
 - [zcl_frame](#zcl_frame) (function)
 - [zcl_encode](#zcl_encode) (function)
@@ -102,12 +102,12 @@
 - [zcl_set](#zcl_set) (function)
 - [zcl_report_of](#zcl_report_of) (function)
 - [zcl_endpoint_handle](#zcl_endpoint_handle) (function)
-- [APS_FRAME_DATA:](#APS_FRAME_DATA:) (const)
-- [APS_FRAME_COMMAND:](#APS_FRAME_COMMAND:) (const)
-- [APS_FRAME_ACK:](#APS_FRAME_ACK:) (const)
-- [APS_DELIVERY_UNICAST:](#APS_DELIVERY_UNICAST:) (const)
-- [APS_DELIVERY_BROADCAST:](#APS_DELIVERY_BROADCAST:) (const)
-- [APS_DELIVERY_GROUP:](#APS_DELIVERY_GROUP:) (const)
+- [APS_FRAME_DATA](#APS_FRAME_DATA) (const)
+- [APS_FRAME_COMMAND](#APS_FRAME_COMMAND) (const)
+- [APS_FRAME_ACK](#APS_FRAME_ACK) (const)
+- [APS_DELIVERY_UNICAST](#APS_DELIVERY_UNICAST) (const)
+- [APS_DELIVERY_BROADCAST](#APS_DELIVERY_BROADCAST) (const)
+- [APS_DELIVERY_GROUP](#APS_DELIVERY_GROUP) (const)
 - [ApsHeader](#ApsHeader) (struct)
 - [aps_unicast](#aps_unicast) (function)
 - [aps_group](#aps_group) (function)
@@ -117,7 +117,7 @@
 - [ZigbeeRadio](#ZigbeeRadio) (struct)
 - [zigbee_send_zcl](#zigbee_send_zcl) (function)
 
-## ZCL_FRAME_GLOBAL:
+## ZCL_FRAME_GLOBAL
 
 ```fides
 pub const ZCL_FRAME_GLOBAL: i64 = 0;
@@ -127,7 +127,7 @@ pub const ZCL_FRAME_GLOBAL: i64 = 0;
 
 ---
 
-## ZCL_FRAME_CLUSTER:
+## ZCL_FRAME_CLUSTER
 
 ```fides
 pub const ZCL_FRAME_CLUSTER: i64 = 1;
@@ -137,7 +137,7 @@ pub const ZCL_FRAME_CLUSTER: i64 = 1;
 
 ---
 
-## ZCL_DIR_TO_SERVER:
+## ZCL_DIR_TO_SERVER
 
 ```fides
 pub const ZCL_DIR_TO_SERVER: i64 = 0;
@@ -147,7 +147,7 @@ pub const ZCL_DIR_TO_SERVER: i64 = 0;
 
 ---
 
-## ZCL_DIR_TO_CLIENT:
+## ZCL_DIR_TO_CLIENT
 
 ```fides
 pub const ZCL_DIR_TO_CLIENT: i64 = 1;
@@ -157,7 +157,7 @@ pub const ZCL_DIR_TO_CLIENT: i64 = 1;
 
 ---
 
-## ZCL_READ_ATTRIBUTES:
+## ZCL_READ_ATTRIBUTES
 
 ```fides
 pub const ZCL_READ_ATTRIBUTES: i64 = 0x00;
@@ -167,7 +167,7 @@ pub const ZCL_READ_ATTRIBUTES: i64 = 0x00;
 
 ---
 
-## ZCL_READ_ATTRIBUTES_RSP:
+## ZCL_READ_ATTRIBUTES_RSP
 
 ```fides
 pub const ZCL_READ_ATTRIBUTES_RSP: i64 = 0x01;
@@ -177,7 +177,7 @@ pub const ZCL_READ_ATTRIBUTES_RSP: i64 = 0x01;
 
 ---
 
-## ZCL_WRITE_ATTRIBUTES:
+## ZCL_WRITE_ATTRIBUTES
 
 ```fides
 pub const ZCL_WRITE_ATTRIBUTES: i64 = 0x02;
@@ -187,7 +187,7 @@ pub const ZCL_WRITE_ATTRIBUTES: i64 = 0x02;
 
 ---
 
-## ZCL_WRITE_ATTRIBUTES_UNDIVIDED:
+## ZCL_WRITE_ATTRIBUTES_UNDIVIDED
 
 ```fides
 pub const ZCL_WRITE_ATTRIBUTES_UNDIVIDED: i64 = 0x03;
@@ -197,7 +197,7 @@ pub const ZCL_WRITE_ATTRIBUTES_UNDIVIDED: i64 = 0x03;
 
 ---
 
-## ZCL_WRITE_ATTRIBUTES_RSP:
+## ZCL_WRITE_ATTRIBUTES_RSP
 
 ```fides
 pub const ZCL_WRITE_ATTRIBUTES_RSP: i64 = 0x04;
@@ -207,7 +207,7 @@ pub const ZCL_WRITE_ATTRIBUTES_RSP: i64 = 0x04;
 
 ---
 
-## ZCL_WRITE_ATTRIBUTES_NO_RSP:
+## ZCL_WRITE_ATTRIBUTES_NO_RSP
 
 ```fides
 pub const ZCL_WRITE_ATTRIBUTES_NO_RSP: i64 = 0x05;
@@ -217,7 +217,7 @@ pub const ZCL_WRITE_ATTRIBUTES_NO_RSP: i64 = 0x05;
 
 ---
 
-## ZCL_CONFIGURE_REPORTING:
+## ZCL_CONFIGURE_REPORTING
 
 ```fides
 pub const ZCL_CONFIGURE_REPORTING: i64 = 0x06;
@@ -227,7 +227,7 @@ pub const ZCL_CONFIGURE_REPORTING: i64 = 0x06;
 
 ---
 
-## ZCL_CONFIGURE_REPORTING_RSP:
+## ZCL_CONFIGURE_REPORTING_RSP
 
 ```fides
 pub const ZCL_CONFIGURE_REPORTING_RSP: i64 = 0x07;
@@ -237,7 +237,7 @@ pub const ZCL_CONFIGURE_REPORTING_RSP: i64 = 0x07;
 
 ---
 
-## ZCL_REPORT_ATTRIBUTES:
+## ZCL_REPORT_ATTRIBUTES
 
 ```fides
 pub const ZCL_REPORT_ATTRIBUTES: i64 = 0x0A;
@@ -247,7 +247,7 @@ pub const ZCL_REPORT_ATTRIBUTES: i64 = 0x0A;
 
 ---
 
-## ZCL_DEFAULT_RSP:
+## ZCL_DEFAULT_RSP
 
 ```fides
 pub const ZCL_DEFAULT_RSP: i64 = 0x0B;
@@ -257,7 +257,7 @@ pub const ZCL_DEFAULT_RSP: i64 = 0x0B;
 
 ---
 
-## ZCL_SUCCESS:
+## ZCL_SUCCESS
 
 ```fides
 pub const ZCL_SUCCESS: i64 = 0x00;
@@ -267,7 +267,7 @@ pub const ZCL_SUCCESS: i64 = 0x00;
 
 ---
 
-## ZCL_FAILURE:
+## ZCL_FAILURE
 
 ```fides
 pub const ZCL_FAILURE: i64 = 0x01;
@@ -277,7 +277,7 @@ pub const ZCL_FAILURE: i64 = 0x01;
 
 ---
 
-## ZCL_MALFORMED_COMMAND:
+## ZCL_MALFORMED_COMMAND
 
 ```fides
 pub const ZCL_MALFORMED_COMMAND: i64 = 0x80;
@@ -287,7 +287,7 @@ pub const ZCL_MALFORMED_COMMAND: i64 = 0x80;
 
 ---
 
-## ZCL_UNSUP_COMMAND:
+## ZCL_UNSUP_COMMAND
 
 ```fides
 pub const ZCL_UNSUP_COMMAND: i64 = 0x81;
@@ -297,7 +297,7 @@ pub const ZCL_UNSUP_COMMAND: i64 = 0x81;
 
 ---
 
-## ZCL_UNSUP_GENERAL_COMMAND:
+## ZCL_UNSUP_GENERAL_COMMAND
 
 ```fides
 pub const ZCL_UNSUP_GENERAL_COMMAND: i64 = 0x82;
@@ -307,7 +307,7 @@ pub const ZCL_UNSUP_GENERAL_COMMAND: i64 = 0x82;
 
 ---
 
-## ZCL_UNSUPPORTED_ATTRIBUTE:
+## ZCL_UNSUPPORTED_ATTRIBUTE
 
 ```fides
 pub const ZCL_UNSUPPORTED_ATTRIBUTE: i64 = 0x86;
@@ -317,7 +317,7 @@ pub const ZCL_UNSUPPORTED_ATTRIBUTE: i64 = 0x86;
 
 ---
 
-## ZCL_INVALID_VALUE:
+## ZCL_INVALID_VALUE
 
 ```fides
 pub const ZCL_INVALID_VALUE: i64 = 0x87;
@@ -327,7 +327,7 @@ pub const ZCL_INVALID_VALUE: i64 = 0x87;
 
 ---
 
-## ZCL_READ_ONLY:
+## ZCL_READ_ONLY
 
 ```fides
 pub const ZCL_READ_ONLY: i64 = 0x88;
@@ -337,7 +337,7 @@ pub const ZCL_READ_ONLY: i64 = 0x88;
 
 ---
 
-## ZCL_INVALID_DATA_TYPE:
+## ZCL_INVALID_DATA_TYPE
 
 ```fides
 pub const ZCL_INVALID_DATA_TYPE: i64 = 0x8D;
@@ -347,7 +347,7 @@ pub const ZCL_INVALID_DATA_TYPE: i64 = 0x8D;
 
 ---
 
-## ZCL_NODATA:
+## ZCL_NODATA
 
 ```fides
 pub const ZCL_NODATA: i64 = 0x00;
@@ -357,7 +357,7 @@ pub const ZCL_NODATA: i64 = 0x00;
 
 ---
 
-## ZCL_DATA8:
+## ZCL_DATA8
 
 ```fides
 pub const ZCL_DATA8: i64 = 0x08;
@@ -367,7 +367,7 @@ pub const ZCL_DATA8: i64 = 0x08;
 
 ---
 
-## ZCL_BOOL:
+## ZCL_BOOL
 
 ```fides
 pub const ZCL_BOOL: i64 = 0x10;
@@ -377,7 +377,7 @@ pub const ZCL_BOOL: i64 = 0x10;
 
 ---
 
-## ZCL_MAP8:
+## ZCL_MAP8
 
 ```fides
 pub const ZCL_MAP8: i64 = 0x18;
@@ -387,7 +387,7 @@ pub const ZCL_MAP8: i64 = 0x18;
 
 ---
 
-## ZCL_MAP16:
+## ZCL_MAP16
 
 ```fides
 pub const ZCL_MAP16: i64 = 0x19;
@@ -397,7 +397,7 @@ pub const ZCL_MAP16: i64 = 0x19;
 
 ---
 
-## ZCL_UINT8:
+## ZCL_UINT8
 
 ```fides
 pub const ZCL_UINT8: i64 = 0x20;
@@ -407,7 +407,7 @@ pub const ZCL_UINT8: i64 = 0x20;
 
 ---
 
-## ZCL_UINT16:
+## ZCL_UINT16
 
 ```fides
 pub const ZCL_UINT16: i64 = 0x21;
@@ -417,7 +417,7 @@ pub const ZCL_UINT16: i64 = 0x21;
 
 ---
 
-## ZCL_UINT24:
+## ZCL_UINT24
 
 ```fides
 pub const ZCL_UINT24: i64 = 0x22;
@@ -427,7 +427,7 @@ pub const ZCL_UINT24: i64 = 0x22;
 
 ---
 
-## ZCL_UINT32:
+## ZCL_UINT32
 
 ```fides
 pub const ZCL_UINT32: i64 = 0x23;
@@ -437,7 +437,7 @@ pub const ZCL_UINT32: i64 = 0x23;
 
 ---
 
-## ZCL_UINT48:
+## ZCL_UINT48
 
 ```fides
 pub const ZCL_UINT48: i64 = 0x25;
@@ -447,7 +447,7 @@ pub const ZCL_UINT48: i64 = 0x25;
 
 ---
 
-## ZCL_UINT64:
+## ZCL_UINT64
 
 ```fides
 pub const ZCL_UINT64: i64 = 0x27;
@@ -457,7 +457,7 @@ pub const ZCL_UINT64: i64 = 0x27;
 
 ---
 
-## ZCL_INT8:
+## ZCL_INT8
 
 ```fides
 pub const ZCL_INT8: i64 = 0x28;
@@ -467,7 +467,7 @@ pub const ZCL_INT8: i64 = 0x28;
 
 ---
 
-## ZCL_INT16:
+## ZCL_INT16
 
 ```fides
 pub const ZCL_INT16: i64 = 0x29;
@@ -477,7 +477,7 @@ pub const ZCL_INT16: i64 = 0x29;
 
 ---
 
-## ZCL_INT24:
+## ZCL_INT24
 
 ```fides
 pub const ZCL_INT24: i64 = 0x2A;
@@ -487,7 +487,7 @@ pub const ZCL_INT24: i64 = 0x2A;
 
 ---
 
-## ZCL_INT32:
+## ZCL_INT32
 
 ```fides
 pub const ZCL_INT32: i64 = 0x2B;
@@ -497,7 +497,7 @@ pub const ZCL_INT32: i64 = 0x2B;
 
 ---
 
-## ZCL_INT64:
+## ZCL_INT64
 
 ```fides
 pub const ZCL_INT64: i64 = 0x2F;
@@ -507,7 +507,7 @@ pub const ZCL_INT64: i64 = 0x2F;
 
 ---
 
-## ZCL_ENUM8:
+## ZCL_ENUM8
 
 ```fides
 pub const ZCL_ENUM8: i64 = 0x30;
@@ -517,7 +517,7 @@ pub const ZCL_ENUM8: i64 = 0x30;
 
 ---
 
-## ZCL_ENUM16:
+## ZCL_ENUM16
 
 ```fides
 pub const ZCL_ENUM16: i64 = 0x31;
@@ -527,7 +527,7 @@ pub const ZCL_ENUM16: i64 = 0x31;
 
 ---
 
-## ZCL_SINGLE:
+## ZCL_SINGLE
 
 ```fides
 pub const ZCL_SINGLE: i64 = 0x39;
@@ -537,7 +537,7 @@ pub const ZCL_SINGLE: i64 = 0x39;
 
 ---
 
-## ZCL_OCTSTR:
+## ZCL_OCTSTR
 
 ```fides
 pub const ZCL_OCTSTR: i64 = 0x41;
@@ -547,7 +547,7 @@ pub const ZCL_OCTSTR: i64 = 0x41;
 
 ---
 
-## ZCL_STRING:
+## ZCL_STRING
 
 ```fides
 pub const ZCL_STRING: i64 = 0x42;
@@ -557,7 +557,7 @@ pub const ZCL_STRING: i64 = 0x42;
 
 ---
 
-## ZCL_UTC:
+## ZCL_UTC
 
 ```fides
 pub const ZCL_UTC: i64 = 0xE2;
@@ -567,7 +567,7 @@ pub const ZCL_UTC: i64 = 0xE2;
 
 ---
 
-## ZCL_CLUSTER_ID:
+## ZCL_CLUSTER_ID
 
 ```fides
 pub const ZCL_CLUSTER_ID: i64 = 0xE8;
@@ -577,7 +577,7 @@ pub const ZCL_CLUSTER_ID: i64 = 0xE8;
 
 ---
 
-## ZCL_ATTRIB_ID:
+## ZCL_ATTRIB_ID
 
 ```fides
 pub const ZCL_ATTRIB_ID: i64 = 0xE9;
@@ -587,7 +587,7 @@ pub const ZCL_ATTRIB_ID: i64 = 0xE9;
 
 ---
 
-## ZCL_IEEE_ADDR:
+## ZCL_IEEE_ADDR
 
 ```fides
 pub const ZCL_IEEE_ADDR: i64 = 0xF0;
@@ -597,7 +597,7 @@ pub const ZCL_IEEE_ADDR: i64 = 0xF0;
 
 ---
 
-## ZCL_CLUSTER_BASIC:
+## ZCL_CLUSTER_BASIC
 
 ```fides
 pub const ZCL_CLUSTER_BASIC: i64 = 0x0000;
@@ -607,7 +607,7 @@ pub const ZCL_CLUSTER_BASIC: i64 = 0x0000;
 
 ---
 
-## ZCL_CLUSTER_ON_OFF:
+## ZCL_CLUSTER_ON_OFF
 
 ```fides
 pub const ZCL_CLUSTER_ON_OFF: i64 = 0x0006;
@@ -617,7 +617,7 @@ pub const ZCL_CLUSTER_ON_OFF: i64 = 0x0006;
 
 ---
 
-## ZCL_CLUSTER_LEVEL:
+## ZCL_CLUSTER_LEVEL
 
 ```fides
 pub const ZCL_CLUSTER_LEVEL: i64 = 0x0008;
@@ -627,7 +627,7 @@ pub const ZCL_CLUSTER_LEVEL: i64 = 0x0008;
 
 ---
 
-## ZCL_CLUSTER_TEMPERATURE:
+## ZCL_CLUSTER_TEMPERATURE
 
 ```fides
 pub const ZCL_CLUSTER_TEMPERATURE: i64 = 0x0402;
@@ -637,7 +637,7 @@ pub const ZCL_CLUSTER_TEMPERATURE: i64 = 0x0402;
 
 ---
 
-## ZCL_ATTR_ON_OFF:
+## ZCL_ATTR_ON_OFF
 
 ```fides
 pub const ZCL_ATTR_ON_OFF: i64 = 0x0000;
@@ -647,7 +647,7 @@ pub const ZCL_ATTR_ON_OFF: i64 = 0x0000;
 
 ---
 
-## ZCL_ATTR_CURRENT_LEVEL:
+## ZCL_ATTR_CURRENT_LEVEL
 
 ```fides
 pub const ZCL_ATTR_CURRENT_LEVEL: i64 = 0x0000;
@@ -657,7 +657,7 @@ pub const ZCL_ATTR_CURRENT_LEVEL: i64 = 0x0000;
 
 ---
 
-## ZCL_ATTR_MEASURED_VALUE:
+## ZCL_ATTR_MEASURED_VALUE
 
 ```fides
 pub const ZCL_ATTR_MEASURED_VALUE: i64 = 0x0000;
@@ -667,7 +667,7 @@ pub const ZCL_ATTR_MEASURED_VALUE: i64 = 0x0000;
 
 ---
 
-## ZCL_ATTR_MIN_MEASURED_VALUE:
+## ZCL_ATTR_MIN_MEASURED_VALUE
 
 ```fides
 pub const ZCL_ATTR_MIN_MEASURED_VALUE: i64 = 0x0001;
@@ -677,7 +677,7 @@ pub const ZCL_ATTR_MIN_MEASURED_VALUE: i64 = 0x0001;
 
 ---
 
-## ZCL_ATTR_MAX_MEASURED_VALUE:
+## ZCL_ATTR_MAX_MEASURED_VALUE
 
 ```fides
 pub const ZCL_ATTR_MAX_MEASURED_VALUE: i64 = 0x0002;
@@ -687,7 +687,7 @@ pub const ZCL_ATTR_MAX_MEASURED_VALUE: i64 = 0x0002;
 
 ---
 
-## ZCL_CMD_OFF:
+## ZCL_CMD_OFF
 
 ```fides
 pub const ZCL_CMD_OFF: i64 = 0x00;
@@ -697,7 +697,7 @@ pub const ZCL_CMD_OFF: i64 = 0x00;
 
 ---
 
-## ZCL_CMD_ON:
+## ZCL_CMD_ON
 
 ```fides
 pub const ZCL_CMD_ON: i64 = 0x01;
@@ -707,7 +707,7 @@ pub const ZCL_CMD_ON: i64 = 0x01;
 
 ---
 
-## ZCL_CMD_TOGGLE:
+## ZCL_CMD_TOGGLE
 
 ```fides
 pub const ZCL_CMD_TOGGLE: i64 = 0x02;
@@ -717,7 +717,7 @@ pub const ZCL_CMD_TOGGLE: i64 = 0x02;
 
 ---
 
-## ZCL_CMD_MOVE_TO_LEVEL:
+## ZCL_CMD_MOVE_TO_LEVEL
 
 ```fides
 pub const ZCL_CMD_MOVE_TO_LEVEL: i64 = 0x00;
@@ -727,7 +727,7 @@ pub const ZCL_CMD_MOVE_TO_LEVEL: i64 = 0x00;
 
 ---
 
-## ZCL_CMD_MOVE_TO_LEVEL_ON_OFF:
+## ZCL_CMD_MOVE_TO_LEVEL_ON_OFF
 
 ```fides
 pub const ZCL_CMD_MOVE_TO_LEVEL_ON_OFF: i64 = 0x04;
@@ -737,7 +737,7 @@ pub const ZCL_CMD_MOVE_TO_LEVEL_ON_OFF: i64 = 0x04;
 
 ---
 
-## ZCL_TEMPERATURE_INVALID:
+## ZCL_TEMPERATURE_INVALID
 
 ```fides
 pub const ZCL_TEMPERATURE_INVALID: i64 = 0x8000;
@@ -747,7 +747,7 @@ pub const ZCL_TEMPERATURE_INVALID: i64 = 0x8000;
 
 ---
 
-## ZIGBEE_PROFILE_HA:
+## ZIGBEE_PROFILE_HA
 
 ```fides
 pub const ZIGBEE_PROFILE_HA: i64 = 0x0104;
@@ -1394,7 +1394,7 @@ pub fn zcl_endpoint_handle(e: &mut ZclEndpoint, cluster: i64, frame: Vec<i64>) -
 
 ---
 
-## APS_FRAME_DATA:
+## APS_FRAME_DATA
 
 ```fides
 pub const APS_FRAME_DATA: i64 = 0;
@@ -1404,7 +1404,7 @@ pub const APS_FRAME_DATA: i64 = 0;
 
 ---
 
-## APS_FRAME_COMMAND:
+## APS_FRAME_COMMAND
 
 ```fides
 pub const APS_FRAME_COMMAND: i64 = 1;
@@ -1414,7 +1414,7 @@ pub const APS_FRAME_COMMAND: i64 = 1;
 
 ---
 
-## APS_FRAME_ACK:
+## APS_FRAME_ACK
 
 ```fides
 pub const APS_FRAME_ACK: i64 = 2;
@@ -1424,7 +1424,7 @@ pub const APS_FRAME_ACK: i64 = 2;
 
 ---
 
-## APS_DELIVERY_UNICAST:
+## APS_DELIVERY_UNICAST
 
 ```fides
 pub const APS_DELIVERY_UNICAST: i64 = 0;
@@ -1434,7 +1434,7 @@ pub const APS_DELIVERY_UNICAST: i64 = 0;
 
 ---
 
-## APS_DELIVERY_BROADCAST:
+## APS_DELIVERY_BROADCAST
 
 ```fides
 pub const APS_DELIVERY_BROADCAST: i64 = 2;
@@ -1444,7 +1444,7 @@ pub const APS_DELIVERY_BROADCAST: i64 = 2;
 
 ---
 
-## APS_DELIVERY_GROUP:
+## APS_DELIVERY_GROUP
 
 ```fides
 pub const APS_DELIVERY_GROUP: i64 = 3;
@@ -1617,4 +1617,4 @@ pub fn zigbee_send_zcl(r: &mut ZigbeeRadio, dst_ep: i64, cluster: i64, zcl: &Zcl
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -22,7 +22,7 @@ cd "$(dirname "$0")/.." || exit 1
 # then "commit: <commit>[+changes]" and "built: <date>"). build-info.sh
 # stamps the values into compiler/build_info.fd for the compile and the trap
 # puts the empty values back, as RELEASE=1 scripts/bootstrap.sh does.
-bash scripts/build-info.sh
+FIDES_DEV=1 bash scripts/build-info.sh
 trap 'bash scripts/build-info.sh --reset' EXIT
 PUBLISH_DEV=0
 if [ -z "${OUT:-}" ]; then

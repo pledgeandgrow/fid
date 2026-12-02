@@ -68,7 +68,11 @@ best_ms() {
 # (default 5) is added to the limit, so a 40 ms program is not failed on
 # 2 ms of timer noise.
 #   BASE_FID=base/fid FID=head/fid LIMIT_PCT=5 ./bench/check.sh --ab
-#   SUITES="game" adds bench/game/fides/*.fd (default: bench/fides/ only)
+#   SUITES="game" adds bench/game/fides/*.fd (default: bench/fides/ and the
+#   ROWS below only)
+# ROWS: programs of the other sets measured by default, plain and --ab
+# alike (CN26: pidigits, the big-integer row; ROWS="" leaves them out)
+ROWS="${ROWS-game/fides/pidigits.fd}"
 if [ "${1:-}" = "--ab" ]; then
   [ -n "${BASE_FID:-}" ] || { echo "--ab needs BASE_FID (the base commit's compiler)"; exit 2; }
   BASE_FID="$(cd "$(dirname "$BASE_FID")" && pwd)/$(basename "$BASE_FID")"
@@ -90,6 +94,7 @@ if [ "${1:-}" = "--ab" ]; then
   }
   srcs=(fides/*.fd)
   for s in ${SUITES:-}; do srcs+=("$s"/fides/*.fd); done
+  for r in $ROWS; do case " ${srcs[*]} " in *" $r "*) ;; *) srcs+=("$r") ;; esac; done
   slow=0
   for src in "${srcs[@]}"; do
     b=$(basename "$src" .fd)
@@ -135,8 +140,12 @@ if [ "${1:-}" = "--ab" ]; then
 fi
 
 results=()
-for src in fides/*.fd; do
+srcs=(fides/*.fd)
+for s in ${SUITES:-}; do srcs+=("$s"/fides/*.fd); done
+for r in $ROWS; do case " ${srcs[*]} " in *" $r "*) ;; *) srcs+=("$r") ;; esac; done
+for src in "${srcs[@]}"; do
   b=$(basename "$src" .fd)
+  [ "$src" = "fides/$b.fd" ] || b="${src%%/*}-$b"
   for mode in emit ccompile; do
     exe="$OUT/check-$b-$mode$X"
     flags=""; [ "$mode" = emit ] && flags="$EMIT_FLAGS"

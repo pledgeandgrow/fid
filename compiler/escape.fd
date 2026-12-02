@@ -479,6 +479,27 @@ fn esc_read_only_call(name: str) -> bool {
     return name == "print" || name == "println" || name == "eprint" || name == "eprintln" || name == "assert" || name == "assert_eq" || name == "format" || name == "panic" || name == "debug";
 }
 
+/// FC45: the runtime builtins (no body the checker sees) that keep an
+/// argument after the first beyond the call: a Vec's, a map's or a
+/// channel's element, a thread-local's or an atomic's value, the argument
+/// of a thread or task. Their first argument is what keeps it (the Vec,
+/// map, channel, key, address or function name), which they do not keep.
+fn esc_keeps_arg_builtin(name: str) -> bool {
+    return name == "p_vec_push" || name == "p_vec_push_str" || name == "p_vec_set" || name == "p_vec_insert" || name == "p_vec_resize" || name == "p_map_insert" || name == "p_map_set" || name == "p_hashmap_insert" || name == "p_chan_send" || name == "p_tls_set" || name == "p_atomic_store" || name == "p_atomic_cas" || name == "p_thread_spawn" || name == "p_co_go" || name == "p_co_async";
+}
+
+/// FC45: whether `roots` holds a local of the function (not a parameter).
+fn esc_has_local_root(roots: Vec<EscRoot>) -> bool {
+    var i: i64 = 0;
+    while i < roots.len() {
+        if !roots.get(i).is_param {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
 fn esc_read_only_method(name: str) -> bool {
     // extend copies its argument's elements (a reference cannot be one):
     // it keeps nothing of it (stdlib-agent-bugs 8)
@@ -2182,6 +2203,23 @@ fn esc_call(self: &mut EscapeChecker, callee: str, args: Vec<Expr>) -> Vec<EscRo
     }
     var slot: i64 = HashMap_get(self.func_index, callee);
     if slot == 0 {
+        // FC45: a runtime builtin that keeps an argument (a Vec, a map, a
+        // channel, a thread-local, a task's arguments) given a reference to
+        // a local: `p_vec_push(v, &y)` stored y's address in the caller's
+        // Vec, dangling once y's block ends
+        if esc_keeps_arg_builtin(callee) {
+            var bi: i64 = 1;
+            while bi < rs.len() {
+                if esc_has_local_root(rs.get(bi)) && !esc_read_through(self, args.get(bi)) {
+                    var bwhat: str = "a reference to a local";
+                    if esc_is_closure(args.get(bi)) {
+                        bwhat = "a closure that captures a reference to a local";
+                    }
+                    esc_error(self, bwhat + " cannot be passed to '" + callee + "' (argument " + int_to_str(bi + 1) + "), which keeps it after the local's block ends\n    Fix: pass the value itself (a copy), not a reference to it.");
+                }
+                bi = bi + 1;
+            }
+        }
         return esc_none();
     }
     // CS5: the callee's parameters from the tables, not a copy of its Func
@@ -2651,7 +2689,11 @@ pub fn esc_par_workers() -> i64 {
     if r == 0 {
         return 1;
     }
-    var s: str = p_str_adopt(r);
+    var s: str = "";
+    // SAFETY: r is the string p_getenv returned, nonzero and owned by no one else; p_str_adopt hands it to `s`.
+    unsafe {
+        s = p_str_adopt(r);
+    }
     var n: i64 = 0;
     var i: i64 = 0;
     while i < str_len(s) {
@@ -2673,7 +2715,12 @@ pub fn esc_par_workers() -> i64 {
 
 /// `s` in a buffer of its own: it shares no owner count with `s`.
 pub fn par_own_str(s: str) -> str {
-    return p_str_adopt(p_str_send_copy(s as i64));
+    var out: str = "";
+    // SAFETY: p_str_send_copy gives a new counted string no one else owns; p_str_adopt hands that one block to `out`.
+    unsafe {
+        out = p_str_adopt(p_str_send_copy(s as i64));
+    }
+    return out;
 }
 
 pub fn par_own_strs(v: Vec<str>) -> Vec<str> {

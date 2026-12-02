@@ -4,19 +4,19 @@
 
 ## Contents
 
-- [SHARE_TEXT:](#SHARE_TEXT:) (const)
-- [SHARE_URL:](#SHARE_URL:) (const)
-- [SHARE_FILE:](#SHARE_FILE:) (const)
-- [ANDROID_ACTION_SEND:](#ANDROID_ACTION_SEND:) (const)
-- [ANDROID_ACTION_SEND_MULTIPLE:](#ANDROID_ACTION_SEND_MULTIPLE:) (const)
-- [ANDROID_ACTION_CHOOSER:](#ANDROID_ACTION_CHOOSER:) (const)
-- [ANDROID_EXTRA_TEXT:](#ANDROID_EXTRA_TEXT:) (const)
-- [ANDROID_EXTRA_SUBJECT:](#ANDROID_EXTRA_SUBJECT:) (const)
-- [ANDROID_EXTRA_TITLE:](#ANDROID_EXTRA_TITLE:) (const)
-- [ANDROID_EXTRA_STREAM:](#ANDROID_EXTRA_STREAM:) (const)
-- [ANDROID_EXTRA_INTENT:](#ANDROID_EXTRA_INTENT:) (const)
-- [ANDROID_FLAG_GRANT_READ_URI_PERMISSION:](#ANDROID_FLAG_GRANT_READ_URI_PERMISSION:) (const)
-- [SHARE_TEXT_WARN_BYTES:](#SHARE_TEXT_WARN_BYTES:) (const)
+- [SHARE_TEXT](#SHARE_TEXT) (const)
+- [SHARE_URL](#SHARE_URL) (const)
+- [SHARE_FILE](#SHARE_FILE) (const)
+- [ANDROID_ACTION_SEND](#ANDROID_ACTION_SEND) (const)
+- [ANDROID_ACTION_SEND_MULTIPLE](#ANDROID_ACTION_SEND_MULTIPLE) (const)
+- [ANDROID_ACTION_CHOOSER](#ANDROID_ACTION_CHOOSER) (const)
+- [ANDROID_EXTRA_TEXT](#ANDROID_EXTRA_TEXT) (const)
+- [ANDROID_EXTRA_SUBJECT](#ANDROID_EXTRA_SUBJECT) (const)
+- [ANDROID_EXTRA_TITLE](#ANDROID_EXTRA_TITLE) (const)
+- [ANDROID_EXTRA_STREAM](#ANDROID_EXTRA_STREAM) (const)
+- [ANDROID_EXTRA_INTENT](#ANDROID_EXTRA_INTENT) (const)
+- [ANDROID_FLAG_GRANT_READ_URI_PERMISSION](#ANDROID_FLAG_GRANT_READ_URI_PERMISSION) (const)
+- [SHARE_TEXT_WARN_BYTES](#SHARE_TEXT_WARN_BYTES) (const)
 - [ShareItem](#ShareItem) (struct)
 - [share_text](#share_text) (function)
 - [share_url](#share_url) (function)
@@ -37,13 +37,13 @@
 - [share_android_chooser](#share_android_chooser) (function)
 - [share_android_am_command](#share_android_am_command) (function)
 - [share_android_received](#share_android_received) (function)
-- [IOS_ACTIVITY_POST_TO_FACEBOOK:](#IOS_ACTIVITY_POST_TO_FACEBOOK:) (const)
-- [IOS_ACTIVITY_MESSAGE:](#IOS_ACTIVITY_MESSAGE:) (const)
-- [IOS_ACTIVITY_MAIL:](#IOS_ACTIVITY_MAIL:) (const)
-- [IOS_ACTIVITY_PRINT:](#IOS_ACTIVITY_PRINT:) (const)
-- [IOS_ACTIVITY_COPY:](#IOS_ACTIVITY_COPY:) (const)
-- [IOS_ACTIVITY_AIRDROP:](#IOS_ACTIVITY_AIRDROP:) (const)
-- [IOS_ACTIVITY_SAVE_TO_CAMERA_ROLL:](#IOS_ACTIVITY_SAVE_TO_CAMERA_ROLL:) (const)
+- [IOS_ACTIVITY_POST_TO_FACEBOOK](#IOS_ACTIVITY_POST_TO_FACEBOOK) (const)
+- [IOS_ACTIVITY_MESSAGE](#IOS_ACTIVITY_MESSAGE) (const)
+- [IOS_ACTIVITY_MAIL](#IOS_ACTIVITY_MAIL) (const)
+- [IOS_ACTIVITY_PRINT](#IOS_ACTIVITY_PRINT) (const)
+- [IOS_ACTIVITY_COPY](#IOS_ACTIVITY_COPY) (const)
+- [IOS_ACTIVITY_AIRDROP](#IOS_ACTIVITY_AIRDROP) (const)
+- [IOS_ACTIVITY_SAVE_TO_CAMERA_ROLL](#IOS_ACTIVITY_SAVE_TO_CAMERA_ROLL) (const)
 - [ShareIosItem](#ShareIosItem) (struct)
 - [share_ios_items](#share_ios_items) (function)
 - [share_ios_check](#share_ios_check) (function)
@@ -51,7 +51,7 @@
 - [share_android_calls](#share_android_calls) (function)
 - [share_ios_calls](#share_ios_calls) (function)
 
-## SHARE_TEXT:
+## SHARE_TEXT
 
 ```fides
 pub const SHARE_TEXT: i64 = 0;
@@ -61,7 +61,7 @@ pub const SHARE_TEXT: i64 = 0;
 
 ---
 
-## SHARE_URL:
+## SHARE_URL
 
 ```fides
 pub const SHARE_URL: i64 = 1;
@@ -71,7 +71,7 @@ pub const SHARE_URL: i64 = 1;
 
 ---
 
-## SHARE_FILE:
+## SHARE_FILE
 
 ```fides
 pub const SHARE_FILE: i64 = 2;
@@ -81,7 +81,7 @@ pub const SHARE_FILE: i64 = 2;
 
 ---
 
-## ANDROID_ACTION_SEND:
+## ANDROID_ACTION_SEND
 
 ```fides
 pub const ANDROID_ACTION_SEND: str = "android.intent.action.SEND";
@@ -91,7 +91,7 @@ pub const ANDROID_ACTION_SEND: str = "android.intent.action.SEND";
 
 ---
 
-## ANDROID_ACTION_SEND_MULTIPLE:
+## ANDROID_ACTION_SEND_MULTIPLE
 
 ```fides
 pub const ANDROID_ACTION_SEND_MULTIPLE: str = "android.intent.action.SEND_MULTIPLE";
@@ -101,7 +101,7 @@ pub const ANDROID_ACTION_SEND_MULTIPLE: str = "android.intent.action.SEND_MULTIP
 
 ---
 
-## ANDROID_ACTION_CHOOSER:
+## ANDROID_ACTION_CHOOSER
 
 ```fides
 pub const ANDROID_ACTION_CHOOSER: str = "android.intent.action.CHOOSER";
@@ -111,7 +111,7 @@ pub const ANDROID_ACTION_CHOOSER: str = "android.intent.action.CHOOSER";
 
 ---
 
-## ANDROID_EXTRA_TEXT:
+## ANDROID_EXTRA_TEXT
 
 ```fides
 pub const ANDROID_EXTRA_TEXT: str = "android.intent.extra.TEXT";
@@ -121,7 +121,7 @@ pub const ANDROID_EXTRA_TEXT: str = "android.intent.extra.TEXT";
 
 ---
 
-## ANDROID_EXTRA_SUBJECT:
+## ANDROID_EXTRA_SUBJECT
 
 ```fides
 pub const ANDROID_EXTRA_SUBJECT: str = "android.intent.extra.SUBJECT";
@@ -131,7 +131,7 @@ pub const ANDROID_EXTRA_SUBJECT: str = "android.intent.extra.SUBJECT";
 
 ---
 
-## ANDROID_EXTRA_TITLE:
+## ANDROID_EXTRA_TITLE
 
 ```fides
 pub const ANDROID_EXTRA_TITLE: str = "android.intent.extra.TITLE";
@@ -141,7 +141,7 @@ pub const ANDROID_EXTRA_TITLE: str = "android.intent.extra.TITLE";
 
 ---
 
-## ANDROID_EXTRA_STREAM:
+## ANDROID_EXTRA_STREAM
 
 ```fides
 pub const ANDROID_EXTRA_STREAM: str = "android.intent.extra.STREAM";
@@ -151,7 +151,7 @@ pub const ANDROID_EXTRA_STREAM: str = "android.intent.extra.STREAM";
 
 ---
 
-## ANDROID_EXTRA_INTENT:
+## ANDROID_EXTRA_INTENT
 
 ```fides
 pub const ANDROID_EXTRA_INTENT: str = "android.intent.extra.INTENT";
@@ -161,7 +161,7 @@ pub const ANDROID_EXTRA_INTENT: str = "android.intent.extra.INTENT";
 
 ---
 
-## ANDROID_FLAG_GRANT_READ_URI_PERMISSION:
+## ANDROID_FLAG_GRANT_READ_URI_PERMISSION
 
 ```fides
 pub const ANDROID_FLAG_GRANT_READ_URI_PERMISSION: i64 = 1;
@@ -171,7 +171,7 @@ pub const ANDROID_FLAG_GRANT_READ_URI_PERMISSION: i64 = 1;
 
 ---
 
-## SHARE_TEXT_WARN_BYTES:
+## SHARE_TEXT_WARN_BYTES
 
 Text above this many bytes risks the 1 MB binder transaction limit.
 
@@ -552,7 +552,7 @@ pub fn share_android_received(action: str, mime_type: str, extras: Vec<ShareExtr
 
 ---
 
-## IOS_ACTIVITY_POST_TO_FACEBOOK:
+## IOS_ACTIVITY_POST_TO_FACEBOOK
 
 ```fides
 pub const IOS_ACTIVITY_POST_TO_FACEBOOK: str = "com.apple.UIKit.activity.PostToFacebook";
@@ -562,7 +562,7 @@ pub const IOS_ACTIVITY_POST_TO_FACEBOOK: str = "com.apple.UIKit.activity.PostToF
 
 ---
 
-## IOS_ACTIVITY_MESSAGE:
+## IOS_ACTIVITY_MESSAGE
 
 ```fides
 pub const IOS_ACTIVITY_MESSAGE: str = "com.apple.UIKit.activity.Message";
@@ -572,7 +572,7 @@ pub const IOS_ACTIVITY_MESSAGE: str = "com.apple.UIKit.activity.Message";
 
 ---
 
-## IOS_ACTIVITY_MAIL:
+## IOS_ACTIVITY_MAIL
 
 ```fides
 pub const IOS_ACTIVITY_MAIL: str = "com.apple.UIKit.activity.Mail";
@@ -582,7 +582,7 @@ pub const IOS_ACTIVITY_MAIL: str = "com.apple.UIKit.activity.Mail";
 
 ---
 
-## IOS_ACTIVITY_PRINT:
+## IOS_ACTIVITY_PRINT
 
 ```fides
 pub const IOS_ACTIVITY_PRINT: str = "com.apple.UIKit.activity.Print";
@@ -592,7 +592,7 @@ pub const IOS_ACTIVITY_PRINT: str = "com.apple.UIKit.activity.Print";
 
 ---
 
-## IOS_ACTIVITY_COPY:
+## IOS_ACTIVITY_COPY
 
 ```fides
 pub const IOS_ACTIVITY_COPY: str = "com.apple.UIKit.activity.CopyToPasteboard";
@@ -602,7 +602,7 @@ pub const IOS_ACTIVITY_COPY: str = "com.apple.UIKit.activity.CopyToPasteboard";
 
 ---
 
-## IOS_ACTIVITY_AIRDROP:
+## IOS_ACTIVITY_AIRDROP
 
 ```fides
 pub const IOS_ACTIVITY_AIRDROP: str = "com.apple.UIKit.activity.AirDrop";
@@ -612,7 +612,7 @@ pub const IOS_ACTIVITY_AIRDROP: str = "com.apple.UIKit.activity.AirDrop";
 
 ---
 
-## IOS_ACTIVITY_SAVE_TO_CAMERA_ROLL:
+## IOS_ACTIVITY_SAVE_TO_CAMERA_ROLL
 
 ```fides
 pub const IOS_ACTIVITY_SAVE_TO_CAMERA_ROLL: str = "com.apple.UIKit.activity.SaveToCameraRoll";
@@ -723,4 +723,4 @@ pub fn share_ios_calls() -> Vec<ShareCall> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

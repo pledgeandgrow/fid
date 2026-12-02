@@ -4,14 +4,14 @@
 
 ## Contents
 
-- [HL7_ADT_A01:](#HL7_ADT_A01:) (const)
-- [HL7_ADT_A02:](#HL7_ADT_A02:) (const)
-- [HL7_ADT_A03:](#HL7_ADT_A03:) (const)
-- [HL7_ADT_A04:](#HL7_ADT_A04:) (const)
-- [HL7_ADT_A08:](#HL7_ADT_A08:) (const)
-- [HL7_ORU_R01:](#HL7_ORU_R01:) (const)
-- [HL7_OUL_R22:](#HL7_OUL_R22:) (const)
-- [HL7_MDM_T02:](#HL7_MDM_T02:) (const)
+- [HL7_ADT_A01](#HL7_ADT_A01) (const)
+- [HL7_ADT_A02](#HL7_ADT_A02) (const)
+- [HL7_ADT_A03](#HL7_ADT_A03) (const)
+- [HL7_ADT_A04](#HL7_ADT_A04) (const)
+- [HL7_ADT_A08](#HL7_ADT_A08) (const)
+- [HL7_ORU_R01](#HL7_ORU_R01) (const)
+- [HL7_OUL_R22](#HL7_OUL_R22) (const)
+- [HL7_MDM_T02](#HL7_MDM_T02) (const)
 - [hl7_msg_type_code](#hl7_msg_type_code) (function)
 - [hl7_msg_type_name](#hl7_msg_type_name) (function)
 - [HL7Message](#HL7Message) (struct)
@@ -29,30 +29,30 @@
 - [hl7_parse](#hl7_parse) (function)
 - [hl7_get_field](#hl7_get_field) (function)
 - [hl7_segment_type](#hl7_segment_type) (function)
-- [FHIR_PATIENT:](#FHIR_PATIENT:) (const)
-- [FHIR_OBSERVATION:](#FHIR_OBSERVATION:) (const)
-- [FHIR_CONDITION:](#FHIR_CONDITION:) (const)
-- [FHIR_MEDICATION:](#FHIR_MEDICATION:) (const)
-- [FHIR_ENCOUNTER:](#FHIR_ENCOUNTER:) (const)
-- [FHIR_PRACTITIONER:](#FHIR_PRACTITIONER:) (const)
+- [FHIR_PATIENT](#FHIR_PATIENT) (const)
+- [FHIR_OBSERVATION](#FHIR_OBSERVATION) (const)
+- [FHIR_CONDITION](#FHIR_CONDITION) (const)
+- [FHIR_MEDICATION](#FHIR_MEDICATION) (const)
+- [FHIR_ENCOUNTER](#FHIR_ENCOUNTER) (const)
+- [FHIR_PRACTITIONER](#FHIR_PRACTITIONER) (const)
 - [fhir_resource_name](#fhir_resource_name) (function)
 - [icd10_validate](#icd10_validate) (function)
-- [LOINC_GLUCOSE:](#LOINC_GLUCOSE:) (const)
-- [LOINC_HEMOGLOBIN_A1C:](#LOINC_HEMOGLOBIN_A1C:) (const)
-- [LOINC_CHOLESTEROL:](#LOINC_CHOLESTEROL:) (const)
-- [LOINC_CREATININE:](#LOINC_CREATININE:) (const)
-- [LOINC_WBC:](#LOINC_WBC:) (const)
-- [LOINC_RBC:](#LOINC_RBC:) (const)
-- [LOINC_PLATELETS:](#LOINC_PLATELETS:) (const)
-- [LOINC_SODIUM:](#LOINC_SODIUM:) (const)
-- [LOINC_POTASSIUM:](#LOINC_POTASSIUM:) (const)
-- [LOINC_TEMPERATURE:](#LOINC_TEMPERATURE:) (const)
-- [LOINC_HEART_RATE:](#LOINC_HEART_RATE:) (const)
-- [LOINC_BP_SYSTOLIC:](#LOINC_BP_SYSTOLIC:) (const)
-- [LOINC_BP_DIASTOLIC:](#LOINC_BP_DIASTOLIC:) (const)
-- [LOINC_SPO2:](#LOINC_SPO2:) (const)
+- [LOINC_GLUCOSE](#LOINC_GLUCOSE) (const)
+- [LOINC_HEMOGLOBIN_A1C](#LOINC_HEMOGLOBIN_A1C) (const)
+- [LOINC_CHOLESTEROL](#LOINC_CHOLESTEROL) (const)
+- [LOINC_CREATININE](#LOINC_CREATININE) (const)
+- [LOINC_WBC](#LOINC_WBC) (const)
+- [LOINC_RBC](#LOINC_RBC) (const)
+- [LOINC_PLATELETS](#LOINC_PLATELETS) (const)
+- [LOINC_SODIUM](#LOINC_SODIUM) (const)
+- [LOINC_POTASSIUM](#LOINC_POTASSIUM) (const)
+- [LOINC_TEMPERATURE](#LOINC_TEMPERATURE) (const)
+- [LOINC_HEART_RATE](#LOINC_HEART_RATE) (const)
+- [LOINC_BP_SYSTOLIC](#LOINC_BP_SYSTOLIC) (const)
+- [LOINC_BP_DIASTOLIC](#LOINC_BP_DIASTOLIC) (const)
+- [LOINC_SPO2](#LOINC_SPO2) (const)
 
-## HL7_ADT_A01:
+## HL7_ADT_A01
 
 ```fides
 pub const HL7_ADT_A01: i64 = 1;  // Admit a patient
@@ -62,7 +62,7 @@ pub const HL7_ADT_A01: i64 = 1;  // Admit a patient
 
 ---
 
-## HL7_ADT_A02:
+## HL7_ADT_A02
 
 ```fides
 pub const HL7_ADT_A02: i64 = 2;  // Transfer a patient
@@ -72,7 +72,7 @@ pub const HL7_ADT_A02: i64 = 2;  // Transfer a patient
 
 ---
 
-## HL7_ADT_A03:
+## HL7_ADT_A03
 
 ```fides
 pub const HL7_ADT_A03: i64 = 3;  // Discharge a patient
@@ -82,7 +82,7 @@ pub const HL7_ADT_A03: i64 = 3;  // Discharge a patient
 
 ---
 
-## HL7_ADT_A04:
+## HL7_ADT_A04
 
 ```fides
 pub const HL7_ADT_A04: i64 = 4;  // Register a patient
@@ -92,7 +92,7 @@ pub const HL7_ADT_A04: i64 = 4;  // Register a patient
 
 ---
 
-## HL7_ADT_A08:
+## HL7_ADT_A08
 
 ```fides
 pub const HL7_ADT_A08: i64 = 8;  // Update patient information
@@ -102,7 +102,7 @@ pub const HL7_ADT_A08: i64 = 8;  // Update patient information
 
 ---
 
-## HL7_ORU_R01:
+## HL7_ORU_R01
 
 ```fides
 pub const HL7_ORU_R01: i64 = 10;  // Observation result
@@ -112,7 +112,7 @@ pub const HL7_ORU_R01: i64 = 10;  // Observation result
 
 ---
 
-## HL7_OUL_R22:
+## HL7_OUL_R22
 
 ```fides
 pub const HL7_OUL_R22: i64 = 11;  // Unsolicited lab observation
@@ -122,7 +122,7 @@ pub const HL7_OUL_R22: i64 = 11;  // Unsolicited lab observation
 
 ---
 
-## HL7_MDM_T02:
+## HL7_MDM_T02
 
 ```fides
 pub const HL7_MDM_T02: i64 = 12;  // Medical document notification
@@ -481,7 +481,7 @@ pub fn hl7_segment_type(segment: str) -> str {
 
 ---
 
-## FHIR_PATIENT:
+## FHIR_PATIENT
 
 ```fides
 pub const FHIR_PATIENT: i64 = 0;
@@ -491,7 +491,7 @@ pub const FHIR_PATIENT: i64 = 0;
 
 ---
 
-## FHIR_OBSERVATION:
+## FHIR_OBSERVATION
 
 ```fides
 pub const FHIR_OBSERVATION: i64 = 1;
@@ -501,7 +501,7 @@ pub const FHIR_OBSERVATION: i64 = 1;
 
 ---
 
-## FHIR_CONDITION:
+## FHIR_CONDITION
 
 ```fides
 pub const FHIR_CONDITION: i64 = 2;
@@ -511,7 +511,7 @@ pub const FHIR_CONDITION: i64 = 2;
 
 ---
 
-## FHIR_MEDICATION:
+## FHIR_MEDICATION
 
 ```fides
 pub const FHIR_MEDICATION: i64 = 3;
@@ -521,7 +521,7 @@ pub const FHIR_MEDICATION: i64 = 3;
 
 ---
 
-## FHIR_ENCOUNTER:
+## FHIR_ENCOUNTER
 
 ```fides
 pub const FHIR_ENCOUNTER: i64 = 4;
@@ -531,7 +531,7 @@ pub const FHIR_ENCOUNTER: i64 = 4;
 
 ---
 
-## FHIR_PRACTITIONER:
+## FHIR_PRACTITIONER
 
 ```fides
 pub const FHIR_PRACTITIONER: i64 = 5;
@@ -577,7 +577,7 @@ pub fn icd10_validate(code: str) -> bool {
 
 ---
 
-## LOINC_GLUCOSE:
+## LOINC_GLUCOSE
 
 ```fides
 pub const LOINC_GLUCOSE: str = "2339-0";  // Glucose
@@ -587,7 +587,7 @@ pub const LOINC_GLUCOSE: str = "2339-0";  // Glucose
 
 ---
 
-## LOINC_HEMOGLOBIN_A1C:
+## LOINC_HEMOGLOBIN_A1C
 
 ```fides
 pub const LOINC_HEMOGLOBIN_A1C: str = "4548-4";  // HbA1c
@@ -597,7 +597,7 @@ pub const LOINC_HEMOGLOBIN_A1C: str = "4548-4";  // HbA1c
 
 ---
 
-## LOINC_CHOLESTEROL:
+## LOINC_CHOLESTEROL
 
 ```fides
 pub const LOINC_CHOLESTEROL: str = "2093-3";  // Cholesterol
@@ -607,7 +607,7 @@ pub const LOINC_CHOLESTEROL: str = "2093-3";  // Cholesterol
 
 ---
 
-## LOINC_CREATININE:
+## LOINC_CREATININE
 
 ```fides
 pub const LOINC_CREATININE: str = "2160-0";  // Creatinine
@@ -617,7 +617,7 @@ pub const LOINC_CREATININE: str = "2160-0";  // Creatinine
 
 ---
 
-## LOINC_WBC:
+## LOINC_WBC
 
 ```fides
 pub const LOINC_WBC: str = "6690-2";  // White Blood Cell
@@ -627,7 +627,7 @@ pub const LOINC_WBC: str = "6690-2";  // White Blood Cell
 
 ---
 
-## LOINC_RBC:
+## LOINC_RBC
 
 ```fides
 pub const LOINC_RBC: str = "789-8";  // Red Blood Cell
@@ -637,7 +637,7 @@ pub const LOINC_RBC: str = "789-8";  // Red Blood Cell
 
 ---
 
-## LOINC_PLATELETS:
+## LOINC_PLATELETS
 
 ```fides
 pub const LOINC_PLATELETS: str = "777-3";  // Platelets
@@ -647,7 +647,7 @@ pub const LOINC_PLATELETS: str = "777-3";  // Platelets
 
 ---
 
-## LOINC_SODIUM:
+## LOINC_SODIUM
 
 ```fides
 pub const LOINC_SODIUM: str = "2951-2";  // Sodium
@@ -657,7 +657,7 @@ pub const LOINC_SODIUM: str = "2951-2";  // Sodium
 
 ---
 
-## LOINC_POTASSIUM:
+## LOINC_POTASSIUM
 
 ```fides
 pub const LOINC_POTASSIUM: str = "2823-3";  // Potassium
@@ -667,7 +667,7 @@ pub const LOINC_POTASSIUM: str = "2823-3";  // Potassium
 
 ---
 
-## LOINC_TEMPERATURE:
+## LOINC_TEMPERATURE
 
 ```fides
 pub const LOINC_TEMPERATURE: str = "8310-5";  // Body Temperature
@@ -677,7 +677,7 @@ pub const LOINC_TEMPERATURE: str = "8310-5";  // Body Temperature
 
 ---
 
-## LOINC_HEART_RATE:
+## LOINC_HEART_RATE
 
 ```fides
 pub const LOINC_HEART_RATE: str = "8867-4";  // Heart Rate
@@ -687,7 +687,7 @@ pub const LOINC_HEART_RATE: str = "8867-4";  // Heart Rate
 
 ---
 
-## LOINC_BP_SYSTOLIC:
+## LOINC_BP_SYSTOLIC
 
 ```fides
 pub const LOINC_BP_SYSTOLIC: str = "8480-6";  // BP Systolic
@@ -697,7 +697,7 @@ pub const LOINC_BP_SYSTOLIC: str = "8480-6";  // BP Systolic
 
 ---
 
-## LOINC_BP_DIASTOLIC:
+## LOINC_BP_DIASTOLIC
 
 ```fides
 pub const LOINC_BP_DIASTOLIC: str = "8462-4";  // BP Diastolic
@@ -707,7 +707,7 @@ pub const LOINC_BP_DIASTOLIC: str = "8462-4";  // BP Diastolic
 
 ---
 
-## LOINC_SPO2:
+## LOINC_SPO2
 
 ```fides
 pub const LOINC_SPO2: str = "59408-5";  // Oxygen Saturation
@@ -717,4 +717,4 @@ pub const LOINC_SPO2: str = "59408-5";  // Oxygen Saturation
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

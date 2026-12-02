@@ -11,6 +11,14 @@ Peak memory is the most the process had resident at once:
            whose handle Popen keeps open), in bytes (converted to KB)
 Standard output is read and its last line printed, so bench/size.sh can
 check every language printed the same thing.
+
+    python bench/peakmem.py --commit <exe> [args ...]
+    -> "<peak commit KB> <wall ms> <exit status>"
+
+CN39 (bench/compile-mem.sh): on Windows the peak commit
+(PeakPagefileUsage: the private memory the process had committed at once,
+what the commit limit is charged), elsewhere ru_maxrss as above; stdout and
+stderr are discarded and the exit status is printed instead of a line.
 """
 import os
 import subprocess
@@ -18,7 +26,7 @@ import sys
 import time
 
 
-def peak_kb_windows(handle):
+def peak_kb_windows(handle, commit=False):
     import ctypes
     from ctypes import wintypes
 
@@ -34,12 +42,17 @@ def peak_kb_windows(handle):
     psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]
     if not psapi.GetProcessMemoryInfo(int(handle), ctypes.byref(pmc), pmc.cb):
         return -1
+    if commit:
+        return pmc.PeakPagefileUsage // 1024
     return pmc.PeakWorkingSetSize // 1024
 
 
 def main():
+    commit = len(sys.argv) > 1 and sys.argv[1] == "--commit"
+    if commit:
+        del sys.argv[1]
     if len(sys.argv) < 2:
-        sys.exit("usage: peakmem.py <exe> [args ...]")
+        sys.exit("usage: peakmem.py [--commit] <exe> [args ...]")
     cmd = sys.argv[1:]
     # Windows' CreateProcess does not find a relative path with a directory
     # in it ("out/size-hello-rust.exe", as bench/size.sh passes it): give it
@@ -47,6 +60,19 @@ def main():
     if os.path.isfile(cmd[0]):
         cmd[0] = os.path.abspath(cmd[0])
     t0 = time.perf_counter()
+    if commit:
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.name == "nt":
+            rc = p.wait()
+            kb = peak_kb_windows(p._handle, True)
+        else:
+            _, st, ru = os.wait4(p.pid, 0)
+            p.returncode = 0
+            rc = os.waitstatus_to_exitcode(st)
+            kb = ru.ru_maxrss // 1024 if sys.platform == "darwin" else ru.ru_maxrss
+        ms = (time.perf_counter() - t0) * 1000
+        print(f"{kb} {ms:.1f} {rc}")
+        return
     if os.name == "nt":
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out, _ = p.communicate()

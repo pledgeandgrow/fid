@@ -448,7 +448,11 @@ pub fn bc_par_workers() -> i64 {
     if r == 0 {
         return 1;
     }
-    var s: str = p_str_adopt(r);
+    var s: str = "";
+    // SAFETY: r is the string p_getenv returned, nonzero and owned by no one else; p_str_adopt hands it to `s`.
+    unsafe {
+        s = p_str_adopt(r);
+    }
     var n: i64 = 0;
     var i: i64 = 0;
     while i < str_len(s) {
@@ -632,6 +636,22 @@ fn bc_user_read_method(m: str) -> bool {
     }
     // SAFETY: g_bc_meth_kind is written before the workers spawn and read-only after.
     unsafe { return HashMap_get(g_bc_meth_kind, m) == 1; }
+}
+
+/// FC40: whether a user method called `m` takes `&mut self`: then
+/// `recv.m(..)` may change `recv` even when `m` is a name the builtin
+/// read-only list has (`get`, `first`, `eq`, ...). The method kinds are
+/// kept by name, so a builtin `v.get(i)` is taken as a change too once a
+/// user `&mut self` method is called `get` (sound, as bc_user_read_method).
+fn bc_user_mut_method(m: str) -> bool {
+    var sr_mk0: bool;
+    // SAFETY: g_bc_meth_kind is written before the workers spawn and read-only after.
+    unsafe { sr_mk0 = g_bc_meth_kind == 0; }
+    if sr_mk0 {
+        return false;
+    }
+    // SAFETY: g_bc_meth_kind is written before the workers spawn and read-only after.
+    unsafe { return HashMap_get(g_bc_meth_kind, m) == 2; }
 }
 
 fn bc_param0_mut(f: Func) -> bool {
@@ -3359,7 +3379,9 @@ fn check_expr(self: &mut BorrowChecker, expr: Expr) -> void {
             if rpath != "" {
                 // LG3: a user method taking `&self` or `self` by value
                 // only reads its receiver too (bc_user_read_method)
-                if !bc_read_method(method) && !bc_user_read_method(method) {
+                // FC40: a user method taking `&mut self` is no read, whatever
+                // its name (`get` was on bc_read_method's list)
+                if bc_user_mut_method(method) || (!bc_read_method(method) && !bc_user_read_method(method)) {
                     receiver_path = OptStr::Some(rpath);
                 }
             }

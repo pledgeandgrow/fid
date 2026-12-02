@@ -4,29 +4,29 @@
 
 ## Contents
 
-- [LC_NOT_RUNNING:](#LC_NOT_RUNNING:) (const)
-- [LC_ACTIVE:](#LC_ACTIVE:) (const)
-- [LC_INACTIVE:](#LC_INACTIVE:) (const)
-- [LC_BACKGROUND:](#LC_BACKGROUND:) (const)
-- [LC_SUSPENDED:](#LC_SUSPENDED:) (const)
-- [LC_TERMINATED:](#LC_TERMINATED:) (const)
-- [LC_STATE_COUNT:](#LC_STATE_COUNT:) (const)
-- [LC_EV_LAUNCH:](#LC_EV_LAUNCH:) (const)
-- [LC_EV_LAUNCH_BACKGROUND:](#LC_EV_LAUNCH_BACKGROUND:) (const)
-- [LC_EV_BECOME_ACTIVE:](#LC_EV_BECOME_ACTIVE:) (const)
-- [LC_EV_RESIGN_ACTIVE:](#LC_EV_RESIGN_ACTIVE:) (const)
-- [LC_EV_ENTER_BACKGROUND:](#LC_EV_ENTER_BACKGROUND:) (const)
-- [LC_EV_ENTER_FOREGROUND:](#LC_EV_ENTER_FOREGROUND:) (const)
-- [LC_EV_SUSPEND:](#LC_EV_SUSPEND:) (const)
-- [LC_EV_WAKE:](#LC_EV_WAKE:) (const)
-- [LC_EV_TERMINATE:](#LC_EV_TERMINATE:) (const)
-- [LC_EV_MEMORY_WARNING:](#LC_EV_MEMORY_WARNING:) (const)
-- [LC_EV_NONE:](#LC_EV_NONE:) (const)
-- [LC_MASK_ALL:](#LC_MASK_ALL:) (const)
+- [LC_NOT_RUNNING](#LC_NOT_RUNNING) (const)
+- [LC_ACTIVE](#LC_ACTIVE) (const)
+- [LC_INACTIVE](#LC_INACTIVE) (const)
+- [LC_BACKGROUND](#LC_BACKGROUND) (const)
+- [LC_SUSPENDED](#LC_SUSPENDED) (const)
+- [LC_TERMINATED](#LC_TERMINATED) (const)
+- [LC_STATE_COUNT](#LC_STATE_COUNT) (const)
+- [LC_EV_LAUNCH](#LC_EV_LAUNCH) (const)
+- [LC_EV_LAUNCH_BACKGROUND](#LC_EV_LAUNCH_BACKGROUND) (const)
+- [LC_EV_BECOME_ACTIVE](#LC_EV_BECOME_ACTIVE) (const)
+- [LC_EV_RESIGN_ACTIVE](#LC_EV_RESIGN_ACTIVE) (const)
+- [LC_EV_ENTER_BACKGROUND](#LC_EV_ENTER_BACKGROUND) (const)
+- [LC_EV_ENTER_FOREGROUND](#LC_EV_ENTER_FOREGROUND) (const)
+- [LC_EV_SUSPEND](#LC_EV_SUSPEND) (const)
+- [LC_EV_WAKE](#LC_EV_WAKE) (const)
+- [LC_EV_TERMINATE](#LC_EV_TERMINATE) (const)
+- [LC_EV_MEMORY_WARNING](#LC_EV_MEMORY_WARNING) (const)
+- [LC_EV_NONE](#LC_EV_NONE) (const)
+- [LC_MASK_ALL](#LC_MASK_ALL) (const)
 - [lc_mask](#lc_mask) (function)
-- [LC_LAUNCH_COLD:](#LC_LAUNCH_COLD:) (const)
-- [LC_LAUNCH_WARM:](#LC_LAUNCH_WARM:) (const)
-- [LC_LAUNCH_HOT:](#LC_LAUNCH_HOT:) (const)
+- [LC_LAUNCH_COLD](#LC_LAUNCH_COLD) (const)
+- [LC_LAUNCH_WARM](#LC_LAUNCH_WARM) (const)
+- [LC_LAUNCH_HOT](#LC_LAUNCH_HOT) (const)
 - [lc_state_name](#lc_state_name) (function)
 - [lc_event_name](#lc_event_name) (function)
 - [lc_next](#lc_next) (function)
@@ -41,20 +41,20 @@
 - [lifecycle_tick](#lifecycle_tick) (function)
 - [lifecycle_is_foreground](#lifecycle_is_foreground) (function)
 - [lifecycle_is_running](#lifecycle_is_running) (function)
-- [ANDROID_TRIM_MEMORY_RUNNING_MODERATE:](#ANDROID_TRIM_MEMORY_RUNNING_MODERATE:) (const)
-- [ANDROID_TRIM_MEMORY_RUNNING_LOW:](#ANDROID_TRIM_MEMORY_RUNNING_LOW:) (const)
-- [ANDROID_TRIM_MEMORY_RUNNING_CRITICAL:](#ANDROID_TRIM_MEMORY_RUNNING_CRITICAL:) (const)
-- [ANDROID_TRIM_MEMORY_UI_HIDDEN:](#ANDROID_TRIM_MEMORY_UI_HIDDEN:) (const)
-- [ANDROID_TRIM_MEMORY_BACKGROUND:](#ANDROID_TRIM_MEMORY_BACKGROUND:) (const)
-- [ANDROID_TRIM_MEMORY_MODERATE:](#ANDROID_TRIM_MEMORY_MODERATE:) (const)
-- [ANDROID_TRIM_MEMORY_COMPLETE:](#ANDROID_TRIM_MEMORY_COMPLETE:) (const)
+- [ANDROID_TRIM_MEMORY_RUNNING_MODERATE](#ANDROID_TRIM_MEMORY_RUNNING_MODERATE) (const)
+- [ANDROID_TRIM_MEMORY_RUNNING_LOW](#ANDROID_TRIM_MEMORY_RUNNING_LOW) (const)
+- [ANDROID_TRIM_MEMORY_RUNNING_CRITICAL](#ANDROID_TRIM_MEMORY_RUNNING_CRITICAL) (const)
+- [ANDROID_TRIM_MEMORY_UI_HIDDEN](#ANDROID_TRIM_MEMORY_UI_HIDDEN) (const)
+- [ANDROID_TRIM_MEMORY_BACKGROUND](#ANDROID_TRIM_MEMORY_BACKGROUND) (const)
+- [ANDROID_TRIM_MEMORY_MODERATE](#ANDROID_TRIM_MEMORY_MODERATE) (const)
+- [ANDROID_TRIM_MEMORY_COMPLETE](#ANDROID_TRIM_MEMORY_COMPLETE) (const)
 - [lc_android_event](#lc_android_event) (function)
 - [lc_ios_event](#lc_ios_event) (function)
 - [lifecycle_android](#lifecycle_android) (function)
 - [lifecycle_ios](#lifecycle_ios) (function)
 - [lifecycle_summary](#lifecycle_summary) (function)
 
-## LC_NOT_RUNNING:
+## LC_NOT_RUNNING
 
 ```fides
 pub const LC_NOT_RUNNING: i64 = 0;
@@ -64,7 +64,7 @@ pub const LC_NOT_RUNNING: i64 = 0;
 
 ---
 
-## LC_ACTIVE:
+## LC_ACTIVE
 
 ```fides
 pub const LC_ACTIVE: i64 = 1;  // foreground, receiving events
@@ -74,7 +74,7 @@ pub const LC_ACTIVE: i64 = 1;  // foreground, receiving events
 
 ---
 
-## LC_INACTIVE:
+## LC_INACTIVE
 
 ```fides
 pub const LC_INACTIVE: i64 = 2;  // foreground, not receiving events
@@ -84,7 +84,7 @@ pub const LC_INACTIVE: i64 = 2;  // foreground, not receiving events
 
 ---
 
-## LC_BACKGROUND:
+## LC_BACKGROUND
 
 ```fides
 pub const LC_BACKGROUND: i64 = 3;  // running, not visible
@@ -94,7 +94,7 @@ pub const LC_BACKGROUND: i64 = 3;  // running, not visible
 
 ---
 
-## LC_SUSPENDED:
+## LC_SUSPENDED
 
 ```fides
 pub const LC_SUSPENDED: i64 = 4;  // in memory, not running
@@ -104,7 +104,7 @@ pub const LC_SUSPENDED: i64 = 4;  // in memory, not running
 
 ---
 
-## LC_TERMINATED:
+## LC_TERMINATED
 
 ```fides
 pub const LC_TERMINATED: i64 = 5;
@@ -114,7 +114,7 @@ pub const LC_TERMINATED: i64 = 5;
 
 ---
 
-## LC_STATE_COUNT:
+## LC_STATE_COUNT
 
 ```fides
 pub const LC_STATE_COUNT: i64 = 6;
@@ -124,7 +124,7 @@ pub const LC_STATE_COUNT: i64 = 6;
 
 ---
 
-## LC_EV_LAUNCH:
+## LC_EV_LAUNCH
 
 ```fides
 pub const LC_EV_LAUNCH: i64 = 0;  // launched into the foreground
@@ -134,7 +134,7 @@ pub const LC_EV_LAUNCH: i64 = 0;  // launched into the foreground
 
 ---
 
-## LC_EV_LAUNCH_BACKGROUND:
+## LC_EV_LAUNCH_BACKGROUND
 
 ```fides
 pub const LC_EV_LAUNCH_BACKGROUND: i64 = 1;  // launched for background work
@@ -144,7 +144,7 @@ pub const LC_EV_LAUNCH_BACKGROUND: i64 = 1;  // launched for background work
 
 ---
 
-## LC_EV_BECOME_ACTIVE:
+## LC_EV_BECOME_ACTIVE
 
 ```fides
 pub const LC_EV_BECOME_ACTIVE: i64 = 2;
@@ -154,7 +154,7 @@ pub const LC_EV_BECOME_ACTIVE: i64 = 2;
 
 ---
 
-## LC_EV_RESIGN_ACTIVE:
+## LC_EV_RESIGN_ACTIVE
 
 ```fides
 pub const LC_EV_RESIGN_ACTIVE: i64 = 3;
@@ -164,7 +164,7 @@ pub const LC_EV_RESIGN_ACTIVE: i64 = 3;
 
 ---
 
-## LC_EV_ENTER_BACKGROUND:
+## LC_EV_ENTER_BACKGROUND
 
 ```fides
 pub const LC_EV_ENTER_BACKGROUND: i64 = 4;
@@ -174,7 +174,7 @@ pub const LC_EV_ENTER_BACKGROUND: i64 = 4;
 
 ---
 
-## LC_EV_ENTER_FOREGROUND:
+## LC_EV_ENTER_FOREGROUND
 
 ```fides
 pub const LC_EV_ENTER_FOREGROUND: i64 = 5;
@@ -184,7 +184,7 @@ pub const LC_EV_ENTER_FOREGROUND: i64 = 5;
 
 ---
 
-## LC_EV_SUSPEND:
+## LC_EV_SUSPEND
 
 ```fides
 pub const LC_EV_SUSPEND: i64 = 6;
@@ -194,7 +194,7 @@ pub const LC_EV_SUSPEND: i64 = 6;
 
 ---
 
-## LC_EV_WAKE:
+## LC_EV_WAKE
 
 ```fides
 pub const LC_EV_WAKE: i64 = 7;  // suspended app run in background
@@ -204,7 +204,7 @@ pub const LC_EV_WAKE: i64 = 7;  // suspended app run in background
 
 ---
 
-## LC_EV_TERMINATE:
+## LC_EV_TERMINATE
 
 ```fides
 pub const LC_EV_TERMINATE: i64 = 8;
@@ -214,7 +214,7 @@ pub const LC_EV_TERMINATE: i64 = 8;
 
 ---
 
-## LC_EV_MEMORY_WARNING:
+## LC_EV_MEMORY_WARNING
 
 ```fides
 pub const LC_EV_MEMORY_WARNING: i64 = 9;  // no state change
@@ -224,7 +224,7 @@ pub const LC_EV_MEMORY_WARNING: i64 = 9;  // no state change
 
 ---
 
-## LC_EV_NONE:
+## LC_EV_NONE
 
 ```fides
 pub const LC_EV_NONE: i64 = -1;
@@ -234,7 +234,7 @@ pub const LC_EV_NONE: i64 = -1;
 
 ---
 
-## LC_MASK_ALL:
+## LC_MASK_ALL
 
 ```fides
 pub const LC_MASK_ALL: i64 = 63;
@@ -260,7 +260,7 @@ pub fn lc_mask(state: i64) -> i64 {
 
 ---
 
-## LC_LAUNCH_COLD:
+## LC_LAUNCH_COLD
 
 ```fides
 pub const LC_LAUNCH_COLD: i64 = 0;  // process started
@@ -270,7 +270,7 @@ pub const LC_LAUNCH_COLD: i64 = 0;  // process started
 
 ---
 
-## LC_LAUNCH_WARM:
+## LC_LAUNCH_WARM
 
 ```fides
 pub const LC_LAUNCH_WARM: i64 = 1;  // process alive, UI rebuilt from background
@@ -280,7 +280,7 @@ pub const LC_LAUNCH_WARM: i64 = 1;  // process alive, UI rebuilt from background
 
 ---
 
-## LC_LAUNCH_HOT:
+## LC_LAUNCH_HOT
 
 ```fides
 pub const LC_LAUNCH_HOT: i64 = 2;  // resumed from suspension
@@ -554,7 +554,7 @@ pub fn lifecycle_is_running(lc: &Lifecycle) -> bool {
 
 ---
 
-## ANDROID_TRIM_MEMORY_RUNNING_MODERATE:
+## ANDROID_TRIM_MEMORY_RUNNING_MODERATE
 
 Android TRIM_MEMORY_* levels (ComponentCallbacks2).
 
@@ -566,7 +566,7 @@ pub const ANDROID_TRIM_MEMORY_RUNNING_MODERATE: i64 = 5;
 
 ---
 
-## ANDROID_TRIM_MEMORY_RUNNING_LOW:
+## ANDROID_TRIM_MEMORY_RUNNING_LOW
 
 ```fides
 pub const ANDROID_TRIM_MEMORY_RUNNING_LOW: i64 = 10;
@@ -576,7 +576,7 @@ pub const ANDROID_TRIM_MEMORY_RUNNING_LOW: i64 = 10;
 
 ---
 
-## ANDROID_TRIM_MEMORY_RUNNING_CRITICAL:
+## ANDROID_TRIM_MEMORY_RUNNING_CRITICAL
 
 ```fides
 pub const ANDROID_TRIM_MEMORY_RUNNING_CRITICAL: i64 = 15;
@@ -586,7 +586,7 @@ pub const ANDROID_TRIM_MEMORY_RUNNING_CRITICAL: i64 = 15;
 
 ---
 
-## ANDROID_TRIM_MEMORY_UI_HIDDEN:
+## ANDROID_TRIM_MEMORY_UI_HIDDEN
 
 ```fides
 pub const ANDROID_TRIM_MEMORY_UI_HIDDEN: i64 = 20;
@@ -596,7 +596,7 @@ pub const ANDROID_TRIM_MEMORY_UI_HIDDEN: i64 = 20;
 
 ---
 
-## ANDROID_TRIM_MEMORY_BACKGROUND:
+## ANDROID_TRIM_MEMORY_BACKGROUND
 
 ```fides
 pub const ANDROID_TRIM_MEMORY_BACKGROUND: i64 = 40;
@@ -606,7 +606,7 @@ pub const ANDROID_TRIM_MEMORY_BACKGROUND: i64 = 40;
 
 ---
 
-## ANDROID_TRIM_MEMORY_MODERATE:
+## ANDROID_TRIM_MEMORY_MODERATE
 
 ```fides
 pub const ANDROID_TRIM_MEMORY_MODERATE: i64 = 60;
@@ -616,7 +616,7 @@ pub const ANDROID_TRIM_MEMORY_MODERATE: i64 = 60;
 
 ---
 
-## ANDROID_TRIM_MEMORY_COMPLETE:
+## ANDROID_TRIM_MEMORY_COMPLETE
 
 ```fides
 pub const ANDROID_TRIM_MEMORY_COMPLETE: i64 = 80;
@@ -728,4 +728,4 @@ pub fn lifecycle_summary(lc: &Lifecycle) -> str {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

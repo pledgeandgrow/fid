@@ -38,10 +38,7 @@ check() {
 
 # A fixed spread of suite programs covering the front ends each backend
 # exercises (strings, floats, generics, IO, collections).
-TESTS="hello arithmetic strings loops test_vec test_hashmap test_str \
-fileio return_code test_option test_result test_sort test_fmt \
-test_regex test_json test_math test_env_var_unset test_file test_fs \
-test_time"
+TESTS="hello arithmetic strings test_hashmap test_str test_option test_regex test_json test_env_var_unset test_file test_fs test_time test_closure test_struct_eq test_vec_builtins test_generics test_enum_simple test_result_context test_counted_loop test_vec_loop"
 
 for t in $TESTS; do
     f="tests/bootstrap/$t.fd"

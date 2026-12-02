@@ -20,6 +20,8 @@ if [ "${STAGE0_CHECK:-1}" = 0 ]; then
 fi
 
 STAGE0="${STAGE0:-}"
+explicit=0
+[ -n "$STAGE0" ] && explicit=1
 if [ -z "$STAGE0" ]; then
   for cand in release/stage0/fid.exe release/stage0/fid; do
     [ -x "$cand" ] && STAGE0="$cand" && break
@@ -33,14 +35,27 @@ if [ -z "$STAGE0" ] || [ ! -x "$STAGE0" ]; then
   exit 0
 fi
 
-if [ -f scripts/stage0.sha256 ]; then
-  want=$(sed 's/ .*//' scripts/stage0.sha256 | head -1)
-  got=$(sha256sum "$STAGE0" | sed 's/ .*//')
-  if [ -n "$want" ] && [ "$want" != "$got" ]; then
-    echo "stage0-check: $STAGE0 does not match scripts/stage0.sha256" >&2
-    echo "  want $want" >&2
-    echo "  got  $got" >&2
-    exit 1
+# The pin is per host: scripts/<asset>.sha256, resolved by stage0-fetch.sh
+# the same way bootstrap.sh does (scripts/stage0.sha256 pins only the
+# windows-x64 fid.exe — checking a linux/macos binary against it failed
+# every non-Windows CI job before the build started). An explicit
+# STAGE0=<exe> override is the caller's responsibility, as in bootstrap.sh.
+if [ "$explicit" = 0 ]; then
+  PIN_FILE=$(./scripts/stage0-fetch.sh --pin-file 2>/dev/null) || PIN_FILE=""
+  [ -n "$PIN_FILE" ] && [ -f "$PIN_FILE" ] || PIN_FILE=""
+  if [ -n "$PIN_FILE" ]; then
+    want=$(sed 's/ .*//' "$PIN_FILE" | head -1)
+    if command -v sha256sum >/dev/null 2>&1; then
+      got=$(sha256sum "$STAGE0" | sed 's/ .*//')
+    else
+      got=$(shasum -a 256 "$STAGE0" | sed 's/ .*//')
+    fi
+    if [ -n "$want" ] && [ "$want" != "$got" ]; then
+      echo "stage0-check: $STAGE0 does not match $PIN_FILE" >&2
+      echo "  want $want" >&2
+      echo "  got  $got" >&2
+      exit 1
+    fi
   fi
 fi
 

@@ -4,23 +4,23 @@
 
 ## Contents
 
-- [HID_INPUT:](#HID_INPUT:) (const)
-- [HID_OUTPUT:](#HID_OUTPUT:) (const)
-- [HID_FEATURE:](#HID_FEATURE:) (const)
-- [HID_CONSTANT:](#HID_CONSTANT:) (const)
-- [HID_VARIABLE:](#HID_VARIABLE:) (const)
-- [HID_RELATIVE:](#HID_RELATIVE:) (const)
-- [HID_PAGE_DESKTOP:](#HID_PAGE_DESKTOP:) (const)
-- [HID_PAGE_KEYBOARD:](#HID_PAGE_KEYBOARD:) (const)
-- [HID_PAGE_LED:](#HID_PAGE_LED:) (const)
-- [HID_PAGE_BUTTON:](#HID_PAGE_BUTTON:) (const)
-- [HID_PAGE_CONSUMER:](#HID_PAGE_CONSUMER:) (const)
-- [HID_USAGE_POINTER:](#HID_USAGE_POINTER:) (const)
-- [HID_USAGE_MOUSE:](#HID_USAGE_MOUSE:) (const)
-- [HID_USAGE_KEYBOARD:](#HID_USAGE_KEYBOARD:) (const)
-- [HID_USAGE_X:](#HID_USAGE_X:) (const)
-- [HID_USAGE_Y:](#HID_USAGE_Y:) (const)
-- [HID_USAGE_WHEEL:](#HID_USAGE_WHEEL:) (const)
+- [HID_INPUT](#HID_INPUT) (const)
+- [HID_OUTPUT](#HID_OUTPUT) (const)
+- [HID_FEATURE](#HID_FEATURE) (const)
+- [HID_CONSTANT](#HID_CONSTANT) (const)
+- [HID_VARIABLE](#HID_VARIABLE) (const)
+- [HID_RELATIVE](#HID_RELATIVE) (const)
+- [HID_PAGE_DESKTOP](#HID_PAGE_DESKTOP) (const)
+- [HID_PAGE_KEYBOARD](#HID_PAGE_KEYBOARD) (const)
+- [HID_PAGE_LED](#HID_PAGE_LED) (const)
+- [HID_PAGE_BUTTON](#HID_PAGE_BUTTON) (const)
+- [HID_PAGE_CONSUMER](#HID_PAGE_CONSUMER) (const)
+- [HID_USAGE_POINTER](#HID_USAGE_POINTER) (const)
+- [HID_USAGE_MOUSE](#HID_USAGE_MOUSE) (const)
+- [HID_USAGE_KEYBOARD](#HID_USAGE_KEYBOARD) (const)
+- [HID_USAGE_X](#HID_USAGE_X) (const)
+- [HID_USAGE_Y](#HID_USAGE_Y) (const)
+- [HID_USAGE_WHEEL](#HID_USAGE_WHEEL) (const)
 - [HidField](#HidField) (struct)
 - [HidDescriptor](#HidDescriptor) (struct)
 - [hid_parse](#hid_parse) (function)
@@ -31,22 +31,22 @@
 - [hid_field_value](#hid_field_value) (function)
 - [hid_find](#hid_find) (function)
 - [hid_usage_value](#hid_usage_value) (function)
-- [HID_MOD_LCTRL:](#HID_MOD_LCTRL:) (const)
-- [HID_MOD_LSHIFT:](#HID_MOD_LSHIFT:) (const)
-- [HID_MOD_LALT:](#HID_MOD_LALT:) (const)
-- [HID_MOD_LGUI:](#HID_MOD_LGUI:) (const)
-- [HID_MOD_RCTRL:](#HID_MOD_RCTRL:) (const)
-- [HID_MOD_RSHIFT:](#HID_MOD_RSHIFT:) (const)
-- [HID_MOD_RALT:](#HID_MOD_RALT:) (const)
-- [HID_MOD_RGUI:](#HID_MOD_RGUI:) (const)
-- [HID_KEY_ROLLOVER:](#HID_KEY_ROLLOVER:) (const)
-- [HID_KEY_ENTER:](#HID_KEY_ENTER:) (const)
-- [HID_KEY_CAPS:](#HID_KEY_CAPS:) (const)
-- [HID_LED_NUM:](#HID_LED_NUM:) (const)
-- [HID_LED_CAPS:](#HID_LED_CAPS:) (const)
-- [HID_LED_SCROLL:](#HID_LED_SCROLL:) (const)
-- [HID_KEYS_PLAIN:](#HID_KEYS_PLAIN:) (const)
-- [HID_KEYS_SHIFT:](#HID_KEYS_SHIFT:) (const)
+- [HID_MOD_LCTRL](#HID_MOD_LCTRL) (const)
+- [HID_MOD_LSHIFT](#HID_MOD_LSHIFT) (const)
+- [HID_MOD_LALT](#HID_MOD_LALT) (const)
+- [HID_MOD_LGUI](#HID_MOD_LGUI) (const)
+- [HID_MOD_RCTRL](#HID_MOD_RCTRL) (const)
+- [HID_MOD_RSHIFT](#HID_MOD_RSHIFT) (const)
+- [HID_MOD_RALT](#HID_MOD_RALT) (const)
+- [HID_MOD_RGUI](#HID_MOD_RGUI) (const)
+- [HID_KEY_ROLLOVER](#HID_KEY_ROLLOVER) (const)
+- [HID_KEY_ENTER](#HID_KEY_ENTER) (const)
+- [HID_KEY_CAPS](#HID_KEY_CAPS) (const)
+- [HID_LED_NUM](#HID_LED_NUM) (const)
+- [HID_LED_CAPS](#HID_LED_CAPS) (const)
+- [HID_LED_SCROLL](#HID_LED_SCROLL) (const)
+- [HID_KEYS_PLAIN](#HID_KEYS_PLAIN) (const)
+- [HID_KEYS_SHIFT](#HID_KEYS_SHIFT) (const)
 - [hid_key_ascii](#hid_key_ascii) (function)
 - [KeyboardReport](#KeyboardReport) (struct)
 - [hid_kbd_decode](#hid_kbd_decode) (function)
@@ -56,12 +56,12 @@
 - [hid_led_report](#hid_led_report) (function)
 - [MouseReport](#MouseReport) (struct)
 - [hid_mouse_decode](#hid_mouse_decode) (function)
-- [HID_GET_REPORT:](#HID_GET_REPORT:) (const)
-- [HID_GET_IDLE:](#HID_GET_IDLE:) (const)
-- [HID_GET_PROTOCOL:](#HID_GET_PROTOCOL:) (const)
-- [HID_SET_REPORT:](#HID_SET_REPORT:) (const)
-- [HID_SET_IDLE:](#HID_SET_IDLE:) (const)
-- [HID_SET_PROTOCOL:](#HID_SET_PROTOCOL:) (const)
+- [HID_GET_REPORT](#HID_GET_REPORT) (const)
+- [HID_GET_IDLE](#HID_GET_IDLE) (const)
+- [HID_GET_PROTOCOL](#HID_GET_PROTOCOL) (const)
+- [HID_SET_REPORT](#HID_SET_REPORT) (const)
+- [HID_SET_IDLE](#HID_SET_IDLE) (const)
+- [HID_SET_PROTOCOL](#HID_SET_PROTOCOL) (const)
 - [hid_req_set_protocol](#hid_req_set_protocol) (function)
 - [hid_req_set_idle](#hid_req_set_idle) (function)
 - [hid_req_set_report](#hid_req_set_report) (function)
@@ -70,7 +70,7 @@
 - [HidInfo](#HidInfo) (struct)
 - [hid_find_in_config](#hid_find_in_config) (function)
 
-## HID_INPUT:
+## HID_INPUT
 
 ```fides
 pub const HID_INPUT: i64 = 0;
@@ -80,7 +80,7 @@ pub const HID_INPUT: i64 = 0;
 
 ---
 
-## HID_OUTPUT:
+## HID_OUTPUT
 
 ```fides
 pub const HID_OUTPUT: i64 = 1;
@@ -90,7 +90,7 @@ pub const HID_OUTPUT: i64 = 1;
 
 ---
 
-## HID_FEATURE:
+## HID_FEATURE
 
 ```fides
 pub const HID_FEATURE: i64 = 2;
@@ -100,7 +100,7 @@ pub const HID_FEATURE: i64 = 2;
 
 ---
 
-## HID_CONSTANT:
+## HID_CONSTANT
 
 ```fides
 pub const HID_CONSTANT: i64 = 0x01;
@@ -110,7 +110,7 @@ pub const HID_CONSTANT: i64 = 0x01;
 
 ---
 
-## HID_VARIABLE:
+## HID_VARIABLE
 
 ```fides
 pub const HID_VARIABLE: i64 = 0x02;
@@ -120,7 +120,7 @@ pub const HID_VARIABLE: i64 = 0x02;
 
 ---
 
-## HID_RELATIVE:
+## HID_RELATIVE
 
 ```fides
 pub const HID_RELATIVE: i64 = 0x04;
@@ -130,7 +130,7 @@ pub const HID_RELATIVE: i64 = 0x04;
 
 ---
 
-## HID_PAGE_DESKTOP:
+## HID_PAGE_DESKTOP
 
 ```fides
 pub const HID_PAGE_DESKTOP: i64 = 0x01;
@@ -140,7 +140,7 @@ pub const HID_PAGE_DESKTOP: i64 = 0x01;
 
 ---
 
-## HID_PAGE_KEYBOARD:
+## HID_PAGE_KEYBOARD
 
 ```fides
 pub const HID_PAGE_KEYBOARD: i64 = 0x07;
@@ -150,7 +150,7 @@ pub const HID_PAGE_KEYBOARD: i64 = 0x07;
 
 ---
 
-## HID_PAGE_LED:
+## HID_PAGE_LED
 
 ```fides
 pub const HID_PAGE_LED: i64 = 0x08;
@@ -160,7 +160,7 @@ pub const HID_PAGE_LED: i64 = 0x08;
 
 ---
 
-## HID_PAGE_BUTTON:
+## HID_PAGE_BUTTON
 
 ```fides
 pub const HID_PAGE_BUTTON: i64 = 0x09;
@@ -170,7 +170,7 @@ pub const HID_PAGE_BUTTON: i64 = 0x09;
 
 ---
 
-## HID_PAGE_CONSUMER:
+## HID_PAGE_CONSUMER
 
 ```fides
 pub const HID_PAGE_CONSUMER: i64 = 0x0C;
@@ -180,7 +180,7 @@ pub const HID_PAGE_CONSUMER: i64 = 0x0C;
 
 ---
 
-## HID_USAGE_POINTER:
+## HID_USAGE_POINTER
 
 ```fides
 pub const HID_USAGE_POINTER: i64 = 0x01;
@@ -190,7 +190,7 @@ pub const HID_USAGE_POINTER: i64 = 0x01;
 
 ---
 
-## HID_USAGE_MOUSE:
+## HID_USAGE_MOUSE
 
 ```fides
 pub const HID_USAGE_MOUSE: i64 = 0x02;
@@ -200,7 +200,7 @@ pub const HID_USAGE_MOUSE: i64 = 0x02;
 
 ---
 
-## HID_USAGE_KEYBOARD:
+## HID_USAGE_KEYBOARD
 
 ```fides
 pub const HID_USAGE_KEYBOARD: i64 = 0x06;
@@ -210,7 +210,7 @@ pub const HID_USAGE_KEYBOARD: i64 = 0x06;
 
 ---
 
-## HID_USAGE_X:
+## HID_USAGE_X
 
 ```fides
 pub const HID_USAGE_X: i64 = 0x30;
@@ -220,7 +220,7 @@ pub const HID_USAGE_X: i64 = 0x30;
 
 ---
 
-## HID_USAGE_Y:
+## HID_USAGE_Y
 
 ```fides
 pub const HID_USAGE_Y: i64 = 0x31;
@@ -230,7 +230,7 @@ pub const HID_USAGE_Y: i64 = 0x31;
 
 ---
 
-## HID_USAGE_WHEEL:
+## HID_USAGE_WHEEL
 
 ```fides
 pub const HID_USAGE_WHEEL: i64 = 0x38;
@@ -450,7 +450,7 @@ pub fn hid_usage_value(h: &HidDescriptor, r: Vec<i64>, usage: i64, missing: i64)
 
 ---
 
-## HID_MOD_LCTRL:
+## HID_MOD_LCTRL
 
 ```fides
 pub const HID_MOD_LCTRL: i64 = 0x01;
@@ -460,7 +460,7 @@ pub const HID_MOD_LCTRL: i64 = 0x01;
 
 ---
 
-## HID_MOD_LSHIFT:
+## HID_MOD_LSHIFT
 
 ```fides
 pub const HID_MOD_LSHIFT: i64 = 0x02;
@@ -470,7 +470,7 @@ pub const HID_MOD_LSHIFT: i64 = 0x02;
 
 ---
 
-## HID_MOD_LALT:
+## HID_MOD_LALT
 
 ```fides
 pub const HID_MOD_LALT: i64 = 0x04;
@@ -480,7 +480,7 @@ pub const HID_MOD_LALT: i64 = 0x04;
 
 ---
 
-## HID_MOD_LGUI:
+## HID_MOD_LGUI
 
 ```fides
 pub const HID_MOD_LGUI: i64 = 0x08;
@@ -490,7 +490,7 @@ pub const HID_MOD_LGUI: i64 = 0x08;
 
 ---
 
-## HID_MOD_RCTRL:
+## HID_MOD_RCTRL
 
 ```fides
 pub const HID_MOD_RCTRL: i64 = 0x10;
@@ -500,7 +500,7 @@ pub const HID_MOD_RCTRL: i64 = 0x10;
 
 ---
 
-## HID_MOD_RSHIFT:
+## HID_MOD_RSHIFT
 
 ```fides
 pub const HID_MOD_RSHIFT: i64 = 0x20;
@@ -510,7 +510,7 @@ pub const HID_MOD_RSHIFT: i64 = 0x20;
 
 ---
 
-## HID_MOD_RALT:
+## HID_MOD_RALT
 
 ```fides
 pub const HID_MOD_RALT: i64 = 0x40;
@@ -520,7 +520,7 @@ pub const HID_MOD_RALT: i64 = 0x40;
 
 ---
 
-## HID_MOD_RGUI:
+## HID_MOD_RGUI
 
 ```fides
 pub const HID_MOD_RGUI: i64 = 0x80;
@@ -530,7 +530,7 @@ pub const HID_MOD_RGUI: i64 = 0x80;
 
 ---
 
-## HID_KEY_ROLLOVER:
+## HID_KEY_ROLLOVER
 
 ```fides
 pub const HID_KEY_ROLLOVER: i64 = 0x01;
@@ -540,7 +540,7 @@ pub const HID_KEY_ROLLOVER: i64 = 0x01;
 
 ---
 
-## HID_KEY_ENTER:
+## HID_KEY_ENTER
 
 ```fides
 pub const HID_KEY_ENTER: i64 = 0x28;
@@ -550,7 +550,7 @@ pub const HID_KEY_ENTER: i64 = 0x28;
 
 ---
 
-## HID_KEY_CAPS:
+## HID_KEY_CAPS
 
 ```fides
 pub const HID_KEY_CAPS: i64 = 0x39;
@@ -560,7 +560,7 @@ pub const HID_KEY_CAPS: i64 = 0x39;
 
 ---
 
-## HID_LED_NUM:
+## HID_LED_NUM
 
 ```fides
 pub const HID_LED_NUM: i64 = 1;
@@ -570,7 +570,7 @@ pub const HID_LED_NUM: i64 = 1;
 
 ---
 
-## HID_LED_CAPS:
+## HID_LED_CAPS
 
 ```fides
 pub const HID_LED_CAPS: i64 = 2;
@@ -580,7 +580,7 @@ pub const HID_LED_CAPS: i64 = 2;
 
 ---
 
-## HID_LED_SCROLL:
+## HID_LED_SCROLL
 
 ```fides
 pub const HID_LED_SCROLL: i64 = 4;
@@ -590,7 +590,7 @@ pub const HID_LED_SCROLL: i64 = 4;
 
 ---
 
-## HID_KEYS_PLAIN:
+## HID_KEYS_PLAIN
 
 US ASCII for keyboard usages 0x1E..0x38 (digits, Enter, Esc,
 Backspace, Tab, Space, punctuation), unshifted and shifted.
@@ -603,7 +603,7 @@ pub const HID_KEYS_PLAIN: [i64; 27] = [49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 1
 
 ---
 
-## HID_KEYS_SHIFT:
+## HID_KEYS_SHIFT
 
 ```fides
 pub const HID_KEYS_SHIFT: [i64; 27] = [33, 64, 35, 36, 37, 94, 38, 42, 40, 41, 10, 27, 8, 9, 32, 95, 43, 123, 125, 124, 126, 58, 34, 126, 60, 62, 63];
@@ -773,7 +773,7 @@ pub fn hid_mouse_decode(r: Vec<i64>) -> MouseReport {
 
 ---
 
-## HID_GET_REPORT:
+## HID_GET_REPORT
 
 ```fides
 pub const HID_GET_REPORT: i64 = 0x01;
@@ -783,7 +783,7 @@ pub const HID_GET_REPORT: i64 = 0x01;
 
 ---
 
-## HID_GET_IDLE:
+## HID_GET_IDLE
 
 ```fides
 pub const HID_GET_IDLE: i64 = 0x02;
@@ -793,7 +793,7 @@ pub const HID_GET_IDLE: i64 = 0x02;
 
 ---
 
-## HID_GET_PROTOCOL:
+## HID_GET_PROTOCOL
 
 ```fides
 pub const HID_GET_PROTOCOL: i64 = 0x03;
@@ -803,7 +803,7 @@ pub const HID_GET_PROTOCOL: i64 = 0x03;
 
 ---
 
-## HID_SET_REPORT:
+## HID_SET_REPORT
 
 ```fides
 pub const HID_SET_REPORT: i64 = 0x09;
@@ -813,7 +813,7 @@ pub const HID_SET_REPORT: i64 = 0x09;
 
 ---
 
-## HID_SET_IDLE:
+## HID_SET_IDLE
 
 ```fides
 pub const HID_SET_IDLE: i64 = 0x0A;
@@ -823,7 +823,7 @@ pub const HID_SET_IDLE: i64 = 0x0A;
 
 ---
 
-## HID_SET_PROTOCOL:
+## HID_SET_PROTOCOL
 
 ```fides
 pub const HID_SET_PROTOCOL: i64 = 0x0B;
@@ -972,4 +972,4 @@ pub fn hid_find_in_config(c: Vec<i64>) -> HidInfo {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

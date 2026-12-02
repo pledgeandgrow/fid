@@ -4,22 +4,22 @@
 
 ## Contents
 
-- [LWM2M_STRING:](#LWM2M_STRING:) (const)
-- [LWM2M_INT:](#LWM2M_INT:) (const)
-- [LWM2M_FLOAT:](#LWM2M_FLOAT:) (const)
-- [LWM2M_BOOL:](#LWM2M_BOOL:) (const)
-- [LWM2M_OPAQUE:](#LWM2M_OPAQUE:) (const)
-- [LWM2M_TIME:](#LWM2M_TIME:) (const)
-- [LWM2M_OBJLNK:](#LWM2M_OBJLNK:) (const)
-- [LWM2M_CF_TEXT:](#LWM2M_CF_TEXT:) (const)
-- [LWM2M_CF_LINK:](#LWM2M_CF_LINK:) (const)
-- [LWM2M_CF_OPAQUE:](#LWM2M_CF_OPAQUE:) (const)
-- [LWM2M_CF_SENML_JSON:](#LWM2M_CF_SENML_JSON:) (const)
-- [LWM2M_CF_TLV:](#LWM2M_CF_TLV:) (const)
-- [LWM2M_TLV_OBJ_INST:](#LWM2M_TLV_OBJ_INST:) (const)
-- [LWM2M_TLV_RES_INST:](#LWM2M_TLV_RES_INST:) (const)
-- [LWM2M_TLV_MULTI_RES:](#LWM2M_TLV_MULTI_RES:) (const)
-- [LWM2M_TLV_RES:](#LWM2M_TLV_RES:) (const)
+- [LWM2M_STRING](#LWM2M_STRING) (const)
+- [LWM2M_INT](#LWM2M_INT) (const)
+- [LWM2M_FLOAT](#LWM2M_FLOAT) (const)
+- [LWM2M_BOOL](#LWM2M_BOOL) (const)
+- [LWM2M_OPAQUE](#LWM2M_OPAQUE) (const)
+- [LWM2M_TIME](#LWM2M_TIME) (const)
+- [LWM2M_OBJLNK](#LWM2M_OBJLNK) (const)
+- [LWM2M_CF_TEXT](#LWM2M_CF_TEXT) (const)
+- [LWM2M_CF_LINK](#LWM2M_CF_LINK) (const)
+- [LWM2M_CF_OPAQUE](#LWM2M_CF_OPAQUE) (const)
+- [LWM2M_CF_SENML_JSON](#LWM2M_CF_SENML_JSON) (const)
+- [LWM2M_CF_TLV](#LWM2M_CF_TLV) (const)
+- [LWM2M_TLV_OBJ_INST](#LWM2M_TLV_OBJ_INST) (const)
+- [LWM2M_TLV_RES_INST](#LWM2M_TLV_RES_INST) (const)
+- [LWM2M_TLV_MULTI_RES](#LWM2M_TLV_MULTI_RES) (const)
+- [LWM2M_TLV_RES](#LWM2M_TLV_RES) (const)
 - [Lwm2mStore](#Lwm2mStore) (struct)
 - [lwm2m_store_new](#lwm2m_store_new) (function)
 - [lwm2m_define](#lwm2m_define) (function)
@@ -53,11 +53,11 @@
 - [lwm2m_senml_write](#lwm2m_senml_write) (function)
 - [lwm2m_links](#lwm2m_links) (function)
 - [lwm2m_handle_request](#lwm2m_handle_request) (function)
-- [LWM2M_UNREGISTERED:](#LWM2M_UNREGISTERED:) (const)
-- [LWM2M_REGISTERING:](#LWM2M_REGISTERING:) (const)
-- [LWM2M_REGISTERED:](#LWM2M_REGISTERED:) (const)
-- [LWM2M_UPDATING:](#LWM2M_UPDATING:) (const)
-- [LWM2M_DEREGISTERING:](#LWM2M_DEREGISTERING:) (const)
+- [LWM2M_UNREGISTERED](#LWM2M_UNREGISTERED) (const)
+- [LWM2M_REGISTERING](#LWM2M_REGISTERING) (const)
+- [LWM2M_REGISTERED](#LWM2M_REGISTERED) (const)
+- [LWM2M_UPDATING](#LWM2M_UPDATING) (const)
+- [LWM2M_DEREGISTERING](#LWM2M_DEREGISTERING) (const)
 - [Lwm2mClient](#Lwm2mClient) (struct)
 - [lwm2m_client_new](#lwm2m_client_new) (function)
 - [lwm2m_register_msg](#lwm2m_register_msg) (function)
@@ -70,7 +70,7 @@
 - [lwm2m_client_receive](#lwm2m_client_receive) (function)
 - [lwm2m_client_tick](#lwm2m_client_tick) (function)
 
-## LWM2M_STRING:
+## LWM2M_STRING
 
 ```fides
 pub const LWM2M_STRING: i64 = 0;
@@ -80,7 +80,7 @@ pub const LWM2M_STRING: i64 = 0;
 
 ---
 
-## LWM2M_INT:
+## LWM2M_INT
 
 ```fides
 pub const LWM2M_INT: i64 = 1;
@@ -90,7 +90,7 @@ pub const LWM2M_INT: i64 = 1;
 
 ---
 
-## LWM2M_FLOAT:
+## LWM2M_FLOAT
 
 ```fides
 pub const LWM2M_FLOAT: i64 = 2;
@@ -100,7 +100,7 @@ pub const LWM2M_FLOAT: i64 = 2;
 
 ---
 
-## LWM2M_BOOL:
+## LWM2M_BOOL
 
 ```fides
 pub const LWM2M_BOOL: i64 = 3;
@@ -110,7 +110,7 @@ pub const LWM2M_BOOL: i64 = 3;
 
 ---
 
-## LWM2M_OPAQUE:
+## LWM2M_OPAQUE
 
 ```fides
 pub const LWM2M_OPAQUE: i64 = 4;
@@ -120,7 +120,7 @@ pub const LWM2M_OPAQUE: i64 = 4;
 
 ---
 
-## LWM2M_TIME:
+## LWM2M_TIME
 
 ```fides
 pub const LWM2M_TIME: i64 = 5;
@@ -130,7 +130,7 @@ pub const LWM2M_TIME: i64 = 5;
 
 ---
 
-## LWM2M_OBJLNK:
+## LWM2M_OBJLNK
 
 ```fides
 pub const LWM2M_OBJLNK: i64 = 6;
@@ -140,7 +140,7 @@ pub const LWM2M_OBJLNK: i64 = 6;
 
 ---
 
-## LWM2M_CF_TEXT:
+## LWM2M_CF_TEXT
 
 ```fides
 pub const LWM2M_CF_TEXT: i64 = 0;
@@ -150,7 +150,7 @@ pub const LWM2M_CF_TEXT: i64 = 0;
 
 ---
 
-## LWM2M_CF_LINK:
+## LWM2M_CF_LINK
 
 ```fides
 pub const LWM2M_CF_LINK: i64 = 40;
@@ -160,7 +160,7 @@ pub const LWM2M_CF_LINK: i64 = 40;
 
 ---
 
-## LWM2M_CF_OPAQUE:
+## LWM2M_CF_OPAQUE
 
 ```fides
 pub const LWM2M_CF_OPAQUE: i64 = 42;
@@ -170,7 +170,7 @@ pub const LWM2M_CF_OPAQUE: i64 = 42;
 
 ---
 
-## LWM2M_CF_SENML_JSON:
+## LWM2M_CF_SENML_JSON
 
 ```fides
 pub const LWM2M_CF_SENML_JSON: i64 = 110;
@@ -180,7 +180,7 @@ pub const LWM2M_CF_SENML_JSON: i64 = 110;
 
 ---
 
-## LWM2M_CF_TLV:
+## LWM2M_CF_TLV
 
 ```fides
 pub const LWM2M_CF_TLV: i64 = 11542;
@@ -190,7 +190,7 @@ pub const LWM2M_CF_TLV: i64 = 11542;
 
 ---
 
-## LWM2M_TLV_OBJ_INST:
+## LWM2M_TLV_OBJ_INST
 
 ```fides
 pub const LWM2M_TLV_OBJ_INST: i64 = 0;
@@ -200,7 +200,7 @@ pub const LWM2M_TLV_OBJ_INST: i64 = 0;
 
 ---
 
-## LWM2M_TLV_RES_INST:
+## LWM2M_TLV_RES_INST
 
 ```fides
 pub const LWM2M_TLV_RES_INST: i64 = 1;
@@ -210,7 +210,7 @@ pub const LWM2M_TLV_RES_INST: i64 = 1;
 
 ---
 
-## LWM2M_TLV_MULTI_RES:
+## LWM2M_TLV_MULTI_RES
 
 ```fides
 pub const LWM2M_TLV_MULTI_RES: i64 = 2;
@@ -220,7 +220,7 @@ pub const LWM2M_TLV_MULTI_RES: i64 = 2;
 
 ---
 
-## LWM2M_TLV_RES:
+## LWM2M_TLV_RES
 
 ```fides
 pub const LWM2M_TLV_RES: i64 = 3;
@@ -884,7 +884,7 @@ pub fn lwm2m_handle_request(s: &mut Lwm2mStore, req: &CoapMsg) -> CoapMsg {
 
 ---
 
-## LWM2M_UNREGISTERED:
+## LWM2M_UNREGISTERED
 
 ```fides
 pub const LWM2M_UNREGISTERED: i64 = 0;
@@ -894,7 +894,7 @@ pub const LWM2M_UNREGISTERED: i64 = 0;
 
 ---
 
-## LWM2M_REGISTERING:
+## LWM2M_REGISTERING
 
 ```fides
 pub const LWM2M_REGISTERING: i64 = 1;
@@ -904,7 +904,7 @@ pub const LWM2M_REGISTERING: i64 = 1;
 
 ---
 
-## LWM2M_REGISTERED:
+## LWM2M_REGISTERED
 
 ```fides
 pub const LWM2M_REGISTERED: i64 = 2;
@@ -914,7 +914,7 @@ pub const LWM2M_REGISTERED: i64 = 2;
 
 ---
 
-## LWM2M_UPDATING:
+## LWM2M_UPDATING
 
 ```fides
 pub const LWM2M_UPDATING: i64 = 3;
@@ -924,7 +924,7 @@ pub const LWM2M_UPDATING: i64 = 3;
 
 ---
 
-## LWM2M_DEREGISTERING:
+## LWM2M_DEREGISTERING
 
 ```fides
 pub const LWM2M_DEREGISTERING: i64 = 4;
@@ -1140,4 +1140,4 @@ pub fn lwm2m_client_tick(c: &mut Lwm2mClient, s: &mut Lwm2mStore, now: i64) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

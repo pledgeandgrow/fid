@@ -4,33 +4,33 @@
 
 ## Contents
 
-- [DHCP_DISCOVER:](#DHCP_DISCOVER:) (const)
-- [DHCP_OFFER:](#DHCP_OFFER:) (const)
-- [DHCP_REQUEST:](#DHCP_REQUEST:) (const)
-- [DHCP_DECLINE:](#DHCP_DECLINE:) (const)
-- [DHCP_ACK:](#DHCP_ACK:) (const)
-- [DHCP_NAK:](#DHCP_NAK:) (const)
-- [DHCP_RELEASE:](#DHCP_RELEASE:) (const)
-- [DHCP_INFORM:](#DHCP_INFORM:) (const)
-- [OPT_PAD:](#OPT_PAD:) (const)
-- [OPT_SUBNET:](#OPT_SUBNET:) (const)
-- [OPT_ROUTER:](#OPT_ROUTER:) (const)
-- [OPT_DNS:](#OPT_DNS:) (const)
-- [OPT_HOSTNAME:](#OPT_HOSTNAME:) (const)
-- [OPT_DOMAIN:](#OPT_DOMAIN:) (const)
-- [OPT_REQUESTED_IP:](#OPT_REQUESTED_IP:) (const)
-- [OPT_LEASE:](#OPT_LEASE:) (const)
-- [OPT_MSG_TYPE:](#OPT_MSG_TYPE:) (const)
-- [OPT_SERVER_ID:](#OPT_SERVER_ID:) (const)
-- [OPT_PARAM_LIST:](#OPT_PARAM_LIST:) (const)
-- [OPT_MESSAGE:](#OPT_MESSAGE:) (const)
-- [OPT_T1:](#OPT_T1:) (const)
-- [OPT_T2:](#OPT_T2:) (const)
-- [OPT_CLIENT_ID:](#OPT_CLIENT_ID:) (const)
-- [OPT_END:](#OPT_END:) (const)
-- [DHCP_SERVER_PORT:](#DHCP_SERVER_PORT:) (const)
-- [DHCP_CLIENT_PORT:](#DHCP_CLIENT_PORT:) (const)
-- [DHCP_BROADCAST:](#DHCP_BROADCAST:) (const)
+- [DHCP_DISCOVER](#DHCP_DISCOVER) (const)
+- [DHCP_OFFER](#DHCP_OFFER) (const)
+- [DHCP_REQUEST](#DHCP_REQUEST) (const)
+- [DHCP_DECLINE](#DHCP_DECLINE) (const)
+- [DHCP_ACK](#DHCP_ACK) (const)
+- [DHCP_NAK](#DHCP_NAK) (const)
+- [DHCP_RELEASE](#DHCP_RELEASE) (const)
+- [DHCP_INFORM](#DHCP_INFORM) (const)
+- [OPT_PAD](#OPT_PAD) (const)
+- [OPT_SUBNET](#OPT_SUBNET) (const)
+- [OPT_ROUTER](#OPT_ROUTER) (const)
+- [OPT_DNS](#OPT_DNS) (const)
+- [OPT_HOSTNAME](#OPT_HOSTNAME) (const)
+- [OPT_DOMAIN](#OPT_DOMAIN) (const)
+- [OPT_REQUESTED_IP](#OPT_REQUESTED_IP) (const)
+- [OPT_LEASE](#OPT_LEASE) (const)
+- [OPT_MSG_TYPE](#OPT_MSG_TYPE) (const)
+- [OPT_SERVER_ID](#OPT_SERVER_ID) (const)
+- [OPT_PARAM_LIST](#OPT_PARAM_LIST) (const)
+- [OPT_MESSAGE](#OPT_MESSAGE) (const)
+- [OPT_T1](#OPT_T1) (const)
+- [OPT_T2](#OPT_T2) (const)
+- [OPT_CLIENT_ID](#OPT_CLIENT_ID) (const)
+- [OPT_END](#OPT_END) (const)
+- [DHCP_SERVER_PORT](#DHCP_SERVER_PORT) (const)
+- [DHCP_CLIENT_PORT](#DHCP_CLIENT_PORT) (const)
+- [DHCP_BROADCAST](#DHCP_BROADCAST) (const)
 - [dhcp_type_name](#dhcp_type_name) (function)
 - [DhcpMsg](#DhcpMsg) (struct)
 - [dhcp_msg_new](#dhcp_msg_new) (function)
@@ -45,12 +45,12 @@
 - [dhcp_msg_type](#dhcp_msg_type) (function)
 - [dhcp_encode](#dhcp_encode) (function)
 - [dhcp_decode](#dhcp_decode) (function)
-- [DHCPC_INIT:](#DHCPC_INIT:) (const)
-- [DHCPC_SELECTING:](#DHCPC_SELECTING:) (const)
-- [DHCPC_REQUESTING:](#DHCPC_REQUESTING:) (const)
-- [DHCPC_BOUND:](#DHCPC_BOUND:) (const)
-- [DHCPC_RENEWING:](#DHCPC_RENEWING:) (const)
-- [DHCPC_REBINDING:](#DHCPC_REBINDING:) (const)
+- [DHCPC_INIT](#DHCPC_INIT) (const)
+- [DHCPC_SELECTING](#DHCPC_SELECTING) (const)
+- [DHCPC_REQUESTING](#DHCPC_REQUESTING) (const)
+- [DHCPC_BOUND](#DHCPC_BOUND) (const)
+- [DHCPC_RENEWING](#DHCPC_RENEWING) (const)
+- [DHCPC_REBINDING](#DHCPC_REBINDING) (const)
 - [dhcpc_state_name](#dhcpc_state_name) (function)
 - [DhcpClient](#DhcpClient) (struct)
 - [dhcpc_new](#dhcpc_new) (function)
@@ -69,7 +69,7 @@
 - [dhcps_poll](#dhcps_poll) (function)
 - [dhcpc_apply](#dhcpc_apply) (function)
 
-## DHCP_DISCOVER:
+## DHCP_DISCOVER
 
 ```fides
 pub const DHCP_DISCOVER: i64 = 1;
@@ -79,7 +79,7 @@ pub const DHCP_DISCOVER: i64 = 1;
 
 ---
 
-## DHCP_OFFER:
+## DHCP_OFFER
 
 ```fides
 pub const DHCP_OFFER: i64 = 2;
@@ -89,7 +89,7 @@ pub const DHCP_OFFER: i64 = 2;
 
 ---
 
-## DHCP_REQUEST:
+## DHCP_REQUEST
 
 ```fides
 pub const DHCP_REQUEST: i64 = 3;
@@ -99,7 +99,7 @@ pub const DHCP_REQUEST: i64 = 3;
 
 ---
 
-## DHCP_DECLINE:
+## DHCP_DECLINE
 
 ```fides
 pub const DHCP_DECLINE: i64 = 4;
@@ -109,7 +109,7 @@ pub const DHCP_DECLINE: i64 = 4;
 
 ---
 
-## DHCP_ACK:
+## DHCP_ACK
 
 ```fides
 pub const DHCP_ACK: i64 = 5;
@@ -119,7 +119,7 @@ pub const DHCP_ACK: i64 = 5;
 
 ---
 
-## DHCP_NAK:
+## DHCP_NAK
 
 ```fides
 pub const DHCP_NAK: i64 = 6;
@@ -129,7 +129,7 @@ pub const DHCP_NAK: i64 = 6;
 
 ---
 
-## DHCP_RELEASE:
+## DHCP_RELEASE
 
 ```fides
 pub const DHCP_RELEASE: i64 = 7;
@@ -139,7 +139,7 @@ pub const DHCP_RELEASE: i64 = 7;
 
 ---
 
-## DHCP_INFORM:
+## DHCP_INFORM
 
 ```fides
 pub const DHCP_INFORM: i64 = 8;
@@ -149,7 +149,7 @@ pub const DHCP_INFORM: i64 = 8;
 
 ---
 
-## OPT_PAD:
+## OPT_PAD
 
 ```fides
 pub const OPT_PAD: i64 = 0;
@@ -159,7 +159,7 @@ pub const OPT_PAD: i64 = 0;
 
 ---
 
-## OPT_SUBNET:
+## OPT_SUBNET
 
 ```fides
 pub const OPT_SUBNET: i64 = 1;
@@ -169,7 +169,7 @@ pub const OPT_SUBNET: i64 = 1;
 
 ---
 
-## OPT_ROUTER:
+## OPT_ROUTER
 
 ```fides
 pub const OPT_ROUTER: i64 = 3;
@@ -179,7 +179,7 @@ pub const OPT_ROUTER: i64 = 3;
 
 ---
 
-## OPT_DNS:
+## OPT_DNS
 
 ```fides
 pub const OPT_DNS: i64 = 6;
@@ -189,7 +189,7 @@ pub const OPT_DNS: i64 = 6;
 
 ---
 
-## OPT_HOSTNAME:
+## OPT_HOSTNAME
 
 ```fides
 pub const OPT_HOSTNAME: i64 = 12;
@@ -199,7 +199,7 @@ pub const OPT_HOSTNAME: i64 = 12;
 
 ---
 
-## OPT_DOMAIN:
+## OPT_DOMAIN
 
 ```fides
 pub const OPT_DOMAIN: i64 = 15;
@@ -209,7 +209,7 @@ pub const OPT_DOMAIN: i64 = 15;
 
 ---
 
-## OPT_REQUESTED_IP:
+## OPT_REQUESTED_IP
 
 ```fides
 pub const OPT_REQUESTED_IP: i64 = 50;
@@ -219,7 +219,7 @@ pub const OPT_REQUESTED_IP: i64 = 50;
 
 ---
 
-## OPT_LEASE:
+## OPT_LEASE
 
 ```fides
 pub const OPT_LEASE: i64 = 51;
@@ -229,7 +229,7 @@ pub const OPT_LEASE: i64 = 51;
 
 ---
 
-## OPT_MSG_TYPE:
+## OPT_MSG_TYPE
 
 ```fides
 pub const OPT_MSG_TYPE: i64 = 53;
@@ -239,7 +239,7 @@ pub const OPT_MSG_TYPE: i64 = 53;
 
 ---
 
-## OPT_SERVER_ID:
+## OPT_SERVER_ID
 
 ```fides
 pub const OPT_SERVER_ID: i64 = 54;
@@ -249,7 +249,7 @@ pub const OPT_SERVER_ID: i64 = 54;
 
 ---
 
-## OPT_PARAM_LIST:
+## OPT_PARAM_LIST
 
 ```fides
 pub const OPT_PARAM_LIST: i64 = 55;
@@ -259,7 +259,7 @@ pub const OPT_PARAM_LIST: i64 = 55;
 
 ---
 
-## OPT_MESSAGE:
+## OPT_MESSAGE
 
 ```fides
 pub const OPT_MESSAGE: i64 = 56;
@@ -269,7 +269,7 @@ pub const OPT_MESSAGE: i64 = 56;
 
 ---
 
-## OPT_T1:
+## OPT_T1
 
 ```fides
 pub const OPT_T1: i64 = 58;
@@ -279,7 +279,7 @@ pub const OPT_T1: i64 = 58;
 
 ---
 
-## OPT_T2:
+## OPT_T2
 
 ```fides
 pub const OPT_T2: i64 = 59;
@@ -289,7 +289,7 @@ pub const OPT_T2: i64 = 59;
 
 ---
 
-## OPT_CLIENT_ID:
+## OPT_CLIENT_ID
 
 ```fides
 pub const OPT_CLIENT_ID: i64 = 61;
@@ -299,7 +299,7 @@ pub const OPT_CLIENT_ID: i64 = 61;
 
 ---
 
-## OPT_END:
+## OPT_END
 
 ```fides
 pub const OPT_END: i64 = 255;
@@ -309,7 +309,7 @@ pub const OPT_END: i64 = 255;
 
 ---
 
-## DHCP_SERVER_PORT:
+## DHCP_SERVER_PORT
 
 ```fides
 pub const DHCP_SERVER_PORT: i64 = 67;
@@ -319,7 +319,7 @@ pub const DHCP_SERVER_PORT: i64 = 67;
 
 ---
 
-## DHCP_CLIENT_PORT:
+## DHCP_CLIENT_PORT
 
 ```fides
 pub const DHCP_CLIENT_PORT: i64 = 68;
@@ -329,7 +329,7 @@ pub const DHCP_CLIENT_PORT: i64 = 68;
 
 ---
 
-## DHCP_BROADCAST:
+## DHCP_BROADCAST
 
 ```fides
 pub const DHCP_BROADCAST: i64 = 0xFFFFFFFF;
@@ -593,7 +593,7 @@ pub fn dhcp_decode(b: Vec<i64>) -> DhcpMsg {
 
 ---
 
-## DHCPC_INIT:
+## DHCPC_INIT
 
 ```fides
 pub const DHCPC_INIT: i64 = 0;
@@ -603,7 +603,7 @@ pub const DHCPC_INIT: i64 = 0;
 
 ---
 
-## DHCPC_SELECTING:
+## DHCPC_SELECTING
 
 ```fides
 pub const DHCPC_SELECTING: i64 = 1;
@@ -613,7 +613,7 @@ pub const DHCPC_SELECTING: i64 = 1;
 
 ---
 
-## DHCPC_REQUESTING:
+## DHCPC_REQUESTING
 
 ```fides
 pub const DHCPC_REQUESTING: i64 = 2;
@@ -623,7 +623,7 @@ pub const DHCPC_REQUESTING: i64 = 2;
 
 ---
 
-## DHCPC_BOUND:
+## DHCPC_BOUND
 
 ```fides
 pub const DHCPC_BOUND: i64 = 3;
@@ -633,7 +633,7 @@ pub const DHCPC_BOUND: i64 = 3;
 
 ---
 
-## DHCPC_RENEWING:
+## DHCPC_RENEWING
 
 ```fides
 pub const DHCPC_RENEWING: i64 = 4;
@@ -643,7 +643,7 @@ pub const DHCPC_RENEWING: i64 = 4;
 
 ---
 
-## DHCPC_REBINDING:
+## DHCPC_REBINDING
 
 ```fides
 pub const DHCPC_REBINDING: i64 = 5;
@@ -988,4 +988,4 @@ pub fn dhcpc_apply(c: &DhcpClient, net: &mut NetStack) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

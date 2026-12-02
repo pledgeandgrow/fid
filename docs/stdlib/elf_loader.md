@@ -4,63 +4,63 @@
 
 ## Contents
 
-- [PT_NULL:](#PT_NULL:) (const)
-- [PT_LOAD:](#PT_LOAD:) (const)
-- [PT_DYNAMIC:](#PT_DYNAMIC:) (const)
-- [PT_INTERP:](#PT_INTERP:) (const)
-- [PT_PHDR:](#PT_PHDR:) (const)
-- [PT_TLS:](#PT_TLS:) (const)
-- [PT_GNU_STACK:](#PT_GNU_STACK:) (const)
-- [PT_GNU_RELRO:](#PT_GNU_RELRO:) (const)
-- [PF_X:](#PF_X:) (const)
-- [PF_W:](#PF_W:) (const)
-- [PF_R:](#PF_R:) (const)
-- [ET_EXEC:](#ET_EXEC:) (const)
-- [ET_DYN:](#ET_DYN:) (const)
-- [EM_X86_64:](#EM_X86_64:) (const)
-- [EM_AARCH64:](#EM_AARCH64:) (const)
-- [EM_RISCV:](#EM_RISCV:) (const)
-- [DT_NULL:](#DT_NULL:) (const)
-- [DT_NEEDED:](#DT_NEEDED:) (const)
-- [DT_PLTRELSZ:](#DT_PLTRELSZ:) (const)
-- [DT_PLTGOT:](#DT_PLTGOT:) (const)
-- [DT_HASH:](#DT_HASH:) (const)
-- [DT_STRTAB:](#DT_STRTAB:) (const)
-- [DT_SYMTAB:](#DT_SYMTAB:) (const)
-- [DT_RELA:](#DT_RELA:) (const)
-- [DT_RELASZ:](#DT_RELASZ:) (const)
-- [DT_RELAENT:](#DT_RELAENT:) (const)
-- [DT_STRSZ:](#DT_STRSZ:) (const)
-- [DT_SYMENT:](#DT_SYMENT:) (const)
-- [DT_INIT:](#DT_INIT:) (const)
-- [DT_FINI:](#DT_FINI:) (const)
-- [DT_SONAME:](#DT_SONAME:) (const)
-- [DT_REL:](#DT_REL:) (const)
-- [DT_RELSZ:](#DT_RELSZ:) (const)
-- [DT_RELENT:](#DT_RELENT:) (const)
-- [DT_PLTREL:](#DT_PLTREL:) (const)
-- [DT_JMPREL:](#DT_JMPREL:) (const)
-- [DT_INIT_ARRAY:](#DT_INIT_ARRAY:) (const)
-- [DT_FINI_ARRAY:](#DT_FINI_ARRAY:) (const)
-- [DT_INIT_ARRAYSZ:](#DT_INIT_ARRAYSZ:) (const)
-- [DT_FINI_ARRAYSZ:](#DT_FINI_ARRAYSZ:) (const)
-- [DT_GNU_HASH:](#DT_GNU_HASH:) (const)
-- [R_X86_64_NONE:](#R_X86_64_NONE:) (const)
-- [R_X86_64_64:](#R_X86_64_64:) (const)
-- [R_X86_64_PC32:](#R_X86_64_PC32:) (const)
-- [R_X86_64_GLOB_DAT:](#R_X86_64_GLOB_DAT:) (const)
-- [R_X86_64_JUMP_SLOT:](#R_X86_64_JUMP_SLOT:) (const)
-- [R_X86_64_RELATIVE:](#R_X86_64_RELATIVE:) (const)
-- [R_AARCH64_NONE:](#R_AARCH64_NONE:) (const)
-- [R_AARCH64_ABS64:](#R_AARCH64_ABS64:) (const)
-- [R_AARCH64_GLOB_DAT:](#R_AARCH64_GLOB_DAT:) (const)
-- [R_AARCH64_JUMP_SLOT:](#R_AARCH64_JUMP_SLOT:) (const)
-- [R_AARCH64_RELATIVE:](#R_AARCH64_RELATIVE:) (const)
-- [R_RISCV_NONE:](#R_RISCV_NONE:) (const)
-- [R_RISCV_64:](#R_RISCV_64:) (const)
-- [R_RISCV_RELATIVE:](#R_RISCV_RELATIVE:) (const)
-- [R_RISCV_JUMP_SLOT:](#R_RISCV_JUMP_SLOT:) (const)
-- [ELF_PAGE:](#ELF_PAGE:) (const)
+- [PT_NULL](#PT_NULL) (const)
+- [PT_LOAD](#PT_LOAD) (const)
+- [PT_DYNAMIC](#PT_DYNAMIC) (const)
+- [PT_INTERP](#PT_INTERP) (const)
+- [PT_PHDR](#PT_PHDR) (const)
+- [PT_TLS](#PT_TLS) (const)
+- [PT_GNU_STACK](#PT_GNU_STACK) (const)
+- [PT_GNU_RELRO](#PT_GNU_RELRO) (const)
+- [PF_X](#PF_X) (const)
+- [PF_W](#PF_W) (const)
+- [PF_R](#PF_R) (const)
+- [ET_EXEC](#ET_EXEC) (const)
+- [ET_DYN](#ET_DYN) (const)
+- [EM_X86_64](#EM_X86_64) (const)
+- [EM_AARCH64](#EM_AARCH64) (const)
+- [EM_RISCV](#EM_RISCV) (const)
+- [DT_NULL](#DT_NULL) (const)
+- [DT_NEEDED](#DT_NEEDED) (const)
+- [DT_PLTRELSZ](#DT_PLTRELSZ) (const)
+- [DT_PLTGOT](#DT_PLTGOT) (const)
+- [DT_HASH](#DT_HASH) (const)
+- [DT_STRTAB](#DT_STRTAB) (const)
+- [DT_SYMTAB](#DT_SYMTAB) (const)
+- [DT_RELA](#DT_RELA) (const)
+- [DT_RELASZ](#DT_RELASZ) (const)
+- [DT_RELAENT](#DT_RELAENT) (const)
+- [DT_STRSZ](#DT_STRSZ) (const)
+- [DT_SYMENT](#DT_SYMENT) (const)
+- [DT_INIT](#DT_INIT) (const)
+- [DT_FINI](#DT_FINI) (const)
+- [DT_SONAME](#DT_SONAME) (const)
+- [DT_REL](#DT_REL) (const)
+- [DT_RELSZ](#DT_RELSZ) (const)
+- [DT_RELENT](#DT_RELENT) (const)
+- [DT_PLTREL](#DT_PLTREL) (const)
+- [DT_JMPREL](#DT_JMPREL) (const)
+- [DT_INIT_ARRAY](#DT_INIT_ARRAY) (const)
+- [DT_FINI_ARRAY](#DT_FINI_ARRAY) (const)
+- [DT_INIT_ARRAYSZ](#DT_INIT_ARRAYSZ) (const)
+- [DT_FINI_ARRAYSZ](#DT_FINI_ARRAYSZ) (const)
+- [DT_GNU_HASH](#DT_GNU_HASH) (const)
+- [R_X86_64_NONE](#R_X86_64_NONE) (const)
+- [R_X86_64_64](#R_X86_64_64) (const)
+- [R_X86_64_PC32](#R_X86_64_PC32) (const)
+- [R_X86_64_GLOB_DAT](#R_X86_64_GLOB_DAT) (const)
+- [R_X86_64_JUMP_SLOT](#R_X86_64_JUMP_SLOT) (const)
+- [R_X86_64_RELATIVE](#R_X86_64_RELATIVE) (const)
+- [R_AARCH64_NONE](#R_AARCH64_NONE) (const)
+- [R_AARCH64_ABS64](#R_AARCH64_ABS64) (const)
+- [R_AARCH64_GLOB_DAT](#R_AARCH64_GLOB_DAT) (const)
+- [R_AARCH64_JUMP_SLOT](#R_AARCH64_JUMP_SLOT) (const)
+- [R_AARCH64_RELATIVE](#R_AARCH64_RELATIVE) (const)
+- [R_RISCV_NONE](#R_RISCV_NONE) (const)
+- [R_RISCV_64](#R_RISCV_64) (const)
+- [R_RISCV_RELATIVE](#R_RISCV_RELATIVE) (const)
+- [R_RISCV_JUMP_SLOT](#R_RISCV_JUMP_SLOT) (const)
+- [ELF_PAGE](#ELF_PAGE) (const)
 - [ElfImage](#ElfImage) (struct)
 - [ElfSym](#ElfSym) (struct)
 - [elf_img_in](#elf_img_in) (function)
@@ -85,7 +85,7 @@
 - [elf_init_functions](#elf_init_functions) (function)
 - [elf_perms_at](#elf_perms_at) (function)
 
-## PT_NULL:
+## PT_NULL
 
 ```fides
 pub const PT_NULL: i64 = 0;
@@ -95,7 +95,7 @@ pub const PT_NULL: i64 = 0;
 
 ---
 
-## PT_LOAD:
+## PT_LOAD
 
 ```fides
 pub const PT_LOAD: i64 = 1;
@@ -105,7 +105,7 @@ pub const PT_LOAD: i64 = 1;
 
 ---
 
-## PT_DYNAMIC:
+## PT_DYNAMIC
 
 ```fides
 pub const PT_DYNAMIC: i64 = 2;
@@ -115,7 +115,7 @@ pub const PT_DYNAMIC: i64 = 2;
 
 ---
 
-## PT_INTERP:
+## PT_INTERP
 
 ```fides
 pub const PT_INTERP: i64 = 3;
@@ -125,7 +125,7 @@ pub const PT_INTERP: i64 = 3;
 
 ---
 
-## PT_PHDR:
+## PT_PHDR
 
 ```fides
 pub const PT_PHDR: i64 = 6;
@@ -135,7 +135,7 @@ pub const PT_PHDR: i64 = 6;
 
 ---
 
-## PT_TLS:
+## PT_TLS
 
 ```fides
 pub const PT_TLS: i64 = 7;
@@ -145,7 +145,7 @@ pub const PT_TLS: i64 = 7;
 
 ---
 
-## PT_GNU_STACK:
+## PT_GNU_STACK
 
 ```fides
 pub const PT_GNU_STACK: i64 = 1685382481;
@@ -155,7 +155,7 @@ pub const PT_GNU_STACK: i64 = 1685382481;
 
 ---
 
-## PT_GNU_RELRO:
+## PT_GNU_RELRO
 
 ```fides
 pub const PT_GNU_RELRO: i64 = 1685382482;
@@ -165,7 +165,7 @@ pub const PT_GNU_RELRO: i64 = 1685382482;
 
 ---
 
-## PF_X:
+## PF_X
 
 ```fides
 pub const PF_X: i64 = 1;
@@ -175,7 +175,7 @@ pub const PF_X: i64 = 1;
 
 ---
 
-## PF_W:
+## PF_W
 
 ```fides
 pub const PF_W: i64 = 2;
@@ -185,7 +185,7 @@ pub const PF_W: i64 = 2;
 
 ---
 
-## PF_R:
+## PF_R
 
 ```fides
 pub const PF_R: i64 = 4;
@@ -195,7 +195,7 @@ pub const PF_R: i64 = 4;
 
 ---
 
-## ET_EXEC:
+## ET_EXEC
 
 ```fides
 pub const ET_EXEC: i64 = 2;
@@ -205,7 +205,7 @@ pub const ET_EXEC: i64 = 2;
 
 ---
 
-## ET_DYN:
+## ET_DYN
 
 ```fides
 pub const ET_DYN: i64 = 3;
@@ -215,7 +215,7 @@ pub const ET_DYN: i64 = 3;
 
 ---
 
-## EM_X86_64:
+## EM_X86_64
 
 ```fides
 pub const EM_X86_64: i64 = 62;
@@ -225,7 +225,7 @@ pub const EM_X86_64: i64 = 62;
 
 ---
 
-## EM_AARCH64:
+## EM_AARCH64
 
 ```fides
 pub const EM_AARCH64: i64 = 183;
@@ -235,7 +235,7 @@ pub const EM_AARCH64: i64 = 183;
 
 ---
 
-## EM_RISCV:
+## EM_RISCV
 
 ```fides
 pub const EM_RISCV: i64 = 243;
@@ -245,7 +245,7 @@ pub const EM_RISCV: i64 = 243;
 
 ---
 
-## DT_NULL:
+## DT_NULL
 
 ```fides
 pub const DT_NULL: i64 = 0;
@@ -255,7 +255,7 @@ pub const DT_NULL: i64 = 0;
 
 ---
 
-## DT_NEEDED:
+## DT_NEEDED
 
 ```fides
 pub const DT_NEEDED: i64 = 1;
@@ -265,7 +265,7 @@ pub const DT_NEEDED: i64 = 1;
 
 ---
 
-## DT_PLTRELSZ:
+## DT_PLTRELSZ
 
 ```fides
 pub const DT_PLTRELSZ: i64 = 2;
@@ -275,7 +275,7 @@ pub const DT_PLTRELSZ: i64 = 2;
 
 ---
 
-## DT_PLTGOT:
+## DT_PLTGOT
 
 ```fides
 pub const DT_PLTGOT: i64 = 3;
@@ -285,7 +285,7 @@ pub const DT_PLTGOT: i64 = 3;
 
 ---
 
-## DT_HASH:
+## DT_HASH
 
 ```fides
 pub const DT_HASH: i64 = 4;
@@ -295,7 +295,7 @@ pub const DT_HASH: i64 = 4;
 
 ---
 
-## DT_STRTAB:
+## DT_STRTAB
 
 ```fides
 pub const DT_STRTAB: i64 = 5;
@@ -305,7 +305,7 @@ pub const DT_STRTAB: i64 = 5;
 
 ---
 
-## DT_SYMTAB:
+## DT_SYMTAB
 
 ```fides
 pub const DT_SYMTAB: i64 = 6;
@@ -315,7 +315,7 @@ pub const DT_SYMTAB: i64 = 6;
 
 ---
 
-## DT_RELA:
+## DT_RELA
 
 ```fides
 pub const DT_RELA: i64 = 7;
@@ -325,7 +325,7 @@ pub const DT_RELA: i64 = 7;
 
 ---
 
-## DT_RELASZ:
+## DT_RELASZ
 
 ```fides
 pub const DT_RELASZ: i64 = 8;
@@ -335,7 +335,7 @@ pub const DT_RELASZ: i64 = 8;
 
 ---
 
-## DT_RELAENT:
+## DT_RELAENT
 
 ```fides
 pub const DT_RELAENT: i64 = 9;
@@ -345,7 +345,7 @@ pub const DT_RELAENT: i64 = 9;
 
 ---
 
-## DT_STRSZ:
+## DT_STRSZ
 
 ```fides
 pub const DT_STRSZ: i64 = 10;
@@ -355,7 +355,7 @@ pub const DT_STRSZ: i64 = 10;
 
 ---
 
-## DT_SYMENT:
+## DT_SYMENT
 
 ```fides
 pub const DT_SYMENT: i64 = 11;
@@ -365,7 +365,7 @@ pub const DT_SYMENT: i64 = 11;
 
 ---
 
-## DT_INIT:
+## DT_INIT
 
 ```fides
 pub const DT_INIT: i64 = 12;
@@ -375,7 +375,7 @@ pub const DT_INIT: i64 = 12;
 
 ---
 
-## DT_FINI:
+## DT_FINI
 
 ```fides
 pub const DT_FINI: i64 = 13;
@@ -385,7 +385,7 @@ pub const DT_FINI: i64 = 13;
 
 ---
 
-## DT_SONAME:
+## DT_SONAME
 
 ```fides
 pub const DT_SONAME: i64 = 14;
@@ -395,7 +395,7 @@ pub const DT_SONAME: i64 = 14;
 
 ---
 
-## DT_REL:
+## DT_REL
 
 ```fides
 pub const DT_REL: i64 = 17;
@@ -405,7 +405,7 @@ pub const DT_REL: i64 = 17;
 
 ---
 
-## DT_RELSZ:
+## DT_RELSZ
 
 ```fides
 pub const DT_RELSZ: i64 = 18;
@@ -415,7 +415,7 @@ pub const DT_RELSZ: i64 = 18;
 
 ---
 
-## DT_RELENT:
+## DT_RELENT
 
 ```fides
 pub const DT_RELENT: i64 = 19;
@@ -425,7 +425,7 @@ pub const DT_RELENT: i64 = 19;
 
 ---
 
-## DT_PLTREL:
+## DT_PLTREL
 
 ```fides
 pub const DT_PLTREL: i64 = 20;
@@ -435,7 +435,7 @@ pub const DT_PLTREL: i64 = 20;
 
 ---
 
-## DT_JMPREL:
+## DT_JMPREL
 
 ```fides
 pub const DT_JMPREL: i64 = 23;
@@ -445,7 +445,7 @@ pub const DT_JMPREL: i64 = 23;
 
 ---
 
-## DT_INIT_ARRAY:
+## DT_INIT_ARRAY
 
 ```fides
 pub const DT_INIT_ARRAY: i64 = 25;
@@ -455,7 +455,7 @@ pub const DT_INIT_ARRAY: i64 = 25;
 
 ---
 
-## DT_FINI_ARRAY:
+## DT_FINI_ARRAY
 
 ```fides
 pub const DT_FINI_ARRAY: i64 = 26;
@@ -465,7 +465,7 @@ pub const DT_FINI_ARRAY: i64 = 26;
 
 ---
 
-## DT_INIT_ARRAYSZ:
+## DT_INIT_ARRAYSZ
 
 ```fides
 pub const DT_INIT_ARRAYSZ: i64 = 27;
@@ -475,7 +475,7 @@ pub const DT_INIT_ARRAYSZ: i64 = 27;
 
 ---
 
-## DT_FINI_ARRAYSZ:
+## DT_FINI_ARRAYSZ
 
 ```fides
 pub const DT_FINI_ARRAYSZ: i64 = 28;
@@ -485,7 +485,7 @@ pub const DT_FINI_ARRAYSZ: i64 = 28;
 
 ---
 
-## DT_GNU_HASH:
+## DT_GNU_HASH
 
 ```fides
 pub const DT_GNU_HASH: i64 = 1879047925;
@@ -495,7 +495,7 @@ pub const DT_GNU_HASH: i64 = 1879047925;
 
 ---
 
-## R_X86_64_NONE:
+## R_X86_64_NONE
 
 ```fides
 pub const R_X86_64_NONE: i64 = 0;
@@ -505,7 +505,7 @@ pub const R_X86_64_NONE: i64 = 0;
 
 ---
 
-## R_X86_64_64:
+## R_X86_64_64
 
 ```fides
 pub const R_X86_64_64: i64 = 1;
@@ -515,7 +515,7 @@ pub const R_X86_64_64: i64 = 1;
 
 ---
 
-## R_X86_64_PC32:
+## R_X86_64_PC32
 
 ```fides
 pub const R_X86_64_PC32: i64 = 2;
@@ -525,7 +525,7 @@ pub const R_X86_64_PC32: i64 = 2;
 
 ---
 
-## R_X86_64_GLOB_DAT:
+## R_X86_64_GLOB_DAT
 
 ```fides
 pub const R_X86_64_GLOB_DAT: i64 = 6;
@@ -535,7 +535,7 @@ pub const R_X86_64_GLOB_DAT: i64 = 6;
 
 ---
 
-## R_X86_64_JUMP_SLOT:
+## R_X86_64_JUMP_SLOT
 
 ```fides
 pub const R_X86_64_JUMP_SLOT: i64 = 7;
@@ -545,7 +545,7 @@ pub const R_X86_64_JUMP_SLOT: i64 = 7;
 
 ---
 
-## R_X86_64_RELATIVE:
+## R_X86_64_RELATIVE
 
 ```fides
 pub const R_X86_64_RELATIVE: i64 = 8;
@@ -555,7 +555,7 @@ pub const R_X86_64_RELATIVE: i64 = 8;
 
 ---
 
-## R_AARCH64_NONE:
+## R_AARCH64_NONE
 
 ```fides
 pub const R_AARCH64_NONE: i64 = 0;
@@ -565,7 +565,7 @@ pub const R_AARCH64_NONE: i64 = 0;
 
 ---
 
-## R_AARCH64_ABS64:
+## R_AARCH64_ABS64
 
 ```fides
 pub const R_AARCH64_ABS64: i64 = 257;
@@ -575,7 +575,7 @@ pub const R_AARCH64_ABS64: i64 = 257;
 
 ---
 
-## R_AARCH64_GLOB_DAT:
+## R_AARCH64_GLOB_DAT
 
 ```fides
 pub const R_AARCH64_GLOB_DAT: i64 = 1025;
@@ -585,7 +585,7 @@ pub const R_AARCH64_GLOB_DAT: i64 = 1025;
 
 ---
 
-## R_AARCH64_JUMP_SLOT:
+## R_AARCH64_JUMP_SLOT
 
 ```fides
 pub const R_AARCH64_JUMP_SLOT: i64 = 1026;
@@ -595,7 +595,7 @@ pub const R_AARCH64_JUMP_SLOT: i64 = 1026;
 
 ---
 
-## R_AARCH64_RELATIVE:
+## R_AARCH64_RELATIVE
 
 ```fides
 pub const R_AARCH64_RELATIVE: i64 = 1027;
@@ -605,7 +605,7 @@ pub const R_AARCH64_RELATIVE: i64 = 1027;
 
 ---
 
-## R_RISCV_NONE:
+## R_RISCV_NONE
 
 ```fides
 pub const R_RISCV_NONE: i64 = 0;
@@ -615,7 +615,7 @@ pub const R_RISCV_NONE: i64 = 0;
 
 ---
 
-## R_RISCV_64:
+## R_RISCV_64
 
 ```fides
 pub const R_RISCV_64: i64 = 2;
@@ -625,7 +625,7 @@ pub const R_RISCV_64: i64 = 2;
 
 ---
 
-## R_RISCV_RELATIVE:
+## R_RISCV_RELATIVE
 
 ```fides
 pub const R_RISCV_RELATIVE: i64 = 3;
@@ -635,7 +635,7 @@ pub const R_RISCV_RELATIVE: i64 = 3;
 
 ---
 
-## R_RISCV_JUMP_SLOT:
+## R_RISCV_JUMP_SLOT
 
 ```fides
 pub const R_RISCV_JUMP_SLOT: i64 = 5;
@@ -645,7 +645,7 @@ pub const R_RISCV_JUMP_SLOT: i64 = 5;
 
 ---
 
-## ELF_PAGE:
+## ELF_PAGE
 
 ```fides
 pub const ELF_PAGE: i64 = 4096;
@@ -1106,4 +1106,4 @@ pub fn elf_perms_at(img: &ElfImage, va: i64) -> str {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

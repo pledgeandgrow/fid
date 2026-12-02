@@ -4,36 +4,36 @@
 
 ## Contents
 
-- [QT_CLIENT_HELLO:](#QT_CLIENT_HELLO:) (const)
-- [QT_SERVER_HELLO:](#QT_SERVER_HELLO:) (const)
-- [QT_NEW_SESSION_TICKET:](#QT_NEW_SESSION_TICKET:) (const)
-- [QT_ENCRYPTED_EXTENSIONS:](#QT_ENCRYPTED_EXTENSIONS:) (const)
-- [QT_CERTIFICATE:](#QT_CERTIFICATE:) (const)
-- [QT_CERTIFICATE_VERIFY:](#QT_CERTIFICATE_VERIFY:) (const)
-- [QT_FINISHED:](#QT_FINISHED:) (const)
-- [QT_TLS_AES_128_GCM_SHA256:](#QT_TLS_AES_128_GCM_SHA256:) (const)
-- [QT_TLS_CHACHA20_POLY1305_SHA256:](#QT_TLS_CHACHA20_POLY1305_SHA256:) (const)
-- [QA_UNEXPECTED_MESSAGE:](#QA_UNEXPECTED_MESSAGE:) (const)
-- [QA_HANDSHAKE_FAILURE:](#QA_HANDSHAKE_FAILURE:) (const)
-- [QA_BAD_CERTIFICATE:](#QA_BAD_CERTIFICATE:) (const)
-- [QA_UNSUPPORTED_CERTIFICATE:](#QA_UNSUPPORTED_CERTIFICATE:) (const)
-- [QA_ILLEGAL_PARAMETER:](#QA_ILLEGAL_PARAMETER:) (const)
-- [QA_DECODE_ERROR:](#QA_DECODE_ERROR:) (const)
-- [QA_DECRYPT_ERROR:](#QA_DECRYPT_ERROR:) (const)
-- [QA_PROTOCOL_VERSION:](#QA_PROTOCOL_VERSION:) (const)
-- [QA_INTERNAL_ERROR:](#QA_INTERNAL_ERROR:) (const)
-- [QA_MISSING_EXTENSION:](#QA_MISSING_EXTENSION:) (const)
-- [QA_NO_APPLICATION_PROTOCOL:](#QA_NO_APPLICATION_PROTOCOL:) (const)
-- [QTS_CLIENT_START:](#QTS_CLIENT_START:) (const)
-- [QTS_WAIT_SH:](#QTS_WAIT_SH:) (const)
-- [QTS_WAIT_EE:](#QTS_WAIT_EE:) (const)
-- [QTS_WAIT_CERT:](#QTS_WAIT_CERT:) (const)
-- [QTS_WAIT_CV:](#QTS_WAIT_CV:) (const)
-- [QTS_WAIT_FIN:](#QTS_WAIT_FIN:) (const)
-- [QTS_WAIT_CH:](#QTS_WAIT_CH:) (const)
-- [QTS_WAIT_CLIENT_FIN:](#QTS_WAIT_CLIENT_FIN:) (const)
-- [QTS_DONE:](#QTS_DONE:) (const)
-- [QTS_FAILED:](#QTS_FAILED:) (const)
+- [QT_CLIENT_HELLO](#QT_CLIENT_HELLO) (const)
+- [QT_SERVER_HELLO](#QT_SERVER_HELLO) (const)
+- [QT_NEW_SESSION_TICKET](#QT_NEW_SESSION_TICKET) (const)
+- [QT_ENCRYPTED_EXTENSIONS](#QT_ENCRYPTED_EXTENSIONS) (const)
+- [QT_CERTIFICATE](#QT_CERTIFICATE) (const)
+- [QT_CERTIFICATE_VERIFY](#QT_CERTIFICATE_VERIFY) (const)
+- [QT_FINISHED](#QT_FINISHED) (const)
+- [QT_TLS_AES_128_GCM_SHA256](#QT_TLS_AES_128_GCM_SHA256) (const)
+- [QT_TLS_CHACHA20_POLY1305_SHA256](#QT_TLS_CHACHA20_POLY1305_SHA256) (const)
+- [QA_UNEXPECTED_MESSAGE](#QA_UNEXPECTED_MESSAGE) (const)
+- [QA_HANDSHAKE_FAILURE](#QA_HANDSHAKE_FAILURE) (const)
+- [QA_BAD_CERTIFICATE](#QA_BAD_CERTIFICATE) (const)
+- [QA_UNSUPPORTED_CERTIFICATE](#QA_UNSUPPORTED_CERTIFICATE) (const)
+- [QA_ILLEGAL_PARAMETER](#QA_ILLEGAL_PARAMETER) (const)
+- [QA_DECODE_ERROR](#QA_DECODE_ERROR) (const)
+- [QA_DECRYPT_ERROR](#QA_DECRYPT_ERROR) (const)
+- [QA_PROTOCOL_VERSION](#QA_PROTOCOL_VERSION) (const)
+- [QA_INTERNAL_ERROR](#QA_INTERNAL_ERROR) (const)
+- [QA_MISSING_EXTENSION](#QA_MISSING_EXTENSION) (const)
+- [QA_NO_APPLICATION_PROTOCOL](#QA_NO_APPLICATION_PROTOCOL) (const)
+- [QTS_CLIENT_START](#QTS_CLIENT_START) (const)
+- [QTS_WAIT_SH](#QTS_WAIT_SH) (const)
+- [QTS_WAIT_EE](#QTS_WAIT_EE) (const)
+- [QTS_WAIT_CERT](#QTS_WAIT_CERT) (const)
+- [QTS_WAIT_CV](#QTS_WAIT_CV) (const)
+- [QTS_WAIT_FIN](#QTS_WAIT_FIN) (const)
+- [QTS_WAIT_CH](#QTS_WAIT_CH) (const)
+- [QTS_WAIT_CLIENT_FIN](#QTS_WAIT_CLIENT_FIN) (const)
+- [QTS_DONE](#QTS_DONE) (const)
+- [QTS_FAILED](#QTS_FAILED) (const)
 - [QuicTls](#QuicTls) (struct)
 - [QuicTicket](#QuicTicket) (struct)
 - [quic_ticket_none](#quic_ticket_none) (function)
@@ -48,7 +48,7 @@
 - [quic_tls_input](#quic_tls_input) (function)
 - [quic_tls_scheme_verify](#quic_tls_scheme_verify) (function)
 
-## QT_CLIENT_HELLO:
+## QT_CLIENT_HELLO
 
 Handshake message types (RFC 8446 §4).
 
@@ -60,7 +60,7 @@ pub const QT_CLIENT_HELLO: i64 = 1;
 
 ---
 
-## QT_SERVER_HELLO:
+## QT_SERVER_HELLO
 
 ```fides
 pub const QT_SERVER_HELLO: i64 = 2;
@@ -70,7 +70,7 @@ pub const QT_SERVER_HELLO: i64 = 2;
 
 ---
 
-## QT_NEW_SESSION_TICKET:
+## QT_NEW_SESSION_TICKET
 
 ```fides
 pub const QT_NEW_SESSION_TICKET: i64 = 4;
@@ -80,7 +80,7 @@ pub const QT_NEW_SESSION_TICKET: i64 = 4;
 
 ---
 
-## QT_ENCRYPTED_EXTENSIONS:
+## QT_ENCRYPTED_EXTENSIONS
 
 ```fides
 pub const QT_ENCRYPTED_EXTENSIONS: i64 = 8;
@@ -90,7 +90,7 @@ pub const QT_ENCRYPTED_EXTENSIONS: i64 = 8;
 
 ---
 
-## QT_CERTIFICATE:
+## QT_CERTIFICATE
 
 ```fides
 pub const QT_CERTIFICATE: i64 = 11;
@@ -100,7 +100,7 @@ pub const QT_CERTIFICATE: i64 = 11;
 
 ---
 
-## QT_CERTIFICATE_VERIFY:
+## QT_CERTIFICATE_VERIFY
 
 ```fides
 pub const QT_CERTIFICATE_VERIFY: i64 = 15;
@@ -110,7 +110,7 @@ pub const QT_CERTIFICATE_VERIFY: i64 = 15;
 
 ---
 
-## QT_FINISHED:
+## QT_FINISHED
 
 ```fides
 pub const QT_FINISHED: i64 = 20;
@@ -120,7 +120,7 @@ pub const QT_FINISHED: i64 = 20;
 
 ---
 
-## QT_TLS_AES_128_GCM_SHA256:
+## QT_TLS_AES_128_GCM_SHA256
 
 Cipher suites (RFC 8446 §B.4).
 
@@ -132,7 +132,7 @@ pub const QT_TLS_AES_128_GCM_SHA256: i64 = 0x1301;
 
 ---
 
-## QT_TLS_CHACHA20_POLY1305_SHA256:
+## QT_TLS_CHACHA20_POLY1305_SHA256
 
 ```fides
 pub const QT_TLS_CHACHA20_POLY1305_SHA256: i64 = 0x1303;
@@ -142,7 +142,7 @@ pub const QT_TLS_CHACHA20_POLY1305_SHA256: i64 = 0x1303;
 
 ---
 
-## QA_UNEXPECTED_MESSAGE:
+## QA_UNEXPECTED_MESSAGE
 
 Alerts (RFC 8446 §6).
 
@@ -154,7 +154,7 @@ pub const QA_UNEXPECTED_MESSAGE: i64 = 10;
 
 ---
 
-## QA_HANDSHAKE_FAILURE:
+## QA_HANDSHAKE_FAILURE
 
 ```fides
 pub const QA_HANDSHAKE_FAILURE: i64 = 40;
@@ -164,7 +164,7 @@ pub const QA_HANDSHAKE_FAILURE: i64 = 40;
 
 ---
 
-## QA_BAD_CERTIFICATE:
+## QA_BAD_CERTIFICATE
 
 ```fides
 pub const QA_BAD_CERTIFICATE: i64 = 42;
@@ -174,7 +174,7 @@ pub const QA_BAD_CERTIFICATE: i64 = 42;
 
 ---
 
-## QA_UNSUPPORTED_CERTIFICATE:
+## QA_UNSUPPORTED_CERTIFICATE
 
 ```fides
 pub const QA_UNSUPPORTED_CERTIFICATE: i64 = 43;
@@ -184,7 +184,7 @@ pub const QA_UNSUPPORTED_CERTIFICATE: i64 = 43;
 
 ---
 
-## QA_ILLEGAL_PARAMETER:
+## QA_ILLEGAL_PARAMETER
 
 ```fides
 pub const QA_ILLEGAL_PARAMETER: i64 = 47;
@@ -194,7 +194,7 @@ pub const QA_ILLEGAL_PARAMETER: i64 = 47;
 
 ---
 
-## QA_DECODE_ERROR:
+## QA_DECODE_ERROR
 
 ```fides
 pub const QA_DECODE_ERROR: i64 = 50;
@@ -204,7 +204,7 @@ pub const QA_DECODE_ERROR: i64 = 50;
 
 ---
 
-## QA_DECRYPT_ERROR:
+## QA_DECRYPT_ERROR
 
 ```fides
 pub const QA_DECRYPT_ERROR: i64 = 51;
@@ -214,7 +214,7 @@ pub const QA_DECRYPT_ERROR: i64 = 51;
 
 ---
 
-## QA_PROTOCOL_VERSION:
+## QA_PROTOCOL_VERSION
 
 ```fides
 pub const QA_PROTOCOL_VERSION: i64 = 70;
@@ -224,7 +224,7 @@ pub const QA_PROTOCOL_VERSION: i64 = 70;
 
 ---
 
-## QA_INTERNAL_ERROR:
+## QA_INTERNAL_ERROR
 
 ```fides
 pub const QA_INTERNAL_ERROR: i64 = 80;
@@ -234,7 +234,7 @@ pub const QA_INTERNAL_ERROR: i64 = 80;
 
 ---
 
-## QA_MISSING_EXTENSION:
+## QA_MISSING_EXTENSION
 
 ```fides
 pub const QA_MISSING_EXTENSION: i64 = 109;
@@ -244,7 +244,7 @@ pub const QA_MISSING_EXTENSION: i64 = 109;
 
 ---
 
-## QA_NO_APPLICATION_PROTOCOL:
+## QA_NO_APPLICATION_PROTOCOL
 
 ```fides
 pub const QA_NO_APPLICATION_PROTOCOL: i64 = 120;
@@ -254,7 +254,7 @@ pub const QA_NO_APPLICATION_PROTOCOL: i64 = 120;
 
 ---
 
-## QTS_CLIENT_START:
+## QTS_CLIENT_START
 
 States of the handshake.
 
@@ -266,7 +266,7 @@ pub const QTS_CLIENT_START: i64 = 0;
 
 ---
 
-## QTS_WAIT_SH:
+## QTS_WAIT_SH
 
 ```fides
 pub const QTS_WAIT_SH: i64 = 1;
@@ -276,7 +276,7 @@ pub const QTS_WAIT_SH: i64 = 1;
 
 ---
 
-## QTS_WAIT_EE:
+## QTS_WAIT_EE
 
 ```fides
 pub const QTS_WAIT_EE: i64 = 2;
@@ -286,7 +286,7 @@ pub const QTS_WAIT_EE: i64 = 2;
 
 ---
 
-## QTS_WAIT_CERT:
+## QTS_WAIT_CERT
 
 ```fides
 pub const QTS_WAIT_CERT: i64 = 3;
@@ -296,7 +296,7 @@ pub const QTS_WAIT_CERT: i64 = 3;
 
 ---
 
-## QTS_WAIT_CV:
+## QTS_WAIT_CV
 
 ```fides
 pub const QTS_WAIT_CV: i64 = 4;
@@ -306,7 +306,7 @@ pub const QTS_WAIT_CV: i64 = 4;
 
 ---
 
-## QTS_WAIT_FIN:
+## QTS_WAIT_FIN
 
 ```fides
 pub const QTS_WAIT_FIN: i64 = 5;
@@ -316,7 +316,7 @@ pub const QTS_WAIT_FIN: i64 = 5;
 
 ---
 
-## QTS_WAIT_CH:
+## QTS_WAIT_CH
 
 ```fides
 pub const QTS_WAIT_CH: i64 = 6;
@@ -326,7 +326,7 @@ pub const QTS_WAIT_CH: i64 = 6;
 
 ---
 
-## QTS_WAIT_CLIENT_FIN:
+## QTS_WAIT_CLIENT_FIN
 
 ```fides
 pub const QTS_WAIT_CLIENT_FIN: i64 = 7;
@@ -336,7 +336,7 @@ pub const QTS_WAIT_CLIENT_FIN: i64 = 7;
 
 ---
 
-## QTS_DONE:
+## QTS_DONE
 
 ```fides
 pub const QTS_DONE: i64 = 8;
@@ -346,7 +346,7 @@ pub const QTS_DONE: i64 = 8;
 
 ---
 
-## QTS_FAILED:
+## QTS_FAILED
 
 ```fides
 pub const QTS_FAILED: i64 = 9;
@@ -697,4 +697,4 @@ pub fn quic_tls_scheme_verify(k: Spki, scheme: i64, content: Vec<i64>, sig: Vec<
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

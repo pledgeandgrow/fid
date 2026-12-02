@@ -4,44 +4,44 @@
 
 ## Contents
 
-- [DNP3_LINK_RESET:](#DNP3_LINK_RESET:) (const)
-- [DNP3_LINK_RESET_USER:](#DNP3_LINK_RESET_USER:) (const)
-- [DNP3_LINK_TEST:](#DNP3_LINK_TEST:) (const)
-- [DNP3_LINK_CONFIRMED:](#DNP3_LINK_CONFIRMED:) (const)
-- [DNP3_LINK_UNCONFIRMED:](#DNP3_LINK_UNCONFIRMED:) (const)
-- [DNP3_LINK_REQUEST_STATUS:](#DNP3_LINK_REQUEST_STATUS:) (const)
-- [DNP3_FC_CONFIRM:](#DNP3_FC_CONFIRM:) (const)
-- [DNP3_FC_READ:](#DNP3_FC_READ:) (const)
-- [DNP3_FC_WRITE:](#DNP3_FC_WRITE:) (const)
-- [DNP3_FC_SELECT:](#DNP3_FC_SELECT:) (const)
-- [DNP3_FC_OPERATE:](#DNP3_FC_OPERATE:) (const)
-- [DNP3_FC_DIRECT_OPERATE:](#DNP3_FC_DIRECT_OPERATE:) (const)
-- [DNP3_FC_FREEZE:](#DNP3_FC_FREEZE:) (const)
-- [DNP3_FC_COLD_RESTART:](#DNP3_FC_COLD_RESTART:) (const)
-- [DNP3_FC_WARM_RESTART:](#DNP3_FC_WARM_RESTART:) (const)
-- [DNP3_FC_ENABLE_UNSOL:](#DNP3_FC_ENABLE_UNSOL:) (const)
-- [DNP3_FC_DISABLE_UNSOL:](#DNP3_FC_DISABLE_UNSOL:) (const)
-- [DNP3_FC_RESPONSE:](#DNP3_FC_RESPONSE:) (const)
-- [DNP3_FC_UNSOL_RESPONSE:](#DNP3_FC_UNSOL_RESPONSE:) (const)
-- [DNP3_CROB_NUL:](#DNP3_CROB_NUL:) (const)
-- [DNP3_CROB_PULSE_ON:](#DNP3_CROB_PULSE_ON:) (const)
-- [DNP3_CROB_PULSE_OFF:](#DNP3_CROB_PULSE_OFF:) (const)
-- [DNP3_CROB_LATCH_ON:](#DNP3_CROB_LATCH_ON:) (const)
-- [DNP3_CROB_LATCH_OFF:](#DNP3_CROB_LATCH_OFF:) (const)
-- [DNP3_CROB_TRIP:](#DNP3_CROB_TRIP:) (const)
-- [DNP3_CROB_CLOSE:](#DNP3_CROB_CLOSE:) (const)
-- [DNP3_STATUS_SUCCESS:](#DNP3_STATUS_SUCCESS:) (const)
-- [DNP3_STATUS_TIMEOUT:](#DNP3_STATUS_TIMEOUT:) (const)
-- [DNP3_STATUS_NO_SELECT:](#DNP3_STATUS_NO_SELECT:) (const)
-- [DNP3_STATUS_FORMAT_ERROR:](#DNP3_STATUS_FORMAT_ERROR:) (const)
-- [DNP3_STATUS_NOT_SUPPORTED:](#DNP3_STATUS_NOT_SUPPORTED:) (const)
-- [DNP3_IIN_ALL_STATIONS:](#DNP3_IIN_ALL_STATIONS:) (const)
-- [DNP3_IIN_CLASS1:](#DNP3_IIN_CLASS1:) (const)
-- [DNP3_IIN_NEED_TIME:](#DNP3_IIN_NEED_TIME:) (const)
-- [DNP3_IIN_DEVICE_RESTART:](#DNP3_IIN_DEVICE_RESTART:) (const)
-- [DNP3_IIN_NO_FUNC_CODE:](#DNP3_IIN_NO_FUNC_CODE:) (const)
-- [DNP3_IIN_OBJECT_UNKNOWN:](#DNP3_IIN_OBJECT_UNKNOWN:) (const)
-- [DNP3_IIN_PARAM_ERROR:](#DNP3_IIN_PARAM_ERROR:) (const)
+- [DNP3_LINK_RESET](#DNP3_LINK_RESET) (const)
+- [DNP3_LINK_RESET_USER](#DNP3_LINK_RESET_USER) (const)
+- [DNP3_LINK_TEST](#DNP3_LINK_TEST) (const)
+- [DNP3_LINK_CONFIRMED](#DNP3_LINK_CONFIRMED) (const)
+- [DNP3_LINK_UNCONFIRMED](#DNP3_LINK_UNCONFIRMED) (const)
+- [DNP3_LINK_REQUEST_STATUS](#DNP3_LINK_REQUEST_STATUS) (const)
+- [DNP3_FC_CONFIRM](#DNP3_FC_CONFIRM) (const)
+- [DNP3_FC_READ](#DNP3_FC_READ) (const)
+- [DNP3_FC_WRITE](#DNP3_FC_WRITE) (const)
+- [DNP3_FC_SELECT](#DNP3_FC_SELECT) (const)
+- [DNP3_FC_OPERATE](#DNP3_FC_OPERATE) (const)
+- [DNP3_FC_DIRECT_OPERATE](#DNP3_FC_DIRECT_OPERATE) (const)
+- [DNP3_FC_FREEZE](#DNP3_FC_FREEZE) (const)
+- [DNP3_FC_COLD_RESTART](#DNP3_FC_COLD_RESTART) (const)
+- [DNP3_FC_WARM_RESTART](#DNP3_FC_WARM_RESTART) (const)
+- [DNP3_FC_ENABLE_UNSOL](#DNP3_FC_ENABLE_UNSOL) (const)
+- [DNP3_FC_DISABLE_UNSOL](#DNP3_FC_DISABLE_UNSOL) (const)
+- [DNP3_FC_RESPONSE](#DNP3_FC_RESPONSE) (const)
+- [DNP3_FC_UNSOL_RESPONSE](#DNP3_FC_UNSOL_RESPONSE) (const)
+- [DNP3_CROB_NUL](#DNP3_CROB_NUL) (const)
+- [DNP3_CROB_PULSE_ON](#DNP3_CROB_PULSE_ON) (const)
+- [DNP3_CROB_PULSE_OFF](#DNP3_CROB_PULSE_OFF) (const)
+- [DNP3_CROB_LATCH_ON](#DNP3_CROB_LATCH_ON) (const)
+- [DNP3_CROB_LATCH_OFF](#DNP3_CROB_LATCH_OFF) (const)
+- [DNP3_CROB_TRIP](#DNP3_CROB_TRIP) (const)
+- [DNP3_CROB_CLOSE](#DNP3_CROB_CLOSE) (const)
+- [DNP3_STATUS_SUCCESS](#DNP3_STATUS_SUCCESS) (const)
+- [DNP3_STATUS_TIMEOUT](#DNP3_STATUS_TIMEOUT) (const)
+- [DNP3_STATUS_NO_SELECT](#DNP3_STATUS_NO_SELECT) (const)
+- [DNP3_STATUS_FORMAT_ERROR](#DNP3_STATUS_FORMAT_ERROR) (const)
+- [DNP3_STATUS_NOT_SUPPORTED](#DNP3_STATUS_NOT_SUPPORTED) (const)
+- [DNP3_IIN_ALL_STATIONS](#DNP3_IIN_ALL_STATIONS) (const)
+- [DNP3_IIN_CLASS1](#DNP3_IIN_CLASS1) (const)
+- [DNP3_IIN_NEED_TIME](#DNP3_IIN_NEED_TIME) (const)
+- [DNP3_IIN_DEVICE_RESTART](#DNP3_IIN_DEVICE_RESTART) (const)
+- [DNP3_IIN_NO_FUNC_CODE](#DNP3_IIN_NO_FUNC_CODE) (const)
+- [DNP3_IIN_OBJECT_UNKNOWN](#DNP3_IIN_OBJECT_UNKNOWN) (const)
+- [DNP3_IIN_PARAM_ERROR](#DNP3_IIN_PARAM_ERROR) (const)
 - [dnp3_crc](#dnp3_crc) (function)
 - [dnp3_crc_all](#dnp3_crc_all) (function)
 - [Dnp3LinkFrame](#Dnp3LinkFrame) (struct)
@@ -78,7 +78,7 @@
 - [dnp3_outstation_operate](#dnp3_outstation_operate) (function)
 - [dnp3_outstation_class0](#dnp3_outstation_class0) (function)
 
-## DNP3_LINK_RESET:
+## DNP3_LINK_RESET
 
 ```fides
 pub const DNP3_LINK_RESET: i64 = 0;  // reset link states
@@ -88,7 +88,7 @@ pub const DNP3_LINK_RESET: i64 = 0;  // reset link states
 
 ---
 
-## DNP3_LINK_RESET_USER:
+## DNP3_LINK_RESET_USER
 
 ```fides
 pub const DNP3_LINK_RESET_USER: i64 = 1;
@@ -98,7 +98,7 @@ pub const DNP3_LINK_RESET_USER: i64 = 1;
 
 ---
 
-## DNP3_LINK_TEST:
+## DNP3_LINK_TEST
 
 ```fides
 pub const DNP3_LINK_TEST: i64 = 2;
@@ -108,7 +108,7 @@ pub const DNP3_LINK_TEST: i64 = 2;
 
 ---
 
-## DNP3_LINK_CONFIRMED:
+## DNP3_LINK_CONFIRMED
 
 ```fides
 pub const DNP3_LINK_CONFIRMED: i64 = 3;  // user data, confirmed
@@ -118,7 +118,7 @@ pub const DNP3_LINK_CONFIRMED: i64 = 3;  // user data, confirmed
 
 ---
 
-## DNP3_LINK_UNCONFIRMED:
+## DNP3_LINK_UNCONFIRMED
 
 ```fides
 pub const DNP3_LINK_UNCONFIRMED: i64 = 4;  // user data, unconfirmed
@@ -128,7 +128,7 @@ pub const DNP3_LINK_UNCONFIRMED: i64 = 4;  // user data, unconfirmed
 
 ---
 
-## DNP3_LINK_REQUEST_STATUS:
+## DNP3_LINK_REQUEST_STATUS
 
 ```fides
 pub const DNP3_LINK_REQUEST_STATUS: i64 = 9;
@@ -138,7 +138,7 @@ pub const DNP3_LINK_REQUEST_STATUS: i64 = 9;
 
 ---
 
-## DNP3_FC_CONFIRM:
+## DNP3_FC_CONFIRM
 
 ```fides
 pub const DNP3_FC_CONFIRM: i64 = 0;
@@ -148,7 +148,7 @@ pub const DNP3_FC_CONFIRM: i64 = 0;
 
 ---
 
-## DNP3_FC_READ:
+## DNP3_FC_READ
 
 ```fides
 pub const DNP3_FC_READ: i64 = 1;
@@ -158,7 +158,7 @@ pub const DNP3_FC_READ: i64 = 1;
 
 ---
 
-## DNP3_FC_WRITE:
+## DNP3_FC_WRITE
 
 ```fides
 pub const DNP3_FC_WRITE: i64 = 2;
@@ -168,7 +168,7 @@ pub const DNP3_FC_WRITE: i64 = 2;
 
 ---
 
-## DNP3_FC_SELECT:
+## DNP3_FC_SELECT
 
 ```fides
 pub const DNP3_FC_SELECT: i64 = 3;
@@ -178,7 +178,7 @@ pub const DNP3_FC_SELECT: i64 = 3;
 
 ---
 
-## DNP3_FC_OPERATE:
+## DNP3_FC_OPERATE
 
 ```fides
 pub const DNP3_FC_OPERATE: i64 = 4;
@@ -188,7 +188,7 @@ pub const DNP3_FC_OPERATE: i64 = 4;
 
 ---
 
-## DNP3_FC_DIRECT_OPERATE:
+## DNP3_FC_DIRECT_OPERATE
 
 ```fides
 pub const DNP3_FC_DIRECT_OPERATE: i64 = 5;
@@ -198,7 +198,7 @@ pub const DNP3_FC_DIRECT_OPERATE: i64 = 5;
 
 ---
 
-## DNP3_FC_FREEZE:
+## DNP3_FC_FREEZE
 
 ```fides
 pub const DNP3_FC_FREEZE: i64 = 7;
@@ -208,7 +208,7 @@ pub const DNP3_FC_FREEZE: i64 = 7;
 
 ---
 
-## DNP3_FC_COLD_RESTART:
+## DNP3_FC_COLD_RESTART
 
 ```fides
 pub const DNP3_FC_COLD_RESTART: i64 = 13;
@@ -218,7 +218,7 @@ pub const DNP3_FC_COLD_RESTART: i64 = 13;
 
 ---
 
-## DNP3_FC_WARM_RESTART:
+## DNP3_FC_WARM_RESTART
 
 ```fides
 pub const DNP3_FC_WARM_RESTART: i64 = 14;
@@ -228,7 +228,7 @@ pub const DNP3_FC_WARM_RESTART: i64 = 14;
 
 ---
 
-## DNP3_FC_ENABLE_UNSOL:
+## DNP3_FC_ENABLE_UNSOL
 
 ```fides
 pub const DNP3_FC_ENABLE_UNSOL: i64 = 20;
@@ -238,7 +238,7 @@ pub const DNP3_FC_ENABLE_UNSOL: i64 = 20;
 
 ---
 
-## DNP3_FC_DISABLE_UNSOL:
+## DNP3_FC_DISABLE_UNSOL
 
 ```fides
 pub const DNP3_FC_DISABLE_UNSOL: i64 = 21;
@@ -248,7 +248,7 @@ pub const DNP3_FC_DISABLE_UNSOL: i64 = 21;
 
 ---
 
-## DNP3_FC_RESPONSE:
+## DNP3_FC_RESPONSE
 
 ```fides
 pub const DNP3_FC_RESPONSE: i64 = 129;
@@ -258,7 +258,7 @@ pub const DNP3_FC_RESPONSE: i64 = 129;
 
 ---
 
-## DNP3_FC_UNSOL_RESPONSE:
+## DNP3_FC_UNSOL_RESPONSE
 
 ```fides
 pub const DNP3_FC_UNSOL_RESPONSE: i64 = 130;
@@ -268,7 +268,7 @@ pub const DNP3_FC_UNSOL_RESPONSE: i64 = 130;
 
 ---
 
-## DNP3_CROB_NUL:
+## DNP3_CROB_NUL
 
 ```fides
 pub const DNP3_CROB_NUL: i64 = 0;
@@ -278,7 +278,7 @@ pub const DNP3_CROB_NUL: i64 = 0;
 
 ---
 
-## DNP3_CROB_PULSE_ON:
+## DNP3_CROB_PULSE_ON
 
 ```fides
 pub const DNP3_CROB_PULSE_ON: i64 = 1;
@@ -288,7 +288,7 @@ pub const DNP3_CROB_PULSE_ON: i64 = 1;
 
 ---
 
-## DNP3_CROB_PULSE_OFF:
+## DNP3_CROB_PULSE_OFF
 
 ```fides
 pub const DNP3_CROB_PULSE_OFF: i64 = 2;
@@ -298,7 +298,7 @@ pub const DNP3_CROB_PULSE_OFF: i64 = 2;
 
 ---
 
-## DNP3_CROB_LATCH_ON:
+## DNP3_CROB_LATCH_ON
 
 ```fides
 pub const DNP3_CROB_LATCH_ON: i64 = 3;
@@ -308,7 +308,7 @@ pub const DNP3_CROB_LATCH_ON: i64 = 3;
 
 ---
 
-## DNP3_CROB_LATCH_OFF:
+## DNP3_CROB_LATCH_OFF
 
 ```fides
 pub const DNP3_CROB_LATCH_OFF: i64 = 4;
@@ -318,7 +318,7 @@ pub const DNP3_CROB_LATCH_OFF: i64 = 4;
 
 ---
 
-## DNP3_CROB_TRIP:
+## DNP3_CROB_TRIP
 
 ```fides
 pub const DNP3_CROB_TRIP: i64 = 0x81;  // trip | pulse-on
@@ -328,7 +328,7 @@ pub const DNP3_CROB_TRIP: i64 = 0x81;  // trip | pulse-on
 
 ---
 
-## DNP3_CROB_CLOSE:
+## DNP3_CROB_CLOSE
 
 ```fides
 pub const DNP3_CROB_CLOSE: i64 = 0x41;  // close | pulse-on
@@ -338,7 +338,7 @@ pub const DNP3_CROB_CLOSE: i64 = 0x41;  // close | pulse-on
 
 ---
 
-## DNP3_STATUS_SUCCESS:
+## DNP3_STATUS_SUCCESS
 
 ```fides
 pub const DNP3_STATUS_SUCCESS: i64 = 0;
@@ -348,7 +348,7 @@ pub const DNP3_STATUS_SUCCESS: i64 = 0;
 
 ---
 
-## DNP3_STATUS_TIMEOUT:
+## DNP3_STATUS_TIMEOUT
 
 ```fides
 pub const DNP3_STATUS_TIMEOUT: i64 = 1;
@@ -358,7 +358,7 @@ pub const DNP3_STATUS_TIMEOUT: i64 = 1;
 
 ---
 
-## DNP3_STATUS_NO_SELECT:
+## DNP3_STATUS_NO_SELECT
 
 ```fides
 pub const DNP3_STATUS_NO_SELECT: i64 = 2;
@@ -368,7 +368,7 @@ pub const DNP3_STATUS_NO_SELECT: i64 = 2;
 
 ---
 
-## DNP3_STATUS_FORMAT_ERROR:
+## DNP3_STATUS_FORMAT_ERROR
 
 ```fides
 pub const DNP3_STATUS_FORMAT_ERROR: i64 = 3;
@@ -378,7 +378,7 @@ pub const DNP3_STATUS_FORMAT_ERROR: i64 = 3;
 
 ---
 
-## DNP3_STATUS_NOT_SUPPORTED:
+## DNP3_STATUS_NOT_SUPPORTED
 
 ```fides
 pub const DNP3_STATUS_NOT_SUPPORTED: i64 = 4;
@@ -388,7 +388,7 @@ pub const DNP3_STATUS_NOT_SUPPORTED: i64 = 4;
 
 ---
 
-## DNP3_IIN_ALL_STATIONS:
+## DNP3_IIN_ALL_STATIONS
 
 ```fides
 pub const DNP3_IIN_ALL_STATIONS: i64 = 0x0100;
@@ -398,7 +398,7 @@ pub const DNP3_IIN_ALL_STATIONS: i64 = 0x0100;
 
 ---
 
-## DNP3_IIN_CLASS1:
+## DNP3_IIN_CLASS1
 
 ```fides
 pub const DNP3_IIN_CLASS1: i64 = 0x0200;
@@ -408,7 +408,7 @@ pub const DNP3_IIN_CLASS1: i64 = 0x0200;
 
 ---
 
-## DNP3_IIN_NEED_TIME:
+## DNP3_IIN_NEED_TIME
 
 ```fides
 pub const DNP3_IIN_NEED_TIME: i64 = 0x0010;
@@ -418,7 +418,7 @@ pub const DNP3_IIN_NEED_TIME: i64 = 0x0010;
 
 ---
 
-## DNP3_IIN_DEVICE_RESTART:
+## DNP3_IIN_DEVICE_RESTART
 
 ```fides
 pub const DNP3_IIN_DEVICE_RESTART: i64 = 0x0080;
@@ -428,7 +428,7 @@ pub const DNP3_IIN_DEVICE_RESTART: i64 = 0x0080;
 
 ---
 
-## DNP3_IIN_NO_FUNC_CODE:
+## DNP3_IIN_NO_FUNC_CODE
 
 ```fides
 pub const DNP3_IIN_NO_FUNC_CODE: i64 = 0x0001;  // byte2 bit0
@@ -438,7 +438,7 @@ pub const DNP3_IIN_NO_FUNC_CODE: i64 = 0x0001;  // byte2 bit0
 
 ---
 
-## DNP3_IIN_OBJECT_UNKNOWN:
+## DNP3_IIN_OBJECT_UNKNOWN
 
 ```fides
 pub const DNP3_IIN_OBJECT_UNKNOWN: i64 = 0x0002;
@@ -448,7 +448,7 @@ pub const DNP3_IIN_OBJECT_UNKNOWN: i64 = 0x0002;
 
 ---
 
-## DNP3_IIN_PARAM_ERROR:
+## DNP3_IIN_PARAM_ERROR
 
 ```fides
 pub const DNP3_IIN_PARAM_ERROR: i64 = 0x0004;
@@ -1178,4 +1178,4 @@ pub fn dnp3_outstation_class0(os: &Dnp3Outstation, seq: i64, iin: i64) -> Vec<i6
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

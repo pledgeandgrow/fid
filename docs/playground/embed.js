@@ -8,8 +8,8 @@
  *       println("Hello from an embedded playground");
  *   }
  *   </pre>
- *   <script src="https://fides-lang.org/playground/embed.js"
- *           data-assets="https://fides-lang.org/playground/"></script>
+ *   <script src="https://fid-lang.org/playground/embed.js"
+ *           data-assets="https://fid-lang.org/playground/"></script>
  *
  * Every element with class `fides-playground` (or a `data-fides-run`
  * attribute) becomes an editor with Run, a mode menu (run, tokens, ast, ir,
@@ -32,14 +32,14 @@
  *   data-shim     the ES module of @bjorn3/browser_wasi_shim (default:
  *                 jsDelivr, version 0.4.2, the playground's)
  *   data-playground  the full playground, for "Open in playground"
- *                 (default https://fides-lang.org/playground)
+ *                 (default https://fid-lang.org/playground)
  *
  * Without a script tag of its own, an iframe works the same: embed.html,
  * next to this file, is a page that is one playground filling the frame,
  * its code in the address after `#` (the full playground's share-link form:
  * base64 of encodeURIComponent(code)) or in `?code=`:
  *
- *   <iframe src="https://fides-lang.org/playground/embed.html#Zm4lMjBtYWlu..."
+ *   <iframe src="https://fid-lang.org/playground/embed.html#Zm4lMjBtYWlu..."
  *           width="100%" height="360" style="border:0"></iframe>
  *
  * The compiler is the playground's WASI build of fidesc, compiled once per
@@ -61,7 +61,7 @@
   };
   var TIMEOUT_MS = 15000;
   var DEFAULT_SHIM = 'https://cdn.jsdelivr.net/npm/@bjorn3/browser_wasi_shim@0.4.2/dist/index.js';
-  var DEFAULT_PLAYGROUND = 'https://fides-lang.org/playground';
+  var DEFAULT_PLAYGROUND = 'https://fid-lang.org/playground';
 
   // ── Pure helpers (tested by scripts/playground-embed-check.mjs) ─────
 

@@ -3508,9 +3508,24 @@ fn iro_tailcalls(f: &mut IrFunction) -> bool {
     }
     // the sites: a call of f itself whose only use is the Return after it
     var site_blocks: Vec<i64> = Vec::new();
+    // CN22: `return x + f(args)` (the call, the add, the Return closing the
+    // block; each used once): the block and its add
+    var acc_blocks: Vec<i64> = Vec::new();
+    var acc_adds: Vec<i64> = Vec::new();
+    var acc_calls: Vec<i64> = Vec::new();
+    var want_acc: bool = IRO_TAILACC && iro_pass_on("tailacc") && ir_type_eq(f.ret_ty, IrType::I64) && !f.is_wrapping;
     b = 0;
     while b < n {
         var ids2: Vec<i64> = f.blocks.get(b).instructions;
+        if want_acc && ids2.len() >= 3 {
+            var aadd: i64 = iro_tacc_site(f, ids2, &uses, np);
+            if aadd >= 0 {
+                acc_blocks.push(f.blocks.get(b).id);
+                acc_adds.push(aadd);
+                // the call iro_tacc_site found right before the add
+                acc_calls.push(ids2.get(ids2.len() - 3));
+            }
+        }
         if ids2.len() >= 2 {
             var cid: i64 = ids2.get(ids2.len() - 2);
             match peir_inst_of(f, ids2.get(ids2.len() - 1)) {
@@ -3539,7 +3554,11 @@ fn iro_tailcalls(f: &mut IrFunction) -> bool {
         }
         b = b + 1;
     }
-    if site_blocks.len() == 0 {
+    if acc_blocks.len() > 0 && !iro_tacc_ok(f, acc_adds) {
+        acc_blocks = Vec::new();
+        acc_adds = Vec::new();
+    }
+    if site_blocks.len() == 0 && acc_blocks.len() == 0 {
         return false;
     }
     var bad: Vec<i64> = iro_unhandled_uses(f);
@@ -3579,6 +3598,13 @@ fn iro_tailcalls(f: &mut IrFunction) -> bool {
         IrFunction_emit(f, Inst::Store(a, prm.id, OptIrType::None));
         slots.push(a);
         pi = pi + 1;
+    }
+    // CN22: the accumulator, 0 on entry
+    var acc_slot: i64 = -1;
+    if acc_blocks.len() > 0 {
+        acc_slot = IrFunction_emit(f, Inst::Alloca(IrType::I64, Region::Stack));
+        var zero: i64 = IrFunction_emit(f, Inst::ConstInt(0, IrType::I64));
+        IrFunction_emit(f, Inst::Store(acc_slot, zero, OptIrType::None));
     }
     IrFunction_emit(f, Inst::Jump(old_entry));
     // Every other read of a parameter reads its slot
@@ -3657,11 +3683,321 @@ fn iro_tailcalls(f: &mut IrFunction) -> bool {
             IrFunction_set_inst(f, call, Inst::ConstInt(0, IrType::I64));
             IrFunction_set_inst(f, ret, Inst::ConstInt(0, IrType::I64));
             f.blocks.set(bb, blk2);
+        } else if acc_slot >= 0 && peir_has_id(acc_blocks, blk2.id) {
+            // CN22: acc = acc + x, the arguments into the slots, a jump to
+            // the start (x was computed before the call, as it was)
+            // the site's add (acc_adds, by block), its call and the Return;
+            // the parameter reads the remap above put before the call or
+            // the add stay where they are (taking the last three
+            // instructions took such a read for the call: tri's `tri(n - 1)
+            // + n` looped forever)
+            var aj0: i64 = 0;
+            var aadd: i64 = -1;
+            var acall: i64 = -1;
+            while aj0 < acc_blocks.len() {
+                if acc_blocks.get(aj0) == blk2.id {
+                    aadd = acc_adds.get(aj0);
+                    acall = acc_calls.get(aj0);
+                }
+                aj0 = aj0 + 1;
+            }
+            var aret: i64 = blk2.instructions.get(blk2.instructions.len() - 1);
+            var x: i64 = -1;
+            match peir_inst_of(f, aadd) {
+                Inst::BinOp(_, al, ar, _) => {
+                    x = al;
+                    if al == acall {
+                        x = ar;
+                    }
+                }
+                _ => {
+                }
+            }
+            var kept: Vec<i64> = Vec::new();
+            var ak: i64 = 0;
+            while ak < blk2.instructions.len() {
+                var aid: i64 = blk2.instructions.get(ak);
+                if aid != aret && aid != aadd && aid != acall {
+                    kept.push(aid);
+                }
+                ak = ak + 1;
+            }
+            blk2.instructions = kept;
+            f.current_block_idx = 0;
+            var ald: i64 = iro_detached(f, Inst::Load(acc_slot, IrType::I64));
+            blk2.instructions.push(ald);
+            f.current_block_idx = 0;
+            var asum: i64 = iro_detached(f, Inst::BinOp(BinOp::Add, ald, x, IrType::I64));
+            iro_tacc_line(f, aadd, asum);
+            blk2.instructions.push(asum);
+            f.current_block_idx = 0;
+            var ast: i64 = iro_detached(f, Inst::Store(acc_slot, asum, OptIrType::None));
+            blk2.instructions.push(ast);
+            match peir_inst_of(f, acall) {
+                Inst::Call(_, cargs3, _, _) => {
+                    var aj: i64 = 0;
+                    while aj < cargs3.len() {
+                        f.current_block_idx = 0;
+                        var st3: i64 = iro_detached(f, Inst::Store(slots.get(aj), cargs3.get(aj), OptIrType::None));
+                        blk2.instructions.push(st3);
+                        aj = aj + 1;
+                    }
+                }
+                _ => {
+                }
+            }
+            f.current_block_idx = 0;
+            var ajmp: i64 = iro_detached(f, Inst::Jump(old_entry));
+            blk2.instructions.push(ajmp);
+            IrFunction_set_inst(f, acall, Inst::ConstInt(0, IrType::I64));
+            IrFunction_set_inst(f, aadd, Inst::ConstInt(0, IrType::I64));
+            IrFunction_set_inst(f, aret, Inst::ConstInt(0, IrType::I64));
+            f.blocks.set(bb, blk2);
         }
         bb = bb + 1;
     }
+    // CN22: every other return gives acc + its value (the add on the
+    // line of the sites' add, which can overflow as theirs could)
+    if acc_slot >= 0 {
+        bb = 1;
+        while bb < f.blocks.len() {
+            var blk3: BasicBlock = f.blocks.get(bb);
+            var nk: i64 = blk3.instructions.len();
+            if nk > 0 {
+                var rid: i64 = blk3.instructions.get(nk - 1);
+                match peir_inst_of(f, rid) {
+                    Inst::Return(rv3) => {
+                        match rv3 {
+                            OptValueId::Some(v3) => {
+                                var last: i64 = blk3.instructions.pop();
+                                f.current_block_idx = 0;
+                                var rld: i64 = iro_detached(f, Inst::Load(acc_slot, IrType::I64));
+                                blk3.instructions.push(rld);
+                                f.current_block_idx = 0;
+                                var rsum: i64 = iro_detached(f, Inst::BinOp(BinOp::Add, rld, v3, IrType::I64));
+                                iro_tacc_line(f, acc_adds.get(0), rsum);
+                                blk3.instructions.push(rsum);
+                                IrFunction_set_inst(f, last, Inst::Return(OptValueId::Some(rsum)));
+                                blk3.instructions.push(last);
+                                f.blocks.set(bb, blk3);
+                            }
+                            OptValueId::None => {
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            bb = bb + 1;
+        }
+    }
     f.current_block_idx = 0;
     return true;
+}
+
+// --- CN22: accumulating tail calls -------------------------------------------
+//
+// `return x + f(args)` in f itself (fib's `fib(n - 1) + fib(n - 2)`) becomes
+// a loop: an accumulator starts at 0, the site adds x to it and jumps to the
+// start with the arguments, and every other `return v` gives acc + v. The
+// adds then happen in another order: x1 + (x2 + (... + v)) becomes
+// ((x1 + x2) + ...) + v. With checked adds that is the same program only
+// when the program could not tell: here, when every x and every returned
+// value is >= 0 (then one order overflows exactly when the other does) and
+// nothing else in f can panic or be seen (so stopping at the first
+// overflowing add instead of after the last call shows the same: the same
+// overflow on the same line). Half of fib's calls go (CN22).
+const IRO_TAILACC: bool = true;
+
+/// CN22: the add of an accumulating tail call closing block `ids`:
+/// `c = f(args); r = x + c (or c + x); return r`, c and r used once each,
+/// x not c, an i64 add. Its id, or -1.
+fn iro_tacc_site(f: &IrFunction, ids: Vec<i64>, uses: &Vec<i64>, np: i64) -> i64 {
+    var nk: i64 = ids.len();
+    var cid: i64 = ids.get(nk - 3);
+    var rid: i64 = ids.get(nk - 2);
+    var ok_ret: bool = false;
+    match peir_inst_of(f, ids.get(nk - 1)) {
+        Inst::Return(rv) => {
+            match rv {
+                OptValueId::Some(v) => {
+                    ok_ret = v == rid;
+                }
+                OptValueId::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    if !ok_ret || cid < 0 || rid < 0 || cid >= uses.len() || rid >= uses.len() || uses.get(cid) != 1 || uses.get(rid) != 1 {
+        return 0 - 1;
+    }
+    var ok_call: bool = false;
+    match peir_inst_of(f, cid) {
+        Inst::Call(cn, cargs, _, _) => {
+            ok_call = cn == f.name && cargs.len() == np;
+        }
+        _ => {
+        }
+    }
+    if !ok_call {
+        return 0 - 1;
+    }
+    match peir_inst_of(f, rid) {
+        Inst::BinOp(op, l, r, ty) => {
+            if op == BinOp::Add && ir_type_eq(ty, IrType::I64) && l != r && (l == cid || r == cid) {
+                return rid;
+            }
+        }
+        _ => {
+        }
+    }
+    return 0 - 1;
+}
+
+/// CN22: whether value `v` of `f` is >= 0 whenever it is computed, given
+/// that every call of f itself returns a value >= 0 (the hypothesis
+/// iro_tacc_ok checks over all of f's returns: by induction on the depth
+/// of the calls it then holds). `flags` are peir_unchecked_ops's (bit 2:
+/// the range analysis knows the value is >= 0).
+fn iro_tacc_nonneg(f: &IrFunction, v: i64, flags: &Vec<i64>, depth: i64) -> bool {
+    if depth > 16 || v < 0 {
+        return false;
+    }
+    if v < flags.len() && (flags.get(v) & 2) != 0 {
+        return true;
+    }
+    var pi: i64 = 0;
+    while pi < f.params.len() {
+        if f.params.get(pi).id == v {
+            return peir_prm_lo_of(f, v) >= 0;
+        }
+        pi = pi + 1;
+    }
+    match peir_inst_of(f, v) {
+        Inst::ConstInt(c, ty) => {
+            return c >= 0 && ir_type_eq(ty, IrType::I64);
+        }
+        Inst::Call(cn, _, cty, _) => {
+            return cn == f.name && ir_type_eq(cty, IrType::I64);
+        }
+        Inst::BinOp(op, l, r, ty) => {
+            if !ir_type_eq(ty, IrType::I64) {
+                return false;
+            }
+            // checked (f does not wrap): a result exists only in range
+            if op == BinOp::Add || op == BinOp::Mul {
+                return iro_tacc_nonneg(f, l, flags, depth + 1) && iro_tacc_nonneg(f, r, flags, depth + 1);
+            }
+            return false;
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+/// CN22: whether f's accumulating tail calls (their adds `adds`) may become
+/// a loop: f computes values only (constants, compares, arithmetic, calls
+/// of itself, branches), every add, subtract or multiply but the sites'
+/// adds needs no overflow check (the range analysis), the sites' adds are
+/// on one line, and the added values and every returned value are >= 0.
+fn iro_tacc_ok(f: &IrFunction, adds: Vec<i64>) -> bool {
+    if adds.len() == 0 {
+        return false;
+    }
+    var line: i64 = iro_line_of(f, adds.get(0));
+    var ai: i64 = 1;
+    while ai < adds.len() {
+        if iro_line_of(f, adds.get(ai)) != line {
+            return false;
+        }
+        ai = ai + 1;
+    }
+    var nvals: i64 = f.value_metas.len() + f.insts.len() + 16;
+    var flags: Vec<i64> = peir_unchecked_ops(f, nvals);
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            var id: i64 = ids.get(k);
+            var ok: bool = false;
+            match peir_inst_of(f, id) {
+                Inst::ConstInt(_, _) => {
+                    ok = true;
+                }
+                Inst::ConstBool(_) => {
+                    ok = true;
+                }
+                Inst::BinOp(op, l, r, ty) => {
+                    if op == BinOp::Eq || op == BinOp::Neq || op == BinOp::Lt || op == BinOp::Gt || op == BinOp::LtEq || op == BinOp::GtEq || op == BinOp::And || op == BinOp::Or {
+                        ok = true;
+                    } else if (op == BinOp::Add || op == BinOp::Sub || op == BinOp::Mul) && ir_type_eq(ty, IrType::I64) {
+                        if peir_has_id(adds, id) {
+                            // the added value: x of x + f(args) (the call is
+                            // the instruction before the add)
+                            var x: i64 = l;
+                            if k > 0 && ids.get(k - 1) == l {
+                                x = r;
+                            }
+                            ok = iro_tacc_nonneg(f, x, &flags, 0);
+                        } else {
+                            ok = id < flags.len() && (flags.get(id) & 1) != 0;
+                        }
+                    }
+                }
+                Inst::Call(cn, _, _, _) => {
+                    ok = cn == f.name;
+                }
+                Inst::Branch(_, _, _) => {
+                    ok = true;
+                }
+                Inst::Jump(_) => {
+                    ok = true;
+                }
+                Inst::Return(rv) => {
+                    match rv {
+                        OptValueId::Some(v) => {
+                            ok = iro_tacc_nonneg(f, v, &flags, 0);
+                        }
+                        OptValueId::None => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            if !ok {
+                return false;
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return true;
+}
+
+/// CN22: instruction `to` of `f` gets the source line of `from` (where an
+/// overflow of the add it replaces is reported).
+fn iro_tacc_line(f: &mut IrFunction, from: i64, to: i64) {
+    match IrFunction_get_meta(f, from) {
+        OptValueMeta::Some(cm) => {
+            match IrFunction_get_meta(f, to) {
+                OptValueMeta::Some(nm) => {
+                    var m2: ValueMeta = nm;
+                    m2.source_line = cm.source_line;
+                    IrFunction_set_meta(f, to, m2);
+                }
+                OptValueMeta::None => {
+                }
+            }
+        }
+        OptValueMeta::None => {
+        }
+    }
 }
 
 fn peir_has_id(v: Vec<i64>, x: i64) -> bool {
@@ -6055,6 +6391,11 @@ fn iro_name_in(v: Vec<str>, s: str) -> bool {
     return false;
 }
 
+/// iro_ipcp's state of one argument over every call site (FC112)
+const IRO_IPCP_UNSEEN: i64 = 0;
+const IRO_IPCP_CONST: i64 = 1;
+const IRO_IPCP_VARIES: i64 = 2;
+
 /// WP13: a parameter every call site passes the same constant for is replaced
 /// by that constant inside the callee. One pass collects per-candidate
 /// constant arguments (flattened, at most 8 parameters); a second pass emits
@@ -6128,8 +6469,12 @@ pub fn iro_ipcp(module: &mut IrModule) -> i64 {
     var cands: Vec<i64> = Vec::new();
     // function index + 1
     var npar: Vec<i64> = Vec::new();
+    // cand * 8 + j: the state of the argument (IRO_IPCP_UNSEEN, IRO_IPCP_CONST,
+    // IRO_IPCP_VARIES) and, when constant, its value as passed. FC112: the
+    // value was kept as v + 2 with 0 for unseen, so an argument of -2 read
+    // as unseen and a later f(5) made 5 the constant of every call.
+    var cstate: Vec<i64> = Vec::new();
     var cvals: Vec<i64> = Vec::new();
-    // cand * 8 + j: 0 unseen, -1 varies, v+2 constant
     var bad: Vec<i64> = Vec::new();
     var cidx: i64 = HashMap_new();
     // name -> cand index + 1
@@ -6156,6 +6501,7 @@ pub fn iro_ipcp(module: &mut IrModule) -> i64 {
                                 npar.push(np0);
                                 var q: i64 = 0;
                                 while q < 8 {
+                                    cstate.push(IRO_IPCP_UNSEEN);
                                     cvals.push(0);
                                     q = q + 1;
                                 }
@@ -6171,7 +6517,7 @@ pub fn iro_ipcp(module: &mut IrModule) -> i64 {
                         } else {
                             var aj: i64 = 0;
                             while aj < np {
-                                if cvals.get(ci * 8 + aj) >= 0 {
+                                if cstate.get(ci * 8 + aj) != IRO_IPCP_VARIES {
                                     var got: i64 = 0;
                                     var cval: i64 = 0;
                                     // Not peir_inst_of: its None fallback is ConstBool(false),
@@ -6196,13 +6542,14 @@ pub fn iro_ipcp(module: &mut IrModule) -> i64 {
                                         OptInst::None => {
                                         }
                                     }
-                                    var old: i64 = cvals.get(ci * 8 + aj);
+                                    var old_st: i64 = cstate.get(ci * 8 + aj);
                                     if got == 0 {
-                                        cvals.set(ci * 8 + aj, -1);
-                                    } else if old == 0 {
-                                        cvals.set(ci * 8 + aj, cval + 2);
-                                    } else if old != cval + 2 {
-                                        cvals.set(ci * 8 + aj, -1);
+                                        cstate.set(ci * 8 + aj, IRO_IPCP_VARIES);
+                                    } else if old_st == IRO_IPCP_UNSEEN {
+                                        cstate.set(ci * 8 + aj, IRO_IPCP_CONST);
+                                        cvals.set(ci * 8 + aj, cval);
+                                    } else if cvals.get(ci * 8 + aj) != cval {
+                                        cstate.set(ci * 8 + aj, IRO_IPCP_VARIES);
                                     }
                                 }
                                 aj = aj + 1;
@@ -6226,10 +6573,9 @@ pub fn iro_ipcp(module: &mut IrModule) -> i64 {
             var dirty: bool = false;
             var j2: i64 = 0;
             while j2 < np2 {
-                var cv: i64 = cvals.get(ci2 * 8 + j2);
-                if cv > 0 {
+                if cstate.get(ci2 * 8 + j2) == IRO_IPCP_CONST {
                     var p: ValueIdType = f.params.get(j2);
-                    var v: i64 = cv - 2;
+                    var v: i64 = cvals.get(ci2 * 8 + j2);
                     var nid: i64 = -1;
                     if ir_type_eq(p.ty, IrType::Bool) {
                         f.current_block_idx = 0;
@@ -6371,7 +6717,10 @@ fn iro_cdev_env_of(f: &IrFunction, fp: i64) -> i64 {
         while k < ids.len() {
             match peir_inst_of(f, ids.get(k)) {
                 Inst::Store(sp, sv, _) => {
-                    if sp == lptr {
+                    // BG431: an owned closure variable's slot is zeroed
+                    // before it is set and after its env is dropped (lower.fd
+                    // Lowerer_rc_new_slot, Lowerer_rc_clear_slot): no env
+                    if sp == lptr && !iro_cdev_zero(f, sv) {
                         if env_id < 0 {
                             env_id = sv;
                         } else {
@@ -6394,11 +6743,39 @@ fn iro_cdev_env_of(f: &IrFunction, fp: i64) -> i64 {
     return env_id;
 }
 
+/// BG431: whether `v` is a constant 0 or null (what clears a slot).
+fn iro_cdev_zero(f: &IrFunction, v: i64) -> bool {
+    match peir_inst_of(f, v) {
+        Inst::ConstInt(cv, _) => {
+            return cv == 0;
+        }
+        Inst::ConstNull(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 /// The byte size of a Lowerer_make_fn_env env: `p_malloc(ConstInt)`.
 /// 0 when `env_id` is not such a call.
 fn iro_cdev_env_size(f: &IrFunction, env_id: i64) -> i64 {
     match peir_inst_of(f, env_id) {
         Inst::Call(nm, margs, _, _) => {
+            // BG431: a counted env, Clos_alloc(env, words, shape)
+            if nm == "Clos_alloc" && margs.len() == 3 {
+                match peir_inst_of(f, margs.get(1)) {
+                    Inst::ConstInt(cw, _) => {
+                        if cw > 0 {
+                            return cw * 8;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                return 0;
+            }
             if nm == "p_malloc" && margs.len() > 0 {
                 match peir_inst_of(f, margs.get(0)) {
                     Inst::ConstInt(sz, _) => {
@@ -8040,7 +8417,10 @@ pub fn iro_field_devirt(module: &mut IrModule, counts: &mut Vec<i64>) -> i64 {
 
 /// WP18: a global with a constant initializer whose address is only ever
 /// loaded — never stored through and never escaping — has its loads folded
-/// to the initializer. cval per global: 0 not an int constant, -1 excluded.
+/// to the initializer. Per global: cfold 1 while it is a candidate (an
+/// integer initializer, not excluded), and cval its initializer. FC112: the
+/// value was kept as iv + 2 with 0 for "not a constant": an i64::MAX
+/// initializer overflowed, and -2 or -3 never folded.
 pub fn iro_const_globals(module: &mut IrModule) -> i64 {
     return iro_const_globals_in(module, 0);
 }
@@ -8055,20 +8435,24 @@ pub fn iro_const_globals_in(module: &mut IrModule, reach: i64) -> i64 {
         return 0;
     }
     var cval: Vec<i64> = Vec::new();
+    var cfold: Vec<i64> = Vec::new();
     var gmap: i64 = HashMap_new();
     var gi: i64 = 0;
     while gi < module.globals.len() {
         var g: GlobalEntry = module.globals.get(gi);
         var v: i64 = 0;
+        var ok: i64 = 0;
         match g.init {
             Expr::IntLit(iv) => {
-                v = iv + 2;
+                v = iv;
+                ok = 1;
             }
             _ => {
             }
         }
         cval.push(v);
-        if v > 0 {
+        cfold.push(ok);
+        if ok == 1 {
             HashMap_insert(gmap, g.name, gi + 1);
         }
         gi = gi + 1;
@@ -8076,7 +8460,7 @@ pub fn iro_const_globals_in(module: &mut IrModule, reach: i64) -> i64 {
     if count < 0 {
         return 0;
     }
-    // Two phases: 0 excludes (cval -1) every global whose address is used
+    // Two phases: 0 excludes (cfold 0) every global whose address is used
     // for anything but a load in ANY function; 1 folds the loads of the
     // rest. (One phase folded a global's loads in one function although
     // another function stored to it: the heap pointer, the runtime's state.)
@@ -8096,7 +8480,7 @@ pub fn iro_const_globals_in(module: &mut IrModule, reach: i64) -> i64 {
             while i0 < f.insts.len() && !any0 {
                 match f.insts.get(i0).inst {
                     Inst::GlobalAddr(gn0, _t0) => {
-                        if HashMap_contains(gmap, gn0) && cval.get(HashMap_get(gmap, gn0) - 1) > 0 {
+                        if HashMap_contains(gmap, gn0) && cfold.get(HashMap_get(gmap, gn0) - 1) == 1 {
                             any0 = true;
                         }
                     }
@@ -8119,7 +8503,7 @@ pub fn iro_const_globals_in(module: &mut IrModule, reach: i64) -> i64 {
                     Inst::GlobalAddr(gn, _t) => {
                         if HashMap_contains(gmap, gn) {
                             var gat: i64 = HashMap_get(gmap, gn) - 1;
-                            if cval.get(gat) > 0 {
+                            if cfold.get(gat) == 1 {
                                 cand.set(ve.id, gat + 1);
                                 any = true;
                             }
@@ -8155,7 +8539,7 @@ pub fn iro_const_globals_in(module: &mut IrModule, reach: i64) -> i64 {
                             }
                             if !isload {
                                 bad.set(o, 1);
-                                cval.set(cand.get(o) - 1, 0 - 1);
+                                cfold.set(cand.get(o) - 1, 0);
                             }
                         }
                         oi = oi + 1;
@@ -8172,7 +8556,7 @@ pub fn iro_const_globals_in(module: &mut IrModule, reach: i64) -> i64 {
                     match ve3.inst {
                         Inst::Load(p, lty) => {
                             if p >= 0 && p < cand.len() && cand.get(p) > 0 && bad.get(p) == 0 && iro_int_ty(lty) {
-                                var cv2: i64 = cval.get(cand.get(p) - 1) - 2;
+                                var cv2: i64 = cval.get(cand.get(p) - 1);
                                 IrFunction_set_inst(&mut f, ve3.id, Inst::ConstInt(cv2, lty));
                                 count = count + 1;
                             }
@@ -8637,6 +9021,17 @@ fn iro_spec_hottest(vals: Vec<i64>, wts: Vec<i64>, most: i64) -> Vec<i64> {
     return out;
 }
 
+/// CN24: the core calls pe_ir and nat_ir expand at the call site by name
+/// (PeirGen_inline_vec_call, ng_gen_call): a clone of one (`Vec_get_sc2_0`
+/// for `v.get(0)`) would be a whole call instead. fannkuch's `perm.get(0)`
+/// after every flip was one (FID_IROPT_OFF=specvec: they are cloned).
+fn iro_spec_backend_inline(nm: str) -> bool {
+    if !iro_pass_on("specvec") {
+        return false;
+    }
+    return nm == "Vec_get" || nm == "Vec_set" || nm == "Vec_len" || nm == "Vec_push";
+}
+
 /// WP14: specialize functions on the constant arguments some — not all —
 /// call sites pass. Params constant at every site are IPCP's job; here we
 /// clone per observed constant value and redirect just those sites, for
@@ -8747,7 +9142,7 @@ pub fn iro_specialize(module: &mut IrModule, reach: i64) -> i64 {
                         if HashMap_contains(fidx, nm) {
                             at = HashMap_get(fidx, nm);
                         }
-                        if at > 0 && nm != "main" && !iro_name_in(taken, nm) && !iro_name_in(dyn_names, nm) && !iro_name_in(ext_names, nm) && !iro_name_in(module.c_callbacks, nm) && !str_starts_with(nm, "p_") && !str_starts_with(nm, "pe_") && !str_starts_with(nm, "pert_") && !str_starts_with(nm, "nat_") {
+                        if at > 0 && nm != "main" && !iro_name_in(taken, nm) && !iro_name_in(dyn_names, nm) && !iro_name_in(ext_names, nm) && !iro_name_in(module.c_callbacks, nm) && !str_starts_with(nm, "p_") && !str_starts_with(nm, "pe_") && !str_starts_with(nm, "pert_") && !str_starts_with(nm, "nat_") && !iro_spec_backend_inline(nm) {
                             var cfn: IrFunction = module.functions.get(at - 1).func;
                             var np0: i64 = cfn.params.len();
                             if np0 > 0 && np0 <= 8 && cfn.insts.len() <= 200 {
@@ -10091,10 +10486,13 @@ pub fn iro_fold_identical(module: &mut IrModule) -> i64 {
     }
     // per body: "signature#hash" -> group + 1; a group lists the distinct
     // bodies seen under that key (function indexes), the first of each the
-    // copy calls go to
+    // copy calls go to. CN39 (Dec 2): a member's bytes are serialized again
+    // when a later body has its key, not kept: keeping every candidate's
+    // bytes (one i64 per byte) was 0.9 GB of a 25k-line program's 1.6 GB
+    // peak. No function changes before the calls are redirected below, so
+    // the bytes are the same.
     var keys: i64 = HashMap_new();
     var groups: Vec<Vec<i64>> = Vec::new();
-    var bytes: Vec<Vec<i64>> = Vec::new();
     var skips: Vec<i64> = peir_zeros(n);
     var target: Vec<i64> = Vec::new();
     var folded: i64 = 0;
@@ -10120,7 +10518,7 @@ pub fn iro_fold_identical(module: &mut IrModule) -> i64 {
                 var mi: i64 = 0;
                 while mi < members.len() && to < 0 {
                     var j: i64 = members.get(mi);
-                    var bj: Vec<i64> = bytes.get(j);
+                    var bj: Vec<i64> = iro_icf_bytes(module.functions.get(j).func);
                     if iro_icf_same(&by, skip, &bj, skips.get(j)) {
                         to = j;
                     }
@@ -10135,9 +10533,6 @@ pub fn iro_fold_identical(module: &mut IrModule) -> i64 {
         if to >= 0 {
             // a folded copy is never compared against again
             folded = folded + 1;
-            bytes.push(Vec::new());
-        } else {
-            bytes.push(by);
         }
         target.push(to);
         i = i + 1;

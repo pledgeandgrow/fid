@@ -10,7 +10,7 @@
 > shipped as `fid.exe`) and defines the language:
 > [docs/reference/reference.md](docs/reference/reference.md).
 >
-> **Stats (Nov 28, e1115799; exact figures in [selfhost.md → Numbers](docs/reference/selfhost.md#numbers)):** 65 self-hosted `.fd` compiler modules (~369K lines) · 57 `.rs` bootstrap files (~114K lines) ·
+> **Stats (Nov 28, e1115799; exact generated counts in [counts.md](docs/reference/counts.md)):** 65 self-hosted `.fd` compiler modules (~369K lines) · 57 `.rs` bootstrap files (~114K lines) ·
 > 414 stdlib modules (~317K lines) · 2,433 `.fd` tests in `tests/bootstrap/` (2,356 top level, 709 with an `// expect-error` line) + 47 in `tests/selfhost/` + 1,622 in `tests/conformance/` + hundreds more in `tests/{projects,verify,nattools,tooling,...}` · 12 examples · 42 `.fd` files in `tools/`.
 > Fixpoint: VERIFIED byte-for-byte (stage 2 == stage 3, checked by `RELEASE=1 scripts/bootstrap.sh`): Nov 8 (67 MB of C), Nov 21 (123,338,942 bytes, from the pinned self-hosted stage 0) Nov 28 (142,939,506 bytes, e1115799, the v0.8.7-unstable build) and Nov 30 (147,323,390 bytes, the v0.8.8-unstable build). The builds between Nov 21 and Nov 28 (Nov 25, Nov 27, v0.8.5/v0.8.6) were one stage from a self-hosted stage 0. A 3-stage bootstrap that starts cold from `fidesc` stops at stage 2 (out of memory, known-bugs 2g.79).
 > v1.0.0 released Sep 9, 2026 with Windows installer (Fides-Setup-1.0.0.exe, 2.5 MB). v0.8.0-unstable prerelease Nov 10, 2026 (Fides-Setup-0.8.0.exe, 6.6 MB); v0.8.1- to v0.8.4-unstable Nov 21–23; v0.8.5-unstable and v0.8.6-unstable Nov 27, their `fid.exe` one-stage builds from a self-hosted stage 0, not a 3-stage fixpoint; v0.8.7-unstable Nov 28 (Fid-Setup-0.8.7.exe), its `fid.exe` from the 3-stage release bootstrap with the fixpoint checked; v0.8.8-unstable Nov 30 (Fid-Setup-0.8.8.exe), built the same way. `fid version` prints `fid 0.8.7-unstable` on v0.8.7 and `fid 0.8.8-unstable` on v0.8.8; earlier installers printed `1.0.0+dev`.
@@ -94,6 +94,7 @@ and `AGENTS.md` first when working on the compiler.
 | [roadmap/external-roadmap.md](docs/roadmap/external-roadmap.md) | Goals no code can finish: security audits and a bug bounty, certification, production use, community, teaching, a foundation. |
 | [roadmap/safety-critical.md](docs/roadmap/safety-critical.md) | Safety-critical roadmap (IEC 62304 / DO-178C class work). |
 | [roadmap/security-roadmap.md](docs/roadmap/security-roadmap.md) | Security hardening guide and exploit-class coverage. |
+| [roadmap/compiler-roadmap.md](docs/roadmap/compiler-roadmap.md) | 150 goals from the Dec 1 review of every module in `compiler/`: miscompiles, soundness holes, leaks, backend gaps, performance, health and tests, each with file:line evidence (FC1–FC150). |
 
 ### Analysis, proposals, verification
 | File | Description |

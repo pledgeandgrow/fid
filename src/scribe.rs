@@ -40,10 +40,20 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
     while i < lines.len() {
         // Collect doc comments (/// prefix)
         let mut doc_lines: Vec<String> = Vec::new();
+        // FC138 (as compiler/scribe.fd): the `@annotation` lines between the
+        // doc and the item (the doc was dropped at the first one), shown in
+        // the item's signature
+        let mut annos: Vec<String> = Vec::new();
         while i < lines.len() {
             let trimmed = lines[i].trim_start();
             if let Some(rest) = trimmed.strip_prefix("///") {
                 doc_lines.push(rest.trim_start().to_string());
+                i += 1;
+            } else if trimmed.starts_with('@') && {
+                let (_, rest) = split_annos(trimmed);
+                rest.is_empty() || rest.starts_with("//")
+            } {
+                annos.push(split_annos(trimmed).0);
                 i += 1;
             } else if trimmed.starts_with("//") {
                 // Regular comment — skip
@@ -61,6 +71,7 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
 
         let line = lines[i].trim_start();
         let doc = doc_lines.join("\n");
+        let before = items.len();
 
         // Detect item type
         if line.starts_with("pub fn ") || line.starts_with("fn ") {
@@ -105,9 +116,68 @@ pub fn extract_docs(source: &str) -> Vec<DocItem> {
         } else {
             i += 1;
         }
+        if !annos.is_empty() && items.len() > before {
+            let it: &mut DocItem = &mut items[before];
+            it.signature = format!("{}\n{}", annos.join("\n"), it.signature);
+        }
     }
 
     items
+}
+
+/// FC138/FC139: the annotations at the start of `s` (`@secret @pure`,
+/// space-separated; `@name(...)` with its arguments) and what follows them.
+fn split_annos(s: &str) -> (String, String) {
+    let mut rest = s.trim();
+    let mut annos: Vec<&str> = Vec::new();
+    while rest.starts_with('@') {
+        let b = rest.as_bytes();
+        let mut i = 1;
+        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-') {
+            i += 1;
+        }
+        if i < b.len() && b[i] == b'(' {
+            let mut depth = 0;
+            while i < b.len() {
+                if b[i] == b'(' {
+                    depth += 1;
+                } else if b[i] == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        i += 1;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+        }
+        annos.push(&rest[..i]);
+        rest = rest[i..].trim();
+    }
+    (annos.join(" "), rest.to_string())
+}
+
+/// FC139: `s` split at its commas outside <> () [] (the `>` of a `->`
+/// closes nothing).
+fn split_top_commas(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
+    let mut parts = Vec::new();
+    let mut depth = 0i64;
+    let mut from = 0;
+    for i in 0..b.len() {
+        match b[i] {
+            b'(' | b'<' | b'[' => depth += 1,
+            b')' | b']' => depth = (depth - 1).max(0),
+            b'>' if !(i > 0 && b[i - 1] == b'-') => depth = (depth - 1).max(0),
+            b',' if depth == 0 => {
+                parts.push(&s[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[from..]);
+    parts
 }
 
 fn parse_function(lines: &[&str], start: usize, doc: String) -> (Option<DocItem>, usize) {
@@ -290,6 +360,8 @@ fn parse_impl(lines: &[&str], start: usize, doc: String) -> (Option<DocItem>, us
     let mut in_body = false;
     let mut method_start;
     let mut method_doc: Vec<String> = Vec::new();
+    // FC138: a method's annotation lines (shown in its signature)
+    let mut method_annos: Vec<String> = Vec::new();
     while end < lines.len() {
         let l = lines[end].trim_start();
 
@@ -298,6 +370,14 @@ fn parse_impl(lines: &[&str], start: usize, doc: String) -> (Option<DocItem>, us
             method_doc.push(rest.trim().to_string());
             end += 1;
             continue;
+        }
+        if in_body && brace_depth == 1 && l.starts_with('@') {
+            let (a, rest) = split_annos(l);
+            if rest.is_empty() || rest.starts_with("//") {
+                method_annos.push(a);
+                end += 1;
+                continue;
+            }
         }
         if l.starts_with("//") || l.is_empty() {
             if !l.starts_with("///") {
@@ -318,13 +398,18 @@ fn parse_impl(lines: &[&str], start: usize, doc: String) -> (Option<DocItem>, us
             let method_doc_str = method_doc.join("\n");
             method_doc.clear();
             let (item, m_end) = parse_function(lines, method_start, method_doc_str);
-            if let Some(it) = item {
+            if let Some(mut it) = item {
+                if !method_annos.is_empty() {
+                    it.signature = format!("{}\n{}", method_annos.join("\n"), it.signature);
+                }
                 methods.push(it);
             }
+            method_annos.clear();
             end = m_end;
             continue;
         }
 
+        method_annos.clear();
         end += 1;
         if in_body && brace_depth == 0 {
             break;
@@ -413,8 +498,11 @@ fn parse_trait(lines: &[&str], start: usize, doc: String) -> (Option<DocItem>, u
 fn extract_name_after(s: &str, prefix: &str) -> String {
     if let Some(pos) = s.find(prefix) {
         let after = &s[pos + prefix.len()..];
-        // Name ends at (, <, {, space, or ;
-        let end = after.find(|c: char| c == '(' || c == '<' || c == '{' || c == ' ' || c == ';').unwrap_or(after.len());
+        // Name ends at (, <, {, space, ;, and (as compiler/scribe.fd, BG360)
+        // the `:` of a typed `const NAME: T = v;`, an `=`, or a tab
+        let end = after
+            .find(|c: char| matches!(c, '(' | '<' | '{' | ' ' | ';' | ':' | '=' | '\t'))
+            .unwrap_or(after.len());
         after[..end].trim().to_string()
     } else {
         String::new()
@@ -437,11 +525,14 @@ fn extract_params_and_return(line: &str) -> (Vec<(String, String)>, String) {
         }
         // A parameter list that runs on to the next line has no closing paren here
         let params_str = if depth == 0 { &line[start+1..end-1] } else { &line[start+1..] };
-        for param in params_str.split(',') {
+        // FC139: split at top-level commas only (`HashMap<str, i64>`,
+        // `fn(i64, i64) -> i64`), and a parameter's annotations (`@secret
+        // key`) are not its name (they stay in the signature)
+        for param in split_top_commas(params_str) {
             let param = param.trim();
             if param.is_empty() { continue; }
             if let Some(colon) = param.find(':') {
-                let name = param[..colon].trim()
+                let name = split_annos(&param[..colon]).1
                     .trim_start_matches("pub ").trim().to_string();
                 let ty = param[colon+1..].trim().to_string();
                 params.push((name, ty));
@@ -556,7 +647,7 @@ pub fn generate_html(items: &[DocItem], module_name: &str) -> String {
     }
 
     html.push_str("</main>\n");
-    html.push_str("<footer>\n<p>Generated by <a href=\"https://fides.dev\">scribe</a> — Fides documentation generator</p>\n</footer>\n");
+    html.push_str("<footer>\n<p>Generated by <a href=\"https://fid-lang.org\">scribe</a> — Fides documentation generator</p>\n</footer>\n");
     html.push_str("</body>\n</html>\n");
 
     html
@@ -788,7 +879,7 @@ pub fn generate_markdown(items: &[DocItem], module_name: &str) -> String {
         md.push_str(&format!("*Defined at line {}*\n\n---\n\n", item.line));
     }
 
-    md.push_str("*Generated by [scribe](https://fides.dev) — Fides documentation generator*\n");
+    md.push_str("*Generated by [scribe](https://fid-lang.org) — Fides documentation generator*\n");
     md
 }
 

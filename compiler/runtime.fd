@@ -120,6 +120,7 @@ fn rt_grow_heap(need: i64) -> i64 {
     var p_size: *mut i64 = hdr;
     var p_free: *mut i64 = hdr + 8;
     var p_next: *mut i64 = hdr + 16;
+    // SAFETY: base is a fresh mmap chunk of chunk >= RT_HDR_SIZE bytes: the three header words are in it. (This file is a scaffold imported by nothing; stdlib/linux_runtime superseded it.)
     unsafe {
         *p_size = chunk - RT_HDR_SIZE;
         *p_free = 1;
@@ -145,6 +146,7 @@ pub fn p_malloc(size: i64) -> i64 {
         var sp: *mut i64 = cur;
         var fp: *mut i64 = cur + 8;
         var np: *mut i64 = cur + 16;
+        // SAFETY: cur is a block header on the free list (rt_grow_heap or a split made it): three readable words.
         unsafe {
             b_size = *sp;
             b_free = *fp;
@@ -158,11 +160,13 @@ pub fn p_malloc(size: i64) -> i64 {
                 var rs: *mut i64 = rem;
                 var rf: *mut i64 = rem + 8;
                 var rn: *mut i64 = rem + 16;
+                // SAFETY: b_size >= need + RT_HDR_SIZE + RT_ALIGN, so the new header at rem lies inside cur's payload.
                 unsafe {
                     *rs = b_size - need - RT_HDR_SIZE;
                     *rf = 1;
                     *rn = b_next;
                 }
+                // SAFETY: sp, fp, np are cur's own header words, read above.
                 unsafe {
                     *sp = need;
                     *fp = 0;
@@ -173,6 +177,7 @@ pub fn p_malloc(size: i64) -> i64 {
                     rt_free_head = rem;
                 } else {
                     var pnext: *mut i64 = prev + 16;
+                    // SAFETY: prev is the free-list block visited before cur: its next word is in its header.
                     unsafe {
                         *pnext = rem;
                     }
@@ -183,10 +188,12 @@ pub fn p_malloc(size: i64) -> i64 {
                     rt_free_head = b_next;
                 } else {
                     var pnext2: *mut i64 = prev + 16;
+                    // SAFETY: prev is the free-list block visited before cur: its next word is in its header.
                     unsafe {
                         *pnext2 = b_next;
                     }
                 }
+                // SAFETY: fp is cur's own header word, read above.
                 unsafe {
                     *fp = 0;
                 }
@@ -211,6 +218,7 @@ pub fn p_free(ptr: i64) {
     var hdr: i64 = ptr - RT_HDR_SIZE;
     var fp: *mut i64 = hdr + 8;
     var np: *mut i64 = hdr + 16;
+    // SAFETY: NOT checked: ptr must be a block p_malloc returned and not freed yet; its header is RT_HDR_SIZE bytes before it.
     unsafe {
         *fp = 1;
         *np = rt_free_head;
@@ -234,6 +242,7 @@ pub fn p_memset(dst: i64, byte: i64, n: i64) -> i64 {
     var i: i64 = 0;
     while i < n {
         var p: *mut i64 = dst + i;
+        // SAFETY: NOT sound as written (scaffold, imported by nothing): dst must hold n bytes, and the store through a *mut i64 writes 8 bytes at dst + i, up to 7 past dst + n.
         unsafe {
             *p = byte & 0xFF;
         }
@@ -247,6 +256,7 @@ pub fn p_memcpy(dst: i64, src: i64, n: i64) -> i64 {
     while i < n {
         var d: *mut i64 = dst + i;
         var s: *mut i64 = src + i;
+        // SAFETY: NOT sound as written (scaffold, imported by nothing): dst and src must hold n bytes, and each 8-byte access at offset i reaches up to 7 bytes past n.
         unsafe {
             *d = *s;
         }
@@ -264,6 +274,7 @@ pub fn p_memcpy(dst: i64, src: i64, n: i64) -> i64 {
 pub fn rt_str_length(s: i64) -> i64 {
     var n: i64 = 0;
     var p: *mut i64 = s;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): s must be NUL-terminated, and the 8-byte reads compare a whole word with 0, not a byte.
     unsafe {
         var b: i64 = *p;
         while b != 0 {
@@ -285,6 +296,7 @@ pub fn p_str_concat(a: i64, b: i64) -> i64 {
     p_memcpy(out, a, la);
     p_memcpy(out + la, b, lb);
     var z: *mut i64 = out + la + lb;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): out holds la + lb + 1 bytes, and the 8-byte store of the NUL reaches 7 past it.
     unsafe {
         *z = 0;
     }
@@ -295,6 +307,7 @@ pub fn p_str_equal(a: i64, b: i64) -> bool {
     var i: i64 = 0;
     var pa: *mut i64 = a;
     var pb: *mut i64 = b;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): a and b must be NUL-terminated, and the reads are 8 bytes wide.
     unsafe {
         var ba: i64 = *pa;
         var bb: i64 = *pb;
@@ -317,6 +330,7 @@ pub fn p_str_compare(a: i64, b: i64) -> i64 {
     var i: i64 = 0;
     var pa: *mut i64 = a;
     var pb: *mut i64 = b;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): a and b must be NUL-terminated, and the reads are 8 bytes wide.
     unsafe {
         var ba: i64 = *pa;
         var bb: i64 = *pb;
@@ -343,10 +357,12 @@ pub fn p_to_str(n: i64) -> i64 {
     if n == 0 {
         var z: i64 = p_str_alloc(1);
         var zp: *mut i64 = z;
+        // SAFETY: NOT sound as written (scaffold, imported by nothing): z holds 2 bytes, and the 8-byte stores reach past them.
         unsafe {
             *zp = 48;
         }
         var zn: *mut i64 = z + 1;
+        // SAFETY: NOT sound as written (scaffold, imported by nothing): as above, an 8-byte store at z + 1.
         unsafe {
             *zn = 0;
         }
@@ -364,6 +380,7 @@ pub fn p_to_str(n: i64) -> i64 {
     while m > 0 {
         var d: i64 = m % 10;
         var dp: *mut i64 = scratch + cnt;
+        // SAFETY: scratch is a 32-byte block; cnt < 20 digits, so the 8-byte store at scratch + cnt ends by byte 27.
         unsafe {
             *dp = 48 + d;
         }
@@ -378,6 +395,7 @@ pub fn p_to_str(n: i64) -> i64 {
     var oi: i64 = 0;
     if neg {
         var mp: *mut i64 = out;
+        // SAFETY: NOT sound as written (scaffold, imported by nothing): out holds out_len + 1 bytes and the store is 8 bytes wide (later stores overwrite the excess, the last one does not).
         unsafe {
             *mp = 45;
         }
@@ -387,6 +405,7 @@ pub fn p_to_str(n: i64) -> i64 {
     while ri >= 0 {
         var sp: *mut i64 = scratch + ri;
         var op: *mut i64 = out + oi;
+        // SAFETY: NOT sound as written (scaffold, imported by nothing): 8-byte copies of one digit each, the last reaching past out_len.
         unsafe {
             *op = *sp;
         }
@@ -397,6 +416,7 @@ pub fn p_to_str(n: i64) -> i64 {
         ri = ri - 1;
     }
     var zp2: *mut i64 = out + oi;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): the NUL at out + out_len is stored 8 bytes wide.
     unsafe {
         *zp2 = 0;
     }
@@ -407,10 +427,12 @@ pub fn p_to_str(n: i64) -> i64 {
 pub fn p_char_to_str(b: i64) -> i64 {
     var out: i64 = p_str_alloc(1);
     var p: *mut i64 = out;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): out holds 2 bytes and the stores are 8 bytes wide.
     unsafe {
         *p = b & 0xFF;
     }
     var z: *mut i64 = out + 1;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): as above, at out + 1.
     unsafe {
         *z = 0;
     }
@@ -565,6 +587,7 @@ pub fn p_file_read(path: i64) -> i64 {
     var out: i64 = p_str_alloc(total);
     p_memcpy(out, buf, total);
     var z: *mut i64 = out + total;
+    // SAFETY: NOT sound as written (scaffold, imported by nothing): out holds total + 1 bytes and the NUL is stored 8 bytes wide.
     unsafe {
         *z = 0;
     }

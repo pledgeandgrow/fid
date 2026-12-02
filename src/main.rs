@@ -2594,6 +2594,44 @@ fn real_main() {
                 println!("C Codegen:    {} fail, {} bonus pass (of {} known-fail)", c_known_fail, c_known_pass, known_total);
                 println!("PE Emitter:   {} fail, {} bonus pass (of {} known-fail)", pe_known_fail, pe_known_pass, known_total);
             }
+
+            // CN90: the same table as a file a CI job can upload. The
+            // human-readable failure lines stay on stderr above; this is the
+            // compact end-of-run summary.
+            let summary = if fail_only {
+                format!(
+                    "=== Results ({}) ===
+Interpreter:  {}/{} correctly failed
+C Codegen:    {}/{} correctly failed
+PE Emitter:   {}/{} correctly failed
+",
+                    batch_label, interp_pass, test_files.len(), c_pass, test_files.len(), pe_pass, test_files.len()
+                )
+            } else {
+                format!(
+                    "=== Results ({}) ===
+Interpreter:  {}/{} passed
+C Codegen:    {}/{} matched
+PE Emitter:   {}/{} matched, {} unsupported by the native runtime
+
+--- Known-fail tests (not counted above) ---
+Interpreter:  {} fail, {} bonus pass (of {} known-fail)
+C Codegen:    {} fail, {} bonus pass (of {} known-fail)
+PE Emitter:   {} fail, {} bonus pass (of {} known-fail)
+",
+                    batch_label,
+                    interp_pass, tested_count - interp_skipped_count,
+                    c_pass, tested_count - c_skipped_count,
+                    pe_pass, tested_count - pe_unsupported, pe_unsupported,
+                    interp_known_fail, interp_known_pass, known_fail.len(),
+                    c_known_fail, c_known_pass, known_fail.len(),
+                    pe_known_fail, pe_known_pass, known_fail.len()
+                )
+            };
+            let _ = std::fs::create_dir_all("build");
+            if let Err(e) = std::fs::write("build/fidesc-test-summary.txt", summary) {
+                eprintln!("warning: cannot write build/fidesc-test-summary.txt: {}", e);
+            }
             if interp_fail > 0 || c_fail > 0 || pe_fail > 0 {
                 process::exit(1);
             }

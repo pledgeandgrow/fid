@@ -6,10 +6,10 @@
 
 - [a64_current_el](#a64_current_el) (function)
 - [a64_spsr_mode](#a64_spsr_mode) (function)
-- [PSTATE_D:](#PSTATE_D:) (const)
-- [PSTATE_A:](#PSTATE_A:) (const)
-- [PSTATE_I:](#PSTATE_I:) (const)
-- [PSTATE_F:](#PSTATE_F:) (const)
+- [PSTATE_D](#PSTATE_D) (const)
+- [PSTATE_A](#PSTATE_A) (const)
+- [PSTATE_I](#PSTATE_I) (const)
+- [PSTATE_F](#PSTATE_F) (const)
 - [a64_spsr](#a64_spsr) (function)
 - [a64_spsr_decode](#a64_spsr_decode) (function)
 - [a64_esr_ec](#a64_esr_ec) (function)
@@ -48,42 +48,42 @@
 - [A64_ICC_IGRPEN1_EL1](#A64_ICC_IGRPEN1_EL1) (function)
 - [a64_mrs](#a64_mrs) (function)
 - [a64_msr](#a64_msr) (function)
-- [A64_ERET:](#A64_ERET:) (const)
-- [A64_WFI:](#A64_WFI:) (const)
-- [A64_ISB:](#A64_ISB:) (const)
-- [A64_DSB_SY:](#A64_DSB_SY:) (const)
+- [A64_ERET](#A64_ERET) (const)
+- [A64_WFI](#A64_WFI) (const)
+- [A64_ISB](#A64_ISB) (const)
+- [A64_DSB_SY](#A64_DSB_SY) (const)
 - [a64_sysreg_name](#a64_sysreg_name) (function)
 - [a64_sysreg_disasm](#a64_sysreg_disasm) (function)
 - [a64_mpidr_decode](#a64_mpidr_decode) (function)
-- [CNT_CTL_ENABLE:](#CNT_CTL_ENABLE:) (const)
-- [CNT_CTL_IMASK:](#CNT_CTL_IMASK:) (const)
-- [CNT_CTL_ISTATUS:](#CNT_CTL_ISTATUS:) (const)
+- [CNT_CTL_ENABLE](#CNT_CTL_ENABLE) (const)
+- [CNT_CTL_IMASK](#CNT_CTL_IMASK) (const)
+- [CNT_CTL_ISTATUS](#CNT_CTL_ISTATUS) (const)
 - [a64_timer_tval](#a64_timer_tval) (function)
 - [a64_timer_cval](#a64_timer_cval) (function)
 - [a64_timer_tval_read](#a64_timer_tval_read) (function)
 - [a64_timer_ctl](#a64_timer_ctl) (function)
 - [a64_timer_fires](#a64_timer_fires) (function)
-- [DESC_INVALID:](#DESC_INVALID:) (const)
-- [DESC_BLOCK:](#DESC_BLOCK:) (const)
-- [DESC_TABLE:](#DESC_TABLE:) (const)
-- [DESC_PAGE:](#DESC_PAGE:) (const)
-- [DESC_NS:](#DESC_NS:) (const)
-- [DESC_AP_RW_EL1:](#DESC_AP_RW_EL1:) (const)
-- [DESC_AP_RW_ALL:](#DESC_AP_RW_ALL:) (const)
-- [DESC_AP_RO_EL1:](#DESC_AP_RO_EL1:) (const)
-- [DESC_AP_RO_ALL:](#DESC_AP_RO_ALL:) (const)
-- [DESC_SH_NONE:](#DESC_SH_NONE:) (const)
-- [DESC_SH_OUTER:](#DESC_SH_OUTER:) (const)
-- [DESC_SH_INNER:](#DESC_SH_INNER:) (const)
-- [DESC_AF:](#DESC_AF:) (const)
-- [DESC_NG:](#DESC_NG:) (const)
-- [DESC_CONT:](#DESC_CONT:) (const)
-- [DESC_PXN:](#DESC_PXN:) (const)
-- [DESC_UXN:](#DESC_UXN:) (const)
-- [MAIR_DEVICE_NGNRNE:](#MAIR_DEVICE_NGNRNE:) (const)
-- [MAIR_DEVICE_NGNRE:](#MAIR_DEVICE_NGNRE:) (const)
-- [MAIR_NORMAL_NC:](#MAIR_NORMAL_NC:) (const)
-- [MAIR_NORMAL_WB:](#MAIR_NORMAL_WB:) (const)
+- [DESC_INVALID](#DESC_INVALID) (const)
+- [DESC_BLOCK](#DESC_BLOCK) (const)
+- [DESC_TABLE](#DESC_TABLE) (const)
+- [DESC_PAGE](#DESC_PAGE) (const)
+- [DESC_NS](#DESC_NS) (const)
+- [DESC_AP_RW_EL1](#DESC_AP_RW_EL1) (const)
+- [DESC_AP_RW_ALL](#DESC_AP_RW_ALL) (const)
+- [DESC_AP_RO_EL1](#DESC_AP_RO_EL1) (const)
+- [DESC_AP_RO_ALL](#DESC_AP_RO_ALL) (const)
+- [DESC_SH_NONE](#DESC_SH_NONE) (const)
+- [DESC_SH_OUTER](#DESC_SH_OUTER) (const)
+- [DESC_SH_INNER](#DESC_SH_INNER) (const)
+- [DESC_AF](#DESC_AF) (const)
+- [DESC_NG](#DESC_NG) (const)
+- [DESC_CONT](#DESC_CONT) (const)
+- [DESC_PXN](#DESC_PXN) (const)
+- [DESC_UXN](#DESC_UXN) (const)
+- [MAIR_DEVICE_NGNRNE](#MAIR_DEVICE_NGNRNE) (const)
+- [MAIR_DEVICE_NGNRE](#MAIR_DEVICE_NGNRE) (const)
+- [MAIR_NORMAL_NC](#MAIR_NORMAL_NC) (const)
+- [MAIR_NORMAL_WB](#MAIR_NORMAL_WB) (const)
 - [a64_mair](#a64_mair) (function)
 - [a64_tcr](#a64_tcr) (function)
 - [a64_va_index](#a64_va_index) (function)
@@ -97,29 +97,29 @@
 - [A64Walk](#A64Walk) (struct)
 - [a64mem_walk](#a64mem_walk) (function)
 - [a64_check_access](#a64_check_access) (function)
-- [GICD_CTLR:](#GICD_CTLR:) (const)
-- [GICD_TYPER:](#GICD_TYPER:) (const)
-- [GICD_IIDR:](#GICD_IIDR:) (const)
-- [GICD_IGROUPR:](#GICD_IGROUPR:) (const)
-- [GICD_ISENABLER:](#GICD_ISENABLER:) (const)
-- [GICD_ICENABLER:](#GICD_ICENABLER:) (const)
-- [GICD_ISPENDR:](#GICD_ISPENDR:) (const)
-- [GICD_ICPENDR:](#GICD_ICPENDR:) (const)
-- [GICD_ISACTIVER:](#GICD_ISACTIVER:) (const)
-- [GICD_ICACTIVER:](#GICD_ICACTIVER:) (const)
-- [GICD_IPRIORITYR:](#GICD_IPRIORITYR:) (const)
-- [GICD_ITARGETSR:](#GICD_ITARGETSR:) (const)
-- [GICD_ICFGR:](#GICD_ICFGR:) (const)
-- [GICD_SGIR:](#GICD_SGIR:) (const)
-- [GICD_IROUTER:](#GICD_IROUTER:) (const)
-- [GICC_CTLR:](#GICC_CTLR:) (const)
-- [GICC_PMR:](#GICC_PMR:) (const)
-- [GICC_BPR:](#GICC_BPR:) (const)
-- [GICC_IAR:](#GICC_IAR:) (const)
-- [GICC_EOIR:](#GICC_EOIR:) (const)
-- [GICC_RPR:](#GICC_RPR:) (const)
-- [GICC_HPPIR:](#GICC_HPPIR:) (const)
-- [GIC_SPURIOUS:](#GIC_SPURIOUS:) (const)
+- [GICD_CTLR](#GICD_CTLR) (const)
+- [GICD_TYPER](#GICD_TYPER) (const)
+- [GICD_IIDR](#GICD_IIDR) (const)
+- [GICD_IGROUPR](#GICD_IGROUPR) (const)
+- [GICD_ISENABLER](#GICD_ISENABLER) (const)
+- [GICD_ICENABLER](#GICD_ICENABLER) (const)
+- [GICD_ISPENDR](#GICD_ISPENDR) (const)
+- [GICD_ICPENDR](#GICD_ICPENDR) (const)
+- [GICD_ISACTIVER](#GICD_ISACTIVER) (const)
+- [GICD_ICACTIVER](#GICD_ICACTIVER) (const)
+- [GICD_IPRIORITYR](#GICD_IPRIORITYR) (const)
+- [GICD_ITARGETSR](#GICD_ITARGETSR) (const)
+- [GICD_ICFGR](#GICD_ICFGR) (const)
+- [GICD_SGIR](#GICD_SGIR) (const)
+- [GICD_IROUTER](#GICD_IROUTER) (const)
+- [GICC_CTLR](#GICC_CTLR) (const)
+- [GICC_PMR](#GICC_PMR) (const)
+- [GICC_BPR](#GICC_BPR) (const)
+- [GICC_IAR](#GICC_IAR) (const)
+- [GICC_EOIR](#GICC_EOIR) (const)
+- [GICC_RPR](#GICC_RPR) (const)
+- [GICC_HPPIR](#GICC_HPPIR) (const)
+- [GIC_SPURIOUS](#GIC_SPURIOUS) (const)
 - [gic_lines](#gic_lines) (function)
 - [gic_kind](#gic_kind) (function)
 - [gic_enable](#gic_enable) (function)
@@ -133,11 +133,11 @@
 - [gicv2_init_cpu](#gicv2_init_cpu) (function)
 - [gicv2_ack](#gicv2_ack) (function)
 - [gicv2_eoi](#gicv2_eoi) (function)
-- [GICR_CTLR:](#GICR_CTLR:) (const)
-- [GICR_TYPER:](#GICR_TYPER:) (const)
-- [GICR_WAKER:](#GICR_WAKER:) (const)
-- [GICR_SGI_BASE:](#GICR_SGI_BASE:) (const)
-- [GICR_STRIDE:](#GICR_STRIDE:) (const)
+- [GICR_CTLR](#GICR_CTLR) (const)
+- [GICR_TYPER](#GICR_TYPER) (const)
+- [GICR_WAKER](#GICR_WAKER) (const)
+- [GICR_SGI_BASE](#GICR_SGI_BASE) (const)
+- [GICR_STRIDE](#GICR_STRIDE) (const)
 - [gicr_base](#gicr_base) (function)
 - [gicv3_irouter](#gicv3_irouter) (function)
 - [gicv3_sgi1r](#gicv3_sgi1r) (function)
@@ -182,7 +182,7 @@ pub fn a64_spsr_mode(el: i64, use_spx: bool) -> i64 {
 
 ---
 
-## PSTATE_D:
+## PSTATE_D
 
 ```fides
 pub const PSTATE_D: i64 = 0x200;
@@ -192,7 +192,7 @@ pub const PSTATE_D: i64 = 0x200;
 
 ---
 
-## PSTATE_A:
+## PSTATE_A
 
 ```fides
 pub const PSTATE_A: i64 = 0x100;
@@ -202,7 +202,7 @@ pub const PSTATE_A: i64 = 0x100;
 
 ---
 
-## PSTATE_I:
+## PSTATE_I
 
 ```fides
 pub const PSTATE_I: i64 = 0x80;
@@ -212,7 +212,7 @@ pub const PSTATE_I: i64 = 0x80;
 
 ---
 
-## PSTATE_F:
+## PSTATE_F
 
 ```fides
 pub const PSTATE_F: i64 = 0x40;
@@ -750,7 +750,7 @@ pub fn a64_msr(sysreg: i64, rt: i64) -> i64 {
 
 ---
 
-## A64_ERET:
+## A64_ERET
 
 ```fides
 pub const A64_ERET: i64 = 0xD69F03E0;
@@ -760,7 +760,7 @@ pub const A64_ERET: i64 = 0xD69F03E0;
 
 ---
 
-## A64_WFI:
+## A64_WFI
 
 ```fides
 pub const A64_WFI: i64 = 0xD503207F;
@@ -770,7 +770,7 @@ pub const A64_WFI: i64 = 0xD503207F;
 
 ---
 
-## A64_ISB:
+## A64_ISB
 
 ```fides
 pub const A64_ISB: i64 = 0xD5033FDF;
@@ -780,7 +780,7 @@ pub const A64_ISB: i64 = 0xD5033FDF;
 
 ---
 
-## A64_DSB_SY:
+## A64_DSB_SY
 
 ```fides
 pub const A64_DSB_SY: i64 = 0xD5033F9F;
@@ -844,7 +844,7 @@ pub fn a64_mpidr_decode(v: i64) -> str {
 
 ---
 
-## CNT_CTL_ENABLE:
+## CNT_CTL_ENABLE
 
 ```fides
 pub const CNT_CTL_ENABLE: i64 = 1;
@@ -854,7 +854,7 @@ pub const CNT_CTL_ENABLE: i64 = 1;
 
 ---
 
-## CNT_CTL_IMASK:
+## CNT_CTL_IMASK
 
 ```fides
 pub const CNT_CTL_IMASK: i64 = 2;
@@ -864,7 +864,7 @@ pub const CNT_CTL_IMASK: i64 = 2;
 
 ---
 
-## CNT_CTL_ISTATUS:
+## CNT_CTL_ISTATUS
 
 ```fides
 pub const CNT_CTL_ISTATUS: i64 = 4;
@@ -971,7 +971,7 @@ pub fn a64_timer_fires(ctl: i64) -> bool {
 
 ---
 
-## DESC_INVALID:
+## DESC_INVALID
 
 ```fides
 pub const DESC_INVALID: i64 = 0;
@@ -981,7 +981,7 @@ pub const DESC_INVALID: i64 = 0;
 
 ---
 
-## DESC_BLOCK:
+## DESC_BLOCK
 
 ```fides
 pub const DESC_BLOCK: i64 = 1;
@@ -991,7 +991,7 @@ pub const DESC_BLOCK: i64 = 1;
 
 ---
 
-## DESC_TABLE:
+## DESC_TABLE
 
 ```fides
 pub const DESC_TABLE: i64 = 3;
@@ -1001,7 +1001,7 @@ pub const DESC_TABLE: i64 = 3;
 
 ---
 
-## DESC_PAGE:
+## DESC_PAGE
 
 ```fides
 pub const DESC_PAGE: i64 = 3;
@@ -1011,7 +1011,7 @@ pub const DESC_PAGE: i64 = 3;
 
 ---
 
-## DESC_NS:
+## DESC_NS
 
 ```fides
 pub const DESC_NS: i64 = 0x20;
@@ -1021,7 +1021,7 @@ pub const DESC_NS: i64 = 0x20;
 
 ---
 
-## DESC_AP_RW_EL1:
+## DESC_AP_RW_EL1
 
 ```fides
 pub const DESC_AP_RW_EL1: i64 = 0x00;
@@ -1031,7 +1031,7 @@ pub const DESC_AP_RW_EL1: i64 = 0x00;
 
 ---
 
-## DESC_AP_RW_ALL:
+## DESC_AP_RW_ALL
 
 ```fides
 pub const DESC_AP_RW_ALL: i64 = 0x40;
@@ -1041,7 +1041,7 @@ pub const DESC_AP_RW_ALL: i64 = 0x40;
 
 ---
 
-## DESC_AP_RO_EL1:
+## DESC_AP_RO_EL1
 
 ```fides
 pub const DESC_AP_RO_EL1: i64 = 0x80;
@@ -1051,7 +1051,7 @@ pub const DESC_AP_RO_EL1: i64 = 0x80;
 
 ---
 
-## DESC_AP_RO_ALL:
+## DESC_AP_RO_ALL
 
 ```fides
 pub const DESC_AP_RO_ALL: i64 = 0xC0;
@@ -1061,7 +1061,7 @@ pub const DESC_AP_RO_ALL: i64 = 0xC0;
 
 ---
 
-## DESC_SH_NONE:
+## DESC_SH_NONE
 
 ```fides
 pub const DESC_SH_NONE: i64 = 0x000;
@@ -1071,7 +1071,7 @@ pub const DESC_SH_NONE: i64 = 0x000;
 
 ---
 
-## DESC_SH_OUTER:
+## DESC_SH_OUTER
 
 ```fides
 pub const DESC_SH_OUTER: i64 = 0x200;
@@ -1081,7 +1081,7 @@ pub const DESC_SH_OUTER: i64 = 0x200;
 
 ---
 
-## DESC_SH_INNER:
+## DESC_SH_INNER
 
 ```fides
 pub const DESC_SH_INNER: i64 = 0x300;
@@ -1091,7 +1091,7 @@ pub const DESC_SH_INNER: i64 = 0x300;
 
 ---
 
-## DESC_AF:
+## DESC_AF
 
 ```fides
 pub const DESC_AF: i64 = 0x400;
@@ -1101,7 +1101,7 @@ pub const DESC_AF: i64 = 0x400;
 
 ---
 
-## DESC_NG:
+## DESC_NG
 
 ```fides
 pub const DESC_NG: i64 = 0x800;
@@ -1111,7 +1111,7 @@ pub const DESC_NG: i64 = 0x800;
 
 ---
 
-## DESC_CONT:
+## DESC_CONT
 
 ```fides
 pub const DESC_CONT: i64 = 0x10000000000000;
@@ -1121,7 +1121,7 @@ pub const DESC_CONT: i64 = 0x10000000000000;
 
 ---
 
-## DESC_PXN:
+## DESC_PXN
 
 ```fides
 pub const DESC_PXN: i64 = 0x20000000000000;
@@ -1131,7 +1131,7 @@ pub const DESC_PXN: i64 = 0x20000000000000;
 
 ---
 
-## DESC_UXN:
+## DESC_UXN
 
 ```fides
 pub const DESC_UXN: i64 = 0x40000000000000;
@@ -1141,7 +1141,7 @@ pub const DESC_UXN: i64 = 0x40000000000000;
 
 ---
 
-## MAIR_DEVICE_NGNRNE:
+## MAIR_DEVICE_NGNRNE
 
 MAIR attribute bytes.
 
@@ -1153,7 +1153,7 @@ pub const MAIR_DEVICE_NGNRNE: i64 = 0x00;
 
 ---
 
-## MAIR_DEVICE_NGNRE:
+## MAIR_DEVICE_NGNRE
 
 ```fides
 pub const MAIR_DEVICE_NGNRE: i64 = 0x04;
@@ -1163,7 +1163,7 @@ pub const MAIR_DEVICE_NGNRE: i64 = 0x04;
 
 ---
 
-## MAIR_NORMAL_NC:
+## MAIR_NORMAL_NC
 
 ```fides
 pub const MAIR_NORMAL_NC: i64 = 0x44;
@@ -1173,7 +1173,7 @@ pub const MAIR_NORMAL_NC: i64 = 0x44;
 
 ---
 
-## MAIR_NORMAL_WB:
+## MAIR_NORMAL_WB
 
 ```fides
 pub const MAIR_NORMAL_WB: i64 = 0xFF;
@@ -1446,7 +1446,7 @@ pub fn a64_check_access(d: i64, el: i64, write: bool, exec: bool) -> str {
 
 ---
 
-## GICD_CTLR:
+## GICD_CTLR
 
 ```fides
 pub const GICD_CTLR: i64 = 0x000;
@@ -1456,7 +1456,7 @@ pub const GICD_CTLR: i64 = 0x000;
 
 ---
 
-## GICD_TYPER:
+## GICD_TYPER
 
 ```fides
 pub const GICD_TYPER: i64 = 0x004;
@@ -1466,7 +1466,7 @@ pub const GICD_TYPER: i64 = 0x004;
 
 ---
 
-## GICD_IIDR:
+## GICD_IIDR
 
 ```fides
 pub const GICD_IIDR: i64 = 0x008;
@@ -1476,7 +1476,7 @@ pub const GICD_IIDR: i64 = 0x008;
 
 ---
 
-## GICD_IGROUPR:
+## GICD_IGROUPR
 
 ```fides
 pub const GICD_IGROUPR: i64 = 0x080;
@@ -1486,7 +1486,7 @@ pub const GICD_IGROUPR: i64 = 0x080;
 
 ---
 
-## GICD_ISENABLER:
+## GICD_ISENABLER
 
 ```fides
 pub const GICD_ISENABLER: i64 = 0x100;
@@ -1496,7 +1496,7 @@ pub const GICD_ISENABLER: i64 = 0x100;
 
 ---
 
-## GICD_ICENABLER:
+## GICD_ICENABLER
 
 ```fides
 pub const GICD_ICENABLER: i64 = 0x180;
@@ -1506,7 +1506,7 @@ pub const GICD_ICENABLER: i64 = 0x180;
 
 ---
 
-## GICD_ISPENDR:
+## GICD_ISPENDR
 
 ```fides
 pub const GICD_ISPENDR: i64 = 0x200;
@@ -1516,7 +1516,7 @@ pub const GICD_ISPENDR: i64 = 0x200;
 
 ---
 
-## GICD_ICPENDR:
+## GICD_ICPENDR
 
 ```fides
 pub const GICD_ICPENDR: i64 = 0x280;
@@ -1526,7 +1526,7 @@ pub const GICD_ICPENDR: i64 = 0x280;
 
 ---
 
-## GICD_ISACTIVER:
+## GICD_ISACTIVER
 
 ```fides
 pub const GICD_ISACTIVER: i64 = 0x300;
@@ -1536,7 +1536,7 @@ pub const GICD_ISACTIVER: i64 = 0x300;
 
 ---
 
-## GICD_ICACTIVER:
+## GICD_ICACTIVER
 
 ```fides
 pub const GICD_ICACTIVER: i64 = 0x380;
@@ -1546,7 +1546,7 @@ pub const GICD_ICACTIVER: i64 = 0x380;
 
 ---
 
-## GICD_IPRIORITYR:
+## GICD_IPRIORITYR
 
 ```fides
 pub const GICD_IPRIORITYR: i64 = 0x400;
@@ -1556,7 +1556,7 @@ pub const GICD_IPRIORITYR: i64 = 0x400;
 
 ---
 
-## GICD_ITARGETSR:
+## GICD_ITARGETSR
 
 ```fides
 pub const GICD_ITARGETSR: i64 = 0x800;
@@ -1566,7 +1566,7 @@ pub const GICD_ITARGETSR: i64 = 0x800;
 
 ---
 
-## GICD_ICFGR:
+## GICD_ICFGR
 
 ```fides
 pub const GICD_ICFGR: i64 = 0xC00;
@@ -1576,7 +1576,7 @@ pub const GICD_ICFGR: i64 = 0xC00;
 
 ---
 
-## GICD_SGIR:
+## GICD_SGIR
 
 ```fides
 pub const GICD_SGIR: i64 = 0xF00;
@@ -1586,7 +1586,7 @@ pub const GICD_SGIR: i64 = 0xF00;
 
 ---
 
-## GICD_IROUTER:
+## GICD_IROUTER
 
 ```fides
 pub const GICD_IROUTER: i64 = 0x6100;
@@ -1596,7 +1596,7 @@ pub const GICD_IROUTER: i64 = 0x6100;
 
 ---
 
-## GICC_CTLR:
+## GICC_CTLR
 
 ```fides
 pub const GICC_CTLR: i64 = 0x00;
@@ -1606,7 +1606,7 @@ pub const GICC_CTLR: i64 = 0x00;
 
 ---
 
-## GICC_PMR:
+## GICC_PMR
 
 ```fides
 pub const GICC_PMR: i64 = 0x04;
@@ -1616,7 +1616,7 @@ pub const GICC_PMR: i64 = 0x04;
 
 ---
 
-## GICC_BPR:
+## GICC_BPR
 
 ```fides
 pub const GICC_BPR: i64 = 0x08;
@@ -1626,7 +1626,7 @@ pub const GICC_BPR: i64 = 0x08;
 
 ---
 
-## GICC_IAR:
+## GICC_IAR
 
 ```fides
 pub const GICC_IAR: i64 = 0x0C;
@@ -1636,7 +1636,7 @@ pub const GICC_IAR: i64 = 0x0C;
 
 ---
 
-## GICC_EOIR:
+## GICC_EOIR
 
 ```fides
 pub const GICC_EOIR: i64 = 0x10;
@@ -1646,7 +1646,7 @@ pub const GICC_EOIR: i64 = 0x10;
 
 ---
 
-## GICC_RPR:
+## GICC_RPR
 
 ```fides
 pub const GICC_RPR: i64 = 0x14;
@@ -1656,7 +1656,7 @@ pub const GICC_RPR: i64 = 0x14;
 
 ---
 
-## GICC_HPPIR:
+## GICC_HPPIR
 
 ```fides
 pub const GICC_HPPIR: i64 = 0x18;
@@ -1666,7 +1666,7 @@ pub const GICC_HPPIR: i64 = 0x18;
 
 ---
 
-## GIC_SPURIOUS:
+## GIC_SPURIOUS
 
 ```fides
 pub const GIC_SPURIOUS: i64 = 1023;
@@ -1909,7 +1909,7 @@ pub fn gicv2_eoi(bus: &mut RegBus, gicc: i64, iar: i64) {
 
 ---
 
-## GICR_CTLR:
+## GICR_CTLR
 
 ```fides
 pub const GICR_CTLR: i64 = 0x0000;
@@ -1919,7 +1919,7 @@ pub const GICR_CTLR: i64 = 0x0000;
 
 ---
 
-## GICR_TYPER:
+## GICR_TYPER
 
 ```fides
 pub const GICR_TYPER: i64 = 0x0008;
@@ -1929,7 +1929,7 @@ pub const GICR_TYPER: i64 = 0x0008;
 
 ---
 
-## GICR_WAKER:
+## GICR_WAKER
 
 ```fides
 pub const GICR_WAKER: i64 = 0x0014;
@@ -1939,7 +1939,7 @@ pub const GICR_WAKER: i64 = 0x0014;
 
 ---
 
-## GICR_SGI_BASE:
+## GICR_SGI_BASE
 
 ```fides
 pub const GICR_SGI_BASE: i64 = 0x10000;
@@ -1949,7 +1949,7 @@ pub const GICR_SGI_BASE: i64 = 0x10000;
 
 ---
 
-## GICR_STRIDE:
+## GICR_STRIDE
 
 ```fides
 pub const GICR_STRIDE: i64 = 0x20000;
@@ -2084,4 +2084,4 @@ pub fn gicv3_route_spi(bus: &mut RegBus, gicd: i64, intid: i64, route: i64) {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -4,43 +4,43 @@
 
 ## Contents
 
-- [H3F_DATA:](#H3F_DATA:) (const)
-- [H3F_HEADERS:](#H3F_HEADERS:) (const)
-- [H3F_CANCEL_PUSH:](#H3F_CANCEL_PUSH:) (const)
-- [H3F_SETTINGS:](#H3F_SETTINGS:) (const)
-- [H3F_PUSH_PROMISE:](#H3F_PUSH_PROMISE:) (const)
-- [H3F_GOAWAY:](#H3F_GOAWAY:) (const)
-- [H3F_MAX_PUSH_ID:](#H3F_MAX_PUSH_ID:) (const)
-- [H3_STREAM_CONTROL:](#H3_STREAM_CONTROL:) (const)
-- [H3_STREAM_PUSH:](#H3_STREAM_PUSH:) (const)
-- [H3_STREAM_QPACK_ENCODER:](#H3_STREAM_QPACK_ENCODER:) (const)
-- [H3_STREAM_QPACK_DECODER:](#H3_STREAM_QPACK_DECODER:) (const)
-- [H3_SETTING_QPACK_MAX_TABLE_CAPACITY:](#H3_SETTING_QPACK_MAX_TABLE_CAPACITY:) (const)
-- [H3_SETTING_MAX_FIELD_SECTION_SIZE:](#H3_SETTING_MAX_FIELD_SECTION_SIZE:) (const)
-- [H3_SETTING_QPACK_BLOCKED_STREAMS:](#H3_SETTING_QPACK_BLOCKED_STREAMS:) (const)
-- [H3_NO_ERROR:](#H3_NO_ERROR:) (const)
-- [H3_GENERAL_PROTOCOL_ERROR:](#H3_GENERAL_PROTOCOL_ERROR:) (const)
-- [H3_INTERNAL_ERROR:](#H3_INTERNAL_ERROR:) (const)
-- [H3_STREAM_CREATION_ERROR:](#H3_STREAM_CREATION_ERROR:) (const)
-- [H3_CLOSED_CRITICAL_STREAM:](#H3_CLOSED_CRITICAL_STREAM:) (const)
-- [H3_FRAME_UNEXPECTED:](#H3_FRAME_UNEXPECTED:) (const)
-- [H3_FRAME_ERROR:](#H3_FRAME_ERROR:) (const)
-- [H3_EXCESSIVE_LOAD:](#H3_EXCESSIVE_LOAD:) (const)
-- [H3_ID_ERROR:](#H3_ID_ERROR:) (const)
-- [H3_SETTINGS_ERROR:](#H3_SETTINGS_ERROR:) (const)
-- [H3_MISSING_SETTINGS:](#H3_MISSING_SETTINGS:) (const)
-- [H3_REQUEST_REJECTED:](#H3_REQUEST_REJECTED:) (const)
-- [H3_REQUEST_CANCELLED:](#H3_REQUEST_CANCELLED:) (const)
-- [H3_REQUEST_INCOMPLETE:](#H3_REQUEST_INCOMPLETE:) (const)
-- [H3_MESSAGE_ERROR:](#H3_MESSAGE_ERROR:) (const)
-- [H3_CONNECT_ERROR:](#H3_CONNECT_ERROR:) (const)
-- [H3_VERSION_FALLBACK:](#H3_VERSION_FALLBACK:) (const)
-- [H3ST_HEADERS:](#H3ST_HEADERS:) (const)
-- [H3ST_BODY:](#H3ST_BODY:) (const)
-- [H3ST_TRAILERS:](#H3ST_TRAILERS:) (const)
-- [H3ST_DONE:](#H3ST_DONE:) (const)
-- [H3ST_FAILED:](#H3ST_FAILED:) (const)
-- [H3_DEFAULT_MAX_FIELD_SECTION:](#H3_DEFAULT_MAX_FIELD_SECTION:) (const)
+- [H3F_DATA](#H3F_DATA) (const)
+- [H3F_HEADERS](#H3F_HEADERS) (const)
+- [H3F_CANCEL_PUSH](#H3F_CANCEL_PUSH) (const)
+- [H3F_SETTINGS](#H3F_SETTINGS) (const)
+- [H3F_PUSH_PROMISE](#H3F_PUSH_PROMISE) (const)
+- [H3F_GOAWAY](#H3F_GOAWAY) (const)
+- [H3F_MAX_PUSH_ID](#H3F_MAX_PUSH_ID) (const)
+- [H3_STREAM_CONTROL](#H3_STREAM_CONTROL) (const)
+- [H3_STREAM_PUSH](#H3_STREAM_PUSH) (const)
+- [H3_STREAM_QPACK_ENCODER](#H3_STREAM_QPACK_ENCODER) (const)
+- [H3_STREAM_QPACK_DECODER](#H3_STREAM_QPACK_DECODER) (const)
+- [H3_SETTING_QPACK_MAX_TABLE_CAPACITY](#H3_SETTING_QPACK_MAX_TABLE_CAPACITY) (const)
+- [H3_SETTING_MAX_FIELD_SECTION_SIZE](#H3_SETTING_MAX_FIELD_SECTION_SIZE) (const)
+- [H3_SETTING_QPACK_BLOCKED_STREAMS](#H3_SETTING_QPACK_BLOCKED_STREAMS) (const)
+- [H3_NO_ERROR](#H3_NO_ERROR) (const)
+- [H3_GENERAL_PROTOCOL_ERROR](#H3_GENERAL_PROTOCOL_ERROR) (const)
+- [H3_INTERNAL_ERROR](#H3_INTERNAL_ERROR) (const)
+- [H3_STREAM_CREATION_ERROR](#H3_STREAM_CREATION_ERROR) (const)
+- [H3_CLOSED_CRITICAL_STREAM](#H3_CLOSED_CRITICAL_STREAM) (const)
+- [H3_FRAME_UNEXPECTED](#H3_FRAME_UNEXPECTED) (const)
+- [H3_FRAME_ERROR](#H3_FRAME_ERROR) (const)
+- [H3_EXCESSIVE_LOAD](#H3_EXCESSIVE_LOAD) (const)
+- [H3_ID_ERROR](#H3_ID_ERROR) (const)
+- [H3_SETTINGS_ERROR](#H3_SETTINGS_ERROR) (const)
+- [H3_MISSING_SETTINGS](#H3_MISSING_SETTINGS) (const)
+- [H3_REQUEST_REJECTED](#H3_REQUEST_REJECTED) (const)
+- [H3_REQUEST_CANCELLED](#H3_REQUEST_CANCELLED) (const)
+- [H3_REQUEST_INCOMPLETE](#H3_REQUEST_INCOMPLETE) (const)
+- [H3_MESSAGE_ERROR](#H3_MESSAGE_ERROR) (const)
+- [H3_CONNECT_ERROR](#H3_CONNECT_ERROR) (const)
+- [H3_VERSION_FALLBACK](#H3_VERSION_FALLBACK) (const)
+- [H3ST_HEADERS](#H3ST_HEADERS) (const)
+- [H3ST_BODY](#H3ST_BODY) (const)
+- [H3ST_TRAILERS](#H3ST_TRAILERS) (const)
+- [H3ST_DONE](#H3ST_DONE) (const)
+- [H3ST_FAILED](#H3ST_FAILED) (const)
+- [H3_DEFAULT_MAX_FIELD_SECTION](#H3_DEFAULT_MAX_FIELD_SECTION) (const)
 - [H3Message](#H3Message) (struct)
 - [H3Stream](#H3Stream) (struct)
 - [H3Uni](#H3Uni) (struct)
@@ -70,7 +70,7 @@
 - [h3_close](#h3_close) (function)
 - [h3_idle](#h3_idle) (function)
 
-## H3F_DATA:
+## H3F_DATA
 
 Frame types (§7.2).
 
@@ -82,7 +82,7 @@ pub const H3F_DATA: i64 = 0x00;
 
 ---
 
-## H3F_HEADERS:
+## H3F_HEADERS
 
 ```fides
 pub const H3F_HEADERS: i64 = 0x01;
@@ -92,7 +92,7 @@ pub const H3F_HEADERS: i64 = 0x01;
 
 ---
 
-## H3F_CANCEL_PUSH:
+## H3F_CANCEL_PUSH
 
 ```fides
 pub const H3F_CANCEL_PUSH: i64 = 0x03;
@@ -102,7 +102,7 @@ pub const H3F_CANCEL_PUSH: i64 = 0x03;
 
 ---
 
-## H3F_SETTINGS:
+## H3F_SETTINGS
 
 ```fides
 pub const H3F_SETTINGS: i64 = 0x04;
@@ -112,7 +112,7 @@ pub const H3F_SETTINGS: i64 = 0x04;
 
 ---
 
-## H3F_PUSH_PROMISE:
+## H3F_PUSH_PROMISE
 
 ```fides
 pub const H3F_PUSH_PROMISE: i64 = 0x05;
@@ -122,7 +122,7 @@ pub const H3F_PUSH_PROMISE: i64 = 0x05;
 
 ---
 
-## H3F_GOAWAY:
+## H3F_GOAWAY
 
 ```fides
 pub const H3F_GOAWAY: i64 = 0x07;
@@ -132,7 +132,7 @@ pub const H3F_GOAWAY: i64 = 0x07;
 
 ---
 
-## H3F_MAX_PUSH_ID:
+## H3F_MAX_PUSH_ID
 
 ```fides
 pub const H3F_MAX_PUSH_ID: i64 = 0x0d;
@@ -142,7 +142,7 @@ pub const H3F_MAX_PUSH_ID: i64 = 0x0d;
 
 ---
 
-## H3_STREAM_CONTROL:
+## H3_STREAM_CONTROL
 
 Unidirectional stream types (§6.2, RFC 9204 §4.2).
 
@@ -154,7 +154,7 @@ pub const H3_STREAM_CONTROL: i64 = 0x00;
 
 ---
 
-## H3_STREAM_PUSH:
+## H3_STREAM_PUSH
 
 ```fides
 pub const H3_STREAM_PUSH: i64 = 0x01;
@@ -164,7 +164,7 @@ pub const H3_STREAM_PUSH: i64 = 0x01;
 
 ---
 
-## H3_STREAM_QPACK_ENCODER:
+## H3_STREAM_QPACK_ENCODER
 
 ```fides
 pub const H3_STREAM_QPACK_ENCODER: i64 = 0x02;
@@ -174,7 +174,7 @@ pub const H3_STREAM_QPACK_ENCODER: i64 = 0x02;
 
 ---
 
-## H3_STREAM_QPACK_DECODER:
+## H3_STREAM_QPACK_DECODER
 
 ```fides
 pub const H3_STREAM_QPACK_DECODER: i64 = 0x03;
@@ -184,7 +184,7 @@ pub const H3_STREAM_QPACK_DECODER: i64 = 0x03;
 
 ---
 
-## H3_SETTING_QPACK_MAX_TABLE_CAPACITY:
+## H3_SETTING_QPACK_MAX_TABLE_CAPACITY
 
 Settings (§7.2.4.1, RFC 9204 §5).
 
@@ -196,7 +196,7 @@ pub const H3_SETTING_QPACK_MAX_TABLE_CAPACITY: i64 = 0x01;
 
 ---
 
-## H3_SETTING_MAX_FIELD_SECTION_SIZE:
+## H3_SETTING_MAX_FIELD_SECTION_SIZE
 
 ```fides
 pub const H3_SETTING_MAX_FIELD_SECTION_SIZE: i64 = 0x06;
@@ -206,7 +206,7 @@ pub const H3_SETTING_MAX_FIELD_SECTION_SIZE: i64 = 0x06;
 
 ---
 
-## H3_SETTING_QPACK_BLOCKED_STREAMS:
+## H3_SETTING_QPACK_BLOCKED_STREAMS
 
 ```fides
 pub const H3_SETTING_QPACK_BLOCKED_STREAMS: i64 = 0x07;
@@ -216,7 +216,7 @@ pub const H3_SETTING_QPACK_BLOCKED_STREAMS: i64 = 0x07;
 
 ---
 
-## H3_NO_ERROR:
+## H3_NO_ERROR
 
 Error codes (§8.1); QPACK's are in stdlib/qpack.fd.
 
@@ -228,7 +228,7 @@ pub const H3_NO_ERROR: i64 = 0x100;
 
 ---
 
-## H3_GENERAL_PROTOCOL_ERROR:
+## H3_GENERAL_PROTOCOL_ERROR
 
 ```fides
 pub const H3_GENERAL_PROTOCOL_ERROR: i64 = 0x101;
@@ -238,7 +238,7 @@ pub const H3_GENERAL_PROTOCOL_ERROR: i64 = 0x101;
 
 ---
 
-## H3_INTERNAL_ERROR:
+## H3_INTERNAL_ERROR
 
 ```fides
 pub const H3_INTERNAL_ERROR: i64 = 0x102;
@@ -248,7 +248,7 @@ pub const H3_INTERNAL_ERROR: i64 = 0x102;
 
 ---
 
-## H3_STREAM_CREATION_ERROR:
+## H3_STREAM_CREATION_ERROR
 
 ```fides
 pub const H3_STREAM_CREATION_ERROR: i64 = 0x103;
@@ -258,7 +258,7 @@ pub const H3_STREAM_CREATION_ERROR: i64 = 0x103;
 
 ---
 
-## H3_CLOSED_CRITICAL_STREAM:
+## H3_CLOSED_CRITICAL_STREAM
 
 ```fides
 pub const H3_CLOSED_CRITICAL_STREAM: i64 = 0x104;
@@ -268,7 +268,7 @@ pub const H3_CLOSED_CRITICAL_STREAM: i64 = 0x104;
 
 ---
 
-## H3_FRAME_UNEXPECTED:
+## H3_FRAME_UNEXPECTED
 
 ```fides
 pub const H3_FRAME_UNEXPECTED: i64 = 0x105;
@@ -278,7 +278,7 @@ pub const H3_FRAME_UNEXPECTED: i64 = 0x105;
 
 ---
 
-## H3_FRAME_ERROR:
+## H3_FRAME_ERROR
 
 ```fides
 pub const H3_FRAME_ERROR: i64 = 0x106;
@@ -288,7 +288,7 @@ pub const H3_FRAME_ERROR: i64 = 0x106;
 
 ---
 
-## H3_EXCESSIVE_LOAD:
+## H3_EXCESSIVE_LOAD
 
 ```fides
 pub const H3_EXCESSIVE_LOAD: i64 = 0x107;
@@ -298,7 +298,7 @@ pub const H3_EXCESSIVE_LOAD: i64 = 0x107;
 
 ---
 
-## H3_ID_ERROR:
+## H3_ID_ERROR
 
 ```fides
 pub const H3_ID_ERROR: i64 = 0x108;
@@ -308,7 +308,7 @@ pub const H3_ID_ERROR: i64 = 0x108;
 
 ---
 
-## H3_SETTINGS_ERROR:
+## H3_SETTINGS_ERROR
 
 ```fides
 pub const H3_SETTINGS_ERROR: i64 = 0x109;
@@ -318,7 +318,7 @@ pub const H3_SETTINGS_ERROR: i64 = 0x109;
 
 ---
 
-## H3_MISSING_SETTINGS:
+## H3_MISSING_SETTINGS
 
 ```fides
 pub const H3_MISSING_SETTINGS: i64 = 0x10a;
@@ -328,7 +328,7 @@ pub const H3_MISSING_SETTINGS: i64 = 0x10a;
 
 ---
 
-## H3_REQUEST_REJECTED:
+## H3_REQUEST_REJECTED
 
 ```fides
 pub const H3_REQUEST_REJECTED: i64 = 0x10b;
@@ -338,7 +338,7 @@ pub const H3_REQUEST_REJECTED: i64 = 0x10b;
 
 ---
 
-## H3_REQUEST_CANCELLED:
+## H3_REQUEST_CANCELLED
 
 ```fides
 pub const H3_REQUEST_CANCELLED: i64 = 0x10c;
@@ -348,7 +348,7 @@ pub const H3_REQUEST_CANCELLED: i64 = 0x10c;
 
 ---
 
-## H3_REQUEST_INCOMPLETE:
+## H3_REQUEST_INCOMPLETE
 
 ```fides
 pub const H3_REQUEST_INCOMPLETE: i64 = 0x10d;
@@ -358,7 +358,7 @@ pub const H3_REQUEST_INCOMPLETE: i64 = 0x10d;
 
 ---
 
-## H3_MESSAGE_ERROR:
+## H3_MESSAGE_ERROR
 
 ```fides
 pub const H3_MESSAGE_ERROR: i64 = 0x10e;
@@ -368,7 +368,7 @@ pub const H3_MESSAGE_ERROR: i64 = 0x10e;
 
 ---
 
-## H3_CONNECT_ERROR:
+## H3_CONNECT_ERROR
 
 ```fides
 pub const H3_CONNECT_ERROR: i64 = 0x10f;
@@ -378,7 +378,7 @@ pub const H3_CONNECT_ERROR: i64 = 0x10f;
 
 ---
 
-## H3_VERSION_FALLBACK:
+## H3_VERSION_FALLBACK
 
 ```fides
 pub const H3_VERSION_FALLBACK: i64 = 0x110;
@@ -388,7 +388,7 @@ pub const H3_VERSION_FALLBACK: i64 = 0x110;
 
 ---
 
-## H3ST_HEADERS:
+## H3ST_HEADERS
 
 States of a request stream.
 
@@ -400,7 +400,7 @@ pub const H3ST_HEADERS: i64 = 0;
 
 ---
 
-## H3ST_BODY:
+## H3ST_BODY
 
 ```fides
 pub const H3ST_BODY: i64 = 1;
@@ -410,7 +410,7 @@ pub const H3ST_BODY: i64 = 1;
 
 ---
 
-## H3ST_TRAILERS:
+## H3ST_TRAILERS
 
 ```fides
 pub const H3ST_TRAILERS: i64 = 2;
@@ -420,7 +420,7 @@ pub const H3ST_TRAILERS: i64 = 2;
 
 ---
 
-## H3ST_DONE:
+## H3ST_DONE
 
 ```fides
 pub const H3ST_DONE: i64 = 3;
@@ -430,7 +430,7 @@ pub const H3ST_DONE: i64 = 3;
 
 ---
 
-## H3ST_FAILED:
+## H3ST_FAILED
 
 ```fides
 pub const H3ST_FAILED: i64 = 4;
@@ -440,7 +440,7 @@ pub const H3ST_FAILED: i64 = 4;
 
 ---
 
-## H3_DEFAULT_MAX_FIELD_SECTION:
+## H3_DEFAULT_MAX_FIELD_SECTION
 
 The field section size we accept (SETTINGS_MAX_FIELD_SECTION_SIZE).
 
@@ -1076,4 +1076,4 @@ pub fn h3_idle(h: &H3Conn) -> bool {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

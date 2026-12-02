@@ -49,15 +49,26 @@ fn go_holder(id: i64) -> i64 {
 }
 
 fn bump(n: i64) -> i64 {
+    // CN52 (strict rule, Dec 1): a spawned function may not read a plain
+    // global that main writes, lock call or not; the handles are copied
+    // under `unsafe`, which states the ordering.
+    var tm: i64 = 0;
+    var tt: i64 = 0;
+    // SAFETY: main sets TM and TT before it spawns the threads and never
+    // after; the word behind TT is changed only with TM held.
+    unsafe {
+        tm = TM;
+        tt = TT;
+    }
     var i: i64 = 0;
     while i < n {
-        p_mutex_lock(TM);
-        val v = p_atomic_load(TT);
+        p_mutex_lock(tm);
+        val v = p_atomic_load(tt);
         if i % 50 == 0 {
             task_sleep(1);
         }
-        p_atomic_store(TT, v + 1);
-        p_mutex_unlock(TM);
+        p_atomic_store(tt, v + 1);
+        p_mutex_unlock(tm);
         i = i + 1;
     }
     return n;

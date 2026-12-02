@@ -4,24 +4,24 @@
 
 ## Contents
 
-- [GRPC_OK:](#GRPC_OK:) (const)
-- [GRPC_CANCELLED:](#GRPC_CANCELLED:) (const)
-- [GRPC_UNKNOWN:](#GRPC_UNKNOWN:) (const)
-- [GRPC_INVALID_ARGUMENT:](#GRPC_INVALID_ARGUMENT:) (const)
-- [GRPC_DEADLINE_EXCEEDED:](#GRPC_DEADLINE_EXCEEDED:) (const)
-- [GRPC_NOT_FOUND:](#GRPC_NOT_FOUND:) (const)
-- [GRPC_ALREADY_EXISTS:](#GRPC_ALREADY_EXISTS:) (const)
-- [GRPC_PERMISSION_DENIED:](#GRPC_PERMISSION_DENIED:) (const)
-- [GRPC_RESOURCE_EXHAUSTED:](#GRPC_RESOURCE_EXHAUSTED:) (const)
-- [GRPC_FAILED_PRECONDITION:](#GRPC_FAILED_PRECONDITION:) (const)
-- [GRPC_ABORTED:](#GRPC_ABORTED:) (const)
-- [GRPC_OUT_OF_RANGE:](#GRPC_OUT_OF_RANGE:) (const)
-- [GRPC_UNIMPLEMENTED:](#GRPC_UNIMPLEMENTED:) (const)
-- [GRPC_INTERNAL:](#GRPC_INTERNAL:) (const)
-- [GRPC_UNAVAILABLE:](#GRPC_UNAVAILABLE:) (const)
-- [GRPC_DATA_LOSS:](#GRPC_DATA_LOSS:) (const)
-- [GRPC_UNAUTHENTICATED:](#GRPC_UNAUTHENTICATED:) (const)
-- [GRPC_MAX_MESSAGE:](#GRPC_MAX_MESSAGE:) (const)
+- [GRPC_OK](#GRPC_OK) (const)
+- [GRPC_CANCELLED](#GRPC_CANCELLED) (const)
+- [GRPC_UNKNOWN](#GRPC_UNKNOWN) (const)
+- [GRPC_INVALID_ARGUMENT](#GRPC_INVALID_ARGUMENT) (const)
+- [GRPC_DEADLINE_EXCEEDED](#GRPC_DEADLINE_EXCEEDED) (const)
+- [GRPC_NOT_FOUND](#GRPC_NOT_FOUND) (const)
+- [GRPC_ALREADY_EXISTS](#GRPC_ALREADY_EXISTS) (const)
+- [GRPC_PERMISSION_DENIED](#GRPC_PERMISSION_DENIED) (const)
+- [GRPC_RESOURCE_EXHAUSTED](#GRPC_RESOURCE_EXHAUSTED) (const)
+- [GRPC_FAILED_PRECONDITION](#GRPC_FAILED_PRECONDITION) (const)
+- [GRPC_ABORTED](#GRPC_ABORTED) (const)
+- [GRPC_OUT_OF_RANGE](#GRPC_OUT_OF_RANGE) (const)
+- [GRPC_UNIMPLEMENTED](#GRPC_UNIMPLEMENTED) (const)
+- [GRPC_INTERNAL](#GRPC_INTERNAL) (const)
+- [GRPC_UNAVAILABLE](#GRPC_UNAVAILABLE) (const)
+- [GRPC_DATA_LOSS](#GRPC_DATA_LOSS) (const)
+- [GRPC_UNAUTHENTICATED](#GRPC_UNAUTHENTICATED) (const)
+- [GRPC_MAX_MESSAGE](#GRPC_MAX_MESSAGE) (const)
 - [grpc_status_name](#grpc_status_name) (function)
 - [grpc_status_from_http](#grpc_status_from_http) (function)
 - [grpc_frame](#grpc_frame) (function)
@@ -58,7 +58,7 @@
 - [grpc_server_frames](#grpc_server_frames) (function)
 - [grpc_frames_bytes](#grpc_frames_bytes) (function)
 
-## GRPC_OK:
+## GRPC_OK
 
 ```fides
 pub const GRPC_OK: i64 = 0;
@@ -68,7 +68,7 @@ pub const GRPC_OK: i64 = 0;
 
 ---
 
-## GRPC_CANCELLED:
+## GRPC_CANCELLED
 
 ```fides
 pub const GRPC_CANCELLED: i64 = 1;
@@ -78,7 +78,7 @@ pub const GRPC_CANCELLED: i64 = 1;
 
 ---
 
-## GRPC_UNKNOWN:
+## GRPC_UNKNOWN
 
 ```fides
 pub const GRPC_UNKNOWN: i64 = 2;
@@ -88,7 +88,7 @@ pub const GRPC_UNKNOWN: i64 = 2;
 
 ---
 
-## GRPC_INVALID_ARGUMENT:
+## GRPC_INVALID_ARGUMENT
 
 ```fides
 pub const GRPC_INVALID_ARGUMENT: i64 = 3;
@@ -98,7 +98,7 @@ pub const GRPC_INVALID_ARGUMENT: i64 = 3;
 
 ---
 
-## GRPC_DEADLINE_EXCEEDED:
+## GRPC_DEADLINE_EXCEEDED
 
 ```fides
 pub const GRPC_DEADLINE_EXCEEDED: i64 = 4;
@@ -108,7 +108,7 @@ pub const GRPC_DEADLINE_EXCEEDED: i64 = 4;
 
 ---
 
-## GRPC_NOT_FOUND:
+## GRPC_NOT_FOUND
 
 ```fides
 pub const GRPC_NOT_FOUND: i64 = 5;
@@ -118,7 +118,7 @@ pub const GRPC_NOT_FOUND: i64 = 5;
 
 ---
 
-## GRPC_ALREADY_EXISTS:
+## GRPC_ALREADY_EXISTS
 
 ```fides
 pub const GRPC_ALREADY_EXISTS: i64 = 6;
@@ -128,7 +128,7 @@ pub const GRPC_ALREADY_EXISTS: i64 = 6;
 
 ---
 
-## GRPC_PERMISSION_DENIED:
+## GRPC_PERMISSION_DENIED
 
 ```fides
 pub const GRPC_PERMISSION_DENIED: i64 = 7;
@@ -138,7 +138,7 @@ pub const GRPC_PERMISSION_DENIED: i64 = 7;
 
 ---
 
-## GRPC_RESOURCE_EXHAUSTED:
+## GRPC_RESOURCE_EXHAUSTED
 
 ```fides
 pub const GRPC_RESOURCE_EXHAUSTED: i64 = 8;
@@ -148,7 +148,7 @@ pub const GRPC_RESOURCE_EXHAUSTED: i64 = 8;
 
 ---
 
-## GRPC_FAILED_PRECONDITION:
+## GRPC_FAILED_PRECONDITION
 
 ```fides
 pub const GRPC_FAILED_PRECONDITION: i64 = 9;
@@ -158,7 +158,7 @@ pub const GRPC_FAILED_PRECONDITION: i64 = 9;
 
 ---
 
-## GRPC_ABORTED:
+## GRPC_ABORTED
 
 ```fides
 pub const GRPC_ABORTED: i64 = 10;
@@ -168,7 +168,7 @@ pub const GRPC_ABORTED: i64 = 10;
 
 ---
 
-## GRPC_OUT_OF_RANGE:
+## GRPC_OUT_OF_RANGE
 
 ```fides
 pub const GRPC_OUT_OF_RANGE: i64 = 11;
@@ -178,7 +178,7 @@ pub const GRPC_OUT_OF_RANGE: i64 = 11;
 
 ---
 
-## GRPC_UNIMPLEMENTED:
+## GRPC_UNIMPLEMENTED
 
 ```fides
 pub const GRPC_UNIMPLEMENTED: i64 = 12;
@@ -188,7 +188,7 @@ pub const GRPC_UNIMPLEMENTED: i64 = 12;
 
 ---
 
-## GRPC_INTERNAL:
+## GRPC_INTERNAL
 
 ```fides
 pub const GRPC_INTERNAL: i64 = 13;
@@ -198,7 +198,7 @@ pub const GRPC_INTERNAL: i64 = 13;
 
 ---
 
-## GRPC_UNAVAILABLE:
+## GRPC_UNAVAILABLE
 
 ```fides
 pub const GRPC_UNAVAILABLE: i64 = 14;
@@ -208,7 +208,7 @@ pub const GRPC_UNAVAILABLE: i64 = 14;
 
 ---
 
-## GRPC_DATA_LOSS:
+## GRPC_DATA_LOSS
 
 ```fides
 pub const GRPC_DATA_LOSS: i64 = 15;
@@ -218,7 +218,7 @@ pub const GRPC_DATA_LOSS: i64 = 15;
 
 ---
 
-## GRPC_UNAUTHENTICATED:
+## GRPC_UNAUTHENTICATED
 
 ```fides
 pub const GRPC_UNAUTHENTICATED: i64 = 16;
@@ -228,7 +228,7 @@ pub const GRPC_UNAUTHENTICATED: i64 = 16;
 
 ---
 
-## GRPC_MAX_MESSAGE:
+## GRPC_MAX_MESSAGE
 
 The default largest message accepted (4 MiB, as gRPC implementations).
 
@@ -912,4 +912,4 @@ pub fn grpc_frames_bytes(frames: Vec<H2Frame>) -> Vec<i64> {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -138,3 +138,40 @@ jobs:
         run: |
           FID="$BASE_FID" bash scripts/compile-gate.sh --save
           FID="$HEAD_FID" bash scripts/compile-gate.sh
+      # CN39 (cons-roadmap): compile memory. The base commit's fid and the
+      # head's compile the same items in turn on this runner
+      # (bench/compile-mem.sh --ab): check, dump-c and emit of
+      # compiler/main.fd and of bench/gen_lines.py's 100k-line program. An
+      # item whose peak grew by more than 25%, or is over 8 GB, fails.
+      - name: Compile memory (base and head, 25%, CN39)
+        if: always()
+        env:
+          BASE_FID: ${{ runner.temp }}/base-src/release/fid-dev
+          FID: ${{ github.workspace }}/release/fid-dev
+          LIMIT_PCT: "25"
+          CAP_MB: "8192"
+        run: bash bench/compile-mem.sh --ab
+      # CN40: every stage (lex, parse, the step before type checking, type
+      # check, borrow check, mono, lowering, C generation, iropt, pe_ir,
+      # nat_ir) timed on gen_lines.py programs from 25k to 400k lines; a
+      # stage whose time grows faster than lines^1.25 fails
+      # (bench/stage-scaling.sh).
+      - name: Stage scaling 25k to 400k lines (CN40)
+        if: always()
+        env:
+          FID: ${{ github.workspace }}/release/fid-dev
+        run: bash bench/stage-scaling.sh
+      # CN35: the compile-speed benchmark (Fides check, native and through
+      # C against Rust, Go, Zig and C++ debug builds) at hello, 10k and
+      # 100k lines; the table goes to the job log. The 1M leg is run on a
+      # quiet machine (docs/benchmarks.md), not on every pull request.
+      - uses: actions/setup-go@v5
+        if: always()
+        with:
+          go-version: stable
+      - name: Compile speed at 10k and 100k lines (CN35)
+        if: always()
+        env:
+          FID: ${{ github.workspace }}/release/fid-dev
+          SIZES: "hello 10000 100000"
+        run: bash bench/compile-speed.sh

@@ -25,6 +25,11 @@
 - [bigint_mul](#bigint_mul) (function)
 - [bigint_mul_i64](#bigint_mul_i64) (function)
 - [bigint_add_i64](#bigint_add_i64) (function)
+- [bigint_copy_in](#bigint_copy_in) (function)
+- [bigint_mul_i64_in](#bigint_mul_i64_in) (function)
+- [bigint_add_in](#bigint_add_in) (function)
+- [bigint_sub_in](#bigint_sub_in) (function)
+- [bigint_add_mul_i64_in](#bigint_add_mul_i64_in) (function)
 - [bigint_divmod](#bigint_divmod) (function)
 - [bigint_div](#bigint_div) (function)
 - [bigint_mod](#bigint_mod) (function)
@@ -33,7 +38,7 @@
 
 ## BigInt
 
-A big integer: little-endian base-1e9 limbs + sign.
+A big integer: little-endian base-2^30 limbs + sign.
 Invariant: no trailing zero limbs (except the value 0 → limbs [0]).
 
 
@@ -57,7 +62,7 @@ pub struct BigInt {
 | `limbs` | `Vec` |
 | `neg` | `bool` |
 
-*Defined at line 28*
+*Defined at line 31*
 
 ---
 
@@ -76,7 +81,7 @@ pub struct BigDiv {
 | `q` | `BigInt` |
 | `r` | `BigInt` |
 
-*Defined at line 35*
+*Defined at line 38*
 
 ---
 
@@ -97,7 +102,7 @@ pub fn bigint_zero() -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 54*
+*Defined at line 57*
 
 ---
 
@@ -118,7 +123,7 @@ pub fn bigint_one() -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 66*
+*Defined at line 69*
 
 ---
 
@@ -143,7 +148,7 @@ pub fn bigint_from_i64(x: i64) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 78*
+*Defined at line 81*
 
 ---
 
@@ -168,7 +173,7 @@ pub fn bigint_is_zero(a: BigInt) -> bool {
 
 **Returns:** `bool`
 
-*Defined at line 110*
+*Defined at line 118*
 
 ---
 
@@ -194,7 +199,7 @@ pub fn bigint_from_str(s: str) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 121*
+*Defined at line 129*
 
 ---
 
@@ -219,7 +224,7 @@ pub fn bigint_to_str(a: BigInt) -> str {
 
 **Returns:** `str`
 
-*Defined at line 150*
+*Defined at line 175*
 
 ---
 
@@ -245,7 +250,7 @@ pub fn bigint_to_hex(a: BigInt) -> str {
 
 **Returns:** `str`
 
-*Defined at line 171*
+*Defined at line 211*
 
 ---
 
@@ -270,7 +275,7 @@ pub fn bigint_to_i64(a: BigInt) -> i64 {
 
 **Returns:** `i64`
 
-*Defined at line 196*
+*Defined at line 252*
 
 ---
 
@@ -297,7 +302,7 @@ pub fn bigint_cmp(a: BigInt, b: BigInt) -> i64 {
 
 **Returns:** `i64`
 
-*Defined at line 240*
+*Defined at line 298*
 
 ---
 
@@ -323,7 +328,7 @@ pub fn bigint_eq(a: BigInt, b: BigInt) -> bool {
 
 **Returns:** `bool`
 
-*Defined at line 264*
+*Defined at line 322*
 
 ---
 
@@ -349,7 +354,7 @@ pub fn bigint_lt(a: BigInt, b: BigInt) -> bool {
 
 **Returns:** `bool`
 
-*Defined at line 271*
+*Defined at line 329*
 
 ---
 
@@ -375,7 +380,7 @@ pub fn bigint_gt(a: BigInt, b: BigInt) -> bool {
 
 **Returns:** `bool`
 
-*Defined at line 278*
+*Defined at line 336*
 
 ---
 
@@ -402,7 +407,7 @@ pub fn bigint_add(a: BigInt, b: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 351*
+*Defined at line 493*
 
 ---
 
@@ -428,7 +433,7 @@ pub fn bigint_sub(a: BigInt, b: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 375*
+*Defined at line 517*
 
 ---
 
@@ -453,7 +458,7 @@ pub fn bigint_neg(a: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 389*
+*Defined at line 531*
 
 ---
 
@@ -478,13 +483,14 @@ pub fn bigint_abs(a: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 402*
+*Defined at line 544*
 
 ---
 
 ## bigint_mul
 
-a * b (schoolbook — products stay < 10^18, safely in i64).
+a * b (schoolbook: a limb product plus a limb and a carry stays below
+2^61, safely in i64).
 
 
 *Example -- run as a test by `scripts/doctest.py`:*
@@ -504,14 +510,14 @@ pub fn bigint_mul(a: BigInt, b: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 412*
+*Defined at line 555*
 
 ---
 
 ## bigint_mul_i64
 
-a * small (|small| < 2^62 or so; products < 10^18 for |small| < 10^9
-guaranteed, larger smalls work but multiply limb-wise).
+a * small, any i64 `small` (|small| < 2^31 is one pass over the limbs;
+a larger one goes through bigint_mul).
 
 
 *Example -- run as a test by `scripts/doctest.py`:*
@@ -531,7 +537,7 @@ pub fn bigint_mul_i64(a: BigInt, small: i64) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 456*
+*Defined at line 611*
 
 ---
 
@@ -557,7 +563,139 @@ pub fn bigint_add_i64(a: BigInt, small: i64) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 489*
+*Defined at line 633*
+
+---
+
+## bigint_copy_in
+
+a = b, reusing a's limbs.
+
+
+*Example -- run as a test by `scripts/doctest.py`:*
+
+```fides
+var t = bigint_zero();
+bigint_copy_in(&mut t, bigint_from_str("123456789012345678901"));
+assert_eq(bigint_to_str(t), "123456789012345678901");
+```
+
+```fides
+pub fn bigint_copy_in(a: &mut BigInt, b: BigInt) {
+```
+
+**Parameters:**
+
+- `a`: `&mut BigInt`
+- `b`: `BigInt`
+
+*Defined at line 649*
+
+---
+
+## bigint_mul_i64_in
+
+a = a * small, in place (any i64 `small`).
+
+
+*Example -- run as a test by `scripts/doctest.py`:*
+
+```fides
+var x = bigint_from_i64(123456789);
+bigint_mul_i64_in(&mut x, -1000);
+assert_eq(bigint_to_str(x), "-123456789000");
+```
+
+```fides
+pub fn bigint_mul_i64_in(a: &mut BigInt, small: i64) {
+```
+
+**Parameters:**
+
+- `a`: `&mut BigInt`
+- `small`: `i64`
+
+*Defined at line 670*
+
+---
+
+## bigint_add_in
+
+a = a + b, in place.
+
+
+*Example -- run as a test by `scripts/doctest.py`:*
+
+```fides
+var x = bigint_from_i64(5);
+bigint_add_in(&mut x, bigint_from_i64(-7));
+assert_eq(bigint_to_i64(x), -2);
+```
+
+```fides
+pub fn bigint_add_in(a: &mut BigInt, b: BigInt) {
+```
+
+**Parameters:**
+
+- `a`: `&mut BigInt`
+- `b`: `BigInt`
+
+*Defined at line 745*
+
+---
+
+## bigint_sub_in
+
+a = a - b, in place.
+
+
+*Example -- run as a test by `scripts/doctest.py`:*
+
+```fides
+var x = bigint_from_i64(5);
+bigint_sub_in(&mut x, bigint_from_i64(7));
+assert_eq(bigint_to_i64(x), -2);
+```
+
+```fides
+pub fn bigint_sub_in(a: &mut BigInt, b: BigInt) {
+```
+
+**Parameters:**
+
+- `a`: `&mut BigInt`
+- `b`: `BigInt`
+
+*Defined at line 755*
+
+---
+
+## bigint_add_mul_i64_in
+
+a = a + b * small, in place, in one pass over the limbs (any i64
+`small`; `a` and `b` are different values).
+
+
+*Example -- run as a test by `scripts/doctest.py`:*
+
+```fides
+var acc = bigint_from_i64(100);
+bigint_add_mul_i64_in(&mut acc, bigint_from_i64(7), -30);
+assert_eq(bigint_to_i64(acc), -110);
+```
+
+```fides
+pub fn bigint_add_mul_i64_in(a: &mut BigInt, b: BigInt, small: i64) {
+```
+
+**Parameters:**
+
+- `a`: `&mut BigInt`
+- `b`: `BigInt`
+- `small`: `i64`
+
+*Defined at line 766*
 
 ---
 
@@ -586,7 +724,7 @@ pub fn bigint_divmod(a: BigInt, b: BigInt) -> BigDiv {
 
 **Returns:** `BigDiv`
 
-*Defined at line 525*
+*Defined at line 922*
 
 ---
 
@@ -613,7 +751,7 @@ pub fn bigint_div(a: BigInt, b: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 681*
+*Defined at line 1092*
 
 ---
 
@@ -639,7 +777,7 @@ pub fn bigint_mod(a: BigInt, b: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 689*
+*Defined at line 1105*
 
 ---
 
@@ -665,7 +803,7 @@ pub fn bigint_pow(a: BigInt, e: i64) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 699*
+*Defined at line 1115*
 
 ---
 
@@ -693,8 +831,8 @@ pub fn bigint_modpow(base_in: BigInt, e_in: BigInt, m: BigInt) -> BigInt {
 
 **Returns:** `BigInt`
 
-*Defined at line 718*
+*Defined at line 1134*
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

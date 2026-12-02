@@ -1,0 +1,89 @@
+// FC1 (known-bugs 2g.118): `crypto_sha256_hex_str("abc")` gave 0e55ec8a...
+// on `emit` (pe_ir) and `emit --nat` (nat_ir), the right ba7816bf... on run
+// and ccompile; every hash, HMAC and PRF vector was wrong natively. Cause:
+// the mid-end's SSA round trip (compiler/ssa.fd ssa_materialize, run on the
+// native paths only; FID_IROPT_OFF=all left it on, FID_IROPT_OFF=ssa cured
+// it). A loop that rotates its variables (d = c; c = b; b = a; a = new, as
+// SHA's rounds do) turns into phis whose values go back to slots at the
+// loop's tail; a later read of a phi in that block was rewritten to a load
+// of the phi's slot placed right before the read, after the tail stores
+// had already overwritten the slot, so it read the next round's value.
+// Fixed Nov 24 (0dcfe61a): the load goes before the first tail store.
+// rotate() below is the reduced program (wrong as 38420064 38420065 ...).
+//
+//@ backends: run,ccompile,emit,nat,x86_64-linux,aarch64-linux,riscv64-linux
+// Expected output:
+// ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+// e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+// 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+// 4490127 139566 4376 138
+// 22 11
+// 3458249854 3121411458 1633837952
+
+use crypto;
+
+fn mix(x: i64) -> i64 {
+    return ((x >> 3) ^ (x << 5)) & 0xFFFFFFFF;
+}
+
+// the reduced program: a rotation of four loop variables, read after the loop
+fn rotate() {
+    var h0: i64 = 1;
+    var h1: i64 = 2;
+    var h2: i64 = 3;
+    var h3: i64 = 4;
+    {
+        var a = h0;
+        var b = h1;
+        var c = h2;
+        var d = h3;
+        for i in 0..4 {
+            var t1 = (d + mix(c) + i) & 0xFFFFFFFF;
+            var t2 = (mix(a) + b) & 0xFFFFFFFF;
+            d = c;
+            c = b;
+            b = a;
+            a = (t1 + t2) & 0xFFFFFFFF;
+        }
+        h0 = h0 + a;
+        h1 = h1 + b;
+        h2 = h2 + c;
+        h3 = h3 + d;
+    }
+    println(int_to_str(h0) + " " + int_to_str(h1) + " " + int_to_str(h2) + " " + int_to_str(h3));
+}
+
+// a swap of two loop variables
+fn swap() {
+    var x: i64 = 10;
+    var y: i64 = 20;
+    for j in 0..3 {
+        var s: i64 = x;
+        x = y + j;
+        y = s;
+    }
+    println(int_to_str(x) + " " + int_to_str(y));
+}
+
+// u32 rotations and shifts as SHA-256's sigma functions use them
+fn rotr(x: i64, n: i64) -> i64 {
+    var m: i64 = x & 0xFFFFFFFF;
+    return ((m >> n) | (m << (32 - n))) & 0xFFFFFFFF;
+}
+
+fn sigmas() {
+    var x: i64 = 0x6a09e667;
+    var s0: i64 = rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22);
+    var s1: i64 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3);
+    var w: i64 = ((0x61 << 24) | (0x62 << 16) | (0x63 << 8) | 0x80) & 0xFFFFFFFF;
+    println(int_to_str(s0) + " " + int_to_str(s1) + " " + int_to_str(w));
+}
+
+fn main() {
+    println(crypto_sha256_hex_str("abc"));
+    println(crypto_sha256_hex_str(""));
+    println(crypto_sha256_hex_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
+    rotate();
+    swap();
+    sigmas();
+}

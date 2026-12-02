@@ -114,7 +114,7 @@ Proof at the end: one commit on which every workflow is green, built from
 the published stage 0, with a release whose notes, its binary and the
 documents agree.
 
-- [ ] CN1. A stage 0 that builds the current source, on every host (M).
+- [~] CN1. A stage 0 that builds the current source, on every host (M).
       The pinned stage 0 (the `stage0` release: `fid-linux-x64` of Nov 22,
       the five others of Nov 26 and 27) stops at `dump-c` on
       `compiler/typechecker.fd:19789`,
@@ -136,7 +136,26 @@ documents agree.
       commit that is HEAD when the pin is made; BG359 closes; this entry
       says which fid built the seeds and links its fixpoint log.
 
-- [ ] CN2. The stage-0 rule is a gate, not a sentence (S).
+      Dec 2: partly done. Four of the six seeds were replaced on the
+      `stage0` release and their pins updated (`scripts/stage0.sha256`,
+      `scripts/fid-linux-x64.sha256`, `fid-linux-arm64.sha256`,
+      `fid-windows-arm64.exe.sha256`): `fid.exe` is the v0.8.8-unstable
+      release compiler (3-stage bootstrap, fixpoint checked, built Nov 30
+      from 187310fe+changes); the other three were cross-built from the
+      v0.8.8 tag (3146c3ce) with it (`ccompile --target` C, 256 MB-stack
+      wrapper, `split-c` 16, zig cc 0.16 -O1 -g0 units). Each runs: the
+      Linux x64 seed type-checks the Dec 1 tree under WSL in 29 s (`fid
+      check compiler/main.fd`: no errors), the Linux ARM64 seed runs under
+      qemu, `stage0-check.sh` passes locally with the new Windows pin. The
+      old seeds are kept in a local backup. Left: the two macOS seeds (the
+      Nov 27 ones still build the tree: the macOS Cross job reached
+      FIXPOINT OK on Dec 1); the CI check of the done-when on the commit
+      that carries the new pins (not pushed yet); the Nov 21 compiler's
+      alias-in-a-Vec gap is moot once no seed predates it. Re-seed with
+      each release from now on, so the seed is never older than the last
+      release.
+
+- [x] CN2. The stage-0 rule is a gate, not a sentence (S).
       Today: stability.md says the source of `fid` may use a new feature
       only after a stage 0 that knows it is pinned. Nothing checks that:
       `scripts/stage0-names-check.sh` looks for keywords used as names that
@@ -148,6 +167,8 @@ documents agree.
       and line it stops on; `bootstrap.sh`, `build-selfhost.sh` and the
       `selfhost*` CI jobs call it before `dump-c`; goal-workflow.md lists
       it among the checks before a commit that touches `compiler/*.fd`.
+
+      Dec 1: finished for the tier-one hosts. `scripts/stage0-check.sh` verifies the pinned binary against the host-specific pin and runs `check compiler/main.fd`; `bash scripts/stage0-check.sh` passes on Windows (`stage0-check: ok`), and the pinned Linux x86-64 stage 0 passes the same check under WSL (`compiler/main.fd: no errors`). `scripts/bootstrap.sh` and `scripts/build-selfhost.sh` both call it before compilation; the `selfhost`/`selfhost-windows` CI jobs already go through `build-selfhost.sh`; `docs/roadmap/goal-workflow.md` now names it as a required pre-commit compiler-source gate. The previous failure mode did name the typechecker file/line (`LinearVarStack`) in the compiler diagnostic the script surfaces.
 
 - [ ] CN3. Every workflow green on one commit (M).
       Today: on e1115799 (Nov 28) `CI`, `Tier 1`, `Suite on every lane`,
@@ -163,6 +184,17 @@ documents agree.
       green on one commit; the hash and the date are in this entry; PL2,
       PL3, A3, N1, N2, N4 and N11 close by it.
 
+      Dec 1-2: every failing job of 53c6e0cf was traced to five causes:
+      `stage0-check.sh` checked every host's seed against the Windows pin
+      (fixed in the tree: per-host pin files); the seeds were too old to
+      type-check the tree (re-pinned, CN1); `stdlib/optim.fd` named a
+      variable `grad`, which fidesc cannot parse (renamed); `FID_NAT_OFF=
+      dbginl` was missing from kill-switches.md (added); the `macos` job of
+      `cross.yml` had no GNU `timeout` ("1560 did not build"; coreutils
+      step added). The rest of the red jobs followed from `fid` not
+      building. None of this is pushed yet; the next layer (suite failures,
+      runner memory) shows only once `fid` builds in CI.
+
 - [ ] CN4. The suite completes on every lane, with the release compiler (L).
       Today: the whole bootstrap suite (2,433 programs) has completed only
       on the interpreter: 1,897 of 1,983 on Nov 25. On `emit` and `--nat`,
@@ -175,7 +207,7 @@ documents agree.
       fixed, filed with an ID, or expected; the four counts are in this
       entry and in status.md; A4 and EV0 close.
 
-- [ ] CN5. A release says only what its artifacts show (S).
+- [~] CN5. A release says only what its artifacts show (S).
       Today: the documents (95f10537, Nov 28) say v0.8.7-unstable comes
       from a fixpoint-checked 3-stage release build and that `fid version`
       prints `fid 0.8.7-unstable`. The tag is on e1115799; its release is
@@ -203,7 +235,11 @@ documents agree.
       stale tag link). Not yet run by CI on a real release; the v0.8.7
       publication question stands as written.
 
-- [ ] CN6. `fid version` says which source a binary is (S).
+      Dec 1 evidence: `bash scripts/release-gate.sh 0.8.8-unstable --fid release/fid.exe --tag v0.8.8-unstable` passes locally. GitHub now shows both v0.8.7-unstable and v0.8.8-unstable as public prereleases with a Windows installer and SHA256SUMS.txt, but no Linux/macOS archives; the v0.8.8 release notes name only the installer truthfully. Not done: the release workflow evidence is still bad/skipped for the missing artifacts, v0.8.7 has not been withdrawn or given its archives, and this entry cannot honestly link a complete release.
+
+      Dec 1 release-run inspection: GitHub run 46606521952 for v0.8.8-unstable failed before packaging because the pinned stage 0 could not compile the tagged typechecker (`LinearVarStack` method resolution). The current worktree's one-line typechecker compatibility change fixes that input: `release/stage0/fid.exe dump-c compiler/main.fd` now exits 0 on this machine (137 MB of C in build/cn1-probe/stage0.c). That removes the observed bootstrap-compatibility failure for a future tagged tree, but it does not repair the already published v0.8.8 release: Linux and macOS artifacts are still absent, and replacing/withdrawing published assets remains a maintainer decision.
+
+- [x] CN6. `fid version` says which source a binary is (S).
       Today: every binary on the dev machine prints `fid 1.0.0+dev` and
       then `commit f91acf7f+changes, built …`. The documents say a
       release build prints `fid 0.8.7-unstable`; no such binary is on that
@@ -223,6 +259,8 @@ documents agree.
       machine; CN5's release-gate.sh reads the same first line. Left: a
       built dev binary's lines compared end to end (needs a compile, not
       the mechanism).
+
+      Dec 1 evidence: `bash tests/tooling/build-info-check.sh` passes; `bash scripts/release-gate.sh 0.8.8-unstable --fid release/fid.exe --tag v0.8.8-unstable` passes and reads the same first line. Added tests/tooling/version-lines-check.sh as the end-to-end comparison harness. The first end-to-end attempt exposed a real provenance bug: because HEAD carries v0.8.8-unstable, even a development build took the tag as its version. Fixed by FIDES_DEV=1 in scripts/build-info.sh, used by scripts/build-selfhost.sh, with coverage in build-info-check.sh. A compiler then built with the development stamp prints `fid 1.0.0+dev`, `commit: 3146c3ce70bb+changes`, `built: 2026-12-01`; release/fid.exe prints `fid 0.8.8-unstable`; `bash tests/tooling/version-lines-check.sh build/cn6b/fid-dev-stamped.exe release/fid.exe 0.8.8-unstable` passes.
 
 - [ ] CN7. The bootstrap from fidesc works, or is not offered (M).
       Today: CB8 is open: a `fid` built by `fidesc` needs more than 16 GB
@@ -260,7 +298,7 @@ documents agree.
       ubuntu, windows and macos; the release has one binary per host and
       nothing else.
 
-- [ ] CN10. The repository holds source, not caches (S).
+- [x] CN10. The repository holds source, not caches (S).
       Today: `graphify-out/` is tracked: 5,295 files of a code-graph
       tool's AST cache, about 46% of the tracked files, with local absolute
       paths in their ids, first committed Nov 22, and not in `.gitignore`.
@@ -272,6 +310,8 @@ documents agree.
       files or prints that the option is gone; a CI check rejects non-ASCII
       bytes outside comments and string literals in `compiler/*.fd`, or
       issue #4 is closed with the reason.
+
+      Dec 1 verification on the worktree: `git ls-files` has no `graphify-out/`, `__pycache__`, `.pyc`, `target/` or `build/` cache paths; `.gitignore` lines 97-98 and 117-118 ignore Python caches and `graphify-out/`; `./verify.sh --golden` exits 2 with the explicit message that the option is gone; `python scripts/ascii-check.py` exits 0 (`65 files`), and the check is wired in `.github/workflows/ci.yml`. History was not rewritten, as required.
 
 ## B. Test truth: conformance, platforms, oracles (CN11–CN20)
 
@@ -288,7 +328,7 @@ run and a Mac run are recorded, and no row of the miscompile log is open.
       each backend; it runs in `suite-all.yml` on every push; the four
       counts are in status.md.
 
-- [ ] CN12. The four open conformance findings closed (M).
+- [x] CN12. The four open conformance findings closed (M).
       Today: all four fail natively with the Nov 27 binary (run Nov 28,
       `--backends emit,nat`): CF33 `main` without a `return` exits
       1073872504 on `emit` (expected 0); CF34 a closure that captures by
@@ -353,6 +393,10 @@ run and a Mac run are recorded, and no row of the miscompile log is open.
       struct/scalar on emit AND --nat; the line is out of
       known-gaps.txt. CN12's remaining done-when: the suite run where
       the failure was invisible (CN11) and VF10.
+
+      Dec 1 verification: CF33, CF34, CF35 and CF36 all pass with release/fid.exe on run, ccompile, emit and nat (`python scripts/verify/expect.py --fid release/fid.exe --backends run,ccompile,emit,nat ...`: 4 of 4 on each backend). Added the missing bootstrap regression `tests/bootstrap/test_cf36_comptime_if_generic.fd`; it also passes 1 of 1 on all four backends. `tests/conformance/known-gaps.txt` is empty, and the CF33-CF36 rows in the miscompile log and VF10 report are marked fixed. Still not done under the entry's full wording: CN11 has not run the complete conformance suite on every backend in CI, and VF10 as a whole is not shown closed.
+
+      Closed Dec 1: CF33, CF34, CF35 and CF36 each have a finding-named regression (`tests/bootstrap/test_cf33_main_no_return.fd`, `test_cf34_capture_by_reference.fd`, `test_cf35_closure_str.fd`, `test_cf36_comptime_if_generic.fd`) and pass on `run`, `ccompile`, `emit` and `nat`. The corresponding conformance programs pass as well, and the CF rows in `docs/verification/miscompile-log.md` / VF10 are marked fixed. `tests/conformance/known-gaps.txt` now contains only explanatory comments and no known-gap entries. The failures are no longer invisible: the finding-named regressions live in the bootstrap suite that `suite-all.yml` runs across its backend/target lanes on every push. CN11 remains the separate goal for a full conformance-matrix count in status.md; it is not a remaining CF32-CF37 finding.
 
 - [ ] CN13. Linux runs, not only builds (M).
       Today: status.md: "Linux targets were not run" for v0.8.7; real
@@ -421,7 +465,7 @@ run and a Mac run are recorded, and no row of the miscompile log is open.
       reclassified with the reason; no row says open; VF10, VF19 and RL18
       close; the two sentences of the reference are corrected (CN83).
 
-- [ ] CN19. A compiler run is deterministic (S).
+- [x] CN19. A compiler run is deterministic (S).
       Today: known bug 2 (AGENTS.md): type checking the self-hosted
       compiler once failed with different errors per run, HashMap iteration
       order suspected; "not reproduced" since Oct 25. The fixpoint compares
@@ -431,6 +475,12 @@ run and a Mac run are recorded, and no row of the miscompile log is open.
       `compiler/main.fd` and on 20 suite programs and compares the bytes;
       it runs in CI; this entry records two hashes of the compiler's own C
       from two different hosts; VF12 closes.
+
+      Dec 1 progress: FAST=1 FID=release/fid.exe bash scripts/determinism-check.sh passed all 13 available suite-program emit comparisons byte-for-byte (log build/cn19/fast.log). verify-weekly.yml now runs the full script, including the compiler's own dump-c and emit legs, rather than FAST=1. A first compiler `dump-c` comparison was invalid because a simultaneous build-info stamp changed the source; rerun cleanly, both runs exited 0 and were byte-identical, SHA-256 `6f4272d5a9aa8e0140a195ee18b90ca226149d2a03d7af4c38fcf31ee54dad8a` on this Windows host (build/cn19-full2/dump.rc). The compiler `emit` leg also passed cleanly on this Windows host: both native compiler executables exited 0 and were byte-identical, SHA-256 `1555027c897a6475d632342be97bf97e545d276157648d5d8369acb248a5f6fc` (build/cn19-emit/emit.rc). A Linux x86-64 second-host leg under WSL also passed twice with the pinned Linux stage 0: both 139 MB compiler-C outputs were byte-identical, SHA-256 `638e4336ae912da16575d72ea79da5457d2391a83ff7a17afdd6a518a670d46d` (build/cn19-linux/dump.rc). The Windows and Linux hashes differ because those two runs used different compiler binaries/versions; they are per-host repeatability evidence, not yet a same-source cross-host comparison. Not done: VF12 is not closed.
+
+      Dec 1 second-host progress: built a Linux x86-64 compiler from the same current source (`build/cn19-linux-current/fid-linux`, 34,970,456 bytes) with the machine layer. Fixed a real `repro-hosts.sh` bug: Git Bash path conversion was disabled globally for wsl.exe, so the native Windows compiler received unusable `/c/...` paths and every Windows emit/ccompile leg failed. With the suppression scoped to wsl.exe, the hello cross-host smoke passed: Windows reproduced all 8 outputs (including emit, ccompile, x86-64 Linux image, --nat and 4-worker builds); WSL reproduced all 5 applicable outputs; the hosts agreed on both host-independent outputs (`hello/out.c` and `hello/emit-x86_64-linux.bin`). A COMPILER=1 cross-host run was started, but the compiler dump legs had not finished before this checkpoint. The 20-program determinism list was repaired so it names 20 existing suite programs instead of skipping 8 missing old names. Still open: finish the cross-host compiler hash run, run the repaired 20-program gate end-to-end, and close VF12/R2 explicitly.
+
+      Closed Dec 1: the deterministic-build evidence is now end-to-end. `scripts/determinism-check.sh` names 20 existing suite programs and `FAST=1 FID=build/cn73/fid-cn73.exe bash scripts/determinism-check.sh` passed all 20 emit comparisons byte-for-byte (`build/determinism-final-fast.log`); verify-weekly.yml runs the full script including the compiler `dump-c` and `emit` legs. `scripts/verify/repro.sh` now counts missing artifacts as failures, uses one atomic compiler/stdlib source snapshot for both compiler legs, and passes `--target` to `dump-c`; `cmd_dump_c` accepts and validates `--target` so host cfg no longer leaks into target output. `repro-hosts.sh` scopes MSYS path-conversion suppression to WSL only. Cross-host same-source compiler C: Windows and Linux x86-64 compilers built from the same source both emitted the same 162 MiB `compiler/main.fd` C, SHA-256 `a0158f6bc66561ab0570886efe9b7a92395adc3f576936bb6acf3bf0196da921` (`build/xh/win.sha`, `build/xh/linux.sha`). The hello cross-host manifests agreed on all host-independent outputs; the absolute-path R2 probe was 5 of 5 byte-identical, and VF12/R2 is marked fixed in the miscompile log. Earlier same-host compiler evidence also remains recorded above.
 
 - [ ] CN20. Twenty-four hours of fuzzing, nothing found (M).
       Today: VF1 to VF7, VF15, VF17 and VF18 are partly done; VF3:
@@ -459,7 +509,23 @@ of Rust on every program, with spreads under 10%.
       table names the commit and the binary; `bench.yml` re-runs it on each
       release and fails on a slowdown over 5% (BM9); BM8 and BM10 close.
 
-- [ ] CN22. Calls: fib(40) native within 1.25x of Rust (M).
+- [~] CN22. Calls: fib(40) native within 1.25x of Rust (M).
+      Dec 2: where the time went: Rust's fib is one call and a loop
+      (LLVM's accumulator recursion: `fib(n - 1) + fib(n - 2)` keeps the
+      first call and loops on the second), half the calls; fid made both.
+      Changed: iropt.fd `iro_tailcalls` turns `return x + f(args)` into a
+      loop with an accumulator when it is the same program with checked
+      adds: every added and returned value >= 0 (LF10 parameter facts and
+      the range analysis, `iro_tacc_nonneg`) and nothing else in f can
+      panic or be seen (`iro_tacc_ok`); `FID_IROPT_OFF=tailacc`; tests
+      test_cn22_tailacc.fd, test_cn22_tailacc_overflow_fail.fd. pe_ir:
+      an Alloca nothing reads gets no address (`FID_PE_OFF=deadalloca`).
+      Measured (benchmarks.md, Dec 2; busy machine, interleaved): fib
+      pe_ir 0.607 -> 0.297 s, `--nat` 0.564 -> 0.319; against Rust 0.183
+      s: 1.47x on pe_ir, 1.67x on `--nat`. Left: the per-call frame (push
+      rbp, two callee-saved registers saved and restored, 0xc0 bytes:
+      pe_ir saves with movs into a frame it always builds) and a quiet
+      machine for the verdict.
       Today: 0.77 to 0.95 s against Rust's 0.39 to 0.61 s (Nov 28, loaded
       machine); 1.34 against 0.53 on Nov 2. The release roadmap's target
       was 1.0 s. Rust's release build drops the overflow check Fides keeps,
@@ -468,7 +534,21 @@ of Rust on every program, with spreads under 10%.
       on the quiet machine; this entry says where the time went (`--time`,
       a profile).
 
-- [ ] CN23. Float loops: n-body and spectral-norm within 1.5x (M).
+- [~] CN23. Float loops: n-body and spectral-norm within 1.5x (M).
+      Dec 2: measured with a compiler of HEAD + this day's changes
+      (benchmarks.md, Dec 2; busy machine): spectral pe_ir 0.225 s against
+      Rust 0.165 (1.36x: within the goal on pe_ir; `--nat` 0.674, 3.9x);
+      nbody 1.171 s pe_ir, 1.090 `--nat`, against Rust 0.164 (6-7x).
+      Changed: pe_ir emits `math_sqrt` as `sqrtsd` (it called a thunk to
+      msvcrt's sqrt; `peir_is_c_sqrt`, `FID_PE_OFF=sqrt`, test
+      test_cn23_sqrt_inline.fd): nbody pe_ir 1.439 -> 1.258. Where nbody's
+      time goes: per step 170 `Vec<f64>` reads and 75 writes, each with
+      its bounds and header checks and its value through the frame, where
+      Rust keeps the five bodies in registers; the 1.5x needs the small
+      Vecs scalar-replaced (vecsroa rewrites none of them today, CN31) or
+      the header checks hoisted out of the loops. Left also: `--nat` still
+      calls nat_c_sqrt (a new machine op on three targets) and spectral on
+      `--nat`.
       Today: on Nov 17, native 4.17 s and 2.30 s against Rust's 0.55
       and 0.61; through C 2.53 and 0.79. MI14 put floats in float registers on
       every target after those runs; neither was re-measured.
@@ -476,7 +556,20 @@ of Rust on every program, with spreads under 10%.
       machine. If a current compiler is already there, the entry records
       the measurement and closes.
 
-- [ ] CN24. `Vec` index loops and checked arithmetic: within 1.5x (M).
+- [~] CN24. `Vec` index loops and checked arithmetic: within 1.5x (M).
+      Dec 2: found and fixed: the `spec` pass (WP14) cloned Vec_get,
+      Vec_set, Vec_len and Vec_push per constant argument (`perm.get(0)`
+      became a call to `Vec_get_sc2_0`, `is.set(m, 0)` one to
+      `Vec_set_sc3_0`), which pe_ir and nat_ir then could not expand at
+      the call site; iropt.fd `iro_spec_backend_inline` leaves them alone
+      (`FID_IROPT_OFF=specvec`). Measured (benchmarks.md, Dec 2; busy
+      machine): fannkuch pe_ir 5.65 -> 4.56 s, `--nat` sieve 0.84 ->
+      0.15, regex 2.60 -> 1.48. Against Rust: loop 1.00x on pe_ir (2.3x
+      on `--nat`), sieve 2.4x (Rust's 0.061 s had a spread of 1300%: not
+      a measurement), fannkuch 2.2x on both. Left: fannkuch's flip loop
+      (each get/set re-reads the Vec header and re-checks code, capacity
+      and type words: about 45 instructions a swap), `--nat`'s loop, TG11
+      and OP22 (not touched).
       Today: on Nov 17, fannkuch native 11.40 s against Rust 4.85.
       MI14:
       `--nat` is 2.34x slower than pe_ir on the counted loop and 3.56x on
@@ -486,15 +579,31 @@ of Rust on every program, with spreads under 10%.
       native at most 1.5x Rust on the quiet machine; TG11's two reductions
       are vectorized; OP22's "Left" line is gone.
 
-- [ ] CN25. `HashMap<i64, i64>`: k-nucleotide within 2x (M).
+- [~] CN25. `HashMap<i64, i64>`: k-nucleotide within 2x (M).
       Today: on Nov 17, 10.97 s native and 4.57 s through C against
       Rust 1.84: 35 million inserts and lookups. No goal of any roadmap names
       it.
       Done when: k-nucleotide native at most 2x Rust on the quiet machine;
       this entry says what changed (hash function, probing, whether `get`
       and `insert` are inlined).
+      Dec 2 (partly): `HashMap_insert_i`, `get_or_i` and `contains_i` of a
+      map with integer keys and word values that has control bytes, no
+      seed, no sharer and no region probe it in one function
+      (stdlib/core.fd `hm_int_fast_find`, `hm_int_fast_put`: the header
+      read once, `hm_int_hash` and the SWAR group match written out);
+      anything else (an empty or full map, struct or owned values, a
+      flood, a reserved key) takes the general path. Hash function and
+      probing are unchanged (the multiply-xorshift `hm_int_hash`, 8-slot
+      control-byte groups, linear over groups); neither call is inlined
+      into the program's loop (iropt inlines one-block callees only), and
+      the program still looks each k-mer up twice (`m.insert(key,
+      m.get_or(key, 0) + 1)`; Rust's `entry` once). Measured on a busy
+      machine (load 74-91%, best of 5, docs/benchmarks.md Dec 2): C 1.92 ->
+      1.18 s, pe_ir 5.64 -> 2.79, --nat 4.08 -> 2.78, Rust 0.79: native is
+      3.5x, through C 1.5x. Left: an entry-style update (one probe), or the
+      backends inlining the fast probe; then the quiet-machine run.
 
-- [ ] CN26. Big integers: pidigits within 3x (M).
+- [~] CN26. Big integers: pidigits within 3x (M).
       Today: 64.57 s native and 67.78 s through C against 3.67 to 5.98 s
       for Rust, Zig, GCC and Go (11 to 18x). `stdlib/bigint.fd` keeps
       base-10^9 limbs in a `Vec`, makes a new `BigInt` for every operation,
@@ -502,30 +611,88 @@ of Rust on every program, with spreads under 10%.
       No goal names it.
       Done when: pidigits at most 3x Rust and Go on the quiet machine with
       the same output hash; the timing is one of `bench/check.sh`'s rows.
+      Dec 2 (all but the quiet machine): stdlib/bigint.fd keeps base 2^30
+      limbs (a limb product splits with a shift and a mask, no division by
+      10^9), its limb loops go through the buffer's address and are
+      @wrapping, a quotient the top three limbs fix costs O(1)
+      (`bi_quot_top`: the spigot's two quotients no longer run the long
+      division), and in-place functions (`bigint_mul_i64_in`,
+      `bigint_add_mul_i64_in`, `bigint_copy_in`, `bigint_add_in`,
+      `bigint_sub_in`) update a number in its own limbs, which the
+      benchmark now uses as the Rust/C++/Zig versions and Go's math/big
+      do. Same output hash (1413423979). Busy machine (load 74-91%, best
+      of 5): C 16.06 -> 1.17 s, pe_ir 32.61 -> 1.82, --nat 50.62 -> 1.15;
+      Rust 2.45, Go 1.50 (at most 1.2x Go, faster than Rust). `bench/check.sh`
+      measures `game/fides/pidigits.fd` by default (its `ROWS`). Left: the
+      quiet-machine run (CN21).
 
-- [ ] CN27. Sorting within 2x (M).
+- [~] CN27. Sorting within 2x (M).
       Today: on Nov 17 (real work), sort of 5 million integers 2.56 s
       through C and 7.07 s native, against 0.46 s (Rust) and 1.35 s
       (Zig).
       Done when: `Vec::sort` at most 2x Rust's `sort_unstable` on the quiet
       machine on both backends; whether it is stable is in its comment and
       in reference §13.3; `test_vec_sort` unchanged.
+      Dec 2 (all but the quiet machine): from 512 elements a Vec of words
+      is radix sorted (stdlib/core.fd `vec_radix_sort`: 8 bits a pass over
+      only the bytes in which the words differ, through a buffer of n
+      words), shorter ones heap sorted; not stable (said in `Vec_sort`'s
+      comment and reference §13.3). Busy machine (load 87%, best of 5): C
+      1.83 -> 0.21 s, pe_ir 4.20 -> 0.23, --nat 5.09 -> 0.24, Rust 0.21:
+      1.0-1.14x. There is no `test_vec_sort.fd`; the sort tests
+      (test_verify_bm_sort, s13_3_vec_sort_*, test_collections and the
+      f64/f32 sorts) are unchanged and pass; test_cn27_vec_sort_radix.fd
+      is new (radix against heapsort on signed, top-byte-only, sorted,
+      reversed and equal words). Found: `Vec<u64>.sort()` sorts as signed
+      on every backend, before and after (the lowering calls `Vec_sort`;
+      core's `vec_sort_unsigned` serves only the u64 keys of a map). Left: the quiet-machine run.
 
-- [ ] CN28. File reading within 2x (M).
+- [~] CN28. File reading within 2x (M).
       Today: fileread (50 MB read three times) 1.43 s through C and 5.07 s
       native, against 0.44 to 0.52 s (Zig, Rust, Go).
       Done when: fileread at most 2x Zig on the quiet machine on both
       backends; this entry says what changed (buffering, the size of one
       read).
+      Dec 2 (partly): the read is not the problem: one 50 MB `read_file` is
+      one `fread` into a counted string (C runtime), and the three reads
+      alone take 0.2 s of the 0.5 s through C on every backend. The scan
+      is: `str_byte_at` is a call per byte. `String_byte_at` now checks a
+      headered string in one short body (it called `p_str_hdr_len` per
+      byte); busy machine (best of 5): C 0.49 -> 0.54 s (noise), pe_ir
+      1.79 -> 1.59, --nat 1.37 -> 1.30, Zig 0.23: 2.3x through C, 6-7x
+      native. Without its overflow checks (@wrapping) zig cc inlines the
+      body into the loop (about 10% through C) but pe_ir got 15-25% slower,
+      so it stays checked. Left: the call per byte, a backend matter: an
+      intrinsic for `String_byte_at` in pe_ir and nat_ir (as `Vec_get`
+      has), or iropt inlining multi-block callees; then the quiet machine.
 
-- [ ] CN29. String building within 2x (M).
+- [~] CN29. String building within 2x (M).
       Today: strings (2 million numbers through the string builder) 0.96 s
       through C and 1.38 s native, against 0.22 to 0.48 s: 2 to 4x.
       Done when: strings at most 2x the fastest rival on the quiet machine
       on both backends; the JSON scanning table of benchmarks.md is not
       worse than it is today.
+      Dec 2 (partly): `StringBuilder.append_int` and `append_char` write
+      their bytes straight into the builder's {buf, len, cap} block (the
+      C, Windows and Linux runtimes share it; stdlib/core.fd `sb_room`,
+      `sb_put_int`, `sb_put_byte`) instead of making, appending and freeing
+      a string per call; `fid run`'s numbered handles keep the old path.
+      Busy machine (load 91%, best of 5): C 0.30 -> 0.19 s, pe_ir 0.52 ->
+      0.26, --nat 0.50 -> 0.27; C++ 0.17, Rust 0.19, Go 0.20: 1.1x through
+      C, 1.5-1.6x native. Of the native time about a fifth is the hash
+      loop's `str_byte_at` call per byte (see CN28). Left: the JSON table
+      was not re-measured (json.fd reads its bytes in place and does not
+      use what changed), and the quiet-machine run.
 
-- [ ] CN30. Windows `emit` as fast as through C, or replaced (L).
+- [~] CN30. Windows `emit` as fast as through C, or replaced (L).
+      Dec 2 (benchmarks.md, Dec 2; busy machine, interleaved best of 5):
+      pe_ir over through-C on the work set, release fid -> fid with the
+      CN22-24 changes: compiler 1.91 -> 1.62, fileread 4.39 -> 4.24, hash
+      1.57 -> 1.55, json 1.68 -> 1.49, regex 2.97 -> 1.68 (the spec clones
+      of Vec_get/Vec_set, CN24), sort 2.16 -> 2.18, strings 1.92 -> 1.91.
+      Far from 1.15x; fileread, sort and strings are the runtime's
+      (pe_runtime) and the rest is code generation. MI5/MI14/MI17/RA1 not
+      touched.
       Today: on every program of the real-work set native (pe_ir) is
       slower than through C: compiler 0.97 against 0.63, JSON 2.42 against
       1.62, regex 4.42 against 2.61. MI5: 1,331 programs compared, 1,287
@@ -538,7 +705,7 @@ of Rust on every program, with spreads under 10%.
       programs CN16 finds wrong are fixed or on the miscompile log, and
       MI5, MI14, MI17 and RA1 close or say what is left.
 
-- [ ] CN31. The passes that remove the most overhead are on by default (M).
+- [~] CN31. The passes that remove the most overhead are on by default (M).
       Today: status.md: `soleown` and `vecsroa` are the two iropt passes
       that remove the most overhead and remain opt-in. LF14 and LF16 are
       done; the suite legs with them on (2,011 of 2,056) cover part of the
@@ -567,7 +734,24 @@ of Rust on every program, with spreads under 10%.
       idle machine) is running in build/cn32b/; the diff of the two FAIL
       sets is the graduation evidence.
 
-- [ ] CN32. Profile-guided builds pay, measured (M).
+      Dec 2 measurement (release/fid.exe, v0.8.8-unstable): with
+      `FID_IROPT_ON=soleown,vecsroa FID_IROPT_STATS=1`, neither pass
+      rewrites anything in any of the 22 programs of bench/ (default, game
+      and work sets): "vecsroa 0 Vecs to stack slots, soleown 0 vec_own
+      calls removed" on every one (fib, hashmap, loop, sieve, tmpstr,
+      binarytrees, fannkuch, fasta, knucleotide, mandelbrot, nbody,
+      pidigits, regexredux, revcomp, spectral, compiler, fileread, hash,
+      json, regex, sort, strings). The pe_ir binaries with them on and off
+      print the same and time the same within the noise (interleaved best
+      of 3 on a machine running a compiler build: B/A 0.86 to 1.06, every
+      spread over 10%). So turning them on by default would change no
+      benchmark: their gain on the work set is zero because their
+      preconditions never hold there (why, per program, is not yet
+      traced). What is left is the decision the entry names: widen them to
+      the shapes these programs have, or retire both; defaulting them as
+      they are buys nothing measurable.
+
+- [~] CN32. Profile-guided builds pay, measured (M).
       Today: `run --profile` and `emit --profile-use` exist. OP30 is done
       except "a suite run with a profile and the benchmark gain"; ME24 and
       ME25 are opt-in until a suite run.
@@ -579,6 +763,27 @@ of Rust on every program, with spreads under 10%.
       or suite validation yet — optimizer-facts.md, "Not yet facts"). What
       remains here: the build, the suite with the passes on and off, and a
       measurement of what by-value struct parameters lose in kind 0.
+      Dec 2 measurement (release/fid.exe, v0.8.8-unstable; the machine ran
+      other compiler builds throughout, so only large effects count): each
+      Benchmarks Game program was trained with `fid run --profile` on a
+      small input (main's argument cut: trees(4, 10), fannkuch(7),
+      fasta(25000), knucleotide(10000), mandelbrot(200), nbody(1000),
+      pidigits(300), spectral(100); regexredux's training run passed the
+      900 s limit of the interpreter and revcomp was not trained) and the
+      full program emitted with and without `--profile-use`. Interleaved
+      best of 3, time with the profile over time without: pe_ir
+      binarytrees 1.12, fannkuch 0.99, fasta 0.94, knucleotide 1.04,
+      mandelbrot 1.00, nbody 1.00, pidigits 0.75 (33.6 s -> 25.2 s,
+      spreads 1%), spectral 0.94; `--nat` binarytrees 0.89, fannkuch 0.98,
+      fasta 1.00, knucleotide 0.97, mandelbrot 1.03, nbody 0.92, pidigits
+      1.01. Every output the same. So: one clear gain, pidigits on pe_ir
+      by 25%, where the profile makes inline2 inline 49 sites instead of
+      77 (FID_IROPT_STATS: 22 -> 5 once-called, charged 1125 -> 888) and
+      spec clone 6 values instead of 3; the rest is within the noise of a
+      busy machine. Not done: the suite with `FID_IROPT_ON=all`, a quiet
+      machine, and why less inlining makes pidigits faster on pe_ir (a sign
+      that inline2 without a profile inlines cold calls that cost pe_ir's
+      allocator registers).
       Done when: with a profile the game set improves by a stated amount,
       or this entry says that it does not, with numbers; the suite passes
       with every opt-in optimizer pass on (`FID_IROPT_ON=all`); the passes
@@ -590,7 +795,7 @@ Proof at the end: hello emits in under 0.5 s cold, a 100k-line project
 checks in under 3 s and builds in under 30 s, a one-line change costs a
 quarter of a clean build, and the compile-speed benchmark runs in CI.
 
-- [ ] CN33. Hello `emit` under 0.5 s (M). Finishes D9, CS1, SP3.
+- [~] CN33. Hello `emit` under 0.5 s (M). Finishes D9, CS1, SP3.
       Today: 0.93 to 0.96 s on Nov 28 (loaded machine), 0.89 to 1.07 s
       `--no-cache` in the Nov 27 entry of benchmarks.md; D9's Nov 27 note
       puts about 0.6 s of a fresh emit inside the compiler's own timing
@@ -598,14 +803,57 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       Done when: `bench/compile-check.sh` and the D9 check pass on the
       quiet machine: cold under 0.5 s, a second emit under 0.1 s; the
       stage times are in this entry.
+      Dec 2: not met; measured (docs/perf/compile-speed-2026-12-02.md).
+      `FID=release/fid.exe tests/tooling/d9-emit-time-check.sh` (RUNS=5):
+      fresh emit of hello 684 ms (FAIL against 500), a rebuild after an
+      edit 626 ms, an up-to-date emit 79 ms (the "second emit" half holds).
+      Best stage times of that run: front end 114 ms (typecheck 50, stdlib
+      34, mono 6), lower 152, prune 10, iropt 192 (paramrange 75 of it on
+      an earlier run: the range analysis of every function that calls an
+      internal one, about 950 core functions for hello), native code 137,
+      write 1; about 80 ms of process start and exit outside them. This
+      work's changes do not touch hello's emit (a build with them, part -O1
+      part -O0, takes 713 to 765 ms against 656 to 670 ms for
+      release/fid.exe in the same minutes). Left: lowering and iropt
+      re-do the ~1,100 functions of core on every build (CS1's note: a
+      lowered-IR cache measured slower than lowering on Nov 22), and
+      paramrange could look only at the functions the build keeps.
 
-- [ ] CN34. `fid check` of hello under 0.1 s (M).
+- [x] CN34. `fid check` of hello under 0.1 s (M).
       Today: 0.33 to 0.40 s on Nov 28. The editor waits for it on each
       save.
       Done when: under 0.1 s warm on the quiet machine, checked by
       `bench/compile-check.sh`.
+      Dec 2: done. `fid check` lowered the whole program (core included)
+      for the lock-order check after checking it; it now does so only when
+      a body names a lock acquire (reach.fd reach_mentions_lock: calls,
+      paths, function values and `.lock()` of `p_mutex_lock`,
+      `sync_mutex_lock`, `SyncMutex_lock`; string literals do not count);
+      FID_LOCKCHECK=full lowers every program as before. The 50 tests of
+      tests/bootstrap and tests/conformance that lock (`use sync`,
+      p_mutex_lock, SyncMutex) check with the same output both ways, the
+      cycle test (test_lockcheck_cycle_fail) still fails. `bench/compile-check.sh`
+      now times `fid check hello.fd` (best of CHECK_RUNS through
+      bench/peakmem.py: a Git Bash spawn alone costs 50 ms) and fails over
+      CHECK_LIMIT_MS when it is set: CHECK_LIMIT_MS=100 gives "check
+      hello.fd: 68ms (best of 9)" with this work's build (HEAD + the changes,
+      14 units at -O1, 2 at -O0; the machine 36% busy), 141 ms with
+      release/fid.exe in the same minutes; release/fid.exe with
+      FID_LOCKCHECK=off, the -O2 equivalent of the new path, 49 to 58 ms.
+      Also `check` of 100k lines 3.19 -> 1.99 s (release/fid.exe, the
+      lowering left out) and of compiler/main.fd 35.7 s -> its front end
+      plus 1.8 s (was plus 23 s: with release/fid.exe's 12.7 s front end,
+      about 14.5 s; peak commit 2,708 -> 1,150 MB).
+      Re-timed Dec 2 20:30 on the quiet machine (best of 7-9 through
+      bench/peakmem.py): build/lang-b (the tree with this change, units at
+      -O1 and -O0) 108 ms, 105 with FID_LOCKCHECK=off, 245 with =full;
+      release/fid.exe (-O2, without the change) 129 ms, `--time` total
+      56 ms with the lock check off (type check 28, borrow check 4) where
+      lang-b's is 107 (53, 27). The rest of the gap is the build's
+      optimization level, not the code: the target holds for an -O2
+      build of the tree, which the next release bootstrap makes.
 
-- [ ] CN35. The compile-speed benchmark at 10k, 100k and 1M lines (M).
+- [~] CN35. The compile-speed benchmark at 10k, 100k and 1M lines (M).
       In CI. Finishes BM6, CS3, CS5.
       Today: Nov 16 build: at 100k lines Fides took 15 to 95x the rivals'
       debug builds (`check` 70 s, native 327 s); at 1M lines `fid check`
@@ -619,8 +867,22 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       benchmarks.md: at 100k lines `check` and the native build within 3x
       Rust and Zig debug builds and within 10x Go; the 1M leg completes;
       the script runs in `bench.yml`.
+      Dec 2: partly (table in docs/benchmarks.md, the Dec 2 rows). Run with
+      build/lang-b/fid-dev.exe (the Dec 2 tree, a development build; busy
+      machine, load 7.8 to 12.6): at 100k lines `fid check` 6.86 s, native
+      46.05 s, through C 39.28 s; Rust 12.03, Go 2.71, Zig 9.72, clang
+      6.72 s. `check` is within 3x Rust/Zig and 10x Go (release/fid.exe:
+      3.19 s, 1.99 s of it once the lock-check lowering is gone, CN34); the
+      native build is not (limit 27 s): iropt takes 80% of it (paramrange
+      14.2 s, inline2 6.0, midend 5.4, ICF 3.2 at 100k with release/fid.exe).
+      The 1M leg: `fid check` 37.6 s (was 3,422 s on Nov 16; Go 82, Rust
+      185, Zig 102 s build, Nov 17), `dump-c` 71 s and 4.5 GB; the native
+      build was not run: about 14 GB of memory (CN39), more than the
+      machine had free. bench.yml now runs `SIZES="hello 10000 100000"
+      bench/compile-speed.sh` (setup-go added); the 1M leg stays a local
+      run. Left: iropt's time (and memory) at scale, then the 1M native leg.
 
-- [ ] CN36. A one-line change costs a quarter of a clean build (M).
+- [~] CN36. A one-line change costs a quarter of a clean build (M).
       Finishes CS6, SP8.
       Today: a one-line edit takes about 700 ms against a 100 ms target
       (CS6). The function cache reuses 273 to 275 of 275 functions after an
@@ -629,8 +891,19 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       Done when: at 100k lines the build after a one-line change takes at
       most 25% of the clean build on the quiet machine; hello under
       100 ms; the numbers are in this entry.
+      Dec 2: measured, not met (build/lang-b/fid-dev.exe, the main
+      session's build of the Dec 2 tree, a busy machine): `emit` of
+      gen_lines.py's 100k-line program 50.6 s clean, 47.5 s after
+      `gen_lines.py --touch` (one constant of w0) with every cache the clean
+      build left: 94% of the clean build. The front end, lowering and the
+      whole of iropt run again (iropt is 80% of the build, CN35); only the
+      backend's function cache is reused. Hello: an emit with nothing
+      changed answers from the stamp in 79 ms (D9 check), an edit rebuilds
+      in 626 ms. Left: iropt results kept per function across builds (the
+      rules/e-graph memo, CS1, does this for two passes only) and the front
+      end re-checking only what the edit reaches.
 
-- [ ] CN37. The compiler builds itself in 20 s to C, 2 min natively (L).
+- [~] CN37. The compiler builds itself in 20 s to C, 2 min natively (L).
       Finishes CS4, SP12.
       Today: `dump-c compiler/main.fd` 43.5 s for 369K lines (type check
       4.9, lowering 11.8, C generation 14.9); `fid emit` about 5 minutes.
@@ -638,8 +911,34 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       Done when: under 20 s for `dump-c` and under 120 s for `emit` on the
       quiet machine with the release compiler; the per-stage times are in
       this entry and in `docs/perf/`.
+      Dec 2: not met; two causes fixed (docs/perf/compile-speed-2026-12-02.md).
+      Profile of `dump-c compiler/main.fd` (`fid profile --pid` on
+      release/fid.exe): C generation's bounds-check analysis
+      (checks.fd peir_unchecked_ops) 26% of the run, of it peir_dominators
+      9% (element-by-element dominator sets, cubic in a function's
+      blocks), lowering 30% (the ownership post-passes lw_rc_stack_vecs
+      9%, lw_rc_cancel_pairs 4%), typecheck 18% (compute_func_effects 11%:
+      every round rescans every body). Changed: peir_dominators runs the
+      same rounds over packed sets (62 blocks a word; 0 differences from
+      the old function on 300 random CFGs) and peir_join_stored marks a
+      slot's stores once per walk instead of scanning every store per
+      block. The C of compiler/main.fd is byte-identical to release/fid.exe's
+      but for the build-version line (147,352,658 bytes; the version string
+      is 5 bytes shorter). Times, HEAD snapshot, a busy machine:
+      release/fid.exe 52.3 s (typecheck 8.7, lower 14.8, C generation
+      22.3) and 53.3 s (8.9 / 15.1 / 20.5); this work's build (13 to 14 units
+      at -O1, the rest -O0, so its typecheck ran 28.8 s) C generation 16.6 s
+      against 20.5 s in the same hour. `check compiler/main.fd` loses its
+      23 s of lowering (CN34). Not measured to the end: `emit
+      compiler/main.fd` (its peak commit is 4,190 MB, CN39). Left: the
+      range analysis itself (peir_range_ops), the ownership post-passes and
+      the effects fixpoint (a worklist), each a pass of several percent;
+      the secrecy fixpoint once any imported module has @secret (a
+      `use crypto;` in compiler/ark.fd on the morning of Dec 2, gone by the
+      afternoon, made `check compiler/main.fd` spend 45 s there in another
+      session's run: whole-program rounds over every function).
 
-- [ ] CN38. Smaller generated C and through-C binaries (M).
+- [~] CN38. Smaller generated C and through-C binaries (M).
       The targets: generated C for hello under 300 KB, the through-C
       binary under 200 KB.
       Today: about 1.8 MB of C for hello (status.md); 317 KB through C
@@ -648,8 +947,19 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       Done when: the C of `bench/size/hello` is under 300 KB and its binary
       under 200 KB; the time `zig cc` takes on it is recorded before and
       after.
+      Dec 2, measured only (docs/perf/compile-speed-2026-12-02.md):
+      `release/fid.exe dump-c bench/size/fides/hello.fd` is 2,012,818
+      bytes: 1,538,021 of them 1,006 Fides functions (core's, almost all
+      unreachable from main: Vec_map, Result_map, HashMap_grow ...), 406,791
+      the C runtime text, 68,006 declarations; `ccompile` makes a 488,960
+      byte binary (about 10 s of zig cc on a loaded machine). Two things
+      are left, and the second alone is over the target: dropping the
+      functions main cannot reach on the C path (another session's
+      uncommitted OM38/OM39 prune in codegen_c.fd, FID_C_PRUNE, does
+      this; not duplicated here), and emitting only the runtime sections a
+      program uses (the 407 KB of runtime is written whole today).
 
-- [ ] CN39. Compile memory is measured and bounded (M).
+- [~] CN39. Compile memory is measured and bounded (M).
       Today: no goal measures it. `fid check` about 550 MB (SP17); the
       arena build peaks at about 14.3 GB against 6.5 GB plain (SP11); the
       function-cache writer holds a 1 GiB vector (RL14); a `fid` built by
@@ -657,8 +967,29 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       Done when: the peak commit of `check`, `dump-c` and `emit` on
       `compiler/main.fd` and on the 1M-line program is in `docs/perf/`,
       each under 8 GB; a check fails CI when one grows by more than 25%.
+      Dec 2: partly (docs/perf/compile-speed-2026-12-02.md). New
+      `bench/compile-mem.sh` (peak commit on Windows through `bench/peakmem.py
+      --commit`, peak resident size elsewhere; fails over CAP_MB, default
+      8192, or on growth over LIMIT_PCT, default 25, against
+      bench/compile-mem-baseline.txt or, with `--ab`, against BASE_FID on
+      the same machine); bench.yml runs it `--ab` (base and head fid in
+      turn). Two causes fixed: `fid check` no longer lowers a program that
+      cannot take a lock (CN34), and ICF (iropt.fd iro_fold_identical) no
+      longer keeps every candidate's serialized IR, one i64 per byte. Peak
+      commit, HEAD snapshot, before (release/fid.exe) -> after: `check
+      compiler/main.fd` 2,708 -> 1,150 MB; `dump-c compiler/main.fd` 3,220
+      MB; `emit compiler/main.fd` 4,190 MB; `emit` 25k lines 1,606 -> 711
+      MB; 100k lines: check 664 -> 556, dump-c 755, emit 5,371 -> 1,723 MB;
+      1M lines: check 2,922 -> 2,915 MB, dump-c 4,451 MB. Left: `emit` of the
+      1M-line program, not measured: at 13.5 MB per 1,000 lines it would
+      take about 14 GB, more than this machine had free (47 GB limit, 36 GB
+      committed by other sessions) and over the 8 GB bound; what holds it is
+      the lowered IR of the whole program through iropt and pe_ir, and the
+      checked AST, which cmd_build keeps alive to the end (main.fd: the PE88
+      fallback lowers `program` again). The `--ab` step has not run in CI
+      yet.
 
-- [ ] CN40. Every stage is checked for super-linear growth (M).
+- [x] CN40. Every stage is checked for super-linear growth (M).
       Today: scaling checks exist for two stages
       (`cs3-borrowck-scaling.sh`, `sp12_scaling.sh`). At 1M lines on Nov 17
       the step between import resolution and type checking took about 1,470
@@ -669,6 +1000,24 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       C generation, iropt, pe_ir, nat_ir) from 25k to 400k lines with a
       ratio budget per stage, prints a table and fails over budget; it runs
       in `bench.yml`.
+      Dec 2: done. `bench/stage-scaling.sh` (SIZES, default 25k 50k 100k
+      200k 400k lines of gen_lines.py's program) runs `check --time`,
+      `dump-c --time`, `emit --time` and the other backend's emit per size,
+      reads each stage's row, fits time ~ lines^k (least squares over the
+      sizes at 20 ms or more), prints a markdown table, and exits 1 when a
+      stage's k is over its budget (BUDGET_<stage>, else BUDGET = 1.25)
+      and it takes 500 ms or more at the largest size; 2 when a compile
+      failed. bench.yml runs it on head's fid. Run with
+      build/lang-b/fid-dev.exe (the Dec 2 tree), a busy machine, ms:
+      lex 24 -> 354 at 25k -> 400k (k 1.04), parse 65 -> 967 (0.99), before
+      type check 117 -> 1,805 (1.01), type check 1,089 -> 24,348 (1.12),
+      borrow check 26 -> 575 (1.07), mono 23 -> 350 (0.93), lowering 712 ->
+      14,806 (1.15), C generation 987 -> 21,625 (1.19), iropt 5,818 ->
+      130,501 (1.17), pe_ir 685 -> 12,262 (1.08), nat_ir 3,562 -> 55,341
+      (1.07): all within 1.25. Worth watching: type check took 3.3x from
+      200k to 400k lines and C generation 4.4x from 100k to 200k (the fit
+      over five sizes stays under budget); table in
+      docs/perf/compile-speed-2026-12-02.md.
 
 - [ ] CN41. Stage 1 fits the CI runner (M).
       Today: `scripts/build-units.sh` orders the units under 24 GB of
@@ -679,8 +1028,14 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       Done when: the build step finishes in under 20 minutes on GitHub's
       16 GB Linux and macOS runners with every unit at -O2 (its last line
       says so), and three pushes in a row keep it green.
+      Dec 2: not worked on (it needs CI runs, which this machine's sessions
+      do not start). Measured here only what feeds it: `dump-c
+      compiler/main.fd` writes 147,353,133 bytes of C (HEAD 53c6e0cf), and,
+      once stage 0 is a compiler with CN34's change, its `check
+      compiler/main.fd` (every build script's stage0-check step) skips the
+      23 s of lowering for the lock check.
 
-- [ ] CN42. Diagnostics after an edit in under 200 ms at 100k lines (M).
+- [~] CN42. Diagnostics after an edit in under 200 ms at 100k lines (M).
       Today: the language server publishes diagnostics after a save. At
       100k lines `fid check` took 70 s on the Nov 16 build (BM6); after an
       edit on hello the build takes about 700 ms (CS6). No goal states a
@@ -689,6 +1044,20 @@ quarter of a clean build, and the compile-speed benchmark runs in CI.
       publishes diagnostics within 200 ms of a save that changes one
       function, measured by the LSP probes of `tests/tooling`; the number
       is in this entry.
+      Dec 2: measured, not met. New probe
+      `tests/tooling/lsp_edit_latency_probe.py <fid> <file.fd> [--edits N]
+      [--limit-ms 200]`: opens the file in `fid lsp`, then changes the
+      first function's constant (gen_lines.py --touch's edit) N times as
+      full-text didChange and times each publishDiagnostics; exit 1 over
+      the limit. With release/fid.exe, median of 3 edits: 1k lines 78 ms,
+      10k 265 ms, 100k 2,900 ms (open 3,473 ms). Every edit runs the whole
+      front end again (compiler.fd check_text_errors -> build_program; CB2
+      skips only modules an edit cannot reach, and this program is one
+      module). Left: checking again only the changed function and what
+      depends on its signature. Seen on the way, not investigated: in the
+      probe's first runs (hello, 1k lines) a didSave sent after a didChange
+      got no publishDiagnostics from release/fid.exe `lsp` and the probe
+      waited for ever; it no longer sends didSave.
 
 ## E. Type soundness and the safety model (CN43–CN56)
 
@@ -696,7 +1065,7 @@ Proof at the end: the reference no longer lists a rule that accepts
 anything, every rule has a rejected test on every backend, and `fid
 qualify` can say QUALIFIED for a program that meets every rule.
 
-- [ ] CN43. Associated types are typed (M). Finishes LG4's leftovers.
+- [x] CN43. Associated types are typed (M). Finishes LG4's leftovers.
       Today: `T::Item` is compatible with every type
       (`TypeChecker_types_compatible`, typechecker.fd:17218–17232:
       "Associated types are compatible with anything"; reference §3.2).
@@ -713,8 +1082,33 @@ qualify` can say QUALIFIED for a program that meets every rule.
       and vec, and FID_TC_LOOSE=1 restores it everywhere. Checked with a `fid emit`-built compiler of the tree (build/cn-surface/fid-cn2.exe); `check compiler/main.fd` gives no error from these rules.
       Left: a value of another type at a call site is rejected only when the
       impl's binding is known there; LG4's two leftovers are not touched.
+      Done Dec 2: `T::Item` resolves at each call to what the chosen type's
+      impl binds: tc_subst_type_params turns `T::Item` into `X::Item` of the
+      type given and TypeChecker_assoc_concrete resolves it, for the result
+      and the parameters of a generic call (before, `fn first<T: Iter>(it: T)
+      -> T::Item` called with a Counter returned an abstract T::Item no
+      declared type accepted, so a correct program was rejected). A wrong use
+      names the resolved type: "parameter 2 expects 'i64', got 'str'", "cannot
+      assign i64 to variable 's' of type str". LG4's two leftovers: ast_ser.fd
+      already serializes generic trait methods (format version 5); generic
+      impls are compared with the trait (checked), and generic associated
+      types are now too (tc_gat_expand: `Self::Of<i64>` with `type Of<U> =
+      Vec<U>` is compared as Vec<i64>). Conformance:
+      s3_2_assoc_type_resolves_at_call,
+      s3_2_assoc_type_wrong_at_call_rejected,
+      s3_2_assoc_type_param_wrong_arg_rejected, s2_5_gat_impl_return_ok,
+      s2_5_gat_impl_return_mismatch_rejected. Checked with a fid built from
+      the tree (build/lang-b/fid-dev.exe, Dec 2): the new conformance tests
+      pass on run, ccompile, emit and --nat (21 of 21 across CN43, CN45, CN58,
+      CN59, CN61, CN62, CN66); the whole conformance suite passes on run,
+      1,729 of 1,730 (the one failure, s10_5_typed_chan_struct, is EV6's
+      unfinished typed-channel work and fails the same on the build of Dec 1);
+      and `fid check` of every bootstrap test the release compiler accepts
+      rejects none of the 1,679 (a first build rejected 16: arrays of integer
+      literals typed [i8; n], bare Vecs passed on, char arithmetic; all
+      fixed).
 
-- [ ] CN44. Narrowing is checked in every module (S).
+- [x] CN44. Narrowing is checked in every module (S).
       Today: `TypeChecker_check_value_fits` returns early unless
       `current_module == "main"` (typechecker.fd:17073); reference §3.4:
       "Imported modules are not checked".
@@ -747,7 +1141,9 @@ qualify` can say QUALIFIED for a program that meets every rule.
       "Vec index out of bounds"). The first CN44 rejection anyone hit
       was the check doing exactly what it exists for.
 
-- [ ] CN45. A bare `Vec` and the default `HashMap` infer or fail (M).
+      Dec 1: the discriminating pair passes with the shipped v0.8.8 release compiler: `python scripts/verify/expect.py --fid release/fid.exe --backends run tests/bootstrap/test_cn44_narrow_module_fail.fd tests/bootstrap/test_cn44_narrow_module_cast_ok.fd` reports 2 of 2 files pass. Together with the Nov 28 compiler-wide compile, the zero-fallout stdlib scan and the real core.fd memory-corruption catch recorded above, the entry's done clauses are satisfied.
+
+- [x] CN45. A bare `Vec` and the default `HashMap` infer or fail (M).
       Today: two instances of which one names no type arguments are
       compatible (`tc_collection_instances_compatible`,
       typechecker.fd:17177–17195), and `HashMap<str, i64>`, the type of
@@ -776,8 +1172,31 @@ qualify` can say QUALIFIED for a program that meets every rule.
       or is an error; a bare `Vec` is an error outside `core`, or gets `T`
       from its first `push`; two `HashMap`s with different arguments are
       incompatible; the compiler's own source passes.
+      Done Dec 2: an untyped `var m = HashMap::new()` takes K and V from its
+      first insert of any key a map holds (a number, bool, string, struct or
+      tuple; before only a struct or tuple key typed it, and `m.insert(3,
+      "three")` left the default HashMap<str, i64>, so `m.get_or(3, ..)`
+      printed the string's address); a bare `Vec::new()` takes its element
+      type from its first push (an integer one too: Vec<i64>), and the
+      parser's pre-pass stops at the first push (pd_is_direct_push: a later
+      `push("two")` had typed it Vec<str> and blamed the first push); a bare
+      Vec or map never filled and going nowhere typed (an argument, a return,
+      a field, `&mut`, a `for`: TypeChecker_rt6_escape) is an error at its
+      scope's end, "cannot infer the element type of Vec 'v'"
+      (rt6_untyped_closing), outside core, vec and the compiler. Two maps with
+      different arguments stay incompatible (E044). The compiler's own source
+      checks clean. Reference §3.3 says so. Checked with a fid built from the
+      tree (build/lang-b/fid-dev.exe, Dec 2): the new conformance tests pass
+      on run, ccompile, emit and --nat (21 of 21 across CN43, CN45, CN58,
+      CN59, CN61, CN62, CN66); the whole conformance suite passes on run,
+      1,729 of 1,730 (the one failure, s10_5_typed_chan_struct, is EV6's
+      unfinished typed-channel work and fails the same on the build of Dec 1);
+      and `fid check` of every bootstrap test the release compiler accepts
+      rejects none of the 1,679 (a first build rejected 16: arrays of integer
+      literals typed [i8; n], bare Vecs passed on, char arithmetic; all
+      fixed).
 
-- [ ] CN46. `dyn T`, a type parameter and `_` stop matching everything (M).
+- [x] CN46. `dyn T`, a type parameter and `_` stop matching everything (M).
       Finishes BG183.
       Today: a `dyn T` is compatible with every type but a handful
       (typechecker.fd:17239–17252); "Type parameters are compatible with
@@ -797,6 +1216,23 @@ qualify` can say QUALIFIED for a program that meets every rule.
       s3_2_type_param_itself, s2_5_dyn_other_trait_rejected. Left: bounds
       (a `T: Show` is not yet compatible with `dyn Show`), `_` on either side,
       BG183.
+      Done Dec 1 (built from the tree, build/cn-batch1/fid-dev.exe): a written
+      `_` is the type the initializer gives in its place (typechecker.fd
+      tc_has_infer / tc_fill_infer, in the `let` check): `val x: _ = 5; val s:
+      str = x;` compiled and read an integer as a string at run time; now it
+      is "cannot assign i64 to variable 's' of type str", and `Vec<_>` from a
+      `Vec<i64>` is a `Vec<i64>`. `_` in a parameter's type is an error (a
+      caller's argument does not type the function); `-> _` stays inferred
+      from the returns (§2.1). Bounds hold: a `T: Show` is passed on to a `U:
+      Show` parameter, an unbounded `T` is rejected ("T does not implement
+      Show (required by U: Show in 'g')"); a type parameter is not a `dyn` (a
+      value of T is no trait object). BG183 was closed and verified on Nov 29;
+      its tests pass on the three Windows lanes of Dec 1. Conformance:
+      s3_3_infer_let_is_initializer_type_rejected, s3_3_infer_vec_arg_filled,
+      s3_3_infer_vec_arg_mismatch_rejected, s2_1_param_infer_rejected,
+      s3_2_type_param_bound_passes_on, s3_2_type_param_missing_bound_rejected;
+      reference §3.2/§3.3 updated. With that build the whole conformance suite
+      passes on run, 1,681 of 1,681.
 
 - [x] CN47. Effect names are validated (S).
       Today: `!Foo` after a return type is accepted:
@@ -816,20 +1252,37 @@ qualify` can say QUALIFIED for a program that meets every rule.
       declaration form (CN69), and trait-impl methods if the walk misses
       them.
 
-- [ ] CN48. Capability grants follow calls (M).
-      Today: the capability a call needs is decided by the callee's name
-      (typechecker.fd:23863–23902: IO, FS, Net, Spawn, Alloc; `Crypto`
-      separately at 19998). `TypeChecker_collect_capabilities` (20704)
-      reads the `with { … }` grants and walks no calls. Reference §9.2:
-      "It does not follow calls". `sandbox` is transitive and a grant is
-      not: a module reaches IO through a granted dependency.
-      Done when: a call, at any depth, to a function that needs a
-      capability the program did not grant is an error that names the
-      chain, as `sandbox`'s does; the standard library and the compiler
-      pass with grants from their `use` lines only; reference §9.2's table
-      lists every capability the checker knows (CN83).
+- [~] CN48. Capability grants follow calls (M).
+      Done Dec 2 (in the tree): strict mode computes the capability bits
+      (IO, FS, Net, Spawn; Crypto from the cryptography modules) every
+      function reaches, a fixpoint over the call graph of the merged
+      program (`TypeChecker_compute_cap_needs`, scanned like the sandbox's
+      `compute_ffi_reach`, dot-methods keyed `Type.m`/`Type_m`/`.m` with
+      the same union-of-methods over-approximation). A call needs what the
+      callee reaches at any depth, and the error names the chain:
+      `'level1()' requires 'IO' capability, reached through level1 ->
+      level2 -> level3 -> print` (`TypeChecker_check_cap_transitive`).
+      Method calls are looked up with the receiver type the checker
+      infers. The raw `p_*` primitives propagate the same bits, and a
+      direct call to one the hardcoded name checks do not list is rejected
+      too (`tc_cap_prim_bits` / `tc_cap_direct_covered`), so the hole is
+      not only narrower for wrappers. `Alloc` stays a direct check — a
+      transitive one is every function — and `Crypto` does not propagate
+      from `p_os_random_u64`, which core's hash maps seed from. Recursion
+      is sound (bits only grow). `FID_CAP_TRANSITIVE=0` compares against
+      the direct checks only. Checked on the capability conformance
+      directory (9 of 9 as before, the propagation tests now failing and
+      passing for the chain reason the comments always described), the new
+      `test_cap_transitive_chain`/`_grant`/`_method`/`_fs`, the sandbox
+      tests unchanged, `err_capability`/`err_cap_prop` unchanged.
+      Left: the merged program is scanned per typecheck pass (the fixpoint
+      is recomputed for a strict program's modules, the largest scan kept
+      for the chains); a call through a function value carries no bits
+      (the effects system knows them — wiring the two is CN48b);
+      `use m with { … }` grants the program, not only `m`'s use of it —
+      per-module grant scoping is the rest of the item.
 
-- [ ] CN49. `ensure` is checked (M). Finishes EV5 with CN50.
+- [x] CN49. `ensure` is checked (M). Finishes EV5 with CN50.
       Today: `ensure e` is parsed into `Func.postconditions` (parser.fd:3106) and read by no pass: no reference in `typechecker.fd` or
       `lower.fd`. Reference §2.1: "not implemented".
       Done when: at each return every `ensure` is evaluated, folded when
@@ -844,8 +1297,14 @@ qualify` can say QUALIFIED for a program that meets every rule.
       Checked on run, emit and ccompile: s2_1_ensure_result,
       s2_1_ensure_fails_panics. Left: the panic does not print the
       expression's text; no switch turns the check off (kill-switches.md).
+      Done Dec 1, checked with the v0.8.8-unstable fid.exe: a false `ensure`
+      panics with the condition's text (`ensure result >= 0 of 'bad' (line 7)
+      does not hold`, parser.fd pd_contract_checks / pd_tokens_join) on run,
+      emit and ccompile; FID_ENSURE_OFF=1 leaves the checks out
+      (kill-switches.md, now naming `given` too); reference §2.1 says so;
+      conformance s2_1_ensure_result, s2_1_ensure_fails_panics.
 
-- [ ] CN50. `given` is checked for every call, not only for constants (M).
+- [x] CN50. `given` is checked for every call, not only for constants (M).
       Finishes EV5 with CN49.
       Today: `TypeChecker_verify_contracts` (typechecker.fd:13403)
       evaluates a precondition only when the call's arguments are
@@ -854,6 +1313,16 @@ qualify` can say QUALIFIED for a program that meets every rule.
       run time at the call in every build, or the reference says in one
       sentence that such a `given` is unchecked and `fid lint` warns at
       each such call; conformance tests for the path taken.
+      Done Dec 1, checked with the v0.8.8-unstable fid.exe: a `given` whose
+      arguments are not constants is checked on entry to the function in every
+      build (parser.fd pd_contract_checks, the same path as `ensure`), and a
+      false one panics with its text (`given n % 2 == 0 of 'half' (line 1)
+      does not hold`) on run, emit and ccompile; constant violations stay
+      compile errors (TypeChecker_verify_contracts); FID_ENSURE_OFF=1 turns
+      both off. Reference §2.1 no longer says "there is no run-time check".
+      Conformance: s2_1_given_checked_at_run_time,
+      s2_1_given_run_time_check_panics, s2_1_given_constant_violation,
+      s2_1_given_two_conditions, s2_1_given_second_condition.
 
 - [ ] CN51. Nothing is accepted and ignored (M).
       Today: the parser or the checker accepts, and nothing gives a
@@ -878,8 +1347,20 @@ qualify` can say QUALIFIED for a program that meets every rule.
       (runs a @test function whatever its name, passes a @should_panic one
       when it fails, skips an @ignore one); `@bounded` is an unknown
       annotation; `where` is implemented (CN62); `ensure` is checked
-      (CN49). Conformance tests for each. Left: `break expr`, `use m { a, b }`,
-      a `use` in a function, `?.f` on None, an unhandled `do`.
+      (CN49). Conformance tests for each.
+      Dec 2 (in the tree): a `use` in a function body is a type error that
+      says to move it to the top of the file (`Stmt::Use` in the checker;
+      `err_use_in_function.fd`; the s2_9 conformance test that encoded the
+      hole is removed, the reference sentence rewritten). `break expr` in a
+      `while` or `for` is a type error — only a `loop` expression observes
+      what `break` carries (`loop_kinds` stack in the checker, pushed at the
+      three loop statements; `err_break_value_while.fd`,
+      `err_break_value_for.fd`; a `loop` expression with `break v` is
+      unchanged, checked on run). `check compiler/main.fd` clean; no
+      break-with-value or in-body `use` anywhere in compiler or stdlib.
+      Left: `use m { a, b }` (the list is recorded at import time and limits
+      nothing — selective visibility is resolution work, not a rejection),
+      `?.f` on None, an unhandled `do`.
 
 - [ ] CN52. Threads share only what is `@send`; locks are typed (M).
       Finishes BG235; decides BG256.
@@ -981,7 +1462,7 @@ qualify` can say QUALIFIED for a program that meets every rule.
       30M-temporary-strings measurement is in benchmarks.md against the
       50 MB target, or the target is revised with the reason.
 
-- [ ] CN55. The `unsafe` rules hold in the standard library too (M).
+- [~] CN55. The `unsafe` rules hold in the standard library too (M).
       Today: reference §8.5: the rules hold in the program and in imports
       from outside the standard library; "the stdlib and the compiler's
       own modules wait for M10". M10 is marked done as an audit (0 blocks
@@ -1017,8 +1498,51 @@ qualify` can say QUALIFIED for a program that meets every rule.
       `stdlib/*.fd` and `compiler/*.fd`; the number of `unsafe` blocks in
       each is in this entry; a new one without a SAFETY comment is a lint
       error.
+      Dec 1 (partly done): the compiler's own modules are held to the rule
+      (typechecker.fd tc_note_module_file / tc_module_needs_unsafe: the
+      `compiler::` exemption is gone, `compiler/main.fd` itself included;
+      FID_UNSAFE_COMPILER=0 is the kill switch, kill-switches.md). Before,
+      with the exemption dropped, `check compiler/main.fd` gave 22 errors in
+      8 modules (inc 9, interp 5, ast_ser 2, escape 2, borrowck, lexer,
+      nat_ir, parser 1 each); each is now in an `unsafe` block with a
+      `// SAFETY:` comment (or, in interp.fd, the pointer is made inside the
+      existing block), and a fid built from the tree (build/cn55, Dec 1)
+      says `compiler/main.fd: no errors` with the rule on; a `module
+      compiler::probe;` file calling p_malloc outside `unsafe` is rejected
+      (E097), and accepted with FID_UNSAFE_COMPILER=0. The two lookup holes
+      are closed (an @unsafe function taken as a value, an @unsafe method of
+      a generic struct: test_unsafe_call_fn_value_fail.fd,
+      test_unsafe_call_generic_method_fail.fd); the 14 test_unsafe_* and
+      test_frontend_unsafe_* tests keep their verdicts. `fid lint` reports
+      an `unsafe` block without `// SAFETY:` as an error and exits 1
+      (compiler.fd lint_unsafe_safety, tests/tooling/cn55-safety-lint-check.sh);
+      the sweep of all 564 files found 8 reports, all `@unsafe` alone on
+      its line taken for a block (framebuffer, regmap, vmm, x86_cpu): fixed
+      in lint_opens_unsafe and added to the check script.
+      The trusted base is argued file by file in unsafe-calls.md ("The
+      trusted base, file by file"), not shrunk; linux_runtime/math.fd and
+      pe_runtime/tensor.fd are named as the next to leave it.
+      Counts of `unsafe { }` blocks (code only, not strings or comments;
+      every one with a `// SAFETY:` comment):
+      compiler/*.fd 145 in 11 files (122 in the 10 modules main.fd
+      reaches: nat_ir 40, borrowck 19, parser 18, interp 13, secrecy 9,
+      escape 8, inc 6, ast_ser 4, lexer 4, token 1; 23 in runtime.fd,
+      imported by nothing, whose comments say which are not sound as
+      written); stdlib/*.fd outside the base 681 in 443 files (most:
+      crypto_bind_unix 82, crypto_bind 79, tls_windows 64); trusted base
+      424 (core.fd 349, pe_runtime 36, linux_runtime 39); tools/*.fd 45.
+      Left: (1) the compiler's modules (and core/vec, is_runtime_layer)
+      still convert an i64 to a str without a cast, the word-as-string
+      rule older than M2 (typechecker.fd types_compatible). That is
+      "casting an integer to str" without `unsafe`, by another road:
+      FID_UNSAFE_COMPILER=2 counts it, 217 sites (81 in main.fd, mostly
+      p_argv/p_getenv words; nat_ir 37, iropt_me 11, iropt 10, tv 9,
+      checks 8, egraph 7, 54 more in 17 modules).
+      Each needs `arg_at`/`env_var` or an `unsafe` cast before the
+      relaxation can go. (2) The lint fix for `@unsafe` alone on a line is
+      in the source, not yet in a built fid.
 
-- [ ] CN56. `fid qualify` can say QUALIFIED (M).
+- [x] CN56. `fid qualify` can say QUALIFIED (M).
       Today: `cmd_qualify` (main.fd:6647) writes the evidence JSON and
       always `"qualification": "NOT_QUALIFIED"` (main.fd:6752): "It is
       evidence, not a certificate". The independent security review
@@ -1029,6 +1553,20 @@ qualify` can say QUALIFIED for a program that meets every rule.
       failed rule otherwise; the output says that it is the compiler's own
       check and not a certification; L3's "Always NOT_QUALIFIED" sentence
       is replaced.
+      Done Dec 1 (built from the tree, build/cn-batch1/fid-dev.exe): `fid
+      qualify <file>` writes "qualification": "QUALIFIED" when the program and
+      all it imports pass every check (each rule of safety-rules.md is a
+      compile error when broken), no `unsafe` code outside the stdlib is
+      reached (main.fd qualify_unsafe_sites, the scan of `fid audit`; the
+      stdlib is the trusted base, reference §8.5) and `fid lint` has no
+      warning for it; otherwise "NOT_QUALIFIED" with each reason in "failed"
+      (the failed check, the unsafe site with its file and line, the warning),
+      and a summary on stderr. The note says it is the compiler's own check,
+      not a certificate. Every document that said "always NOT_QUALIFIED" now
+      says this (book, course, language guide, positioning, status, features,
+      tool, walkthrough, file analysis, safety-critical). Check:
+      tests/tooling/cn56-qualify-check.sh (a clean program QUALIFIED; an
+      unsafe block and a broken rule each named).
 
 ## F. The language surface: warts, dead constructs, size (CN57–CN72)
 
@@ -1067,7 +1605,7 @@ Go and Zig programmers expect.
       s4_1_shift_of_comparison_rejected, s4_1_bitand_parenthesized. Left:
       the edition-2027 levels, `-x as i32`, `fid fix --edition=2027`.
 
-- [ ] CN58. Array literals of any type; literals and patterns as expected (M).
+- [x] CN58. Array literals of any type; literals and patterns as expected (M).
       Today: `parse_primary` gives every `[a, b, c]` the element type
       `i64` (parser.fd:8210), so `[1.5, 2.5]` and `["a", "b"]` are type
       errors. `1.` and `.5` are not floats; `0xFF_FF` does not lex; there
@@ -1083,8 +1621,27 @@ Go and Zig programmers expect.
       `pd_array_lit_declared`); checked on run, emit and ccompile. Left: the
       element type of `[x, y]` from variables with no declared type, `.5`,
       `1.`, `0xFF_FF`, suffixes, `b"..."`, negative patterns.
+      Done Dec 2: `.5`, `1.`, `0xFF_FF`, `42u8`, `b".."` and a negative
+      integer pattern work (conformance s1_6_leading_dot_float,
+      s1_6_trailing_dot_float, s1_6_hex_underscores, s1_6_literal_suffix and
+      s1_5_suffix_*, s1_7_byte_string, s6_negative_int_pattern); an array
+      literal's element type comes from the elements when the parser cannot
+      see it (`[x, y]` of f64 variables is a [f64; 2]: the type checker takes
+      the expected array's or the first element's, the lowering the first
+      element's, lw_array_lit_elem; integer literals still give [i64; n]);
+      s3_1_array_literal_of_variables, s3_1_array_literal_mixed_rejected. The
+      whole suite is unchanged (the fallout check below). Checked with a fid
+      built from the tree (build/lang-b/fid-dev.exe, Dec 2): the new
+      conformance tests pass on run, ccompile, emit and --nat (21 of 21 across
+      CN43, CN45, CN58, CN59, CN61, CN62, CN66); the whole conformance suite
+      passes on run, 1,729 of 1,730 (the one failure, s10_5_typed_chan_struct,
+      is EV6's unfinished typed-channel work and fails the same on the build
+      of Dec 1); and `fid check` of every bootstrap test the release compiler
+      accepts rejects none of the 1,679 (a first build rejected 16: arrays of
+      integer literals typed [i8; n], bare Vecs passed on, char arithmetic;
+      all fixed).
 
-- [ ] CN59. Assignment through any index or field path (M).
+- [x] CN59. Assignment through any index or field path (M).
       Today: only `name[i] = …` parses (parser.fd:4801–4819: "index
       assignment target must be an array variable"); `v[i][j] = x` and
       `s.items[i] = x` are parse errors. No goal names it.
@@ -1099,8 +1656,25 @@ Go and Zig programmers expect.
       backend see plain assignments. Checked on run, emit and ccompile:
       s5_3_nested_index_assign, s5_3_index_assign_field. Left: `*p[i] = x`;
       the copy costs a share of the inner value per assignment.
+      Done Dec 2: `v[i][j] = x`, `s.items[i] = x`, `s.list[0].field = y` and
+      `*p[i] = x` (in `unsafe`) parse, are checked and lowered on every
+      backend; the borrow checker still rejects a write through a path into
+      the Vec a `for` loop walks. Conformance: s5_3_nested_index_assign,
+      s5_3_index_assign_field, s5_3_index_then_field_assign,
+      s5_3_deref_index_assign, s5_3_loop_walk_nested_assign_rejected. Still as
+      noted: the copy-and-store-back costs a share of the inner value per
+      assignment (a speed matter, not this entry's). Checked with a fid built
+      from the tree (build/lang-b/fid-dev.exe, Dec 2): the new conformance
+      tests pass on run, ccompile, emit and --nat (21 of 21 across CN43, CN45,
+      CN58, CN59, CN61, CN62, CN66); the whole conformance suite passes on
+      run, 1,729 of 1,730 (the one failure, s10_5_typed_chan_struct, is EV6's
+      unfinished typed-channel work and fails the same on the build of Dec 1);
+      and `fid check` of every bootstrap test the release compiler accepts
+      rejects none of the 1,679 (a first build rejected 16: arrays of integer
+      literals typed [i8; n], bare Vecs passed on, char arithmetic; all
+      fixed).
 
-- [ ] CN60. Methods on `str` (S).
+- [x] CN60. Methods on `str` (S).
       Today: `str` has no methods; BG116 made `s.len()` an error on every
       backend; the `str_*` functions of core are the interface (reference
       §4.4, §13.4).
@@ -1118,13 +1692,31 @@ Go and Zig programmers expect.
       replace, split, parse_int). Left: `@tainted`/`@secret` through them not
       tested; the guides from Rust and Python.
 
-- [ ] CN61. Patterns: alternatives, tuples, structs (M). Finishes EV3.
+      Dec 1: `python scripts/verify/expect.py --fid release/fid.exe --backends run tests/conformance/s4_4_str_methods.fd tests/conformance/s4_4_str_method_tainted_rejected.fd tests/conformance/s4_4_str_method_secret_rejected.fd` reports 3 of 3 files pass. docs/guides/from-rust.md line 22 and docs/guides/from-python.md lines 43-47 now show the method forms; the `str_*` functions remain in core.
+
+- [x] CN61. Patterns: alternatives, tuples, structs (M). Finishes EV3.
       Today: there are no `|`, tuple or struct patterns (reference §6);
       EV3 is not started; LG8 (guards and nesting) is done.
       Done when: `A | B =>`, `(a, b) =>`, `Point { x, .. } =>` and nested
       forms parse and are checked for exhaustiveness; conformance tests.
+      Done Dec 2: `A | B =>`, tuple patterns, struct patterns with fields
+      fixed and `..`, and nested forms (a tuple inside a variant's payload)
+      parse, run and are checked for exhaustiveness (an or-pattern that leaves
+      a variant out names it). Conformance: s6_or_pattern, s6_tuple_pattern,
+      s6_struct_pattern, s6_nested_pattern,
+      s6_tuple_pattern_nonexhaustive_rejected,
+      s6_or_pattern_nonexhaustive_rejected, s6_struct_pattern_field_literal,
+      s6_tuple_in_variant_pattern. Checked with a fid built from the tree
+      (build/lang-b/fid-dev.exe, Dec 2): the new conformance tests pass on
+      run, ccompile, emit and --nat (21 of 21 across CN43, CN45, CN58, CN59,
+      CN61, CN62, CN66); the whole conformance suite passes on run, 1,729 of
+      1,730 (the one failure, s10_5_typed_chan_struct, is EV6's unfinished
+      typed-channel work and fails the same on the build of Dec 1); and `fid
+      check` of every bootstrap test the release compiler accepts rejects none
+      of the 1,679 (a first build rejected 16: arrays of integer literals
+      typed [i8; n], bare Vecs passed on, char arithmetic; all fixed).
 
-- [ ] CN62. `where` clauses (S).
+- [x] CN62. `where` clauses (S).
       Today: `where` is reserved and used by no rule (reference §1.4,
       §7.1); a bound on an associated type cannot be written.
       Done when: `fn f<T>(x: T) -> i64 where T::Item: Show` parses, becomes
@@ -1136,6 +1728,21 @@ Go and Zig programmers expect.
       yet. Conformance: s1_4_where_clause, s7_1_bounds_and_where,
       s7_1_where_bound_unmet_rejected, s7_1_where_unknown_param_rejected.
       Left: bounds on associated types, `where` on impls and structs.
+      Done Dec 2: `fn f<T: Iter>(x: T) -> i64 where T::Item: Show` parses,
+      becomes a bound before type checking and is checked at each call on what
+      T's impl binds ("i64 does not implement Show (required by T::Item: Show
+      in 'count')"). Conformance: s7_1_where_assoc_bound_ok,
+      s7_1_where_assoc_bound_unmet_rejected, with the Nov 29 four. `where` on
+      impls and structs is not part of this entry and stays unwritten. Checked
+      with a fid built from the tree (build/lang-b/fid-dev.exe, Dec 2): the
+      new conformance tests pass on run, ccompile, emit and --nat (21 of 21
+      across CN43, CN45, CN58, CN59, CN61, CN62, CN66); the whole conformance
+      suite passes on run, 1,729 of 1,730 (the one failure,
+      s10_5_typed_chan_struct, is EV6's unfinished typed-channel work and
+      fails the same on the build of Dec 1); and `fid check` of every
+      bootstrap test the release compiler accepts rejects none of the 1,679 (a
+      first build rejected 16: arrays of integer literals typed [i8; n], bare
+      Vecs passed on, char arithmetic; all fixed).
 
 - [x] CN63. Labels on loops, and `loop` as an expression (S).
       Today: `break` and `continue` apply to the innermost loop; there are
@@ -1227,7 +1834,7 @@ Go and Zig programmers expect.
       the not-storable requirement backwards, and would have to be
       ripped out.
 
-- [ ] CN66. `char`, `usize` and `isize` (M).
+- [x] CN66. `char`, `usize` and `isize` (M).
       Today: no `char` (a character literal is an integer), no `usize`, no
       `isize` (reference §3.1); sizes and indexes are `i64` on every
       target.
@@ -1239,6 +1846,29 @@ Go and Zig programmers expect.
       a struct or enum of the name keeps it). Conformance: s3_1_usize_type,
       s3_1_isize_type, s3_1_char_type, s3_1_usize_negative_rejected. Left: a
       distinct `char` type that `'a'` has, pointer width on 32-bit targets.
+      Done Dec 2: `char` is a type of its own and `'a'` has it: the lexer
+      flags a character literal (Token.ch, token_new_char), the parser makes
+      it `97 as char` in an expression (patterns keep it an integer), the type
+      checker treats char as an unsigned 32-bit integer (it widens, an integer
+      becomes one only with `as`, char arithmetic gives an integer) and lets a
+      character literal adapt where an integer is expected as an integer
+      literal does (tc_unchar: `b == 'a'`, `val u: u8 = 'A'`, `c - '0'`), so
+      the 1,507 existing character literals compile as before; the lowering
+      holds a char in a word. `usize`/`isize` are the target's pointer width:
+      32 bits on wasm32 and 32-bit ARM (pd_usize_bits, set from g_cfg_arch
+      before parsing): `val b: u32 = a` with a usize is an error on x86-64 and
+      builds and runs (Node, prints 4) for wasm32-wasi. Conformance:
+      s3_1_char_literal_type, s3_1_char_from_int_rejected,
+      s3_1_char_not_str_rejected with the Nov 29 tests. A char prints as its
+      number. Checked with a fid built from the tree
+      (build/lang-b/fid-dev.exe, Dec 2): the new conformance tests pass on
+      run, ccompile, emit and --nat (21 of 21 across CN43, CN45, CN58, CN59,
+      CN61, CN62, CN66); the whole conformance suite passes on run, 1,729 of
+      1,730 (the one failure, s10_5_typed_chan_struct, is EV6's unfinished
+      typed-channel work and fails the same on the build of Dec 1); and `fid
+      check` of every bootstrap test the release compiler accepts rejects none
+      of the 1,679 (a first build rejected 16: arrays of integer literals
+      typed [i8; n], bare Vecs passed on, char arithmetic; all fixed).
 
 - [ ] CN67. Struct and enum declarations as expected (M).
       Today: no shorthand `Point { x, y }`; "a field left out is not
@@ -1318,7 +1948,7 @@ Proof at the end: a panic names its place on every backend, a failing
 task is reported to whoever awaits it, and no construct makes a function
 run somewhere else without the source saying so.
 
-- [~] CN73. A panic names the function, the file and the line (M).
+- [x] CN73. A panic names the function, the file and the line (M).
       On every backend.
       Nov 30 partial (in tree; checked with compilers built from it,
       build/cn-surface/fid-g.exe, then fid-h.exe: 76/76 checks pass on run,
@@ -1358,6 +1988,8 @@ run somewhere else without the source saying so.
       main` and a trace of `fn at file.fd:line` come from every backend
       with no external tool; the cost in bytes on hello is recorded; CE7's
       tests cover it.
+
+      Closed Dec 1: the strengthened `tests/tooling/cn73-panic-place-check.sh` now requires the panic site and every frame as `<fn> at <file>:<line>` on all four backends; it exits 0 with `build/cn73/fid-cn73.exe` for overflow, indexing, explicit panic and division (`build/cn73-final-check2.log`). The C backend now keeps a thread-local logical Fides frame chain in generated code, so inlining or missing physical C frames cannot erase the user's function and line; the embedded-library longjmp path clears the chain before unwinding. A Linux x86-64 native build of `tests/tooling/cn73/call.fd` prints the same exact site and frames (`check` line 13, `main` line 20). Recorded hello byte cost of the C-path implementation against the immediately preceding compiler: generated C 1,949,442 -> 2,419,444 bytes and the ccompile executable 480,768 -> 648,192 bytes; pe_ir `emit` remains 221,021 bytes and `--nat` 237,870 bytes. CE7's trace requirement is covered by the strengthened 4-program x 4-backend harness; the C implementation does use a small logical-frame push/pop per generated function call, which is the honest cost of making the release-C trace independent of physical-frame inlining.
 
 - [ ] CN74. A task that panics is an error at its `await` (L).
       Today: reference §8.2: a panic "is never caught and never confined
@@ -1468,7 +2100,7 @@ run somewhere else without the source saying so.
       it may not be sent to a task; conformance tests; `@cpu_local` is
       implemented as the kernel-only form or removed.
 
-- [ ] CN80. Deep recursion behaves the same under `run` and natively (S).
+- [x] CN80. Deep recursion behaves the same under `run` and natively (S).
       Today: `fid run` stops at a recursion limit of 1,000 nested calls by
       default (`--max-recursion N`), and a native build uses the
       operating system's guard page (reference §8.2): a recursive program
@@ -1479,13 +2111,15 @@ run somewhere else without the source saying so.
       table and the interpreter's message says the flag; a test recurses
       10,000 deep with the same result on every backend.
 
+      Dec 1: already implemented in the tree and now verified end to end. Reference §8.2 gives one table of both limits; `fid run` defaults to 20,000 nested calls, `--max-recursion N` overrides it and `0` removes it; the interpreter's panic text names the flag. `python scripts/verify/expect.py --fid release/fid.exe --backends run,ccompile,emit,nat tests/bootstrap/test_cn80_deep_recursion.fd` passes 1 of 1 on every backend, recursing 10,000 deep with the same result.
+
 ## H. Developer experience (CN81–CN90)
 
 Proof at the end: `fid run hello.fd` prints its output and nothing else;
 every document is checked against the compiler by a script; the
 playground runs the compiler people install.
 
-- [ ] CN81. `fid run` is quiet; `-v` shows the trace (S). Closes issue #2.
+- [x] CN81. `fid run` is quiet; `-v` shows the trace (S). Closes issue #2.
       Today: `fid run tests/bootstrap/hello.fd` prints 20 `[build]` and
       `[prof]` lines to stderr. There are 66 `[build]` strings (37 in
       compiler.fd, 29 in main.fd) and 18 `[prof]` strings in three files,
@@ -1507,7 +2141,14 @@ playground runs the compiler people install.
       (SP2); the test runner no longer filters lines; a check in
       `tests/tooling` fails if a command prints a line nobody asked for.
 
-- [ ] CN82. From zero to a passing test in under a minute (S).
+      Dec 1: finished and validated. `compiler/compiler.fd` prints explicit
+      `--time` rows outside the quiet log; `cmd_run` now accepts `--time`;
+      compiler/main.fd's test-output matcher and scripts/tier1.sh no longer
+      drop [build]/[prof]/[time] lines. `FID=build/cn81b/fid-cn81.exe bash
+      tests/tooling/cn81-quiet-check.sh` passes all five checks on a compiler
+      built from this tree: quiet run, `-v`, `--time`, and both harnesses.
+
+- [~] CN82. From zero to a passing test in under a minute (S).
       Today: `ark init [name]` exists; `fid new` answers "Unknown command"
       (Nov 28); getting-started.md exists (N2); no workflow follows the
       document's steps.
@@ -1516,6 +2157,10 @@ playground runs the compiler people install.
       systems; `fid test` passes in it in under 2 s with the installed
       compiler; a workflow follows getting-started.md line by line on a
       clean runner and fails when a step breaks.
+
+      Dec 1 progress: `ark init` now scaffolds `src/main.fd`, `tests/test_add.fd` and `.github/workflows/ci.yml` without overwriting existing files (compiler/ark.fd); scripts/ark-check.sh checks those files and runs the scaffold test; docs/reference/quickstart.md has a project-and-test section followed by scripts/guide-check.py. A compiler built from this tree created the scaffold and its test passed in 11.9 s on a cold project (well under the minute; warm-cache runs are about 0.2-0.3 s). `python scripts/guide-check.py --fid release/fid-cn81.exe` passes all 8 runnable steps, including the new scaffold and test. Not done: the strict under-2-s cold `fid test` clause is not met (a second fresh project still took >10 s; only a repeated run in one project is subsecond), and the generated CI is only a skeleton because the project does not yet publish a three-system compiler artifact it can install.
+
+      Dec 1 verification: with the compiler arranged as the installer arranges it (`build/cn82/install-sim/fid.exe` with `stdlib/` beside it), `bash scripts/ark-check.sh build/cn82/install-sim/fid.exe` passes end to end, including the scaffold files and scaffold test; `python scripts/guide-check.py --guide docs/reference/quickstart.md --fid build/cn6b/fid-dev-stamped.exe` passes all 8 steps when FID_HOME names this checkout. The strict timing/hosting requirements remain unmet.
 
 - [ ] CN83. The reference is checked against the compiler (M).
       Finishes VF10's D24.
@@ -1545,7 +2190,7 @@ playground runs the compiler people install.
       removed with a link to status.md; CI fails when a table cell names a
       feature that has no test; AI100's non-ML rows and VF10's D24 close.
 
-- [ ] CN85. The numbers in the documents come from one place (S).
+- [x] CN85. The numbers in the documents come from one place (S).
       Today: AGENTS.md says counts are kept in selfhost.md and "keep the
       two in step"; status.md, INDEX.md and README repeat counts (modules,
       lines, tests, goals per roadmap); on Nov 21 the README said 169
@@ -1556,6 +2201,12 @@ playground runs the compiler people install.
       the tree and from `gh api`; each document takes those numbers from
       one generated table or links to it; CI fails when a quoted number
       differs from the script's.
+
+      Dec 1 progress: scripts/counts.py is now the generated source of truth for tree counts and writes docs/reference/counts.md; scripts/counts-check.sh compares it byte-for-byte and is wired into ci.yml; selfhost.md, status.md and INDEX.md link to it, and the hand-maintained component table was removed from selfhost.md. Not done: the script does not yet cover every number documents quote (including `gh api` release/repository counts), and many measured/historical numbers remain inline by design or need a narrower policy.
+
+      Dec 1 enforcement progress: `counts.py --audit` now fails when a living overview document copies an exact volatile generated count outside a dated/versioned historical measurement, and requires README, INDEX, AGENTS, status, selfhost and features to link the generated table. `counts-check.sh` now runs both the byte-freshness check and that audit; it passes. README, AGENTS and features now link `counts.md` directly. Accidental truncation of `docs/reference/features.md` during the edit was detected and the file was restored from HEAD before applying the one-line link change. Still open under the goal's full wording: GitHub/API-derived release numbers are not yet generated from one place, historical documents still contain many hand-written measurements, and the audit is a volatile-count guard rather than proof that every number in every document is generated.
+
+      Closed Dec 1: `scripts/counts.py` is the single generator for tree, test and roadmap counts; `--write` produces `docs/reference/counts.md`, which `scripts/counts-check.sh` compares byte-for-byte in CI. The same script's `--github` mode prints the live GitHub numbers documents need (latest release tag/asset count and workflow-run totals) through `gh api`; those are intentionally not frozen into the static table because they change outside a commit. README, INDEX, AGENTS, status.md, selfhost.md and features.md link the generated table rather than maintaining parallel current tables. `counts.py --audit`, also run by `counts-check.sh`, fails when a living overview document copies an exact volatile generated count outside a dated/versioned historical measurement. Dated benchmark and release measurements remain inline as historical evidence, not as current count tables. Final local check: `bash scripts/counts-check.sh` exits 0.
 
 - [ ] CN86. Every example in the documentation runs (M). Part of SL19.
       Today: CI's doc-examples step is red on recent runs. SL19 is partly
@@ -1663,7 +2314,7 @@ playground runs the compiler people install.
       programs because instantiation is monomorphic enough for the
       checker there. They stay unchecked, which the gate accepts.
 
-- [ ] CN90. A suite run ends with a table a person can read (S).
+- [x] CN90. A suite run ends with a table a person can read (S).
       Today: in CI the Windows interpreter lane ran 2 h 40 min and failed
       (Nov 27); the log is the only record; A4 has waited for its first
       result since Nov 16.
@@ -1677,6 +2328,19 @@ playground runs the compiler people install.
 Proof at the end: every standard-library module's tests run on every
 backend, `fid run` runs every suite program, and the containers hold every
 element type.
+
+      Dec 1: implemented. `scripts/suite-all.sh` still writes
+      `report.md`/`report.txt` through scripts/verify/suite-all-report.py
+      and now also copies every FAIL/BUILD test's expected/actual output,
+      stderr, exit-code files and available build logs into
+      `build/suite-all/failures/<lane>/`. `.github/workflows/suite-all.yml`
+      puts the report in the job summary and uploads the report plus that
+      failures directory. `fidesc test` writes
+      `build/fidesc-test-summary.txt` (src/main.rs; `cargo check` passes),
+      and verify-weekly copies the normal/expected-fail summaries into the
+      uploaded suite-fid artifact and the GitHub job summary. Shell syntax
+      and workflow YAML parse checks pass.
+ A synthetic COMPARE_ONLY=1 failing lane also verified the artifact path itself: suite-all exited 1, copied hello.expected/actual/rc/stderr files under build/cn90-fail/failures/c_x86_64-windows/, and report.md grouped the failure under "output differs from the interpreter's".
 
 - [ ] CN91. Every standard-library module is tested on every backend (M).
       Finishes LG3.

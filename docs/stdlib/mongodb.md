@@ -4,26 +4,26 @@
 
 ## Contents
 
-- [BSON_DOUBLE:](#BSON_DOUBLE:) (const)
-- [BSON_STRING:](#BSON_STRING:) (const)
-- [BSON_DOCUMENT:](#BSON_DOCUMENT:) (const)
-- [BSON_ARRAY:](#BSON_ARRAY:) (const)
-- [BSON_BINARY:](#BSON_BINARY:) (const)
-- [BSON_UNDEFINED:](#BSON_UNDEFINED:) (const)
-- [BSON_OBJECTID:](#BSON_OBJECTID:) (const)
-- [BSON_BOOL:](#BSON_BOOL:) (const)
-- [BSON_DATETIME:](#BSON_DATETIME:) (const)
-- [BSON_NULL:](#BSON_NULL:) (const)
-- [BSON_REGEX:](#BSON_REGEX:) (const)
-- [BSON_JS:](#BSON_JS:) (const)
-- [BSON_INT32:](#BSON_INT32:) (const)
-- [BSON_TIMESTAMP:](#BSON_TIMESTAMP:) (const)
-- [BSON_INT64:](#BSON_INT64:) (const)
-- [BSON_DECIMAL128:](#BSON_DECIMAL128:) (const)
-- [BSON_MINKEY:](#BSON_MINKEY:) (const)
-- [BSON_MAXKEY:](#BSON_MAXKEY:) (const)
-- [BSON_MAX_DEPTH:](#BSON_MAX_DEPTH:) (const)
-- [MONGO_OP_MSG:](#MONGO_OP_MSG:) (const)
+- [BSON_DOUBLE](#BSON_DOUBLE) (const)
+- [BSON_STRING](#BSON_STRING) (const)
+- [BSON_DOCUMENT](#BSON_DOCUMENT) (const)
+- [BSON_ARRAY](#BSON_ARRAY) (const)
+- [BSON_BINARY](#BSON_BINARY) (const)
+- [BSON_UNDEFINED](#BSON_UNDEFINED) (const)
+- [BSON_OBJECTID](#BSON_OBJECTID) (const)
+- [BSON_BOOL](#BSON_BOOL) (const)
+- [BSON_DATETIME](#BSON_DATETIME) (const)
+- [BSON_NULL](#BSON_NULL) (const)
+- [BSON_REGEX](#BSON_REGEX) (const)
+- [BSON_JS](#BSON_JS) (const)
+- [BSON_INT32](#BSON_INT32) (const)
+- [BSON_TIMESTAMP](#BSON_TIMESTAMP) (const)
+- [BSON_INT64](#BSON_INT64) (const)
+- [BSON_DECIMAL128](#BSON_DECIMAL128) (const)
+- [BSON_MINKEY](#BSON_MINKEY) (const)
+- [BSON_MAXKEY](#BSON_MAXKEY) (const)
+- [BSON_MAX_DEPTH](#BSON_MAX_DEPTH) (const)
+- [MONGO_OP_MSG](#MONGO_OP_MSG) (const)
 - [BsonWriter](#BsonWriter) (struct)
 - [bson_writer](#bson_writer) (function)
 - [bson_put_double](#bson_put_double) (function)
@@ -102,7 +102,7 @@
 - [mongo_hello](#mongo_hello) (function)
 - [mongo_pick_mechanism](#mongo_pick_mechanism) (function)
 - [MongoScram](#MongoScram) (struct)
-- [MONGO_SCRAM_MIN_ITERATIONS:](#MONGO_SCRAM_MIN_ITERATIONS:) (const)
+- [MONGO_SCRAM_MIN_ITERATIONS](#MONGO_SCRAM_MIN_ITERATIONS) (const)
 - [mongo_scram_escape](#mongo_scram_escape) (function)
 - [mongo_password_digest](#mongo_password_digest) (function)
 - [mongo_saslprep](#mongo_saslprep) (function)
@@ -117,7 +117,7 @@
 - [mongo_auth_scram](#mongo_auth_scram) (function)
 - [mongo_login](#mongo_login) (function)
 
-## BSON_DOUBLE:
+## BSON_DOUBLE
 
 ```fides
 pub const BSON_DOUBLE: i64 = 1;
@@ -127,7 +127,7 @@ pub const BSON_DOUBLE: i64 = 1;
 
 ---
 
-## BSON_STRING:
+## BSON_STRING
 
 ```fides
 pub const BSON_STRING: i64 = 2;
@@ -137,7 +137,7 @@ pub const BSON_STRING: i64 = 2;
 
 ---
 
-## BSON_DOCUMENT:
+## BSON_DOCUMENT
 
 ```fides
 pub const BSON_DOCUMENT: i64 = 3;
@@ -147,7 +147,7 @@ pub const BSON_DOCUMENT: i64 = 3;
 
 ---
 
-## BSON_ARRAY:
+## BSON_ARRAY
 
 ```fides
 pub const BSON_ARRAY: i64 = 4;
@@ -157,7 +157,7 @@ pub const BSON_ARRAY: i64 = 4;
 
 ---
 
-## BSON_BINARY:
+## BSON_BINARY
 
 ```fides
 pub const BSON_BINARY: i64 = 5;
@@ -167,7 +167,7 @@ pub const BSON_BINARY: i64 = 5;
 
 ---
 
-## BSON_UNDEFINED:
+## BSON_UNDEFINED
 
 ```fides
 pub const BSON_UNDEFINED: i64 = 6;
@@ -177,7 +177,7 @@ pub const BSON_UNDEFINED: i64 = 6;
 
 ---
 
-## BSON_OBJECTID:
+## BSON_OBJECTID
 
 ```fides
 pub const BSON_OBJECTID: i64 = 7;
@@ -187,7 +187,7 @@ pub const BSON_OBJECTID: i64 = 7;
 
 ---
 
-## BSON_BOOL:
+## BSON_BOOL
 
 ```fides
 pub const BSON_BOOL: i64 = 8;
@@ -197,7 +197,7 @@ pub const BSON_BOOL: i64 = 8;
 
 ---
 
-## BSON_DATETIME:
+## BSON_DATETIME
 
 ```fides
 pub const BSON_DATETIME: i64 = 9;
@@ -207,7 +207,7 @@ pub const BSON_DATETIME: i64 = 9;
 
 ---
 
-## BSON_NULL:
+## BSON_NULL
 
 ```fides
 pub const BSON_NULL: i64 = 10;
@@ -217,7 +217,7 @@ pub const BSON_NULL: i64 = 10;
 
 ---
 
-## BSON_REGEX:
+## BSON_REGEX
 
 ```fides
 pub const BSON_REGEX: i64 = 11;
@@ -227,7 +227,7 @@ pub const BSON_REGEX: i64 = 11;
 
 ---
 
-## BSON_JS:
+## BSON_JS
 
 ```fides
 pub const BSON_JS: i64 = 13;
@@ -237,7 +237,7 @@ pub const BSON_JS: i64 = 13;
 
 ---
 
-## BSON_INT32:
+## BSON_INT32
 
 ```fides
 pub const BSON_INT32: i64 = 16;
@@ -247,7 +247,7 @@ pub const BSON_INT32: i64 = 16;
 
 ---
 
-## BSON_TIMESTAMP:
+## BSON_TIMESTAMP
 
 ```fides
 pub const BSON_TIMESTAMP: i64 = 17;
@@ -257,7 +257,7 @@ pub const BSON_TIMESTAMP: i64 = 17;
 
 ---
 
-## BSON_INT64:
+## BSON_INT64
 
 ```fides
 pub const BSON_INT64: i64 = 18;
@@ -267,7 +267,7 @@ pub const BSON_INT64: i64 = 18;
 
 ---
 
-## BSON_DECIMAL128:
+## BSON_DECIMAL128
 
 ```fides
 pub const BSON_DECIMAL128: i64 = 19;
@@ -277,7 +277,7 @@ pub const BSON_DECIMAL128: i64 = 19;
 
 ---
 
-## BSON_MINKEY:
+## BSON_MINKEY
 
 ```fides
 pub const BSON_MINKEY: i64 = 255;
@@ -287,7 +287,7 @@ pub const BSON_MINKEY: i64 = 255;
 
 ---
 
-## BSON_MAXKEY:
+## BSON_MAXKEY
 
 ```fides
 pub const BSON_MAXKEY: i64 = 127;
@@ -297,7 +297,7 @@ pub const BSON_MAXKEY: i64 = 127;
 
 ---
 
-## BSON_MAX_DEPTH:
+## BSON_MAX_DEPTH
 
 ```fides
 pub const BSON_MAX_DEPTH: i64 = 100;
@@ -307,7 +307,7 @@ pub const BSON_MAX_DEPTH: i64 = 100;
 
 ---
 
-## MONGO_OP_MSG:
+## MONGO_OP_MSG
 
 ```fides
 pub const MONGO_OP_MSG: i64 = 2013;
@@ -1836,7 +1836,7 @@ pub struct MongoScram {
 
 ---
 
-## MONGO_SCRAM_MIN_ITERATIONS:
+## MONGO_SCRAM_MIN_ITERATIONS
 
 The fewest PBKDF2 iterations accepted from a server (MongoDB's
 authentication spec: drivers refuse fewer than 4096).
@@ -2118,4 +2118,4 @@ pub fn mongo_login(c: &mut MongoClient, app: str, compressors: Vec<str>, source:
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

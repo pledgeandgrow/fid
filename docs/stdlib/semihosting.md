@@ -4,45 +4,45 @@
 
 ## Contents
 
-- [SYS_OPEN:](#SYS_OPEN:) (const)
-- [SYS_CLOSE:](#SYS_CLOSE:) (const)
-- [SYS_WRITEC:](#SYS_WRITEC:) (const)
-- [SYS_WRITE0:](#SYS_WRITE0:) (const)
-- [SYS_WRITE:](#SYS_WRITE:) (const)
-- [SYS_READ:](#SYS_READ:) (const)
-- [SYS_READC:](#SYS_READC:) (const)
-- [SYS_ISERROR:](#SYS_ISERROR:) (const)
-- [SYS_ISTTY:](#SYS_ISTTY:) (const)
-- [SYS_SEEK:](#SYS_SEEK:) (const)
-- [SYS_FLEN:](#SYS_FLEN:) (const)
-- [SYS_TMPNAM:](#SYS_TMPNAM:) (const)
-- [SYS_REMOVE:](#SYS_REMOVE:) (const)
-- [SYS_RENAME:](#SYS_RENAME:) (const)
-- [SYS_CLOCK:](#SYS_CLOCK:) (const)
-- [SYS_TIME:](#SYS_TIME:) (const)
-- [SYS_SYSTEM:](#SYS_SYSTEM:) (const)
-- [SYS_ERRNO:](#SYS_ERRNO:) (const)
-- [SYS_GET_CMDLINE:](#SYS_GET_CMDLINE:) (const)
-- [SYS_HEAPINFO:](#SYS_HEAPINFO:) (const)
-- [SYS_EXIT:](#SYS_EXIT:) (const)
-- [SYS_EXIT_EXTENDED:](#SYS_EXIT_EXTENDED:) (const)
-- [SYS_ELAPSED:](#SYS_ELAPSED:) (const)
-- [SYS_TICKFREQ:](#SYS_TICKFREQ:) (const)
-- [ADP_STOPPED_BRANCH_THROUGH_ZERO:](#ADP_STOPPED_BRANCH_THROUGH_ZERO:) (const)
-- [ADP_STOPPED_UNDEFINED_INSTR:](#ADP_STOPPED_UNDEFINED_INSTR:) (const)
-- [ADP_STOPPED_SOFTWARE_INTERRUPT:](#ADP_STOPPED_SOFTWARE_INTERRUPT:) (const)
-- [ADP_STOPPED_PREFETCH_ABORT:](#ADP_STOPPED_PREFETCH_ABORT:) (const)
-- [ADP_STOPPED_DATA_ABORT:](#ADP_STOPPED_DATA_ABORT:) (const)
-- [ADP_STOPPED_INTERNAL_ERROR:](#ADP_STOPPED_INTERNAL_ERROR:) (const)
-- [ADP_STOPPED_RUNTIME_ERROR_UNKNOWN:](#ADP_STOPPED_RUNTIME_ERROR_UNKNOWN:) (const)
-- [ADP_STOPPED_APPLICATION_EXIT:](#ADP_STOPPED_APPLICATION_EXIT:) (const)
-- [SEMI_BKPT_THUMB:](#SEMI_BKPT_THUMB:) (const)
-- [SEMI_HLT_T32:](#SEMI_HLT_T32:) (const)
-- [SEMI_HLT_A32:](#SEMI_HLT_A32:) (const)
-- [SEMI_HLT_A64:](#SEMI_HLT_A64:) (const)
-- [SEMI_RISCV_SLLI:](#SEMI_RISCV_SLLI:) (const)
-- [SEMI_RISCV_EBREAK:](#SEMI_RISCV_EBREAK:) (const)
-- [SEMI_RISCV_SRAI:](#SEMI_RISCV_SRAI:) (const)
+- [SYS_OPEN](#SYS_OPEN) (const)
+- [SYS_CLOSE](#SYS_CLOSE) (const)
+- [SYS_WRITEC](#SYS_WRITEC) (const)
+- [SYS_WRITE0](#SYS_WRITE0) (const)
+- [SYS_WRITE](#SYS_WRITE) (const)
+- [SYS_READ](#SYS_READ) (const)
+- [SYS_READC](#SYS_READC) (const)
+- [SYS_ISERROR](#SYS_ISERROR) (const)
+- [SYS_ISTTY](#SYS_ISTTY) (const)
+- [SYS_SEEK](#SYS_SEEK) (const)
+- [SYS_FLEN](#SYS_FLEN) (const)
+- [SYS_TMPNAM](#SYS_TMPNAM) (const)
+- [SYS_REMOVE](#SYS_REMOVE) (const)
+- [SYS_RENAME](#SYS_RENAME) (const)
+- [SYS_CLOCK](#SYS_CLOCK) (const)
+- [SYS_TIME](#SYS_TIME) (const)
+- [SYS_SYSTEM](#SYS_SYSTEM) (const)
+- [SYS_ERRNO](#SYS_ERRNO) (const)
+- [SYS_GET_CMDLINE](#SYS_GET_CMDLINE) (const)
+- [SYS_HEAPINFO](#SYS_HEAPINFO) (const)
+- [SYS_EXIT](#SYS_EXIT) (const)
+- [SYS_EXIT_EXTENDED](#SYS_EXIT_EXTENDED) (const)
+- [SYS_ELAPSED](#SYS_ELAPSED) (const)
+- [SYS_TICKFREQ](#SYS_TICKFREQ) (const)
+- [ADP_STOPPED_BRANCH_THROUGH_ZERO](#ADP_STOPPED_BRANCH_THROUGH_ZERO) (const)
+- [ADP_STOPPED_UNDEFINED_INSTR](#ADP_STOPPED_UNDEFINED_INSTR) (const)
+- [ADP_STOPPED_SOFTWARE_INTERRUPT](#ADP_STOPPED_SOFTWARE_INTERRUPT) (const)
+- [ADP_STOPPED_PREFETCH_ABORT](#ADP_STOPPED_PREFETCH_ABORT) (const)
+- [ADP_STOPPED_DATA_ABORT](#ADP_STOPPED_DATA_ABORT) (const)
+- [ADP_STOPPED_INTERNAL_ERROR](#ADP_STOPPED_INTERNAL_ERROR) (const)
+- [ADP_STOPPED_RUNTIME_ERROR_UNKNOWN](#ADP_STOPPED_RUNTIME_ERROR_UNKNOWN) (const)
+- [ADP_STOPPED_APPLICATION_EXIT](#ADP_STOPPED_APPLICATION_EXIT) (const)
+- [SEMI_BKPT_THUMB](#SEMI_BKPT_THUMB) (const)
+- [SEMI_HLT_T32](#SEMI_HLT_T32) (const)
+- [SEMI_HLT_A32](#SEMI_HLT_A32) (const)
+- [SEMI_HLT_A64](#SEMI_HLT_A64) (const)
+- [SEMI_RISCV_SLLI](#SEMI_RISCV_SLLI) (const)
+- [SEMI_RISCV_EBREAK](#SEMI_RISCV_EBREAK) (const)
+- [SEMI_RISCV_SRAI](#SEMI_RISCV_SRAI) (const)
 - [semi_op_name](#semi_op_name) (function)
 - [semi_open_mode](#semi_open_mode) (function)
 - [SemiMem](#SemiMem) (struct)
@@ -74,7 +74,7 @@
 - [semi_elapsed](#semi_elapsed) (function)
 - [semi_cmdline](#semi_cmdline) (function)
 
-## SYS_OPEN:
+## SYS_OPEN
 
 ```fides
 pub const SYS_OPEN: i64 = 0x01;
@@ -84,7 +84,7 @@ pub const SYS_OPEN: i64 = 0x01;
 
 ---
 
-## SYS_CLOSE:
+## SYS_CLOSE
 
 ```fides
 pub const SYS_CLOSE: i64 = 0x02;
@@ -94,7 +94,7 @@ pub const SYS_CLOSE: i64 = 0x02;
 
 ---
 
-## SYS_WRITEC:
+## SYS_WRITEC
 
 ```fides
 pub const SYS_WRITEC: i64 = 0x03;
@@ -104,7 +104,7 @@ pub const SYS_WRITEC: i64 = 0x03;
 
 ---
 
-## SYS_WRITE0:
+## SYS_WRITE0
 
 ```fides
 pub const SYS_WRITE0: i64 = 0x04;
@@ -114,7 +114,7 @@ pub const SYS_WRITE0: i64 = 0x04;
 
 ---
 
-## SYS_WRITE:
+## SYS_WRITE
 
 ```fides
 pub const SYS_WRITE: i64 = 0x05;
@@ -124,7 +124,7 @@ pub const SYS_WRITE: i64 = 0x05;
 
 ---
 
-## SYS_READ:
+## SYS_READ
 
 ```fides
 pub const SYS_READ: i64 = 0x06;
@@ -134,7 +134,7 @@ pub const SYS_READ: i64 = 0x06;
 
 ---
 
-## SYS_READC:
+## SYS_READC
 
 ```fides
 pub const SYS_READC: i64 = 0x07;
@@ -144,7 +144,7 @@ pub const SYS_READC: i64 = 0x07;
 
 ---
 
-## SYS_ISERROR:
+## SYS_ISERROR
 
 ```fides
 pub const SYS_ISERROR: i64 = 0x08;
@@ -154,7 +154,7 @@ pub const SYS_ISERROR: i64 = 0x08;
 
 ---
 
-## SYS_ISTTY:
+## SYS_ISTTY
 
 ```fides
 pub const SYS_ISTTY: i64 = 0x09;
@@ -164,7 +164,7 @@ pub const SYS_ISTTY: i64 = 0x09;
 
 ---
 
-## SYS_SEEK:
+## SYS_SEEK
 
 ```fides
 pub const SYS_SEEK: i64 = 0x0A;
@@ -174,7 +174,7 @@ pub const SYS_SEEK: i64 = 0x0A;
 
 ---
 
-## SYS_FLEN:
+## SYS_FLEN
 
 ```fides
 pub const SYS_FLEN: i64 = 0x0C;
@@ -184,7 +184,7 @@ pub const SYS_FLEN: i64 = 0x0C;
 
 ---
 
-## SYS_TMPNAM:
+## SYS_TMPNAM
 
 ```fides
 pub const SYS_TMPNAM: i64 = 0x0D;
@@ -194,7 +194,7 @@ pub const SYS_TMPNAM: i64 = 0x0D;
 
 ---
 
-## SYS_REMOVE:
+## SYS_REMOVE
 
 ```fides
 pub const SYS_REMOVE: i64 = 0x0E;
@@ -204,7 +204,7 @@ pub const SYS_REMOVE: i64 = 0x0E;
 
 ---
 
-## SYS_RENAME:
+## SYS_RENAME
 
 ```fides
 pub const SYS_RENAME: i64 = 0x0F;
@@ -214,7 +214,7 @@ pub const SYS_RENAME: i64 = 0x0F;
 
 ---
 
-## SYS_CLOCK:
+## SYS_CLOCK
 
 ```fides
 pub const SYS_CLOCK: i64 = 0x10;
@@ -224,7 +224,7 @@ pub const SYS_CLOCK: i64 = 0x10;
 
 ---
 
-## SYS_TIME:
+## SYS_TIME
 
 ```fides
 pub const SYS_TIME: i64 = 0x11;
@@ -234,7 +234,7 @@ pub const SYS_TIME: i64 = 0x11;
 
 ---
 
-## SYS_SYSTEM:
+## SYS_SYSTEM
 
 ```fides
 pub const SYS_SYSTEM: i64 = 0x12;
@@ -244,7 +244,7 @@ pub const SYS_SYSTEM: i64 = 0x12;
 
 ---
 
-## SYS_ERRNO:
+## SYS_ERRNO
 
 ```fides
 pub const SYS_ERRNO: i64 = 0x13;
@@ -254,7 +254,7 @@ pub const SYS_ERRNO: i64 = 0x13;
 
 ---
 
-## SYS_GET_CMDLINE:
+## SYS_GET_CMDLINE
 
 ```fides
 pub const SYS_GET_CMDLINE: i64 = 0x15;
@@ -264,7 +264,7 @@ pub const SYS_GET_CMDLINE: i64 = 0x15;
 
 ---
 
-## SYS_HEAPINFO:
+## SYS_HEAPINFO
 
 ```fides
 pub const SYS_HEAPINFO: i64 = 0x16;
@@ -274,7 +274,7 @@ pub const SYS_HEAPINFO: i64 = 0x16;
 
 ---
 
-## SYS_EXIT:
+## SYS_EXIT
 
 ```fides
 pub const SYS_EXIT: i64 = 0x18;
@@ -284,7 +284,7 @@ pub const SYS_EXIT: i64 = 0x18;
 
 ---
 
-## SYS_EXIT_EXTENDED:
+## SYS_EXIT_EXTENDED
 
 ```fides
 pub const SYS_EXIT_EXTENDED: i64 = 0x20;
@@ -294,7 +294,7 @@ pub const SYS_EXIT_EXTENDED: i64 = 0x20;
 
 ---
 
-## SYS_ELAPSED:
+## SYS_ELAPSED
 
 ```fides
 pub const SYS_ELAPSED: i64 = 0x30;
@@ -304,7 +304,7 @@ pub const SYS_ELAPSED: i64 = 0x30;
 
 ---
 
-## SYS_TICKFREQ:
+## SYS_TICKFREQ
 
 ```fides
 pub const SYS_TICKFREQ: i64 = 0x31;
@@ -314,7 +314,7 @@ pub const SYS_TICKFREQ: i64 = 0x31;
 
 ---
 
-## ADP_STOPPED_BRANCH_THROUGH_ZERO:
+## ADP_STOPPED_BRANCH_THROUGH_ZERO
 
 ```fides
 pub const ADP_STOPPED_BRANCH_THROUGH_ZERO: i64 = 0x20000;
@@ -324,7 +324,7 @@ pub const ADP_STOPPED_BRANCH_THROUGH_ZERO: i64 = 0x20000;
 
 ---
 
-## ADP_STOPPED_UNDEFINED_INSTR:
+## ADP_STOPPED_UNDEFINED_INSTR
 
 ```fides
 pub const ADP_STOPPED_UNDEFINED_INSTR: i64 = 0x20001;
@@ -334,7 +334,7 @@ pub const ADP_STOPPED_UNDEFINED_INSTR: i64 = 0x20001;
 
 ---
 
-## ADP_STOPPED_SOFTWARE_INTERRUPT:
+## ADP_STOPPED_SOFTWARE_INTERRUPT
 
 ```fides
 pub const ADP_STOPPED_SOFTWARE_INTERRUPT: i64 = 0x20002;
@@ -344,7 +344,7 @@ pub const ADP_STOPPED_SOFTWARE_INTERRUPT: i64 = 0x20002;
 
 ---
 
-## ADP_STOPPED_PREFETCH_ABORT:
+## ADP_STOPPED_PREFETCH_ABORT
 
 ```fides
 pub const ADP_STOPPED_PREFETCH_ABORT: i64 = 0x20003;
@@ -354,7 +354,7 @@ pub const ADP_STOPPED_PREFETCH_ABORT: i64 = 0x20003;
 
 ---
 
-## ADP_STOPPED_DATA_ABORT:
+## ADP_STOPPED_DATA_ABORT
 
 ```fides
 pub const ADP_STOPPED_DATA_ABORT: i64 = 0x20004;
@@ -364,7 +364,7 @@ pub const ADP_STOPPED_DATA_ABORT: i64 = 0x20004;
 
 ---
 
-## ADP_STOPPED_INTERNAL_ERROR:
+## ADP_STOPPED_INTERNAL_ERROR
 
 ```fides
 pub const ADP_STOPPED_INTERNAL_ERROR: i64 = 0x20024;
@@ -374,7 +374,7 @@ pub const ADP_STOPPED_INTERNAL_ERROR: i64 = 0x20024;
 
 ---
 
-## ADP_STOPPED_RUNTIME_ERROR_UNKNOWN:
+## ADP_STOPPED_RUNTIME_ERROR_UNKNOWN
 
 ```fides
 pub const ADP_STOPPED_RUNTIME_ERROR_UNKNOWN: i64 = 0x20023;
@@ -384,7 +384,7 @@ pub const ADP_STOPPED_RUNTIME_ERROR_UNKNOWN: i64 = 0x20023;
 
 ---
 
-## ADP_STOPPED_APPLICATION_EXIT:
+## ADP_STOPPED_APPLICATION_EXIT
 
 ```fides
 pub const ADP_STOPPED_APPLICATION_EXIT: i64 = 0x20026;
@@ -394,7 +394,7 @@ pub const ADP_STOPPED_APPLICATION_EXIT: i64 = 0x20026;
 
 ---
 
-## SEMI_BKPT_THUMB:
+## SEMI_BKPT_THUMB
 
 ```fides
 pub const SEMI_BKPT_THUMB: i64 = 0xBEAB;
@@ -404,7 +404,7 @@ pub const SEMI_BKPT_THUMB: i64 = 0xBEAB;
 
 ---
 
-## SEMI_HLT_T32:
+## SEMI_HLT_T32
 
 ```fides
 pub const SEMI_HLT_T32: i64 = 0xBABC;
@@ -414,7 +414,7 @@ pub const SEMI_HLT_T32: i64 = 0xBABC;
 
 ---
 
-## SEMI_HLT_A32:
+## SEMI_HLT_A32
 
 ```fides
 pub const SEMI_HLT_A32: i64 = 0xE10F0070;
@@ -424,7 +424,7 @@ pub const SEMI_HLT_A32: i64 = 0xE10F0070;
 
 ---
 
-## SEMI_HLT_A64:
+## SEMI_HLT_A64
 
 ```fides
 pub const SEMI_HLT_A64: i64 = 0xD45E0000;
@@ -434,7 +434,7 @@ pub const SEMI_HLT_A64: i64 = 0xD45E0000;
 
 ---
 
-## SEMI_RISCV_SLLI:
+## SEMI_RISCV_SLLI
 
 ```fides
 pub const SEMI_RISCV_SLLI: i64 = 0x01F01013;
@@ -444,7 +444,7 @@ pub const SEMI_RISCV_SLLI: i64 = 0x01F01013;
 
 ---
 
-## SEMI_RISCV_EBREAK:
+## SEMI_RISCV_EBREAK
 
 ```fides
 pub const SEMI_RISCV_EBREAK: i64 = 0x00100073;
@@ -454,7 +454,7 @@ pub const SEMI_RISCV_EBREAK: i64 = 0x00100073;
 
 ---
 
-## SEMI_RISCV_SRAI:
+## SEMI_RISCV_SRAI
 
 ```fides
 pub const SEMI_RISCV_SRAI: i64 = 0x40705013;
@@ -1015,4 +1015,4 @@ pub fn semi_cmdline(t: &mut SemiTarget, cap: i64) -> str {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -26,13 +26,17 @@ if [ "${1:-}" != "--reset" ]; then
   fi
   date="$(date -u +%F)"
   # N12: the release's version: FIDES_VERSION (release.yml, the installer),
-  # else a VERSION file, else a tag v<version> on HEAD; none of them leaves
+  # else a VERSION file, else a tag v<version> on HEAD. FIDES_DEV=1 (build-
+  # selfhost.sh) suppresses all three so a development build stays +dev; none leaves
   # "" (fid then names itself "<fid_version_base>+dev")
   version="${FIDES_VERSION:-}"
-  if [ -z "$version" ] && [ -f VERSION ]; then
+  # CN6: FIDES_DEV=1 is a development build even when HEAD carries a
+  # release tag. An explicit FIDES_VERSION still wins; only implicit release
+  # discovery (VERSION or the tag) is suppressed below.
+  if [ -z "$version" ] && [ -z "${FIDES_DEV:-}" ] && [ -f VERSION ]; then
     version="$(head -1 VERSION | tr -d ' \r\n')"
   fi
-  if [ -z "$version" ]; then
+  if [ -z "$version" ] && [ -z "${FIDES_DEV:-}" ]; then
     version="$(git describe --tags --exact-match HEAD 2>/dev/null || true)"
   fi
   version="${version#v}"

@@ -13,6 +13,8 @@
 # Uses `fid emit --time`, which prints one `[time] <stage>: <ms> ms` line per
 # pipeline stage. Times depend on the machine: record the baseline on the
 # machine that checks it. Best of RUNS (default 3) runs per stage.
+# CHECK_LIMIT_MS=100: also fail when `fid check hello.fd` takes longer
+# (CN34; see below).
 set -u
 cd "$(dirname "$0")" || exit 1
 RUNS="${RUNS:-3}"
@@ -61,6 +63,30 @@ for key in $(printf '%s\n' "${stages[@]}" | sort); do
   lines+=("$key ${best[$key]}")
 done
 
+# CN34 (cons-roadmap): `fid check` of hello, best of CHECK_RUNS (default 7)
+# warm runs, wall clock; with CHECK_LIMIT_MS set (100 is CN34's target, on a
+# quiet machine) a slower best run fails the check. Without it the time is
+# only printed (CI runners differ too much for a fixed limit).
+CHECK_RUNS="${CHECK_RUNS:-7}"
+check_best=""
+# timed by bench/peakmem.py (from process creation to exit): a shell's own
+# spawn costs 50 ms and more under Git Bash, half the limit
+PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+cd ..
+for _ in $(seq 1 "$CHECK_RUNS"); do
+  ms=$("$PY" bench/peakmem.py "$FID" check tests/bootstrap/hello.fd | awk '{printf "%d", $2}')
+  [ -n "$ms" ] || ms=999999
+  if [ -z "$check_best" ] || [ "$ms" -lt "$check_best" ]; then check_best=$ms; fi
+done
+check_fail=0
+if [ -n "${CHECK_LIMIT_MS:-}" ] && [ "$check_best" -gt "$CHECK_LIMIT_MS" ]; then
+  echo "SLOW: fid check hello.fd ${check_best}ms (limit ${CHECK_LIMIT_MS}ms, best of $CHECK_RUNS)"
+  check_fail=1
+else
+  echo "  check hello.fd: ${check_best}ms (best of $CHECK_RUNS${CHECK_LIMIT_MS:+, limit ${CHECK_LIMIT_MS}ms})"
+fi
+cd bench || exit 1
+
 if [ "${1:-}" = "--save" ]; then
   printf '%s\n' "${lines[@]}" > "$BASE"
   echo "baseline saved to bench/$BASE:"; cat "$BASE"; exit 0
@@ -84,4 +110,5 @@ for line in "${lines[@]}"; do
     printf "  ok: %s %sms -> %sms (%+d%%)\n" "$key" "$base_ms" "$now" "$pct"
   fi
 done
+[ "$check_fail" -ne 0 ] && fail=1
 exit "$fail"

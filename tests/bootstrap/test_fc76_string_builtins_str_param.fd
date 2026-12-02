@@ -1,0 +1,72 @@
+//@ backends: run,ccompile
+// Compiler roadmap FC76 / known-bugs 2g.45: the interpreter's p_string_len,
+// p_string_is_empty and p_string_from matched only a string held as a
+// Value::Str and gave 0, true and "" for one passed through a `str`
+// parameter (an address): `slen("hello")` printed 0 on `fid run`, 5 on
+// ccompile and emit. Every string builtin now reads a `str` parameter, and
+// panics on a value that is no string instead of answering a default.
+// Native Windows (pe_runtime) has none of these builtins but p_string_len,
+// p_string_is_empty and p_string_parse_int (test_fc76_string_len_str_param
+// runs those on every backend): this one is for `run` and ccompile.
+// p_string_repeat is left out: ccompile crashes on it (a separate bug).
+// Expected output:
+// len: 5 0
+// is_empty: false true
+// from: hello|
+// contains: true false
+// starts/ends: true true
+// find: 2 -1
+// trim: [a b]
+// upper/lower: HELLO hello
+// replace: heLLo
+// parse_int: 42
+// slice: ell el
+// push_str: hello world
+
+fn slen(s: str) -> i64 {
+    return p_string_len(s);
+}
+
+fn sempty(s: str) -> bool {
+    return p_string_is_empty(s);
+}
+
+fn sfrom(s: str) -> str {
+    return as_s(p_string_from(s));
+}
+
+// p_string_from, p_string_slice, p_string_substring and p_string_push_str
+// are typed i64: the counted string they make
+fn as_s(p: i64) -> str {
+    // SAFETY: p is a counted string from a p_string_* builtin
+    unsafe {
+        return p as str;
+    }
+}
+
+fn bstr(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn check(s: str, e: str, pad: str, num: str, sub: str) {
+    println("len: " + int_to_str(slen(s)) + " " + int_to_str(slen(e)));
+    println("is_empty: " + bstr(sempty(s)) + " " + bstr(sempty(e)));
+    println("from: " + sfrom(s) + "|" + sfrom(e));
+    println("contains: " + bstr(p_string_contains(s, sub)) + " " + bstr(p_string_contains(e, sub)));
+    println("starts/ends: " + bstr(p_string_starts_with(s, "he")) + " " + bstr(p_string_ends_with(s, sub)));
+    println("find: " + int_to_str(p_string_find(s, sub)) + " " + int_to_str(p_string_find(e, sub)));
+    println("trim: [" + p_string_trim(pad) + "]");
+    println("upper/lower: " + p_string_to_uppercase(s) + " " + p_string_to_lowercase(p_string_to_uppercase(s)));
+    println("replace: " + p_string_replace(s, "l", "L"));
+    println("parse_int: " + int_to_str(p_string_parse_int(num)));
+    println("slice: " + as_s(p_string_slice(s, 1, 4)) + " " + as_s(p_string_substring(s, 1, 3)));
+    println("push_str: " + as_s(p_string_push_str(s, " world")));
+}
+
+fn main() -> i64 {
+    check("hello", "", "  a b  ", "42", "llo");
+    return 0;
+}

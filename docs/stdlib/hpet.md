@@ -4,22 +4,22 @@
 
 ## Contents
 
-- [HPET_GCAP_ID:](#HPET_GCAP_ID:) (const)
-- [HPET_GEN_CONF:](#HPET_GEN_CONF:) (const)
-- [HPET_GINTR_STA:](#HPET_GINTR_STA:) (const)
-- [HPET_MAIN_CNT:](#HPET_MAIN_CNT:) (const)
-- [HPET_ENABLE_CNF:](#HPET_ENABLE_CNF:) (const)
-- [HPET_LEG_RT_CNF:](#HPET_LEG_RT_CNF:) (const)
-- [HPET_TN_LEVEL:](#HPET_TN_LEVEL:) (const)
-- [HPET_TN_INT_ENB:](#HPET_TN_INT_ENB:) (const)
-- [HPET_TN_PERIODIC:](#HPET_TN_PERIODIC:) (const)
-- [HPET_TN_PER_CAP:](#HPET_TN_PER_CAP:) (const)
-- [HPET_TN_SIZE_CAP:](#HPET_TN_SIZE_CAP:) (const)
-- [HPET_TN_VAL_SET:](#HPET_TN_VAL_SET:) (const)
-- [HPET_TN_32MODE:](#HPET_TN_32MODE:) (const)
-- [HPET_TN_FSB_EN:](#HPET_TN_FSB_EN:) (const)
-- [HPET_TN_FSB_CAP:](#HPET_TN_FSB_CAP:) (const)
-- [HPET_MAX_PERIOD_FS:](#HPET_MAX_PERIOD_FS:) (const)
+- [HPET_GCAP_ID](#HPET_GCAP_ID) (const)
+- [HPET_GEN_CONF](#HPET_GEN_CONF) (const)
+- [HPET_GINTR_STA](#HPET_GINTR_STA) (const)
+- [HPET_MAIN_CNT](#HPET_MAIN_CNT) (const)
+- [HPET_ENABLE_CNF](#HPET_ENABLE_CNF) (const)
+- [HPET_LEG_RT_CNF](#HPET_LEG_RT_CNF) (const)
+- [HPET_TN_LEVEL](#HPET_TN_LEVEL) (const)
+- [HPET_TN_INT_ENB](#HPET_TN_INT_ENB) (const)
+- [HPET_TN_PERIODIC](#HPET_TN_PERIODIC) (const)
+- [HPET_TN_PER_CAP](#HPET_TN_PER_CAP) (const)
+- [HPET_TN_SIZE_CAP](#HPET_TN_SIZE_CAP) (const)
+- [HPET_TN_VAL_SET](#HPET_TN_VAL_SET) (const)
+- [HPET_TN_32MODE](#HPET_TN_32MODE) (const)
+- [HPET_TN_FSB_EN](#HPET_TN_FSB_EN) (const)
+- [HPET_TN_FSB_CAP](#HPET_TN_FSB_CAP) (const)
+- [HPET_MAX_PERIOD_FS](#HPET_MAX_PERIOD_FS) (const)
 - [hpet_tn_conf](#hpet_tn_conf) (function)
 - [hpet_tn_cmp](#hpet_tn_cmp) (function)
 - [hpet_tn_fsb](#hpet_tn_fsb) (function)
@@ -52,11 +52,11 @@
 - [tsc_counter_delta](#tsc_counter_delta) (function)
 - [tsc_calibrate_once](#tsc_calibrate_once) (function)
 - [tsc_calibrate](#tsc_calibrate) (function)
-- [PIT_HZ:](#PIT_HZ:) (const)
-- [PIT_PORT_CH0:](#PIT_PORT_CH0:) (const)
-- [PIT_PORT_CH2:](#PIT_PORT_CH2:) (const)
-- [PIT_PORT_CMD:](#PIT_PORT_CMD:) (const)
-- [PIT_PORT_GATE:](#PIT_PORT_GATE:) (const)
+- [PIT_HZ](#PIT_HZ) (const)
+- [PIT_PORT_CH0](#PIT_PORT_CH0) (const)
+- [PIT_PORT_CH2](#PIT_PORT_CH2) (const)
+- [PIT_PORT_CMD](#PIT_PORT_CMD) (const)
+- [PIT_PORT_GATE](#PIT_PORT_GATE) (const)
 - [pit_command](#pit_command) (function)
 - [pit_divisor](#pit_divisor) (function)
 - [pit_ch2_latch](#pit_ch2_latch) (function)
@@ -64,7 +64,7 @@
 - [pit_ch0_periodic](#pit_ch0_periodic) (function)
 - [pit_ch2_wait](#pit_ch2_wait) (function)
 
-## HPET_GCAP_ID:
+## HPET_GCAP_ID
 
 ```fides
 pub const HPET_GCAP_ID: i64 = 0x000;
@@ -74,7 +74,7 @@ pub const HPET_GCAP_ID: i64 = 0x000;
 
 ---
 
-## HPET_GEN_CONF:
+## HPET_GEN_CONF
 
 ```fides
 pub const HPET_GEN_CONF: i64 = 0x010;
@@ -84,7 +84,7 @@ pub const HPET_GEN_CONF: i64 = 0x010;
 
 ---
 
-## HPET_GINTR_STA:
+## HPET_GINTR_STA
 
 ```fides
 pub const HPET_GINTR_STA: i64 = 0x020;
@@ -94,7 +94,7 @@ pub const HPET_GINTR_STA: i64 = 0x020;
 
 ---
 
-## HPET_MAIN_CNT:
+## HPET_MAIN_CNT
 
 ```fides
 pub const HPET_MAIN_CNT: i64 = 0x0F0;
@@ -104,7 +104,7 @@ pub const HPET_MAIN_CNT: i64 = 0x0F0;
 
 ---
 
-## HPET_ENABLE_CNF:
+## HPET_ENABLE_CNF
 
 ```fides
 pub const HPET_ENABLE_CNF: i64 = 1;
@@ -114,7 +114,7 @@ pub const HPET_ENABLE_CNF: i64 = 1;
 
 ---
 
-## HPET_LEG_RT_CNF:
+## HPET_LEG_RT_CNF
 
 ```fides
 pub const HPET_LEG_RT_CNF: i64 = 2;
@@ -124,7 +124,7 @@ pub const HPET_LEG_RT_CNF: i64 = 2;
 
 ---
 
-## HPET_TN_LEVEL:
+## HPET_TN_LEVEL
 
 ```fides
 pub const HPET_TN_LEVEL: i64 = 0x2;
@@ -134,7 +134,7 @@ pub const HPET_TN_LEVEL: i64 = 0x2;
 
 ---
 
-## HPET_TN_INT_ENB:
+## HPET_TN_INT_ENB
 
 ```fides
 pub const HPET_TN_INT_ENB: i64 = 0x4;
@@ -144,7 +144,7 @@ pub const HPET_TN_INT_ENB: i64 = 0x4;
 
 ---
 
-## HPET_TN_PERIODIC:
+## HPET_TN_PERIODIC
 
 ```fides
 pub const HPET_TN_PERIODIC: i64 = 0x8;
@@ -154,7 +154,7 @@ pub const HPET_TN_PERIODIC: i64 = 0x8;
 
 ---
 
-## HPET_TN_PER_CAP:
+## HPET_TN_PER_CAP
 
 ```fides
 pub const HPET_TN_PER_CAP: i64 = 0x10;
@@ -164,7 +164,7 @@ pub const HPET_TN_PER_CAP: i64 = 0x10;
 
 ---
 
-## HPET_TN_SIZE_CAP:
+## HPET_TN_SIZE_CAP
 
 ```fides
 pub const HPET_TN_SIZE_CAP: i64 = 0x20;
@@ -174,7 +174,7 @@ pub const HPET_TN_SIZE_CAP: i64 = 0x20;
 
 ---
 
-## HPET_TN_VAL_SET:
+## HPET_TN_VAL_SET
 
 ```fides
 pub const HPET_TN_VAL_SET: i64 = 0x40;
@@ -184,7 +184,7 @@ pub const HPET_TN_VAL_SET: i64 = 0x40;
 
 ---
 
-## HPET_TN_32MODE:
+## HPET_TN_32MODE
 
 ```fides
 pub const HPET_TN_32MODE: i64 = 0x100;
@@ -194,7 +194,7 @@ pub const HPET_TN_32MODE: i64 = 0x100;
 
 ---
 
-## HPET_TN_FSB_EN:
+## HPET_TN_FSB_EN
 
 ```fides
 pub const HPET_TN_FSB_EN: i64 = 0x4000;
@@ -204,7 +204,7 @@ pub const HPET_TN_FSB_EN: i64 = 0x4000;
 
 ---
 
-## HPET_TN_FSB_CAP:
+## HPET_TN_FSB_CAP
 
 ```fides
 pub const HPET_TN_FSB_CAP: i64 = 0x8000;
@@ -214,7 +214,7 @@ pub const HPET_TN_FSB_CAP: i64 = 0x8000;
 
 ---
 
-## HPET_MAX_PERIOD_FS:
+## HPET_MAX_PERIOD_FS
 
 Largest legal period: 100 ns = 10^8 fs (counter at least 10 MHz).
 
@@ -819,7 +819,7 @@ pub fn tsc_calibrate(read_tsc: fn() -> i64, read_ref: fn() -> i64, ref_hz: i64, 
 
 ---
 
-## PIT_HZ:
+## PIT_HZ
 
 ```fides
 pub const PIT_HZ: i64 = 1193182;
@@ -829,7 +829,7 @@ pub const PIT_HZ: i64 = 1193182;
 
 ---
 
-## PIT_PORT_CH0:
+## PIT_PORT_CH0
 
 ```fides
 pub const PIT_PORT_CH0: i64 = 0x40;
@@ -839,7 +839,7 @@ pub const PIT_PORT_CH0: i64 = 0x40;
 
 ---
 
-## PIT_PORT_CH2:
+## PIT_PORT_CH2
 
 ```fides
 pub const PIT_PORT_CH2: i64 = 0x42;
@@ -849,7 +849,7 @@ pub const PIT_PORT_CH2: i64 = 0x42;
 
 ---
 
-## PIT_PORT_CMD:
+## PIT_PORT_CMD
 
 ```fides
 pub const PIT_PORT_CMD: i64 = 0x43;
@@ -859,7 +859,7 @@ pub const PIT_PORT_CMD: i64 = 0x43;
 
 ---
 
-## PIT_PORT_GATE:
+## PIT_PORT_GATE
 
 ```fides
 pub const PIT_PORT_GATE: i64 = 0x61;
@@ -986,4 +986,4 @@ pub fn pit_ch2_wait(inb61: fn() -> i64, max_polls: i64) -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

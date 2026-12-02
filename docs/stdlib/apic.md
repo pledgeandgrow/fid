@@ -4,55 +4,55 @@
 
 ## Contents
 
-- [LAPIC_ID:](#LAPIC_ID:) (const)
-- [LAPIC_VERSION:](#LAPIC_VERSION:) (const)
-- [LAPIC_TPR:](#LAPIC_TPR:) (const)
-- [LAPIC_PPR:](#LAPIC_PPR:) (const)
-- [LAPIC_EOI:](#LAPIC_EOI:) (const)
-- [LAPIC_LDR:](#LAPIC_LDR:) (const)
-- [LAPIC_DFR:](#LAPIC_DFR:) (const)
-- [LAPIC_SVR:](#LAPIC_SVR:) (const)
-- [LAPIC_ISR:](#LAPIC_ISR:) (const)
-- [LAPIC_TMR:](#LAPIC_TMR:) (const)
-- [LAPIC_IRR:](#LAPIC_IRR:) (const)
-- [LAPIC_ESR:](#LAPIC_ESR:) (const)
-- [LAPIC_LVT_CMCI:](#LAPIC_LVT_CMCI:) (const)
-- [LAPIC_ICR_LO:](#LAPIC_ICR_LO:) (const)
-- [LAPIC_ICR_HI:](#LAPIC_ICR_HI:) (const)
-- [LAPIC_LVT_TIMER:](#LAPIC_LVT_TIMER:) (const)
-- [LAPIC_LVT_THERMAL:](#LAPIC_LVT_THERMAL:) (const)
-- [LAPIC_LVT_PERF:](#LAPIC_LVT_PERF:) (const)
-- [LAPIC_LVT_LINT0:](#LAPIC_LVT_LINT0:) (const)
-- [LAPIC_LVT_LINT1:](#LAPIC_LVT_LINT1:) (const)
-- [LAPIC_LVT_ERROR:](#LAPIC_LVT_ERROR:) (const)
-- [LAPIC_TIMER_INIT:](#LAPIC_TIMER_INIT:) (const)
-- [LAPIC_TIMER_CUR:](#LAPIC_TIMER_CUR:) (const)
-- [LAPIC_TIMER_DIV:](#LAPIC_TIMER_DIV:) (const)
-- [MSR_APIC_BASE:](#MSR_APIC_BASE:) (const)
-- [MSR_TSC_DEADLINE:](#MSR_TSC_DEADLINE:) (const)
-- [MSR_X2APIC_ICR:](#MSR_X2APIC_ICR:) (const)
-- [MSR_X2APIC_SELF_IPI:](#MSR_X2APIC_SELF_IPI:) (const)
-- [LAPIC_DEFAULT_BASE:](#LAPIC_DEFAULT_BASE:) (const)
-- [IOAPIC_DEFAULT_BASE:](#IOAPIC_DEFAULT_BASE:) (const)
-- [APIC_DM_FIXED:](#APIC_DM_FIXED:) (const)
-- [APIC_DM_LOWEST:](#APIC_DM_LOWEST:) (const)
-- [APIC_DM_SMI:](#APIC_DM_SMI:) (const)
-- [APIC_DM_NMI:](#APIC_DM_NMI:) (const)
-- [APIC_DM_INIT:](#APIC_DM_INIT:) (const)
-- [APIC_DM_STARTUP:](#APIC_DM_STARTUP:) (const)
-- [APIC_DM_EXTINT:](#APIC_DM_EXTINT:) (const)
-- [APIC_DEST_NONE:](#APIC_DEST_NONE:) (const)
-- [APIC_DEST_SELF:](#APIC_DEST_SELF:) (const)
-- [APIC_DEST_ALL:](#APIC_DEST_ALL:) (const)
-- [APIC_DEST_OTHERS:](#APIC_DEST_OTHERS:) (const)
-- [APIC_DELIVERY_PENDING:](#APIC_DELIVERY_PENDING:) (const)
-- [APIC_ACTIVE_LOW:](#APIC_ACTIVE_LOW:) (const)
-- [APIC_REMOTE_IRR:](#APIC_REMOTE_IRR:) (const)
-- [APIC_LEVEL:](#APIC_LEVEL:) (const)
-- [APIC_MASKED:](#APIC_MASKED:) (const)
-- [APIC_TIMER_ONESHOT:](#APIC_TIMER_ONESHOT:) (const)
-- [APIC_TIMER_PERIODIC:](#APIC_TIMER_PERIODIC:) (const)
-- [APIC_TIMER_TSC_DEADLINE:](#APIC_TIMER_TSC_DEADLINE:) (const)
+- [LAPIC_ID](#LAPIC_ID) (const)
+- [LAPIC_VERSION](#LAPIC_VERSION) (const)
+- [LAPIC_TPR](#LAPIC_TPR) (const)
+- [LAPIC_PPR](#LAPIC_PPR) (const)
+- [LAPIC_EOI](#LAPIC_EOI) (const)
+- [LAPIC_LDR](#LAPIC_LDR) (const)
+- [LAPIC_DFR](#LAPIC_DFR) (const)
+- [LAPIC_SVR](#LAPIC_SVR) (const)
+- [LAPIC_ISR](#LAPIC_ISR) (const)
+- [LAPIC_TMR](#LAPIC_TMR) (const)
+- [LAPIC_IRR](#LAPIC_IRR) (const)
+- [LAPIC_ESR](#LAPIC_ESR) (const)
+- [LAPIC_LVT_CMCI](#LAPIC_LVT_CMCI) (const)
+- [LAPIC_ICR_LO](#LAPIC_ICR_LO) (const)
+- [LAPIC_ICR_HI](#LAPIC_ICR_HI) (const)
+- [LAPIC_LVT_TIMER](#LAPIC_LVT_TIMER) (const)
+- [LAPIC_LVT_THERMAL](#LAPIC_LVT_THERMAL) (const)
+- [LAPIC_LVT_PERF](#LAPIC_LVT_PERF) (const)
+- [LAPIC_LVT_LINT0](#LAPIC_LVT_LINT0) (const)
+- [LAPIC_LVT_LINT1](#LAPIC_LVT_LINT1) (const)
+- [LAPIC_LVT_ERROR](#LAPIC_LVT_ERROR) (const)
+- [LAPIC_TIMER_INIT](#LAPIC_TIMER_INIT) (const)
+- [LAPIC_TIMER_CUR](#LAPIC_TIMER_CUR) (const)
+- [LAPIC_TIMER_DIV](#LAPIC_TIMER_DIV) (const)
+- [MSR_APIC_BASE](#MSR_APIC_BASE) (const)
+- [MSR_TSC_DEADLINE](#MSR_TSC_DEADLINE) (const)
+- [MSR_X2APIC_ICR](#MSR_X2APIC_ICR) (const)
+- [MSR_X2APIC_SELF_IPI](#MSR_X2APIC_SELF_IPI) (const)
+- [LAPIC_DEFAULT_BASE](#LAPIC_DEFAULT_BASE) (const)
+- [IOAPIC_DEFAULT_BASE](#IOAPIC_DEFAULT_BASE) (const)
+- [APIC_DM_FIXED](#APIC_DM_FIXED) (const)
+- [APIC_DM_LOWEST](#APIC_DM_LOWEST) (const)
+- [APIC_DM_SMI](#APIC_DM_SMI) (const)
+- [APIC_DM_NMI](#APIC_DM_NMI) (const)
+- [APIC_DM_INIT](#APIC_DM_INIT) (const)
+- [APIC_DM_STARTUP](#APIC_DM_STARTUP) (const)
+- [APIC_DM_EXTINT](#APIC_DM_EXTINT) (const)
+- [APIC_DEST_NONE](#APIC_DEST_NONE) (const)
+- [APIC_DEST_SELF](#APIC_DEST_SELF) (const)
+- [APIC_DEST_ALL](#APIC_DEST_ALL) (const)
+- [APIC_DEST_OTHERS](#APIC_DEST_OTHERS) (const)
+- [APIC_DELIVERY_PENDING](#APIC_DELIVERY_PENDING) (const)
+- [APIC_ACTIVE_LOW](#APIC_ACTIVE_LOW) (const)
+- [APIC_REMOTE_IRR](#APIC_REMOTE_IRR) (const)
+- [APIC_LEVEL](#APIC_LEVEL) (const)
+- [APIC_MASKED](#APIC_MASKED) (const)
+- [APIC_TIMER_ONESHOT](#APIC_TIMER_ONESHOT) (const)
+- [APIC_TIMER_PERIODIC](#APIC_TIMER_PERIODIC) (const)
+- [APIC_TIMER_TSC_DEADLINE](#APIC_TIMER_TSC_DEADLINE) (const)
 - [apic_x2_msr](#apic_x2_msr) (function)
 - [ApicBaseMsr](#ApicBaseMsr) (struct)
 - [apic_base_decode](#apic_base_decode) (function)
@@ -81,9 +81,9 @@
 - [lapic_timer_stop](#lapic_timer_stop) (function)
 - [lapic_send_ipi](#lapic_send_ipi) (function)
 - [lapic_vector_bit](#lapic_vector_bit) (function)
-- [IOAPIC_REG_ID:](#IOAPIC_REG_ID:) (const)
-- [IOAPIC_REG_VER:](#IOAPIC_REG_VER:) (const)
-- [IOAPIC_REG_ARB:](#IOAPIC_REG_ARB:) (const)
+- [IOAPIC_REG_ID](#IOAPIC_REG_ID) (const)
+- [IOAPIC_REG_VER](#IOAPIC_REG_VER) (const)
+- [IOAPIC_REG_ARB](#IOAPIC_REG_ARB) (const)
 - [ioapic_read](#ioapic_read) (function)
 - [ioapic_write](#ioapic_write) (function)
 - [ioapic_entries](#ioapic_entries) (function)
@@ -102,7 +102,7 @@
 - [madt_ioapic_for](#madt_ioapic_for) (function)
 - [apic_isa_redir](#apic_isa_redir) (function)
 
-## LAPIC_ID:
+## LAPIC_ID
 
 ```fides
 pub const LAPIC_ID: i64 = 0x20;
@@ -112,7 +112,7 @@ pub const LAPIC_ID: i64 = 0x20;
 
 ---
 
-## LAPIC_VERSION:
+## LAPIC_VERSION
 
 ```fides
 pub const LAPIC_VERSION: i64 = 0x30;
@@ -122,7 +122,7 @@ pub const LAPIC_VERSION: i64 = 0x30;
 
 ---
 
-## LAPIC_TPR:
+## LAPIC_TPR
 
 ```fides
 pub const LAPIC_TPR: i64 = 0x80;
@@ -132,7 +132,7 @@ pub const LAPIC_TPR: i64 = 0x80;
 
 ---
 
-## LAPIC_PPR:
+## LAPIC_PPR
 
 ```fides
 pub const LAPIC_PPR: i64 = 0xA0;
@@ -142,7 +142,7 @@ pub const LAPIC_PPR: i64 = 0xA0;
 
 ---
 
-## LAPIC_EOI:
+## LAPIC_EOI
 
 ```fides
 pub const LAPIC_EOI: i64 = 0xB0;
@@ -152,7 +152,7 @@ pub const LAPIC_EOI: i64 = 0xB0;
 
 ---
 
-## LAPIC_LDR:
+## LAPIC_LDR
 
 ```fides
 pub const LAPIC_LDR: i64 = 0xD0;
@@ -162,7 +162,7 @@ pub const LAPIC_LDR: i64 = 0xD0;
 
 ---
 
-## LAPIC_DFR:
+## LAPIC_DFR
 
 ```fides
 pub const LAPIC_DFR: i64 = 0xE0;
@@ -172,7 +172,7 @@ pub const LAPIC_DFR: i64 = 0xE0;
 
 ---
 
-## LAPIC_SVR:
+## LAPIC_SVR
 
 ```fides
 pub const LAPIC_SVR: i64 = 0xF0;
@@ -182,7 +182,7 @@ pub const LAPIC_SVR: i64 = 0xF0;
 
 ---
 
-## LAPIC_ISR:
+## LAPIC_ISR
 
 ```fides
 pub const LAPIC_ISR: i64 = 0x100;
@@ -192,7 +192,7 @@ pub const LAPIC_ISR: i64 = 0x100;
 
 ---
 
-## LAPIC_TMR:
+## LAPIC_TMR
 
 ```fides
 pub const LAPIC_TMR: i64 = 0x180;
@@ -202,7 +202,7 @@ pub const LAPIC_TMR: i64 = 0x180;
 
 ---
 
-## LAPIC_IRR:
+## LAPIC_IRR
 
 ```fides
 pub const LAPIC_IRR: i64 = 0x200;
@@ -212,7 +212,7 @@ pub const LAPIC_IRR: i64 = 0x200;
 
 ---
 
-## LAPIC_ESR:
+## LAPIC_ESR
 
 ```fides
 pub const LAPIC_ESR: i64 = 0x280;
@@ -222,7 +222,7 @@ pub const LAPIC_ESR: i64 = 0x280;
 
 ---
 
-## LAPIC_LVT_CMCI:
+## LAPIC_LVT_CMCI
 
 ```fides
 pub const LAPIC_LVT_CMCI: i64 = 0x2F0;
@@ -232,7 +232,7 @@ pub const LAPIC_LVT_CMCI: i64 = 0x2F0;
 
 ---
 
-## LAPIC_ICR_LO:
+## LAPIC_ICR_LO
 
 ```fides
 pub const LAPIC_ICR_LO: i64 = 0x300;
@@ -242,7 +242,7 @@ pub const LAPIC_ICR_LO: i64 = 0x300;
 
 ---
 
-## LAPIC_ICR_HI:
+## LAPIC_ICR_HI
 
 ```fides
 pub const LAPIC_ICR_HI: i64 = 0x310;
@@ -252,7 +252,7 @@ pub const LAPIC_ICR_HI: i64 = 0x310;
 
 ---
 
-## LAPIC_LVT_TIMER:
+## LAPIC_LVT_TIMER
 
 ```fides
 pub const LAPIC_LVT_TIMER: i64 = 0x320;
@@ -262,7 +262,7 @@ pub const LAPIC_LVT_TIMER: i64 = 0x320;
 
 ---
 
-## LAPIC_LVT_THERMAL:
+## LAPIC_LVT_THERMAL
 
 ```fides
 pub const LAPIC_LVT_THERMAL: i64 = 0x330;
@@ -272,7 +272,7 @@ pub const LAPIC_LVT_THERMAL: i64 = 0x330;
 
 ---
 
-## LAPIC_LVT_PERF:
+## LAPIC_LVT_PERF
 
 ```fides
 pub const LAPIC_LVT_PERF: i64 = 0x340;
@@ -282,7 +282,7 @@ pub const LAPIC_LVT_PERF: i64 = 0x340;
 
 ---
 
-## LAPIC_LVT_LINT0:
+## LAPIC_LVT_LINT0
 
 ```fides
 pub const LAPIC_LVT_LINT0: i64 = 0x350;
@@ -292,7 +292,7 @@ pub const LAPIC_LVT_LINT0: i64 = 0x350;
 
 ---
 
-## LAPIC_LVT_LINT1:
+## LAPIC_LVT_LINT1
 
 ```fides
 pub const LAPIC_LVT_LINT1: i64 = 0x360;
@@ -302,7 +302,7 @@ pub const LAPIC_LVT_LINT1: i64 = 0x360;
 
 ---
 
-## LAPIC_LVT_ERROR:
+## LAPIC_LVT_ERROR
 
 ```fides
 pub const LAPIC_LVT_ERROR: i64 = 0x370;
@@ -312,7 +312,7 @@ pub const LAPIC_LVT_ERROR: i64 = 0x370;
 
 ---
 
-## LAPIC_TIMER_INIT:
+## LAPIC_TIMER_INIT
 
 ```fides
 pub const LAPIC_TIMER_INIT: i64 = 0x380;
@@ -322,7 +322,7 @@ pub const LAPIC_TIMER_INIT: i64 = 0x380;
 
 ---
 
-## LAPIC_TIMER_CUR:
+## LAPIC_TIMER_CUR
 
 ```fides
 pub const LAPIC_TIMER_CUR: i64 = 0x390;
@@ -332,7 +332,7 @@ pub const LAPIC_TIMER_CUR: i64 = 0x390;
 
 ---
 
-## LAPIC_TIMER_DIV:
+## LAPIC_TIMER_DIV
 
 ```fides
 pub const LAPIC_TIMER_DIV: i64 = 0x3E0;
@@ -342,7 +342,7 @@ pub const LAPIC_TIMER_DIV: i64 = 0x3E0;
 
 ---
 
-## MSR_APIC_BASE:
+## MSR_APIC_BASE
 
 ```fides
 pub const MSR_APIC_BASE: i64 = 0x1B;
@@ -352,7 +352,7 @@ pub const MSR_APIC_BASE: i64 = 0x1B;
 
 ---
 
-## MSR_TSC_DEADLINE:
+## MSR_TSC_DEADLINE
 
 ```fides
 pub const MSR_TSC_DEADLINE: i64 = 0x6E0;
@@ -362,7 +362,7 @@ pub const MSR_TSC_DEADLINE: i64 = 0x6E0;
 
 ---
 
-## MSR_X2APIC_ICR:
+## MSR_X2APIC_ICR
 
 ```fides
 pub const MSR_X2APIC_ICR: i64 = 0x830;
@@ -372,7 +372,7 @@ pub const MSR_X2APIC_ICR: i64 = 0x830;
 
 ---
 
-## MSR_X2APIC_SELF_IPI:
+## MSR_X2APIC_SELF_IPI
 
 ```fides
 pub const MSR_X2APIC_SELF_IPI: i64 = 0x83F;
@@ -382,7 +382,7 @@ pub const MSR_X2APIC_SELF_IPI: i64 = 0x83F;
 
 ---
 
-## LAPIC_DEFAULT_BASE:
+## LAPIC_DEFAULT_BASE
 
 ```fides
 pub const LAPIC_DEFAULT_BASE: i64 = 0xFEE00000;
@@ -392,7 +392,7 @@ pub const LAPIC_DEFAULT_BASE: i64 = 0xFEE00000;
 
 ---
 
-## IOAPIC_DEFAULT_BASE:
+## IOAPIC_DEFAULT_BASE
 
 ```fides
 pub const IOAPIC_DEFAULT_BASE: i64 = 0xFEC00000;
@@ -402,7 +402,7 @@ pub const IOAPIC_DEFAULT_BASE: i64 = 0xFEC00000;
 
 ---
 
-## APIC_DM_FIXED:
+## APIC_DM_FIXED
 
 ```fides
 pub const APIC_DM_FIXED: i64 = 0;
@@ -412,7 +412,7 @@ pub const APIC_DM_FIXED: i64 = 0;
 
 ---
 
-## APIC_DM_LOWEST:
+## APIC_DM_LOWEST
 
 ```fides
 pub const APIC_DM_LOWEST: i64 = 1;
@@ -422,7 +422,7 @@ pub const APIC_DM_LOWEST: i64 = 1;
 
 ---
 
-## APIC_DM_SMI:
+## APIC_DM_SMI
 
 ```fides
 pub const APIC_DM_SMI: i64 = 2;
@@ -432,7 +432,7 @@ pub const APIC_DM_SMI: i64 = 2;
 
 ---
 
-## APIC_DM_NMI:
+## APIC_DM_NMI
 
 ```fides
 pub const APIC_DM_NMI: i64 = 4;
@@ -442,7 +442,7 @@ pub const APIC_DM_NMI: i64 = 4;
 
 ---
 
-## APIC_DM_INIT:
+## APIC_DM_INIT
 
 ```fides
 pub const APIC_DM_INIT: i64 = 5;
@@ -452,7 +452,7 @@ pub const APIC_DM_INIT: i64 = 5;
 
 ---
 
-## APIC_DM_STARTUP:
+## APIC_DM_STARTUP
 
 ```fides
 pub const APIC_DM_STARTUP: i64 = 6;
@@ -462,7 +462,7 @@ pub const APIC_DM_STARTUP: i64 = 6;
 
 ---
 
-## APIC_DM_EXTINT:
+## APIC_DM_EXTINT
 
 ```fides
 pub const APIC_DM_EXTINT: i64 = 7;
@@ -472,7 +472,7 @@ pub const APIC_DM_EXTINT: i64 = 7;
 
 ---
 
-## APIC_DEST_NONE:
+## APIC_DEST_NONE
 
 ```fides
 pub const APIC_DEST_NONE: i64 = 0;
@@ -482,7 +482,7 @@ pub const APIC_DEST_NONE: i64 = 0;
 
 ---
 
-## APIC_DEST_SELF:
+## APIC_DEST_SELF
 
 ```fides
 pub const APIC_DEST_SELF: i64 = 1;
@@ -492,7 +492,7 @@ pub const APIC_DEST_SELF: i64 = 1;
 
 ---
 
-## APIC_DEST_ALL:
+## APIC_DEST_ALL
 
 ```fides
 pub const APIC_DEST_ALL: i64 = 2;
@@ -502,7 +502,7 @@ pub const APIC_DEST_ALL: i64 = 2;
 
 ---
 
-## APIC_DEST_OTHERS:
+## APIC_DEST_OTHERS
 
 ```fides
 pub const APIC_DEST_OTHERS: i64 = 3;
@@ -512,7 +512,7 @@ pub const APIC_DEST_OTHERS: i64 = 3;
 
 ---
 
-## APIC_DELIVERY_PENDING:
+## APIC_DELIVERY_PENDING
 
 ```fides
 pub const APIC_DELIVERY_PENDING: i64 = 0x1000;
@@ -522,7 +522,7 @@ pub const APIC_DELIVERY_PENDING: i64 = 0x1000;
 
 ---
 
-## APIC_ACTIVE_LOW:
+## APIC_ACTIVE_LOW
 
 ```fides
 pub const APIC_ACTIVE_LOW: i64 = 0x2000;
@@ -532,7 +532,7 @@ pub const APIC_ACTIVE_LOW: i64 = 0x2000;
 
 ---
 
-## APIC_REMOTE_IRR:
+## APIC_REMOTE_IRR
 
 ```fides
 pub const APIC_REMOTE_IRR: i64 = 0x4000;
@@ -542,7 +542,7 @@ pub const APIC_REMOTE_IRR: i64 = 0x4000;
 
 ---
 
-## APIC_LEVEL:
+## APIC_LEVEL
 
 ```fides
 pub const APIC_LEVEL: i64 = 0x8000;
@@ -552,7 +552,7 @@ pub const APIC_LEVEL: i64 = 0x8000;
 
 ---
 
-## APIC_MASKED:
+## APIC_MASKED
 
 ```fides
 pub const APIC_MASKED: i64 = 0x10000;
@@ -562,7 +562,7 @@ pub const APIC_MASKED: i64 = 0x10000;
 
 ---
 
-## APIC_TIMER_ONESHOT:
+## APIC_TIMER_ONESHOT
 
 ```fides
 pub const APIC_TIMER_ONESHOT: i64 = 0;
@@ -572,7 +572,7 @@ pub const APIC_TIMER_ONESHOT: i64 = 0;
 
 ---
 
-## APIC_TIMER_PERIODIC:
+## APIC_TIMER_PERIODIC
 
 ```fides
 pub const APIC_TIMER_PERIODIC: i64 = 1;
@@ -582,7 +582,7 @@ pub const APIC_TIMER_PERIODIC: i64 = 1;
 
 ---
 
-## APIC_TIMER_TSC_DEADLINE:
+## APIC_TIMER_TSC_DEADLINE
 
 ```fides
 pub const APIC_TIMER_TSC_DEADLINE: i64 = 2;
@@ -1109,7 +1109,7 @@ pub fn lapic_vector_bit(b: &ApicBus, base: i64, vector: i64) -> bool {
 
 ---
 
-## IOAPIC_REG_ID:
+## IOAPIC_REG_ID
 
 ```fides
 pub const IOAPIC_REG_ID: i64 = 0x00;
@@ -1119,7 +1119,7 @@ pub const IOAPIC_REG_ID: i64 = 0x00;
 
 ---
 
-## IOAPIC_REG_VER:
+## IOAPIC_REG_VER
 
 ```fides
 pub const IOAPIC_REG_VER: i64 = 0x01;
@@ -1129,7 +1129,7 @@ pub const IOAPIC_REG_VER: i64 = 0x01;
 
 ---
 
-## IOAPIC_REG_ARB:
+## IOAPIC_REG_ARB
 
 ```fides
 pub const IOAPIC_REG_ARB: i64 = 0x02;
@@ -1448,4 +1448,4 @@ pub fn apic_isa_redir(info: &MadtInfo, irq: i64, vector: i64, dest: i64) -> i64 
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

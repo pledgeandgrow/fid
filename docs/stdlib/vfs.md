@@ -4,54 +4,54 @@
 
 ## Contents
 
-- [VFS_EPERM:](#VFS_EPERM:) (const)
-- [VFS_ENOENT:](#VFS_ENOENT:) (const)
-- [VFS_EIO:](#VFS_EIO:) (const)
-- [VFS_EBADF:](#VFS_EBADF:) (const)
-- [VFS_EACCES:](#VFS_EACCES:) (const)
-- [VFS_EBUSY:](#VFS_EBUSY:) (const)
-- [VFS_EEXIST:](#VFS_EEXIST:) (const)
-- [VFS_EXDEV:](#VFS_EXDEV:) (const)
-- [VFS_ENOTDIR:](#VFS_ENOTDIR:) (const)
-- [VFS_EISDIR:](#VFS_EISDIR:) (const)
-- [VFS_EINVAL:](#VFS_EINVAL:) (const)
-- [VFS_EMFILE:](#VFS_EMFILE:) (const)
-- [VFS_EFBIG:](#VFS_EFBIG:) (const)
-- [VFS_ENOSPC:](#VFS_ENOSPC:) (const)
-- [VFS_EROFS:](#VFS_EROFS:) (const)
-- [VFS_ENAMETOOLONG:](#VFS_ENAMETOOLONG:) (const)
-- [VFS_ENOSYS:](#VFS_ENOSYS:) (const)
-- [VFS_ENOTEMPTY:](#VFS_ENOTEMPTY:) (const)
-- [VFS_ELOOP:](#VFS_ELOOP:) (const)
-- [VFS_REG:](#VFS_REG:) (const)
-- [VFS_DIR:](#VFS_DIR:) (const)
-- [VFS_LNK:](#VFS_LNK:) (const)
-- [VFS_S_IFMT:](#VFS_S_IFMT:) (const)
-- [VFS_S_IFREG:](#VFS_S_IFREG:) (const)
-- [VFS_S_IFDIR:](#VFS_S_IFDIR:) (const)
-- [VFS_S_IFLNK:](#VFS_S_IFLNK:) (const)
-- [VFS_O_RDONLY:](#VFS_O_RDONLY:) (const)
-- [VFS_O_WRONLY:](#VFS_O_WRONLY:) (const)
-- [VFS_O_RDWR:](#VFS_O_RDWR:) (const)
-- [VFS_O_ACCMODE:](#VFS_O_ACCMODE:) (const)
-- [VFS_O_CREAT:](#VFS_O_CREAT:) (const)
-- [VFS_O_EXCL:](#VFS_O_EXCL:) (const)
-- [VFS_O_TRUNC:](#VFS_O_TRUNC:) (const)
-- [VFS_O_APPEND:](#VFS_O_APPEND:) (const)
-- [VFS_O_DIRECTORY:](#VFS_O_DIRECTORY:) (const)
-- [VFS_O_NOFOLLOW:](#VFS_O_NOFOLLOW:) (const)
-- [VFS_SEEK_SET:](#VFS_SEEK_SET:) (const)
-- [VFS_SEEK_CUR:](#VFS_SEEK_CUR:) (const)
-- [VFS_SEEK_END:](#VFS_SEEK_END:) (const)
-- [VFS_MAX_FDS:](#VFS_MAX_FDS:) (const)
-- [VFS_MAX_LINKS:](#VFS_MAX_LINKS:) (const)
-- [VFS_NAME_MAX:](#VFS_NAME_MAX:) (const)
-- [VFS_ST_ERR:](#VFS_ST_ERR:) (const)
-- [VFS_ST_KIND:](#VFS_ST_KIND:) (const)
-- [VFS_ST_SIZE:](#VFS_ST_SIZE:) (const)
-- [VFS_ST_NLINK:](#VFS_ST_NLINK:) (const)
-- [VFS_ST_MODE:](#VFS_ST_MODE:) (const)
-- [VFS_ST_MTIME:](#VFS_ST_MTIME:) (const)
+- [VFS_EPERM](#VFS_EPERM) (const)
+- [VFS_ENOENT](#VFS_ENOENT) (const)
+- [VFS_EIO](#VFS_EIO) (const)
+- [VFS_EBADF](#VFS_EBADF) (const)
+- [VFS_EACCES](#VFS_EACCES) (const)
+- [VFS_EBUSY](#VFS_EBUSY) (const)
+- [VFS_EEXIST](#VFS_EEXIST) (const)
+- [VFS_EXDEV](#VFS_EXDEV) (const)
+- [VFS_ENOTDIR](#VFS_ENOTDIR) (const)
+- [VFS_EISDIR](#VFS_EISDIR) (const)
+- [VFS_EINVAL](#VFS_EINVAL) (const)
+- [VFS_EMFILE](#VFS_EMFILE) (const)
+- [VFS_EFBIG](#VFS_EFBIG) (const)
+- [VFS_ENOSPC](#VFS_ENOSPC) (const)
+- [VFS_EROFS](#VFS_EROFS) (const)
+- [VFS_ENAMETOOLONG](#VFS_ENAMETOOLONG) (const)
+- [VFS_ENOSYS](#VFS_ENOSYS) (const)
+- [VFS_ENOTEMPTY](#VFS_ENOTEMPTY) (const)
+- [VFS_ELOOP](#VFS_ELOOP) (const)
+- [VFS_REG](#VFS_REG) (const)
+- [VFS_DIR](#VFS_DIR) (const)
+- [VFS_LNK](#VFS_LNK) (const)
+- [VFS_S_IFMT](#VFS_S_IFMT) (const)
+- [VFS_S_IFREG](#VFS_S_IFREG) (const)
+- [VFS_S_IFDIR](#VFS_S_IFDIR) (const)
+- [VFS_S_IFLNK](#VFS_S_IFLNK) (const)
+- [VFS_O_RDONLY](#VFS_O_RDONLY) (const)
+- [VFS_O_WRONLY](#VFS_O_WRONLY) (const)
+- [VFS_O_RDWR](#VFS_O_RDWR) (const)
+- [VFS_O_ACCMODE](#VFS_O_ACCMODE) (const)
+- [VFS_O_CREAT](#VFS_O_CREAT) (const)
+- [VFS_O_EXCL](#VFS_O_EXCL) (const)
+- [VFS_O_TRUNC](#VFS_O_TRUNC) (const)
+- [VFS_O_APPEND](#VFS_O_APPEND) (const)
+- [VFS_O_DIRECTORY](#VFS_O_DIRECTORY) (const)
+- [VFS_O_NOFOLLOW](#VFS_O_NOFOLLOW) (const)
+- [VFS_SEEK_SET](#VFS_SEEK_SET) (const)
+- [VFS_SEEK_CUR](#VFS_SEEK_CUR) (const)
+- [VFS_SEEK_END](#VFS_SEEK_END) (const)
+- [VFS_MAX_FDS](#VFS_MAX_FDS) (const)
+- [VFS_MAX_LINKS](#VFS_MAX_LINKS) (const)
+- [VFS_NAME_MAX](#VFS_NAME_MAX) (const)
+- [VFS_ST_ERR](#VFS_ST_ERR) (const)
+- [VFS_ST_KIND](#VFS_ST_KIND) (const)
+- [VFS_ST_SIZE](#VFS_ST_SIZE) (const)
+- [VFS_ST_NLINK](#VFS_ST_NLINK) (const)
+- [VFS_ST_MODE](#VFS_ST_MODE) (const)
+- [VFS_ST_MTIME](#VFS_ST_MTIME) (const)
 - [FsOps](#FsOps) (struct)
 - [vfs_ops_readonly](#vfs_ops_readonly) (function)
 - [VStat](#VStat) (struct)
@@ -107,7 +107,7 @@
 - [memdisk_from_bytes](#memdisk_from_bytes) (function)
 - [memdisk_used_blocks](#memdisk_used_blocks) (function)
 
-## VFS_EPERM:
+## VFS_EPERM
 
 ```fides
 pub const VFS_EPERM: i64 = 1;
@@ -117,7 +117,7 @@ pub const VFS_EPERM: i64 = 1;
 
 ---
 
-## VFS_ENOENT:
+## VFS_ENOENT
 
 ```fides
 pub const VFS_ENOENT: i64 = 2;
@@ -127,7 +127,7 @@ pub const VFS_ENOENT: i64 = 2;
 
 ---
 
-## VFS_EIO:
+## VFS_EIO
 
 ```fides
 pub const VFS_EIO: i64 = 5;
@@ -137,7 +137,7 @@ pub const VFS_EIO: i64 = 5;
 
 ---
 
-## VFS_EBADF:
+## VFS_EBADF
 
 ```fides
 pub const VFS_EBADF: i64 = 9;
@@ -147,7 +147,7 @@ pub const VFS_EBADF: i64 = 9;
 
 ---
 
-## VFS_EACCES:
+## VFS_EACCES
 
 ```fides
 pub const VFS_EACCES: i64 = 13;
@@ -157,7 +157,7 @@ pub const VFS_EACCES: i64 = 13;
 
 ---
 
-## VFS_EBUSY:
+## VFS_EBUSY
 
 ```fides
 pub const VFS_EBUSY: i64 = 16;
@@ -167,7 +167,7 @@ pub const VFS_EBUSY: i64 = 16;
 
 ---
 
-## VFS_EEXIST:
+## VFS_EEXIST
 
 ```fides
 pub const VFS_EEXIST: i64 = 17;
@@ -177,7 +177,7 @@ pub const VFS_EEXIST: i64 = 17;
 
 ---
 
-## VFS_EXDEV:
+## VFS_EXDEV
 
 ```fides
 pub const VFS_EXDEV: i64 = 18;
@@ -187,7 +187,7 @@ pub const VFS_EXDEV: i64 = 18;
 
 ---
 
-## VFS_ENOTDIR:
+## VFS_ENOTDIR
 
 ```fides
 pub const VFS_ENOTDIR: i64 = 20;
@@ -197,7 +197,7 @@ pub const VFS_ENOTDIR: i64 = 20;
 
 ---
 
-## VFS_EISDIR:
+## VFS_EISDIR
 
 ```fides
 pub const VFS_EISDIR: i64 = 21;
@@ -207,7 +207,7 @@ pub const VFS_EISDIR: i64 = 21;
 
 ---
 
-## VFS_EINVAL:
+## VFS_EINVAL
 
 ```fides
 pub const VFS_EINVAL: i64 = 22;
@@ -217,7 +217,7 @@ pub const VFS_EINVAL: i64 = 22;
 
 ---
 
-## VFS_EMFILE:
+## VFS_EMFILE
 
 ```fides
 pub const VFS_EMFILE: i64 = 24;
@@ -227,7 +227,7 @@ pub const VFS_EMFILE: i64 = 24;
 
 ---
 
-## VFS_EFBIG:
+## VFS_EFBIG
 
 ```fides
 pub const VFS_EFBIG: i64 = 27;
@@ -237,7 +237,7 @@ pub const VFS_EFBIG: i64 = 27;
 
 ---
 
-## VFS_ENOSPC:
+## VFS_ENOSPC
 
 ```fides
 pub const VFS_ENOSPC: i64 = 28;
@@ -247,7 +247,7 @@ pub const VFS_ENOSPC: i64 = 28;
 
 ---
 
-## VFS_EROFS:
+## VFS_EROFS
 
 ```fides
 pub const VFS_EROFS: i64 = 30;
@@ -257,7 +257,7 @@ pub const VFS_EROFS: i64 = 30;
 
 ---
 
-## VFS_ENAMETOOLONG:
+## VFS_ENAMETOOLONG
 
 ```fides
 pub const VFS_ENAMETOOLONG: i64 = 36;
@@ -267,7 +267,7 @@ pub const VFS_ENAMETOOLONG: i64 = 36;
 
 ---
 
-## VFS_ENOSYS:
+## VFS_ENOSYS
 
 ```fides
 pub const VFS_ENOSYS: i64 = 38;
@@ -277,7 +277,7 @@ pub const VFS_ENOSYS: i64 = 38;
 
 ---
 
-## VFS_ENOTEMPTY:
+## VFS_ENOTEMPTY
 
 ```fides
 pub const VFS_ENOTEMPTY: i64 = 39;
@@ -287,7 +287,7 @@ pub const VFS_ENOTEMPTY: i64 = 39;
 
 ---
 
-## VFS_ELOOP:
+## VFS_ELOOP
 
 ```fides
 pub const VFS_ELOOP: i64 = 40;
@@ -297,7 +297,7 @@ pub const VFS_ELOOP: i64 = 40;
 
 ---
 
-## VFS_REG:
+## VFS_REG
 
 ```fides
 pub const VFS_REG: i64 = 1;
@@ -307,7 +307,7 @@ pub const VFS_REG: i64 = 1;
 
 ---
 
-## VFS_DIR:
+## VFS_DIR
 
 ```fides
 pub const VFS_DIR: i64 = 2;
@@ -317,7 +317,7 @@ pub const VFS_DIR: i64 = 2;
 
 ---
 
-## VFS_LNK:
+## VFS_LNK
 
 ```fides
 pub const VFS_LNK: i64 = 3;
@@ -327,7 +327,7 @@ pub const VFS_LNK: i64 = 3;
 
 ---
 
-## VFS_S_IFMT:
+## VFS_S_IFMT
 
 ```fides
 pub const VFS_S_IFMT: i64 = 61440;
@@ -337,7 +337,7 @@ pub const VFS_S_IFMT: i64 = 61440;
 
 ---
 
-## VFS_S_IFREG:
+## VFS_S_IFREG
 
 ```fides
 pub const VFS_S_IFREG: i64 = 32768;
@@ -347,7 +347,7 @@ pub const VFS_S_IFREG: i64 = 32768;
 
 ---
 
-## VFS_S_IFDIR:
+## VFS_S_IFDIR
 
 ```fides
 pub const VFS_S_IFDIR: i64 = 16384;
@@ -357,7 +357,7 @@ pub const VFS_S_IFDIR: i64 = 16384;
 
 ---
 
-## VFS_S_IFLNK:
+## VFS_S_IFLNK
 
 ```fides
 pub const VFS_S_IFLNK: i64 = 40960;
@@ -367,7 +367,7 @@ pub const VFS_S_IFLNK: i64 = 40960;
 
 ---
 
-## VFS_O_RDONLY:
+## VFS_O_RDONLY
 
 ```fides
 pub const VFS_O_RDONLY: i64 = 0;
@@ -377,7 +377,7 @@ pub const VFS_O_RDONLY: i64 = 0;
 
 ---
 
-## VFS_O_WRONLY:
+## VFS_O_WRONLY
 
 ```fides
 pub const VFS_O_WRONLY: i64 = 1;
@@ -387,7 +387,7 @@ pub const VFS_O_WRONLY: i64 = 1;
 
 ---
 
-## VFS_O_RDWR:
+## VFS_O_RDWR
 
 ```fides
 pub const VFS_O_RDWR: i64 = 2;
@@ -397,7 +397,7 @@ pub const VFS_O_RDWR: i64 = 2;
 
 ---
 
-## VFS_O_ACCMODE:
+## VFS_O_ACCMODE
 
 ```fides
 pub const VFS_O_ACCMODE: i64 = 3;
@@ -407,7 +407,7 @@ pub const VFS_O_ACCMODE: i64 = 3;
 
 ---
 
-## VFS_O_CREAT:
+## VFS_O_CREAT
 
 ```fides
 pub const VFS_O_CREAT: i64 = 64;
@@ -417,7 +417,7 @@ pub const VFS_O_CREAT: i64 = 64;
 
 ---
 
-## VFS_O_EXCL:
+## VFS_O_EXCL
 
 ```fides
 pub const VFS_O_EXCL: i64 = 128;
@@ -427,7 +427,7 @@ pub const VFS_O_EXCL: i64 = 128;
 
 ---
 
-## VFS_O_TRUNC:
+## VFS_O_TRUNC
 
 ```fides
 pub const VFS_O_TRUNC: i64 = 512;
@@ -437,7 +437,7 @@ pub const VFS_O_TRUNC: i64 = 512;
 
 ---
 
-## VFS_O_APPEND:
+## VFS_O_APPEND
 
 ```fides
 pub const VFS_O_APPEND: i64 = 1024;
@@ -447,7 +447,7 @@ pub const VFS_O_APPEND: i64 = 1024;
 
 ---
 
-## VFS_O_DIRECTORY:
+## VFS_O_DIRECTORY
 
 ```fides
 pub const VFS_O_DIRECTORY: i64 = 65536;
@@ -457,7 +457,7 @@ pub const VFS_O_DIRECTORY: i64 = 65536;
 
 ---
 
-## VFS_O_NOFOLLOW:
+## VFS_O_NOFOLLOW
 
 ```fides
 pub const VFS_O_NOFOLLOW: i64 = 131072;
@@ -467,7 +467,7 @@ pub const VFS_O_NOFOLLOW: i64 = 131072;
 
 ---
 
-## VFS_SEEK_SET:
+## VFS_SEEK_SET
 
 ```fides
 pub const VFS_SEEK_SET: i64 = 0;
@@ -477,7 +477,7 @@ pub const VFS_SEEK_SET: i64 = 0;
 
 ---
 
-## VFS_SEEK_CUR:
+## VFS_SEEK_CUR
 
 ```fides
 pub const VFS_SEEK_CUR: i64 = 1;
@@ -487,7 +487,7 @@ pub const VFS_SEEK_CUR: i64 = 1;
 
 ---
 
-## VFS_SEEK_END:
+## VFS_SEEK_END
 
 ```fides
 pub const VFS_SEEK_END: i64 = 2;
@@ -497,7 +497,7 @@ pub const VFS_SEEK_END: i64 = 2;
 
 ---
 
-## VFS_MAX_FDS:
+## VFS_MAX_FDS
 
 ```fides
 pub const VFS_MAX_FDS: i64 = 256;
@@ -507,7 +507,7 @@ pub const VFS_MAX_FDS: i64 = 256;
 
 ---
 
-## VFS_MAX_LINKS:
+## VFS_MAX_LINKS
 
 ```fides
 pub const VFS_MAX_LINKS: i64 = 40;
@@ -517,7 +517,7 @@ pub const VFS_MAX_LINKS: i64 = 40;
 
 ---
 
-## VFS_NAME_MAX:
+## VFS_NAME_MAX
 
 ```fides
 pub const VFS_NAME_MAX: i64 = 255;
@@ -527,7 +527,7 @@ pub const VFS_NAME_MAX: i64 = 255;
 
 ---
 
-## VFS_ST_ERR:
+## VFS_ST_ERR
 
 ```fides
 pub const VFS_ST_ERR: i64 = 0;
@@ -537,7 +537,7 @@ pub const VFS_ST_ERR: i64 = 0;
 
 ---
 
-## VFS_ST_KIND:
+## VFS_ST_KIND
 
 ```fides
 pub const VFS_ST_KIND: i64 = 1;
@@ -547,7 +547,7 @@ pub const VFS_ST_KIND: i64 = 1;
 
 ---
 
-## VFS_ST_SIZE:
+## VFS_ST_SIZE
 
 ```fides
 pub const VFS_ST_SIZE: i64 = 2;
@@ -557,7 +557,7 @@ pub const VFS_ST_SIZE: i64 = 2;
 
 ---
 
-## VFS_ST_NLINK:
+## VFS_ST_NLINK
 
 ```fides
 pub const VFS_ST_NLINK: i64 = 3;
@@ -567,7 +567,7 @@ pub const VFS_ST_NLINK: i64 = 3;
 
 ---
 
-## VFS_ST_MODE:
+## VFS_ST_MODE
 
 ```fides
 pub const VFS_ST_MODE: i64 = 4;
@@ -577,7 +577,7 @@ pub const VFS_ST_MODE: i64 = 4;
 
 ---
 
-## VFS_ST_MTIME:
+## VFS_ST_MTIME
 
 ```fides
 pub const VFS_ST_MTIME: i64 = 5;
@@ -1661,4 +1661,4 @@ pub fn memdisk_used_blocks(h: i64) -> i64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

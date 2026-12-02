@@ -4,57 +4,57 @@
 
 ## Contents
 
-- [SYST_CSR:](#SYST_CSR:) (const)
-- [SYST_RVR:](#SYST_RVR:) (const)
-- [SYST_CVR:](#SYST_CVR:) (const)
-- [SYST_CALIB:](#SYST_CALIB:) (const)
-- [NVIC_ISER:](#NVIC_ISER:) (const)
-- [NVIC_ICER:](#NVIC_ICER:) (const)
-- [NVIC_ISPR:](#NVIC_ISPR:) (const)
-- [NVIC_ICPR:](#NVIC_ICPR:) (const)
-- [NVIC_IABR:](#NVIC_IABR:) (const)
-- [NVIC_IPR:](#NVIC_IPR:) (const)
-- [NVIC_STIR:](#NVIC_STIR:) (const)
-- [SCB_CPUID:](#SCB_CPUID:) (const)
-- [SCB_ICSR:](#SCB_ICSR:) (const)
-- [SCB_VTOR:](#SCB_VTOR:) (const)
-- [SCB_AIRCR:](#SCB_AIRCR:) (const)
-- [SCB_SCR:](#SCB_SCR:) (const)
-- [SCB_CCR:](#SCB_CCR:) (const)
-- [SCB_SHPR1:](#SCB_SHPR1:) (const)
-- [SCB_SHCSR:](#SCB_SHCSR:) (const)
-- [SCB_CFSR:](#SCB_CFSR:) (const)
-- [SCB_HFSR:](#SCB_HFSR:) (const)
-- [SCB_DFSR:](#SCB_DFSR:) (const)
-- [SCB_MMFAR:](#SCB_MMFAR:) (const)
-- [SCB_BFAR:](#SCB_BFAR:) (const)
-- [SCB_CPACR:](#SCB_CPACR:) (const)
-- [MPU_TYPE:](#MPU_TYPE:) (const)
-- [MPU_CTRL:](#MPU_CTRL:) (const)
-- [MPU_RNR:](#MPU_RNR:) (const)
-- [MPU_RBAR:](#MPU_RBAR:) (const)
-- [MPU_RASR:](#MPU_RASR:) (const)
-- [SYST_ENABLE:](#SYST_ENABLE:) (const)
-- [SYST_TICKINT:](#SYST_TICKINT:) (const)
-- [SYST_CLKSOURCE:](#SYST_CLKSOURCE:) (const)
-- [SYST_COUNTFLAG:](#SYST_COUNTFLAG:) (const)
-- [ICSR_NMIPENDSET:](#ICSR_NMIPENDSET:) (const)
-- [ICSR_PENDSVSET:](#ICSR_PENDSVSET:) (const)
-- [ICSR_PENDSVCLR:](#ICSR_PENDSVCLR:) (const)
-- [ICSR_PENDSTSET:](#ICSR_PENDSTSET:) (const)
-- [ICSR_PENDSTCLR:](#ICSR_PENDSTCLR:) (const)
-- [AIRCR_VECTKEY:](#AIRCR_VECTKEY:) (const)
-- [AIRCR_SYSRESETREQ:](#AIRCR_SYSRESETREQ:) (const)
-- [EXC_RESET:](#EXC_RESET:) (const)
-- [EXC_NMI:](#EXC_NMI:) (const)
-- [EXC_HARDFAULT:](#EXC_HARDFAULT:) (const)
-- [EXC_MEMMANAGE:](#EXC_MEMMANAGE:) (const)
-- [EXC_BUSFAULT:](#EXC_BUSFAULT:) (const)
-- [EXC_USAGEFAULT:](#EXC_USAGEFAULT:) (const)
-- [EXC_SVCALL:](#EXC_SVCALL:) (const)
-- [EXC_DEBUGMON:](#EXC_DEBUGMON:) (const)
-- [EXC_PENDSV:](#EXC_PENDSV:) (const)
-- [EXC_SYSTICK:](#EXC_SYSTICK:) (const)
+- [SYST_CSR](#SYST_CSR) (const)
+- [SYST_RVR](#SYST_RVR) (const)
+- [SYST_CVR](#SYST_CVR) (const)
+- [SYST_CALIB](#SYST_CALIB) (const)
+- [NVIC_ISER](#NVIC_ISER) (const)
+- [NVIC_ICER](#NVIC_ICER) (const)
+- [NVIC_ISPR](#NVIC_ISPR) (const)
+- [NVIC_ICPR](#NVIC_ICPR) (const)
+- [NVIC_IABR](#NVIC_IABR) (const)
+- [NVIC_IPR](#NVIC_IPR) (const)
+- [NVIC_STIR](#NVIC_STIR) (const)
+- [SCB_CPUID](#SCB_CPUID) (const)
+- [SCB_ICSR](#SCB_ICSR) (const)
+- [SCB_VTOR](#SCB_VTOR) (const)
+- [SCB_AIRCR](#SCB_AIRCR) (const)
+- [SCB_SCR](#SCB_SCR) (const)
+- [SCB_CCR](#SCB_CCR) (const)
+- [SCB_SHPR1](#SCB_SHPR1) (const)
+- [SCB_SHCSR](#SCB_SHCSR) (const)
+- [SCB_CFSR](#SCB_CFSR) (const)
+- [SCB_HFSR](#SCB_HFSR) (const)
+- [SCB_DFSR](#SCB_DFSR) (const)
+- [SCB_MMFAR](#SCB_MMFAR) (const)
+- [SCB_BFAR](#SCB_BFAR) (const)
+- [SCB_CPACR](#SCB_CPACR) (const)
+- [MPU_TYPE](#MPU_TYPE) (const)
+- [MPU_CTRL](#MPU_CTRL) (const)
+- [MPU_RNR](#MPU_RNR) (const)
+- [MPU_RBAR](#MPU_RBAR) (const)
+- [MPU_RASR](#MPU_RASR) (const)
+- [SYST_ENABLE](#SYST_ENABLE) (const)
+- [SYST_TICKINT](#SYST_TICKINT) (const)
+- [SYST_CLKSOURCE](#SYST_CLKSOURCE) (const)
+- [SYST_COUNTFLAG](#SYST_COUNTFLAG) (const)
+- [ICSR_NMIPENDSET](#ICSR_NMIPENDSET) (const)
+- [ICSR_PENDSVSET](#ICSR_PENDSVSET) (const)
+- [ICSR_PENDSVCLR](#ICSR_PENDSVCLR) (const)
+- [ICSR_PENDSTSET](#ICSR_PENDSTSET) (const)
+- [ICSR_PENDSTCLR](#ICSR_PENDSTCLR) (const)
+- [AIRCR_VECTKEY](#AIRCR_VECTKEY) (const)
+- [AIRCR_SYSRESETREQ](#AIRCR_SYSRESETREQ) (const)
+- [EXC_RESET](#EXC_RESET) (const)
+- [EXC_NMI](#EXC_NMI) (const)
+- [EXC_HARDFAULT](#EXC_HARDFAULT) (const)
+- [EXC_MEMMANAGE](#EXC_MEMMANAGE) (const)
+- [EXC_BUSFAULT](#EXC_BUSFAULT) (const)
+- [EXC_USAGEFAULT](#EXC_USAGEFAULT) (const)
+- [EXC_SVCALL](#EXC_SVCALL) (const)
+- [EXC_DEBUGMON](#EXC_DEBUGMON) (const)
+- [EXC_PENDSV](#EXC_PENDSV) (const)
+- [EXC_SYSTICK](#EXC_SYSTICK) (const)
 - [cm_exception_name](#cm_exception_name) (function)
 - [nvic_word](#nvic_word) (function)
 - [nvic_bit](#nvic_bit) (function)
@@ -97,19 +97,19 @@
 - [cm_clear_faults](#cm_clear_faults) (function)
 - [cm_frame_decode](#cm_frame_decode) (function)
 - [cm_exc_return_decode](#cm_exc_return_decode) (function)
-- [MPU_AP_NONE:](#MPU_AP_NONE:) (const)
-- [MPU_AP_PRIV_RW:](#MPU_AP_PRIV_RW:) (const)
-- [MPU_AP_PRIV_RW_USER_RO:](#MPU_AP_PRIV_RW_USER_RO:) (const)
-- [MPU_AP_FULL:](#MPU_AP_FULL:) (const)
-- [MPU_AP_PRIV_RO:](#MPU_AP_PRIV_RO:) (const)
-- [MPU_AP_RO:](#MPU_AP_RO:) (const)
-- [MPU_STRONGLY_ORDERED:](#MPU_STRONGLY_ORDERED:) (const)
-- [MPU_DEVICE:](#MPU_DEVICE:) (const)
-- [MPU_NORMAL_WT:](#MPU_NORMAL_WT:) (const)
-- [MPU_NORMAL_WB:](#MPU_NORMAL_WB:) (const)
-- [MPU_NORMAL_NC:](#MPU_NORMAL_NC:) (const)
-- [MPU_NORMAL_WBWA:](#MPU_NORMAL_WBWA:) (const)
-- [MPU_DEVICE_NONSHARED:](#MPU_DEVICE_NONSHARED:) (const)
+- [MPU_AP_NONE](#MPU_AP_NONE) (const)
+- [MPU_AP_PRIV_RW](#MPU_AP_PRIV_RW) (const)
+- [MPU_AP_PRIV_RW_USER_RO](#MPU_AP_PRIV_RW_USER_RO) (const)
+- [MPU_AP_FULL](#MPU_AP_FULL) (const)
+- [MPU_AP_PRIV_RO](#MPU_AP_PRIV_RO) (const)
+- [MPU_AP_RO](#MPU_AP_RO) (const)
+- [MPU_STRONGLY_ORDERED](#MPU_STRONGLY_ORDERED) (const)
+- [MPU_DEVICE](#MPU_DEVICE) (const)
+- [MPU_NORMAL_WT](#MPU_NORMAL_WT) (const)
+- [MPU_NORMAL_WB](#MPU_NORMAL_WB) (const)
+- [MPU_NORMAL_NC](#MPU_NORMAL_NC) (const)
+- [MPU_NORMAL_WBWA](#MPU_NORMAL_WBWA) (const)
+- [MPU_DEVICE_NONSHARED](#MPU_DEVICE_NONSHARED) (const)
 - [mpu_size_field](#mpu_size_field) (function)
 - [mpu_rbar](#mpu_rbar) (function)
 - [mpu_rasr](#mpu_rasr) (function)
@@ -119,7 +119,7 @@
 - [mpu_regions](#mpu_regions) (function)
 - [mpu_region_decode](#mpu_region_decode) (function)
 
-## SYST_CSR:
+## SYST_CSR
 
 ```fides
 pub const SYST_CSR: i64 = 0xE000E010;
@@ -129,7 +129,7 @@ pub const SYST_CSR: i64 = 0xE000E010;
 
 ---
 
-## SYST_RVR:
+## SYST_RVR
 
 ```fides
 pub const SYST_RVR: i64 = 0xE000E014;
@@ -139,7 +139,7 @@ pub const SYST_RVR: i64 = 0xE000E014;
 
 ---
 
-## SYST_CVR:
+## SYST_CVR
 
 ```fides
 pub const SYST_CVR: i64 = 0xE000E018;
@@ -149,7 +149,7 @@ pub const SYST_CVR: i64 = 0xE000E018;
 
 ---
 
-## SYST_CALIB:
+## SYST_CALIB
 
 ```fides
 pub const SYST_CALIB: i64 = 0xE000E01C;
@@ -159,7 +159,7 @@ pub const SYST_CALIB: i64 = 0xE000E01C;
 
 ---
 
-## NVIC_ISER:
+## NVIC_ISER
 
 ```fides
 pub const NVIC_ISER: i64 = 0xE000E100;
@@ -169,7 +169,7 @@ pub const NVIC_ISER: i64 = 0xE000E100;
 
 ---
 
-## NVIC_ICER:
+## NVIC_ICER
 
 ```fides
 pub const NVIC_ICER: i64 = 0xE000E180;
@@ -179,7 +179,7 @@ pub const NVIC_ICER: i64 = 0xE000E180;
 
 ---
 
-## NVIC_ISPR:
+## NVIC_ISPR
 
 ```fides
 pub const NVIC_ISPR: i64 = 0xE000E200;
@@ -189,7 +189,7 @@ pub const NVIC_ISPR: i64 = 0xE000E200;
 
 ---
 
-## NVIC_ICPR:
+## NVIC_ICPR
 
 ```fides
 pub const NVIC_ICPR: i64 = 0xE000E280;
@@ -199,7 +199,7 @@ pub const NVIC_ICPR: i64 = 0xE000E280;
 
 ---
 
-## NVIC_IABR:
+## NVIC_IABR
 
 ```fides
 pub const NVIC_IABR: i64 = 0xE000E300;
@@ -209,7 +209,7 @@ pub const NVIC_IABR: i64 = 0xE000E300;
 
 ---
 
-## NVIC_IPR:
+## NVIC_IPR
 
 ```fides
 pub const NVIC_IPR: i64 = 0xE000E400;
@@ -219,7 +219,7 @@ pub const NVIC_IPR: i64 = 0xE000E400;
 
 ---
 
-## NVIC_STIR:
+## NVIC_STIR
 
 ```fides
 pub const NVIC_STIR: i64 = 0xE000EF00;
@@ -229,7 +229,7 @@ pub const NVIC_STIR: i64 = 0xE000EF00;
 
 ---
 
-## SCB_CPUID:
+## SCB_CPUID
 
 ```fides
 pub const SCB_CPUID: i64 = 0xE000ED00;
@@ -239,7 +239,7 @@ pub const SCB_CPUID: i64 = 0xE000ED00;
 
 ---
 
-## SCB_ICSR:
+## SCB_ICSR
 
 ```fides
 pub const SCB_ICSR: i64 = 0xE000ED04;
@@ -249,7 +249,7 @@ pub const SCB_ICSR: i64 = 0xE000ED04;
 
 ---
 
-## SCB_VTOR:
+## SCB_VTOR
 
 ```fides
 pub const SCB_VTOR: i64 = 0xE000ED08;
@@ -259,7 +259,7 @@ pub const SCB_VTOR: i64 = 0xE000ED08;
 
 ---
 
-## SCB_AIRCR:
+## SCB_AIRCR
 
 ```fides
 pub const SCB_AIRCR: i64 = 0xE000ED0C;
@@ -269,7 +269,7 @@ pub const SCB_AIRCR: i64 = 0xE000ED0C;
 
 ---
 
-## SCB_SCR:
+## SCB_SCR
 
 ```fides
 pub const SCB_SCR: i64 = 0xE000ED10;
@@ -279,7 +279,7 @@ pub const SCB_SCR: i64 = 0xE000ED10;
 
 ---
 
-## SCB_CCR:
+## SCB_CCR
 
 ```fides
 pub const SCB_CCR: i64 = 0xE000ED14;
@@ -289,7 +289,7 @@ pub const SCB_CCR: i64 = 0xE000ED14;
 
 ---
 
-## SCB_SHPR1:
+## SCB_SHPR1
 
 ```fides
 pub const SCB_SHPR1: i64 = 0xE000ED18;
@@ -299,7 +299,7 @@ pub const SCB_SHPR1: i64 = 0xE000ED18;
 
 ---
 
-## SCB_SHCSR:
+## SCB_SHCSR
 
 ```fides
 pub const SCB_SHCSR: i64 = 0xE000ED24;
@@ -309,7 +309,7 @@ pub const SCB_SHCSR: i64 = 0xE000ED24;
 
 ---
 
-## SCB_CFSR:
+## SCB_CFSR
 
 ```fides
 pub const SCB_CFSR: i64 = 0xE000ED28;
@@ -319,7 +319,7 @@ pub const SCB_CFSR: i64 = 0xE000ED28;
 
 ---
 
-## SCB_HFSR:
+## SCB_HFSR
 
 ```fides
 pub const SCB_HFSR: i64 = 0xE000ED2C;
@@ -329,7 +329,7 @@ pub const SCB_HFSR: i64 = 0xE000ED2C;
 
 ---
 
-## SCB_DFSR:
+## SCB_DFSR
 
 ```fides
 pub const SCB_DFSR: i64 = 0xE000ED30;
@@ -339,7 +339,7 @@ pub const SCB_DFSR: i64 = 0xE000ED30;
 
 ---
 
-## SCB_MMFAR:
+## SCB_MMFAR
 
 ```fides
 pub const SCB_MMFAR: i64 = 0xE000ED34;
@@ -349,7 +349,7 @@ pub const SCB_MMFAR: i64 = 0xE000ED34;
 
 ---
 
-## SCB_BFAR:
+## SCB_BFAR
 
 ```fides
 pub const SCB_BFAR: i64 = 0xE000ED38;
@@ -359,7 +359,7 @@ pub const SCB_BFAR: i64 = 0xE000ED38;
 
 ---
 
-## SCB_CPACR:
+## SCB_CPACR
 
 ```fides
 pub const SCB_CPACR: i64 = 0xE000ED88;
@@ -369,7 +369,7 @@ pub const SCB_CPACR: i64 = 0xE000ED88;
 
 ---
 
-## MPU_TYPE:
+## MPU_TYPE
 
 ```fides
 pub const MPU_TYPE: i64 = 0xE000ED90;
@@ -379,7 +379,7 @@ pub const MPU_TYPE: i64 = 0xE000ED90;
 
 ---
 
-## MPU_CTRL:
+## MPU_CTRL
 
 ```fides
 pub const MPU_CTRL: i64 = 0xE000ED94;
@@ -389,7 +389,7 @@ pub const MPU_CTRL: i64 = 0xE000ED94;
 
 ---
 
-## MPU_RNR:
+## MPU_RNR
 
 ```fides
 pub const MPU_RNR: i64 = 0xE000ED98;
@@ -399,7 +399,7 @@ pub const MPU_RNR: i64 = 0xE000ED98;
 
 ---
 
-## MPU_RBAR:
+## MPU_RBAR
 
 ```fides
 pub const MPU_RBAR: i64 = 0xE000ED9C;
@@ -409,7 +409,7 @@ pub const MPU_RBAR: i64 = 0xE000ED9C;
 
 ---
 
-## MPU_RASR:
+## MPU_RASR
 
 ```fides
 pub const MPU_RASR: i64 = 0xE000EDA0;
@@ -419,7 +419,7 @@ pub const MPU_RASR: i64 = 0xE000EDA0;
 
 ---
 
-## SYST_ENABLE:
+## SYST_ENABLE
 
 ```fides
 pub const SYST_ENABLE: i64 = 1;
@@ -429,7 +429,7 @@ pub const SYST_ENABLE: i64 = 1;
 
 ---
 
-## SYST_TICKINT:
+## SYST_TICKINT
 
 ```fides
 pub const SYST_TICKINT: i64 = 2;
@@ -439,7 +439,7 @@ pub const SYST_TICKINT: i64 = 2;
 
 ---
 
-## SYST_CLKSOURCE:
+## SYST_CLKSOURCE
 
 ```fides
 pub const SYST_CLKSOURCE: i64 = 4;
@@ -449,7 +449,7 @@ pub const SYST_CLKSOURCE: i64 = 4;
 
 ---
 
-## SYST_COUNTFLAG:
+## SYST_COUNTFLAG
 
 ```fides
 pub const SYST_COUNTFLAG: i64 = 0x10000;
@@ -459,7 +459,7 @@ pub const SYST_COUNTFLAG: i64 = 0x10000;
 
 ---
 
-## ICSR_NMIPENDSET:
+## ICSR_NMIPENDSET
 
 ```fides
 pub const ICSR_NMIPENDSET: i64 = 0x80000000;
@@ -469,7 +469,7 @@ pub const ICSR_NMIPENDSET: i64 = 0x80000000;
 
 ---
 
-## ICSR_PENDSVSET:
+## ICSR_PENDSVSET
 
 ```fides
 pub const ICSR_PENDSVSET: i64 = 0x10000000;
@@ -479,7 +479,7 @@ pub const ICSR_PENDSVSET: i64 = 0x10000000;
 
 ---
 
-## ICSR_PENDSVCLR:
+## ICSR_PENDSVCLR
 
 ```fides
 pub const ICSR_PENDSVCLR: i64 = 0x08000000;
@@ -489,7 +489,7 @@ pub const ICSR_PENDSVCLR: i64 = 0x08000000;
 
 ---
 
-## ICSR_PENDSTSET:
+## ICSR_PENDSTSET
 
 ```fides
 pub const ICSR_PENDSTSET: i64 = 0x04000000;
@@ -499,7 +499,7 @@ pub const ICSR_PENDSTSET: i64 = 0x04000000;
 
 ---
 
-## ICSR_PENDSTCLR:
+## ICSR_PENDSTCLR
 
 ```fides
 pub const ICSR_PENDSTCLR: i64 = 0x02000000;
@@ -509,7 +509,7 @@ pub const ICSR_PENDSTCLR: i64 = 0x02000000;
 
 ---
 
-## AIRCR_VECTKEY:
+## AIRCR_VECTKEY
 
 ```fides
 pub const AIRCR_VECTKEY: i64 = 0x05FA0000;
@@ -519,7 +519,7 @@ pub const AIRCR_VECTKEY: i64 = 0x05FA0000;
 
 ---
 
-## AIRCR_SYSRESETREQ:
+## AIRCR_SYSRESETREQ
 
 ```fides
 pub const AIRCR_SYSRESETREQ: i64 = 4;
@@ -529,7 +529,7 @@ pub const AIRCR_SYSRESETREQ: i64 = 4;
 
 ---
 
-## EXC_RESET:
+## EXC_RESET
 
 ```fides
 pub const EXC_RESET: i64 = 1;
@@ -539,7 +539,7 @@ pub const EXC_RESET: i64 = 1;
 
 ---
 
-## EXC_NMI:
+## EXC_NMI
 
 ```fides
 pub const EXC_NMI: i64 = 2;
@@ -549,7 +549,7 @@ pub const EXC_NMI: i64 = 2;
 
 ---
 
-## EXC_HARDFAULT:
+## EXC_HARDFAULT
 
 ```fides
 pub const EXC_HARDFAULT: i64 = 3;
@@ -559,7 +559,7 @@ pub const EXC_HARDFAULT: i64 = 3;
 
 ---
 
-## EXC_MEMMANAGE:
+## EXC_MEMMANAGE
 
 ```fides
 pub const EXC_MEMMANAGE: i64 = 4;
@@ -569,7 +569,7 @@ pub const EXC_MEMMANAGE: i64 = 4;
 
 ---
 
-## EXC_BUSFAULT:
+## EXC_BUSFAULT
 
 ```fides
 pub const EXC_BUSFAULT: i64 = 5;
@@ -579,7 +579,7 @@ pub const EXC_BUSFAULT: i64 = 5;
 
 ---
 
-## EXC_USAGEFAULT:
+## EXC_USAGEFAULT
 
 ```fides
 pub const EXC_USAGEFAULT: i64 = 6;
@@ -589,7 +589,7 @@ pub const EXC_USAGEFAULT: i64 = 6;
 
 ---
 
-## EXC_SVCALL:
+## EXC_SVCALL
 
 ```fides
 pub const EXC_SVCALL: i64 = 11;
@@ -599,7 +599,7 @@ pub const EXC_SVCALL: i64 = 11;
 
 ---
 
-## EXC_DEBUGMON:
+## EXC_DEBUGMON
 
 ```fides
 pub const EXC_DEBUGMON: i64 = 12;
@@ -609,7 +609,7 @@ pub const EXC_DEBUGMON: i64 = 12;
 
 ---
 
-## EXC_PENDSV:
+## EXC_PENDSV
 
 ```fides
 pub const EXC_PENDSV: i64 = 14;
@@ -619,7 +619,7 @@ pub const EXC_PENDSV: i64 = 14;
 
 ---
 
-## EXC_SYSTICK:
+## EXC_SYSTICK
 
 ```fides
 pub const EXC_SYSTICK: i64 = 15;
@@ -1396,7 +1396,7 @@ pub fn cm_exc_return_decode(v: i64) -> str {
 
 ---
 
-## MPU_AP_NONE:
+## MPU_AP_NONE
 
 ```fides
 pub const MPU_AP_NONE: i64 = 0;
@@ -1406,7 +1406,7 @@ pub const MPU_AP_NONE: i64 = 0;
 
 ---
 
-## MPU_AP_PRIV_RW:
+## MPU_AP_PRIV_RW
 
 ```fides
 pub const MPU_AP_PRIV_RW: i64 = 1;
@@ -1416,7 +1416,7 @@ pub const MPU_AP_PRIV_RW: i64 = 1;
 
 ---
 
-## MPU_AP_PRIV_RW_USER_RO:
+## MPU_AP_PRIV_RW_USER_RO
 
 ```fides
 pub const MPU_AP_PRIV_RW_USER_RO: i64 = 2;
@@ -1426,7 +1426,7 @@ pub const MPU_AP_PRIV_RW_USER_RO: i64 = 2;
 
 ---
 
-## MPU_AP_FULL:
+## MPU_AP_FULL
 
 ```fides
 pub const MPU_AP_FULL: i64 = 3;
@@ -1436,7 +1436,7 @@ pub const MPU_AP_FULL: i64 = 3;
 
 ---
 
-## MPU_AP_PRIV_RO:
+## MPU_AP_PRIV_RO
 
 ```fides
 pub const MPU_AP_PRIV_RO: i64 = 5;
@@ -1446,7 +1446,7 @@ pub const MPU_AP_PRIV_RO: i64 = 5;
 
 ---
 
-## MPU_AP_RO:
+## MPU_AP_RO
 
 ```fides
 pub const MPU_AP_RO: i64 = 6;
@@ -1456,7 +1456,7 @@ pub const MPU_AP_RO: i64 = 6;
 
 ---
 
-## MPU_STRONGLY_ORDERED:
+## MPU_STRONGLY_ORDERED
 
 ```fides
 pub const MPU_STRONGLY_ORDERED: i64 = 0;
@@ -1466,7 +1466,7 @@ pub const MPU_STRONGLY_ORDERED: i64 = 0;
 
 ---
 
-## MPU_DEVICE:
+## MPU_DEVICE
 
 ```fides
 pub const MPU_DEVICE: i64 = 1;
@@ -1476,7 +1476,7 @@ pub const MPU_DEVICE: i64 = 1;
 
 ---
 
-## MPU_NORMAL_WT:
+## MPU_NORMAL_WT
 
 ```fides
 pub const MPU_NORMAL_WT: i64 = 2;
@@ -1486,7 +1486,7 @@ pub const MPU_NORMAL_WT: i64 = 2;
 
 ---
 
-## MPU_NORMAL_WB:
+## MPU_NORMAL_WB
 
 ```fides
 pub const MPU_NORMAL_WB: i64 = 3;
@@ -1496,7 +1496,7 @@ pub const MPU_NORMAL_WB: i64 = 3;
 
 ---
 
-## MPU_NORMAL_NC:
+## MPU_NORMAL_NC
 
 ```fides
 pub const MPU_NORMAL_NC: i64 = 4;
@@ -1506,7 +1506,7 @@ pub const MPU_NORMAL_NC: i64 = 4;
 
 ---
 
-## MPU_NORMAL_WBWA:
+## MPU_NORMAL_WBWA
 
 ```fides
 pub const MPU_NORMAL_WBWA: i64 = 7;
@@ -1516,7 +1516,7 @@ pub const MPU_NORMAL_WBWA: i64 = 7;
 
 ---
 
-## MPU_DEVICE_NONSHARED:
+## MPU_DEVICE_NONSHARED
 
 ```fides
 pub const MPU_DEVICE_NONSHARED: i64 = 8;
@@ -1683,4 +1683,4 @@ pub fn mpu_region_decode(rbar: i64, rasr: i64) -> str {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

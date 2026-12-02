@@ -2113,6 +2113,7 @@ pub fn substitute(program: Program) -> Program {
             }
             fi = fi + 1;
         }
+        prog = ct_subst_methods(prog, full, false, &mut errs);
         iter = iter + 1;
     }
 
@@ -2127,6 +2128,8 @@ pub fn substitute(program: Program) -> Program {
         }
         fi2 = fi2 + 1;
     }
+    // FC82: and in the methods of impl and trait impl blocks
+    prog = ct_subst_methods(prog, full, true, &mut errs);
     // A constant's initializer: `const TABLE: Vec<i64> = comptime make()`
     // (it was left a run-time call)
     var ci: i64 = 0;
@@ -2168,9 +2171,103 @@ pub fn substitute(program: Program) -> Program {
             }
             fi3 = fi3 + 1;
         }
+        prog = ct_aggr_methods(prog, full);
         iter2 = iter2 + 1;
     }
 
+    return prog;
+}
+
+/// FC82: phases 1-2 of `substitute` over the methods of `impl` and trait
+/// impl blocks (they walked prog.funcs only, so `comptime` in a method was
+/// left a run-time call). A method of a generic impl, or a generic method,
+/// is a template, left for the pass after mono as a generic function is;
+/// `warn` reports an explicit comptime that fails (phase 2).
+fn ct_subst_methods(program: Program, full: bool, warn: bool, errs: &mut Vec<str>) -> Program {
+    var prog: Program = program;
+    var ii: i64 = 0;
+    while ii < prog.impls.len() {
+        var im: ImplDef = prog.impls.get(ii);
+        if im.type_params.len() == 0 {
+            var changed: bool = false;
+            var mi: i64 = 0;
+            while mi < im.methods.len() {
+                if im.methods.get(mi).type_params.len() == 0 && (full || ct_scan_stmts_sub(im.methods.get(mi).body)) {
+                    g_ct_warn_on = warn && !im.methods.get(mi).is_comptime;
+                    substitute_func(&mut im.methods, mi, &prog, errs);
+                    g_ct_warn_on = false;
+                    changed = true;
+                }
+                mi = mi + 1;
+            }
+            if changed {
+                prog.impls.set(ii, im);
+            }
+        }
+        ii = ii + 1;
+    }
+    var ti: i64 = 0;
+    while ti < prog.trait_impls.len() {
+        var tim: TraitImpl = prog.trait_impls.get(ti);
+        if tim.type_params.len() == 0 {
+            var tchanged: bool = false;
+            var tm: i64 = 0;
+            while tm < tim.methods.len() {
+                if tim.methods.get(tm).type_params.len() == 0 && (full || ct_scan_stmts_sub(tim.methods.get(tm).body)) {
+                    g_ct_warn_on = warn && !tim.methods.get(tm).is_comptime;
+                    substitute_func(&mut tim.methods, tm, &prog, errs);
+                    g_ct_warn_on = false;
+                    tchanged = true;
+                }
+                tm = tm + 1;
+            }
+            if tchanged {
+                prog.trait_impls.set(ti, tim);
+            }
+        }
+        ti = ti + 1;
+    }
+    return prog;
+}
+
+/// FC82: phase 3 of `substitute` (calls of comptime fns with literal
+/// arguments) over the methods of `impl` and trait impl blocks.
+fn ct_aggr_methods(program: Program, full: bool) -> Program {
+    var prog: Program = program;
+    var ii: i64 = 0;
+    while ii < prog.impls.len() {
+        var im: ImplDef = prog.impls.get(ii);
+        var changed: bool = false;
+        var mi: i64 = 0;
+        while mi < im.methods.len() {
+            if full || ct_scan_stmts_aggr(im.methods.get(mi).body) {
+                aggressive_comptime_func(&mut im.methods, mi, &prog);
+                changed = true;
+            }
+            mi = mi + 1;
+        }
+        if changed {
+            prog.impls.set(ii, im);
+        }
+        ii = ii + 1;
+    }
+    var ti: i64 = 0;
+    while ti < prog.trait_impls.len() {
+        var tim: TraitImpl = prog.trait_impls.get(ti);
+        var tchanged: bool = false;
+        var tm: i64 = 0;
+        while tm < tim.methods.len() {
+            if full || ct_scan_stmts_aggr(tim.methods.get(tm).body) {
+                aggressive_comptime_func(&mut tim.methods, tm, &prog);
+                tchanged = true;
+            }
+            tm = tm + 1;
+        }
+        if tchanged {
+            prog.trait_impls.set(ti, tim);
+        }
+        ti = ti + 1;
+    }
     return prog;
 }
 
@@ -3100,7 +3197,14 @@ fn substitute_expr_comptime(expr: &mut Expr, inner: Box<Expr>, original: &Progra
     var result: ResultExpr = evaluate(&e, original);
     match result {
         ResultExpr::Ok(v) => {
-            *expr = ct_materialize(v);
+            // FC83: an expression the evaluator left as it was (a match,
+            // a field access, a closure...) is no value: an error, not
+            // code moved to run time
+            if ct_is_value(v) {
+                *expr = ct_materialize(v);
+            } else {
+                ct_not_value(v, errs);
+            }
         }
         ResultExpr::Err(msg) => {
             var full: str = "comptime error" + ct_at(g_ct_subst_line) + ": " + msg + ct_trace();
@@ -3129,7 +3233,12 @@ fn substitute_expr_comptime_block(expr: &mut Expr, stmts: &mut Vec<Stmt>, origin
     var result: ResultExpr = evaluate_block(stmts, original);
     match result {
         ResultExpr::Ok(v) => {
-            *expr = ct_materialize(v);
+            // FC83, as for `comptime <expr>`
+            if ct_is_value(v) {
+                *expr = ct_materialize(v);
+            } else {
+                ct_not_value(v, errs);
+            }
         }
         ResultExpr::Err(msg) => {
             var full: str = "comptime error" + ct_at(g_ct_subst_line) + ": " + msg + ct_trace();
@@ -3143,6 +3252,49 @@ fn substitute_expr_comptime_block(expr: &mut Expr, stmts: &mut Vec<Stmt>, origin
             }
         }
     }
+}
+
+/// FC83: a `comptime` whose result is still an expression (the evaluator
+/// returned it unevaluated) is an error; FID_CT_FALLBACK=1 leaves it for
+/// the running program, as for any other comptime error.
+fn ct_not_value(v: Expr, errs: &mut Vec<str>) {
+    val msg: str = "the expression is not known at compile time (comptime computes literals, and tuples, arrays, structs and enum values of them; " + ct_expr_kind(v) + " is none)";
+    var full: str = "comptime error" + ct_at(g_ct_subst_line) + ": " + msg;
+    errs.push(full);
+    if g_ct_fallback {
+        ct_warn(msg);
+    } else {
+        ct_fatal_push(full);
+    }
+}
+
+fn ct_expr_kind(v: Expr) -> str {
+    match v {
+        Expr::Match(_, _) => {
+            return "a match";
+        }
+        Expr::FieldAccess(_, _) => {
+            return "a field access";
+        }
+        Expr::Index(_, _) => {
+            return "an index";
+        }
+        Expr::Closure(_, _, _) => {
+            return "a closure";
+        }
+        Expr::Range(_, _, _) => {
+            return "a range";
+        }
+        Expr::Ident(_) => {
+            return "a name";
+        }
+        Expr::Call(_, _) => {
+            return "a call";
+        }
+        _ => {
+        }
+    }
+    return "this expression";
 }
 
 fn substitute_expr_comptime_reflect(expr: &mut Expr, op: ReflectOp, ty: Type, original: &Program, errs: &mut Vec<str>) {
@@ -3400,7 +3552,10 @@ fn aggressive_comptime_expr(expr: &mut Expr, original: &Program) {
                     var result: ResultExpr = evaluate(expr, original);
                     match result {
                         ResultExpr::Ok(v) => {
-                            *expr = ct_materialize(v);
+                            // FC83: only a value replaces the call
+                            if ct_is_value(v) {
+                                *expr = ct_materialize(v);
+                            }
                         }
                         ResultExpr::Err(_) => {
                         }
@@ -4069,6 +4224,23 @@ pub fn evaluate(expr: &Expr, original: &Program) -> ResultExpr {
         Expr::Cast(_, _) => {
             var cenv: ComptimeEnv = ComptimeEnv_new();
             return evaluate_with_env(expr, &cenv, original);
+        }
+        // FC83: folded element by element (evaluate_with_env)
+        Expr::TupleLit(_) => {
+            var tenv: ComptimeEnv = ComptimeEnv_new();
+            return evaluate_with_env(expr, &tenv, original);
+        }
+        Expr::ArrayLit(_, _) => {
+            var aenv: ComptimeEnv = ComptimeEnv_new();
+            return evaluate_with_env(expr, &aenv, original);
+        }
+        Expr::StructLit(_, _, _) => {
+            var senv: ComptimeEnv = ComptimeEnv_new();
+            return evaluate_with_env(expr, &senv, original);
+        }
+        Expr::EnumLit(_, _, _) => {
+            var eenv: ComptimeEnv = ComptimeEnv_new();
+            return evaluate_with_env(expr, &eenv, original);
         }
         Expr::Ident(name) => {
             var ci: i64 = ct_find_const(original, name);
@@ -5405,11 +5577,198 @@ fn evaluate_with_env(expr: &Expr, env: &ComptimeEnv, original: &Program) -> Resu
                 }
             }
         }
+        // FC83: a tuple, array, struct or enum literal folds element by
+        // element (it was returned whole, so `comptime (sq(2), 1)` called
+        // sq when the program ran)
+        Expr::TupleLit(telems) => {
+            var tvals: Vec<Expr> = Vec::new();
+            match ct_eval_elems(telems, env, original, &mut tvals) {
+                OptStr::Some(tm) => {
+                    return ResultExpr::Err(tm);
+                }
+                OptStr::None => {
+                }
+            }
+            return ResultExpr::Ok(Expr::TupleLit(tvals));
+        }
+        Expr::ArrayLit(aty, aelems) => {
+            // a comptime Vec (ct_vec_of) holds values already: not walked
+            // again (an embed()ed file is one element per byte)
+            match ct_box_type_unbox(aty) {
+                Type::Generic(acn, _) => {
+                    if acn == "__ctvec" {
+                        return ResultExpr::Ok(*expr);
+                    }
+                }
+                _ => {
+                }
+            }
+            var avals: Vec<Expr> = Vec::new();
+            match ct_eval_elems(aelems, env, original, &mut avals) {
+                OptStr::Some(am) => {
+                    return ResultExpr::Err(am);
+                }
+                OptStr::None => {
+                }
+            }
+            return ResultExpr::Ok(Expr::ArrayLit(aty, avals));
+        }
+        Expr::EnumLit(ename, evariant, eargs) => {
+            var evals: Vec<Expr> = Vec::new();
+            match ct_eval_elems(eargs, env, original, &mut evals) {
+                OptStr::Some(em) => {
+                    return ResultExpr::Err(em);
+                }
+                OptStr::None => {
+                }
+            }
+            return ResultExpr::Ok(Expr::EnumLit(ename, evariant, evals));
+        }
+        Expr::StructLit(sname, sfields, sbase) => {
+            var nf: Vec<FieldInit> = Vec::new();
+            var sfi: i64 = 0;
+            while sfi < sfields.len() {
+                var sf: FieldInit = sfields.get(sfi);
+                var sfe: Expr = sf.value;
+                match evaluate_with_env(&sfe, env, original) {
+                    ResultExpr::Err(sm) => {
+                        return ResultExpr::Err(sm);
+                    }
+                    ResultExpr::Ok(sv) => {
+                        sf.value = sv;
+                    }
+                }
+                nf.push(sf);
+                sfi = sfi + 1;
+            }
+            // `..base`: the fields not written come from the base's value
+            match sbase {
+                OptBoxExpr::Some(bb) => {
+                    var be: Expr = ct_box_expr_unbox(bb);
+                    match evaluate_with_env(&be, env, original) {
+                        ResultExpr::Err(bm) => {
+                            return ResultExpr::Err(bm);
+                        }
+                        ResultExpr::Ok(bv) => {
+                            match bv {
+                                Expr::StructLit(_, bfields, _) => {
+                                    var bfi: i64 = 0;
+                                    while bfi < bfields.len() {
+                                        var bf: FieldInit = bfields.get(bfi);
+                                        var given: bool = false;
+                                        var gi: i64 = 0;
+                                        while gi < nf.len() {
+                                            if nf.get(gi).name == bf.name {
+                                                given = true;
+                                            }
+                                            gi = gi + 1;
+                                        }
+                                        if !given {
+                                            nf.push(bf);
+                                        }
+                                        bfi = bfi + 1;
+                                    }
+                                }
+                                _ => {
+                                    return ResultExpr::Err("the base of '" + sname + " { .. }' is not a struct value known at compile time");
+                                }
+                            }
+                        }
+                    }
+                }
+                OptBoxExpr::None => {
+                }
+            }
+            return ResultExpr::Ok(Expr::StructLit(sname, nf, OptBoxExpr::None));
+        }
         _ => {
             return evaluate(expr, original);
         }
     }
     return ResultExpr::Ok(Expr::IntLit(0));
+}
+
+/// FC83: each of `elems` evaluated into `out`; Some(message) at the first
+/// that cannot be.
+fn ct_eval_elems(elems: Vec<Expr>, env: &ComptimeEnv, original: &Program, out: &mut Vec<Expr>) -> OptStr {
+    var i: i64 = 0;
+    while i < elems.len() {
+        var e: Expr = elems.get(i);
+        match evaluate_with_env(&e, env, original) {
+            ResultExpr::Err(m) => {
+                return OptStr::Some(m);
+            }
+            ResultExpr::Ok(v) => {
+                out.push(v);
+            }
+        }
+        i = i + 1;
+    }
+    return OptStr::None;
+}
+
+/// FC83: `v` is a value comptime computed (a literal, an unsigned tag, or a
+/// tuple, array, struct or enum value of them), not an expression left for
+/// the running program.
+fn ct_is_value(v: Expr) -> bool {
+    match v {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::FloatLit(_) => {
+            return true;
+        }
+        Expr::StringLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        Expr::Cast(cb, _) => {
+            return ct_is_value(ct_box_expr_unbox(cb));
+        }
+        Expr::TupleLit(els) => {
+            return ct_all_values(els);
+        }
+        Expr::ArrayLit(_, els) => {
+            return ct_all_values(els);
+        }
+        Expr::EnumLit(_, _, els) => {
+            return ct_all_values(els);
+        }
+        Expr::StructLit(_, fields, base) => {
+            match base {
+                OptBoxExpr::Some(_) => {
+                    return false;
+                }
+                OptBoxExpr::None => {
+                }
+            }
+            var fi: i64 = 0;
+            while fi < fields.len() {
+                if !ct_is_value(fields.get(fi).value) {
+                    return false;
+                }
+                fi = fi + 1;
+            }
+            return true;
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn ct_all_values(els: Vec<Expr>) -> bool {
+    var i: i64 = 0;
+    while i < els.len() {
+        if !ct_is_value(els.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
 }
 
 // --- Comptime memoization --------------------------------------------------
@@ -6311,6 +6670,12 @@ fn eval_binop(op: BinOp, l: Expr, r: Expr) -> ResultExpr {
                         }
                         BinOp::Div => {
                             return ResultExpr::Ok(Expr::FloatLit(a / b));
+                        }
+                        BinOp::Mod => {
+                            // FC84: the run-time `%` on floats is C's fmod
+                            // (the sign of the dividend; NaN for % 0.0), and
+                            // `%` on f64 here compiles to the same
+                            return ResultExpr::Ok(Expr::FloatLit(a % b));
                         }
                         BinOp::Eq => {
                             return ResultExpr::Ok(Expr::BoolLit(a == b));

@@ -1,0 +1,82 @@
+// BG431: closures that escape their scope release their env and what it
+// captured (strings, Vecs, maps, struct and array copies) with their last
+// owner: returned, kept in a struct, a Vec and a map, replaced by an
+// assignment, captured by another closure, made in a loop.
+
+struct Point {
+    name: str,
+    v: Vec<i64>,
+}
+
+struct Box2 {
+    f: fn() -> i64,
+    tag: str,
+}
+
+fn over_point(n: i64) -> fn() -> i64 {
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push(i);
+        i = i + 1;
+    }
+    val pt = Point { name: f"pt{n}", v: v };
+    return fn() -> i64 {
+        return pt.v.len() + str_len(pt.name);
+    };
+}
+
+fn over_array() -> fn(i64) -> i64 {
+    val a: [i64; 3] = [10, 20, 30];
+    return fn(k: i64) -> i64 {
+        return a[k];
+    };
+}
+
+fn adder(base: str) -> fn(str) -> str {
+    val b: str = base + "+";
+    return fn(s: str) -> str {
+        return b + s;
+    };
+}
+
+fn chain(f: fn(str) -> str) -> fn(str) -> fn(str) -> str {
+    return fn(pre: str) -> fn(str) -> str {
+        return fn(s: str) -> str {
+            return pre + f(s);
+        };
+    };
+}
+
+fn main() {
+    val p = over_point(4);
+    println(p());
+    val arr = over_array();
+    println(arr(2));
+    var bx = Box2 { f: p, tag: f"b{1}" };
+    val bf = bx.f;
+    println(bf());
+    // replaced: the old closure is dropped
+    bx.f = over_point(2);
+    val bf2 = bx.f;
+    println(bf2());
+    var m: HashMap<str, fn(str) -> str> = HashMap::new();
+    m.insert("a", adder("A"));
+    m.insert("b", adder("B"));
+    val ma = m.get("a");
+    println(ma("x"));
+    var fns: Vec<fn(str) -> str> = Vec::new();
+    var i: i64 = 0;
+    while i < 3 {
+        fns.push(adder(f"L{i}"));
+        i = i + 1;
+    }
+    val f2 = fns.get(2);
+    println(f2("y"));
+    val c = chain(adder("C"));
+    val c2 = c("<");
+    println(c2("z"));
+    var g = adder("G1");
+    g = adder("G2");
+    println(g("w"));
+}

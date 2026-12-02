@@ -1,0 +1,115 @@
+// EV6: a struct, enum or tuple whose fields own strings and collections
+// crosses to a spawned thread whole: it moves when the compiler proves it
+// unique, and is otherwise copied with copies of its own of every string,
+// Vec and map in it (lower.fd __send_dup_<i>). Before EV6 such an argument
+// was rejected (CA5). The sender changing its value afterwards does not
+// change what the thread got.
+//
+// Expected output:
+// one! 3 30
+// two 2 30
+// sender changed 3
+// inner a=1 b=2
+// text hello
+// nums 3
+// pair 5 five
+struct Job {
+    id: i64,
+    name: str,
+    data: Vec<i64>,
+    tags: HashMap<str, i64>,
+}
+
+struct Inner {
+    label: str,
+    n: i64,
+}
+
+struct Outer {
+    items: Vec<Inner>,
+}
+
+enum Msg {
+    Text(str),
+    Nums(Vec<i64>),
+    Quit,
+}
+
+fn describe(j: Job) -> str {
+    var sum: i64 = 0;
+    var i: i64 = 0;
+    while i < j.data.len() {
+        sum = sum + j.data.get(i);
+        i = i + 1;
+    }
+    return j.name + " " + int_to_str(j.data.len()) + " " + int_to_str(sum);
+}
+
+fn inner_text(o: Outer) -> str {
+    var out: str = "inner";
+    var i: i64 = 0;
+    while i < o.items.len() {
+        val it: Inner = o.items.get(i);
+        out = out + " " + it.label + "=" + int_to_str(it.n);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn msg_text(m: Msg) -> str {
+    match m {
+        Msg::Text(s) => {
+            return "text " + s;
+        }
+        Msg::Nums(v) => {
+            return "nums " + int_to_str(v.len());
+        }
+        Msg::Quit => {
+            return "quit";
+        }
+    }
+    return "";
+}
+
+fn pair_text(p: (i64, str)) -> str {
+    return "pair " + int_to_str(p.0) + " " + p.1;
+}
+
+fn main() -> i64 {
+    // a fresh struct literal of fresh values: moves
+    val t1 = spawn describe(Job { id: 1, name: "one" + "!", data: Vec::filled(3, 10), tags: HashMap::new() });
+    println(await t1);
+    // a variable the sender goes on changing: copied whole
+    var d: Vec<i64> = Vec::new();
+    d.push(10);
+    d.push(20);
+    var j: Job = Job { id: 2, name: "two", data: d, tags: HashMap::new() };
+    j.tags.insert("k", 1);
+    val t2 = spawn describe(j);
+    j.name = "changed";
+    j.data.push(30);
+    println(await t2);
+    println("sender " + j.name + " " + int_to_str(j.data.len()));
+    // structs holding strings inside a Vec
+    var items: Vec<Inner> = Vec::new();
+    items.push(Inner { label: "a", n: 1 });
+    items.push(Inner { label: "b", n: 2 });
+    val o: Outer = Outer { items: items };
+    val t3 = spawn inner_text(o);
+    println(await t3);
+    // enums with owned payloads
+    val t4 = spawn msg_text(Msg::Text("hel" + "lo"));
+    println(await t4);
+    var nv: Vec<i64> = Vec::new();
+    nv.push(1);
+    nv.push(2);
+    nv.push(3);
+    val m: Msg = Msg::Nums(nv);
+    val t5 = spawn msg_text(m);
+    println(await t5);
+    // a tuple
+    val t6 = spawn pair_text((5, "fi" + "ve"));
+    println(await t6);
+
+    return 0;
+}

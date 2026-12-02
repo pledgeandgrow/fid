@@ -25,6 +25,7 @@ extern "C" {
     fn nat_ctx_tramp() -> i64;
     fn nat_clone_thread(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -> i64;
     fn nat_call_fn(addr: i64, nargs: i64, argv: i64) -> i64;
+    fn nat_panic_hook() -> i64;
     fn nat_fn_table() -> i64;
     fn nat_tls_get() -> i64;
     fn nat_tls_set(v: i64);
@@ -2331,6 +2332,16 @@ pub fn pert_flush_stdout() {
 }
 
 pub fn pert_panic(msg: i64) {
+    // XT93/XT94: a bare-metal program's @panic_handler takes the message
+    // in place of the hosted report, then the exit is 1 either way
+    var hook: i64 = nat_panic_hook();
+    if hook != 0 {
+        var hargv: i64 = pert_malloc(64);
+        pe_zero(hargv, 64);
+        pe_st(hargv, msg);
+        nat_call_fn(hook, 1, hargv);
+        pe_sys(PE_SYS_EXIT_GROUP, 1, 0, 0);
+    }
     pe_write_all(2, "Panic: " as i64, 7);
     pert_eprint_str(msg);
     // CN73: " at <file>:<line> in <function>"
@@ -2347,6 +2358,21 @@ pub fn pert_panic(msg: i64) {
     pe_co_print_chain(2);
     // CO9: FID_CRASH_REPORT=<file>: the same in a report `fid inspect` reads
     pe_crash_report(msg, nat_frame_fp());
+    pe_sys(PE_SYS_EXIT_GROUP, 1, 0, 0);
+}
+
+/// XT95: an exception no @interrupt function handles on a bare-metal
+/// target (`aarch64-none`, `riscv64-none`; nat_ir.fd's exception vectors
+/// call it): "panic: CPU exception <cause>, pc 0x<pc>" as x86's bare image
+/// prints its default handler's line, then exit 1. The cause is the ESR
+/// exception class on aarch64 (256 + the vector entry for IRQ, FIQ and
+/// SError), scause on riscv64. Does not return.
+pub fn pe_bare_trap_unhandled(cause: i64, pc: i64) {
+    pe_write_all(2, "panic: CPU exception " as i64, 21);
+    pe_eprint_int(cause);
+    pe_write_all(2, ", pc " as i64, 5);
+    pe_eprint_hex(pc);
+    pe_write_all(2, "\n" as i64, 1);
     pe_sys(PE_SYS_EXIT_GROUP, 1, 0, 0);
 }
 

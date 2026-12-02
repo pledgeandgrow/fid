@@ -1,0 +1,136 @@
+// AI37 real-model oracle: Qwen2.5-0.5B-Instruct through stdlib/llm.fd.
+// Needs the model snapshot locally; set QWEN25_MODEL_DIR to its directory.
+// The oracle is tests/ml/data/llm/qwen25_05b/oracle.safetensors, generated
+// by tests/ml/oracle/gen_llm_real.py from transformers in float32.
+
+use env;
+use fs;
+use llm;
+use ml_oracle;
+use safetensors;
+
+fn rd16(s: str, o: i64) -> i64 {
+    return str_byte_at(s, o) + str_byte_at(s, o + 1) * 256;
+}
+
+fn rd32(s: str, o: i64) -> i64 {
+    return rd16(s, o) + rd16(s, o + 2) * 65536;
+}
+
+fn rd64(s: str, o: i64) -> i64 {
+    return rd32(s, o) + rd32(s, o + 4) * 4294967296;
+}
+
+fn abs64(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+fn tensor_words(v: &StView, name: str) -> str {
+    var empty: Vec<i64> = Vec::new();
+    val t: StTensor = st_tensor(empty, v.file, name);
+    if !t.found {
+        panic("llm_real: missing oracle tensor " + name);
+    }
+    return st_map_slice(v, &t);
+}
+
+fn tensor_shape(v: &StView, name: str) -> Vec<i64> {
+    var empty: Vec<i64> = Vec::new();
+    val t: StTensor = st_tensor(empty, v.file, name);
+    if !t.found {
+        panic("llm_real: missing oracle tensor " + name);
+    }
+    return t.shape;
+}
+
+fn main() -> i64 {
+    if os_getenv("LLM_REAL") != "1" {
+        print("SKIP llm_real: set LLM_REAL=1 for the 0.5B comparison
+");
+        return 0;
+    }
+    var model_dir: str = os_getenv("QWEN25_MODEL_DIR");
+    if str_len(model_dir) == 0 {
+        var home: str = os_getenv("USERPROFILE");
+        if str_len(home) == 0 {
+            home = os_getenv("HOME");
+        }
+        model_dir = home + "/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct/snapshots/7ae557604adf67be50417f59c2c2f167def9a775";
+    }
+    if !fs_exists(model_dir + "/model.safetensors") {
+        print("SKIP llm_real: Qwen2.5-0.5B-Instruct is not downloaded\n");
+        return 0;
+    }
+
+    var r: MlReport = mlo_report("llm_real");
+    val t0: i64 = p_clock_now_ms();
+    val cfg: LlmConfig = llm_load_config(model_dir + "/config.json");
+    var model: LlmModel = llm_load_safetensors(cfg, model_dir + "/model.safetensors");
+    val tload: i64 = p_clock_now_ms();
+    print("llm_real: model loaded in " + int_to_str(tload - t0) + " ms\n");
+
+    var ov: StView = st_map("tests/ml/data/llm/qwen25_05b/oracle.safetensors");
+    if !ov.ok {
+        panic("llm_real: " + ov.err);
+    }
+    val vocab: i64 = cfg.vocab_size;
+    var c: i64 = 0;
+    while c < 10 {
+        val key: str = int_to_str(c);
+        val lshape: Vec<i64> = tensor_shape(&ov, "logits_p" + key);
+        val seqlen: i64 = lshape.get(0);
+        val tokraw: str = tensor_words(&ov, "tokens_p" + key);
+        val lograw: str = tensor_words(&ov, "logits_p" + key);
+        var tokens: Vec<i64> = Vec::new();
+        var ti: i64 = 0;
+        while ti < seqlen {
+            tokens.push(rd64(tokraw, ti * 8));
+            ti = ti + 1;
+        }
+        val tf0: i64 = p_clock_now_ms();
+        val got: Vec<f32> = llm_forward(&model, tokens);
+        val tf1: i64 = p_clock_now_ms();
+        var maxdiff: f64 = 0.0;
+        var argbad: i64 = 0;
+        var pos: i64 = 0;
+        while pos < seqlen {
+            var vi: i64 = 0;
+            var gv: f32 = 0.0 as f32;
+            var gi: i64 = 0;
+            var gbv: f32 = f32_from_bits(rd32(lograw, (pos * vocab) * 4));
+            var gbest: i64 = 0;
+            while vi < vocab {
+                val at: i64 = pos * vocab + vi;
+                val wx: f32 = f32_from_bits(rd32(lograw, at * 4));
+                val gx: f32 = got.get(at);
+                val d: f64 = abs64((gx as f64) - (wx as f64));
+                if d > maxdiff {
+                    maxdiff = d;
+                }
+                if (wx as f64) > (gbv as f64) {
+                    gbv = wx;
+                    gbest = vi;
+                }
+                if vi == 0 || (gx as f64) > (gv as f64) {
+                    gv = gx;
+                    gi = vi;
+                }
+                vi = vi + 1;
+            }
+            if gi != gbest {
+                argbad = argbad + 1;
+            }
+            pos = pos + 1;
+        }
+        val tol: MlTol = mlo_tol_close(0.0, 0.01);
+        mlo_check_f64(&mut r, "qwen/p" + key + "/maxdiff", maxdiff, 0.0, &tol);
+        mlo_check_int(&mut r, "qwen/p" + key + "/argmax_mismatches", argbad, 0);
+        print("llm_real p" + key + ": seq " + int_to_str(seqlen) + ", forward " + int_to_str(tf1 - tf0) + " ms, maxdiff " + float_to_str(maxdiff) + ", argmax mismatches " + int_to_str(argbad) + "/" + int_to_str(seqlen) + "\n");
+        c = c + 1;
+    }
+    st_unmap(&mut ov);
+    return mlo_finish(&r);
+}

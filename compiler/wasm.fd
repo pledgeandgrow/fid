@@ -79,6 +79,8 @@ use compiler::ast;
 use compiler::checks;
 use compiler::mir;
 use compiler::nat_ir;
+// FC66: pe_persist_key / pe_persist_word (nat_ir imports it already)
+use compiler::pe_ir_stubs;
 // WASM value types
 const WT_I32: i64 = 0x7F;
 const WT_I64: i64 = 0x7E;
@@ -1324,6 +1326,7 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
     var seed: i64 = nf + 1;
     var starts: Vec<i64> = Vec::new();
     var edges: Vec<i64> = Vec::new();
+    var enames: Vec<str> = Vec::new();
     var refs: Vec<i64> = Vec::new();
     fi = 0;
     while fi < nf {
@@ -1347,10 +1350,13 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
                 var c: str = cs.get(ci);
                 if c == "<ind>" {
                     edges.push(ind);
+                    enames.push("<ind>");
                 } else if c == "nat_ctx_swap" || c == "nat_call_fn" || c == "nat_clone_thread" {
                     edges.push(seed);
+                    enames.push(c);
                 } else if HashMap_contains(idx, c) {
                     edges.push(HashMap_get(idx, c) - 1);
+                    enames.push(c);
                 }
                 ci = ci + 1;
             }
@@ -1408,6 +1414,37 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
     HashMap_insert(g.as_set, "nat_ctx_swap", 1);
     HashMap_insert(g.as_set, "nat_call_fn", 1);
     HashMap_insert(g.as_set, "nat_clone_thread", 1);
+    // XT38 diagnostics (FID_NAT_ON=vzdump): the edges that contaminate
+    // each function — the first contaminated callee per edge
+    if str_contains("," + wg_env("FID_NAT_ON") + ",", ",vzdump,") {
+        fi = 0;
+        while fi < nf {
+            if sw.get(fi) != 0 {
+                var fnm: str = module.functions.get(fi).name;
+                var whyl: str = "";
+                var e: i64 = starts.get(fi);
+                var e_end: i64 = starts.get(fi + 1);
+                var shown: i64 = 0;
+                while e < e_end && shown < 6 {
+                    if sw.get(edges.get(e)) != 0 {
+                        if enames.get(e) != fnm {
+                            if whyl != "" {
+                                whyl = whyl + ",";
+                            }
+                            whyl = whyl + enames.get(e);
+                            shown = shown + 1;
+                        }
+                    }
+                    e = e + 1;
+                }
+                if whyl == "" && sw.get(ind) != 0 {
+                    whyl = "<via-closure-or-ref>";
+                }
+                p_eprint_str("[vectorize] as_set chain " + fnm + " <- " + whyl + "\n");
+            }
+            fi = fi + 1;
+        }
+    }
 }
 
 /// Push values `srcs` (-1: a null `__env`)
@@ -2443,6 +2480,10 @@ const WV_SET: i64 = 8;
 const WV_STI: i64 = 9;
 const WV_STS: i64 = 10;
 const WV_GET: i64 = 11;
+// XT38: a GetElemPtr at the counter into an invariant Vec's buffer (the
+// shape iropt's inlining of Vec.get/Vec.set leaves: the calls become
+// elemptr + load/store, Dec 2)
+const WV_EPA: i64 = 12;
 const WV_MAX: i64 = 128;
 // Lane operations
 const WVK_ADD: i64 = 0;
@@ -2681,6 +2722,55 @@ fn wv_elem(t: IrType) -> i64 {
     return 0;
 }
 
+/// XT38: the Vec whose buffer the GetElemPtr id `ep` indexes, traced back
+/// through the shape iropt leaves (buffer = load (bitcast vec)); the Vec
+/// value itself when `ep`'s base already is one (-1: the trace fails)
+fn wv_ep_vec(func: &IrFunction, ep: i64) -> i64 {
+    var base: i64 = 0 - 1;
+    var et: i64 = 0;
+    match wv_inst(func, ep) {
+        OptInst::Some(einst) => {
+            match einst {
+                Inst::GetElemPtr(b, _, _) => {
+                    base = b;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    if base < 0 {
+        return 0 - 1;
+    }
+    // the base is the buffer pointer: a load through the bitcast of the
+    // Vec (iropt hoists both out of the loop)
+    var src: i64 = wv_load_src(func, base);
+    if src >= 0 {
+        match wv_inst(func, src) {
+            OptInst::Some(sinst) => {
+                match sinst {
+                    Inst::BitCast(v, from, _) => {
+                        if wv_elem(from) != 0 {
+                            return v;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            OptInst::None => {
+            }
+        }
+    }
+    // or the base is the Vec itself (a parameter the loop reads through)
+    if wv_elem(wg_meta_ty(func, base)) != 0 {
+        return base;
+    }
+    return 0 - 1;
+}
+
 fn wv_is_add(op: BinOp) -> bool {
     match op {
         BinOp::Add => {
@@ -2913,6 +3003,28 @@ fn wv_class(g: &WasmGen, func: &IrFunction, p: &mut WvPlan, k: i64, id: i64, ins
                 p.cls.set(k, WV_ACC);
                 return "";
             }
+            // an element read through the loop's GetElemPtr (iropt's
+            // inlined Vec.get): the same as the Vec_get call below
+            if wv_cls(p, lp) == WV_EPA {
+                if inhead {
+                    return "an element read in the loop header";
+                }
+                if wv_sty(lty) == 0 {
+                    return "an element read of another type";
+                }
+                if p.seen_set {
+                    return "an element read after an element write";
+                }
+                var ev: i64 = wv_ep_vec(func, lp);
+                if ev < 0 {
+                    return "an element read from a Vec that is not an invariant Vec<i64> or Vec<f64>";
+                }
+                var egix: i64 = wv_vec(func, p, ev, false);
+                p.kind.set(k, egix);
+                p.cls.set(k, WV_GET);
+                p.nget = p.nget + 1;
+                return "";
+            }
             if wv_at(p, lp) >= 0 || (!wv_alloca(func, lp, false) && !wv_ptr_param(func, lp)) {
                 return "a load through a pointer other than a local or a parameter";
             }
@@ -3086,7 +3198,48 @@ fn wv_class(g: &WasmGen, func: &IrFunction, p: &mut WvPlan, k: i64, id: i64, ins
                 p.cls.set(k, WV_STS);
                 return "";
             }
+            // an element write through the loop's GetElemPtr (iropt's
+            // inlined Vec.set): the same as the Vec_set call above
+            if wv_cls(p, sp) == WV_EPA {
+                if inhead {
+                    return "an element write in the loop header";
+                }
+                var wc: i64 = wv_cls(p, sval);
+                if wc == WV_INV {
+                    wv_splat(p, sval);
+                } else if !wv_lane(wc) {
+                    return "an element write of a value that is not a lane";
+                }
+                var wv2: i64 = wv_ep_vec(func, sp);
+                if wv2 < 0 {
+                    return "an element write into a Vec that is not an invariant Vec<i64> or Vec<f64>";
+                }
+                var sgix: i64 = wv_vec(func, p, wv2, true);
+                p.kind.set(k, sgix);
+                p.seen_set = true;
+                p.cls.set(k, WV_SET);
+                p.nset = p.nset + 1;
+                return "";
+            }
             return "a store other than i = i + 1 and s = s op lane";
+        }
+        Inst::GetElemPtr(epb, epi, ety) => {
+            // the address arithmetic of an inlined Vec.get/Vec.set: the
+            // index is the counter, the base an invariant Vec's buffer
+            if wv_cls(p, epi) != WV_IDX {
+                return "an element access at an index other than the counter";
+            }
+            if wv_cls(p, epb) != WV_INV {
+                return "an element access of a Vec that is not invariant";
+            }
+            if wv_sty(ety) == 0 {
+                return "an element access of another type";
+            }
+            if wv_ep_vec(func, id) < 0 {
+                return "an element access of a Vec that is not an invariant Vec<i64> or Vec<f64>";
+            }
+            p.cls.set(k, WV_EPA);
+            return "";
         }
         _ => {
         }
@@ -3336,10 +3489,20 @@ fn wv_prepare(g: &mut WasmGen, name: str, func: &IrFunction) -> i64 {
     g.wv_jids = Vec::new();
     g.wv_plans = Vec::new();
     g.wv_ni = 0;
+    var loud: bool = str_contains("," + wg_env("FID_NAT_ON") + ",", ",vzdump,");
     if !g.wv_on || !func.is_simd || HashMap_contains(g.as_set, name) || func.blocks.len() == 0 {
+        if loud && g.wv_on {
+            var why: str = "not @simd";
+            if func.is_simd {
+                why = "in as_set (may give control away)";
+            }
+            if func.blocks.len() == 0 {
+                why = "no blocks";
+            }
+            p_eprint_str("[vectorize] " + name + ": skipped, " + why + "\n");
+        }
         return 0;
     }
-    var loud: bool = str_contains("," + wg_env("FID_NAT_ON") + ",", ",vzdump,");
     var nb: i64 = func.blocks.len();
     var npred: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -4878,11 +5041,38 @@ fn wg_gen_inst(g: &mut WasmGen, id: i64, inst: Inst, last: bool, func: &IrFuncti
         Inst::Panic(message) => {
             wg_panic_msg(g, message);
         }
-        Inst::PersistLoad(_, default, _) => {
-            wget(g, default);
+        Inst::PersistLoad(pname, default, pty) => {
+            if pe_persist_word(pty) {
+                // FC66: the value the last call saved (a data word and a
+                // saved flag after the globals, 0 at start), else the
+                // default: select(saved, default, flag)
+                var pkey: str = pe_persist_key(g.cur_name, pname);
+                wi64(g, wg_glob(g, pkey, module));
+                wload(g, 8, true, 0);
+                wget(g, default);
+                wi64(g, wg_glob(g, pkey + ":set", module));
+                wload(g, 8, true, 0);
+                wwrap(g);
+                w(g, 0x1B);
+            } else {
+                // a str/Vec/struct persist: the default (as on C)
+                wget(g, default);
+            }
             wset(g, id);
         }
-        Inst::PersistSave(_, _) => {
+        Inst::PersistSave(sname, pvalue) => {
+            if pe_persist_word(wg_meta_ty(func, pvalue)) {
+                // FC66: the value into its data word, and the flag set
+                var skey: str = pe_persist_key(g.cur_name, sname);
+                wi64(g, wg_glob(g, skey, module));
+                wwrap_a(g);
+                wget(g, pvalue);
+                wstore(g, 8, 0);
+                wi64(g, wg_glob(g, skey + ":set", module));
+                wwrap_a(g);
+                wi64(g, 1);
+                wstore(g, 8, 0);
+            }
         }
         Inst::TxnBegin => {
         }

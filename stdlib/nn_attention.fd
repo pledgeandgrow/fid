@@ -669,6 +669,9 @@ pub struct MultiheadAttention {
     pub grad_in_proj_bias: Vec<f64>,
     pub out_proj: Linear,
     pub training: bool,
+    // positional attention of the last forward (0.0: no RoPE)
+    pub rope_theta: f64,
+    pub use_alibi: bool,
     // the last forward
     pub xq: NdVec,
     pub xk: NdVec,
@@ -685,6 +688,94 @@ pub struct MhaGrads {
     pub dquery: NdVec,
     pub dkey: NdVec,
     pub dvalue: NdVec,
+}
+
+
+// Rotate every head of an [N, H, T, D] head layout by RoPE. `inverse`
+// transposes the rotation (the backward pass).
+fn na_rope_heads(x: &Vec<f64>, n: i64, t: i64, h: i64, d: i64, theta: f64, inverse: bool) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var b: i64 = 0;
+    while b < n {
+        var hh: i64 = 0;
+        while hh < h {
+            var pos: i64 = 0;
+            while pos < t {
+                var i: i64 = 0;
+                while i < d / 2 {
+                    val a: f64 = pos as f64 * math_pow(theta, -1.0 * (2 * i) as f64 / d as f64);
+                    val ca: f64 = math_cos(a);
+                    val sa: f64 = math_sin(a);
+                    val at: i64 = ((b * h + hh) * t + pos) * d + 2 * i;
+                    val u: f64 = x.get(at);
+                    val v: f64 = x.get(at + 1);
+                    if inverse {
+                        out.set(at, u * ca + v * sa);
+                        out.set(at + 1, v * ca - u * sa);
+                    } else {
+                        out.set(at, u * ca - v * sa);
+                        out.set(at + 1, u * sa + v * ca);
+                    }
+                    i = i + 1;
+                }
+                pos = pos + 1;
+            }
+            hh = hh + 1;
+        }
+        b = b + 1;
+    }
+    return out;
+}
+
+fn na_alibi_slope_list(h: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var m: i64 = 1;
+    while m * 2 <= h {
+        m = m * 2;
+    }
+    if m == h {
+        var i: i64 = 0;
+        while i < h {
+            out.push(math_pow(2.0, -8.0 / h as f64 * (i + 1) as f64));
+            i = i + 1;
+        }
+        return out;
+    }
+    var i: i64 = 0;
+    while i < m {
+        out.push(math_pow(2.0, -8.0 / (2 * m) as f64 * (2 * i + 1) as f64));
+        i = i + 1;
+    }
+    i = 0;
+    while out.len() < h {
+        out.push(math_pow(2.0, -8.0 / (2 * m) as f64 * (2 * i + 2) as f64));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// ALiBi as an additive mask [H, L, S]: -slope[h] * |i-j|.
+fn na_alibi_mask(h: i64, l: i64, s: i64) -> AttnMask {
+    val slopes: Vec<f64> = na_alibi_slope_list(h);
+    var d: Vec<f64> = Vec::filled(h * l * s, 0.0);
+    var hh: i64 = 0;
+    while hh < h {
+        var i: i64 = 0;
+        while i < l {
+            var j: i64 = 0;
+            while j < s {
+                var dist: i64 = i - j;
+                if dist < 0 {
+                    dist = 0 - dist;
+                }
+                d.set((hh * l + i) * s + j, -1.0 * slopes.get(hh) * dist as f64);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        hh = hh + 1;
+    }
+    return mask_additive(nn_shape3(h, l, s), d);
 }
 
 /// MultiheadAttention(embed_dim, num_heads, bias). The in-projection is
@@ -704,7 +795,7 @@ pub fn multihead_attention(embed_dim: i64, num_heads: i64, bias: bool) -> Multih
         out.bias = Vec::filled(e, 0.0);
     }
     return MultiheadAttention {
-        embed_dim: e, num_heads: num_heads, has_bias: bias, in_proj_weight: w, in_proj_bias: b, grad_in_proj_weight: Vec::filled(3 * e * e, 0.0), grad_in_proj_bias: Vec::filled(b.len(), 0.0), out_proj: out, training: true, xq: nd_empty(), xk: nd_empty(), xv: nd_empty(), qh: nd_empty(), kh: nd_empty(), vh: nd_empty(), mask: mask_none()
+        embed_dim: e, num_heads: num_heads, has_bias: bias, in_proj_weight: w, in_proj_bias: b, grad_in_proj_weight: Vec::filled(3 * e * e, 0.0), grad_in_proj_bias: Vec::filled(b.len(), 0.0), out_proj: out, training: true, rope_theta: 0.0, use_alibi: false, xq: nd_empty(), xk: nd_empty(), xv: nd_empty(), qh: nd_empty(), kh: nd_empty(), vh: nd_empty(), mask: mask_none()
     };
 }
 
@@ -731,6 +822,8 @@ impl MultiheadAttention {
         if key.shape.get(0) != n || value.shape.get(0) != n || value.shape.get(1) != s {
             panic("MultiheadAttention: key and value must be [N, S, E] with the query's N");
         }
+        self.rope_theta = 0.0;
+        self.use_alibi = false;
         self.xq = query.clone();
         self.xk = key.clone();
         self.xv = value.clone();
@@ -741,6 +834,75 @@ impl MultiheadAttention {
         self.kh = na_split_heads(&k, n, s, h, d);
         self.vh = na_split_heads(&v, n, s, h, d);
         self.mask = na_mha_mask(key_padding_mask, attn_mask, is_causal, n, h, l, s);
+        val att: AttnOut = sdpa_full(&self.qh, &self.kh, &self.vh, &self.mask, false, 0.0, false);
+        val ctx: NdVec = na_merge_heads(&att.out.data, n, l, h, d);
+        val y: NdVec = self.out_proj.forward(&ctx);
+        var wavg: Vec<f64> = Vec::filled(n * l * s, 0.0);
+        var b: i64 = 0;
+        while b < n {
+            var hh: i64 = 0;
+            while hh < h {
+                var t: i64 = 0;
+                while t < l * s {
+                    val k2: i64 = b * l * s + t;
+                    wavg.set(k2, wavg.get(k2) + att.weights.data.get((b * h + hh) * l * s + t) / (h as f64));
+                    t = t + 1;
+                }
+                hh = hh + 1;
+            }
+            b = b + 1;
+        }
+        return AttnOut {
+            out: y, weights: NdVec {
+                shape: nn_shape3(n, l, s), data: wavg
+            }
+        };
+    }
+
+
+    /// Self- or cross-attention with positional attention wired into the
+    /// heads: RoPE rotates q and k at their sequence positions when
+    /// rope_theta > 0, and ALiBi adds its per-head distance bias when
+    /// use_alibi is true. The backward of `backward` includes the inverse
+    /// rotations. RoPE needs an even head width.
+    pub fn forward_positional(self: &mut MultiheadAttention, query: &NdVec, key: &NdVec, value: &NdVec, key_padding_mask: &AttnMask, attn_mask: &AttnMask, is_causal: bool, rope_theta: f64, use_alibi: bool) -> AttnOut {
+        val e: i64 = self.embed_dim;
+        val h: i64 = self.num_heads;
+        val d: i64 = e / h;
+        if rope_theta > 0.0 && d % 2 != 0 {
+            panic("MultiheadAttention: RoPE needs an even head width");
+        }
+        na_check3("MultiheadAttention", query, e);
+        na_check3("MultiheadAttention", key, e);
+        na_check3("MultiheadAttention", value, e);
+        val n: i64 = query.shape.get(0);
+        val l: i64 = query.shape.get(1);
+        val s: i64 = key.shape.get(1);
+        if key.shape.get(0) != n || value.shape.get(0) != n || value.shape.get(1) != s {
+            panic("MultiheadAttention: key and value must be [N, S, E] with the query's N");
+        }
+        self.rope_theta = rope_theta;
+        self.use_alibi = use_alibi;
+        self.xq = query.clone();
+        self.xk = key.clone();
+        self.xv = value.clone();
+        val q: Vec<f64> = na_proj(&query.data, n * l, e, &self.in_proj_weight, 0, e, &self.in_proj_bias, self.has_bias);
+        val k: Vec<f64> = na_proj(&key.data, n * s, e, &self.in_proj_weight, e, e, &self.in_proj_bias, self.has_bias);
+        val v: Vec<f64> = na_proj(&value.data, n * s, e, &self.in_proj_weight, 2 * e, e, &self.in_proj_bias, self.has_bias);
+        var qhd: Vec<f64> = na_split_heads(&q, n, l, h, d).data;
+        var khd: Vec<f64> = na_split_heads(&k, n, s, h, d).data;
+        if rope_theta > 0.0 {
+            qhd = na_rope_heads(&qhd, n, l, h, d, rope_theta, false);
+            khd = na_rope_heads(&khd, n, s, h, d, rope_theta, false);
+        }
+        self.qh = NdVec { shape: nn_shape4(n, h, l, d), data: qhd };
+        self.kh = NdVec { shape: nn_shape4(n, h, s, d), data: khd };
+        self.vh = na_split_heads(&v, n, s, h, d);
+        self.mask = na_mha_mask(key_padding_mask, attn_mask, is_causal, n, h, l, s);
+        if use_alibi {
+            val alibi: AttnMask = na_alibi_mask(h, l, s);
+            self.mask = mask_combine(&self.mask, &alibi, &nn_shape4(n, h, l, s));
+        }
         val att: AttnOut = sdpa_full(&self.qh, &self.kh, &self.vh, &self.mask, false, 0.0, false);
         val ctx: NdVec = na_merge_heads(&att.out.data, n, l, h, d);
         val y: NdVec = self.out_proj.forward(&ctx);
@@ -788,8 +950,14 @@ impl MultiheadAttention {
         val gctx: NdVec = self.out_proj.backward(gy);
         val gatt: NdVec = na_split_heads(&gctx.data, n, l, h, d);
         val g: AttnGrads = sdpa_backward(&self.qh, &self.kh, &self.vh, &self.mask, false, 0.0, false, &gatt);
-        val gq: NdVec = na_merge_heads(&g.dq.data, n, l, h, d);
-        val gk: NdVec = na_merge_heads(&g.dk.data, n, s, h, d);
+        var gqd: Vec<f64> = g.dq.data.clone();
+        var gkd: Vec<f64> = g.dk.data.clone();
+        if self.rope_theta > 0.0 {
+            gqd = na_rope_heads(&gqd, n, l, h, d, self.rope_theta, true);
+            gkd = na_rope_heads(&gkd, n, s, h, d, self.rope_theta, true);
+        }
+        val gq: NdVec = na_merge_heads(&gqd, n, l, h, d);
+        val gk: NdVec = na_merge_heads(&gkd, n, s, h, d);
         val gv: NdVec = na_merge_heads(&g.dv.data, n, s, h, d);
         val dxq: Vec<f64> = na_proj_back(&self.xq.data, n * l, e, &self.in_proj_weight, 0, e, &gq.data, &mut self.grad_in_proj_weight, &mut self.grad_in_proj_bias, self.has_bias);
         val dxk: Vec<f64> = na_proj_back(&self.xk.data, n * s, e, &self.in_proj_weight, e, e, &gk.data, &mut self.grad_in_proj_weight, &mut self.grad_in_proj_bias, self.has_bias);

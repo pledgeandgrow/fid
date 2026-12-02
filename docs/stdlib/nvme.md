@@ -4,44 +4,44 @@
 
 ## Contents
 
-- [NVME_REG_CAP:](#NVME_REG_CAP:) (const)
-- [NVME_REG_VS:](#NVME_REG_VS:) (const)
-- [NVME_REG_INTMS:](#NVME_REG_INTMS:) (const)
-- [NVME_REG_INTMC:](#NVME_REG_INTMC:) (const)
-- [NVME_REG_CC:](#NVME_REG_CC:) (const)
-- [NVME_REG_CSTS:](#NVME_REG_CSTS:) (const)
-- [NVME_REG_NSSR:](#NVME_REG_NSSR:) (const)
-- [NVME_REG_AQA:](#NVME_REG_AQA:) (const)
-- [NVME_REG_ASQ:](#NVME_REG_ASQ:) (const)
-- [NVME_REG_ACQ:](#NVME_REG_ACQ:) (const)
-- [NVME_REG_DBS:](#NVME_REG_DBS:) (const)
-- [NVME_CC_EN:](#NVME_CC_EN:) (const)
-- [NVME_CSTS_RDY:](#NVME_CSTS_RDY:) (const)
-- [NVME_CSTS_CFS:](#NVME_CSTS_CFS:) (const)
-- [NVME_PAGE:](#NVME_PAGE:) (const)
-- [NVME_SQE_SIZE:](#NVME_SQE_SIZE:) (const)
-- [NVME_CQE_SIZE:](#NVME_CQE_SIZE:) (const)
-- [NVME_POLL_LIMIT:](#NVME_POLL_LIMIT:) (const)
-- [NVME_ADMIN_DELETE_SQ:](#NVME_ADMIN_DELETE_SQ:) (const)
-- [NVME_ADMIN_CREATE_SQ:](#NVME_ADMIN_CREATE_SQ:) (const)
-- [NVME_ADMIN_GET_LOG_PAGE:](#NVME_ADMIN_GET_LOG_PAGE:) (const)
-- [NVME_ADMIN_DELETE_CQ:](#NVME_ADMIN_DELETE_CQ:) (const)
-- [NVME_ADMIN_CREATE_CQ:](#NVME_ADMIN_CREATE_CQ:) (const)
-- [NVME_ADMIN_IDENTIFY:](#NVME_ADMIN_IDENTIFY:) (const)
-- [NVME_ADMIN_ABORT:](#NVME_ADMIN_ABORT:) (const)
-- [NVME_ADMIN_SET_FEATURES:](#NVME_ADMIN_SET_FEATURES:) (const)
-- [NVME_ADMIN_GET_FEATURES:](#NVME_ADMIN_GET_FEATURES:) (const)
-- [NVME_CMD_FLUSH:](#NVME_CMD_FLUSH:) (const)
-- [NVME_CMD_WRITE:](#NVME_CMD_WRITE:) (const)
-- [NVME_CMD_READ:](#NVME_CMD_READ:) (const)
-- [NVME_CNS_NAMESPACE:](#NVME_CNS_NAMESPACE:) (const)
-- [NVME_CNS_CONTROLLER:](#NVME_CNS_CONTROLLER:) (const)
-- [NVME_CNS_NS_LIST:](#NVME_CNS_NS_LIST:) (const)
-- [NVME_FEAT_NUM_QUEUES:](#NVME_FEAT_NUM_QUEUES:) (const)
-- [NVME_SC_SUCCESS:](#NVME_SC_SUCCESS:) (const)
-- [NVME_SC_INVALID_OPCODE:](#NVME_SC_INVALID_OPCODE:) (const)
-- [NVME_SC_INVALID_FIELD:](#NVME_SC_INVALID_FIELD:) (const)
-- [NVME_SC_LBA_RANGE:](#NVME_SC_LBA_RANGE:) (const)
+- [NVME_REG_CAP](#NVME_REG_CAP) (const)
+- [NVME_REG_VS](#NVME_REG_VS) (const)
+- [NVME_REG_INTMS](#NVME_REG_INTMS) (const)
+- [NVME_REG_INTMC](#NVME_REG_INTMC) (const)
+- [NVME_REG_CC](#NVME_REG_CC) (const)
+- [NVME_REG_CSTS](#NVME_REG_CSTS) (const)
+- [NVME_REG_NSSR](#NVME_REG_NSSR) (const)
+- [NVME_REG_AQA](#NVME_REG_AQA) (const)
+- [NVME_REG_ASQ](#NVME_REG_ASQ) (const)
+- [NVME_REG_ACQ](#NVME_REG_ACQ) (const)
+- [NVME_REG_DBS](#NVME_REG_DBS) (const)
+- [NVME_CC_EN](#NVME_CC_EN) (const)
+- [NVME_CSTS_RDY](#NVME_CSTS_RDY) (const)
+- [NVME_CSTS_CFS](#NVME_CSTS_CFS) (const)
+- [NVME_PAGE](#NVME_PAGE) (const)
+- [NVME_SQE_SIZE](#NVME_SQE_SIZE) (const)
+- [NVME_CQE_SIZE](#NVME_CQE_SIZE) (const)
+- [NVME_POLL_LIMIT](#NVME_POLL_LIMIT) (const)
+- [NVME_ADMIN_DELETE_SQ](#NVME_ADMIN_DELETE_SQ) (const)
+- [NVME_ADMIN_CREATE_SQ](#NVME_ADMIN_CREATE_SQ) (const)
+- [NVME_ADMIN_GET_LOG_PAGE](#NVME_ADMIN_GET_LOG_PAGE) (const)
+- [NVME_ADMIN_DELETE_CQ](#NVME_ADMIN_DELETE_CQ) (const)
+- [NVME_ADMIN_CREATE_CQ](#NVME_ADMIN_CREATE_CQ) (const)
+- [NVME_ADMIN_IDENTIFY](#NVME_ADMIN_IDENTIFY) (const)
+- [NVME_ADMIN_ABORT](#NVME_ADMIN_ABORT) (const)
+- [NVME_ADMIN_SET_FEATURES](#NVME_ADMIN_SET_FEATURES) (const)
+- [NVME_ADMIN_GET_FEATURES](#NVME_ADMIN_GET_FEATURES) (const)
+- [NVME_CMD_FLUSH](#NVME_CMD_FLUSH) (const)
+- [NVME_CMD_WRITE](#NVME_CMD_WRITE) (const)
+- [NVME_CMD_READ](#NVME_CMD_READ) (const)
+- [NVME_CNS_NAMESPACE](#NVME_CNS_NAMESPACE) (const)
+- [NVME_CNS_CONTROLLER](#NVME_CNS_CONTROLLER) (const)
+- [NVME_CNS_NS_LIST](#NVME_CNS_NS_LIST) (const)
+- [NVME_FEAT_NUM_QUEUES](#NVME_FEAT_NUM_QUEUES) (const)
+- [NVME_SC_SUCCESS](#NVME_SC_SUCCESS) (const)
+- [NVME_SC_INVALID_OPCODE](#NVME_SC_INVALID_OPCODE) (const)
+- [NVME_SC_INVALID_FIELD](#NVME_SC_INVALID_FIELD) (const)
+- [NVME_SC_LBA_RANGE](#NVME_SC_LBA_RANGE) (const)
 - [NvmeCap](#NvmeCap) (struct)
 - [nvme_cap_decode](#nvme_cap_decode) (function)
 - [nvme_version_str](#nvme_version_str) (function)
@@ -89,7 +89,7 @@
 - [nvme_rw](#nvme_rw) (function)
 - [nvme_blockdev](#nvme_blockdev) (function)
 
-## NVME_REG_CAP:
+## NVME_REG_CAP
 
 ```fides
 pub const NVME_REG_CAP: i64 = 0;
@@ -99,7 +99,7 @@ pub const NVME_REG_CAP: i64 = 0;
 
 ---
 
-## NVME_REG_VS:
+## NVME_REG_VS
 
 ```fides
 pub const NVME_REG_VS: i64 = 8;
@@ -109,7 +109,7 @@ pub const NVME_REG_VS: i64 = 8;
 
 ---
 
-## NVME_REG_INTMS:
+## NVME_REG_INTMS
 
 ```fides
 pub const NVME_REG_INTMS: i64 = 12;
@@ -119,7 +119,7 @@ pub const NVME_REG_INTMS: i64 = 12;
 
 ---
 
-## NVME_REG_INTMC:
+## NVME_REG_INTMC
 
 ```fides
 pub const NVME_REG_INTMC: i64 = 16;
@@ -129,7 +129,7 @@ pub const NVME_REG_INTMC: i64 = 16;
 
 ---
 
-## NVME_REG_CC:
+## NVME_REG_CC
 
 ```fides
 pub const NVME_REG_CC: i64 = 20;
@@ -139,7 +139,7 @@ pub const NVME_REG_CC: i64 = 20;
 
 ---
 
-## NVME_REG_CSTS:
+## NVME_REG_CSTS
 
 ```fides
 pub const NVME_REG_CSTS: i64 = 28;
@@ -149,7 +149,7 @@ pub const NVME_REG_CSTS: i64 = 28;
 
 ---
 
-## NVME_REG_NSSR:
+## NVME_REG_NSSR
 
 ```fides
 pub const NVME_REG_NSSR: i64 = 32;
@@ -159,7 +159,7 @@ pub const NVME_REG_NSSR: i64 = 32;
 
 ---
 
-## NVME_REG_AQA:
+## NVME_REG_AQA
 
 ```fides
 pub const NVME_REG_AQA: i64 = 36;
@@ -169,7 +169,7 @@ pub const NVME_REG_AQA: i64 = 36;
 
 ---
 
-## NVME_REG_ASQ:
+## NVME_REG_ASQ
 
 ```fides
 pub const NVME_REG_ASQ: i64 = 40;
@@ -179,7 +179,7 @@ pub const NVME_REG_ASQ: i64 = 40;
 
 ---
 
-## NVME_REG_ACQ:
+## NVME_REG_ACQ
 
 ```fides
 pub const NVME_REG_ACQ: i64 = 48;
@@ -189,7 +189,7 @@ pub const NVME_REG_ACQ: i64 = 48;
 
 ---
 
-## NVME_REG_DBS:
+## NVME_REG_DBS
 
 ```fides
 pub const NVME_REG_DBS: i64 = 4096;
@@ -199,7 +199,7 @@ pub const NVME_REG_DBS: i64 = 4096;
 
 ---
 
-## NVME_CC_EN:
+## NVME_CC_EN
 
 ```fides
 pub const NVME_CC_EN: i64 = 1;
@@ -209,7 +209,7 @@ pub const NVME_CC_EN: i64 = 1;
 
 ---
 
-## NVME_CSTS_RDY:
+## NVME_CSTS_RDY
 
 ```fides
 pub const NVME_CSTS_RDY: i64 = 1;
@@ -219,7 +219,7 @@ pub const NVME_CSTS_RDY: i64 = 1;
 
 ---
 
-## NVME_CSTS_CFS:
+## NVME_CSTS_CFS
 
 ```fides
 pub const NVME_CSTS_CFS: i64 = 2;
@@ -229,7 +229,7 @@ pub const NVME_CSTS_CFS: i64 = 2;
 
 ---
 
-## NVME_PAGE:
+## NVME_PAGE
 
 ```fides
 pub const NVME_PAGE: i64 = 4096;
@@ -239,7 +239,7 @@ pub const NVME_PAGE: i64 = 4096;
 
 ---
 
-## NVME_SQE_SIZE:
+## NVME_SQE_SIZE
 
 ```fides
 pub const NVME_SQE_SIZE: i64 = 64;
@@ -249,7 +249,7 @@ pub const NVME_SQE_SIZE: i64 = 64;
 
 ---
 
-## NVME_CQE_SIZE:
+## NVME_CQE_SIZE
 
 ```fides
 pub const NVME_CQE_SIZE: i64 = 16;
@@ -259,7 +259,7 @@ pub const NVME_CQE_SIZE: i64 = 16;
 
 ---
 
-## NVME_POLL_LIMIT:
+## NVME_POLL_LIMIT
 
 ```fides
 pub const NVME_POLL_LIMIT: i64 = 100000;
@@ -269,7 +269,7 @@ pub const NVME_POLL_LIMIT: i64 = 100000;
 
 ---
 
-## NVME_ADMIN_DELETE_SQ:
+## NVME_ADMIN_DELETE_SQ
 
 ```fides
 pub const NVME_ADMIN_DELETE_SQ: i64 = 0;
@@ -279,7 +279,7 @@ pub const NVME_ADMIN_DELETE_SQ: i64 = 0;
 
 ---
 
-## NVME_ADMIN_CREATE_SQ:
+## NVME_ADMIN_CREATE_SQ
 
 ```fides
 pub const NVME_ADMIN_CREATE_SQ: i64 = 1;
@@ -289,7 +289,7 @@ pub const NVME_ADMIN_CREATE_SQ: i64 = 1;
 
 ---
 
-## NVME_ADMIN_GET_LOG_PAGE:
+## NVME_ADMIN_GET_LOG_PAGE
 
 ```fides
 pub const NVME_ADMIN_GET_LOG_PAGE: i64 = 2;
@@ -299,7 +299,7 @@ pub const NVME_ADMIN_GET_LOG_PAGE: i64 = 2;
 
 ---
 
-## NVME_ADMIN_DELETE_CQ:
+## NVME_ADMIN_DELETE_CQ
 
 ```fides
 pub const NVME_ADMIN_DELETE_CQ: i64 = 4;
@@ -309,7 +309,7 @@ pub const NVME_ADMIN_DELETE_CQ: i64 = 4;
 
 ---
 
-## NVME_ADMIN_CREATE_CQ:
+## NVME_ADMIN_CREATE_CQ
 
 ```fides
 pub const NVME_ADMIN_CREATE_CQ: i64 = 5;
@@ -319,7 +319,7 @@ pub const NVME_ADMIN_CREATE_CQ: i64 = 5;
 
 ---
 
-## NVME_ADMIN_IDENTIFY:
+## NVME_ADMIN_IDENTIFY
 
 ```fides
 pub const NVME_ADMIN_IDENTIFY: i64 = 6;
@@ -329,7 +329,7 @@ pub const NVME_ADMIN_IDENTIFY: i64 = 6;
 
 ---
 
-## NVME_ADMIN_ABORT:
+## NVME_ADMIN_ABORT
 
 ```fides
 pub const NVME_ADMIN_ABORT: i64 = 8;
@@ -339,7 +339,7 @@ pub const NVME_ADMIN_ABORT: i64 = 8;
 
 ---
 
-## NVME_ADMIN_SET_FEATURES:
+## NVME_ADMIN_SET_FEATURES
 
 ```fides
 pub const NVME_ADMIN_SET_FEATURES: i64 = 9;
@@ -349,7 +349,7 @@ pub const NVME_ADMIN_SET_FEATURES: i64 = 9;
 
 ---
 
-## NVME_ADMIN_GET_FEATURES:
+## NVME_ADMIN_GET_FEATURES
 
 ```fides
 pub const NVME_ADMIN_GET_FEATURES: i64 = 10;
@@ -359,7 +359,7 @@ pub const NVME_ADMIN_GET_FEATURES: i64 = 10;
 
 ---
 
-## NVME_CMD_FLUSH:
+## NVME_CMD_FLUSH
 
 ```fides
 pub const NVME_CMD_FLUSH: i64 = 0;
@@ -369,7 +369,7 @@ pub const NVME_CMD_FLUSH: i64 = 0;
 
 ---
 
-## NVME_CMD_WRITE:
+## NVME_CMD_WRITE
 
 ```fides
 pub const NVME_CMD_WRITE: i64 = 1;
@@ -379,7 +379,7 @@ pub const NVME_CMD_WRITE: i64 = 1;
 
 ---
 
-## NVME_CMD_READ:
+## NVME_CMD_READ
 
 ```fides
 pub const NVME_CMD_READ: i64 = 2;
@@ -389,7 +389,7 @@ pub const NVME_CMD_READ: i64 = 2;
 
 ---
 
-## NVME_CNS_NAMESPACE:
+## NVME_CNS_NAMESPACE
 
 ```fides
 pub const NVME_CNS_NAMESPACE: i64 = 0;
@@ -399,7 +399,7 @@ pub const NVME_CNS_NAMESPACE: i64 = 0;
 
 ---
 
-## NVME_CNS_CONTROLLER:
+## NVME_CNS_CONTROLLER
 
 ```fides
 pub const NVME_CNS_CONTROLLER: i64 = 1;
@@ -409,7 +409,7 @@ pub const NVME_CNS_CONTROLLER: i64 = 1;
 
 ---
 
-## NVME_CNS_NS_LIST:
+## NVME_CNS_NS_LIST
 
 ```fides
 pub const NVME_CNS_NS_LIST: i64 = 2;
@@ -419,7 +419,7 @@ pub const NVME_CNS_NS_LIST: i64 = 2;
 
 ---
 
-## NVME_FEAT_NUM_QUEUES:
+## NVME_FEAT_NUM_QUEUES
 
 ```fides
 pub const NVME_FEAT_NUM_QUEUES: i64 = 7;
@@ -429,7 +429,7 @@ pub const NVME_FEAT_NUM_QUEUES: i64 = 7;
 
 ---
 
-## NVME_SC_SUCCESS:
+## NVME_SC_SUCCESS
 
 ```fides
 pub const NVME_SC_SUCCESS: i64 = 0;
@@ -439,7 +439,7 @@ pub const NVME_SC_SUCCESS: i64 = 0;
 
 ---
 
-## NVME_SC_INVALID_OPCODE:
+## NVME_SC_INVALID_OPCODE
 
 ```fides
 pub const NVME_SC_INVALID_OPCODE: i64 = 1;
@@ -449,7 +449,7 @@ pub const NVME_SC_INVALID_OPCODE: i64 = 1;
 
 ---
 
-## NVME_SC_INVALID_FIELD:
+## NVME_SC_INVALID_FIELD
 
 ```fides
 pub const NVME_SC_INVALID_FIELD: i64 = 2;
@@ -459,7 +459,7 @@ pub const NVME_SC_INVALID_FIELD: i64 = 2;
 
 ---
 
-## NVME_SC_LBA_RANGE:
+## NVME_SC_LBA_RANGE
 
 ```fides
 pub const NVME_SC_LBA_RANGE: i64 = 128;
@@ -1375,4 +1375,4 @@ pub fn nvme_blockdev(bus: NvmeBus, q: NvmeQueue, nsid: i64, ns: &NvmeIdNs, buf: 
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

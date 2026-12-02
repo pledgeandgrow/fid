@@ -1,0 +1,226 @@
+// CN53 (reference §8.6): every way a value made inside a region can leave
+// it, each kept and read after the region's end. With FID_REGION_ARENA=1 (a
+// C build) each region has an arena and the value is copied out of it; on
+// the other backends (run, emit, emit --nat, C without the flag) a region
+// allocates nothing of its own and the value is kept by its new owner
+// (proposal 0004). Every backend prints the same, and `fid run --leaks`
+// frees every block with the arenas on and off (tests/leaks/region_escapes.fd
+// is the same program in the leak gate).
+// Expected output:
+// ret r1!
+// field f2 3
+// elem e3 e3x
+// global g4
+// chan c5 [5, 6]
+// spawn s6 2
+// closure k7
+// break b3
+// continue 5 n0n2n4n6n8
+// try 5
+// try bad: zz
+// await w9 1
+// nested in/out
+// set q1 q2
+// map m11 2
+
+struct Holder {
+    name: str,
+    items: Vec<str>,
+}
+
+var G_LAST: str = "";
+
+fn returned(n: i64) -> str {
+    region r {
+        val s: str = "r" + int_to_str(n) + "!";
+        return s;
+    }
+    return "";
+}
+
+fn count_parts(s: str, sep: str) -> i64 {
+    return str_split(s, sep).len();
+}
+
+fn checked_len(s: str) -> Result<i64, str> {
+    if s == "zz" {
+        return Result::Err("bad: " + s);
+    }
+    return Result::Ok(str_len(s));
+}
+
+fn sum_checked(xs: Vec<str>) -> Result<i64, str> {
+    var total: i64 = 0;
+    region r {
+        for x in xs {
+            val t: str = x + "";
+            total = total + checked_len(t)?;
+        }
+    }
+    return Result::Ok(total);
+}
+
+fn show_try(r: Result<i64, str>) {
+    match r {
+        Result::Ok(n) => { println("try " + int_to_str(n)); }
+        Result::Err(e) => { println("try " + e); }
+    }
+}
+
+async fn word_after(n: i64) -> Future<str> {
+    return "w" + int_to_str(n);
+}
+
+async fn awaited_in_region() -> Future<str> {
+    var kept: str = "";
+    var count: i64 = 0;
+    region r {
+        val w: str = await word_after(9);
+        kept = w;
+        count = count + 1;
+    }
+    return kept + " " + int_to_str(count);
+}
+
+fn main() {
+    // 1. A return value
+    println("ret " + returned(1));
+
+    // 2. A field of a structure declared outside
+    var h: Holder = Holder { name: "", items: Vec::new() };
+    region r {
+        h.name = "f" + int_to_str(2);
+        h.items.push("a" + "b");
+        h.items.push("c");
+        h.items.push("d" + "");
+    }
+    println("field " + h.name + " " + int_to_str(h.items.len()));
+
+    // 3. An element of a Vec declared outside (push and set)
+    var v: Vec<str> = Vec::new();
+    v.push("");
+    region r {
+        val e: str = "e" + int_to_str(3);
+        v.set(0, e);
+        v.push(e + "x");
+    }
+    println("elem " + v.get(0) + " " + v.get(1));
+
+    // 4. A global
+    region r {
+        G_LAST = "g" + int_to_str(4);
+    }
+    println("global " + G_LAST);
+
+    // 5. A channel send (the receiver keeps a whole copy)
+    val ch = p_chan_create(4);
+    region r {
+        val cs: str = "c" + int_to_str(5);
+        p_chan_send(ch, cs);
+        var nums: Vec<i64> = Vec::new();
+        nums.push(5);
+        nums.push(6);
+        p_chan_send(ch, nums);
+    }
+    val got_s: str = p_str_take(p_chan_recv(ch));
+    var got_v: Vec<i64> = Vec::new();
+    // SAFETY: the word p_chan_recv gives is the Vec the sender's copy holds.
+    unsafe {
+        got_v = p_chan_recv(ch) as Vec<i64>;
+    }
+    println("chan " + got_s + " " + Vec_to_str(got_v));
+
+    // 6. A spawned task's arguments, the task awaited after the region
+    var parts: i64 = 0;
+    var sp: str = "";
+    region r {
+        val arg: str = "s" + int_to_str(6) + ",x";
+        val t = spawn count_parts(arg, ",");
+        sp = "s" + int_to_str(6);
+        parts = await t;
+    }
+    println("spawn " + sp + " " + int_to_str(parts));
+
+    // 7. A closure that outlives the region (it captures by value)
+    var f: fn() -> str = fn() => "none";
+    region r {
+        val k: str = "k" + int_to_str(7);
+        f = fn() => k;
+    }
+    println("closure " + f());
+
+    // 8. break out of a region in a loop
+    var found: str = "";
+    var i: i64 = 0;
+    while i < 10 {
+        region r {
+            val cand: str = "b" + int_to_str(i);
+            if i == 3 {
+                found = cand;
+                break;
+            }
+        }
+        i = i + 1;
+    }
+    println("break " + found);
+
+    // 9. continue out of a region in a loop
+    var acc: str = "";
+    var kept: i64 = 0;
+    var j: i64 = 0;
+    while j < 10 {
+        j = j + 1;
+        region r {
+            val piece: str = "n" + int_to_str(j - 1);
+            if (j - 1) % 2 == 1 {
+                continue;
+            }
+            acc = acc + piece;
+            kept = kept + 1;
+        }
+    }
+    println("continue " + int_to_str(kept) + " " + acc);
+
+    // 10. `?` out of a region
+    var ok_in: Vec<str> = Vec::new();
+    ok_in.push("ab");
+    ok_in.push("cde");
+    show_try(sum_checked(ok_in));
+    var bad_in: Vec<str> = Vec::new();
+    bad_in.push("x");
+    bad_in.push("zz");
+    show_try(sum_checked(bad_in));
+
+    // 11. A region whose body suspends (await)
+    println("await " + await awaited_in_region());
+
+    // 12. Nested regions: the inner one's value kept by the outer one's
+    // variable, then outside both
+    var both: str = "";
+    region a {
+        var mid: str = "";
+        region b {
+            mid = "i" + "n";
+        }
+        both = mid + "/" + "out";
+    }
+    println("nested " + both);
+
+    // 13. A Vec made in the region replacing one declared outside
+    var q: Vec<str> = Vec::new();
+    region r {
+        var fresh: Vec<str> = Vec::new();
+        fresh.push("q" + "1");
+        fresh.push("q" + int_to_str(2));
+        q = fresh;
+    }
+    println("set " + q.get(0) + " " + q.get(1));
+
+    // 14. A map declared outside, filled inside
+    var m: HashMap<str, str> = HashMap::new();
+    region r {
+        m.insert("k" + "1", "m" + int_to_str(11));
+        m.insert("k2", "x" + "");
+    }
+    println("map " + m.get("k1") + " " + int_to_str(m.len()));
+}

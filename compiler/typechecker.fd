@@ -2,7 +2,8 @@
 //
 // This is the largest compiler module. It handles:
 // - Type inference and checking (check_expr, check_stmt)
-// - Region checking (use-after-free, budget enforcement)
+// - Region checking (budget enforcement, handles made in a region need
+//   `unsafe`; references leaving a region are compiler/escape.fd's, CN53)
 // - Effect checking (declared vs inferred effects)
 // - Capability checking (sandbox, strict caps)
 // - Safety annotation verification (@deterministic, @crashfree, @gas, etc.)
@@ -871,9 +872,6 @@ pub struct TypeChecker {
     ho_param_effects: Vec<StringVecStrTc>,
     // param_name -> conservative effects (effect polymorphism)
     region_stack: Vec<str>,
-    var_regions: Vec<StringString>,
-    // var_name -> region_name
-    freed_regions: Vec<str>,
     cap_verified: Vec<str>,
     current_func_name: OptString,
     // CE6: "fn:name" for each undefined name already reported, so that later
@@ -892,6 +890,15 @@ pub struct TypeChecker {
     // only for programs with a `region .. with budget(N)`.
     heap_alloc_index: i64,
     ffi_reach_index: i64,
+    // CN48: the capability bits (tc_cap_prim_bits) every function or
+    // method reaches through its callees (name, and Type.method /
+    // Type_method / .method for methods) -> bits, computed only in
+    // strict capability mode. cap_names/cap_calls/cap_pos_at keep the
+    // scanned call graph so an error can name the chain.
+    cap_bits_at: i64,
+    cap_pos_at: i64,
+    cap_names: Vec<str>,
+    cap_calls: Vec<Vec<str>>,
     ho_param_effects_index: i64,
     /// Effect polymorphism: the function-typed parameters of the function
     /// whose body is being scanned (calls through them add no effect there),
@@ -935,6 +942,7 @@ pub struct TypeChecker {
     consumed_vars: Vec<str>,
     scope_linear_vars: Vec<LinearVarStack>,
     loop_depth: i64,
+    loop_kinds: Vec<str>,
     unsafe_depth: i64,
     // The function being checked, the functions started on another thread,
     // and each write to a global in the program (three parallel lists)
@@ -1091,6 +1099,10 @@ pub fn TypeChecker_free_maps(self: &mut TypeChecker) {
     self.heap_alloc_index = HashMap_new();
     HashMap_drop(self.ffi_reach_index);
     self.ffi_reach_index = HashMap_new();
+    HashMap_drop(self.cap_bits_at);
+    self.cap_bits_at = HashMap_new();
+    HashMap_drop(self.cap_pos_at);
+    self.cap_pos_at = HashMap_new();
     HashMap_drop(self.ho_param_effects_index);
     self.ho_param_effects_index = HashMap_new();
     HashMap_drop(self.ho_fn_index);
@@ -1124,23 +1136,86 @@ pub fn TypeChecker_free_maps(self: &mut TypeChecker) {
     self.ename_indexed = 0;
 }
 
+/// FC47: the type checker's global state, emptied at the start of each check
+/// (TypeChecker::new), so `fid serve` and `fid lsp` do not keep reporting a
+/// removed @must_use, dyn call or async fn of an earlier check. Left as they
+/// are: the switches read once from the environment (g_tc_unsafe_compiler,
+/// g_tc_loose, g_tc_cap_transitive), the builtin table (g_tc_builtins), and
+/// what the driver records before it makes the checker (g_tc_unsafe_checked:
+/// tc_note_module_file; g_tc_program_in_std: tc_note_program_file), and the
+/// sets one verifier makes afresh each time it runs (g_tc_fnret_set,
+/// g_tc_rt_user_methods, g_tc_req_*, g_tc_gc_*, g_tc_par_*, g_tc_eff_*,
+/// g_gas_mshort, g_ct_seq_names, g_lo_mutex_vars).
+fn tc_globals_reset() {
+    // L8H: the specializations of an earlier check are not this one's
+    g_tc_specs = Vec::new();
+    g_tc_spec_seen = 0;
+    g_tc_mspecs = Vec::new();
+    g_tc_mspec_structs = Vec::new();
+    HashMap_drop(g_tc_mspec_seen);
+    g_tc_mspec_seen = HashMap_new();
+    // RT6: nor are the untyped Vecs it typed
+    rt6_reset();
+    // M2/M10: nor its program's module and @unsafe functions
+    g_tc_program_module = "";
+    g_tc_unsafe_fns = 0;
+    // EV1: its @must_use functions; BG377: its calls through `dyn`
+    g_tc_must_use = Vec::new();
+    g_tc_dyn_callers = Vec::new();
+    g_tc_dyn_targets = Vec::new();
+    // CN75: its async fns and the calls already reported
+    if g_cn75_index != 0 {
+        HashMap_drop(g_cn75_index);
+        g_cn75_index = 0;
+    }
+    if g_cn75_done != 0 {
+        HashMap_drop(g_cn75_done);
+        g_cn75_done = 0;
+    }
+    g_cn75_pnames = Vec::new();
+    g_cn75_ptypes = Vec::new();
+    g_cn75_rets = Vec::new();
+    // LG15/TG15: its trusted and variadic C functions
+    if g_trusted_externs != 0 {
+        HashMap_drop(g_trusted_externs);
+        g_trusted_externs = 0;
+    }
+    if g_c_variadic_externs != 0 {
+        HashMap_drop(g_c_variadic_externs);
+        g_c_variadic_externs = 0;
+    }
+    // its @dimension structs
+    if g_tc_dims != 0 {
+        HashMap_drop(g_tc_dims);
+        g_tc_dims = 0;
+    }
+    // its hardware grants
+    g_tc_hw_grant_mods = Vec::new();
+    g_tc_hw_grant_caps = Vec::new();
+    g_tc_hw_root = "";
+    // the program copy for the comptime fold, the task entries, and the
+    // state of a check that stopped half way
+    g_tc_program_copy = Vec::new();
+    g_tc_task_entries = Vec::new();
+    g_tc_send_visiting = Vec::new();
+    g_tc_comptime_depth = 0;
+    g_tc_try_depth = 0;
+    g_tc_linear_base = 0;
+    g_tc_lin_stmt_names = Vec::new();
+    g_tc_lin_stmt_set = false;
+    g_tc_probe_dead = 0;
+    g_tc_case_match = false;
+    g_tc_in_realtime = false;
+    g_tc_rx_why = "";
+}
+
 impl TypeChecker {
 
     pub fn new() -> TypeChecker {
-        // L8H: the specializations of an earlier check are not this one's
-        g_tc_specs = Vec::new();
-        g_tc_spec_seen = 0;
-        g_tc_mspecs = Vec::new();
-        g_tc_mspec_structs = Vec::new();
-        HashMap_drop(g_tc_mspec_seen);
-        g_tc_mspec_seen = HashMap_new();
-        // RT6: nor are the untyped Vecs it typed
-        rt6_reset();
-        // M2/M10: nor its program's module and @unsafe functions
-        g_tc_program_module = "";
-        g_tc_unsafe_fns = 0;
+        // FC47: nothing of an earlier check
+        tc_globals_reset();
         var tc: TypeChecker = TypeChecker {
-            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), var_regions: Vec::new(), freed_regions: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
+            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
         };
         // Push initial scope
         tc.scopes.push(Vec::new());
@@ -1478,11 +1553,12 @@ fn tc_is_c_variadic(name: str) -> bool {
 }
 
 // Release M2: the imported modules held to the `unsafe` rule as the program
-// itself is (module name -> 1): those not loaded from the standard library
-// directory. The stdlib waits for its audit (M10), and so do the compiler's
-// own modules (`compiler::*`, loaded from compiler/ when fid compiles
-// itself). Filled by tc_note_module_file, which compiler.fd's
-// record_module_file calls for every imported module.
+// itself is (module name -> 1): every one but the trusted base (core and
+// the runtimes). The stdlib's modules since M10 (Nov 22), the compiler's
+// own (`compiler::*`, loaded from compiler/ when fid compiles itself) since
+// CN55 (Dec 1; FID_UNSAFE_COMPILER=0 gives them the old exemption back).
+// Filled by tc_note_module_file, which compiler.fd's record_module_file
+// calls for every imported module.
 var g_tc_unsafe_checked: i64 = 0;
 
 /// `path` with `\` as `/` and without a leading `./`.
@@ -1519,12 +1595,14 @@ fn tc_path_is_trusted_base(path: str) -> bool {
 }
 
 /// Record that `module` was loaded from `path`; `std_dir` is the standard
-/// library directory. Every module but the compiler's own and the trusted
-/// base (tc_path_is_trusted_base) has its raw memory, integer-to-pointer
-/// casts and C calls checked for `unsafe`: user modules since release M2,
-/// the stdlib's modules since M10 (Nov 22).
+/// library directory. Every module but the trusted base
+/// (tc_path_is_trusted_base) has its raw memory, integer-to-pointer casts
+/// and C calls checked for `unsafe`: user modules since release M2, the
+/// stdlib's modules since M10 (Nov 22), the compiler's own since CN55.
 pub fn tc_note_module_file(module: str, path: str, std_dir: str) {
-    if str_len(path) == 0 || str_starts_with(module, "compiler::") {
+    // CN55: the compiler's own modules are held to the rule too;
+    // FID_UNSAFE_COMPILER=0 exempts them as before (a kill switch)
+    if str_len(path) == 0 || (str_starts_with(module, "compiler::") && !tc_unsafe_compiler_on()) {
         return;
     }
     if tc_path_in_stdlib(path, std_dir) && tc_path_is_trusted_base(path) {
@@ -1593,6 +1671,31 @@ fn TypeChecker_check_must_use(self: &mut TypeChecker, expr: Expr, ty: Type) {
     }
     self.warnings.push("Warning (line " + int_to_str(self.current_line) + in_fn + "): " + what + " is ignored\n    Fix: handle it with `?` or `match`, or drop it on purpose with `val _ = " + callee + "(...);`.");
 }
+/// CN55: FID_UNSAFE_COMPILER (read once): unset or 1, the compiler's own
+/// modules are held to the `unsafe` rule; 0, they are exempt as before
+/// CN55 (a kill switch); 2, as 1, and a str and an i64 no longer convert
+/// into each other without a cast in them (to count those sites).
+var g_tc_unsafe_compiler: i64 = -1;
+
+fn tc_unsafe_compiler_mode() -> i64 {
+    if g_tc_unsafe_compiler < 0 {
+        g_tc_unsafe_compiler = 1;
+        val ev: str = p_getenv("FID_UNSAFE_COMPILER");
+        if (ev as i64) != 0 {
+            if ev == "0" {
+                g_tc_unsafe_compiler = 0;
+            } else if ev == "2" {
+                g_tc_unsafe_compiler = 2;
+            }
+        }
+    }
+    return g_tc_unsafe_compiler;
+}
+
+fn tc_unsafe_compiler_on() -> bool {
+    return tc_unsafe_compiler_mode() != 0;
+}
+
 // Release M2: true when the program being compiled is itself a file of the
 // trusted base (core or a runtime: tc_note_program_file), which stays
 // exempt; since M10 any other stdlib file compiled as a program is checked.
@@ -1607,15 +1710,15 @@ pub fn tc_note_program_file(path: str, std_dir: str) {
 
 /// Whether code of `module` needs `unsafe` for raw memory (release M2): the
 /// program itself (also when its file declares `module x;`), and the
-/// imported modules tc_note_module_file recorded: user modules and, since
-/// M10, the stdlib's. The compiler's own modules (`compiler::*`) and the
-/// trusted base (core, the runtimes: merged, not imported, so never
-/// recorded) are exempt.
+/// imported modules tc_note_module_file recorded: user modules, since M10
+/// the stdlib's, since CN55 the compiler's own (`compiler::*`, unless
+/// FID_UNSAFE_COMPILER=0). The trusted base (core, the runtimes: merged,
+/// not imported, so never recorded) is exempt.
 fn tc_module_needs_unsafe(module: str) -> bool {
     if module == "main" {
         return true;
     }
-    if str_len(module) > 0 && module == g_tc_program_module && !g_tc_program_in_std && !str_starts_with(module, "compiler::") {
+    if str_len(module) > 0 && module == g_tc_program_module && !g_tc_program_in_std && (!str_starts_with(module, "compiler::") || tc_unsafe_compiler_on()) {
         return true;
     }
     if g_tc_unsafe_checked == 0 {
@@ -1787,6 +1890,15 @@ fn tc_bitwise_symbol(op: BinOp) -> str {
         return "<<";
     }
     return ">>";
+}
+
+/// The symbol of an arithmetic, bitwise or shift operator (FC37's message).
+fn tc_binop_symbol(op: BinOp) -> str {
+    val fc37_m: str = binop_operator_method(op);
+    if str_len(fc37_m) > 0 {
+        return tc_operator_symbol(fc37_m);
+    }
+    return tc_bitwise_symbol(op);
 }
 
 /// The symbol of a compound assignment whose operator is a bitwise or shift
@@ -2787,7 +2899,22 @@ pub fn TypeChecker_verify_trait_impls(self: &mut TypeChecker, program: Program) 
                     while stj < td.methods.len() {
                         var stm: TraitMethod = td.methods.get(stj);
                         if stm.name == im.name {
-                            TypeChecker_check_impl_sig(self, ti, stm, im, assoc_names);
+                            // CN43/LG4: `Self::Of<i64>` of a generic
+                            // associated type is the impl's binding with its
+                            // parameters given (`type Of<U> = Vec<U>`:
+                            // Vec<i64>), compared as any written type
+                            var gstm: TraitMethod = stm;
+                            gstm.ret_ty = tc_gat_expand(stm.ret_ty, td.associated_types, ti.associated_types);
+                            var gps: Vec<Param> = Vec::new();
+                            var gpi: i64 = 0;
+                            while gpi < stm.params.len() {
+                                var gp: Param = stm.params.get(gpi);
+                                gp.ty = tc_gat_expand(gp.ty, td.associated_types, ti.associated_types);
+                                gps.push(gp);
+                                gpi = gpi + 1;
+                            }
+                            gstm.params = gps;
+                            TypeChecker_check_impl_sig(self, ti, gstm, im, assoc_names);
                         }
                         stj = stj + 1;
                     }
@@ -3143,6 +3270,62 @@ fn TypeChecker_check_impl_sig(self: &mut TypeChecker, ti: TraitImpl, tm: TraitMe
         self.errors.push("Type error: " + where_s + " returns " + ir + "; the trait's method returns " + tr + "\n    Fix: make the impl's method return " + tr + ", as the trait's does.");
     }
     TypeChecker_check_impl_lifetimes(self, where_s, tm, im);
+}
+
+/// CN43/LG4: `t` with each `Self::Name<args>` of a generic associated type
+/// (declared `type Name<U, ..>` in `decls`) replaced by the impl's binding
+/// (`binds`) with the declared parameters given `args`. Before, a GAT in a
+/// trait method's signature left it uncompared: an impl returning `str`
+/// where the trait says `Self::Of<i64>` (bound to Vec<i64>) was accepted.
+fn tc_gat_expand(t: Type, decls: Vec<AssocTypeDecl>, binds: Vec<AssocTypeBinding>) -> Type {
+    match t {
+        Type::Assoc(tp, _, an, aargs) => {
+            if tp == "Self" && aargs.len() > 0 {
+                var di: i64 = 0;
+                while di < decls.len() {
+                    val d: AssocTypeDecl = decls.get(di);
+                    if d.name == an && d.type_params.len() == aargs.len() {
+                        var bi: i64 = 0;
+                        while bi < binds.len() {
+                            if binds.get(bi).name == an {
+                                return tc_subst_type_params(binds.get(bi).ty, d.type_params, aargs);
+                            }
+                            bi = bi + 1;
+                        }
+                    }
+                    di = di + 1;
+                }
+            }
+            return t;
+        }
+        Type::Generic(gn, gargs) => {
+            var out: Vec<Type> = Vec::new();
+            var i: i64 = 0;
+            while i < gargs.len() {
+                out.push(tc_gat_expand(gargs.get(i), decls, binds));
+                i = i + 1;
+            }
+            return Type::Generic(gn, out);
+        }
+        Type::Ref(inner, m) => {
+            return Type::Ref(Box::new(tc_gat_expand(box_type_unbox(inner), decls, binds)), m);
+        }
+        Type::Array(elem, n) => {
+            return Type::Array(Box::new(tc_gat_expand(box_type_unbox(elem), decls, binds)), n);
+        }
+        Type::Tuple(ts) => {
+            var tout: Vec<Type> = Vec::new();
+            var j: i64 = 0;
+            while j < ts.len() {
+                tout.push(tc_gat_expand(ts.get(j), decls, binds));
+                j = j + 1;
+            }
+            return Type::Tuple(tout);
+        }
+        _ => {
+        }
+    }
+    return t;
 }
 
 /// LG3: the parameters (by index) a signature ties its result to: those
@@ -3824,6 +4007,8 @@ pub fn TypeChecker_check_bodies(self: &mut TypeChecker, program: Program) {
     }
     // Pre-pass: compute direct effects of each function
     TypeChecker_compute_func_effects(self, program);
+    // CN48: capability bits each function reaches through its callees
+    TypeChecker_compute_cap_needs(self, program);
     // Verify declared effects match inferred effects
     TypeChecker_verify_declared_effects(self, program);
     // Verify safety annotations (simplified -- just check @deterministic)
@@ -4180,10 +4365,118 @@ fn tc_race_fn_name(fpos: i64, name: str) -> str {
 }
 
 /// src/typechecker.rs verify_no_races: a function that runs on another thread
-/// may not write a global of the program unless it takes a lock. The spawns
+/// may not write a global of the program (CN52: nor read one written
+/// anywhere) unless the global is held in a lock type or the access is
+/// inside `unsafe`; taking a lock is not enough (the strict rule). The spawns
 /// and writes of every module tc_module_race_checked admits count (the
 /// program's, the compiler's own, imported non-stdlib ones), so a worker an
 /// imported module spawns is checked as one of the main file is.
+/// CN52: whether a call takes a lock, by what it is (the lock primitives of
+/// the runtime and sync.fd, their `with_` forms and SyncMutex/SyncRwLock
+/// methods), not by its name's ending: a program's own `my_mutex_lock`
+/// that locks nothing passed before. `read` accepts read locks too.
+fn tc_race_takes_lock(c: str, read: bool) -> bool {
+    if c == "p_mutex_lock" || c == "sync_mutex_lock" || c == "sync_rwlock_write_lock" || c == "with_lock" || c == "with_write_lock" {
+        return true;
+    }
+    if c == "SyncMutex.lock" || c == "SyncMutex.locked" || c == "SyncRwLock.write_lock" || c == "SyncRwLock.with_write" {
+        return true;
+    }
+    if read {
+        return c == "sync_rwlock_read_lock" || c == "with_read_lock" || c == "SyncRwLock.read_lock" || c == "SyncRwLock.with_read";
+    }
+    return false;
+}
+
+/// CN52: a type whose value is reached only through methods that lock or
+/// are atomic (sync.fd's Mutex<T>, private fields; atomic.fd's Atomic and
+/// sync.fd's SyncCounter, one shared word): a global of it may be used
+/// from any thread through its methods. Assigning the global itself is
+/// still a write. By name only: TypeChecker_guarded_type also asks that
+/// the struct is the stdlib's.
+fn tc_guarded_type(t: Type) -> bool {
+    match t {
+        Type::Generic(gn, _) => {
+            return gn == "Mutex" || str_ends_with(gn, "::Mutex");
+        }
+        Type::Named(n) => {
+            return n == "Mutex" || n == "Atomic" || n == "SyncCounter" || str_ends_with(n, "::Mutex") || str_ends_with(n, "::Atomic") || str_ends_with(n, "::SyncCounter");
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN52: tc_guarded_type, and the struct is the one the stdlib defines
+/// (module `sync` of stdlib/sync.fd, `atomic` of stdlib/atomic.fd), not a
+/// program's own `struct Atomic { pub n: i64 }` that locks nothing.
+fn TypeChecker_guarded_type(self: &TypeChecker, t: Type) -> bool {
+    if !tc_guarded_type(t) {
+        return false;
+    }
+    var sn: str = "";
+    match t {
+        Type::Generic(gn, _) => {
+            sn = gn;
+        }
+        Type::Named(n) => {
+            sn = n;
+        }
+        _ => {
+        }
+    }
+    var k: i64 = str_rfind(sn, "::");
+    if k >= 0 {
+        sn = str_slice(sn, k + 2, str_len(sn));
+    }
+    match TypeChecker_get_struct_module(self, sn) {
+        OptString::Some(m) => {
+            return (m == "sync" || m == "atomic") && m != g_tc_program_module;
+        }
+        OptString::None => {
+        }
+    }
+    return false;
+}
+
+/// CN52: whether the mutable global `g` is held in a lock type.
+fn TypeChecker_race_guarded_global(self: &mut TypeChecker, g: str) -> bool {
+    match TypeChecker_lookup_global_cache(self, g) {
+        OptType::Some(gt) => {
+            return TypeChecker_guarded_type(self, gt);
+        }
+        OptType::None => {
+        }
+    }
+    return false;
+}
+
+/// CN52: what is wrong with a thread's access of the global `g`, after
+/// "the global 'g'" in a race error.
+fn TypeChecker_race_what(self: &mut TypeChecker, g: str) -> str {
+    if TypeChecker_race_guarded_global(self, g) {
+        return ": it is a lock type, but code assigns the global itself (not through its methods) while the threads that use it read it.";
+    }
+    return " with no lock type holding it: a global that threads share must be a `Mutex<T>`, `Atomic` or `SyncCounter`.";
+}
+
+/// CN52: said when the function takes a lock all the same.
+fn tc_race_lock_note(locked: bool) -> str {
+    if locked {
+        return " The lock it takes does not count: the check cannot tell which global a lock guards.";
+    }
+    return "";
+}
+
+/// CN52: the Fix line of a race error on the global `g`.
+fn TypeChecker_race_fix(self: &mut TypeChecker, g: str) -> str {
+    if TypeChecker_race_guarded_global(self, g) {
+        return "    Fix: give '" + g + "' its value in its declaration and change it only through its methods (`.set`, `.update`, `.store`, `.add`).";
+    }
+    return "    Fix: declare it `var " + g + ": Mutex<T> = mutex_new(..);` (`use sync;`) and use `.get()`, `.set(v)`, `.update(f)`; for a counter `Atomic` (`use atomic;`) or `SyncCounter`. When something else orders the accesses (written before the threads start, say), put them inside `unsafe { }` with a `// SAFETY:` comment that says so.";
+}
+
 fn TypeChecker_verify_no_races(self: &mut TypeChecker, program: Program) {
     if self.thread_entries.len() == 0 || (self.write_funcs.len() == 0 && self.read_funcs.len() == 0) {
         return;
@@ -4221,6 +4514,13 @@ fn TypeChecker_verify_no_races(self: &mut TypeChecker, program: Program) {
             }
         }
     }
+    // CN52, the strict rule (Dec 1): a lock call around the write no longer
+    // makes it pass. The check cannot tell which global a lock guards (a
+    // mutex made on the spot guarded nothing and passed), so the global
+    // must be held in a lock type (TypeChecker_guarded_type: its changes
+    // through its methods are not recorded) or written inside `unsafe`
+    // with a SAFETY comment (not recorded either). Assigning a lock-typed
+    // global itself is still recorded, and is an error here.
     i = 0;
     while i < self.write_funcs.len() {
         var func: str = self.write_funcs.get(i);
@@ -4229,12 +4529,12 @@ fn TypeChecker_verify_no_races(self: &mut TypeChecker, program: Program) {
             var locked: bool = false;
             var c: i64 = 0;
             while c < called.len() {
-                if str_ends_with(called.get(c), "mutex_lock") || str_ends_with(called.get(c), "write_lock") || str_ends_with(called.get(c), ".lock") {
+                if tc_race_takes_lock(called.get(c), false) {
                     locked = true;
                 }
                 c = c + 1;
             }
-            if !locked {
+            if str_len(func) > 0 {
                 // the module, when the write is not in the program's own file
                 var where_mod: str = "";
                 match TypeChecker_get_item_module(self, func) {
@@ -4251,7 +4551,8 @@ fn TypeChecker_verify_no_races(self: &mut TypeChecker, program: Program) {
                 if par_at >= 0 {
                     who = "a branch of `parallel { }` in '" + g_tc_par_fns.get(par_at) + "'";
                 }
-                var race_msg: str = "Race error (line " + int_to_str(self.write_lines.get(i)) + "): " + who + " runs on another thread and writes the global '" + self.write_globals.get(i) + "' with no lock.\n    Fix: hold a mutex around the write, or use p_shared_alloc and the p_atomic_ functions.";
+                var wglob: str = self.write_globals.get(i);
+                var race_msg: str = "Race error (line " + int_to_str(self.write_lines.get(i)) + "): " + who + " runs on another thread and writes the global '" + wglob + "'" + TypeChecker_race_what(self, wglob) + tc_race_lock_note(locked) + "\n" + TypeChecker_race_fix(self, wglob);
                 // a build that checks an imported module's bodies again
                 // (the no-std path) runs this check again: one error each
                 var dup: bool = false;
@@ -4276,8 +4577,11 @@ fn TypeChecker_verify_no_races(self: &mut TypeChecker, program: Program) {
     // not memory corruption, the counts being atomic). Writes in modules
     // the race check does not cover are invisible to it, as they are to
     // the write side. A read/write pair in one function is the write
-    // side's error, not doubly reported; a read under a read lock is fine
-    // (a write under one is not, so the write side does not accept it).
+    // side's error, not doubly reported. Since the strict rule (Dec 1) a
+    // lock call does not excuse the read: the global is a lock type, whose
+    // reads are recorded but whose method changes are not (so they are
+    // flagged only when code assigns the global itself), or the access is
+    // inside `unsafe`.
     var written: i64 = HashMap_new();
     var wi: i64 = 0;
     while wi < self.write_globals.len() {
@@ -4298,17 +4602,20 @@ fn TypeChecker_verify_no_races(self: &mut TypeChecker, program: Program) {
                 wj = wj + 1;
             }
             if !wdup {
+                // CN52, the strict rule: as on the write side, a lock call
+                // does not make the read pass (the check cannot see which
+                // global it guards); only the note in the message uses it
                 var rcalled: Vec<str> = TypeChecker_race_calls(self, &program, fpos, &rg, rfunc);
                 var rlocked: bool = false;
                 var rc: i64 = 0;
                 while rc < rcalled.len() {
                     var rcn: str = rcalled.get(rc);
-                    if str_ends_with(rcn, "mutex_lock") || str_ends_with(rcn, "write_lock") || str_ends_with(rcn, "read_lock") || str_ends_with(rcn, ".lock") {
+                    if tc_race_takes_lock(rcn, true) {
                         rlocked = true;
                     }
                     rc = rc + 1;
                 }
-                if !rlocked {
+                if str_len(rfunc) > 0 {
                     var rwhere: str = "";
                     match TypeChecker_get_item_module(self, rfunc) {
                         OptString::Some(rfm) => {
@@ -4324,8 +4631,7 @@ fn TypeChecker_verify_no_races(self: &mut TypeChecker, program: Program) {
                     if rpar >= 0 {
                         rwho = "a branch of `parallel { }` in '" + g_tc_par_fns.get(rpar) + "'";
                     }
-                    var rmsg: str = "Race error (line " + int_to_str(self.read_lines.get(i)) + "): " + rwho + " runs on another thread and reads the global '" + rglob + "', which is written, with no lock.
-    Fix: hold the mutex around the read as the writer must (a read lock is enough for a read), or copy the value under the lock and read the copy.";
+                    var rmsg: str = "Race error (line " + int_to_str(self.read_lines.get(i)) + "): " + rwho + " runs on another thread and reads the global '" + rglob + "', which is written" + TypeChecker_race_what(self, rglob) + tc_race_lock_note(rlocked) + "\n" + TypeChecker_race_fix(self, rglob);
                     var rdup: bool = false;
                     var rek: i64 = 0;
                     while rek < self.errors.len() && !rdup {
@@ -10596,6 +10902,75 @@ pub fn TypeChecker_verify_checkpoint(self: &mut TypeChecker, program: Program) {
     }
 }
 
+/// FC43: whether a method carries an annotation one of the per-function
+/// checks reads (@dp, @shard, @adapter, @tainted, @allocator), or a
+/// parameter marked @tainted.
+fn tc_fc43_checked_method(m: Func) -> bool {
+    var ai: i64 = 0;
+    while ai < m.annotations.len() {
+        val an: str = m.annotations.get(ai).name;
+        if an == "dp" || an == "shard" || an == "adapter" || an == "tainted" || an == "allocator" {
+            return true;
+        }
+        ai = ai + 1;
+    }
+    var pi: i64 = 0;
+    while pi < m.params.len() {
+        if tf_has_ann(m.params.get(pi).annotations, "tainted") {
+            return true;
+        }
+        pi = pi + 1;
+    }
+    return false;
+}
+
+/// FC43: the impl and trait-impl methods tc_fc43_checked_method picks, each
+/// named `Type.method`, the name their effects are kept under
+/// (TypeChecker_compute_func_effects). verify_dp, verify_shard,
+/// verify_adapter, verify_tainted and verify_allocator_params walked
+/// program.funcs only: a method with a @tainted parameter that printed it
+/// compiled.
+fn tc_fc43_annotated_methods(program: Program) -> Vec<Func> {
+    var out: Vec<Func> = Vec::new();
+    var ii: i64 = 0;
+    while ii < program.impls.len() {
+        var imp: ImplDef = program.impls.get(ii);
+        var mi: i64 = 0;
+        while mi < imp.methods.len() {
+            var m: Func = imp.methods.get(mi);
+            if tc_fc43_checked_method(m) {
+                m.name = imp.struct_name + "." + m.name;
+                out.push(m);
+            }
+            mi = mi + 1;
+        }
+        ii = ii + 1;
+    }
+    var ti: i64 = 0;
+    while ti < program.trait_impls.len() {
+        var timp: TraitImpl = program.trait_impls.get(ti);
+        var tm: i64 = 0;
+        while tm < timp.methods.len() {
+            var m2: Func = timp.methods.get(tm);
+            if tc_fc43_checked_method(m2) {
+                m2.name = timp.type_name + "." + m2.name;
+                out.push(m2);
+            }
+            tm = tm + 1;
+        }
+        ti = ti + 1;
+    }
+    return out;
+}
+
+/// FC43: entry `i` of program.funcs followed by `methods`.
+fn tc_fc43_func_at(program: Program, methods: Vec<Func>, i: i64) -> Func {
+    if i < program.funcs.len() {
+        return program.funcs.get(i);
+    }
+    return methods.get(i - program.funcs.len());
+}
+
 pub fn TypeChecker_verify_dp(self: &mut TypeChecker, program: Program) {
     // @dp: differential privacy
     // Rejects IO/Net/Spawn/Diverge effects.
@@ -10608,9 +10983,11 @@ pub fn TypeChecker_verify_dp(self: &mut TypeChecker, program: Program) {
     var dp_call_offsets: Vec<i64> = Vec::new();
     var dp_call_flat: Vec<str> = Vec::new();
 
+    // FC43: the methods too (under `Type.method`)
+    val fc43_ms: Vec<Func> = tc_fc43_annotated_methods(program);
     var fi: i64 = 0;
-    while fi < program.funcs.len() {
-        var func: Func = program.funcs.get(fi);
+    while fi < program.funcs.len() + fc43_ms.len() {
+        var func: Func = tc_fc43_func_at(program, fc43_ms, fi);
         var is_dp: bool = false;
         var epsilon: f64 = 0.0;
         var ai: i64 = 0;
@@ -10795,9 +11172,11 @@ fn dp_compute_total_epsilon(target: str, dp_names: Vec<str>, dp_epsilons: Vec<f6
 pub fn TypeChecker_verify_shard(self: &mut TypeChecker, program: Program) {
     // @shard: tensor parallelism
     // Rejects IO/Net/Spawn/Diverge effects.
+    // FC43: the methods too (under `Type.method`)
+    val fc43_ms: Vec<Func> = tc_fc43_annotated_methods(program);
     var fi: i64 = 0;
-    while fi < program.funcs.len() {
-        var func: Func = program.funcs.get(fi);
+    while fi < program.funcs.len() + fc43_ms.len() {
+        var func: Func = tc_fc43_func_at(program, fc43_ms, fi);
         var is_shard: bool = false;
         var ai: i64 = 0;
         while ai < func.annotations.len() {
@@ -10827,9 +11206,11 @@ pub fn TypeChecker_verify_shard(self: &mut TypeChecker, program: Program) {
 pub fn TypeChecker_verify_adapter(self: &mut TypeChecker, program: Program) {
     // @adapter: adapter pattern (ML model adaptation)
     // A @adapter function must have at least one parameter (the base model).
+    // FC43: the methods too (under `Type.method`)
+    val fc43_ms: Vec<Func> = tc_fc43_annotated_methods(program);
     var fi: i64 = 0;
-    while fi < program.funcs.len() {
-        var func: Func = program.funcs.get(fi);
+    while fi < program.funcs.len() + fc43_ms.len() {
+        var func: Func = tc_fc43_func_at(program, fc43_ms, fi);
         var is_adapter: bool = false;
         var ai: i64 = 0;
         while ai < func.annotations.len() {
@@ -10943,9 +11324,11 @@ pub fn TypeChecker_verify_tainted(self: &mut TypeChecker, program: Program) {
     // type it has already seen (release A4)
     var gl: TfGlobal = tf_global_empty();
     var gl_made: bool = false;
+    // FC43: the methods too (under `Type.method`)
+    val fc43_ms: Vec<Func> = tc_fc43_annotated_methods(program);
     var fi: i64 = 0;
-    while fi < program.funcs.len() {
-        var func: Func = program.funcs.get(fi);
+    while fi < program.funcs.len() + fc43_ms.len() {
+        var func: Func = tc_fc43_func_at(program, fc43_ms, fi);
         var is_tainted: bool = false;
         var ai: i64 = 0;
         while ai < func.annotations.len() {
@@ -14411,9 +14794,11 @@ fn ct_eval_bool(expr: Expr, bnames: Vec<str>, bvals: Vec<i64>) -> i64 {
 pub fn TypeChecker_verify_allocator_params(self: &mut TypeChecker, program: Program) {
     // @allocator: custom allocator parameters
     // Verifies that @allocator annotated functions have valid allocator params.
+    // FC43: the methods too (under `Type.method`)
+    val fc43_ms: Vec<Func> = tc_fc43_annotated_methods(program);
     var fi: i64 = 0;
-    while fi < program.funcs.len() {
-        var func: Func = program.funcs.get(fi);
+    while fi < program.funcs.len() + fc43_ms.len() {
+        var func: Func = tc_fc43_func_at(program, fc43_ms, fi);
         var ai: i64 = 0;
         while ai < func.annotations.len() {
             var ann: Annotation = func.annotations.get(ai);
@@ -14630,6 +15015,158 @@ fn TypeChecker_ce6_unknown_type(self: &TypeChecker, ty: Type) -> str {
     return "";
 }
 
+/// FC38: whether `n`, the length of a `[T; n]`, is declared: a const
+/// parameter or a variable in scope, a module `const` or global, or a type
+/// parameter of the function, impl, struct or enum being checked.
+fn TypeChecker_fc38_size_known(self: &TypeChecker, n: str) -> bool {
+    if str_len(n) == 0 || str_find(n, "::") >= 0 || str_find(n, ".") >= 0 || str_starts_with(n, "__") {
+        return true;
+    }
+    match TypeChecker_lookup(self, n) {
+        OptType::Some(_) => {
+            return true;
+        }
+        OptType::None => {
+        }
+    }
+    match TypeChecker_lookup_const_cache(self, n) {
+        OptType::Some(_) => {
+            return true;
+        }
+        OptType::None => {
+        }
+    }
+    match TypeChecker_lookup_global_cache(self, n) {
+        OptType::Some(_) => {
+            return true;
+        }
+        OptType::None => {
+        }
+    }
+    if tc_str_vec_contains(self.current_type_params, n) || HashMap_get(self.enum_tp_set, n) > 0 {
+        return true;
+    }
+    var i: i64 = 0;
+    while i < self.impl_tp_lists.len() {
+        if tc_str_vec_contains(self.impl_tp_lists.get(i), n) {
+            return true;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < self.struct_tp_lists.len() {
+        if tc_str_vec_contains(self.struct_tp_lists.get(i), n) {
+            return true;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < self.func_generic_tps.len() {
+        if tc_str_vec_contains(self.func_generic_tps.get(i), n) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// FC38: the first length in the type `ty` written as a name that names
+/// nothing declared (`[i64; N]` with no `N`), or "" when there is none.
+fn TypeChecker_fc38_unknown_size(self: &TypeChecker, ty: Type) -> str {
+    match ty {
+        Type::ArrayConst(elem, size_param) => {
+            if !TypeChecker_fc38_size_known(self, size_param) {
+                return size_param;
+            }
+            return TypeChecker_fc38_unknown_size(self, box_type_unbox(elem));
+        }
+        Type::Array(elem, _) => {
+            return TypeChecker_fc38_unknown_size(self, box_type_unbox(elem));
+        }
+        Type::Ref(inner, _) => {
+            return TypeChecker_fc38_unknown_size(self, box_type_unbox(inner));
+        }
+        Type::RawPtr(inner, _) => {
+            return TypeChecker_fc38_unknown_size(self, box_type_unbox(inner));
+        }
+        Type::Generic(_, args) => {
+            var i: i64 = 0;
+            while i < args.len() {
+                val u: str = TypeChecker_fc38_unknown_size(self, args.get(i));
+                if str_len(u) > 0 {
+                    return u;
+                }
+                i = i + 1;
+            }
+            return "";
+        }
+        Type::Tuple(types) => {
+            var i: i64 = 0;
+            while i < types.len() {
+                val u: str = TypeChecker_fc38_unknown_size(self, types.get(i));
+                if str_len(u) > 0 {
+                    return u;
+                }
+                i = i + 1;
+            }
+            return "";
+        }
+        _ => {
+            return "";
+        }
+    }
+    return "";
+}
+
+/// FC38: report a `[T; N]` in `ty` (the type of `what`) whose N names
+/// nothing declared, once per function and name.
+fn TypeChecker_fc38_check_sizes(self: &mut TypeChecker, ty: Type, what: str, line: i64) {
+    val u: str = TypeChecker_fc38_unknown_size(self, ty);
+    if str_len(u) > 0 && TypeChecker_first_report(self, "array length " + u) {
+        self.errors.push("Type error (line " + int_to_str(line) + "): unknown array length '" + u + "' in the type of " + what + ": `[T; " + u + "]` takes a number, a `const`, or a const parameter (`fn f<" + u + ": i64>(..)`).\n    Fix: declare it (`const " + u + ": i64 = 4;` or a const parameter `<" + u + ": i64>`), or write the length as a number.");
+    }
+}
+
+/// FC44: a bound `tp: tr` of `fname` (or its where clause) whose trait `tr`
+/// is declared nowhere is an error at the declaration (the calls skipped such
+/// a bound: `fn pr<T: Shwo>(x: T)` compiled and ran). Reported once per
+/// declaration, also when several instances of the function are checked.
+fn TypeChecker_fc44_check_bound(self: &mut TypeChecker, fname: str, tp: str, tr: str, line: i64) {
+    if str_len(tr) == 0 || str_find(tr, "::") >= 0 || str_find(tr, ".") >= 0 || TypeChecker_is_trait_name(self, tr) {
+        return;
+    }
+    // (an instance keeps its generic's line: one report per declaration)
+    var key: str = "fc44:" + tr + ":" + int_to_str(line);
+    if line <= 0 {
+        key = key + ":" + fname;
+    }
+    if str_vec_contains(self.reported_undefined, key) {
+        return;
+    }
+    self.reported_undefined.push(key);
+    var limit: i64 = 2;
+    if str_len(tr) <= 4 {
+        limit = 1;
+    }
+    var best: str = "";
+    var best_d: i64 = limit + 1;
+    var i: i64 = 0;
+    while i < self.traits.len() {
+        val cand: str = self.traits.get(i).key;
+        val d: i64 = tc_edit_distance(tr, cand);
+        if d < best_d {
+            best_d = d;
+            best = cand;
+        }
+        i = i + 1;
+    }
+    var fix: str = "\n    Fix: declare the trait (`cap " + tr + " { ... }`), import the module that declares it, or remove the bound.";
+    if str_len(best) > 0 {
+        fix = "\n    Fix: did you mean `" + best + "`? (`" + tp + ": " + best + "`)";
+    }
+    self.errors.push("Type error (line " + int_to_str(line) + ", in '" + fname + "'): unknown trait '" + tr + "' in the bound `" + tp + ": " + tr + "`: no trait of that name is declared." + fix);
+}
+
 pub fn TypeChecker_check_func(self: &mut TypeChecker, func: Func) {
     var whole: bool = false;
     var ai: i64 = 0;
@@ -14640,6 +15177,19 @@ pub fn TypeChecker_check_func(self: &mut TypeChecker, func: Func) {
         ai = ai + 1;
     }
     self.checking_fn = func.name;
+    // CN46: `_` in a parameter's type has nothing to be inferred from (a
+    // caller's argument does not type the function): it is an error, not a
+    // type every value fits. (`-> _` is inferred from the returns, §2.1.)
+    // Functions the compiler makes (`__` names) keep what they were given.
+    if tc_strict_generics(self) && !str_starts_with(func.name, "__") && func.line > 0 {
+        var pi: i64 = 0;
+        while pi < func.params.len() {
+            if tc_has_infer(func.params.get(pi).ty) {
+                self.errors.push("Type error (line " + int_to_str(func.line) + ", in '" + func.name + "'): parameter '" + func.params.get(pi).name + "' has `_` in its type; a parameter's type is not inferred.\n    Fix: write the parameter's type.");
+            }
+            pi = pi + 1;
+        }
+    }
     var saved_conserve: bool = self.in_conserve;
     self.in_conserve = tc_has_conserve(func);
     // Whether this body is @no-alloc (directly or through a composite like
@@ -14808,6 +15358,10 @@ fn TypeChecker_check_func_body(self: &mut TypeChecker, func: Func) {
     while bi < func.type_param_bounds.len() {
         var bound: StrPair = func.type_param_bounds.get(bi);
         self.current_type_param_bounds.push(StringString_new(bound.a, bound.b));
+        // FC44: a bound on a trait declared nowhere
+        if !str_starts_with(func.name, "__") {
+            TypeChecker_fc44_check_bound(self, func.name, bound.a, bound.b, func.line);
+        }
         bi = bi + 1;
     }
     // Declare const generic params
@@ -14837,6 +15391,16 @@ fn TypeChecker_check_func_body(self: &mut TypeChecker, func: Func) {
         }
         TypeChecker_declare(self, cp.a, ty);
         cpi = cpi + 1;
+    }
+    // FC38: a `[T; N]` in the signature whose N is declared nowhere (the
+    // const parameters are in scope now)
+    if !str_starts_with(func.name, "__") && func.line > 0 {
+        var fc38_pi: i64 = 0;
+        while fc38_pi < func.params.len() {
+            TypeChecker_fc38_check_sizes(self, func.params.get(fc38_pi).ty, "parameter '" + func.params.get(fc38_pi).name + "' of '" + func.name + "'", func.line);
+            fc38_pi = fc38_pi + 1;
+        }
+        TypeChecker_fc38_check_sizes(self, func.ret_ty, "the result of '" + func.name + "'", func.line);
     }
     // BG263: default parameter values (each sees the parameters before it)
     TypeChecker_check_param_defaults(self, func);
@@ -15771,7 +16335,7 @@ fn tc_builtin_names() -> str {
     s = s + "p_c_pledge_net_set_recv_timeout p_c_pledge_net_socket p_c_pow p_c_printf p_c_putchar ";
     s = s + "p_c_puts p_c_qsort p_c_raise p_c_sin p_c_strcmp p_c_strlen p_c_sysconf p_c_system ";
     s = s + "p_c_tan p_calloc_user p_cap_revoke p_cap_revoked p_case_user p_ceil p_ceil_user p_chan_ ";
-    s = s + "p_chan_close p_chan_create p_chan_is_closed p_chan_recv p_chan_send p_chan_try_recv ";
+    s = s + "p_chan_close p_chan_create p_chan_is_closed p_chan_recv p_chan_send p_chan_take p_chan_try_recv ";
     s = s + "p_chan_try_recv_into p_chan_try_send p_char p_char_to_str p_char_user p_checkpoint_ ";
     s = s + "p_checkpoint_begin p_checkpoint_end p_cli p_clock p_clock_mono_ms p_clock_now ";
     s = s + "p_clock_now_ms p_clock_now_us p_clock_user p_cmos_read p_cmos_write p_co_ p_co_accept ";
@@ -15966,6 +16530,27 @@ pub fn TypeChecker_pop_scope(self: &mut TypeChecker) {
     }
     // RT6: the bare Vecs declared in this scope are out of it
     if rt6_count() > 0 {
+        // CN45: a bare `Vec::new()` / `HashMap::new()` nothing typed (no
+        // first push or insert, no declared type) is an error: its element
+        // type was never chosen. The compiler's own modules, core and vec
+        // keep the earlier rule (tc_strict_generics)
+        if tc_strict_generics(self) && !str_starts_with(self.current_module, "compiler::") {
+            val opens: Vec<str> = rt6_untyped_closing(TypeChecker_rt6_fn_key(self), self.scopes.len());
+            var oi: i64 = 0;
+            while oi < opens.len() {
+                val parts: Vec<str> = str_split(opens.get(oi), "	");
+                if parts.len() == 3 {
+                    if parts.get(2) == "1" {
+                        self.errors.push("Type error (line " + parts.get(1) + "): cannot infer the key and value types of map '" + parts.get(0) + "': nothing is inserted into it and no type is written.
+    Fix: write its type, `var " + parts.get(0) + ": HashMap<str, i64> = HashMap::new();`.");
+                    } else {
+                        self.errors.push("Type error (line " + parts.get(1) + "): cannot infer the element type of Vec '" + parts.get(0) + "': nothing is pushed onto it and no type is written.
+    Fix: write its type, `var " + parts.get(0) + ": Vec<i64> = Vec::new();`.");
+                    }
+                }
+                oi = oi + 1;
+            }
+        }
         rt6_close(TypeChecker_rt6_fn_key(self), self.scopes.len());
     }
 }
@@ -16129,8 +16714,13 @@ fn TypeChecker_rt6_elem(self: &mut TypeChecker, t: Type) -> Type {
     if tc_is_str(t) {
         return Type::Str;
     }
-    if TypeChecker_is_integer(self, t) || TypeChecker_type_contains_param(self, t) {
+    if TypeChecker_type_contains_param(self, t) {
         return Type::Infer;
+    }
+    // CN45: an integer first push makes it a Vec<i64> (what it holds
+    // already), so a later push of another type is checked against it
+    if TypeChecker_is_integer(self, t) {
+        return Type::I64;
     }
     if TypeChecker_rt6_type_ok(self, t) {
         return t;
@@ -16206,6 +16796,29 @@ fn TypeChecker_rt6_note_push(self: &mut TypeChecker, receiver: Expr, recv_ty: Ty
     var vt: Type = Type::Generic("Vec", ga);
     TypeChecker_rt6_retype(self, rn, vt);
     return vt;
+}
+
+/// CN45: the receiver name of the method call being checked ("" none):
+/// the next read of that name is the receiver, not an escape.
+var g_tc_rt6_recv: str = "";
+
+/// CN45: a read of `name` that is not the receiver of its own method call:
+/// a bare `Vec::new()` / `HashMap::new()` not yet typed flows somewhere
+/// (an argument, a return, an assignment, a field) whose type it takes, so
+/// it is no longer one that nothing types (the error at its scope's end).
+fn TypeChecker_rt6_escape(self: &TypeChecker, name: str) {
+    if g_tc_rt6_recv == name {
+        g_tc_rt6_recv = "";
+        return;
+    }
+    g_tc_rt6_recv = "";
+    if rt6_count() == 0 {
+        return;
+    }
+    var k: i64 = rt6_find(TypeChecker_rt6_fn_key(self), name);
+    if k >= 0 && rt6_state(k) == 0 {
+        rt6_set_state(k, 2);
+    }
 }
 
 /// Give the variable `name` (the declaration TypeChecker_lookup finds) the
@@ -16367,7 +16980,15 @@ fn TypeChecker_rt5_note_insert(self: &mut TypeChecker, receiver: Expr, recv_ty: 
         return recv_ty;
     }
     var kt: Type = arg_types.get(0);
-    if !TypeChecker_rt5_key_ok(self, kt, 0) {
+    // CN45: any key a map can hold as written types it: a number, bool or
+    // string as well as a struct or tuple. Before, only a struct or tuple
+    // key did, and `m.insert(3, "three")` on a bare map left it the default
+    // HashMap<str, i64>: the insert was not checked against that, and
+    // `m.get_or(3, "none")` printed the string's address as a number
+    if tc_is_str(kt) {
+        kt = Type::Str;
+    }
+    if !TypeChecker_rt5_part_ok(self, kt, 0) {
         rt6_set_state(k, 2);
         return recv_ty;
     }
@@ -16642,6 +17263,10 @@ pub fn TypeChecker_resolve_struct_name(self: &TypeChecker, name: str) -> str {
 }
 
 pub fn TypeChecker_is_numeric(self: &TypeChecker, ty: Type) -> bool {
+    // CN66: a char is numeric (an unsigned 32-bit integer to the checks)
+    if tc_is_char(ty) {
+        return true;
+    }
     match ty {
         Type::Infer => {
             return true;
@@ -16724,11 +17349,50 @@ pub fn TypeChecker_is_integer(self: &TypeChecker, ty: Type) -> bool {
         Type::U128 => {
             return true;
         }
+        // CN66: a char is an unsigned 32-bit integer to the checks (it
+        // widens to wider integers, an integer narrows to it with `as`)
+        Type::Named(cn) => {
+            return cn == "char";
+        }
         _ => {
             return false;
         }
     }
     return false;
+}
+
+/// CN66: whether `t` is the type `char`.
+fn tc_is_char(t: Type) -> bool {
+    match t {
+        Type::Named(n) => {
+            return n == "char";
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN66: a character literal (`'a'`: the parser's `97 as char`) as the
+/// integer literal it holds; anything else as it is. The literal rules
+/// (fitting a declared type, adapting in a comparison) take it as that.
+fn tc_unchar(e: Expr) -> Expr {
+    match e {
+        Expr::Cast(inner, ct) => {
+            if tc_is_char(ct) {
+                match box_expr_unbox(inner) {
+                    Expr::IntLit(v) => {
+                        return Expr::IntLit(v);
+                    }
+                    _ => {
+                    }
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return e;
 }
 
 pub fn TypeChecker_is_float(self: &TypeChecker, ty: Type) -> bool {
@@ -16852,6 +17516,13 @@ pub fn int_rank(ty: Type) -> i64 {
         }
         Type::U128 => {
             return 4;
+        }
+        // CN66: a char ranks as a u32
+        Type::Named(cn) => {
+            if cn == "char" {
+                return 2;
+            }
+            return 255;
         }
         _ => {
             return 255;
@@ -17370,6 +18041,10 @@ fn TypeChecker_check_cast(self: &mut TypeChecker, e: Expr, src: Type, dst: Type)
     if tc_cast_type_unknown(src) || tc_cast_type_unknown(dst) {
         return;
     }
+    // CN66: an integer to a char and back is a conversion of the value
+    if (tc_is_char(dst) && TypeChecker_is_integer(self, src)) || (tc_is_char(src) && TypeChecker_is_integer(self, dst)) {
+        return;
+    }
     // A literal is typed by its size (`5` is an i8): the message says what
     // the value is
     var src_text: str = type_to_str(src);
@@ -17379,6 +18054,15 @@ fn TypeChecker_check_cast(self: &mut TypeChecker, e: Expr, src: Type, dst: Type)
         }
         _ => {
         }
+    }
+    // CN53 (§8.6): a handle (an integer or raw pointer made of a str, a
+    // collection, a struct or a function value) made inside a region may
+    // point into memory the region's end releases (its arena with
+    // FID_REGION_ARENA=1, or a value its end drops) and is not followed
+    // across it: making one there needs `unsafe`
+    if self.region_stack.len() > 0 && tc_cast_makes_handle(self, src, dst) {
+        TypeChecker_require_unsafe(self, "casting " + src_text + " to " + type_to_str(dst) + " inside region '" + self.region_stack.get(self.region_stack.len() - 1) + "'");
+        return;
     }
     // A reference made from anything that is not one
     match dst {
@@ -17419,6 +18103,34 @@ fn tc_cast_type_unknown(t: Type) -> bool {
             return true;
         }
         Type::Dyn(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN53: whether `x as dst` with x of type `src` makes a handle of a heap
+/// value: a str or a value held as its own (tc_cast_dst_is_value) made into
+/// an integer or a raw pointer.
+fn tc_cast_makes_handle(self: &TypeChecker, src: Type, dst: Type) -> bool {
+    var held: bool = tc_cast_dst_is_value(self, src);
+    match src {
+        Type::Str => {
+            held = true;
+        }
+        _ => {
+        }
+    }
+    if !held {
+        return false;
+    }
+    if TypeChecker_is_integer(self, dst) {
+        return true;
+    }
+    match dst {
+        Type::RawPtr(_, _) => {
             return true;
         }
         _ => {
@@ -17509,6 +18221,12 @@ fn tc_int_bits(ty: Type) -> i64 {
         Type::U128 => {
             return 128;
         }
+        Type::Named(cn) => {
+            if cn == "char" {
+                return 32;
+            }
+            return 0;
+        }
         _ => {
             return 0;
         }
@@ -17540,7 +18258,8 @@ fn tc_int_signed(ty: Type) -> bool {
     return false;
 }
 
-fn tc_is_constant_expr(expr: Expr) -> bool {
+fn tc_is_constant_expr(expr0: Expr) -> bool {
+    val expr: Expr = tc_unchar(expr0);
     match expr {
         Expr::IntLit(_) => {
             return true;
@@ -17663,7 +18382,9 @@ fn TypeChecker_check_assign_type(self: &mut TypeChecker, declared: Type, actual:
     self.errors.push("Type error (line " + int_to_str(line) + "): cannot assign " + type_to_str(actual) + " to variable '" + name + "' of type " + type_to_str(declared) + "." + "\n    Expected: " + type_to_str(declared) + "\n    Found:    " + type_to_str(actual) + "\n    Fix: change the type annotation or the expression.");
 }
 
-fn TypeChecker_check_value_fits(self: &mut TypeChecker, declared0: Type, actual0: Type, expr: Expr, line: i64) {
+fn TypeChecker_check_value_fits(self: &mut TypeChecker, declared0: Type, actual0: Type, expr0: Expr, line: i64) {
+    // CN66: a character literal is checked as the integer it holds
+    val expr: Expr = tc_unchar(expr0);
     var declared: Type = TypeChecker_resolve_type(self, declared0);
     var bits: i64 = tc_int_bits(declared);
     if bits == 0 {
@@ -17902,6 +18623,86 @@ fn tc_strict_generics(self: &TypeChecker) -> bool {
     return !is_runtime_layer(self.current_module);
 }
 
+/// CN46: whether a written type holds `_` (Type::Infer) anywhere.
+fn tc_has_infer(t: Type) -> bool {
+    match t {
+        Type::Infer => {
+            return true;
+        }
+        Type::Generic(_, args) => {
+            var i: i64 = 0;
+            while i < args.len() {
+                if tc_has_infer(args.get(i)) {
+                    return true;
+                }
+                i = i + 1;
+            }
+        }
+        Type::Tuple(ts) => {
+            var j: i64 = 0;
+            while j < ts.len() {
+                if tc_has_infer(ts.get(j)) {
+                    return true;
+                }
+                j = j + 1;
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// CN46: `declared` with each `_` in it replaced by the type in the same
+/// place of `actual` (`Vec<_>` and a `Vec<i64>` give `Vec<i64>`). A `_`
+/// with nothing to take its place stays `_`. Before, a written `_` stayed
+/// compatible with every type for the variable's whole life: `val x: _ =
+/// 5; val s: str = x;` compiled and read an integer as a string.
+fn tc_fill_infer(declared: Type, actual: Type) -> Type {
+    match declared {
+        Type::Infer => {
+            return actual;
+        }
+        Type::Generic(dn, dargs) => {
+            match actual {
+                Type::Generic(an, aargs) => {
+                    if dn == an && dargs.len() == aargs.len() {
+                        var out: Vec<Type> = Vec::new();
+                        var i: i64 = 0;
+                        while i < dargs.len() {
+                            out.push(tc_fill_infer(dargs.get(i), aargs.get(i)));
+                            i = i + 1;
+                        }
+                        return Type::Generic(dn, out);
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        Type::Tuple(dts) => {
+            match actual {
+                Type::Tuple(ats) => {
+                    if dts.len() == ats.len() {
+                        var tout: Vec<Type> = Vec::new();
+                        var j: i64 = 0;
+                        while j < dts.len() {
+                            tout.push(tc_fill_infer(dts.get(j), ats.get(j)));
+                            j = j + 1;
+                        }
+                        return Type::Tuple(tout);
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return declared;
+}
+
 /// A type parameter of the function (or impl) being checked.
 fn TypeChecker_is_type_param(self: &TypeChecker, t: Type) -> bool {
     match t {
@@ -18111,15 +18912,18 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
         }
     }
     // CN46: a type parameter of the function being checked is compatible
-    // with itself (type_eq, above), another type parameter and what is not
-    // yet known (above), not with a concrete type: in `fn f<T>(x: T)`,
-    // `int_to_str(x)` or `return 0` assumed a T no caller promised. core and
-    // vec, whose generic code works on the words of T, keep the old rule
-    // (tc_strict_generics); FID_TC_LOOSE=1 restores it everywhere.
+    // with itself (type_eq, above) and what is not yet known (above), not
+    // with a concrete type: in `fn f<T>(x: T)`, `int_to_str(x)` or `return
+    // 0` assumed a T no caller promised. FC46: nor with another type
+    // parameter: `fn conv<T, U>(x: T) -> U { return x; }` gave a U whatever
+    // T is (a generic call substitutes its own parameters first,
+    // TypeChecker_check_generic_call, so T and U meet here only in a body).
+    // core and vec, whose generic code works on the words of T, keep the old
+    // rule (tc_strict_generics); FID_TC_LOOSE=1 restores it everywhere.
     var decl_tp: bool = TypeChecker_is_type_param(self, decl);
     var act_tp: bool = TypeChecker_is_type_param(self, act);
     if decl_tp || act_tp {
-        if !tc_strict_generics(self) || (decl_tp && act_tp) {
+        if !tc_strict_generics(self) {
             return true;
         }
         // The parameters a variadic pack becomes (`T__1`, `T__2`, ...,
@@ -18180,26 +18984,51 @@ pub fn TypeChecker_types_compatible(self: &TypeChecker, declared: Type, actual: 
         _ => {
         }
     }
-    // ArrayConst compatible with any array
+    // FC38: a `[T; N]` is compatible with an array (of any length: N is a
+    // const parameter, bound per call) whose elements are compatible, and
+    // with nothing else (it was with anything: `val x: [i64; N] = "hello"`)
     match decl {
-        Type::ArrayConst(_, _) => {
-            return true;
+        Type::ArrayConst(delem, _) => {
+            match act {
+                Type::Array(aelem, _) => {
+                    return TypeChecker_types_compatible(self, box_type_unbox(delem), box_type_unbox(aelem));
+                }
+                Type::ArrayConst(aelem2, _) => {
+                    return TypeChecker_types_compatible(self, box_type_unbox(delem), box_type_unbox(aelem2));
+                }
+                _ => {
+                    return false;
+                }
+            }
+            return false;
         }
         _ => {
         }
     }
     match act {
-        Type::ArrayConst(_, _) => {
-            return true;
+        Type::ArrayConst(aelem3, _) => {
+            match decl {
+                Type::Array(delem3, _) => {
+                    return TypeChecker_types_compatible(self, box_type_unbox(delem3), box_type_unbox(aelem3));
+                }
+                _ => {
+                    return false;
+                }
+            }
+            return false;
         }
         _ => {
         }
     }
     // str <-> i64 (str is a pointer internally)
     // str is a pointer, but only the runtime layer and the self-hosted compiler
-    // treat it as an integer
+    // treat it as an integer (CN55: FID_UNSAFE_COMPILER=2 takes the
+    // integer-to-str direction away from the compiler's modules, to count
+    // the sites that make a str of a word without a cast)
     if (is_runtime_layer(self.current_module) || str_starts_with(self.current_module, "compiler")) && ((type_eq(decl, Type::I64) && type_eq(act, Type::Str)) || (type_eq(decl, Type::Str) && type_eq(act, Type::I64))) {
-        return true;
+        if !(type_eq(decl, Type::Str) && !is_runtime_layer(self.current_module) && tc_unsafe_compiler_mode() == 2) {
+            return true;
+        }
     }
     // Implicit widening
     if can_implicitly_widen(act, decl) {
@@ -19107,7 +19936,8 @@ fn TypeChecker_check_generic_call(self: &mut TypeChecker, callee: str, tps: Vec<
     }
     i = 0;
     while i < params.len() && i < arg_types.len() {
-        var pt: Type = tc_subst_type_params(params.get(i), names, types);
+        // CN43: a `T::Item` parameter is the chosen type's binding
+        var pt: Type = TypeChecker_assoc_concrete(self, tc_subst_type_params(params.get(i), names, types));
         var a: Type = arg_types.get(i);
         if !TypeChecker_type_contains_param(self, pt) && !type_eq(a, Type::Infer) && !type_eq(a, Type::Never) && !TypeChecker_arg_compatible(self, pt, a) {
             self.errors.push("Type error (line " + int_to_str(self.current_line) + in_fn + "): function '" + callee + "' parameter " + int_to_str(i + 1) + " expects '" + type_to_str(pt) + "', got '" + type_to_str(a) + "'\n    Fix: pass a value of type '" + type_to_str(pt) + "' (for a number, cast it: `x as " + type_to_str(pt) + "`), or change the parameter's type.");
@@ -19163,7 +19993,8 @@ fn TypeChecker_check_generic_call(self: &mut TypeChecker, callee: str, tps: Vec<
     // CE9: what the body needs of the chosen types, checked once every body
     // has been (TypeChecker_ce9_check_calls)
     TypeChecker_ce9_note_call(self, callee, names, types);
-    var r: Type = tc_subst_type_params(ret, names, types);
+    // CN43: a `T::Item` result is the chosen type's binding
+    var r: Type = TypeChecker_assoc_concrete(self, tc_subst_type_params(ret, names, types));
     if TypeChecker_type_contains_param(self, r) {
         return Type::Never;
     }
@@ -19648,6 +20479,29 @@ fn tc_subst_type_params(ty: Type, names: Vec<str>, types: Vec<Type>) -> Type {
                 i = i + 1;
             }
             return Type::Func(out3, Box::new(tc_subst_type_params(box_type_unbox(fret), names, types)));
+        }
+        Type::Assoc(atp, atrait, aname, aargs) => {
+            // CN43: `T::Item` with T given becomes `X::Item` of the type
+            // given, which TypeChecker_assoc_concrete resolves to what X's
+            // impl binds (a call of `fn first<T: Iter>(it: T) -> T::Item`
+            // with a Counter returns Counter's Item, not an abstract T::Item)
+            var ai: i64 = 0;
+            while ai < names.len() {
+                if names.get(ai) == atp {
+                    match types.get(ai) {
+                        Type::Named(xn) => {
+                            return Type::Assoc(xn, atrait, aname, aargs);
+                        }
+                        Type::Generic(xg, _) => {
+                            return Type::Assoc(xg, atrait, aname, aargs);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                ai = ai + 1;
+            }
+            return ty;
         }
         _ => {
             return ty;
@@ -20523,6 +21377,361 @@ fn TypeChecker_compute_heap_alloc(self: &mut TypeChecker, program: Program) {
     }
 }
 
+// --- transitive capability needs (roadmap CN48) -------------------------
+
+/// The capability bit a primitive call needs: IO 1, FS 2, Net 4, Spawn
+/// 8. (Crypto 16 is not primitive here: it comes from the cryptography
+/// modules' membership, as TypeChecker_check_crypto_call decides — core's
+/// HashMap seeds itself from p_os_random_u64 and a bit on that primitive
+/// would make every map a cryptographic operation.) A direct call to one
+/// of these is what the strict-mode name checks reject without a grant;
+/// the bits propagate through the call graph, so a grant is needed for
+/// reaching them at any depth. Alloc is not here on purpose: it guards
+/// the raw memory primitives at their own call sites — every managed
+/// value allocates, so a transitive Alloc would be every function.
+fn tc_cap_prim_bits(callee: str) -> i64 {
+    if callee == "print" || callee == "println" || callee == "print_int" || callee == "print_float" || callee == "print_str" || callee == "p_print_str" || callee == "p_eprint_str" || callee == "p_print_int" || callee == "p_println_str" || callee == "p_println_int" || callee == "p_read_line" || callee == "p_read_stdin" {
+        return 1;
+    }
+    if callee == "read_file" || callee == "write_file" || callee == "file_open" || callee == "file_read" || callee == "file_write" || callee == "p_dl_open" || callee == "p_dl_load" || callee == "p_fs_read" || callee == "p_fs_write" || callee == "p_mkdir" || callee == "p_rename" || callee == "p_remove" || str_starts_with(callee, "p_file_") || str_starts_with(callee, "p_dir_") {
+        return 2;
+    }
+    if callee == "http_get" || callee == "http_post" || callee == "socket_connect" || callee == "socket_send" || callee == "socket_recv" || str_starts_with(callee, "p_socket_") || str_starts_with(callee, "p_unix_") || str_starts_with(callee, "p_net_") || str_starts_with(callee, "p_tls_") || str_starts_with(callee, "p_dns_") {
+        return 4;
+    }
+    if str_starts_with(callee, "p_http_") && !str_contains(callee, "build") && !str_contains(callee, "parse") {
+        return 4;
+    }
+    if callee == "spawn" || callee == "exec" || callee == "system" || callee == "p_thread_spawn" || callee == "p_spawn_process" || callee == "p_spawn_thread" || callee == "p_system" || str_starts_with(callee, "p_process_") {
+        return 8;
+    }
+    return 0;
+}
+
+
+/// The callees the hardcoded direct checks in check_expr already cover;
+/// check_cap_transitive leaves those to them and covers everything else
+/// that carries a bit — including the raw p_* primitives a direct call
+/// the hardcoded lists do not name.
+fn tc_cap_direct_covered(callee: str) -> bool {
+    if callee == "print" || callee == "println" || callee == "print_int" || callee == "print_float" || callee == "print_str" {
+        return true;
+    }
+    if callee == "read_file" || callee == "write_file" || callee == "file_open" || callee == "file_read" || callee == "file_write" || callee == "p_dl_open" || callee == "p_dl_load" {
+        return true;
+    }
+    if callee == "http_get" || callee == "http_post" || callee == "socket_connect" || callee == "socket_send" || callee == "socket_recv" {
+        return true;
+    }
+    if callee == "spawn" || callee == "exec" || callee == "system" || callee == "p_thread_spawn" {
+        return true;
+    }
+    return false;
+}
+
+/// The capability bit's name in errors and grants.
+fn tc_cap_bit_name(bit: i64) -> str {
+    if bit == 1 {
+        return "IO";
+    }
+    if bit == 2 {
+        return "FS";
+    }
+    if bit == 4 {
+        return "Net";
+    }
+    if bit == 8 {
+        return "Spawn";
+    }
+    return "Crypto";
+}
+
+/// CN48 kill switch: FID_CAP_TRANSITIVE=0 keeps the direct name checks
+/// only, to compare (docs/verification/kill-switches.md).
+var g_tc_cap_transitive: i64 = -1;
+
+fn tc_cap_transitive_on() -> bool {
+    if g_tc_cap_transitive < 0 {
+        val lv: str = p_getenv("FID_CAP_TRANSITIVE");
+        g_tc_cap_transitive = 1;
+        if (lv as i64) != 0 {
+            if lv == "0" {
+                g_tc_cap_transitive = 0;
+            }
+        }
+    }
+    return g_tc_cap_transitive == 1;
+}
+
+/// Union `add` into the capability bits `key` carries (the .m key of a
+/// method name is the union of every method of that name, so writes
+/// merge, never overwrite).
+fn TypeChecker_cap_bits_or(self: &mut TypeChecker, key: str, add: i64) {
+    if add == 0 {
+        return;
+    }
+    var cur: i64 = HashMap_get(self.cap_bits_at, key);
+    if (cur | add) != cur {
+        HashMap_insert(self.cap_bits_at, key, cur | add);
+    }
+}
+
+/// cap_bits_at: the capability bits every function or method reaches,
+/// itself or through anything it calls. A method is recorded as
+/// `Type.m`, `Type_m` and `.m` (the union over every method of the name,
+/// the same over-approximation as heap_alloc_index and ffi_reach_index).
+/// Computed only in strict capability mode; cap_names/cap_calls keep the
+/// scanned graph of the largest program scanned, so an error can name
+/// the chain to the primitive.
+fn TypeChecker_compute_cap_needs(self: &mut TypeChecker, program: Program) {
+    if !self.strict_caps {
+        return;
+    }
+    var names: Vec<str> = Vec::new();
+    var aliases: Vec<str> = Vec::new();
+    var dots: Vec<str> = Vec::new();
+    var bodies_calls: Vec<Vec<str>> = Vec::new();
+    var fi: i64 = 0;
+    while fi < program.funcs.len() {
+        var f: Func = program.funcs.get(fi);
+        names.push(f.name);
+        aliases.push("");
+        dots.push("");
+        var raw: Vec<str> = Vec::new();
+        g_scan_dot_methods = true;
+        scan_stmts_for_calls(f.body, &mut raw);
+        g_scan_dot_methods = false;
+        bodies_calls.push(raw);
+        fi = fi + 1;
+    }
+    var ii: i64 = 0;
+    while ii < program.impls.len() {
+        var imp: ImplDef = program.impls.get(ii);
+        var mi: i64 = 0;
+        while mi < imp.methods.len() {
+            var m: Func = imp.methods.get(mi);
+            names.push(imp.struct_name + "." + m.name);
+            aliases.push(imp.struct_name + "_" + m.name);
+            dots.push("." + m.name);
+            var raw2: Vec<str> = Vec::new();
+            g_scan_dot_methods = true;
+            scan_stmts_for_calls(m.body, &mut raw2);
+            g_scan_dot_methods = false;
+            bodies_calls.push(raw2);
+            mi = mi + 1;
+        }
+        ii = ii + 1;
+    }
+    var tii: i64 = 0;
+    while tii < program.trait_impls.len() {
+        var ti: TraitImpl = program.trait_impls.get(tii);
+        var tmi: i64 = 0;
+        while tmi < ti.methods.len() {
+            var tm: Func = ti.methods.get(tmi);
+            names.push(ti.type_name + "." + tm.name);
+            aliases.push(ti.type_name + "_" + tm.name);
+            dots.push("." + tm.name);
+            var raw3: Vec<str> = Vec::new();
+            g_scan_dot_methods = true;
+            scan_stmts_for_calls(tm.body, &mut raw3);
+            g_scan_dot_methods = false;
+            bodies_calls.push(raw3);
+            tmi = tmi + 1;
+        }
+        tii = tii + 1;
+    }
+    // Direct bits: the primitives a body calls, and the Crypto bit of the
+    // cryptography modules' own functions (the bit is for their callers;
+    // inside those modules the check exempts it, as
+    // TypeChecker_check_crypto_call does).
+    var pos: i64 = 0;
+    while pos < names.len() {
+        var dbits: i64 = 0;
+        var calls0: Vec<str> = bodies_calls.get(pos);
+        var ci: i64 = 0;
+        while ci < calls0.len() {
+            dbits = dbits | tc_cap_prim_bits(calls0.get(ci));
+            ci = ci + 1;
+        }
+        match TypeChecker_get_item_module(self, names.get(pos)) {
+            OptString::Some(owning) => {
+                if tc_crypto_module(owning) {
+                    dbits = dbits | 16;
+                }
+            }
+            OptString::None => {
+            }
+        }
+        TypeChecker_cap_bits_or(self, names.get(pos), dbits);
+        if aliases.get(pos) != "" {
+            TypeChecker_cap_bits_or(self, aliases.get(pos), dbits);
+        }
+        if dots.get(pos) != "" {
+            TypeChecker_cap_bits_or(self, dots.get(pos), dbits);
+        }
+        pos = pos + 1;
+    }
+    // Fixpoint: bits propagate from callees to callers. They only grow,
+    // so this ends; recursion only means a round that adds nothing.
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var k: i64 = 0;
+        while k < names.len() {
+            var cur: i64 = HashMap_get(self.cap_bits_at, names.get(k));
+            var calls: Vec<str> = bodies_calls.get(k);
+            var cj: i64 = 0;
+            var grew: bool = false;
+            while cj < calls.len() {
+                var add: i64 = HashMap_get(self.cap_bits_at, calls.get(cj));
+                if (add | cur) != cur {
+                    cur = cur | add;
+                    grew = true;
+                }
+                cj = cj + 1;
+            }
+            if grew {
+                TypeChecker_cap_bits_or(self, names.get(k), cur);
+                if aliases.get(k) != "" {
+                    TypeChecker_cap_bits_or(self, aliases.get(k), cur);
+                }
+                if dots.get(k) != "" {
+                    TypeChecker_cap_bits_or(self, dots.get(k), cur);
+                }
+                changed = true;
+            }
+            k = k + 1;
+        }
+    }
+    // Keep the largest graph scanned for the chains of the errors (the
+    // merged program is scanned first; per-module passes are its parts).
+    if names.len() > self.cap_names.len() {
+        self.cap_names = names;
+        self.cap_calls = bodies_calls;
+        HashMap_drop(self.cap_pos_at);
+        self.cap_pos_at = HashMap_new();
+        var pi: i64 = 0;
+        while pi < names.len() {
+            if HashMap_get(self.cap_pos_at, names.get(pi)) == 0 {
+                HashMap_insert(self.cap_pos_at, names.get(pi), pi + 1);
+            }
+            pi = pi + 1;
+        }
+    }
+}
+
+/// The call chain from `start` down to the primitive that needs
+/// capability bit `bit`, for the error's text: at each hop the first
+/// callee that carries the bit. Ends at the primitive (which has no
+/// body in the scanned graph), at a method call a receiver type cannot
+/// name (`.m`), or after six hops.
+fn TypeChecker_cap_chain(self: &TypeChecker, start: str, bit: i64) -> str {
+    var chain: str = start;
+    var cur: str = start;
+    var depth: i64 = 0;
+    while depth < 6 {
+        var pos: i64 = HashMap_get(self.cap_pos_at, cur);
+        if pos == 0 {
+            return chain;
+        }
+        var calls: Vec<str> = self.cap_calls.get(pos - 1);
+        var next: str = "";
+        var ci: i64 = 0;
+        while ci < calls.len() {
+            var c: str = calls.get(ci);
+            if c != cur && ((HashMap_get(self.cap_bits_at, c) | tc_cap_prim_bits(c)) & bit) != 0 {
+                next = c;
+                ci = calls.len();
+            }
+            ci = ci + 1;
+        }
+        if next == "" {
+            return chain;
+        }
+        chain = chain + " -> " + next;
+        cur = next;
+        depth = depth + 1;
+    }
+    return chain + " -> ...";
+}
+
+/// The removal half of check_capability: a function whose body needs an
+/// ungranted capability is not capability-verified.
+fn TypeChecker_cap_unverify(self: &mut TypeChecker) {
+    match self.current_func_name {
+        OptString::Some(fname) => {
+            var ci: i64 = 0;
+            while ci < self.cap_verified.len() {
+                if self.cap_verified.get(ci) == fname {
+                    self.cap_verified.remove(ci);
+                    ci = self.cap_verified.len();
+                }
+                ci = ci + 1;
+            }
+        }
+        OptString::None => {
+        }
+    }
+}
+
+fn TypeChecker_check_cap_bit(self: &mut TypeChecker, key: str, bits: i64, bit: i64) {
+    if (bits & bit) == 0 {
+        return;
+    }
+    var cap: str = tc_cap_bit_name(bit);
+    if tc_str_vec_contains(self.granted_caps, cap) {
+        return;
+    }
+    if cap == "Crypto" && tc_crypto_module(self.current_module) {
+        return;
+    }
+    var chain: str = TypeChecker_cap_chain(self, key, bit);
+    var how: str = ", reached through " + chain;
+    if chain == key {
+        how = "";
+    }
+    self.errors.push("Capability error: '" + key + "()' requires '" + cap + "' capability" + how + " (not granted to module '" + self.current_module + "')\n    Fix: grant it: `use " + self.current_module + " with { " + cap + " }` where the module is imported (or list it in ark.toml's [capabilities]).");
+    TypeChecker_cap_unverify(self);
+}
+
+/// CN48: a call in strict capability mode needs the capabilities of what
+/// the callee reaches at any depth, not only of the callee's own name.
+/// `key` is the callee as cap_bits_at names it (a bare function name, or
+/// `Type.method` for a method whose receiver type is known).
+fn TypeChecker_check_cap_transitive(self: &mut TypeChecker, key: str) {
+    if !self.strict_caps || self.sandbox_depth > 0 || self.current_module == "core" {
+        return;
+    }
+    if !tc_cap_transitive_on() {
+        return;
+    }
+    if tc_cap_direct_covered(key) {
+        // The hardcoded direct name checks cover these already.
+        return;
+    }
+    var bits: i64 = HashMap_get(self.cap_bits_at, key) | tc_cap_prim_bits(key);
+    if bits == 0 {
+        return;
+    }
+    TypeChecker_check_cap_bit(self, key, bits, 1);
+    TypeChecker_check_cap_bit(self, key, bits, 2);
+    TypeChecker_check_cap_bit(self, key, bits, 4);
+    TypeChecker_check_cap_bit(self, key, bits, 8);
+    var direct_crypto: bool = false;
+    match TypeChecker_get_item_module(self, key) {
+        OptString::Some(owning) => {
+            if tc_crypto_module(owning) {
+                direct_crypto = true;
+            }
+        }
+        OptString::None => {
+        }
+    }
+    if !direct_crypto {
+        TypeChecker_check_cap_bit(self, key, bits, 16);
+    }
+}
+
 // --- sandbox: effects of what a call runs ----------------------------------
 
 /// The first IO/Net/Spawn effect in `effs`, or "" when there is none:
@@ -20676,7 +21885,8 @@ fn TypeChecker_linear_any_live(self: &TypeChecker) -> bool {
         si = 0;
     }
     while si < self.scope_linear_vars.len() {
-        if self.scope_linear_vars.get(si).len() > 0 {
+        var lvs: Vec<LinearVar> = self.scope_linear_vars.get(si);
+        if lvs.len() > 0 {
             return true;
         }
         si = si + 1;
@@ -21929,6 +23139,144 @@ fn TypeChecker_thread_copy_err(self: &TypeChecker, ty: Type, depth: i64) -> str 
     return "";
 }
 
+/// EV6: "" when a value of `ty` can be handed to another thread whole by
+/// spawn or a typed channel (Chan<T>): numbers, bool, str, Vec and HashMap
+/// of such values, and structs, enums, tuples, Option and Result whose
+/// fields and payloads are such values (the lowering copies or moves what
+/// they own: lower.fd __send_dup_<i>). Synchronization handles cross as
+/// they are. A Box or an Rc is shared by its copies, with a count that is
+/// not atomic; a reference, a pointer or a function is not @send.
+fn TypeChecker_isolate_err(self: &TypeChecker, ty: Type, depth: i64) -> str {
+    if depth > 16 {
+        return "";
+    }
+    match ty {
+        Type::Generic(name, args) => {
+            // a typed channel (stdlib/channel.fd Chan<T>) is a handle
+            if tc_is_sync_handle(name) || name == "Chan" {
+                return "";
+            }
+            if name == "Box" || name == "Rc" {
+                return "a " + name + " is shared by its copies";
+            }
+            var i: i64 = 0;
+            while i < args.len() {
+                var ae: str = TypeChecker_isolate_err(self, args.get(i), depth + 1);
+                if ae != "" {
+                    return ae;
+                }
+                i = i + 1;
+            }
+            if name == "Vec" || name == "HashMap" || name == "Option" || name == "Result" {
+                return "";
+            }
+            // another generic struct or enum: its fields with these
+            // arguments are not looked into here
+            if TypeChecker_has_owned(self, ty, 0) {
+                return type_to_str(ty) + " is a generic type holding strings or collections";
+            }
+            return "";
+        }
+        Type::Tuple(tes) => {
+            var ti: i64 = 0;
+            while ti < tes.len() {
+                var te: str = TypeChecker_isolate_err(self, tes.get(ti), depth + 1);
+                if te != "" {
+                    return te;
+                }
+                ti = ti + 1;
+            }
+            return "";
+        }
+        Type::Named(name) => {
+            if tc_is_sync_handle(name) || name == "Vec" || name == "HashMap" {
+                return "";
+            }
+            match TypeChecker_lookup_struct_cache(self, name) {
+                OptVecStructField::Some(fields) => {
+                    if tc_str_vec_contains(g_tc_send_visiting, name) {
+                        return "";
+                    }
+                    g_tc_send_visiting.push(name);
+                    var fi: i64 = 0;
+                    while fi < fields.len() {
+                        var fe: str = TypeChecker_isolate_err(self, fields.get(fi).ty, depth + 1);
+                        if fe != "" {
+                            g_tc_send_visiting.pop();
+                            return fe;
+                        }
+                        fi = fi + 1;
+                    }
+                    g_tc_send_visiting.pop();
+                    return "";
+                }
+                OptVecStructField::None => {
+                }
+            }
+            var ei: i64 = 0;
+            while ei < self.enum_variants.len() {
+                if self.enum_variants.get(ei).key == name {
+                    var vs: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
+                    var vi: i64 = 0;
+                    while vi < vs.len() {
+                        var pts: Vec<Type> = vs.get(vi).payload_types;
+                        var pi: i64 = 0;
+                        while pi < pts.len() {
+                            var pe: str = TypeChecker_isolate_err(self, pts.get(pi), depth + 1);
+                            if pe != "" {
+                                return pe;
+                            }
+                            pi = pi + 1;
+                        }
+                        vi = vi + 1;
+                    }
+                    return "";
+                }
+                ei = ei + 1;
+            }
+        }
+        Type::Array(at, _) => {
+            if TypeChecker_has_owned(self, box_type_unbox(at), 0) {
+                return type_to_str(ty) + " is an array holding strings or collections";
+            }
+            return "";
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// EV6: the element type `et` of a typed channel (Chan<T>) at a send: it
+/// must be @send and isolatable (TypeChecker_isolate_err), and known: a
+/// type parameter passes only in Chan's own impl, whose sends are the
+/// `.send` calls checked here; generic code elsewhere that sends a T is
+/// rejected (its T is not checked at each instantiation).
+fn TypeChecker_check_chan_elem(self: &mut TypeChecker, et: Type) {
+    if TypeChecker_type_contains_param(self, et) {
+        var in_chan: bool = false;
+        match self.current_self_type {
+            OptString::Some(cst) => {
+                in_chan = cst == "Chan";
+            }
+            OptString::None => {
+            }
+        }
+        if !in_chan {
+            self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): Chan<" + type_to_str(et) + ">.send in generic code: the element type must be known where a value is sent, to check that it can cross to another thread whole.\n    Fix: send from a function whose channel has a concrete element type (Chan<Msg>, Chan<Vec<i64>>, ...).");
+        }
+        return;
+    }
+    if !TypeChecker_is_send_type(self, et) {
+        self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): Chan<" + type_to_str(et) + "> sends values of type " + type_to_str(et) + ", which is not @send.\n    Fix: send values (numbers, strings, collections, structs and enums of such values), not references, pointers or functions.");
+        return;
+    }
+    var ie: str = TypeChecker_isolate_err(self, et, 0);
+    if ie != "" {
+        self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): Chan<" + type_to_str(et) + "> cannot hand its values to another thread whole: " + ie + ".\n    Fix: send the value's contents (strings, collections, structs of such values) instead of a Box or an Rc, or share it through a Mutex.");
+    }
+}
+
 /// "" when a value of `ty` can cross today's untyped channel without
 /// sharing memory. Channels carry one word; the lowering gives str, Vec
 /// and HashMap values a whole copy (or a deeply unique move), and mutex,
@@ -23050,10 +24398,23 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
             }
             var final_ty: Type = expr_ty;
             match ty {
-                OptType::Some(declared) => {
+                OptType::Some(declared0) => {
+                    // CN46: a written `_` is what the initializer gives in
+                    // its place, not a type that matches everything
+                    var declared: Type = declared0;
+                    var infer_top: bool = false;
+                    if tc_strict_generics(self) && tc_has_infer(declared0) {
+                        infer_top = type_eq(declared0, Type::Infer);
+                        declared = tc_fill_infer(declared0, expr_ty);
+                        if infer_top && tc_is_constant_expr(expr) && tc_int_bits(expr_ty) > 0 && tc_int_bits(expr_ty) < 64 {
+                            declared = Type::I64;
+                        }
+                    }
                     TypeChecker_check_value_fits(self, declared, expr_ty, expr, line);
                     // BG292: a private type of another module named here
                     TypeChecker_check_type_visible(self, declared);
+                    // FC38: `[T; N]` with N declared nowhere
+                    TypeChecker_fc38_check_sizes(self, declared, "variable '" + name + "'", line);
                     var ce6_never: bool = false;
                     if !TypeChecker_types_compatible(self, declared, expr_ty) && !(is_runtime_layer(self.current_module) && is_handle_int_pair(declared, expr_ty)) {
                         // CE6: an annotation naming no type is that one
@@ -23099,8 +24460,6 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
             }
             // Track region: if inside a region block, record the allocation region
             if self.region_stack.len() > 0 {
-                var region: str = self.region_stack.get(self.region_stack.len() - 1);
-                map_str_str_set(&mut self.var_regions, name, region);
                 map_str_str_set(&mut self.var_alloc_lines, name, int_to_str(line));
                 var size: i64 = TypeChecker_type_size(self, final_ty);
                 if self.region_budgets.len() > 0 {
@@ -23666,12 +25025,14 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
             var wu_before: Vec<str> = self.uninit_vars.clone();
             TypeChecker_push_scope(self);
             self.loop_depth = self.loop_depth + 1;
+            self.loop_kinds.push("while");
             var si: i64 = 0;
             while si < body.len() {
                 TypeChecker_check_stmt(self, body.get(si));
                 si = si + 1;
             }
             self.loop_depth = self.loop_depth - 1;
+            self.loop_kinds.remove(self.loop_kinds.len() - 1);
             TypeChecker_pop_scope(self);
             self.uninit_vars = wu_before;
         }
@@ -23744,24 +25105,28 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
             // BG291: the loop variable shadows an outer `val` of its name
             TypeChecker_declare_shadow(self, var_name, elem_ty);
             self.loop_depth = self.loop_depth + 1;
+            self.loop_kinds.push("for");
             var si: i64 = 0;
             while si < body.len() {
                 TypeChecker_check_stmt(self, body.get(si));
                 si = si + 1;
             }
             self.loop_depth = self.loop_depth - 1;
+            self.loop_kinds.remove(self.loop_kinds.len() - 1);
             TypeChecker_pop_scope(self);
             self.uninit_vars = fu_before;
         }
         Stmt::Loop(body, _) => {
             TypeChecker_push_scope(self);
             self.loop_depth = self.loop_depth + 1;
+            self.loop_kinds.push("loop");
             var si: i64 = 0;
             while si < body.len() {
                 TypeChecker_check_stmt(self, body.get(si));
                 si = si + 1;
             }
             self.loop_depth = self.loop_depth - 1;
+            self.loop_kinds.remove(self.loop_kinds.len() - 1);
             TypeChecker_pop_scope(self);
         }
         Stmt::Break(opt_expr, bk_line) => {
@@ -23770,6 +25135,17 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
             match opt_expr {
                 OptBoxExpr::Some(e) => {
                     TypeChecker_check_expr(self, box_expr_unbox(e));
+                    // CN51: the value of a `break` is observed only by a
+                    // `loop` in value position; in a `while` or `for` it
+                    // is always discarded, which reads as if it meant
+                    // something
+                    if self.loop_kinds.len() > 0 {
+                        var lk: str = self.loop_kinds.get(self.loop_kinds.len() - 1);
+                        if lk == "while" || lk == "for" {
+                            self.errors.push("Type error (line " + int_to_str(bk_line) + "): `break` with a value in a `" + lk + "` loop: the value is discarded — only a `loop` expression uses what `break` carries
+    Fix: write `break`, or make the loop a `loop` bound with a type, `val x: T = loop { ... break v; }`.");
+                        }
+                    }
                 }
                 OptBoxExpr::None => {
                 }
@@ -23903,7 +25279,11 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
                 self.consumed_vars = TypeChecker_linear_join(self, ml_before, ml_outs, ml_live, "match", line);
             }
         }
-        Stmt::Use(_, _, _) => {
+        Stmt::Use(_, _, uline) => {
+            // CN51: a `use` is an import at the top of a file; inside a
+            // body nothing reads it
+            self.errors.push("Type error (line " + int_to_str(uline) + "): a `use` inside a function does nothing — imports are file-level
+    Fix: move it to the top of the file, before the `fn`.");
         }
         Stmt::Handle(body, handlers, _) => {
             TypeChecker_push_scope(self);
@@ -24004,7 +25384,6 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
             if is_gpu {
                 self.gpu_region_depth = self.gpu_region_depth - 1;
             }
-            self.freed_regions.push(name);
             // Check memory budget
             if self.region_budgets.len() > 0 {
                 var rb: RegionBudget = self.region_budgets.pop();
@@ -24548,6 +25927,7 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             return Type::Bool;
         }
         Expr::Ident(name) => {
+            TypeChecker_rt6_escape(self, name);
             // F63: init guarantee -- check if variable is read before assignment
             // CN63: the value of `val x: T = loop { .. break v; }` is
             // assigned on every way out of the loop (each `break v` is
@@ -24589,6 +25969,9 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                     // (an init-then-publish table, an atomic, a lock the
                     // name check cannot see), with a SAFETY comment as
                     // everywhere.
+                    // CN52: a lock-typed global's reads count too; they are
+                    // flagged only when code assigns the global itself
+                    // (its method changes are not recorded as writes)
                     if tc_module_race_checked(self.current_module) && self.unsafe_depth == 0 {
                         self.read_funcs.push(TypeChecker_race_writer(self));
                         self.read_globals.push(name);
@@ -24609,6 +25992,13 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                     // through the value failed at run time
                     if str_vec_contains(self.func_generic_names, name) && TypeChecker_first_report(self, name + ":generic value") {
                         self.errors.push("Type error (line " + int_to_str(self.current_line) + "): the generic function '" + name + "' cannot be taken as a value: its type parameters would not be chosen.\n    Fix: call it directly (`" + name + "(x)`: the types follow the arguments), or wrap it in a function of its own (`fn " + name + "_i64(x: i64) -> i64 { return " + name + "(x); }`).");
+                    }
+                    // CN55: an @unsafe function taken as a value: whoever
+                    // calls the value cannot see the contract, so taking it
+                    // is where `unsafe` is needed (a call through a function
+                    // value was not checked at all)
+                    if self.unsafe_depth == 0 && tc_is_unsafe_fn(name) {
+                        TypeChecker_require_unsafe(self, "taking the @unsafe function " + name + " as a value");
                     }
                     return Type::Func(sig.param_types, Box::new(sig.ret_ty));
                 }
@@ -24855,7 +26245,25 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                     return Type::Never;
                 }
             }
-            // Treat str as i64 for arithmetic
+            // FC37 (known-bugs 2g.75): a str is text outside the runtime
+            // layer and the compiler, where a str is a word: `"n = " + 5`,
+            // `"abc" * 2` or `s - 1` has no meaning (reference §4.2 allows
+            // `+` on two strs only), and at run time it read a number as a
+            // string header
+            if !is_runtime_layer(self.current_module) && !str_starts_with(self.current_module, "compiler") && (type_eq(lt_r, Type::Str) || type_eq(rt_r, Type::Str)) && !TypeChecker_is_reported(self, lt_r) && !TypeChecker_is_reported(self, rt_r) {
+                var fc37_other: Type = rt_r;
+                if type_eq(rt_r, Type::Str) {
+                    fc37_other = lt_r;
+                }
+                var fc37_fix: str = "\n    Fix: `+` joins two strs: convert the number first (`s + int_to_str(n)`) or write an f-string (`f\"n = {n}\"`).";
+                if !binop_eq(op, BinOp::Add) {
+                    fc37_fix = "\n    Fix: arithmetic is defined on numbers only: parse the text first (`parse_int(s)`), or build text with `+` on two strs, int_to_str(n) or an f-string.";
+                }
+                self.errors.push("Type error (line " + int_to_str(self.current_line) + "): arithmetic on a str: `" + type_to_str(lt_r) + " " + tc_binop_symbol(op) + " " + type_to_str(rt_r) + "` (only `+` on two strs is defined for text, and the other side is " + type_to_str(fc37_other) + ")." + fc37_fix);
+                return Type::Never;
+            }
+            // Treat str as i64 for arithmetic (the runtime layer and the
+            // compiler only, above)
             var lt_eff: Type = lt_r;
             if type_eq(lt_eff, Type::Str) {
                 lt_eff = Type::I64;
@@ -24938,6 +26346,10 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             }
             if callee == "__timeout_expired" {
                 return Type::Bool;
+            }
+            // BG229: the parser's marker of a txn whose body can abort
+            if callee == "__txn_saves" {
+                return Type::Void;
             }
             if callee == "__txn_abort" {
                 if self.txn_depth == 0 {
@@ -25035,6 +26447,9 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             if hw_cap != "" {
                 TypeChecker_check_hw_capability(self, hw_cap, callee + "()");
             }
+            // CN48: the capabilities of what the callee reaches at any
+            // depth, not only of its own name
+            TypeChecker_check_cap_transitive(self, callee);
             // Inside sandbox, what the callee does counts too: an IO builtin
             // (p_file_read, ...) or a function whose inferred effects
             // include IO/Net/Spawn
@@ -25117,14 +26532,30 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                     tai = tai + 1;
                 }
             }
-            if callee == "p_chan_send" || callee == "p_chan_try_send" {
+            // EV6: inside the typed channel's own impl (stdlib/channel.fd
+            // Chan<T>) the word is made by the lowering from the value's type
+            // (aggregates as heap copies of their own); its element type is
+            // checked at each send (TypeChecker_check_chan_elem)
+            var in_chan_impl: bool = false;
+            match self.current_self_type {
+                OptString::Some(cst) => {
+                    in_chan_impl = cst == "Chan";
+                }
+                OptString::None => {
+                }
+            }
+            if (callee == "p_chan_send" || callee == "p_chan_try_send") && in_chan_impl {
+                if arg_types.len() >= 2 {
+                    TypeChecker_check_chan_elem(self, arg_types.get(1));
+                }
+            } else if callee == "p_chan_send" || callee == "p_chan_try_send" {
                 if arg_types.len() >= 2 {
                     if !TypeChecker_is_send_type(self, arg_types.get(1)) {
                         self.errors.push("Thread safety error: " + callee + " value of type " + type_to_str(arg_types.get(1)) + "\n             is not @send.\n             Only @send types can be safely sent through channels.\n             Fix: add @send to the struct definition, or send only\n             @send types (primitives, @send structs, Vec, HashMap).");
                     } else {
                         var cerr: str = TypeChecker_channel_copy_err(self, arg_types.get(1), 0);
                         if cerr != "" {
-                            self.errors.push("Thread safety error: " + callee + " value of type " + type_to_str(arg_types.get(1)) + "\n             is not isolated on a channel: " + cerr + ".\n             Channels carry primitive words, synchronization handles, or\n             str/Vec/HashMap values the runtime can copy whole.\n             Fix: send the payload in a Vec or HashMap, or pass the struct to spawn instead.");
+                            self.errors.push("Thread safety error: " + callee + " value of type " + type_to_str(arg_types.get(1)) + "\n             is not isolated on a channel: " + cerr + ".\n             Raw channels carry primitive words, synchronization handles, or\n             str/Vec/HashMap values the runtime can copy whole.\n             Fix: use a typed channel, Chan<T> (use channel;), which carries structs, enums and tuples whole, or pass the struct to spawn instead.");
                         }
                     }
                 }
@@ -25369,6 +26800,30 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                 }
                 if (callee == "p_all_reduce" || callee == "p_all_gather") && arg_types.len() > 0 {
                     return arg_types.get(0);
+                }
+                // EV6: `val v: T = p_chan_take(w)`: the value a channel
+                // word carries, as the declared type (stdlib/channel.fd
+                // Chan<T>.recv); lower.fd Lowerer_lower_chan_take
+                if callee == "p_chan_take" {
+                    var take_ok: bool = arg_types.len() == 1;
+                    match hint {
+                        Type::Infer => {
+                            take_ok = false;
+                        }
+                        Type::Never => {
+                            take_ok = false;
+                        }
+                        Type::Void => {
+                            take_ok = false;
+                        }
+                        _ => {
+                        }
+                    }
+                    if !take_ok {
+                        self.errors.push("Type error (line " + int_to_str(self.current_line) + "): p_chan_take(word) gives the value a channel word carries as the declared type, and takes one argument\n    Fix: write it as the initializer of a typed binding, `val v: T = p_chan_take(w);`, or use Chan<T>.recv() (use channel;).");
+                        return Type::Never;
+                    }
+                    return hint;
                 }
                 if callee == "p_string_len" || callee == "p_string_find" || callee == "p_string_rfind" || callee == "p_string_bytes" || callee == "p_string_parse_int" {
                     return Type::I64;
@@ -25684,15 +27139,53 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                 TypeChecker_check_param_change(self, tc_place_root(box_expr_unbox(receiver)));
                 // BG25: `G.push(1)` writes the global G
                 TypeChecker_note_global_change(self, tc_place_root(box_expr_unbox(receiver)), self.current_line);
+            } else if TypeChecker_global_method_takes_mut_self(self, tc_place_root(box_expr_unbox(receiver)), method) {
+                // CN52: `G.bump()` with bump taking `&mut self` writes G
+                TypeChecker_note_global_change(self, tc_place_root(box_expr_unbox(receiver)), self.current_line);
             }
             // OW1: `r.kids.push(..)` with r: &T changes through a shared borrow
             if tc_changing_method(method) {
                 TypeChecker_check_shared_change(self, tc_place_root(box_expr_unbox(receiver)), tc_place_text(box_expr_unbox(receiver)));
             }
+            // CN45: the receiver of its own method call is no escape of a
+            // bare Vec or map (TypeChecker_rt6_escape)
+            match box_expr_unbox(receiver) {
+                Expr::Ident(rcvn) => {
+                    g_tc_rt6_recv = rcvn;
+                }
+                _ => {
+                }
+            }
             return TypeChecker_check_method_call(self, box_expr_unbox(receiver), method, args, hint);
         }
-        Expr::ArrayLit(elem_type, elements) => {
-            var i: i64 = 0;
+        Expr::ArrayLit(elem_type0, elements) => {
+            // CN58: an element type the parser could not see (`[x, y]` of
+            // variables) is the expected array's, else the first element's
+            var elem_t: Type = box_type_unbox(elem_type0);
+            var start: i64 = 0;
+            if type_eq(elem_t, Type::Infer) {
+                elem_t = Type::I64;
+                match hint {
+                    Type::Array(he, _) => {
+                        elem_t = box_type_unbox(he);
+                    }
+                    _ => {
+                        if elements.len() > 0 {
+                            elem_t = TypeChecker_check_expr(self, elements.get(0));
+                            start = 1;
+                            // an integer literal on its own is typed by its
+                            // size (`1` an i8); as an array's first element
+                            // it stands for an i64, as it did (`[1, 2, 3]`
+                            // is a [i64; 3])
+                            if tc_is_constant_expr(elements.get(0)) && TypeChecker_is_integer(self, elem_t) && !tc_is_char(elem_t) {
+                                elem_t = Type::I64;
+                            }
+                        }
+                    }
+                }
+            }
+            val elem_type: Box<Type> = Box::new(elem_t);
+            var i: i64 = start;
             while i < elements.len() {
                 var et: Type = TypeChecker_check_expr(self, elements.get(i));
                 if !TypeChecker_types_compatible(self, box_type_unbox(elem_type), et) {
@@ -26212,6 +27705,23 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
             match box_expr_unbox(inner) {
                 Expr::Call(spawned, spawned_args) => {
                     self.thread_entries.push(spawned);
+                    // BG256 (decided Dec 1): a function value does not reach
+                    // another thread. `spawn k()` with k a local or global
+                    // holding a closure started a thread by the name "k"
+                    // ("Thread: unknown function 'k'", result 0).
+                    var sp_value: bool = TypeChecker_is_local_var(self, spawned);
+                    if !sp_value {
+                        match TypeChecker_lookup_global_cache(self, spawned) {
+                            OptType::Some(_) => {
+                                sp_value = true;
+                            }
+                            OptType::None => {
+                            }
+                        }
+                    }
+                    if sp_value {
+                        self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): `spawn " + spawned + "(...)` starts the function value '" + spawned + "' on another thread; a function value is not @send (its type does not say what it captures).\n    Fix: spawn a named function (`spawn work(x)`) and pass what the closure captures as its arguments.");
+                    }
                     // BG159: a thread or task started by name keeps at most
                     // 8 arguments in its block, on every compiled backend
                     TypeChecker_check_task_arity(self, "`spawn " + spawned + "(...)` passes", spawned, spawned_args.len());
@@ -26240,10 +27750,12 @@ fn TypeChecker_check_expr_inner(self: &mut TypeChecker, expr: Expr, hint: Type) 
                             self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): argument " + int_to_str(ai + 1) + " of the spawned call has type " + type_to_str(aty) + ", which is not @send.
     Fix: pass a value (numbers, strings, structs of such values) or mark the struct @send.");
                         } else {
-                            // The thread gets a whole copy of the argument;
-                            // what cannot be copied that way would be
-                            // shared, and its owner counts are not atomic
-                            var ce: str = TypeChecker_thread_copy_err(self, aty, 0);
+                            // The thread gets a whole copy of the argument
+                            // (or the argument itself, moved, when it is
+                            // proved unique); what cannot be copied that way
+                            // would be shared (EV6: strings and collections
+                            // inside structs, enums and tuples are copied)
+                            var ce: str = TypeChecker_isolate_err(self, aty, 0);
                             if ce != "" {
                                 self.errors.push("Thread safety error (line " + int_to_str(self.current_line) + "): argument " + int_to_str(ai + 1) + " of the spawned call cannot be copied for the new thread: " + ce + "." + "\n    A spawned thread gets its own copy of each argument, so the two threads never share memory." + "\n    Fix: pass the strings and Vecs as arguments of their own, send the value over a Channel, or share it through a Mutex.");
                             }
@@ -27168,6 +28680,7 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
                     return Type::Generic("Rc", gargs);
                 }
                 if method == "drop" {
+                    self.errors.push("Type error: Rc<T> drops automatically when its last owner goes out of scope; remove `.drop()` (manual drops would release the same owner twice).\n    Fix: keep the handle for its natural scope, or put it in a smaller scope/region.");
                     return Type::Void;
                 }
                 if method == "get" {
@@ -27176,7 +28689,7 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
                 if method == "count" {
                     return Type::I64;
                 }
-                self.errors.push("Type error: no method '" + method + "' on Rc" + tc_method_fix(method, "get clone count drop"));
+                self.errors.push("Type error: no method '" + method + "' on Rc" + tc_method_fix(method, "get clone count"));
                 return Type::Never;
             }
             if name == "Arc" {
@@ -27188,6 +28701,7 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
                     return Type::Generic("Arc", gargs);
                 }
                 if method == "drop" {
+                    self.errors.push("Type error: Arc<T> drops automatically when its last owner goes out of scope; remove `.drop()` (manual drops would release the same owner twice).\n    Fix: keep the handle for its natural scope, or put it in a smaller scope/region.");
                     return Type::Void;
                 }
                 if method == "get" {
@@ -27196,7 +28710,7 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
                 if method == "count" {
                     return Type::I64;
                 }
-                self.errors.push("Type error: no method '" + method + "' on Arc" + tc_method_fix(method, "get clone count drop"));
+                self.errors.push("Type error: no method '" + method + "' on Arc" + tc_method_fix(method, "get clone count"));
                 return Type::Never;
             }
         }
@@ -27583,6 +29097,7 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
             if mei >= 0 {
                 var method_map: Vec<MethodMapEntry> = self.methods.get(mi).val;
                 TypeChecker_record_method_call(self, struct_name, method);
+                TypeChecker_check_cap_transitive(self, struct_name + "." + method);
                 TypeChecker_warn_deprecated_method(self, struct_name, method);
                 // BG292: another module's method without `pub`
                 TypeChecker_check_method_visible(self, struct_name, method);
@@ -27667,6 +29182,13 @@ pub fn TypeChecker_check_method_call(self: &mut TypeChecker, receiver: Expr, met
             if mei >= 0 {
                 var method_map: Vec<MethodMapEntry> = self.methods.get(mi).val;
                 TypeChecker_warn_deprecated_method(self, gen_name, method);
+                // CN55: `x.m(..)` of an @unsafe method of a generic struct
+                // (before, only a Type::Named receiver was checked)
+                TypeChecker_require_unsafe_call(self, gen_name + "_" + method, gen_name + "." + method);
+                // EV6: what a typed channel sends crosses to another thread
+                if gen_name == "Chan" && (method == "send" || method == "try_send") && recv_args.len() == 1 {
+                    TypeChecker_check_chan_elem(self, recv_args.get(0));
+                }
                 // `impl<T> Slot` on a Slot<f64>: the method's type with T=f64
                 var gtps: Vec<str> = TypeChecker_impl_type_params(self, gen_name);
                 // L8H: a method of a narrower impl (`impl Wrap<i64>`,
@@ -32150,6 +33672,51 @@ fn TypeChecker_race_writer(self: &TypeChecker) -> str {
     return self.checking_fn;
 }
 
+/// CN52: whether `root.method(..)` changes the global `root` through a
+/// method taking `&mut self` (TypeChecker_method_takes_mut_self sees value
+/// parameters only, so `G.bump()` on a global struct was no write).
+fn TypeChecker_global_method_takes_mut_self(self: &TypeChecker, root: str, method: str) -> bool {
+    if str_len(root) == 0 || TypeChecker_is_local_var(self, root) {
+        return false;
+    }
+    var sn: str = "";
+    match TypeChecker_lookup_global_cache(self, root) {
+        OptType::Some(gt) => {
+            match TypeChecker_resolve_type(self, gt) {
+                Type::Named(n) => {
+                    sn = n;
+                }
+                Type::Generic(gn, _) => {
+                    sn = gn;
+                }
+                _ => {
+                }
+            }
+        }
+        OptType::None => {
+        }
+    }
+    if str_len(sn) == 0 {
+        return false;
+    }
+    var mei: i64 = TypeChecker_method_find_ro(self, sn, method);
+    if mei < 0 {
+        return false;
+    }
+    var mi: i64 = TypeChecker_methods_at_ro(self, sn);
+    var mm: Vec<MethodMapEntry> = self.methods.get(mi).val;
+    if mm.get(mei).val.has_self && mm.get(mei).val.param_types.len() > 0 {
+        match mm.get(mei).val.param_types.get(0) {
+            Type::Ref(_, is_mut) => {
+                return is_mut;
+            }
+            _ => {
+            }
+        }
+    }
+    return false;
+}
+
 /// BG25: a change of the variable `root` that is not an assignment to it:
 /// `G.n = v`, `G.items.push(x)`, `G.bump()` (a method taking `&mut self`).
 /// When `root` is a global (no local of that name), it is a write of the
@@ -32157,7 +33724,9 @@ fn TypeChecker_race_writer(self: &TypeChecker) -> str {
 /// `G[i] = v` were recorded. The compiler's own modules are left as they
 /// were (their worker threads are checked by the assignments they make).
 fn TypeChecker_note_global_change(self: &mut TypeChecker, root: str, line: i64) {
-    if str_len(root) == 0 || str_starts_with(self.current_module, "compiler::") || !tc_module_race_checked(self.current_module) {
+    // CN52: inside `unsafe` a change is not recorded, as an assignment there
+    // is not (the author states the ordering in its SAFETY comment)
+    if str_len(root) == 0 || str_starts_with(self.current_module, "compiler::") || !tc_module_race_checked(self.current_module) || self.unsafe_depth > 0 {
         return;
     }
     match TypeChecker_lookup(self, root) {
@@ -32168,7 +33737,12 @@ fn TypeChecker_note_global_change(self: &mut TypeChecker, root: str, line: i64) 
         }
     }
     match TypeChecker_lookup_global_cache(self, root) {
-        OptType::Some(_) => {
+        OptType::Some(gt) => {
+            // CN52: a guarded global changes through its own locked or
+            // atomic methods
+            if TypeChecker_guarded_type(self, gt) {
+                return;
+            }
             var w: str = TypeChecker_race_writer(self);
             self.write_funcs.push(w);
             self.write_globals.push(root);
@@ -32758,7 +34332,8 @@ fn tc_cmp_user_type(self: &TypeChecker, t: Type) -> str {
 /// they were. True when it reported an error.
 /// BG60: a bare literal is not a type mismatch — it takes the other
 /// operand's type (a checked fit), as `x & 0xFF` does for `&`.
-fn tc_cmp_is_literal(e: Expr) -> bool {
+fn tc_cmp_is_literal(e0: Expr) -> bool {
+    val e: Expr = tc_unchar(e0);
     match e {
         Expr::IntLit(_) => {
             return true;
@@ -32785,7 +34360,8 @@ fn tc_cmp_is_literal(e: Expr) -> bool {
 /// comparison: an int literal into an int type must fit it (tc_literal_fits);
 /// an int literal into a float type converts; a float literal pairs only
 /// with a float.
-fn tc_cmp_lit_fits(e: Expr, t: Type) -> bool {
+fn tc_cmp_lit_fits(e0: Expr, t: Type) -> bool {
+    val e: Expr = tc_unchar(e0);
     var neg: bool = false;
     var x: Expr = e;
     match e {

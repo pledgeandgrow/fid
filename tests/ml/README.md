@@ -194,3 +194,33 @@ sum and mean (rel 1e-12, abs 1e-12), sigmoid and softmax (rel 1e-14,
 abs 1e-300). Not covered because tensor.fd does not say what they give:
 NaN in max/min/relu, -0.0 in relu, 0-d tensors, to_str of more than two
 dimensions, transpose of more than two.
+
+## The tokenizer test (AI33)
+
+`oracle/gen_tokenizer.py` uses the Python `tokenizers` and `sentencepiece`
+packages to write `tokenizer_corpus.json` (1,000 deterministic Unicode,
+whitespace, normalization, malformed-control and multilingual strings) and
+one oracle per pinned tokenizer in `tests/ml/data/tokenizers/`.
+`test_tokenizer.fd` loads all ten Hugging Face `tokenizers.json` files and
+all four SentencePiece `.model` files, compares ids and decode output for
+every corpus sentence, checks representative chunked streaming encodes, and
+checks malformed UTF-8 against SentencePiece's byte-oriented behavior. It is
+exact: no tolerances and no sampled subset.
+## The decoder test (AI37)
+
+`oracle/gen_llm.py` writes a deterministic two-layer Llama-family f32
+safetensors model under `tests/ml/data/llm/toy2/` and a PyTorch oracle in
+`oracle/llm_toy.json`. `test_llm.fd` loads the config and weights through
+`stdlib/llm.fd`, runs ten prompts, and compares every position's logits
+within rel 1e-4 / abs 2e-4. The model exercises grouped-query attention,
+RoPE, RMS norm, SwiGLU, q/k/v biases and an untied output head.
+
+`oracle/gen_llm_real.py` writes the opt-in real-model oracle
+`tests/ml/data/llm/qwen25_05b/oracle.safetensors` from
+Qwen2.5-0.5B-Instruct through PyTorch/transformers in float32.
+`test_llm_real.fd` is skipped unless `LLM_REAL=1`; then it loads the local
+BF16 checkpoint (`QWEN25_MODEL_DIR` or the Hugging Face cache), converts it
+through `stdlib/llm.fd`, compares all positions' logits within abs 1e-2 and
+checks next-token argmax. On Dec 2 it passed 20/20 checks: max difference
+0.000787 over ten prompts and 0/46 argmax mismatches.
+

@@ -1,0 +1,66 @@
+//@ backends: run
+// Compiler roadmap FC79: under `fid run`, a green thread that called
+// p_gt_yield() twice lost the next thread: yield_current (green_thread.fd)
+// marked it RUNNING without running it, and p_gt_run_all runs only READY
+// threads, so w2 was never run (is_done false, result 0). Now a yield runs
+// the next thread that has not started, to its end, then the yielding
+// thread goes on; a yield with no thread waiting just goes on; run_all runs
+// whatever is left.
+// The p_gt_* builtins exist only in the interpreter: ccompile and emit
+// reject this program (no p_gt_* in the C runtime or pe_runtime).
+// Expected output:
+// w1 start
+// w2 run
+// w1 after first yield
+// w3 run
+// w1 after second yield
+// w1 after third yield
+// w4 run
+// done: true true true true
+// results: 11 60 31 41
+
+fn w1(x: i64) -> i64 {
+    println("w1 start");
+    p_gt_yield();
+    println("w1 after first yield");
+    p_gt_yield();
+    println("w1 after second yield");
+    p_gt_yield();
+    println("w1 after third yield");
+    return x + 1;
+}
+
+fn w2(x: i64) -> i64 {
+    println("w2 run");
+    return x * 3;
+}
+
+fn w3(x: i64) -> i64 {
+    println("w3 run");
+    return x + 1;
+}
+
+fn w4(x: i64) -> i64 {
+    println("w4 run");
+    return x + 1;
+}
+
+fn bstr(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn main() -> i64 {
+    val a: i64 = p_gt_spawn("w1", 10);
+    val b: i64 = p_gt_spawn("w2", 20);
+    val c: i64 = p_gt_spawn("w3", 30);
+    p_gt_run_all();
+    // spawned after the first run_all: a second run_all runs it
+    val d: i64 = p_gt_spawn("w4", 40);
+    p_gt_run_all();
+    println("done: " + bstr(p_gt_is_done(a)) + " " + bstr(p_gt_is_done(b)) + " " + bstr(p_gt_is_done(c)) + " " + bstr(p_gt_is_done(d)));
+    println("results: " + int_to_str(p_gt_get_result(a)) + " " + int_to_str(p_gt_get_result(b)) + " " + int_to_str(p_gt_get_result(c)) + " " + int_to_str(p_gt_get_result(d)));
+    return 0;
+}

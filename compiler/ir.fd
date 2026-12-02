@@ -2797,6 +2797,12 @@ pub fn IrModule_type_size(self: &IrModule, ty: IrType) -> i64 {
             }
             return 0;
         }
+        // FC20: an array of structs is count elements of the struct's
+        // layout size (ir_type_size gives a struct 0, so the plain size of
+        // `[P; 3]` was 0 bytes)
+        IrType::Array(elem, count) => {
+            return IrModule_type_size(self, box_ir_type_unbox(elem)) * count;
+        }
         _ => {
             return ir_type_size(ty);
         }
@@ -2861,20 +2867,14 @@ pub fn IrModule_replace_function_named(self: &mut IrModule, func: IrFunction, na
 }
 
 pub fn IrModule_get_function(self: &IrModule, name: str) -> OptIrFunction {
-    // Index what was added since the last lookup
-    var i: i64 = HashMap_len(self.fn_index);
-    while i < self.functions.len() {
-        var key: str = self.functions.get(i).name;
-        if HashMap_get(self.fn_index, key) == 0 {
-            HashMap_insert(self.fn_index, key, i + 1);
-        }
-        i = i + 1;
-    }
-    var at: i64 = HashMap_get(self.fn_index, name);
-    if at == 0 {
+    // FC30: through IrModule_fn_pos, which checks that the position it
+    // finds still holds `name` and rebuilds a stale index (a list replaced
+    // without HashMap_clear, AGENTS.md item 14).
+    var at: i64 = IrModule_fn_pos(self, name);
+    if at < 0 {
         return OptIrFunction::None;
     }
-    return OptIrFunction::Some(self.functions.get(at - 1).func);
+    return OptIrFunction::Some(self.functions.get(at).func);
 }
 
 /// SP10 (own-backend roadmap): the position of function `name` in
@@ -5230,8 +5230,9 @@ pub fn ir_note_fn_clone(orig: str, copy_name: str) {
     HashMap_insert(g_ir_fn_alias, copy_name, orig);
 }
 
-/// The function `name` was cloned from, or "".
-fn ir_fn_alias_of(name: str) -> str {
+/// The function `name` was cloned from, or "". (pub: FC66's persist slots
+/// of the native backends belong to the function cloned, pe_persist_key)
+pub fn ir_fn_alias_of(name: str) -> str {
     if g_ir_fn_alias == 0 {
         return "";
     }

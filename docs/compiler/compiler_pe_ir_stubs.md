@@ -16,14 +16,14 @@
 - [PeirGen](#PeirGen) (struct)
 - [PeFcFix](#PeFcFix) (struct)
 - [PeFcEntry](#PeFcEntry) (struct)
-- [PEFC_LOCAL:](#PEFC_LOCAL:) (const)
-- [PEFC_NAME:](#PEFC_NAME:) (const)
-- [PEFC_STR:](#PEFC_STR:) (const)
-- [PEFC_GLOBAL:](#PEFC_GLOBAL:) (const)
-- [PEFC_IAT:](#PEFC_IAT:) (const)
-- [PEFC_ALLOC:](#PEFC_ALLOC:) (const)
-- [PEFC_PANIC:](#PEFC_PANIC:) (const)
-- [PEFC_CRASH:](#PEFC_CRASH:) (const)
+- [PEFC_LOCAL](#PEFC_LOCAL) (const)
+- [PEFC_NAME](#PEFC_NAME) (const)
+- [PEFC_STR](#PEFC_STR) (const)
+- [PEFC_GLOBAL](#PEFC_GLOBAL) (const)
+- [PEFC_IAT](#PEFC_IAT) (const)
+- [PEFC_ALLOC](#PEFC_ALLOC) (const)
+- [PEFC_PANIC](#PEFC_PANIC) (const)
+- [PEFC_CRASH](#PEFC_CRASH) (const)
 - [PeirGen_new](#PeirGen_new) (function)
 - [pe_primitive_names](#pe_primitive_names) (function)
 - [prim_interface_names](#prim_interface_names) (function)
@@ -35,13 +35,13 @@
 - [PeirGen_place_fn](#PeirGen_place_fn) (function)
 - [PeirGen_str_off](#PeirGen_str_off) (function)
 - [PeirGen_iat_off](#PeirGen_iat_off) (function)
-- [PEIR_BARE_BOOT:](#PEIR_BARE_BOOT:) (const)
-- [PEIR_BOOT_PREFIX:](#PEIR_BOOT_PREFIX:) (const)
+- [PEIR_BARE_BOOT](#PEIR_BARE_BOOT) (const)
+- [PEIR_BOOT_PREFIX](#PEIR_BOOT_PREFIX) (const)
 - [pe_bare_boot_on](#pe_bare_boot_on) (function)
-- [PE_EFI_STACK_PAGES:](#PE_EFI_STACK_PAGES:) (const)
-- [PE_EFI_HEAP_PAGES:](#PE_EFI_HEAP_PAGES:) (const)
-- [PE_EFI_ABORTED:](#PE_EFI_ABORTED:) (const)
-- [PE_EFI_OUT_OF_RESOURCES:](#PE_EFI_OUT_OF_RESOURCES:) (const)
+- [PE_EFI_STACK_PAGES](#PE_EFI_STACK_PAGES) (const)
+- [PE_EFI_HEAP_PAGES](#PE_EFI_HEAP_PAGES) (const)
+- [PE_EFI_ABORTED](#PE_EFI_ABORTED) (const)
+- [PE_EFI_OUT_OF_RESOURCES](#PE_EFI_OUT_OF_RESOURCES) (const)
 - [PeirGen_gen_uefi_entry](#PeirGen_gen_uefi_entry) (function)
 - [PeirGen_gen_uefi_start](#PeirGen_gen_uefi_start) (function)
 - [PeirGen_gen_uefi_io](#PeirGen_gen_uefi_io) (function)
@@ -59,12 +59,12 @@
 - [PeirGen_gen_print_bool](#PeirGen_gen_print_bool) (function)
 - [PeirGen_gen_print_float](#PeirGen_gen_print_float) (function)
 - [PeirGen_gen_panic](#PeirGen_gen_panic) (function)
-- [PEIR_ALLOC_BYTES:](#PEIR_ALLOC_BYTES:) (const)
-- [PEIR_ALLOC_CLS:](#PEIR_ALLOC_CLS:) (const)
-- [PEIR_SMALL_MAX:](#PEIR_SMALL_MAX:) (const)
-- [PEIR_ALLOC_STATE_SIZE:](#PEIR_ALLOC_STATE_SIZE:) (const)
-- [PEIR_PANIC_DOUBLE_FREE:](#PEIR_PANIC_DOUBLE_FREE:) (const)
-- [PEIR_PANIC_BAD_FREE:](#PEIR_PANIC_BAD_FREE:) (const)
+- [PEIR_ALLOC_BYTES](#PEIR_ALLOC_BYTES) (const)
+- [PEIR_ALLOC_CLS](#PEIR_ALLOC_CLS) (const)
+- [PEIR_SMALL_MAX](#PEIR_SMALL_MAX) (const)
+- [PEIR_ALLOC_STATE_SIZE](#PEIR_ALLOC_STATE_SIZE) (const)
+- [PEIR_PANIC_DOUBLE_FREE](#PEIR_PANIC_DOUBLE_FREE) (const)
+- [PEIR_PANIC_BAD_FREE](#PEIR_PANIC_BAD_FREE) (const)
 - [peir_checked_uaf_fmt](#peir_checked_uaf_fmt) (function)
 - [peir_checked_overrun_fmt](#peir_checked_overrun_fmt) (function)
 - [PeirGen_gen_checked_fault](#PeirGen_gen_checked_fault) (function)
@@ -452,7 +452,7 @@ pub struct PeFcEntry {
 
 ---
 
-## PEFC_LOCAL:
+## PEFC_LOCAL
 
 ```fides
 pub const PEFC_LOCAL: i64 = 0;
@@ -462,7 +462,7 @@ pub const PEFC_LOCAL: i64 = 0;
 
 ---
 
-## PEFC_NAME:
+## PEFC_NAME
 
 ```fides
 pub const PEFC_NAME: i64 = 1;
@@ -472,7 +472,7 @@ pub const PEFC_NAME: i64 = 1;
 
 ---
 
-## PEFC_STR:
+## PEFC_STR
 
 ```fides
 pub const PEFC_STR: i64 = 2;
@@ -482,7 +482,7 @@ pub const PEFC_STR: i64 = 2;
 
 ---
 
-## PEFC_GLOBAL:
+## PEFC_GLOBAL
 
 ```fides
 pub const PEFC_GLOBAL: i64 = 3;
@@ -492,7 +492,7 @@ pub const PEFC_GLOBAL: i64 = 3;
 
 ---
 
-## PEFC_IAT:
+## PEFC_IAT
 
 ```fides
 pub const PEFC_IAT: i64 = 4;
@@ -502,7 +502,7 @@ pub const PEFC_IAT: i64 = 4;
 
 ---
 
-## PEFC_ALLOC:
+## PEFC_ALLOC
 
 ```fides
 pub const PEFC_ALLOC: i64 = 5;
@@ -512,7 +512,7 @@ pub const PEFC_ALLOC: i64 = 5;
 
 ---
 
-## PEFC_PANIC:
+## PEFC_PANIC
 
 ```fides
 pub const PEFC_PANIC: i64 = 6;
@@ -522,7 +522,7 @@ pub const PEFC_PANIC: i64 = 6;
 
 ---
 
-## PEFC_CRASH:
+## PEFC_CRASH
 
 ```fides
 pub const PEFC_CRASH: i64 = 7;
@@ -732,7 +732,7 @@ pub fn PeirGen_iat_off(self: &PeirGen, idx: i64) -> i64 {
 
 ---
 
-## PEIR_BARE_BOOT:
+## PEIR_BARE_BOOT
 
 Off: `--bare` writes the old flat binary at 0x10000 (no headers, no long
 mode switch, no IDT, no debug exit), `--boot` the old pe.fd kernel.
@@ -745,7 +745,7 @@ pub const PEIR_BARE_BOOT: bool = true;
 
 ---
 
-## PEIR_BOOT_PREFIX:
+## PEIR_BOOT_PREFIX
 
 Bytes in front of the flat binary of a bootable image
 
@@ -771,7 +771,7 @@ pub fn pe_bare_boot_on() -> bool {
 
 ---
 
-## PE_EFI_STACK_PAGES:
+## PE_EFI_STACK_PAGES
 
 ```fides
 pub const PE_EFI_STACK_PAGES: i64 = 256;
@@ -781,7 +781,7 @@ pub const PE_EFI_STACK_PAGES: i64 = 256;
 
 ---
 
-## PE_EFI_HEAP_PAGES:
+## PE_EFI_HEAP_PAGES
 
 ```fides
 pub const PE_EFI_HEAP_PAGES: i64 = 0x8000;
@@ -791,7 +791,7 @@ pub const PE_EFI_HEAP_PAGES: i64 = 0x8000;
 
 ---
 
-## PE_EFI_ABORTED:
+## PE_EFI_ABORTED
 
 ```fides
 pub const PE_EFI_ABORTED: i64 = 0x8000000000000015;
@@ -801,7 +801,7 @@ pub const PE_EFI_ABORTED: i64 = 0x8000000000000015;
 
 ---
 
-## PE_EFI_OUT_OF_RESOURCES:
+## PE_EFI_OUT_OF_RESOURCES
 
 ```fides
 pub const PE_EFI_OUT_OF_RESOURCES: i64 = 0x8000000000000009;
@@ -1128,7 +1128,7 @@ pub fn PeirGen_gen_panic(self: &mut PeirGen) -> void {
 
 ---
 
-## PEIR_ALLOC_BYTES:
+## PEIR_ALLOC_BYTES
 
 ```fides
 pub const PEIR_ALLOC_BYTES: i64 = 448;
@@ -1138,7 +1138,7 @@ pub const PEIR_ALLOC_BYTES: i64 = 448;
 
 ---
 
-## PEIR_ALLOC_CLS:
+## PEIR_ALLOC_CLS
 
 ```fides
 pub const PEIR_ALLOC_CLS: i64 = 776;
@@ -1148,7 +1148,7 @@ pub const PEIR_ALLOC_CLS: i64 = 776;
 
 ---
 
-## PEIR_SMALL_MAX:
+## PEIR_SMALL_MAX
 
 ```fides
 pub const PEIR_SMALL_MAX: i64 = 1016;
@@ -1158,7 +1158,7 @@ pub const PEIR_SMALL_MAX: i64 = 1016;
 
 ---
 
-## PEIR_ALLOC_STATE_SIZE:
+## PEIR_ALLOC_STATE_SIZE
 
 ```fides
 pub const PEIR_ALLOC_STATE_SIZE: i64 = 960;
@@ -1168,7 +1168,7 @@ pub const PEIR_ALLOC_STATE_SIZE: i64 = 960;
 
 ---
 
-## PEIR_PANIC_DOUBLE_FREE:
+## PEIR_PANIC_DOUBLE_FREE
 
 ```fides
 pub const PEIR_PANIC_DOUBLE_FREE: i64 = 7;
@@ -1178,7 +1178,7 @@ pub const PEIR_PANIC_DOUBLE_FREE: i64 = 7;
 
 ---
 
-## PEIR_PANIC_BAD_FREE:
+## PEIR_PANIC_BAD_FREE
 
 ```fides
 pub const PEIR_PANIC_BAD_FREE: i64 = 8;
@@ -2605,4 +2605,4 @@ pub fn peir_on(pass: str) -> bool {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

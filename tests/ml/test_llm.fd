@@ -1,0 +1,61 @@
+// AI37: the f32 Llama-family decoder block against a two-layer PyTorch
+// oracle. Oracle: tests/ml/oracle/llm_toy.json (gen_llm.py).
+
+use fs;
+use json;
+use llm;
+use ml_oracle;
+
+fn ints_of(d: &JsonDoc, node: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < jd_len(d, node) {
+        out.push(jd_int(d, jd_at(d, node, i), 0));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn nums_of(d: &JsonDoc, node: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < jd_len(d, node) {
+        out.push(jd_num(d, jd_at(d, node, i), 0.0));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("llm");
+    val d: JsonDoc = mlo_load("llm_toy");
+    val root: i64 = jd_root(&d);
+    val dir: str = jd_str(&d, jd_get(&d, root, "model_dir"));
+    val cfg: LlmConfig = llm_load_config(dir + "/config.json");
+    mlo_check_int(&mut r, "llm/cfg/vocab", cfg.vocab_size, 31);
+    mlo_check_int(&mut r, "llm/cfg/hidden", cfg.hidden_size, 16);
+    mlo_check_int(&mut r, "llm/cfg/layers", cfg.num_hidden_layers, 2);
+    mlo_check_int(&mut r, "llm/cfg/kv_heads", cfg.num_key_value_heads, 2);
+    var model: LlmModel = llm_load_safetensors(cfg, dir + "/model.safetensors");
+    mlo_check_int(&mut r, "llm/load/embed", model.embed.len(), 31 * 16);
+    mlo_check_int(&mut r, "llm/load/layers", model.layers.len(), 2);
+    mlo_check_int(&mut r, "llm/load/q_bias", model.layers.get(0).q_bias.len(), 16);
+    val tol: MlTol = mlo_tol_close(0.0001, 0.0002);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var c: i64 = 0;
+    while c < cases.len() {
+        val cn: i64 = cases.get(c);
+        val id: str = mlo_id(&d, cn);
+        val tokens: Vec<i64> = ints_of(&d, jd_get(&d, cn, "tokens"));
+        val want: Vec<f64> = nums_of(&d, jd_get(&d, cn, "want"));
+        val got: Vec<f32> = llm_forward(&model, tokens);
+        mlo_check_int(&mut r, id + "/len", got.len(), want.len());
+        var i: i64 = 0;
+        while i < want.len() && i < got.len() {
+            mlo_check_f64(&mut r, id + "[" + int_to_str(i) + "]", got.get(i) as f64, want.get(i), &tol);
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    return mlo_finish(&r);
+}

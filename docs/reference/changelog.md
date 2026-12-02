@@ -2,7 +2,7 @@
 
 ## v0.8.8-unstable, language additions, the AI/ML library and fixes (Nov 30, 2026)
 
-v0.8.8-unstable is released on Nov 30 (Fid-Setup-0.8.8.exe). Its
+v0.8.8-unstable was built on Nov 30 and published on Dec 1 (Fid-Setup-0.8.8.exe). Its
 `fid.exe` comes from the 3-stage release bootstrap (`RELEASE=1
 scripts/bootstrap.sh`) with the fixpoint checked: stage 2 and stage 3
 emit identical C (147,323,390 bytes). `fid version` prints `fid
@@ -1671,7 +1671,7 @@ for normal Fides programs.
 ### Download
 
 - **Installer:** `Fides-Setup-1.0.0.exe` from
-  [GitHub Releases](https://github.com/pledgeandgrow/fid/releases/tag/v1.0.0)
+  [GitHub Releases](https://github.com/pledgeandgrow/fid/releases/tag/v0.7)
 - **From source:** `cargo build --release` then use
   `./target/release/fidesc` or build the self-hosted compiler.
 

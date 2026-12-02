@@ -160,11 +160,22 @@ pub fn lsp_run() -> i64 {
                                 doc_set(&mut documents, uri, text);
                                 lsp_note_docs(documents);
                                 publish_diagnostics(uri, text);
+                                // FC134: the open documents that import it
+                                publish_dependents(documents, uri);
                             }
                         }
                         _ => {
                         }
                     }
+                } else if method == "textDocument/didSave" {
+                    // FC134: an imported module is read from its file: once
+                    // it is saved, the documents that import it again
+                    var uri: str = json_get_str(json_get(params, "textDocument"), "uri");
+                    var saved: str = doc_get(documents, uri);
+                    if str_len(saved) > 0 {
+                        publish_diagnostics(uri, saved);
+                    }
+                    publish_dependents(documents, uri);
                 } else if method == "textDocument/didClose" {
                     var text_doc: Json = json_get(params, "textDocument");
                     var uri: str = json_get_str(text_doc, "uri");
@@ -663,6 +674,50 @@ fn publish_diagnostics(uri: str, text: str) -> void {
     notification.insert("method", Json::Str("textDocument/publishDiagnostics"));
     notification.insert("params", Json::Obj(params));
     send_notification(Json::Obj(notification));
+}
+
+/// Is `s` one of `list`?
+fn lsp_listed(list: Vec<str>, s: str) -> bool {
+    var i: i64 = 0;
+    while i < list.len() {
+        if list.get(i) == s {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// FC134: the diagnostics of every other open document that imports the
+/// module of `uri` (`use` lines, lsp_uses), directly or through another
+/// open document, published again: didChange checked the changed document
+/// only, so a file using a function the change removed kept no error (and
+/// one the change mended kept its error) until it was edited itself. An
+/// imported module is read from its file, so this sees what was saved.
+fn publish_dependents(documents: Vec<DocEntry>, uri: str) -> void {
+    var modules: Vec<str> = Vec::new();
+    modules.push(lsp_module_name(uri));
+    var done: Vec<str> = Vec::new();
+    done.push(uri);
+    val cur: str = g_lsp_cur_uri;
+    var k: i64 = 0;
+    while k < modules.len() {
+        val m: str = modules.get(k);
+        var i: i64 = 0;
+        while i < documents.len() {
+            val d: DocEntry = documents.get(i);
+            if !lsp_listed(done, d.uri) && lsp_uses(d.text, m) {
+                done.push(d.uri);
+                // BG330: positions converted against that document's lines
+                g_lsp_cur_uri = d.uri;
+                publish_diagnostics(d.uri, d.text);
+                modules.push(lsp_module_name(d.uri));
+            }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    g_lsp_cur_uri = cur;
 }
 
 /// BG461: the path of document `uri` for a build (its `use`s resolve

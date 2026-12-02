@@ -4,27 +4,27 @@
 
 ## Contents
 
-- [LN_XCBR:](#LN_XCBR:) (const)
-- [LN_XSWI:](#LN_XSWI:) (const)
-- [LN_MMXU:](#LN_MMXU:) (const)
-- [LN_PTUV:](#LN_PTUV:) (const)
-- [LN_PTOC:](#LN_PTOC:) (const)
-- [LN_PDIS:](#LN_PDIS:) (const)
-- [LN_RREC:](#LN_RREC:) (const)
-- [LN_RBRF:](#LN_RBRF:) (const)
-- [LN_CSWI:](#LN_CSWI:) (const)
-- [LN_CILO:](#LN_CILO:) (const)
-- [LN_CSWI2:](#LN_CSWI2:) (const)
+- [LN_XCBR](#LN_XCBR) (const)
+- [LN_XSWI](#LN_XSWI) (const)
+- [LN_MMXU](#LN_MMXU) (const)
+- [LN_PTUV](#LN_PTUV) (const)
+- [LN_PTOC](#LN_PTOC) (const)
+- [LN_PDIS](#LN_PDIS) (const)
+- [LN_RREC](#LN_RREC) (const)
+- [LN_RBRF](#LN_RBRF) (const)
+- [LN_CSWI](#LN_CSWI) (const)
+- [LN_CILO](#LN_CILO) (const)
+- [LN_CSWI2](#LN_CSWI2) (const)
 - [iec61850_ln_name](#iec61850_ln_name) (function)
-- [CDC_SPS:](#CDC_SPS:) (const)
-- [CDC_DPS:](#CDC_DPS:) (const)
-- [CDC_MV:](#CDC_MV:) (const)
-- [CDC_ASG:](#CDC_ASG:) (const)
-- [CDC_ING:](#CDC_ING:) (const)
-- [CDC_ENG:](#CDC_ENG:) (const)
-- [CDC_SPC:](#CDC_SPC:) (const)
-- [CDC_DPC:](#CDC_DPC:) (const)
-- [CDC_INC:](#CDC_INC:) (const)
+- [CDC_SPS](#CDC_SPS) (const)
+- [CDC_DPS](#CDC_DPS) (const)
+- [CDC_MV](#CDC_MV) (const)
+- [CDC_ASG](#CDC_ASG) (const)
+- [CDC_ING](#CDC_ING) (const)
+- [CDC_ENG](#CDC_ENG) (const)
+- [CDC_SPC](#CDC_SPC) (const)
+- [CDC_DPC](#CDC_DPC) (const)
+- [CDC_INC](#CDC_INC) (const)
 - [iec61850_cdc_name](#iec61850_cdc_name) (function)
 - [XCBR](#XCBR) (struct)
 - [iec61850_xcbr_new](#iec61850_xcbr_new) (function)
@@ -57,7 +57,7 @@
 - [iec61850_ptoc_set_inverse](#iec61850_ptoc_set_inverse) (function)
 - [iec61850_ptoc_trip_time](#iec61850_ptoc_trip_time) (function)
 
-## LN_XCBR:
+## LN_XCBR
 
 ```fides
 pub const LN_XCBR: i64 = 0;  // Circuit Breaker
@@ -67,7 +67,7 @@ pub const LN_XCBR: i64 = 0;  // Circuit Breaker
 
 ---
 
-## LN_XSWI:
+## LN_XSWI
 
 ```fides
 pub const LN_XSWI: i64 = 1;  // Switch / Disconnector
@@ -77,7 +77,7 @@ pub const LN_XSWI: i64 = 1;  // Switch / Disconnector
 
 ---
 
-## LN_MMXU:
+## LN_MMXU
 
 ```fides
 pub const LN_MMXU: i64 = 2;  // Measurement (voltage, current, power)
@@ -87,7 +87,7 @@ pub const LN_MMXU: i64 = 2;  // Measurement (voltage, current, power)
 
 ---
 
-## LN_PTUV:
+## LN_PTUV
 
 ```fides
 pub const LN_PTUV: i64 = 3;  // Voltage Time Protection
@@ -97,7 +97,7 @@ pub const LN_PTUV: i64 = 3;  // Voltage Time Protection
 
 ---
 
-## LN_PTOC:
+## LN_PTOC
 
 ```fides
 pub const LN_PTOC: i64 = 4;  // Overcurrent Protection
@@ -107,7 +107,7 @@ pub const LN_PTOC: i64 = 4;  // Overcurrent Protection
 
 ---
 
-## LN_PDIS:
+## LN_PDIS
 
 ```fides
 pub const LN_PDIS: i64 = 5;  // Distance Protection
@@ -117,7 +117,7 @@ pub const LN_PDIS: i64 = 5;  // Distance Protection
 
 ---
 
-## LN_RREC:
+## LN_RREC
 
 ```fides
 pub const LN_RREC: i64 = 6;  // Disturbance Recorder
@@ -127,7 +127,7 @@ pub const LN_RREC: i64 = 6;  // Disturbance Recorder
 
 ---
 
-## LN_RBRF:
+## LN_RBRF
 
 ```fides
 pub const LN_RBRF: i64 = 7;  // Breaker Failure
@@ -137,7 +137,7 @@ pub const LN_RBRF: i64 = 7;  // Breaker Failure
 
 ---
 
-## LN_CSWI:
+## LN_CSWI
 
 ```fides
 pub const LN_CSWI: i64 = 8;  // Control Switch
@@ -147,7 +147,7 @@ pub const LN_CSWI: i64 = 8;  // Control Switch
 
 ---
 
-## LN_CILO:
+## LN_CILO
 
 ```fides
 pub const LN_CILO: i64 = 9;  // Interlocking
@@ -157,7 +157,7 @@ pub const LN_CILO: i64 = 9;  // Interlocking
 
 ---
 
-## LN_CSWI2:
+## LN_CSWI2
 
 ```fides
 pub const LN_CSWI2: i64 = 10;  // Control Switch (alternate)
@@ -185,7 +185,7 @@ pub fn iec61850_ln_name(ln_type: i64) -> str {
 
 ---
 
-## CDC_SPS:
+## CDC_SPS
 
 ```fides
 pub const CDC_SPS: i64 = 0;  // Single Point Status
@@ -195,7 +195,7 @@ pub const CDC_SPS: i64 = 0;  // Single Point Status
 
 ---
 
-## CDC_DPS:
+## CDC_DPS
 
 ```fides
 pub const CDC_DPS: i64 = 1;  // Double Point Status
@@ -205,7 +205,7 @@ pub const CDC_DPS: i64 = 1;  // Double Point Status
 
 ---
 
-## CDC_MV:
+## CDC_MV
 
 ```fides
 pub const CDC_MV: i64 = 2;  // Measured Value
@@ -215,7 +215,7 @@ pub const CDC_MV: i64 = 2;  // Measured Value
 
 ---
 
-## CDC_ASG:
+## CDC_ASG
 
 ```fides
 pub const CDC_ASG: i64 = 3;  // Analog Setting
@@ -225,7 +225,7 @@ pub const CDC_ASG: i64 = 3;  // Analog Setting
 
 ---
 
-## CDC_ING:
+## CDC_ING
 
 ```fides
 pub const CDC_ING: i64 = 4;  // Integer Setting
@@ -235,7 +235,7 @@ pub const CDC_ING: i64 = 4;  // Integer Setting
 
 ---
 
-## CDC_ENG:
+## CDC_ENG
 
 ```fides
 pub const CDC_ENG: i64 = 5;  // Enumerated Setting
@@ -245,7 +245,7 @@ pub const CDC_ENG: i64 = 5;  // Enumerated Setting
 
 ---
 
-## CDC_SPC:
+## CDC_SPC
 
 ```fides
 pub const CDC_SPC: i64 = 6;  // Single Point Controllable
@@ -255,7 +255,7 @@ pub const CDC_SPC: i64 = 6;  // Single Point Controllable
 
 ---
 
-## CDC_DPC:
+## CDC_DPC
 
 ```fides
 pub const CDC_DPC: i64 = 7;  // Double Point Controllable
@@ -265,7 +265,7 @@ pub const CDC_DPC: i64 = 7;  // Double Point Controllable
 
 ---
 
-## CDC_INC:
+## CDC_INC
 
 ```fides
 pub const CDC_INC: i64 = 8;  // Integer Controllable
@@ -905,4 +905,4 @@ pub fn iec61850_ptoc_trip_time(ptoc: PTOC, measured_current: f64) -> f64 {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

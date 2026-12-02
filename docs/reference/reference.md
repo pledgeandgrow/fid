@@ -249,13 +249,19 @@ effects    = "!" name | "!" "{" [name {"," name}] "}"
   `test_variadic_pack.fd`).
 - `given e` is a precondition. A call whose arguments are constants and make
   `e` false is a compile error (`TypeChecker_verify_contracts`,
-  `test_contracts_fail.fd`); there is no run-time check.
+  `test_contracts_fail.fd`). Every other call is checked at run time on
+  entry to the function, in every build: a false `e` panics with `given <e>
+  of '<f>' (line <n>) does not hold`, `<e>` being the condition as written
+  (`parser.fd:pd_contract_checks`; CN50, `s2_1_given_checked_at_run_time.fd`,
+  `s2_1_given_run_time_check_panics.fd`).
 - `ensure e` is a postcondition, checked at run time at every `return` of the
   function (and at its end when it returns nothing), in every build: a false
-  one panics with `ensure <k> of '<f>' (line <n>) does not hold`. In `e`,
+  one panics with `ensure <e> of '<f>' (line <n>) does not hold`. In `e`,
   `result` is the value returned. The parser makes each `return x;` into
   `{ val result = x; <checks>; return result; }` (`parser.fd:pd_ensure_body`;
   CN49, `s2_1_ensure_result.fd`, `s2_1_ensure_fails_panics.fd`).
+- `FID_ENSURE_OFF=1` at compile time leaves both the `given` and the
+  `ensure` run-time checks out (docs/verification/kill-switches.md).
 - `async fn` is covered in §10, `comptime fn` in §4.11, `interrupt fn` in §11
   (`@interrupt`).
 - Case functions (EV16): `fn area(Shape::Circle(r), scale: i64) -> i64`
@@ -459,7 +465,8 @@ use    = "use" seg {"::" seg} ["::" "*"] ["as" name] ["{" ("*" | name {"," name}
 - `with { IO, FS }` grants capabilities (§9.2).
 - A version pin `use m = "1.0";` is a parse error (`parse_use` returns an error
   after reading the string).
-- A `use` statement inside a function body is parsed and does nothing.
+- A `use` inside a function body is an error that says to move it to the
+  top of the file (`err_use_in_function.fd`); imports are file-level.
 
 ### 2.10 extern "C"
 
@@ -543,12 +550,19 @@ prim = i8 | i16 | i32 | i64 | i128 | u8 | u16 | u32 | u64 | u128
 | `void` | no value |
 | `!` | never returns |
 
-`usize` and `isize` are the size and index integers: `u64` and `i64`, 64 bits
-on every target (sizes and indexes are 64-bit words in Fid everywhere). `char` is a Unicode scalar value, held as a
-`u32`; a character literal is an integer that fits it (`val c: char = 'a'`).
-The three are names for those types, not types of their own: a `char` is a
-`u32` to the checker (`parser.fd:parse_type_base`, CN66). A user struct or
-enum of one of these names keeps the name. Slices: `T[:]` (§3.2, EV12).
+`usize` and `isize` are the target's pointer-width integers: `u64` and `i64`
+on 64-bit targets, `u32` and `i32` on wasm32 and 32-bit ARM
+(`parser.fd:pd_usize_bits`, set from the target before parsing; CN66).
+`char` is a type of its own, a Unicode scalar value, and a character literal
+has it: `val c = 'a'` makes c a `char`. The checks treat it as an unsigned
+32-bit integer: it widens to a wider integer (`val n: i64 = c`), an integer
+becomes a `char` only with `as` (`n as char`; it may not fit), and `char`
+arithmetic gives an integer (`'7' - '0'`). Where an integer is expected, a
+character literal adapts as an integer literal does: `b == 'a'` with b a
+byte, `val u: u8 = 'A'`, `v.push('x')` into a `Vec<u8>` (`tc_unchar`). It is
+held in a word and prints as its number (`println('a')` prints 97). Patterns
+read a character literal as an integer (`match b { 'a' => .. }`). A user
+struct or enum of one of these names keeps the name. Slices: `T[:]` (§3.2, EV12).
 
 ### 3.2 Compound types
 
@@ -568,7 +582,11 @@ enum of one of these names keeps the name. Slices: `T[:]` (§3.2, EV12).
   parameter, or a type not yet known, and nothing else
   (`TypeChecker_assoc_concrete`; CN43). `Self::Item` inside a trait stays
   compatible with any type.
-- `_`: a type to infer.
+- `_`: a type to infer. In a `val`/`var` annotation it is the type the
+  initializer gives in its place (`val x: _ = 5` is an `i64`, `Vec<_>` from a
+  `Vec<i64>` is a `Vec<i64>`), after which the variable has that type; in
+  `-> _` it is inferred from the returns (§2.1); in a parameter's type it is
+  an error (`typechecker.fd:tc_fill_infer`; CN46).
 - `Tensor<f64, [2, 3]>` is a shaped tensor type; dimensions are integers or
   names.
 
@@ -578,7 +596,8 @@ enum of one of these names keeps the name. Slices: `T[:]` (§3.2, EV12).
 where another is declared. It accepts:
 
 - equal types (after aliases are resolved);
-- `!` and `_` on either side;
+- `!` on either side, and a type not yet known (a written `_` is first
+  replaced by what it stands for, §3.2);
 - a `dyn T` where a `dyn T` of the same trait, a type parameter or an
   unknown type is wanted (a `dyn A` is not a `dyn B`, and §2.5 lists what
   else is rejected);
@@ -594,8 +613,12 @@ where another is declared. It accepts:
 - `Name` against `Name<…>` (a generic used without arguments), and any two
   instances of `Vec`, `HashMap`, `Rc` or `Arc` of which at least one names no
   type arguments (`Vec`, or `HashMap::new()` where nothing says what K and V
-  are; CN45: an untyped `var m = HashMap::new();` is a `HashMap<str, i64>`,
-  which no longer matches every HashMap outside core, vec and the compiler,
+  are; CN45: an untyped `var v = Vec::new()` / `var m = HashMap::new()`
+  takes its type from its first push or insert (`v.push(1.5)`: a
+  `Vec<f64>`; `m.insert(3, "x")`: a `HashMap<i64, str>`), and later ones are
+  checked against it; one that is never filled and goes nowhere typed (as
+  an argument, a return, a field, `&mut`, a `for`) is an error, "cannot
+  infer the element type", outside core, vec and the compiler,
   `tc_strict_generics`). Two instances that name different
   type arguments are not compatible (`Vec<str>` is not a `Vec<i64>`;
   `tc_collection_instances_compatible`. Until Nov 23 any two were, and a
@@ -969,8 +992,11 @@ persist  = "persist" ("val" | "var") name [":" type] "=" expr
 - `val (a, b) = t;` destructures a tuple; the counts must match.
 - Annotations may precede a `val`/`var` (`@zeroize`, `@secret`, `@sensitive`);
   annotations before any other statement are a parse error.
-- `persist` keeps a variable's value across hot reloads; in a plain run it is a
-  `val`/`var` (the C backend loads the initial value and saves nothing).
+- `persist` keeps a variable's value across hot reloads and across calls of
+  its function: `fid run` keeps it, and the C backend keeps an integer, float
+  or bool `persist` in a static slot per function (FC66). The native backends
+  (`emit`, `--nat`) and wasm still start it from its initial value on each
+  call, as the C backend does for a str, Vec or struct `persist`.
 
 ### 5.2 Expression statements
 
@@ -1028,7 +1054,9 @@ guard  = "guard" expr "=>" (block | statement)
 - `loop` is an expression where a value is wanted: `val x: i64 = loop { ..
   break v; .. }` binds what `break v` gives. The type annotation is required,
   and every `break` of such a loop must carry a value. In statement position
-  `break expr` still evaluates and discards the value.
+  `break expr` still evaluates and discards the value; in a `while` or `for`,
+  which are never expressions, `break` with a value is an error
+  (`err_break_value_while.fd`, `err_break_value_for.fd`).
 - `guard c => s` is `if !c { s }`.
 - `return [expr]`.
 
@@ -1394,10 +1422,13 @@ need an `unsafe { }` block or an `@unsafe` function
   `test_unsafe_call_user_fail.fd`);
 - inline assembly `asm!(...)` (`test_asm_unsafe_fail.fd`).
 
-The rules hold in the program (also when it declares `module x;`) and in the
-modules it imports from outside the standard library; the stdlib and the
-compiler's own modules wait for M10. Detail is in
-docs/reference/unsafe-calls.md. `&T` converts to `*mut T` without
+The rules hold in the program (also when it declares `module x;`), in every
+module it imports, in the standard library (M10) and in the compiler's own
+modules (CN55); only the trusted base, `stdlib/core.fd` and the runtimes
+`stdlib/pe_runtime/` and `stdlib/linux_runtime/`, is exempt, each file for a
+reason written in docs/reference/unsafe-calls.md. An `unsafe` block without
+a `// SAFETY:` comment (on its line or right above it) is an error of
+`fid lint`. Detail is in docs/reference/unsafe-calls.md. `&T` converts to `*mut T` without
 `unsafe`. A double free panics with `Double free`, a free of anything that is
 not a live block with `Invalid free` (`test_double_free_fail.fd`,
 `test_bad_free_fail.fd`).
@@ -1427,18 +1458,44 @@ budget (`test_kv_cache_fail.fd`); `region gpu` has the same check
 after it (`regions/test_region_escape.fd`). At a region's end the compiler
 frees the `Vec`s and `HashMap`s declared in it that provably never leave it
 (release C6, `lower.fd:lw_drop_function_vecs`, `Inst::RegionEnd`;
-`test_mem_owned_drop.fd`); anything else allocated in a region lives on, and
-there is no check that nothing uses a region's memory after its end.
+`test_mem_owned_drop.fd`); anything else allocated in a region lives on
+while something owns it.
+
+**Nothing uses a region's memory after its end** (CN53). What is checked,
+on every backend:
+
+- A reference into a region may not leave it: not by a variable, field or
+  closure declared outside, a `return`, a `break` or `continue`, a channel
+  or a spawned task (the §8.4 escape rules, `compiler/escape.fd`: a region
+  is a block; `s8_6_ref_leaves_region_rejected.fd`,
+  `regions/test_region_ref_escape_fail.fd`). A raw pointer made from such a
+  reference is held by the same rule.
+- A handle made inside a region (`x as i64`, `x as *mut T` of a `str`, a
+  collection, a struct or a function value) needs `unsafe`: casting
+  `Vec<str>` to `i64` inside region `r` needs an `unsafe` block
+  (`TypeChecker_check_cast`; `regions/test_region_handle_fail.fd`). Turning
+  an integer back into a handle needs `unsafe` anywhere (§8.5), so a handle
+  into a region is followed only in code that vouches for it.
+- A value (a `str`, `Vec`, `HashMap`, `Box`, struct, enum or closure) made
+  in a region and kept outside it (a variable or field declared before it,
+  an element of an outside collection, a return value, `?`, `break`, a
+  global, a channel send, a spawned task's argument, a closure, across an
+  `await` in the region) is not freed with the region: it gets an owner of
+  its own (proposal 0004) and, where the region has an arena, it is copied
+  out of it first (`regions/test_region_escape_paths.fd` on every backend;
+  `tests/leaks/region_escapes.fd` in the leak gate with the arenas on and
+  off).
 
 A C build made with `FID_REGION_ARENA=1` gives each region an arena
-(proposal 0005; a region that awaits or yields, a `gpu` and a `kv_cache`
-region keep none). What is allocated while the region runs comes from the
-arena and goes back at its end at once. A value kept by something outside
-the region (a variable declared before it, a field or element of one, a
-return value, a global, a channel, another task) is copied out of it
-first, so programs print the same with or without the arenas. A raw
-pointer or an `as i64` handle kept past the region is not followed (§8.5).
-Other backends keep regions as scopes.
+(proposal 0005; a region that awaits, a `gpu` and a `kv_cache` region keep
+none). What is allocated while the region runs comes from the arena and
+goes back at its end at once; a value kept by something outside the region
+is copied out of it first, so programs print the same with or without the
+arenas. The arenas are not the default, and the other backends (`fid run`,
+`emit`, `emit --nat` and the Linux targets) have none: there a region
+allocates nothing of its own, every block is an ordinary heap block freed
+only when its last owner drops it, so no copy-out is needed for a value to
+outlive the region. An arena makes a region faster, not safer.
 
 ### 8.7 Linear types
 
@@ -1514,9 +1571,43 @@ capability not granted is an error (`TypeChecker_collect_capabilities`,
 | `Spawn` | `spawn`, `exec`, `system`, `p_thread_spawn` |
 | `Alloc` | `p_malloc`, `p_free`, `p_malloc_persistent`, `p_arena_save`, `p_arena_restore` |
 
-The check looks at each call by name, in every function except those of `core`.
-It does not follow calls: a function that calls another function which prints
-is not itself checked for `IO`.
+The check runs in every function except those of `core`, and it follows
+calls: a call needs the capabilities of everything the callee reaches at any
+depth, and the error names the chain (`TypeChecker_compute_cap_needs`,
+`TypeChecker_check_cap_transitive`; `capability/test_cap_transitive_chain.fd`):
+
+```text
+error[E090]: Capability error: 'level1()' requires 'IO' capability, reached
+through level1 -> level2 -> level3 -> print (not granted to module 'main')
+```
+
+The needs are a fixpoint over the call graph of the merged program: each
+body's direct primitives, unioned from callees into callers until no bit
+grows. Next to the names of the table the primitives of the runtime count
+the same way — `p_print_*`, `p_eprint_str`, `p_read_line`, `p_read_stdin`
+are `IO`; `p_file_*`, `p_dir_*`, `p_fs_read`, `p_fs_write`, `p_mkdir`,
+`p_rename`, `p_remove` are `FS`; `p_socket_*`, `p_unix_*`, `p_net_*`,
+`p_tls_*`, `p_dns_*` and `p_http_*` (except names containing `build` or
+`parse`) are `Net`; `p_process_*`, `p_spawn_process`, `p_spawn_thread`,
+`p_system` are `Spawn` — so a wrapper around them propagates, and a direct
+call to one is rejected whether or not the table above names it. A method
+call is looked up as `Type.method` with the receiver type the checker
+infers; one whose receiver type is not known carries the union of every
+method of that name in the program, the same over-approximation the
+sandbox's reachability uses. A grant covers a chain of any depth, and
+recursion is sound: the fixpoint only grows bits, so a recursive cycle
+carries the bits of everything in it.
+
+Two capabilities do not propagate the same way. `Alloc` guards the raw
+memory primitives at their own call sites only: every managed value
+allocates, so a transitive `Alloc` would be every function. `Crypto`
+propagates from the functions of the cryptography modules — a caller of a
+wrapper around `crypto_sha256_hex` needs it — but not from
+`p_os_random_u64`: core's hash maps seed themselves from it, and a
+transitive bit there would make every map a cryptographic operation
+(`TypeChecker_check_crypto_call` decides what counts as a cryptography
+module). `FID_CAP_TRANSITIVE=0` keeps the direct name checks only, to
+compare (docs/verification/kill-switches.md).
 
 ### 9.3 sandbox
 
@@ -1564,8 +1655,10 @@ the `handle` block after the `do`, and `resume(cont, v)` runs it
   must be `@send` (`TypeChecker_is_send_type`; `test_spawn_send_fail.fd`).
   Numbers, `bool`, `str`, enums, structs marked `@send`, structs whose fields
   are all `@send`, and `Vec`, `HashMap`, `Option`, `Result`, `Box`, `Future`,
-  `Mutex`, `Channel` of such types are `@send`. References and raw pointers are
-  not.
+  `Mutex`, `Channel` of such types are `@send`. References, raw pointers and
+  function values are not (a function value: BG256, §10.6). The function
+  `spawn` starts is named; `spawn k()` with `k` a variable holding a
+  function value is rejected.
 - No task is left behind (CA6, `docs/reference/structured-concurrency.md`):
   a `spawn f(x)` is accepted only when its handle is read later in the
   function (awaited, joined, passed on, returned or stored:
@@ -1580,16 +1673,32 @@ the `handle` block after the `do`, and `resume(cont, v)` runs it
   `detached`). A detached green task's block is freed when it finishes; the
   end of a `spawn scope` still joins every thread, detached ones included
   (`test_spawn_detached.fd`).
-- A struct, enum or tuple that holds a string or a collection is not
-  accepted as a spawn argument (its copies would share it, CA5): pass the
-  strings and Vecs as arguments of their own.
-- A `str`, `Vec` or `HashMap` argument is isolated before the thread
-  starts. If it is a fresh temporary or a variable on its last use, the
-  compiler consumes it for the thread and the runtime moves it without a
-  copy when it is deeply unique; otherwise it is copied whole. A value
-  still owned by the sender is always copied whole. Either way the two
-  threads share no buffer or owner count (`test_spawn_move_last_use.fd`,
-  `test_spawn_move_zero_copy.fd`).
+- A struct, enum or tuple whose fields hold strings and collections is a
+  spawn argument (EV6; before, CA5 rejected it): the thread gets it whole,
+  with copies of its own of every `str`, `Vec` and `HashMap` in it, nested
+  structs, enum payloads and struct elements of a Vec included
+  (`test_ev6_struct_spawn.fd`). One that holds a `Box` or an `Rc` is
+  rejected: those are shared by their copies, with counts that are not
+  atomic ("cannot be copied for the new thread",
+  `test_spawn_owned_struct_fail.fd`).
+- Every argument is isolated before the thread starts, and whether it
+  moves or is copied is decided at compile time (`lower.fd`
+  `Lowerer_su_*`; no run-time scan). It moves with no copy when the
+  sending statement owns it (a fresh temporary, or a variable on its last
+  use) and the compiler proves that nothing else owns it or anything in
+  it: a fresh value (a literal, a concatenation, `int_to_str(..)`, a new
+  collection, `Vec::filled(n, x)` of a fresh `x`, a struct, enum or tuple
+  literal of fresh values, a number), or a local of the function whose
+  every definition is fresh, that is never kept anywhere else (no alias,
+  field, element, function argument, capture, reference or return), and
+  into which only fresh values are stored (an element pushed into a
+  `Vec<str>`, a field assigned). Otherwise it is copied whole. The
+  analysis reads the whole function and is conservative: what it does not
+  know counts as a second owner, which costs a copy, never sharing. Either
+  way the two threads share no buffer or owner count
+  (`test_ev6_static_unique.fd`, `test_spawn_move_last_use.fd`,
+  `test_spawn_move_zero_copy.fd`). `FID_EV6_STATIC=0` makes every send a
+  copy, to compare.
 - The raw `p_thread_spawn(name, nargs, args...)` form carries its arguments
   after `nargs` as untyped words. Primitive words, synchronization handles
   and `str`/`Vec`/`HashMap` values may cross it; the owned values are
@@ -1678,12 +1787,48 @@ The `channel` module provides `channel_create(capacity)`, `channel_send`,
 `@send` (`test_send_fail.fd`). Because a channel is untyped and carries one
 word, only primitive words, synchronization handles, and `str`/`Vec`/
 `HashMap` values may cross it. As with `spawn`, a `str`, `Vec` or `HashMap`
-sent on its last use is consumed and moves without a copy when deeply
-unique, and is otherwise copied whole (`test_chan_move_last_use.fd`,
-`test_chan_move_zero_copy.fd`). A struct, enum, tuple, array,
-`Option`/`Result` or `Box` is rejected: it
-would cross as a pointer into the sender rather than an isolated value
+moves without a copy when the compiler proves it unique and it is sent on
+its last use (§10.1), and is otherwise copied whole
+(`test_chan_move_last_use.fd`, `test_chan_move_zero_copy.fd`,
+`test_ev6_static_unique.fd`). On these raw channels a struct, enum, tuple,
+array, `Option`/`Result` or `Box` is rejected: it would cross as a pointer
+into the sender rather than an isolated value
 (`test_chan_struct_send_fail.fd`).
+
+A typed channel, `Chan<T>` (`use channel;`, EV6), carries values of `T`
+whole: numbers, `bool`, floats, `str`, `Vec` and `HashMap` of such values,
+and structs, enums, tuples, `Option` and `Result` of such values,
+including structs whose fields own strings and collections
+(`test_ev6_chan_typed.fd`):
+
+```fides
+use channel;
+val jobs: Chan<Job> = chan_new(16);     // capacity 16
+jobs.send(Job { id: 1, name: "a", data: Vec::new() });   // false once closed
+match jobs.recv() {                     // blocks while empty
+    Option::Some(j) => println(j.name),
+    Option::None => {}                  // closed and empty
+}
+jobs.close();
+```
+
+- `c.send(v)` hands `v` over as a spawn argument is (§10.1): moved when
+  proved unique and on its last use, else copied whole. A struct, enum or
+  tuple travels as a heap copy of its own that `recv` moves into the
+  receiver's value. `recv()` gives `Some(value)`, which the receiver owns,
+  and `None` once the channel is closed and empty; `close()` and
+  `is_closed()` as for the raw channel.
+- At each `send` the element type must be `@send` and hold no `Box` or
+  `Rc` ("cannot hand its values to another thread whole",
+  `test_ev6_chan_box_fail.fd`), and must be known: a send on a `Chan<U>`
+  whose `U` is a type parameter of generic code is rejected ("in generic
+  code", `test_ev6_chan_generic_send_fail.fd`).
+- A `Chan<i64>` cannot tell the value `CHAN_CLOSED()` from "closed and
+  empty", as `channel_recv`; values still queued when a channel is
+  dropped are not freed. `p_chan_take(w)`, the builtin `recv` uses, turns
+  a channel word back into a value of the declared type and is only
+  accepted as the initializer of a typed binding (`val v: T =
+  p_chan_take(w);`).
 
 ```
 select = "select" "{" {"case" expr "=>" name "=>" block [","] | "default" "=>" block [","]} "}"
@@ -1694,20 +1839,53 @@ name; otherwise it runs `default` (`test_channels_select.fd`).
 
 ### 10.6 Threads and globals
 
-A function that runs on another thread (named in `spawn` or `p_thread_spawn`),
-or any function it calls, may not assign a global of the program unless it
-calls a function whose name ends in `mutex_lock` or `write_lock`
-(`TypeChecker_verify_no_races`; `test_race_global_fail.fd`). Reads are
-checked too (Nov 29): a function that runs on another thread may not
-*read* a mutable global that is written anywhere, unless it calls a
-function whose name ends in `mutex_lock`, `write_lock` or `read_lock` —
-a read lock is enough for a read, not for a write
-(`test_cn52_race_read_fail.fd`, `test_cn52_race_write_readlock_fail.fd`).
+A mutable global that threads share is held in a lock type (CN52, the
+strict rule of Dec 1): `Mutex<T>` (stdlib `sync`: `mutex_new(v)`, then
+`get`, `set`, `update`, each under the lock), `Atomic` (stdlib `atomic`) or
+`SyncCounter` (stdlib `sync`). The check (`TypeChecker_verify_no_races`)
+reads the global's type, not the calls around the access:
+
+- A function that runs on another thread (named in `spawn` or
+  `p_thread_spawn`, a `parallel` branch), or any function it calls, may not
+  write a plain mutable global (`test_race_global_fail.fd`,
+  `s10_6_spawned_global_write_rejected.fd`), nor read one that is written
+  anywhere — in setup before the spawn too (`test_cn52_race_read_fail.fd`,
+  `s10_6_spawned_reads_written_global_rejected.fd`). A global no code
+  assigns may be read from any thread (`s10_6_spawned_global_read_ok.fd`).
+- A lock call around the access does not make it pass (`p_mutex_lock`,
+  `sync_mutex_lock`, a read or write lock): the check cannot tell which
+  global a lock guards (`s10_6_lock_call_not_enough_rejected.fd`).
+- A global of a lock type is used from any thread through its methods
+  (`s10_6_mutex_global_ok.fd`, `s10_6_counter_global_ok.fd`). It gets its
+  value in its declaration: assigning the global itself while a thread
+  uses it is rejected (`s10_6_lock_global_assigned_rejected.fd`). The lock
+  types are the stdlib's; a program's own struct named `Atomic` or `Mutex`
+  is not one (`s10_6_own_lock_named_struct_rejected.fd`).
+- Inside `unsafe { }` (or an `@unsafe` function) an access of a global is
+  not counted: that is the escape for an ordering the check cannot see (a
+  table written before the threads start and only read after, a plain
+  global used only with a mutex held), stated in the block's `// SAFETY:`
+  comment, which `fid lint` requires (`s10_6_unsafe_access_ok.fd`).
+
 A write and the read of the same global in one function are reported once,
-as the write. Without the lock the read can race the write (a wrong value
-for a scalar, a torn header for an owned `str`/`Vec`/`HashMap` — a data
-race on contents, not memory corruption, the owner counts being atomic).
-Data shared through pointers is not checked.
+as the write. Without these rules the read could race the write (a wrong
+value for a scalar, a torn header for an owned `str`/`Vec`/`HashMap` — a
+data race on contents, not memory corruption, the owner counts being
+atomic). Data shared through pointers is not checked; a pointer is not
+`@send` (§10.1).
+
+Function values (BG256, decided Dec 1): a function value is not `@send`,
+since its type does not say what it captures. It is rejected as an argument
+of a spawned call and as a variable the `spawn` expression names
+(`s10_1_fn_value_spawn_rejected.fd`), and `spawn k()` with `k` a local or
+global holding a function value is rejected (`s10_1_spawn_closure_value_rejected.fd`;
+before, the thread was started by the name `k`, found no such function and
+gave 0). Spawn a named function and pass what the closure captures as
+arguments. stdlib `parallel`'s higher-order helpers (`par_map`,
+`par_for_each`, `par_reduce`, `par_sum_by`) run on the calling thread for
+this reason. A capture-less function value is a code pointer and could be
+shared; marking it so at its creation is a possible later extension, not
+the rule today.
 
 ### 10.7 Output of threads and tasks
 
@@ -1866,6 +2044,13 @@ and `set` check the element type (`test_vec_elem_fail.fd`). A `Vec` written
 without an element type holds `i64`. `Vec::filled(n, x)` makes `n` elements,
 each `x` (Rust's `vec![x; n]`), for numbers, bools, strings, Vecs and maps; a
 `Vec` of structs or enums is built with `push`.
+
+`v.sort()` sorts ascending in place and is not stable: elements that compare
+equal may change places (Rust's `sort_unstable`). For a `Vec` of integers
+that cannot be seen, since equal elements are the same value. From 512
+elements a `Vec` of one word per element (`i64`) is radix sorted with a buffer of
+`n` words while the sort runs; anything shorter, or anything else, is heap
+sorted in place (`stdlib/core.fd` `Vec_sort`, CN27).
 
 `HashMap<K, V>`: `HashMap::new()`, `insert`, `get`, `contains`, `remove`, `len`,
 `is_empty`, `clear`, `get_or`, `keys`, `values`, `clone`. Without type

@@ -5,40 +5,40 @@
 ## Contents
 
 - [str_lines](#str_lines) (function)
-- [ELFMAG0:](#ELFMAG0:) (const)
-- [ELFMAG1:](#ELFMAG1:) (const)
-- [ELFMAG2:](#ELFMAG2:) (const)
-- [ELFMAG3:](#ELFMAG3:) (const)
-- [ELFCLASS64:](#ELFCLASS64:) (const)
-- [ELFDATA2LSB:](#ELFDATA2LSB:) (const)
-- [EV_CURRENT:](#EV_CURRENT:) (const)
-- [ELFOSABI_NONE:](#ELFOSABI_NONE:) (const)
-- [ET_REL:](#ET_REL:) (const)
-- [ET_EXEC:](#ET_EXEC:) (const)
-- [EM_X86_64:](#EM_X86_64:) (const)
-- [EM_AARCH64:](#EM_AARCH64:) (const)
-- [EM_RISCV:](#EM_RISCV:) (const)
-- [SHT_NULL:](#SHT_NULL:) (const)
-- [SHT_PROGBITS:](#SHT_PROGBITS:) (const)
-- [SHT_SYMTAB:](#SHT_SYMTAB:) (const)
-- [SHT_STRTAB:](#SHT_STRTAB:) (const)
-- [SHT_RELA:](#SHT_RELA:) (const)
-- [SHT_NOBITS:](#SHT_NOBITS:) (const)
-- [SHF_WRITE:](#SHF_WRITE:) (const)
-- [SHF_ALLOC:](#SHF_ALLOC:) (const)
-- [SHF_EXECINSTR:](#SHF_EXECINSTR:) (const)
-- [SHF_INFO_LINK:](#SHF_INFO_LINK:) (const)
-- [STB_LOCAL:](#STB_LOCAL:) (const)
-- [STB_GLOBAL:](#STB_GLOBAL:) (const)
-- [STT_NOTYPE:](#STT_NOTYPE:) (const)
-- [STT_FUNC:](#STT_FUNC:) (const)
-- [STT_SECTION:](#STT_SECTION:) (const)
-- [STT_FILE:](#STT_FILE:) (const)
-- [SHN_UNDEF:](#SHN_UNDEF:) (const)
-- [SHN_ABS:](#SHN_ABS:) (const)
-- [R_X86_64_64:](#R_X86_64_64:) (const)
-- [R_X86_64_PC32:](#R_X86_64_PC32:) (const)
-- [R_X86_64_PLT32:](#R_X86_64_PLT32:) (const)
+- [ELFMAG0](#ELFMAG0) (const)
+- [ELFMAG1](#ELFMAG1) (const)
+- [ELFMAG2](#ELFMAG2) (const)
+- [ELFMAG3](#ELFMAG3) (const)
+- [ELFCLASS64](#ELFCLASS64) (const)
+- [ELFDATA2LSB](#ELFDATA2LSB) (const)
+- [EV_CURRENT](#EV_CURRENT) (const)
+- [ELFOSABI_NONE](#ELFOSABI_NONE) (const)
+- [ET_REL](#ET_REL) (const)
+- [ET_EXEC](#ET_EXEC) (const)
+- [EM_X86_64](#EM_X86_64) (const)
+- [EM_AARCH64](#EM_AARCH64) (const)
+- [EM_RISCV](#EM_RISCV) (const)
+- [SHT_NULL](#SHT_NULL) (const)
+- [SHT_PROGBITS](#SHT_PROGBITS) (const)
+- [SHT_SYMTAB](#SHT_SYMTAB) (const)
+- [SHT_STRTAB](#SHT_STRTAB) (const)
+- [SHT_RELA](#SHT_RELA) (const)
+- [SHT_NOBITS](#SHT_NOBITS) (const)
+- [SHF_WRITE](#SHF_WRITE) (const)
+- [SHF_ALLOC](#SHF_ALLOC) (const)
+- [SHF_EXECINSTR](#SHF_EXECINSTR) (const)
+- [SHF_INFO_LINK](#SHF_INFO_LINK) (const)
+- [STB_LOCAL](#STB_LOCAL) (const)
+- [STB_GLOBAL](#STB_GLOBAL) (const)
+- [STT_NOTYPE](#STT_NOTYPE) (const)
+- [STT_FUNC](#STT_FUNC) (const)
+- [STT_SECTION](#STT_SECTION) (const)
+- [STT_FILE](#STT_FILE) (const)
+- [SHN_UNDEF](#SHN_UNDEF) (const)
+- [SHN_ABS](#SHN_ABS) (const)
+- [R_X86_64_64](#R_X86_64_64) (const)
+- [R_X86_64_PC32](#R_X86_64_PC32) (const)
+- [R_X86_64_PLT32](#R_X86_64_PLT32) (const)
 - [Symbol](#Symbol) (struct)
 - [Symbol_new](#Symbol_new) (function)
 - [Relocation](#Relocation) (struct)
@@ -100,7 +100,7 @@ pub fn str_lines(s: str) -> Vec<str> {
 
 ---
 
-## ELFMAG0:
+## ELFMAG0
 
 ```fides
 pub const ELFMAG0: i64 = 0x7f;
@@ -110,7 +110,7 @@ pub const ELFMAG0: i64 = 0x7f;
 
 ---
 
-## ELFMAG1:
+## ELFMAG1
 
 ```fides
 pub const ELFMAG1: i64 = 0x45;  // 'E'
@@ -120,7 +120,7 @@ pub const ELFMAG1: i64 = 0x45;  // 'E'
 
 ---
 
-## ELFMAG2:
+## ELFMAG2
 
 ```fides
 pub const ELFMAG2: i64 = 0x4c;  // 'L'
@@ -130,7 +130,7 @@ pub const ELFMAG2: i64 = 0x4c;  // 'L'
 
 ---
 
-## ELFMAG3:
+## ELFMAG3
 
 ```fides
 pub const ELFMAG3: i64 = 0x46;  // 'F'
@@ -140,7 +140,7 @@ pub const ELFMAG3: i64 = 0x46;  // 'F'
 
 ---
 
-## ELFCLASS64:
+## ELFCLASS64
 
 ```fides
 pub const ELFCLASS64: i64 = 2;
@@ -150,7 +150,7 @@ pub const ELFCLASS64: i64 = 2;
 
 ---
 
-## ELFDATA2LSB:
+## ELFDATA2LSB
 
 ```fides
 pub const ELFDATA2LSB: i64 = 1;
@@ -160,7 +160,7 @@ pub const ELFDATA2LSB: i64 = 1;
 
 ---
 
-## EV_CURRENT:
+## EV_CURRENT
 
 ```fides
 pub const EV_CURRENT: i64 = 1;
@@ -170,7 +170,7 @@ pub const EV_CURRENT: i64 = 1;
 
 ---
 
-## ELFOSABI_NONE:
+## ELFOSABI_NONE
 
 ```fides
 pub const ELFOSABI_NONE: i64 = 0;
@@ -180,7 +180,7 @@ pub const ELFOSABI_NONE: i64 = 0;
 
 ---
 
-## ET_REL:
+## ET_REL
 
 ```fides
 pub const ET_REL: i64 = 1;
@@ -190,7 +190,7 @@ pub const ET_REL: i64 = 1;
 
 ---
 
-## ET_EXEC:
+## ET_EXEC
 
 ```fides
 pub const ET_EXEC: i64 = 2;
@@ -200,7 +200,7 @@ pub const ET_EXEC: i64 = 2;
 
 ---
 
-## EM_X86_64:
+## EM_X86_64
 
 ```fides
 pub const EM_X86_64: i64 = 62;
@@ -210,7 +210,7 @@ pub const EM_X86_64: i64 = 62;
 
 ---
 
-## EM_AARCH64:
+## EM_AARCH64
 
 ```fides
 pub const EM_AARCH64: i64 = 183;
@@ -220,7 +220,7 @@ pub const EM_AARCH64: i64 = 183;
 
 ---
 
-## EM_RISCV:
+## EM_RISCV
 
 ```fides
 pub const EM_RISCV: i64 = 243;
@@ -230,7 +230,7 @@ pub const EM_RISCV: i64 = 243;
 
 ---
 
-## SHT_NULL:
+## SHT_NULL
 
 ```fides
 pub const SHT_NULL: i64 = 0;
@@ -240,7 +240,7 @@ pub const SHT_NULL: i64 = 0;
 
 ---
 
-## SHT_PROGBITS:
+## SHT_PROGBITS
 
 ```fides
 pub const SHT_PROGBITS: i64 = 1;
@@ -250,7 +250,7 @@ pub const SHT_PROGBITS: i64 = 1;
 
 ---
 
-## SHT_SYMTAB:
+## SHT_SYMTAB
 
 ```fides
 pub const SHT_SYMTAB: i64 = 2;
@@ -260,7 +260,7 @@ pub const SHT_SYMTAB: i64 = 2;
 
 ---
 
-## SHT_STRTAB:
+## SHT_STRTAB
 
 ```fides
 pub const SHT_STRTAB: i64 = 3;
@@ -270,7 +270,7 @@ pub const SHT_STRTAB: i64 = 3;
 
 ---
 
-## SHT_RELA:
+## SHT_RELA
 
 ```fides
 pub const SHT_RELA: i64 = 4;
@@ -280,7 +280,7 @@ pub const SHT_RELA: i64 = 4;
 
 ---
 
-## SHT_NOBITS:
+## SHT_NOBITS
 
 ```fides
 pub const SHT_NOBITS: i64 = 8;
@@ -290,7 +290,7 @@ pub const SHT_NOBITS: i64 = 8;
 
 ---
 
-## SHF_WRITE:
+## SHF_WRITE
 
 ```fides
 pub const SHF_WRITE: i64 = 0x1;
@@ -300,7 +300,7 @@ pub const SHF_WRITE: i64 = 0x1;
 
 ---
 
-## SHF_ALLOC:
+## SHF_ALLOC
 
 ```fides
 pub const SHF_ALLOC: i64 = 0x2;
@@ -310,7 +310,7 @@ pub const SHF_ALLOC: i64 = 0x2;
 
 ---
 
-## SHF_EXECINSTR:
+## SHF_EXECINSTR
 
 ```fides
 pub const SHF_EXECINSTR: i64 = 0x4;
@@ -320,7 +320,7 @@ pub const SHF_EXECINSTR: i64 = 0x4;
 
 ---
 
-## SHF_INFO_LINK:
+## SHF_INFO_LINK
 
 ```fides
 pub const SHF_INFO_LINK: i64 = 0x40;
@@ -330,7 +330,7 @@ pub const SHF_INFO_LINK: i64 = 0x40;
 
 ---
 
-## STB_LOCAL:
+## STB_LOCAL
 
 ```fides
 pub const STB_LOCAL: i64 = 0;
@@ -340,7 +340,7 @@ pub const STB_LOCAL: i64 = 0;
 
 ---
 
-## STB_GLOBAL:
+## STB_GLOBAL
 
 ```fides
 pub const STB_GLOBAL: i64 = 1;
@@ -350,7 +350,7 @@ pub const STB_GLOBAL: i64 = 1;
 
 ---
 
-## STT_NOTYPE:
+## STT_NOTYPE
 
 ```fides
 pub const STT_NOTYPE: i64 = 0;
@@ -360,7 +360,7 @@ pub const STT_NOTYPE: i64 = 0;
 
 ---
 
-## STT_FUNC:
+## STT_FUNC
 
 ```fides
 pub const STT_FUNC: i64 = 2;
@@ -370,7 +370,7 @@ pub const STT_FUNC: i64 = 2;
 
 ---
 
-## STT_SECTION:
+## STT_SECTION
 
 ```fides
 pub const STT_SECTION: i64 = 3;
@@ -380,7 +380,7 @@ pub const STT_SECTION: i64 = 3;
 
 ---
 
-## STT_FILE:
+## STT_FILE
 
 ```fides
 pub const STT_FILE: i64 = 4;
@@ -390,7 +390,7 @@ pub const STT_FILE: i64 = 4;
 
 ---
 
-## SHN_UNDEF:
+## SHN_UNDEF
 
 ```fides
 pub const SHN_UNDEF: i64 = 0;
@@ -400,7 +400,7 @@ pub const SHN_UNDEF: i64 = 0;
 
 ---
 
-## SHN_ABS:
+## SHN_ABS
 
 ```fides
 pub const SHN_ABS: i64 = 0xfff1;
@@ -410,7 +410,7 @@ pub const SHN_ABS: i64 = 0xfff1;
 
 ---
 
-## R_X86_64_64:
+## R_X86_64_64
 
 ```fides
 pub const R_X86_64_64: i64 = 1;
@@ -420,7 +420,7 @@ pub const R_X86_64_64: i64 = 1;
 
 ---
 
-## R_X86_64_PC32:
+## R_X86_64_PC32
 
 ```fides
 pub const R_X86_64_PC32: i64 = 2;
@@ -430,7 +430,7 @@ pub const R_X86_64_PC32: i64 = 2;
 
 ---
 
-## R_X86_64_PLT32:
+## R_X86_64_PLT32
 
 ```fides
 pub const R_X86_64_PLT32: i64 = 4;
@@ -1241,4 +1241,4 @@ pub fn char_from_byte(b: i64) -> str {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

@@ -333,6 +333,18 @@ pub fn take_qualified_calls() -> Vec<str> {
     return calls;
 }
 
+/// FC90: forget what earlier builds' parses left in the parser's
+/// per-build globals: the turbofish calls' type arguments (numbered from 0
+/// again) and whether a parse saw `@secret` or a splice. Called once when a
+/// build or a top-level parse starts (fid serve and lsp parse many programs
+/// in one process), never between the files of one build: the turbofish
+/// numbers of every module of a build index one list.
+pub fn parser_reset_build() {
+    g_turbofish_types = Vec::new();
+    g_saw_secret = false;
+    g_saw_splice = false;
+}
+
 // --- SP9: parses on worker threads -------------------------------------------
 // A Parser made by Parser_side changes none of the globals above: what its
 // parse adds to them is kept in the Parser (own_side, side_*), read out
@@ -559,6 +571,10 @@ pub struct Parser {
     pub pd_sv_keys: Vec<str>,
     pub pd_sv_fields: Vec<Vec<str>>,
     pub pd_disc_consts: Vec<ConstDef>,
+    // BG229: the `abort;` statements parsed so far (a txn whose body added
+    // to it starts with a `__txn_saves()` marker: the lowering saves locals
+    // only for such a txn)
+    pub pd_aborts: i64,
 }
 
 /// SP9: a Parser over `tokens` knowing these struct and enum names (sn_set
@@ -572,6 +588,7 @@ pub fn pd_parser_make(tokens: Vec<Token>, sn: Vec<str>, en: Vec<str>, sn_set: i6
         own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false,
         pd_slice_used: false, pd_slice_names: ",", pd_ref_names: ",",
         pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(),
+        pd_aborts: 0,
     };
 }
 
@@ -4912,14 +4929,25 @@ impl Parser {
             // bits, as Fid holds an address in 64 bits on every target; a
             // `char` is a Unicode scalar value, a u32 (`'a'` fits it)
             if !str_vec_has(self.struct_names, s) && !str_vec_has(self.enum_names, s) {
+                // CN66: the target's pointer width (pd_set_usize_bits): 32
+                // bits on wasm32 and 32-bit ARM, 64 elsewhere
                 if s == "usize" {
+                    if pd_usize_bits() == 32 {
+                        return ParseResultType::Ok(Type::U32);
+                    }
                     return ParseResultType::Ok(Type::U64);
                 }
                 if s == "isize" {
+                    if pd_usize_bits() == 32 {
+                        return ParseResultType::Ok(Type::I32);
+                    }
                     return ParseResultType::Ok(Type::I64);
                 }
+                // CN66: `char` is a type of its own (a Unicode scalar value,
+                // checked as an unsigned 32-bit integer, printed as the
+                // character it is); it was a name for u32
                 if s == "char" {
-                    return ParseResultType::Ok(Type::U32);
+                    return ParseResultType::Ok(Type::Named("char"));
                 }
             }
             return ParseResultType::Ok(Type::Named(s));
@@ -5558,6 +5586,7 @@ impl Parser {
                         var aline: i64 = self.peek_token().line;
                         self.advance();
                         self.advance();
+                        self.pd_aborts = self.pd_aborts + 1;
                         var no_args: Vec<Expr> = Vec::new();
                         return ParseResultStmt::Ok(Stmt::Expr(Expr::Call("__txn_abort", no_args), aline));
                     }
@@ -7516,6 +7545,7 @@ impl Parser {
             }
         }
         var body: Vec<Stmt> = Vec::new();
+        val aborts_before: i64 = self.pd_aborts;
         match self.parse_block() {
             ParseResultStmts::Ok(b) => {
                 body = b;
@@ -7530,6 +7560,19 @@ impl Parser {
             }
             ParseResultUnit::Ok => {
             }
+        }
+        // BG229: a body that can `abort;` (its own or a nested txn's: more
+        // than needed, never less) starts with the marker
+        if self.pd_aborts != aborts_before {
+            var marked: Vec<Stmt> = Vec::new();
+            var no_args2: Vec<Expr> = Vec::new();
+            marked.push(Stmt::Expr(Expr::Call("__txn_saves", no_args2), line));
+            var bi: i64 = 0;
+            while bi < body.len() {
+                marked.push(body.get(bi));
+                bi = bi + 1;
+            }
+            body = marked;
         }
         return ParseResultStmt::Ok(Stmt::Txn(body, line));
     }
@@ -9635,6 +9678,14 @@ impl Parser {
         match k {
             TokenKind::IntLit(n: i64) => {
                 self.advance();
+                // CN66: a character literal in an expression is a `char`
+                // (`n as char`); where an integer is expected it adapts as
+                // an integer literal does (the type checker's literal rules,
+                // the lowering's: it is lowered as the integer it holds).
+                // Patterns keep reading it as an integer.
+                if tok.ch {
+                    return ParseResultExpr::Ok(Expr::Cast(Box::new(Expr::IntLit(n)), Type::Named("char")));
+                }
                 return ParseResultExpr::Ok(Expr::IntLit(n));
             }
             _ => {
@@ -11064,6 +11115,30 @@ impl Parser {
                 }
                 // Re-lex and parse the expression
                 var sub_lexer: Lexer = Lexer::new(parse_src);
+                // FC81: the expression's tokens count from its place in the
+                // source (after `f"` and the text before the brace), as
+                // parse_expression_source does for a splice: an error in it
+                // points inside the f-string, not at 1:1. A byte the lexer
+                // decoded from a two-character escape (`\n`, `\t`, `\r`,
+                // `\"`, and the `\` pairs of BG209) takes two columns.
+                var fc_col: i64 = col + 2;
+                var fc_k: i64 = 0;
+                var fc_start: i64 = e_end - str_len(expr_src);
+                while fc_k < fc_start {
+                    var fc_b: i64 = str_byte_at(raw, fc_k);
+                    if fc_b == 92 && fc_k + 1 < fc_start {
+                        fc_col = fc_col + 2;
+                        fc_k = fc_k + 2;
+                    } else {
+                        if fc_b == 10 || fc_b == 9 || fc_b == 13 || fc_b == 34 {
+                            fc_col = fc_col + 1;
+                        }
+                        fc_col = fc_col + 1;
+                        fc_k = fc_k + 1;
+                    }
+                }
+                sub_lexer.line = line;
+                sub_lexer.col = fc_col;
                 // SP9: on a worker thread, a keyword cache of its own
                 // (0, the shared one, otherwise)
                 sub_lexer.own_kw = self.own_kw;
@@ -11073,7 +11148,14 @@ impl Parser {
                 if sub_lexer.errors.len() > 0 {
                     return ParseResultExpr::Err("Parse error at " + int_to_str(line) + ":" + int_to_str(col) + ": in the f-string expression `{" + expr_src + "}`: " + parse_fstr_lex_fix(sub_lexer.errors.get(0)));
                 }
-                var sub_parser: Parser = Parser::new(sub_tokens);
+                // FC81: the program's struct, enum and alias names (a fresh
+                // Parser::new knew only the compiler's own), as
+                // parse_expression_source passes them
+                var sub_parser: Parser = pd_parser_make(sub_tokens, self.struct_names, self.enum_names, self.struct_name_set, self.enum_name_set);
+                sub_parser.alias_set = self.alias_set;
+                sub_parser.pd_unit_structs = self.pd_unit_structs;
+                sub_parser.pd_tuple_structs = self.pd_tuple_structs;
+                sub_parser.pd_any_tuple_struct = self.pd_any_tuple_struct;
                 // SP9: a parse on a worker thread: the expression's parse
                 // reads and adds to this parse's import set, calls and
                 // numbers (side_*), and hands them back after
@@ -12709,7 +12791,16 @@ fn pd_infer_vec_lets(stmts: Vec<Stmt>) -> Vec<Stmt> {
                     while j < stmts.len() && type_eq_infer(et) {
                         et = pd_push_lit_type(stmts.get(j), name, decl_names, decl_types);
                         pd_note_decl(stmts.get(j), &mut decl_names, &mut decl_types);
-                        j = j + 1;
+                        // CN45: the first push decides; one whose type is
+                        // not seen here (`v.push(1)`, `v.push(f())`) leaves
+                        // it to the type checker, not to a later push (a
+                        // later `v.push("two")` typed the Vec as Vec<str>
+                        // and the error blamed the first push)
+                        if type_eq_infer(et) && pd_is_direct_push(stmts.get(j), name) {
+                            j = stmts.len();
+                        } else {
+                            j = j + 1;
+                        }
                     }
                     if !type_eq_infer(et) {
                         var targs: Vec<Type> = Vec::new();
@@ -13369,15 +13460,33 @@ fn pd_array_lit_type(elements: Vec<Expr>) -> Type {
         _ => {
         }
     }
-    val lt: Type = pd_lit_type(first);
-    match lt {
-        Type::Infer => {
-            return Type::I64;
-        }
-        _ => {
-        }
+    // CN58: anything else (`[x, y]` of variables, calls): not known here;
+    // the type checker and the lowering take the first element's type
+    return pd_lit_type(first);
+}
+
+/// CN66: the width of `usize`/`isize` for the target being compiled (set
+/// before any parse by compiler.fd from g_cfg_arch: 32 on wasm32 and 32-bit
+/// ARM, 64 on every other target).
+var g_pd_usize_bits: i64 = 64;
+
+pub fn pd_set_usize_bits(arch: str) {
+    var bits: i64 = 64;
+    if arch == "wasm32" || arch == "arm" || arch == "riscv32" || arch == "x86" {
+        bits = 32;
     }
-    return lt;
+    g_pd_usize_bits = bits;
+}
+
+fn pd_usize_bits() -> i64 {
+    var b: i64 = 64;
+    // SAFETY: g_pd_usize_bits is set by pd_set_usize_bits on the main thread
+    // before any parse starts (build_program_with_path_borrowck,
+    // parse_source); the parse workers only read it afterwards
+    unsafe {
+        b = g_pd_usize_bits;
+    }
+    return b;
 }
 
 /// CN58: an array literal given to a `[T; n]` takes `T` as its element type.
@@ -13506,6 +13615,32 @@ fn pd_arg_type(e: Expr, decl_names: Vec<str>, decl_types: Vec<Type>) -> Type {
 
 /// The literal type pushed onto `name` by statement `st` (searching nested
 /// blocks), or Infer.
+/// CN45: whether `st` is `name.push(...)` itself (as a statement).
+fn pd_is_direct_push(st: Stmt, name: str) -> bool {
+    match st {
+        Stmt::Expr(e, _) => {
+            match e {
+                Expr::MethodCall(recv, m, args) => {
+                    if m == "push" && args.len() == 1 {
+                        match box_expr_deref(recv) {
+                            Expr::Ident(rn) => {
+                                return rn == name;
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 fn pd_push_lit_type(st: Stmt, name: str, decl_names: Vec<str>, decl_types: Vec<Type>) -> Type {
     match st {
         Stmt::Expr(e, _) => {
@@ -14550,7 +14685,12 @@ pub var g_pp_plan: Vec<Vec<i64>> = Vec::new();
 
 /// `s` in a buffer of its own: it shares no owner count with `s`.
 fn pp_own_str(s: str) -> str {
-    return p_str_adopt(p_str_send_copy(s as i64));
+    var out: str = "";
+    // SAFETY: p_str_send_copy gives a new counted string no one else owns; p_str_adopt hands that one block to `out`.
+    unsafe {
+        out = p_str_adopt(p_str_send_copy(s as i64));
+    }
+    return out;
 }
 
 fn pp_word_byte(c: i64) -> bool {

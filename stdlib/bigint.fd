@@ -1,7 +1,10 @@
 // Fides BigInt standard library
 //
 // Arbitrary-precision signed integers in pure Fides.
-// Limbs are base 10^9 stored little-endian in a Vec<i64>;
+// Limbs are base 2^30 stored little-endian in a Vec<i64> (10^9 until
+// Dec 2, CN26: a power of two splits a limb product with a shift and a mask
+// instead of a division by 10^9, 2-4x faster on every backend; every
+// product of two limbs plus two carries still fits an i64);
 // `neg` is the sign flag. Zero is always neg=false, len 1 limb = 0.
 //
 // Operations: from/to str & i64, compare, add, sub, mul, divmod,
@@ -17,7 +20,7 @@ use vec;
 use string;
 // ─── Representation ─────────────────────────────────────────────────────
 
-/// A big integer: little-endian base-1e9 limbs + sign.
+/// A big integer: little-endian base-2^30 limbs + sign.
 /// Invariant: no trailing zero limbs (except the value 0 → limbs [0]).
 ///
 /// Example:
@@ -44,7 +47,7 @@ struct LimbDiv {
 }
 
 fn bi_base() -> i64 {
-    return 1000000000;
+    return 1073741824;
 }
 
 /// The BigInt 0.
@@ -135,6 +138,9 @@ pub fn bigint_from_str(s: str) -> BigInt {
     var r: BigInt = bigint_zero();
     var i: i64 = 0;
     var n: i64 = str_len(t);
+    // nine digits at a time: r = r 10^k + the k digits
+    var chunk: i64 = 0;
+    var scale: i64 = 1;
     while i < n {
         var c: i64 = str_byte_at(t, i);
         if c < 48 || c > 57 {
@@ -142,8 +148,19 @@ pub fn bigint_from_str(s: str) -> BigInt {
             // (BG311; the character was skipped, "12a34" gave 1234)
             return bigint_zero();
         }
-        r = bigint_add_i64(bigint_mul_i64(r, 10), c - 48);
+        chunk = chunk * 10 + (c - 48);
+        scale = scale * 10;
+        if scale == 1000000000 {
+            bigint_mul_i64_in(&mut r, scale);
+            bigint_add_mul_i64_in(&mut r, bigint_from_i64(chunk), 1);
+            chunk = 0;
+            scale = 1;
+        }
         i = i + 1;
+    }
+    if scale > 1 {
+        bigint_mul_i64_in(&mut r, scale);
+        bigint_add_mul_i64_in(&mut r, bigint_from_i64(chunk), 1);
     }
     if !bigint_is_zero(r) {
         r.neg = neg;
@@ -159,16 +176,31 @@ pub fn bigint_to_str(a: BigInt) -> str {
     if bigint_is_zero(a) {
         return "0";
     }
-    var out: str = int_to_str(a.limbs.get(a.limbs.len() - 1));
-    var i: i64 = a.limbs.len() - 2;
-    while i >= 0 {
-        out = out + int_to_str_padded(a.limbs.get(i), 9);
-        i = i - 1;
+    // the nine-digit groups, lowest first: a copy divided by 10^9 in place
+    // until nothing is left
+    var w: BigInt = bigint_zero();
+    bigint_copy_in(&mut w, a);
+    var n: i64 = w.limbs.len();
+    val p: i64 = bi_wr(&mut w.limbs);
+    var groups: Vec = Vec::new();
+    while n > 0 {
+        groups.push(bi_div_small_at(p, n, 1000000000));
+        while n > 0 && bi_ld(p, n - 1) == 0 {
+            n = n - 1;
+        }
     }
+    var sb: StringBuilder = StringBuilder::new();
     if a.neg {
-        out = "-" + out;
+        sb.append_char(45);
     }
-    return out;
+    var g: i64 = groups.len() - 1;
+    sb.append_int(groups.get(g));
+    g = g - 1;
+    while g >= 0 {
+        sb.append_str(int_to_str_padded(groups.get(g), 9));
+        g = g - 1;
+    }
+    return sb.to_str();
 }
 
 /// Hex string form ("0x..." or "-0x...").
@@ -181,20 +213,36 @@ pub fn bigint_to_hex(a: BigInt) -> str {
         return "0x0";
     }
     var digits: str = "0123456789abcdef";
-    // repeated divmod by 16
-    var rem: BigInt = a;
-    rem.neg = false;
-    var out: str = "";
-    var sixteen: BigInt = bigint_from_i64(16);
-    while !bigint_is_zero(rem) {
-        var dm: BigDiv = bigint_divmod(rem, sixteen);
-        out = str_slice(digits, dm.r.limbs.get(0), dm.r.limbs.get(0) + 1) + out;
-        rem = dm.q;
-    }
+    // four bits at a time from the top, the bits read across limbs
+    // (30 bits each)
+    val bits: i64 = a.limbs.len() * 30;
+    var sb: StringBuilder = StringBuilder::new();
     if a.neg {
-        return "-0x" + out;
+        sb.append_str("-0x");
+    } else {
+        sb.append_str("0x");
     }
-    return "0x" + out;
+    var pos: i64 = ((bits + 3) / 4) * 4 - 4;
+    var started: bool = false;
+    while pos >= 0 {
+        var nib: i64 = 0;
+        var k: i64 = 3;
+        while k >= 0 {
+            val bit: i64 = pos + k;
+            if bit < bits {
+                nib = nib * 2 + ((a.limbs.get(bit / 30) >> (bit % 30)) & 1);
+            } else {
+                nib = nib * 2;
+            }
+            k = k - 1;
+        }
+        if nib != 0 || started {
+            sb.append_str(str_slice(digits, nib, nib + 1));
+            started = true;
+        }
+        pos = pos - 4;
+    }
+    return sb.to_str();
 }
 
 /// Lossy small-int conversion (clamps into i64 range naturally via mod).
@@ -291,61 +339,145 @@ pub fn bigint_gt(a: BigInt, b: BigInt) -> bool {
 
 // ─── Unsigned limb arithmetic ───────────────────────────────────────────
 
-fn bi_add_abs(a: Vec, b: Vec) -> Vec {
-    var out: Vec = Vec::new();
-    var carry: i64 = 0;
-    var bse: i64 = bi_base();
-    var n: i64 = a.len();
-    if b.len() > n {
-        n = b.len();
+/// The limb loops below are @wrapping: every value in them is bounded by the
+// representation (limbs below 2^30, a small factor below 2^31: a product
+// plus a limb and a carry stays below 2^62), so no operation can overflow
+// and the overflow checks only cost time. A limb sum or product is split
+// with `& BI_MASK` and `>> 30` (an arithmetic shift: a negative t gives the
+// floor, so one signed carry does subtraction too). They read and write the
+// limbs through the address of limb 0 (CN26: a Vec get/set/push per limb
+// cost 3-8 ns, a pointer load or store under 1): bi_rd for a Vec only read,
+// bi_wr for one written, which first makes the buffer this Vec's own (core's
+// Vec_elem_addr, copy-on-write). Every limb Vec has at least one limb.
+
+// The address of limb 0 of `l`, to read it
+fn bi_rd(l: Vec) -> i64 {
+    return Vec_elem_addr(l as i64, 0, 0, 0);
+}
+
+// The address of limb 0 of `l`, to write it (the buffer made l's own)
+fn bi_wr(l: &mut Vec) -> i64 {
+    return Vec_elem_addr((*l) as i64, 0, 1, 0);
+}
+
+// Limb `i` at address `p` + 8 i (inside the Vec whose limb 0 is at p)
+fn bi_ld(p: i64, i: i64) -> i64 {
+    val q: *mut i64 = (p + i * 8) as *mut i64;
+    var x: i64 = 0;
+    // SAFETY: callers pass the address bi_rd/bi_wr gave and an index below
+    // that Vec's length.
+    unsafe {
+        x = *q;
     }
+    return x;
+}
+
+fn bi_add_abs(a: Vec, b: Vec) -> Vec {
+    if a.len() >= b.len() {
+        return bi_add_long(a, b);
+    }
+    return bi_add_long(b, a);
+}
+
+// |a| + |b| for a.len() >= b.len()
+@wrapping
+fn bi_add_long(a: Vec, b: Vec) -> Vec {
+    val na: i64 = a.len();
+    val nb: i64 = b.len();
+    var out: Vec = Vec::filled(na + 1, 0);
+    val pa: i64 = bi_rd(a);
+    val pb: i64 = bi_rd(b);
+    val po: i64 = bi_wr(&mut out);
+    var carry: i64 = 0;
     var i: i64 = 0;
-    while i < n {
-        var x: i64 = 0;
-        var y: i64 = 0;
-        if i < a.len() {
-            x = a.get(i);
+    while i < nb {
+        // SAFETY: i < nb <= na reads a and b inside their lengths; out
+        // holds na + 1 limbs.
+        unsafe {
+            val s: i64 = *((pa + i * 8) as *mut i64) + *((pb + i * 8) as *mut i64) + carry;
+            *((po + i * 8) as *mut i64) = s & 1073741823;
+            carry = s >> 30;
         }
-        if i < b.len() {
-            y = b.get(i);
+        i = i + 1;
+    }
+    while i < na {
+        // SAFETY: i < na inside a; out holds na + 1 limbs.
+        unsafe {
+            val s2: i64 = *((pa + i * 8) as *mut i64) + carry;
+            *((po + i * 8) as *mut i64) = s2 & 1073741823;
+            carry = s2 >> 30;
         }
-        var s: i64 = x + y + carry;
-        if s >= bse {
-            s = s - bse;
-            carry = 1;
-        } else {
-            carry = 0;
-        }
-        out.push(s);
         i = i + 1;
     }
     if carry > 0 {
-        out.push(carry);
+        // SAFETY: limb na of the na + 1 out holds.
+        unsafe {
+            *((po + na * 8) as *mut i64) = carry;
+        }
+    } else {
+        out.pop();
     }
     return out;
 }
 
 // |a| - |b|, requires |a| >= |b|.
+@wrapping
 fn bi_sub_abs(a: Vec, b: Vec) -> Vec {
-    var out: Vec = Vec::new();
-    var borrow: i64 = 0;
-    var bse: i64 = bi_base();
+    val na: i64 = a.len();
+    val nb: i64 = b.len();
+    var out: Vec = Vec::filled(na, 0);
+    val pa: i64 = bi_rd(a);
+    val pb: i64 = bi_rd(b);
+    val po: i64 = bi_wr(&mut out);
+    // the signed carry: 0 or -1 (a borrow)
+    var c: i64 = 0;
     var i: i64 = 0;
-    while i < a.len() {
-        var x: i64 = a.get(i) - borrow;
-        var y: i64 = 0;
-        if i < b.len() {
-            y = b.get(i);
+    while i < nb {
+        // SAFETY: i < nb <= na reads a and b inside their lengths and writes
+        // out (na limbs) inside it.
+        unsafe {
+            val d: i64 = *((pa + i * 8) as *mut i64) - *((pb + i * 8) as *mut i64) + c;
+            *((po + i * 8) as *mut i64) = d & 1073741823;
+            c = d >> 30;
         }
-        var d: i64 = x - y;
-        if d < 0 {
-            d = d + bse;
-            borrow = 1;
-        } else {
-            borrow = 0;
-        }
-        out.push(d);
         i = i + 1;
+    }
+    while i < na {
+        // SAFETY: i < na inside a and out.
+        unsafe {
+            val d2: i64 = *((pa + i * 8) as *mut i64) + c;
+            *((po + i * 8) as *mut i64) = d2 & 1073741823;
+            c = d2 >> 30;
+        }
+        i = i + 1;
+    }
+    bi_norm(&mut out);
+    return out;
+}
+
+// |l| * s for 0 < s < 2^31, as new limbs (no leading zero when l has none)
+@wrapping
+fn bi_mul_small_limbs(l: Vec, s: i64) -> Vec {
+    val n: i64 = l.len();
+    var out: Vec = Vec::filled(n + 2, 0);
+    val pl: i64 = bi_rd(l);
+    val po: i64 = bi_wr(&mut out);
+    var carry: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        // SAFETY: i < n inside l; out holds n + 2 limbs.
+        unsafe {
+            val cur: i64 = *((pl + i * 8) as *mut i64) * s + carry;
+            *((po + i * 8) as *mut i64) = cur & 1073741823;
+            carry = cur >> 30;
+        }
+        i = i + 1;
+    }
+    // the carry is below 2^31: at most two more limbs
+    // SAFETY: limbs n and n + 1 of the n + 2 out holds.
+    unsafe {
+        *((po + n * 8) as *mut i64) = carry & 1073741823;
+        *((po + (n + 1) * 8) as *mut i64) = carry >> 30;
     }
     bi_norm(&mut out);
     return out;
@@ -415,7 +547,8 @@ pub fn bigint_abs(a: BigInt) -> BigInt {
     };
 }
 
-/// a * b (schoolbook — products stay < 10^18, safely in i64).
+/// a * b (schoolbook: a limb product plus a limb and a carry stays below
+/// 2^61, safely in i64).
 ///
 /// Example:
 ///   assert_eq(bigint_to_str(bigint_mul(bigint_from_i64(-3), bigint_from_i64(4))), "-12");
@@ -423,43 +556,55 @@ pub fn bigint_mul(a: BigInt, b: BigInt) -> BigInt {
     if bigint_is_zero(a) || bigint_is_zero(b) {
         return bigint_zero();
     }
-    var bse: i64 = bi_base();
-    var n: i64 = a.limbs.len();
-    var m: i64 = b.limbs.len();
-    var out: Vec = Vec::new();
+    return BigInt {
+        limbs: bi_mul_limbs(a.limbs, b.limbs), neg: a.neg != b.neg
+    };
+}
+
+// |a| * |b|, schoolbook
+@wrapping
+fn bi_mul_limbs(a: Vec, b: Vec) -> Vec {
+    val n: i64 = a.len();
+    val m: i64 = b.len();
+    var out: Vec = Vec::filled(n + m, 0);
+    val pa: i64 = bi_rd(a);
+    val pb: i64 = bi_rd(b);
+    val po: i64 = bi_wr(&mut out);
     var i: i64 = 0;
-    while i < n + m {
-        out.push(0);
-        i = i + 1;
-    }
-    i = 0;
     while i < n {
         var carry: i64 = 0;
-        var x: i64 = a.limbs.get(i);
+        val x: i64 = bi_ld(pa, i);
         var j: i64 = 0;
         while j < m {
-            var cur: i64 = out.get(i + j) + x * b.limbs.get(j) + carry;
-            out.set(i + j, cur % bse);
-            carry = cur / bse;
+            // SAFETY: j < m inside b; i + j < n + m inside out.
+            unsafe {
+                val op: *mut i64 = (po + (i + j) * 8) as *mut i64;
+                val cur: i64 = *op + x * *((pb + j * 8) as *mut i64) + carry;
+                *op = cur & 1073741823;
+                carry = cur >> 30;
+            }
             j = j + 1;
         }
         var k: i64 = i + m;
         while carry > 0 {
-            var cur2: i64 = out.get(k) + carry;
-            out.set(k, cur2 % bse);
-            carry = cur2 / bse;
+            // SAFETY: the product is below 2^(30 (n + m)), so the carry
+            // stops before limb n + m: k < n + m inside out.
+            unsafe {
+                val op2: *mut i64 = (po + k * 8) as *mut i64;
+                val cur2: i64 = *op2 + carry;
+                *op2 = cur2 & 1073741823;
+                carry = cur2 >> 30;
+            }
             k = k + 1;
         }
         i = i + 1;
     }
     bi_norm(&mut out);
-    return BigInt {
-        limbs: out, neg: a.neg != b.neg
-    };
+    return out;
 }
 
-/// a * small (|small| < 2^62 or so; products < 10^18 for |small| < 10^9
-/// guaranteed, larger smalls work but multiply limb-wise).
+/// a * small, any i64 `small` (|small| < 2^31 is one pass over the limbs;
+/// a larger one goes through bigint_mul).
 ///
 /// Example:
 ///   assert_eq(bigint_to_str(bigint_mul_i64(bigint_from_str("500000000000"), 4)), "2000000000000");
@@ -467,28 +612,17 @@ pub fn bigint_mul_i64(a: BigInt, small: i64) -> BigInt {
     if small == 0 || bigint_is_zero(a) {
         return bigint_zero();
     }
+    if small >= 2147483648 || small <= -2147483648 {
+        return bigint_mul(a, bigint_from_i64(small));
+    }
     var s: i64 = small;
     var neg: bool = a.neg;
     if s < 0 {
         neg = !neg;
         s = 0 - s;
     }
-    var bse: i64 = bi_base();
-    var out: Vec = Vec::new();
-    var carry: i64 = 0;
-    var i: i64 = 0;
-    while i < a.limbs.len() {
-        var cur: i64 = a.limbs.get(i) * s + carry;
-        out.push(cur % bse);
-        carry = cur / bse;
-        i = i + 1;
-    }
-    while carry > 0 {
-        out.push(carry % bse);
-        carry = carry / bse;
-    }
     return BigInt {
-        limbs: out, neg: neg
+        limbs: bi_mul_small_limbs(a.limbs, s), neg: neg
     };
 }
 
@@ -500,29 +634,282 @@ pub fn bigint_add_i64(a: BigInt, small: i64) -> BigInt {
     return bigint_add(a, bigint_from_i64(small));
 }
 
-// ─── Division (Knuth algorithm D, base 10^9) ────────────────────────────
+// ─── In place (CN26) ────────────────────────────────────────────────────
+// The functions above make a new BigInt each; these change `a` in its own
+// limbs, which allocates nothing unless `a` grows past its capacity. A loop
+// that updates a few big numbers (a spigot, a series) spends its time on
+// the limbs and not on allocating and freeing them.
+
+/// a = b, reusing a's limbs.
+///
+/// Example:
+///   var t = bigint_zero();
+///   bigint_copy_in(&mut t, bigint_from_str("123456789012345678901"));
+///   assert_eq(bigint_to_str(t), "123456789012345678901");
+pub fn bigint_copy_in(a: &mut BigInt, b: BigInt) {
+    val nb: i64 = b.limbs.len();
+    a.limbs.truncate(nb);
+    while a.limbs.len() < nb {
+        a.limbs.push(0);
+    }
+    val pa: i64 = bi_wr(&mut a.limbs);
+    val pb: i64 = bi_rd(b.limbs);
+    // SAFETY: both Vecs hold nb limbs (core's p_mem_copy: memcpy natively)
+    unsafe {
+        p_mem_copy(pa, pb, nb * 8);
+    }
+    a.neg = b.neg;
+}
+
+/// a = a * small, in place (any i64 `small`).
+///
+/// Example:
+///   var x = bigint_from_i64(123456789);
+///   bigint_mul_i64_in(&mut x, -1000);
+///   assert_eq(bigint_to_str(x), "-123456789000");
+pub fn bigint_mul_i64_in(a: &mut BigInt, small: i64) {
+    if small >= 2147483648 || small <= -2147483648 {
+        val r: BigInt = bigint_mul_i64(*a, small);
+        bigint_copy_in(a, r);
+        return;
+    }
+    if small == 0 || bigint_is_zero(*a) {
+        a.limbs.truncate(1);
+        a.limbs.set(0, 0);
+        a.neg = false;
+        return;
+    }
+    var s: i64 = small;
+    if s < 0 {
+        a.neg = !a.neg;
+        s = 0 - s;
+    }
+    val carry: i64 = bi_mul_small_at(bi_wr(&mut a.limbs), a.limbs.len(), s);
+    // below 2^31: at most two more limbs
+    if carry > 0 {
+        a.limbs.push(carry & 1073741823);
+        if (carry >> 30) > 0 {
+            a.limbs.push(carry >> 30);
+        }
+    }
+}
+
+// The n limbs at p times s (0 < s < 2^31), in place; the carry out (below
+// 2^31)
+@wrapping
+fn bi_mul_small_at(p: i64, n: i64, s: i64) -> i64 {
+    var carry: i64 = 0;
+    // an address stepped by 8, not p + 8 i: the native backends keep the
+    // loop shorter (CN26: 0.9 against 1.4 ns a limb with --nat)
+    var a: i64 = p;
+    val end: i64 = p + n * 8;
+    while a < end {
+        // SAFETY: p <= a < p + 8 n: the caller's n limbs at p.
+        unsafe {
+            val q: *mut i64 = a as *mut i64;
+            val cur: i64 = *q * s + carry;
+            *q = cur & 1073741823;
+            carry = cur >> 30;
+        }
+        a = a + 8;
+    }
+    return carry;
+}
+
+// The n limbs at p divided by d (0 < d < 2^30), in place, from the top; the
+// remainder
+@wrapping
+fn bi_div_small_at(p: i64, n: i64, d: i64) -> i64 {
+    var rem: i64 = 0;
+    var i: i64 = n - 1;
+    while i >= 0 {
+        // SAFETY: 0 <= i < n: the caller's n limbs at p.
+        unsafe {
+            val q: *mut i64 = (p + i * 8) as *mut i64;
+            val cur: i64 = (rem << 30) + *q;
+            val qd: i64 = cur / d;
+            *q = qd;
+            rem = cur - qd * d;
+        }
+        i = i - 1;
+    }
+    return rem;
+}
+
+/// a = a + b, in place.
+///
+/// Example:
+///   var x = bigint_from_i64(5);
+///   bigint_add_in(&mut x, bigint_from_i64(-7));
+///   assert_eq(bigint_to_i64(x), -2);
+pub fn bigint_add_in(a: &mut BigInt, b: BigInt) {
+    bigint_add_mul_i64_in(a, b, 1);
+}
+
+/// a = a - b, in place.
+///
+/// Example:
+///   var x = bigint_from_i64(5);
+///   bigint_sub_in(&mut x, bigint_from_i64(7));
+///   assert_eq(bigint_to_i64(x), -2);
+pub fn bigint_sub_in(a: &mut BigInt, b: BigInt) {
+    bigint_add_mul_i64_in(a, b, -1);
+}
+
+/// a = a + b * small, in place, in one pass over the limbs (any i64
+/// `small`; `a` and `b` are different values).
+///
+/// Example:
+///   var acc = bigint_from_i64(100);
+///   bigint_add_mul_i64_in(&mut acc, bigint_from_i64(7), -30);
+///   assert_eq(bigint_to_i64(acc), -110);
+pub fn bigint_add_mul_i64_in(a: &mut BigInt, b: BigInt, small: i64) {
+    if small == 0 || bigint_is_zero(b) {
+        return;
+    }
+    if small >= 2147483648 || small <= -2147483648 || bigint_is_zero(*a) {
+        val r: BigInt = bigint_add(*a, bigint_mul_i64(b, small));
+        bigint_copy_in(a, r);
+        return;
+    }
+    // |a| + |b| s', s' = s when b s has a's sign, -s otherwise
+    var s: i64 = small;
+    if b.neg != a.neg {
+        s = 0 - s;
+    }
+    val nb: i64 = b.limbs.len();
+    // room for every limb of b s (two more than b's) and the carry out
+    while a.limbs.len() < nb + 2 {
+        a.limbs.push(0);
+    }
+    val na: i64 = a.limbs.len();
+    val pa: i64 = bi_wr(&mut a.limbs);
+    val c: i64 = bi_axpy_at(pa, na, bi_rd(b.limbs), nb, s);
+    if c > 0 {
+        a.limbs.push(c);
+    } else if c < 0 {
+        // |b s| was the larger: the limbs hold 2^(30 na) - (|b s| - |a|)
+        bi_negate_at(pa, na);
+        a.neg = !a.neg;
+    }
+    bi_norm(&mut a.limbs);
+    if bigint_is_zero(*a) {
+        a.neg = false;
+    }
+}
+
+// The na limbs at pa plus the nb limbs at pb times s (|s| < 2^31, na >
+// nb + 1), in place, with one signed carry (the arithmetic shift floors);
+// the carry out of limb na - 1: 0, 1 (the sum needs one more limb) or -1
+// (the difference is negative: the limbs hold it plus 2^(30 na)).
+@wrapping
+fn bi_axpy_at(pa: i64, na: i64, pb: i64, nb: i64, s: i64) -> i64 {
+    var c: i64 = 0;
+    // addresses stepped by 8 (see bi_mul_small_at)
+    var x: i64 = pa;
+    var y: i64 = pb;
+    val yend: i64 = pb + nb * 8;
+    while y < yend {
+        // SAFETY: y < pb + 8 nb inside b, and x = pa + (y - pb) inside a
+        // (nb < na).
+        unsafe {
+            val q: *mut i64 = x as *mut i64;
+            val t: i64 = *q + *(y as *mut i64) * s + c;
+            *q = t & 1073741823;
+            c = t >> 30;
+        }
+        x = x + 8;
+        y = y + 8;
+    }
+    var i: i64 = nb;
+    while c != 0 && i < na {
+        // SAFETY: i < na: inside a.
+        unsafe {
+            val q2: *mut i64 = (pa + i * 8) as *mut i64;
+            val t2: i64 = *q2 + c;
+            *q2 = t2 & 1073741823;
+            c = t2 >> 30;
+        }
+        i = i + 1;
+    }
+    return c;
+}
+
+// 2^(30 n) minus the n limbs at p (which are not all zero), in place
+@wrapping
+fn bi_negate_at(p: i64, n: i64) {
+    var c: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        // SAFETY: i < n: inside the n limbs at p.
+        unsafe {
+            val q: *mut i64 = (p + i * 8) as *mut i64;
+            val t: i64 = c - *q;
+            *q = t & 1073741823;
+            c = t >> 30;
+        }
+        i = i + 1;
+    }
+}
+
+// ─── Division (Knuth algorithm D, base 2^30) ────────────────────────────
 
 // |u| / d where 0 < d < base; returns {q_limbs, remainder_i64}
 fn bi_divmod_small(u: Vec, d: i64) -> LimbDiv {
-    var q: Vec = Vec::new();
-    var i: i64 = 0;
-    while i < u.len() {
-        q.push(0);
-        i = i + 1;
-    }
-    var rem: i64 = 0;
-    var bse: i64 = bi_base();
-    i = u.len() - 1;
-    while i >= 0 {
-        var cur: i64 = rem * bse + u.get(i);
-        q.set(i, cur / d);
-        rem = cur % d;
-        i = i - 1;
-    }
-    bi_norm(&mut q);
+    var q: BigInt = bigint_zero();
+    bigint_copy_in(&mut q, BigInt {
+        limbs: u, neg: false
+    });
+    val rem: i64 = bi_div_small_at(bi_wr(&mut q.limbs), q.limbs.len(), d);
+    bi_norm(&mut q.limbs);
     return LimbDiv {
-        q: q, r: rem
+        q: q.limbs, r: rem
     };
+}
+
+// The top three limbs of l (l.len() >= 3) as a double: l / 2^(30 (len - 3)),
+// to a relative error below 2^-51 (what is left out is below 2^-60 of it)
+fn bi_top3(l: Vec) -> f64 {
+    val n: i64 = l.len();
+    return ((l.get(n - 1) as f64) * 1073741824.0 + (l.get(n - 2) as f64)) * 1073741824.0 + (l.get(n - 3) as f64);
+}
+
+// CN26: |a| / |b| from the top limbs alone, when that is certain: both have
+// at least 3 limbs, |a| at most one limb longer than |b|, and the quotient
+// below 10^9. The double ratio is then within 10^-6 of the true one (a
+// relative error below 2^-49 on a value below 10^9), so when its fraction
+// is not within 10^-4 of a whole number, its floor is the quotient. -1 when
+// that does not hold: the caller divides limb by limb. The spigot's
+// quotients (pidigits: a digit, from numbers of thousands of limbs) cost
+// O(1) instead of a long division.
+fn bi_quot_top(a: Vec, b: Vec) -> i64 {
+    val la: i64 = a.len();
+    val lb: i64 = b.len();
+    if lb < 3 || la < lb || la > lb + 1 {
+        return -1;
+    }
+    var q: f64 = bi_top3(a) / bi_top3(b);
+    if la > lb {
+        q = q * 1073741824.0;
+    }
+    if q >= 999999999.0 {
+        return -1;
+    }
+    val qi: i64 = q as i64;
+    val frac: f64 = q - (qi as f64);
+    if frac < 0.0001 || frac > 0.9999 {
+        return -1;
+    }
+    return qi;
+}
+
+// The BigInt q (q >= 0) with the sign `neg` has when q != 0
+fn bi_from_small(q: i64, neg: bool) -> BigInt {
+    var r: BigInt = bigint_from_i64(q);
+    if q != 0 {
+        r.neg = neg;
+    }
+    return r;
 }
 
 /// divmod: a = q*b + r, 0 <= |r| < |b| (r takes a's sign).
@@ -541,6 +928,20 @@ pub fn bigint_divmod(a: BigInt, b: BigInt) -> BigDiv {
     if bi_cmp_abs(a, b) < 0 {
         return BigDiv {
             q: bigint_zero(), r: a
+        };
+    }
+    val qt: i64 = bi_quot_top(a.limbs, b.limbs);
+    if qt > 0 {
+        // the remainder |a| - qt |b|, which is below |b| (|a| >= |b| here,
+        // so the quotient is at least 1)
+        var rt: BigInt = BigInt {
+            limbs: bi_sub_abs(a.limbs, bi_mul_small_limbs(b.limbs, qt)), neg: a.neg
+        };
+        if bigint_is_zero(rt) {
+            rt.neg = false;
+        }
+        return BigDiv {
+            q: bi_from_small(qt, a.neg != b.neg), r: rt
         };
     }
     var bse: i64 = bi_base();
@@ -689,6 +1090,11 @@ pub fn bigint_divmod(a: BigInt, b: BigInt) -> BigDiv {
 ///   var q = bigint_div(bigint_from_str("100000000000000000000"), bigint_from_i64(7));
 ///   assert_eq(bigint_to_str(q), "14285714285714285714");
 pub fn bigint_div(a: BigInt, b: BigInt) -> BigInt {
+    // a small quotient the top limbs fix needs no remainder (CN26)
+    val qt: i64 = bi_quot_top(a.limbs, b.limbs);
+    if qt >= 0 {
+        return bi_from_small(qt, a.neg != b.neg);
+    }
     return bigint_divmod(a, b).q;
 }
 

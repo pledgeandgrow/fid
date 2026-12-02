@@ -4,26 +4,26 @@
 
 ## Contents
 
-- [ASN1_BOOLEAN:](#ASN1_BOOLEAN:) (const)
-- [ASN1_INTEGER:](#ASN1_INTEGER:) (const)
-- [ASN1_BIT_STRING:](#ASN1_BIT_STRING:) (const)
-- [ASN1_OCTET_STRING:](#ASN1_OCTET_STRING:) (const)
-- [ASN1_NULL:](#ASN1_NULL:) (const)
-- [ASN1_OID:](#ASN1_OID:) (const)
-- [ASN1_ENUMERATED:](#ASN1_ENUMERATED:) (const)
-- [ASN1_UTF8_STRING:](#ASN1_UTF8_STRING:) (const)
-- [ASN1_SEQUENCE:](#ASN1_SEQUENCE:) (const)
-- [ASN1_SET:](#ASN1_SET:) (const)
-- [ASN1_PRINTABLE_STRING:](#ASN1_PRINTABLE_STRING:) (const)
-- [ASN1_T61_STRING:](#ASN1_T61_STRING:) (const)
-- [ASN1_IA5_STRING:](#ASN1_IA5_STRING:) (const)
-- [ASN1_UTC_TIME:](#ASN1_UTC_TIME:) (const)
-- [ASN1_GENERALIZED_TIME:](#ASN1_GENERALIZED_TIME:) (const)
-- [ASN1_BMP_STRING:](#ASN1_BMP_STRING:) (const)
-- [ASN1_CLASS_UNIVERSAL:](#ASN1_CLASS_UNIVERSAL:) (const)
-- [ASN1_CLASS_APPLICATION:](#ASN1_CLASS_APPLICATION:) (const)
-- [ASN1_CLASS_CONTEXT:](#ASN1_CLASS_CONTEXT:) (const)
-- [ASN1_CLASS_PRIVATE:](#ASN1_CLASS_PRIVATE:) (const)
+- [ASN1_BOOLEAN](#ASN1_BOOLEAN) (const)
+- [ASN1_INTEGER](#ASN1_INTEGER) (const)
+- [ASN1_BIT_STRING](#ASN1_BIT_STRING) (const)
+- [ASN1_OCTET_STRING](#ASN1_OCTET_STRING) (const)
+- [ASN1_NULL](#ASN1_NULL) (const)
+- [ASN1_OID](#ASN1_OID) (const)
+- [ASN1_ENUMERATED](#ASN1_ENUMERATED) (const)
+- [ASN1_UTF8_STRING](#ASN1_UTF8_STRING) (const)
+- [ASN1_SEQUENCE](#ASN1_SEQUENCE) (const)
+- [ASN1_SET](#ASN1_SET) (const)
+- [ASN1_PRINTABLE_STRING](#ASN1_PRINTABLE_STRING) (const)
+- [ASN1_T61_STRING](#ASN1_T61_STRING) (const)
+- [ASN1_IA5_STRING](#ASN1_IA5_STRING) (const)
+- [ASN1_UTC_TIME](#ASN1_UTC_TIME) (const)
+- [ASN1_GENERALIZED_TIME](#ASN1_GENERALIZED_TIME) (const)
+- [ASN1_BMP_STRING](#ASN1_BMP_STRING) (const)
+- [ASN1_CLASS_UNIVERSAL](#ASN1_CLASS_UNIVERSAL) (const)
+- [ASN1_CLASS_APPLICATION](#ASN1_CLASS_APPLICATION) (const)
+- [ASN1_CLASS_CONTEXT](#ASN1_CLASS_CONTEXT) (const)
+- [ASN1_CLASS_PRIVATE](#ASN1_CLASS_PRIVATE) (const)
 - [Asn1Tlv](#Asn1Tlv) (struct)
 - [asn1_read](#asn1_read) (function)
 - [asn1_read_der](#asn1_read_der) (function)
@@ -74,7 +74,7 @@
 - [asn1_enc_implicit](#asn1_enc_implicit) (function)
 - [asn1_path](#asn1_path) (function)
 
-## ASN1_BOOLEAN:
+## ASN1_BOOLEAN
 
 ```fides
 pub const ASN1_BOOLEAN: i64 = 1;
@@ -84,7 +84,7 @@ pub const ASN1_BOOLEAN: i64 = 1;
 
 ---
 
-## ASN1_INTEGER:
+## ASN1_INTEGER
 
 ```fides
 pub const ASN1_INTEGER: i64 = 2;
@@ -94,7 +94,7 @@ pub const ASN1_INTEGER: i64 = 2;
 
 ---
 
-## ASN1_BIT_STRING:
+## ASN1_BIT_STRING
 
 ```fides
 pub const ASN1_BIT_STRING: i64 = 3;
@@ -104,7 +104,7 @@ pub const ASN1_BIT_STRING: i64 = 3;
 
 ---
 
-## ASN1_OCTET_STRING:
+## ASN1_OCTET_STRING
 
 ```fides
 pub const ASN1_OCTET_STRING: i64 = 4;
@@ -114,7 +114,7 @@ pub const ASN1_OCTET_STRING: i64 = 4;
 
 ---
 
-## ASN1_NULL:
+## ASN1_NULL
 
 ```fides
 pub const ASN1_NULL: i64 = 5;
@@ -124,7 +124,7 @@ pub const ASN1_NULL: i64 = 5;
 
 ---
 
-## ASN1_OID:
+## ASN1_OID
 
 ```fides
 pub const ASN1_OID: i64 = 6;
@@ -134,7 +134,7 @@ pub const ASN1_OID: i64 = 6;
 
 ---
 
-## ASN1_ENUMERATED:
+## ASN1_ENUMERATED
 
 ```fides
 pub const ASN1_ENUMERATED: i64 = 10;
@@ -144,7 +144,7 @@ pub const ASN1_ENUMERATED: i64 = 10;
 
 ---
 
-## ASN1_UTF8_STRING:
+## ASN1_UTF8_STRING
 
 ```fides
 pub const ASN1_UTF8_STRING: i64 = 12;
@@ -154,7 +154,7 @@ pub const ASN1_UTF8_STRING: i64 = 12;
 
 ---
 
-## ASN1_SEQUENCE:
+## ASN1_SEQUENCE
 
 ```fides
 pub const ASN1_SEQUENCE: i64 = 16;
@@ -164,7 +164,7 @@ pub const ASN1_SEQUENCE: i64 = 16;
 
 ---
 
-## ASN1_SET:
+## ASN1_SET
 
 ```fides
 pub const ASN1_SET: i64 = 17;
@@ -174,7 +174,7 @@ pub const ASN1_SET: i64 = 17;
 
 ---
 
-## ASN1_PRINTABLE_STRING:
+## ASN1_PRINTABLE_STRING
 
 ```fides
 pub const ASN1_PRINTABLE_STRING: i64 = 19;
@@ -184,7 +184,7 @@ pub const ASN1_PRINTABLE_STRING: i64 = 19;
 
 ---
 
-## ASN1_T61_STRING:
+## ASN1_T61_STRING
 
 ```fides
 pub const ASN1_T61_STRING: i64 = 20;
@@ -194,7 +194,7 @@ pub const ASN1_T61_STRING: i64 = 20;
 
 ---
 
-## ASN1_IA5_STRING:
+## ASN1_IA5_STRING
 
 ```fides
 pub const ASN1_IA5_STRING: i64 = 22;
@@ -204,7 +204,7 @@ pub const ASN1_IA5_STRING: i64 = 22;
 
 ---
 
-## ASN1_UTC_TIME:
+## ASN1_UTC_TIME
 
 ```fides
 pub const ASN1_UTC_TIME: i64 = 23;
@@ -214,7 +214,7 @@ pub const ASN1_UTC_TIME: i64 = 23;
 
 ---
 
-## ASN1_GENERALIZED_TIME:
+## ASN1_GENERALIZED_TIME
 
 ```fides
 pub const ASN1_GENERALIZED_TIME: i64 = 24;
@@ -224,7 +224,7 @@ pub const ASN1_GENERALIZED_TIME: i64 = 24;
 
 ---
 
-## ASN1_BMP_STRING:
+## ASN1_BMP_STRING
 
 ```fides
 pub const ASN1_BMP_STRING: i64 = 30;
@@ -234,7 +234,7 @@ pub const ASN1_BMP_STRING: i64 = 30;
 
 ---
 
-## ASN1_CLASS_UNIVERSAL:
+## ASN1_CLASS_UNIVERSAL
 
 ```fides
 pub const ASN1_CLASS_UNIVERSAL: i64 = 0;
@@ -244,7 +244,7 @@ pub const ASN1_CLASS_UNIVERSAL: i64 = 0;
 
 ---
 
-## ASN1_CLASS_APPLICATION:
+## ASN1_CLASS_APPLICATION
 
 ```fides
 pub const ASN1_CLASS_APPLICATION: i64 = 1;
@@ -254,7 +254,7 @@ pub const ASN1_CLASS_APPLICATION: i64 = 1;
 
 ---
 
-## ASN1_CLASS_CONTEXT:
+## ASN1_CLASS_CONTEXT
 
 ```fides
 pub const ASN1_CLASS_CONTEXT: i64 = 2;
@@ -264,7 +264,7 @@ pub const ASN1_CLASS_CONTEXT: i64 = 2;
 
 ---
 
-## ASN1_CLASS_PRIVATE:
+## ASN1_CLASS_PRIVATE
 
 ```fides
 pub const ASN1_CLASS_PRIVATE: i64 = 3;
@@ -1217,4 +1217,4 @@ pub fn asn1_path(buf: &Vec<i64>, at: i64, path: Vec<i64>) -> Asn1Tlv {
 
 ---
 
-*Generated by [scribe](https://fides.dev) -- Fides documentation generator*
+*Generated by [scribe](https://fid-lang.org) -- Fides documentation generator*

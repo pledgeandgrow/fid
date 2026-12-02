@@ -1070,6 +1070,83 @@ fn run_quoted_cmd(cmd: str) -> i64 {
     return project_run(cmd);
 }
 
+// --- Helper: private scratch files (FC71) ---------------------------------
+// The driver's scratch files (_fides_memcheck_tmp, _fides_repl_tmp,
+// _fides_bench_tmp, tests/_fides_test_tmp, ...) had fixed names in the
+// working directory: two runs at once overwrote each other's, and a run
+// that stopped left them behind. They live in a directory of this process
+// now, under TEMP/TMP (Windows) or TMPDIR (else /tmp), removed when done.
+var g_scratch_dir: str = "";
+
+/// FC71: this process's scratch directory, fid-<pid>-<microseconds> under
+/// the temp directory, made on first use.
+fn scratch_dir() -> str {
+    if str_len(g_scratch_dir) > 0 {
+        return g_scratch_dir;
+    }
+    var base: str = "";
+    var sep: str = "/";
+    if is_posix_host() {
+        base = env_or_empty("TMPDIR");
+        if str_len(base) == 0 {
+            base = "/tmp";
+        }
+    } else {
+        sep = "\\";
+        base = env_or_empty("TEMP");
+        if str_len(base) == 0 {
+            base = env_or_empty("TMP");
+        }
+        if str_len(base) == 0 {
+            base = ".";
+        }
+    }
+    while str_len(base) > 1 && (str_ends_with(base, "/") || str_ends_with(base, "\\")) {
+        base = str_slice(base, 0, str_len(base) - 1);
+    }
+    val d: str = base + sep + "fid-" + int_to_str(p_getpid()) + "-" + int_to_str(p_clock_now_us());
+    p_mkdir(d);
+    g_scratch_dir = d;
+    return d;
+}
+
+/// FC71: the path of scratch file `name` in this process's directory.
+fn scratch_path(name: str) -> str {
+    val d: str = scratch_dir();
+    if is_posix_host() {
+        return d + "/" + name;
+    }
+    return d + "\\" + name;
+}
+
+/// FC71: the scratch directory and every file left in it removed (a C
+/// build leaves its .c, stamp and object files beside the executable).
+fn scratch_cleanup() {
+    if str_len(g_scratch_dir) == 0 {
+        return;
+    }
+    val d: str = g_scratch_dir;
+    val listing: str = p_dir_list(d);
+    if (listing as i64) != 0 && str_len(listing) > 0 {
+        val names: Vec<str> = str_split(listing, "\n");
+        var i: i64 = 0;
+        while i < names.len() {
+            val nm: str = str_trim(names.get(i));
+            if str_len(nm) > 0 && nm != "." && nm != ".." {
+                val p: str = scratch_path(nm);
+                if p_is_dir(p) != 0 {
+                    p_rmdir(p);
+                } else {
+                    p_file_delete(p);
+                }
+            }
+            i = i + 1;
+        }
+    }
+    p_rmdir(d);
+    g_scratch_dir = "";
+}
+
 // --- Helper: `ccompile --inc` for --target (BG71) -------------------------
 /// The C flags of one unit of an `--inc` build for target OS `tgt_os`, as
 /// the one-unit build's (cmd_ccompile): WebAssembly takes no stack
@@ -1358,8 +1435,22 @@ fn cmd_dump_c(n: i64, start: i64) -> i64 {
         set_time_on();
     }
     if start + 2 > n {
-        eprint_str("Usage: fid dump-c <file.fd> [--time]\n");
+        eprint_str("Usage: fid dump-c <file.fd> [--target <triple>] [--time]\n");
         return 1;
+    }
+    // CN19: dump-c is the reproducible C text of the same target on every
+    // host. ccompile already interprets @cfg for --target; without this the
+    // host OS leaked into the text and a Windows and a Linux compiler could
+    // not emit the same bytes for one target.
+    var target: str = normalize_target(get_flag_value(n, start, "--target", ""));
+    if str_len(target) > 0 {
+        var dump_tgt_os: str = cross_target_os(target);
+        if dump_tgt_os == "" {
+            print("Unknown --target '" + target + "': use <arch>-<os>, e.g. x86_64-linux, aarch64-linux, riscv64-linux, x86_64-windows or wasm32-wasi\n");
+            return 1;
+        }
+        g_cfg_os = dump_tgt_os;
+        g_cfg_arch = cross_target_arch(target);
     }
     var input: str = p_argv(start + 1);
     var source: str = c_file_read(input);
@@ -1571,13 +1662,48 @@ fn fmt_syntax_error(source: str) -> str {
 }
 
 // --- run -----------------------------------------------------------------
+/// FC71: the program's arguments of `fid run <file> --leaks ...` (also
+/// --mem, --checked-alloc), each a quoted word with a space in front:
+/// those after a `--`, or else every word after the file but run's own
+/// build flags (--leaks, --mem, --checked-alloc, --max-mem V,
+/// --cpu-limit V). They were dropped: the built program ran with none.
+fn run_mem_prog_args(n: i64, start: i64) -> str {
+    var i: i64 = start + 2;
+    while i < n {
+        if argv_at(i) == "--" {
+            var out: str = "";
+            var j: i64 = i + 1;
+            while j < n {
+                out = out + " " + shell_word(argv_at(j));
+                j = j + 1;
+            }
+            return out;
+        }
+        i = i + 1;
+    }
+    var out2: str = "";
+    var k: i64 = start + 2;
+    while k < n {
+        val a: str = argv_at(k);
+        if a == "--max-mem" || a == "--cpu-limit" {
+            k = k + 2;
+            continue;
+        }
+        if a != "--leaks" && a != "--mem" && a != "--checked-alloc" {
+            out2 = out2 + " " + shell_word(a);
+        }
+        k = k + 1;
+    }
+    return out2;
+}
+
 // Reference: src/main.rs:389
 // Interprets the source file using the self-hosted IR interpreter.
 // Flags: -v/--verbose, --release, --max-recursion N, --max-steps N,
 //        --max-memory N, --timeout N, --trace
 fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid run <file.fd> [-v] [--release] [--max-recursion N] [--max-steps N] [--max-memory N] [--timeout N] [--trace <fn>[,<fn>...]] [--crash-file <file>] [--record <trace>] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
+        eprint_str("Usage: fid run <file.fd> [-v] [--time] [--release] [--max-recursion N] [--max-steps N] [--max-memory N] [--timeout N] [--trace <fn>[,<fn>...]] [--crash-file <file>] [--record <trace>] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
         return 1;
     }
     var input: str = p_argv(start + 1);
@@ -1621,18 +1747,20 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         mem_flags = mem_flags + " --mem";
     }
     if str_len(mem_flags) > 0 {
-        var mexe: str = "_fides_memcheck_tmp.exe";
-        var mrun: str = ".\\_fides_memcheck_tmp.exe";
+        // FC71: built in this process's scratch directory (two runs in one
+        // directory used to share _fides_memcheck_tmp), which goes with
+        // the build's .c and stamp files; the program gets its arguments
+        var mexe: str = scratch_path("memcheck.exe");
         if is_posix_host() {
-            mexe = "_fides_memcheck_tmp";
-            mrun = "./_fides_memcheck_tmp";
+            mexe = scratch_path("memcheck");
         }
-        if run_quoted_cmd("\"" + p_argv(0) + "\" ccompile " + shell_word(input) + " -o " + mexe + " --debug" + mem_flags + lim_args) != 0 {
+        if run_quoted_cmd("\"" + p_argv(0) + "\" ccompile " + shell_word(input) + " -o " + shell_word(mexe) + " --debug" + mem_flags + lim_args) != 0 {
             eprint_str("run: the build failed\n");
+            scratch_cleanup();
             return 1;
         }
-        val mcode: i64 = p_system(mrun);
-        p_file_delete(mexe);
+        val mcode: i64 = run_quoted_cmd("\"" + mexe + "\"" + run_mem_prog_args(n, start));
+        scratch_cleanup();
         return mcode;
     }
     // CO2: --trace-spans: the program's trace spans (stdlib/trace.fd) on,
@@ -1643,8 +1771,13 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
 
     // Parse run-specific flags
     var verbose: bool = has_flag(n, start, "-v") || has_flag(n, start, "--verbose");
-    // CN81: `fid run` is quiet; -v brings the build log back
+    // CN81: `fid run` is quiet; -v brings the build log back. --time is
+    // explicit output and prints only its table, not the whole build log.
     log_set_quiet(!verbose);
+    var want_time: bool = has_flag(n, start, "--time");
+    if want_time {
+        set_time_on();
+    }
     var release: bool = has_flag(n, start, "--release");
     var trace: bool = has_flag(n, start, "--trace");
     // CT10: --trace <f,g> (or --trace=f,g): the interpreter prints each call
@@ -1806,6 +1939,9 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             eprint_str("error: cannot write profile " + prof_out + "
 ");
         }
+    }
+    if want_time {
+        time_report();
     }
     return run_rc;
 }
@@ -2027,19 +2163,21 @@ fn test_env_prefix(update: bool, fixed: bool, row: str) -> str {
 }
 
 /// CT2 (`fid test --jobs n`): run each test of `names` through the test
-/// program `exe` (in the current directory), `jobs` processes at a time.
-/// Each batch is a shell script (POSIX: background jobs and `wait`;
+/// program `exe` (a path in the scratch directory), `jobs` processes at a
+/// time. Each batch is a shell script (POSIX: background jobs and `wait`;
 /// Windows: PowerShell Start-Process and Wait-Process) that leaves each
-/// test's output in _fides_t<k>.out/.err and its exit status in
-/// _fides_t<k>.code. The output of each test is printed in the order of
+/// test's output in t<k>.out/.err and its exit status in t<k>.code, in the
+/// scratch directory (FC71). The output of each test is printed in the order of
 /// `names`; the exit statuses are returned in that order (a test whose
 /// status is missing counts as failed).
 fn test_run_parallel(exe: str, names: Vec<str>, jobs: i64, update: bool, real_clock: bool, row: str) -> Vec<i64> {
     var codes: Vec<i64> = Vec::new();
     var posix: bool = is_posix_host();
-    var batch: str = "_fides_test_batch.ps1";
+    // FC71: the batch script and each test's files in the scratch
+    // directory (`exe` is a path there too), not the working directory
+    var batch: str = scratch_path("test_batch.ps1");
     if posix {
-        batch = "_fides_test_batch.sh";
+        batch = scratch_path("test_batch.sh");
     }
     var at: i64 = 0;
     while at < names.len() {
@@ -2064,9 +2202,9 @@ fn test_run_parallel(exe: str, names: Vec<str>, jobs: i64, update: bool, real_cl
         }
         var k: i64 = at;
         while k < end {
-            var base: str = "_fides_t" + int_to_str(k);
+            var base: str = scratch_path("t" + int_to_str(k));
             if posix {
-                script = script + "( " + test_env_prefix(false, test_fixed_clock(names.get(k), real_clock), row) + "./" + exe + " " + names.get(k) + " 1 > " + base + ".out 2>&1; echo $? > " + base + ".code ) &\n";
+                script = script + "( " + test_env_prefix(false, test_fixed_clock(names.get(k), real_clock), row) + "'" + exe + "' " + names.get(k) + " 1 > '" + base + ".out' 2>&1; echo $? > '" + base + ".code' ) &\n";
             } else {
                 // CT3: this test's clock, fixed or real (Start-Process
                 // passes the environment on)
@@ -2081,7 +2219,7 @@ fn test_run_parallel(exe: str, names: Vec<str>, jobs: i64, update: bool, real_cl
                         script = script + "Remove-Item Env:FIDES_TEST_SEED -ErrorAction SilentlyContinue\n";
                     }
                 }
-                script = script + "$x = Start-Process -FilePath '.\\" + exe + "' -ArgumentList '" + names.get(k) + "','1' -NoNewWindow -PassThru -RedirectStandardOutput '" + base + ".out' -RedirectStandardError '" + base + ".err'\n";
+                script = script + "$x = Start-Process -FilePath '" + exe + "' -ArgumentList '" + names.get(k) + "','1' -NoNewWindow -PassThru -RedirectStandardOutput '" + base + ".out' -RedirectStandardError '" + base + ".err'\n";
                 // the handle kept, or ExitCode reads empty after the exit
                 script = script + "$null = $x.Handle\n$p += $x\n";
             }
@@ -2093,19 +2231,19 @@ fn test_run_parallel(exe: str, names: Vec<str>, jobs: i64, update: bool, real_cl
             script = script + "$p | Wait-Process\n";
             var j: i64 = 0;
             while j < end - at {
-                script = script + "Set-Content -Path '_fides_t" + int_to_str(at + j) + ".code' -Value $p[" + int_to_str(j) + "].ExitCode\n";
+                script = script + "Set-Content -Path '" + scratch_path("t" + int_to_str(at + j)) + ".code' -Value $p[" + int_to_str(j) + "].ExitCode\n";
                 j = j + 1;
             }
         }
         p_file_write(batch, script);
         if posix {
-            p_system("sh " + batch);
+            p_system("sh " + shell_word(batch));
         } else {
-            p_system("powershell -NoProfile -ExecutionPolicy Bypass -File " + batch);
+            p_system("powershell -NoProfile -ExecutionPolicy Bypass -File " + shell_word(batch));
         }
         k = at;
         while k < end {
-            var base2: str = "_fides_t" + int_to_str(k);
+            var base2: str = scratch_path("t" + int_to_str(k));
             var code: i64 = 1;
             match read_file(base2 + ".code") {
                 Option::Some(ct) => {
@@ -2964,14 +3102,16 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
     if slash >= 0 {
         dir = str_slice(input, 0, slash + 1);
     }
-    var main_fd: str = dir + "_fides_test_main.fd";
+    // FC71: the harness's name is this process's (two `fid test` runs of
+    // files in one directory wrote one _fides_test_main.fd); the program
+    // and every other scratch file go to the scratch directory
+    var main_fd: str = dir + "_fides_test_main_" + int_to_str(p_getpid()) + ".fd";
     p_file_write(main_fd, harness);
-    var exe: str = "_fides_test_run.exe";
-    var run: str = ".\\_fides_test_run.exe";
+    var exe: str = scratch_path("test_run.exe");
     if is_posix_host() {
-        exe = "_fides_test_run";
-        run = "./_fides_test_run";
+        exe = scratch_path("test_run");
     }
+    var run: str = "\"" + exe + "\"";
     // rm-L5A-dev-deps: a test build sees the dev pacts (ark_modules/.dev).
     // SL13: a fuzz build counts the blocks each input reaches
     var cov_flags: str = "";
@@ -2981,8 +3121,9 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
             cov_flags = " --fuzz-cov-std";
         }
     }
-    if run_quoted_cmd("\"" + p_argv(0) + "\" ccompile " + shell_word(main_fd) + " -o " + exe + " --dev-deps" + cov_flags) != 0 {
+    if run_quoted_cmd("\"" + p_argv(0) + "\" ccompile " + shell_word(main_fd) + " -o " + shell_word(exe) + " --dev-deps" + cov_flags) != 0 {
         p_file_delete(main_fd);
+        scratch_cleanup();
         eprint_str("fid test: the build failed\n");
         return 1;
     }
@@ -3010,7 +3151,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
     }
     while i < tests.len() {
         var run_cmd: str = test_env_prefix(update_snaps, test_fixed_clock(tests.get(i), real_clock), row_filter) + run;
-        if test_passed(p_system(run_cmd + " " + tests.get(i) + " 1"), tests.get(i), should_panic) {
+        if test_passed(run_quoted_cmd(run_cmd + " " + tests.get(i) + " 1"), tests.get(i), should_panic) {
             print("ok    " + tests.get(i) + "\n");
         } else {
             print("FAIL  " + tests.get(i) + "\n");
@@ -3025,7 +3166,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
     while i < replay_files.len() {
         val rt: str = replay_targets.get(i);
         val rpath: str = fz_corpus_dir(fz_dir, rt) + "/" + replay_files.get(i);
-        if p_system(run + " " + rt + " replay \"" + rpath + "\"") == 0 {
+        if run_quoted_cmd(run + " " + rt + " replay \"" + rpath + "\"") == 0 {
             print("ok    " + rt + "/" + replay_files.get(i) + "\n");
         } else {
             print("FAIL  " + rt + "/" + replay_files.get(i) + " (saved input " + rpath + ")\n");
@@ -3047,14 +3188,14 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
             i = i + 1;
             continue;
         }
-        val cur: str = "_fides_fuzz_cur_" + fz + ".bin";
+        val cur: str = scratch_path("fuzz_cur_" + fz + ".bin");
         p_file_delete(cur);
         var cdir: str = fz_corpus_dir(fz_dir, fz);
         if p_is_dir(cdir) == 0 {
             cdir = "-";
         }
-        val fz_cmd: str = run + " " + fz + " fuzz " + int_to_str(fuzz_seeds) + " " + cur + " \"" + cdir + "\" " + int_to_str(fuzz_seed) + " " + int_to_str(fuzz_maxlen);
-        if p_system(fz_cmd) == 0 {
+        val fz_cmd: str = run + " " + fz + " fuzz " + int_to_str(fuzz_seeds) + " \"" + cur + "\" \"" + cdir + "\" " + int_to_str(fuzz_seed) + " " + int_to_str(fuzz_maxlen);
+        if run_quoted_cmd(fz_cmd) == 0 {
             print("ok    " + fz + " (" + int_to_str(fuzz_seeds) + " seeds)\n");
         } else {
             print("FAIL  " + fz + " (within " + int_to_str(fuzz_seeds) + " seeds)\n");
@@ -3076,12 +3217,13 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
         i = i + 1;
     }
     i = 0;
+    val bench_out: str = scratch_path("bench_out.txt");
     while i < benches.len() {
         var reps: i64 = 1;
         var us: i64 = 0;
         var ok: bool = true;
         while ok {
-            if p_system(run + " " + benches.get(i) + " " + int_to_str(reps) + " > _fides_bench_out.txt") != 0 {
+            if run_quoted_cmd(run + " " + benches.get(i) + " " + int_to_str(reps) + " > \"" + bench_out + "\"") != 0 {
                 print("FAIL  " + benches.get(i) + "\n");
                 failed = failed + 1;
                 ok = false;
@@ -3089,7 +3231,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
                 // BG480: the harness's own line after the bench's output
                 // (`__fid_bench_us <n>`), not the whole stdout: a bench
                 // that prints read as 0 us, so reps grew x100 to 10^10
-                val bout: str = c_file_read("_fides_bench_out.txt");
+                val bout: str = c_file_read(bench_out);
                 val bmark: i64 = str_rfind(bout, "__fid_bench_us ");
                 if bmark < 0 {
                     print("FAIL  " + benches.get(i) + " (no timing line)\n");
@@ -3121,8 +3263,8 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
     // veil.fd: run_with_coverage lends the module to vl_cover_module), and
     // the report is printed whole after the child ends.
     if coverage {
-        var cov_out: str = "_fides_cov_out.txt";
-        var cov_rc: i64 = run_quoted_cmd("\"" + p_argv(0) + "\" veil " + shell_word(main_fd) + " --output coverage > " + cov_out + " 2>&1");
+        var cov_out: str = scratch_path("cov_out.txt");
+        var cov_rc: i64 = run_quoted_cmd("\"" + p_argv(0) + "\" veil " + shell_word(main_fd) + " --output coverage > \"" + cov_out + "\" 2>&1");
         match read_file(cov_out) {
             Option::Some(cov_text) => {
                 print(cov_text);
@@ -3137,7 +3279,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
         p_file_delete(cov_out);
     }
     p_file_delete(main_fd);
-    p_file_delete("_fides_bench_out.txt");
+    scratch_cleanup();
     // Tests and fuzz targets count; a failing bench counts as failed too
     // (SL13: each saved input counts; a target not fuzzed does not)
     var ran: i64 = tests.len() + fuzzes.len() + replay_files.len() - fuzz_skipped;
@@ -3171,13 +3313,17 @@ fn cmd_test(n: i64, start: i64) -> i64 {
     eprint_str("[test] Scanning tests/bootstrap/ directory...\n");
 
     // Use ls/dir command to list .fd files, redirect to temp file
+    // FC71: the listing and the test programs in the scratch directory
+    val test_list: str = scratch_path("test_list.txt");
     if is_posix_host() {
-        p_system("ls tests/bootstrap/*.fd > tests/_fides_test_list.txt 2>/dev/null");
+        p_system("ls tests/bootstrap/*.fd > \"" + test_list + "\" 2>/dev/null");
     } else {
-        p_system("dir /b tests\\bootstrap\\*.fd > tests\\_fides_test_list.txt 2>nul");
+        p_system("dir /b tests\\bootstrap\\*.fd > \"" + test_list + "\" 2>nul");
     }
-    var listing: str = c_file_read("tests/_fides_test_list.txt");
+    var listing: str = c_file_read(test_list);
+    p_file_delete(test_list);
     if str_len(listing) == 0 {
+        scratch_cleanup();
         if fail_only {
             eprint_str("No expected-fail tests found in tests/bootstrap/\n");
         } else {
@@ -3205,6 +3351,7 @@ fn cmd_test(n: i64, start: i64) -> i64 {
         li = li + 1;
     }
     if files.len() == 0 {
+        scratch_cleanup();
         if fail_only {
             eprint_str("No expected-fail tests found in tests/bootstrap/\n");
         } else {
@@ -3339,6 +3486,7 @@ fn cmd_test(n: i64, start: i64) -> i64 {
     }
 
     if test_files.len() == 0 {
+        scratch_cleanup();
         if fail_only {
             eprint_str("No expected-fail tests found in tests/bootstrap/\n");
         } else {
@@ -3432,11 +3580,12 @@ fn cmd_test(n: i64, start: i64) -> i64 {
         var result: ResultStr = ccompile_source_with_path(source, test_path, "on");
         match result {
             ResultStr::Ok(c_code) => {
-                var c_file: str = "tests/_fides_test_tmp.c";
+                // FC71: in the scratch directory (was tests/_fides_test_tmp)
+                var c_file: str = scratch_path("test_tmp.c");
                 p_file_write(c_file, c_code);
-                var exe_name: str = "tests/_fides_test_tmp.exe";
+                var exe_name: str = scratch_path("test_tmp.exe");
                 if is_posix_host() {
-                    exe_name = "tests/_fides_test_tmp";
+                    exe_name = scratch_path("test_tmp");
                 }
                 var cc: str = env_or_empty("CC");
                 if str_len(cc) == 0 {
@@ -3448,22 +3597,17 @@ fn cmd_test(n: i64, start: i64) -> i64 {
                 }
                 var cc_cmd: str = "";
                 if is_posix_host() {
-                    cc_cmd = cc + " -O2 -w -o " + exe_name + " " + c_file + " -lm";
+                    cc_cmd = cc + " -O2 -w -o " + shell_word(exe_name) + " " + shell_word(c_file) + " -lm";
                 } else {
-                    cc_cmd = cc + " -O2 -w -o " + exe_name + " " + c_file + " -lws2_32";
+                    cc_cmd = cc + " -O2 -w -o " + shell_word(exe_name) + " " + shell_word(c_file) + " -lws2_32";
                 }
                 var ret: i64 = p_system(cc_cmd);
                 if ret != 0 {
                     c_ok = false;
                 } else {
-                    // BG410: cmd.exe reads the `/` of "tests/_fides_test_tmp.exe"
-                    // as a switch (it ran the command `tests`); POSIX needs
-                    // the ./ that "tests/..." already gives
-                    var run_name: str = "tests\\_fides_test_tmp.exe";
-                    if is_posix_host() {
-                        run_name = "./tests/_fides_test_tmp";
-                    }
-                    var run_ret: i64 = p_system(run_name);
+                    // BG410: run by its whole path, quoted (cmd.exe read
+                    // the `/` of a relative "tests/..." as a switch)
+                    var run_ret: i64 = run_quoted_cmd("\"" + exe_name + "\"");
                     c_ok = run_ret == 0;
                 }
             }
@@ -3532,14 +3676,8 @@ fn cmd_test(n: i64, start: i64) -> i64 {
         fi = fi + 1;
     }
 
-    // Clean up
-    if is_posix_host() {
-        p_system("rm -f tests/_fides_test_list.txt tests/_fides_test_tmp.c tests/_fides_test_tmp");
-    } else {
-        p_system("del tests\\_fides_test_list.txt");
-        p_system("del tests\\_fides_test_tmp.c");
-        p_system("del tests\\_fides_test_tmp.exe");
-    }
+    // Clean up (FC71: the scratch directory and what is in it)
+    scratch_cleanup();
 
     eprint_str("\n=== Results ===\n");
     eprint_str("C codegen:  ");
@@ -3608,20 +3746,10 @@ fn test_ws(s: str) -> str {
 
 /// BG455: the first `// expect-error: <text>` text of `source` (texts
 /// under 3 characters do not count) that the output `log` does not hold,
-/// white space compared as one space and the [build]/[prof]/[time]
-/// progress lines left out; "" when every text is there (or none named).
+/// white space compared as one space; "" when every text is there (or none
+/// named). `fid run` is quiet (CN81), so there is no build-log filtering here.
 fn test_expect_missing(source: str, log: str) -> str {
-    var out: str = "";
-    val loglines: Vec<str> = str_split(log, "\n");
-    var li: i64 = 0;
-    while li < loglines.len() {
-        val l: str = loglines.get(li);
-        if !str_starts_with(l, "[build]") && !str_starts_with(l, "[prof]") && !str_starts_with(l, "[time]") {
-            out = out + " " + l;
-        }
-        li = li + 1;
-    }
-    out = test_ws(out);
+    var out: str = test_ws(log);
     val lines: Vec<str> = str_split(source, "\n");
     var i: i64 = 0;
     while i < lines.len() {
@@ -3694,14 +3822,14 @@ fn cmd_bench(n: i64, start: i64) -> i64 {
     // Build through `fid ccompile`: it picks the C compiler ($CC, else
     // gcc/clang/tcc/cl), the libraries and the flags the way every build
     // does, so bench measures what `ccompile` produces.
-    var exe_name: str = "_fides_bench_tmp.exe";
-    var run_exe: str = ".\\_fides_bench_tmp.exe";
+    // FC71: in the scratch directory (was _fides_bench_tmp in the cwd)
+    var exe_name: str = scratch_path("bench.exe");
     if is_posix_host() {
-        exe_name = "_fides_bench_tmp";
-        run_exe = "./_fides_bench_tmp";
+        exe_name = scratch_path("bench");
     }
+    var run_exe: str = "\"" + exe_name + "\"";
     var cc_opt: str = get_flag_value(n, start, "--cc-opt", "2");
-    var build: str = "\"" + p_argv(0) + "\" ccompile \"" + input + "\" -o " + exe_name + " --cc-opt " + cc_opt;
+    var build: str = "\"" + p_argv(0) + "\" ccompile \"" + input + "\" -o " + shell_word(exe_name) + " --cc-opt " + cc_opt;
     var cc_env: str = env_or_empty("CC");
     eprint_str("bench: building " + input + " with ");
     if str_len(cc_env) > 0 {
@@ -3714,7 +3842,7 @@ fn cmd_bench(n: i64, start: i64) -> i64 {
     // starts with one (the quoted fid path), so it gets one more pair.
     if project_run(build) != 0 {
         eprint_str("bench: the build failed (`fid ccompile` needs a C compiler: set CC)\n");
-        p_file_delete("_fides_bench_tmp.c");
+        scratch_cleanup();
         return 1;
     }
 
@@ -3724,7 +3852,7 @@ fn cmd_bench(n: i64, start: i64) -> i64 {
     var bi: i64 = 0;
     while bi < count {
         var t0: i64 = p_clock_now_us();
-        var exit_code: i64 = p_system(run_exe);
+        var exit_code: i64 = run_quoted_cmd(run_exe);
         var dt: i64 = p_clock_now_us() - t0;
         times.push(dt);
         eprint_str("  run " + int_to_str(bi + 1) + "/" + int_to_str(count) + ": " + bench_ms(dt));
@@ -3753,8 +3881,7 @@ fn cmd_bench(n: i64, start: i64) -> i64 {
     eprint_str("  min " + bench_ms(lo) + "  mean " + bench_ms(sum / count) + "  max " + bench_ms(hi) + "\n");
 
     // Clean up what ccompile wrote
-    p_file_delete("_fides_bench_tmp.c");
-    p_file_delete(exe_name);
+    scratch_cleanup();
     if failed > 0 {
         eprint_str("bench: " + int_to_str(failed) + " of " + int_to_str(count) + " runs exited with a non-zero status\n");
         return 1;
@@ -3866,22 +3993,24 @@ fn cmd_profile(n: i64, start: i64) -> i64 {
             return 1;
         }
     } else {
-        var exe: str = "_fides_profile_tmp.exe";
-        var run_exe: str = ".\\_fides_profile_tmp.exe";
+        // FC71: in the scratch directory (was _fides_profile_tmp in the
+        // cwd); the program still runs in the cwd, where it writes
+        // fides-profile.folded
+        var exe: str = scratch_path("profile.exe");
         if is_posix_host() {
-            exe = "_fides_profile_tmp";
-            run_exe = "./_fides_profile_tmp";
+            exe = scratch_path("profile");
         }
-        var build: str = "\"" + p_argv(0) + "\" ccompile " + input + " -o " + exe + " --profile";
-        if p_system(build) != 0 {
+        var run_exe: str = "\"" + exe + "\"";
+        var build: str = "\"" + p_argv(0) + "\" ccompile " + shell_word(input) + " -o " + shell_word(exe) + " --profile";
+        if run_quoted_cmd(build) != 0 {
             eprint_str("profile: the build failed\n");
+            scratch_cleanup();
             return 1;
         }
         // BG326: a stacks file an earlier run left is not this run's
         p_file_delete("fides-profile.folded");
-        p_system(run_exe);
-        p_file_delete(exe);
-        p_file_delete("_fides_profile_tmp.c");
+        run_quoted_cmd(run_exe);
+        scratch_cleanup();
         if p_file_exists("fides-profile.folded") == 0 {
             eprint_str("profile: no samples (the program ran under a millisecond?)\n");
             return 1;
@@ -4272,23 +4401,24 @@ fn cmd_repl() -> i64 {
                 // BG458: built by `fid ccompile`, which picks the C compiler
                 // as every build does ($CC, then gcc, clang, tcc, cl; it
                 // was `tcc` on Windows and `gcc` elsewhere, whatever CC
-                // said), and run as ./_fides_repl_tmp on POSIX (the bare
-                // word was looked up in PATH); a failed build says so
-                var exe_name: str = "_fides_repl_tmp.exe";
-                var run_name: str = ".\\_fides_repl_tmp.exe";
+                // said), and run by its whole path (a bare word was looked
+                // up in PATH); a failed build says so. FC71: the program
+                // and its C in the scratch directory; the source stays in
+                // the cwd (its `use` of the project's modules resolves
+                // there), under this process's own name
+                var exe_name: str = scratch_path("repl.exe");
                 if is_posix_host() {
-                    exe_name = "_fides_repl_tmp";
-                    run_name = "./_fides_repl_tmp";
+                    exe_name = scratch_path("repl");
                 }
-                p_file_write("_fides_repl_tmp.fd", source);
-                if project_run("\"" + p_argv(0) + "\" ccompile _fides_repl_tmp.fd -o " + exe_name) != 0 {
+                val repl_fd: str = "_fides_repl_" + int_to_str(p_getpid()) + ".fd";
+                p_file_write(repl_fd, source);
+                if project_run("\"" + p_argv(0) + "\" ccompile " + repl_fd + " -o " + shell_word(exe_name)) != 0 {
                     eprint_str("repl: the C build failed (`fid ccompile` needs a C compiler: set CC)\n");
                 } else {
-                    p_system(run_name);
+                    run_quoted_cmd("\"" + exe_name + "\"");
                 }
-                p_file_delete("_fides_repl_tmp.fd");
-                p_file_delete("_fides_repl_tmp.c");
-                p_file_delete(exe_name);
+                p_file_delete(repl_fd);
+                scratch_cleanup();
             }
             ResultStr::Err(errs) => {
                 print_errors(errs);
@@ -4458,9 +4588,12 @@ fn cmd_check(n: i64, start: i64) -> i64 {
     var t0: i64 = p_clock_now_ms();
     match build_program_with_path_borrowck(source, OptStr::Some(input), "on") {
         ResultProgram::Ok(program) => {
-            // CA4: lock-order analysis on the lowered IR
+            // CA4: lock-order analysis on the lowered IR. CN34: only a
+            // program that mentions a lock acquire can have a lock-order
+            // cycle (reach.fd reach_mentions_lock); any other is not
+            // lowered. FID_LOCKCHECK=full lowers and checks every program.
             var lc_off: str = env_or_empty("FID_LOCKCHECK");
-            if lc_off != "off" {
+            if lc_off != "off" && (lc_off == "full" || reach_mentions_lock(program)) {
                 var lm: IrModule = lower(program);
                 var lcr: LockCheckResult = lockcheck_module(&lm);
                 if lcr.cycle {
@@ -5089,15 +5222,26 @@ fn cmd_lint(n: i64, start: i64) -> i64 {
                 print("No lint warnings.\n");
                 return 0;
             }
+            // CN55: an entry that starts "error: " (an `unsafe` block
+            // without a SAFETY comment) is printed as it is and makes
+            // `fid lint` exit 1
+            var lint_errors: i64 = 0;
             var i: i64 = 0;
             while i < warnings.len() {
-                print("warning: ");
+                if str_starts_with(warnings.get(i), "error: ") {
+                    lint_errors = lint_errors + 1;
+                } else {
+                    print("warning: ");
+                }
                 print(warnings.get(i));
                 print("\n");
                 i = i + 1;
             }
             print(int_to_str(warnings.len()));
             print(" lint warning(s).\n");
+            if lint_errors > 0 {
+                return 1;
+            }
             return 0;
         }
         ResultVecStr::Err(errs) => {
@@ -5255,6 +5399,11 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
             g_lower_keep = lw_keep_set(wprogram);
             var wmod: IrModule = lower(wprogram);
             g_lower_keep = 0;
+            // XT38: the IR optimizer emit also runs, so the vector loops'
+            // Vec reads and writes are the memory operations the wasm
+            // vectorizer (compiler/wasm.fd "Vector loops") is written for;
+            // before it they are opaque calls and no loop is ever taken
+            iropt_native(&mut wmod);
             if wat_mode {
                 var wat_text: str = dump_wat(wmod);
                 var wat_bytes: Vec<i64> = Vec::new();
@@ -5997,22 +6146,16 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                         }
                     }
                 } else {
-                    // Windows: check gcc, clang, tcc, cl.exe
+                    // Windows: check gcc, clang, tcc (not cl.exe: the
+                    // generated C is GNU C, FC57; clang's default MSVC
+                    // target builds it)
                     if p_system("gcc --version >nul 2>&1") == 0 {
                         cc = "gcc";
                     } else {
                         if p_system("clang --version >nul 2>&1") == 0 {
                             cc = "clang";
                         } else {
-                            if p_system("tcc --version >nul 2>&1") == 0 {
-                                cc = "tcc";
-                            } else {
-                                if p_system("where cl.exe >nul 2>&1") == 0 {
-                                    cc = "cl.exe";
-                                } else {
-                                    cc = "tcc";
-                                }
-                            }
+                            cc = "tcc";
                         }
                     }
                 }
@@ -6079,6 +6222,15 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
             // tcc needs different flags than gcc/clang
             var is_tcc: bool = cc == "tcc" || str_ends_with(cc, "tcc.exe");
             var is_cl: bool = str_ends_with(cc, "cl.exe") || cc == "cl";
+            // FC57: the generated C is GNU C (__atomic/__sync builtins,
+            // statement expressions, GNU inline assembly): Microsoft's cl.exe
+            // stops at the first __atomic builtin and clang-cl at the inline
+            // assembly. Refuse them by name rather than fail in the C.
+            if is_cl || str_ends_with(cc, "clang-cl") {
+                eprint_str("error: ccompile cannot build with " + cc + ": the C it writes is GNU C (__atomic builtins, statement expressions, GNU inline assembly), which Microsoft cl.exe and clang-cl do not take\n");
+                eprint_str("    Fix: set CC to clang (its default Windows target, MSVC, works), gcc (MinGW-w64) or `zig cc`; or build with `fid emit`, which needs no C compiler\n");
+                return 1;
+            }
 
             // Detect SDL2 usage: if source contains "use sdl;", add SDL2 link flags.
             // Also detect "use image;" and "use font;" which need SDL2_image / stb.
@@ -6335,6 +6487,13 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                         link_mode = "";
                         hardening = " -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID";
                     }
+                    // FC57: clang's default Windows target (MSVC) refuses
+                    // -fPIE ("unsupported option"); a PE is relocatable
+                    // with ASLR on without it
+                    if tgt_os == "windows" && str_contains(cc, "clang") && !str_contains(cc, "zig") {
+                        link_mode = "";
+                        hardening = " -fstack-protector-strong";
+                    }
                     var cc_flags: str = " " + gcc_opt + " -w -Wno-int-conversion -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing -fno-delete-null-pointer-checks -o " + shell_word(output) + " " + shell_word(c_file) + link_mode;
                     // FIDES_CFLAGS: extra C compiler flags, e.g. the
                     // sanitizers of scripts/sanitize.sh (release M8)
@@ -6575,10 +6734,11 @@ fn codegen_target(t: str, coff: bool, macho: bool) -> str {
 // Generate GPU code (SPIR-V or PTX) from a Fides program.
 fn cmd_gpu(n: i64, start: i64) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid gpu <file.fd> --target spirv|ptx [-o output] [--text]\n");
+        eprint_str("Usage: fid gpu <file.fd> --target spirv|ptx [-o output] [--text] [--allow-untranslated]\n");
         eprint_str("       --target spirv  SPIR-V bytecode (Vulkan compute)\n");
         eprint_str("       --target ptx    PTX assembly (NVIDIA)\n");
         eprint_str("       --text          For spirv: emit text disassembly\n");
+        eprint_str("       --allow-untranslated  write an instruction with no GPU translation as 0 (else an error)\n");
         return 1;
     }
     var input: str = p_argv(start + 1);
@@ -6600,9 +6760,26 @@ fn cmd_gpu(n: i64, start: i64) -> i64 {
         }
         ResultIrModule::Ok(ir_mod) => {
             // MI18: gpu.fd reads the IR (PIR's L3 before Nov 16)
+            // FC126: a kernel that calls a helper gets it inlined (the
+            // IR inliner of `emit`, a few rounds for helpers that call
+            // helpers): a call had no translation and computed 0. Anything
+            // still untranslated stops the command (gpu.fd) unless
+            // --allow-untranslated keeps the old warning.
+            val allow_untr: bool = has_flag(n, start, "--allow-untranslated");
+            gpu_set_allow_untranslated(allow_untr);
+            var gmod: IrModule = ir_mod;
+            var inl_round: i64 = 0;
+            while inl_round < 4 && gpu_kernel_has_call(&gmod) {
+                iro_inl_sites_reset();
+                iro_inline(&mut gmod);
+                inl_round = inl_round + 1;
+            }
             if target == "spirv" {
                 if text_mode {
-                    var text: str = generate_spirv_text(&ir_mod);
+                    var text: str = generate_spirv_text(&gmod);
+                    if gpu_untranslated() > 0 && !allow_untr {
+                        return 1;
+                    }
                     if str_len(output) > 0 {
                         p_file_write(output, text);
                         eprint_str("Generated SPIR-V text: " + output + "\n");
@@ -6610,7 +6787,10 @@ fn cmd_gpu(n: i64, start: i64) -> i64 {
                         print(text);
                     }
                 } else {
-                    var words: Vec<i64> = generate_spirv(&ir_mod);
+                    var words: Vec<i64> = generate_spirv(&gmod);
+                    if gpu_untranslated() > 0 && !allow_untr {
+                        return 1;
+                    }
                     var bytes: Vec<i64> = Vec::new();
                     var wi: i64 = 0;
                     while wi < words.len() {
@@ -6633,7 +6813,10 @@ fn cmd_gpu(n: i64, start: i64) -> i64 {
                 return 0;
             }
             if target == "ptx" {
-                var ptx: str = generate_ptx(&ir_mod);
+                var ptx: str = generate_ptx(&gmod);
+                if gpu_untranslated() > 0 && !allow_untr {
+                    return 1;
+                }
                 if str_len(output) > 0 {
                     p_file_write(output, ptx);
                     eprint_str("Generated PTX assembly: " + output + "\n");
@@ -6656,8 +6839,57 @@ fn cmd_gpu(n: i64, start: i64) -> i64 {
 // Release L3/L4: the evidence for one program, as JSON. Each safety rule
 // with the requirement it implements and the tests that prove it (the same
 // table as docs/reference/safety-rules.md), whether the program passes every
-// check, and which of its functions carry which rules. It is evidence, not a
-// certificate: "qualification" stays "NOT_QUALIFIED".
+// check, and which of its functions carry which rules. CN56:
+// "qualification" is "QUALIFIED" when the program and all it imports pass
+// every check (each rule of safety-rules.md is a compile error when broken),
+// no `unsafe` code outside the stdlib is reached (qualify_unsafe_sites; the
+// stdlib is the trusted base, reference §8.5) and `fid lint` has no warning
+// for it; otherwise "NOT_QUALIFIED" with each reason in "failed". It is the
+// compiler's own check, not a certificate.
+
+/// CN56: the `unsafe` blocks, @unsafe functions and extern "C" declarations
+/// of the program and the modules it uses outside the stdlib, as
+/// "file:line: kind" (the scan of cmd_audit).
+fn qualify_unsafe_sites(input: str) -> Vec<str> {
+    val std_dir: str = stdlib_dir();
+    var sites: Vec<str> = Vec::new();
+    var files: Vec<str> = Vec::new();
+    files.push(input);
+    var fi: i64 = 0;
+    while fi < files.len() {
+        val file: str = files.get(fi);
+        if !str_starts_with(file, std_dir) {
+            val lines: Vec<str> = str_split(c_file_read(file), "\n");
+            var li: i64 = 0;
+            while li < lines.len() {
+                val t: str = str_trim(audit_code_only(lines.get(li)));
+                if str_starts_with(t, "use ") {
+                    val spec: str = str_trim(str_replace(str_slice(t, 4, str_len(t)), ";", ""));
+                    val dep: str = audit_module_file(spec, file);
+                    if str_len(dep) > 0 && !str_vec_contains(files, dep) {
+                        files.push(dep);
+                    }
+                }
+                var kind: str = "";
+                if audit_is_unsafe_block(t) {
+                    kind = "unsafe block";
+                }
+                if str_starts_with(t, "@unsafe") {
+                    kind = "@unsafe function";
+                }
+                if str_starts_with(t, "extern") {
+                    kind = "extern \"C\"";
+                }
+                if str_len(kind) > 0 {
+                    sites.push(file + ":" + int_to_str(li + 1) + ": " + kind);
+                }
+                li = li + 1;
+            }
+        }
+        fi = fi + 1;
+    }
+    return sites;
+}
 
 /// id | annotation | requirement | negative tests | positive tests
 fn qualify_rules() -> Vec<str> {
@@ -6813,14 +7045,69 @@ fn cmd_qualify(n: i64, start: i64) -> i64 {
     }
     j = j + "\n  ],\n";
     j = j + "  \"rulesWithoutNegativeTest\": " + int_to_str(missing) + ",\n";
-    j = j + "  \"qualification\": \"NOT_QUALIFIED\",\n";
-    j = j + "  \"note\": \"Evidence for review, not a certificate: no certification body has assessed this toolchain.\"\n";
+    // CN56: the verdict. Each reason it is not QUALIFIED is named.
+    var failed: Vec<str> = Vec::new();
+    var fe: i64 = 0;
+    while fe < errors.len() {
+        failed.push("check: " + errors.get(fe));
+        fe = fe + 1;
+    }
+    if checks == "passed" {
+        val usites: Vec<str> = qualify_unsafe_sites(input);
+        var ui: i64 = 0;
+        while ui < usites.len() {
+            failed.push("unsafe code reached: " + usites.get(ui));
+            ui = ui + 1;
+        }
+        match lint_source(source, input, false) {
+            ResultVecStr::Ok(lws) => {
+                var wi: i64 = 0;
+                while wi < lws.len() {
+                    failed.push("warning: " + lws.get(wi));
+                    wi = wi + 1;
+                }
+            }
+            ResultVecStr::Err(les) => {
+                var lei: i64 = 0;
+                while lei < les.len() {
+                    failed.push("lint: " + les.get(lei));
+                    lei = lei + 1;
+                }
+            }
+        }
+    }
+    var verdict: str = "NOT_QUALIFIED";
+    if failed.len() == 0 {
+        verdict = "QUALIFIED";
+    }
+    j = j + "  \"failed\": [";
+    var fj: i64 = 0;
+    while fj < failed.len() {
+        if fj > 0 {
+            j = j + ", ";
+        }
+        j = j + json_escape_string(failed.get(fj));
+        fj = fj + 1;
+    }
+    j = j + "],\n";
+    j = j + "  \"qualification\": \"" + verdict + "\",\n";
+    j = j + "  \"note\": \"The compiler's own check of the rules of safety-rules.md, not a certificate: no certification body has assessed this toolchain.\"\n";
     j = j + "}\n";
     if str_len(out_path) > 0 {
         p_file_write(out_path, j);
         eprint_str("Wrote " + out_path + "\n");
     } else {
         print(j);
+    }
+    if verdict == "QUALIFIED" {
+        eprint_str("QUALIFIED (the compiler's own check, not a certification)\n");
+    } else {
+        eprint_str("NOT_QUALIFIED: " + int_to_str(failed.len()) + " reason(s)\n");
+        var fk: i64 = 0;
+        while fk < failed.len() && fk < 20 {
+            eprint_str("  - " + str_replace(failed.get(fk), "\n", " ") + "\n");
+            fk = fk + 1;
+        }
     }
     if checks == "passed" {
         return 0;
@@ -8881,10 +9168,27 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         }
     }
 
+    // XT89/XT90: an ARM64 or RISC-V 64 UEFI application is the machine
+    // layer's (`--target aarch64-uefi|riscv64-uefi`, or `--uefi` with an
+    // aarch64/arm64/riscv64 target): nat_ir's UEFI entry, the stdlib and the
+    // runtime's UEFI layer, a relocatable PE32+ (nat_enc.fd nat_pe_efi).
+    // `x86_64-uefi` is `--uefi` (pe_ir, below).
+    var uefi_flag: bool = has_flag(n, start, "--uefi") || str_ends_with(target, "-uefi");
+    var target_uefi: bool = false;
+    if uefi_flag && (str_starts_with(target, "aarch64") || str_starts_with(target, "arm64")) {
+        target_uefi = true;
+        target = "aarch64-uefi";
+    } else if uefi_flag && str_starts_with(target, "riscv64") {
+        target_uefi = true;
+        target = "riscv64-uefi";
+    } else if uefi_flag && str_ends_with(target, "-uefi") && !str_starts_with(target, "x86_64") && !str_starts_with(target, "x64") && !str_starts_with(target, "amd64") {
+        print("Error: --target " + target + ": UEFI applications are built for x86_64-uefi (pe_ir), aarch64-uefi and riscv64-uefi (the machine layer)\n");
+        return 1;
+    }
     // --uefi (roadmap Phase 16): a UEFI application, a PE32+ image of
     // subsystem EFI_APPLICATION (compiler/pe_ir.fd pe_ir_generate_uefi);
     // no stdlib, as --bare. docs/reference/uefi.md, tests/uefi/run.sh.
-    if has_flag(n, start, "--uefi") {
+    if uefi_flag && !target_uefi {
         blog_str("[build] UEFI mode: generating a UEFI application...\n");
         match build_program_no_std(source, OptStr::Some(input)) {
             ResultProgram::Err(errs) => {
@@ -8937,8 +9241,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         }
     }
 
-    // --bare mode: flat binary (no stdlib)
-    if bare_mode {
+    // --bare mode: flat binary (no stdlib) — but `<arch>-none` goes to
+    // the machine layer's own bare-metal path (XT93/XT94, below)
+    if bare_mode && !str_ends_with(target, "-none") {
         blog_str("[build] Bare mode: generating flat binary...\n");
         var bare_result: ResultProgram = build_program_no_std(source, OptStr::Some(input));
         match bare_result {
@@ -9029,7 +9334,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // static ELF. `--target aarch64-linux` / `riscv64-linux`; `--native`
     // with `--target arm64|riscv64` (the old PIR path) comes here too.
     var nat_arch: i64 = 0;
-    if str_contains(target, "linux") || str_contains(target, "macos") || str_starts_with(target, "thumb") || use_native {
+    // XT93/XT94: `<arch>-none` is bare metal through the machine layer
+    var target_none: bool = str_ends_with(target, "-none") && !str_starts_with(target, "thumb");
+    if str_contains(target, "linux") || str_contains(target, "macos") || str_starts_with(target, "thumb") || target_none || use_native || target_uefi {
         nat_arch = nat_target_arch(target);
     }
     // XT44/XT50/XT54/XT64: FreeBSD, OpenBSD and Android ELFs come from the
@@ -9074,10 +9381,13 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         nat_win = false;
         nat_arch = nat_target_arch(target);
     }
-    if nat_arch != 0 && !bare_mode && !boot_mode {
+    if nat_arch != 0 && (!bare_mode || target_none) && !boot_mode {
         var nat_out: str = find_output_arg(n, start, "a.out");
         if nat_win {
             nat_out = ensure_exe_extension(find_output_arg(n, start, "a.exe"));
+        }
+        if target_uefi {
+            nat_out = find_output_arg(n, start, "a.efi");
         }
         // --cpu <name> (TG10): the microarchitecture of the target, safe
         // default per target (nat_cpu_default); --stats (RA17): per-function
@@ -9179,6 +9489,37 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         if nat_bos == "freebsd" || nat_bos == "openbsd" {
             g_cfg_os = nat_bos;
         }
+        // XT93/XT94: `<arch>-none` — bare metal. No OS layer of the
+        // runtime (nat_syscall is implemented in nat_ir.fd), a
+        // fixed-address ET_EXEC at qemu virt's kernel entry, the heap
+        // and stack in its 128 MB of RAM.
+        if target_none {
+            g_nat_bare = true;
+            g_nat_pie_req = 0 - 1;
+            if nat_arch == nat_target_arch("aarch64") {
+                g_nat_bare_base = 0x40080000;
+                g_nat_bare_heap = 0x44000000;
+                g_nat_bare_scratch = 0x43FFF000;
+                g_nat_bare_stack = 0x47FFF000;
+            } else {
+                g_nat_bare_base = 0x80200000;
+                g_nat_bare_heap = 0x84000000;
+                g_nat_bare_scratch = 0x83FFF000;
+                g_nat_bare_stack = 0x87FFF000;
+            }
+            blog_str("[build] Target: " + target + " (bare metal, machine layer; no OS)
+");
+        }
+        // XT89-XT91: a UEFI application: the runtime's UEFI layer, linked
+        // at the PE's ImageBase (the firmware relocates it), never a PIE
+        g_nat_uefi = target_uefi;
+        g_native_rt_uefi = target_uefi;
+        if target_uefi {
+            g_nat_pie_req = 0 - 1;
+            g_nat_bare = false;
+            g_nat_bare_base = 0;
+            blog_str("[build] Target: " + target + " (UEFI application, PE32+, machine layer; the runtime over boot services)\n");
+        }
         if str_contains(target, "riscv") {
             g_cfg_arch = "riscv64";
         } else if str_starts_with(target, "thumb") {
@@ -9203,6 +9544,23 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 return 1;
             }
             ResultProgram::Ok(nprogram) => {
+                // XT93/XT94: a bare-metal program's @panic_handler, wired
+                // through nat_panic_hook for pert_panic to call
+                if target_none {
+                    var nphi: i64 = 0;
+                    while nphi < nprogram.funcs.len() {
+                        var nphf: Func = nprogram.funcs.get(nphi);
+                        var npai: i64 = 0;
+                        while npai < nphf.annotations.len() {
+                            var npan: str = nphf.annotations.get(npai).name;
+                            if npan == "panic_handler" || npan == "@panic_handler" {
+                                g_nat_bare_panic_handler = nphf.name;
+                            }
+                            npai = npai + 1;
+                        }
+                        nphi = nphi + 1;
+                    }
+                }
                 // The line table (DB1): rows for the functions of the input file
                 var nl_lex: Lexer = Lexer::new(source);
                 var nl_parser: Parser = Parser_new(nl_lex.tokenize());
@@ -9262,6 +9620,19 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 if g_main_irfuzz {
                     if !irfuzz_install(&mut nat_mod, g_main_irfuzz_seed) {
                         return 1;
+                    }
+                }
+                // XT93/XT94: a bare-metal @panic_handler is entered from
+                // machine code (nat_panic_hook through nat_call_fn), as an
+                // @interrupt or @kernel function is: marked as entered from
+                // outside, it stays (the prune) and keeps the standard
+                // convention with its env parameter (iropt env-trim, WP6/WP7)
+                if target_none && str_len(g_nat_bare_panic_handler) > 0 {
+                    var nph_pos: i64 = IrModule_fn_pos(&nat_mod, g_nat_bare_panic_handler);
+                    if nph_pos >= 0 {
+                        var nph_ent: IrFunctionEntry = nat_mod.functions.get(nph_pos);
+                        nph_ent.func.is_kernel = true;
+                        nat_mod.functions.set(nph_pos, nph_ent);
                     }
                 }
                 // D9 (release-roadmap): what no code can call goes before
@@ -9481,7 +9852,12 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                         t_run = time_mark("write", t_run);
                         time_mark("total", t_start);
                         time_report();
-                        print("Built native executable: " + nat_out + "\n");
+                        if target_uefi {
+                            // (the line tests/uefi/run*.sh look for, as for x86-64 --uefi)
+                            print("Emitted UEFI application: " + nat_out + " (" + int_to_str(nat_bytes.len()) + " bytes, " + target + ")\n");
+                        } else {
+                            print("Built native executable: " + nat_out + "\n");
+                        }
                         if g_main_fast_exit {
                             p_exit(0);
                         }
@@ -10835,6 +11211,7 @@ fn print_usage() {
     eprint_str("  fid emit     <file.fd> --boot -o <out>  Multiboot 1+2 kernel (as --bare) [--load <addr>]\n");
     eprint_str("  fid emit     <file.fd> --bare -o <out>  Bare-metal kernel (Multiboot; QEMU -kernel) [--load <addr>]\n");
     eprint_str("  fid emit     <file.fd> --uefi -o <out.efi>  UEFI application (PE32+, EFI_APPLICATION; no stdlib)\n");
+    eprint_str("  fid emit     <file.fd> --target aarch64-uefi|riscv64-uefi -o <out.efi>  UEFI application of the machine layer (stdlib)\n");
     eprint_str("  fid emit     <file.fd> --elf -o <out>   Static Linux x86-64 executable (machine layer, with stdlib; FID_ELF_PEIR=1: old path)\n");
     eprint_str("  fid emit     <file.fd> --target universal -o <out>  macOS universal binary (x86_64 + arm64 slices)\n");
     eprint_str("  fid emit     <file.fd> --target <arch>-linux --pie|--no-pie -o <out>  position-independent (ET_DYN) or fixed-address (ET_EXEC) executable; neither: FID_NAT_ON=pie\n");
@@ -10842,6 +11219,7 @@ fn print_usage() {
     eprint_str("  fid tokens   <file.fd>                Show tokens\n");
     eprint_str("  fid ast      <file.fd>                Show AST summary\n");
     eprint_str("  fid ir       <file.fd>                Show IR\n");
+    eprint_str("  fid dump-tokens|dump-ast|dump-ir <file.fd>  The same as tokens, ast and ir\n");
     eprint_str("  fid dump-c   <file.fd>                Show generated C source\n");
     eprint_str("  fid split-c  <in.c> <prefix> <n>      Split generated C into n units + a header\n");
     eprint_str("  fid opt      <file.fd> [--fn <name>]  Show the IR after the IR optimizer (iropt)\n");
@@ -10853,6 +11231,7 @@ fn print_usage() {
     eprint_str("                                           `fid <command> <file.fd> <args>` again on change\n");
     eprint_str("  fid doctest  <file.fd|dir> [--emit]  Run the /// Example: blocks as tests\n");
     eprint_str("  fid bench    <file.fd> [-n <count>]   Benchmark: run N times\n");
+    eprint_str("  fid profile  <file.fd>               Per-function timing\n");
     eprint_str("  fid fuzz     <file.fd> [--seeds <n>]  Run its fn fuzz_*(data: Vec<u8>) on n inputs (1000)\n");
     eprint_str("  fid debug    <file.fd>               Interactive IR debugger (break, step, print)\n");
     eprint_str("  fid lint     <file.fd>               Run lint checks\n");
@@ -11058,7 +11437,9 @@ fn cmd_doctest(n: i64, start: i64) -> i64 {
                 k = k + 1;
                 continue;
             }
-            var prog: str = dir + "/_fides_doctest_" + int_to_str(fi) + "_" + int_to_str(k) + ".fd";
+            // beside the module (its `use` resolves there), under this
+            // process's own name (FC71: two runs wrote one file)
+            var prog: str = dir + "/_fides_doctest_" + int_to_str(p_getpid()) + "_" + int_to_str(fi) + "_" + int_to_str(k) + ".fd";
             p_file_write(prog, scribe_doctest_program(ex.module_name, ex.code));
             n_run = n_run + 1;
             var why: str = "";
