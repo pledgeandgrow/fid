@@ -1088,9 +1088,31 @@ fn pe_co_finish(t: i64) {
     nat_atomic_add(pe_co_live, 0 - 1);
     nat_atomic_add(pe_done_seq, 1);
     pe_futex_wake(pe_done_seq, 2147483647);
-    // Detached: whichever of this and pert_co_detach claims it frees it
-    if nat_atomic_cas(t + 160, 1, 2) != 0 {
-        pert_free(t);
+    // Detached or result-read: whichever of this, pert_co_detach and
+    // pert_co_result claims the block frees it (states at t + 160: 0
+    // initial, 1 detached, 3 the joiner read the result, 4 the finisher
+    // made its last access, 2 claimed). State 4 closes the race where a
+    // joiner seeing the zeroed stack word frees the block while finish is
+    // still using it.
+    var state: i64 = nat_atomic_load(t + 160);
+    var deciding: bool = true;
+    while deciding {
+        if state == 0 {
+            if nat_atomic_cas(t + 160, 0, 4) {
+                deciding = false;
+            } else {
+                state = nat_atomic_load(t + 160);
+            }
+        } else if state == 1 || state == 3 {
+            if nat_atomic_cas(t + 160, state, 2) {
+                pert_free(t);
+                deciding = false;
+            } else {
+                state = nat_atomic_load(t + 160);
+            }
+        } else {
+            deciding = false;
+        }
     }
 }
 
@@ -1346,13 +1368,7 @@ pub fn pert_co_detach(t: i64) {
         return;
     }
     var b: i64 = t & 0xFFFFFFFFFFFF;
-    nat_atomic_store(b + 160, 1);
-    // Already finished and its stack gone: nobody frees it but us
-    if nat_atomic_load(b + 80) != 0 && nat_atomic_load(b + 120) == 0 {
-        if nat_atomic_cas(b + 160, 1, 2) != 0 {
-            pert_free(b);
-        }
-    }
+    pe_co_request_reap(b, 1);
 }
 
 pub fn pert_co_done(t: i64) -> i64 {
@@ -1360,7 +1376,32 @@ pub fn pert_co_done(t: i64) -> i64 {
 }
 
 pub fn pert_co_result(t: i64) -> i64 {
-    return pe_ld((t & 0xFFFFFFFFFFFF) + 88);
+    var b: i64 = t & 0xFFFFFFFFFFFF;
+    val r: i64 = pe_ld(b + 88);
+    // The joiner's claim: a task whose result is read is never needed
+    // again, and a control block nobody frees leaks whole. The result word
+    // is read before the claim; the state machine admits exactly one free.
+    pe_co_request_reap(b, 3);
+    return r;
+}
+
+/// The result reader or detacher claims reclamation. State 4 means the
+/// finisher made its last access, so this caller can free the block now.
+fn pe_co_request_reap(b: i64, request: i64) {
+    var state: i64 = nat_atomic_load(b + 160);
+    while state == 0 || state == 4 {
+        if state == 0 {
+            if nat_atomic_cas(b + 160, 0, request) {
+                return;
+            }
+        } else {
+            if nat_atomic_cas(b + 160, 4, 2) {
+                pert_free(b);
+            }
+            return;
+        }
+        state = nat_atomic_load(b + 160);
+    }
 }
 
 // ─── Socket waits: epoll (competitive RT11) ─────────────────────────────
@@ -2210,7 +2251,9 @@ pub fn pert_tls_create() -> i64 {
 fn pe_tls_table() -> i64 {
     var t: i64 = pe_tls();
     if pe_ld(t + 32) == 0 {
-        pe_st(t + 32, pe_zeroed(64));
+        // 64 keys, then (word 64) the thread's table of thread-local
+        // globals (CN79, pert_tl_get)
+        pe_st(t + 32, pe_zeroed(65));
     }
     return pe_ld(t + 32);
 }
@@ -2227,6 +2270,38 @@ pub fn pert_tls_set(key: i64, value: i64) {
         return;
     }
     pe_st(pe_tls_table() + key * 8, value);
+}
+
+// Thread-local globals (CN79): `@thread_local var` (compiler/lower.fd
+// Lowerer_tl_read) is slot k of a table of 256 words each thread keeps at
+// word 64 of its key table, made the first time the thread sets a slot. A
+// slot is 0 until set (the lowering keeps the value's word XOR its
+// initializer's, so 0 reads as the initializer).
+
+/// p_tl_get: this thread's word of slot `slot`.
+pub fn pert_tl_get(slot: i64) -> i64 {
+    if slot < 0 || slot >= 256 {
+        return 0;
+    }
+    var tab: i64 = pe_ld(pe_tls_table() + 512);
+    if tab == 0 {
+        return 0;
+    }
+    return pe_ld(tab + slot * 8);
+}
+
+/// p_tl_set: this thread's word of slot `slot`.
+pub fn pert_tl_set(slot: i64, word: i64) {
+    if slot < 0 || slot >= 256 {
+        return;
+    }
+    var keys: i64 = pe_tls_table();
+    var tab: i64 = pe_ld(keys + 512);
+    if tab == 0 {
+        tab = pe_zeroed(256);
+        pe_st(keys + 512, tab);
+    }
+    pe_st(tab + slot * 8, word);
 }
 
 // ─── Channels ───────────────────────────────────────────────────────────
@@ -2342,7 +2417,9 @@ pub fn pert_chan_recv(ch: i64) -> i64 {
     return value;
 }
 
-/// A value if one is waiting; else 0 if closed, the pending value if not.
+/// A value if one is waiting; else, closed, the pending value (channel.fd's
+/// CHAN_CLOSED(), as a receive gives), and not closed i64::MIN + 2
+/// (CHAN_PENDING(): nothing yet; FC60, was 0 and the pending value).
 pub fn pert_chan_try_recv(ch: i64) -> i64 {
     if ch == 0 {
         return pe_pending();
@@ -2352,9 +2429,9 @@ pub fn pert_chan_try_recv(ch: i64) -> i64 {
         var closed: i64 = pe_ld(ch + 56);
         pe_unlock(ch);
         if closed != 0 {
-            return 0;
+            return pe_pending();
         }
-        return pe_pending();
+        return -9223372036854775806;
     }
     var value: i64 = pe_chan_take(ch);
     pe_unlock(ch);

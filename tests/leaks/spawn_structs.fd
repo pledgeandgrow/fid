@@ -1,0 +1,108 @@
+// CN76: a struct, enum, tuple or generic struct holding strings and
+// collections is a spawn argument. The thread gets a heap copy of the value
+// (BG385) with copies of its own of every str, Vec and map in it (lower.fd
+// __send_dup_<i>), or the value itself when it is proved unique and moved;
+// the task's wrapper frees the copy after the call, and the task's own
+// changes to it are its own. Every block must be freed: the copies, the
+// moved values, what the tasks build from them, and the caller's values.
+
+struct Tag { label: str, n: i64 }
+struct Job { name: str, tags: Vec<Tag>, seen: HashMap<str, i64> }
+struct Wrap<T> { v: T, note: str }
+enum Msg { Post(Job), Words(Vec<str>), Stop }
+
+fn change(j: Job) -> str {
+    var j = j;
+    j.name = j.name + "-task";
+    var t: Tag = j.tags.get(0);
+    t.label = t.label + "!";
+    j.tags.set(0, t);
+    j.tags.push(Tag { label: "new" + int_to_str(9), n: 9 });
+    j.seen.insert("k" + int_to_str(2), 2);
+    return j.name + " " + j.tags.get(0).label + " " + int_to_str(j.tags.len()) + " " + int_to_str(j.seen.len());
+}
+
+fn tags_of(j: Job) -> Vec<Tag> {
+    return j.tags;
+}
+
+fn msg_text(m: Msg) -> str {
+    match m {
+        Msg::Post(j) => {
+            return "post " + j.name;
+        }
+        Msg::Words(ws) => {
+            return "words " + int_to_str(ws.len());
+        }
+        Msg::Stop => {
+            return "stop";
+        }
+    }
+    return "";
+}
+
+fn pair_text(p: (str, Vec<str>)) -> str {
+    val (s, v) = p;
+    var v = v;
+    v.push("task");
+    return s + " " + int_to_str(v.len());
+}
+
+fn wrap_text(w: Wrap<Tag>) -> str {
+    var w = w;
+    w.note = w.note + "!";
+    return w.note + " " + w.v.label;
+}
+
+fn quiet(j: Job) {
+    var j = j;
+    j.tags.push(Tag { label: "q", n: 0 });
+}
+
+fn make(name: str) -> Job {
+    var tags: Vec<Tag> = Vec::new();
+    tags.push(Tag { label: name + "1", n: 1 });
+    tags.push(Tag { label: name + "2", n: 2 });
+    var seen: HashMap<str, i64> = HashMap::new();
+    seen.insert("k1", 1);
+    return Job { name: name, tags: tags, seen: seen };
+}
+
+fn main() {
+    // copied: the caller keeps using its value
+    val j: Job = make("job");
+    val t1 = spawn change(j);
+    println(await t1);
+    println(j.name + " " + j.tags.get(0).label + " " + int_to_str(j.tags.len()));
+    // moved: a fresh value, and a variable on its last use
+    val t2 = spawn change(make("fresh"));
+    println(await t2);
+    val last: Job = make("last");
+    val t3 = spawn tags_of(last);
+    val got: Vec<Tag> = await t3;
+    println(int_to_str(got.len()) + " " + got.get(1).label);
+    // enum and tuple
+    val t4 = spawn msg_text(Msg::Post(j));
+    var ws: Vec<str> = Vec::new();
+    ws.push("w" + "1");
+    val m: Msg = Msg::Words(ws);
+    val t5 = spawn msg_text(m);
+    val p: (str, Vec<str>) = ("pair", ws);
+    val t6 = spawn pair_text(p);
+    println(await t4);
+    println(await t5);
+    println(await t6);
+    // a generic struct
+    val w: Wrap<Tag> = Wrap { v: Tag { label: "in" + "!", n: 1 }, note: "wrap" };
+    val t7 = spawn wrap_text(w);
+    println(await t7);
+    println(w.note);
+    // parallel branches
+    val a: Job = make("a");
+    parallel {
+        | quiet(a);
+        | quiet(j);
+    }
+    println(int_to_str(a.tags.len()) + " " + int_to_str(j.tags.len()));
+    println("done");
+}

@@ -3,7 +3,7 @@
 > **New doc 2026-11-21.** Whole file read (60 lines).
 
 - **Path:** `compiler/build_info.fd`
-- **LOC:** 60 (2026-11-21). In git since Nov 19 (49fb2b9). No Rust counterpart.
+- **LOC:** 61 (2026-12-04; 60 on 2026-11-21). In git since Nov 19 (49fb2b9). No Rust counterpart.
 - **Role:** release N12. Six functions that return constants:
   `fid_version_base` ("1.0.0"), `fid_build_release`, `fid_version`
   (`fid_build_release()` when set, else "1.0.0+dev"), `fid_build_source`

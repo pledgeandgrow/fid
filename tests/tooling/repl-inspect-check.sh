@@ -69,10 +69,10 @@ hasx ":type of a negative literal" "-5 : i64"
 hasx ":type of a literal comparison" "1 < 2 : bool"
 hasx ":type of a float literal" "1.5 : f64"
 # :ast prints the parse tree, two spaces per level
-has ":ast root" "Binary +"
-has ":ast call" "  Call greet"
-has ":ast argument" "    Int 1"
-has ":ast right operand" "  Int 2"
+has ":ast root" "Binary Add"
+has ":ast call" '  Call "greet"'
+has ":ast argument" "    IntLit 1"
+has ":ast right operand" "  IntLit 2"
 # :ir of a session function, then of the main that prints an expression
 has ":ir add header" "fn add("
 has ":ir add body" "add %"

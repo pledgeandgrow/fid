@@ -1,0 +1,814 @@
+// asm_x86.fd -- the x86-64 encoder of asm!() templates, shared by the
+// native backends: pe_ir (bare builds, a Windows process) and nat_ir
+// (x86-64 Linux and --nat Windows). Moved out of pe_ir_stubs.fd (FC9) so
+// nat_ir does not import the PE runtime stubs. Target-neutral: it only
+// turns Intel-syntax text into bytes and decides which instructions a
+// user-mode process may not run.
+
+module compiler::asm_x86;
+use core;
+use vec;
+use string;
+
+// ===========================================================================
+// asm!() in bare builds (release G2): Intel-syntax templates encoded here.
+// One instruction per `;` or line. What is covered: the system and fence
+// instructions, port I/O, control registers, register-register ALU, mov
+// of an immediate, push/pop, inc/dec/neg/not, int N, and lgdt/lidt/invlpg
+// through a register. Anything else is a compile error naming it.
+// ===========================================================================
+
+pub struct PeAsmOut {
+    pub b: Vec<i64>,
+}
+
+pub struct PeAsmResult {
+    pub bytes: Vec<i64>,
+    pub error: str,
+}
+
+/// 64-bit register number of `s` (rax=0 .. r15=15), else -1.
+pub fn pe_asm_reg64(s: str) -> i64 {
+    var names: Vec<str> = Vec::new();
+    names.push("rax");
+    names.push("rcx");
+    names.push("rdx");
+    names.push("rbx");
+    names.push("rsp");
+    names.push("rbp");
+    names.push("rsi");
+    names.push("rdi");
+    names.push("r8");
+    names.push("r9");
+    names.push("r10");
+    names.push("r11");
+    names.push("r12");
+    names.push("r13");
+    names.push("r14");
+    names.push("r15");
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == s {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// Control register number of `s` (cr0, cr2, cr3, cr4, cr8), else -1.
+fn pe_asm_cr(s: str) -> i64 {
+    if s == "cr0" {
+        return 0;
+    }
+    if s == "cr2" {
+        return 2;
+    }
+    if s == "cr3" {
+        return 3;
+    }
+    if s == "cr4" {
+        return 4;
+    }
+    if s == "cr8" {
+        return 8;
+    }
+    return -1;
+}
+
+fn pe_asm_digit(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    return -1;
+}
+
+/// Is `s` a number (decimal, 0x hex, or a trailing-h hex)?
+fn pe_asm_is_num(s: str) -> bool {
+    var t: str = s;
+    if str_starts_with(t, "-") {
+        t = str_slice(t, 1, str_len(t));
+    }
+    if str_len(t) == 0 {
+        return false;
+    }
+    var base: i64 = 10;
+    if str_starts_with(t, "0x") {
+        t = str_slice(t, 2, str_len(t));
+        base = 16;
+    } else if str_ends_with(t, "h") {
+        t = str_slice(t, 0, str_len(t) - 1);
+        base = 16;
+    }
+    if str_len(t) == 0 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < str_len(t) {
+        var d: i64 = pe_asm_digit(str_byte_at(t, i));
+        if d < 0 || d >= base {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn pe_asm_num(s: str) -> i64 {
+    var t: str = s;
+    var neg: bool = false;
+    if str_starts_with(t, "-") {
+        t = str_slice(t, 1, str_len(t));
+        neg = true;
+    }
+    var base: i64 = 10;
+    if str_starts_with(t, "0x") {
+        t = str_slice(t, 2, str_len(t));
+        base = 16;
+    } else if str_ends_with(t, "h") {
+        t = str_slice(t, 0, str_len(t) - 1);
+        base = 16;
+    }
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < str_len(t) {
+        v = v * base + pe_asm_digit(str_byte_at(t, i));
+        i = i + 1;
+    }
+    if neg {
+        return 0 - v;
+    }
+    return v;
+}
+
+fn pe_asm_push4(o: &mut PeAsmOut, x: i64) {
+    o.b.push(x & 0xFF);
+    o.b.push((x >> 8) & 0xFF);
+    o.b.push((x >> 16) & 0xFF);
+    o.b.push((x >> 24) & 0xFF);
+}
+
+/// REX for reg field `r` and r/m `b` (W set when `w`); 0 when none is needed.
+fn pe_asm_rex(w: bool, r: i64, b: i64) -> i64 {
+    var x: i64 = 0x40;
+    if w {
+        x = x | 8;
+    }
+    if r >= 8 {
+        x = x | 4;
+    }
+    if b >= 8 {
+        x = x | 1;
+    }
+    if x == 0x40 {
+        return 0;
+    }
+    return x;
+}
+
+/// [reg] memory operand: the register, else -1.
+fn pe_asm_mem_reg(s: str) -> i64 {
+    var t: str = s;
+    if str_starts_with(t, "qword ptr ") {
+        t = str_trim(str_slice(t, 10, str_len(t)));
+    }
+    if !str_starts_with(t, "[") || !str_ends_with(t, "]") {
+        return -1;
+    }
+    return pe_asm_reg64(str_trim(str_slice(t, 1, str_len(t) - 1)));
+}
+
+/// opcode bytes `op` with ModRM reg field `ext` and memory operand [r].
+fn pe_asm_mem_op(o: &mut PeAsmOut, op: Vec<i64>, ext: i64, r: i64) {
+    var rex: i64 = pe_asm_rex(false, 0, r);
+    if rex != 0 {
+        o.b.push(rex);
+    }
+    var i: i64 = 0;
+    while i < op.len() {
+        o.b.push(op.get(i));
+        i = i + 1;
+    }
+    var low: i64 = r & 7;
+    if low == 5 {
+        o.b.push(0x40 | (ext << 3) | 5);
+        o.b.push(0);
+        // [rbp/r13 + 0]
+    } else if low == 4 {
+        o.b.push((ext << 3) | 4);
+        o.b.push(0x24);
+        // SIB: [rsp/r12]
+    } else {
+        o.b.push((ext << 3) | low);
+    }
+}
+
+fn pe_asm_fixed(m: str) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    if m == "nop" {
+        v.push(0x90);
+    } else if m == "cli" {
+        v.push(0xFA);
+    } else if m == "sti" {
+        v.push(0xFB);
+    } else if m == "hlt" {
+        v.push(0xF4);
+    } else if m == "pause" {
+        v.push(0xF3);
+        v.push(0x90);
+    } else if m == "mfence" {
+        v.push(0x0F);
+        v.push(0xAE);
+        v.push(0xF0);
+    } else if m == "sfence" {
+        v.push(0x0F);
+        v.push(0xAE);
+        v.push(0xF8);
+    } else if m == "lfence" {
+        v.push(0x0F);
+        v.push(0xAE);
+        v.push(0xE8);
+    } else if m == "cld" {
+        v.push(0xFC);
+    } else if m == "std" {
+        v.push(0xFD);
+    } else if m == "leave" {
+        v.push(0xC9);
+    } else if m == "ret" {
+        v.push(0xC3);
+    } else if m == "iretq" {
+        v.push(0x48);
+        v.push(0xCF);
+    } else if m == "int3" {
+        v.push(0xCC);
+    } else if m == "wbinvd" {
+        v.push(0x0F);
+        v.push(0x09);
+    } else if m == "invd" {
+        v.push(0x0F);
+        v.push(0x08);
+    } else if m == "rdmsr" {
+        v.push(0x0F);
+        v.push(0x32);
+    } else if m == "wrmsr" {
+        v.push(0x0F);
+        v.push(0x30);
+    } else if m == "cpuid" {
+        v.push(0x0F);
+        v.push(0xA2);
+    } else if m == "rdtsc" {
+        v.push(0x0F);
+        v.push(0x31);
+    } else if m == "swapgs" {
+        v.push(0x0F);
+        v.push(0x01);
+        v.push(0xF8);
+    } else if m == "syscall" {
+        v.push(0x0F);
+        v.push(0x05);
+    } else if m == "sysretq" {
+        v.push(0x48);
+        v.push(0x0F);
+        v.push(0x07);
+    } else if m == "ud2" {
+        v.push(0x0F);
+        v.push(0x0B);
+    } else if m == "pushfq" {
+        v.push(0x9C);
+    } else if m == "popfq" {
+        v.push(0x9D);
+    } else if m == "clts" {
+        v.push(0x0F);
+        v.push(0x06);
+    }
+    return v;
+}
+
+/// FC105: `lea dst, [base]` or `lea dst, [base + index]` (no scale, no
+/// displacement); "" or the reason it is not supported.
+fn pe_asm_lea(o: &mut PeAsmOut, dst: i64, mem: str) -> str {
+    if !str_starts_with(mem, "[") || !str_ends_with(mem, "]") {
+        return "needs a [register] or [register + register] operand";
+    }
+    var inner: str = str_slice(mem, 1, str_len(mem) - 1);
+    var parts: Vec<str> = str_split(inner, "+");
+    var base: i64 = pe_asm_reg64(str_trim(parts.get(0)));
+    var idx: i64 = 0 - 1;
+    if parts.len() == 2 {
+        idx = pe_asm_reg64(str_trim(parts.get(1)));
+        if idx < 0 || idx == 4 {
+            // (rsp cannot be an index)
+            return "unsupported operands";
+        }
+    } else if parts.len() != 1 {
+        return "unsupported operands";
+    }
+    if base < 0 {
+        return "unsupported operands";
+    }
+    var rex: i64 = 0x48;
+    if dst >= 8 {
+        rex = rex | 4;
+    }
+    if idx >= 8 {
+        rex = rex | 2;
+    }
+    if base >= 8 {
+        rex = rex | 1;
+    }
+    o.b.push(rex);
+    o.b.push(0x8D);
+    var md: i64 = 0;
+    if (base & 7) == 5 {
+        // [rbp/r13] has no mod-0 form: [base + 0]
+        md = 0x40;
+    }
+    if idx >= 0 || (base & 7) == 4 {
+        // a SIB byte: the index (100: none, for [rsp/r12]) and the base
+        var sib_idx: i64 = 4;
+        if idx >= 0 {
+            sib_idx = idx & 7;
+        }
+        o.b.push(md | ((dst & 7) << 3) | 4);
+        o.b.push((sib_idx << 3) | (base & 7));
+    } else {
+        o.b.push(md | ((dst & 7) << 3) | (base & 7));
+    }
+    if md == 0x40 {
+        o.b.push(0);
+    }
+    return "";
+}
+
+/// Encode one instruction into `out`; "" or the reason it is not supported.
+fn pe_asm_one(o: &mut PeAsmOut, line: str) -> str {
+    var s: str = str_trim(str_to_lower(line));
+    if str_len(s) == 0 {
+        return "";
+    }
+    var sp: i64 = 0;
+    while sp < str_len(s) && str_byte_at(s, sp) != 32 && str_byte_at(s, sp) != 9 {
+        sp = sp + 1;
+    }
+    var m: str = str_slice(s, 0, sp);
+    var rest: str = str_trim(str_slice(s, sp, str_len(s)));
+    var ops: Vec<str> = Vec::new();
+    if str_len(rest) > 0 {
+        var parts: Vec<str> = str_split(rest, ",");
+        var pi: i64 = 0;
+        while pi < parts.len() {
+            ops.push(str_trim(parts.get(pi)));
+            pi = pi + 1;
+        }
+    }
+    if ops.len() == 0 {
+        var f: Vec<i64> = pe_asm_fixed(m);
+        if f.len() == 0 {
+            return "unknown instruction";
+        }
+        var fi: i64 = 0;
+        while fi < f.len() {
+            o.b.push(f.get(fi));
+            fi = fi + 1;
+        }
+        return "";
+    }
+    if m == "int" && ops.len() == 1 && pe_asm_is_num(ops.get(0)) {
+        o.b.push(0xCD);
+        o.b.push(pe_asm_num(ops.get(0)) & 0xFF);
+        return "";
+    }
+    if m == "in" && ops.len() == 2 {
+        var dst: str = ops.get(0);
+        var src: str = ops.get(1);
+        if src == "dx" {
+            if dst == "al" {
+                o.b.push(0xEC);
+                return "";
+            }
+            if dst == "ax" {
+                o.b.push(0x66);
+                o.b.push(0xED);
+                return "";
+            }
+            if dst == "eax" {
+                o.b.push(0xED);
+                return "";
+            }
+        } else if pe_asm_is_num(src) {
+            if dst == "al" {
+                o.b.push(0xE4);
+                o.b.push(pe_asm_num(src) & 0xFF);
+                return "";
+            }
+            if dst == "ax" {
+                o.b.push(0x66);
+                o.b.push(0xE5);
+                o.b.push(pe_asm_num(src) & 0xFF);
+                return "";
+            }
+            if dst == "eax" {
+                o.b.push(0xE5);
+                o.b.push(pe_asm_num(src) & 0xFF);
+                return "";
+            }
+        }
+        return "unsupported operands";
+    }
+    if m == "out" && ops.len() == 2 {
+        var port: str = ops.get(0);
+        var val: str = ops.get(1);
+        if port == "dx" {
+            if val == "al" {
+                o.b.push(0xEE);
+                return "";
+            }
+            if val == "ax" {
+                o.b.push(0x66);
+                o.b.push(0xEF);
+                return "";
+            }
+            if val == "eax" {
+                o.b.push(0xEF);
+                return "";
+            }
+        } else if pe_asm_is_num(port) {
+            if val == "al" {
+                o.b.push(0xE6);
+                o.b.push(pe_asm_num(port) & 0xFF);
+                return "";
+            }
+            if val == "ax" {
+                o.b.push(0x66);
+                o.b.push(0xE7);
+                o.b.push(pe_asm_num(port) & 0xFF);
+                return "";
+            }
+            if val == "eax" {
+                o.b.push(0xE7);
+                o.b.push(pe_asm_num(port) & 0xFF);
+                return "";
+            }
+        }
+        return "unsupported operands";
+    }
+    if (m == "lgdt" || m == "lidt" || m == "invlpg") && ops.len() == 1 {
+        var mr: i64 = pe_asm_mem_reg(ops.get(0));
+        if mr < 0 {
+            return "needs a [register] operand";
+        }
+        var op: Vec<i64> = Vec::new();
+        op.push(0x0F);
+        op.push(0x01);
+        var ext: i64 = 7;
+        if m == "lgdt" {
+            ext = 2;
+        }
+        if m == "lidt" {
+            ext = 3;
+        }
+        pe_asm_mem_op(o, op, ext, mr);
+        return "";
+    }
+    if (m == "push" || m == "pop") && ops.len() == 1 {
+        var r: i64 = pe_asm_reg64(ops.get(0));
+        if r >= 0 {
+            if r >= 8 {
+                o.b.push(0x41);
+            }
+            if m == "push" {
+                o.b.push(0x50 + (r & 7));
+            } else {
+                o.b.push(0x58 + (r & 7));
+            }
+            return "";
+        }
+        if m == "push" && pe_asm_is_num(ops.get(0)) {
+            var pv: i64 = pe_asm_num(ops.get(0));
+            if pv >= -128 && pv <= 127 {
+                o.b.push(0x6A);
+                o.b.push(pv & 0xFF);
+            } else {
+                o.b.push(0x68);
+                pe_asm_push4(o, pv);
+            }
+            return "";
+        }
+        return "unsupported operand";
+    }
+    if (m == "jmp" || m == "call") && ops.len() == 1 && pe_asm_reg64(ops.get(0)) >= 0 {
+        var rj: i64 = pe_asm_reg64(ops.get(0));
+        if rj >= 8 {
+            o.b.push(0x41);
+        }
+        o.b.push(0xFF);
+        if m == "jmp" {
+            o.b.push(0xE0 | (rj & 7));
+        } else {
+            o.b.push(0xD0 | (rj & 7));
+        }
+        return "";
+    }
+    if (m == "shl" || m == "sal" || m == "shr" || m == "sar") && ops.len() == 2 && pe_asm_reg64(ops.get(0)) >= 0 {
+        var rs: i64 = pe_asm_reg64(ops.get(0));
+        var sext: i64 = 4;
+        if m == "shr" {
+            sext = 5;
+        }
+        if m == "sar" {
+            sext = 7;
+        }
+        if ops.get(1) == "cl" {
+            o.b.push(pe_asm_rex(true, 0, rs));
+            o.b.push(0xD3);
+            o.b.push(0xC0 | (sext << 3) | (rs & 7));
+            return "";
+        }
+        if pe_asm_is_num(ops.get(1)) {
+            o.b.push(pe_asm_rex(true, 0, rs));
+            o.b.push(0xC1);
+            o.b.push(0xC0 | (sext << 3) | (rs & 7));
+            o.b.push(pe_asm_num(ops.get(1)) & 0x3F);
+            return "";
+        }
+        return "unsupported operands";
+    }
+    if ops.len() == 2 && pe_asm_reg64(ops.get(0)) >= 0 && pe_asm_is_num(ops.get(1)) && m != "mov" {
+        // add/or/and/sub/xor/cmp r64, imm32 (81 /n, or 83 /n with an imm8)
+        var ext2: i64 = -1;
+        if m == "add" {
+            ext2 = 0;
+        }
+        if m == "or" {
+            ext2 = 1;
+        }
+        if m == "and" {
+            ext2 = 4;
+        }
+        if m == "sub" {
+            ext2 = 5;
+        }
+        if m == "xor" {
+            ext2 = 6;
+        }
+        if m == "cmp" {
+            ext2 = 7;
+        }
+        if ext2 >= 0 {
+            var ri: i64 = pe_asm_reg64(ops.get(0));
+            var imm: i64 = pe_asm_num(ops.get(1));
+            o.b.push(pe_asm_rex(true, 0, ri));
+            if imm >= -128 && imm <= 127 {
+                o.b.push(0x83);
+                o.b.push(0xC0 | (ext2 << 3) | (ri & 7));
+                o.b.push(imm & 0xFF);
+            } else {
+                o.b.push(0x81);
+                o.b.push(0xC0 | (ext2 << 3) | (ri & 7));
+                pe_asm_push4(o, imm);
+            }
+            return "";
+        }
+    }
+    if (m == "inc" || m == "dec" || m == "neg" || m == "not") && ops.len() == 1 {
+        var r1: i64 = pe_asm_reg64(ops.get(0));
+        if r1 < 0 {
+            return "needs a 64-bit register";
+        }
+        var ext1: i64 = 0;
+        var opc: i64 = 0xFF;
+        if m == "dec" {
+            ext1 = 1;
+        }
+        if m == "neg" {
+            ext1 = 3;
+            opc = 0xF7;
+        }
+        if m == "not" {
+            ext1 = 2;
+            opc = 0xF7;
+        }
+        o.b.push(pe_asm_rex(true, 0, r1));
+        o.b.push(opc);
+        o.b.push(0xC0 | (ext1 << 3) | (r1 & 7));
+        return "";
+    }
+    if m == "imul" && ops.len() == 2 && pe_asm_reg64(ops.get(0)) >= 0 && pe_asm_reg64(ops.get(1)) >= 0 {
+        // FC105: imul r64, r64 (REX.W 0F AF /r), so an unknown template is
+        // an error and test_asm_c's runs instead of giving 0
+        var md: i64 = pe_asm_reg64(ops.get(0));
+        var ms: i64 = pe_asm_reg64(ops.get(1));
+        o.b.push(pe_asm_rex(true, md, ms));
+        o.b.push(0x0F);
+        o.b.push(0xAF);
+        o.b.push(0xC0 | ((md & 7) << 3) | (ms & 7));
+        return "";
+    }
+    if m == "lea" && ops.len() == 2 && pe_asm_reg64(ops.get(0)) >= 0 {
+        // FC105: lea r64, [base] or [base + index] (REX.W 8D /r, a SIB byte
+        // for the index; rbp/r13 as base take a zero disp8)
+        return pe_asm_lea(o, pe_asm_reg64(ops.get(0)), ops.get(1));
+    }
+    if ops.len() == 2 {
+        var a: str = ops.get(0);
+        var b: str = ops.get(1);
+        var ra: i64 = pe_asm_reg64(a);
+        var rb: i64 = pe_asm_reg64(b);
+        if m == "mov" {
+            var ca: i64 = pe_asm_cr(a);
+            var cb: i64 = pe_asm_cr(b);
+            if ra >= 0 && cb >= 0 {
+                var rx: i64 = pe_asm_rex(false, cb, ra);
+                if rx != 0 {
+                    o.b.push(rx);
+                }
+                o.b.push(0x0F);
+                o.b.push(0x20);
+                o.b.push(0xC0 | ((cb & 7) << 3) | (ra & 7));
+                return "";
+            }
+            if ca >= 0 && rb >= 0 {
+                var rx2: i64 = pe_asm_rex(false, ca, rb);
+                if rx2 != 0 {
+                    o.b.push(rx2);
+                }
+                o.b.push(0x0F);
+                o.b.push(0x22);
+                o.b.push(0xC0 | ((ca & 7) << 3) | (rb & 7));
+                return "";
+            }
+            var small: str = " al cl dl bl ax cx dx bx si di eax ecx edx ebx esp ebp esi edi ";
+            var sk: i64 = str_find(small, " " + a + " ");
+            if sk >= 0 && pe_asm_is_num(b) {
+                var sv: i64 = pe_asm_num(b);
+                if str_len(a) == 2 && str_ends_with(a, "l") {
+                    o.b.push(0xB0 + pe_asm_reg64("r" + str_slice(a, 0, 1) + "x"));
+                    o.b.push(sv & 0xFF);
+                } else if str_len(a) == 2 {
+                    var r16: i64 = pe_asm_reg64("r" + a);
+                    if str_ends_with(a, "x") {
+                        r16 = pe_asm_reg64("r" + a);
+                    }
+                    o.b.push(0x66);
+                    o.b.push(0xB8 + r16);
+                    o.b.push(sv & 0xFF);
+                    o.b.push((sv >> 8) & 0xFF);
+                } else {
+                    o.b.push(0xB8 + pe_asm_reg64("r" + str_slice(a, 1, 3)));
+                    pe_asm_push4(o, sv);
+                }
+                return "";
+            }
+            if ra >= 0 && pe_asm_is_num(b) {
+                var iv: i64 = pe_asm_num(b);
+                if iv >= -2147483648 && iv <= 2147483647 {
+                    o.b.push(pe_asm_rex(true, 0, ra));
+                    o.b.push(0xC7);
+                    o.b.push(0xC0 | (ra & 7));
+                    pe_asm_push4(o, iv);
+                } else {
+                    o.b.push(pe_asm_rex(true, 0, ra));
+                    o.b.push(0xB8 + (ra & 7));
+                    pe_asm_push4(o, iv);
+                    pe_asm_push4(o, iv >> 32);
+                }
+                return "";
+            }
+        }
+        var alu: i64 = -1;
+        if m == "mov" {
+            alu = 0x89;
+        }
+        if m == "add" {
+            alu = 0x01;
+        }
+        if m == "or" {
+            alu = 0x09;
+        }
+        if m == "and" {
+            alu = 0x21;
+        }
+        if m == "sub" {
+            alu = 0x29;
+        }
+        if m == "xor" {
+            alu = 0x31;
+        }
+        if m == "cmp" {
+            alu = 0x39;
+        }
+        if m == "test" {
+            alu = 0x85;
+        }
+        if alu >= 0 && ra >= 0 && rb >= 0 {
+            o.b.push(pe_asm_rex(true, rb, ra));
+            o.b.push(alu);
+            o.b.push(0xC0 | ((rb & 7) << 3) | (ra & 7));
+            return "";
+        }
+        return "unsupported operands";
+    }
+    return "unknown instruction";
+}
+
+/// Encode an asm! template (instructions separated by `;` or newlines).
+pub fn pe_asm_encode(template: str) -> PeAsmResult {
+    var o: PeAsmOut = PeAsmOut {
+        b: Vec::new()
+    };
+    var lines: Vec<str> = str_split(str_replace(template, "\n", ";"), ";");
+    var i: i64 = 0;
+    while i < lines.len() {
+        var why: str = pe_asm_one(&mut o, lines.get(i));
+        if why != "" {
+            return PeAsmResult {
+                bytes: Vec::new(), error: str_trim(lines.get(i)) + ": " + why
+            };
+        }
+        i = i + 1;
+    }
+    return PeAsmResult {
+        bytes: o.b, error: ""
+    };
+}
+
+/// LG13: does `template` hold an instruction a Windows process may not
+/// run (ring 0 only: it faults with a privileged-instruction exception)?
+/// hlt, cli, sti, port I/O, descriptor tables, MSRs, swapgs, iretq,
+/// sysret/sysexit, cache invalidation and control or debug registers; and
+/// the software interrupts (int, int3), which stop a process.
+pub fn pe_asm_privileged(template: str) -> bool {
+    var lines: Vec<str> = str_split(str_replace(template, "\n", ";"), ";");
+    var plist: Vec<str> = Vec::new();
+    plist.push("hlt");
+    plist.push("cli");
+    plist.push("sti");
+    plist.push("in");
+    plist.push("out");
+    plist.push("ins");
+    plist.push("insb");
+    plist.push("insw");
+    plist.push("insd");
+    plist.push("outs");
+    plist.push("outsb");
+    plist.push("outsw");
+    plist.push("outsd");
+    plist.push("lgdt");
+    plist.push("lidt");
+    plist.push("lldt");
+    plist.push("ltr");
+    plist.push("lmsw");
+    plist.push("clts");
+    plist.push("invlpg");
+    plist.push("invd");
+    plist.push("wbinvd");
+    plist.push("iretq");
+    plist.push("iret");
+    plist.push("sysret");
+    plist.push("sysretq");
+    plist.push("sysexit");
+    plist.push("rdmsr");
+    plist.push("wrmsr");
+    plist.push("swapgs");
+    // traps that stop a process without a debugger or handler (a bare
+    // image's IDT catches them: test_bare_interrupts.fd)
+    plist.push("int");
+    plist.push("int1");
+    plist.push("int3");
+    plist.push("into");
+    var i: i64 = 0;
+    while i < lines.len() {
+        var s: str = str_trim(str_to_lower(lines.get(i)));
+        var sp: i64 = 0;
+        while sp < str_len(s) && str_byte_at(s, sp) != 32 && str_byte_at(s, sp) != 9 {
+            sp = sp + 1;
+        }
+        var m: str = str_slice(s, 0, sp);
+        var k: i64 = 0;
+        while k < plist.len() {
+            if m == plist.get(k) {
+                return true;
+            }
+            k = k + 1;
+        }
+        // mov to or from cr0..cr8 / dr0..dr7
+        var rest: str = str_slice(s, sp, str_len(s));
+        var j: i64 = 0;
+        while j + 2 < str_len(rest) {
+            var c0: i64 = str_byte_at(rest, j);
+            var c1: i64 = str_byte_at(rest, j + 1);
+            var c2: i64 = str_byte_at(rest, j + 2);
+            if (c0 == 99 || c0 == 100) && c1 == 114 && c2 >= 48 && c2 <= 57 {
+                if j == 0 || str_byte_at(rest, j - 1) == 32 || str_byte_at(rest, j - 1) == 44 || str_byte_at(rest, j - 1) == 9 {
+                    return true;
+                }
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}

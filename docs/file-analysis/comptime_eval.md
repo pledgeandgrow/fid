@@ -48,7 +48,7 @@
 > comptime functions, and dropped errors are still open.
 
 - **Path:** `compiler/comptime_eval.fd`
-- **LOC:** 4,989 (2026-11-21; 2,120 on Nov 9, 1,632 on Oct 22; Rust `src/comptime.rs`: 1,358)
+- **LOC:** 7,577 (2026-12-04; 4,989 on 2026-11-21; 2,120 on Nov 9, 1,632 on Oct 22; Rust `src/comptime.rs`: 1,358)
 - **Role:** compile-time evaluation. `process_gen` runs `comptime gen { }` blocks, parses the
   string they produce and appends its functions and structs. `substitute` replaces each
   `comptime expr` / `comptime { }` / `comptime reflect(T)` with a literal, then evaluates calls to

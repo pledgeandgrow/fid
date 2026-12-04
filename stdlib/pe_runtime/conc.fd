@@ -72,6 +72,7 @@ extern "C" link "ws2_32" {
     fn send as pe_w_send(s: i64, buf: i64, len: i64, flags: i64) -> i32;
     fn closesocket as pe_w_close(s: i64) -> i32;
     fn setsockopt as pe_w_setsockopt(s: i64, level: i64, opt: i64, value: i64, len: i64) -> i32;
+    fn getsockopt as pe_w_getsockopt(s: i64, level: i64, opt: i64, value: i64, len: i64) -> i32;
     fn ioctlsocket as pe_w_ioctl(s: i64, cmd: i64, arg: i64) -> i32;
     fn getaddrinfo as pe_w_getaddrinfo(host: str, service: i64, hints: i64, res: i64) -> i32;
     fn freeaddrinfo as pe_w_freeaddrinfo(res: i64);
@@ -586,7 +587,8 @@ fn pe_ctx_free(ctx: i64) {
 // A task's block is a thread's, with [12] = 1 and [13] its context, then [14] the
 // task it awaits, [15] the task it returns to when it first suspends, [16] the
 // socket it waits for (-1: none), [17] 1 to wait for writing, [18] the result
-// of the wait, [19] when the wait ends in ms (0: never), [20] freed once done,
+// of the wait, [19] when the wait ends in ms (0: never), [20] its reap state:
+// 0 live, 1 detached, 3 result read, 4 finished with no claimant, 2 freed,
 // [21] the scheduler context it yields back to, [22] queue links, [23] a pending
 // blocking-pool job, [24] the wait state: 0 runnable-or-running, 1 blocked on a
 // wait in the registry (fd/join/pool), 2 already requeued by a wake, 3 blocked
@@ -1833,8 +1835,27 @@ fn pe_co_finish_task(block: i64) {
     }
     pe_k_cond_broadcast(pert_done + 8);
     pe_k_unlock(pert_done);
-    if pe_load(block + 160) != 0 {
-        p_free(block);
+    var state: i64 = nat_atomic_load(block + 160);
+    var deciding: bool = true;
+    while deciding {
+        if state == 0 {
+            // Publish that the finisher has made its last access. A result
+            // reader or detacher arriving afterward owns the free.
+            if nat_atomic_cas(block + 160, 0, 4) {
+                deciding = false;
+            } else {
+                state = nat_atomic_load(block + 160);
+            }
+        } else if state == 1 || state == 3 {
+            if nat_atomic_cas(block + 160, state, 2) {
+                p_free(block);
+                deciding = false;
+            } else {
+                state = nat_atomic_load(block + 160);
+            }
+        } else {
+            deciding = false;
+        }
     }
 }
 
@@ -2780,7 +2801,7 @@ fn pert_net_connect_sync(host: str, port: i64) -> i64 {
             pe_store(a, pe_port_word(port, pe_load(a)));
             var sk: i64 = pe_w_socket(fam, 1, 0);
             if sk != -1 {
-                if pe_w_connect(sk, a, alen) == 0 {
+                if pe_net_connect_one(sk, a, alen) {
                     conn = sk;
                 } else {
                     pe_w_close(sk);
@@ -2792,6 +2813,37 @@ fn pert_net_connect_sync(host: str, port: i64) -> i64 {
     }
     pe_w_freeaddrinfo(first);
     return conn;
+}
+
+/// C7 (CN18): connect `sk` to the address `a`. With a token in the slot (a
+/// timeout block, a cancellable task) the connect does not block: it waits
+/// for the socket in slices (pert_co_wait_fd) and gives up once the token is
+/// cancelled; a connect into a partition held the call for the system's SYN
+/// retries (about 21 s), past any timeout block. Without a token it blocks
+/// as before. The socket is left blocking either way.
+fn pe_net_connect_one(sk: i64, a: i64, alen: i64) -> bool {
+    if pert_task_token() == 0 {
+        return pe_w_connect(sk, a, alen) == 0;
+    }
+    pe_co_nonblock(sk);
+    var ok: bool = pe_w_connect(sk, a, alen) == 0;
+    if !ok && pe_co_blocked() {
+        if pert_co_wait_fd(sk, 1, -1) != 0 {
+            // SOL_SOCKET, SO_ERROR: 0 once the connect succeeded
+            var err: i64 = pe_zeroed(1);
+            var len: i64 = pe_zeroed(1);
+            pe_store(len, 4);
+            if pe_w_getsockopt(sk, 65535, 4103, err, len) == 0 {
+                ok = (pe_load(err) & 4294967295) == 0;
+            }
+            p_free(err);
+            p_free(len);
+        }
+    }
+    var off: i64 = pe_zeroed(1);
+    pe_w_ioctl(sk, 2147772030, off);
+    p_free(off);
+    return ok;
 }
 
 fn pe_co_nonblock(fd: i64) {
@@ -2880,10 +2932,7 @@ pub fn pert_co_detach(t: i64) {
         }
         return;
     }
-    // Never free here: a finished-but-unreaped block is still in the task
-    // registry the poller scans. pe_co_finish_task frees it after removal —
-    // the handle is dead to the caller either way.
-    pe_store(t + 160, 1);
+    pe_co_request_reap(t, 1);
 }
 
 pub fn pert_co_done(t: i64) -> i64 {
@@ -2891,7 +2940,28 @@ pub fn pert_co_done(t: i64) -> i64 {
 }
 
 pub fn pert_co_result(t: i64) -> i64 {
-    return pe_load(t + 88);
+    val result: i64 = pe_load(t + 88);
+    pe_co_request_reap(t, 3);
+    return result;
+}
+
+/// The result reader or detacher claims reclamation. State 4 means the
+/// finisher made its last access, so this caller can free the block now.
+fn pe_co_request_reap(block: i64, request: i64) {
+    var state: i64 = nat_atomic_load(block + 160);
+    while state == 0 || state == 4 {
+        if state == 0 {
+            if nat_atomic_cas(block + 160, 0, request) {
+                return;
+            }
+        } else {
+            if nat_atomic_cas(block + 160, 4, 2) {
+                p_free(block);
+            }
+            return;
+        }
+        state = nat_atomic_load(block + 160);
+    }
 }
 
 /// The table index of future f, or -1 (a ready value or an unknown handle).
@@ -3164,6 +3234,62 @@ pub fn pert_tls_set(key: i64, value: i64) {
     pe_k_tls_set(key, value);
 }
 
+// ─── Thread-local globals (CN79) ────────────────────────────────────────
+// `@thread_local var` (compiler/lower.fd Lowerer_tl_read): slot k is a
+// Windows TLS index of its own, made the first time a thread sets the slot.
+// TlsGetValue gives 0 in a thread that never set it (the lowering keeps the
+// value's word XOR its initializer's, so 0 reads as the initializer), and
+// Windows drops a thread's values when it ends: nothing to free.
+
+var pert_tl_keys: i64 = 0;  // *i64: 256 words, slot -> TLS index + 1
+
+/// The TLS index of slot `slot` (made once, under a lock).
+fn pe_tl_key(slot: i64) -> i64 {
+    if pert_tl_keys != 0 {
+        var k: i64 = pe_load(pert_tl_keys + slot * 8);
+        if k != 0 {
+            return k - 1;
+        }
+    }
+    var init_lock: i64 = pe_k_create_mutex(0, 0, "fid_tl_init");
+    if init_lock != 0 {
+        pe_k_wait(init_lock, pe_infinite());
+    }
+    if pert_tl_keys == 0 {
+        pert_tl_keys = pe_zeroed(256);
+    }
+    var k2: i64 = pe_load(pert_tl_keys + slot * 8);
+    if k2 == 0 {
+        k2 = (pe_k_tls_alloc() as i64) + 1;
+        pe_store(pert_tl_keys + slot * 8, k2);
+    }
+    if init_lock != 0 {
+        pe_k_release_mutex(init_lock);
+        pe_k_close_handle(init_lock);
+    }
+    return k2 - 1;
+}
+
+/// p_tl_get: this thread's word of slot `slot` (0 until it sets it).
+pub fn pert_tl_get(slot: i64) -> i64 {
+    if slot < 0 || slot >= 256 || pert_tl_keys == 0 {
+        return 0;
+    }
+    var k: i64 = pe_load(pert_tl_keys + slot * 8);
+    if k == 0 {
+        return 0;
+    }
+    return pe_k_tls_get(k - 1);
+}
+
+/// p_tl_set: this thread's word of slot `slot`.
+pub fn pert_tl_set(slot: i64, word: i64) {
+    if slot < 0 || slot >= 256 {
+        return;
+    }
+    pe_k_tls_set(pe_tl_key(slot), word);
+}
+
 // ─── Channels ───────────────────────────────────────────────────────────
 // [0] lock, [1] not_empty, [2] not_full, [3] head (next read), [4] tail
 // (next write), [5] count, [6] capacity, [7] closed, [8..] buffer, then two
@@ -3279,7 +3405,9 @@ pub fn pert_chan_recv(ch: i64) -> i64 {
     return value;
 }
 
-/// A value if one is waiting; else 0 if closed, the pending value if not.
+/// A value if one is waiting; else, closed, the pending value (channel.fd's
+/// CHAN_CLOSED(), as a receive gives), and not closed i64::MIN + 2
+/// (CHAN_PENDING(): nothing yet; FC60, was 0 and the pending value).
 pub fn pert_chan_try_recv(ch: i64) -> i64 {
     if ch == 0 {
         return pe_pending();
@@ -3289,9 +3417,9 @@ pub fn pert_chan_try_recv(ch: i64) -> i64 {
         var closed: i64 = pe_load(ch + 56);
         pe_k_unlock(ch);
         if closed != 0 {
-            return 0;
+            return pe_pending();
         }
-        return pe_pending();
+        return -9223372036854775806;
     }
     var value: i64 = pe_chan_take(ch);
     pe_k_unlock(ch);

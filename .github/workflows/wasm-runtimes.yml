@@ -1,0 +1,148 @@
+# XT41 (docs/roadmap/target-roadmap.md): a lane per WebAssembly runtime.
+# One job builds fid from this commit (one stage, as suite-all.yml does);
+# then the suite's programs (scripts/wasm-test.sh ALL=1: the normal tests
+# and the run-time panic tests, the selection of scripts/cross-test.sh)
+# are built with `fid wasm` (the native WebAssembly backend) and run under
+#
+#   node      Node 24's WASI (scripts/wasm-run.mjs)
+#   wasmtime  `wasmtime run` (pinned below)
+#   browser   headless Chrome, preinstalled on the runner
+#             (scripts/wasm-browser-run.mjs: the page's WASI host has
+#             stdio, arguments, environment, clocks and random, no file
+#             system; a test that needs files is listed as SKIP)
+#
+# each compared with the interpreter (`fid run`) as on the other targets.
+# Every lane keeps its results.txt as an artifact.
+
+name: WebAssembly runtimes (XT41)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'compiler/wasm.fd'
+      - 'stdlib/linux_runtime/wasi.fd'
+      - 'stdlib/linux_runtime/base.fd'
+      - 'scripts/wasm-test.sh'
+      - 'scripts/wasm-run.mjs'
+      - 'scripts/wasm-browser-run.mjs'
+      - 'scripts/lane-skips.txt'
+      - '.github/workflows/wasm-runtimes.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'compiler/wasm.fd'
+      - 'stdlib/linux_runtime/wasi.fd'
+      - 'stdlib/linux_runtime/base.fd'
+      - 'scripts/wasm-test.sh'
+      - 'scripts/wasm-run.mjs'
+      - 'scripts/wasm-browser-run.mjs'
+      - 'scripts/lane-skips.txt'
+      - '.github/workflows/wasm-runtimes.yml'
+  schedule:
+    - cron: '30 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      all:
+        description: "1: the whole suite (ALL=1); 0: the wasm subset only"
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-runtimes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      RUST_MIN_STACK: "268435456"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - name: mold (the linker .cargo/config.toml asks for)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
+      - name: The compiler's sources parse with stage 0
+        run: FROM=compiler/main.fd bash scripts/stage0-names-check.sh
+      - name: Build the Rust bootstrap compiler (stage 0)
+        run: cargo build --release
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: ./scripts/build-selfhost.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fid-wasm-runtimes-${{ github.run_id }}
+          path: release/fid-dev
+          retention-days: 2
+
+  lane:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [node, wasmtime, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-wasm-runtimes-${{ github.run_id }}
+          path: release
+      - name: fid from the build job
+        run: |
+          chmod +x release/fid-dev
+          cp release/fid-dev release/fid
+          release/fid version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: wasmtime
+        if: matrix.runtime == 'wasmtime'
+        run: |
+          curl -fsSL https://wasmtime.dev/install.sh | bash -s -- --version v37.0.0 >/dev/null
+          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+      - name: Headless Chrome
+        if: matrix.runtime == 'browser'
+        run: |
+          c=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser)
+          [ -n "$c" ] || { echo "no Chrome on the runner"; exit 1; }
+          "$c" --version
+          echo "CHROME=$c" >> "$GITHUB_ENV"
+      - name: The suite through fid wasm under ${{ matrix.runtime }}
+        env:
+          FID: release/fid
+          JOBS: "4"
+          WASM_RUNTIME: ${{ matrix.runtime }}
+          OUT: build/wasm-${{ matrix.runtime }}
+          ALL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.all || '1' }}
+        run: bash scripts/wasm-test.sh
+      - name: Summary
+        if: always()
+        run: |
+          f=build/wasm-${{ matrix.runtime }}/results.txt
+          [ -f "$f" ] || exit 0
+          {
+            echo "### fid wasm under ${{ matrix.runtime }}"
+            echo
+            echo "| PASS | FAIL | BUILD | SKIP |"
+            echo "|---:|---:|---:|---:|"
+            echo "| $(grep -c '^PASS' "$f") | $(grep -c '^FAIL' "$f") | $(grep -c '^BUILD' "$f") | $(grep -c '^SKIP' "$f") |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-${{ matrix.runtime }}-${{ github.run_id }}
+          path: build/wasm-${{ matrix.runtime }}/results.txt
+          if-no-files-found: ignore
+          retention-days: 14

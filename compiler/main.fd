@@ -54,6 +54,7 @@ use compiler::ir_ser;
 use compiler::disasm;
 use compiler::pdb;
 use compiler::secrecy;
+use compiler::flat_ast;
 // --- Global flag state ---------------------------------------------------
 // Parsed from --borrowck= and --timeout flags before command dispatch.
 // Fides does not support module-level mutable vars, so these are passed
@@ -119,6 +120,8 @@ pub fn main() -> i64 {
         // --edition=N: the edition of a file that states none (ST3)
         if str_starts_with(garg, "--edition=") {
             set_default_edition(c_str_parse_i64(str_substring_from(garg, 10)));
+            // CN68: the lexer reads it too (`yield` is a name in 2027)
+            lex_set_default_edition(default_edition());
         }
         // --profile-use <file>: a profile from `fid run --profile` (OP30)
         if garg == "--profile-use" && gi + 1 < n {
@@ -1352,10 +1355,28 @@ fn cmd_tokens(n: i64, start: i64) -> i64 {
 // --- ast / dump-ast ------------------------------------------------------
 fn cmd_ast(n: i64, start: i64) -> i64 {
     if start + 2 > n {
-        eprint_str("Usage: fid ast <file.fd>\n");
+        eprint_str("Usage: fid ast <file.fd> [--json]\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    // FC89: the file's own AST as parsed (no stdlib, imports or checks),
+    // in flat_ast.fd's layout: one node per line, two spaces per level;
+    // `--json` prints the same tree as JSON (flat_to_json)
+    var input: str = "";
+    var as_json: bool = false;
+    var ai: i64 = start + 1;
+    while ai < n {
+        val a: str = p_argv(ai);
+        if a == "--json" {
+            as_json = true;
+        } else if str_len(input) == 0 {
+            input = a;
+        }
+        ai = ai + 1;
+    }
+    if str_len(input) == 0 {
+        eprint_str("Usage: fid ast <file.fd> [--json]\n");
+        return 1;
+    }
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: ");
@@ -1363,33 +1384,25 @@ fn cmd_ast(n: i64, start: i64) -> i64 {
         eprint_str("\n");
         return 1;
     }
-    // Parse without merging stdlib -- just show user AST
-    var result: ResultProgram = build_program_with_path(source, OptStr::Some(input));
-    match result {
-        ResultProgram::Ok(program) => {
-            // Print a simple summary (no full AST formatter yet)
-            print("Program:\n");
-            print("  Structs: ");
-            print(int_to_str(program.structs.len()));
-            print("\n");
-            print("  Enums: ");
-            print(int_to_str(program.enums.len()));
-            print("\n");
-            print("  Functions: ");
-            print(int_to_str(program.funcs.len()));
-            print("\n");
-            var si: i64 = 0;
-            while si < program.funcs.len() {
-                var fn_def: Func = program.funcs.get(si);
-                print("    fn ");
-                print(fn_def.name);
-                print("\n");
-                si = si + 1;
+    var lex: Lexer = Lexer::new(source);
+    var tokens: Vec<Token> = lex.tokenize();
+    if lex.errors.len() > 0 {
+        print_errors(enrich_errors(lex.errors, source, input));
+        return 1;
+    }
+    var parser: Parser = Parser_new(tokens);
+    match parser.parse() {
+        ParseResultProgram::Ok(program) => {
+            if as_json {
+                print(program_json(program));
+            } else {
+                print(program_flat(program));
             }
+            print("\n");
             return 0;
         }
-        ResultProgram::Err(errs) => {
-            print_errors(errs);
+        ParseResultProgram::Err(e) => {
+            print_errors(enrich_errors(parse_error_list(&parser, e), source, input));
             return 1;
         }
     }
@@ -1438,6 +1451,7 @@ fn cmd_dump_c(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid dump-c <file.fd> [--target <triple>] [--time]\n");
         return 1;
     }
+    set_c_stats(has_flag(n, start, "--stats"));
     // CN19: dump-c is the reproducible C text of the same target on every
     // host. ccompile already interprets @cfg for --target; without this the
     // host OS leaked into the text and a Windows and a Linux compiler could
@@ -4618,7 +4632,8 @@ fn cmd_check(n: i64, start: i64) -> i64 {
 // --- fix (TL3) ---------------------------------------------------------------
 // `fid fix <file.fd> [--check]`: applies the mechanical fixes the checker
 // and the linter suggest (compiler/lsp.fd fix_suggestions: val -> var, a
-// narrowing `as T`, a misspelled name, an unused import), one at a time.
+// narrowing `as T`, a misspelled name, an unused import), one at a time,
+// then writes `self: &T` as `&self` in T's methods (CN67).
 // A fix is kept only when the program then has fewer errors, or as many
 // with none left on the fixed line (an error the first one hid), or, for a
 // lint fix, still none: a guess that breaks the program is not written. --check (or
@@ -4747,6 +4762,29 @@ fn cmd_fix(n: i64, start: i64) -> i64 {
             going = false;
         }
         round = round + 1;
+    }
+    // CN67: `self: &T` written `&self` in T's methods (lsp.fd
+    // fix_ref_self_fixes), all at once, kept when the file then has no more
+    // errors than before
+    var rs_fixes: Vec<SrcFix> = fix_ref_self_fixes(source);
+    if rs_fixes.len() > 0 {
+        var rs_src: str = fix_ref_self(source);
+        var rs_errs: Vec<str> = fix_errors_of(rs_src, input);
+        var rsi: i64 = 0;
+        while rsi < rs_fixes.len() {
+            var rsf: SrcFix = rs_fixes.get(rsi);
+            if rs_errs.len() <= errs.len() {
+                print("fixed  " + input + ":" + int_to_str(rsf.line) + ": " + rsf.title + "\n");
+            } else {
+                print("kept   " + input + ":" + int_to_str(rsf.line) + ": " + rsf.title + " (it would leave more errors)\n");
+            }
+            rsi = rsi + 1;
+        }
+        if rs_errs.len() <= errs.len() {
+            source = rs_src;
+            errs = rs_errs;
+            applied = applied + rs_fixes.len();
+        }
     }
     // TL3: the edition is stated only when the file checks clean under
     // it; otherwise the file's own edition line comes back (lsp.fd
@@ -5403,7 +5441,7 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
             // Vec reads and writes are the memory operations the wasm
             // vectorizer (compiler/wasm.fd "Vector loops") is written for;
             // before it they are opaque calls and no loop is ever taken
-            iropt_native(&mut wmod);
+            iropt_native_wasm(&mut wmod);
             if wat_mode {
                 var wat_text: str = dump_wat(wmod);
                 var wat_bytes: Vec<i64> = Vec::new();
@@ -6031,6 +6069,7 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
     }
     inc_deps_reset();
 
+    set_c_stats(has_flag(n, start, "--stats"));
     var unit_build: bool = has_flag(n, start, "--inc");
     if unit_build {
         set_c_unit_marks(true);
@@ -7676,7 +7715,11 @@ fn lw_keep_set(program: Program) -> i64 {
             return 0;
         }
     }
-    return reach_keep_set(program, core_names);
+    // FC14: reach's own row in --time (it runs inside the lower row)
+    var t_reach: i64 = p_clock_now_ms();
+    var keep: i64 = reach_keep_set(program, core_names);
+    time_mark("reach (in lower)", t_reach);
+    return keep;
 }
 
 // --- PE88: what a pe_ir build can never call, gone before the mid-end ------
@@ -7932,6 +7975,15 @@ fn pe88_prune(module: &mut IrModule) -> i64 {
         i = i + 1;
     }
     g_pe88_dropped = dropped;
+    // FC15: FID_PE88_LIST=1 names what was lowered and is dropped here
+    if env_or_empty("FID_PE88_LIST") == "1" {
+        var dl: i64 = 0;
+        while dl < dropped.len() {
+            eprint_str("[pe88] dropped " + dropped.get(dl) + "
+");
+            dl = dl + 1;
+        }
+    }
     HashMap_drop(seen);
     var removed: i64 = total - kept.len();
     if removed > 0 {
@@ -9120,52 +9172,12 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // --elf (or --target linux): a static Linux x86-64 executable. Release
     // F4: it goes to the machine-layer backend below (compiler/nat_ir.fd,
     // with the stdlib and the Linux runtime), as `--target x86_64-linux`.
-    // FID_ELF_PEIR=1 keeps the old pe_ir ELF path (no stdlib). MI18: under
-    // `fid codegen`, --elf <o> names its object file (cmd_codegen), and the
-    // target is codegen's.
-    var elf_peir: bool = str_len(env_or_empty("FID_ELF_PEIR")) > 0;
+    // FC104: pe_ir's own ELF path (FID_ELF_PEIR, no stdlib, one RWX
+    // segment) is gone. MI18: under `fid codegen`, --elf <o> names its
+    // object file (cmd_codegen), and the target is codegen's.
     var elf_flag: bool = has_flag(n, start, "--elf") && str_len(g_main_codegen_target) == 0;
-    if (elf_flag || target == "linux") && !elf_peir {
+    if elf_flag || target == "linux" {
         target = "x86_64-linux";
-    }
-    if (elf_flag || target == "linux") && elf_peir {
-        var elf_out: str = find_output_arg(n, start, "a.out");
-        blog_str("[build] ELF mode: static Linux x86-64 executable (no stdlib yet)...\n");
-        var elf_result: ResultProgram = build_program_no_std(source, OptStr::Some(input));
-        match elf_result {
-            ResultProgram::Err(errs) => {
-                print("Compilation errors:\n");
-                var eei: i64 = 0;
-                while eei < errs.len() {
-                    print(errs.get(eei));
-                    print("\n");
-                    eei = eei + 1;
-                }
-                return 1;
-            }
-            ResultProgram::Ok(program) => {
-                var elf_ir: IrModule = lower(program);
-                match pe_ir_generate_elf(elf_ir) {
-                    ResultBytes::Ok(eb) => {
-                        if !write_output_vec(elf_out, eb) {
-                            return 1;
-                        }
-                        print("Emitted Linux executable: " + elf_out + " (" + int_to_str(eb.len()) + " bytes, static, no stdlib)\n");
-                        return 0;
-                    }
-                    ResultBytes::Err(errs2) => {
-                        print("Compilation errors:\n");
-                        var eej: i64 = 0;
-                        while eej < errs2.len() {
-                            print(errs2.get(eej));
-                            print("\n");
-                            eej = eej + 1;
-                        }
-                        return 1;
-                    }
-                }
-            }
-        }
     }
 
     // XT89/XT90: an ARM64 or RISC-V 64 UEFI application is the machine
@@ -9633,6 +9645,21 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                         var nph_ent: IrFunctionEntry = nat_mod.functions.get(nph_pos);
                         nph_ent.func.is_kernel = true;
                         nat_mod.functions.set(nph_pos, nph_ent);
+                    }
+                }
+                // XT95: an @interrupt(N) function (the annotation sets only
+                // interrupt_vector; `interrupt fn` sets is_interrupt) is
+                // entered from the exception vectors: is_interrupt keeps it
+                // through the prune and in the standard convention
+                if target_none {
+                    var nivi: i64 = 0;
+                    while nivi < nat_mod.functions.len() {
+                        var niv_ent: IrFunctionEntry = nat_mod.functions.get(nivi);
+                        if niv_ent.func.interrupt_vector >= 0 && !niv_ent.func.is_interrupt {
+                            niv_ent.func.is_interrupt = true;
+                            nat_mod.functions.set(nivi, niv_ent);
+                        }
+                        nivi = nivi + 1;
                     }
                 }
                 // D9 (release-roadmap): what no code can call goes before
@@ -11212,14 +11239,15 @@ fn print_usage() {
     eprint_str("  fid emit     <file.fd> --bare -o <out>  Bare-metal kernel (Multiboot; QEMU -kernel) [--load <addr>]\n");
     eprint_str("  fid emit     <file.fd> --uefi -o <out.efi>  UEFI application (PE32+, EFI_APPLICATION; no stdlib)\n");
     eprint_str("  fid emit     <file.fd> --target aarch64-uefi|riscv64-uefi -o <out.efi>  UEFI application of the machine layer (stdlib)\n");
-    eprint_str("  fid emit     <file.fd> --elf -o <out>   Static Linux x86-64 executable (machine layer, with stdlib; FID_ELF_PEIR=1: old path)\n");
+    eprint_str("  fid emit     <file.fd> --elf -o <out>   Static Linux x86-64 executable (machine layer, with stdlib)\n");
     eprint_str("  fid emit     <file.fd> --target universal -o <out>  macOS universal binary (x86_64 + arm64 slices)\n");
     eprint_str("  fid emit     <file.fd> --target <arch>-linux --pie|--no-pie -o <out>  position-independent (ET_DYN) or fixed-address (ET_EXEC) executable; neither: FID_NAT_ON=pie\n");
     eprint_str("  fid run      <file.fd>                Compile + execute\n");
     eprint_str("  fid tokens   <file.fd>                Show tokens\n");
-    eprint_str("  fid ast      <file.fd>                Show AST summary\n");
+    eprint_str("  fid ast      <file.fd> [--json]       Show the file's AST (one node per line, or JSON)\n");
     eprint_str("  fid ir       <file.fd>                Show IR\n");
     eprint_str("  fid dump-tokens|dump-ast|dump-ir <file.fd>  The same as tokens, ast and ir\n");
+    eprint_str("  fid dump-ast-flat|dump-ast-raw <file.fd>    The same as ast\n");
     eprint_str("  fid dump-c   <file.fd>                Show generated C source\n");
     eprint_str("  fid split-c  <in.c> <prefix> <n>      Split generated C into n units + a header\n");
     eprint_str("  fid opt      <file.fd> [--fn <name>]  Show the IR after the IR optimizer (iropt)\n");
@@ -11665,5 +11693,3 @@ fn cmd_debug(n: i64, start: i64) -> i64 {
     dbg.echo = has_flag(n, start, "--echo");
     return Debugger_run(&mut dbg, source, path);
 }
-// --- cmd_native_debug ----------------------------------------------------
-// Native binary debugger (Linux ptrace). Compiles to C, runs under ptrace.

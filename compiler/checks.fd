@@ -106,12 +106,47 @@ pub fn peir_may_shorten(f: &IrFunction, id: i64) -> bool {
     }
 }
 
-pub fn peir_same_vec(f: &IrFunction, a: i64, b: i64, body: Vec<i64>, facts: PeirLoopFacts) -> bool {
+fn peir_same_ptr_depth(f: &IrFunction, a: i64, b: i64, depth: i64) -> bool {
     if a == b {
         return true;
     }
-    var pa: i64 = -1;
-    var pb: i64 = -2;
+    if depth <= 0 {
+        return false;
+    }
+    match peir_inst_of(f, a) {
+        Inst::GetFieldPtr(ab, af, _) => {
+            match peir_inst_of(f, b) {
+                Inst::GetFieldPtr(bb, bf, _) => {
+                    return af == bf && peir_same_ptr_depth(f, ab, bb, depth - 1);
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn peir_same_ptr(f: &IrFunction, a: i64, b: i64) -> bool {
+    return peir_same_ptr_depth(f, a, b, 8);
+}
+
+pub fn peir_same_vec(f: &IrFunction, a: i64, b: i64, body: Vec<i64>, facts: PeirLoopFacts) -> bool {
+    if a == b {
+        match peir_inst_of(f, a) {
+            Inst::Load(_, _) => {
+            }
+            Inst::GetFieldPtr(_, _, _) => {
+            }
+            _ => {
+                return true;
+            }
+        }
+    }
+    var pa: i64 = a;
+    var pb: i64 = b;
     match peir_inst_of(f, a) {
         Inst::Load(p, _) => {
             pa = p;
@@ -126,10 +161,22 @@ pub fn peir_same_vec(f: &IrFunction, a: i64, b: i64, body: Vec<i64>, facts: Peir
         _ => {
         }
     }
-    if pa != pb {
+    if !peir_same_ptr(f, pa, pb) {
         return false;
     }
-    var ok: bool = facts.plain.get(pa) != 0;
+    var ok: bool = false;
+    if pa >= 0 && pa < facts.plain.len() {
+        ok = facts.plain.get(pa) != 0;
+    }
+    match peir_inst_of(f, pa) {
+        // A field address derived from the same SSA base and field path
+        // denotes the same Vec even when each source access made a new ID.
+        Inst::GetFieldPtr(_, _, _) => {
+            ok = true;
+        }
+        _ => {
+        }
+    }
     var i: i64 = 0;
     while i < f.params.len() {
         if f.params.get(i).id == pa {
@@ -142,7 +189,7 @@ pub fn peir_same_vec(f: &IrFunction, a: i64, b: i64, body: Vec<i64>, facts: Peir
     }
     i = 0;
     while i < facts.st_ptr.len() {
-        if facts.st_ptr.get(i) == pa && body.get(facts.st_block.get(i)) != 0 {
+        if peir_same_ptr(f, facts.st_ptr.get(i), pa) && body.get(facts.st_block.get(i)) != 0 {
             return false;
         }
         i = i + 1;
@@ -1744,7 +1791,7 @@ fn peir_stores_to(f: &IrFunction, id: i64, p: i64) -> bool {
     }
     match peir_inst_of(f, id) {
         Inst::Store(sp, _, _) => {
-            return sp == p;
+            return peir_same_ptr(f, sp, p);
         }
         _ => {
             return false;
@@ -2479,9 +2526,6 @@ pub fn peir_inst_operands(inst: Inst, out: &mut Vec<i64>) -> void {
         Inst::FloatToInt(v, _, _) => {
             out.push(v);
         }
-        Inst::TryUnwrap(v, _, _, _) => {
-            out.push(v);
-        }
         Inst::Print(v, _) => {
             out.push(v);
         }
@@ -2626,10 +2670,21 @@ pub struct PeirRanges {
     pub ref_lo: i64,
     pub ref_hi: i64,
     pub ref_live: bool,
-    // Vec locals that only ever hold a Vec_filled_typed result (or null)
-    // and are never shortened: 1; their least length (-1: unknown)
+    // Vec locals with a known initializer and no shortening operation:
+    // `vstable` marks the slot, `vnew` marks Vec_init_typed slots whose
+    // push-derived length is checked at each access.
     pub vstable: Vec<i64>,
+    pub vnew: Vec<i64>,
     pub vlen: Vec<i64>,
+    // Per-Vec initialization and only the relevant push/risky-use IDs; these
+    // keep access-site proofs linear in a Vec's uses, not the whole function.
+    pub vinit: Vec<i64>,
+    pub vinit_store: Vec<i64>,
+    pub vstore_count: Vec<i64>,
+    pub vzero_count: Vec<i64>,
+    pub vzero_stores: Vec<Vec<i64>>,
+    pub vpushes: Vec<Vec<i64>>,
+    pub vbad: Vec<Vec<i64>>,
     // OP24: the facts on values in force in the block being scanned (from
     // the blocks that dominate it, and from calls earlier in it): value,
     // bounds; empty outside a scan
@@ -2650,8 +2705,9 @@ pub struct PeirRanges {
     // LF8: per value, the block index computing it (-1: none, a
     // parameter); filled when sf_on
     pub def_b: Vec<i64>,
-    // LF8: no block is entered other than by Jump, Branch or Switch (no
-    // TryUnwrap), so a block other than the entry with no way in is dead
+    // LF8: no block is entered other than by Jump, Branch or Switch, so a
+    // block other than the entry with no way in is dead (always true since
+    // FC111 removed TryUnwrap, the one terminator that broke it)
     pub plain_cfg: bool,
 }
 
@@ -2761,13 +2817,6 @@ fn peir_def_blocks(f: &IrFunction, r: &mut PeirRanges, nvals: i64) {
             var id: i64 = ids.get(k);
             if id >= 0 && id < nvals {
                 d.set(id, b);
-            }
-            match peir_inst_of(f, id) {
-                Inst::TryUnwrap(_, _, _, _) => {
-                    r.plain_cfg = false;
-                }
-                _ => {
-                }
             }
             k = k + 1;
         }
@@ -3654,11 +3703,26 @@ fn peir_range_scan(f: &IrFunction, r: &mut PeirRanges, single_pred: &Vec<i64>, p
                             peir_ret_seed(f, r, id, name);
                             // An index below the least length of a filled Vec
                             // that never shrinks: in bounds
-                            if final && (name == "Vec_get" || name == "Vec_set") && cargs.len() >= 3 {
-                                var vs: i64 = peir_filled_slot(f, r, cargs.get(1));
+                            if final && (name == "Vec_get" || name == "Vec_set" || name == "Vec_set_mem" || name == "p_vec_get" || name == "p_vec_set") {
+                                var va: i64 = peir_vec_arg_at(name, cargs.len());
+                                var ia: i64 = cargs.len() - 1;
+                                if name == "Vec_get" || name == "p_vec_get" {
+                                    ia = cargs.len() - 1;
+                                } else if name == "Vec_set_mem" {
+                                    ia = 2;
+                                } else if name == "Vec_set" {
+                                    ia = cargs.len() - 2;
+                                } else {
+                                    ia = cargs.len() - 2;
+                                }
+                                var vs: i64 = -1;
+                                if va >= 0 && va < cargs.len() && ia >= 0 && ia < cargs.len() {
+                                    vs = peir_filled_slot(f, r, cargs.get(va));
+                                }
                                 if vs >= 0 {
-                                    var ix: i64 = cargs.get(2);
-                                    if peir_rng_get_lo(r, ix) >= 0 && peir_rng_get_hi(r, ix) < r.vlen.get(vs) {
+                                    var ix: i64 = cargs.get(ia);
+                                    var vlen: i64 = peir_vec_min_len_at(r, vs, b, k, id, dom);
+                                    if peir_rng_get_lo(r, ix) >= 0 && peir_rng_get_hi(r, ix) < vlen {
                                         out.set(id, out.get(id) | 1);
                                     }
                                 }
@@ -3699,6 +3763,11 @@ fn peir_range_scan(f: &IrFunction, r: &mut PeirRanges, single_pred: &Vec<i64>, p
                                 }
                             }
                             if ir_type_eq(ty, IrType::I64) {
+                                // FC115: a divisor never 0, and never -1 while the
+                                // dividend may be MIN: the division needs no check
+                                if final && (op == BinOp::Div || op == BinOp::Mod) && peir_div_safe(ll2, rl, rh) {
+                                    out.set(id, out.get(id) | 1);
+                                }
                                 match op {
                                     BinOp::Mod => {
                                         if rconst && rl != 0 && rl != PEIR_I64_MIN {
@@ -3857,6 +3926,88 @@ fn peir_range_scan(f: &IrFunction, r: &mut PeirRanges, single_pred: &Vec<i64>, p
     r.cf_v.clear();
     r.cf_lo.clear();
     r.cf_hi.clear();
+}
+
+/// FC115: an i64 division or remainder of a dividend at least `nlo` by a
+/// divisor in [dlo, dhi] cannot fault: the divisor excludes 0, and it
+/// excludes -1 or the dividend excludes MIN.
+pub fn peir_div_safe(nlo: i64, dlo: i64, dhi: i64) -> bool {
+    if dlo > dhi {
+        return false;
+    }
+    if !(dlo > 0 || dhi < 0) {
+        return false;
+    }
+    return dlo > 0 || dhi < 0 - 1 || nlo > PEIR_I64_MIN;
+}
+
+/// FC130: [multiplier, shift] of a signed division by d >= 2 (src/pe.rs
+/// div_magic; pe_ir's peir_div_magic is the same computation, shared here
+/// for the machine layer): q = mulh(n, M) (+ n when M < 0), >> shift, + 1
+/// when n < 0.
+@wrapping
+pub fn ck_div_magic(d0: i64) -> Vec<i64> {
+    var d: u64 = d0 as u64;
+    var two63: u64 = 0x8000000000000000;
+    var anc: u64 = two63 - 1 - two63 % d;
+    var p: i64 = 63;
+    var q1: u64 = two63 / anc;
+    var r1: u64 = two63 - q1 * anc;
+    var q2: u64 = two63 / d;
+    var r2: u64 = two63 - q2 * d;
+    while true {
+        p = p + 1;
+        q1 = q1 * 2;
+        r1 = r1 * 2;
+        if r1 >= anc {
+            q1 = q1 + 1;
+            r1 = r1 - anc;
+        }
+        q2 = q2 * 2;
+        r2 = r2 * 2;
+        if r2 >= d {
+            q2 = q2 + 1;
+            r2 = r2 - d;
+        }
+        var delta: u64 = d - r2;
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break;
+        }
+    }
+    var out: Vec<i64> = Vec::new();
+    out.push((q2 + 1) as i64);
+    out.push(p - 64);
+    return out;
+}
+
+/// FC130: [multiplier, shift] of an unsigned 64-bit division by d, 3 <= d
+/// < 2^63 and not a power of two (Granlund and Montgomery's round-up
+/// method): t = mulhu(n, m), q = (t + ((n - t) >> 1)) >> shift, every
+/// shift logical. m = floor(2^64 (2^l - d) / d) + 1, l = ceil(log2 d).
+@wrapping
+pub fn ck_udiv_magic(d: i64) -> Vec<i64> {
+    var l: i64 = 0;
+    while l < 63 && (1 << l) < d {
+        l = l + 1;
+    }
+    // (2^l - d) * 2^64 / d by long division, one bit at a time; rem < d
+    // < 2^63, so rem << 1 never loses a bit (compared unsigned)
+    var rem: i64 = (1 << l) - d;
+    var q: i64 = 0;
+    var i: i64 = 0;
+    while i < 64 {
+        rem = rem << 1;
+        q = q << 1;
+        if (rem ^ PEIR_I64_MIN) >= (d ^ PEIR_I64_MIN) {
+            rem = rem - d;
+            q = q | 1;
+        }
+        i = i + 1;
+    }
+    var out: Vec<i64> = Vec::new();
+    out.push(q + 1);
+    out.push(l - 1);
+    return out;
 }
 
 /// The fact a branch on `cond` gives in the block it leads to.
@@ -4179,6 +4330,9 @@ pub struct PeirDomFacts {
     pub n: i64,
     pub idom: Vec<i64>,
     pub succs: Vec<Vec<i64>>,
+    // Per-value instruction location; -1 when the value is not in a block.
+    pub inst_b: Vec<i64>,
+    pub inst_k: Vec<i64>,
     // per block: the local its entry fact is about (-1: none) and its bounds
     pub e_loc: Vec<i64>,
     pub e_lo: Vec<i64>,
@@ -4213,8 +4367,28 @@ fn peir_dom_new(f: &IrFunction, r: &PeirRanges, cfg: &IroCfg, on: bool) -> PeirD
     var n: i64 = f.blocks.len();
     var nv: i64 = r.plain.len();
     var d: PeirDomFacts = PeirDomFacts {
-        on: on && cfg.idom.len() == n && cfg.succs.len() == n, n: n, idom: cfg.idom, succs: cfg.succs, e_loc: Vec::new(), e_lo: peir_zeros(n), e_hi: peir_zeros(n), st_head: Vec::new(), st_next: Vec::new(), st_b: Vec::new(), st_k: Vec::new(), rd: Vec::new(), rs: Vec::new(), rm: Vec::new(), budget: 64, e_loc2: Vec::new(), e_lo2: peir_zeros(n), e_hi2: peir_zeros(n), fv_head: Vec::new(), fv_next: Vec::new(), fv_v: Vec::new(), fv_lo: Vec::new(), fv_hi: Vec::new(),
+        on: on && cfg.idom.len() == n && cfg.succs.len() == n, n: n, idom: cfg.idom, succs: cfg.succs, inst_b: Vec::new(), inst_k: Vec::new(), e_loc: Vec::new(), e_lo: peir_zeros(n), e_hi: peir_zeros(n), st_head: Vec::new(), st_next: Vec::new(), st_b: Vec::new(), st_k: Vec::new(), rd: Vec::new(), rs: Vec::new(), rm: Vec::new(), budget: 64, e_loc2: Vec::new(), e_lo2: peir_zeros(n), e_hi2: peir_zeros(n), fv_head: Vec::new(), fv_next: Vec::new(), fv_v: Vec::new(), fv_lo: Vec::new(), fv_hi: Vec::new(),
     };
+    var i: i64 = 0;
+    while i < nv {
+        d.inst_b.push(-1);
+        d.inst_k.push(-1);
+        i = i + 1;
+    }
+    var map_b: i64 = 0;
+    while map_b < n {
+        var map_ids: Vec<i64> = f.blocks.get(map_b).instructions;
+        var map_k: i64 = 0;
+        while map_k < map_ids.len() {
+            var map_id: i64 = map_ids.get(map_k);
+            if map_id >= 0 && map_id < nv {
+                d.inst_b.set(map_id, map_b);
+                d.inst_k.set(map_id, map_k);
+            }
+            map_k = map_k + 1;
+        }
+        map_b = map_b + 1;
+    }
     var b: i64 = 0;
     while b < n {
         d.e_loc.push(0 - 1);
@@ -4842,11 +5016,18 @@ fn peir_lf_update(f: &IrFunction, r: &PeirRanges, single: &Vec<i64>, preds: &Vec
 
 pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
     var r: PeirRanges = PeirRanges {
-        lo: Vec::new(), hi: Vec::new(), loc_lo: Vec::new(), loc_hi: Vec::new(), plain: peir_zeros(nvals), ref_v: -1, ref_loc: -1, ref_lo: 0, ref_hi: 0, ref_live: false, vstable: peir_zeros(nvals), vlen: Vec::new(), cf_v: Vec::new(), cf_lo: Vec::new(), cf_hi: Vec::new(), sf_on: false, sf_loc: Vec::new(), sf_lo: Vec::new(), sf_hi: Vec::new(), def_b: Vec::new(), plain_cfg: true,
+        lo: Vec::new(), hi: Vec::new(), loc_lo: Vec::new(), loc_hi: Vec::new(), plain: peir_zeros(nvals), ref_v: -1, ref_loc: -1, ref_lo: 0, ref_hi: 0, ref_live: false, vstable: peir_zeros(nvals), vnew: peir_zeros(nvals), vlen: Vec::new(), vinit: Vec::new(), vinit_store: Vec::new(), vstore_count: Vec::new(), vzero_count: Vec::new(), vzero_stores: Vec::new(), vpushes: Vec::new(), vbad: Vec::new(), cf_v: Vec::new(), cf_lo: Vec::new(), cf_hi: Vec::new(), sf_on: false, sf_loc: Vec::new(), sf_lo: Vec::new(), sf_hi: Vec::new(), def_b: Vec::new(), plain_cfg: true,
     };
     var vi: i64 = 0;
     while vi < nvals {
         r.vlen.push(-1);
+        r.vinit.push(-1);
+        r.vinit_store.push(-1);
+        r.vstore_count.push(0);
+        r.vzero_count.push(0);
+        r.vzero_stores.push(Vec::new());
+        r.vpushes.push(Vec::new());
+        r.vbad.push(Vec::new());
         vi = vi + 1;
     }
     peir_filled_vecs(f, nvals, &mut r);
@@ -5187,7 +5368,11 @@ fn explain_kept_why(f: &IrFunction, inst: Inst) -> str {
                 if dl <= 0 && dh >= 0 {
                     return "divisor v" + int_to_str(r) + " in " + explain_rng(r) + " may be 0";
                 }
-                return "divisor v" + int_to_str(r) + " in " + explain_rng(r) + " may be -1 with v" + int_to_str(l) + " in " + explain_rng(l);
+                // FC115: only a divisor that may be -1 is kept for it
+                if dl <= 0 - 1 && dh >= 0 - 1 {
+                    return "divisor v" + int_to_str(r) + " in " + explain_rng(r) + " may be -1 with v" + int_to_str(l) + " in " + explain_rng(l) + " may be MIN";
+                }
+                return "divisor v" + int_to_str(r) + " in " + explain_rng(r) + " excludes 0 and -1, but the division is not of type i64";
             }
             return "operands v" + int_to_str(l) + " in " + explain_rng(l) + " and v" + int_to_str(r) + " in " + explain_rng(r) + ": the result may leave i64, and no counted loop bounds it";
         }
@@ -5223,7 +5408,7 @@ fn explain_kept_why(f: &IrFunction, inst: Inst) -> str {
 
 /// Is `name` a call that keeps a Vec (its argument 1) at least as long?
 fn peir_vec_keeps_len(name: str) -> bool {
-    return name == "Vec_get" || name == "Vec_set" || name == "Vec_push" || name == "Vec_len" || name == "Vec_drop" || name == "Vec_share" || name == "Vec_capacity" || name == "Vec_is_empty";
+    return name == "Vec_get" || name == "Vec_set" || name == "Vec_set_mem" || name == "Vec_push" || name == "Vec_push_mem" || name == "Vec_len" || name == "Vec_drop" || name == "Vec_share" || name == "Vec_capacity" || name == "Vec_is_empty" || name == "p_vec_get" || name == "p_vec_set" || name == "p_vec_push" || name == "p_vec_len" || name == "p_vec_is_empty";
 }
 
 /// Is `v` the result of Vec_filled_typed?
@@ -5236,6 +5421,42 @@ fn peir_is_filled_call(f: &IrFunction, v: i64) -> bool {
         }
     }
     return false;
+}
+
+fn peir_is_vec_new_call(f: &IrFunction, v: i64) -> bool {
+    match peir_inst_of(f, v) {
+        Inst::Call(name, _, _, _) => {
+            return name == "Vec_init_typed" || name == "Vec_new_typed" || name == "Vec_new";
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn peir_is_vec_init_call(f: &IrFunction, v: i64) -> bool {
+    return peir_is_filled_call(f, v) || peir_is_vec_new_call(f, v);
+}
+
+fn peir_vec_init_len(f: &IrFunction, r: &PeirRanges, v: i64) -> i64 {
+    match peir_inst_of(f, v) {
+        Inst::Call(name, args, _, _) => {
+            var at: i64 = -1;
+            if name == "Vec_filled_typed" {
+                at = 1;
+            } else if name == "Vec_init_typed" {
+                at = 2;
+            } else if name == "Vec_new" || name == "Vec_new_typed" {
+                return 0;
+            }
+            if at >= 0 && args.len() > at {
+                return peir_rng_get_lo(r, args.get(at));
+            }
+        }
+        _ => {
+        }
+    }
+    return -1;
 }
 
 /// Is `v` a zero constant?
@@ -5253,9 +5474,30 @@ fn peir_is_zero_const(f: &IrFunction, v: i64) -> bool {
     return false;
 }
 
-/// Mark the stable filled Vec locals (r.vstable).
+/// Mark stable initialized Vec locals (r.vstable); new Vecs are checked
+/// against the operations that precede each access.
+fn peir_add_unique_id(ids: &mut Vec<i64>, id: i64) {
+    var i: i64 = 0;
+    while i < ids.len() {
+        if ids.get(i) == id {
+            return;
+        }
+        i = i + 1;
+    }
+    ids.push(id);
+}
+
+fn peir_add_nested_id(rows: &mut Vec<Vec<i64>>, row: i64, id: i64) {
+    if row < 0 || row >= rows.len() {
+        return;
+    }
+    var ids: Vec<i64> = rows.get(row);
+    peir_add_unique_id(&mut ids, id);
+    rows.set(row, ids);
+}
+
 fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
-    // candidates: allocas with at least one filled store
+    // candidates: allocas with at least one known Vec initializer
     var cand: Vec<i64> = peir_zeros(nvals);
     var load_of: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -5268,12 +5510,29 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
         var ve: ValueIdInst = f.insts.get(i);
         match ve.inst {
             Inst::Store(p, sv, _) => {
-                if p >= 0 && p < nvals && peir_is_filled_call(f, sv) {
+                if p >= 0 && p < nvals && peir_is_vec_init_call(f, sv) {
                     var ppos: i64 = peir_inst_pos(f, p);
                     if ppos >= 0 {
                         match f.insts.get(ppos).inst {
                             Inst::Alloca(_, _) => {
                                 cand.set(p, 1);
+                                if peir_is_vec_new_call(f, sv) {
+                                    r.vnew.set(p, 1);
+                                }
+                                if sv >= 0 && sv < nvals {
+                                    var owner: i64 = load_of.get(sv);
+                                    if owner == -1 {
+                                        load_of.set(sv, p);
+                                    } else if owner == -2 {
+                                        cand.set(p, 0);
+                                    } else if owner != p {
+                                        if owner >= 0 && owner < nvals {
+                                            cand.set(owner, 0);
+                                        }
+                                        cand.set(p, 0);
+                                        load_of.set(sv, -2);
+                                    }
+                                }
                             }
                             _ => {
                             }
@@ -5291,19 +5550,47 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
         }
         i = i + 1;
     }
+    // Cache the initializer and the slot's stores once. A compiler-generated
+    // zero store before Vec_init_typed is allowed; later resets are not.
+    i = 0;
+    while i < f.insts.len() {
+        var init_inst: ValueIdInst = f.insts.get(i);
+        match init_inst.inst {
+            Inst::Store(p, sv, _) => {
+                if p >= 0 && p < nvals && r.vnew.get(p) == 1 {
+                    r.vstore_count.set(p, r.vstore_count.get(p) + 1);
+                    if peir_is_vec_new_call(f, sv) {
+                        r.vinit.set(p, sv);
+                        r.vinit_store.set(p, init_inst.id);
+                    } else if peir_is_zero_const(f, sv) {
+                        r.vzero_count.set(p, r.vzero_count.get(p) + 1);
+                        if r.vinit_store.get(p) < 0 {
+                            peir_add_nested_id(&mut r.vzero_stores, p, init_inst.id);
+                        } else {
+                            peir_add_nested_id(&mut r.vbad, p, init_inst.id);
+                        }
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
     // every use of a candidate, or of a value loaded from it, must keep it
     // at least as long
     var ops: Vec<i64> = Vec::new();
     i = 0;
     while i < f.insts.len() {
-        var inst: Inst = f.insts.get(i).inst;
+        var use_inst: ValueIdInst = f.insts.get(i);
+        var inst: Inst = use_inst.inst;
         ops.clear();
         peir_inst_operands(inst, &mut ops);
         var o: i64 = 0;
         while o < ops.len() {
             var v: i64 = ops.get(o);
             if v >= 0 && v < nvals {
-                // the slot itself: loads, and stores of a filled Vec or zero
+                // the slot itself: loads, and stores of an initialized Vec or zero
                 if cand.get(v) == 1 {
                     var ok: bool = false;
                     match inst {
@@ -5311,7 +5598,7 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
                             ok = lp == v;
                         }
                         Inst::Store(sp, sv2, _) => {
-                            ok = sp == v && sv2 != v && (peir_is_filled_call(f, sv2) || peir_is_zero_const(f, sv2));
+                            ok = sp == v && sv2 != v && (peir_is_vec_init_call(f, sv2) || peir_is_zero_const(f, sv2));
                         }
                         _ => {
                         }
@@ -5326,21 +5613,28 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
                     var ok2: bool = false;
                     match inst {
                         Inst::Call(cn, cargs, _, _) => {
-                            if peir_vec_keeps_len(cn) && cargs.len() >= 2 && cargs.get(1) == v {
-                                ok2 = true;
-                                var a: i64 = 0;
-                                while a < cargs.len() {
-                                    if a != 1 && cargs.get(a) == v {
-                                        ok2 = false;
-                                    }
-                                    a = a + 1;
+                            ok2 = peir_vec_use_keeps_len(f, cn, cargs, r.vinit.get(ls), ls);
+                            if r.vnew.get(ls) == 1 {
+                                if ok2 && (cn == "Vec_push" || cn == "Vec_push_mem" || cn == "p_vec_push") {
+                                    peir_add_nested_id(&mut r.vpushes, ls, use_inst.id);
+                                } else if !ok2 {
+                                    peir_add_nested_id(&mut r.vbad, ls, use_inst.id);
                                 }
                             }
                         }
+                        Inst::Store(sp, sv2, _) => {
+                            ok2 = sp == ls && sv2 == v && peir_is_vec_init_call(f, v);
+                            if r.vnew.get(ls) == 1 && !ok2 {
+                                peir_add_nested_id(&mut r.vbad, ls, use_inst.id);
+                            }
+                        }
                         _ => {
+                            if r.vnew.get(ls) == 1 {
+                                peir_add_nested_id(&mut r.vbad, ls, use_inst.id);
+                            }
                         }
                     }
-                    if !ok2 {
+                    if !ok2 && r.vnew.get(ls) != 1 {
                         cand.set(ls, 0);
                     }
                 }
@@ -5352,12 +5646,14 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
     i = 0;
     while i < nvals {
         r.vstable.set(i, cand.get(i));
+        if cand.get(i) == 0 {
+            r.vnew.set(i, 0);
+        }
         i = i + 1;
     }
 }
 
-/// The least length of each stable filled Vec: the least lower bound of `n`
-/// over its filled stores, from this round's ranges (-1: none known).
+/// The least known length of each stable Vec initializer (-1: unknown).
 fn peir_filled_lengths(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
     var least: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -5369,16 +5665,10 @@ fn peir_filled_lengths(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
     while i < f.insts.len() {
         match f.insts.get(i).inst {
             Inst::Store(p, sv, _) => {
-                if p >= 0 && p < nvals && r.vstable.get(p) == 1 && peir_is_filled_call(f, sv) {
-                    var nlo: i64 = -1;
-                    match peir_inst_of(f, sv) {
-                        Inst::Call(_, fargs, _, _) => {
-                            if fargs.len() >= 2 {
-                                nlo = peir_rng_get_lo(r, fargs.get(1));
-                            }
-                        }
-                        _ => {
-                        }
+                if p >= 0 && p < nvals && r.vstable.get(p) == 1 && (peir_is_vec_init_call(f, sv) || peir_is_zero_const(f, sv)) {
+                    var nlo: i64 = 0;
+                    if !peir_is_zero_const(f, sv) {
+                        nlo = peir_vec_init_len(f, r, sv);
                     }
                     if nlo < 0 {
                         nlo = -1;
@@ -5404,11 +5694,11 @@ fn peir_filled_lengths(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
     }
 }
 
-/// The stable filled Vec local that `v` is loaded from, or -1.
+/// The stable initialized Vec local that `v` is loaded from, or -1.
 fn peir_filled_slot(f: &IrFunction, r: &PeirRanges, v: i64) -> i64 {
     match peir_inst_of(f, v) {
         Inst::Load(p, _) => {
-            if p >= 0 && p < r.vstable.len() && r.vstable.get(p) == 1 && r.vlen.get(p) > 0 {
+            if p >= 0 && p < r.vstable.len() && r.vstable.get(p) == 1 && r.vlen.get(p) >= 0 {
                 return p;
             }
         }
@@ -5416,6 +5706,166 @@ fn peir_filled_slot(f: &IrFunction, r: &PeirRanges, v: i64) -> i64 {
         }
     }
     return -1;
+}
+
+fn peir_vec_arg_at(name: str, argc: i64) -> i64 {
+    if name == "Vec_get" || name == "Vec_set" || name == "Vec_push" || name == "Vec_push_mem" || name == "Vec_set_mem" || name == "Vec_len" {
+        return 1;
+    }
+    if name == "p_vec_get" || name == "p_vec_push" {
+        return argc - 2;
+    }
+    if name == "p_vec_set" {
+        return argc - 3;
+    }
+    if name == "p_vec_len" {
+        return argc - 1;
+    }
+    return -1;
+}
+
+fn peir_vec_use_keeps_len(f: &IrFunction, name: str, args: Vec<i64>, init_value: i64, slot: i64) -> bool {
+    var vector_at: i64 = peir_vec_arg_at(name, args.len());
+    if !peir_vec_keeps_len(name) || vector_at < 0 || vector_at >= args.len() {
+        return false;
+    }
+    var found: bool = false;
+    var i: i64 = 0;
+    while i < args.len() {
+        var v: i64 = args.get(i);
+        if v == init_value || peir_load_of(f, v, slot) {
+            if i != vector_at {
+                return false;
+            }
+            found = true;
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+/// Can this use happen before a Vec access, including on a later loop trip?
+fn peir_vec_use_may_precede(dom: &PeirDomFacts, id: i64, b: i64, k: i64) -> bool {
+    if !dom.on || id < 0 || id >= dom.inst_b.len() || b < 0 || b >= dom.n {
+        return true;
+    }
+    var ub: i64 = dom.inst_b.get(id);
+    var uk: i64 = dom.inst_k.get(id);
+    if ub < 0 || uk < 0 {
+        return true;
+    }
+    if ub == b {
+        if uk < k {
+            return true;
+        }
+        var succ: Vec<i64> = dom.succs.get(b);
+        var i: i64 = 0;
+        while i < succ.len() {
+            if peir_can_reach(dom.succs, succ.get(i), b, dom.n) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    return peir_can_reach(dom.succs, ub, b, dom.n);
+}
+
+/// The minimum length of a stable local Vec at this access. For Vec_init_typed,
+/// only pushes that dominate the access count; mutations or escapes that can
+/// precede it invalidate the fact.
+fn peir_vec_min_len_at(r: &PeirRanges, slot: i64, b: i64, k: i64, access: i64, dom: &PeirDomFacts) -> i64 {
+    if slot < 0 || slot >= r.vlen.len() || r.vlen.get(slot) < 0 {
+        return -1;
+    }
+    var base: i64 = r.vlen.get(slot);
+    if r.vnew.get(slot) != 1 {
+        return base;
+    }
+    if !dom.on || access < 0 || access >= dom.inst_b.len() {
+        return -1;
+    }
+
+    // One Vec_init_typed store may be preceded by zero-initialization stores.
+    // Any other reassignment needs a control-flow merge this proof does not model.
+    var init_value: i64 = r.vinit.get(slot);
+    var init_store: i64 = r.vinit_store.get(slot);
+    var zeros: Vec<i64> = r.vzero_stores.get(slot);
+    if init_value < 0 || init_store < 0 || r.vstore_count.get(slot) != r.vzero_count.get(slot) + 1 {
+        return -1;
+    }
+    var init_b: i64 = dom.inst_b.get(init_store);
+    var init_k: i64 = dom.inst_k.get(init_store);
+    if init_b < 0 || init_k < 0 {
+        return -1;
+    }
+    if init_b == b {
+        if init_k >= k {
+            return -1;
+        }
+    } else if !peir_idom_dominates(&dom.idom, init_b, b) {
+        return -1;
+    }
+
+    var i: i64 = 0;
+    while i < zeros.len() {
+        var zero_id: i64 = zeros.get(i);
+        var zb: i64 = dom.inst_b.get(zero_id);
+        var zk: i64 = dom.inst_k.get(zero_id);
+        if zb < 0 || zk < 0 {
+            return -1;
+        }
+        var before_init: bool = false;
+        if zb == init_b {
+            before_init = zk < init_k;
+        } else {
+            before_init = peir_idom_dominates(&dom.idom, zb, init_b);
+        }
+        if !before_init {
+            return -1;
+        }
+        i = i + 1;
+    }
+
+    // Risky uses are precollected once per local. Only those that can reach
+    // this access (including a later loop trip) invalidate the length fact.
+    var bad: Vec<i64> = r.vbad.get(slot);
+    i = 0;
+    while i < bad.len() {
+        if peir_vec_use_may_precede(dom, bad.get(i), b, k) {
+            return -1;
+        }
+        i = i + 1;
+    }
+
+    var pushes: i64 = 0;
+    var push_ids: Vec<i64> = r.vpushes.get(slot);
+    i = 0;
+    while i < push_ids.len() {
+        var push_id: i64 = push_ids.get(i);
+        var pb: i64 = dom.inst_b.get(push_id);
+        var pk: i64 = dom.inst_k.get(push_id);
+        var after_init: bool = false;
+        if pb == init_b {
+            after_init = pk > init_k;
+        } else if pb >= 0 {
+            after_init = peir_idom_dominates(&dom.idom, init_b, pb);
+        }
+        var before_access: bool = false;
+        if pb == b {
+            before_access = pk >= 0 && pk < k;
+        } else if pb >= 0 {
+            before_access = peir_idom_dominates(&dom.idom, pb, b);
+        }
+        if after_init && before_access {
+            pushes = pushes + 1;
+        }
+        i = i + 1;
+    }
+    if base > PEIR_I64_MAX - pushes {
+        return -1;
+    }
+    return base + pushes;
 }
 
 // --- LF10: ranges through function boundaries ---------------------------------
@@ -7729,4 +8179,118 @@ pub fn peir_ct_check(func: &IrFunction, name: str) -> Vec<str> {
         ci = ci + 1;
     }
     return errs;
+}
+
+// ===========================================================================
+// FC9: what the native backends share (pe_ir, nat_ir, wasm). Moved here
+// from pe_ir_stubs.fd so nat_ir and wasm need not import the PE runtime
+// stubs; the asm! encoder went to compiler/asm_x86.fd.
+// ===========================================================================
+
+/// MI20: the interface of the runtime's machine-code primitives — the
+/// `nat_*` names every native backend defines: the machine layer's targets
+/// (Linux AArch64 / RISC-V / x86-64, `--nat` Windows, macOS; nat_ir.fd
+/// checks them with ng_prim_check under FID_VERIFY=1) and pe_ir, the
+/// default Windows backend (PeirGen_gen_nat_prims, checked by
+/// PeirGen_nat_check under FID_VERIFY=1). Grouped: system calls and
+/// threads; signals; atomics; tasks; traces; the rest. One list for both.
+/// Target-only helpers (nat_win_call, nat_mac_call, nat_c_*, pe_*) are not
+/// part of it.
+pub fn prim_interface_names() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    v.push("nat_syscall");
+    v.push("nat_clone_thread");
+    v.push("nat_tls_get");
+    v.push("nat_tls_set");
+    v.push("nat_sig_handler");
+    v.push("nat_sig_restorer");
+    v.push("nat_atomic_load");
+    v.push("nat_atomic_store");
+    v.push("nat_atomic_add");
+    v.push("nat_atomic_cas");
+    v.push("nat_ctx_swap");
+    v.push("nat_ctx_tramp");
+    v.push("nat_call_fn");
+    v.push("nat_fn_table");
+    v.push("nat_fn_names");
+    v.push("nat_frame_fp");
+    v.push("nat_frame_ret");
+    v.push("nat_frame_next");
+    v.push("nat_start_sp");
+    v.push("nat_arch");
+    v.push("nat_os");
+    v.push("nat_fma");
+    return v;
+}
+
+/// `fid emit --checked-alloc` (release M7): every block gets pages of its
+/// own, ending at an inaccessible guard page; a freed block's pages become
+/// inaccessible and are never reused. A use after free, a double free or an
+/// overrun past the block faults, with a trace, instead of reading or
+/// damaging other data. Slow and memory-hungry: for finding bugs. Read by
+/// pe_ir (pe_ir_stubs) and nat_ir.
+pub var g_pe_checked_alloc: bool = false;
+
+/// FC66: is a persist variable of type `ty` kept in a data word (an
+/// integer, a float or a bool; cg_persist_word's rule)? (The scheme is
+/// described in pe_ir_stubs.fd, "FC66: persist variables".)
+pub fn pe_persist_word(ty: IrType) -> bool {
+    match ty {
+        IrType::I8 => {
+            return true;
+        }
+        IrType::I16 => {
+            return true;
+        }
+        IrType::I32 => {
+            return true;
+        }
+        IrType::I64 => {
+            return true;
+        }
+        IrType::U8 => {
+            return true;
+        }
+        IrType::U16 => {
+            return true;
+        }
+        IrType::U32 => {
+            return true;
+        }
+        IrType::U64 => {
+            return true;
+        }
+        IrType::F32 => {
+            return true;
+        }
+        IrType::F64 => {
+            return true;
+        }
+        IrType::Bool => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC66: the name of the data words of persist variable `var` of function
+/// `func_name`: one pair per variable and function, the function a
+/// specialized clone was made from (iropt.fd iro_clone_function, recorded
+/// by ir_note_fn_clone) standing for the clone, so every copy of the
+/// function shares the value. ':' is in no global's name.
+pub fn pe_persist_key(func_name: str, var: str) -> str {
+    var f: str = func_name;
+    var n: i64 = 0;
+    while n < 16 {
+        var o: str = ir_fn_alias_of(f);
+        if str_len(o) == 0 {
+            n = 16;
+        } else {
+            f = o;
+            n = n + 1;
+        }
+    }
+    return "__persist:" + f + ":" + var;
 }

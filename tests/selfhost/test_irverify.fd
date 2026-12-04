@@ -1,0 +1,319 @@
+// FC25 (docs/roadmap/compiler-roadmap.md): negative tests of the IR
+// verifier, compiler/irverify.fd `ir_verify`.
+//
+// Each case builds a small valid IR function by hand, checks that ir_verify
+// finds nothing in it, then breaks it in one way and checks that ir_verify
+// reports exactly the expected message (one message per case: the count
+// and the text are compared).
+//
+// Caught (irverify.fd iv_function / iv_target):
+//   dropped definition, swapped blocks (the entry no longer dominates a use),
+//   jump to a missing block, branch to a missing block, switch target
+//   missing, switch with a key twice, switch keys/targets count, undominated
+//   use (a diamond), use before definition in one block, a value listed in
+//   two blocks, a block listing a value that is no instruction.
+// NOT caught today (asserted: ir_verify returns no message; these belong to
+// FC23, "one IR verifier that checks types and terminators too", and are
+// to be run on more paths by FC24):
+//   missing terminator, instruction after a terminator, Store type
+//   mismatch, wrong call arity.
+//
+//   fid run tests/selfhost/test_irverify.fd
+//   fid ccompile tests/selfhost/test_irverify.fd -o t.exe && t.exe
+use core;
+use compiler::ast;
+use compiler::ir;
+use compiler::irverify;
+
+var g_fails: i64 = 0;
+var g_oks: i64 = 0;
+
+fn check_msgs(label: str, got: Vec<str>, want: Vec<str>) {
+    var same: bool = got.len() == want.len();
+    var i: i64 = 0;
+    while same && i < got.len() {
+        if got.get(i) != want.get(i) {
+            same = false;
+        }
+        i = i + 1;
+    }
+    if same {
+        g_oks = g_oks + 1;
+        print("  OK: " + label + " (" + int_to_str(got.len()) + " message(s))\n");
+        return;
+    }
+    g_fails = g_fails + 1;
+    print("FAIL: " + label + ": expected " + int_to_str(want.len()) + " message(s), got " + int_to_str(got.len()) + "\n");
+    i = 0;
+    while i < want.len() {
+        print("    want: " + want.get(i) + "\n");
+        i = i + 1;
+    }
+    i = 0;
+    while i < got.len() {
+        print("    got:  " + got.get(i) + "\n");
+        i = i + 1;
+    }
+}
+
+fn verify_fn(f: IrFunction) -> Vec<str> {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, f);
+    return ir_verify(&m, "fc25");
+}
+
+fn verify_fns(f: IrFunction, g: IrFunction) -> Vec<str> {
+    var m: IrModule = IrModule_new();
+    IrModule_add_function(&mut m, g);
+    IrModule_add_function(&mut m, f);
+    return ir_verify(&m, "fc25");
+}
+
+fn none() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    return v;
+}
+
+fn one(fname: str, msg: str) -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    v.push("IR verifier (fc25): " + fname + ": " + msg);
+    return v;
+}
+
+fn i64t() -> IrType {
+    return IrType::I64;
+}
+
+fn ci(f: &mut IrFunction, v: i64) -> i64 {
+    return IrFunction_emit(f, Inst::ConstInt(v, IrType::I64));
+}
+
+fn add(f: &mut IrFunction, a: i64, b: i64) -> i64 {
+    return IrFunction_emit(f, Inst::BinOp(BinOp::Add, a, b, IrType::I64));
+}
+
+fn ret(f: &mut IrFunction, v: i64) -> i64 {
+    return IrFunction_emit(f, Inst::Return(OptValueId::Some(v)));
+}
+
+fn at(f: &mut IrFunction, b: i64) {
+    f.current_block_idx = b;
+}
+
+/// The block at index b without the value id at position k.
+fn drop_at(f: &mut IrFunction, b: i64, k: i64) {
+    var blk: BasicBlock = f.blocks.get(b);
+    var keep: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < blk.instructions.len() {
+        if i != k {
+            keep.push(blk.instructions.get(i));
+        }
+        i = i + 1;
+    }
+    blk.instructions = keep;
+    f.blocks.set(b, blk);
+}
+
+/// Swap positions i and j of block b's instruction list.
+fn swap_in(f: &mut IrFunction, b: i64, i: i64, j: i64) {
+    var blk: BasicBlock = f.blocks.get(b);
+    var x: i64 = blk.instructions.get(i);
+    blk.instructions.set(i, blk.instructions.get(j));
+    blk.instructions.set(j, x);
+    f.blocks.set(b, blk);
+}
+
+fn push_id(f: &mut IrFunction, b: i64, id: i64) {
+    var blk: BasicBlock = f.blocks.get(b);
+    blk.instructions.push(id);
+    f.blocks.set(b, blk);
+}
+
+// ── straight line: %0 = 1; %1 = 2; %2 = %0 + %1; return %2 ──
+fn straight(name: str) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var a: i64 = ci(&mut f, 1);
+    var b: i64 = ci(&mut f, 2);
+    var s: i64 = add(&mut f, a, b);
+    ret(&mut f, s);
+    return f;
+}
+
+// ── two blocks: b0 { %0 = 7; jump b1 }  b1 { return %0 } ──
+fn two_blocks(name: str) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var b1: i64 = IrFunction_new_block(&mut f);
+    var a: i64 = ci(&mut f, 7);
+    IrFunction_emit(&mut f, Inst::Jump(b1));
+    at(&mut f, b1);
+    ret(&mut f, a);
+    return f;
+}
+
+// ── diamond: b0 { %c = true; br %c b1 b2 }  b1 { %x = 5; jump b3 }
+//    b2 { jump b3 }  b3 { return <use> } with use = %c (valid) ──
+// returns the function; the id of %x is 2 (c 0, br 1, x 2)
+fn diamond(name: str, use_x: bool) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var b1: i64 = IrFunction_new_block(&mut f);
+    var b2: i64 = IrFunction_new_block(&mut f);
+    var b3: i64 = IrFunction_new_block(&mut f);
+    var c: i64 = ci(&mut f, 1);
+    IrFunction_emit(&mut f, Inst::Branch(c, b1, b2));
+    at(&mut f, b1);
+    var x: i64 = ci(&mut f, 5);
+    IrFunction_emit(&mut f, Inst::Jump(b3));
+    at(&mut f, b2);
+    IrFunction_emit(&mut f, Inst::Jump(b3));
+    at(&mut f, b3);
+    if use_x {
+        ret(&mut f, x);
+    } else {
+        ret(&mut f, c);
+    }
+    return f;
+}
+
+// ── switch: b0 { %v = 2; switch %v [keys] -> [targets], default b3 }
+//    b1, b2, b3 { return %v } ──
+fn switch_fn(name: str, keys: Vec<i64>, targets: Vec<i64>) -> IrFunction {
+    var f: IrFunction = IrFunction_new(name, IrType::I64);
+    var b1: i64 = IrFunction_new_block(&mut f);
+    var b2: i64 = IrFunction_new_block(&mut f);
+    var b3: i64 = IrFunction_new_block(&mut f);
+    var v: i64 = ci(&mut f, 2);
+    IrFunction_emit(&mut f, Inst::Switch(v, keys, targets, b3));
+    at(&mut f, b1);
+    ret(&mut f, v);
+    at(&mut f, b2);
+    ret(&mut f, v);
+    at(&mut f, b3);
+    ret(&mut f, v);
+    return f;
+}
+
+fn ints2(a: i64, b: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn ints1(a: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(a);
+    return v;
+}
+
+fn test_valid() {
+    print("Valid functions:\n");
+    check_msgs("straight line", verify_fn(straight("ok_line")), none());
+    check_msgs("two blocks", verify_fn(two_blocks("ok_two")), none());
+    check_msgs("diamond", verify_fn(diamond("ok_diamond", false)), none());
+    check_msgs("switch", verify_fn(switch_fn("ok_switch", ints2(1, 2), ints2(1, 2))), none());
+}
+
+fn test_caught() {
+    print("Caught:\n");
+    // dropped def: %1 (the constant 2) leaves its block; %2 still uses it
+    var f: IrFunction = straight("f_drop");
+    drop_at(&mut f, 0, 1);
+    check_msgs("dropped definition", verify_fn(f), one("f_drop", "%2 uses %1, which is defined nowhere"));
+
+    // swapped blocks: b1 comes first and is now the entry; its use of %0
+    // (defined in b0, unreachable now) is not dominated
+    var s: IrFunction = two_blocks("f_swap");
+    var b0: BasicBlock = s.blocks.get(0);
+    s.blocks.set(0, s.blocks.get(1));
+    s.blocks.set(1, b0);
+    check_msgs("swapped blocks", verify_fn(s), one("f_swap", "%2 uses %0, whose block does not dominate the use"));
+
+    // bad jump target
+    var j: IrFunction = two_blocks("f_jump");
+    IrFunction_set_inst(&mut j, 1, Inst::Jump(9));
+    check_msgs("jump to a missing block", verify_fn(j), one("f_jump", "a jump to block 9, which does not exist"));
+
+    // bad branch target
+    var br: IrFunction = diamond("f_branch", false);
+    IrFunction_set_inst(&mut br, 1, Inst::Branch(0, 1, 42));
+    check_msgs("branch to a missing block", verify_fn(br), one("f_branch", "a jump to block 42, which does not exist"));
+
+    // switch target missing
+    check_msgs("switch to a missing block", verify_fn(switch_fn("f_sw_target", ints2(1, 2), ints2(1, 7))),
+        one("f_sw_target", "a jump to block 7, which does not exist"));
+
+    // duplicate switch key
+    check_msgs("switch with a key twice", verify_fn(switch_fn("f_sw_dup", ints2(4, 4), ints2(1, 2))),
+        one("f_sw_dup", "a switch with key 4 twice"));
+
+    // keys and targets differ in number
+    check_msgs("switch keys/targets count", verify_fn(switch_fn("f_sw_count", ints2(1, 2), ints1(1))),
+        one("f_sw_count", "a switch with 2 keys and 1 targets"));
+
+    // undominated use: %x is defined in b1 only, used in the join b3
+    check_msgs("undominated use", verify_fn(diamond("f_dom", true)),
+        one("f_dom", "%5 uses %2, whose block does not dominate the use"));
+
+    // use before definition in one block: %2 = %0 + %1 moved above %1
+    var u: IrFunction = straight("f_order");
+    swap_in(&mut u, 0, 1, 2);
+    check_msgs("use before definition", verify_fn(u), one("f_order", "%2 uses %1 before its definition"));
+
+    // a value listed in two blocks (b0's jump, %1, listed in b1 too)
+    var t: IrFunction = two_blocks("f_twice");
+    push_id(&mut t, 1, 1);
+    check_msgs("value in two blocks", verify_fn(t), one("f_twice", "value %1 is in two blocks"));
+
+    // a block listing an id that is no instruction
+    var n: IrFunction = straight("f_ghost");
+    push_id(&mut n, 0, 50);
+    check_msgs("block lists no instruction", verify_fn(n), one("f_ghost", "block 0 lists %50, which is no instruction"));
+}
+
+fn test_not_caught() {
+    print("Not caught (FC23/FC24: ir_verify gives no message):\n");
+    // missing terminator: the block ends after the add
+    var m: IrFunction = straight("f_noterm");
+    drop_at(&mut m, 0, 3);
+    check_msgs("missing terminator", verify_fn(m), none());
+
+    // an instruction after a terminator
+    var a: IrFunction = straight("f_after");
+    ci(&mut a, 99);
+    check_msgs("instruction after a terminator", verify_fn(a), none());
+
+    // Store type mismatch: a str stored into an i64 slot
+    var s: IrFunction = IrFunction_new("f_store", IrType::I64);
+    var slot: i64 = IrFunction_emit(&mut s, Inst::Alloca(IrType::I64, Region::Stack));
+    var txt: i64 = IrFunction_emit(&mut s, Inst::ConstStr("text"));
+    IrFunction_emit(&mut s, Inst::Store(slot, txt, OptIrType::Some(IrType::I64)));
+    var l: i64 = IrFunction_emit(&mut s, Inst::Load(slot, IrType::I64));
+    ret(&mut s, l);
+    check_msgs("Store type mismatch", verify_fn(s), none());
+
+    // wrong call arity: g takes one parameter, f passes none
+    var g: IrFunction = IrFunction_new("g_one", IrType::I64);
+    var p: i64 = IrFunction_new_value(&mut g, ValueMeta {
+        ty: IrType::I64, region: Region::Stack, effects: EffectSet_none(), source_line: OptU64::None, in_sandbox: false, is_linear: false, borrow_kind: BorrowKind::None,
+    });
+    g.params.push(ValueIdType_new(p, IrType::I64));
+    ret(&mut g, p);
+    var c: IrFunction = IrFunction_new("f_arity", IrType::I64);
+    var r: i64 = IrFunction_emit(&mut c, Inst::Call("g_one", Vec::new(), IrType::I64, EffectSet_new()));
+    ret(&mut c, r);
+    check_msgs("wrong call arity", verify_fns(c, g), none());
+}
+
+fn main() -> i64 {
+    print("=== FC25: ir_verify negative tests ===\n");
+    test_valid();
+    test_caught();
+    test_not_caught();
+    print(int_to_str(g_oks) + " ok, " + int_to_str(g_fails) + " failed\n");
+    if g_fails > 0 {
+        return 1;
+    }
+    print("All tests passed!\n");
+    return 0;
+}

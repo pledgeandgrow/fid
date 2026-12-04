@@ -332,6 +332,13 @@ pub fn args_all(self: &mut Command, list: Vec<str>) -> void {
 
 Set environment variable `key` to `value` for the child.
 
+The name must be letters, digits and `_`, not starting with a digit. On
+Windows the value must not hold `"`, `%`, a line break or NUL: the child is
+started through `cmd` with `set "K=V"`, and such a value could end the quote
+and run a command of its own (Dec 3). A command with a refused name or value
+does not start: `output()` returns 0, `spawn()` returns `None`, and
+`command_line()` gives `""` (`tests/bootstrap/test_process_env_inject.fd`).
+
 ```fides
 pub fn env(self: &mut Command, key: str, value: str) -> void {
 ```

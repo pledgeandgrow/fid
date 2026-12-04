@@ -112,8 +112,62 @@ boot step also clears an earlier run's files out of the ESP folder first.
 
 ## Not done
 
-- No access to UEFI protocols from Fides code (no `stdlib/uefi.fd` here:
+- x86-64 (`--uefi`): no access to UEFI protocols from Fides code (no `stdlib/uefi.fd` here:
   it is in the fides-os project); the program sees only the runtime above.
 - `ExitBootServices` is not called: the image is an application, not an OS
   loader.
-- AArch64 UEFI images (the machine layer, nat_ir) are not written.
+  (The machine layer's AArch64/RISC-V images below do have it.)
+
+## AArch64 and RISC-V 64 (`--target aarch64-uefi|riscv64-uefi`)
+
+Target roadmap XT14, XT89-XT92 (Dec 3). `fid emit app.fd --target
+aarch64-uefi -o app.efi` (also `--uefi --target aarch64|arm64|riscv64`;
+`x86_64-uefi` is the x86-64 `--uefi` above) builds through the machine
+layer with the whole stdlib, not pe_ir's no-stdlib path.
+
+| Piece | File | Function |
+|---|---|---|
+| Routing | `compiler/main.fd` | `target_uefi` (cmd_build) |
+| Entry, primitives | `compiler/nat_ir.fd` | `ng_gen_primitives_uefi`, `ng_uefi_regs` |
+| PE32+ writer, `.reloc` | `compiler/nat_enc.fd` | `nat_pe_efi`, `nat_pe_machine` |
+| Runtime layer | `stdlib/linux_runtime/uefi.fd` | `pe_uefi_init`, `pe_uefi_syscall` |
+
+- The image: machine 0xAA64 / 0x5064, subsystem 10, ImageBase 0x400000,
+  `.text` (read/execute), `.data` (read/write, from a page boundary),
+  `.reloc` with a DIR64 entry for every absolute word the machine layer
+  wrote (NATFIX_ABS64: function and name tables, string and global
+  addresses); the code is pc-relative. EDK2 loads it elsewhere (AArch64
+  around 0x4F000000, RISC-V around 0x8E000000) and applies the relocations.
+- The entry saves the firmware's callee-saved registers (AArch64 x18-x30,
+  d8-d15; RISC-V ra, s0-s11, gp, tp, fs0-fs11; RISC-V also sets
+  sstatus.FS) on the firmware's stack, calls `pe_uefi_init` (watchdog
+  off, a scratch page, a 16 MB stack halved down to 1 MB if need be),
+  moves to that stack and runs the program as on Linux.
+- The runtime's system calls: write on ConOut (as x86-64: UTF-8 to UCS-2,
+  `
+` as `
+`), mmap/munmap on AllocatePages/FreePages (zeroed),
+  exit back to the firmware with main's result as EFI_STATUS
+  (`nat_uefi_return` restores the saved registers and stack),
+  getpid 1, the rest -ENOSYS (no files, clocks, threads).
+- Program API (these targets only): `uefi_system_table()`,
+  `uefi_image_handle()`, `uefi_call(fn, a..f)` (a firmware function by
+  address), `uefi_stall(us)`, `uefi_exit_boot_services() -> bool`
+  (afterwards print goes to QEMU virt's UART, PL011 0x09000000 / 16550
+  0x10000000, and mmap fails), `uefi_shutdown(status)` (ResetSystem,
+  EfiResetShutdown).
+- A program calling C libraries is refused (no loader under the firmware).
+
+Testing: `FID=<fid> bash tests/uefi/run_arm_rv.sh` (QEMU_DIR defaults to
+`C:\Program Files\qemu` on Windows; firmware edk2-aarch64-code.fd +
+edk2-arm-vars.fd, edk2-riscv-code.fd + edk2-riscv-vars.fd from its
+`share/`). Per architecture: a hand-written harness image
+(tests/uefi/efi_harness.py), the build of tests/uefi/uefi_arm_rv_hello.fd
+and uefi_arm_rv_return.fd, tests/uefi/check_efi_nat.py on both, the hello
+image booted as EFI/BOOT/BOOTAA64.EFI / BOOTRISCV64.EFI (ten lines in
+order, then the program powers QEMU off), and the return image run from
+the UEFI shell's startup.nsh (`echo status %lasterror%` prints 0x3,
+main's result). Dec 3, QEMU 11.1 for Windows, EDK2 stable202408: all ok
+on both. RISC-V's EDK2 is a DEBUG build whose messages share the UART, so
+its terminal driver may wrap a first line early; the test prints a
+newline first.

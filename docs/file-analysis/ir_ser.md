@@ -4,7 +4,7 @@
 > cache comments); not every function was read.
 
 - **Path:** `compiler/ir_ser.fd`
-- **LOC:** 4,535 (2026-11-21). In git since Nov 13 (1a387e2). No `module`
+- **LOC:** 4,812 (2026-12-04; 4,535 on 2026-11-21). In git since Nov 13 (1a387e2). No `module`
   line; imported as `compiler::ir_ser`.
 - **Role:** a binary codec for `IrFunction` and `IrType` (`iw_irfunc`,
   `ir_irfunc`, `iw_irtype`, `ir_irtype`) over the `AwBuf`/`ArBuf` byte

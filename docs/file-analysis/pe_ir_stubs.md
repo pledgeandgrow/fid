@@ -33,7 +33,7 @@
 > Nov 9.
 
 - **Path:** `compiler/pe_ir_stubs.fd`
-- **LOC:** 10,196 (2026-11-21). On Nov 9: 7,071 at HEAD (INDEX.md said 5,539); 6,755 in the working copy.
+- **LOC:** 9,014 (2026-12-04; 10,196 on 2026-11-21). On Nov 9: 7,071 at HEAD (INDEX.md said 5,539); 6,755 in the working copy.
 - **Role:** The `PeirGen` state (:144) and everything pe_ir emits that is not
   a user instruction: 79 `PeirGen_gen_*` machine-code generators (print,
   panic, allocator, strings, StringBuilder, files, argv, `p_system`, Vec and

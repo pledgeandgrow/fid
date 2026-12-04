@@ -203,6 +203,43 @@ pub fn process_quote(s: str) -> str {
     return "\"" + body + "\"";
 }
 
+// An environment name the shell line can carry as it is: a letter or `_`,
+// then letters, digits and `_` (POSIX names; cmd accepts these too).
+fn proc_env_name_ok(k: str) -> bool {
+    val n: i64 = str_len(k);
+    if n == 0 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = str_byte_at(k, i);
+        val alpha: bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+        val digit: bool = c >= 48 && c <= 57;
+        if !alpha && !(digit && i > 0) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// A value cmd can carry inside `set "K=V"`: cmd has no escape for `"` in a
+// quoted set (a `"` ends the quote and the rest of the value runs as a
+// command), `%` expands variables and a line break ends the command, so
+// those are refused (Command.output() then returns 0). POSIX values go
+// through process_quote and need no check.
+fn proc_env_value_ok_win(v: str) -> bool {
+    var i: i64 = 0;
+    while i < str_len(v) {
+        val c: i64 = str_byte_at(v, i);
+        if c == 34 || c == 37 || c == 10 || c == 13 || c == 0 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
 fn proc_temp_dir() -> str {
     match env_var("TEMP") {
         Option::Some(s) => {
@@ -256,7 +293,11 @@ impl Command {
         }
     }
 
-    /// Set environment variable `key` to `value` for the child.
+    /// Set environment variable `key` to `value` for the child. `key` must be
+    /// a plain name (letters, digits, `_`); on Windows `value` may not hold
+    /// `"`, `%` or a line break (cmd cannot carry them in `set "K=V"`). A
+    /// command with such a name or value does not start: output() returns
+    /// 0, spawn() returns None.
     pub fn env(self: &mut Command, key: str, value: str) -> void {
         self.env_keys.push(key);
         self.env_vals.push(value);
@@ -312,10 +353,36 @@ impl Command {
         return s;
     }
 
+    /// Every env()/env_remove() name is a plain name, and on Windows every
+    /// value can sit inside `set "K=V"` (see proc_env_value_ok_win).
+    fn env_ok(self: &Command, win: bool) -> bool {
+        var i: i64 = 0;
+        while i < self.env_unset.len() {
+            if !proc_env_name_ok(self.env_unset.get(i)) {
+                return false;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while i < self.env_keys.len() {
+            if !proc_env_name_ok(self.env_keys.get(i)) {
+                return false;
+            }
+            if win && !proc_env_value_ok_win(self.env_vals.get(i)) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
     /// The shell command line this runs, with `stdin_path` as the file
     /// its input is read from ("" for none).
     pub fn command_line(self: &Command, stdin_path: str) -> str {
         val win: bool = process_is_windows();
+        if !self.env_ok(win) {
+            return "";
+        }
         var pre: str = "";
         var i: i64 = 0;
         while i < self.env_unset.len() {
@@ -374,7 +441,14 @@ impl Command {
                 return 0;
             }
         }
-        val h: i64 = p_process_run(self.command_line(path));
+        val line: str = self.command_line(path);
+        if str_len(line) == 0 {
+            if str_len(path) > 0 {
+                p_file_delete(path);
+            }
+            return 0;
+        }
+        val h: i64 = p_process_run(line);
         if str_len(path) > 0 {
             p_file_delete(path);
         }
@@ -438,6 +512,11 @@ impl Command {
     ///   }
     pub fn spawn(self: &Command) -> Option<Child> {
         if self.stages.len() > 0 {
+            return Option::None;
+        }
+        // no shell here, so any value is safe; a name with `=` or nothing in
+        // it would set or remove the wrong variable
+        if !self.env_ok(false) {
             return Option::None;
         }
         var argv: Vec<str> = Vec::new();

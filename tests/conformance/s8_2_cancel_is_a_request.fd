@@ -1,0 +1,32 @@
+// Conformance: docs/reference/reference.md §8.2.
+// Tasks are not killed. Cancelling a task (`task_token_cancel`) is a request
+// the task sees at its next checkpoint: a cancellable wait
+// (`task_sleep_cancellable`) returns early and reports that it was cancelled,
+// and the task returns along its normal path, so its drops and `defer` blocks
+// run.
+use task;
+
+fn worker(tok: i64) -> i64 {
+    defer {
+        println("defer runs");
+    }
+    if !task_sleep_cancellable(5000, tok) {
+        println("cancelled at the checkpoint");
+        return 1;
+    }
+    println("slept to the end");
+    return 0;
+}
+
+fn main() -> i64 {
+    val tok: i64 = task_token_new();
+    task_token_cancel(tok);
+    val t: i64 = task_go("worker", tok);
+    task_run();
+    println(task_result(t));
+    return 0;
+}
+
+//> cancelled at the checkpoint
+//> defer runs
+//> 1

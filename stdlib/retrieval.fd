@@ -1,0 +1,626 @@
+// Flat-vector embeddings and retrieval (AI44).
+//
+// HNSW rows are stored in flat packed arrays. No nested Vec is mutated
+// through Vec::get: row metadata stores a neighbor offset and degree, while
+// two 32-bit node ids share one i64 neighbor word.
+module retrieval;
+
+use fs;
+use math;
+
+const HNSW_LEVELS: i64 = 16;
+const HNSW_MAGIC: str = "FIDHNSW1";
+const HNSW_EF_CONSTRUCTION: i64 = 200;
+
+pub struct RetrievalHits {
+    pub ids: Vec<i64>,
+    pub scores: Vec<f32>,
+}
+
+pub struct HnswIndex {
+    pub dim: i64,
+    pub m: i64,
+    pub row_capacity: i64,
+    pub count: i64,
+    pub max_level: i64,
+    pub entry: i64,
+    pub seed: i64,
+    pub vectors: Vec<f32>,
+    pub levels: Vec<i64>,
+    // Per (node, level): (neighbor-word offset << 8) | degree; -1 if absent.
+    pub rows: Vec<i64>,
+    // Two 32-bit node ids per word.
+    pub neighbors: Vec<i64>,
+}
+
+pub fn retrieval_cosine(a: Vec<f32>, b: Vec<f32>) -> f32 {
+    if a.len() != b.len() || a.len() == 0 {
+        return 0.0 as f32;
+    }
+    var dot: f32 = 0.0 as f32;
+    var aa: f32 = 0.0 as f32;
+    var bb: f32 = 0.0 as f32;
+    var i: i64 = 0;
+    while i < a.len() {
+        val av: f32 = a.get(i);
+        val bv: f32 = b.get(i);
+        dot = dot + av * bv;
+        aa = aa + av * av;
+        bb = bb + bv * bv;
+        i = i + 1;
+    }
+    if aa <= 0.0 as f32 || bb <= 0.0 as f32 {
+        return 0.0 as f32;
+    }
+    val denom: f32 = (math_sqrt(aa as f64) * math_sqrt(bb as f64)) as f32;
+    return dot / denom;
+}
+
+fn retrieval_normalized(v: Vec<f32>) -> Vec<f32> {
+    var ss: f32 = 0.0 as f32;
+    var i: i64 = 0;
+    while i < v.len() {
+        ss = ss + v.get(i) * v.get(i);
+        i = i + 1;
+    }
+    var out: Vec<f32> = Vec::filled(v.len(), 0.0 as f32);
+    if ss <= 0.0 as f32 {
+        return out;
+    }
+    val inv: f32 = (1.0 / math_sqrt(ss as f64)) as f32;
+    i = 0;
+    while i < v.len() {
+        out.set(i, v.get(i) * inv);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn retrieval_dot(a: Vec<f32>, b: Vec<f32>) -> f32 {
+    var dot: f32 = 0.0 as f32;
+    var i: i64 = 0;
+    while i < a.len() {
+        dot = dot + a.get(i) * b.get(i);
+        i = i + 1;
+    }
+    return dot;
+}
+
+fn retrieval_ranked_insert(ids: &mut Vec<i64>, scores: &mut Vec<f32>, id: i64, score: f32, cap: i64) {
+    var at: i64 = 0;
+    while at < ids.len() && scores.get(at) >= score {
+        at = at + 1;
+    }
+    if at >= cap {
+        return;
+    }
+    ids.push(0);
+    scores.push(0.0 as f32);
+    var j: i64 = ids.len() - 1;
+    while j > at {
+        ids.set(j, ids.get(j - 1));
+        scores.set(j, scores.get(j - 1));
+        j = j - 1;
+    }
+    ids.set(at, id);
+    scores.set(at, score);
+    if ids.len() > cap {
+        ids.pop();
+        scores.pop();
+    }
+}
+
+pub fn retrieval_exact_topk(vectors: Vec<f32>, count: i64, dim: i64, query: Vec<f32>, k: i64) -> RetrievalHits {
+    if dim <= 0 || count < 0 || query.len() != dim || vectors.len() != count * dim || k <= 0 {
+        return RetrievalHits { ids: Vec::new(), scores: Vec::new() };
+    }
+    val q: Vec<f32> = retrieval_normalized(query);
+    var ids: Vec<i64> = Vec::new();
+    var scores: Vec<f32> = Vec::new();
+    var row: Vec<f32> = Vec::filled(dim, 0.0 as f32);
+    var n: i64 = 0;
+    while n < count {
+        var c: i64 = 0;
+        while c < dim {
+            row.set(c, vectors.get(n * dim + c));
+            c = c + 1;
+        }
+        val norm: Vec<f32> = retrieval_normalized(row);
+        retrieval_ranked_insert(&mut ids, &mut scores, n, retrieval_dot(q, norm), k);
+        n = n + 1;
+    }
+    return RetrievalHits { ids: ids, scores: scores };
+}
+
+pub fn hnsw_new(dim: i64, m: i64, seed: i64) -> HnswIndex {
+    if dim <= 0 || m < 2 || m > 64 {
+        panic("hnsw: dimension must be positive and M must be in 2..=64");
+    }
+    return HnswIndex {
+        dim: dim,
+        m: m,
+        row_capacity: 2 * m,
+        count: 0,
+        max_level: -1,
+        entry: -1,
+        seed: seed,
+        vectors: Vec::new(),
+        levels: Vec::new(),
+        rows: Vec::new(),
+        neighbors: Vec::new(),
+    };
+}
+
+fn hnsw_row(index: &HnswIndex, node: i64, level: i64) -> i64 {
+    return index.rows.get(node * HNSW_LEVELS + level);
+}
+
+fn hnsw_degree(index: &HnswIndex, node: i64, level: i64) -> i64 {
+    val row: i64 = hnsw_row(index, node, level);
+    if row < 0 {
+        return 0;
+    }
+    return row & 255;
+}
+
+fn hnsw_offset(index: &HnswIndex, node: i64, level: i64) -> i64 {
+    return hnsw_row(index, node, level) >> 8;
+}
+
+fn hnsw_neighbor(index: &HnswIndex, node: i64, level: i64, pos: i64) -> i64 {
+    val word: i64 = index.neighbors.get(hnsw_offset(index, node, level) + pos / 2);
+    if pos % 2 == 0 {
+        return word & 0xFFFFFFFF;
+    }
+    return (word >> 32) & 0xFFFFFFFF;
+}
+
+fn hnsw_set_neighbor(index: &mut HnswIndex, node: i64, level: i64, pos: i64, value: i64) {
+    val at: i64 = hnsw_offset(index, node, level) + pos / 2;
+    val old: i64 = index.neighbors.get(at);
+    if pos % 2 == 0 {
+        index.neighbors.set(at, (old & -4294967296) | (value & 0xFFFFFFFF));
+    } else {
+        index.neighbors.set(at, (old & 0xFFFFFFFF) | ((value & 0xFFFFFFFF) << 32));
+    }
+}
+
+fn hnsw_vector(index: &HnswIndex, node: i64) -> Vec<f32> {
+    var out: Vec<f32> = Vec::filled(index.dim, 0.0 as f32);
+    var c: i64 = 0;
+    while c < index.dim {
+        out.set(c, index.vectors.get(node * index.dim + c));
+        c = c + 1;
+    }
+    return out;
+}
+
+fn hnsw_score(index: &HnswIndex, query: Vec<f32>, node: i64) -> f32 {
+    var dot: f32 = 0.0 as f32;
+    var c: i64 = 0;
+    val base: i64 = node * index.dim;
+    while c < index.dim {
+        dot = dot + query.get(c) * index.vectors.get(base + c);
+        c = c + 1;
+    }
+    return dot;
+}
+
+fn hnsw_nodes_score(index: &HnswIndex, a: i64, b: i64) -> f32 {
+    var dot: f32 = 0.0 as f32;
+    var c: i64 = 0;
+    while c < index.dim {
+        dot = dot + index.vectors.get(a * index.dim + c) * index.vectors.get(b * index.dim + c);
+        c = c + 1;
+    }
+    return dot;
+}
+
+@wrapping
+fn hnsw_random(seed: i64, node: i64) -> i64 {
+    var x: i64 = (seed ^ (node * 1103515245 + 12345)) & 0x7FFFFFFFFFFFFFFF;
+    x = x ^ (x >> 12);
+    x = x ^ (x << 25);
+    x = x ^ (x >> 27);
+    return x & 0x7FFFFFFFFFFFFFFF;
+}
+
+fn hnsw_level(seed: i64, node: i64) -> i64 {
+    var r: i64 = hnsw_random(seed, node);
+    var level: i64 = 0;
+    while level + 1 < HNSW_LEVELS && (r & 3) == 0 {
+        level = level + 1;
+        r = r >> 2;
+    }
+    return level;
+}
+
+fn hnsw_greedy(index: &HnswIndex, query: Vec<f32>, start: i64, level: i64) -> i64 {
+    var best: i64 = start;
+    var score: f32 = hnsw_score(index, query, best);
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var i: i64 = 0;
+        val n: i64 = hnsw_degree(index, best, level);
+        while i < n {
+            val next: i64 = hnsw_neighbor(index, best, level, i);
+            val s: f32 = hnsw_score(index, query, next);
+            if s > score {
+                best = next;
+                score = s;
+                changed = true;
+            }
+            i = i + 1;
+        }
+    }
+    return best;
+}
+
+fn hnsw_search_layer(index: &HnswIndex, query: Vec<f32>, start: i64, level: i64, ef: i64) -> RetrievalHits {
+    var candidates: Vec<i64> = Vec::new();
+    var candidate_scores: Vec<f32> = Vec::new();
+    var visited: Vec<i64> = Vec::filled(index.count, 0);
+    var ids: Vec<i64> = Vec::new();
+    var scores: Vec<f32> = Vec::new();
+    val first_score: f32 = hnsw_score(index, query, start);
+    candidates.push(start);
+    candidate_scores.push(first_score);
+    visited.set(start, 1);
+    ids.push(start);
+    scores.push(first_score);
+    while candidates.len() > 0 {
+        var best: i64 = 0;
+        var i: i64 = 1;
+        while i < candidates.len() {
+            if candidate_scores.get(i) > candidate_scores.get(best) {
+                best = i;
+            }
+            i = i + 1;
+        }
+        val current: i64 = candidates.get(best);
+        val current_score: f32 = candidate_scores.get(best);
+        candidates.remove(best);
+        candidate_scores.remove(best);
+        if ids.len() >= ef && current_score <= scores.get(scores.len() - 1) {
+            break;
+        }
+        i = 0;
+        val degree: i64 = hnsw_degree(index, current, level);
+        while i < degree {
+            val next: i64 = hnsw_neighbor(index, current, level, i);
+            if visited.get(next) == 0 {
+                visited.set(next, 1);
+                val s: f32 = hnsw_score(index, query, next);
+                if ids.len() < ef || s > scores.get(scores.len() - 1) {
+                    candidates.push(next);
+                    candidate_scores.push(s);
+                    retrieval_ranked_insert(&mut ids, &mut scores, next, s, ef);
+                }
+            }
+            i = i + 1;
+        }
+    }
+    return RetrievalHits { ids: ids, scores: scores };
+}
+
+fn hnsw_add_neighbor(index: &mut HnswIndex, node: i64, other: i64, level: i64) {
+    if node == other || level < 0 || level >= HNSW_LEVELS {
+        return;
+    }
+    val row: i64 = hnsw_row(index, node, level);
+    if row < 0 {
+        return;
+    }
+    var degree: i64 = row & 255;
+    var i: i64 = 0;
+    while i < degree {
+        if hnsw_neighbor(index, node, level, i) == other {
+            return;
+        }
+        i = i + 1;
+    }
+    val cap: i64 = index.row_capacity;
+    if degree < cap {
+        hnsw_set_neighbor(index, node, level, degree, other);
+        index.rows.set(node * HNSW_LEVELS + level, (row & -256) | (degree + 1));
+        return;
+    }
+    // Keep the closest fixed-capacity neighbors without a nested list.
+    var worst: i64 = 0;
+    var worst_score: f32 = hnsw_nodes_score(index, node, hnsw_neighbor(index, node, level, 0));
+    i = 1;
+    while i < degree {
+        val s: f32 = hnsw_nodes_score(index, node, hnsw_neighbor(index, node, level, i));
+        if s < worst_score {
+            worst = i;
+            worst_score = s;
+        }
+        i = i + 1;
+    }
+    val candidate_score: f32 = hnsw_nodes_score(index, node, other);
+    if candidate_score > worst_score {
+        hnsw_set_neighbor(index, node, level, worst, other);
+    }
+}
+
+fn hnsw_connect(index: &mut HnswIndex, a: i64, b: i64, level: i64) {
+    hnsw_add_neighbor(index, a, b, level);
+    hnsw_add_neighbor(index, b, a, level);
+}
+
+pub fn hnsw_add(index: &mut HnswIndex, vector: Vec<f32>) -> i64 {
+    if vector.len() != index.dim {
+        panic("hnsw_add: vector dimension does not match index");
+    }
+    val node: i64 = index.count;
+    val normalized: Vec<f32> = retrieval_normalized(vector);
+    var c: i64 = 0;
+    while c < index.dim {
+        index.vectors.push(normalized.get(c));
+        c = c + 1;
+    }
+    val level: i64 = hnsw_level(index.seed, node);
+    index.levels.push(level);
+    var l: i64 = 0;
+    while l < HNSW_LEVELS {
+        index.rows.push(-1);
+        l = l + 1;
+    }
+    l = 0;
+    val words_per_row: i64 = index.row_capacity / 2;
+    while l <= level {
+        index.rows.set(node * HNSW_LEVELS + l, index.neighbors.len() * 256);
+        c = 0;
+        while c < words_per_row {
+            index.neighbors.push(0);
+            c = c + 1;
+        }
+        l = l + 1;
+    }
+    index.count = index.count + 1;
+    if node == 0 {
+        index.entry = 0;
+        index.max_level = level;
+        return node;
+    }
+    val query: Vec<f32> = hnsw_vector(index, node);
+    var ep: i64 = index.entry;
+    l = index.max_level;
+    while l > level {
+        ep = hnsw_greedy(index, query, ep, l);
+        l = l - 1;
+    }
+    var connect_level: i64 = level;
+    if index.max_level < connect_level {
+        connect_level = index.max_level;
+    }
+    while connect_level >= 0 {
+        val found: RetrievalHits = hnsw_search_layer(index, query, ep, connect_level, HNSW_EF_CONSTRUCTION);
+        val limit: i64 = index.row_capacity;
+        var j: i64 = 0;
+        while j < found.ids.len() && j < limit {
+            val other: i64 = found.ids.get(j);
+            hnsw_connect(index, node, other, connect_level);
+            j = j + 1;
+        }
+        if found.ids.len() > 0 {
+            ep = found.ids.get(0);
+        }
+        connect_level = connect_level - 1;
+    }
+    if level > index.max_level {
+        index.entry = node;
+        index.max_level = level;
+    }
+    return node;
+}
+
+pub fn hnsw_search(index: &HnswIndex, query: Vec<f32>, k: i64, ef_search: i64) -> RetrievalHits {
+    if index.count == 0 || query.len() != index.dim || k <= 0 {
+        return RetrievalHits { ids: Vec::new(), scores: Vec::new() };
+    }
+    val q: Vec<f32> = retrieval_normalized(query);
+    var ep: i64 = index.entry;
+    var level: i64 = index.max_level;
+    while level > 0 {
+        ep = hnsw_greedy(index, q, ep, level);
+        level = level - 1;
+    }
+    var ef: i64 = ef_search;
+    if ef < k {
+        ef = k;
+    }
+    if ef > index.count {
+        ef = index.count;
+    }
+    val found: RetrievalHits = hnsw_search_layer(index, q, ep, 0, ef);
+    if found.ids.len() <= k {
+        return found;
+    }
+    var ids: Vec<i64> = Vec::new();
+    var scores: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < k {
+        ids.push(found.ids.get(i));
+        scores.push(found.scores.get(i));
+        i = i + 1;
+    }
+    return RetrievalHits { ids: ids, scores: scores };
+}
+
+fn hnsw_put_byte(bytes: &mut Vec<i64>, value: i64) {
+    bytes.push(value & 255);
+}
+
+fn hnsw_put_u64(bytes: &mut Vec<i64>, value: i64) {
+    var i: i64 = 0;
+    while i < 8 {
+        hnsw_put_byte(bytes, (value >> (8 * i)) & 255);
+        i = i + 1;
+    }
+}
+
+fn hnsw_flush(path: str, bytes: &mut Vec<i64>, first: &mut bool) -> bool {
+    if bytes.len() == 0 {
+        return true;
+    }
+    val chunk: str = str_from_bytes(*bytes);
+    var ok: bool = false;
+    if *first {
+        ok = fs_write_text(path, chunk);
+        *first = false;
+    } else {
+        ok = fs_append_text(path, chunk);
+    }
+    *bytes = Vec::new();
+    return ok;
+}
+
+pub fn hnsw_save(index: &HnswIndex, path: str) -> bool {
+    var bytes: Vec<i64> = Vec::new();
+    var first: bool = true;
+    var i: i64 = 0;
+    while i < str_len(HNSW_MAGIC) {
+        hnsw_put_byte(&mut bytes, str_byte_at(HNSW_MAGIC, i));
+        i = i + 1;
+    }
+    hnsw_put_u64(&mut bytes, index.dim);
+    hnsw_put_u64(&mut bytes, index.m);
+    hnsw_put_u64(&mut bytes, index.count);
+    hnsw_put_u64(&mut bytes, index.max_level + 1);
+    hnsw_put_u64(&mut bytes, index.entry + 1);
+    hnsw_put_u64(&mut bytes, index.row_capacity);
+    hnsw_put_u64(&mut bytes, index.seed);
+    hnsw_put_u64(&mut bytes, index.vectors.len());
+    hnsw_put_u64(&mut bytes, index.levels.len());
+    hnsw_put_u64(&mut bytes, index.rows.len());
+    hnsw_put_u64(&mut bytes, index.neighbors.len());
+    if !hnsw_flush(path, &mut bytes, &mut first) {
+        return false;
+    }
+    i = 0;
+    while i < index.vectors.len() {
+        hnsw_put_u64(&mut bytes, p_f64_to_bits(index.vectors.get(i) as f64));
+        if bytes.len() >= 65536 && !hnsw_flush(path, &mut bytes, &mut first) {
+            return false;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < index.levels.len() {
+        hnsw_put_u64(&mut bytes, index.levels.get(i));
+        if bytes.len() >= 65536 && !hnsw_flush(path, &mut bytes, &mut first) {
+            return false;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < index.rows.len() {
+        hnsw_put_u64(&mut bytes, index.rows.get(i));
+        if bytes.len() >= 65536 && !hnsw_flush(path, &mut bytes, &mut first) {
+            return false;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < index.neighbors.len() {
+        hnsw_put_u64(&mut bytes, index.neighbors.get(i));
+        if bytes.len() >= 65536 && !hnsw_flush(path, &mut bytes, &mut first) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return hnsw_flush(path, &mut bytes, &mut first);
+}
+
+@wrapping
+fn hnsw_read_u64(data: str, at: i64) -> i64 {
+    var value: i64 = 0;
+    var i: i64 = 7;
+    while i >= 0 {
+        value = (value << 8) | (str_byte_at(data, at + i) & 255);
+        i = i - 1;
+    }
+    return value;
+}
+
+pub fn hnsw_load(path: str) -> HnswIndex {
+    val data: str = fs_read_text(path);
+    if str_len(data) < 96 {
+        panic("hnsw_load: index file is missing or truncated");
+    }
+    if str_slice(data, 0, 8) != HNSW_MAGIC {
+        panic("hnsw_load: bad index signature");
+    }
+    val dim: i64 = hnsw_read_u64(data, 8);
+    val m: i64 = hnsw_read_u64(data, 16);
+    val count: i64 = hnsw_read_u64(data, 24);
+    val max_level: i64 = hnsw_read_u64(data, 32) - 1;
+    val entry: i64 = hnsw_read_u64(data, 40) - 1;
+    val row_capacity: i64 = hnsw_read_u64(data, 48);
+    val seed: i64 = hnsw_read_u64(data, 56);
+    val nvec: i64 = hnsw_read_u64(data, 64);
+    val nlevels: i64 = hnsw_read_u64(data, 72);
+    val nrows: i64 = hnsw_read_u64(data, 80);
+    val nneighbors: i64 = hnsw_read_u64(data, 88);
+    if dim <= 0 || dim > 65536 || m < 2 || m > 64 || count < 0 || count > 100000000 || row_capacity != 2 * m || nvec != count * dim || nlevels != count || nrows != count * HNSW_LEVELS || nneighbors < 0 {
+        panic("hnsw_load: invalid index dimensions");
+    }
+    val expected: i64 = 96 + nvec * 8 + nlevels * 8 + nrows * 8 + nneighbors * 8;
+    if expected != str_len(data) {
+        panic("hnsw_load: index length does not match its header");
+    }
+    var index: HnswIndex = hnsw_new(dim, m, seed);
+    index.count = count;
+    index.max_level = max_level;
+    index.entry = entry;
+    index.row_capacity = row_capacity;
+    var at: i64 = 96;
+    var i: i64 = 0;
+    while i < nvec {
+        index.vectors.push(p_f64_from_bits(hnsw_read_u64(data, at)) as f32);
+        at = at + 8;
+        i = i + 1;
+    }
+    i = 0;
+    while i < nlevels {
+        index.levels.push(hnsw_read_u64(data, at));
+        at = at + 8;
+        i = i + 1;
+    }
+    i = 0;
+    while i < nrows {
+        index.rows.push(hnsw_read_u64(data, at));
+        at = at + 8;
+        i = i + 1;
+    }
+    i = 0;
+    while i < nneighbors {
+        index.neighbors.push(hnsw_read_u64(data, at));
+        at = at + 8;
+        i = i + 1;
+    }
+    if count > 0 && (entry < 0 || entry >= count || max_level < 0 || max_level >= HNSW_LEVELS) {
+        panic("hnsw_load: invalid entry point");
+    }
+    return index;
+}
+
+pub fn retrieval_rag_prompt(index: &HnswIndex, query: Vec<f32>, chunks: Vec<str>, k: i64, ef: i64, max_chars: i64) -> str {
+    val hits: RetrievalHits = hnsw_search(index, query, k, ef);
+    var prompt: str = "Use the most relevant context below to answer the question. Cite the context ids.\n";
+    var i: i64 = 0;
+    while i < hits.ids.len() {
+        val id: i64 = hits.ids.get(i);
+        if id >= 0 && id < chunks.len() {
+            var text: str = chunks.get(id);
+            if max_chars > 0 && str_len(text) > max_chars {
+                text = str_slice(text, 0, max_chars);
+            }
+            prompt = prompt + "\n[context " + int_to_str(id) + "]\n" + text + "\n";
+        }
+        i = i + 1;
+    }
+    return prompt;
+}

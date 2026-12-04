@@ -1211,6 +1211,17 @@ fn eo_a64(f: &mut EoForms) {
     eo_add(f, A, "a64_cbnz_words(&mut e, 4, 7)", "cbnz x4, .+28");
     eo_add(f, A, "a64_bcond_words(&mut e, 1, 5)", "b.ne .+20");
     eo_add(f, A, "a64_bcond_words(&mut e, 11, 0 - 2)", "b.lt .-8");
+    // FC106: int -> single conversions (BG337)
+    val cd: Vec<i64> = eo_ints("0 2 31");
+    val cn: Vec<i64> = eo_ints("9 30 0");
+    var c: i64 = 0;
+    while c < cd.len() {
+        val d: str = eo_d(cd.get(c));
+        val n: str = eo_d(cn.get(c));
+        eo_add(f, A, "a64_scvtf_s(&mut e, " + d + ", " + n + ")", "scvtf s" + d + ", x" + n);
+        eo_add(f, A, "a64_ucvtf_s(&mut e, " + d + ", " + n + ")", "ucvtf s" + d + ", x" + n);
+        c = c + 1;
+    }
 }
 
 fn eo_rv(f: &mut EoForms) {
@@ -1327,6 +1338,17 @@ fn eo_rv(f: &mut EoForms) {
     eo_add(f, R, "rv_ebreak(&mut e)", "ebreak");
     eo_add(f, R, "rv_fence(&mut e)", "fence rw, rw");
     eo_add(f, R, "rv_jalr(&mut e, 0, 5, 0)", "jalr x0, 0(x5)");
+    // FC106: int -> single conversions (BG337), dynamic rounding
+    val cd: Vec<i64> = eo_ints("0 3 31");
+    val ca: Vec<i64> = eo_ints("11 31 5");
+    var c: i64 = 0;
+    while c < cd.len() {
+        val d: str = eo_d(cd.get(c));
+        val a: str = eo_d(ca.get(c));
+        eo_add(f, R, "rv_fcvt_sl(&mut e, " + d + ", " + a + ")", "fcvt.s.l f" + d + ", x" + a + ", dyn");
+        eo_add(f, R, "rv_fcvt_slu(&mut e, " + d + ", " + a + ")", "fcvt.s.lu f" + d + ", x" + a + ", dyn");
+        c = c + 1;
+    }
 }
 
 fn eo_x64(f: &mut EoForms) {
@@ -1480,6 +1502,64 @@ fn eo_x64(f: &mut EoForms) {
     eo_add(f, X, "x64_mfence(&mut e)", "mfence");
     eo_add(f, X, "x64_vfmadd213sd_012(&mut e)", "vfmadd213sd xmm0, xmm1, xmm2");
     eo_add(f, X, "x64_load_fs(&mut e, 7, 64)", "mov rdi, qword ptr fs:[64]");
+    // FC106: forms of the live encoders that had no row
+    val cx: Vec<i64> = eo_ints("0 1 2 9 15");
+    val cr: Vec<i64> = eo_ints("7 6 12 3 0");
+    var c: i64 = 0;
+    while c < cx.len() {
+        eo_add(f, X, "x64_cvtsi2ss(&mut e, " + eo_d(cx.get(c)) + ", " + eo_d(cr.get(c)) + ")",
+            "cvtsi2ss xmm" + eo_d(cx.get(c)) + ", " + R.get(cr.get(c)));
+        c = c + 1;
+    }
+    val ld: Vec<i64> = eo_ints("0 3 12 7 15 9");
+    val lb: Vec<i64> = eo_ints("1 5 13 4 8 12");
+    val li: Vec<i64> = eo_ints("2 6 9 15 0 5");
+    val ls: Vec<i64> = eo_ints("0 1 2 3 3 1");
+    c = 0;
+    while c < ld.len() {
+        val b: i64 = lb.get(c);
+        var m: str = "[" + R.get(b) + "+" + R.get(li.get(c)) + "*" + eo_d(1 << ls.get(c));
+        if b == 5 || b == 13 {
+            m = m + "+0";
+        }
+        m = m + "]";
+        eo_add(f, X, "x64_lea_idx(&mut e, " + eo_d(ld.get(c)) + ", " + eo_d(b) + ", " + eo_d(li.get(c)) + ", " + eo_d(ls.get(c)) + ")",
+            "lea " + R.get(ld.get(c)) + ", " + m);
+        c = c + 1;
+    }
+    val sr: Vec<i64> = eo_ints("0 7 12 15");
+    val sd: Vec<i64> = eo_ints("0 64 48 4096");
+    c = 0;
+    while c < sr.len() {
+        val r: str = eo_d(sr.get(c));
+        val n: str = R.get(sr.get(c));
+        val disp: str = eo_d(sd.get(c));
+        eo_add(f, X, "x64_load_fs(&mut e, " + r + ", " + disp + ")", "mov " + n + ", qword ptr fs:[" + disp + "]");
+        eo_add(f, X, "x64_store_fs(&mut e, " + r + ", " + disp + ")", "mov qword ptr fs:[" + disp + "], " + n);
+        eo_add(f, X, "x64_load_gs(&mut e, " + r + ", " + disp + ")", "mov " + n + ", qword ptr gs:[" + disp + "]");
+        eo_add(f, X, "x64_store_gs(&mut e, " + r + ", " + disp + ")", "mov qword ptr gs:[" + disp + "], " + n);
+        c = c + 1;
+    }
+    // x64_bit_cc is the condition that holds after x64_test_bit when the bit
+    // is set: test + setne below bit 32, bt + setb from bit 32 on
+    val br: Vec<i64> = eo_ints("0 1 6 9 0 3 12 0 5 14");
+    val bb: Vec<i64> = eo_ints("0 2 7 5 8 31 20 32 40 63");
+    c = 0;
+    while c < br.len() {
+        val r: i64 = br.get(c);
+        val bit: i64 = bb.get(c);
+        val call: str = "x64_test_bit(&mut e, " + eo_d(r) + ", " + eo_d(bit) + "); x64_setcc(&mut e, x64_bit_cc(" + eo_d(bit) + "), " + eo_d(r) + ")";
+        var asm: str = "";
+        if bit < 8 {
+            asm = "test " + R8.get(r) + ", " + eo_d(1 << bit) + "; setne " + R8.get(r);
+        } else if bit < 32 {
+            asm = "test " + R32.get(r) + ", " + eo_d(1 << bit) + "; setne " + R8.get(r);
+        } else {
+            asm = "bt " + R.get(r) + ", " + eo_d(bit) + "; setb " + R8.get(r);
+        }
+        eo_add(f, X, call, asm);
+        c = c + 1;
+    }
 }
 
 /// The integers of a list written as words ("-8" negative).

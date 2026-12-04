@@ -1,0 +1,64 @@
+// CN69: strings, Vecs and structs holding them cross `do` (the handler's
+// parameters, owned as `val`s of the handler) and `resume` (the `do`'s value,
+// given to the name in the rest). Each is a copy or a move of its own: the
+// caller's values stay whole, and every block must be freed.
+
+struct Rec { name: str, items: Vec<str> }
+
+fn build(n: i64) -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push("item" + int_to_str(i));
+        i = i + 1;
+    }
+    return v;
+}
+
+fn main() -> i64 {
+    val who: str = "w" + int_to_str(1);
+    val list: Vec<str> = build(3);
+    handle {
+        do Log.msg("hello " + who, list);
+        val r: Rec = do Store.make(who + "-rec", 2);
+        println(r.name + " " + int_to_str(r.items.len()));
+        val s = do Store.echo(r.name);
+        println(s);
+        var acc: str = "";
+        var i: i64 = 0;
+        while i < 3 {
+            acc = do Store.add(acc, list.get(i));
+            i = i + 1;
+        }
+        println(acc);
+    } with {
+        Log.msg(s: str, v: Vec<str>) => {
+            println(s + " " + int_to_str(v.len()));
+            resume(cont, 0);
+        },
+        Store.make(n: str, k: i64) -> Rec => {
+            resume(cont, Rec { name: n, items: build(k) });
+        },
+        Store.echo(t: str) -> str => {
+            resume(cont, t + "!");
+        },
+        Store.add(a: str, b: str) -> str => {
+            if str_len(a) == 0 {
+                resume(cont, b);
+            } else {
+                resume(cont, a + "," + b);
+            }
+        }
+    }
+    handle {
+        println("before");
+        val lost: str = do Stop.now("bye " + who);
+        println(lost);
+    } with {
+        Stop.now(m: str) => {
+            println(m);
+        }
+    }
+    println(who + " " + list.get(2));
+    return 0;
+}

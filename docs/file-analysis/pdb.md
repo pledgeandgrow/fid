@@ -4,7 +4,7 @@
 > check of llvm-roadmap DB3.
 
 - **Path:** `compiler/pdb.fd`
-- **LOC:** 1,438 (2026-11-21). In git since Nov 19 (49fb2b9).
+- **LOC:** 2,887 (2026-12-04; 1,438 on 2026-11-21). In git since Nov 19 (49fb2b9).
 - **Role:** llvm-roadmap DB3, release N9. Writes a PDB (MSF 7.00, block
   size 4096) for a debug build's Windows image, which Visual Studio,
   WinDbg and dbghelp read (they read neither the COFF symbols nor the

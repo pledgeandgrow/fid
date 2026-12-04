@@ -1,0 +1,71 @@
+// CN18 (miscompile log M20): `p as dyn Show` holds a copy of the struct
+// (structs are values, reference §8.1). It kept the address of the local
+// `p`: a dyn returned from the function that made it read a dead frame,
+// and a later assignment to the variable showed through the object.
+//
+// Expected output:
+// 708
+// 910
+// 314
+// 102
+// 3 4
+// 2
+
+cap Show {
+    fn show(self) -> i64;
+}
+
+struct Pt { x: i64, y: i64 }
+
+impl Show for Pt {
+    pub fn show(self: Pt) -> i64 { return self.x * 100 + self.y; }
+}
+
+struct Bag { name: str, xs: Vec<i64> }
+
+impl Show for Bag {
+    pub fn show(self: Bag) -> i64 { return self.xs.len(); }
+}
+
+fn mk(n: i64) -> dyn Show {
+    val p = Pt { x: n, y: n + 1 };
+    return p as dyn Show;
+}
+
+fn mk_bag() -> dyn Show {
+    var b = Bag { name: "b", xs: Vec::new() };
+    b.xs.push(1);
+    b.xs.push(2);
+    return b as dyn Show;
+}
+
+fn clobber(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    var v: Vec<i64> = Vec::new();
+    v.push(a * b);
+    v.push(c * d);
+    return v.get(0) + v.get(1);
+}
+
+fn use_dyn(d: dyn Show) -> i64 { return d.show(); }
+
+fn main() -> i64 {
+    val d1 = mk(7);
+    val d2 = mk(9);
+    val z = clobber(11, 12, 13, 14);
+    println(use_dyn(d1));
+    println(use_dyn(d2));
+    println(z);
+    var pm = Pt { x: 1, y: 2 };
+    val dp = pm as dyn Show;
+    pm.x = 5;
+    println(use_dyn(dp));
+    var bg = Bag { name: "g", xs: Vec::new() };
+    bg.xs.push(7);
+    bg.xs.push(8);
+    bg.xs.push(9);
+    val db = bg as dyn Show;
+    bg.xs.push(10);
+    println(int_to_str(use_dyn(db)) + " " + int_to_str(bg.xs.len()));
+    println(use_dyn(mk_bag()));
+    return 0;
+}

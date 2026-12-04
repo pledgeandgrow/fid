@@ -45,11 +45,12 @@
 // Usage:
 //   use mysql;
 //   var c: MysqlConn = mysql_connect(mysql_tcp_transport(sock), "app", "secret", "shop");
-//   val r: MysqlResult = mysql_query(&mut c, "SELECT id, name FROM users");
+//   val r: MysqlResult = mysql_query(&mut c, sql_query("SELECT id, name FROM users"));
 //   println(mysql_cell(&r, 0, 1));
 
 module mysql;
 use vec;
+use typed_strings;
 use crypto;
 use kdf;
 use net;
@@ -1671,9 +1672,11 @@ fn my_collect_result(c: &mut MysqlConn, binary: bool) -> MysqlResult {
     return e;
 }
 
-/// COM_QUERY: the OK, the error or the rows (text protocol).
-pub fn mysql_query(c: &mut MysqlConn, sql: str) -> MysqlResult {
-    my_command(c, mysql_com_query(sql));
+/// COM_QUERY: the OK, the error or the rows (text protocol). The query
+/// is a SQLString (CN94): sql_query for fixed text, sql_bind/sql_escape
+/// for values, or a prepared statement (mysql_prepare + mysql_execute).
+pub fn mysql_query(c: &mut MysqlConn, sql: SQLString) -> MysqlResult {
+    my_command(c, mysql_com_query(sql.raw()));
     return my_collect_result(c, false);
 }
 
@@ -1683,9 +1686,10 @@ pub fn mysql_ping(c: &mut MysqlConn) -> bool {
     return c.ok && p.len() > 0 && p.get(0) == 0;
 }
 
-/// COM_STMT_PREPARE.
-pub fn mysql_prepare(c: &mut MysqlConn, sql: str) -> MysqlStmt {
-    my_command(c, mysql_com_stmt_prepare(sql));
+/// COM_STMT_PREPARE. The statement text is a SQLString (CN94); its `?`
+/// parameters are bound by mysql_execute, never through the text.
+pub fn mysql_prepare(c: &mut MysqlConn, sql: SQLString) -> MysqlStmt {
+    my_command(c, mysql_com_stmt_prepare(sql.raw()));
     var payloads: Vec<Vec<i64>> = Vec::new();
     while c.ok {
         payloads.push(mysql_next_payload(c));

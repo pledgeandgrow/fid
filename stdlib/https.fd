@@ -96,7 +96,17 @@ fn fetch_once(method: str, url: str, headers: str, body: str) -> FetchResult {
     if scheme != "http" && scheme != "https" {
         return fetch_failed("unknown scheme: " + scheme);
     }
-    val fd: i64 = p_co_connect(host, port);
+    // C7 (CN18): the connect is bounded, as http_client's (C1): into a
+    // network partition it waited for the system's SYN retries
+    var fd: i64 = 0 - 1;
+    timeout(30000) {
+        fd = p_co_connect(host, port);
+    } else {
+        if fd >= 0 {
+            p_socket_close(fd);
+        }
+        return fetch_failed("cannot connect to " + host + " (timed out)");
+    }
     if fd < 0 {
         return fetch_failed("cannot connect to " + host);
     }

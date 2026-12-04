@@ -4,7 +4,7 @@
 > The two Oct 23 findings (f-string stub, missing resume/spawn scope/cancel scope) are fixed.
 
 - **Path:** `compiler/parser.fd`
-- **LOC:** 10,682 (2026-11-21; 5,708 on Nov 9, 5,358 on Oct 22; Rust `src/parser.rs`: 3,657).
+- **LOC:** 15,826 (2026-12-04; 10,682 on 2026-11-21; 5,708 on Nov 9, 5,358 on Oct 22; Rust `src/parser.rs`: 3,657).
   Nov 21: imported by compiler, comptime_eval, main, pe_ir and secrecy. A capitalised
   `Name { field:` is a struct literal even when the struct comes from an import (known-bugs
   2g.38, fixed Nov 15, test_import_struct_lit). `parse_expr_iterative` is still there (only

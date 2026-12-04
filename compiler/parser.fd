@@ -571,10 +571,30 @@ pub struct Parser {
     pub pd_sv_keys: Vec<str>,
     pub pd_sv_fields: Vec<Vec<str>>,
     pub pd_disc_consts: Vec<ConstDef>,
+    // CN67: a literal or pattern `E::V { .. }` of a variant this parse did
+    // not know was left as a placeholder (the importing file's second parse,
+    // after its imports, reads it: compiler.fd, pd_cn67_import)
+    pub pd_cn67_pending: bool,
     // BG229: the `abort;` statements parsed so far (a txn whose body added
     // to it starts with a `__txn_saves()` marker: the lowering saves locals
     // only for such a txn)
     pub pd_aborts: i64,
+}
+
+/// FC80: the errors of a parse that returned `Err(joined)`, one per entry
+/// (an error's own lines, such as its `Fix:`, stay with it), so each is
+/// reported with its own code, location and caret.
+pub fn parse_error_list(p: &Parser, joined: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < p.errors.len() {
+        out.push(p.errors.get(i));
+        i = i + 1;
+    }
+    if out.len() == 0 {
+        out.push(joined);
+    }
+    return out;
 }
 
 /// SP9: a Parser over `tokens` knowing these struct and enum names (sn_set
@@ -587,7 +607,7 @@ pub fn pd_parser_make(tokens: Vec<Token>, sn: Vec<str>, en: Vec<str>, sn_set: i6
         pd_last_impl_self: Vec::new(), pd_impl_selfs: Vec::new(), pd_last_timpl_self: Vec::new(), pd_timpl_selfs: Vec::new(), pd_impl_lts: Vec::new(),
         own_side: false, own_kw: 0, side_imports: 0, side_import_adds: Vec::new(), side_qcalls: Vec::new(), side_at_paths: Vec::new(), side_at_flags: Vec::new(), side_turbofish: Vec::new(), side_pcalls: 0, side_secret: false, side_splice: false,
         pd_slice_used: false, pd_slice_names: ",", pd_ref_names: ",",
-        pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(),
+        pd_unit_structs: HashMap_new(), pd_tuple_structs: HashMap_new(), pd_any_tuple_struct: false, pd_sv_keys: Vec::new(), pd_sv_fields: Vec::new(), pd_disc_consts: Vec::new(), pd_cn67_pending: false,
         pd_aborts: 0,
     };
 }
@@ -755,6 +775,15 @@ impl Parser {
 
     fn peek_token(self: &Parser) -> Token {
         return self.tokens.get(self.pos);
+    }
+
+    /// CN69: whether a `do E.op(..)` starts here (`do` then a name and a
+    /// `.`), not a variable named `do` (`val y = do + 1;`, reference 1.4).
+    fn do_value_ahead(self: &Parser) -> bool {
+        if !self.check(TokenKind::Do) || self.pos + 2 >= self.tokens.len() {
+            return false;
+        }
+        return !token_kind_eq(self.tokens.get(self.pos + 1).kind, TokenKind::Dot) && token_kind_eq(self.tokens.get(self.pos + 2).kind, TokenKind::Dot);
     }
 
     fn advance(self: &mut Parser) -> Token {
@@ -1092,6 +1121,8 @@ impl Parser {
         // one name)
         val case_errs: Vec<str> = pd_case_functions(&mut program);
         if case_errs.len() > 0 {
+            // FC80: self.errors holds each error alone (parse_error_list)
+            self.errors = case_errs;
             return ParseResultProgram::Err(vec_str_join(case_errs, "\n"));
         }
         // EV12: slice syntax uses stdlib/slice.fd (Slice, slice_of)
@@ -1120,6 +1151,7 @@ impl Parser {
         // numbers `__spec<k>` follow those)
         val tspec_errs: Vec<str> = pd_trait_impl_specializations(&mut program, self.pd_timpl_selfs);
         if tspec_errs.len() > 0 {
+            self.errors = tspec_errs;
             return ParseResultProgram::Err(vec_str_join(tspec_errs, "\n"));
         }
         return ParseResultProgram::Ok(program);
@@ -1373,6 +1405,41 @@ impl Parser {
                 item_is_pub = true;
             } else {
                 item_is_pub = is_pub;
+            }
+            // CN79: a global takes one annotation, `@thread_local` (each
+            // thread its own value). `@cpu_local` was accepted by the name
+            // check and read by nothing: removed, with a message saying what
+            // to write.
+            if self.check(TokenKind::Var) || self.check(TokenKind::Static) {
+                var gtok: Token = self.peek_token();
+                var gat: str = "Parse error at " + int_to_str(gtok.line) + ":" + int_to_str(gtok.col) + ": ";
+                var is_tl: bool = false;
+                var gai: i64 = 0;
+                while gai < annotations.len() {
+                    var ga: Annotation = annotations.get(gai);
+                    if ga.name == "thread_local" && ga.args.len() == 0 {
+                        is_tl = true;
+                    } else if ga.name == "cpu_local" {
+                        return ParseResultUnit::Err(gat + "`@cpu_local` was removed (CN79): no compiler pass ever read it, so the global was shared by every CPU.\n    Fix: write `@thread_local var name: T = value;` for a value of each thread (reference §2.7); a per-CPU variable of kernel code is a table indexed by the CPU's number.");
+                    } else if ga.name == "thread_local" {
+                        return ParseResultUnit::Err(gat + "`@thread_local` takes no arguments.\n    Fix: write `@thread_local var name: T = value;`.");
+                    } else {
+                        return ParseResultUnit::Err(gat + "a global cannot carry `@" + ga.name + "`: the one annotation of a global is `@thread_local` (reference §2.7).\n    Fix: remove `@" + ga.name + "`, or move it to a function or struct.");
+                    }
+                    gai = gai + 1;
+                }
+                match self.parse_global_var() {
+                    ParseResultGlobalVar::Ok(g) => {
+                        var mg = g;
+                        mg.is_pub = item_is_pub;
+                        mg.is_thread_local = is_tl;
+                        program.globals.push(mg);
+                        return ParseResultUnit::Ok;
+                    }
+                    ParseResultGlobalVar::Err(e) => {
+                        return ParseResultUnit::Err(e);
+                    }
+                }
             }
             if self.check(TokenKind::Struct) {
                 match self.parse_struct() {
@@ -2165,6 +2232,163 @@ impl Parser {
     }
 
     // --- CN67: unit structs, tuple structs, struct-like variants ----------
+
+    /// `&self` (1) or `&mut self` (2) at the parser's position, consumed;
+    /// 0 (nothing consumed) when neither is there.
+    fn pd_ref_self_ahead(self: &mut Parser) -> i64 {
+        if !self.check(TokenKind::Ampersand) || self.pos + 1 >= self.tokens.len() {
+            return 0;
+        }
+        var k: i64 = self.pos + 1;
+        var m: bool = false;
+        if token_kind_eq(self.tokens.get(k).kind, TokenKind::Mut) && k + 1 < self.tokens.len() {
+            m = true;
+            k = k + 1;
+        }
+        if !pd_token_is_self(self.tokens.get(k).kind) {
+            return 0;
+        }
+        while self.pos <= k {
+            self.advance();
+        }
+        if m {
+            return 2;
+        }
+        return 1;
+    }
+
+    /// At `{`: is it the field list of a variant literal (`{ x: ..`,
+    /// `{ x, ..`, `{ ..`) rather than a block? No block starts so.
+    fn pd_sv_fields_follow(self: &Parser) -> bool {
+        if self.pos + 2 >= self.tokens.len() || !self.check(TokenKind::LBrace) {
+            return false;
+        }
+        var k1: TokenKind = self.tokens.get(self.pos + 1).kind;
+        if token_kind_eq(k1, TokenKind::DotDot) {
+            return true;
+        }
+        var is_id: bool = is_word_keyword(k1);
+        match k1 {
+            TokenKind::Ident(_s: str) => {
+                is_id = true;
+            }
+            _ => {
+            }
+        }
+        var k2: TokenKind = self.tokens.get(self.pos + 2).kind;
+        return is_id && (token_kind_eq(k2, TokenKind::Colon) || token_kind_eq(k2, TokenKind::Comma));
+    }
+
+    /// Past the `{ ... }` at the parser's position (nested braces too).
+    fn pd_skip_braces(self: &mut Parser) {
+        var d: i64 = 0;
+        while !self.is_at_end() {
+            if self.check(TokenKind::LBrace) {
+                d = d + 1;
+            } else if self.check(TokenKind::RBrace) {
+                d = d - 1;
+                if d <= 0 {
+                    self.advance();
+                    return;
+                }
+            }
+            self.advance();
+        }
+    }
+
+    /// CN67: the unit and tuple structs and the struct-like variants of
+    /// the modules `mods` (the file's imports, parsed), known to this
+    /// parser of the importing file before it parses it again
+    /// (compiler.fd, after the imports): `P(1, 2)`, `p.0`, `Origin`,
+    /// `E::V { x: 1 }` and their patterns then work for an imported
+    /// declaration as for one of the file. A struct with no fields is a
+    /// unit struct, one whose fields are `_0`, `_1`, ... a tuple struct, a
+    /// variant whose payload fields all have names takes the braces. A
+    /// name `own` (the file's first parse) declares as a function, struct
+    /// or enum keeps its own meaning. Returns how many it recorded.
+    pub fn pd_cn67_import(self: &mut Parser, mods: Vec<Program>, own: Program) -> i64 {
+        var owned: i64 = HashMap_new();
+        var oi: i64 = 0;
+        while oi < own.funcs.len() {
+            HashMap_insert(owned, own.funcs.get(oi).name, 1);
+            oi = oi + 1;
+        }
+        oi = 0;
+        while oi < own.structs.len() {
+            HashMap_insert(owned, own.structs.get(oi).name, 1);
+            oi = oi + 1;
+        }
+        oi = 0;
+        while oi < own.enums.len() {
+            HashMap_insert(owned, own.enums.get(oi).name, 1);
+            oi = oi + 1;
+        }
+        var n: i64 = 0;
+        var mi: i64 = 0;
+        while mi < mods.len() {
+            var m: Program = mods.get(mi);
+            var si: i64 = 0;
+            while si < m.structs.len() {
+                var sd: StructDef = m.structs.get(si);
+                if HashMap_get(owned, sd.name) == 0 {
+                    if sd.fields.len() == 0 {
+                        HashMap_insert(self.pd_unit_structs, sd.name, 1);
+                        n = n + 1;
+                    } else {
+                        var tup: bool = true;
+                        var fi: i64 = 0;
+                        while fi < sd.fields.len() {
+                            if sd.fields.get(fi).name != "_" + int_to_str(fi) {
+                                tup = false;
+                            }
+                            fi = fi + 1;
+                        }
+                        if tup {
+                            HashMap_insert(self.pd_tuple_structs, sd.name, sd.fields.len() + 1);
+                            self.pd_any_tuple_struct = true;
+                            n = n + 1;
+                        }
+                    }
+                }
+                si = si + 1;
+            }
+            var ei: i64 = 0;
+            while ei < m.enums.len() {
+                var ed: EnumDef = m.enums.get(ei);
+                if HashMap_get(owned, ed.name) == 0 {
+                    var vi: i64 = 0;
+                    while vi < ed.variants.len() {
+                        match ed.variants.get(vi).data {
+                            OptParams::Some(ps) => {
+                                var names: Vec<str> = Vec::new();
+                                var named: bool = ps.len() > 0;
+                                var pi: i64 = 0;
+                                while pi < ps.len() {
+                                    val pn: str = ps.get(pi).name;
+                                    if str_len(pn) == 0 || (str_byte_at(pn, 0) == 95 && str_len(pn) > 1 && lex_is_digit(str_byte_at(pn, 1))) {
+                                        named = false;
+                                    }
+                                    names.push(pn);
+                                    pi = pi + 1;
+                                }
+                                if named {
+                                    self.pd_sv_add(ed.name + "::" + ed.variants.get(vi).name, names);
+                                    n = n + 1;
+                                }
+                            }
+                            OptParams::None => {
+                            }
+                        }
+                        vi = vi + 1;
+                    }
+                }
+                ei = ei + 1;
+            }
+            mi = mi + 1;
+        }
+        HashMap_drop(owned);
+        return n;
+    }
 
     /// Record struct-like variant `key` ("Enum::V") with its field names.
     fn pd_sv_add(self: &mut Parser, key: str, fields: Vec<str>) {
@@ -3171,6 +3395,15 @@ impl Parser {
                 var params: Vec<Param> = Vec::new();
                 if !self.check(TokenKind::RParen) {
                     loop {
+                        // CN67: `&self` / `&mut self` in a trait method too
+                        var tref_self: i64 = self.pd_ref_self_ahead();
+                        if tref_self > 0 {
+                            params.push(Param_new("self", Type::Ref(Box::new(Type::Named("Self")), tref_self == 2), false));
+                            if !self.match_tok(TokenKind::Comma) {
+                                break;
+                            }
+                            continue;
+                        }
                         var pname: str = "";
                         match self.expect_ident() {
                             ParseResultStr::Ok(s) => {
@@ -5647,6 +5880,23 @@ impl Parser {
             match expr {
                 Expr::Ident(name) => {
                     var rhs: Expr = Expr::IntLit(0);
+                    // CN69: `x = do E.op(args);` takes the value `resume` gives
+                    if self.do_value_ahead() && token_kind_eq(k, TokenKind::Eq) {
+                        match self.parse_do_stmt() {
+                            ParseResultStmt::Ok(ds) => {
+                                match ds {
+                                    Stmt::Do(deff, dop, dargs, _) => {
+                                        return ParseResultStmt::Ok(Stmt::Assign(name, assign_op, do_value_expr(deff, dop, name, dargs), line));
+                                    }
+                                    _ => {
+                                    }
+                                }
+                            }
+                            ParseResultStmt::Err(e) => {
+                                return ParseResultStmt::Err(e);
+                            }
+                        }
+                    }
                     match self.parse_expr() {
                         ParseResultExpr::Ok(e) => {
                             rhs = e;
@@ -6356,8 +6606,89 @@ impl Parser {
                 }
                 self.match_tok(TokenKind::Comma);
                 cases.push(SelectCase_new(channel, var_name, body));
+            } else if ident == "timeout" {
+                // CN70: `timeout(ms) => { body }` bounds the wait of a select
+                // with no `default`: a case whose variable is select_timeout_var()
+                // and whose "channel" is the time in milliseconds
+                var tc: i64 = 0;
+                while tc < cases.len() {
+                    if cases.get(tc).var_name == select_timeout_var() {
+                        return ParseResultStmt::Err("A select has one 'timeout' case at most\n    Fix: keep one `timeout(ms) => { }` in the select.");
+                    }
+                    tc = tc + 1;
+                }
+                match self.expect(TokenKind::LParen, "(") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                var ms: Expr = Expr::IntLit(0);
+                match self.parse_expr() {
+                    ParseResultExpr::Ok(e) => {
+                        ms = e;
+                    }
+                    ParseResultExpr::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                }
+                match self.expect(TokenKind::RParen, ")") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                match self.expect(TokenKind::FatArrow, "=>") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                match self.expect(TokenKind::LBrace, "{") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                var tbody: Vec<Stmt> = Vec::new();
+                match self.parse_block() {
+                    ParseResultStmts::Ok(b) => {
+                        tbody = b;
+                    }
+                    ParseResultStmts::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                }
+                match self.expect(TokenKind::RBrace, "}") {
+                    ParseResultUnit::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
+                    ParseResultUnit::Ok => {
+                    }
+                }
+                self.match_tok(TokenKind::Comma);
+                cases.push(SelectCase_new(ms, select_timeout_var(), tbody));
             } else {
-                return ParseResultStmt::Err("Expected 'case' or 'default' in select, got '" + ident + "'");
+                return ParseResultStmt::Err("Expected 'case', 'timeout' or 'default' in select, got '" + ident + "'");
+            }
+        }
+        // CN70: `default` runs at once when no case is ready, so a timeout
+        // beside it would never fire
+        match default {
+            OptStmts::Some(_) => {
+                var td: i64 = 0;
+                while td < cases.len() {
+                    if cases.get(td).var_name == select_timeout_var() {
+                        return ParseResultStmt::Err("A select has 'default' or 'timeout', not both: 'default' runs at once when no case is ready, so the timeout would never fire\n    Fix: drop `default` to wait at most the timeout, or drop `timeout` to not wait.");
+                    }
+                    td = td + 1;
+                }
+            }
+            OptStmts::None => {
             }
         }
         match self.expect(TokenKind::RBrace, "}") {
@@ -6538,6 +6869,23 @@ impl Parser {
             }
         }
         var expr: Expr = Expr::IntLit(0);
+        // CN69: `val x = do E.op(args);`: the value `resume` gives
+        if self.do_value_ahead() {
+            match self.parse_do_stmt() {
+                ParseResultStmt::Ok(ds) => {
+                    match ds {
+                        Stmt::Do(deff, dop, dargs, _) => {
+                            return ParseResultStmt::Ok(Stmt::Let(name, ty, do_value_expr(deff, dop, "", dargs), is_mut, false, Vec::new(), line));
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                ParseResultStmt::Err(e) => {
+                    return ParseResultStmt::Err(e);
+                }
+            }
+        }
         // CN63: `val x: T = loop { .. break v; .. }`: the value of the loop
         // is what its `break v` gives: `{ var __lv: T; loop { .. { __lv = v;
         // break; } .. }; __lv }`
@@ -6930,6 +7278,10 @@ impl Parser {
                 }
             }
             var params: Vec<str> = Vec::new();
+            // CN69: `E.op(s: str, n) -> T =>`: a parameter's type and the
+            // type of the `do`'s value, each optional (Type::Infer: none)
+            var ptypes: Vec<Type> = Vec::new();
+            var hret: Type = Type::Infer;
             if !self.check(TokenKind::RParen) {
                 loop {
                     var p: str = "";
@@ -6942,6 +7294,18 @@ impl Parser {
                         }
                     }
                     params.push(p);
+                    var pty: Type = Type::Infer;
+                    if self.match_tok(TokenKind::Colon) {
+                        match self.parse_type() {
+                            ParseResultType::Ok(t) => {
+                                pty = t;
+                            }
+                            ParseResultType::Err(e) => {
+                                return ParseResultStmt::Err(e);
+                            }
+                        }
+                    }
+                    ptypes.push(pty);
                     if !self.match_tok(TokenKind::Comma) {
                         break;
                     }
@@ -6952,6 +7316,16 @@ impl Parser {
                     return ParseResultStmt::Err(e);
                 }
                 ParseResultUnit::Ok => {
+                }
+            }
+            if self.match_tok(TokenKind::Arrow) {
+                match self.parse_type() {
+                    ParseResultType::Ok(t) => {
+                        hret = t;
+                    }
+                    ParseResultType::Err(e) => {
+                        return ParseResultStmt::Err(e);
+                    }
                 }
             }
             match self.expect(TokenKind::FatArrow, "=>") {
@@ -6984,7 +7358,7 @@ impl Parser {
                 ParseResultUnit::Ok => {
                 }
             }
-            handlers.push(EffectHandler_new(effect, op, params, handler_body));
+            handlers.push(EffectHandler_new_typed(effect, op, params, ptypes, hret, handler_body));
             if !self.match_tok(TokenKind::Comma) {
                 break;
             }
@@ -7873,6 +8247,15 @@ impl Parser {
                         pdi = pdi + 1;
                     }
                     return ParseResultPattern::Ok(Pattern::EnumVariant(name, variant, bindings));
+                }
+                // CN67: `E::V { .. }` of a variant this parse does not know
+                // (another module's): a placeholder the file's second parse,
+                // which knows the imports, replaces (pd_cn67_import); left
+                // alone it names no variant
+                if psvi < 0 && self.check(TokenKind::LBrace) {
+                    self.pd_skip_braces();
+                    self.pd_cn67_pending = true;
+                    return ParseResultPattern::Ok(Pattern::EnumVariant(name, variant + " { .. }", bindings));
                 }
                 if self.match_tok(TokenKind::LParen) {
                     loop {
@@ -9127,6 +9510,10 @@ impl Parser {
 
     fn parse_postfix(self: &mut Parser) -> ParseResultExpr {
         var expr: Expr = Expr::IntLit(0);
+        // CN51: the receivers and binders of the chain's `?.` (in order)
+        var oc_recvs: Vec<Expr> = Vec::new();
+        var oc_names: Vec<str> = Vec::new();
+        var oc_lines: Vec<i64> = Vec::new();
         match self.parse_primary() {
             ParseResultExpr::Ok(e) => {
                 expr = e;
@@ -9140,16 +9527,17 @@ impl Parser {
                 // `p.0`: reference §3.2/§5.1 reads a tuple by destructuring,
                 // there is no `.N` (bugs 16); say so
                 var dot_tok: Token = self.peek_token();
-                // CN67: `m.0` of a tuple struct reads its field `_0`
-                if self.pd_any_tuple_struct {
-                    match dot_tok.kind {
-                        TokenKind::IntLit(tix: i64) => {
-                            self.advance();
-                            expr = Expr::FieldAccess(Box::new(expr), "_" + int_to_str(tix));
-                            continue;
-                        }
-                        _ => {
-                        }
+                // CN67: `m.0` of a tuple struct reads its field `_0` (also
+                // of one another module declares: the type checker says
+                // when the value is a tuple, typechecker.fd
+                // tc_field_access_msg)
+                match dot_tok.kind {
+                    TokenKind::IntLit(tix: i64) => {
+                        self.advance();
+                        expr = Expr::FieldAccess(Box::new(expr), "_" + int_to_str(tix));
+                        continue;
+                    }
+                    _ => {
                     }
                 }
                 if token_kind_eq(dot_tok.kind, TokenKind::IntLit(0)) || token_kind_eq(dot_tok.kind, TokenKind::FloatLit(0.0)) {
@@ -9194,6 +9582,16 @@ impl Parser {
                     expr = Expr::FieldAccess(Box::new(expr), field);
                 }
             } else if self.match_tok(TokenKind::QuestionDot) {
+                // CN51: optional chaining. `a?.f` is an Option: `Some(p.f)`
+                // when `a` is `Some(p)`, `None` when it is `None` (before,
+                // a None gave 0, which no reader could tell from a field
+                // holding 0); `a?.m(args)` is `Some(p.m(args))`. The rest
+                // of the postfix chain applies to `p.f` inside the Some
+                // (`a?.b.c` is `Some(p.b.c)`, `a?.b?.c` is one Option of
+                // `c`): the receiver and binder are kept here and the
+                // matches are built when the chain ends (below the loop).
+                // `a` is evaluated once; `a?.f ?? d` gives the field or d.
+                var oc_tok: Token = self.peek_token();
                 var field: str = "";
                 match self.expect_ident() {
                     ParseResultStr::Ok(s) => {
@@ -9203,7 +9601,22 @@ impl Parser {
                         return ParseResultExpr::Err(e);
                     }
                 }
-                expr = Expr::OptionalFieldAccess(Box::new(expr), field);
+                val oc_bind: str = "__oc_" + int_to_str(oc_tok.line) + "_" + int_to_str(self.pos);
+                var oc_val: Expr = Expr::FieldAccess(Box::new(Expr::Ident(oc_bind)), field);
+                if self.match_tok(TokenKind::LParen) {
+                    match self.parse_expr_list() {
+                        ParseResultExprs::Ok(oc_args) => {
+                            oc_val = Expr::MethodCall(Box::new(Expr::Ident(oc_bind)), field, oc_args);
+                        }
+                        ParseResultExprs::Err(e) => {
+                            return ParseResultExpr::Err(e);
+                        }
+                    }
+                }
+                oc_recvs.push(expr);
+                oc_names.push(oc_bind);
+                oc_lines.push(oc_tok.line);
+                expr = oc_val;
             } else if self.match_tok(TokenKind::LBracket) {
                 // EV12: `e[a:b]`, `e[a:]`, `e[:b]`, `e[:]` make a slice
                 var sl_lo: OptBoxExpr = OptBoxExpr::None;
@@ -9305,6 +9718,33 @@ impl Parser {
             } else {
                 break;
             }
+        }
+        // CN51: close the `?.` chain from the innermost: the last `?.`
+        // gives `Some(value)`, each one before it gives what the next gives
+        var oc_k: i64 = oc_recvs.len();
+        var oc_inner: bool = true;
+        while oc_k > 0 {
+            oc_k = oc_k - 1;
+            val oc_line: i64 = oc_lines.get(oc_k);
+            var oc_some_val: Expr = expr;
+            if oc_inner {
+                var oc_some_args: Vec<Expr> = Vec::new();
+                oc_some_args.push(expr);
+                oc_some_val = Expr::EnumLit("Option", "Some", oc_some_args);
+            }
+            var oc_some_body: Vec<Stmt> = Vec::new();
+            oc_some_body.push(Stmt::Expr(oc_some_val, oc_line));
+            var oc_none_body: Vec<Stmt> = Vec::new();
+            var oc_no_args: Vec<Expr> = Vec::new();
+            oc_none_body.push(Stmt::Expr(Expr::EnumLit("Option", "None", oc_no_args), oc_line));
+            var oc_binds: Vec<Binding> = Vec::new();
+            oc_binds.push(Binding_new(oc_names.get(oc_k), ""));
+            var oc_arms: Vec<MatchArm> = Vec::new();
+            oc_arms.push(MatchArm_new(Pattern::EnumVariant("Option", "Some", oc_binds), OptBoxExpr::None, oc_some_body));
+            var oc_no_binds: Vec<Binding> = Vec::new();
+            oc_arms.push(MatchArm_new(Pattern::EnumVariant("Option", "None", oc_no_binds), OptBoxExpr::None, oc_none_body));
+            expr = Expr::Match(Box::new(oc_recvs.get(oc_k)), oc_arms);
+            oc_inner = false;
         }
         return ParseResultExpr::Ok(expr);
     }
@@ -10003,6 +10443,13 @@ impl Parser {
                             }
                         }
                     }
+                    // a variant this parse does not know (another module's):
+                    // a placeholder the second parse replaces (pd_cn67_import)
+                    if svi < 0 && self.pd_sv_fields_follow() {
+                        self.pd_skip_braces();
+                        self.pd_cn67_pending = true;
+                        return ParseResultExpr::Ok(Expr::StructLit(name + "::" + variant_or_method, Vec::new(), OptBoxExpr::None));
+                    }
                 }
                 if self.is_enum_name(name) {
                     return ParseResultExpr::Ok(Expr::EnumLit(name, variant_or_method, args));
@@ -10143,8 +10590,10 @@ impl Parser {
         // Yield
         if token_kind_eq(k, TokenKind::Yield) {
             // CN51/CN68: `yield e` evaluated `e` and went on: there are no
-            // generators, so it is an error that says what to write
-            return ParseResultExpr::Err("Parse error at line " + int_to_str(tok.line) + ": `yield` is reserved: Fid has no generators, and `yield e` did nothing\n    Fix: collect the values in a Vec and return it, send each on a channel (`ch.send(v)`), or call `task_yield()` to let other tasks run");
+            // generators, so it is an error that says what to write. In
+            // edition 2027 the word is gone: the lexer makes it a name
+            // (lexer.fd lex_edition_words), so this is edition 2026 only
+            return ParseResultExpr::Err("Parse error at line " + int_to_str(tok.line) + ": `yield` is reserved: Fid has no generators, and `yield e` did nothing (edition 2026; in edition 2027 `yield` is an ordinary name)\n    Fix: collect the values in a Vec and return it, send each on a channel (`ch.send(v)`), or call `task_yield()` to let other tasks run");
         }
         // CN51: `move fn(..)` / `move |..|`: a closure copies what it
         // captures already, so `move` would say nothing
@@ -10666,7 +11115,12 @@ impl Parser {
         }
         // selective imports: { item1, item2 } or { * }
         var items: Vec<str> = Vec::new();
+        var list_tok: Token = self.peek_token();
         if self.match_tok(TokenKind::LBrace) {
+            // CN51: an empty list imported the whole module
+            if self.check(TokenKind::RBrace) {
+                return ParseResultImportDef::Err("Parse error at " + int_to_str(list_tok.line) + ":" + int_to_str(list_tok.col) + ": an empty import list `{ }` names nothing to import\n    Fix: name the items, `use m { a, b };`, or import the whole module with `use m;`");
+            }
             if self.check(TokenKind::Star) {
                 self.advance();
                 is_glob = true;
@@ -10698,6 +11152,12 @@ impl Parser {
         // Strip trailing :: from path if items were specified
         if (items.len() > 0 || is_glob) && str_ends_with(path, "::") {
             path = str_slice(path, 0, str_len(path) - 2);
+        }
+        // CN51: core is always loaded, whole: a list on it would limit
+        // nothing (the lists of other modules do, typechecker.fd
+        // tc_use_list_hides)
+        if path == "core" && items.len() > 0 {
+            return ParseResultImportDef::Err("Parse error at " + int_to_str(list_tok.line) + ":" + int_to_str(list_tok.col) + ": an import list on `core` limits nothing: core is always loaded, with every public item\n    Fix: remove the list (`use core;`, or `use core with { IO };` to grant capabilities), or drop the line: core needs no `use`");
         }
         // Check for capability grant: with { IO, FS }
         var capabilities: Vec<str> = Vec::new();
@@ -11046,23 +11506,32 @@ impl Parser {
     /// part names the f-string.
     fn parse_fstring_parts(self: &mut Parser, raw: str, line: i64, col: i64) -> ParseResultExpr {
         var parts: Vec<FStringPart> = Vec::new();
+        // FC86: the literal text in short pieces (`current`) and finished
+        // ones (`cur_parts`), joined once (lexer.fd lex_acc_add/lex_acc_done)
         var current: str = "";
+        var cur_parts: Vec<str> = Vec::new();
         var i: i64 = 0;
         var len: i64 = str_len(raw);
+        // FC86: the column scan below resumes where the last one stopped
+        // (it was redone from the f-string's start for each brace)
+        var fc_col: i64 = col + 2;
+        var fc_k: i64 = 0;
 
         while i < len {
             var c: i64 = str_byte_at(raw, i);
             if c == 92 && i + 1 < len {
                 // BG209: a `\` marks a text byte the lexer decoded from an
                 // escape (`\x7B`, `\u{7d}`, `\\`): text, not a brace
-                current = current + byte_to_str(str_byte_at(raw, i + 1));
+                current = lex_acc_add(&mut cur_parts, current, byte_to_str(str_byte_at(raw, i + 1)));
                 i = i + 2;
             } else if c == 123 {
                 // '{' -- start of interpolation
-                if str_len(current) > 0 {
-                    parts.push(FStringPart::Literal(current));
-                    current = "";
+                val lit_text: str = lex_acc_done(&cur_parts, current);
+                if str_len(lit_text) > 0 {
+                    parts.push(FStringPart::Literal(lit_text));
                 }
+                current = "";
+                cur_parts = Vec::new();
                 // The expression runs to the matching '}'; a string or
                 // char literal in it is skipped whole (BG210, BG211)
                 i = i + 1;
@@ -11121,8 +11590,6 @@ impl Parser {
                 // points inside the f-string, not at 1:1. A byte the lexer
                 // decoded from a two-character escape (`\n`, `\t`, `\r`,
                 // `\"`, and the `\` pairs of BG209) takes two columns.
-                var fc_col: i64 = col + 2;
-                var fc_k: i64 = 0;
                 var fc_start: i64 = e_end - str_len(expr_src);
                 while fc_k < fc_start {
                     var fc_b: i64 = str_byte_at(raw, fc_k);
@@ -11201,13 +11668,27 @@ impl Parser {
                         return ParseResultExpr::Err(e);
                     }
                 }
-            } else {
-                current = current + byte_to_str(c);
+            } else if c == 0 {
+                current = lex_acc_add(&mut cur_parts, current, byte_to_str(c));
                 i = i + 1;
+            } else {
+                // FC86: a run of plain text as one slice (it ends before a
+                // `\`, a `{` or a zero byte)
+                var rj: i64 = i + 1;
+                while rj < len {
+                    val rb: i64 = str_byte_at(raw, rj);
+                    if rb == 92 || rb == 123 || rb == 0 {
+                        break;
+                    }
+                    rj = rj + 1;
+                }
+                current = lex_acc_add(&mut cur_parts, current, str_slice_len(raw, len, i, rj));
+                i = rj;
             }
         }
-        if str_len(current) > 0 {
-            parts.push(FStringPart::Literal(current));
+        val last_text: str = lex_acc_done(&cur_parts, current);
+        if str_len(last_text) > 0 {
+            parts.push(FStringPart::Literal(last_text));
         }
         return ParseResultExpr::Ok(Expr::FString(parts));
     }
@@ -14549,9 +15030,27 @@ fn pd_generic_self(methods: Vec<Func>, type_name: str, type_params: Vec<str>) ->
         if f.params.len() > 0 {
             var p0: Param = f.params.get(0);
             var is_self_ty: bool = false;
+            // CN67: `&self` / `&mut self` (`self: &Self`, `self: &mut
+            // Self`) likewise: a `&mut Self` resolved to the bare struct
+            // and a write through it (`self.v = x`) was lost
+            var ref_self: i64 = 0;
             match p0.ty {
                 Type::Named(n) => {
                     is_self_ty = n == "Self";
+                }
+                Type::Ref(rinner, rm) => {
+                    match box_type_unbox(rinner) {
+                        Type::Named(rn) => {
+                            if rn == "Self" {
+                                ref_self = 1;
+                                if rm {
+                                    ref_self = 2;
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
                 }
                 _ => {
                 }
@@ -14561,6 +15060,11 @@ fn pd_generic_self(methods: Vec<Func>, type_name: str, type_params: Vec<str>) ->
                 var ps: Vec<Param> = f.params;
                 ps.set(0, p0);
                 f.params = ps;
+            } else if p0.name == "self" && ref_self > 0 {
+                p0.ty = Type::Ref(Box::new(Type::Generic(type_name, targs)), ref_self == 2);
+                var rps: Vec<Param> = f.params;
+                rps.set(0, p0);
+                f.params = rps;
             }
         }
         out.push(f);

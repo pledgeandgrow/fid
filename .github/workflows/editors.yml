@@ -5,6 +5,13 @@
 # eglot, diagnostics through flymake), `hx --health fides`, the static
 # checks of every config (Sublime's selector has a syntax giving it to
 # *.fd, Emacs's auto-mode-alist pattern) and scripts/tl/lsp_probe.py.
+# FC137 (docs/roadmap/compiler-roadmap.md): the same fid also runs the LSP
+# feature checks (scripts/tl/lsp_tl4_features.py, lsp_tl4_gaps.py -- inlay
+# hints, so a regression in lsp.fd's handle_inlay_hints fails this job --,
+# lsp_bug_fixes.py, lsp_fc134_dependents.py), `fid debug`
+# (tests/tooling/fid-debug-session-check.sh), `fid test --coverage` / veil
+# (test-coverage-check.sh) and scribe (scribe-annotations-check.sh); the
+# paths below include debugger.fd, veil.fd and scribe.fd for them.
 
 name: Editors
 
@@ -14,18 +21,32 @@ on:
     paths:
       - 'editors/**'
       - 'compiler/lsp.fd'
+      - 'compiler/debugger.fd'
+      - 'compiler/veil.fd'
+      - 'compiler/scribe.fd'
       - 'scripts/tl/**'
       - 'tests/tooling/zed-check.sh'
       - 'tests/tooling/ts_grammar_check.js'
+      - 'tests/tooling/fid-debug-session-check.sh'
+      - 'tests/tooling/test-coverage-check.sh'
+      - 'tests/tooling/scribe-annotations-check.sh'
+      - 'tests/projects/ct8_coverage/**'
       - '.github/workflows/editors.yml'
   pull_request:
     branches: [main]
     paths:
       - 'editors/**'
       - 'compiler/lsp.fd'
+      - 'compiler/debugger.fd'
+      - 'compiler/veil.fd'
+      - 'compiler/scribe.fd'
       - 'scripts/tl/**'
       - 'tests/tooling/zed-check.sh'
       - 'tests/tooling/ts_grammar_check.js'
+      - 'tests/tooling/fid-debug-session-check.sh'
+      - 'tests/tooling/test-coverage-check.sh'
+      - 'tests/tooling/scribe-annotations-check.sh'
+      - 'tests/projects/ct8_coverage/**'
       - '.github/workflows/editors.yml'
   workflow_dispatch:
 
@@ -75,9 +96,39 @@ jobs:
       - name: Build the Rust bootstrap compiler
         run: cargo build --release
       - name: Build fid (one stage)
+        id: build
         env:
           CC: zig cc
         run: ./scripts/build-selfhost.sh
+      # FC137: each check is its own step and runs whatever the others did
+      # (a failing LSP check must not hide a failing debugger check)
+      - name: "LSP: TL4 features (hover, definition, symbols, ...)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 scripts/tl/lsp_tl4_features.py release/fid-dev
+      - name: "LSP: TL4 inlay-hint gaps (handle_inlay_hints)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 scripts/tl/lsp_tl4_gaps.py release/fid-dev
+      - name: "LSP: bug fixes (BG4xx)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 scripts/tl/lsp_bug_fixes.py release/fid-dev
+      - name: "LSP: dependents re-checked (FC134)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 scripts/tl/lsp_fc134_dependents.py release/fid-dev
+      - name: "fid debug: scripted sessions (TL5)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          FID: release/fid-dev
+        run: bash tests/tooling/fid-debug-session-check.sh
+      - name: "fid test --coverage and fid veil (CT8)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          FID: release/fid-dev
+        run: bash tests/tooling/test-coverage-check.sh
+      - name: "fid doc / scribe: annotated items (FC138, FC139)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          FID: release/fid-dev
+        run: bash tests/tooling/scribe-annotations-check.sh
       - name: Neovim (stable)
         uses: rhysd/action-setup-vim@v1
         with:
@@ -88,6 +139,7 @@ jobs:
           sudo apt-get install -y -qq emacs-nox
           sudo snap install helix --classic
       - name: The editors against fid lsp
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           FID: release/fid-dev
           REQUIRE: "1"

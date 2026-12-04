@@ -90,42 +90,73 @@ without a documented reason is also not done.
 
 ## A. Measurement, correctness and budgets (OM1–OM10)
 
-- [ ] OM1. A machine-readable size report exists (S).
+- [x] OM1. A machine-readable size report exists (S).
       Today: sizes are measured by hand with `ls`, `objdump` and ad-hoc Python.
       Done when: `scripts/size-report.py` accepts an executable and generated
       C, emits JSON and Markdown with file size, sections, largest symbols,
       runtime/generated-code split, metadata cost and toolchain, and works on
       PE and ELF.
+      Dec 4: validated locally. `scripts/size-report.py` parsed both
+      `build/size/bin/pe-om2_print.exe` (228,856 B PE x86-64) and
+      `build/size/bin/elf-om2_print` (415,984 B ELF), accepted generated C
+      with `--c`, and emitted JSON plus Markdown containing file size,
+      sections, symbols, classification split, metadata, C composition and
+      toolchain fields.
 
-- [ ] OM2. A standard pruning corpus exists (S).
+- [x] OM2. A standard pruning corpus exists (S).
       Today: hello is the only size probe, and even it has two variants.
       Done when: `tests/opt/corpus/` covers print, integers, floats, Vec,
       str, HashMap, file I/O, processes, sockets, threads, tasks, closures,
       `dyn`, FFI callbacks, panics, exports and one medium realistic program;
       each test names the runtime features it expects.
+      Dec 4: validated locally. The corpus has 17 programs covering every
+      named feature, including `om2_medium.fd`; every file carries a
+      `//@ size-features:` declaration. The recorded corpus build has 67
+      rows in `build/size/sizes.tsv`; all Windows rows that ran report `ok`
+      (Linux rows are recorded as built but not run on this host, and the two
+      unsupported WASI socket/process rows are explicit skips).
 
-- [ ] OM3. The language comparison baseline is automated (S).
+- [~] OM3. The language comparison baseline is automated (S).
+      Dec 4: scripts/size/lang-baseline.sh records as-built and stripped hello sizes, versions and a dated table; Windows measured (Fides native 215,040 stripped, gcc 19,456, Rust 125,952, Go 1,657,344, ...). Left: Linux.
       Today: one-off stripped-hello measurements are roughly 19 KB C/dynamic
       CRT, 72 KB Zig C, 126 KB Rust, 221 KB native Fides and 678 KB C-backend
       Fides, but are not continuously reproducible.
       Done when: `bench/size.sh` or its successor records comparable stripped
       sizes, toolchain versions and a dated Markdown table on Windows/Linux.
 
-- [ ] OM4. Byte attribution identifies the top offenders (S).
+- [~] OM4. Byte attribution identifies the top offenders (S).
       Today: `.text` dominates suite hello, but the top runtime families and
       generated functions are not ranked after optimization.
       Done when: OM1 ranks the top 50 symbols/sections and classifies them as
       user, stdlib, runtime, panic/trace, FFI, CRT or linker overhead in CI
       artifacts for the OM2 corpus.
+      Dec 4: partly validated locally. `build/size/reports/` contains OM2
+      corpus JSON/Markdown reports whose top-50 symbol tables classify user,
+      stdlib, runtime, panic/trace, FFI, CRT/linker and metadata bytes (for
+      example `pe-om2_print.md` attributes 196,608/196,608 code bytes). Not
+      done as worded: the size workflow has never run in CI, so there are no
+      CI artifacts yet.
 
-- [ ] OM5. Generated-C composition is measured (S).
+- [x] OM5. Generated-C composition is measured (S).
+      Dec 4: measured from dump-c output only (hello: 1,020 functions defined, 127 reachable; 174 of 176 compiled Fides functions kept only by __p_fns; indirect closure calls are a strcmp chain); the compiler report was then added as evidenced below.
       Today: minimal hello has about 1,346 rough C definitions but only 161
       `__p_fns` entries; the compiler does not report that discrepancy.
       Done when: `--stats` reports lowered, live and emitted functions,
       runtime functions, lines/bytes, strings, trace sites and pruning counts
       without changing output bytes.
+      Dec 4: implemented for `dump-c` and `ccompile` in
+      `compiler/codegen_c.fd`/`compiler/main.fd`. With the freshly emitted
+      `build/om5/fid-om5.exe`, `tests/bootstrap/hello.fd` reports
+      `lowered_functions=479 live_functions=175 emitted_functions=175
+      runtime_functions=854 lines=28413 bytes=839793 strings=17
+      trace_sites=597 pruned_functions=304 pruned_globals=0
+      pruned_externs=3 pruned_structs=0`; the line/byte counts match `wc`.
+      `tests/tooling/om5-c-stats-check.sh` passed, proving the report fields
+      exist and plain versus `--stats` generated C is byte-identical; a
+      `ccompile --stats` hello built and ran successfully.
 
-- [ ] OM6. A size budget gate exists (S).
+- [~] OM6. A size budget gate exists (S).
+      Dec 4: scripts/size/budget-check.sh with tests/opt/size-budget.txt (75 dated lines; fails over +2%, UPDATE=1 needs a REASON); a simulated +2.5% fails it. size.yml gates elf and wasm. Left: a CI run (the budgets were measured on Windows; elf sizes vary by 80 bytes between runs).
       Today: nothing rejected the roughly 167 KB CN73 suite-hello growth.
       Done when: CI builds the OM2 corpus in the default optimized mode,
       records exact sizes, and fails on a regression over 2% unless the entry
@@ -819,7 +850,7 @@ final validating compiler could not even build under machine memory pressure.
 These goals are the difference between "pruning exists" and "pruning is
 trustworthy". They close before OM31–OM40 may flip to `[x]`.
 
-- [ ] OM101. A low-memory validation compiler path exists (S).
+- [~] OM101. A low-memory validation compiler path exists (S).
       Today: `fid emit compiler/main.fd` died at backend emission with an out-of-memory
       panic while other large builds ran; without a validating compiler none of
       the pruning harnesses can run at all.
@@ -827,6 +858,13 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       native emit with documented memory) reliably produces a compiler containing
       the pruning changes on this machine and on a 16 GB runner; the command is
       written in AGENTS.md or the roadmap and has been run once end to end.
+      Dec 4: partly done. AGENTS.md now documents the native-emit command and
+      memory envelope. `build/fc73/fid-fc73.exe emit compiler/main.fd -o
+      build/om5/fid-om5.exe` exited 0 end to end in 499 s under parallel load;
+      sampled peak working set was 4.09 GiB and peak private/commit bytes
+      5.41 GiB. The produced compiler passed `version`, the OM5 harness and a
+      `ccompile --stats` smoke test. Not closed as worded because that exact
+      tree has not yet been built once on a 16 GB runner.
 
 - [ ] OM102. Strict prototype compilation is gated (S).
       Today: the first pruned hello failed the C compile with implicit declarations
@@ -837,12 +875,17 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       and Linux; a failure names the missing symbol and the edge that should have
       kept it.
 
-- [ ] OM103. The dynamic-edge harness is green on the final compiler (S).
+- [x] OM103. The dynamic-edge harness is green on the final compiler (S).
       Today: `tests/tooling/om31-prune-check.sh` is written but has never run against
       a compiler containing the pruning changes.
       Done when: the harness passes end to end: dead function/string absent, live
       string present, `FID_C_PRUNE=0` restores the dead function, and spawn,
       function-reference and trait-object outputs are exactly correct.
+      Dec 4: `tests/tooling/om31-prune-check.sh` passed end to end with both
+      `build/fc73/fid-fc73.exe` and the freshly emitted `build/om5/fid-om5.exe`
+      (`om31-prune-check: PASS`). The runs proved the dead function and its
+      string absent, the live string present, `FID_C_PRUNE=0` restoration, and
+      the spawn/function-reference/trait-object outputs.
 
 - [ ] OM104. Root modes have a test matrix (M).
       Today: exports, interrupt/kernel entries, no-main modules and `--lib` are

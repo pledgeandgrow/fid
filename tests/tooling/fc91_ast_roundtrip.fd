@@ -1,0 +1,98 @@
+// FC91 (docs/roadmap/compiler-roadmap.md): the AST cache round trip.
+//
+// For each file named in the list file argv[1] (one path a line): parse it
+// (lexer + parser, no imports, no stdlib), then compare
+//     program_flat(p)                                      (compiler/flat_ast.fd)
+// with
+//     program_flat(ar_program(aw_program(p)))              (compiler/ast_ser.fd)
+// A field aw_program does not write, or ar_program does not read back,
+// shows as a difference. Prints one line per file that differs (with the
+// first differing line of each flat form) and a summary:
+//     fc91: <n> files, <same> same, <diff> differ, <skip> not parsed
+// Exit status 0 when no file differs.
+//
+// tests/tooling/fc91-ast-cache-roundtrip-check.sh builds the list and runs
+// this (compiled with ccompile: the interpreter takes too long over the
+// whole corpus).
+use core;
+use vec;
+use string;
+use compiler::token;
+use compiler::lexer;
+use compiler::ast;
+use compiler::parser;
+use compiler::ast_ser;
+use compiler::flat_ast;
+
+fn first_diff(a: str, b: str) -> str {
+    val la: Vec<str> = str_split(a, "\n");
+    val lb: Vec<str> = str_split(b, "\n");
+    var i: i64 = 0;
+    while i < la.len() && i < lb.len() {
+        if la.get(i) != lb.get(i) {
+            return "line " + int_to_str(i + 1) + ": parsed `" + str_trim(la.get(i)) + "` / cached `" + str_trim(lb.get(i)) + "`";
+        }
+        i = i + 1;
+    }
+    return "line " + int_to_str(i + 1) + ": one flat form is longer (" + int_to_str(la.len()) + " vs " + int_to_str(lb.len()) + " lines)";
+}
+
+fn main() -> i64 {
+    val list_path: str = p_str_take(p_argv(1));
+    if str_len(list_path) == 0 {
+        print("usage: fc91_ast_roundtrip <list-file>\n");
+        return 2;
+    }
+    val list: str = p_str_take(p_file_read(list_path));
+    val paths: Vec<str> = str_split(list, "\n");
+    var total: i64 = 0;
+    var same: i64 = 0;
+    var diff: i64 = 0;
+    var skip: i64 = 0;
+    var i: i64 = 0;
+    while i < paths.len() {
+        val path: str = str_trim(paths.get(i));
+        i = i + 1;
+        if str_len(path) == 0 {
+            continue;
+        }
+        total = total + 1;
+        val source: str = p_str_take(p_file_read(path));
+        var lex: Lexer = Lexer::new(source);
+        var tokens: Vec<Token> = lex.tokenize();
+        var parser: Parser = Parser_new(tokens);
+        match parser.parse() {
+            ParseResultProgram::Ok(p) => {
+                val before: str = program_flat(p);
+                var b: AwBuf = awbuf_new();
+                aw_program(&mut b, p);
+                var r: ArBuf = ArBuf {
+                    v: b.bytes, pos: 0, ok: true
+                };
+                val back: Program = ar_program(&mut r);
+                val after: str = program_flat(back);
+                if !r.ok {
+                    diff = diff + 1;
+                    print("DIFF " + path + ": the reader ran past the end\n");
+                } else if r.pos != b.bytes.len() {
+                    diff = diff + 1;
+                    print("DIFF " + path + ": the reader stopped at " + int_to_str(r.pos) + " of " + int_to_str(b.bytes.len()) + " bytes\n");
+                } else if before != after {
+                    diff = diff + 1;
+                    print("DIFF " + path + ": " + first_diff(before, after) + "\n");
+                } else {
+                    same = same + 1;
+                }
+            }
+            ParseResultProgram::Err(_) => {
+                print("SKIP " + path + ": does not parse\n");
+                skip = skip + 1;
+            }
+        }
+    }
+    print("fc91: " + int_to_str(total) + " files, " + int_to_str(same) + " same, " + int_to_str(diff) + " differ, " + int_to_str(skip) + " not parsed\n");
+    if diff > 0 {
+        return 1;
+    }
+    return 0;
+}

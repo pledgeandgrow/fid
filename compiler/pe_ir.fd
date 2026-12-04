@@ -322,9 +322,22 @@ fn pe_sort_value_id_metas(v: Vec<ValueIdMeta>) -> Vec<ValueIdMeta> {
     return v;
 }
 
-/// The block_labels map key: Rust (String, u32) tuple -> "func:block".
-fn pe_block_key(func_name: str, block_id: i64) -> str {
-    return func_name + ":" + int_to_str(block_id);
+/// FC101: the label of block `block_id` of the function being generated
+/// (PeirGen_gen_function fills block_labels); 0 for a block it has not, as
+/// the "func:block" map it replaces gave.
+/// FID_PE_OFF=blklabels: the old module-wide map keyed "func:block" (to
+/// compare the image and the time against)
+var g_peir_blk_vec: bool = true;
+var g_peir_blk_map: i64 = 0;
+
+fn PeirGen_block_label(self: &mut PeirGen, block_id: i64) -> i64 {
+    if !g_peir_blk_vec {
+        return HashMap_get(g_peir_blk_map, self.cur_func + ":" + int_to_str(block_id));
+    }
+    if block_id < 0 || block_id >= self.block_labels.len() {
+        return 0;
+    }
+    return self.block_labels.get(block_id);
 }
 
 /// Index of `pledge_name` in module.extern_functions, or -1
@@ -749,31 +762,10 @@ fn pe_runtime_stub_names() -> Vec<str> {
     v.push("p_file_read");
     v.push("p_file_write");
     v.push("p_str_join_n");
-    v.push("p_vec_new");
-    v.push("p_vec_push");
-    v.push("p_vec_len");
-    v.push("p_vec_get");
-    v.push("p_vec_pop");
+    // FC102: no p_vec_* / p_map_* machine stubs (pe_runtime_alias sends
+    // p_vec_* to core's Vec_*)
     v.push("p_print_vec");
-    v.push("p_vec_set");
-    v.push("p_vec_is_empty");
-    v.push("p_vec_clear");
-    v.push("p_vec_capacity");
-    v.push("p_vec_contains");
-    v.push("p_vec_first");
-    v.push("p_vec_last");
-    v.push("p_vec_truncate");
-    v.push("p_vec_clone");
-    v.push("p_map_new");
-    v.push("p_map_insert");
-    v.push("p_map_get");
-    v.push("p_map_contains");
-    v.push("p_map_remove");
-    v.push("p_map_len");
-    v.push("p_map_is_empty");
     v.push("p_print_map");
-    v.push("p_map_clear");
-    v.push("p_map_get_or");
     v.push("p_string_len");
     v.push("p_string_is_empty");
     v.push("p_string_starts_with");
@@ -2243,15 +2235,6 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
                         _ => {
                         }
                     }
-                    match ainst {
-                        Inst::TryUnwrap(_, okd, _, _) => {
-                            if okd >= 0 && okd < nvals {
-                                def_block.set(okd, abi);
-                            }
-                        }
-                        _ => {
-                        }
-                    }
                     peir_inst_operands(ainst, &mut ops);
                     var oi: i64 = 0;
                     while oi < ops.len() {
@@ -2455,7 +2438,7 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
                         oi2 = oi2 + 1;
                     }
                     ops.clear();
-                    // Assign this inst's result (and TryUnwrap's ok_dst) a
+                    // Assign this inst's result a
                     // slot: pop a freed slot, or grow the frame. Recyclable
                     // values wider than 8 bytes get a permanent slot — pool
                     // slots are all 8-byte.
@@ -2489,23 +2472,6 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
                         }
                         pe_idmap_put_first(&mut frame.offsets, siid, off);
                         assigned.set(siid, off);
-                    }
-                    match sinst {
-                        Inst::TryUnwrap(_, okd2, _, _) => {
-                            if okd2 >= 0 && okd2 < nvals && assigned.get(okd2) == -2 && peir_recyclable(okd2, def_block, n_use_blocks, a_use_block, nvals) {
-                                var off2: i64 = 0;
-                                if free_slots.len() > 0 {
-                                    off2 = free_slots.get(free_slots.len() - 1);
-                                    free_slots.remove(free_slots.len() - 1);
-                                } else {
-                                    off2 = PeStackFrame_alloc_raw(&mut frame, 8);
-                                }
-                                pe_idmap_put_first(&mut frame.offsets, okd2, off2);
-                                assigned.set(okd2, off2);
-                            }
-                        }
-                        _ => {
-                        }
                     }
                 }
                 OptInst::None => {
@@ -2671,12 +2637,25 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
         pi = pi + 1;
     }
 
-    // Pre-allocate block labels
+    // Pre-allocate block labels. FC101: by block id, for this function only
+    // (was a module-wide map keyed "func:block", built as a string for
+    // every block and branch and never cleared)
+    self.block_labels = Vec::new();
+    g_peir_blk_vec = peir_on("blklabels");
+    if !g_peir_blk_vec && g_peir_blk_map == 0 {
+        g_peir_blk_map = HashMap_new();
+    }
     var bi: i64 = 0;
     while bi < func.blocks.len() {
         var block: BasicBlock = func.blocks.get(bi);
         var blabel: i64 = PeirEnc_alloc_label(&mut self.enc);
-        HashMap_insert(self.block_labels, pe_block_key(name, block.id), blabel);
+        while self.block_labels.len() <= block.id {
+            self.block_labels.push(0);
+        }
+        self.block_labels.set(block.id, blabel);
+        if !g_peir_blk_vec {
+            HashMap_insert(g_peir_blk_map, self.cur_func + ":" + int_to_str(block.id), blabel);
+        }
         bi = bi + 1;
     }
 
@@ -2707,13 +2686,13 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     while lk < order.len() {
         bi = order.get(lk);
         var block2: BasicBlock = func.blocks.get(bi);
-        var blabel2: i64 = HashMap_get(self.block_labels, pe_block_key(name, block2.id));
+        var blabel2: i64 = PeirGen_block_label(self, block2.id);
         PeirEnc_place_label(&mut self.enc, blabel2);
 
         self.pending_cmp_cc = -1;
         self.next_block = -1;
         if lk + 1 < order.len() {
-            self.next_block = HashMap_get(self.block_labels, pe_block_key(name, func.blocks.get(order.get(lk + 1)).id));
+            self.next_block = PeirGen_block_label(self, func.blocks.get(order.get(lk + 1)).id);
         }
         // Loop rotation (competitive OP11): a block that jumps back to a
         // loop header made only of the loop's test runs that test itself,
@@ -3776,20 +3755,9 @@ fn peir_global_ra(func: &IrFunction, module: &IrModule, frame: &mut PeStackFrame
         return used;
     }
     var ops: Vec<i64> = Vec::new();
-    // TryUnwrap's second result has a slot of its own
+    // values kept out of the xmm file (none since FC111 removed TryUnwrap,
+    // whose second result had a slot of its own)
     var fl_bad: Vec<i64> = peir_zeros(nvals);
-    var ii: i64 = 0;
-    while ii < func.insts.len() {
-        match func.insts.get(ii).inst {
-            Inst::TryUnwrap(_, okd, _, _) => {
-                peir_mark(no_reg, okd, nvals);
-                peir_mark(&mut fl_bad, okd, nvals);
-            }
-            _ => {
-            }
-        }
-        ii = ii + 1;
-    }
     // Candidates: value id -> candidate index, whether it is a local, and
     // whether it is an f64 (the xmm file)
     var cidx: Vec<i64> = Vec::new();
@@ -5192,7 +5160,7 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
 
         // --- Control Flow ---
         Inst::Jump(target) => {
-            var blabel: i64 = HashMap_get(self.block_labels, pe_block_key(func_name, target));
+            var blabel: i64 = PeirGen_block_label(self, target);
             if blabel != self.next_block {
                 PeirEnc_jmp_label(&mut self.enc, blabel);
             }
@@ -5212,10 +5180,10 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             while swi < sw_keys.len() && swi < sw_targets.len() {
                 PeirEnc_mov_imm64(&mut self.enc, PEIR_RCX, sw_keys.get(swi));
                 PeirEnc_cmp_rr(&mut self.enc, PEIR_RAX, PEIR_RCX);
-                PeirEnc_jcc_label(&mut self.enc, 0x4, HashMap_get(self.block_labels, pe_block_key(func_name, sw_targets.get(swi))));
+                PeirEnc_jcc_label(&mut self.enc, 0x4, PeirGen_block_label(self, sw_targets.get(swi)));
                 swi = swi + 1;
             }
-            var sw_dl: i64 = HashMap_get(self.block_labels, pe_block_key(func_name, sw_dflt));
+            var sw_dl: i64 = PeirGen_block_label(self, sw_dflt);
             if sw_dl != self.next_block {
                 PeirEnc_jmp_label(&mut self.enc, sw_dl);
             }
@@ -5224,8 +5192,8 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
         }
 
         Inst::Branch(cond, then, else_) => {
-            var then_label: i64 = HashMap_get(self.block_labels, pe_block_key(func_name, then));
-            var else_label: i64 = HashMap_get(self.block_labels, pe_block_key(func_name, else_));
+            var then_label: i64 = PeirGen_block_label(self, then);
+            var else_label: i64 = PeirGen_block_label(self, else_);
             var bcc: i64 = 0x5;
             // jne: the bool is not zero
             if self.pending_cmp_vid == cond && self.pending_cmp_cc >= 0 {
@@ -5431,21 +5399,12 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
             // stands in for it, emit its body at the call site.
             if args.len() == 1 && !PeirGen_is_module_fn(self, target_func) {
                 var iaoff: i64 = PeStackFrame_offset(frame, args.get(0));
-                if target_func == "p_vec_len" || target_func == "p_map_len" {
-                    // rax = [[slot] + 8]
+                // FC102: p_vec_len runs core's Vec_len (a module function,
+                // never here); p_map_len / p_map_is_empty have no stub
+                if target_func == "p_string_is_empty" {
                     PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, iaoff);
-                    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RAX, PEIR_RAX, 8);
-                    PeirEnc_mov_mem_rbp_reg(&mut self.enc, dst, PEIR_RAX);
-                    return;
-                }
-                if target_func == "p_map_is_empty" || target_func == "p_string_is_empty" {
-                    PeirEnc_mov_reg_mem_rbp(&mut self.enc, PEIR_RAX, iaoff);
-                    if target_func == "p_map_is_empty" {
-                        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RAX, PEIR_RAX, 8);
-                    } else {
-                        PeirEnc_mov_reg8_ptr(&mut self.enc, PEIR_RAX, PEIR_RAX);
-                        PeirEnc_movzx_r32_r8(&mut self.enc, PEIR_RAX, PEIR_RAX);
-                    }
+                    PeirEnc_mov_reg8_ptr(&mut self.enc, PEIR_RAX, PEIR_RAX);
+                    PeirEnc_movzx_r32_r8(&mut self.enc, PEIR_RAX, PEIR_RAX);
                     PeirEnc_test_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
                     PeirEnc_setcc_r(&mut self.enc, 0x4, PEIR_RAX);
                     // sete
@@ -6145,11 +6104,6 @@ pub fn PeirGen_gen_inst(self: &mut PeirGen, id: i64, inst: Inst, next_cond: i64,
                 PeirEnc_call_label(&mut self.enc, plabel);
             }
             PeirEnc_add_rsp_i32(&mut self.enc, 32);
-        }
-
-        Inst::TryUnwrap(_, _, _, _) => {
-            // Not fully implemented
-            PeirEnc_nop(&mut self.enc);
         }
 
         Inst::Asm(template, inputs, outputs, asm_ty) => {
@@ -8724,6 +8678,13 @@ var g_pe_inl_names: Vec<str> = Vec::new();
 var g_pe_inl_calls: Vec<i64> = Vec::new();
 var g_pe_inl_lo: Vec<i64> = Vec::new();
 var g_pe_inl_hi: Vec<i64> = Vec::new();
+/// BG503: the records' code as runs: the run being extended (start, end;
+/// -1: none yet) and the runs before it ("s:e,...", absolute offsets):
+/// block layout spreads the copies apart, and one hull around them
+/// overlapped the sibling calls (peir_inl_note writes an entry per run).
+var g_pe_inl_rs: Vec<i64> = Vec::new();
+var g_pe_inl_re: Vec<i64> = Vec::new();
+var g_pe_inl_runs: Vec<str> = Vec::new();
 
 /// BG243: the nops and records of the calls inlined into `name`, whose
 /// final IR is `func`.
@@ -8734,6 +8695,9 @@ fn peir_inl_setup(name: str, func: &IrFunction) {
     g_pe_inl_calls = Vec::new();
     g_pe_inl_lo = Vec::new();
     g_pe_inl_hi = Vec::new();
+    g_pe_inl_rs = Vec::new();
+    g_pe_inl_re = Vec::new();
+    g_pe_inl_runs = Vec::new();
     if g_iro_inl_sites.len() == 0 || !peir_on("dbginl") {
         return;
     }
@@ -8746,6 +8710,9 @@ fn peir_inl_setup(name: str, func: &IrFunction) {
         while x < g_iro_inl_sites.len() {
             var rec: str = g_iro_inl_sites.get(x);
             var tab: i64 = str_find(rec, "\t");
+            if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 1 {
+                p_eprint_str("[pe-inl] record " + int_to_str(x) + ": " + rec + "\n");
+            }
             if tab > 0 {
                 var caller: str = str_slice(rec, 0, tab);
                 var at: str = int_to_str(x);
@@ -8792,6 +8759,27 @@ fn peir_inl_setup(name: str, func: &IrFunction) {
     while r < recs.len() {
         var p: Vec<str> = str_split(recs.get(r), "\t");
         r = r + 1;
+        if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 0 {
+            // BG505: what each record holds and how much of it is generated
+            var tn: i64 = 0;
+            var tb: Vec<str> = Vec::new();
+            if p.len() > 3 {
+                tb = str_split(p.get(3), ",");
+            }
+            var tk: i64 = 0;
+            while tk < tb.len() {
+                var tkv: Vec<str> = str_split(tb.get(tk), ":");
+                if tkv.len() == 2 && HashMap_contains(present, tkv.get(0)) {
+                    tn = tn + 1;
+                }
+                tk = tk + 1;
+            }
+            var tcallee: str = "";
+            if p.len() > 1 {
+                tcallee = p.get(1);
+            }
+            p_eprint_str("[pe-inl] " + name + ": " + int_to_str(p.len()) + " fields, callee " + tcallee + " decl " + int_to_str(peir_dbg_decl_line(tcallee)) + ", " + int_to_str(tn) + " of " + int_to_str(tb.len()) + " copies generated: " + recs.get(r - 1) + "\n");
+        }
         if p.len() < 5 || peir_dbg_decl_line(p.get(1)) <= 0 {
             continue;
         }
@@ -8800,6 +8788,9 @@ fn peir_inl_setup(name: str, func: &IrFunction) {
         g_pe_inl_calls.push(str_parse_int(p.get(2)));
         g_pe_inl_lo.push(0 - 1);
         g_pe_inl_hi.push(0 - 1);
+        g_pe_inl_rs.push(0 - 1);
+        g_pe_inl_re.push(0 - 1);
+        g_pe_inl_runs.push("");
         // the body's lines without code, each before the next copy kept
         var pending: Vec<str> = Vec::new();
         var seen: i64 = HashMap_new();
@@ -8865,6 +8856,31 @@ fn peir_inl_span(ri: i64, s: i64, e: i64) {
     if e > g_pe_inl_hi.get(ri) {
         g_pe_inl_hi.set(ri, e);
     }
+    // BG503: extend the current run, or close it and start another
+    if g_pe_inl_re.get(ri) == s {
+        g_pe_inl_re.set(ri, e);
+        return;
+    }
+    peir_inl_flush(ri);
+    g_pe_inl_rs.set(ri, s);
+    g_pe_inl_re.set(ri, e);
+}
+
+/// BG503: record `ri`'s current run joins its list of runs.
+fn peir_inl_flush(ri: i64) {
+    var rs: i64 = g_pe_inl_rs.get(ri);
+    var re: i64 = g_pe_inl_re.get(ri);
+    if rs < 0 || re <= rs {
+        return;
+    }
+    var run: str = int_to_str(rs) + ":" + int_to_str(re);
+    var was: str = g_pe_inl_runs.get(ri);
+    if str_len(was) > 0 {
+        run = was + "," + run;
+    }
+    g_pe_inl_runs.set(ri, run);
+    g_pe_inl_rs.set(ri, 0 - 1);
+    g_pe_inl_re.set(ri, 0 - 1);
 }
 
 /// BG243: instruction `id`'s code [s, e) is part of an inlined body.
@@ -8872,6 +8888,9 @@ fn peir_inl_mark(id: i64, s: i64, e: i64) {
     var key: str = int_to_str(id);
     if HashMap_contains(g_pe_inl_of, key) {
         var ri: i64 = HashMap_get(g_pe_inl_of, key);
+        if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 2 {
+            p_eprint_str("[pe-inl] mark " + key + " -> record " + int_to_str(ri - 1) + " [" + int_to_str(s) + ", " + int_to_str(e) + ")\n");
+        }
         peir_inl_span(ri - 1, s, e);
     }
 }
@@ -8923,16 +8942,34 @@ fn PeirGen_inl_nops(self: &mut PeirGen, func: &IrFunction, id: i64) {
 
 /// BG243: the function's inlined calls with code, in g_nat_dbg_inl's
 /// format: "I", callee, call line, the callee's `fn` line, start and end
-/// from the function's start `fstart`.
+/// from the function's start `fstart`; a call whose code is in several
+/// runs has a line per run (BG503).
 fn peir_inl_note(fstart: i64) -> str {
     var out: Vec<str> = Vec::new();
     var i: i64 = 0;
     while i < g_pe_inl_names.len() {
         var lo: i64 = g_pe_inl_lo.get(i);
         var hi: i64 = g_pe_inl_hi.get(i);
+        if str_len(peir_env_or_empty("FID_PE_INL_TRACE")) > 0 {
+            p_eprint_str("[pe-inl] note " + g_pe_inl_names.get(i) + " [" + int_to_str(lo) + ", " + int_to_str(hi) + ") fn at " + int_to_str(fstart) + " runs " + g_pe_inl_runs.get(i) + "\n");
+        }
         if lo >= fstart && hi > lo {
             var callee: str = g_pe_inl_names.get(i);
-            out.push("I\t" + callee + "\t" + int_to_str(g_pe_inl_calls.get(i)) + "\t" + int_to_str(peir_dbg_decl_line(callee)) + "\t" + int_to_str(lo - fstart) + "\t" + int_to_str(hi - fstart));
+            // BG503: one entry (a DW_TAG_inlined_subroutine, an
+            // S_INLINESITE) per run of its code, not one hull around them:
+            // block layout spreads the copies apart, and the hull overlapped
+            // the sibling calls and the caller's own code
+            peir_inl_flush(i);
+            var head: str = "I\t" + callee + "\t" + int_to_str(g_pe_inl_calls.get(i)) + "\t" + int_to_str(peir_dbg_decl_line(callee)) + "\t";
+            var rl: Vec<str> = str_split(g_pe_inl_runs.get(i), ",");
+            var q: i64 = 0;
+            while q < rl.len() {
+                var se: Vec<str> = str_split(rl.get(q), ":");
+                q = q + 1;
+                if se.len() == 2 && str_parse_int(se.get(0)) >= fstart {
+                    out.push(head + int_to_str(str_parse_int(se.get(0)) - fstart) + "\t" + int_to_str(str_parse_int(se.get(1)) - fstart));
+                }
+            }
         }
         i = i + 1;
     }
@@ -9990,104 +10027,6 @@ pub fn pe_ir_generate_flat(module: IrModule, panic_handler: str) -> ResultBytes 
         return ResultBytes::Err(c_vec1("bare-metal build: no OS or C library to provide: " + str_join(names, ", ")));
     }
     return ResultBytes::Ok(bytes);
-}
-
-/// `fid emit --elf` (release F4, first step): a static Linux x86-64
-/// executable from the same machine code as the Windows and bare builds.
-/// For now it is the bare build's runtime (print, heap, panic, exit through
-/// Linux system calls), so a program built without the stdlib runs; the
-/// stdlib needs the runtime of stdlib/pe_runtime on Linux (what is left).
-/// Layout: ELF header and one program header, then at 0x401000 the flat
-/// binary ([code][data], entered at its first byte), one RWX segment.
-pub fn pe_ir_generate_elf(module: IrModule) -> ResultBytes {
-    g_pe_elf = true;
-    var saved_load: i64 = g_pe_bare_load;
-    g_pe_bare_load = 0x401000;
-    var flat_res: ResultBytes = pe_ir_generate_flat(module, "");
-    g_pe_elf = false;
-    g_pe_bare_load = saved_load;
-    match flat_res {
-        ResultBytes::Err(e) => {
-            return ResultBytes::Err(e);
-        }
-        ResultBytes::Ok(flat) => {
-            var out: Vec = Vec::new();
-            var total: i64 = 0x1000 + flat.len();
-            // ELF header
-            out.push(0x7F);
-            out.push(0x45);
-            out.push(0x4C);
-            out.push(0x46);
-            out.push(2);
-            out.push(1);
-            out.push(1);
-            out.push(0);
-            // 64-bit, LE, v1, SysV
-            out = pe_push_u64(out, 0);
-            // padding
-            out.push(2);
-            out.push(0);
-            // ET_EXEC
-            out.push(0x3E);
-            out.push(0);
-            // EM_X86_64
-            out = pe_push_u32(out, 1);
-            // e_version
-            out = pe_push_u64(out, 0x401000);
-            // e_entry
-            out = pe_push_u64(out, 64);
-            // e_phoff
-            out = pe_push_u64(out, 0);
-            // e_shoff
-            out = pe_push_u32(out, 0);
-            // e_flags
-            out.push(64);
-            out.push(0);
-            // e_ehsize
-            out.push(56);
-            out.push(0);
-            // e_phentsize
-            out.push(1);
-            out.push(0);
-            // e_phnum
-            out.push(64);
-            out.push(0);
-            // e_shentsize
-            out.push(0);
-            out.push(0);
-            // e_shnum
-            out.push(0);
-            out.push(0);
-            // e_shstrndx
-            // PT_LOAD: the whole file at 0x400000, read/write/execute
-            out = pe_push_u32(out, 1);
-            // p_type
-            out = pe_push_u32(out, 7);
-            // p_flags RWX
-            out = pe_push_u64(out, 0);
-            // p_offset
-            out = pe_push_u64(out, 0x400000);
-            // p_vaddr
-            out = pe_push_u64(out, 0x400000);
-            // p_paddr
-            out = pe_push_u64(out, total);
-            // p_filesz
-            out = pe_push_u64(out, total);
-            // p_memsz
-            out = pe_push_u64(out, 0x1000);
-            // p_align
-            while out.len() < 0x1000 {
-                out.push(0);
-            }
-            var i: i64 = 0;
-            while i < flat.len() {
-                out.push(flat.get(i));
-                i = i + 1;
-            }
-            return ResultBytes::Ok(out);
-        }
-    }
-    return ResultBytes::Err(c_vec1("unreachable"));
 }
 
 /// `fid emit --uefi` (roadmap Phase 16): a UEFI application, a PE32+ image

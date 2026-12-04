@@ -2803,6 +2803,9 @@ names are the reference.
       Verified Nov 29 with the fid built from the tree (build/cn-surface/fid-
       cn2.exe): test_bg241_select_sentinel_value matches its expected output
       on run, emit, --nat and ccompile.
+      Dec 3 (CN70): a `select` without `default` now waits until a case is
+      ready (`timeout(ms) => { }` bounds the wait). The BG241 test still
+      passes on run, ccompile, emit and --nat with build/shared/fid-dev.exe.
 ## Found while fixing the Nov 25 batch (TL2/TL4/TL5, the six bugs)
 
 - [x] BG242. **The type checker accepts a `str` for an `i64` parameter.**
@@ -10004,7 +10007,8 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       runtimes return the null str (BG231). **Fixed Dec 1:** a negative
       length returns `pe_null_str()`. The test prints true on ccompile,
       emit and `--nat`.
-- [ ] BG503. **pe_ir's DWARF gives an inlined call the hull of its code as
+- [x] BG503. **pe_ir's DWARF gives an inlined call the hull of its code as
+      **Fixed Dec 3:** pe_ir writes one DW_TAG_inlined_subroutine (and one S_INLINESITE) per contiguous run of an inlined call (peir_inl_flush), so siblings no longer overlap. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): tests/nattools/pe_dbg_vars_check.sh 20 passed, 0 failed; llvm-dwarfdump --verify: no errors.
       one range, overlapping its siblings.** Found Dec 1 by
       tests/nattools/pe_dbg_vars_check.sh (19 passed, 1 failed, with the
       v0.8.8-unstable fid as with a fid built from the tree):
@@ -10018,7 +10022,8 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       range per run of the copies' instructions (pe_ir.fd's inline notes
       carry their ids). The PDB is not affected: pdb.fd's S_INLINESITE
       keeps only the rows of the callee's own lines in the hull (BG243).
-- [ ] BG504. **`Vec<u64>.sort()` sorts as signed on every backend.** Found
+- [x] BG504. **`Vec<u64>.sort()` sorts as signed on every backend.** Found
+      **Fixed Dec 3:** core.fd Vec_sort_u64 (bit 63 flipped around the existing sort, the radix path kept), chosen by the lowering for u64 elements. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): test_bg504_vec_u64_sort on run, ccompile, emit, --nat.
       Dec 2 by the CN27 work (sorting speed): the lowering calls `Vec_sort`
       for every integer element type, and only the HashMap path for u64
       keys uses the unsigned comparison, so values of 2^63 and above sort
@@ -10026,7 +10031,8 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       unsigned type at 64 bits) to an unsigned sort, in core's Vec_sort by
       its element code or in the lowering; a test with values above 2^63 on
       run, ccompile, emit and --nat.
-- [ ] BG505. **pe_ir's `-g` build records 1 of the 4 inlined calls of
+- [x] BG505. **pe_ir's `-g` build records 1 of the 4 inlined calls of
+      **Fixed Dec 3:** the cause was nat_enc.fd nat_dbg_put_inl, where 2b0eacaf left a raw newline and tab in two literals (BG507); the escapes are back. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): all 4 inlined calls of test_pe_dbg_vars.fd recorded, pe_dbg_vars_check 20/20.
       test_pe_dbg_vars.fd.** Found Dec 2 verifying BG243: `fid emit
       tests/bootstrap/test_pe_dbg_vars.fd -g` gives 4 DW_TAG_inlined_subroutine
       entries (scale, area twice, count_bytes) with the build of Dec 1 21:51
@@ -10044,3 +10050,33 @@ built from the Nov 28 tree (fb8/fb9). Reproducers are in the entries.
       (it writes what the DWARF has). Next: bisect the Dec 2 changes to
       lower.fd/parser.fd/typechecker.fd with one build each, or print
       g_iro_inl_sites and the copies' ids at peir_inl_setup.
+- [x] BG506. **`.len()` on a global `str` returns a wrong value.** Found
+      **Fixed Dec 3:** Lowerer_infer_expr_ast_type now types a global by its declaration (global_ast_types), so `.len()` and the other str/Vec/HashMap methods on a global take the right path. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): test_bg506_global_str_method on run, ccompile, emit.
+      Dec 3 by the XT93 work (it silently disabled the bare-metal
+      @panic_handler: nat_panic_hook read the handler's name through it).
+      `pub var g: str = ""; … g = "lit"; println(int_to_str(g.len()));`
+      prints 5064654320496300545 on `fid run` and 5064654320496300546 on
+      `emit` (a heap string gives 0); `str_len(g)`, `==` and `.len()` on a
+      local copy (`val c: str = g; c.len()`) all give 3. The method call
+      on a global does not load the global's value before the length
+      read (front end or lowering). Worked around in nat_ir.fd
+      nat_panic_hook (a local copy); the compiler bug is open.
+      Test (to add with the fix): the three prints above, 3 3 3 on run,
+      ccompile and emit.
+
+- [ ] BG507. **A string literal that spans a raw line break did not act as
+      `\n` in an imported compiler module.** Found Dec 3 behind BG505:
+      commit 2b0eacaf left `nat_dbg_put_inl` (compiler/nat_enc.fd) with a raw
+      newline and a raw tab inside two literals where `"\n"` and `"\t"` had
+      been; built into fid, the debug-info note then held one line, not one
+      per inlined call (proved on a scratch copy; restoring the escapes fixed
+      it). The same pattern was found and turned back into escapes on Dec 3
+      at compiler/ast.fd:321, typechecker.fd:16900, compiler.fd:3798 and
+      comptime_eval.fd:1272. About 75 other literals in compiler/ and
+      stdlib/ still span a raw line break (most since before 2b0eacaf; a
+      scan is the scratch script scan_raw.py of this session), and most
+      of them only print. Left: find why the line break was not a newline
+      there (a CRLF checkout giving `\r\n`, or how imported modules are
+      read or cached), then either make a raw line break in a literal
+      always mean `\n`, or reject it with a Fix line and convert the rest.
+

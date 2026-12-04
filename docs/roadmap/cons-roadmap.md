@@ -452,7 +452,7 @@ run and a Mac run are recorded, and no row of the miscompile log is open.
       backend, 0 rules switches)", exit 0, on the dev machine. Left for
       the entry's full proof: a green `gates` job on a push (CN3).
 
-- [ ] CN18. The miscompile log has no open row (M).
+- [~] CN18. The miscompile log has no open row (M).
       Today: `docs/verification/miscompile-log.md` lists 14 of its 22
       wrong-code rows as open (M1, M3, M4, M7, E1, M12 to M14, M20 to M25),
       several "fix written" and none of those in a built compiler; 3 of 5
@@ -464,6 +464,36 @@ run and a Mac run are recorded, and no row of the miscompile log is open.
       Done when: every row has a test that passes on every backend or is
       reclassified with the reason; no row says open; VF10, VF19 and RL18
       close; the two sentences of the reference are corrected (CN83).
+      Dec 3: partly. One row stays open: D20, `i128`/`u128` computed on
+      64 bits (`compiler/ir.fd` maps them to `IrType::I64`, known-bugs
+      2c.10; every backend works on one word), a redesign. Every other row
+      is fixed with a named test or closed with the reason; the RL4 gate
+      checks 90 fixed entries, 0 without a test. With build/tf-fix the
+      repros of all rows and the 111 conformance/bootstrap tests the log
+      names were run on run, ccompile, emit and `--nat` first; the rows
+      that still failed were fixed: M20 (`as dyn` copies the struct,
+      lower.fd), OW4 (a bare `{ }` block drops its variables, lower.fd), N1
+      (a shadowed module function read as a value is renamed too,
+      compiler.fd/mono.fd), `for` over a `str` (ran no iteration; now a
+      type error, typechecker.fd; M13's repro used one), C5 (region
+      arena out of memory: panic, exit 1, codegen_c.fd), C7 (pe_runtime
+      connect cut by a timeout block; https.fd bounds its connect).
+      Checked with build/shared/fid-dev.exe (tree of Dec 3 20:47):
+      tests/verify/bugs plus the five test_cn18_* tests 48 of 49 on the
+      four backends (d20 fails); c7_connect_blackhole.fd on ccompile, emit
+      and nat (cut at 2.0 s; emit took 21 s before); leak gate 21 of 22
+      (rc_auto fails the same with build/tf-fix; ow2, ow3, ow4, ow6 new and
+      pass); conformance on run 1,853 of 1,856 (no new failure);
+      tests/bootstrap on run 2,571 of 2,648, 14 fixed and 1 new failure
+      (test_lang_features walked a str, changed to `str_bytes`); `fid
+      check` of tests/bootstrap: no test newly rejected but
+      test_cn18_for_str_fail and test_sandbox_crypto_fail (another goal's
+      capability check); `check compiler/main.fd` clean. VF10 closed, VF19
+      and RL18 notes; reference §4.6 and §13.3 corrected (D21, D22), §5.4,
+      §5.1 and the dyn bullet of §2 updated. Not run: C6's clock jump and
+      C7's Linux partition (no C compiler in WSL here). Left: D20; dyn
+      values are not freed (proposal 0009: test_trait_object --leaks 4
+      blocks, was 2).
 
 - [x] CN19. A compiler run is deterministic (S).
       Today: known bug 2 (AGENTS.md): type checking the self-hosted
@@ -526,6 +556,14 @@ of Rust on every program, with spreads under 10%.
       rbp, two callee-saved registers saved and restored, 0xc0 bytes:
       pe_ir saves with movs into a frame it always builds) and a quiet
       machine for the verdict.
+      Dec 2 evening, quiet machine (benchmarks.md, "Dec 2, 2026
+      (evening)"; fid-cg3 built from the working tree, best of 5): fib
+      pe_ir 0.547 -> 0.252 s, `--nat` 0.523 -> 0.296; with tailacc and
+      deadalloca off the same compiler gives 0.542. Rust 0.180: 1.40x on
+      pe_ir, 1.65x on `--nat`. Not done: 1.25x needs the per-call frame
+      made smaller (the leaf-ish recursive call still builds rbp, saves
+      two callee-saved registers and reserves 0xc0 bytes) and
+      `bench/check.sh` run.
       Today: 0.77 to 0.95 s against Rust's 0.39 to 0.61 s (Nov 28, loaded
       machine); 1.34 against 0.53 on Nov 2. The release roadmap's target
       was 1.0 s. Rust's release build drops the overflow check Fides keeps,
@@ -549,6 +587,11 @@ of Rust on every program, with spreads under 10%.
       the header checks hoisted out of the loops. Left also: `--nat` still
       calls nat_c_sqrt (a new machine op on three targets) and spectral on
       `--nat`.
+      Dec 2 evening, quiet machine (benchmarks.md, "Dec 2, 2026
+      (evening)"): spectral 0.211 s pe_ir, 0.621 `--nat`, Rust 0.160:
+      1.32x on pe_ir (within the goal), 3.83x on `--nat`; nbody pe_ir
+      1.292 -> 1.115 (sqrtsd), `--nat` 1.011, Rust 0.160: 6.97x and
+      6.28x. Not done: nbody on both backends and spectral on `--nat`.
       Today: on Nov 17, native 4.17 s and 2.30 s against Rust's 0.55
       and 0.61; through C 2.53 and 0.79. MI14 put floats in float registers on
       every target after those runs; neither was re-measured.
@@ -570,6 +613,12 @@ of Rust on every program, with spreads under 10%.
       (each get/set re-reads the Vec header and re-checks code, capacity
       and type words: about 45 instructions a swap), `--nat`'s loop, TG11
       and OP22 (not touched).
+      Dec 2 evening, quiet machine (benchmarks.md, "Dec 2, 2026
+      (evening)"), Rust in the same session: loop pe_ir 1.378 s against
+      1.392 (0.99x, within), `--nat` 3.647 (2.57x); fannkuch pe_ir 4.285
+      -> 3.634 (1.99x), `--nat` 4.675 -> 4.472 (2.44x); sieve pe_ir 0.128,
+      `--nat` 0.731 -> 0.120, Rust 0.045 with a spread of 1422% (2.5 to
+      2.8x on the best run). Only the loop on pe_ir meets 1.5x.
       Today: on Nov 17, fannkuch native 11.40 s against Rust 4.85.
       MI14:
       `--nat` is 2.34x slower than pe_ir on the counted loop and 3.56x on
@@ -693,6 +742,17 @@ of Rust on every program, with spreads under 10%.
       Far from 1.15x; fileread, sort and strings are the runtime's
       (pe_runtime) and the rest is code generation. MI5/MI14/MI17/RA1 not
       touched.
+      Dec 2 evening, quiet machine (benchmarks.md, "Dec 2, 2026
+      (evening)"): fid-cg3's `emit` over release fid's `ccompile` (zig
+      cc): compiler 1.66, fileread 3.99, hash 1.45, json 1.49, regex 1.66,
+      sort 1.26, strings 1.73; none within 1.15. Found: the working tree's
+      C generator (codegen_c.fd, uncommitted, not this goal's change) puts
+      a trace-frame push/pop and a line store in every function
+      (`__p_trace_push`, against AGENTS.md known bug 15), which makes its
+      own `ccompile` builds 1.6 to 2.4x slower (fib 0.372 -> 0.838 s) and
+      fails tests/conformance/s2_1_never_in_value_position.fd on ccompile
+      ("use of undeclared identifier 'v15'"); `ccompile` also picks gcc
+      before zig cc when gcc is on the PATH (WinLibs gcc: fib 3.06 s).
       Today: on every program of the real-work set native (pe_ir) is
       slower than through C: compiler 0.97 against 0.63, JSON 2.42 against
       1.62, regex 4.42 against 2.61. MI5: 1,331 programs compared, 1,287
@@ -750,6 +810,9 @@ of Rust on every program, with spreads under 10%.
       traced). What is left is the decision the entry names: widen them to
       the shapes these programs have, or retire both; defaulting them as
       they are buys nothing measurable.
+      Dec 2 evening: the same with fid-cg3 (the Dec 2 working tree):
+      "vecsroa 0 Vecs to stack slots, soleown 0 vec_own calls removed" in
+      all 22 programs. Not done: the decision above and CN4's suite run.
 
 - [~] CN32. Profile-guided builds pay, measured (M).
       Today: `run --profile` and `emit --profile-use` exist. OP30 is done
@@ -784,6 +847,13 @@ of Rust on every program, with spreads under 10%.
       machine, and why less inlining makes pidigits faster on pe_ir (a sign
       that inline2 without a profile inlines cold calls that cost pe_ir's
       allocator registers).
+      Dec 2 evening, quiet machine (benchmarks.md, "Dec 2, 2026
+      (evening)"; fid-cg3, the same profiles, best of 3): pe_ir pidigits
+      9.781 -> 6.711 s (0.69, spreads 3-4%), the other eight 0.99 to
+      1.03; `--nat` nbody 0.94, mandelbrot 0.97, the rest 0.99 to 1.03.
+      So the game set gains on one program of nine (pidigits on pe_ir, by
+      31%), and the rest does not move. Not done: the suite with
+      `FID_IROPT_ON=all` and the per-pass verdicts.
       Done when: with a profile the game set improves by a stated amount,
       or this entry says that it does not, with numbers; the suite passes
       with every opt-in optimizer pass on (`FID_IROPT_ON=all`); the passes
@@ -1324,7 +1394,7 @@ qualify` can say QUALIFIED for a program that meets every rule.
       s2_1_given_run_time_check_panics, s2_1_given_constant_violation,
       s2_1_given_two_conditions, s2_1_given_second_condition.
 
-- [ ] CN51. Nothing is accepted and ignored (M).
+- [~] CN51. Nothing is accepted and ignored (M).
       Today: the parser or the checker accepts, and nothing gives a
       meaning to: `yield e` ("no-op for now", lower.fd:22466; EV4),
       `#[…]` attributes (reference §2.12), `@test` (its name is read in
@@ -1361,6 +1431,41 @@ qualify` can say QUALIFIED for a program that meets every rule.
       Left: `use m { a, b }` (the list is recorded at import time and limits
       nothing — selective visibility is resolution work, not a rejection),
       `?.f` on None, an unhandled `do`.
+      Dec 3 (tested on build/shared/fid-dev.exe of 21:06): `use m { a, b }`
+      limits: a pub item of `m` named by no list is a visibility error
+      with a Fix line (typechecker.fd "CN51: import lists":
+      tc_note_use_lists, TypeChecker_check_use_list, called from
+      check_visibility and check_item_visible); a whole-module `use m;`
+      or `{*}` of the same module wins; a name the module does not define,
+      an empty `{ }` and a list on `core` are errors (parser.fd
+      parse_use). `e?.f` is an `Option` of the field (`None` when `e` is
+      `None`): the parser desugars it to a match (parse_postfix; the rest
+      of the postfix chain and `?.m()` go inside the Some), so `?? d`
+      gives the default (bootstrap test_optional_chain, the four bg182
+      tests updated). `break v` in a `loop` statement is an error too (the
+      value was discarded); a bound `loop` keeps it. An uncovered `do` is
+      CN69's (done there). `yield`: CN68. Conformance tests: s2_9_list_*
+      (8), s4_5_optional_chain_* (7), s5_4_loop_break_value_discarded,
+      s1_4_yield_*. Shared build: the whole tests/conformance on run 1,853
+      of 1,856 (the 3 failures, s10_5_select_wait_cancellable,
+      s10_5_typed_chan_struct and s2_3_ref_self_trait, are not CN51's), my
+      tests on run, ccompile, emit and --nat; `check compiler/main.fd`
+      clean. It found a bug that was there before CN51 and that `a?.s ?? ""`
+      on a str hits: the let's type leaked into the left side of `??`, and
+      a match there dropped its Option temporary as a str. Fixed in
+      lower.fd (Expr::Coalesce clears let_hint for the left side); not yet
+      in a built compiler. Two more lowering bugs found, not fixed:
+      `match q.b { Some(w) => w.y }` on an `Option<Point>` struct field
+      reads w.y as w.x; `p.s.len()` on a str field gives garbage (run) or 0
+      (C).
+      Dec 3 evening (build/shared2/fid-dev.exe of 22:39, which has the Coalesce
+      fix): test_bg182_optional_float_field, test_bg182_optional_field,
+      test_optional_chain and every s4_5_optional_chain_* pass on run,
+      ccompile, emit and --nat. Left, the one thing: reference §11's `@sync`
+      row (an annotation recorded in `sync_structs` that no check reads,
+      "not implemented", `s11_sync_struct_accepted.fd`): accepted and
+      ignored, so the Done-when sentence on §1 to §13 does not hold yet
+      (CN83 decides it).
 
 - [ ] CN52. Threads share only what is `@send`; locks are typed (M).
       Finishes BG235; decides BG256.
@@ -1870,7 +1975,7 @@ Go and Zig programmers expect.
       of the 1,679 (a first build rejected 16: arrays of integer literals
       typed [i8; n], bare Vecs passed on, char arithmetic; all fixed).
 
-- [ ] CN67. Struct and enum declarations as expected (M).
+- [x] CN67. Struct and enum declarations as expected (M).
       Today: no shorthand `Point { x, y }`; "a field left out is not
       reported" in a literal (reference §2.2); no struct-like variants
       (`V { x: i64 }`), no explicit discriminants (`A = 1`), no tuple or
@@ -1888,7 +1993,44 @@ Go and Zig programmers expect.
       LEFT: the rest of the entry -- shorthand literals, struct-like
       variants, tuple/unit structs, &self, the missing-field error.
 
-- [ ] CN68. `yield`, or no `yield` (M). Finishes EV4.
+      Dec 3: done. The forms themselves were already in the tree (parser
+      desugars, `pd_cn67_prescan`; the typechecker's
+      TypeChecker_check_struct_missing names the field: "the literal of
+      struct 'Point' leaves out 'y', which has no default"). Added: `q.0.1`
+      (lexer.fd read_field_index: digits after `.` are a field index, not
+      a float); `x.N` is always field `_N`, and on a tuple it is a type
+      error with the old text (typechecker.fd tc_field_access_msg);
+      `&self`/`&mut self` in `cap` method declarations; tuple and unit
+      structs and struct-like variants of an imported module, made and
+      matched from the importing file (parser.fd pd_cn67_import, used at
+      the re-parse after the imports in compiler.fd; a module importing
+      another's is not re-parsed, reference §2.2 says so); a write through
+      `&mut self` in a generic impl was lost (also with `self: &mut
+      Self`, before CN67 too: parser.fd pd_generic_self now types `&Self`
+      receivers as `&Cell<T>`); `fid fix` writes a method's `self: &T` /
+      `self: &mut T` as `&self` / `&mut self` when T is its block's type or
+      `Self` (lsp.fd fix_ref_self_fixes, main.fd cmd_fix; all at once, kept
+      when the errors do not grow). Checked with the shared builds of Dec
+      3 (build/shared, build/shared2): the 20 CN67 conformance tests (12
+      of Nov 30, 8 new: s2_2_tuple_struct_field_index,
+      s2_2_tuple_struct_other_module, s2_2_unit_struct_other_module,
+      s2_3_struct_variant_other_module, its _missing_field_rejected,
+      s2_3_discriminant_other_module, s2_3_ref_self_trait,
+      s2_2_tuple_index_on_tuple_rejected; module _modules/conf_cn67.fd)
+      pass on run, ccompile, emit and nat, 20 of 20 each;
+      tests/tooling/cn67-fix-ref-self-check.sh passes (5 rewrites, the
+      free function's `self: &Rect` kept, same output, second fix finds
+      nothing); tests/conformance on run 1,853 of 1,856 (build/tf-fix
+      1,783; no test passing there fails; the 3 failures are s2_3_ref_self_trait
+      before the pd_generic_self fix, s10_5_typed_chan_struct (EV6) and
+      s10_5_select_wait_cancellable); `check compiler/main.fd` clean. `fid
+      check` of 4,951 files against release/fid.exe: no stdlib module or
+      test that should be accepted leaves out a field (0 fixed); the
+      newly rejected ones are other goals' `_fail` tests, grpc_infer.fd
+      (`pb_skip` ambiguous, not CN67) and one load timeout. `.N` on a plain
+      tuple stays an error (reference §4.4, §5.1).
+
+- [x] CN68. `yield`, or no `yield` (M). Finishes EV4.
       Today: `yield e` evaluates `e` and goes on ("no-op for now",
       lower.fd:22466); the type checker gives it `!` (typechecker.fd:25101). EV4 is not started.
       Done when: either `yield` suspends a task there and the value
@@ -1898,8 +2040,20 @@ Go and Zig programmers expect.
       Nov 29 (in the tree): the second way: `yield` is a parse error that says
       what to write (a Vec, a channel, `task_yield()`); nothing in the stdlib
       or the tests used it. Left: the edition-2027 removal of the word.
+      Dec 3 (done, build/shared/fid-dev.exe of 21:06): in edition 2027
+      `yield` is an ordinary name. The lexer turns the Yield token into an
+      identifier when the file's `#[edition(N)]`, or else the default
+      edition (`--edition=`, ark.toml), is 2027 or later (lexer.fd
+      lex_edition_words, lex_set_default_edition; set in main.fd and
+      compiler.fd before lexing). In 2026, `yield` is still the parse error
+      that says what to write, and that it is a name in 2027. The library AST
+      cache, the import cache, the in-process modcache and the incremental
+      build key include the edition (compiler.fd, inc.fd). Tests
+      s1_4_yield_name_in_2027.fd and s1_4_yield_reserved_in_2026.fd pass
+      on run, ccompile, emit and --nat; reference §1.4 and §10.2 and
+      stability.md say so.
 
-- [ ] CN69. Effect handlers carry typed values (M). Finishes EV25.
+- [x] CN69. Effect handlers carry typed values (M). Finishes EV25.
       Today: every name a handler binds is `i64` (typechecker.fd:22816),
       `cont` too (22821); the lowerer allocates `i64` slots (lower.fd:8619, :14120); EV25 notes that `do` cannot return a value and
       restricts `resume` to once.
@@ -1907,8 +2061,29 @@ Go and Zig programmers expect.
       has the value `resume` gives; a `do` that no handler covers is a
       compile-time error or a panic naming the operation; whether `resume`
       may run more than once is defined in the reference and tested.
+      Dec 3 (done, build/shared/fid-dev.exe of 21:06): handler parameters
+      take `name: Type` and the handler `-> T` (parser.fd; EffectHandler
+      `ptypes`/`ret` in ast.fd, ast_ser.fd, mono.fd, compiler.fd); an
+      unwritten type is the first `do`'s argument type. `val x = do E.op(..);`
+      and `x = do E.op(..);` take the value `resume` gives (typed by `-> T`,
+      the variable, or the first resume). typechecker.fd
+      TypeChecker_check_handle/_check_do/_check_resume: an uncovered `do` is
+      an error (a closure, another function, a handler's own body go
+      outward); `resume` at most once per `do`, checked statically
+      (TypeChecker_hx_resume_count: one per path through if/match; loops,
+      closures, inner blocks rejected); lower.fd binds parameters and the
+      value as typed `val`s at the in-place resume (owned, dropped), and a
+      `do` the lowerer still finds uncovered panics "no handler for effect
+      operation E.op". Reference §9.4 rewritten. Tests: 25 new
+      tests/conformance/s9_4_*.fd, all 29 s9_4 + s9_1_user_effect_name +
+      s1_4_kw_local_do pass on run, ccompile, emit and nat;
+      tests/leaks/effect_values.fd (str, Vec, struct through do/resume)
+      every block freed, same output on ccompile/emit/--nat;
+      reference-check 0 problems; `check compiler/main.fd` clean. Not in
+      scope (EV25): multi-shot or escaping continuations, declared ability
+      types, effect polymorphism.
 
-- [ ] CN70. `select` waits (M). Finishes BG241.
+- [x] CN70. `select` waits (M). Finishes BG241.
       Today: `Lowerer_lower_select_stmt` (lower.fd:11613–11752) polls each
       case once with `p_chan_try_recv`, runs `default`, or falls through
       when there is none: a `select` without `default` waits for nothing.
@@ -1917,6 +2092,41 @@ Go and Zig programmers expect.
       on the interpreter too; `timeout(ms) => { }` bounds the wait;
       reference §10.5 says both; conformance tests; BG241 closes in a
       built compiler.
+      Dec 3: done in lower.fd `Lowerer_lower_select_stmt`, using existing
+      builtins only. With no `default`, a round of polls that finds
+      nothing is followed by `p_co_yield` for the first 64 rounds
+      (SELECT_WAIT_YIELDS), then `p_co_sleep(1)` per round, and the cases
+      are polled again. When `p_co_sleep` returns 1 (the token of an
+      enclosing timeout block or a cancelled task), the select ends with
+      no case run. `timeout(ms) => { }`: parser.fd (one at most, not
+      beside `default`), typechecker.fd (ms an integer), and a SelectCase
+      whose variable is ast.fd `select_timeout_var()`. The deadline is
+      `p_clock_mono_ms()` + ms, fixed at the start and checked after each
+      round of polls, so a ready case wins and `timeout(0)` polls once.
+      Reference §10.5 states the rules. 11 new conformance tests
+      (s10_5_select_*). With build/shared/fid-dev.exe (Dec 3 21:06):
+      10 of the 11 pass on run, ccompile, emit and --nat.
+      s10_5_select_wait_cancellable passes on ccompile, emit and --nat
+      but hangs on run: interp.fd read a timeout block's token only from
+      its shared table, while the token is p_malloc'd in flat memory, so
+      the deadline was 0 to the interpreter. The fix
+      (`Interpreter_tok_word`) is in the tree, not yet in a build.
+      Also with that build:
+      - test_bg241_select_sentinel_value, test_channels_select,
+        test_select_cases, test_select_case_slots, test_select_var_shadow
+        and test_task_interleave pass on all four backends.
+      - CPU check: a select waiting 2 s for a thread, then a task waiting
+        2 s for main: about 4.4-4.6 s wall, 0-31 ms CPU on ccompile,
+        emit and --nat.
+      - Whole conformance on run: 1,853 of 1,856. The 3 failures are
+        s10_5_select_wait_cancellable (above) and two that failed the
+        same with build/tf-fix (s10_5_typed_chan_struct,
+        s2_3_ref_self_trait).
+      Dec 3 evening, build/shared2/fid-dev.exe (22:39, has the interp.fd
+      fix): every s10_5_select_*.fd (s10_5_select_wait_cancellable
+      included), test_timeout_block, test_task_token_chain and
+      test_task_interleave pass on run, ccompile, emit and --nat (run by
+      the main session).
 
 - [ ] CN71. Every keyword earns its place (M).
       Today: 78 reserved words, 15 of them type names; `move` and `where`
@@ -1990,6 +2200,54 @@ run somewhere else without the source saying so.
       tests cover it.
 
       Closed Dec 1: the strengthened `tests/tooling/cn73-panic-place-check.sh` now requires the panic site and every frame as `<fn> at <file>:<line>` on all four backends; it exits 0 with `build/cn73/fid-cn73.exe` for overflow, indexing, explicit panic and division (`build/cn73-final-check2.log`). The C backend now keeps a thread-local logical Fides frame chain in generated code, so inlining or missing physical C frames cannot erase the user's function and line; the embedded-library longjmp path clears the chain before unwinding. A Linux x86-64 native build of `tests/tooling/cn73/call.fd` prints the same exact site and frames (`check` line 13, `main` line 20). Recorded hello byte cost of the C-path implementation against the immediately preceding compiler: generated C 1,949,442 -> 2,419,444 bytes and the ccompile executable 480,768 -> 648,192 bytes; pe_ir `emit` remains 221,021 bytes and `--nat` 237,870 bytes. CE7's trace requirement is covered by the strengthened 4-program x 4-backend harness; the C implementation does use a small logical-frame push/pop per generated function call, which is the honest cost of making the release-C trace independent of physical-frame inlining.
+      Dec 3: back to partly done. That push/pop was not small: `ccompile` of
+      fib 0.37 -> 0.86 s, the counted loop 1.61 -> 2.73 s, regex 0.78 ->
+      1.87 s (the codegen agent's quiet-machine run of Dec 2), and AGENTS.md
+      known bug 15 forbids per-call bookkeeping in generated C. The frame
+      records are now written only with `-g` (codegen_c.fd gen_function,
+      `g_c_dbg`, which already gave -g the per-call frame record of CE8);
+      without -g `__p_trace_top` stays 0 and the trace comes from the
+      machine stack as before: the place keeps its line
+      (`Panic: ... at f.fd:7 in `), each frame its file (`    main (f.fd)`).
+      With a fid built from the tree (build/tf-fix, Dec 3):
+      cn73-panic-place-check.sh 96 of 96 (a `cg` lane, `ccompile -g`,
+      checks every frame's line; the `c` lane the place's line and main's
+      file); `ccompile` fib 0.32 s, loop 1.70 s, same output. The same
+      commit had stopped declaring the C variables of void and never
+      values, and `if c { x } else { die() }` read one
+      (s2_1_never_in_value_position on ccompile: "undeclared identifier
+      'v15'"): declared again, 4 of 4 backends pass.
+      Left: each frame's line on the C path without -g and with no
+      per-call work (a table from return addresses to lines, as pe_ir and
+      nat_ir have).
+      Done Dec 3 evening: that table. codegen_c.fd writes `P_L(line, fn)`
+      before each call (Call, CallPtr, DynCall) and `P_L(-1, fn)` at each
+      function start: an `__asm__ volatile` with no instruction that puts
+      a 12-byte row {label - ., line, fn} into section `__p_lt` (ELF "aR"
+      under clang so gc-sections keeps it; COFF `__p_lt$m` between
+      `$a`/`$z` sentinels). At a panic `__p_logical_frames` maps each
+      return address to the highest row below it in its function; a row
+      of another function is a frame the C compiler inlined, shown as its
+      own (walked down to its start row). Rows with GCC/clang on x86-64
+      and AArch64, ELF or clang-COFF; none with tcc, cl, mingw GCC (no
+      `.pushsection`), macOS, wasi or FID_C_LT_OFF=1: frames then show
+      their file, inlined code its caller's frame. Known limit: two
+      identical calls the C compiler tail-merges (two `p_panic` paths of
+      core's Str_dup) show one of the two lines. With build/shared
+      (21:06): cn73-panic-place-check.sh 120 of 120 (lanes run, emit, nat,
+      c, c0 = `--cc-opt 0`, cg = -g; the `c` lane now checks every
+      frame's line); test_bg362_trace_lines on ccompile c:14 b:18 a:22
+      main:27; crash-report-check and bg362-trace-lines-check pass;
+      conformance run+ccompile 1,853 of 1,856 (s10_5_typed_chan_struct,
+      s2_3_ref_self_trait and s10_5_select_wait_cancellable, all also
+      failing on run); `check compiler/main.fd` clean. Cost (same binary,
+      rows vs FID_C_LT_OFF=1): hello C 823,814 -> 839,840 bytes, exe
+      361,984 -> 382,464 (`__p_lt` 18,600 bytes); `dump-c compiler/main.fd`
+      108,634,949 -> 113,398,870 (+4.4%, 231,040 rows). Speed, `ccompile`
+      best of 7 (release/fid.exe / rows / off): fib 0.329 / 0.325 / 0.393
+      s, loop 1.690 / 1.655 / 1.656 s, same output. Simulated by hand on
+      x86_64- and aarch64-linux-musl (zig cc); not run: gcc on Linux,
+      tcc, cl.
 
 - [ ] CN74. A task that panics is an error at its `await` (L).
       Today: reference §8.2: a panic "is never caught and never confined
@@ -2033,7 +2291,7 @@ run somewhere else without the source saying so.
       numbers/bool/str/f64/Vec/HashMap/struct; warned: reference
       params, Box/Future/dyn/fn/enum/tuple; error: >8 params).
 
-- [ ] CN76. A struct with a string or a collection can go to a task (M).
+- [x] CN76. A struct with a string or a collection can go to a task (M).
       Today: `TypeChecker_thread_copy_err` (typechecker.fd:20910–20951)
       rejects a spawn argument that is a struct, enum or tuple holding a
       string or a collection: "which are shared by its copies" (reference
@@ -2041,6 +2299,40 @@ run somewhere else without the source saying so.
       Done when: such a value is deep-copied like a bare `Vec` or `str`
       and accepted; the leak gate covers the copy; conformance tests; the
       paragraph of reference §10.1 is removed.
+      Dec 3: done, checked with build/shared/fid-dev.exe (the shared
+      build of 20:47). Most of it was already in HEAD from EV6: spawn
+      checks its arguments with `TypeChecker_isolate_err`, and the
+      lowering copies what they own (lower.fd `__send_dup_<i>`) or moves
+      a value proved unique. `thread_copy_err` now only guards raw
+      channels. The one gap left was a user generic struct or enum
+      (`Wrap<Tag>`), rejected as "a generic type holding strings or
+      collections". `TypeChecker_isolate_generic_err` now looks into its
+      fields and payloads with the type arguments put in; a Box or an Rc
+      in them is still rejected.
+      Conformance, 7 new tests, all passing on run, ccompile, emit and nat:
+      s10_1_spawn_struct_task_change_not_seen (the task's change does not
+      show in the caller), s10_1_spawn_nested_struct_copy (a struct
+      holding a Vec of structs holding strings, changed by the sender
+      after the spawn), s10_1_spawn_enum_tuple_owned,
+      s10_1_spawn_generic_struct_owned, s10_1_spawn_generic_box_rejected,
+      s10_3_parallel_struct_owned_arg and
+      s10_4_spawn_scope_detached_struct.
+      Leak gate: tests/leaks/spawn_structs.fd covers copy, move, enum,
+      tuple, generic struct and parallel branch. Every block is freed
+      under `run --leaks`, `emit --leaks`, `emit --nat --leaks` and
+      FID_EV6_STATIC=0. leak-check.sh passes 21 of 22; the failure,
+      rc_auto, fails the same on build/tf-fix and uses no spawn.
+      Whole conformance on run: 1,853 of 1,856, no new failures against
+      tf-fix (1,783 of 1,856). The 3 failures, s10_5_typed_chan_struct,
+      s10_5_select_wait_cancellable and s2_3_ref_self_trait, fail on
+      tf-fix too.
+      `check compiler/main.fd`: clean. Of the 101 bootstrap tests that
+      use spawn, parallel or Chan, none valid is newly rejected.
+      Reference §10.1's EV6 paragraph is rewritten.
+      Left outside this goal: a fixed array holding strings is still
+      rejected as a spawn argument. An `Option<Struct>` local leaks 16
+      bytes, with or without a spawn. `spawn scope` does not join a
+      `spawn detached` thread, although §10.1 says it does.
 
 - [x] CN77. `Option` and `Result` combinators change types (S).
       Today: `map` and `and_then` take a function from `T` to `T`
@@ -2091,7 +2383,7 @@ run somewhere else without the source saying so.
       is the only untested lane (CI-only here).
       DONE-WHEN note: met everywhere but wasm.
 
-- [ ] CN79. Thread-local variables (M).
+- [x] CN79. Thread-local variables (M).
       Today: no thread-local storage in the language (positioning.md's
       table: "Thread-local storage: not yet"); `@cpu_local` is accepted on
       globals and read by nothing (typechecker.fd:3433).
@@ -2099,6 +2391,30 @@ run somewhere else without the source saying so.
       on every backend (and each green task, or the entry says why not);
       it may not be sent to a task; conformance tests; `@cpu_local` is
       implemented as the kernel-only form or removed.
+
+      Dec 3: done. `@thread_local var x: T = <constant>;` (an annotation
+      on a global: the global annotation target existed, and a keyword
+      would break programs naming a variable `thread_local`; reference
+      §2.7, §10.6, §11). Numbers, f32/f64 and bool; constant initializer;
+      at most 256; no `&x`; no race check (E082) applies. Lowered to slot
+      k (`p_tl_get`/`p_tl_set`, the word XOR the initializer's): C
+      `P_THREAD_LOCAL` array (under TCC the C stops at an `#error`), a
+      Windows TLS index per slot (pe_runtime), a table per thread
+      (linux_runtime, `--nat`), a table per run context in the
+      interpreter. Passing one to spawn, a thread or task starter or an
+      async fn is rejected; green tasks get no value of their own and
+      code an async fn or task_go entry reaches may not use one (the
+      runtimes move a task between worker threads at each wait: §10.6).
+      `@cpu_local`, read by nothing, is removed with a Fix line. 14
+      conformance tests (s2_7_thread_local_*, s10_6_thread_local_*,
+      s11_cpu_local_removed, s11_thread_local_on_fn_rejected) and
+      tests/bootstrap/test_cn79_thread_local_threads.fd (8 threads):
+      with build/shared/fid-dev.exe 16 of 16 on run, ccompile, emit and
+      --nat, 7 of 7 accepted ones natively on aarch64, x86-64 and
+      riscv64 Linux and through C on aarch64 and x86-64 Linux; whole
+      tests/conformance on run 1,853 of 1,856 (the 3 failures fail the
+      same with build/tf-fix); `check compiler/main.fd` no errors. Not
+      covered: `fid wasm`.
 
 - [x] CN80. Deep recursion behaves the same under `run` and natively (S).
       Today: `fid run` stops at a recursion limit of 1,000 nested calls by
@@ -2162,8 +2478,23 @@ playground runs the compiler people install.
 
       Dec 1 verification: with the compiler arranged as the installer arranges it (`build/cn82/install-sim/fid.exe` with `stdlib/` beside it), `bash scripts/ark-check.sh build/cn82/install-sim/fid.exe` passes end to end, including the scaffold files and scaffold test; `python scripts/guide-check.py --guide docs/reference/quickstart.md --fid build/cn6b/fid-dev-stamped.exe` passes all 8 steps when FID_HOME names this checkout. The strict timing/hosting requirements remain unmet.
 
-- [ ] CN83. The reference is checked against the compiler (M).
+- [x] CN83. The reference is checked against the compiler (M).
       Finishes VF10's D24.
+      Done Dec 3: `scripts/reference-check.sh` (scripts/verify/
+      reference_check.py, allow-list reference-check-allow.txt, 3 lines)
+      runs in CI `gates`; on the tree it says 211 rules name a function or
+      error code, 0 problems. Corrected: @sync (§11, read by
+      `TypeChecker_is_sync_type`, which nothing calls), the Crypto row
+      (§9.2), §4.1 `pd_binary`, §6 `pd_chain`, §5.1 `val` fields, §8.3/§8.6
+      ownership; the lock-suffix rule was already gone (CN52's §10.6);
+      `select` without `default` is CN70's, the D21/D22 sentences CN18's.
+      `tc_crypto_module` counts sha256 and crypto_bind_rsa again (split out
+      in 2b0eacaf, test_cap_deny_crypto was accepted). 41 new conformance
+      tests: 42 of 42 (with the edited s8_3 one) pass on run, ccompile,
+      emit and nat with build/shared/fid-dev.exe; whole conformance on run
+      1,853 of 1,856 (tf-fix 1,781; no new failure); capability tests
+      unchanged but test_cap_deny_crypto now rejected; `check
+      compiler/main.fd` clean.
       Today: reference.md defines the language and is behind it: it says
       `@sync` is read by no pass while `TypeChecker_is_sync_type` reads it
       (typechecker.fd:21205); that D21 and D22 are not done while their
@@ -2387,7 +2718,7 @@ element type.
       paired runs, ~10-20%. Correctness exact on both benchmarks.
       The 10x needs the dispatch/value representation work, untouched.
 
-- [ ] CN94. Every sink takes only its typed string (M).
+- [x] CN94. Every sink takes only its typed string (M).
       Today: positioning.md (checked Nov 6): "Typed strings do not stop
       injection by themselves: `sql_query("… id = " + user)` takes any
       string; only `SQLString + str` is rejected". `SQLString`,
@@ -2433,6 +2764,120 @@ element type.
       per-module migration of genuinely user-influenced path sites
       with real review, not a tree-wide scripted wrap. The browser
       sinks need nothing: no HTML-rendering sink exists.
+      Dec 3 (the rest; stdlib + one typechecker message change):
+      THE SINKS, each a type error on a `str`:
+        database (SQLString): db.fd Database query/exec, MemoryDB,
+          query_one, query_scalar, insert/delete/update (values,
+          condition and SET clause are SQLStrings; the table name is
+          checked with db_ident_safe, -1 and nothing sent otherwise),
+          create_table (table and column names db_ident_safe, column
+          types db_type_safe, new), get_schema, table_exists (now
+          sql_bind; before, both passed a raw str to the trait method
+          and nothing caught it inside the generic body),
+          query_builder/qb_param/qb_param_i64 (now SQLString in and
+          out); sqlite.fd SQLite query/query_params/exec; postgres.fd
+          pg_query, pg_query_params, pg_query_params_nulls, pg_exec;
+          postgres_db.fd's impl; mysql.fd mysql_query, mysql_prepare;
+          mysql_db.fd mysql_query_json and its impl (BG500's impl
+          passed sql.raw() to str functions: now the SQLString goes
+          through); sql_builder.fd sc_raw (its only raw-text entry) and
+          sql_out_query (new: the built text as a SQLString).
+        shell (ShellString): process.fd process_system/run/capture
+          (Nov 30); os.fd os_system (dns.fd's one caller passes a
+          hostname dns_hostname_safe checked). process.fd Command
+          quotes each word (process_quote) and spawn() uses no shell.
+        browser and mail reader (HTMLString): http.fd html_response
+          and html_response_headers (new); middleware.fd
+          mw_html_response (new); smtp.fd mail_set_html. http.fd's
+          build_response, build_response_headers (and
+          http_build_response_arena through them) and middleware's
+          mw_response_new answer a 500 for a text/html or
+          application/xhtml+xml content type (case, parameters and a
+          Content-Type in the extra headers included): a raw str never
+          goes out as a page through the library. Typed constructors
+          that escape: markdown.fd md_html, template.fd
+          template_render_html/render_html (each value html_escaped).
+      NOT SINKS, and why: JSON -- no library function hands JSON text
+          to an interpreter; JSONString as defined is json_escape's
+          inside-of-a-string-literal, not a document, and json.fd's
+          builders escape (json_string). Redis (RESP arrays) and
+          MongoDB (BSON builders) take structured values, no query
+          text. migrate.fd runs scripts through the program's own
+          exec seam. jinja.fd renders chat templates, not pages. Wire
+          encoders that only return bytes (pg_query_message,
+          pg_extended_query, mysql_com_query) and the p_* runtime
+          builtins under the library (p_system, p_process_run,
+          p_db_mem_*) stay str, as do extern C bindings (sqlite3_h.fd,
+          os.fd's system), which need `unsafe`.
+      FILE SYSTEM NARROWED -- file functions keep `str` paths. Why,
+          in the entry's own terms: (1) a string literal does not
+          convert to a typed string (typechecker: no coercion; SQLString
+          literals were wrapped by hand on Nov 30), so typing the file
+          system changes every program that opens a file: fs.fd has 38
+          and file.fd 16 path-taking public functions, and 15 common
+          ones have 975 call sites in stdlib/tests/examples/tools/
+          compiler (the compiler too, so a rebuild); (2) most paths are
+          computed (argv, config, temp names), where the only
+          constructors are path_safe (refuses legitimate "../x" from a
+          CLI user) or path_literal (vouches unseen) -- the wrap the
+          entry is meant to prevent; (3) the file system interprets no
+          language: the injection is a name leaving an intended
+          directory, which depends on a root the type cannot know.
+          What was done instead: path_safe now does what its comment
+          said (it only refused the text ".."): it refuses absolute
+          paths, '\' leads (UNC), drive letters, NUL and ".." segments
+          between either separator, and accepts "a..b"; path_within(
+          root, name) joins a checked name under a trusted root;
+          PathString.is_safe uses the same check.
+      FIX LINE: typechecker.fd tc_ts_fix/tc_typed_string_fix -- a str
+          given where a typed string is expected (function, named,
+          function-value and method arguments) says e.g. "Fix: a
+          database takes a SQLString, not a str: write fixed SQL as
+          sql_query(\"...\") and put each outside value in with
+          sql_bind / sql_bind_int or a bound parameter ..." instead of
+          "cast it: `x as SQLString`" (that cast needs unsafe, E097).
+      CALLERS CHANGED: fid check over every stdlib module, tests/
+          bootstrap, tests/conformance, examples/, tools/ and tests/db
+          (4,996 files) with build/tf-fix/fid-dev.exe and the new stdlib,
+          against the same with my stdlib files reverted: no file newly
+          rejected (tools/veil.fd once, from another session's half
+          typechecker edit; clean on recheck). 35 call sites changed in
+          13 files: tests/bootstrap test_std_mysql (4),
+          test_stdlib_mysql_db (3), test_stdlib_postgres_io,
+          test_stdlib_postgres_tls, test_lib_os, test_std_smtp,
+          test_bg317_mail_boundary_forge, test_std_middleware,
+          test_std_sql_builder (1 each); tests/db mysql_live (8) and
+          postgres_live (11, incl. the two query_one calls Nov 30
+          missed); tools/site.fd site_reply (HTML pages through
+          html_response_headers; checked with ccompile: --get
+          /index.html 200 text/html, /style.css text/css); stdlib
+          dns.fd (1); plus the mysql_db/postgres_db impls (4).
+      TESTS (tests/conformance, §4.2): s4_2_sql_sink_pg_str_rejected,
+          s4_2_sql_sink_mysql_str_rejected,
+          s4_2_shell_sink_os_system_rejected,
+          s4_2_html_sink_str_rejected, s4_2_html_mail_str_rejected,
+          s4_2_html_sink_typed, s4_2_sql_sink_typed,
+          s4_2_path_safe_confines. The three run tests (and Nov 30's
+          s4_2_shell_sink_typed) pass on run, ccompile, emit and nat
+          with build/tf-fix. With the shared build of Dec 3 21:06
+          (build/shared/fid-dev.exe, the typechecker change in it): all
+          11 s4_2_*sink* / path / mail tests pass on run, ccompile, emit
+          and nat (the 3 Fix-line ones included); tests/conformance on
+          run 1,853 of 1,856 (s10_5_select_wait_cancellable,
+          s10_5_typed_chan_struct, s2_3_ref_self_trait fail the same
+          with build/tf-fix: other goals' new tests); `check
+          compiler/main.fd` clean; leak gate 21 of 22 (rc_auto, no
+          imports, fails the same with tf-fix); the migrated bootstrap
+          tests 6 of 9 on run, 8 of 9 on ccompile (test_stdlib_mysql_db,
+          test_stdlib_postgres_tls, test_site_render fail as with the
+          stdlib before CN94). positioning.md: the caveat is replaced by
+          the list of sinks. Not done: generated docs/stdlib/http.md,
+          markdown.md, template.md, middleware.md lack the new
+          functions (signatures of the changed ones updated by hand).
+      Seen, not changed: process.fd Command.env on Windows writes
+          `set "K=V"` with V unquoted inside the quotes, so a value
+          holding `"` can end the quoting (shell injection through
+          an environment value).
 
 - [x] CN95. Containers hold every element type (M).
       Today: `stdlib/stack.fd` and `stdlib/queue.fd` say in their headers:

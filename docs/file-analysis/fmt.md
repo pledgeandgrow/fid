@@ -5,7 +5,7 @@
 > across function boundaries.
 
 - **Path:** `compiler/fmt.fd`
-- **LOC:** 2,196 (2026-11-21; 1,179 on Nov 9; Rust `src/fmt.rs`: 1,236).
+- **LOC:** 2,431 (2026-12-04; 2,196 on 2026-11-21; 1,179 on Nov 9; Rust `src/fmt.rs`: 1,236).
   Nov 21: the three corruption bugs below are fixed. Nov 15 (known-bugs
   2g.6): a generic `<` must close with only type tokens inside and no name
   after, `>>` closes two, and `fid fmt` refuses to write when the tokens

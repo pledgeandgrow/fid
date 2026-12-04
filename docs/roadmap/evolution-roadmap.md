@@ -557,6 +557,11 @@ predictable native code. These parts fit Fides:
       polymorphism through generics and function values, and lowering
       continuations the same way on run, C, pe_ir and nat.
       First version: 6-8 weeks. Solid: 4-6 months.
+      Dec 3 (CN69, cons-roadmap): section 9.4's handlers now carry typed
+      values (`E.op(s: str) -> T`), `do` gives the value `resume` gives, an
+      uncovered `do` is an error and `resume` runs at most once (checked).
+      Left here: declared abilities, effect sets losing the handled
+      ability, polymorphism through generics and function values.
 
 - [ ] EV26. Hash-addressed semantic artifacts (M-L). From Unison.
       Keep files and Git, but hash a normalized AST/typechecked module so

@@ -12,7 +12,7 @@
 > `.rdata` is 0xC0000040 (writable). Line numbers below are from Nov 9.
 
 - **Path:** `compiler/pe_ir_enc.fd`
-- **LOC:** 3,293 (2026-11-21); 2,579 on Nov 9 (INDEX.md then said 2,279). Ported from the top half of
+- **LOC:** 3,480 (2026-12-04; 3,293 on 2026-11-21); 2,579 on Nov 9 (INDEX.md then said 2,279). Ported from the top half of
   `src/pe.rs`, then extended (value registers, `link` DLLs, string headers).
 - **Role:** The byte layer of the pe_ir backend: `PeirEnc` (machine code,
   labels, RIP-relative references to .rdata), the register-slot convention,

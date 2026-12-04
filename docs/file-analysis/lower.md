@@ -27,9 +27,28 @@
 > (:9201-9248). The mid-end half of the same bug is in iropt_me.fd.
 > Still open: 2g.47, 2g.54, 2g.72, 2g.79. Line numbers below are from
 > Nov 9.
+>
+> **Dec 4:** 38,002 lines. Imports `ast`, `ir_ser`, `cowcheck`, `ir`,
+> `pgo`, `parser` (no longer `pe_ir`: the LOW finding below is fixed).
+> `LOWER_COW`, `LOWER_ARG_SHARE` and the auto-drop passes are gone (CM3;
+> FC32, Dec 3): only comments name them. Every call the lowering emits by a
+> fixed name goes through `lw_rt_call` (FC22), which adds the runtime's
+> effects (`lw_rt_effects`), so the MEDIUM effect finding is fixed. Still
+> true: clobbers are id -1 (consumers skip them), `spawn scope` never
+> emits `p_executor_spawn`. The module header (lower.fd:1-26) was
+> rewritten Dec 4: it described the Rust port. Collapsed declaration lines
+> remain (FC150): `module` and every `use` on line 28 with the next
+> section's comment; `pub var g_lower_keep` and `fn lw_keep` on :5503;
+> `const LOWER_REF_INDEX` and `fn Lowerer_ref_index_addr` on :17437; eight
+> `const`s on :30398; and `LOWER_*` constants followed by the next
+> function's `///` doc comment on :30391, :30394, :32724, :34622, :34623,
+> :36895, :37368. `lw_keep` and `Lowerer_ref_index_addr` are hidden from a
+> grep for `^fn`. Not changed here (code lines; other sessions edit the
+> file).
 
-**Path:** `compiler/lower.fd` — **14,023 lines** on Nov 9 (27,881 on Nov 21; 6,930 on Oct 22).
-358 functions then. Imports `ast`, `cowcheck`, `ir`, `pe_ir`.
+- **Path:** `compiler/lower.fd`
+- **LOC:** 38,029 (2026-12-04; 14,023 on Nov 9, 27,881 on Nov 21, 6,930 on
+  Oct 22). 358 functions on Nov 9.
 
 **Role:** lowers the checked, monomorphized AST into the `Inst` IR of
 `ir.fd`. Builds the `IrModule` (layouts, externs, strings, globals), mangles
@@ -95,7 +114,7 @@ of proposal 0004. The entry point is `lower(program)` (lower.fd:2822).
 
 ## Findings — verified live
 
-### HIGH — `asm!` with a `clobber` inside a loop crashes every compiled backend
+### FIXED (2g.53, Nov 16: consumers skip id -1; the encoding remains, lower.fd:24027 Dec 4) — `asm!` with a `clobber` inside a loop crashes every compiled backend
 
 Lowering encodes a clobber as an input operand with value id -1
 (`StringValueId_new("CL:" + reg, -1)`, :10186). `checks.fd`
@@ -128,7 +147,11 @@ clobbers their own list in `Inst::Asm`, or have every consumer skip ids < 0.
 
 ## Findings — code inspection
 
-### MEDIUM — calls emitted with an empty effect set
+### FIXED (FC22; Dec 4 lower.fd:714-746) — calls emitted with an empty effect set
+
+Dec 4: the sites below emit through `lw_rt_call(name, args, ret, extra)`, which adds
+`lw_rt_effects(name)` (Read, Alloc, the `runtime_effects` table, else Write) to the `extra`
+set, so a spawn, poll or `Vec_set` is no longer pure to `purecse`. Nov 9 text:
 
 `p_thread_spawn` (:4872, :6361, :6405, :10148), `p_future_poll`,
 `p_executor_new/run_all/cancel` (:6566-6576), `Vec_set` for `v[i] = x` and
@@ -141,7 +164,7 @@ but `rules.fd` `ru_ext_effects` builds a callee's visible effects from
 `purecse`. A probe (`start()` = `spawn work()`, called twice) reported
 "0 pure calls merged" on aarch64, so no miscompile was seen.
 
-### LOW — `spawn scope` does not use its executor
+### LOW — `spawn scope` does not use its executor (STILL TRUE Dec 4: `p_executor_spawn` is registered at lower.fd:4221 and emitted nowhere)
 
 `spawn` inside a scope still emits `p_thread_spawn`; `p_executor_spawn` is
 registered (:2254) but never emitted. The join works only because the C
@@ -154,20 +177,22 @@ backend (`emit`) refuses these programs (`pe_ctx_swap`).
 STILL TRUE (:9366): `ir_type_eq(arr_ty, IrType::I64)` → `p_vec_get`.
 Latent (the typechecker rejects indexing non-collections).
 
-### LOW — `use compiler::pe_ir` only for `peir_inst_operands`
+### FIXED (Dec 4: no `use compiler::pe_ir` in lower.fd) — `use compiler::pe_ir` only for `peir_inst_operands`
 
 lower.fd:35 imports pe_ir (and so pe_ir_enc, pe_ir_stubs) to reach a
 function that lives in checks.fd. That is the import AGENTS.md item 17 warns
 about. `use compiler::checks` is enough.
 
-### INFO — dead code kept behind switches
+### FIXED (CM3; FC32, Dec 3) — dead code kept behind switches
 
-`lw_auto_drop_vecs`/`lw_auto_drop_strs` and helpers (:3223-3896, about 670
+Dec 4: `LOWER_COW`, `LOWER_ARG_SHARE`, `lw_auto_drop_*`, `Lowerer_emit_struct_share` and
+`Lowerer_emit_vec_share` are gone; `Lowerer_readonly_copy_in` (:18525) remains, used by the
+ownership lowering. Nov 9 text: `lw_auto_drop_vecs`/`lw_auto_drop_strs` and helpers (:3223-3896, about 670
 lines) run only with `LOWER_RC` off. `Lowerer_emit_struct_share` (:1328),
 `Lowerer_emit_vec_share`, `Lowerer_readonly_copy*` and the copy-on-write
 parts of `Lowerer_emit_inst` run only with `LOWER_COW` on.
 
-### INFO — stale comment on `LOWER_COW`
+### OBSOLETE (the constant is gone) — stale comment on `LOWER_COW`
 
 The doc comment (:7347-7356) says "On since Nov 6"; the value is false and
 the Ownership section says it is replaced.
@@ -180,11 +205,11 @@ the Ownership section says it is replaced.
 
 ## Fix order
 
-1. Asm clobber encoding (crash on every compiled backend).
-2. Give the direct `Inst::Call` sites their `runtime_effects`.
-3. `use compiler::checks` instead of `pe_ir`; delete or isolate the
-   `LOWER_COW`/auto-drop code once proposal 0004 is final.
-4. Emit `p_executor_spawn` inside `spawn scope`.
+Dec 4:
+
+1. A real clobber list in `Inst::Asm` (the id -1 encoding is skipped, not gone).
+2. Emit `p_executor_spawn` inside `spawn scope`.
+3. Split the collapsed declaration lines (FC150).
 
 ## Verification state
 
@@ -193,6 +218,10 @@ statement wrapper, parameter copies and the old findings' sites read in
 current source. Live (s18.exe): asm crash (dump-c, emit, emit --nat),
 await/spawn and `??` under `run`, `--leaks` clean, value semantics, spawn
 scope under C. Not run: the test suites.
+Dec 4: imports, the removed switches, `lw_rt_call`/`lw_rt_effects`, the
+clobber encoding, `p_executor_spawn` and the collapsed lines grepped and
+read; no probe run. The callers and switches tables above are of Nov 9
+(`build_executable` and `hotreload` are gone; debugger.fd is live).
 
 ## Nov 21 evening (optimizer batch, 5bb97b3)
 

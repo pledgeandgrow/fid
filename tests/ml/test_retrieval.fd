@@ -1,0 +1,118 @@
+// AI44: exact cosine search, HNSW recall, persistence and RAG assembly.
+use env;
+use fs;
+use retrieval;
+
+fn expect(cond: bool, message: str) {
+    if !cond {
+        print("FAIL: " + message + "\n");
+        panic(message);
+    }
+}
+
+@wrapping
+fn sample(seed: i64) -> f32 {
+    var x: i64 = seed * 6364136223846793005 + 1442695040888963407;
+    x = (x ^ (x >> 21)) * 3202034522624059733;
+    x = x ^ (x >> 29);
+    val unit: f32 = ((x & 0xFFFFF) as f32) / 524288.0 as f32;
+    return unit - 1.0 as f32;
+}
+
+fn random_vector(seed: i64, dim: i64) -> Vec<f32> {
+    var out: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < dim {
+        out.push(sample(seed * 131 + i * 17));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn env_i64(name: str, fallback: i64) -> i64 {
+    val raw: str = env_get(name);
+    if raw == "" {
+        return fallback;
+    }
+    val value: i64 = str_parse_int(raw);
+    if value <= 0 {
+        panic(name + " must be positive");
+    }
+    return value;
+}
+
+fn main() -> i64 {
+    var a: Vec<f32> = Vec::new();
+    a.push(1.0 as f32);
+    a.push(0.0 as f32);
+    var b: Vec<f32> = Vec::new();
+    b.push(1.0 as f32);
+    b.push(1.0 as f32);
+    expect(retrieval_cosine(a, b) > 0.70 as f32 && retrieval_cosine(a, b) < 0.72 as f32, "cosine");
+
+    val count: i64 = env_i64("FID_RETRIEVAL_COUNT", 10000);
+    val dim: i64 = env_i64("FID_RETRIEVAL_DIM", 128);
+    val queries: i64 = env_i64("FID_RETRIEVAL_QUERIES", 100);
+    val ef_search: i64 = env_i64("FID_RETRIEVAL_EF_SEARCH", 512);
+    val build_start: i64 = p_clock_now_ms();
+    var index: HnswIndex = hnsw_new(dim, 16, 101);
+    var n: i64 = 0;
+    while n < count {
+        val row: Vec<f32> = random_vector(n + 7, dim);
+        hnsw_add(&mut index, row);
+        n = n + 1;
+    }
+    val build_ms: i64 = p_clock_now_ms() - build_start;
+
+    var matched: i64 = 0;
+    var qi: i64 = 0;
+    while qi < queries {
+        val query: Vec<f32> = random_vector(count + qi + 100, dim);
+        val exact: RetrievalHits = retrieval_exact_topk(index.vectors, count, dim, query, 10);
+        val approximate: RetrievalHits = hnsw_search(&index, query, 10, ef_search);
+        var i: i64 = 0;
+        while i < approximate.ids.len() {
+            var j: i64 = 0;
+            while j < exact.ids.len() {
+                if approximate.ids.get(i) == exact.ids.get(j) {
+                    matched = matched + 1;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        qi = qi + 1;
+    }
+    val recall: f64 = matched as f64 / (queries * 10) as f64;
+    print("HNSW " + int_to_str(count) + " x " + int_to_str(dim) + " build_ms=" + int_to_str(build_ms) + " ef_construction=200 ef_search=" + int_to_str(ef_search) + "\n");
+    print("HNSW recall@" + int_to_str(matched) + "/" + int_to_str(queries * 10) + " = " + float_to_str(recall) + "\n");
+    expect(recall >= 0.95, "10k x 128 recall@10 >= 0.95 (actual " + float_to_str(recall) + ")");
+
+    val query2: Vec<f32> = random_vector(count + 100, dim);
+    val before: RetrievalHits = hnsw_search(&index, query2, 10, ef_search);
+    val path: str = "build/retrieval-test.hnsw";
+    expect(hnsw_save(&index, path), "save index");
+    val loaded: HnswIndex = hnsw_load(path);
+    val after: RetrievalHits = hnsw_search(&loaded, query2, 10, ef_search);
+    expect(before.ids.len() == after.ids.len(), "reloaded result count");
+    var i: i64 = 0;
+    while i < before.ids.len() {
+        expect(before.ids.get(i) == after.ids.get(i), "reloaded neighbor " + int_to_str(i));
+        expect(before.scores.get(i) == after.scores.get(i), "reloaded score " + int_to_str(i));
+        i = i + 1;
+    }
+    expect(fs_delete(path), "remove temporary index");
+
+    if count == 10000 && dim == 128 {
+        var chunks: Vec<str> = Vec::new();
+        var ci: i64 = 0;
+        while ci < count {
+            chunks.push("retrievable document " + int_to_str(ci));
+            ci = ci + 1;
+        }
+        val prompt: str = retrieval_rag_prompt(&loaded, query2, chunks, 10, ef_search, 32);
+        expect(str_contains(prompt, "[context "), "RAG context ids included");
+    }
+    print("PASS retrieval: " + int_to_str(count) + " x " + int_to_str(dim) + " recall@" + int_to_str(queries * 10) + " = " + float_to_str(recall) + "\n");
+    return 0;
+}

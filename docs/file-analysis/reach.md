@@ -3,7 +3,7 @@
 > **Nov 15:** every method named `drop` is a root (the compiler calls it at scope exit; known-bugs 2g.23).
 
 - **Path:** `compiler/reach.fd`
-- **LOC:** 515 (2026-11-21; 305 on 2026-11-10). Imported by main.fd and compiler.fd. Fixed
+- **LOC:** 791 (2026-12-04; 515 on 2026-11-21; 305 on 2026-11-10). Imported by main.fd and compiler.fd. Fixed
   Nov 21 (c082ee6, known-bugs 2g.85): the `--export` names are reachability roots
   (`CGen_lib_export_names` feeds compiler.fd's `c_reach_keep_set`), so a `--lib` build
   lowers what an export calls.
@@ -23,8 +23,10 @@
 | `compiler/lower.fd` | :2831-2835 | `g_lower_keep` (0 = lower everything) and the `lw_keep` test in the function and impl loops |
 
 Reached from: `fid emit` / `fid build` to Windows PE (pe_ir), the Linux
-targets and `--nat`. Not from the C path (`ccompile`, `dump-c`) or `run`,
-which lower every function. `FID_LOWER_ALL=1` turns it off.
+targets and `--nat`. Since CD3 the C path (`ccompile`, `dump-c`) uses it
+too (compiler.fd `c_reach_keep_set`, `g_c_reach`; `FID_C_REACH=0` turns it
+off there); `run` still lowers every function (Dec 4; the file header says
+so since Dec 4). `FID_LOWER_ALL=1` turns it off.
 
 ## What it keeps
 

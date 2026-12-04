@@ -226,6 +226,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=swrestore` | with shrinkwrap: restores before the exits of a part a save dominates (`ng_sw_rest`); off: not tried |
 | `FID_NAT_OFF=swcfi` | the CFI rows of shrink-wrapped saves and early restores (DB6, `ng_dbg_sw_to`); off: only the prologue's |
 | `FID_NAT_OFF=zerowords` | `p_zero_words(p, n)` with a small constant n as n stores of zero (SP16); off: the call |
+| `FID_NAT_OFF=divmagic` | a division or remainder by a constant (not 0, -1 or i64's MIN) as a multiply-high and shifts, every integer width (FC130, `ng_gen_divmod_const`; magic numbers from checks.fd `ck_div_magic` / `ck_udiv_magic`); off: the divide |
 | `FID_NAT_OFF=simd` | vector code for core's block copies and the vectorizable builtins (`ng_vblk_call`; not with `--size`) |
 | `FID_NAT_OFF=vectorize` | loop vectorization (OP22, `g_vz_on`) |
 | `FID_NAT_OFF=dbgvars` | the source variables in the debug info (DB2/DB4) |
@@ -267,6 +268,7 @@ its per-function cache key):
 | `FID_PE_OFF=dbginl` | a debug build's inlined calls (BG243): the nops that keep line rows for an inlined body folded away, and the DW_TAG_inlined_subroutine entries |
 | `FID_PE_OFF=sqrt` | CN23: the C library's `sqrt` of an f64 (math_sqrt) as the `sqrtsd` instruction (`peir_is_c_sqrt`); off: the call through the msvcrt thunk. Test: test_cn23_sqrt_inline.fd |
 | `FID_PE_OFF=deadalloca` | CN22: an `Alloca` no instruction reads (its loads and stores promoted) gets no address in its slot; off: `lea` + store as before |
+| `FID_PE_OFF=blklabels` | FC101: block labels in a per-function vector indexed by block id; off: the old module-wide map keyed "func:block" (same image, to compare time against) |
 
 ## Opt-in parts of the backend
 
@@ -391,11 +393,11 @@ Other run-time switches:
 | `FID_NAT_PAR=<n>` | SP5: nat_ir's functions compiled on n threads (1..16; not with the function cache) |
 | `FID_PE_CT_OFF=1` | pe_ir's machine-code `@constant_time` check off |
 | `FID_C_CT_OFF=1` | the C path's `@constant_time` check off (LF18) |
+| `FID_C_LT_OFF=1` | the C path writes no call-site rows (`P_L`, section `__p_lt`; CN73): a panic's trace shows each frame with its file only, the place keeps its line |
 | `FID_C_PRUNE=0` | the C backend emits every lowered function, global, struct and extern again (OM31–OM40). `FID_C_REACH=0` and `FID_LOWER_ALL=1` select the same conservative fallback; `FID_C_PRUNE_DIAG=1` prints the live/total function count |
 | `FID_RC_SLOTS_OFF=1` | lower.fd: copies into parameter slots stay counted (LF15, to compare) |
 | `FID_MONO_SHARE_OFF=1` | generic instances keyed by their spelled types, not shared (mono.fd) |
 | `FID_PE_PRUNE=0` | `emit` keeps every function before pe_ir or nat_ir (PE88) |
-| `FID_ELF_PEIR=1` | `emit --elf` takes the old pe_ir ELF path (no stdlib) |
 
 ## Checks, not optimizations
 

@@ -1393,6 +1393,7 @@ fn pe_time_100ns() -> i64 {
     unsafe {
         t = *p;
     }
+    p_free(ft);
     return t - 116444736000000000;
 }
 
@@ -3921,6 +3922,8 @@ extern "C" {
 }
 
 const PE_LK_PREFIX: i64 = 48;
+const PE_LK_STATS_OFF: i64 = 512;
+const PE_LK_NCLASS: i64 = 64;
 // The allocator's magic (live / freed) with class 0xA5, which no block of
 // the allocator has (its classes are below 64): core's p_str_adopt frees a
 // plain buffer whose header has the live magic (P_BLOCK_MAGIC_CORE), so a
@@ -3962,6 +3965,63 @@ fn pe_lk_lock() {
 
 fn pe_lk_unlock() {
     nat_atomic_store(pe_lk_page, 0);
+}
+
+fn pe_lk_size_class(size: i64) -> i64 {
+    if size > 1016 {
+        return 63;
+    }
+    var n: i64 = ((size + 15) >> 3) * 8;
+    if n < 8 {
+        n = 8;
+    }
+    var b: i64 = 4;
+    while (1 << b) < n {
+        b = b + 1;
+    }
+    if b != 4 && n <= (3 << (b - 2)) {
+        return 2 * b - 1;
+    }
+    return 2 * b;
+}
+
+fn pe_lk_count_alloc(size: i64) {
+    if pe_lk_page == 0 {
+        return;
+    }
+    val cell: i64 = pe_lk_page + PE_LK_STATS_OFF + pe_lk_size_class(size) * 16;
+    pe_lk_lock();
+    pe_store(cell, pe_cr_ld(cell) + 1);
+    pe_lk_unlock();
+}
+
+fn pe_lk_count_free(class: i64) {
+    if pe_lk_page == 0 || class < 0 || class >= PE_LK_NCLASS {
+        return;
+    }
+    val cell: i64 = pe_lk_page + PE_LK_STATS_OFF + class * 16 + 8;
+    pe_lk_lock();
+    pe_store(cell, pe_cr_ld(cell) + 1);
+    pe_lk_unlock();
+}
+
+fn pe_lk_report_alloc_counts() {
+    var class: i64 = 0;
+    while class < PE_LK_NCLASS {
+        val cell: i64 = pe_lk_page + PE_LK_STATS_OFF + class * 16;
+        val allocs: i64 = pe_cr_ld(cell);
+        val frees: i64 = pe_cr_ld(cell + 8);
+        if allocs != 0 || frees != 0 {
+            pe_lk_say("fid --leaks alloc class " as i64);
+            pe_lk_int(class);
+            pe_lk_say(": " as i64);
+            pe_lk_int(allocs);
+            pe_lk_say(" alloc, " as i64);
+            pe_lk_int(frees);
+            pe_lk_say(" free\n" as i64);
+        }
+        class = class + 1;
+    }
 }
 
 /// The frame record at fp (16 bytes) can be read; the region VirtualQuery
@@ -4134,7 +4194,11 @@ pub fn pert_leak_malloc(size: i64) -> i64 {
     var s2: i64 = pe_lk_w_s2;
     pe_lk_unlock();
     if prog == 0 {
-        return pe_lk_raw_malloc(n);
+        val untracked: i64 = pe_lk_raw_malloc(n);
+        if untracked != 0 {
+            pe_lk_count_alloc(n);
+        }
+        return untracked;
     }
     var raw: i64 = pe_lk_raw_malloc(n + PE_LK_PREFIX);
     if raw == 0 {
@@ -4153,6 +4217,8 @@ pub fn pert_leak_malloc(size: i64) -> i64 {
     }
     pe_lk_head = p;
     pe_lk_count = pe_lk_count + 1;
+    pe_store(pe_lk_page + PE_LK_STATS_OFF + pe_lk_size_class(n) * 16,
+        pe_cr_ld(pe_lk_page + PE_LK_STATS_OFF + pe_lk_size_class(n) * 16) + 1);
     pe_lk_unlock();
     return p;
 }
@@ -4179,10 +4245,16 @@ pub fn pert_leak_free(p: i64) {
             pe_store(next - 48, prev);
         }
         pe_lk_count = pe_lk_count - 1;
+        val class: i64 = pe_lk_size_class(pe_cr_ld(p - 32));
+        val cell: i64 = pe_lk_page + PE_LK_STATS_OFF + class * 16 + 8;
+        pe_store(cell, pe_cr_ld(cell) + 1);
         pe_store(p - 8, PE_LK_DEAD);
         pe_lk_unlock();
         pe_lk_raw_free(p - PE_LK_PREFIX);
         return;
+    }
+    if (tag & -256) == 0xF1DE5A0000000000 {
+        pe_lk_count_free(tag & 255);
     }
     // a tracked block freed a second time: its tag is not an allocator
     // header, so the allocator stops the program (Invalid free)
@@ -4229,6 +4301,9 @@ fn pe_lk_report() {
     if pe_lk_head == 0 {
         pe_lk_unlock();
         pe_lk_say("fid --leaks: every block was freed\n" as i64);
+        if pe_c_getenv("FID_LEAK_ALLOC_COUNTS") != 0 {
+            pe_lk_report_alloc_counts();
+        }
         return;
     }
     // [site 1, site 2, bytes, blocks] per place, in pages of their own
@@ -4309,6 +4384,9 @@ fn pe_lk_report() {
         pe_lk_say(" more place(s)\n" as i64);
     }
     pe_k_vfree(tab, 0, 0x8000);  // MEM_RELEASE
+    if pe_c_getenv("FID_LEAK_ALLOC_COUNTS") != 0 {
+        pe_lk_report_alloc_counts();
+    }
 }
 
 /// After main returns (the backend calls it under --leaks, main's result

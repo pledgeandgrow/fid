@@ -82,7 +82,7 @@ fi
 # 3. without -g: the C of before
 if "$FID" dump-c "$T" > "$D/plain.c" 2> "$D/plain.err"; then
     awk '/^[a-z_0-9 ]+ scale\(.*\) *\{/{on=1} on{print} on && /^}/{exit}' "$D/plain.c" > "$D/plain_scale.c"
-    if [ -s "$D/plain_scale.c" ] && ! grep -q "acc\|(void\*)&" "$D/plain_scale.c" && grep -q "= alloca(8);" "$D/plain_scale.c"; then
+    if [ -s "$D/plain_scale.c" ] && ! grep -q "acc\|(void\*)&" "$D/plain_scale.c" && grep -q "= (void\*)__fs" "$D/plain_scale.c"; then
         ok "without -g: no names, the slots are alloca()s"
     else
         no "without -g, scale's C: $(head -20 "$D/plain_scale.c" | tr '\n' ' ')"

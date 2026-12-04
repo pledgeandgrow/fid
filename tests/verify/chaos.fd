@@ -22,33 +22,16 @@
 use file;
 use string;
 use task;
+use http_client;
 
-// The transport of stdlib/http_client.fd http_request, line for line
-// (connect, write, read until the peer closes), without the module: with
-// the Nov 7 compiler a program importing http_client is rejected
-// (stdlib/os.fd os_args: p_str_take(p_argv(i)) does not type-check).
+// stdlib/http_client.fd http_request itself (CN18: this was a copy of its
+// old transport, connect and blocking reads, made when a program importing
+// http_client was rejected, miscompile-log S1, fixed; so the C1 scenario
+// tested the copy, not the module). "status 0" is a transport failure.
 @unsafe
 fn get_status(port: i64, path: str) -> str {
-    var fd: i64 = p_net_connect("127.0.0.1", port);
-    if fd < 0 { return "status 0 body 0"; }
-    p_socket_write_str(fd, "GET " + path + " HTTP/1.1
-Host: 127.0.0.1
-Connection: close
-
-");
-    var buf: i64 = p_malloc(8192);
-    var total: i64 = 0;
-    var first: i64 = -1;
-    while true {
-        var n: i64 = p_socket_read(fd, buf, 8192);
-        if n <= 0 { break; }
-        if first < 0 { first = n; }
-        total = total + n;
-    }
-    p_free(buf);
-    p_socket_close(fd);
-    if total == 0 { return "status 0 body 0"; }
-    return "status ? body " + int_to_str(total);
+    val r: HttpResponse = http_get("127.0.0.1", port, path);
+    return "status " + int_to_str(r.status) + " body " + int_to_str(str_len(r.body));
 }
 
 // The fetch mode (network partitions, scripts/verify/chaos_linux.py). ms < 0:

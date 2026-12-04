@@ -4,7 +4,7 @@
 > directory, with a one-line description. Use this to find anything fast.
 >
 > **Fides is self-hosted and released (v1.0.0).** The primary compiler is in `compiler/*.fd`
-> (65 modules, ~369K lines). The Rust source in `src/*.rs` (57 files, ~114K lines) is the
+> (60 modules, ~390K lines). The Rust source in `src/*.rs` (57 files, ~114K lines) is the
 > bootstrap reference implementation, frozen: it builds stage 1 and runs the test harness.
 > The self-hosted compiler is the release compiler (`release/fid.exe`,
 > shipped as `fid.exe`) and defines the language:
@@ -166,7 +166,7 @@ and `AGENTS.md` first when working on the compiler.
 > stage from a self-hosted stage 0). The release build
 > (`RELEASE=1 scripts/bootstrap.sh` → `release/fid.exe`) is what the
 > installer ships as `fid.exe`.
-> 64 of the 65 modules have a doc in `docs/file-analysis/<module>.md` (role,
+> 58 of the 59 modules have a doc in `docs/file-analysis/<module>.md` (role,
 > callers, the commands that reach it, open problems), all written Nov 9,
 > 2026; lockcheck has no page yet (modules added since Nov 9 are marked
 > **new** below).
@@ -243,14 +243,9 @@ and `AGENTS.md` first when working on the compiler.
 | **Retired PIR path — deleted from the tree** | | |
 | pir, opt, regalloc, peephole, codegen_x64/arm64/riscv, coff, macho, pe, arm64_enc, riscv_enc, runtime_linux/arm64/riscv, codegen | | removed since Nov 21; the native path is pe_ir (Windows) and nat_ir (ELF/Mach-O/`--nat`) |
 | **Not reached from main.fd** (all pass `fid check`, Nov 24) | | |
-| [autograd.fd](compiler/autograd.fd) | 38 | No-op shim; the real autodiff is interp's runtime tape |
-| [diag.fd](compiler/diag.fd) | 786 | Diagnostics with error codes; used by tests/selfhost, not by `fid` itself |
-| [embedded.fd](compiler/embedded.fd) | 508 | FixedBufferAllocator, HAL generator; PL5 open item |
 | [flat_ast.fd](compiler/flat_ast.fd) | 1,481 | Flat AST dump; deliberately unwired (compiler.fd:6140 — its `int_to_hex` would hide string's) |
-| [hotreload.fd](compiler/hotreload.fd) | 652 | Change snapshots and watcher; `fid watch` is a placeholder that calls `cmd_bench` |
-| [native_debugger.fd](compiler/native_debugger.fd) | 525 | ptrace skeleton; `autopsy` is fidesc-only |
-| [runtime.fd](compiler/runtime.fd) | 629 | Old plan for `p_*` in Fid; replaced by stdlib/linux_runtime |
-| **Total** | **357,310** | **65 modules** (`wc -l`, Nov 27, be36317; 58 reached from `main.fd`, Nov 24). 64 of 65: `docs/file-analysis/<name>.md` (lockcheck missing) |
+| autograd, diag, embedded, hotreload, native_debugger, runtime | | imported by nothing; deleted Dec 3 (FC141) |
+| **Total** | **386,132** | **59 modules** (`wc -l`, Dec 3; 58 reached from `main.fd`). 58 of 59: `docs/file-analysis/<name>.md` (lockcheck missing) |
 
 ---
 

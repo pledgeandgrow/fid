@@ -222,6 +222,16 @@ fn blas_put_f32(v: Vec<f32>, n: i64) -> i64 {
     return b;
 }
 
+fn blas_put_f32_range(v: &Vec<f32>, start: i64, n: i64) -> i64 {
+    val b: i64 = blas_block(n);
+    var i: i64 = 0;
+    while i < n {
+        p_volatile_store32(b + 4 * i, f32_bits(v.get(start + i)));
+        i = i + 1;
+    }
+    return b;
+}
+
 fn blas_get_f32(b: i64, n: i64) -> Vec<f32> {
     var r: Vec<f32> = Vec::new();
     var i: i64 = 0;
@@ -285,6 +295,98 @@ pub fn blas_sgemm_ref(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<
         return r;
     }
     return blas_fides_sgemm_ref(m, n, k, alpha, a, b, beta, c);
+}
+
+/// SGEMM where B is a contiguous tensor view inside a larger weight arena.
+pub fn blas_sgemm_range(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<f32>, b_offset: i64, beta: f32, c: &Vec<f32>) -> Vec<f32> {
+    if b_offset < 0 || b_offset + k * n > b.len() {
+        panic("blas_sgemm_range: B view is out of bounds");
+    }
+    blas_need("A", a.len(), m * k);
+    blas_need("C", c.len(), m * n);
+    blas_init();
+    if g_blas_state == 1 {
+        val pa: i64 = blas_put_f32(a.clone(), m * k);
+        val pb: i64 = blas_put_f32_range(b, b_offset, k * n);
+        val pc: i64 = blas_put_f32(c.clone(), m * n);
+        val f: fn(i32, i32, i32, i32, i32, i32, f32, i64, i32, i64, i32, f32, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_sgemm");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_NO_TRANS), blas_i32(CBLAS_NO_TRANS), blas_i32(m), blas_i32(n), blas_i32(k), alpha, pa, blas_i32(k), pb, blas_i32(n), beta, pc, blas_i32(n));
+        val r: Vec<f32> = blas_get_f32(pc, m * n);
+        blas_free(pa);
+        blas_free(pb);
+        blas_free(pc);
+        return r;
+    }
+    var r: Vec<f32> = Vec::filled(m * n, 0.0 as f32);
+    var i: i64 = 0;
+    while i < m {
+        var j: i64 = 0;
+        while j < n {
+            var sum: f32 = 0.0 as f32;
+            var p: i64 = 0;
+            while p < k {
+                sum = sum + a.get(i * k + p) * b.get(b_offset + p * n + j);
+                p = p + 1;
+            }
+            r.set(i * n + j, alpha * sum + beta * c.get(i * n + j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return r;
+}
+
+/// SGEMM where B is a view into paired f32 bit patterns stored in Vec<i64>.
+pub fn blas_sgemm_packed_range(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<i64>, b_offset: i64, beta: f32, c: &Vec<f32>) -> Vec<f32> {
+    if b_offset < 0 || b_offset + k * n > b.len() * 2 {
+        panic("blas_sgemm_packed_range: B view is out of bounds");
+    }
+    blas_need("A", a.len(), m * k);
+    blas_need("C", c.len(), m * n);
+    blas_init();
+    if g_blas_state == 1 {
+        val pa: i64 = blas_put_f32(a.clone(), m * k);
+        val pb: i64 = blas_block(k * n);
+        var i: i64 = 0;
+        while i < k * n {
+            var bits: i64 = b.get((b_offset + i) / 2);
+            if (b_offset + i) % 2 != 0 {
+                bits = bits >> 32;
+            }
+            p_volatile_store32(pb + 4 * i, bits & 0xFFFFFFFF);
+            i = i + 1;
+        }
+        val pc: i64 = blas_put_f32(c.clone(), m * n);
+        val f: fn(i32, i32, i32, i32, i32, i32, f32, i64, i32, i64, i32, f32, i64, i32) -> void = p_dl_find(g_blas_handle, "cblas_sgemm");
+        f(blas_i32(CBLAS_ROW_MAJOR), blas_i32(CBLAS_NO_TRANS), blas_i32(CBLAS_NO_TRANS), blas_i32(m), blas_i32(n), blas_i32(k), alpha, pa, blas_i32(k), pb, blas_i32(n), beta, pc, blas_i32(n));
+        val r: Vec<f32> = blas_get_f32(pc, m * n);
+        blas_free(pa);
+        blas_free(pb);
+        blas_free(pc);
+        return r;
+    }
+    var r: Vec<f32> = Vec::filled(m * n, 0.0 as f32);
+    var row: i64 = 0;
+    while row < m {
+        var col: i64 = 0;
+        while col < n {
+            var sum: f32 = 0.0 as f32;
+            var p: i64 = 0;
+            while p < k {
+                val at: i64 = b_offset + p * n + col;
+                var bits: i64 = b.get(at / 2);
+                if at % 2 != 0 {
+                    bits = bits >> 32;
+                }
+                sum = sum + a.get(row * k + p) * f32_from_bits(bits & 0xFFFFFFFF);
+                p = p + 1;
+            }
+            r.set(row * n + col, alpha * sum + beta * c.get(row * n + col));
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+    return r;
 }
 
 /// alpha * A * B + beta * C, row-major, A m x k, B k x n, C m x n (f32).

@@ -1,0 +1,64 @@
+// FC60 (docs/roadmap/compiler-roadmap.md): channel_try_recv could not tell
+// "closed" from "nothing yet". Every runtime gave 0 for a closed, empty
+// channel (a value a channel carries) and, for an empty open one, the word
+// that is also CHAN_CLOSED(); task_recv_cancellable took a 0 sent before
+// the close for the close. Now try_recv gives CHAN_PENDING() (i64::MIN + 2)
+// while nothing is there yet and CHAN_CLOSED() once the channel is closed
+// and empty, as a receive does, on the interpreter, the C runtime and the
+// native runtimes (pe_runtime, linux_runtime); sync_channel_try_recv keeps
+// SYNC_CHAN_PENDING for both, and a 0 is a value everywhere.
+//@ backends: run,ccompile,emit,nat,x86_64-linux,aarch64-linux,riscv64-linux,wasm
+// Expected output:
+// nothing yet: true
+// first: 0
+// second: 5
+// closed: true
+// closed again: true
+// sync nothing yet: true
+// sync first: 0
+// sync closed: true
+// task first: 0
+// task closed: none
+use string;
+use channel;
+use sync;
+use task;
+
+fn main() {
+    val ch: i64 = channel_create(4);
+    println("nothing yet: " + bool_to_str(channel_try_recv(ch) == CHAN_PENDING()));
+    channel_send(ch, 0);
+    channel_send(ch, 5);
+    channel_close(ch);
+    println("first: " + int_to_str(channel_try_recv(ch)));
+    println("second: " + int_to_str(channel_try_recv(ch)));
+    println("closed: " + bool_to_str(channel_try_recv(ch) == CHAN_CLOSED()));
+    println("closed again: " + bool_to_str(channel_try_recv(ch) == CHAN_CLOSED()));
+
+    val sc: i64 = sync_channel_create(2);
+    println("sync nothing yet: " + bool_to_str(sync_channel_try_recv(sc) == SYNC_CHAN_PENDING));
+    sync_channel_send(sc, 0);
+    sync_channel_close(sc);
+    println("sync first: " + int_to_str(sync_channel_try_recv(sc)));
+    println("sync closed: " + bool_to_str(sync_channel_try_recv(sc) == SYNC_CHAN_PENDING));
+
+    val tc: i64 = channel_create(2);
+    channel_send(tc, 0);
+    channel_close(tc);
+    match task_recv_cancellable(tc, 0) {
+        Option::Some(v) => {
+            println("task first: " + int_to_str(v));
+        }
+        Option::None => {
+            println("task first: none");
+        }
+    }
+    match task_recv_cancellable(tc, 0) {
+        Option::Some(v2) => {
+            println("task closed: " + int_to_str(v2));
+        }
+        Option::None => {
+            println("task closed: none");
+        }
+    }
+}

@@ -53,9 +53,9 @@ haserr() {
 if [ "$(grep -cxF defined "$OUT")" -eq 3 ]; then echo "ok   three definitions kept (one over nine lines)"; else echo "FAIL three definitions kept"; fail=1; fi
 has ":type of a multi-line function's call" "tri(4) : i64"
 has ":type of a comparison" "shout(2) > 3 : bool"
-has ":ast root" "Binary *"
-has ":ast call" "  Call tri"
-has ":ast argument" "    Int 3"
+has ":ast root" "Binary Mul"
+has ":ast call" '  Call "tri"'
+has ":ast argument" "    IntLit 3"
 has ":ir of a function" "fn tri("
 has ":ir of an expression" "call shout("
 hasx ":effects of a pure function" "tri : pure"

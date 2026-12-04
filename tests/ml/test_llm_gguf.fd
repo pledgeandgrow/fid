@@ -1,0 +1,103 @@
+// GGUF weight loading: the toy2 checkpoint converted to GGUF by
+// oracle/gen_llm_gguf.py must produce exactly the logits of the
+// safetensors load — same values, same transposes, same arithmetic —
+// and the same greedy tokens end to end.
+
+use llm;
+use tokenizer;
+use fs;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn view_in_arena(m: &LlmModel, t: LlmTensorRef) -> bool {
+    return t.offset >= 0 && t.length >= 0 && t.offset + t.length <= m.weights.len() * 2;
+}
+
+fn layer_views_in_arena(m: &LlmModel, l: LlmLayer) -> bool {
+    return view_in_arena(m, l.input_ln)
+        && view_in_arena(m, l.q)
+        && view_in_arena(m, l.k)
+        && view_in_arena(m, l.v)
+        && view_in_arena(m, l.o)
+        && view_in_arena(m, l.q_bias)
+        && view_in_arena(m, l.k_bias)
+        && view_in_arena(m, l.v_bias)
+        && view_in_arena(m, l.post_ln)
+        && view_in_arena(m, l.gate)
+        && view_in_arena(m, l.up)
+        && view_in_arena(m, l.down);
+}
+
+fn main() -> i64 {
+    var h: LlmHandle = llm_load("tests/ml/data/llm/toy2");
+    var arch: str = "";
+    val g: LlmModel = llm_load_gguf("tests/ml/data/llm/toy2.gguf", &mut arch);
+    expect(arch == "qwen2", "arch");
+    expect(g.cfg.hidden_size == 16, "hidden_size");
+    expect(g.cfg.num_hidden_layers == 2, "layers");
+    expect(g.cfg.num_attention_heads == 4, "heads");
+    expect(g.cfg.num_key_value_heads == 2, "kv heads");
+    expect(g.cfg.intermediate_size == 32, "intermediate");
+    expect(g.cfg.vocab_size == 31, "vocab");
+    expect(!g.cfg.tie_word_embeddings, "untied");
+    expect(h.model.weights.len() > 0 && g.weights.len() > 0, "single weight arena allocated");
+    expect(view_in_arena(&h.model, h.model.embed), "safetensors embedding view");
+    expect(view_in_arena(&g, g.embed), "GGUF embedding view");
+    expect(view_in_arena(&h.model, h.model.lm_head), "safetensors output view");
+    expect(view_in_arena(&g, g.lm_head), "GGUF output view");
+    var li: i64 = 0;
+    while li < h.model.layers.len() {
+        val sl: LlmLayer = h.model.layers.get(li);
+        val gl: LlmLayer = g.layers.get(li);
+        expect(layer_views_in_arena(&h.model, sl), "safetensors layer views");
+        expect(layer_views_in_arena(&g, gl), "GGUF layer views");
+        li = li + 1;
+    }
+    // same ids through both models: exact logits
+    val ids: Vec<i64> = tokenizer_encode_ids(&h.tok, "abcd");
+    val ls: Vec<f32> = llm_forward_last(&h.model, ids);
+    val lg: Vec<f32> = llm_forward_last(&g, ids);
+    expect(ls.len() == lg.len(), "logits length");
+    var i: i64 = 0;
+    while i < ls.len() {
+        expect(ls.get(i) == lg.get(i), "logit " + int_to_str(i));
+        i = i + 1;
+    }
+    print("gguf logits match safetensors exactly\n");
+    // end-to-end: greedy generation agrees token for token
+    val os: Vec<i64> = llm_greedy_kv(&h.model, ids, 8, 0);
+    val og: Vec<i64> = llm_greedy_kv(&g, ids, 8, 0);
+    expect(os.len() == og.len(), "greedy length");
+    i = 0;
+    while i < os.len() {
+        expect(os.get(i) == og.get(i), "greedy token " + int_to_str(i));
+        i = i + 1;
+    }
+    print("gguf greedy matches\n");
+    // through the llm_load dispatcher
+    var h2: LlmHandle = llm_load("tests/ml/data/llm/toy2.gguf");
+    expect(h2.format == "gguf", "format");
+    expect(h2.arch == "qwen2", "handle arch");
+    expect(h2.tok.ok, "tokenizer loaded from GGUF metadata");
+    expect(tokenizer_encode_ids(&h2.tok, "abcd").len() == ids.len(), "native tokenizer encodes without JSON");
+    val raw: Vec<i64> = fs_read_bytes("tests/ml/data/llm/toy2.gguf");
+    val no_json_path: str = "build/toy2-native.gguf";
+    expect(fs_write_bytes(no_json_path, raw), "copy GGUF without adjacent tokenizer.json");
+    val native: LlmHandle = llm_load(no_json_path);
+    expect(native.tok.ok, "GGUF-native tokenizer works without tokenizer.json");
+    val native_ids: Vec<i64> = tokenizer_encode_ids(&native.tok, "abcd");
+    expect(native_ids.len() == ids.len(), "native tokenizer token count");
+    i = 0;
+    while i < ids.len() {
+        expect(native_ids.get(i) == ids.get(i), "native tokenizer id " + int_to_str(i));
+        i = i + 1;
+    }
+    expect(fs_delete(no_json_path), "remove temporary GGUF copy");
+    print("PASS llm_gguf\n");
+    return 0;
+}

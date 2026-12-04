@@ -32,7 +32,7 @@
 > the 2026-10-22/23 audit). Probes with the latest self-hosted binary (s18).
 
 - **Path:** `compiler/compiler.fd`
-- **LOC:** 13,502 (2026-11-21; 4,502 on Nov 9)
+- **LOC:** 17,054 (2026-12-04; 13,502 on 2026-11-21; 4,502 on Nov 9)
 - **Role:** the front-end driver and the backend entry points. Owns stdlib
   and runtime loading, import resolution, program merging, the AST passes
   (@cfg, @derive, `==` synthesis, desugaring, default trait methods,

@@ -1,0 +1,39 @@
+// Conformance: docs/reference/reference.md §10.1.
+// A struct holding a Vec of structs holding strings is copied whole for the
+// thread at the spawn (CN76): what the sender changes afterwards, down to a
+// string inside an element, is not seen by the thread.
+
+struct Item { label: str, words: Vec<str> }
+struct Box2 { title: str, items: Vec<Item> }
+
+fn text(b: Box2) -> str {
+    var out: str = b.title;
+    var i: i64 = 0;
+    while i < b.items.len() {
+        val it: Item = b.items.get(i);
+        out = out + " " + it.label + ":" + int_to_str(it.words.len());
+        i = i + 1;
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    var ws: Vec<str> = Vec::new();
+    ws.push("x");
+    var items: Vec<Item> = Vec::new();
+    items.push(Item { label: "one", words: ws });
+    items.push(Item { label: "two", words: Vec::new() });
+    var b: Box2 = Box2 { title: "box", items: items };
+    val t = spawn text(b);
+    var first: Item = b.items.get(0);
+    first.label = "changed";
+    first.words.push("y");
+    b.items.set(0, first);
+    b.title = "sender";
+    println(await t);
+    println(text(b));
+    return 0;
+}
+
+//> box one:1 two:0
+//> sender changed:2 two:0

@@ -1,14 +1,23 @@
-// cowcheck.fd -- the copy-on-write migration check (proposal 0001, release M5).
+// cowcheck.fd -- changes made through a copy that never reach the original
+// (proposal 0001's migration check, release M5; FIDES_COW_CHECK=1), and the
+// walkers lowering asks about a local (lower.fd: whether a copy may keep its
+// source's handles, whether a match binding needs a copy of its own).
 //
-// Today a Vec is a shared handle: `var b = a; b.push(1)` changes `a`, and a
-// struct copied out of a collection (`var blk = f.blocks.get(i)`) still
-// shares its Vec fields with the original. Under copy-on-write each of those
-// is a copy, so code that changes a Vec through a local copied from a place
-// and never writes the local back depends on sharing: its change is lost.
+// A Vec, string or map is a value (proposal 0004, one ownership rule): `var
+// b = a; b.push(1)` changes `b` only, and a struct copied out of a
+// collection (`var blk = f.blocks.get(i)`) is a copy whose Vec fields are
+// its own (shared buffers are copied on their first change). Code that
+// changes a Vec through a local copied from a place and never writes the
+// local back changes only the copy.
 //
-// This pass lists such places. It is a migration aid (FIDES_COW_CHECK=1),
-// not a type rule: a copy that is meant to be a copy is reported too. Each
-// report names the local, the place it was copied from and the change.
+// The report lists such places. It is an aid, not a type rule: a copy that
+// is meant to be a copy is reported too. Each report names the local, the
+// place it was copied from and the change.
+//
+// FC51: the walkers (cow_first_change, cow_expr_changes, cow_written_back,
+// cow_inner_use) fail closed: they look into every statement and expression
+// kind (no default arm), so lowering never takes an unlooked-at construct
+// for "unchanged" or "not used".
 
 use core;
 use vec;
@@ -60,7 +69,7 @@ fn cow_check_body(fname: str, body: Vec<Stmt>, out: &mut Vec<str>) {
         var c: CowCopy = copies.get(ci);
         var mut_line: i64 = cow_first_change(body, c.name, 0);
         if mut_line > 0 && !cow_written_back(body, c.name) {
-            out.push(fname + " (line " + int_to_str(mut_line) + "): `" + c.name + "` is a copy of `" + c.src + "` (line " + int_to_str(c.line) + "); this change to a Vec through it reaches `" + c.src + "` only while Vecs are shared handles. Under copy-on-write it is lost: write it back (`" + c.src + " = " + c.name + ";`) or change `" + c.src + "` in place.");
+            out.push(fname + " (line " + int_to_str(mut_line) + "): `" + c.name + "` is a copy of `" + c.src + "` (line " + int_to_str(c.line) + "); this change to a Vec through it changes the copy only, not `" + c.src + "` (a copy is a value of its own): write it back (`" + c.src + " = " + c.name + ";`) or change `" + c.src + "` in place.");
         }
         ci = ci + 1;
     }
@@ -266,20 +275,20 @@ pub fn cow_first_change(stmts: Vec<Stmt>, name: str, _depth: i64) -> i64 {
         match stmts.get(i) {
             Stmt::Let(_, _, e, _, _, _, l) => {
                 if cow_expr_changes(e, name) {
-                    return l;
+                    return cow_at(l);
                 }
             }
             Stmt::Assign(_, _, e, l) => {
                 if cow_expr_changes(e, name) {
-                    return l;
+                    return cow_at(l);
                 }
             }
             Stmt::IndexAssign(target, idx, _, e, l) => {
                 if target == name {
-                    return l;
+                    return cow_at(l);
                 }
                 if cow_expr_changes(idx, name) || cow_expr_changes(e, name) {
-                    return l;
+                    return cow_at(l);
                 }
             }
             Stmt::FieldAssign(obj, _, _, e, l) => {
@@ -287,36 +296,38 @@ pub fn cow_first_change(stmts: Vec<Stmt>, name: str, _depth: i64) -> i64 {
                 match obj {
                     Expr::MethodCall(_, _, _) => {
                         if cow_root(obj) == name {
-                            return l;
+                            return cow_at(l);
                         }
                     }
                     Expr::Index(_, _) => {
                         if cow_root(obj) == name {
-                            return l;
+                            return cow_at(l);
                         }
                     }
                     _ => {
+                        // a plain field path (`x.f = ..`) replaces a field of
+                        // the local itself, not a shared Vec's contents
                     }
                 }
                 if cow_expr_changes(obj, name) || cow_expr_changes(e, name) {
-                    return l;
+                    return cow_at(l);
                 }
             }
             Stmt::DerefAssign(p, _, e, l) => {
                 if cow_expr_changes(p, name) || cow_expr_changes(e, name) {
-                    return l;
+                    return cow_at(l);
                 }
             }
             Stmt::Expr(e, l) => {
                 if cow_expr_changes(e, name) {
-                    return l;
+                    return cow_at(l);
                 }
             }
             Stmt::Return(oe, l) => {
                 match oe {
                     OptBoxExpr::Some(re) => {
                         if cow_expr_changes(box_expr_unbox(re), name) {
-                            return l;
+                            return cow_at(l);
                         }
                     }
                     OptBoxExpr::None => {
@@ -325,7 +336,7 @@ pub fn cow_first_change(stmts: Vec<Stmt>, name: str, _depth: i64) -> i64 {
             }
             Stmt::If(c, tb, eb, l) => {
                 if cow_expr_changes(c, name) {
-                    return l;
+                    return cow_at(l);
                 }
                 line = cow_first_change(tb, name, 0);
                 if line > 0 {
@@ -344,7 +355,7 @@ pub fn cow_first_change(stmts: Vec<Stmt>, name: str, _depth: i64) -> i64 {
             }
             Stmt::While(c, b, l) => {
                 if cow_expr_changes(c, name) {
-                    return l;
+                    return cow_at(l);
                 }
                 line = cow_first_change(b, name, 0);
                 if line > 0 {
@@ -353,7 +364,7 @@ pub fn cow_first_change(stmts: Vec<Stmt>, name: str, _depth: i64) -> i64 {
             }
             Stmt::For(_, it, b, l) => {
                 if cow_expr_changes(it, name) {
-                    return l;
+                    return cow_at(l);
                 }
                 line = cow_first_change(b, name, 0);
                 if line > 0 {
@@ -367,8 +378,8 @@ pub fn cow_first_change(stmts: Vec<Stmt>, name: str, _depth: i64) -> i64 {
                 }
             }
             Stmt::Match(e, arms, l) => {
-                if cow_expr_changes(e, name) {
-                    return l;
+                if cow_expr_changes(e, name) || cow_guards_change(arms, name) {
+                    return cow_at(l);
                 }
                 var a: i64 = 0;
                 while a < arms.len() {
@@ -391,12 +402,169 @@ pub fn cow_first_change(stmts: Vec<Stmt>, name: str, _depth: i64) -> i64 {
                     return line;
                 }
             }
-            _ => {
+            // FC51: every other statement is looked into (no default arm: a
+            // new statement kind must be added here, and a kind this walk
+            // cannot follow counts as a change)
+            Stmt::LetTuple(_, e, l, _) => {
+                if cow_expr_changes(e, name) {
+                    return cow_at(l);
+                }
+            }
+            Stmt::LetUninit(_, _, _, _) => {
+            }
+            Stmt::Break(oe, l) => {
+                match oe {
+                    OptBoxExpr::Some(be) => {
+                        if cow_expr_changes(box_expr_unbox(be), name) {
+                            return cow_at(l);
+                        }
+                    }
+                    OptBoxExpr::None => {
+                    }
+                }
+            }
+            Stmt::Continue(_) => {
+            }
+            Stmt::Defer(b, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+            }
+            Stmt::Use(_, _, _) => {
+            }
+            Stmt::Handle(b, handlers, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+                var h: i64 = 0;
+                while h < handlers.len() {
+                    line = cow_first_change(handlers.get(h).body, name, 0);
+                    if line > 0 {
+                        return line;
+                    }
+                    h = h + 1;
+                }
+            }
+            Stmt::Do(_, _, dargs, l) => {
+                if cow_exprs_change(dargs, name) {
+                    return cow_at(l);
+                }
+            }
+            Stmt::Sandbox(b, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+            }
+            Stmt::Txn(b, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+            }
+            Stmt::ComptimeGen(b, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+            }
+            Stmt::GradBlock(_, b, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+            }
+            Stmt::Backward(e, l) => {
+                if cow_expr_changes(e, name) {
+                    return cow_at(l);
+                }
+            }
+            Stmt::Query(_, b, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+            }
+            Stmt::Select(cases, dflt, l) => {
+                var sc: i64 = 0;
+                while sc < cases.len() {
+                    if cow_expr_changes(cases.get(sc).channel, name) {
+                        return cow_at(l);
+                    }
+                    line = cow_first_change(cases.get(sc).body, name, 0);
+                    if line > 0 {
+                        return line;
+                    }
+                    sc = sc + 1;
+                }
+                match dflt {
+                    OptStmts::Some(db) => {
+                        line = cow_first_change(db, name, 0);
+                        if line > 0 {
+                            return line;
+                        }
+                    }
+                    OptStmts::None => {
+                    }
+                }
+            }
+            Stmt::Parallel(branches, _) => {
+                var pb: i64 = 0;
+                while pb < branches.len() {
+                    line = cow_first_change(branches.get(pb), name, 0);
+                    if line > 0 {
+                        return line;
+                    }
+                    pb = pb + 1;
+                }
+            }
+            Stmt::Resume(a, b2, l) => {
+                if cow_expr_changes(a, name) || cow_expr_changes(b2, name) {
+                    return cow_at(l);
+                }
+            }
+            Stmt::SpawnScope(b, _) => {
+                line = cow_first_change(b, name, 0);
+                if line > 0 {
+                    return line;
+                }
+            }
+            Stmt::CancelScope(_) => {
             }
         }
         i = i + 1;
     }
     return 0;
+}
+
+/// FC51: a change's line for cow_first_change, which answers 0 for "no
+/// change": a statement without a line (0) still counts, as line 1.
+fn cow_at(l: i64) -> i64 {
+    if l > 0 {
+        return l;
+    }
+    return 1;
+}
+
+/// FC51: the arms' guards of a match: does one change a Vec reached
+/// through `name`?
+fn cow_guards_change(arms: Vec<MatchArm>, name: str) -> bool {
+    var a: i64 = 0;
+    while a < arms.len() {
+        match arms.get(a).guard {
+            OptBoxExpr::Some(g) => {
+                if cow_expr_changes(box_expr_unbox(g), name) {
+                    return true;
+                }
+            }
+            OptBoxExpr::None => {
+            }
+        }
+        a = a + 1;
+    }
+    return false;
 }
 
 fn cow_exprs_change(es: Vec<Expr>, name: str) -> bool {
@@ -470,7 +638,139 @@ fn cow_expr_changes(e: Expr, name: str) -> bool {
         Expr::Block(b2) => {
             return cow_first_change(b2, name, 0) > 0;
         }
-        _ => {
+        // FC51: every other expression is looked into (no default arm: a new
+        // expression kind must be added here)
+        Expr::IntLit(_) => {
+        }
+        Expr::FloatLit(_) => {
+        }
+        Expr::StringLit(_) => {
+        }
+        Expr::BoolLit(_) => {
+        }
+        Expr::Ident(_) => {
+            // reading the local changes nothing
+        }
+        Expr::ComptimeReflect(_, _) => {
+        }
+        Expr::OptionalFieldAccess(o, _) => {
+            return cow_expr_changes(box_expr_unbox(o), name);
+        }
+        Expr::StructLit(_, fields, base) => {
+            var fi: i64 = 0;
+            while fi < fields.len() {
+                if cow_expr_changes(fields.get(fi).value, name) {
+                    return true;
+                }
+                fi = fi + 1;
+            }
+            return cow_opt_expr_changes(base, name);
+        }
+        Expr::Range(ra, rb, _) => {
+            return cow_expr_changes(box_expr_unbox(ra), name) || cow_expr_changes(box_expr_unbox(rb), name);
+        }
+        Expr::ArrayLit(_, els) => {
+            return cow_exprs_change(els, name);
+        }
+        Expr::FString(parts) => {
+            var pi: i64 = 0;
+            while pi < parts.len() {
+                match parts.get(pi) {
+                    FStringPart::Expr(fpx) => {
+                        if cow_expr_changes(fpx, name) {
+                            return true;
+                        }
+                    }
+                    FStringPart::Literal(_) => {
+                    }
+                }
+                pi = pi + 1;
+            }
+        }
+        Expr::Match(me, arms) => {
+            if cow_expr_changes(box_expr_unbox(me), name) || cow_guards_change(arms, name) {
+                return true;
+            }
+            var a: i64 = 0;
+            while a < arms.len() {
+                if cow_first_change(arms.get(a).body, name, 0) > 0 {
+                    return true;
+                }
+                a = a + 1;
+            }
+        }
+        Expr::EnumLit(_, _, eargs) => {
+            return cow_exprs_change(eargs, name);
+        }
+        Expr::Deref(d) => {
+            return cow_expr_changes(box_expr_unbox(d), name);
+        }
+        Expr::Try(t) => {
+            return cow_expr_changes(box_expr_unbox(t), name);
+        }
+        Expr::Coalesce(ca, cb) => {
+            return cow_expr_changes(box_expr_unbox(ca), name) || cow_expr_changes(box_expr_unbox(cb), name);
+        }
+        Expr::IsCheck(ic, _) => {
+            return cow_expr_changes(box_expr_unbox(ic), name);
+        }
+        Expr::TryBlock(tb2) => {
+            return cow_first_change(tb2, name, 0) > 0;
+        }
+        Expr::TupleLit(tels) => {
+            return cow_exprs_change(tels, name);
+        }
+        Expr::Closure(_, cbody, _) => {
+            // a closure that changes the local changes it when it runs
+            return cow_first_change(cbody, name, 0) > 0;
+        }
+        Expr::Asm(_, ops) => {
+            // an operand that names the local may be written by the
+            // template: counted as a change
+            var oi: i64 = 0;
+            while oi < ops.len() {
+                if cow_root(ops.get(oi).expr) == name || cow_expr_changes(ops.get(oi).expr, name) {
+                    return true;
+                }
+                oi = oi + 1;
+            }
+        }
+        Expr::Comptime(ce) => {
+            return cow_expr_changes(box_expr_unbox(ce), name);
+        }
+        Expr::ComptimeBlock(cb2) => {
+            return cow_first_change(cb2, name, 0) > 0;
+        }
+        Expr::PipeForward(pa, pb) => {
+            return cow_expr_changes(box_expr_unbox(pa), name) || cow_expr_changes(box_expr_unbox(pb), name);
+        }
+        Expr::QuantCast(q, _) => {
+            return cow_expr_changes(box_expr_unbox(q), name);
+        }
+        Expr::Await(aw) => {
+            return cow_expr_changes(box_expr_unbox(aw), name);
+        }
+        Expr::Spawn(sp) => {
+            return cow_expr_changes(box_expr_unbox(sp), name);
+        }
+        Expr::Yield(y) => {
+            return cow_expr_changes(box_expr_unbox(y), name);
+        }
+        Expr::NamedArg(_, na) => {
+            return cow_expr_changes(box_expr_unbox(na), name);
+        }
+    }
+    return false;
+}
+
+/// FC51: an optional expression (a struct literal's `..base`, a `break`'s
+/// value): does it change a Vec reached through `name`?
+fn cow_opt_expr_changes(oe: OptBoxExpr, name: str) -> bool {
+    match oe {
+        OptBoxExpr::Some(x) => {
+            return cow_expr_changes(box_expr_unbox(x), name);
+        }
+        OptBoxExpr::None => {
         }
     }
     return false;
@@ -556,7 +856,7 @@ pub fn cow_written_back(stmts: Vec<Stmt>, name: str) -> bool {
                 }
             }
             Stmt::Match(e, arms, _) => {
-                if cow_inner_use(e, name) {
+                if cow_inner_use(e, name) || cow_guards_use(arms, name) {
                     return true;
                 }
                 var a: i64 = 0;
@@ -577,10 +877,161 @@ pub fn cow_written_back(stmts: Vec<Stmt>, name: str) -> bool {
                     return true;
                 }
             }
-            _ => {
+            // FC51: every other statement is looked into (no default arm)
+            Stmt::LetTuple(_, e, _, _) => {
+                if cow_value_use(e, name) {
+                    return true;
+                }
+            }
+            Stmt::LetUninit(_, _, _, _) => {
+            }
+            Stmt::Break(oe, _) => {
+                match oe {
+                    OptBoxExpr::Some(be) => {
+                        if cow_value_use(box_expr_unbox(be), name) {
+                            return true;
+                        }
+                    }
+                    OptBoxExpr::None => {
+                    }
+                }
+            }
+            Stmt::Continue(_) => {
+            }
+            Stmt::Defer(b, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+            }
+            Stmt::Use(_, _, _) => {
+            }
+            Stmt::Handle(b, handlers, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+                var h: i64 = 0;
+                while h < handlers.len() {
+                    if cow_written_back(handlers.get(h).body, name) {
+                        return true;
+                    }
+                    h = h + 1;
+                }
+            }
+            Stmt::Do(_, _, dargs, _) => {
+                if cow_values_use(dargs, name) {
+                    return true;
+                }
+            }
+            Stmt::Sandbox(b, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+            }
+            Stmt::Txn(b, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+            }
+            Stmt::ComptimeGen(b, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+            }
+            Stmt::GradBlock(_, b, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+            }
+            Stmt::Backward(e, _) => {
+                if cow_value_use(e, name) {
+                    return true;
+                }
+            }
+            Stmt::Query(_, b, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+            }
+            Stmt::Select(cases, dflt, _) => {
+                var sc: i64 = 0;
+                while sc < cases.len() {
+                    if cow_inner_use(cases.get(sc).channel, name) || cow_written_back(cases.get(sc).body, name) {
+                        return true;
+                    }
+                    sc = sc + 1;
+                }
+                match dflt {
+                    OptStmts::Some(db) => {
+                        if cow_written_back(db, name) {
+                            return true;
+                        }
+                    }
+                    OptStmts::None => {
+                    }
+                }
+            }
+            Stmt::Parallel(branches, _) => {
+                var pb: i64 = 0;
+                while pb < branches.len() {
+                    if cow_written_back(branches.get(pb), name) {
+                        return true;
+                    }
+                    pb = pb + 1;
+                }
+            }
+            Stmt::Resume(a, b2, _) => {
+                if cow_value_use(a, name) || cow_value_use(b2, name) {
+                    return true;
+                }
+            }
+            Stmt::SpawnScope(b, _) => {
+                if cow_written_back(b, name) {
+                    return true;
+                }
+            }
+            Stmt::CancelScope(_) => {
             }
         }
         i = i + 1;
+    }
+    return false;
+}
+
+/// FC51: a value use of `name` in a match's guards.
+fn cow_guards_use(arms: Vec<MatchArm>, name: str) -> bool {
+    var a: i64 = 0;
+    while a < arms.len() {
+        match arms.get(a).guard {
+            OptBoxExpr::Some(g) => {
+                if cow_inner_use(box_expr_unbox(g), name) {
+                    return true;
+                }
+            }
+            OptBoxExpr::None => {
+            }
+        }
+        a = a + 1;
+    }
+    return false;
+}
+
+/// FC51: a block used as a value (an `if`, `match` or block expression):
+/// a write-back inside it, or `name` as its last expression (the block's
+/// value, which then goes wherever the expression goes).
+fn cow_block_value_use(stmts: Vec<Stmt>, name: str) -> bool {
+    if cow_written_back(stmts, name) {
+        return true;
+    }
+    if stmts.len() == 0 {
+        return false;
+    }
+    match stmts.get(stmts.len() - 1) {
+        Stmt::Expr(te, _) => {
+            return cow_value_use(te, name);
+        }
+        _ => {
+            // a block whose last statement is no expression has no value
+        }
     }
     return false;
 }
@@ -618,13 +1069,21 @@ fn cow_inner_use(e: Expr, name: str) -> bool {
         Expr::MethodCall(recv, _, args) => {
             return cow_inner_use(box_expr_unbox(recv), name) || cow_values_use(args, name);
         }
-        Expr::StructLit(_, fields, _) => {
+        Expr::StructLit(_, fields, sbase) => {
             var fi: i64 = 0;
             while fi < fields.len() {
                 if cow_value_use(fields.get(fi).value, name) {
                     return true;
                 }
                 fi = fi + 1;
+            }
+            // FC51: `S { ..name }` copies the local's fields
+            match sbase {
+                OptBoxExpr::Some(sbx) => {
+                    return cow_value_use(box_expr_unbox(sbx), name);
+                }
+                OptBoxExpr::None => {
+                }
             }
         }
         Expr::ArrayLit(_, els) => {
@@ -640,22 +1099,24 @@ fn cow_inner_use(e: Expr, name: str) -> bool {
             return cow_inner_use(box_expr_unbox(l), name) || cow_inner_use(box_expr_unbox(r), name);
         }
         Expr::If(c, tb, eb) => {
-            if cow_inner_use(box_expr_unbox(c), name) || cow_written_back(tb, name) {
+            if cow_inner_use(box_expr_unbox(c), name) || cow_block_value_use(tb, name) {
                 return true;
             }
             match eb {
                 OptStmts::Some(b) => {
-                    return cow_written_back(b, name);
+                    return cow_block_value_use(b, name);
                 }
                 OptStmts::None => {
                 }
             }
         }
         Expr::Block(b2) => {
-            return cow_written_back(b2, name);
+            return cow_block_value_use(b2, name);
         }
         Expr::Closure(_, cbody, _) => {
-            return cow_written_back(cbody, name) || cow_first_change(cbody, name, 0) > 0;
+            // FC51: a closure that mentions the local at all captures it
+            // (and may keep or change it when it runs)
+            return cow_written_back(cbody, name) || cow_first_change(cbody, name, 0) > 0 || cow_uses_stmts(cbody, name) > 0;
         }
         Expr::Spawn(x) => {
             return cow_value_use(box_expr_unbox(x), name);
@@ -666,7 +1127,115 @@ fn cow_inner_use(e: Expr, name: str) -> bool {
         Expr::NamedArg(_, x3) => {
             return cow_value_use(box_expr_unbox(x3), name);
         }
-        _ => {
+        // FC51: every other expression is looked into (no default arm: a new
+        // expression kind must be added here). A read of the local (an
+        // operand, a receiver, a field's object) is no value use.
+        Expr::IntLit(_) => {
+        }
+        Expr::FloatLit(_) => {
+        }
+        Expr::StringLit(_) => {
+        }
+        Expr::BoolLit(_) => {
+        }
+        Expr::Ident(_) => {
+        }
+        Expr::ComptimeReflect(_, _) => {
+        }
+        Expr::Unary(_, u) => {
+            return cow_inner_use(box_expr_unbox(u), name);
+        }
+        Expr::FieldAccess(fo, _) => {
+            return cow_inner_use(box_expr_unbox(fo), name);
+        }
+        Expr::OptionalFieldAccess(ofo, _) => {
+            return cow_inner_use(box_expr_unbox(ofo), name);
+        }
+        Expr::Range(ra, rb, _) => {
+            return cow_inner_use(box_expr_unbox(ra), name) || cow_inner_use(box_expr_unbox(rb), name);
+        }
+        Expr::Index(ia, ib) => {
+            return cow_inner_use(box_expr_unbox(ia), name) || cow_inner_use(box_expr_unbox(ib), name);
+        }
+        Expr::FString(parts) => {
+            var pi: i64 = 0;
+            while pi < parts.len() {
+                match parts.get(pi) {
+                    FStringPart::Expr(fpx) => {
+                        if cow_inner_use(fpx, name) {
+                            return true;
+                        }
+                    }
+                    FStringPart::Literal(_) => {
+                    }
+                }
+                pi = pi + 1;
+            }
+        }
+        Expr::Match(me, arms) => {
+            if cow_inner_use(box_expr_unbox(me), name) || cow_guards_use(arms, name) {
+                return true;
+            }
+            var a: i64 = 0;
+            while a < arms.len() {
+                if cow_block_value_use(arms.get(a).body, name) {
+                    return true;
+                }
+                a = a + 1;
+            }
+        }
+        Expr::EnumLit(_, _, eargs) => {
+            // a payload is stored in the enum value
+            return cow_values_use(eargs, name);
+        }
+        Expr::Deref(d) => {
+            return cow_inner_use(box_expr_unbox(d), name);
+        }
+        Expr::StrConcat(sa, sb) => {
+            return cow_inner_use(box_expr_unbox(sa), name) || cow_inner_use(box_expr_unbox(sb), name);
+        }
+        Expr::Try(t) => {
+            // `name?` hands the payload on
+            return cow_value_use(box_expr_unbox(t), name);
+        }
+        Expr::Coalesce(ca, cb) => {
+            // the value is one of the two
+            return cow_value_use(box_expr_unbox(ca), name) || cow_value_use(box_expr_unbox(cb), name);
+        }
+        Expr::IsCheck(ic, _) => {
+            return cow_inner_use(box_expr_unbox(ic), name);
+        }
+        Expr::TryBlock(tb2) => {
+            return cow_block_value_use(tb2, name);
+        }
+        Expr::Cast(cx, _) => {
+            // `name as i64`: the handle's word goes on
+            return cow_value_use(box_expr_unbox(cx), name);
+        }
+        Expr::Asm(_, ops) => {
+            var oi: i64 = 0;
+            while oi < ops.len() {
+                if cow_value_use(ops.get(oi).expr, name) {
+                    return true;
+                }
+                oi = oi + 1;
+            }
+        }
+        Expr::Comptime(ce) => {
+            return cow_inner_use(box_expr_unbox(ce), name);
+        }
+        Expr::ComptimeBlock(cb2) => {
+            return cow_block_value_use(cb2, name);
+        }
+        Expr::PipeForward(pa, pb) => {
+            // `name |> f`: passed as the argument
+            return cow_value_use(box_expr_unbox(pa), name) || cow_inner_use(box_expr_unbox(pb), name);
+        }
+        Expr::QuantCast(q, _) => {
+            return cow_value_use(box_expr_unbox(q), name);
+        }
+        Expr::Yield(y) => {
+            return cow_value_use(box_expr_unbox(y), name);
         }
     }
     return false;

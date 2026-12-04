@@ -22,12 +22,12 @@ medical, automotive or avionics use (release roadmap, Track L).
 | SR-9 | `@gas(N)` | Static cost within N; a loop with literal bounds counts per trip | `test_gas_fail`, `test_gas_loop_fail` | `test_gas` |
 | SR-10 | `@bounded-stack` | Nothing reachable recurses or calls through a function value | `test_bounded_stack_fail` | `test_bounded_stack` |
 | SR-11 | `@deterministic` | No IO, time or randomness effect | `test_deterministic_fail` | `test_deterministic` |
-| SR-12 | `@tainted` | A function with a tainted parameter does no IO or Net effect (on parameters only: function-level `@tainted` is rejected as misplaced; impl methods are not checked, Nov 9) | `test_tainted_param_fail` | none yet |
-| SR-13 | `@secret` | A secret reaches no output, global, branch or unmarked return. Not yet (Nov 9): a match guard on a secret does not taint its arm, early returns and loop exits are not tracked, and file writes (`p_file_write_vec`, `p_write*`) are not sinks | `test_secret_output_fail`, `test_secret_global_fail`, `test_secret_branch_fail`, `test_secret_helper_fail`, `test_secret_return_fail` | `test_secret` |
+| SR-12 | `@tainted` | A function with a tainted parameter does no IO or Net effect (on parameters only: function-level `@tainted` is rejected as misplaced; impl and trait-impl methods are checked too, FC43) | `test_tainted_param_fail`, `test_fc43_tainted_method_fail` | none yet |
+| SR-13 | `@secret` | A secret reaches no output, global, branch or unmarked return. A match guard on a secret taints its arm, an early return or loop exit under a secret condition taints what follows, and file writes (`p_file_write*`, `p_write*`, `write_file`) are sinks (`secrecy.fd:sec_is_output_sink`; probed Dec 4) | `test_secret_output_fail`, `test_secret_global_fail`, `test_secret_branch_fail`, `test_secret_helper_fail`, `test_secret_return_fail` | `test_secret` |
 | SR-14 | `@constant_time` | No secret-dependent branch, early return or index | `test_constant_time_fail`, `test_constant_time_branch_fail`, `test_constant_time_index_fail` | `test_constant_time` |
 | SR-15 | `sandbox` | Code in a sandbox uses only granted capabilities. Under `fid run` the block also runs with every capability revoked (lowering calls `p_sandbox_enter`/`p_sandbox_exit` around it, on every way out), so a call the checker cannot see through is stopped too (`tests/tooling/runtime-sandbox-block-check.sh`); compiled programs rely on the compile-time check | `test_sandbox_fail`, `test_sandbox_alloc_fail`, `test_runtime_sandbox_fail` | `test_sandbox`, `test_runtime_sandbox_block` |
 | SR-16 | `@send` | A spawned call's arguments and captures are `@send` | `test_spawn_send_fail`, `test_send_fail` | `test_async` |
-| SR-17 | borrows | No change to a `Vec` a `for` loop walks; no one-level field assignment `s.x =` while borrowed (a nested `s.a.z =` under `&s.a` is accepted, Nov 9) | `test_iter_invalidation_fail`, `test_field_borrow_fail` | `test_borrowck` |
+| SR-17 | borrows | No change to a `Vec` a `for` loop walks; no field assignment `s.x =` or nested `s.a.z =` while `s` or `s.a` is borrowed (known-bugs 2g.9); a `&mut self` user method counts as a change whatever its name (FC40) | `test_iter_invalidation_fail`, `test_field_borrow_fail`, `test_fc40_mut_method_named_get_fail` | `test_borrowck` |
 | SR-18 | lock order | Locks are taken in one order across the call graph (CA4) | `test_lock_order_fail`, `test_lock_order_param_fail` | `test_lock_order` |
 | SR-19 | `@redundant` | Dual-channel execution with a voter (`compiler/mono.fd` makes `f_chan_a`, `f_chan_b` and a voter `f` that stops the program when they disagree). The function returns a scalar, is not generic or `async`, takes no `&mut`/`*mut` parameter, and nothing it reaches has an IO, Net, Spawn, Write, Noise or Comm effect, writes a global or starts a task. Not done: the two channels run on the calling thread, not on separate cores | `test_redundant_io_fail`, `test_redundant_global_fail`, `test_redundant_result_fail` | `test_redundant` |
 | SR-20 | `@partitioned(P)` | ARINC 653 spatial partitioning, checked at compile time: no mutable global reached by the code of two partitions (shared helpers included), no direct call into another partition's entry, and no variable handed to two partitions by reference or pointer (a global handed by reference counts as reached); ARINC ports (`SamplingPort`, `QueuingPort`) may be handed. Not done: temporal partitioning (a schedule table) | `test_partitioned_shared_fail`, `test_partitioned_call_fail`, `test_partitioned_ref_fail`, `test_partitioned_ptr_fail`, `test_partitioned_global_ref_fail` | `test_partitioned`, `test_partitioned_ref` |
@@ -42,8 +42,12 @@ expects on its first line (`// expect-error:`), and the harness
 - A method call is matched to a user method by name (`.m` → the first
   `Type_m`); the receiver's type is not used. A builtin method with the same
   name as a user method is checked as the user method.
-- `@gas` counts one trip for a loop whose bound is not a literal; the runtime
-  gas meter bounds those.
+- `@gas` counts one trip for a loop whose bound is not a literal (only a
+  `for` over a literal range and `while i < N` / `i <= N` with a literal `N`
+  count their trips: `typechecker.fd:gas_trips_for`, `gas_trips_while`).
+  There is no run-time gas meter: `IrFunction.gas_limit` is recorded but no
+  backend checks it, so such a loop is not bounded at all. Bound the loop
+  with a literal, or do not rely on `@gas` for it.
 - The checks run in `fid`; `fidesc` (frozen) checks less: see
   [language-guide.md § 10](language-guide.md).
 - `qualify` reports evidence only. The steps a certification needs (tool

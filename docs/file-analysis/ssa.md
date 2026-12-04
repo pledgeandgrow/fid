@@ -4,7 +4,7 @@
 > check of llvm-roadmap ME3.
 
 - **Path:** `compiler/ssa.fd`
-- **LOC:** 1,829 (2026-11-21). In git since Nov 19 (49fb2b9).
+- **LOC:** 2,033 (2026-12-04; 1,829 on 2026-11-21). In git since Nov 19 (49fb2b9).
 - **Role:** llvm-roadmap ME3 (mem2reg with merges), ME15 (dead phis and
   stores), ME23 (exit values of counted loops). For one function: find the
   scalar allocas only loaded and stored at their own type, place phis at

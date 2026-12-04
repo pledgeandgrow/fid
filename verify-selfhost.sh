@@ -14,7 +14,7 @@
 #   verify-selfhost.sh   â†’ tests/selfhost/ (tests for self-hosted Fides components in compiler/)
 #
 # The self-host tests verify that Fides modules rewritten from Rust (token.fd,
-# diag.fd, json.fd, fmt.fd, ast.fd, lexer.fd, parser.fd, ...) produce correct
+# json.fd, fmt.fd, ast.fd, lexer.fd, parser.fd, ...) produce correct
 # output on all 3 backends: interpreter, C codegen, and PE emitter.
 #
 # Each test file in tests/selfhost/ is a standalone Fides program that imports
@@ -141,7 +141,7 @@ echo ""
 # Output format (for baseline storage):
 #   === Interpreter ===
 #   test_token.fd: PASS
-#   test_diag.fd: PASS
+#   test_lexer.fd: PASS
 #   ...
 #   === C Codegen ===
 #   ...

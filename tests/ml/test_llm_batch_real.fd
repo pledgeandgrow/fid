@@ -1,0 +1,55 @@
+// AI40 gate measurement on the real model: 16 concurrent sequences,
+// batched against sequential, same work. Opt-in (LLM_BATCH_REAL=1):
+// needs the multi-GB checkpoint and minutes of runtime.
+// On the real model a decode step is memory-bound on the weight matrices;
+// batching shares those reads across the batch, which is the mechanism
+// the 3x done-when measures.
+
+use llm;
+use tokenizer;
+use time;
+
+fn main() -> i64 {
+    if os_getenv("LLM_BATCH_REAL") != "1" {
+        print("skip: LLM_BATCH_REAL=1 to run\n");
+        return 0;
+    }
+    var dir: str = os_getenv("QWEN_DIR");
+    if str_len(dir) == 0 {
+        dir = "C:/Users/pledg/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct/snapshots/7ae557604adf67be50417f59c2c2f167def9a775";
+    }
+    if !fs_is_dir(dir) {
+        print("SKIP llm_batch_real: no model directory (QWEN_DIR overrides)\n");
+        return 0;
+    }
+    var h: LlmHandle = llm_load(dir);
+    val prompt: Vec<i64> = tokenizer_encode_ids(&h.tok, "Hello");
+    var many: Vec<Vec<i64>> = Vec::new();
+    var i: i64 = 0;
+    while i < 16 {
+        many.push(prompt);
+        i = i + 1;
+    }
+    val ntok: i64 = 4;
+    print("batched-16 running...\n");
+    val t0: i64 = clock_now_ms();
+    val _b: Vec<Vec<i64>> = llm_batch_greedy(&h.model, many, ntok, 151645);
+    val t1: i64 = clock_now_ms();
+    print("batched done; sequential-16 running...\n");
+    i = 0;
+    while i < 16 {
+        val _s: Vec<i64> = llm_greedy_kv(&h.model, prompt, ntok, 151645);
+        i = i + 1;
+    }
+    val t2: i64 = clock_now_ms();
+    val ms_batch: i64 = t1 - t0;
+    val ms_seq: i64 = t2 - t1;
+    print("batched-16 " + int_to_str(ms_batch) + "ms sequential-16 " + int_to_str(ms_seq) + "ms\n");
+    var ratio: f64 = 1.0;
+    if ms_batch > 0 {
+        ratio = (ms_seq as f64) / (ms_batch as f64);
+    }
+    print("speedup " + float_to_str(ratio) + "x\n");
+    print("PASS llm_batch_real\n");
+    return 0;
+}

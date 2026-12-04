@@ -103,7 +103,7 @@ reference.md is right. Current counts: [counts.md](counts.md); historical measur
 | Cross-compilation (RISC-V Linux ELF) | ⚠️ | `build --target riscv64-linux` → RISC-V ELF64 executable; experimental |
 | Cross-compilation (Windows PE) | ✅ | `build --target x86-64-windows` → x86-64 PE executable |
 | Target Triple Parsing | ✅ | `parse_target_triple()` normalizes arch-os format strings |
-| @cpu_local variables | ❌ | In `fid` no pass reads it: it is valid only on globals, which cannot carry annotations (the Rust PE emitter had GS-relative addressing) |
+| @thread_local variables | ✅ | `@thread_local var x: i64 = 0;` (CN79): each OS thread its own value, on run, ccompile, emit and --nat; numbers and bools with a constant start; not used in green tasks. `@cpu_local`, which no pass read, was removed |
 | Inline asm clobbers | ✅ | `clobber("reg")` syntax, clobber save/restore in PE backend, 50+ x86 instructions encoded |
 | No-stdlib mode | ✅ | `--bare` (also `--boot`, the same image, and `--uefi`) skips stdlib/core.fd, zero hidden runtime deps; there is no `--no-std`/`--no-stdlib` flag |
 | Cross-compilation dispatch | ✅ | `--target arm64`/`riscv64` validates and emits diagnostic, falls back to C codegen |

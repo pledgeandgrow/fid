@@ -9,11 +9,15 @@
 module llm;
 
 use blas;
+use env;
 use fs;
+use gguf;
 use json;
 use math;
 use safetensors;
+use sampling;
 use simd;
+use tokenizer;
 
 pub struct LlmConfig {
     pub vocab_size: i64,
@@ -30,27 +34,69 @@ pub struct LlmConfig {
     pub attention_bias: bool,
 }
 
+/// A non-owning range in the model's one contiguous weight buffer.
+pub struct LlmTensorRef {
+    pub offset: i64,
+    pub length: i64,
+}
+
+impl LlmTensorRef {
+    pub fn len(self: &LlmTensorRef) -> i64 {
+        return self.length;
+    }
+}
+
 pub struct LlmLayer {
-    pub input_ln: Vec<f32>,
-    pub q: Vec<f32>,
-    pub k: Vec<f32>,
-    pub v: Vec<f32>,
-    pub o: Vec<f32>,
-    pub q_bias: Vec<f32>,
-    pub k_bias: Vec<f32>,
-    pub v_bias: Vec<f32>,
-    pub post_ln: Vec<f32>,
-    pub gate: Vec<f32>,
-    pub up: Vec<f32>,
-    pub down: Vec<f32>,
+    pub input_ln: LlmTensorRef,
+    pub q: LlmTensorRef,
+    pub k: LlmTensorRef,
+    pub v: LlmTensorRef,
+    pub o: LlmTensorRef,
+    pub q_bias: LlmTensorRef,
+    pub k_bias: LlmTensorRef,
+    pub v_bias: LlmTensorRef,
+    pub post_ln: LlmTensorRef,
+    pub gate: LlmTensorRef,
+    pub up: LlmTensorRef,
+    pub down: LlmTensorRef,
 }
 
 pub struct LlmModel {
     pub cfg: LlmConfig,
-    pub embed: Vec<f32>,
+    // Packed pairs of f32 bit patterns: one persistent 4-byte-per-weight arena.
+    pub weights: Vec<i64>,
+    pub embed: LlmTensorRef,
     pub layers: Vec<LlmLayer>,
-    pub final_ln: Vec<f32>,
-    pub lm_head: Vec<f32>,
+    pub final_ln: LlmTensorRef,
+    pub lm_head: LlmTensorRef,
+}
+
+pub fn llm_tensor_empty() -> LlmTensorRef {
+    return LlmTensorRef { offset: 0, length: 0 };
+}
+
+fn llm_weight_set(weights: &mut Vec<i64>, i: i64, value: f32) {
+    val bits: i64 = f32_bits(value) & 0xFFFFFFFF;
+    if i % 2 == 0 {
+        weights.set(i / 2, bits);
+    } else {
+        weights.set(i / 2, weights.get(i / 2) | (bits << 32));
+    }
+}
+
+fn llm_weight_get(weights: &Vec<i64>, i: i64) -> f32 {
+    var bits: i64 = weights.get(i / 2);
+    if i % 2 != 0 {
+        bits = bits >> 32;
+    }
+    return f32_from_bits(bits & 0xFFFFFFFF);
+}
+
+fn llm_tensor_get(weights: &Vec<i64>, t: &LlmTensorRef, i: i64) -> f32 {
+    if i < 0 || i >= t.length {
+        panic("llm: invalid weight view access");
+    }
+    return llm_weight_get(weights, t.offset + i);
 }
 
 fn llm_cfg_int(d: &JsonDoc, obj: i64, key: str, def: i64) -> i64 {
@@ -126,49 +172,124 @@ pub fn llm_load_config(path: str) -> LlmConfig {
     return llm_config_json(fs_read_text(path));
 }
 
-fn llm_rd16(s: str, at: i64) -> i64 {
-    return str_byte_at(s, at) + str_byte_at(s, at + 1) * 256;
-}
-
-fn llm_rd32(s: str, at: i64) -> i64 {
-    return llm_rd16(s, at) + llm_rd16(s, at + 2) * 65536;
-}
-
-/// Read one tensor of a mapped safetensors file as f32 values. F32, BF16
-/// and F16 inputs keep their exact values; F64 inputs are rounded once.
-fn llm_st_f32(v: &StView, name: str) -> Vec<f32> {
+fn llm_st_tensor(v: &StView, name: str) -> StTensor {
     var empty: Vec<i64> = Vec::new();
-    val t: StTensor = st_tensor(empty, v.file, name);
+    return st_tensor(empty, v.file, name);
+}
+
+fn llm_name_matches_layer(name: str, layer: i64, suffix: str) -> bool {
+    val root: str = "model.layers.";
+    val root_len: i64 = str_len(root);
+    val name_len: i64 = str_len(name);
+    if name_len <= root_len {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < root_len {
+        if str_byte_at(name, i) != str_byte_at(root, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    var parsed: i64 = 0;
+    var digits: i64 = 0;
+    while i < name_len && str_byte_at(name, i) != 46 {
+        val ch: i64 = str_byte_at(name, i);
+        if ch < 48 || ch > 57 {
+            return false;
+        }
+        val digit: i64 = ch - 48;
+        if parsed > 922337203685477580 || (parsed == 922337203685477580 && digit > 7) {
+            return false;
+        }
+        parsed = parsed * 10 + digit;
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if digits == 0 || i >= name_len || parsed != layer {
+        return false;
+    }
+    i = i + 1;
+    if name_len - i != str_len(suffix) {
+        return false;
+    }
+    var j: i64 = 0;
+    while j < str_len(suffix) {
+        if str_byte_at(name, i + j) != str_byte_at(suffix, j) {
+            return false;
+        }
+        j = j + 1;
+    }
+    return true;
+}
+
+fn llm_st_layer_index(v: &StView, layer: i64, suffix: str) -> i64 {
+    var i: i64 = 0;
+    while i < v.file.names.len() {
+        if llm_name_matches_layer(v.file.names.get(i), layer, suffix) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn llm_st_layer_tensor(v: &StView, layer: i64, suffix: str) -> StTensor {
+    val i: i64 = llm_st_layer_index(v, layer, suffix);
+    if i >= 0 {
+        return v.file.infos.get(i);
+    }
+    return llm_st_tensor(v, "");
+}
+
+fn llm_st_has_layer(v: &StView, layer: i64, suffix: str) -> bool {
+    return llm_st_layer_index(v, layer, suffix) >= 0;
+}
+
+fn llm_st_store_tensor(v: &StView, t: StTensor, name: str, rows: i64, cols: i64, transpose: bool, weights: &mut Vec<i64>, cursor: &mut i64) -> LlmTensorRef {
     if !t.found {
         panic("llm: missing tensor " + name);
     }
-    val raw: str = st_map_slice(v, &t);
     val n: i64 = st_elems(t);
-    var out: Vec<f32> = Vec::new();
+    if transpose {
+        llm_expect_len(name, n, rows * cols);
+    }
+    val start: i64 = *cursor;
+    if start + n > weights.len() * 2 {
+        panic("llm: internal weight buffer size undercount");
+    }
     var i: i64 = 0;
-    if str_equal(t.dtype, "F32") {
+    if transpose {
+        var c: i64 = 0;
+        while c < cols {
+            var r: i64 = 0;
+            while r < rows {
+                llm_weight_set(weights, start + c * rows + r, st_map_f32(v, &t, r * cols + c) as f32);
+                r = r + 1;
+            }
+            c = c + 1;
+        }
+    } else {
         while i < n {
-            out.push(f32_from_bits(llm_rd32(raw, i * 4)));
+            llm_weight_set(weights, start + i, st_map_f32(v, &t, i) as f32);
             i = i + 1;
         }
-        return out;
     }
-    if str_equal(t.dtype, "BF16") {
-        while i < n {
-            out.push(f32_from_bits(llm_rd16(raw, i * 2) * 65536));
-            i = i + 1;
-        }
-        return out;
+    *cursor = start + n;
+    return LlmTensorRef { offset: start, length: n };
+}
+
+/// Weight loading writes every value into one pre-sized model buffer.
+fn llm_st_store(v: &StView, name: str, rows: i64, cols: i64, transpose: bool, weights: &mut Vec<i64>, cursor: &mut i64) -> LlmTensorRef {
+    return llm_st_store_tensor(v, llm_st_tensor(v, name), name, rows, cols, transpose, weights, cursor);
+}
+
+fn llm_st_store_layer(v: &StView, layer: i64, suffix: str, rows: i64, cols: i64, transpose: bool, weights: &mut Vec<i64>, cursor: &mut i64) -> LlmTensorRef {
+    val t: StTensor = llm_st_layer_tensor(v, layer, suffix);
+    if !t.found {
+        panic("llm: missing tensor model.layers." + int_to_str(layer) + "." + suffix);
     }
-    if str_equal(t.dtype, "F16") {
-        while i < n {
-            out.push(f32_from_bits(st_f16_to_f32_bits(llm_rd16(raw, i * 2))));
-            i = i + 1;
-        }
-        return out;
-    }
-    panic("llm: tensor " + name + " has unsupported dtype " + t.dtype);
-    return out;
+    return llm_st_store_tensor(v, t, suffix, rows, cols, transpose, weights, cursor);
 }
 
 fn llm_st_has(v: &StView, name: str) -> bool {
@@ -176,11 +297,113 @@ fn llm_st_has(v: &StView, name: str) -> bool {
     return st_tensor(empty, v.file, name).found;
 }
 
-fn llm_st_optional(v: &StView, name: str) -> Vec<f32> {
-    if llm_st_has(v, name) {
-        return llm_st_f32(v, name);
+fn llm_st_weight_count(cfg: LlmConfig, v: &StView) -> i64 {
+    val e: i64 = cfg.hidden_size;
+    val hd: i64 = cfg.head_dim;
+    val hq: i64 = cfg.num_attention_heads;
+    val hk: i64 = cfg.num_key_value_heads;
+    val inter: i64 = cfg.intermediate_size;
+    var total: i64 = cfg.vocab_size * e + e;
+    if llm_st_has(v, "lm_head.weight") || cfg.tie_word_embeddings {
+        total = total + cfg.vocab_size * e;
+    } else {
+        panic("llm: missing lm_head.weight");
     }
-    return Vec::new();
+    var li: i64 = 0;
+    while li < cfg.num_hidden_layers {
+        total = total + 2 * e
+            + hq * hd * e + 2 * hk * hd * e + e * hq * hd
+            + 3 * inter * e;
+        if llm_st_has_layer(v, li, "self_attn.q_proj.bias") {
+            total = total + hq * hd;
+        }
+        if llm_st_has_layer(v, li, "self_attn.k_proj.bias") {
+            total = total + hk * hd;
+        }
+        if llm_st_has_layer(v, li, "self_attn.v_proj.bias") {
+            total = total + hk * hd;
+        }
+        li = li + 1;
+    }
+    return total;
+}
+
+fn llm_weight_budget_bytes() -> i64 {
+    val raw: str = env_get("FID_MEM_LIMIT");
+    var n: i64 = str_len(raw);
+    if n == 0 {
+        return 0;
+    }
+    var multiplier: f64 = 1.0;
+    var last: i64 = str_byte_at(raw, n - 1);
+    if last == 66 || last == 98 {
+        n = n - 1;
+        if n == 0 {
+            return 0;
+        }
+        last = str_byte_at(raw, n - 1);
+    }
+    if last == 75 || last == 107 {
+        multiplier = 1024.0;
+        n = n - 1;
+    } else if last == 77 || last == 109 {
+        multiplier = 1048576.0;
+        n = n - 1;
+    } else if last == 71 || last == 103 {
+        multiplier = 1073741824.0;
+        n = n - 1;
+    }
+    if n <= 0 {
+        return 0;
+    }
+    val amount: f64 = str_parse_float(str_slice(raw, 0, n));
+    if amount <= 0.0 {
+        return 0;
+    }
+    val bytes: f64 = amount * multiplier;
+    if bytes > 9223372036854775807.0 {
+        return 9223372036854775807;
+    }
+    return bytes as i64;
+}
+
+fn llm_preflight_weight_arena(weight_total: i64) {
+    val limit: i64 = llm_weight_budget_bytes();
+    if limit <= 0 {
+        return;
+    }
+    val requested: i64 = ((weight_total + 1) / 2) * 8;
+    if requested > limit {
+        panic("llm: FID_MEM_LIMIT preflight refused weight arena: requested " + int_to_str(requested) + " bytes, configured limit " + int_to_str(limit) + " bytes; refusing before allocation");
+    }
+}
+
+fn llm_st_store_optional_layer(v: &StView, layer: i64, suffix: str, expected: i64, weights: &mut Vec<i64>, cursor: &mut i64) -> LlmTensorRef {
+    if llm_st_has_layer(v, layer, suffix) {
+        val r: LlmTensorRef = llm_st_store_layer(v, layer, suffix, 0, 0, false, weights, cursor);
+        llm_expect_len(suffix, r.len(), expected);
+        return r;
+    }
+    return llm_tensor_empty();
+}
+
+fn llm_weights_store_transpose(weights: &mut Vec<i64>, cursor: &mut i64, source: LlmTensorRef, rows: i64, cols: i64) -> LlmTensorRef {
+    llm_expect_len("tied embedding", source.len(), rows * cols);
+    val start: i64 = *cursor;
+    if start + rows * cols > weights.len() * 2 {
+        panic("llm: internal weight buffer size undercount");
+    }
+    var r: i64 = 0;
+    while r < rows {
+        var c: i64 = 0;
+        while c < cols {
+            llm_weight_set(weights, start + c * rows + r, llm_weight_get(weights, source.offset + r * cols + c));
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    *cursor = start + rows * cols;
+    return LlmTensorRef { offset: start, length: rows * cols };
 }
 
 fn llm_expect_len(name: str, got: i64, want: i64) {
@@ -189,31 +412,198 @@ fn llm_expect_len(name: str, got: i64, want: i64) {
     }
 }
 
-fn llm_transpose(w: &Vec<f32>, rows: i64, cols: i64) -> Vec<f32> {
-    var out: Vec<f32> = Vec::filled(rows * cols, 0.0 as f32);
-    var r: i64 = 0;
-    while r < rows {
-        var c: i64 = 0;
-        while c < cols {
-            out.set(c * rows + r, w.get(r * cols + c));
-            c = c + 1;
-        }
-        r = r + 1;
-    }
-    return out;
-}
-
-fn llm_st_f32_t(v: &StView, name: str, rows: i64, cols: i64) -> Vec<f32> {
-    val w: Vec<f32> = llm_st_f32(v, name);
-    return llm_transpose(&w, rows, cols);
-}
-
 fn llm_layer_empty() -> LlmLayer {
     return LlmLayer {
-        input_ln: Vec::new(), q: Vec::new(), k: Vec::new(), v: Vec::new(), o: Vec::new(),
-        q_bias: Vec::new(), k_bias: Vec::new(), v_bias: Vec::new(),
-        post_ln: Vec::new(), gate: Vec::new(), up: Vec::new(), down: Vec::new(),
+        input_ln: llm_tensor_empty(), q: llm_tensor_empty(), k: llm_tensor_empty(), v: llm_tensor_empty(), o: llm_tensor_empty(),
+        q_bias: llm_tensor_empty(), k_bias: llm_tensor_empty(), v_bias: llm_tensor_empty(),
+        post_ln: llm_tensor_empty(), gate: llm_tensor_empty(), up: llm_tensor_empty(), down: llm_tensor_empty(),
     };
+}
+
+// ---------------------------------------------------------------------------
+// GGUF weight loading. A GGUF file carries the config in its metadata and
+// the tensors with ggml names; the reader dequantizes most types to f32.
+// Physical layout note: a ggml matrix ne=[in, out] stores element (in,out)
+// at in + out*ne0 — byte-for-byte the order of the same matrix in
+// safetensors [out, in] row-major — so the weights get the same transpose
+// treatment as the safetensors load.
+// Tokenizer: a GGUF carries tokenizer.ggml.* metadata, which this loader
+// does not wire yet — llm_load takes tokenizer.json beside the .gguf when
+// it exists and otherwise leaves the handle tokenizer-less (model-only use:
+// feed ids, compare logits).
+
+/// Dequantize directly into the model arena via reusable f32-bit scratch.
+fn llm_gg_store(f: &GgufFile, name: str, rows: i64, cols: i64, transpose: bool, weights: &mut Vec<i64>, cursor: &mut i64, scratch: &mut Vec<i64>) -> LlmTensorRef {
+    val ti: i64 = gguf_find_tensor(f, name);
+    if ti < 0 {
+        panic("llm: missing tensor " + name);
+    }
+    gguf_tensor_f32_bits_into(f, ti, scratch);
+    val n: i64 = scratch.len();
+    if transpose {
+        llm_expect_len(name, n, rows * cols);
+    }
+    val start: i64 = *cursor;
+    if start + n > weights.len() * 2 {
+        panic("llm: internal weight buffer size undercount");
+    }
+    var i: i64 = 0;
+    if transpose {
+        var c: i64 = 0;
+        while c < cols {
+            var r: i64 = 0;
+            while r < rows {
+                llm_weight_set(weights, start + c * rows + r, f32_from_bits(scratch.get(r * cols + c)));
+                r = r + 1;
+            }
+            c = c + 1;
+        }
+    } else {
+        while i < n {
+            llm_weight_set(weights, start + i, f32_from_bits(scratch.get(i)));
+            i = i + 1;
+        }
+    }
+    *cursor = start + n;
+    return LlmTensorRef { offset: start, length: n };
+}
+
+fn llm_gg_store_optional(f: &GgufFile, name: str, expected: i64, weights: &mut Vec<i64>, cursor: &mut i64, scratch: &mut Vec<i64>) -> LlmTensorRef {
+    if gguf_find_tensor(f, name) >= 0 {
+        val r: LlmTensorRef = llm_gg_store(f, name, 0, 0, false, weights, cursor, scratch);
+        llm_expect_len(name, r.len(), expected);
+        return r;
+    }
+    return llm_tensor_empty();
+}
+
+fn llm_gg_weight_count(f: &GgufFile, cfg: LlmConfig) -> i64 {
+    val e: i64 = cfg.hidden_size;
+    val hd: i64 = cfg.head_dim;
+    val hq: i64 = cfg.num_attention_heads;
+    val hk: i64 = cfg.num_key_value_heads;
+    val inter: i64 = cfg.intermediate_size;
+    var total: i64 = cfg.vocab_size * e + e;
+    if gguf_find_tensor(f, "output.weight") >= 0 || cfg.tie_word_embeddings {
+        total = total + cfg.vocab_size * e;
+    } else {
+        panic("llm: missing output.weight");
+    }
+    var li: i64 = 0;
+    while li < cfg.num_hidden_layers {
+        val p: str = "blk." + int_to_str(li) + ".";
+        total = total + 2 * e
+            + hq * hd * e + 2 * hk * hd * e + e * hq * hd
+            + 3 * inter * e;
+        if gguf_find_tensor(f, p + "attn_q.bias") >= 0 {
+            total = total + hq * hd;
+        }
+        if gguf_find_tensor(f, p + "attn_k.bias") >= 0 {
+            total = total + hk * hd;
+        }
+        if gguf_find_tensor(f, p + "attn_v.bias") >= 0 {
+            total = total + hk * hd;
+        }
+        li = li + 1;
+    }
+    return total;
+}
+
+/// Load a GGUF file of the llama family (llama/qwen2/mistral names).
+pub fn llm_load_gguf(path: str, arch_out: &mut str) -> LlmModel {
+    var f: GgufFile = gguf_open(path);
+    if !f.ok {
+        panic("llm: " + f.err);
+    }
+    val arch: str = gguf_get_str(&f, "general.architecture");
+    if arch != "llama" && arch != "qwen2" && arch != "mistral" {
+        panic("llm_load: refusing " + path + " before reading weights: gguf architecture '" + arch + "' is not one this loader implements (llama, qwen2, mistral)");
+    }
+    val e: i64 = gguf_get_int(&f, arch + ".embedding_length", 0);
+    val nl: i64 = gguf_get_int(&f, arch + ".block_count", 0);
+    val hq: i64 = gguf_get_int(&f, arch + ".attention.head_count", 0);
+    val hk: i64 = gguf_get_int(&f, arch + ".attention.head_count_kv", hq);
+    val inter: i64 = gguf_get_int(&f, arch + ".feed_forward_length", 0);
+    if e <= 0 || nl <= 0 || hq <= 0 || inter <= 0 {
+        panic("llm: gguf metadata misses embedding_length, block_count, head_count or feed_forward_length");
+    }
+    var hd: i64 = gguf_get_int(&f, arch + ".attention.key_length", 0);
+    if hd <= 0 {
+        hd = e / hq;
+    }
+    val eti: i64 = gguf_find_tensor(&f, "token_embd.weight");
+    if eti < 0 {
+        panic("llm: missing tensor token_embd.weight");
+    }
+    val edims: Vec<i64> = f.tensors.get(eti).dims;
+    val vocab: i64 = edims.get(1);
+    var cfg: LlmConfig = LlmConfig {
+        vocab_size: vocab,
+        hidden_size: e,
+        intermediate_size: inter,
+        num_hidden_layers: nl,
+        num_attention_heads: hq,
+        num_key_value_heads: hk,
+        head_dim: hd,
+        max_position_embeddings: gguf_get_int(&f, arch + ".context_length", 32768),
+        rope_theta: gguf_get_f64(&f, arch + ".rope.freq_base", 10000.0),
+        rms_norm_eps: gguf_get_f64(&f, arch + ".attention.layer_norm_rms_epsilon", 0.00001),
+        tie_word_embeddings: gguf_find_tensor(&f, "output.weight") < 0,
+        attention_bias: gguf_find_tensor(&f, "blk.0.attn_q.bias") >= 0,
+    };
+    val weight_total: i64 = llm_gg_weight_count(&f, cfg);
+    llm_preflight_weight_arena(weight_total);
+    var weights: Vec<i64> = Vec::filled((weight_total + 1) / 2, 0);
+    var scratch: Vec<i64> = Vec::new();
+    var cursor: i64 = 0;
+    var layers: Vec<LlmLayer> = Vec::new();
+    var li: i64 = 0;
+    while li < nl {
+        val p: str = "blk." + int_to_str(li) + ".";
+        var z: LlmLayer = llm_layer_empty();
+        z.input_ln = llm_gg_store(&f, p + "attn_norm.weight", 0, 0, false, &mut weights, &mut cursor, &mut scratch);
+        z.q = llm_gg_store(&f, p + "attn_q.weight", hq * hd, e, true, &mut weights, &mut cursor, &mut scratch);
+        z.k = llm_gg_store(&f, p + "attn_k.weight", hk * hd, e, true, &mut weights, &mut cursor, &mut scratch);
+        z.v = llm_gg_store(&f, p + "attn_v.weight", hk * hd, e, true, &mut weights, &mut cursor, &mut scratch);
+        z.o = llm_gg_store(&f, p + "attn_output.weight", e, hq * hd, true, &mut weights, &mut cursor, &mut scratch);
+        z.post_ln = llm_gg_store(&f, p + "ffn_norm.weight", 0, 0, false, &mut weights, &mut cursor, &mut scratch);
+        z.gate = llm_gg_store(&f, p + "ffn_gate.weight", inter, e, true, &mut weights, &mut cursor, &mut scratch);
+        z.up = llm_gg_store(&f, p + "ffn_up.weight", inter, e, true, &mut weights, &mut cursor, &mut scratch);
+        z.down = llm_gg_store(&f, p + "ffn_down.weight", e, inter, true, &mut weights, &mut cursor, &mut scratch);
+        z.q_bias = llm_gg_store_optional(&f, p + "attn_q.bias", hq * hd, &mut weights, &mut cursor, &mut scratch);
+        z.k_bias = llm_gg_store_optional(&f, p + "attn_k.bias", hk * hd, &mut weights, &mut cursor, &mut scratch);
+        z.v_bias = llm_gg_store_optional(&f, p + "attn_v.bias", hk * hd, &mut weights, &mut cursor, &mut scratch);
+        llm_expect_len(p + "attn_norm.weight", z.input_ln.len(), e);
+        llm_expect_len(p + "attn_q.weight", z.q.len(), hq * hd * e);
+        llm_expect_len(p + "attn_output.weight", z.o.len(), e * hq * hd);
+        llm_expect_len(p + "ffn_gate.weight", z.gate.len(), inter * e);
+        llm_expect_len(p + "ffn_down.weight", z.down.len(), e * inter);
+        layers.push(z);
+        li = li + 1;
+    }
+    val embed: LlmTensorRef = llm_gg_store(&f, "token_embd.weight", 0, 0, false, &mut weights, &mut cursor, &mut scratch);
+    val final_ln: LlmTensorRef = llm_gg_store(&f, "output_norm.weight", 0, 0, false, &mut weights, &mut cursor, &mut scratch);
+    var lm_head: LlmTensorRef = llm_tensor_empty();
+    if gguf_find_tensor(&f, "output.weight") >= 0 {
+        lm_head = llm_gg_store(&f, "output.weight", vocab, e, true, &mut weights, &mut cursor, &mut scratch);
+    } else {
+        lm_head = llm_weights_store_transpose(&mut weights, &mut cursor, embed, vocab, e);
+    }
+    llm_expect_len("token_embd.weight", embed.len(), vocab * e);
+    llm_expect_len("output.weight", lm_head.len(), vocab * e);
+    llm_expect_len("weight cursor", cursor, weight_total);
+    var model: LlmModel = LlmModel {
+        cfg: cfg,
+        weights: weights,
+        embed: embed,
+        layers: layers,
+        final_ln: final_ln,
+        lm_head: lm_head,
+    };
+
+    *arch_out = arch;
+    gguf_close(&mut f);
+    return model;
 }
 
 /// Load a non-sharded safetensors file with Hugging Face Llama/Qwen names.
@@ -227,58 +617,67 @@ pub fn llm_load_safetensors(cfg: LlmConfig, path: str) -> LlmModel {
     val hq: i64 = cfg.num_attention_heads;
     val hk: i64 = cfg.num_key_value_heads;
     val inter: i64 = cfg.intermediate_size;
+    val weight_total: i64 = llm_st_weight_count(cfg, &st);
+    llm_preflight_weight_arena(weight_total);
+    var weights: Vec<i64> = Vec::filled((weight_total + 1) / 2, 0);
+    var cursor: i64 = 0;
     var layers: Vec<LlmLayer> = Vec::new();
     var li: i64 = 0;
     while li < cfg.num_hidden_layers {
-        val p: str = "model.layers." + int_to_str(li) + ".";
         var z: LlmLayer = llm_layer_empty();
-        z.input_ln = llm_st_f32(&st, p + "input_layernorm.weight");
-        z.q = llm_st_f32_t(&st, p + "self_attn.q_proj.weight", hq * hd, e);
-        z.k = llm_st_f32_t(&st, p + "self_attn.k_proj.weight", hk * hd, e);
-        z.v = llm_st_f32_t(&st, p + "self_attn.v_proj.weight", hk * hd, e);
-        z.o = llm_st_f32_t(&st, p + "self_attn.o_proj.weight", e, hq * hd);
-        z.post_ln = llm_st_f32(&st, p + "post_attention_layernorm.weight");
-        z.gate = llm_st_f32_t(&st, p + "mlp.gate_proj.weight", inter, e);
-        z.up = llm_st_f32_t(&st, p + "mlp.up_proj.weight", inter, e);
-        z.down = llm_st_f32_t(&st, p + "mlp.down_proj.weight", e, inter);
+        z.input_ln = llm_st_store_layer(&st, li, "input_layernorm.weight", 0, 0, false, &mut weights, &mut cursor);
+        z.q = llm_st_store_layer(&st, li, "self_attn.q_proj.weight", hq * hd, e, true, &mut weights, &mut cursor);
+        z.k = llm_st_store_layer(&st, li, "self_attn.k_proj.weight", hk * hd, e, true, &mut weights, &mut cursor);
+        z.v = llm_st_store_layer(&st, li, "self_attn.v_proj.weight", hk * hd, e, true, &mut weights, &mut cursor);
+        z.o = llm_st_store_layer(&st, li, "self_attn.o_proj.weight", e, hq * hd, true, &mut weights, &mut cursor);
+        z.post_ln = llm_st_store_layer(&st, li, "post_attention_layernorm.weight", 0, 0, false, &mut weights, &mut cursor);
+        z.gate = llm_st_store_layer(&st, li, "mlp.gate_proj.weight", inter, e, true, &mut weights, &mut cursor);
+        z.up = llm_st_store_layer(&st, li, "mlp.up_proj.weight", inter, e, true, &mut weights, &mut cursor);
+        z.down = llm_st_store_layer(&st, li, "mlp.down_proj.weight", e, inter, true, &mut weights, &mut cursor);
         // Qwen2 config files omit attention_bias even though the checkpoint
         // carries the vectors; the tensors themselves are authoritative.
-        z.q_bias = llm_st_optional(&st, p + "self_attn.q_proj.bias");
-        z.k_bias = llm_st_optional(&st, p + "self_attn.k_proj.bias");
-        z.v_bias = llm_st_optional(&st, p + "self_attn.v_proj.bias");
-        llm_expect_len(p + "input_layernorm.weight", z.input_ln.len(), e);
-        llm_expect_len(p + "q_proj.weight", z.q.len(), hq * hd * e);
-        llm_expect_len(p + "k_proj.weight", z.k.len(), hk * hd * e);
-        llm_expect_len(p + "v_proj.weight", z.v.len(), hk * hd * e);
-        llm_expect_len(p + "o_proj.weight", z.o.len(), e * hq * hd);
-        llm_expect_len(p + "gate_proj.weight", z.gate.len(), inter * e);
-        llm_expect_len(p + "up_proj.weight", z.up.len(), inter * e);
-        llm_expect_len(p + "down_proj.weight", z.down.len(), e * inter);
+        z.q_bias = llm_st_store_optional_layer(&st, li, "self_attn.q_proj.bias", hq * hd, &mut weights, &mut cursor);
+        z.k_bias = llm_st_store_optional_layer(&st, li, "self_attn.k_proj.bias", hk * hd, &mut weights, &mut cursor);
+        z.v_bias = llm_st_store_optional_layer(&st, li, "self_attn.v_proj.bias", hk * hd, &mut weights, &mut cursor);
+        llm_expect_len("input_layernorm.weight", z.input_ln.len(), e);
+        llm_expect_len("q_proj.weight", z.q.len(), hq * hd * e);
+        llm_expect_len("k_proj.weight", z.k.len(), hk * hd * e);
+        llm_expect_len("v_proj.weight", z.v.len(), hk * hd * e);
+        llm_expect_len("o_proj.weight", z.o.len(), e * hq * hd);
+        llm_expect_len("gate_proj.weight", z.gate.len(), inter * e);
+        llm_expect_len("up_proj.weight", z.up.len(), inter * e);
+        llm_expect_len("down_proj.weight", z.down.len(), e * inter);
         layers.push(z);
         li = li + 1;
     }
-    var model: LlmModel = LlmModel {
-        cfg: cfg,
-        embed: llm_st_f32(&st, "model.embed_tokens.weight"),
-        layers: layers,
-        final_ln: llm_st_f32(&st, "model.norm.weight"),
-        lm_head: Vec::new(),
-    };
-    llm_expect_len("model.embed_tokens.weight", model.embed.len(), cfg.vocab_size * e);
-    llm_expect_len("model.norm.weight", model.final_ln.len(), e);
+    val embed: LlmTensorRef = llm_st_store(&st, "model.embed_tokens.weight", 0, 0, false, &mut weights, &mut cursor);
+    val final_ln: LlmTensorRef = llm_st_store(&st, "model.norm.weight", 0, 0, false, &mut weights, &mut cursor);
+    var lm_head: LlmTensorRef = llm_tensor_empty();
     if llm_st_has(&st, "lm_head.weight") {
-        model.lm_head = llm_st_f32_t(&st, "lm_head.weight", cfg.vocab_size, e);
+        lm_head = llm_st_store(&st, "lm_head.weight", cfg.vocab_size, e, true, &mut weights, &mut cursor);
     } else if cfg.tie_word_embeddings {
-        model.lm_head = llm_transpose(&model.embed, cfg.vocab_size, e);
+        lm_head = llm_weights_store_transpose(&mut weights, &mut cursor, embed, cfg.vocab_size, e);
     } else {
         panic("llm: missing lm_head.weight");
     }
-    llm_expect_len("lm_head.weight", model.lm_head.len(), cfg.vocab_size * e);
+    llm_expect_len("model.embed_tokens.weight", embed.len(), cfg.vocab_size * e);
+    llm_expect_len("model.norm.weight", final_ln.len(), e);
+    llm_expect_len("lm_head.weight", lm_head.len(), cfg.vocab_size * e);
+    llm_expect_len("weight cursor", cursor, weight_total);
+    var model: LlmModel = LlmModel {
+        cfg: cfg,
+        weights: weights,
+        embed: embed,
+        layers: layers,
+        final_ln: final_ln,
+        lm_head: lm_head,
+    };
+
     st_unmap(&mut st);
     return model;
 }
 
-fn llm_rms_row(x: &Vec<f32>, w: &Vec<f32>, eps: f64) -> Vec<f32> {
+fn llm_rms_row(x: &Vec<f32>, weights: &Vec<i64>, w: &LlmTensorRef, eps: f64) -> Vec<f32> {
     var ss: f32 = 0.0 as f32;
     var i: i64 = 0;
     while i < x.len() {
@@ -289,13 +688,13 @@ fn llm_rms_row(x: &Vec<f32>, w: &Vec<f32>, eps: f64) -> Vec<f32> {
     var out: Vec<f32> = Vec::new();
     i = 0;
     while i < x.len() {
-        out.push(x.get(i) * inv * w.get(i));
+        out.push(x.get(i) * inv * llm_tensor_get(weights, w, i));
         i = i + 1;
     }
     return out;
 }
 
-fn llm_rms_all(x: &Vec<f32>, n: i64, e: i64, w: &Vec<f32>, eps: f64) -> Vec<f32> {
+fn llm_rms_all(x: &Vec<f32>, n: i64, e: i64, weights: &Vec<i64>, w: &LlmTensorRef, eps: f64) -> Vec<f32> {
     var out: Vec<f32> = Vec::filled(n * e, 0.0 as f32);
     var t: i64 = 0;
     while t < n {
@@ -305,7 +704,7 @@ fn llm_rms_all(x: &Vec<f32>, n: i64, e: i64, w: &Vec<f32>, eps: f64) -> Vec<f32>
             row.push(x.get(t * e + c));
             c = c + 1;
         }
-        val nr: Vec<f32> = llm_rms_row(&row, w, eps);
+        val nr: Vec<f32> = llm_rms_row(&row, weights, w, eps);
         c = 0;
         while c < e {
             out.set(t * e + c, nr.get(c));
@@ -317,16 +716,16 @@ fn llm_rms_all(x: &Vec<f32>, n: i64, e: i64, w: &Vec<f32>, eps: f64) -> Vec<f32>
 }
 
 // rows of x [n, inn] times an already-transposed weight [inn, out].
-fn llm_linear_all(x: &Vec<f32>, wt: &Vec<f32>, bias: &Vec<f32>, n: i64, inn: i64, outn: i64) -> Vec<f32> {
+fn llm_linear_all(x: &Vec<f32>, weights: &Vec<i64>, wt: &LlmTensorRef, bias: &LlmTensorRef, n: i64, inn: i64, outn: i64) -> Vec<f32> {
     val z: Vec<f32> = Vec::filled(n * outn, 0.0 as f32);
-    var out: Vec<f32> = blas_sgemm_ref(n, outn, inn, 1.0 as f32, x, wt, 0.0 as f32, &z);
+    var out: Vec<f32> = blas_sgemm_packed_range(n, outn, inn, 1.0 as f32, x, weights, wt.offset, 0.0 as f32, &z);
     if bias.len() == outn {
         var t: i64 = 0;
         while t < n {
             var c: i64 = 0;
             while c < outn {
                 val at: i64 = t * outn + c;
-                out.set(at, out.get(at) + bias.get(c));
+                out.set(at, out.get(at) + llm_tensor_get(weights, bias, c));
                 c = c + 1;
             }
             t = t + 1;
@@ -416,7 +815,7 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
     val hk: i64 = m.cfg.num_key_value_heads;
     val d: i64 = m.cfg.head_dim;
     val inter: i64 = m.cfg.intermediate_size;
-    var nobias: Vec<f32> = Vec::new();
+    var nobias: LlmTensorRef = llm_tensor_empty();
     var x: Vec<f32> = Vec::filled(n * e, 0.0 as f32);
     var t: i64 = 0;
     while t < n {
@@ -426,7 +825,7 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
         }
         var c: i64 = 0;
         while c < e {
-            x.set(t * e + c, m.embed.get(tok * e + c));
+            x.set(t * e + c, llm_tensor_get(&m.weights, &m.embed, tok * e + c));
             c = c + 1;
         }
         t = t + 1;
@@ -434,10 +833,10 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
     var li: i64 = 0;
     while li < m.layers.len() {
         val z: LlmLayer = m.layers.get(li);
-        val nx: Vec<f32> = llm_rms_all(&x, n, e, &z.input_ln, m.cfg.rms_norm_eps);
-        var qall: Vec<f32> = llm_linear_all(&nx, &z.q, &z.q_bias, n, e, h * d);
-        var kall: Vec<f32> = llm_linear_all(&nx, &z.k, &z.k_bias, n, e, hk * d);
-        val vall: Vec<f32> = llm_linear_all(&nx, &z.v, &z.v_bias, n, e, hk * d);
+        val nx: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d);
         t = 0;
         while t < n {
             var hh: i64 = 0;
@@ -463,22 +862,22 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
             }
             t = t + 1;
         }
-        val ao: Vec<f32> = llm_linear_all(&ctxall, &z.o, &nobias, n, h * d, e);
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, n, h * d, e);
         t = 0;
         while t < n * e {
             x.set(t, x.get(t) + ao.get(t));
             t = t + 1;
         }
-        val nx2: Vec<f32> = llm_rms_all(&x, n, e, &z.post_ln, m.cfg.rms_norm_eps);
-        val gate: Vec<f32> = llm_linear_all(&nx2, &z.gate, &nobias, n, e, inter);
-        val up: Vec<f32> = llm_linear_all(&nx2, &z.up, &nobias, n, e, inter);
+        val nx2: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter);
         var act: Vec<f32> = Vec::filled(n * inter, 0.0 as f32);
         t = 0;
         while t < n * inter {
             act.set(t, llm_silu(gate.get(t)) * up.get(t));
             t = t + 1;
         }
-        val ff: Vec<f32> = llm_linear_all(&act, &z.down, &nobias, n, inter, e);
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e);
         t = 0;
         while t < n * e {
             x.set(t, x.get(t) + ff.get(t));
@@ -486,8 +885,8 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
         }
         li = li + 1;
     }
-    val nx3: Vec<f32> = llm_rms_all(&x, n, e, &m.final_ln, m.cfg.rms_norm_eps);
-    return llm_linear_all(&nx3, &m.lm_head, &nobias, n, e, m.cfg.vocab_size);
+    val nx3: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
+    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size);
 }
 
 /// The last position's logits.
@@ -499,6 +898,797 @@ pub fn llm_forward_last(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
     while i < tokens.len() * v {
         out.push(all.get(i));
         i = i + 1;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// KV-cached decoding. Prefill feeds the prompt token by token, each decode
+// step is one token: the per-layer k/v rows append to the cache and the
+// query attends over every cached position, so a step costs the matvecs of
+// one row instead of a full forward over the sequence. llm_greedy_kv must
+// agree with llm_greedy token for token (the blas kernels keep ascending-k
+// order, so the rows are the same arithmetic).
+
+// The k/v rows of every layer, interleaved step-major: position j of
+// layer li starts at (j * layers + li) * hk * d. A step appends one row
+// per layer in layer order, so the layout fills contiguously and no
+// nested-Vec copies are needed (Vec::get copies in Fides).
+pub struct LlmKv {
+    pub ks: Vec<f32>,
+    pub vs: Vec<f32>,
+    pub len: i64,
+    pub layers: i64,
+}
+
+pub fn llm_kv_new(m: &LlmModel) -> LlmKv {
+    return LlmKv { ks: Vec::new(), vs: Vec::new(), len: 0, layers: m.layers.len() };
+}
+
+fn llm_attn_cached(m: &LlmModel, qrow: &Vec<f32>, ks: &Vec<f32>, vs: &Vec<f32>, len: i64, li: i64, nlayers: i64) -> Vec<f32> {
+    val h: i64 = m.cfg.num_attention_heads;
+    val hk: i64 = m.cfg.num_key_value_heads;
+    val d: i64 = m.cfg.head_dim;
+    val scale: f32 = (1.0 / math_sqrt(d as f64)) as f32;
+    val group: i64 = h / hk;
+    val rowk: i64 = hk * d;
+    var ctx: Vec<f32> = Vec::filled(h * d, 0.0 as f32);
+    var hh: i64 = 0;
+    while hh < h {
+        val kh: i64 = hh / group;
+        var scores: Vec<f32> = Vec::new();
+        var mx: f32 = 0.0 as f32;
+        var j: i64 = 0;
+        while j < len {
+            var acc: f32 = 0.0 as f32;
+            var c: i64 = 0;
+            while c < d {
+                acc = acc + qrow.get(hh * d + c) * ks.get((j * nlayers + li) * rowk + kh * d + c);
+                c = c + 1;
+            }
+            val sc: f32 = acc * scale;
+            scores.push(sc);
+            if j == 0 || sc > mx {
+                mx = sc;
+            }
+            j = j + 1;
+        }
+        var sum: f32 = 0.0 as f32;
+        j = 0;
+        while j < len {
+            val ex: f32 = math_exp((scores.get(j) - mx) as f64) as f32;
+            scores.set(j, ex);
+            sum = sum + ex;
+            j = j + 1;
+        }
+        var c2: i64 = 0;
+        while c2 < d {
+            var acc2: f32 = 0.0 as f32;
+            j = 0;
+            while j < len {
+                acc2 = acc2 + scores.get(j) / sum * vs.get((j * nlayers + li) * rowk + kh * d + c2);
+                j = j + 1;
+            }
+            ctx.set(hh * d + c2, acc2);
+            c2 = c2 + 1;
+        }
+        hh = hh + 1;
+    }
+    return ctx;
+}
+
+/// One decode step: `token` at position cache.len. Appends the layer's k/v
+/// rows to the cache and returns the position's logits [vocab_size].
+pub fn llm_kv_step(m: &LlmModel, cache: &mut LlmKv, token: i64) -> Vec<f32> {
+    val e: i64 = m.cfg.hidden_size;
+    val h: i64 = m.cfg.num_attention_heads;
+    val hk: i64 = m.cfg.num_key_value_heads;
+    val d: i64 = m.cfg.head_dim;
+    val inter: i64 = m.cfg.intermediate_size;
+    val pos: i64 = cache.len;
+    var nobias: LlmTensorRef = llm_tensor_empty();
+    if token < 0 || token >= m.cfg.vocab_size {
+        panic("llm: token out of range");
+    }
+    var x: Vec<f32> = Vec::filled(e, 0.0 as f32);
+    var c: i64 = 0;
+    while c < e {
+        x.set(c, llm_tensor_get(&m.weights, &m.embed, token * e + c));
+        c = c + 1;
+    }
+    var li: i64 = 0;
+    while li < m.layers.len() {
+        val z: LlmLayer = m.layers.get(li);
+        val nx: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, 1, e, h * d);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, 1, e, hk * d);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, 1, e, hk * d);
+        var hh: i64 = 0;
+        while hh < h {
+            llm_rope_row(&mut qall, hh * d, pos, d, m.cfg.rope_theta);
+            hh = hh + 1;
+        }
+        hh = 0;
+        while hh < hk {
+            llm_rope_row(&mut kall, hh * d, pos, d, m.cfg.rope_theta);
+            hh = hh + 1;
+        }
+        c = 0;
+        while c < hk * d {
+            cache.ks.push(kall.get(c));
+            cache.vs.push(vall.get(c));
+            c = c + 1;
+        }
+        val ctx: Vec<f32> = llm_attn_cached(m, &qall, &cache.ks, &cache.vs, pos + 1, li, cache.layers);
+        val ao: Vec<f32> = llm_linear_all(&ctx, &m.weights, &z.o, &nobias, 1, h * d, e);
+        c = 0;
+        while c < e {
+            x.set(c, x.get(c) + ao.get(c));
+            c = c + 1;
+        }
+        val nx2: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, 1, e, inter);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, 1, e, inter);
+        var act: Vec<f32> = Vec::filled(inter, 0.0 as f32);
+        c = 0;
+        while c < inter {
+            act.set(c, llm_silu(gate.get(c)) * up.get(c));
+            c = c + 1;
+        }
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, 1, inter, e);
+        c = 0;
+        while c < e {
+            x.set(c, x.get(c) + ff.get(c));
+            c = c + 1;
+        }
+        li = li + 1;
+    }
+    cache.len = pos + 1;
+    val nx3: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
+    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, 1, e, m.cfg.vocab_size);
+}
+
+fn llm_argmax(logits: &Vec<f32>) -> i64 {
+    var best: i64 = 0;
+    var bv: f32 = logits.get(0);
+    var j: i64 = 1;
+    while j < logits.len() {
+        if logits.get(j) > bv {
+            bv = logits.get(j);
+            best = j;
+        }
+        j = j + 1;
+    }
+    return best;
+}
+
+/// Greedy generation through the KV cache: the prompt is the prefill, then
+/// one step per new token. Same stopping rule as llm_greedy.
+pub fn llm_greedy_kv(m: &LlmModel, prompt: Vec<i64>, max_new: i64, eos: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var cache: LlmKv = llm_kv_new(m);
+    var logits: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < prompt.len() {
+        out.push(prompt.get(i));
+        logits = llm_kv_step(m, &mut cache, prompt.get(i));
+        i = i + 1;
+    }
+    var step: i64 = 0;
+    while step < max_new {
+        val best: i64 = llm_argmax(&logits);
+        if best == eos {
+            return out;
+        }
+        out.push(best);
+        logits = llm_kv_step(m, &mut cache, best);
+        step = step + 1;
+    }
+    return out;
+}
+
+fn llm_spec_logits_row(all: &Vec<f32>, pos: i64, vocab: i64) -> Vec<f32> {
+    var row: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < vocab {
+        row.push(all.get(pos * vocab + i));
+        i = i + 1;
+    }
+    return row;
+}
+
+/// Greedy draft/verify decoding. The draft advances with its KV cache;
+/// one target prefill over the full candidate block supplies every
+/// verification row and the bonus token, preserving target-greedy output.
+pub fn llm_speculative_greedy(target: &LlmModel, draft: &LlmModel, prompt: Vec<i64>, max_new: i64, eos: i64, draft_width: i64, accepted_out: &mut i64, steps_out: &mut i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < prompt.len() {
+        out.push(prompt.get(i));
+        i = i + 1;
+    }
+    *accepted_out = 0;
+    *steps_out = 0;
+    if max_new <= 0 || prompt.len() == 0 {
+        return out;
+    }
+    var width: i64 = draft_width;
+    if width < 1 {
+        width = 1;
+    }
+    if width > 64 {
+        width = 64;
+    }
+    val limit: i64 = prompt.len() + max_new;
+    var dcache: LlmKv = llm_kv_new(draft);
+    var dlogits: Vec<f32> = Vec::new();
+    i = 0;
+    while i < prompt.len() {
+        dlogits = llm_kv_step(draft, &mut dcache, prompt.get(i));
+        i = i + 1;
+    }
+    var done: bool = false;
+    while out.len() < limit && !done {
+        val old_len: i64 = out.len();
+        var proposed: Vec<i64> = Vec::new();
+        while proposed.len() < width && old_len + proposed.len() < limit {
+            val token: i64 = llm_argmax(&dlogits);
+            proposed.push(token);
+            if token == eos {
+                break;
+            }
+            dlogits = llm_kv_step(draft, &mut dcache, token);
+        }
+        if proposed.len() == 0 {
+            break;
+        }
+        var verify: Vec<i64> = Vec::new();
+        i = 0;
+        while i < old_len {
+            verify.push(out.get(i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < proposed.len() {
+            verify.push(proposed.get(i));
+            i = i + 1;
+        }
+        // One causal prefill computes all target distributions for this
+        // candidate block in ascending-k order.
+        val target_all: Vec<f32> = llm_forward(target, verify);
+        val vocab: i64 = target.cfg.vocab_size;
+        var p: i64 = 0;
+        var matched: i64 = 0;
+        var mismatch: bool = false;
+        while p < proposed.len() && !done && !mismatch {
+            val row: Vec<f32> = llm_spec_logits_row(&target_all, old_len - 1 + p, vocab);
+            val wanted: i64 = llm_argmax(&row);
+            if wanted == proposed.get(p) {
+                matched = matched + 1;
+                if wanted == eos {
+                    done = true;
+                } else {
+                    out.push(wanted);
+                }
+            } else {
+                mismatch = true;
+                if wanted == eos {
+                    done = true;
+                } else {
+                    out.push(wanted);
+                }
+            }
+            p = p + 1;
+        }
+        *accepted_out = *accepted_out + matched;
+        *steps_out = *steps_out + 1;
+        if !done && !mismatch && matched == proposed.len() && out.len() < limit {
+            val bonus_row: Vec<f32> = llm_spec_logits_row(&target_all, old_len - 1 + proposed.len(), vocab);
+            val bonus: i64 = llm_argmax(&bonus_row);
+            if bonus == eos {
+                done = true;
+            } else {
+                out.push(bonus);
+                dlogits = llm_kv_step(draft, &mut dcache, bonus);
+            }
+        } else if !done && mismatch {
+            // The draft cache contains rejected candidates; rebuild it from
+            // the accepted target prefix before proposing again.
+            dcache = llm_kv_new(draft);
+            i = 0;
+            while i < out.len() {
+                dlogits = llm_kv_step(draft, &mut dcache, out.get(i));
+                i = i + 1;
+            }
+        }
+    }
+    return out;
+}
+
+/// Sampling generation: like llm_greedy_kv but the next token comes from
+/// the Sampler (temperature 0 is greedy inside it; top-k/top-p/min-p,
+/// repetition and frequency/presence penalties all apply, the history is
+/// the output so far). The KV cache path is the same.
+pub fn llm_generate(m: &LlmModel, prompt: Vec<i64>, max_new: i64, eos: i64, sampler: &mut Sampler) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var cache: LlmKv = llm_kv_new(m);
+    var lg: Vec<f32> = Vec::new();
+    var i: i64 = 0;
+    while i < prompt.len() {
+        out.push(prompt.get(i));
+        lg = llm_kv_step(m, &mut cache, prompt.get(i));
+        i = i + 1;
+    }
+    var step: i64 = 0;
+    while step < max_new {
+        var wide: Vec<f64> = Vec::new();
+        i = 0;
+        while i < lg.len() {
+            wide.push(lg.get(i) as f64);
+            i = i + 1;
+        }
+        val best: i64 = sampler_next(sampler, &wide, &out);
+        if best == eos {
+            return out;
+        }
+        out.push(best);
+        if step + 1 < max_new {
+            lg = llm_kv_step(m, &mut cache, best);
+        }
+        step = step + 1;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// AI40: batched decoding. One step advances every active sequence: the
+// projections and the lm_head are GEMMs over the batch rows, so the weight
+// matrices are read once per step however many sequences decode together —
+// the memory traffic that dominates decoding is shared, which is where the
+// throughput comes from. Attention itself stays per sequence over its own
+// cache (the flat step-major LlmKv). Vec::get copies in Fides, so a
+// sequence's cache is taken out, mutated and written back each step; the
+// copies are handle-shallow for the struct and copy-on-write for the
+// buffers — the linear algebra still dominates the step.
+
+/// One decode step for a batch: tokens.get(b) is the token of sequence b
+/// at its current position. Every sequence in `caches` steps; returns the
+/// per-sequence logits rows [B, vocab_size] as rows of one Vec.
+pub fn llm_batch_step(m: &LlmModel, caches: &mut Vec<LlmKv>, tokens: Vec<i64>) -> Vec<Vec<f32>> {
+    val e: i64 = m.cfg.hidden_size;
+    val h: i64 = m.cfg.num_attention_heads;
+    val hk: i64 = m.cfg.num_key_value_heads;
+    val d: i64 = m.cfg.head_dim;
+    val inter: i64 = m.cfg.intermediate_size;
+    val nb: i64 = caches.len();
+    var nobias: LlmTensorRef = llm_tensor_empty();
+    var x: Vec<f32> = Vec::filled(nb * e, 0.0 as f32);
+    var b: i64 = 0;
+    while b < nb {
+        val tok: i64 = tokens.get(b);
+        if tok < 0 || tok >= m.cfg.vocab_size {
+            panic("llm: token out of range");
+        }
+        var c: i64 = 0;
+        while c < e {
+            x.set(b * e + c, llm_tensor_get(&m.weights, &m.embed, tok * e + c));
+            c = c + 1;
+        }
+        b = b + 1;
+    }
+    var li: i64 = 0;
+    while li < m.layers.len() {
+        val z: LlmLayer = m.layers.get(li);
+        val nx: Vec<f32> = llm_rms_all(&x, nb, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, nb, e, h * d);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, nb, e, hk * d);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, nb, e, hk * d);
+        // rope at each sequence's own position, then append the rows to
+        // the caches (the current row included in attention below)
+        b = 0;
+        while b < nb {
+            val pos: i64 = caches.get(b).len;
+            var hh: i64 = 0;
+            while hh < h {
+                llm_rope_row(&mut qall, (b * h + hh) * d, pos, d, m.cfg.rope_theta);
+                hh = hh + 1;
+            }
+            hh = 0;
+            while hh < hk {
+                llm_rope_row(&mut kall, (b * hk + hh) * d, pos, d, m.cfg.rope_theta);
+                hh = hh + 1;
+            }
+            var kv: LlmKv = caches.get(b);
+            var c: i64 = 0;
+            while c < hk * d {
+                kv.ks.push(kall.get(b * hk * d + c));
+                kv.vs.push(vall.get(b * hk * d + c));
+                c = c + 1;
+            }
+            caches.set(b, kv);
+            b = b + 1;
+        }
+        var ctxall: Vec<f32> = Vec::filled(nb * h * d, 0.0 as f32);
+        b = 0;
+        while b < nb {
+            val kv2: LlmKv = caches.get(b);
+            var qrow: Vec<f32> = Vec::new();
+            var c: i64 = 0;
+            while c < h * d {
+                qrow.push(qall.get(b * h * d + c));
+                c = c + 1;
+            }
+            val ctx: Vec<f32> = llm_attn_cached(m, &qrow, &kv2.ks, &kv2.vs, kv2.len + 1, li, kv2.layers);
+            c = 0;
+            while c < h * d {
+                ctxall.set(b * h * d + c, ctx.get(c));
+                c = c + 1;
+            }
+            b = b + 1;
+        }
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, nb, h * d, e);
+        var t: i64 = 0;
+        while t < nb * e {
+            x.set(t, x.get(t) + ao.get(t));
+            t = t + 1;
+        }
+        val nx2: Vec<f32> = llm_rms_all(&x, nb, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, nb, e, inter);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, nb, e, inter);
+        var act: Vec<f32> = Vec::filled(nb * inter, 0.0 as f32);
+        t = 0;
+        while t < nb * inter {
+            act.set(t, llm_silu(gate.get(t)) * up.get(t));
+            t = t + 1;
+        }
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, nb, inter, e);
+        t = 0;
+        while t < nb * e {
+            x.set(t, x.get(t) + ff.get(t));
+            t = t + 1;
+        }
+        li = li + 1;
+    }
+    b = 0;
+    while b < nb {
+        var kv3: LlmKv = caches.get(b);
+        kv3.len = kv3.len + 1;
+        caches.set(b, kv3);
+        b = b + 1;
+    }
+    val nx3: Vec<f32> = llm_rms_all(&x, nb, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
+    val logits: Vec<f32> = llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, nb, e, m.cfg.vocab_size);
+    var out: Vec<Vec<f32>> = Vec::new();
+    b = 0;
+    while b < nb {
+        var row: Vec<f32> = Vec::new();
+        var c: i64 = 0;
+        while c < m.cfg.vocab_size {
+            row.push(logits.get(b * m.cfg.vocab_size + c));
+            c = c + 1;
+        }
+        out.push(row);
+        b = b + 1;
+    }
+    return out;
+}
+
+/// Batched greedy generation. Every prompt is prefilled, then the batch
+/// steps in lockstep; a sequence leaves the batch at eos (its output is
+/// finished) or when it reaches max_new tokens, so late steps run a
+/// smaller batch. Returns one output per prompt, prompt included, in the
+/// input order.
+/// Batched prefill: lockstep over positions, so at position p every
+/// sequence with a token there steps together and the weight reads are
+/// shared across the whole batch during the prefill too. Shorter prompts
+/// simply drop out of the later positions. Returns nothing; fills caches,
+/// logits and outs parallel to prompts.
+fn llm_batch_prefill_all(m: &LlmModel, prompts: Vec<Vec<i64>>, caches: &mut Vec<LlmKv>, logits: &mut Vec<Vec<f32>>) {
+    val np: i64 = prompts.len();
+    var maxlen: i64 = 0;
+    var i: i64 = 0;
+    while i < np {
+        if prompts.get(i).len() > maxlen {
+            maxlen = prompts.get(i).len();
+        }
+        i = i + 1;
+    }
+    var pos: i64 = 0;
+    while pos < maxlen {
+        // the sequences with a token at this position, in prompt order
+        var feed: Vec<i64> = Vec::new();
+        var feedb: Vec<i64> = Vec::new();
+        i = 0;
+        while i < np {
+            if prompts.get(i).len() > pos {
+                feed.push(prompts.get(i).get(pos));
+                feedb.push(i);
+            }
+            i = i + 1;
+        }
+        var bc: Vec<LlmKv> = Vec::new();
+        i = 0;
+        while i < feedb.len() {
+            bc.push(caches.get(feedb.get(i)));
+            i = i + 1;
+        }
+        val nl: Vec<Vec<f32>> = llm_batch_step(m, &mut bc, feed);
+        i = 0;
+        while i < feedb.len() {
+            caches.set(feedb.get(i), bc.get(i));
+            logits.set(feedb.get(i), nl.get(i));
+            i = i + 1;
+        }
+        pos = pos + 1;
+    }
+}
+
+pub fn llm_batch_greedy(m: &LlmModel, prompts: Vec<Vec<i64>>, max_new: i64, eos: i64) -> Vec<Vec<i64>> {
+    val np: i64 = prompts.len();
+    var outs: Vec<Vec<i64>> = Vec::new();
+    var caches: Vec<LlmKv> = Vec::new();
+    var logits: Vec<Vec<f32>> = Vec::new();
+    var alive: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < np {
+        var cache: LlmKv = llm_kv_new(m);
+        var lg: Vec<f32> = Vec::new();
+        var out: Vec<i64> = Vec::new();
+        var j: i64 = 0;
+        val pr: Vec<i64> = prompts.get(i);
+        while j < pr.len() {
+            out.push(pr.get(j));
+            j = j + 1;
+        }
+        outs.push(out);
+        caches.push(cache);
+        logits.push(lg);
+        alive.push(1);
+        i = i + 1;
+    }
+    llm_batch_prefill_all(m, prompts, &mut caches, &mut logits);
+    var step: i64 = 0;
+    while step < max_new {
+        // argmax per active sequence; eos or budget finished leaves now
+        var feed: Vec<i64> = Vec::new();
+        var feedb: Vec<i64> = Vec::new();
+        var any: bool = false;
+        i = 0;
+        while i < np {
+            if alive.get(i) == 1 {
+                val best: i64 = llm_argmax(&logits.get(i));
+                if best == eos {
+                    alive.set(i, 0);
+                } else {
+                    var o: Vec<i64> = outs.get(i);
+                    o.push(best);
+                    outs.set(i, o);
+                    if step + 1 >= max_new {
+                        alive.set(i, 0);
+                    } else {
+                        feed.push(best);
+                        feedb.push(i);
+                        any = true;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        if !any {
+            return outs;
+        }
+        // step the still-active sequences together: their caches are
+        // compacted into a batch vec in feedb order
+        var bc: Vec<LlmKv> = Vec::new();
+        i = 0;
+        while i < feedb.len() {
+            bc.push(caches.get(feedb.get(i)));
+            i = i + 1;
+        }
+        val nl: Vec<Vec<f32>> = llm_batch_step(m, &mut bc, feed);
+        i = 0;
+        while i < feedb.len() {
+            caches.set(feedb.get(i), bc.get(i));
+            logits.set(feedb.get(i), nl.get(i));
+            i = i + 1;
+        }
+        step = step + 1;
+    }
+    return outs;
+}
+
+// ---------------------------------------------------------------------------
+// AI49: one call to load a model. `llm_load` takes a model directory or a
+// model file, detects the format, validates the architecture against the
+// table BEFORE any weight is read, wires the tokenizer, and loads the
+// weights. A model whose architecture or operation is missing is refused
+// after its config with a message naming what is missing.
+
+pub struct LlmHandle {
+    pub model: LlmModel,
+    pub tok: Tokenizer,
+    pub arch: str,
+    pub format: str,
+}
+
+/// The architecture table. Returns "" when the architecture maps onto the
+/// implemented llama-family layout (RMSNorm/RoPE/GQA/SwiGLU, HF tensor
+/// names); otherwise a string naming what is missing. The check runs after
+/// the config is read and before any weight is touched.
+pub fn llm_arch_problem(arch: str) -> str {
+    if str_equal(arch, "LlamaForCausalLM") {
+        return "";
+    }
+    if str_equal(arch, "MistralForCausalLM") {
+        return "";
+    }
+    if str_equal(arch, "Qwen2ForCausalLM") {
+        return "";
+    }
+    if str_equal(arch, "Qwen3ForCausalLM") {
+        return "qwen3 qk-norm is not implemented";
+    }
+    if str_equal(arch, "Phi3ForCausalLM") {
+        return "phi-3 fused qkv projection is not implemented";
+    }
+    if str_equal(arch, "Gemma2ForCausalLM") {
+        return "gemma2 attention scaling and norm placement are not implemented";
+    }
+    if str_equal(arch, "Gemma3ForCausalLM") {
+        return "gemma3 attention scaling and norm placement are not implemented";
+    }
+    if str_equal(arch, "GPT2LMHeadModel") {
+        return "gpt-2 layout (conv1d weights, learned positions, layer norm) is not implemented";
+    }
+    if str_len(arch) == 0 {
+        return "config names no architecture";
+    }
+    return "unknown architecture '" + arch + "'";
+}
+
+/// The first entry of the config's architectures array, or "".
+pub fn llm_config_arch(text: str) -> str {
+    val d: JsonDoc = json_index(text);
+    if !d.ok {
+        return "";
+    }
+    val r: i64 = jd_root(&d);
+    if !jd_has(d, r, "architectures") {
+        return "";
+    }
+    val arr: i64 = jd_get(d, r, "architectures");
+    if jd_len(d, arr) < 1 {
+        return "";
+    }
+    return jd_str(d, jd_at(d, arr, 0));
+}
+
+/// Resolve a model name or path to a directory/file that exists. A bare
+/// name is tried as given first, then under the LLM_MODELS directory.
+pub fn llm_resolve(path: str) -> str {
+    if fs_exists(path) || fs_is_dir(path) {
+        return path;
+    }
+    var root: str = os_getenv("LLM_MODELS");
+    if str_len(root) > 0 {
+        val cand: str = root + "/" + path;
+        if fs_exists(cand) || fs_is_dir(cand) {
+            return cand;
+        }
+    }
+    panic("llm_load: no model at '" + path + "' (also tried LLM_MODELS)");
+    return path;
+}
+
+/// One call to load a model: format detection, architecture validation
+/// before any weight is read, tokenizer wiring, weight loading.
+pub fn llm_load(path: str) -> LlmHandle {
+    val at: str = llm_resolve(path);
+    if str_ends_with(at, ".gguf") {
+        var garch: str = "";
+        val model: LlmModel = llm_load_gguf(at, &mut garch);
+        // Prefer tokenizer metadata embedded by llama.cpp. Keep the
+        // neighboring Hugging Face JSON fallback for older GGUF files.
+        var tok: Tokenizer = tokenizer_load_gguf(at);
+        var dir2: str = at;
+        var slash: i64 = str_len(at) - 1;
+        while slash > 0 && str_byte_at(at, slash) != 47 && str_byte_at(at, slash) != 92 {
+            slash = slash - 1;
+        }
+        dir2 = str_slice(at, 0, slash);
+        val tok_path: str = dir2 + "/tokenizer.json";
+        if !tok.ok {
+            if fs_exists(tok_path) {
+                tok = tokenizer_load_json(tok_path);
+                if !tok.ok {
+                    panic("llm_load: tokenizer.json did not parse: " + tok.err);
+                }
+            } else {
+                tok = tok_empty();
+            }
+        }
+        return LlmHandle {
+            model: model,
+            tok: tok,
+            arch: garch,
+            format: "gguf",
+        };
+    }
+    if str_ends_with(at, ".onnx") {
+        panic("llm_load: onnx weight loading is not implemented");
+    }
+    // Safetensors layout: a directory (or a .safetensors file) with a
+    // config.json beside it.
+    var dir: str = at;
+    var weights: str = at;
+    if fs_is_dir(at) {
+        weights = at + "/model.safetensors";
+    } else {
+        var slash: i64 = str_len(at) - 1;
+        while slash > 0 && str_byte_at(at, slash) != 47 && str_byte_at(at, slash) != 92 {
+            slash = slash - 1;
+        }
+        dir = str_slice(at, 0, slash);
+    }
+    val cfg_path: str = dir + "/config.json";
+    if !fs_exists(cfg_path) {
+        panic("llm_load: missing config.json in " + dir);
+    }
+    val cfg_text: str = fs_read_text(cfg_path);
+    val arch: str = llm_config_arch(cfg_text);
+    val problem: str = llm_arch_problem(arch);
+    if str_len(problem) > 0 {
+        panic("llm_load: refusing " + at + " before reading weights: " + problem);
+    }
+    if !fs_exists(weights) {
+        panic("llm_load: missing weights file " + weights);
+    }
+    val tok_path: str = dir + "/tokenizer.json";
+    if !fs_exists(tok_path) {
+        panic("llm_load: missing tokenizer.json in " + dir + " (tokenizer wiring is part of a load)");
+    }
+    var h: LlmHandle = LlmHandle {
+        model: llm_load_safetensors(llm_load_config(cfg_path), weights),
+        tok: tokenizer_load_json(tok_path),
+        arch: arch,
+        format: "safetensors",
+    };
+    if !h.tok.ok {
+        panic("llm_load: tokenizer.json did not parse: " + h.tok.err);
+    }
+    return h;
+}
+
+/// Greedy generation: argmax over the last position's logits, full forward
+/// each step (no kv cache yet), stopping at eos or max_new tokens.
+pub fn llm_greedy(m: &LlmModel, prompt: Vec<i64>, max_new: i64, eos: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var cur: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < prompt.len() {
+        cur.push(prompt.get(i));
+        out.push(prompt.get(i));
+        i = i + 1;
+    }
+    var step: i64 = 0;
+    while step < max_new {
+        val logits: Vec<f32> = llm_forward_last(m, cur);
+        var best: i64 = 0;
+        var bv: f32 = logits.get(0);
+        var j: i64 = 1;
+        while j < logits.len() {
+            if logits.get(j) > bv {
+                bv = logits.get(j);
+                best = j;
+            }
+            j = j + 1;
+        }
+        if best == eos {
+            return out;
+        }
+        cur.push(best);
+        out.push(best);
+        step = step + 1;
     }
     return out;
 }

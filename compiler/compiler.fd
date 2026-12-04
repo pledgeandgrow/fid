@@ -51,6 +51,7 @@ use compiler::iropt;
 use compiler::cowcheck;
 use compiler::ir_ser;
 use compiler::build_info;
+use compiler::flat_ast;
 // ===========================================================================
 // Result types (Fides has no generic Result<T,E>)
 // ===========================================================================
@@ -845,6 +846,9 @@ pub struct ModCacheEntry {
     pub path: str,
     pub src: str,
     pub prog: Program,
+    // CN68: the default edition it was lexed in (`yield` is a name in 2027;
+    // `fid serve` can switch between projects of different editions)
+    pub ed: i64,
 }
 
 var g_modcache: Vec<ModCacheEntry> = Vec::new();
@@ -870,7 +874,7 @@ fn modcache_get(content_cache: &mut Vec<PathContent>, path: str) -> OptProgram {
     while i < g_modcache.len() {
         if g_modcache.get(i).path == path {
             var src: str = cached_file_read(content_cache, path);
-            if str_len(src) > 0 && g_modcache.get(i).src == src {
+            if str_len(src) > 0 && g_modcache.get(i).src == src && g_modcache.get(i).ed == default_edition() {
                 g_modcache_hits = g_modcache_hits + 1;
                 return OptProgram::Some(g_modcache.get(i).prog);
             }
@@ -888,7 +892,7 @@ fn modcache_put(content_cache: &mut Vec<PathContent>, path: str, prog: Program) 
     }
     var src: str = cached_file_read(content_cache, path);
     var entry: ModCacheEntry = ModCacheEntry {
-        path: path, src: src, prog: prog
+        path: path, src: src, prog: prog, ed: default_edition()
     };
     var i: i64 = 0;
     while i < g_modcache.len() {
@@ -1249,7 +1253,8 @@ fn imp_key(sc: &ImpScan, struct_names: Vec<str>, enum_names: Vec<str>) -> i64 {
         k = k * 1099511628211;
         i = i + 1;
     }
-    return hash_source("imp1 " + int_to_str(k) + " " + int_to_str(odd) + " " + int_to_str(sc.order.len()) + " " + int_to_str(inc_compiler_hash()));
+    // CN68: the default edition decides how `yield` lexes
+    return hash_source("imp1 " + int_to_str(k) + " " + int_to_str(odd) + " " + int_to_str(sc.order.len()) + " " + int_to_str(inc_compiler_hash()) + " ed" + int_to_str(default_edition()));
 }
 
 fn imp_dir() -> str {
@@ -3539,7 +3544,8 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                 OptStr::None => {
                 }
             }
-            return ResultProgram::Err(enrich_errors(c_vec1(e), source, file2));
+            // FC80: each parse error with its own code, location and caret
+            return ResultProgram::Err(enrich_errors(parse_error_list(&p, e), source, file2));
         }
         ParseResultProgram::Ok(user) => {
             // CB1: this build's parses fill the parser's import set too
@@ -3646,7 +3652,7 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                         var iresult: ParseResultProgram = ip.parse();
                         match iresult {
                             ParseResultProgram::Err(e) => {
-                                return ResultProgram::Err(enrich_errors(c_vec1(e), module_source, found_path));
+                                return ResultProgram::Err(enrich_errors(parse_error_list(&ip, e), module_source, found_path));
                             }
                             ParseResultProgram::Ok(imported) => {
                                 imp_note_imports(imported);
@@ -3795,8 +3801,7 @@ pub fn build_program_no_std_borrowck(source: str, source_path: OptStr, borrowck_
                 while wi < bc.warnings.len() {
                     eprint_str("warning: ");
                     eprint_str(bc.warnings.get(wi));
-                    eprint_str("
-");
+                    eprint_str("\n");
                     wi = wi + 1;
                 }
                 if bc.errors.len() > 0 {
@@ -5420,11 +5425,16 @@ fn astcache_load() -> OptProgram {
         g_astcache_rt_raws.push(rt_raw);
         rti = rti + 1;
     }
+    // CN68: core and the runtime files are lexed in the default edition
+    lib_hash = hash_source(int_to_str(lib_hash) + " ed" + int_to_str(default_edition()));
     g_astcache_lib_hash = lib_hash;
     // A process that already holds this core (the LSP's later builds, `fid
     // serve`) uses it when nothing is merged into it: no artifact read. A
     // core changed on disk since then is parsed again, never served stale
-    // (nor saved under the new key).
+    // (nor saved under the new key). CN68: this reuse is keyed by core's
+    // text alone, not by the default edition, on purpose: an edition
+    // changes only how `yield` lexes, and core and the runtime files have
+    // no `yield` (the on-disk artifact's lib_hash holds the edition anyway).
     if g_stdlib_cache_init && g_astcache_core_key != 0 && g_astcache_core_key != g_stdlib_hash {
         g_stdlib_cache_init = false;
     }
@@ -5483,6 +5493,22 @@ fn astcache_load() -> OptProgram {
 pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrowck_mode: str) -> ResultProgram {
     // CN66: usize and isize are the target's pointer width
     pd_set_usize_bits(g_cfg_arch);
+    // CN68: the default edition (`--edition=N`, else ark.toml's) is known
+    // before anything is lexed and before any cache key is computed (the
+    // library AST cache and the import cache hold it, the IR cache's salt
+    // too through inc_build_env_key): in edition 2027 `yield` is a name
+    // (lexer.fd lex_edition_words)
+    match source_path {
+        OptStr::Some(ed_sp) => {
+            var ed_proj: i64 = cc_manifest_edition(c_path_dirname(ed_sp));
+            if ed_proj > 0 {
+                set_project_edition(ed_proj);
+            }
+        }
+        OptStr::None => {
+        }
+    }
+    lex_set_default_edition(default_edition());
     var t0: i64 = p_clock_now_ms();
     var t_t: i64 = t0;
     // CB1: the import cache is on for the first build of the process
@@ -5629,7 +5655,8 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
                         OptStr::None => {
                         }
                     }
-                    return ResultProgram::Err(enrich_errors(c_vec1(e), source, file2));
+                    // FC80: each parse error with its own code, location and caret
+                    return ResultProgram::Err(enrich_errors(parse_error_list(&p, e), source, file2));
                 }
                 ParseResultProgram::Ok(user) => {
                     // CB1: the user file's `use` names are in the parser's
@@ -6092,12 +6119,29 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
 
                         // Re-parse user code with full name set (including imported types)
                         var reparser: Parser = Parser_with_names(tokens, struct_names, enum_names);
+                        // CN67: and the imports' unit and tuple structs and
+                        // struct-like variants (`P(1, 2)`, `E::V { x: 1 }`)
+                        reparser.pd_cn67_import(imported_modules, user);
                         var reparse_result: ParseResultProgram = reparser.parse();
                         match reparse_result {
                             ParseResultProgram::Ok(reparsed) => {
                                 user = reparsed;
                             }
-                            ParseResultProgram::Err(_) => {
+                            ParseResultProgram::Err(rp_err) => {
+                                // CN67: the first parse left a placeholder
+                                // for an imported variant: this parse's error
+                                // is the one to report
+                                if p.pd_cn67_pending {
+                                    var rp_file: str = "<stdin>";
+                                    match source_path {
+                                        OptStr::Some(rpp) => {
+                                            rp_file = rpp;
+                                        }
+                                        OptStr::None => {
+                                        }
+                                    }
+                                    return ResultProgram::Err(enrich_errors(parse_error_list(&reparser, rp_err), source, rp_file));
+                                }
                             }
                         }
                         // SP9: how many parses ahead the loop took
@@ -7079,626 +7123,8 @@ fn repl_narrow_int(t: Type) -> bool {
     return false;
 }
 
-// --- L7G: the REPL's AST printer (`:ast`) ------------------------------------
-// One node per line, two spaces per level: the node's kind and its names or
-// literal, then its children (flat_ast.fd's layout; that module is not
-// imported: its private int_to_hex would hide string's).
-
-fn rast_ind(depth: i64) -> str {
-    var s: str = "";
-    var i: i64 = 0;
-    while i < depth {
-        s = s + "  ";
-        i = i + 1;
-    }
-    return s;
-}
-
-fn rast_quote(s: str) -> str {
-    var out: str = "\"";
-    var i: i64 = 0;
-    while i < str_len(s) {
-        var c: i64 = str_byte_at(s, i);
-        if c == 10 {
-            out = out + "\\n";
-        } else if c == 9 {
-            out = out + "\\t";
-        } else if c == 34 {
-            out = out + "\\\"";
-        } else if c == 92 {
-            out = out + "\\\\";
-        } else {
-            out = out + str_slice(s, i, i + 1);
-        }
-        i = i + 1;
-    }
-    return out + "\"";
-}
-
-fn rast_binop(op: BinOp) -> str {
-    match op {
-        BinOp::Add => {
-            return "+";
-        }
-        BinOp::Sub => {
-            return "-";
-        }
-        BinOp::Mul => {
-            return "*";
-        }
-        BinOp::Div => {
-            return "/";
-        }
-        BinOp::Mod => {
-            return "%";
-        }
-        BinOp::Eq => {
-            return "==";
-        }
-        BinOp::Neq => {
-            return "!=";
-        }
-        BinOp::Lt => {
-            return "<";
-        }
-        BinOp::Gt => {
-            return ">";
-        }
-        BinOp::LtEq => {
-            return "<=";
-        }
-        BinOp::GtEq => {
-            return ">=";
-        }
-        BinOp::And => {
-            return "&&";
-        }
-        BinOp::Or => {
-            return "||";
-        }
-        BinOp::BitAnd => {
-            return "&";
-        }
-        BinOp::BitOr => {
-            return "|";
-        }
-        BinOp::BitXor => {
-            return "^";
-        }
-        BinOp::Shl => {
-            return "<<";
-        }
-        BinOp::Shr => {
-            return ">>";
-        }
-    }
-    return "?";
-}
-
-fn rast_unop(op: UnaryOp) -> str {
-    match op {
-        UnaryOp::Neg => {
-            return "-";
-        }
-        UnaryOp::Not => {
-            return "!";
-        }
-        UnaryOp::BitNot => {
-            return "~";
-        }
-    }
-    return "?";
-}
-
-fn rast_assignop(op: AssignOp) -> str {
-    match op {
-        AssignOp::Assign => {
-            return "=";
-        }
-        AssignOp::AddAssign => {
-            return "+=";
-        }
-        AssignOp::SubAssign => {
-            return "-=";
-        }
-        AssignOp::MulAssign => {
-            return "*=";
-        }
-        AssignOp::DivAssign => {
-            return "/=";
-        }
-        AssignOp::ModAssign => {
-            return "%=";
-        }
-        AssignOp::BitAndAssign => {
-            return "&=";
-        }
-        AssignOp::BitOrAssign => {
-            return "|=";
-        }
-        AssignOp::BitXorAssign => {
-            return "^=";
-        }
-        AssignOp::ShlAssign => {
-            return "<<=";
-        }
-        AssignOp::ShrAssign => {
-            return ">>=";
-        }
-    }
-    return "?";
-}
-
-fn rast_pattern(p: Pattern) -> str {
-    match p {
-        Pattern::Wildcard => {
-            return "_";
-        }
-        Pattern::IntLit(n) => {
-            return int_to_str(n);
-        }
-        Pattern::BoolLit(b) => {
-            if b {
-                return "true";
-            }
-            return "false";
-        }
-        Pattern::Ident(s) => {
-            return s;
-        }
-        Pattern::EnumVariant(en, v, binds) => {
-            var s: str = en + "::" + v;
-            if binds.len() > 0 {
-                s = s + "(";
-                var i: i64 = 0;
-                while i < binds.len() {
-                    if i > 0 {
-                        s = s + ", ";
-                    }
-                    s = s + binds.get(i).name;
-                    i = i + 1;
-                }
-                s = s + ")";
-            }
-            return s;
-        }
-        Pattern::StrLit(s) => {
-            return rast_quote(s);
-        }
-        Pattern::Range(a, b) => {
-            return rast_pattern(box_pattern_unbox(a)) + "..=" + rast_pattern(box_pattern_unbox(b));
-        }
-    }
-    return "?";
-}
-
-fn rast_exprs(es: Vec<Expr>, depth: i64, out: &mut Vec<str>) {
-    var i: i64 = 0;
-    while i < es.len() {
-        rast_expr(es.get(i), depth, out);
-        i = i + 1;
-    }
-}
-
-fn rast_stmts(ss: Vec<Stmt>, depth: i64, out: &mut Vec<str>) {
-    var i: i64 = 0;
-    while i < ss.len() {
-        rast_stmt(ss.get(i), depth, out);
-        i = i + 1;
-    }
-}
-
-/// A child list under a label line ("Then", "Body"), one level deeper.
-fn rast_block(label: str, ss: Vec<Stmt>, depth: i64, out: &mut Vec<str>) {
-    out.push(rast_ind(depth) + label);
-    rast_stmts(ss, depth + 1, out);
-}
-
-fn rast_arms(arms: Vec<MatchArm>, depth: i64, out: &mut Vec<str>) {
-    var i: i64 = 0;
-    while i < arms.len() {
-        var arm: MatchArm = arms.get(i);
-        out.push(rast_ind(depth) + "Arm " + rast_pattern(arm.pattern));
-        match arm.guard {
-            OptBoxExpr::Some(g) => {
-                out.push(rast_ind(depth + 1) + "Guard");
-                rast_expr(box_expr_unbox(g), depth + 2, out);
-            }
-            OptBoxExpr::None => {
-            }
-        }
-        rast_stmts(arm.body, depth + 1, out);
-        i = i + 1;
-    }
-}
-
-fn rast_opt_expr(e: OptBoxExpr, depth: i64, out: &mut Vec<str>) {
-    match e {
-        OptBoxExpr::Some(x) => {
-            rast_expr(box_expr_unbox(x), depth, out);
-        }
-        OptBoxExpr::None => {
-        }
-    }
-}
-
-fn rast_if(cond: Expr, then_b: Vec<Stmt>, else_b: OptStmts, depth: i64, out: &mut Vec<str>) {
-    out.push(rast_ind(depth) + "If");
-    rast_expr(cond, depth + 1, out);
-    rast_block("Then", then_b, depth + 1, out);
-    match else_b {
-        OptStmts::Some(ss) => {
-            rast_block("Else", ss, depth + 1, out);
-        }
-        OptStmts::None => {
-        }
-    }
-}
-
-fn rast_expr(e: Expr, depth: i64, out: &mut Vec<str>) {
-    var ind: str = rast_ind(depth);
-    match e {
-        Expr::IntLit(n) => {
-            out.push(ind + "Int " + int_to_str(n));
-        }
-        Expr::FloatLit(f) => {
-            out.push(ind + "Float " + float_to_str(f));
-        }
-        Expr::StringLit(s) => {
-            out.push(ind + "Str " + rast_quote(s));
-        }
-        Expr::BoolLit(b) => {
-            if b {
-                out.push(ind + "Bool true");
-            } else {
-                out.push(ind + "Bool false");
-            }
-        }
-        Expr::Ident(s) => {
-            out.push(ind + "Ident " + s);
-        }
-        Expr::Binary(op, l, r) => {
-            out.push(ind + "Binary " + rast_binop(op));
-            rast_expr(box_expr_unbox(l), depth + 1, out);
-            rast_expr(box_expr_unbox(r), depth + 1, out);
-        }
-        Expr::Unary(op, x) => {
-            out.push(ind + "Unary " + rast_unop(op));
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::Call(callee, args) => {
-            out.push(ind + "Call " + callee);
-            rast_exprs(args, depth + 1, out);
-        }
-        Expr::FieldAccess(x, field) => {
-            out.push(ind + "Field " + field);
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::OptionalFieldAccess(x, field) => {
-            out.push(ind + "OptionalField " + field);
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::StructLit(name, fields, spread) => {
-            out.push(ind + "StructLit " + name);
-            var i: i64 = 0;
-            while i < fields.len() {
-                var fi: FieldInit = fields.get(i);
-                out.push(rast_ind(depth + 1) + "FieldInit " + fi.name);
-                rast_expr(fi.value, depth + 2, out);
-                i = i + 1;
-            }
-            match spread {
-                OptBoxExpr::Some(sp) => {
-                    out.push(rast_ind(depth + 1) + "Spread");
-                    rast_expr(box_expr_unbox(sp), depth + 2, out);
-                }
-                OptBoxExpr::None => {
-                }
-            }
-        }
-        Expr::If(cond, then_b, else_b) => {
-            rast_if(box_expr_unbox(cond), then_b, else_b, depth, out);
-        }
-        Expr::Range(a, b, inclusive) => {
-            if inclusive {
-                out.push(ind + "Range inclusive");
-            } else {
-                out.push(ind + "Range");
-            }
-            rast_expr(box_expr_unbox(a), depth + 1, out);
-            rast_expr(box_expr_unbox(b), depth + 1, out);
-        }
-        Expr::Block(ss) => {
-            out.push(ind + "Block");
-            rast_stmts(ss, depth + 1, out);
-        }
-        Expr::MethodCall(recv, method, args) => {
-            out.push(ind + "MethodCall " + method);
-            rast_expr(box_expr_unbox(recv), depth + 1, out);
-            rast_exprs(args, depth + 1, out);
-        }
-        Expr::ArrayLit(_, elems) => {
-            out.push(ind + "Array");
-            rast_exprs(elems, depth + 1, out);
-        }
-        Expr::Index(a, i) => {
-            out.push(ind + "Index");
-            rast_expr(box_expr_unbox(a), depth + 1, out);
-            rast_expr(box_expr_unbox(i), depth + 1, out);
-        }
-        Expr::FString(parts) => {
-            out.push(ind + "FString");
-            var i: i64 = 0;
-            while i < parts.len() {
-                match parts.get(i) {
-                    FStringPart::Literal(s) => {
-                        out.push(rast_ind(depth + 1) + "Text " + rast_quote(s));
-                    }
-                    FStringPart::Expr(x) => {
-                        rast_expr(x, depth + 1, out);
-                    }
-                }
-                i = i + 1;
-            }
-        }
-        Expr::Match(x, arms) => {
-            out.push(ind + "Match");
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-            rast_arms(arms, depth + 1, out);
-        }
-        Expr::EnumLit(en, v, args) => {
-            out.push(ind + "EnumLit " + en + "::" + v);
-            rast_exprs(args, depth + 1, out);
-        }
-        Expr::Ref(x, is_mut) => {
-            if is_mut {
-                out.push(ind + "Ref mut");
-            } else {
-                out.push(ind + "Ref");
-            }
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::Deref(x) => {
-            out.push(ind + "Deref");
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::StrConcat(a, b) => {
-            out.push(ind + "StrConcat");
-            rast_expr(box_expr_unbox(a), depth + 1, out);
-            rast_expr(box_expr_unbox(b), depth + 1, out);
-        }
-        Expr::Try(x) => {
-            out.push(ind + "Try");
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::Coalesce(a, b) => {
-            out.push(ind + "Coalesce");
-            rast_expr(box_expr_unbox(a), depth + 1, out);
-            rast_expr(box_expr_unbox(b), depth + 1, out);
-        }
-        Expr::IsCheck(x, name) => {
-            out.push(ind + "Is " + name);
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::TryBlock(ss) => {
-            out.push(ind + "TryBlock");
-            rast_stmts(ss, depth + 1, out);
-        }
-        Expr::TupleLit(es) => {
-            out.push(ind + "Tuple");
-            rast_exprs(es, depth + 1, out);
-        }
-        Expr::Closure(params, body, ret) => {
-            var sig: str = "(";
-            var i: i64 = 0;
-            while i < params.len() {
-                if i > 0 {
-                    sig = sig + ", ";
-                }
-                var pm: Param = params.get(i);
-                sig = sig + pm.name + ": " + type_to_str(pm.ty);
-                i = i + 1;
-            }
-            sig = sig + ")";
-            match ret {
-                OptType::Some(t) => {
-                    sig = sig + " -> " + type_to_str(t);
-                }
-                OptType::None => {
-                }
-            }
-            out.push(ind + "Closure " + sig);
-            rast_stmts(body, depth + 1, out);
-        }
-        Expr::Cast(x, ty) => {
-            out.push(ind + "Cast " + type_to_str(ty));
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::Asm(text, _) => {
-            out.push(ind + "Asm " + rast_quote(text));
-        }
-        Expr::Comptime(x) => {
-            out.push(ind + "Comptime");
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::ComptimeBlock(ss) => {
-            out.push(ind + "ComptimeBlock");
-            rast_stmts(ss, depth + 1, out);
-        }
-        Expr::ComptimeReflect(_, ty) => {
-            out.push(ind + "ComptimeReflect " + type_to_str(ty));
-        }
-        Expr::PipeForward(a, b) => {
-            out.push(ind + "Pipe");
-            rast_expr(box_expr_unbox(a), depth + 1, out);
-            rast_expr(box_expr_unbox(b), depth + 1, out);
-        }
-        Expr::QuantCast(x, ty) => {
-            out.push(ind + "QuantCast " + type_to_str(ty));
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::Await(x) => {
-            out.push(ind + "Await");
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::Spawn(x) => {
-            out.push(ind + "Spawn");
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::Yield(x) => {
-            out.push(ind + "Yield");
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-        Expr::NamedArg(name, x) => {
-            out.push(ind + "NamedArg " + name);
-            rast_expr(box_expr_unbox(x), depth + 1, out);
-        }
-    }
-}
-
-fn rast_stmt(s: Stmt, depth: i64, out: &mut Vec<str>) {
-    var ind: str = rast_ind(depth);
-    match s {
-        Stmt::Let(name, oty, init, is_mut, _, _, _) => {
-            var head: str = "Let ";
-            if is_mut {
-                head = "Var ";
-            }
-            head = head + name;
-            match oty {
-                OptType::Some(t) => {
-                    head = head + ": " + type_to_str(t);
-                }
-                OptType::None => {
-                }
-            }
-            out.push(ind + head);
-            rast_expr(init, depth + 1, out);
-        }
-        Stmt::LetTuple(names, init, _, _) => {
-            out.push(ind + "LetTuple (" + str_join(names, ", ") + ")");
-            rast_expr(init, depth + 1, out);
-        }
-        Stmt::LetUninit(name, ty, _, _) => {
-            out.push(ind + "LetUninit " + name + ": " + type_to_str(ty));
-        }
-        Stmt::Assign(name, op, value, _) => {
-            out.push(ind + "Assign " + name + " " + rast_assignop(op));
-            rast_expr(value, depth + 1, out);
-        }
-        Stmt::IndexAssign(name, idx, op, value, _) => {
-            out.push(ind + "IndexAssign " + name + " " + rast_assignop(op));
-            rast_expr(idx, depth + 1, out);
-            rast_expr(value, depth + 1, out);
-        }
-        Stmt::DerefAssign(target, op, value, _) => {
-            out.push(ind + "DerefAssign " + rast_assignop(op));
-            rast_expr(target, depth + 1, out);
-            rast_expr(value, depth + 1, out);
-        }
-        Stmt::FieldAssign(obj, field, op, value, _) => {
-            out.push(ind + "FieldAssign " + field + " " + rast_assignop(op));
-            rast_expr(obj, depth + 1, out);
-            rast_expr(value, depth + 1, out);
-        }
-        Stmt::Expr(x, _) => {
-            out.push(ind + "ExprStmt");
-            rast_expr(x, depth + 1, out);
-        }
-        Stmt::Return(x, _) => {
-            out.push(ind + "Return");
-            rast_opt_expr(x, depth + 1, out);
-        }
-        Stmt::If(cond, then_b, else_b, _) => {
-            rast_if(cond, then_b, else_b, depth, out);
-        }
-        Stmt::While(cond, body, _) => {
-            out.push(ind + "While");
-            rast_expr(cond, depth + 1, out);
-            rast_block("Body", body, depth + 1, out);
-        }
-        Stmt::For(name, iter, body, _) => {
-            out.push(ind + "For " + name);
-            rast_expr(iter, depth + 1, out);
-            rast_block("Body", body, depth + 1, out);
-        }
-        Stmt::Loop(body, _) => {
-            rast_block("Loop", body, depth, out);
-        }
-        Stmt::Break(x, _) => {
-            out.push(ind + "Break");
-            rast_opt_expr(x, depth + 1, out);
-        }
-        Stmt::Continue(_) => {
-            out.push(ind + "Continue");
-        }
-        Stmt::Defer(body, _) => {
-            rast_block("Defer", body, depth, out);
-        }
-        Stmt::Match(x, arms, _) => {
-            out.push(ind + "Match");
-            rast_expr(x, depth + 1, out);
-            rast_arms(arms, depth + 1, out);
-        }
-        Stmt::Use(path, names, _) => {
-            out.push(ind + "Use " + path);
-        }
-        Stmt::Handle(body, handlers, _) => {
-            rast_block("Handle (" + int_to_str(handlers.len()) + " handlers)", body, depth, out);
-        }
-        Stmt::Do(effect, op, args, _) => {
-            out.push(ind + "Do " + effect + "." + op);
-            rast_exprs(args, depth + 1, out);
-        }
-        Stmt::RegionBlock(name, _, _, _, _, body, _) => {
-            rast_block("Region " + name, body, depth, out);
-        }
-        Stmt::Sandbox(body, _) => {
-            rast_block("Sandbox", body, depth, out);
-        }
-        Stmt::Unsafe(body, _) => {
-            rast_block("Unsafe", body, depth, out);
-        }
-        Stmt::Txn(body, _) => {
-            rast_block("Txn", body, depth, out);
-        }
-        Stmt::ComptimeGen(body, _) => {
-            rast_block("ComptimeGen", body, depth, out);
-        }
-        Stmt::GradBlock(name, body, _) => {
-            rast_block("Grad " + name, body, depth, out);
-        }
-        Stmt::Backward(x, _) => {
-            out.push(ind + "Backward");
-            rast_expr(x, depth + 1, out);
-        }
-        Stmt::Query(names, body, _) => {
-            rast_block("Query (" + str_join(names, ", ") + ")", body, depth, out);
-        }
-        Stmt::Select(cases, _, _) => {
-            out.push(ind + "Select (" + int_to_str(cases.len()) + " cases)");
-        }
-        Stmt::Parallel(branches, _) => {
-            out.push(ind + "Parallel");
-            var i: i64 = 0;
-            while i < branches.len() {
-                rast_block("Branch", branches.get(i), depth + 1, out);
-                i = i + 1;
-            }
-        }
-        Stmt::Resume(k, v, _) => {
-            out.push(ind + "Resume");
-            rast_expr(k, depth + 1, out);
-            rast_expr(v, depth + 1, out);
-        }
-        Stmt::SpawnScope(body, _) => {
-            rast_block("SpawnScope", body, depth, out);
-        }
-        Stmt::CancelScope(_) => {
-            out.push(ind + "CancelScope");
-        }
-    }
-}
+// (FC89: the REPL's `:ast` prints with flat_ast.fd's expr_flat/stmt_flat;
+// its own copy of that printer, rast_*, is gone.)
 
 // --- L7G: the REPL session and its inspection commands ----------------------
 // `fid repl` (main.fd cmd_repl) keeps the definitions typed so far (`defs`,
@@ -8096,7 +7522,7 @@ pub fn repl_fn_opt(module: IrModule, name: str, defs: str) -> ResultStr {
 }
 
 /// L7G: `:ast <expr>` in `fid repl` — the parsed expression `expr_src` as
-/// rast_expr prints it (the session's definitions `defs` follow it in the
+/// expr_flat prints it (the session's definitions `defs` follow it in the
 /// parsed source), or the parse error. Nothing is checked or run.
 pub fn repl_expr_ast(defs: str, expr_src: str) -> ResultStr {
     var source: str = "fn __repl_ast() -> i64 {\n    (" + expr_src + ");\n    return 0;\n}\n" + defs;
@@ -8112,16 +7538,15 @@ pub fn repl_expr_ast(defs: str, expr_src: str) -> ResultStr {
             if f.body.len() == 0 {
                 return ResultStr::Err(c_vec1("not an expression: " + expr_src));
             }
-            var lines: Vec<str> = Vec::new();
+            // FC89: flat_ast's layout, as `fid ast` prints a program
             match f.body.get(0) {
                 Stmt::Expr(e, _) => {
-                    rast_expr(e, 0, &mut lines);
+                    return ResultStr::Ok(expr_flat(e, 0));
                 }
                 _ => {
-                    rast_stmt(f.body.get(0), 0, &mut lines);
                 }
             }
-            return ResultStr::Ok(str_join(lines, "\n"));
+            return ResultStr::Ok(stmt_flat(f.body.get(0), 0));
         }
     }
     return ResultStr::Err(c_vec1("unreachable"));
@@ -12724,6 +12149,66 @@ fn cc_is_cfg(f: Func) -> bool {
     return false;
 }
 
+/// CN18 (N1): the names `stmts` binds (val/var, tuple lets, `for`
+/// variables; nested blocks too), which a rename of a function read as a
+/// value leaves alone.
+fn cc_bound_names(stmts: Vec<Stmt>, names: &mut Vec<str>) {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        match stmts.get(i) {
+            Stmt::Let(ln, _, _, _, _, _, _) => {
+                names.push(ln);
+            }
+            Stmt::LetTuple(lns, _, _, _) => {
+                var k: i64 = 0;
+                while k < lns.len() {
+                    names.push(lns.get(k));
+                    k = k + 1;
+                }
+            }
+            Stmt::LetUninit(ln, _, _, _) => {
+                names.push(ln);
+            }
+            Stmt::If(_, tb, eb, _) => {
+                cc_bound_names(tb, names);
+                match eb {
+                    OptStmts::Some(b) => {
+                        cc_bound_names(b, names);
+                    }
+                    OptStmts::None => {
+                    }
+                }
+            }
+            Stmt::While(_, b, _) => {
+                cc_bound_names(b, names);
+            }
+            Stmt::For(fv, _, b, _) => {
+                names.push(fv);
+                cc_bound_names(b, names);
+            }
+            Stmt::Loop(b, _) => {
+                cc_bound_names(b, names);
+            }
+            Stmt::Match(_, arms, _) => {
+                var ai: i64 = 0;
+                while ai < arms.len() {
+                    cc_bound_names(arms.get(ai).body, names);
+                    ai = ai + 1;
+                }
+            }
+            Stmt::Unsafe(b, _) => {
+                cc_bound_names(b, names);
+            }
+            Stmt::Defer(b, _) => {
+                cc_bound_names(b, names);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+}
+
 /// `funcs` with names and calls rewritten through `renames`.
 fn cc_rename_funcs(funcs: &mut Vec<Func>, renames: Vec<RenameEntry>, rename_defs: bool) {
     var empty_subst: Vec<SubstEntry> = subst_new();
@@ -12731,6 +12216,17 @@ fn cc_rename_funcs(funcs: &mut Vec<Func>, renames: Vec<RenameEntry>, rename_defs
     var fi: i64 = 0;
     while fi < funcs.len() {
         var f: Func = funcs.get(fi);
+        // CN18 (N1): a renamed function read as a value follows the rename
+        // too (stdlib/http.fd `serve` passes `handle_request` to
+        // http_serve), except where the function binds the name itself
+        var bound: Vec<str> = Vec::new();
+        var pi: i64 = 0;
+        while pi < f.params.len() {
+            bound.push(f.params.get(pi).name);
+            pi = pi + 1;
+        }
+        cc_bound_names(f.body, &mut bound);
+        mono_set_rename_idents(true, bound);
         if rename_defs && !cc_is_cfg(f) {
             match rename_get(renames, f.name) {
                 OptStr::Some(q) => {
@@ -12746,6 +12242,7 @@ fn cc_rename_funcs(funcs: &mut Vec<Func>, renames: Vec<RenameEntry>, rename_defs
             body.push(subst_stmt(f.body.get(si), empty_subst, renames, no_methods));
             si = si + 1;
         }
+        mono_set_rename_idents(false, Vec::new());
         f.body = body;
         funcs.set(fi, f);
         fi = fi + 1;
@@ -12928,6 +12425,72 @@ fn cc_qualify_shadowed_imports(imported: &mut Vec<Program>, names: Vec<str>, use
         own.push(mine);
         mi = mi + 1;
     }
+    // A bare call in the program to a name several modules define is not
+    // ambiguous when exactly one module the program itself imports defines
+    // it as `pub`: a private helper of another module (tokenizer's own
+    // `pb_skip`, which grpc_infer reaches through openai_server) cannot be
+    // what the program means. The program's own function of that name wins.
+    var user_fns: i64 = HashMap_new();
+    var uf0: i64 = 0;
+    while uf0 < user.funcs.len() {
+        HashMap_insert(user_fns, user.funcs.get(uf0).name, 1);
+        uf0 = uf0 + 1;
+    }
+    // name -> 1 + index of the one directly imported module defining it as
+    // pub, or -1 for several
+    var pub_pick: i64 = HashMap_new();
+    mi = 0;
+    while mi < imported.len() {
+        var direct: bool = false;
+        var di: i64 = 0;
+        while di < user.imports.len() {
+            var dpath: str = user.imports.get(di).path;
+            if names.get(mi) == dpath || path_last(names.get(mi)) == dpath || path_last(names.get(mi)) == path_last(dpath) {
+                direct = true;
+            }
+            di = di + 1;
+        }
+        if direct {
+            var pfs: Vec<Func> = imported.get(mi).funcs;
+            var pfi: i64 = 0;
+            while pfi < pfs.len() {
+                var pf: Func = pfs.get(pfi);
+                if pf.is_pub && !cc_is_cfg(pf) && HashMap_get(definer, pf.name) == 0 - 1 && HashMap_get(user_fns, pf.name) == 0 {
+                    var pprev: i64 = HashMap_get(pub_pick, pf.name);
+                    if pprev == 0 {
+                        HashMap_insert(pub_pick, pf.name, mi + 1);
+                    } else if pprev != mi + 1 {
+                        HashMap_insert(pub_pick, pf.name, 0 - 1);
+                    }
+                }
+                pfi = pfi + 1;
+            }
+        }
+        mi = mi + 1;
+    }
+    var user_bare: Vec<RenameEntry> = rename_new();
+    mi = 0;
+    while mi < imported.len() {
+        var bfs: Vec<Func> = imported.get(mi).funcs;
+        var bfi: i64 = 0;
+        while bfi < bfs.len() {
+            var bf: Func = bfs.get(bfi);
+            if HashMap_get(pub_pick, bf.name) == mi + 1 {
+                match rename_get(user_bare, bf.name) {
+                    OptStr::Some(_) => {
+                    }
+                    OptStr::None => {
+                        rename_set(&mut user_bare, bf.name, str_replace(names.get(mi), "::", "__") + "__" + bf.name);
+                        any = true;
+                    }
+                }
+            }
+            bfi = bfi + 1;
+        }
+        mi = mi + 1;
+    }
+    HashMap_drop(user_fns);
+    HashMap_drop(pub_pick);
     // `module::name`, by the name the module is imported under
     var qualified: Vec<RenameEntry> = rename_new();
     // CB1: the import loop takes the parser's list as it goes (a module
@@ -13048,19 +12611,22 @@ fn cc_qualify_shadowed_imports(imported: &mut Vec<Program>, names: Vec<str>, use
         imported.set(mi, prog);
         mi = mi + 1;
     }
-    if qualified.len() > 0 {
-        cc_rename_funcs(&mut user.funcs, qualified, false);
+    var umap: Vec<RenameEntry> = rename_new();
+    cc_rename_extend(&mut umap, qualified);
+    cc_rename_extend(&mut umap, user_bare);
+    if umap.len() > 0 {
+        cc_rename_funcs(&mut user.funcs, umap, false);
         var ui2: i64 = 0;
         while ui2 < user.impls.len() {
             var uimp: ImplDef = user.impls.get(ui2);
-            cc_rename_funcs(&mut uimp.methods, qualified, false);
+            cc_rename_funcs(&mut uimp.methods, umap, false);
             user.impls.set(ui2, uimp);
             ui2 = ui2 + 1;
         }
         ui2 = 0;
         while ui2 < user.trait_impls.len() {
             var uti: TraitImpl = user.trait_impls.get(ui2);
-            cc_rename_funcs(&mut uti.methods, qualified, false);
+            cc_rename_funcs(&mut uti.methods, umap, false);
             user.trait_impls.set(ui2, uti);
             ui2 = ui2 + 1;
         }
@@ -13621,6 +13187,9 @@ fn cc_vr_stmt(s: Stmt) -> Stmt {
             while hi < shhandlers.len() {
                 var h: EffectHandler = shhandlers.get(hi);
                 var mark: i64 = g_vr_shadow.len();
+                // CN69: the types a handler writes for its parameters and value
+                h.ptypes = cc_vr_types(h.ptypes);
+                h.ret = cc_vr_type(h.ret);
                 cc_vr_bind_all(h.params);
                 h.body = cc_vr_stmts(h.body);
                 cc_vr_restore(mark);
@@ -13963,15 +13532,7 @@ fn cc_vr_const_key(c: ConstDef) -> str {
     if !cc_vr_literal(c.expr) {
         return "";
     }
-    var lines: Vec<str> = Vec::new();
-    rast_expr(c.expr, 0, &mut lines);
-    var k: str = type_to_str(c.ty);
-    var i: i64 = 0;
-    while i < lines.len() {
-        k = k + "|" + lines.get(i);
-        i = i + 1;
-    }
-    return k;
+    return type_to_str(c.ty) + "|" + expr_flat(c.expr, 0);
 }
 
 /// A type that names no struct, enum or alias (two aliases of it agree).

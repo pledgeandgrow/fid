@@ -1233,6 +1233,33 @@ pub fn st_map_byte(v: &StView, i: i64) -> i64 {
     return v.view.get(0).byte(i);
 }
 
+/// Read one F32/F16/BF16 tensor element directly from an open StView.
+/// Unlike st_map_convert this does not materialize a per-tensor byte buffer.
+pub fn st_map_f32(v: &StView, t: &StTensor, i: i64) -> f64 {
+    if v.view.len() == 0 || i < 0 {
+        return 0.0;
+    }
+    var o: i64 = t.data_begin;
+    if str_equal(t.dtype, "F32") {
+        o = o + i * 4;
+        val bits: i64 = v.view.get(0).byte(o)
+            | (v.view.get(0).byte(o + 1) << 8)
+            | (v.view.get(0).byte(o + 2) << 16)
+            | (v.view.get(0).byte(o + 3) << 24);
+        return st_f32bits_f64(bits);
+    }
+    if str_equal(t.dtype, "F16") || str_equal(t.dtype, "BF16") {
+        o = o + i * 2;
+        val bits: i64 = v.view.get(0).byte(o) | (v.view.get(0).byte(o + 1) << 8);
+        if str_equal(t.dtype, "F16") {
+            return st_f16_f32(bits);
+        }
+        return st_bf16_f32(bits);
+    }
+    panic("safetensors: direct f32 view does not support " + t.dtype);
+    return 0.0;
+}
+
 /// The raw bytes of one tensor of a mapped file (a copy of that tensor).
 pub fn st_map_bytes(v: &StView, t: &StTensor) -> Vec<i64> {
     var out: Vec<i64> = Vec::new();

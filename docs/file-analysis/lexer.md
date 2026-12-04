@@ -4,7 +4,7 @@
 > One Oct 23 bug is still open (`5e3`); string escapes are fixed.
 
 - **Path:** `compiler/lexer.fd`
-- **LOC:** 1,805 (2026-11-21; 967 on Nov 9; Rust `src/lexer.rs`: 774). Nov 21 (known-bugs
+- **LOC:** 2,599 (2026-12-04; 1,805 on 2026-11-21; 967 on Nov 9; Rust `src/lexer.rs`: 774). Nov 21 (known-bugs
   2g.18): `5e3` and `2E-3` lex as floats when digits follow the `e` (fixed Nov 15,
   test_float_exponent); an unknown character is a `TokenKind::BadChar` error token, not an `Eof`
   that ended an imported module, and compiler.fd returns an imported module's lex errors against

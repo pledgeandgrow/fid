@@ -18,7 +18,7 @@
 > before the rewrite.
 
 - **Path:** `compiler/gpu.fd`
-- **LOC:** 1,385 (2026-11-21; 826 on Nov 9; Rust `src/gpu.rs`: 590)
+- **LOC:** 1,516 (2026-12-04; 1,385 on 2026-11-21; 826 on Nov 9; Rust `src/gpu.rs`: 590)
 - **Role:** PIR L3 → SPIR-V words (`SpirVCodeGen`, `generate_spirv` :786,
   `generate_spirv_text` :793 + `disassemble` :523) and L3 → PTX text
   (`PtxCodeGen`, `generate_ptx` :800).

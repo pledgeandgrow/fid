@@ -15,7 +15,7 @@
 > hide casts and tuples, nested field writes, closures.
 
 - **Path:** `compiler/borrowck.fd`
-- **LOC:** 3,486 (2026-11-21; 2,230 on Nov 9, 2,067 on 10-22; Rust `src/borrowck.rs`: 1,221)
+- **LOC:** 4,161 (2026-12-04; 3,486 on 2026-11-21; 2,230 on Nov 9, 2,067 on 10-22; Rust `src/borrowck.rs`: 1,221)
 - **Role:** Lexical/NLL borrow checker, a separate pass after type checking, escape and secrecy, before comptime `substitute` and mono.
 - **Imports:** `core`, `vec`, `string`, `compiler::ast`.
 

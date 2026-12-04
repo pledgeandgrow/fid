@@ -184,10 +184,15 @@ def on_backend(fid, b, path, work, env=None):
         # directory of its own and drop the line naming the executable
         cw = os.path.join(work, "checked-" + os.path.basename(path)[:-3])
         os.makedirs(cw, exist_ok=True)
+        # run from that directory, a fid with no stdlib/ beside it finds
+        # none: name the checkout's (CN18, M25: "Stdlib not found")
+        cenv = dict(os.environ, **env) if env else dict(os.environ)
+        if "FID_HOME" not in cenv:
+            cenv["FID_HOME"] = os.getcwd()
         try:
             p = subprocess.run([fid, "run", os.path.abspath(path), "--checked-alloc"],
                                capture_output=True, timeout=600, cwd=cw,
-                               env=dict(os.environ, **env) if env else None)
+                               env=cenv)
         except subprocess.TimeoutExpired:
             return "timeout", "", ""
         out = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n")

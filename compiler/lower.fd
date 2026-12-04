@@ -1,30 +1,31 @@
-// lower.fd - AST - Fides IR lowering pass, rewritten from src/lower.rs (6198 LOC)
+// lower.fd - the typed AST -> Fides IR (SSA form), for every backend
+// (`fid run`, C, pe_ir, nat_ir, wasm). First ported from src/lower.rs; it
+// has long since grown past it (src/lower.rs is the frozen bootstrap).
 //
-// This module lowers the typed AST into Fides IR (SSA form).
 // It handles:
-// - Function lowering with basic blocks and control flow
-// - Expression lowering to SSA values
-// - Statement lowering with proper block management
-// - Struct layout computation
-// - Effect propagation
+// - functions, blocks and control flow; statements and expressions to SSA
+//   values; struct and enum layouts (an enum field is 1 + payload words)
+// - ownership, proposal 0004 (section "Ownership", LOWER_RC): a variable
+//   owns its value and is dropped at its scope's end, keeping a value takes
+//   an owner (Lowerer_rc_own_value), statement temporaries are dropped at
+//   the statement's end, parameters are borrowed; counted Boxes, inline
+//   structs in a Vec's buffer, owned trait objects, generated __own_* drop
+//   and dup functions; values kept on the stack when proved local
+//   (LOWER_STACK_*)
+// - closures and their environments, defer/errdefer, txn/abort, effect
+//   handlers and continuations, tasks, spawn scopes, select, timeout and
+//   sandbox blocks, regions (proposal 0005), thread-local globals
+// - only the functions compiler/reach.fd keeps when g_lower_keep is set
+//   (emit and the C path; `fid run` lowers everything)
+// - one IrModule per source module under FID_IR_UNITS (B1)
 //
-// Adaptations from Rust:
-// 1. HashMap<K,V> - Vec-based maps with helper structs (Fides HashMap is i64-i64)
-// 2. HashSet<T> - Vec<T> with contains() helper
-// 3. String - str, usize/u32/u64 - i64
-// 4. Option<T> - Opt* enums
-// 5. Box<Type>/Box<Expr> - box_* helper functions for recursive calls
-// 6. &mut self methods - self: &mut Lowerer
-// 7. format! - string concatenation with int_to_str/type_to_str
-// 8. .clone() - not needed (Fides values are copied by value)
-// 9. matches! macro - explicit match with _ => false
-// 10. Option::map/and_then - explicit match
-// 11. String::starts_with - str_starts_with
-// 12. Vec::iter().map().collect() - explicit while loops with Vec::push
+// Maps keyed by strings are Vec-based helper structs or name indexes (SP12);
+// recursive AST nodes go through lw_box_* helpers.
 //
-// Dependencies: compiler::ast, compiler::ir
+// Dependencies: compiler::ast, compiler::ir, compiler::ir_ser,
+// compiler::cowcheck, compiler::pgo, compiler::parser
 
-module compiler::lower; use core; use vec; use string; use compiler::ast; use compiler::ir_ser; use compiler::cowcheck; use compiler::ir; use compiler::pe_ir; use compiler::pgo;  // --- Box unbox helpers ---------------------------------------------------
+module compiler::lower; use core; use vec; use string; use compiler::ast; use compiler::ir_ser; use compiler::cowcheck; use compiler::ir; use compiler::pgo; use compiler::parser;  // --- Box unbox helpers ---------------------------------------------------
 
 pub fn lw_box_type_unbox(b: Box<Type>) -> Type {
     match b {
@@ -682,6 +683,15 @@ pub fn runtime_effects(name: str) -> OptEffectSet {
         EffectSet_add(& mut effects, Effect::Read);
         return OptEffectSet::Some(effects);
     }
+    // CN79: a thread-local's slot (Lowerer_tl_read / Lowerer_tl_store)
+    if name == "p_tl_get" {
+        EffectSet_add(& mut effects, Effect::Read);
+        return OptEffectSet::Some(effects);
+    }
+    if name == "p_tl_set" {
+        EffectSet_add(& mut effects, Effect::Write);
+        return OptEffectSet::Some(effects);
+    }
     // MI17: any other runtime builtin may keep state (p_tls_*, p_sb_*,
     // p_co_*, p_gt_*, p_task_*, p_volatile_*, p_os_random_u64, ...). With no
     // effect, iropt iro_absent_call_mask counted its call as pure, and the
@@ -790,6 +800,10 @@ pub struct Lowerer {
     pub effect_handler_stack: Vec<Vec<EffectHandler>>,
     // Globals assigned when `main` starts: their initializers are not constants
     pub global_inits: Vec<GlobalVar>,
+    // BG506: every module-level global's declared type, and name ->
+    // position + 1 in it (Lowerer_global_ast_type)
+    pub global_ast_types: Vec<StringTypeEntry>,
+    pub global_ast_ix: i64,
     // Where a `handle` ending this function leaves its value
     pub handle_slot_fn: str,
     pub handle_slot: i64,
@@ -926,7 +940,7 @@ pub fn c_vec2_i64(x: i64, y: i64) -> Vec<i64> {
 
 pub fn Lowerer_new() -> Lowerer {
     return Lowerer {
-        module: IrModule_new(), current_func: IrFunction_new("", IrType::Void), has_current_func: false, current_block: 0, loop_stack: Vec::new(), structs: Vec::new(), allocas: Vec::new(), alloca_types: Vec::new(), var_ast_types: Vec::new(), alloca_ix: HashMap_new(), var_ast_ix: HashMap_new(), alloca_type_ix: 0, match_scrutinee_ty: Type::I64, constants: Vec::new(), current_sret: OptValueId::None, enums: Vec::new(), enum_index: HashMap_new(), struct_index: HashMap_new(), impl_index: HashMap_new(), extern_index: HashMap_new(), impl_methods: Vec::new(), defer_stack: Vec::new(), current_captures: Vec::new(), try_stack: Vec::new(), effect_handler_stack: Vec::new(), global_inits: Vec::new(), handle_slot_fn: "", handle_slot: - 1, scope_executor_stack: Vec::new(), current_line: OptU64::None, type_aliases: Vec::new(), current_self_type: OptStringLower::None, region_stack: Vec::new(), gpu_region_stack: Vec::new(), sandbox_depth: 0, func_ret_types: Vec::new(), async_funcs: Vec::new(), async_tasks: Vec::new(), async_adapted: Vec::new(), cur_body: Vec::new(), cur_has_defer: false, own_adopt: "", no_struct_share: false, rest_of: Vec::new(), rest_from: 0, fr_lists: Vec::new(), fr_idx: Vec::new(), fr_lu: Vec::new(), rest_lv: - 1, fn_externs: Vec::new(), current_func_param_types: Vec::new(), vec_allocas: Vec::new(), linear_structs: Vec::new(), let_hint: OptType::None, func_param_names: Vec::new(), func_defaults: Vec::new(), func_info_at: HashMap_new(), func_param_asts: Vec::new(), continuation_counter: 0, to_toks: Vec::new(), to_loops: Vec::new(), to_trys: Vec::new(), to_base: 0, to_hit: - 1, own_slots: Vec::new(), own_marks: Vec::new(), own_temps: Vec::new(), own_loop_slots: Vec::new(), own_loop_temps: Vec::new(), own_prologue: Vec::new(), txn_stack: Vec::new(), own_on: false, own_ret_ty: Type::Void, own_raw_ret: false, cur_line: 0, own_str_externs: Vec::new(), own_nomove: Vec::new(), own_types: Vec::new(), own_type_index: HashMap_new(), own_kind_cache: HashMap_new(), own_ret_index: HashMap_new(), rg_on: false, rg_fns: Vec::new(), rg_ids: Vec::new(), rg_loop_marks: Vec::new(), rg_keep_out: false,
+        module: IrModule_new(), current_func: IrFunction_new("", IrType::Void), has_current_func: false, current_block: 0, loop_stack: Vec::new(), structs: Vec::new(), allocas: Vec::new(), alloca_types: Vec::new(), var_ast_types: Vec::new(), alloca_ix: HashMap_new(), var_ast_ix: HashMap_new(), alloca_type_ix: 0, match_scrutinee_ty: Type::I64, constants: Vec::new(), current_sret: OptValueId::None, enums: Vec::new(), enum_index: HashMap_new(), struct_index: HashMap_new(), impl_index: HashMap_new(), extern_index: HashMap_new(), impl_methods: Vec::new(), defer_stack: Vec::new(), current_captures: Vec::new(), try_stack: Vec::new(), effect_handler_stack: Vec::new(), global_inits: Vec::new(), global_ast_types: Vec::new(), global_ast_ix: HashMap_new(),handle_slot_fn: "", handle_slot: - 1, scope_executor_stack: Vec::new(), current_line: OptU64::None, type_aliases: Vec::new(), current_self_type: OptStringLower::None, region_stack: Vec::new(), gpu_region_stack: Vec::new(), sandbox_depth: 0, func_ret_types: Vec::new(), async_funcs: Vec::new(), async_tasks: Vec::new(), async_adapted: Vec::new(), cur_body: Vec::new(), cur_has_defer: false, own_adopt: "", no_struct_share: false, rest_of: Vec::new(), rest_from: 0, fr_lists: Vec::new(), fr_idx: Vec::new(), fr_lu: Vec::new(), rest_lv: - 1, fn_externs: Vec::new(), current_func_param_types: Vec::new(), vec_allocas: Vec::new(), linear_structs: Vec::new(), let_hint: OptType::None, func_param_names: Vec::new(), func_defaults: Vec::new(), func_info_at: HashMap_new(), func_param_asts: Vec::new(), continuation_counter: 0, to_toks: Vec::new(), to_loops: Vec::new(), to_trys: Vec::new(), to_base: 0, to_hit: - 1, own_slots: Vec::new(), own_marks: Vec::new(), own_temps: Vec::new(), own_loop_slots: Vec::new(), own_loop_temps: Vec::new(), own_prologue: Vec::new(), txn_stack: Vec::new(), own_on: false, own_ret_ty: Type::Void, own_raw_ret: false, cur_line: 0, own_str_externs: Vec::new(), own_nomove: Vec::new(), own_types: Vec::new(), own_type_index: HashMap_new(), own_kind_cache: HashMap_new(), own_ret_index: HashMap_new(), rg_on: false, rg_fns: Vec::new(), rg_ids: Vec::new(), rg_loop_marks: Vec::new(), rg_keep_out: false,
     };
 }
 
@@ -2741,99 +2755,6 @@ pub fn Lowerer_emit_inst(self: & mut Lowerer, inst: Inst) -> i64 {
     return id;
 }
 
-/// Whether a stored struct value is a temporary nobody else holds: an
-/// Alloca that is no variable's slot (a struct literal, a call's result
-/// slot) or a variable read for the last time. Its Vec fields need no
-/// copy-on-write share.
-fn Lowerer_fresh_struct(self: & Lowerer, v: i64) -> bool {
-    match IrFunction_get_inst(& self.current_func, v) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::Alloca(_, _) => {
-                    var i: i64 = 0;
-                    while i < self.allocas.len() {
-                        if self.allocas.get(i).val == v {
-                            return Lowerer_last_use(self, self.allocas.get(i).key);
-                        }
-                        i = i + 1;
-                    }
-                    return true;
-                }
-                _ => {
-                }
-            }
-        }
-        OptInst::None => {
-            // a parameter (it has no instruction) on its last use
-            var j: i64 = self.current_func.locals.len() - 1;
-            while j >= 0 {
-                if self.current_func.locals.get(j).id == v {
-                    return Lowerer_last_use(self, self.current_func.locals.get(j).name);
-                }
-                j = j - 1;
-            }
-        }
-    }
-    return false;
-}
-
-/// The Vec fields of the struct at `ptr` (nested struct fields too) become
-/// copy-on-write shares of the ones they were copied from.
-fn Lowerer_emit_struct_share(self: & mut Lowerer, ptr: i64, name: str, depth: i64) {
-    if depth > 8 {
-        return;
-    }
-    match Lowerer_lookup_enum(self, name) {
-        OptEnumDef::Some(_) => {
-            return;
-        }
-        OptEnumDef::None => {
-        }
-    }
-    match IrModule_get_struct(& self.module, name) {
-        OptStructLayout::Some(layout) => {
-            // The field addresses are taken from a pointer typed as this
-            // struct: `ptr` may be typed as what holds it (an enum's payload),
-            // whose layout gives other offsets
-            var sty: IrType = IrType::Ptr(Box::new(IrType::Struct(name)));
-            var sptr: i64 = IrFunction_emit(& mut self.current_func, Inst::BitCast(ptr, Lowerer_get_value_type(self, ptr), sty));
-            Lowerer_set_value_type(self, sptr, sty);
-            var fi: i64 = 0;
-            while fi < layout.fields.len() {
-                var fty: IrType = layout.fields.get(fi).ty;
-                var is_vec: bool = false;
-                var sub: str = "";
-                match fty {
-                    IrType::Generic(gn, _) => {
-                        is_vec = gn == "Vec";
-                    }
-                    IrType::Opaque(oname) => {
-                        is_vec = oname == "Vec";
-                    }
-                    IrType::Struct(sn) => {
-                        sub = sn;
-                    }
-                    _ => {
-                    }
-                }
-                if is_vec || str_len(sub) > 0 {
-                    var fp: i64 = IrFunction_emit(& mut self.current_func, Inst::GetFieldPtr(sptr, fi, fty));
-                    if str_len(sub) > 0 {
-                        Lowerer_emit_struct_share(self, fp, sub, depth + 1);
-                    } else {
-                        var v: i64 = IrFunction_emit(& mut self.current_func, Inst::Load(fp, fty));
-                        var shared: i64 = Lowerer_emit_vec_share(self, v, fty);
-                        IrFunction_emit(& mut self.current_func, Inst::Store(fp, shared, OptIrType::None));
-                    }
-                }
-                fi = fi + 1;
-            }
-        }
-        OptStructLayout::None => {
-        }
-    }
-}
-
 pub fn Lowerer_new_value(self: & mut Lowerer, meta: ValueMeta) -> i64 {
     return IrFunction_new_value(& mut self.current_func, meta);
 }
@@ -4347,6 +4268,9 @@ pub fn Lowerer_register_runtime(self: & mut Lowerer) {
     Lowerer_add_extern_0(self, "p_tls_create", IrType::I64);
     Lowerer_add_extern_1(self, "p_tls_get", IrType::I64, IrType::I64);
     Lowerer_add_extern_2(self, "p_tls_set", IrType::I64, IrType::I64, IrType::Void);
+    // CN79: thread-local globals
+    Lowerer_add_extern_1(self, "p_tl_get", IrType::I64, IrType::I64);
+    Lowerer_add_extern_2(self, "p_tl_set", IrType::I64, IrType::I64, IrType::Void);
 
     // Channels
     Lowerer_add_extern_1(self, "p_chan_create", IrType::I64, IrType::I64);
@@ -4673,6 +4597,8 @@ fn lw_cn78_wrap_main(program_in: Program) -> Program {
 pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModule {
     // BG431: this lowering's closure env shapes
     lw_clos_shapes_reset();
+    // RC_DYN: this lowering's dyn types
+    lw_dyn_glue_reset();
     // 0008: the parser's sequential vars (Vec<E..>) route to VecV_*
     g_lw_sequential_vars = Vec::new();
     var sv_i: i64 = 0;
@@ -4701,6 +4627,8 @@ pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModu
     }
 
     // Register module-level mutable globals
+    g_lw_tl_names = Vec::new();
+    g_lw_tl_inits = Vec::new();
     i = 0;
     while i < program.globals.len() {
         var g: GlobalVar = program.globals.get(i);
@@ -4710,6 +4638,19 @@ pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModu
         // assigned at the top of main after the boot hooks.
         val init: Expr = lw_fold_const_init(g.init);
         self.module.globals.push(GlobalEntry_new(g.name, ir_ty, init));
+        // CN79: a thread-local is a slot of each thread's table
+        // (Lowerer_tl_read / Lowerer_tl_assign); its entry above stays so
+        // that lookups know the name as a global
+        if g.is_thread_local && lw_tl_slot(g.name) < 0 {
+            g_lw_tl_names.push(g.name);
+            g_lw_tl_inits.push(init);
+        }
+        // BG506: its declared type for Lowerer_infer_expr_ast_type (the first
+        // of a name, as IrModule_get_global finds it)
+        if HashMap_get(self.global_ast_ix, g.name) == 0 {
+            self.global_ast_types.push(StringTypeEntry_new(g.name, g.ty));
+            HashMap_insert(self.global_ast_ix, g.name, self.global_ast_types.len());
+        }
         if !lw_is_const_init(init) {
             self.global_inits.push(g);
         }
@@ -5279,6 +5220,52 @@ fn Lowerer_task_gstruct_ir(self: & Lowerer, ty: IrType) -> str {
     return "";
 }
 
+/// CN18 (OW4): whether `t` is a number, a bool or void: a block's value of
+/// such a type borrows nothing from the block's variables (Expr::Block).
+fn lw_blk_scalar_type(t: Type) -> bool {
+    match t {
+        Type::I8 => {
+            return true;
+        }
+        Type::I16 => {
+            return true;
+        }
+        Type::I32 => {
+            return true;
+        }
+        Type::I64 => {
+            return true;
+        }
+        Type::U8 => {
+            return true;
+        }
+        Type::U16 => {
+            return true;
+        }
+        Type::U32 => {
+            return true;
+        }
+        Type::U64 => {
+            return true;
+        }
+        Type::F32 => {
+            return true;
+        }
+        Type::F64 => {
+            return true;
+        }
+        Type::Bool => {
+            return true;
+        }
+        Type::Void => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 /// A heap copy of struct value `av` (of layout `sn`) for a task: the caller
 /// goes on (and may return) while the task runs (LG14, as the plain
 /// struct case of Lowerer_lower_call_expr does).
@@ -5328,9 +5315,6 @@ fn Lowerer_task_owned_param(self: & mut Lowerer, name: str, i: i64) -> Type {
 /// BG228: whether task `name` owns any of its arguments: it then starts
 /// through its word adapter (`name__task`), which drops them.
 fn Lowerer_task_owns_args(self: & mut Lowerer, name: str) -> bool {
-    if !LOWER_RC {
-        return false;
-    }
     var at: i64 = HashMap_get(self.func_info_at, name);
     if at <= 0 || at > self.func_param_asts.len() {
         return false;
@@ -5523,11 +5507,9 @@ pub var g_lower_keep: i64 = 0; fn lw_keep(key: str) -> bool {
     return HashMap_contains(g_lower_keep, key);
 }
 
-/// ME28/MI27: form Switch terminators from the match compare chains right
-/// after lowering (ir.fd IrFunction_form_switches). Off: the mid-end
-/// (iropt_me's CFG walks) and pe_ir do not know Switch yet, so the C
-/// generator and nat_ir form them themselves after the mid-end.
-const LOWER_SWITCH: bool = false;
+// ME28/MI27: Switch terminators are not formed right after lowering (the
+// mid-end's CFG walks and pe_ir do not know Switch); the C generator and
+// nat_ir form them themselves after the mid-end.
 // ── EV8: the last owner handed over (`v = f(v)`) ────────────────────────
 //
 // Parameters are borrowed: one the body changes takes an owner of its own
@@ -5781,7 +5763,7 @@ pub fn lower(program0: Program) -> IrModule {
     if LOWER_ASYNC_METHODS {
         program = lw_split_async_methods(program0);
     }
-    if LOWER_RC && lw_own_move_on() {
+    if lw_own_move_on() {
         program = lw_own_variants(program);
     }
     irc_begin(program, g_lower_keep != 0);
@@ -5790,16 +5772,10 @@ pub fn lower(program0: Program) -> IrModule {
     var module: IrModule = Lowerer_lower_program(& mut l, program);
     irc_finish();
     Lowerer_free_maps(& mut l);
-    // With ownership (proposal 0004) every value is dropped by its owner:
-    // the passes that freed some finished locals would free them twice
-    if !LOWER_RC {
-        lw_auto_drop_vecs(& mut module);
-        lw_auto_drop_strs(& mut module);
-    } else {
-        lw_rc_cancel_pairs(& mut module);
-        if LOWER_STACK_VECS {
-            lw_rc_stack_vecs(& mut module);
-        }
+    // With ownership (proposal 0004) every value is dropped by its owner
+    lw_rc_cancel_pairs(& mut module);
+    if LOWER_STACK_VECS {
+        lw_rc_stack_vecs(& mut module);
     }
     // regions freed in one step (proposal 0005)
     if l.rg_on {
@@ -5811,9 +5787,6 @@ pub fn lower(program0: Program) -> IrModule {
     }
     // --profile-use: the run's hot functions first (OP30)
     pgo_apply(& mut module);
-    if LOWER_SWITCH && ir_switch_on() {
-        IrModule_form_switches(& mut module);
-    }
     return module;
 }
 
@@ -6160,894 +6133,6 @@ fn Lowerer_free_maps(self: & mut Lowerer) {
     Lowerer_ix_reset_tables(self);
 }
 
-/// core.fd functions that use a Vec through its handle and keep no reference
-/// to it.
-fn lw_vec_local_call(name: str) -> bool {
-    if !str_starts_with(name, "Vec_") {
-        return false;
-    }
-    return name == "Vec_push" || name == "Vec_pop" || name == "Vec_len" || name == "Vec_is_empty" || name == "Vec_get" || name == "Vec_set" || name == "Vec_clear" || name == "Vec_capacity" || name == "Vec_contains" || name == "Vec_first" || name == "Vec_last" || name == "Vec_truncate" || name == "Vec_reverse" || name == "Vec_sort"  // A share uses the Vec, keeping no reference: the share's count is
-    // what the new owner drops, the source keeps its own.
-    || name == "Vec_share" || name == "Vec_share_deep";
-}
-
-/// Per function, per argument: 1 for a Vec it only uses, keeping no reference
-/// to it and leaving it to the caller to free.
-pub struct LwBorrows {
-    pub index: i64,
-    // function name -> row
-    pub rows: Vec<Vec<i64>>,
-    pub funcs: Vec<i64>,  // row -> function
-}
-
-fn lw_is_vec_type(t: IrType) -> bool {
-    match t {
-        IrType::Generic(n, _) => {
-            return n == "Vec";
-        }
-        IrType::Opaque(n) => {
-            return n == "Vec";
-        }
-        _ => {
-            return false;
-        }
-    }
-}
-
-/// A by-value collection of this drop kind: 0 Vec, 1 HashMap. `&Vec`
-/// (`Ptr`) is not — it points at the caller's header.
-fn lw_is_coll_type(t: IrType, kind: i64) -> bool {
-    var want: str = "Vec";
-    if kind == 1 {
-        want = "HashMap";
-    }
-    match t {
-        IrType::Generic(n, _) => {
-            return n == want;
-        }
-        IrType::Opaque(n) => {
-            return n == want;
-        }
-        _ => {
-            return false;
-        }
-    }
-}
-
-/// Calls that use a local HashMap without keeping it (the map is argument 1).
-fn lw_map_local_call(name: str) -> bool {
-    if !str_starts_with(name, "HashMap_") {
-        return false;
-    }
-    return name == "HashMap_insert" || name == "HashMap_get" || name == "HashMap_contains" || name == "HashMap_remove" || name == "HashMap_len" || name == "HashMap_is_empty" || name == "HashMap_clear" || name == "HashMap_get_or" || name == "HashMap_keys" || name == "HashMap_values" || name == "HashMap_share" || name == "HashMap_keys_u64" || name == "HashMap_values_u64";
-}
-
-/// What a Vec slot's elements are, from its type: 1 strings, 2 Vecs, else 0.
-fn lw_vec_elem_kind(t: IrType) -> i64 {
-    match ir_type_generic_elem(t) {
-        OptIrType::Some(e) => {
-            if ir_type_eq(e, ptr_u8()) {
-                return 1;
-            }
-            if lw_is_vec_type(e) {
-                return 2;
-            }
-        }
-        OptIrType::None => {
-        }
-    }
-    return 0;
-}
-
-/// A fresh value nobody else holds: a new string (kind 1) or a new Vec (2).
-fn lw_is_fresh_elem(f: & IrFunction, id: i64, ekind: i64) -> bool {
-    match IrFunction_get_inst(f, id) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::Call(name, _, _, _) => {
-                    if ekind == 2 {
-                        return name == "Vec_new" || name == "Vec_new_sized" || name == "Vec_clone";
-                    }
-                    return name == "p_str_concat" || name == "int_to_str" || name == "p_to_str" || name == "p_char_to_str" || name == "float_to_str" || name == "p_str_literal_dup" || name == "String_slice_len" || name == "str_slice";
-                }
-                _ => {
-                }
-            }
-        }
-        OptInst::None => {
-        }
-    }
-    return false;
-}
-
-/// An element read out of an owning Vec may only be looked at, never kept:
-/// printed, compared, measured, or (for an inner Vec) read from.
-fn lw_is_elem_read(inst: Inst, op: i64, ekind: i64) -> bool {
-    match inst {
-        Inst::Print(_, _) => {
-            return true;
-        }
-        Inst::Call(name, args, _, _) => {
-            if ekind == 2 {
-                if (name == "Vec_len" || name == "Vec_get" || name == "Vec_is_empty" || name == "Vec_contains") && args.len() >= 2 && args.get(1) == op {
-                    var k: i64 = 2;
-                    while k < args.len() {
-                        if args.get(k) == op {
-                            return false;
-                        }
-                        k = k + 1;
-                    }
-                    return true;
-                }
-                return false;
-            }
-            return name == "p_str_equal" || name == "str_equal" || name == "p_str_length" || name == "str_len" || name == "p_string_len" || name == "str_contains" || name == "str_starts_with" || name == "str_ends_with" || name == "str_find" || name == "p_str_concat" || name == "p_string_contains" || name == "p_string_starts_with" || name == "p_string_ends_with" || name == "p_string_find" || name == "str_byte_at" || name == "p_str_compare";
-        }
-        Inst::BinOp(_, _, _, _) => {
-            return true;
-        }
-        _ => {
-            return false;
-        }
-    }
-}
-
-/// Per slot, 1 when the Vec it holds owns its elements (release C5): every
-/// element pushed or set is a fresh value used only there, and every element
-/// read with get/first/last is only looked at. A popped element has left the
-/// Vec, so pops are free. Worst case a leak, never a dangling element.
-fn lw_vec_owns_elements(f: & IrFunction, order: Vec<i64>, kept: Vec<i64>, elem_kind: Vec<i64>, loaded: Vec<i64>, n: i64) -> Vec<i64> {
-    var owns: Vec<i64> = lw_zeros(n);
-    var ki: i64 = 0;
-    var any: bool = false;
-    while ki < kept.len() {
-        if elem_kind.get(kept.get(ki)) != 0 {
-            owns.set(kept.get(ki), 1);
-            any = true;
-        }
-        ki = ki + 1;
-    }
-    if !any {
-        return owns;
-    }
-    // How often each value is used, and which values are elements read out
-    var uses: Vec<i64> = lw_zeros(n);
-    var read_from: Vec<i64> = lw_zeros(n);
-    // value -> slot + 1
-    var i: i64 = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                var ops: Vec<i64> = Vec::new();
-                peir_inst_operands(inst, & mut ops);
-                var k: i64 = 0;
-                while k < ops.len() {
-                    if ops.get(k) >= 0 && ops.get(k) < n {
-                        uses.set(ops.get(k), uses.get(ops.get(k)) + 1);
-                    }
-                    k = k + 1;
-                }
-                match inst {
-                    Inst::Call(name, args, _, _) => {
-                        if args.len() >= 2 && args.get(1) >= 0 && args.get(1) < n && loaded.get(args.get(1)) != 0 {
-                            var slot: i64 = loaded.get(args.get(1)) - 1;
-                            if name == "Vec_get" || name == "Vec_first" || name == "Vec_last" {
-                                read_from.set(id, slot + 1);
-                            }
-                        }
-                    }
-                    _ => {
-                    }
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                match inst {
-                    Inst::Call(name, args, _, _) => {
-                        if args.len() >= 2 && args.get(1) >= 0 && args.get(1) < n && loaded.get(args.get(1)) != 0 {
-                            var slot: i64 = loaded.get(args.get(1)) - 1;
-                            var ek: i64 = elem_kind.get(slot);
-                            if ek != 0 {
-                                var put: i64 = - 1;
-                                if name == "Vec_push" && args.len() >= 3 {
-                                    put = args.get(2);
-                                }
-                                if name == "Vec_set" && args.len() >= 4 {
-                                    put = args.get(3);
-                                }
-                                if put >= 0 {
-                                    if put >= n || uses.get(put) != 1 || !lw_is_fresh_elem(f, put, ek) {
-                                        owns.set(slot, 0);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                    }
-                }
-                var ops: Vec<i64> = Vec::new();
-                peir_inst_operands(inst, & mut ops);
-                var k: i64 = 0;
-                while k < ops.len() {
-                    var op: i64 = ops.get(k);
-                    if op >= 0 && op < n && read_from.get(op) != 0 {
-                        var rs: i64 = read_from.get(op) - 1;
-                        if !lw_is_elem_read(inst, op, elem_kind.get(rs)) {
-                            owns.set(rs, 0);
-                        }
-                    }
-                    // The Vec itself handed to anything but its own methods
-                    // (a function taking it by `&mut`, for one) may get
-                    // elements that are not its own: no deep drop
-                    if op >= 0 && op < n && owns.get(op) == 1 {
-                        var own_access: bool = false;
-                        match inst {
-                            Inst::Load(lp, _) => {
-                                own_access = lp == op;
-                            }
-                            Inst::Store(sp, _, _) => {
-                                own_access = sp == op;
-                            }
-                            _ => {
-                            }
-                        }
-                        if !own_access {
-                            owns.set(op, 0);
-                        }
-                    }
-                    if op >= 0 && op < n && loaded.get(op) != 0 && owns.get(loaded.get(op) - 1) == 1 {
-                        var own_call: bool = false;
-                        match inst {
-                            Inst::Print(_, _) => {
-                                own_call = true;
-                            }
-                            Inst::Call(cname, cargs, _, _) => {
-                                own_call = lw_vec_local_call(cname) && cargs.len() >= 2 && cargs.get(1) == op;
-                            }
-                            _ => {
-                            }
-                        }
-                        if !own_call {
-                            owns.set(loaded.get(op) - 1, 0);
-                        }
-                    }
-                    k = k + 1;
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    return owns;
-}
-
-fn lw_vec_borrows(module: & IrModule) -> LwBorrows {
-    var b: LwBorrows = LwBorrows {
-        index: HashMap_new(), rows: Vec::new(), funcs: Vec::new()
-    };
-    var i: i64 = 0;
-    while i < module.functions.len() {
-        var entry: IrFunctionEntry = module.functions.get(i);
-        var row: Vec<i64> = Vec::new();
-        var any: bool = false;
-        var p: i64 = 0;
-        while p < entry.func.params.len() {
-            var flag: bool = false;
-            var ty: IrType = entry.func.params.get(p).ty;
-            match ty {
-                IrType::Ptr(inner) => {
-                    flag = lw_is_vec_type(inner);
-                }
-                _ => {
-                    flag = lw_is_vec_type(ty);
-                }
-            }
-            if flag {
-                row.push(1);
-                any = true;
-            } else {
-                row.push(0);
-            }
-            p = p + 1;
-        }
-        if any {
-            HashMap_insert(b.index, entry.name, b.rows.len());
-            b.rows.push(row);
-            b.funcs.push(i);
-        }
-        i = i + 1;
-    }
-    // Every candidate holds until a use disproves it: functions may call each
-    // other. One scan of each function gives what it hands on to whom (an edge per
-    // argument), and the rest needs no more scans.
-    var edge_from: Vec<i64> = Vec::new();
-    var edge_to: Vec<i64> = Vec::new();
-    var r: i64 = 0;
-    while r < b.rows.len() {
-        var f: IrFunction = module.functions.get(b.funcs.get(r)).func;
-        lw_scan_borrows(& f, r, & mut b, & mut edge_from, & mut edge_to);
-        r = r + 1;
-    }
-    var changed: bool = true;
-    while changed {
-        changed = false;
-        var e: i64 = 0;
-        while e < edge_from.len() {
-            var from: i64 = edge_from.get(e);
-            var to: i64 = edge_to.get(e);
-            if b.rows.get(to >> 12).get(to & 4095) == 0 && b.rows.get(from >> 12).get(from & 4095) != 0 {
-                b.rows.get(from >> 12).set(from & 4095, 0);
-                changed = true;
-            }
-            e = e + 1;
-        }
-    }
-    return b;
-}
-
-// What function `r`'s uses of its Vec parameters decide: a parameter it keeps is
-// cleared, and one it hands to another function adds an edge.
-fn lw_scan_borrows(f: & IrFunction, r: i64, b: & mut LwBorrows, edge_from: & mut Vec<i64>, edge_to: & mut Vec<i64>) {
-    var row: Vec<i64> = b.rows.get(r);
-    // Per value: 1 + the parameter it is, or for `&Vec` the handle read through it
-    var owner: Vec<i64> = lw_zeros(f.next_value);
-    var is_param: Vec<i64> = lw_zeros(f.next_value);
-    var p: i64 = 0;
-    while p < row.len() {
-        if row.get(p) != 0 {
-            owner.set(f.params.get(p).id, p + 1);
-            is_param.set(f.params.get(p).id, 1);
-        }
-        p = p + 1;
-    }
-    var order: Vec<i64> = lw_block_order(f);
-    var i: i64 = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                match inst {
-                    Inst::Load(ptr, _) => {
-                        if is_param.get(ptr) != 0 {
-                            owner.set(id, owner.get(ptr));
-                        }
-                    }
-                    _ => {
-                    }
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < order.len() {
-        match IrFunction_get_inst(f, order.get(i)) {
-            OptInst::Some(inst) => {
-                var is_load: bool = false;
-                match inst {
-                    Inst::Load(_, _) => {
-                        is_load = true;
-                    }
-                    _ => {
-                    }
-                }
-                if !is_load {
-                    var ops: Vec<i64> = Vec::new();
-                    peir_inst_operands(inst, & mut ops);
-                    var k: i64 = 0;
-                    while k < ops.len() {
-                        var op: i64 = ops.get(k);
-                        if owner.get(op) != 0 {
-                            lw_borrow_use(inst, op, b, & mut row, r, owner.get(op) - 1, edge_from, edge_to);
-                        }
-                        k = k + 1;
-                    }
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    // `row` is a copy (proposal 0001): the row keeps what the scan cleared
-    b.rows.set(r, row);
-}
-
-fn lw_borrow_use(inst: Inst, op: i64, b: & LwBorrows, row: & mut Vec<i64>, r: i64, param: i64, edge_from: & mut Vec<i64>, edge_to: & mut Vec<i64>) {
-    match inst {
-        Inst::Print(_, _) => {
-            return;
-        }
-        Inst::Call(name, args, _, _) => {
-            if lw_vec_local_call(name) && args.len() >= 2 && args.get(1) == op {
-                var once: bool = true;
-                var k: i64 = 2;
-                while k < args.len() {
-                    if args.get(k) == op {
-                        once = false;
-                    }
-                    k = k + 1;
-                }
-                if once {
-                    return;
-                }
-            }
-            if HashMap_contains(b.index, name) {
-                var to: i64 = HashMap_get(b.index, name);
-                var to_row: Vec<i64> = b.rows.get(to);
-                var i: i64 = 0;
-                var fits: bool = true;
-                while i < args.len() {
-                    if args.get(i) == op {
-                        if i >= to_row.len() || to_row.get(i) == 0 {
-                            fits = false;
-                        } else {
-                            edge_from.push(r * 4096 + param);
-                            edge_to.push(to * 4096 + i);
-                        }
-                    }
-                    i = i + 1;
-                }
-                if fits {
-                    return;
-                }
-            }
-        }
-        _ => {
-        }
-    }
-    row.set(param, 0);
-}
-
-/// Free the Vecs that provably never leave their local variable (as
-/// src/lower.rs auto_drop_vecs): a slot that only ever receives a fresh
-/// `Vec_new`, read only as the receiver of those calls, by a function that
-/// only borrows it, or to print it. The previous Vec is freed when the slot
-/// is written again and the last one at each return. The worst case is a
-/// leak, never a dangling Vec.
-fn lw_auto_drop_vecs(module: & mut IrModule) {
-    var has_drop: bool = false;
-    var i: i64 = 0;
-    while i < module.functions.len() {
-        if module.functions.get(i).name == "Vec_drop" {
-            has_drop = true;
-        }
-        i = i + 1;
-    }
-    if !has_drop {
-        return;
-    }
-    var borrows: LwBorrows = lw_vec_borrows(module);
-    // Deep drops (release C5) and map drops (C7) only where core has them
-    var deep_ok: bool = false;
-    var maps_ok: bool = false;
-    i = 0;
-    while i < module.functions.len() {
-        var fname: str = module.functions.get(i).name;
-        if fname == "Vec_drop_strs" {
-            deep_ok = true;
-        }
-        if fname == "HashMap_drop" {
-            maps_ok = true;
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < module.functions.len() {
-        var entry: IrFunctionEntry = module.functions.get(i);
-        var func: IrFunction = entry.func;
-        var changed: bool = lw_drop_function_vecs(& mut func, borrows, 0, deep_ok);
-        if maps_ok && lw_drop_function_vecs(& mut func, borrows, 1, false) {
-            changed = true;
-        }
-        if changed {
-            entry.func = func;
-            module.functions.set(i, entry);
-        }
-        i = i + 1;
-    }
-}
-
-fn lw_zeros(n: i64) -> Vec<i64> {
-    var v: Vec<i64> = Vec::new();
-    var i: i64 = 0;
-    while i < n {
-        v.push(0);
-        i = i + 1;
-    }
-    return v;
-}
-
-fn lw_block_order(f: & IrFunction) -> Vec<i64> {
-    var order: Vec<i64> = Vec::new();
-    var b: i64 = 0;
-    while b < f.blocks.len() {
-        var ids: Vec<i64> = f.blocks.get(b).instructions;
-        var k: i64 = 0;
-        while k < ids.len() {
-            order.push(ids.get(k));
-            k = k + 1;
-        }
-        b = b + 1;
-    }
-    return order;
-}
-
-fn lw_is_vec_new(f: & IrFunction, id: i64) -> bool {
-    return lw_is_ctor(f, id, 0);
-}
-
-/// Whether `id` is a fresh collection header: `Vec_new`/`Vec_share`/
-/// `Vec_share_deep` (kind 0) or `HashMap_new`/`HashMap_share` (kind 1). A
-/// share makes a header the slot owns (its buffer is counted), so the slot
-/// may be dropped like one holding a Vec_new.
-fn lw_is_share_call(f: & IrFunction, id: i64) -> bool {
-    match IrFunction_get_inst(f, id) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::Call(name, _, _, _) => {
-                    return name == "Vec_share" || name == "Vec_share_deep" || name == "HashMap_share";
-                }
-                _ => {
-                }
-            }
-        }
-        OptInst::None => {
-        }
-    }
-    return false;
-}
-
-fn lw_is_ctor(f: & IrFunction, id: i64, kind: i64) -> bool {
-    match IrFunction_get_inst(f, id) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::Call(name, _, _, _) => {
-                    if kind == 1 {
-                        return name == "HashMap_new" || name == "HashMap_share";
-                    }
-                    return name == "Vec_new" || name == "Vec_new_sized" || name == "Vec_share" || name == "Vec_share_deep";
-                }
-                _ => {
-                    return false;
-                }
-            }
-        }
-        OptInst::None => {
-            return false;
-        }
-    }
-}
-
-fn lw_drop_function_vecs(f: & mut IrFunction, borrows: LwBorrows, kind: i64, deep_ok: bool) -> bool {
-    var order: Vec<i64> = lw_block_order(f);
-    var i: i64 = 0;
-    var any: bool = false;
-    while i < order.len() && !any {
-        any = lw_is_ctor(f, order.get(i), kind);
-        i = i + 1;
-    }
-    if !any {
-        return false;
-    }
-    var n: i64 = f.next_value;
-    // Per value: slot (1 = a slot), loaded (slot + 1), stored_in (slot + 1),
-    // bad and written (per slot)
-    var is_slot: Vec<i64> = lw_zeros(n);
-    var loaded: Vec<i64> = lw_zeros(n);
-    var stored_in: Vec<i64> = lw_zeros(n);
-    var bad: Vec<i64> = lw_zeros(n);
-    var written: Vec<i64> = lw_zeros(n);
-    var from_share: Vec<i64> = lw_zeros(n);
-    // Per slot: 1 a Vec<str>, 2 a Vec<Vec<T>> (from the slot's type)
-    var elem_kind: Vec<i64> = lw_zeros(n);
-    // Per slot: the region it was declared in ("" outside any)
-    var slot_region: Vec<str> = Vec::new();
-    var sr: i64 = 0;
-    while sr < n {
-        slot_region.push("");
-        sr = sr + 1;
-    }
-    var slots: Vec<i64> = Vec::new();
-    i = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                match inst {
-                    Inst::Alloca(sty, sreg) => {
-                        is_slot.set(id, 1);
-                        slots.push(id);
-                        if kind == 0 {
-                            elem_kind.set(id, lw_vec_elem_kind(sty));
-                        }
-                        match sreg {
-                            Region::Named(rn) => {
-                                slot_region.set(id, rn);
-                            }
-                            _ => {
-                            }
-                        }
-                    }
-                    _ => {
-                    }
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                match inst {
-                    Inst::Load(ptr, _) => {
-                        if is_slot.get(ptr) != 0 {
-                            loaded.set(id, ptr + 1);
-                        }
-                    }
-                    Inst::Store(ptr, value, _) => {
-                        if is_slot.get(ptr) != 0 {
-                            if lw_is_ctor(f, value, kind) {
-                                written.set(ptr, 1);
-                                stored_in.set(value, ptr + 1);
-                                if lw_is_share_call(f, value) {
-                                    from_share.set(ptr, 1);
-                                }
-                            } else {
-                                bad.set(ptr, 1);
-                            }
-                        }
-                    }
-                    _ => {
-                    }
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < order.len() {
-        match IrFunction_get_inst(f, order.get(i)) {
-            OptInst::Some(inst) => {
-                lw_check_slot_uses(inst, is_slot, loaded, stored_in, & mut bad, borrows, kind);
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    var kept: Vec<i64> = Vec::new();
-    i = 0;
-    while i < slots.len() {
-        var s: i64 = slots.get(i);
-        if written.get(s) != 0 && bad.get(s) == 0 {
-            kept.push(s);
-        }
-        i = i + 1;
-    }
-    if kept.len() == 0 {
-        return false;
-    }
-    // Which drop each kept slot gets: a Vec that owns its strings or Vecs
-    // frees them too (release C5)
-    var drop_fn: Vec<str> = Vec::new();
-    i = 0;
-    while i < n {
-        if kind == 1 {
-            drop_fn.push("HashMap_drop");
-        } else {
-            drop_fn.push("Vec_drop");
-        }
-        i = i + 1;
-    }
-    // A slot that holds a copy-on-write share has elements someone else
-    // put there: freeing its header is all it may do (its elements belong to
-    // the Vec it was copied from)
-    if kind == 0 && deep_ok {
-        var owns: Vec<i64> = lw_vec_owns_elements(f, order, kept, elem_kind, loaded, n);
-        i = 0;
-        while i < kept.len() {
-            var ks: i64 = kept.get(i);
-            if owns.get(ks) == 1 && from_share.get(ks) == 0 && elem_kind.get(ks) == 1 {
-                drop_fn.set(ks, "Vec_drop_strs");
-            }
-            if owns.get(ks) == 1 && from_share.get(ks) == 0 && elem_kind.get(ks) == 2 {
-                drop_fn.set(ks, "Vec_drop_vecs");
-            }
-            i = i + 1;
-        }
-    }
-    // The Vec a slot last held, kept apart from the slot: an Alloca in a
-    // loop body zeroes the slot at each iteration.
-    var shadows: Vec<i64> = lw_zeros(n);
-    var prologue: Vec<i64> = Vec::new();
-    i = 0;
-    while i < kept.len() {
-        var zero: i64 = lw_detached(f, Inst::ConstInt(0, IrType::I64));
-        var shadow: i64 = lw_detached(f, Inst::Alloca(IrType::I64, Region::Stack));
-        var init: i64 = lw_detached(f, Inst::Store(shadow, zero, OptIrType::None));
-        prologue.push(zero);
-        prologue.push(shadow);
-        prologue.push(init);
-        shadows.set(kept.get(i), shadow + 1);
-        i = i + 1;
-    }
-    var b: i64 = 0;
-    while b < f.blocks.len() {
-        var blk: BasicBlock = f.blocks.get(b);
-        var old: Vec<i64> = blk.instructions;
-        var fresh: Vec<i64> = Vec::new();
-        if b == 0 {
-            fresh = prologue;
-        }
-        var k: i64 = 0;
-        while k < old.len() {
-            var id: i64 = old.get(k);
-            var done: bool = false;
-            match IrFunction_get_inst(f, id) {
-                OptInst::Some(inst) => {
-                    match inst {
-                        Inst::Store(ptr, value, _) => {
-                            if is_slot.get(ptr) != 0 && shadows.get(ptr) != 0 {
-                                var shadow: i64 = shadows.get(ptr) - 1;
-                                lw_drop_shadow(f, drop_fn.get(ptr), shadow, & mut fresh);
-                                fresh.push(id);
-                                fresh.push(lw_detached(f, Inst::Store(shadow, value, OptIrType::None)));
-                                done = true;
-                            }
-                        }
-                        Inst::Return(_) => {
-                            // CM3: the retired copy-on-write (LOWER_COW with
-                            // LOWER_ARG_SHARE) also dropped here the
-                            // parameters a caller had shared into; callers
-                            // pass their own header, so nothing of theirs
-                            // is dropped
-                            var ki: i64 = 0;
-                            while ki < kept.len() {
-                                lw_drop_shadow(f, drop_fn.get(kept.get(ki)), shadows.get(kept.get(ki)) - 1, & mut fresh);
-                                ki = ki + 1;
-                            }
-                        }
-                        // A region frees what was declared in it (release
-                        // C6): only slots that never escape are kept, so
-                        // nothing outside the region holds them
-                        Inst::RegionEnd(rname, _, _) => {
-                            var rk: i64 = 0;
-                            while rk < kept.len() {
-                                var rslot: i64 = kept.get(rk);
-                                if slot_region.get(rslot) == rname {
-                                    var rshadow: i64 = shadows.get(rslot) - 1;
-                                    lw_drop_shadow(f, drop_fn.get(rslot), rshadow, & mut fresh);
-                                    var rzero: i64 = lw_detached(f, Inst::ConstInt(0, IrType::I64));
-                                    fresh.push(rzero);
-                                    fresh.push(lw_detached(f, Inst::Store(rshadow, rzero, OptIrType::None)));
-                                }
-                                rk = rk + 1;
-                            }
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                OptInst::None => {
-                }
-            }
-            if !done {
-                fresh.push(id);
-            }
-            k = k + 1;
-        }
-        blk.instructions = fresh;
-        f.blocks.set(b, blk);
-        b = b + 1;
-    }
-    return true;
-}
-
-fn lw_check_slot_uses(inst: Inst, is_slot: Vec<i64>, loaded: Vec<i64>, stored_in: Vec<i64>, bad: & mut Vec<i64>, borrows: LwBorrows, kind: i64) {
-    var ops: Vec<i64> = Vec::new();
-    peir_inst_operands(inst, & mut ops);
-    var target: i64 = - 1;
-    var own_store: bool = false;
-    match inst {
-        Inst::Load(ptr, _) => {
-            if is_slot.get(ptr) != 0 {
-                target = ptr;
-            }
-        }
-        Inst::Store(ptr, _, _) => {
-            if is_slot.get(ptr) != 0 {
-                target = ptr;
-                own_store = true;
-            }
-        }
-        _ => {
-        }
-    }
-    var i: i64 = 0;
-    while i < ops.len() {
-        var op: i64 = ops.get(i);
-        if is_slot.get(op) != 0 && op != target && !lw_is_local_use(inst, op, borrows, kind) {
-            bad.set(op, 1);
-        }
-        if loaded.get(op) != 0 && !lw_is_local_use(inst, op, borrows, kind) {
-            bad.set(loaded.get(op) - 1, 1);
-        }
-        if stored_in.get(op) != 0 && !own_store {
-            bad.set(stored_in.get(op) - 1, 1);
-        }
-        i = i + 1;
-    }
-}
-
-fn lw_is_local_use(inst: Inst, op: i64, borrows: LwBorrows, kind: i64) -> bool {
-    match inst {
-        Inst::Print(_, _) => {
-            return true;
-        }
-        Inst::Call(name, args, _, _) => {
-            var local_call: bool = lw_vec_local_call(name);
-            if kind == 1 {
-                local_call = lw_map_local_call(name);
-            }
-            if local_call && args.len() >= 2 && args.get(1) == op {
-                var once: bool = true;
-                var k: i64 = 2;
-                while k < args.len() {
-                    if args.get(k) == op {
-                        once = false;
-                    }
-                    k = k + 1;
-                }
-                if once {
-                    return true;
-                }
-            }
-            // The borrow summaries are for Vec parameters
-            if kind == 1 {
-                return false;
-            }
-            if !HashMap_contains(borrows.index, name) {
-                return false;
-            }
-            var row: Vec<i64> = borrows.rows.get(HashMap_get(borrows.index, name));
-            var i: i64 = 0;
-            while i < args.len() {
-                if args.get(i) == op {
-                    if i >= row.len() || row.get(i) == 0 {
-                        return false;
-                    }
-                }
-                i = i + 1;
-            }
-            return true;
-        }
-        _ => {
-            return false;
-        }
-    }
-}
-
-/// `Vec_drop(*shadow)`, appended to `out`.
 /// 2g.119: |v| small enough that a sum, difference or product of two of
 /// them cannot overflow i64 — the interpreter traps overflow where the
 /// compiled target wraps, so wider arithmetic is left to run as written.
@@ -7293,329 +6378,6 @@ fn lw_is_const_init(expr: Expr) -> bool {
         }
     }
     return false;
-}
-
-/// src/lower.rs auto_drop_strs: free the strings that provably die where
-/// they are used. The worst case is a leak, never a dangling string.
-fn lw_auto_drop_strs(module: & mut IrModule) {
-    var has_drop: bool = false;
-    var i: i64 = 0;
-    while i < module.functions.len() {
-        if module.functions.get(i).name == "Str_drop" {
-            has_drop = true;
-        }
-        i = i + 1;
-    }
-    if !has_drop {
-        return;
-    }
-    i = 0;
-    while i < module.functions.len() {
-        var entry: IrFunctionEntry = module.functions.get(i);
-        var func: IrFunction = entry.func;
-        if lw_drop_function_strs(& mut func) {
-            entry.func = func;
-            module.functions.set(i, entry);
-        }
-        i = i + 1;
-    }
-}
-
-fn lw_is_fresh_str(f: & IrFunction, id: i64) -> bool {
-    match IrFunction_get_inst(f, id) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::Call(name, _, _, _) => {
-                    return name == "p_str_concat" || name == "int_to_str";
-                }
-                _ => {
-                    return false;
-                }
-            }
-        }
-        OptInst::None => {
-            return false;
-        }
-    }
-}
-
-fn lw_is_const_str(f: & IrFunction, id: i64) -> bool {
-    match IrFunction_get_inst(f, id) {
-        OptInst::Some(inst) => {
-            match inst {
-                Inst::ConstStr(_) => {
-                    return true;
-                }
-                _ => {
-                    return false;
-                }
-            }
-        }
-        OptInst::None => {
-            return false;
-        }
-    }
-}
-
-fn lw_reads_str(inst: Inst) -> bool {
-    match inst {
-        Inst::Call(name, _, _, _) => {
-            return name == "p_str_concat" || name == "str_len" || name == "str_byte_at" || name == "str_equal" || name == "str_starts_with" || name == "str_ends_with" || name == "str_contains" || name == "str_find" || name == "str_parse_int";
-        }
-        Inst::Print(_, _) => {
-            return true;
-        }
-        _ => {
-            return false;
-        }
-    }
-}
-
-fn lw_drop_function_strs(f: & mut IrFunction) -> bool {
-    var order: Vec<i64> = lw_block_order(f);
-    var i: i64 = 0;
-    var any: bool = false;
-    while i < order.len() && !any {
-        any = lw_is_fresh_str(f, order.get(i));
-        i = i + 1;
-    }
-    if !any {
-        return false;
-    }
-    var n: i64 = f.next_value;
-    // Per value: position + 1, block, use count, last user + 1, slot,
-    // loaded (slot + 1), and per slot: bad, written, last store position + 1
-    var pos: Vec<i64> = lw_zeros(n);
-    var block_of: Vec<i64> = lw_zeros(n);
-    var uses: Vec<i64> = lw_zeros(n);
-    var user: Vec<i64> = lw_zeros(n);
-    var is_slot: Vec<i64> = lw_zeros(n);
-    var loaded: Vec<i64> = lw_zeros(n);
-    var bad: Vec<i64> = lw_zeros(n);
-    var written: Vec<i64> = lw_zeros(n);
-    var last_store: Vec<i64> = lw_zeros(n);
-    var b: i64 = 0;
-    while b < f.blocks.len() {
-        var ids: Vec<i64> = f.blocks.get(b).instructions;
-        var k: i64 = 0;
-        while k < ids.len() {
-            block_of.set(ids.get(k), b);
-            k = k + 1;
-        }
-        b = b + 1;
-    }
-    i = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        pos.set(id, i + 1);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                match inst {
-                    Inst::Alloca(_, _) => {
-                        is_slot.set(id, 1);
-                    }
-                    _ => {
-                    }
-                }
-                var ops: Vec<i64> = Vec::new();
-                peir_inst_operands(inst, & mut ops);
-                var o: i64 = 0;
-                while o < ops.len() {
-                    var op: i64 = ops.get(o);
-                    uses.set(op, uses.get(op) + 1);
-                    user.set(op, id + 1);
-                    o = o + 1;
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        match IrFunction_get_inst(f, id) {
-            OptInst::Some(inst) => {
-                var target: i64 = - 1;
-                match inst {
-                    Inst::Load(ptr, _) => {
-                        if is_slot.get(ptr) != 0 {
-                            loaded.set(id, ptr + 1);
-                            target = ptr;
-                        }
-                    }
-                    Inst::Store(ptr, value, _) => {
-                        if is_slot.get(ptr) != 0 {
-                            target = ptr;
-                            if lw_is_fresh_str(f, value) && uses.get(value) == 1 {
-                                written.set(ptr, 1);
-                            } else if !lw_is_const_str(f, value) {
-                                bad.set(ptr, 1);
-                            }
-                            last_store.set(ptr, pos.get(id));
-                        }
-                    }
-                    _ => {
-                    }
-                }
-                var ops: Vec<i64> = Vec::new();
-                peir_inst_operands(inst, & mut ops);
-                var o: i64 = 0;
-                while o < ops.len() {
-                    var op: i64 = ops.get(o);
-                    if is_slot.get(op) != 0 && op != target {
-                        bad.set(op, 1);
-                    }
-                    if loaded.get(op) != 0 {
-                        var slot: i64 = loaded.get(op) - 1;
-                        // Read in the same block, before the slot is written again
-                        if !lw_reads_str(inst) || block_of.get(id) != block_of.get(op) || last_store.get(slot) > pos.get(op) {
-                            bad.set(slot, 1);
-                        }
-                    }
-                    o = o + 1;
-                }
-            }
-            OptInst::None => {
-            }
-        }
-        i = i + 1;
-    }
-    var kept: Vec<i64> = Vec::new();
-    i = 0;
-    while i < order.len() {
-        var s: i64 = order.get(i);
-        if written.get(s) != 0 && bad.get(s) == 0 {
-            kept.push(s);
-        }
-        i = i + 1;
-    }
-    // Per user: the temporaries it is the last to read (value + 1)
-    var temp1: Vec<i64> = lw_zeros(n);
-    var temp2: Vec<i64> = lw_zeros(n);
-    var any_temp: bool = false;
-    i = 0;
-    while i < order.len() {
-        var id: i64 = order.get(i);
-        if lw_is_fresh_str(f, id) && uses.get(id) == 1 {
-            var u: i64 = user.get(id) - 1;
-            if block_of.get(u) == block_of.get(id) {
-                match IrFunction_get_inst(f, u) {
-                    OptInst::Some(inst) => {
-                        if lw_reads_str(inst) {
-                            if temp1.get(u) == 0 {
-                                temp1.set(u, id + 1);
-                                any_temp = true;
-                            } else if temp2.get(u) == 0 {
-                                temp2.set(u, id + 1);
-                            }
-                        }
-                    }
-                    OptInst::None => {
-                    }
-                }
-            }
-        }
-        i = i + 1;
-    }
-    if kept.len() == 0 && !any_temp {
-        return false;
-    }
-    // The string a slot last held, kept apart from the slot, as for Vecs
-    var shadows: Vec<i64> = lw_zeros(n);
-    var prologue: Vec<i64> = Vec::new();
-    i = 0;
-    while i < kept.len() {
-        var zero: i64 = lw_detached(f, Inst::ConstInt(0, IrType::I64));
-        var shadow: i64 = lw_detached(f, Inst::Alloca(IrType::I64, Region::Stack));
-        var init: i64 = lw_detached(f, Inst::Store(shadow, zero, OptIrType::None));
-        prologue.push(zero);
-        prologue.push(shadow);
-        prologue.push(init);
-        shadows.set(kept.get(i), shadow + 1);
-        i = i + 1;
-    }
-    b = 0;
-    while b < f.blocks.len() {
-        var blk: BasicBlock = f.blocks.get(b);
-        var old: Vec<i64> = blk.instructions;
-        var fresh: Vec<i64> = Vec::new();
-        if b == 0 {
-            fresh = prologue;
-        }
-        var k: i64 = 0;
-        while k < old.len() {
-            var id: i64 = old.get(k);
-            var done: bool = false;
-            match IrFunction_get_inst(f, id) {
-                OptInst::Some(inst) => {
-                    match inst {
-                        Inst::Store(ptr, value, _) => {
-                            if shadows.get(ptr) != 0 {
-                                var shadow: i64 = shadows.get(ptr) - 1;
-                                lw_drop_shadow(f, "Str_drop", shadow, & mut fresh);
-                                fresh.push(id);
-                                var held: i64 = value;
-                                if !lw_is_fresh_str(f, value) {
-                                    held = lw_detached(f, Inst::ConstInt(0, IrType::I64));
-                                    fresh.push(held);
-                                }
-                                fresh.push(lw_detached(f, Inst::Store(shadow, held, OptIrType::None)));
-                                done = true;
-                            }
-                        }
-                        Inst::Return(_) => {
-                            var ki: i64 = 0;
-                            while ki < kept.len() {
-                                lw_drop_shadow(f, "Str_drop", shadows.get(kept.get(ki)) - 1, & mut fresh);
-                                ki = ki + 1;
-                            }
-                        }
-                        _ => {
-                        }
-                    }
-                }
-                OptInst::None => {
-                }
-            }
-            if !done {
-                fresh.push(id);
-                if id < n {
-                    if temp1.get(id) != 0 {
-                        lw_drop_value(f, "Str_drop", temp1.get(id) - 1, & mut fresh);
-                    }
-                    if temp2.get(id) != 0 {
-                        lw_drop_value(f, "Str_drop", temp2.get(id) - 1, & mut fresh);
-                    }
-                }
-            }
-            k = k + 1;
-        }
-        blk.instructions = fresh;
-        f.blocks.set(b, blk);
-        b = b + 1;
-    }
-    return true;
-}
-
-fn lw_drop_shadow(f: & mut IrFunction, drop_fn: str, shadow: i64, out: & mut Vec<i64>) {
-    var old: i64 = lw_detached(f, Inst::Load(shadow, IrType::I64));
-    out.push(old);
-    lw_drop_value(f, drop_fn, old, out);
-}
-
-fn lw_drop_value(f: & mut IrFunction, drop_fn: str, value: i64, out: & mut Vec<i64>) {
-    var env: i64 = lw_detached(f, Inst::ConstInt(0, IrType::I64));
-    var effects: EffectSet = EffectSet_new();
-    EffectSet_add(& mut effects, Effect::Write);
-    EffectSet_add(& mut effects, Effect::Alloc);
-    var args: Vec<i64> = Vec::new();
-    args.push(env);
-    args.push(value);
-    var call: i64 = lw_detached(f, Inst::Call(drop_fn, args, IrType::Void, effects));
-    out.push(env);
-    out.push(call);
 }
 
 /// A new instruction not yet placed in a block.
@@ -8483,12 +7245,9 @@ fn Lowerer_lower_func_body(self: & mut Lowerer, func: Func) {
     var has_do: bool = false;
     i = 0;
     while i < func.body.len() {
-        match func.body.get(i) {
-            Stmt::Do(_, _, _, _) => {
-                has_do = true;
-            }
-            _ => {
-            }
+        // CN69: `val x = do E.op(..);` too
+        if stmt_is_do(func.body.get(i)) {
+            has_do = true;
         }
         i = i + 1;
     }
@@ -8796,6 +7555,10 @@ fn lw_hx_nested_do(stmts: Vec<Stmt>, top: bool) -> bool {
 }
 
 fn lw_hx_stmt_nested_do(s: Stmt, top: bool) -> bool {
+    // CN69: `val x = do ..` as `do ..`
+    if stmt_is_do(s) {
+        return !top;
+    }
     match s {
         Stmt::Do(_, _, _, _) => {
             return !top;
@@ -9129,11 +7892,29 @@ fn Lowerer_lower_stmts_in(self: & mut Lowerer, stmts: Vec<Stmt>) {
                     remaining.push(stmts.get(ri));
                     ri = ri + 1;
                 }
-                Lowerer_lower_do_with_continuation(self, effect, op, args, remaining, hx_direct);
+                Lowerer_hx_mark_at(self, stmts, i);
+                Lowerer_lower_do_with_continuation(self, effect, op, args, remaining, hx_direct, Vec::new());
                 return;
             }
             _ => {
             }
+        }
+        // CN69: `val x = do E.op(..);` / `x = do E.op(..);`: the rest after
+        // it is the continuation, as for `do E.op(..);`, and `resume(cont,
+        // v)` gives x the value v
+        if stmt_is_do(stmts.get(i)) {
+            var dv_rem: Vec<Stmt> = Vec::new();
+            var dri: i64 = i + 1;
+            while dri < stmts.len() {
+                dv_rem.push(stmts.get(dri));
+                dri = dri + 1;
+            }
+            var dv_e: Expr = lw_do_stmt_value(stmts.get(i));
+            var dv_bind: Vec<Stmt> = Vec::new();
+            dv_bind.push(stmts.get(i));
+            Lowerer_hx_mark_at(self, stmts, i);
+            Lowerer_lower_do_with_continuation(self, do_value_part(dv_e, 0), do_value_part(dv_e, 1), do_value_args(dv_e), dv_rem, hx_direct, dv_bind);
+            return;
         }
         self.rest_of = stmts;
         self.rest_from = i + 1;
@@ -9150,51 +7931,98 @@ fn Lowerer_lower_stmts_in(self: & mut Lowerer, stmts: Vec<Stmt>) {
 /// L3A: `do Effect.op(args)` with continuation capture: the handler body
 /// runs with its params bound to the args and `cont` bound to a closure
 /// over `remaining`.
-fn Lowerer_lower_do_with_continuation(self: & mut Lowerer, effect: str, op: str, args: Vec<Expr>, remaining: Vec<Stmt>, direct: bool) {
+fn Lowerer_lower_do_with_continuation(self: & mut Lowerer, effect: str, op: str, args: Vec<Expr>, remaining: Vec<Stmt>, direct: bool, bind: Vec<Stmt>) {
     var found: bool = false;
     var found_lv: i64 = - 1;
     var h_params: Vec<str> = Vec::new();
+    var h_ptypes: Vec<Type> = Vec::new();
+    var h_ret: Type = Type::Infer;
     var h_body: Vec<Stmt> = Vec::new();
+    // CN69: a `do` in a handler's own body goes to the handle blocks around
+    // that handle (g_lw_hx_hide_*)
     var stack_idx: i64 = self.effect_handler_stack.len() - 1;
     while stack_idx >= 0 && !found {
-        var handlers: Vec<EffectHandler> = self.effect_handler_stack.get(stack_idx);
-        var hi: i64 = 0;
-        while hi < handlers.len() && !found {
-            var h: EffectHandler = handlers.get(hi);
-            if h.effect == effect && h.op == op {
-                found = true;
-                found_lv = stack_idx;
-                h_params = h.params;
-                h_body = h.body;
+        if lw_hx_level_visible(stack_idx) {
+            var handlers: Vec<EffectHandler> = self.effect_handler_stack.get(stack_idx);
+            var hi: i64 = 0;
+            while hi < handlers.len() && !found {
+                var h: EffectHandler = handlers.get(hi);
+                if h.effect == effect && h.op == op {
+                    found = true;
+                    found_lv = stack_idx;
+                    h_params = h.params;
+                    h_ptypes = h.ptypes;
+                    h_ret = h.ret;
+                    h_body = h.body;
+                }
+                hi = hi + 1;
             }
-            hi = hi + 1;
         }
         stack_idx = stack_idx - 1;
     }
     if !found {
-        // No handler: evaluate the args, then run the rest as usual.
+        // CN69: no handler (the type checker rejects such a `do` when it
+        // sees one; this is what is left): evaluate the args and stop with
+        // a panic naming the operation
         var ai: i64 = 0;
         while ai < args.len() {
             var _v: i64 = Lowerer_lower_expr(self, args.get(ai));
             ai = ai + 1;
         }
-        var ri: i64 = 0;
-        while ri < remaining.len() {
-            Lowerer_lower_stmt(self, remaining.get(ri));
-            ri = ri + 1;
-        }
+        var nh_msg: i64 = Lowerer_emit_inst(self, Inst::ConstStr("no handler for effect operation " + effect + "." + op));
+        var nh_args: Vec<i64> = Vec::new();
+        nh_args.push(nh_msg);
+        var nh_eff: EffectSet = EffectSet_new();
+        EffectSet_add(& mut nh_eff, Effect::IO);
+        var _nh: i64 = Lowerer_emit_inst(self, Inst::Call("p_panic", nh_args, IrType::Void, nh_eff));
         return;
-    }
-    var arg_vals: Vec<i64> = Vec::new();
-    var ai2: i64 = 0;
-    while ai2 < args.len() {
-        arg_vals.push(Lowerer_lower_expr(self, args.get(ai2)));
-        ai2 = ai2 + 1;
     }
     // BG197: a continuation the handler only resumes runs in place (each
     // `resume(cont, v)` lowers `remaining` there: Lowerer_hx_resume_inline);
     // otherwise it is a closure
     var in_place: bool = Lowerer_hx_cont_inline(self, h_body);
+    // the names the `do` site has, put back after the handler
+    var da: i64 = self.allocas.len();
+    var dv: i64 = self.var_ast_types.len();
+    var dl: i64 = self.current_func.locals.len();
+    // CN69: the arguments, each held as the parameter's written type (or
+    // its own); through a variable of their own first when an argument
+    // names a parameter bound before it (`E.op(a, b)` given `(b, a)`)
+    var n_bind: i64 = args.len();
+    if h_params.len() < n_bind {
+        n_bind = h_params.len();
+    }
+    var via_tmp: bool = false;
+    var ci: i64 = 0;
+    while ci < n_bind {
+        var cj: i64 = 0;
+        while cj < ci {
+            if cow_uses_expr(args.get(ci), h_params.get(cj)) != 0 {
+                via_tmp = true;
+            }
+            cj = cj + 1;
+        }
+        ci = ci + 1;
+    }
+    g_lw_do_n = g_lw_do_n + 1;
+    val do_id: str = int_to_str(g_lw_do_n);
+    var bind_args: Vec<Expr> = Vec::new();
+    ci = 0;
+    while ci < n_bind {
+        if via_tmp {
+            val tn: str = "__do_arg_" + do_id + "_" + int_to_str(ci);
+            Lowerer_lower_stmt(self, Stmt::Let(tn, lw_hx_opt_type(h_ptypes, ci), args.get(ci), false, false, Vec::new(), self.cur_line));
+            bind_args.push(Expr::Ident(tn));
+        } else {
+            bind_args.push(args.get(ci));
+        }
+        ci = ci + 1;
+    }
+    // (arguments the handler names no parameter for are still evaluated)
+    while ci < args.len() {
+        var _xv: i64 = Lowerer_lower_expr(self, args.get(ci));
+        ci = ci + 1;
+    }
     var cont_val: i64 = - 1;
     if !in_place {
         cont_val = Lowerer_create_continuation_hx(self, remaining, direct);
@@ -9203,38 +8031,41 @@ fn Lowerer_lower_do_with_continuation(self: & mut Lowerer, effect: str, op: str,
     var hide: Vec<str> = Vec::new();
     var hslot: Vec<i64> = Vec::new();
     var hlocal: Vec<i64> = Vec::new();
+    var htype: Vec<Type> = Vec::new();
     var pi: i64 = 0;
-    while pi < arg_vals.len() {
-        if pi < h_params.len() {
-            hide.push(h_params.get(pi));
-            match Lowerer_lookup_alloca(self, h_params.get(pi)) {
-                OptValueId::Some(ds) => {
-                    hslot.push(ds);
-                }
-                OptValueId::None => {
-                    hslot.push(- 1);
-                }
+    while pi < n_bind {
+        hide.push(h_params.get(pi));
+        match Lowerer_lookup_alloca(self, h_params.get(pi)) {
+            OptValueId::Some(ds) => {
+                hslot.push(ds);
             }
-            match Lowerer_lookup_local(self, h_params.get(pi)) {
-                OptValueId::Some(dl) => {
-                    hlocal.push(dl);
-                }
-                OptValueId::None => {
-                    hlocal.push(- 1);
-                }
+            OptValueId::None => {
+                hslot.push(- 1);
+            }
+        }
+        match Lowerer_lookup_local(self, h_params.get(pi)) {
+            OptValueId::Some(dlv) => {
+                hlocal.push(dlv);
+            }
+            OptValueId::None => {
+                hlocal.push(- 1);
+            }
+        }
+        match Lowerer_lookup_var_ast_type(self, h_params.get(pi)) {
+            OptType::Some(dt) => {
+                htype.push(dt);
+            }
+            OptType::None => {
+                htype.push(Type::Infer);
             }
         }
         pi = pi + 1;
     }
+    // CN69: each parameter is a variable of the handler with its type (a
+    // str, an f64 or a struct arrives whole), owned and dropped as a `val`
     pi = 0;
-    while pi < arg_vals.len() {
-        if pi < h_params.len() {
-            var slot: i64 = Lowerer_emit_inst(self, Inst::Alloca(IrType::I64, Lowerer_current_region(self)));
-            Lowerer_insert_alloca_type(self, slot, IrType::I64);
-            var _s: i64 = Lowerer_emit_inst(self, Inst::Store(slot, arg_vals.get(pi), OptIrType::None));
-            Lowerer_insert_alloca(self, h_params.get(pi), slot);
-            Lowerer_bind_local(self, h_params.get(pi), slot);
-        }
+    while pi < n_bind {
+        Lowerer_lower_stmt(self, Stmt::Let(h_params.get(pi), lw_hx_opt_type(h_ptypes, pi), bind_args.get(pi), true, false, Vec::new(), self.cur_line));
         pi = pi + 1;
     }
     if !in_place {
@@ -9252,13 +8083,118 @@ fn Lowerer_lower_do_with_continuation(self: & mut Lowerer, effect: str, op: str,
     if direct {
         inl_direct = 1;
     }
+    // CN69: a `do` that gives a value: each `resume(cont, v)` keeps v in a
+    // variable of the handler (of the type the handler or the `val` writes)
+    // and gives it to the name in the rest (Lowerer_hx_resume_inline)
+    var rv_name: str = "";
+    var rv_ty: Type = h_ret;
+    var bind_stmt: Vec<Stmt> = Vec::new();
+    if bind.len() > 0 {
+        rv_name = "__do_val_" + do_id;
+        match bind.get(0) {
+            Stmt::Let(bn, bty, _, bmut, bper, banns, bline) => {
+                match bty {
+                    OptType::Some(bt) => {
+                        if type_eq(rv_ty, Type::Infer) {
+                            rv_ty = bt;
+                        }
+                    }
+                    OptType::None => {
+                    }
+                }
+                bind_stmt.push(Stmt::Let(bn, bty, Expr::Ident(rv_name), bmut, bper, banns, bline));
+            }
+            Stmt::Assign(an, aop, _, aline) => {
+                if type_eq(rv_ty, Type::Infer) {
+                    match Lowerer_lookup_var_ast_type(self, an) {
+                        OptType::Some(at) => {
+                            rv_ty = at;
+                        }
+                        OptType::None => {
+                        }
+                    }
+                }
+                bind_stmt.push(Stmt::Assign(an, aop, Expr::Ident(rv_name), aline));
+            }
+            _ => {
+            }
+        }
+    }
     lw_hx_inl_push(self.current_func.name, remaining, inl_direct, inl_on, hide, hslot, hlocal, found_lv);
+    lw_hx_inl_push2(htype, bind_stmt, rv_name, rv_ty, g_lw_hx_hide_lo, g_lw_hx_hide_hi);
+    // the handler's own handle block is not around its body
+    var saved_lo: Vec<i64> = g_lw_hx_hide_lo;
+    var saved_hi: Vec<i64> = g_lw_hx_hide_hi;
+    g_lw_hx_hide_lo.push(found_lv);
+    g_lw_hx_hide_hi.push(self.effect_handler_stack.len());
     Lowerer_lower_stmts(self, h_body);
+    g_lw_hx_hide_lo = saved_lo;
+    g_lw_hx_hide_hi = saved_hi;
     lw_hx_inl_pop();
     // a `do` below the handle block's own level: a handler that does not
     // resume ends the handle block (reference section 9.4)
     if !direct {
         Lowerer_hx_abort(self, found_lv, h_body);
+    }
+    // CN69: past the handler, a name means what it meant at the `do`
+    self.allocas.truncate(da);
+    self.var_ast_types.truncate(dv);
+    self.current_func.locals.truncate(dl);
+}
+
+// CN69: the handle levels hidden from a `do` (a handler's own handle while
+// its body is lowered): level k is hidden when lo[i] <= k < hi[i] for some i
+var g_lw_hx_hide_lo: Vec<i64> = Vec::new();
+var g_lw_hx_hide_hi: Vec<i64> = Vec::new();
+// a counter naming the variables a `do` makes
+var g_lw_do_n: i64 = 0;
+
+fn lw_hx_level_visible(k: i64) -> bool {
+    var i: i64 = 0;
+    while i < g_lw_hx_hide_lo.len() {
+        if g_lw_hx_hide_lo.get(i) <= k && k < g_lw_hx_hide_hi.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// The i-th written type of a handler's parameters, None when none is
+/// written.
+fn lw_hx_opt_type(ptypes: Vec<Type>, i: i64) -> OptType {
+    if i < ptypes.len() {
+        val t: Type = ptypes.get(i);
+        if !type_eq(t, Type::Infer) {
+            return OptType::Some(t);
+        }
+    }
+    return OptType::None;
+}
+
+/// The `do` value of a `val x = do ..` or `x = do ..` statement.
+fn lw_do_stmt_value(s: Stmt) -> Expr {
+    match s {
+        Stmt::Let(_, _, e, _, _, _, _) => {
+            return e;
+        }
+        Stmt::Assign(_, _, e, _) => {
+            return e;
+        }
+        _ => {
+        }
+    }
+    return Expr::IntLit(0);
+}
+
+/// The list position of the statement being lowered (as Lowerer_lower_stmts_in
+/// sets it before each statement).
+fn Lowerer_hx_mark_at(self: & mut Lowerer, stmts: Vec<Stmt>, i: i64) {
+    self.rest_of = stmts;
+    self.rest_from = i + 1;
+    self.rest_lv = self.fr_lu.len() - 1;
+    if self.fr_idx.len() > 0 {
+        self.fr_idx.set(self.fr_idx.len() - 1, i);
     }
 }
 
@@ -9273,12 +8209,8 @@ fn Lowerer_create_continuation_hx(self: & mut Lowerer, remaining: Vec<Stmt>, dir
         var has_do: bool = false;
         var i: i64 = 0;
         while i < remaining.len() {
-            match remaining.get(i) {
-                Stmt::Do(_, _, _, _) => {
-                    has_do = true;
-                }
-                _ => {
-                }
+            if stmt_is_do(remaining.get(i)) {
+                has_do = true;
             }
             i = i + 1;
         }
@@ -9376,6 +8308,16 @@ var g_lw_hx_inl_hslot: Vec<Vec<i64>> = Vec::new();
 var g_lw_hx_inl_hlocal: Vec<Vec<i64>> = Vec::new();
 // the handle level (effect_handler_stack) of the `do`'s handler
 var g_lw_hx_inl_lv: Vec<i64> = Vec::new();
+// CN69: the do-site type of each hidden name (Type::Infer: none), the
+// statement giving the `do`'s value to its name in the rest (none for a
+// `do` statement), the handler variable that holds the value and its type,
+// and the handle levels hidden at the `do` (g_lw_hx_hide_*)
+var g_lw_hx_inl_htype: Vec<Vec<Type>> = Vec::new();
+var g_lw_hx_inl_bind: Vec<Vec<Stmt>> = Vec::new();
+var g_lw_hx_inl_rvname: Vec<str> = Vec::new();
+var g_lw_hx_inl_rvty: Vec<Type> = Vec::new();
+var g_lw_hx_inl_mlo: Vec<Vec<i64>> = Vec::new();
+var g_lw_hx_inl_mhi: Vec<Vec<i64>> = Vec::new();
 
 /// BG197: whether a handler body's `cont` can run in place: it is named
 /// only as the first argument of `resume` statements, none of them inside
@@ -9474,8 +8416,6 @@ fn Lowerer_hx_resume_inline(self: & mut Lowerer, cont: Expr, value: Expr) -> boo
     if g_lw_hx_inl_on.get(n - 1) == 0 || g_lw_hx_inl_fn.get(n - 1) != self.current_func.name {
         return false;
     }
-    // the continuation does not read the value (`__resume_val`)
-    var _rv: i64 = Lowerer_lower_expr(self, value);
     var e_fn: str = g_lw_hx_inl_fn.get(n - 1);
     var e_rest: Vec<Stmt> = g_lw_hx_inl_rest.get(n - 1);
     var e_direct: i64 = g_lw_hx_inl_direct.get(n - 1);
@@ -9483,6 +8423,34 @@ fn Lowerer_hx_resume_inline(self: & mut Lowerer, cont: Expr, value: Expr) -> boo
     var e_hslot: Vec<i64> = g_lw_hx_inl_hslot.get(n - 1);
     var e_hlocal: Vec<i64> = g_lw_hx_inl_hlocal.get(n - 1);
     var e_lv: i64 = g_lw_hx_inl_lv.get(n - 1);
+    var e_htype: Vec<Type> = g_lw_hx_inl_htype.get(n - 1);
+    var e_bind: Vec<Stmt> = g_lw_hx_inl_bind.get(n - 1);
+    var e_rvname: str = g_lw_hx_inl_rvname.get(n - 1);
+    var e_rvty: Type = g_lw_hx_inl_rvty.get(n - 1);
+    var e_mlo: Vec<i64> = g_lw_hx_inl_mlo.get(n - 1);
+    var e_mhi: Vec<i64> = g_lw_hx_inl_mhi.get(n - 1);
+    // the statements lowered here: the rest, after the binding of the value
+    var l_rest: Vec<Stmt> = e_rest;
+    if e_bind.len() > 0 {
+        // CN69: the `do`'s value, a variable of the handler that the rest
+        // gives to its name (e_bind)
+        var rv_ty: OptType = OptType::None;
+        if !type_eq(e_rvty, Type::Infer) {
+            rv_ty = OptType::Some(e_rvty);
+        }
+        Lowerer_lower_stmt(self, Stmt::Let(e_rvname, rv_ty, value, false, false, Vec::new(), self.cur_line));
+        var rest2: Vec<Stmt> = Vec::new();
+        rest2.push(e_bind.get(0));
+        var bi: i64 = 0;
+        while bi < e_rest.len() {
+            rest2.push(e_rest.get(bi));
+            bi = bi + 1;
+        }
+        l_rest = rest2;
+    } else {
+        // the continuation does not read the value (`__resume_val`)
+        var _rv: i64 = Lowerer_lower_expr(self, value);
+    }
     // a resume in the statements after the `do` is an enclosing handler's
     lw_hx_inl_pop();
     var sa: i64 = self.allocas.len();
@@ -9494,8 +8462,18 @@ fn Lowerer_hx_resume_inline(self: & mut Lowerer, cont: Expr, value: Expr) -> boo
         if e_hlocal.get(hi) >= 0 {
             Lowerer_bind_local(self, e_hide.get(hi), e_hlocal.get(hi));
         }
+        // CN69: and its type there (a parameter may be a str where the
+        // block's variable of that name is an i64)
+        if hi < e_htype.len() && !type_eq(e_htype.get(hi), Type::Infer) {
+            Lowerer_insert_var_ast_type(self, e_hide.get(hi), e_htype.get(hi));
+        }
         hi = hi + 1;
     }
+    // CN69: the rest sees the handle blocks the `do` saw
+    var r_lo: Vec<i64> = g_lw_hx_hide_lo;
+    var r_hi: Vec<i64> = g_lw_hx_hide_hi;
+    g_lw_hx_hide_lo = e_mlo;
+    g_lw_hx_hide_hi = e_mhi;
     // where the handler goes on after the resume; a handler of a `do` in
     // the rest that ends the handle block (Lowerer_hx_abort) jumps here,
     // as it returned from the continuation closure
@@ -9507,7 +8485,7 @@ fn Lowerer_hx_resume_inline(self: & mut Lowerer, cont: Expr, value: Expr) -> boo
     g_lw_hx_rx_temps.push(self.own_temps.len());
     g_lw_hx_rx_rg.push(Lowerer_rg_open(self));
     g_lw_hx_rx_to.push(self.to_toks.len());
-    Lowerer_hx_lower_rest(self, e_rest, e_direct != 0);
+    Lowerer_hx_lower_rest(self, l_rest, e_direct != 0);
     g_lw_hx_rx_fn.pop();
     g_lw_hx_rx_lv.pop();
     g_lw_hx_rx_block.pop();
@@ -9518,7 +8496,10 @@ fn Lowerer_hx_resume_inline(self: & mut Lowerer, cont: Expr, value: Expr) -> boo
     self.allocas.truncate(sa);
     self.var_ast_types.truncate(sv);
     self.current_func.locals.truncate(sl);
+    g_lw_hx_hide_lo = r_lo;
+    g_lw_hx_hide_hi = r_hi;
     lw_hx_inl_push(e_fn, e_rest, e_direct, 1, e_hide, e_hslot, e_hlocal, e_lv);
+    lw_hx_inl_push2(e_htype, e_bind, e_rvname, e_rvty, e_mlo, e_mhi);
     // (a rest that returned or left a loop: what the handler does after the
     // resume is reached only from such a handler)
     if !Lowerer_current_block_has_terminator(self) {
@@ -9582,6 +8563,23 @@ fn lw_hx_inl_pop() {
     g_lw_hx_inl_hslot.pop();
     g_lw_hx_inl_hlocal.pop();
     g_lw_hx_inl_lv.pop();
+    g_lw_hx_inl_htype.pop();
+    g_lw_hx_inl_bind.pop();
+    g_lw_hx_inl_rvname.pop();
+    g_lw_hx_inl_rvty.pop();
+    g_lw_hx_inl_mlo.pop();
+    g_lw_hx_inl_mhi.pop();
+}
+
+/// CN69: the rest of an entry lw_hx_inl_push began (every push is followed
+/// by this one).
+fn lw_hx_inl_push2(htype: Vec<Type>, bind: Vec<Stmt>, rvname: str, rvty: Type, mlo: Vec<i64>, mhi: Vec<i64>) {
+    g_lw_hx_inl_htype.push(htype);
+    g_lw_hx_inl_bind.push(bind);
+    g_lw_hx_inl_rvname.push(rvname);
+    g_lw_hx_inl_rvty.push(rvty);
+    g_lw_hx_inl_mlo.push(mlo);
+    g_lw_hx_inl_mhi.push(mhi);
 }
 
 /// BG197: the statements after a `do`, lowered in place. At the handle
@@ -9600,12 +8598,8 @@ fn Lowerer_hx_lower_rest(self: & mut Lowerer, rest: Vec<Stmt>, direct: bool) {
                 var head_do: bool = false;
                 var k: i64 = 0;
                 while k + 1 < rest.len() {
-                    match rest.get(k) {
-                        Stmt::Do(_, _, _, _) => {
-                            head_do = true;
-                        }
-                        _ => {
-                        }
+                    if stmt_is_do(rest.get(k)) {
+                        head_do = true;
                     }
                     head.push(rest.get(k));
                     k = k + 1;
@@ -9917,6 +8911,10 @@ fn lw_par_word(ty: IrType) -> bool {
 fn lw_stmts_exit(stmts: Vec<Stmt>) -> bool {
     var i: i64 = 0;
     while i < stmts.len() {
+        // CN69: `val x = do ..` as `do ..`
+        if stmt_is_do(stmts.get(i)) {
+            return true;
+        }
         match stmts.get(i) {
             Stmt::Return(_, _) => {
                 return true;
@@ -11058,6 +10056,155 @@ fn Lowerer_lower_chan_take(self: & mut Lowerer, we: Expr) -> i64 {
     }
     // a narrow integer: the word's low bits, as its type says
     return Lowerer_lower_cast(self, w, IrType::I64, ty);
+}
+
+// --- Thread-local globals (CN79) -----------------------------------------
+// `@thread_local var x: T = c;` is slot k of a table each thread has (the
+// runtime builtins p_tl_get(k) / p_tl_set(k, word): the C runtime's
+// P_THREAD_LOCAL array, pert_tl_get/pert_tl_set in pe_runtime and
+// linux_runtime, the interpreter's table per thread). A slot starts at 0
+// in every thread, so it holds the value's word XOR the word of c: the
+// first read in a thread gives c with no code to run when a thread starts.
+// T is a number or a bool and c a constant (typechecker.fd
+// TypeChecker_check_thread_locals).
+
+/// CN79: the thread-locals of the program being lowered (the slot is the
+/// index) and their folded initializers.
+var g_lw_tl_names: Vec<str> = Vec::new();
+var g_lw_tl_inits: Vec<Expr> = Vec::new();
+
+/// CN79: the slot of the thread-local `name`, or -1.
+fn lw_tl_slot(name: str) -> i64 {
+    var i: i64 = 0;
+    while i < g_lw_tl_names.len() {
+        if g_lw_tl_names.get(i) == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return - 1;
+}
+
+/// CN79: a value of the scalar type `ty` as the word a slot keeps (a float
+/// as its bits, an integer or bool widened to i64).
+fn Lowerer_tl_to_word(self: & mut Lowerer, v: i64, ty: IrType) -> i64 {
+    var vt: IrType = Lowerer_get_value_type(self, v);
+    if ir_type_is_float(ty) {
+        var fv: i64 = Lowerer_lower_cast(self, v, vt, IrType::F64);
+        var fb: Vec<i64> = Vec::new();
+        fb.push(fv);
+        return Lowerer_emit_inst(self, lw_rt_call("p_f64_to_bits", fb, IrType::I64, EffectSet_new()));
+    }
+    if ir_type_is_int(vt) {
+        return Lowerer_lower_cast(self, v, vt, IrType::I64);
+    }
+    return Lowerer_rc_as_i64(self, v);
+}
+
+/// CN79: the value of type `ty` a slot's word holds.
+fn Lowerer_tl_from_word(self: & mut Lowerer, w: i64, ty: IrType) -> i64 {
+    match ty {
+        IrType::F64 => {
+            var fb: Vec<i64> = Vec::new();
+            fb.push(w);
+            return Lowerer_emit_inst(self, lw_rt_call("p_f64_from_bits", fb, IrType::F64, EffectSet_new()));
+        }
+        IrType::F32 => {
+            var fb32: Vec<i64> = Vec::new();
+            fb32.push(w);
+            var f64v: i64 = Lowerer_emit_inst(self, lw_rt_call("p_f64_from_bits", fb32, IrType::F64, EffectSet_new()));
+            return Lowerer_lower_cast(self, f64v, IrType::F64, IrType::F32);
+        }
+        IrType::Bool => {
+            var bz: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+            return Lowerer_emit_inst(self, Inst::BinOp(BinOp::Neq, w, bz, IrType::Bool));
+        }
+        IrType::I64 => {
+            return w;
+        }
+        _ => {
+        }
+    }
+    return Lowerer_lower_cast(self, w, IrType::I64, ty);
+}
+
+/// CN79: the word of slot `slot`'s initializer, or -1 when it is 0 (an
+/// integer 0 or false: the slot's word is the value's own).
+fn Lowerer_tl_init_word(self: & mut Lowerer, slot: i64, ty: IrType) -> i64 {
+    var init: Expr = g_lw_tl_inits.get(slot);
+    match init {
+        Expr::IntLit(n) => {
+            if n == 0 {
+                return - 1;
+            }
+        }
+        Expr::BoolLit(b) => {
+            if !b {
+                return - 1;
+            }
+        }
+        _ => {
+        }
+    }
+    var v: i64 = Lowerer_lower_expr(self, init);
+    v = Lowerer_int_to_float_value(self, v, ty);
+    // the initializer as the thread-local's own type first (as a store to
+    // a global of that type keeps it)
+    var vt: IrType = Lowerer_get_value_type(self, v);
+    if ir_type_is_int(vt) && ir_type_is_int(ty) {
+        v = Lowerer_lower_cast(self, v, vt, ty);
+    }
+    return Lowerer_tl_to_word(self, v, ty);
+}
+
+/// CN79: this thread's value of the thread-local in slot `slot`.
+fn Lowerer_tl_read(self: & mut Lowerer, slot: i64, ty: IrType) -> i64 {
+    var ka: Vec<i64> = Vec::new();
+    ka.push(Lowerer_emit_inst(self, Inst::ConstInt(slot, IrType::I64)));
+    var w: i64 = Lowerer_emit_inst(self, lw_rt_call("p_tl_get", ka, IrType::I64, EffectSet_new()));
+    var iw: i64 = Lowerer_tl_init_word(self, slot, ty);
+    if iw >= 0 {
+        w = Lowerer_emit_inst(self, Inst::BinOp(BinOp::BitXor, w, iw, IrType::I64));
+    }
+    return Lowerer_tl_from_word(self, w, ty);
+}
+
+/// CN79: give this thread's thread-local in slot `slot` the value `v`.
+fn Lowerer_tl_store(self: & mut Lowerer, slot: i64, ty: IrType, v: i64) {
+    var w: i64 = Lowerer_tl_to_word(self, v, ty);
+    var iw: i64 = Lowerer_tl_init_word(self, slot, ty);
+    if iw >= 0 {
+        w = Lowerer_emit_inst(self, Inst::BinOp(BinOp::BitXor, w, iw, IrType::I64));
+    }
+    var sa: Vec<i64> = Vec::new();
+    sa.push(Lowerer_emit_inst(self, Inst::ConstInt(slot, IrType::I64)));
+    sa.push(w);
+    Lowerer_emit_inst(self, lw_rt_call("p_tl_set", sa, IrType::Void, EffectSet_new()));
+}
+
+/// CN79: `x = e` / `x op= e` of the thread-local in slot `slot`.
+fn Lowerer_tl_assign(self: & mut Lowerer, slot: i64, ty: IrType, op: AssignOp, expr: Expr) {
+    match op {
+        AssignOp::Assign => {
+            var v: i64 = Lowerer_lower_expr(self, expr);
+            v = Lowerer_int_to_float_value(self, v, ty);
+            var vt: IrType = Lowerer_get_value_type(self, v);
+            if ir_type_is_int(vt) && ir_type_is_int(ty) {
+                v = Lowerer_lower_cast(self, v, vt, ty);
+            }
+            Lowerer_tl_store(self, slot, ty, v);
+        }
+        _ => {
+            var current: i64 = Lowerer_tl_read(self, slot, ty);
+            var rhs: i64 = Lowerer_lower_expr(self, expr);
+            var nv: i64 = Lowerer_lower_compound_assign(self, op, current, rhs);
+            var nt: IrType = Lowerer_get_value_type(self, nv);
+            if ir_type_is_int(nt) && ir_type_is_int(ty) {
+                nv = Lowerer_lower_cast(self, nv, nt, ty);
+            }
+            Lowerer_tl_store(self, slot, ty, nv);
+        }
+    }
 }
 
 // --- Values handed to another thread -------------------------------------
@@ -12573,6 +11720,12 @@ fn Lowerer_generic_struct_ir(self: & Lowerer, ir: IrType) -> IrType {
 }
 
 fn Lowerer_lower_let_stmt(self: & mut Lowerer, name: str, ty: OptType, expr: Expr, _is_mut: bool, is_persist: bool, annotations: Vec<Annotation>, _line: i64) {
+    // CN69: `val x = do E.op(..)` reached outside a statement list (the
+    // type checker rejects those it sees): the handler runs, x is not bound
+    if do_value_is(expr) {
+        Lowerer_lower_do_with_continuation(self, do_value_part(expr, 0), do_value_part(expr, 1), do_value_args(expr), Vec::new(), false, Vec::new());
+        return;
+    }
     // RT6: `var v = Vec::new()` the type checker typed from its first push
     match Lowerer_rt6_let_type(self, name, ty, expr, _line) {
         OptType::Some(rt6_ty) => {
@@ -13282,10 +12435,34 @@ fn Lowerer_lower_index_assign_stmt(self: & mut Lowerer, array_name: Box<Expr>, i
 /// in-band test (for a runtime without p_chan_try_recv_into).
 const LOWER_SELECT_READY_OUT: bool = true;
 
-fn Lowerer_lower_select_stmt(self: & mut Lowerer, cases: Vec<SelectCase>, default: OptStmts, _line: i64) {
+/// CN70: a select with no `default` that finds nothing ready gives the turn
+/// (p_co_yield) this many rounds, then naps 1 ms a round (p_co_sleep(1)),
+/// as the C runtime's blocked receive does (__p_chan_coop_wait: 64).
+const SELECT_WAIT_YIELDS: i64 = 64;
+
+fn Lowerer_lower_select_stmt(self: & mut Lowerer, all_cases: Vec<SelectCase>, default: OptStmts, _line: i64) {
     var merge_block: i64 = Lowerer_new_block(self);
 
-    if cases.len() == 0 {
+    // CN70: the `timeout(ms) => { }` case (the parser keeps one at most, and
+    // none beside `default`) is no channel: it bounds the wait below
+    var cases: Vec<SelectCase> = Vec::new();
+    var has_timeout: bool = false;
+    var tmo_ms: Expr = Expr::IntLit(0);
+    var tmo_body: Vec<Stmt> = Vec::new();
+    var ai: i64 = 0;
+    while ai < all_cases.len() {
+        var acase: SelectCase = all_cases.get(ai);
+        if acase.var_name == select_timeout_var() {
+            has_timeout = true;
+            tmo_ms = acase.channel;
+            tmo_body = acase.body;
+        } else {
+            cases.push(acase);
+        }
+        ai = ai + 1;
+    }
+
+    if cases.len() == 0 && !has_timeout {
         match default {
             OptStmts::Some(def_body) => {
                 var di: i64 = 0;
@@ -13317,6 +12494,34 @@ fn Lowerer_lower_select_stmt(self: & mut Lowerer, cases: Vec<SelectCase>, defaul
     // select, blocks it does not dominate)
     var recv_alloca: i64 = Lowerer_txn_raw_slot(self, IrType::I64);
 
+    // CN70: with no `default` the select waits; the polls of the wait are
+    // counted (the first SELECT_WAIT_YIELDS give the turn, the later ones
+    // nap 1 ms), and a timeout's deadline is fixed once, at the start
+    var wait_spins: i64 = 0;
+    var wait_deadline: i64 = 0;
+    var waits: bool = false;
+    match default {
+        OptStmts::Some(_) => {
+        }
+        OptStmts::None => {
+            waits = true;
+        }
+    }
+    if waits {
+        wait_spins = Lowerer_txn_raw_slot(self, IrType::I64);
+        var spins0: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+        var _ws: i64 = Lowerer_emit_inst(self, Inst::Store(wait_spins, spins0, OptIrType::None));
+        if has_timeout {
+            var ms_in: i64 = Lowerer_lower_expr(self, tmo_ms);
+            var ms_ty: IrType = Lowerer_get_value_type(self, ms_in);
+            var ms: i64 = Lowerer_lower_cast(self, ms_in, ms_ty, IrType::I64);
+            var now0: i64 = Lowerer_to_call(self, "p_clock_mono_ms", Vec::new(), IrType::I64);
+            var dl: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Add, now0, ms, IrType::I64));
+            wait_deadline = Lowerer_txn_raw_slot(self, IrType::I64);
+            var _wd: i64 = Lowerer_emit_inst(self, Inst::Store(wait_deadline, dl, OptIrType::None));
+        }
+    }
+
     var case_blocks: Vec<i64> = Vec::new();
     var next_poll_blocks: Vec<i64> = Vec::new();
     ci = 0;
@@ -13326,8 +12531,13 @@ fn Lowerer_lower_select_stmt(self: & mut Lowerer, cases: Vec<SelectCase>, defaul
         ci = ci + 1;
     }
     var default_block: i64 = Lowerer_new_block(self);
+    // where each round of polls starts (a select with a timeout only has none)
+    var poll_start: i64 = default_block;
+    if cases.len() > 0 {
+        poll_start = next_poll_blocks.get(0);
+    }
 
-    Lowerer_emit_terminator(self, Inst::Jump(next_poll_blocks.get(0)));
+    Lowerer_emit_terminator(self, Inst::Jump(poll_start));
 
     ci = 0;
     while ci < cases.len() {
@@ -13419,10 +12629,54 @@ fn Lowerer_lower_select_stmt(self: & mut Lowerer, cases: Vec<SelectCase>, defaul
             // let the other tasks run and poll the cases again (a closed
             // channel counts as ready: the wait ends). Before, it fell
             // through, and a `select` without `default` waited for nothing.
+            // As a blocked receive does (the C runtime's __p_chan_coop_wait):
+            // the first SELECT_WAIT_YIELDS rounds give the turn
+            // (p_co_yield), the later ones nap 1 ms (p_co_sleep(1): a task
+            // gives its turn for 1 ms, code off a task runs this thread's
+            // tasks or sleeps), so a wait on another thread burns no core.
+            if has_timeout {
+                // checked after a round of polls: a ready case wins over a
+                // timeout that ran out meanwhile, and timeout(0) polls once
+                var now1: i64 = Lowerer_to_call(self, "p_clock_mono_ms", Vec::new(), IrType::I64);
+                var dl1: i64 = Lowerer_emit_inst(self, Inst::Load(wait_deadline, IrType::I64));
+                var late: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::GtEq, now1, dl1, IrType::Bool));
+                var tmo_block: i64 = Lowerer_new_block(self);
+                var wait_block: i64 = Lowerer_new_block(self);
+                Lowerer_emit_terminator(self, Inst::Branch(late, tmo_block, wait_block));
+                Lowerer_set_current_block(self, tmo_block);
+                var ti: i64 = 0;
+                while ti < tmo_body.len() {
+                    Lowerer_lower_stmt(self, tmo_body.get(ti));
+                    ti = ti + 1;
+                }
+                if !Lowerer_current_block_has_terminator(self) {
+                    Lowerer_emit_terminator(self, Inst::Jump(merge_block));
+                }
+                Lowerer_set_current_block(self, wait_block);
+            }
+            var sp: i64 = Lowerer_emit_inst(self, Inst::Load(wait_spins, IrType::I64));
+            var lim: i64 = Lowerer_emit_inst(self, Inst::ConstInt(SELECT_WAIT_YIELDS, IrType::I64));
+            var few: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Lt, sp, lim, IrType::Bool));
+            var yield_block: i64 = Lowerer_new_block(self);
+            var nap_block: i64 = Lowerer_new_block(self);
+            Lowerer_emit_terminator(self, Inst::Branch(few, yield_block, nap_block));
+            Lowerer_set_current_block(self, yield_block);
+            var one: i64 = Lowerer_emit_inst(self, Inst::ConstInt(1, IrType::I64));
+            var sp1: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Add, sp, one, IrType::I64));
+            var _ss: i64 = Lowerer_emit_inst(self, Inst::Store(wait_spins, sp1, OptIrType::None));
             var yeff: EffectSet = EffectSet_new();
             EffectSet_add(& mut yeff, Effect::IO);
             var _yv: i64 = Lowerer_emit_inst(self, Inst::Call("p_co_yield", Vec::new(), IrType::Void, yeff));
-            Lowerer_emit_terminator(self, Inst::Jump(next_poll_blocks.get(0)));
+            Lowerer_emit_terminator(self, Inst::Jump(poll_start));
+            Lowerer_set_current_block(self, nap_block);
+            var nap_ms: i64 = Lowerer_emit_inst(self, Inst::ConstInt(1, IrType::I64));
+            var stopped: i64 = Lowerer_to_call(self, "p_co_sleep", lw_c_vec1_i64(nap_ms), IrType::I64);
+            // 1: the token of an enclosing `timeout(ms) { }` block (or a
+            // cancelled task's) stopped the nap: the select ends with no
+            // case run, as a cancelled receive gives up
+            var zero_s: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+            var cancelled: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Neq, stopped, zero_s, IrType::Bool));
+            Lowerer_emit_terminator(self, Inst::Branch(cancelled, merge_block, poll_start));
         }
     }
     if !Lowerer_current_block_has_terminator(self) {
@@ -14029,6 +13283,10 @@ fn lw_rg_suspends(ss: Vec<Stmt>) -> bool {
 }
 
 fn lw_rg_stmt_suspends(s: Stmt) -> bool {
+    // CN69: `val x = do ..` as `do ..`
+    if stmt_is_do(s) {
+        return true;
+    }
     match s {
         Stmt::Do(_, _, _, _) => {
             return true;
@@ -14592,6 +13850,12 @@ fn Lowerer_lower_stmt_inner(self: & mut Lowerer, stmt: Stmt) {
             }
         }
         Stmt::Assign(name, op, expr, _line) => {
+            // CN69: `x = do E.op(..)` reached outside a statement list (as
+            // in Lowerer_lower_let_stmt)
+            if do_value_is(expr) {
+                Lowerer_lower_do_with_continuation(self, do_value_part(expr, 0), do_value_part(expr, 1), do_value_args(expr), Vec::new(), false, Vec::new());
+                return;
+            }
             // CL10: `x += e` on a struct is `x = x + e` (its operator
             // method, a unit's dimension rule, vecN's operators)
             if Lowerer_compound_struct_assign(self, name, op, expr, _line) {
@@ -14623,6 +13887,11 @@ fn Lowerer_lower_stmt_inner(self: & mut Lowerer, stmt: Stmt) {
             }
             match g_look {
                 OptGlobalLookup::Some(ir_ty, _init) => {
+                    // CN79: a thread-local: this thread's slot
+                    if g_lw_tl_names.len() > 0 && lw_tl_slot(name) >= 0 {
+                        Lowerer_tl_assign(self, lw_tl_slot(name), ir_ty, op, expr);
+                        return;
+                    }
                     var addr: i64 = Lowerer_emit_inst(self, Inst::GlobalAddr(name, ir_ty));
                     match op {
                         AssignOp::Assign => {
@@ -15226,9 +14495,7 @@ fn Lowerer_lower_stmt_inner(self: & mut Lowerer, stmt: Stmt) {
             }
             // `v.get(i).f = x` writes into an element: the Vecs on the path
             // become this side's own first (a shared buffer is copied)
-            if LOWER_RC {
-                Lowerer_own_path(self, object);
-            }
+            Lowerer_own_path(self, object);
             var struct_ptr: i64 = Lowerer_lower_expr(self, object);
             var struct_ty: IrType = Lowerer_get_value_type(self, struct_ptr);
             var struct_name: str = "";
@@ -15773,12 +15040,8 @@ fn Lowerer_lower_stmt_inner(self: & mut Lowerer, stmt: Stmt) {
             var has_do_in: bool = false;
             var hi: i64 = 0;
             while hi < body.len() {
-                match body.get(hi) {
-                    Stmt::Do(_, _, _, _) => {
-                        has_do_in = true;
-                    }
-                    _ => {
-                    }
+                if stmt_is_do(body.get(hi)) {
+                    has_do_in = true;
                 }
                 hi = hi + 1;
             }
@@ -15822,54 +15085,13 @@ fn Lowerer_lower_stmt_inner(self: & mut Lowerer, stmt: Stmt) {
             self.effect_handler_stack.pop();
         }
         Stmt::Do(effect, op, args, _line) => {
-            // Look up the handler for this effect.op
-            var handler_idx: i64 = - 1;
-            var stack_idx: i64 = self.effect_handler_stack.len() - 1;
-            while stack_idx >= 0 {
-                var handlers: Vec<EffectHandler> = self.effect_handler_stack.get(stack_idx);
-                var hi: i64 = 0;
-                while hi < handlers.len() {
-                    var h: EffectHandler = handlers.get(hi);
-                    if h.effect == effect && h.op == op {
-                        handler_idx = hi;
-                        // Found - bind args to params and lower body
-                        var ai: i64 = 0;
-                        while ai < args.len() {
-                            if ai < h.params.len() {
-                                var arg_val: i64 = Lowerer_lower_expr(self, args.get(ai));
-                                var slot: i64 = Lowerer_emit_inst(self, Inst::Alloca(IrType::I64, Lowerer_current_region(self)));
-                                Lowerer_insert_alloca_type(self, slot, IrType::I64);
-                                var _s: i64 = Lowerer_emit_inst(self, Inst::Store(slot, arg_val, OptIrType::None));
-                                Lowerer_insert_alloca(self, h.params.get(ai), slot);
-                                Lowerer_bind_local(self, h.params.get(ai), slot);
-                            }
-                            ai = ai + 1;
-                        }
-                        Lowerer_lower_stmts(self, h.body);
-                        // no continuation was captured here: a handler that
-                        // does not resume ends the handle block
-                        Lowerer_hx_abort(self, stack_idx, h.body);
-                        // Done - break out of both loops
-                        stack_idx = - 1;
-                        hi = handlers.len();
-                    }
-                    hi = hi + 1;
-                }
-                if handler_idx >= 0 {
-                    // Already handled - break
-                    stack_idx = - 1;
-                } else {
-                    stack_idx = stack_idx - 1;
-                }
-            }
-            if handler_idx < 0 {
-                // No handler found - just lower the args (no-op)
-                var ai2: i64 = 0;
-                while ai2 < args.len() {
-                    var _v: i64 = Lowerer_lower_expr(self, args.get(ai2));
-                    ai2 = ai2 + 1;
-                }
-            }
+            // A `do` in a block whose statements are lowered one by one (an
+            // `unsafe`, region or transaction block): the handler runs with
+            // nothing after the `do` as its continuation, so a `resume` goes
+            // on with the block and a handler that does not resume ends the
+            // handle block (CN69: the same binding of the arguments and the
+            // same `resume` as everywhere else)
+            Lowerer_lower_do_with_continuation(self, effect, op, args, Vec::new(), false, Vec::new());
         }
         Stmt::Use(_path, _items, _line) => {  // Use statements are resolved at import time - no-op in lowering
         }
@@ -16090,9 +15312,82 @@ fn lw_enum_lit_variant(e: Expr) -> str {
 fn Lowerer_lower_rc_new(self: & mut Lowerer, name: str, arg_expr: Expr) -> i64 {
     // Every block is tagged [count, tid, words, payload]: even a plain word
     // keeps tid 0, so an Rc/Arc handle later needs no layout guess.
-    var arg_ast: Type = Lowerer_infer_expr_ast_type(self, arg_expr);
+    var arg_ast: Type = Lowerer_rc_arg_ast_type(self, arg_expr);
     var tid: i64 = Lowerer_rc_tid(self, arg_ast);
     return Lowerer_lower_rc_new_t(self, name, arg_expr, arg_ast, tid);
+}
+
+/// What `Rc::new(x)` holds. The AST inference types a plain struct literal
+/// (and an untyped variable holding one) i64, which made the block hold
+/// one word, the struct's stack address: `fn f(..) -> Rc<Node> { return
+/// Rc::new(Node { .. }); }` gave a handle to a dead frame (the rc_auto
+/// leak program: "P" for "n" with release/fid.exe, "a str without a
+/// string header" later). A struct literal is its struct; a variable whose
+/// slot holds a struct is that struct (Dec 3).
+fn Lowerer_rc_arg_ast_type(self: & Lowerer, e: Expr) -> Type {
+    val t: Type = Lowerer_infer_expr_ast_type(self, e);
+    match t {
+        Type::I64 => {
+        }
+        Type::Infer => {
+        }
+        _ => {
+            return t;
+        }
+    }
+    match e {
+        Expr::StructLit(sn, _, _) => {
+            match Lowerer_lookup_struct(self, sn) {
+                OptStructDef::Some(sd) => {
+                    if sd.type_params.len() == 0 {
+                        return Type::Named(sn);
+                    }
+                }
+                OptStructDef::None => {
+                }
+            }
+        }
+        Expr::Ident(vn) => {
+            match Lowerer_lookup_local(self, vn) {
+                OptValueId::Some(slot) => {
+                    match Lowerer_get_value_type(self, slot) {
+                        IrType::Ptr(held) => {
+                            var h: IrType = box_ir_type_unbox(held);
+                            match h {
+                                IrType::Ptr(inner) => {
+                                    h = box_ir_type_unbox(inner);
+                                }
+                                _ => {
+                                }
+                            }
+                            match h {
+                                IrType::Struct(isn) => {
+                                    match Lowerer_lookup_struct(self, isn) {
+                                        OptStructDef::Some(isd) => {
+                                            if isd.type_params.len() == 0 {
+                                                return Type::Named(isn);
+                                            }
+                                        }
+                                        OptStructDef::None => {
+                                        }
+                                    }
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptValueId::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return t;
 }
 
 /// `Rc::new(x)` / `Arc::new(x)` of a payload whose type tag `tid` is not 0:
@@ -16214,6 +15509,141 @@ fn Lowerer_lower_rc_method(self: & mut Lowerer, name: str, receiver: Expr, metho
     return res;
 }
 
+/// The declared type of a field read `o.f` (with a generic struct's type
+/// arguments put in), or Type::Infer. The AST inference answers a plain
+/// struct's field only for function and generic fields (other lowering
+/// decisions rely on that, AGENTS.md trap 27), so the two places below ask
+/// this instead (Dec 3):
+/// - a method of a str field (`p.s.len()`) went to the Vec fallback and
+///   read the string as a Vec header: garbage on run, 0 on C;
+/// - `match q.b { Some(w) => w.y }` on an `Option<Point>` field bound `w`
+///   with no struct type, so `w.y` read offset 0 (`w.x`).
+fn Lowerer_field_decl_type(self: & Lowerer, e: Expr) -> Type {
+    match e {
+        Expr::FieldAccess(fobj, ffield) => {
+            var inner_e: Expr = lw_box_expr_unbox(fobj);
+            var ot: Type = Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, inner_e));
+            // a field of a field (`a.b.c`): the inference gives up on a
+            // plain struct's field with i64
+            if lw_field_read_left_open(inner_e, ot) {
+                val deeper: Type = Lowerer_field_decl_type(self, inner_e);
+                match deeper {
+                    Type::Infer => {
+                    }
+                    _ => {
+                        ot = Lowerer_resolve_type(self, deeper);
+                    }
+                }
+            }
+            // a local whose type was not written (`val q = Q { .. }`): the
+            // inference gives i64 for a struct literal (AGENTS.md trap 27),
+            // its slot says which struct it holds
+            if type_eq(ot, Type::I64) || type_eq(ot, Type::Infer) {
+                match inner_e {
+                    Expr::Ident(_) => {
+                        val slot_t: Type = Lowerer_rc_arg_ast_type(self, inner_e);
+                        match slot_t {
+                            Type::Named(_) => {
+                                ot = slot_t;
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            match ot {
+                Type::Ref(inner, _) => {
+                    ot = Lowerer_resolve_type(self, lw_box_type_unbox(inner));
+                }
+                _ => {
+                }
+            }
+            var sname: str = "";
+            var targs: Vec<Type> = Vec::new();
+            match ot {
+                Type::Named(n) => {
+                    sname = n;
+                }
+                Type::Generic(gn, gargs) => {
+                    sname = gn;
+                    targs = gargs;
+                }
+                _ => {
+                }
+            }
+            if str_len(sname) == 0 {
+                return Type::Infer;
+            }
+            match Lowerer_lookup_struct(self, sname) {
+                OptStructDef::Some(sd) => {
+                    var i: i64 = 0;
+                    while i < sd.fields.len() {
+                        if sd.fields.get(i).name == ffield {
+                            var ft: Type = sd.fields.get(i).ty;
+                            if targs.len() > 0 {
+                                ft = lw_rc_subst(ft, sd.type_params, targs);
+                            }
+                            return ft;
+                        }
+                        i = i + 1;
+                    }
+                }
+                OptStructDef::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return Type::Infer;
+}
+
+fn Lowerer_field_is_str(self: & Lowerer, e: Expr) -> bool {
+    return lw_is_str_or_ref(Lowerer_resolve_type(self, Lowerer_field_decl_type(self, e)));
+}
+
+/// The match subject's AST type; a field read the inference leaves open
+/// takes the field's declared type (Lowerer_field_decl_type).
+fn Lowerer_match_subject_type(self: & Lowerer, e: Expr) -> Type {
+    val t: Type = Lowerer_infer_expr_ast_type(self, e);
+    if lw_field_read_left_open(e, t) {
+        val d: Type = Lowerer_field_decl_type(self, e);
+        match d {
+            Type::Infer => {
+            }
+            _ => {
+                return d;
+            }
+        }
+    }
+    return t;
+}
+
+/// A field read whose inferred type is the inference's "don't know"
+/// (Infer, or the i64 it gives a plain struct's field).
+fn lw_field_read_left_open(e: Expr, t: Type) -> bool {
+    match e {
+        Expr::FieldAccess(_, _) => {
+            match t {
+                Type::Infer => {
+                    return true;
+                }
+                Type::I64 => {
+                    return true;
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 /// CN60: a str, or a reference to one.
 fn lw_is_str_or_ref(t: Type) -> bool {
     match t {
@@ -16307,7 +15737,7 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
     // CN60: a method of a str is core's `str_<method>` with the str first
     // (`s.find(x)` is `str_find(s, x)`; TypeChecker_check_method_call
     // checks it the same way)
-    if Lowerer_has_function(self, "str_" + method) && lw_is_str_or_ref(Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(receiver)))) {
+    if Lowerer_has_function(self, "str_" + method) && (lw_is_str_or_ref(Lowerer_resolve_type(self, Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(receiver)))) || Lowerer_field_is_str(self, lw_box_expr_unbox(receiver))) {
         var str_args: Vec<Expr> = Vec::new();
         str_args.push(lw_box_expr_unbox(receiver));
         var sai: i64 = 0;
@@ -16436,7 +15866,23 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
                     _ => {
                     }
                 }
-                return Lowerer_emit_inst(self, Inst::DynCall(trait_name, method, dyn_args, dyn_ret, dyn_eff));
+                var dyn_res: i64 = Lowerer_emit_inst(self, Inst::DynCall(trait_name, method, dyn_args, dyn_ret, dyn_eff));
+                // a method returns an owner of a str, Vec, map, ... it gives:
+                // the statement owns it until something keeps it (as a
+                // direct call's, Lowerer_rc_note_call); it was never dropped
+                if self.own_on {
+                    match Lowerer_lookup_func_ret_type(self, oname + "::" + method) {
+                        OptType::Some(drt_ast) => {
+                            var drk: i64 = Lowerer_rc_kind(self, drt_ast);
+                            if drk == RC_STR || drk == RC_VEC || drk == RC_MAP || drk == RC_BOX || drk == RC_FN || drk == RC_RCP || drk == RC_ARC || drk == RC_DYN {
+                                Lowerer_rc_temp(self, dyn_res, drt_ast);
+                            }
+                        }
+                        OptType::None => {
+                        }
+                    }
+                }
+                return dyn_res;
             }
         }
         _ => {
@@ -16469,6 +15915,9 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
         var srt_f64: bool = false;
         // BG301: a Vec<f32> too (Vec_sort_f32 reads either word form)
         var srt_f32: bool = false;
+        // BG504: a Vec<u64> sorts as unsigned (Vec_sort_u64): words of 2^63
+        // and above came before 0. u8..u32 are below 2^63 either way.
+        var srt_u64: bool = false;
         var srt_ty: IrType = recv_ty;
         match recv_ty {
             IrType::Ptr(srt_in) => {
@@ -16482,12 +15931,13 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
                 OptIrType::Some(srt_et) => {
                     srt_f64 = ir_type_eq(srt_et, IrType::F64);
                     srt_f32 = ir_type_eq(srt_et, IrType::F32);
+                    srt_u64 = ir_type_eq(srt_et, IrType::U64);
                 }
                 OptIrType::None => {
                 }
             }
         }
-        if !srt_f64 && !srt_f32 {
+        if !srt_f64 && !srt_f32 && !srt_u64 {
             match lw_rc_strip_ref(Lowerer_eq_ast_type(self, lw_box_expr_unbox(receiver))) {
                 Type::Generic(srt_gn, srt_ga) => {
                     if srt_gn == "Vec" && srt_ga.len() == 1 {
@@ -16497,6 +15947,9 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
                             }
                             Type::F32 => {
                                 srt_f32 = true;
+                            }
+                            Type::U64 => {
+                                srt_u64 = true;
                             }
                             _ => {
                             }
@@ -16511,6 +15964,8 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
             mangled_name = "Vec_sort_f64";
         } else if srt_f32 && Lowerer_has_function(self, "Vec_sort_f32") {
             mangled_name = "Vec_sort_f32";
+        } else if srt_u64 && Lowerer_has_function(self, "Vec_sort_u64") {
+            mangled_name = "Vec_sort_u64";
         }
     }
 
@@ -18339,11 +17794,7 @@ fn Lowerer_c_callback(self: & Lowerer, ext_idx: i64, i: i64, arg: Expr) -> str {
 // A write to a buffer two owners share still copies it first (core's
 // vec_own); that is the runtime's copy-on-write, not this lowering's.
 
-/// Whether callers pass a share of each by-value Vec argument (then a
-/// callee could free the parameters it only borrows at its return). Off:
-/// callers pass their own handle, so a by-value parameter is never the
-/// callee's to hand over (Lowerer_last_use).
-const LOWER_ARG_SHARE: bool = false;  /// Methods that change the Vec or HashMap they are called on.
+/// Methods that change the Vec or HashMap they are called on.
 fn lw_changing_method(m: str) -> bool {
     return m == "push" || m == "pop" || m == "set" || m == "insert" || m == "remove" || m == "clear" || m == "truncate" || m == "extend" || m == "sort" || m == "reverse" || m == "resize" || m == "swap" || m == "append" || m == "retain" || m == "dedup" || m == "push_str" || m == "drain" || m == "sort_by";
 }
@@ -18838,9 +18289,6 @@ fn lw_has_defer(stmts: Vec<Stmt>) -> bool {
 /// is a local or by-value parameter. Then the value can be handed over
 /// without a copy of its own.
 fn Lowerer_last_use(self: & Lowerer, n: str) -> bool {
-    if !LOWER_RC {
-        return false;
-    }
     var depth: i64 = self.fr_lists.len();
     if depth == 0 || depth != self.fr_idx.len() {
         return false;
@@ -18874,12 +18322,12 @@ fn Lowerer_last_use(self: & Lowerer, n: str) -> bool {
                 _ => {
                 }
             }
-            // Without argument shares the caller passes its own handle: a
-            // by-value parameter is not the callee's to hand over (`var w =
-            // v; w.push(..)` changed the caller's Vec, and a spawned task's
-            // raced with it: test_spawn_vec_copy). EV8: an owned variant's
-            // adopted parameter is the callee's own
-            if !LOWER_ARG_SHARE && n != self.own_adopt {
+            // The caller passes its own handle: a by-value parameter is not
+            // the callee's to hand over (`var w = v; w.push(..)` changed the
+            // caller's Vec, and a spawned task's raced with it:
+            // test_spawn_vec_copy). EV8: an owned variant's adopted
+            // parameter is the callee's own
+            if n != self.own_adopt {
                 return false;
             }
         }
@@ -19106,10 +18554,6 @@ fn Lowerer_lower_let_value(self: & mut Lowerer, expr: Expr, plain: bool) -> i64 
 /// function. Then no write can tell the copy from the original. A place
 /// read through `self` or another passed variable does not qualify: a
 /// callee could change it.
-fn Lowerer_readonly_copy(self: & Lowerer, name: str, expr: Expr) -> bool {
-    return Lowerer_readonly_copy_in(self, name, expr, false);
-}
-
 /// `outer`: the variable may outlive the innermost block (an assignment to
 /// a variable declared further out), so the rest of every enclosing list
 /// counts, and no enclosing statement may be a loop.
@@ -19211,95 +18655,6 @@ fn lw_is_place_expr(expr: Expr) -> bool {
         }
     }
     return false;
-}
-
-/// The Vec words of the struct at `ptr` (a fresh copy) become copy-on-write
-/// shares of the Vecs they were copied from.
-fn Lowerer_cow_share_fields(self: & mut Lowerer, ptr: i64, sname: str) {
-    var mask: i64 = Lowerer_vec_field_mask(self, sname, 0);
-    if mask == 0 {
-        return;
-    }
-    var words: i64 = IrFunction_emit(& mut self.current_func, Inst::BitCast(ptr, IrType::Ptr(Box::new(IrType::Struct(sname))), IrType::Ptr(Box::new(IrType::I64))));
-    var w: i64 = 0;
-    while w < 63 {
-        if (mask >> w) % 2 == 1 {
-            var idx: i64 = IrFunction_emit(& mut self.current_func, Inst::ConstInt(w, IrType::I64));
-            var slot: i64 = IrFunction_emit(& mut self.current_func, Inst::GetElemPtr(words, idx, IrType::I64));
-            var old: i64 = IrFunction_emit(& mut self.current_func, Inst::Load(slot, IrType::I64));
-            var eff: EffectSet = EffectSet_new();
-            EffectSet_add(& mut eff, Effect::Alloc);
-            EffectSet_add(& mut eff, Effect::Write);
-            var args: Vec<i64> = Vec::new();
-            args.push(IrFunction_emit(& mut self.current_func, Inst::ConstInt(0, IrType::I64)));
-            args.push(old);
-            var shared: i64 = IrFunction_emit(& mut self.current_func, Inst::Call("Vec_share", args, IrType::I64, eff));
-            IrFunction_emit(& mut self.current_func, Inst::Store(slot, shared, OptIrType::None));
-        }
-        w = w + 1;
-    }
-}
-
-/// CM3: the copy-on-write share of a stored Vec (proposal 0001, the retired
-/// LOWER_COW) is gone: ownership (proposal 0004, LOWER_RC) gives the place
-/// that keeps a value an owner of its own (Lowerer_rc_own_value), so `val`
-/// is stored as it is. Kept as the identity for its callers.
-fn Lowerer_emit_vec_share(self: & mut Lowerer, val: i64, ty: IrType) -> i64 {
-    return val;
-}
-
-/// Bit i set: word i of the struct `name` (from word `base`) is a Vec.
-fn Lowerer_vec_field_mask(self: & Lowerer, name: str, base: i64) -> i64 {
-    var mask: i64 = 0;
-    match IrModule_get_struct(& self.module, name) {
-        OptStructLayout::Some(layout) => {
-            var at: i64 = base;
-            var fi: i64 = 0;
-            while fi < layout.fields.len() {
-                var fty: IrType = layout.fields.get(fi).ty;
-                // The field's real word: an enum field is wider than the size
-                // of its type says ((1 + payload) words), so count from the
-                // layout's offsets, not by adding up sizes
-                at = base + layout.fields.get(fi).offset / 8;
-                match fty {
-                    IrType::Generic(gn, _) => {
-                        if gn == "Vec" && at < 63 {
-                            mask = mask | (1 << at);
-                        }
-                    }
-                    IrType::Opaque(oname) => {
-                        if oname == "Vec" && at < 63 {
-                            mask = mask | (1 << at);
-                        }
-                    }
-                    IrType::Struct(sub) => {
-                        var sub_enum: bool = false;
-                        match Lowerer_lookup_enum(self, sub) {
-                            OptEnumDef::Some(_) => {
-                                sub_enum = true;
-                            }
-                            OptEnumDef::None => {
-                            }
-                        }
-                        if !sub_enum && base < 32 {
-                            mask = mask | Lowerer_vec_field_mask(self, sub, at);
-                        }
-                    }
-                    _ => {
-                    }
-                }
-                var fw: i64 = (IrModule_type_size(& self.module, fty) + 7) / 8;
-                if fw < 1 {
-                    fw = 1;
-                }
-                at = at + fw;
-                fi = fi + 1;
-            }
-        }
-        OptStructLayout::None => {
-        }
-    }
-    return mask;
 }
 
 /// An argument, read through when it is a `&mut`/`&` parameter of the current
@@ -20564,7 +19919,7 @@ fn Lowerer_lower_call_expr_resolved(self: & mut Lowerer, callee: str, args: Vec<
         // statement (as Lowerer_rc_note_call for a direct call)
         if self.own_on {
             var prk: i64 = Lowerer_rc_kind(self, ret_ast_local);
-            if prk == RC_STR || prk == RC_VEC || prk == RC_MAP || prk == RC_BOX || prk == RC_FN || prk == RC_RCP || prk == RC_ARC {
+            if prk == RC_STR || prk == RC_VEC || prk == RC_MAP || prk == RC_BOX || prk == RC_FN || prk == RC_RCP || prk == RC_ARC || prk == RC_DYN {
                 Lowerer_rc_temp(self, pres, ret_ast_local);
             }
         }
@@ -21256,7 +20611,7 @@ fn Lowerer_lower_if_expr(self: & mut Lowerer, cond: Box<Expr>, then_block0: Vec<
 fn Lowerer_lower_match_expr(self: & mut Lowerer, e: Box<Expr>, arms0: Vec<MatchArm>) -> i64 {
     var arms: Vec<MatchArm> = lw_value_arms(arms0);
     var match_val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
-    var scrutinee_ty: Type = Lowerer_infer_expr_ast_type(self, lw_box_expr_unbox(e));
+    var scrutinee_ty: Type = Lowerer_match_subject_type(self, lw_box_expr_unbox(e));
     var merge_block: i64 = Lowerer_new_block(self);
     var result_ty: IrType = Lowerer_infer_match_type(self, arms);
     // Each arm stores its value into a slot allocated before branching and the
@@ -22629,6 +21984,10 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
             // Check if module-level mutable global
             match IrModule_get_global(& self.module, name) {
                 OptGlobalLookup::Some(ir_ty, _init) => {
+                    // CN79: this thread's value of a thread-local
+                    if g_lw_tl_names.len() > 0 && lw_tl_slot(name) >= 0 {
+                        return Lowerer_tl_read(self, lw_tl_slot(name), ir_ty);
+                    }
                     var addr: i64 = Lowerer_emit_inst(self, Inst::GlobalAddr(name, ir_ty));
                     // For struct/enum types, the GlobalAddr already gives a
                     // pointer to the struct. Return it directly without a Load
@@ -23202,6 +22561,10 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
             var blk_alloca_types_len: i64 = self.alloca_types.len();
             var blk_var_ast_types_len: i64 = self.var_ast_types.len();
             var blk_locals_len: i64 = self.current_func.locals.len();
+            // OW4 (CN18): its variables are dropped at its end, as an `if`
+            // branch's are (an `Rc` made in `{ }` kept its owner counted
+            // to the function's end)
+            Lowerer_rc_scope_open(self);
             var result: i64 = 0;
             var i: i64 = 0;
             while i < stmts.len() {
@@ -23224,6 +22587,41 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                     }
                 }
                 i = i + 1;
+            }
+            // A block whose value may be (or borrow from) one of its
+            // variables keeps them to the function's end, as before: one
+            // whose last expression is neither a call of an unmanaged
+            // result (a call's value is its own) nor of a number or bool
+            // type
+            var blk_keep: bool = false;
+            if stmts.len() > 0 {
+                match stmts.get(stmts.len() - 1) {
+                    Stmt::Expr(blk_te, _) => {
+                        var blk_tt: Type = Lowerer_rc_expr_type(self, blk_te);
+                        blk_keep = true;
+                        if Lowerer_rc_kind(self, blk_tt) == RC_NONE {
+                            match blk_te {
+                                Expr::Call(_, _) => {
+                                    blk_keep = false;
+                                }
+                                _ => {
+                                }
+                            }
+                            if lw_blk_scalar_type(blk_tt) {
+                                blk_keep = false;
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            if blk_keep {
+                if self.own_marks.len() > 0 {
+                    self.own_marks.pop();
+                }
+            } else {
+                Lowerer_rc_scope_close(self);
             }
             self.allocas.truncate(blk_allocas_len);
             self.alloca_types.truncate(blk_alloca_types_len);
@@ -23263,6 +22661,12 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                     if str_len(gdyn) > 0 {
                         var gdv: i64 = Lowerer_emit_inst(self, Inst::MakeDyn(val, gdyn, trait_name));
                         Lowerer_set_value_type(self, gdv, IrType::Opaque("dyn:" + trait_name));
+                        // RC_DYN: the box is this statement's until kept (the
+                        // value it holds is not copied: nothing else to free)
+                        if Lowerer_dyn_own_on(self) {
+                            lw_dyn_glue_note(gdyn, trait_name, "", Type::Infer);
+                            Lowerer_rc_temp(self, gdv, Type::Dyn(trait_name));
+                        }
                         return gdv;
                     }
                     var src_ir_ty: IrType = Lowerer_get_value_type(self, val);
@@ -23283,10 +22687,42 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                         _ => {
                         }
                     }
+                    // M20 (CN18): the object holds a copy of the struct
+                    // (structs are values, §8.1), on the heap with one more
+                    // owner of each field: it kept the local's address, read
+                    // after the frame that made it returned and changed by a
+                    // later assignment to the variable
+                    var dcopied: str = "";
+                    var dcopy_ty: Type = Type::Infer;
+                    if type_name != "Unknown" {
+                        match IrModule_get_struct(& self.module, type_name) {
+                            OptStructLayout::Some(_) => {
+                                var dheap: i64 = Lowerer_task_heap_copy(self, val, type_name);
+                                Lowerer_set_value_type(self, dheap, IrType::Ptr(Box::new(IrType::Struct(type_name))));
+                                if self.own_on {
+                                    var dast: Type = lw_rc_strip_ref(Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, lw_box_expr_unbox(e))));
+                                    if Lowerer_rc_kind(self, dast) == RC_MEM {
+                                        Lowerer_rc_call_mem(self, "__own_dup_", dheap, dast);
+                                        dcopy_ty = dast;
+                                    }
+                                }
+                                dcopied = type_name;
+                                val = dheap;
+                            }
+                            OptStructLayout::None => {
+                            }
+                        }
+                    }
                     // BG144: a qualified impl's methods are
                     // `Type__Trait_method`, so its dyn values say `Type__Trait`
                     var dv: i64 = Lowerer_emit_inst(self, Inst::MakeDyn(val, lw_tq_prefix(type_name, trait_name), trait_name));
                     Lowerer_set_value_type(self, dv, IrType::Opaque("dyn:" + trait_name));
+                    // RC_DYN: the value and its heap copy are this
+                    // statement's until kept (a let, an argument kept, ...)
+                    if Lowerer_dyn_own_on(self) {
+                        lw_dyn_glue_note(lw_tq_prefix(type_name, trait_name), trait_name, dcopied, dcopy_ty);
+                        Lowerer_rc_temp(self, dv, Type::Dyn(trait_name));
+                    }
                     return dv;
                 }
                 // An address cast to a function type is a C function, called
@@ -23923,7 +23359,14 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                 c_own = Lowerer_coalesce_own_type(self, lw_box_expr_unbox(left));
             }
             var c_owned: bool = Lowerer_rc_kind(self, c_own) != RC_NONE;
+            // CN51: the left side is an Option, not the type a `val s: str
+            // = ... ?? d` declares: a match there (`a?.s` desugars to one)
+            // took the let's `str` as its result type and dropped the
+            // Option temporary as a string ("a str without a string header")
+            var c_saved_hint: OptType = self.let_hint;
+            self.let_hint = OptType::None;
             var val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(left));
+            self.let_hint = c_saved_hint;
             var result_slot: i64 = Lowerer_emit_inst(self, Inst::Alloca(cty, Lowerer_current_region(self)));
             var tag_ptr: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(val, 0, IrType::I64));
             var tag: i64 = Lowerer_emit_inst(self, Inst::Load(tag_ptr, IrType::I64));
@@ -25289,7 +24732,7 @@ fn lw_clos_shapes_reset() {
 /// Whether function values are counted in this lowering: core has the
 /// counted env (an older or no core: envs as before).
 fn Lowerer_clos_rc_on(self: & Lowerer) -> bool {
-    return LOWER_CLOS_RC && LOWER_RC && Lowerer_has_function(self, "Clos_alloc") && Lowerer_has_function(self, "__p_clos_drop");
+    return LOWER_CLOS_RC && Lowerer_has_function(self, "Clos_alloc") && Lowerer_has_function(self, "__p_clos_drop");
 }
 
 /// The shape of an env whose captures are released as `modes` says (types
@@ -26428,7 +25871,7 @@ pub fn Lowerer_lower_loop(self: & mut Lowerer, body: Vec<Stmt>) {
 pub fn Lowerer_lower_match(self: & mut Lowerer, expr: Expr, arms: Vec<MatchArm>) {
     // Full match lowering for statements.
     var match_val: i64 = Lowerer_lower_expr(self, expr);
-    var scrutinee_ty: Type = Lowerer_infer_expr_ast_type(self, expr);
+    var scrutinee_ty: Type = Lowerer_match_subject_type(self, expr);
     var merge_block: i64 = Lowerer_new_block(self);
 
     var i: i64 = 0;
@@ -28515,10 +27958,8 @@ pub fn Lowerer_emit_sret_copy(self: & mut Lowerer, src_ptr: i64) {
 }
 
 pub fn Lowerer_emit_struct_copy(self: & mut Lowerer, src_ptr: i64, dst_ptr: i64, struct_name: str) {
-    // A temporary (a literal, a call's result) or a last use hands its Vec
-    // fields over: they need no copy-on-write share
-    var fresh_src: bool = Lowerer_fresh_struct(self, src_ptr);
-    // Copy each field
+    // Copy each field (ownership, proposal 0004, gives a kept copy owners of
+    // its own: Lowerer_rc_own_value)
     match IrModule_get_struct(& self.module, struct_name) {
         OptStructLayout::Some(layout) => {
             var fi: i64 = 0;
@@ -28537,21 +27978,6 @@ pub fn Lowerer_emit_struct_copy(self: & mut Lowerer, src_ptr: i64, dst_ptr: i64,
                     }
                     _ => {
                         var fv: i64 = Lowerer_emit_inst(self, Inst::Load(src_field, field_ty));
-                        // a Vec field is shared copy-on-write
-                        var fvec: bool = false;
-                        match field_ty {
-                            IrType::Generic(gn, _) => {
-                                fvec = gn == "Vec";
-                            }
-                            IrType::Opaque(oname) => {
-                                fvec = oname == "Vec";
-                            }
-                            _ => {
-                            }
-                        }
-                        if fvec && !fresh_src {
-                            fv = Lowerer_emit_vec_share(self, fv, field_ty);
-                        }
                         var _s: i64 = Lowerer_emit_inst(self, Inst::Store(dst_field, fv, OptIrType::None));
                     }
                 }
@@ -29086,6 +28512,45 @@ fn lw_array_lit_elem(self: & Lowerer, t: Type, elements: Vec<Expr>) -> Type {
     return t;
 }
 
+/// BG506: the declared type of the module-level global `name`, or None: no
+/// such global, one declared without a type, or a local, parameter or
+/// capture of that name hides it.
+fn Lowerer_global_ast_type(self: & Lowerer, name: str) -> OptType {
+    var gpos: i64 = HashMap_get(self.global_ast_ix, name);
+    if gpos <= 0 || gpos > self.global_ast_types.len() {
+        return OptType::None;
+    }
+    match Lowerer_lookup_local(self, name) {
+        OptValueId::Some(_) => {
+            return OptType::None;
+        }
+        OptValueId::None => {
+        }
+    }
+    match Lowerer_lookup_alloca(self, name) {
+        OptValueId::Some(_) => {
+            return OptType::None;
+        }
+        OptValueId::None => {
+        }
+    }
+    var gci: i64 = 0;
+    while gci < self.current_captures.len() {
+        if self.current_captures.get(gci).name == name {
+            return OptType::None;
+        }
+        gci = gci + 1;
+    }
+    match self.global_ast_types.get(gpos - 1).val {
+        Type::Infer => {
+            return OptType::None;
+        }
+        _ => {
+        }
+    }
+    return OptType::Some(self.global_ast_types.get(gpos - 1).val);
+}
+
 pub fn Lowerer_infer_expr_ast_type(self: & Lowerer, expr: Expr) -> Type {
     match expr {
         Expr::ArrayLit(alt, aels) => {
@@ -29176,6 +28641,15 @@ pub fn Lowerer_infer_expr_ast_type(self: & Lowerer, expr: Expr) -> Type {
                     }
                 }
                 ici = ici + 1;
+            }
+            // BG506: or a module-level global's declared type (`g.len()` on a
+            // global str was typed i64 and lowered as Vec_len of the string)
+            match Lowerer_global_ast_type(self, name) {
+                OptType::Some(gat) => {
+                    return gat;
+                }
+                OptType::None => {
+                }
             }
             // A function's name used as a value: its signature, so a
             // variable holding it (`val g = cntr;`) calls it with the right
@@ -30957,6 +30431,16 @@ const LOWER_BOX_RC: bool = true;  // Structs are stored in a Vec's buffer (relea
 // Vec takes that layout at its first struct, one already holding boxed
 // structs keeps boxing them. Off: every struct element is a heap copy.
 const LOWER_INLINE_STRUCTS: bool = true; const RC_NONE: i64 = 0; const RC_STR: i64 = 1; const RC_VEC: i64 = 2; const RC_MAP: i64 = 3; const RC_MEM: i64 = 4; const RC_BOX: i64 = 5; const RC_RCP: i64 = 8; const RC_ARC: i64 = 9;
+/// A `dyn Trait` value owns the struct copy it holds (CN18 follow-up): kind
+/// RC_DYN. Only the value knows its type, so its drop and its copy are
+/// dynamic calls of `<type>___dyndrop` / `<type>___dyndup`, which the
+/// lowering writes for every type made into a dyn value
+/// (Lowerer_dyn_gen_glue); the drop then frees the {type, data} box (core
+/// Dyn_drop_box). A Vec or a map holds dyn elements as plain words (element
+/// type 0): it never drops them (a leak there, never a double free).
+/// false: dyn values are plain words, never freed, as before.
+const RC_DYN: i64 = 10;
+const LOWER_DYN_OWN: bool = true;
 
 /// A temporary the current statement owns; `claimed` once it was kept.
 pub struct OwnTemp {
@@ -31310,9 +30794,6 @@ fn Lowerer_rc_field_types(self: & Lowerer, t: Type) -> Vec<Type> {
 /// How values of type `t` are owned: RC_STR, RC_VEC, RC_MAP (a handle),
 /// RC_MEM (a struct, enum or generic instance holding one), RC_NONE.
 pub fn Lowerer_rc_kind(self: & mut Lowerer, t0: Type) -> i64 {
-    if !LOWER_RC {
-        return RC_NONE;
-    }
     // BG431: a closure variable's env (Lowerer_rc_note_closure_var)
     match t0 {
         Type::Named(cln) => {
@@ -31363,6 +30844,13 @@ pub fn Lowerer_rc_kind(self: & mut Lowerer, t0: Type) -> i64 {
         Type::Func(_, _) => {
             if Lowerer_clos_rc_on(self) {
                 return RC_FN;
+            }
+            return RC_NONE;
+        }
+        // a trait object owns what it holds (RC_DYN)
+        Type::Dyn(_) => {
+            if Lowerer_dyn_own_on(self) {
+                return RC_DYN;
             }
             return RC_NONE;
         }
@@ -31452,6 +30940,10 @@ pub fn Lowerer_rc_tid(self: & mut Lowerer, t: Type) -> i64 {
     }
     if k == RC_ARC {
         return 6;
+    }
+    // RC_DYN: a plain word in a Vec or a map (not dropped there)
+    if k == RC_DYN {
+        return 0;
     }
     if Lowerer_rc_is_mem_type(self, Lowerer_resolve_type(self, t)) {
         return 16 + Lowerer_rc_type_index(self, t);
@@ -31581,6 +31073,9 @@ pub fn Lowerer_rc_dup(self: & mut Lowerer, v: i64, t: Type) -> i64 {
         }
         return Lowerer_emit_inst(self, Inst::Call(sf, sa, IrType::I64, lw_rc_eff()));
     }
+    if k == RC_DYN {
+        return Lowerer_dyn_glue_call(self, v, lw_dyn_trait_of(Lowerer_resolve_type(self, t)), true);
+    }
     if k == RC_MEM {
         var sty: IrType = Lowerer_rc_mem_ir(self, t);
         var copy: i64 = Lowerer_emit_inst(self, Inst::Alloca(sty, Region::Stack));
@@ -31647,6 +31142,10 @@ pub fn Lowerer_rc_drop(self: & mut Lowerer, v: i64, t: Type) {
     }
     if k == RC_MEM {
         Lowerer_rc_call_mem(self, "__own_drop_", v, t);
+        return;
+    }
+    if k == RC_DYN {
+        Lowerer_dyn_glue_call(self, v, lw_dyn_trait_of(Lowerer_resolve_type(self, t)), false);
         return;
     }
     if k == RC_BOX {
@@ -32289,7 +31788,7 @@ fn Lowerer_rc_note_call(self: & mut Lowerer, id: i64, name: str, ir_ty: IrType) 
     }
     var rt: Type = Lowerer_rc_ret_type(self, name);
     var k: i64 = Lowerer_rc_kind(self, rt);
-    if k == RC_STR || k == RC_VEC || k == RC_MAP || k == RC_BOX || k == RC_FN || k == RC_RCP || k == RC_ARC {
+    if k == RC_STR || k == RC_VEC || k == RC_MAP || k == RC_BOX || k == RC_FN || k == RC_RCP || k == RC_ARC || k == RC_DYN {
         Lowerer_rc_temp(self, id, rt);
     }
 }
@@ -32387,6 +31886,18 @@ fn Lowerer_rc_gen_field(self: & mut Lowerer, p: i64, off: i64, t: Type, dup: boo
     }
     var wp: i64 = Lowerer_rc_word_ptr(self, p, off);
     var w: i64 = Lowerer_emit_inst(self, Inst::Load(wp, IrType::I64));
+    // a trait object field: its own copy (a heap copy of the struct it
+    // holds, in a box of its own), or dropped
+    if k == RC_DYN {
+        var dtr: str = lw_dyn_trait_of(Lowerer_resolve_type(self, t));
+        if dup {
+            var nd: i64 = Lowerer_dyn_glue_call(self, w, dtr, true);
+            Lowerer_emit_inst(self, Inst::Store(wp, Lowerer_rc_as_i64(self, nd), OptIrType::None));
+        } else {
+            Lowerer_dyn_glue_call(self, w, dtr, false);
+        }
+        return;
+    }
     if k == RC_BOX {
         // the same pointer counted again (or its copy out of a region,
         // proposal 0005), or dropped
@@ -32753,16 +32264,201 @@ fn Lowerer_rc_gen_elem_fn(self: & mut Lowerer, dup: bool) {
     self.own_on = prev_on;
 }
 
+// --- RC_DYN: owned trait objects --------------------------------------------
+
+/// The dyn types made in this lowering (MakeDyn's type names), with their
+/// trait, the struct a dyn value of that type holds a heap copy of ("" when
+/// it holds the value's own word: a generic instance's forwarders) and the
+/// AST type of that struct when it owns something (else Infer).
+var g_lw_dyn_glue_pre: Vec<str> = Vec::new();
+var g_lw_dyn_glue_trait: Vec<str> = Vec::new();
+var g_lw_dyn_glue_sn: Vec<str> = Vec::new();
+var g_lw_dyn_glue_ty: Vec<Type> = Vec::new();
+
+fn lw_dyn_glue_reset() {
+    g_lw_dyn_glue_pre = Vec::new();
+    g_lw_dyn_glue_trait = Vec::new();
+    g_lw_dyn_glue_sn = Vec::new();
+    g_lw_dyn_glue_ty = Vec::new();
+}
+
+/// Dyn type `prefix` is made (first time: its glue is written at the end).
+fn lw_dyn_glue_note(prefix: str, trait_name: str, sn: str, t: Type) {
+    if lw_c_str_vec_contains(g_lw_dyn_glue_pre, prefix) {
+        return;
+    }
+    g_lw_dyn_glue_pre.push(prefix);
+    g_lw_dyn_glue_trait.push(trait_name);
+    g_lw_dyn_glue_sn.push(sn);
+    g_lw_dyn_glue_ty.push(t);
+}
+
+/// Whether trait objects are owned in this lowering (core has the box's
+/// free; a --no-std build: plain words, as before).
+fn Lowerer_dyn_own_on(self: & Lowerer) -> bool {
+    return LOWER_DYN_OWN && Lowerer_has_function(self, "Dyn_drop_box");
+}
+
+/// The trait of a `dyn Trait` type, or "".
+fn lw_dyn_trait_of(t: Type) -> str {
+    match t {
+        Type::Dyn(tr) => {
+            return tr;
+        }
+        Type::Ref(inner, _) => {
+            return lw_dyn_trait_of(lw_box_type_unbox(inner));
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// Drop dyn value `v` of trait `trait_name` (its type's `___dyndrop`, then
+/// its box freed), or return its copy (`___dyndup`: a new box holding a
+/// copy). A null value (a slot never assigned) is left alone: a dispatch
+/// reads the box's type word.
+fn Lowerer_dyn_glue_call(self: & mut Lowerer, v: i64, trait_name: str, dup: bool) -> i64 {
+    var eff: EffectSet = EffectSet_new();
+    EffectSet_add(& mut eff, Effect::Read);
+    EffectSet_add(& mut eff, Effect::Write);
+    EffectSet_add(& mut eff, Effect::IO);
+    EffectSet_add(& mut eff, Effect::Alloc);
+    var dty: IrType = IrType::Opaque("dyn:" + trait_name);
+    var iv: i64 = Lowerer_rc_as_i64(self, v);
+    var zero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+    var is_null: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, iv, zero, IrType::Bool));
+    var slot: i64 = 0;
+    if dup {
+        slot = Lowerer_emit_inst(self, Inst::Alloca(IrType::I64, Region::Stack));
+        Lowerer_emit_inst(self, Inst::Store(slot, iv, OptIrType::None));
+    }
+    var body: i64 = Lowerer_new_block(self);
+    var done: i64 = Lowerer_new_block(self);
+    Lowerer_emit_terminator(self, Inst::Branch(is_null, done, body));
+    Lowerer_set_current_block(self, body);
+    var args: Vec<i64> = Vec::new();
+    args.push(v);
+    if dup {
+        var nd: i64 = Lowerer_emit_inst(self, Inst::DynCall(trait_name, "__dyndup", args, dty, eff));
+        Lowerer_set_value_type(self, nd, dty);
+        var ndi: i64 = Lowerer_emit_inst(self, Inst::BitCast(nd, dty, IrType::I64));
+        Lowerer_emit_inst(self, Inst::Store(slot, ndi, OptIrType::None));
+    } else {
+        Lowerer_emit_inst(self, Inst::DynCall(trait_name, "__dyndrop", args, IrType::Void, eff));
+        var fa: Vec<i64> = Vec::new();
+        fa.push(Lowerer_rc_env(self));
+        fa.push(iv);
+        Lowerer_emit_inst(self, Inst::Call("Dyn_drop_box", fa, IrType::Void, lw_rc_eff()));
+    }
+    Lowerer_emit_terminator(self, Inst::Jump(done));
+    Lowerer_set_current_block(self, done);
+    if !dup {
+        return - 1;
+    }
+    var r: i64 = Lowerer_emit_inst(self, Inst::Load(slot, IrType::I64));
+    var rv: i64 = Lowerer_emit_inst(self, Inst::BitCast(r, IrType::I64, dty));
+    Lowerer_set_value_type(self, rv, dty);
+    return rv;
+}
+
+/// The glue of every dyn type made in this lowering.
+fn Lowerer_dyn_gen_glue(self: & mut Lowerer) {
+    var i: i64 = 0;
+    while i < g_lw_dyn_glue_pre.len() {
+        Lowerer_dyn_gen_glue_fn(self, i, false);
+        Lowerer_dyn_gen_glue_fn(self, i, true);
+        i = i + 1;
+    }
+}
+
+/// `<type>___dyndrop(env, data)`: the struct copy's fields dropped and the
+/// copy freed (nothing when the dyn value holds no copy), or
+/// `<type>___dyndup(env, data) -> dyn`: a new dyn value of that type
+/// holding a new copy whose fields have one more owner each.
+fn Lowerer_dyn_gen_glue_fn(self: & mut Lowerer, gi: i64, dup: bool) {
+    var pre: str = g_lw_dyn_glue_pre.get(gi);
+    var tr: str = g_lw_dyn_glue_trait.get(gi);
+    var sn: str = g_lw_dyn_glue_sn.get(gi);
+    var gt: Type = g_lw_dyn_glue_ty.get(gi);
+    var fname: str = pre + "___dyndrop";
+    var ret: IrType = IrType::Void;
+    if dup {
+        fname = pre + "___dyndup";
+        ret = IrType::Opaque("dyn:" + tr);
+    }
+    if lw_fn_at(& self.module, fname) >= 0 {
+        return;
+    }
+    var f: IrFunction = IrFunction_new(fname, ret);
+    var env_ty: IrType = lw_ptr_u8();
+    var env_val: i64 = IrFunction_new_value(& mut f, ValueMeta_new(env_ty));
+    f.params.push(ValueIdType_new(env_val, env_ty));
+    var recv: i64 = IrFunction_new_value(& mut f, ValueMeta_new(lw_ptr_u8()));
+    f.params.push(ValueIdType_new(recv, lw_ptr_u8()));
+    var prev_func: IrFunction = self.current_func;
+    var prev_has: bool = self.has_current_func;
+    var prev_block: i64 = self.current_block;
+    var prev_on: bool = self.own_on;
+    self.own_on = false;
+    self.current_func = f;
+    self.current_func.name = fname;
+    self.has_current_func = true;
+    self.current_block = 0;
+    self.current_func.current_block_idx = 0;
+    var copied: bool = str_len(sn) > 0;
+    var owns: bool = false;
+    if copied {
+        match gt {
+            Type::Infer => {
+            }
+            _ => {
+                owns = Lowerer_rc_kind(self, gt) == RC_MEM;
+            }
+        }
+    }
+    if dup {
+        var nv: i64 = recv;
+        if copied {
+            var heap: i64 = Lowerer_task_heap_copy(self, recv, sn);
+            if owns {
+                Lowerer_rc_call_mem(self, "__own_dup_", heap, gt);
+            }
+            nv = heap;
+        }
+        var dv: i64 = Lowerer_emit_inst(self, Inst::MakeDyn(nv, pre, tr));
+        Lowerer_set_value_type(self, dv, ret);
+        Lowerer_emit_terminator(self, Inst::Return(OptValueId::Some(dv)));
+    } else {
+        if copied {
+            if owns {
+                Lowerer_rc_call_mem(self, "__own_drop_", recv, gt);
+            }
+            var fr: Vec<i64> = Vec::new();
+            fr.push(recv);
+            Lowerer_emit_inst(self, Inst::Call("p_free", fr, IrType::Void, lw_rc_eff()));
+        }
+        Lowerer_emit_terminator(self, Inst::Return(OptValueId::None));
+    }
+    var eff: EffectSet = lw_rc_eff();
+    self.current_func.effects = eff;
+    self.module.function_effects.push(StringEffectSetEntry_new(fname, eff));
+    IrModule_add_function(& mut self.module, self.current_func);
+    self.current_func = prev_func;
+    self.has_current_func = prev_has;
+    self.current_block = prev_block;
+    self.own_on = prev_on;
+}
+
 /// After every function is lowered: the drop/dup function of each struct
 /// and enum type used (the list grows while it is built: a type's fields
 /// register theirs), then the element dispatchers.
 pub fn Lowerer_rc_gen_types(self: & mut Lowerer) {
-    if !LOWER_RC {
-        return;
-    }
     // BG431: the closure env shapes first (a struct capture's drop names its
     // type's glue, written below)
     Lowerer_rc_gen_clos_fn(self);
+    // RC_DYN: each dyn type's drop and copy (they name struct glue too)
+    Lowerer_dyn_gen_glue(self);
     var i: i64 = 0;
     while i < self.own_types.len() {
         var ot: OwnType = self.own_types.get(i);
@@ -33029,7 +32725,7 @@ fn Lowerer_rc_coll_tids(self: & mut Lowerer, t0: Type) -> Vec<i64> {
 /// type: Vec_new_typed(code, tid) or HashMap_new_typed(keys, vtid); -1 when
 /// `t` says nothing about them (the caller makes it the old way).
 pub fn Lowerer_rc_new_coll(self: & mut Lowerer, t: Type) -> i64 {
-    if !LOWER_RC || !self.own_on {
+    if !self.own_on {
         return - 1;
     }
     var tids: Vec<i64> = Lowerer_rc_coll_tids(self, t);
@@ -35829,7 +35525,7 @@ const LOWER_CANCEL_ACROSS: bool = true;
 const LW_CHAIN_MAX: i64 = 4;
 
 /// The block index of the instruction's jump targets (Jump, Branch,
-/// Switch, TryUnwrap), each once per mention.
+/// Switch), each once per mention.
 fn lw_rc_inst_targets(inst: Inst) -> Vec<i64> {
     var t: Vec<i64> = Vec::new();
     match inst {
@@ -35847,10 +35543,6 @@ fn lw_rc_inst_targets(inst: Inst) -> Vec<i64> {
                 i = i + 1;
             }
             t.push(d);
-        }
-        Inst::TryUnwrap(_, _, eb, ob) => {
-            t.push(eb);
-            t.push(ob);
         }
         _ => {
         }
@@ -36605,10 +36297,6 @@ fn lw_ps_push_succs(f: & IrFunction, b: i64, at: Vec<i64>, work: & mut Vec<i64>)
                         s = s + 1;
                     }
                     tids.push(jd);
-                }
-                Inst::TryUnwrap(_, _, je, jo) => {
-                    tids.push(je);
-                    tids.push(jo);
                 }
                 _ => {
                 }

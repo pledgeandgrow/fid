@@ -58,20 +58,37 @@ the first read and shift.
 > — the import slots become relocations and the runtime's kernel32 calls
 > resolve at link; only an ELF object still has no dynamic section.
 > Still open: 2g.82 (function-cache hits not byte-identical), 2g.103.
+>
+> **Dec 4:** 46,168 lines; importers `main.fd` and `wasm.fd` (the WASM
+> backend reuses its selection and primitives, TG16). 2g.82 and 2g.103 are
+> still listed open (partly fixed) in known-bugs.md. The module header
+> (nat_ir.fd:1-36) was rewritten Dec 4: it said every IR value has a stack
+> slot and nothing calls C, both untrue since the MIR allocator and CI2's
+> dynamic C imports. The body of this page below the Role line still
+> describes the Nov 9 file; re-auditing it is not done (FC150 asked for
+> the status, count and header only for this page).
 
 - **Path:** `compiler/nat_ir.fd`
-- **LOC:** 41,010 (2026-11-21); 5,548 at the first read, 2026-11-09
-- **Role:** the own native backend of `fid`. It lowers the IR (after
-  iropt, rules and the e-graph) to machine code for AArch64, RISC-V 64 and
-  x86-64, and writes a static Linux ELF or a Windows PE. Encoders and the
-  file writers are in `nat_enc.fd`; the runtime is the Fides code in
+- **LOC:** 46,160 (2026-12-04; 41,010 on Nov 21); 5,548 at the first read,
+  2026-11-09
+- **Role:** the machine layer of `fid`. It lowers the IR (after iropt,
+  rules and the e-graph) to machine IR (mir.fd), allocates registers (the
+  linear scan, or the greedy allocator under `FID_NAT_ON=greedy`, with
+  live-range splitting) and emits AArch64, RISC-V 64 and x86-64 code:
+  Linux ELF executables (static, or dynamic when the program calls C
+  functions: CI2), `--nat` Windows PE, macOS Mach-O, and COFF/Mach-O/ELF
+  objects (`--obj`). Encoders and the file writers are in `nat_enc.fd`;
+  Cortex-M in `nat_thumb.fd`; the runtime is the Fides code in
   `stdlib/linux_runtime/`.
+- **Status:** live, the default `emit` backend for every non-Windows
+  target and opt-in (`--nat`) on Windows.
 
 ## Where it is called
 
 | Caller | Site | What |
 |--------|------|------|
-| `compiler/main.fd` | `use compiler::nat_ir` (:44) | only importer |
+| `compiler/main.fd` | `use compiler::nat_ir` | `cmd_build` / `emit` (Nov 9: only importer) |
+| `compiler/wasm.fd` | `use compiler::nat_ir` (Dec 4) | selection reused by the WASM MIR target |
 | `compiler/main.fd` `cmd_build` | ~:3010-3110 | `nat_target_arch(target)`, `nat_generate_elf(mod, arch)`, `nat_generate_pe(mod)`; sets `g_nat_lines_file` / `g_nat_lines_names` for the line table |
 
 CLI commands that reach it (`build` and `emit` are the same handler):

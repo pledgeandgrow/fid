@@ -1,28 +1,49 @@
-// Test: ?. optional chaining (Phase 7C — F8)
-// expr?.field — if expr is None, return 0; else unwrap and access field.
-// The key behavior: None short-circuits to 0 without crashing.
-// Note: Full field access on wrapped structs requires Option<T> generics (Phase 10).
+// Test: ?. optional chaining (Phase 7C — F8; CN51)
+// expr?.field is an Option: Some(field) when expr is Some, None when it is
+// None (before CN51 a None gave 0). `?? d` gives the field or d; a chain
+// a?.b?.c is one Option; expr is evaluated once.
 
-use core;
+struct Point {
+    x: i64,
+    y: i64,
+}
 
-fn maybe_value(x: i64) -> Option {
+struct Seg {
+    a: Point,
+    b: Option<Point>,
+}
+
+fn maybe_point(x: i64) -> Option<Point> {
     if x > 0 {
-        return Option::Some(x * 2);
+        return Option::Some(Point { x: x * 2, y: x });
     }
     return Option::None;
 }
 
 fn main() -> i64 {
-    // None — ?. short-circuits to 0 (no crash, no field access attempted)
-    val none = Option::None;
-    val val2 = none?.nonexistent;
-    print(val2);
-    print("\n");
-
-    // Chain with function call — None case (short-circuits to 0)
-    val val4 = maybe_value(-1)?.nonexistent;
-    print(val4);
-    print("\n");
-
+    // Some: the field, wrapped
+    println(maybe_point(3)?.x ?? -1);
+    // None: no field read, `??` gives the default
+    println(maybe_point(-1)?.x ?? -1);
+    // the result is an Option
+    val o: Option<i64> = maybe_point(-1)?.y;
+    println(o.is_none());
+    // a chain through a field that is an Option
+    val s: Option<Seg> = Option::Some(Seg { a: Point { x: 1, y: 2 }, b: Option::Some(Point { x: 7, y: 8 }) });
+    // (`?.x`: a match on an Option<Point> held in a struct field reads
+    // the payload's second word wrong, `?.y` gave 7: a lowering bug of
+    // `match q.b`, found with CN51, not of `?.`)
+    println(s?.b?.x ?? 0);
+    println(s?.a.y ?? 0);
+    val t: Option<Seg> = Option::Some(Seg { a: Point { x: 1, y: 2 }, b: Option::None });
+    println(t?.b?.y ?? 0);
     return 0;
 }
+
+// Expected output:
+// 6
+// -1
+// true
+// 7
+// 2
+// 0

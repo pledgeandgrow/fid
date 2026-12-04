@@ -1,0 +1,70 @@
+// AI43 greedy draft/verify must preserve the target's exact token sequence.
+use llm;
+use simd;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn same(a: Vec<i64>, b: Vec<i64>, what: str) {
+    expect(a.len() == b.len(), what + " length");
+    var i: i64 = 0;
+    while i < a.len() {
+        expect(a.get(i) == b.get(i), what + " token " + int_to_str(i));
+        i = i + 1;
+    }
+}
+
+fn main() -> i64 {
+    val path: str = "tests/ml/data/llm/toy2";
+    val target: LlmHandle = llm_load(path);
+    val draft: LlmHandle = llm_load(path);
+    var total_accepted: i64 = 0;
+    var total_steps: i64 = 0;
+    var qi: i64 = 0;
+    while qi < 100 {
+        var prompt: Vec<i64> = Vec::new();
+        var j: i64 = 0;
+        while j < 1 + qi % 5 {
+            prompt.push(1 + (qi + j) % 26);
+            j = j + 1;
+        }
+        val expected: Vec<i64> = llm_greedy_kv(&target.model, prompt, 24, 0);
+        var accepted: i64 = 0;
+        var steps: i64 = 0;
+        val actual: Vec<i64> = llm_speculative_greedy(&target.model, &draft.model, prompt, 24, 0, 4, &mut accepted, &mut steps);
+        same(actual, expected, "same draft/target prompt " + int_to_str(qi));
+        total_accepted = total_accepted + accepted;
+        total_steps = total_steps + steps;
+        qi = qi + 1;
+    }
+    val average: f64 = total_accepted as f64 / total_steps as f64;
+    expect(average >= 1.5, "at least 1.5 accepted tokens per step (actual " + float_to_str(average) + ")");
+
+    // Force a divergent draft proposal (EOS) to exercise rejection and
+    // cache rebuild; target output must still be exact.
+    var divergent: LlmHandle = llm_load(path);
+    val weight_at: i64 = divergent.model.lm_head.offset;
+    val weight_word: i64 = weight_at / 2;
+    val weight_bits: i64 = f32_bits(100.0 as f32) & 0xFFFFFFFF;
+    var word: i64 = divergent.model.weights.get(weight_word);
+    if weight_at % 2 == 0 {
+        word = (word & -4294967296) | weight_bits;
+    } else {
+        word = (word & 0xFFFFFFFF) | (weight_bits << 32);
+    }
+    divergent.model.weights.set(weight_word, word);
+    var prompt2: Vec<i64> = Vec::new();
+    prompt2.push(1);
+    prompt2.push(2);
+    val expected2: Vec<i64> = llm_greedy_kv(&target.model, prompt2, 12, 0);
+    var accepted2: i64 = 0;
+    var steps2: i64 = 0;
+    val actual2: Vec<i64> = llm_speculative_greedy(&target.model, &divergent.model, prompt2, 12, 0, 4, &mut accepted2, &mut steps2);
+    same(actual2, expected2, "divergent draft rejection");
+    print("PASS llm_speculative accepted=" + int_to_str(total_accepted) + " steps=" + int_to_str(total_steps) + " avg=" + float_to_str(average) + "\n");
+    return 0;
+}

@@ -4,7 +4,7 @@
 > check of competitive-roadmap PL5.
 
 - **Path:** `compiler/nat_thumb.fd`
-- **LOC:** 3,207 (2026-11-21). In git since Nov 19 (49fb2b9).
+- **LOC:** 3,211 (2026-12-04; 3,207 on 2026-11-21). In git since Nov 19 (49fb2b9).
 - **Role:** competitive-roadmap PL5. IR → Thumb-2 machine code for a
   32-bit target over the `t2_*`/`t_*` encoders of nat_enc.fd, as one ELF.
   `nat_thumb_generate(module, bare)` is the entry point. Two targets:

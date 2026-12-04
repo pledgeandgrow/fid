@@ -4,7 +4,7 @@
 > check of llvm-roadmap TG5.
 
 - **Path:** `compiler/disasm.fd`
-- **LOC:** 2,563 (2026-11-21). In git since Nov 19 (49fb2b9).
+- **LOC:** 2,754 (2026-12-04; 2,563 on 2026-11-21). In git since Nov 19 (49fb2b9).
 - **Role:** llvm-roadmap TG5. Reads back what nat_enc.fd writes on
   x86-64, AArch64 and RISC-V 64. Every encoding form is a row of one table
   (`ef_init`; fixed bits and an operand template, `ef_id`, `ef_base`,

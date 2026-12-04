@@ -13,8 +13,18 @@
 > index `fn_index` holds without checking its name (SP10's position lookup
 > next to it does check). Line numbers below are from Nov 9.
 
-**Path:** `compiler/ir.fd` — **2,908 lines** on Nov 9 (5,991 on Nov 21; 2,551 on Oct 22). Imports
-`ast` only.
+> **Dec 4:** 6,147 lines; `Inst` has 43 variants; 27 modules `use
+> compiler::ir`. Fixed since Nov 21: `IrModule_get_function` goes through
+> `IrModule_fn_pos`, which checks that the position still holds the name
+> and rebuilds a stale index (FC30); `IrModule_add_function`,
+> `replace_function` and `pe_module_has_fn` look up through it too (SP10:
+> no scans). Still true: `IrModule_optimize` and `IrFunction_constant_fold`
+> have no caller; `IrFunction_lookup_local` and `IrFunction_set_meta` scan.
+> Line numbers in the findings are of Nov 9 unless marked.
+
+- **Path:** `compiler/ir.fd`
+- **LOC:** 6,133 (2026-12-04; 2,908 on Nov 9, 5,991 on Nov 21, 2,551 on
+  Oct 22). Imports `ast` only.
 
 **Role:** the typed SSA IR every stage after lowering shares: `IrType`,
 `Effect`/`EffectSet`, `Region`, `BorrowKind`, `ValueMeta`, the 43-variant
@@ -26,10 +36,12 @@ reachability shared by dead-function elimination, pe_ir and nat_ir
 
 ## Callers
 
-Imported by 25 modules: autograd, checks, codegen_c, codegen_x64, compiler,
-debugger, egraph, hotreload, inc, interp, iropt, iropt_me, irverify, lower,
-main, nat_ir, opt, pe, pe_ir, pe_ir_stubs, pir, regalloc, rules, veil, wasm,
-x86. Every CLI command that compiles code reaches it.
+Imported (Dec 4) by 27 modules: checks, codegen_c, compiler, comptime_eval,
+debugger, egraph, gpu, inc, interp, ir_ser, iropt, iropt_me, irverify,
+lockcheck, lower, main, nat_ir, nat_thumb, pe_ir, pe_ir_stubs, pgo, rules,
+ssa, tv, veil, wasm, x86. (On Nov 9 the list also had autograd,
+codegen_x64, hotreload, opt, pe, pir and regalloc, all deleted since.)
+Every CLI command that compiles code reaches it.
 
 | Function | Live callers |
 |----------|--------------|
@@ -73,21 +85,27 @@ else scans.
 
 ## Findings — code inspection
 
-### LOW — `IrModule_get_function` trusts its index without a name check
+### FIXED (FC30; Dec 4 ir.fd:2858-2890) — `IrModule_get_function` trusts its index without a name check
 
 :1874 returns `functions[at - 1]` without comparing the name
 (`get_struct` does compare). A slot set to a function of another name, or a
 `functions` list replaced without `HashMap_clear`, returns the wrong
 function silently. Today every in-place `functions.set` keeps the name.
 
-### LOW — clobber operands are value id -1
+### FIXED (2g.53, Nov 16) — clobber operands are value id -1
 
+`inst_value_refs` (Dec 4: ir.fd:2223-2236) skips an Asm input with id -1
+now. Lowering still encodes a clobber as id -1. Nov 9 text:
 `inst_value_refs` (:1309-1319) returns every Asm input id, including the
--1 of a clobber (lowering's encoding; see lower.md HIGH). Callers must
-skip ids < 0.
+-1 of a clobber. Callers must skip ids < 0.
 
-### INFO (perf) — scans left
+### INFO (perf) — scans left (PARTLY FIXED)
 
+Fixed by Dec 4 (SP10): `IrModule_add_function`/`replace_function` and
+`pe_module_has_fn` use `IrModule_fn_pos`. Not re-checked: `seen` in
+`pe_ir_reachable_from`, DFE's membership test, `pe_sort_strs`. Still
+scanning (Dec 4): `IrFunction_lookup_local` (:2435) and
+`IrFunction_set_meta` (:4130). Nov 9 text:
 `IrModule_add_function`/`replace_function` (:1821, :1836) scan by name
 (O(F²) while lowering); `IrFunction_lookup_local` (:1510) and
 `IrFunction_set_meta` (:2464) scan; `pe_module_has_fn` (:2128) scans all
@@ -97,8 +115,10 @@ with a scan (:2377); `pe_sort_strs` is an insertion sort.
 
 ### INFO — dead code
 
-`IrModule_optimize` (:2005) and `IrFunction_constant_fold` (:2393) have no
-caller. `constant_fold` indexes `blocks` by block id, which only holds
+`IrModule_optimize` (:2005; Dec 4 :3147) and `IrFunction_constant_fold`
+(:2393; Dec 4 :4052) have no caller (still true Dec 4: constant_fold is
+called only by IrModule_optimize, and compiler.fd:6731 only names it in a
+comment). `constant_fold` indexes `blocks` by block id, which only holds
 while ids equal positions.
 
 ### Inherited, unchanged
@@ -110,11 +130,14 @@ while ids equal positions.
 
 ## Fix order
 
-1. Name check in `IrModule_get_function` (cheap safety).
-2. A real clobber list in `Inst::Asm`.
-3. Use `fn_index` in `pe_module_has_fn`; a set for `seen` and DFE.
+1. A real clobber list in `Inst::Asm` (the -1 encoding is skipped, not gone).
+2. Delete `IrModule_optimize` / `IrFunction_constant_fold`, or call them.
+3. Indexes for `lookup_local` and `set_meta`; a set for `seen` and DFE.
 
 ## Verification state
 
 All findings above checked by reading current source. `fid verify` was not
-run in this audit. The file changed during the audit.
+run in this audit. The file changed during the audit. Dec 4:
+`IrModule_get_function`, `IrModule_fn_pos`, the add/replace functions,
+`pe_module_has_fn`, `inst_value_refs`' Asm arm and the dead pair re-read;
+importers counted with grep. The callers table above is of Nov 9.

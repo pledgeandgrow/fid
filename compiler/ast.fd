@@ -318,7 +318,7 @@ pub fn rt6_untyped_closing(key: str, depth: i64) -> Vec<str> {
             if g_rt6_maps.get(k) {
                 m = "1";
             }
-            out.push(g_rt6_names.get(k) + "	" + int_to_str(g_rt6_lines.get(k)) + "	" + m);
+            out.push(g_rt6_names.get(k) + "\t" + int_to_str(g_rt6_lines.get(k)) + "\t" + m);
         }
         k = k - 1;
     }
@@ -1132,11 +1132,113 @@ pub struct SelectCase {
     pub body: Vec<Stmt>,
 }
 
+/// CN70: the variable of a select's `timeout(ms) => { }` case, whose
+/// `channel` is the time in milliseconds (no name a program can write).
+pub fn select_timeout_var() -> str {
+    return "#timeout";
+}
+
 pub struct EffectHandler {
     pub effect: str,
     pub op: str,
     pub params: Vec<str>,
     pub body: Vec<Stmt>,
+    // CN69: the written type of each parameter (Type::Infer: none written,
+    // the `do`'s argument gives it) and of the `do`'s value (`E.op(..) ->
+    // T =>`; Type::Infer: none written, the handler's `resume` gives it)
+    pub ptypes: Vec<Type>,
+    pub ret: Type,
+}
+
+/// CN69: the callee of `do E.op(args)` used as a value (`val x = do
+/// E.op(a);`, `x = do E.op(a);`): a call of this name whose first three
+/// arguments are string literals, the effect, the operation and the name
+/// assigned ("" for a `val`/`var`), then the operation's arguments. No
+/// function a program can write has the name.
+pub fn do_value_callee() -> str {
+    return "#do";
+}
+
+pub fn do_value_expr(effect: str, op: str, target: str, args: Vec<Expr>) -> Expr {
+    var all: Vec<Expr> = Vec::new();
+    all.push(Expr::StringLit(effect));
+    all.push(Expr::StringLit(op));
+    all.push(Expr::StringLit(target));
+    var i: i64 = 0;
+    while i < args.len() {
+        all.push(args.get(i));
+        i = i + 1;
+    }
+    return Expr::Call(do_value_callee(), all);
+}
+
+/// Whether `e` is a `do` used as a value (do_value_expr).
+pub fn do_value_is(e: Expr) -> bool {
+    match e {
+        Expr::Call(n, a) => {
+            return n == "#do" && a.len() >= 3;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// The i-th string of a `do` value: 0 the effect, 1 the operation, 2 the
+/// name assigned ("" for a let).
+pub fn do_value_part(e: Expr, i: i64) -> str {
+    match e {
+        Expr::Call(_, a) => {
+            if i < a.len() {
+                match a.get(i) {
+                    Expr::StringLit(s) => {
+                        return s;
+                    }
+                    _ => {
+                    }
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// The operation's arguments of a `do` value.
+pub fn do_value_args(e: Expr) -> Vec<Expr> {
+    var out: Vec<Expr> = Vec::new();
+    match e {
+        Expr::Call(_, a) => {
+            var i: i64 = 3;
+            while i < a.len() {
+                out.push(a.get(i));
+                i = i + 1;
+            }
+        }
+        _ => {
+        }
+    }
+    return out;
+}
+
+/// CN69: whether `s` is a `do`: the statement `do E.op(..);`, or a `val`,
+/// `var` or `=` whose value is one.
+pub fn stmt_is_do(s: Stmt) -> bool {
+    match s {
+        Stmt::Do(_, _, _, _) => {
+            return true;
+        }
+        Stmt::Let(_, _, e, _, _, _, _) => {
+            return do_value_is(e);
+        }
+        Stmt::Assign(_, _, e, _) => {
+            return do_value_is(e);
+        }
+        _ => {
+        }
+    }
+    return false;
 }
 
 pub enum Stmt {
@@ -1278,6 +1380,8 @@ pub struct GlobalVar {
     pub ty: Type,
     pub init: Expr,
     pub is_pub: bool,
+    // CN79: `@thread_local var x: T = c;` -- each thread has its own value
+    pub is_thread_local: bool,
 }
 
 pub struct TypeAlias {
@@ -2066,8 +2170,22 @@ pub fn SelectCase_new(channel: Expr, var_name: str, body: Vec<Stmt>) -> SelectCa
 }
 
 pub fn EffectHandler_new(effect: str, op: str, params: Vec<str>, body: Vec<Stmt>) -> EffectHandler {
+    var ptypes: Vec<Type> = Vec::new();
+    var i: i64 = 0;
+    while i < params.len() {
+        ptypes.push(Type::Infer);
+        i = i + 1;
+    }
     return EffectHandler {
-        effect: effect, op: op, params: params, body: body
+        effect: effect, op: op, params: params, body: body, ptypes: ptypes, ret: Type::Infer
+    };
+}
+
+/// CN69: a handler with the written types of its parameters and of the
+/// `do`'s value (Type::Infer where none is written).
+pub fn EffectHandler_new_typed(effect: str, op: str, params: Vec<str>, ptypes: Vec<Type>, ret: Type, body: Vec<Stmt>) -> EffectHandler {
+    return EffectHandler {
+        effect: effect, op: op, params: params, body: body, ptypes: ptypes, ret: ret
     };
 }
 
@@ -2117,7 +2235,7 @@ pub fn ConstDef_new(name: str, ty: Type, expr: Expr, is_pub: bool) -> ConstDef {
 
 pub fn GlobalVar_new(name: str, ty: Type, init: Expr, is_pub: bool) -> GlobalVar {
     return GlobalVar {
-        name: name, ty: ty, init: init, is_pub: is_pub
+        name: name, ty: ty, init: init, is_pub: is_pub, is_thread_local: false
     };
 }
 

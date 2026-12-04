@@ -18,6 +18,14 @@
 #   WASM_LANE=<name>    the lane name its patterns are matched against,
 #                       default wasm32-wasi-native (so `wasm32-wasi*`
 #                       entries hold for this lane and the C path's)
+#   WASM_RUNTIME=<rt>   what runs each .wasm (XT41: a lane per runtime):
+#                       node (default; scripts/wasm-run.mjs, Node's WASI),
+#                       wasmtime (`wasmtime run`, the folder as "." and "/",
+#                       the host's temporary directory as /tmp, the
+#                       environment inherited), browser (headless Chrome/
+#                       Chromium, scripts/wasm-browser-run.mjs: no file
+#                       system, so a test that needs one is a SKIP "not
+#                       available in the browser")
 #
 # Results: $OUT/results.txt (PASS/FAIL/BUILD/SKIP per test) and a summary.
 #
@@ -45,6 +53,15 @@ JOBS="${JOBS:-4}"
 OUT="${OUT:-build/wasm-native}"
 LANE_SKIPS="${LANE_SKIPS:-scripts/lane-skips.txt}"
 WASM_LANE="${WASM_LANE:-wasm32-wasi-native}"
+WASM_RUNTIME="${WASM_RUNTIME:-node}"
+case "$WASM_RUNTIME" in
+  node|browser) ;;
+  wasmtime) command -v wasmtime > /dev/null 2>&1 || { echo "wasm-test: WASM_RUNTIME=wasmtime but no wasmtime on PATH"; exit 2; } ;;
+  *) echo "wasm-test: WASM_RUNTIME must be node, wasmtime or browser (got $WASM_RUNTIME)"; exit 2 ;;
+esac
+# wasmtime's /tmp: the host's temporary directory, as a path wasmtime reads
+WT_TMP="${TMPDIR:-${TMP:-/tmp}}"
+command -v cygpath > /dev/null 2>&1 && WT_TMP=$(cygpath -m "$WT_TMP")
 mkdir -p "$OUT"
 
 skip_re='^(test_comptime_basic|test_comptime_func|test_comptime_reflect|test_comptime_serialize|test_comptime_gen|test_http|test_json|test_tensor|test_autodiff|test_kv_cache|test_quantization|test_checkpoint|test_shard|test_lora|test_simd|test_shape|test_shape_verify|test_wasm|test_allocator|test_effect_handler|test_asm|test_asm_pe|test_bare.*|test_boot|test_interrupt|test_mmu|test_gat|test_ffi_header|test_dlopen|test_game_stdlib|test_kernel_serial|test_serial_hello|test_os_gaps|test_phase8b|test_vec_math|test_sqlite|test_pe_.*|test_parse_header_sqlite|test_lib_(sdl|gl|font|image|audio|audio_mixer|shader|mesh)|test_elf_native|test_dll_.*)\.fd$'
@@ -102,7 +119,7 @@ for f in "${ALL_TESTS[@]+"${ALL_TESTS[@]}"}"; do
   b="${f##*/}"; b="${b%.fd}"
   if [[ "$LSKIP" == *$'\n'"$b|"* ]]; then lskip=$((lskip + 1)); else TESTS+=("$f"); fi
 done
-echo "fid wasm: ${#TESTS[@]} tests, $JOBS at a time, output in $OUT$([ "$lskip" = 0 ] || echo " ($lskip skipped on $WASM_LANE)")"
+echo "fid wasm: ${#TESTS[@]} tests under $WASM_RUNTIME, $JOBS at a time, output in $OUT$([ "$lskip" = 0 ] || echo " ($lskip skipped on $WASM_LANE)")"
 
 one() {
   local f="$1" b; b=$(basename "$f" .fd)
@@ -123,12 +140,19 @@ one() {
     rc=1
   fi
   if [ $rc = 0 ]; then
-    timeout 60 env "${ev[@]+"${ev[@]}"}" node scripts/wasm-run.mjs "$OUT/$b.wasm" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr"
+    case "$WASM_RUNTIME" in
+      wasmtime)
+        timeout 60 env "${ev[@]+"${ev[@]}"}" wasmtime run -S inherit-env=y --dir .::. --dir .::/ --dir "$WT_TMP::/tmp" "$OUT/$b.wasm" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr" ;;
+      browser)
+        timeout 90 env "${ev[@]+"${ev[@]}"}" node scripts/wasm-browser-run.mjs "$OUT/$b.wasm" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr" ;;
+      *)
+        timeout 60 env "${ev[@]+"${ev[@]}"}" node scripts/wasm-run.mjs "$OUT/$b.wasm" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr" ;;
+    esac
     echo $? > "$OUT/$b.actual_rc"
   fi
 }
 export -f one
-export FID OUT REUSE
+export FID OUT REUSE WASM_RUNTIME WT_TMP
 if [ ${#TESTS[@]} -gt 0 ]; then
   printf '%s\n' "${TESTS[@]}" | xargs -P "$JOBS" -I{} bash -c 'one "$@"' _ {}
 fi
@@ -221,6 +245,10 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
   if grep -aq '^Panic: not available in WebAssembly' "$OUT/$b.stderr" 2>/dev/null; then
     echo "SKIP  $b ($(grep -a -m1 '^Panic: not available in WebAssembly' "$OUT/$b.stderr" | cut -c8-120))" >> "$OUT/results.txt"; skip=$((skip+1)); continue
   fi
+  # XT41: the browser's host has no file system (scripts/wasm-browser-run.mjs)
+  if [ "$WASM_RUNTIME" = browser ] && grep -aq '^Panic: not available in the browser' "$OUT/$b.stderr" 2>/dev/null; then
+    echo "SKIP  $b ($(grep -a -m1 '^Panic: not available in the browser' "$OUT/$b.stderr" | cut -c8-120))" >> "$OUT/results.txt"; skip=$((skip+1)); continue
+  fi
   arc=$(cat "$OUT/$b.actual_rc" 2>/dev/null)
   if [ "$byblock" = 1 ]; then
     block_of "$f" > "$OUT/$b.expected_block"
@@ -241,5 +269,5 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
 done
 skip=$((skip + lskip))
 grep -v '^PASS' "$OUT/results.txt" | head -60
-echo "fid wasm: $pass passed, $fail failed, $berr did not build, $skip skipped (of ${#ALL_TESTS[@]})"
+echo "fid wasm ($WASM_RUNTIME): $pass passed, $fail failed, $berr did not build, $skip skipped (of ${#ALL_TESTS[@]})"
 [ $fail = 0 ] && [ $berr = 0 ]

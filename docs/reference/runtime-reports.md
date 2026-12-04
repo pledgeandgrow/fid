@@ -23,6 +23,13 @@ inside core (a string, a Vec buffer) gets the line of the input file's call
 that led to it. The driver gives the input file with `set_c_mem_source`;
 without it, `-g`'s file is used, and without either there is no line.
 
+On the Windows native PE runtime (`fid emit ... --leaks`), setting
+`FID_LEAK_ALLOC_COUNTS=1` also prints allocation and free counts by allocator
+size class at exit. Those counters include runtime-internal and otherwise
+untracked allocations, so a class mismatch is a measurement hint rather than
+the ownership verdict; the block list above (or "every block was freed") is
+the verdict for program-owned tracked blocks.
+
 ## Memory and allocation profile (roadmap L7C, complaint CO5)
 
 `fid run <file.fd> --mem` (or `fid ccompile ... --mem`, `P_MEMPROF` in the

@@ -1798,6 +1798,16 @@ pub fn __p_elem_dup(_tid: i64, _e: i64) -> i64 {
     return _e;
 }
 
+/// Free the box of a `dyn` value ({type, data}, made by MakeDyn on the C,
+/// pe_ir and nat_ir paths) once its `<type>___dyndrop` released the data
+/// (lower.fd RC_DYN). The interpreter's dyn value is the data pointer
+/// itself: it runs this as a no-op (interp.fd).
+pub fn Dyn_drop_box(b: i64) {
+    if b != 0 {
+        p_free(b);
+    }
+}
+
 /// EV6: the copies for another thread of a struct or enum the compiler
 /// numbered (16 and up). __p_mem_send replaces each owned word of the one
 /// at `p` (its bytes were just copied there) by a whole copy that shares
@@ -4219,6 +4229,48 @@ pub fn Vec_to_str(v: i64) -> str {
 pub fn Vec_sort(v: i64) {
     vec_own(v);
     vec_raw_sort(v);
+}
+
+/// BG504: sort a `Vec<u64>` ascending as unsigned, in place (the lowering
+/// of `.sort()` on a `Vec<u64>` picks it; Vec_sort put words of 2^63 and
+/// above before 0). Flipping the top bit maps unsigned order onto i64
+/// order: the words are flipped, sorted as Vec_sort does, flipped back.
+pub fn Vec_sort_u64(v: i64) {
+    vec_own(v);
+    if vec_code(v) != 0 {
+        // not one word per element: no u64s in it
+        vec_raw_sort(v);
+        return;
+    }
+    var len_ptr: *mut i64 = v + 8;
+    var data_ptr_ptr: *mut i64 = v;
+    var len: i64 = 0;
+    var data: i64 = 0;
+    // SAFETY: header words 0 and 1 of the Vec v (vec_own above).
+    unsafe {
+        len = *len_ptr;
+        data = *data_ptr_ptr;
+    }
+    if len <= 1 {
+        return;
+    }
+    vec_flip_top_bits(data, len);
+    vec_raw_sort(v);
+    vec_flip_top_bits(data, len);
+}
+
+/// BG504: flip bit 63 of the `n` words at `data` (Vec_sort_u64).
+fn vec_flip_top_bits(data: i64, n: i64) {
+    val top: i64 = (0 - 1) ^ 0x7FFFFFFFFFFFFFFF;
+    var i: i64 = 0;
+    while i < n {
+        var p: *mut i64 = data + i * 8;
+        // SAFETY: private: i < n, the length of the Vec whose data it is.
+        unsafe {
+            *p = *p ^ top;
+        }
+        i = i + 1;
+    }
 }
 
 pub fn vec_raw_sort(v: i64) {
@@ -9566,7 +9618,15 @@ pub fn str_from_bytes(bytes: Vec<i64>) -> str {
         }
         i = i + 1;
     }
-    return result;
+    // AI47: the buffer is raw memory the ownership pass cannot see (only
+    // String_* / p_str_* returns are claimed, compiler/lower.fd's
+    // own_raw_ret); adopted it is the one owner the caller drops — before
+    // this every str_from_bytes / str_join result leaked whole.
+    // SAFETY: result is a counted string p_str_alloc_uninit made above,
+    // held by nothing else; adopted once.
+    unsafe {
+        return p_str_adopt(result);
+    }
 }
 
 /// Get a substring by byte range [start, end).

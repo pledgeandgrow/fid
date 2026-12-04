@@ -1,0 +1,109 @@
+# Size gate (optimisation roadmap OM2, OM4, OM6; docs/perf/size-2026-12-04.md).
+# Builds fid from this commit (one stage), then the OM2 corpus
+# (tests/opt/corpus/) in the default optimized mode of each lane:
+#   elf   `fid emit --target x86_64-linux` (nat_ir), run here
+#   wasm  `fid wasm`, run under Node's WASI
+#   c     `fid ccompile` with zig cc (recorded, not gated: its size follows
+#         the C compiler's version)
+# checks each program's output, records exact sizes (sizes.tsv), writes a
+# size report per executable (scripts/size-report.py: sections, metadata,
+# the top 50 symbols classified as user/stdlib/runtime/panic-trace/ffi/crt;
+# with dump-c, the generated C's composition) and fails when an elf or wasm
+# executable is more than 2% over its line in tests/opt/size-budget.txt.
+# A budget is raised only with a new dated line and its reason
+# (UPDATE=1 REASON="..." bash scripts/size/budget-check.sh).
+
+name: Size (OM6)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'compiler/**'
+      - 'stdlib/core.fd'
+      - 'stdlib/linux_runtime/**'
+      - 'tests/opt/**'
+      - 'scripts/size-report.py'
+      - 'scripts/size/**'
+      - '.github/workflows/size.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'compiler/**'
+      - 'stdlib/core.fd'
+      - 'stdlib/linux_runtime/**'
+      - 'tests/opt/**'
+      - 'scripts/size-report.py'
+      - 'scripts/size/**'
+      - '.github/workflows/size.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: size-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  size:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: mold (the linker .cargo/config.toml asks for)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
+      - name: The compiler's sources parse with stage 0
+        run: FROM=compiler/main.fd bash scripts/stage0-names-check.sh
+      - name: Build the Rust bootstrap compiler (stage 0)
+        run: cargo build --release
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: |
+          ./scripts/build-selfhost.sh
+          cp release/fid-dev release/fid
+      - name: The OM2 corpus, built and run on each lane
+        id: corpus
+        env:
+          FID: release/fid
+          CC: zig cc
+          LANES: "elf wasm c"
+          OUT: build/size
+        run: bash scripts/size/corpus.sh
+      - name: Size budget (2%)
+        if: ${{ !cancelled() && steps.corpus.outcome != 'skipped' }}
+        env:
+          OUT: build/size
+          GATE_LANES: "elf wasm"
+        run: bash scripts/size/budget-check.sh
+      - name: Summary
+        if: always()
+        run: |
+          [ -f build/size/summary.md ] && cat build/size/summary.md >> "$GITHUB_STEP_SUMMARY"
+          for f in build/size/reports/elf-om2_print.md build/size/reports/c-om2_print.md; do
+            [ -f "$f" ] && { echo; cat "$f"; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: size-${{ github.run_id }}
+          path: |
+            build/size/sizes.tsv
+            build/size/summary.md
+            build/size/reports/**
+          if-no-files-found: ignore
+          retention-days: 30

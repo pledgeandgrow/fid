@@ -81,13 +81,18 @@
 > - **Fides has `unsafe`:** raw pointers (`*mut T`), writes through them and
 >   C calls inside `unsafe { }`, also inside `!{}` functions and `sandbox`.
 >   "No bypass" is wrong.
-> - **Typed strings stop injection at the sink, not at construction:**
->   the shell and database sinks (`process_system/run/capture`, the
->   `Database` query/exec of db.fd and sqlite.fd) take only their typed
->   string since Nov 30 (CN94) — a raw `str` is a type error. What a
->   `ShellString::literal`/`sql_query` is built from remains the
->   caller's responsibility: untrusted parts belong in
->   `shell_escape`/`sql_escape` or bound parameters.
+> - **Typed strings at the sinks** (CN94, Nov 30 and Dec 3): every
+>   standard-library function that sends text to a database (db.fd,
+>   sqlite.fd, postgres.fd, mysql.fd and their `Database` impls), a shell
+>   (`process_system/run/capture`, `os_system`) or an HTML page to a
+>   browser or mail reader (`html_response`, `mail_set_html`) takes its
+>   typed string; a `str` is a type error whose Fix line names the
+>   constructors, and http.fd's `str` response builders refuse an HTML
+>   content type. A typed string is made by its constructors
+>   (`sql_query`/`sql_bind`, `ShellString::literal`/`shell_escape`,
+>   `html_literal`/`html_escape`); the text a program hands
+>   `sql_query` or `ShellString::literal` is its own. File paths are `str`
+>   ([reference.md §4.2](reference.md)).
 > - **`txn { }`** (Nov 15): `abort;` inside it restores every local
 >   variable of the function as it was at the txn's start and leaves the
 >   block, the same on every backend. Globals, memory behind `&mut` or
@@ -791,7 +796,7 @@ reflection and code generation. Not even close.
 | Message passing | ❌ Manual | ✅ Bounded MPSC channels (`p_chan_*`) |
 | Mutex / locks | ✅ pthread_mutex | ⚠️ pthread mutex (C codegen) |
 | Condition variables | ✅ pthread_cond | ⚠️ pthread condvar (C codegen) |
-| Thread-local storage | ✅ `__thread` | ❌ Not yet |
+| Thread-local storage | ✅ `__thread` | ⚠️ `@thread_local var` (CN79): numbers and bools with a constant start, per OS thread; not in green tasks (reference §2.7, §10.6) |
 | Select statement | ❌ None | ✅ `select { case ch => x => { } default => { } }` |
 
 **Verdict:** C still wins on concurrency maturity (atomics, thread-local

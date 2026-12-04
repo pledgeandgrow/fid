@@ -81,13 +81,19 @@ Each finding has an ID here (CF = conformance finding) and a row in
 [miscompile-log.md](miscompile-log.md). "all" means `run` and `ccompile`
 both fail it (emit was not checked for each).
 
+Dec 3 (CN18): every test this table names passes on run, ccompile, emit
+and `--nat` with build/tf-fix/fid-dev.exe (the tree of Dec 3), except
+`s2_9_use_in_body_does_nothing` (CF6), removed when §2.9 made a `use` in a
+function body an error, and M5's `_loop`, which is not in the suite; each
+finding's row in miscompile-log.md says so.
+
 | ID | Test(s) | What | Backends |
 |---|---|---|---|
 | M2 | `s4_7_nested_if_value` | an `if` whose branch value is another `if` is typed `void` (§4.7) | all (type check) |
 | M3 | `s3_5_unsigned_println` | `println` of a u64 above i64::MAX prints it signed | fixed in the tree (2g.72) |
 | M5 | `s3_2_array_index_read`, `_write`, `_loop`, `s3_2_const_param_length_index`, `s5_4_for_array_elements`, `s8_1_array_copy`, `s8_1_array_pass_by_value`, `s8_2_array_oob_panics` | a local `[T; N]` initialised from a literal: `run` reads the address, the C does not compile (`int64_t[N] v = 0`) | run, ccompile |
-| D21 | `s4_6_float_saturate_*` (7) | float to integer out of range or NaN does not saturate | all (known) |
-| D22 | `s13_3_map_str_keys_sorted`, `_bytewise`, `s13_3_map_values_in_key_order` | `str` keys of `keys()` are not in byte order | all (known) |
+| D21 | `s4_6_float_saturate_*` (7) | float to integer out of range or NaN does not saturate | fixed: the eight `s4_6_float_saturate_*` pass on run, ccompile, emit and `--nat` (CN18, Dec 3, build/tf-fix) |
+| D22 | `s13_3_map_str_keys_sorted`, `_bytewise`, `s13_3_map_values_in_key_order` | `str` keys of `keys()` are not in byte order | fixed: the three pass on run, ccompile, emit and `--nat` (CN18, Dec 3, build/tf-fix) |
 | CF1 | `s1_10_semicolon_after_item` | a `;` after an item (`struct P { .. };`, `fn f() {..};`) is a parse error; §1.10 says it is consumed | all (parser) |
 | CF2 | `s2_struct_literal_forward` | `Dev { handle: h }` before `struct Dev` is declared: parse error at `:` (§2's own example; the field name is a word keyword) | all (parser) |
 | CF3 | `s2_8_alias_vec` | `type Ints = Vec<i64>`: no method `push` on `Ints` (§2.8, §3.3 "equal types after aliases are resolved") | all (type check) |

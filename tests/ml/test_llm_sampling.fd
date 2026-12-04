@@ -1,0 +1,59 @@
+// Sampling generation wiring (AI39 pieces in generation): llm_generate
+// with the KV cache. temperature 0 is exactly llm_greedy_kv; a seed is
+// deterministic; top-k=1 is greedy whatever the temperature.
+
+use llm;
+use tokenizer;
+use sampling;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn main() -> i64 {
+    var h: LlmHandle = llm_load("tests/ml/data/llm/toy2");
+    val ids: Vec<i64> = tokenizer_encode_ids(&h.tok, "abc");
+    // temperature 0 == greedy, token for token
+    var cfg: SamplingConfig = sampling_config_default();
+    cfg.temperature = 0.0;
+    var s0: Sampler = sampler_new(cfg, 42);
+    val g0: Vec<i64> = llm_generate(&h.model, ids, 8, 0, &mut s0);
+    val gr: Vec<i64> = llm_greedy_kv(&h.model, ids, 8, 0);
+    expect(g0.len() == gr.len(), "temp0 length");
+    var i: i64 = 0;
+    while i < gr.len() {
+        expect(g0.get(i) == gr.get(i), "temp0 token " + int_to_str(i));
+        i = i + 1;
+    }
+    // same seed, same output
+    cfg.temperature = 1.0;
+    cfg.top_p = 0.9;
+    var s1: Sampler = sampler_new(cfg, 7);
+    var s2: Sampler = sampler_new(cfg, 7);
+    val a: Vec<i64> = llm_generate(&h.model, ids, 8, 0, &mut s1);
+    val b: Vec<i64> = llm_generate(&h.model, ids, 8, 0, &mut s2);
+    expect(a.len() == b.len(), "seed length");
+    i = 0;
+    while i < a.len() {
+        expect(a.get(i) == b.get(i), "seed determinism " + int_to_str(i));
+        i = i + 1;
+    }
+    // a different seed usually differs somewhere over enough tokens, but
+    // that is statistical; the hard check is top_k 1 == greedy at any
+    // temperature
+    cfg.top_p = 1.0;
+    cfg.top_k = 1;
+    var s3: Sampler = sampler_new(cfg, 99);
+    val g1: Vec<i64> = llm_generate(&h.model, ids, 8, 0, &mut s3);
+    expect(g1.len() == gr.len(), "topk1 length");
+    i = 0;
+    while i < gr.len() {
+        expect(g1.get(i) == gr.get(i), "topk1 token " + int_to_str(i));
+        i = i + 1;
+    }
+    print("PASS llm_sampling\n");
+    return 0;
+}

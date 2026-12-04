@@ -170,6 +170,8 @@ def table(port, key):
         ("chat max_tokens 0", "POST", "/v1/chat/completions", chat(max_tokens=0), None, key, 400, ""),
         ("chat max_tokens -1", "POST", "/v1/chat/completions", chat(max_tokens=-1), None, key, 400, ""),
         ("chat max_tokens 2.5", "POST", "/v1/chat/completions", chat(max_tokens=2.5), None, key, 400, ""),
+        ("chat temperature negative", "POST", "/v1/chat/completions", chat(temperature=-0.1), None, key, 400, ""),
+        ("chat top_p above 1", "POST", "/v1/chat/completions", chat(top_p=1.1), None, key, 400, ""),
         ("chat n 0", "POST", "/v1/chat/completions", chat(n=0), None, key, 400, ""),
         ("chat n 99", "POST", "/v1/chat/completions", chat(n=99), None, key, 400, ""),
         ("chat stop 5 strings", "POST", "/v1/chat/completions", chat(stop=["a", "b", "c", "d", "e"]), None, key, 400, ""),

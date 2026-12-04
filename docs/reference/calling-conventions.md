@@ -367,7 +367,7 @@ a local `Vec` that never leaves its function keeps its header on the stack
 (`Vec_init_typed` / `Vec_drop_inplace`, `LOWER_STACK_VECS`). A Box is
 `[P_BOX_RC + owners]` then its payload (`LOWER_BOX_RC`). The older passes
 `lw_auto_drop_vecs/strs` and copy-on-write (`LOWER_COW`, proposal 0001) are
-off and must stay off.
+deleted and must not come back.
 
 ### HashMap keys
 

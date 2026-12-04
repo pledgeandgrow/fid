@@ -11,20 +11,30 @@
 > of that finding says), before readcse went on by default (Nov 17). Line
 > numbers below are from Nov 9.
 
-- **Path:** `compiler/rules.fd` — **822 LOC** on Nov 9 (1,079 on Nov 21)
-- **Role:** 27 identity rules on integer BinOps (`ru_rules` :71), applied in place (`ru_rewrite`
-  :170); merging of repeated pure calls under dominance (`ru_pure_cse`, WP9) and, opt-in, of
-  read-only calls with no write between (WP10); `fid test-rules` self-test and SMT-LIB proof files
-  (ME16, ME17); a reader for a library-facts file (WP20).
+> **Dec 4:** both Nov 9 findings are fixed: the loop back-edge check in `ru_read_reuse` (Nov 15,
+> rules.fd:551-557) and the facts-file format (the file is read by iropt.fd now, below).
+> `build/r4/fid.exe test-rules`: 27 rules, 0 failed. New since Nov 9: `FID_RULES_OFF=<index>,..|all`
+> turns rules off one by one for the pass matrix (RL3), and `FID_NAT_MUTATE=rule<i>|rulec<i>`
+> mutates one for the mutation gates.
+
+- **Path:** `compiler/rules.fd`
+- **LOC:** 1,161 (2026-12-04; 822 on Nov 9, 1,079 on Nov 21)
+- **Role:** 27 identity rules on integer BinOps (`ru_rules`, Dec 4 :121), applied in place
+  (`ru_rewrite` :351); merging of repeated pure calls under dominance (`ru_pure_cse`, WP9) and of
+  read-only calls with no write between (WP10, `readcse`, on by default since Nov 17);
+  `fid test-rules` self-test and SMT-LIB proof files (ME16, ME17). Library facts
+  (`FID_LIBFACTS_IN`) are read by iropt.fd (`iro_lib_mask`) and reach this file's pure and
+  read-only call tests through `iro_call_mask` (rules.fd:443-471, :1157-1161).
 
 ## Where it is called
 
-| Caller | Site | Mechanism |
+| Caller | Site (Dec 4) | Mechanism |
 |---|---|---|
-| `main.fd` `cmd_build`, nat_ir path | :3073 | `rules_run(&mut nat_mod)` after `iropt_native`, skipped by `--debug` only |
-| `main.fd` dispatch | :171-176 | `fid test-rules [--smt <dir>]` → `rules_selftest` (+ `rules_smt`) |
+| `main.fd` `cmd_build`, nat_ir path | :9692, :9772 | `rules_run(&mut nat_mod)` after `iropt_native`, skipped by `--debug` only |
+| `main.fd` `emit-ir --mid-end` | :10983 | after iropt |
+| `main.fd` dispatch | :337 | `fid test-rules [--smt <dir>]` → `rules_selftest` (+ `rules_smt`) |
 
-Only importer: `main.fd`. Not on the pe_ir default Windows path, C path, `run` or PIR.
+Only importer: `main.fd`. Not on the pe_ir default Windows path, C path or `run`.
 
 ## What it does
 
@@ -37,7 +47,8 @@ Only importer: `main.fd`. Not on the pe_ir default Windows path, C path, `run` o
   dominates. Arguments keyed by constant value or by id.
 - Read-only calls (`readcse`): same, when every path between the two calls is free of writes
   (`ru_read_reuse` :409).
-- Library facts: `FID_LIBFACTS_IN=<file>` (`ru_lib_load`) marks absent callees pure/read-only.
+- Library facts: `FID_LIBFACTS_IN=<file>` marks absent callees pure/read-only (Nov 9:
+  `ru_lib_load` here; Dec 4: read by iropt.fd's `iro_lib_mask`).
 
 ## Switches
 
@@ -51,7 +62,10 @@ Only importer: `main.fd`. Not on the pe_ir default Windows path, C path, `run` o
 
 ### Code inspection
 
-#### HIGH (opt-in now) — read-only call merging misses writes after the second call in a loop
+#### FIXED (Nov 15; Dec 4 rules.fd:551-557) — read-only call merging misses writes after the second call in a loop
+
+Dec 4: a predecessor equal to `bi` at any depth checks `bi`'s part after the call once
+(`tail_done`). Nov 9 text:
 
 `ru_read_reuse` (:409-450) walks predecessors backward from the second call's block `bi`.
 `seen2[bi]` is set first, so when the walk reaches `bi` again through a loop back edge it is
@@ -63,9 +77,10 @@ to `G` sits on the path body → header → body. Fix: when a predecessor is `bi
 back to it stops the merge (llvm-roadmap WP10); readcse is on by default since Nov 17
 (`FID_NAT_OFF=readcse` turns it off).
 
-#### LOW — library-facts reader never sees read-only entries
+#### FIXED — library-facts reader never sees read-only entries
 
-`ru_lib_load` (:780-) accepts effect pieces `read`/`diverge`, but iropt's writer emits
+Dec 4: `ru_lib_load` is gone; iropt.fd's `iro_parse_effects_field` reads the `effects=` field and
+strips the leading `!`. Nov 9 text: `ru_lib_load` (:780-) accepts effect pieces `read`/`diverge`, but iropt's writer emits
 `!read,...` (ir.fd `EffectSet_to_str`): the first piece always fails. Only `pure` entries load.
 
 #### INFO — checked, no defect found
@@ -81,9 +96,8 @@ back to it stops the merge (llvm-roadmap WP10); readcse is on by default since N
 
 ## Fix order
 
-1. Fix the back-edge check in `ru_read_reuse`, then find the "-1" crash, before `readcse` goes
-   back on.
-2. Agree the facts-file effect format with `iro_libfacts`.
+Nothing open from the Nov 9 findings. (Missed rewrite only: `x & -1` still matches the literal
+-1 alone, not unsigned all-ones constants; not re-checked Dec 4.)
 
 ## Verification state
 
@@ -91,3 +105,5 @@ back to it stops the merge (llvm-roadmap WP10); readcse is on by default since N
   with s18 for aarch64-linux, but s18 is older than this code (its line says "0 pure calls
   merged") and its nat backend panicked in `ng_mir_key` (nat_ir, not this file), so the finding
   is code inspection only.
+- Dec 4: `ru_read_reuse`, the switches and the callers re-read; `fid test-rules` run with
+  build/r4/fid.exe (27 rules, 0 failed). The loop probe was not re-run.

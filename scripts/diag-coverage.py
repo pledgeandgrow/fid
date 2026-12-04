@@ -508,9 +508,111 @@ def self_test():
     return 1 if bad else 0
 
 
+# AI59: the tensor runtime's shape and NaN/Inf messages are panics, not
+# compiler errors. Each runtime writes them: compiler/tensor.fd (`fid run`),
+# the C bodies codegen_c.fd writes (ccompile), stdlib/pe_runtime/tensor.fd
+# (emit) and stdlib/tensorcore.fd (tc_check_finite, every backend). A message
+# is the text before its "Fix:" and the Fix line after it; each must be
+# printed by a test in tests/ml/errors (`// expect-message:` and
+# `// expect-fix:`, run by tests/ml/errors-check.sh on run, ccompile, emit).
+ML_SOURCES = (
+    ("run", "compiler/tensor.fd", None),
+    ("ccompile", "compiler/codegen_c.fd", ("p_tensor", "P_TENSOR")),
+    ("emit", "stdlib/pe_runtime/tensor.fd", None),
+    ("all", "stdlib/tensorcore.fd", None),
+)
+QUOTE_SEG = re.compile(r'(?:\\"|")((?:(?!\\"|").)*)(?:\\"|")')
+
+
+def ml_clean(t):
+    t = t.replace("\\n", " ").replace("\n", " ").replace("\\", "")
+    return " ".join(t.split()).strip(" .")
+
+
+def collect_ml_messages():
+    out = []
+    for runtime, rel, must in ML_SOURCES:
+        path = os.path.join(ROOT, rel)
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        for i, line in enumerate(lines):
+            if "Fix:" not in line or line.lstrip().startswith("//"):
+                continue
+            if must and not any(m in line for m in must):
+                continue
+            at = line.index("Fix:")
+            fix = re.split(r'\\"|"', line[at + 4:])[0]
+            before = line[:at]
+            q = max(before.rfind('"'), 0)
+            key = ml_clean(before[q + 1:])
+            if len(key) < 12:
+                segs = [ml_clean(g) for g in QUOTE_SEG.findall(line) if "Fix:" not in g]
+                segs = [g for g in segs if len(g) >= 12]
+                if segs:
+                    key = max(segs, key=len)
+            fix = ml_clean(fix)
+            # a C printf format: the longest literal piece between the
+            # conversions (`%lld`, `%s`) is what every runtime prints
+            if "%" in key:
+                pieces = [x.strip() for x in re.split(r"%[a-z]+", key)]
+                key = max(pieces, key=len) if pieces else key
+            fix = re.split(r"%[a-z]+", fix)[0].strip()
+            if len(key) < 12:
+                continue
+            out.append({"where": f"{os.path.basename(rel)}:{i + 1}", "runtime": runtime,
+                        "key": key, "fix": fix})
+    return out
+
+
+def collect_ml_expectations():
+    exps = []
+    for path in sorted(glob.glob(os.path.join(ROOT, "tests", "ml", "errors", "err_*.fd"))):
+        msg = fix = ""
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.rstrip("\r\n")
+                if line.startswith("// expect-message: "):
+                    msg = line[len("// expect-message: "):]
+                elif line.startswith("// expect-fix: "):
+                    fix = line[len("// expect-fix: "):]
+        exps.append((os.path.relpath(path, ROOT).replace("\\", "/"), " ".join(msg.split()), " ".join(fix.split())))
+    return exps
+
+
+def ml_coverage(listing):
+    """AI59: every tensor runtime message has a test that prints it with its
+    Fix line. Returns the failures (an empty list when all are covered)."""
+    msgs = collect_ml_messages()
+    exps = collect_ml_expectations()
+    bad = []
+    covered = 0
+    for m in msgs:
+        fix_head = m["fix"][:16]
+        hit = ""
+        for path, emsg, efix in exps:
+            if m["key"] in emsg and (not fix_head or fix_head in efix):
+                hit = path
+                break
+        if hit:
+            covered += 1
+        else:
+            bad.append(f"{m['where']} ({m['runtime']}): no tests/ml/errors test prints "
+                       f"'{m['key'][:80]}' with 'Fix: {m['fix'][:40]}'")
+        if listing:
+            print(f"  ml {m['where']} [{m['runtime']}{', test ' + hit if hit else ''}] {m['key'][:100]}")
+    nofix = [m for m in msgs if not m["fix"]]
+    for m in nofix:
+        bad.append(f"{m['where']} ({m['runtime']}): a tensor message without a Fix line")
+    print(f"{len(msgs)} tensor runtime messages (run, C, emit, tensorcore), "
+          f"{len(exps)} tests in tests/ml/errors: {covered} with a test")
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--list", choices=["untested", "nofix", "custom", "all"])
+    ap.add_argument("--list", choices=["untested", "nofix", "custom", "all", "ml"])
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--self-test", action="store_true",
                     help="check the matching of expectations to messages on fixed cases")
@@ -539,6 +641,7 @@ def main():
     print("  per module (tested/messages): " + ", ".join(
         f"{k} {v[1]}/{v[0]}" for k, v in sorted(by_mod.items(), key=lambda kv: -kv[1][0])))
 
+    ml_bad = ml_coverage(a.list == "ml")
     if a.list:
         for m in msgs:
             show = (a.list == "all" or (a.list == "untested" and not m["test"])
@@ -563,7 +666,7 @@ def main():
             k, _, v = line.partition(" ")
             if v.strip().isdigit():
                 base[k] = int(v)
-    bad = []
+    bad = list(ml_bad)
     # untested / unfixed / uncoded messages may not grow
     if total - n_test > base.get("messages", 0) - base.get("tested", 0):
         bad.append(f"untested messages {total - n_test} > baseline "

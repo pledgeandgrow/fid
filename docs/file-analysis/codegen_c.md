@@ -22,7 +22,7 @@
 > (s18) and `zig cc -fsyntax-only`.
 
 - **Path:** `compiler/codegen_c.fd`
-- **LOC:** 16,565 (2026-11-21). On Nov 9: 8,519, about 4,400 of them the
+- **LOC:** 21,794 (2026-12-04; 16,565 on 2026-11-21). On Nov 9: 8,519, about 4,400 of them the
   C runtime as `wln` strings (`emit_runtime_impl` :4046-8418)
 - **Role:** `IrModule` → one C translation unit plus its runtime. The
   path of `ccompile`, `dump-c`, `run --leaks/--checked-alloc`, `test`,

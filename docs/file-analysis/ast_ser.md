@@ -4,7 +4,7 @@
 > callers in compiler.fd); the per-node writers were not each read.
 
 - **Path:** `compiler/ast_ser.fd`
-- **LOC:** 2,706 (2026-11-21). In git since Nov 11 (5f770f2). No `module`
+- **LOC:** 2,763 (2026-12-04; 2,706 on 2026-11-21). In git since Nov 11 (5f770f2). No `module`
   line; imported as `compiler::ast_ser`.
 - **Role:** competitive-roadmap CS2. A byte codec for the whole front-end
   AST: `AwBuf` (writer) and `ArBuf` (reader, with an `ok` flag a short or

@@ -85,9 +85,22 @@
 
 ## B. Windows ARM64 native (XT14-XT27)
 
-- [ ] XT14. PE/COFF headers for ARM64 (M): machine type 0xAA64, the
+- [~] XT14. PE/COFF headers for ARM64 (M): machine type 0xAA64, the
       section layout, base relocations for ARM64 (IMAGE_REL_BASED_DIR64),
       in nat_enc.fd's PE writer (`nat_pe_*`).
+      Dec 3 (fid self-emitted from the Dec 3 tree, build/uefi/fid.exe):
+      nat_enc.fd nat_pe_efi / nat_pe_machine write a relocatable PE32+ of
+      the machine layer for 0xAA64 (and 0x5064, 0x8664): .text RX, .data
+      RW from nat_ir's page-aligned split, .reloc with a DIR64 entry per
+      NATFIX_ABS64 word (1,274 for tests/uefi/uefi_arm_rv_hello.fd),
+      RELOCS_STRIPPED clear, DYNAMIC_BASE | NX_COMPAT. Checked by
+      tests/uefi/check_efi_nat.py (independent: struct only; every slot
+      holds an address inside the image, no unrelocated address-like word
+      left in .data) and proven loadable: AArch64 EDK2 in QEMU loads the
+      image away from its ImageBase and runs it (XT89). Left: the Windows
+      side — `--target aarch64-windows` still refuses (it needs a console
+      subsystem image with imports, .pdata/.xdata: XT15-XT18), so only the
+      headers, sections and base relocations are proven, through UEFI.
 - [ ] XT15. The Windows ARM64 calling convention in nat_ir (M):
       AAPCS64 with Microsoft's differences (x18 reserved, variadic calls
       pass floats in integer registers, the frame-record rules).
@@ -336,7 +349,8 @@
       itself, then tightening the ratchet to 20480.
 - [ ] XT40. Debug info (M): DWARF custom sections (or source maps) that
       Chrome DevTools reads.
-- [ ] XT41. A CI lane per runtime (S): wasmtime, Node and a headless
+- [~] XT41. A CI lane per runtime (S): wasmtime, Node and a headless
+      Dec 4: scripts/wasm-test.sh WASM_RUNTIME=node|wasmtime|browser (scripts/wasm-browser-run.mjs: headless Chrome/Edge over DevTools, a WASI host without files); .github/workflows/wasm-runtimes.yml runs the suite in three lanes. Locally the wasm subset is 10 of 13 on all three. Left: a CI run, and two bugs it found: every panic in a `fid wasm` program recurses in pert_panic (stack exhausted), and wasmtime refuses exit codes of 126 and up (mask with 0xff).
       browser run the suite.
 - [ ] XT42. Tier 1 (S): platforms.md moves `fid wasm` to tier 1; the C
       route for wasm32-wasi becomes optional.
@@ -743,8 +757,23 @@
       "platform ios"; universal_check ok with the same fid). Left: no Mac
       or iPhone here, so nothing has run; signing and dyld for iOS are
       XT78.
-- [ ] XT78. Mach-O for iOS (M): `LC_BUILD_VERSION` with platform iOS,
+- [x] XT78. Mach-O for iOS (M): `LC_BUILD_VERSION` with platform iOS,
       minimum version, no `LC_MAIN` restrictions; dyld binds to libSystem.
+      Dec 3 (build/uefi/fid.exe): what XT77's writer produces is the whole
+      of it — `--target aarch64-ios` writes MH_EXECUTE | PIE for arm64 with
+      LC_BUILD_VERSION platform 2 (minos 15.0, sdk 17.0; aarch64-ios17.2:
+      17.2), LC_LOAD_DYLINKER /usr/lib/dyld, LC_LOAD_DYLIB
+      /usr/lib/libSystem.B.dylib as ordinal 1, LC_MAIN in __text, classic
+      LC_DYLD_INFO_ONLY opcodes (hello: 1,405 rebases, 65 binds, every one
+      to libSystem: _write, _read, _exit, _mmap, ...), the ad-hoc signature.
+      tests/nattools/xt78_ios_macho_check.sh reads it four ways, all ok:
+      scripts/macho-check.py --platform=2, tools/macho_check.fd
+      --platform=2 (the option is new), tests/nattools/xt78_macho_dump.py
+      (an independent reader that replays the bind/rebase opcodes) and
+      llvm-objdump --macho --private-headers / --bind ("platform ios",
+      65 binds from libSystem). Not proven: running it (no iPhone or
+      simulator here); a real signature is XT81, raw-system-call freedom
+      XT79 (the darwin runtime already calls libSystem only).
 - [ ] XT79. An iOS runtime (M): darwin.fd over libSystem calls only
       (iOS forbids raw system calls in App Store apps), the sandbox's paths.
 - [ ] XT80. Running on the simulator (M): `xcrun simctl spawn` runs a
@@ -769,15 +798,48 @@
 
 ## H. UEFI and freestanding for ARM64 and RISC-V (XT89-XT100)
 
-- [ ] XT89. UEFI images for ARM64 (M): PE32+ with machine 0xAA64,
+- [x] XT89. UEFI images for ARM64 (M): PE32+ with machine 0xAA64,
       subsystem EFI_APPLICATION, from the machine layer (x86-64 UEFI goes
       through pe_ir's `pe_ir_generate_uefi`).
-- [ ] XT90. UEFI images for RISC-V 64 (M): machine 0x5064.
-- [ ] XT91. A UEFI runtime for both (M): console output, memory through
+      Dec 3: `fid emit <f> --target aarch64-uefi` (or `--uefi --target
+      aarch64|arm64`; main.fd target_uefi) builds with the whole stdlib
+      through nat_ir (ng_gen_primitives_uefi) into nat_enc.fd nat_pe_efi.
+      Booted under QEMU 11.1 + edk2-aarch64-code.fd (stable202408) as
+      EFI/BOOT/BOOTAA64.EFI: all ten expected lines, then QEMU powers off
+      (tests/uefi/run_arm_rv.sh). docs/reference/uefi.md.
+- [x] XT90. UEFI images for RISC-V 64 (M): machine 0x5064.
+      Dec 3: `--target riscv64-uefi`, the same path; booted under
+      qemu-system-riscv64 -M virt + edk2-riscv-code.fd as BOOTRISCV64.EFI
+      (loaded at 0x8E277000, relocated from 0x400000): all ten lines, then
+      power-off. The entry turns sstatus.FS on (floats work).
+- [x] XT91. A UEFI runtime for both (M): console output, memory through
       boot services, `ExitBootServices`; the same API as x86-64 UEFI.
-- [ ] XT92. UEFI tests under qemu (S-M): tests/uefi/run.sh with
+      Dec 3: stdlib/linux_runtime/uefi.fd (merged for these targets only,
+      compiler.fd g_native_rt_uefi): the Linux runtime's system calls on
+      boot services — write on ConOut (UTF-8 to UCS-2, 
+ as 
+), mmap /
+      munmap on AllocatePages / FreePages (zeroed with SetMem), exit back
+      to the firmware with main's result as EFI_STATUS through the saved
+      registers (nat_uefi_return); the watchdog off; a 16 MB stack of our
+      own. For programs: uefi_system_table, uefi_image_handle, uefi_call,
+      uefi_stall, uefi_exit_boot_services (GetMemoryMap + ExitBootServices,
+      retried; print then goes to the UART) and uefi_shutdown
+      (ResetSystem). Proven on both: a Vec of 200,000 words, strings, a
+      struct, f64, ExitBootServices then printing and ResetSystem; and the
+      return path: started from the UEFI shell, the shell prints
+      `%lasterror%` = 0x3, main's result.
+- [x] XT92. UEFI tests under qemu (S-M): tests/uefi/run.sh with
       `qemu-system-aarch64` + AAVMF and `qemu-system-riscv64` + EDK2.
-- [ ] XT93. Freestanding ARM64 (`--bare --target aarch64-none`) (M):
+      Dec 3: tests/uefi/run_arm_rv.sh (FID, QEMU_DIR, FW_DIR, ARCHS):
+      a hand-written harness image per architecture first
+      (tests/uefi/efi_harness.py), then build, check_efi_nat.py, the boot
+      as the removable-media file and the shell's return path: all ok on
+      aarch64 and riscv64 (QEMU for Windows, firmware from its share/).
+      x86-64 `--uefi` (tests/uefi/run.sh) unchanged: the image is
+      byte-identical to release/fid.exe's and boots under
+      edk2-x86_64-code.fd.
+- [x] XT93. Freestanding ARM64 (`--bare --target aarch64-none`) (M):
       Dec 1, implemented and in verification: the machine layer
       takes `<arch>-none` (compiler/main.fd target_none) with no OS layer;
       nat_ir.fd ng_gen_primitives_bare writes _start (its own stack at
@@ -873,7 +935,20 @@
       print — in-flight work of the concurrent session of Dec 2; do not
       debug this in parallel with them, re-run the harness when their
       main.fd work lands.
-- [ ] XT94. Freestanding RISC-V 64 (M): `riscv64-none` with an SBI
+      Dec 3: DONE, verified under QEMU (qemu-system-aarch64 11.1 for
+      Windows, `XT_BARE_STRICT=1 bash tests/nattools/xt_bare_arm_rv_check.sh`
+      with a compiler built from the Dec 3 tree, build/xtv/fid.exe: no
+      failure, 0 skipped). test_bare_print (now with an asm! per
+      architecture under @cfg(arch)), test_bare_panic_handler and
+      test_bare_vectors byte-exact with the right exit statuses. The
+      @panic_handler never ran for three reasons: `.len()` on a global str
+      returned a wrong value (worked around in nat_panic_hook; the compiler
+      bug is BG506), the prune dropped the never-called handler (main.fd now
+      marks it is_kernel on <arch>-none), and riscv64's earlier lines were
+      pushed out of the harness's window by the hosted report. The
+      [bare-debug] prints are gone.
+
+- [x] XT94. Freestanding RISC-V 64 (M): `riscv64-none` with an SBI
       console.
       Dec 1 blueprint: the same shape as XT93 (its note) with RISC-V
       differences only: ELF machine 243, entry at 0x80200000 in S-mode
@@ -883,8 +958,27 @@
       device at 0x100000 (write code<<16|0x3333, or 0x5555 for 0). Boot
       contract in tests/nattools/xt_bare_arm_rv_check.sh, which strips
       OpenSBI's banner by comparing only the output's last lines.
-- [ ] XT95. Exception vectors (M): ARM64 vector table and RISC-V trap
+      Dec 3: DONE, verified under qemu-system-riscv64 with OpenSBI by the
+      same harness run as XT93: test_bare_print, test_bare_panic_handler and
+      test_bare_vectors byte-exact on riscv64 too. RVC compression is off
+      on bare targets (it moved labels after layout; stvec needs 4-byte
+      alignment).
+
+- [x] XT95. Exception vectors (M): ARM64 vector table and RISC-V trap
       handler through `@interrupt`, as x86's IDT setup.
+      Dec 3: DONE for synchronous exceptions, verified under QEMU on both
+      (test_bare_vectors in xt_bare_arm_rv_check.sh; x86's int3 path passes
+      in scripts/bare-qemu-test.sh). _start sets VBAR_EL1 (aarch64: a
+      2 KB-aligned 16-entry table saving x0-x30, ELR, SPSR, q0-q31,
+      dispatching on ESR_EL1's class) and stvec (riscv64, direct mode:
+      x1-x31, sepc, sstatus, f0-f31, dispatching on scause); `@interrupt(N)`
+      functions are the handlers (N = the exception class / scause); a
+      handler that returns resumes after the trapping instruction (svc:
+      already the next one; RVC: +2); anything unhandled prints "panic: CPU
+      exception <cause>, pc 0x<pc>" and exits 1. Not supported: IRQ/FIQ/
+      SError handling (reported as unhandled), saving FPSR/FPCR and fcsr,
+      nested exceptions.
+
 - [~] XT96. MMU setup helpers (M): page tables for ARM64 and Sv39/Sv48
       for RISC-V, as the x86 paging tests (test_bare_paging).
       Dec 1: stdlib/pagetable.fd exists — ARM64 4 KB-granule layout

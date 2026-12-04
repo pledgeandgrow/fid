@@ -4,7 +4,7 @@
 > Oct 23 findings still true; two new live bugs on Windows (CRLF module names, `::` file names).
 
 - **Path:** `compiler/scribe.fd`
-- **LOC:** 1,910 (2026-11-21; 989 on Nov 9; Rust `src/scribe.rs`: 881). Nov 21: the first
+- **LOC:** 2,324 (2026-12-04; 1,910 on 2026-11-21; 989 on Nov 9; Rust `src/scribe.rs`: 881). Nov 21: the first
   three findings below are fixed in the source (AD1, TL11): the module name ends at its `;`
   and is trimmed (`extract_module_name`), a page's file name is the module name with `::` as
   `_` (`scribe_page_name`), and the output directory and its parents are made first

@@ -1,7 +1,7 @@
 # File Analysis: compiler/interp.fd
 
 - **Path:** `compiler/interp.fd` — module `compiler::interp`
-- **LOC:** 14,130 (2026-11-21; 7,456 on 2026-11-09, 3,967 on 2026-10-22). `src/interp.rs`: 6,358.
+- **LOC:** 17,260 (2026-12-04; 14,130 on 2026-11-21; 7,456 on 2026-11-09, 3,967 on 2026-10-22). `src/interp.rs`: 6,358.
 - **Nov 21:** it also imports `compiler::pgo` (`run --profile`, `--trace`).
   Changed since the audit below: tasks interleave (LG11, the "Interleaved
   tasks" section of interp.fd and docs/reference/interp-tasks.md), so finding 9 and

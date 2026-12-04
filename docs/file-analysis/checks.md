@@ -9,7 +9,8 @@
 > input with id < 0, and so do ir.fd's reference list, nat_ir and pe_ir.
 > `PEIR_RANGES` is still `true`. Line numbers below are from Nov 9.
 
-**Path:** `compiler/checks.fd` — **1,332 lines** on Nov 9 (6,705 on Nov 21). Imports `ast`, `ir`.
+- **Path:** `compiler/checks.fd`
+- **LOC:** 8,296 (2026-12-04, count only; 1,332 on Nov 9, 6,705 on Nov 21). Imports `ast`, `ir`.
 
 **Role:** per-function analysis that marks operations needing no overflow
 or bounds check. `peir_unchecked_ops(f, nvals)` returns a flag per value:

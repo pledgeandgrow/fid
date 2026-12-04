@@ -4,7 +4,7 @@
 > check of competitive-roadmap OP30.
 
 - **Path:** `compiler/pgo.fd`
-- **LOC:** 444 (2026-11-21). In git since Nov 15 (1c12c26). No `module`
+- **LOC:** 458 (2026-12-04; 444 on 2026-11-21). In git since Nov 15 (1c12c26). No `module`
   line; imported as `compiler::pgo`.
 - **Role:** competitive-roadmap OP30. `fid run <file.fd> --profile <out>`
   makes the interpreter count calls and block entries and writes them

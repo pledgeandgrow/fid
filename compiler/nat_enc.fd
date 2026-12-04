@@ -1,12 +1,18 @@
-// nat_enc.fd -- machine code for the native Linux AArch64 and RISC-V 64
-// backends (release F8): a code buffer with labels and fixups, the
-// instruction encoders of both architectures, and a static ELF writer.
+// nat_enc.fd -- machine code for the machine layer's targets (release F8):
+// a code buffer with labels and fixups, the instruction encoders of
+// AArch64, RISC-V 64 (with RVC) and x86-64, and the image writers: ELF
+// (static, or with a dynamic section for C imports), PE for --nat Windows,
+// Mach-O (nat_macho) and COFF/Mach-O/ELF objects, plus DWARF line and
+// frame info.
 //
-// The code generator (compiler/nat_ir.fd) emits whole 32-bit instruction
-// words; a word whose target is a label not yet placed is recorded as a
-// fixup and patched in NatEnc_resolve once every label is known. Code and
-// data share one image, mapped read/write/execute at a fixed address
-// (NAT_IMAGE_BASE), so every reference is PC-relative or absolute within it.
+// The code generator (compiler/nat_ir.fd) emits instruction words or bytes;
+// one whose target is a label not yet placed is recorded as a fixup and
+// patched in NatEnc_resolve once every label is known (short forms only
+// when relaxation found the target in reach, TG6). Code and data form one
+// image, every reference PC-relative or absolute within it. An ELF maps the
+// code read+execute and the data read+write in two segments (W^X, TG14;
+// FID_NAT_OFF=wxsplit: one RWX segment as before) at NAT_IMAGE_BASE, or,
+// as a position-independent executable (g_nat_pie), wherever ASLR puts it.
 
 module compiler::nat_enc;
 use core;
@@ -5613,11 +5619,12 @@ fn nat_dbg_put_inl(info: &mut Vec<i64>, fi: i64, pc0: i64, flen: i64, dranges: &
     if g_nat_dbg_inl_at == 0 || fi >= g_nat_dbg_inl.len() || str_len(g_nat_dbg_inl.get(fi)) == 0 {
         return;
     }
-    var lines: Vec<str> = str_split(g_nat_dbg_inl.get(fi), "
-");
+    // BG505: escapes, not a raw newline and tab inside the literals (raw,
+    // the module's split saw one line: only the first call was written)
+    var lines: Vec<str> = str_split(g_nat_dbg_inl.get(fi), "\n");
     var j: i64 = 0;
     while j < lines.len() {
-        var p: Vec<str> = str_split(lines.get(j), "	");
+        var p: Vec<str> = str_split(lines.get(j), "\t");
         j = j + 1;
         if p.len() < 6 || p.get(0) != "I" || !HashMap_contains(g_nat_dbg_inl_at, p.get(1)) {
             continue;
@@ -10137,7 +10144,7 @@ pub fn nat_macho_object(arch: i64, e: &NatEnc, entry: i64, data_off: i64, imp_na
 // The register allocator sees an ordinary call to an unknown function
 // (every register clobbered), so the template may use any register but
 // the stack pointer, which it must leave as it found it. x86-64 templates
-// are encoded by pe_ir_stubs's pe_asm_encode (the bare builds' encoder);
+// are encoded by asm_x86.fd's pe_asm_encode (the bare builds' encoder);
 // AArch64 and RISC-V templates by nat_asm_encode below.
 // ===========================================================================
 

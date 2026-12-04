@@ -1,0 +1,40 @@
+// Sampling request parameters reach the real server engine.
+use llm;
+use openai_server;
+use tokenizer;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn main() -> i64 {
+    val path: str = "tests/ml/data/llm/toy2";
+    val target: LlmHandle = llm_load(path);
+    oai_engine_load(path);
+    val prompt: str = "abc";
+    val ids: Vec<i64> = tokenizer_encode_ids(&target.tok, prompt);
+    val expected_ids: Vec<i64> = llm_greedy_kv(&target.model, ids, 6, -1);
+    var generated: Vec<i64> = Vec::new();
+    var i: i64 = ids.len();
+    while i < expected_ids.len() {
+        generated.push(expected_ids.get(i));
+        i = i + 1;
+    }
+    val expected: str = tokenizer_decode(&target.tok, generated);
+
+    val greedy: OaiGen = oai_generate_sampled(prompt, 6, 0.0, 1.0, 91);
+    val actual: str = str_join(greedy.words, "");
+    if actual != expected {
+        print("expected=[" + expected + "] actual=[" + actual + "]\n");
+    }
+    expect(actual == expected, "temperature zero exactly matches greedy ids");
+
+    val first: OaiGen = oai_generate_sampled(prompt, 6, 0.8, 0.9, 12345);
+    val second: OaiGen = oai_generate_sampled(prompt, 6, 0.8, 0.9, 12345);
+    expect(str_join(first.words, "") == str_join(second.words, ""), "same seed is deterministic");
+    print("PASS openai_sampling\n");
+    return 0;
+}

@@ -807,7 +807,7 @@ use http with { Net };
 | `@medical` | `@no-alloc` + `@no-recursion` + `@no-unbounded` + `@no-panic` + `@requires-audit`; a set of checks, not certification |
 | `@linear` | Struct type is linear (must be consumed) |
 | `@send` | Struct can be sent between threads; a struct of `@send` fields is `@send` |
-| `@sync` | Recorded; no check reads it |
+| `@sync` | Recorded (`TypeChecker_is_sync_type` reads it, but no check calls that yet): changes nothing |
 
 Further safety rules: `@no-alloc` (sees `.push()`, `Vec::new()`, string `+`),
 `@no-recursion`, `@no-unbounded`, `@no-indirect` (no calls through function
@@ -1313,26 +1313,13 @@ not depend on any stdlib functions. Bare metal is experimental: `emit --bare`
 builds through pe_ir (`PeirGen_gen_bare_runtime`), and the Bare-metal CI
 lane boots a `--bare` Multiboot kernel under QEMU.
 
-### `@cpu_local` Variables (Per-CPU Data)
+### Per-CPU and per-thread data
 
-Not available in `fid`: `@cpu_local` is valid only on globals, and globals
-cannot carry annotations, so no pass reads it. The design (from the Rust PE
-emitter) is per-CPU storage accessed via the GS segment register:
-
-```
-@cpu_local var current_task: i64 = 0;
-@cpu_local var cpu_stack: *mut u8 = 0;
-@cpu_local var cpu_id: i32 = 0;
-
-fn schedule() {
-    // Access uses GS-relative addressing: lea rax, [gs:offset]
-    current_task = pick_next_task();
-}
-```
-
-The GS segment base is set per-CPU via `WRMSR(0xC0000101, base)`.
-Each cpu_local variable gets a unique offset starting at 0x1000
-(0x0000-0x0FFF reserved for per-CPU control block).
+`@cpu_local` (per-CPU storage through the GS segment, a design of the Rust
+PE emitter that no `fid` pass ever read) was removed (CN79): it is rejected
+with a message saying what to write. For a value of each thread, write
+`@thread_local var x: i64 = 0;` (reference §2.7, §10.6); per-CPU data of
+kernel code is a table indexed by the CPU's number.
 
 ### UEFI Boot Services
 

@@ -79,8 +79,7 @@ use compiler::ast;
 use compiler::checks;
 use compiler::mir;
 use compiler::nat_ir;
-// FC66: pe_persist_key / pe_persist_word (nat_ir imports it already)
-use compiler::pe_ir_stubs;
+// FC66: pe_persist_key / pe_persist_word are in checks (FC9)
 // WASM value types
 const WT_I32: i64 = 0x7F;
 const WT_I64: i64 = 0x7E;
@@ -789,6 +788,11 @@ fn wg_prim_params(name: str) -> i64 {
     if name == "nat_wasm_zero" {
         return 2;
     }
+    // XT93: no @panic_handler under WASI: 0, so pert_panic reports and
+    // exits (unresolved, the call recursed until the stack ran out)
+    if name == "nat_panic_hook" {
+        return 0;
+    }
     if name == "nat_c_sqrt" || name == "nat_c_fabs" || name == "nat_c_floor" || name == "nat_c_ceil" || name == "nat_c_trunc" || name == "nat_c_round" {
         return 1;
     }
@@ -1204,6 +1208,39 @@ fn wg_unchecked(g: &WasmGen, id: i64) -> bool {
 /// extra ones dropped, missing ones 0 (WASM checks arity, machine code
 /// does not). Without a definition: a trap. Leaves its i64 result.
 fn wg_call_named(g: &mut WasmGen, name: str, pushed: i64) {
+    // The one-instruction nat_c_* float primitives at the call site: no
+    // call, and the primitive's own body is never queued (nat_c_round
+    // stays a call: its sequence takes locals). f64 travels as its i64
+    // bits, as in the primitive bodies (wg_gen_primitive).
+    if name == "nat_c_sqrt" || name == "nat_c_fabs" || name == "nat_c_floor" || name == "nat_c_ceil" || name == "nat_c_trunc" {
+        var kp: i64 = pushed;
+        while kp > 1 {
+            w(g, 0x1A);
+            kp = kp - 1;
+        }
+        while kp < 1 {
+            wi64(g, 0);
+            kp = kp + 1;
+        }
+        w(g, 0xBF);
+        if name == "nat_c_sqrt" {
+            w(g, 0x9F);
+        }
+        if name == "nat_c_fabs" {
+            w(g, 0x99);
+        }
+        if name == "nat_c_floor" {
+            w(g, 0x9C);
+        }
+        if name == "nat_c_ceil" {
+            w(g, 0x9B);
+        }
+        if name == "nat_c_trunc" {
+            w(g, 0x9D);
+        }
+        w(g, 0xBD);
+        return;
+    }
     var f: i64 = wg_fn_ref(g, name);
     if f < 0 {
         wg_unresolved(g, name);
@@ -1351,8 +1388,17 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
                 if c == "<ind>" {
                     edges.push(ind);
                     enames.push("<ind>");
-                } else if c == "nat_ctx_swap" || c == "nat_call_fn" || c == "nat_clone_thread" {
+                } else if c == "nat_ctx_swap" {
                     edges.push(seed);
+                    enames.push(c);
+                } else if c == "nat_call_fn" || c == "nat_clone_thread" {
+                    // an indirect call (a task's or thread's body, a panic
+                    // hook, a comparator): as dangerous as the swap-reaching
+                    // functions whose addresses the program takes (ind), not
+                    // unconditionally contaminating. A numeric program that
+                    // never references such a function no longer gets the
+                    // switch loop only because panic reaches nat_call_fn.
+                    edges.push(ind);
                     enames.push(c);
                 } else if HashMap_contains(idx, c) {
                     edges.push(HashMap_get(idx, c) - 1);
@@ -1412,8 +1458,13 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
         fi = fi + 1;
     }
     HashMap_insert(g.as_set, "nat_ctx_swap", 1);
-    HashMap_insert(g.as_set, "nat_call_fn", 1);
-    HashMap_insert(g.as_set, "nat_clone_thread", 1);
+    // nat_call_fn / nat_clone_thread contaminate their callers only when an
+    // indirect call can reach a swap in this program (g.as_ind); otherwise
+    // the panic hook's nat_call_fn must not force the machinery everywhere
+    if g.as_ind {
+        HashMap_insert(g.as_set, "nat_call_fn", 1);
+        HashMap_insert(g.as_set, "nat_clone_thread", 1);
+    }
     // XT38 diagnostics (FID_NAT_ON=vzdump): the edges that contaminate
     // each function — the first contaminated callee per edge
     if str_contains("," + wg_env("FID_NAT_ON") + ",", ",vzdump,") {
@@ -4275,12 +4326,6 @@ fn wg_inst_ids(inst: Inst, out: &mut Vec<i64>) {
         Inst::FloatToInt(v, _, _) => {
             out.push(v);
         }
-        Inst::TryUnwrap(a, b, c, d) => {
-            out.push(a);
-            out.push(b);
-            out.push(c);
-            out.push(d);
-        }
         Inst::Print(v, _) => {
             out.push(v);
         }
@@ -5097,8 +5142,6 @@ fn wg_gen_inst(g: &mut WasmGen, id: i64, inst: Inst, last: bool, func: &IrFuncti
             bargs.push(v);
             wg_call_builtin(g, pe_ir_autograd_builtin(inst), &bargs);
             w(g, 0x1A);
-        }
-        Inst::TryUnwrap(_, _, _, _) => {
         }
         Inst::Asm(_, _, _, _) => {
             // A WASI program runs no inline assembly (as on the C path)
@@ -6733,6 +6776,10 @@ fn wg_gen_start(g: &mut WasmGen, exit_ix: i64) {
     wlget(g, 0);
     if exit_ix >= 0 {
         wwrap(g);
+        // XT41: the status a native process reports (its low byte);
+        // wasmtime refuses 126 and up as "invalid exit status"
+        wi32(g, 255);
+        w(g, 0x71);
         wcall(g, exit_ix);
     } else {
         w(g, 0x1A);

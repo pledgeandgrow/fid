@@ -1511,10 +1511,28 @@ pub fn aw_effecthandler(b: &mut AwBuf, h: EffectHandler) {
     aw_str(b, h.op);
     aw_strs(b, h.params);
     aw_stmts(b, h.body);
+    // CN69 (version 4): the written types of the parameters and the value
+    aw_i64(b, h.ptypes.len());
+    var i: i64 = 0;
+    while i < h.ptypes.len() {
+        aw_type(b, h.ptypes.get(i));
+        i = i + 1;
+    }
+    aw_type(b, h.ret);
 }
 
 pub fn ar_effecthandler(r: &mut ArBuf) -> EffectHandler {
-    return EffectHandler_new(ar_str(r), ar_str(r), ar_strs(r), ar_stmts(r));
+    var h: EffectHandler = EffectHandler_new(ar_str(r), ar_str(r), ar_strs(r), ar_stmts(r));
+    var n: i64 = ar_i64(r);
+    var ptys: Vec<Type> = Vec::new();
+    var i: i64 = 0;
+    while i < n && r.ok {
+        ptys.push(ar_type(r));
+        i = i + 1;
+    }
+    h.ptypes = ptys;
+    h.ret = ar_type(r);
+    return h;
 }
 
 pub fn aw_selectcases(b: &mut AwBuf, v: Vec<SelectCase>) {
@@ -2092,10 +2110,14 @@ pub fn aw_globalvar(b: &mut AwBuf, d: GlobalVar) {
     aw_type(b, d.ty);
     aw_expr(b, d.init);
     aw_bool(b, d.is_pub);
+    // CN79 (version 4): `@thread_local`
+    aw_bool(b, d.is_thread_local);
 }
 
 pub fn ar_globalvar(r: &mut ArBuf) -> GlobalVar {
-    return GlobalVar_new(ar_str(r), ar_type(r), ar_expr(r), ar_bool(r));
+    var g: GlobalVar = GlobalVar_new(ar_str(r), ar_type(r), ar_expr(r), ar_bool(r));
+    g.is_thread_local = ar_bool(r);
+    return g;
 }
 
 pub fn aw_typealias(b: &mut AwBuf, d: TypeAlias) {
@@ -2670,8 +2692,8 @@ pub fn ast_ser_program(p: Program) -> Vec<i64> {
     };
     aw_i64(&mut b, 4473414);
     // "FID" magic (versioned below)
-    aw_i64(&mut b, 3);
-    // format version (3: Func.line, TL2)
+    aw_i64(&mut b, 4);
+    // format version (3: Func.line, TL2; 4: GlobalVar.thread_local, CN79)
     aw_program(&mut b, p);
     return b.bytes;
 }
@@ -2683,7 +2705,7 @@ pub fn ast_deser_program(v: Vec<i64>) -> Program {
     };
     var magic: i64 = ar_i64(&mut r);
     var ver: i64 = ar_i64(&mut r);
-    if magic != 4473414 || ver != 3 {
+    if magic != 4473414 || ver != 4 {
         r.ok = false;
         return program_new();
     }
@@ -2700,7 +2722,7 @@ pub fn ast_deser_ok(v: Vec<i64>) -> bool {
     };
     var magic: i64 = ar_i64(&mut r);
     var ver: i64 = ar_i64(&mut r);
-    return magic == 4473414 && ver == 3 && r.ok;
+    return magic == 4473414 && ver == 4 && r.ok;
 }
 
 pub fn awbuf_new() -> AwBuf {

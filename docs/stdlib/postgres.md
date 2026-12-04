@@ -1180,7 +1180,7 @@ Run SQL with the simple query protocol: one or more statements, no
 parameters. Never put outside input in `sql`: use pg_query_params.
 
 ```fides
-pub fn pg_query(c: &PgConn, sql: str) -> PgResult {
+pub fn pg_query(c: &PgConn, sql_t: SQLString) -> PgResult {
 ```
 
 **Parameters:**
@@ -1241,7 +1241,7 @@ Run one statement with parameters `$1`, `$2`, ... bound to `params`
 go through the SQL text.
 
 ```fides
-pub fn pg_query_params(c: &PgConn, sql: str, params: Vec<str>) -> PgResult {
+pub fn pg_query_params(c: &PgConn, sql_t: SQLString, params: Vec<str>) -> PgResult {
 ```
 
 **Parameters:**
@@ -1262,7 +1262,7 @@ pg_query_params where `nulls[i]` true binds `$<i+1>` as SQL NULL (the
 text in params[i] is then ignored).
 
 ```fides
-pub fn pg_query_params_nulls(c: &PgConn, sql: str, params: Vec<str>, nulls: Vec<bool>) -> PgResult {
+pub fn pg_query_params_nulls(c: &PgConn, sql_t: SQLString, params: Vec<str>, nulls: Vec<bool>) -> PgResult {
 ```
 
 **Parameters:**
@@ -1283,7 +1283,7 @@ pub fn pg_query_params_nulls(c: &PgConn, sql: str, params: Vec<str>, nulls: Vec<
 Run a statement for its effect: the rows it changed, -1 on an error.
 
 ```fides
-pub fn pg_exec(c: &PgConn, sql: str) -> i64 {
+pub fn pg_exec(c: &PgConn, sql: SQLString) -> i64 {
 ```
 
 **Parameters:**

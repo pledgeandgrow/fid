@@ -1,0 +1,47 @@
+// AI49: one call to load a model. The architecture table accepts the
+// implemented llama-family layouts and refuses what is missing by name;
+// llm_load on the toy2 fixture loads config, tokenizer and weights, then
+// generates greedily.
+
+use llm;
+use tokenizer;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn main() -> i64 {
+    // The architecture table: implemented layouts are accepted, the rest
+    // are refused naming what is missing.
+    expect(str_len(llm_arch_problem("LlamaForCausalLM")) == 0, "llama accepted");
+    expect(str_len(llm_arch_problem("MistralForCausalLM")) == 0, "mistral accepted");
+    expect(str_len(llm_arch_problem("Qwen2ForCausalLM")) == 0, "qwen2 accepted");
+    expect(str_contains(llm_arch_problem("Qwen3ForCausalLM"), "qk-norm"), "qwen3 names qk-norm");
+    expect(str_contains(llm_arch_problem("Phi3ForCausalLM"), "qkv"), "phi3 names fused qkv");
+    expect(str_contains(llm_arch_problem("Gemma2ForCausalLM"), "gemma2"), "gemma2 named");
+    expect(str_contains(llm_arch_problem("Gemma3ForCausalLM"), "gemma3"), "gemma3 named");
+    expect(str_contains(llm_arch_problem("GPT2LMHeadModel"), "gpt-2"), "gpt-2 named");
+    expect(str_contains(llm_arch_problem("MambaForCausalLM"), "unknown architecture"), "unknown named");
+    print("table ok\n");
+
+    // One call: detect format, validate architecture, wire the tokenizer,
+    // load the weights.
+    var h: LlmHandle = llm_load("tests/ml/data/llm/toy2");
+    expect(str_equal(h.arch, "Qwen2ForCausalLM"), "arch reported");
+    expect(str_equal(h.format, "safetensors"), "format detected");
+    expect(h.model.layers.len() == 2, "two layers loaded");
+    expect(h.tok.ok, "tokenizer wired");
+
+    // Generate greedily from an encoded prompt.
+    val ids: Vec<i64> = tokenizer_encode_ids(&h.tok, "abc");
+    expect(ids.len() == 3, "prompt encodes to 3 tokens");
+    val out: Vec<i64> = llm_greedy(&h.model, ids, 4, 0);
+    expect(out.len() >= 3, "generation keeps the prompt");
+    print("load+generate ok, out len " + int_to_str(out.len()) + "\n");
+
+    print("PASS llm_load\n");
+    return 0;
+}

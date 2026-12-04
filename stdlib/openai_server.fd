@@ -82,12 +82,13 @@ use string;
 use encoding;
 use http;
 use json;
+use llm;
 use metrics;
 use signal;
 use simd;
 use sse;
 use task;
-use tcp_local;
+use tokenizer;
 use trace;
 
 // ─── Configuration ──────────────────────────────────────────────────────
@@ -206,18 +207,21 @@ fn oai_codes() -> Vec<i64> {
 }
 
 fn oai_code_index(code: i64) -> i64 {
-    val cs: Vec<i64> = oai_codes();
-    var i: i64 = 0;
-    while i < cs.len() {
-        if cs.get(i) == code {
-            return i;
-        }
-        i = i + 1;
-    }
+    if code == 200 { return 0; }
+    if code == 400 { return 1; }
+    if code == 401 { return 2; }
+    if code == 404 { return 3; }
+    if code == 405 { return 4; }
+    if code == 408 { return 5; }
+    if code == 413 { return 6; }
+    if code == 429 { return 7; }
+    if code == 500 { return 8; }
+    if code == 503 { return 9; }
+    if code == 504 { return 10; }
     return OAI_NS - 1;
 }
 
-/// The histogram's upper bounds (ms).
+/// The histogram's upper bounds (ms), used when rendering /metrics.
 pub fn oai_latency_bounds() -> Vec<i64> {
     var v: Vec<i64> = Vec::new();
     v.push(1);
@@ -235,19 +239,27 @@ pub fn oai_latency_bounds() -> Vec<i64> {
     return v;
 }
 
+fn oai_latency_bucket(ms: i64) -> i64 {
+    if ms <= 1 { return 0; }
+    if ms <= 2 { return 1; }
+    if ms <= 5 { return 2; }
+    if ms <= 10 { return 3; }
+    if ms <= 25 { return 4; }
+    if ms <= 50 { return 5; }
+    if ms <= 100 { return 6; }
+    if ms <= 250 { return 7; }
+    if ms <= 500 { return 8; }
+    if ms <= 1000 { return 9; }
+    if ms <= 2500 { return 10; }
+    if ms <= 10000 { return 11; }
+    return OAI_NB - 1;
+}
+
 fn oai_record(e: i64, code: i64, ms: i64) {
     oai_add(OAI_W_REQUESTS, 1);
     oai_add(OAI_W_COUNTS + e * OAI_NS + oai_code_index(code), 1);
     val base: i64 = OAI_W_HIST + e * (OAI_NB + 2);
-    val b: Vec<i64> = oai_latency_bounds();
-    var i: i64 = 0;
-    while i < OAI_NB {
-        if ms <= b.get(i) {
-            oai_add(base + i, 1);
-            i = OAI_NB;
-        }
-        i = i + 1;
-    }
+    oai_add(base + oai_latency_bucket(ms), 1);
     oai_add(base + OAI_NB, 1);
     oai_add(base + OAI_NB + 1, ms);
 }
@@ -325,6 +337,76 @@ pub fn oai_shutdown() {
 
 fn oai_stopping() -> bool {
     return oai_get(OAI_W_SHUT) != 0;
+}
+
+// ─── The real engine ────────────────────────────────────────────────────
+//
+// A loaded model (AI49) behind a module global, as g_cfg is. When it is
+// loaded oai_generate runs it instead of the stub: the prompt is encoded
+// with the model's own tokenizer, generated greedily with the KV cache
+// and decoded; the words of OaiGen are incremental text pieces like the stub's,
+// so streaming sends piece by piece. The weights are only read during
+// generation (the per-request cache is local), so concurrent requests
+// share them; on this machine a real decode step is seconds, which makes
+// the request timeout the practical concurrency.
+
+var g_eng: LlmHandle = llm_empty_handle();
+var g_eng_on: bool = false;
+
+/// Load the engine's model (once, before serving); the chat completions
+/// and completions endpoints run it. Panics as llm_load does when the
+/// directory is not a model.
+pub fn oai_engine_load(dir: str) {
+    g_eng = llm_load(dir);
+    g_eng_on = true;
+}
+
+fn llm_empty_handle() -> LlmHandle {
+    var cfg: LlmConfig = LlmConfig {
+        vocab_size: 0, hidden_size: 0, intermediate_size: 0, num_hidden_layers: 0, num_attention_heads: 0, num_key_value_heads: 0, head_dim: 0, max_position_embeddings: 0, rope_theta: 10000.0, rms_norm_eps: 0.00001, tie_word_embeddings: false, attention_bias: false,
+    };
+    return LlmHandle {
+        model: LlmModel { cfg: cfg, weights: Vec::new(), embed: llm_tensor_empty(), layers: Vec::new(), final_ln: llm_tensor_empty(), lm_head: llm_tensor_empty() },
+        tok: tok_empty(),
+        arch: "",
+        format: "",
+    };
+}
+
+/// The engine's completion of a prompt: greedy, at most max_tokens,
+/// decoded piece by piece. The ids after the prompt are the completion;
+/// natural_stop when eos ended it. A token's text is the decode of the
+/// output so far minus the decode before it, so multi-byte characters
+/// survive token boundaries.
+fn oai_engine_generate(prompt: str, max_tokens: i64, temperature: f64, top_p: f64, seed: i64) -> OaiGen {
+    val ids: Vec<i64> = tokenizer_encode_ids(&g_eng.tok, prompt);
+    var eos: i64 = -1;
+    if str_equal(g_eng.arch, "qwen2") || str_equal(g_eng.format, "gguf") {
+        eos = 151645;
+    }
+    var cfg: SamplingConfig = sampling_config_default();
+    cfg.temperature = temperature;
+    cfg.top_p = top_p;
+    var sampler: Sampler = sampler_new(cfg, seed);
+    val out: Vec<i64> = llm_generate(&g_eng.model, ids, max_tokens, eos, &mut sampler);
+    var words: Vec<str> = Vec::new();
+    var sofar: str = "";
+    var natural: bool = out.len() < ids.len() + max_tokens;
+    var i: i64 = ids.len();
+    while i < out.len() {
+        var piece: Vec<i64> = Vec::new();
+        var j: i64 = ids.len();
+        while j <= i {
+            piece.push(out.get(j));
+            j = j + 1;
+        }
+        val whole: str = tokenizer_decode(&g_eng.tok, piece);
+        var w: str = str_slice(whole, str_len(sofar), str_len(whole));
+        sofar = whole;
+        words.push(w);
+        i = i + 1;
+    }
+    return OaiGen { words: words, natural_stop: natural };
 }
 
 // ─── The stub model ─────────────────────────────────────────────────────
@@ -405,9 +487,7 @@ fn oai_mix(x: i64) -> i64 {
     return z ^ ((z >> 31) & 8589934591);
 }
 
-fn oai_vocab() -> Vec<str> {
-    return str_split("the of plant line pump flow runs steady and model answers with a deterministic stub reply from fides server tokens stream here every word comes in order so tests can check them later on local machine data value signal check works well today", " ");
-}
+var g_oai_vocab: Vec<str> = str_split("the of plant line pump flow runs steady and model answers with a deterministic stub reply from fides server tokens stream here every word comes in order so tests can check them later on local machine data value signal check works well today", " ");
 
 /// The stub's completion of a prompt: the words it would write, at most
 /// `max_tokens` of them (each word one token, with a space before all but
@@ -418,8 +498,7 @@ pub struct OaiGen {
     pub natural_stop: bool,
 }
 
-pub fn oai_generate(prompt: str, max_tokens: i64) -> OaiGen {
-    val vocab: Vec<str> = oai_vocab();
+fn oai_stub_generate(prompt: str, max_tokens: i64) -> OaiGen {
     var h: i64 = oai_mix(oai_hash(prompt));
     // the stub's own length: 6 to 21 words
     val own: i64 = 6 + ((h >> 8) & 15);
@@ -427,7 +506,7 @@ pub fn oai_generate(prompt: str, max_tokens: i64) -> OaiGen {
     var i: i64 = 0;
     while i < own && i < max_tokens {
         h = oai_mix(h + i);
-        var w: str = vocab.get(((h >> 16) & 1048575) % vocab.len());
+        var w: str = g_oai_vocab.get(((h >> 16) & 1048575) % g_oai_vocab.len());
         if i > 0 {
             w = " " + w;
         }
@@ -438,6 +517,22 @@ pub fn oai_generate(prompt: str, max_tokens: i64) -> OaiGen {
         i = i + 1;
     }
     return OaiGen { words: words, natural_stop: own <= max_tokens };
+}
+
+/// Sample the loaded model; the stub remains deterministic for API tests.
+pub fn oai_generate_sampled(prompt: str, max_tokens: i64, temperature: f64, top_p: f64, seed: i64) -> OaiGen {
+    if g_eng_on {
+        return oai_engine_generate(prompt, max_tokens, temperature, top_p, seed);
+    }
+    return oai_stub_generate(prompt, max_tokens);
+}
+
+/// Backwards-compatible greedy API.
+pub fn oai_generate(prompt: str, max_tokens: i64) -> OaiGen {
+    if g_eng_on {
+        return oai_engine_generate(prompt, max_tokens, 0.0, 1.0, 0);
+    }
+    return oai_stub_generate(prompt, max_tokens);
 }
 
 // sqrt by Newton's method from the halved exponent (no libm: the module
@@ -694,8 +789,8 @@ struct OaiChoice {
 
 // Generate (non-streamed) with the stub, the token pacing and the deadline
 // `deadline_ms` (a clock reading; 0: none).
-fn oai_complete(prompt: str, max_tokens: i64, stops: &Vec<str>, deadline_ms: i64) -> OaiChoice {
-    val g: OaiGen = oai_generate(prompt, max_tokens);
+fn oai_complete(prompt: str, max_tokens: i64, stops: &Vec<str>, deadline_ms: i64, temperature: f64, top_p: f64, seed: i64) -> OaiChoice {
+    val g: OaiGen = oai_generate_sampled(prompt, max_tokens, temperature, top_p, seed);
     var text: str = "";
     var n: i64 = 0;
     var i: i64 = 0;
@@ -816,6 +911,9 @@ struct OaiGenReq {
     model: str,
     n: i64,
     max_tokens: i64,
+    temperature: f64,
+    top_p: f64,
+    seed: i64,
     stream: bool,
     include_usage: bool,
     stops: Vec<str>,
@@ -847,7 +945,7 @@ fn oai_stream(c: i64, chat: bool, id: str, model: str, created: i64, prompts: Ve
         if chat {
             ok = http_conn_write(c, oai_chunk(pre + "{\"index\":" + int_to_str(ci) + ",\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"logprobs\":null,\"finish_reason\":null}]}"));
         }
-        val g: OaiGen = oai_generate(prompt + "#" + int_to_str(ci / prompts.len()), gr.max_tokens);
+        val g: OaiGen = oai_generate_sampled(prompt + "#" + int_to_str(ci / prompts.len()), gr.max_tokens, gr.temperature, gr.top_p, gr.seed + ci);
         var text: str = "";
         var finish: str = "length";
         if g.natural_stop {
@@ -940,6 +1038,39 @@ fn oai_gen_checks(c: i64, d: &JsonDoc, root: i64, chat: bool, prompt_tokens: i64
         return oai_too_long(c, prompt_tokens, mt, what, close);
     }
     gr.max_tokens = mt;
+    var temperature: f64 = 1.0;
+    val temp_node: i64 = jd_get(d, root, "temperature");
+    if temp_node >= 0 && !jd_is_null(d, temp_node) {
+        if jd_kind(d, temp_node) != JSON_NUMBER {
+            return oai_bad(c, "Invalid type for 'temperature': expected a number.", "temperature", close);
+        }
+        temperature = jd_num(d, temp_node, 1.0);
+        if temperature < 0.0 || temperature > 2.0 {
+            return oai_bad(c, "Invalid 'temperature': expected a number from 0 to 2.", "temperature", close);
+        }
+    }
+    var top_p: f64 = 1.0;
+    val top_p_node: i64 = jd_get(d, root, "top_p");
+    if top_p_node >= 0 && !jd_is_null(d, top_p_node) {
+        if jd_kind(d, top_p_node) != JSON_NUMBER {
+            return oai_bad(c, "Invalid type for 'top_p': expected a number.", "top_p", close);
+        }
+        top_p = jd_num(d, top_p_node, 1.0);
+        if top_p <= 0.0 || top_p > 1.0 {
+            return oai_bad(c, "Invalid 'top_p': expected a number greater than 0 and at most 1.", "top_p", close);
+        }
+    }
+    var seed: i64 = p_clock_now_ms() ^ oai_get(OAI_W_ID);
+    val seed_node: i64 = jd_get(d, root, "seed");
+    if seed_node >= 0 && !jd_is_null(d, seed_node) {
+        seed = oai_uint(d, seed_node, -1);
+        if seed < 0 {
+            return oai_bad(c, "Invalid 'seed': expected a non-negative integer.", "seed", close);
+        }
+    }
+    gr.temperature = temperature;
+    gr.top_p = top_p;
+    gr.seed = seed;
     val st: OaiStops = oai_stops(d, jd_get(d, root, "stop"));
     if !st.ok {
         return oai_bad(c, "Invalid 'stop': expected a string or an array of at most 4 strings.", "stop", close);
@@ -1005,7 +1136,7 @@ fn oai_chat(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     if str_len(p.error) > 0 {
         return oai_bad(c, p.error, p.param, close);
     }
-    var gr: OaiGenReq = OaiGenReq { status: -1, model: model, n: 1, max_tokens: 0, stream: false, include_usage: false, stops: Vec::new() };
+    var gr: OaiGenReq = OaiGenReq { status: -1, model: model, n: 1, max_tokens: 0, temperature: 1.0, top_p: 1.0, seed: 0, stream: false, include_usage: false, stops: Vec::new() };
     val ck: OaiOut = oai_gen_checks(c, &d, root, true, p.tokens, &mut gr, close);
     if ck.status >= 0 {
         return ck;
@@ -1029,7 +1160,7 @@ fn oai_chat(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     var completion: i64 = 0;
     var i: i64 = 0;
     while i < gr.n {
-        val ch: OaiChoice = oai_complete(p.text + "#" + int_to_str(i), gr.max_tokens, &gr.stops, deadline);
+        val ch: OaiChoice = oai_complete(p.text + "#" + int_to_str(i), gr.max_tokens, &gr.stops, deadline, gr.temperature, gr.top_p, gr.seed + i);
         if ch.timed_out {
             oai_add(OAI_W_TIMEOUTS, 1);
             trace_span_end(span, "openai.generate", "chat timeout", false);
@@ -1091,7 +1222,7 @@ fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
         }
         k = k + 1;
     }
-    var gr: OaiGenReq = OaiGenReq { status: -1, model: model, n: 1, max_tokens: 0, stream: false, include_usage: false, stops: Vec::new() };
+    var gr: OaiGenReq = OaiGenReq { status: -1, model: model, n: 1, max_tokens: 0, temperature: 1.0, top_p: 1.0, seed: 0, stream: false, include_usage: false, stops: Vec::new() };
     val ck: OaiOut = oai_gen_checks(c, &d, root, false, longest, &mut gr, close);
     if ck.status >= 0 {
         return ck;
@@ -1118,7 +1249,7 @@ fn oai_completions(c: i64, req: HttpRequest, close: bool) -> OaiOut {
     var i: i64 = 0;
     while i < gr2.n {
         val prompt: str = prompts.get(i % prompts.len());
-        val ch: OaiChoice = oai_complete(prompt + "#" + int_to_str(i / prompts.len()), gr.max_tokens, &gr.stops, deadline);
+        val ch: OaiChoice = oai_complete(prompt + "#" + int_to_str(i / prompts.len()), gr.max_tokens, &gr.stops, deadline, gr.temperature, gr.top_p, gr.seed + i);
         if ch.timed_out {
             oai_add(OAI_W_TIMEOUTS, 1);
             trace_span_end(span, "openai.generate", "completions timeout", false);

@@ -1069,6 +1069,19 @@ pub fn subst_expr(expr: Expr, subst: Vec<SubstEntry>, renames: Vec<RenameEntry>,
                 OptType::None => {
                 }
             }
+            // CN18 (N1): a renamed function read as a value
+            // (`http_serve(port, handle_request)`) follows its rename when
+            // cc_rename_funcs (compiler.fd) asks, unless the function binds
+            // the name itself (a parameter or a local)
+            if g_mono_rename_idents && !mono_str_in(g_mono_rename_bound, s) {
+                match rename_get(renames, s) {
+                    OptStr::Some(ri) => {
+                        return Expr::Ident(ri);
+                    }
+                    OptStr::None => {
+                    }
+                }
+            }
             return Expr::Ident(s);
         }
         Expr::IntLit(n) => {
@@ -1579,7 +1592,14 @@ fn subst_stmt_part2(stmt: Stmt, subst: Vec<SubstEntry>, renames: Vec<RenameEntry
                     new_h_body.push(subst_stmt(h.body.get(k), subst, renames, method_renames));
                     k = k + 1;
                 }
-                new_handlers.push(EffectHandler_new(h.effect, h.op, h.params, new_h_body));
+                // CN69: the written types, with the type arguments put in
+                var new_ptys: Vec<Type> = Vec::new();
+                var pk: i64 = 0;
+                while pk < h.ptypes.len() {
+                    new_ptys.push(subst_type(h.ptypes.get(pk), subst));
+                    pk = pk + 1;
+                }
+                new_handlers.push(EffectHandler_new_typed(h.effect, h.op, h.params, new_ptys, subst_type(h.ret, subst), new_h_body));
                 j = j + 1;
             }
             return Stmt::Handle(new_body, new_handlers, line);
@@ -2435,6 +2455,28 @@ var g_mono_pack_todo_of: Vec<i64> = Vec::new();
 // while a clone's body is written out (subst_expr / subst_stmt): the pack
 // parameter ("" = none), its element type parameter, its element count
 var g_mono_pack_var: str = "";
+// CN18 (N1): while compiler.fd cc_rename_funcs writes a function out, a
+// name read as a value is renamed too (subst_expr), except the names the
+// function binds (its parameters and locals)
+var g_mono_rename_idents: bool = false;
+var g_mono_rename_bound: Vec<str> = Vec::new();
+
+pub fn mono_str_in(v: Vec<str>, s: str) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) == s {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// CN18: set by compiler.fd cc_rename_funcs around its subst_stmt calls
+pub fn mono_set_rename_idents(on: bool, bound: Vec<str>) {
+    g_mono_rename_idents = on;
+    g_mono_rename_bound = bound;
+}
 var g_mono_pack_tp: str = "";
 var g_mono_pack_n: i64 = 0;
 // the pack function whose clone is being written out (for its errors), and
@@ -3453,7 +3495,7 @@ fn mn_emit_globals(globals: Vec<GlobalVar>) -> Vec<GlobalVar> {
     }
     if !have {
         out.push(GlobalVar {
-            name: "__emit_seq", ty: Type::I64, init: Expr::IntLit(0), is_pub: false
+            name: "__emit_seq", ty: Type::I64, init: Expr::IntLit(0), is_pub: false, is_thread_local: false
         });
     }
     return out;
@@ -4314,7 +4356,7 @@ pub fn fixup_generic_calls_stmt(stmt: Stmt, generics: GenericFuncMap, gm: Generi
             while hi < handlers.len() {
                 var h: EffectHandler = handlers.get(hi);
                 nh.push(EffectHandler {
-                    effect: h.effect, op: h.op, params: h.params, body: fixup_generic_calls(h.body, generics, gm, current_func)
+                    effect: h.effect, op: h.op, params: h.params, body: fixup_generic_calls(h.body, generics, gm, current_func), ptypes: h.ptypes, ret: h.ret
                 });
                 hi = hi + 1;
             }

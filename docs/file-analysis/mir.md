@@ -4,7 +4,7 @@
 > check of llvm-roadmap MI1.
 
 - **Path:** `compiler/mir.fd`
-- **LOC:** 1,579 (2026-11-21). In git since Nov 19 (49fb2b9); before that
+- **LOC:** 1,626 (2026-12-04; 1,579 on 2026-11-21). In git since Nov 19 (49fb2b9); before that
   the same code was inside `nat_ir.fd`.
 - **Role:** llvm-roadmap MI1. The MIR with no target in it: the operation
   codes (`MO_*`) and operand kinds (`NCC_*`, `NEXT_*`, `NP_*`), the

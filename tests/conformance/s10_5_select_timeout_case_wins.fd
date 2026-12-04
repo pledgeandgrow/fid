@@ -1,0 +1,51 @@
+// Conformance: docs/reference/reference.md §10.5.
+// The cases are polled before the deadline is checked: a ready case wins
+// over the timeout, and `timeout(0)` polls once. A value that comes before
+// the deadline ends the wait early.
+use task;
+
+fn sender(ch: i64) -> i64 {
+    task_sleep(20);
+    p_chan_send(ch, 3);
+    return 0;
+}
+
+fn main() -> i64 {
+    val ch = p_chan_create(1);
+    p_chan_send(ch, 9);
+    select {
+        case ch => x => {
+            println("case " + int_to_str(x));
+        }
+        timeout(0) => {
+            println("timeout");
+        }
+    }
+    select {
+        case ch => x => {
+            println("case " + int_to_str(x));
+        }
+        timeout(0) => {
+            println("timeout");
+        }
+    }
+    val t = task_go("sender", ch);
+    val ms: i64 = 5000;
+    val t0 = p_clock_mono_ms();
+    select {
+        case ch => x => {
+            println("case " + int_to_str(x));
+        }
+        timeout(ms) => {
+            println("timeout");
+        }
+    }
+    println(p_clock_mono_ms() - t0 < 4000);
+    task_run();
+    return 0;
+}
+
+//> case 9
+//> timeout
+//> case 3
+//> true

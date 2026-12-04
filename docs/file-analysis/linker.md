@@ -12,7 +12,7 @@ Re-audited 2026-11-09 (previous audit 2026-10-22/23).
 > Nov 9.
 
 - **Path:** `compiler/linker.fd`
-- **LOC:** 1,067 (2026-11-21; 1,077 on Nov 9)
+- **LOC:** 1,083 (2026-12-04; 1,067 on 2026-11-21; 1,077 on Nov 9)
 - **Role:** reads ELF64 relocatable objects from `elf64.fd` (or raw
   arm64/riscv assembler output), adds a runtime blob (text, symbols,
   rodata, relocations), patches x86-64 / AArch64 / RISC-V relocations,

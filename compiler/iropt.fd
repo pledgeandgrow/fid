@@ -64,6 +64,14 @@ pub fn iropt_pass_time_ms() -> Vec<i64> {
     return g_iro_pass_ms;
 }
 
+/// iropt_native with the wasm pass defaults (ime_wasm_passes_on in
+/// iropt_me.fd: inline2 and unroll off unless FID_IROPT_ON names them):
+/// cmd_wasm's mid-end (FC125 investigation, Dec 4).
+pub fn iropt_native_wasm(module: &mut IrModule) {
+    ime_wasm_passes_on();
+    iropt_native(module);
+}
+
 /// Run every pass on `module` (the pass manager: see iro_pass_on).
 pub fn iropt_native(module: &mut IrModule) {
     var stats: bool = iro_stats_on();
@@ -220,11 +228,12 @@ pub fn iropt_native(module: &mut IrModule) {
     var on_version: bool = iro_pass_on("version") && ime_on("version");
     var n_ver: i64 = 0;
     // ME23: loop rotation on the IR (iropt_me.fd ime_rotate), last on each
-    // function; opt-in (FID_IROPT_ON=rotate) until a suite run agrees
+    // function; opt-in (FID_IROPT_ON=rotate: not in IME_DEFAULT_ON)
     var on_rotate: bool = iro_pass_on("rotate") && ime_on("rotate");
     var n_rot: i64 = 0;
-    // ME12/ME14/ME15 of the first mid-end batch are opt-in (FID_IROPT_ON)
-    // until the suite agrees with them on and off
+    // branchfold (ME12) is opt-in (FID_IROPT_ON=branchfold: not in
+    // IME_DEFAULT_ON); branchfacts and sccp are on unless FID_IROPT_OFF
+    // names them
     var on_branch: bool = iro_pass_on("branchfold") && ime_on("branchfold");
     var on_facts: bool = iro_pass_on("branchfacts");
     var on_sccp: bool = iro_pass_on("sccp");
@@ -3099,8 +3108,8 @@ fn iro_mm_vec(map: &Vec<i64>, v: Vec<i64>) -> Vec<i64> {
 }
 
 /// `inst` with every operand renamed through `map` (id -> new id + 1).
-/// TryUnwrap and Asm are left as they are: iro_unhandled_uses keeps their
-/// operands from being renamed.
+/// Asm is left as it is: iro_unhandled_uses keeps its operands from being
+/// renamed.
 fn iro_remap_all(inst: Inst, map: &Vec<i64>) -> Inst {
     match inst {
         Inst::BinOp(op, a, b, t) => {
@@ -3184,7 +3193,7 @@ fn iro_remap_all(inst: Inst, map: &Vec<i64>) -> Inst {
     return inst;
 }
 
-/// Values a TryUnwrap or Asm reads: never renamed.
+/// Values an Asm reads: never renamed.
 fn iro_unhandled_uses(f: &IrFunction) -> Vec<i64> {
     var bad: Vec<i64> = peir_zeros(f.next_value + 1);
     var i: i64 = 0;
@@ -3192,9 +3201,6 @@ fn iro_unhandled_uses(f: &IrFunction) -> Vec<i64> {
         var inst: Inst = f.insts.get(i).inst;
         var mark: bool = false;
         match inst {
-            Inst::TryUnwrap(_, _, _, _) => {
-                mark = true;
-            }
             Inst::Asm(_, _, _, _) => {
                 mark = true;
             }
@@ -3211,15 +3217,6 @@ fn iro_unhandled_uses(f: &IrFunction) -> Vec<i64> {
                     bad.set(v, 1);
                 }
                 o = o + 1;
-            }
-            match inst {
-                Inst::TryUnwrap(_, okd, _, _) => {
-                    if okd >= 0 && okd < bad.len() {
-                        bad.set(okd, 1);
-                    }
-                }
-                _ => {
-                }
             }
         }
         i = i + 1;
@@ -5294,9 +5291,6 @@ fn iro_backend_reads(f: &IrFunction, loc: i64) -> bool {
 /// read elsewhere)?
 fn iro_dse_barrier(inst: Inst) -> bool {
     match inst {
-        Inst::TryUnwrap(_, _, _, _) => {
-            return true;
-        }
         Inst::Asm(_, _, _, _) => {
             return true;
         }
@@ -6087,7 +6081,7 @@ fn iro_store_val(f: &IrFunction, iid: i64) -> i64 {
 /// (`ssa`, on by default) subsumes it: it replaces every load of a local
 /// that has one reaching store too, and the merges promote leaves in memory.
 /// With ssa on, promote runs only on the functions ssa does not take
-/// (ssa_takes: @constant_time, TryUnwrap or Asm, an entry block with
+/// (ssa_takes: @constant_time, Asm, an entry block with
 /// predecessors), unless FID_IROPT_ON names `promote` (every function, as
 /// before). With ssa off (FID_IROPT_OFF=ssa) it runs everywhere, as before.
 /// Measured with the compiler of Nov 16 (ssa named on): promote after ssa
@@ -6161,7 +6155,7 @@ fn iro_promote(f: &mut IrFunction) -> bool {
         b = b + 1;
     }
     var changed: bool = false;
-    // values a TryUnwrap or Asm reads can never be renamed: a load feeding
+    // values an Asm reads can never be renamed: a load feeding
     // one stays in memory
     var bad: Vec<i64> = iro_unhandled_uses(f);
     // buffers live outside the alloca loop: allocating one per local OOMs
@@ -10686,9 +10680,6 @@ fn iro_vm(map: &Vec<i64>, id: i64) -> i64 {
 fn iro_version_copyable(inst: Inst) -> bool {
     match inst {
         Inst::Alloca(_, _) => {
-            return false;
-        }
-        Inst::TryUnwrap(_, _, _, _) => {
             return false;
         }
         Inst::Asm(_, _, _, _) => {

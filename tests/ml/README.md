@@ -224,3 +224,68 @@ through `stdlib/llm.fd`, compares all positions' logits within abs 1e-2 and
 checks next-token argmax. On Dec 2 it passed 20/20 checks: max difference
 0.000787 over ten prompts and 0/46 argmax mismatches.
 
+
+`test_llm_batch.fd` (AI40): batched decoding correctness — four prompts
+through `llm_batch_greedy` produce exactly the tokens `llm_greedy_kv`
+generates alone — plus a toy throughput comparison. `test_llm_batch_real.fd`
+is the real-model gate, skipped unless `LLM_BATCH_REAL=1`: 16 concurrent
+sequences against 16 sequential on Qwen2.5-0.5B; on Dec 3 it measured
+24,660 ms vs 263,233 ms = 10.67× (gate: 3×).
+
+`test_llm_gguf.fd` (AI49): GGUF weight loading — `oracle/gen_llm_gguf.py`
+converts the toy2 safetensors checkpoint to `tests/ml/data/llm/toy2.gguf`;
+the test checks the GGUF load's logits match the safetensors load bit for
+bit and greedy generation matches token for token, through both
+`llm_load_gguf` and the `llm_load` dispatcher. The fixture embeds
+`tokenizer.ggml.*`; it is also copied to a path without a neighboring
+`tokenizer.json` to verify that native metadata gives identical token ids.
+The test also checks that each model's layer and output tensor views stay
+inside its single contiguous weight arena. See
+`docs/perf/llm-arena-qwen25-0.5b.md` for the real-model load/peak sample;
+the allocation-count gate remains open.
+
+`test_llm_sampling.fd`: the sampling wiring in generation — `llm_generate`
+(KV-cached) with a `Sampler` (AI39): temperature 0 is exactly
+`llm_greedy_kv` token for token, a seed is deterministic across runs, and
+top-k 1 is greedy at any temperature.
+
+`test_llm_zoo.fd` (AI49): ten pinned fixtures — toy2 plus nine tiny
+llama-family zoo models from `oracle/gen_llm_zoo.py` — each loaded through
+the one `llm_load` call and greedy-generated from; verifies the
+config-matrix acceptance and tokenizer wiring, not numeric exactness.
+
+`test_llm_kv.fd` (inference engine): KV-cached decoding must reproduce the
+uncached greedy tokens exactly and measures the speedup; the flat
+step-major cache (`LlmKv` in stdlib/llm.fd) avoids nested-Vec copies.
+
+`test_llm_gen_real.fd`: end-to-end real-model generation — one `llm_load`
+of Qwen2.5-0.5B-Instruct, prompt encoded with the model's own tokenizer,
+KV-cached greedy decoding, decoded back to text. Opt-in with
+LLM_GEN_REAL=1 (memory-bound, minutes); no numeric oracle — correctness is
+owned by test_llm_kv (exactness) and test_llm_real (logits oracle).
+
+The AI48 loader preflight can be exercised with `bench_llm_arena.fd` and a
+local model path: `FID_MEM_LIMIT=1G` on Qwen2.5-0.5B-Instruct reports the
+2,520,669,696-byte packed arena request and refuses before allocating it.
+This does not yet test request-level KV/activation reservations.
+
+`test_retrieval.fd` (AI44): exact cosine top-k and HNSW over flat
+`Vec<f32>` embeddings, plus binary save/reload and RAG prompt assembly.
+The deterministic 10k x 128 gate uses M=16, efConstruction=200 and
+efSearch=512; on Dec 3 it matched 997/1000 exact top-10 results (0.997
+recall) over 100 random queries, built in 35.043 s with ccompile, and
+returned identical neighbor ids and scores after reload. A 1M x 384 run was
+stopped after 189 s to preserve host memory headroom and produced no recall
+result; the roadmap gate remains open. Set `FID_RETRIEVAL_COUNT`,
+`FID_RETRIEVAL_DIM`, `FID_RETRIEVAL_QUERIES` and
+`FID_RETRIEVAL_EF_SEARCH` to scale the same deterministic gate; the exact
+baseline reads `index.vectors` to avoid a second full copy of the corpus.
+
+`test_openai_sampling.fd`: the real engine's temperature-0 output matches
+greedy decoding token-for-token; nonzero temperature/top-p sampling is
+repeatable for the same seed.
+
+`test_llm_speculative.fd` (AI43): exact greedy equality for 100 prompts
+with toy2 as both draft and target, a forced divergent draft proposal to
+exercise rejection/cache rebuild, and accepted tokens per step. The
+0.1B/0.5B performance pair remains an opt-in real-model gate.

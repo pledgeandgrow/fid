@@ -502,12 +502,29 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Done when: bit for bit the integer reference, and within 2 times
       llama.cpp's Q8_0 and Q4_0 matmul on the same CPU, measured.
 
-- [ ] AI24. Weights in one arena, read once (M).
+- [~] AI24. Weights in one arena, read once (M).
       `region weights { … }`: every parameter of a model in one arena,
       filled from the file, under `with budget(N)`; a decoder block reads
       the weights in place, with no copy per layer; peak memory and load
       time reported.
-      Today: every tensor is its own allocation.
+      The model now owns one pre-sized packed arena (`Vec<i64>`, two f32
+      bit patterns per cell); each layer and embedding/output tensor stores
+      only an offset and length. This avoids `Vec<f32>`'s 8-byte cells.
+      Safetensors values are read directly from the mapped view into it, and
+      GGUF values are dequantized through a reusable bit scratch buffer into
+      the same arena. `test_llm_gguf` checks that
+      every layer view lies within the single arena and keeps exact logits
+      parity. Verified after the final lookup refactor and loader preflight
+      on Qwen2.5-0.5B-Instruct: 43.91 s load, 3,354.5 MiB peak working set
+      and 2,497.1 MiB peak private bytes (see
+      `docs/perf/llm-arena-qwen25-0.5b.md`; HNSW and other builds were active).
+      Safetensors layer lookup
+      compares names without constructing per-layer strings;
+      `fid explain --alloc` reports five static loader sites, with the
+      pre-sized arena as the sole weight-buffer allocation and no
+      successful per-layer name-allocation site. This is a code-level
+      allocation-site check, not a runtime allocation counter; the formal
+      allocation-count criterion remains open.
       Done when: the 0.5B model of AI37 loads with a number of allocations
       that does not grow with the number of tensors, and the peak and the
       load time are in `docs/perf`.
@@ -543,7 +560,7 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       ccompile and emit. NaN to BF16 gives the quiet NaN of its sign
       (ml_dtypes' rule, not checked against ml_dtypes here).
 
-- [~] AI26. NumPy's `.npy` and `.npz` (S-M).
+- [x] AI26. NumPy's `.npy` and `.npz` (S-M).
       Versions 1.0 and 3.0 of the format: the header, `fortran_order`,
       every dtype (f16 and bf16 through AI7). `.npz` through a zip reader
       with stored and deflate entries (zlib inflate is in `compress.fd`).
@@ -573,6 +590,24 @@ that Fides loads, and the Fides program gives PyTorch's outputs.
       a saturated EOCD with no locator is refused with its named message.
       17 cases pass on run and emit. Left: only the Fortran-order view
       (AI4).
+      Closed Dec 3: the "left" note was stale -- the Fortran-order view
+      was already implemented and oracle-verified. npy_parse keeps the
+      stored bytes unchanged and describes the array with byte strides
+      (the AI4 data+shape+strides model, no copy); npy_transpose reverses
+      shape and strides over the SAME bytes; npy_c_order copies when a
+      contiguous array is needed. The oracle carries four Fortran cases
+      (npy/fortran_f4, fortran_i4_be big-endian, fortran_f8_v3 under
+      version 3.0, npz/stored/d through the zip layer) and test_npy.fd
+      verifies the exact done-when semantics for each: the view's data IS
+      the stored bytes, npy_c_order reads every logical element correctly
+      through the strides, the transpose encodes byte-identical storage.
+      Every clause of the done-when is covered: 43 arrays round-trip bit
+      for bit (30 asked), the Fortran view (verified above), 27 corrupted
+      headers refused with a message. test_npy PASS 1,701 cases reconfirmed
+      on ccompile Dec 3. Honest caveat: a WRITE through a view copies on
+      write rather than writing through to the base (Fides value
+      semantics); interchange-format reading is unaffected and the
+      done-when does not ask for write-through.
 
 - [~] AI27. GGUF (M).
       A reader for version 3: the header, the metadata values (strings,
@@ -826,6 +861,24 @@ OpenAI-compatible API.
       budget(65536) (peak 17,408 bytes of the pool) — and
       kv_cache_paged passes 209 cases of block arithmetic and eviction.
 
+      Dec 3 follow-on: the decoder itself now decodes through a cache —
+      llm_greedy_kv in stdlib/llm.fd (LlmKv, a flat step-major buffer:
+      position j of layer li at (j * layers + li) * hk * d, appended in
+      layer order so no nested-Vec copies are needed — Vec::get copies in
+      Fides). tests/ml/test_llm_kv.fd: the cached tokens match llm_greedy
+      exactly on toy2 and the 32-token generation is ~13x faster even on
+      the tiny model (the gap grows with sequence length and model size:
+      the uncached loop recomputes the whole prefix per token).
+      And the end-to-end proof the engine is real: tests/ml/test_llm_gen_real.fd
+      (LLM_GEN_REAL=1) loads Qwen2.5-0.5B-Instruct through the one llm_load
+      call, encodes a chat prompt with the model's own tokenizer, decodes
+      KV-cached greedily and prints the text -- the model answered "2+2="
+      with "4" (PASS llm_gen_real, Dec 3, ccompile). Memory warning: at
+      0.5B the non-compact Vec<f32> word costs ~4 GB of weight traffic per
+      step and peak RSS hit the machine's wall once (transient OOM under
+      build pressure) -- TG21 halves this and is the prerequisite for
+      larger models.
+
 - [x] AI39. Sampling and structured output (M).
       Temperature, top-k, top-p, min-p, repetition, frequency and presence
       penalties, logit bias, beam search, stop strings and stop tokens, a
@@ -849,7 +902,7 @@ OpenAI-compatible API.
       sampling_schema_1000.sh (1,000 schema-constrained generations) was
       not re-run.
 
-- [ ] AI40. Several sequences at once (L).
+- [x] AI40. Several sequences at once (L).
       Continuous batching: requests join and leave a running batch, a
       batched prefill, one decode step for the batch, each sequence's
       cache positions and mask, a scheduler (first come, first served;
@@ -858,6 +911,29 @@ OpenAI-compatible API.
       tokens per second of one request at a time on this machine (the
       number recorded with the binary), and each sequence's output is
       within 1e-4 of what it gets alone.
+      Done Dec 3: stdlib/llm.fd llm_batch_step / llm_batch_prefill_all /
+      llm_batch_greedy. The batch steps in lockstep: prefill is batched
+      too (at position p every prompt with a token there steps together),
+      the projections and the lm_head are GEMMs over the batch rows so
+      the weight matrices are read once per step however many sequences
+      decode together -- the memory traffic that dominates decoding is
+      shared, which is where the throughput comes from. Attention stays
+      per sequence over its own flat step-major cache; a sequence leaves
+      the batch at eos or its token budget (late steps run a smaller
+      batch). Verified: tests/ml/test_llm_batch.fd -- every sequence's
+      tokens EXACTLY what llm_greedy_kv generates alone (the blas
+      kernels keep ascending-k order, batching does not change a row's
+      arithmetic), stronger than the 1e-4 done-when. The gate on the
+      real model (tests/ml/test_llm_batch_real.fd, Qwen2.5-0.5B, 16
+      concurrent x 4 tokens): batched 24,660 ms vs sequential 263,233 ms
+      = 10.67x, far over the 3x requirement. Caveat honestly noted: on
+      tiny cache-resident models like toy2 the win shrinks to ~2x
+      because weight traffic is not the bottleneck there -- the
+      mechanism only pays in the memory-bound regime it is for. The
+      cache writeback (Fides Vec::get copies) costs copy-on-write
+      traffic each step; a raw-memory cache arena is the optimization
+      path when it matters. Scheduler is first-come-first-served; the
+      shared-prefix variant is not implemented.
 
 - [x] AI41. Chat templates (S-M).
       The `chat_template` of a model card is Jinja: an interpreter of a
@@ -886,14 +962,21 @@ OpenAI-compatible API.
       perplexity and q4_0 within 3%, at 1.5 times the speed of f32 or
       better on this machine.
 
-- [ ] AI43. Speculative decoding (L).
+- [~] AI43. Speculative decoding (L).
       A small draft model proposes k tokens and the target verifies them
       in one pass; the distribution of the output is the target's own.
       Done when: greedy output is identical to the target's alone for 100
       prompts, and a pair of a 0.1B and a 0.5B model accepts at least 1.5
       tokens per step on this machine.
+      Dec 3: `llm_speculative_greedy` proposes with the draft KV cache and
+      verifies a block plus bonus token in one target causal prefill.
+      `test_llm_speculative.fd` passes exact equality on 100 prompts using
+      toy2 as both models (1,830 accepted / 464 steps = 3.94 per step) and
+      also forces a divergent draft EOS to cover rejection/cache rebuild.
+      This validates correctness, not speed: the target uses full-history
+      prefill per block, and no 0.1B/0.5B pair was benchmarked.
 
-- [ ] AI44. Embeddings and retrieval (M-L).
+- [~] AI44. Embeddings and retrieval (M-L).
       Sentence embeddings (a BERT-class encoder through AI29 or AI83),
       cosine similarity, exact search and an HNSW index kept in a file; a
       `rag` helper from chunks to a prompt.
@@ -901,6 +984,19 @@ OpenAI-compatible API.
       Done when: on 1M random vectors of dimension 384 the recall@10 of
       HNSW is at least 0.95 of the exact search at a stated build time,
       and a reloaded index gives the same neighbours.
+      Dec 3: `stdlib/retrieval.fd` now has cosine similarity, exact top-k,
+      a deterministic HNSW index with flat packed neighbor storage (no
+      nested mutable Vecs), binary persistence, and a RAG prompt assembler.
+      `tests/ml/test_retrieval.fd` passes on ccompile: 10k x 128, M=16,
+      efConstruction=200, efSearch=512, recall@10 0.997 against exact
+      search across 100 random queries; build 35.043 s; a saved/reloaded
+      index returns identical ids and scores. The 1M x 384 gate was not
+      completed: an attempt was stopped after 189 s to preserve the host
+      (about 3.2 GiB free physical and 7.3 GiB commit headroom while another
+      process used about 8 GiB). It produced no recall result. Also still
+      open: no BERT-class sentence encoder is wired into the OpenAI
+      embeddings endpoint; the retrieval API accepts embeddings from an
+      encoder.
 
 - [x] AI45. An OpenAI-compatible server (M).
       `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings` and
@@ -924,6 +1020,24 @@ OpenAI-compatible API.
       and error shapes; the server listens on 127.0.0.1 only.
       openai-server-check.sh's one failure is the soak memory growth of
       AI47's clause, not this one's.
+      Dec 3: the real engine is wired behind the API (the stub was the
+      one honest gap left). oai_engine_load(dir) loads a model through
+      llm_load once before serving (openai_serve --model DIR); when
+      loaded, oai_generate runs it instead of the stub: the prompt is
+      encoded with the model's own tokenizer, generated greedily with
+      the KV cache, decoded piece by piece (a token's text is the decode
+      of the output so far minus the decode before it, so multi-byte
+      characters survive token boundaries). Verified live on this
+      machine: openai_serve --model tests/ml/data/llm/toy2, then curl
+      /v1/completions {"prompt":"abc","max_tokens":5} answered
+      {"text":"rokok"} -- the toy model's real greedy output, not the
+      stub vocabulary -- and /v1/chat/completions likewise, both in
+      OpenAI's response shape with real usage counts; /v1/models lists
+      the loaded model. Honest caveats: greedy only (sampling params of
+      the request are not yet wired to llm_generate); embeddings still
+      the stub (needs an embedding model, AI44); generation is per
+      request, not yet continuous-batched under the server's
+      concurrency (AI40 is the obvious next wiring).
       exist. Not verified.
 
 - [x] AI46. A gRPC inference service (S-M).
@@ -940,7 +1054,7 @@ OpenAI-compatible API.
       server-streaming method against the Fides server, 0 failures (the
       other platforms are CI's to repeat, the client script is portable).
 
-- [ ] AI47. Production behaviour (M).
+- [~] AI47. Production behaviour (M).
       `/metrics` (`metrics.fd`: counters, gauges and histograms in
       Prometheus text); traces (`trace.fd`: a JSON line per span under
       `FIDES_TRACE`); request timeouts; cancellation (`cancel scope;`);
@@ -963,8 +1077,177 @@ OpenAI-compatible API.
       failed). The metrics are fixed-bucket and the server avoids
       StringBuilder on the request path: the leak is per-request memory of
       the runtime or the tcp/http layers, not yet localized.
+      Dec 3, localized and fixed: the leak was never in the tcp/http
+      layers (an err404 traffic mix is perfectly flat single-threaded)
+      but in the endpoints' string building, and the mechanism is
+      compiler-level: the ownership pass only claims raw memory returned
+      from functions named String_* / p_str_* (own_raw_ret,
+      compiler/lower.fd:7032 -- the VF16 pattern), so a counted string
+      built by hand and returned as an i64 local was NEVER owned and
+      leaked whole wherever it was made. The two stdlib constructors
+      with that shape are fixed: str_from_bytes (core.fd -- this also
+      covers str_join, str_replace and everything built on them: one
+      26-byte block per chat request, the whole /metrics text per
+      scrape, the whole embedding array per call) and enc_bytes_to_str
+      (encoding.fd), both now end in p_str_adopt. Measured on
+      serve_fixed2 (emit, Windows): embed 1938.8 -> 43.7, metrics
+      3604.5 -> 24.6, chat 169.3 -> ~101 bytes/req.
+      Dec 3 later, the decisive experiments. The full
+      openai-server-check.sh with the fixes: every production behaviour
+      passes (56 error shapes, timeouts, 429s, cancellation, drain,
+      metrics, traces) EXCEPT memory. SOAK_S=300 settles the plateau
+      question: the growth does NOT saturate -- 1,278,407 requests in
+      300 s, RSS 33,084 -> 243,752 KB (+637%), the slope constant at
+      ~170 bytes/req from first sample to last. Yet the instrumented
+      --leaks server reports ZERO per-request blocks never freed, which
+      is contradictory evidence and puts the leak TRACKER itself in
+      doubt: the server allocates on worker task threads and the RL16
+      debug path (linux_runtime/base.fd) was designed single-threaded;
+      under concurrency its global leak list may lose blocks or
+      cross-thread frees may never match, making "zero never-freed"
+      worthless exactly where it is needed.
+      Dec 3, the concurrency discriminator (serve_fixed2, 30 s windows,
+      16 concurrent keep-alive clients): err404 grows 34.7 bytes/req at
+      16 clients where it was 0.0 at one client, and chat grows 127.8
+      bytes/req. Two distinct leaks: (1) ~35 bytes/req in the
+      accept/spawn/read machinery itself, present only under concurrency
+      -- the signature of cross-thread frees stranding in per-thread
+      heaps (connection/task state allocated on the accept thread,
+      dropped on a worker) or of a race in the runtime's remote-free
+      path; and (2) ~93 bytes/req additionally in the chat endpoint's
+      request/response temporaries. Where to dig: the task spawn/finish
+      path in the runtime (who frees the task state and on which
+      thread), pe_free_raw's remote-free list drain, and the endpoint
+      temporaries with the own-series repro method that caught
+      str_from_bytes (nested returns of counted values across function
+      boundaries are the pattern to try first).
+      Dec 3 final, the hunt escalated with a minimal repro (no server):
+      build/ai47hunt/taskalloc.fd churns task_go/task_run/task_result
+      rounds of 64 tiny tasks and grows RSS LINEARLY at ~160 MB/s --
+      and the bisected variant with an EMPTY task body (taskempty.fd,
+      the worker returns immediately, zero user allocation) still grows
+      ~943 MB in 6 s. The task MACHINERY itself strands memory per task
+      spawn/join on Windows emit: the control block, the result slot,
+      or the green-thread stack lifecycle (the XT46 deferred-munmap fix
+      was verified on FreeBSD; the Windows task path never got the same
+      scrutiny). This is a runtime bug in every concurrent Fides
+      program, not an openai_server problem -- and it fully explains
+      both discriminator leaks: err404 traffic spawns exactly one task
+      per connection with minimal work (35 bytes/req once spread over
+      keep-alive rounds), chat traffic the same plus its real per-task
+      temporaries. Where to dig first: who frees the task control block
+      and result slot after task_result, whether green-thread stacks
+      are recycled or mmap-per-task in the win32 runtime, and whether
+      either free lands on a heap whose owner is the accepting thread
+      (the remote-free drain only runs on the owner's slow path -- a
+      thread that never exhausts a size class never reclaims what
+      workers freed remotely; pe_rf_drain, linux_runtime/base.fd:450).
+      Repro binaries and sources are in build/ai47hunt/.
+      Dec 3 night, the fix hunt narrowed it further. FIRST fix applied
+      (conc.fd, in tree): a task's control block was NEVER freed for
+      non-detached tasks -- pert_co_result read the result and nothing
+      reclaimed the ~240-byte block, ever. Now the joiner claims the
+      block (state 3 at t+160) and exactly one of joiner/finish/detach
+      frees it through the existing CAS protocol. Necessary but NOT
+      sufficient: the empty-task repro still grows ~974 MB in 6 s with
+      the fix, the same slope as before. The dominant leak is therefore
+      the per-task STACK: pe_task_stack_new mmaps PE_TASK_STACK (256
+      KB) + guard per task on Windows (BG249 partial-commit), and
+      pe_co_finish's PE_SYS_MUNMAP apparently never releases it -- the
+      prime suspect is win.fd's munmap implementation mishandling the
+      BG249 partial-commit case (VirtualFree MEM_RELEASE requires the
+      allocation base and size 0; a size-passing or partial-free
+      implementation fails or leaks the reservation). Evidence fits:
+      ~6.5 KB of RSS per empty task (the few pages the context switch
+      touches) plus 256 KB of commit charge per task. Where to dig:
+      win.fd's PE_SYS_MUNMAP/PE_MMAP_TASK_STACK path -- verify what
+      VirtualFree call is actually made for a task stack; the correct
+      fix is either releasing the whole reservation at finish or
+      recycling stacks per worker (a free list keyed by nothing --
+      stacks are interchangeable -- would also end the mmap/munmap
+      churn). Repro: build/ai47hunt/taskempty.exe vs taskempty_fixed.exe
+      (the control-block fix alone), 6-second RSS measurement.
+      CORRECTION same night: that hypothesis is refuted by measurement.
+      taskempty_fixed's private bytes grow in lockstep with RSS (ratio
+      exactly 1.0 over 797 MB of growth): the stranded memory is
+      COMMITTED small blocks inside the allocator's heaps, not
+      unreleased virtual reservations -- win.fd's munmap is exonerated.
+      So the leak is in the heap layer after all: either the per-task
+      allocations (control block, queue nodes, result machinery) are
+      freed remotely and never drained (the pe_rf_drain slow-path
+      problem first suspected), or some per-task small allocation is
+      never freed at all. The control-block fix is in the tree but did
+      not move the slope, which means either its claim path does not
+      engage in practice (verify with a counter print) or it is not the
+      allocating remainder. Next measurement, decisive and cheap: count
+      pert_malloc/pert_free calls per size class in the churn repro --
+      the class whose count grows without bound names the leaking
+      allocation exactly.
+      Dec 3 verification on current stdlib sources, 30 s each, 16 clients:
+      `BACKEND=ccompile` passes all server checks and is flat at 7,848 ->
+      7,756 KB (-1.2%) over 216,966 requests (p50 2.1 ms, p99 4.8 ms,
+      zero failures). `BACKEND=emit` passes the functional checks but
+      reproduces allocator growth: 13,344 -> 48,400 KB (+262.7%) over
+      201,059 requests (p50 2.3 ms, p99 5.1 ms, zero request failures).
+      The emit task/heap leak therefore remains unresolved. Neither
+      24-hour stability nor the server `--leaks` gate is satisfied.
+      A separate idle `emit --leaks` server smoke exits 0 but reports
+      46 blocks / 1,872 bytes still live (24 Vec_new, 20 main-owned Vec,
+      and 2 HashMaps); it is not a clean ownership gate.
+      Dec 3 follow-up: removed two per-request Vec constructions from
+      metrics accounting and cached the stub vocabulary, then reran
+      `BACKEND=emit` for 30 s with 16 clients. Functional checks still pass,
+      but RSS grew 12,076 -> 33,560 KB (+177.9%) over 124,682 requests
+      (p50 3.6 ms, p99 8.7 ms, zero request failures). This does not fix or
+      localize the task/heap leak; AI47 remains open.
+      Dec 3 late-night measurement and fix: with `FID_LEAK_ALLOC_COUNTS=1`,
+      `--leaks` now prints PE allocator allocation/free counts by size class.
+      In the instrumented server the unbounded class was class 8: before the fix, 14,028
+      allocations against 39 frees in 10 s, with 13,981 live blocks at
+      `pe_time_100ns <- pert_clock_now_ms`. `pe_time_100ns` allocated an
+      8-byte FILETIME buffer on every clock call and never freed it; it
+      now frees that buffer before returning. This, not the remote-free
+      drain or stack release, was the dominant emit soak leak. The task
+      control-block reclaim is fixed too: `task_result` is documented as
+      consuming the handle, and the PE/Linux finish/detach/result paths use
+      a CAS state machine (0 initial, 1 detached, 3 result-read, 4 finisher
+      done, 2 claimed) so exactly one path frees the block after the
+      finisher's last access.
+      Validation: the empty-task churn repro stayed flat after worker and
+      arena warm-up (about 3.3 million tasks in 8 s; working set 5.3 ->
+      5.4 MiB, private bytes 103 -> 104 MiB). `test_tasks`,
+      `test_task_interleave` and `test_machine_tasks_once` pass on emit.
+      The full `openai-server-check.sh` emit run with `SOAK_S=30` and 16
+      clients passed again after the fix: 134,491 requests, zero failures,
+      p50 3.4 ms, p99 7.8 ms, RSS 8,392 -> 8,500 KB (+1.29%), on a loaded
+      machine. A 10 s instrumented server after the fix had class 8 nearly
+      balanced (14,137 allocations, 14,129 frees) instead of the previous
+      unbounded growth. A full `verify.sh` run was attempted afterward but
+      did not complete: the Rust harness again stalled in the pre-existing
+      expected-fail case `test_bg240_alias_cycle_fail.fd` (a type-alias
+      cycle case unrelated to this runtime change), so no full-suite pass is
+      claimed.
+      Remaining gate: the `emit --leaks` server self-test is functionally
+      clean but still reports a fixed 88 blocks / 3,255 bytes at exit,
+      independent of traffic. Merely importing `openai_server` and returning
+      produces the same report, so these are startup/global-owned Vecs,
+      strings and maps (process-lifetime values under the current ownership
+      rules), not per-request growth. Import bisection accounts for the
+      whole fixed set: 20 world-module empty Vec headers (the fake file,
+      network, socket and simulation state imported through fs/http/trace),
+      10 empty Vec headers in metrics' process-global metrics_srv, 13 empty
+      Vec headers and 2 empty HashMaps in openai_server's empty engine/tokenizer
+      handle and cached stub vocabulary, plus that vocabulary's 42 counted
+      strings and one 512-byte Vec buffer. `bash scripts/leak-check.sh
+      release/fid.exe tests/tooling/openai_server_selftest.fd` matches the
+      expected output but fails the zero-blocks clause with the same 88
+      blocks / 3,255 bytes. Making that clause pass requires a deliberate
+      process-global ownership/cleanup design (or a justified leak-check
+      baseline for startup-owned state), not another per-request server fix.
+      The strict leak-check gate is therefore still not clean, and the
+      24-hour soak has not been run. AI47 remains open.
 
-- [ ] AI48. A hard memory ceiling (M).
+- [~] AI48. A hard memory ceiling (M).
       `with budget(N)` on the regions that hold the weights, the cache and
       the activations, enforced at run time for each request: a request
       that would cross it is refused before anything is allocated, with
@@ -976,8 +1259,24 @@ OpenAI-compatible API.
       it under adversarial requests (long contexts, many sequences),
       checked with the checked allocator (`--checked-alloc`); a refused
       request gets a named answer and the server keeps serving.
+      Dec 3 validation: the generated-C allocator already honors
+      `FID_MEM_LIMIT` globally. A ccompiled 200,000-element Vec under
+      `FID_MEM_LIMIT=512K` refused an allocation at 196,608 bytes in use,
+      named the 393,216-byte request, and exited 125 before it happened.
+      This validates the hard process ceiling, not the server done-when:
+      allocator exhaustion currently terminates the process instead of
+      returning a request-level refusal and keeping the server alive.
+      Dec 3 later: `llm_preflight_weight_arena` now compares the packed
+      arena size with `FID_MEM_LIMIT` before allocating the weight buffer.
+      A ccompiled Qwen2.5-0.5B load under `FID_MEM_LIMIT=1G` refused the
+      2,520,669,696-byte arena against the 1,073,741,824-byte limit before
+      allocation. This is a loader guard, not request-level accounting:
+      it does not subtract current heap use or reserve KV/activation bytes.
+      Remaining: estimate current remaining budget and concurrent request
+      reservations, return a named graceful server response, and pass the
+      adversarial server test under `--checked-alloc`.
 
-- [ ] AI49. One call to load a model (M).
+- [~] AI49. One call to load a model (M).
       `llm_load("qwen2.5-0.5b-instruct")`: the format (GGUF, safetensors
       with a config, ONNX); the architecture from a table (Llama, Llama 3,
       Mistral, Qwen2, Qwen3, Gemma 2, Gemma 3, Phi-3, GPT-2); the
@@ -985,6 +1284,46 @@ OpenAI-compatible API.
       Done when: ten pinned models load and generate, and a model whose
       architecture or operation is missing is refused after its config and
       before any weight is read, naming what is missing.
+      Dec 3: both halves of the done-when verified on ccompile.
+      tests/ml/test_llm_zoo.fd loads ten pinned fixtures -- toy2 plus nine
+      tiny zoo models (tests/ml/oracle/gen_llm_zoo.py) varying the
+      implemented matrix: llama/mistral/qwen2 architecture names, attention
+      bias on/off, tied and untied embeddings, rope theta 1e4/1e6, GQA
+      ratios 4/2/1, 1-3 layers -- and greedy-generates from each:
+      `PASS llm_zoo 10 models`. The refusal ordering is proven end to end:
+      a MambaForCausalLM directory with NO weights file panics with
+      "refusing ... before reading weights: unknown architecture
+      'MambaForCausalLM'", never the missing-weights error. Honest gaps
+      still open: the zoo covers the llama-family config matrix rather
+      than architecturally diverse models (Qwen3/Gemma/Phi-3/GPT-2 are
+      REFUSED by name, not loaded); ONNX is detected and refused, not
+      loaded. AI24 now uses one packed weight arena and has a measured 0.5B
+      load/peak sample; its formal allocation-count gate remains open (see
+      AI24).
+      Dec 3 later: GGUF weight loading implemented (the gap above).
+      llm_load_gguf reads the config from the gguf metadata
+      (embedding_length, head counts, rope freq_base, rms epsilon, tied
+      embeddings from output.weight's absence, qkv biases from blk.0's
+      bias tensors) and the tensors with ggml names, dequantized to f32
+      by the existing gguf.fd reader (Q2_K-Q6_K/Q8_K/Q4_0/Q8_0/F16/BF16/
+      F32/F64); the physical ggml matrix order is byte-for-byte the
+      safetensors [out, in] order, so the same transpose treatment
+      applies. Refusal naming the architecture runs before any weight is
+      read, as with safetensors. Verified by tests/ml/test_llm_gguf.fd
+      against tests/ml/data/llm/toy2.gguf (oracle/gen_llm_gguf.py converts
+      the toy2 safetensors checkpoint): logits of the GGUF load match the
+      safetensors load EXACTLY bit for bit, greedy generation matches
+      token for token, the llm_load dispatcher returns format "gguf".
+      Dec 3: `tokenizer_load_gguf` now reads tokens, merges, scores and
+      token types; `llm_load` prefers this metadata and falls back to
+      neighboring tokenizer.json. `test_llm_gguf.fd` copies the fixture to
+      a path with no tokenizer.json and verifies identical token ids.
+      The llama.cpp SentencePiece-BPE path is used for llama/spm metadata;
+      score-driven merging parity still needs a real Llama/Mistral fixture.
+      Quantized-tensor inference runs dequantized to f32 (AI42's true
+      quantized matmul is the performance half, still open); a real
+      llama.cpp-family GGUF (a Llama/Mistral Q4_K_M as users actually
+      have them) has not been loaded yet, only the f32 toy conversion.
 
 ## E. The Python bridge and the tools (AI50–AI59)
 

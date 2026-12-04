@@ -5,7 +5,7 @@
 > no `Stmt::Resume`) are fixed.
 
 - **Path:** `compiler/ast.fd`
-- **LOC:** 2,640 (2026-11-21; 1,289 on Nov 9, 1,153 on Oct 22; Rust `src/ast.rs`: 936).
+- **LOC:** 2,905 (2026-12-04; 2,640 on 2026-11-21; 1,289 on Nov 9, 1,153 on Oct 22; Rust `src/ast.rs`: 936).
   Line numbers and counts below are from Nov 9.
 - **Role:** the AST vocabulary: `Type` (28 variants), `Expr` (41), `Stmt` (33), `Pattern` (7),
   operator enums, declaration structs, `Program`, constructors, unbox helpers, `type_to_str`,

@@ -48,7 +48,7 @@ Audited 2026-11-09 (new doc).
 > deferred saves and DW_CFA_remember/restore_state).
 
 - **Path:** `compiler/nat_enc.fd`
-- **LOC:** 12,948 (2026-11-21; 1,369 on Nov 9)
+- **LOC:** 14,031 (2026-12-04; 12,948 on 2026-11-21; 1,369 on Nov 9)
 - **Role:** the byte layer under `nat_ir.fd`: a code buffer with labels
   and fixups, AArch64, RISC-V 64 and x86-64 instruction encoders, a static
   ELF writer (with optional symbols and DWARF), and a PE32+ writer.
@@ -98,14 +98,16 @@ aarch64-linux | riscv64-linux | x86_64-linux` and `fid emit --nat`.
 
 ### Code inspection
 
-2. **LOW — the Linux image is one RWX segment.** Code, strings and
-   globals share a writable, executable mapping. Works; weak against
-   code injection. The PE already splits RX and RW.
+2. **FIXED (TG14) — the Linux image was one RWX segment.** Code is now
+   mapped read/execute and data read/write from the next page, with
+   PT_GNU_STACK; `FID_NAT_OFF=wxsplit` brings back the one RWX segment.
+   The PE already split RX and RW.
 3. **LOW — some fixups have no range check.** ADRP+ADD (±4 GB), RV
    AUIPC+I (±2 GB) and x86-64 REL32 are patched without a check. Images
    are far smaller, so this is latent.
-4. **LOW — stale comments.** The file header names only AArch64 and
-   RISC-V; the debug-section comment says "Line tables wait for the
+4. **PARTLY FIXED (Dec 4) — stale comments.** The file header named only
+   AArch64 and RISC-V (rewritten Dec 4: three targets, the writers, W^X,
+   PIE); not re-checked: the debug-section comment says "Line tables wait for the
    lowering to record source lines", but `.debug_line` is written now.
 5. **INFO — `x64_li(r, 0)` uses `xor`**, which clobbers flags. nat_ir never
    places it between a compare and its `setcc`/`jcc` in the code read

@@ -14,7 +14,7 @@ Re-audited 2026-11-09 (previous audit 2026-10-22/23).
 > The callers table below is of Nov 9.
 
 - **Path:** `compiler/elf64.fd`
-- **LOC:** 3,554 (2026-11-21; 2,780 on Nov 9)
+- **LOC:** 3,629 (2026-12-04; 3,554 on 2026-11-21; 2,780 on Nov 9)
 - **Role:** the assembler of the old PIR-era backends: AT&T x86-64 text
   → machine code, symbols and relocations (`ElfEmitter_assemble`), then an
   ELF64 relocatable object (`ElfEmitter_build_elf`). Also `encode_asm_block`

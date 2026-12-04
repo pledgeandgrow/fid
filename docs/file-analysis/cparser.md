@@ -5,10 +5,11 @@
 > findings are fixed; one changed.
 
 - **Path:** `compiler/cparser.fd`
-- **LOC:** 4,265 (2026-11-21; 1,163 on Nov 9; Rust `src/cparser.rs`: 315).
+- **LOC:** 4,742 (2026-12-04; 4,265 on 2026-11-21; 1,163 on Nov 9; Rust `src/cparser.rs`: 315).
   Nov 21: `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else` are now evaluated where
   the condition is known (LG15: only a branch known false is dropped; the
-  file header still says conditionals are not evaluated). A parameter keeps
+  file header said conditionals are not evaluated until it was rewritten
+  Dec 4). A parameter keeps
   its C type (`int` → `i32`, known-bugs 2g.62, fixed Nov 19). `long` is
   still `i32`. pe_ir.fd imports it too now. Line numbers below are from
   Nov 9.
@@ -52,8 +53,10 @@ Only public entry: `cparse_header_file(path, link, module_name)` (:100).
   everywhere (:681-682), stated in the header comment. That is wrong for the LP64 targets fid now
   builds for (`x86_64-linux`, `aarch64-linux`, `riscv64-linux`, macOS), where `long` is 64 bits.
   There is no `--target` input to `parse-header`.
-- **LOW — `#if`/`#ifdef` are not evaluated; the first definition wins.** `#ifdef _WIN32
-  #define T_PLAT 1 #else 2` gives `T_PLAT = 1` on every host. Documented in the file header.
+- **FIXED (Nov 21, LG15) — `#if`/`#ifdef` were not evaluated; the first definition won.**
+  `#ifdef _WIN32 #define T_PLAT 1 #else 2` gave `T_PLAT = 1` on every host. Now
+  `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else` are evaluated where the condition is known
+  (`cp_cond_step`); the file header says so since Dec 4.
 - **LOW — string macros are dropped silently.** `#define T_STR "hello"` produces nothing and is
   not in the "not expressible" list.
 - **OK — skipped list works:** `t_printf` (variadic), `t_byval` (struct result).

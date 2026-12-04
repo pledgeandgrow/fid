@@ -35,17 +35,14 @@
 //   ME23        exit values (`ssaexit`, with `ssa`): after a counted loop
 //               with constant bounds, its variable is a constant
 //
-// Every pass but loops, sra, loadhoist, forward, matchfacts, inline2, ssa
-// and ssaexit (on by default since Nov 16: IME_DEFAULT_ON), unroll,
-// linear, placefwd, vecalias, version, inlineclo and lendref (since Nov
-// 17), and licmguard and vecdata (since Nov 21: licmguard-check over the
-// 63 test_midend_*.fd gave 62 the same output, 1 out-of-memory build that
-// rebuilt clean; FID_IROPT_OFF turns each off) is off unless named in
-// FID_IROPT_ON (a comma list, or "all":
-// inline2 sra switch loops ivsr unroll loadhoist forward
-// matchfacts vecdata ssa ssaexit),
-// and FID_IROPT_OFF still turns it off: they have not been run on the
-// suite yet. What they must respect (the ownership lowering, proposal 0004):
+// On by default (IME_DEFAULT_ON; FID_IROPT_OFF turns each off): loops,
+// sra, loadhoist, forward, matchfacts, inline2, ssa and ssaexit (since
+// Nov 16), unroll, linear, placefwd, vecalias, version, inlineclo and
+// lendref (since Nov 17), licmguard and vecdata (since Nov 21). Opt-in,
+// on only when FID_IROPT_ON names them (a comma list, or "all") and
+// FID_IROPT_OFF does not: switch, ivsr, rotate, and iropt.fd's
+// branchfold, ipcp, simplify, soleown, vecsroa and named promote.
+// What they must respect (the ownership lowering, proposal 0004):
 // owned slots are allocas zeroed in their function's entry block; the
 // dup/drop calls are calls with effects and are never moved; a move stores
 // 0. None of these passes reorders a call or a store; inlining copies them.
@@ -70,10 +67,33 @@ use compiler::checks;
 use compiler::ssa;
 use compiler::tv;
 use compiler::pgo;
+/// Wasm pass defaults (FC125 investigation, Dec 4): cmd_wasm's mid-end runs
+/// with this set (iropt_native_wasm). On wasm, inline2's control-flow copies
+/// cost a state dispatch per block in the backend's task switch loops and
+/// its once-rule inflates the hot ownership dispatchers with cold code
+/// (nbody 1m: 17-20s optimized vs 11.7-13.9s with it off, in Node), while
+/// unroll only grew cold runtime code (+24k bytes, no runtime change). Both
+/// stay available: FID_IROPT_ON=inline2,unroll (or all) re-enables them.
+pub var g_ime_wasm_passes: i64 = 0;
+
+pub fn ime_wasm_passes_on() {
+    g_ime_wasm_passes = 1;
+}
+
 /// Is mid-end pass `name` on? Only when FID_IROPT_ON names it (or "all")
 /// and FID_IROPT_OFF does not. The passes of IME_DEFAULT_ON are on unless
 /// FID_IROPT_OFF names them.
 pub fn ime_on(name: str) -> bool {
+    if g_ime_wasm_passes != 0 && (name == "inline2" || name == "unroll") {
+        var won: str = p_getenv("FID_IROPT_ON");
+        var wlist: str = ",";
+        if (won as i64) != 0 && str_len(won) > 0 {
+            wlist = "," + won + ",";
+        }
+        if !str_contains(wlist, "," + name + ",") && !str_contains(wlist, ",all,") {
+            return false;
+        }
+    }
     // ME22, ME26 (Nov 16): on by default. 29 programs of the suite emitted
     // through pe_ir with `loops,unroll,sra,version` on and named off
     // (tests/tooling/midend-optin-check.sh, FID_VERIFY=1): same output and
@@ -360,7 +380,7 @@ fn ime_remap(inst: Inst, vm: &Vec<i64>, bm: &Vec<i64>) -> Inst {
 }
 
 /// 2g.109: per value (1), whether an instruction ime_remap does not rename
-/// reads it (a TryUnwrap, an asm! input): such a value must stay itself.
+/// reads it (an asm! input): such a value must stay itself.
 fn ime_unrenamed_uses(f: &IrFunction) -> Vec<i64> {
     var bad: Vec<i64> = peir_zeros(f.next_value + 1);
     var i: i64 = 0;
@@ -743,9 +763,6 @@ fn ime_callee_ok(g: &IrFunction) -> bool {
         while k < blk.instructions.len() {
             match peir_inst_of(g, blk.instructions.get(k)) {
                 Inst::Asm(_, _, _, _) => {
-                    return false;
-                }
-                Inst::TryUnwrap(_, _, _, _) => {
                     return false;
                 }
                 Inst::RegionBegin(_, _, _, _) => {
@@ -4412,9 +4429,6 @@ fn ime_vec_data_loop(f: &mut IrFunction, cfg: &IroCfg, lt: &IroLoops, hs: &Vec<i
                     Inst::Asm(_, _, _, _) => {
                         return false;
                     }
-                    Inst::TryUnwrap(_, _, _, _) => {
-                        return false;
-                    }
                     Inst::RegionBegin(_, _, _, _) => {
                         return false;
                     }
@@ -5352,9 +5366,6 @@ fn ime_writes(f: &IrFunction, unesc: &Vec<i64>, inst: Inst, p: i64) -> bool {
 /// leave the block, or memory changes in ways the query does not see).
 fn ime_barrier(inst: Inst) -> bool {
     match inst {
-        Inst::TryUnwrap(_, _, _, _) => {
-            return true;
-        }
         Inst::Asm(_, _, _, _) => {
             return true;
         }

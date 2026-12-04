@@ -53,7 +53,7 @@
 > they keep their frame slots). Still open: 2g.23 (second entry).
 
 - **Path:** `compiler/pe_ir.fd`
-- **LOC:** 9,010 (2026-11-21); 4,667 on Nov 9 (INDEX.md then said 3,102). Ported from `src/pe.rs`
+- **LOC:** 10,095 (2026-12-04; 9,010 on 2026-11-21); 4,667 on Nov 9 (INDEX.md then said 3,102). Ported from `src/pe.rs`
   (`PeStackFrame`, `PeirGen::generate`, `gen_function`, `gen_inst`,
   `gen_int_binop`, `gen_float_binop`), then grown well past it (register
   allocation, inline Vec calls, loop rotation, bare/ELF output).

@@ -1,0 +1,70 @@
+// FC51: compiler/cowcheck.fd's walkers looked into only some statement and
+// expression kinds and took the rest (a `match` used as a value, `defer`, a
+// closure, an f-string, `?`, `select`, ...) for "unchanged". Lowering asks
+// them whether a struct copied out of a collection may keep its source's Vec
+// handles (lower.fd Lowerer_readonly_copy_in): a change the walk did not see
+// went through those handles into the source, or freed them twice. The
+// walkers now look into every kind. A copy changed inside a match value, in
+// a defer and in a closure changes the copy only; the source keeps its
+// value.
+//
+//@ backends: run,ccompile,emit
+// Expected output:
+// copy 2
+// source 1
+// defer 1
+// source 1
+// closure 2
+// source 1
+
+struct Bag {
+    items: Vec<i64>,
+}
+
+fn make_bags() -> Vec<Bag> {
+    var bags: Vec<Bag> = Vec::new();
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    bags.push(Bag { items: v });
+    return bags;
+}
+
+fn in_match(bags: &Vec<Bag>, k: i64) -> i64 {
+    var b: Bag = bags.get(0);
+    val r: i64 = match k {
+        2 => {
+            b.items.push(20);
+            b.items.len()
+        }
+        _ => 0,
+    };
+    return r;
+}
+
+fn in_defer(bags: &Vec<Bag>) -> i64 {
+    var c: Bag = bags.get(0);
+    defer {
+        c.items.push(30);
+    }
+    return c.items.len();
+}
+
+fn in_closure(bags: &Vec<Bag>) -> i64 {
+    var d: Bag = bags.get(0);
+    val add = fn(x: i64) -> i64 {
+        d.items.push(x);
+        return d.items.len();
+    };
+    return add(40);
+}
+
+fn main() -> i64 {
+    val bags: Vec<Bag> = make_bags();
+    println("copy " + int_to_str(in_match(&bags, 2)));
+    println("source " + int_to_str(bags.get(0).items.len()));
+    println("defer " + int_to_str(in_defer(&bags)));
+    println("source " + int_to_str(bags.get(0).items.len()));
+    println("closure " + int_to_str(in_closure(&bags)));
+    println("source " + int_to_str(bags.get(0).items.len()));
+    return 0;
+}

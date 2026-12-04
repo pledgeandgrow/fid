@@ -17,9 +17,12 @@ use json;
 use typed_strings;
 /// Database driver capability — any database connection implements this.
 /// Methods:
-///   query(sql: str) -> str       — execute SELECT, return JSON array of rows
-///   exec(sql: str) -> i64        — execute INSERT/UPDATE/DELETE, return rows affected
+///   query(sql: SQLString) -> str — execute SELECT, return JSON array of rows
+///   exec(sql: SQLString) -> i64  — execute INSERT/UPDATE/DELETE, return rows affected
 ///   close() -> void              — close the connection
+/// CN94: every function here that sends text to the database takes a
+/// SQLString (sql_query for fixed text, sql_bind/sql_escape for values);
+/// a table or column name is checked with db_ident_safe instead.
 cap Database {
     fn query (self, sql: SQLString) -> str;
     fn exec(self, sql: SQLString) -> i64;
@@ -83,27 +86,33 @@ pub fn query_scalar<T: Database>(db: T, sql: SQLString) -> str {
     return row;
 }
 
-/// Helper: execute an INSERT statement and return the number of rows affected.
-pub fn insert<T: Database>(db: T, table: str, values: str) -> i64 {
-    var sql = "INSERT INTO ";
-    sql = sql + table + " VALUES " + values;
-    // CN94: the builder vouches for its composition; the caller for the
-    // identifiers and values it passes (escape those with sql_escape)
-    return db.exec(sql_query(sql));
+/// Helper: execute an INSERT statement and return the number of rows
+/// affected; -1 when `table` is not a plain identifier (db_ident_safe).
+/// `values` is the SQL after VALUES, e.g. sql_bind(sql_query("(?, 1)"), name).
+pub fn insert<T: Database>(db: T, table: str, values: SQLString) -> i64 {
+    if !db_ident_safe(table) {
+        return -1;
+    }
+    // CN94: the table is a checked identifier, the values a SQLString
+    return db.exec(sql_query("INSERT INTO " + table + " VALUES " + values.raw()));
 }
 
-/// Helper: execute a DELETE statement and return rows affected.
-pub fn delete<T: Database>(db: T, table: str, condition: str) -> i64 {
-    var sql = "DELETE FROM ";
-    sql = sql + table + " WHERE " + condition;
-    return db.exec(sql_query(sql));
+/// Helper: execute a DELETE statement and return rows affected (-1 when
+/// `table` is not a plain identifier).
+pub fn delete<T: Database>(db: T, table: str, condition: SQLString) -> i64 {
+    if !db_ident_safe(table) {
+        return -1;
+    }
+    return db.exec(sql_query("DELETE FROM " + table + " WHERE " + condition.raw()));
 }
 
-/// Helper: execute an UPDATE statement and return rows affected.
-pub fn update<T: Database>(db: T, table: str, set_clause: str, condition: str) -> i64 {
-    var sql = "UPDATE ";
-    sql = sql + table + " SET " + set_clause + " WHERE " + condition;
-    return db.exec(sql_query(sql));
+/// Helper: execute an UPDATE statement and return rows affected (-1 when
+/// `table` is not a plain identifier).
+pub fn update<T: Database>(db: T, table: str, set_clause: SQLString, condition: SQLString) -> i64 {
+    if !db_ident_safe(table) {
+        return -1;
+    }
+    return db.exec(sql_query("UPDATE " + table + " SET " + set_clause.raw() + " WHERE " + condition.raw()));
 }
 
 // ─── ORM via comptime (Phase 15.2) ────────────────────────────────────────
@@ -118,7 +127,8 @@ pub fn update<T: Database>(db: T, table: str, set_clause: str, condition: str) -
 // builder API that can be used with comptime in the future.
 
 /// Typed query builder — builds SQL queries with type-safe parameters.
-/// Parameters are passed as JSON to avoid SQL injection.
+/// The query text is fixed program text; each parameter is escaped into
+/// it (qb_param). The result is a SQLString, ready for query/exec.
 ///
 /// Example (native only):
 ///   use db;
@@ -126,8 +136,8 @@ pub fn update<T: Database>(db: T, table: str, set_clause: str, condition: str) -
 ///   var qb = query_builder("SELECT * FROM users WHERE id = ?");
 ///   qb = qb_param(qb, "1");
 ///   var rows = conn.query(qb);
-pub fn query_builder(sql: str) -> str {
-    return sql;
+pub fn query_builder(sql: str) -> SQLString {
+    return sql_query(sql);
 }
 
 /// Escape `s` as a single-quoted SQL string literal (' → '').
@@ -158,28 +168,29 @@ fn db_in_quote(q: str, upto: i64) -> bool {
 /// the `?` is not already inside a string literal, so the value can never
 /// break out into query syntax. (Prepared statements are still strictly
 /// safer: this is correct escaping, not a wire-level bind.)
-pub fn qb_param(query: str, param: str) -> str {
+pub fn qb_param(query: SQLString, param: str) -> SQLString {
+    val q: str = query.raw();
     var escaped: str = str_replace(param, "'", "''");
-    var idx = str_find(query, "?");
+    var idx = str_find(q, "?");
     if idx < 0 {
         return query;
     }
-    var before = str_slice(query, 0, idx);
-    var after = str_slice(query, idx + 1, str_len(query));
-    if db_in_quote(query, idx) {
-        return before + escaped + after;
+    var before = str_slice(q, 0, idx);
+    var after = str_slice(q, idx + 1, str_len(q));
+    if db_in_quote(q, idx) {
+        return sql_query(before + escaped + after);
     }
-    return before + "'" + escaped + "'" + after;
+    return sql_query(before + "'" + escaped + "'" + after);
 }
 
 /// Add an integer parameter to a query builder.
-pub fn qb_param_i64(query: str, param: i64) -> str {
-    var q: str = query;
+pub fn qb_param_i64(query: SQLString, param: i64) -> SQLString {
+    val q: str = query.raw();
     var idx = str_find(q, "?");
     if idx < 0 {
-        return q;
+        return query;
     }
-    return str_slice(q, 0, idx) + int_to_str(param) + str_slice(q, idx + 1, str_len(q));
+    return sql_query(str_slice(q, 0, idx) + int_to_str(param) + str_slice(q, idx + 1, str_len(q)));
 }
 
 /// Build an INSERT query from a table name and column/value pairs.
@@ -298,19 +309,56 @@ pub fn get_schema<T: Database>(db: T, table: str) -> str {
     if !db_ident_safe(table) {
         return "[]";
     }
-    return db.query ("PRAGMA table_info(" + table + ")");
+    // CN94: a PRAGMA takes no parameter; the name is a checked identifier
+    return db.query (sql_query("PRAGMA table_info(" + table + ")"));
 }
 
 /// Check if a table exists.
 pub fn table_exists<T: Database>(db: T, table: str) -> bool {
-    var result = db.query ("SELECT name FROM sqlite_master WHERE type='table' AND name=" + db_quote(table));
+    var result = db.query (sql_bind(sql_query("SELECT name FROM sqlite_master WHERE type='table' AND name=?"), table));
     return json_len(result) > 0;
+}
+
+/// Is `t` usable as a column type in CREATE TABLE: letters, digits, '_',
+/// spaces, and the parentheses and commas of a size ("VARCHAR(64)",
+/// "DECIMAL(10, 2)", "INTEGER PRIMARY KEY")? No quote, ';' or '-' can
+/// pass, so a type cannot end the statement or start a comment.
+pub fn db_type_safe(t: str) -> bool {
+    var n: i64 = str_len(t);
+    if n == 0 || n > 128 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < n {
+        var c: i64 = str_byte_at(t, i);
+        var ok: bool = false;
+        if c >= 97 && c <= 122 {
+            ok = true;
+        } else if c >= 65 && c <= 90 {
+            ok = true;
+        } else if c >= 48 && c <= 57 {
+            ok = true;
+        } else if c == 95 || c == 32 || c == 40 || c == 41 || c == 44 {
+            ok = true;
+        }
+        if !ok {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
 }
 
 /// Create a table from a schema definition.
 /// schema: JSON array of column definitions
 ///   [{"name": "id", "type": "INTEGER PRIMARY KEY"}, {"name": "name", "type": "TEXT"}]
+/// Returns -1 without sending anything when the table or a column name is
+/// not a plain identifier (db_ident_safe) or a type holds anything but
+/// db_type_safe's characters (CN94).
 pub fn create_table<T: Database>(db: T, table: str, schema: str) -> i64 {
+    if !db_ident_safe(table) {
+        return -1;
+    }
     var sql = "CREATE TABLE IF NOT EXISTS " + table + " (";
     var n = json_len(schema);
     var i = 0;
@@ -321,6 +369,15 @@ pub fn create_table<T: Database>(db: T, table: str, schema: str) -> i64 {
         var col = json_at(schema, i);
         var col_name = json_get(col, "name");
         var col_type = json_get(col, "type");
+        if str_starts_with(col_name, "\"") {
+            col_name = json_unescape(col_name);
+        }
+        if str_starts_with(col_type, "\"") {
+            col_type = json_unescape(col_type);
+        }
+        if !db_ident_safe(col_name) || !db_type_safe(col_type) {
+            return -1;
+        }
         sql = sql + col_name + " " + col_type;
         i = i + 1;
     }

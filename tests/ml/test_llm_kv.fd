@@ -1,0 +1,37 @@
+// KV-cached decoding: llm_greedy_kv must produce the llm_greedy tokens
+// exactly (the blas kernels keep ascending-k order, so the single-row
+// matvecs are the same arithmetic as the batched rows) at a fraction of
+// the time. The cache is the flat step-major LlmKv of stdlib/llm.fd.
+
+use llm;
+use tokenizer;
+use time;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn main() -> i64 {
+    var h: LlmHandle = llm_load("tests/ml/data/llm/toy2");
+    val ids: Vec<i64> = tokenizer_encode_ids(&h.tok, "abc");
+    val want: Vec<i64> = llm_greedy(&h.model, ids, 8, 0);
+    val got: Vec<i64> = llm_greedy_kv(&h.model, ids, 8, 0);
+    expect(want.len() == got.len(), "same length");
+    var i: i64 = 0;
+    while i < want.len() {
+        expect(want.get(i) == got.get(i), "token " + int_to_str(i) + " matches");
+        i = i + 1;
+    }
+    val t0: i64 = clock_now_ms();
+    val _a: Vec<i64> = llm_greedy(&h.model, ids, 32, 0);
+    val t1: i64 = clock_now_ms();
+    val _b: Vec<i64> = llm_greedy_kv(&h.model, ids, 32, 0);
+    val t2: i64 = clock_now_ms();
+    print("tokens match; full " + int_to_str(t1 - t0) + "ms cached " + int_to_str(t2 - t1) + "ms\n");
+    expect(t2 - t1 <= t1 - t0, "cached is not slower");
+    print("PASS llm_kv\n");
+    return 0;
+}

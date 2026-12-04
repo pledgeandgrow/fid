@@ -4975,6 +4975,13 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
                 Value::Int(i) => {
                     return ExecOutcome::Value(Value::Int(i));
                 }
+                // CN79: a bool widened to a word is 0 or 1 (was 0 always)
+                Value::Bool(bv) => {
+                    if bv {
+                        return ExecOutcome::Value(Value::Int(1));
+                    }
+                    return ExecOutcome::Value(Value::Int(0));
+                }
                 _ => {
                     return ExecOutcome::Value(Value::Int(0));
                 }
@@ -5064,9 +5071,6 @@ pub fn Interpreter_execute_inst(self: &mut Interpreter, inst: Inst, inst_id: i64
         }
 
         // ─── Fides-Specific ───
-        Inst::TryUnwrap(value, ok_block, _, _) => {
-            return ExecOutcome::Jump(ok_block);
-        }
         Inst::Print(value, ty) => {
             if self.revoked_caps.len() > 0 && Interpreter_cap_is_revoked(self, "IO") {
                 return interp_sandbox_panic("println", "IO");
@@ -6406,6 +6410,12 @@ pub fn Interpreter_is_runtime_func_uncached(self: &Interpreter, name: str) -> bo
     if name == "p_mem_copy" {
         return true;
     }
+    // lower.fd RC_DYN: core defines Dyn_drop_box (it frees the {type,
+    // data} box), but a dyn value here is its data pointer, which
+    // `<type>___dyndrop` freed: no box, so call_runtime does nothing
+    if name == "Dyn_drop_box" {
+        return true;
+    }
     match Interpreter_get_function(self, name) {
         OptIrFunction::Some(_) => {
             return false;
@@ -6898,6 +6908,9 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
             return ExecOutcome::Panic("out of memory (" + int_to_str(size) + " bytes requested; the interpreter holds at most " + int_to_str(INTERP_MEM_LIMIT) + ")");
         }
         return ExecOutcome::Value(Value::Ptr(addr));
+    }
+    if name == "Dyn_drop_box" {
+        return ExecOutcome::Value(Value::Void);
     }
     if name == "p_free" {
         // Strings and Vecs are managed values here, not blocks
@@ -12082,7 +12095,18 @@ fn str_find_from(s: str, sub: str, from: i64) -> i64 {
 
 /// Run `func_name` eagerly with `targs` (a spawned thread / task); the
 /// thread's return value. A panic in it ends the program (status 1).
+/// Run `func_name(targs)` as a thread or task of its own: with its own
+/// thread-locals (CN79), its value at its end.
 pub fn Interpreter_run_eager(self: &mut Interpreter, func_name: str, targs: Vec<Value>, what: str) -> Value {
+    val outer_tl: i64 = g_itl_ctx;
+    g_itl_next = g_itl_next + 1;
+    g_itl_ctx = g_itl_next;
+    var rv: Value = Interpreter_run_eager_body(self, func_name, targs, what);
+    g_itl_ctx = outer_tl;
+    return rv;
+}
+
+fn Interpreter_run_eager_body(self: &mut Interpreter, func_name: str, targs: Vec<Value>, what: str) -> Value {
     var tv: Vec<Value> = Vec::new();
     tv.push(Value::Int(0));
     var i: i64 = 0;
@@ -12272,6 +12296,8 @@ pub struct InterpCtx {
     pub unsafe_depth: i64,
     pub cur: i64,
     pub top: i64,
+    // CN79: the thread whose thread-locals the chain reads (g_itl_ctx)
+    pub tl: i64,
 }
 
 /// 1 when tasks interleave, 2 when each runs to its end at its start.
@@ -12357,7 +12383,7 @@ fn itask_handle(idx: i64) -> i64 {
 /// a fresh one).
 pub fn Interpreter_ctx_take(self: &mut Interpreter) -> InterpCtx {
     var c: InterpCtx = InterpCtx {
-        func_name: self.current_func_name, wrapping: self.cur_wrapping, call_stack: self.call_stack, call_site_lines: self.call_site_lines, pending_call_site: self.pending_call_site, frame_allocas: self.frame_allocas, region_stack: self.region_stack, unsafe_depth: self.interp_unsafe_depth, cur: self.itask_cur, top: g_itask_top
+        func_name: self.current_func_name, wrapping: self.cur_wrapping, call_stack: self.call_stack, call_site_lines: self.call_site_lines, pending_call_site: self.pending_call_site, frame_allocas: self.frame_allocas, region_stack: self.region_stack, unsafe_depth: self.interp_unsafe_depth, cur: self.itask_cur, top: g_itask_top, tl: g_itl_ctx
     };
     g_itask_top = 0;
     self.current_func_name = "";
@@ -12384,6 +12410,25 @@ pub fn Interpreter_ctx_put(self: &mut Interpreter, c: InterpCtx) {
     self.interp_unsafe_depth = c.unsafe_depth;
     self.itask_cur = c.cur;
     g_itask_top = c.top;
+    g_itl_ctx = c.tl;
+}
+
+// --- Thread-locals (CN79) ---
+// A thread-local global is slot k of a table per thread (lower.fd
+// Lowerer_tl_read: p_tl_get(k) / p_tl_set(k, word)). Here a thread is a
+// run of Interpreter_run_eager (a spawned thread, a task, an executor
+// job): each gets a number of its own, main 0, kept with the chain's state
+// across task switches (InterpCtx.tl). Its slots live in self.tls under
+// keys no p_tls_create key reaches.
+
+/// CN79: the running thread's number (0: main).
+var g_itl_ctx: i64 = 0;
+/// CN79: the last number given.
+var g_itl_next: i64 = 0;
+
+/// CN79: the self.tls key of slot `slot` of the running thread.
+fn interp_tl_key(slot: i64) -> i64 {
+    return (1 << 40) + g_itl_ctx * 4096 + (slot & 4095);
 }
 
 /// A call into the C runtime's scheduler, which runs other tasks
@@ -12737,18 +12782,34 @@ pub fn Interpreter_tok_cancelled(self: &mut Interpreter, tok: i64) -> bool {
     var t: i64 = tok;
     var depth: i64 = 0;
     while t != 0 && depth < 64 {
-        if Interpreter_shared_get(self, t) != 0 {
+        if Interpreter_tok_word(self, t) != 0 {
             return true;
         }
-        val dl: i64 = Interpreter_shared_get(self, t + 8);
+        val dl: i64 = Interpreter_tok_word(self, t + 8);
         if dl != 0 && interp_mono_ms() >= dl {
-            I64Table_set(&mut self.shared_mem, t, Value::Int(1));
+            if t >= 0x10000000 {
+                I64Table_set(&mut self.shared_mem, t, Value::Int(1));
+            } else {
+                Memory_store_i64(&mut self.memory, t, 1);
+            }
             return true;
         }
-        t = Interpreter_shared_get(self, t + 16);
+        t = Interpreter_tok_word(self, t + 16);
         depth = depth + 1;
     }
     return false;
+}
+
+/// CN70: a word of a token. A timeout block's token (Lowerer_to_enter) is
+/// p_malloc'd, so it is in the flat memory, where its p_atomic_store went;
+/// a token in shared memory is in the shared table (as p_atomic_load reads).
+/// Before, only the shared table was read: a timeout block's deadline was 0
+/// to the interpreter and never stopped a wait.
+pub fn Interpreter_tok_word(self: &Interpreter, addr: i64) -> i64 {
+    if addr >= 0x10000000 {
+        return Interpreter_shared_get(self, addr);
+    }
+    return Memory_load_i64(&self.memory, addr);
 }
 
 /// The next slice of a wait of `left` ms (-1: no limit) under `tok`: 10 ms
@@ -12762,7 +12823,7 @@ pub fn Interpreter_tok_slice(self: &Interpreter, tok: i64, left: i64) -> i64 {
     var t: i64 = tok;
     var depth: i64 = 0;
     while t != 0 && depth < 64 {
-        val dl: i64 = Interpreter_shared_get(self, t + 8);
+        val dl: i64 = Interpreter_tok_word(self, t + 8);
         if dl != 0 {
             var r: i64 = 0;
             if dl > now {
@@ -12772,7 +12833,7 @@ pub fn Interpreter_tok_slice(self: &Interpreter, tok: i64, left: i64) -> i64 {
                 s = r;
             }
         }
-        t = Interpreter_shared_get(self, t + 16);
+        t = Interpreter_tok_word(self, t + 16);
         depth = depth + 1;
     }
     return s;
@@ -13293,6 +13354,21 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         I64Table_set(&mut self.tls, arg_int(args, 0, 0), Value::Int(arg_int(args, 1, 0)));
         return ExecOutcome::Continue;
     }
+    // CN79: a thread-local's slot of the running thread (g_itl_ctx)
+    if name == "p_tl_get" {
+        match I64Table_get(&self.tls, interp_tl_key(arg_int(args, 0, 0))) {
+            OptValue::Some(tlv) => {
+                return ExecOutcome::Value(tlv);
+            }
+            OptValue::None => {
+            }
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
+    if name == "p_tl_set" {
+        I64Table_set(&mut self.tls, interp_tl_key(arg_int(args, 0, 0)), Value::Int(arg_int(args, 1, 0)));
+        return ExecOutcome::Continue;
+    }
 
     // ─── Channels (bounded queue; single-threaded) ───
     if name == "p_chan_create" {
@@ -13393,10 +13469,15 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
                 Memory_store_i64(&mut self.memory, arg_int_or_ptr(args, 1), 0);
                 return ExecOutcome::Value(Value::Int(1));
             }
-            return ExecOutcome::Value(Value::Int(0));
+            // FC60: closed and empty: CHAN_CLOSED(), as a receive gives (was 0)
+            return ExecOutcome::Value(Value::Int(pending));
         }
         if into {
             return ExecOutcome::Value(Value::Int(0));
+        }
+        // FC60: nothing yet: CHAN_PENDING(), i64::MIN + 2 (was CHAN_CLOSED())
+        if name == "p_chan_try_recv" {
+            return ExecOutcome::Value(Value::Int(0 - 9223372036854775806));
         }
         return ExecOutcome::Value(Value::Int(pending));
     }

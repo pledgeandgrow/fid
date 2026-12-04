@@ -39,8 +39,8 @@ daemons in C, this is the shortest distance.
 
 - `@repr(C)` — exact C ABI layout for FFI/hardware structs.
 - `@packed` — `__attribute__((packed))`: field_align=1, no padding.
-- `@cpu_local` — per-CPU variables via the GS segment; no backend
-  generates them today (only the retired `compiler/pe.fd` did).
+- `@thread_local var` — C's `_Thread_local`/`__thread` for numbers and
+  bools (reference §2.7); `@cpu_local` was removed (CN79).
 - Inline `asm!` with clobber lists — pe_ir and the machine layer run its
   template in the process; a `--bare` build encodes 50+ x86 instructions
   (`compiler/pe_ir_stubs.fd` `pe_asm_encode`).

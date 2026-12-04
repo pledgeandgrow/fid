@@ -1,0 +1,36 @@
+// Conformance: docs/reference/reference.md §10.1.
+// A struct holding a string, a Vec of structs holding strings and a map is
+// a spawn argument (CN76, EV6): the thread gets a whole copy of its own.
+// What the thread changes in its copy -- the string, a string inside an
+// element of the Vec, the Vec's length, the map -- does not show in the
+// caller's value.
+
+struct Tag { label: str, n: i64 }
+struct Job { name: str, tags: Vec<Tag>, seen: HashMap<str, i64> }
+
+fn change(j: Job) -> str {
+    var j = j;
+    j.name = j.name + "-task";
+    var t: Tag = j.tags.get(0);
+    t.label = t.label + "!";
+    j.tags.set(0, t);
+    j.tags.push(Tag { label: "new", n: 9 });
+    j.seen.insert("k2", 2);
+    return j.name + " " + j.tags.get(0).label + " " + int_to_str(j.tags.len()) + " " + int_to_str(j.seen.len());
+}
+
+fn main() -> i64 {
+    var tags: Vec<Tag> = Vec::new();
+    tags.push(Tag { label: "a", n: 1 });
+    tags.push(Tag { label: "b", n: 2 });
+    var seen: HashMap<str, i64> = HashMap::new();
+    seen.insert("k1", 1);
+    val j: Job = Job { name: "job", tags: tags, seen: seen };
+    val t = spawn change(j);
+    println(await t);
+    println(j.name + " " + j.tags.get(0).label + " " + int_to_str(j.tags.len()) + " " + int_to_str(j.seen.len()));
+    return 0;
+}
+
+//> job-task a! 3 2
+//> job a 2 1

@@ -1,24 +1,39 @@
-// nat_ir.fd -- IR -> native Linux executables for AArch64 and RISC-V 64
-// (release F8): `fid emit <file.fd> --target aarch64-linux|riscv64-linux`.
+// nat_ir.fd -- IR -> native executables through the machine layer (release
+// F8): `fid emit <file.fd> --target aarch64-linux|riscv64-linux|
+// x86_64-linux` (also `--elf` / `--target linux`), opt-in `--nat` for
+// Windows x64 (a PE over kernel32/ws2_32), native macOS (Mach-O) and
+// COFF/Mach-O/ELF objects (`--obj`).
 //
 // The same lowering as the Windows backend (compiler/pe_ir.fd), written once
-// over a small architecture layer (the ng_* functions): every IR value has a
-// stack slot, an instruction loads its operands into scratch registers,
-// computes, and stores its result. Integer semantics are pe_ir's (and the
+// over a small architecture layer (the ng_* functions). Instruction
+// selection makes machine IR (MIR, compiler/mir.fd) and a register
+// allocator assigns it: the linear scan by default, the greedy allocator
+// under FID_NAT_ON=greedy (RA9), with live-range splitting (RA4), argument
+// and callee-saved register hints, and floats in float registers (fregs);
+// a value without a register lives in a frame slot (FID_NAT_OFF=mir, on
+// AArch64 and RISC-V only, takes the earlier direct path: a slot per
+// value). Integer semantics are pe_ir's (and the
 // interpreter's, release F6): i64/u64 arithmetic panics on overflow unless
 // the function is @wrapping, a narrow result that does not fit panics,
 // division and remainder by zero panic everywhere, MIN / -1 panics.
 //
-// Calling convention (internal; nothing calls C): arguments in x0..x7 /
-// a0..a7, the rest on the stack, the result in x0 / a0; a float travels as
-// its bits. Fides functions take `__env` first, as on every backend; a
-// builtin p_X runs the runtime's Fides pert_X (stdlib/linux_runtime) with a
-// null `__env`, as on Windows.
+// Calling convention (internal): arguments in x0..x7 / a0..a7 / the x86-64
+// argument registers, the rest on the stack, the result in x0 / a0 / rax.
+// Fides functions take `__env` first, as on every backend; a builtin p_X
+// runs the runtime's Fides pert_X (stdlib/linux_runtime) with a null
+// `__env`, as on Windows. An `extern "C"` function runs the runtime's
+// pert_c_<name> or a nat_c_<name> primitive when one exists, else the C
+// function itself, bound at load time by the system's dynamic linker
+// (CI2/TG15, ng_ldyn_*: the ELF dynamic section, dyld's GOT, the PE IAT)
+// through a per-signature stub that moves the arguments to the C
+// convention; program functions handed to C go through C adapters (BG166).
 //
-// The runtime's only primitives are machine code here: `_start`,
-// `nat_syscall(n, a..f)` and `nat_start_sp()` (the stack pointer the kernel
-// started the process with: argc, argv, envp). Functions are compiled from
-// `main` on, as they are called (a worklist): unused code is never emitted.
+// The runtime's machine-code primitives are few: `_start`,
+// `nat_syscall(n, a..f)`, `nat_start_sp()` (the stack pointer the kernel
+// started the process with: argc, argv, envp) and the target helpers
+// (nat_tls_set, nat_win_call, nat_mac_call, ...). Functions are compiled from
+// `main` on, as they are called (a worklist; `emit` first lowers only what
+// compiler/reach.fd finds reachable): unused code is never emitted.
 
 module compiler::nat_ir;
 use core;
@@ -26,7 +41,10 @@ use vec;
 use string;
 use compiler::ast;
 use compiler::ir;
-use compiler::pe_ir_stubs;
+// FC9: asm! templates (pe_asm_encode, pe_asm_privileged); the other shared
+// native helpers (prim_interface_names, g_pe_checked_alloc, pe_persist_*)
+// are in checks
+use compiler::asm_x86;
 use compiler::nat_enc;
 use compiler::nat_thumb;
 use compiler::checks;
@@ -302,7 +320,7 @@ pub var g_nat_dump: str = "";
 /// RL16: `fid emit --leaks` (main.fd sets it): the runtime keeps every
 /// block the program allocates on a list and reports those never freed at
 /// exit (stdlib/linux_runtime/base.fd, pe_dbg_*). `--checked-alloc` is
-/// pe_ir_stubs' g_pe_checked_alloc, read here too. Both reach the runtime
+/// checks.fd's g_pe_checked_alloc, read here too. Both reach the runtime
 /// as the initial value of its global lrt_mem_mode (ng_mem_mode).
 pub var g_nat_leaks: bool = false;
 
@@ -8729,9 +8747,6 @@ fn ng_inst_operands(inst: Inst, out: &mut Vec<i64>) {
             out.push(v);
         }
         Inst::FloatToInt(v, _, _) => {
-            out.push(v);
-        }
-        Inst::TryUnwrap(v, _, _, _) => {
             out.push(v);
         }
         Inst::Print(v, _) => {
@@ -31653,16 +31668,29 @@ fn ng_load_args_nf(g: &mut NatGen, srcs: Vec<i64>, internal: bool, narrow: i64) 
 // Integer arithmetic (pe_ir's meaning)
 // ===========================================================================
 
-/// t0 = t0 / t1 or t0 % t1 in type `ty`
-fn ng_gen_divmod(g: &mut NatGen, is_mod: bool, ty: IrType, checked: bool) {
+/// t0 = t0 / t1 or t0 % t1 in type `ty`. `safe` (FC115): an i64 division
+/// the range analysis proved cannot fault (t1 never 0, never -1 while t0
+/// may be MIN): no zero check and no -1 case.
+fn ng_gen_divmod(g: &mut NatGen, is_mod: bool, ty: IrType, checked: bool, safe: bool) {
     // Division by zero panics, even in @wrapping code
-    ng_setcc(g, g.t2, g.t1, g.zr, NCC_EQ);
-    if is_mod {
-        ng_panic_if(g, g.t2, NP_MOD_ZERO);
-    } else {
-        ng_panic_if(g, g.t2, NP_DIV_ZERO);
+    if !safe {
+        ng_setcc(g, g.t2, g.t1, g.zr, NCC_EQ);
+        if is_mod {
+            ng_panic_if(g, g.t2, NP_MOD_ZERO);
+        } else {
+            ng_panic_if(g, g.t2, NP_DIV_ZERO);
+        }
     }
     var unsigned: bool = ng_is_unsigned_ty(ty);
+    if safe && ir_type_eq(ty, IrType::I64) {
+        if is_mod {
+            ng_rem(g, g.t2, g.t0, g.t1, false);
+            ng_mov(g, g.t0, g.t2);
+        } else {
+            ng_div(g, g.t0, g.t0, g.t1, false);
+        }
+        return;
+    }
     if unsigned {
         if is_mod {
             ng_rem(g, g.t2, g.t0, g.t1, true);
@@ -31696,6 +31724,167 @@ fn ng_gen_divmod(g: &mut NatGen, is_mod: bool, ty: IrType, checked: bool) {
         ng_div(g, g.t0, g.t0, g.t1, false);
     }
     ng_place(g, done);
+}
+
+/// FC130: d = a shifted right by the constant k (1..63): kind 1
+/// arithmetic, 2 logical (the count an LI, fused into one shift later)
+fn ng_dm_shift(g: &mut NatGen, d: i64, a: i64, k: i64, kind: i64) {
+    var c: i64 = ng_new_vreg(g);
+    ng_li(g, c, k);
+    if kind == 1 {
+        ng_sar(g, d, a, c);
+    } else {
+        ng_shr(g, d, a, c);
+    }
+}
+
+/// FC130: the k of d = 2^k (d > 0 a power of two)
+fn ng_dm_log2(d: i64) -> i64 {
+    var k: i64 = 0;
+    while k < 62 && (1 << k) < d {
+        k = k + 1;
+    }
+    return k;
+}
+
+/// FC130: q = n / d truncated toward zero, d a constant other than 0, -1
+/// and i64's MIN; `nonneg`: n >= 0 (u8..u32), d > 0. pe_ir's
+/// gen_div_const_n on the machine layer.
+fn ng_gen_sdiv_const(g: &mut NatGen, q: i64, n: i64, d: i64, nonneg: bool) {
+    var a: i64 = d;
+    if d < 0 {
+        a = 0 - d;
+    }
+    if a == 1 {
+        ng_mov(g, q, n);
+    } else if (a & (a - 1)) == 0 {
+        var k: i64 = ng_dm_log2(a);
+        if nonneg {
+            ng_dm_shift(g, q, n, k, 2);
+        } else {
+            // n + (2^k - 1 when n < 0), then >> k: rounds toward zero
+            var t: i64 = ng_new_vreg(g);
+            ng_asr63(g, t, n);
+            ng_dm_shift(g, t, t, 64 - k, 2);
+            ng_add(g, t, t, n);
+            ng_dm_shift(g, q, t, k, 1);
+        }
+    } else {
+        var magic: Vec<i64> = ck_div_magic(a);
+        var m: i64 = magic.get(0);
+        var s: i64 = magic.get(1);
+        var mr: i64 = ng_new_vreg(g);
+        ng_li(g, mr, m);
+        ng_mulh(g, q, n, mr, false);
+        if m < 0 {
+            ng_add(g, q, q, n);
+        }
+        if s > 0 {
+            ng_dm_shift(g, q, q, s, 1);
+        }
+        if !nonneg {
+            // + 1 when n < 0
+            var sg: i64 = ng_new_vreg(g);
+            ng_dm_shift(g, sg, n, 63, 2);
+            ng_add(g, q, q, sg);
+        }
+    }
+    if d < 0 {
+        ng_neg(g, q, q);
+    }
+}
+
+/// FC130: q = n / d, both u64, d a constant other than 0
+fn ng_gen_udiv_const(g: &mut NatGen, q: i64, n: i64, d: i64) {
+    if d == 1 {
+        ng_mov(g, q, n);
+    } else if d == 0 - 9223372036854775807 - 1 {
+        // 2^63
+        ng_dm_shift(g, q, n, 63, 2);
+    } else if d < 0 {
+        // above 2^63: the quotient is 0 or 1
+        var dr: i64 = ng_new_vreg(g);
+        ng_li(g, dr, d);
+        ng_setcc(g, q, n, dr, NCC_GEU);
+    } else if (d & (d - 1)) == 0 {
+        ng_dm_shift(g, q, n, ng_dm_log2(d), 2);
+    } else {
+        var magic: Vec<i64> = ck_udiv_magic(d);
+        var mr: i64 = ng_new_vreg(g);
+        var t: i64 = ng_new_vreg(g);
+        var h: i64 = ng_new_vreg(g);
+        ng_li(g, mr, magic.get(0));
+        ng_mulh(g, t, n, mr, true);
+        ng_sub(g, h, n, t);
+        ng_dm_shift(g, h, h, 1, 2);
+        ng_add(g, q, h, t);
+        ng_dm_shift(g, q, q, magic.get(1), 2);
+    }
+}
+
+/// FC130: t0 = t0 / d or t0 % d for a constant divisor `right` through a
+/// multiply-high and shifts, no divide and no check (d is not 0, and not
+/// -1 or i64's MIN for a signed type); the remainder is n - q * d. u8..u32
+/// values are never negative; u64 has its own method. In the machine IR
+/// only (fresh vregs). False: emit the divide (FID_NAT_OFF=divmagic: always).
+fn ng_gen_divmod_const(g: &mut NatGen, is_mod: bool, ty: IrType, func: &IrFunction, right: i64) -> bool {
+    if !g.rec || !ng_on("divmagic") {
+        return false;
+    }
+    // (wasm divides in one instruction and has no multiply-high: its
+    // MO_MULH is some 30 instructions)
+    var dm_ws: bool;
+    // SAFETY: g_nat_wasm_select is written before the workers spawn and read-only after.
+    unsafe { dm_ws = g_nat_wasm_select; }
+    if dm_ws {
+        return false;
+    }
+    var d: i64 = 0;
+    var known: bool = false;
+    match IrFunction_get_inst(func, right) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(v, _) => {
+                    d = v;
+                    known = true;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    var is_u64: bool = ir_type_eq(ty, IrType::U64);
+    var nonneg: bool = ir_type_eq(ty, IrType::U8) || ir_type_eq(ty, IrType::U16) || ir_type_eq(ty, IrType::U32);
+    var signed: bool = ir_type_eq(ty, IrType::I64) || ir_type_eq(ty, IrType::I32) || ir_type_eq(ty, IrType::I16) || ir_type_eq(ty, IrType::I8);
+    if !known || d == 0 || !(is_u64 || nonneg || signed) {
+        return false;
+    }
+    // (u8..u32 divide unsigned: a negative word is a huge divisor there)
+    if signed && (d == 0 - 1 || d == 0 - 9223372036854775807 - 1) {
+        return false;
+    }
+    if nonneg && d < 0 {
+        return false;
+    }
+    var n: i64 = g.t0;
+    var q: i64 = ng_new_vreg(g);
+    if is_u64 {
+        ng_gen_udiv_const(g, q, n, d);
+    } else {
+        ng_gen_sdiv_const(g, q, n, d, nonneg);
+    }
+    if is_mod {
+        var dr: i64 = ng_new_vreg(g);
+        var p: i64 = ng_new_vreg(g);
+        ng_li(g, dr, d);
+        ng_mul(g, p, q, dr);
+        ng_sub(g, g.t0, n, p);
+    } else {
+        ng_mov(g, g.t0, q);
+    }
+    return true;
 }
 
 /// t0 normalized to narrow type `ty`; with a panic: one that does not fit
@@ -31880,6 +32069,8 @@ fn ng_gen_binop(g: &mut NatGen, id: i64, op: BinOp, left: i64, right: i64, ty: I
         return;
     }
     var checked: bool = !g.cur_wrapping && !ng_unchecked(g, id);
+    // FC115: checks.fd marks only i64 divisions that cannot fault
+    var div_safe: bool = ng_unchecked(g, id) && ir_type_eq(ty, IrType::I64);
     var unsigned_cmp: bool = ir_type_eq(lty, IrType::U64) || ir_type_eq(rty, IrType::U64);
     match op {
         BinOp::Add => {
@@ -31893,7 +32084,10 @@ fn ng_gen_binop(g: &mut NatGen, id: i64, op: BinOp, left: i64, right: i64, ty: I
         }
         BinOp::Div => {
             g.cur_inst_line = ng_meta_line(func, id);
-            ng_gen_divmod(g, false, ty, checked);
+            // FC130: by a constant, no divide; FC115: no checks when proved
+            if !ng_gen_divmod_const(g, false, ty, func, right) {
+                ng_gen_divmod(g, false, ty, checked, div_safe);
+            }
             if checked {
                 ng_gen_narrow(g, ty, NP_DIV_OVF);
             } else {
@@ -31903,7 +32097,9 @@ fn ng_gen_binop(g: &mut NatGen, id: i64, op: BinOp, left: i64, right: i64, ty: I
         }
         BinOp::Mod => {
             g.cur_inst_line = ng_meta_line(func, id);
-            ng_gen_divmod(g, true, ty, checked);
+            if !ng_gen_divmod_const(g, true, ty, func, right) {
+                ng_gen_divmod(g, true, ty, checked, div_safe);
+            }
             g.cur_inst_line = 0;
         }
         BinOp::BitAnd => {
@@ -32760,8 +32956,6 @@ fn ng_gen_inst(g: &mut NatGen, id: i64, inst: Inst, func: &IrFunction, module: &
         Inst::Backward(v) => {
             ng_ld_val(g, ng_argreg(g, 0), v);
             ng_call_builtin(g, pe_ir_autograd_builtin(inst), 1);
-        }
-        Inst::TryUnwrap(_, _, _, _) => {
         }
         Inst::Asm(asm_tpl, asm_ins, asm_outs, asm_ty) => {
             if ng_on("asm") {
@@ -33888,7 +34082,7 @@ fn ng_is_runtime_builtin(g: &NatGen, name: str) -> bool {
 /// rest. Target-only helpers (nat_win_call, nat_mac_call, the thread
 /// trampolines of those) are not part of it.
 fn nat_prim_interface() -> Vec<str> {
-    // one list with pe_ir (pe_ir_stubs.fd prim_interface_names)
+    // one list with pe_ir (checks.fd prim_interface_names)
     return prim_interface_names();
 }
 
@@ -40606,9 +40800,6 @@ fn nc_hinst(h: i64, inst: Inst) -> i64 {
         }
         Inst::FloatToInt(v, a, b) => {
             return nc_hty(nc_hty(nc_h(nc_h(h, 29), v), a), b);
-        }
-        Inst::TryUnwrap(v, ok, bad, out) => {
-            return nc_h(nc_h(nc_h(nc_h(nc_h(h, 30), v), ok), bad), out);
         }
         Inst::Print(v, ty) => {
             return nc_hty(nc_h(nc_h(h, 31), v), ty);

@@ -2276,7 +2276,7 @@ language lives.
       arithmetic rules are the C prelude of `gen_vs_c.py`, so VF2 tests the
       compiler against it. Left: floats, strings, enums, generics, closures,
       references, effects, concurrency, memory; mechanisation.
-- [~] VF10. A conformance suite of a thousand-plus tests, one per sentence of the
+- [x] VF10. A conformance suite of a thousand-plus tests, one per sentence of the
       reference, as Test262 is for JavaScript (L).
       Started (Nov 7): `tests/conformance/` — 104 tests, one sentence each
       (§1–8 and §13; the file name is the section), the expected result
@@ -2304,6 +2304,15 @@ language lives.
       compiled backends' constant-time check, a `main` without `return`
       on emit, two closure captures, `comptime if` in a generic, a null
       dereference on ccompile). Left: those six.
+      Dec 3 (CN18): closed. CF32 to CF37 are fixed (CF33 to CF36 verified
+      Dec 1 on run, ccompile, emit and nat with their test_cf3N tests);
+      D21 and D22, the last two rows the table marked open, pass on the four
+      backends and reference.md §4.6 and §13.3 say what the compiler does.
+      The whole suite on `run` with build/shared/fid-dev.exe (the tree of
+      Dec 3 20:47): 1,853 of 1,856 pass; the three failures are new tests of
+      goals still under way (s10_5_typed_chan_struct and
+      s10_5_select_wait_cancellable, EV6; s2_3_ref_self_trait, CN67) and
+      failed with build/tf-fix too.
 - [~] VF11. A proof of the memory-safety claim on a small core calculus (XL).
       Nov 22 audit: the entry lags the tree — beyond the pen-and-paper
       calculus there is a machine-checked bounded model (scripts/verify/
@@ -2469,6 +2478,13 @@ language lives.
       and reproducibility bugs), each with a repro in `tests/verify/bugs/`,
       and the earlier miscompiles of AGENTS.md (none of which names its
       regression test: open under VF20). Tools: docs/verification/README.md.
+      Dec 3 (CN18): no row of the log says open but D20 (`i128` is 64-bit:
+      a redesign of the IR's integer types, its exact cause in the row).
+      Every other row is fixed with a test, or closed with the reason; the
+      RL4 gate (`bash scripts/miscompile-gate.sh`) checks 90 fixed entries,
+      0 without a test. The repros in tests/verify/bugs pass on run,
+      ccompile, emit and `--nat` with build/shared/fid-dev.exe (48 of 49
+      files; d20_i128_wide.fd fails).
 - [x] VF20. Every bug fixed gets a regression test, always (S).
       Done: the rule is in CONTRIBUTING.md § Compiler changes.
 

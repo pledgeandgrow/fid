@@ -5,7 +5,7 @@
 > read plus live probes (`s18.exe run`).
 
 - **Path:** `compiler/secrecy.fd`
-- **LOC:** 1,349 (2026-11-21; 953 on Nov 9; Rust `src/secrecy.rs`: 774). Nov 21: the two leaks
+- **LOC:** 2,197 (2026-12-04; 1,349 on 2026-11-21; 953 on Nov 9; Rust `src/secrecy.rs`: 774). Nov 21: the two leaks
   in the PROGRESS row are fixed (known-bugs 2g.10, Nov 15): a guard on a secret taints its arm and
   the later ones, and `p_file_write_vec`, `write_file`, `p_write*`, `p_fs_write*` and socket/net
   writes are sinks (test_secret_guard_fail, test_secret_file_vec_fail). New open (2g.71): a native

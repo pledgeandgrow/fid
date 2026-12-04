@@ -1,0 +1,40 @@
+// Conformance: docs/reference/reference.md §4.2.
+// An HTML page goes to a browser as an HTMLString (CN94): html_response
+// takes one (html_escape escapes outside text, render_html escapes each
+// template value, md_html is Markdown with its HTML escaped), and the str
+// response builders refuse an HTML content type with a 500.
+
+use http;
+use template;
+use markdown;
+
+fn body_of(resp: str) -> str {
+    return str_slice(resp, str_find(resp, "\r\n\r\n") + 4, str_len(resp));
+}
+
+fn status_of(resp: str) -> str {
+    return str_slice(resp, 0, str_find(resp, "\r\n"));
+}
+
+fn main() -> i64 {
+    val user: str = "<script>x</script>";
+    val ok: str = html_response(200, html_escape(user));
+    println(status_of(ok));
+    println(body_of(ok));
+    println(body_of(html_response(200, render_html("<p>{{name}}</p>", "{\"name\": \"<b>&\"}"))));
+    println(str_trim(md_html("*hi* <i>").raw()));
+    println(status_of(build_response(200, "text/html", user)));
+    println(status_of(build_response(200, "Text/HTML; charset=utf-8", user)));
+    println(status_of(build_response_headers(200, "text/plain", "Content-Type: text/html\r\n", user)));
+    println(status_of(build_response(200, "text/plain", user)));
+    return 0;
+}
+
+//> HTTP/1.1 200 OK
+//> &lt;script&gt;x&lt;/script&gt;
+//> <p>&lt;b&gt;&amp;</p>
+//> <p><em>hi</em> &lt;i&gt;</p>
+//> HTTP/1.1 500 Internal Server Error
+//> HTTP/1.1 500 Internal Server Error
+//> HTTP/1.1 500 Internal Server Error
+//> HTTP/1.1 200 OK

@@ -1,0 +1,92 @@
+// Conformance: docs/reference/reference.md §8.3, §2.5.
+// A `dyn Trait` value holds its own copy of the struct it was made from
+// (§8.1): copying the dyn value copies that struct, its strings and
+// collections included, and every copy reads its own after the others are
+// gone. (A dyn value and its copy are freed when their owner's scope ends,
+// tests/leaks/dyn_values.fd.)
+
+cap Named {
+    fn name(self) -> str;
+    fn count(self) -> i64;
+}
+
+struct Tag {
+    label: str,
+    items: Vec<i64>,
+}
+
+impl Named for Tag {
+    pub fn name(self: Tag) -> str { return self.label; }
+    pub fn count(self: Tag) -> i64 { return self.items.len(); }
+}
+
+struct Plain {
+    n: i64,
+}
+
+impl Named for Plain {
+    pub fn name(self: Plain) -> str { return "plain"; }
+    pub fn count(self: Plain) -> i64 { return self.n; }
+}
+
+struct Holder {
+    d: dyn Named,
+    k: i64,
+}
+
+fn make(label: str) -> dyn Named {
+    var xs: Vec<i64> = Vec::new();
+    xs.push(1);
+    xs.push(2);
+    val t = Tag { label: label + "!", items: xs };
+    return t as dyn Named;
+}
+
+fn keep(d: dyn Named) -> dyn Named {
+    return d;
+}
+
+fn show(d: dyn Named) {
+    println(d.name() + " " + int_to_str(d.count()));
+}
+
+fn main() -> i64 {
+    val a = make("a");
+    show(a);
+    val b = keep(a);
+    show(b);
+    var c: dyn Named = Plain { n: 3 } as dyn Named;
+    show(c);
+    c = make("c");
+    show(c);
+    val h = Holder { d: make("h"), k: 1 };
+    show(h.d);
+    val h2 = h;
+    show(h2.d);
+    show(Plain { n: 9 } as dyn Named);
+    var all: Vec<dyn Named> = Vec::new();
+    all.push(make("v"));
+    all.push(Plain { n: 4 } as dyn Named);
+    var round: i64 = 0;
+    while round < 2 {
+        for d in all {
+            show(d);
+        }
+        round = round + 1;
+    }
+    show(a);
+    return 0;
+}
+
+//> a! 2
+//> a! 2
+//> plain 3
+//> c! 2
+//> h! 2
+//> h! 2
+//> plain 9
+//> v! 2
+//> plain 4
+//> v! 2
+//> plain 4
+//> a! 2

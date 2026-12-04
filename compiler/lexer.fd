@@ -75,6 +75,10 @@ impl Lexer {
             } else if lex_is_alpha(c) || c == 95 {
                 // 'a'..'z' | 'A'..'Z' | '_'
                 tokens.push(self.read_identifier_or_keyword());
+            } else if lex_is_digit(c) && lex_after_dot(tokens) {
+                // CN67: after `.` the digits are a field index, never a
+                // float: `q.0.1` is `q.0` then `.1`
+                tokens.push(self.read_field_index());
             } else if lex_is_digit(c) {
                 tokens.push(self.read_number());
                 self.read_number_suffix(&mut tokens);
@@ -98,6 +102,7 @@ impl Lexer {
         }
 
         tokens.push(token_new(TokenKind::Eof, self.line, self.col));
+        lex_edition_words(&mut tokens);
         return tokens;
     }
 
@@ -185,6 +190,59 @@ impl Lexer {
             self.col = self.col + 1;
         }
         return s;
+    }
+
+    /// FC86: the bytes from the cursor up to the next `"` or `\` (with
+    /// `stop_brace`, `{` too) as one slice, the cursor, line and column
+    /// moved past them as read_utf8 moves them one character at a time (a
+    /// lead byte takes its 2, 3 or 4 bytes whatever they are). It stops at
+    /// a NUL byte, and before a character a NUL is part of: read_utf8 reads
+    /// that one. "" when the cursor is at such a byte.
+    fn read_plain_run(self: &mut Lexer, stop_brace: bool) -> str {
+        val start: i64 = self.pos;
+        var p: i64 = self.pos;
+        var ln: i64 = self.line;
+        var cl: i64 = self.col;
+        var going: bool = true;
+        while going && p < self.src_len {
+            var c: i64 = str_byte_at(self.source, p);
+            if c == 34 || c == 92 || c == 0 || (stop_brace && c == 123) {
+                going = false;
+            } else if c < 128 {
+                p = p + 1;
+                if c == 10 {
+                    ln = ln + 1;
+                    cl = 1;
+                } else {
+                    cl = cl + 1;
+                }
+            } else {
+                var seqlen: i64 = 2;
+                if c >= 240 {
+                    seqlen = 4;
+                } else if c >= 224 {
+                    seqlen = 3;
+                }
+                var q: i64 = p + 1;
+                while q < p + seqlen && q < self.src_len && going {
+                    if str_byte_at(self.source, q) == 0 {
+                        going = false;
+                    }
+                    q = q + 1;
+                }
+                if going {
+                    p = q;
+                    cl = cl + 1;
+                }
+            }
+        }
+        if p == start {
+            return "";
+        }
+        self.pos = p;
+        self.line = ln;
+        self.col = cl;
+        return str_slice_len(self.source, self.src_len, start, p);
     }
 
     /// Decode one UTF-8 scalar at the cursor and advance past it.
@@ -393,6 +451,18 @@ impl Lexer {
         var s: str = str_slice_len(self.source, self.src_len, start_pos, self.pos);
         var kind: TokenKind = keyword_or_ident_own(self.own_kw, s);
         return token_new(kind, line, col);
+    }
+
+    /// CN67: the decimal digits of a field index after `.` (`m.0`), as an
+    /// IntLit.
+    fn read_field_index(self: &mut Lexer) -> Token {
+        var line: i64 = self.line;
+        var col: i64 = self.col;
+        var v: i64 = 0;
+        while self.pos < self.src_len && lex_is_digit(self.peek()) {
+            v = v * 10 + (self.advance() - 48);
+        }
+        return token_new(TokenKind::IntLit(v), line, col);
     }
 
     fn read_number(self: &mut Lexer) -> Token {
@@ -624,7 +694,10 @@ impl Lexer {
         self.advance();
         // consume opening '"'
 
+        // FC86: the text in short pieces (`s`) and finished ones (`parts`),
+        // joined once at the end (lex_acc_add / lex_acc_done)
         var s: str = "";
+        var parts: Vec<str> = Vec::new();
         while self.pos < self.src_len && self.peek() != 34 {
             var c: i64 = self.peek();
             if c == 92 {
@@ -632,22 +705,22 @@ impl Lexer {
                 self.advance();
                 var esc: i64 = self.advance();
                 if esc == 110 {
-                    s = str_concat(s, "\n");
+                    s = lex_acc_add(&mut parts, s, "\n");
                 }  // n
                 else if esc == 116 {
-                    s = str_concat(s, "\t");
+                    s = lex_acc_add(&mut parts, s, "\t");
                 }  // t
                 else if esc == 114 {
-                    s = str_concat(s, "\r");
+                    s = lex_acc_add(&mut parts, s, "\r");
                 }  // r
                 else if esc == 92 {
-                    s = str_concat(s, "\\\\");
+                    s = lex_acc_add(&mut parts, s, "\\\\");
                 }  // backslash, kept escaped for parse_fstring_parts (BG209)
                 else if esc == 34 {
-                    s = str_concat(s, "\"");
+                    s = lex_acc_add(&mut parts, s, "\"");
                 }  // '"'
                 else if esc == 48 {
-                    s = str_concat(s, char_to_str(0));
+                    s = lex_acc_add(&mut parts, s, char_to_str(0));
                 }  // NUL: a byte of the string (RT2; its length is stored)
                 else if esc == 120 || (esc == 117 && self.peek() == 123) {
                     // xHH, u{...}
@@ -659,19 +732,19 @@ impl Lexer {
                         hv = self.read_hex_value(line, col, 6, true);
                     }
                     if hv == 0 {
-                        s = str_concat(s, char_to_str(0));
+                        s = lex_acc_add(&mut parts, s, char_to_str(0));
                     }  // NUL: a byte of the string (RT2)
                     else if hv == 92 || hv == 123 || hv == 125 {
                         // BG209: an escaped `\`, `{` or `}` is text: the
                         // token marks it with a `\` so that
                         // parse_fstring_parts does not take it for a brace
-                        s = str_concat(s, "\\" + byte_to_str(hv));
+                        s = lex_acc_add(&mut parts, s, "\\" + byte_to_str(hv));
                     } else {
-                        s = str_concat(s, lex_utf8_encode(hv));
+                        s = lex_acc_add(&mut parts, s, lex_utf8_encode(hv));
                     }
                 } else {
                     self.errors.push(lex_error(line, col, "unknown escape sequence \\" + byte_to_str(esc) + "\n    Fix: the escapes are \\n \\t \\r \\0 \\\\ \\\" \\xHH and \\u{...} (\\' only in a char literal); write \\\\ for a backslash itself, or a raw string r\"...\""));
-                    s = str_concat(s, byte_to_str(esc));
+                    s = lex_acc_add(&mut parts, s, byte_to_str(esc));
                 }
             } else if c == 123 {
                 // '{' -- expression interpolation {expr}, kept as written
@@ -685,14 +758,19 @@ impl Lexer {
                 while self.pos < e_end {
                     self.advance();
                 }
-                s = str_concat(s, "{" + str_slice_len(self.source, self.src_len, e_start, e_end));
+                s = lex_acc_add(&mut parts, s, "{" + str_slice_len(self.source, self.src_len, e_start, e_end));
                 if self.pos < self.src_len {
                     self.advance();
                     // consume '}'
-                    s = str_concat(s, "}");
+                    s = lex_acc_add(&mut parts, s, "}");
                 }
             } else {
-                s = str_concat(s, self.read_utf8());
+                // FC86: a run of plain text as one slice
+                var frun: str = self.read_plain_run(true);
+                if str_len(frun) == 0 {
+                    frun = self.read_utf8();
+                }
+                s = lex_acc_add(&mut parts, s, frun);
             }
         }
 
@@ -703,7 +781,7 @@ impl Lexer {
             self.errors.push(lex_error(line, col, "unterminated f-string\n    Fix: end the f-string with `\"` on the same line (write \\n for a line break), and close each `{` with `}`"));
         }
 
-        return token_new(TokenKind::FString(s), line, col);
+        return token_new(TokenKind::FString(lex_acc_done(&parts, s)), line, col);
     }
 
     fn read_string(self: &mut Lexer) -> Token {
@@ -712,7 +790,10 @@ impl Lexer {
         self.advance();
         // consume opening '"'
 
+        // FC86: the text in short pieces (`s`) and finished ones (`parts`),
+        // joined once at the end (lex_acc_add / lex_acc_done)
         var s: str = "";
+        var parts: Vec<str> = Vec::new();
         while self.pos < self.src_len && self.peek() != 34 {
             var c: i64 = self.peek();
             if c == 92 {
@@ -720,22 +801,22 @@ impl Lexer {
                 self.advance();
                 var esc: i64 = self.advance();
                 if esc == 110 {
-                    s = str_concat(s, "\n");
+                    s = lex_acc_add(&mut parts, s, "\n");
                 }  // n
                 else if esc == 116 {
-                    s = str_concat(s, "\t");
+                    s = lex_acc_add(&mut parts, s, "\t");
                 }  // t
                 else if esc == 114 {
-                    s = str_concat(s, "\r");
+                    s = lex_acc_add(&mut parts, s, "\r");
                 }  // r
                 else if esc == 92 {
-                    s = str_concat(s, "\\");
+                    s = lex_acc_add(&mut parts, s, "\\");
                 }  // backslash
                 else if esc == 34 {
-                    s = str_concat(s, "\"");
+                    s = lex_acc_add(&mut parts, s, "\"");
                 }  // '"'
                 else if esc == 48 {
-                    s = str_concat(s, char_to_str(0));
+                    s = lex_acc_add(&mut parts, s, char_to_str(0));
                 }  // NUL: a byte of the string (RT2; its length is stored)
                 else if esc == 120 || (esc == 117 && self.peek() == 123) {
                     // xHH, u{...}
@@ -747,17 +828,22 @@ impl Lexer {
                         hv = self.read_hex_value(line, col, 6, true);
                     }
                     if hv == 0 {
-                        s = str_concat(s, char_to_str(0));
+                        s = lex_acc_add(&mut parts, s, char_to_str(0));
                     }  // NUL: a byte of the string (RT2)
                     else {
-                        s = str_concat(s, lex_utf8_encode(hv));
+                        s = lex_acc_add(&mut parts, s, lex_utf8_encode(hv));
                     }
                 } else {
                     self.errors.push(lex_error(line, col, "unknown escape sequence \\" + byte_to_str(esc) + "\n    Fix: the escapes are \\n \\t \\r \\0 \\\\ \\\" \\xHH and \\u{...} (\\' only in a char literal); write \\\\ for a backslash itself, or a raw string r\"...\""));
-                    s = str_concat(s, byte_to_str(esc));
+                    s = lex_acc_add(&mut parts, s, byte_to_str(esc));
                 }
             } else {
-                s = str_concat(s, self.read_utf8());
+                // FC86: a run of plain bytes as one slice
+                var run: str = self.read_plain_run(false);
+                if str_len(run) == 0 {
+                    run = self.read_utf8();
+                }
+                s = lex_acc_add(&mut parts, s, run);
             }
         }
 
@@ -768,7 +854,7 @@ impl Lexer {
             self.errors.push(lex_error(line, col, "unterminated string\n    Fix: end the string with `\"`; write \\\" for a quote inside it and \\n for a line break"));
         }
 
-        return token_new(TokenKind::StringLit(s), line, col);
+        return token_new(TokenKind::StringLit(lex_acc_done(&parts, s)), line, col);
     }
 
     /// Read a raw string: r"..." or r#"..."# (with N hash signs).
@@ -795,7 +881,9 @@ impl Lexer {
         self.advance();
         // consume opening '"'
 
+        // FC86: the text in short pieces (`s`) and finished ones (`parts`)
         var s: str = "";
+        var parts: Vec<str> = Vec::new();
         // Read until we find '"' followed by exactly hash_count '#' signs
         while self.pos < self.src_len {
             if self.peek() == 34 {
@@ -818,14 +906,20 @@ impl Lexer {
                         // consume each '#'
                         j = j + 1;
                     }
-                    return token_new(TokenKind::StringLit(s), line, col);
+                    return token_new(TokenKind::StringLit(lex_acc_done(&parts, s)), line, col);
                 }
             }
-            s = str_concat(s, self.read_utf8());
+            // FC86: a run of plain bytes as one slice (it stops at a `\`
+            // too, which is then read alone: no escapes here)
+            var run: str = self.read_plain_run(false);
+            if str_len(run) == 0 {
+                run = self.read_utf8();
+            }
+            s = lex_acc_add(&mut parts, s, run);
         }
 
         self.errors.push(lex_error(line, col, "unterminated raw string\n    Fix: end it with `\"` followed by as many # as after the r that opened it, as in r#\"a \"b\" c\"#"));
-        return token_new(TokenKind::StringLit(s), line, col);
+        return token_new(TokenKind::StringLit(lex_acc_done(&parts, s)), line, col);
     }
 
     fn read_operator(self: &mut Lexer) -> Token {
@@ -1077,16 +1171,71 @@ impl Lexer {
 
 /// Remove underscore separators from a numeric string (e.g. "1_000" -> "1000")
 pub fn str_filter_underscores(s: str) -> str {
+    // FC86: the runs between underscores, each as one slice (was a byte at
+    // a time); no underscore: `s` itself
+    val n: i64 = str_len(s);
     var result: str = "";
+    var run: i64 = 0;
     var i: i64 = 0;
-    while i < str_len(s) {
-        var c: i64 = str_byte_at(s, i);
-        if c != 95 {
-            result = str_concat(result, byte_to_str(c));
+    while i < n {
+        if str_byte_at(s, i) == 95 {
+            if i > run {
+                result = str_concat(result, str_slice_len(s, n, run, i));
+            }
+            run = i + 1;
         }
         i = i + 1;
     }
+    if run == 0 {
+        return s;
+    }
+    if n > run {
+        result = str_concat(result, str_slice_len(s, n, run, n));
+    }
     return result;
+}
+
+/// FC86: add `piece` to the text of a string literal being lexed, kept as
+/// `cur` (returned) and `parts`: `cur` grows by concatenation while it is
+/// short, and from 256 bytes it moves to `parts`, so no concatenation
+/// copies more than that and a long literal is lexed in linear time.
+/// lex_acc_done joins them.
+pub fn lex_acc_add(parts: &mut Vec<str>, cur: str, piece: str) -> str {
+    val t: str = str_concat(cur, piece);
+    if str_len(t) >= 256 {
+        parts.push(t);
+        return "";
+    }
+    return t;
+}
+
+/// FC86: the text lex_acc_add kept: `parts` then `cur`. A few parts are
+/// concatenated; more through one StringBuilder (its buffer grows by
+/// doubling, and it keeps zero bytes, BG430).
+pub fn lex_acc_done(parts: &Vec<str>, cur: str) -> str {
+    val n: i64 = parts.len();
+    if n == 0 {
+        return cur;
+    }
+    if n == 1 && str_len(cur) == 0 {
+        return parts.get(0);
+    }
+    var i: i64 = 0;
+    if n < 8 {
+        var t: str = "";
+        while i < n {
+            t = str_concat(t, parts.get(i));
+            i = i + 1;
+        }
+        return str_concat(t, cur);
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    while i < n {
+        sb.append_str(parts.get(i));
+        i = i + 1;
+    }
+    sb.append_str(cur);
+    return sb.to_str();
 }
 
 // --- Keyword table --------------------------------------------------------
@@ -1096,6 +1245,80 @@ pub fn str_filter_underscores(s: str) -> str {
 // they lex as identifiers, and parse_type reads them as i8, so `q4` can
 // also name a variable (stdlib-agent-bugs 13). Only an exact keyword
 // spelling is a keyword (`i8x`, `f64s` are identifiers).
+
+/// CN68 (ST3): the edition of a file that states none (`--edition=N`, else
+/// ark.toml's `edition`, else 2026), set by the compiler on the main thread
+/// before any file is lexed (compiler.fd lex_set_default_edition calls).
+var g_lex_edition: i64 = 2026;
+
+pub fn lex_set_default_edition(e: i64) {
+    g_lex_edition = e;
+}
+
+fn lex_default_edition() -> i64 {
+    var e: i64 = 2026;
+    // SAFETY: g_lex_edition is set by lex_set_default_edition on the main
+    // thread before any lexing starts; the lex workers only read it
+    unsafe {
+        e = g_lex_edition;
+    }
+    return e;
+}
+
+/// CN68: the words edition 2027 takes out of the language. In a file of
+/// edition 2027 or later (its `#[edition(N)]`, else the default edition)
+/// `yield` is an ordinary name: its Yield tokens become identifiers. In an
+/// edition 2026 file `yield` stays reserved (a parse error that says what to
+/// write instead, parser.fd).
+fn lex_edition_words(tokens: &mut Vec<Token>) {
+    var has: bool = false;
+    var i: i64 = 0;
+    while i < tokens.len() && !has {
+        if token_kind_eq(tokens.get(i).kind, TokenKind::Yield) {
+            has = true;
+        }
+        i = i + 1;
+    }
+    if !has {
+        return;
+    }
+    var ed: i64 = lex_default_edition();
+    // the file's own `#[edition(N)]`
+    i = 0;
+    var found: bool = false;
+    while i + 6 < tokens.len() && !found {
+        if token_kind_eq(tokens.get(i).kind, TokenKind::Hash) && token_kind_eq(tokens.get(i + 1).kind, TokenKind::LBracket) && token_kind_eq(tokens.get(i + 3).kind, TokenKind::LParen) && token_kind_eq(tokens.get(i + 5).kind, TokenKind::RParen) {
+            match tokens.get(i + 2).kind {
+                TokenKind::Ident(an: str) => {
+                    if an == "edition" {
+                        match tokens.get(i + 4).kind {
+                            TokenKind::IntLit(ev: i64) => {
+                                ed = ev;
+                                found = true;
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if ed < 2027 {
+        return;
+    }
+    i = 0;
+    while i < tokens.len() {
+        var t: Token = tokens.get(i);
+        if token_kind_eq(t.kind, TokenKind::Yield) {
+            tokens.set(i, token_new(TokenKind::Ident("yield"), t.line, t.col));
+        }
+        i = i + 1;
+    }
+}
 
 /// CS4: the words of at most 10 bytes keyword_or_ident found to be no
 /// keyword (a HashMap handle, made on first use; the lexer runs on one
@@ -1529,6 +1752,14 @@ fn lex_fits_suffix(v: i64, suffix: str, bits: i64) -> bool {
         limit = limit / 2;
     }
     return v >= 0 && v < limit;
+}
+
+/// CN67: is the last token a `.` (field access)?
+fn lex_after_dot(tokens: Vec<Token>) -> bool {
+    if tokens.len() == 0 {
+        return false;
+    }
+    return token_kind_eq(tokens.get(tokens.len() - 1).kind, TokenKind::Dot);
 }
 
 /// CN58: whether the last token ends an operand (a `.` after it is a field

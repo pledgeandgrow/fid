@@ -115,7 +115,7 @@ true        false
 | `layer` / `model` / `grad` / `backward` | ML/deep learning primitives |
 | `kernel` / `component` / `system` / `query` / `state` / `on` | Domain-specific declarations |
 | `asm!` | Inline assembly with operands and clobbers (✅ implemented — PE backend, 50+ x86 instructions) |
-| `@cpu_local` | Accepted by the name check; no pass reads it in `fid` |
+| `@thread_local` | Before `var`: a global with a value per thread (reference §2.7); `@cpu_local` was removed (CN79) |
 
 ### 2.2 Operators
 

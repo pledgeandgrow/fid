@@ -70,6 +70,64 @@ its results are not kept in the repository.
 
 ## Results
 
+### Dec 2, 2026 (evening) — native code generation on a quiet machine: CN22–CN24, CN30–CN32
+
+No other build ran (CPU load 6 to 19% at the start of each run, one
+`fid lsp` idle). Every program built from the working tree's standard
+library at the repository root, run in turn (A, O, N, ... per run),
+best of 5, ± the spread (the first run of each binary is cold, which is
+most of the larger spreads). **A**: release/fid.exe (v0.8.8-unstable,
+187310fe+changes). **N**: build/perf-cg/fid-cg3.exe, one stage from A
+of the Dec 2 working tree (53c6e0cf+changes, with this day's native-code
+changes; `scripts/build-selfhost.sh`, 16 units at -O1). **O**: N with
+those changes switched off (`FID_IROPT_OFF=tailacc,specvec
+FID_PE_OFF=sqrt,deadalloca`), so N/O is what they do alone. Rust: rustc
+1.97.0 -C opt-level=3, same session. Every Fides binary printed the same
+as A's.
+
+| Program | pe_ir A | O | N | N/A | Rust | N/Rust | `--nat` A | N | N/A | N/Rust | goal |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| fib | 0.547 | 0.542 | 0.252 | **0.46** | 0.180 | 1.40 | 0.523 | 0.296 | **0.57** | 1.65 | CN22: 1.25 |
+| nbody | 1.292 | 1.289 | 1.115 | 0.86 | 0.160 | 6.97 | 1.013 | 1.011 | 1.00 | 6.28 | CN23: 1.5 |
+| spectral | 0.218 | 0.212 | 0.211 | 0.97 | 0.160 | 1.32 | 0.627 | 0.621 | 0.99 | 3.83 | CN23: 1.5 |
+| fannkuch | 4.285 | 4.205 | 3.634 | **0.85** | 1.829 | 1.99 | 4.675 | 4.472 | 0.96 | 2.44 | CN24: 1.5 |
+| sieve | 0.126 | 0.127 | 0.128 | 1.02 | 0.045 (±1422%) | 2.8 | 0.731 | 0.120 | **0.16** | 2.5 | CN24: 1.5 |
+| loop | 1.381 | 1.380 | 1.378 | 1.00 | 1.392 | 0.99 | 3.487 | 3.647 | 1.05 | 2.57 | CN24: 1.5 |
+| regex | 2.632 | 2.475 | 1.299 | **0.49** | 0.489 | 2.66 | 1.782 | 1.299 | **0.73** | 2.65 | |
+| json | 1.077 | 1.117 | 0.936 | 0.87 | 0.552 | 1.70 | 0.910 | 0.870 | 0.96 | 1.51 | |
+| compiler | 0.405 | 0.405 | 0.344 | 0.85 | 0.202 | 1.70 | 0.434 | 0.302 | 0.70 | 1.67 | |
+
+The other twelve programs (binarytrees, fasta, fileread, hash, hashmap,
+knucleotide, mandelbrot, pidigits, regexredux, revcomp, sort, strings)
+time the same with A, O and N on both backends (N/A 0.97 to 1.02).
+
+pe_ir against through C (CN30), N's `emit` against A's `ccompile` (zig
+cc -O2), best of 5: compiler 0.321 / 0.193 = 1.66, fileread 1.305 /
+0.327 = 3.99, hash 0.365 / 0.251 = 1.45, json 0.954 / 0.639 = 1.49,
+regex 1.300 / 0.785 = 1.66, sort 0.111 / 0.088 = 1.26, strings 0.152 /
+0.088 = 1.73 (the goal: 1.15). The C is A's and not N's: the working
+tree's C generator (codegen_c.fd, not part of these changes) now pushes
+and pops a trace frame and stores the line at every call
+(`__p_trace_push`), and N's `ccompile` builds are 1.6 to 2.4x slower
+than A's (fib 0.372 -> 0.838, loop 1.60 -> 2.62, regex 0.78 -> 1.87),
+which would make pe_ir look faster than C on most programs. `ccompile`
+also takes gcc ahead of zig cc when gcc is on the PATH: the WinLibs gcc
+build of fib runs 3.06 s.
+Dec 3: the trace frames are written only with `-g` now (CN73), and a
+fid built from the tree (build/tf-fix) builds through C as fast as A
+again, best of 3: fib 0.322 s (A 0.379, N 0.858), loop 1.696 s (A 1.611,
+N 2.733), same output.
+
+Profile-guided builds (CN32), N, the profiles trained earlier on small
+inputs (`fid run --profile`), each program built with and without
+`--profile-use`, in turn, best of 3. pe_ir: pidigits 9.781 -> 6.711 s
+(**0.69**, spreads 3 to 4%), binarytrees 1.01, fannkuch 1.01, fasta
+0.99, knucleotide 0.99, mandelbrot 1.00, nbody 1.00, revcomp 1.00,
+spectral 1.03. `--nat`: nbody 0.94, mandelbrot 0.97, every other 0.99 to
+1.03 (pidigits 6.955 -> 6.873). Every output the same. (This pidigits
+is the program as trained, the copy of the morning; the bench file has
+since changed.)
+
 ### Dec 2, 2026 — native code generation: CN22, CN23, CN24 (busy Windows machine)
 
 Two compilers, each program built by both from the same source with the

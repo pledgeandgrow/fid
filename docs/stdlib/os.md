@@ -210,7 +210,7 @@ pub fn os_exit_failure() -> void {
 Execute a system command. Returns the exit status.
 
 ```fides
-pub fn os_system(cmd: str) -> i64 {
+pub fn os_system(cmd_t: ShellString) -> i64 {
 ```
 
 **Parameters:**

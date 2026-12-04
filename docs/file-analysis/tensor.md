@@ -1,7 +1,7 @@
 # tensor.fd
 
 - **Path:** `compiler/tensor.fd` — module `compiler::tensor`
-- **LOC:** 832 (2026-11-21; 757 on Nov 9). Rust `src/tensor.rs`: 609. Nov 21: imported by
+- **LOC:** 882 (2026-12-04; 832 on 2026-11-21; 757 on Nov 9). Rust `src/tensor.rs`: 609. Nov 21: imported by
   interp.fd and main.fd; the findings were not re-checked.
 - **Role:** the interpreter's tensor library: `TensorData` (shape, strides,
   `Vec<f64>` data), creation, indexing, elementwise ops, matmul/dot,

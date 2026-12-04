@@ -3,7 +3,7 @@
 > **First audit 2026-11-09.** Probes with the latest self-hosted binary (s18).
 
 - **Path:** `compiler/csplit.fd`
-- **LOC:** 590 (2026-11-21; 482 on Nov 9; no `module` line; imported as
+- **LOC:** 594 (2026-12-04; 590 on 2026-11-21; 482 on Nov 9; no `module` line; imported as
   `compiler::csplit`). Nov 21: the `cs_strip_static` finding below is
   fixed (known-bugs 2g.1, Nov 15): `static` is stripped from the function
   head only. Line numbers below are from Nov 9.

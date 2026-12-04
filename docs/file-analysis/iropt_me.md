@@ -31,7 +31,18 @@
 > `ime_panic_frame` keeps `panic` and its callers out of inlining for the
 > native crash trace (CO9).
 
-- **Path:** `compiler/iropt_me.fd` — **2,342 LOC** on Nov 9 (6,608 on Nov 21)
+> **Dec 4 (defaults only; the rest of the page not re-audited):**
+> `IME_DEFAULT_ON` (iropt_me.fd:206) is `loops, sra, loadhoist, forward,
+> matchfacts, inline2, inlineclo, lendref, unroll, linear, placefwd,
+> vecalias, version, ssa, ssaexit, licmguard, vecdata` (licmguard and
+> vecdata since Nov 21). Opt-in (`FID_IROPT_ON`): switch, ivsr, rotate,
+> and the iropt.fd passes gated by `ime_on` too: branchfold, ipcp,
+> simplify, soleown, vecsroa, promote (named). The module header
+> (iropt_me.fd:36-44) said every other pass is off and none has run on the
+> suite; rewritten Dec 4. Full table: iropt.md "Passes and their defaults".
+
+- **Path:** `compiler/iropt_me.fd`
+- **LOC:** 6,740 (2026-12-04, count only; 2,342 on Nov 9, 6,608 on Nov 21)
 - **Role:** the mid-end passes that change the CFG or memory shape, called by `iropt_native`
   (iropt.fd), plus an alias query built from language rules (LF1-LF4).
 

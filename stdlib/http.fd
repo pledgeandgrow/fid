@@ -24,9 +24,16 @@
 // str_len (test_stdlib_http_binary). Build one from bytes with
 // str_from_bytes, read it with str_byte_at. Module `https` adds TLS and
 // making requests.
+//
+// An HTML page goes out through html_response, whose body is an HTMLString
+// (CN94: html_literal for fixed markup, html_escape for outside text).
+// build_response and the other `str` builders refuse a text/html or
+// application/xhtml+xml content type with a 500, so a raw `str` never
+// reaches a browser as a page.
 
 module http;
 use json;
+use typed_strings;
 use signal;
 use task;
 use trace;
@@ -290,14 +297,79 @@ pub fn parse_request(raw: str) -> str {
     return out + "},\"body\":" + json_string(body) + "}";
 }
 
-/// Build an HTTP response from status, content-type, and body.
+/// Build an HTTP response from status, content-type, and body. An HTML
+/// content type is refused (a 500): use html_response (CN94).
 pub fn build_response(status: i64, content_type: str, body: str) -> str {
     return build_response_headers(status, content_type, "", body);
 }
 
-/// A response with extra headers, each "Name: value\r\n".
+/// A response with extra headers, each "Name: value\r\n". An HTML
+/// content type, here or in `headers`, is refused (a 500 that says to use
+/// html_response_headers; CN94).
 pub fn build_response_headers(status: i64, content_type: str, headers: str, body: str) -> str {
+    if http_is_html_type(content_type) || http_headers_html(headers) {
+        return http_response_text(500, "text/plain; charset=utf-8", "", "500: an HTML body must be an HTMLString: use html_response (CN94)\n");
+    }
+    return http_response_text(status, content_type, headers, body);
+}
+
+/// CN94: an HTML page as a response (text/html; charset=utf-8). The body
+/// is an HTMLString: html_literal("...") for fixed markup, html_escape for
+/// outside text, md_html (markdown) or template_render_html (template).
+pub fn html_response(status: i64, body: HTMLString) -> str {
+    return http_response_text(status, "text/html; charset=utf-8", "", body.raw());
+}
+
+/// html_response with extra headers, each "Name: value\r\n".
+pub fn html_response_headers(status: i64, headers: str, body: HTMLString) -> str {
+    if http_headers_has_type(headers) {
+        return http_response_text(500, "text/plain; charset=utf-8", "", "500: html_response sets the Content-Type itself (CN94)\n");
+    }
+    return http_response_text(status, "text/html; charset=utf-8", headers, body.raw());
+}
+
+fn http_response_text(status: i64, content_type: str, headers: str, body: str) -> str {
     return "HTTP/1.1 " + int_to_str(status) + " " + status_text(status) + "\r\nContent-Type: " + content_type + "\r\n" + headers + "Content-Length: " + int_to_str(str_len(body)) + "\r\n\r\n" + body;
+}
+
+/// CN94: is `content_type` one a browser renders as a page: text/html or
+/// application/xhtml+xml, in any case, parameters and blanks aside?
+pub fn http_is_html_type(content_type: str) -> bool {
+    var t: str = content_type;
+    val semi: i64 = str_find(t, ";");
+    if semi >= 0 {
+        t = str_slice(t, 0, semi);
+    }
+    t = str_to_lower(str_trim(t));
+    return t == "text/html" || t == "application/xhtml+xml";
+}
+
+/// The value of the Content-Type line in a block of "Name: value\r\n"
+/// header lines; "" when there is none.
+fn http_headers_type(headers: str) -> str {
+    if str_len(headers) == 0 {
+        return "";
+    }
+    val lines: Vec<str> = str_split(headers, "\n");
+    var i: i64 = 0;
+    while i < lines.len() {
+        val line: str = lines.get(i);
+        val colon: i64 = str_find(line, ":");
+        if colon > 0 && str_to_lower(str_trim(str_slice(line, 0, colon))) == "content-type" {
+            return str_trim(str_slice(line, colon + 1, str_len(line)));
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn http_headers_has_type(headers: str) -> bool {
+    return str_len(http_headers_type(headers)) > 0;
+}
+
+/// CN94: does a block of header lines set an HTML Content-Type?
+fn http_headers_html(headers: str) -> bool {
+    return http_is_html_type(http_headers_type(headers));
 }
 
 /// HTTP status codes as strings.

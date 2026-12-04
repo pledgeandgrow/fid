@@ -239,6 +239,10 @@ pub fn sync_spawn(func_name: str, num_args: i64) -> i64 {
 // Sentinel value returned by try_recv when the channel is empty.
 // This is i64::MIN + 1 = -9223372036854775807.
 pub const SYNC_CHAN_PENDING: i64 = -9223372036854775807;
+// What p_chan_try_recv gives for an empty channel that is not closed
+// (channel.fd's CHAN_PENDING(), i64::MIN + 2); a closed, empty one gives
+// SYNC_CHAN_PENDING (FC60: they were one word, and closed gave 0).
+pub const SYNC_CHAN_EMPTY: i64 = -9223372036854775806;
 /// Create a bounded channel with the given capacity.
 /// Returns a channel handle (i64).
 pub fn sync_channel_create(capacity: i64) -> i64 {
@@ -257,11 +261,15 @@ pub fn sync_channel_recv(ch: i64) -> i64 {
     return p_chan_recv(ch);
 }
 
-/// Non-blocking receive. Returns the value if available,
-/// SYNC_CHAN_PENDING if the channel is empty (but not closed),
-/// or 0 if the channel is closed and empty.
+/// Non-blocking receive. Returns the value if available, else
+/// SYNC_CHAN_PENDING: the channel is empty, or closed and empty
+/// (sync_channel_is_closed tells which; a 0 received is a value).
 pub fn sync_channel_try_recv(ch: i64) -> i64 {
-    return p_chan_try_recv(ch);
+    val v: i64 = p_chan_try_recv(ch);
+    if v == SYNC_CHAN_EMPTY {
+        return SYNC_CHAN_PENDING;
+    }
+    return v;
 }
 
 /// Close the channel. Signals receivers that no more values will be sent.

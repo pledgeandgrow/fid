@@ -6,7 +6,7 @@
 > expression kinds are never renamed (verified live).
 
 - **Path:** `compiler/mono.fd`
-- **LOC:** 5,473 (2026-11-21; 3,054 on Nov 9, 2,629 on 10-22; Rust `src/mono.rs`: 1,549)
+- **LOC:** 6,367 (2026-12-04; 5,473 on 2026-11-21; 3,054 on Nov 9, 2,629 on 10-22; Rust `src/mono.rs`: 1,549)
 - **Nov 21:** the HIGH finding below is fixed (known-bugs 2g.8, Nov 15): calls are rewritten
   in closures (typed by their own parameters), f-strings, pipes, await/spawn/yield, sandbox,
   txn, region, select, parallel, handle (test_generic_calls_nested). Still true: the no-std

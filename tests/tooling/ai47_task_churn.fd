@@ -1,0 +1,42 @@
+// AI47: small, repeatable task-lifecycle churn. Build with `fid emit --leaks`
+// to print allocator alloc/free counts by PE size class at process exit.
+use task;
+
+fn empty_worker(x: i64) -> i64 {
+    return x + 1;
+}
+
+fn churn_round(n: i64) -> i64 {
+    var handles: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val task: i64 = task_go("empty_worker", i);
+        if i % 2 == 0 {
+            task_detach(task);
+        } else {
+            handles.push(task);
+        }
+        i = i + 1;
+    }
+    task_run();
+    var total: i64 = 0;
+    i = 0;
+    while i < handles.len() {
+        total = total + task_result(handles.get(i));
+        i = i + 1;
+    }
+    return total;
+}
+
+fn main() -> i64 {
+    var rounds: i64 = 0;
+    var total: i64 = 0;
+    while rounds < 20 {
+        total = total + churn_round(64);
+        rounds = rounds + 1;
+    }
+    if total != 21120 {
+        panic("AI47 task churn returned an unexpected result");
+    }
+    return 0;
+}

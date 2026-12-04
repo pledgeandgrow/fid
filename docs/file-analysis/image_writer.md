@@ -4,7 +4,7 @@
 > check of llvm-roadmap TG13. Design: docs/reference/image-writer.md.
 
 - **Path:** `compiler/image_writer.fd`
-- **LOC:** 968 (2026-11-21). In git since Nov 19 (49fb2b9).
+- **LOC:** 981 (2026-12-04; 968 on 2026-11-21). In git since Nov 19 (49fb2b9).
 - **Role:** llvm-roadmap TG13. The records of ELF, PE/COFF and Mach-O
   written once: bytes (`img_u8`..`img_u64`, big-endian `img_be_*` for the
   Mach-O code signature and fat header, `img_uleb`, padding and

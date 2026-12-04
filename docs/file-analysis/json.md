@@ -4,7 +4,7 @@
 > The number-validation bug is still open; it now keeps a prefix instead of returning 0.
 
 - **Path:** `compiler/json.fd`
-- **LOC:** 729 (2026-11-21; 666 on Nov 9; Rust `src/json.rs`: 289). Nov 21: imported by
+- **LOC:** 747 (2026-12-04; 729 on 2026-11-21; 666 on Nov 9; Rust `src/json.rs`: 289). Nov 21: imported by
   interp, lsp and main; still no surrogate-pair code. The other findings were not re-checked;
   line numbers below are from Nov 9.
 - **Role:** leaf JSON module: `Json` enum (Null, Bool, Num(f64), Str, Arr, Obj), `JsonObject`

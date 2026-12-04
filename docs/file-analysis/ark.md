@@ -15,7 +15,7 @@
 > so `p_system` runs `cmd.exe`). Only change since Oct 22: `str_equal` → `==` (merge 62fcc30).
 
 - **Path:** `compiler/ark.fd`
-- **LOC:** 7,169 (2026-11-21; 761 on Nov 9; Rust `src/ark.rs`: 707 then)
+- **LOC:** 7,984 (2026-12-04; 7,169 on 2026-11-21; 761 on Nov 9; Rust `src/ark.rs`: 707 then)
 - **Role:** package manager: `ark.toml` manifest, `ark.lock`, pacts installed into `ark_modules/`.
   Commands `init`, `add`, `install`/`i`, `remove`/`rm`, `list`/`ls`, `lock`, `update`, `search`,
   `publish` (both stubs), `version`, `help`. Small TOML reader.

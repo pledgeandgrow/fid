@@ -1257,6 +1257,118 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       image writer; measured by the RISC-V port (S).
       Measured Nov 15: the RISC-V 64 port is ~500 lines (encoder + target
       description in nat_ir/nat_enc), well under 3,000.
+- [ ] TG21. `Vec<f32>` as contiguous IEEE f32 storage (L).
+      Today a `Vec<f32>` element is an 8-byte word holding the bits of the
+      f64 equal to the value (or, in the second word form BG464/BG301
+      readers tolerate, the f32 bits in the low half). vec_esz already
+      gives compact elements to Vec<u8>/Vec<u16>/Vec<u32>/Vec<i32> (codes
+      1/2/4, lw_vec_elem_code in lower.fd); f32 has no code, so a 0.5B
+      model in f32 costs 8 bytes a weight and no vector load can read the
+      buffer. The change: f32 gets element code 4; Vec_push/set store the
+      value's IEEE f32 bits in those 4 bytes; Vec_get reads them back as
+      f32; every place that widens an f32 to f64 bits for storage and
+      narrows on read (lower.fd's Vec/HashMap paths, struct fields of
+      BG270, the interpreter, the C runtime's vec_ld/vec_st callers,
+      pe_ir, wasm) uses the one form. `Vec::filled(n, x)` (BG299) and the
+      sort/compare readers that accept "either word form" go back to one.
+      Done when: tests/ml/test_simd_f32.fd, test_blas.fd and the Vec<f32>
+      conformance tests pass bit-identically on run, ccompile, emit
+      (x86-64/AArch64/RISC-V Linux, both Windows backends) and wasm; a
+      Vec<f32> of n elements uses 4n bytes of buffer (measurable through
+      vec internals or the allocator stats); nothing reads the old f64
+      form.
+      Dec 3 empirical probe (release fid, ccompile, reading the buffer
+      through a raw pointer): `v.push(1.5 as f32)` stores the value as the
+      WIDENED f64 bit pattern in an 8-byte word (hi 0x3FF80000, lo 0) —
+      not the f32 bits 0x3FC00000 — while `Vec::filled` already stores the
+      f32 bits low-half through Lowerer_rc_as_i64's BitCast. So the write
+      forms are genuinely mixed today (hence the "either form" readers),
+      and the element-code flip alone corrupts data: the f64 form's low 32
+      bits are mantissa low bits, not the f32 pattern. The funnel to fix
+      first is the float-to-word conversion of Vec element arguments in
+      method-call lowering (v.push / v.set / index-assign) plus
+      Vec::extend; p_vec_get is emitted with the element type as its IR
+      return type (word_repr), so the read-side conversion lives inside
+      each backend's vec builtin, not the lowerer. Vec<u32>/<i32> prove
+      compact typed vecs already work on every backend, so the storage
+      machinery (vec_ld/vec_st, header code) needs no new mechanism.
+      Note: lower.fd is mid-refactor in the working tree (Dec 3, ~2100
+      lines changed, do-with continuations); coordinate before editing.
+      Dec 3 evening, dump-ir of `v.push(x); v.set(0,x); v.get(0)` on a
+      `Vec<f32>`: the IR carries the element TYPED end to end — the push
+      and set Calls take the f32 value itself, no BitCast, no
+      p_f64_to_bits, and the get Call returns f32 directly. So the
+      widening the memory probe sees happens below the IR: inside the
+      vec-method instantiation machinery (the special-cased method list
+      near lower.fd:32634) or the backend ABI boundary where a typed f32
+      meets the word-based core functions (core.fd Vec_push takes
+      `value: i64` and stores it unchanged; vec_st already truncates to
+      the low 32 bits for code 4 correctly). Implementation shape is
+      therefore: (1) find where the instantiated vec push/set convert the
+      typed element to the word — make it emit `p_f32_to_bits`
+      (zero-extended) rather than widening through f64; (2) the symmetric
+      get/pop/read conversion `p_f32_from_bits` of the low half — readers
+      that "accept either form" then only see the one form; (3) flip
+      lw_vec_elem_code for F32 to 4; (4) audit Vec::extend/insert/remove/
+      clone/resize, which copy words bitwise and are safe once writes are
+      uniform, plus sort/eq/to_str readers. vec_sz_push in core.fd already
+      routes compact codes away from the 8-byte path, so no core.fd
+      storage change is needed.
+- [ ] TG22. Scalar locals in registers on the C path (M).
+      codegen_c.fd has cg_scalar_allocas (BG244 machinery): an alloca read
+      and written only as a whole word of its type becomes a plain C local
+      instead of an alloca() slot. The f32 GEMM micro-kernel's sixteen f32
+      accumulators do not become one — disassembly shows them in stack
+      memory with a mulss/addss round-trip per multiply-add, ~1 flop/cycle
+      where the scalar SSE pipe allows ~2. Find why the accumulators are
+      rejected (the f32 store/load type mismatch vec lowering introduces,
+      the bitcast through i64, or the pseudo-phi at the loop header) and
+      admit them. Done when: the C of tests/nattools' f32 kernel bench
+      shows the accumulators as plain `float` locals, the time halves or
+      better, and the conformance suite is unchanged.
+      Dec 3 root-cause correction (probe with release fid `opt`, the full
+      mid-end): even a PURE scalar i64 loop accumulator —
+      `while i<n { acc = acc + i*3; i = i+1 }` with no pointers, no
+      aliasing — still lowers to an alloca with a Load in the loop-header
+      block and Stores in the body after every mid-end pass. iropt's
+      promote admits only slots whose loads have ONE reaching store
+      (iro_promote's per-alloca dataflow); a loop-carried accumulator has
+      two (the init and the update) and needs a phi at the loop header,
+      which the pass never builds. The ssa pass round-trips without
+      claiming them either. So the blocker is not that the C path skips
+      the optimizer — the mid-end itself has no SSA construction with phi
+      insertion for loop-carried mutable scalars, on ANY backend. The fix
+      scope is therefore bigger than first framed: real mem2reg with phi
+      nodes in iropt (Cytron-style or the simpler two-pass
+      insertion+rename), THEN the C path benefit falls out either by
+      running the mid-end there (the C path currently runs none) or by
+      cg_scalar_allocas's lighter per-function analysis once the IR no
+      longer round-trips the slots. Note the machine layer's own register
+      allocator (nat_ir) does keep the loop variable in a register on
+      native builds — the alloca round-trip is still emitted but allocated
+      away; the C path has no such second chance because generated C
+      memory is real memory to the C compiler only when it can prove the
+      same facts, which the alloca() formulation prevents.
+- [ ] TG23. f32 vector lanes: MIR operations, a hardware F32x8, and the
+      vectorizer shapes a GEMM needs (XL).
+      Three parts. (a) TG11's vector MIR is 64-bit lanes only: add NVK
+      kinds for f32x4 (SSE, NEON .4s, RVV e32, WASM SIMD128) and f32x8
+      (AVX2) — lane width as part of the operation, not only the register
+      width — with encoders checked by enc-oracle-tg11. (b) stdlib/simd.fd's
+      F32x4/F32x8 stop being scalar structs of lanes on native builds:
+      loads/stores/add/sub/mul/div/min/max/fma compile to the vector
+      operations of (a) through ng_simd_call, as the f64 intrinsics do.
+      (c) the OP22 vectorizer admits Vec<f32> loops once TG21 gives them a
+      lane layout, plus the indexed shapes a GEMM micro-kernel writes:
+      `acc[j] = acc[j] + a * b[j]` with loop-invariant `a` (a broadcast),
+      constant-offset indices (`a[i + k]` with k invariant), and several
+      independent accumulators in one loop. C path: the same loops through
+      TG22's scalar locals, vectorized by the C compiler or not — the C
+      number is measured apart, as AI15 says. Done when: a Fides f32 GEMM
+      micro-kernel written with the simd intrinsics vectorizes on x86-64
+      AVX2 and NEON (the MIR dump shows the f32 vector operations), keeps
+      the exact ascending-k rounding or documents reassociation, and the
+      AI15 benchmark numbers move within reach of OpenBLAS.
 
 ## Track ME — SSA and a rules mid-end (30)
 
@@ -3692,6 +3804,11 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       Done: `docs/verification/miscompile-log.md` — every entry names the
       pass, how it escaped the suite, and the repro in `tests/verify/bugs/`
       (run with `scripts/verify/expect.py`).
+      Dec 3 (CN18): one row stays open, D20 (`i128`/`u128` lowered to 64
+      bits, `compiler/ir.fd`; a redesign). Every other row names its test
+      and is fixed or closed with the reason (RL4 gate: 90 fixed entries, 0
+      without a test); tests/verify/bugs passes 48 of 49 on run, ccompile,
+      emit and `--nat` with build/shared/fid-dev.exe.
 - [x] RL19. Kill switches for every pass and rule group, documented, so a user can
       work around a miscompile on the day it is found (S).
       Every native pass and switch above can be turned off. Nov 15: they

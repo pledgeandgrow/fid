@@ -1,0 +1,55 @@
+// AI49: ten pinned models load and generate through the one call. Nine
+// tiny zoo fixtures vary the implemented feature matrix (architecture
+// name, attention bias, tied embeddings, rope theta, GQA ratio, layer
+// count); toy2 is the tenth. Exactness is not checked here — the toy2 and
+// real-model oracles own correctness; this proves the load path accepts
+// the matrix and the generate loop runs end to end.
+
+use llm;
+use tokenizer;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn load_one(dir: str, want_arch: str) {
+    var h: LlmHandle = llm_load(dir);
+    expect(str_equal(h.arch, want_arch), dir + ": arch is " + want_arch);
+    expect(str_equal(h.format, "safetensors"), dir + ": format");
+    expect(h.tok.ok, dir + ": tokenizer wired");
+    expect(h.model.layers.len() > 0, dir + ": layers loaded");
+    val ids: Vec<i64> = tokenizer_encode_ids(&h.tok, "abc");
+    expect(ids.len() == 3, dir + ": prompt encodes");
+    val out: Vec<i64> = llm_greedy(&h.model, ids, 3, 0);
+    expect(out.len() >= 3, dir + ": generation keeps the prompt");
+    print(dir + " ok, out len " + int_to_str(out.len()) + "\n");
+}
+
+fn main() -> i64 {
+    var cases: Vec<str> = Vec::new();
+    cases.push("tests/ml/data/llm/toy2:Qwen2ForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/llama_tiny:LlamaForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/llama_tied:LlamaForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/llama_theta1m:LlamaForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/llama_mha:LlamaForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/llama_kv1:LlamaForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/llama_1layer:LlamaForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/llama_3layer:LlamaForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/mistral_tiny:MistralForCausalLM");
+    cases.push("tests/ml/data/llm/zoo/qwen2_tiny:Qwen2ForCausalLM");
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: str = cases.get(i);
+        var colon: i64 = str_len(c) - 1;
+        while colon > 0 && str_byte_at(c, colon) != 58 {
+            colon = colon - 1;
+        }
+        load_one(str_slice(c, 0, colon), str_slice(c, colon + 1, str_len(c)));
+        i = i + 1;
+    }
+    print("PASS llm_zoo 10 models\n");
+    return 0;
+}

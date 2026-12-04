@@ -27,6 +27,8 @@ use core;
 use vec;
 use string;
 use compiler::ast;
+use compiler::token;
+use compiler::lexer;
 use compiler::json;
 use compiler::compiler;
 use compiler::comptime_eval;
@@ -3569,6 +3571,186 @@ pub fn fix_apply(source: str, f: SrcFix) -> str {
         return str_clone(source);
     }
     return str_slice(source, 0, f.off) + f.text + str_slice(source, end, n);
+}
+
+// --- CN67: `fid fix` writes `self: &T` as `&self` --------------------------
+// In a method of `impl T` (or `impl Tr for T`, or a `cap` declaration), the
+// receiver `self: &T` / `self: &mut T`, T written as the block's type or as
+// `Self`, is `&self` / `&mut self` (parser.fd parse_params: `self: &Self`).
+// Anything else (a free function's `self`, another type, a lifetime) is
+// left alone. main.fd cmd_fix keeps the rewrite when the file then has no
+// more errors than before.
+
+/// The byte index in `line` of 1-based character column `col` (the lexer
+/// counts a UTF-8 character as one column).
+fn fix_col_byte(line: str, col: i64) -> i64 {
+    var chars: i64 = 0;
+    var b: i64 = 0;
+    val n: i64 = str_len(line);
+    while b < n {
+        val c: i64 = str_byte_at(line, b);
+        if c < 128 || c >= 192 {
+            if chars == col - 1 {
+                return b;
+            }
+            chars = chars + 1;
+        }
+        b = b + 1;
+    }
+    return n;
+}
+
+/// The byte offset in the source of token `t`.
+fn fix_tok_off(lines: Vec<str>, starts: Vec<i64>, t: Token) -> i64 {
+    if t.line < 1 || t.line > lines.len() {
+        return -1;
+    }
+    return starts.get(t.line - 1) + fix_col_byte(lines.get(t.line - 1), t.col);
+}
+
+/// The text of tokens [a, b) of `toks`, without spaces.
+fn fix_toks_text(toks: Vec<Token>, a: i64, b: i64) -> str {
+    var s: str = "";
+    var i: i64 = a;
+    while i < b {
+        s = s + token_kind_to_str(toks.get(i).kind);
+        i = i + 1;
+    }
+    return s;
+}
+
+/// The fixes writing each mechanical `self: &T` of `source` as `&self`.
+pub fn fix_ref_self_fixes(source: str) -> Vec<SrcFix> {
+    var out: Vec<SrcFix> = Vec::new();
+    var lex: Lexer = Lexer::new(source);
+    var toks: Vec<Token> = lex.tokenize();
+    var lines: Vec<str> = split_lines(source);
+    var starts: Vec<i64> = fix_line_starts(lines);
+    var depth: i64 = 0;
+    // the brace depth inside the current impl/cap block (-1: none) and its type
+    var blk: i64 = -1;
+    var blk_ty: str = "";
+    var i: i64 = 0;
+    while i < toks.len() {
+        var k: TokenKind = toks.get(i).kind;
+        if token_kind_eq(k, TokenKind::LBrace) {
+            depth = depth + 1;
+        } else if token_kind_eq(k, TokenKind::RBrace) {
+            depth = depth - 1;
+            if blk >= 0 && depth < blk {
+                blk = -1;
+                blk_ty = "";
+            }
+        } else if blk < 0 && (token_kind_eq(k, TokenKind::Impl) || token_kind_eq(k, TokenKind::Cap)) {
+            val is_cap: bool = token_kind_eq(k, TokenKind::Cap);
+            var j: i64 = i + 1;
+            // `impl<T, U>`: the parameters
+            if !is_cap && j < toks.len() && token_kind_eq(toks.get(j).kind, TokenKind::Lt) {
+                var ad: i64 = 0;
+                while j < toks.len() {
+                    if token_kind_eq(toks.get(j).kind, TokenKind::Lt) {
+                        ad = ad + 1;
+                    } else if token_kind_eq(toks.get(j).kind, TokenKind::Gt) {
+                        ad = ad - 1;
+                    } else if token_kind_eq(toks.get(j).kind, TokenKind::Shr) {
+                        ad = ad - 2;
+                    }
+                    j = j + 1;
+                    if ad <= 0 {
+                        break;
+                    }
+                }
+            }
+            var ty_from: i64 = j;
+            var adep: i64 = 0;
+            while j < toks.len() && !token_kind_eq(toks.get(j).kind, TokenKind::LBrace) && !token_kind_eq(toks.get(j).kind, TokenKind::Semicolon) {
+                var jk: TokenKind = toks.get(j).kind;
+                if token_kind_eq(jk, TokenKind::Lt) {
+                    adep = adep + 1;
+                } else if token_kind_eq(jk, TokenKind::Gt) {
+                    adep = adep - 1;
+                } else if token_kind_eq(jk, TokenKind::Shr) {
+                    adep = adep - 2;
+                } else if adep == 0 && token_kind_eq(jk, TokenKind::For) {
+                    ty_from = j + 1;
+                }
+                j = j + 1;
+            }
+            if j < toks.len() && token_kind_eq(toks.get(j).kind, TokenKind::LBrace) {
+                if is_cap {
+                    blk_ty = "Self";
+                } else {
+                    blk_ty = fix_toks_text(toks, ty_from, j);
+                }
+                depth = depth + 1;
+                blk = depth;
+                i = j;
+            }
+        } else if blk >= 0 && depth == blk && token_kind_to_str(k) == "self" && i + 3 < toks.len() && token_kind_eq(toks.get(i + 1).kind, TokenKind::Colon) && token_kind_eq(toks.get(i + 2).kind, TokenKind::Ampersand) {
+            // `self: &[mut] T` followed by `,` or `)`
+            var m: bool = false;
+            var t0: i64 = i + 3;
+            if token_kind_eq(toks.get(t0).kind, TokenKind::Mut) {
+                m = true;
+                t0 = t0 + 1;
+            }
+            var e: i64 = t0;
+            var pd: i64 = 0;
+            while e < toks.len() {
+                var ek: TokenKind = toks.get(e).kind;
+                if pd == 0 && (token_kind_eq(ek, TokenKind::Comma) || token_kind_eq(ek, TokenKind::RParen)) {
+                    break;
+                }
+                if token_kind_eq(ek, TokenKind::Lt) || token_kind_eq(ek, TokenKind::LParen) || token_kind_eq(ek, TokenKind::LBracket) {
+                    pd = pd + 1;
+                } else if token_kind_eq(ek, TokenKind::Gt) || token_kind_eq(ek, TokenKind::RParen) || token_kind_eq(ek, TokenKind::RBracket) {
+                    pd = pd - 1;
+                } else if token_kind_eq(ek, TokenKind::Shr) {
+                    pd = pd - 2;
+                } else if token_kind_eq(ek, TokenKind::LBrace) || token_kind_eq(ek, TokenKind::Semicolon) {
+                    // not a parameter list
+                    e = toks.len();
+                }
+                e = e + 1;
+            }
+            if e < toks.len() && e > t0 {
+                val pty: str = fix_toks_text(toks, t0, e);
+                if pty == blk_ty || pty == "Self" {
+                    val off: i64 = fix_tok_off(lines, starts, toks.get(i));
+                    var end: i64 = fix_tok_off(lines, starts, toks.get(e));
+                    // back over the space before the `,` or `)`
+                    while end > off && (str_byte_at(source, end - 1) == 32 || str_byte_at(source, end - 1) == 9 || str_byte_at(source, end - 1) == 10 || str_byte_at(source, end - 1) == 13) {
+                        end = end - 1;
+                    }
+                    var text: str = "&self";
+                    var tt: str = "self: &" + pty;
+                    if m {
+                        text = "&mut self";
+                        tt = "self: &mut " + pty;
+                    }
+                    if off >= 0 && end > off {
+                        out.push(SrcFix_new(off, end - off, text, "write `" + tt + "` as `" + text + "`", toks.get(i).line));
+                    }
+                }
+                i = e - 1;
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// `source` with every fix of fix_ref_self_fixes applied.
+pub fn fix_ref_self(source: str) -> str {
+    var fs: Vec<SrcFix> = fix_ref_self_fixes(source);
+    var s: str = str_clone(source);
+    // from the last, so the earlier offsets stay
+    var k: i64 = fs.len() - 1;
+    while k >= 0 {
+        s = fix_apply(s, fs.get(k));
+        k = k - 1;
+    }
+    return s;
 }
 
 /// The LSP position {line, character} of byte offset `off`.

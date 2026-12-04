@@ -146,6 +146,9 @@ vectorize_check.sh fails 22 checks: its functions are now inlined into
 - Reductions under AVX2 (lanes 2 and 3 cannot be read yet), `f64`
   reductions (only with a flag allowing reassociation), integer `*`
   (no 64-bit vector multiply before AVX-512), `f32` lanes (Vec<f32> stores
-  8-byte words), strides and offsets other than `i` (`a[i + 1]`), loops
+  8-byte words — TG21/TG23 of llvm-roadmap: compact storage, then f32
+  lanes here), strides and offsets other than `i` (`a[i + 1]` — TG23 also
+  wants constant-offset indices, loop-invariant broadcasts and the
+  multi-accumulator rank-update shape of a GEMM micro-kernel), loops
   whose counter steps by more than 1, and loops with conditions in the body.
 - pe_ir (the default Windows `emit`) and the C path do not vectorize.

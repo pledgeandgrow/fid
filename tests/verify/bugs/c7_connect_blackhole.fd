@@ -1,0 +1,26 @@
+// C7 (CN18): a connect into a network partition is cut by a timeout block.
+// 10.255.255.1 is a private address nothing answers on, so the SYN goes
+// unanswered: the connect would wait for the system's retries (about 21 s
+// on Windows, 2 min on Linux). The timeout block must end it at 2 s.
+// `fid run` has no sockets (FFI), so the compiled backends only.
+// Needs a machine whose route to 10.0.0.0/8 drops the packets (a host with
+// a 10.x network that refuses at once prints "cut false").
+//@ backends: ccompile,emit,nat
+//> cut true fd -1 in time true
+
+fn main() -> i64 {
+    val t0: i64 = p_clock_mono_ms();
+    var fd: i64 = 0 - 1;
+    var cut: bool = false;
+    timeout(2000) {
+        fd = p_co_connect("10.255.255.1", 81);
+    } else {
+        cut = true;
+        if fd >= 0 {
+            p_socket_close(fd);
+        }
+    }
+    val dt: i64 = p_clock_mono_ms() - t0;
+    println(f"cut {cut} fd {fd} in time {dt < 5000}");
+    return 0;
+}

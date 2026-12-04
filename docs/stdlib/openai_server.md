@@ -49,6 +49,9 @@ from hashed tokens (texts that share words get close vectors). Tokens
 are counted by the stub tokenizer (oai_token_count: runs of letters and
 digits, and each other non-space byte). The server around it is the
 real thing; a real engine (AI49) replaces oai_generate / oai_embed.
+For a loaded engine, chat/completions pass `temperature`, `top_p`, and
+`seed` into `llm_generate`; the deterministic stub keeps its fixed test
+behavior. Invalid ranges are rejected before generation.
 
 Streaming: `stream: true` answers with Server-Sent Events (sse.fd) in a
 chunked HTTP/1.1 body: one `chat.completion.chunk` (or `text_completion`)
@@ -86,6 +89,11 @@ shutdown   /admin/shutdown or SIGINT/SIGTERM: no new connection, new
            requests get 503, running ones finish, then oai_serve returns
 
 ```
+Validation status (Dec 4): the emit backend's 30-second, 16-client soak is
+flat after the runtime clock-allocation fix (134,491 requests, no failures,
+p50 3.4 ms, p99 7.8 ms, RSS +1.29% on a loaded machine). The 24-hour soak
+and the strict zero-blocks `--leaks` gate remain open; see aiml-roadmap AI47.
+
 Not here: HTTP/2 (http2.fd serves handlers that return a whole response,
 not streams); TLS (put it behind https.fd or a proxy); the real engine.
 
@@ -313,6 +321,19 @@ pub fn oai_generate(prompt: str, max_tokens: i64) -> OaiGen {
 **Returns:** `OaiGen`
 
 *Defined at line 420*
+
+---
+
+## oai_generate_sampled
+
+Generate from a loaded model using the request's sampling parameters.
+`temperature` is in 0..=2, `top_p` is in (0, 1], and `seed` controls the
+deterministic sampling stream. The stub backend intentionally remains
+deterministic and ignores these values.
+
+```fides
+pub fn oai_generate_sampled(prompt: str, max_tokens: i64, temperature: f64, top_p: f64, seed: i64) -> OaiGen {
+```
 
 ---
 

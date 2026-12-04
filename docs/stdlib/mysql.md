@@ -1573,7 +1573,7 @@ pub fn mysql_connect_opts(tr: MysqlTransport, user: str, password: str, database
 COM_QUERY: the OK, the error or the rows (text protocol).
 
 ```fides
-pub fn mysql_query(c: &mut MysqlConn, sql: str) -> MysqlResult {
+pub fn mysql_query(c: &mut MysqlConn, sql: SQLString) -> MysqlResult {
 ```
 
 **Parameters:**
@@ -1608,7 +1608,7 @@ pub fn mysql_ping(c: &mut MysqlConn) -> bool {
 COM_STMT_PREPARE.
 
 ```fides
-pub fn mysql_prepare(c: &mut MysqlConn, sql: str) -> MysqlStmt {
+pub fn mysql_prepare(c: &mut MysqlConn, sql: SQLString) -> MysqlStmt {
 ```
 
 **Parameters:**

@@ -46,7 +46,7 @@ one; that pass's record follows the template below.
 | 1 | [ark.fd](ark.md) | live | `fid ark`, now 7,169 lines with a registry (the pacts index). Directory pacts, file pacts and the empty lock no longer reproduce (2g.63); `update <name>`, git pacts and the lock contents not re-checked |
 | 2 | arm64_enc.fd | dead | No command reaches it. Earlier fp/mov sp/LSL/rodata bugs fixed; new: 64-bit `asr #imm` encoded as LSR |
 | 3 | [ast.fd](ast.md) | live | 44 importers (34 reached). Unused `use string`, duplicate helpers, silent fallback values |
-| 4 | [autograd.fd](autograd.md) | dead | No importer; no-op shim. Header gradient table wrong for mul/matmul |
+| 4 | autograd.fd | deleted | Deleted Dec 3 (FC141, imported by nothing). Was: No importer; no-op shim. Header gradient table wrong for mul/matmul |
 | 5 | [borrowck.fd](borrowck.md) | live | `--borrowck=warn`, casts and nested field writes fixed Nov 15 (2g.9); `swap(&mut v[0], &mut v[1])` rejected (2g.73) |
 | 6 | [checks.fd](checks.md) | live | Counted loops, ranges, `Vec::filled` bounds. The asm clobber crash is fixed (2g.53); ownership calls defeat the loop proof |
 | 7 | codegen.fd | dead | Nothing imports it since MI18; no longer compiled into `fid` |
@@ -61,16 +61,16 @@ one; that pass's record follows the template below.
 | 16 | [cparser.fd](cparser.md) | live | `parse-header`. `#if`/`#ifdef` evaluated where known (LG15); parameters keep their C type (2g.62); `long` always i32 |
 | 17 | [csplit.fd](csplit.md) | live | `split-c`, used by the release build. `static` stripped from the function head only (2g.1 fixed) |
 | 18 | [debugger.fd](debugger.md) | dead | No `debug` command (`fid replay` exists, CT7, without this module); `str_find_char` gets a string, commands never split |
-| 19 | [diag.fd](diag.md) | dead | Not wired; passes `fid check` again (2g.22); fid prints no error codes |
+| 19 | diag.fd | deleted | Deleted Dec 3 (FC141, imported by nothing). Was: Not wired; passes `fid check` again (2g.22); fid prints no error codes |
 | 20 | [egraph.fd](egraph.md) | live | Machine-layer path and `emit-ir --mid-end`. Wrapping reassociation in checked code; quadratic `!!b` scan (not re-checked) |
 | 21 | [elf64.fd](elf64.md) | partly live | `build-x86` only. 64-byte section headers through image_writer (2g.16 fixed, TG13) |
-| 22 | [embedded.fd](embedded.md) | dead | No importer (dead in Rust too); unchecked functions reported Safe(0) |
+| 22 | embedded.fd | deleted | Deleted Dec 3 (FC141, imported by nothing). Was: No importer (dead in Rust too); unchecked functions reported Safe(0) |
 | 23 | [escape.fd](escape.md) | live | Solid on probes; a ref passed to a `p_*` builtin is unchecked |
 | 24 | [flat_ast.fd](flat_ast.md) | dead | Not imported; `dump-ast-flat` prints the summary; passes `fid check` again (2g.22) |
 | 25 | [fmt.fd](fmt.md) | live | `a<b`, `>>` and prefix-operator corruption fixed (2g.6, 2g.62); refuses to write when tokens would change |
 | 26 | [gpu.fd](gpu.md) | partly live | Rewritten from the IR (2g.21); SPIR-V has no structured control flow; calls, memory, floats not translated |
 | 27 | [green_thread.fd](green_thread.md) | partly live | Interpreter only. A thread that yields twice blocks the next (2g.20) |
-| 28 | [hotreload.fd](hotreload.md) | dead | `fid watch` runs bench; missing builtins |
+| 28 | hotreload.fd | deleted | Deleted Dec 3 (FC141, imported by nothing). Was: `fid watch` runs bench; missing builtins |
 | 29 | [inc.fd](inc.md) | live | Stamps, `.fidcache`, core stamp. Key still omits FID_VERIFY/FID_RULES_ON/FID_NAT_ON/FID_LIBFACTS* (2g.15); function cache not byte-identical (2g.82); seeded store, IR units (2g.91, 2g.92) |
 | 30 | [interp.fd](interp.md) | live | `fid run`. Tasks interleave (LG11); printf unformatted (2g.20); `str` params (2g.45), OOM (2g.49), u64 printed signed (2g.52) |
 | 31 | [ir.fd](ir.md) | live | Indexes, reachability, the pe_ir name helpers. `IrModule_get_function` does not check the name |
@@ -87,7 +87,7 @@ one; that pass's record follows the template below.
 | 42 | [mono.fd](mono.md) | live | Nested generic calls renamed (2g.8); no turbofish on the no-std path; `Vec.map` type change (2g.66), packs (2g.84), trait defaults (2g.97) |
 | 43 | [nat_enc.fd](nat_enc.md) | live | Encoders and writers (through image_writer), 12,948 lines. Linux code R+X, data RW (TG14). 5fb5516: link-missing checks for PE DLLs and macOS .tbd stubs (2g.106), PT_TLS for dyn x86-64 (2g.99); DWARF/CFI (2g.102, 2g.103) |
 | 44 | [nat_ir.fd](nat_ir.md) | live | Machine layer, 41,010 lines: Linux, macOS, `--nat`, Cortex-M (nat_thumb). Page out of date. 5fb5516: FID_NAT_* cached per image (RA14); 2g.88, 2g.94, 2g.98 (MI28), 2g.99, 2g.110 fixed; 2g.82, 2g.103 |
-| 45 | [native_debugger.fd](native_debugger.md) | dead | No ptrace builtins |
+| 45 | native_debugger.fd | deleted | Deleted Dec 3 (FC141, imported by nothing). Was: No ptrace builtins |
 | 46 | opt.fd | dead | Unreached since MI18; `fid opt` prints the IR after iropt. Jump-threading fix (2g.17) never run |
 | 47 | [parser.fd](parser.md) | live | 10,682 lines. Imported struct literals fixed (2g.38). Dead `parse_expr_iterative`; module globals never reset. Comptime commits: `comptime T: type` params parse, join `type_params` on `fn`/methods, rejected elsewhere |
 | 48 | pe.fd | dead | Unreached; `emit --boot` goes through pe_ir (`PEIR_BARE_BOOT`) |
@@ -100,7 +100,7 @@ one; that pass's record follows the template below.
 | 54 | regalloc.fd | dead | Unreached since MI18 (only codegen_x64 imports it) |
 | 55 | riscv_enc.fd | dead | No command reaches it; no rodata in its result |
 | 56 | [rules.fd](rules.md) | live | Machine-layer path, `test-rules`. Read-only call merging on by default (Nov 17) after the loop-write fix; facts format mismatch |
-| 57 | [runtime.fd](runtime.md) | dead | Type error fixed in the source (2g.22); replaced by stdlib/linux_runtime |
+| 57 | runtime.fd | deleted | Deleted Dec 3 (FC141, imported by nothing). Was: Type error fixed in the source (2g.22); replaced by stdlib/linux_runtime |
 | 58 | runtime_arm64.fd | dead | Assembler errors return empty parts |
 | 59 | runtime_linux.fd | dead | `build_executable` gone (MI18); layouts predate 0004 |
 | 60 | runtime_riscv.fd | dead | As runtime_arm64 |

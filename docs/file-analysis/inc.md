@@ -19,7 +19,9 @@
 > `ccompile --inc` has no dispatch candidates (2g.92; repro check
 > tests/tooling/inc-ir-dispatch-check.sh). Line numbers below are from Nov 9.
 
-**Path:** `compiler/inc.fd` — **889 lines** on Nov 9 (1,751 on Nov 21; 166 on Oct 22). Imports `ir`.
+- **Path:** `compiler/inc.fd`
+- **LOC:** 1,918 (2026-12-04, count only; 889 on Nov 9, 1,751 on Nov 21, 166 on Oct 22). Imports
+  `ir`.
 
 **Role:** four caches plus helpers.
 

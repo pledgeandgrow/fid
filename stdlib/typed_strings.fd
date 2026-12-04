@@ -28,6 +28,16 @@
 //
 // All typed string types are NOT @linear — they're value types.
 // They wrap a `str` field called `value` and provide safe construction methods.
+//
+// The sinks (CN94): every standard-library function that sends text to a
+// database takes a SQLString (db.fd's Database and helpers, sqlite.fd,
+// postgres.fd pg_query/pg_query_params/pg_exec, mysql.fd mysql_query/
+// mysql_prepare, mysql_db.fd, postgres_db.fd), to a shell a ShellString
+// (process.fd process_system/run/capture, os.fd os_system), and HTML to a
+// browser or mail reader an HTMLString (http.fd html_response, smtp.fd
+// mail_set_html); http.fd's str response builders refuse an HTML content
+// type. A `str` given to one is a type error. The file system is not a
+// typed sink: see path_safe and docs/reference/reference.md §4.2.
 
 module typed_strings;
 // ─── SQLString ────────────────────────────────────────────────────────
@@ -345,26 +355,80 @@ impl PathString {
         return self.value;
     }
 
-    /// Check if the path is safe (no directory traversal).
+    /// Check if the path is safe: relative and with no way above the
+    /// directory it is joined to (path_rel_ok).
     pub fn is_safe(self: PathString) -> bool {
-        var v = self.value;
-        if str_contains(v, "..") {
-            return false;
-        }
-        return true;
+        return path_rel_ok(self.value);
     }
 }
 
-/// Create a PathString from user input, rejecting path traversal attempts.
+/// Is `input` a relative path that stays below the directory it is joined
+/// to? Refused (CN94): the empty path, a NUL byte, a leading '/' or '\'
+/// (absolute, UNC), a drive letter ("C:..."), and a ".." segment between
+/// either separator. A name like "a..b" is a file name, not a ".."
+/// segment, and passes.
+pub fn path_rel_ok(input: str) -> bool {
+    val n: i64 = str_len(input);
+    if n == 0 {
+        return false;
+    }
+    val c0: i64 = str_byte_at(input, 0);
+    if c0 == 47 || c0 == 92 {
+        return false;
+    }
+    if n >= 2 && str_byte_at(input, 1) == 58 {
+        return false;
+    }
+    var start: i64 = 0;
+    var i: i64 = 0;
+    while i <= n {
+        var sep: bool = i == n;
+        if i < n {
+            val c: i64 = str_byte_at(input, i);
+            if c == 0 {
+                return false;
+            }
+            sep = c == 47 || c == 92;
+        }
+        if sep {
+            if i - start == 2 && str_byte_at(input, start) == 46 && str_byte_at(input, start + 1) == 46 {
+                return false;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Create a PathString from user input, rejecting path traversal attempts:
+/// absolute paths, drive letters, NUL and ".." segments (path_rel_ok).
 /// Returns a PathString with empty value if the path is unsafe.
 pub fn path_safe(input: str) -> PathString {
-    if str_contains(input, "..") {
+    if !path_rel_ok(input) {
         return PathString {
             value: ""
         };
     }
     return PathString {
         value: input
+    };
+}
+
+/// `name` from outside the program, joined under the trusted directory
+/// `root` when path_rel_ok accepts it; an empty PathString otherwise.
+pub fn path_within(root: str, name: str) -> PathString {
+    if !path_rel_ok(name) {
+        return PathString {
+            value: ""
+        };
+    }
+    var sep: str = "/";
+    if str_len(root) == 0 || str_ends_with(root, "/") || str_ends_with(root, "\\") {
+        sep = "";
+    }
+    return PathString {
+        value: root + sep + name
     };
 }
 

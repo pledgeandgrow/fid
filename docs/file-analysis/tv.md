@@ -4,7 +4,7 @@
 > check of llvm-roadmap RL5. Design: docs/verification/translation-validation.md.
 
 - **Path:** `compiler/tv.fd`
-- **LOC:** 6,087 (2026-11-21). In git since Nov 19 (49fb2b9).
+- **LOC:** 6,486 (2026-12-04; 6,087 on 2026-11-21). In git since Nov 19 (49fb2b9).
 - **Role:** llvm-roadmap RL5, competitive-roadmap VF6. With `--validate`
   on the command line or `FID_VALIDATE` set (not 0), the pass manager keeps
   each function as it was before a pass (`tv_before`) and asks whether the

@@ -6,7 +6,7 @@
 > the edges (guards, generic types, methods), listed below.
 
 - **Path:** `compiler/typechecker.fd`
-- **LOC:** 24,758 (2026-11-21; 12,526 on Nov 9, 7,673 on 10-22; Rust `src/typechecker.rs`: 8,684). 215 `TypeChecker_*` functions (132 on Nov 9).
+- **LOC:** 35,955 (2026-12-04; 24,758 on 2026-11-21; 12,526 on Nov 9, 7,673 on 10-22; Rust `src/typechecker.rs`: 8,684). 215 `TypeChecker_*` functions (132 on Nov 9).
 - **Nov 21:** fixed since the audit below: a guarded arm covers nothing and
   generic enums (`Option<T>`, `Result`, user `E<T>`, `&E`) are checked by
   variants (known-bugs 2g.7, Nov 15; the first two MEDIUM findings);

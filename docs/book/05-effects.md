@@ -405,8 +405,9 @@ generated machine code.
 ### Recorded but not checked
 
 `@sync`, `@test`, `@bounded`, `@sanitizer`, `@sink`, `@panic_handler`
-(hosted builds) and `@cpu_local` are accepted by the name check and read
-by no pass. `ensure` postconditions parse and are not checked; `given`
+(hosted builds) are accepted by the name check and read by no pass
+(`@cpu_local` was removed: write `@thread_local var` for a value per
+thread). `ensure` postconditions parse and are not checked; `given`
 preconditions are checked only for calls whose arguments are constants.
 Don't rely on any of these for safety.
 

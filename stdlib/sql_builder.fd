@@ -32,6 +32,7 @@
 
 module sql_builder;
 use vec;
+use typed_strings;
 
 pub const SQL_POSTGRES: i64 = 0;
 pub const SQL_SQLITE: i64 = 1;
@@ -151,9 +152,11 @@ pub fn sc_or(cs: Vec<SqlCond>) -> SqlCond {
 pub fn sc_not(c: SqlCond) -> SqlCond {
     return SqlCond::Not(Box::new(c));
 }
-/// A raw SQL fragment; each `?` in it becomes the next parameter.
-pub fn sc_raw(sql: str, vals: Vec<SqlVal>) -> SqlCond {
-    return SqlCond::Raw(sql, vals);
+/// A raw SQL fragment; each `?` in it becomes the next parameter. The
+/// fragment is a SQLString (CN94): sql_query("count(*) > ?") for fixed
+/// text; its values go in `vals`, never into the text.
+pub fn sc_raw(sql: SQLString, vals: Vec<SqlVal>) -> SqlCond {
+    return SqlCond::Raw(sql.raw(), vals);
 }
 
 /// Two conditions joined with AND / OR (a convenience).
@@ -557,6 +560,15 @@ fn sq_returning_sql(q: &SqlQuery) -> str {
         return "";
     }
     return " RETURNING " + sq_cols(&q.returning);
+}
+
+/// CN94: the built statement's text as a SQLString for a driver
+/// (pg_query_params, SQLite query_params): values are parameters,
+/// identifiers are quoted, raw fragments came in as SQLStrings. Column
+/// arguments holding '(' or a space pass unquoted as expressions
+/// (sql_quote_col), so they must be program text, not outside input.
+pub fn sql_out_query(out: &SqlOut) -> SQLString {
+    return sql_query(out.sql);
 }
 
 /// Build the statement for a dialect.

@@ -28,7 +28,7 @@
 > op20-zig-cpu-check.sh). Line numbers below are from Nov 9.
 
 - **Path:** `compiler/main.fd`
-- **LOC:** 9,570 (2026-11-21; 3,349 on Nov 9)
+- **LOC:** 11,680 (2026-12-04; 9,570 on 2026-11-21; 3,349 on Nov 9)
 - **Role:** `pub fn main` of `fid`. Reads global flags, then a string
   dispatch to `cmd_*` functions. Most commands are thin shells over
   `compiler.fd` (pipeline), `codegen_c.fd` (via compiler.fd), `nat_ir.fd`,

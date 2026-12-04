@@ -13,6 +13,7 @@ module tokenizer;
 use vec;
 use encoding;
 use fs;
+use gguf;
 use json;
 use unicode;
 
@@ -88,7 +89,7 @@ fn tok_err(err: str) -> Tokenizer {
     };
 }
 
-fn tok_empty() -> Tokenizer {
+pub fn tok_empty() -> Tokenizer {
     var t: Tokenizer = tok_err("");
     t.ok = true;
     return t;
@@ -224,6 +225,122 @@ fn tok_load_merges(d: &JsonDoc, arr: i64, t: &mut Tokenizer) {
         c = d.next.get(c);
         i = i + 1;
     }
+}
+
+/// Build a BPE tokenizer from llama.cpp GGUF tokenizer metadata.
+pub fn tokenizer_from_gguf(f: &GgufFile) -> Tokenizer {
+    val pieces: Vec<str> = gguf_get_strs(f, "tokenizer.ggml.tokens");
+    if pieces.len() == 0 {
+        return tok_err("GGUF has no tokenizer.ggml.tokens array");
+    }
+    var t: Tokenizer = tok_empty();
+    val family: str = str_to_lower(gguf_get_str(f, "tokenizer.ggml.model"));
+    if str_contains(family, "llama") || str_contains(family, "spm") || str_contains(family, "sentencepiece") {
+        t.model_kind = "SP-BPE";
+        t.pre_kind = "sentencepiece";
+        t.sp_add_dummy_prefix = gguf_get_int(f, "tokenizer.ggml.add_space_prefix", 1) != 0;
+        t.sp_remove_extra_ws = true;
+        t.sp_escape_ws = true;
+    } else if family == "fides" {
+        // Tiny fixtures exercise score-based SentencePiece BPE without a
+        // model-specific dummy prefix or whitespace normalizer.
+        t.model_kind = "SP-BPE";
+        t.pre_kind = "sentencepiece";
+    } else if str_contains(family, "gpt2") || str_contains(family, "qwen2") || str_contains(family, "byte") {
+        t.model_kind = "BPE";
+        t.pre_kind = "bytelevel";
+        t.pre_use_regex = true;
+    } else {
+        return tok_err("unsupported GGUF tokenizer model: " + family);
+    }
+    val scores: Vec<f64> = gguf_get_f64s(f, "tokenizer.ggml.scores");
+    val types: Vec<i64> = gguf_get_ints(f, "tokenizer.ggml.token_type");
+    var first_score: bool = true;
+    var i: i64 = 0;
+    while i < pieces.len() {
+        val piece: str = pieces.get(i);
+        t.id2tok.push(piece);
+        t.vocab.insert(piece, i);
+        var score: f64 = 0.0;
+        if i < scores.len() {
+            score = scores.get(i);
+        }
+        t.scores.push(score);
+        if first_score || score < t.min_score {
+            t.min_score = score;
+            first_score = false;
+        }
+        var kind: i64 = 1;
+        if i < types.len() {
+            kind = types.get(i);
+        }
+        t.piece_type.push(kind);
+        if kind == 6 {
+            t.byte_fallback = true;
+        }
+        if kind == 3 || kind == 4 || kind == 5 {
+            t.added_text.push(piece);
+            t.added_id.push(i);
+            if kind == 3 || kind == 5 {
+                t.added_special.push(1);
+            } else {
+                t.added_special.push(0);
+            }
+        }
+        i = i + 1;
+    }
+    val merges: Vec<str> = gguf_get_strs(f, "tokenizer.ggml.merges");
+    i = 0;
+    while i < merges.len() {
+        var left: str = "";
+        var right: str = "";
+        if tok_split_merge_text(merges.get(i), &mut left, &mut right) {
+            t.merge_rank.insert(pair_key(left, right), i);
+        }
+        i = i + 1;
+    }
+    // Token-type entries can contain prefixes of longer special tokens.
+    i = 1;
+    while i < t.added_text.len() {
+        var j: i64 = i;
+        while j > 0 && str_len(t.added_text.get(j)) > str_len(t.added_text.get(j - 1)) {
+            val text: str = t.added_text.get(j - 1);
+            val id: i64 = t.added_id.get(j - 1);
+            val special: i64 = t.added_special.get(j - 1);
+            t.added_text.set(j - 1, t.added_text.get(j));
+            t.added_id.set(j - 1, t.added_id.get(j));
+            t.added_special.set(j - 1, t.added_special.get(j));
+            t.added_text.set(j, text);
+            t.added_id.set(j, id);
+            t.added_special.set(j, special);
+            j = j - 1;
+        }
+        i = i + 1;
+    }
+    t.unk_id = gguf_get_int(f, "tokenizer.ggml.unknown_token_id", -1);
+    if t.unk_id >= 0 && t.unk_id < t.id2tok.len() {
+        t.unk_token = t.id2tok.get(t.unk_id);
+    }
+    val bos: i64 = gguf_get_int(f, "tokenizer.ggml.bos_token_id", -1);
+    val eos: i64 = gguf_get_int(f, "tokenizer.ggml.eos_token_id", -1);
+    if bos >= 0 && gguf_get_int(f, "tokenizer.ggml.add_bos_token", 0) != 0 {
+        t.post_before.push(bos);
+    }
+    if eos >= 0 && gguf_get_int(f, "tokenizer.ggml.add_eos_token", 0) != 0 {
+        t.post_after.push(eos);
+    }
+    return t;
+}
+
+/// Open a GGUF file and construct its native tokenizer metadata.
+pub fn tokenizer_load_gguf(path: str) -> Tokenizer {
+    var f: GgufFile = gguf_open(path);
+    if !f.ok {
+        return tok_err("cannot read GGUF tokenizer: " + f.err);
+    }
+    var t: Tokenizer = tokenizer_from_gguf(&f);
+    gguf_close(&mut f);
+    return t;
 }
 
 fn tok_load_added(d: &JsonDoc, arr: i64, t: &mut Tokenizer) {

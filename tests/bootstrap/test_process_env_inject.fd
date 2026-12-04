@@ -1,0 +1,110 @@
+// stdlib/process Command.env: a value or a name that could break out of the
+// shell line is refused, so no command hidden in it runs. On Windows the
+// line is `set "K=V" & ...`: a `"` in V ended the quote and the rest of the
+// value ran as a command (CN94's finding, fixed Dec 3). A refused command
+// does not start: output() returns 0, spawn() returns None.
+//
+// Expected output:
+// quote refused = true
+// percent refused = true
+// newline refused = true
+// bad name refused = true
+// name with = refused by spawn = true
+// plain value = ok & fine
+// marker absent = true
+use process;
+
+fn yes(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn starts(c: & Command) -> bool {
+    val h: i64 = c.output();
+    if h == 0 {
+        return false;
+    }
+    process_close(h);
+    return true;
+}
+
+fn echo_cmd() -> Command {
+    var c = Command::new("sh");
+    if process_is_windows() {
+        c = Command::new("cmd");
+        c.arg("/C");
+        c.arg("echo hi");
+    } else {
+        c.arg("-c");
+        c.arg("echo hi");
+    }
+    return c;
+}
+
+fn main() -> i64 {
+    val win: bool = process_is_windows();
+    val marker: str = "fides_env_inject_marker.txt";
+    p_file_delete(marker);
+
+    // the attack: close the quote, then run a command that leaves a file
+    var a = echo_cmd();
+    a.env("FIDES_X", "a\" & echo pwned> " + marker + " & \"");
+    val a_started: bool = starts(& a);
+    // on POSIX the value is quoted with '...' and is harmless: it runs
+    println("quote refused = " + yes(!a_started || !win));
+
+    var b = echo_cmd();
+    b.env("FIDES_X", "%PATH%");
+    println("percent refused = " + yes(!starts(& b) || !win));
+
+    var n = echo_cmd();
+    n.env("FIDES_X", "one\ntwo");
+    println("newline refused = " + yes(!starts(& n) || !win));
+
+    var k = echo_cmd();
+    k.env("BAD; echo x", "v");
+    println("bad name refused = " + yes(!starts(& k)));
+
+    var s = echo_cmd();
+    s.env("A=B", "v");
+    var refused: bool = true;
+    match s.spawn() {
+        Option::Some(ch) => {
+            var child: Child = ch;
+            child.wait();
+            child.release();
+            refused = false;
+        }
+        Option::None => {
+        }
+    }
+    println("name with = refused by spawn = " + yes(refused));
+
+    // an ordinary value with shell characters still reaches the child
+    var e = Command::new("sh");
+    if win {
+        e = Command::new("cmd");
+        e.arg("/C");
+        e.arg("set FIDES_ENV_OK");
+    } else {
+        e.arg("-c");
+        e.arg("echo FIDES_ENV_OK=$FIDES_ENV_OK");
+    }
+    e.env("FIDES_ENV_OK", "ok & fine");
+    val h: i64 = e.output();
+    var got: str = "<no start>";
+    if h != 0 {
+        got = str_trim(str_replace(process_stdout(h), "\r", ""));
+        process_close(h);
+    }
+    println("plain value = " + str_replace(got, "FIDES_ENV_OK=", ""));
+
+    val leaked: bool = p_file_exists(marker) != 0;
+    if leaked {
+        p_file_delete(marker);
+    }
+    println("marker absent = " + yes(!leaked));
+    return 0;
+}

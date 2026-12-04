@@ -1,0 +1,33 @@
+// Conformance: docs/reference/reference.md §4.2.
+// The database sinks take a SQLString (CN94): sql_query for fixed text,
+// qb_param / sql_bind escape a value into it; db.fd's helpers check a
+// table name with db_ident_safe and send nothing (-1) when it is not a
+// plain identifier.
+
+use db;
+use sql_builder;
+
+fn main() -> i64 {
+    val d = MemoryDB::new();
+    println(d.exec(sql_query("INSERT alice admin")));
+    println(qb_param_i64(qb_param(query_builder("SELECT * FROM t WHERE name = ? AND id = ?"), "O'Brien"), 7).raw());
+    println(sql_bind(sql_query("WHERE name = '?'"), "x' OR '1'='1").raw());
+    println(insert(d, "users; DROP TABLE users", sql_query("(1)")));
+    println(delete(d, "users", sql_query("id = 1")) >= -1);
+    println(create_table(d, "t", "[{\"name\": \"id\", \"type\": \"INT); DROP TABLE t; --\"}]"));
+    var vals: Vec<SqlVal> = Vec::new();
+    vals.push(sv_int(2));
+    var q: SqlQuery = sql_select("users");
+    q = sq_where(q, sc_raw(sql_query("count(*) > ?"), vals));
+    val out: SqlOut = sql_build(&q, SQL_POSTGRES);
+    println(sql_out_query(&out).raw());
+    return 0;
+}
+
+//> 1
+//> SELECT * FROM t WHERE name = 'O''Brien' AND id = 7
+//> WHERE name = 'x'' OR ''1''=''1'
+//> -1
+//> true
+//> -1
+//> SELECT * FROM "users" WHERE (count(*) > $1)

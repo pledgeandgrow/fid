@@ -1,0 +1,65 @@
+// AI40: batched decoding. Correctness: every sequence's tokens are exactly
+// what llm_greedy_kv generates alone (the blas kernels keep ascending-k
+// order, batching does not change a row's arithmetic). Throughput: 16
+// prompts batched against 16 prompts one at a time, same total tokens.
+
+use llm;
+use tokenizer;
+use time;
+
+fn expect(cond: bool, what: str) {
+    if !cond {
+        print("FAIL: " + what + "\n");
+        panic(what);
+    }
+}
+
+fn main() -> i64 {
+    var h: LlmHandle = llm_load("tests/ml/data/llm/toy2");
+    // Correctness: four different prompts, batch vs alone.
+    var prompts: Vec<Vec<i64>> = Vec::new();
+    prompts.push(tokenizer_encode_ids(&h.tok, "abc"));
+    prompts.push(tokenizer_encode_ids(&h.tok, "ab"));
+    prompts.push(tokenizer_encode_ids(&h.tok, "cdef"));
+    prompts.push(tokenizer_encode_ids(&h.tok, "a"));
+    val batched: Vec<Vec<i64>> = llm_batch_greedy(&h.model, prompts, 8, 0);
+    var i: i64 = 0;
+    while i < prompts.len() {
+        val alone: Vec<i64> = llm_greedy_kv(&h.model, prompts.get(i), 8, 0);
+        val got: Vec<i64> = batched.get(i);
+        expect(got.len() == alone.len(), "seq " + int_to_str(i) + " length");
+        var j: i64 = 0;
+        while j < alone.len() {
+            expect(got.get(j) == alone.get(j), "seq " + int_to_str(i) + " token " + int_to_str(j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    print("batch matches per-sequence exactly\n");
+    // Throughput: 16 concurrent vs 16 sequential, 12 tokens each.
+    var many: Vec<Vec<i64>> = Vec::new();
+    i = 0;
+    while i < 16 {
+        many.push(tokenizer_encode_ids(&h.tok, "abc"));
+        i = i + 1;
+    }
+    val t0: i64 = clock_now_ms();
+    val _one: Vec<Vec<i64>> = llm_batch_greedy(&h.model, many, 12, 0);
+    val t1: i64 = clock_now_ms();
+    i = 0;
+    while i < 16 {
+        val _s: Vec<i64> = llm_greedy_kv(&h.model, many.get(i), 12, 0);
+        i = i + 1;
+    }
+    val t2: i64 = clock_now_ms();
+    val ms_batch: i64 = t1 - t0;
+    val ms_seq: i64 = t2 - t1;
+    print("batched-16 " + int_to_str(ms_batch) + "ms sequential-16 " + int_to_str(ms_seq) + "ms\n");
+    var ratio: f64 = 1.0;
+    if ms_batch > 0 {
+        ratio = (ms_seq as f64) / (ms_batch as f64);
+    }
+    print("speedup " + float_to_str(ratio) + "x\n");
+    print("PASS llm_batch\n");
+    return 0;
+}

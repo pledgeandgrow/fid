@@ -132,6 +132,11 @@ it with `-cpu rv64,v=true,vlen=128`.
   today on `fid run` and the C path (`v.get(0) + v.get(1)` gives 0), so
   there is no f32 lane layout to vectorize yet. Integer multiply has no
   64-bit lane form below AVX-512 (`vpmullq`) and is not offered.
+  Roadmap: TG21 (llvm-roadmap) makes Vec<f32> contiguous 4-byte IEEE
+  storage; TG23 then adds f32 lane kinds to these operations (lane width
+  in the operation, not only the register width: f32x4 on SSE/NEON/RVV
+  e32/WASM SIMD128, f32x8 on AVX2) and lowers stdlib/simd.fd's F32x4/F32x8
+  intrinsics to them.
 - `sum` stays a call (an in-order sum gains nothing from two lanes).
 - The allocator itself has no vector class: vector homes are chosen by the
   code that makes vector operations (the vectorizer's `ng_vz_regs` /

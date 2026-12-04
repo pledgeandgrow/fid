@@ -11,6 +11,7 @@
 //       --branch <branch>     Git branch
 //       --tag <tag>           Git tag
 //   ark install               Install all pacts from ark.toml
+//   ark install --locked      Only what ark.lock records; exit 1 if it would change (FC143)
 //   ark remove <name>         Remove a pact
 //   ark list                  List all pacts
 //   ark lock                  Write ark.lock: git commits, path-pact hashes
@@ -3502,6 +3503,9 @@ fn ark_install_all_dev(update: bool, only: str, with_dev: bool) -> i64 {
         return 1;
     }
     if m.pacts.len() == 0 && (!with_dev || m.dev_pacts.len() == 0) {
+        if g_ark_locked && !update && lock_load().len() > 0 {
+            return ark_locked_fail("ark.toml needs no pacts, ark.lock records " + int_to_str(lock_load().len()));
+        }
         print("No pacts to install.\n");
         var none: Vec<LockEntry> = Vec::new();
         lock_save(none);
@@ -3527,7 +3531,8 @@ fn ark_install_all_dev(update: bool, only: str, with_dev: bool) -> i64 {
     }
     // EV21: no pact gains an effect ark.lock does not record for it
     var no_approve: Vec<str> = Vec::new();
-    if ark_effect_gate(ark_units(m, lock_load()), no_approve, true) > 0 {
+    // FC143: `--locked` checks the effects without writing ark.lock
+    if ark_effect_gate(ark_units(m, lock_load()), no_approve, !g_ark_locked) > 0 {
         return 1;
     }
     return 0;
@@ -3551,6 +3556,13 @@ fn ark_install_picks(m: Manifest, picks: Vec<ArkPick>, old_lock: Vec<LockEntry>,
             return 1;
         }
         ni = ni + 1;
+    }
+    // FC143: `--locked` installs only what ark.lock records
+    if g_ark_locked && !update {
+        val pdiff: str = ark_locked_picks_diff(picks, old_lock);
+        if str_len(pdiff) > 0 {
+            return ark_locked_fail(pdiff);
+        }
     }
     var lock_entries: Vec<LockEntry> = Vec::new();
     var installed: i64 = 0;
@@ -3684,7 +3696,17 @@ fn ark_install_picks(m: Manifest, picks: Vec<ArkPick>, old_lock: Vec<LockEntry>,
         }
     }
     var feats: Vec<ArkFeatOn> = ark_resolve_features(m.pkg_name, own_text, picks);
-    lock_save(ark_lock_with_features(lock_entries, feats));
+    val new_lock: Vec<LockEntry> = ark_lock_with_features(lock_entries, feats);
+    if g_ark_locked && !update {
+        // FC143: what was installed must be what ark.lock records (a path
+        // pact's files, a source or the features may still differ)
+        val ldiff: str = ark_locked_lock_diff(new_lock, old_lock);
+        if str_len(ldiff) > 0 {
+            return ark_locked_fail(ldiff);
+        }
+    } else {
+        lock_save(new_lock);
+    }
     ark_write_features(m, own_text, feats, with_dev);
     print("\nInstalled ");
     print(int_to_str(installed));
@@ -3876,6 +3898,99 @@ fn ark_installed_features(base: str, name: str) -> Vec<str> {
         }
     }
     return Vec::new();
+}
+
+/// FC143: `ark install --locked` (set by ark_main): install what ark.lock
+/// records, and stop with exit 1, ark.lock untouched, when the resolution
+/// of ark.toml would change it.
+var g_ark_locked: bool = false;
+
+/// FC143: the failure of `--locked`: `why` and that ark.lock is unchanged.
+fn ark_locked_fail(why: str) -> i64 {
+    p_eprint_str("ark: install --locked: " + why + "; ark.lock is unchanged (`ark install` without --locked updates it)\n");
+    return 1;
+}
+
+/// FC143: "" when the pacts ark_resolve chose (`picks`) are those ark.lock
+/// (`old_lock`) records -- the same names, kinds, versions, commits, and
+/// dev/via -- else what differs. Checked before anything is installed.
+fn ark_locked_picks_diff(picks: Vec<ArkPick>, old_lock: Vec<LockEntry>) -> str {
+    var i: i64 = 0;
+    while i < picks.len() {
+        var p: ArkPick = picks[i];
+        var oi: i64 = lock_index(old_lock, p.name);
+        if oi < 0 {
+            if old_lock.len() == 0 {
+                return "there is no ark.lock (or it is empty), and ark.toml needs '" + p.name + "'";
+            }
+            return "ark.toml needs '" + p.name + "', which ark.lock does not record";
+        }
+        var e: LockEntry = old_lock[oi];
+        if e.kind != p.kind {
+            return "'" + p.name + "' is a " + p.kind + " pact now, ark.lock records a " + e.kind + " one";
+        }
+        if e.version != p.version {
+            return "'" + p.name + "' resolves to version " + p.version + ", ark.lock records " + e.version;
+        }
+        if str_len(p.commit) > 0 && p.commit != e.resolved {
+            return "'" + p.name + "' resolves to " + p.commit + ", ark.lock records " + e.resolved;
+        }
+        if e.dev != p.dev {
+            return "'" + p.name + "' changed between dependencies and dev-dependencies";
+        }
+        if e.via != p.via {
+            return "'" + p.name + "' is needed by '" + p.via + "' now, ark.lock says by '" + e.via + "'";
+        }
+        i = i + 1;
+    }
+    var j: i64 = 0;
+    while j < old_lock.len() {
+        var found: bool = false;
+        var k: i64 = 0;
+        while k < picks.len() {
+            if picks[k].name == old_lock[j].name {
+                found = true;
+            }
+            k = k + 1;
+        }
+        if !found {
+            return "ark.lock records '" + old_lock[j].name + "', which ark.toml no longer needs";
+        }
+        j = j + 1;
+    }
+    return "";
+}
+
+/// FC143: "" when the lock `install` would write (`new_lock`) records what
+/// `old_lock` does (each entry's source, revision, kind, version, via, dev
+/// and features, in any order), else what differs.
+fn ark_locked_lock_diff(new_lock: Vec<LockEntry>, old_lock: Vec<LockEntry>) -> str {
+    if new_lock.len() != old_lock.len() {
+        return "ark.lock records " + int_to_str(old_lock.len()) + " pact(s), the install " + int_to_str(new_lock.len());
+    }
+    var i: i64 = 0;
+    while i < new_lock.len() {
+        var n: LockEntry = new_lock[i];
+        var oi: i64 = lock_index(old_lock, n.name);
+        if oi < 0 {
+            return "ark.lock does not record '" + n.name + "'";
+        }
+        var o: LockEntry = old_lock[oi];
+        if n.source != o.source {
+            return "the source of '" + n.name + "' is " + n.source + ", ark.lock records " + o.source;
+        }
+        if n.resolved != o.resolved {
+            return "'" + n.name + "' is " + n.resolved + " now, ark.lock records " + o.resolved;
+        }
+        if n.kind != o.kind || n.version != o.version || n.via != o.via || n.dev != o.dev {
+            return "the entry of '" + n.name + "' changed";
+        }
+        if str_join(n.features, ",") != str_join(o.features, ",") {
+            return "the features of '" + n.name + "' are [" + str_join(n.features, ", ") + "], ark.lock records [" + str_join(o.features, ", ") + "]";
+        }
+        i = i + 1;
+    }
+    return "";
 }
 
 fn ark_cmd_install(args: Vec<str>) -> i64 {
@@ -6539,6 +6654,9 @@ fn ark_workspace_install(command: str, args: Vec<str>, members: Vec<str>) -> i64
         }
     }
     if roots.len() == 0 && (!with_dev || dev_roots.len() == 0) {
+        if g_ark_locked && !update && lock_load().len() > 0 {
+            return ark_locked_fail("the workspace needs no pacts, ark.lock records " + int_to_str(lock_load().len()));
+        }
         print("No pacts to install.\n");
         var none: Vec<LockEntry> = Vec::new();
         lock_save(none);
@@ -6573,7 +6691,7 @@ fn ark_workspace_install(command: str, args: Vec<str>, members: Vec<str>) -> i64
         return 1;
     }
     var no_approve: Vec<str> = Vec::new();
-    if ark_effect_gate(units, no_approve, true) > 0 {
+    if ark_effect_gate(units, no_approve, !g_ark_locked) > 0 {
         return 1;
     }
     return 0;
@@ -7666,6 +7784,8 @@ fn ark_print_help() -> void {
     print("                             each (git pacts at the commit ark.lock records; repositories fetched\n");
     print("                             once per machine into ARK_CACHE or ~/.ark/cache; ark_modules/<name>\n");
     print("                             links to the cache's one checkout of that commit, ARK_LINK=0: a copy)\n");
+    print("        --locked             Exactly what ark.lock records: fail, leaving ark.lock as it is, when\n");
+    print("                             ark.toml resolves to anything else (for CI)\n");
     print("    remove <name>            Remove a pact\n");
     print("    list                     List all pacts\n");
     print("    lock                     Write ark.lock from what is installed (git commits, file hashes)\n");
@@ -7753,6 +7873,9 @@ pub fn ark_main() -> i64 {
             // L5E: every pact's prebuilt library, or none
             g_ark_binary_all = p_argv(j) == "--binary";
             g_ark_binary_off = p_argv(j) == "--source";
+        } else if p_argv(j) == "--locked" && (command == "install" || command == "i") {
+            // FC143: install what ark.lock records, or fail
+            g_ark_locked = true;
         } else {
             args.push(p_argv(j));
         }
@@ -7785,6 +7908,9 @@ pub fn ark_main() -> i64 {
             }
             if g_ark_binary_off {
                 rest = rest + " --source";
+            }
+            if g_ark_locked {
+                rest = rest + " --locked";
             }
             var cd: str = "cd " + ark_q(g_ark_ws_root);
             if ark_is_windows() {

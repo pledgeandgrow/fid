@@ -95,6 +95,10 @@ def a64_forms():
           ('a64_cbnz_words(&mut e, 4, 7)', 'cbnz x4, .+28'),
           ('a64_bcond_words(&mut e, 1, 5)', 'b.ne .+20'),
           ('a64_bcond_words(&mut e, 11, 0 - 2)', 'b.lt .-8')]
+    # FC106: int -> single conversions (BG337)
+    for d, n in [(0, 9), (2, 30), (31, 0)]:
+        f.append(('a64_scvtf_s(&mut e, %d, %d)' % (d, n), 'scvtf s%d, x%d' % (d, n)))
+        f.append(('a64_ucvtf_s(&mut e, %d, %d)' % (d, n), 'ucvtf s%d, x%d' % (d, n)))
     return f
 
 
@@ -147,6 +151,10 @@ def rv_forms():
     f += [('rv_ret(&mut e)', 'ret'), ('rv_ecall(&mut e)', 'ecall'), ('rv_ebreak(&mut e)', 'ebreak'),
           ('rv_fence(&mut e)', 'fence rw, rw'),
           ('rv_jalr(&mut e, 0, 5, 0)', 'jalr x0, 0(x5)')]  # MI27: a jump table's jump (jr t0)
+    # FC106: int -> single conversions (BG337), dynamic rounding
+    for d, a in [(0, 11), (3, 31), (31, 5)]:
+        f.append(('rv_fcvt_sl(&mut e, %d, %d)' % (d, a), 'fcvt.s.l f%d, x%d, dyn' % (d, a)))
+        f.append(('rv_fcvt_slu(&mut e, %d, %d)' % (d, a), 'fcvt.s.lu f%d, x%d, dyn' % (d, a)))
     return f
 
 
@@ -230,6 +238,30 @@ def x64_forms():
           ('x64_syscall(&mut e)', 'syscall'), ('x64_mfence(&mut e)', 'mfence'),
           ('x64_vfmadd213sd_012(&mut e)', 'vfmadd213sd xmm0, xmm1, xmm2'),
           ('x64_load_fs(&mut e, 7, 64)', 'mov rdi, qword ptr fs:[64]')]
+    # FC106: forms of the live encoders that had no row
+    for x, r in [(0, 7), (1, 6), (2, 12), (9, 3), (15, 0)]:
+        f.append(('x64_cvtsi2ss(&mut e, %d, %d)' % (x, r), 'cvtsi2ss xmm%d, %s' % (x, R[r])))
+    for d, b, i, s in [(0, 1, 2, 0), (3, 5, 6, 1), (12, 13, 9, 2), (7, 4, 15, 3), (15, 8, 0, 3), (9, 12, 5, 1)]:
+        m = '[%s+%s*%d]' % (R[b], R[i], 1 << s)
+        if b in (5, 13):
+            m = '[%s+%s*%d+0]' % (R[b], R[i], 1 << s)
+        f.append(('x64_lea_idx(&mut e, %d, %d, %d, %d)' % (d, b, i, s), 'lea %s, %s' % (R[d], m)))
+    for r, disp in [(0, 0), (7, 64), (12, 48), (15, 4096)]:
+        f.append(('x64_load_fs(&mut e, %d, %d)' % (r, disp), 'mov %s, qword ptr fs:[%d]' % (R[r], disp)))
+        f.append(('x64_store_fs(&mut e, %d, %d)' % (r, disp), 'mov qword ptr fs:[%d], %s' % (disp, R[r])))
+        f.append(('x64_load_gs(&mut e, %d, %d)' % (r, disp), 'mov %s, qword ptr gs:[%d]' % (R[r], disp)))
+        f.append(('x64_store_gs(&mut e, %d, %d)' % (r, disp), 'mov qword ptr gs:[%d], %s' % (disp, R[r])))
+    # x64_bit_cc is the condition that holds after x64_test_bit when the bit
+    # is set: test + setne below bit 32, bt + setb from bit 32 on
+    for r, bit in [(0, 0), (1, 2), (6, 7), (9, 5), (0, 8), (3, 31), (12, 20), (0, 32), (5, 40), (14, 63)]:
+        call = 'x64_test_bit(&mut e, %d, %d); x64_setcc(&mut e, x64_bit_cc(%d), %d)' % (r, bit, bit, r)
+        if bit < 8:
+            asm = 'test %s, %d; setne %s' % (R8[r], 1 << bit, R8[r])
+        elif bit < 32:
+            asm = 'test %s, %d; setne %s' % (R32[r], 1 << bit, R8[r])
+        else:
+            asm = 'bt %s, %d; setb %s' % (R[r], bit, R8[r])
+        f.append((call, asm))
     return f
 
 

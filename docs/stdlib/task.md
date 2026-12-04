@@ -196,7 +196,7 @@ pub fn task_done(t: i64) -> bool {
 
 ## task_result
 
-What the task returned.
+Read and consume the task result. Do not use this handle again afterward.
 
 ```fides
 pub fn task_result(t: i64) -> i64 {

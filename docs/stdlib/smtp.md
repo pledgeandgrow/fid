@@ -468,7 +468,7 @@ pub fn mail_set_text(m: &mut MailMessage, text: str) {
 ## mail_set_html
 
 ```fides
-pub fn mail_set_html(m: &mut MailMessage, html: str) {
+pub fn mail_set_html(m: &mut MailMessage, html: HTMLString) {
 ```
 
 **Parameters:**

@@ -80,7 +80,12 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #    no C compiler since Nov 27: about 5 minutes with the -O2 build, and
 #    the binary is the same compiler (scripts/native-fixpoint.sh BACKEND=pe:
 #    stage 2 == stage 3 byte for byte; it compiles 1.9x slower than the
-#    zig -O2 build). Six `[PE] WARNING: unresolved label 8577/8578` lines
+#    zig -O2 build). Dec 4 measurement for the validation-compiler path:
+#    `build/fc73/fid-fc73.exe emit compiler/main.fd -o build/om5/fid-om5.exe`
+#    exited 0 in 499 s under parallel load; sampled peak working set was
+#    4.09 GiB and peak private/commit bytes 5.41 GiB. Keep at least that
+#    much commit headroom and do not run another large build beside it.
+#    Six `[PE] WARNING: unresolved label 8577/8578` lines
 #    remain in that self-emit, references to a label that is never placed:
 #    open as known-bugs 2g.114 (the crash they went with on Nov 21 is gone).)
 
@@ -169,8 +174,8 @@ node scripts/wasm-run.mjs out.wasm
 # Native Linux AArch64 / RISC-V 64 / x86-64, no C compiler (compiler/nat_ir.fd:
 # machine IR, one allocator; nat_enc.fd encoders; runtime stdlib/linux_runtime/);
 # NATIVE=1 for the suite. `--target x86_64-linux` uses this backend, and so
-# do `--elf` / `--target linux` (Release F4); FID_ELF_PEIR=1 keeps pe_ir's
-# old no-stdlib ELF path.
+# do `--elf` / `--target linux` (Release F4; pe_ir's old no-stdlib ELF
+# path and its FID_ELF_PEIR switch were retired Dec 3, FC104).
 .\release\fid.exe emit <file.fd> --target aarch64-linux -o out
 .\release\fid.exe emit <file.fd> --target x86_64-linux -o out
 # Windows x64 on the same machine layer (opt-in; pe_ir stays the default):
@@ -260,8 +265,8 @@ FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh aarch64-linux
 # Debug a Fides program (interactive debugger). `fid debug <file.fd>` is
 # wired (main.fd cmd_debug -> debugger.fd Debugger_run); `fid replay
 # <trace>` replays its own traces, written by `fid run <file.fd> --record`.
-# `autopsy` remains fidesc-only: fid has no autopsy command and
-# compiler/native_debugger.fd is imported by nothing.
+# `autopsy` remains fidesc-only: fid has no autopsy command (the unused
+# compiler/native_debugger.fd port was deleted Dec 3, FC141).
 ./target/release/fidesc debug <file.fd>
 .\release\fid.exe debug <file.fd>
 
@@ -396,22 +401,21 @@ FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh aarch64-linux
 
 ```
 SELF-HOSTED COMPILER (primary source):
-  compiler/*.fd:  65 modules, 368,955 lines (Nov 28, e1115799) — THE COMPILER. 58 are reached
+  compiler/*.fd:  60 modules, 389,692 lines (Dec 4, docs/reference/counts.md) — THE COMPILER. All 60 are reached
                   from main.fd and all are called (export prefixes differ
                   from file names: irverify→ir_verify, iropt_me→ime_*,
                   csplit→cs_*, nat_ir→nat_*/ng_*, scribe→process_directory,
                   build_info→fid_*, cowcheck→cow_*, debugger→Debugger_*).
                   The retired PIR files were deleted outright since Nov 21.
-                  7 are imported by nothing: autograd (intentional no-op
-                  shim; real autodiff is the interp.fd tape), runtime
-                  (superseded by stdlib/linux_runtime, merged at emit),
-                  flat_ast (deliberately unwired — compiler.fd:6140; its
-                  int_to_hex would hide string's), diag (used by
-                  tests/selfhost/test_diag.fd + test_sl_debug.fd),
-                  embedded, hotreload, native_debugger (last three: Rust
-                  features whose fid commands are not wired — no autopsy
-                  command exists; main.fd:9938 keeps a dangling
-                  cmd_native_debug comment). `fid watch <file> [cmd]` IS
+                  flat_ast is wired since Dec 4 (FC89: `fid ast`, the
+                  REPL's `:ast`); asm_x86 (Dec 4, FC9) holds the asm!
+                  encoder pe_ir_stubs and nat_ir share. Deleted Dec 3 (FC141), all imported by
+                  nothing: autograd (no-op shim; real autodiff is the
+                  interp.fd tape), runtime (superseded by
+                  stdlib/linux_runtime), diag (only test_diag.fd used it),
+                  embedded, hotreload, native_debugger (Rust features
+                  whose fid commands were never wired; no autopsy
+                  command). `fid watch <file> [cmd]` IS
                   wired (cmd_watch: polls the file's contents, re-runs
                   `fid <cmd>` on change). debugger.fd IS wired:
                   `fid debug` -> Debugger_new/Debugger_run.
@@ -793,7 +797,7 @@ Binaries:     4 (fidesc, ark, scribe, veil) + the self-hosted fid
 - `release/` — Self-hosted compiler output: `fid.exe` (from the release
   bootstrap) and `fid-dev.exe` (a single stage from
   build-selfhost.sh) — gitignored
-- `compiler/` — Self-hosted compiler source (65 `.fd` modules) — THE PRIMARY COMPILER
+- `compiler/` — Self-hosted compiler source (60 `.fd` modules) — THE PRIMARY COMPILER
 
 **Changelog:** See `docs/reference/changelog.md` for the full history of
 features and fixes. (Previously duplicated here — removed to avoid maintaining
@@ -816,7 +820,7 @@ touching them.
 | `stdlib/linux_runtime/*.fd` | **MEDIUM** | The runtime of the machine layer (compiler/nat_ir.fd): Linux system calls (base, conc, math, sys) and `win.fd` for `--nat` Windows over kernel32/ws2_32. Merged into every nat_ir build. |
 | `compiler/nat_ir.fd`, `compiler/nat_enc.fd` | **HIGH** | Machine IR, register allocator and encoders of the Linux targets and `--nat`. Checks: `FID_VERIFY=1`, `scripts/enc-oracle.py`, `scripts/pass-matrix.sh`. |
 | `compiler/pe_ir*.fd` | **HIGH** | Default Windows native backend: machine code, imports, PE writer. Same byte-level risk as `src/pe.rs`. |
-| `stdlib/pe_runtime/*.fd` | **MEDIUM** | The Fides runtime of native Windows executables (pe_ir): builtin `p_X` and `__X` run `pert_X` (base, conc, tensor, data); `pert_c_<C name>` overrides a C function. Merged into the Windows `emit`/`build` (also `build --native --target windows`), not into `--bare`, `--boot`, pe_ir's ELF path (`FID_ELF_PEIR=1 --elf`) or C; `data.fd` and `tensor.fd` are also merged into every nat_ir build (Linux targets, `--elf`, `--nat`). A type error here breaks those builds. `p_vec_*` never reaches `pert_*`: `pe_runtime_alias` sends it to core first. Helpers prefixed `pe_`/`pet_`/`ped_` (unused ones are left out of the .exe). |
+| `stdlib/pe_runtime/*.fd` | **MEDIUM** | The Fides runtime of native Windows executables (pe_ir): builtin `p_X` and `__X` run `pert_X` (base, conc, tensor, data); `pert_c_<C name>` overrides a C function. Merged into the Windows `emit`/`build` (also `build --native --target windows`), not into `--bare`, `--boot` or C; `data.fd` and `tensor.fd` are also merged into every nat_ir build (Linux targets, `--elf`, `--nat`). A type error here breaks those builds. `p_vec_*` never reaches `pert_*`: `pe_runtime_alias` sends it to core first. Helpers prefixed `pe_`/`pet_`/`ped_` (unused ones are left out of the .exe). |
 | `src/coff.rs` | **HIGH** | COFF object file format. Same byte-level risk as PE/ELF. |
 | `src/macho.rs` | **HIGH** | Mach-O object file format. Same byte-level risk. |
 | `src/codegen_x64.rs` | **HIGH** | PIR L3 → x86-64 instruction encoding. ModRM/SIB bytes, REX prefixes, ABI rules. |
@@ -1048,13 +1052,14 @@ touching them.
    dropped at the end of their statement (`Lowerer_lower_stmt` wrapper);
    parameters are borrowed (one the body changes is copied at entry).
    Copy-on-write (`LOWER_COW`) is retired (CM3) and the auto-drop passes
-   (`lw_auto_drop_vecs/strs`) run only with `LOWER_RC` off: do not bring
-   either back with it, they would free values twice. Do not
+   (`lw_auto_drop_vecs/strs`) were deleted (FC32, Dec 3): do not bring
+   either back, they would free values twice. Do not
    store a str/Vec/map anywhere without going through these helpers; a
    value cast to `i64` (`f() as i64`) is the raw word's to free by hand.
 
 24. **Field addresses come from a pointer typed as the struct**
-   (`Lowerer_emit_struct_share`): a pointer typed as what holds the struct
+   (any lowering that emits GetFieldPtr; the since-deleted
+   `Lowerer_emit_struct_share` hit it): a pointer typed as what holds the struct
    (an enum's payload) resolves field indexes against the holder's layout.
    Bit-cast to `Ptr(Struct)` first. Likewise word offsets of fields come
    from the layout's `offset`, not from adding up field sizes: an enum
