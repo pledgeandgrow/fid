@@ -44,7 +44,7 @@ against.
 | Reference escape check (references are second-class) | `compiler/escape.fd` | a language rule, not yet used by the optimizer |
 
 **Audit notes (Nov 9, from reading every module; details in
-docs/file-analysis/):** the table above is from Nov 7–9 and lags the code
+docs/archive/file-analysis/):** the table above is from Nov 7–9 and lags the code
 in these places.
 - iropt.fd has about 20 passes, not 4: module passes inline, gconst (on)
   and inline2, envtrim, ipcp, spec (opt-in); per function fold,
@@ -406,7 +406,7 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       scripts/disasm-check.sh compares it with llvm-objdump (x86-64:
       instruction boundaries; AArch64/RISC-V: no word left undecoded).
       Nov 17: the table is done: compiler/disasm.fd "The encoding forms:
-      one table" (docs/reference/disasm-encoding-table.md), checked by
+      one table" (docs/reference/image-writer.md), checked by
       tests/nattools/enc_table_unit.fd; scripts/disasm-check.sh now pads
       with nops for llvm-objdump (tests/nattools/disasm_pad.py) and sends
       each listed instruction back through clang's assembler.
@@ -688,7 +688,7 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       `a + b` string that is only read is built in a 128-byte stack area
       (lw_rc_stack_strs_fn, Str_concat_into) with a heap fallback; Vecs
       passed to the program's own functions keep stack headers (OP27). Docs:
-      docs/reference/stack-locals.md. Left: other string producers,
+      docs/reference/optimization.md. Left: other string producers,
       Vec::new()+push buffers, temporaries.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       partly — small Vec::filled buffers and Str_concat_into on the stack
@@ -959,7 +959,7 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       beside its output (<output>.fides-fncache, main.fd debug_cache_setup;
       --ir-cache opts into the lowered-IR cache until ir_ser's format is
       compact); tests/tooling/sp13-debug-cache-check.sh; measured about 2x
-      (docs/perf/sp13-debug-caches.md). Nov 17: ir_ser.fd's lowered-IR cache
+      (docs/archive/perf/sp13-debug-caches.md). Nov 17: ir_ser.fd's lowered-IR cache
       stores its byte buffers one byte per byte (iw_bytes/ir_bytes, file
       version 2; it wrote 8 bytes per byte, twice nested: a 357 MB cache).
       Left: the lowered-IR cache by default and lowering's fixed cost.
@@ -1034,7 +1034,7 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       section for PT_DYNAMIC; COFF long names at string offset 0) fixed by
       TG13, checked on real programs by
       tests/nattools/rl9_writer_fixes_check.sh
-      (docs/verification/rl9-rl25-checks-2026-11-17.md).
+      (docs/archive/verification/rl9-rl25-checks-2026-11-17.md).
       Left: a recorded run with every reader installed; loading (running)
       each image is cross-test.sh's part.
       Nov 27 (night) (release/fid-night.exe, the build of 07:41): every
@@ -1165,7 +1165,7 @@ week), L (several weeks), XL (months). Each goal names where it lands.
       every lane the host has (C, pe_ir, `--nat`, the three Linux targets
       native and through C, wasm32-wasi) against their expected output;
       `tests/nattools/tg15_win_dll_check.sh` for DLL imports on `--nat`
-      (docs/verification/rl9-rl25-checks-2026-11-17.md). Nov 18: the C
+      (docs/archive/verification/rl9-rl25-checks-2026-11-17.md). Nov 18: the C
       path keeps extern "C" names (codegen_c.fd extern_func_names: `ldexp`
       was called as p_ldexp_user). Left: a recorded run on Windows (pe_ir,
       `--nat`), WASM and macOS with the final compiler; a Fides function
@@ -1452,7 +1452,7 @@ it replaces that file's lowering.
       or the trait impls (par_chunk_bounds; the borrowck slice now uses it
       and gives each worker its own copy of the LG3 tables), and messages
       are merged in order with the dedup rule, so output is byte-identical
-      (tests/par/par_check.sh, docs/reference/parallel-checks.md). Left:
+      (tests/par/par_check.sh, docs/reference/compiler-speed.md). Left:
       type check of bodies and import resolution (compiler.fd), plus a
       measurement on check compiler/main.fd --time.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
@@ -1529,7 +1529,7 @@ it replaces that file's lowering.
       tail-summary gate pass on the -O2 build of 16:19) and SP7 is done
       (relink_check.sh 21 ok on x86-64, AArch64 and `--nat` Windows: an
       edit puts every function back, the changed ones into their places).
-      The 100 ms of SP8 is not met (docs/perf/compile-time-2026-11-27.md).
+      The 100 ms of SP8 is not met (docs/archive/perf/compile-time-2026-11-27.md).
       Alias CB3 (complaint-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
         CB3. "Incremental builds are not incremental" (C++, Rust). A one-line
         change rebuilds one function, not the crate (competitive CS6) (L).
@@ -1582,7 +1582,7 @@ it replaces that file's lowering.
       `--rich` gives the same program as before); nightly.sh runs both, and
       `.github/workflows/verify-nightly.yml` schedules it every night (seed
       = date). Not run yet. Left: the first runs and long runs.
-      Nov 17: first runs and the long run, docs/verification/fuzz-runs.md:
+      Nov 17: first runs and the long run, docs/verification/README.md:
       300 programs alone and 2,000 in batches (1,550 also on the
       interpreter), with stage 0. Found M24 (promote, emit) and M25
       (checked allocator, Vec tag probe); 11 more were `q4` names stage 0
@@ -1611,7 +1611,7 @@ it replaces that file's lowering.
       `scripts/fuzz/vf2_long_run.sh`; long run of 1002 programs on `run`
       against clang and gcc at -O0/-O2: 19 differ, all attributed. Left: the
       long run on `ccompile`, `ccompile-O2`, `--nat` and
-      `emit:x86_64-linux` (docs/verification/vf2-v1-long-run-2026-11-17.md).
+      `emit:x86_64-linux` (docs/archive/verification/vf2-v1-long-run-2026-11-17.md).
       Alias RL1 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
         RL1. Differential testing against LLVM: random programs (release VF1/VF2)
         built by every backend and by the C path through clang must agree on output
@@ -1802,7 +1802,7 @@ it replaces that file's lowering.
       Nov 18: line coverage from the IR's source lines (FID_C_LINE_MARKS
       marks or -g #line, a counter per line, cov_instrument.py/coverage.py
       --goal-lines), the whole run in scripts/verify/vf8-run.sh with
-      results in docs/verification/vf8-coverage.md, check
+      results in docs/archive/verification/vf8-coverage.md, check
       tests/tooling/vf8-coverage-check.sh. Left: the first recorded run,
       and the tests that bring each reached module to 90%.
       and the tests that bring each reached module to 90%.
@@ -1857,7 +1857,7 @@ it replaces that file's lowering.
       Nov 17: the first whole-suite run (1,118 programs under ASan + UBSan,
       90 under ThreadSanitizer: every program with threads, tasks, channels
       or atomics), with a one-stage build of the Nov 16 tree in WSL:
-      docs/verification/sanitizers-2026-11-17.md (findings, what was fixed,
+      docs/archive/verification/sanitizers-2026-11-17.md (findings, what was fixed,
       what is left).
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       validated — sanitize-wsl.sh (gcc ASan + UBSan, JOBS=2) on the 18
@@ -2096,7 +2096,7 @@ it replaces that file's lowering.
       Done when: under 20 s for `dump-c` and under 120 s for `emit` on the
       quiet machine with the release compiler; the per-stage times are in
       this entry and in `docs/perf/`.
-      Dec 2: not met; two causes fixed (docs/perf/compile-speed-2026-12-02.md).
+      Dec 2: not met; two causes fixed (docs/archive/perf/compile-speed-2026-12-02.md).
       Profile of `dump-c compiler/main.fd` (`fid profile --pid` on
       release/fid.exe): C generation's bounds-check analysis
       (checks.fd peir_unchecked_ops) 26% of the run, of it peir_dominators
@@ -2130,7 +2130,7 @@ it replaces that file's lowering.
       Done when: the peak commit of `check`, `dump-c` and `emit` on
       `compiler/main.fd` and on the 1M-line program is in `docs/perf/`,
       each under 8 GB; a check fails CI when one grows by more than 25%.
-      Dec 2: partly (docs/perf/compile-speed-2026-12-02.md). New
+      Dec 2: partly (docs/archive/perf/compile-speed-2026-12-02.md). New
       `bench/compile-mem.sh` (peak commit on Windows through `bench/peakmem.py
       --commit`, peak resident size elsewhere; fails over CAP_MB, default
       8192, or on growth over LIMIT_PCT, default 25, against

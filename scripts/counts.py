@@ -72,7 +72,6 @@ def collect():
     d["tooling_scripts"] = len(files("tests/tooling/*.sh")) + len(files("tests/tooling/*.py"))
     d["examples"] = len(files("examples/*.fd"))
     d["workflows"] = len(files(".github/workflows/*.yml")) + len(files(".github/workflows/*.yaml"))
-    d["module_docs"] = len(files("docs/file-analysis/*.md"))
     d["installer_files"] = len(files("installer/*"))
     maps = []
     for f in sorted(files("docs/roadmap/*.md")):
@@ -135,7 +134,6 @@ def markdown(d):
         ("Tooling `.fd` files (`tests/tooling/*.fd`)", d["tooling_fd"]),
         ("Tooling scripts (`tests/tooling/*.sh` + `*.py`)", d["tooling_scripts"]),
         ("Examples (`examples/*.fd`)", d["examples"]),
-        ("Compiler module docs (`docs/file-analysis/*.md`)", d["module_docs"]),
         ("CI workflows (`.github/workflows/*.yml` + `.yaml`)", d["workflows"]),
         ("Installer directory entries (`installer/*`)", d["installer_files"]),
     ]

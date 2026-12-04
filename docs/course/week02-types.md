@@ -87,7 +87,8 @@ fn main() -> i64 {
 
 ```
 $ fid check light_fail.fd
-error[E062]: Type error: non-exhaustive match at line 5...
+error[E062]: Type error: non-exhaustive match at line 5 in function 'next' — missing variant(s): Light::Amber
+...
 ```
 
 A `_` arm silences the check, and with it the warning you would get when

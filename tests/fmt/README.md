@@ -22,7 +22,7 @@ under `fid run`.
   `<T, const N: usize>` keeps `const N` apart (it printed `constN`, a token
   change `fid fmt` refused) and the fields of `struct Grid<T, ..> {` go one
   per line. Both files print `2` and `19 g`.
-- `prefix` (known bug 2g.62): a prefix `&`, `&mut`, `*`, `-`, `!` sticks
+- `prefix`: a prefix `&`, `&mut`, `*`, `-`, `!` sticks
   to its operand (`& v` and `- 1` before), a postfix `?` to what it
   follows, a binary operator keeps its spaces, and a declaration after an
   annotation (and a blank line) starts its own line with no stray space.

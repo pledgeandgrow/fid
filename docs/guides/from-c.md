@@ -61,11 +61,12 @@ no use-after-free compiles. Concretely, this rejects:
 ```fides
 var v: Vec<i64> = Vec::new();
 var p = &v;            // ok, borrow
-// can't store p in a struct, can't return it, can't send to a task
+// can't put p in a Vec, send it to a task, or return it past v's life
 ```
 
-References never escape — so the compiler can guarantee no dangling
-pointers without a GC or a lifetime-annotation language. The C habit
+References don't escape the values they borrow, so the compiler rules out
+dangling pointers without a GC; a struct that holds a reference takes a
+lifetime parameter, and nothing else needs one. The C habit
 of returning `char*` into a caller's buffer translates to returning
 owned `str`/`Vec` or writing into a `&mut` parameter.
 

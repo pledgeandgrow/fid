@@ -3,7 +3,7 @@
 **Reading:** book chapter 5, "Capabilities" and "sandbox"
 (`docs/book/05-effects.md`); reference §9.2, §9.3 and the `@secret` rows of
 §11; `docs/reference/language-guide.md` §5.2 and §5.4;
-`docs/reference/pact-capabilities.md`.
+`docs/reference/ark.md` (the `[capabilities]` section of `ark.toml`).
 
 **After this week you can:** state a threat model for running code you
 did not write; grant a module only the capabilities it needs; run
@@ -22,7 +22,7 @@ however it is written. Fid has three mechanisms, from coarse to strict:
 
 | Mechanism | Scope | Follows calls? | Reference |
 |---|---|---|---|
-| `use m with { IO, FS }` | a whole program, per module | no: each call by name | §9.2 |
+| `use m with { IO, FS }` | a whole program, per module | yes: to the builtin that needs it | §9.2 |
 | `sandbox { … }` | a block | yes: inferred effects, transitive | §9.3 |
 | `@secret` / `@declassify` | values | yes: information flow | §11 |
 
@@ -98,14 +98,16 @@ fn main() -> i64 {
 
 ```
 $ fid check grades_io_fail.fd
+error[E090]: Capability error: 'save_report()' requires 'FS' capability, reached through save_report -> file_write -> p_file_write (not granted to module 'main') (line 6)
+...
 error: Capability error: 'file_write()' requires 'FS' capability (not granted to module 'grades') (module 'grades', line 13)
 ...
 ```
 
-The limit to remember: the check is **per call, by name**. It does not
-follow the call graph, so it knows that `file_write` needs `FS`, but a
-function of yours that wraps `println` is not itself flagged as `IO`.
-Treat capabilities as a fence around modules, not a proof.
+The first error is at the call in `main`, with the path to the builtin
+that needs `FS`; the others are the calls inside the modules that were
+granted too little. Treat capabilities as a fence around modules: what a
+single function may do is the effect system's job (week 8).
 
 ## 3. sandbox
 
@@ -298,9 +300,9 @@ fn main() -> i64 {
 
 ```
 $ fid check leak_fail.fd
-error: Security error (@secret) (line 6): in 'main', a secret value is passed to 'log', which outputs its parameter 's'
+error[E059]: Security error (@secret) (line 6): in 'main', a secret value is passed to 'log', which outputs its parameter 's'
 ...
-error: Security error (@secret) (line 7): in 'main', output 'println' runs inside a branch or loop that depends on a secret
+error[E059]: Security error (@secret) (line 7): in 'main', output 'println' runs inside a branch or loop that depends on a secret
 ...
 ```
 
@@ -338,4 +340,4 @@ The object-capability tradition (E, Joe-E, WASI, Fuchsia) holds that
 authority should be passed as values, not granted by name. Fid's `with {
 … }` grants by name per module; `sandbox` removes everything for a
 block. What would a value-passing design look like in Fid, given that
-references cannot be stored (week 6)?
+references cannot be kept beyond what they borrow (week 6)?

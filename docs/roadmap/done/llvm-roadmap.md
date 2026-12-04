@@ -139,7 +139,7 @@
       machine layer (disassembly, or --elf/--coff/--macho objects as emit
       --obj), REPL `:pir` became `:opt`; compiler.fd build_executable
       deleted; main.fd/compiler.fd no longer import pir, opt, pe,
-      codegen_*, peephole, *_enc, runtime_* (docs/reference/pir-retired.md,
+      codegen_*, peephole, *_enc, runtime_* (docs/reference/compiler-crash-reports.md,
       tests/tooling/mi18-pir-retired-check.sh). elf64.fd's unused `use
       compiler::pir;` is dropped (Nov 17), so nothing the compiler reaches
       imports pir.fd. Left: delete the files (pir.fd, opt.fd, regalloc.fd,
@@ -244,7 +244,7 @@
       self-relative offsets (`NATFIX_SELF32`), `ng_gen_jtab` / `ng_jtab_emit`
       in nat_ir.fd, encoders `x64_jmp_r`, `a64_br`, RISC-V `jalr x0`;
       `FID_NAT_OFF=jtab`: every Switch becomes the tree below
-      (docs/reference/jump-tables.md). Before:
+      (docs/reference/machine-layer.md). Before:
       Nov 15: needs a multi-way branch in the IR first: `match` reaches the IR
       as a chain of compares and `Branch`es (`compiler/ir.fd` has no switch
       instruction), so the machine layer cannot see a dense match.
@@ -488,7 +488,7 @@
       registers on AArch64 (31 ranges) and RISC-V (40): the fcallee tests
       pass, the mutation is caught. ra18_float_bench: AArch64 0.89 of
       spilling, RISC-V 1.07 (slower, under qemu). Left: the RISC-V cost, the
-      ratio table in docs/reference/callee-saved-floats.md, programs that
+      ratio table in docs/reference/register-allocation.md, programs that
       start tasks; x86-64 has no callee-saved floats in this scheme.
       Nov 21 (evening): callee-saved float registers are off on RV64
       (ng_fcs_on): the measured 1.07 said twelve d-registers saved and
@@ -576,7 +576,7 @@
       ng_fuse_bits). Tests: tests/nattools/tg78_unit.fd,
       tests/bootstrap/test_machine_tg7.fd,
       tests/nattools/machine_tg78_check.sh, enc-oracle-tg78.py;
-      docs/reference/slot-operands-and-writeback.md.
+      docs/reference/machine-layer.md.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       validated — cmpslot (90 slot compares) and rmwslot (56 slot
       read-modify-writes), none with them off; blsmsk/blsi under x86-64-v3,
@@ -2068,7 +2068,7 @@
       keep those functions out of line.
 - [x] LF25. A document listing each language fact the optimizer uses, the rule that
       guarantees it, and the test that breaks if the rule is broken (S).
-      docs/reference/optimizer-facts.md.
+      docs/reference/optimization.md.
 
 ## Track SP — Compile speed (20)
 
@@ -2107,7 +2107,7 @@
       ng_par_finish/ng_par_thread), one buffer per function joined in
       placement order, the image byte-identical with 1 and N threads
       (tests/nattools/par_emit_check.sh, par_emit_globals.py;
-      docs/reference/parallel-emission.md). (CS5's `FID_PAR` splits the
+      docs/reference/architecture.md). (CS5's `FID_PAR` splits the
       borrow check, SP9.)
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       validated — par_emit_globals.py finds no module-state write from the
@@ -2128,7 +2128,7 @@
       FIDES_NO_CACHE: none. It is used with struct results in registers
       (`ng_rr_plan`) and RISC-V short calls; an entry is checked against its
       callees' clobber masks and result conventions before it is replayed
-      (docs/reference/native-fncache.md). The image layout of a hit is
+      (docs/reference/architecture.md). The image layout of a hit is
       SP20's.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       partly — the dependency records (nc_validate) work for
@@ -2406,7 +2406,7 @@
       from memory, same image, no cache file, flags reset),
       serve-build-check, serve-modcache-check and serve-socket-check pass (a
       check through the server 360 ms vs 1556 ms one-shot).
-      docs/reference/serve.md does not describe the memory cache yet.
+      docs/reference/incremental.md does not describe the memory cache yet.
 - [x] SP19. `fid check` and the LSP share the daemon's state (M).
       Nov 22 validation (`release/fid.exe`): a live `fid serve --port`
       answered `fid check` via `FID_SERVE`; served and one-shot diagnostics
@@ -2560,7 +2560,7 @@
       tests/tooling/irfuzz-mirror-check.sh (the evaluator against `fid run`
       of the same functions as source), tests/tooling/irfuzz-targets.sh
       (fuzz_ir.sh on every target, with and without `--mid-end`);
-      docs/verification/rl10-irfuzz-2026-11-17.md. Left: the per-target runs.
+      docs/archive/verification/rl10-irfuzz-2026-11-17.md. Left: the per-target runs.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       validated — test_irfuzz_kinds all yes, irfuzz-mirror-check 120 values
       PASS; 50 seeds per round (not 200) on x86_64-windows and x86_64-,
@@ -2631,7 +2631,7 @@
       yields at atomics, mutexes and channels, random sleeps off tasks; a
       seed replays a one-thread schedule). Runs: C Linux 3000 seeds and C
       Windows 2000 seeds, 0 wrong, every schedule distinct; pe_ir 300 seeds
-      (docs/perf/rl17-sched-random.md, tests/sched/sched-random-check.sh).
+      (docs/archive/perf/rl17-sched-random.md, tests/sched/sched-random-check.sh).
       The interpreter interleaves since LG11. Not done: loop safepoints
       (fid emits no p_co_tick), enumerating every switch point. Mark [x]
       once tests/sched/sched-random-check.sh passes with this tree's fid.
@@ -3016,7 +3016,7 @@
       stack); tests/bootstrap/test_machine_dbg.fd runs as before without
       it. Nov 17: the C path (FID_PROF at start, __p_sp_boot; on Windows
       every thread), every thread on --nat Windows (win.fd), FID_PROF=folded
-      stacks on C, nat_ir and pe_ir (docs/perf/db9-profiler-every-target.md,
+      stacks on C, nat_ir and pe_ir (docs/archive/perf/db9-profiler-every-target.md,
       tests/prof/db9-check.sh). pe_ir's entry point now calls pert_prof_boot
       before main and pert_prof_exit after it (pe_ir_stubs.fd
       PeirGen_gen_entry_point, rooted in ir.fd pe_ir_needed_functions):

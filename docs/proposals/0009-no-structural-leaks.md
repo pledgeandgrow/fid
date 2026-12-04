@@ -1,8 +1,6 @@
 # 0009: No structural memory leaks in safe Fides
 
-- **Status:** accepted as the memory-model contract; implementation is in
-  progress. This proposal sharpens proposal 0004 and does not introduce a
-  tracing garbage collector.
+- **Status:** accepted as the memory-model contract (it sharpens 0004; no tracing collector); implementation in progress (`dyn` values freed since Dec 4).
 - **Decision:** safe Fides must not use "leave it allocated" as the answer
   to unknown ownership. Every managed allocation is released when its owner,
   scope, task, or region ends. Ownership the compiler cannot make explicit is

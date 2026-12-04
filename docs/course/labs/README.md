@@ -57,7 +57,7 @@ the link and no server stores it. The embed is the same hash on
 `embed.html` (`docs/playground/README.md`), for an `<iframe>` in a course
 page or a learning-management system. The embed works once `embed.html`
 is served next to the playground's compiler on the website (the step left
-in `docs/playground/README.md`); the full playground link works today.
+in `docs/playground/README.md`); the full playground link works now.
 `docs/playground/embed.js` can also turn a `<pre class="fides-playground">`
 in your own page into a runnable editor.
 

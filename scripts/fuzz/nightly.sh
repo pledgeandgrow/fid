@@ -11,7 +11,7 @@
 # failure is reproduced with `--seed <s> -n 1` (add `--rich` for one kept
 # under rich/). Failures are kept in build/fuzz/<date>/ (OUT=...): the
 # program and each backend's output, summarised by scripts/fuzz/triage.py.
-# The runs of record are in docs/verification/fuzz-runs.md.
+# The runs of record are in docs/verification/README.md.
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -27,7 +27,7 @@ BATCH="${BATCH:-1}"
 # kept (a busy machine's out-of-memory C compiler is not a miscompile)
 RETRIES="${RETRIES:-1}"
 # RUN_TIMEOUT=s: seconds a program may run; the interpreter is slow on
-# programs that make many Vecs (docs/verification/fuzz-runs.md, I1)
+# programs that make many Vecs (docs/verification/README.md, I1)
 RUN_TIMEOUT="${RUN_TIMEOUT:-60}"
 export CC="${CC:-zig cc}"
 

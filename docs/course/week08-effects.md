@@ -115,8 +115,8 @@ mon: mean 51F, hottest mild
 tue: mean 78F, hottest hot
 ```
 
-`summary` builds its result with string `+`, which is `Alloc` (since
-Nov 19, known-bugs 2g.65), so it declares `!Alloc`: it may allocate, and
+`summary` builds its result with string `+`, which is `Alloc`, so it
+declares `!Alloc`: it may allocate, and
 still cannot print.
 
 Effects are **transitive**: a helper's `println` is the caller's `IO`, at
@@ -230,13 +230,14 @@ trace, such as one read from a struct field, counts as every effect.
 
 ## 4. What the effect check does not do
 
-Read reference §9.1 for the full list. In short: unknown effect names in
-a declaration are accepted (a typo is a silent no-op); `impl` methods are
-not checked against their own declarations, only when a declared function
-calls them; and a function without a declaration is not checked at all.
-(Until Nov 19, `Alloc` was not produced by `Vec` and string operations
-written in Fid in `core.fd`; it now is, so `!{}` rules them out.
-`@no-alloc`, week 9, is the annotation form.)
+Read reference §9.1 for the full list. In short: a function without a
+declaration is not checked at all (its effects are inferred and passed to
+its callers); a call through a function value the compiler cannot trace
+counts as every effect; and the effects are names for kinds of builtin
+calls, not proofs about the world: a `!{}` function may still loop
+forever or run out of memory. `Alloc` covers `Vec`, `HashMap` and string
+operations, so `!{}` rules them out; `@no-alloc`, week 9, is the
+annotation form.
 
 ## 5. Effect handlers
 
@@ -285,11 +286,8 @@ rejected with code 7
 ```
 
 Fid's handlers are an experiment and small: local to one function,
-integer arguments only, `do` is a statement. In the Nov 16 build only a
-`do` written directly in the `handle` block captures the rest of the
-block; a `do` nested in an `if` or a loop runs its handler and then
-always continues, as if it resumed. Koka, Eff and OCaml 5 show the full
-design.
+integer arguments only, `do` is a statement. Koka, Eff and OCaml 5 show
+the full design.
 
 ## Exercises
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MI28 (docs/roadmap/llvm-roadmap.md): tail calls as jumps in functions
 # that take their frame's address (compiler/nat_ir.fd ng_tail_taint,
-# ng_ft_run, ng_ft_settle; docs/reference/tail-calls.md). Run after the
+# ng_ft_run, ng_ft_settle; docs/reference/calling-conventions.md). Run after the
 # compiler is built:
 #   bash tests/nattools/machine_tailcall_frame_check.sh [fid]   (default release/fid.exe)
 # On every machine-layer target (x86_64, aarch64 and riscv64 Linux; --nat

@@ -63,8 +63,5 @@ average of nothing = none
 
 [`solution.fd`](solution.fd) is a model answer and
 [`expected.txt`](expected.txt) what it prints;
-`python3 tests/course/check_labs.py --fid <fid> lab09` checks both. In
-the Nov 17 compiler, `v.len()` inside a `@crashfree` function is reported
-as a call to `StringBuilder_len`, which is why the solution's `average`
-counts the elements itself; when that is fixed, students may use
-`v.len()`.
+`python3 tests/course/check_labs.py --fid <fid> lab09` checks both.
+Students may use `v.len()` in a `@crashfree` function.

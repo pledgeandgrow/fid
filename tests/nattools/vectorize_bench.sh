@@ -7,7 +7,7 @@
 # AArch64 Linux under qemu-user (emulated: the ratio is indicative only),
 # --nat Windows natively. The two outputs (checksums) must be the same;
 # a difference is a failure (exit 1). Record the table in
-# docs/reference/loop-vectorization.md.
+# docs/reference/optimization.md.
 set -u
 FID="${1:-release/fid.exe}"
 RUNS="${2:-3}"

@@ -93,7 +93,7 @@
       stdlib/linux_runtime/wasi.fd pe_wasi_openat: a directory asks for no
       fd_datasync/fd_write/fd_allocate/fd_filestat_set_size.
       memory-check.sh 5/5 after the fix.
-      Nov 27: docs/reference/wasi.md lists each preview 1 call the runtime
+      Nov 27: docs/reference/cross-compilation.md lists each preview 1 call the runtime
       makes and what the stdlib reaches through it;
       tests/wasm/wasi-check.sh (files, directories, clocks and random,
       args and environment, file pages) 5/5 under Node with the fid of the

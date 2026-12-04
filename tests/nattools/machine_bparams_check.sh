@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks of MI1 (block parameters of the machine IR, compiler/mir.fd;
-# docs/reference/mir.md), after the compiler is built:
+# docs/reference/machine-layer.md), after the compiler is built:
 #   bash tests/nattools/machine_bparams_check.sh [fid]   (default release/fid.exe)
 #
 #  1. tests/nattools/bparam_unit.fd (compiler/mir.fd alone: the form of a

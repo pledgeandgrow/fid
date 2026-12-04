@@ -174,7 +174,7 @@
       Nov 28, stopped by request before verification: tests/ml/bench.sh and
       tests/ml/bench/ exist; the agent was writing the docs/perf page. Not
       verified.
-      Verified Nov 29 with ev6-fid4: docs/perf/ml-2026-11-28.md exists with
+      Verified Nov 29 with ev6-fid4: docs/archive/perf/ml-2026-11-28.md exists with
       Fides' numbers next to NumPy (OpenBLAS) and PyTorch; the script ran
       end to end in 121 s with BACKENDS="emit ccompile" NUMPY=1 (the default
       emit-only run is about 40 s), every line's check `ok`. Honest numbers:

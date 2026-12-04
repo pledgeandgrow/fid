@@ -60,10 +60,9 @@ a has 2, b has 3
   still let the caller close the handle? Give another signature that works
   (what must it return?).
 - Write the early-return form: `if str_len(text) == 0 { return -1; }`
-  followed by `close(h);`. Does `fid check` reject it? (The Nov 17
-  compiler does not: its linear check misses a value lost on an early
-  `return` inside an `if` without `else`.) Explain why accepting it is
-  unsound, and which rule of reference §8 it breaks.
+  followed by `close(h);`. `fid check` rejects it: on which path is the
+  handle lost? Explain why accepting it would be unsound, and which rule
+  of reference §8 it breaks.
 
 ## For instructors
 

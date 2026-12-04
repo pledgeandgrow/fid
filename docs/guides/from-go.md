@@ -15,7 +15,7 @@ Fides has an ownership type system, generics, and algebraic-ish
 | `interface { M() }` | `cap T { fn m(self) -> i64; }` — *explicit* `impl T for X` |
 | `struct{}` | `struct X { field: i64 }` |
 | `go f()` | `task_go("f", 0)` or `spawn` / `parallel { a | b }` |
-| `chan int` | `use channel;` |
+| `chan int` | `use channel;` (`i64` values) |
 | `defer f()` | `defer { f(); }` — runs when the function returns, last first |
 | `nil` | none — `Option::None` |
 | `append(v, x)` | `v.push(x)` |
@@ -58,7 +58,6 @@ var v: i64 = task_result(t);
 ## What you'll miss, and what replaces it
 
 - `recover()`: none; a panic ends the whole program, also from a task.
-  `@zeroize` wipes secrets on scope exit.
 - implicit interfaces: explicit `impl` is more boilerplate, but the
   compiler can devirtualize single-impl calls — the explicitness is a
   feature for the optimizer.
@@ -71,5 +70,6 @@ var v: i64 = task_result(t);
   declaration (and optimizers exploit it).
 - `@crashfree`/`@no-alloc` contracts on functions — closer to MISRA-style
   embedded discipline than anything in Go.
-- Borrow-checked mutation: two `&mut` aliases can't exist — data races
-  on locals are a compile error before threads even enter the picture.
+- Borrow-checked mutation: two `&mut` aliases can't exist, and a global
+  that a spawned function writes must be a lock type (`Mutex<T>`,
+  `Atomic`): a data race on it is a compile error.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RA7 / RA3 (docs/roadmap/llvm-roadmap.md; docs/reference/argument-registers.md
+# RA7 / RA3 (docs/roadmap/llvm-roadmap.md; docs/reference/register-allocation.md
 # "Windows: code that Windows calls"): on --nat Windows the machine layer
 # keeps values in rdi and rsi (argument-register hints, RA7; free argument
 # registers, RA3), which Windows' x64 convention makes callee-saved. The

@@ -38,13 +38,13 @@ and a few genuinely different ideas (effects, `cap`, annotations).
 
 ## What does NOT carry over
 
-- **References are second-class.** You can't store a `&T` in a struct,
-  return one from a function, send it to a task, or capture it in an
-  escaping closure (`compiler/escape.fd` enforces this). Design with
-  indices, copies, or owned handles instead — this is the biggest
-  porting adjustment.
-- **No explicit lifetimes.** Because references can't escape, the
-  borrow checker doesn't need `<'a>` annotations anywhere.
+- **References are second-class.** A `&T` can be passed, held in a
+  local and returned from a function that borrows it from a parameter; it
+  can't go into a `Vec`, a task or an escaping closure, and a struct holds
+  one only with a lifetime parameter (`struct View<'a> { r: &'a T }`).
+  Lifetimes are inferred everywhere else, so most code writes none
+  (reference §8.4). Design with indices, copies or owned handles — this is
+  the biggest porting adjustment.
 - **No macros.** No `macro_rules!`, no proc macros. `println` is a
   builtin, not a macro; `f"{x}"` builds a `str` and takes format
   specifiers — `f"{x:.2}"`, `f"{n:5}"`, `f"{x:#x}"` — but no `{:?}`-style
@@ -57,9 +57,10 @@ and a few genuinely different ideas (effects, `cap`, annotations).
   `@no-alloc`, `@wrapping`, `@send`, `@secret`, `@repr(C)`,
   `@packed`, `@simd` — these are *trusted* contracts the compiler uses;
   some are verified, some are trusted (docs/reference/safety-rules.md).
-- **Effects are types.** Every function has an `EffectSet`
-  (alloc/read/write/io/diverge); the optimizer uses it, and `cap`
-  bounds can require `pure`/`!read` callees (K7 rules).
+- **Effects are part of the signature.** Every function has an inferred
+  effect set (`IO`, `Net`, `Spawn`, `Diverge`, `Alloc`, ...); write
+  `!{}` or `!{IO}` after the result type and the body is held to it
+  (reference §9.1). The optimizer uses the sets too.
 
 ## A Rust program and its Fides port
 
@@ -96,15 +97,15 @@ fn main() -> i64 {
 | `join_handle.join()` | `task_done(t)` / `task_result(t)` / `task_run()` |
 | `rayon::join(a,b)` | `parallel { a | b }` |
 | `mpsc::channel` | `use channel;` |
-| `Mutex<T>` | `use sync;` |
+| `Mutex<T>` | `Mutex<T>` from `use sync;` (`mutex_new(v)`, `.get()`, `.set(v)`, `.update(f)`) |
 
 Spawned-task arguments must be `@send`-safe — same idea as `Send`.
 
 ## Mindset differences
 
-- Fides trades Rust's expressiveness-at-the-edges (lifetimes, macros,
-  trait objects in generics) for a smaller, self-hosted compiler you can
-  read end to end. If you find yourself fighting the escape check, the
-  intended answer is usually an index or an owned `Vec`, not a lifetime.
-- The compiler is younger — hit a rough edge, check
-  `docs/reference/known-bugs.md` and `docs/reference/compiler-internals.md`.
+- Fides trades Rust's expressiveness at the edges (stored references,
+  macros, trait objects in generics) for a smaller, self-hosted compiler
+  you can read end to end. If you find yourself fighting the escape
+  check, the intended answer is usually an index or an owned `Vec`.
+- The compiler is younger: when you hit a rough edge, check
+  `docs/reference/known-bugs.md`.

@@ -169,10 +169,10 @@ A panic in a handler ends the whole server, not just that request: it
 prints `Panic: <message>` and a trace on stderr and exits with status 1
 (chapter 6). So supervise the process (systemd `Restart=`, a shell loop,
 a process manager), keep stderr in your logs, and let a handler that can
-fail return a 4xx/5xx instead of panicking. `fid` has no post-mortem
-recorder (`--post-mortem` and `replay` belong to the frozen `fidesc`);
-reproduce a crash under `fid run`, or with a `route_check.fd`-style test,
-for a trace with line numbers.
+fail return a 4xx/5xx instead of panicking. Set `FID_CRASH_REPORT=<file>`
+so a crash leaves a report `fid inspect` reads, and reproduce it under
+`fid run` (or `fid run --record` and `fid replay`, chapter 6), or with a
+`route_check.fd`-style test, for a trace with line numbers.
 
 For logic that must never panic, annotate the function that holds it:
 

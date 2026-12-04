@@ -1105,7 +1105,7 @@
 - [x] BG141. **Borrow check: a borrow made inside an `if`/block/`match`
       initializer is not kept.** `val r = if c { &v[0] } else { &v[1] };` and
       `val r = { &v[0] };` pass `check`, and after `v` grows `run`/emit print
-      0. docs/file-analysis/borrowck.md lists "a borrow nested in an
+      0. docs/archive/file-analysis/borrowck.md lists "a borrow nested in an
       initializer is not promoted" as LOW and says the borrow is kept to the
       scope's end; it is in fact unsound. Confirmed Nov 24 (if and block
       forms; match form passes check, not run with reallocation). Confidence:
@@ -1445,7 +1445,7 @@
       convention.** A Fides function's address goes to C unchanged with no
       SysV entry adapter, but inside the layer floats travel in integer
       registers and stack arguments have the layer's layout;
-      docs/reference/argument-registers.md says the layer never hands Fides
+      docs/reference/register-allocation.md says the layer never hands Fides
       functions to C. Trigger (x86_64-linux, dynamic link): C `double
       cb(double (*f)(double, int64_t), double x) { return f(x, 3) + f(x, 4);
       }`, Fides `fn mycb(x: f64, n: i64) -> f64 { return x * (n as f64); }`,
@@ -2502,7 +2502,7 @@
       `ldr/str d`, `ldp/stp d8, d9`, `bic v.16b`, `dup v.2d, v.d[i]`, `mov d,
       v.d[i]`; RISC-V `vsll.vi`, `vmseq.vi`, `vmerge.vim`, `vslidedown.vi`,
       `vfmv.f.s`, `vfmv.v.f` (TG11). They print as `.byte`/`.word` (length
-      kept). docs/file-analysis/disasm.md says each encoder has a row.
+      kept). docs/archive/file-analysis/disasm.md says each encoder has a row.
       Confirmed Nov 24. Confidence: high.
       Nov 27 (night), fixed (48a42687): rows for x86 `blsmsk` and
       `blsi` (beside `blsr`); the AArch64 pre/post-index `ldr`, `str`,

@@ -4,9 +4,9 @@
 > built on the Fid book (`docs/book/`) and the language reference
 > (`docs/reference/reference.md`). **Fid** is the language, **Fides** the
 > compiler, `fid` the command. Every complete example in the lecture notes
-> is run by `tests/course/check_course.py`; the notes and the labs were
-> last checked against `fid` 1.0.0+dev (built from the Nov 21 tree) on
-> Nov 21, 2026.
+> is run by `tests/course/check_course.py`, and every lab by
+> `tests/course/check_labs.py`, last against a `fid` built from the Dec 4,
+> 2026 tree.
 
 ## The course in one paragraph
 
@@ -95,7 +95,7 @@ involve compiler output use the course's pinned `fid` build (below); a
 student who finds that the compiler disagrees with the notes or the
 reference, and shows it with a minimal program, earns a bonus of up to
 5% of the course grade per confirmed report (the project keeps such
-reports in `docs/reference/known-bugs.md` and the reference's §15).
+reports in `docs/reference/known-bugs.md`).
 
 **Collaboration:** discuss ideas freely, write your code and answers
 alone (projects: within the team). Cite every source, including AI
@@ -147,12 +147,11 @@ python3 tests/course/check_labs.py --structure-only                    # links a
   trade-off), the course's own examples, and the edges where the
   implementation stops. When the reference changes, check the week that
   cites the section.
-- **Known gaps, kept on purpose.** Several weeks show a limit of the
-  compiler as it is (week 5: `drop` methods run at function exit; week 8:
-  a nested `do` always resumes; week 9: `@deterministic` misses float
-  casts; week 6: one borrow message prints `line 0`). They are good
-  exercise and project material. When a limit is fixed, the session
-  that shows it fails in `check_course.py`: update the text with the fix.
+- **Known gaps, kept on purpose.** Some weeks show a limit of the
+  compiler as it is (week 5: `drop` methods run at function exit). They
+  are good exercise and project material. When a limit is fixed, the
+  session that shows it fails in `check_course.py`: update the text with
+  the fix.
 - **Labs.** Each week has a two-hour lab in [`labs/`](labs/README.md):
   a starter program with its tasks (the week's exercises 1–2, the rest
   are homework), a link that opens the starter in the browser playground
@@ -162,7 +161,7 @@ python3 tests/course/check_labs.py --structure-only                    # links a
   closures in week 2's second lecture), and keep the rest.
 - **Lengthening to 14 weeks.** Split week 13: concurrency alone, then a
   week of project work with a lecture on the compiler's architecture
-  (`docs/reference/compiler-internals.md`, `docs/reference/architecture.md`).
+  (`docs/reference/architecture.md`).
 
 ## Further reading
 

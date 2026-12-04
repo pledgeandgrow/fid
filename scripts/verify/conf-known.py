@@ -8,7 +8,7 @@
 tests/conformance/ (VF10) checks every rule of docs/reference/reference.md;
 some fail because the compiler does not do what the reference says yet.
 Those are listed, each with its ID from
-docs/verification/vf10-conformance-2026-11-17.md, in
+docs/archive/verification/vf10-conformance-2026-11-17.md, in
 tests/conformance/known-gaps.txt. This script reads what
 scripts/verify/expect.py printed (a saved log with --log, or a run of it
 with the arguments after `--`) and sorts each file:

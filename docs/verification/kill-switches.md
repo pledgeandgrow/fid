@@ -194,7 +194,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=splitprune` | the second split without the values whose pieces all spilled (RA4) |
 | `FID_NAT_OFF=splitfloat` | splitting of float values (RA4/MI14; off: only integer values are split) |
 | `FID_NAT_OFF=arghint` | argument-register hints (RA7, `ng_arghint_on`: a value passed as an argument allocated in that argument register; on by default since Nov 17) |
-| `FID_NAT_OFF=argfree` | RA3: argument registers (rdi, rsi, rdx, rcx on x86-64) for spilled ranges no call crosses, and the trade of callee-saved registers (`ng_arg_free`; docs/reference/argument-registers.md) |
+| `FID_NAT_OFF=argfree` | RA3: argument registers (rdi, rsi, rdx, rcx on x86-64) for spilled ranges no call crosses, and the trade of callee-saved registers (`ng_arg_free`; docs/reference/register-allocation.md) |
 | `FID_NAT_OFF=argtrade` | RA3: the trade only (callee-saved registers whose ranges all fit argument registers give them up) |
 | `FID_NAT_OFF=fcallee` | RA18: floats across calls in callee-saved float registers (d8..d15 on AArch64, fs0..fs11 on RISC-V), saved by the function; off: they spill |
 | `FID_NAT_OFF=fregs` | floats in float registers (MI25: xmm, v or f registers on every target, `--nat` Windows included; off: every float in a general register) |
@@ -209,7 +209,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=probe` | stack probing of frames larger than a page (MI29: one page at a time; off: one subtraction) |
 | `FID_NAT_OFF=coldpanic` | panic checks branching to cold blocks per function (MI6; off: each check calls its stub inline) |
 | `FID_NAT_OFF=xmmcache` | x86-64: remembering which register xmm0/xmm1 mirror |
-| `FID_NAT_OFF=peep` | the peephole pass over recorded machine IR (known-bugs 2g.40 was found with it) |
+| `FID_NAT_OFF=peep` | the peephole pass over recorded machine IR |
 | `FID_NAT_OFF=mirfold` | constant compares and double extensions folded in the peephole (TG18) |
 | `FID_NAT_OFF=brfuse` | compare + conditional branch fused into one MO_BRCC (MI23; off: SETCC + BNEZ) |
 | `FID_NAT_OFF=brext` | RA19: an EXT in a fused branch's chain followed like a copy |
@@ -222,7 +222,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=blsmsk` | x86-64 under `--cpu x86-64-v3\|v4`: `x ^ (x - 1)` as one BLSMSK (TG7, `ng_fuse_bits`) |
 | `FID_NAT_OFF=blsi` | x86-64 under `--cpu x86-64-v3\|v4`: `x & -x` as one BLSI (TG7, `ng_fuse_bits`) |
 | `FID_NAT_OFF=wbidx` | AArch64: a pointer step next to its load or store in a loop as one pre/post-indexed `ldr`/`str` (TG8, `ng_wb_pair` / `ng_a64_wb_fuse`) |
-| `FID_NAT_OFF=jtab` | MI27: no jump tables; every Switch becomes `ir_switch_plan`'s compare tree (docs/reference/jump-tables.md) |
+| `FID_NAT_OFF=jtab` | MI27: no jump tables; every Switch becomes `ir_switch_plan`'s compare tree (docs/reference/machine-layer.md) |
 | `FID_NAT_OFF=vzsimd` | K10: in a `@simd` function, checked `+`/`-` on i64 vectorized after a run-time pre-scan (off: such loops stay scalar, as outside `@simd`; docs/reference/simd-annotation.md) |
 | `FID_NAT_OFF=vzunroll` | K10: a `@simd` function's vector loops unrolled twice (off: once) |
 | `FID_NAT_OFF=vzspill` | TG11: vector spill slots for a vectorized loop with more vector values than the vector registers hold (`ng_vz_pins` / `ng_vz_vslot`; off: such a loop stays scalar) |
@@ -334,7 +334,7 @@ its per-function cache key):
 | `FID_NAT_ON=pie` | a position-independent Linux executable (TG14; not yet run on the whole suite) |
 | `FID_NAT_ON=splitall` | every integer value split and kept (RA4: a stress test of the split places and their parallel moves) |
 | `FID_NAT_ON=fregs` | the float register class asked for, also on `--nat` Windows with `FID_NAT_OFF=winfregs` |
-| `FID_NAT_ON=greedy` | RA9: the greedy allocator (`ng_greedy_assign`) in place of the linear scan (docs/reference/greedy-allocator.md) |
+| `FID_NAT_ON=greedy` | RA9: the greedy allocator (`ng_greedy_assign`) in place of the linear scan (docs/reference/register-allocation.md) |
 | `FID_NAT_ON=greedycmp` | RA9: with `--stats`, an `[ra9]` line per function comparing the scan's spills with the greedy assignment's |
 
 Mutations the checkers must reject (`FID_NAT_MUTATE=<name>`; each check

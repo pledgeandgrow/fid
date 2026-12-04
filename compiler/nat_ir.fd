@@ -12667,6 +12667,7 @@ var g_ng_clo_sets: i64 = 0;
 var g_ng_clo_n_callr: i64 = 0;
 var g_ng_clo_n_known: i64 = 0;
 var g_ng_clo_n_narrow: i64 = 0;
+var g_ng_clo_n_masked: i64 = 0;
 
 /// FC7: forget the target sets and counts (each image).
 fn ng_clo_reset() {
@@ -12674,6 +12675,7 @@ fn ng_clo_reset() {
     g_ng_clo_n_callr = 0;
     g_ng_clo_n_known = 0;
     g_ng_clo_n_narrow = 0;
+    g_ng_clo_n_masked = 0;
 }
 
 /// FC7: `v` with BitCasts looked through.
@@ -13089,6 +13091,15 @@ fn ng_clo_set_id(func: &IrFunction, fp: i64) -> i64 {
     if !ng_clo_resolve(func, fp, 0, &mut names) || names.len() == 0 {
         return 0;
     }
+    // L6C: a C function pointer's env (word 0 the marker, label 0) is
+    // called through its stub, never by word 0
+    var ci: i64 = 0;
+    while ci < names.len() {
+        if names.get(ci) == "__fid_c_fnptr" || names.get(ci) == "" {
+            return 0;
+        }
+        ci = ci + 1;
+    }
     var joined: str = str_join(names, ",");
     var h: i64 = hash_source(joined) & 0x3FFFFFFFFFFFFFFF;
     if h == 0 {
@@ -13156,8 +13167,15 @@ fn ng_clo_count(g: &NatGen, rec: &NatFnRec) {
             if m.i1 != 0 {
                 g_ng_clo_n_known = g_ng_clo_n_known + 1;
                 var cm: i64 = ng_clo_set_mask(g, m.i1);
-                if ng_on("ipra") && ng_on("cloclobber") && cm >= 0 && cm != ng_full_mask(g) {
-                    g_ng_clo_n_narrow = g_ng_clo_n_narrow + 1;
+                // masked: every target allocated first, its mask known;
+                // narrowed: the union leaves a caller-saved pool register
+                // alive. x86-64 has no caller-saved pool register (the
+                // full mask is 0: nat_target_desc), so nothing narrows there
+                if ng_on("ipra") && ng_on("cloclobber") && cm >= 0 {
+                    g_ng_clo_n_masked = g_ng_clo_n_masked + 1;
+                    if cm != ng_full_mask(g) {
+                        g_ng_clo_n_narrow = g_ng_clo_n_narrow + 1;
+                    }
                 }
             }
         }
@@ -32875,9 +32893,17 @@ fn ng_gen_inst(g: &mut NatGen, id: i64, inst: Inst, func: &IrFunction, module: &
             // call's C signature tells a closure from one (g_ng_cfp_on). A
             // struct result is never a C function's (as codegen_c): the
             // closure is called directly
+            // FC7: the functions the closure can be, when its creation is
+            // in sight: their union clobber mask at allocation. Not through
+            // the L6C stub (--nat Windows): bypassing it would gain nothing
+            // there, x86-64 allocates no caller-saved register (FC6)
             var cfp_stub: i64 = 0 - 1;
             if g_ng_cfp_on && !cp_sret {
                 cfp_stub = ng_cfp_stub_label(g, ng_cfp_sig(g, func, id, args));
+            }
+            var cp_set: i64 = 0;
+            if cfp_stub < 0 && g.rec && ng_on("cloclobber") {
+                cp_set = ng_clo_set_id(func, fn_ptr);
             }
             ng_load_args(g, srcs);
             if cfp_stub >= 0 {
@@ -32888,12 +32914,6 @@ fn ng_gen_inst(g: &mut NatGen, id: i64, inst: Inst, func: &IrFunction, module: &
                     cp_env = ng_argreg(g, 1);
                 }
                 ng_load(g, g.ad2, cp_env, 0, 8, false);
-                // FC7: the functions the closure can be, when its creation
-                // is in sight: their union clobber mask at allocation
-                var cp_set: i64 = 0;
-                if g.rec && ng_on("cloclobber") {
-                    cp_set = ng_clo_set_id(func, fn_ptr);
-                }
                 if cp_set != 0 {
                     ng_rec(g, MO_CALLR, g.ad2, 0, 0, 0, cp_set, 0);
                 } else {
@@ -36298,7 +36318,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
         p_eprint_str("[ldfwd] " + int_to_str(g_nat_ldfwd_n) + " slot loads after a store became register moves\n");
         // FC7: closure calls whose targets were known, and of those the
         // ones whose clobber mask is narrower than every register
-        p_eprint_str("[cloclobber] " + int_to_str(g_ng_clo_n_callr) + " indirect calls, " + int_to_str(g_ng_clo_n_known) + " with known closure targets, " + int_to_str(g_ng_clo_n_narrow) + " with a narrowed clobber mask\n");
+        p_eprint_str("[cloclobber] " + int_to_str(g_ng_clo_n_callr) + " indirect calls, " + int_to_str(g_ng_clo_n_known) + " with known closure targets, " + int_to_str(g_ng_clo_n_narrow) + " with a narrowed clobber mask, " + int_to_str(g_ng_clo_n_masked) + " with every target's mask known\n");
     }
     ng_line_close(&mut g);
     ng_gen_panic_line_stubs(&mut g);

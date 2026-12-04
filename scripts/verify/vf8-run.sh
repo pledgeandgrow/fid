@@ -40,7 +40,7 @@
 #            80) tests of TOOL_TESTS; TOOL_MODES=none: not run
 #   J        tests at a time (default 4)
 #   GOAL     percent (default 90)
-#   RECORD   results file (default docs/verification/vf8-coverage.md;
+#   RECORD   results file (default docs/archive/verification/vf8-coverage.md;
 #            RECORD=none: not recorded)
 #   SPLIT, JOBS, CC, DUMP_C_FLAGS: passed to build-variant.sh
 #

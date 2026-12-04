@@ -5,9 +5,7 @@ fields, dev-dependencies, the per-machine cache, how a build gets one
 version of each pact, and the API check on publish. The command list is in
 docs/reference/tool.md; `fid ark help` prints it too.
 
-Checked by `tests/ark/ark-features.sh [command that runs ark]`, which uses
-local git repositories only (no network), and by `scripts/ark-check.sh`
-(the new-user workflow).
+The checks are listed at the end.
 
 ## ark.toml
 
@@ -51,10 +49,9 @@ looks in `vendor/` and `ark_modules/`, does not see them. ark.lock marks
 them `dev = true`. `ark install --no-dev` leaves them out. `ark vendor`
 does not copy them. `ark audit` and `ark lock` cover them.
 
-`fid test` also has to look in `ark_modules/.dev/`, after `ark_modules/`.
-That is one line in `compiler/compiler.fd` (`ark_push_candidates`) and
-has not been made yet. Until then a test that does `use testkit;` does
-not find a dev pact.
+`fid test` (or `FID_ARK_DEV=1`) also looks in `ark_modules/.dev/`, after
+`ark_modules/` (compiler.fd `ark_push_candidates`), so a test can `use
+testkit;`.
 
 ## One copy of each repository per machine (CD3)
 
@@ -141,8 +138,7 @@ Clauses separated by commas, all of which must hold:
 | `~1.2.3` | ≥1.2.3, <1.3.0 |
 | `>=1.2`, `>1.2`, `<=2`, `<2` | the comparison |
 
-A leading `v` is ignored. Before Nov 15, `^` was ignored, so `^1.2` meant
-`1.2`. Now it means ≥1.2 and <2.
+A leading `v` is ignored.
 
 ## The public API a minor version keeps (CU5)
 
@@ -211,9 +207,9 @@ full = ["fast", "extra"]
   records each pact's resolved features (`features = [...]`), and `ark
   lock` keeps them. `ark list` shows each pact's requested features.
 - A build keeps an item marked `@cfg(feature = "x")` only when `x` is
-  listed: compiler.fd `cfg_ark_features` reads `ark_modules/.features`.
-  The file lists features per package, but the check uses all the listed
-  names together.
+  listed: compiler.fd `cfg_ark_features` reads `ark_modules/.features`
+  (and `.dev/.features` for `fid test`). The file lists features per
+  package, but the check uses all the listed names together.
 
 ## Build targets (L5A)
 
@@ -264,8 +260,10 @@ package is `src/main.fd`, any other bin is `src/bin/<name>.fd`, a
   that is running it (`fid ark build`), or `fid` from PATH for a
   standalone `ark`.
 
-`fid build` itself still takes one file. It does not read ark.toml
-(roadmap L5B).
+`fid build` with no file, in a directory with an ark.toml, is the
+project's build (L5B, main.fd `project_build`): it runs `ark install` when
+a declared dependency is not installed yet, then `ark build` (every member
+at a workspace root), both with the running fid.
 
 ## ark update within the version constraints (L5C)
 
@@ -276,6 +274,11 @@ that is the newest below 2.0.0, and for `"~1.2"` the newest below 1.3.0.
 A git pact gets its newest commit. ark then installs the result and
 rewrites ark.lock. `ark update <name>` updates only that pact, and the
 others keep their locked versions.
+
+`ark install --locked` (FC143, for CI) installs exactly what ark.lock
+records and exits 1, writing nothing, when resolving ark.toml would change
+the lock. Installing a pact never runs its code (CD8): ark copies or checks
+out its files and nothing else.
 
 ## Workspaces (L5F)
 
@@ -307,12 +310,11 @@ of their own. Run in a member, `install`, `update` and `lock` run the
 workspace's at the root, and `audit`, `list` and `build` read the root's
 ark.lock and copies. `[capabilities]` (CD1) is read from the root.
 
-A build in a member finds the root's copies once compiler.fd's
+A build in a member finds the root's copies: compiler.fd
 `ark_push_candidates` also looks in the workspace root's `vendor/` and
-`ark_modules/` (the nearest ark.toml above with a `[workspace]` that
-lists the member). Until then, `fid build` run in a member does not find
-the shared pacts. `--no-workspace` in a member installs it on its own, as
-before.
+`ark_modules/` (the nearest ark.toml above, at most 8 levels, with a
+`[workspace]` section). `--no-workspace` in a member installs it on its
+own.
 
 ## Yanking a version (N6)
 
@@ -338,16 +340,25 @@ again, because versions never change.
 
 ```toml
 [capabilities]
-json = []                    # pure code: nothing
+json        = []                 # pure code: nothing
 http_client = ["net"]
-tool = ["fs", "process"]     # "*" grants everything
+tool        = ["fs", "process"]  # "*" grants everything
+db          = ["ffi:sqlite3_*"]  # only the sqlite3 externs
 ```
 
-When ark.toml has a `[capabilities]` section, every pact the project uses
-is checked against it, including the pacts other pacts need. A pact that
-is not listed is granted nothing. `ark install`, `ark build`, `ark test`
-and `ark audit` fail when a pact uses a capability it is not granted, and
-the error names the file and the call:
+When ark.toml has a `[capabilities]` section, every pact the project uses,
+including the pacts other pacts need, is checked against it; a pact it does
+not list is granted nothing. `ffi` entries can name extern symbols:
+`"ffi"` allows every extern the pact declares, `"ffi:sqlite3_open"` one
+symbol, a trailing `*` any suffix. A use that cannot be tied to a symbol (a
+dynamic-load builtin, an extern the scan cannot name) needs the blanket
+`"ffi"`. The build log lists the extern surface of each pact
+(`[ffi] pact 'db' externs: sqlite3_close sqlite3_open`), granted or not, so
+a version bump that grows it shows in CI.
+
+**ark's check.** `ark install`, `ark build`, `ark test`, `ark audit` and
+`ark update` fail when a pact uses a capability it is not granted
+(compiler/ark.fd `ark_cap_check`), naming the file and the call:
 
 ```
 ark: pact 'netpact' uses capabilities ark.toml does not grant it:
@@ -355,21 +366,38 @@ ark: pact 'netpact' uses capabilities ark.toml does not grant it:
   grant them under [capabilities] (netpact = ["net"]) or drop the pact
 ```
 
-ark scans each pact's `.fd` files to see what it uses: `net` (sockets,
-TCP/UDP, HTTP, DNS, `use net`, `use http...`, `use ws...`, `use dns`,
-`use tls_...`), `fs` (`p_file_*`, `p_dir_*`, `read_file(`, `write_file(`,
-`use fs`, `use file`, `use mmap`), `process` (`p_system(`, `p_process_*`,
-`use process`), `env` (`p_getenv`, `env_var(`, `use env`), `ffi`
-(`extern`, `link "..."`), `unsafe` (`unsafe {`), and whatever its imports
-ask for (`use core with { IO, Crypto }` gives `io` and `crypto`). The scan
-reads text, so a call in a comment counts as well. `ark audit` prints
-`uses: ...` for each pact. `ark update` prints what changed, for example
-`netpact: +net` when a pact now uses something it did not use before. It
-prints the diff even when there is no `[capabilities]` section, and then
-checks the grants.
+ark scans each pact's `.fd` text: `net` (sockets, TCP/UDP, HTTP, DNS, `use
+net`, `use http...`, `use ws...`, `use dns`, `use tls_...`), `fs`
+(`p_file_*`, `p_dir_*`, `read_file(`, `write_file(`, `use fs`, `use file`,
+`use mmap`), `process` (`p_system(`, `p_process_*`, `use process`), `env`
+(`p_getenv`, `env_var(`, `use env`), `ffi` (`extern`, `link "..."`),
+`unsafe` (`unsafe {`), and what its imports ask for (`use core with { IO,
+Crypto }`). The scan reads text, so a call in a comment counts. `ark audit`
+prints `uses: ...` per pact; `ark update` prints what changed (`netpact:
++net`), even with no `[capabilities]` section.
 
-The check runs in ark only. `fid build` run directly does not check
-`[capabilities]` yet. That needs the driver to call the same check.
+**Direct builds.** `fid run`, `check`, `build` and `ccompile` check the same
+grants for the pacts the program imports (compiler.fd `cd1_check`), so a
+build without `ark` fails the same way. A pact is a module the import loop
+found in `ark_modules/` (or `.dev/`, or `vendor/`) of the project or its
+workspace root (`cd1_pact_of`). Here what a pact uses comes from the checked
+program, not its text:
+
+| capability | how it is found |
+|---|---|
+| net, fs, process, env, ffi | the calls of the pact's functions, followed through the stdlib and core down to the runtime builtins (`cd1_builtin_cap`); methods by name when the type checker inferred IO or Net for them; the walk stops at another pact's functions |
+| net | also when the type checker inferred the Net effect for a pact function |
+| ffi:<symbol> | an `extern` declaration in the pact (blanket `ffi` when it cannot be named) |
+| io, crypto, ... | the pact's imports: `use core with { IO }` |
+| unsafe | `unsafe {` in the pact's files |
+
+So a pact that reaches the file system through a stdlib module needs `fs`
+though its own text names no file function, and a pact that mentions
+`p_socket_connect` only in a comment needs no `net`; the error shows the
+call path. Only imported pacts are checked (`ark audit` still checks the
+others). `FID_ARK_CAPS=off` skips the direct check. Tests:
+`tests/tooling/cd1-direct-caps-check.sh`,
+`tests/tooling/cd1-ffi-symbol-caps-check.sh`.
 
 ## The effects of each pact, locked (EV21)
 
@@ -522,20 +550,29 @@ warning, until `ark install` records the SHA-256.
 
 ## Checks
 
-All four parts above about project features are checked by
-`tests/ark/ark-projects.sh [command that runs ark]`. Shared workspace
-dependencies, git pacts that need git pacts (TL9), yanking and
-capabilities are checked by `tests/ark/ark-registry.sh [command]`.
-`tests/ark/ark-selfbuild.sh` builds `tools/ark.fd` with fid through C
-and runs every `tests/ark/*.sh` against the ark it built (AD1). Set
-`FID=<compiler>` to make ark-projects.sh build the bins too, run them,
-run `ark test`, and check `@cfg(feature)`. The `@cfg(feature)` check
-fails until compiler.fd reads `ark_modules/.features`.
-`tests/ark/ark-binary.sh [command]` checks binary packages (L5E):
-`ark prebuild`, `binary = true`, the interface, the hash checks, stale
-and tampered libraries, and `--source`. Without `FID`, it packages a C
-library made by `zig cc` (or stand-in bytes) with `--from`. With
-`FID=<compiler>` (one that has `fid build --lib` and the `ark_modules/`
-lookup), `ark prebuild` builds the library, and the project's program is
-built with `ark build` and run. The check confirms that it prints the
-library's results and that it stops when the library is missing.
+All use local git repositories only (no network); each takes the command
+that runs ark as its argument, and `FID=<compiler>` makes it build and run
+the programs too.
+
+- `scripts/ark-check.sh`: the new-user workflow.
+- `tests/ark/ark-features.sh`: manifest fields, dev-dependencies, the
+  machine cache, one version per pact, the API check.
+- `tests/ark/ark-projects.sh`: features, build targets, `ark update`,
+  workspaces (with `FID`: bins built and run, `ark test`, `@cfg(feature)`).
+- `tests/ark/ark-registry.sh`: shared workspace dependencies, git pacts
+  that need git pacts, yanking, capabilities.
+- `tests/ark/ark-binary.sh`: binary packages (without `FID` it packages a
+  C library made by `zig cc`, or stand-in bytes, with `--from`).
+- `tests/ark/ark-locked.sh`: `ark install --locked` installs exactly what
+  ark.lock records and fails, writing nothing, when resolution would
+  change it.
+- `tests/ark/ark-hash-index.sh`: SHA-256 hashes of path pacts.
+- `tests/ark/ark-paths.sh`: path pacts with trailing separators, spaces,
+  single files.
+- `tests/ark/ark-safety.sh`: manifest values are never shell syntax, pact
+  names are plain names.
+- `tests/ark/cd8-no-install-code.sh`: installing a pact runs none of its
+  code (no postinstall, build scripts or git hooks).
+- `tests/tooling/ev21-ark-effects-check.sh`: the locked effects.
+- `tests/ark/ark-selfbuild.sh`: builds `tools/ark.fd` with fid through C
+  and runs every `tests/ark/*.sh` against it.

@@ -1,6 +1,6 @@
 # Expressions written at compile time: `comptime splice` and `gensym`
 
-Roadmap LG9 (competitive-roadmap, Track LG). `comptime gen { }` adds
+`comptime gen { }` adds
 declarations; `comptime splice { }` writes an expression in place. Together
 with `gensym` they cover what hygienic macros are used for, without a second
 language: the code that writes code is ordinary comptime Fid.
@@ -139,4 +139,4 @@ generic types skipped; a `__eq_<T>` the program writes wins). Test:
 | `test_frontend_gensym_comptime_fn.fd` | gensym in a `comptime fn` used by gen blocks |
 | `test_frontend_gensym_runtime_fail.fd` | gensym outside compile-time code |
 | `test_frontend_gen_eq.fd` | `==` / `!=` on a generated struct and enum |
-| `test_frontend_gensym.fd` | (earlier) gensym in a gen block, generated enums/consts/impls |
+| `test_frontend_gensym.fd` | gensym in a gen block, generated enums/consts/impls |

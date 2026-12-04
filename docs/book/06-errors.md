@@ -39,11 +39,10 @@ fn main() -> i64 {
 $ fid run panic.fd
 start
 30
-Panic: age cannot be negative: -1 at line ...
+Panic: age cannot be negative: -1 at panic.fd:4 in checked_age
 stack trace:
-    → panic at line 4
-    ↳ called from checked_age...
-    ↳ called from main
+    checked_age at panic.fd:4
+    main at panic.fd:12
 $ echo $?
 1
 ```
@@ -58,14 +57,12 @@ What a panic guarantees, on every path (`fid run`, C, native):
   the process ends.
 - A panic in a task or thread ends the whole program too (chapter 8).
 
-The trace's detail depends on how the program was built. The interpreter
-shows lines (the `at line` on the `Panic:` line itself is, today, the line
-of the `p_panic` call inside `core.fd`'s `panic` function, 71 with the
-Nov 21 tree; the trace below it, `panic at line 4`, is your line); a C
-build (`fid ccompile`) shows the function names it can
-find on the machine stack (`- main`); a native Windows build from
-`fid emit` prints the message without a trace. When you need a trace from
-a crash, reproduce it under `fid run` or a C build.
+The `Panic:` line names the file, line and function that panicked; the
+trace lists the calls, innermost first, each with its line. The trace's
+detail depends on how the program was built: `fid run` has every call; a
+C or native build reads the machine stack, where a function the optimizer
+inlined has no frame of its own. When you need the whole trace, reproduce
+the crash under `fid run`.
 
 ### The checks that panic for you
 
@@ -75,7 +72,7 @@ backend:
 | Operation | Message |
 |---|---|
 | `v.get(i)` / `v[i]` out of range | `Panic: Vec index out of bounds` |
-| `+ - *` overflow at the declared width | `Panic: Integer overflow on addition: 9223372036854775807 + 1 at line 5` |
+| `+ - *` overflow at the declared width | `Panic: Integer overflow on addition: 9223372036854775807 + 1 at overflow.fd:5 in main` |
 | `/` or `%` by zero | `Panic: Division by zero` (even in `@wrapping` code) |
 | `unwrap()` of `None` | `Panic: called unwrap on None` |
 | `first()`/`last()` of an empty `Vec` | `Panic: Vec is empty` |
@@ -103,15 +100,14 @@ fn main() -> i64 {
 
 ```
 $ fid run assert.fd
-Panic: total too big: 4 at line ...
+Panic: total too big: 4 at assert.fd:5 in main
 stack trace:
-    → assert_msg...
-    ↳ called from main
+    assert_msg at stdlib/core.fd:...
+    main at assert.fd:5
 ```
 
-(The line in the interpreter's first line is the `p_panic` call inside
-`core.fd`'s `assert_msg`, not your line; the trace below it is what
-points at your code.)
+(The `Panic:` line points at your call; the trace also shows
+`assert_msg` itself, in `core.fd`.)
 
 ## Option: a value that may be missing
 
@@ -495,29 +491,28 @@ not something to sprinkle over a codebase.
 - Print. `eprint`-style output goes through `p_eprint_str(s)`, which
   writes to stderr and so stays out of the program's real output.
 
-The Rust bootstrap compiler `fidesc` has `--post-mortem`, `replay` and
-an interactive `debug`; `fid` has none of those. There is no debugger for
-`fid` builds today beyond what your C toolchain gives a `ccompile --debug`
-binary.
+- `fid run x.fd --crash-file crash.txt` (or `FID_CRASH_REPORT=crash.txt`
+  for a built program) writes a crash report that `fid inspect` prints.
+- `fid run x.fd --record run.trace` logs what the run read from outside;
+  `fid replay run.trace` runs it again exactly.
+- `fid debug x.fd` steps through the program in the interpreter, and a
+  build with `fid emit -g` carries DWARF (and a PDB on Windows) for gdb,
+  lldb, WinDbg or Visual Studio.
+
+[debugging-and-profiling.md](../guides/debugging-and-profiling.md) has the
+details.
 
 ## Common mistakes
 
-- **`??` on a `str` without a type.** Today the result of `??` on an
-  `Option<str>` is only a `str` when you say so. `println(find_user(1) ??
-  "nobody")` prints `ada` under `fid run` but a number in C and native
-  builds, and `"user: " + (find_user(1) ?? "nobody")` prints an empty line
-  under `fid run` and crashes a C build. Bind it to a typed variable first:
-  `val name: str = find_user(1) ?? "nobody";`.
 - **A bare `None` in a pattern.** `match o { None => … }` binds a new
   variable called `None` and matches everything — the `Some` arm after it
   never runs, and nothing warns you. Write `Option::None`.
 - **`??` on a `Result`.** It is an error (`?? operator requires
   Option<T>`). Use `r.unwrap_or(d)`, or `r.ok() ?? d`.
-- **`?` in a function that returns a plain value.** Today the compiler
-  accepts `val x = f()?;` inside `fn main() -> i64` and the program quits
-  with a meaningless status (0 under `fid run`, 192 from a C build).
-  Use `?` only in functions that return `Option`/`Result`; in `main`,
-  `match` and return an exit code yourself.
+- **`?` in a function that returns a plain value.** It is an error: `?`
+  returns the `None` or `Err` from the enclosing function, so that
+  function must return `Option` or `Result`. In `main`, `match` (or `??`)
+  and return an exit code yourself.
 - **Trusting `str_parse_int`.** It returns 0 for text that is not a
   number. Validate, or write a parser that returns `Result`.
 - **Expecting `defer` to run on a panic.** It doesn't; nothing does.

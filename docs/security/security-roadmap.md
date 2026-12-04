@@ -3,17 +3,12 @@
 > How Fides eliminates entire classes of binary-level and language-level exploits
 > — without sacrificing the power of C, Rust, or Zig.
 >
-> **Note:** This is a reference document, not a roadmap. The security annotations
-> and binary hardening features documented here are implemented and tracked in
-> `roadmap.md` Phase 12. The "Not Yet Prevented" items (CFI, full taint
-> propagation, runtime sandbox, runtime resource limits) are tracked as
-> Phase 12 remaining work in `roadmap.md`.
->
-> **Status (Nov 6, 2026):** several rows below describe the frozen Rust
-> compiler (`fidesc`), not the release compiler `fid`. Safe code is not yet
-> proven memory-safe: `var b = a` on a `Vec` shares it until copy-on-write is
-> on (release-roadmap.md, Track M), and the sanitizer and fuzzing runs (M8,
-> M9) are written but have not been run. Crypto is not for production use.
+> A reference, not a roadmap. The rules `fid` enforces, each with its
+> tests: [safety-rules.md](../reference/safety-rules.md). The external review
+> package: [review-index.md](review-index.md). The safety-critical plan:
+> [safety-critical.md](safety-critical.md). Open work is in
+> [roadmap.md](../roadmap/roadmap.md). The crypto modules are not for
+> production use until the review (release J9) has happened.
 
 ## Design Philosophy
 
@@ -41,9 +36,9 @@ that neither Rust nor Zig enable by default.
 |--------------|---------------|---|------|-------|
 | Buffer overflow | Bounds checking always on (F62) | Vulnerable | Safe | Safe |
 | Integer overflow | Checked arithmetic always on (F64) | Vulnerable | Debug only | Safe |
-| Use-after-free | Region tracking (freed_regions set) | Vulnerable | Safe (borrow ck) | Safe (regions) |
-| Double-free | Linear types + region tracking | Vulnerable | Safe (borrow ck) | Safe (regions) |
-| Dangling pointers | Region escape detection | Vulnerable | Safe (lifetimes) | Safe (regions) |
+| Use-after-free | One owner per value, dropped once (proposal 0004); borrow checker and escape check | Vulnerable | Safe (borrow ck) | Safe (ownership) |
+| Double-free | The ownership pass drops each owner once | Vulnerable | Safe (borrow ck) | Safe (ownership) |
+| Dangling pointers | References are second-class (escape check); region escape detection | Vulnerable | Safe (lifetimes) | Safe |
 | Type confusion | Strong type system | Vulnerable | Safe | Safe |
 | Uninitialized memory | Init guarantee (F63: `var` keyword (without initializer)) | Vulnerable | Safe | Safe |
 | Format string | No C format strings; f-strings are compile-time | Vulnerable | N/A | N/A |
@@ -60,7 +55,7 @@ that neither Rust nor Zig enable by default.
 | Dynamic allocation | `@no-alloc` (stack-only) | N/A | N/A | Safe |
 | Panic in safety-critical code | `@crashfree` (no unwrap, no div/mod) | N/A | N/A | Safe |
 | Timing side channels | `@constant_time` (no early returns, no IO) | Vulnerable | Vulnerable | Safe |
-| Tainted input injection | `@tainted` (sink detection) | Vulnerable | N/A | Safe |
+| Tainted input injection | `@tainted` (a function with a tainted parameter does no IO or Net) | Vulnerable | N/A | Coarse |
 
 ### Fully Prevented (Runtime)
 
@@ -98,10 +93,10 @@ All C codegen output is compiled with these flags (no opt-in required):
 | Exploit Class | Status | Planned |
 |--------------|--------|---------|
 | CFI (Control Flow Integrity) | Not implemented | Forward-edge CFI for indirect calls |
-| Data race prevention | Partial: every argument of a spawned call must be `@send` (raw pointers and references are not); spawned code writes no global without a lock | Collections alias until copy-on-write is on (release M5) |
+| Data race prevention | Partial: every argument of a spawned call must be `@send` and is copied; a global read or written by concurrent code needs a lock or an atomic (E082) | Races through `unsafe` code and FFI |
 | Taint propagation | `fid`: coarse (a `@tainted` function or parameter reaches no IO or Net effect); `fidesc`: data-flow with sanitizers | Data-flow taint tracking in `fid` |
 | Runtime sandbox | Compile-time only | Runtime capability revocation in interpreter |
-| Runtime resource limits | Compile-time only | Runtime memory/time limits |
+| Runtime resource limits | `FID_MEM_LIMIT` and `FID_CPU_LIMIT` at run time (C, pe_ir, machine-layer runtimes) | Per-task limits |
 
 ---
 
@@ -149,11 +144,10 @@ fn handle_query(@tainted user_input: str) {
 }
 ```
 
-**Sinks protected:**
-- SQL: `sql_query`, `sql_literal`, `db_query`, `db_exec`
-- Shell: `process_system`, `shell_cmd`, `shell_escape`
-- HTML: `html_literal`, `html_escape`
-- File paths: `file_read`, `file_write`, `file_append`
+In `fid` the check is coarse: a function with a `@tainted` parameter may
+have no IO or Net effect (SR-12). The data-flow version with sinks (SQL,
+shell, HTML, file paths) and sanitizers exists only in the frozen
+`fidesc`.
 
 ### @crashfree — No Panic Guarantee
 

@@ -1,209 +1,243 @@
-# Cross-compilation: what needs a toolchain and what does not
+# Targets and cross-compilation
 
 `fid build` and `fid emit` write executables for another operating system
-from any host with nothing else installed: no C compiler, no linker, no
-sysroot, no download. `fid ccompile --target` is the C route and needs
+from any host with nothing else installed: no C compiler, linker, sysroot or
+download. `fid ccompile --target` is the C route and needs
 [zig](https://ziglang.org) by design. This page says which command takes
-which route and why (competitive roadmap TL6; platforms.md has the status of
-each target).
+which route, and what each target's image and runtime do;
+[platforms.md](platforms.md) has each target's tier.
 
 ## The no-toolchain path: `fid build` / `fid emit`
 
 | `--target` (either spelling) | Backend | Output |
 |---|---|---|
 | none, on Windows | pe_ir (compiler/pe_ir*.fd) | a PE for this machine |
-| none, on Linux or macOS | the machine layer (compiler/nat_ir.fd, nat_enc.fd) | an ELF or a signed Mach-O for this machine |
-| `x86_64-linux` / `linux-x64`, `aarch64-linux` / `linux-arm64`, `riscv64-linux` / `linux-riscv64` | the machine layer, runtime stdlib/linux_runtime/ | a static ELF |
-| `x86_64-macos` / `macos-x64`, `aarch64-macos` / `macos-arm64` | the machine layer, runtime linux_runtime/darwin.fd | a Mach-O (PIE, ad-hoc signature) |
-| `x86_64-windows` / `windows-x64` | pe_ir, runtime stdlib/pe_runtime/ | a PE; `@cfg` sees Windows; `use tls` takes the Windows module |
+| none, on Linux or macOS | the machine layer (compiler/nat_ir.fd, nat_enc.fd, nat_obj.fd) | an ELF or a signed Mach-O for this machine |
+| `x86_64-linux` / `linux-x64`, `aarch64-linux` / `linux-arm64`, `riscv64-linux` / `linux-riscv64` (also `--elf`, `--target linux`) | the machine layer, runtime stdlib/linux_runtime/ | a static ELF |
+| `x86_64-macos` / `macos-x64`, `aarch64-macos` / `macos-arm64`, `universal` | the machine layer, runtime linux_runtime/darwin.fd | a Mach-O (PIE, ad-hoc signature); `universal`: both slices |
+| `x86_64-windows` / `windows-x64` | pe_ir, runtime stdlib/pe_runtime/ | a PE; `@cfg` sees Windows |
 | `x86_64-windows` with `--nat` | the machine layer over kernel32 (linux_runtime/win.fd) | a PE |
-| `aarch64-ios` / `ios-arm64` (target roadmap XT77) | the machine layer, runtime linux_runtime/darwin.fd | a Mach-O, LC_BUILD_VERSION platform iOS (2), ad-hoc signature: structure checked, not run (below) |
-| `aarch64-ios-simulator` / `iossim-arm64`, `x86_64-ios-simulator` (XT77) | the same | a Mach-O, platform iOS simulator (7) |
-| `aarch64-windows` / `windows-arm64` (XT22) | the machine layer, once it writes ARM64 PEs (XT14) | none yet: an error naming XT14 (below) |
-| `aarch64-android` / `android-arm64`, `aarch64-android<api>`, NDK's `aarch64-linux-android<api>` (XT64), `x86_64-android` (XT73: for the emulator) | the machine layer, runtime stdlib/linux_runtime/ (Android is the Linux kernel) | a static PIE (ET_DYN, no PT_INTERP), `.note.android.ident` with the API level (34 by default): structure checked and run through `adb shell` on the emulator (tests/android/adb-test.sh, XT68/XT73; below) |
-| `x86_64-freebsd` / `freebsd-x64`, `aarch64-freebsd` (XT44, XT49, XT50) | the machine layer, runtime linux_runtime/freebsd.fd (XT43) | a static ELF branded for FreeBSD (EI_OSABI FreeBSD, `.note.tag`): run on a FreeBSD 15.1 kernel under QEMU (below) |
-| `x86_64-openbsd` / `openbsd-x64`, `aarch64-openbsd` (XT54) | the machine layer; no OpenBSD runtime (XT53, XT55) | none yet: an error naming XT53; `FID_IMAGE_ONLY=1` writes the ELF with `.note.openbsd.ident` and `PT_OPENBSD_NOBTCFI` (below) |
+| `aarch64-ios` / `ios-arm64`, `aarch64-ios-simulator` / `iossim-arm64`, `x86_64-ios-simulator` | the machine layer, darwin.fd | a Mach-O for iOS (2) or the simulator (7) |
+| `aarch64-android[<api>]` / `android-arm64`, NDK's `aarch64-linux-android<api>`, `x86_64-android` | the machine layer, linux_runtime/ | a static PIE with `.note.android.ident` |
+| `x86_64-freebsd` / `freebsd-x64`, `aarch64-freebsd` | the machine layer, linux_runtime/freebsd.fd | a static ELF branded for FreeBSD |
+| `x86_64-openbsd` / `openbsd-x64`, `aarch64-openbsd` | the machine layer; no OpenBSD runtime | an error naming XT53 (below) |
+| `aarch64-windows` / `windows-arm64` | none yet | an error naming XT14 (below) |
+| `thumbv7m-none`, `thumbv7m-linux` | compiler/nat_thumb.fd | an ELF32 for a Cortex-M board or ARM Linux (below) |
+| `aarch64-uefi`, `riscv64-uefi`; `--uefi` for x86-64 | machine layer; pe_ir | a UEFI application ([uefi.md](uefi.md)) |
 
-The OS-first names (`linux-arm64`, `windows-x64`, `darwin-x64`, `ios-arm64`,
-`iossim-arm64`, `freebsd-x64`, `openbsd-x64`, `android-arm64`, also `amd64`
-and `x64` for x86-64) are read by
-`normalize_target` in compiler/main.fd and mean the same as the
-`<arch>-<os>` form.
-
-### iOS (XT77)
-
-`--target aarch64-ios` (a device) and `--target aarch64-ios-simulator`
-(also `x86_64-ios-simulator`, the simulator on an Intel Mac) build the same
-Mach-O as `aarch64-macos`: the machine layer's code, the darwin runtime
-(libSystem calls only, no raw system calls), dyld binding libSystem, LC_MAIN,
-an ad-hoc signature. Only LC_BUILD_VERSION differs: platform 2
-(PLATFORM_IOS) or 7 (PLATFORM_IOSSIMULATOR), minimum iOS 15.0, SDK 17.0. A
-minimum version may follow `ios`: `aarch64-ios17.2`,
-`aarch64-ios16.4-simulator`, also LLVM's spelling `arm64-apple-ios15.0`
-(the SDK field is then 17.0 or the minimum, whichever is newer). `@cfg`
-sees `macos` on these targets (the same libSystem). `fid ccompile --target
-aarch64-ios` is refused: the C route has no iOS SDK.
-
-Checked by `tests/nattools/xt_ios_target_check.sh` (llvm-objdump
-`--macho --private-headers`, `scripts/macho-check.py --platform=2|7`), on
-any host; nothing has run one on the simulator or a device yet. What a real
-iOS program still needs: a device accepts only a real signature with
-entitlements (XT81), apps are `.app` bundles (XT82), the simulator run in CI
-(XT80), and the runtime's App Store limits (XT79): darwin.fd calls
-`__ulock_wait`/`__ulock_wake` (private), `fork`/`execve` (denied in the
-sandbox), and `extern "C" link` checks other dylibs against the macOS SDK.
-
-#### App Store rules (XT88)
-
-What Apple's rules for iOS apps mean for a Fides program, and where `fid`
-stands on each. Apple's App Review Guidelines are the authority (2.5.1:
-only public APIs; 2.5.2: no code downloaded or changed at run time); this
-list is how they map onto the compiler and the runtime.
-
-| Rule | What it asks | Fides |
-|------|--------------|-------|
-| No JIT | iOS gives an App Store app no memory it may write and then execute (no `dynamic-codesigning` entitlement) | met: `fid emit` compiles ahead of time; nothing in an iOS image writes code at run time. The runtime's `mprotect` makes guard pages (no access), never executable memory. `fid run` (the interpreter) and hot reload are compiler-side tools, not in the image |
-| No code from elsewhere | an app may not download or load code that changes what it does (2.5.2), nor interpret downloaded programs as its features | met by the compiler: an image holds only what was compiled into it. A program that loads a library at run time (`p_dl_*`, `dlopen`) can only reach system libraries inside the sandbox; the program, not `fid`, decides what it loads |
-| No raw system calls | the kernel's system-call numbers are private ABI; an app calls libSystem | met: darwin.fd does every system call through a libSystem function (`nat_mac_call`), never `svc` |
-| Public API only | private symbols are rejected at review (2.5.1) | NOT met (XT79): darwin.fd's futex is `__ulock_wait` / `__ulock_wake` (private); `os_unfair_lock` or pthread condition variables are the public route |
-| Sandbox | no `fork` / `execve`, files only in the app's container | NOT met (XT79): darwin.fd implements processes with `fork` / `execve`, which the sandbox denies: a program that starts processes fails there. File paths are the program's: it must use the container's directories |
-| Signing | a device runs only a signed image: a real certificate and entitlements | NOT met (XT81): `fid` writes an ad-hoc signature, enough for the simulator and for macOS, not for a device or the store |
-| Packaging | an app is a `.app` bundle (Info.plist, executable, resources), shipped as an `.ipa` | NOT met (XT82): `fid` writes the bare executable |
-| Libraries | `extern "C" link` libraries must be the iOS SDK's or ship inside the app | partly: the check runs against the macOS SDK (XT79) |
-
-So today an iOS image built by `fid` follows the rules that concern code
-generation (ahead of time, no JIT, libSystem only); the runtime's private
-futex and processes (XT79), signing (XT81) and bundles (XT82) stand
-between it and the store.
-
-### Windows on ARM64 (XT22)
-
-`--target aarch64-windows` (also `windows-arm64`, `arm64-windows`, with or
-without `--nat`, and `fid emit-ir --target aarch64-windows`) belongs to the
-machine layer, which has AArch64 code but writes x86-64 PEs only (nat_enc.fd
-`nat_pe_img`, machine 0x8664); pe_ir is x86-64 only. So the build stops with
-an error naming the missing pieces (XT14: the ARM64 PE/COFF headers,
-machine 0xAA64; XT15-XT18: the calling convention, unwind data, imports,
-runtime) and writes nothing; before XT22 it said "Windows executables are
-x86-64". `fid ccompile <file> --target aarch64-windows` builds one through
-zig cc. When XT14 lands, the same check requires the PE's machine to be
-0xAA64.
-
-### FreeBSD, OpenBSD and Android ELFs (XT44, XT50, XT54, XT64)
-
-These targets go to the machine layer (compiler/main.fd
-`nat_elf_target_os`; before, `fid build|emit` with them fell through to
-pe_ir and silently wrote a Windows PE). Its ELF writer (nat_enc.fd
-`nat_elf_img`, `g_nat_elf_os`) brands the image for the system; a Linux
-image is unchanged. The note sits at file offset 0xF00, in the header page
-the first PT_LOAD maps (read-only), with a PT_NOTE and an SHT_NOTE section
-of its own; every note is namesz 8, descsz 4, type 1.
-
-| Target | EI_OSABI | Note (section, owner, word) | Other program headers |
-|---|---|---|---|
-| `*-freebsd` | 9 (ELFOSABI_FREEBSD) | `.note.tag`, `FreeBSD`, NT_FREEBSD_ABI_TAG = `__FreeBSD_version` 1400097 (14.0-RELEASE) | none |
-| `*-openbsd` | 0 (as OpenBSD's own linker; the kernel takes the note) | `.note.openbsd.ident`, `OpenBSD`, 0 | `PT_OPENBSD_NOBTCFI` (the code has no endbr64 / BTI landing pads); `PT_OPENBSD_WXNEEDED` only when code and data share one RWX segment (`FID_NAT_OFF=wxsplit`): by default the code is an R+X PT_LOAD and the data an RW one, so W^X holds. No `PT_OPENBSD_RANDOMIZE`: the image has no random-data section |
-| `*-android<api>` | 0 | `.note.android.ident`, `Android`, the API level (34 when the target names none; 21-99) | the Linux ones: ET_DYN, R+X code, RW data, PT_GNU_STACK |
-
-**Android** is the Linux kernel, so the Linux runtime's raw system calls
-run there and the image is complete: a static PIE, ET_DYN with no
-PT_INTERP, which the kernel maps at a random address and whose `_start`
-adds the load bias to its absolute words itself (TG14, nat_ir.fd
-`ng_gen_pie_reloc`). PIE is forced (`--no-pie` is an error): the
-alternative, an ET_DYN with PT_INTERP `/system/bin/linker64`, needs the
-dynamic linking against bionic of XT65 (DT_NEEDED libc.so, the linker's
-rules), and nothing in a program that calls no C function needs it. `@cfg`
-sees `linux`. A program that calls C functions (`extern "C"`) is refused
-on these three systems: the machine layer links those for glibc's loader
-only (XT65 for bionic, XT53 for OpenBSD; FreeBSD has no dynamic-link path yet).
-
-**FreeBSD** has its own runtime, stdlib/linux_runtime/freebsd.fd (XT43:
-FreeBSD's system call numbers, errors in the carry flag), so
-`fid emit --target x86_64-freebsd|aarch64-freebsd` writes an image that runs
-there with no C compiler (`fid ccompile --target x86_64-freebsd`, through zig
-cc, is the other route). **OpenBSD** takes system calls only from libc
-(pinsyscalls; a static executable with raw system calls is refused since
-7.5), so its images need the dynamic libc link of XT53 and the runtime of
-XT55; the build stops with an error naming XT53. For OpenBSD,
-`FID_IMAGE_ONLY=1` writes the branded image over the Linux runtime so its
-headers can be checked: it does not run on that system. `@cfg` sees
-`freebsd` or `openbsd`. Riscv64 is refused for the three.
-
-Checked by `tests/nattools/xt_elf_notes_check.sh` (the bytes of EI_OSABI,
-the program headers and the notes; `llvm-readelf -h -l -n`;
-scripts/image-lint.py), on any host. Android runs on the real system:
-tests/android/adb-test.sh (XT68) builds the suite with
-`fid emit --target x86_64-android` (or TARGET=aarch64-android), pushes
-the binaries to a booted emulator or device in one batch, runs them with
-`adb shell` — output redirected per test, since adb merges the streams —
-and compares output, exit code and panic with `fid run`, as
-scripts/wasm-test.sh does for WebAssembly; the starter set and the
-panic/vec/hashmap/closure/match sample pass byte for byte on the API 35
-x86_64 emulator (Dec 1). FreeBSD runs on the real system too:
-tests/nattools/xt_freebsd_vm_check.sh boots a FreeBSD 15.1 bootonly ISO under
-QEMU (x86_64, or aarch64 with `ARCH=aarch64`), runs the images there and
-compares output and exit code with `fid run` (x86_64 Dec 1-2, aarch64 Dec 4).
-Still open on the real systems: OpenBSD's execute-only text (the machine
-layer may read constants from its R+X segment).
-
-Every backend in this table is Fides code inside `fid`: machine code, the
-object layout (ELF, PE, Mach-O) and the runtime are written by the compiler,
-so the same `fid` builds every target on every host. A Linux `fid` builds a
-Windows program the same way a Windows `fid` does:
+`fid wasm` writes WebAssembly with no C compiler (below). The OS-first
+names (`linux-arm64`, `windows-x64`, `darwin-x64`, `amd64`, `x64`, ...) are
+read by `normalize_target` in compiler/main.fd. Machine code, the image
+format and the runtime are all written by `fid`, so the same `fid` builds
+every target on every host:
 
 ```bash
 fid build hello.fd --target windows-x64 -o hello.exe   # on Linux or macOS
 fid build hello.fd --target linux-arm64 -o hello        # on Windows or macOS
 ```
 
+## macOS
+
+`nat_macho_img` (compiler/nat_obj.fd, through image_writer.fd) writes a
+signed 64-bit Mach-O: PIE, dyld binding into a GOT, an ad-hoc signature, a
+symbol table.
+
+**C functions in dylibs.** The runtime calls libSystem through a fixed
+import list (`ng_mac_imports`). Any other function of an `extern "C"` block
+gets a GOT slot filled by dyld from the classic bind opcodes of
+`LC_DYLD_INFO_ONLY`, one `LC_LOAD_DYLIB` per dylib (libSystem first), and a
+stub that moves arguments to the C convention. `link "<lib>"` names the
+dylib (`nat_macho_dylib_path`): none, or `c`, `m`, `pthread`, `dl`,
+`System`, is libSystem; a path (`/...`, `@rpath/...`,
+`@executable_path/...`) stays as written; `Name.framework` or
+`framework:Name` is the system framework; `z.1.dylib`-style names are under
+/usr/lib; anything else is `/usr/lib/lib<name>.dylib`. Limits: up to 6
+integer and 8 float arguments, no variadic C functions on arm64, binds are
+not lazy (a missing symbol stops the program at launch). Checks:
+`fid run tests/nattools/macho_dylib_unit.fd`,
+`tests/nattools/macho_imports_check.py`.
+
+**Universal binaries.** `--target universal` (also `universal-macos`,
+`universal-darwin`, `universal-apple-darwin`) builds the program once per
+slice (x86-64 and arm64, every other flag kept, so `@cfg` sees each
+architecture) and `nat_macho_fat` writes the fat header and each slice at a
+16 KB boundary; each slice keeps its own signature. `--cpu <name>` goes to
+the slices that know the name. Checks: `fid run
+tests/nattools/macho_fat_unit.fd`, `tests/nattools/universal_check.sh`.
+
+## iOS
+
+`aarch64-ios` and `aarch64-ios-simulator` (`x86_64-ios-simulator` on an
+Intel Mac) build the macOS Mach-O with only LC_BUILD_VERSION changed:
+platform 2 or 7, minimum iOS 15.0 or the one named (`aarch64-ios17.2`,
+`aarch64-ios16.4-simulator`, `arm64-apple-ios15.0`). `@cfg` sees `macos`.
+`ccompile --target aarch64-ios` is refused (no iOS SDK). Checked by
+`tests/nattools/xt_ios_target_check.sh`; never run on a simulator or device.
+
+App Store rules ([Apple's guidelines](https://developer.apple.com/app-store/review/guidelines/)
+2.5.1, 2.5.2) as they apply to a Fides image:
+
+| Rule | Fides |
+|------|-------|
+| No JIT, no downloaded code | met: ahead-of-time code only; the runtime's `mprotect` makes guard pages, never executable memory |
+| No raw system calls | met: darwin.fd calls libSystem (`nat_mac_call`), never `svc` |
+| Public API only | not met (XT79): the futex is the private `__ulock_wait`/`__ulock_wake` |
+| Sandbox | not met (XT79): processes use `fork`/`execve` |
+| Signing | not met (XT81): ad-hoc signature only |
+| Packaging | not met (XT82): no `.app` bundle or `.ipa` |
+| Libraries | partly: `extern "C" link` is checked against the macOS SDK |
+
+## Windows on ARM64
+
+`--target aarch64-windows` belongs to the machine layer, which writes x86-64
+PEs only, and pe_ir is x86-64 only; the build stops with an error naming
+XT14 (ARM64 PE headers) and XT15-XT18 (calling convention, unwind data,
+imports, runtime). `ccompile --target aarch64-windows` builds one through
+zig, and an x86-64 PE runs under Windows on ARM's emulation.
+
+## Android, FreeBSD, OpenBSD
+
+These go to the machine layer (main.fd `nat_elf_target_os`), whose ELF
+writer brands the image (`g_nat_elf_os`); a Linux image is unchanged. The
+note sits at file offset 0xF00 in the first, read-only PT_LOAD, with its own
+PT_NOTE and SHT_NOTE.
+
+| Target | EI_OSABI | Note | Other program headers |
+|---|---|---|---|
+| `*-freebsd` | 9 | `.note.tag`, `FreeBSD`, `__FreeBSD_version` 1400097 | none |
+| `*-openbsd` | 0 | `.note.openbsd.ident`, `OpenBSD`, 0 | `PT_OPENBSD_NOBTCFI`; code R+X and data RW in separate PT_LOADs (W^X; `FID_NAT_OFF=wxsplit` gives one RWX segment and `PT_OPENBSD_WXNEEDED`) |
+| `*-android<api>` | 0 | `.note.android.ident`, `Android`, API level (34 by default; 21-99) | the Linux ones: ET_DYN, PT_GNU_STACK |
+
+- **Android** runs the Linux runtime's raw system calls. The image is a
+  static PIE (ET_DYN, no PT_INTERP) whose `_start` applies its own load bias
+  (`ng_gen_pie_reloc`); `--no-pie` is an error. `@cfg` sees `linux`.
+  tests/android/adb-test.sh builds the suite, pushes it to a booted emulator
+  or device, runs it with `adb shell` and compares with `fid run`.
+- **FreeBSD** has its own runtime (linux_runtime/freebsd.fd: FreeBSD's
+  system call numbers, errors in the carry flag). `@cfg` sees `freebsd`.
+  tests/nattools/xt_freebsd_vm_check.sh boots FreeBSD 15.1 under QEMU
+  (x86_64, or `ARCH=aarch64`) and compares output and exit codes.
+- **OpenBSD** takes system calls only from libc, so images need the dynamic
+  libc link of XT53 and a runtime (XT55); the build stops naming XT53.
+  `FID_IMAGE_ONLY=1` writes the branded image over the Linux runtime so its
+  headers can be checked; it does not run there.
+- A program calling C functions is refused on all three (the machine layer
+  links them for glibc's loader only; bionic is XT65). RISC-V is refused.
+
+Checked by `tests/nattools/xt_elf_notes_check.sh` on any host.
+
+## WebAssembly (`fid wasm`, WASI preview 1)
+
+`fid wasm` (compiler/wasm.fd) builds a module that imports
+`wasi_snapshot_preview1` and nothing else. Its runtime is the Linux runtime
+unchanged: every builtin makes Linux system calls, and
+linux_runtime/wasi.fd (`pe_wasi_syscall`) does each with WASI. Run it with
+`node scripts/wasm-run.mjs prog.wasm [args...]` (the current folder is the
+guest's `.` and `/`, the host's temp folder its `/tmp`) or with wasmtime
+(preopen `.`). Node's WASI on Windows has no `fd_readdir`, so wasm-run.mjs
+lists folders itself.
+
+| Builtins (stdlib) | WASI |
+|---|---|
+| file read/write/append (`p_file_*`, `fs_read_text`, `fs_write_*`) | `path_open`, `fd_seek`, `fd_read`, `fd_write`, `fd_close` |
+| `p_file_exists`, `p_is_dir`, `p_file_mtime_ms` | `path_filestat_get` |
+| `p_file_delete`, `p_rename`, `p_mkdir`, `p_rmdir` | `path_unlink_file`, `path_rename`, `path_create_directory`, `path_remove_directory` |
+| `p_dir_list` (`fs_list_dir`, `fs_walk`, `fs_glob`) | `fd_readdir` |
+| `p_fs_copy_file` | `fd_read`/`fd_write` |
+| `p_fs_map` (a file's pages) | a private copy read with `fd_read` |
+| the allocator, `p_mmap_anon` | `memory.grow` plus wasi.fd's free regions |
+| `print`, `read_line`, `read_stdin` | `fd_write`, `fd_read` |
+| clocks (realtime, monotonic, CPU time) | `clock_time_get` |
+| `task_sleep`, the scheduler | `poll_oneoff`, `sched_yield` |
+| `p_os_random_u64` | `random_get` |
+| arguments, environment | `args_*`, `environ_*` |
+| `p_exit`, end of `main`, a panic | `proc_exit` |
+| `p_getpid`, `sysconf` | constants (1; 4096-byte pages, 1 processor) |
+| absolute paths | the preopen with the longest matching name; relative paths go to `.` |
+
+Not in WASI preview 1: processes (a panic `not available in WebAssembly:
+processes (...)`), sockets and `p_co_wait_fd` (the calls fail), signals,
+`FID_CPU_LIMIT` and `FID_PROF` (nothing happens), OS threads (a thread runs
+to its end when started; tasks switch stacks), `mprotect`/decommit (pages
+stay). Memory grows and never shrinks: wasi.fd reuses what munmap gives back
+(whole 64 KB pages, smallest fit first); a block the memory cannot hold is
+`Panic: out of memory (<n> bytes requested)`, exit 1; `FID_MEM_LIMIT` works
+(exit 125).
+
+Checks: `tests/wasm/wasi-check.sh` (one program per group, under Node and
+wasmtime when on PATH), `tests/wasm/memory-check.sh`,
+`tests/wasm/size-check.sh`, `scripts/wasm-test.sh` (the suite).
+
+## Cortex-M (ARMv7-M, `thumbv7m-*`)
+
+compiler/nat_thumb.fd turns the IR into Thumb-2 for ARMv7-M (Cortex-M3;
+M4 and M7 run the same code), over nat_enc.fd's `t2_*`/`t_*` encoders.
+
+| Target | Image | Runs on |
+|---|---|---|
+| `thumbv7m-none` | ELF32 for a board: vector table at 0, reset handler, `.data` copied from flash | `qemu-system-arm -M mps2-an385` (default) or `lm3s6965evb`, or a real board |
+| `thumbv7m-linux` | static ELF32 for ARM Linux (EABI system calls) | `qemu-arm`, 32-bit ARM Linux |
+
+```bash
+fid emit prog.fd --target thumbv7m-linux -o prog && qemu-arm ./prog
+fid emit prog.fd --target thumbv7m-none -o prog.elf
+qemu-system-arm -M mps2-an385 -cpu cortex-m3 -nographic -monitor none \
+    -semihosting-config enable=on,target=native -kernel prog.elf
+FID_THUMB_BOARD=lm3s6965evb fid emit prog.fd --target thumbv7m-none -o prog.elf
+FID_THUMB_FLAT=1 fid emit prog.fd --target thumbv7m-none -o prog.bin   # raw flash
+```
+
+- A value is a pair of 32-bit registers (a pointer has 0 in the high word),
+  so memory layouts are those of the 64-bit targets. Each value has an
+  8-byte frame slot; arguments go in 8-byte slots, results in r0:r1. 64-bit
+  division, checked multiplication and variable shifts call helpers
+  (`__th_udivmod`, `__th_smul_ovf`, `__th_lsl`, ...); arithmetic panics as
+  on the other targets.
+- Runtime: linux_runtime merged in. On Linux the generic system call
+  numbers map to ARM EABI ones (unmapped: -ENOSYS). With no OS, `write` goes
+  to the UART, `exit` through semihosting (the status reaches QEMU), `mmap`
+  is a bump allocator, the clock is 0. Atomics are plain loads and stores,
+  no frame records (no panic trace), no signals, tasks or threads.
+- Boards: `mps2-an385` (RAM 0x20000000, PSRAM heap 0x21000000, CMSDK UART
+  0x40004000), `lm3s6965evb` (64 KB RAM at 0x20000000, PL011 UART
+  0x4000C000; the 4 MB heap chunk exceeds RAM, so a program works while
+  what it allocates fits), `qemu-user` (the no-OS image laid out for
+  `qemu-arm`, for testing). Stack and heap overruns fault: `Panic: hard
+  fault ...` on the UART, exit 1.
+- Not supported: floating-point arithmetic (an operation that needs the FPU
+  panics "... is not supported on thumbv7m"), threads and tasks, signals,
+  inline assembly, C functions.
+
+Checks: `tests/bootstrap/test_thumb_core.fd`,
+`tests/nattools/thumb_check.sh`, `tests/nattools/enc-oracle-pl5.py`,
+`scripts/cross-test.sh thumbv7m-linux` (always the native backend; float,
+thread, C and autograd tests are skipped, `THUMB_ALL=1` builds them).
+
 ## The C route: `fid ccompile --target` needs zig
 
-`fid ccompile` writes C and hands it to a C compiler. Writing the C is the
-same for every target, but compiling it for another OS needs a C compiler
-that targets that OS **and** that OS's C library headers, startup files and
-import libraries: musl for static Linux executables, MinGW for Windows, the
-macOS SDK stubs, wasi-libc for WebAssembly, FreeBSD's libc stubs. `zig cc`
-ships all of them for every target in one download, so `ccompile --target`
-uses `zig cc -target <triple>` (`cross_zig_triple` in compiler/main.fd:
-`x86_64-linux-musl`, `x86_64-windows-gnu`, `aarch64-macos`, `wasm32-wasi`,
-`x86_64-freebsd`, ...). `fid` does not bundle a C toolchain: that would
-make it a C distribution, and the no-toolchain path above already covers
-the targets most people build for.
-
-Without zig, `ccompile --target <t>` looks for `<t>-gcc` or `<t>-clang` on
-PATH; when neither exists it warns and falls back to the host's C compiler,
-which builds for the host, not for `<t>`. Use `fid build --target <t>` then.
-
-Targets only the C route reaches today: `wasm32-wasi` through C (the native
-`fid wasm` needs no C compiler) and `aarch64-windows`; FreeBSD is
-reached by both routes (`fid emit --target x86_64-freebsd` needs no C
-compiler since XT43). zig ships no libc for OpenBSD or Android (bionic needs
-the NDK), so `ccompile --target x86_64-openbsd|aarch64-android` stops in
-zig. `ccompile` with no `--target` uses the host's C compiler (CC, else
-gcc, clang, zig cc).
+Compiling C for another OS needs a C compiler for that OS and its C library
+headers, startup files and import libraries (musl, MinGW, the macOS SDK
+stubs, wasi-libc, FreeBSD's libc). `zig cc` ships all of them, so
+`ccompile --target` uses `zig cc -target <triple>` (`cross_zig_triple` in
+main.fd: `x86_64-linux-musl`, `x86_64-windows-gnu`, `aarch64-macos`,
+`wasm32-wasi`, `x86_64-freebsd`, ...). `fid` bundles no C toolchain.
+Without zig it looks for `<t>-gcc` or `<t>-clang` on PATH, else warns and
+falls back to the host's compiler, which builds for the host; use
+`fid build --target <t>` then. Only the C route reaches `aarch64-windows`;
+zig has no libc for OpenBSD or Android, so `ccompile` stops there.
+`ccompile` with no `--target` uses the host's C compiler (CC, else gcc,
+clang, zig cc).
 
 ## How it is checked
 
-- `tests/tooling/build-no-toolchain-check.sh`: `fid build` with a PATH that
-  holds no cc, gcc, clang, zig or ld; on Linux or macOS it also builds
-  `--target windows-x64` and runs the PE under wine. CI (ci.yml `selfhost`)
-  runs it on Linux with wine and `REQUIRE_WINE=1`.
-- `scripts/cross-from-linux.sh`: on a Windows host with WSL, builds a Linux
-  `fid` (`fid emit compiler/main.fd --target x86_64-linux`), runs it in WSL to
-  build hello and the suite for Windows (`cross-test.sh x86_64-windows-pe`,
-  built only), runs every PE on Windows itself and compares each with
-  `fid run`; every test that passes when built on Windows must pass when
-  built on Linux. (WSL's interop is not used to run the PEs: it does not
-  pass the exit code back.) On a Linux host it runs the same steps with the
-  PEs under wine.
+- `tests/tooling/build-no-toolchain-check.sh`: `fid build` with no cc, gcc,
+  clang, zig or ld on PATH; on Linux or macOS also `--target windows-x64`,
+  run under wine (ci.yml `selfhost`, `REQUIRE_WINE=1`).
+- `scripts/cross-from-linux.sh`: builds a Linux `fid` with `fid emit
+  compiler/main.fd --target x86_64-linux`, uses it to build the suite for
+  Windows, runs every PE on Windows (or under wine) and compares with
+  `fid run`.
 - `scripts/cross-test.sh x86_64-windows-pe` / `x86_64-windows` with
-  `NATIVE=1` on Linux or macOS: the suite as Windows PEs, run under wine when
-  it is installed (CI: ci.yml `natgate`, x86_64-linux, reported).
-  `tests/tooling/tl6-cross-route-check.sh` checks that routing with a
-  stand-in fid and wine.
-- `scripts/cross-test.sh thumbv7m-linux` (FC12, Dec 4, not run yet): the
-  suite on Cortex-M, always through the native backend (`emit --target
-  thumbv7m-linux`, compiler/nat_thumb.fd) under qemu-arm. A test that uses
-  floats (FC13), threads or tasks, C or autograd is SKIP with that reason;
-  `THUMB_ALL=1` builds them anyway.
+  `NATIVE=1` on Linux or macOS: the suite as Windows PEs under wine (ci.yml
+  `natgate`). `tests/tooling/tl6-cross-route-check.sh` checks the routing.
 - `scripts/tl-check.sh`: hello built for each OS-first target name.

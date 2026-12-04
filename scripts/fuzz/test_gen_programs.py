@@ -7,7 +7,7 @@
 
 Checks, without a compiler:
   - a seed gives the program it gave when the runs of
-    docs/verification/fuzz-runs.md were recorded (so their seeds stay
+    docs/verification/README.md were recorded (so their seeds stay
     valid): pinned SHA-256 prefixes of seeds 1, 2, 3, 42, 1000000;
   - no program assigns a loop counter (such a program may never end);
   - --rich programs differ from the plain ones and declare Pt and Sh;

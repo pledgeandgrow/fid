@@ -1,19 +1,13 @@
-# Memory safety on a core calculus (VF11, first piece)
+# Memory safety on a core calculus (VF11)
 
-Status (Nov 7 2026): a small calculus for the ownership rule of
+A small calculus, λ-own, for the ownership rule of
 [proposal 0004](../proposals/0004-ownership-and-layout.md), the claim stated
-for it, and a proof **sketch** (pen and paper, not mechanised). It shows
-what the claim rests on, which is the useful part today: three checks the
-compiler must get right, each named below with the code that does it. What
-it does not cover is listed at the end.
-
-Nov 16–18: the calculus is checked by machine up to a bound
-(`scripts/verify/own_model.py`, [memory-safety-model.md](memory-safety-model.md)),
-with copy-on-write, boxes in boxes, `&mut` calls and, since Nov 18,
-structs and enums with managed fields, closures, `Rc` and two references
-at once (§ Extensions below). `scripts/verify/own_diff.py` runs the
-model's programs through the compiler and compares (§ The lowering against
-the model).
+for it, and a pen-and-paper proof sketch naming the compiler checks the
+claim rests on. The calculus is checked by machine up to a bound
+(`scripts/verify/own_model.py`, [The bounded model](#the-bounded-model-own_modelpy)),
+and the model's programs are run through the compiler and compared
+(`scripts/verify/own_diff.py`, [The differential check](#the-differential-check-own_diffpy)).
+None of it is mechanised in a proof assistant.
 
 ## The claim
 
@@ -105,7 +99,7 @@ only inserted for an owner x, whose count is ≥ 1 by (1). So a well-formed
 configuration never reaches the stuck states, which are exactly the use
 after free and the double free.
 
-## Extensions (Nov 18)
+## Extensions
 
 The calculus grows by four kinds of owner and a second reference. Each is
 in the bounded model (`own_model.py --ext ...`); the cases below extend the
@@ -157,28 +151,8 @@ an observable count, which the differential check compares.
 The proof of these cases leans on two more checks, added to the table
 below: a write needs a `&mut` (a write through `&x` would change a cell
 another owner shares without copying it: miscompile log OW1 shows `fid`
-accepts one), and the closure's and the Rc's drops (OW3, OW4).
-
-## The lowering against the model
-
-`scripts/verify/own_diff.py` (Nov 18) translates the model's accepted
-programs into Fides — a box is `struct Bx { n: i64, kids: Vec<Bx> }`, so
-every `dup`, `drop` and copy-on-write of the model is one of
-compiler/lower.fd's `LOWER_RC` insertions (`Vec_share`, `__own_dup_N`,
-the drops at scope end and before an assignment) — and runs them with
-`fid run`, `fid run --leaks` and `--checked-alloc`. Each program must print
-what the model's value run reads (values, and `count()` for Rc), leave no
-block allocated on its lines, and not fault; programs the model rejects for
-a borrow or escape reason must be rejected by `fid check`. This is the
-missing link of the third row below, tested rather than proved: a
-disagreement is a bug in the lowering, the checker or the model. Of the
-Nov 18 runs (with the Nov 16 compiler), one was the model's (it rejected
-the two-phase push `x.push(*r)` that `fid` rightly accepts; fixed), the
-rest the compiler's (miscompile log OW1–OW7; runs in
-[memory-safety-model.md](memory-safety-model.md) §5). OW7 breaks the
-claim itself on the C path: `var r = &a; var b = a;` followed by a read
-through r faults, because the copy is a move at a's last use by name
-while r still points to a.
+accepted one until Dec 3), and the closure's and the Rc's drops (OW3,
+OW4).
 
 ## What the proof leans on
 
@@ -188,36 +162,200 @@ Each lemma above is a check in the compiler. If one is wrong, the claim is.
 |---|---|---|---|
 | A borrow is never stored, returned, sent or captured by an escaping closure (borrows are second-class) | reference escape check | `compiler/escape.fd` | `test_escape_*_fail.fd` |
 | While a borrow of x is live, x is not assigned, dropped or moved (the "not dropped while frame k is live" of Inv 2) | borrow checker, K4/K5 | `compiler/borrowck.fd` | `test_borrow*_fail.fd`, `test_iter_invalidation_fail.fd` |
-| Lowering inserts exactly one drop per owner on every path, a `dup` or a move wherever a value is kept, and clears a moved variable; it moves only a value nothing reads again, through its name or a reference | the ownership pass (`LOWER_RC`; `Lowerer_last_use` for moves) | `compiler/lower.fd`, section "Ownership" | `tests/leaks` (`scripts/leak-check.sh`), `--checked-alloc` runs, `scripts/verify/own_diff.py` (since Nov 18); open: OW2, OW6 (leaks), OW7 (a move while a reference reads the variable: `ow7_copy_moves_while_borrowed.fd`) |
+| Lowering inserts exactly one drop per owner on every path, a `dup` or a move wherever a value is kept, and clears a moved variable; it moves only a value nothing reads again, through its name or a reference | the ownership pass (`LOWER_RC`; `Lowerer_last_use` for moves) | `compiler/lower.fd`, section "Ownership" | `tests/leaks` (`scripts/leak-check.sh`), `--checked-alloc` runs, `scripts/verify/own_diff.py`; `ow2_*`, `ow6_*`, `ow7_copy_moves_while_borrowed.fd` |
 | Counts are not shared between threads | values sent to a thread are copied (rule 8) | `lower.fd` spawn lowering | `test_spawn_send_fail.fd` |
 | Collections drop their elements once | Vec/HashMap element ownership by type id | `stdlib/core.fd` `Vec_drop`, `HashMap_drop` | `test_vec_builtins.fd` |
-| A change goes through an owner or a `&mut`, never a `&` (so a shared borrow's cell is never written behind it) | type checker / borrow checker | `compiler/typechecker.fd`, `compiler/borrowck.fd` | `test_mut_ref_fail.fd`; `tests/verify/bugs/ow1_write_through_shared_ref.fd` (open: a field write through `&T` is accepted) |
+| A change goes through an owner or a `&mut`, never a `&` (so a shared borrow's cell is never written behind it) | type checker / borrow checker | `compiler/typechecker.fd`, `compiler/borrowck.fd` | `test_mut_ref_fail.fd`; `tests/verify/bugs/ow1_write_through_shared_ref.fd` |
 | A struct copy dups every managed field; an assignment dups before it drops | the ownership pass (`__own_dup_N`) | `compiler/lower.fd` | `own_diff.py --ext struct`, `tests/leaks/value_semantics.fd` |
-| A closure reads and owns its captures and drops them; an Rc drops what it holds with its last handle | closure and Rc lowering | `compiler/lower.fd` | `own_diff.py --ext closure,rc`; `ow3_closure_capture_struct.fd`, `ow4_rc_of_struct.fd` (open) |
+| A closure reads and owns its captures and drops them; an Rc drops what it holds with its last handle | closure and Rc lowering | `compiler/lower.fd` | `own_diff.py --ext closure,rc`; `ow3_closure_capture_struct.fd`, `ow4_rc_of_struct.fd` |
 
 The third row is the large one: it is an informal claim about a few
 thousand lines of lowering, and it is where bugs have been (AGENTS.md known
 bugs 20–25). The fuzzers of VF1/VF2 under `--checked-alloc` (the `checked`
 backend of `scripts/fuzz/gen_programs.py`) test it from outside.
 
+## The bounded model (`own_model.py`)
+
+`own_model.py` enumerates every program of an extended λ-own up to N
+statements, applies the compiler's rules, and runs each accepted program
+two ways. This is exhaustive bounded model checking, not a proof: a bug
+that needs more than N statements is not excluded.
+
+### What is modelled
+
+Source statements over owners `a`, `b`, a reference `r`, and in callees a
+`&mut` parameter `p` and a local `t`:
+
+    let x = new | let x = y | x = new | x = y | write x | read x
+    x.push(y)   | let y = x.pop()      | let r = &x | let r = &mut x
+    r = &x      | r = &mut x           | { … }      | f_k(&mut x)
+
+`x` may be `r` (or `p`) wherever the source allows a write through a
+`&mut`. Boxes hold a number and a list of boxes, so a `Vec<Vec<…>>`
+is covered, and `push`/`pop` move boxes in and out of boxes. The callees
+f₀…f₄ write, reassign, push into themselves, copy-then-write and pop
+through their parameter.
+
+**Checks** (the front end): names declared before use; the borrow rules
+of reference §8.4 with non-lexical lifetimes (a borrow is live until the
+reference's last use; changing the borrowed variable — assignment, write,
+push, pop, `&mut` — while it is live is an error; `&x` while `&mut x` is
+live is an error); the escape rule (a reference may not be pointed at a
+variable of a block deeper than its own).
+
+**Lowered run** (proposal 0004): counted cells; `let x = y` duplicates;
+`x = y` duplicates y, then drops x's old value; a write, push or pop on a
+cell whose count is above 1 copies it first and counts the elements of the
+copy; a block's owners are dropped at its end, last declared first;
+parameters are borrowed (places), never dropped by the callee. After every
+statement Inv 1 above is checked: each live cell's count is
+the number of owners (variables and elements) holding it, and every owner
+holds a live cell. A use of a freed cell or a drop of one is a failure; so
+is any cell left at the end (a leak).
+
+**Value run:** the same program on plain trees (no heap, no counts); a
+reference is the place it names. The lowered run must read exactly what
+the value run reads: the lowering is the value semantics (reference §8.1,
+semantics.md M-value).
+
+**Two-phase borrows** (borrowchecker.md Phase 4): `x.push(*r)` is
+accepted when that push is r's last use, also when r borrows x: the push's
+`&mut x` is reserved while its argument reads r. The lowered run reads r
+(and dups the value) before it changes x, so this is sound, and `fid`
+accepts it.
+
+**Moves at last use** (compiler/lower.fd `Lowerer_last_use`):
+`let x = y` hands y's value over without a `dup` when no later statement
+names y, and y is then "moved" (a read of it is a failure). The compiler
+decides by name; the model also requires that no reference pointing to y
+is used later. The mutant `move_ignores_refs` drops that second condition
+and is caught by `let a = new; let r = &a; { let b = a }; let b = r` (use
+after free) — the shape of OW7.
+
+### Extensions
+
+`--ext` (default `all`) explores, beside the base calculus, each of these
+with a smaller base alphabet (`ext_base`: new, copy, assignment, write,
+read, push, one borrow of each kind, the call f₂) up to `--ext-size`
+statements (default `--size`):
+
+| Extension | Statements | Lowered run |
+|---|---|---|
+| `refs2` | a second reference `q`: `let q = &x`, `let q = &mut x`, `q = &x`, writes, reads and pushes through q | each reference is checked on its own (the borrow rules hold for every borrow of x) |
+| `struct` | `let s = Pr { f: a, g: a }`, `let u = Pr { f: a, g: *r }`, `let u = s`, `s = u`, `let b = s.f`, `s.f = y`, `write s.f`, `read s` | a struct is two owner slots; a copy dups both fields, an assignment dups the new fields then drops the old, a field write is copy-on-write on the field |
+| `enum` | `let o = Sb(x)`, `let o = Nb`, `let w = o`, `o = Sb(x)`, `o = Nb`, `let y = match o { Sb(v) => v, Nb => new }`, `read o` | the payload is one owner; the match dups it |
+| `closure` | `let c = \|\| read x`, `let d = c`, `c()` | the closure owns a dup of x made at the capture; a copy dups it; scope end drops it |
+| `rc` | `let h = Rc::new(x)`, `let k = h.clone()`, `h = k.clone()`, `let y = h.get()`, `read h.count()`, `read h.get()` | a counted cell owning a dup of x; clone counts the cell, get dups the content; the last handle frees the cell and drops the content; `count` is read as a value and must equal the value run's number of live handles |
+
+The value run gives structs and enums as tuples, a closure the value it
+captured, an Rc an id into a table of values that never change.
+
+### Result
+
+| Bound | Programs | Accepted | Failures | Time |
+|---|---|---|---|---|
+| 3 statements | 1,763 | 1,351 | 0 | < 1 s |
+| 4 statements | 70,771 | 46,089 | 0 | 2 s |
+| 5 statements | 3,399,403 | 1,859,415 | 0 | 91 s |
+
+(Windows x64, Python 3.14, Nov 16; with two-phase pushes accepted, Nov
+18: size 4 gives 46,671 accepted, size 5 1,896,043 in 50 s, 0 failures.)
+The extensions:
+
+| Extension | Size 4: programs / accepted | Size 5: programs / accepted | Failures | Time (size 5) |
+|---|---|---|---|---|
+| refs2 | 25,830 / 12,887 | 833,504 / 326,991 | 0 | 11 s |
+| struct | 9,303 / 7,857 | 222,960 / 180,453 | 0 | 5 s |
+| enum | 48,524 / 44,464 | 1,456,878 / 1,276,583 | 0 | 34 s |
+| closure | 13,970 / 11,820 | 349,056 / 278,067 | 0 | 7 s |
+| rc | 16,278 / 13,958 | 459,032 / 373,053 | 0 | 10 s |
+
+Each mutant is caught, with the first counterexample the search finds
+(the base ones at size 4):
+
+| Mutant | Caught by |
+|---|---|
+| borrow checker off | `let a = new; let r = &a; f1(&mut a); let b = r` → use after free |
+| escape check off | `let a = new; let r = &a; { let b = new; r = &b }; let b = r` → use after free |
+| `x = y` drops before it duplicates | `…; a = a` → use after free |
+| no copy on a shared write | `let a = new; …; f2(&mut a)` (push a into itself) → a cycle, leak |
+| the copy does not count its elements | `let a = new; f2(&mut a); f2(&mut a)` → count 1, owners 2 |
+| no drop at a block's end | `…{ …; let b = new }` → a cell without owner |
+| a callee drops its parameter | `let a = new; …; f0(&mut a)` → an owner holds a freed cell |
+| the borrow checker follows only `r` (refs2) | `let a = new; let q = &a; f2(&mut a); read q` → reads the old value |
+| a struct copy does not count its fields | `let a = new; write a; let s = Pr { f: a, g: a }; let u = s` → count 3, owners 5 |
+| `s.f = y` does not drop the old field | `…; let s = Pr { f: a, g: a }; s.f = a` → count 4, owners 3 |
+| `s = t` drops the old fields first | `let a = new; let s = Pr { f: a, g: a }; write a; s = s` → use after free |
+| a match keeping the payload does not count it | `…; let o = Sb(a); let b = match o { … }` → count 2, owners 3 |
+| a closure captures without counting | `let a = new; write a; write a; let c = \|\| read a` → count 1, owners 2 |
+| a closure reads the variable, not the capture | `let a = new; let c = \|\| read a; write a; c()` → reads 1, the value semantics 0 |
+| Rc clone does not count | `…; let h = Rc::new(a); let k = h.clone()` → count 1, owners 2 |
+| Rc get does not count | `…; let h = Rc::new(a); let b = h.get()` → count 2, owners 3 |
+| a move at the last use by name, a reference to the variable read later (OW7) | `let a = new; let r = &a; { let b = a }; let b = r` → use after free |
+
+`python3 scripts/verify/own_model.py --size 4 --self-test` runs on every
+push (ci.yml, gates job: the five extensions at size 4 too, and all 17
+mutants, 5 s); `--size 5` every week
+(verify-weekly.yml, own-model job; about 2 minutes with the extensions).
+`tests/tooling/vf11-own-model-check.sh` checks all of this and, given a
+compiler, runs the differential check below.
+
+### What it rests on
+
+The model's checks are a transcription of the reference's rules, not of
+`compiler/borrowck.fd` and `compiler/escape.fd`; its lowering is a
+transcription of proposal 0004, not `compiler/lower.fd`. So it shows the
+**rules** are sound (to the bound) and pins which mistakes break them.
+That the compiler implements them is tested by the suite
+(`test_borrow*_fail.fd`, `test_escape_*_fail.fd`, tests/leaks,
+`--checked-alloc`) and by running the model's own programs
+through the compiler (below).
+
+## The differential check (`own_diff.py`)
+
+`scripts/verify/own_diff.py --fid <fid> [--size N] [--per K] [--rejected M]`
+takes K accepted programs of each feature (base and the five extensions):
+first one for every statement kind, statement and pair of consecutive
+kinds no chosen program has yet, then every k-th of those that read
+something. Each becomes a Fides function (a box is
+`struct Bx { n: i64, kids: Vec<Bx> }`, `Pr`, `Ob`, closures
+`fn() -> str`, `Rc<Bx>`; the callees f₀…f₄ are translated from the model
+too); a batch file calls them in turn, each followed by a marker line. It
+runs `fid run`, `fid run --leaks` and `fid run --checked-alloc` on each
+batch and requires, per program: the printed lines are the model's value
+reads, no block allocated on its lines is left, no fault. A batch that does
+not build is split until each program `fid check` rejects is alone; those
+are listed (`--strict` fails on them). With `--rejected M`, M programs the
+model rejects for a borrow or escape reason are each checked alone:
+`fid check` must reject them too. The report is `<out>/own_diff.json`.
+
+The first runs (Nov 18, with the Nov 16 compiler) found OW1–OW7 in
+[miscompile-log.md](miscompile-log.md), repros in `tests/verify/bugs/`: a
+write through a shared reference accepted (OW1), leaks of `*p = v` through
+`&mut` and of a popped struct element (OW2, OW6), closures capturing a
+struct (OW3), `Rc` of a struct (OW4), borrows kept active past their last
+use (OW5, stricter than §8.4), and a move at the last use by name while a
+reference still read the variable (OW7, the one memory-safety failure). All
+were fixed on Dec 3 (CN18).
+
+    python3 scripts/verify/own_diff.py --fid $FID --size 4 --per 60 --rejected 10 --out build/own-diff
+    bash tests/tooling/vf11-own-model-check.sh     # FID=$FID
+
 ## What is left
 
 - Mechanising the calculus and the proof for all sizes (Coq/Lean/Iris; none
   is installed here). The bounded model checks every program up to 5
-  statements, and the extensions up to the same bound.
+  statements, the extensions up to the same bound.
 - A proof that `lower.fd`'s ownership pass is the translation assumed above:
-  since Nov 18 a differential test (`own_diff.py`, above), not a proof.
-- ~~Copy-on-write (rule 7)~~: in the model since Nov 16 (a write to a shared
-  cell copies it and counts its elements).
-- ~~Structs and enums with managed fields, closures' environments, `Rc`~~:
-  in the model since Nov 18 (fields of a fixed struct `Pr`, a one-payload
-  enum, closures capturing one box, `Rc` of a box). Still out: generic
-  `Option`/`Result` payloads (the user enum stands for them), the `?` error
-  path, `defer`, closures that change their captures, `Box<T>` (a counted
-  shared box, LOWER_BOX_RC), `HashMap` and `str`, regions (§8.6), `@linear`
-  (§8.7), `Arc` and threads beyond rule 8 (the model is one thread: `Arc`
-  would be `Rc` with atomic counts).
+  `own_diff.py` is a sampled differential test (every statement of each
+  feature, then every k-th program); the full run (`--per -1`) takes hours.
+- Not in the model: regions (§8.6), `@linear` (§8.7), `Arc` and threads
+  beyond rule 8 (the model is one thread), `Box<T>` (LOWER_BOX_RC),
+  `HashMap` and `str` payloads, generic `Option`/`Result` (the user enum
+  stands for them), the `?` error path, `defer`, closures that change their
+  captures, field borrows (`&mut s.f`), a struct or closure behind a
+  reference.
 - `stdlib/rc.fd`'s `rc_new`/`rc_drop` over `i64` are manual counting (a
-  second `rc_drop` frees twice): they are outside the claim, like `unsafe`.
+  second `rc_drop` frees twice): outside the claim, like `unsafe`.
 - The C and native runtimes themselves (the allocator, the counted-string
   header of known bug 21) are trusted.

@@ -1,9 +1,6 @@
 # 0010: 128-bit integers (`i128`, `u128`)
 
-- **Status:** draft (Dec 4). The runtime half is written
-  (`stdlib/wide.fd`, test `tests/bootstrap/test_d20_wide_lib.fd`). It has
-  not been built or run, and nothing calls it from the compiler yet. The
-  lowering half below is not written.
+- **Status:** draft. The runtime half is written but not yet run (`stdlib/wide.fd`, `tests/bootstrap/test_d20_wide_lib.fd`); the lowering is not written, so the type checker rejects `i128`/`u128` (E020).
 - **Problem:** reference §3.1 says `i128` and `u128` are 128-bit integers,
   but the compiler computes them on one 64-bit word.
   `compiler/ir.fd` (`Type::I128 => IrType::I64`,
@@ -11,7 +8,7 @@
   The interpreter, the C generator, pe_ir and nat_ir then do 64-bit
   arithmetic, so `i64::MAX + 1` in an `i128` panics on every backend.
   This is miscompile log D20, known-bugs 2c.10, cons-roadmap CN18 and
-  semantics-2.md §11 I-wide.
+  semantics.md §11 I-wide.
 - **Decision proposed:** lower a 128-bit value to a two-word struct. Lower
   each operator on it to a call into core. Change no backend.
 

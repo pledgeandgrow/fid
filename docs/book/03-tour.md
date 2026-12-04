@@ -420,10 +420,6 @@ which it only records; chapter 8 covers `@send`.
 - **A bare `None` in a pattern.** `match o { None => ... }` binds a new
   variable named `None` that matches everything. Write `Option::None`
   (and `Shape::Dot`, not `Dot`).
-- **`for s in v` over a `Vec` of enums under `fid run`.** Today the
-  interpreter gives each element a zero payload there (`shapes.fd` would
-  print `total area 0`); C and native builds are right. Walk such a `Vec`
-  by index with `v.get(i)`, as `shapes.fd` does, until it is fixed.
 - **`m.get(k)` for a key that may be missing.** On a `HashMap<str, i64>`
   it gives 0, not an error and not an `Option`. Use `m.get_or(k, d)`, or
   test `m.contains(k)` first.
@@ -431,7 +427,5 @@ which it only records; chapter 8 covers `@send`.
   leading digits and stops: `str_parse_int("80x")` is 80 and
   `str_parse_int("abc")` is 0. Check the text first when it comes from a
   user.
-- **`&self` in a method.** It does not parse; name the type:
-  `self: &Point`.
-- **`for (i, x) in v`.** There is no tuple pattern in `for`; count with
-  `for i in 0..v.len()` and read `v.get(i)`.
+- **`for (i, x) in v`.** It does not parse; the index form is
+  `for i, x in v`.

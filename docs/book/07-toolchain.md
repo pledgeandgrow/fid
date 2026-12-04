@@ -7,9 +7,8 @@ subcommands of it. Run `fid` with no arguments for the list your build
 has; `fid version` prints which build it is.
 
 This chapter walks through the commands you will use every day, in the
-order you meet them, and is honest about the ones with sharp edges. The
-full table, with the state of every command, is
-`docs/reference/tool.md`.
+order you meet them. `fid help <command>` lists one command's flags; the
+full table is `docs/reference/tool.md`.
 
 ## Three ways to run a program
 
@@ -146,20 +145,20 @@ fn test_largest() {
 $ CC="zig cc" fid test stats_test.fd
 ok    test_mean
 ok    test_mean_empty
-Panic: Assertion failed: values not equal
+Panic: Assertion failed: values not equal at ...
 stack trace:
-    - test_largest
-    -| called from main
+    assert_eq__i64 at stdlib/core.fd:...
+    test_largest at ...
+    main at ...
 FAIL  test_largest
 2 passed, 1 failed
 ```
 
 Each test runs in its own process, so one panicking test doesn't stop
 the others, and the exit status is nonzero when any fails. `fid test`
-builds through C, so it needs `CC` like `ccompile`. (`--filter <text>`
-and `--jobs <n>` are in the current source; the 0.8.0-unstable build
-ignores them and runs every test.) A program that uses the file as a
-module:
+builds through C, so it needs `CC` like `ccompile`. `-run test_mean`
+runs one test, `--filter <text>` the tests whose name contains it, and
+`--jobs <n>` runs n at a time. A program that uses the file as a module:
 
 ```fides
 // app.fd
@@ -206,14 +205,12 @@ standard library's).
 ## Formatting
 
 ```bash
+fid fmt app.fd             # prints the formatted file
 fid fmt app.fd --check     # exit 1 and "would reformat" if it would change
-fid fmt app.fd             # rewrites the file in place
+fid fmt app.fd -w          # rewrites the file in place
 ```
 
-The formatter is young. It expands one-line blocks, but it also writes
-`&v` as `& v` and has left a stray space before `fn` where it removed a
-blank line. The result compiles and runs the same, but commit first and
-read the diff; don't run it over a tree you can't revert.
+The formatter is young: commit first and read the diff after `-w`.
 
 ## Documentation
 
@@ -223,11 +220,9 @@ read the diff; don't run it over a tree you can't revert.
 fid doc stats.fd           # Generated docs/stats.html (2 items)
 ```
 
-The page goes to `docs/` under the current directory. `fid scribe` is
-the same tool with `--format html|markdown` and `--output <dir>`. Newer
-builds also take a directory (`fid doc src/`) and write a site with a
-page per module and a searchable index; 0.8.0-unstable answers
-`Cannot read src`.
+The page goes to `docs/` under the current directory (`--output <dir>`,
+`--format html|markdown`). Given a directory (`fid doc src/`) it writes a
+site with a page per module and a searchable index.
 
 ## Coverage
 
@@ -235,19 +230,11 @@ page per module and a searchable index; 0.8.0-unstable answers
 fid veil app.fd
 ```
 
-```
-Functions:     1/1 (100.0%)
-Lines:         3/3 (100.0%)
-Instructions:  162/173 (93.6%)
-...
-Coverage report: coverage/coverage.txt
-```
-
-`veil` runs the program in the interpreter and marks each source line it
-executed (`+` in the listing). It counts the functions of the file you
-name; to cover a module, point it at a file whose `main` exercises that
-module's functions directly, or at the module's tests. `--format html`
-writes an HTML report.
+`veil` runs the program in the interpreter and writes a report to
+`coverage/`: a summary of functions, lines, instructions and branches
+reached (core's included), the branches never taken, and each source file
+with `+` on the lines that ran. `--format html` writes an HTML report;
+`--fail-under <P>` exits 1 when your files' line coverage is under P%.
 
 ## Profiling and benchmarks
 
@@ -259,7 +246,9 @@ A program that finishes in under a millisecond has nothing to show
 (`profile: no samples`). `docs/reference/tool.md` also documents a
 sampling profiler built into Linux programs made by `fid emit`: run them
 with `FID_PROF=1` for a table of functions by self and total samples on
-stderr at exit.
+stderr at exit. To sample a program that is already running,
+`fid profile --pid <pid>` attaches to it
+([debugging-and-profiling.md](../guides/debugging-and-profiling.md)).
 
 `fid bench app.fd -n 10` builds the program through `fid ccompile` (with
 `CC` when it is set, else the default C compiler) and times `n` runs.
@@ -309,13 +298,6 @@ NAME                  TYPE     SOURCE
 lefty  path  ../lefty
 ```
 
-**Verified on Windows, Linux and macOS.** The 0.8.0-unstable build had
-real Windows bugs (a directory pact reported missing, a file pact
-installed without its `.fd` extension, `ark lock` writing 0 pacts);
-they are fixed, and the four ark test suites (paths, features,
-projects, registry — 283 checks) run green on Windows and in CI on
-Linux and macOS.
-
 Pacts also come from an index, like crates: [pledgeandgrow/pacts](https://github.com/pledgeandgrow/pacts).
 
 ```bash
@@ -350,13 +332,13 @@ signature help, parameter-name hints — and its known gaps. Point your
 editor's generic LSP client at `fid lsp` for `.fd` files; if it
 misbehaves, `fid check` on save gives you the same diagnostics.
 
-## Newer commands
+## More commands
 
-Builds from mid-November 2026 on add `fid fix` (apply the compiler's
-suggested fixes: `val` to `var`, a narrowing `as`, a misspelt name, an
-unused import) and `fid fuzz` (run a test file's `fuzz_*` targets on
-generated inputs). If `fid` without arguments doesn't list them, your
-build predates them.
+`fid fix` applies the compiler's suggested fixes (`val` to `var`, a
+narrowing `as`, a misspelt name, an unused import), `fid fuzz` runs a test
+file's `fuzz_*` targets on generated inputs
+([fuzzing.md](../guides/fuzzing.md)), `fid explain-error E044` explains an
+error code, and `fid debug` steps through a program in the interpreter.
 
 ## Common mistakes
 
@@ -372,8 +354,8 @@ build predates them.
   `a test file holds only fn test_*(), fn bench_*() and fn fuzz_*(data: Vec<u8>)`.
 - **Benchmarking `fid run`.** It is an interpreter. Use `emit` or
   `ccompile` for anything timed.
-- **Running `fmt` on uncommitted work.** It rewrites in place; check the
-  diff.
+- **Running `fmt -w` on uncommitted work.** It rewrites in place; check
+  the diff.
 - **Lint noise about `test_*` functions.** Expected; lint test files
   separately or ignore those lines.
 - **Two `fid` builds at once on a small machine.** A self-hosted

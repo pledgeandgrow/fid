@@ -236,7 +236,7 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       Progress Dec 2: `stdlib/blas.fd`'s Fides fallback now copies A/B once
       into compact packed 4-row/4-column raw-f32 panels and runs a 4x4
       register-blocked micro-kernel over those contiguous streams. Exact
-      oracle tests still pass (352 cases). `docs/perf/blas-2026-12-02.md`:
+      oracle tests still pass (352 cases). `docs/archive/perf/blas-2026-12-02.md`:
       11 ms at N=256 (about 3.05 GFLOP/s) and 82 ms at N=512 (about 3.27),
       roughly 13-19x the documented Nov 28 fallback. Open and structural:
       NumPy/OpenBLAS is still about 30x faster here; Vec<f32> is not compact
@@ -391,7 +391,7 @@ PyTorch, and the GEMM is within 2 times OpenBLAS.
       parity. Verified after the final lookup refactor and loader preflight
       on Qwen2.5-0.5B-Instruct: 43.91 s load, 3,354.5 MiB peak working set
       and 2,497.1 MiB peak private bytes (see
-      `docs/perf/llm-arena-qwen25-0.5b.md`; HNSW and other builds were active).
+      `docs/benchmarks.md`; HNSW and other builds were active).
       Safetensors layer lookup
       compares names without constructing per-layer strings;
       `fid explain --alloc` reports five static loader sites, with the

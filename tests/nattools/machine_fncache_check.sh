@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SP6 (docs/roadmap/llvm-roadmap.md; docs/reference/native-fncache.md): the
+# SP6 (docs/roadmap/llvm-roadmap.md; docs/reference/architecture.md): the
 # per-function native cache of the machine layer (compiler/nat_ir.fd CS6)
 # on by default, with struct results in registers (ng_rr_plan) and RISC-V
 # short calls under it, and hits that hold when what they call changes.

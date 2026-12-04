@@ -1,18 +1,20 @@
-# Optimization: size, speed and debuggability
+# Optimization
 
-What `fid` does to make a program small or fast, what it gives up for
-that, and how to turn each part off. Optimisation roadmap OM90. The
-switches named here are all listed in
-[docs/verification/kill-switches.md](../verification/kill-switches.md); the
-commands in [tool.md](tool.md).
+What `fid` does to make a program small or fast: the build modes, the IR
+optimizer (compiler/iropt.fd, iropt_me.fd, ssa.fd, rules.fd, egraph.fd),
+the language facts it relies on, loop vectorization, and how to turn each
+part off. Where the optimizer sits in the pipeline:
+[architecture.md](architecture.md). Every switch named here is listed in
+[kill-switches.md](../verification/kill-switches.md); the commands in
+[tool.md](tool.md). The machine layer's own passes (register allocation,
+selection, layout) are in [machine-layer.md](machine-layer.md).
 
 The examples are steps for `scripts/guide-check.py`:
 
     python scripts/guide-check.py --fid release/fid.exe --guide docs/reference/optimization.md
 
 runs each `fid` block in a fresh directory and compares what it prints with
-the "Output:" block after it. (Written Dec 4; the checker has not run on
-this page yet.)
+the "Output:" block after it.
 
 ## 1. The modes
 
@@ -21,7 +23,7 @@ trade something for something.
 
 | Mode | Command | Fides mid-end | C compiler | Native code | Gives up |
 |------|---------|---------------|------------|-------------|----------|
-| default | `fid ccompile f.fd -o f` / `fid emit f.fd -o f` | on | `-O2` | optimized | nothing: exact panic traces stay |
+| default | `fid ccompile f.fd -o f` / `fid emit f.fd -o f` | on (native paths; the C path has none) | `-O2` | optimized | nothing: exact panic traces stay |
 | debug | `--debug` | off (no iropt, rules or e-graph: SP13) | `-O0` | default code generation | speed of the program; builds fastest |
 | size | `--size` | on, unrolling off | `-Os`, sections and linker GC | no loop alignment, no inline vector bodies (TG19) | some speed; outside profiling (below) |
 | debug info | `-g` (with any mode) | on, named slots kept (OM134) | as the mode says | DWARF / PDB; a panic prints the failing frame's values (CE8) | some size |
@@ -49,12 +51,8 @@ neither what a program prints nor its panics:
   after an exact compare (FC16), and generic instances share one body when
   their code is the same (mono).
 - **Checks the compiler can prove.** A bounds or overflow check the range
-  facts prove cannot fail is removed (compiler/checks.fd). The others
-  stay in every mode: there is no unchecked mode.
-
-What reachability cut in hello (generated C, OM40, Dec 1): 2,446,106
-bytes and 76,849 lines before, 1,130,141 bytes and 34,142 lines after;
-147 logical trace frames, was 447.
+  facts prove cannot fail is removed (compiler/checks.fd, section 7). The
+  others stay in every mode: there is no unchecked mode.
 
 ## 3. Panics and traces
 
@@ -84,8 +82,8 @@ checker counts a non-zero exit as a failed step.)
 
 - `-g` adds each frame's local values to the trace on the native paths
   (CE8; `emit -g` on pe_ir, the Linux targets and `--nat`).
-- What a panic prints does not depend on the mode yet: a compact or
-  minimal panic mode for size (OM75, OM76) is planned, not built.
+- What a panic prints does not depend on the mode: a compact or minimal
+  panic mode for size (OM75, OM76) is planned, not built.
 
 ## 4. Size
 
@@ -141,30 +139,233 @@ hosted program's C unless it calls one (OM47).
 The default mode is the fast one. Beyond it:
 
 - **Profile-guided builds.** `fid run --profile f.fd` records which
-  branches and blocks run; `fid emit f.fd --profile-use <profile>` lays
-  out the cold ones last (PGO; `FID_NAT_OFF=pgolayout` turns that off).
+  branches and blocks run (compiler/pgo.fd); `fid emit f.fd --profile-use
+  <profile>` lays out the cold ones last and weighs inlining by it
+  (`FID_NAT_OFF=pgolayout`, `FID_IROPT_OFF=inlinepgo` turn those off).
 - **The target CPU.** `--cpu x86-64-v3|x86-64-v4` lets the machine layer
-  use BMI1 and wider vectors; `--cpu cortex-m3|m4|m7` on the Thumb targets
-  (floats there are FC13).
-- **`@simd`** on a loop asks for vectorization with relaxed cost limits
-  ([simd-annotation.md](simd-annotation.md)).
+  use BMI1 and wider vectors; `--cpu cortex-m3|m4|m7` on the Thumb targets.
+- **`@simd`** on a function asks for vectorization with relaxed cost
+  limits ([simd-annotation.md](simd-annotation.md)).
 - `fid explain f.fd [name]` prints which checks the optimizer removed and
   which it kept, and why (CP3); `fid explain f.fd --alloc` where a
   function allocates (CP2); `fid lint --perf` quadratic patterns in loops
   (CP9).
 
-## 6. Escape hatches
+## 6. The IR optimizer
+
+The mid-end runs on the native paths only: pe_ir (`fid emit` on Windows)
+runs `iropt_native`; the machine layer runs `iropt_native`, then
+`rules_run` (rules.fd) and `egraph_run` (egraph.fd); `fid wasm` runs
+`iropt_native_wasm` (inline2 and unroll off unless `FID_IROPT_ON` names
+them). `FID_PE_RULES=1` adds the rules and the e-graph on pe_ir. The C
+path runs none of it. Every pass keeps the program's meaning; when in
+doubt it does nothing. Only functions `main` reaches are optimized
+(`midreach`).
+
+### Order (`iropt_native`)
+
+1. **Module passes before inlining:** `closuredevirt` (a closure call on a
+   known environment becomes a direct call), `hofspec` (higher-order
+   functions cloned per closure), `dynspec` (a function cloned per
+   concrete type of a `dyn` argument), `fielddevirt` (a trait or closure
+   call on a field every store of which stores one target), then the
+   opt-in `soleown` / `vecsroa`.
+2. **Inlining:** `inline` (small single-block callees, up to
+   `IRO_INLINE_MAX` instructions), then `inline2` (bottom-up across
+   functions; when it is off, `inlineclo` inlines once-called closures).
+3. **Whole-program passes** (need `main`): the internal calling
+   convention is marked (`iro_conv_mark`, [register-allocation.md](register-allocation.md#argument-registers-ra7-ra3));
+   `envtrim` (unused `__env` parameters dropped), `ipcp` (opt-in),
+   `spec` (hot constant arguments get specialized clones), `gconst`
+   (never-written globals fold to their initializer), `paramrange` /
+   `retrange` (section 7, LF10), the effect masks (`licmcall`,
+   `quietcall`, `guardcall`, `nowritecall`) and `lendref` (section 7,
+   LF2).
+4. **Per function**, on what `main` reaches: iropt_me's restructuring
+   passes (`sra`, `loops`, `unroll`, `loadhoist`, `licmguard`, `forward`,
+   `matchfacts`, `vecdata`, `ssa` + `ssaexit`, `linear`, `placefwd`, ...),
+   then `fold`, `simplify`, `branchfold`, `branchfacts`, `sccp`,
+   `promote` (retired where `ssa` runs), `devirt`, `closuredevirt`, `dse`,
+   dead calls, `dce`, `dalloca`, `tailcall`, `gvn`, `tagcse`, `licm`,
+   `iv`, `version` (loop versioning) and `rotate`.
+5. **After:** `icf` (functions with the same IR called through the first),
+   `deadf` (functions and globals optimization made unreachable),
+   `vsafecall` (functions that leave every Vec of their caller as it was,
+   for the backend's counted-loop proof) and the library-facts file.
+
+`FID_IROPT_STATS=1` prints counts per pass (`=order`: the order they ran);
+`fid emit --time` the time per pass.
+
+### Defaults
+
+On by default: every iropt.fd pass named above except the opt-in ones,
+and iropt_me.fd's `IME_DEFAULT_ON` list (`loops`, `sra`, `loadhoist`,
+`forward`, `matchfacts`, `inline2`, `inlineclo`, `lendref`, `unroll`,
+`linear`, `placefwd`, `vecalias`, `version`, `ssa`, `ssaexit`,
+`licmguard`, `vecdata`). `FID_IROPT_OFF=<a,b>` (or `--no-pass=<a,b>`)
+turns any of them off.
+
+Opt-in, on only when `FID_IROPT_ON=<a,b>` (or `all`) names them:
+`switch`, `ivsr`, `rotate`, `branchfold`, `ipcp`, `simplify`, `soleown`,
+`vecsroa` and a named `promote`. An opt-in pass is unfinished work: it
+graduates under the checklist of section 7 or is retired. Why some stayed
+off: [miscompile-log.md](../verification/miscompile-log.md) (M9 ipcp and
+`&mut Vec`, M10 dead-function elimination and runtime aliases, M11
+envtrim).
+
+### Rules and the e-graph (machine layer)
+
+- **rules.fd**: integer rewrite rules kept as data (`ru_rules`), each
+  proved by z3 (`fid test-rules --smt`, `scripts/rules-smt.sh`);
+  `FID_RULES_OFF=<index>,...|all` turns single rules off. `purecse`
+  merges calls to pure and read-only functions under dominance and write
+  barriers (`ru_pure_cse`, using `iro_effect_masks`: each function's
+  effects joined with its callees'); `readcse` extends it to reads.
+  `FID_RULE_STATS=1` counts hits. Switches: `FID_NAT_OFF=rules,purecse,readcse`.
+- **egraph.fd**: store-to-load forwarding for locals (`forward`), an
+  e-graph over each function's pure values with placement (`egplace`)
+  and the side-effect skeleton (`egskel`). `FID_EGRAPH_OFF=<family>,...`
+  turns rule families off; `FID_EGRAPH_STATS=1` counts. Switches:
+  `FID_NAT_OFF=egraph,forward,egskel,egplace`.
+
+### The pass memo and library facts
+
+- **Memo** (`FID_IROCACHE`, on by default for `fid emit -o <output>`): a
+  function whose IR, the IR of everything it calls and the switches match
+  an earlier build gets what the passes made of it then. Off with
+  `FID_IROPT_STATS`, `--validate`, remarks, a profile or
+  `FID_LIBFACTS_IN`; `FID_IROCACHE_VERIFY` runs the passes anyway and
+  compares.
+- **Library facts** (WP20): `FID_LIBFACTS=<path>` writes
+
+  ```text
+  # fid-facts 1
+  fn <name> params=<N> effects=<csv> [conv=internal] [@crashfree] ...
+  ext <name> mask=<clobber-bitset> size=<bytes>
+  ```
+
+  (`fn` lines from iropt.fd, `ext` lines from the machine layer).
+  `FID_LIBFACTS_IN=<path>` reads one: `fn` effects let the rules merge
+  calls to functions outside the module, `ext` masks feed IPRA. A file
+  without the version header is rejected whole.
+
+## 7. Language facts the optimizer uses
+
+Fides promises things C does not: a reference cannot escape, a value has
+one owner, a counted loop's index is in bounds. Each fact below says what
+the optimizer assumes, which rule makes it true, where the code is, and
+the test that fails if the rule stops holding. A fact is listed only once
+its rule exists (llvm-roadmap Track LF). The governing invariant — a
+check disappears only through a proved fact — is
+[the safe-fast contract](safety-rules.md#the-safe-fast-contract).
+
+| Fact | Guaranteed by | Used in | Breaks |
+|------|---------------|---------|--------|
+| A reference never outlives its target and is never stored, returned from a local or sent to a task (LF2) | the escape check, `escape.fd` | reasoning about loads through references | `test_escape_*_fail.fd`, `test_free_escape.fd` |
+| `v.get(i)` / `v.set(i, x)` inside `while i < v.len()` or `for i in 0..v.len()` is in bounds (LF7) | the counted-loop analysis, `checks.fd` `peir_counted_loop` | bounds checks dropped (C, native) | `test_counted_loop.fd` |
+| An add, sub or mul whose operands' ranges keep the result inside i64 cannot overflow (LF8) | integer ranges, `checks.fd` `peir_range_ops` | overflow checks dropped (C, native) | `test_opt_ranges.fd`, `test_opt_ranges_pop_fail.fd` |
+| Inside a block entered only from a branch on `x < n`, `x <= n - 1`; the fact holds through single-entry jumps, through unrelated branches, and after a join all of whose ways in carry a fact on the same value (LF9) | `checks.fd` `peir_range_refine`, `peir_range_scan`, `peir_edge_fact`, `peir_join_fact` (a store to the local ends its fact) | as LF8 (`FID_IROPT_OFF=rangejoin`: no join facts) | `test_opt_ranges.fd`, `test_midend_range_join.fd`, `test_midend_range_join_fail.fd` |
+| A widened `u8`/`i16`/... value lies in its type's range (LF12) | `checks.fd` `peir_type_range` | as LF8 | `test_opt_ranges.fd` |
+| A Vec only ever filled with `Vec::filled(n, x)` and never shortened has at least `n` elements (LF8) | `checks.fd` `peir_filled_vecs` / `peir_filled_lengths` | bounds checks dropped | `test_vec_filled.fd`, `bench/fides/sieve.fd` |
+| A value has one owner, dropped at its scope's end; reading borrows (LF15) | the ownership lowering, `lower.fd` "Ownership" | a share or count immediately undone is not made: dup-drop pairs, Vecs or maps shared only to be read, across blocks, joins and loops for read-only copies (`LOWER_CANCEL_*`; [rc-cancel.md](rc-cancel.md)) | `tests/leaks/*.fd` (`scripts/leak-check.sh`), `tests/rc_cancel/check.sh` |
+| A string variable only ever assigned literals holds nothing counted (LF17) | literals are `[P_STR_STATIC][len]`; `Str_dup`/`Str_drop` leave them alone | its counts and drop removed (`LOWER_LITERAL_SLOTS`) | `tests/leaks/ownership.fd` |
+| A local Vec whose value only reaches core's Vec functions never leaves its function (LF13) | every keep of a Vec goes through `Vec_share`; the pass checks every store and use of the slot (`lw_rc_stack_vecs_fn`) | its header lives on the stack (`LOWER_STACK_VECS`) | `test_vec_filled.fd`, `tests/leaks/value_semantics.fd` |
+| A `@constant_time` function's code is checked by the backend (LF18) | `pe_ir.fd` `peir_ct_check`, `nat_ir.fd` `ng_ct_check` | iropt never inlines a `@constant_time` function into one without the annotation and never lowers switches in one | `test_midend_ct_inline.fd`, `test_constant_time_*_fail.fd` |
+| A `@zeroize` local's clearing store is kept (LF19) | the lowering emits it at scope exit; `dse` never touches `zeroize_locals`; rules and the e-graph never remove a store | dead-store elimination skips it | `test_return_order.fd` |
+| A call to a function that, with everything it calls, reads, writes, allocates and prints nothing gives the same value for the same arguments (WP9, OP25) | computed from the IR, not trusted from annotations: `iro_effect_masks` (a fixpoint over the call graph) | merged under dominance (`ru_pure_cse`); moved out of a loop's header when only quiet instructions precede it (`FID_IROPT_OFF=licmcall`) | `test_midend_effects_deep.fd`, `test_midend_licm_header.fd`, `test_midend_licm_header_fail.fd` |
+| A place behind a `&mut` parameter is reached through no other live name; a `&` parameter's place is never written (LF1); what a parameter refers to is never one of the function's own locals (LF2); a local whose address only reaches loads, stores, field addresses or calls that lend it onward overlaps nothing else (`lendref`) | the borrow checker and the escape check; the lowering marks reference parameters (`borrow_kind`). An unmarked pointer parameter is unknown (kind 0): a raw pointer carries no borrow rule | the alias query `ime_addr` / `ime_may_alias`: `loadhoist`, `forward`, `matchfacts`, `linear`, `dse`; `vecalias` extends it to an owned `Vec<i64>`'s buffer (LF3) | `tests/tooling/lendref-check.sh`, `tests/tooling/vecalias-check.sh` |
+| In a function only direct internal calls reach, an i64 parameter starts at the join of its arguments' ranges, and its i64 result at the join of its returns' (LF10) | whole-program visibility: `checks.fd` `peir_note_param_ranges`, `peir_ret_join` (two rounds, sound for recursion) | range analysis as LF8 (`FID_IROPT_OFF=paramrange`, `retrange`) | `test_midend_range_args.fd`, `test_midend_param_range_fail.fd`, `tests/tooling/param-range-check.sh` |
+| A versioned loop's fast copy needs one bounds test before the loop (LF11, ME25) | `checks.fd` `peir_entry_guard`, `iropt.fd` `iro_version`; the Vec's slot must not be re-stored between its `len` and the loop | bounds checks hoisted in the fast copy (`FID_IROPT_OFF=version`) | `tests/tooling/version-default-check.sh`, `test_version_negstart_fail.fd` |
+
+**Adding a fact:** the rule comes first (a check that rejects programs
+breaking it, or a lowering that makes it true by construction); then a
+test that fails when the rule is broken; then a switch to turn the use off
+(`LOWER_*`, `FID_IROPT_OFF`, `FID_NAT_OFF`).
+
+**Graduating a pass to on by default** needs all of: a positive and a
+negative test; its kill switch here and in kill-switches.md; the full
+suite with the pass on and off, compared test by test on every backend
+that runs it; the leak gate and the checked-alloc programs unchanged; a
+before/after row in [docs/benchmarks.md](../benchmarks.md) on the work
+set (no measurable gain: it stays off, with the reason recorded); every
+miscompile it ever caused in the miscompile log with a regression test.
+
+**Not carried yet:** relational facts through function boundaries (`i <
+v.len()` of a parameter Vec: LF10 carries intervals only); range facts
+that need a relation over a back edge (the sieve's `m < n`);
+interprocedural check hoisting.
+
+## 8. Loop vectorization
+
+The machine layer (`emit` for Linux, macOS and `--nat`; nat_ir.fd section
+"OP22", `ng_vz_*`) turns counted loops over `Vec<i64>` / `Vec<f64>`
+elements into a vector loop followed by the original loop for the
+iterations left over, using the vector MIR of
+[machine-layer.md](machine-layer.md#vector-operations-tg11-op21). `fid run`, the C path and pe_ir do not
+vectorize.
+
+```fid
+fn saxpy(y: & mut Vec<f64>, x: Vec<f64>, k: f64) {
+    for i in 0..x.len() {
+        y.set(i, k * x.get(i) + y.get(i));
+    }
+}
+```
+
+A loop is taken when its header compares an `i64` counter `i < n`
+(signed, `n` invariant) and its body (one to four blocks in a chain)
+holds only: element reads `v.get(i)` of Vecs that do not change in the
+loop; lane arithmetic on them and on invariants (`f64` `+ - * /`; `i64`
+`& | ^`, and `+ -` only where they wrap: a `@wrapping` function, or
+checks.fd proved no overflow); element writes `v.set(i, x)` after every
+read; at most one reduction `s = s op lane` into an `i64` local (`^ | &`
+or a wrapping `+`; never an `f64` sum, whose rounding would change); and
+`i = i + 1`. Every access is at index `i`, so iterations never touch the
+same element, even when two Vecs are one.
+
+Left alone: a checked `i64` `+`/`-` (except under `@simd`, which takes
+them after a run-time pre-scan and unrolls twice), an `f64` accumulator,
+a read after a write, the counter in the arithmetic, an index other than
+`i`, a call other than the element accesses and `Vec_len`, more than 16
+live vector values.
+
+Before the vector loop, run-time checks (`i >= 0`, `n >= lanes`, each
+Vec of 8-byte words with length at least `n`, each written Vec unshared
+and owning no elements) send the loop down the scalar path when one
+fails; when they hold, no iteration can fail a bounds check. Vectors are
+16 bytes (SSE2, NEON, RVV with `--cpu rv64gcv` or `rva23u64`), 32 bytes
+under AVX2 (`--cpu x86-64-v3|v4`) unless the loop has a reduction. The
+vectorizer assigns its own four vector registers; a loop needing more
+keeps values in frame slots (`FID_NAT_OFF=vzspill`: such a loop stays
+scalar).
+
+- `FID_NAT_OFF=vectorize`: no loop is vectorized (`simd` is the simd
+  module's intrinsics, not this).
+- `fid emit <file> --stats` or `FID_NAT_ON=vzdump`: one `[vectorize]`
+  line per counted loop on stderr, taken or not, with the reason.
+- `FID_NAT_DUMP=<fn>`: the machine IR, with `vld`, `vbin`, `vst`,
+  `vsplat`, `vlane`, `vend`.
+- Tests: tests/bootstrap/test_vectorize.fd; tests/nattools/vectorize_check.sh,
+  vectorize_spill_check.sh, vectorize_bench.sh.
+
+Not done: an allocator-assigned vector register class; reductions under
+AVX2; `f64` reductions (only with a reassociation flag); integer `*`;
+`f32` lanes; strides and offsets other than `i`; counters stepping by
+more than 1; conditions in the body; vectorization on pe_ir and C.
+
+## 9. Escape hatches
 
 When an optimization is suspected, turn it off and compare. Each switch
 changes the output of the compiler only, never the meaning of the program,
 so a different result is a bug in the switched-off part
-(docs/verification/miscompile-log.md says how to file it).
+([miscompile-log.md](../verification/miscompile-log.md) says how to file
+it).
 
 | To get | Use |
 |--------|-----|
 | no mid-end at all | `--debug` (or `--no-opt` on `emit`) |
 | one mid-end pass off | `--no-pass=<name>` or `FID_IROPT_OFF=<name>` (e.g. `inline`, `licm`, `promote`, `rangejoin`) |
-| one machine-layer pass off | `FID_NAT_OFF=<name>` (e.g. `split`, `coalesce`, `fold`, `fregs`) |
+| one machine-layer pass off | `FID_NAT_OFF=<name>` (e.g. `split`, `coalesce`, `fold`, `fregs`, `vectorize`, `rules`, `egraph`) |
 | one pe_ir pass off | `FID_PE_OFF=<name>` (e.g. `ra`, `tail`, `layout`) |
 | every function lowered, not only the reachable | `FID_LOWER_ALL=1` |
 | whole-program C (no pruning) | `FID_C_PRUNE=0`, `FID_C_REACH=0` |
@@ -176,7 +377,7 @@ so a different result is a bug in the switched-off part
 The pruning switches are part of the build cache's key, so switching one
 does not reuse a build made without it.
 
-## 7. Dynamic lookup
+## 10. Dynamic lookup
 
 A function is reachable when a call names it. A function reached only by
 its name at run time (a string given to a lookup) is not: pruning removes
@@ -189,7 +390,7 @@ it. A program that looks functions up by name must keep them:
 A missing callee is a build error that names the function and the edge
 that was expected (OM114), not a wrong result at run time.
 
-## 8. Limitations
+## 11. Limitations
 
 - There is no single `-O` level for the Fides mid-end apart from
   `--debug` (OM82); its passes are switched one by one.
@@ -197,8 +398,47 @@ that was expected (OM114), not a wrong result at run time.
   --inc`): a whole-program build already sees everything (OM83).
 - The C path runs no IR optimizer: the C compiler optimizes it.
 - Panic detail is the same in every mode (OM75, OM76 not built).
-- Several parts of section 4 and the C switches of section 6
-  (`FID_C_REGISTER_ALL`, the `--size` profiling cut, the dropped-function
-  list) were written on Dec 4 and had not been built or run when this page
-  was written: see each goal's entry in
-  docs/roadmap/optimisation-roadmap.md for its state.
+- `FID_C_REGISTER_ALL`, the `--size` profiling cut and the dropped-function
+  list are recent: see their entries in
+  docs/roadmap/optimisation-roadmap.md for their state.
+
+## 12. Locals on the stack (LF13)
+
+A value that never leaves its function does not need the heap. After
+ownership has placed every drop, the lowering (`compiler/lower.fd`) moves four
+kinds of local onto the stack. A value qualifies only if every use of it, and
+of its slot, is one the pass knows to be safe (anything else, such as a store
+elsewhere, a return, a copy or an unknown call, leaves it on the heap: a miss
+costs speed, never correctness). Each pass needs core's entry points in the
+"Creation" column; with one missing, it does nothing.
+
+| What | Pass | Creation | Drop | Switch |
+|------|------|----------|------|--------|
+| Vec header (40 bytes) | `lw_rc_stack_vecs_fn` | `Vec_init_typed`, `Vec_init_filled` | `Vec_drop_inplace` | `LOWER_STACK_VECS` |
+| `Vec::filled(n, x)` buffer too | `lw_rc_vbuf_fits`, `lw_rc_stack_vbuf_rewrite` | `Vec_init_filled_at` | `Vec_drop_stackbuf` | `LOWER_STACK_VBUFS` |
+| `a + b` string | `lw_rc_stack_strs_fn` | `Str_concat_into` | unchanged | `LOWER_STACK_STRS` |
+| Box block | `lw_rc_stack_boxes_fn` | stack area | `__p_mem_drop` | `LOWER_STACK_BOXES` |
+
+- **Vec headers.** A local `Vec` whose value reaches only core's `Vec_*`
+  functions (argument 1), `p_vec_*` builtins (argument 0), or parameters of
+  the program's functions that do the same (`lw_rc_header_safe_params`)
+  keeps its header in 5 stack words; the buffer stays on the heap.
+  `Vec_drop_inplace` frees the buffer and clears the header.
+- **`Vec::filled` buffers.** Also on the stack when `n` is a constant above
+  0, the elements are plain one-word values fitting in 512 bytes
+  (`LOWER_STACK_VBUF_MAX`), and every load from the slot goes to an in-place
+  reader (`Vec_get/set/len/is_empty/contains/first/last/capacity/reverse/
+  to_str/clone`, `p_vec_get/len/is_empty`) or the drop. Such a buffer never
+  grows, is never shared or freed; `Vec_drop_stackbuf` wipes it when
+  sensitive.
+- **Strings.** `var s = a + b` is built in a 128-byte stack area by
+  `Str_concat_into` with a literal's header; longer than 111 bytes, or with
+  `a`/`b` in the same area, it is a counted heap string as before. The local
+  may only be read (printed, passed to the `str_*` readers, an operand of
+  another `+`) or dropped; at most 4 per function.
+
+Checks: `dump-c tests/bootstrap/test_stack_str.fd | grep -c "Str_concat_into((void"`,
+the same for `test_stack_vbuf.fd` and `Vec_init_filled_at((void`;
+`fid run tests/selfhost/test_stack_lower.fd`;
+`scripts/leak-check.sh $FID tests/leaks/stack_vbuf_str.fd`. Output never
+changes whether a value is on the stack or not.

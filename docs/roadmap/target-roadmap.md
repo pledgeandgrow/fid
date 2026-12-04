@@ -194,7 +194,7 @@
 ## C. WASM native to tier 1, WASI preview 2, the browser (XT28-XT42)
 
 - [ ] XT29. Green tasks that interleave on WASM (L): today tasks run to
-      their end when entered (docs/reference/interp-tasks.md); stack
+      their end when entered (docs/reference/tasks.md); stack
       switching through asyncify-style transformation or the stack-switching
       proposal, so channels between tasks work.
       Its test: test_tasks (from XT28, Dec 4), which times out on

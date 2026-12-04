@@ -33,8 +33,8 @@ stops it: `http.fd` stops accepting and lets open connections finish.
 One response without a network, for checking a page:
 
 ```bash
-./site.exe --get /docs/cookbook.html
-MSYS_NO_PATHCONV=1 ./site.exe --get /docs/cookbook.html   # in Git Bash, which
+./site.exe --get /docs/guides/cookbook.html
+MSYS_NO_PATHCONV=1 ./site.exe --get /docs/guides/cookbook.html   # in Git Bash, which
                                                           # rewrites /paths
 ```
 
@@ -45,7 +45,7 @@ MSYS_NO_PATHCONV=1 ./site.exe --get /docs/cookbook.html   # in Git Bash, which
 ```
 
 writes every page, `style.css`, the logo, `404.html` and `.nojekyll` to
-`_site/` (50 files, 2.2 MB, in 1.5 s on Nov 15). Every link between pages is
+`_site/`. Every link between pages is
 relative, so the directory works at any URL path; `--base` is only for
 `404.html`, which GitHub Pages shows for a path of any depth and so links
 from the site's root (`/fid/` for `pledgeandgrow.github.io/fid/`, `/` by
@@ -94,7 +94,7 @@ indented code blocks.
 
 ## Limits
 
-- Memory: the server uses `http_serve_scoped` (known-bugs 2g.35 is fixed):
+- Memory: the server uses `http_serve_scoped`:
   each request's strings and its response are freed after the response,
   so memory stays flat (tests/tooling/site-memory-check.sh; `http_serve`
   kept about 130 KB per request of the largest page).

@@ -18,7 +18,7 @@
 # from process creation to the first byte on stdout
 # (bench/coldstart/first_byte.py), after one warm-up run. A response that
 # differs from the C one is reported as WRONG. Results go to stdout as a
-# markdown table; record them in docs/perf/serverless-coldstart.md.
+# markdown table; record them in docs/benchmarks.md.
 # Exit 0 when every build answered as the C handler does.
 set -u
 cd "$(dirname "$0")" || exit 1

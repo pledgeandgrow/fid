@@ -96,8 +96,7 @@ fn check(x: i64) -> i64 !Diverge {
 ```
 
 `greet` declares `Alloc` because `"hello, " + name` builds a new string.
-Since Nov 19 (known-bugs 2g.65) `Alloc` is inferred from string `+`,
-f-strings, `Vec::new`, `push` and the other `Vec` and `HashMap` methods,
+`Alloc` is inferred from string `+`, f-strings, `Vec::new`, `push` and the other `Vec` and `HashMap` methods,
 so a `!{}` function builds no Vecs or strings. `@no-alloc` (below) says
 the same as an annotation.
 
@@ -175,19 +174,20 @@ As soon as any import has a `with` clause the whole program is in
 error. Grant only `{ IO }` above and the `file_read` call is rejected:
 
 ```
-error: Capability error: 'file_read()' requires 'FS' capability (not granted to module 'main')
+error[E090]: Capability error: 'file_read()' requires 'FS' capability (not granted to module 'main') (line 5)
 ```
 
-(followed today by the same complaint about calls inside `stdlib/file.fd`
+(followed by the same complaint about calls inside `stdlib/file.fd`
 itself: grant the module what it needs.)
 
 The checked capabilities are `IO` (the print functions), `FS`
 (`read_file`, `write_file`, `file_open`, `file_read`, `file_write`), `Net`
 (`http_get`, `http_post`, `socket_*`), `Spawn` (`spawn`, `exec`,
-`system`) and `Alloc` (`p_malloc`, `p_free`, arena save/restore). The
-check is **per call, by name**: it does not follow the call graph, so a
-helper of yours that prints is not itself flagged. Treat capabilities as a
-coarse fence, and effects as the precise tool.
+`system`) and `Alloc` (`p_malloc`, `p_free`, arena save/restore). A call
+to a function of your own that reaches one of them is reported too, with
+the path (`'save_report()' requires 'FS' capability, reached through
+save_report -> file_write -> p_file_write`). Treat capabilities as a fence
+around modules, and effects as the precise tool for functions.
 
 ## sandbox: run code with nothing granted
 

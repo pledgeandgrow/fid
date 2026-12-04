@@ -19,7 +19,7 @@
 #    over all functions of the `[stats]` lines' spilled values and reloads
 #    (after RA2, RA3, RA4 and RA7: what the program finally runs with).
 # The markdown table goes to stdout and to $OUT/greedy-bench.md, ready to
-# paste into docs/reference/greedy-allocator.md ("Results").
+# paste into docs/reference/register-allocation.md ("Results").
 set -u
 FID="${1:-release/fid.exe}"
 # (under the repository, gitignored: WSL reaches the Linux images by a

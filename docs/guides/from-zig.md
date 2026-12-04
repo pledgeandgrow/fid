@@ -52,7 +52,8 @@ Not lower-level:
 - No allocator parameterization convention — the runtime's allocator
   is fixed (per-thread free lists); if you need arenas, `use arena;`
   explicitly.
-- References can't escape (no storing `&T`), which Zig would never
+- References can't outlive what they borrow (no `&T` in a `Vec`; a
+  struct holds one only with a lifetime parameter), which Zig would never
   restrict. Indices and owned containers are the idiom.
 
 ## Generics

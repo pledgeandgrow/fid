@@ -1,6 +1,6 @@
 # 0008: Contiguous data
 
-- **Status:** proposed
+- **Status:** proposed; part 1 (`Vec<E..>` variant streams, `tests/bootstrap/test_vec_variant_stream.fd`) is in the parser and lowering, parts 2 and 3 are not written.
 - **Decision:** (pending)
 
 ## Problem

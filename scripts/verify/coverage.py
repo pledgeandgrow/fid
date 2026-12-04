@@ -32,7 +32,7 @@ counters); `--self-test` checks the mapping on a made-up module.
 
 --report-only re-reads the merged bitmap (<out>/merged.cov) without
 running anything. --record <file.md> appends the report, dated, to a
-results file (VF8: docs/verification/vf8-coverage.md). --sources a.fd,b.fd
+results file (VF8: docs/archive/verification/vf8-coverage.md). --sources a.fd,b.fd
 adds source files whose functions the map may name (a test program, for
 tests/tooling/vf8-coverage-check.sh). Mode `dump-c` runs the C generator
 without the C compiler; `cmd:<command>[+<arg>...]` runs any other command

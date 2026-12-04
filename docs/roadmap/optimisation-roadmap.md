@@ -1201,7 +1201,7 @@ without a documented reason is also not done.
       bundle suitable for `docs/verification/miscompile-log.md`.
       Dec 4 (written; one real run): OM94's one command is
       scripts/miscompile-triage.py (documented in
-      docs/verification/triage.md). It builds and runs a program with
+      docs/verification/miscompile-log.md). It builds and runs a program with
       one layer, then one pass, off at a time: front-end shortcuts
       (FID_MONO_FULL, FID_CT_FULL, FID_OWN_MOVE_OFF ...), reachability,
       every default-on iropt pass, rules and e-graph families,
@@ -1756,7 +1756,7 @@ Generated C still uses generic word representations in many places because the r
       Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): test_om171_bool_canon prints its expected output on run, ccompile and emit (om42-c-decls-check). The native backends' own bool handling was not changed.
       Dec 4 (written, not yet built or run): the C path's invariant is
       written down once (codegen_c.fd, comment "OM171: the bool invariant",
-      and docs/file-analysis/codegen_c.md): every IR Bool is a C99 `bool`,
+      and docs/archive/file-analysis/codegen_c.md): every IR Bool is a C99 `bool`,
       which holds 0 or 1 whatever is stored; the non-canonical entry points
       are named (a word holding a bool: Vec<bool> elements, thunk and task
       word arguments, a callee whose C result is not `bool`; `as bool` from
@@ -2473,7 +2473,7 @@ be vanity, not engineering.
       Done when: the C of `bench/size/hello` is under 300 KB and its binary
       under 200 KB; the time `zig cc` takes on it is recorded before and
       after.
-      Dec 2, measured only (docs/perf/compile-speed-2026-12-02.md):
+      Dec 2, measured only (docs/archive/perf/compile-speed-2026-12-02.md):
       `release/fid.exe dump-c bench/size/fides/hello.fd` is 2,012,818
       bytes: 1,538,021 of them 1,006 Fides functions (core's, almost all
       unreachable from main: Vec_map, Result_map, HashMap_grow ...), 406,791

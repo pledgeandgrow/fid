@@ -17,7 +17,7 @@ How far to trust it:
   confirmed by building or running a program, except where an entry says so.
   "Confidence" says how sure the reviewer was.
 - **New only.** Entries already in `docs/reference/known-bugs.md` (§2g) or
-  in `docs/file-analysis/` were left out, and so were the bugs fixed in the
+  in `docs/archive/file-analysis/` were left out, and so were the bugs fixed in the
   working tree on Nov 22 (strict string headers, M10 in the stdlib, the
   generic-struct Vec push, the nat `@constant_time` and DLL fixes).
 - **Line numbers** are those of Nov 22 evening; `lower.fd` was being edited
@@ -103,7 +103,7 @@ Status markers as in the other roadmaps: `[ ]` open, `[~]` partly done,
 
 Found on Nov 24 by fifteen review passes over the compiler, the three
 runtimes and the standard library (two rounds; each pass checked its
-findings against this file, known-bugs.md §2g and docs/file-analysis/),
+findings against this file, known-bugs.md §2g and docs/archive/file-analysis/),
 with the self-hosted compiler built that day (release/fid-dev.exe). Unlike
 the Nov 22 review, nearly every entry was confirmed by running a program:
 "Confirmed Nov 24" names how; "Read only" marks the few that were not.

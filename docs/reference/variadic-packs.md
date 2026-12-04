@@ -1,6 +1,6 @@
 # Variadic packs (comptime tuples)
 
-Roadmap L8E. A variadic parameter whose type is a type parameter that types
+A variadic parameter whose type is a type parameter that types
 nothing else is a *pack*: each argument keeps its own type.
 
 ```fid

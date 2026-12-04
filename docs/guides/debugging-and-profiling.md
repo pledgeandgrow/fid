@@ -1,8 +1,8 @@
 # Debugging and Profiling
 
-> Consolidated Nov 22 from debugging-native.md, profiling-a-running-program.md and crash-reports-and-replay.md.
-
----
+Native debug information (DWARF on every target, PDB on Windows), the
+sampling profiler, crash reports and recorded runs. For the interpreter's
+own debugger see `fid debug <file.fd>` (break, step, print).
 
 ## Debugging a native build with gdb or lldb
 
@@ -94,8 +94,7 @@ It is written for `--debug`, `-g` (main.fd sets `g_nat_win_dwarf`),
 `FID_NAT_DWARF=1` or `FID_PE_DEBUG=1`; a plain `--nat` build keeps only its
 COFF symbols, byte for byte as before (`compiler/nat_ir.fd`
 `ng_dbg_win_dwarf`, `ng_dbg_lines_ok`). Visual Studio and WinDbg read PDB
-files, not DWARF: `emit -g` also writes a PDB (`compiler/pdb.fd`,
-[windows-pdb.md](windows-pdb.md)).
+files, not DWARF: `emit -g` also writes a PDB ([below](#pdb-files-for-visual-studio-and-windbg)).
 
 Check: `bash tests/nattools/pe_nat_dwarf_check.sh` (the unit test
 `tests/nattools/pe_nat_dwarf_unit.fd`, then `--nat` builds of
@@ -155,6 +154,39 @@ through the DWARF, comparing it with the test's `// dbg` lines. binutils'
 objdump (native or through WSL) must decode the sections, and gdb and lldb,
 when installed, run the same session as a script.
 
+### PDB files for Visual Studio and WinDbg
+
+Visual Studio, WinDbg and every tool built on dbghelp.dll read a PDB, not
+DWARF. `fid emit prog.fd -g -o prog.exe` (pe_ir, and `--nat`) also writes
+`prog.pdb` (`compiler/pdb.fd`; the driver's `pdb_setup` in
+`compiler/main.fd`):
+
+- `prog.exe` gets an `IMAGE_DEBUG_DIRECTORY` entry of type CODEVIEW (an
+  RSDS record: the PDB's GUID, age 1 and its path), pointed at by data
+  directory 6. Debuggers also look for `prog.pdb` beside the executable.
+- `prog.pdb` is an MSF 7.00 container: the info stream, the DBI stream (one
+  module, its section contribution, the source files, the image's section
+  headers), the module stream (`S_GPROC32` ... `S_END` per function, C13
+  line information from the same rows as the DWARF line table), globals and
+  publics with their hash tables, and the variables: `S_REGREL32` for a
+  frame slot, `S_LOCAL` with a register range for a register, and their
+  types in the TPI stream (base types, `str` as `char *`, structs and
+  pointers to them).
+
+The GUID is a hash of the image, so the same input gives the same image
+and PDB. `FID_PDB=0` writes no PDB (and no debug directory);
+`FID_PDB_OUT=<path>` names the PDB for a backend called outside `fid emit`.
+
+Using it: `windbg prog.exe`, then `bp main`, `g`, `k`, `dv`; or open
+`prog.exe` in Visual Studio (File > Open > Project/Solution) and start
+debugging; or dbghelp's `SymLoadModuleExW`, `SymFromName`,
+`SymGetLineFromAddrW64`.
+
+Checks: `python3 tests/nattools/pe_pdb_check.py --unit|--emit [--nat] --fid $FID`
+(its own MSF reader, dbghelp, and `llvm-pdbutil` when on PATH) and
+`tests/nattools/pe_pdb_locals_check.py` (every variable of
+`test_pe_dbg_vars.fd` read through dbghelp from the PDB alone).
+
 ### What a debugger sees
 
 - **Names as written (CT9).** A method shows as `Point::len2` (its symbol,
@@ -196,9 +228,8 @@ when installed, run the same session as a script.
 - Windows: debug builds of the default backend (`fid emit --debug`, pe_ir)
   and of `--nat` have the DWARF (above); pe_ir's has no lexical scopes (a
   name bound twice is listed twice) and covers the input file's functions
-  only, not methods of `impl` blocks. Visual Studio and WinDbg read PDB
-  files, not DWARF (compiler/pdb.fd, llvm-roadmap DB3). macOS has the full DWARF
-  (above); it has not been tried under lldb on a Mac yet.
+  only, not methods of `impl` blocks. macOS has the full DWARF (above); it
+  has not been tried under lldb on a Mac yet.
 - Only names bound more than once get lexical scopes; a variable whose
   name is unique is listed for the whole function (outside its live range
   it shows as optimized out). A scope is found from the source's braces, so
@@ -207,7 +238,7 @@ when installed, run the same session as a script.
 - Enums show as a struct with `__tag` and `__data0..` members: the variant
   names are not in the IR the machine layer sees.
 - core's and the runtime's functions have no line rows and no variables.
-- A float in a float register (`FID_NAT_ON=fregs`, MI25) has a location
+- A float in a float register (the default; `FID_NAT_OFF=fregs` turns it off) has a location
   when it is an f64; an f32 there shows as optimized out.
 
 ### Unwind tables (DB6)
@@ -281,7 +312,7 @@ still run) and `fid run tests/nattools/eh_frame_unit.fd`.
 `fid profile <file.fd>` builds a program with a sampling profiler, runs it
 and reports where the time went. A service that is already running in
 production cannot be restarted that way. `fid profile --pid` attaches to
-it instead (complaint CO5, competitive SL15):
+it instead:
 
 ```
 fid ccompile service.fd -o service      # any C build; no --profile needed
@@ -371,7 +402,7 @@ message and the trace (innermost call first):
 
 ```
 Crash of ./server
-  build:   fid 1.0.0+dev (C)
+  build:   fid 0.8.8-unstable (C)
   panic:   empty age field
   trace (innermost call first):
     - parse_age
@@ -402,12 +433,10 @@ end
 something else: it reports a crash of the compiler itself (the stage and
 the function it failed in, and how to reduce the program).
 
-Programs built natively (`fid emit`: pe_ir, `--nat` and the Linux targets)
-write the report too, a stack overflow included (Nov 17; checked Nov 21
-for pe_ir, `--nat` and x86_64-linux). Their traces are not right yet: an
-inlined innermost function is missing from them and the last `called from`
-line is malformed, and their version line is always `fid 1.0.0+dev
-(native)`.
+Programs built natively (`fid emit`: pe_ir, `--nat` and the Linux
+targets) write the report too, a stack overflow included; their version
+line ends in `(native)`. An inlined innermost function can be missing
+from their traces.
 
 ### The task chain of a panic in a task
 
@@ -423,8 +452,8 @@ task chain: b <- a <- main
 
 `b <- a` means `a` awaits `b`; the chain ends at `main` (or `(thread)` off
 the main thread), or with `(started by f)` for a task nobody awaits yet.
-The line is in the crash report too. Natively built programs print it as
-well (`emit`, `emit --nat` and x86_64-linux, checked Nov 21).
+The line is in the crash report too, and natively built programs print it
+as well.
 
 ### Recording and replaying a run (`fid run --record`, `fid replay`)
 

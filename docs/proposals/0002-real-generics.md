@@ -1,7 +1,6 @@
 # 0002: Real generics
 
-- **Status:** accepted; implemented in `fid` (Nov 4–6) except the items
-  under "Left" below. Not in the frozen `fidesc`.
+- **Status:** implemented in `fid` except the items under "Left" below; not in the frozen `fidesc`.
 - **Decision:** accepted on 2026-11-02, part of removing the technical
   weaknesses listed in the competitive roadmap.
 

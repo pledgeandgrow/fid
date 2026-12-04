@@ -1,6 +1,6 @@
 # Fid Language
 
-[Fid](https://fid-lang.org) is a systems language that checks what it promises: borrow checking without lifetime annotations, capability grants on imports, effect tracking — compiling to native code with no LLVM and no GC. Its compiler, Fides, is written in Fid and builds itself to a byte-identical fixpoint.
+[Fid](https://fid-lang.org) is a systems language that checks what it promises: borrow checking with lifetimes inferred, capability grants on imports, effect tracking — compiling to native code with no LLVM and no GC. Its compiler, Fides, is written in Fid and builds itself to a byte-identical fixpoint.
 
 This extension is the official VS Code support for Fid (`.fd`) files.
 
@@ -57,7 +57,7 @@ When `fid` is not on your PATH, point the extension at it:
 
 ## Honest status
 
-Fid is pre-1.0 (`v0.8.x`): the language server covers the methods above and is tested against the compiler on every commit, but the language itself is still moving — expect occasional rough edges, and please [file them](https://github.com/pledgeandgrow/fid/issues). This extension follows the compiler's releases.
+Fid is pre-1.0 (the latest release is `v0.8.8-unstable`; 1.0 is planned for January 2027): the language server covers the methods above and is tested against the compiler on every commit, but the language itself is still moving — expect occasional rough edges, and please [file them](https://github.com/pledgeandgrow/fid/issues). This extension follows the compiler's releases.
 
 ## Links
 

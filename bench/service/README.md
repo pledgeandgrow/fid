@@ -51,13 +51,11 @@ on Linux under wrk.
 - **Same machine by default.** `run.sh` without `serve`/`load` runs the
   client beside the server, and its footer says so; the client then takes
   CPU from the server. With `load.py` as the client, the client is the limit
-  at a few ten thousand requests a second (the Nov 16 run below).
+  at a few ten thousand requests a second.
 - No `Date` header, no fortunes or updates tests, no pipelining.
 
 ## Results
 
-`docs/benchmarks.md` keeps the tables (Nov 16, 2026: Fides via C, Go and
-Node on a busy Windows machine, client `load.py` beside the server, so the
-client was the limit). On Windows the native Fides server does not build yet:
-`pe_ir` lacks `p_signal_check` / `p_signal_register`, which
-`stdlib/http.fd` calls.
+In [docs/benchmarks.md](../../docs/benchmarks.md) (Nov 16, 2026: Fides via
+C, Go and Node, client `load.py` beside the server, so the client was the
+limit).

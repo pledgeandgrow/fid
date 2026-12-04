@@ -1,7 +1,7 @@
 # Stability, releases and language changes
 
-This page is the promise Fides makes to the people who use it, and the rules
-the project follows to keep it. It covers roadmap items ST1–ST9.
+The promise Fides makes to the people who use it, and the rules the project
+follows to keep it (roadmap items ST1–ST10).
 
 ## The stability promise
 
@@ -26,7 +26,7 @@ builtins, generated C, object file layout), the exact text of error messages,
 the speed of a program, and anything marked experimental in the reference.
 
 There is no nightly track. A feature under development ships behind a named
-flag (`FID_*` environment variable or a documented `@experimental` marker);
+switch (a `FID_*` environment variable);
 it either graduates into the language — after which the flag is removed and
 the feature is covered by the promise above — or it is removed. Nothing stays
 flag-only across a stable release.
@@ -58,44 +58,26 @@ compiler does not know is an error. `fid` knows:
 ## The two compilers
 
 `fid` (the compiler written in Fides, `compiler/*.fd`) is the compiler that
-ships. From Nov 3, 2026 the Rust compiler (`src/*.rs`, `fidesc`) is frozen
-(item ST1):
+ships and defines the language ([reference.md](reference.md)). The Rust
+compiler (`src/*.rs`, `fidesc`) is frozen (item ST1):
 
 - New language and library features land in `compiler/*.fd` only.
 - `fid` is built from a pinned earlier build of itself, as Go and Rust are:
   `release/stage0/fid.exe`, checked against `scripts/stage0.sha256`.
-  `NATIVE=1 ./scripts/bootstrap.sh` builds three stages with `fid emit` and
-  checks that stages 2 and 3 are byte-identical, with no C compiler;
-  `PIN=1` then makes the checked compiler the next stage 0.
+  `RELEASE=1 ./scripts/bootstrap.sh` builds three stages through C and
+  `NATIVE=1` through `fid emit`; both check that stages 2 and 3 are
+  byte-identical. `PIN=1` then makes the checked compiler the next stage 0.
 - The source of `fid` may use a new feature only after a stage 0 that knows
   it has been pinned: the compiler learns a change first, its own source
   uses it after the next pin.
 - `src/*.rs` keeps the test harness (`fidesc test --compiler <fid>` runs the
-  suite on any `fid`) and a cold start when no stage 0 is pinned; it gets no
-  new features.
+  suite on any `fid`) and a cold start when no stage 0 is available; it
+  gets no new features and checks less than `fid` (see
+  [language-guide.md § 10](language-guide.md#where-fid-and-fidesc-differ-nov-4)).
 
-Status (Nov 6): the native stages and pinning are written. No stage 0 is
-pinned yet (there is no `release/stage0/fid.exe` or `scripts/stage0.sha256`),
-so builds start cold from `fidesc`; the C-mode bootstrap reaches the
-byte-identical fixpoint (stage 2 C == stage 3 C, 49 MB). On Nov 3 the
-blocker for pinning was that a natively built `fid` stopped with "Invalid
-free" while string length headers (roadmap RT2) were unfinished in the native
-runtime; that has not been rechecked since.
-
-Nov 21: still no stage 0 is pinned. A cold start from `fidesc` no longer
-reaches the fixpoint on the current tree: the `fid` that `fidesc` builds
-runs out of memory self-compiling it (known-bugs 2g.79). A self-hosted
-`fid` of Nov 18 used as stage 0 (`STAGE0=<exe>`) built the tree in one step
-(8 split units at -O2), and the result passes run, emit, ccompile and the
-leak gate, so the bootstrap can start from a self-hosted stage 0.
-
-The language is what `fid` accepts, described in [reference.md](reference.md).
-`fidesc` checks less (see
-[language-guide.md § 10](language-guide.md#where-fid-and-fidesc-differ-nov-4)).
-`fid version` prints `<base>+dev` — `1.0.0+dev` on a dev build, the release
-version on a release build (compiler/build_info.fd, fixed Nov 19; the
-`fid 0.1.0` print is gone). The work since v1.0.0 (Sep 9) is committed on
-`main` as "1.0 release preparation" but is not yet in a tagged release.
+`fid version` prints the release version on a release build and
+`<base>+dev` on a dev build (compiler/build_info.fd). Releases before 1.0
+are tagged `v0.8.x-unstable`; the stability promise starts with 1.0.
 
 ## Releases
 
@@ -119,7 +101,7 @@ API follows this process (ST7):
 
 1. **Proposal.** A file `docs/proposals/NNNN-short-name.md`, in a pull request:
    the problem, the change, examples, what it breaks, the alternatives
-   considered, and how both compilers will implement it.
+   considered, and how `fid` will implement it.
 2. **Discussion** on the pull request, for at least two weeks.
 3. **Decision** by the maintainers, written into the proposal: accepted,
    rejected, or postponed, with the reasons.

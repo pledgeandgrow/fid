@@ -1,6 +1,6 @@
 # 0006: Release M5 decided: ownership, not copy-on-write sharing
 
-- **Status:** accepted (a decision record, no new language change).
+- **Status:** accepted and implemented (a decision record, no new language change).
 - **Decision:** recorded on 2026-11-17 (release M4, M5; complaint CM3).
   Proposal 0004 (one ownership rule) supersedes proposal 0001's
   copy-on-write lowering. `var b = a` gives `b` a value of its own for

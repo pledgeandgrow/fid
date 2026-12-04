@@ -169,7 +169,7 @@ in memory. This track is where most of the speed is.
       remove. Nov 16-17, a real socket server under load
       (`scripts/verify/soak_http.py`, docs/verification/soak-http.md): it
       leaked per request on kept-alive connections; found and fixed Nov 17
-      (docs/verification/soak-http-leak.md: a handler's result called
+      (docs/verification/soak-http.md: a handler's result called
       through a function value, and `hc_text`, each kept a second owner).
       After it `soak.py` and `soak_http.py` are flat; a 30-minute socket
       soak took 10.1 million requests, 0 failed, at 6.0 MB (slope -0.04
@@ -203,7 +203,7 @@ in memory. This track is where most of the speed is.
       loop (no socket). Nov 16-17: `scripts/verify/soak_http.py` soaks the
       service over real sockets (docs/verification/soak-http.md); its
       per-request leak on kept-alive connections is fixed
-      (docs/verification/soak-http-leak.md), and a 30-minute socket soak
+      (docs/verification/soak-http.md), and a 30-minute socket soak
       passed flat: 10.1 million requests, 0 failed, 6.0 MB, slope -0.04
       MB/hour. Nov 22 audit: the recorded `build/soak-http-24h/` result
       directory is absent, so there is no 24-hour result to verify. Left:
@@ -269,7 +269,7 @@ in memory. This track is where most of the speed is.
       the PS/2 keyboard via QEMU sendkey, timer ticking); bare-metal.yml
       fides-os job on push, PR and weekly, its stage-0 step scoped to what
       building fid reads (FROM=compiler/main.fd); 3/3 locally
-      (docs/verification/fides-os-boot-2026-11-17.md). The 4 `guard`
+      (docs/archive/verification/fides-os-boot-2026-11-17.md). The 4 `guard`
       statements in compiler/ that stopped stage 0 are renamed
       (`FROM=compiler/main.fd scripts/stage0-names-check.sh`: PASS, Nov 18).
       Nov 22: in CI the fides-os job is correctly skipped on push events
@@ -379,7 +379,7 @@ in memory. This track is where most of the speed is.
       two stale tests fixed (test_mono, test_compiler), the others pass on the
       working tree; the five slow in the interpreter are listed in
       `tests/selfhost/interp-slow.txt` and get `LIMIT_SLOW` (1200 s) in
-      verify-selfhost.sh (docs/verification/a11-m7-lint-mixed-2026-11-18.md).
+      verify-selfhost.sh (docs/archive/verification/a11-m7-lint-mixed-2026-11-18.md).
       Left: with the final compiler, `LIMIT=1200 ./verify-selfhost.sh`, then
       `--save` the baseline.
 
@@ -451,7 +451,7 @@ in memory. This track is where most of the speed is.
         Done when: `bench/compile-check.sh` and the D9 check pass on the
         quiet machine: cold under 0.5 s, a second emit under 0.1 s; the
         stage times are in this entry.
-        Dec 2: not met; measured (docs/perf/compile-speed-2026-12-02.md).
+        Dec 2: not met; measured (docs/archive/perf/compile-speed-2026-12-02.md).
         `FID=release/fid.exe tests/tooling/d9-emit-time-check.sh` (RUNS=5):
         fresh emit of hello 684 ms (FAIL against 500), a rebuild after an
         edit 626 ms, an up-to-date emit 79 ms (the "second emit" half holds).
@@ -590,6 +590,51 @@ in memory. This track is where most of the speed is.
       compiler no longer builds a working `fid` and `bootstrap.sh` stops
       when no stage 0 is pinned instead of falling back. Either way CB8
       closes, in the same commit.
+
+      Dec 4: the fidesc-built corruption is root-caused and fixed
+      (56ce03f0): the runtime has required every str to carry its counted
+      header since the Nov 22 hardening, but the frozen bootstrap's C
+      primitives (p_str_concat, p_to_str, p_sb_to_str, ...) still returned
+      raw malloc blocks, so the first temporary drop panicked "a str
+      without a string header" — the failure postdates the 2g.79 notes,
+      which is why they do not mention it. After the fix a fidesc-built
+      binary runs string programs correctly (minimal repros in
+      build/tg21); whether the compiler itself now runs is decided by the
+      rebuild in flight, and the wall re-measurement is
+      build/tg21/run-coldboot-measure.sh.
+- [ ] CN101. Version-chain bootstrapping: a release builds the next release (L).
+      The structural answer to the frozen-bootstrap drift tax, the rustc
+      model. Today's design keeps a frozen foreign compiler (src/*.rs) as
+      the permanent root of trust and expects it to compile a moving tree
+      forever; every hardening of the runtime or the language (the Nov 22
+      counted strings, Vec::filled, future ownership work) silently breaks
+      that expectation, and each break costs a rediscovery like the Dec 4
+      one. The alternative: the frozen bootstrap's only job is to build
+      the FIRST self-hosted release, once in history; from then on each
+      tagged release is built by the previous tagged release, and the cold
+      chain a skeptic replays is a documented sequence of source-auditable
+      steps (v0.x -> v0.y -> ... -> current), each step's compiler
+      understanding its own tree by construction. Most of the machinery
+      exists: the pinned stage 0 in scripts/stage0.sha256 is already "the
+      last release builds the next", CN1 already re-seeds it with each
+      release, and the fixpoint check is already run per stage.
+      Left: write the chain down per release (which binary built it, its
+      fixpoint log), keep the per-release seeds available so any link can
+      be replayed, extend the cross-check so two independent lineages
+      (the fidesc chain and the release chain) must agree byte-for-byte
+      where they overlap — Wheeler's diverse double-compiling, for which
+      the project accidentally already has both implementations — and
+      decide what then happens to src/*.rs (kept frozen as the historical
+      root, or retired per CN7's second horn). Note the honest limit:
+      this makes the trust root "auditable source plus rustc, once"
+      instead of a permanent foreign implementation; a hex0-style
+      full-source bootstrap is the only stronger answer and is not worth
+      its years.
+      Done when: docs/reference/selfhost.md (or a doc it links) carries
+      the chain from the first self-hosted release to the current one,
+      each link naming its seed binary and its fixpoint evidence; the
+      weekly lane (verify-weekly.yml bootstrap) or a sibling replays one
+      link end to end; CN7 closes in one of its two directions.
 - [~] CN9. A clean clone builds `fid` with one command, in CI (M).
       On three systems.
       Today: the release bootstrap is run by hand. The local `release/`

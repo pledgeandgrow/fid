@@ -24,7 +24,7 @@
 #   OUT       build folder (default $TMPDIR/fid-ml-bench)
 #   CC        C compiler for ccompile (default "zig cc" when on PATH)
 # With the defaults the script takes about a minute on this machine
-# (docs/perf/ml-2026-11-28.md).
+# (docs/archive/perf/ml-2026-11-28.md).
 set -u
 T0=$(date +%s)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

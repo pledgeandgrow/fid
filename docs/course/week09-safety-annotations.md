@@ -206,12 +206,10 @@ and the price is precision:
 - `@no-unbounded` rejects every `while`, including ones that obviously
   terminate.
 
-Where they are *not* sound is worth more attention. Two examples to
-start from, both found while writing these notes against the Nov 16
-build: the float check of `@deterministic` looks for float *literals*, so
-a function that only casts (`(a as f64) / (b as f64)`) passes; and a
-method cannot carry an annotation at all (reference §11), so the logic to
-be checked must live in a free function.
+Where they are *not* sound is worth more attention. `safety-rules.md`
+says for each rule what it trusts rather than checks (an annotation taken
+at its word, a call it does not follow); find one, and write a program
+that passes because of it.
 
 ## Exercises
 

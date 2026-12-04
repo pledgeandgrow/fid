@@ -29,7 +29,7 @@ command.
 | `for i in range(n)` | `for i in 0..n { }` |
 | `for i in range(1, n + 1)` | `for i in 1..=n { }` |
 | `for x in items` | `for x in items { }` |
-| `for i, x in enumerate(items)` | `for i in 0..items.len() { val x = items.get(i); }` |
+| `for i, x in enumerate(items)` | `for i, x in items { }` |
 | `while c:` | `while c { }`; `loop { }` for `while True` |
 | `match x: case 1:` | `match x { 1 => { } _ => { } }` |
 | `[]`, `l.append(x)`, `len(l)` | `Vec::new()`, `v.push(x)`, `v.len()` |
@@ -45,7 +45,7 @@ command.
 | `s.strip()`, `s.find("x")`, `"x" in s`, `s.startswith("a")` | `s.trim()`, `s.find("x")` (-1 if absent), `s.contains("x")`, `s.starts_with("a")` |
 | `", ".join(parts)` | `str_join(parts, ", ")` (`use string;`) |
 | `str(n)`, `int(s)` | `int_to_str(n)`, `s.parse_int()` (0 if `s` is not a number) |
-| `f"{name} is {age}"` | `f"{name} is {age}"` — same, but no `:4` or `:.2f` specs |
+| `f"{name} is {age}"`, `f"{x:.2f}"` | `f"{name} is {age}"`, `f"{x:.2}"` (also `{n:5}`, `{n:#x}`) |
 | `print(a, b)` | `println(a + " " + b)`, or `println(f"{a} {b}")` |
 | `class P:` + `def m(self)` | `struct P { … }` + `impl P { pub fn m(self: P) … }` |
 | `raise ValueError(…)` | `return Result::Err(…)`, or `panic(…)` for a bug |
@@ -157,9 +157,6 @@ fn main() -> i64 {
 }
 ```
 
-(Give the result of `??` a type, `val name: str = …`; the book's chapter
-on errors explains why.)
-
 **Collections hold one type.** `Vec<str>` is a list of strings,
 `HashMap<str, i64>` a dict from strings to integers. A list that mixes
 kinds in Python becomes an `enum` in Fid, one variant per kind:
@@ -180,11 +177,11 @@ fn area(s: Shape) -> i64 {
 
 and a `match` that forgets a variant doesn't compile.
 
-**Strings are not objects.** `str` has no methods; the string functions
-are free functions (`str_len`, `str_find`, `str_split`, `str_trim`,
-`str_replace`, `str_to_lower`, …, in core and `use string;`). Strings are
-immutable, as in Python, and indexed by **byte**: `str_byte_at(s, i)` is
-a number, and `'a'` is the number 97.
+**Strings are bytes.** The string functions exist as methods
+(`s.len()`, `s.trim()`, `s.split(",")`) and as free functions (`str_len`,
+`str_find`, `str_replace`, `str_to_lower`, …, in core and `use string;`).
+Strings are immutable, as in Python, and indexed by **byte**:
+`str_byte_at(s, i)` is a number, and `'a'` is the number 97.
 
 **Classes are structs plus functions.** `struct` holds the data, `impl`
 holds the methods, and `self` is written with its type. There is no
@@ -257,8 +254,9 @@ error: Type error (line 2): 'v' is a by-value parameter of 'add_item' and cannot
 caller writes `&mut a`. Read-only access is `&Vec<i64>` and `&a`.
 
 **References can't be kept.** A `&` or `&mut` lives for one call or one
-local variable. You can't store one in a struct, put one in a list or
-return one to a caller that outlives it. Where Python code keeps a
+local variable. You can't put one in a list or return one to a caller
+that outlives what it points to (a struct holds one only with a lifetime
+parameter). Where Python code keeps a
 reference to an object inside another object, Fid code keeps the object
 itself, or an index or key to look it up. Chapter 4 of the book
 (`docs/book/04-ownership.md`) is the full story.
@@ -394,12 +392,11 @@ What changed, and why:
 - **Nothing is freed by hand**, and `fid run topwords.fd --leaks` (which
   builds through C) reports `every block was freed`.
 
-`fid run` reads standard input too (since Nov 19: compiler/interp.fd
-`interp_read_input`). One thing the port may run into: a Windows build
-from `fid emit` never sees the end of
-standard input (`read_line` keeps returning lines), so it loops; build
-through `ccompile` on Windows, or read the text from a file with
-`read_file(path)` instead.
+`fid run` reads standard input too. One thing the port may run into: a
+Windows build from `fid emit` never sees the end of standard input
+(`read_line` keeps returning lines), so it loops; build through
+`ccompile` on Windows, or read the text from a file with `read_file(path)`
+instead.
 
 ## What doesn't carry over
 
@@ -407,29 +404,22 @@ through `ccompile` on Windows, or read the text from a file with
   `fid run` the interpreter can't call C functions (a few libc calls
   aside), and it is much slower than a built program; for anything
   timed or interactive, `fid emit` or `fid ccompile` and run the
-  executable. It also has a few bugs builds don't: today `for s in shapes`
-  over a `Vec` of enum values gives wrong payloads under `fid run`
-  (`shapes.get(i)` is right). When `fid run` and a build disagree, that is
-  a compiler bug worth reporting.
+  executable. When `fid run` and a build disagree, that is a compiler bug
+  worth reporting.
 - **No exceptions.** Failures you expect are values (`Option`, `Result`)
   that the caller handles; bugs are panics, which end the program and
   cannot be caught. There is no `try`/`except` around a panic.
 - **No big integers, and different division.** Overflow panics;
   `-7 / 2` is `-3`.
-- **No `sorted(key=…)` for strings or records.** `v.sort()` is correct
-  for numbers only; sort anything else with your own comparison (as in
-  the port). Don't rely on the order of `m.keys()`.
-- **`map` keeps the element type.** `v.map(f)` works when `f` returns
-  the same type it takes; `names.map(fn(s: str) => str_len(s))` compiles
-  but fails at run time. Turning a `Vec<str>` into a `Vec<i64>` is a
-  `for` loop with `push`.
+- **No `sorted(key=…)`.** Sort records with your own comparison (as in
+  the port); under `fid run`, `v.sort()` orders numbers only. Don't rely
+  on the order of `m.keys()`.
 - **Missing dict keys are not errors.** `m.get(k)` on a key that isn't
   there gives a zero value — `0` for numbers, an empty string for `str`
   values in a build — not a `KeyError`. Use `m.contains(k)` or
   `m.get_or(k, default)` when it matters.
-- **No `enumerate`, `zip`, slices, comprehensions, generators or
-  `yield`.** Index loops and `map`/`filter` cover most of it; `yield`
-  parses and is not implemented.
+- **No `zip`, comprehensions or generators.** `for i, x in v` gives
+  the index, and `map`/`filter` cover most comprehensions.
 - **No `*args`/`**kwargs`, no decorators, no metaclasses, no
   monkey-patching.** Default and named arguments do exist. The `@` things
   you will see (`@crashfree`, `@wrapping`) are compiler-checked
@@ -438,12 +428,10 @@ through `ccompile` on Windows, or read the text from a file with
   with `+` or an f-string.
 - **`str_parse_int` is not `int()`.** It returns 0 for text that isn't a
   number instead of raising. Validate first if 0 is a valid input.
-- **Command-line arguments under `fid run`.** The interpreter's own
-  arguments come first: in `fid run app.fd a`, `a` is `arg_at(3)`. In a
-  built program it is `arg_at(1)`, as `sys.argv[1]` would be.
 - **No pip.** `fid ark` manages dependencies (`ark.toml`), but it is
-  young and has few published pacts (the index is github.com/pledgeandgrow/pacts); most of what you'd install is in `stdlib/`
-  (JSON, TOML, CSV, HTTP, regex, dates, SQLite through C).
+  young and has few published pacts (the index is
+  github.com/pledgeandgrow/pacts); most of what you'd install is in
+  `stdlib/` (JSON, TOML, CSV, HTTP, regex, dates, SQLite through C).
 
 ## What you get that Python doesn't
 

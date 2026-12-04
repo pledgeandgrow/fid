@@ -1,7 +1,5 @@
 # UEFI applications (`fid emit --uefi`)
 
-Roadmap Phase 16, "UEFI PE32+ emission in self-hosted PE emitter".
-
 `fid emit <file.fd> --uefi -o app.efi` writes a UEFI application: a PE32+
 image of subsystem 10 (EFI_APPLICATION) for x86-64 firmware. As with
 `--bare`, the program is built without the stdlib (`build_program_no_std`);
@@ -88,40 +86,17 @@ qemu-system-x86_64 -machine q35 -m 256 -nographic -net none \
   -bios /usr/share/ovmf/OVMF.fd -drive format=raw,file=fat:rw:esp
 ```
 
-Nov 16: the unit image (`uefi_image_unit.fd` compiled by a stage-0 `fid`
-against this tree's `compiler/pe_ir*.fd`) passed `check_efi.py` and booted
-under QEMU 11.1 + OVMF (Debian's `/usr/share/ovmf/OVMF.fd`) in WSL, printing `hello from UEFI`, `Fides` (read
-through the slot that has the DIR64 relocation) and `6765`, then returned
-to the boot manager. `tests/bootstrap/test_uefi_hello.fd`, made into an
-image by `tests/uefi/uefi_emit_driver.fd` (built the same way), passed
-`check_efi.py` and printed all eight expected lines under the same QEMU:
-`FID_UEFI_DRIVER=<driver.exe> UNIT=0 bash tests/uefi/run.sh` gave
-`PASS emit --uefi`, `PASS boot hello.efi`, `PASS boot unit.efi`.
-The `--uefi` branch of `compiler/main.fd` (`cmd_build`) is in the tree
-since; the Nov 17 run below went through it.
+## Not done (x86-64 `--uefi`)
 
-Nov 17: rerun against the tree after the day's pe_ir changes (`--cpu`, the
-function cache, which bare and UEFI builds never use, and the nat_*
-primitives). The unit test printed all 12 lines, and both images passed
-`check_efi.py` and booted under the same QEMU + OVMF (`PASS emit --uefi`,
-`PASS boot hello.efi`, `PASS boot unit.efi`). `run.sh` was also made
-stricter. A `fid` without the flag builds an ordinary `hello.efi.exe`, and
-Git Bash's `[ -f hello.efi ]` is true for that file, so step 2 used to
-pass anyway. Step 2 now requires the `Emitted UEFI application` line. The
-boot step also clears an earlier run's files out of the ESP folder first.
-
-## Not done
-
-- x86-64 (`--uefi`): no access to UEFI protocols from Fides code (no `stdlib/uefi.fd` here:
+- No access to UEFI protocols from Fides code (no `stdlib/uefi.fd` here:
   it is in the fides-os project); the program sees only the runtime above.
 - `ExitBootServices` is not called: the image is an application, not an OS
   loader.
-  (The machine layer's AArch64/RISC-V images below do have it.)
+  (The AArch64/RISC-V images below have `uefi_exit_boot_services`.)
 
 ## AArch64 and RISC-V 64 (`--target aarch64-uefi|riscv64-uefi`)
 
-Target roadmap XT14, XT89-XT92 (Dec 3). `fid emit app.fd --target
-aarch64-uefi -o app.efi` (also `--uefi --target aarch64|arm64|riscv64`;
+`fid emit app.fd --target aarch64-uefi -o app.efi` (also `--uefi --target aarch64|arm64|riscv64`;
 `x86_64-uefi` is the x86-64 `--uefi` above) builds through the machine
 layer with the whole stdlib, not pe_ir's no-stdlib path.
 
@@ -129,7 +104,7 @@ layer with the whole stdlib, not pe_ir's no-stdlib path.
 |---|---|---|
 | Routing | `compiler/main.fd` | `target_uefi` (cmd_build) |
 | Entry, primitives | `compiler/nat_ir.fd` | `ng_gen_primitives_uefi`, `ng_uefi_regs` |
-| PE32+ writer, `.reloc` | `compiler/nat_enc.fd` | `nat_pe_efi`, `nat_pe_machine` |
+| PE32+ writer, `.reloc` | `compiler/nat_obj.fd` | `nat_pe_efi`, `nat_pe_machine` |
 | Runtime layer | `stdlib/linux_runtime/uefi.fd` | `pe_uefi_init`, `pe_uefi_syscall` |
 
 - The image: machine 0xAA64 / 0x5064, subsystem 10, ImageBase 0x400000,
@@ -144,9 +119,7 @@ layer with the whole stdlib, not pe_ir's no-stdlib path.
   off, a scratch page, a 16 MB stack halved down to 1 MB if need be),
   moves to that stack and runs the program as on Linux.
 - The runtime's system calls: write on ConOut (as x86-64: UTF-8 to UCS-2,
-  `
-` as `
-`), mmap/munmap on AllocatePages/FreePages (zeroed),
+  a newline as CR LF), mmap/munmap on AllocatePages/FreePages (zeroed),
   exit back to the firmware with main's result as EFI_STATUS
   (`nat_uefi_return` restores the saved registers and stack),
   getpid 1, the rest -ENOSYS (no files, clocks, threads).
@@ -167,7 +140,5 @@ and uefi_arm_rv_return.fd, tests/uefi/check_efi_nat.py on both, the hello
 image booted as EFI/BOOT/BOOTAA64.EFI / BOOTRISCV64.EFI (ten lines in
 order, then the program powers QEMU off), and the return image run from
 the UEFI shell's startup.nsh (`echo status %lasterror%` prints 0x3,
-main's result). Dec 3, QEMU 11.1 for Windows, EDK2 stable202408: all ok
-on both. RISC-V's EDK2 is a DEBUG build whose messages share the UART, so
-its terminal driver may wrap a first line early; the test prints a
-newline first.
+main's result). RISC-V's EDK2 is a DEBUG build whose messages share the
+UART, so the test prints a newline first.

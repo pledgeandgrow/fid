@@ -1,6 +1,6 @@
 # 0003: A memory model for atomics, and structured cancellation
 
-- **Status:** accepted
+- **Status:** implemented in `fid` (competitive LG11, LG12 done; reference §10).
 - **Decision:** accepted on 2026-11-02 (competitive LG11, LG12).
 
 ## Problem

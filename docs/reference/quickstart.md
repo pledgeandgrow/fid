@@ -8,26 +8,25 @@ step runnable. -->
 
 ## Installation
 
-### Windows (recommended)
+### Windows
 
-1. Download the newest `Fid-Setup-<version>.exe` (today:
-   [`Fid-Setup-0.8.8.exe`](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.8-unstable))
-   from the [releases page](https://github.com/pledgeandgrow/fid/releases).
-2. Run the installer.
-3. Open a new Command Prompt or PowerShell window.
-4. Verify installation:
+1. Download the newest `Fid-Setup-<version>.exe` from the
+   [releases page](https://github.com/pledgeandgrow/fid/releases)
+   ([status.md](status.md) names the current release).
+2. Run the installer (it installs into `C:\Program Files\Fid`).
+3. Open a new Command Prompt or PowerShell window and check:
    ```
-   fides --version
+   fid version
    ```
 
-The installer adds `fides` to your PATH, associates `.fd` files, and creates
-Start Menu shortcuts. You can compile `.fd` files immediately.
-
-The v1.0.0 installer (Sep 9, 2026) names the compiler `fides.exe`. An
-installer built from the current tree (`installer/fides.nsi`) ships the
-self-hosted compiler as `fid.exe`, with `fidesc.exe`, `ark.exe`, `scribe.exe`
-and `veil.exe`; the commands below work the same with `fid` in place of
-`fides`. The work since v1.0.0 is not yet in a release.
+The installer puts `fid.exe` (the self-hosted compiler) on PATH with
+`fidesc.exe`, `ark.exe`, `scribe.exe` and `veil.exe` beside it, installs the
+standard library, associates `.fd` files (`fid run`) and adds Start Menu
+shortcuts. Optional parts: C runtime files, documentation, examples,
+prebuilt standard library objects. Uninstall from **Add/Remove Programs** or
+with `"C:\Program Files\Fid\uninstall.exe"`. Installers up to 0.8.0 were
+named `Fides-Setup` and installed `fides.exe`; the new installer removes
+such an install first.
 
 ### Build from Source
 
@@ -46,8 +45,8 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh    # 3 stages, fixpoint checked
 ./hello
 ```
 
-`fid` defines the language ([reference.md](reference.md)); `fidesc` checks
-less. See [selfhost.md](selfhost.md) § Build Pipeline.
+See [selfhost.md](selfhost.md) § Build Pipeline. `fid` defines the language
+([reference.md](reference.md)); `fidesc` checks less.
 
 ## Your First Program
 
@@ -59,10 +58,10 @@ fn main() -> void {
 }
 ```
 
-Compile and run:
+Compile through C and run:
 
 ```bash
-fides ccompile hello.fd -o hello.exe
+fid ccompile hello.fd -o hello.exe
 ./hello.exe
 ```
 
@@ -71,14 +70,8 @@ Output:
 Hello, Fides!
 ```
 
-## Compile to C
-
-```bash
-fides ccompile hello.fd -o hello.exe
-```
-
-This generates C code, compiles it with a C compiler (zig cc, clang, gcc or
-cl), and produces a native executable.
+`ccompile` generates C and compiles it with a C compiler (zig cc, clang,
+gcc or cl; `CC` picks one).
 
 ## Native Windows Executable
 
@@ -88,10 +81,10 @@ fid emit hello.fd -o hello.exe
 
 This writes the executable directly, with no C compiler.
 
-## Run in Interpreter
+## Run in the Interpreter
 
 ```bash
-fides run hello.fd
+fid run hello.fd
 ```
 
 ## Your First Project and Test
@@ -152,30 +145,9 @@ Vec size: 3
 Sum: 6
 ```
 
-## Windows Installer Details
-
-The installer (`Fid-Setup-0.8.8.exe`) includes:
-
-| Component | Description | Optional |
-|-----------|-------------|----------|
-| Fides Compiler | `fides.exe` — the compiler binary (`fid.exe` in installers built from the current tree) | No (required) |
-| Standard Library | 99 modules in v1.0.0 (403 in the tree on Nov 21) | Yes |
-| C Runtime | Runtime support files | Yes |
-| Documentation | Language reference, guides, roadmap | Yes |
-| Examples | Sample `.fd` programs | Yes |
-| File Association | Open `.fd` files with Fides | Yes |
-| Start Menu | Shortcuts for compiler and uninstaller | Yes |
-
-### Uninstall
-
-Use **Add/Remove Programs** in Windows Settings, or run:
-```
-"C:\Program Files\Fides\uninstall.exe"
-```
-
 ## Next Steps
 
-- Read the [language reference](reference.md)
-- Browse the [standard library](../../stdlib/)
-- Check the [roadmap](../roadmap/)
-- See the [self-hosting docs](selfhost.md) for compiler internals
+- [language-guide.md](language-guide.md): a tour of the language
+- [reference.md](reference.md): the specification
+- the [standard library](../../stdlib/) ([docs/stdlib](../stdlib/README.md))
+- [selfhost.md](selfhost.md): building the compiler

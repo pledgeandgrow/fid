@@ -97,10 +97,33 @@ else
   case "$STAGE0" in /*|?:*) ;; *) STAGE0="$(pwd)/$STAGE0" ;; esac
 fi
 
+# Memory watch for the wall question (2g.79/CB8/CN7): while the stages run,
+# sample MemAvailable (how close the machine came to the wall) and the
+# largest VmHWM (one process's peak); the run's record.txt then says not
+# only pass/fail but how much headroom the pass had or the lack needed.
+# Linux /proc only; elsewhere the log stays empty and nothing is recorded.
+MEMLOG="$OUT/mem.log"; : > "$MEMLOG"
+(
+  if [ -r /proc/meminfo ]; then
+    while :; do
+      avail=$(awk '/^MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
+      peak=$(awk '/^VmHWM/ {print int($2/1024)}' /proc/[0-9]*/status 2>/dev/null | sort -n | tail -1)
+      echo "$(date +%s) avail_mb=${avail:-?} peakproc_mb=${peak:-?}" >> "$MEMLOG"
+      sleep 5
+    done
+  fi
+) & MEMPID=$!
 echo "[3/4] scripts/bootstrap.sh (3 stages, fixpoint check)"
 start=$(date +%s)
 ( cd "$TREE" && STAGE0="$STAGE0" ./scripts/bootstrap.sh "$OUT/stages" 3 ) > "$OUT/bootstrap.log" 2>&1
 status=$?
+kill $MEMPID 2>/dev/null
+if [ -s "$MEMLOG" ]; then
+  minavail=$(awk -F'avail_mb=' '{split($2,a," "); print a[1]}' "$MEMLOG" | sort -n | head -1)
+  maxpeak=$(awk -F'peakproc_mb=' '{print $2}' "$MEMLOG" | sort -n | tail -1)
+  echo "      memory: closest to the wall ${minavail:-?} MB available, largest process peak ${maxpeak:-?} MB"
+  echo "  memory: min MemAvailable ${minavail:-?} MB, max VmHWM ${maxpeak:-?} MB over the stages" >> "$REC"
+fi
 echo "      $(( $(date +%s) - start )) s, exit $status"
 tail -15 "$OUT/bootstrap.log" | sed 's/^/      /'
 [ $status -eq 0 ] || { echo "FAILED: bootstrap (see $OUT/bootstrap.log)"; exit 1; }

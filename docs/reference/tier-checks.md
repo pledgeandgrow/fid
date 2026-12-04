@@ -61,16 +61,15 @@ each kind:
   `QEMU_LD_PREFIX`; `run-all.sh` sets it to `/usr/<arch>-linux-gnu` when that
   holds one (`apt install libc6-arm64-cross` or `libc6-riscv64-cross`).
   Without it such a test is `SKIP (dynamic: needs /lib/ld-linux-aarch64.so.1
-  ...)`. On an ARM64 Linux host (the CI job) it runs natively. With WSL on
-  this Windows machine, install `libc6-arm64-cross` in WSL for a run with
-  no such skips. CI has none (CI4): ci.yml's natgate job installs
-  `libc6-arm64-cross libc6-riscv64-cross` and runs `scripts/nat-gate.sh`
-  with `REQUIRE_LOADER=1`, which fails the gate on any such SKIP;
-  suite-all.yml's and tier2.yml's riscv64 jobs install the RISC-V one.
+  ...)`. On an ARM64 Linux host (the tier1 CI job) it runs natively; in
+  WSL, install `libc6-arm64-cross` for a run with no such skips. In CI,
+  ci.yml's natgate job (x86_64-linux) runs `scripts/nat-gate.sh` with
+  `REQUIRE_LOADER=1`, which fails the gate on any such SKIP, and
+  suite-all.yml's riscv64 job installs `libc6-riscv64-cross`.
 - A binary that imports one of the runtime's own names (`nat_*`, `pert_*`,
-  `pe_*`, `p_*`) from a shared library is never skipped: that is a compiler
-  bug (every executable defines those), the loader stops it with "symbol
-  lookup error", and `bin-target-check.py` fails it in the binaries check.
+  `pe_*`, `p_*`) from a shared library is never skipped: every executable
+  defines those (nat_ir binds only real C functions dynamically), so such
+  an import is a compiler bug, and `bin-target-check.py` fails it.
 
 `scripts/bin-target-check.py` reads the file names from stdin with `-` (a
 lane's binaries are more than Windows' command line holds) and with
@@ -78,7 +77,8 @@ lane's binaries are more than Windows' command line holds) and with
 
 ## Tier 2: `scripts/tier2.sh` (PL3)
 
-Windows ARM64, macOS x64, FreeBSD x64, Linux RISC-V 64. The suite builds for
+Windows ARM64, macOS x64, FreeBSD x64, Linux RISC-V 64. On every push to
+main (a failure does not block a commit as Tier 1 does), the suite builds for
 each through C (`fid ccompile --target`, `zig cc`), and runs where a machine
 for it is at hand:
 
@@ -115,8 +115,9 @@ COMPARE_ONLY=1 OUT=build/tier2/lanes/c-x86_64-freebsd bash scripts/cross-test.sh
 Windows ARM64 and FreeBSD lanes on ubuntu-latest, `windows-arm64` runs them
 on a windows-11-arm runner (`HOST_ARCH=aarch64` tells `cross-test.sh` the
 host's architecture when an emulated shell cannot), and `freebsd` in a
-FreeBSD VM (vmactions/freebsd-vm). `tests/tooling/tier2_compare_check.sh`
-checks the compare-only step without a compiler.
+FreeBSD VM (vmactions/freebsd-vm). Its `tier2` job builds and runs
+macOS x64 on macos-15-intel (C and `emit`). The riscv64 lanes run in
+suite-all.yml (below).
 
 ## What the C runtime does per target
 
@@ -132,14 +133,13 @@ The generated C (compiler/codegen_c.fd) picks per platform:
   fibers (the own context switch is x86-64 only on Windows).
 - WASI (wasm32-wasi): no processes, signals or socket creation (those calls
   fail with `ENOSYS`); `SO_ERROR` and `SO_REUSEADDR` are defined when
-  wasi-libc does not (known bug 2g.61: every `ccompile --target
-  wasm32-wasi` failed on `SO_ERROR`).
+  wasi-libc does not.
 - Every platform: a user function named like a type or macro of the
   runtime's headers (`byte`, `boolean`, `hyper` from rpcndr.h; `BYTE`,
   `DWORD`, `HANDLE`, `near`, `far`, `IN`, `ERROR` from windows.h; `FILE`,
   `DIR`, `stdin`, the `<stdint.h>` types; GNU C's `linux`, `unix`) gets a C
   name of its own, `p_<name>_user`, as one named like a libc function does
-  (`cg_libc_clash` / `cg_c_header_name`, known bug 2g.69).
+  (`cg_libc_clash` / `cg_c_header_name`).
 
 ## Every lane on every change (RL2)
 
@@ -183,20 +183,3 @@ on Windows, `node` for wasm32).
 - `tests/bootstrap/test_cfg_platforms.fd`: `@cfg` has exactly one variant
   for every tier-1 and tier-2 OS and architecture, `@cfg(freebsd)` among
   them, so the program builds on every lane.
-
-## Tests that are not portable yet
-
-Found while preparing the tier runs. Fixed since (Nov 17): `freebsd`,
-`unix` and `wasi` are known `@cfg` conditions (compiler.fd `cfg_os_cond`);
-`tests/bootstrap/test_cfg.fd` has one variant of each platform and
-architecture function for every target; `test_c_callback_user_data.fd` has
-a FreeBSD variant. Still open, outside the tier scripts:
-
-- The native Linux lanes: an executable built by `fid emit --target
-  x86_64-linux|aarch64-linux|riscv64-linux` imports the runtime primitives
-  (`nat_tls_set`, `nat_frame_fp`, `nat_os`, ...) from libc through the
-  dynamic linker (compiler/nat_ir.fd, the CI2 branch of the `extern "C"`
-  call: the runtime's `extern "C"` block declares them, and only a
-  `pert_c_`/`nat_c_` name was looked for before binding dynamically), so
-  every test fails with "symbol lookup error". The binaries check now
-  names this; the fix is in nat_ir.fd.

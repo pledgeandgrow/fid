@@ -18,7 +18,7 @@
 # tests/verify/bugs/irfuzz/<target>[-mid]-<seed>.fir (replay:
 # `fid emit-ir <file> --target <target> [--mid-end]`; record it in
 # docs/verification/miscompile-log.md). Prints one table row per round,
-# for docs/verification/rl10-irfuzz-2026-11-17.md. Exit 1 when a round
+# for docs/archive/verification/rl10-irfuzz-2026-11-17.md. Exit 1 when a round
 # fails.
 set -u
 cd "$(dirname "$0")/../.." || exit 1

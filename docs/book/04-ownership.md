@@ -194,8 +194,7 @@ fn main() -> i64 {
 
 ```
 $ fid check store_fail.fd
-...
-error: Reference error (line 0): in 'Holder', field 'Holder.r' has type '&i64', which stores a reference; references can only be passed to calls, held in locals and returned; to hold one, give the struct a lifetime parameter: `struct Holder<'a> { r: &'a T }`
+error[E058]: Reference error (line 0): in 'Holder', field 'Holder.r' has type '&i64', which stores a reference; references can only be passed to calls, held in locals and returned; to hold one, give the struct a lifetime parameter: `struct Holder<'a> { r: &'a T }`
 ...
 ```
 
@@ -214,8 +213,7 @@ fn main() -> i64 {
 
 ```
 $ fid check dangle_fail.fd
-...
-error: Reference error (line 4): in 'make', 'make' returns a reference to local 'x', which is freed when it returns
+error[E058]: Reference error (line 4): in 'make', 'make' returns a reference to local 'x', which is freed when it returns
 ...
 ```
 
@@ -223,7 +221,7 @@ error: Reference error (line 4): in 'make', 'make' returns a reference to local 
 
 | You wanted | Do this |
 |---|---|
-| Struct holds a reference | store an index, an owned copy, or the owner itself |
+| Struct holds a reference | give it a lifetime parameter (`struct Holder<'a> { r: &'a i64 }`), or store an index, an owned copy, or the owner itself |
 | Return part of a collection | return the index or an owned `str`/`Vec` |
 | Share a big buffer | pass `&buf` down the call tree — borrows flow inward, not out |
 | Persistent handle | return an owned id/key; look it up |
@@ -309,16 +307,13 @@ fn main() -> i64 {
 $ CC="zig cc" fid run leaky.fd --leaks
 ...
 user0,user1,user2
-fid --leaks: 2 block(s), 98 bytes, never freed; by where they were allocated:
+fid --leaks: 1 block(s), 64 bytes, never freed; by where they were allocated:
         64 bytes in      1 block(s): main, allocated at leaky.fd:14
-        34 bytes in      1 block(s): p_malloc_uninit <- p_str_alloc_uninit <- str_from_bytes <- str_join, allocated at leaky.fd:11
 ```
 
-The 64 bytes are the deliberate leak. The 34 bytes are a bug of the
-Nov 21 tree: the string `str_join` returns is never freed, even when it
-is bound to a local. Without both it would end with `fid --leaks: every
-block was freed`: the other strings and the `Vec` are freed by the
-compiler.
+The 64 bytes are the deliberate leak. Without it the run would end with
+`fid --leaks: every block was freed`: the strings, the joined string and
+the `Vec` are freed by the compiler.
 
 ```fides
 // uaf.fd
@@ -354,12 +349,10 @@ comment (`--stdlib` counts the standard library's too).
 - **Expecting `var b = a;` to share a `Vec`.** It doesn't: `b` is its own
   value. To let a function change your `Vec`, pass `&mut v`; to share one
   `Vec` between owners on purpose, use `rc`.
-- **`for x in v` when `v` is a `&Vec<i64>`.** Today `x` gets the type
-  `&Vec<i64>` there and arithmetic on it is a type error; write
-  `for x in *v`, or walk it by index as `total` does.
-- **Keeping a reference.** A struct field, a `Vec<&T>`, a global, or a
-  task argument of reference type is an error. Store an index, a key, or
-  an owned copy instead (the table above).
+- **Keeping a reference.** A `Vec<&T>`, a global, a task argument of
+  reference type, or a struct field without a lifetime parameter is an
+  error. Store an index, a key, or an owned copy instead (the table
+  above).
 - **Changing a value while a reference to it is still used.** Use the
   reference for the last time first, or put it in an inner block.
 - **`fid run --leaks` without a C compiler.** It stops with "C

@@ -1,9 +1,9 @@
 # Contributing to Fid
 
-Thanks for your interest. Fid is a self-hosted systems language: its
-compiler, Fides (the `fid` command), is written in Fid (`compiler/*.fd`)
-and compiles itself.
-This page is how to build it, test a change, and send it.
+Fid is a self-hosted systems language: its compiler (the `fid` command) is
+written in Fid (`compiler/*.fd`) and compiles itself. This page says where
+things are and what a change needs; the build and test commands, with
+their memory and timing caveats, are in [AGENTS.md](AGENTS.md).
 
 - Questions and ideas: [Discussions](https://github.com/pledgeandgrow/fid/discussions)
 - Bugs: [issues](https://github.com/pledgeandgrow/fid/issues/new/choose)
@@ -14,97 +14,72 @@ This page is how to build it, test a change, and send it.
 
 | Path | What |
 |------|------|
-| `compiler/*.fd` | **The compiler.** Every language or compiler change goes here. Module map: [INDEX.md](INDEX.md), pipeline: [architecture.md § Self-hosted pipeline](docs/reference/architecture.md) |
+| `compiler/*.fd` | **The compiler.** Every language or compiler change goes here. Module map: [INDEX.md](INDEX.md); pipeline: [architecture.md](docs/reference/architecture.md) |
 | `stdlib/*.fd` | Standard library; `stdlib/core.fd` is imported into every program |
 | `stdlib/pe_runtime/`, `stdlib/linux_runtime/` | Runtimes of the native Windows and Linux back ends |
-| `src/*.rs` | The Rust bootstrap compiler `fidesc`. **Frozen**: it only builds the first stage and runs the test harness. Don't add features here |
+| `src/*.rs` | The Rust bootstrap compiler `fidesc`. **Frozen**: it builds stage 1 on a cold start and runs the test harness. Don't add features here |
 | `tests/bootstrap/` | Test programs (`test_<name>.fd`; `*_fail.fd` must be rejected) |
 | `docs/reference/reference.md` | The language, rule by rule: what `fid` accepts |
-| `docs/file-analysis/<module>.md` | One page per compiler module: role, callers, known problems |
 
-## Build
+## Build and test
 
-You need Rust (stable), a C compiler (`zig cc` 0.16 is the tested one;
-gcc, clang or tcc also work) and Git Bash on Windows.
+You need a C compiler (`zig cc` is the tested one; gcc, clang or tcc also
+work), Git Bash on Windows, and Rust only for a cold start or the test
+harness. In short:
 
 ```bash
-cargo build --release                      # target/release/fidesc
-CC="zig cc" ./scripts/build-selfhost.sh    # one stage: release/fid-dev(.exe)
+./scripts/build-selfhost.sh                    # one stage: release/fid-dev(.exe)
 RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh   # 3 stages + fixpoint: release/fid(.exe)
 ```
 
-A one-stage build is enough while you work. The 3-stage bootstrap checks
-that the compiler reproduces itself byte for byte; run it before a change
-that touches lowering, the C generator or the core library lands. Compiler
-builds use a lot of CPU and memory: run one at a time.
-
-Two known problems (Nov 21, 2026). A cold start from `fidesc` cannot pass
-stage 2 of the bootstrap: a fid built by `fidesc` runs out of memory
-self-compiling the tree (known-bugs.md 2g.79, roadmap CB8). Start from a recent
-self-hosted fid instead (`STAGE0=<path to fid> ./scripts/bootstrap.sh`, or
-a pinned `release/stage0/fid`; one of Nov 18 builds today's tree). And when a split unit fails to compile,
-`build-selfhost.sh` falls back to one unit at -O0 and still exits 0
-(2g.86): if it prints "split build failed", the fid it made is about 17x
-slower.
-
-## Test
-
-```bash
-./release/fid-dev run      tests/bootstrap/test_x.fd   # interpreter
-./release/fid-dev ccompile tests/bootstrap/test_x.fd -o x && ./x   # through C
-./release/fid-dev emit     tests/bootstrap/test_x.fd -o x.exe      # native (Windows)
-bash scripts/leak-check.sh release/fid-dev              # ownership: every block freed
-./target/release/fidesc test --compiler release/fid-dev # the whole suite (slow)
-```
+Both start from the pinned self-hosted stage 0 (`release/stage0/`,
+fetched by `scripts/stage0-fetch.sh`). A one-stage build is enough while
+you work; run the 3-stage bootstrap, which checks that the compiler
+reproduces itself byte for byte, before a change to lowering, the C
+generator or the core library lands. Compiler builds take a lot of
+memory: run one at a time. The full command list (back ends, suites, gates)
+is in [AGENTS.md](AGENTS.md#build--test-commands).
 
 A change is checked when the programs it affects give the same output on
-every back end it touches (`run`, `ccompile`, `emit`). Add a test for every
-fix and feature: `tests/bootstrap/test_<feature>.fd`, or `_fail.fd` for a
-program the compiler must reject (its first line is `// expect-error: <message>`).
-Tests run from the repository root. Put test-program outputs under `tests/`;
-the shared `build/` tree is for harness/build products. Use the system temp
-directory when appropriate, and never leave ad hoc artifacts in the project
-root.
+every back end it touches (`fid run`, `fid ccompile`, `fid emit`), and a
+change to ownership or the runtimes passes `bash scripts/leak-check.sh`.
+Add a test for every fix and feature: `tests/bootstrap/test_<feature>.fd`,
+or `_fail.fd` for a program the compiler must reject (its first line is
+`// expect-error: <message>`). Put test outputs under `tests/` or the
+system temp directory, never in the repository root.
 
 A miscompile (the compiler accepts a program and its output is wrong) is
-fixed only with a test that fails without the fix. Add or update its row in
-`docs/verification/miscompile-log.md`, name the test there, and show both
-halves: the test passes with the new compiler and fails with one built
-without the fix:
+fixed only with a test that fails without the fix. Add its row to
+[docs/verification/miscompile-log.md](docs/verification/miscompile-log.md)
+and show both halves:
 
 ```bash
 bash scripts/miscompile-gate.sh --fid release/fid-dev --run --only M<n>
 bash scripts/miscompile-gate.sh --only M<n> --before <fid built without the fix>
 ```
 
-CI runs the gate on every push (every fixed entry names an existing test)
-and the before/after run for the entries a change fixes.
-
 ## Rules for the working tree
 
-These protect work in progress, yours and other people's:
-
 - Never `git stash`, `git reset --hard`, `git checkout -- <file>` or
-  `git clean` on a tree with uncommitted changes. Compare with `git diff`
+  `git clean` on a tree with uncommitted changes; compare with `git diff`
   or `git show HEAD:<path>`.
-- Never force-push or rewrite `main`'s history (it is protected).
+- Never force-push or rewrite `main`'s history.
 - Don't commit build output (`release/`, `target/`, `build/`, generated
-  `.c`, `.exe`); `.gitignore` covers them.
+  `.c`, `.exe`).
 
 ## Style
 
 - Plain, short comments that say why. Gate a risky new behaviour behind a
   `const NAME: bool` switch or an environment variable so it can be turned
   off and compared.
-- Keep a change small and focused: one fix, one test.
+- One fix, one test per change.
 - Language changes start as a proposal: copy
-  `docs/proposals/0000-template.md`.
+  [docs/proposals/0000-template.md](docs/proposals/0000-template.md).
 
 ## Sending a change
 
-Open a pull request against `main`. The PR template lists the checks. CI
-builds the Rust compiler on Linux and Windows and builds `fid`, runs a few
-programs and the leak gate. Say in the PR what you ran locally.
+Open a pull request against `main`; the PR template lists the checks. Say
+in the PR what you ran locally.
 
-By contributing you agree that your work is licensed under the MIT license
-of the project ([LICENSE](LICENSE)).
+By contributing you agree that your work is licensed under the project's
+MIT license ([LICENSE](LICENSE)).

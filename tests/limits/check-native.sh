@@ -18,7 +18,7 @@
 #   bash tests/limits/check-native.sh release/fid.exe x86_64-linux
 #   bash tests/limits/check-native.sh release/fid.exe aarch64-linux
 #
-# What each backend enforces (docs/reference/runtime-limits.md):
+# What each backend enforces (docs/reference/runtime.md):
 #   machine layer, Linux targets: memory and CPU time
 #   --nat Windows:                memory and CPU time (a watcher thread
 #                                 reading GetProcessTimes, win.fd)

@@ -15,7 +15,7 @@
 #   <target> fcallee <ms> spill <ms> ratio <fcallee/spill> (fcallee ranges N)
 # Every build must print the same two numbers (a difference is a failure,
 # exit 1). Run it on a quiet machine; record the numbers in
-# docs/reference/callee-saved-floats.md.
+# docs/reference/register-allocation.md.
 set -u
 FID="${1:-release/fid.exe}"
 N="${2:-3}"

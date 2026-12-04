@@ -57,8 +57,7 @@ error[E080]: borrow error in main (line...
 
 The full message reads "cannot create &mut acct: a mutable borrow is
 already reserved on it or a related path", and names the first `&mut acct`
-as the holder. (The Nov 16 build prints `line 0` for this conflict, which
-is on line 9.) Because two `&mut` can never alias, the optimizer may keep
+as the holder. Because two `&mut` can never alias, the optimizer may keep
 `*from` in a register across the write to `*to`. This is the same
 argument that lets Fortran and Rust compilers vectorize loops C compilers
 must be careful with.
@@ -131,9 +130,9 @@ fn main() -> i64 {
 
 ```
 $ fid check keep_fail.fd
-error: Reference error (line 3): in 'main', local 'seen' has type 'Vec<&i64>', which stores a reference; references can only be passed to calls, held in locals and returned
+error[E058]: Reference error (line 3): in 'main', local 'seen' has type 'Vec<&i64>', which stores a reference; references can only be passed to calls, held in locals and returned
 ...
-error: Reference error (line 5): in 'main', a reference cannot be passed to method 'push', which may keep it
+error[E058]: Reference error (line 5): in 'main', a reference cannot be passed to method 'push', which may keep it
 ...
 ```
 
@@ -153,7 +152,7 @@ fn main() -> i64 {
 
 ```
 $ fid check scope_fail.fd
-error: Reference error (line 7): in 'main', 'r' would outlive 'b': 'b' is freed at the end of its block while 'r' is still in scope
+error[E058]: Reference error (line 7): in 'main', 'r' would outlive 'b': 'b' is freed at the end of its block while 'r' is still in scope
 ...
 ```
 
@@ -177,7 +176,7 @@ fn main() -> i64 {
 
 ```
 $ fid check closure_fail.fd
-error: Reference error (line 5): in 'make_reader', 'make_reader' returns a reference to local 'total', which is freed when it returns
+error[E058]: Reference error (line 5): in 'make_reader', 'make_reader' returns a reference to local 'total', which is freed when it returns
 ...
 ```
 
@@ -199,7 +198,7 @@ fn main() -> i64 {
 
 ```
 $ fid check lifetime_fail.fd
-error: Reference error (line 3): in 'first', 'first' returns a borrow of parameter 'y', but its signature ties the result to 'a; give 'y' that lifetime or return a borrow of a parameter that has it
+error[E058]: Reference error (line 3): in 'first', 'first' returns a borrow of parameter 'y', but its signature ties the result to 'a; give 'y' that lifetime or return a borrow of a parameter that has it
 ...
 ```
 

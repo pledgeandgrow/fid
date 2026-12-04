@@ -1,9 +1,6 @@
 # 0005: Regions freed in one step
 
-- **Status:** accepted; written for the C backend behind
-  `FID_REGION_ARENA=1` (Nov 16). Answers competitive-roadmap OP29 and
-  llvm-roadmap LF21, which were blocked on this design. The other backends
-  keep regions as scopes (`p_region_word` is 0 there).
+- **Status:** accepted; implemented on the C backend behind `FID_REGION_ARENA=1`; the native backends keep regions as scopes.
 - **Decision:** accepted on 2026-11-16 with the recommended answers:
   D1 copy out automatically, D2 the region state saved per task (a region
   whose body awaits or yields gets no arena for now), D3 the C backend

@@ -2,7 +2,7 @@
 
 > Common tasks, short recipes. Everything here is plain `.fd` source —
 > run it with `fid run file.fd` or build it with `fid emit file.fd`.
-> API details: `docs/reference/reference.md`, `docs/stdlib/`.
+> API details: `docs/reference/reference.md`; a module's own docs: `fid doc stdlib/<module>.fd`.
 
 ## Contents
 
@@ -253,11 +253,9 @@ fn main() -> i64 {
 
 ## Testing
 
-```fides
-use test;
-```
-
-plus the suite conventions: programs under `tests/bootstrap/` assert by
-exit code and printed output (see `docs/reference/testing.md`). `fid run`,
-`fid emit`, and `fid ccompile` should all agree — that's the project's own
-differential test.
+A test file holds `fn test_*()` functions that `assert`; `fid test f.fd`
+runs each one and prints `ok`/`FAIL` per test. `fn bench_*()` and
+`fn fuzz_*(data: Vec<u8>)` live in the same files
+([fuzzing.md](fuzzing.md)); to fake files, the clock or the network in a
+test, see [testing-without-mocks.md](testing-without-mocks.md). The
+book's [chapter 7](../book/07-toolchain.md#testing) walks through it.

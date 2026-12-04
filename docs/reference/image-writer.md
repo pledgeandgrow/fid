@@ -1,154 +1,162 @@
-# One image writer (TG13)
+# Object files and disassembly
 
-Own-backend roadmap TG13 (docs/roadmap/llvm-roadmap.md): the executable and
-object files of every backend are written by one module,
-`compiler/image_writer.fd`. It knows the records of the three formats
+Two shared tables keep the native backends' bytes in one place:
+`compiler/image_writer.fd` writes every executable and object file (TG13),
+and the encoding table in `compiler/disasm.fd` describes every machine
+instruction form for both the disassembler and the encoders (TG5).
+
+## The image writer (TG13)
+
+`compiler/image_writer.fd` knows the records of ELF, PE/COFF and Mach-O
 (headers, program and section headers, symbols, relocations, string
 tables, PE data directories and base relocations, Mach-O load commands and
-dyld opcodes) and nothing about the machine layer, pe_ir or the assembler.
-Each format writer is a layout over it: it says which records go where and
-where the bytes come from.
+dyld opcodes, the big-endian code signature and fat header) and nothing
+about the machine layer, pe_ir or the assembler. Each format writer is a
+layout over it: which records go where, and where the bytes come from.
 
-| Writer | File | Format | Same bytes as the old body |
-|---|---|---|---|
-| `nat_elf` → `nat_elf_img` | nat_enc.fd | ELF executable (machine layer, Linux) | yes |
-| `nat_elf_debug` | nat_enc.fd | ELF executable with .symtab and DWARF | yes |
-| `nat_elf_object` → `nat_elf_object_img` | nat_enc.fd | ELF ET_REL (`emit --obj`, TG12) | yes |
-| `nat_pe` → `nat_pe_img`, `nat_pe_symbols` | nat_enc.fd | PE32+ (`emit --nat`) | yes |
-| `nat_macho` → `nat_macho_img`, `nat_macho_fat` | nat_enc.fd | Mach-O executable, fat binary | yes |
-| `pe_build_file` → `pe_build_file_img` | pe_ir_enc.fd | PE32+ (pe_ir, the Windows default) | yes |
-| `pe_build_efi` → `pe_build_efi_img`, `pe_efi_relocs` | pe_ir_enc.fd | UEFI application | yes |
-| `pe_append_coff_symbols_pre`, `pe_put_debug_section` | pe_ir_enc.fd | COFF symbols, DWARF sections of a PE | yes |
-| `CoffEmitter_build_coff` → `CoffEmitter_build_coff_img` | coff.fd | COFF object (`codegen --coff`) | yes |
-| `Linker_build_executable` → `Linker_build_executable_img` | linker.fd | ELF executable of the old PIR path | yes |
-| `ElfEmitter_build_elf` → `ElfEmitter_build_elf_img` | elf64.fd | ELF ET_REL (`codegen --elf`) | no: fixed |
-| `MachOEmitter_build_macho` → `MachOEmitter_build_macho_img` | macho.fd | Mach-O MH_OBJECT (`codegen --macho`) | no: fixed |
+| Writer | File | Format |
+|---|---|---|
+| `nat_elf` → `nat_elf_img` | nat_obj.fd | ELF executable (machine layer, Linux) |
+| `nat_elf_debug`, `nat_elf_eh_frame` | nat_dwarf.fd | ELF with `.symtab`, DWARF and `.eh_frame` (the default `emit --target <arch>-linux`) |
+| `nat_elf_object` → `nat_elf_object_img` | nat_obj.fd | ELF ET_REL (`emit --obj`, TG12) |
+| `nat_coff_object`, `nat_macho_object` | nat_obj.fd | COFF and Mach-O objects (`emit --obj --nat`, `codegen --coff/--macho`) |
+| `nat_pe` / `nat_pe_aslr` → `nat_pe_img`, `nat_pe_symbols`, `nat_pe_efi` | nat_obj.fd | PE32+ (`emit --nat`), UEFI |
+| `nat_macho` → `nat_macho_img`, `nat_macho_fat` | nat_obj.fd | Mach-O executable, fat binary |
+| `pe_build_file` → `pe_build_file_img` | pe_ir_enc.fd | PE32+ (pe_ir, the Windows default) |
+| `pe_build_efi` → `pe_build_efi_img`, `pe_efi_relocs` | pe_ir_enc.fd | UEFI application |
+| `pe_append_coff_symbols_pre`, `pe_put_debug_section` | pe_ir_enc.fd | COFF symbols and DWARF sections of a PE |
+| `ElfEmitter_build_elf`, `Linker_build_executable` | elf64.fd, linker.fd | ELF object and executable of `fid build-x86` only |
 
-Since the PIR path was retired (MI18, Nov 17), `fid codegen --elf`,
-`--coff` and `--macho` write the machine layer's objects through `cmd_build`
-(main.fd `codegen_target`), not the last three writers above: coff.fd and
-macho.fd are reached by nothing main.fd reaches, elf64.fd and linker.fd only
-by `build-x86`. Nov 21 (known-bugs 2g.110): `codegen --coff` and
-`emit --obj --nat` fail on every program (`undefined symbol: FreeLibrary`).
+`fid codegen --elf|--coff|--macho` writes the machine layer's objects
+(main.fd `codegen_target`). COFF and Mach-O objects keep the runtime's and
+the program's dynamic imports as undefined symbols with relocations (and a
+`/DEFAULTLIB:` per DLL in COFF); an ELF object has no dynamic section, so
+it takes none (`ng_ldyn_ok`).
 
-## The old bodies are gone (Nov 17)
+### ELF details
 
-Until Nov 17 every writer kept its old body behind `img_old()`
-(`FID_IMG_OLD=1`), and the unit tests ran each writer both ways on the
-same input. On Nov 17 every one gave the same bytes as its old body
-(compiled from the tree with the stage-0 compiler: `fid ccompile` of
-both unit tests), the debug ELF too with `FID_NAT_OFF=ehframe` (DB6's
-`.eh_frame` and CT6's `.debug_loc` had only ever been added to the new
-body, and TG15's dylibs other than libSystem only to `nat_macho_img`: the
-old bodies had stopped being a reference). The old bodies, `img_old`,
-`img_set_old` and `FID_IMG_OLD` were then removed, with the helpers only
-they used (`nat_push_u16/32/64`, `nat_elf_phdr`, `nat_pe_section`,
-`nat_shdr`, `nat_be_u32`, `nat_put_u64_be`, `nat_macho_seg/sect/name16`,
-`nat_be32_push`, `nat_obj_sym/str`, pe_ir_enc's `pe_efi_section`, coff's
-`symbol_name_map_lookup`, macho's `mo_emit_*`, `mo_sectname`,
-`MachOEmitter_add_string`).
+- **Dynamic linking** (CI2, TG15): an image that calls C has PT_INTERP and
+  PT_DYNAMIC; `nat_elf_debug` also names those bytes in section headers
+  (`.interp`, `.dynstr`, `.dynamic` with `sh_link` the `.dynstr`), so
+  `readelf -S` reads them.
+- **Position-independent executables** (TG14): PIE (ET_DYN) is the default
+  on Linux targets (`--pie` / `--no-pie`; `FID_NAT_OFF=pie` to compare).
+  A PIE with a loader, and every OpenBSD image, starts its program headers
+  with PT_PHDR: glibc's ld.so takes the load bias as AT_PHDR minus PT_PHDR's
+  `p_vaddr`, and OpenBSD refuses an ET_DYN without one.
+  `nat_elf_eh_frame` keeps PT_PHDR when it adds PT_GNU_EH_FRAME. The
+  loader's tables are not in the program's self-relocation table
+  (`ng_gen_pie_table` runs before `ng_gen_ldyn`), so nothing is biased
+  twice. Checks: `tests/nattools/pie_ldyn_prog.fd`,
+  `tests/nattools/elf_segments_check.py --dyn`.
+- `elf64.fd`'s object (64-byte section headers, `r_info = symbol << 32 |
+  type`, locals first with `sh_info` the first global, `.rodata` labels
+  defined) and `Linker_build_executable` (`e_shentsize` 0, as it always
+  wrote) serve `build-x86` only.
 
-The unit tests now pin each writer's bytes: they compare a digest of each
-output with the digest the old body's bytes had (`golden()` in each
-test). A line that says `CHANGED: digest N` is a layout change: check the
-new bytes with the system tools (below), then put N in `golden()`.
+### Checks
 
-## Dynamically linked ELF with debug sections
-
-`nat_elf_debug` (the default `fid emit --target <arch>-linux`) writes
-section headers. For a dynamically linked image (CI2: PT_INTERP and
-PT_DYNAMIC) they now also name those bytes: `.interp`, `.dynstr` (from
-DT_STRTAB and DT_STRSZ) and `.dynamic` (SHT_DYNAMIC, `sh_link` the
-`.dynstr`). Without them `readelf -S` says "no .dynamic section in the
-dynamic segment"; the loader reads only the segments, so a program ran
-either way. Unit test: `elf debug ldyn` lines of image_writer_unit.fd.
-
-## Position-independent and dynamically linked (TG14)
-
-A position-independent executable (`g_nat_pie`, ET_DYN) that also has
-PT_INTERP starts its program headers with PT_PHDR (`nat_elf_img`):
-glibc's ld.so computes the program's load bias as AT_PHDR minus PT_PHDR's
-`p_vaddr`, and without PT_PHDR takes 0, so it would read the dynamic
-section and fill the GOT at link addresses. `nat_elf_eh_frame` grows
-PT_PHDR when it adds PT_GNU_EH_FRAME. The machine layer does not make such
-an image yet: compiler/nat_ir.fd `ng_ldyn_ok` refuses `g_nat_pie`. Once it
-does not, tests/nattools/pie_ldyn_prog.fd is the program to run, and
-tests/nattools/elf_segments_check.py `--dyn` checks the PT_PHDR. The
-loader's own tables are not in the program's self-relocation table
-(`ng_gen_pie_table` runs before `ng_gen_ldyn`), so nothing is biased twice.
-
-## The two writers that do not keep their bytes
-
-The assembler path's ELF and Mach-O objects were broken, so their new
-writers change the bytes on purpose.
-
-`ElfEmitter_build_elf` (old body):
-- section headers of 56 bytes (no `sh_addr`) while `e_shentsize` said 64:
-  every tool, compiler/linker.fd included, read the wrong fields
-- `r_info` written as `type << 32 | symbol` (halves swapped), the symbol
-  counted without the null symbol
-- `.symtab`'s `sh_info` 1 whatever the order, locals and globals mixed
-- the `.rodata` labels (`.str_N`, `.flt_N`, `.vtable_*`) undefined in the
-  symbol table, so a reference to a string could not be resolved
-- an AArch64/RISC-V emitter's assembly text (`comment`) dropped
-
-`ElfEmitter_build_elf_img`: 64-byte headers, `r_info = symbol << 32 |
-type` with symbols counted from the null symbol, locals first (sh_info
-the first global; relocations renumbered), `.rodata` labels defined in
-section 2 (local), undefined symbols global, `.symtab`, relocations and
-headers 8-byte aligned and `.rodata` 16, `.comment` for the AArch64 and
-RISC-V emitters. Section indexes are unchanged (1 .text, 2 .rodata, ...,
-7 .rela.rodata, then custom sections).
-
-`MachOEmitter_build_macho` (old body): `section_64` headers of 88 bytes in
-the wrong order (reloff and nreloc where `align` goes) while the segment
-command said 80 each; a `__const` symbol's `n_value` its offset, not its
-address. `MachOEmitter_build_macho_img`: 80-byte headers, the section data
-together (`__const` at the next 8-byte address after `__text`), then the
-relocations, the symbols and the strings; an unnamed rwx segment as
-objects have it; LC_DYSYMTAB with the symbols in its order (locals,
-defined externals, undefined; relocations renumbered); `__text` flagged
-`S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS`.
-
-The writers that keep their bytes keep what the old bodies did, odd
-fields included (for example `Linker_build_executable`'s `e_shentsize` 0).
-Two inputs the old bodies wrote inconsistently (they never occur: the
-emitters make neither) are now written consistently: a COFF relocation
-whose section is neither 1 nor 2 (counted but not written before; now in
-.text's table) and Mach-O `__const` relocations without `__const` bytes.
-
-## Checks
-
-Unit tests (each writer twice on the same input, the two runs equal and
-their digest the old body's; the two fixed objects read back by a checker
-that rejected the old bytes, and the ELF object linked by
-compiler/linker.fd):
+Unit tests pin each writer's bytes by digest (`golden()` in each test).
+`CHANGED: digest N` is a layout change: check the new bytes with the system
+tools, then put N in `golden()`.
 
 ```
-$FID run tests/nattools/image_writer_unit.fd       # nat_enc.fd writers
-$FID run tests/nattools/image_writer_obj_unit.fd   # pe_ir_enc, coff, linker, elf64, macho
+$FID run tests/nattools/image_writer_unit.fd       # machine-layer writers
+$FID run tests/nattools/image_writer_obj_unit.fd   # pe_ir_enc, elf64, linker
 ```
 
-(The interpreter takes about 15 minutes on the first; `$FID ccompile
-<test> -o t.exe && ./t.exe` takes about 2.) Expected output: the
-`Expected output:` comment at the top of each file.
+`image_writer_obj_unit.fd` still imports `compiler::coff` and
+`compiler::macho`, which were deleted (bc77691f): it does not compile until
+those parts are removed. `$FID ccompile <test> -o t.exe && ./t.exe` is much
+faster than `run`. Expected output: the comment at the top of each file.
 
 Real programs, every format reachable from the command line: each image
-built twice must be the same, and `readelf -W -h -l -S` (here or in WSL)
-must accept the ELF ones without a warning, `llvm-objdump --macho -h` the
-Mach-O ones when installed; `REF=<an older fid>` also compares with what
-that compiler writes:
+built twice must be identical, `readelf -W -h -l -S` (here or in WSL) must
+accept the ELF ones without a warning, `llvm-objdump --macho -h` the Mach-O
+ones when installed; `REF=<an older fid>` also compares with that
+compiler's output:
 
 ```
 FID=$FID bash tests/nattools/image_same_check.sh
 ```
 
-and the fixed objects with the system tools (WSL):
+## The encoding table (TG5)
+
+`fid disasm` (compiler/disasm.fd) and the machine layer's encoders
+(compiler/nat_enc.fd) describe the same instructions. The description is
+one table in compiler/disasm.fd, section "The encoding forms: one table".
+The decoders read only the table. The encoders write their own words, and
+`tests/nattools/enc_table_unit.fd` checks each one against its row (the
+encoder's word must be the row's word for the same operands, and decode to
+the expected text), so a form cannot change on one side only.
+
+### A row
+
+| Target | What the row fixes | Operands |
+|---|---|---|
+| AArch64, RISC-V 64 | `base`, `mask`: word `w` is the form when `(w & mask) == base` | the template's `{fields}`, in the bits `mask` leaves free |
+| x86-64 | mandatory prefix (none, any, 66, F2, F3), opcode map (one byte, 0F, 0F 38, 0F 3A), opcode, ModRM.reg digit (or /r, none, +r), REX.W / VEX.W rule, VEX or not | the template's `{fields}`: ModRM operands, VEX.vvvv, immediates |
+
+The template is the assembler text with each operand written as a field:
 
 ```
-$FID codegen tests/bootstrap/hello.fd --elf /tmp/h.o && readelf -a -W /tmp/h.o
-$FID codegen tests/bootstrap/hello.fd --macho /tmp/h.mo && llvm-objdump --macho -h -r -t /tmp/h.mo
+ef_w(a, EFW_A64_ADD, 0xFF200000, "add {xd}, {xn}, {xm}{shift}");
+ef_w(r, EFW_RV_LD, 0x0000707F, "ld {rd}, {immi}({rs1})");
+ef_x(0xF2, 1, 0x58, -1, -1, "addsd {x}, {xrm}");
+ef_vx(0x66, 2, 0xF7, -1, -1, "shlx {r64}, {rm64}, {gv}");
 ```
 
-`readelf` must print no warnings; `llvm-objdump` must list `__text` (and
-`__const` when the program has strings) and the symbols.
+`ef_field_code` lists the fields; each has an encode half (`ef_put`) and a
+decode half (`ef_field_text` / `x64_field_text`). Fields cover registers
+(`xd`, `xns` for sp, `wn`, `dd`, `qd`, `vd`, `rd`, `fs1`, `rvs2`, `r`, `rm`,
+`x`, `xrm`, `v`, `vv`, ...), immediates (`imm12`, `imm16`, `immi`, `immst`,
+`shamt6`, `ib`, `sb`, `sz`, `iq`, ...), shifts and conditions (`shift`,
+`sh12`, `hw`, `cond`, `ncond`, `rsc`), branch targets (`b26`, `b19`, `b14`,
+`boff`, `joff`) and a few with their own rules (`lsl6`: UBFM with
+imms + 1 == immr; `fsame`: rs1 == rs2; `rmd`: the rounding mode, shown
+when not dyn).
+
+**Matching order**: aliases (`ef_alias`, priority 0: `mov`, `cmp`, `neg`,
+`cset`, `li`, `mv`, `ret`, `beqz`, ...) before the general forms they are
+cases of; within a priority, table order. An x86-64 row with an exact
+mandatory prefix wins over one that takes any prefix.
+
+| Function | Use |
+|---|---|
+| `ef_init()` | builds the table once (every other function calls it) |
+| `ef_id(arch, template)` | the row of a template, -1 when none |
+| `ef_word(id, a, b, c, d)` | AArch64 / RISC-V: the word of a row, operands in template order |
+| `ef_x64_rr(id, reg, rm, v, w, l256)` | x86-64: the bytes of a row between registers (prefix, REX or VEX, opcode, ModRM); immediates follow |
+| `ef_decode_word(arch, w, pc)` | the text of a word, "" when no row has it |
+| `ef_check()` | the table's own problems: unknown fields, a field on fixed bits, overlapping fields, base bits outside the mask, a row no word reaches |
+| `EFW_*` | the rows' base words (AArch64, RISC-V) |
+
+### Adding a form
+
+1. Add the `EFW_*` constant (AArch64 / RISC-V) and the row; an alias of an
+   existing form with `ef_alias`.
+2. Write the encoder in compiler/nat_enc.fd.
+3. Add a line to tests/nattools/enc_table_unit.fd: the encoder's word
+   against `ef_word` of its row, and the text it decodes to.
+4. Run the checks.
+
+### Checks
+
+```bash
+$FID run tests/nattools/enc_table_unit.fd      # table ok / a64 ok / rv64 ok / x64 ok
+FID=$FID bash scripts/disasm-check.sh          # objdump + assembler round trip
+python3 scripts/enc-oracle.py --fid $FID       # the encoders against clang
+```
+
+`scripts/disasm-check.sh` emits each test program for x86_64-linux,
+aarch64-linux and riscv64-linux, lists it with `fid disasm`, then:
+
+- x86-64: compares instruction start addresses with `objdump -d -z`
+  (llvm-objdump or GNU, `OBJDUMP=...`) on a copy of the image whose padding
+  is nops (`tests/nattools/disasm_pad.py`). `fid disasm` shows alignment
+  padding (zeros after a `jmp`/`ret`/`ud2` up to a loop head or function
+  start) as one `(N zero bytes of padding)` line;
+- AArch64 / RISC-V: no word left undecoded that objdump decodes;
+- every target: `tests/nattools/disasm_roundtrip.py` assembles each listed
+  instruction with `zig cc -c` and requires its own bytes back, which
+  checks operands, not only lengths.

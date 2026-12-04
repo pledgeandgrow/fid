@@ -23,14 +23,15 @@ PL, BG, ...), under a "Moved here on Dec 4 2026 from ..." section.
 | Compiler: front end, checks, language depth, stdlib, tools, interop, and bugs | [compiler-roadmap.md](compiler-roadmap.md) | **FC151**; a bug: **BG509** | 32 | 59 |
 | Speed of generated code | [optimisation-roadmap.md](optimisation-roadmap.md) | **OM221** | 127 | 92 |
 | Native backends, machine layer, compile speed, debug info, verification | [llvm-roadmap.md](llvm-roadmap.md) | per track: MI31, ME31, LF26, TG24, RA21, WP21, SP21, DB11; verification **RL26** | 7 | 46 |
+| Compiler memory use, incremental compilation and implementation scalability | [mature-roadmap.md](mature-roadmap.md) | **MM101** | 100 | 0 |
 | Targets and platforms, hardware | [target-roadmap.md](target-roadmap.md) | **XT101** | 48 | 36 |
 | AI and ML | [aiml-roadmap.md](aiml-roadmap.md) | **AI101** | 25 | 37 |
 | Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV30** | 24 | 1 |
 | Outside parties: users, reviews, money, launch | [external-roadmap.md](external-roadmap.md) | **AD25** | 14 | 0 |
 | Final gate: release, CI truth, soak, published docs and numbers | [end-roadmap.md](end-roadmap.md) | **ST11** | 4 | 25 |
-| **All** | | | **281** | **296** |
+| **All** | | | **381** | **296** |
 
-577 live goals, 152 `[>]` pointers, and 1,956 finished goals in `done/`.
+677 live goals, 152 `[>]` pointers, and 1,956 finished goals in `done/`.
 
 **The order of work** is [cons-roadmap.md](cons-roadmap.md): the weaknesses
 the Nov 28 analysis found, section by section, each line a `[>]` to the goal
@@ -130,9 +131,9 @@ from the highest anywhere (roadmap-check.py checks the table).
 
 Working notes and guides that used to sit here moved on Dec 4 2026:
 [goal-workflow.md](../notes/goal-workflow.md) and
-[ai-next-10-briefs.md](../notes/ai-next-10-briefs.md) to `docs/notes/`,
+[ai-next-10-briefs.md](../archive/notes/ai-next-10-briefs.md) to `docs/notes/`,
 the security hardening guide to
 [docs/security/security-roadmap.md](../security/security-roadmap.md) with
 the salvaged constant-time verifier ([ct-verify-salvage/](../security/ct-verify-salvage/)),
 and the safety-critical plan to
-[docs/proposals/safety-critical.md](../proposals/safety-critical.md).
+[docs/security/safety-critical.md](../security/safety-critical.md).

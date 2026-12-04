@@ -1,609 +1,311 @@
-# Fides Self-Hosted Compiler — Calling Conventions and Low-Level Machinery
+# Calling conventions
 
-> This is the most important file for agents working on codegen. The
-> SRET convention, enum layout, struct copy, and value semantics must stay
-> in sync across `lower.fd`, `codegen_c.fd`, and the runtime.
->
-> **Last updated:** Nov 6, 2026 (§7 handles, freeing and HashMap keys; §8 string headers). The rest was last revised in session 16 (Sep 6, 2026) and has not been rechecked against the Nov 4–6 compiler.
->
-> **Important:** Sections 3 and 5 were updated in session 14 to reflect the
-> **pointer-based enum payload approach** (selfhost.md § Coordination, decision D1). The old
-> inline-struct + `memcpy` approach has been superseded.
+How a Fides call looks on every backend: the IR's convention (one for all
+backends, made by `compiler/lower.fd`), the C backend's representation of
+values, then each native backend's registers, and tail calls. The SRET
+rule, the `__env` parameter and the enum layout must agree across
+`lower.fd`, `codegen_c.fd`, `pe_ir*.fd`, `nat_ir.fd`, `wasm.fd` and the
+runtimes. Ownership and the runtime layouts (strings, `Vec`, `HashMap`,
+`Box`) are in [memory-model.md](memory-model.md) and [the str ABI](memory-model.md#the-str-abi-one-word).
 
----
+## 1. The IR's convention
 
-## 1. The Big Idea: Everything Is 8 Bytes or a Pointer
+`Lowerer_lower_func` gives every user function the parameters
 
-In the C backend:
-- `IrType::I8/16/32/64`, `U8/16/32/64`, `F64`, `F32`, `Bool`, `Ptr`, `Str`, `Opaque` → a single 8-byte (or smaller) C value.
-- `IrType::Struct(_)`, `IrType::Array(_, _)` → a buffer in memory; the IR value is a `void*` pointer to that buffer.
-- `IrType::Generic(_, _)` → typically `I64` (for `Future`) or `Opaque` (for `Vec`, `HashMap`, `Tensor`).
-
-This means:
-- A plain `Inst::Load` with `IrType::Struct(_)` only reads 8 bytes — just the pointer.
-- A plain `Inst::Store` with `IrType::Struct(_)` only stores the pointer, not the data it points to.
-- To copy the **full data** of a struct, you must use `Inst::Store` with `store_ty: Some(IrType::Struct(name))` (which the C backend lowers to `memcpy`), or manually copy each field.
-
-This distinction is the root cause of the current enum variant extraction bug.
-
----
-
-## 2. SRET — Struct Return via Hidden Out-Parameter
-
-### Callee side
-
-When a Fides function returns a `Struct` or `Array`:
-
-1. `Lowerer_lower_func` detects `ret_ty` is `IrType::Struct(_)`:
-   ```fides
-   var is_struct_ret: bool = false;
-   match ret_ty {
-       IrType::Struct(_) => { is_struct_ret = true; }
-       _ => { is_struct_ret = false; }
-   }
-   ```
-2. A hidden first parameter is added:
-   ```fides
-   var sret_ty: IrType = IrType::Ptr(Box::new(ret_ty));
-   var sret_meta: ValueMeta = ValueMeta_new(sret_ty);
-   var sret_val: i64 = IrFunction_new_value(&mut ir_func, sret_meta);
-   ir_func.params.push(ValueIdType_new(sret_val, sret_ty));
-   self.current_sret = OptValueId::Some(sret_val);
-   ```
-3. The C backend emits `void fname(void* sret, ...)` because `c_ret_type` returns `"void"` for aggregate types:
-   ```fides
-   fn c_ret_type(ty: IrType) -> str {
-       if is_aggregate_ret(ty) { return "void"; }
-       return c_type(ty);
-   }
-   ```
-4. On return, `Lowerer_emit_sret_copy(src_ptr)` copies the result into `sret`:
-   ```fides
-   pub fn Lowerer_emit_sret_copy(self: &mut Lowerer, src_ptr: i64) {
-       match self.current_sret {
-           OptValueId::Some(sret) => {
-               var sret_ty: IrType = Lowerer_get_value_type(self, sret);
-               ... determine struct_name ...
-               Lowerer_emit_struct_copy(self, src_ptr, sret, struct_name);
-           }
-           ...
-       }
-   }
-   ```
-5. The function emits `Inst::Return(OptValueId::None)` (void in C).
-
-### Caller side
-
-For any call that returns a `Struct` or `Array`:
-
-1. Allocate a buffer for the result:
-   ```fides
-   var sret_ptr: i64 = Lowerer_emit_inst(self, Inst::Alloca(IrType::Struct(sname), Lowerer_current_region(self)));
-   ```
-2. Prepend the buffer pointer to the arguments:
-   ```fides
-   var sret_args: Vec<i64> = Vec::new();
-   sret_args.push(sret_ptr);
-   ... push remaining args ...
-   ```
-3. Call the function with `IrType::Void` return:
-   ```fides
-   Lowerer_emit_inst(self, Inst::Call(callee, sret_args, IrType::Void, eff));
-   ```
-4. Return the `sret_ptr` value as the call result:
-   ```fides
-   return sret_ptr;
-   ```
-
-This applies to:
-- `Expr::Call` (free function calls)
-- `Expr::MethodCall` (receiver.method() calls)
-- Associated function calls like `Vec::new()`
-
-### What can go wrong
-
-If the caller does NOT prepend the SRET pointer, the function will still be
-called, but the hidden first argument is interpreted as a real argument.
-This causes the function to write its result into a random location or
-read the wrong argument. The C backend will emit `fname(arg0, ...)` instead
-of `fname(&result, ...)`.
-
----
-
-## 3. Enum Layout
-
-> **Updated session 14:** The pointer-based approach (selfhost.md § Coordination, decision D1)
-> is now the canonical direction. Each payload field gets exactly 8 bytes
-> (a pointer), regardless of the field's actual type.
-
-### `Lowerer_make_enum_layout` (pointer-based approach)
-
-1. Compute the maximum number of fields across all variants (`max_variant_arity`).
-2. Every field gets exactly 8 bytes (a pointer/word).
-3. Layout is:
-   - `__tag` at offset 0 (i64)
-   - `__data0` at offset 8 (i64 — pointer to field 0's data)
-   - `__data1` at offset 16 (i64 — pointer to field 1's data)
-   - ...
-
-```fides
-pub fn Lowerer_make_enum_layout(self: &Lowerer, def: EnumDef) -> StructLayout {
-    var max_arity: i64 = 0;
-    ... for each variant, count fields, track max ...
-    var payload_slots: i64 = max_arity;
-    var fields: Vec<StringIrTypeOffset> = Vec::new();
-    fields.push(StringIrTypeOffset_new("__tag", IrType::I64, 0));
-    var j: i64 = 0;
-    while j < payload_slots {
-        fields.push(StringIrTypeOffset_new("__data" + int_to_str(j), IrType::I64, (j + 1) * 8));
-        j = j + 1;
-    }
-    ...
-}
+```
+[sret]  __env  p0 p1 ...
 ```
 
-### Why pointer-based?
-
-The C backend treats `IrType::Struct(_)` as `void*` (a pointer type). A plain
-`Inst::Load` with a struct type reads only 8 bytes — the pointer. Storing
-inline struct data would require `memcpy` via `Inst::Store` with explicit
-`store_ty`, which is complex and error-prone. With the pointer-based approach:
-
-- Every payload slot is 8 bytes.
-- `Inst::Load` reads the 8-byte pointer.
-- Field access works through the pointer.
-- No `load_enum_field` workaround needed.
-
-### Iterative fixpoint
-
-Because enums can contain structs and structs can contain enums, layouts are
-computed in a loop (up to 20 iterations) until no size changes. With the
-pointer-based approach, this is simpler since all payload slots are 8 bytes.
-
-### Example: `ParseResultExpr`
-
-```fides
-pub enum ParseResultExpr {
-    Ok(Expr),
-    Err(str),
-}
-```
-
-- `Ok(Expr)` has 1 field → 1 payload slot.
-- `Err(str)` has 1 field → 1 payload slot.
-- `max_arity = 1`, `payload_slots = 1`.
-- Total size = `(1 + 1) * 8 = 16` bytes.
-- `__tag` at offset 0, `__data0` at offset 8 (pointer to `Expr` or `str`).
-
-### Previous approach [REVERSED]
-
-The old inline-struct approach computed `max_payload_size` by summing field
-sizes and allocated `payload_slots = (max_payload_size + 7) / 8` slots. This
-required `load_enum_field()` + `memcpy` for extraction and caused truncation
-bugs. It has been reversed in favor of the pointer-based approach.
-
----
-
-## 4. Struct Copy
-
-### `Lowerer_emit_struct_copy`
-
-```fides
-pub fn Lowerer_emit_struct_copy(self: &mut Lowerer, src_ptr: i64, dst_ptr: i64, struct_name: str) {
-    match IrModule_get_struct(&self.module, struct_name) {
-        OptStructLayout::Some(layout) => {
-            while fi < layout.fields.len() {
-                var field_ty: IrType = layout.fields.get(fi).ty;
-                var src_field: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(src_ptr, fi, field_ty));
-                var dst_field: i64 = Lowerer_emit_inst(self, Inst::GetFieldPtr(dst_ptr, fi, field_ty));
-                var val: i64 = Lowerer_emit_inst(self, Inst::Load(src_field, field_ty));
-                var _s: i64 = Lowerer_emit_inst(self, Inst::Store(dst_field, val, OptIrType::None));
-                fi = fi + 1;
-            }
-        }
-        ...
-    }
-}
-```
-
-This is field-by-field copy. It relies on `Inst::Store` with a struct-typed
-field copying 8 bytes only (the pointer), which is fine because the source
-data has the same layout.
-
-### C backend `Inst::Store` for structs
-
-For the full-data copy to work, `Inst::Store` in `codegen_c.fd` must emit a
-`memcpy` when the stored type is `IrType::Struct(_)` or the `store_ty` is
-`Some(IrType::Struct(_))`.
-
-Current Rust `codegen_c.rs` does this. The Fides `codegen_c.fd` must too.
-
----
-
-## 5. Enum Variant Extraction — Pointer-Based (session 14)
-
-> **Updated session 14:** Under the pointer-based approach, this is no
-> longer a blocker. The old `load_enum_field()` workaround is not needed.
-
-### What `ParseResultExpr::Ok(e) => { ... }` means
-
-When the lowerer matches an enum variant, it does:
-
-1. Load tag (field 0), compare to variant index.
-2. If matched, compute `field_ptr = match_val + (bi + 1) * 8`.
-3. Load the field: `field_val = Load(field_ptr, field_ty)`.
-4. Bind `field_val` to the pattern name.
-
-### Why it works now
-
-With the pointer-based enum layout, every payload slot stores an 8-byte
-pointer. `Inst::Load` reads exactly 8 bytes — the pointer to the field's
-data. This is correct for all field types:
-
-- **Primitive fields** (i64, str, bool, f64): the slot stores the value
-  directly (8 bytes is sufficient).
-- **Struct/enum fields**: the slot stores a pointer to the heap-allocated
-  struct/enum data. `Load` reads the pointer, and subsequent field access
-  works through the pointer.
-
-No `load_enum_field()` or `memcpy` is needed. The extraction is a simple
-`Inst::Load` in all cases.
-
-### Previous approach [REVERSED]
-
-The old inline-struct approach stored struct data inline in enum payload
-slots. `Inst::Load` with `IrType::Struct(_)` only read 8 bytes, truncating
-the struct. The Rust lowerer had `load_enum_field()` (alloca + `Store` with
-`store_ty: Some(field_ty)` → `memcpy`) to work around this. This is no
-longer needed under the pointer-based approach.
-
-### Why `Inst::Store` must support `memcpy`
-
-If `Inst::Store` in `compiler/codegen_c.fd` does not emit `memcpy` for
-`IrType::Struct(_)` (or `store_ty: Some(IrType::Struct(_))`), then the
-`load_enum_field` fix will still only copy 8 bytes.
-
-The C backend must check:
-```fides
-match store_ty {
-    OptIrType::Some(IrType::Struct(_)) => {
-        // emit memcpy(dst, src, sizeof(struct))
-    }
-    _ => {
-        // normal scalar store
-    }
-}
-```
-
----
-
-## 6. Box Semantics
-
-### Language-level `Box::new(x)`
-
-```fides
-var val: i64 = Lowerer_lower_expr(self, args.get(0));
-var size: i64 = ir_type_size(val_ty);
-var size_val: i64 = Lowerer_emit_inst(self, Inst::ConstInt(size, IrType::I64));
-var ptr_ty: IrType = IrType::Ptr(Box::new(val_ty));
-var ptr: i64 = Lowerer_emit_inst(self, Inst::Call("p_malloc", c_vec1_i64(size_val), ptr_ty, EffectSet_new()));
-// then Store the value into ptr
-```
-
-### Compiler-internal `Box<T>`
-
-The self-hosted compiler's AST and IR use `Box<T>` for recursive types. In
-Fides, matching on `Box<T>` auto-unboxes, but the extracted value is still a
-`Box`. Explicit unbox helpers are required:
-- `box_type_unbox()`
-- `box_expr_unbox()`
-- `box_ir_type_unbox()`
-- `box_ir_type_size()`, `box_ir_type_align()`, `box_ir_type_eq()`, `box_ir_type_to_str()`
-
-### `box_expr_unbox` must stay in sync with `ast.fd`
-
-`compiler/lower.fd` `box_expr_unbox` currently enumerates variants that do
-not exist in `compiler/ast.fd` (e.g. `Lambda`, `Throw`, `TryUnwrap`, `Assign`,
-`CompoundAssign`, `ConstExpr`, `ComptimeGen`, `QuantCast`, `Await`, `Spawn`).
-These must be reconciled with the canonical `ast.fd` `Expr` enum.
-
----
-
-## 7. Vec Handling
-
-### Creation
-
-```fides
-Vec::new()
-```
-
-Lowered to `Vec_new(dummy_env)` returning `IrType::Opaque("Vec")` (an `i64`/pointer).
-
-### Runtime externs
-
-```fides
-p_vec_new, p_vec_push, p_vec_push_str, p_vec_pop, p_vec_len, p_vec_get
-```
-
-### Indexing
-
-`arr[i]` on an opaque `Vec` becomes `p_vec_get(arr, idx)` returning `IrType::I64`.
-`arr[i] = x` becomes `p_vec_set(arr, idx, x)`.
-
-### Struct elements
-
-When pushing/inserting a struct into a `Vec`, the lowerer heap-allocates the
-struct first, then pushes the heap pointer. This prevents a stack-allocated
-SRET buffer from becoming a dangling pointer once the caller returns.
-
-```fides
-var size: i64 = IrModule_type_size(&self.module, vec_elem_ty);
-var size_val: i64 = Lowerer_emit_inst(self, Inst::ConstInt(size, IrType::I64));
-var heap_ptr: i64 = Lowerer_emit_inst(self, Inst::Call("p_malloc", c_vec1_i64(size_val), IrType::Ptr(Box::new(vec_elem_ty)), EffectSet_new()));
-Lowerer_emit_inst(self, Inst::Store(heap_ptr, val, OptIrType::None));
-// Replace the value in call_args with the heap pointer
-```
-
-### For loops
-
-`for v in vec` uses `p_vec_len` and `p_vec_get`. Changing the `Vec` inside
-the loop is rejected by the borrow checker (`test_iter_invalidation_fail.fd`).
-
-### Handles and freeing
-
-Ownership follows proposal 0004 (`lower.fd`, section "Ownership",
-`LOWER_RC = true`): a variable owns its value and drops it at the end of its
-scope; reading borrows; keeping a value (let, assignment, field, element,
-return, payload) takes an owner (`Lowerer_rc_own_value`: a temporary is
-handed over, anything else gets `Str_dup` / `Vec_share` / `HashMap_share` /
-`__own_dup_N`). A shared `Vec` buffer is copied at the first write
-(`core.fd:vec_own`), so `var b = a` gives an independent value; copying a
-struct does the same for the collections it holds (known-bugs 2g.3, fixed
-Nov 15).
-
-A `Vec` header is 40 bytes `{data, len, cap, code, tid}`; element codes 16
-and up are structs held inline (`code - 15` words, `LOWER_INLINE_STRUCTS`);
-a local `Vec` that never leaves its function keeps its header on the stack
-(`Vec_init_typed` / `Vec_drop_inplace`, `LOWER_STACK_VECS`). A Box is
-`[P_BOX_RC + owners]` then its payload (`LOWER_BOX_RC`). The older passes
-`lw_auto_drop_vecs/strs` and copy-on-write (`LOWER_COW`, proposal 0001) are
-deleted and must not come back.
-
-### HashMap keys
-
-Integer keys are stored as `key ^ HM_INT_XOR` (`HM_INT_XOR =
-0x5DEECE66D1234567`, `stdlib/core.fd`) so that the empty (0) and removed (-1)
-slot markers stay free: 0 and -1 are ordinary keys, and the two keys that
-would map to the markers panic (`test_hashmap_int_keys.fd`).
-
----
-
-## 8. String Handling
-
-### Lexer
-
-- `src_len` is cached on `Lexer` to avoid `O(n)` `str_len()` on every `peek()`.
-- `str_byte_at(source, pos)` inspects the current byte.
-- `str_slice(source, start, end)` extracts a contiguous substring.
-- `str_concat` is used for building f-strings and escape sequences.
-
-### `str` in IR
-
-`IrType::Str` is `IrType::Ptr(Box::new(IrType::U8))`. A `str` value points at
-NUL-terminated bytes. A heap string is counted: `[P_STR_RC + count][len]`
-before the bytes (core `p_str_alloc`); a literal is `[P_STR_STATIC][len]`;
-a plain C string has no header (`core.fd:p_str_len_word` tells them apart).
-String temporaries are dropped at the end of their statement by the
-ownership rule (proposal 0004).
-
-### String operations
-
-Most string operations call into the runtime:
-- `p_str_concat` / `p_str_append`
-- `p_str_equal`
-- `p_to_str` (polymorphic to-string)
-
----
-
-## 9. The `Opt` Pattern
-
-Because the compiler was written before Fid had `?` and generic `Option`
-(both exist now), the compiler uses explicit `Opt*` enums:
-
-```fides
-pub enum OptIrType { Some(IrType), None }
-pub enum OptValueId { Some(i64), None }
-pub enum OptU64     { Some(i64), None }
-pub enum OptString  { Some(str),  None }
-pub enum OptInst    { Some(Inst), None }
-pub enum OptValueMeta { Some(ValueMeta), None }
-pub enum OptStructLayout { Some(StructLayout), None }
-pub enum OptIrFunction { Some(IrFunction), None }
-pub enum OptExpr { Some(Expr), None }
-pub enum OptType { Some(Type), None }
-```
-
-Usage pattern:
-```fides
-match Lowerer_lookup_local(self, name) {
-    OptValueId::Some(v) => { ... }
-    OptValueId::None => { ... }
-}
-```
-
-Custom parse result enums (e.g. `ParseResultExpr::Ok(e) | Err(msg)`) are
-also part of this pattern.
-
----
-
-## 10. Function Calling Conventions Summary
-
-| Call type | First arg | Env pointer | Return convention |
-|-----------|-----------|-------------|-------------------|
-| Free function | None | `__env` (if user func) | SRET if struct, else `return value` |
-| Method call | `__env` (if user func) | `__env` (if user func) | SRET if struct, else `return value` |
-| Extern | No `__env` | No `__env` | SRET if struct, else `return value` |
-| Runtime (`p_*`) | No `__env` | No `__env` | Non-SRET (return by value) |
-| Closure (`CallPtr`) | `__env` pointer | `__env` pointer | SRET if struct, else `return value` |
-
-Notes:
-- The `__env` dummy pointer is `0` (a `ConstInt(0, I64)` cast to `void*`) for user functions.
-- For closures, the real `__env` pointer is passed first, then the hidden `__env` pointer is also first. The `__env` pointer is the same as the closure's environment in this design.
-- Struct returns always use a hidden SRET pointer as the first *real* parameter, before the `__env` dummy for user functions.
-- Since Nov 17 a call through a fn value (`CallPtr`) on the interpreter and C passes `(result, env, args)`: the result pointer of a struct or enum result first, then the environment (docs/reference/stdlib-agent-bugs.md 2/14, test_fix_fnval_struct_ret). The native backends kept the older env-first order then (same ledger).
-
-### Argument order for a struct-returning user function
+- **`sret`**: a function whose result is a `Struct` (structs and enums) or
+  an `Array` (BG126: an array value is a pointer to its data) gets a hidden
+  first parameter, `Ptr(ret_ty)`. The callee copies its result there
+  (`Lowerer_emit_sret_copy` → `Lowerer_emit_struct_copy`) and returns
+  nothing. The caller allocas a buffer, passes it first and uses the buffer
+  as the call's value. This holds for free functions, methods and
+  associated functions alike.
+- **`__env`**: every user function takes it, so a function value can be
+  called uniformly. A direct call passes 0; a closure call passes the
+  closure's environment.
+- **Externs and runtime builtins (`p_*`)** take no `__env`. A builtin
+  returns by value.
+- **Calls through a function value (`CallPtr`)** pass `(sret, env, args)`
+  on every backend: the result pointer of a struct, enum or array result
+  first, then the environment (codegen_c `sret_call`, pe_ir
+  `peir_callptr_sret`, nat_ir `ng_callptr_sret`, wasm `cp_sret`;
+  `tests/bootstrap/test_fix_fnval_struct_ret.fd`).
 
 ```fides
 fn foo(x: i64) -> ParseResultExpr { ... }
 ```
-
-C signature:
 ```c
-void foo(void* sret, void* __env, int64_t x);
+void foo(void* sret, void* __env, int64_t x);   /* C backend */
+foo(result_buf, (void*)0, 42);
 ```
 
-Call:
-```c
-void* result = alloca(sizeof(ParseResultExpr));
-foo(result, (void*)0, 42);
-```
+On the native paths the IR optimizer changes this for functions that only
+the program calls (`iropt.fd`):
 
----
+- **WP7 `iro_env_trim`** drops `__env` from a function that never reads it,
+  and the matching argument at every direct call. Kept: `main`, address-taken
+  functions, `DynCall` targets, externs, C callbacks, runtime helpers
+  (`p_`, `pe_`, `pert_`, `nat_` names), interrupt handlers, GPU kernels.
+- **WP6 internal convention**: such functions (`internal_conv`) may use the
+  extra argument registers of section 5. The C path runs no IR optimizer and
+  keeps the full convention.
 
-## 11. Casting and Conversions
+## 2. Values in the C backend
 
-`cast_arg` in `codegen_c.fd` handles:
-- Array params decay to `ElementType*`.
-- `float → pointer` and `float → int` via union punning.
-- `int → pointer` cast to `(void*)`.
-- `pointer → int` cast to `(int64_t)`.
-- Non-pointer → struct pointer cast to `(void*)` (for SRET calls).
+- Integers, floats, `bool`, `str`, pointers and opaque handles (`Vec`,
+  `HashMap`, `Tensor`) are one C scalar of at most 8 bytes.
+- `Struct` and `Array` values are a `void*` to a buffer. A plain
+  `Inst::Load`/`Inst::Store` of a struct type moves only the pointer; a
+  `Store` with `store_ty: Some(Struct(..))` is a `memcpy` of the whole
+  struct.
+- `c_ret_type` is `void` for an aggregate result (`is_aggregate_ret`): the
+  result goes through `sret`.
+- `Lowerer_emit_struct_copy` copies field by field; a struct-typed field (an
+  inline enum or struct) goes through `Lowerer_load_enum_field` and a
+  `memcpy` store.
 
-Always verify the cast is safe. A missing cast causes C compiler warnings or incorrect code.
+`cast_arg` (codegen_c.fd) makes arguments fit the C prototype: arrays decay
+to element pointers; float ↔ integer/pointer via union punning; integer →
+`(void*)`, pointer → `(int64_t)`; a `Ptr(T)` passed to a parameter of type
+`T` (a `&mut Vec` slot forwarded to a by-value `Vec`) is dereferenced with
+`*(void**)` only when the pointee type equals the parameter type (AGENTS.md
+known bug 4); a generic struct is passed by address.
 
----
+A closure call on the C backend dispatches on the closure's function name
+(field 0 of the environment): an `if`/`else` chain over the live user
+functions with the right parameter count and result type.
 
-## 12. PE Emitter Calling Conventions (session 5)
-
-The PE emitter (session 5: `compiler/pe.fd`; since Oct–Nov the default Windows backend is `compiler/pe_ir*.fd`, see docs/file-analysis/pe_ir.md) generates x86-64 machine code directly,
-bypassing C entirely. It uses the Windows x64 calling convention:
-
-### Register usage
-
-| Register | Role |
-|----------|------|
-| RCX | 1st argument |
-| RDX | 2nd argument |
-| R8 | 3rd argument |
-| R9 | 4th argument |
-| RAX | Return value |
-| RSP | Stack pointer (16-byte aligned before calls) |
-| RBP | Frame pointer (base for local variables) |
-
-### Stack frame layout
-
-```
-[higher addresses]
-  saved RBP          ← RBP points here
-  local var (-8)     ← [rbp - 8]
-  local var (-16)    ← [rbp - 16]
-  local var (-24)    ← [rbp - 24]
-  ...
-  shadow space (32)  ← for WinAPI calls
-[lower addresses]    ← RSP points here
-```
-
-### Function prologue/epilogue
-
-```asm
-; prologue
-push rbp
-mov rbp, rsp
-sub rsp, <frame_size>
-
-; epilogue
-mov rsp, rbp
-pop rbp
-ret
-```
-
-### Windows API calls
-
-The PE emitter imports `GetStdHandle`, `WriteFile`, and `ExitProcess` via
-the Import Address Table (IAT). Calls use `call [rip + offset]` (rip-relative
-addressing). Shadow space (32 bytes) is allocated on the stack before each
-call and freed after.
-
-### Runtime stubs
-
-The PE emitter generates these runtime stubs inline:
-- `p_print_str` — strlen loop + GetStdHandle(-11) + WriteFile to stdout
-- `p_print_int` — itoa + WriteFile
-- `p_print_float` — dtoa + WriteFile
-- `p_print_bool` — "true"/"false" + WriteFile
-- `p_panic` — ExitProcess(1)
-
-### String literals
-
-String literals are stored in the `.rdata` section. They are accessed via
-rip-relative `lea` instructions. The `PeCodeGen` struct maintains a list of
-string constants and their offsets.
-
-### Binary output
-
-PE files are binary data containing null bytes. Since `p_file_write` truncates
-at null bytes, the PE emitter hex-encodes the binary data and writes it as a
-hex string. PowerShell then decodes the hex file to binary.
-
----
-
-## 13. Float Constant Bit-Pattern Preservation (session 14 — B5 fix)
-
-### The problem
-
-IEEE-754 floating-point values have special bit patterns that cannot be
-preserved by decimal literal emission:
-- **NaN** — multiple payload variants (quiet vs signaling)
-- **Infinity** — `+inf` / `-inf`
-- **Negative zero** — `-0.0` has a distinct bit pattern from `0.0`
-
-The old `ConstFloat` handler in `compiler/codegen_c.fd` emitted decimal
-literals (`3.14`, `nan`, `inf`), which lost exact bit patterns.
-
-### The fix
-
-`ConstFloat` now stores the raw `u64`/`u32` bit pattern and emits a C
-union compound literal to reinterpret the bits as a float:
+Float constants are emitted from their bits, so NaN payloads, ±inf and
+`-0.0` survive (and the C of stage 2 and 3 agree):
 
 ```c
-// f64
 ((union { uint64_t u; double f; }){ .u = 0x7FF8000000000000ULL }).f
-// f32
-((union { uint32_t u; float f; }){ .u = 0x7FC00000U }).f
 ```
 
-### Runtime functions
+`p_f64_to_bits` / `p_f32_to_bits` are the runtime externs behind
+`f64_to_bits` / `f32_to_bits`.
 
-Two C runtime functions were added to both `src/codegen_c.rs` and
-`compiler/codegen_c.fd`:
+## 3. Enum layout
 
-```c
-uint64_t p_f64_to_bits(double f);
-uint32_t p_f32_to_bits(float f);
+`Lowerer_make_enum_layout`: a tag word, then payload words.
+
+- A payload field takes 8 bytes, except a struct-typed field (a struct, an
+  enum, a tuple or a generic struct instance, `Lowerer_held_ir`), which is
+  held **inline** at its full layout size.
+- The payload is the largest variant's sum of field sizes, rounded up to 8:
+  `size = (1 + ceil(max_payload / 8)) * 8`, fields `__tag` at 0 and
+  `__data0`, `__data1`, ... at 8, 16, ...
+- Enums and structs can contain each other, so the layouts are recomputed
+  until no size changes (at most 20 rounds).
+- A field of a generic type parameter (`lw_rc_is_param`) is one word,
+  read with `Lowerer_load_param_payload`.
+
+```fides
+struct Point { x: f64, y: f64 }
+enum Shape { Circle(f64), Rect(Point, Point) }   // tag + 32 bytes = 40
 ```
 
-These are registered as externs in both `src/lower.rs` and
-`compiler/lower.fd` (`Lowerer_register_runtime`). The Fides `lower.fd`
-implements `f64_to_bits` / `f32_to_bits` by calling these externs.
+**Match bindings.** For each binding the lowerer takes the field's address
+(`GetFieldPtr`, the index advancing by `Lowerer_enum_field_slots`) and
+`Lowerer_load_enum_field` reads it: a `Load` for a word, and for a
+struct-typed field an alloca plus a `memcpy` store. That copy owns nothing.
+A binding the arm changes, or reads after the arm replaces the scrutinee
+(FC18, BG32), becomes a variable owning a copy of its own.
 
-### What this preserves
+`Box::new(x)` allocates `ir_type_size` bytes with `p_malloc` and copies the
+value in; matching on a `Box` reads through it.
 
-- NaN payloads (quiet NaN `0x7FF8...`, signaling NaN `0x7FF4...`)
-- `+inf` (`0x7FF0000000000000`), `-inf` (`0xFFF0000000000000`)
-- `-0.0` (`0x8000000000000000`)
-- All normal/subnormal values
+## 4. Collections at a call
 
-This is critical for bootstrap fixpoint: if the Rust compiler and the
-self-hosted compiler emit different bit patterns for the same float
-constant, the fixpoint will diverge.
+- `Vec` and `HashMap` are opaque handles (one word). Every backend's
+  `p_vec_*` runs core's `Vec_*` (AGENTS.md known bug 16).
+- A struct pushed into a `Vec` is held in its buffer (element code
+  `15 + words`, `LOWER_INLINE_STRUCTS`).
+- `for v in vec` reads `len`/`get`; changing the `Vec` inside the loop is a
+  borrow error (`test_iter_invalidation_fail.fd`).
+- HashMap integer keys are stored as `key ^ HM_INT_XOR`
+  (`0x5DEECE66D1234567`, core.fd), so the empty (0) and removed (-1) slot
+  markers stay free; the two keys that would map onto them panic
+  (`test_hashmap_int_keys.fd`).
+- Parameters are borrowed; one the body changes is copied at entry.
+  Keeping a value takes an owner (`Lowerer_rc_own_value`). Details:
+  [memory-model.md](memory-model.md).
+
+## 5. Native backends
+
+### pe_ir (Windows `emit`, the default)
+
+| | |
+|---|---|
+| Arguments | rcx, rdx, r8, r9, then `[rsp + 32 + 8(i - 4)]` (Win64 positions) |
+| Result | rax |
+| Floats | f64 as its bits in the integer register; f32 as its raw 32 bits, zeros above (widened or narrowed at a call whose other side differs) |
+| Frame | `push rbp; mov rbp, rsp`; the outgoing area (32-byte shadow space and the widest call's stack arguments) reserved once in the prologue |
+| Callee-saved values | rbx, rsi, rdi, r12–r15 and xmm6, xmm7, saved in frame slots when used (`PeirGen_restore_regs`); r10, r11, r8, r9 hold values only across ranges with no call |
+| C function pointers | Win64: the first four arguments by position in rcx/rdx/r8/r9 or xmm*i*, no env; float result in xmm0 |
+| Secrets (LF20) | a function with `@zeroize` locals or `@constant_time` clears its frame and rcx, rdx, r8–r11, xmm0–xmm5 before returning (`PeirGen_wipe_frame`; `FID_PE_OFF=wipe`) |
+
+### nat_ir (the machine layer: Linux x86-64, AArch64, RISC-V; `--nat` Windows; macOS)
+
+The layer's own convention, from `nat_target_desc`. Every program function
+uses it; C functions are reached through stubs (below).
+
+| Target | Arguments | Internal adds (WP6) | Result | Callee-saved |
+|---|---|---|---|---|
+| x86-64 | rdi, rsi, rdx, rcx | r9 | rdi | rbx, r12–r15 |
+| AArch64 | x0–x7 | x13–x15 | x0 | x19–x28, d8–d15 (RA18) |
+| RISC-V 64 | a0–a7 | t6 | a0 | s1–s11, fs0–fs11 (RA18) |
+
+- The result is in argument register 0 on every target (x86-64 too: rax is
+  a scratch register there). A struct of 16 bytes comes back in argument
+  registers 0 and 1 (ME27/OP12, [machine-layer.md](machine-layer.md)).
+- Arguments past the registers go to 8-byte outgoing slots at `[sp + 8k]`
+  (`MO_STOUT`); the callee reads them as `MO_LDIN`. The stack is 16-byte
+  aligned at a call; there is no red zone.
+- Floats cross a call as their bits in general registers (an f32 as its
+  32-bit pattern zero-extended); inside a function they live in float
+  registers (`fregs`).
+- x86-64 reserves r8, r9 (spill), r10, r11 (addresses), rax (division,
+  high product), rcx (shift count) and rdx (division, copies) for the
+  generator. AArch64 keeps x18 (the platform register) untouched.
+- `--nat` Windows uses the x86-64 convention above; callbacks and the
+  vectored exception handler also keep rdi, rsi and xmm6–xmm15, which
+  Windows requires.
+- **Calls to C** (CI2, TG15): a call to a C function the dynamic linker
+  binds goes through a stub per import and signature that moves the
+  arguments to System V (rdi, rsi, rdx, rcx, r8, r9; xmm0–7), Win64
+  (`--nat` Windows, IAT), AAPCS64 (Apple's stack packing on macOS) or
+  RISC-V lp64d. `FID_NAT_OFF=ldyn` turns the imports off.
+- **Program functions handed to C** (BG166, L6C): the call passes an entry
+  adapter (`ng_cbx_adapter_x64` / `_risc`) that takes C's arguments, calls
+  the function with a null `__env` and returns in C's result register. A
+  function with a hidden result pointer gets none. `FID_NAT_OFF=cbadapt`.
+- Register details: [register-allocation.md](register-allocation.md),
+  [machine-layer.md](machine-layer.md).
+
+### WASM (`fid wasm`)
+
+Every function takes and returns `i64`s: its IR parameters (`sret` first,
+then `__env`) and one result (0 for `void`). Floats travel as their bits.
+Allocas live on a stack in linear memory (global 0 is its pointer); a
+function pointer is a table index. Builtins run the runtime's `pert_*`
+with a null `__env`, as on the native targets. See [wasi.md](cross-compilation.md).
+
+### Thumb-2 (Cortex-M, `nat_thumb.fd`)
+
+A 64-bit IR value is a register pair (low, high); a pointer is its 32-bit
+address with 0 above. Every argument goes in an 8-byte slot of the
+caller's outgoing area at `[sp + 8k]`; the result comes back in r0:r1;
+every function saves r4–r8 and lr; r12 is scratch. See
+[cortex-m.md](cross-compilation.md).
+
+## 6. Tail calls
+
+Three mechanisms turn `return f(..)` into a jump.
+
+1. **The IR's loop** (OP13, every backend that runs the IR optimizer):
+   `iro_tailcalls` turns a self-recursive call in tail position (its only
+   use the return) into a jump to the function's start.
+   `FID_IROPT_OFF=tailcall`.
+2. **pe_ir** (OP13): a sibling call to a Fides function with every argument
+   in a register (at most four) becomes restore registers, drop the frame,
+   `jmp`, when nothing points into the frame (`peir_frame_escapes`) and the
+   function wipes nothing. `peir_tail_via_slot` also finds the shape an
+   inlined `return g(x)` leaves (store to a result slot, then return of
+   it). `FID_PE_OFF=tail`.
+3. **nat_ir** (OP13, MI28): after allocation, a call in tail position
+   (`ng_tail_at`: only moves, constants, labels and jumps to an epilogue,
+   the result still in the result register) to a compiled Fides function
+   that returns in one register becomes the epilogue and a jump
+   (`ng_epilogue_tail`). This covers sibling and mutual recursion too.
+   `FID_NAT_OFF=tailcall` turns it off.
+
+### When nat_ir jumps
+
+All of these must hold:
+
+- the function is not `@constant_time`, and does not wipe its registers on
+  return (a secret function, LF20) (`ng_tail_fn_ok`);
+- **stack arguments fit** (`ng_tail_stack_ok`): each outgoing stack slot
+  (`MO_STOUT`) has an index below the number of stack parameters this
+  function received, and no `MO_LDIN` follows the first of them. The
+  stores then go to this function's own incoming area (`ng_st_incoming`),
+  where the callee, entered with the same stack pointer, reads them. A
+  callee needing more stack arguments than the caller was given stays a
+  call (`few` / `many` in `tests/bootstrap/test_machine_tailcall_stack.fd`);
+- **no argument carries this frame's address** (`ng_tail_taint`).
+
+### Frame addresses (MI28)
+
+A struct local passed by reference, a struct result slot, a spawn's
+argument block: each is an `MO_SLOTADDR`. After a jump the frame is the
+callee's, so such an address must not reach it. The decision is per call:
+
+- **The analysis** (`ng_ft_run`, mode 0) follows frame addresses from
+  `MO_SLOTADDR` (and reads of the stack or frame register) through every
+  operation that computes a register from registers: virtual registers for
+  the whole function, physical ones forward over the blocks (a call
+  clobbers the caller-saved, argument and result registers). A load gives
+  a clean value. A call that receives a frame address (in a register its
+  argument window sets, or an `MO_STOUT`) stays a call.
+- **Escapes.** A frame address stored to memory (`MO_STORE`, `MO_STX`,
+  `MO_STSLOT`, `MO_ALUMST`, a vector splat) or handed to a callee that may
+  keep or return it marks every call of the function.
+- **Callee summaries** (`ng_ft_settle`, `ng_ft_run` mode 1): a callee is
+  clean when nothing derived from its arguments is stored, returned or
+  passed to a callee that is not clean; reading through an argument is
+  fine (`fn len(t: &S) -> i64`). The least fixed point over the callees
+  reached, once per build, kept by label; a group past 64 functions or 32
+  rounds counts as escaping. Indirect calls, imports, runtime stubs and
+  primitives are not clean.
+- **Why loads are clean**: a frame address is in memory only if this
+  function or a callee stored it, and both are escapes. References are
+  second-class (reference.md "Escape rules", `compiler/escape.fd`): one may be
+  returned only from a reference parameter, which a summary sees.
+- **Function cache** (SP20): each cache entry keeps the function's summary
+  (`nc_note_ft`) and the summaries it read (`dep_ft`); `ng_ft_esc_map`
+  seeds summaries from replayed callees; `nc_deps_ok` / `nc_ft_hold` drop a
+  replay whose summaries changed (`nc_give_up_callers`). A summary group
+  past the 64/32 limit can give other (still correct) jumps with the cache
+  than without. Check: `tests/nattools/sp20_fncache_tail_check.sh`.
+- Functions over 40,000 MIR operations are not analysed (every call
+  marked).
+- `FID_NAT_OFF=tailframe`: the old rule, no jumps at all in a function with
+  an `MO_SLOTADDR`.
+
+```fid
+struct Acc { a: i64, b: i64, c: i64 }
+
+fn acc_sum(t: &Acc, d: i64) -> i64 {          // clean: only reads t
+    if d <= 0 { return t.a + t.b * 2 + t.c * 3; }
+    return acc_sum(t, d - 1) + 1;
+}
+
+fn walk(n: i64, total: i64) -> i64 {
+    if n == 0 { return total; }
+    var t: Acc = Acc { a: n % 7, b: n % 5, c: 1 };
+    return walk(n - 1, total + acc_sum(&t, 1));  // a jump: passes numbers
+}
+
+fn peek(n: i64) -> i64 {
+    var t: Acc = Acc { a: n, b: n + 1, c: n + 2 };
+    return acc_sum(&t, 2);                       // a call: passes &t
+}
+```
+
+`walk` runs three million levels deep in one frame even with
+`FID_IROPT_OFF=tailcall`, and so does mutual recursion, which the IR's loop
+never covered.
+
+### Tests
+
+- Stack arguments: `tests/bootstrap/test_machine_tailcall_stack.fd`,
+  `tests/nattools/tailcall_deep.fd` (`tests/nattools/machine_batch4_check.sh`).
+- Frame addresses: `tests/bootstrap/test_machine_tailcall_frame.fd`,
+  `tests/nattools/tailcall_frame_deep.fd`
+  (`tests/nattools/machine_tailcall_frame_check.sh`, which also builds with
+  `FID_NAT_OFF=tailframe` and `tailcall` and expects the deep test to
+  overflow without the jumps).

@@ -70,8 +70,8 @@ usage: wc <file>
 2
 ```
 
-That `wc.exe` is 36,864 bytes and names only two DLLs, `kernel32.dll`
-and `msvcrt.dll`, both part of Windows.
+That `wc.exe` is about 230 KB and names only DLLs that are part of
+Windows (`kernel32.dll`, `ntdll.dll`, `msvcrt.dll`).
 
 ### Linux, from any host
 
@@ -82,7 +82,7 @@ $ ./wc poem.txt              # on Linux, or `wsl ./wc poem.txt` on Windows
 2 5 24 poem.txt
 ```
 
-The result is a static ELF (50,752 bytes here) with no libc dependency:
+The result is a static ELF (about 430 KB here) with no libc dependency:
 copy it to the server and run it. `--target aarch64-linux` and
 `--target riscv64-linux` work the same way; test those under
 `qemu-aarch64`/`qemu-riscv64` or on the hardware.
@@ -93,8 +93,7 @@ Through C, `zig cc` gives a static musl executable for the same targets:
 CC="zig cc" fid ccompile wc.fd --target aarch64-linux -o wc-arm64
 ```
 
-This one is far bigger (about 4.9 MB) because it carries debug
-information; strip it if size matters.
+It carries debug information; strip it if size matters.
 
 ### macOS
 
@@ -111,33 +110,30 @@ one, and expect to sign it yourself.
 
 ```
 $ fid wasm wc.fd -o wc.wasm
-Emitted WASM binary: wc.wasm (51718 bytes)
+Emitted WASM binary: wc.wasm (...)
 $ node scripts/wasm-run.mjs wc.wasm poem.txt
 2 5 24 poem.txt
 ```
 
 The module targets WASI preview 1 and runs under any WASI host (Node,
-wasmtime, wasmer). Tasks switch stacks (since Nov 18), threads run to
-their end when started, and there are no processes, signals or new
-sockets. WASI through C
-(`CC="zig cc" fid ccompile --target wasm32-wasi`) also works: the
-`SO_ERROR` failure this chapter reported on Nov 15 no longer reproduces
-(known-bugs 2g.61, Nov 20).
+wasmtime, wasmer). Tasks switch stacks, threads run to their end when
+started, and there are no processes, signals or new sockets. WASI through
+C (`CC="zig cc" fid ccompile --target wasm32-wasi`) also works.
 
 ## What the platforms are worth
 
 `docs/reference/platforms.md` sorts targets into tiers by how much they
-are tested. Roughly:
+are tested, and `docs/reference/status.md` has the latest suite results
+per back end. Roughly:
 
-- **Windows x64** through `emit`, the interpreter and C, and **Linux
-  x64** through the interpreter and C are the best tested.
+- **Windows x64** (`emit`, `--nat`, the interpreter and C) and **Linux
+  x64 and AArch64 through C** are the best tested: each passes most of
+  the test suite.
 - **Linux x64, AArch64 and RISC-V 64 native** (`emit --target …-linux`)
-  pass most of the test suite (around 270 of 317 tests matched the
-  interpreter in the last run) and are built without a C toolchain.
+  are built without a C toolchain and pass most of the suite under QEMU.
 - **macOS and WASI through C** (`ccompile --target`) build and are
-  partly tested (macos.yml has run the suite on macOS runners since
-  Nov 20); **native macOS, `fid wasm` and bare metal** build, and are not
-  yet supported.
+  partly tested; **native macOS, `fid wasm` and bare metal** build, and
+  are not yet supported.
 
 Ship on a tier-1 or tier-2 target, and keep your own tests running on
 exactly that target.
@@ -190,10 +186,8 @@ installer, signing, checksums — are in `docs/reference/releasing.md`.
 
 - **`emit` on Windows refusing a program.** If `fid emit` says
   `not available in native Windows executables: <name>`, the program
-  uses a C function the Windows back end does not have (in builds of
-  Nov 15, `pe_c_memchr` for `str_find`; a Nov 21 build has it). Build
-  that program with `ccompile`, or with `emit --target x86_64-linux` for
-  Linux.
+  uses a C function the Windows back end does not have. Build that
+  program with `ccompile`, or try `emit --nat`.
 - **Shipping a `ccompile --debug` build.** It is `-O0`. The default is
   `-O2`.
 - **Expecting `extern "C"` libraries in an `emit` build.** Only

@@ -15,6 +15,7 @@ diagnostics `fid fix` can repair). `fid` must be on the `PATH`.
 | Sublime Text (LSP package) | `sublime/LSP-fides.sublime-settings`, `sublime/Fides.sublime-syntax` | written, not yet tested |
 | JetBrains IDEs | see below | not yet tested |
 | Zed | `zed/` (an extension) with the grammar `tree-sitter-fides/` | compiled for `wasm32-wasip2` in CI; not yet run inside Zed |
+| Jupyter | `jupyter/kernel.json` (the kernel spec; see `docs/tools/jupyter.md`) | |
 
 `scripts/tl/editor-check.sh` checks the configs without the editors (and,
 with them installed, runs them headless); `tests/tooling/zed-check.sh`

@@ -11,16 +11,27 @@ The code comes from the message's text: compiler/compiler.fd
 (`--> file:line:col`), the source line and a caret under what the message is
 about. Every message also carries a `Fix:` (or `Hint:`) line saying what to
 write instead; scripts/diag-coverage.py checks that each message has one, a
-code and a test.
+code and a test. Each entry below names a test that gets the error
+(tests/bootstrap/, `// expect-error:`); scripts/diag-tests-check.py runs
+them.
 
-The short table of all codes, `fidesc`'s included, is
-[diagnostics.md](diagnostics.md). Each entry below names a test that gets
-the error (tests/bootstrap/, `// expect-error:`); scripts/diag-tests-check.py
-runs them.
+| Range | Class | Codes `fid` gives |
+|---|---|---|
+| E000 | uncategorized | E000 |
+| E001–E019 | lexer | E001 E002 E003 E004 |
+| E020–E039 | parser | E020 |
+| E040–E079 | types, linearity, references, secrecy, other checks | E040–E048, E050, E058–E062, E078, E079 |
+| E080–E089 | borrows and concurrency | E080, E082, E083, E084 |
+| E090–E109 | capabilities and safety | E090–E093, E097, E098, E099 |
+| E110–E119 | effects | E110 |
+| E120+ | misc | E120, E999 |
 
-Codes in the table that `fid` never gives: E021–E023 (fid's parser reports
-those as E020), E049, E051–E057 and E081 (the classes are E050, E058, E079
-and E080 in `fid`), E094–E096 (E097, E078) — they are `fidesc`'s.
+The frozen `fidesc` also gives codes `fid` folds into others: E021–E023
+(expected identifier, type, assignment target: `fid` gives E020), E049 and
+E051 (linear misuse: E050), E052–E056 (region and KV-cache violations: E078
+or E079), E057 (misplaced annotation: E078), E081 (two `&mut`: E080), E094
+(`@crashfree` may panic: E097), E095 (contract violation: E078) and E096
+(`@medical`: E097).
 
 ## E000 — Uncategorized
 
@@ -492,7 +503,7 @@ fn main() {
 
 Fix: keep the handle and await it (`val t = spawn work(1); await t;`), start
 it in `spawn scope { ... }`, or write `spawn detached work(1)`
-(docs/reference/structured-concurrency.md).
+(docs/reference/tasks.md).
 Test: test_spawn_unjoined_fail.fd
 
 ## E090 — Capability denied
@@ -568,15 +579,13 @@ Fix: raise the bound to the cost the message gives (`@gas(408)`), or do
 less work in the function and its callees.
 Test: test_gas_loop_fail.fd
 
-The same code is given when the cost has no static bound (FC41):
-`Gas error: function 'spin' has @gas(50) but its cost has no static bound:
-it has a `while` loop that is not counted to a literal bound.` A loop whose
-trips are not counted to a literal, a `loop`, or a recursion, in the
-function or in anything it calls, cannot be bounded, and nothing meters gas
-at run time.
+The same code is given when the cost has no static bound: `... but its cost
+has no static bound: it has a `while` loop that is not counted to a literal
+bound.` (rule SR-9 of [safety-rules.md](safety-rules.md); nothing meters gas
+at run time).
 
-Fix: count each loop to a literal (`var i = 0; while i < 64 { ..; i = i +
-1; }` or `for i in 0..64`), use no `loop` and no recursion under `@gas`, or
+Fix: count each loop to a literal (`for i in 0..64`, or a `while` over a
+counter set to a literal), use no `loop` and no recursion under `@gas`, or
 remove `@gas`.
 Test: test_fc41_gas_while_param_fail.fd, test_fc41_gas_recursion_fail.fd
 
@@ -584,7 +593,7 @@ Test: test_fc41_gas_while_param_fail.fd, test_fc41_gas_recursion_fail.fd
 
 `Safety error ...` and `Determinism error ...`: raw memory outside
 `unsafe { }`, a `@crashfree`/`@bounded-stack`/`@deterministic` function that
-breaks its promise (docs/reference/safety-rules.md).
+breaks its promise ([safety-rules.md](safety-rules.md)).
 
 ```fides
 fn main() -> i64 {

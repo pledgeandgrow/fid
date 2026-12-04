@@ -107,7 +107,7 @@ fn main() -> i64 {
 ```
 $ fid run overflow.fd
 before
-Panic: Integer overflow on addition: 9223372036854775807 + 1 at line 5
+Panic: Integer overflow on addition: 9223372036854775807 + 1 at overflow.fd:5 in main
 ...
 $ echo $?
 1
@@ -140,10 +140,9 @@ $ echo $?
 
 ## Common mistakes
 
-- **Joining a number to a string with `+`.** Write
-  `"n = " + int_to_str(n)`, or `f"n = {n}"`. Today `"n = " + 5` is
-  accepted and gives an empty string on every backend instead of being a
-  type error.
+- **Joining a number to a string with `+`.** `"n = " + n` is a type
+  error (`arithmetic on a str`); write `"n = " + int_to_str(n)`, or
+  `f"n = {n}"`.
 - **Changing a `val`.** It is an error (`cannot assign to 'x': it is
   declared with val`); declare it with `var`.
 - **Leaving out `return 0;` in `main`.** The compiler accepts a

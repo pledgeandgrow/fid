@@ -61,6 +61,7 @@ another component: e f
 [`solution.fd`](solution.fd) is a model answer and
 [`expected.txt`](expected.txt) what it prints;
 `python3 tests/course/check_labs.py --fid <fid> lab06` checks both. A
-borrow-checker gap worth showing (Nov 17): holding
-`val ns: &mut Vec<Node> = &mut g.nodes;` across a call that reads `&g`,
-then using `ns` again, is accepted.
+case worth showing: holding `val ns: &mut Vec<Node> = &mut g.nodes;`
+across a call that reads `&g`, then using `ns` again, is rejected
+(`cannot read g: a mutable borrow is active on it or its fields`), though
+the call reads only `g.n`.

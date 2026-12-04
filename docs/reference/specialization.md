@@ -1,7 +1,9 @@
 # Specialization and const generics in structs
 
-Roadmap L8H (specialization) and L8A (const generic structs). The checks
-are in `fid` (the self-hosted compiler); `fidesc` is frozen without them.
+Roadmap L8H (specialization) and L8A (const generic structs): language
+features of `fid` (`fidesc` does not have them). Not to be confused with
+the optimizer's `spec` pass, which clones functions for constant
+arguments ([optimization.md](optimization.md)).
 
 ## Specializing a generic function
 
@@ -165,9 +167,6 @@ i64> Matrix<i64, N>` adds methods for i64 matrices of any size.
 
 ## Limits
 
-- A specialization in another module needs the compiler.fd hooks named
-  above (`pd_cross_module_specializations` before the duplicate checks,
-  `pd_impl_is_narrowed` in `merge_programs`).
 - A trait method without `self` (`fn make() -> Self`) is not specialized,
   and a narrower trait impl may not bind associated types.
 - Trait objects (`w as dyn Show`) of a generic struct take the generic

@@ -62,7 +62,7 @@
       working set) for `bench/size/hello` and every `bench/fides/` program
       in every language; weekly on Linux. Nov 25 audit: the recorded-run
       gap is closed — docs/benchmarks.md publishes the Nov 17 binary-size,
-      startup and peak-memory tables, and docs/perf/size-2026-11-16.md is
+      startup and peak-memory tables, and docs/archive/perf/size-2026-11-16.md is
       the first recorded run it compares against.
 - [x] OP1. Run the IR optimizer on the native path (release D6) (M).
       Done (Nov 4): `fid emit` runs `compiler/iropt.fd` before code generation.
@@ -820,7 +820,7 @@
       a fallback for non-headered strings); zero bytes:
       tests/bootstrap/test_str_zero_bytes.fd, built and run on
       run/ccompile/emit/--nat (build/goal-checks-nov22/); binary bodies via
-      p_file_write_bin; docs/reference/str-abi.md. The fat `{ptr,len}` ABI
+      p_file_write_bin; docs/reference/memory-model.md. The fat `{ptr,len}` ABI
       variant was declined Nov 17 — a decision, not a gap.
       Done: 16-byte `[magic][len]` header — `p_str_alloc`/`p_str_free` in
       `stdlib/core.fd`, `p_str_length` reads `*(s-8)` when the magic at
@@ -856,7 +856,7 @@
       linux_runtime; test_file_write_bin). Decision, as RT3 did: no
       (pointer, length) `str` ABI. The one-word `str` already has O(1)
       length, zero bytes and binary I/O; reasons and what would reopen it
-      are in docs/reference/str-abi.md.
+      are in docs/reference/memory-model.md.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       validated — test_file_write_bin and test_binary_io give the same
       output on run, ccompile, pe_ir, --nat, x86_64-linux (WSL) and
@@ -908,7 +908,7 @@
       `HM_CTRL_ON` turns it off. Test: test_stdlib_hashmap_ctrl.fd (against
       a model, every backend). Nov 17: built and run on C, pe_ir, --nat and
       C for aarch64-linux, both tests clean under --leaks; measured
-      (docs/perf/hashmap-control-bytes.md): misses about 4x cheaper, hits
+      (docs/benchmarks.md): misses about 4x cheaper, hits
       and inserts on a map larger than the caches 5-15% slower,
       bench/fides/hashmap.fd within 4%. Floods (stdlib/core.fd "Floods",
       test_stdlib_hashmap_flood.fd): a map that an insert floods 64 groups
@@ -1110,7 +1110,7 @@
       256 KB and more decommitted, ended threads' memory adopted;
       linux_runtime: chunk trim and decommit at free); multi-thread stress
       test `test_alloc_threads_stress.fd`, and `test_mem_return.fd`;
-      docs/perf/memory-return.md. Left: the pe_ir allocator.
+      docs/benchmarks.md. Left: the pe_ir allocator.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       partly — test_mem_return prints its 6 true lines on run, ccompile
       (zig cc), --nat, and ccompile and x86_64-linux in WSL
@@ -1387,7 +1387,7 @@
       mapping each; C and native runtimes); bench/idle/run.sh raises
       `vm.max_map_count` when root. 1M not yet measured: WSL2 6.6 stops at
       589,808 with `max_map_count` 1048576; native Linux backend not yet
-      measured (docs/perf/rt11-idle-connections.md).
+      measured (docs/archive/perf/rt11-idle-connections.md).
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       partly — test_task_park_wake is right in under 1 s on ccompile, pe_ir
       and gcc -O2 in WSL; idle-bench-check.sh passes on Windows (200 and
@@ -1779,7 +1779,7 @@
       receives; `p_co_stack` gives those tasks stacks as deep as main).
       Decided: no preemptive kill; a cancelled task stops at its next
       checkpoint and returns, so its drops and `defer` run (reference 8.2,
-      docs/reference/interp-tasks.md). Tests: test_task_interleave.fd on
+      docs/reference/tasks.md). Tests: test_task_interleave.fd on
       run/ccompile/emit, tests/ctx_switch/c_co_stack.fd.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       validated — test_task_interleave prints its 11 expected lines
@@ -2241,7 +2241,7 @@
       `prof_start`/`prof_stop`/`prof_report`/`prof_samples` on every
       backend (C: sampler thread / SIGPROF, compiler/codegen_c.fd
       `emit_prof_api_runtime`; interpreter: counting calls);
-      docs/perf/sl15-sampling-profiler.md; tests test_prof_sampling,
+      docs/archive/perf/sl15-sampling-profiler.md; tests test_prof_sampling,
       tests/prof/sl15-check.sh. The hosted pe_ir entry point calls
       `pert_prof_boot` before main and `pert_prof_exit` after it
       (pe_ir_stubs.fd `PeirGen_gen_entry_point`, rooted in ir.fd
@@ -2700,5 +2700,5 @@
       real known-bugs/limitations (debug-print gating, scribe readdir,
       non-ASCII CI check, ark stubs, GlobalAddr on other targets).
 - [x] AD11. A compiler internals guide, so others can contribute (M).
-      `docs/reference/compiler-internals.md` — pipeline, IR shapes, pass list + kill
+      `docs/reference/architecture.md` — pipeline, IR shapes, pass list + kill
       switches, calling conventions, lib-facts format, contributor traps.

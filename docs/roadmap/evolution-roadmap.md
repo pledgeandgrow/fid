@@ -360,7 +360,7 @@ done, some are half there.
       socket, even after an exploit or a compiler bug. Closest: OpenBSD
       `pledge` (called by hand), Capslock for Go (analysis, no
       enforcement), Deno permissions (set by the user at run time).
-      Proposed in docs/reference/lessons.md (`--isolate`), not
+      Proposed in docs/reference/vision.md (`--isolate`), not
       implemented. The allowlist must include the runtime's own system
       calls (allocator mmap, threads, the signal stack).
       First version (Linux, stdlib/linux_runtime and the C runtime): 1-2

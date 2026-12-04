@@ -224,7 +224,7 @@
       (1.07): all within 1.25. Worth watching: type check took 3.3x from
       200k to 400k lines and C generation 4.4x from 100k to 200k (the fit
       over five sizes stays under budget); table in
-      docs/perf/compile-speed-2026-12-02.md.
+      docs/archive/perf/compile-speed-2026-12-02.md.
 
 ## E. Type soundness and the safety model (CN43–CN56)
 

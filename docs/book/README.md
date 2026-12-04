@@ -1,14 +1,10 @@
 # The Fid Book (draft)
 
 > A guide from your first program to running a service. **Fid** is the
-> language, **Fides** the compiler, `fid` the command. Status: draft —
-> every chapter is written and was checked example by example against
-> `fid` 0.8.0-unstable (chapters 5–8 and 10 on Nov 15, 1–4 and 9 on
-> Nov 17, 2026), then rechecked with `tests/book/check_book.py` against
-> `fid` 1.0.0+dev (built from the Nov 21 tree) on Nov 21, 2026; each says
-> where that build falls short.
-> Reference material lives in `docs/reference/`; this book teaches rather
-> than enumerates.
+> language, **Fides** the compiler, `fid` the command. Status: draft;
+> every example is run by `tests/book/check_book.py` (below), last against
+> a `fid` built from the Dec 4, 2026 tree. Reference material lives in
+> `docs/reference/`; this book teaches rather than enumerates.
 
 1. [Introduction & install](01-intro.md)
 2. [Your first program](02-first-program.md)
@@ -39,7 +35,9 @@ python3 tests/book/check_book.py docs/book/04-ownership.md --fid release/fid.exe
 ```
 
 Run it at each release, and fix the text, the example, or the compiler
-when it fails.
+when it fails. Use a `fid` built through C: one built by `fid emit` runs
+each task to its end when it is spawned and prints a note saying so,
+which fails every session of chapter 8.
 
 ## Reading paths
 
@@ -48,8 +46,10 @@ when it fails.
   `docs/guides/from-{rust,go,zig,c,python}.md`, then chapter 4 for the
   ownership model and chapter 6 for errors.
 - **Writing code that must not fail?** Chapters 5 and 6.
-- **Contributing to the compiler?** This book won't help — read
-  `docs/reference/compiler-internals.md` and `AGENTS.md`.
+- **Want exercises?** The 13-week course in `docs/course/` follows the
+  same conventions and has a lab per week.
+- **Contributing to the compiler?** Read `CONTRIBUTING.md` and
+  `docs/reference/architecture.md`.
 
 ## Conventions
 

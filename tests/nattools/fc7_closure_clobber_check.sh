@@ -15,17 +15,18 @@
 #   - the output equals `fid run`'s, also built under FID_VERIFY=1 (the
 #     allocation checker) and with FID_NAT_OFF=cloclobber;
 #   - `--stats` prints "[cloclobber] N indirect calls, K with known closure
-#     targets, M with a narrowed clobber mask": M > 0 in the
-#     closuredevirt-off variant (the default variant's M is printed), and
-#     K = M = 0 with FID_NAT_OFF=cloclobber.
-# Known (Dec 4): with the default mid-end, `table` prints a wrong sum on
-# every native backend, with the compiler of before FC7 too: closuredevirt
-# turns a closure variable assigned in two `if`s into a call of the last
-# closure assigned (repro: three capture-less closures, `var g = sq; if
-# i % 3 == 1 { g = neg; } if i % 3 == 2 { g = tri; } println(g(i));`).
-# That is an iropt.fd bug, not FC7's; the closuredevirt-off variant is
-# the FC7 gate. KNOWN_CDEV=1 counts the default variant's output
-# mismatches as notes instead of failures.
+#     targets, M with a narrowed clobber mask, R with every target's mask
+#     known". In the closuredevirt-off variant: on AArch64 M > 0; on
+#     x86-64 (x86_64-linux and --nat Windows) K > 0 and R > 0, and M is
+#     only printed: x86-64 allocates no caller-saved integer register
+#     (nat_target_desc: rbx and r12..r15 only, the full call mask is 0)
+#     and every call clobbers the float registers, so there is nothing a
+#     union mask could leave alive there. The default variant's counts are
+#     printed. K = M = R = 0 with FID_NAT_OFF=cloclobber.
+# Every variant's output must equal `fid run`'s (the closuredevirt bug
+# that made the default variant's `table` sum wrong, a closure variable
+# assigned in two `if`s called as the last closure assigned, is fixed:
+# iropt.fd iro_cdev_env_of / iro_cdev_scan, test_closuredevirt_reassign.fd).
 # Exit 0 when every check holds.
 set -u
 FID="${FID:-${1:-release/fid.exe}}"
@@ -76,9 +77,10 @@ REF="$("$FID" run "$SRC" 2>&1 | tr -d '\r')"
 WANT="$(sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$SRC" | sed -n 's|^// \(.*\)|\1|p' | sed '1d')"
 if [ "$REF" = "$WANT" ]; then ok "fid run prints the expected lines"; else bad "fid run differs from the file's expected lines"; fi
 
-# stats <log>: "known narrowed" from the [cloclobber] line ("" when none)
+# stats <log>: "known narrowed masked" from the [cloclobber] line ("" when
+# none)
 stats() {
-    sed -n 's/^\[cloclobber\] [0-9]* indirect calls, \([0-9]*\) with known closure targets, \([0-9]*\) with a narrowed clobber mask.*/\1 \2/p' "$1" | tail -1
+    sed -n 's/^\[cloclobber\] [0-9]* indirect calls, \([0-9]*\) with known closure targets, \([0-9]*\) with a narrowed clobber mask, \([0-9]*\) with every target.s mask known.*/\1 \2 \3/p' "$1" | tail -1
 }
 
 TARGETS="x86_64-linux aarch64-linux"
@@ -105,23 +107,28 @@ for t in $TARGETS; do
                 continue
             fi
             s="$(stats "$OUT/$name.log")"
-            known="${s%% *}"; narrow="${s##* }"
+            read -r known narrow masked <<< "$s"
             if [ -z "$s" ]; then
                 bad "$name: no [cloclobber] line under --stats"
             elif [ "$mode" = noclo ]; then
-                if [ "$known" = 0 ] && [ "$narrow" = 0 ]; then ok "$name: FID_NAT_OFF=cloclobber: no target sets, no narrowed mask"; else bad "$name: FID_NAT_OFF=cloclobber still reports $known known, $narrow narrowed"; fi
+                if [ "$known" = 0 ] && [ "$narrow" = 0 ] && [ "$masked" = 0 ]; then ok "$name: FID_NAT_OFF=cloclobber: no target sets, no narrowed mask"; else bad "$name: FID_NAT_OFF=cloclobber still reports $known known, $narrow narrowed, $masked masked"; fi
+            elif [ "$variant" = cdoff ] && [ "$t" = aarch64-linux ]; then
+                if [ "$narrow" -gt 0 ] 2>/dev/null; then ok "$name: $known closure calls with known targets, $narrow narrowed"; else bad "$name: no narrowed closure call ($known known, $masked masked)"; fi
+            elif [ "$variant" = cdoff ] && [ "$t" = windows ]; then
+                # --nat Windows: closure calls go through the L6C stub, and
+                # FC7 leaves them there (x86-64 could narrow nothing anyway)
+                note "$name: $known closure calls with known targets, $narrow narrowed (the L6C stub path)"
             elif [ "$variant" = cdoff ]; then
-                if [ "$narrow" -gt 0 ] 2>/dev/null; then ok "$name: $known closure calls with known targets, $narrow narrowed"; else bad "$name: no narrowed closure call ($known known)"; fi
+                # x86-64: no caller-saved integer pool register to keep
+                if [ "$known" -gt 0 ] 2>/dev/null && [ "$masked" -gt 0 ] 2>/dev/null; then ok "$name: $known closure calls with known targets, $masked with every target's mask ($narrow narrowed: none possible on x86-64)"; else bad "$name: closure targets not known or not allocated first ($known known, $masked masked)"; fi
             else
-                note "$name: $known closure calls with known targets, $narrow narrowed (default mid-end)"
+                note "$name: $known closure calls with known targets, $narrow narrowed, $masked masked (default mid-end)"
             fi
             got="$(run_exe "$OUT" "$exe" "$t")"; st=$?
             if [ $st = 99 ]; then
                 note "$name: built, not run (this host cannot run $t)"
             elif [ "$got" = "$REF" ]; then
                 ok "$name: output equals fid run"
-            elif [ "$variant" = default ] && [ "${KNOWN_CDEV:-0}" = 1 ]; then
-                note "$name: output differs (known closuredevirt bug): $(diff <(echo "$REF") <(echo "$got") | grep '^>' | tr '\n' ' ')"
             else
                 bad "$name: output differs from fid run: $(diff <(echo "$REF") <(echo "$got") | grep '^[<>]' | tr '\n' ' ')"
             fi

@@ -7,12 +7,13 @@ with a compiler small enough to read.
 
 ## What it gives you
 
-- **Native binaries with no toolchain**: `fid emit` writes a PE exe or a
-  Linux ELF directly (x86-64, AArch64, RISC-V 64). A C path
-  (`fid ccompile` + zig cc/cl/tcc) covers the rest.
+- **Native binaries with no toolchain**: `fid emit` writes a Windows PE,
+  a Linux ELF (x86-64, AArch64, RISC-V 64) or a macOS Mach-O directly. A
+  C path (`fid ccompile` + zig cc/cl/gcc/clang/tcc) covers the rest.
 - **Ownership without a GC**: one owner per value, borrows checked at
-  compile time, frees inserted for you. References can't escape, so most
-  code writes no lifetimes (a struct that holds a reference takes one).
+  compile time, frees inserted for you. References can't outlive what
+  they borrow, so most code writes no lifetimes (a struct that holds a
+  reference takes one).
 - **Effects in the type**: the compiler works out what each function does
   (`IO`, `Net`, `Spawn`, `Diverge`, `Alloc`); write `!{}`, `!IO` or
   `!{IO, Net}` after the result type and the body is held to it
@@ -22,24 +23,25 @@ with a compiler small enough to read.
   `@interrupt`, `@firmware` — for services, kernels, and crypto alike.
 - **Self-hosted and fixpoint-verified**: the release bootstrap checks
   that the compiler compiles itself byte-for-byte identically (stage 2 ==
-  stage 3); last verified on Nov 8, 2026, on a smaller tree.
+  stage 3); every release's `fid.exe` comes from it.
 
 ## Install
 
-- **Windows installer**: each release has `Fid-Setup-<version>.exe`
-  (built from `installer/` with NSIS). It installs `fid.exe`, the frozen
-  Rust compiler `fidesc.exe`, `ark.exe`, `scribe.exe`, `veil.exe`, the
-  standard library and the examples, and puts them on `PATH`.
-- **Linux**: `fid-x86_64-linux.tar.gz` holds `bin/fid`, `stdlib/` and
-  `runtime/`; unpack it anywhere and put `bin/` on `PATH`.
+The [releases page](https://github.com/pledgeandgrow/fid/releases) has
+the builds; the latest is v0.8.8-unstable. Step-by-step install and a
+first build: [quickstart.md](../reference/quickstart.md).
+
+- **Windows installer**: `Fid-Setup-<version>.exe` installs `fid.exe`,
+  the frozen Rust compiler `fidesc.exe`, `ark.exe`, `scribe.exe`,
+  `veil.exe`, the standard library and the examples, and puts them on
+  `PATH`.
+- **Linux and macOS**: `fid-<target>.tar.gz` (`x86_64-linux`, ...) holds
+  `bin/fid`, `stdlib/` and `runtime/`; unpack it anywhere and put `bin/`
+  on `PATH`.
 - **From source**: `RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh` builds
-  the compiler in three stages and checks that stage 2 and stage 3 are
-  the same (`release/fid.exe`). Stage 0 is a self-hosted `fid` (the
-  pinned `release/stage0/fid.exe`, or `STAGE0=<fid>`): a `fid` built by
-  the Rust compiler runs out of memory compiling today's tree
-  (known-bugs 2g.79). For development, `./scripts/build-selfhost.sh`
-  builds one stage, `release/fid-dev.exe` (check that it built at -O2:
-  it can fall back to -O0 without saying so, 2g.86).
+  the compiler in three stages from a pinned self-hosted stage 0 and
+  checks that stage 2 and stage 3 are the same (`release/fid.exe`);
+  `CONTRIBUTING.md` and `AGENTS.md` have the details.
 
 `fid run` and `fid emit` need nothing else. `fid ccompile` (and
 `fid run --leaks`) also need a C compiler: `zig cc` works on every host
@@ -53,14 +55,11 @@ fid ...
 ...
 ```
 
-The first line is `fid` and the version (`fid 1.0.0+dev (self-hosted
-Fides compiler)` for the development build this book was last checked
-with, Nov 21, 2026); the next lines say how the binary was built.
-
-then run a first program: `fid run examples\hello.fd` from the install
-directory (the installer puts `hello.fd` in `examples\`), or
-`fid run tests/bootstrap/hello.fd` from a checkout, or save chapter 2's
-`hello.fd` anywhere and run it.
+The first line is `fid` and the version (`fid 0.8.8-unstable` for the
+latest release, `fid 1.0.0+dev` for a development build); the next lines
+say how the binary was built. Then run a first program: save chapter 2's
+`hello.fd` anywhere and `fid run hello.fd`, or run one of the installed
+examples (`fid run examples\json_parser.fd` from the install directory).
 
 ## Where things are
 
@@ -68,7 +67,7 @@ In a checkout of the repository:
 
 ```
 compiler/    the self-hosted compiler (the product)
-stdlib/      the standard modules (docs/stdlib/ has a page for each)
+stdlib/      the standard modules (`fid doc stdlib/<m>.fd` documents one)
 tools/       standalone tool entry files (ark/scribe/veil)
 src/         frozen Rust bootstrap compiler (builds stage 1)
 tests/       bootstrap + selfhost suites

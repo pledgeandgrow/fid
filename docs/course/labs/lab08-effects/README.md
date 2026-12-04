@@ -26,7 +26,7 @@ Embed:
 2. **A quiet caller.** Write `scaled_total(v: &Vec<i64>, k: i64) -> i64 !Alloc`
    that calls `map_vec` with a closure capturing `k` and sums the result.
    Keep the `!Alloc` (`map_vec` builds a Vec, so `!{}` would be
-   rejected since Nov 19; known-bugs 2g.65). Print `scaled total <n>` for
+   rejected). Print `scaled total <n>` for
    `mon` and `k = 3`.
 3. **A noisy closure.** Write `noisy_fail.fd`: the same `scaled_total`
    with a closure that prints before it multiplies. `fid check` must

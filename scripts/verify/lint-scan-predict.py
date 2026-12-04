@@ -15,7 +15,7 @@ fixtures.
 One rule is ahead of the compiler (Nov 18): a `cap` (Fid's trait keyword;
 the compiler's scan tests `trait`, which is not a keyword) is checked for
 UpperCamelCase like a struct; the compiler hunk is named in
-docs/verification/l7e-style-lints-2026-11-18.md.
+docs/archive/verification/l7e-style-lints-2026-11-18.md.
 
 Usage:
   python3 scripts/verify/lint-scan-predict.py FILE.fd...

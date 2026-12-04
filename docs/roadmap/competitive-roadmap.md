@@ -109,7 +109,7 @@ Nothing below means anything until this exists.
 
 **Acceptance:** native within 5% of Rust on BM3 and BM4; ahead of Go; the
 overhead of safety checks under 2% where Rust's is measured higher. The
-rules of the game are `docs/reference/safe-fast-contract.md`: a check may
+rules of the game are `docs/reference/safety-rules.md`: a check may
 disappear only through a proved language fact, never by erasing it.
 
 ## Track RT — Runtime and data layout

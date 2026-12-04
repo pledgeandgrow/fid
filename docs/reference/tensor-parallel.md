@@ -1,6 +1,6 @@
 # Tensor parallelism over several ranks
 
-Roadmap P6 ("Multi-rank TP"). The communication builtins of `stdlib/shard.fd`
+The communication builtins of `stdlib/shard.fd`
 (`all_reduce`, `broadcast`, `all_gather`, `scatter`, `send_tensor`,
 `recv_tensor`) move tensors between ranks in programs built with
 `fid ccompile` or `fid emit` (native Windows, and the machine layer's Linux
@@ -101,13 +101,11 @@ into native Windows builds (pe_ir) and into every machine-layer build
 - `FID_TP_WORLD=n` is read at `p_tp_init` (not before `main` as in C): the
   ranks start there in every case, and what `main` printed before is printed
   by rank 0 alone.
-- When `main` ends, `pert_tp_exit` makes rank 0 wait for the other ranks
-  (exit status 1 and "tp: rank r exited with status s" when one failed); the
-  machine layer calls it from `pe_rt_exit` and `pert_exit`, pe_ir from
-  `pert_exit` (an explicit exit) and, once its entry point calls it after
-  `main`, from `main`'s return (until then rank 0 does not wait for the
-  others when `main` returns: tests/tp/check.sh's "rank 0 waits" fails on
-  pe_ir).
+- When `main` ends (or at an explicit exit), `pert_tp_exit` makes rank 0
+  wait for the other ranks (exit status 1 and "tp: rank r exited with
+  status s" when one failed); the machine layer calls it from `pe_rt_exit`
+  and `pert_exit`, pe_ir's entry point after `main` returns and from
+  `pert_exit`.
 - One rank: `--nat` Windows (the Linux runtime over kernel32 has no fork)
   and WASI (no sockets, no processes) keep one rank whatever `n` asks.
 - A tensor's values (its stored length) travel; its shape is checked
@@ -137,7 +135,3 @@ TP_TARGET=native bash tests/tp/check.sh release/fid.exe
 TP_TARGET=x86_64-linux bash tests/tp/check.sh release/fid.exe
 ```
 
-Nov 17, with the Nov 16 compiler reading today's runtime files: C 5/5,
-native Windows 4/5 ("rank 0 waits" needs pe_ir's entry point to call
-`pert_tp_exit`); x86_64-linux not run (that compiler's Linux output does
-not start: "undefined symbol: nat_tls_set").

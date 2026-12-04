@@ -68,7 +68,7 @@ worker per CPU, and they also switch at blocking calls the runtime can
 poll and at loop safepoints the compiler inserts, so one busy loop does
 not starve the rest. **Under `fid run` tasks interleave too, but only at
 the waits** (`task_yield`, `task_sleep`, `await`, a channel receive;
-docs/reference/interp-tasks.md, LG11): one thread, no safepoints in loops. Output
+docs/reference/tasks.md, LG11): one thread, no safepoints in loops. Output
 order that depends on interleaving can differ between `fid run` and a
 build.
 
@@ -273,10 +273,10 @@ fn main() -> i64 {
 }
 ```
 
-### Globals need a lock
+### Globals need a lock type
 
-A function that runs on another thread — or anything it calls — may not
-assign a global of your program unless it calls a lock:
+A function that runs on another thread, or anything it calls, may not
+read or write a plain global that is written anywhere:
 
 ```fides
 var hits: i64 = 0;
@@ -288,34 +288,35 @@ fn bump(n: i64) -> i64 {
 ```
 
 ```
-error: Race error (line 4): 'bump' runs on another thread and writes the global 'hits' with no lock.
-    Fix: hold a mutex around the write, or use p_shared_alloc and the p_atomic_ functions.
+error[E082]: Race error (line 4): 'bump' runs on another thread and writes the global 'hits' with no lock type holding it: a global that threads share must be a `Mutex<T>`, `Atomic` or `SyncCounter`.
+    Fix: declare it `var hits: Mutex<T> = mutex_new(..);` (`use sync;`) and use `.get()`, `.set(v)`, `.update(f)`; ...
 ```
 
-With a mutex from `stdlib/sync.fd`:
+Taking a lock around the write is not enough: the check cannot tell
+which global a lock guards, so the global itself must be a lock type.
+`Mutex<T>` from `stdlib/sync.fd` holds the value and its lock together;
+`update(f)` reads, transforms and stores under one hold of the lock:
 
 ```fides
 // mutex.fd
 use sync;
 
-var hits: i64 = 0;
-var lock: i64 = 0;
+var hits: Mutex<i64> = mutex_new(0);
+
+fn add_one(x: i64) -> i64 { return x + 1; }
 
 fn bump(n: i64) -> i64 {
     for i in 0..n {
-        sync_mutex_lock(lock);
-        hits = hits + 1;
-        sync_mutex_unlock(lock);
+        hits.update(add_one);
     }
     return n;
 }
 
 fn main() -> i64 {
-    lock = sync_mutex_create();
     val a = spawn bump(1000);
     val b = spawn bump(2000);
     val total = (await a) + (await b);
-    println(int_to_str(total) + " " + int_to_str(hits));
+    println(int_to_str(total) + " " + int_to_str(hits.get()));
     return 0;
 }
 ```
@@ -325,12 +326,13 @@ $ fid run mutex.fd
 3000 3000
 ```
 
-Know what the check is: it accepts a function that calls anything whose
-name ends in `mutex_lock` or `write_lock`. It does not check that the
-lock is held *around* the write, and data shared through pointers is not
-checked at all. `sync.fd` also has read/write locks
-(`sync_rwlock_*`), atomics (`sync_atomic_alloc`, `_load`, `_store`,
-`_add`, `_cas`) and `with_lock(m, f)`.
+Don't write `hits.set(hits.get() + 1)` from several threads: the lock is
+taken twice, and another thread can write in between. For a counter,
+`Atomic` (`use atomic;`) and `SyncCounter` are cheaper. When something
+else orders the accesses (the global is written before the threads
+start), put the access inside `unsafe { }` with a `// SAFETY:` comment
+that says so. Data shared through pointers is not checked. `sync.fd` also
+has read/write locks (`sync_rwlock_*`) and the raw `sync_mutex_*` handles.
 
 ## Channels
 
@@ -399,8 +401,7 @@ fn main() -> i64 {
 }
 ```
 
-This prints `slow 2`, under `fid run` (Nov 21 tree; it crashed with
-`Invalid memory access` on Nov 15) and from a C build.
+This prints `slow 2`, under `fid run` and from a C build.
 
 ## Panics in concurrent code
 
@@ -444,11 +445,11 @@ caller decides.
   `channel_*` functions come out undefined. Pick names the standard
   library doesn't use.
 - **Passing more than one value to a task.** `task_go` passes one `i64`.
-  Use `async fn` for real parameters, or put the inputs in a global table
-  (under a lock) and pass an index.
+  Use `async fn` or `spawn` for real parameters, or put the inputs in a
+  global `Mutex<T>` and pass an index.
 - **Spawning with a reference.** `spawn f(&x)` is rejected. Pass the value.
-- **Writing a global from a thread.** Take a mutex, use the atomics, or
-  return the value through `await`.
+- **Writing a global from a thread.** Make the global a `Mutex<T>` or
+  `Atomic`, or return the value through `await`.
 - **Timing or ordering results under `fid run`.** The interpreter
   switches tasks only where they wait, on one thread. Measure and test
   interleaving in a build.

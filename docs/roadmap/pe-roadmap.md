@@ -14,7 +14,7 @@
 - **Now (Nov 9, 2026):** `fid emit` / `fid build` on Windows
   (`compiler/pe_ir*.fd`) is the native Windows x64 path and needs no C
   compiler. It runs the IR optimizer (`compiler/iropt.fd`, about 20 passes;
-  docs/file-analysis/iropt.md) and a whole-function linear-scan register
+  docs/archive/file-analysis/iropt.md) and a whole-function linear-scan register
   allocator (`PEIR_GLOBAL_RA`) that also uses r10/r11 for values no call
   crosses and xmm registers for f64 (`PEIR_VOLATILE_RA`, `PEIR_XMM_RA`), with
   copy coalescing and loop rotation. Only functions reachable from `main` are

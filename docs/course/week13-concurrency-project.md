@@ -95,8 +95,8 @@ error[E078]: Thread safety error (line 9): argument 1 of the spawned call has ty
 ...
 ```
 
-Globals are the remaining shared state, and writing one from a thread
-requires a lock (`stdlib/sync.fd`):
+Globals are the remaining shared state, and one that a thread reads or
+writes must be a lock type (`Mutex<T>` from `stdlib/sync.fd`, `Atomic`):
 
 ```fides
 // race_fail.fd
@@ -117,20 +117,20 @@ fn main() -> i64 {
 
 ```
 $ fid check race_fail.fd
-error[E082]: Race error (line 5): 'handle' runs on another thread and writes the global 'served' with no lock.
-    Fix: hold a mutex around the write, or use p_shared_alloc and the p_atomic_ functions.
+error[E082]: Race error (line 5): 'handle' runs on another thread and writes the global 'served' with no lock type holding it: a global that threads share must be a `Mutex<T>`, `Atomic` or `SyncCounter`.
 ...
 ```
 
 ## 3. Where the argument stops
 
 Read the language guide's "What Safe Code Promises" again, now as a
-reviewer. The race check accepts a function that calls *any* function
-named like a lock, without checking that the lock is held around the
-write; memory shared through `p_shared_alloc`, raw pointers or C is not
-checked; `@sync` is recorded and not enforced. Tasks (`task_go`, `async`)
+reviewer. The race check asks that a shared global be a lock type, and
+the type makes each `get`, `set` or `update` atomic, but not a sequence of
+them: `served.set(served.get() + 1)` passes and is still racy. Memory
+shared through `p_shared_alloc`, raw pointers or C is not checked, and an
+access inside `unsafe { }` is taken on the comment's word. Tasks (`task_go`, `async`)
 are scheduled M:N in compiled programs and switch only where they wait
-under `fid run` (docs/reference/interp-tasks.md), so their interleaving, and any output that depends on it, can
+under `fid run` (docs/reference/tasks.md), so their interleaving, and any output that depends on it, can
 differ between the two (reference §10.7 says what is ordered). These are
 the open edges of the design, and good material for a project.
 
@@ -146,9 +146,9 @@ and a report of 6–10 pages. Suggested topics, one per theme:
   `--checked-alloc` that it neither leaks nor touches freed memory.
   Or: make `drop` methods run at the end of the enclosing block (week 5)
   and measure what changes in the test suite.
-- **Effect systems.** Close the `@deterministic` float gap of week 9 in
-  `compiler/typechecker.fd`, with negative tests; or make a `do` nested
-  in an `if` capture its continuation (week 8).
+- **Effect systems.** Teach `@crashfree` that a divisor checked against
+  zero (`if n == 0 { return ...; }`) is safe (week 9), in
+  `compiler/typechecker.fd`, with negative tests.
 - **Capability security.** A plugin host: plugins are Fid modules run in
   `sandbox`, given input and returning output as values; a threat-model
   document and an attack suite of rejected plugins.
@@ -165,7 +165,7 @@ it stop?*
 
 The lab for this week is [Lab 13 — Threads that share nothing, and one counter that is shared](labs/lab13-threads/README.md).
 
-1. Make `race_fail.fd` correct with `sync_mutex_lock`/`unlock`. Then
+1. Make `race_fail.fd` correct with a `Mutex<i64>` and `update`. Then
    write a version the checker accepts that is still racy, and explain
    why the checker cannot see it.
 2. Rewrite `halves.fd` with `parallel { | … | … }` (reference §10.3) and

@@ -77,7 +77,7 @@ for t in ark scribe; do need N8 tools/$t.fd "${t}_main()"; done
 need N8 tools/veil.fd "veil_run("
 need N10 $W/release.yml "bash scripts/stdlib-docs.sh --zip"
 need N10 $W/release.yml "dist/fides-stdlib-docs.zip"
-need N10 $W/ci.yml "scripts/stdlib-docs.sh --check"
+need N10 $W/ci.yml "scripts/stdlib-docs.sh --gen"
 need A12 verify.sh "scripts/long-tests.sh"
 need A12 scripts/long-tests.txt "test_spawn_gt"
 need A4 $W/verify-weekly.yml "fidesc test --compiler"

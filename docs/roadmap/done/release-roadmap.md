@@ -1000,7 +1000,7 @@
       real use after free: any native `print` of an f64
       (`stdlib/pe_runtime/base.fd` `pert_to_str_float` keeps its freed
       buffer in a `str` local; `tests/checked_alloc/float_print.fd`; fix
-      described in docs/verification/a11-m7-lint-mixed-2026-11-18.md).
+      described in docs/archive/verification/a11-m7-lint-mixed-2026-11-18.md).
       Left: that fix, then the whole suite with the final compiler.
       Nov 21 evening: the fix is in — `pert_to_str_float` no longer keeps
       the buffer it frees (pe_runtime/base.fd, the M7 comment in source);
@@ -1070,7 +1070,7 @@
       that added no pact and built nothing. Left: a green CI run.
 - [x] N2. A getting-started guide, followed step by step in CI (M).
       Done (Nov 15): `scripts/guide-check.py` (called by
-      Nov 22: docs/guides/getting-started.md written — install, hello
+      Nov 22: docs/reference/quickstart.md written — install, hello
       world, types, functions, control flow, collections, effects,
       building a project, cross-compiling; every example verified.
       scripts/quickstart-check.sh, in CI on Linux and Windows) reads

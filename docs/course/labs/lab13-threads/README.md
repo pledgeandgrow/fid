@@ -28,9 +28,8 @@ Embed:
 ## Tasks
 
 1. **Read the error.** Which function, which global, which rule
-   (reference §10)? With `use sync;`, create one mutex in `main`
-   (`sync_mutex_create`) in a global, and hold it
-   (`sync_mutex_lock`/`sync_mutex_unlock`) around the write of `served`.
+   (reference §10)? With `use sync;`, make `served` a
+   `Mutex<i64>` (`mutex_new(0)`) and count with `served.update(f)`.
 2. **Count.** After both requests are joined, print `served <n>`.
 3. **Fork-join.** Replace the two `spawn`/`await` pairs of the word count
    by one `parallel { | a = count_long(left, 7); | b = count_long(right, 7); }`
@@ -48,9 +47,8 @@ long words: 7 of 8
 
 ## Questions to hand in
 
-- The race check accepts `handle` once it calls a function named like a
-  lock. Write a version that it accepts and that is still racy (week 13,
-  §3), and explain why the checker cannot see it.
+- `served.set(served.get() + 1)` is accepted by the race check. Why is it
+  still racy (week 13, §3), and why can the checker not see it?
 - Explain, using only rules from this course, why the two counting
   threads can never free the same `str`.
 

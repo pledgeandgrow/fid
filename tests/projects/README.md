@@ -13,6 +13,11 @@ each the way a user would and compares what it prints with its
 | `game/` | Conway's Life in a fixed-step game loop | `fid run`, `fid ccompile` | both |
 | `cbind/` | C binding: libc and libm through `extern "C"` | `fid ccompile` | the binary |
 
+The other directories here are fixtures of single tooling checks (their
+names are the roadmap items they check: `co5_service` for `fid profile
+--pid`, `ct7_replay` for `fid replay`, ...); the script that uses each one
+names it.
+
 Every project's sources must also be clean under `fid lint` (the library's
 app is not linted: `lint` does not resolve `use` of a pact).
 

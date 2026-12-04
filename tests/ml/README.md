@@ -206,6 +206,7 @@ all four SentencePiece `.model` files, compares ids and decode output for
 every corpus sentence, checks representative chunked streaming encodes, and
 checks malformed UTF-8 against SentencePiece's byte-oriented behavior. It is
 exact: no tolerances and no sampled subset.
+
 ## The decoder test (AI37)
 
 `oracle/gen_llm.py` writes a deterministic two-layer Llama-family f32
@@ -224,7 +225,6 @@ through `stdlib/llm.fd`, compares all positions' logits within abs 1e-2 and
 checks next-token argmax. On Dec 2 it passed 20/20 checks: max difference
 0.000787 over ten prompts and 0/46 argmax mismatches.
 
-
 `test_llm_batch.fd` (AI40): batched decoding correctness — four prompts
 through `llm_batch_greedy` produce exactly the tokens `llm_greedy_kv`
 generates alone — plus a toy throughput comparison. `test_llm_batch_real.fd`
@@ -241,7 +241,7 @@ bit and greedy generation matches token for token, through both
 `tokenizer.json` to verify that native metadata gives identical token ids.
 The test also checks that each model's layer and output tensor views stay
 inside its single contiguous weight arena. See
-`docs/perf/llm-arena-qwen25-0.5b.md` for the real-model load/peak sample;
+`docs/benchmarks.md` for the real-model load/peak sample;
 the allocation-count gate remains open.
 
 `test_llm_sampling.fd`: the sampling wiring in generation — `llm_generate`

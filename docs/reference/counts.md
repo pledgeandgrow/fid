@@ -7,7 +7,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 405,742 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 405,762 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 115,698 |
 | Standard library (`stdlib/*.fd`, top level) | 466 | 352,274 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,523 |
@@ -29,7 +29,6 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Tooling `.fd` files (`tests/tooling/*.fd`) | 23 |
 | Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 245 |
 | Examples (`examples/*.fd`) | 13 |
-| Compiler module docs (`docs/file-analysis/*.md`) | 59 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 21 |
 | Installer directory entries (`installer/*`) | 14 |
 
@@ -38,15 +37,16 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `aiml-roadmap.md` | 38 | 37 | 25 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 89 | 59 | 32 |
+| `compiler-roadmap.md` | 92 | 62 | 26 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
-| `end-roadmap.md` | 1 | 25 | 4 |
+| `end-roadmap.md` | 1 | 25 | 5 |
 | `evolution-roadmap.md` | 9 | 1 | 24 |
 | `external-roadmap.md` | 1 | 0 | 14 |
 | `inc-roadmap.md` | 29 | 0 | 0 |
 | `llvm-roadmap.md` | 169 | 46 | 7 |
-| `optimisation-roadmap.md` | 12 | 92 | 127 |
+| `mature-roadmap.md` | 0 | 0 | 100 |
+| `optimisation-roadmap.md` | 13 | 92 | 126 |
 | `pe-roadmap.md` | 100 | 0 | 0 |
 | `release-roadmap.md` | 138 | 0 | 0 |
 | `roadmap.md` | 607 | 2 | 0 |

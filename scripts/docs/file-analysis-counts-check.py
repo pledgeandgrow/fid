@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the line counts docs/file-analysis pages state with the files.
 
-For each docs/file-analysis/<name>.md (PROGRESS.md excepted) the file it
+For each docs/archive/file-analysis/<name>.md (PROGRESS.md excepted) the file it
 describes is the path on its `**Path:**` line, else compiler/<name>.fd. The
 count the page states is the first number after `**LOC:**`; a page with no
 such line is read for the first `N lines` / `N,NNN lines` in its first 40

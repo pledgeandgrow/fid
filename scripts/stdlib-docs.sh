@@ -6,6 +6,10 @@
 #   scripts/stdlib-docs.sh            regenerate docs/stdlib/ (a Markdown page
 #                                     per module and index.md; README.md, the
 #                                     hand-written overview, is left alone)
+#   scripts/stdlib-docs.sh --gen      generate into build/stdlib-docs/md only:
+#                                     fails when fid doc fails or a module
+#                                     gets no page (CI; docs/stdlib/ module
+#                                     pages are not tracked since Dec 4 2026)
 #   scripts/stdlib-docs.sh --check    generate into a scratch directory and
 #                                     compare with docs/stdlib/: exit 1 when a
 #                                     page is missing, stale, or names a module
@@ -34,8 +38,9 @@ ZIP=0
 for a in "$@"; do
   case "$a" in
     --check) MODE=check ;;
+    --gen) MODE=gen ;;
     --zip) ZIP=1 ;;
-    *) echo "usage: $0 [--check] [--zip]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--gen|--check] [--zip]" >&2; exit 2 ;;
   esac
 done
 
@@ -57,6 +62,7 @@ if [ "$pages" -le "$modules" ]; then
   exit 1
 fi
 echo "stdlib-docs: $(cat "$OUT/doc.log")"
+[ "$MODE" = gen ] && [ -z "${ZIP:-}" ] && { echo "stdlib-docs: $pages pages in $OUT/md"; exit 0; }
 
 if [ "$MODE" = check ]; then
   bad=0

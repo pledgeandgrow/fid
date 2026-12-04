@@ -9,12 +9,11 @@ translation it found. Review the output before using it.
 ## Usage
 
 ```bash
-# build it once (about 30 s), then translate
+# build it once, then translate
 CC="zig cc" fid ccompile tools/c2fd.fd -o c2fd.exe
 ./c2fd.exe input.c > output.fd
 
-# the interpreter accepts it too, but it is very slow on a 9,700-line
-# program: use the built one
+# the interpreter runs it too, much more slowly
 fid run tools/c2fd.fd input.c > output.fd
 ```
 
@@ -85,7 +84,8 @@ written at the end of the output, so the result has no dependency on c2fd.
   pointer, and arithmetic on raw pointers (linked structures, `void *`) is
   written with 8-byte elements and a TODO.
 - Two cursor arguments over the same array passed to one call would give
-  `&mut a` twice, which Fid's borrow checker rejects.
+  `&mut a` twice, which Fid's borrow checker rejects (for the same reason
+  `swap(&mut v[i], &mut v[j])` is written as copies into locals and back).
 - Regions come only from a `malloc`/`calloc` of an array in a declaration
   and a `free` of it as a later statement of the same block; a raw `malloc`
   (a linked node) keeps its `p_free`, and a block with a `case` or a label
@@ -100,20 +100,8 @@ written at the end of the output, so the result has no dependency on c2fd.
   beyond the table above: kept as calls with a TODO.
 - Bit-fields become whole fields; `printf`'s `%e` and `%g` are approximate;
   the `+` flag is ignored.
-- A global of an unsigned type is read as `(g as u64)`: fid reads unsigned
-  globals as signed otherwise (see the compiler bug below).
-
-## Compiler issues met while writing it
-
-- A global `u64` reads as signed: `var g: u64 = 18446744073709551615;`
-  then `println(g)` prints `-1` and `g >> 60` is `-1` (a local copy gives
-  `15`), on `fid run` and on the C path. c2fd works around it.
-- A Fid function named like a C library function (`accept`, `perror`)
-  breaks `fid ccompile`: the generated C declares it with the library's name,
-  and the C compiler reports conflicting types.
-- `swap(&mut v[i], &mut v[j])` is rejected by the borrow checker (two `&mut`
-  of `v` in one statement); c2fd copies the elements into locals and writes
-  them back after the call.
+- A global of an unsigned type is read as `(g as u64)`, a workaround for a
+  compiler bug that is fixed (a `u64` global read as signed).
 
 ## Tests
 

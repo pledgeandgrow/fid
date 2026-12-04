@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cd1-ffi-symbol-caps-check.sh -- ffi capabilities grant externs by symbol,
-# not only wholesale (docs/reference/pact-capabilities.md): "ffi" is every
+# not only wholesale (docs/reference/ark.md): "ffi" is every
 # extern of the pact, "ffi:sqlite3_open" one symbol, "ffi:sqlite3_*" a
 # suffix wildcard, and what matches no grant is named symbol by symbol.
 #
