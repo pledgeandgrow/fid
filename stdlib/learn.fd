@@ -4,9 +4,12 @@
 // metrics, on flat f64 data: a design matrix x is row-major [n, d], the
 // targets y are n long. Deterministic where the algorithm is (linear
 // regression is the normal equations, k-means is Lloyd's from a stated
-// seeding); the tests pin scikit-learn's answers.
+// seeding); the tests pin scikit-learn's answers. Also PCA, naive Bayes,
+// the CART tree, the random forest (bootstrap draws given or seeded) and
+// the full-covariance Gaussian mixture (EM).
 
 use math;
+use random;
 
 // --- small linear algebra over flat row-major matrices ---
 
@@ -1228,4 +1231,822 @@ pub fn tree_predict_one(m: &DtModel, x: &Vec<f64>, row: i64) -> i64 {
         }
     }
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// The random forest: n CART trees (gini, as the tree above, with sample
+// weights), each on a bootstrap sample, and scikit-learn's soft vote: the
+// forest's class probabilities are the mean over the trees of each tree's
+// leaf probabilities, the prediction their first maximum.
+//
+// Determinism. sklearn draws the bootstrap rows from numpy's MT19937 and
+// each node's features from its tree's own RNG; this module reproduces
+// neither. rf_fit_with takes both from the caller instead:
+//   samples  per tree, the bootstrap row indices (draws with replacement);
+//            a row drawn c times weighs c, as sklearn passes the bincount
+//            of the draws to the tree as sample_weight;
+//   forders  per tree, a flat stream of feature permutations, d entries for
+//            every node that searches a split, in node-creation (pre-)order;
+//            the node visits its permutation in order until max_features
+//            features are visited (constant ones do not end the search,
+//            sklearn's rule). A missing or exhausted stream means 0..d-1.
+// rf_fit(seed) draws both from random.fd's RngState.
+// Matched to sklearn (tests/ml/oracle/gen_learn.py, case "forest"): given
+// sklearn's own bootstrap rows and max_features = d, every tree and the
+// forest's predict_proba equal RandomForestClassifier(max_features=None).
+// LIMIT: with max_features < d (sklearn's default 'sqrt') the per-node
+// feature subsets are this module's draws, not sklearn's: the same
+// algorithm, not the same trees. Exact ties between two features' splits
+// go to the one earlier in the node's permutation (sklearn: in its draw).
+//
+// The tree builder below follows sklearn's BestSplitter and
+// DepthFirstTreeBuilder exactly: the inputs rounded to f32, values within
+// FEATURE_THRESHOLD (1e-7) of each other one run, the split after each run
+// scored by the proxy -w_right*gini_right - w_left*gini_left (gini = 1 -
+// sum c^2 / w^2), the first strictly best kept, the threshold
+// v0/2 + v1/2 (v0 when that rounds up to v1), a leaf at max_depth, below
+// 2 rows, or at gini <= machine epsilon.
+// ---------------------------------------------------------------------------
+
+pub struct RfModel {
+    pub nodes: Vec<DtNode>,   // every tree's nodes, tree after tree
+    pub starts: Vec<i64>,     // the index of tree t's root in nodes
+    pub sizes: Vec<i64>,      // tree t's node count; children are tree-local
+    pub k: i64,
+    pub d: i64,
+}
+
+// sklearn's Gini.node_impurity on weighted counts.
+fn rf_gini(cnt: &Vec<f64>, w: f64) -> f64 {
+    var sq: f64 = 0.0;
+    var c: i64 = 0;
+    while c < cnt.len() {
+        sq = sq + cnt.get(c) * cnt.get(c);
+        c = c + 1;
+    }
+    return 1.0 - sq / (w * w);
+}
+
+// The first maximum of v.
+fn rf_argmax(v: &Vec<f64>) -> i64 {
+    var best: i64 = 0;
+    var c: i64 = 1;
+    while c < v.len() {
+        if v.get(c) > v.get(best) {
+            best = c;
+        }
+        c = c + 1;
+    }
+    return best;
+}
+
+// The next node's feature permutation from the stream (cur[0] the read
+// position), or 0..d-1 when the stream has no d entries left.
+fn rf_next_perm(forder: &Vec<i64>, cur: &mut Vec<i64>, d: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val at: i64 = cur.get(0);
+    var a: i64 = 0;
+    if at + d <= forder.len() {
+        while a < d {
+            out.push(forder.get(at + a));
+            a = a + 1;
+        }
+        cur.set(0, at + d);
+    } else {
+        while a < d {
+            out.push(a);
+            a = a + 1;
+        }
+    }
+    return out;
+}
+
+// rows sorted by feature a (insertion sort, stable; nodes are small).
+fn rf_sorted_rows(x: &Vec<f64>, rows: &Vec<i64>, d: i64, a: i64) -> Vec<i64> {
+    var ord: Vec<i64> = rows.clone();
+    var s1: i64 = 1;
+    while s1 < ord.len() {
+        val key: i64 = ord.get(s1);
+        val kv: f64 = x.get(key * d + a);
+        var s2: i64 = s1 - 1;
+        while s2 >= 0 && x.get(ord.get(s2) * d + a) > kv {
+            ord.set(s2 + 1, ord.get(s2));
+            s2 = s2 - 1;
+        }
+        ord.set(s2 + 1, key);
+        s1 = s1 + 1;
+    }
+    return ord;
+}
+
+// One node of the weighted tree and, recursively, its subtree: x is the
+// f32-rounded data, w the row weights, rows the node's rows (weight > 0).
+fn rf_build(m: &mut DtModel, x: &Vec<f64>, y: &Vec<i64>, w: &Vec<f64>, rows: &Vec<i64>, depth: i64, max_depth: i64, max_features: i64, forder: &Vec<i64>, cur: &mut Vec<i64>) -> i64 {
+    val k: i64 = m.k;
+    val d: i64 = m.d;
+    val cts: Vec<f64> = Vec::filled(k, 0.0);
+    var wn: f64 = 0.0;
+    var i: i64 = 0;
+    while i < rows.len() {
+        val r: i64 = rows.get(i);
+        cts.set(y.get(r), cts.get(y.get(r)) + w.get(r));
+        wn = wn + w.get(r);
+        i = i + 1;
+    }
+    val cls: i64 = rf_argmax(&cts);
+    val myi: i64 = m.nodes.len();
+    var leaf: bool = rows.len() < 2;
+    if max_depth >= 0 && depth >= max_depth {
+        leaf = true;
+    }
+    if !leaf && rf_gini(&cts, wn) <= 0.0000000000000002220446049250313 {
+        leaf = true;
+    }
+    var bf: i64 = -1;
+    var bt: f64 = 0.0;
+    if !leaf {
+        val perm: Vec<i64> = rf_next_perm(forder, cur, d);
+        // sklearn's best starts at -inf: any valid split is taken
+        var best_proxy: f64 = 0.0 - 1.0e308;
+        var visited: i64 = 0;
+        var nconst: i64 = 0;
+        var fi: i64 = 0;
+        while fi < d && (visited < max_features || visited <= nconst) {
+            val a: i64 = perm.get(fi);
+            visited = visited + 1;
+            val ord: Vec<i64> = rf_sorted_rows(x, rows, d, a);
+            val nr: i64 = ord.len();
+            if x.get(ord.get(nr - 1) * d + a) <= x.get(ord.get(0) * d + a) + 0.0000001 {
+                nconst = nconst + 1;
+            } else {
+                val lc: Vec<f64> = Vec::filled(k, 0.0);
+                val rc: Vec<f64> = Vec::filled(k, 0.0);
+                var wl: f64 = 0.0;
+                var q: i64 = 0;
+                var p: i64 = 0;
+                while p < nr {
+                    // to the end of a run of values within the threshold
+                    while p + 1 < nr && x.get(ord.get(p + 1) * d + a) <= x.get(ord.get(p) * d + a) + 0.0000001 {
+                        p = p + 1;
+                    }
+                    p = p + 1;
+                    if p < nr {
+                        // rows [0, p) left
+                        while q < p {
+                            val r2: i64 = ord.get(q);
+                            lc.set(y.get(r2), lc.get(y.get(r2)) + w.get(r2));
+                            wl = wl + w.get(r2);
+                            q = q + 1;
+                        }
+                        val wr: f64 = wn - wl;
+                        var c: i64 = 0;
+                        while c < k {
+                            rc.set(c, cts.get(c) - lc.get(c));
+                            c = c + 1;
+                        }
+                        val proxy: f64 = (0.0 - wr) * rf_gini(&rc, wr) - wl * rf_gini(&lc, wl);
+                        if proxy > best_proxy {
+                            best_proxy = proxy;
+                            bf = a;
+                            val v0: f64 = x.get(ord.get(p - 1) * d + a);
+                            val v1: f64 = x.get(ord.get(p) * d + a);
+                            bt = v0 / 2.0 + v1 / 2.0;
+                            if bt == v1 {
+                                bt = v0;
+                            }
+                        }
+                    }
+                }
+            }
+            fi = fi + 1;
+        }
+    }
+    if bf < 0 {
+        m.nodes.push(DtNode { feature: -2, threshold: -2.0, left: -1, right: -1, cls: cls, counts: cts });
+        return myi;
+    }
+    val lr: Vec<i64> = Vec::new();
+    val rr: Vec<i64> = Vec::new();
+    i = 0;
+    while i < rows.len() {
+        if x.get(rows.get(i) * d + bf) <= bt {
+            lr.push(rows.get(i));
+        } else {
+            rr.push(rows.get(i));
+        }
+        i = i + 1;
+    }
+    m.nodes.push(DtNode { feature: bf, threshold: bt, left: -1, right: -1, cls: cls, counts: cts });
+    val li: i64 = rf_build(m, x, y, w, &lr, depth + 1, max_depth, max_features, forder, cur);
+    val ri: i64 = rf_build(m, x, y, w, &rr, depth + 1, max_depth, max_features, forder, cur);
+    var self_nd: DtNode = m.nodes.get(myi);
+    self_nd.left = li;
+    self_nd.right = ri;
+    m.nodes.set(myi, self_nd);
+    return myi;
+}
+
+// The weighted tree on data already rounded to f32.
+fn rf_tree_f32(xf: &Vec<f64>, y: &Vec<i64>, w: &Vec<f64>, n: i64, d: i64, k: i64, max_depth: i64, max_features: i64, forder: &Vec<i64>) -> DtModel {
+    var m: DtModel = DtModel { nodes: Vec::new(), k: k, d: d };
+    val rows: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        if w.get(i) > 0.0 {
+            rows.push(i);
+        }
+        i = i + 1;
+    }
+    var cur: Vec<i64> = Vec::filled(1, 0);
+    if rows.len() > 0 {
+        rf_build(&mut m, xf, y, w, &rows, 0, max_depth, max_features, forder, &mut cur);
+    }
+    return m;
+}
+
+// x rounded to f32, as sklearn's trees see their input.
+fn rf_round_f32(x: &Vec<f64>) -> Vec<f64> {
+    var xf: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var i: i64 = 0;
+    while i < x.len() {
+        xf.set(i, x.get(i) as f32 as f64);
+        i = i + 1;
+    }
+    return xf;
+}
+
+/// sklearn's DecisionTreeClassifier(max_depth) fitted with sample_weight w
+/// (rows of weight 0 left out): x [n, d], classes 0..k-1, max_depth < 0
+/// for no limit, max_features features searched per node in the order of
+/// forder (see above; an empty forder and max_features = d search every
+/// feature in index order).
+pub fn tree_fit_weighted(x: &Vec<f64>, y: &Vec<i64>, w: &Vec<f64>, n: i64, d: i64, k: i64, max_depth: i64, max_features: i64, forder: &Vec<i64>) -> DtModel {
+    val xf: Vec<f64> = rf_round_f32(x);
+    return rf_tree_f32(&xf, y, w, n, d, k, max_depth, max_features, forder);
+}
+
+/// sklearn's max_features='sqrt': max(1, floor(sqrt(d))).
+pub fn rf_max_features_sqrt(d: i64) -> i64 {
+    var m: i64 = math_sqrt(d as f64) as i64;
+    // guard the floor against a sqrt rounded below an exact square
+    while (m + 1) * (m + 1) <= d {
+        m = m + 1;
+    }
+    if m < 1 {
+        return 1;
+    }
+    return m;
+}
+
+/// The forest from explicit draws: samples.get(t) the bootstrap row
+/// indices of tree t (its weight per row = how often the row is drawn),
+/// forders.get(t) its feature-permutation stream (forders may be shorter
+/// than samples: the missing trees use 0..d-1). x [n, d], y in 0..k-1.
+pub fn rf_fit_with(x: &Vec<f64>, y: &Vec<i64>, n: i64, d: i64, k: i64, samples: &Vec<Vec<i64>>, forders: &Vec<Vec<i64>>, max_depth: i64, max_features: i64) -> RfModel {
+    val xf: Vec<f64> = rf_round_f32(x);
+    var f: RfModel = RfModel { nodes: Vec::new(), starts: Vec::new(), sizes: Vec::new(), k: k, d: d };
+    val empty: Vec<i64> = Vec::new();
+    var t: i64 = 0;
+    while t < samples.len() {
+        val s: Vec<i64> = samples.get(t);
+        var w: Vec<f64> = Vec::filled(n, 0.0);
+        var j: i64 = 0;
+        while j < s.len() {
+            w.set(s.get(j), w.get(s.get(j)) + 1.0);
+            j = j + 1;
+        }
+        var tm: DtModel = DtModel { nodes: Vec::new(), k: k, d: d };
+        if t < forders.len() {
+            val fo: Vec<i64> = forders.get(t);
+            tm = rf_tree_f32(&xf, y, &w, n, d, k, max_depth, max_features, &fo);
+        } else {
+            tm = rf_tree_f32(&xf, y, &w, n, d, k, max_depth, max_features, &empty);
+        }
+        f.starts.push(f.nodes.len());
+        f.sizes.push(tm.nodes.len());
+        var ni: i64 = 0;
+        while ni < tm.nodes.len() {
+            f.nodes.push(tm.nodes.get(ni));
+            ni = ni + 1;
+        }
+        t = t + 1;
+    }
+    return f;
+}
+
+/// The forest from a seed: per tree n bootstrap draws and the feature
+/// permutations of every possible split node, from RngState::new(seed).
+/// max_features <= 0 means sklearn's default 'sqrt'. Deterministic for a
+/// seed, but not sklearn's draws (see above).
+pub fn rf_fit(x: &Vec<f64>, y: &Vec<i64>, n: i64, d: i64, k: i64, trees: i64, max_depth: i64, max_features: i64, seed: i64) -> RfModel {
+    var mf: i64 = max_features;
+    if mf <= 0 {
+        mf = rf_max_features_sqrt(d);
+    }
+    // split nodes are at most n - 1, and 2^max_depth - 1 under a depth limit
+    var nsplit: i64 = n - 1;
+    if max_depth >= 0 && max_depth < 30 {
+        var cap: i64 = 1;
+        var e: i64 = 0;
+        while e < max_depth {
+            cap = cap * 2;
+            e = e + 1;
+        }
+        if cap - 1 < nsplit {
+            nsplit = cap - 1;
+        }
+    }
+    var rng: RngState = RngState::new(seed);
+    var samples: Vec<Vec<i64>> = Vec::new();
+    var forders: Vec<Vec<i64>> = Vec::new();
+    var t: i64 = 0;
+    while t < trees {
+        var s: Vec<i64> = Vec::new();
+        var j: i64 = 0;
+        while j < n {
+            s.push(rng.next_bounded(n));
+            j = j + 1;
+        }
+        samples.push(s);
+        var fo: Vec<i64> = Vec::new();
+        var nd: i64 = 0;
+        while nd < nsplit {
+            // a Fisher-Yates permutation of 0..d-1
+            var perm: Vec<i64> = Vec::new();
+            var a: i64 = 0;
+            while a < d {
+                perm.push(a);
+                a = a + 1;
+            }
+            var i: i64 = d - 1;
+            while i > 0 {
+                val jj: i64 = rng.next_bounded(i + 1);
+                val tmp: i64 = perm.get(i);
+                perm.set(i, perm.get(jj));
+                perm.set(jj, tmp);
+                i = i - 1;
+            }
+            a = 0;
+            while a < d {
+                fo.push(perm.get(a));
+                a = a + 1;
+            }
+            nd = nd + 1;
+        }
+        forders.push(fo);
+        t = t + 1;
+    }
+    return rf_fit_with(x, y, n, d, k, &samples, &forders, max_depth, mf);
+}
+
+// The leaf of tree t reached by row `row` of xf (already f32-rounded).
+fn rf_leaf(m: &RfModel, t: i64, xf: &Vec<f64>, row: i64) -> DtNode {
+    val base: i64 = m.starts.get(t);
+    var at: i64 = 0;
+    while true {
+        val nd: DtNode = m.nodes.get(base + at);
+        if nd.feature < 0 {
+            return nd;
+        }
+        if xf.get(row * m.d + nd.feature) <= nd.threshold {
+            at = nd.left;
+        } else {
+            at = nd.right;
+        }
+    }
+    return m.nodes.get(base);
+}
+
+/// The class probabilities of the forest for the n rows of x, row-major
+/// [n, k]: per tree the leaf's weighted counts over its weight, normalised
+/// by their sum (DecisionTreeClassifier.predict_proba), summed over the
+/// trees in order and divided by their number (the forest's soft vote).
+/// The queries are rounded to f32 first, as sklearn's predict does.
+pub fn rf_predict_proba(m: &RfModel, x: &Vec<f64>, n: i64) -> Vec<f64> {
+    val xf: Vec<f64> = rf_round_f32(x);
+    val k: i64 = m.k;
+    var out: Vec<f64> = Vec::filled(n * k, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        var t: i64 = 0;
+        while t < m.starts.len() {
+            val leaf: DtNode = rf_leaf(m, t, &xf, i);
+            var wn: f64 = 0.0;
+            var c: i64 = 0;
+            while c < k {
+                wn = wn + leaf.counts.get(c);
+                c = c + 1;
+            }
+            // sklearn stores value = counts / weight, then predict_proba
+            // divides by the row sum of those fractions
+            val frac: Vec<f64> = Vec::filled(k, 0.0);
+            var s: f64 = 0.0;
+            c = 0;
+            while c < k {
+                frac.set(c, leaf.counts.get(c) / wn);
+                s = s + frac.get(c);
+                c = c + 1;
+            }
+            if s == 0.0 {
+                s = 1.0;
+            }
+            c = 0;
+            while c < k {
+                out.set(i * k + c, out.get(i * k + c) + frac.get(c) / s);
+                c = c + 1;
+            }
+            t = t + 1;
+        }
+        var c2: i64 = 0;
+        while c2 < k {
+            out.set(i * k + c2, out.get(i * k + c2) / m.starts.len() as f64);
+            c2 = c2 + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The forest's class for each of the n rows of x: the first maximum of
+/// its probabilities.
+pub fn rf_predict(m: &RfModel, x: &Vec<f64>, n: i64) -> Vec<i64> {
+    val p: Vec<f64> = rf_predict_proba(m, x, n);
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var best: i64 = 0;
+        var c: i64 = 1;
+        while c < m.k {
+            if p.get(i * m.k + c) > p.get(i * m.k + best) {
+                best = c;
+            }
+            c = c + 1;
+        }
+        out.push(best);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// The Gaussian mixture, full covariance, fitted by EM exactly as
+// scikit-learn's GaussianMixture(covariance_type='full'):
+//   M-step   nk = sum of the responsibilities + 10 eps, means = resp^T x /
+//            nk, covariances = (resp * diff)^T diff / nk with reg_covar
+//            added to the diagonal, weights = nk / sum nk;
+//   E-step   per component the Cholesky factor L of the covariance, the
+//            precision factor U = (L^-1)^T, log N = -1/2 (d log 2pi +
+//            |x U - mu U|^2) + sum log diag U, plus log weight; the
+//            log-likelihood per row by logsumexp, the responsibilities
+//            exp(weighted - logsumexp);
+//   stop     when the mean log-likelihood (the lower bound) changes by less
+//            than tol, at most max_iter rounds; the labels come from one
+//            more E-step (sklearn's fit_predict).
+// Initialisation: sklearn's init_params='kmeans' takes the hard labels of a
+// KMeans as the first responsibilities. gmm_fit_from(means0) is that,
+// deterministic: each row's responsibility is 1 at its nearest mean of
+// means0 (ties to the lower index); weights = nk / n and the covariances
+// come from those responsibilities, the means are means0 (sklearn's
+// _initialize with means_init). Given KMeans' centres as means0 this is
+// sklearn's fit with means_init = those centres (the oracle checks the
+// labels agree). gmm_fit seeds means0 with this module's kmeans.
+// Matched to sklearn within 1e-6 (case "gmm"; the sums run in another
+// order than numpy's BLAS); the labels exactly.
+// ---------------------------------------------------------------------------
+
+pub struct GmmModel {
+    pub weights: Vec<f64>,     // k
+    pub means: Vec<f64>,       // k*d
+    pub covs: Vec<f64>,        // k*d*d, row-major per component
+    pub prec_chol: Vec<f64>,   // k*d*d, U per component (upper triangular)
+    pub k: i64,
+    pub d: i64,
+    pub n_iter: i64,
+    pub lower_bound: f64,
+    pub converged: bool,
+}
+
+/// The lower Cholesky factor of the d x d positive definite a (row-major);
+/// panics when a is not positive definite (sklearn raises: "Fitting the
+/// mixture model failed ... increase reg_covar").
+pub fn gmm_cholesky(a: &Vec<f64>, d: i64) -> Vec<f64> {
+    var l: Vec<f64> = Vec::filled(d * d, 0.0);
+    var j: i64 = 0;
+    while j < d {
+        var s: f64 = a.get(j * d + j);
+        var p: i64 = 0;
+        while p < j {
+            s = s - l.get(j * d + p) * l.get(j * d + p);
+            p = p + 1;
+        }
+        if s <= 0.0 {
+            panic("learn: a mixture covariance is not positive definite; increase reg_covar");
+        }
+        val ljj: f64 = math_sqrt(s);
+        l.set(j * d + j, ljj);
+        var i: i64 = j + 1;
+        while i < d {
+            var t: f64 = a.get(i * d + j);
+            p = 0;
+            while p < j {
+                t = t - l.get(i * d + p) * l.get(j * d + p);
+                p = p + 1;
+            }
+            l.set(i * d + j, t / ljj);
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+    return l;
+}
+
+/// The precision factor of a covariance: U = (L^-1)^T with L its lower
+/// Cholesky factor (sklearn's _compute_precision_cholesky, 'full').
+pub fn gmm_prec_chol(cov: &Vec<f64>, d: i64) -> Vec<f64> {
+    val l: Vec<f64> = gmm_cholesky(cov, d);
+    // solve L Y = I column by column (forward substitution); U = Y^T
+    var u: Vec<f64> = Vec::filled(d * d, 0.0);
+    var col: i64 = 0;
+    while col < d {
+        var i: i64 = 0;
+        while i < d {
+            var s: f64 = 0.0;
+            if i == col {
+                s = 1.0;
+            }
+            var p: i64 = 0;
+            while p < i {
+                s = s - l.get(i * d + p) * u.get(col * d + p);
+                p = p + 1;
+            }
+            // Y[i][col] stored transposed: U[col][i]
+            u.set(col * d + i, s / l.get(i * d + i));
+            i = i + 1;
+        }
+        col = col + 1;
+    }
+    return u;
+}
+
+// The M-step's estimates from responsibilities resp [n, k]: the weights
+// field holds nk (not yet normalised), the precision factors filled.
+fn gmm_params(x: &Vec<f64>, resp: &Vec<f64>, n: i64, d: i64, k: i64, reg_covar: f64) -> GmmModel {
+    var nk: Vec<f64> = Vec::filled(k, 0.0);
+    var means: Vec<f64> = Vec::filled(k * d, 0.0);
+    var c: i64 = 0;
+    while c < k {
+        var s: f64 = 0.0;
+        var i: i64 = 0;
+        while i < n {
+            s = s + resp.get(i * k + c);
+            i = i + 1;
+        }
+        nk.set(c, s + 10.0 * 0.0000000000000002220446049250313);
+        var a: i64 = 0;
+        while a < d {
+            var t: f64 = 0.0;
+            i = 0;
+            while i < n {
+                t = t + resp.get(i * k + c) * x.get(i * d + a);
+                i = i + 1;
+            }
+            means.set(c * d + a, t / nk.get(c));
+            a = a + 1;
+        }
+        c = c + 1;
+    }
+    var covs: Vec<f64> = Vec::filled(k * d * d, 0.0);
+    var pc: Vec<f64> = Vec::new();
+    c = 0;
+    while c < k {
+        var a: i64 = 0;
+        while a < d {
+            var b: i64 = 0;
+            while b < d {
+                var t: f64 = 0.0;
+                var i: i64 = 0;
+                while i < n {
+                    val da: f64 = x.get(i * d + a) - means.get(c * d + a);
+                    val db: f64 = x.get(i * d + b) - means.get(c * d + b);
+                    t = t + resp.get(i * k + c) * da * db;
+                    i = i + 1;
+                }
+                var v: f64 = t / nk.get(c);
+                if a == b {
+                    v = v + reg_covar;
+                }
+                covs.set(c * d * d + a * d + b, v);
+                b = b + 1;
+            }
+            a = a + 1;
+        }
+        val one: Vec<f64> = gmm_cov_of(&covs, c, d);
+        val u: Vec<f64> = gmm_prec_chol(&one, d);
+        var e: i64 = 0;
+        while e < d * d {
+            pc.push(u.get(e));
+            e = e + 1;
+        }
+        c = c + 1;
+    }
+    return GmmModel { weights: nk, means: means, covs: covs, prec_chol: pc, k: k, d: d, n_iter: 0, lower_bound: 0.0, converged: false };
+}
+
+// Component c's d x d block of a k*d*d array.
+fn gmm_cov_of(all: &Vec<f64>, c: i64, d: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var e: i64 = 0;
+    while e < d * d {
+        out.push(all.get(c * d * d + e));
+        e = e + 1;
+    }
+    return out;
+}
+
+/// The weighted log-probabilities log w_c + log N(x_i | c), row-major
+/// [n, k] (sklearn's _estimate_weighted_log_prob).
+pub fn gmm_weighted_log_prob(m: &GmmModel, x: &Vec<f64>, n: i64) -> Vec<f64> {
+    val d: i64 = m.d;
+    val k: i64 = m.k;
+    var out: Vec<f64> = Vec::filled(n * k, 0.0);
+    val log2pi: f64 = math_log(2.0 * 3.141592653589793);
+    var c: i64 = 0;
+    while c < k {
+        val base: i64 = c * d * d;
+        var logdet: f64 = 0.0;
+        var j: i64 = 0;
+        while j < d {
+            logdet = logdet + math_log(m.prec_chol.get(base + j * d + j));
+            j = j + 1;
+        }
+        // mu U, once per component
+        val muu: Vec<f64> = Vec::filled(d, 0.0);
+        j = 0;
+        while j < d {
+            var s: f64 = 0.0;
+            var a: i64 = 0;
+            while a < d {
+                s = s + m.means.get(c * d + a) * m.prec_chol.get(base + a * d + j);
+                a = a + 1;
+            }
+            muu.set(j, s);
+            j = j + 1;
+        }
+        val lw: f64 = math_log(m.weights.get(c));
+        var i: i64 = 0;
+        while i < n {
+            var sq: f64 = 0.0;
+            j = 0;
+            while j < d {
+                var s: f64 = 0.0;
+                var a: i64 = 0;
+                while a < d {
+                    s = s + x.get(i * d + a) * m.prec_chol.get(base + a * d + j);
+                    a = a + 1;
+                }
+                val yv: f64 = s - muu.get(j);
+                sq = sq + yv * yv;
+                j = j + 1;
+            }
+            out.set(i * k + c, -0.5 * (d as f64 * log2pi + sq) + logdet + lw);
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    return out;
+}
+
+// The E-step: the log responsibilities into log_resp [n, k]; returns the
+// mean log-likelihood per row.
+fn gmm_e_step(m: &GmmModel, x: &Vec<f64>, n: i64, log_resp: &mut Vec<f64>) -> f64 {
+    val k: i64 = m.k;
+    val wlp: Vec<f64> = gmm_weighted_log_prob(m, x, n);
+    var total: f64 = 0.0;
+    var i: i64 = 0;
+    while i < n {
+        // logsumexp as scipy: the max out, exp, sum, log, the max back
+        var mx: f64 = wlp.get(i * k);
+        var c: i64 = 1;
+        while c < k {
+            if wlp.get(i * k + c) > mx {
+                mx = wlp.get(i * k + c);
+            }
+            c = c + 1;
+        }
+        var s: f64 = 0.0;
+        c = 0;
+        while c < k {
+            s = s + math_exp(wlp.get(i * k + c) - mx);
+            c = c + 1;
+        }
+        val lse: f64 = math_log(s) + mx;
+        c = 0;
+        while c < k {
+            log_resp.set(i * k + c, wlp.get(i * k + c) - lse);
+            c = c + 1;
+        }
+        total = total + lse;
+        i = i + 1;
+    }
+    return total / n as f64;
+}
+
+/// EM from the hard assignment to the nearest of means0 [k, d] (see the
+/// section comment): reg_covar on the covariance diagonal (sklearn 1e-6),
+/// tol on the lower bound (1e-3), at most max_iter rounds (100).
+pub fn gmm_fit_from(x: &Vec<f64>, n: i64, d: i64, k: i64, means0: &Vec<f64>, reg_covar: f64, tol: f64, max_iter: i64) -> GmmModel {
+    val lab: Vec<i64> = kmeans_assign(x, means0, n, d, k);
+    var resp: Vec<f64> = Vec::filled(n * k, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        resp.set(i * k + lab.get(i), 1.0);
+        i = i + 1;
+    }
+    var m: GmmModel = gmm_params(x, &resp, n, d, k, reg_covar);
+    var c: i64 = 0;
+    while c < k {
+        m.weights.set(c, m.weights.get(c) / n as f64);
+        c = c + 1;
+    }
+    m.means = means0.clone();
+    var log_resp: Vec<f64> = Vec::filled(n * k, 0.0);
+    var lower: f64 = 0.0 - 1.0e308;
+    var first: bool = true;
+    var it: i64 = 1;
+    var done: bool = false;
+    while it <= max_iter && !done {
+        val prev: f64 = lower;
+        val lpn: f64 = gmm_e_step(&m, x, n, &mut log_resp);
+        // the M-step on exp(log_resp)
+        var r: Vec<f64> = Vec::filled(n * k, 0.0);
+        var e: i64 = 0;
+        while e < n * k {
+            r.set(e, math_exp(log_resp.get(e)));
+            e = e + 1;
+        }
+        var nm: GmmModel = gmm_params(x, &r, n, d, k, reg_covar);
+        var ws: f64 = 0.0;
+        c = 0;
+        while c < k {
+            ws = ws + nm.weights.get(c);
+            c = c + 1;
+        }
+        c = 0;
+        while c < k {
+            nm.weights.set(c, nm.weights.get(c) / ws);
+            c = c + 1;
+        }
+        m = nm;
+        lower = lpn;
+        m.n_iter = it;
+        // the first change is against -inf: never below tol
+        if !first {
+            var change: f64 = lower - prev;
+            if change < 0.0 {
+                change = 0.0 - change;
+            }
+            if change < tol {
+                m.converged = true;
+                done = true;
+            }
+        }
+        first = false;
+        it = it + 1;
+    }
+    m.lower_bound = lower;
+    return m;
+}
+
+/// EM seeded by this module's kmeans (the first k rows, Lloyd's to
+/// convergence): gmm_fit_from with its centroids.
+pub fn gmm_fit(x: &Vec<f64>, n: i64, d: i64, k: i64, reg_covar: f64, tol: f64, max_iter: i64) -> GmmModel {
+    val cent: Vec<f64> = kmeans(x, n, d, k, 300);
+    return gmm_fit_from(x, n, d, k, &cent, reg_covar, tol, max_iter);
+}
+
+/// The component of each row: the first maximum of the weighted
+/// log-probabilities (sklearn's predict).
+pub fn gmm_predict(m: &GmmModel, x: &Vec<f64>, n: i64) -> Vec<i64> {
+    val wlp: Vec<f64> = gmm_weighted_log_prob(m, x, n);
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var best: i64 = 0;
+        var c: i64 = 1;
+        while c < m.k {
+            if wlp.get(i * m.k + c) > wlp.get(i * m.k + best) {
+                best = c;
+            }
+            c = c + 1;
+        }
+        out.push(best);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The mean log-likelihood per row of x under m (sklearn's score).
+pub fn gmm_score(m: &GmmModel, x: &Vec<f64>, n: i64) -> f64 {
+    var lr: Vec<f64> = Vec::filled(n * m.k, 0.0);
+    return gmm_e_step(m, x, n, &mut lr);
 }

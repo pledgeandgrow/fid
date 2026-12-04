@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks of the machine-layer goals MI3 / OP20 (docs/roadmap/llvm-roadmap.md,
-# docs/roadmap/competitive-roadmap.md), OP23 and L2B (docs/roadmap/roadmap.md),
+# docs/roadmap/competitive-roadmap.md), OP23 and L2B (docs/roadmap/done/roadmap.md),
 # run after the compiler is built:
 #   bash tests/nattools/machine_sel_check.sh [fid]   (default release/fid.exe)
 # - tests/bootstrap/test_machine_bits.fd built for each Linux target with

@@ -19,11 +19,26 @@ Results on Oct 27, 2026. "Same" means the output equals the interpreter's
 | `http_server.fd` | HTTP server (runs until stopped) | same | no sockets in the PE runtime | same | same |
 | `riscv_blink.fd` | Bare-metal LED blink, SiFive HiFive1 (loops forever) | same | same | same | same |
 | `rpi_led_blink.fd` | Bare-metal LED blink, Raspberry Pi 3 (loops forever) | same | same | same | same |
+| `riscv_virt_hello.fd` | Bare-metal RISC-V board example, qemu `virt`: its own 16550 driver through `Volatile` (added Dec 4, see below) | — | — | — | — |
 | `minimal_game.fd` | SDL2 game vertical slice | needs SDL2 | needs SDL2 | same | needs SDL2 |
 
 The programs that run forever are compared on what they print before a
 timeout. Without SDL2 installed, `minimal_game` fails the same way on every
 compiler.
+
+`riscv_blink.fd` and `rpi_led_blink.fd` predate the machine layer's bare
+targets: they show the register writes, but `--bare` builds them for x86.
+`riscv_virt_hello.fd` is built for the board itself, with no C compiler
+and no linker script (target roadmap XT99):
+
+```bash
+fid emit examples/riscv_virt_hello.fd --bare --target riscv64-none -o hello.elf
+qemu-system-riscv64 -M virt -bios default -nographic -kernel hello.elf
+```
+
+`tests/nattools/xt_bare_arm_rv_check.sh` boots it and compares its lines
+with the `// Expected output:` block; it was written on Dec 4 and has not
+been booted yet.
 
 ## Running
 

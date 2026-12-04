@@ -20,7 +20,10 @@
 # 2. The bare tests (default: the ones that are not about x86's paging,
 #    interrupts or faults: test_bare_print, test_bare_panic_handler, and
 #    test_bare_vectors, XT95's exception vectors: brk / ebreak to an
-#    @interrupt function that prints and returns; a
+#    @interrupt function that prints and returns; test_bare_uart, XT97's
+#    PL011 / 16550 driver through Volatile; examples/riscv_virt_hello.fd,
+#    XT99's board example (its `//@ arch: riscv64` line keeps it to that
+#    machine); a
 #    test with no `// Expected output:` block is not run): `fid emit <t> --bare --target
 #    <arch>-none`, the image's machine checked (an ELF for EM_AARCH64 183 /
 #    EM_RISCV 243), booted as above, its output and exit status compared
@@ -141,7 +144,8 @@ done
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
     TESTS=(tests/bootstrap/test_bare_print.fd tests/bootstrap/test_bare_panic_handler.fd
-        tests/bootstrap/test_bare_vectors.fd)
+        tests/bootstrap/test_bare_vectors.fd tests/bootstrap/test_bare_uart.fd
+        examples/riscv_virt_hello.fd)
 fi
 for arch in $ARCHS; do
     want_m=183
@@ -149,6 +153,11 @@ for arch in $ARCHS; do
     for t in "${TESTS[@]}"; do
         name=$(basename "$t" .fd)
         grep -q '^// Expected output:' "$t" || continue
+        # `//@ arch: <a> [<b>]`: a board example for those machines only
+        only=$(tr -d '\r' < "$t" | sed -n 's#^//@ arch: *##p' | head -1)
+        if [ -n "$only" ]; then
+            case " $only " in *" $arch "*) ;; *) continue ;; esac
+        fi
         img="$OUT/$name.$arch.elf"
         rm -f "$img" "$img.exe"
         if ! "$FID" emit "$t" --bare --target "$arch-none" -o "$img" > "$img.log" 2>&1; then

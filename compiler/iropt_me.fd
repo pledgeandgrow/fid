@@ -6761,3 +6761,305 @@ pub fn ime_match_facts(f: &mut IrFunction) -> bool {
     }
     return changed;
 }
+
+// --- OM150: tag CSE (FID_IROPT_OFF=tagcse) ---------------------------------------
+//
+// A match lowers each arm's test as `Load(GetFieldPtr(v, 0), i64) == k`
+// (lower.fd Lowerer_lower_match, Lowerer_lower_match_expr), so the else
+// chain of a match, an `if let ... else if let` chain and a match nested in
+// an arm read the same tag word again in every test block. matchfacts
+// (above) only turns the load into a constant on the taken side of a test
+// whose address is the same instruction, and LF6 forward only reuses a load
+// inside one block. This pass carries the tag loads a block has made into
+// the blocks it dominates: a later load of the same place (the same
+// address, or ime_addr_same_place) reuses the first one when no
+// instruction on any path between them may write the place (ime_barrier,
+// ime_writes: stores, struct copies and calls through the LF4 alias
+// query). For a block with more than one predecessor the blocks between
+// its immediate dominator and it are checked too (at most IME_TC_REGION of
+// them; a path back into the block gives up). Only tag words (i64 loads at
+// field 0) are commoned. iropt.fd runs it after gvn (`tagcse`).
+
+/// How many tag loads tagcse removed (FID_IROPT_STATS).
+var g_ime_tagcse_n: i64 = 0;
+
+/// Blocks between a block and its immediate dominator that tagcse checks
+/// at most; with more, nothing is carried into the block.
+const IME_TC_REGION: i64 = 64;
+
+pub fn ime_tagcse_count() -> i64 {
+    return g_ime_tagcse_n;
+}
+
+/// Is `p` the address of a tag word (field 0 of what it points to)?
+fn ime_tc_tag_addr(f: &IrFunction, p: i64) -> bool {
+    match peir_inst_of(f, p) {
+        Inst::GetFieldPtr(_, idx, _) => {
+            return idx == 0;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// The blocks on the paths from `d` (b's immediate dominator) to `b`,
+/// neither included; a vector holding -1 when `b` is reached again (a
+/// loop through it) or the area is larger than IME_TC_REGION.
+fn ime_tc_region(cfg: &IroCfg, d: i64, b: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var give_up: Vec<i64> = Vec::new();
+    give_up.push(0 - 1);
+    var seen: Vec<i64> = peir_zeros(cfg.n + 1);
+    if d >= 0 && d < cfg.n {
+        seen.set(d, 1);
+    }
+    var stack: Vec<i64> = Vec::new();
+    var bp: Vec<i64> = cfg.preds.get(b);
+    var i: i64 = 0;
+    while i < bp.len() {
+        stack.push(bp.get(i));
+        i = i + 1;
+    }
+    while stack.len() > 0 {
+        var x: i64 = stack.pop();
+        if x == b {
+            return give_up;
+        }
+        if x < 0 || x >= cfg.n {
+            return give_up;
+        }
+        if seen.get(x) == 0 {
+            seen.set(x, 1);
+            out.push(x);
+            if out.len() > IME_TC_REGION {
+                return give_up;
+            }
+            var xp: Vec<i64> = cfg.preds.get(x);
+            var j: i64 = 0;
+            while j < xp.len() {
+                var y: i64 = xp.get(j);
+                if y == b || y < 0 || y >= cfg.n || seen.get(y) == 0 {
+                    stack.push(y);
+                }
+                j = j + 1;
+            }
+        }
+    }
+    return out;
+}
+
+/// Clear every mark of `keep` (its first `n` entries).
+fn ime_tc_clear(keep: &mut Vec<i64>, n: i64) {
+    var c: i64 = 0;
+    while c < n {
+        keep.set(c, 0);
+        c = c + 1;
+    }
+}
+
+/// OM150: reuse a tag load made in a dominating block (see above).
+pub fn ime_tag_cse(f: &mut IrFunction) -> bool {
+    if f.blocks.len() < 2 {
+        return false;
+    }
+    // nothing to do without two tag loads
+    var ntag: i64 = 0;
+    var s0: i64 = 0;
+    while s0 < f.blocks.len() && ntag < 2 {
+        var sids: Vec<i64> = f.blocks.get(s0).instructions;
+        var s1: i64 = 0;
+        while s1 < sids.len() && ntag < 2 {
+            match peir_inst_of(f, sids.get(s1)) {
+                Inst::Load(sp, st) => {
+                    if ir_type_eq(st, IrType::I64) && ime_tc_tag_addr(f, sp) {
+                        ntag = ntag + 1;
+                    }
+                }
+                _ => {
+                }
+            }
+            s1 = s1 + 1;
+        }
+        s0 = s0 + 1;
+    }
+    if ntag < 2 {
+        return false;
+    }
+    var cfg: IroCfg = ime_cfg(f);
+    var unesc: Vec<i64> = ime_unescaped(f);
+    // 2g.109: a load read where ime_remap cannot rename it stays
+    var fixed: Vec<i64> = ime_unrenamed_uses(f);
+    var n: i64 = f.next_value + 1;
+    var map: Vec<i64> = peir_zeros(n + 1);
+    var dead: Vec<i64> = peir_zeros(n + 1);
+    // what each block, once scanned, leaves known: tag address -> load id
+    var out_a: Vec<Vec<i64>> = Vec::new();
+    var out_v: Vec<Vec<i64>> = Vec::new();
+    var done: Vec<i64> = peir_zeros(cfg.n + 1);
+    var bi: i64 = 0;
+    while bi < cfg.n {
+        out_a.push(Vec::new());
+        out_v.push(Vec::new());
+        bi = bi + 1;
+    }
+    var removed: i64 = 0;
+    var r: i64 = 0;
+    while r < cfg.rpo.len() {
+        var b: i64 = cfg.rpo.get(r);
+        var aa: Vec<i64> = Vec::new();
+        var av: Vec<i64> = Vec::new();
+        var d: i64 = -1;
+        if b >= 0 && b < cfg.idom.len() {
+            d = cfg.idom.get(b);
+        }
+        if d >= 0 && d < cfg.n && d != b && done.get(d) == 1 && out_a.get(d).len() > 0 {
+            var da: Vec<i64> = out_a.get(d);
+            var dv: Vec<i64> = out_v.get(d);
+            var keep: Vec<i64> = peir_zeros(da.len() + 1);
+            var c: i64 = 0;
+            while c < da.len() {
+                keep.set(c, 1);
+                c = c + 1;
+            }
+            // b's only predecessor is d (one edge or both of a branch):
+            // nothing runs in between
+            var only_d: bool = true;
+            var bp: Vec<i64> = cfg.preds.get(b);
+            var pi: i64 = 0;
+            while pi < bp.len() {
+                if bp.get(pi) != d {
+                    only_d = false;
+                }
+                pi = pi + 1;
+            }
+            if !only_d {
+                var area: Vec<i64> = ime_tc_region(&cfg, d, b);
+                if area.len() > 0 && area.get(0) < 0 {
+                    ime_tc_clear(&mut keep, da.len());
+                } else {
+                    var ai: i64 = 0;
+                    while ai < area.len() {
+                        var rids: Vec<i64> = f.blocks.get(area.get(ai)).instructions;
+                        var q: i64 = 0;
+                        while q < rids.len() {
+                            var rinst: Inst = peir_inst_of(f, rids.get(q));
+                            if ime_barrier(rinst) {
+                                ime_tc_clear(&mut keep, da.len());
+                            } else if ime_is_write(rinst) {
+                                c = 0;
+                                while c < da.len() {
+                                    if keep.get(c) == 1 && ime_writes(f, &unesc, rinst, da.get(c)) {
+                                        keep.set(c, 0);
+                                    }
+                                    c = c + 1;
+                                }
+                            }
+                            q = q + 1;
+                        }
+                        ai = ai + 1;
+                    }
+                }
+            }
+            c = 0;
+            while c < da.len() {
+                if keep.get(c) == 1 {
+                    aa.push(da.get(c));
+                    av.push(dv.get(c));
+                }
+                c = c + 1;
+            }
+        }
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            var id: i64 = ids.get(k);
+            var inst: Inst = peir_inst_of(f, id);
+            var handled: bool = false;
+            match inst {
+                Inst::Load(p, t) => {
+                    if ir_type_eq(t, IrType::I64) && ime_tc_tag_addr(f, p) {
+                        handled = true;
+                        var known: i64 = -1;
+                        var pa: ImeAddr = ime_addr(f, p);
+                        var i: i64 = 0;
+                        while i < aa.len() && known < 0 {
+                            if aa.get(i) == p || ime_addr_same_place(f, pa, aa.get(i)) {
+                                known = av.get(i);
+                            }
+                            i = i + 1;
+                        }
+                        if known >= 0 {
+                            if id >= 0 && id < map.len() && (id >= fixed.len() || fixed.get(id) == 0) {
+                                map.set(id, known + 1);
+                                dead.set(id, 1);
+                                removed = removed + 1;
+                            }
+                        } else {
+                            aa.push(p);
+                            av.push(id);
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            if !handled {
+                if ime_barrier(inst) {
+                    aa = Vec::new();
+                    av = Vec::new();
+                } else if ime_is_write(inst) && aa.len() > 0 {
+                    var na: Vec<i64> = Vec::new();
+                    var nv: Vec<i64> = Vec::new();
+                    var w: i64 = 0;
+                    while w < aa.len() {
+                        if !ime_writes(f, &unesc, inst, aa.get(w)) {
+                            na.push(aa.get(w));
+                            nv.push(av.get(w));
+                        }
+                        w = w + 1;
+                    }
+                    aa = na;
+                    av = nv;
+                }
+            }
+            k = k + 1;
+        }
+        if b >= 0 && b < cfg.n {
+            out_a.set(b, aa);
+            out_v.set(b, av);
+            done.set(b, 1);
+        }
+        r = r + 1;
+    }
+    if removed == 0 {
+        return false;
+    }
+    g_ime_tagcse_n = g_ime_tagcse_n + removed;
+    // every use of a removed load reads the first one, which stays
+    var nob: Vec<i64> = peir_zeros(1);
+    var i4: i64 = 0;
+    while i4 < f.insts.len() {
+        var e: ValueIdInst = f.insts.get(i4);
+        e.inst = ime_remap(e.inst, &map, &nob);
+        f.insts.set(i4, e);
+        i4 = i4 + 1;
+    }
+    var b2: i64 = 0;
+    while b2 < f.blocks.len() {
+        var blk: BasicBlock = f.blocks.get(b2);
+        var kept: Vec<i64> = Vec::new();
+        var t2: i64 = 0;
+        while t2 < blk.instructions.len() {
+            var x: i64 = blk.instructions.get(t2);
+            if x < 0 || x >= dead.len() || dead.get(x) == 0 {
+                kept.push(x);
+            }
+            t2 = t2 + 1;
+        }
+        blk.instructions = kept;
+        f.blocks.set(b2, blk);
+        b2 = b2 + 1;
+    }
+    return true;
+}

@@ -1,0 +1,774 @@
+// nat_asm.fd -- asm! on the machine-layer targets (LG13), moved out of
+// nat_enc.fd (FC110): the pending thunks, the AArch64 / RISC-V template
+// encoder and the thunk builder, over nat_enc.fd's encoders.
+// nat_enc.fd imports this module.
+
+module compiler::nat_asm;
+use core;
+use vec;
+use string;
+
+// ===========================================================================
+// LG13: asm! in a process on the machine-layer targets, by pe_ir's rule
+// (nat_ir.fd ng_gen_asm): a template with a privileged instruction gives 0
+// as before, so test_asm.fd (which writes `hlt` and `cli`) keeps working;
+// one the encoders do not know, or an operand register they do not know,
+// is a compile error (FC105); FID_NAT_OFF=asm: always 0. Each
+// asm! site becomes a call to a thunk of its own placed after the code:
+// the thunk saves the callee-saved registers, moves the inputs from the
+// argument registers (input i arrives in argument register i) into the
+// registers the template names, sets an output register that is not an
+// input to 0, runs the template, moves the output register into the
+// result register (argument register 0; no output: 0) and returns.
+// The register allocator sees an ordinary call to an unknown function
+// (every register clobbered), so the template may use any register but
+// the stack pointer, which it must leave as it found it. x86-64 templates
+// are encoded by asm_x86.fd's pe_asm_encode (the bare builds' encoder);
+// AArch64 and RISC-V templates by nat_asm_encode below.
+// ===========================================================================
+
+/// The thunks still to place: [label, byte count, bytes...] each.
+pub var g_nat_asm_pending: Vec<i64> = Vec::new();
+
+pub struct NatAsmCode {
+    pub bytes: Vec<i64>,
+    pub error: str,
+}
+
+/// The state of the writers here for a new image (nat_ir calls it first):
+/// the line table's files (DB1) and the pending asm! thunks.
+pub fn nat_enc_image_start(main_file: str) {
+    nat_line_files_reset(main_file);
+    g_nat_asm_pending = Vec::new();
+}
+
+/// Queue the thunk `code` at `label`.
+pub fn nat_asm_add(label: i64, code: Vec<i64>) {
+    g_nat_asm_pending.push(label);
+    g_nat_asm_pending.push(code.len());
+    var i: i64 = 0;
+    while i < code.len() {
+        g_nat_asm_pending.push(code.get(i));
+        i = i + 1;
+    }
+}
+
+/// Place every queued thunk at the current position (after the code).
+pub fn nat_asm_emit(e: &mut NatEnc) {
+    var i: i64 = 0;
+    while i + 1 < g_nat_asm_pending.len() {
+        var label: i64 = g_nat_asm_pending.get(i);
+        var n: i64 = g_nat_asm_pending.get(i + 1);
+        NatEnc_align(e, 4);
+        NatEnc_place(e, label);
+        var k: i64 = 0;
+        while k < n {
+            NatEnc_byte(e, g_nat_asm_pending.get(i + 2 + k));
+            k = k + 1;
+        }
+        i = i + 2 + n;
+    }
+    g_nat_asm_pending = Vec::new();
+}
+
+/// The register number `s` names on `arch` (x86-64: rax..r15; AArch64:
+/// x0..x30, fp, lr; RISC-V: x0..x31 and the ABI names), else -1. The stack
+/// pointer is never an operand register here.
+pub fn nat_asm_reg(arch: i64, s: str) -> i64 {
+    var t: str = str_to_lower(str_trim(s));
+    if arch == NAT_X64 {
+        var x: Vec<str> = str_split("rax,rcx,rdx,rbx,rsp,rbp,rsi,rdi,r8,r9,r10,r11,r12,r13,r14,r15", ",");
+        var xi: i64 = 0;
+        while xi < x.len() {
+            if x.get(xi) == t && xi != 4 {
+                return xi;
+            }
+            xi = xi + 1;
+        }
+        return 0 - 1;
+    }
+    if arch == NAT_A64 {
+        if t == "fp" {
+            return 29;
+        }
+        if t == "lr" {
+            return 30;
+        }
+        if str_len(t) >= 2 && str_byte_at(t, 0) == 120 {
+            return nat_asm_regnum(str_slice(t, 1, str_len(t)), 30);
+        }
+        return 0 - 1;
+    }
+    if str_len(t) >= 2 && str_byte_at(t, 0) == 120 {
+        return nat_asm_regnum(str_slice(t, 1, str_len(t)), 31);
+    }
+    var abi: Vec<str> = str_split("zero,ra,sp,gp,tp,t0,t1,t2,s0,s1,a0,a1,a2,a3,a4,a5,a6,a7,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,t3,t4,t5,t6", ",");
+    var ai: i64 = 0;
+    while ai < abi.len() {
+        if abi.get(ai) == t {
+            return ai;
+        }
+        ai = ai + 1;
+    }
+    if t == "fp" {
+        return 8;
+    }
+    return 0 - 1;
+}
+
+/// A decimal register number 0..max, else -1.
+fn nat_asm_regnum(s: str, max: i64) -> i64 {
+    if str_len(s) == 0 || str_len(s) > 2 {
+        return 0 - 1;
+    }
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        var c: i64 = str_byte_at(s, i);
+        if c < 48 || c > 57 {
+            return 0 - 1;
+        }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    if v > max {
+        return 0 - 1;
+    }
+    return v;
+}
+
+/// An immediate operand: `#12`, `12`, `-3`, `0x1f`; ok false when it is not one.
+pub struct NatAsmImm {
+    pub ok: bool,
+    pub v: i64,
+}
+
+@wrapping
+fn nat_asm_imm(s: str) -> NatAsmImm {
+    var t: str = str_trim(s);
+    if str_starts_with(t, "#") {
+        t = str_trim(str_slice(t, 1, str_len(t)));
+    }
+    var neg: bool = false;
+    if str_starts_with(t, "-") {
+        neg = true;
+        t = str_slice(t, 1, str_len(t));
+    }
+    if str_len(t) == 0 {
+        return NatAsmImm {
+            ok: false, v: 0
+        };
+    }
+    var v: i64 = 0;
+    if str_starts_with(t, "0x") || str_starts_with(t, "0X") {
+        if str_len(t) < 3 {
+            return NatAsmImm {
+                ok: false, v: 0
+            };
+        }
+        var hi: i64 = 2;
+        while hi < str_len(t) {
+            var hc: i64 = str_byte_at(t, hi);
+            var hd: i64 = 0 - 1;
+            if hc >= 48 && hc <= 57 {
+                hd = hc - 48;
+            }
+            if hc >= 97 && hc <= 102 {
+                hd = hc - 87;
+            }
+            if hc >= 65 && hc <= 70 {
+                hd = hc - 55;
+            }
+            if hd < 0 {
+                return NatAsmImm {
+                    ok: false, v: 0
+                };
+            }
+            v = v * 16 + hd;
+            hi = hi + 1;
+        }
+    } else {
+        var di: i64 = 0;
+        while di < str_len(t) {
+            var dc: i64 = str_byte_at(t, di);
+            if dc < 48 || dc > 57 {
+                return NatAsmImm {
+                    ok: false, v: 0
+                };
+            }
+            v = v * 10 + (dc - 48);
+            di = di + 1;
+        }
+    }
+    if neg {
+        v = 0 - v;
+    }
+    return NatAsmImm {
+        ok: true, v: v
+    };
+}
+
+/// Encode an asm! template for AArch64 or RISC-V: instructions separated
+/// by `;` or new lines. AArch64: nop, yield, isb, dmb/dsb ish|sy, brk #n,
+/// svc #n, mov, movz-style `mov xd, #imm`, add/sub (register or #imm),
+/// and/orr/eor/mul/sdiv/udiv/lsl/lsr/asr (registers; lsl/lsr/asr also
+/// #imm), neg, mvn, mrs xd, cntvct_el0|cntfrq_el0|tpidr_el0. RISC-V: nop,
+/// fence, ecall, ebreak, mv, li, neg, not, add/sub/and/or/xor/sll/srl/sra/
+/// slt/sltu/mul/mulh/mulhu/div/divu/rem/remu, addi/andi/ori/xori/slli/
+/// srli/srai, rdcycle/rdtime/rdinstret. `ret` is refused (it would leave
+/// the thunk without restoring what it saved).
+pub fn nat_asm_encode(arch: i64, template: str) -> NatAsmCode {
+    var e: NatEnc = NatEnc_new();
+    var lines: Vec<str> = str_split(str_replace(template, "\n", ";"), ";");
+    var i: i64 = 0;
+    while i < lines.len() {
+        var line: str = str_trim(lines.get(i));
+        if str_len(line) > 0 {
+            var why: str = "";
+            if arch == NAT_A64 {
+                why = nat_asm_a64_one(&mut e, line);
+            } else {
+                why = nat_asm_rv_one(&mut e, line);
+            }
+            if why != "" {
+                return NatAsmCode {
+                    bytes: Vec::new(), error: line + ": " + why
+                };
+            }
+        }
+        i = i + 1;
+    }
+    return NatAsmCode {
+        bytes: e.code, error: ""
+    };
+}
+
+/// "op a, b, c" -> [op, a, b, c] (operands trimmed).
+fn nat_asm_split(line: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var sp: i64 = 0 - 1;
+    var i: i64 = 0;
+    while i < str_len(line) && sp < 0 {
+        var c: i64 = str_byte_at(line, i);
+        if c == 32 || c == 9 {
+            sp = i;
+        }
+        i = i + 1;
+    }
+    if sp < 0 {
+        out.push(str_to_lower(line));
+        return out;
+    }
+    out.push(str_to_lower(str_slice(line, 0, sp)));
+    var ops: Vec<str> = str_split(str_slice(line, sp + 1, str_len(line)), ",");
+    var k: i64 = 0;
+    while k < ops.len() {
+        out.push(str_trim(ops.get(k)));
+        k = k + 1;
+    }
+    return out;
+}
+
+fn nat_asm_a64_one(e: &mut NatEnc, line: str) -> str {
+    var p: Vec<str> = nat_asm_split(line);
+    var m: str = p.get(0);
+    var n: i64 = p.len() - 1;
+    if n == 0 {
+        if m == "nop" {
+            NatEnc_word(e, 0xD503201F);
+            return "";
+        }
+        if m == "yield" {
+            NatEnc_word(e, 0xD503203F);
+            return "";
+        }
+        if m == "isb" {
+            NatEnc_word(e, 0xD5033FDF);
+            return "";
+        }
+        if m == "ret" {
+            return "ret is not allowed in asm! (the thunk returns itself)";
+        }
+        return "unknown instruction";
+    }
+    if (m == "dmb" || m == "dsb") && n == 1 {
+        var opt: str = str_to_lower(p.get(1));
+        var crm: i64 = 0 - 1;
+        if opt == "sy" {
+            crm = 15;
+        }
+        if opt == "ish" {
+            crm = 11;
+        }
+        if opt == "ishld" {
+            crm = 9;
+        }
+        if opt == "ishst" {
+            crm = 10;
+        }
+        if crm < 0 {
+            return "unknown barrier option";
+        }
+        if m == "dmb" {
+            NatEnc_word(e, 0xD50330BF | (crm << 8));
+        } else {
+            NatEnc_word(e, 0xD503309F | (crm << 8));
+        }
+        return "";
+    }
+    if (m == "brk" || m == "svc") && n == 1 {
+        var bi: NatAsmImm = nat_asm_imm(p.get(1));
+        if !bi.ok || bi.v < 0 || bi.v > 0xFFFF {
+            return "needs #imm16";
+        }
+        if m == "brk" {
+            NatEnc_word(e, 0xD4200000 | (bi.v << 5));
+        } else {
+            NatEnc_word(e, 0xD4000001 | (bi.v << 5));
+        }
+        return "";
+    }
+    var d: i64 = nat_asm_reg(NAT_A64, p.get(1));
+    if d < 0 {
+        return "unknown register " + p.get(1);
+    }
+    if m == "mrs" && n == 2 {
+        var sr: str = str_to_lower(p.get(2));
+        if sr == "cntvct_el0" {
+            NatEnc_word(e, 0xD53BE040 | d);
+            return "";
+        }
+        if sr == "cntfrq_el0" {
+            NatEnc_word(e, 0xD53BE000 | d);
+            return "";
+        }
+        if sr == "tpidr_el0" {
+            NatEnc_word(e, 0xD53BD040 | d);
+            return "";
+        }
+        return "unknown system register (cntvct_el0, cntfrq_el0, tpidr_el0)";
+    }
+    if n == 2 {
+        var s: i64 = nat_asm_reg(NAT_A64, p.get(2));
+        if m == "mov" {
+            if s >= 0 {
+                a64_mov(e, d, s);
+                if d == s {
+                    NatEnc_word(e, 0xD503201F);
+                }
+                return "";
+            }
+            var mi: NatAsmImm = nat_asm_imm(p.get(2));
+            if !mi.ok {
+                return "needs a register or #imm";
+            }
+            a64_li(e, d, mi.v);
+            return "";
+        }
+        if s < 0 {
+            return "unknown register " + p.get(2);
+        }
+        if m == "neg" {
+            a64_neg(e, d, s);
+            return "";
+        }
+        if m == "mvn" {
+            a64_mvn(e, d, s);
+            return "";
+        }
+        return "unknown instruction";
+    }
+    if n != 3 {
+        return "wrong number of operands";
+    }
+    var a: i64 = nat_asm_reg(NAT_A64, p.get(2));
+    if a < 0 {
+        return "unknown register " + p.get(2);
+    }
+    var b: i64 = nat_asm_reg(NAT_A64, p.get(3));
+    if b < 0 {
+        var im: NatAsmImm = nat_asm_imm(p.get(3));
+        if !im.ok {
+            return "unknown register or immediate " + p.get(3);
+        }
+        if (m == "add" || m == "sub") && im.v >= 0 && im.v < 4096 {
+            if m == "add" {
+                a64_add_imm(e, d, a, im.v);
+            } else {
+                a64_sub_imm(e, d, a, im.v);
+            }
+            return "";
+        }
+        if (m == "lsl" || m == "lsr" || m == "asr") && im.v >= 0 && im.v < 64 {
+            var sh: i64 = im.v;
+            if m == "lsl" {
+                // UBFM d, a, #(64 - sh) % 64, #(63 - sh)
+                NatEnc_word(e, 0xD3400000 | (((64 - sh) & 63) << 16) | ((63 - sh) << 10) | (a << 5) | d);
+            } else if m == "lsr" {
+                NatEnc_word(e, 0xD3400000 | (sh << 16) | (63 << 10) | (a << 5) | d);
+            } else {
+                NatEnc_word(e, 0x93400000 | (sh << 16) | (63 << 10) | (a << 5) | d);
+            }
+            return "";
+        }
+        return "immediate out of range";
+    }
+    if m == "add" {
+        a64_add(e, d, a, b);
+    } else if m == "sub" {
+        a64_sub(e, d, a, b);
+    } else if m == "and" {
+        a64_and(e, d, a, b);
+    } else if m == "orr" {
+        a64_orr(e, d, a, b);
+    } else if m == "eor" {
+        a64_eor(e, d, a, b);
+    } else if m == "mul" {
+        a64_mul(e, d, a, b);
+    } else if m == "sdiv" {
+        a64_sdiv(e, d, a, b);
+    } else if m == "udiv" {
+        a64_udiv(e, d, a, b);
+    } else if m == "lsl" {
+        a64_lslv(e, d, a, b);
+    } else if m == "lsr" {
+        a64_lsrv(e, d, a, b);
+    } else if m == "asr" {
+        a64_asrv(e, d, a, b);
+    } else {
+        return "unknown instruction";
+    }
+    return "";
+}
+
+fn nat_asm_rv_one(e: &mut NatEnc, line: str) -> str {
+    var p: Vec<str> = nat_asm_split(line);
+    var m: str = p.get(0);
+    var n: i64 = p.len() - 1;
+    if n == 0 {
+        if m == "nop" {
+            rv_addi(e, 0, 0, 0);
+            return "";
+        }
+        if m == "fence" {
+            rv_fence(e);
+            return "";
+        }
+        if m == "ecall" {
+            rv_ecall(e);
+            return "";
+        }
+        if m == "ebreak" {
+            rv_ebreak(e);
+            return "";
+        }
+        if m == "ret" {
+            return "ret is not allowed in asm! (the thunk returns itself)";
+        }
+        return "unknown instruction";
+    }
+    var d: i64 = nat_asm_reg(NAT_RV64, p.get(1));
+    if d < 0 {
+        return "unknown register " + p.get(1);
+    }
+    if n == 1 {
+        var csr: i64 = 0 - 1;
+        if m == "rdcycle" {
+            csr = 0xC00;
+        }
+        if m == "rdtime" {
+            csr = 0xC01;
+        }
+        if m == "rdinstret" {
+            csr = 0xC02;
+        }
+        if csr < 0 {
+            return "unknown instruction";
+        }
+        // csrrs d, csr, x0
+        NatEnc_word(e, (csr << 20) | (2 << 12) | (d << 7) | 0x73);
+        return "";
+    }
+    if n == 2 {
+        if m == "li" {
+            var li: NatAsmImm = nat_asm_imm(p.get(2));
+            if !li.ok {
+                return "needs an immediate";
+            }
+            rv_li(e, d, li.v);
+            return "";
+        }
+        var s: i64 = nat_asm_reg(NAT_RV64, p.get(2));
+        if s < 0 {
+            return "unknown register " + p.get(2);
+        }
+        if m == "mv" {
+            rv_addi(e, d, s, 0);
+            return "";
+        }
+        if m == "neg" {
+            rv_sub(e, d, 0, s);
+            return "";
+        }
+        if m == "not" {
+            rv_xori(e, d, s, 0 - 1);
+            return "";
+        }
+        return "unknown instruction";
+    }
+    if n != 3 {
+        return "wrong number of operands";
+    }
+    var a: i64 = nat_asm_reg(NAT_RV64, p.get(2));
+    if a < 0 {
+        return "unknown register " + p.get(2);
+    }
+    if m == "addi" || m == "andi" || m == "ori" || m == "xori" || m == "slli" || m == "srli" || m == "srai" {
+        var im: NatAsmImm = nat_asm_imm(p.get(3));
+        if !im.ok {
+            return "needs an immediate";
+        }
+        if m == "slli" || m == "srli" || m == "srai" {
+            if im.v < 0 || im.v > 63 {
+                return "shift out of range";
+            }
+            if m == "slli" {
+                rv_slli(e, d, a, im.v);
+            } else if m == "srli" {
+                rv_srli(e, d, a, im.v);
+            } else {
+                rv_srai(e, d, a, im.v);
+            }
+            return "";
+        }
+        if !rv_fits12(im.v) {
+            return "immediate out of range (12 bits)";
+        }
+        if m == "addi" {
+            rv_addi(e, d, a, im.v);
+        } else if m == "andi" {
+            rv_andi(e, d, a, im.v);
+        } else if m == "ori" {
+            rv_i(e, im.v, a, 6, d, 0x13);
+        } else {
+            rv_xori(e, d, a, im.v);
+        }
+        return "";
+    }
+    var b: i64 = nat_asm_reg(NAT_RV64, p.get(3));
+    if b < 0 {
+        return "unknown register " + p.get(3);
+    }
+    if m == "add" {
+        rv_add(e, d, a, b);
+    } else if m == "sub" {
+        rv_sub(e, d, a, b);
+    } else if m == "and" {
+        rv_and(e, d, a, b);
+    } else if m == "or" {
+        rv_or(e, d, a, b);
+    } else if m == "xor" {
+        rv_xor(e, d, a, b);
+    } else if m == "sll" {
+        rv_sll(e, d, a, b);
+    } else if m == "srl" {
+        rv_srl(e, d, a, b);
+    } else if m == "sra" {
+        rv_sra(e, d, a, b);
+    } else if m == "slt" {
+        rv_slt(e, d, a, b);
+    } else if m == "sltu" {
+        rv_sltu(e, d, a, b);
+    } else if m == "mul" {
+        rv_mul(e, d, a, b);
+    } else if m == "mulh" {
+        rv_mulh(e, d, a, b);
+    } else if m == "mulhu" {
+        rv_mulhu(e, d, a, b);
+    } else if m == "div" {
+        rv_div(e, d, a, b);
+    } else if m == "divu" {
+        rv_divu(e, d, a, b);
+    } else if m == "rem" {
+        rv_rem(e, d, a, b);
+    } else if m == "remu" {
+        rv_remu(e, d, a, b);
+    } else {
+        return "unknown instruction";
+    }
+    return "";
+}
+
+/// An output register that is not an input starts at 0 (pe_ir's rule, so
+/// `asm!("nop", out("rax") x)` gives 0 on every backend).
+fn nat_asm_out_zero(arch: i64, e: &mut NatEnc, ins: Vec<i64>, out: i64) {
+    if out < 0 {
+        return;
+    }
+    var i: i64 = 0;
+    while i < ins.len() {
+        if ins.get(i) == out {
+            return;
+        }
+        i = i + 1;
+    }
+    if arch == NAT_X64 {
+        x64_li(e, out, 0);
+    } else if arch == NAT_A64 {
+        a64_li(e, out, 0);
+    } else {
+        rv_addi(e, out, 0, 0);
+    }
+}
+
+/// The thunk of one asm! site (see above): `tpl` the template's bytes,
+/// `ins` the register of each input (input i arrives in argument register
+/// i: x86-64 rdi, rsi, rdx, rcx; AArch64 x0..x7; RISC-V a0..a7), `out`
+/// the output register (-1: none, the result is 0).
+pub fn nat_asm_thunk(arch: i64, tpl: Vec<i64>, ins: Vec<i64>, out: i64) -> Vec<i64> {
+    var e: NatEnc = NatEnc_new();
+    var i: i64 = 0;
+    if arch == NAT_X64 {
+        var saved: Vec<i64> = Vec::new();
+        saved.push(3);
+        saved.push(5);
+        saved.push(12);
+        saved.push(13);
+        saved.push(14);
+        saved.push(15);
+        i = 0;
+        while i < saved.len() {
+            x64_push(&mut e, saved.get(i));
+            i = i + 1;
+        }
+        // the inputs: every argument register onto the stack, then each
+        // off it into its register (any permutation of registers works)
+        var args: Vec<i64> = Vec::new();
+        args.push(7);
+        args.push(6);
+        args.push(2);
+        args.push(1);
+        i = 0;
+        while i < ins.len() && i < args.len() {
+            x64_push(&mut e, args.get(i));
+            i = i + 1;
+        }
+        i = ins.len() - 1;
+        if i >= args.len() {
+            i = args.len() - 1;
+        }
+        while i >= 0 {
+            x64_pop(&mut e, ins.get(i));
+            i = i - 1;
+        }
+        nat_asm_out_zero(arch, &mut e, ins, out);
+        i = 0;
+        while i < tpl.len() {
+            NatEnc_byte(&mut e, tpl.get(i));
+            i = i + 1;
+        }
+        if out >= 0 {
+            if out != 7 {
+                x64_mov(&mut e, 7, out);
+            }
+        } else {
+            x64_li(&mut e, 7, 0);
+        }
+        i = saved.len() - 1;
+        while i >= 0 {
+            x64_pop(&mut e, saved.get(i));
+            i = i - 1;
+        }
+        x64_ret(&mut e);
+        return e.code;
+    }
+    if arch == NAT_A64 {
+        // x19..x30 at sp+0..88, the inputs at sp+96..
+        a64_sub_imm(&mut e, A64_SP, A64_SP, 160);
+        var r: i64 = 19;
+        while r < 31 {
+            a64_stp(&mut e, r, r + 1, A64_SP, (r - 19) * 8);
+            r = r + 2;
+        }
+        i = 0;
+        while i < ins.len() && i < 8 {
+            a64_str(&mut e, i, A64_SP, 96 + i * 8);
+            i = i + 1;
+        }
+        i = 0;
+        while i < ins.len() && i < 8 {
+            a64_ldr(&mut e, ins.get(i), A64_SP, 96 + i * 8);
+            i = i + 1;
+        }
+        nat_asm_out_zero(arch, &mut e, ins, out);
+        i = 0;
+        while i < tpl.len() {
+            NatEnc_byte(&mut e, tpl.get(i));
+            i = i + 1;
+        }
+        if out >= 0 {
+            if out != 0 {
+                a64_mov(&mut e, 0, out);
+            }
+        } else {
+            a64_li(&mut e, 0, 0);
+        }
+        r = 19;
+        while r < 31 {
+            a64_ldp(&mut e, r, r + 1, A64_SP, (r - 19) * 8);
+            r = r + 2;
+        }
+        a64_add_imm(&mut e, A64_SP, A64_SP, 160);
+        a64_ret(&mut e);
+        return e.code;
+    }
+    // RISC-V: ra, gp, tp, s0..s11 at sp+0..112, the inputs at sp+120..
+    var keep: Vec<i64> = Vec::new();
+    keep.push(1);
+    keep.push(3);
+    keep.push(4);
+    keep.push(8);
+    keep.push(9);
+    var s2: i64 = 18;
+    while s2 <= 27 {
+        keep.push(s2);
+        s2 = s2 + 1;
+    }
+    rv_addi(&mut e, RV_SP, RV_SP, 0 - 192);
+    i = 0;
+    while i < keep.len() {
+        rv_store(&mut e, keep.get(i), RV_SP, i * 8, 8);
+        i = i + 1;
+    }
+    i = 0;
+    while i < ins.len() && i < 8 {
+        rv_store(&mut e, RV_A0 + i, RV_SP, 120 + i * 8, 8);
+        i = i + 1;
+    }
+    i = 0;
+    while i < ins.len() && i < 8 {
+        rv_load(&mut e, ins.get(i), RV_SP, 120 + i * 8, 8, true);
+        i = i + 1;
+    }
+    nat_asm_out_zero(arch, &mut e, ins, out);
+    i = 0;
+    while i < tpl.len() {
+        NatEnc_byte(&mut e, tpl.get(i));
+        i = i + 1;
+    }
+    if out >= 0 {
+        if out != RV_A0 {
+            rv_addi(&mut e, RV_A0, out, 0);
+        }
+    } else {
+        rv_addi(&mut e, RV_A0, 0, 0);
+    }
+    i = 0;
+    while i < keep.len() {
+        rv_load(&mut e, keep.get(i), RV_SP, i * 8, 8, true);
+        i = i + 1;
+    }
+    rv_addi(&mut e, RV_SP, RV_SP, 192);
+    rv_ret(&mut e);
+    return e.code;
+}

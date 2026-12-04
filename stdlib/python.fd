@@ -1,0 +1,1722 @@
+// stdlib/python.fd — calling Python from Fides (aiml-roadmap AI53)
+//
+// Embeds CPython through its C API. The Python library is found at run
+// time through the OS loader (stdlib/dynlib.fd's builtins p_dl_load /
+// p_dl_find: LoadLibraryA / dlopen), so no program needs libpython at
+// build time and a program runs (and says why Python is missing) on a
+// machine without it:
+//
+//   FIDES_PYTHON_LIB=<file>   that library first (a path or a name the
+//                             loader searches for)
+//   FIDES_PYTHON_LIB=none     no Python: py_init gives Err
+//   otherwise                 Windows: python3.dll (the stable ABI, which
+//                             forwards to python3XY.dll beside it), then
+//                             python314.dll .. python38.dll;
+//                             Linux: libpython3.14.so.1.0 .. libpython3.8
+//                             (.so.1.0 and .so), libpython3.so;
+//                             macOS: libpython3.14.dylib .. 3.8, then the
+//                             python.org and Homebrew frameworks
+//
+// Only functions of the stable ABI (PEP 384, `python3.dll`) are bound, so
+// one program works with every Python 3.8 and later. docs/stdlib/python.md
+// has the per-platform notes (PYTHONHOME, virtual environments, the
+// RTLD_GLOBAL promotion below).
+//
+//   use python;
+//   match py_init() {
+//       Result::Ok(lib) => { println("python: " + lib); }
+//       Result::Err(why) => { println("no python: " + why); return; }
+//   }
+//   match py_import("math") {
+//       Result::Ok(m) => {
+//           var math: PyObj = m;
+//           val x: PyObj = py_float(2.0);
+//           match py_call_method(math, "sqrt", py_args1(x)) {
+//               Result::Ok(r) => { var rr: PyObj = r; println(float_to_str(py_to_f64(rr).unwrap())); rr.release(); }
+//               Result::Err(e) => { println(e); }
+//           }
+//           py_release(x);
+//           math.release();
+//       }
+//       Result::Err(e) => { println(e); }
+//   }
+//
+// References. A PyObj holds one strong reference (a "new reference" in
+// the C API's words). Every function returning a PyObj gives the caller a
+// new reference, which the caller gives back with `o.release()` or
+// `py_release(o)`; `py_dup(o)` takes another. Arguments are borrowed: a
+// PyObj passed to py_call, py_list, py_dict_set ... is still the
+// caller's to release (the binding takes its own reference where the C
+// API steals one, PyTuple_SetItem and PyList_SetItem). PyObj has no
+// `drop` method on purpose: the compiler's drop of a struct local runs at
+// function exit (reference.md §8.3), not at the end of a loop body, so a
+// PyObj made in a loop would keep all but its last reference.
+//
+// The GIL. py_init leaves the GIL held by the thread that called it, which
+// is all a one-thread program needs. A program whose other threads call
+// Python releases it from the main thread with py_save_thread() and has
+// each thread take it around its calls with py_gil_ensure() /
+// py_gil_release(state), or py_with_gil(f); py_restore_thread(ts) takes it
+// back on the main thread (before py_finalize).
+//
+// NumPy arrays without a copy (AI52): py_nd_view / py_nd_from_dlpack see
+// an array's memory from Fides, py_nd_buf / py_nd_buf_numpy give NumPy a
+// Fides buffer; the section "NumPy arrays without a copy" below has the
+// owner rules.
+//
+// Backends: `fid ccompile` and `fid emit` on Windows load the library
+// through the OS. `fid run` loads libraries but cannot call a C function
+// through a pointer, and a static Linux `fid emit` executable has no
+// loader: py_init gives Err on both.
+
+module python;
+
+use simd;
+
+// ─── The library ─────────────────────────────────────────────────────────
+
+var g_py_state: i64 = 0;
+// 0: not looked for yet, 1: ready, 2: unavailable, 3: finalized
+var g_py_lib: str = "";
+var g_py_why: str = "";
+var g_py_handle: i64 = 0;
+var g_py_owns: bool = false;
+// true when py_init initialized the interpreter (py_finalize then ends it)
+var g_py_builtins: i64 = 0;
+var g_py_none: i64 = 0;
+
+/// A Python object: one strong reference, released by release() /
+/// py_release (the module comment has the rules).
+pub struct PyObj {
+    ptr: i64,
+}
+
+impl PyObj {
+    /// The PyObject* this holds (0 once released), for the C API.
+    pub fn raw(self: &PyObj) -> i64 {
+        return self.ptr;
+    }
+
+    /// True once released (or when made from a null pointer).
+    pub fn is_null(self: &PyObj) -> bool {
+        return self.ptr == 0;
+    }
+
+    /// Give the reference back (Py_DecRef). A second release of the same
+    /// variable does nothing.
+    pub fn release(self: &mut PyObj) {
+        pyc_decref(self.ptr);
+        self.ptr = 0;
+    }
+}
+
+/// The library names tried, in order (FIDES_PYTHON_LIB first when set).
+pub fn py_candidates() -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    match env_var("FIDES_PYTHON_LIB") {
+        Option::Some(p) => {
+            if str_len(p) > 0 && p != "none" {
+                v.push(p);
+            }
+        }
+        Option::None => {
+        }
+    }
+    v.push("python3.dll");
+    var minor: i64 = 14;
+    while minor >= 8 {
+        v.push("python3" + int_to_str(minor) + ".dll");
+        minor = minor - 1;
+    }
+    minor = 14;
+    while minor >= 8 {
+        val ver: str = "3." + int_to_str(minor);
+        v.push("libpython" + ver + ".so.1.0");
+        v.push("libpython" + ver + ".so");
+        minor = minor - 1;
+    }
+    v.push("libpython3.so");
+    minor = 14;
+    while minor >= 8 {
+        val ver: str = "3." + int_to_str(minor);
+        v.push("libpython" + ver + ".dylib");
+        v.push("/Library/Frameworks/Python.framework/Versions/" + ver + "/Python");
+        v.push("/opt/homebrew/opt/python@" + ver + "/Frameworks/Python.framework/Versions/" + ver + "/Python");
+        v.push("/usr/local/opt/python@" + ver + "/Frameworks/Python.framework/Versions/" + ver + "/Python");
+        minor = minor - 1;
+    }
+    return v;
+}
+
+fn py_forced_off() -> bool {
+    match env_var("FIDES_PYTHON_LIB") {
+        Option::Some(p) => {
+            return p == "none";
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+// Under `fid run` the program's argument 0 is its .fd source (a built
+// executable's is the executable): the interpreter loads libraries but
+// cannot call a function found in one through a typed pointer.
+fn py_interpreted() -> bool {
+    match arg_at(0) {
+        Option::Some(a) => {
+            return str_ends_with(a, ".fd");
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+// On Linux and macOS the loader of p_dl_load opens a library RTLD_LOCAL.
+// Python's extension modules (NumPy's among them) are not linked with
+// libpython and find its symbols in the global namespace, so the library
+// is opened once more with RTLD_GLOBAL through the C library's dlopen
+// (the loader promotes the already loaded library). Nothing on Windows,
+// where every DLL imports python3XY.dll by name.
+fn py_promote_global(name: str) {
+    if str_ends_with(name, ".dll") {
+        return;
+    }
+    var flags: i64 = 0;
+    var libc: i64 = p_dl_load("libc.so.6");
+    if libc != 0 {
+        flags = 2 + 256;
+        // RTLD_NOW | RTLD_GLOBAL (glibc)
+    } else {
+        libc = p_dl_load("libc.so");
+        if libc != 0 {
+            flags = 2 + 256;
+            // musl has the same values
+        } else {
+            libc = p_dl_load("/usr/lib/libSystem.B.dylib");
+            if libc != 0 {
+                flags = 2 + 8;
+                // RTLD_NOW | RTLD_GLOBAL (macOS)
+            }
+        }
+    }
+    if libc == 0 {
+        return;
+    }
+    if p_dl_find(libc, "dlopen") == 0 {
+        return;
+    }
+    val f: fn(str, i32) -> i64 = p_dl_find(libc, "dlopen");
+    val _h: i64 = f(name, flags as i32);
+}
+
+// Look for the library and start the interpreter, once.
+fn py_load() {
+    if g_py_state != 0 {
+        return;
+    }
+    g_py_state = 2;
+    if py_forced_off() {
+        g_py_why = "FIDES_PYTHON_LIB=none";
+        return;
+    }
+    if py_interpreted() {
+        g_py_why = "fid run cannot call a C function pointer (build with ccompile or emit)";
+        return;
+    }
+    val names: Vec<str> = py_candidates();
+    var i: i64 = 0;
+    while i < names.len() {
+        val h: i64 = p_dl_load(names.get(i));
+        if h != 0 {
+            if p_dl_find(h, "Py_InitializeEx") != 0 && p_dl_find(h, "PyGILState_Ensure") != 0 {
+                g_py_handle = h;
+                g_py_lib = names.get(i);
+                i = names.len();
+            } else {
+                p_dl_unload(h);
+            }
+        }
+        i = i + 1;
+    }
+    if g_py_handle == 0 {
+        g_py_why = "no Python library found (set FIDES_PYTHON_LIB to libpython's path)";
+        return;
+    }
+    py_promote_global(g_py_lib);
+    if pyc_is_initialized() == 0 {
+        pyc_initialize();
+        g_py_owns = true;
+        if pyc_is_initialized() == 0 {
+            g_py_why = "Py_InitializeEx failed with " + g_py_lib + " (is PYTHONHOME right?)";
+            return;
+        }
+    }
+    g_py_none = p_dl_find(g_py_handle, "_Py_NoneStruct");
+    g_py_builtins = pyc_import("builtins");
+    if g_py_builtins == 0 {
+        g_py_why = py_err_take("import builtins");
+        return;
+    }
+    g_py_state = 1;
+}
+
+/// Find the Python library and start the interpreter (once; later calls
+/// give the same answer). Ok holds the library's name, Err why there is
+/// no Python.
+pub fn py_init() -> Result<str, str> {
+    py_load();
+    if g_py_state == 1 {
+        return Result::Ok(g_py_lib);
+    }
+    if g_py_state == 3 {
+        return Result::Err("python: finalized");
+    }
+    return Result::Err(g_py_why);
+}
+
+/// Whether Python is ready (py_init succeeded and py_finalize was not
+/// called).
+pub fn py_available() -> bool {
+    py_load();
+    return g_py_state == 1;
+}
+
+/// The library calls go through, or why there is none.
+pub fn py_backend() -> str {
+    py_load();
+    if g_py_state == 1 {
+        return "python (" + g_py_lib + ")";
+    }
+    return "none (" + g_py_why + ")";
+}
+
+/// End the interpreter (Py_FinalizeEx) when py_init started it; the
+/// calling thread must hold the GIL. Python cannot be started again in the
+/// same process (NumPy forbids it). True when it finalized cleanly.
+pub fn py_finalize() -> bool {
+    if g_py_state != 1 {
+        return false;
+    }
+    pyc_decref(g_py_builtins);
+    g_py_builtins = 0;
+    g_py_state = 3;
+    if !g_py_owns {
+        return true;
+    }
+    val f: fn() -> i32 = p_dl_find(g_py_handle, "Py_FinalizeEx");
+    val r: i32 = f();
+    // the arrays finalization freed gave their buffers back
+    py_nd_collect();
+    return (r as i64) == 0;
+}
+
+fn py_need(what: str) {
+    if g_py_state != 1 {
+        panic("python: " + what + " called before py_init succeeded (" + py_backend() + ")");
+    }
+}
+
+// ─── The C API, one function each ────────────────────────────────────────
+// Each looks its symbol up when called (GetProcAddress / dlsym), as
+// stdlib/blas.fd does: a function pointer cannot live in a global.
+
+fn pyc_is_initialized() -> i64 {
+    val f: fn() -> i32 = p_dl_find(g_py_handle, "Py_IsInitialized");
+    val r: i32 = f();
+    return r as i64;
+}
+
+fn pyc_initialize() {
+    val f: fn(i32) -> void = p_dl_find(g_py_handle, "Py_InitializeEx");
+    // 0: leave the program's signal handlers (Ctrl-C) alone
+    f(0 as i32);
+}
+
+fn pyc_incref(o: i64) {
+    if o == 0 {
+        return;
+    }
+    val f: fn(i64) -> void = p_dl_find(g_py_handle, "Py_IncRef");
+    f(o);
+}
+
+fn pyc_decref(o: i64) {
+    if o == 0 || g_py_handle == 0 || g_py_state == 3 {
+        return;
+    }
+    val f: fn(i64) -> void = p_dl_find(g_py_handle, "Py_DecRef");
+    f(o);
+}
+
+fn pyc_import(name: str) -> i64 {
+    val f: fn(str) -> i64 = p_dl_find(g_py_handle, "PyImport_ImportModule");
+    return f(name);
+}
+
+fn pyc_getattr(o: i64, name: str) -> i64 {
+    val f: fn(i64, str) -> i64 = p_dl_find(g_py_handle, "PyObject_GetAttrString");
+    return f(o, name);
+}
+
+fn pyc_hasattr(o: i64, name: str) -> bool {
+    val f: fn(i64, str) -> i32 = p_dl_find(g_py_handle, "PyObject_HasAttrString");
+    val r: i32 = f(o, name);
+    return (r as i64) != 0;
+}
+
+fn pyc_call(callable: i64, args: i64, kwargs: i64) -> i64 {
+    val f: fn(i64, i64, i64) -> i64 = p_dl_find(g_py_handle, "PyObject_Call");
+    return f(callable, args, kwargs);
+}
+
+fn pyc_tuple_new(n: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyTuple_New");
+    return f(n);
+}
+
+// Steals `item`.
+fn pyc_tuple_set(t: i64, i: i64, item: i64) -> bool {
+    val f: fn(i64, i64, i64) -> i32 = p_dl_find(g_py_handle, "PyTuple_SetItem");
+    val r: i32 = f(t, i, item);
+    return (r as i64) == 0;
+}
+
+fn pyc_long_from(x: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyLong_FromLongLong");
+    return f(x);
+}
+
+fn pyc_long_as(o: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyLong_AsLongLong");
+    return f(o);
+}
+
+fn pyc_float_from(x: f64) -> i64 {
+    val f: fn(f64) -> i64 = p_dl_find(g_py_handle, "PyFloat_FromDouble");
+    return f(x);
+}
+
+fn pyc_float_as(o: i64) -> f64 {
+    val f: fn(i64) -> f64 = p_dl_find(g_py_handle, "PyFloat_AsDouble");
+    return f(o);
+}
+
+fn pyc_bool_from(x: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyBool_FromLong");
+    return f(x);
+}
+
+fn pyc_unicode_from(s: str) -> i64 {
+    val f: fn(str, i64) -> i64 = p_dl_find(g_py_handle, "PyUnicode_FromStringAndSize");
+    return f(s, str_len(s));
+}
+
+// The UTF-8 bytes of a Python str (owned by the object), 0 on error.
+fn pyc_unicode_utf8(o: i64, size_out: i64) -> i64 {
+    val f: fn(i64, i64) -> i64 = p_dl_find(g_py_handle, "PyUnicode_AsUTF8AndSize");
+    return f(o, size_out);
+}
+
+fn pyc_object_str(o: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyObject_Str");
+    return f(o);
+}
+
+fn pyc_object_size(o: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyObject_Size");
+    return f(o);
+}
+
+fn pyc_list_new(n: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyList_New");
+    return f(n);
+}
+
+fn pyc_list_size(l: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyList_Size");
+    return f(l);
+}
+
+// A borrowed reference.
+fn pyc_list_get(l: i64, i: i64) -> i64 {
+    val f: fn(i64, i64) -> i64 = p_dl_find(g_py_handle, "PyList_GetItem");
+    return f(l, i);
+}
+
+// Steals `item`.
+fn pyc_list_set(l: i64, i: i64, item: i64) -> bool {
+    val f: fn(i64, i64, i64) -> i32 = p_dl_find(g_py_handle, "PyList_SetItem");
+    val r: i32 = f(l, i, item);
+    return (r as i64) == 0;
+}
+
+fn pyc_dict_new() -> i64 {
+    val f: fn() -> i64 = p_dl_find(g_py_handle, "PyDict_New");
+    return f();
+}
+
+// Does not steal `v`.
+fn pyc_dict_set(d: i64, key: str, v: i64) -> bool {
+    val f: fn(i64, str, i64) -> i32 = p_dl_find(g_py_handle, "PyDict_SetItemString");
+    val r: i32 = f(d, key, v);
+    return (r as i64) == 0;
+}
+
+// A borrowed reference to the module `name` (created when missing).
+fn pyc_add_module(name: str) -> i64 {
+    val f: fn(str) -> i64 = p_dl_find(g_py_handle, "PyImport_AddModule");
+    return f(name);
+}
+
+// A borrowed reference to a module's __dict__.
+fn pyc_module_dict(m: i64) -> i64 {
+    val f: fn(i64) -> i64 = p_dl_find(g_py_handle, "PyModule_GetDict");
+    return f(m);
+}
+
+fn pyc_err_occurred() -> i64 {
+    val f: fn() -> i64 = p_dl_find(g_py_handle, "PyErr_Occurred");
+    return f();
+}
+
+fn pyc_err_clear() {
+    val f: fn() -> void = p_dl_find(g_py_handle, "PyErr_Clear");
+    f();
+}
+
+fn pyc_capsule_valid(c: i64, name: str) -> bool {
+    val f: fn(i64, str) -> i32 = p_dl_find(g_py_handle, "PyCapsule_IsValid");
+    val r: i32 = f(c, name);
+    return (r as i64) != 0;
+}
+
+// The pointer a capsule holds (0 and an exception set when the name differs).
+fn pyc_capsule_ptr(c: i64, name: str) -> i64 {
+    val f: fn(i64, str) -> i64 = p_dl_find(g_py_handle, "PyCapsule_GetPointer");
+    return f(c, name);
+}
+
+// ─── Errors ──────────────────────────────────────────────────────────────
+
+// A word buffer of n words from p_malloc, zeroed.
+fn py_words(n: i64) -> i64 {
+    var b: i64 = 0;
+    // SAFETY: a fresh block of 8n bytes, written and read only through
+    // p_volatile_store/load at its first n words, freed by py_words_free.
+    unsafe {
+        b = p_malloc(8 * n);
+    }
+    var i: i64 = 0;
+    while i < n {
+        p_volatile_store(b + 8 * i, 0);
+        i = i + 1;
+    }
+    return b;
+}
+
+fn py_words_free(b: i64) {
+    // SAFETY: a block of py_words, freed once after the last C call that
+    // wrote into it returned.
+    unsafe {
+        p_free(b);
+    }
+}
+
+// The text of str(o), "" when that fails (the error is cleared: this is
+// used while reporting another one).
+fn py_text_of(o: i64) -> str {
+    if o == 0 {
+        return "";
+    }
+    val s: i64 = pyc_object_str(o);
+    if s == 0 {
+        pyc_err_clear();
+        return "";
+    }
+    val size: i64 = py_words(1);
+    val p: i64 = pyc_unicode_utf8(s, size);
+    var r: str = "";
+    if p == 0 {
+        pyc_err_clear();
+    } else {
+        r = p_str_from_ptr(p);
+    }
+    py_words_free(size);
+    pyc_decref(s);
+    return r;
+}
+
+// Take the pending Python exception (PyErr_Fetch, cleared) as
+// "<what>: <Type>: <message>".
+fn py_err_take(what: str) -> str {
+    if pyc_err_occurred() == 0 {
+        return what + ": failed (no Python exception set)";
+    }
+    val b: i64 = py_words(3);
+    val fetch: fn(i64, i64, i64) -> void = p_dl_find(g_py_handle, "PyErr_Fetch");
+    fetch(b, b + 8, b + 16);
+    val norm: fn(i64, i64, i64) -> void = p_dl_find(g_py_handle, "PyErr_NormalizeException");
+    norm(b, b + 8, b + 16);
+    val t: i64 = p_volatile_load(b);
+    val v: i64 = p_volatile_load(b + 8);
+    val tb: i64 = p_volatile_load(b + 16);
+    py_words_free(b);
+    var tname: str = "Exception";
+    if t != 0 {
+        val n: i64 = pyc_getattr(t, "__name__");
+        if n == 0 {
+            pyc_err_clear();
+        } else {
+            tname = py_text_of(n);
+            pyc_decref(n);
+        }
+    }
+    val msg: str = py_text_of(v);
+    pyc_decref(t);
+    pyc_decref(v);
+    pyc_decref(tb);
+    pyc_err_clear();
+    if str_len(msg) == 0 {
+        return what + ": " + tname;
+    }
+    return what + ": " + tname + ": " + msg;
+}
+
+/// The pending Python exception as text, cleared ("" when none). For
+/// code that calls the C API itself through PyObj.raw().
+pub fn py_error() -> str {
+    py_need("py_error");
+    if pyc_err_occurred() == 0 {
+        return "";
+    }
+    return py_err_take("python");
+}
+
+fn py_result(p: i64, what: str) -> Result<PyObj, str> {
+    if p == 0 {
+        return Result::Err(py_err_take(what));
+    }
+    return Result::Ok(PyObj {
+        ptr: p
+    });
+}
+
+// ─── References ──────────────────────────────────────────────────────────
+
+/// Another reference to `o` (Py_IncRef), released on its own.
+pub fn py_dup(o: PyObj) -> PyObj {
+    pyc_incref(o.ptr);
+    return PyObj {
+        ptr: o.ptr
+    };
+}
+
+/// Give back the reference `o` holds (Py_DecRef). The variable passed is
+/// not cleared (use o.release() for that).
+pub fn py_release(o: PyObj) {
+    pyc_decref(o.ptr);
+}
+
+/// Release every PyObj of `v`.
+pub fn py_release_all(v: Vec<PyObj>) {
+    var i: i64 = 0;
+    while i < v.len() {
+        pyc_decref(v.get(i).ptr);
+        i = i + 1;
+    }
+}
+
+/// A PyObj over a C API pointer: `take` true takes over a new reference,
+/// false takes a reference of its own to a borrowed one.
+pub fn py_from_raw(p: i64, take: bool) -> PyObj {
+    if !take {
+        pyc_incref(p);
+    }
+    return PyObj {
+        ptr: p
+    };
+}
+
+// ─── Modules, attributes, calls ──────────────────────────────────────────
+
+/// `import name` (a dotted name gives the submodule: "matplotlib.pyplot").
+pub fn py_import(name: str) -> Result<PyObj, str> {
+    py_need("py_import");
+    return py_result(pyc_import(name), "import " + name);
+}
+
+/// `o.name`.
+pub fn py_attr(o: PyObj, name: str) -> Result<PyObj, str> {
+    py_need("py_attr");
+    return py_result(pyc_getattr(o.ptr, name), "attribute " + name);
+}
+
+/// Whether `o` has an attribute `name`.
+pub fn py_has_attr(o: PyObj, name: str) -> bool {
+    py_need("py_has_attr");
+    return pyc_hasattr(o.ptr, name);
+}
+
+// A new tuple holding a reference of its own to each of `args`.
+fn py_tuple_of(args: Vec<PyObj>) -> i64 {
+    val n: i64 = args.len();
+    val t: i64 = pyc_tuple_new(n);
+    if t == 0 {
+        return 0;
+    }
+    var i: i64 = 0;
+    while i < n {
+        val p: i64 = args.get(i).ptr;
+        pyc_incref(p);
+        // PyTuple_SetItem steals the reference just taken
+        pyc_tuple_set(t, i, p);
+        i = i + 1;
+    }
+    return t;
+}
+
+/// `f(*args)`. The arguments stay the caller's.
+pub fn py_call(f: PyObj, args: Vec<PyObj>) -> Result<PyObj, str> {
+    py_need("py_call");
+    val t: i64 = py_tuple_of(args);
+    if t == 0 {
+        return Result::Err(py_err_take("call"));
+    }
+    val r: i64 = pyc_call(f.ptr, t, 0);
+    pyc_decref(t);
+    return py_result(r, "call");
+}
+
+/// `f(*args, **kwargs)`, kwargs a dict (py_dict). The arguments stay the
+/// caller's.
+pub fn py_call_kw(f: PyObj, args: Vec<PyObj>, kwargs: PyObj) -> Result<PyObj, str> {
+    py_need("py_call_kw");
+    val t: i64 = py_tuple_of(args);
+    if t == 0 {
+        return Result::Err(py_err_take("call"));
+    }
+    val r: i64 = pyc_call(f.ptr, t, kwargs.ptr);
+    pyc_decref(t);
+    return py_result(r, "call");
+}
+
+/// `o.name(*args)`.
+pub fn py_call_method(o: PyObj, name: str, args: Vec<PyObj>) -> Result<PyObj, str> {
+    py_need("py_call_method");
+    val m: i64 = pyc_getattr(o.ptr, name);
+    if m == 0 {
+        return Result::Err(py_err_take("attribute " + name));
+    }
+    val t: i64 = py_tuple_of(args);
+    if t == 0 {
+        pyc_decref(m);
+        return Result::Err(py_err_take(name + "()"));
+    }
+    val r: i64 = pyc_call(m, t, 0);
+    pyc_decref(t);
+    pyc_decref(m);
+    return py_result(r, name + "()");
+}
+
+/// No arguments, for py_call.
+pub fn py_args0() -> Vec<PyObj> {
+    val v: Vec<PyObj> = Vec::new();
+    return v;
+}
+
+/// One argument, for py_call.
+pub fn py_args1(a: PyObj) -> Vec<PyObj> {
+    var v: Vec<PyObj> = Vec::new();
+    v.push(a);
+    return v;
+}
+
+/// Two arguments, for py_call.
+pub fn py_args2(a: PyObj, b: PyObj) -> Vec<PyObj> {
+    var v: Vec<PyObj> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+/// Three arguments, for py_call.
+pub fn py_args3(a: PyObj, b: PyObj, c: PyObj) -> Vec<PyObj> {
+    var v: Vec<PyObj> = Vec::new();
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    return v;
+}
+
+/// The builtins module (`builtins`), borrowed as a new reference.
+pub fn py_builtins() -> PyObj {
+    py_need("py_builtins");
+    pyc_incref(g_py_builtins);
+    return PyObj {
+        ptr: g_py_builtins
+    };
+}
+
+// ─── Values: Fides to Python ─────────────────────────────────────────────
+
+/// A Python int.
+pub fn py_int(x: i64) -> PyObj {
+    py_need("py_int");
+    return PyObj {
+        ptr: pyc_long_from(x)
+    };
+}
+
+/// A Python float.
+pub fn py_float(x: f64) -> PyObj {
+    py_need("py_float");
+    return PyObj {
+        ptr: pyc_float_from(x)
+    };
+}
+
+/// A Python bool.
+pub fn py_bool(b: bool) -> PyObj {
+    py_need("py_bool");
+    var x: i64 = 0;
+    if b {
+        x = 1;
+    }
+    return PyObj {
+        ptr: pyc_bool_from(x)
+    };
+}
+
+/// A Python str of the UTF-8 bytes of `s` (null on invalid UTF-8; the
+/// error is then pending: py_error).
+pub fn py_str(s: str) -> PyObj {
+    py_need("py_str");
+    return PyObj {
+        ptr: pyc_unicode_from(s)
+    };
+}
+
+/// None.
+pub fn py_none() -> PyObj {
+    py_need("py_none");
+    pyc_incref(g_py_none);
+    return PyObj {
+        ptr: g_py_none
+    };
+}
+
+/// Whether `o` is None.
+pub fn py_is_none(o: PyObj) -> bool {
+    return o.ptr != 0 && o.ptr == g_py_none;
+}
+
+/// A list of floats.
+pub fn py_list_f64(v: &Vec<f64>) -> PyObj {
+    py_need("py_list_f64");
+    val n: i64 = v.len();
+    val l: i64 = pyc_list_new(n);
+    var i: i64 = 0;
+    while l != 0 && i < n {
+        // PyList_SetItem steals the new float
+        pyc_list_set(l, i, pyc_float_from(v.get(i)));
+        i = i + 1;
+    }
+    return PyObj {
+        ptr: l
+    };
+}
+
+/// A list of ints.
+pub fn py_list_i64(v: &Vec<i64>) -> PyObj {
+    py_need("py_list_i64");
+    val n: i64 = v.len();
+    val l: i64 = pyc_list_new(n);
+    var i: i64 = 0;
+    while l != 0 && i < n {
+        pyc_list_set(l, i, pyc_long_from(v.get(i)));
+        i = i + 1;
+    }
+    return PyObj {
+        ptr: l
+    };
+}
+
+/// A list of the objects of `items` (each still the caller's).
+pub fn py_list(items: Vec<PyObj>) -> PyObj {
+    py_need("py_list");
+    val n: i64 = items.len();
+    val l: i64 = pyc_list_new(n);
+    var i: i64 = 0;
+    while l != 0 && i < n {
+        val p: i64 = items.get(i).ptr;
+        pyc_incref(p);
+        pyc_list_set(l, i, p);
+        i = i + 1;
+    }
+    return PyObj {
+        ptr: l
+    };
+}
+
+/// An empty dict (for keyword arguments: py_call_kw).
+pub fn py_dict() -> PyObj {
+    py_need("py_dict");
+    return PyObj {
+        ptr: pyc_dict_new()
+    };
+}
+
+/// `d[key] = v` (v stays the caller's). False on error (cleared).
+pub fn py_dict_set(d: PyObj, key: str, v: PyObj) -> bool {
+    py_need("py_dict_set");
+    if pyc_dict_set(d.ptr, key, v.ptr) {
+        return true;
+    }
+    pyc_err_clear();
+    return false;
+}
+
+// ─── Values: Python to Fides ─────────────────────────────────────────────
+
+/// `int(o)` as an i64 (Err on overflow or when o is no integer).
+pub fn py_to_i64(o: PyObj) -> Result<i64, str> {
+    py_need("py_to_i64");
+    val x: i64 = pyc_long_as(o.ptr);
+    if x == 0 - 1 && pyc_err_occurred() != 0 {
+        return Result::Err(py_err_take("to i64"));
+    }
+    return Result::Ok(x);
+}
+
+/// `float(o)` as an f64 (a NumPy scalar works too).
+pub fn py_to_f64(o: PyObj) -> Result<f64, str> {
+    py_need("py_to_f64");
+    val x: f64 = pyc_float_as(o.ptr);
+    if x == 0.0 - 1.0 && pyc_err_occurred() != 0 {
+        return Result::Err(py_err_take("to f64"));
+    }
+    return Result::Ok(x);
+}
+
+/// `str(o)` as a Fides string (a Python str gives its own text; text
+/// after an embedded NUL is cut off).
+pub fn py_to_str(o: PyObj) -> Result<str, str> {
+    py_need("py_to_str");
+    val s: i64 = pyc_object_str(o.ptr);
+    if s == 0 {
+        return Result::Err(py_err_take("to str"));
+    }
+    val size: i64 = py_words(1);
+    val p: i64 = pyc_unicode_utf8(s, size);
+    py_words_free(size);
+    if p == 0 {
+        pyc_decref(s);
+        return Result::Err(py_err_take("to str"));
+    }
+    val r: str = p_str_from_ptr(p);
+    pyc_decref(s);
+    return Result::Ok(r);
+}
+
+/// `len(o)`.
+pub fn py_len(o: PyObj) -> Result<i64, str> {
+    py_need("py_len");
+    val n: i64 = pyc_object_size(o.ptr);
+    if n < 0 {
+        return Result::Err(py_err_take("len"));
+    }
+    return Result::Ok(n);
+}
+
+/// The floats of any iterable of numbers (`list(o)`, each `float()`): a
+/// list, a tuple, a 1-D NumPy array.
+pub fn py_to_vec_f64(o: PyObj) -> Result<Vec<f64>, str> {
+    py_need("py_to_vec_f64");
+    val list_fn: i64 = pyc_getattr(g_py_builtins, "list");
+    if list_fn == 0 {
+        return Result::Err(py_err_take("list"));
+    }
+    val t: i64 = pyc_tuple_new(1);
+    pyc_incref(o.ptr);
+    pyc_tuple_set(t, 0, o.ptr);
+    val l: i64 = pyc_call(list_fn, t, 0);
+    pyc_decref(t);
+    pyc_decref(list_fn);
+    if l == 0 {
+        return Result::Err(py_err_take("list()"));
+    }
+    var r: Vec<f64> = Vec::new();
+    val n: i64 = pyc_list_size(l);
+    var i: i64 = 0;
+    while i < n {
+        val x: f64 = pyc_float_as(pyc_list_get(l, i));
+        if x == 0.0 - 1.0 && pyc_err_occurred() != 0 {
+            pyc_decref(l);
+            return Result::Err(py_err_take("element " + int_to_str(i) + " to f64"));
+        }
+        r.push(x);
+        i = i + 1;
+    }
+    pyc_decref(l);
+    return Result::Ok(r);
+}
+
+/// The integers of any iterable of ints (`list(o)`, each `int()`): a
+/// list, a tuple, a 1-D NumPy integer array.
+pub fn py_to_vec_i64(o: PyObj) -> Result<Vec<i64>, str> {
+    py_need("py_to_vec_i64");
+    val list_fn: i64 = pyc_getattr(g_py_builtins, "list");
+    if list_fn == 0 {
+        return Result::Err(py_err_take("list"));
+    }
+    val t: i64 = pyc_tuple_new(1);
+    pyc_incref(o.ptr);
+    pyc_tuple_set(t, 0, o.ptr);
+    val l: i64 = pyc_call(list_fn, t, 0);
+    pyc_decref(t);
+    pyc_decref(list_fn);
+    if l == 0 {
+        return Result::Err(py_err_take("list()"));
+    }
+    var r: Vec<i64> = Vec::new();
+    val n: i64 = pyc_list_size(l);
+    var i: i64 = 0;
+    while i < n {
+        val x: i64 = pyc_long_as(pyc_list_get(l, i));
+        if x == 0 - 1 && pyc_err_occurred() != 0 {
+            pyc_decref(l);
+            return Result::Err(py_err_take("element " + int_to_str(i) + " to i64"));
+        }
+        r.push(x);
+        i = i + 1;
+    }
+    pyc_decref(l);
+    return Result::Ok(r);
+}
+
+// ─── Source code ─────────────────────────────────────────────────────────
+
+// builtins.<fname>(code, __main__.__dict__)
+fn py_exec_in_main(fname: str, code: str) -> Result<PyObj, str> {
+    return py_exec_in(fname, code, pyc_module_dict(pyc_add_module("__main__")));
+}
+
+// builtins.<fname>(code, g), g a borrowed globals dict
+fn py_exec_in(fname: str, code: str, g: i64) -> Result<PyObj, str> {
+    if g == 0 {
+        return Result::Err(py_err_take(fname));
+    }
+    val fn_obj: i64 = pyc_getattr(g_py_builtins, fname);
+    if fn_obj == 0 {
+        return Result::Err(py_err_take(fname));
+    }
+    val t: i64 = pyc_tuple_new(2);
+    pyc_tuple_set(t, 0, pyc_unicode_from(code));
+    pyc_incref(g);
+    pyc_tuple_set(t, 1, g);
+    val r: i64 = pyc_call(fn_obj, t, 0);
+    pyc_decref(t);
+    pyc_decref(fn_obj);
+    return py_result(r, fname);
+}
+
+/// Run Python statements in `__main__` (`exec(code, __main__.__dict__)`:
+/// PyRun_SimpleString is not in the stable ABI). Err holds the exception.
+pub fn py_run(code: str) -> Result<bool, str> {
+    py_need("py_run");
+    match py_exec_in_main("exec", code) {
+        Result::Ok(r) => {
+            pyc_decref(r.ptr);
+            return Result::Ok(true);
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+}
+
+/// The value of a Python expression evaluated in `__main__`.
+pub fn py_eval(expr: str) -> Result<PyObj, str> {
+    py_need("py_eval");
+    return py_exec_in_main("eval", expr);
+}
+
+// ─── NumPy arrays without a copy (aiml-roadmap AI52) ─────────────────────
+//
+// Two directions, no element copied in either:
+//
+//   NumPy to Fides: py_nd_view(a) reads a.__array_interface__ (the data
+//     pointer, shape, strides and typestr) of a C-contiguous float64,
+//     float32 or int64 array and gives a PyNdView over that memory. The
+//     view holds a reference to `a`, so the memory lives (and NumPy refuses
+//     a.resize()) until view.release(). py_nd_from_dlpack(a) does the same
+//     through `a.__dlpack__()`; the view then holds the DLPack capsule,
+//     whose destructor calls the producer's deleter when it is released.
+//
+//   Fides to NumPy: py_nd_buf(kind, shape) allocates a PyNdBuf, a block
+//     `[owners][next] data...` with one owner, Fides's. py_nd_buf_numpy(&b)
+//     builds a `_fides_nd.Holder` whose `__array_interface__` points at the
+//     data and gives numpy.asarray(holder): the array's base is the holder,
+//     and every array or slice made from it keeps the holder alive. The
+//     holder adds one to the owners word when made and takes it off (through
+//     ctypes, at that address) when Python frees it. b.release() takes off
+//     Fides's owner: at zero the block is freed at once; otherwise it waits
+//     in a pending list, and py_nd_collect() (called by every release, by
+//     py_nd_buf and by py_finalize) frees each pending block whose owners
+//     reached zero. So the buffer lives while either side holds it. The
+//     owners word is changed by Python and by Fides under the GIL only (a
+//     thread other than py_init's takes it with py_gil_ensure first).
+//
+// A released view or buffer has data 0: get/set on it panics ("of a
+// released array"), the Fides-side use after release. A PyNdView or
+// PyNdBuf is a handle like PyObj (no drop; a copy of the struct is the
+// same handle, released once).
+//
+// DLPack: Fides consumes `__dlpack__` capsules (py_nd_from_dlpack). As a
+// producer it hands out the NumPy view of a PyNdBuf, which has
+// `__dlpack__` itself (NumPy 1.22 and later): torch.from_dlpack(view) or
+// numpy.from_dlpack(view) then share the Fides buffer, and the capsule
+// keeps the view, hence the holder, hence an owner. A capsule made by
+// Fides itself would need a C-callable Fides function as its deleter,
+// which a run-time loaded library cannot be given (docs/stdlib/python.md).
+
+/// Element kinds (`typestr` <f8, <f4, <i8; DLPack float64, float32, int64).
+pub const PY_ND_F64: i64 = 0;
+pub const PY_ND_F32: i64 = 1;
+pub const PY_ND_I64: i64 = 2;
+
+var g_py_nd_pending: i64 = 0;
+// the blocks Fides released while Python still held them, linked through
+// their word 1
+
+/// A NumPy array's memory seen from Fides (py_nd_view, py_nd_from_dlpack).
+pub struct PyNdView {
+    obj: i64,
+    // the reference that keeps the memory alive (the array or the capsule)
+    data: i64,
+    kind: i64,
+    len: i64,
+    shape: Vec<i64>,
+    readonly: bool,
+}
+
+/// A Fides-owned buffer NumPy can see (py_nd_buf, py_nd_buf_numpy).
+pub struct PyNdBuf {
+    mem: i64,
+    // the block: [owners][next pending] then the data
+    data: i64,
+    kind: i64,
+    len: i64,
+    shape: Vec<i64>,
+}
+
+fn py_nd_item(kind: i64) -> i64 {
+    if kind == PY_ND_F32 {
+        return 4;
+    }
+    return 8;
+}
+
+fn py_nd_count(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+// The address of element i, after the checks every access makes.
+fn py_nd_at(data: i64, kind: i64, len: i64, i: i64, what: str) -> i64 {
+    if data == 0 {
+        panic("python: " + what + " of a released array");
+    }
+    if i < 0 || i >= len {
+        panic("python: " + what + " index " + int_to_str(i) + " out of 0.." + int_to_str(len));
+    }
+    return data + py_nd_item(kind) * i;
+}
+
+fn py_nd_load(addr: i64, kind: i64) -> f64 {
+    if kind == PY_ND_F64 {
+        return p_f64_from_bits(p_volatile_load(addr));
+    }
+    if kind == PY_ND_F32 {
+        return f32_from_bits(p_volatile_load32(addr)) as f64;
+    }
+    return p_volatile_load(addr) as f64;
+}
+
+fn py_nd_store(addr: i64, kind: i64, x: f64) {
+    if kind == PY_ND_F64 {
+        p_volatile_store(addr, p_f64_to_bits(x));
+        return;
+    }
+    if kind == PY_ND_F32 {
+        p_volatile_store32(addr, f32_bits(x as f32));
+        return;
+    }
+    p_volatile_store(addr, x as i64);
+}
+
+fn py_nd_load_i64(addr: i64, kind: i64) -> i64 {
+    if kind == PY_ND_I64 {
+        return p_volatile_load(addr);
+    }
+    return py_nd_load(addr, kind) as i64;
+}
+
+fn py_nd_store_i64(addr: i64, kind: i64, x: i64) {
+    if kind == PY_ND_I64 {
+        p_volatile_store(addr, x);
+        return;
+    }
+    py_nd_store(addr, kind, x as f64);
+}
+
+impl PyNdView {
+    /// The address of element 0 (0 once released).
+    pub fn ptr(self: &PyNdView) -> i64 {
+        return self.data;
+    }
+
+    /// The number of elements.
+    pub fn len(self: &PyNdView) -> i64 {
+        return self.len;
+    }
+
+    /// PY_ND_F64, PY_ND_F32 or PY_ND_I64.
+    pub fn kind(self: &PyNdView) -> i64 {
+        return self.kind;
+    }
+
+    pub fn ndim(self: &PyNdView) -> i64 {
+        return self.shape.len();
+    }
+
+    /// The extent of dimension d.
+    pub fn dim(self: &PyNdView, d: i64) -> i64 {
+        return self.shape.get(d);
+    }
+
+    /// Whether NumPy marked the memory read-only (set panics then).
+    pub fn is_readonly(self: &PyNdView) -> bool {
+        return self.readonly;
+    }
+
+    /// Element i (row-major) as an f64.
+    pub fn get(self: &PyNdView, i: i64) -> f64 {
+        return py_nd_load(py_nd_at(self.data, self.kind, self.len, i, "get"), self.kind);
+    }
+
+    /// Element i (row-major) as an i64.
+    pub fn get_i64(self: &PyNdView, i: i64) -> i64 {
+        return py_nd_load_i64(py_nd_at(self.data, self.kind, self.len, i, "get_i64"), self.kind);
+    }
+
+    /// Write element i in place (NumPy sees it at once).
+    pub fn set(self: &PyNdView, i: i64, x: f64) {
+        if self.readonly {
+            panic("python: set on a read-only NumPy array");
+        }
+        py_nd_store(py_nd_at(self.data, self.kind, self.len, i, "set"), self.kind, x);
+    }
+
+    pub fn set_i64(self: &PyNdView, i: i64, x: i64) {
+        if self.readonly {
+            panic("python: set_i64 on a read-only NumPy array");
+        }
+        py_nd_store_i64(py_nd_at(self.data, self.kind, self.len, i, "set_i64"), self.kind, x);
+    }
+
+    /// Give back the reference that kept the memory alive. A second
+    /// release does nothing.
+    pub fn release(self: &mut PyNdView) {
+        pyc_decref(self.obj);
+        self.obj = 0;
+        self.data = 0;
+    }
+}
+
+impl PyNdBuf {
+    /// The address of element 0 (0 once released).
+    pub fn ptr(self: &PyNdBuf) -> i64 {
+        return self.data;
+    }
+
+    pub fn len(self: &PyNdBuf) -> i64 {
+        return self.len;
+    }
+
+    pub fn kind(self: &PyNdBuf) -> i64 {
+        return self.kind;
+    }
+
+    pub fn ndim(self: &PyNdBuf) -> i64 {
+        return self.shape.len();
+    }
+
+    pub fn dim(self: &PyNdBuf, d: i64) -> i64 {
+        return self.shape.get(d);
+    }
+
+    /// The owners of the block: 1 (Fides) plus one per live NumPy holder;
+    /// 0 once released.
+    pub fn owners(self: &PyNdBuf) -> i64 {
+        if self.mem == 0 {
+            return 0;
+        }
+        return p_volatile_load(self.mem);
+    }
+
+    pub fn get(self: &PyNdBuf, i: i64) -> f64 {
+        return py_nd_load(py_nd_at(self.data, self.kind, self.len, i, "get"), self.kind);
+    }
+
+    pub fn get_i64(self: &PyNdBuf, i: i64) -> i64 {
+        return py_nd_load_i64(py_nd_at(self.data, self.kind, self.len, i, "get_i64"), self.kind);
+    }
+
+    pub fn set(self: &PyNdBuf, i: i64, x: f64) {
+        py_nd_store(py_nd_at(self.data, self.kind, self.len, i, "set"), self.kind, x);
+    }
+
+    pub fn set_i64(self: &PyNdBuf, i: i64, x: i64) {
+        py_nd_store_i64(py_nd_at(self.data, self.kind, self.len, i, "set_i64"), self.kind, x);
+    }
+
+    /// Take Fides's owner off: the block is freed now when no NumPy array
+    /// holds it, else when the last one goes (py_nd_collect). A second
+    /// release does nothing.
+    pub fn release(self: &mut PyNdBuf) {
+        val m: i64 = self.mem;
+        self.mem = 0;
+        self.data = 0;
+        if m == 0 {
+            return;
+        }
+        val left: i64 = p_volatile_load(m) - 1;
+        p_volatile_store(m, left);
+        if left <= 0 {
+            py_nd_free(m);
+        } else {
+            p_volatile_store(m + 8, g_py_nd_pending);
+            g_py_nd_pending = m;
+        }
+        py_nd_collect();
+    }
+}
+
+fn py_nd_free(m: i64) {
+    // SAFETY: a block of py_nd_buf whose owners word reached 0: no Fides
+    // handle (its release cleared it) and no Python holder points at it.
+    unsafe {
+        p_free(m);
+    }
+}
+
+/// Free each released buffer whose NumPy arrays are all gone; the number
+/// freed. Call with the GIL held (Python changes the owners words).
+pub fn py_nd_collect() -> i64 {
+    var freed: i64 = 0;
+    var prev: i64 = 0;
+    var cur: i64 = g_py_nd_pending;
+    while cur != 0 {
+        val next: i64 = p_volatile_load(cur + 8);
+        if p_volatile_load(cur) <= 0 {
+            if prev == 0 {
+                g_py_nd_pending = next;
+            } else {
+                p_volatile_store(prev + 8, next);
+            }
+            py_nd_free(cur);
+            freed = freed + 1;
+        } else {
+            prev = cur;
+        }
+        cur = next;
+    }
+    return freed;
+}
+
+/// The released buffers NumPy still holds.
+pub fn py_nd_pending() -> i64 {
+    var n: i64 = 0;
+    var cur: i64 = g_py_nd_pending;
+    while cur != 0 {
+        n = n + 1;
+        cur = p_volatile_load(cur + 8);
+    }
+    return n;
+}
+
+/// A shape of one dimension.
+pub fn py_nd_shape1(n: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(n);
+    return v;
+}
+
+/// A shape of two dimensions (rows, columns).
+pub fn py_nd_shape2(rows: i64, cols: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(rows);
+    v.push(cols);
+    return v;
+}
+
+/// A zeroed Fides buffer of `kind` (PY_ND_F64, PY_ND_F32, PY_ND_I64) and
+/// `shape`, owned by Fides alone. Needs no Python.
+pub fn py_nd_buf(kind: i64, shape: Vec<i64>) -> PyNdBuf {
+    if kind < 0 || kind > 2 {
+        panic("python: py_nd_buf kind " + int_to_str(kind) + " (PY_ND_F64, PY_ND_F32 or PY_ND_I64)");
+    }
+    var i: i64 = 0;
+    while i < shape.len() {
+        if shape.get(i) < 0 {
+            panic("python: py_nd_buf negative extent");
+        }
+        i = i + 1;
+    }
+    py_nd_collect();
+    val n: i64 = py_nd_count(&shape);
+    val words: i64 = (n * py_nd_item(kind) + 7) / 8;
+    var m: i64 = 0;
+    // SAFETY: a fresh block of 2 header words and `words` data words,
+    // written only within them, freed by py_nd_free once its owners word
+    // reaches 0.
+    unsafe {
+        m = p_malloc(16 + 8 * words);
+    }
+    if m == 0 {
+        panic("python: py_nd_buf out of memory");
+    }
+    p_volatile_store(m, 1);
+    p_volatile_store(m + 8, 0);
+    i = 0;
+    while i < words {
+        p_volatile_store(m + 16 + 8 * i, 0);
+        i = i + 1;
+    }
+    return PyNdBuf {
+        mem: m,
+        data: m + 16,
+        kind: kind,
+        len: n,
+        shape: shape
+    };
+}
+
+// The Python half of the bridge, run once into the module `_fides_nd`
+// (no braces: the text stays plain).
+fn py_nd_source() -> str {
+    var s: str = "";
+    s = s + "_KINDS = dict()\n";
+    s = s + "_KINDS['<f8'] = 0\n";
+    s = s + "_KINDS['<f4'] = 1\n";
+    s = s + "_KINDS['<i8'] = 2\n";
+    s = s + "_TYPES = ['<f8', '<f4', '<i8']\n";
+    s = s + "class Holder:\n";
+    s = s + "    def __init__(self, addr, shape, kind, owners, keep):\n";
+    s = s + "        self._owners = 0\n";
+    s = s + "        self._keep = keep\n";
+    s = s + "        self.__array_interface__ = dict(version=3, shape=tuple(shape), typestr=_TYPES[kind], data=(addr, False), strides=None)\n";
+    s = s + "        if owners:\n";
+    s = s + "            import ctypes\n";
+    s = s + "            self._word = ctypes.c_int64.from_address\n";
+    s = s + "            w = self._word(owners)\n";
+    s = s + "            w.value = w.value + 1\n";
+    s = s + "            self._owners = owners\n";
+    s = s + "    def __del__(self):\n";
+    s = s + "        o = getattr(self, '_owners', 0)\n";
+    s = s + "        if o:\n";
+    s = s + "            self._owners = 0\n";
+    s = s + "            w = self._word(o)\n";
+    s = s + "            w.value = w.value - 1\n";
+    s = s + "def wrap(addr, shape, kind, owners, keep):\n";
+    s = s + "    import numpy\n";
+    s = s + "    return numpy.asarray(Holder(addr, shape, kind, owners, keep))\n";
+    s = s + "def describe(a):\n";
+    s = s + "    ai = a.__array_interface__\n";
+    s = s + "    t = ai.get('typestr')\n";
+    s = s + "    if t not in _KINDS:\n";
+    s = s + "        raise TypeError('dtype ' + str(t) + ' is not float64, float32 or int64 (little-endian)')\n";
+    s = s + "    if ai.get('mask') is not None:\n";
+    s = s + "        raise TypeError('a masked array interface is not supported')\n";
+    s = s + "    d = ai.get('data')\n";
+    s = s + "    if not isinstance(d, tuple):\n";
+    s = s + "        raise TypeError('the array interface gives no data pointer')\n";
+    s = s + "    shape = [int(x) for x in ai['shape']]\n";
+    s = s + "    st = ai.get('strides')\n";
+    s = s + "    if st is not None:\n";
+    s = s + "        want = int(t[2:])\n";
+    s = s + "        for i in range(len(shape) - 1, -1, -1):\n";
+    s = s + "            if shape[i] > 1 and int(st[i]) != want:\n";
+    s = s + "                raise ValueError('not C-contiguous (numpy.ascontiguousarray gives a copy that is)')\n";
+    s = s + "            want = want * shape[i]\n";
+    s = s + "    return [int(d[0]), 1 if d[1] else 0, _KINDS[t], int(t[2:])] + shape\n";
+    return s;
+}
+
+// The module `_fides_nd` (made and filled on first use), a new reference.
+fn py_nd_module() -> Result<PyObj, str> {
+    val m: i64 = pyc_add_module("_fides_nd");
+    if m == 0 {
+        return Result::Err(py_err_take("module _fides_nd"));
+    }
+    if !pyc_hasattr(m, "describe") {
+        match py_exec_in("exec", py_nd_source(), pyc_module_dict(m)) {
+            Result::Ok(r) => {
+                pyc_decref(r.ptr);
+            }
+            Result::Err(e) => {
+                return Result::Err(e);
+            }
+        }
+    }
+    pyc_incref(m);
+    return Result::Ok(PyObj {
+        ptr: m
+    });
+}
+
+// _fides_nd.<fname>(*args); the arguments stay the caller's.
+fn py_nd_call(fname: str, args: Vec<PyObj>) -> Result<PyObj, str> {
+    match py_nd_module() {
+        Result::Ok(m) => {
+            var mm: PyObj = m;
+            val r: Result<PyObj, str> = py_call_method(mm, fname, args);
+            mm.release();
+            return r;
+        }
+        Result::Err(e) => {
+            return Result::Err(e);
+        }
+    }
+}
+
+// A NumPy array over `data` (numpy.asarray of a Holder). owners: the
+// address of a PyNdBuf's owners word, or 0; keep: what the holder keeps
+// alive (still the caller's).
+fn py_nd_wrap(data: i64, shape: &Vec<i64>, kind: i64, owners: i64, keep: PyObj) -> Result<PyObj, str> {
+    var args: Vec<PyObj> = Vec::new();
+    args.push(py_int(data));
+    args.push(py_list_i64(shape));
+    args.push(py_int(kind));
+    args.push(py_int(owners));
+    args.push(keep);
+    val r: Result<PyObj, str> = py_nd_call("wrap", args);
+    // the four made here; keep is the caller's
+    pyc_decref(args.get(0).ptr);
+    pyc_decref(args.get(1).ptr);
+    pyc_decref(args.get(2).ptr);
+    pyc_decref(args.get(3).ptr);
+    return r;
+}
+
+/// A view of a NumPy array's memory (any object with
+/// `__array_interface__`): C-contiguous, float64, float32 or int64. Err
+/// says why not (a copy with numpy.ascontiguousarray(a, dtype=...) is the
+/// caller's choice). The view holds its own reference to `a`.
+pub fn py_nd_view(a: PyObj) -> Result<PyNdView, str> {
+    py_need("py_nd_view");
+    match py_nd_call("describe", py_args1(a)) {
+        Result::Ok(d) => {
+            var dd: PyObj = d;
+            val got: Result<Vec<i64>, str> = py_to_vec_i64(dd);
+            dd.release();
+            match got {
+                Result::Ok(v) => {
+                    if v.len() < 4 {
+                        return Result::Err("py_nd_view: describe gave " + int_to_str(v.len()) + " numbers");
+                    }
+                    var shape: Vec<i64> = Vec::new();
+                    var i: i64 = 4;
+                    while i < v.len() {
+                        shape.push(v.get(i));
+                        i = i + 1;
+                    }
+                    val n: i64 = py_nd_count(&shape);
+                    pyc_incref(a.ptr);
+                    return Result::Ok(PyNdView {
+                        obj: a.ptr,
+                        data: v.get(0),
+                        kind: v.get(2),
+                        len: n,
+                        shape: shape,
+                        readonly: v.get(1) != 0
+                    });
+                }
+                Result::Err(e) => {
+                    return Result::Err(e);
+                }
+            }
+        }
+        Result::Err(e) => {
+            return Result::Err("py_nd_view: " + e);
+        }
+    }
+}
+
+/// A NumPy array over the memory of `v` (shares it: np.shares_memory is
+/// True with the array the view was made from). It keeps v's object alive
+/// on its own, so it outlives v.release().
+pub fn py_nd_view_numpy(v: &PyNdView) -> Result<PyObj, str> {
+    py_need("py_nd_view_numpy");
+    if v.data == 0 {
+        return Result::Err("py_nd_view_numpy: the view was released");
+    }
+    var keep: PyObj = py_from_raw(v.obj, false);
+    val r: Result<PyObj, str> = py_nd_wrap(v.data, &v.shape, v.kind, 0, keep);
+    keep.release();
+    return r;
+}
+
+/// A NumPy array over the Fides buffer `b`, no copy: writes on either
+/// side are seen by the other. The array (and every view NumPy makes of
+/// it) holds one owner of the block until Python frees it.
+pub fn py_nd_buf_numpy(b: &PyNdBuf) -> Result<PyObj, str> {
+    py_need("py_nd_buf_numpy");
+    if b.mem == 0 {
+        return Result::Err("py_nd_buf_numpy: the buffer was released");
+    }
+    var keep: PyObj = py_none();
+    val r: Result<PyObj, str> = py_nd_wrap(b.data, &b.shape, b.kind, b.mem, keep);
+    keep.release();
+    return r;
+}
+
+// The PyNdView of a DLPack capsule `c` (taken over: the view releases it).
+fn py_nd_dltensor(c: i64) -> Result<PyNdView, str> {
+    val t: i64 = pyc_capsule_ptr(c, "dltensor");
+    if t == 0 {
+        val e: str = py_err_take("from_dlpack");
+        pyc_decref(c);
+        return Result::Err(e);
+    }
+    // DLTensor: data 0, device {i32 type, i32 id} 8, i32 ndim 16,
+    // dtype {u8 code, u8 bits, u16 lanes} 20, i64* shape 24,
+    // i64* strides 32 (in elements; null: C-contiguous), u64 byte_offset 40
+    var why: str = "";
+    val dev: i64 = p_volatile_load32(t + 8) & 0xFFFFFFFF;
+    val ndim: i64 = p_volatile_load32(t + 16) & 0xFFFFFFFF;
+    val dt: i64 = p_volatile_load32(t + 20) & 0xFFFFFFFF;
+    val code: i64 = dt & 0xFF;
+    val bits: i64 = (dt >> 8) & 0xFF;
+    val lanes: i64 = (dt >> 16) & 0xFFFF;
+    var kind: i64 = 0 - 1;
+    if code == 2 && bits == 64 {
+        kind = PY_ND_F64;
+    } else if code == 2 && bits == 32 {
+        kind = PY_ND_F32;
+    } else if code == 0 && bits == 64 {
+        kind = PY_ND_I64;
+    }
+    if dev != 1 {
+        why = "device type " + int_to_str(dev) + " is not the CPU (kDLCPU, 1)";
+    } else if kind < 0 || lanes != 1 {
+        why = "dtype code " + int_to_str(code) + " bits " + int_to_str(bits) + " lanes " + int_to_str(lanes) + " is not float64, float32 or int64";
+    } else if ndim > 64 {
+        why = "ndim " + int_to_str(ndim);
+    }
+    var shape: Vec<i64> = Vec::new();
+    if str_len(why) == 0 {
+        val shp: i64 = p_volatile_load(t + 24);
+        val strd: i64 = p_volatile_load(t + 32);
+        var i: i64 = 0;
+        while i < ndim {
+            shape.push(p_volatile_load(shp + 8 * i));
+            i = i + 1;
+        }
+        if strd != 0 {
+            var want: i64 = 1;
+            i = ndim - 1;
+            while i >= 0 {
+                if shape.get(i) > 1 && p_volatile_load(strd + 8 * i) != want {
+                    why = "not C-contiguous";
+                }
+                want = want * shape.get(i);
+                i = i - 1;
+            }
+        }
+    }
+    if str_len(why) > 0 {
+        pyc_decref(c);
+        return Result::Err("from_dlpack: " + why);
+    }
+    val n: i64 = py_nd_count(&shape);
+    return Result::Ok(PyNdView {
+        obj: c,
+        data: p_volatile_load(t) + p_volatile_load(t + 40),
+        kind: kind,
+        len: n,
+        shape: shape,
+        readonly: false
+    });
+}
+
+/// A view through DLPack: `o.__dlpack__()` (NumPy 1.22 and later, PyTorch,
+/// JAX, CuPy ...; CPU memory only). The view holds the capsule unconsumed,
+/// so its destructor calls the producer's deleter when view.release()
+/// gives it back.
+pub fn py_nd_from_dlpack(o: PyObj) -> Result<PyNdView, str> {
+    py_need("py_nd_from_dlpack");
+    match py_call_method(o, "__dlpack__", py_args0()) {
+        Result::Ok(got) => {
+            var c: PyObj = got;
+            if !pyc_capsule_valid(c.ptr, "dltensor") {
+                c.release();
+                return Result::Err("from_dlpack: __dlpack__ gave no \"dltensor\" capsule");
+            }
+            return py_nd_dltensor(c.ptr);
+        }
+        Result::Err(e) => {
+            return Result::Err("from_dlpack: " + e);
+        }
+    }
+}
+
+// ─── The GIL ─────────────────────────────────────────────────────────────
+
+/// Release the GIL from the thread holding it (PyEval_SaveThread); the
+/// result goes to py_restore_thread on the same thread.
+pub fn py_save_thread() -> i64 {
+    py_need("py_save_thread");
+    val f: fn() -> i64 = p_dl_find(g_py_handle, "PyEval_SaveThread");
+    return f();
+}
+
+/// Take the GIL back with what py_save_thread gave (PyEval_RestoreThread).
+pub fn py_restore_thread(ts: i64) {
+    py_need("py_restore_thread");
+    val f: fn(i64) -> void = p_dl_find(g_py_handle, "PyEval_RestoreThread");
+    f(ts);
+}
+
+/// Take the GIL on any thread (PyGILState_Ensure); give the result to
+/// py_gil_release on the same thread.
+pub fn py_gil_ensure() -> i64 {
+    py_need("py_gil_ensure");
+    val f: fn() -> i32 = p_dl_find(g_py_handle, "PyGILState_Ensure");
+    val s: i32 = f();
+    return s as i64;
+}
+
+/// Give the GIL back (PyGILState_Release).
+pub fn py_gil_release(state: i64) {
+    py_need("py_gil_release");
+    val f: fn(i32) -> void = p_dl_find(g_py_handle, "PyGILState_Release");
+    f(state as i32);
+}
+
+/// Run `f` holding the GIL (for a thread other than the one that called
+/// py_init, once that one called py_save_thread).
+pub fn py_with_gil(f: fn() -> i64) -> i64 {
+    val s: i64 = py_gil_ensure();
+    val r: i64 = f();
+    py_gil_release(s);
+    return r;
+}

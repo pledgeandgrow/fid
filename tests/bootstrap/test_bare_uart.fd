@@ -1,0 +1,109 @@
+// Target roadmap XT97: a UART driver poking its registers through
+// Volatile in a booted image. On qemu's virt machines the program
+// programs the UART itself with stdlib/uart.fd's init sequence, then
+// writes its middle line byte by byte through the data register, polling
+// the status register between bytes (stdlib/volatile.fd: loads and stores
+// the compiler cannot drop or merge):
+//   aarch64  the PL011 at 0x09000000: 32-bit registers, FR.TXFF polled,
+//            the bytes into DR (pl011_init_seq)
+//   riscv64  the 16550 at 0x10000000: 8-bit registers, LSR.THRE polled,
+//            the bytes into THR (uart_init_seq)
+// The runtime prints the other lines through the same UART (XT93/XT94),
+// so the three lines come out in order. Run it with
+// tests/nattools/xt_bare_arm_rv_check.sh. x86's bare image
+// (scripts/bare-qemu-test.sh) and hosted backends print the same lines
+// without the hardware (no MMIO UART there: COM1 is port I/O).
+//
+// The bare path is taken when the program has no arguments (p_argc() is 0
+// only on a bare image), as in test_bare_vectors.
+//@ backends: ccompile,emit
+// Expected output:
+// uart: 7 register writes
+// uart: hello through MMIO
+// uart: done
+
+use uart;
+use volatile;
+
+@cfg(arch = "aarch64")
+@unsafe
+fn uart_bare(msg: str) -> i64 {
+    val base = pl011_qemu_virt_base();
+    val fr = Volatile::new(base + PL011_FR());
+    val dr = Volatile::new(base + PL011_DR());
+    // what the runtime printed before must leave the UART first
+    while (fr.load32() & PL011_FR_BUSY()) != 0 {
+    }
+    val seq = pl011_init_seq(24000000, 115200);
+    var i: i64 = 0;
+    while i < seq.len() {
+        val w = seq.get(i);
+        Volatile::new(base + w / 65536).store32(w % 65536);
+        i = i + 1;
+    }
+    var k: i64 = 0;
+    while k < msg.len() {
+        while (fr.load32() & PL011_FR_TXFF()) != 0 {
+        }
+        dr.store32(str_byte_at(msg, k));
+        k = k + 1;
+    }
+    while (fr.load32() & PL011_FR_BUSY()) != 0 {
+    }
+    return seq.len();
+}
+
+@cfg(arch = "riscv64")
+@unsafe
+fn uart_bare(msg: str) -> i64 {
+    val base: i64 = 268435456;  // 0x10000000, qemu virt's 16550
+    val lsr = Volatile::new(base + UART_LSR());
+    val thr = Volatile::new(base + UART_THR());
+    while (lsr.load8() & UART_LSR_TEMT()) == 0 {
+    }
+    val seq = uart_init_seq(115200);
+    var i: i64 = 0;
+    while i < seq.len() {
+        val w = seq.get(i);
+        Volatile::new(base + w / 256).store8(w % 256);
+        i = i + 1;
+    }
+    var k: i64 = 0;
+    while k < msg.len() {
+        while (lsr.load8() & UART_LSR_THRE()) == 0 {
+        }
+        thr.store8(str_byte_at(msg, k));
+        k = k + 1;
+    }
+    while (lsr.load8() & UART_LSR_TEMT()) == 0 {
+    }
+    return seq.len();
+}
+
+@cfg(arch = "x86_64")
+fn uart_bare(msg: str) -> i64 {
+    print(msg);
+    return uart_init_seq(115200).len();
+}
+
+@cfg(arch = "wasm32")
+fn uart_bare(msg: str) -> i64 {
+    print(msg);
+    return uart_init_seq(115200).len();
+}
+
+@unsafe
+fn main() -> i64 {
+    val msg = "uart: hello through MMIO\n";
+    print("uart: ");
+    print(uart_init_seq(115200).len());
+    print(" register writes\n");
+    if p_argc() == 0 {
+        // bare metal: the driver programs the UART and writes the line
+        uart_bare(msg);
+    } else {
+        print(msg);
+    }
+    print("uart: done\n");
+    return 0;
+}

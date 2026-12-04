@@ -6,22 +6,37 @@
 // are read from standard input, one per line (an empty line repeats the
 // last one); the end of the input quits:
 //   break <func> | <line> | <func>:<line> | <file>.fd:<line>   (b)
+//   break <spec> if <cond>     stop only when <cond> holds (FC146):
+//                              `<var> <op> <value>` (== != < > <= >=,
+//                              numbers, true/false, "text"), or `<var>`;
+//                              <var> may be a field path, p.a.b
+//   condition <n> [<cond>]     set or clear breakpoint n's condition
 //   break / info breakpoints   list them;  delete [<n>]  (d)
 //   run (r) / continue (c)     run to a breakpoint or the end
 //   start                      run, stop at main's first line
 //   step (s)                   to the next source line, into calls
 //   next (n)                   to the next line of this function or a caller
 //   finish (fin)               until this function returns (prints its value)
-//   print <var> (p) / print    a variable / every variable of the frame
+//   print <var> (p) / print    a variable (a field path too: p.a.b) /
+//                              every variable of the frame
+//   up [n] / down [n] / frame [n] (f)   select a calling frame: print,
+//                              info locals|args and list then read it (FC146)
 //   info locals | args | functions | watches
 //   backtrace (bt, where)      the call stack with arguments and lines
 //   list (l) [<func>|<line>]   the source around a place
 //   watch <var> (w)            stop when its value changes
 //   ir / effects               the current function's IR / effects
 //   quit (q)
-// Stepping and breakpoints cover the input file's functions (Debugger_exec_fn
-// runs them); calls into core, the stdlib or the runtime run as one step.
+// Stepping and breakpoints cover the program's own functions: the input
+// file's and those of the modules it imports from outside the standard
+// library (FC146: `use util;` beside it, a pact), each listed from its own
+// file (Debugger_exec_fn runs them); calls into core, the stdlib or the
+// runtime run as one step.
 // tests/tooling/fid-debug-session-check.sh drives a fixed session.
+// FC147: `fid debug <file.fd> --dap` (or FID_DEBUG_DAP=1) is the same
+// session as a Debug Adapter Protocol server on standard input/output
+// (Debugger_run_dap; editors/vscode registers it as the `fid` debugger);
+// tests/tooling/fid-dap-check.py drives it.
 
 module compiler::debugger;
 use core;
@@ -34,6 +49,9 @@ use compiler::interp;
 use compiler::ir;
 use compiler::compiler;
 use compiler::lower;
+// FC147: the DAP server's messages and `--dap` on the command line
+use compiler::json;
+use compiler::inc;
 // --- Breakpoint ---
 
 pub struct Breakpoint {
@@ -42,11 +60,13 @@ pub struct Breakpoint {
     pub line: i64,
     // -1 means no specific line
     pub hit_count: i64,
+    // FC146: stop only when this holds ("" = always; dbg_cond_holds)
+    pub cond: str,
 }
 
 pub fn Breakpoint_new(id: i64, func_name: str, line: i64) -> Breakpoint {
     return Breakpoint {
-        id: id, func_name: func_name, line: line, hit_count: 0,
+        id: id, func_name: func_name, line: line, hit_count: 0, cond: "",
     };
 }
 
@@ -80,12 +100,27 @@ pub struct Debugger {
     pub frame_args: Vec<str>,
     // an empty line repeats it
     pub last_cmd: str,
+    // FC146: each frame's source file and its values (the caller's as they
+    // were at the call: a caller does not run while its callee does), the
+    // frame `up`/`down` selected (0 = innermost), the source of the other
+    // files (file_names[i] -> file_lines[i]) and the file `list` reads
+    pub frame_files: Vec<str>,
+    pub frame_values: Vec<Vec<Value>>,
+    pub sel_frame: i64,
+    pub file_names: Vec<str>,
+    pub file_lines: Vec<Vec<str>>,
+    pub cur_file: str,
+    // FC147: under `--dap`, the reason the next `stopped` event gives
+    // (entry, step, breakpoint, data breakpoint, exception) and whether
+    // the client disconnected
+    pub dap_reason: str,
+    pub dap_done: bool,
 }
 
 pub fn Debugger_new(source: str, source_path: str) -> Debugger {
     return Debugger {
         breakpoints: Vec::new(), next_bp_id: 1, stepping: true,  // Start in stepping mode
-        step_over: false, step_over_depth: 0, watches: Vec::new(), recording: false, source_lines: str_lines(source), source_path: source_path, mode: 0, mode_depth: 0, force_stop: false, quit: false, echo: false, user_fns: 0, frame_names: Vec::new(), frame_lines: Vec::new(), frame_args: Vec::new(), last_cmd: "",
+        step_over: false, step_over_depth: 0, watches: Vec::new(), recording: false, source_lines: str_lines(source), source_path: source_path, mode: 0, mode_depth: 0, force_stop: false, quit: false, echo: false, user_fns: 0, frame_names: Vec::new(), frame_lines: Vec::new(), frame_args: Vec::new(), last_cmd: "", frame_files: Vec::new(), frame_values: Vec::new(), sel_frame: 0, file_names: Vec::new(), file_lines: Vec::new(), cur_file: "", dap_reason: "step", dap_done: false,
     };
 }
 
@@ -172,7 +207,11 @@ pub fn Debugger_list_breakpoints(self: &Debugger) -> str {
         } else {
             line_str = "";
         }
-        result = result + "  #" + int_to_str(bp.id) + " " + bp.func_name + line_str + " (hits: " + int_to_str(bp.hit_count) + ")\n";
+        var cond_str: str = "";
+        if str_len(bp.cond) > 0 {
+            cond_str = " if " + bp.cond;
+        }
+        result = result + "  #" + int_to_str(bp.id) + " " + bp.func_name + line_str + cond_str + " (hits: " + int_to_str(bp.hit_count) + ")\n";
         i = i + 1;
     }
     return result;
@@ -226,8 +265,10 @@ pub fn Debugger_list_source(self: &Debugger, line: i64, context: i64) -> str {
         start = 0;
     }
     var end: i64 = line + context + 1;
-    if end > self.source_lines.len() {
-        end = self.source_lines.len();
+    // FC146: the lines of the file the selected frame is in
+    val lines: Vec<str> = Debugger_lines(self, self.cur_file);
+    if end > lines.len() {
+        end = lines.len();
     }
 
     var result: str = "";
@@ -243,8 +284,8 @@ pub fn Debugger_list_source(self: &Debugger, line: i64, context: i64) -> str {
             line_num = " " + line_num;
         }
         var src: str = "";
-        if i < self.source_lines.len() {
-            src = self.source_lines.get(i);
+        if i < lines.len() {
+            src = lines.get(i);
         }
         result = result + marker + line_num + " | " + src + "\n";
         i = i + 1;
@@ -288,7 +329,7 @@ pub fn format_value(v: Value) -> str {
 // --- Help text ---
 
 pub fn print_debugger_help() -> str {
-    return "Fides debugger commands:\n" + "  break <func>|<line>|<func>:<line>  set a breakpoint (b)\n" + "  break, info breakpoints  list breakpoints\n" + "  delete [<n>]             delete breakpoint n (all without n)\n" + "  run, continue            run to a breakpoint or the end (r, c)\n" + "  start                    run and stop at main's first line\n" + "  step                     to the next source line, into calls (s)\n" + "  next                     to the next line, over calls (n)\n" + "  finish                   until the current function returns (fin)\n" + "  print <var>, print       a variable, or every variable (p)\n" + "  info locals|args|functions|watches\n" + "  backtrace                the call stack (bt, where)\n" + "  list [<func>|<line>]     source around the current line (l)\n" + "  watch <var>              stop when the variable changes (w)\n" + "  ir, effects              IR / effects of the current function\n" + "  quit                     end the session (q)\n";
+    return "Fides debugger commands:\n" + "  break <func>|<line>|<func>:<line>  set a breakpoint (b)\n" + "  break, info breakpoints  list breakpoints\n" + "  delete [<n>]             delete breakpoint n (all without n)\n" + "  run, continue            run to a breakpoint or the end (r, c)\n" + "  start                    run and stop at main's first line\n" + "  step                     to the next source line, into calls (s)\n" + "  next                     to the next line, over calls (n)\n" + "  finish                   until the current function returns (fin)\n" + "  break <spec> if <cond>   stop there only when <cond> holds (i == 3, p.a > 0)\n" + "  condition <n> [<cond>]   set or clear breakpoint n's condition\n" + "  print <var>, print       a variable (or p.a.b), or every variable (p)\n" + "  up [n], down [n], frame [n]  select a calling frame (f)\n" + "  info locals|args|functions|watches\n" + "  backtrace                the call stack (bt, where)\n" + "  list [<func>|<line>]     source around the current line (l)\n" + "  watch <var>              stop when the variable changes (w)\n" + "  ir, effects              IR / effects of the current function\n" + "  quit                     end the session (q)\n";
 }
 
 // --- Command parsing ---
@@ -863,13 +904,391 @@ fn dbg_inst_line(func: &IrFunction, id: i64) -> i64 {
 
 /// The source text of line `line` (1-based), trimmed of its indentation.
 fn Debugger_line_text(self: &Debugger, line: i64) -> str {
-    if line < 1 || line > self.source_lines.len() {
-        return "";
-    }
-    return str_trim(self.source_lines.get(line - 1));
+    return Debugger_line_text_in(self, self.cur_file, line);
 }
 
+// --- FC146: files, frames, field paths and conditions ------------------------
+
+/// The path with forward slashes.
+fn dbg_slashes(p: str) -> str {
+    return str_replace(p, "\\", "/");
+}
+
+/// The file name of a path (after its last slash).
+fn dbg_base(p0: str) -> str {
+    val p: str = dbg_slashes(p0);
+    var i: i64 = str_len(p) - 1;
+    while i >= 0 && str_byte_at(p, i) != 47 {
+        i = i - 1;
+    }
+    return str_slice(p, i + 1, str_len(p));
+}
+
+/// Is `f` a file of the program itself (not core or the standard library)?
+fn dbg_project_file(f0: str) -> bool {
+    if str_len(f0) == 0 {
+        return false;
+    }
+    val f: str = dbg_slashes(f0);
+    val sd: str = dbg_slashes(stdlib_dir());
+    if str_len(sd) > 0 && str_starts_with(f, sd) {
+        return false;
+    }
+    return !str_contains(f, "/stdlib/") && !str_starts_with(f, "stdlib/");
+}
+
+/// The source file of function `name` (the input file when none is
+/// recorded for it).
+fn Debugger_fn_file(self: &Debugger, name: str) -> str {
+    var f: str = ir_fn_src_file(name);
+    if str_len(f) == 0 {
+        // a monomorphized instance `f__T`: its generic's file
+        val a: i64 = str_find(name, "__");
+        if a > 0 {
+            f = ir_fn_src_file(str_slice(name, 0, a));
+        }
+    }
+    if str_len(f) == 0 || dbg_base(f) == dbg_base(self.source_path) {
+        return self.source_path;
+    }
+    return f;
+}
+
+/// The lines of `file` (the input file's for "" or the input itself; another
+/// file's once Debugger_load_file read it, else none).
+fn Debugger_lines(self: &Debugger, file: str) -> Vec<str> {
+    if str_len(file) == 0 || file == self.source_path {
+        return self.source_lines;
+    }
+    var i: i64 = 0;
+    while i < self.file_names.len() {
+        if self.file_names.get(i) == file {
+            return self.file_lines.get(i);
+        }
+        i = i + 1;
+    }
+    return Vec::new();
+}
+
+/// Read `file` into the cache (once).
+fn Debugger_load_file(self: &mut Debugger, file: str) {
+    if str_len(file) == 0 || file == self.source_path {
+        return;
+    }
+    var i: i64 = 0;
+    while i < self.file_names.len() {
+        if self.file_names.get(i) == file {
+            return;
+        }
+        i = i + 1;
+    }
+    var text: str = "";
+    match read_file(file) {
+        Option::Some(t) => {
+            text = t;
+        }
+        Option::None => {
+        }
+    }
+    self.file_names.push(file);
+    self.file_lines.push(str_lines(text));
+}
+
+/// Line `line` of `file`, trimmed.
+fn Debugger_line_text_in(self: &Debugger, file: str, line: i64) -> str {
+    val lines: Vec<str> = Debugger_lines(self, file);
+    if line < 1 || line > lines.len() {
+        return "";
+    }
+    return str_trim(lines.get(line - 1));
+}
+
+/// How a file is named in the session: the input file as it was given, any
+/// other by its file name (where an import was found from is no concern of
+/// the session's).
+fn Debugger_show_file(self: &Debugger, file: str) -> str {
+    if file == self.source_path {
+        return file;
+    }
+    return dbg_base(file);
+}
+
+/// The file of frame `i` (outermost 0), the input file when unknown.
+fn Debugger_frame_file(self: &Debugger, i: i64) -> str {
+    if i >= 0 && i < self.frame_files.len() {
+        return self.frame_files.get(i);
+    }
+    return self.source_path;
+}
+
+/// A value with its type (a local, a parameter or a field), `ok` false
+/// when there is none yet.
+struct DbgTyped {
+    ok: bool,
+    v: Value,
+    ty: IrType,
+}
+
+fn dbg_typed_none() -> DbgTyped {
+    return DbgTyped { ok: false, v: Value::Void, ty: IrType::I64 };
+}
+
+/// Binding `id` of `func` as a value and its type (dbg_local_text's reading).
+fn dbg_typed_local(ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, id: i64) -> DbgTyped {
+    var v: Value = get_value(values, id);
+    match IrFunction_get_inst(func, id) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Alloca(aty, _) => {
+                    val addr: i64 = dbg_word(v);
+                    if addr == 0 {
+                        return dbg_typed_none();
+                    }
+                    match aty {
+                        IrType::Struct(_) => {
+                            return DbgTyped { ok: true, v: v, ty: aty };
+                        }
+                        _ => {
+                        }
+                    }
+                    return DbgTyped { ok: true, v: dbg_load(ip, func, addr, aty), ty: aty };
+                }
+                _ => {
+                    return DbgTyped { ok: true, v: v, ty: inst_result_type(inst) };
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    var pi: i64 = 0;
+    while pi < func.params.len() {
+        val p: ValueIdType = func.params.get(pi);
+        if p.id == id {
+            return DbgTyped { ok: true, v: v, ty: p.ty };
+        }
+        pi = pi + 1;
+    }
+    return dbg_typed_none();
+}
+
+/// The text of `path` (`x`, or a field path `p.a.b`) in the frame; "" when
+/// it names nothing there (no such variable, no such field, not a struct).
+fn dbg_value_of(ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, path: str) -> str {
+    val parts: Vec<str> = str_split(path, ".");
+    val id: i64 = dbg_find_local(func, values, str_trim(parts.get(0)));
+    if id < 0 {
+        return "";
+    }
+    if parts.len() == 1 {
+        return dbg_local_text(ip, func, values, id);
+    }
+    var cur: DbgTyped = dbg_typed_local(ip, func, values, id);
+    var k: i64 = 1;
+    while k < parts.len() {
+        if !cur.ok {
+            return "";
+        }
+        val field: str = str_trim(parts.get(k));
+        var sname: str = "";
+        match cur.ty {
+            IrType::Struct(sn) => {
+                sname = sn;
+            }
+            IrType::Ptr(inner) => {
+                // a reference to a struct: the address it holds
+                match inner {
+                    IrType::Struct(sn2) => {
+                        sname = sn2;
+                    }
+                    _ => {
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        if str_len(sname) == 0 {
+            return "";
+        }
+        val addr: i64 = dbg_word(cur.v);
+        if addr == 0 {
+            return "";
+        }
+        var next: DbgTyped = dbg_typed_none();
+        match IrModule_get_struct(&ip.module, sname) {
+            OptStructLayout::Some(layout) => {
+                var fi: i64 = 0;
+                while fi < layout.fields.len() {
+                    val f: StringIrTypeOffset = layout.fields.get(fi);
+                    if f.name == field {
+                        var fv: Value = Value::Ptr(addr + f.offset);
+                        match f.ty {
+                            IrType::Struct(_) => {
+                            }
+                            _ => {
+                                fv = dbg_load(ip, func, addr + f.offset, f.ty);
+                            }
+                        }
+                        next = DbgTyped { ok: true, v: fv, ty: f.ty };
+                    }
+                    fi = fi + 1;
+                }
+            }
+            OptStructLayout::None => {
+            }
+        }
+        cur = next;
+        k = k + 1;
+    }
+    if !cur.ok {
+        return "";
+    }
+    return dbg_value_text(ip, func, cur.v, cur.ty, 0);
+}
+
+/// The number written in `s` (a decimal integer, signed), ok false when it
+/// is no number.
+struct DbgNum {
+    ok: bool,
+    n: i64,
+}
+
+fn dbg_num(s: str) -> DbgNum {
+    val t: str = str_trim(s);
+    if str_len(t) == 0 || t == "-" {
+        return DbgNum { ok: false, n: 0 };
+    }
+    var i: i64 = 0;
+    if str_byte_at(t, 0) == 45 {
+        i = 1;
+    }
+    while i < str_len(t) {
+        val b: i64 = str_byte_at(t, i);
+        if b < 48 || b > 57 {
+            return DbgNum { ok: false, n: 0 };
+        }
+        i = i + 1;
+    }
+    return DbgNum { ok: true, n: str_to_int(t) };
+}
+
+/// `s` without one pair of double quotes around it.
+fn dbg_unquote(s0: str) -> str {
+    val s: str = str_trim(s0);
+    if str_len(s) >= 2 && str_byte_at(s, 0) == 34 && str_byte_at(s, str_len(s) - 1) == 34 {
+        return str_slice(s, 1, str_len(s) - 1);
+    }
+    return s;
+}
+
+/// Does breakpoint condition `cond` hold in the frame? 1 yes, 0 no, -1 it
+/// names nothing there (the stop is then made, with a note). `<path> <op>
+/// <value>` with == != < > <= >=: numbers compare as numbers, anything else
+/// as text (quotes around a string left out); `<path>` alone holds unless
+/// it is false or 0.
+pub fn dbg_cond_holds(ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, cond: str) -> i64 {
+    var at: i64 = -1;
+    var op: str = "";
+    var inq: bool = false;
+    var i: i64 = 0;
+    while i < str_len(cond) && at < 0 {
+        val c: i64 = str_byte_at(cond, i);
+        if c == 34 {
+            inq = !inq;
+        } else if !inq {
+            var two: str = "";
+            if i + 2 <= str_len(cond) {
+                two = str_slice(cond, i, i + 2);
+            }
+            if two == "==" || two == "!=" || two == "<=" || two == ">=" {
+                at = i;
+                op = two;
+            } else if c == 60 || c == 62 {
+                at = i;
+                op = str_slice(cond, i, i + 1);
+            }
+        }
+        i = i + 1;
+    }
+    if at < 0 {
+        val whole: str = dbg_value_of(ip, func, values, str_trim(cond));
+        if str_len(whole) == 0 {
+            return -1;
+        }
+        if whole == "false" || whole == "0" {
+            return 0;
+        }
+        return 1;
+    }
+    val lhs: str = dbg_value_of(ip, func, values, str_trim(str_slice(cond, 0, at)));
+    if str_len(lhs) == 0 {
+        return -1;
+    }
+    val rhs: str = str_trim(str_slice(cond, at + str_len(op), str_len(cond)));
+    val ln: DbgNum = dbg_num(lhs);
+    val rn: DbgNum = dbg_num(rhs);
+    var c3: i64 = 0;
+    if ln.ok && rn.ok {
+        if ln.n < rn.n {
+            c3 = -1;
+        } else if ln.n > rn.n {
+            c3 = 1;
+        }
+    } else {
+        val a: str = dbg_unquote(lhs);
+        val b: str = dbg_unquote(rhs);
+        if a == b {
+            c3 = 0;
+        } else if op == "==" || op == "!=" {
+            c3 = 1;
+        } else if str_compare(a, b) < 0 {
+            c3 = -1;
+        } else {
+            c3 = 1;
+        }
+    }
+    var holds: bool = false;
+    if op == "==" {
+        holds = c3 == 0;
+    } else if op == "!=" {
+        holds = c3 != 0;
+    } else if op == "<" {
+        holds = c3 < 0;
+    } else if op == ">" {
+        holds = c3 > 0;
+    } else if op == "<=" {
+        holds = c3 <= 0;
+    } else {
+        holds = c3 >= 0;
+    }
+    if holds {
+        return 1;
+    }
+    return 0;
+}
+
+/// `#1  main () at prog.fd:7` and its source line, for frame `k` counted
+/// from the innermost (0).
+fn Debugger_frame_text(self: &Debugger, k: i64) -> str {
+    val i: i64 = self.frame_names.len() - 1 - k;
+    if i < 0 {
+        return "No stack.\n";
+    }
+    val file: str = Debugger_frame_file(self, i);
+    val line: i64 = self.frame_lines.get(i);
+    return "#" + int_to_str(k) + "  " + self.frame_names.get(i) + " (" + self.frame_args.get(i) + ") at " + Debugger_show_file(self, file) + ":" + int_to_str(line) + "\n" + int_to_str(line) + "\t" + Debugger_line_text_in(self, file, line) + "\n";
+}
+
+/// The session's text: standard output, or under `--dap` an `output`
+/// event (standard output carries the protocol then).
 fn dbg_print(s: str) {
+    if g_dbg_dap {
+        if str_len(s) > 0 {
+            dap_output("console", s);
+        }
+        return;
+    }
     print(s);
 }
 
@@ -1129,13 +1548,19 @@ fn dbg_print_text(ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, n
 /// The first line >= `line` with code in function `fname` ("": any of the
 /// input file's functions), and that function: (name, line); ("", 0) when
 /// there is none.
-fn Debugger_resolve_line(self: &Debugger, module: &IrModule, fname: str, line: i64) -> (str, i64) {
+fn Debugger_resolve_line(self: &Debugger, module: &IrModule, fname: str, line: i64, file_base: str) -> (str, i64) {
     var best_fn: str = "";
     var best: i64 = 0;
+    // FC146: a bare line is a line of one file (the input file unless
+    // `file.fd:line` named another), not of every module's
+    var want: str = file_base;
+    if str_len(want) == 0 {
+        want = dbg_base(self.source_path);
+    }
     var fi: i64 = 0;
     while fi < module.functions.len() {
         var entry: IrFunctionEntry = module.functions.get(fi);
-        if (str_len(fname) == 0 && Debugger_is_user_fn(self, entry.name)) || entry.name == fname {
+        if (str_len(fname) == 0 && Debugger_is_user_fn(self, entry.name) && dbg_base(Debugger_fn_file(self, entry.name)) == want) || entry.name == fname {
             var mi: i64 = 0;
             while mi < entry.func.value_metas.len() {
                 match entry.func.value_metas.get(mi).meta.source_line {
@@ -1199,11 +1624,14 @@ fn Debugger_set_break(self: &mut Debugger, module: &IrModule, spec: str) {
     var colon: i64 = str_find_char(spec, ":");
     var fname: str = "";
     var line: i64 = -1;
+    var file_base: str = "";
     if colon >= 0 {
         fname = str_slice(spec, 0, colon);
         line = str_to_int(str_slice(spec, colon + 1, str_len(spec)));
-        // `file.fd:12`: a line of the input file
+        // `file.fd:12`: a line of that file (FC146: the input file or one
+        // of the modules it imports)
         if str_ends_with(fname, ".fd") {
+            file_base = dbg_base(fname);
             fname = "";
         }
     } else {
@@ -1229,24 +1657,28 @@ fn Debugger_set_break(self: &mut Debugger, module: &IrModule, spec: str) {
             return;
         }
         if !Debugger_is_user_fn(self, fname) {
-            dbg_print("Function \"" + fname + "\" is not in " + self.source_path + ": the session stops only in its functions.\n");
+            dbg_print("Function \"" + fname + "\" is not one of the program's own (core and the standard library run as one step).\n");
             return;
         }
         var id: i64 = Debugger_add_breakpoint(self, fname, -1);
-        dbg_print("Breakpoint " + int_to_str(id) + " at " + fname + ": " + self.source_path + ":" + int_to_str(dbg_first_line(module, fname)) + "\n");
+        dbg_print("Breakpoint " + int_to_str(id) + " at " + fname + ": " + Debugger_show_file(self, Debugger_fn_file(self, fname)) + ":" + int_to_str(dbg_first_line(module, fname)) + "\n");
         return;
     }
     if line <= 0 {
         dbg_print("Bad line number in \"" + spec + "\".\n");
         return;
     }
-    var r: (str, i64) = Debugger_resolve_line(self, module, fname, line);
+    var r: (str, i64) = Debugger_resolve_line(self, module, fname, line, file_base);
     var(rf, rl) = r;
     if rl == 0 {
         if str_len(fname) > 0 {
             dbg_print("No code at or after line " + int_to_str(line) + " in " + fname + ".\n");
         } else {
-            dbg_print("No code at or after line " + int_to_str(line) + " in " + self.source_path + ".\n");
+            if str_len(file_base) > 0 {
+                dbg_print("No code at or after line " + int_to_str(line) + " in " + file_base + " (or it is no file of the program).\n");
+            } else {
+                dbg_print("No code at or after line " + int_to_str(line) + " in " + self.source_path + ".\n");
+            }
         }
         return;
     }
@@ -1255,16 +1687,26 @@ fn Debugger_set_break(self: &mut Debugger, module: &IrModule, spec: str) {
     if rl != line {
         moved = " (no code at line " + int_to_str(line) + ")";
     }
-    dbg_print("Breakpoint " + int_to_str(bid) + " at " + rf + ": " + self.source_path + ":" + int_to_str(rl) + moved + "\n");
+    dbg_print("Breakpoint " + int_to_str(bid) + " at " + rf + ": " + Debugger_show_file(self, Debugger_fn_file(self, rf)) + ":" + int_to_str(rl) + moved + "\n");
 }
 
 /// The breakpoint that stops the program at this new line, or -1 (its hit
 /// count is raised).
-fn Debugger_hit_breakpoint(self: &mut Debugger, fname: str, line: i64, entry: bool) -> i64 {
+fn Debugger_hit_breakpoint(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, fname: str, line: i64, entry: bool) -> i64 {
     var i: i64 = 0;
     while i < self.breakpoints.len() {
         var bp: Breakpoint = self.breakpoints.get(i);
-        if bp.func_name == fname && ((bp.line < 0 && entry) || bp.line == line) {
+        var cond_ok: bool = true;
+        if bp.func_name == fname && ((bp.line < 0 && entry) || bp.line == line) && str_len(bp.cond) > 0 {
+            // FC146: a condition that does not hold is no hit
+            val h: i64 = dbg_cond_holds(ip, func, values, bp.cond);
+            if h == 0 {
+                cond_ok = false;
+            } else if h < 0 {
+                dbg_print("\nError in the condition of breakpoint " + int_to_str(bp.id) + ": \"" + bp.cond + "\" names nothing in this frame.\n");
+            }
+        }
+        if cond_ok && bp.func_name == fname && ((bp.line < 0 && entry) || bp.line == line) {
             bp.hit_count = bp.hit_count + 1;
             self.breakpoints.set(i, bp);
             return bp.id;
@@ -1282,7 +1724,7 @@ fn Debugger_backtrace(self: &Debugger) -> str {
     var i: i64 = self.frame_names.len() - 1;
     var k: i64 = 0;
     while i >= 0 {
-        out = out + "#" + int_to_str(k) + "  " + self.frame_names.get(i) + " (" + self.frame_args.get(i) + ") at " + self.source_path + ":" + int_to_str(self.frame_lines.get(i)) + "\n";
+        out = out + "#" + int_to_str(k) + "  " + self.frame_names.get(i) + " (" + self.frame_args.get(i) + ") at " + Debugger_show_file(self, Debugger_frame_file(self, i)) + ":" + int_to_str(self.frame_lines.get(i)) + "\n";
         i = i - 1;
         k = k + 1;
     }
@@ -1294,10 +1736,11 @@ fn Debugger_backtrace(self: &Debugger) -> str {
 fn Debugger_where_text(self: &Debugger, line: i64) -> str {
     var top: i64 = self.frame_names.len() - 1;
     var head: str = "";
+    val file: str = Debugger_frame_file(self, top);
     if top >= 0 {
-        head = self.frame_names.get(top) + " (" + self.frame_args.get(top) + ") at " + self.source_path + ":" + int_to_str(line) + "\n";
+        head = self.frame_names.get(top) + " (" + self.frame_args.get(top) + ") at " + Debugger_show_file(self, file) + ":" + int_to_str(line) + "\n";
     }
-    return head + int_to_str(line) + "\t" + Debugger_line_text(self, line) + "\n";
+    return head + int_to_str(line) + "\t" + Debugger_line_text_in(self, file, line) + "\n";
 }
 
 /// The watched variables whose value changed since the last look: their
@@ -1337,15 +1780,22 @@ fn Debugger_should_stop(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunc
     } else if self.mode == DBG_NEXT {
         stop = depth <= self.mode_depth;
     }
-    var bp: i64 = Debugger_hit_breakpoint(self, func.name, line, entry);
+    var bp: i64 = Debugger_hit_breakpoint(self, ip, func, values, func.name, line, entry);
+    if bp >= 0 {
+        // FC147: a stop at a breakpoint says so to a DAP client
+        self.dap_reason = "breakpoint";
+    }
     if bp >= 0 && !stop {
-        dbg_print("\nBreakpoint " + int_to_str(bp) + ", ");
+        if !g_dbg_dap {
+            dbg_print("\nBreakpoint " + int_to_str(bp) + ", ");
+        }
         stop = true;
     }
     if self.watches.len() > 0 {
         var changed: str = Debugger_check_watches(self, ip, func, values);
         if str_len(changed) > 0 {
             dbg_print("\n" + changed);
+            self.dap_reason = "data breakpoint";
             stop = true;
         }
     }
@@ -1357,6 +1807,14 @@ fn Debugger_should_stop(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunc
 /// program (step, next, finish, continue) or ends the session (quit, the
 /// end of the input: self.quit).
 fn Debugger_prompt(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, line: i64) {
+    // FC146: every stop starts in the innermost frame
+    self.sel_frame = 0;
+    self.cur_file = Debugger_frame_file(self, self.frame_names.len() - 1);
+    if g_dbg_dap {
+        // FC147: the requests of a DAP client in place of the commands
+        Debugger_dap_stop(self, ip, func, values, line);
+        return;
+    }
     dbg_print(Debugger_where_text(self, line));
     while true {
         dbg_print("(fid) ");
@@ -1414,19 +1872,74 @@ fn Debugger_prompt(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunction,
             self.quit = true;
             return;
         }
+        // FC146: up / down / frame select a calling frame
+        if cmd == "up" || cmd == "down" || cmd == "frame" || cmd == "f" {
+            var want: i64 = self.sel_frame;
+            var amount: i64 = 1;
+            if str_len(arg) > 0 {
+                amount = str_to_int(arg);
+            }
+            if amount < 0 {
+                dbg_print("Bad frame count \"" + arg + "\".\n");
+                continue;
+            }
+            if cmd == "up" {
+                want = want + amount;
+            } else if cmd == "down" {
+                want = want - amount;
+            } else if str_len(arg) > 0 {
+                want = amount;
+            }
+            if want < 0 {
+                dbg_print("Bottom (innermost) frame selected; you cannot go down.\n");
+                continue;
+            }
+            if want >= self.frame_names.len() {
+                dbg_print("Initial frame selected; you cannot go up.\n");
+                continue;
+            }
+            self.sel_frame = want;
+            self.cur_file = Debugger_frame_file(self, self.frame_names.len() - 1 - want);
+            dbg_print(Debugger_frame_text(self, want));
+            continue;
+        }
+        // what print, info and list read: the selected frame
+        var sf: IrFunction = *func;
+        var sv: Vec<Value> = values;
+        var sline: i64 = line;
+        if self.sel_frame > 0 {
+            val idx: i64 = self.frame_names.len() - 1 - self.sel_frame;
+            match Interpreter_get_function(ip, self.frame_names.get(idx)) {
+                OptIrFunction::Some(f2) => {
+                    sf = f2;
+                    sv = self.frame_values.get(idx);
+                    sline = self.frame_lines.get(idx);
+                }
+                OptIrFunction::None => {
+                }
+            }
+        }
         if !Debugger_common_command(self, &ip.module, cmd, arg) {
             if cmd == "print" || cmd == "p" {
                 if str_len(arg) == 0 {
-                    var all: str = dbg_locals_text(ip, func, values, false);
+                    var all: str = dbg_locals_text(ip, &sf, sv, false);
                     if str_len(all) == 0 {
                         all = "No locals.\n";
                     }
                     dbg_print(all);
+                } else if str_contains(arg, ".") {
+                    // FC146: a field path
+                    val pv: str = dbg_value_of(ip, &sf, sv, arg);
+                    if str_len(pv) == 0 {
+                        dbg_print("No symbol or field \"" + arg + "\" in the current frame.\n");
+                    } else {
+                        dbg_print(arg + " = " + pv + "\n");
+                    }
                 } else {
-                    dbg_print(dbg_print_text(ip, func, values, arg));
+                    dbg_print(dbg_print_text(ip, &sf, sv, arg));
                 }
             } else if cmd == "info" && (arg == "locals" || arg == "args") {
-                var lt: str = dbg_locals_text(ip, func, values, arg == "args");
+                var lt: str = dbg_locals_text(ip, &sf, sv, arg == "args");
                 if str_len(lt) == 0 {
                     if arg == "args" {
                         lt = "No arguments.\n";
@@ -1439,7 +1952,7 @@ fn Debugger_prompt(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunction,
                 dbg_print(Debugger_backtrace(self));
             } else if cmd == "list" || cmd == "l" {
                 if str_len(arg) == 0 {
-                    dbg_print(Debugger_list_source(self, line, 5));
+                    dbg_print(Debugger_list_source(self, sline, 5));
                 } else {
                     dbg_print(Debugger_list_arg(self, &ip.module, arg));
                 }
@@ -1498,7 +2011,52 @@ fn Debugger_common_command(self: &mut Debugger, module: &IrModule, cmd: str, arg
                 dbg_print("\n");
             }
         } else {
-            Debugger_set_break(self, module, arg);
+            // FC146: `break <spec> if <cond>`
+            var spec: str = arg;
+            var cond: str = "";
+            val at: i64 = str_find(arg, " if ");
+            if at >= 0 {
+                spec = str_trim(str_slice(arg, 0, at));
+                cond = str_trim(str_slice(arg, at + 4, str_len(arg)));
+            }
+            val before: i64 = self.next_bp_id;
+            Debugger_set_break(self, module, spec);
+            if str_len(cond) > 0 && self.next_bp_id > before && self.breakpoints.len() > 0 {
+                var bp: Breakpoint = self.breakpoints.get(self.breakpoints.len() - 1);
+                bp.cond = cond;
+                self.breakpoints.set(self.breakpoints.len() - 1, bp);
+                dbg_print("Stop only if " + cond + "\n");
+            }
+        }
+        return true;
+    }
+    if cmd == "condition" {
+        // FC146: `condition <n> [<cond>]`
+        var num: str = arg;
+        var cond2: str = "";
+        val sp: i64 = str_find(arg, " ");
+        if sp >= 0 {
+            num = str_slice(arg, 0, sp);
+            cond2 = str_trim(str_slice(arg, sp + 1, str_len(arg)));
+        }
+        val want: i64 = str_to_int(num);
+        var found: bool = false;
+        var bi: i64 = 0;
+        while bi < self.breakpoints.len() {
+            var b2: Breakpoint = self.breakpoints.get(bi);
+            if b2.id == want {
+                b2.cond = cond2;
+                self.breakpoints.set(bi, b2);
+                found = true;
+            }
+            bi = bi + 1;
+        }
+        if !found {
+            dbg_print("No breakpoint number " + num + ".\n");
+        } else if str_len(cond2) == 0 {
+            dbg_print("Breakpoint " + num + " now unconditional.\n");
+        } else {
+            dbg_print("Breakpoint " + num + ": stop only if " + cond2 + "\n");
         }
         return true;
     }
@@ -1530,7 +2088,7 @@ fn Debugger_common_command(self: &mut Debugger, module: &IrModule, cmd: str, arg
             while fi < module.functions.len() {
                 var fname: str = module.functions.get(fi).name;
                 if Debugger_is_user_fn(self, fname) {
-                    out = out + "  " + fname + " (" + self.source_path + ":" + int_to_str(dbg_first_line(module, fname)) + ")\n";
+                    out = out + "  " + fname + " (" + Debugger_show_file(self, Debugger_fn_file(self, fname)) + ":" + int_to_str(dbg_first_line(module, fname)) + ")\n";
                 }
                 fi = fi + 1;
             }
@@ -1699,6 +2257,11 @@ fn Debugger_exec_fn(self: &mut Debugger, ip: &mut Interpreter, func: IrFunction,
     var frame_args: str = dbg_locals_text(ip, &func, values, true);
     frame_args = str_replace(str_trim(frame_args), "\n", ", ");
     self.frame_args.set(self.frame_args.len() - 1, frame_args);
+    // FC146: the frame's file (its lines read once) and values
+    val ffile: str = Debugger_fn_file(self, func.name);
+    Debugger_load_file(self, ffile);
+    self.frame_files.push(ffile);
+    self.frame_values.push(values);
 
     var current_block: i64 = func.entry;
     var result: RunResult = RunResult::Return(Value::Void);
@@ -1786,6 +2349,9 @@ fn Debugger_exec_fn(self: &mut Debugger, ip: &mut Interpreter, func: IrFunction,
                                             ip.pending_call_site = OptU64::None;
                                         }
                                         var depth_before: i64 = self.frame_names.len();
+                                        // FC146: this frame's values as they are at the call,
+                                        // for `up` and `print` in the callee's stops
+                                        self.frame_values.set(self.frame_values.len() - 1, values);
                                         match Debugger_exec_fn(self, ip, callee, arg_vals) {
                                             RunResult::Return(rv) => {
                                                 outcome = ExecOutcome::Value(interp_reinterpret_word(rv, call_ret_ty));
@@ -1872,6 +2438,7 @@ fn Debugger_exec_fn(self: &mut Debugger, ip: &mut Interpreter, func: IrFunction,
                             // passes: stop there, so its variables can be read
                             if pmsg != DBG_QUIT_MSG && !panic_seen && !self.quit {
                                 dbg_print("\nProgram panicked: " + pmsg + "\n");
+                                self.dap_reason = "exception";
                                 Debugger_prompt(self, ip, &func, values, self.frame_lines.get(self.frame_lines.len() - 1));
                                 if self.quit {
                                     pmsg = DBG_QUIT_MSG;
@@ -1910,6 +2477,8 @@ fn Debugger_exec_fn(self: &mut Debugger, ip: &mut Interpreter, func: IrFunction,
     self.frame_names.pop();
     self.frame_lines.pop();
     self.frame_args.pop();
+    self.frame_files.pop();
+    self.frame_values.pop();
     return result;
 }
 
@@ -1974,6 +2543,11 @@ fn Debugger_prompt_before_run(self: &mut Debugger, module: &IrModule) -> bool {
 /// program's exit code (0 when the session was quit, 1 when the build or
 /// the program failed).
 pub fn Debugger_run(self: &mut Debugger, source: str, source_path: str) -> i64 {
+    // FC147: `fid debug <file.fd> --dap` (or FID_DEBUG_DAP=1): a Debug
+    // Adapter Protocol server on standard input/output
+    if dbg_dap_wanted() {
+        return Debugger_run_dap(self, source, source_path);
+    }
     dbg_print("Fides debugger: " + source_path + "\n");
     dbg_print("Type \"help\" for the commands, \"run\" to start the program.\n");
     var module: IrModule = IrModule_new();
@@ -1992,7 +2566,7 @@ pub fn Debugger_run(self: &mut Debugger, source: str, source_path: str) -> i64 {
             module = m;
         }
     }
-    self.user_fns = dbg_user_functions(source);
+    Debugger_collect_user_fns(self, &module, source);
     if !Debugger_prompt_before_run(self, &module) {
         return 0;
     }
@@ -2032,6 +2606,782 @@ pub fn Debugger_run(self: &mut Debugger, source: str, source_path: str) -> i64 {
         }
     }
     return 0;
+}
+
+/// The functions the session steps through: the input file's, and (FC146)
+/// those of the modules it imports from outside the standard library, by
+/// the file each was read from.
+fn Debugger_collect_user_fns(self: &mut Debugger, module: &IrModule, source: str) {
+    self.user_fns = dbg_user_functions(source);
+    var mfi: i64 = 0;
+    while mfi < module.functions.len() {
+        val mname: str = module.functions.get(mfi).name;
+        if !HashMap_contains(self.user_fns, mname) && dbg_project_file(ir_fn_src_file(mname)) {
+            HashMap_insert(self.user_fns, mname, 1);
+        }
+        mfi = mfi + 1;
+    }
+}
+
+// ===========================================================================
+// FC147: the Debug Adapter Protocol (`fid debug <file.fd> --dap`)
+// ===========================================================================
+//
+// The same session driven by an editor: messages `Content-Length: N\r\n\r\n`
+// + JSON on standard input and output, as `fid lsp` reads and writes them
+// (compiler/lsp.fd). Requests: initialize, launch (program, stopOnEntry),
+// setBreakpoints (source.path, breakpoints[].line/condition),
+// configurationDone (starts the program), threads (one), stackTrace,
+// scopes (Locals, Arguments), variables, evaluate (as `print`), continue,
+// next, stepIn, stepOut (as `finish`), pause (nothing to do), terminate,
+// disconnect. Events: initialized (after launch built the program),
+// stopped (entry, step, breakpoint, data breakpoint, exception), output
+// (the session's own messages), exited, terminated. The stops come from
+// the stepping engine above (Debugger_exec_fn -> Debugger_prompt ->
+// Debugger_dap_stop); the mode a request sets is the one the matching
+// command sets.
+//
+// The interpreted program writes to the same standard output. Each message
+// therefore starts with an empty line: whatever the program printed before
+// it ends up in a header block of its own, which has no Content-Length
+// and is skipped by a client (VS Code's reader, tests/tooling/
+// fid-dap-check.py), so the stream stays readable; that output is not
+// shown to the client. A program that reads standard input reads the
+// protocol's messages.
+
+var g_dbg_dap: bool = false;
+var g_dbg_dap_seq: i64 = 1;
+
+/// Whether `fid debug` runs as a DAP server: FID_DEBUG_DAP=1, or `--dap`
+/// among the arguments (after the file: `fid debug <file.fd> --dap`).
+fn dbg_dap_wanted() -> bool {
+    match env_var("FID_DEBUG_DAP") {
+        Option::Some(v) => {
+            if v == "1" {
+                return true;
+            }
+        }
+        Option::None => {
+        }
+    }
+    val n: i64 = argv_count();
+    var i: i64 = 1;
+    while i < n {
+        val a: str = argv_at(i);
+        if a == "--" {
+            return false;
+        }
+        if a == "--dap" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Field `key` of a JSON object (Json::Null when absent or not an object).
+fn dap_get(v: Json, key: str) -> Json {
+    match v {
+        Json::Obj(obj) => {
+            return obj.get(key);
+        }
+        _ => {
+        }
+    }
+    return Json::Null;
+}
+
+/// A string field ("" when absent).
+fn dap_get_str(v: Json, key: str) -> str {
+    match dap_get(v, key) {
+        Json::Str(s) => {
+            return s;
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+/// A number field as an integer (`fallback` when absent).
+fn dap_get_int(v: Json, key: str, fallback: i64) -> i64 {
+    match dap_get(v, key) {
+        Json::Num(n) => {
+            return n as i64;
+        }
+        _ => {
+        }
+    }
+    return fallback;
+}
+
+/// A bool field (`fallback` when absent).
+fn dap_get_bool(v: Json, key: str, fallback: bool) -> bool {
+    match dap_get(v, key) {
+        Json::Bool(b) => {
+            return b;
+        }
+        _ => {
+        }
+    }
+    return fallback;
+}
+
+fn dap_num(n: i64) -> Json {
+    return Json::Num(n as f64);
+}
+
+/// The next message from the client; Json::Null at the end of the input,
+/// an empty object for one that is no JSON.
+fn dap_read() -> Json {
+    var len: i64 = -1;
+    while true {
+        var line: str = "";
+        match read_line() {
+            Option::Some(l) => {
+                line = str_trim(l);
+            }
+            Option::None => {
+                return Json::Null;
+            }
+        }
+        if str_len(line) == 0 {
+            if len >= 0 {
+                break;
+            }
+        } else if str_starts_with(line, "Content-Length:") {
+            len = str_to_int(str_trim(str_slice(line, 15, str_len(line))));
+        }
+    }
+    if len <= 0 {
+        return Json::Obj(JsonObject::new());
+    }
+    var body: str = "";
+    match read_stdin(len) {
+        Option::Some(b) => {
+            body = b;
+        }
+        Option::None => {
+            return Json::Null;
+        }
+    }
+    match json_parse(body) {
+        JsonResult::Ok(j) => {
+            return j;
+        }
+        JsonResult::Err(_) => {
+        }
+    }
+    return Json::Obj(JsonObject::new());
+}
+
+/// Send one message (its `seq` added).
+fn dap_send(o: JsonObject) {
+    var m: JsonObject = o;
+    m.insert("seq", dap_num(g_dbg_dap_seq));
+    g_dbg_dap_seq = g_dbg_dap_seq + 1;
+    val text: str = json_dump(Json::Obj(m), false);
+    // the empty line first: see the section's head
+    p_print_str("\r\nContent-Length: " + int_to_str(str_len(text)) + "\r\n\r\n" + text);
+    p_flush_stdout();
+}
+
+/// The response to `req`; `body` left out when Json::Null, `message` when "".
+fn dap_response(req: Json, ok: bool, body: Json, message: str) {
+    var o: JsonObject = JsonObject::new();
+    o.insert("type", Json::Str("response"));
+    o.insert("request_seq", dap_num(dap_get_int(req, "seq", 0)));
+    o.insert("success", Json::Bool(ok));
+    o.insert("command", Json::Str(dap_get_str(req, "command")));
+    if str_len(message) > 0 {
+        o.insert("message", Json::Str(message));
+    }
+    match body {
+        Json::Null => {
+        }
+        _ => {
+            o.insert("body", body);
+        }
+    }
+    dap_send(o);
+}
+
+fn dap_event(name: str, body: Json) {
+    var o: JsonObject = JsonObject::new();
+    o.insert("type", Json::Str("event"));
+    o.insert("event", Json::Str(name));
+    match body {
+        Json::Null => {
+        }
+        _ => {
+            o.insert("body", body);
+        }
+    }
+    dap_send(o);
+}
+
+/// An `output` event (category console, stdout or stderr).
+fn dap_output(category: str, text: str) {
+    var b: JsonObject = JsonObject::new();
+    b.insert("category", Json::Str(category));
+    b.insert("output", Json::Str(text));
+    dap_event("output", Json::Obj(b));
+}
+
+/// What `initialize` answers.
+fn dap_capabilities() -> Json {
+    var c: JsonObject = JsonObject::new();
+    c.insert("supportsConfigurationDoneRequest", Json::Bool(true));
+    c.insert("supportsConditionalBreakpoints", Json::Bool(true));
+    c.insert("supportsEvaluateForHovers", Json::Bool(true));
+    c.insert("supportsTerminateRequest", Json::Bool(true));
+    return Json::Obj(c);
+}
+
+/// The requests that need no program state (threads, initialize again,
+/// setExceptionBreakpoints, pause, a stackTrace while nothing is stopped);
+/// any other is answered as not supported.
+fn dap_common(req: Json) {
+    val cmd: str = dap_get_str(req, "command");
+    if cmd == "threads" {
+        var t: JsonObject = JsonObject::new();
+        t.insert("id", dap_num(1));
+        t.insert("name", Json::Str("main"));
+        var ts: Vec<Json> = Vec::new();
+        ts.push(Json::Obj(t));
+        var b: JsonObject = JsonObject::new();
+        b.insert("threads", Json::Arr(ts));
+        dap_response(req, true, Json::Obj(b), "");
+        return;
+    }
+    if cmd == "initialize" {
+        dap_response(req, true, dap_capabilities(), "");
+        return;
+    }
+    if cmd == "setExceptionBreakpoints" {
+        var eb: JsonObject = JsonObject::new();
+        eb.insert("breakpoints", Json::Arr(Vec::new()));
+        dap_response(req, true, Json::Obj(eb), "");
+        return;
+    }
+    if cmd == "pause" {
+        dap_response(req, true, Json::Null, "");
+        return;
+    }
+    if cmd == "stackTrace" {
+        var sb: JsonObject = JsonObject::new();
+        sb.insert("stackFrames", Json::Arr(Vec::new()));
+        sb.insert("totalFrames", dap_num(0));
+        dap_response(req, true, Json::Obj(sb), "");
+        return;
+    }
+    if str_len(cmd) == 0 {
+        return;
+    }
+    dap_response(req, false, Json::Null, "fid debug does not support the request \"" + cmd + "\"");
+}
+
+/// `setBreakpoints`: the breakpoints of `source.path` become the ones
+/// given (each moved to the first line with code at or after it, as
+/// `break <line>` does; a `condition` as `break ... if <cond>`).
+fn Debugger_dap_set_breakpoints(self: &mut Debugger, module: &IrModule, req: Json) {
+    val args: Json = dap_get(req, "arguments");
+    val path: str = dap_get_str(dap_get(args, "source"), "path");
+    val base: str = dbg_base(path);
+    var kept: Vec<Breakpoint> = Vec::new();
+    var bi: i64 = 0;
+    while bi < self.breakpoints.len() {
+        val bp: Breakpoint = self.breakpoints.get(bi);
+        if dbg_base(Debugger_fn_file(self, bp.func_name)) != base {
+            kept.push(bp);
+        }
+        bi = bi + 1;
+    }
+    self.breakpoints = kept;
+    // the lines and conditions asked for (`breakpoints`, or the older `lines`)
+    var lines: Vec<i64> = Vec::new();
+    var conds: Vec<str> = Vec::new();
+    match dap_get(args, "breakpoints") {
+        Json::Arr(items) => {
+            var k: i64 = 0;
+            while k < items.len() {
+                lines.push(dap_get_int(items.get(k), "line", 0));
+                conds.push(dap_get_str(items.get(k), "condition"));
+                k = k + 1;
+            }
+        }
+        _ => {
+            match dap_get(args, "lines") {
+                Json::Arr(ls) => {
+                    var k2: i64 = 0;
+                    while k2 < ls.len() {
+                        match ls.get(k2) {
+                            Json::Num(ln) => {
+                                lines.push(ln as i64);
+                                conds.push("");
+                            }
+                            _ => {
+                            }
+                        }
+                        k2 = k2 + 1;
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+    }
+    var out: Vec<Json> = Vec::new();
+    var i: i64 = 0;
+    while i < lines.len() {
+        val want: i64 = lines.get(i);
+        var o: JsonObject = JsonObject::new();
+        var r: (str, i64) = ("", 0);
+        if want > 0 {
+            r = Debugger_resolve_line(self, module, "", want, base);
+        }
+        var(rf, rl) = r;
+        if rl == 0 {
+            o.insert("verified", Json::Bool(false));
+            o.insert("line", dap_num(want));
+            o.insert("message", Json::Str("No code at or after line " + int_to_str(want) + " in " + base + "."));
+        } else {
+            val id: i64 = Debugger_add_breakpoint(self, rf, rl);
+            val cond: str = str_trim(conds.get(i));
+            if str_len(cond) > 0 {
+                var nb: Breakpoint = self.breakpoints.get(self.breakpoints.len() - 1);
+                nb.cond = cond;
+                self.breakpoints.set(self.breakpoints.len() - 1, nb);
+            }
+            o.insert("id", dap_num(id));
+            o.insert("verified", Json::Bool(true));
+            o.insert("line", dap_num(rl));
+            var src: JsonObject = JsonObject::new();
+            src.insert("name", Json::Str(base));
+            src.insert("path", Json::Str(path));
+            o.insert("source", Json::Obj(src));
+        }
+        out.push(Json::Obj(o));
+        i = i + 1;
+    }
+    var b: JsonObject = JsonObject::new();
+    b.insert("breakpoints", Json::Arr(out));
+    dap_response(req, true, Json::Obj(b), "");
+}
+
+/// Before configurationDone, or before launch built the program: every
+/// breakpoint asked for is unverified.
+fn dap_unverified_breakpoints(req: Json) {
+    var out: Vec<Json> = Vec::new();
+    match dap_get(dap_get(req, "arguments"), "breakpoints") {
+        Json::Arr(items) => {
+            var k: i64 = 0;
+            while k < items.len() {
+                var o: JsonObject = JsonObject::new();
+                o.insert("verified", Json::Bool(false));
+                o.insert("line", dap_num(dap_get_int(items.get(k), "line", 0)));
+                out.push(Json::Obj(o));
+                k = k + 1;
+            }
+        }
+        _ => {
+        }
+    }
+    var b: JsonObject = JsonObject::new();
+    b.insert("breakpoints", Json::Arr(out));
+    dap_response(req, true, Json::Obj(b), "");
+}
+
+/// `stackTrace`: the session's frames, innermost first; frame ids are
+/// 1 + the frame's index from the innermost (what `up <n>` counts).
+fn Debugger_dap_stack(self: &Debugger) -> Json {
+    var frames: Vec<Json> = Vec::new();
+    var i: i64 = self.frame_names.len() - 1;
+    var k: i64 = 0;
+    while i >= 0 {
+        val file: str = Debugger_frame_file(self, i);
+        var src: JsonObject = JsonObject::new();
+        src.insert("name", Json::Str(dbg_base(file)));
+        src.insert("path", Json::Str(file));
+        var f: JsonObject = JsonObject::new();
+        f.insert("id", dap_num(k + 1));
+        f.insert("name", Json::Str(self.frame_names.get(i)));
+        f.insert("source", Json::Obj(src));
+        f.insert("line", dap_num(self.frame_lines.get(i)));
+        f.insert("column", dap_num(1));
+        frames.push(Json::Obj(f));
+        i = i - 1;
+        k = k + 1;
+    }
+    var b: JsonObject = JsonObject::new();
+    b.insert("totalFrames", dap_num(frames.len()));
+    b.insert("stackFrames", Json::Arr(frames));
+    return Json::Obj(b);
+}
+
+/// `scopes` of frame `frame_id`: Locals (reference 2 * id) and Arguments
+/// (2 * id + 1).
+fn dap_scopes(frame_id: i64) -> Json {
+    var loc: JsonObject = JsonObject::new();
+    loc.insert("name", Json::Str("Locals"));
+    loc.insert("presentationHint", Json::Str("locals"));
+    loc.insert("variablesReference", dap_num(frame_id * 2));
+    loc.insert("expensive", Json::Bool(false));
+    var arg: JsonObject = JsonObject::new();
+    arg.insert("name", Json::Str("Arguments"));
+    arg.insert("presentationHint", Json::Str("arguments"));
+    arg.insert("variablesReference", dap_num(frame_id * 2 + 1));
+    arg.insert("expensive", Json::Bool(false));
+    var sc: Vec<Json> = Vec::new();
+    sc.push(Json::Obj(loc));
+    sc.push(Json::Obj(arg));
+    var b: JsonObject = JsonObject::new();
+    b.insert("scopes", Json::Arr(sc));
+    return Json::Obj(b);
+}
+
+/// A frame of the session: its function and its values (`ok` false when
+/// there is no such frame).
+struct DapFrame {
+    ok: bool,
+    f: IrFunction,
+    v: Vec<Value>,
+}
+
+/// Frame `k` counted from the innermost (0: the stopped one, `func` with
+/// `values`), as `up <k>` selects it.
+fn Debugger_dap_frame(self: &Debugger, ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, k: i64) -> DapFrame {
+    if k <= 0 {
+        return DapFrame { ok: true, f: *func, v: values };
+    }
+    val idx: i64 = self.frame_names.len() - 1 - k;
+    if idx >= 0 {
+        match Interpreter_get_function(ip, self.frame_names.get(idx)) {
+            OptIrFunction::Some(f2) => {
+                return DapFrame { ok: true, f: f2, v: self.frame_values.get(idx) };
+            }
+            OptIrFunction::None => {
+            }
+        }
+    }
+    return DapFrame { ok: false, f: *func, v: values };
+}
+
+/// The variables of a frame as DAP `Variable`s: its arguments, or its other
+/// locals (dbg_locals_text's choice and order, each by its current binding).
+fn dap_vars(ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, want_params: bool) -> Vec<Json> {
+    var list: Vec<StringValueId> = func.dbg_locals;
+    if list.len() == 0 {
+        list = func.locals;
+    }
+    var seen: Vec<str> = Vec::new();
+    var out: Vec<Json> = Vec::new();
+    var i: i64 = 0;
+    while i < list.len() {
+        val l: StringValueId = list.get(i);
+        val nm: str = l.name;
+        var skip: bool = str_starts_with(nm, "__") || str_len(nm) == 0;
+        var si: i64 = 0;
+        while !skip && si < seen.len() {
+            if seen.get(si) == nm {
+                skip = true;
+            }
+            si = si + 1;
+        }
+        if !skip {
+            seen.push(nm);
+            var is_param: bool = false;
+            var pi: i64 = 0;
+            while pi < func.params.len() {
+                if func.params.get(pi).id == l.id {
+                    is_param = true;
+                }
+                pi = pi + 1;
+            }
+            if is_param == want_params {
+                val id: i64 = dbg_find_local(func, values, nm);
+                if id >= 0 {
+                    var o: JsonObject = JsonObject::new();
+                    o.insert("name", Json::Str(nm));
+                    o.insert("value", Json::Str(dbg_local_text(ip, func, values, id)));
+                    o.insert("variablesReference", dap_num(0));
+                    out.push(Json::Obj(o));
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// At a stop under `--dap`: the `stopped` event, then the client's requests
+/// until one resumes the program (continue, next, stepIn, stepOut: the
+/// modes of continue, next, step and finish) or ends the session
+/// (disconnect, terminate, the end of the input: self.quit).
+fn Debugger_dap_stop(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, line: i64) {
+    var sb: JsonObject = JsonObject::new();
+    sb.insert("reason", Json::Str(self.dap_reason));
+    sb.insert("threadId", dap_num(1));
+    sb.insert("allThreadsStopped", Json::Bool(true));
+    dap_event("stopped", Json::Obj(sb));
+    self.dap_reason = "step";
+    while true {
+        val req: Json = dap_read();
+        var eof: bool = false;
+        match req {
+            Json::Null => {
+                eof = true;
+            }
+            _ => {
+            }
+        }
+        if eof {
+            self.quit = true;
+            self.dap_done = true;
+            return;
+        }
+        val cmd: str = dap_get_str(req, "command");
+        val args: Json = dap_get(req, "arguments");
+        if cmd == "continue" {
+            self.mode = DBG_RUN;
+            var cb: JsonObject = JsonObject::new();
+            cb.insert("allThreadsContinued", Json::Bool(true));
+            dap_response(req, true, Json::Obj(cb), "");
+            return;
+        }
+        if cmd == "next" {
+            self.mode = DBG_NEXT;
+            self.mode_depth = self.frame_names.len();
+            dap_response(req, true, Json::Null, "");
+            return;
+        }
+        if cmd == "stepIn" {
+            self.mode = DBG_STEP;
+            dap_response(req, true, Json::Null, "");
+            return;
+        }
+        if cmd == "stepOut" {
+            // `finish`; out of the outermost frame: to the end
+            if self.frame_names.len() <= 1 {
+                self.mode = DBG_RUN;
+            } else {
+                self.mode = DBG_FINISH;
+                self.mode_depth = self.frame_names.len();
+            }
+            dap_response(req, true, Json::Null, "");
+            return;
+        }
+        if cmd == "disconnect" || cmd == "terminate" {
+            dap_response(req, true, Json::Null, "");
+            self.quit = true;
+            self.dap_done = cmd == "disconnect";
+            return;
+        }
+        if cmd == "stackTrace" {
+            dap_response(req, true, Debugger_dap_stack(self), "");
+        } else if cmd == "scopes" {
+            dap_response(req, true, dap_scopes(dap_get_int(args, "frameId", 1)), "");
+        } else if cmd == "variables" {
+            val vref: i64 = dap_get_int(args, "variablesReference", 0);
+            var items: Vec<Json> = Vec::new();
+            if vref >= 2 {
+                val fr: DapFrame = Debugger_dap_frame(self, ip, func, values, vref / 2 - 1);
+                if fr.ok {
+                    items = dap_vars(ip, &fr.f, fr.v, vref % 2 == 1);
+                }
+            }
+            var vb: JsonObject = JsonObject::new();
+            vb.insert("variables", Json::Arr(items));
+            dap_response(req, true, Json::Obj(vb), "");
+        } else if cmd == "evaluate" {
+            // as `print <expr>`: a variable or a field path of the frame
+            val expr: str = str_trim(dap_get_str(args, "expression"));
+            val fr2: DapFrame = Debugger_dap_frame(self, ip, func, values, dap_get_int(args, "frameId", 1) - 1);
+            var shown: str = "";
+            if fr2.ok && str_len(expr) > 0 {
+                shown = dbg_value_of(ip, &fr2.f, fr2.v, expr);
+            }
+            if str_len(shown) == 0 {
+                dap_response(req, false, Json::Null, "No symbol or field \"" + expr + "\" in the current frame.");
+            } else {
+                var eb: JsonObject = JsonObject::new();
+                eb.insert("result", Json::Str(shown));
+                eb.insert("variablesReference", dap_num(0));
+                dap_response(req, true, Json::Obj(eb), "");
+            }
+        } else if cmd == "setBreakpoints" {
+            Debugger_dap_set_breakpoints(self, &ip.module, req);
+        } else if cmd == "configurationDone" || cmd == "launch" {
+            dap_response(req, true, Json::Null, "");
+        } else {
+            dap_common(req);
+        }
+    }
+}
+
+/// `fid debug <file.fd> --dap`: the DAP session. Before the program runs:
+/// initialize, launch (builds `program`, the file given on the command
+/// line when it names none; sends `initialized`), setBreakpoints,
+/// configurationDone (runs it: stopped at main's first line with
+/// stopOnEntry). At its end `exited` and `terminated`, then the session
+/// waits for disconnect. Returns the program's exit code.
+pub fn Debugger_run_dap(self: &mut Debugger, source: str, source_path: str) -> i64 {
+    g_dbg_dap = true;
+    var module: IrModule = IrModule_new();
+    var launched: bool = false;
+    var stop_on_entry: bool = false;
+    var started: bool = false;
+    while !started {
+        val req: Json = dap_read();
+        var eof: bool = false;
+        match req {
+            Json::Null => {
+                eof = true;
+            }
+            _ => {
+            }
+        }
+        if eof {
+            return 0;
+        }
+        val cmd: str = dap_get_str(req, "command");
+        val args: Json = dap_get(req, "arguments");
+        if cmd == "launch" && launched {
+            dap_response(req, false, Json::Null, "The program is already launched.");
+        } else if cmd == "launch" {
+            var src: str = source;
+            var path: str = source_path;
+            var read_ok: bool = true;
+            val prog: str = dap_get_str(args, "program");
+            if str_len(prog) > 0 && prog != source_path {
+                match read_file(prog) {
+                    Option::Some(t) => {
+                        src = t;
+                        path = prog;
+                    }
+                    Option::None => {
+                        read_ok = false;
+                    }
+                }
+            }
+            stop_on_entry = dap_get_bool(args, "stopOnEntry", false);
+            var errs: str = "";
+            if read_ok {
+                self.source_lines = str_lines(src);
+                self.source_path = path;
+                match lower_to_ir_module_with_path(src, path, "on") {
+                    ResultIrModule::Err(errors) => {
+                        var ei: i64 = 0;
+                        while ei < errors.len() {
+                            errs = errs + errors.get(ei) + "\n";
+                            ei = ei + 1;
+                        }
+                        if str_len(errs) == 0 {
+                            errs = "error\n";
+                        }
+                    }
+                    ResultIrModule::Ok(m) => {
+                        module = m;
+                    }
+                }
+            }
+            if !read_ok {
+                dap_response(req, false, Json::Null, "cannot read " + prog);
+                dap_event("terminated", Json::Null);
+            } else if str_len(errs) > 0 {
+                dap_output("stderr", errs + "\nCompilation failed.\n");
+                dap_response(req, false, Json::Null, "Compilation failed: " + path);
+                dap_event("terminated", Json::Null);
+            } else {
+                Debugger_collect_user_fns(self, &module, src);
+                launched = true;
+                dap_response(req, true, Json::Null, "");
+                dap_event("initialized", Json::Null);
+            }
+        } else if cmd == "setBreakpoints" {
+            if launched {
+                Debugger_dap_set_breakpoints(self, &module, req);
+            } else {
+                dap_unverified_breakpoints(req);
+            }
+        } else if cmd == "configurationDone" {
+            dap_response(req, true, Json::Null, "");
+            started = launched;
+        } else if cmd == "disconnect" || cmd == "terminate" {
+            dap_response(req, true, Json::Null, "");
+            return 0;
+        } else {
+            dap_common(req);
+        }
+    }
+    if stop_on_entry {
+        self.mode = DBG_STEP;
+        self.dap_reason = "entry";
+    } else {
+        self.mode = DBG_RUN;
+    }
+    var ip: Interpreter = Interpreter_new(module);
+    interp_lim_setup(&mut ip);
+    var result: RunResult = RunResult::Panic("No main function found");
+    match Interpreter_get_function(&ip, "main") {
+        OptIrFunction::Some(main_fn) => {
+            result = Debugger_exec_fn(self, &mut ip, main_fn, Vec::new());
+        }
+        OptIrFunction::None => {
+        }
+    }
+    var code: i64 = 0;
+    match result {
+        RunResult::Return(v) => {
+            match v {
+                Value::Int(i) => {
+                    code = i;
+                }
+                _ => {
+                }
+            }
+            dbg_print("[program exited with code " + int_to_str(code) + "]\n");
+        }
+        RunResult::Panic(msg) => {
+            if msg == DBG_QUIT_MSG {
+                code = 0;
+            } else {
+                dap_output("stderr", "[program panicked: " + msg + "]\n");
+                code = 1;
+            }
+        }
+        RunResult::Paused => {
+        }
+    }
+    if self.dap_done {
+        return code;
+    }
+    var xb: JsonObject = JsonObject::new();
+    xb.insert("exitCode", dap_num(code));
+    dap_event("exited", Json::Obj(xb));
+    dap_event("terminated", Json::Null);
+    // the client ends the session
+    while true {
+        val req2: Json = dap_read();
+        var eof2: bool = false;
+        match req2 {
+            Json::Null => {
+                eof2 = true;
+            }
+            _ => {
+            }
+        }
+        if eof2 {
+            return code;
+        }
+        val cmd2: str = dap_get_str(req2, "command");
+        if cmd2 == "disconnect" || cmd2 == "terminate" {
+            dap_response(req2, true, Json::Null, "");
+            return code;
+        }
+        dap_common(req2);
+    }
+    return code;
 }
 
 // ===========================================================================

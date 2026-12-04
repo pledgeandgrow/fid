@@ -1,0 +1,242 @@
+// AI76, mixed precision (stdlib/amp.fd) against PyTorch
+// (tests/ml/oracle/amp.json, tests/ml/oracle/gen_amp.py):
+//   - f32 -> bf16 / f16 storage rounding of edge values (ties to even,
+//     overflow, f16 subnormals, f32 subnormals into bf16, inf, NaN: any
+//     NaN matches any NaN) and random values, bit for bit;
+//   - matmul and linear with low-precision inputs, f32 accumulation in
+//     order over k and the output rounded once, bit for bit;
+//   - torch.amp.GradScaler on SGD with an inf and a NaN injected: the
+//     scale, the growth tracker, skipped steps and the parameters after
+//     each step; the default scaler after 1999 and 2000 clean steps;
+//   - the policy entries torch's CPU autocast shares (matmul-class ops in
+//     the low type, losses in f32), the autocast scope and closure.
+use ml_oracle;
+use json;
+use half;
+use optim;
+use amp;
+
+fn vals(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn half_is_nan(kind: i64, b: i64) -> bool {
+    if kind == AMP_BF16 {
+        return bf16_is_nan(b);
+    }
+    return f16_is_nan(b);
+}
+
+fn check_round(r: &mut MlReport, d: &JsonDoc, c: i64, id: str) {
+    val x: f64 = amp_f32_from_bits(mlo_int_of(d, jd_get(d, c, "x")));
+    val nan: bool = jd_bool(d, jd_get(d, c, "nan"), false);
+    val ex: MlTol = mlo_tol_exact();
+    var j: i64 = 0;
+    while j < 2 {
+        var kind: i64 = AMP_BF16;
+        var key: str = "bf16";
+        if j == 1 {
+            kind = AMP_F16;
+            key = "f16";
+        }
+        val want: i64 = mlo_int_of(d, jd_get(d, c, key));
+        val got: i64 = amp_bits(kind, x);
+        if nan {
+            if half_is_nan(kind, got) {
+                mlo_ok(r);
+            } else {
+                mlo_bad(r, id + "/" + key, int_to_str(got), "a NaN");
+            }
+        } else {
+            mlo_check_int(r, id + "/" + key, got, want);
+            mlo_check_f64(r, id + "/" + key + "_value", amp_round(kind, x), amp_value(kind, want), &ex);
+        }
+        j = j + 1;
+    }
+}
+
+fn check_list(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<f64>) {
+    val ex: MlTol = mlo_tol_exact();
+    mlo_check_int(r, id + "/len", got.len(), want.len());
+    var i: i64 = 0;
+    while i < got.len() && i < want.len() {
+        mlo_check_f64(r, id + "[" + int_to_str(i) + "]", got.get(i), want.get(i), &ex);
+        i = i + 1;
+    }
+}
+
+fn check_matmul(r: &mut MlReport, d: &JsonDoc, c: i64, id: str) {
+    val m: i64 = mlo_int_of(d, jd_get(d, c, "m"));
+    val k: i64 = mlo_int_of(d, jd_get(d, c, "k"));
+    val n: i64 = mlo_int_of(d, jd_get(d, c, "n"));
+    val ik: i64 = mlo_int_of(d, jd_get(d, c, "in"));
+    val ok: i64 = mlo_int_of(d, jd_get(d, c, "out"));
+    val a: Vec<f64> = vals(d, jd_get(d, c, "a"));
+    val b: Vec<f64> = vals(d, jd_get(d, c, "b"));
+    val want: Vec<f64> = vals(d, jd_get(d, c, "want"));
+    val got: Vec<f64> = amp_matmul(&a, &b, m, k, n, ik, ok);
+    check_list(r, id, &got, &want);
+    // the same through storage tensors
+    var sa: Vec<i64> = Vec::new();
+    sa.push(m);
+    sa.push(k);
+    var sb: Vec<i64> = Vec::new();
+    sb.push(k);
+    sb.push(n);
+    val ta: AmpTensor = amp_tensor_from_f32(ik, &sa, &a);
+    val tb: AmpTensor = amp_tensor_from_f32(ik, &sb, &b);
+    val tc: AmpTensor = amp_matmul_t(&ta, &tb, ok);
+    check_list(r, id + "/tensor", &amp_tensor_to_f32(&tc), &want);
+}
+
+fn check_linear(r: &mut MlReport, d: &JsonDoc, c: i64, id: str) {
+    val n: i64 = mlo_int_of(d, jd_get(d, c, "n"));
+    val din: i64 = mlo_int_of(d, jd_get(d, c, "din"));
+    val dout: i64 = mlo_int_of(d, jd_get(d, c, "dout"));
+    val ik: i64 = mlo_int_of(d, jd_get(d, c, "in"));
+    val x: Vec<f64> = vals(d, jd_get(d, c, "x"));
+    val w: Vec<f64> = vals(d, jd_get(d, c, "w"));
+    val b: Vec<f64> = vals(d, jd_get(d, c, "b"));
+    val want: Vec<f64> = vals(d, jd_get(d, c, "want"));
+    val got: Vec<f64> = amp_linear(&x, &w, &b, n, din, dout, ik, ik);
+    check_list(r, id, &got, &want);
+}
+
+// SGD(lr) on master weights under GradScaler(growth_interval), the scaled
+// gradients of each step the raw ones times the scale torch had.
+fn check_scaler(r: &mut MlReport, d: &JsonDoc) {
+    val node: i64 = jd_get(d, jd_root(d), "scaler");
+    val init: Vec<f64> = vals(d, jd_get(d, node, "init"));
+    val lr: f64 = mlo_f64_of(d, jd_get(d, node, "lr"));
+    val gi: i64 = mlo_int_of(d, jd_get(d, node, "growth_interval"));
+    var s: GradScaler = grad_scaler_with(65536.0, 2.0, 0.5, gi);
+    var m: AmpMaster = amp_master_new(AMP_F16, &init);
+    var opt: Optimizer = sgd(lr, 0.0, 0.0, 0.0, false);
+    val ex: MlTol = mlo_tol_exact();
+    val steps: Vec<i64> = jd_children(d, jd_get(d, node, "steps"));
+    var i: i64 = 0;
+    while i < steps.len() {
+        val st: i64 = steps.get(i);
+        val id: str = "scaler/step" + int_to_str(i);
+        mlo_check_bits(r, id + "/scale_before", s.scale, mlo_bits_of(d, jd_get(d, st, "scale_before")), &ex);
+        val raw: Vec<f64> = vals(d, jd_get(d, st, "grad"));
+        var g: Vec<f64> = Vec::new();
+        var j: i64 = 0;
+        while j < raw.len() {
+            g.push(gs_scale_value(&s, raw.get(j)));
+            j = j + 1;
+        }
+        val stepped: bool = gs_step(&mut s, &mut m, &mut opt, &g);
+        gs_update(&mut s);
+        val want_step: bool = jd_bool(d, jd_get(d, st, "stepped"), false);
+        if stepped == want_step {
+            mlo_ok(r);
+        } else {
+            mlo_bad(r, id + "/stepped", f"{stepped}", f"{want_step}");
+        }
+        mlo_check_bits(r, id + "/scale", s.scale, mlo_bits_of(d, jd_get(d, st, "scale")), &ex);
+        mlo_check_int(r, id + "/tracker", s.growth_tracker, mlo_int_of(d, jd_get(d, st, "tracker")));
+        check_list(r, id + "/p", &m.master, &vals(d, jd_get(d, st, "p")));
+        // the low copy follows the master
+        check_list(r, id + "/low", &m.low, &amp_round_vec(AMP_F16, &m.master));
+        i = i + 1;
+    }
+}
+
+fn check_scaler_default(r: &mut MlReport, d: &JsonDoc) {
+    val node: i64 = jd_get(d, jd_root(d), "scaler_default");
+    val ex: MlTol = mlo_tol_exact();
+    var s: GradScaler = grad_scaler();
+    mlo_check_bits(r, "scaler/default/init", s.scale, mlo_bits_of(d, jd_get(d, node, "init")), &ex);
+    var i: i64 = 0;
+    while i < 2000 {
+        var g: Vec<f64> = Vec::new();
+        g.push(gs_scale_value(&s, 0.5));
+        gs_unscale(&mut s, &mut g);
+        gs_update(&mut s);
+        if i == 1998 {
+            mlo_check_bits(r, "scaler/default/scale_1999", s.scale, mlo_bits_of(d, jd_get(d, node, "scale_1999")), &ex);
+            mlo_check_int(r, "scaler/default/tracker_1999", s.growth_tracker, mlo_int_of(d, jd_get(d, node, "tracker_1999")));
+        }
+        i = i + 1;
+    }
+    mlo_check_bits(r, "scaler/default/scale_2000", s.scale, mlo_bits_of(d, jd_get(d, node, "scale_2000")), &ex);
+    mlo_check_int(r, "scaler/default/tracker_2000", s.growth_tracker, mlo_int_of(d, jd_get(d, node, "tracker_2000")));
+}
+
+fn check_policy(r: &mut MlReport, d: &JsonDoc) {
+    val node: i64 = jd_get(d, jd_root(d), "policy");
+    var j: i64 = 0;
+    while j < 2 {
+        var kind: i64 = AMP_BF16;
+        var key: str = "bf16";
+        if j == 1 {
+            kind = AMP_F16;
+            key = "f16";
+        }
+        val pn: i64 = jd_get(d, node, key);
+        var p: AmpPolicy = amp_policy(kind);
+        mlo_check_int(r, "policy/" + key + "/off", amp_op_type(&p, AMP_OP_MATMUL), AMP_KEEP);
+        amp_autocast_enter(&mut p, true);
+        val wm: i64 = mlo_int_of(d, jd_get(d, pn, "matmul"));
+        val wl: i64 = mlo_int_of(d, jd_get(d, pn, "loss"));
+        mlo_check_int(r, "policy/" + key + "/matmul", amp_op_type(&p, AMP_OP_MATMUL), wm);
+        mlo_check_int(r, "policy/" + key + "/linear", amp_op_type(&p, AMP_OP_LINEAR), wm);
+        mlo_check_int(r, "policy/" + key + "/bmm", amp_op_type(&p, AMP_OP_BMM), wm);
+        mlo_check_int(r, "policy/" + key + "/loss", amp_op_type(&p, AMP_OP_LOSS), wl);
+        // a nested scope that turns autocast off, then back
+        amp_autocast_enter(&mut p, false);
+        mlo_check_int(r, "policy/" + key + "/nested_off", amp_op_type(&p, AMP_OP_MATMUL), AMP_KEEP);
+        amp_autocast_exit(&mut p);
+        mlo_check_int(r, "policy/" + key + "/nested_back", amp_op_type(&p, AMP_OP_MATMUL), wm);
+        amp_autocast_exit(&mut p);
+        // amp_cast_for: 0.1 as the matmul takes it, and as softmax takes it
+        var x: Vec<f64> = Vec::new();
+        x.push(0.1);
+        amp_autocast_enter(&mut p, true);
+        val ex: MlTol = mlo_tol_exact();
+        mlo_check_f64(r, "policy/" + key + "/cast_matmul", amp_cast_for(&p, AMP_OP_MATMUL, &x).get(0), amp_round(kind, 0.1), &ex);
+        mlo_check_f64(r, "policy/" + key + "/cast_softmax", amp_cast_for(&p, AMP_OP_SOFTMAX, &x).get(0), amp_r32(0.1), &ex);
+        mlo_check_f64(r, "policy/" + key + "/cast_relu", amp_cast_for(&p, AMP_OP_ELEMENTWISE, &x).get(0), 0.1, &ex);
+        amp_autocast_exit(&mut p);
+        // the closure form
+        val got: f64 = autocast(&mut p, fn(q: &AmpPolicy) -> f64 {
+            return amp_op_type(q, AMP_OP_LINEAR) as f64;
+        });
+        mlo_check_f64(r, "policy/" + key + "/closure", got, wm as f64, &ex);
+        mlo_check_int(r, "policy/" + key + "/closure_after", amp_op_type(&p, AMP_OP_LINEAR), AMP_KEEP);
+        j = j + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("amp");
+    val d: JsonDoc = mlo_open(&mut r, "amp");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = mlo_id(&d, c);
+        if jd_has(&d, c, "x") && jd_has(&d, c, "nan") {
+            check_round(&mut r, &d, c, id);
+        } else if jd_has(&d, c, "a") {
+            check_matmul(&mut r, &d, c, id);
+        } else if jd_has(&d, c, "w") {
+            check_linear(&mut r, &d, c, id);
+        } else {
+            mlo_bad(&mut r, id, "an unknown case", "round, matmul or linear");
+        }
+        i = i + 1;
+    }
+    check_scaler(&mut r, &d);
+    check_scaler_default(&mut r, &d);
+    check_policy(&mut r, &d);
+    return mlo_finish(&r);
+}

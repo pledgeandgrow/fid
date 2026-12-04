@@ -1,0 +1,44 @@
+// compiler-roadmap CN91: module mmap (anonymous mappings, byte and
+// little-endian word access, strings, a missing file), which no test
+// imported. `fid run` has no p_mmap_* (the interpreter has no address
+// space to map), so the compiled backends check this block.
+//@ backends: ccompile,emit,nat
+// Expected output:
+// anon true 4096
+// zero 0 0
+// byte 200 0 0
+// u32 16909060 4 1
+// u64 1234605616436508552
+// str hey 3 [104, 101, 121]
+// write 2 7 8 | 0
+// file false
+// closed false 0
+use mmap;
+
+fn main() -> i64 {
+    var m: Mmap = mmap_anon(4096);
+    println("anon " + (if mmap_ok(m) { "true" } else { "false" }) + " " + int_to_str(m.len));
+    println("zero " + int_to_str(mmap_get(m, 10)) + " " + int_to_str(mmap_get(m, 4095)));
+    mmap_set(m, 10, 200);
+    // out of range: ignored on write, 0 on read
+    mmap_set(m, 5000, 1);
+    println("byte " + int_to_str(mmap_get(m, 10)) + " " + int_to_str(mmap_get(m, 5000)) + " " + int_to_str(mmap_get(m, -1)));
+    mmap_set_u32(m, 0, 0x01020304);
+    println("u32 " + int_to_str(mmap_get_u32(m, 0)) + " " + int_to_str(mmap_get(m, 0)) + " " + int_to_str(mmap_get(m, 3)));
+    mmap_set_u64(m, 16, 0x1122334455667788);
+    println("u64 " + int_to_str(mmap_get_u64(m, 16)));
+    val n: i64 = mmap_write_str(m, 100, "hey");
+    val r: Vec = mmap_read(m, 100, 3);
+    println("str " + mmap_slice(m, 100, 3) + " " + int_to_str(n) + " [" + int_to_str(r.get(0)) + ", " + int_to_str(r.get(1)) + ", " + int_to_str(r.get(2)) + "]");
+    var d: Vec = Vec::new();
+    d.push(7);
+    d.push(8);
+    d.push(9);
+    // only two bytes fit before the end
+    println("write " + int_to_str(mmap_write(m, 4094, d)) + " " + int_to_str(mmap_get(m, 4094)) + " " + int_to_str(mmap_get(m, 4095)) + " | " + int_to_str(mmap_flush(m) * 0));
+    val missing: Mmap = mmap_file("no_such_dir_cn91/none.bin");
+    println("file " + (if mmap_ok(missing) { "true" } else { "false" }));
+    mmap_close(&mut m);
+    println("closed " + (if mmap_ok(m) { "true" } else { "false" }) + " " + int_to_str(m.len));
+    return 0;
+}

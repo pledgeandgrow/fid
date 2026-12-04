@@ -2555,6 +2555,10 @@ pub struct IrModule {
     // String -> position in string_constants + 1
     pub str_index: i64,
     pub extern_functions: Vec<StringVecIrType>,
+    // FC31: name -> first position in extern_functions + 1, caught up on
+    // demand over extern_functions[0..extern_indexed) (IrModule_extern_pos)
+    pub extern_index: i64,
+    pub extern_indexed: i64,
     pub function_effects: Vec<StringEffectSetEntry>,
     // SP10: name -> position in function_effects + 1; filled lazily by
     // IrModule_effects_pos
@@ -2702,7 +2706,7 @@ pub enum OptGlobalLookup {
 
 pub fn IrModule_new() -> IrModule {
     return IrModule {
-        functions: Vec::new(), fn_index: HashMap_new(), struct_layouts: Vec::new(), struct_index: HashMap_new(), string_constants: Vec::new(), str_index: HashMap_new(), extern_functions: Vec::new(), function_effects: Vec::new(), effects_index: HashMap_new(), extern_decls: Vec::new(), c_callbacks: Vec::new(), trait_methods: Vec::new(), trait_impls: Vec::new(), linear_structs: Vec::new(), globals: Vec::new(), global_index: HashMap_new(),
+        functions: Vec::new(), fn_index: HashMap_new(), struct_layouts: Vec::new(), struct_index: HashMap_new(), string_constants: Vec::new(), str_index: HashMap_new(), extern_functions: Vec::new(), extern_index: 0, extern_indexed: 0, function_effects: Vec::new(), effects_index: HashMap_new(), extern_decls: Vec::new(), c_callbacks: Vec::new(), trait_methods: Vec::new(), trait_impls: Vec::new(), linear_structs: Vec::new(), globals: Vec::new(), global_index: HashMap_new(),
     };
 }
 
@@ -2769,8 +2773,53 @@ pub fn IrModule_intern_string(self: &mut IrModule, s: str) -> str {
     return label;
 }
 
+/// FC31: a runtime builtin is declared once: a second declaration of a
+/// name the module already has is dropped (every lookup takes the first:
+/// the interpreter, lowering's extern_index, the C generator).
 pub fn IrModule_add_extern(self: &mut IrModule, name: str, params: Vec<IrType>, ret: IrType) {
+    if IrModule_extern_pos(self, name) >= 0 {
+        return;
+    }
     self.extern_functions.push(StringVecIrType_new(name, params, ret));
+}
+
+/// FC31: the first position of extern `name`, or -1. The index catches up
+/// with what was pushed since; a position that no longer holds the name (the
+/// list replaced wholesale) falls back to the scan.
+pub fn IrModule_extern_pos(self: &mut IrModule, name: str) -> i64 {
+    val n: i64 = self.extern_functions.len();
+    if self.extern_index == 0 || self.extern_indexed > n {
+        if self.extern_index == 0 {
+            self.extern_index = HashMap_new();
+        } else {
+            HashMap_clear(self.extern_index);
+        }
+        self.extern_indexed = 0;
+    }
+    while self.extern_indexed < n {
+        val en: str = self.extern_functions.get(self.extern_indexed).name;
+        if !HashMap_contains(self.extern_index, en) {
+            HashMap_insert(self.extern_index, en, self.extern_indexed + 1);
+        }
+        self.extern_indexed = self.extern_indexed + 1;
+    }
+    val at: i64 = HashMap_get(self.extern_index, name) - 1;
+    if at >= 0 && at < n && self.extern_functions.get(at).name == name {
+        return at;
+    }
+    if at < 0 {
+        // not in the index: not pushed since it was built (a list replaced
+        // wholesale may then hold it twice; lookups take the first)
+        return -1;
+    }
+    var i: i64 = 0;
+    while i < n {
+        if self.extern_functions.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
 }
 
 pub fn IrModule_type_size(self: &IrModule, ty: IrType) -> i64 {

@@ -676,7 +676,7 @@ unmangled (`len` instead of `Vec_len`).
 
 ### 2.5 ~~Fides lowerer gaps 1-5~~ RESOLVED (session 3)
 
-All 5 gaps ported to the Fides lowerer. See `docs/roadmap/roadmap.md` § Self-Host Details
+All 5 gaps ported to the Fides lowerer. See `docs/roadmap/done/roadmap.md` § Self-Host Details
 for details.
 
 ### 2.6 ~~Dangling SRET alloca for enum returns~~ RESOLVED (session 3)
@@ -1108,6 +1108,13 @@ Fides self-hosted compiler.
 1767, 1772, 1833, 1838.
 
 **Fix:** Add `IrType::I128`/`U128` support or reject 128-bit types with an error.
+
+**Status (Dec 4, FC28):** rejected. The parser (`parse_type_base`, `read_type_name`) gives E020 "the type `u128` is not supported yet" for any written `i128`/`u128` type, so nothing is narrowed any more; tests `test_fc28_i128_rejected_fail.fd`, `test_fc28_i128_cast_rejected_fail.fd`, conformance `s3_1_type_{i128,u128}_{rejected,holds}.fd`. A real 128-bit type is still to do (stdlib `wide.fd` W128 meanwhile).
+
+**Dec 4:** still open (the map is in `compiler/ir.fd` now, `Type::I128 =>
+IrType::I64`; miscompile log D20). The chosen design is proposal 0010:
+lower a 128-bit value to a two-word struct and each operator to a call
+into core, with the runtime written as `stdlib/wide.fd` (not yet built).
 
 #### 2c.11 `opt.fd:221` — `is_lto_mode()` hardcoded false
 

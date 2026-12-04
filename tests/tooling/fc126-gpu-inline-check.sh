@@ -38,7 +38,7 @@ fi
 F=tests/tooling/fc126_float_kernel.fd
 for t in ptx spirv; do
   if "$FID" gpu "$F" --target "$t" -o "$W/f.$t" > /dev/null 2> "$W/f.err"; then
-    echo "FAIL $t: a kernel with float arithmetic was accepted"; fail=1
+    echo "FAIL $t: a kernel with an untranslated println was accepted"; fail=1
   elif grep -q "error: fid gpu: .* no .* translation" "$W/f.err"; then
     echo "ok   $t: untranslated instructions stop the command"
   else

@@ -1,5 +1,8 @@
 # End Roadmap — Final-Gate Goals
 
+> Finished goals (1) were moved on Dec 4 2026, unchanged and with their IDs,
+> to [done/end-roadmap.md](done/end-roadmap.md). This file keeps the open and partly done ones.
+
 > Goals moved here on Nov 22 because they are best done at the very end,
 > once the compiler and stdlib stop changing: release cadence and LTS
 > machinery, crater-style builds, soak tests, CI slowdown gates, docs and
@@ -62,6 +65,18 @@
       stays for a local build. Left: proven on a real release; Authenticode
       signing of the installer needs a certificate (installer/build-installer.sh
       `FIDES_SIGN_PFX`).
+      Alias CN8 (cons-roadmap.md, was [ ]), merged here Dec 4 2026. Its entry, as it was:
+        CN8. Signed, checkable downloads (M).
+        Today: ST10: `SHA256SUMS` and a Sigstore attestation are written into
+        `release.yml` and were never produced on a real release; there is no
+        Authenticode certificate. BG366 (installer), BG323 (`.fd`
+        association) and BG485 (the Linux archive ships no docs) are partly
+        done. ST4, ST5 and ST6 wait for a dated release, an LTS release and
+        a public project to build.
+        Done when: one release carries `SHA256SUMS` and an attestation that
+        `gh attestation verify` accepts; the Linux archive carries the docs;
+        BG366, BG323 and BG485 close; status.md says in one line that the
+        installer is unsigned, or it is signed; ST10 closes.
 
 **Acceptance:** two years of releases with no unannounced break.
 
@@ -129,6 +144,15 @@ in memory. This track is where most of the speed is.
       column 0 only); doctest.py's failure line is the first `[build]`
       line rather than the error.
       examples (`scribe` renders docs only).
+      Alias CN86 (cons-roadmap.md, was [ ]), merged here Dec 4 2026. Its entry, as it was:
+        CN86. Every example in the documentation runs (M). Part of SL19.
+        Today: CI's doc-examples step is red on recent runs. SL19 is partly
+        done: `quic.fd` has 0 examples, `fs.fd` 1, about 6,000 public items
+        in all; `tools/doctest` runs the `/// Example:` blocks.
+        Done when: every fenced Fides block in README.md, `docs/guides`,
+        `docs/reference` and the book compiles with the release compiler,
+        and each block with a stated output prints it; the step is green in
+        CI; SL19 covers the 50 most used modules.
 
 - [~] VF16. Week-long soak tests of a service under load, with flat memory (release
       I6 is 24 hours) (M).
@@ -186,55 +210,499 @@ in memory. This track is where most of the speed is.
       a 24-hour run and a rerun with the release compiler of this tree.
       Keep partial.
 
-- [x] N9. Source-level debugging of native Windows builds: line tables a standard
-      debugger can read (L).
-      Done: `fidesc emit -g` writes DWARF v4 sections (`.debug_line` etc.) into
-      the PE with per-instruction line tables; `ccompile -g` annotates generated
-      C with `#line` to `.fd` sources. Left: same emission in the self-hosted
-      `fid` (compiler/*.fd), variable DIEs, verify with gdb/lldb/VS debugger.
-      Checked Nov 15: `fid` writes `.debug_line` (DWARF 4) on the three Linux
-      targets (compiler/nat_enc.fd nat_debug_line; competitive TL5). For
-      Windows, still left in the backend's files: CodeView/PDB or DWARF from
-      pe_ir, `#line` in compiler/codegen_c.fd's C, variable locations.
-      Nov 16 (not run yet): pe_ir writes DWARF 4 (.debug_abbrev,
-      .debug_info, .debug_line) into the PE of `fid emit --debug`/`-g`
-      for the input file's functions: gdb and lldb on Windows read it
-      (llvm DB3; scripts/pe-dwarf-check.py). Left: a PDB for the Visual
-      Studio debugger and WinDbg, variable locations (llvm DB4), checking
-      it in gdb/lldb on a Windows host.
-      Nov 16: `fid ccompile -g` writes `#line` to the .fd source and builds
-      with -g (competitive TL5), so gdb/lldb on a C build shows .fd lines;
-      a panic also prints the failing frame's values (complaint CE8). Left:
-      pe_ir's CodeView/PDB, variable locations, a check with a debugger.
-      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
-      partly — pe_dbg_vars_check.sh: 9 passed, 3 failed. --debug builds
-      are right (DWARF decoded, pe-dwarf-check, a scripted debugger run
-      reads 25 of 25 values, with steps and function breakpoints), and -g
-      output and its pe-dwarf-check pass; objdump in WSL reads the
-      sections with no warning (the script's own objdump step fails on a
-      Git Bash path). Left: -g (optimized) shows wrong values for main's
-      locals (total = 0, want 45), and inlined functions' lines have no
-      rows; with FID_PE_DEBUG_RA=1 parameters show as optimized out; no
-      gdb/lldb session (not installed).
-      Nov 21 (c082ee6, 2g.104): `emit -g` reads only the instructions in a function's blocks (peir_dbg_live) — an inst the optimizer detached showed stale slots for main's locals; FID_PE_DEBUG_RA=1 keeps parameters in their slots.
-      Nov 21 evening: the PDB leftover is covered — compiler/pdb.fd writes
-      a PDB for `emit -g` on the pe_ir and --nat paths (llvm DB3, marked
-      done today). Variable locations in optimized builds and a real
-      gdb/lldb/WinDbg session stay open.
-      Done Nov 29 (the rest moved to cons-roadmap CN88, as decided Nov 29).
-      With the fid built from the tree (build/cn-surface/fid-cn4.exe)
-      tests/nattools/pe_dbg_vars_check.sh passes 20 of 20: `--debug` reads 25
-      of 25 values; `-g` reads 2 of 22 and none wrong (it showed wrong values
-      before); FID_PE_DEBUG_RA=1 reads 14 of 25, none wrong; gdb breaks, steps
-      and prints the locals of a --debug build, and on the -g build breaks at
-      line 29 of the inlined scale with a backtrace naming it; llvm-dwarfdump
-      --verify passes. lldb is not installed. Left, in CN88: more variables
-      visible in optimized builds.
-
 ## From roadmap.md
 
-- [~] Real hardware testing (QEMU ARM64, QEMU RISC-V, real UEFI firmware)
-  Nov 22: QEMU ARM64/RISC-V/x86-64 and OVMF UEFI all work (release F8/G1);
-  real boards and real UEFI firmware need hardware CI runners (competitive PL3/PL5).
-  — QEMU ARM64 and RISC-V done (release F8), x86-64 bare images under qemu-system-x86_64 (release G1). UEFI images (above) boot under OVMF in QEMU (`tests/uefi/run.sh`). Left: real boards (competitive PL3, PL5) and real UEFI firmware (not tried).
+- [>] Real hardware testing (QEMU ARM64, QEMU RISC-V, real UEFI firmware) → merged into CN15 (cons-roadmap.md), Dec 4 2026; its text is kept there.
 
+## Moved here on Dec 4 2026 from competitive-roadmap.md
+
+> These goals kept their IDs and their whole text; competitive-roadmap.md keeps a `[>]` line for each.
+
+### Track BM — Measure honestly (competitive)
+
+- [~] BM5. Service benchmarks in the TechEmpower style: plaintext, JSON, database,
+      with the client on a separate machine (M).
+      Nov 22: the suite exists — bench/service/ (plaintext, json, db,
+      queries; Fides native and through C, Go, Node; load client wrk or
+      load.py; `serve`/`load` split for a client on another machine over
+      HOST/PORT). Verified locally: scripts/service-bench-check.sh PASS
+      (selftests agree; fides-c, go and node answered every test right,
+      2 s each: plaintext/json/db/queries ~33k/30k/29k/20k req/s for
+      fides-c on a busy Windows machine). Separate-machine client
+      verified Nov 22: load.py in WSL drove the Windows fides-c server
+      over TCP — plaintext/json/db/queries
+      17.8k/24.4k/14.9k/15.9k req/s, every reply checked. Weekly CI step
+      exists (verify-weekly.yml under wrk on Linux) but has no run yet.
+      Left: a real database server (the documented deviation — the
+      World table is in memory) and native fides on Windows (pe_ir
+      lacks p_signal_check/p_signal_register).
+- [~] BM6. Compile-speed benchmarks: hello world, 10k, 100k and 1M lines, clean and
+      one-line change (M).
+      Done (Nov 15): `bench/compile-speed.sh` with `bench/gen_lines.py` (the
+      same program of N lines in Fides, Rust, Go, C++ and Zig, every
+      function reachable): `fid check`, Fides native and through C, and each
+      rival in debug mode, clean and after a one-line change; `SIZES` up to
+      1M; weekly on Linux (hello, 10k, 100k). Left: a recorded run, the 1M
+      size measured. Nov 17: 1M measured in part (docs/benchmarks.md): fid
+      check 3422 s, rivals 82-185 s, the native build stopped after 5.5 h;
+      through C and the change row not run.
+- [~] BM8. Runs on Windows and Linux, on a quiet machine, several runs, with spread
+      reported (M).
+      Done (Nov 15): run.sh gives the spread of the runs beside each best
+      time and the load average before and after; on Linux "Fides native"
+      is the machine layer (`--target x86_64-linux`; it was the C path
+      there); `.github/workflows/verify-weekly.yml` runs every set on Linux,
+      best of 5, tables kept as artifacts. Left: a quiet-machine Windows run
+      and the first Linux run, published.
+
+### Track ST — Stability and process (competitive)
+
+- [~] AD3. `fides-os` as a standing test of bare-metal work (release G4) (M).
+      Nov 22 audit: mostly done — bare-metal.yml's fides-os job (weekly
+      + dispatch) + scripts/fides-os-boot.sh + the Nov 17 boot doc exist;
+      the standing test works as designed (the first dispatch reported
+      drift correctly). Precise gap (external): pledgeandgrow/fides-os
+      @main no longer compiles against current fid (fat32/proc/p_malloc
+      signatures) — a green run waits on that repo catching up.
+      Nov 17: scripts/fides-os-boot.sh boots minimal, shell (banner,
+      command list, prompt) and shell-input (echo and mem typed through
+      the PS/2 keyboard via QEMU sendkey, timer ticking); bare-metal.yml
+      fides-os job on push, PR and weekly, its stage-0 step scoped to what
+      building fid reads (FROM=compiler/main.fd); 3/3 locally
+      (docs/verification/fides-os-boot-2026-11-17.md). The 4 `guard`
+      statements in compiler/ that stopped stage 0 are renamed
+      (`FROM=compiler/main.fd scripts/stage0-names-check.sh`: PASS, Nov 18).
+      Nov 22: in CI the fides-os job is correctly skipped on push events
+      (weekly/dispatch only). The `qemu` job is green again (bare tests
+      build — run 44974093228). The fides-os job ran for the first time
+      on dispatch run 44974711969 and correctly reported fides-os's own
+      drift: pledgeandgrow/fides-os@main no longer compiles against this
+      fid — vfs fat32_read_file/fat32_create_file signature changes,
+      sched proc_set_priority/PROC_ZOMBIE/PROC_STOPPED/SIGKILL gone, and
+      new `p_malloc needs unsafe` safety errors. The standing test works
+      as designed; a green run now waits on fides-os catching up to the
+      current compiler (work in that repo), plus FIDES_OS_TOKEN if it is
+      private.
+- [~] AD4. Every internal tool that can be in Fides is (M).
+      Nov 22 audit: mostly done — 12 tools/*.fd; ported per
+      docs/reference/internal-tools.md: release_notes, release_checksums,
+      macho_check, fuzz_triage, doctest + ark/scribe/veil (+ the installer
+      flip, AD1). Precise gaps: doctest.fd differs from doctest.py in
+      --emit mode (no "native:" summary line, 2/3 differ), and ~20
+      drivers remain (scripts/fuzz/*, scripts/verify/*, enc-oracle,
+      tests/harness.rs, verify.sh family).
+      Done (Nov 15): `docs/reference/internal-tools.md` lists every script and tool
+      and what keeps it out of Fides. Ported, with the same output as the
+      originals (kept): `tools/release_notes.fd` (scripts/release-notes.py)
+      and `tools/release_checksums.fd` (scripts/release-checksums.sh); Nov 16,
+      `tools/macho_check.fd` (scripts/macho-check.py) and
+      `tools/fuzz_triage.fd` (scripts/fuzz/triage.py). Left:
+      most drivers need a process API with timeouts, kill and parallel
+      children; the
+      shipped ark, scribe and veil are still the Rust ones (AD1).
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      partly — the process API with time limits (stdlib/process.fd
+      process_spawn, process_wait with a timeout, process_run_argv) is
+      there: test_process_spawn matches its 13 lines on run, ccompile,
+      pe_ir, --nat and x86_64-linux (WSL). Left: the doctest driver port
+      fails tests/tools/doctest/check.sh (1 same, 2 differ: in --emit mode
+      tools/doctest.fd lacks scripts/doctest.py's 'native: ...' summary
+      line); only 2 of about 25 drivers are ported; the shipped ark, scribe
+      and veil are still Rust; WASI and macOS not run.
+      Nov 24: the check is clean — tools/doctest.fd tracks each native
+      example's build route (emit, or the C-route fallback with emit's
+      error) and prints the 'native: N built by emit, M by the C route
+      after emit failed' summary, '  C ROUTE' lines and the verbose
+      '(native, <route>)' tag, like doctest.py. check.sh: 3 same, 0
+      differ. Nov 25: scripts/verify/cov_instrument.py is ported as
+      tools/cov_instrument.fd and tests/tools/cov_instrument/check.sh
+      passes against Python — plain generated C, line-marked C, #line
+      form, sparse-#line form, --self-test and the missing-argument exit:
+      6 same, 0 differ. Left of the audit: the remaining drivers to port;
+      the shipped ark/scribe/veil are still Rust until a release rebuild.
+      Nov 25 evening: 25 more ports, each with a tests/tools/<name>/check.sh
+      that runs the original and the port with the same arguments and
+      compares stdout, exit status and the files written (all pass, built
+      with `fid ccompile`; docs/reference/internal-tools.md has a paragraph
+      per tool). Gate and verify: expect, leak_check, stale_cache_test,
+      rules_smt, compile_gate (+ bench compile-check), me_measure,
+      nat_gate, pass_matrix, variants, coverage, chaos, soak, interleave,
+      enc_oracle, gen_brotli_dict. Fuzzing: fuzz_gen (802 programs
+      byte-identical; tools/py_random.fd is CPython's MT19937, so a seed
+      names the same program), fuzz_vs_c, fuzz_frontend, fuzz_parsers,
+      reduce, fuzz_nightly. Target runners: cross_test, wasm_test,
+      bare_qemu_test, sanitize. Left: tools/fuzz_triage.fd predates
+      triage.py's Nov 19 changes (majority result without a .want, the
+      "environment?" group, M24/M25 hints), so fuzz_nightly's check is 1
+      same, 1 differ; `--gen` in variants and coverage; the lanes this
+      Windows machine cannot run (qemu-user, WSL, QEMU boots, ASan/TSan,
+      the @cfg(unix) code of chaos/soak/interleave); clean-bootstrap,
+      build-variant, repro, verify.sh/verify-selfhost.sh, tests/harness.rs
+      and bench/run.sh, which internal-tools.md lists as not ported and
+      why. Eight tools reach getcwd, local time, sockets or affinity
+      through their own extern "C" blocks (no stdlib call yet), so they
+      build with ccompile, not `fid run`.
+      Dec 4 (written, not built or run): tools/fuzz_triage.fd has
+      triage.py's Nov 19 changes: a seed without a .want is compared with
+      the majority of its backends (else the most common finished result,
+      else run's), machine-side failures (timeout, out of memory, a C
+      compiler that could not start) are grouped as "environment?" and
+      listed at the end, the M24/M25 and q4/q8 hints, addresses as 0x in
+      the stderr key line, "want"/"expected" in place of "C". Left:
+      tests/tools/fuzz_nightly/check.sh (1 same, 1 differ before) to
+      show 2 same.
+
+## Moved here on Dec 4 2026 from release-roadmap.md
+
+> These goals kept their IDs and their whole text; release-roadmap.md keeps a `[>]` line for each.
+
+### Track A — Release foundations (release)
+
+- [~] A4. The suite runs on the self-hosted compiler too, not only `fidesc` (M).
+      Done: `fidesc test --compiler release/fid.exe`. Nov 16: in CI weekly
+      (verify-weekly.yml `suite-fid`, Linux and Windows, normal and
+      expected-fail). Left: its first results; on every push it is too slow.
+      `tests/` parity is a local script today.
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      partly — the midend group's stage-0 part holds:
+      `scripts/stage0-names-check.sh` passes on its 14 files (and on all
+      494), and the frozen fidesc's `dump-ast` parses all 14 (ir_ser.fd
+      builds ExternDecl with ExternDecl_new). Left: A4 itself, the suite
+      run by fidesc's harness with fid as the compiler (normal and
+      expected-fail), still has no first result (not run: a multi-hour
+      job on a shared machine); the other groups' stage-0 blockers were
+      not checked.
+- [~] A11. `verify-selfhost.sh` baseline restored (S). Saved at 36/47 on all three
+      backends. Left: the 11 others are old debugging probes (`probe_*`, removed names,
+      the old `str` rule) or run the compiler inside the interpreter, which is slow.
+      Nov 18 (stage 0 of Nov 16): survey with `scripts/verify/selfhost-survey.sh`;
+      two stale tests fixed (test_mono, test_compiler), the others pass on the
+      working tree; the five slow in the interpreter are listed in
+      `tests/selfhost/interp-slow.txt` and get `LIMIT_SLOW` (1200 s) in
+      verify-selfhost.sh (docs/verification/a11-m7-lint-mixed-2026-11-18.md).
+      Left: with the final compiler, `LIMIT=1200 ./verify-selfhost.sh`, then
+      `--save` the baseline.
+
+### Track D — Native performance (release)
+
+- [~] D9. `emit` of hello world under 0.5 s: stop re-checking the stdlib on each
+      build, by caching its checked form (L).
+      Done Nov 4: core.fd is checked once per (compiler, core.fd) pair, a stamp
+      in the temp directory skips its bodies after. Hello-world timing not
+      re-measured.
+      Measured Nov 6: 3.2–3.7 s (front end 2.2 s, then lowering and codegen of
+      the whole stdlib). Left: the checked stdlib cached in a binary form
+      (competitive CS2) and lowering only what is reached.
+      Dec: `fid emit hello.fd` = 2.57 s on this machine (fid built from
+      this tree) — improved but still 5x the goal.
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      partly — `d9-emit-time-check.sh` (RUNS=3) passes: the cache key is
+      the executable's hash on a development build, and pruned and
+      unpruned emits match `fid run` on 5 programs. On a busy machine: a
+      fresh emit of hello 1.6 s, a rebuild after an edit 1.3 s, up to date
+      0.28 s. Left: the 0.5 s target (the lowered stdlib is not cached); a
+      RELEASE=1 build (the `src-` cache key); cross-test x86_64-windows and
+      x86_64-linux against FID_PE_PRUNE=0.
+      Nov 22: the lowered-IR cache was built out and measured, and stays
+      OFF by default. Best of 5 (loaded machine, -O2 fid, `emit --nat`):
+      plain hello 3403 ms warm vs 3321 no-cache, a `use vec` hello 3433 vs
+      3373 — replaying a lowered IrFunction costs about what lowering it
+      does (both build the same Vec/Inst objects), and the declaration
+      salt, the per-function AST keys and the rewrite of core's 11.4 MB IR
+      eat the rest. Landed while measuring: FID_IRCACHE=off/0/no/none/
+      false really turn it off (they were read as file paths),
+      FID_IRCACHE=auto picks <TEMP>/fid-irc[p]-<hash>.bin with pruned
+      (emit) and full (run/dump-c/ccompile) builds in separate files, a
+      per-entry check word (format ver 3) stops a torn or damaged file
+      from replaying silently wrong IR, FID_IRCACHE_STATS=1 counts
+      (tests/tooling/ircache-check.sh gates it). The 0.5 s target needs a
+      cheaper artifact than lowered IR, or a faster lower().
+      Alias SP3 (llvm-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
+        SP3. `fid emit` of hello world under 0.5 s, then under 0.1 s (release D9):
+        today the front end takes most of it (M).
+        Measured under competitive CS1: 631 ms with the binary stdlib and
+        the function cache warm (-O2 compiler; front end 138, lower 185,
+        mid-end 256, native 43 ms). Left: both targets; lowering and the
+        mid-end are now most of it.
+        Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+        partly — the whole mid-end works only on what main reaches (e-graph
+        functions on hello `--nat`: 152 of 834; a sample 58/54 same), but an
+        uncached `emit hello --time` takes 1.0–1.2 s on a loaded machine
+        (iropt ~180 ms, lowering ~270, native code ~300). The check script's
+        "4 ms" was a cache hit, and its hello expectation is wrong. Left:
+        0.5 s, then 0.1 s.
+        Nov 23 audit (fid-nov22.exe): 1761 ms total — front end 730
+        (typecheck 271, mono 340), lower 259, iropt 177, native code 503.
+        Both targets unmet.
+        Nov 27 gate (stopped part way; gcc -O2 builds of the Nov 25 and Nov 27 trees,
+        scratchpad fb3/fb4 fidg.exe, measured on the same machine):
+        `emit hello --no-cache`: total 891-1071 ms, wall 1057-1228 ms (before
+        997-1086 / 1322-1405); mono 37 -> 10-13 ms (mono.fd skips bodies it
+        cannot change), native code ~240 -> 170-205 ms; build/emit exit right
+        after the image is written (main.fd g_main_fast_exit, FID_NO_FAST_EXIT=1
+        off). Image identical with FID_MONO_FULL=1. Left: 0.5 s; lowering
+        (280-420 ms) and iropt (~200 ms) are most of it.
+      Alias CN33 (cons-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
+        CN33. Hello `emit` under 0.5 s (M). Finishes D9, CS1, SP3.
+        Today: 0.93 to 0.96 s on Nov 28 (loaded machine), 0.89 to 1.07 s
+        `--no-cache` in the Nov 27 entry of benchmarks.md; D9's Nov 27 note
+        puts about 0.6 s of a fresh emit inside the compiler's own timing
+        instrumentation. The targets are 0.5 s cold and 0.1 s warm.
+        Done when: `bench/compile-check.sh` and the D9 check pass on the
+        quiet machine: cold under 0.5 s, a second emit under 0.1 s; the
+        stage times are in this entry.
+        Dec 2: not met; measured (docs/perf/compile-speed-2026-12-02.md).
+        `FID=release/fid.exe tests/tooling/d9-emit-time-check.sh` (RUNS=5):
+        fresh emit of hello 684 ms (FAIL against 500), a rebuild after an
+        edit 626 ms, an up-to-date emit 79 ms (the "second emit" half holds).
+        Best stage times of that run: front end 114 ms (typecheck 50, stdlib
+        34, mono 6), lower 152, prune 10, iropt 192 (paramrange 75 of it on
+        an earlier run: the range analysis of every function that calls an
+        internal one, about 950 core functions for hello), native code 137,
+        write 1; about 80 ms of process start and exit outside them. This
+        work's changes do not touch hello's emit (a build with them, part -O1
+        part -O0, takes 713 to 765 ms against 656 to 670 ms for
+        release/fid.exe in the same minutes). Left: lowering and iropt
+        re-do the ~1,100 functions of core on every build (CS1's note: a
+        lowered-IR cache measured slower than lowering on Nov 22), and
+        paramrange could look only at the functions the build keeps.
+
+## Moved here on Dec 4 2026 from cons-roadmap.md
+
+> These goals kept their IDs and their whole text; cons-roadmap.md keeps a `[>]` line for each.
+
+### A. Truth first: bootstrap, CI, release (CN1–CN10) (cons)
+
+- [~] CN1. A stage 0 that builds the current source, on every host (M).
+      The pinned stage 0 (the `stage0` release: `fid-linux-x64` of Nov 22,
+      the five others of Nov 26 and 27) stops at `dump-c` on
+      `compiler/typechecker.fd:19789`,
+      `self.scope_linear_vars.get(si).len()`, with "no method 'len' on
+      struct 'LinearVarStack'":
+      `type LinearVarStack = Vec<LinearVar>` (`typechecker.fd:780`), an
+      alias nested in a `Vec`, in BG416's code (e1115799). `Build fid (one
+      stage)` dies there on Linux and on Windows. Not filed in any roadmap.
+      Two things, both: re-pin, and find why the Nov 21 compiler does not
+      resolve an alias nested in a `Vec` at a method call.
+      Today: `scripts/stage0-build-all.sh` cross-builds the six seeds
+      `scripts/stage0-fetch.sh` expects (`fid.exe`, `fid-windows-arm64.exe`,
+      `fid-linux-x64`, `fid-linux-arm64`, `fid-macos-x64`,
+      `fid-macos-arm64`); BG359 (after a pin update `bootstrap.sh` keeps the
+      old stage 0) is partly done.
+      Done when: the six hashes in `scripts/stage0.sha256` are those of a
+      new `stage0` release; in CI on Linux, Windows and macOS
+      `[1/3] release/stage0/fid dump-c compiler/main.fd` completes on the
+      commit that is HEAD when the pin is made; BG359 closes; this entry
+      says which fid built the seeds and links its fixpoint log.
+
+      Dec 2: partly done. Four of the six seeds were replaced on the
+      `stage0` release and their pins updated (`scripts/stage0.sha256`,
+      `scripts/fid-linux-x64.sha256`, `fid-linux-arm64.sha256`,
+      `fid-windows-arm64.exe.sha256`): `fid.exe` is the v0.8.8-unstable
+      release compiler (3-stage bootstrap, fixpoint checked, built Nov 30
+      from 187310fe+changes); the other three were cross-built from the
+      v0.8.8 tag (3146c3ce) with it (`ccompile --target` C, 256 MB-stack
+      wrapper, `split-c` 16, zig cc 0.16 -O1 -g0 units). Each runs: the
+      Linux x64 seed type-checks the Dec 1 tree under WSL in 29 s (`fid
+      check compiler/main.fd`: no errors), the Linux ARM64 seed runs under
+      qemu, `stage0-check.sh` passes locally with the new Windows pin. The
+      old seeds are kept in a local backup. Left: the two macOS seeds (the
+      Nov 27 ones still build the tree: the macOS Cross job reached
+      FIXPOINT OK on Dec 1); the CI check of the done-when on the commit
+      that carries the new pins (not pushed yet); the Nov 21 compiler's
+      alias-in-a-Vec gap is moot once no seed predates it. Re-seed with
+      each release from now on, so the seed is never older than the last
+      release.
+- [ ] CN3. Every workflow green on one commit (M).
+      Today: on e1115799 (Nov 28) `CI`, `Tier 1`, `Suite on every lane`,
+      `Bare metal`, `Pages` and `Editors` failed, and `Tier 2`, `Cross` and
+      `macOS native` had no result; only the `rust` job of `CI` passed.
+      The runs started on 95f10537 had no result when this was written.
+      PL2: 33 runs of `tier1.yml`, 0 success. PL3: 31 runs, 0 success. A3,
+      N1, N2, N4 and N11 are marked done with "Left: a green CI run". After
+      CN1 the steps known to be red are the formatter, the lint gate's
+      baseline and the doc examples (CN86, CN89); `gates` fails on
+      "Kill switches documented (RL19)" (CN17).
+      Done when: `gh run list` shows every workflow in `.github/workflows/`
+      green on one commit; the hash and the date are in this entry; PL2,
+      PL3, A3, N1, N2, N4 and N11 close by it.
+
+      Dec 1-2: every failing job of 53c6e0cf was traced to five causes:
+      `stage0-check.sh` checked every host's seed against the Windows pin
+      (fixed in the tree: per-host pin files); the seeds were too old to
+      type-check the tree (re-pinned, CN1); `stdlib/optim.fd` named a
+      variable `grad`, which fidesc cannot parse (renamed); `FID_NAT_OFF=
+      dbginl` was missing from kill-switches.md (added); the `macos` job of
+      `cross.yml` had no GNU `timeout` ("1560 did not build"; coreutils
+      step added). The rest of the red jobs followed from `fid` not
+      building. None of this is pushed yet; the next layer (suite failures,
+      runner memory) shows only once `fid` builds in CI.
+- [ ] CN4. The suite completes on every lane, with the release compiler (L).
+      Today: the whole bootstrap suite (2,433 programs) has completed only
+      on the interpreter: 1,897 of 1,983 on Nov 25. On `emit` and `--nat`,
+      2,011 of 2,056 (Nov 27), not the whole suite; the C lane has never
+      completed; on the v0.8.7 compiler it was not rerun (status.md). A4,
+      EV0 and RL2 stand; `scripts/suite-all.sh` exists and has no recorded
+      run.
+      Done when: one run of `scripts/suite-all.sh` on `run`, `ccompile`,
+      `emit` and `nat` with the release compiler finishes; every failure is
+      fixed, filed with an ID, or expected; the four counts are in this
+      entry and in status.md; A4 and EV0 close.
+- [~] CN5. A release says only what its artifacts show (S).
+      Today: the documents (95f10537, Nov 28) say v0.8.7-unstable comes
+      from a fixpoint-checked 3-stage release build and that `fid version`
+      prints `fid 0.8.7-unstable`. The tag is on e1115799; its release is
+      a draft holding one `SHA256SUMS.txt` and no binary; the Release
+      workflow's run on the tag was cancelled. On the dev machine
+      `release/fid.exe` is still the Nov 27 17:05 build, which
+      `scripts/release-fresh.sh` calls stale, and there is no
+      `Fid-Setup-0.8.7.exe`. Until that commit the six documents held 16
+      lines with `@@FIXBYTES@@` or `@@VERSIONLINE@@`, filled in by hand:
+      nothing in `release.yml` or `scripts/release-notes.py` checks a
+      token, a version or a freshness.
+      Done when: `release.yml` refuses to publish when the notes or the
+      documents they name hold `@@…@@`, when `fid version` of the
+      installer's `fid.exe` is not the tag, when `release-fresh.sh` fails
+      on that binary, or when the README's release link is not the newest
+      release; v0.8.7 is published with its installer and archives, or
+      this entry says why it was withdrawn; this entry links the release.
+      Nov 28 (in the tree): the refusals exist — scripts/release-gate.sh
+      (placeholders in the eight release documents and the generated
+      notes, the binary's first version line against the release's
+      version, the README's `releases/tag/<tag>` link) wired into
+      release.yml's windows and linux jobs after release-fresh and into
+      the publish job before the checksums; verified locally in both
+      directions (passes the tree as it is, refuses a wrong version and a
+      stale tag link). Not yet run by CI on a real release; the v0.8.7
+      publication question stands as written.
+
+      Dec 1 evidence: `bash scripts/release-gate.sh 0.8.8-unstable --fid release/fid.exe --tag v0.8.8-unstable` passes locally. GitHub now shows both v0.8.7-unstable and v0.8.8-unstable as public prereleases with a Windows installer and SHA256SUMS.txt, but no Linux/macOS archives; the v0.8.8 release notes name only the installer truthfully. Not done: the release workflow evidence is still bad/skipped for the missing artifacts, v0.8.7 has not been withdrawn or given its archives, and this entry cannot honestly link a complete release.
+
+      Dec 1 release-run inspection: GitHub run 46606521952 for v0.8.8-unstable failed before packaging because the pinned stage 0 could not compile the tagged typechecker (`LinearVarStack` method resolution). The current worktree's one-line typechecker compatibility change fixes that input: `release/stage0/fid.exe dump-c compiler/main.fd` now exits 0 on this machine (137 MB of C in build/cn1-probe/stage0.c). That removes the observed bootstrap-compatibility failure for a future tagged tree, but it does not repair the already published v0.8.8 release: Linux and macOS artifacts are still absent, and replacing/withdrawing published assets remains a maintainer decision.
+- [ ] CN7. The bootstrap from fidesc works, or is not offered (M).
+      Today: CB8 is open: a `fid` built by `fidesc` needs more than 16 GB
+      to self-compile (known-bugs 2g.79), so `bootstrap.sh` falls back to
+      `fidesc` only to fail later; part of the ownership lowering was
+      ported to `src/lower.rs` on Nov 21 and the wall was not re-measured.
+      Done when: either `RELEASE=1 ./scripts/bootstrap.sh` with no stage 0
+      pinned completes three stages on a 16 GB machine and the fixpoint
+      holds; or the README, AGENTS.md and stability.md say that the Rust
+      compiler no longer builds a working `fid` and `bootstrap.sh` stops
+      when no stage 0 is pinned instead of falling back. Either way CB8
+      closes, in the same commit.
+- [~] CN9. A clean clone builds `fid` with one command, in CI (M).
+      On three systems.
+      Today: the release bootstrap is run by hand. The local `release/`
+      holds eight differently named binaries (`fid.exe`, `fid-dev.exe`,
+      `fid-night.exe`, …), and AGENTS.md warns to check which stage 0 built
+      one before trusting or timing it.
+      Done when: a workflow checks the tag out into an empty directory,
+      runs only `RELEASE=1 ./scripts/bootstrap.sh`, and the binary passes
+      `scripts/release-fresh.sh`, `fid version` and the smoke test, on
+      ubuntu, windows and macos; the release has one binary per host and
+      nothing else.
+      Dec 4 (written, not run): .github/workflows/clean-clone.yml, on a v*
+      tag or by hand with any ref: checks out into an empty directory
+      (fails if release/, target/ or build/ exists), runs only `RELEASE=1
+      ./scripts/bootstrap.sh` (stage 0 fetched by stage0-fetch.sh), then
+      release-fresh.sh, `fid version`, hello on run and ccompile from a
+      directory with no stdlib, and fails if release/ holds anything but
+      the host's binary, its stamp and the stage-0 directory; ubuntu,
+      windows and macos. Wired in scripts/ci-wiring-check.sh. Left: a run
+      on all three (needs a push or a dispatch).
+
+### C. Generated-code speed (CN21–CN32) (cons)
+
+- [~] CN21. A quiet-machine scoreboard, kept current (S).
+      Today: the tables are Nov 17, on a machine with load average 8 to
+      44, spreads ±8% to ±136%. BM8 (quiet-machine runs) and BM10 (a
+      public page of results) are partly done. fib(40) on Nov 28 on a
+      loaded machine: Fides native 0.77 to 0.95 s, Rust 0.39 to 0.61 s.
+      Done when: `bench/run.sh` (the core, work and game sets) runs with
+      every other process stopped: spreads under 10%; benchmarks.md's first
+      table names the commit and the binary; `bench.yml` re-runs it on each
+      release and fails on a slowdown over 5% (BM9); BM8 and BM10 close.
+      Dec 4 (written; checked with fake result files only): bench/run.sh
+      runs each program RUNS times and reports the median and spread
+      ((slowest - fastest) / median, "!" over 10%; STAT=best for the old
+      cell); bench/quiet.sh samples how busy the CPU is (/proc/stat, the
+      Windows processor counter, top) before, between and after
+      programs, never while one is timed; QUIET=mark (default) marks a
+      busy run, QUIET=refuse will not start one and exits 3. Every run
+      writes bench/out/results-<set>.json (each run's time, the commit,
+      the fid binary's SHA-256 and `fid version`, toolchains, the quiet
+      samples). bench/compare.py fails on a Fides program more than 5%
+      slower beyond the larger spread, or newly wrong (BM9);
+      bench/scoreboard.py writes docs/benchmarks.md's new Scoreboard
+      section between marker comments, quiet runs only (BM10);
+      bench/quiet-run.sh runs the core, work and game sets in one
+      command. bench.yml gains a `scoreboard` job on v* tags (and a
+      dispatch input) that builds this and the previous tag's fid,
+      compares them per set and keeps the results as an artifact. Still
+      needed: a quiet-machine run of bench/quiet-run.sh on Windows and
+      Linux with every spread under 10% and its scoreboard written into
+      the page, a first run of the scoreboard job on a tag, a
+      ci-wiring-check.sh entry for it; then CN21, BM8 and BM10 close.
+
+### H. Developer experience (CN81–CN90) (cons)
+
+- [~] CN84. positioning.md and the feature tables say what is true (M).
+      And the README.
+      Today: positioning.md's header says its tables are the strategy of
+      Aug and Sep, then the tables follow: "Package manager: not yet",
+      "Debugger: no debugger", "Doc generator: not yet", "Package
+      registry: none", beside a paragraph saying that ark, `fid debug` and
+      scribe exist. The stable-1.0.0 gate text requires every guide and
+      feature table to match the compiler. AI100 covers its §6 only.
+      Done when: the comparison tables of positioning.md are regenerated
+      by a script from `docs/reference/features.md` and the compiler, or
+      removed with a link to status.md; CI fails when a table cell names a
+      feature that has no test; AI100's non-ML rows and VF10's D24 close.
+      Dec 4 (written; the script's check run): scripts/feature-tables.py
+      regenerates the Fides column of 16 comparison tables in
+      docs/reference/positioning.md (the 7 "What Fides Doesn't Do"
+      tables and the C, Rust and Zig Developer Experience, Ecosystem and
+      Platform Support tables, between `<!-- feature-table: ID -->`
+      markers) from the new docs/reference/features.json, where each of
+      130 features names its evidence (a test path, a `fid`/`ark`
+      command found in main.fd/ark.fd, a stdlib module, a builtin, an
+      LSP method); `--check` fails when a ✅/⚠️ cell names no test, when
+      evidence does not resolve, or when the tables differ from the
+      JSON, and passes now (229 rows); `--report` lists the 19 tables
+      not generated. The stale rows were corrected against the tree:
+      ark, `fid debug` with DWARF/PDB, `fid doc`/scribe, the registry (a
+      git index, ⚠️), fuzzing, PGO, LSP rename and code actions,
+      workspaces, feature flags and the stdlib rows; hot reload and
+      `persist` became ❌ (`fid watch` only re-runs a command), async "no
+      coloring" ⚠️. The header's `fid watch` line, the tooling verdicts
+      and the README's line count (about 400K, from counts.md) were
+      fixed by hand; Developer velocity went from 9/10 to 7/10 (an
+      editorial call to confirm); §6 is left to AI100. Still needed: the
+      CI step `python3 scripts/feature-tables.py --check --report` in
+      ci.yml, a test for `fid watch`, and evidence for (or removal of)
+      the 19 head-to-head tables `--report` lists; then [x].
+
+### J. Ecosystem and the proof that the weaknesses are gone (CN96–CN100) (cons)
+
+- [~] CN97. Five examples a newcomer can read and run end to end (M).
+      Today: `examples/` has 12 programs; `tests/projects/` has 52
+      fixtures; there is no tour; the games need SDL2.
+      Done when: five programs in `examples/tour/` (a command-line tool,
+      an HTTP service with its test client, a file-format converter, a
+      small game with no external library, a program that uses effects,
+      capabilities and one safety annotation) each build with `fid emit`
+      on three systems, are tested in CI, are each under 300 lines, and
+      are the first five chapters of the book.
+      Dec 4 (written; run on `fid run` only): five tour programs in examples/tour/ (01_cli word counter with options, 02_http a notes service and its client on 127.0.0.1 port 0 in one program, 03_convert CSV to JSON and back, 04_game 2048 with a scripted demo and `--play`, 05_effects effects, a capability grant, `sandbox`, `@crashfree` and a user effect), each under 300 lines, stdlib only, with a deterministic demo and an `// Expected output:` block; examples/tour/README.md; scripts/tour-check.sh compares output on `run` and, with EMIT=1, on `fid emit` builds. With build/r11/fid.exe all five pass `fid check` and tour-check passes 5 of 5 on `run` (02_http goes through module world's test network there: `fid run` has no sockets). Still needed: the EMIT=1 run on Windows, Linux and macOS (02_http's socket path has never run natively), then the CI step `FID=release/fid${EXE} EMIT=1 bash scripts/tour-check.sh` in the three jobs, the book's first five chapters pointing to these programs, and the lint false positives (unused parameters of functions with declared effects, 05_effects); then [x].
+- [ ] CN100. The weaknesses are measured gone (S).
+      Today: the weaknesses this file answers were found by reading and by
+      hand on Nov 28. Nothing measures them again, so each can come back
+      unnoticed: a red CI, a stale stage 0, a noisy `fid run`, a slower
+      benchmark.
+      Done when: `scripts/cons-check.sh` prints one line per goal of this
+      file from live data: the colour of CI, `release-fresh.sh`, the
+      stage-0 check, what `fid run` prints on stderr, hello's `emit` time,
+      each benchmark ratio, the suite counts, the `@@…@@` lines in the
+      documents; it exits non-zero on any open one; it runs in
+      `verify-weekly.yml` and its output is on the website. This file
+      closes when it prints zero.

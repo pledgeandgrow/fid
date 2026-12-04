@@ -59,6 +59,7 @@ and `AGENTS.md` first when working on the compiler.
 | [reference/safety-rules.md](docs/reference/safety-rules.md) | The 21 safety rules (SR-1–SR-21), each traced to its negative test. |
 | [reference/memory-model.md](docs/reference/memory-model.md) | What one thread may see of another's writes (C++11 model, proposal 0003). |
 | [reference/optimizer-facts.md](docs/reference/optimizer-facts.md) | Language facts the optimizer uses, with the rule and test behind each (LF25). |
+| [reference/optimization.md](docs/reference/optimization.md) | Size, speed and debuggability: the build modes, what each gives up, panic traces, the switches that turn optimizations off (OM90). |
 | [reference/platforms.md](docs/reference/platforms.md) | Platforms by tier: what runs where and how it is tested. |
 | [reference/stability.md](docs/reference/stability.md) | Stability promise, releases, language-change rules. |
 | [reference/diagnostics.md](docs/reference/diagnostics.md) | The Exxx error codes; `fid` prints them (`error[E044]: ...`) for the errors it can classify. |
@@ -82,7 +83,9 @@ and `AGENTS.md` first when working on the compiler.
 ### Roadmaps
 | File | Description |
 |------|-------------|
-| [roadmap/roadmap.md](docs/roadmap/roadmap.md) | Master roadmap — milestones, features, release/self-host, limitations, issues, opportunities (consolidated 2026-10-24). |
+| [roadmap/roadmap.md](docs/roadmap/roadmap.md) | Roadmap index (Dec 4 2026): open goals per subject, where a new goal goes and its next ID, merged overlaps. |
+| [roadmap/done/](docs/roadmap/done/) | Finished goals of every roadmap file, unchanged with their IDs; `done/roadmap.md` is the old master roadmap (consolidated 2026-10-24). |
+| [notes/](docs/notes/) | Working notes: goal-workflow.md (the Nov 27 goal run), ai-next-10-briefs.md. |
 | [roadmap/release-roadmap.md](docs/roadmap/release-roadmap.md) | Road to public beta and stable 1.0 — every known gap, by track, with acceptance criteria. |
 | [roadmap/competitive-roadmap.md](docs/roadmap/competitive-roadmap.md) | Maturity of Rust/Go/Zig/C++: the benchmark scoreboard, optimizer, runtime, compile speed, verification, language and stdlib tracks. |
 | [roadmap/pe-roadmap.md](docs/roadmap/pe-roadmap.md) | Native Windows backend (`fid emit`, pe_ir). |
@@ -92,8 +95,8 @@ and `AGENTS.md` first when working on the compiler.
 | [roadmap/aiml-roadmap.md](docs/roadmap/aiml-roadmap.md) | AI and machine learning: the tensor core, CPU kernels, model formats, the inference engine, the Python bridge, the trust layer, training, GPU (100 goals). Outside the 1.0 gate. |
 | [roadmap/cons-roadmap.md](docs/roadmap/cons-roadmap.md) | The weaknesses of the Nov 28 analysis removed: a bootstrap and CI that tell the truth, the suite on every backend, generated-code speed, compile speed, type soundness, the language's warts, runtime behaviour, developer experience, the standard library, the ecosystem (100 goals). Sections A, B and E proposed for the 1.0 gate. |
 | [roadmap/external-roadmap.md](docs/roadmap/external-roadmap.md) | Goals no code can finish: security audits and a bug bounty, certification, production use, community, teaching, a foundation. |
-| [roadmap/safety-critical.md](docs/roadmap/safety-critical.md) | Safety-critical roadmap (IEC 62304 / DO-178C class work). |
-| [roadmap/security-roadmap.md](docs/roadmap/security-roadmap.md) | Security hardening guide and exploit-class coverage. |
+| [proposals/safety-critical.md](docs/proposals/safety-critical.md) | Safety-critical roadmap (IEC 62304 / DO-178C class work). |
+| [security/security-roadmap.md](docs/security/security-roadmap.md) | Security hardening guide and exploit-class coverage. |
 | [roadmap/compiler-roadmap.md](docs/roadmap/compiler-roadmap.md) | 150 goals from the Dec 1 review of every module in `compiler/`: miscompiles, soundness holes, leaks, backend gaps, performance, health and tests, each with file:line evidence (FC1–FC150). |
 
 ### Analysis, proposals, verification

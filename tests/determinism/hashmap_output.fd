@@ -1,0 +1,109 @@
+// AI64: an output built from hash maps. A word count of a fixed text is
+// built twice, the words inserted in two different orders, and written
+// out as "word count" lines: once in det_sorted_str_keys order and once by
+// a `for w in map` loop (core walks a map's keys sorted by their text,
+// D22). An integer-keyed map (token id -> count) is written the same way.
+// Prints whether every listing agrees and the SHA-256 of the text. A map
+// that walked its slots in hash order would print the same words in an
+// order that changes with the table's size, its insertion history and,
+// after a flood reseed (core.fd hm_reseed), with each run.
+// Run by tests/determinism/check.sh.
+
+use determinism;
+
+fn text_words() -> Vec<str> {
+    val text: str = "the same model the same prompt the same seed and the same device give the same output bytes on every run every build and every system wherever the kernels are deterministic";
+    var out: Vec<str> = Vec::new();
+    var cur: str = "";
+    var i: i64 = 0;
+    while i < str_len(text) {
+        val b: i64 = str_byte_at(text, i);
+        if b == 32 {
+            if str_len(cur) > 0 {
+                out.push(cur);
+            }
+            cur = "";
+        } else {
+            cur = cur + str_slice(text, i, i + 1);
+        }
+        i = i + 1;
+    }
+    if str_len(cur) > 0 {
+        out.push(cur);
+    }
+    return out;
+}
+
+fn count_into(m: &mut HashMap<str, i64>, w: str) {
+    if m.contains_key(w) {
+        m.insert(w, m.get(w) + 1);
+    } else {
+        m.insert(w, 1);
+    }
+}
+
+fn listing_sorted(m: &HashMap<str, i64>) -> str {
+    val ks: Vec<str> = det_sorted_str_keys(m);
+    var out: str = "";
+    var i: i64 = 0;
+    while i < ks.len() {
+        out = out + ks.get(i) + " " + int_to_str(m.get(ks.get(i))) + "\n";
+        i = i + 1;
+    }
+    return out;
+}
+
+fn listing_loop(m: &HashMap<str, i64>) -> str {
+    var out: str = "";
+    for w in m {
+        out = out + w + " " + int_to_str(m.get(w)) + "\n";
+    }
+    return out;
+}
+
+fn main() -> i64 {
+    val words: Vec<str> = text_words();
+    var fwd: HashMap<str, i64> = HashMap::new();
+    var i: i64 = 0;
+    while i < words.len() {
+        count_into(&mut fwd, words.get(i));
+        i = i + 1;
+    }
+    var rev: HashMap<str, i64> = HashMap::new();
+    i = words.len() - 1;
+    while i >= 0 {
+        count_into(&mut rev, words.get(i));
+        i = i - 1;
+    }
+    val a: str = listing_sorted(&fwd);
+    val b: str = listing_sorted(&rev);
+    val c: str = listing_loop(&fwd);
+    val d: str = listing_loop(&rev);
+
+    // token id (the word's length * 1000 + first byte) -> count, inserted
+    // from the end
+    var ids: HashMap<i64, i64> = HashMap::new();
+    i = words.len() - 1;
+    while i >= 0 {
+        val w: str = words.get(i);
+        val id: i64 = str_len(w) * 1000 + str_byte_at(w, 0);
+        if ids.contains_key(id) {
+            ids.insert(id, ids.get(id) + 1);
+        } else {
+            ids.insert(id, 1);
+        }
+        i = i - 1;
+    }
+    var e: str = "";
+    for id in ids {
+        e = e + int_to_str(id) + " " + int_to_str(ids.get(id)) + "\n";
+    }
+
+    if a == b && a == c && a == d {
+        println("listings agree: true");
+    } else {
+        println("listings agree: false");
+    }
+    println("hashmap_output " + det_sha256_text(a + e));
+    return 0;
+}

@@ -30,6 +30,7 @@ module tensorcore;
 
 use math;
 use special;
+use determinism;
 use simd;
 
 // ─── dtype tags ─────────────────────────────────────────────────────────
@@ -982,11 +983,11 @@ fn tc_unary(a: TcTensor, op: i64) -> TcTensor {
         else if op == TC_OP_ABS { if x < 0.0 { y = 0.0 - x; } else { y = x; } }
         else if op == TC_OP_SQRT { y = math_sqrt(x); }
         else if op == TC_OP_RSQRT { y = 1.0 / math_sqrt(x); }
-        else if op == TC_OP_EXP { y = math_exp(x); }
-        else if op == TC_OP_LOG { y = math_log(x); }
+        else if op == TC_OP_EXP { y = det_math_exp(x); }
+        else if op == TC_OP_LOG { y = det_math_log(x); }
         else if op == TC_OP_TANH { y = special_tanh(x); }
-        else if op == TC_OP_SIGMOID { y = 1.0 / (1.0 + math_exp(0.0 - x)); }
-        else if op == TC_OP_SILU { y = x / (1.0 + math_exp(0.0 - x)); }
+        else if op == TC_OP_SIGMOID { y = 1.0 / (1.0 + det_math_exp(0.0 - x)); }
+        else if op == TC_OP_SILU { y = x / (1.0 + det_math_exp(0.0 - x)); }
         else if op == TC_OP_GELU { y = special_gelu(x); }
         else if op == TC_OP_RELU { if x > 0.0 { y = x; } else { y = 0.0; } }
         else { y = x; }
@@ -1678,10 +1679,10 @@ fn tc_softmax_axis_impl(a: TcTensor, axis: i64, logit: bool) -> TcTensor {
             var s: f64 = 0.0;
             k = 0;
             while k < alen {
-                s = s + math_exp(tc_read_f64(a, tc_eoff(a, tc_idx_with(idx, ax, k))) - mx);
+                s = s + det_math_exp(tc_read_f64(a, tc_eoff(a, tc_idx_with(idx, ax, k))) - mx);
                 k = k + 1;
             }
-            var lse: f64 = mx + math_log(s);
+            var lse: f64 = mx + det_math_log(s);
             k = 0;
             while k < alen {
                 var x: f64 = tc_read_f64(a, tc_eoff(a, tc_idx_with(idx, ax, k)));
@@ -1689,7 +1690,7 @@ fn tc_softmax_axis_impl(a: TcTensor, axis: i64, logit: bool) -> TcTensor {
                 if logit {
                     v = x - lse;
                 } else {
-                    v = math_exp(x - mx) / s;
+                    v = det_math_exp(x - mx) / s;
                 }
                 tc_set_word(out, tc_eoff(out, tc_idx_with(idx, ax, k)),
                     tc_word_val(a.dtype, v, 1.0, 0));

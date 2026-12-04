@@ -1,5 +1,5 @@
 #!/bin/bash
-# L5F (docs/roadmap/roadmap.md, workspaces): `fid build` with no file at a
+# L5F (docs/roadmap/done/roadmap.md, workspaces): `fid build` with no file at a
 # workspace root builds every member (compiler/main.fd cmd_build hands a
 # project directory to ark_main; compiler/ark.fd ark_workspace_run runs
 # `fid build` in each member). The fixture's members are [[lib]] targets of

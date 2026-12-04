@@ -1,0 +1,568 @@
+// Fides 128-bit integers, in Fides (CN18 D20: the runtime half)
+//
+// Reference §3.1 says `i128` and `u128` are 128-bit integers; the compiler
+// still lowers both to 64 bits (compiler/lower.fd lower_type, known-bugs
+// 2c.10, miscompile log D20). This module is the arithmetic a 128-bit
+// lowering calls (docs/proposals/0010-wide-integers.md), and a library
+// type until then. A value is two words in two's complement, and one W128
+// holds an i128 or a u128: the function says which (`i128_*` signed,
+// `u128_*` unsigned, `w128_*` either: bits, wrapping arithmetic,
+// equality). The checked operations panic on overflow as reference §3.5
+// says the built-in integers do; division and remainder by zero panic;
+// a shift amount outside 0..127 panics.
+//
+// Usage, before the lowering:
+//   use wide;
+//   val a: W128 = i128_from_i64(9223372036854775807);
+//   val b: W128 = i128_add(a, i128_from_i64(1));
+//   println(i128_to_str(b));            // 9223372036854775808
+
+module wide;
+
+// ─── Representation ─────────────────────────────────────────────────────
+
+/// A 128-bit integer: `lo` the low 64 bits, `hi` the high 64 bits.
+pub struct W128 {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+/// A result and whether the exact value did not fit (the core of the
+/// checked operations; `v` is the value modulo 2^128).
+pub struct W128Ovf {
+    pub v: W128,
+    pub ovf: bool,
+}
+
+/// A quotient and a remainder.
+pub struct W128DivMod {
+    pub q: W128,
+    pub r: W128,
+}
+
+/// 2^64 - 1.
+fn w128_ones64() -> u64 {
+    val m: i64 = -1;
+    return m as u64;
+}
+
+/// 2^63 (the high word of i128's minimum).
+fn w128_top64() -> u64 {
+    return (1 as u64) << (63 as u64);
+}
+
+/// The value with high word `hi` and low word `lo`.
+pub fn w128(hi: u64, lo: u64) -> W128 {
+    return W128 { lo: lo, hi: hi };
+}
+
+pub fn w128_zero() -> W128 {
+    return W128 { lo: 0, hi: 0 };
+}
+
+/// i128's minimum, -2^127 (as a u128: 2^127).
+pub fn i128_min() -> W128 {
+    return W128 { lo: 0, hi: w128_top64() };
+}
+
+/// i128's maximum, 2^127 - 1.
+pub fn i128_max() -> W128 {
+    return W128 { lo: w128_ones64(), hi: w128_top64() - 1 };
+}
+
+/// u128's maximum, 2^128 - 1.
+pub fn u128_max() -> W128 {
+    return W128 { lo: w128_ones64(), hi: w128_ones64() };
+}
+
+/// An i64 widened to an i128 (sign extended).
+pub fn i128_from_i64(v: i64) -> W128 {
+    var hi: u64 = 0;
+    if v < 0 {
+        hi = w128_ones64();
+    }
+    return W128 { lo: v as u64, hi: hi };
+}
+
+/// A u64 widened to a u128 (zero extended).
+pub fn u128_from_u64(v: u64) -> W128 {
+    return W128 { lo: v, hi: 0 };
+}
+
+// ─── Tests and comparisons ──────────────────────────────────────────────
+
+pub fn w128_is_zero(a: W128) -> bool {
+    return a.lo == 0 && a.hi == 0;
+}
+
+/// Whether an i128 is below zero (its top bit).
+pub fn i128_is_neg(a: W128) -> bool {
+    return (a.hi as i64) < 0;
+}
+
+pub fn w128_eq(a: W128, b: W128) -> bool {
+    return a.lo == b.lo && a.hi == b.hi;
+}
+
+/// a < b as unsigned.
+pub fn u128_lt(a: W128, b: W128) -> bool {
+    if a.hi != b.hi {
+        return a.hi < b.hi;
+    }
+    return a.lo < b.lo;
+}
+
+/// a < b as signed.
+pub fn i128_lt(a: W128, b: W128) -> bool {
+    if a.hi != b.hi {
+        return (a.hi as i64) < (b.hi as i64);
+    }
+    return a.lo < b.lo;
+}
+
+/// -1, 0 or 1 as a is below, equal to or above b (unsigned).
+pub fn u128_cmp(a: W128, b: W128) -> i64 {
+    if u128_lt(a, b) {
+        return -1;
+    }
+    if w128_eq(a, b) {
+        return 0;
+    }
+    return 1;
+}
+
+/// -1, 0 or 1 as a is below, equal to or above b (signed).
+pub fn i128_cmp(a: W128, b: W128) -> i64 {
+    if i128_lt(a, b) {
+        return -1;
+    }
+    if w128_eq(a, b) {
+        return 0;
+    }
+    return 1;
+}
+
+// ─── Bits ───────────────────────────────────────────────────────────────
+
+pub fn w128_and(a: W128, b: W128) -> W128 {
+    return W128 { lo: a.lo & b.lo, hi: a.hi & b.hi };
+}
+
+pub fn w128_or(a: W128, b: W128) -> W128 {
+    return W128 { lo: a.lo | b.lo, hi: a.hi | b.hi };
+}
+
+pub fn w128_xor(a: W128, b: W128) -> W128 {
+    return W128 { lo: a.lo ^ b.lo, hi: a.hi ^ b.hi };
+}
+
+pub fn w128_not(a: W128) -> W128 {
+    return W128 { lo: a.lo ^ w128_ones64(), hi: a.hi ^ w128_ones64() };
+}
+
+/// x << n for n in 0..63, the bits shifted out dropped first.
+fn w128_shl64(x: u64, n: i64) -> u64 {
+    if n == 0 {
+        return x;
+    }
+    val keep: u64 = w128_ones64() >> (n as u64);
+    return (x & keep) << (n as u64);
+}
+
+fn w128_check_shift(n: i64) {
+    if n < 0 || n > 127 {
+        panic("128-bit shift by " + int_to_str(n) + ": the amount must be in 0..127");
+    }
+}
+
+/// a << n (either signedness; bits shifted out are lost).
+pub fn w128_shl(a: W128, n: i64) -> W128 {
+    w128_check_shift(n);
+    if n == 0 {
+        return a;
+    }
+    if n >= 64 {
+        return W128 { lo: 0, hi: w128_shl64(a.lo, n - 64) };
+    }
+    return W128 { lo: w128_shl64(a.lo, n), hi: w128_shl64(a.hi, n) | (a.lo >> ((64 - n) as u64)) };
+}
+
+/// a >> n as unsigned (zeros come in).
+pub fn u128_shr(a: W128, n: i64) -> W128 {
+    w128_check_shift(n);
+    if n == 0 {
+        return a;
+    }
+    if n >= 64 {
+        return W128 { lo: a.hi >> ((n - 64) as u64), hi: 0 };
+    }
+    return W128 { lo: (a.lo >> (n as u64)) | w128_shl64(a.hi, 64 - n), hi: a.hi >> (n as u64) };
+}
+
+/// a >> n as signed (the sign bit comes in).
+pub fn i128_shr(a: W128, n: i64) -> W128 {
+    w128_check_shift(n);
+    if n == 0 {
+        return a;
+    }
+    var fill: u64 = 0;
+    if i128_is_neg(a) {
+        fill = w128_ones64();
+    }
+    if n >= 64 {
+        return W128 { lo: ((a.hi as i64) >> (n - 64)) as u64, hi: fill };
+    }
+    return W128 { lo: (a.lo >> (n as u64)) | w128_shl64(a.hi, 64 - n), hi: ((a.hi as i64) >> n) as u64 };
+}
+
+/// Bit `i` (0..127) of a, as 0 or 1.
+fn w128_bit(a: W128, i: i64) -> u64 {
+    if i >= 64 {
+        return (a.hi >> ((i - 64) as u64)) & 1;
+    }
+    return (a.lo >> (i as u64)) & 1;
+}
+
+/// a with bit `i` (0..127) set.
+fn w128_set_bit(a: W128, i: i64) -> W128 {
+    if i >= 64 {
+        return W128 { lo: a.lo, hi: a.hi | ((1 as u64) << ((i - 64) as u64)) };
+    }
+    return W128 { lo: a.lo | ((1 as u64) << (i as u64)), hi: a.hi };
+}
+
+// ─── Addition, subtraction, negation ────────────────────────────────────
+
+/// x + y as a 128-bit value: the sum in `lo`, the carry (0 or 1) in `hi`.
+@wrapping
+fn w128_add64(x: u64, y: u64) -> W128 {
+    val s: u64 = x + y;
+    var c: u64 = 0;
+    if s < x {
+        c = 1;
+    }
+    return W128 { lo: s, hi: c };
+}
+
+/// a + b modulo 2^128 (either signedness).
+@wrapping
+pub fn w128_add_wrap(a: W128, b: W128) -> W128 {
+    val lo: u64 = a.lo + b.lo;
+    var c: u64 = 0;
+    if lo < a.lo {
+        c = 1;
+    }
+    return W128 { lo: lo, hi: a.hi + b.hi + c };
+}
+
+/// a - b modulo 2^128 (either signedness).
+@wrapping
+pub fn w128_sub_wrap(a: W128, b: W128) -> W128 {
+    val lo: u64 = a.lo - b.lo;
+    var br: u64 = 0;
+    if a.lo < b.lo {
+        br = 1;
+    }
+    return W128 { lo: lo, hi: a.hi - b.hi - br };
+}
+
+/// -a modulo 2^128 (i128's minimum stays itself).
+pub fn w128_neg_wrap(a: W128) -> W128 {
+    return w128_sub_wrap(w128_zero(), a);
+}
+
+pub fn i128_add(a: W128, b: W128) -> W128 {
+    val r: W128 = w128_add_wrap(a, b);
+    if i128_is_neg(a) == i128_is_neg(b) && i128_is_neg(r) != i128_is_neg(a) {
+        panic("i128 addition overflowed");
+    }
+    return r;
+}
+
+pub fn u128_add(a: W128, b: W128) -> W128 {
+    val r: W128 = w128_add_wrap(a, b);
+    if u128_lt(r, a) {
+        panic("u128 addition overflowed");
+    }
+    return r;
+}
+
+pub fn i128_sub(a: W128, b: W128) -> W128 {
+    val r: W128 = w128_sub_wrap(a, b);
+    if i128_is_neg(a) != i128_is_neg(b) && i128_is_neg(r) != i128_is_neg(a) {
+        panic("i128 subtraction overflowed");
+    }
+    return r;
+}
+
+pub fn u128_sub(a: W128, b: W128) -> W128 {
+    if u128_lt(a, b) {
+        panic("u128 subtraction overflowed");
+    }
+    return w128_sub_wrap(a, b);
+}
+
+pub fn i128_neg(a: W128) -> W128 {
+    if w128_eq(a, i128_min()) {
+        panic("i128 negation overflowed");
+    }
+    return w128_neg_wrap(a);
+}
+
+/// |a| of an i128, as a u128 (i128's minimum gives 2^127).
+pub fn i128_unsigned_abs(a: W128) -> W128 {
+    if i128_is_neg(a) {
+        return w128_neg_wrap(a);
+    }
+    return a;
+}
+
+// ─── Multiplication ─────────────────────────────────────────────────────
+
+/// The full 128-bit product of two u64 (32-bit halves: no step overflows).
+pub fn w128_mul64(a: u64, b: u64) -> W128 {
+    val m32: u64 = 4294967295;
+    val a0: u64 = a & m32;
+    val a1: u64 = a >> (32 as u64);
+    val b0: u64 = b & m32;
+    val b1: u64 = b >> (32 as u64);
+    val p00: u64 = a0 * b0;
+    val p01: u64 = a0 * b1;
+    val p10: u64 = a1 * b0;
+    val p11: u64 = a1 * b1;
+    val mid: u64 = (p00 >> (32 as u64)) + (p01 & m32) + (p10 & m32);
+    val lo: u64 = (p00 & m32) | ((mid & m32) << (32 as u64));
+    val hi: u64 = p11 + (p01 >> (32 as u64)) + (p10 >> (32 as u64)) + (mid >> (32 as u64));
+    return W128 { lo: lo, hi: hi };
+}
+
+/// a * b as unsigned: the product modulo 2^128 and whether it did not fit.
+pub fn u128_mul_ovf(a: W128, b: W128) -> W128Ovf {
+    var ovf: bool = a.hi != 0 && b.hi != 0;
+    val t: W128 = w128_mul64(a.lo, b.lo);
+    val c1: W128 = w128_mul64(a.hi, b.lo);
+    val c2: W128 = w128_mul64(a.lo, b.hi);
+    if c1.hi != 0 || c2.hi != 0 {
+        ovf = true;
+    }
+    val h1: W128 = w128_add64(t.hi, c1.lo);
+    val h2: W128 = w128_add64(h1.lo, c2.lo);
+    if h1.hi != 0 || h2.hi != 0 {
+        ovf = true;
+    }
+    return W128Ovf { v: W128 { lo: t.lo, hi: h2.lo }, ovf: ovf };
+}
+
+/// a * b modulo 2^128 (either signedness).
+pub fn w128_mul_wrap(a: W128, b: W128) -> W128 {
+    return u128_mul_ovf(a, b).v;
+}
+
+pub fn u128_mul(a: W128, b: W128) -> W128 {
+    val p: W128Ovf = u128_mul_ovf(a, b);
+    if p.ovf {
+        panic("u128 multiplication overflowed");
+    }
+    return p.v;
+}
+
+pub fn i128_mul(a: W128, b: W128) -> W128 {
+    val neg: bool = i128_is_neg(a) != i128_is_neg(b);
+    val p: W128Ovf = u128_mul_ovf(i128_unsigned_abs(a), i128_unsigned_abs(b));
+    // the magnitude may reach 2^127 when the product is negative
+    val lim: W128 = i128_min();
+    if p.ovf || u128_lt(lim, p.v) || (!neg && w128_eq(p.v, lim)) {
+        panic("i128 multiplication overflowed");
+    }
+    if neg {
+        return w128_neg_wrap(p.v);
+    }
+    return p.v;
+}
+
+// ─── Division and remainder ─────────────────────────────────────────────
+
+/// n / d and n % d as unsigned; panics when d is 0.
+pub fn u128_divmod(n: W128, d: W128) -> W128DivMod {
+    if w128_is_zero(d) {
+        panic("u128 division by zero");
+    }
+    if n.hi == 0 && d.hi == 0 {
+        return W128DivMod { q: W128 { lo: n.lo / d.lo, hi: 0 }, r: W128 { lo: n.lo % d.lo, hi: 0 } };
+    }
+    if u128_lt(n, d) {
+        return W128DivMod { q: w128_zero(), r: n };
+    }
+    // restoring long division, one bit of the quotient a step
+    var q: W128 = w128_zero();
+    var r: W128 = w128_zero();
+    var i: i64 = 127;
+    while i >= 0 {
+        // the bit shifted out of r: r was at least 2^127, so r * 2 >= d
+        val top: bool = (r.hi >> (63 as u64)) != 0;
+        r = W128 { lo: w128_shl64(r.lo, 1) | w128_bit(n, i), hi: w128_shl64(r.hi, 1) | (r.lo >> (63 as u64)) };
+        if top || !u128_lt(r, d) {
+            r = w128_sub_wrap(r, d);
+            q = w128_set_bit(q, i);
+        }
+        i = i - 1;
+    }
+    return W128DivMod { q: q, r: r };
+}
+
+pub fn u128_div(n: W128, d: W128) -> W128 {
+    return u128_divmod(n, d).q;
+}
+
+pub fn u128_rem(n: W128, d: W128) -> W128 {
+    return u128_divmod(n, d).r;
+}
+
+/// n / d and n % d as signed, truncating toward zero (the remainder has
+/// n's sign); panics when d is 0. i128's minimum / -1 does not fit: the
+/// quotient panics, the remainder is 0 (reference §3.5).
+pub fn i128_divmod(n: W128, d: W128) -> W128DivMod {
+    if w128_is_zero(d) {
+        panic("i128 division by zero");
+    }
+    val dm: W128DivMod = u128_divmod(i128_unsigned_abs(n), i128_unsigned_abs(d));
+    var q: W128 = dm.q;
+    var r: W128 = dm.r;
+    if i128_is_neg(n) != i128_is_neg(d) {
+        q = w128_neg_wrap(q);
+    }
+    if i128_is_neg(n) {
+        r = w128_neg_wrap(r);
+    }
+    return W128DivMod { q: q, r: r };
+}
+
+pub fn i128_div(n: W128, d: W128) -> W128 {
+    if w128_eq(n, i128_min()) && w128_eq(d, i128_from_i64(-1)) {
+        panic("i128 division overflowed");
+    }
+    return i128_divmod(n, d).q;
+}
+
+pub fn i128_rem(n: W128, d: W128) -> W128 {
+    return i128_divmod(n, d).r;
+}
+
+// ─── Conversions ────────────────────────────────────────────────────────
+
+/// The low 64 bits (what `as` keeps when it narrows).
+pub fn w128_lo(a: W128) -> u64 {
+    return a.lo;
+}
+
+/// An i128 that fits an i64, as one; panics otherwise.
+pub fn i128_to_i64(a: W128) -> i64 {
+    val lo: i64 = a.lo as i64;
+    if (a.hi == 0 && lo >= 0) || (a.hi == w128_ones64() && lo < 0) {
+        return lo;
+    }
+    panic("i128 value " + i128_to_str(a) + " does not fit in i64");
+    return 0;
+}
+
+/// A u128 that fits a u64, as one; panics otherwise.
+pub fn u128_to_u64(a: W128) -> u64 {
+    if a.hi != 0 {
+        panic("u128 value " + u128_to_str(a) + " does not fit in u64");
+    }
+    return a.lo;
+}
+
+// ─── Text ───────────────────────────────────────────────────────────────
+
+fn w128_pad18(d: str) -> str {
+    var s: str = d;
+    while str_len(s) < 18 {
+        s = "0" + s;
+    }
+    return s;
+}
+
+/// A u128 in decimal.
+pub fn u128_to_str(a: W128) -> str {
+    if a.hi == 0 {
+        return u64_to_str(a.lo);
+    }
+    // 18 digits at a time: 10^18 fits a u64 (and an i64 literal)
+    val base: W128 = W128 { lo: 1000000000000000000, hi: 0 };
+    var parts: Vec<str> = Vec::new();
+    var cur: W128 = a;
+    while cur.hi != 0 || cur.lo >= 1000000000000000000 {
+        val dm: W128DivMod = u128_divmod(cur, base);
+        parts.push(w128_pad18(u64_to_str(dm.r.lo)));
+        cur = dm.q;
+    }
+    var s: str = u64_to_str(cur.lo);
+    var k: i64 = parts.len() - 1;
+    while k >= 0 {
+        s = s + parts.get(k);
+        k = k - 1;
+    }
+    return s;
+}
+
+/// An i128 in decimal.
+pub fn i128_to_str(a: W128) -> str {
+    if i128_is_neg(a) {
+        return "-" + u128_to_str(w128_neg_wrap(a));
+    }
+    return u128_to_str(a);
+}
+
+/// The digits of `s` (no sign) as a u128; `what` names the caller in a
+/// panic. Panics on an empty string, a non-digit or a value over u128.
+fn w128_parse_digits(s: str, start: i64, what: str) -> W128 {
+    val n: i64 = str_len(s);
+    if start >= n {
+        panic(what + ": no digits in \"" + s + "\"");
+    }
+    val ten: W128 = u128_from_u64(10);
+    var acc: W128 = w128_zero();
+    var k: i64 = start;
+    while k < n {
+        val c: i64 = str_byte_at(s, k);
+        if c < 48 || c > 57 {
+            panic(what + ": \"" + s + "\" is not a number");
+        }
+        val m: W128Ovf = u128_mul_ovf(acc, ten);
+        val next: W128 = w128_add_wrap(m.v, u128_from_u64((c - 48) as u64));
+        if m.ovf || u128_lt(next, m.v) {
+            panic(what + ": \"" + s + "\" is out of range");
+        }
+        acc = next;
+        k = k + 1;
+    }
+    return acc;
+}
+
+/// A decimal u128 ("0" to "340282366920938463463374607431768211455").
+pub fn u128_parse(s: str) -> W128 {
+    return w128_parse_digits(s, 0, "u128_parse");
+}
+
+/// A decimal i128 with an optional leading `-`.
+pub fn i128_parse(s: str) -> W128 {
+    var neg: bool = false;
+    var start: i64 = 0;
+    if str_len(s) > 0 && str_byte_at(s, 0) == 45 {
+        neg = true;
+        start = 1;
+    }
+    val mag: W128 = w128_parse_digits(s, start, "i128_parse");
+    val lim: W128 = i128_min();
+    if neg {
+        if u128_lt(lim, mag) {
+            panic("i128_parse: \"" + s + "\" is out of range");
+        }
+        return w128_neg_wrap(mag);
+    }
+    if !u128_lt(mag, lim) {
+        panic("i128_parse: \"" + s + "\" is out of range");
+    }
+    return mag;
+}

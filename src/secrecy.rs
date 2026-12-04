@@ -29,7 +29,7 @@
 //!
 //! Runs after type checking. See `docs/reference/language-guide.md`.
 
-use crate::ast::{Expr, FStringPart, Func, MatchArm, Pattern, Program, Stmt};
+use crate::ast::{Expr, FStringPart, Func, MatchArm, Pattern, Program, Stmt, Type};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,6 +71,41 @@ const READ_ONLY_METHODS: &[&str] = &[
     "first", "last", "eq", "cmp", "compare", "to_str", "to_string", "clone", "get_or",
 ];
 
+/// Types whose method calls are resolved by the language/runtime rather than
+/// by an arbitrary same-named function elsewhere in the program. A concrete
+/// receiver of one of these types must not absorb another type's method
+/// summary merely because the methods share a name.
+const BUILTIN_METHOD_TYPES: &[&str] = &[
+    "Vec", "HashMap", "HashSet", "str", "Str", "String", "StringBuilder",
+    "Option", "Result", "Box", "Rc", "Arc",
+    "i8", "i16", "i32", "i64", "i128",
+    "u8", "u16", "u32", "u64", "u128",
+    "f32", "f64", "bool",
+];
+
+fn sec_type_name(t: &Type) -> String {
+    match t {
+        Type::Named(n) => n.clone(),
+        Type::Generic { name, .. } => name.clone(),
+        Type::Ref { inner, .. } | Type::RawPtr { inner, .. } => sec_type_name(inner),
+        Type::Str => "str".to_string(),
+        Type::Bool => "bool".to_string(),
+        Type::I8 => "i8".to_string(),
+        Type::I16 => "i16".to_string(),
+        Type::I32 => "i32".to_string(),
+        Type::I64 => "i64".to_string(),
+        Type::I128 => "i128".to_string(),
+        Type::U8 => "u8".to_string(),
+        Type::U16 => "u16".to_string(),
+        Type::U32 => "u32".to_string(),
+        Type::U64 => "u64".to_string(),
+        Type::U128 => "u128".to_string(),
+        Type::F32 => "f32".to_string(),
+        Type::F64 => "f64".to_string(),
+        _ => String::new(),
+    }
+}
+
 fn has_annotation(f: &Func, name: &str) -> bool {
     f.annotations.iter().any(|a| a.name == name)
 }
@@ -83,6 +118,14 @@ pub struct SecrecyChecker<'a> {
     all: Vec<(String, &'a Func)>,
     funcs: HashMap<String, &'a Func>,
     methods: HashMap<String, Vec<String>>,
+    // Receiver-type information used to resolve same-named methods. The
+    // checker otherwise has no typechecker output, so it keeps the small
+    // declarative part of the type environment itself: struct fields,
+    // function returns, parameter/local annotations, and simple constructor
+    // or call expressions.
+    struct_field_types: HashMap<String, String>,
+    fn_ret_types: HashMap<String, String>,
+    var_types: HashMap<String, String>,
     globals: HashSet<String>,
     summaries: HashMap<String, Summary>,
     // Summaries the current function's analysis read (its callees).
@@ -123,8 +166,46 @@ impl<'a> SecrecyChecker<'a> {
         let mut methods: HashMap<String, Vec<String>> = HashMap::new();
         for (key, f) in &all {
             funcs.entry(key.clone()).or_insert(f);
-            for (pos, _) in key.match_indices('_') {
-                methods.entry(key[pos + 1..].to_string()).or_default().push(key.clone());
+        }
+
+        // What `x.m(..)` can call. An impl or trait method is found by its
+        // own name; a free function `T_m` only when `T` names a type. Taking
+        // every `_`-suffix of every function makes unrelated runtime helpers
+        // (`pe_wq_push`, say) candidates for `v.push(..)`.
+        let mut type_names: HashSet<String> = program.structs.iter().map(|s| s.name.clone()).collect();
+        type_names.extend(program.enums.iter().map(|e| e.name.clone()));
+        type_names.extend(BUILTIN_METHOD_TYPES.iter().map(|s| s.to_string()));
+        for imp in &program.impls {
+            for m in &imp.methods {
+                methods.entry(m.name.clone()).or_default().push(format!("{}_{}", imp.struct_name, m.name));
+            }
+        }
+        for ti in &program.trait_impls {
+            for m in &ti.methods {
+                methods.entry(m.name.clone()).or_default().push(format!("{}_{}", ti.type_name, m.name));
+            }
+        }
+        for f in &program.funcs {
+            for (pos, _) in f.name.match_indices('_') {
+                if pos > 0 && type_names.contains(&f.name[..pos]) {
+                    methods.entry(f.name[pos + 1..].to_string()).or_default().push(f.name.clone());
+                }
+            }
+        }
+        let mut struct_field_types: HashMap<String, String> = HashMap::new();
+        for sd in &program.structs {
+            for field in &sd.fields {
+                let tn = sec_type_name(&field.ty);
+                if !tn.is_empty() {
+                    struct_field_types.insert(format!("{}.{}", sd.name, field.name), tn);
+                }
+            }
+        }
+        let mut fn_ret_types: HashMap<String, String> = HashMap::new();
+        for (key, f) in &all {
+            let tn = sec_type_name(&f.ret_ty);
+            if !tn.is_empty() {
+                fn_ret_types.insert(key.clone(), tn);
             }
         }
         let mut globals: HashSet<String> = program.globals.iter().map(|g| g.name.clone()).collect();
@@ -133,6 +214,9 @@ impl<'a> SecrecyChecker<'a> {
             all,
             funcs,
             methods,
+            struct_field_types,
+            fn_ret_types,
+            var_types: HashMap::new(),
             globals,
             summaries: HashMap::new(),
             reads: HashSet::new(),
@@ -252,6 +336,7 @@ impl<'a> SecrecyChecker<'a> {
         self.declassify = has_annotation(f, "declassify");
         self.cur = self.summaries.get(key).cloned().unwrap_or_default();
         self.vars.clear();
+        self.var_types.clear();
         self.ref_params.clear();
         for (i, p) in f.params.iter().enumerate() {
             let l: Label = if p.annotations.iter().any(|a| a.name == "secret") {
@@ -262,6 +347,13 @@ impl<'a> SecrecyChecker<'a> {
                 [Origin::Param(i)].into_iter().collect()
             };
             self.vars.insert(p.name.clone(), l);
+            let mut ptn = sec_type_name(&p.ty);
+            if ptn == "Self" && key.len() > f.name.len() + 1 {
+                ptn = key[..key.len() - f.name.len() - 1].to_string();
+            }
+            if !ptn.is_empty() {
+                self.var_types.insert(p.name.clone(), ptn);
+            }
             if matches!(p.ty, crate::ast::Type::Ref { .. }) {
                 self.ref_params.insert(p.name.clone());
             }
@@ -387,7 +479,7 @@ impl<'a> SecrecyChecker<'a> {
         self.line = s.line();
         let pc = self.pc();
         match s {
-            Stmt::Let { name, expr, annotations, .. } => {
+            Stmt::Let { name, ty, expr, annotations, .. } => {
                 let mut l = union(&self.expr(expr), &pc);
                 if annotations.iter().any(|a| a.name == "secret") {
                     l.insert(Origin::Secret);
@@ -396,6 +488,13 @@ impl<'a> SecrecyChecker<'a> {
                     l.insert(Origin::Sensitive);
                 }
                 self.assign_var(name, &l);
+                let mut ltn = ty.as_ref().map(sec_type_name).unwrap_or_default();
+                if ltn.is_empty() {
+                    ltn = self.expr_ty(expr);
+                }
+                if !ltn.is_empty() {
+                    self.var_types.insert(name.clone(), ltn);
+                }
             }
             Stmt::LetTuple { names, expr, .. } => {
                 let l = union(&self.expr(expr), &pc);
@@ -403,7 +502,11 @@ impl<'a> SecrecyChecker<'a> {
                     self.assign_var(n, &l);
                 }
             }
-            Stmt::LetUninit { name, annotations, .. } => {
+            Stmt::LetUninit { name, ty, annotations, .. } => {
+                let ltn = sec_type_name(ty);
+                if !ltn.is_empty() {
+                    self.var_types.insert(name.clone(), ltn);
+                }
                 let mut l = pc.clone();
                 if annotations.iter().any(|a| a.name == "secret") {
                     l.insert(Origin::Secret);
@@ -692,6 +795,84 @@ impl<'a> SecrecyChecker<'a> {
         out
     }
 
+    /// The statically known type name of an expression, using only the
+    /// declarative type information available in the AST. This deliberately
+    /// mirrors the self-hosted checker's lightweight receiver tracking; it
+    /// is not a second typechecker.
+    fn expr_ty(&self, e: &Expr) -> String {
+        match e {
+            Expr::Ident(n) => self.var_types.get(n).cloned().unwrap_or_default(),
+            Expr::StructLit { name, .. } => name.clone(),
+            Expr::FieldAccess { expr, field } | Expr::OptionalFieldAccess { expr, field } => {
+                let bt = self.expr_ty(expr);
+                if bt.is_empty() {
+                    String::new()
+                } else {
+                    self.struct_field_types.get(&format!("{}.{}", bt, field)).cloned().unwrap_or_default()
+                }
+            }
+            Expr::Call { callee, .. } => self.fn_ret_types.get(callee).cloned().unwrap_or_default(),
+            Expr::MethodCall { receiver, method, .. } => {
+                let rt = self.receiver_ty(receiver);
+                if rt.is_empty() {
+                    String::new()
+                } else {
+                    // The core runtime spells Vec/HashMap constructors as
+                    // integer handles, but semantically they construct the
+                    // container whose methods the call sites use.
+                    if matches!((rt.as_str(), method.as_str()),
+                        ("Vec", "new") | ("Vec", "filled") | ("HashMap", "new") |
+                        ("String", "from") | ("Box", "new") | ("Rc", "new") | ("Arc", "new")
+                    ) {
+                        return rt;
+                    }
+                    self.fn_ret_types.get(&format!("{}_{}", rt, method)).cloned().unwrap_or_default()
+                }
+            }
+            Expr::Ref { expr, .. } | Expr::Deref { expr } => self.expr_ty(expr),
+            Expr::Cast { target_ty, .. } => sec_type_name(target_ty),
+            _ => String::new(),
+        }
+    }
+
+    fn receiver_ty(&self, receiver: &Expr) -> String {
+        let rt = self.expr_ty(receiver);
+        if !rt.is_empty() {
+            return rt;
+        }
+        // `Vec::new()` / `S::new(..)`: syntactically a method call on the
+        // type's name. An uppercase identifier with no local type binding is
+        // a type in that position.
+        if let Expr::Ident(tn) = receiver {
+            if !self.vars.contains_key(tn)
+                && tn.chars().next().map_or(false, |c| c.is_ascii_uppercase())
+            {
+                return tn.clone();
+            }
+        }
+        String::new()
+    }
+
+    /// Keep only the method implementations compatible with a known receiver
+    /// type. Unknown receiver types retain the old conservative candidate
+    /// set; known builtin types with no exact implementation retain nothing
+    /// instead of absorbing every unrelated same-named method in the program.
+    fn method_keys_for(&self, receiver: &Expr, method: &str, keys: Vec<String>) -> Vec<String> {
+        let rt = self.receiver_ty(receiver);
+        if rt.is_empty() {
+            return keys;
+        }
+        let want = format!("{}_{}", rt, method);
+        let mine: Vec<String> = keys.iter().filter(|k| **k == want).cloned().collect();
+        if !mine.is_empty() {
+            return mine;
+        }
+        if BUILTIN_METHOD_TYPES.contains(&rt.as_str()) {
+            return Vec::new();
+        }
+        keys
+    }
+
     fn method_call(&mut self, receiver: &Expr, method: &str, args: &[Expr]) -> Label {
         let recv = self.expr(receiver);
         let mut ls = vec![recv.clone()];
@@ -699,6 +880,7 @@ impl<'a> SecrecyChecker<'a> {
         let all: Label = ls.iter().flatten().cloned().collect();
         let pc = self.pc();
         let keys: Vec<String> = self.methods.get(method).cloned().unwrap_or_default();
+        let keys = self.method_keys_for(receiver, method, keys);
         let candidates: Vec<(String, &'a Func)> = keys.into_iter().filter_map(|k| self.funcs.get(&k).map(|f| (k.clone(), *f))).collect();
         // A method may store its arguments into its receiver.
         if !READ_ONLY_METHODS.contains(&method) {
@@ -771,4 +953,148 @@ pub fn check_filtered(program: &Program, trusted: &HashSet<String>) -> Vec<Strin
         c.analyze_func(key, f);
     }
     c.errors
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::Lexer;
+    use crate::parser::Parser;
+
+    fn check_src(src: &str) -> Vec<String> {
+        let program = Parser::new(Lexer::new(src).tokenize()).parse().unwrap();
+        check(&program)
+    }
+
+    #[test]
+    fn vec_method_collision_does_not_merge_unrelated_len() {
+        let errors = check_src(r#"
+struct EvilLen { v: i64 }
+impl EvilLen {
+    pub fn len(self: EvilLen) -> i64 {
+        println(self.v);
+        return 1;
+    }
+}
+fn Vec_len(v: i64) -> i64 { return 0; }
+fn use_secret(@secret seed: Vec<i64>) -> i64 {
+    val n = seed.len();
+    return 0;
+}
+"#);
+        assert!(errors.is_empty(), "unrelated len implementation poisoned Vec.len: {:?}", errors);
+    }
+
+    #[test]
+    fn exact_receiver_method_still_applies() {
+        let errors = check_src(r#"
+struct Token { v: i64 }
+impl Token {
+    pub fn len(self: Token) -> i64 {
+        println(self.v);
+        return 1;
+    }
+}
+fn use_secret(@secret tok: Token) -> i64 {
+    val n = tok.len();
+    return 0;
+}
+"#);
+        assert!(errors.iter().any(|e| e.contains("passed to 'len'")), "exact Token.len leak was missed: {:?}", errors);
+    }
+
+    #[test]
+    fn vec_get_collision_does_not_merge_unrelated_get() {
+        let errors = check_src(r#"
+struct EvilGet { v: i64 }
+impl EvilGet {
+    pub fn get(self: EvilGet, i: i64) -> i64 {
+        println(self.v);
+        return i;
+    }
+}
+fn Vec_get(v: i64, i: i64) -> i64 { return 0; }
+fn use_secret(@secret seed: Vec<i64>) -> i64 {
+    val x = seed.get(0);
+    return 0;
+}
+"#);
+        assert!(errors.is_empty(), "unrelated get implementation poisoned Vec.get: {:?}", errors);
+    }
+
+    #[test]
+    fn inferred_vec_constructor_keeps_receiver_type() {
+        let errors = check_src(r#"
+struct EvilLen { v: i64 }
+impl EvilLen {
+    pub fn len(self: EvilLen) -> i64 {
+        println(self.v);
+        return 1;
+    }
+}
+fn Vec_len(v: i64) -> i64 { return 0; }
+fn use_secret(@secret seed: i64) -> i64 {
+    var v = Vec::new();
+    v.push(seed);
+    val n = v.len();
+    return 0;
+}
+"#);
+        assert!(errors.is_empty(), "Vec::new receiver type was not preserved: {:?}", errors);
+    }
+
+    #[test]
+    fn vec_get_secret_data_still_reaches_output() {
+        let errors = check_src(r#"
+struct EvilGet { v: i64 }
+impl EvilGet {
+    pub fn get(self: EvilGet, i: i64) -> i64 {
+        println(self.v);
+        return i;
+    }
+}
+fn Vec_get(v: i64, i: i64) -> i64 { return v; }
+fn use_secret(@secret seed: i64) -> i64 {
+    var v = Vec::new();
+    v.push(seed);
+    println(v.get(0));
+    return 0;
+}
+"#);
+        assert!(errors.iter().any(|e| e.contains("reaches output 'println'")), "Vec.get secret flow was missed: {:?}", errors);
+    }
+
+    #[test]
+    fn unknown_receiver_type_stays_conservative() {
+        let errors = check_src(r#"
+struct Token { v: i64 }
+impl Token {
+    pub fn len(self: Token) -> i64 {
+        println(self.v);
+        return 1;
+    }
+}
+fn make_token() -> _ { return Token { v: 0 }; }
+fn use_secret() -> i64 {
+    @secret val t = make_token();
+    val n = t.len();
+    return 0;
+}
+"#);
+        assert!(errors.iter().any(|e| e.contains("passed to 'len'")), "unknown receiver type lost the conservative method summary: {:?}", errors);
+    }
+
+    #[test]
+    fn free_function_suffix_is_not_a_method_candidate() {
+        let errors = check_src(r#"
+struct Boxed { v: i64 }
+fn pe_wq_push(t: i64) { println(t); }
+fn use_secret(@secret b: Boxed) -> i64 {
+    b.push(1);
+    return 0;
+}
+"#);
+        assert!(errors.is_empty(), "unrelated free-function suffix became a push method: {:?}", errors);
+    }
 }

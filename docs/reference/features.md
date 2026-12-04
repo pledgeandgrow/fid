@@ -5,6 +5,11 @@ compiler `fidesc` (`src/*.rs`), which is now frozen; the language is what the
 self-hosted `fid` (`compiler/*.fd`) accepts. Where a row disagrees with
 [reference.md](reference.md) (written Nov 4 from the compiler source),
 reference.md is right. Current counts: [counts.md](counts.md); historical measurements: [selfhost.md → Numbers](selfhost.md#numbers).*
+*The Fides column of the comparison tables in [positioning.md](positioning.md)
+comes from [features.json](features.json) (Dec 4, CN84): one entry per
+feature, each naming its evidence (a test, a `fid` command, a stdlib
+module); `python scripts/feature-tables.py` regenerates the tables and
+`--check` fails when a claim has no test. Change a claim there, not here.*
 *See `docs/reference/syntax.md` for the language syntax and
 [safety-rules.md](safety-rules.md) for the safety annotations.*
 

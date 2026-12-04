@@ -27,7 +27,7 @@ PATH, `go build`. Each rival is written in its own idiom, not translated word fo
 (Rust's `vec![true; n]`, C++'s `std::vector<bool>`, Go's `[]bool`, Fides's
 `Vec<u8>`). Zig has no `hashmap` program yet.
 
-Times are wall clock, best of N runs, of the whole process (start-up
+Times are wall clock, best of N runs (the median of N since Dec 4), of the whole process (start-up
 included), in seconds.
 
 Real work (BM4: sorting, string building, hashing, a small compiler, JSON,
@@ -45,10 +45,30 @@ memory (BM7, `bench/size.sh`) are in the Nov 17 entry of
 ## How to reproduce
 
 ```bash
-./bench/run.sh                    # every program, every language, best of 3
-RUNS=5 ./bench/run.sh fib sieve   # some programs, best of 5
+./bench/run.sh                    # every program, every language, 3 runs each
+RUNS=5 ./bench/run.sh fib sieve   # some programs, 5 runs each
 FID=release/fid.exe ./bench/run.sh
+FID=release/fid.exe bash bench/quiet-run.sh   # the scoreboard run (below)
 ```
+
+Since Dec 4 (CN21) a cell of `run.sh` is the **median** of the runs and
+their spread, (slowest - fastest) / median; a spread over 10% is flagged
+`!` (`STAT=best` gives the fastest run, as the tables before Dec 4 do).
+`run.sh` samples the share of CPU busy (`bench/quiet.sh`: `/proc/stat` on
+Linux, the processor counter on Windows, `top` on macOS) before the first
+program, before each row and after the last, never while one of its own
+programs runs, and names what else was running. `QUIET=mark` (default)
+marks a busy run; `QUIET=refuse` does not start while more than
+`QUIET_MAX_PCT` (20) percent is busy and exits 3 when the machine became
+busy during the run. Every run also writes its results as JSON
+(`bench/out/results-<set>.json`, or `RESULTS=`): each run's time, the
+median and spread, the commit, the fid binary's SHA-256, `fid version`, the
+toolchains and the load samples. `python3 bench/compare.py old.json
+new.json` fails when a Fides cell is more than 5% slower than the old one
+beyond the larger of the two spreads (BM9); `python3 bench/scoreboard.py
+<set>.json ...` writes the [Scoreboard](#scoreboard) from result files
+(quiet runs only, unless `--allow-busy`). `bench/quiet-run.sh` does all of
+it for the core, work and game sets with `QUIET=refuse` and 5 runs.
 
 `run.sh` builds every program (`bench/out/`), checks that all languages print
 the same number, and prints a Markdown table with the toolchain versions. A
@@ -67,6 +87,22 @@ meaningful on the machine that recorded it). `bench/compile-check.sh` and
 (`fid emit --time`). The CI workflow `.github/workflows/bench.yml` builds the
 base commit's and the head's compiler on one runner and runs both checks;
 its results are not kept in the repository.
+
+## Scoreboard
+
+The current numbers: one quiet-machine run of the core, work and game sets
+(`bench/quiet-run.sh`), naming the commit and the fid binary it measured.
+The table between the two marker comments is written by
+`bench/scoreboard.py` from `bench/run.sh` result files; do not edit it by
+hand. Older runs, kept as they were, are under [Results](#results).
+
+<!-- scoreboard:begin -->
+
+No quiet-machine result file has been recorded yet: the newest numbers are
+the Dec 2 (evening) tables under [Results](#results), from runs made before
+the JSON results existed.
+
+<!-- scoreboard:end -->
 
 ## Results
 

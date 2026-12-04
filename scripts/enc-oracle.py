@@ -7,7 +7,8 @@ operand choices by a generated Fides program (run with `fid run`), and the
 same instructions are assembled by clang's integrated assembler through
 `zig cc -c`. The words must be equal.
 
-Usage: python3 scripts/enc-oracle.py [--fid release/fid.exe] [--zig zig]
+Usage: python3 scripts/enc-oracle.py [--fid release/fid.exe] [--zig zig] [--pe [--strict]]
+--pe (FC96): pe_ir's PeirEnc_* encoders (compiler/pe_ir_enc.fd) instead.
 Run from the repository root. Writes build/enc-oracle/; prints each mismatch
 and a summary; the exit status is the number of mismatches (0: all agree).
 """
@@ -320,11 +321,204 @@ def elf_text(path):
     raise SystemExit('no .text in ' + path)
 
 
+# --- FC96: pe_ir's encoders (compiler/pe_ir_enc.fd, the default Windows
+# `emit`) against the same assembler. `--pe` runs these forms alone.
+# A form whose bytes differ from clang's only by a REX prefix with no bit
+# set (0x40, which changes nothing outside the byte registers) is counted
+# as "longer", not as a mismatch; --strict counts it too.
+PE_R = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15']
+PE_R32 = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi', 'r8d', 'r9d', 'r10d', 'r11d', 'r12d', 'r13d', 'r14d', 'r15d']
+PE_R16 = ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di', 'r8w', 'r9w', 'r10w', 'r11w', 'r12w', 'r13w', 'r14w', 'r15w']
+PE_R8 = ['al', 'cl', 'dl', 'bl', 'spl', 'bpl', 'sil', 'dil', 'r8b', 'r9b', 'r10b', 'r11b', 'r12b', 'r13b', 'r14b', 'r15b']
+PE_CC = {'o': 0, 'no': 1, 'b': 2, 'ae': 3, 'e': 4, 'ne': 5, 'be': 6, 'a': 7, 's': 8, 'ns': 9, 'l': 12, 'ge': 13, 'le': 14, 'g': 15}
+
+
+def pe_forms():
+    R, R32, R16, R8 = PE_R, PE_R32, PE_R16, PE_R8
+    f = []
+    f.append(('PeirEnc_ret(&mut e)', 'ret'))
+    f.append(('PeirEnc_nop(&mut e)', 'nop'))
+    f.append(('PeirEnc_ud2(&mut e)', 'ud2'))
+    f.append(('PeirEnc_cqo(&mut e)', 'cqo'))
+    for r in [0, 3, 5, 7, 8, 12, 13, 15]:
+        f.append(('PeirEnc_push(&mut e, %d)' % r, 'push %s' % R[r]))
+        f.append(('PeirEnc_pop(&mut e, %d)' % r, 'pop %s' % R[r]))
+        f.append(('PeirEnc_call_reg(&mut e, %d)' % r, 'call %s' % R[r]))
+        for op in ['not', 'neg', 'inc', 'dec', 'mul', 'idiv']:
+            fn = {'idiv': 'idiv_r', 'mul': 'mul_r'}.get(op, op + '_r')
+            f.append(('PeirEnc_%s(&mut e, %d)' % (fn, r), '%s %s' % (op, R[r])))
+        f.append(('PeirEnc_div_rr(&mut e, %d)' % r, 'div %s' % R[r]))
+        for op in ['shl', 'shr', 'sar']:
+            f.append(('PeirEnc_%s_cl(&mut e, %d)' % (op, r), '%s %s, cl' % (op, R[r])))
+        f.append(('PeirEnc_shl_r_i8(&mut e, %d, 5)' % r, 'shl %s, 5' % R[r]))
+        f.append(('PeirEnc_xor_self(&mut e, %d)' % r, 'xor %s, %s' % (R[r], R[r])))
+        for v in [0, 1, 0x7FFFFFFF, 0xFFFFFFFF, -1, -2147483648, 0x123456789]:
+            if 0 <= v <= 0xFFFFFFFF:
+                asm = 'mov %s, %d' % (R32[r], v)
+            elif -2147483648 <= v <= 2147483647:
+                asm = 'mov %s, %d' % (R[r], v)
+            else:
+                asm = 'movabs %s, %d' % (R[r], v)
+            f.append(('PeirEnc_mov_imm(&mut e, %d, %d)' % (r, v), asm))
+        f.append(('PeirEnc_mov_imm64(&mut e, %d, 81985529216486895)' % r, 'movabs %s, 81985529216486895' % R[r]))
+        f.append(('PeirEnc_mov_imm32(&mut e, %d, -7)' % r, 'mov %s, -7' % R[r]))
+        for imm in [5, -128, 127, 128, -129, 100000]:
+            f.append(('PeirEnc_cmp_r_imm(&mut e, %d, %d)' % (r, imm), 'cmp %s, %d' % (R[r], imm)))
+            f.append(('PeirEnc_add_r_imm(&mut e, %d, %d)' % (r, imm), 'add %s, %d' % (R[r], imm)))
+        f.append(('PeirEnc_add_r_i32(&mut e, %d, 300)' % r, 'add %s, 300' % R[r]))
+        f.append(('PeirEnc_imul_r_i32(&mut e, %d, 1000)' % r, 'imul %s, %s, 1000' % (R[r], R[r])))
+        for cname, cc in PE_CC.items():
+            if r in (0, 6, 12):
+                f.append(('PeirEnc_setcc_r(&mut e, %d, %d)' % (cc, r), 'set%s %s' % (cname, R8[r])))
+        f.append(('PeirEnc_cmp_r8_i8(&mut e, %d, 34)' % r, 'cmp %s, 34' % R8[r]))
+    for d, s in [(0, 1), (3, 0), (7, 6), (8, 2), (1, 9), (12, 13), (15, 4), (5, 14)]:
+        for op in ['add', 'sub', 'and', 'or', 'xor']:
+            f.append(('PeirEnc_%s_rr(&mut e, %d, %d)' % (op, d, s), '%s %s, %s' % (op, R[d], R[s])))
+        f.append(('PeirEnc_mov_rr(&mut e, %d, %d)' % (d, s), 'mov %s, %s' % (R[d], R[s])))
+        f.append(('PeirEnc_mov_r32_r32(&mut e, %d, %d)' % (d, s), 'mov %s, %s' % (R32[d], R32[s])))
+        f.append(('PeirEnc_imul_rr(&mut e, %d, %d)' % (d, s), 'imul %s, %s' % (R[d], R[s])))
+        # 3B /r: the register operand first ({load} picks that form)
+        f.append(('PeirEnc_cmp_rr(&mut e, %d, %d)' % (d, s), '{load} cmp %s, %s' % (R[d], R[s])))
+        f.append(('PeirEnc_test_rr(&mut e, %d, %d)' % (d, s), 'test %s, %s' % (R[d], R[s])))
+        f.append(('PeirEnc_movzx_r32_r8(&mut e, %d, %d)' % (d, s), 'movzx %s, %s' % (R32[d], R8[s])))
+        f.append(('PeirEnc_movzx_r32_r16(&mut e, %d, %d)' % (d, s), 'movzx %s, %s' % (R32[d], R16[s])))
+        f.append(('PeirEnc_movsx_r64_r8(&mut e, %d, %d)' % (d, s), 'movsx %s, %s' % (R[d], R8[s])))
+        f.append(('PeirEnc_movsx_r64_r16(&mut e, %d, %d)' % (d, s), 'movsx %s, %s' % (R[d], R16[s])))
+        f.append(('PeirEnc_movsxd_rr(&mut e, %d, %d)' % (d, s), 'movsxd %s, %s' % (R[d], R32[s])))
+        for imm in [3, -100, 1000]:
+            f.append(('PeirEnc_imul_r_r_imm(&mut e, %d, %d, %d)' % (d, s, imm), 'imul %s, %s, %d' % (R[d], R[s], imm)))
+    # memory operands: base registers with the special cases (rsp/r12 need a
+    # SIB byte, rbp/r13 a displacement); no disp 0 (pe_ir always writes a
+    # displacement byte there, clang none: the same instruction)
+    for d, b in [(0, 3), (1, 4), (2, 5), (8, 12), (9, 13), (15, 0), (6, 7)]:
+        for disp in [8, -16, 127, -128, 128, 4096, -4096]:
+            f.append(('PeirEnc_mov_reg_mem_disp(&mut e, %d, %d, %d)' % (d, b, disp), 'mov %s, qword ptr [%s%+d]' % (R[d], R[b], disp)))
+            f.append(('PeirEnc_mov_mem_disp_reg(&mut e, %d, %d, %d)' % (b, disp, d), 'mov qword ptr [%s%+d], %s' % (R[b], disp, R[d])))
+            f.append(('PeirEnc_mov_mem_disp_reg32(&mut e, %d, %d, %d)' % (b, disp, d), 'mov dword ptr [%s%+d], %s' % (R[b], disp, R32[d])))
+            f.append(('PeirEnc_lea_base_disp(&mut e, %d, %d, %d)' % (d, b, disp), 'lea %s, [%s%+d]' % (R[d], R[b], disp)))
+        f.append(('PeirEnc_mov_reg_ptr(&mut e, %d, %d)' % (d, b), 'mov %s, qword ptr [%s]' % (R[d], R[b])))
+        f.append(('PeirEnc_mov_ptr_reg(&mut e, %d, %d)' % (b, d), 'mov qword ptr [%s], %s' % (R[b], R[d])))
+    for d, b, i in [(0, 3, 1), (2, 5, 6), (8, 13, 9), (7, 12, 15), (11, 0, 10)]:
+        f.append(('PeirEnc_mov_reg_mem_idx(&mut e, %d, %d, %d)' % (d, b, i), 'mov %s, qword ptr [%s+%s]' % (R[d], R[b], R[i])))
+        f.append(('PeirEnc_mov_mem_idx_reg(&mut e, %d, %d, %d)' % (b, i, d), 'mov qword ptr [%s+%s], %s' % (R[b], R[i], R[d])))
+        for sc in range(4):
+            f.append(('PeirEnc_lea_base_index(&mut e, %d, %d, %d, %d)' % (d, b, i, sc), 'lea %s, [%s+%s*%d]' % (R[d], R[b], R[i], 1 << sc)))
+    for v in [8, 120, 127]:
+        f.append(('PeirEnc_sub_rsp_i8(&mut e, %d)' % v, 'sub rsp, %d' % v))
+        f.append(('PeirEnc_add_rsp_i8(&mut e, %d)' % v, 'add rsp, %d' % v))
+    for v in [128, 4096, 1048576]:
+        f.append(('PeirEnc_sub_rsp_i32(&mut e, %d)' % v, 'sub rsp, %d' % v))
+        f.append(('PeirEnc_add_rsp_i32(&mut e, %d)' % v, 'add rsp, %d' % v))
+    # SSE scalar forms
+    for d, s in [(0, 1), (2, 9), (10, 3), (15, 14), (7, 7)]:
+        for op in ['addsd', 'subsd', 'mulsd', 'divsd', 'sqrtsd', 'addss', 'subss', 'mulss', 'divss']:
+            f.append(('PeirEnc_%s(&mut e, %d, %d)' % (op, d, s), '%s xmm%d, xmm%d' % (op, d, s)))
+        f.append(('PeirEnc_xorpd_xmm_xmm(&mut e, %d, %d)' % (d, s), 'xorpd xmm%d, xmm%d' % (d, s)))
+        f.append(('PeirEnc_ucomisd(&mut e, %d, %d)' % (d, s), 'ucomisd xmm%d, xmm%d' % (d, s)))
+        f.append(('PeirEnc_ucomiss(&mut e, %d, %d)' % (d, s), 'ucomiss xmm%d, xmm%d' % (d, s)))
+    for x, r in [(0, 0), (1, 9), (12, 3), (15, 15)]:
+        f.append(('PeirEnc_movq_xmm_r64(&mut e, %d, %d)' % (x, r), 'movq xmm%d, %s' % (x, R[r])))
+        f.append(('PeirEnc_movq_r64_xmm(&mut e, %d, %d)' % (r, x), 'movq %s, xmm%d' % (R[r], x)))
+        f.append(('PeirEnc_cvtsi2sd_r64(&mut e, %d, %d)' % (x, r), 'cvtsi2sd xmm%d, %s' % (x, R[r])))
+        f.append(('PeirEnc_cvttsd2si_r64(&mut e, %d, %d)' % (r, x), 'cvttsd2si %s, xmm%d' % (R[r], x)))
+    # rbp-relative loads and stores of floats (frame slots)
+    for x in [0, 9]:
+        for disp in [-8, -200]:
+            f.append(('PeirEnc_movsd_xmm_mem_rbp(&mut e, %d, %d)' % (x, disp), 'movsd xmm%d, qword ptr [rbp%+d]' % (x, disp)))
+            f.append(('PeirEnc_movsd_mem_rbp_xmm(&mut e, %d, %d)' % (disp, x), 'movsd qword ptr [rbp%+d], xmm%d' % (disp, x)))
+    return f
+
+
+PE_PROGRAM_HEAD = '''// Generated by scripts/enc-oracle.py --pe (FC96): "pe|<bytes> <count>".
+use core;
+use vec;
+use string;
+use compiler::pe_ir_enc;
+
+fn hex2(v: i64) -> str {
+    var digits: str = "0123456789abcdef";
+    return str_slice(digits, (v >> 4) & 15, ((v >> 4) & 15) + 1) + str_slice(digits, v & 15, (v & 15) + 1);
+}
+
+fn bytes(e: &PeirEnc) -> str {
+    var out: str = "";
+    var i: i64 = 0;
+    while i < e.code.len() {
+        out = out + hex2(e.code.get(i));
+        i = i + 1;
+    }
+    return out + " " + int_to_str(e.code.len());
+}
+
+fn main() -> i64 {
+    var e: PeirEnc = PeirEnc_new();
+'''
+
+
+def pe_main(args):
+    """FC96: every form of pe_forms() through PeirEnc_* and through clang."""
+    out = os.path.join('build', 'enc-oracle')
+    os.makedirs(out, exist_ok=True)
+    forms = pe_forms()
+    prog = [PE_PROGRAM_HEAD]
+    for call, _ in forms:
+        prog.append('    e = PeirEnc_new(); %s; print("pe|" + bytes(&e) + "\\n");\n' % call)
+    prog.append('    return 0;\n}\n')
+    src = os.path.join(out, 'oracle_pe.fd')
+    open(src, 'w', newline='\n').write(''.join(prog))
+    r = subprocess.run([args.fid, 'run', src], capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if l.startswith('pe|')]
+    if len(lines) != len(forms):
+        sys.stderr.write(r.stdout[-2000:] + r.stderr[-2000:])
+        raise SystemExit('the pe_ir encoder program printed %d of %d forms' % (len(lines), len(forms)))
+    s_path = os.path.join(out, 'pe.s')
+    o_path = os.path.join(out, 'pe.o')
+    with open(s_path, 'w', newline='\n') as fh:
+        fh.write('.intel_syntax noprefix\n.text\n')
+        for _, asm in forms:
+            fh.write('.p2align 4, 0x90\n' + asm + '\n')
+        fh.write('.p2align 4, 0x90\n')
+    r3 = subprocess.run([args.zig, 'cc', '-target', 'x86_64-linux-musl', '-c', s_path, '-o', o_path],
+                        capture_output=True, text=True)
+    if r3.returncode != 0:
+        sys.stderr.write(r3.stderr)
+        raise SystemExit('the assembler refused ' + s_path)
+    text = elf_text(o_path)
+    bad = longer = 0
+    for i, ((call, asm), line) in enumerate(zip(forms, lines)):
+        hexb, n = line.split('|')[1].split()
+        ob = bytes.fromhex(hexb)
+        if len(ob) > 16:
+            bad += 1
+            print('MISMATCH pe   %-40s ours %s (over 16 bytes)   %s' % (asm, ob.hex(), call))
+            continue
+        theirs = text[16 * i:16 * i + 16]
+        mine = (ob + b'\x90' * 16)[:16]
+        if theirs == mine:
+            continue
+        t = theirs.rstrip(b'\x90')
+        # an empty REX (0x40) in front of what clang wrote, before or after
+        # a legacy prefix (66, F2, F3): the same instruction, one byte longer
+        plain = ob.replace(b'\x40', b'', 1) if ob[:1] == b'\x40' or ob[1:2] == b'\x40' else None
+        if plain is not None and (plain + b'\x90' * 16)[:16] == theirs and not args.strict:
+            longer += 1
+            print('longer   pe   %-40s ours %s  clang %s (an empty REX)   %s' % (asm, ob.hex(), t.hex(), call))
+            continue
+        bad += 1
+        print('MISMATCH pe   %-40s ours %s  clang %s   %s' % (asm, ob.hex(), t.hex(), call))
+    print('%d pe_ir forms, %d mismatches, %d one byte longer (an empty REX)' % (len(forms), bad, longer))
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--fid', default='release/fid.exe' if os.name == 'nt' else 'release/fid')
     ap.add_argument('--zig', default='zig')
+    ap.add_argument('--pe', action='store_true', help="pe_ir's encoders only (FC96)")
+    ap.add_argument('--strict', action='store_true', help='--pe: an empty REX prefix counts as a mismatch')
     args = ap.parse_args()
+    if args.pe:
+        return pe_main(args)
     out = os.path.join('build', 'enc-oracle')
     os.makedirs(out, exist_ok=True)
     forms = [('a64', c, a) for c, a in a64_forms()] + [('rv', c, a) for c, a in rv_forms()] \

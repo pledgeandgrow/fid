@@ -1,0 +1,89 @@
+// AI87 (docs/roadmap/aiml-roadmap.md): floats and buffers in `fid gpu`
+// (compiler/gpu.fd). k_saxpy computes y[i] = x[i] * a + b in f32 and
+// k_sum adds up x into out[0] (a reduction in an f32 local). A pointer
+// parameter whose value, plus an offset, is the address of a load or
+// store is a buffer: in SPIR-V a Uniform BufferBlock with a runtime array
+// (descriptor set 0, binding 0, 1, ...), the other parameters one more
+// BufferBlock after them; in PTX a global pointer (ld.global.f32 /
+// st.global.f32). Neither generator leaves a line "not translated", and
+// the SPIR-V passes spirv-val (tests/tooling/gpu-spirv-val-check.sh). On
+// any backend it is an ordinary program.
+//
+// Expected output:
+// 3
+// 5
+// 7
+// 9
+// 10
+
+@kernel(64, 1, 1)
+fn k_saxpy(x: *mut f32, y: *mut f32, a: f32, b: f32, n: i64) {
+    var i: i64 = 0;
+    while i < n {
+        // SAFETY: the caller gives x and y n f32 elements each
+        unsafe {
+            val xi: f32 = *(((x as i64) + i * 4) as *mut f32);
+            *(((y as i64) + i * 4) as *mut f32) = xi * a + b;
+        }
+        i = i + 1;
+    }
+}
+
+@kernel(64, 1, 1)
+fn k_sum(x: *mut f32, out: *mut f32, n: i64) {
+    var acc: f32 = 0.0;
+    var i: i64 = 0;
+    while i < n {
+        // SAFETY: the caller gives x n f32 elements
+        unsafe {
+            acc = acc + *(((x as i64) + i * 4) as *mut f32);
+        }
+        i = i + 1;
+    }
+    // SAFETY: the caller gives out one f32 element
+    unsafe {
+        *out = acc;
+    }
+}
+
+fn main() -> i64 {
+    val n: i64 = 4;
+    var xb: i64 = 0;
+    var yb: i64 = 0;
+    var ob: i64 = 0;
+    // SAFETY: three fresh blocks of n (or 2) f32 elements; every access
+    // below stays inside them; all are freed at the end
+    unsafe {
+        xb = p_malloc(n * 4);
+        yb = p_malloc(n * 4);
+        ob = p_malloc(8);
+        var i: i64 = 0;
+        while i < n {
+            *((xb + i * 4) as *mut f32) = (i + 1) as f32;
+            *((yb + i * 4) as *mut f32) = 0 as f32;
+            i = i + 1;
+        }
+    }
+    k_saxpy(xb as *mut f32, yb as *mut f32, 2.0 as f32, 1.0 as f32, n);
+    k_sum(xb as *mut f32, ob as *mut f32, n);
+    var j: i64 = 0;
+    while j < n {
+        var v: f32 = 0 as f32;
+        // SAFETY: j < n, inside yb
+        unsafe {
+            v = *((yb + j * 4) as *mut f32);
+        }
+        println(v as i64);
+        j = j + 1;
+    }
+    var total: f32 = 0 as f32;
+    // SAFETY: ob holds the f32 k_sum wrote
+    unsafe {
+        total = *(ob as *mut f32);
+        p_free(xb);
+        p_free(yb);
+        p_free(ob);
+    }
+    println(total as i64);
+    return 0;
+}

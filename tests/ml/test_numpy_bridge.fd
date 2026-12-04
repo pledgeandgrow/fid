@@ -1,0 +1,463 @@
+// AI52 (aiml-roadmap): NumPy arrays without a copy, both ways, through
+// stdlib/python.fd (py_nd_view, py_nd_buf_numpy, py_nd_from_dlpack).
+//
+//   1. NumPy to Fides: a 2x3 float64 array seen as a PyNdView: the view's
+//      pointer is the array's, a Fides write is seen by NumPy and a NumPy
+//      write by Fides, and the array made back from the view shares memory
+//      with the first (np.shares_memory); float32 and int64 the same; a
+//      strided slice and an int32 array are refused with the reason;
+//   2. Fides to NumPy: a 3x4 PyNdBuf given to NumPy: shape (3, 4), writes
+//      seen both ways (an in-place `*= 2` in Python, a set in Fides), two
+//      NumPy arrays of it share memory, and the owners count goes 1, 2, 3
+//      and back; Fides releasing first leaves the block pending until the
+//      last NumPy array goes, then py_nd_collect frees it;
+//   3. DLPack (NumPy 1.22 and later): the view of x.__dlpack__() points at
+//      x's memory and writes through; numpy.from_dlpack of the Fides
+//      buffer's array shares the Fides buffer.
+//
+// Prints only the lines below and, last, `PASS numpy_bridge` (or `PASS
+// numpy_bridge skipped (<why>)` when no Python library or no NumPy is
+// found, unless FIDES_PYTHON_REQUIRE=1, which makes that a failure).
+// `fid run` always skips: the interpreter cannot call a C function pointer.
+use python;
+
+var g_fail: i64 = 0;
+
+fn bad(what: str) {
+    println("MISMATCH " + what);
+    g_fail = g_fail + 1;
+}
+
+fn required() -> bool {
+    match env_var("FIDES_PYTHON_REQUIRE") {
+        Option::Some(v) => {
+            return v == "1";
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+fn missing(why: str) {
+    if required() {
+        println("MISMATCH required but " + why);
+        println("FAIL numpy_bridge");
+        return;
+    }
+    println("PASS numpy_bridge skipped (" + why + ")");
+}
+
+fn run(code: str) {
+    match py_run(code) {
+        Result::Ok(_) => {
+        }
+        Result::Err(e) => {
+            bad(code + ": " + e);
+        }
+    }
+}
+
+// The value of a Python expression as an i64 (-999999 on error).
+fn eval_i64(expr: str) -> i64 {
+    match py_eval(expr) {
+        Result::Ok(r) => {
+            var ro: PyObj = r;
+            var x: i64 = 0 - 999999;
+            match py_to_i64(ro) {
+                Result::Ok(v) => {
+                    x = v;
+                }
+                Result::Err(e) => {
+                    bad(expr + ": " + e);
+                }
+            }
+            ro.release();
+            return x;
+        }
+        Result::Err(e) => {
+            bad(expr + ": " + e);
+        }
+    }
+    return 0 - 999999;
+}
+
+fn eval_f64(expr: str) -> f64 {
+    match py_eval(expr) {
+        Result::Ok(r) => {
+            var ro: PyObj = r;
+            var x: f64 = 0.0 - 999999.0;
+            match py_to_f64(ro) {
+                Result::Ok(v) => {
+                    x = v;
+                }
+                Result::Err(e) => {
+                    bad(expr + ": " + e);
+                }
+            }
+            ro.release();
+            return x;
+        }
+        Result::Err(e) => {
+            bad(expr + ": " + e);
+        }
+    }
+    return 0.0 - 999999.0;
+}
+
+// The object named `name` in __main__, a new reference.
+fn get(name: str) -> PyObj {
+    match py_eval(name) {
+        Result::Ok(r) => {
+            return r;
+        }
+        Result::Err(e) => {
+            bad(name + ": " + e);
+        }
+    }
+    return py_none();
+}
+
+// __main__.<name> = o (o stays the caller's; `del <name>` gives it back).
+fn bind(name: str, o: PyObj) {
+    match py_import("__main__") {
+        Result::Ok(m) => {
+            var mm: PyObj = m;
+            var b: PyObj = py_builtins();
+            var n: PyObj = py_str(name);
+            var args: Vec<PyObj> = Vec::new();
+            args.push(mm);
+            args.push(n);
+            args.push(o);
+            match py_call_method(b, "setattr", args) {
+                Result::Ok(r) => {
+                    py_release(r);
+                }
+                Result::Err(e) => {
+                    bad("setattr " + name + ": " + e);
+                }
+            }
+            n.release();
+            b.release();
+            mm.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+}
+
+fn check_numpy_to_fides() {
+    run("import numpy as np_ai52\nx_ai52 = np_ai52.arange(6, dtype=np_ai52.float64).reshape(2, 3)");
+    var x: PyObj = get("x_ai52");
+    match py_nd_view(x) {
+        Result::Ok(vv) => {
+            var v: PyNdView = vv;
+            if v.len() != 6 || v.ndim() != 2 || v.dim(0) != 2 || v.dim(1) != 3 || v.kind() != PY_ND_F64 {
+                bad("view of x: len " + int_to_str(v.len()) + " ndim " + int_to_str(v.ndim()));
+            }
+            if v.ptr() != eval_i64("x_ai52.__array_interface__['data'][0]") {
+                bad("view pointer is not x's data pointer");
+            }
+            if v.get(4) != 4.0 {
+                bad("view get(4) = " + float_to_str(v.get(4)));
+            }
+            // Fides writes, NumPy sees
+            v.set(0, 42.0);
+            if eval_f64("float(x_ai52[0, 0])") != 42.0 {
+                bad("NumPy does not see the Fides write");
+            }
+            // NumPy writes, Fides sees
+            run("x_ai52[1, 2] = -7.5");
+            if v.get(5) != 0.0 - 7.5 {
+                bad("Fides does not see the NumPy write: " + float_to_str(v.get(5)));
+            }
+            // back to NumPy from the view: the same memory
+            match py_nd_view_numpy(&v) {
+                Result::Ok(yy) => {
+                    var y: PyObj = yy;
+                    bind("y_ai52", y);
+                    if eval_i64("int(np_ai52.shares_memory(x_ai52, y_ai52))") != 1 {
+                        bad("np.shares_memory(x, numpy of its view) is False");
+                    }
+                    if eval_i64("int(y_ai52.shape == (2, 3))") != 1 {
+                        bad("numpy of the view has another shape");
+                    }
+                    run("del y_ai52");
+                    y.release();
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            println("NUMPY->FIDES float64 view ok");
+            v.release();
+            if v.ptr() != 0 {
+                bad("a released view keeps its pointer");
+            }
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    x.release();
+    // float32 and int64
+    run("f_ai52 = np_ai52.zeros(4, dtype=np_ai52.float32)\ni_ai52 = np_ai52.zeros(3, dtype=np_ai52.int64)");
+    var f: PyObj = get("f_ai52");
+    match py_nd_view(f) {
+        Result::Ok(vv) => {
+            var v: PyNdView = vv;
+            v.set(1, 2.5);
+            if v.kind() != PY_ND_F32 || eval_f64("float(f_ai52[1])") != 2.5 {
+                bad("float32 view write");
+            }
+            run("f_ai52[3] = 0.25");
+            if v.get(3) != 0.25 {
+                bad("float32 view read " + float_to_str(v.get(3)));
+            }
+            v.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    f.release();
+    var iv: PyObj = get("i_ai52");
+    match py_nd_view(iv) {
+        Result::Ok(vv) => {
+            var v: PyNdView = vv;
+            v.set_i64(2, 1234567890123);
+            if v.kind() != PY_ND_I64 || eval_i64("int(i_ai52[2])") != 1234567890123 {
+                bad("int64 view write");
+            }
+            v.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    iv.release();
+    // refused: a strided slice, an int32 array
+    run("s_ai52 = np_ai52.zeros((4, 4))[:, ::2]\nk_ai52 = np_ai52.zeros(3, dtype=np_ai52.int32)");
+    var s: PyObj = get("s_ai52");
+    match py_nd_view(s) {
+        Result::Ok(vv) => {
+            var v: PyNdView = vv;
+            v.release();
+            bad("a strided slice was taken");
+        }
+        Result::Err(e) => {
+            if !str_contains(e, "C-contiguous") {
+                bad("strided slice error: " + e);
+            }
+        }
+    }
+    s.release();
+    var k: PyObj = get("k_ai52");
+    match py_nd_view(k) {
+        Result::Ok(vv) => {
+            var v: PyNdView = vv;
+            v.release();
+            bad("an int32 array was taken");
+        }
+        Result::Err(e) => {
+            if !str_contains(e, "int64") {
+                bad("int32 error: " + e);
+            }
+        }
+    }
+    k.release();
+    run("del x_ai52, f_ai52, i_ai52, s_ai52, k_ai52");
+    println("NUMPY->FIDES float32 int64 refusals ok");
+}
+
+fn check_fides_to_numpy() {
+    var b: PyNdBuf = py_nd_buf(PY_ND_F64, py_nd_shape2(3, 4));
+    var i: i64 = 0;
+    while i < 12 {
+        b.set(i, i as f64);
+        i = i + 1;
+    }
+    if b.owners() != 1 {
+        bad("a new buffer has " + int_to_str(b.owners()) + " owners");
+    }
+    match py_nd_buf_numpy(&b) {
+        Result::Ok(aa) => {
+            var a: PyObj = aa;
+            bind("a_ai52", a);
+            if b.owners() != 2 {
+                bad("with one NumPy array: " + int_to_str(b.owners()) + " owners, want 2");
+            }
+            if eval_i64("int(a_ai52.shape == (3, 4) and a_ai52.dtype == np_ai52.float64)") != 1 {
+                bad("the NumPy array of the buffer has another shape or dtype");
+            }
+            if eval_i64("a_ai52.__array_interface__['data'][0]") != b.ptr() {
+                bad("the NumPy array's pointer is not the buffer's");
+            }
+            if eval_f64("float(a_ai52.sum())") != 66.0 {
+                bad("sum of the buffer in NumPy");
+            }
+            // NumPy writes in place, Fides sees
+            run("a_ai52 *= 2");
+            if b.get(3) != 6.0 || b.get(11) != 22.0 {
+                bad("Fides does not see NumPy's in-place *= 2: " + float_to_str(b.get(3)));
+            }
+            // Fides writes, NumPy sees
+            b.set(0, 100.0);
+            if eval_f64("float(a_ai52[0, 0])") != 100.0 {
+                bad("NumPy does not see the Fides write");
+            }
+            // a second array of the same buffer
+            match py_nd_buf_numpy(&b) {
+                Result::Ok(a2) => {
+                    var c: PyObj = a2;
+                    bind("c_ai52", c);
+                    if b.owners() != 3 {
+                        bad("with two NumPy arrays: " + int_to_str(b.owners()) + " owners, want 3");
+                    }
+                    if eval_i64("int(np_ai52.shares_memory(a_ai52, c_ai52))") != 1 {
+                        bad("np.shares_memory of two arrays of one Fides buffer is False");
+                    }
+                    run("del c_ai52");
+                    c.release();
+                    if b.owners() != 2 {
+                        bad("after the second array went: " + int_to_str(b.owners()) + " owners, want 2");
+                    }
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            // the view of the NumPy array is the Fides buffer again
+            match py_nd_view(a) {
+                Result::Ok(vv) => {
+                    var v: PyNdView = vv;
+                    if v.ptr() != b.ptr() {
+                        bad("view of the buffer's NumPy array: another pointer");
+                    }
+                    v.release();
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            // a NumPy slice keeps the holder (and an owner) too
+            run("t_ai52 = a_ai52[1]");
+            run("del a_ai52");
+            a.release();
+            if b.owners() != 2 {
+                bad("a slice alive: " + int_to_str(b.owners()) + " owners, want 2");
+            }
+            // Fides lets go first: the block waits for NumPy
+            b.release();
+            if py_nd_pending() != 1 {
+                bad("pending after Fides released: " + int_to_str(py_nd_pending()));
+            }
+            if eval_f64("float(t_ai52[3])") != 14.0 {
+                bad("the slice after Fides released: " + float_to_str(eval_f64("float(t_ai52[3])")));
+            }
+            run("del t_ai52");
+            if py_nd_collect() != 1 || py_nd_pending() != 0 {
+                bad("the block was not freed after the last NumPy array went");
+            }
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    // Fides alone: freed at release
+    var lone: PyNdBuf = py_nd_buf(PY_ND_I64, py_nd_shape1(5));
+    lone.set_i64(4, 9);
+    lone.release();
+    if py_nd_pending() != 0 || lone.ptr() != 0 {
+        bad("a buffer NumPy never saw is pending after release");
+    }
+    println("FIDES->NUMPY shares memory, owners ok");
+}
+
+fn check_dlpack(np: PyObj) {
+    run("d_ai52 = np_ai52.arange(5, dtype=np_ai52.float64)");
+    var d: PyObj = get("d_ai52");
+    if !py_has_attr(d, "__dlpack__") {
+        println("DLPACK skipped (this NumPy has no __dlpack__)");
+        d.release();
+        run("del d_ai52");
+        return;
+    }
+    match py_nd_from_dlpack(d) {
+        Result::Ok(vv) => {
+            var v: PyNdView = vv;
+            if v.ptr() != eval_i64("d_ai52.__array_interface__['data'][0]") || v.len() != 5 {
+                bad("DLPack view: another pointer or length");
+            }
+            v.set(2, 0.5);
+            if eval_f64("float(d_ai52[2])") != 0.5 {
+                bad("NumPy does not see a write through the DLPack view");
+            }
+            v.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    d.release();
+    run("del d_ai52");
+    if py_has_attr(np, "from_dlpack") {
+        var b: PyNdBuf = py_nd_buf(PY_ND_F32, py_nd_shape1(8));
+        b.set(7, 3.0);
+        match py_nd_buf_numpy(&b) {
+            Result::Ok(aa) => {
+                var a: PyObj = aa;
+                bind("e_ai52", a);
+                run("g_ai52 = np_ai52.from_dlpack(e_ai52)");
+                if eval_i64("int(np_ai52.shares_memory(e_ai52, g_ai52))") != 1 {
+                    bad("numpy.from_dlpack of the Fides buffer's array copies");
+                }
+                if eval_f64("float(g_ai52[7])") != 3.0 {
+                    bad("numpy.from_dlpack element");
+                }
+                run("del e_ai52, g_ai52");
+                a.release();
+            }
+            Result::Err(e) => {
+                bad(e);
+            }
+        }
+        b.release();
+        py_nd_collect();
+        if py_nd_pending() != 0 {
+            bad("the DLPack round trip left the buffer pending");
+        }
+    }
+    println("DLPACK ok");
+}
+
+fn main() {
+    match py_init() {
+        Result::Ok(lib) => {
+            println("BACKEND python (" + lib + ")");
+        }
+        Result::Err(why) => {
+            missing(why);
+            return;
+        }
+    }
+    match py_import("numpy") {
+        Result::Ok(n) => {
+            var np: PyObj = n;
+            check_numpy_to_fides();
+            check_fides_to_numpy();
+            check_dlpack(np);
+            np.release();
+        }
+        Result::Err(e) => {
+            missing("no numpy: " + e);
+            return;
+        }
+    }
+    if g_fail > 0 {
+        println("FAIL numpy_bridge " + int_to_str(g_fail) + " mismatches");
+        return;
+    }
+    println("PASS numpy_bridge");
+}

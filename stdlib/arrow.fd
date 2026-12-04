@@ -1,0 +1,705 @@
+// Fides Arrow IPC stream reader (aiml-roadmap AI36)
+//
+// Reads the Apache Arrow IPC streaming format (what pyarrow's
+// pa.ipc.new_stream writes) into columns, in pure Fides, with a minimal
+// FlatBuffers reader. Bytes are kept as Vec<i64> of 0..255.
+//
+//   stream:     encapsulated messages: the continuation marker 0xFFFFFFFF
+//               (or none, the pre-1.0 form), the int32 metadata length, the
+//               FlatBuffers Message (version, header union, bodyLength),
+//               then the body; a length of 0 ends the stream
+//   messages:   one Schema, then RecordBatch messages (length, FieldNodes,
+//               Buffers); every batch's rows are concatenated
+//   columns:    flat fields of type Null, Bool, Int (8/16/32/64, signed or
+//               not), FloatingPoint (single, double), Utf8, Binary,
+//               LargeUtf8, LargeBinary, Date, Time, Timestamp, Duration;
+//               validity bitmaps (an empty one means no nulls);
+//               little-endian
+//
+// Limits: nested types (List, Struct, Map, Union, ...), dictionary-encoded
+// fields, DictionaryBatch messages, compressed bodies (BodyCompression),
+// half floats and decimals are errors that name what was found. A
+// big-endian schema is an error. Malformed input never panics: every read
+// is bounds-checked and the result has ok == false and `err`.
+//
+// Usage:
+//   use arrow;
+//   val s: ArStream = ar_open(fs_read_bytes("batch.arrows"));
+//   if !s.ok { println(s.err); }
+//   val v: ArValues = ar_read(&s, ar_column_index(&s, "price"));
+//   // v.floats / v.ints / v.strs, v.nulls
+
+module arrow;
+use vec;
+
+// Type union tags of Schema.fbs
+pub const AR_NULL: i64 = 1;
+pub const AR_INT: i64 = 2;
+pub const AR_FLOAT: i64 = 3;
+pub const AR_BINARY: i64 = 4;
+pub const AR_UTF8: i64 = 5;
+pub const AR_BOOL: i64 = 6;
+pub const AR_DECIMAL: i64 = 7;
+pub const AR_DATE: i64 = 8;
+pub const AR_TIME: i64 = 9;
+pub const AR_TIMESTAMP: i64 = 10;
+pub const AR_DURATION: i64 = 18;
+pub const AR_LARGE_BINARY: i64 = 19;
+pub const AR_LARGE_UTF8: i64 = 20;
+
+// ─── FlatBuffers ────────────────────────────────────────────────────────
+
+// The bytes a FlatBuffer may be read from: [lo, hi). `ok` turns false on
+// the first read outside them.
+struct FbCtx {
+    lo: i64,
+    hi: i64,
+    ok: bool,
+}
+
+@wrapping
+fn fb_le(b: &Vec<i64>, x: &mut FbCtx, p: i64, n: i64) -> i64 {
+    if p < x.lo || p + n > x.hi {
+        x.ok = false;
+        return 0;
+    }
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        v = v | ((b.get(p + i) & 255) << (i * 8));
+        i = i + 1;
+    }
+    return v;
+}
+
+fn fb_i32(b: &Vec<i64>, x: &mut FbCtx, p: i64) -> i64 {
+    val v: i64 = fb_le(b, x, p, 4);
+    if v >= 2147483648 {
+        return v - 4294967296;
+    }
+    return v;
+}
+
+// The target of the uoffset stored at p (a table, vector or string).
+fn fb_ref(b: &Vec<i64>, x: &mut FbCtx, p: i64) -> i64 {
+    return p + fb_le(b, x, p, 4);
+}
+
+// The position of field `i` of the table at t, or -1 when it is absent.
+fn fb_field(b: &Vec<i64>, x: &mut FbCtx, t: i64, i: i64) -> i64 {
+    if t < 0 || !x.ok {
+        return -1;
+    }
+    val vt: i64 = t - fb_i32(b, x, t);
+    val vsize: i64 = fb_le(b, x, vt, 2);
+    if !x.ok || 4 + 2 * i + 2 > vsize {
+        return -1;
+    }
+    val off: i64 = fb_le(b, x, vt + 4 + 2 * i, 2);
+    if off == 0 {
+        return -1;
+    }
+    return t + off;
+}
+
+// A scalar field of n bytes (unsigned), or `def` when it is absent.
+fn fb_scalar(b: &Vec<i64>, x: &mut FbCtx, t: i64, i: i64, n: i64, def: i64) -> i64 {
+    val p: i64 = fb_field(b, x, t, i);
+    if p < 0 {
+        return def;
+    }
+    return fb_le(b, x, p, n);
+}
+
+// The table / vector / string a field refers to, or -1 when absent.
+fn fb_child(b: &Vec<i64>, x: &mut FbCtx, t: i64, i: i64) -> i64 {
+    val p: i64 = fb_field(b, x, t, i);
+    if p < 0 {
+        return -1;
+    }
+    return fb_ref(b, x, p);
+}
+
+fn fb_vec_len(b: &Vec<i64>, x: &mut FbCtx, v: i64) -> i64 {
+    if v < 0 {
+        return 0;
+    }
+    val n: i64 = fb_le(b, x, v, 4);
+    if n > x.hi - v {
+        x.ok = false;
+        return 0;
+    }
+    return n;
+}
+
+fn fb_string(b: &Vec<i64>, x: &mut FbCtx, s: i64) -> str {
+    if s < 0 {
+        return "";
+    }
+    val n: i64 = fb_vec_len(b, x, s);
+    if !x.ok || s + 4 + n > x.hi {
+        x.ok = false;
+        return "";
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(b.get(s + 4 + i) & 255);
+        i = i + 1;
+    }
+    return str_from_bytes(out);
+}
+
+// ─── Schema ─────────────────────────────────────────────────────────────
+
+/// A column of the stream's schema. `type_id` is the Type union tag
+/// (AR_*); `width` the byte width of a fixed-width value (0 for Bool,
+/// Null and variable-length types); `signed` for Int; `type_name` e.g.
+/// "int64", "uint8", "float64", "utf8", "bool", "date32".
+pub struct ArColumn {
+    pub name: str,
+    pub type_id: i64,
+    pub type_name: str,
+    pub width: i64,
+    pub signed: bool,
+    pub nullable: bool,
+    nbuf: i64,
+}
+
+/// An opened Arrow IPC stream. `ok` false and `err` set when it is
+/// malformed or uses what this reader does not support. `num_rows` is the
+/// sum of the record batches' lengths.
+pub struct ArStream {
+    pub ok: bool,
+    pub err: str,
+    pub bytes: Vec<i64>,
+    pub columns: Vec<ArColumn>,
+    pub num_rows: i64,
+    pub batches: i64,
+    heads: Vec<i64>,
+    meta_lo: Vec<i64>,
+    meta_hi: Vec<i64>,
+    bodies: Vec<i64>,
+    body_lens: Vec<i64>,
+}
+
+fn ar_err(msg: str) -> ArStream {
+    return ArStream {
+        ok: false, err: msg, bytes: Vec::new(), columns: Vec::new(), num_rows: 0, batches: 0, heads: Vec::new(), meta_lo: Vec::new(), meta_hi: Vec::new(), bodies: Vec::new(), body_lens: Vec::new()
+    };
+}
+
+// The column a Field table describes; its type_id is -1 and its type_name
+// the reason when the field is not supported.
+fn ar_field(b: &Vec<i64>, x: &mut FbCtx, f: i64) -> ArColumn {
+    val name: str = fb_string(b, x, fb_child(b, x, f, 0));
+    val nullable: bool = fb_scalar(b, x, f, 1, 1, 0) != 0;
+    val tt: i64 = fb_scalar(b, x, f, 2, 1, 0);
+    val ty: i64 = fb_child(b, x, f, 3);
+    var col: ArColumn = ArColumn {
+        name: name, type_id: tt, type_name: "", width: 0, signed: false, nullable: nullable, nbuf: 2
+    };
+    if fb_field(b, x, f, 4) >= 0 {
+        col.type_id = -1;
+        col.type_name = "dictionary-encoded field '" + name + "' not supported";
+        return col;
+    }
+    if fb_vec_len(b, x, fb_child(b, x, f, 5)) > 0 {
+        col.type_id = -1;
+        col.type_name = "nested field '" + name + "' not supported";
+        return col;
+    }
+    if tt == AR_NULL {
+        col.type_name = "null";
+        col.nbuf = 0;
+    } else if tt == AR_INT {
+        val bits: i64 = fb_scalar(b, x, ty, 0, 4, 0);
+        col.signed = fb_scalar(b, x, ty, 1, 1, 0) != 0;
+        if bits != 8 && bits != 16 && bits != 32 && bits != 64 {
+            col.type_id = -1;
+            col.type_name = "field '" + name + "': Int of " + int_to_str(bits) + " bits";
+            return col;
+        }
+        col.width = bits / 8;
+        if col.signed {
+            col.type_name = "int" + int_to_str(bits);
+        } else {
+            col.type_name = "uint" + int_to_str(bits);
+        }
+    } else if tt == AR_FLOAT {
+        val prec: i64 = fb_scalar(b, x, ty, 0, 2, 0);
+        if prec == 1 {
+            col.width = 4;
+            col.type_name = "float32";
+        } else if prec == 2 {
+            col.width = 8;
+            col.type_name = "float64";
+        } else {
+            col.type_id = -1;
+            col.type_name = "field '" + name + "': half floats not supported";
+        }
+    } else if tt == AR_BOOL {
+        col.type_name = "bool";
+    } else if tt == AR_UTF8 || tt == AR_BINARY || tt == AR_LARGE_UTF8 || tt == AR_LARGE_BINARY {
+        col.nbuf = 3;
+        if tt == AR_UTF8 {
+            col.type_name = "utf8";
+        } else if tt == AR_BINARY {
+            col.type_name = "binary";
+        } else if tt == AR_LARGE_UTF8 {
+            col.type_name = "large_utf8";
+        } else {
+            col.type_name = "large_binary";
+        }
+    } else if tt == AR_DATE {
+        if fb_scalar(b, x, ty, 0, 2, 1) == 0 {
+            col.width = 4;
+            col.signed = true;
+            col.type_name = "date32";
+        } else {
+            col.width = 8;
+            col.signed = true;
+            col.type_name = "date64";
+        }
+    } else if tt == AR_TIME {
+        val bits: i64 = fb_scalar(b, x, ty, 1, 4, 32);
+        col.width = bits / 8;
+        col.signed = true;
+        col.type_name = "time" + int_to_str(bits);
+        if bits != 32 && bits != 64 {
+            col.type_id = -1;
+            col.type_name = "field '" + name + "': Time of " + int_to_str(bits) + " bits";
+        }
+    } else if tt == AR_TIMESTAMP || tt == AR_DURATION {
+        col.width = 8;
+        col.signed = true;
+        if tt == AR_TIMESTAMP {
+            col.type_name = "timestamp";
+        } else {
+            col.type_name = "duration";
+        }
+    } else {
+        col.type_id = -1;
+        col.type_name = "field '" + name + "': Arrow type " + int_to_str(tt) + " not supported";
+    }
+    return col;
+}
+
+fn ar_read_schema(b: &Vec<i64>, x: &mut FbCtx, sch: i64, cols: &mut Vec<ArColumn>) -> str {
+    if fb_scalar(b, x, sch, 0, 2, 0) != 0 {
+        return "arrow: big-endian stream not supported";
+    }
+    val fv: i64 = fb_child(b, x, sch, 1);
+    val n: i64 = fb_vec_len(b, x, fv);
+    var i: i64 = 0;
+    while i < n && x.ok {
+        val f: i64 = fb_ref(b, x, fv + 4 + 4 * i);
+        val c: ArColumn = ar_field(b, x, f);
+        if c.type_id < 0 {
+            return "arrow: " + c.type_name;
+        }
+        cols.push(c);
+        i = i + 1;
+    }
+    if !x.ok {
+        return "arrow: malformed schema";
+    }
+    return "";
+}
+
+/// Opens an Arrow IPC stream held in memory. See ArStream.
+pub fn ar_open(bytes: Vec<i64>) -> ArStream {
+    val n: i64 = bytes.len();
+    var cols: Vec<ArColumn> = Vec::new();
+    var have_schema: bool = false;
+    var heads: Vec<i64> = Vec::new();
+    var mlo: Vec<i64> = Vec::new();
+    var mhi: Vec<i64> = Vec::new();
+    var bodies: Vec<i64> = Vec::new();
+    var blens: Vec<i64> = Vec::new();
+    var rows: i64 = 0;
+    var pos: i64 = 0;
+    while pos + 4 <= n {
+        var x: FbCtx = FbCtx {
+            lo: 0, hi: n, ok: true
+        };
+        var len: i64 = fb_le(&bytes, &mut x, pos, 4);
+        pos = pos + 4;
+        if len == 0xFFFFFFFF {
+            len = fb_le(&bytes, &mut x, pos, 4);
+            pos = pos + 4;
+        }
+        if !x.ok {
+            return ar_err("arrow: truncated message length");
+        }
+        if len == 0 {
+            break;
+        }
+        if len < 0 || len > n - pos || len >= 2147483648 {
+            return ar_err("arrow: message length " + int_to_str(len) + " out of range");
+        }
+        var m: FbCtx = FbCtx {
+            lo: pos, hi: pos + len, ok: true
+        };
+        val root: i64 = fb_ref(&bytes, &mut m, pos);
+        val htype: i64 = fb_scalar(&bytes, &mut m, root, 1, 1, 0);
+        val head: i64 = fb_child(&bytes, &mut m, root, 2);
+        val blen: i64 = fb_scalar(&bytes, &mut m, root, 3, 8, 0);
+        if !m.ok {
+            return ar_err("arrow: malformed message at byte " + int_to_str(pos));
+        }
+        val body: i64 = pos + len;
+        if blen < 0 || blen > n - body {
+            return ar_err("arrow: body length " + int_to_str(blen) + " out of range");
+        }
+        if htype == 1 {
+            if have_schema {
+                return ar_err("arrow: a second schema message");
+            }
+            val e: str = ar_read_schema(&bytes, &mut m, head, &mut cols);
+            if str_len(e) > 0 {
+                return ar_err(e);
+            }
+            have_schema = true;
+        } else if htype == 3 {
+            if !have_schema {
+                return ar_err("arrow: record batch before the schema");
+            }
+            if fb_field(&bytes, &mut m, head, 3) >= 0 {
+                return ar_err("arrow: compressed record batches not supported");
+            }
+            rows = rows + fb_scalar(&bytes, &mut m, head, 0, 8, 0);
+            heads.push(head);
+            mlo.push(pos);
+            mhi.push(pos + len);
+            bodies.push(body);
+            blens.push(blen);
+        } else if htype == 2 {
+            return ar_err("arrow: dictionary batches not supported");
+        } else {
+            return ar_err("arrow: message type " + int_to_str(htype) + " not supported in a stream");
+        }
+        if !m.ok {
+            return ar_err("arrow: malformed message at byte " + int_to_str(pos));
+        }
+        pos = body + blen;
+    }
+    if !have_schema {
+        return ar_err("arrow: no schema message");
+    }
+    val nb: i64 = heads.len();
+    return ArStream {
+        ok: true, err: "", bytes: bytes, columns: cols, num_rows: rows, batches: nb, heads: heads, meta_lo: mlo, meta_hi: mhi, bodies: bodies, body_lens: blens
+    };
+}
+
+/// The number of columns.
+pub fn ar_column_count(s: &ArStream) -> i64 {
+    return s.columns.len();
+}
+
+/// The index of the column named `name`, or -1.
+pub fn ar_column_index(s: &ArStream, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < s.columns.len() {
+        if str_equal(s.columns.get(i).name, name) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The name of column i ("" when there is none).
+pub fn ar_column_name(s: &ArStream, i: i64) -> str {
+    if i < 0 || i >= s.columns.len() {
+        return "";
+    }
+    return s.columns.get(i).name;
+}
+
+/// The type of column i as text ("int64", "utf8", ...).
+pub fn ar_column_type(s: &ArStream, i: i64) -> str {
+    if i < 0 || i >= s.columns.len() {
+        return "";
+    }
+    return s.columns.get(i).type_name;
+}
+
+// ─── Values ─────────────────────────────────────────────────────────────
+
+/// The values of one column, one entry per row in the Vec its kind fills:
+/// `ints` for Bool (0 / 1), Int, Date, Time, Timestamp, Duration and Null;
+/// `floats` for FloatingPoint; `strs` for Utf8 and Binary (bytes as they
+/// are). `nulls` has one entry per row, true for a null (its value is 0,
+/// 0.0 or ""). `ok` false and `err` set on malformed data.
+pub struct ArValues {
+    pub ok: bool,
+    pub err: str,
+    pub type_id: i64,
+    pub n: i64,
+    pub nulls: Vec<bool>,
+    pub ints: Vec<i64>,
+    pub floats: Vec<f64>,
+    pub strs: Vec<str>,
+}
+
+fn ar_values_err(t: i64, msg: str) -> ArValues {
+    return ArValues {
+        ok: false, err: msg, type_id: t, n: 0, nulls: Vec::new(), ints: Vec::new(), floats: Vec::new(), strs: Vec::new()
+    };
+}
+
+// 0 ints, 1 floats, 2 strs.
+fn ar_kind(t: i64) -> i64 {
+    if t == AR_FLOAT {
+        return 1;
+    }
+    if t == AR_UTF8 || t == AR_BINARY || t == AR_LARGE_UTF8 || t == AR_LARGE_BINARY {
+        return 2;
+    }
+    return 0;
+}
+
+// The f64 of an IEEE-754 binary32 word.
+@wrapping
+fn ar_f32_to_f64(w: i64) -> f64 {
+    val s: i64 = (w >> 31) & 1;
+    var e: i64 = (w >> 23) & 255;
+    var m: i64 = w & 0x7FFFFF;
+    if e == 255 {
+        return p_f64_from_bits((s << 63) | (0x7FF << 52) | (m << 29));
+    }
+    if e == 0 {
+        if m == 0 {
+            return p_f64_from_bits(s << 63);
+        }
+        e = 1;
+        while (m & 0x800000) == 0 {
+            m = m << 1;
+            e = e - 1;
+        }
+        m = m & 0x7FFFFF;
+    }
+    return p_f64_from_bits((s << 63) | ((e - 127 + 1023) << 52) | (m << 29));
+}
+
+// Buffer k of a record batch: its absolute offset in the stream and its
+// length, or false when it lies outside the body.
+struct ArBuf {
+    at: i64,
+    len: i64,
+    ok: bool,
+}
+
+fn ar_buffer(b: &Vec<i64>, x: &mut FbCtx, bufs: i64, k: i64, body: i64, blen: i64) -> ArBuf {
+    val off: i64 = fb_le(b, x, bufs + 4 + 16 * k, 8);
+    val len: i64 = fb_le(b, x, bufs + 4 + 16 * k + 8, 8);
+    val ok: bool = x.ok && off >= 0 && len >= 0 && off <= blen && len <= blen - off;
+    return ArBuf {
+        at: body + off, len: len, ok: ok
+    };
+}
+
+// The rows of column `col` in batch `bi` appended to out.
+@wrapping
+fn ar_read_batch(s: &ArStream, bi: i64, col: i64, out: &mut ArValues) {
+    val b: &Vec<i64> = &s.bytes;
+    var x: FbCtx = FbCtx {
+        lo: s.meta_lo.get(bi), hi: s.meta_hi.get(bi), ok: true
+    };
+    val head: i64 = s.heads.get(bi);
+    val body: i64 = s.bodies.get(bi);
+    val blen: i64 = s.body_lens.get(bi);
+    val c: ArColumn = s.columns.get(col);
+    val nodes: i64 = fb_child(b, &mut x, head, 1);
+    val bufs: i64 = fb_child(b, &mut x, head, 2);
+    if fb_vec_len(b, &mut x, nodes) != s.columns.len() {
+        out.ok = false;
+        out.err = "arrow: batch " + int_to_str(bi) + " has a node count that differs from the schema";
+        return;
+    }
+    var first: i64 = 0;
+    var i: i64 = 0;
+    while i < col {
+        first = first + s.columns.get(i).nbuf;
+        i = i + 1;
+    }
+    if first + c.nbuf > fb_vec_len(b, &mut x, bufs) {
+        out.ok = false;
+        out.err = "arrow: batch " + int_to_str(bi) + " has too few buffers";
+        return;
+    }
+    val len: i64 = fb_le(b, &mut x, nodes + 4 + 16 * col, 8);
+    if !x.ok || len < 0 || len > 2147483647 {
+        out.ok = false;
+        out.err = "arrow: malformed batch " + int_to_str(bi);
+        return;
+    }
+    val kind: i64 = ar_kind(c.type_id);
+    if c.nbuf == 0 {
+        // Null: every row null.
+        i = 0;
+        while i < len {
+            out.ints.push(0);
+            out.nulls.push(true);
+            i = i + 1;
+        }
+        out.n = out.n + len;
+        return;
+    }
+    val valid: ArBuf = ar_buffer(b, &mut x, bufs, first, body, blen);
+    val data: ArBuf = ar_buffer(b, &mut x, bufs, first + 1, body, blen);
+    var extra: ArBuf = data;
+    if c.nbuf == 3 {
+        extra = ar_buffer(b, &mut x, bufs, first + 2, body, blen);
+    }
+    if !valid.ok || !data.ok || !extra.ok {
+        out.ok = false;
+        out.err = "arrow: column '" + c.name + "': buffer outside the body";
+        return;
+    }
+    if valid.len > 0 && valid.len < (len + 7) / 8 {
+        out.ok = false;
+        out.err = "arrow: column '" + c.name + "': validity bitmap too short";
+        return;
+    }
+    var need: i64 = 0;
+    if c.type_id == AR_BOOL {
+        need = (len + 7) / 8;
+    } else if c.nbuf == 3 {
+        var ow: i64 = 4;
+        if c.type_id == AR_LARGE_UTF8 || c.type_id == AR_LARGE_BINARY {
+            ow = 8;
+        }
+        need = (len + 1) * ow;
+        if len == 0 {
+            need = 0;
+        }
+    } else {
+        need = len * c.width;
+    }
+    if data.len < need {
+        out.ok = false;
+        out.err = "arrow: column '" + c.name + "': value buffer too short";
+        return;
+    }
+    i = 0;
+    while i < len {
+        var is_null: bool = false;
+        if valid.len > 0 {
+            is_null = ((b.get(valid.at + i / 8) >> (i % 8)) & 1) == 0;
+        }
+        out.nulls.push(is_null);
+        if c.type_id == AR_BOOL {
+            if is_null {
+                out.ints.push(0);
+            } else {
+                out.ints.push((b.get(data.at + i / 8) >> (i % 8)) & 1);
+            }
+        } else if kind == 0 {
+            var v: i64 = 0;
+            if !is_null {
+                var k: i64 = 0;
+                while k < c.width {
+                    v = v | ((b.get(data.at + i * c.width + k) & 255) << (k * 8));
+                    k = k + 1;
+                }
+                if c.signed && c.width < 8 {
+                    val sign: i64 = 1 << (c.width * 8 - 1);
+                    if (v & sign) != 0 {
+                        v = v - (sign << 1);
+                    }
+                }
+            }
+            out.ints.push(v);
+        } else if kind == 1 {
+            if is_null {
+                out.floats.push(0.0);
+            } else {
+                var w: i64 = 0;
+                var k: i64 = 0;
+                while k < c.width {
+                    w = w | ((b.get(data.at + i * c.width + k) & 255) << (k * 8));
+                    k = k + 1;
+                }
+                if c.width == 4 {
+                    out.floats.push(ar_f32_to_f64(w));
+                } else {
+                    out.floats.push(p_f64_from_bits(w));
+                }
+            }
+        } else {
+            if is_null {
+                out.strs.push("");
+            } else {
+                var ow: i64 = 4;
+                if c.type_id == AR_LARGE_UTF8 || c.type_id == AR_LARGE_BINARY {
+                    ow = 8;
+                }
+                var x2: FbCtx = FbCtx {
+                    lo: data.at, hi: data.at + data.len, ok: true
+                };
+                val a: i64 = fb_le(b, &mut x2, data.at + i * ow, ow);
+                val e: i64 = fb_le(b, &mut x2, data.at + (i + 1) * ow, ow);
+                if !x2.ok || a < 0 || e < a || e > extra.len {
+                    out.ok = false;
+                    out.err = "arrow: column '" + c.name + "': offset out of range at row " + int_to_str(i);
+                    return;
+                }
+                var bytes: Vec<i64> = Vec::new();
+                var k: i64 = a;
+                while k < e {
+                    bytes.push(b.get(extra.at + k) & 255);
+                    k = k + 1;
+                }
+                out.strs.push(str_from_bytes(bytes));
+            }
+        }
+        i = i + 1;
+    }
+    out.n = out.n + len;
+}
+
+/// Reads column `col` over every record batch. See ArValues.
+pub fn ar_read(s: &ArStream, col: i64) -> ArValues {
+    if !s.ok {
+        return ar_values_err(-1, s.err);
+    }
+    if col < 0 || col >= s.columns.len() {
+        return ar_values_err(-1, "arrow: no column " + int_to_str(col));
+    }
+    val t: i64 = s.columns.get(col).type_id;
+    var out: ArValues = ArValues {
+        ok: true, err: "", type_id: t, n: 0, nulls: Vec::new(), ints: Vec::new(), floats: Vec::new(), strs: Vec::new()
+    };
+    var bi: i64 = 0;
+    while bi < s.batches && out.ok {
+        ar_read_batch(s, bi, col, &mut out);
+        bi = bi + 1;
+    }
+    return out;
+}
+
+/// Column `col` as floats (integer columns converted; nulls are NaN);
+/// empty on an error or a string column.
+pub fn ar_read_f64(s: &ArStream, col: i64) -> Vec<f64> {
+    val v: ArValues = ar_read(s, col);
+    var out: Vec<f64> = Vec::new();
+    if !v.ok || ar_kind(v.type_id) == 2 {
+        return out;
+    }
+    val nan: f64 = p_f64_from_bits(0x7FF8000000000000);
+    var i: i64 = 0;
+    while i < v.n {
+        if v.nulls.get(i) {
+            out.push(nan);
+        } else if ar_kind(v.type_id) == 1 {
+            out.push(v.floats.get(i));
+        } else {
+            out.push(v.ints.get(i) as f64);
+        }
+        i = i + 1;
+    }
+    return out;
+}

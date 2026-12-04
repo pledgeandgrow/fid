@@ -1,0 +1,184 @@
+// tests/ml/test_flash_attn.fd — aiml-roadmap AI21.
+//
+// stdlib/flash_attn.fd against tests/ml/oracle/flash_attn.json
+// (gen_flash_attn.py: NumPy's plain attention in float64 on f32 inputs,
+// checked against torch's sdpa; the file holds the outputs, the inputs
+// come from the case's seed through lcg_values, as in the generator): head dimensions 64 and 128, several heads,
+// grouped key/value heads, the causal mask, the padding mask (key lengths
+// per batch), a cross-attention shape and a scale given explicitly. Each
+// case runs fa_flash at every tile size the case lists (tiles that divide
+// the lengths and tiles that do not) and fa_reference; every output value
+// within 1e-5 (the file's tolerance). Then checks the oracle cannot see: a
+// batch with no valid key gives zero rows, and the working memory is the
+// formula of the tile size whatever the length.
+// Prints `PASS flash_attn <n> cases`.
+//
+// flash_attn.json keeps the lengths at 8 to 16 so `fid run` finishes in a
+// few minutes (the interpreter does a few thousand inner steps a second).
+// With FA_LONG=1 the test also reads flash_attn_long.json (lengths 128 and
+// 256, d 64 and 128): for a compiled build (ccompile or emit). The
+// roadmap's lengths up to 8192 need a compiled build and a larger oracle.
+
+use ml_oracle;
+use json;
+use flash_attn;
+
+fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// n values of the generator's LCG from `seed`: multiples of 1/128 in
+// [-2, 2), exact in f32 (gen_flash_attn.py lcg_values).
+fn lcg_values(seed: i64, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var st: i64 = seed;
+    var i: i64 = 0;
+    while i < n {
+        st = (st * 1103515245 + 12345) % 2147483648;
+        out.push(((st / 65536) % 512 - 256) as f64 / 128.0);
+        i = i + 1;
+    }
+    return out;
+}
+
+// Words lo .. lo + n of x.
+fn slice(x: &Vec<f64>, lo: i64, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(x.get(lo + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// One case: every value of `got` within `t` of `want`.
+fn check_all(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<f64>, t: &MlTol) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + " length", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        if !mlo_f64_ok(got.get(i), want.get(i), t) {
+            mlo_bad(r, id + "[" + int_to_str(i) + "]", mlo_show(got.get(i)), mlo_show(want.get(i)));
+            return;
+        }
+        i = i + 1;
+    }
+    mlo_ok(r);
+}
+
+fn run_case(r: &mut MlReport, d: &JsonDoc, c: i64) {
+    val id: str = mlo_id(d, c);
+    val sh: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "shape"));
+    val causal: bool = mlo_int_of(d, mlo_field(d, c, "causal")) != 0;
+    val lens: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "lens"));
+    val scale: f64 = mlo_f64_of(d, mlo_field(d, c, "scale"));
+    val s0: FaShape = fa_shape(sh.get(0), sh.get(1), sh.get(2), sh.get(3), sh.get(4), sh.get(5), sh.get(6), causal);
+    val s: FaShape = fa_with_scale(&s0, scale);
+    val nq: i64 = s.b * s.h * s.tq * s.d;
+    val nk: i64 = s.b * s.hk * s.tk * s.d;
+    val nv: i64 = s.b * s.hk * s.tk * s.dv;
+    val x: Vec<f64> = lcg_values(mlo_int_of(d, mlo_field(d, c, "seed")), nq + nk + nv);
+    val q: Vec<f64> = slice(&x, 0, nq);
+    val k: Vec<f64> = slice(&x, nq, nk);
+    val v: Vec<f64> = slice(&x, nq + nk, nv);
+    val y: Vec<f64> = hexs(d, mlo_field(d, c, "y"));
+    val t: MlTol = mlo_tol(d, c);
+    val tiles: Vec<i64> = jd_children(d, mlo_field(d, c, "tiles"));
+    var i: i64 = 0;
+    while i < tiles.len() {
+        val bq_bk: Vec<i64> = mlo_int_list(d, tiles.get(i));
+        val tl: FaTile = fa_tile(bq_bk.get(0), bq_bk.get(1));
+        val g: Vec<f64> = fa_flash(&q, &k, &v, &s, &lens, &tl);
+        check_all(r, id + " flash " + int_to_str(tl.bq) + "x" + int_to_str(tl.bk), &g, &y, &t);
+        i = i + 1;
+    }
+    val g2: Vec<f64> = fa_reference(&q, &k, &v, &s, &lens);
+    check_all(r, id + " reference", &g2, &y, &t);
+}
+
+// A batch whose key length is 0 gives zero rows; the other batch is
+// unchanged by it (flash and reference agree).
+fn check_empty_keys(r: &mut MlReport) {
+    val s: FaShape = fa_shape(2, 2, 1, 6, 6, 4, 4, false);
+    var q: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 2 * 2 * 6 * 4 {
+        q.push((i * 7 % 11) as f64 * 0.25 - 1.0);
+        i = i + 1;
+    }
+    var kv: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 2 * 1 * 6 * 4 {
+        kv.push((i * 5 % 13) as f64 * 0.125 - 0.75);
+        i = i + 1;
+    }
+    var lens: Vec<i64> = Vec::new();
+    lens.push(0);
+    lens.push(4);
+    val g: Vec<f64> = fa_flash(&q, &kv, &kv, &s, &lens, &fa_tile(4, 4));
+    val want: Vec<f64> = fa_reference(&q, &kv, &kv, &s, &lens);
+    check_all(r, "empty keys flash == reference", &g, &want, &mlo_tol_close(0.000000000001, 0.000000000001));
+    var zeros: bool = true;
+    i = 0;
+    while i < 2 * 6 * 4 {
+        if g.get(i) != 0.0 {
+            zeros = false;
+        }
+        i = i + 1;
+    }
+    if zeros {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "empty keys give zero rows", "nonzero", "0");
+    }
+}
+
+// The working memory is bq * bk + bq * (dv + 2) words for any length.
+fn check_work_words(r: &mut MlReport) {
+    val t: FaTile = fa_tile(64, 64);
+    mlo_check_int(r, "work words 64x64 dv128", fa_work_words(&t, 128), 64 * 64 + 64 * 130);
+    mlo_check_int(r, "work words default dv64", fa_work_words(&fa_tile_default(), 64), FA_TILE_Q * FA_TILE_K + FA_TILE_Q * 66);
+}
+
+fn run_file(r: &mut MlReport, name: str) {
+    val d: JsonDoc = mlo_open(r, name);
+    val cases: Vec<i64> = mlo_cases(&d);
+    var k: i64 = 0;
+    while k < cases.len() {
+        run_case(r, &d, cases.get(k));
+        k = k + 1;
+    }
+}
+
+// FA_LONG=1: also the long lengths (compiled builds).
+fn want_long() -> bool {
+    match env_var("FA_LONG") {
+        Option::Some(x) => {
+            return str_equal(x, "1");
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("flash_attn");
+    run_file(&mut r, "flash_attn");
+    if want_long() {
+        run_file(&mut r, "flash_attn_long");
+    }
+    check_empty_keys(&mut r);
+    check_work_words(&mut r);
+    return mlo_finish(&r);
+}

@@ -1,0 +1,64 @@
+// Compiler roadmap FC42: every IO or Net builtin is an output sink of the
+// secrecy checker or an explicit read-only exemption. The checker's own
+// classifier (compiler/secrecy.fd sec_builtin_effect, sec_effect_exempt)
+// over a sample of each family.
+//@ backends: run,ccompile
+// Expected output:
+// sinks: 12 of 12
+// exempt: 8 of 8
+// not io: 4 of 4
+use compiler::secrecy;
+
+fn count(names: Vec<str>, want_sink: bool) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < names.len() {
+        val nm: str = names.get(i);
+        val e: str = sec_builtin_effect(nm);
+        val io: bool = e == "IO" || e == "Net";
+        if want_sink && io && !sec_effect_exempt(nm) { n = n + 1; }
+        if !want_sink && io && sec_effect_exempt(nm) { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn main() -> i64 {
+    var sinks: Vec<str> = Vec::new();
+    sinks.push("p_print_int");
+    sinks.push("p_eprint_str");
+    sinks.push("p_file_write");
+    sinks.push("p_file_append");
+    sinks.push("p_socket_send");
+    sinks.push("p_http_send_response");
+    sinks.push("p_serial_putc");
+    sinks.push("p_serial_write");
+    sinks.push("p_phys_write8");
+    sinks.push("p_outb");
+    sinks.push("p_volatile_store32");
+    sinks.push("p_setenv");
+    var exempt: Vec<str> = Vec::new();
+    exempt.push("p_read_line");
+    exempt.push("p_file_read");
+    exempt.push("p_socket_recv");
+    exempt.push("p_serial_read");
+    exempt.push("p_inb");
+    exempt.push("p_phys_read8");
+    exempt.push("p_volatile_load32");
+    exempt.push("p_clock_mono_ms");
+    var plain: Vec<str> = Vec::new();
+    plain.push("p_vec_push");
+    plain.push("p_str_concat");
+    plain.push("p_http_parse_request");
+    plain.push("p_abs");
+    println("sinks: " + int_to_str(count(sinks, true)) + " of " + int_to_str(sinks.len()));
+    println("exempt: " + int_to_str(count(exempt, false)) + " of " + int_to_str(exempt.len()));
+    var none: i64 = 0;
+    var i: i64 = 0;
+    while i < plain.len() {
+        if str_len(sec_builtin_effect(plain.get(i))) == 0 { none = none + 1; }
+        i = i + 1;
+    }
+    println("not io: " + int_to_str(none) + " of " + int_to_str(plain.len()));
+    return 0;
+}

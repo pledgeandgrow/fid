@@ -1,0 +1,499 @@
+// tests/ml/test_grad_rules.fd — aiml-roadmap AI66.
+//
+// Every gradient rule of stdlib/grad_rules.fd, two ways:
+//
+// 1. Central finite differences in f64. Each operation has its
+//    differentiable inputs packed into one flat vector p (in the order of
+//    the forward function's arguments) and a fixed shape. At GR_POINTS
+//    random points (seeded xorshift; default 100, the environment
+//    variable GR_POINTS overrides it) with a random upstream gradient g,
+//    the scalar L(p) = sum_i g_i y_i(p) is differentiated by
+//    (L(p + h e_j) - L(p - h e_j)) / 2h, h = 1e-5, for every j, and each
+//    component of the rule's gradient must agree within 1e-5. One report
+//    case per operation and point.
+// 2. torch.autograd: tests/ml/oracle/grad_rules.json
+//    (oracle/gen_grad_rules.py, torch float64) holds, per operation, a few
+//    points p, an upstream gradient g, the output y and torch's gradient
+//    dp, packed the same way; y and dp must agree within the file's
+//    tolerance. One report case per oracle case.
+//
+// Prints `PASS grad_rules <n> cases`.
+
+use ml_oracle;
+use json;
+use conv;
+use grad_rules;
+
+const N_OPS: i64 = 27;
+const FD_H: f64 = 0.00001;
+const FD_TOL: f64 = 0.00001;
+
+// ─── Small helpers ──────────────────────────────────────────────────────
+
+fn fabs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+// A space-separated list of non-negative ints ("1 0 2").
+fn ints(s: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var cur: i64 = 0;
+    var have: bool = false;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c >= 48 && c <= 57 {
+            cur = cur * 10 + (c - 48);
+            have = true;
+        } else if have {
+            out.push(cur);
+            cur = 0;
+            have = false;
+        }
+        i = i + 1;
+    }
+    if have {
+        out.push(cur);
+    }
+    return out;
+}
+
+// n values of p from `from`.
+fn part(p: &Vec<f64>, from: i64, n: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(p.get(from + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn join2(a: &Vec<f64>, b: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        out.push(a.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < b.len() {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn join3(a: &Vec<f64>, b: &Vec<f64>, c: &Vec<f64>) -> Vec<f64> {
+    val ab: Vec<f64> = join2(a, b);
+    return join2(&ab, c);
+}
+
+fn one(x: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    out.push(x);
+    return out;
+}
+
+// ─── Seeded random numbers (xorshift64) ─────────────────────────────────
+
+struct Rng {
+    s: i64,
+}
+
+@wrapping
+fn rng_next(r: &mut Rng) -> i64 {
+    var x: i64 = r.s;
+    x = x ^ (x << 13);
+    x = x ^ ((x >> 7) & 144115188075855871);
+    x = x ^ (x << 17);
+    r.s = x;
+    return x;
+}
+
+// Uniform in [lo, hi).
+fn rng_uniform(r: &mut Rng, lo: f64, hi: f64) -> f64 {
+    val bits: i64 = (rng_next(r) >> 11) & 9007199254740991;
+    val u: f64 = (bits as f64) / 9007199254740992.0;
+    return lo + (hi - lo) * u;
+}
+
+fn rng_vec(r: &mut Rng, n: i64, lo: f64, hi: f64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(rng_uniform(r, lo, hi));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── The operations under test ──────────────────────────────────────────
+
+fn op_name(op: i64) -> str {
+    if op == 0 { return "exp"; }
+    if op == 1 { return "log"; }
+    if op == 2 { return "sqrt"; }
+    if op == 3 { return "tanh"; }
+    if op == 4 { return "gelu"; }
+    if op == 5 { return "silu"; }
+    if op == 6 { return "pow"; }
+    if op == 7 { return "softmax"; }
+    if op == 8 { return "sum"; }
+    if op == 9 { return "mean"; }
+    if op == 10 { return "concat"; }
+    if op == 11 { return "slice"; }
+    if op == 12 { return "pad"; }
+    if op == 13 { return "gather"; }
+    if op == 14 { return "scatter"; }
+    if op == 15 { return "scatter_add"; }
+    if op == 16 { return "transpose"; }
+    if op == 17 { return "reshape"; }
+    if op == 18 { return "broadcast"; }
+    if op == 19 { return "layer_norm"; }
+    if op == 20 { return "batch_norm"; }
+    if op == 21 { return "embedding"; }
+    if op == 22 { return "cross_entropy"; }
+    if op == 23 { return "conv2d"; }
+    if op == 24 { return "max_pool2d"; }
+    if op == 25 { return "avg_pool2d"; }
+    if op == 26 { return "avg_pool2d_nopad"; }
+    return "?";
+}
+
+fn op_by_name(name: str) -> i64 {
+    var op: i64 = 0;
+    while op < N_OPS {
+        if op_name(op) == name {
+            return op;
+        }
+        op = op + 1;
+    }
+    return -1;
+}
+
+// The number of values in p.
+fn op_size(op: i64) -> i64 {
+    if op <= 5 { return 6; }
+    if op == 6 { return 10; }
+    if op <= 9 { return 24; }
+    if op == 10 { return 18; }
+    if op == 11 { return 20; }
+    if op == 12 { return 6; }
+    if op == 13 { return 12; }
+    if op <= 15 { return 18; }
+    if op == 16 { return 24; }
+    if op == 17 { return 12; }
+    if op == 18 { return 3; }
+    if op == 19 { return 20; }
+    if op == 20 { return 30; }
+    if op == 21 { return 15; }
+    if op == 22 { return 12; }
+    if op == 23 { return 108; }
+    if op == 24 { return 50; }
+    return 40;
+}
+
+// The range of the random inputs (log, sqrt and pow need a > 0).
+fn op_lo(op: i64) -> f64 {
+    if op == 1 || op == 2 || op == 6 { return 0.5; }
+    if op == 4 || op == 5 { return -3.0; }
+    return -2.0;
+}
+
+fn op_hi(op: i64) -> f64 {
+    if op == 1 || op == 2 || op == 6 { return 2.0; }
+    if op == 4 || op == 5 { return 3.0; }
+    return 2.0;
+}
+
+fn conv_shape() -> CvConv {
+    return cv_conv(2, 2, 5, 4, 4, 3, 2, 2, 1, 1, 1, 1, 2, 2);
+}
+
+fn maxpool_shape() -> CvPool {
+    return cv_pool(1, 2, 5, 5, 2, 3, 2, 1, 1, 1);
+}
+
+fn avgpool_shape() -> CvPool {
+    return cv_pool(1, 2, 5, 4, 3, 3, 2, 2, 1, 1);
+}
+
+// The forward output of `op` at p.
+fn op_fwd(op: i64, p: &Vec<f64>) -> Vec<f64> {
+    if op == 0 { return gr_exp_fwd(p); }
+    if op == 1 { return gr_log_fwd(p); }
+    if op == 2 { return gr_sqrt_fwd(p); }
+    if op == 3 { return gr_tanh_fwd(p); }
+    if op == 4 { return gr_gelu_fwd(p); }
+    if op == 5 { return gr_silu_fwd(p); }
+    if op == 6 {
+        val a: Vec<f64> = part(p, 0, 5);
+        val b: Vec<f64> = part(p, 5, 5);
+        return gr_pow_fwd(&a, &b);
+    }
+    if op == 7 { return gr_softmax_fwd(p, &ints("2 3 4"), 1); }
+    if op == 8 { return gr_sum_fwd(p, &ints("2 3 4"), 1); }
+    if op == 9 { return gr_mean_fwd(p, &ints("2 3 4"), 2); }
+    if op == 10 {
+        val a: Vec<f64> = part(p, 0, 12);
+        val b: Vec<f64> = part(p, 12, 6);
+        return gr_concat_fwd(&a, &ints("2 2 3"), &b, &ints("2 1 3"), 1);
+    }
+    if op == 11 { return gr_slice_fwd(p, &ints("4 5"), &ints("1 0"), &ints("2 3"), &ints("1 2")); }
+    if op == 12 { return gr_pad_fwd(p, &ints("2 3"), &ints("1 0"), &ints("0 2"), 0.5); }
+    if op == 13 { return gr_gather_fwd(p, &ints("3 4"), 1, &ints("0 3 2 2 1 0"), &ints("3 2")); }
+    if op == 14 || op == 15 {
+        val x: Vec<f64> = part(p, 0, 12);
+        val src: Vec<f64> = part(p, 12, 6);
+        if op == 14 {
+            return gr_scatter_fwd(&x, &ints("3 4"), 1, &ints("0 3 2 1 1 0"), &ints("3 2"), &src);
+        }
+        return gr_scatter_add_fwd(&x, &ints("3 4"), 1, &ints("0 0 2 1 3 3"), &ints("3 2"), &src);
+    }
+    if op == 16 { return gr_transpose_fwd(p, &ints("2 3 4"), &ints("2 0 1")); }
+    if op == 17 { return gr_reshape_fwd(p, &ints("2 6"), &ints("3 4")); }
+    if op == 18 { return gr_broadcast_fwd(p, &ints("3 1"), &ints("2 3 4")); }
+    if op == 19 {
+        val x: Vec<f64> = part(p, 0, 12);
+        val gm: Vec<f64> = part(p, 12, 4);
+        val bt: Vec<f64> = part(p, 16, 4);
+        return gr_layer_norm_fwd(&x, 3, 4, &gm, &bt, 0.00001);
+    }
+    if op == 20 {
+        val x: Vec<f64> = part(p, 0, 24);
+        val gm: Vec<f64> = part(p, 24, 3);
+        val bt: Vec<f64> = part(p, 27, 3);
+        return gr_batch_norm_fwd(&x, 2, 3, 4, &gm, &bt, 0.00001);
+    }
+    if op == 21 { return gr_embedding_fwd(p, 5, 3, &ints("4 0 4 2")); }
+    if op == 22 { return one(gr_cross_entropy_fwd(p, 3, 4, &ints("1 3 0"))); }
+    if op == 23 {
+        val x: Vec<f64> = part(p, 0, 80);
+        val w: Vec<f64> = part(p, 80, 24);
+        val b: Vec<f64> = part(p, 104, 4);
+        val s: CvConv = conv_shape();
+        return gr_conv2d_fwd(&x, &w, &b, true, &s);
+    }
+    if op == 24 {
+        val s: CvPool = maxpool_shape();
+        return gr_max_pool2d_fwd(p, &s);
+    }
+    val s: CvPool = avgpool_shape();
+    return gr_avg_pool2d_fwd(p, &s, op == 25);
+}
+
+// The rule's gradient of `op` at p for upstream g, packed like p.
+fn op_vjp(op: i64, p: &Vec<f64>, g: &Vec<f64>) -> Vec<f64> {
+    if op == 0 { return gr_exp_vjp(p, g); }
+    if op == 1 { return gr_log_vjp(p, g); }
+    if op == 2 { return gr_sqrt_vjp(p, g); }
+    if op == 3 { return gr_tanh_vjp(p, g); }
+    if op == 4 { return gr_gelu_vjp(p, g); }
+    if op == 5 { return gr_silu_vjp(p, g); }
+    if op == 6 {
+        val a: Vec<f64> = part(p, 0, 5);
+        val b: Vec<f64> = part(p, 5, 5);
+        val r: GrGrad2 = gr_pow_vjp(&a, &b, g);
+        return join2(&r.a, &r.b);
+    }
+    if op == 7 { return gr_softmax_vjp(p, &ints("2 3 4"), 1, g); }
+    if op == 8 { return gr_sum_vjp(g, &ints("2 3 4"), 1); }
+    if op == 9 { return gr_mean_vjp(g, &ints("2 3 4"), 2); }
+    if op == 10 {
+        val r: GrGrad2 = gr_concat_vjp(g, &ints("2 2 3"), &ints("2 1 3"), 1);
+        return join2(&r.a, &r.b);
+    }
+    if op == 11 { return gr_slice_vjp(g, &ints("4 5"), &ints("1 0"), &ints("2 3"), &ints("1 2")); }
+    if op == 12 { return gr_pad_vjp(g, &ints("2 3"), &ints("1 0"), &ints("0 2")); }
+    if op == 13 { return gr_gather_vjp(g, &ints("3 4"), 1, &ints("0 3 2 2 1 0"), &ints("3 2")); }
+    if op == 14 {
+        val r: GrGrad2 = gr_scatter_vjp(g, &ints("3 4"), 1, &ints("0 3 2 1 1 0"), &ints("3 2"));
+        return join2(&r.a, &r.b);
+    }
+    if op == 15 {
+        val r: GrGrad2 = gr_scatter_add_vjp(g, &ints("3 4"), 1, &ints("0 0 2 1 3 3"), &ints("3 2"));
+        return join2(&r.a, &r.b);
+    }
+    if op == 16 { return gr_transpose_vjp(g, &ints("2 3 4"), &ints("2 0 1")); }
+    if op == 17 { return gr_reshape_vjp(g, &ints("2 6"), &ints("3 4")); }
+    if op == 18 { return gr_broadcast_vjp(g, &ints("3 1"), &ints("2 3 4")); }
+    if op == 19 {
+        val x: Vec<f64> = part(p, 0, 12);
+        val gm: Vec<f64> = part(p, 12, 4);
+        val r: GrGrad3 = gr_layer_norm_vjp(&x, 3, 4, &gm, 0.00001, g);
+        return join3(&r.a, &r.b, &r.c);
+    }
+    if op == 20 {
+        val x: Vec<f64> = part(p, 0, 24);
+        val gm: Vec<f64> = part(p, 24, 3);
+        val r: GrGrad3 = gr_batch_norm_vjp(&x, 2, 3, 4, &gm, 0.00001, g);
+        return join3(&r.a, &r.b, &r.c);
+    }
+    if op == 21 { return gr_embedding_vjp(g, 5, 3, &ints("4 0 4 2")); }
+    if op == 22 { return gr_cross_entropy_vjp(p, 3, 4, &ints("1 3 0"), g.get(0)); }
+    if op == 23 {
+        val x: Vec<f64> = part(p, 0, 80);
+        val w: Vec<f64> = part(p, 80, 24);
+        val s: CvConv = conv_shape();
+        val r: GrGrad3 = gr_conv2d_vjp(&x, &w, true, &s, g);
+        return join3(&r.a, &r.b, &r.c);
+    }
+    if op == 24 {
+        val s: CvPool = maxpool_shape();
+        return gr_max_pool2d_vjp(p, &s, g);
+    }
+    val s: CvPool = avgpool_shape();
+    return gr_avg_pool2d_vjp(&s, op == 25, g);
+}
+
+// ─── Finite differences ─────────────────────────────────────────────────
+
+fn loss(op: i64, p: &Vec<f64>, g: &Vec<f64>) -> f64 {
+    val y: Vec<f64> = op_fwd(op, p);
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < y.len() {
+        s = s + g.get(i) * y.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+// The largest |rule - finite difference| over p's components.
+fn fd_point(op: i64, p: &mut Vec<f64>, g: &Vec<f64>) -> f64 {
+    val an: Vec<f64> = op_vjp(op, p, g);
+    if an.len() != p.len() {
+        print("LENGTH " + op_name(op) + " rule " + int_to_str(an.len()) + " p " + int_to_str(p.len()) + "\n");
+        return 1.0;
+    }
+    var worst: f64 = 0.0;
+    var j: i64 = 0;
+    while j < p.len() {
+        val orig: f64 = p.get(j);
+        p.set(j, orig + FD_H);
+        val lp: f64 = loss(op, p, g);
+        p.set(j, orig - FD_H);
+        val lm: f64 = loss(op, p, g);
+        p.set(j, orig);
+        val fd: f64 = (lp - lm) / (2.0 * FD_H);
+        val e: f64 = fabs(fd - an.get(j));
+        if e > worst || e != e {
+            worst = e;
+        }
+        j = j + 1;
+    }
+    return worst;
+}
+
+fn points() -> i64 {
+    match env_var("GR_POINTS") {
+        Option::Some(v) => {
+            if str_len(v) > 0 {
+                return str_parse_int(v);
+            }
+        }
+        Option::None => {
+        }
+    }
+    return 100;
+}
+
+fn run_fd(r: &mut MlReport, op: i64, npts: i64) {
+    var rng: Rng = Rng {
+        s: 88172645463325252 + op * 7919
+    };
+    var worst: f64 = 0.0;
+    var k: i64 = 0;
+    while k < npts {
+        var p: Vec<f64> = rng_vec(&mut rng, op_size(op), op_lo(op), op_hi(op));
+        val ny: i64 = op_fwd(op, &p).len();
+        val g: Vec<f64> = rng_vec(&mut rng, ny, -1.0, 1.0);
+        val e: f64 = fd_point(op, &mut p, &g);
+        if e > worst || e != e {
+            worst = e;
+        }
+        val id: str = "fd/" + op_name(op) + "/" + int_to_str(k);
+        if e <= FD_TOL {
+            mlo_ok(r);
+        } else {
+            mlo_bad(r, id, "max|rule-fd| " + float_to_str(e), "<= 1e-5");
+        }
+        k = k + 1;
+    }
+    print("FD " + op_name(op) + " points " + int_to_str(npts) + " max|rule-fd| " + float_to_str(worst) + "\n");
+}
+
+// ─── The torch oracle ───────────────────────────────────────────────────
+
+fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// Every value of got within t of want; one report case.
+fn check_all(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<f64>, t: &MlTol) -> bool {
+    if got.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(got.len()), int_to_str(want.len()));
+        return false;
+    }
+    var i: i64 = 0;
+    while i < got.len() {
+        if !mlo_f64_ok(got.get(i), want.get(i), t) {
+            mlo_bad(r, id + "[" + int_to_str(i) + "]", mlo_show(got.get(i)), mlo_show(want.get(i)));
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn run_oracle(r: &mut MlReport) {
+    val d: JsonDoc = mlo_open(r, "grad_rules");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var k: i64 = 0;
+    while k < cases.len() {
+        val c: i64 = cases.get(k);
+        val id: str = mlo_id(&d, c);
+        val t: MlTol = mlo_tol(&d, c);
+        val op: i64 = op_by_name(mlo_str_of(&d, mlo_field(&d, c, "op")));
+        if op < 0 {
+            mlo_bad(r, id + "/op", "unknown", mlo_str_of(&d, mlo_field(&d, c, "op")));
+        } else {
+            val p: Vec<f64> = hexs(&d, mlo_field(&d, c, "p"));
+            val g: Vec<f64> = hexs(&d, mlo_field(&d, c, "g"));
+            val y: Vec<f64> = op_fwd(op, &p);
+            val dp: Vec<f64> = op_vjp(op, &p, &g);
+            val want_y: Vec<f64> = hexs(&d, mlo_field(&d, c, "y"));
+            val want_dp: Vec<f64> = hexs(&d, mlo_field(&d, c, "dp"));
+            val ok_y: bool = check_all(r, id + "/y", &y, &want_y, &t);
+            val ok_dp: bool = check_all(r, id + "/dp", &dp, &want_dp, &t);
+            if ok_y && ok_dp {
+                mlo_ok(r);
+            }
+        }
+        k = k + 1;
+    }
+    print("TORCH cases " + int_to_str(cases.len()) + "\n");
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("grad_rules");
+    val npts: i64 = points();
+    var op: i64 = 0;
+    while op < N_OPS {
+        run_fd(&mut r, op, npts);
+        op = op + 1;
+    }
+    run_oracle(&mut r);
+    return mlo_finish(&r);
+}

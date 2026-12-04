@@ -1,0 +1,3956 @@
+// nat_obj.fd -- the image writers of the machine layer, moved out of nat_enc.fd
+// (FC110): ELF executables, PE for --nat Windows (and its ARM64 / RISC-V
+// PE32+ images), Mach-O with SHA-256 for the ad-hoc code signature,
+// universal binaries, the hot-function order (WP17), the line table's
+// files (DB1), ELF / COFF / Mach-O objects (TG12). The code buffer and
+// the encoders stay in nat_enc.fd, the DWARF in nat_dwarf.fd; nat_enc.fd
+// imports this module, so its importers see these functions as before.
+
+module compiler::nat_obj;
+use core;
+use vec;
+use string;
+use compiler::pgo;
+use compiler::image_writer;
+use compiler::pdb;
+
+// ===========================================================================
+// ELF: one PT_LOAD segment, the whole file at 0x400000, read/write/execute;
+// the image at file offset 0x1000 (NAT_IMAGE_BASE).
+// TG14 (g_nat_pie): a position-independent executable instead (ET_DYN, the
+// segment at 0, so the image's link address is 0x1000); the kernel maps it
+// wherever ASLR puts it and the program's _start adds the load bias to
+// every absolute word itself (nat_ir ng_gen_pie_reloc, no dynamic loader).
+// ===========================================================================
+
+/// TG14: nat_ir sets it for a position-independent Linux executable.
+pub var g_nat_pie: bool = false;
+
+/// TG14: what the driver asked for (main.fd `--pie` 1, `--no-pie` -1); 0:
+/// FID_NAT_ON=pie decides (nat_ir nat_pie_wanted).
+pub var g_nat_pie_req: i64 = 0;
+
+/// TG14: the image offset where nat_elf's read/write segment starts (a page
+/// boundary after the code: nat_ir puts the data there); -1: the whole
+/// image in one read/write/execute segment (FID_NAT_OFF=wxsplit).
+pub var g_nat_elf_data_off: i64 = 0 - 1;
+
+/// TG14: the page size the split of code and data is aligned to: 64 KB on
+/// AArch64 (kernels with 64 KB pages), 4 KB on x86-64 and RISC-V.
+pub fn nat_elf_page(arch: i64) -> i64 {
+    if arch == NAT_A64 {
+        return 0x10000;
+    }
+    return 0x1000;
+}
+
+/// The link address of image offset 0 in the ELF: NAT_IMAGE_BASE, or 0x1000
+/// for a position-independent executable.
+pub fn nat_elf_image_base() -> i64 {
+    if g_nat_bare_base != 0 {
+        // XT93/XT94: bare metal links at qemu virt's kernel entry
+        return g_nat_bare_base;
+    }
+    if g_nat_pie {
+        return 0x1000;
+    }
+    return NAT_IMAGE_BASE;
+}
+
+/// CI2: a dynamically linked executable's program interpreter path and
+/// dynamic section, as image offsets and lengths (compiler/nat_ir.fd
+/// ng_gen_ldyn lays them out in the image's data and sets these before
+/// nat_elf); -1: a static executable.
+pub var g_nat_ldyn_interp: i64 = 0 - 1;
+pub var g_nat_ldyn_interp_len: i64 = 0;
+pub var g_nat_ldyn_dyn: i64 = 0 - 1;
+pub var g_nat_ldyn_dyn_len: i64 = 0;
+/// 2g.99: the image offset of a dynamically linked x86-64 executable's
+/// PT_TLS block (8 bytes, zero, no file bytes: the dynamic loader puts it
+/// right below the thread pointer, where nat_ir.fd's nat_tls_get reads the
+/// runtime's thread block); -1: none.
+pub var g_nat_elf_tls: i64 = 0 - 1;
+
+// --- XT44/XT54/XT64: the system an ELF of the machine layer is for --------
+// FreeBSD, OpenBSD and Android run an ELF only when it says it is theirs:
+// FreeBSD by EI_OSABI or its ABI note, OpenBSD by its identification note,
+// Android's tools by .note.android.ident. A Linux image is unchanged.
+
+/// XT44/XT54/XT64: "" (Linux), "freebsd", "openbsd" or "android"; main.fd
+/// sets it for each machine-layer build (cmd_build, from --target).
+pub var g_nat_elf_os: str = "";
+/// The note's word: __FreeBSD_version on FreeBSD (1400097, 14.0-RELEASE),
+/// the API level on Android (34 when the target names none); OpenBSD's
+/// note carries 0.
+pub var g_nat_elf_os_ver: i64 = 0;
+
+/// The file offset of the identification note: in the header page, which
+/// the first PT_LOAD maps (R), at its end, so the room after the program
+/// headers stays free for nat_elf_eh_frame's PT_GNU_EH_FRAME.
+pub const NAT_ELF_NOTE_AT: i64 = 0xF00;
+
+/// EI_OSABI: ELFOSABI_FREEBSD (9) for FreeBSD (its kernel brands a static
+/// executable by it or by the note); System V (0) otherwise: OpenBSD's own
+/// linker writes 0 there and its kernel reads the note, Android's are 0.
+pub fn nat_elf_osabi() -> i64 {
+    if g_nat_elf_os == "freebsd" {
+        return 9;
+    }
+    return 0;
+}
+
+/// The note's owner ("" for a Linux image: no note).
+pub fn nat_elf_note_name() -> str {
+    if g_nat_elf_os == "freebsd" {
+        return "FreeBSD";
+    }
+    if g_nat_elf_os == "openbsd" {
+        return "OpenBSD";
+    }
+    if g_nat_elf_os == "android" {
+        return "Android";
+    }
+    return "";
+}
+
+/// The section the note is in (as each system's crt objects name it).
+pub fn nat_elf_note_section() -> str {
+    if g_nat_elf_os == "freebsd" {
+        return ".note.tag";
+    }
+    if g_nat_elf_os == "openbsd" {
+        return ".note.openbsd.ident";
+    }
+    return ".note.android.ident";
+}
+
+/// The identification note (empty for Linux): namesz, descsz 4, type 1
+/// (FreeBSD's NT_FREEBSD_ABI_TAG, OpenBSD's ELF_NOTE_TYPE_OSVERSION,
+/// Android's NT_TYPE_IDENT), the owner NUL-terminated and padded to 4, the
+/// 4-byte word (g_nat_elf_os_ver; 0 on OpenBSD).
+pub fn nat_elf_note() -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var name: str = nat_elf_note_name();
+    if str_len(name) == 0 {
+        return out;
+    }
+    var desc: i64 = g_nat_elf_os_ver;
+    if g_nat_elf_os == "openbsd" {
+        desc = 0;
+    }
+    img_u32(&mut out, str_len(name) + 1);
+    img_u32(&mut out, 4);
+    img_u32(&mut out, 1);
+    img_cstr(&mut out, name);
+    while (out.len() & 3) != 0 {
+        out.push(0);
+    }
+    img_u32(&mut out, desc);
+    return out;
+}
+
+/// A static Linux executable of `image`, entered at image offset `entry`
+/// (CI2: dynamically linked when g_nat_ldyn_dyn is set: PT_INTERP and
+/// PT_DYNAMIC around the one PT_LOAD).
+pub fn nat_elf(arch: i64, image: Vec<i64>, entry: i64) -> Vec<i64> {
+    // TG13: a layout over image_writer (nat_elf_img; the old body, checked
+    // byte for byte against it on Nov 17, is gone: docs/reference/image-writer.md)
+    return nat_elf_img(arch, &image, entry);
+}
+
+// ---------------------------------------------------------------------------
+// PE32+ (Windows x64): the image at RVA 0x1000 in two sections, .text
+// (read/execute, [0, data_off)) and .data (read/write, the rest: strings,
+// globals, the imports), ImageBase 0x400000 (so NAT_IMAGE_BASE holds), no
+// relocations
+// (the image is position-independent but for NATFIX_ABS64, which needs
+// the base: RELOCS_STRIPPED, no DYNAMIC_BASE). The import directory and
+// the import address table are inside the image (ng_win_imports).
+// ---------------------------------------------------------------------------
+
+// TG13: nat_elf and nat_pe as layouts over compiler/image_writer.fd (the
+// old bodies were checked byte for byte against them on Nov 17 and are
+// gone: docs/reference/image-writer.md).
+
+/// e_machine of the machine layer's targets.
+pub fn nat_elf_machine(arch: i64) -> i64 {
+    if arch == NAT_A64 {
+        return 183;
+        // EM_AARCH64
+    }
+    if arch == NAT_X64 {
+        return 62;
+        // EM_X86_64
+    }
+    return 243;
+    // EM_RISCV
+}
+
+/// e_flags: RISC-V's double-float ABI, else 0. TG9: with EF_RISCV_RVC (1)
+/// when the code holds 2-byte instructions (g_nat_rvc).
+pub fn nat_elf_flags(arch: i64) -> i64 {
+    if arch == NAT_A64 || arch == NAT_X64 {
+        return 0;
+    }
+    if g_nat_rvc {
+        return 5;
+    }
+    return 4;
+}
+
+// --- CB9: is a C function in a library the program links? ----------------
+// A Linux executable of the machine layer binds its C functions at load
+// (CI2, DF_BIND_NOW): a function no library defines would stop it in the
+// dynamic linker ("symbol lookup error"), far from the declaration. When
+// the libraries are on this machine (FID_NAT_LIBPATH, else the target's
+// usual directories), nat_elf_link_missing reads their dynamic symbol
+// tables at build time, so the build can report the function as a Fides
+// link error with its declaration (main.fd link_error_report).
+
+/// `n` little-endian bytes of `b` at `off` (-1 when out of range).
+pub fn nat_elf_rd(b: &Vec<i64>, off: i64, n: i64) -> i64 {
+    if off < 0 || off + n > b.len() {
+        return 0 - 1;
+    }
+    var v: i64 = 0;
+    var i: i64 = n - 1;
+    while i >= 0 {
+        v = (v << 8) | (b.get(off + i) & 255);
+        i = i - 1;
+    }
+    return v;
+}
+
+/// Is the NUL-terminated name at `at` (before `end`) in `b` the text `s`?
+fn nat_elf_name_is(b: &Vec<i64>, at: i64, end: i64, s: str) -> bool {
+    var n: i64 = str_len(s);
+    if at < 0 || at + n >= end || end > b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < n {
+        if b.get(at + i) != str_byte_at(s, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return b.get(at + n) == 0;
+}
+
+/// CB9: the e_machine of a 64-bit little-endian ELF shared object (or
+/// executable), -1 when `so` is not one (a linker script such as libc.so).
+pub fn nat_elf_so_machine(so: &Vec<i64>) -> i64 {
+    if so.len() < 64 || so.get(0) != 0x7F || so.get(1) != 0x45 || so.get(2) != 0x4C || so.get(3) != 0x46 || so.get(4) != 2 || so.get(5) != 1 {
+        return 0 - 1;
+    }
+    var ty: i64 = nat_elf_rd(so, 16, 2);
+    if ty != 3 && ty != 2 {
+        return 0 - 1;
+    }
+    return nat_elf_rd(so, 18, 2);
+}
+
+/// CB9: 1 when the ELF shared object `so` defines `sym` in its dynamic
+/// symbol table (a global or weak symbol with a section), 0 when it does
+/// not, -1 when it cannot tell (not a 64-bit little-endian ELF, no section
+/// headers or no .dynsym).
+pub fn nat_elf_dynsym_defines(so: &Vec<i64>, sym: str) -> i64 {
+    if nat_elf_so_machine(so) < 0 {
+        return 0 - 1;
+    }
+    var shoff: i64 = nat_elf_rd(so, 0x28, 8);
+    var shentsize: i64 = nat_elf_rd(so, 0x3A, 2);
+    var shnum: i64 = nat_elf_rd(so, 0x3C, 2);
+    if shoff <= 0 || shentsize < 64 || shnum <= 0 || shoff + shnum * shentsize > so.len() {
+        return 0 - 1;
+    }
+    var tabs: i64 = 0;
+    var si: i64 = 0;
+    while si < shnum {
+        var sh: i64 = shoff + si * shentsize;
+        // SHT_DYNSYM
+        if nat_elf_rd(so, sh + 4, 4) == 11 {
+            tabs = tabs + 1;
+            var off: i64 = nat_elf_rd(so, sh + 0x18, 8);
+            var size: i64 = nat_elf_rd(so, sh + 0x20, 8);
+            var link: i64 = nat_elf_rd(so, sh + 0x28, 4);
+            var ent: i64 = nat_elf_rd(so, sh + 0x38, 8);
+            if ent < 24 {
+                ent = 24;
+            }
+            if link <= 0 || link >= shnum || off < 0 || size < 0 || off + size > so.len() {
+                return 0 - 1;
+            }
+            var strsh: i64 = shoff + link * shentsize;
+            var stroff: i64 = nat_elf_rd(so, strsh + 0x18, 8);
+            var strsize: i64 = nat_elf_rd(so, strsh + 0x20, 8);
+            if stroff < 0 || strsize < 0 || stroff + strsize > so.len() {
+                return 0 - 1;
+            }
+            var k: i64 = off;
+            while k + 24 <= off + size {
+                var nm: i64 = nat_elf_rd(so, k, 4);
+                var shndx: i64 = nat_elf_rd(so, k + 6, 2);
+                var bind: i64 = (so.get(k + 4) >> 4) & 15;
+                // STB_GLOBAL, STB_WEAK, STB_GNU_UNIQUE; SHN_UNDEF is 0
+                if shndx != 0 && (bind == 1 || bind == 2 || bind == 10) && nm > 0 && nm < strsize {
+                    if nat_elf_name_is(so, stroff + nm, stroff + strsize, sym) {
+                        return 1;
+                    }
+                }
+                k = k + ent;
+            }
+        }
+        si = si + 1;
+    }
+    if tabs == 0 {
+        return 0 - 1;
+    }
+    return 0;
+}
+
+/// CB9: the file names to try for `link "<lib>"` ("" the C library).
+fn nat_elf_lib_names(lib: str) -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    if lib == "" || lib == "c" {
+        v.push("libc.so.6");
+        return v;
+    }
+    if lib == "m" {
+        v.push("libm.so.6");
+        return v;
+    }
+    if lib == "pthread" {
+        v.push("libpthread.so.0");
+        return v;
+    }
+    if lib == "dl" {
+        v.push("libdl.so.2");
+        return v;
+    }
+    if lib == "rt" {
+        v.push("librt.so.1");
+        return v;
+    }
+    var base: str = lib;
+    if !str_starts_with(base, "lib") {
+        base = "lib" + base;
+    }
+    if str_contains(lib, ".so") {
+        v.push(base);
+        return v;
+    }
+    v.push(base + ".so");
+    var k: i64 = 0;
+    while k <= 9 {
+        v.push(base + ".so." + int_to_str(k));
+        k = k + 1;
+    }
+    return v;
+}
+
+/// CB9: the directories a Linux library of `arch` is looked for in:
+/// FID_NAT_LIBPATH (separated by ';', or ':' when no entry is a Windows
+/// path), then the target's usual directories (which exist only on a
+/// Linux build machine).
+fn nat_elf_lib_dirs(arch: i64) -> Vec<str> {
+    var dirs: Vec<str> = Vec::new();
+    var lp: str = "";
+    match env_var("FID_NAT_LIBPATH") {
+        Option::Some(v) => {
+            lp = v;
+        }
+        Option::None => {
+        }
+    }
+    if str_len(lp) > 0 {
+        var parts: Vec<str> = str_split(lp, ";");
+        var pi: i64 = 0;
+        while pi < parts.len() {
+            var p: str = parts.get(pi);
+            // a Windows path (C:\x, C:/x) is one directory
+            var drive: bool = str_len(p) >= 3 && str_byte_at(p, 1) == 58 && (str_byte_at(p, 2) == 47 || str_byte_at(p, 2) == 92);
+            if drive || str_contains(p, "\\") || !str_contains(p, ":") {
+                if str_len(p) > 0 {
+                    dirs.push(p);
+                }
+            } else {
+                var sub: Vec<str> = str_split(p, ":");
+                var qi: i64 = 0;
+                while qi < sub.len() {
+                    if str_len(sub.get(qi)) > 0 {
+                        dirs.push(sub.get(qi));
+                    }
+                    qi = qi + 1;
+                }
+            }
+            pi = pi + 1;
+        }
+    }
+    var multi: str = "x86_64-linux-gnu";
+    if arch == NAT_A64 {
+        multi = "aarch64-linux-gnu";
+    } else if arch == NAT_RV64 {
+        multi = "riscv64-linux-gnu";
+    }
+    dirs.push("/lib/" + multi);
+    dirs.push("/usr/lib/" + multi);
+    dirs.push("/lib64");
+    dirs.push("/usr/lib64");
+    dirs.push("/lib");
+    dirs.push("/usr/lib");
+    dirs.push("/usr/local/lib");
+    return dirs;
+}
+
+/// CB9: the path of `link "<lib>"`'s shared object for `arch` on this
+/// machine (an ELF of that machine), "" when there is none.
+pub fn nat_elf_find_lib(lib: str, arch: i64) -> str {
+    var names: Vec<str> = nat_elf_lib_names(lib);
+    var dirs: Vec<str> = nat_elf_lib_dirs(arch);
+    var want: i64 = nat_elf_machine(arch);
+    var di: i64 = 0;
+    while di < dirs.len() {
+        var ni: i64 = 0;
+        while ni < names.len() {
+            var path: str = dirs.get(di) + "/" + names.get(ni);
+            if str_starts_with(names.get(ni), "/") {
+                path = names.get(ni);
+            }
+            if p_file_exists(path) != 0 {
+                var b: Vec<i64> = p_file_read_bytes(path);
+                if nat_elf_so_machine(&b) == want {
+                    return path;
+                }
+            }
+            ni = ni + 1;
+        }
+        di = di + 1;
+    }
+    return "";
+}
+
+/// CB9: the C functions of `names` (C names) that no library of `libs`
+/// (each entry the `link` library of a declaration, "" the C library;
+/// repeats are fine) defines, as far as this machine can tell: a name is
+/// listed only when every one of those libraries (and the C library) was
+/// found and read, and none defines it. Nothing is listed when a library
+/// is missing (the dynamic linker reports that by name) or unreadable.
+pub fn nat_elf_link_missing(arch: i64, names: &Vec<str>, libs: &Vec<str>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    if names.len() == 0 {
+        return out;
+    }
+    var uniq: Vec<str> = Vec::new();
+    uniq.push("");
+    var li: i64 = 0;
+    while li < libs.len() {
+        var l: str = libs.get(li);
+        if l == "c" {
+            l = "";
+        }
+        var seen: bool = false;
+        var ui: i64 = 0;
+        while ui < uniq.len() {
+            if uniq.get(ui) == l {
+                seen = true;
+            }
+            ui = ui + 1;
+        }
+        if !seen {
+            uniq.push(l);
+        }
+        li = li + 1;
+    }
+    var blobs: Vec<Vec<i64>> = Vec::new();
+    var ui2: i64 = 0;
+    while ui2 < uniq.len() {
+        var path: str = nat_elf_find_lib(uniq.get(ui2), arch);
+        if path == "" {
+            return out;
+        }
+        var b: Vec<i64> = p_file_read_bytes(path);
+        blobs.push(b);
+        ui2 = ui2 + 1;
+    }
+    var ni: i64 = 0;
+    while ni < names.len() {
+        var sym: str = names.get(ni);
+        var defined: bool = false;
+        var known: bool = true;
+        var bi: i64 = 0;
+        while bi < blobs.len() {
+            var bb: Vec<i64> = blobs.get(bi);
+            var r: i64 = nat_elf_dynsym_defines(&bb, sym);
+            if r == 1 {
+                defined = true;
+            } else if r < 0 {
+                known = false;
+            }
+            bi = bi + 1;
+        }
+        if !defined && known {
+            out.push(sym);
+        }
+        ni = ni + 1;
+    }
+    return out;
+}
+
+/// nat_elf's executable: the header, the program headers (PT_INTERP,
+/// PT_LOAD of the headers and code, or of everything; TG14 the data's
+/// PT_LOAD and PT_GNU_STACK; PT_DYNAMIC), the image at file offset 0x1000.
+pub fn nat_elf_img(arch: i64, image: &Vec<i64>, entry: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var base: i64 = nat_elf_image_base();
+    var ldyn: bool = g_nat_ldyn_dyn >= 0 && g_nat_ldyn_interp >= 0;
+    var dsplit: i64 = g_nat_elf_data_off;
+    if dsplit <= 0 || dsplit > image.len() || ((0x1000 + dsplit) & (nat_elf_page(arch) - 1)) != 0 {
+        dsplit = 0 - 1;
+    }
+    var etype: i64 = 2;
+    // ET_EXEC, or ET_DYN for a position-independent executable (TG14)
+    if g_nat_pie {
+        etype = 3;
+    }
+    var phnum: i64 = 1;
+    if ldyn {
+        phnum = phnum + 2;
+    }
+    // 2g.99: the runtime's static TLS word of a dynamically linked image
+    var tls_seg: bool = ldyn && g_nat_elf_tls >= 0 && g_nat_elf_tls <= image.len();
+    if tls_seg {
+        phnum = phnum + 1;
+    }
+    if dsplit > 0 {
+        phnum = phnum + 2;
+    }
+    // TG14: a position-independent executable with a dynamic loader needs
+    // PT_PHDR: glibc's ld.so takes the program's load bias from it (AT_PHDR
+    // minus its p_vaddr) and, without one, relocates nothing by the bias
+    // XT54: OpenBSD's kernel refuses an ET_DYN with no PT_PHDR at exec
+    // (EINVAL, exec_elf.c "need phdr and load sections for PIE"), loader or
+    // not: an OpenBSD image always has one (found on OpenBSD 8.0, Nov 28)
+    var phdr_seg: bool = g_nat_pie && (ldyn || g_nat_elf_os == "openbsd");
+    if phdr_seg {
+        phnum = phnum + 1;
+    }
+    // XT44/XT54/XT64: a FreeBSD, OpenBSD or Android image's identification
+    // note (PT_NOTE); OpenBSD's PT_OPENBSD_NOBTCFI (the code has no endbr64
+    // or BTI landing pads, so the kernel must not enforce IBT/BTI) and, only
+    // when code and data share one RWX segment (FID_NAT_OFF=wxsplit),
+    // PT_OPENBSD_WXNEEDED. No PT_OPENBSD_RANDOMIZE: the image has no
+    // .openbsd.randomdata section.
+    var note: Vec<i64> = nat_elf_note();
+    if note.len() > 0 {
+        phnum = phnum + 1;
+    }
+    var obsd: bool = g_nat_elf_os == "openbsd";
+    if obsd {
+        phnum = phnum + 1;
+        if dsplit <= 0 {
+            phnum = phnum + 1;
+        }
+    }
+    img_elf_header(&mut out, etype, nat_elf_machine(arch), base + entry, 64, 0, nat_elf_flags(arch), 56, phnum, 0, 0);
+    // XT44: EI_OSABI (ELFOSABI_FREEBSD on FreeBSD, else System V)
+    out.set(7, nat_elf_osabi());
+    if phdr_seg {
+        // PT_PHDR, read-only: the program headers at file offset 64, inside
+        // the first PT_LOAD (which maps file offset 0 at base - 0x1000)
+        img_elf_phdr(&mut out, 6, 4, 64, base - 0x1000 + 64, 56 * phnum, 56 * phnum, 8);
+    }
+    if ldyn {
+        // PT_INTERP (before any loadable segment), read-only
+        img_elf_phdr(&mut out, 3, 4, 0x1000 + g_nat_ldyn_interp, base + g_nat_ldyn_interp, g_nat_ldyn_interp_len, g_nat_ldyn_interp_len, 1);
+    }
+    var load_len: i64 = 0x1000 + image.len();
+    var load_flags: i64 = 7;
+    if dsplit > 0 {
+        load_len = 0x1000 + dsplit;
+        load_flags = 5;
+    }
+    // PT_LOAD from file offset 0: RWX, or R+X for the headers and code.
+    // XT93/XT94: a bare-metal image maps no headers — qemu's kernel boot
+    // jumps to the first segment's start, not e_entry, so the entry code
+    // is the segment's first byte (the image at base, file offset 0x1000)
+    if g_nat_bare_base != 0 {
+        img_elf_phdr(&mut out, 1, load_flags, 0x1000, base, load_len - 0x1000, load_len - 0x1000, 0x1000);
+    } else {
+        img_elf_phdr(&mut out, 1, load_flags, 0, base - 0x1000, load_len, load_len, 0x10000);
+    }
+    if dsplit > 0 {
+        // PT_LOAD of the data, read/write, from a page boundary
+        img_elf_phdr(&mut out, 1, 6, 0x1000 + dsplit, base + dsplit, image.len() - dsplit, image.len() - dsplit, 0x10000);
+        // PT_GNU_STACK, read/write
+        img_elf_phdr(&mut out, 0x6474E551, 6, 0, 0, 0, 0, 16);
+    }
+    if ldyn {
+        // PT_DYNAMIC, read/write (the dynamic linker writes DT_DEBUG)
+        img_elf_phdr(&mut out, 2, 6, 0x1000 + g_nat_ldyn_dyn, base + g_nat_ldyn_dyn, g_nat_ldyn_dyn_len, g_nat_ldyn_dyn_len, 8);
+    }
+    if tls_seg {
+        // PT_TLS, read-only template of no bytes, 8 bytes of TLS (the
+        // executable's block: fs - 8 on x86-64), 8-aligned
+        img_elf_phdr(&mut out, 7, 4, 0x1000 + g_nat_elf_tls, base + g_nat_elf_tls, 0, 8, 8);
+    }
+    if note.len() > 0 {
+        // PT_NOTE, read-only, 4-aligned: the note at NAT_ELF_NOTE_AT, in the
+        // header page the first PT_LOAD maps (FreeBSD's kernel reads a note
+        // in the first page from the header buffer)
+        img_elf_phdr(&mut out, 4, 4, NAT_ELF_NOTE_AT, base - 0x1000 + NAT_ELF_NOTE_AT, note.len(), note.len(), 4);
+    }
+    if obsd {
+        // PT_OPENBSD_NOBTCFI (0x65a3dbe8)
+        img_elf_phdr(&mut out, 0x65A3DBE8, 0, 0, 0, 0, 0, 0);
+        if dsplit <= 0 {
+            // PT_OPENBSD_WXNEEDED (0x65a3dbe7): one RWX segment
+            img_elf_phdr(&mut out, 0x65A3DBE7, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    if note.len() > 0 {
+        img_pad_to(&mut out, NAT_ELF_NOTE_AT);
+        img_append(&mut out, &note);
+    }
+    img_pad_to(&mut out, 0x1000);
+    img_append(&mut out, image);
+    return out;
+}
+
+/// TG15: the DLL a `--nat` Windows executable imports a C function of
+/// `extern "C" link "<lib>"` from (as pe_ir's pe_link_dll): the classic C
+/// runtime msvcrt.dll for the C library ("", "c", "msvcrt" and the Unix
+/// names Windows has no file for: "pthread", "dl", "rt"); the Universal C
+/// Runtime ucrtbase.dll for libm ("m": C99's hypot, cbrt, fmax, ... that
+/// msvcrt.dll lacks; every Windows 10 and 11 has it in System32); "GL" and
+/// "GLU" as pe_ir; a name ending in ".dll" as it is; anything else
+/// "<lib>.dll" ("kernel32", "user32", "sqlite3", ...).
+pub fn nat_pe_dll_for(lib: str) -> str {
+    if lib == "" || lib == "c" || lib == "msvcrt" || lib == "pthread" || lib == "dl" || lib == "rt" {
+        return "msvcrt.dll";
+    }
+    if lib == "m" || lib == "ucrt" || lib == "ucrtbase" {
+        return "ucrtbase.dll";
+    }
+    if lib == "GL" {
+        return "opengl32.dll";
+    }
+    if lib == "GLU" {
+        return "glu32.dll";
+    }
+    // SQLite (release E2): its own sqlite3.dll when the build machine has
+    // one where Windows looks, else winsqlite3.dll, the copy every Windows
+    // 10 and 11 has in System32 (same API). pe_ir tries the two at start-up
+    // (pe_link_dll_candidates); this backend's imports are bound by the
+    // loader before main, so a missing sqlite3.dll stopped the program
+    // with STATUS_DLL_NOT_FOUND (0xC0000135) on a machine with only
+    // winsqlite3.dll: test_pe_sqlite, test_sqlite_params and
+    // test_parse_header_sqlite on the nat lane.
+    if lib == "sqlite3" || lib == "sqlite3.dll" {
+        if nat_dll_findable("sqlite3.dll") {
+            return "sqlite3.dll";
+        }
+        return "winsqlite3.dll";
+    }
+    if str_ends_with(lib, ".dll") || str_ends_with(lib, ".DLL") {
+        return lib;
+    }
+    return lib + ".dll";
+}
+
+/// Is `dll` where the Windows loader would find it for a program started
+/// here: the current folder, System32 (%SystemRoot%), or a PATH entry?
+fn nat_dll_findable(dll: str) -> bool {
+    if p_file_exists(dll) != 0 {
+        return true;
+    }
+    val root: str = nat_env_str("SystemRoot");
+    if root != "" && p_file_exists(root + "\\System32\\" + dll) != 0 {
+        return true;
+    }
+    val path: str = nat_env_str("PATH");
+    var start: i64 = 0;
+    var i: i64 = 0;
+    val n: i64 = str_len(path);
+    while i <= n {
+        if i == n || str_slice(path, i, i + 1) == ";" {
+            if i > start {
+                val dir: str = str_slice(path, start, i);
+                if p_file_exists(dir + "\\" + dll) != 0 || p_file_exists(dir + "/" + dll) != 0 {
+                    return true;
+                }
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// CB9 (2g.106): an environment variable, "" when it is not set.
+fn nat_env_str(name: str) -> str {
+    match env_var(name) {
+        Option::Some(v) => {
+            return v;
+        }
+        Option::None => {
+        }
+    }
+    return "";
+}
+
+fn nat_rd_u16(b: &Vec<i64>, at: i64) -> i64 {
+    if at < 0 || at + 2 > b.len() {
+        return 0 - 1;
+    }
+    return (b.get(at) & 255) | ((b.get(at + 1) & 255) << 8);
+}
+
+fn nat_rd_u32(b: &Vec<i64>, at: i64) -> i64 {
+    if at < 0 || at + 4 > b.len() {
+        return 0 - 1;
+    }
+    return (b.get(at) & 255) | ((b.get(at + 1) & 255) << 8) | ((b.get(at + 2) & 255) << 16) | ((b.get(at + 3) & 255) << 24);
+}
+
+/// CB9: the file offset of RVA `rva` of the PE image `b` whose `nsec`
+/// section headers start at `sec`; -1 when no section holds it.
+fn nat_pe_rva_off(b: &Vec<i64>, sec: i64, nsec: i64, rva: i64) -> i64 {
+    var k: i64 = 0;
+    while k < nsec {
+        var h: i64 = sec + k * 40;
+        var size: i64 = nat_rd_u32(b, h + 8);
+        var va: i64 = nat_rd_u32(b, h + 12);
+        var raw: i64 = nat_rd_u32(b, h + 16);
+        if raw > size {
+            size = raw;
+        }
+        if va >= 0 && rva >= va && rva < va + size {
+            return rva - va + nat_rd_u32(b, h + 20);
+        }
+        k = k + 1;
+    }
+    return 0 - 1;
+}
+
+/// CB9 (2g.106): the names the export directory of the PE image (a DLL)
+/// `b` holds, as a set (name -> 1); 0 when `b` is not a PE image with
+/// one.
+pub fn nat_pe_export_set(b: &Vec<i64>) -> i64 {
+    if b.len() < 64 || nat_rd_u16(b, 0) != 0x5A4D {
+        return 0;
+    }
+    var pe: i64 = nat_rd_u32(b, 60);
+    if pe <= 0 || nat_rd_u32(b, pe) != 0x4550 {
+        return 0;
+    }
+    var nsec: i64 = nat_rd_u16(b, pe + 6);
+    var opt: i64 = pe + 24;
+    var sec: i64 = opt + nat_rd_u16(b, pe + 20);
+    // the data directories after 96 bytes of a PE32 optional header, 112
+    // of a PE32+ one (magic 0x20b); the export directory is the first
+    var dd: i64 = opt + 96;
+    if nat_rd_u16(b, opt) == 0x20B {
+        dd = opt + 112;
+    }
+    var exp_rva: i64 = nat_rd_u32(b, dd);
+    if exp_rva <= 0 || nsec <= 0 {
+        return 0;
+    }
+    var ed: i64 = nat_pe_rva_off(b, sec, nsec, exp_rva);
+    if ed < 0 {
+        return 0;
+    }
+    var count: i64 = nat_rd_u32(b, ed + 24);
+    var names: i64 = nat_pe_rva_off(b, sec, nsec, nat_rd_u32(b, ed + 32));
+    if names < 0 || count < 0 {
+        return 0;
+    }
+    var set: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < count {
+        var at: i64 = nat_pe_rva_off(b, sec, nsec, nat_rd_u32(b, names + 4 * i));
+        if at >= 0 {
+            var nb: Vec<i64> = Vec::new();
+            var j: i64 = at;
+            while j < b.len() && b.get(j) != 0 && j - at < 512 {
+                nb.push(b.get(j));
+                j = j + 1;
+            }
+            if nb.len() > 0 {
+                HashMap_insert(set, str_from_bytes(nb), 1);
+            }
+        }
+        i = i + 1;
+    }
+    return set;
+}
+
+/// CB9 (2g.106): where the DLL `dll` (nat_pe_dll_for's name) is on this
+/// machine: in a directory of FID_NAT_LIBPATH (separated by ';'), else the
+/// Windows system folder (%SystemRoot%\System32, which exists only on a
+/// Windows build machine); "" when it is in none.
+pub fn nat_pe_find_dll(dll: str) -> str {
+    var dirs: Vec<str> = Vec::new();
+    var lp: str = nat_env_str("FID_NAT_LIBPATH");
+    if str_len(lp) > 0 {
+        var parts: Vec<str> = str_split(lp, ";");
+        var pi: i64 = 0;
+        while pi < parts.len() {
+            if str_len(parts.get(pi)) > 0 {
+                dirs.push(parts.get(pi));
+            }
+            pi = pi + 1;
+        }
+    }
+    var root: str = nat_env_str("SystemRoot");
+    if str_len(root) == 0 {
+        root = nat_env_str("windir");
+    }
+    if str_len(root) > 0 {
+        dirs.push(root + "\\System32");
+    }
+    if str_contains(dll, "/") || str_contains(dll, "\\") {
+        if p_file_exists(dll) != 0 {
+            return dll;
+        }
+        return "";
+    }
+    var di: i64 = 0;
+    while di < dirs.len() {
+        var path: str = dirs.get(di) + "\\" + dll;
+        if p_file_exists(path) != 0 {
+            return path;
+        }
+        di = di + 1;
+    }
+    return "";
+}
+
+/// CB9 (2g.106): the C functions of `names` that the DLL each one is
+/// imported from (nat_pe_dll_for of its entry of `libs`) does not export,
+/// as far as this machine can tell: a name is listed only when its DLL was
+/// found and read (nat_pe_find_dll) and its export directory lacks it. A
+/// missing DLL lists nothing (the loader reports it by name), as on Linux
+/// (nat_elf_link_missing).
+pub fn nat_pe_link_missing(names: &Vec<str>, libs: &Vec<str>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    // dll -> 1 + index into sets (0 in sets: not readable)
+    var seen: i64 = HashMap_new();
+    var sets: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        var lib: str = "";
+        if i < libs.len() {
+            lib = libs.get(i);
+        }
+        var dll: str = nat_pe_dll_for(lib);
+        if !HashMap_contains(seen, dll) {
+            var set: i64 = 0;
+            var path: str = nat_pe_find_dll(dll);
+            if path != "" {
+                var b: Vec<i64> = p_file_read_bytes(path);
+                set = nat_pe_export_set(&b);
+            }
+            sets.push(set);
+            HashMap_insert(seen, dll, sets.len());
+        }
+        var s: i64 = sets.get(HashMap_get(seen, dll) - 1);
+        if s != 0 && !HashMap_contains(s, names.get(i)) {
+            out.push(names.get(i));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// TG15: a stub signature (ng_ldyn_sig's form) without the variadic
+/// marker: in "i.id>w" the arguments after the `.` are a C function's
+/// `...` ones (the first fixed).
+pub fn nat_pe_sig_plain(sig: str) -> str {
+    var dot: i64 = str_find(sig, ".");
+    if dot < 0 {
+        return sig;
+    }
+    return str_slice(sig, 0, dot) + str_slice(sig, dot + 1, str_len(sig));
+}
+
+/// TG15: the Windows x64 register of argument position `j` (0..3): rcx,
+/// rdx, r8, r9.
+fn nat_pe_win64_int(j: i64) -> i64 {
+    if j == 0 {
+        return 1;
+    }
+    if j == 1 {
+        return 2;
+    }
+    if j == 2 {
+        return 8;
+    }
+    return 9;
+}
+
+/// TG15: the machine layer's register of its argument `j` (0..3) on
+/// x86-64: rdi, rsi, rdx, rcx (ng_argreg).
+fn nat_pe_win64_src(j: i64) -> i64 {
+    if j == 0 {
+        return 7;
+    }
+    if j == 1 {
+        return 6;
+    }
+    if j == 2 {
+        return 2;
+    }
+    return 1;
+}
+
+/// TG15: the body of a stub (its label already placed) that calls the C
+/// function whose import address table entry is `slot` (the 8-byte word
+/// the Windows loader fills) from the machine layer's convention:
+/// arguments 0..3 in rdi, rsi, rdx, rcx, the rest above the return address
+/// ([rsp + 8 + 8 * (j - 4)] at entry), every float as its bits in a general
+/// register (an f64 its 64 bits, an f32 its 32-bit pattern: MI25), the
+/// result back in rdi. `sig` is ng_ldyn_sig's ("id>w": a class per
+/// argument, `i` a word, `d` f64, `s` f32; `>`; the result's: `d`, `s`, `w`
+/// i32, `W` u32, `h` i16, `H` u16, `b` i8, `B` u8 or bool, `v` none, `i` a
+/// word).
+/// Windows x64 passes by position: argument j < 4 in rcx, rdx, r8, r9 (an
+/// integer) or xmm j (a float), the rest at [rsp + 32 + 8 * (j - 4)] above
+/// 32 bytes of shadow space, rsp 16-aligned at the call. A float among the
+/// first four also goes to its integer register: a variadic callee
+/// (printf) reads it there, the others ignore it. The registers are set
+/// from the last position to the first, so each source (rcx for position
+/// 3, rdx for 2) is read before a lower position overwrites it. Windows
+/// keeps rbx, rbp, rdi, rsi, r12-r15 and xmm6-xmm15; the stub changes only
+/// what a call in the machine layer's convention may change.
+pub fn nat_pe_win64_stub(e: &mut NatEnc, full_sig: str, slot: i64) {
+    // A variadic call's marker (`.` after the fixed arguments) changes
+    // nothing here: every float already goes to its integer register too
+    var sig: str = nat_pe_sig_plain(full_sig);
+    var gt: i64 = str_find(sig, ">");
+    if gt < 0 {
+        gt = str_len(sig);
+    }
+    x64_push(e, 5);
+    x64_mov(e, 5, 4);
+    x64_align_sp16(e);
+    var nstack: i64 = 0;
+    if gt > 4 {
+        nstack = gt - 4;
+    }
+    var frame: i64 = (32 + 8 * nstack + 15) & (0 - 16);
+    x64_sub_imm(e, 4, frame);
+    // The stack arguments (through r11: no argument register is touched)
+    var j: i64 = 4;
+    while j < gt {
+        x64_load(e, 11, 5, 16 + 8 * (j - 4), 8, true);
+        x64_store(e, 11, 4, 32 + 8 * (j - 4), 8);
+        j = j + 1;
+    }
+    // The register arguments, last position first
+    j = gt;
+    if j > 4 {
+        j = 4;
+    }
+    j = j - 1;
+    while j >= 0 {
+        var c: i64 = str_byte_at(sig, j);
+        var src: i64 = nat_pe_win64_src(j);
+        var dst: i64 = nat_pe_win64_int(j);
+        if c == 100 || c == 115 {
+            x64_movq_xr(e, j, src, c == 100);
+        }
+        if dst != src {
+            x64_mov(e, dst, src);
+        }
+        j = j - 1;
+    }
+    // rax = the IAT entry; the call
+    x64_load_label(e, 0, slot);
+    x64_call_r(e, 0);
+    var rc: i64 = 105;
+    if gt + 1 < str_len(sig) {
+        rc = str_byte_at(sig, gt + 1);
+    }
+    if rc == 100 {
+        x64_movq_rx(e, 7, 0, true);
+    } else if rc == 115 {
+        // the f32's 32-bit pattern, zero-extended (movd edi, xmm0)
+        x64_movq_rx(e, 7, 0, false);
+    } else if rc == 119 {
+        x64_movx(e, 0x63, 7, 0);
+    } else if rc == 87 {
+        x64_mov32(e, 7, 0);
+    } else if rc == 104 {
+        x64_movx(e, 0xBF, 7, 0);
+    } else if rc == 72 {
+        x64_movx(e, 0xB7, 7, 0);
+    } else if rc == 98 {
+        x64_movx(e, 0xBE, 7, 0);
+    } else if rc == 66 {
+        x64_movx(e, 0xB6, 7, 0);
+    } else {
+        x64_mov(e, 7, 0);
+    }
+    x64_mov(e, 4, 5);
+    x64_pop(e, 5);
+    x64_ret(e);
+}
+
+/// nat_pe's executable (see above): DOS stub, COFF header, PE32+ optional
+/// header (imports and IAT in the directories), .text and .data, the image
+/// at file offset 0x200.
+pub fn nat_pe_img(image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64) -> Vec<i64> {
+    var none: Vec<i64> = Vec::new();
+    return nat_pe_img_rel(image, entry, data_off, imp_off, imp_size, iat_off, iat_size, &none);
+}
+
+/// FC95: nat_pe_img with a base relocation table `reloc` (img_pe_base_relocs'
+/// blocks; empty: none, the bytes nat_pe_img always wrote). The table goes
+/// after the image, 8-aligned, at the end of .data (the sections stay two,
+/// so nat_pe_add_sections and the unwind directory work as before), named
+/// in directory 5; the COFF header drops RELOCS_STRIPPED and the optional
+/// header adds DYNAMIC_BASE | HIGH_ENTROPY_VA: the loader may put the
+/// image anywhere (ASLR) and rebases each word the table names.
+pub fn nat_pe_img_rel(image: &Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64, reloc: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var ilen: i64 = image.len();
+    var reloc_off: i64 = 0;
+    if reloc.len() > 0 {
+        reloc_off = (image.len() + 7) & (0 - 8);
+        ilen = reloc_off + reloc.len();
+    }
+    var vsize: i64 = (ilen + 0xFFF) & (0 - 0x1000);
+    var fsize: i64 = (ilen + 0x1FF) & (0 - 0x200);
+    var dsize: i64 = ilen - data_off;
+    var coff_chars: i64 = 0x0023;
+    var dll_chars: i64 = 0x8100;
+    if reloc.len() > 0 {
+        coff_chars = 0x0022;
+        dll_chars = 0x8160;
+    }
+    img_pe_dos(&mut out, false);
+    img_pe_signature(&mut out);
+    img_coff_header(&mut out, 0x8664, 2, 0, 0, 240, coff_chars);
+    // AMD64, two sections; RELOCS_STRIPPED (not with `reloc`) | EXECUTABLE
+    // | LARGE_ADDRESS_AWARE
+    // Stack reserve 256 MB (SP16: what the Linux runtime lets the main
+    // stack grow to; only address space, committed as MI29's probes reach
+    // it); NX_COMPAT | TERMINAL_SERVER_AWARE (| DYNAMIC_BASE |
+    // HIGH_ENTROPY_VA with `reloc`); console
+    var o: ImgPeOpt = ImgPeOpt {
+        linker_major: 0, code_size: data_off, init_size: (dsize + 0x1FF) & (0 - 0x200), entry: 0x1000 + entry, base_of_code: 0x1000, image_base: 0x400000, sect_align: 0x1000, file_align: 0x200, os_major: 6, subsys_major: 6, image_size: 0x1000 + vsize, header_size: 0x200, subsystem: 3, dll_chars: dll_chars, stack_reserve: 0x10000000, stack_commit: 0x10000, heap_reserve: 0x100000, heap_commit: 0x1000
+    };
+    var dirs: Vec<i64> = img_pe_dirs();
+    img_pe_dir(&mut dirs, 1, 0x1000 + imp_off, imp_size);
+    if reloc.len() > 0 {
+        img_pe_dir(&mut dirs, 5, 0x1000 + reloc_off, reloc.len());
+    }
+    img_pe_dir(&mut dirs, 12, 0x1000 + iat_off, iat_size);
+    img_pe_optional(&mut out, &o, &dirs);
+    // data_off is page-aligned, so file and memory agree
+    img_pe_section(&mut out, ".text", data_off, 0x1000, data_off, 0x200, 0x60000020);
+    // code, RX
+    img_pe_section(&mut out, ".data", dsize, 0x1000 + data_off, fsize - data_off, 0x200 + data_off, 0xC0000040);
+    // data, RW
+    img_pad_to(&mut out, 0x200);
+    img_append(&mut out, image);
+    if reloc.len() > 0 {
+        img_pad_to(&mut out, 0x200 + reloc_off);
+        img_append(&mut out, reloc);
+    }
+    img_pad_to(&mut out, 0x200 + fsize);
+    return out;
+}
+
+pub fn nat_pe(image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64) -> Vec<i64> {
+    // TG13: a layout over image_writer (nat_pe_img; the old body, checked
+    // byte for byte against it on Nov 17, is gone: docs/reference/image-writer.md)
+    return nat_pe_img(&image, entry, data_off, imp_off, imp_size, iat_off, iat_size);
+}
+
+/// FC95: nat_pe of a `--nat` Windows executable that may load anywhere
+/// (ASLR): a DIR64 base relocation for each image offset in `abs` (the
+/// NATFIX_ABS64 words: the function and name tables, string and global
+/// addresses in data, the import slots' addresses; the code itself is
+/// RIP-relative), linked at ImageBase 0x400000 as before
+/// (g_nat_abs_base 0x401000 = RVA 0x1000 + offset).
+pub fn nat_pe_aslr(image: Vec<i64>, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64, abs: &Vec<i64>) -> Vec<i64> {
+    var rvas: Vec<i64> = Vec::new();
+    var ai: i64 = 0;
+    while ai < abs.len() {
+        rvas.push(0x1000 + abs.get(ai));
+        ai = ai + 1;
+    }
+    var reloc: Vec<i64> = img_pe_base_relocs(&rvas, 0x1000);
+    return nat_pe_img_rel(&image, entry, data_off, imp_off, imp_size, iat_off, iat_size, &reloc);
+}
+
+// --- XT14 / XT89 / XT90: PE32+ images of the machine layer for ARM64 and
+// RISC-V 64 (UEFI applications, `--target aarch64-uefi|riscv64-uefi`) ------
+// The image is linked as nat_pe's: ImageBase 0x400000, image offset k at
+// RVA 0x1000 + k (g_nat_abs_base 0x401000). Unlike nat_pe's --nat Windows
+// executable, the relocations are kept: the firmware loads the image
+// wherever it has memory (QEMU's AArch64 EDK2 around 0x4F000000, RISC-V
+// around 0x8E000000), so every absolute word the machine layer wrote
+// (NATFIX_ABS64: the function and name tables, string and global
+// addresses in data) gets an IMAGE_REL_BASED_DIR64 entry in .reloc; the
+// code itself is pc-relative (ADRP+ADD, AUIPC+ADDI).
+
+/// XT14: the COFF machine of a machine-layer architecture: 0xAA64
+/// (IMAGE_FILE_MACHINE_ARM64), 0x5064 (IMAGE_FILE_MACHINE_RISCV64), 0x8664.
+pub fn nat_pe_machine(arch: i64) -> i64 {
+    if arch == NAT_A64 {
+        return 0xAA64;
+    }
+    if arch == NAT_RV64 {
+        return 0x5064;
+    }
+    return 0x8664;
+}
+
+/// XT14/XT89/XT90: a relocatable PE32+ of `image` for `arch`: DOS stub,
+/// COFF header (EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE, relocations not
+/// stripped), the optional header (subsystem `subsystem`: 10
+/// EFI_APPLICATION; DYNAMIC_BASE | NX_COMPAT; the base relocation table in
+/// directory 5), then .text (the code, image offsets [0, data_off), read and
+/// execute), .data ([data_off, end), read/write) and .reloc (a DIR64 entry,
+/// type 10, for each image offset in `abs`). `data_off` is a page boundary
+/// of the image (nat_ir's wxsplit) or 0 (one read/write/execute section).
+/// The headers fill file offsets 0..0x200; image offset k is at file
+/// offset 0x200 + k.
+pub fn nat_pe_efi(arch: i64, image: &Vec<i64>, entry: i64, data_off: i64, abs: &Vec<i64>, subsystem: i64) -> Vec<i64> {
+    var rvas: Vec<i64> = Vec::new();
+    var ai: i64 = 0;
+    while ai < abs.len() {
+        rvas.push(0x1000 + abs.get(ai));
+        ai = ai + 1;
+    }
+    var reloc: Vec<i64> = img_pe_base_relocs(&rvas, 0x1000);
+    var ilen: i64 = image.len();
+    var vsize: i64 = (ilen + 0xFFF) & (0 - 0x1000);
+    var fsize: i64 = (ilen + 0x1FF) & (0 - 0x200);
+    var reloc_rva: i64 = 0x1000 + vsize;
+    var reloc_raw: i64 = (reloc.len() + 0x1FF) & (0 - 0x200);
+    var reloc_off: i64 = 0x200 + fsize;
+    var image_size: i64 = reloc_rva + ((reloc.len() + 0xFFF) & (0 - 0x1000));
+    var one: bool = data_off <= 0 || data_off >= ilen;
+    var nsect: i64 = 3;
+    if one {
+        nsect = 2;
+    }
+    var out: Vec<i64> = Vec::new();
+    img_pe_dos(&mut out, false);
+    img_pe_signature(&mut out);
+    img_coff_header(&mut out, nat_pe_machine(arch), nsect, 0, 0, 240, 0x0022);
+    var code_size: i64 = data_off;
+    var init_size: i64 = (ilen - data_off + 0x1FF) & (0 - 0x200);
+    if one {
+        code_size = fsize;
+        init_size = 0;
+    }
+    init_size = init_size + reloc_raw;
+    var o: ImgPeOpt = ImgPeOpt {
+        linker_major: 14, code_size: code_size, init_size: init_size, entry: 0x1000 + entry, base_of_code: 0x1000, image_base: 0x400000, sect_align: 0x1000, file_align: 0x200, os_major: 0, subsys_major: 0, image_size: image_size, header_size: 0x200, subsystem: subsystem, dll_chars: 0x0140, stack_reserve: 0x100000, stack_commit: 0x1000, heap_reserve: 0x100000, heap_commit: 0x1000
+    };
+    var dirs: Vec<i64> = img_pe_dirs();
+    img_pe_dir(&mut dirs, 5, reloc_rva, reloc.len());
+    img_pe_optional(&mut out, &o, &dirs);
+    if one {
+        img_pe_section(&mut out, ".text", ilen, 0x1000, fsize, 0x200, 0xE0000020);
+        // CODE | EXECUTE | READ | WRITE
+    } else {
+        img_pe_section(&mut out, ".text", data_off, 0x1000, data_off, 0x200, 0x60000020);
+        // CODE | EXECUTE | READ (data_off is page-aligned: file and memory agree)
+        img_pe_section(&mut out, ".data", ilen - data_off, 0x1000 + data_off, fsize - data_off, 0x200 + data_off, 0xC0000040);
+        // INITIALIZED_DATA | READ | WRITE
+    }
+    img_pe_section(&mut out, ".reloc", reloc.len(), reloc_rva, reloc_raw, reloc_off, 0x42000040);
+    // INITIALIZED_DATA | DISCARDABLE | READ
+    img_pad_to(&mut out, 0x200);
+    img_append(&mut out, image);
+    img_pad_to(&mut out, reloc_off);
+    img_append(&mut out, &reloc);
+    img_pad_to(&mut out, reloc_off + reloc_raw);
+    return out;
+}
+
+/// DB10 for `--nat` (as pe_ir_enc.fd's pe_append_coff_symbols does for
+/// pe_ir's images, DB3): a COFF symbol table after nat_pe's sections, one
+/// function symbol (section 1, .text; type 0x20, EXTERNAL) per name at its
+/// image offset (.text starts the image), then the string table; the COFF
+/// header's PointerToSymbolTable and NumberOfSymbols (file offsets 76, 80)
+/// point at it. The loader reads none of it; llvm-nm, llvm-objdump,
+/// dumpbin and gdb name our functions from it.
+pub fn nat_pe_symbols(pe: &mut Vec<i64>, names: Vec<str>, starts: Vec<i64>) {
+    if names.len() == 0 || names.len() != starts.len() {
+        return;
+    }
+    // TG13: the COFF records and string table from image_writer
+    var none: Vec<i64> = Vec::new();
+    var syms: Vec<ImgSym> = img_func_syms(&names, &starts, &none, 0, 1, IMG_GLOBAL);
+    var pre: Vec<str> = Vec::new();
+    img_coff_symbols(pe, &pre, &syms, IMG_PE_SYMPTR_AT, IMG_PE_NSYMS_AT);
+}
+
+/// DB6 for `--nat`: where nat_pe_unwind's .pdata starts when its bytes go
+/// after an image of `len` bytes (4-aligned, after the 8 bytes of .xdata).
+pub fn nat_pe_unwind_pdata(len: i64) -> i64 {
+    return ((len + 3) & (0 - 4)) + 8;
+}
+
+/// DB6 for `--nat`: the Windows x64 unwind data of the functions [start,
+/// end) (image offsets, in address order; .text is at RVA 0x1000), as the
+/// bytes to append to the image (they land in .data): padding to 4, one
+/// UNWIND_INFO all framed functions share, then a RUNTIME_FUNCTION (begin,
+/// end, unwind info RVAs) per framed function. Our prologue (nat_ir.fd
+/// ng_prologue) is `push rbp; mov rbp, rsp` then the frame's allocation:
+/// UNWIND_INFO version 1, prologue 4 bytes, FrameRegister rbp with offset
+/// 0, codes UWOP_SET_FPREG at 4 and UWOP_PUSH_NONVOL rbp at 1. From the
+/// body the unwinder takes rsp = rbp (so the allocation and any later
+/// change of rsp need no code), pops rbp and returns. An epilogue (`mov
+/// rsp, rbp; pop rbp; ret`) unwinds the same at its first instruction and
+/// is recognized from `pop rbp` on. A function without our frame record (a
+/// WP8 leaf, nat_has_frame) gets no entry: Windows unwinds it as a leaf
+/// (the return address at rsp), which is what it is. The callee-saved
+/// registers the body stores below rbp have no UWOP_SAVE_NONVOL (its
+/// offsets cannot be negative from the frame register): an unwinder gets
+/// the stack and the frame pointers right, not their values in callers.
+pub fn nat_pe_unwind(image: &Vec<i64>, starts: Vec<i64>, ends: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var len: i64 = image.len();
+    while ((len + out.len()) & 3) != 0 {
+        out.push(0);
+    }
+    var xdata: i64 = len + out.len();
+    out.push(0x01);
+    // version 1, no handler
+    out.push(4);
+    // SizeOfProlog
+    out.push(2);
+    // CountOfCodes
+    out.push(0x05);
+    // FrameRegister rbp, FrameOffset 0
+    out.push(4);
+    out.push(0x03);
+    // at 4: UWOP_SET_FPREG
+    out.push(1);
+    out.push(0x50);
+    // at 1: UWOP_PUSH_NONVOL rbp
+    var i: i64 = 0;
+    while i < starts.len() && i < ends.len() {
+        var s: i64 = starts.get(i);
+        var e: i64 = ends.get(i);
+        if e > s + 4 && nat_has_frame(NAT_X64, image, s) {
+            nat_put_u32(&mut out, 0x1000 + s);
+            nat_put_u32(&mut out, 0x1000 + e);
+            nat_put_u32(&mut out, 0x1000 + xdata);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Data directory `idx` of a PE32+ image nat_pe wrote (e_lfanew 0x40: the
+/// directories at 0x40 + 4 + 20 + 112).
+pub fn nat_pe_set_dir(pe: &mut Vec<i64>, idx: i64, rva: i64, size: i64) {
+    nat_set_u32(pe, 0xC8 + idx * 8, rva);
+    nat_set_u32(pe, 0xC8 + idx * 8 + 4, size);
+}
+
+// --- CT6: DWARF in `--nat` Windows images ----------------------------------
+// A debug build's PE (nat_ir.fd ng_dbg_win_dwarf) carries the DWARF the
+// Linux images have (nat_dwarf_build: functions, their parameters and
+// variables with location lists, types, frames; nat_debug_line_at: the line
+// table) as COFF sections after .data, the way MinGW's linker writes them:
+// gdb, lldb and llvm-dwarfdump read DWARF from a PE. The names are longer
+// than 8 bytes, so each section header says "/<offset>" into the COFF
+// string table, which starts with them (nat_pe_symbols_pre). A PDB (what
+// Visual Studio and WinDbg read) is not written.
+
+/// CT6: where code offset 0 of a nat_pe image is in memory (ImageBase
+/// 0x400000, .text at RVA 0x1000).
+pub const NAT_PE_CODE_VA: i64 = 0x401000;
+
+fn nat_pe_get_u32(pe: &Vec<i64>, at: i64) -> i64 {
+    return pe.get(at) | (pe.get(at + 1) << 8) | (pe.get(at + 2) << 16) | (pe.get(at + 3) << 24);
+}
+
+/// CT6: `pe` (nat_pe's image: two sections, 0x200 bytes of headers) with
+/// the sections `snames` / `parts` (none empty) after its last one: the
+/// headers grow to 0x400 bytes (.text and .data move 0x200 bytes down the
+/// file, their addresses do not change), each new section gets the next
+/// page-aligned address and 0x200-aligned file space, flags
+/// INITIALIZED_DATA | MEM_DISCARDABLE | MEM_READ, the name "/<n>" where n
+/// counts from 4 over the names (the COFF string table nat_pe_symbols_pre
+/// writes); NumberOfSections, SizeOfImage and SizeOfInitializedData cover
+/// them. Another image, or more than 15 sections, comes back unchanged.
+pub fn nat_pe_add_sections(pe: Vec<i64>, snames: Vec<str>, parts: Vec<Vec<i64>>) -> Vec<i64> {
+    var ok: bool = pe.len() >= 0x400 && snames.len() > 0 && snames.len() == parts.len() && snames.len() <= 15;
+    if ok {
+        ok = (pe.get(70) | (pe.get(71) << 8)) == 2 && nat_pe_get_u32(&pe, 148) == 0x200 && pe.get(0x3C) == 0x40;
+    }
+    if !ok {
+        return pe;
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 0x200 {
+        out.push(pe.get(i));
+        i = i + 1;
+    }
+    while out.len() < 0x400 {
+        out.push(0);
+    }
+    while i < pe.len() {
+        out.push(pe.get(i));
+        i = i + 1;
+    }
+    while out.len() % 0x200 != 0 {
+        out.push(0);
+    }
+    nat_set_u32(&mut out, 148, 0x400);
+    // SizeOfHeaders; .text's and .data's PointerToRawData
+    nat_set_u32(&mut out, 328 + 20, nat_pe_get_u32(&out, 328 + 20) + 0x200);
+    nat_set_u32(&mut out, 368 + 20, nat_pe_get_u32(&out, 368 + 20) + 0x200);
+    var rva: i64 = (nat_pe_get_u32(&out, 368 + 12) + nat_pe_get_u32(&out, 368 + 8) + 0xFFF) & (0 - 0x1000);
+    var init: i64 = nat_pe_get_u32(&out, 96);
+    var noff: i64 = 4;
+    var s: i64 = 0;
+    while s < snames.len() {
+        var data: Vec<i64> = parts.get(s);
+        var pos: i64 = out.len();
+        var raw: i64 = (data.len() + 0x1FF) & (0 - 0x200);
+        img_pe_section_at(&mut out, 328 + 40 * (2 + s), "/" + int_to_str(noff), data.len(), rva, raw, pos, 0x42000040);
+        img_append(&mut out, &data);
+        img_pad_to(&mut out, pos + raw);
+        rva = rva + ((data.len() + 0xFFF) & (0 - 0x1000));
+        init = init + raw;
+        noff = noff + str_len(snames.get(s)) + 1;
+        s = s + 1;
+    }
+    nat_set_u16(&mut out, 70, 2 + snames.len());
+    // NumberOfSections
+    nat_set_u32(&mut out, 144, rva);
+    // SizeOfImage
+    nat_set_u32(&mut out, 96, init);
+    // SizeOfInitializedData
+    return out;
+}
+
+/// CT6: nat_pe_symbols with the COFF string table starting with the names
+/// `pre` (the long section names of nat_pe_add_sections, at 4, 4 + len + 1,
+/// ...); written even without function names, for the sections' sake.
+pub fn nat_pe_symbols_pre(pe: &mut Vec<i64>, pre: Vec<str>, names: Vec<str>, starts: Vec<i64>) {
+    var fnames: Vec<str> = names;
+    var fstarts: Vec<i64> = starts;
+    if names.len() != starts.len() {
+        fnames = Vec::new();
+        fstarts = Vec::new();
+    }
+    if fnames.len() == 0 && pre.len() == 0 {
+        return;
+    }
+    var none: Vec<i64> = Vec::new();
+    var syms: Vec<ImgSym> = img_func_syms(&fnames, &fstarts, &none, 0, 1, IMG_GLOBAL);
+    img_coff_symbols(pe, &pre, &syms, IMG_PE_SYMPTR_AT, IMG_PE_NSYMS_AT);
+}
+
+/// CT6: the `--nat` PE `pe` (nat_pe) of `image` with its DWARF: the
+/// functions `names` at [starts, ends) (image offsets), their line rows
+/// `lrows` (against `file` and g_nat_line_files), their frame rows `cfi`
+/// (DB6) and the variables, types and shown names of g_nat_dbg_vars,
+/// g_nat_dbg_types and g_nat_dbg_shown, as .debug_abbrev, .debug_info,
+/// .debug_line, .debug_frame and .debug_loc sections (nat_pe_add_sections),
+/// then the COFF symbol table (DB10) whose string table names them. An
+/// image nat_pe_add_sections does not take gets the symbols only.
+pub fn nat_pe_debug(pe: Vec<i64>, image: Vec<i64>, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, cfi: Vec<i64>) -> Vec<i64> {
+    var dw: NatDwarf = nat_dwarf_build(NAT_X64, image, NAT_PE_CODE_VA, names, starts, ends, file, lrows, cfi, true);
+    var fname: str = file;
+    if fname == "" {
+        fname = "fides";
+    }
+    var snames: Vec<str> = Vec::new();
+    var parts: Vec<Vec<i64>> = Vec::new();
+    snames.push(".debug_abbrev");
+    parts.push(dw.abbrev);
+    snames.push(".debug_info");
+    parts.push(dw.info);
+    snames.push(".debug_line");
+    parts.push(nat_debug_line_at(fname, lrows, NAT_PE_CODE_VA));
+    snames.push(".debug_frame");
+    parts.push(dw.frame);
+    if dw.dloc.len() > 0 {
+        snames.push(".debug_loc");
+        parts.push(dw.dloc);
+    }
+    if dw.dranges.len() > 0 {
+        snames.push(".debug_ranges");
+        parts.push(dw.dranges);
+    }
+    var out: Vec<i64> = nat_pe_add_sections(pe, snames, parts);
+    if (out.get(70) | (out.get(71) << 8)) > 2 {
+        nat_pe_symbols_pre(&mut out, snames, names, starts);
+    } else {
+        nat_pe_symbols(&mut out, names, starts);
+    }
+    // DB3: the PDB for Visual Studio and WinDbg (compiler/pdb.fd) and the
+    // image's debug directory naming it, when the driver gave a path
+    // (pdb_setup) or FID_PDB_OUT does; else the image as it is
+    return pdb_attach(out, names, starts, ends, lrows, g_nat_line_files, fname);
+}
+
+// ===========================================================================
+// Mach-O (macOS x86-64 / arm64), release F7. `fid emit --target
+// x86_64-macos|aarch64-macos`.
+//
+// The same contiguous image as ELF/PE (code then data), mapped identity:
+// vmaddr = NAT_MACHO_BASE + file offset, so NATFIX_ABS64 words (resolved
+// against g_nat_abs_base = NAT_MACHO_BASE + NAT_MACHO_HDR) hold the right
+// unslid address wherever they point; dyld rebases each by the slide. The
+// file is __PAGEZERO (4 GB, no file), __TEXT (r-x: header, load commands,
+// code), __DATA (rw: the data region — globals, tables, strings and the
+// import GOT), __LINKEDIT (dyld rebase/bind opcodes, symbol table, the
+// ad-hoc code signature). Imports are bound into GOT slots and called
+// through them (nat_mac_call), as the Windows IAT is. On arm64 the kernel
+// refuses an unsigned binary, so a CodeDirectory of SHA-256 page hashes is
+// written (ad-hoc, no certificate).
+// ===========================================================================
+
+pub const NAT_MACHO_BASE: i64 = 0x100000000;
+/// The header + load commands take one page; the code follows.
+pub const NAT_MACHO_HDR: i64 = 0x4000;
+// ── SHA-256 (for the ad-hoc code signature's page hashes) ───────────────
+
+fn sha_rotr(x: i64, n: i64) -> i64 {
+    return ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF;
+}
+
+fn sha_k(i: i64) -> i64 {
+    var k: Vec<i64> = Vec::new();
+    k.push(0x428a2f98);
+    k.push(0x71374491);
+    k.push(0xb5c0fbcf);
+    k.push(0xe9b5dba5);
+    k.push(0x3956c25b);
+    k.push(0x59f111f1);
+    k.push(0x923f82a4);
+    k.push(0xab1c5ed5);
+    k.push(0xd807aa98);
+    k.push(0x12835b01);
+    k.push(0x243185be);
+    k.push(0x550c7dc3);
+    k.push(0x72be5d74);
+    k.push(0x80deb1fe);
+    k.push(0x9bdc06a7);
+    k.push(0xc19bf174);
+    k.push(0xe49b69c1);
+    k.push(0xefbe4786);
+    k.push(0x0fc19dc6);
+    k.push(0x240ca1cc);
+    k.push(0x2de92c6f);
+    k.push(0x4a7484aa);
+    k.push(0x5cb0a9dc);
+    k.push(0x76f988da);
+    k.push(0x983e5152);
+    k.push(0xa831c66d);
+    k.push(0xb00327c8);
+    k.push(0xbf597fc7);
+    k.push(0xc6e00bf3);
+    k.push(0xd5a79147);
+    k.push(0x06ca6351);
+    k.push(0x14292967);
+    k.push(0x27b70a85);
+    k.push(0x2e1b2138);
+    k.push(0x4d2c6dfc);
+    k.push(0x53380d13);
+    k.push(0x650a7354);
+    k.push(0x766a0abb);
+    k.push(0x81c2c92e);
+    k.push(0x92722c85);
+    k.push(0xa2bfe8a1);
+    k.push(0xa81a664b);
+    k.push(0xc24b8b70);
+    k.push(0xc76c51a3);
+    k.push(0xd192e819);
+    k.push(0xd6990624);
+    k.push(0xf40e3585);
+    k.push(0x106aa070);
+    k.push(0x19a4c116);
+    k.push(0x1e376c08);
+    k.push(0x2748774c);
+    k.push(0x34b0bcb5);
+    k.push(0x391c0cb3);
+    k.push(0x4ed8aa4a);
+    k.push(0x5b9cca4f);
+    k.push(0x682e6ff3);
+    k.push(0x748f82ee);
+    k.push(0x78a5636f);
+    k.push(0x84c87814);
+    k.push(0x8cc70208);
+    k.push(0x90befffa);
+    k.push(0xa4506ceb);
+    k.push(0xbef9a3f7);
+    k.push(0xc67178f2);
+    return k.get(i);
+}
+
+/// SHA-256 of bytes `data[from, to)`, as 32 big-endian bytes appended to
+/// `out`. 32-bit modular arithmetic throughout.
+@wrapping
+fn sha256_into(out: &mut Vec<i64>, data: &Vec<i64>, from: i64, to: i64) {
+    var h0: i64 = 0x6a09e667;
+    var h1: i64 = 0xbb67ae85;
+    var h2: i64 = 0x3c6ef372;
+    var h3: i64 = 0xa54ff53a;
+    var h4: i64 = 0x510e527f;
+    var h5: i64 = 0x9b05688c;
+    var h6: i64 = 0x1f83d9ab;
+    var h7: i64 = 0x5be0cd19;
+    var len: i64 = to - from;
+    var bits: i64 = len * 8;
+    // padded message as a byte Vec
+    var msg: Vec<i64> = Vec::new();
+    var i: i64 = from;
+    while i < to {
+        msg.push(data.get(i) & 0xFF);
+        i = i + 1;
+    }
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    var b: i64 = 7;
+    while b >= 0 {
+        msg.push((bits >> (b * 8)) & 0xFF);
+        b = b - 1;
+    }
+    var w: Vec<i64> = Vec::new();
+    var wi: i64 = 0;
+    while wi < 64 {
+        w.push(0);
+        wi = wi + 1;
+    }
+    var blk: i64 = 0;
+    while blk < msg.len() {
+        var t: i64 = 0;
+        while t < 16 {
+            var o: i64 = blk + t * 4;
+            w.set(t, ((msg.get(o) << 24) | (msg.get(o + 1) << 16) | (msg.get(o + 2) << 8) | msg.get(o + 3)) & 0xFFFFFFFF);
+            t = t + 1;
+        }
+        t = 16;
+        while t < 64 {
+            var x15: i64 = w.get(t - 15);
+            var s0: i64 = sha_rotr(x15, 7) ^ sha_rotr(x15, 18) ^ (x15 >> 3);
+            var x2: i64 = w.get(t - 2);
+            var s1: i64 = sha_rotr(x2, 17) ^ sha_rotr(x2, 19) ^ (x2 >> 10);
+            w.set(t, (w.get(t - 16) + s0 + w.get(t - 7) + s1) & 0xFFFFFFFF);
+            t = t + 1;
+        }
+        var a: i64 = h0;
+        var bb: i64 = h1;
+        var c: i64 = h2;
+        var d: i64 = h3;
+        var e: i64 = h4;
+        var f: i64 = h5;
+        var gg: i64 = h6;
+        var hh: i64 = h7;
+        t = 0;
+        while t < 64 {
+            var S1: i64 = sha_rotr(e, 6) ^ sha_rotr(e, 11) ^ sha_rotr(e, 25);
+            var ch: i64 = (e & f) ^ ((e ^ 0xFFFFFFFF) & gg);
+            var t1: i64 = (hh + S1 + ch + sha_k(t) + w.get(t)) & 0xFFFFFFFF;
+            var S0: i64 = sha_rotr(a, 2) ^ sha_rotr(a, 13) ^ sha_rotr(a, 22);
+            var maj: i64 = (a & bb) ^ (a & c) ^ (bb & c);
+            var t2: i64 = (S0 + maj) & 0xFFFFFFFF;
+            hh = gg;
+            gg = f;
+            f = e;
+            e = (d + t1) & 0xFFFFFFFF;
+            d = c;
+            c = bb;
+            bb = a;
+            a = (t1 + t2) & 0xFFFFFFFF;
+            t = t + 1;
+        }
+        h0 = (h0 + a) & 0xFFFFFFFF;
+        h1 = (h1 + bb) & 0xFFFFFFFF;
+        h2 = (h2 + c) & 0xFFFFFFFF;
+        h3 = (h3 + d) & 0xFFFFFFFF;
+        h4 = (h4 + e) & 0xFFFFFFFF;
+        h5 = (h5 + f) & 0xFFFFFFFF;
+        h6 = (h6 + gg) & 0xFFFFFFFF;
+        h7 = (h7 + hh) & 0xFFFFFFFF;
+        blk = blk + 64;
+    }
+    var hs: Vec<i64> = Vec::new();
+    hs.push(h0);
+    hs.push(h1);
+    hs.push(h2);
+    hs.push(h3);
+    hs.push(h4);
+    hs.push(h5);
+    hs.push(h6);
+    hs.push(h7);
+    var j: i64 = 0;
+    while j < 8 {
+        var v: i64 = hs.get(j);
+        out.push((v >> 24) & 0xFF);
+        out.push((v >> 16) & 0xFF);
+        out.push((v >> 8) & 0xFF);
+        out.push(v & 0xFF);
+        j = j + 1;
+    }
+}
+
+/// Round `v` up to a multiple of `n`.
+fn nat_round(v: i64, n: i64) -> i64 {
+    return (v + n - 1) / n * n;
+}
+
+fn nat_macho_dylinker(out: &mut Vec<i64>) {
+    var path: str = "/usr/lib/dyld";
+    var cmdsize: i64 = nat_round(12 + str_len(path) + 1, 8);
+    nat_put_u32(out, 0xE);
+    // LC_LOAD_DYLINKER
+    nat_put_u32(out, cmdsize);
+    nat_put_u32(out, 12);
+    // name offset
+    var i: i64 = 0;
+    while i < str_len(path) {
+        out.push(str_byte_at(path, i));
+        i = i + 1;
+    }
+    i = 12 + str_len(path);
+    while i < cmdsize {
+        out.push(0);
+        i = i + 1;
+    }
+}
+
+fn nat_macho_dylib(out: &mut Vec<i64>) {
+    nat_macho_dylib_named(out, "/usr/lib/libSystem.B.dylib");
+}
+
+// --- XT77: the platform a Mach-O is for -------------------------------------
+// LC_BUILD_VERSION names the platform dyld and the kernel check (1
+// PLATFORM_MACOS, 2 PLATFORM_IOS, 7 PLATFORM_IOSSIMULATOR), the minimum OS
+// version and the SDK version, each as xxxx.yy.zz in nibbles (0x000F0000
+// is 15.0). The rest of the image is the same for iOS: libSystem from
+// /usr/lib, dyld's classic rebase/bind opcodes, LC_MAIN, the ad-hoc
+// signature (a device needs a real one, target roadmap XT81).
+
+/// XT77: the platform, minimum OS and SDK of the next Mach-O images
+/// (nat_macho, nat_macho_object). macOS 11.0, SDK 13.0 by default.
+pub var g_nat_macho_platform: i64 = 1;
+pub var g_nat_macho_minos: i64 = 0x000B0000;
+pub var g_nat_macho_sdkv: i64 = 0x000D0000;
+
+/// XT77: set the platform of the Mach-O images that follow; platform 0 (or
+/// 1) puts back macOS 11.0, SDK 13.0, so a build after an iOS one in the
+/// same process (fid serve, the LSP) writes a macOS image again.
+pub fn nat_macho_set_platform(platform: i64, minos: i64, sdk: i64) {
+    if platform <= 1 {
+        g_nat_macho_platform = 1;
+        g_nat_macho_minos = 0x000B0000;
+        g_nat_macho_sdkv = 0x000D0000;
+        return;
+    }
+    g_nat_macho_platform = platform;
+    g_nat_macho_minos = minos;
+    g_nat_macho_sdkv = sdk;
+}
+
+/// XT77: LC_BUILD_VERSION (0x32, 24 bytes): the platform, minos and sdk
+/// set by nat_macho_set_platform, no tool entries.
+fn nat_macho_build_version(out: &mut Vec<i64>) {
+    img_u32(out, 0x32);
+    img_u32(out, 24);
+    img_u32(out, g_nat_macho_platform);
+    img_u32(out, g_nat_macho_minos);
+    img_u32(out, g_nat_macho_sdkv);
+    img_u32(out, 0);
+}
+
+/// TG15: the dylib dyld loads for `extern "C" link "<lib>"` on macOS ("",
+/// "c", "m", "pthread", "dl", "System": libSystem, which holds them all).
+/// A path ("/..." or "@rpath/...", "@executable_path/...") stays as it is;
+/// "Name.framework" (or "framework:Name") is the system framework; a name
+/// ending in ".dylib" is under /usr/lib ("z.1.dylib" and "libz.1.dylib":
+/// /usr/lib/libz.1.dylib); anything else is /usr/lib/lib<name>.dylib
+/// (sqlite3, z, c++, curl, ...).
+pub fn nat_macho_dylib_path(lib: str) -> str {
+    if lib == "" || lib == "c" || lib == "m" || lib == "pthread" || lib == "dl" || lib == "System" || lib == "System.B" || lib == "rt" {
+        return "/usr/lib/libSystem.B.dylib";
+    }
+    if str_starts_with(lib, "/") || str_starts_with(lib, "@") {
+        return lib;
+    }
+    if str_ends_with(lib, ".framework") {
+        var fw: str = str_slice(lib, 0, str_len(lib) - 10);
+        return "/System/Library/Frameworks/" + lib + "/" + fw;
+    }
+    if str_starts_with(lib, "framework:") {
+        var fw2: str = str_slice(lib, 10, str_len(lib));
+        return "/System/Library/Frameworks/" + fw2 + ".framework/" + fw2;
+    }
+    if str_ends_with(lib, ".dylib") {
+        if str_starts_with(lib, "lib") {
+            return "/usr/lib/" + lib;
+        }
+        return "/usr/lib/lib" + lib;
+    }
+    return "/usr/lib/lib" + lib + ".dylib";
+}
+
+/// TG15: one entry of nat_macho's `imp_names` for symbol `sym` (with its
+/// leading underscore) of `link "<lib>"`: the bare symbol when it is
+/// libSystem's (dylib ordinal 1), else "<dylib path>|<symbol>", which
+/// nat_macho binds through an LC_LOAD_DYLIB of its own.
+pub fn nat_macho_import(lib: str, sym: str) -> str {
+    var path: str = nat_macho_dylib_path(lib);
+    if path == "/usr/lib/libSystem.B.dylib" {
+        return sym;
+    }
+    return path + "|" + sym;
+}
+
+/// CB9 (2g.106): a byte that ends a symbol of a text-based stub (.tbd: a
+/// YAML list such as `symbols: [ _a, _b ]`, or quoted names).
+fn nat_tbd_delim(c: i64) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 44 || c == 91 || c == 93 || c == 39 || c == 34;
+}
+
+/// CB9 (2g.106): does the text-based stub `b` (its bytes) name `sym` (with
+/// its leading underscore) as a whole word?
+pub fn nat_tbd_has(b: &Vec<i64>, sym: str) -> bool {
+    var n: i64 = str_len(sym);
+    if n == 0 {
+        return false;
+    }
+    var first: i64 = str_byte_at(sym, 0);
+    var i: i64 = 0;
+    while i + n <= b.len() {
+        if b.get(i) == first && (i == 0 || nat_tbd_delim(b.get(i - 1))) && (i + n == b.len() || nat_tbd_delim(b.get(i + n))) {
+            var j: i64 = 1;
+            while j < n && b.get(i + j) == str_byte_at(sym, j) {
+                j = j + 1;
+            }
+            if j == n {
+                return true;
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// CB9 (2g.106): the macOS SDK whose text-based stubs say what each system
+/// library exports: SDKROOT, else the Command Line Tools' or Xcode's (on a
+/// Mac); "" when there is none (a build on another system).
+pub fn nat_macho_sdk() -> str {
+    var cands: Vec<str> = Vec::new();
+    var env: str = nat_env_str("SDKROOT");
+    if str_len(env) > 0 {
+        cands.push(env);
+    }
+    cands.push("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
+    cands.push("/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+    var i: i64 = 0;
+    while i < cands.len() {
+        if p_file_exists(cands.get(i) + "/usr/lib/libSystem.B.tbd") != 0 {
+            return cands.get(i);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// CB9 (2g.106): the text-based stub in `sdk` of the dylib at `path`
+/// (nat_macho_dylib_path's result): the path without ".dylib" plus ".tbd";
+/// "" for a path relative to the program (@rpath, ...).
+pub fn nat_macho_tbd_path(sdk: str, path: str) -> str {
+    if !str_starts_with(path, "/") {
+        return "";
+    }
+    if str_ends_with(path, ".dylib") {
+        return sdk + str_slice(path, 0, str_len(path) - 6) + ".tbd";
+    }
+    return sdk + path + ".tbd";
+}
+
+/// CB9 (2g.106): the C functions of `names` that the dylib each is bound
+/// from (nat_macho_dylib_path of its entry of `libs`; libSystem's stub
+/// holds its re-exported libraries too, libm's among them) does not export,
+/// as the SDK's text-based stubs say (nat_macho_sdk): a name is listed only
+/// when its stub was found and read and does not name it. Without an SDK
+/// (or the stub) nothing is listed: dyld reports the symbol by name.
+pub fn nat_macho_link_missing(names: &Vec<str>, libs: &Vec<str>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    if names.len() == 0 {
+        return out;
+    }
+    var sdk: str = nat_macho_sdk();
+    if sdk == "" {
+        return out;
+    }
+    // stub path -> 1 + index into blobs (an empty blob: not readable)
+    var seen: i64 = HashMap_new();
+    var blobs: Vec<Vec<i64>> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        var lib: str = "";
+        if i < libs.len() {
+            lib = libs.get(i);
+        }
+        var tbd: str = nat_macho_tbd_path(sdk, nat_macho_dylib_path(lib));
+        if tbd != "" {
+            if !HashMap_contains(seen, tbd) {
+                var b: Vec<i64> = Vec::new();
+                if p_file_exists(tbd) != 0 {
+                    b = p_file_read_bytes(tbd);
+                }
+                blobs.push(b);
+                HashMap_insert(seen, tbd, blobs.len());
+            }
+            var bb: Vec<i64> = blobs.get(HashMap_get(seen, tbd) - 1);
+            if bb.len() > 0 && !nat_tbd_has(&bb, "_" + names.get(i)) {
+                out.push(names.get(i));
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// TG15: `imp_names` (nat_macho) split into what dyld binds: the symbols,
+/// each one's dylib ordinal (1: libSystem, 2.. the other dylibs in order of
+/// first use) and those other dylibs' paths, through the out parameters.
+pub fn nat_macho_split_imports(imp_names: &Vec<str>, syms: &mut Vec<str>, ords: &mut Vec<i64>, dylibs: &mut Vec<str>) {
+    var i: i64 = 0;
+    while i < imp_names.len() {
+        var nm: str = imp_names.get(i);
+        var bar: i64 = str_find(nm, "|");
+        if bar < 0 {
+            syms.push(nm);
+            ords.push(1);
+        } else {
+            var path: str = str_slice(nm, 0, bar);
+            syms.push(str_slice(nm, bar + 1, str_len(nm)));
+            if path == "/usr/lib/libSystem.B.dylib" {
+                ords.push(1);
+            } else {
+                var k: i64 = 0;
+                var found: i64 = 0 - 1;
+                while k < dylibs.len() {
+                    if dylibs.get(k) == path {
+                        found = k;
+                    }
+                    k = k + 1;
+                }
+                if found < 0 {
+                    dylibs.push(path);
+                    found = dylibs.len() - 1;
+                }
+                ords.push(found + 2);
+            }
+        }
+        i = i + 1;
+    }
+}
+
+/// True when some import of `imp_names` is not libSystem's (TG15).
+fn nat_macho_has_dylibs(imp_names: &Vec<str>) -> bool {
+    var i: i64 = 0;
+    while i < imp_names.len() {
+        if str_find(imp_names.get(i), "|") >= 0 {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// TG15: the body of a stub (its label already placed) that calls the C
+/// function in GOT slot `slot` (bound by dyld) on Apple arm64, from the
+/// machine layer's convention: arguments 0..7 in x0..x7, the rest at
+/// [sp + 8 * (j - 8)] at entry, every float as its bits in a general
+/// register (an f32 its 32-bit pattern: MI25); the result back in x0.
+/// `sig` is ng_ldyn_sig's ("id>w"), with a `.` after the fixed arguments
+/// of a variadic C function ("i.id>w": printf's format, then the rest).
+/// The fixed arguments follow AAPCS64 (each integer to the next free x
+/// register, never above its own, each float to the next d / s register);
+/// Apple's variant puts every variadic argument in an 8-byte slot on the
+/// stack, from sp up, in order (an f32 promoted to double, as C does),
+/// where AAPCS64 proper would use registers. A frame record (x29, x30)
+/// around the call; x16 / x17 / v16 are scratch (the intra-procedure-call
+/// registers), x18 is never touched (Apple's platform register).
+pub fn nat_macho_a64_stub(e: &mut NatEnc, sig: str, slot: i64) {
+    var gt: i64 = str_find(sig, ">");
+    if gt < 0 {
+        gt = str_len(sig);
+    }
+    var dot: i64 = str_find(sig, ".");
+    if dot > gt {
+        dot = 0 - 1;
+    }
+    var nfixed: i64 = gt;
+    var nvar: i64 = 0;
+    if dot >= 0 {
+        nfixed = dot;
+        nvar = gt - dot - 1;
+    }
+    NatEnc_word(e, 0xA9BF7BFD);
+    // stp x29, x30, [sp, #-16]!
+    a64_add_imm(e, A64_FP, A64_SP, 0);
+    var area: i64 = (8 * nvar + 15) & (0 - 16);
+    if area > 0 {
+        a64_sub_imm(e, A64_SP, A64_SP, area);
+    }
+    // The variadic arguments first: their registers are above every fixed
+    // argument's, which the moves below write
+    var v: i64 = 0;
+    while v < nvar {
+        var j: i64 = nfixed + v;
+        var c: i64 = str_byte_at(sig, dot + 1 + v);
+        var src: i64 = j;
+        if j >= 8 {
+            a64_ldr(e, 16, A64_FP, 16 + 8 * (j - 8));
+            src = 16;
+        }
+        if c == 115 {
+            // fmov s16, w; fcvt d16, s16; fmov x17, d16
+            a64_fmov_sw(e, 16, src);
+            a64_fcvt_ds(e, 16, 16);
+            a64_fmov_xd(e, 17, 16);
+            src = 17;
+        }
+        a64_str(e, src, A64_SP, 8 * v);
+        v = v + 1;
+    }
+    var ii: i64 = 0;
+    var fi: i64 = 0;
+    var k: i64 = 0;
+    while k < nfixed {
+        var c2: i64 = str_byte_at(sig, k);
+        var src2: i64 = k;
+        if k >= 8 {
+            a64_ldr(e, 16, A64_FP, 16 + 8 * (k - 8));
+            src2 = 16;
+        }
+        if c2 == 100 {
+            a64_fmov_dx(e, fi, src2);
+            fi = fi + 1;
+        } else if c2 == 115 {
+            a64_fmov_sw(e, fi, src2);
+            fi = fi + 1;
+        } else {
+            if ii != src2 {
+                a64_mov(e, ii, src2);
+            }
+            ii = ii + 1;
+        }
+        k = k + 1;
+    }
+    a64_addr(e, 16, slot);
+    a64_ldr(e, 16, 16, 0);
+    a64_blr(e, 16);
+    a64_add_imm(e, A64_SP, A64_FP, 0);
+    NatEnc_word(e, 0xA8C17BFD);
+    // ldp x29, x30, [sp], #16
+    var rc: i64 = 105;
+    if gt + 1 < str_len(sig) {
+        rc = str_byte_at(sig, gt + 1);
+    }
+    if rc == 100 {
+        a64_fmov_xd(e, 0, 0);
+    } else if rc == 115 {
+        // the f32's 32-bit pattern, zero-extended (fmov w0, s0)
+        a64_fmov_ws(e, 0, 0);
+    } else if rc == 119 {
+        a64_sxtw(e, 0, 0);
+    } else if rc == 87 {
+        a64_uxtw(e, 0, 0);
+    } else if rc == 104 {
+        a64_sxth(e, 0, 0);
+    } else if rc == 72 {
+        a64_uxth(e, 0, 0);
+    } else if rc == 98 {
+        a64_sxtb(e, 0, 0);
+    } else if rc == 66 {
+        a64_uxtb(e, 0, 0);
+    }
+    a64_ret(e);
+}
+
+/// One LC_LOAD_DYLIB command for the dylib at `path`.
+fn nat_macho_dylib_named(out: &mut Vec<i64>, path: str) {
+    var cmdsize: i64 = nat_round(24 + str_len(path) + 1, 8);
+    nat_put_u32(out, 0xC);
+    // LC_LOAD_DYLIB
+    nat_put_u32(out, cmdsize);
+    nat_put_u32(out, 24);
+    // name offset
+    nat_put_u32(out, 2);
+    // timestamp
+    nat_put_u32(out, 0x10000);
+    // current version
+    nat_put_u32(out, 0x10000);
+    // compat version
+    var i: i64 = 0;
+    while i < str_len(path) {
+        out.push(str_byte_at(path, i));
+        i = i + 1;
+    }
+    i = 24 + str_len(path);
+    while i < cmdsize {
+        out.push(0);
+        i = i + 1;
+    }
+}
+
+/// A 64-bit Mach-O executable. `image` is the contiguous code+data blob
+/// (code at [0, data_off), data at [data_off, end)); `entry` the entry
+/// offset in the code; `rebase_offs` the image offsets of the NATFIX_ABS64
+/// words (each >= data_off); `imp_names` the libSystem symbols and
+/// `imp_offs` their GOT slot offsets in the image (each >= data_off).
+/// g_nat_abs_base must already be NAT_MACHO_BASE + NAT_MACHO_HDR.
+/// `names` / `starts`: the functions placed in the code and their image
+/// offsets (DB2, DB10: local symbols of __text, so nm, lldb, Instruments
+/// and atos name our functions; empty: no symbols).
+pub fn nat_macho(arch: i64, image: Vec<i64>, entry: i64, data_off: i64, rebase_offs: Vec<i64>, imp_names: Vec<str>, imp_offs: Vec<i64>, names: Vec<str>, starts: Vec<i64>) -> Vec<i64> {
+    // TG13: a layout over image_writer (nat_macho_img; the old body,
+    // checked byte for byte against it on Nov 17, is gone:
+    // docs/reference/image-writer.md). TG15's dylibs other than libSystem were only
+    // ever bound here.
+    return nat_macho_img(arch, &image, entry, data_off, &rebase_offs, &imp_names, &imp_offs, &names, &starts);
+}
+
+/// TG13: nat_macho as a layout over image_writer (same arguments, same
+/// bytes): __PAGEZERO, __TEXT (the headers and code), __DATA, __LINKEDIT
+/// (rebase and bind opcodes, the symbols, their names, the signature).
+pub fn nat_macho_img(arch: i64, image: &Vec<i64>, entry: i64, data_off: i64, rebase_offs: &Vec<i64>, imp_names: &Vec<str>, imp_offs: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>) -> Vec<i64> {
+    var page: i64 = 0x1000;
+    var cputype: i64 = 0x01000007;
+    var cpusub: i64 = 3;
+    if arch == NAT_A64 {
+        page = 0x4000;
+        cputype = 0x0100000C;
+        cpusub = 0;
+    }
+    var H: i64 = NAT_MACHO_HDR;
+    var base: i64 = NAT_MACHO_BASE;
+    var imglen: i64 = image.len();
+    var text_fileend: i64 = img_round(H + data_off, page);
+    var datalen: i64 = imglen - data_off;
+    var data_fileoff: i64 = text_fileend;
+    var data_filelen: i64 = img_round(datalen, page);
+    var le_fileoff: i64 = data_fileoff + data_filelen;
+    // TL5: a debug build's DWARF (nat_macho_debug) in a __DWARF segment
+    // between __DATA and __LINKEDIT
+    var dw_parts: Vec<Vec<i64>> = Vec::new();
+    var dw_fileoff: i64 = le_fileoff;
+    var dw_seglen: i64 = 0;
+    if g_nat_macho_dw_rows.len() > 2 && names.len() > 0 && g_nat_macho_dw_ends.len() == names.len() {
+        dw_parts = nat_macho_dwarf(names, starts, g_nat_macho_dw_ends, g_nat_macho_dw_file, g_nat_macho_dw_rows, base + H);
+        var dw_len: i64 = 0;
+        var dpi: i64 = 0;
+        while dpi < dw_parts.len() {
+            var dwp0: Vec<i64> = dw_parts.get(dpi);
+            dw_len = dw_len + dwp0.len();
+            dpi = dpi + 1;
+        }
+        dw_seglen = img_round(dw_len, page);
+        le_fileoff = dw_fileoff + dw_seglen;
+    }
+    // the absolute words to rebase and the imports to bind, in __DATA
+    // (segment 2), from libSystem (ordinal 1)
+    var rebase: Vec<i64> = img_macho_rebase(rebase_offs, 2, data_off);
+    var bind: Vec<i64> = Vec::new();
+    // TG15: imports of other dylibs ("<path>|<symbol>", nat_macho_import)
+    // are bound by their dylib's ordinal; LC_LOAD_DYLIB for each below
+    var dylibs: Vec<str> = Vec::new();
+    if nat_macho_has_dylibs(imp_names) {
+        var bsyms: Vec<str> = Vec::new();
+        var bords: Vec<i64> = Vec::new();
+        nat_macho_split_imports(imp_names, &mut bsyms, &mut bords, &mut dylibs);
+        bind = img_macho_bind_ords(&bsyms, &bords, imp_offs, 2, data_off);
+    } else {
+        bind = img_macho_bind(imp_names, imp_offs, 2, data_off, 1);
+    }
+    img_align(&mut rebase, 8);
+    img_align(&mut bind, 8);
+    var rebase_off: i64 = le_fileoff;
+    var bind_off: i64 = rebase_off + rebase.len();
+    var symoff: i64 = bind_off + bind.len();
+    // one local N_SECT symbol per function in section 1 (__text)
+    var none: Vec<i64> = Vec::new();
+    var fsyms: Vec<ImgSym> = img_func_syms(names, starts, &none, base + H, 1, IMG_LOCAL);
+    var nsyms: i64 = fsyms.len();
+    var strtab: Vec<i64> = Vec::new();
+    strtab.push(0);
+    var syms: Vec<i64> = img_macho_symtab(&fsyms, &mut strtab);
+    var stroff: i64 = symoff + syms.len();
+    img_align(&mut strtab, 8);
+    var strsize: i64 = strtab.len();
+    var sig_off: i64 = img_round(stroff + strsize, 16);
+    // the ad-hoc code signature's size (codeLimit = sig_off); XT7: its
+    // identifier, hardened runtime and entitlements (nat_macho_sig_opts)
+    var sig: NatMacSig = nat_macho_sig_opts();
+    if !sig.ok {
+        return Vec::new();
+    }
+    var ncode: i64 = (sig_off + 4095) / 4096;
+    var sig_len: i64 = nat_macho_sig_len(&sig, ncode);
+    var file_end: i64 = sig_off + sig_len;
+    var le_filelen: i64 = file_end - le_fileoff;
+    // load commands
+    var lc: Vec<i64> = Vec::new();
+    img_macho_segment(&mut lc, "__PAGEZERO", 0, base, 0, 0, 0, 0, 0);
+    img_macho_segment(&mut lc, "__TEXT", base, img_round(text_fileend, page), 0, text_fileend, 5, 5, 1);
+    img_macho_section(&mut lc, "__text", "__TEXT", base + H, data_off, H, 2, 0x80000400);
+    var dvm: i64 = base + data_fileoff;
+    img_macho_segment(&mut lc, "__DATA", dvm, img_round(datalen, page), data_fileoff, data_filelen, 3, 3, 1);
+    img_macho_section(&mut lc, "__data", "__DATA", dvm, datalen, data_fileoff, 3, 0);
+    var ndw: i64 = 0;
+    if dw_parts.len() > 0 {
+        nat_macho_dwarf_seg(&mut lc, &dw_parts, base + dw_fileoff, dw_fileoff, dw_seglen);
+        ndw = 1;
+    }
+    img_macho_segment(&mut lc, "__LINKEDIT", base + le_fileoff, img_round(le_filelen, page), le_fileoff, le_filelen, 1, 1, 0);
+    img_macho_dyld_info_cmd(&mut lc, rebase_off, rebase.len(), bind_off, bind.len());
+    img_macho_symtab_cmd(&mut lc, symoff, nsyms, stroff, strsize);
+    // every symbol local, no external or undefined ones (dyld binds by
+    // the opcodes' names)
+    img_macho_dysymtab_cmd(&mut lc, 0, nsyms, nsyms, 0, nsyms, 0);
+    nat_macho_dylinker(&mut lc);
+    // LC_BUILD_VERSION: macOS, minos 11.0, sdk 13.0, 0 tools (XT77: or
+    // the iOS device / simulator platform nat_macho_set_platform chose)
+    nat_macho_build_version(&mut lc);
+    // LC_MAIN
+    img_u32(&mut lc, 0x80000028);
+    img_u32(&mut lc, 24);
+    img_u64(&mut lc, H + entry);
+    img_u64(&mut lc, 0);
+    nat_macho_dylib(&mut lc);
+    // TG15: the other dylibs, ordinals 2.. in this order
+    var dyi: i64 = 0;
+    while dyi < dylibs.len() {
+        nat_macho_dylib_named(&mut lc, dylibs.get(dyi));
+        dyi = dyi + 1;
+    }
+    // LC_CODE_SIGNATURE
+    img_u32(&mut lc, 0x1D);
+    img_u32(&mut lc, 16);
+    img_u32(&mut lc, sig_off);
+    img_u32(&mut lc, sig_len);
+    if 32 + lc.len() > H {
+        return Vec::new();
+    }
+    var out: Vec<i64> = Vec::new();
+    img_macho_header(&mut out, cputype, cpusub, 2, 12 + dylibs.len() + ndw, lc.len(), 0x00200085);
+    // MH_EXECUTE, 12 commands (and one per other dylib, one for __DWARF);
+    // NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
+    img_append(&mut out, &lc);
+    img_pad_to(&mut out, H);
+    img_append(&mut out, image);
+    img_pad_to(&mut out, dw_fileoff);
+    var dwi: i64 = 0;
+    while dwi < dw_parts.len() {
+        var dwp: Vec<i64> = dw_parts.get(dwi);
+        img_append(&mut out, &dwp);
+        dwi = dwi + 1;
+    }
+    img_pad_to(&mut out, le_fileoff);
+    img_append(&mut out, &rebase);
+    img_append(&mut out, &bind);
+    img_append(&mut out, &syms);
+    img_append(&mut out, &strtab);
+    img_pad_to(&mut out, sig_off);
+    nat_macho_codesig(&mut out, &sig, sig_off, sig_len, ncode, text_fileend);
+    return out;
+}
+
+// --- TL5: DWARF in Mach-O images --------------------------------------------
+// A debug build for macOS keeps its line table and its functions in the
+// executable itself, in a __DWARF segment (__debug_abbrev, __debug_info,
+// __debug_line, flags S_ATTR_DEBUG) between __DATA and __LINKEDIT, as Go's
+// linker does: lldb and dsymutil read the sections from there (no .dSYM
+// needed). The segment is mapped read-only and its vmsize covers its file
+// size (dyld refuses a segment whose file size exceeds its vmsize);
+// __LINKEDIT stays last in the file, as the code signature requires.
+
+/// The end offsets, line rows and input file of the image nat_macho_debug
+/// is writing (empty outside it).
+pub var g_nat_macho_dw_ends: Vec<i64> = Vec::new();
+pub var g_nat_macho_dw_rows: Vec<i64> = Vec::new();
+pub var g_nat_macho_dw_file: str = "";
+/// CT9: the __DWARF sections nat_macho_debug_cfi built in full (types,
+/// variables, frames: nat_macho_dwarf_full), one after the other, and the
+/// length of each; empty: nat_macho_dwarf's functions and lines only.
+pub var g_nat_macho_dw_full: Vec<i64> = Vec::new();
+pub var g_nat_macho_dw_lens: Vec<i64> = Vec::new();
+
+/// nat_macho with DWARF: `ends` the end offset of each function of
+/// `names` / `starts`, `file` the input file, `lrows` the line rows
+/// (nat_debug_line's [image offset, line, 2 * file + end?]). Without rows
+/// or functions the image is nat_macho's.
+pub fn nat_macho_debug(arch: i64, image: Vec<i64>, entry: i64, data_off: i64, rebase_offs: Vec<i64>, imp_names: Vec<str>, imp_offs: Vec<i64>, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>) -> Vec<i64> {
+    var no_cfi: Vec<i64> = Vec::new();
+    return nat_macho_debug_cfi(arch, image, entry, data_off, rebase_offs, imp_names, imp_offs, names, starts, ends, file, lrows, no_cfi);
+}
+
+/// CT9: nat_macho_debug with the frame rows `cfi` (DB6, nat_elf_debug's).
+/// When the program's struct types (g_nat_dbg_types) or its variables
+/// (g_nat_dbg_ext, g_nat_dbg_vars) are there, the __DWARF segment holds
+/// the DWARF a Linux image has (nat_macho_dwarf_full): the names as Fides
+/// writes them, the structs with their fields, each function's parameters
+/// and variables with their types and locations, .debug_frame and
+/// .debug_loc; so lldb's `breakpoint set -n 'Point::len2'`, `type lookup
+/// Seg` and `frame variable` work. Without them, nat_macho_dwarf's
+/// functions and lines (as before).
+pub fn nat_macho_debug_cfi(arch: i64, image: Vec<i64>, entry: i64, data_off: i64, rebase_offs: Vec<i64>, imp_names: Vec<str>, imp_offs: Vec<i64>, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, cfi: Vec<i64>) -> Vec<i64> {
+    if names.len() == 0 || lrows.len() < 3 || ends.len() != names.len() {
+        return nat_macho(arch, image, entry, data_off, rebase_offs, imp_names, imp_offs, names, starts);
+    }
+    g_nat_macho_dw_ends = ends;
+    g_nat_macho_dw_rows = lrows;
+    g_nat_macho_dw_file = file;
+    if g_nat_dbg_ext || g_nat_dbg_types.len() > 0 {
+        var fparts: Vec<Vec<i64>> = nat_macho_dwarf_full(arch, image, names, starts, ends, file, lrows, cfi);
+        var flat: Vec<i64> = Vec::new();
+        var lens: Vec<i64> = Vec::new();
+        var fp: i64 = 0;
+        while fp < fparts.len() {
+            var fpart: Vec<i64> = fparts.get(fp);
+            lens.push(fpart.len());
+            img_append(&mut flat, &fpart);
+            fp = fp + 1;
+        }
+        g_nat_macho_dw_full = flat;
+        g_nat_macho_dw_lens = lens;
+    }
+    var out: Vec<i64> = nat_macho_img(arch, &image, entry, data_off, &rebase_offs, &imp_names, &imp_offs, &names, &starts);
+    g_nat_macho_dw_ends = Vec::new();
+    g_nat_macho_dw_rows = Vec::new();
+    g_nat_macho_dw_file = "";
+    g_nat_macho_dw_full = Vec::new();
+    g_nat_macho_dw_lens = Vec::new();
+    return out;
+}
+
+/// CT9: the full DWARF of a Mach-O image (code offset 0 at NAT_MACHO_BASE
+/// + NAT_MACHO_HDR), the sections nat_dwarf_build writes for ELF and
+/// `--nat` PE: [__debug_abbrev, __debug_info, __debug_line, __debug_frame]
+/// and __debug_loc when a value has a location list.
+pub fn nat_macho_dwarf_full(arch: i64, image: Vec<i64>, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, cfi: Vec<i64>) -> Vec<Vec<i64>> {
+    var abase: i64 = NAT_MACHO_BASE + NAT_MACHO_HDR;
+    var dw: NatDwarf = nat_dwarf_build(arch, image, abase, names, starts, ends, file, lrows, cfi, true);
+    var fname: str = file;
+    if fname == "" {
+        fname = "fides";
+    }
+    var parts: Vec<Vec<i64>> = Vec::new();
+    parts.push(dw.abbrev);
+    parts.push(dw.info);
+    parts.push(nat_debug_line_at(fname, lrows, abase));
+    parts.push(dw.frame);
+    if dw.dloc.len() > 0 || dw.dranges.len() > 0 {
+        parts.push(dw.dloc);
+    }
+    if dw.dranges.len() > 0 {
+        parts.push(dw.dranges);
+    }
+    return parts;
+}
+
+/// The DWARF 4 sections of a Mach-O image, [__debug_abbrev, __debug_info,
+/// __debug_line], for the functions `names` at image offsets [starts,
+/// ends) with line rows `lrows`; image offset 0 is at address `abase`. The
+/// compile unit is named `file` and spans the functions; each function has
+/// its declaration file and line (the file of its first row and the `fn`
+/// line there, as nat_elf_debug's DB2 entries) and, when g_nat_dbg_shown names it otherwise (a method as
+/// written, `Point::len`), that name with its symbol as the linkage name.
+pub fn nat_macho_dwarf(names: &Vec<str>, starts: &Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, abase: i64) -> Vec<Vec<i64>> {
+    // CT9: built in full by nat_macho_debug_cfi (types, variables, frames)
+    if g_nat_macho_dw_lens.len() > 0 {
+        var full: Vec<Vec<i64>> = Vec::new();
+        var fat: i64 = 0;
+        var fk: i64 = 0;
+        while fk < g_nat_macho_dw_lens.len() {
+            var piece: Vec<i64> = Vec::new();
+            var fe: i64 = fat + g_nat_macho_dw_lens.get(fk);
+            while fat < fe {
+                piece.push(g_nat_macho_dw_full.get(fat));
+                fat = fat + 1;
+            }
+            full.push(piece);
+            fk = fk + 1;
+        }
+        return full;
+    }
+    var fname: str = file;
+    if fname == "" {
+        fname = "fides";
+    }
+    var abbrev: Vec<i64> = Vec::new();
+    // 1: the compile unit (children)
+    abbrev.push(1);
+    abbrev.push(0x11);
+    abbrev.push(1);
+    abbrev.push(0x25);
+    abbrev.push(0x08);
+    // producer, string
+    abbrev.push(0x13);
+    abbrev.push(0x05);
+    // language, data2
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    // name, string
+    abbrev.push(0x11);
+    abbrev.push(0x01);
+    // low_pc, addr
+    abbrev.push(0x12);
+    abbrev.push(0x07);
+    // high_pc, data8 (a length)
+    abbrev.push(0x10);
+    abbrev.push(0x17);
+    // stmt_list, sec_offset
+    abbrev.push(0);
+    abbrev.push(0);
+    // 2: a function; 3: one with a linkage name
+    var ab: i64 = 2;
+    while ab <= 3 {
+        abbrev.push(ab);
+        abbrev.push(0x2E);
+        abbrev.push(0);
+        abbrev.push(0x03);
+        abbrev.push(0x08);
+        // name, string
+        if ab == 3 {
+            abbrev.push(0x6E);
+            abbrev.push(0x08);
+            // linkage_name, string
+        }
+        abbrev.push(0x11);
+        abbrev.push(0x01);
+        abbrev.push(0x12);
+        abbrev.push(0x07);
+        abbrev.push(0x3F);
+        abbrev.push(0x19);
+        // external, flag_present
+        abbrev.push(0x3A);
+        abbrev.push(0x05);
+        // decl_file, data2
+        abbrev.push(0x3B);
+        abbrev.push(0x06);
+        // decl_line, data4
+        abbrev.push(0);
+        abbrev.push(0);
+        ab = ab + 1;
+    }
+    abbrev.push(0);
+    var info: Vec<i64> = Vec::new();
+    nat_put_u32(&mut info, 0);
+    // unit length, set below
+    nat_put_u16(&mut info, 4);
+    nat_put_u32(&mut info, 0);
+    // abbrev offset
+    info.push(8);
+    // address size
+    info.push(1);
+    nat_put_str(&mut info, "fid (Fides)");
+    nat_put_u16(&mut info, 0x0C);
+    // DW_LANG_C99: what debuggers expect
+    nat_put_str(&mut info, fname);
+    var lo: i64 = starts.get(0);
+    var hi: i64 = ends.get(0);
+    var i: i64 = 1;
+    while i < names.len() {
+        if starts.get(i) < lo {
+            lo = starts.get(i);
+        }
+        if ends.get(i) > hi {
+            hi = ends.get(i);
+        }
+        i = i + 1;
+    }
+    nat_put_u64(&mut info, abase + lo);
+    nat_put_u64(&mut info, hi - lo);
+    nat_put_u32(&mut info, 0);
+    // the line program at __debug_line + 0
+    var dri: i64 = 0;
+    // DB2: the `fn` lines, read from the sources (nat_dbg_decl_line)
+    var dsrc: NatDeclSrc = NatDeclSrc_new();
+    i = 0;
+    while i < names.len() {
+        var shown: str = "";
+        if i < g_nat_dbg_shown.len() {
+            shown = g_nat_dbg_shown.get(i);
+        }
+        if str_len(shown) > 0 && shown != names.get(i) {
+            info.push(3);
+            nat_put_str(&mut info, shown);
+            nat_put_str(&mut info, names.get(i));
+        } else {
+            info.push(2);
+            nat_put_str(&mut info, names.get(i));
+        }
+        nat_put_u64(&mut info, abase + starts.get(i));
+        nat_put_u64(&mut info, ends.get(i) - starts.get(i));
+        // the declaration: the first row with a line inside the function
+        // (rows and functions are both in image order; a function placed
+        // before the one before it starts the scan over)
+        if i > 0 && starts.get(i) < starts.get(i - 1) {
+            dri = 0;
+        }
+        while dri + 2 < lrows.len() && lrows.get(dri) < starts.get(i) {
+            dri = dri + 3;
+        }
+        // (2g.102: the first row of the function's own code)
+        var ddecl: Vec<i64> = nat_dbg_decl_of(&mut dsrc, fname, &lrows, dri, ends.get(i), names.get(i), shown);
+        var dfile: i64 = ddecl.get(0);
+        var dline: i64 = ddecl.get(1);
+        // PL7: a generated helper has no file of its own (index 0, which
+        // DWARF 4 does not allow for DW_AT_decl_file): the program's file
+        if dfile <= 0 {
+            dfile = 1;
+        }
+        nat_put_u16(&mut info, dfile);
+        nat_put_u32(&mut info, dline);
+        i = i + 1;
+    }
+    info.push(0);
+    nat_set_u32(&mut info, 0, info.len() - 4);
+    var parts: Vec<Vec<i64>> = Vec::new();
+    parts.push(abbrev);
+    parts.push(info);
+    parts.push(nat_debug_line_at(fname, lrows, abase));
+    return parts;
+}
+
+/// The __DWARF segment command and its sections (`parts` from
+/// nat_macho_dwarf, in its order) at `vmaddr` / file offset `fileoff`,
+/// `seglen` bytes (a whole number of pages) in the file and in memory.
+fn nat_macho_dwarf_seg(lc: &mut Vec<i64>, parts: &Vec<Vec<i64>>, vmaddr: i64, fileoff: i64, seglen: i64) {
+    var snames: Vec<str> = Vec::new();
+    snames.push("__debug_abbrev");
+    snames.push("__debug_info");
+    snames.push("__debug_line");
+    // CT9: nat_macho_dwarf_full's frames and location lists
+    snames.push("__debug_frame");
+    snames.push("__debug_loc");
+    snames.push("__debug_ranges");
+    var n: i64 = parts.len();
+    if n > snames.len() {
+        n = snames.len();
+    }
+    img_macho_segment(lc, "__DWARF", vmaddr, seglen, fileoff, seglen, 1, 1, n);
+    var off: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        var part: Vec<i64> = parts.get(i);
+        img_macho_section(lc, snames.get(i), "__DWARF", vmaddr + off, part.len(), fileoff + off, 0, 0x02000000);
+        // S_REGULAR | S_ATTR_DEBUG
+        off = off + part.len();
+        i = i + 1;
+    }
+}
+
+// --- XT7: the code signature ------------------------------------------------
+// Written as `codesign -s -` writes an ad-hoc signature (checked field by
+// field by tools/macho-sign-check.py): a SuperBlob (0xfade0cc0) whose index
+// is sorted by slot type and holds
+//   0       the CodeDirectory (0xfade0c02): version 0x20400 (execSeg
+//           fields: base 0, limit the __TEXT file size, flags
+//           CS_EXECSEG_MAIN_BINARY), flags CS_ADHOC (0x2), SHA-256 (hash
+//           type 2, 32 bytes), 4 KB pages (codesign uses 4 KB on arm64
+//           too; the kernel takes 4 KB or 16 KB), codeLimit = the
+//           signature's file offset, one hash per page below it, and the
+//           special slots in front of hashOffset (slot n at hashOffset -
+//           32 n): 1 Info.plist and 3 resources stay zero (a bare
+//           executable has neither), 2 the requirements, 5 the XML
+//           entitlements, 7 the DER entitlements;
+//   2       the requirement set (0xfade0c01), empty, as codesign writes
+//           for ad-hoc;
+//   5, 7    the entitlements (0xfade7171 the property list as written,
+//           0xfade7172 the same as DER), only with FID_MAC_ENTITLEMENTS;
+//   0x10000 the CMS signature (0xfade0b01), empty: ad-hoc has no
+//           certificate.
+// The flag CS_LINKER_SIGNED (0x20000) is not set: ld64 sets it on the
+// signature it writes (no special slots) to say any later codesign may
+// replace it; ours has the slots codesign writes.
+// Options (environment variables; main.fd passes none to this module):
+//   FID_MAC_IDENTIFIER=<id>     the signing identifier (default "a.out")
+//   FID_MAC_HARDENED=1          the hardened runtime: CS_RUNTIME (0x10000)
+//                               and a version 0x20500 directory whose
+//                               runtime field is the SDK version of
+//                               LC_BUILD_VERSION (codesign --options
+//                               runtime writes the same)
+//   FID_MAC_ENTITLEMENTS=<file> an XML property list of entitlements
+//                               (dict, array, string, integer, true,
+//                               false)
+// Ad-hoc is what a Mac runs a locally built program with; Gatekeeper
+// (spctl) accepts only a Developer ID signature that Apple notarized,
+// which needs Apple's certificate and service, not this writer.
+
+/// XT7: what the next Mach-O signature holds (nat_macho_sig_opts).
+pub struct NatMacSig {
+    pub ok: bool,
+    pub ident: str,
+    pub runtime: bool,
+    pub req: Vec<i64>,
+    pub ent: Vec<i64>,
+    pub der: Vec<i64>,
+}
+
+/// XT7: the signature options from the environment (FID_MAC_IDENTIFIER,
+/// FID_MAC_HARDENED, FID_MAC_ENTITLEMENTS). `ok` false, after an error
+/// on stderr, when the identifier or the entitlements are not usable.
+pub fn nat_macho_sig_opts() -> NatMacSig {
+    var ident: str = "a.out";
+    var ok: bool = true;
+    var id: str = nat_env_str("FID_MAC_IDENTIFIER");
+    if str_len(id) > 0 {
+        if nat_macho_ident_ok(id) {
+            ident = id;
+        } else {
+            p_eprint_str("error: FID_MAC_IDENTIFIER: '" + id + "' is not a signing identifier (letters, digits, '.', '-', '_', '+')\n");
+            ok = false;
+        }
+    }
+    var runtime: bool = nat_env_str("FID_MAC_HARDENED") == "1";
+    // the empty requirement set codesign writes for an ad-hoc signature
+    var req: Vec<i64> = Vec::new();
+    img_be_u32(&mut req, 0xFADE0C01);
+    img_be_u32(&mut req, 12);
+    img_be_u32(&mut req, 0);
+    var ent: Vec<i64> = Vec::new();
+    var derblob: Vec<i64> = Vec::new();
+    var path: str = nat_env_str("FID_MAC_ENTITLEMENTS");
+    if ok && str_len(path) > 0 {
+        var text: str = "";
+        var found: bool = false;
+        match read_file(path) {
+            Option::Some(c) => {
+                text = c;
+                found = true;
+            }
+            Option::None => {
+            }
+        }
+        if !found {
+            p_eprint_str("error: FID_MAC_ENTITLEMENTS: cannot read " + path + "\n");
+            ok = false;
+        } else {
+            var p: NatMacPl = NatMacPl { src: text, pos: 0, err: "" };
+            var der: Vec<i64> = nat_mac_plist_der(&mut p);
+            if str_len(p.err) > 0 {
+                p_eprint_str("error: FID_MAC_ENTITLEMENTS: " + path + ": " + p.err + "\n");
+                ok = false;
+            } else {
+                var n: i64 = str_len(text);
+                img_be_u32(&mut ent, 0xFADE7171);
+                img_be_u32(&mut ent, 8 + n);
+                var i: i64 = 0;
+                while i < n {
+                    ent.push(str_byte_at(text, i));
+                    i = i + 1;
+                }
+                img_be_u32(&mut derblob, 0xFADE7172);
+                img_be_u32(&mut derblob, 8 + der.len());
+                img_append(&mut derblob, &der);
+            }
+        }
+    }
+    return NatMacSig {
+        ok: ok, ident: ident, runtime: runtime, req: req, ent: ent, der: derblob
+    };
+}
+
+/// XT7: true when `id` is a usable signing identifier: printable ASCII
+/// letters, digits and . - _ + only (a reverse-DNS name).
+fn nat_macho_ident_ok(id: str) -> bool {
+    var i: i64 = 0;
+    while i < str_len(id) {
+        var c: i64 = str_byte_at(id, i);
+        var good: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 45 || c == 95 || c == 43;
+        if !good {
+            return false;
+        }
+        i = i + 1;
+    }
+    return str_len(id) > 0;
+}
+
+/// XT7: the highest special slot the CodeDirectory has: 7 with DER
+/// entitlements, 5 with XML ones only, else 2 (the requirements).
+fn nat_macho_sig_nspecial(s: &NatMacSig) -> i64 {
+    if s.der.len() > 0 {
+        return 7;
+    }
+    if s.ent.len() > 0 {
+        return 5;
+    }
+    return 2;
+}
+
+/// XT7: the CodeDirectory's fixed part: 88 bytes at version 0x20400, 96
+/// at 0x20500 (runtime, preEncryptOffset) for the hardened runtime.
+fn nat_macho_cd_hdr(s: &NatMacSig) -> i64 {
+    if s.runtime {
+        return 96;
+    }
+    return 88;
+}
+
+/// XT7: the CodeDirectory's length for `ncode` page hashes.
+fn nat_macho_cd_len(s: &NatMacSig, ncode: i64) -> i64 {
+    return nat_macho_cd_hdr(s) + str_len(s.ident) + 1 + (nat_macho_sig_nspecial(s) + ncode) * 32;
+}
+
+/// XT7: the number of blobs in the SuperBlob (directory, requirements,
+/// CMS, and the two entitlement blobs when there are entitlements).
+fn nat_macho_sig_count(s: &NatMacSig) -> i64 {
+    var n: i64 = 3;
+    if s.ent.len() > 0 {
+        n = n + 1;
+    }
+    if s.der.len() > 0 {
+        n = n + 1;
+    }
+    return n;
+}
+
+/// XT7: the whole signature's length (LC_CODE_SIGNATURE's datasize).
+fn nat_macho_sig_len(s: &NatMacSig, ncode: i64) -> i64 {
+    return 12 + 8 * nat_macho_sig_count(s) + nat_macho_cd_len(s, ncode) + s.req.len() + s.ent.len() + s.der.len() + 8;
+}
+
+/// XT7: one SuperBlob index entry.
+fn nat_macho_sig_index(out: &mut Vec<i64>, ty: i64, off: i64) {
+    img_be_u32(out, ty);
+    img_be_u32(out, off);
+}
+
+/// XT7: the hash of special slot `slot` (zero when the blob is absent).
+fn nat_macho_slot_hash(out: &mut Vec<i64>, s: &NatMacSig, slot: i64) {
+    if slot == 2 && s.req.len() > 0 {
+        sha256_into(out, &s.req, 0, s.req.len());
+    } else if slot == 5 && s.ent.len() > 0 {
+        sha256_into(out, &s.ent, 0, s.ent.len());
+    } else if slot == 7 && s.der.len() > 0 {
+        sha256_into(out, &s.der, 0, s.der.len());
+    } else {
+        var z: i64 = 0;
+        while z < 32 {
+            out.push(0);
+            z = z + 1;
+        }
+    }
+}
+
+/// TG13, XT7: the ad-hoc code signature (big-endian) over file [0,
+/// sig_off) of `out`, appended to it, `sig_len` bytes
+/// (nat_macho_sig_len): the SuperBlob described above, with `ncode` page
+/// hashes and the executable segment [0, text_fileend) of the main binary.
+fn nat_macho_codesig(out: &mut Vec<i64>, s: &NatMacSig, sig_off: i64, sig_len: i64, ncode: i64, text_fileend: i64) {
+    var count: i64 = nat_macho_sig_count(s);
+    var cd_len: i64 = nat_macho_cd_len(s, ncode);
+    var hdr: i64 = nat_macho_cd_hdr(s);
+    var nspecial: i64 = nat_macho_sig_nspecial(s);
+    var ident_len: i64 = str_len(s.ident) + 1;
+    img_be_u32(out, 0xFADE0CC0);
+    img_be_u32(out, sig_len);
+    img_be_u32(out, count);
+    // the index, sorted by slot type; the blobs follow in the same order
+    var at: i64 = 12 + 8 * count;
+    nat_macho_sig_index(out, 0, at);
+    at = at + cd_len;
+    nat_macho_sig_index(out, 2, at);
+    at = at + s.req.len();
+    if s.ent.len() > 0 {
+        nat_macho_sig_index(out, 5, at);
+        at = at + s.ent.len();
+    }
+    if s.der.len() > 0 {
+        nat_macho_sig_index(out, 7, at);
+        at = at + s.der.len();
+    }
+    nat_macho_sig_index(out, 0x10000, at);
+    // the CodeDirectory
+    var version: i64 = 0x00020400;
+    var flags: i64 = 2;
+    // CS_ADHOC
+    if s.runtime {
+        version = 0x00020500;
+        flags = flags | 0x10000;
+        // CS_RUNTIME
+    }
+    img_be_u32(out, 0xFADE0C02);
+    img_be_u32(out, cd_len);
+    img_be_u32(out, version);
+    img_be_u32(out, flags);
+    img_be_u32(out, hdr + ident_len + nspecial * 32);
+    // hashOffset
+    img_be_u32(out, hdr);
+    // identOffset
+    img_be_u32(out, nspecial);
+    // nSpecialSlots
+    img_be_u32(out, ncode);
+    // nCodeSlots
+    img_be_u32(out, sig_off);
+    // codeLimit
+    out.push(32);
+    out.push(2);
+    out.push(0);
+    out.push(12);
+    // hashSize, SHA256, platform, pageShift
+    img_be_u32(out, 0);
+    img_be_u32(out, 0);
+    img_be_u32(out, 0);
+    img_be_u32(out, 0);
+    // spare2, scatterOffset, teamOffset, spare3
+    img_be_u64(out, 0);
+    // codeLimit64 (0: codeLimit holds it)
+    img_be_u64(out, 0);
+    // execSegBase
+    img_be_u64(out, text_fileend);
+    // execSegLimit
+    img_be_u64(out, 1);
+    // execSegFlags MAIN_BINARY
+    if s.runtime {
+        img_be_u32(out, g_nat_macho_sdkv);
+        // runtime: the SDK version
+        img_be_u32(out, 0);
+        // preEncryptOffset
+    }
+    img_cstr(out, s.ident);
+    // the special slots, highest first (slot n sits n hashes before
+    // hashOffset)
+    var sl: i64 = nspecial;
+    while sl >= 1 {
+        nat_macho_slot_hash(out, s, sl);
+        sl = sl - 1;
+    }
+    // the page hashes, from a copy of the signed prefix
+    var body: Vec<i64> = Vec::new();
+    var bj: i64 = 0;
+    while bj < sig_off {
+        body.push(out.get(bj));
+        bj = bj + 1;
+    }
+    var pg: i64 = 0;
+    while pg < ncode {
+        var lo: i64 = pg * 4096;
+        var hi: i64 = lo + 4096;
+        if hi > sig_off {
+            hi = sig_off;
+        }
+        sha256_into(out, &body, lo, hi);
+        pg = pg + 1;
+    }
+    img_append(out, &s.req);
+    img_append(out, &s.ent);
+    img_append(out, &s.der);
+    // the empty CMS blob of an ad-hoc signature
+    img_be_u32(out, 0xFADE0B01);
+    img_be_u32(out, 8);
+}
+
+// --- XT7: entitlements, from an XML property list to DER --------------------
+// macOS 12 and later read the DER form (CoreEntitlements): [APPLICATION 16]
+// { INTEGER 1, the dictionary }, a dictionary [CONTEXT 16] holding one
+// SEQUENCE { UTF8String key, value } per entry sorted by key bytes, an
+// array a SEQUENCE, a string a UTF8String, an integer an INTEGER, true and
+// false a BOOLEAN (ff / 00). The parser takes what entitlement files hold:
+// dict, key, array, string, integer, true, false, comments and the
+// <?xml?> / <!DOCTYPE> lines; <data>, <date> and <real> are refused.
+
+/// XT7: the property list being read: its text, the byte the reader is at
+/// and the first error ("" while there is none).
+pub struct NatMacPl {
+    pub src: str,
+    pub pos: i64,
+    pub err: str,
+}
+
+/// XT7: the DER entitlements of the property list in `p` (the top element
+/// a <dict>, inside <plist> or not); empty with p.err set on an error.
+pub fn nat_mac_plist_der(p: &mut NatMacPl) -> Vec<i64> {
+    var none: Vec<i64> = Vec::new();
+    var tag: str = nat_mac_pl_tag(p);
+    if str_len(p.err) > 0 {
+        return none;
+    }
+    if nat_mac_pl_name(tag) == "plist" {
+        tag = nat_mac_pl_tag(p);
+        if str_len(p.err) > 0 {
+            return none;
+        }
+    }
+    var top: str = nat_mac_pl_name(tag);
+    if top != "dict" && top != "dict/" {
+        p.err = "the top element is <" + tag + ">, not a <dict>";
+        return none;
+    }
+    var dict: Vec<i64> = Vec::new();
+    nat_mac_pl_value(p, tag, &mut dict);
+    if str_len(p.err) > 0 {
+        return none;
+    }
+    var body: Vec<i64> = Vec::new();
+    body.push(2);
+    body.push(1);
+    body.push(1);
+    // INTEGER 1: the version
+    img_append(&mut body, &dict);
+    var der: Vec<i64> = Vec::new();
+    nat_mac_der_tlv(&mut der, 0x70, &body);
+    return der;
+}
+
+/// XT7: a DER element: `tag`, the definite length (short or long form),
+/// then `body`.
+fn nat_mac_der_tlv(out: &mut Vec<i64>, tag: i64, body: &Vec<i64>) {
+    var n: i64 = body.len();
+    out.push(tag);
+    if n < 0x80 {
+        out.push(n);
+    } else if n < 0x100 {
+        out.push(0x81);
+        out.push(n);
+    } else if n < 0x10000 {
+        out.push(0x82);
+        out.push((n >> 8) & 255);
+        out.push(n & 255);
+    } else {
+        out.push(0x83);
+        out.push((n >> 16) & 255);
+        out.push((n >> 8) & 255);
+        out.push(n & 255);
+    }
+    img_append(out, body);
+}
+
+/// XT7: a DER INTEGER: `v` in the fewest two's-complement bytes.
+fn nat_mac_der_int(out: &mut Vec<i64>, v: i64) {
+    var bytes: Vec<i64> = Vec::new();
+    var b: i64 = 7;
+    while b >= 0 {
+        bytes.push((v >> (b * 8)) & 255);
+        b = b - 1;
+    }
+    var start: i64 = 0;
+    var more: bool = true;
+    while more && start < 7 {
+        var cur: i64 = bytes.get(start);
+        var next: i64 = bytes.get(start + 1);
+        if (cur == 0 && next < 0x80) || (cur == 255 && next >= 0x80) {
+            start = start + 1;
+        } else {
+            more = false;
+        }
+    }
+    var body: Vec<i64> = Vec::new();
+    while start < 8 {
+        body.push(bytes.get(start));
+        start = start + 1;
+    }
+    nat_mac_der_tlv(out, 2, &body);
+}
+
+fn nat_mac_pl_space(c: i64) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+/// XT7: the first index of `sub` in `s` at or after `from`, -1 if none.
+fn nat_mac_pl_find(s: str, from: i64, sub: str) -> i64 {
+    var n: i64 = str_len(s);
+    var m: i64 = str_len(sub);
+    var i: i64 = from;
+    while i + m <= n {
+        var j: i64 = 0;
+        while j < m && str_byte_at(s, i + j) == str_byte_at(sub, j) {
+            j = j + 1;
+        }
+        if j == m {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+/// XT7: the next tag's text between < and > (trimmed), skipping white
+/// space, comments and <? ?> / <! > declarations; "" with p.err set at
+/// the end of the text or when text stands where a tag should.
+fn nat_mac_pl_tag(p: &mut NatMacPl) -> str {
+    var n: i64 = str_len(p.src);
+    while str_len(p.err) == 0 {
+        while p.pos < n && nat_mac_pl_space(str_byte_at(p.src, p.pos)) {
+            p.pos = p.pos + 1;
+        }
+        if p.pos >= n {
+            p.err = "unexpected end of the property list";
+            return "";
+        }
+        if str_byte_at(p.src, p.pos) != 60 {
+            p.err = "text where an element was expected, at byte " + int_to_str(p.pos);
+            return "";
+        }
+        if nat_mac_pl_find(p.src, p.pos, "<!--") == p.pos {
+            var cend: i64 = nat_mac_pl_find(p.src, p.pos + 4, "-->");
+            if cend < 0 {
+                p.err = "a comment that does not end";
+                return "";
+            }
+            p.pos = cend + 3;
+        } else {
+            var close: i64 = nat_mac_pl_find(p.src, p.pos, ">");
+            if close < 0 {
+                p.err = "a tag that does not end, at byte " + int_to_str(p.pos);
+                return "";
+            }
+            var inner: str = str_slice(p.src, p.pos + 1, close);
+            p.pos = close + 1;
+            if !str_starts_with(inner, "?") && !str_starts_with(inner, "!") {
+                return str_trim(inner);
+            }
+        }
+    }
+    return "";
+}
+
+/// XT7: a tag's name without its attributes ("plist version=..." ->
+/// "plist"), a self-closing one with its "/" ("true/", "dict /" -> "dict/").
+fn nat_mac_pl_name(tag: str) -> str {
+    var n: i64 = str_len(tag);
+    var i: i64 = 0;
+    while i < n && !nat_mac_pl_space(str_byte_at(tag, i)) && !(str_byte_at(tag, i) == 47 && i > 0) {
+        i = i + 1;
+    }
+    var name: str = str_slice(tag, 0, i);
+    if n > 1 && str_byte_at(tag, n - 1) == 47 && str_byte_at(tag, 0) != 47 {
+        return name + "/";
+    }
+    return name;
+}
+
+/// XT7: the text up to the next '<', its entities (&amp; &lt; &gt; &quot;
+/// &apos; &#N; &#xH; below 128) decoded, as bytes.
+fn nat_mac_pl_text(p: &mut NatMacPl) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var n: i64 = str_len(p.src);
+    while p.pos < n && str_byte_at(p.src, p.pos) != 60 && str_len(p.err) == 0 {
+        var c: i64 = str_byte_at(p.src, p.pos);
+        if c == 38 {
+            var semi: i64 = nat_mac_pl_find(p.src, p.pos, ";");
+            if semi < 0 || semi - p.pos > 10 {
+                p.err = "an '&' that starts no entity, at byte " + int_to_str(p.pos);
+                return out;
+            }
+            var ent: str = str_slice(p.src, p.pos + 1, semi);
+            var v: i64 = 0 - 1;
+            if ent == "amp" {
+                v = 38;
+            } else if ent == "lt" {
+                v = 60;
+            } else if ent == "gt" {
+                v = 62;
+            } else if ent == "quot" {
+                v = 34;
+            } else if ent == "apos" {
+                v = 39;
+            } else if str_starts_with(ent, "#x") {
+                v = str_parse_hex(str_slice(ent, 2, str_len(ent)));
+            } else if str_starts_with(ent, "#") {
+                v = str_parse_int(str_slice(ent, 1, str_len(ent)));
+            }
+            if v <= 0 || v >= 128 {
+                p.err = "the entity &" + ent + "; is not supported";
+                return out;
+            }
+            out.push(v);
+            p.pos = semi + 1;
+        } else {
+            out.push(c);
+            p.pos = p.pos + 1;
+        }
+    }
+    return out;
+}
+
+/// XT7: read the closing tag </name>.
+fn nat_mac_pl_close(p: &mut NatMacPl, name: str) {
+    var t: str = nat_mac_pl_tag(p);
+    if str_len(p.err) == 0 && nat_mac_pl_name(t) != "/" + name {
+        p.err = "<" + t + "> where </" + name + "> was expected";
+    }
+}
+
+/// XT7: the DER of the value whose opening tag `tag` was just read.
+fn nat_mac_pl_value(p: &mut NatMacPl, tag: str, out: &mut Vec<i64>) {
+    var name: str = nat_mac_pl_name(tag);
+    var empty: Vec<i64> = Vec::new();
+    if name == "true/" {
+        out.push(1);
+        out.push(1);
+        out.push(0xFF);
+    } else if name == "false/" {
+        out.push(1);
+        out.push(1);
+        out.push(0);
+    } else if name == "string/" {
+        nat_mac_der_tlv(out, 0x0C, &empty);
+    } else if name == "string" {
+        var sb: Vec<i64> = nat_mac_pl_text(p);
+        nat_mac_pl_close(p, "string");
+        nat_mac_der_tlv(out, 0x0C, &sb);
+    } else if name == "integer" {
+        var ib: Vec<i64> = nat_mac_pl_text(p);
+        nat_mac_pl_close(p, "integer");
+        var istr: str = str_trim(str_from_bytes(ib));
+        if !nat_mac_pl_is_int(istr) {
+            p.err = "<integer>" + istr + "</integer> is not an integer";
+            return;
+        }
+        nat_mac_der_int(out, str_parse_int(istr));
+    } else if name == "array/" {
+        nat_mac_der_tlv(out, 0x30, &empty);
+    } else if name == "array" {
+        var ab: Vec<i64> = Vec::new();
+        var going: bool = true;
+        while going && str_len(p.err) == 0 {
+            var et: str = nat_mac_pl_tag(p);
+            if str_len(p.err) > 0 || nat_mac_pl_name(et) == "/array" {
+                going = false;
+            } else {
+                nat_mac_pl_value(p, et, &mut ab);
+            }
+        }
+        nat_mac_der_tlv(out, 0x30, &ab);
+    } else if name == "dict/" {
+        nat_mac_der_tlv(out, 0xB0, &empty);
+    } else if name == "dict" {
+        nat_mac_pl_dict(p, out);
+    } else {
+        p.err = "<" + tag + "> is not supported in entitlements (dict, array, string, integer, true, false)";
+    }
+}
+
+/// XT7: true when `s` is a decimal integer (an optional '-', digits).
+fn nat_mac_pl_is_int(s: str) -> bool {
+    var n: i64 = str_len(s);
+    var i: i64 = 0;
+    if n > 0 && str_byte_at(s, 0) == 45 {
+        i = 1;
+    }
+    if i >= n {
+        return false;
+    }
+    while i < n {
+        var c: i64 = str_byte_at(s, i);
+        if c < 48 || c > 57 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// XT7: true when byte string `a` sorts before `b` (a prefix first).
+fn nat_mac_bytes_lt(a: &Vec<i64>, b: &Vec<i64>) -> bool {
+    var i: i64 = 0;
+    while i < a.len() && i < b.len() {
+        if a.get(i) != b.get(i) {
+            return a.get(i) < b.get(i);
+        }
+        i = i + 1;
+    }
+    return a.len() < b.len();
+}
+
+/// XT7: a <dict> after its opening tag: its entries up to </dict>, sorted
+/// by key, as [CONTEXT 16] { SEQUENCE { UTF8String key, value } ... }. A
+/// key given twice is an error.
+fn nat_mac_pl_dict(p: &mut NatMacPl, out: &mut Vec<i64>) {
+    var keys: Vec<Vec<i64>> = Vec::new();
+    var vals: Vec<Vec<i64>> = Vec::new();
+    var going: bool = true;
+    while going && str_len(p.err) == 0 {
+        var t: str = nat_mac_pl_tag(p);
+        var nm: str = nat_mac_pl_name(t);
+        if str_len(p.err) > 0 || nm == "/dict" {
+            going = false;
+        } else if nm != "key" {
+            p.err = "<" + t + "> where a <key> of the <dict> was expected";
+        } else {
+            var k: Vec<i64> = nat_mac_pl_text(p);
+            nat_mac_pl_close(p, "key");
+            var vt: str = nat_mac_pl_tag(p);
+            var v: Vec<i64> = Vec::new();
+            if str_len(p.err) == 0 {
+                nat_mac_pl_value(p, vt, &mut v);
+            }
+            var d: i64 = 0;
+            while d < keys.len() && str_len(p.err) == 0 {
+                var dk: Vec<i64> = keys.get(d);
+                if !nat_mac_bytes_lt(&dk, &k) && !nat_mac_bytes_lt(&k, &dk) {
+                    p.err = "the key " + str_from_bytes(k.clone()) + " is given twice";
+                }
+                d = d + 1;
+            }
+            keys.push(k);
+            vals.push(v);
+        }
+    }
+    if str_len(p.err) > 0 {
+        return;
+    }
+    // the entry order: insertion sort of the indexes by key
+    var order: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < keys.len() {
+        var ki: Vec<i64> = keys.get(i);
+        var at: i64 = order.len();
+        order.push(i);
+        var placed: bool = false;
+        while at > 0 && !placed {
+            var kprev: Vec<i64> = keys.get(order.get(at - 1));
+            if nat_mac_bytes_lt(&ki, &kprev) {
+                order.set(at, order.get(at - 1));
+                order.set(at - 1, i);
+                at = at - 1;
+            } else {
+                placed = true;
+            }
+        }
+        i = i + 1;
+    }
+    var body: Vec<i64> = Vec::new();
+    var j: i64 = 0;
+    while j < order.len() {
+        var key: Vec<i64> = keys.get(order.get(j));
+        var val: Vec<i64> = vals.get(order.get(j));
+        var pair: Vec<i64> = Vec::new();
+        nat_mac_der_tlv(&mut pair, 0x0C, &key);
+        img_append(&mut pair, &val);
+        nat_mac_der_tlv(&mut body, 0x30, &pair);
+        j = j + 1;
+    }
+    nat_mac_der_tlv(out, 0xB0, &body);
+}
+
+/// L2B: the Mach-O CPU type and subtype of a 64-bit Mach-O `m`
+/// (mach_header_64: magic 0xFEEDFACF, cputype and cpusubtype little-endian
+/// at 4 and 8), [-1, -1] when m is not one.
+pub fn nat_macho_cpu(m: &Vec<i64>) -> Vec<i64> {
+    var r: Vec<i64> = Vec::new();
+    if m.len() < 32 || nat_le32_at(m, 0) != 0xFEEDFACF {
+        r.push(0 - 1);
+        r.push(0 - 1);
+        return r;
+    }
+    r.push(nat_le32_at(m, 4));
+    r.push(nat_le32_at(m, 8) & 0xFFFFFF);
+    return r;
+}
+
+pub fn nat_le32_at(b: &Vec<i64>, at: i64) -> i64 {
+    return b.get(at) | (b.get(at + 1) << 8) | (b.get(at + 2) << 16) | (b.get(at + 3) << 24);
+}
+
+/// L2B: a macOS universal ("fat") binary holding the two 64-bit Mach-O
+/// executables `first` and `second` (nat_macho's output, x86-64 and
+/// AArch64): a big-endian fat_header (magic 0xCAFEBABE, 2 architectures),
+/// one fat_arch each (cputype, cpusubtype, offset, size, align = 14, as
+/// lipo writes for arm64), then each slice at a 16 KB boundary. Each
+/// slice keeps its own code signature (the fat wrapper is not signed).
+/// Empty when either is not a 64-bit Mach-O, or both have one CPU type.
+pub fn nat_macho_fat(first: Vec<i64>, second: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var c1: Vec<i64> = nat_macho_cpu(&first);
+    var c2: Vec<i64> = nat_macho_cpu(&second);
+    if c1.get(0) < 0 || c2.get(0) < 0 || c1.get(0) == c2.get(0) {
+        return out;
+    }
+    var align: i64 = 0x4000;
+    var off1: i64 = align;
+    var off2: i64 = nat_round(off1 + first.len(), align);
+    // TG13: the fat header from image_writer
+    img_be_u32(&mut out, 0xCAFEBABE);
+    img_be_u32(&mut out, 2);
+    img_fat_arch(&mut out, c1.get(0), c1.get(1), off1, first.len(), 14);
+    img_fat_arch(&mut out, c2.get(0), c2.get(1), off2, second.len(), 14);
+    img_pad_to(&mut out, off1);
+    img_append(&mut out, &first);
+    img_pad_to(&mut out, off2);
+    img_append(&mut out, &second);
+    return out;
+}
+
+// ===========================================================================
+// WP17: hot functions together. With a profile (`fid run --profile`, read
+// by `--profile-use`: compiler/pgo.fd), nat_ir's emission order puts the
+// functions the run called first, most called first; the rest keep the
+// call-graph order. pgo_apply's reordering of module.functions does not
+// reach this layer: it lays functions out in its own order.
+// ===========================================================================
+
+/// `idx` (positions of functions named `names`) with the ones the profile
+/// counts first, by count (equal counts keep their order), then the rest
+/// in their order. Without a profile, or when it names none of them, `idx`
+/// comes back as it was.
+pub fn nat_hot_first(idx: Vec<i64>, names: Vec<str>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if idx.len() != names.len() {
+        var c0: i64 = 0;
+        while c0 < idx.len() {
+            out.push(idx.get(c0));
+            c0 = c0 + 1;
+        }
+        return out;
+    }
+    var counts: Vec<i64> = Vec::new();
+    var hot: Vec<i64> = Vec::new();
+    var cold: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        var c: i64 = pgo_count(names.get(i));
+        counts.push(c);
+        if c > 0 {
+            hot.push(i);
+        } else {
+            cold.push(i);
+        }
+        i = i + 1;
+    }
+    // insertion sort of the hot positions by count, most first (stable)
+    var k: i64 = 1;
+    while k < hot.len() {
+        var cur: i64 = hot.get(k);
+        var j: i64 = k - 1;
+        while j >= 0 && counts.get(hot.get(j)) < counts.get(cur) {
+            hot.set(j + 1, hot.get(j));
+            j = j - 1;
+        }
+        hot.set(j + 1, cur);
+        k = k + 1;
+    }
+    i = 0;
+    while i < hot.len() {
+        out.push(idx.get(hot.get(i)));
+        i = i + 1;
+    }
+    i = 0;
+    while i < cold.len() {
+        out.push(idx.get(cold.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ===========================================================================
+// DB1: the files of the line table. File 0 is the input file (main.fd's
+// g_nat_lines_file); a function of another file of the program (ir.fd
+// ir_fn_file) gets the index of its own file. A row's third word is
+// 2 * file index, plus 1 for the end of a sequence (nat_debug_line).
+// ===========================================================================
+
+pub var g_nat_line_files: Vec<str> = Vec::new();
+/// The file index of the function whose rows are being written.
+pub var g_nat_line_file_ix: i64 = 0;
+var g_nat_line_file_map: i64 = 0;  // path -> index + 1
+var g_nat_line_fn_map: i64 = 0;  // function name -> index + 1
+
+/// A new image: the file table holds only the input file.
+pub fn nat_line_files_reset(main_file: str) {
+    g_nat_line_files = Vec::new();
+    g_nat_line_files.push(main_file);
+    g_nat_line_file_map = HashMap_new();
+    HashMap_insert(g_nat_line_file_map, main_file, 1);
+    g_nat_line_fn_map = HashMap_new();
+    g_nat_line_file_ix = 0;
+}
+
+/// The index of `path` in the file table (added when new).
+pub fn nat_line_file_index(path: str) -> i64 {
+    if g_nat_line_file_map == 0 {
+        nat_line_files_reset("");
+    }
+    var v: i64 = HashMap_get(g_nat_line_file_map, path);
+    if v > 0 {
+        return v - 1;
+    }
+    g_nat_line_files.push(path);
+    HashMap_insert(g_nat_line_file_map, path, g_nat_line_files.len());
+    return g_nat_line_files.len() - 1;
+}
+
+/// Record the file index of function `name` (its rows are written later,
+/// when the function is emitted).
+pub fn nat_line_fn_set(name: str, ix: i64) {
+    if g_nat_line_fn_map == 0 {
+        g_nat_line_fn_map = HashMap_new();
+    }
+    HashMap_insert(g_nat_line_fn_map, name, ix + 1);
+}
+
+/// The file index nat_line_fn_set recorded for `name` (0: the input file).
+pub fn nat_line_fn_file(name: str) -> i64 {
+    if g_nat_line_fn_map == 0 {
+        return 0;
+    }
+    var v: i64 = HashMap_get(g_nat_line_fn_map, name);
+    if v <= 0 {
+        return 0;
+    }
+    return v - 1;
+}
+
+// ===========================================================================
+// TG12: object files. `nat_emit_object` (nat_ir.fd) builds the image as
+// for an executable and then writes it as a relocatable ELF64 object
+// (ET_REL) instead: one `.text` section holding code and data as the
+// executable's one segment does (read/write/execute; aligned to a page, so
+// AArch64's ADRP page arithmetic between the section's own words holds),
+// a RELA relocation per absolute word (NATFIX_ABS64: the section's symbol
+// plus the word's image offset), a local function symbol per function and
+// one global, `fid_main`: the program's entry (what the executable's
+// `_start` is: it reads argc/argv from the stack, runs main and exits the
+// process). Linked alone (`ld -e fid_main prog.o -o prog`) it is the
+// program `fid emit` builds. The functions keep the machine layer's own
+// calling convention (results in argument register 0), not the C one, so
+// they stay local: C code can start the program, not call into it yet.
+// ===========================================================================
+
+/// Set by nat_emit_object while it builds the image.
+pub var g_nat_object: bool = false;
+
+/// The relocatable object of `image` (see above): `names`/`starts`/`ends`
+/// the functions (image offsets, address order), `entry` the entry's
+/// offset, `fixups` the image's fixups (the NATFIX_ABS64 ones become
+/// relocations; the image holds their resolved words, which give the
+/// addends).
+@wrapping
+pub fn nat_elf_object(arch: i64, image: Vec<i64>, entry: i64, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, fixups: Vec<NatFix>) -> Vec<i64> {
+    // TG13: a layout over image_writer (nat_elf_object_img; the old body,
+    // checked byte for byte against it on Nov 17, is gone:
+    // docs/reference/image-writer.md)
+    return nat_elf_object_img(arch, &image, entry, &names, &starts, &ends, &fixups);
+}
+
+/// TG13: nat_elf_object as a layout over image_writer: the header, .text
+/// (16-aligned in the file, its absolute words zero), .rela.text, .symtab
+/// (null, the section, the functions local, fid_main global), .strtab,
+/// .note.GNU-stack (empty), .shstrtab, then the section headers.
+@wrapping
+pub fn nat_elf_object_img(arch: i64, image: &Vec<i64>, entry: i64, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<i64>, fixups: &Vec<NatFix>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var rtype: i64 = 1;
+    // R_X86_64_64
+    if arch == NAT_A64 {
+        rtype = 257;
+        // R_AARCH64_ABS64
+    } else if arch != NAT_X64 {
+        rtype = 2;
+        // R_RISCV_64
+    }
+    img_elf_header(&mut out, 1, nat_elf_machine(arch), 0, 0, 0, nat_elf_flags(arch), 0, 0, 0, 0);
+    // ET_REL; e_shoff, e_shnum and e_shstrndx come with the sections
+    img_align(&mut out, 16);
+    var text_off: i64 = out.len();
+    img_append(&mut out, image);
+    // a RELA relocation against the section's symbol (1) per absolute
+    // word; the image holds the resolved word, which gives the addend
+    var rela: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < fixups.len() {
+        var f: NatFix = fixups.get(i);
+        if f.kind == NATFIX_ABS64 && f.pos + 8 <= image.len() {
+            var word: i64 = 0;
+            var k: i64 = 7;
+            while k >= 0 {
+                word = (word << 8) | image.get(f.pos + k);
+                k = k - 1;
+            }
+            img_elf_rela(&mut rela, f.pos, 1, rtype, word - g_nat_abs_base);
+            img_set_u64(&mut out, text_off + f.pos, 0);
+        }
+        i = i + 1;
+    }
+    img_align(&mut out, 8);
+    var rela_off: i64 = out.len();
+    img_append(&mut out, &rela);
+    var syms: Vec<ImgSym> = Vec::new();
+    syms.push(img_sym("", 0, 0, 1, IMG_SYM_SECTION, IMG_LOCAL));
+    var fsyms: Vec<ImgSym> = img_func_syms(names, starts, ends, 0, 1, IMG_LOCAL);
+    var j: i64 = 0;
+    while j < fsyms.len() {
+        syms.push(fsyms.get(j));
+        j = j + 1;
+    }
+    syms.push(img_sym("fid_main", entry, 0, 1, IMG_SYM_FUNC, IMG_GLOBAL));
+    // TG12: the C-callable entry points (g_nat_obj_exports), global too
+    var xsyms: Vec<ImgSym> = nat_obj_export_syms(1);
+    j = 0;
+    while j < xsyms.len() {
+        syms.push(xsyms.get(j));
+        j = j + 1;
+    }
+    var strtab: Vec<i64> = Vec::new();
+    strtab.push(0);
+    var symtab: Vec<i64> = img_elf_symtab(&syms, &mut strtab);
+    img_align(&mut out, 8);
+    var sym_off: i64 = out.len();
+    img_append(&mut out, &symtab);
+    var str_off: i64 = out.len();
+    img_append(&mut out, &strtab);
+    var shnames: Vec<str> = Vec::new();
+    shnames.push("");
+    shnames.push(".text");
+    shnames.push(".rela.text");
+    shnames.push(".symtab");
+    shnames.push(".strtab");
+    shnames.push(".note.GNU-stack");
+    shnames.push(".shstrtab");
+    var shstr: Vec<i64> = img_elf_shstrtab(&shnames);
+    var shstr_off: i64 = out.len();
+    img_append(&mut out, &shstr);
+    img_align(&mut out, 8);
+    var secs: Vec<ImgSec> = Vec::new();
+    secs.push(img_sec("", 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    secs.push(img_sec(".text", 1, 7, 0, text_off, image.len(), 0, 0, 4096, 0));
+    // PROGBITS, WRITE | ALLOC | EXECINSTR
+    secs.push(img_sec(".rela.text", 4, 0x40, 0, rela_off, rela.len(), 3, 1, 8, 24));
+    // RELA, INFO_LINK; symbols in 3, applies to 1
+    secs.push(img_sec(".symtab", 2, 0, 0, sym_off, symtab.len(), 4, img_elf_first_global(&syms), 8, 24));
+    secs.push(img_sec(".strtab", 3, 0, 0, str_off, strtab.len(), 0, 0, 1, 0));
+    secs.push(img_sec(".note.GNU-stack", 1, 0, 0, shstr_off, 0, 0, 0, 1, 0));
+    // a non-executable stack
+    secs.push(img_sec(".shstrtab", 3, 0, 0, shstr_off, shstr.len(), 0, 0, 1, 0));
+    img_elf_sections(&mut out, &secs);
+    return out;
+}
+
+// ===========================================================================
+// TG12: COFF (`--nat` Windows) and Mach-O objects of the same image. Both
+// keep the executable's split: the code in one section (.text / __text),
+// the data from `data_off` on in another (.data / __data), so the code
+// stays read/execute. What the executable resolved against its own fixed
+// layout becomes a relocation, read from the image's fixups (`e`, after
+// NatEnc_resolve):
+//   - every absolute word (NATFIX_ABS64): against the start of the
+//     section its target is in, the offset in that section as the addend
+//   - a rip-relative reference (NATFIX_X64_REL32) or an ADRP + ADD pair
+//     (NATFIX_A64_ADRP_ADD) from the code to the data
+//   - a PE RVA (NATFIX_RVA32, the import tables): an image-relative word
+// and the import tables the loader filled become relocations against the
+// system libraries' symbols: a `--nat` PE's import address table slots
+// hold the address of each DLL function (ADDR64 against the function's
+// symbol, which the DLL's import library defines), a Mach-O's GOT slots
+// the address of each libSystem symbol (UNSIGNED against the undefined
+// `_name`). The program's entry is the global `fid_main`, as in the ELF
+// object: on Windows the PE's entry point (no arguments), on macOS the
+// LC_MAIN entry (dyld's main(argc, argv, envp)). Link:
+//   lld-link /entry:fid_main /subsystem:console x.obj   (the DLLs' import
+//     libraries come from the object's /DEFAULTLIB directives; MinGW:
+//     -nostdlib -Wl,--entry=fid_main x.obj -lkernel32 ...)
+//   ld -e _fid_main x.o -lSystem   (macOS; cc -Wl,-e,_fid_main x.o)
+// ===========================================================================
+
+/// Why the last nat_coff_object / nat_macho_object returned no bytes ("":
+/// it did not fail).
+pub var g_nat_obj_err: str = "";
+
+/// TG12: C-callable entry points an object makes global besides fid_main
+/// (ELF, COFF and Mach-O alike): each name and the image offset of its
+/// code, in the code section. nat_ir.fd sets them before the object is
+/// written (the wrappers in the C convention of `pub extern "C"`
+/// functions) and clears them after; empty: none.
+pub var g_nat_obj_exports: Vec<str> = Vec::new();
+pub var g_nat_obj_export_offs: Vec<i64> = Vec::new();
+
+/// The global function symbols of g_nat_obj_exports, in section `sect`.
+pub fn nat_obj_export_syms(sect: i64) -> Vec<ImgSym> {
+    var out: Vec<ImgSym> = Vec::new();
+    var i: i64 = 0;
+    while i < g_nat_obj_exports.len() && i < g_nat_obj_export_offs.len() {
+        out.push(img_sym(g_nat_obj_exports.get(i), g_nat_obj_export_offs.get(i), 0, sect, IMG_SYM_FUNC, IMG_GLOBAL));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The NUL-terminated string at `at` in `image`.
+fn nat_obj_cstr(image: &Vec<i64>, at: i64) -> str {
+    var b: Vec<i64> = Vec::new();
+    var i: i64 = at;
+    while i >= 0 && i < image.len() && image.get(i) != 0 {
+        b.push(image.get(i));
+        i = i + 1;
+    }
+    return str_from_bytes(b);
+}
+
+/// TG12: the import library a DLL's functions come from (kernel32.dll ->
+/// kernel32.lib; the API set of WaitOnAddress -> synchronization.lib).
+pub fn nat_coff_dll_lib(dll: str) -> str {
+    if str_find(dll, "api-ms-win-core-synch") == 0 {
+        return "synchronization.lib";
+    }
+    var n: i64 = str_len(dll);
+    if n > 4 {
+        var ext: str = str_slice(dll, n - 4, n);
+        if ext == ".dll" || ext == ".DLL" {
+            return str_slice(dll, 0, n - 4) + ".lib";
+        }
+    }
+    return dll + ".lib";
+}
+
+/// TG12: the imports of a `--nat` PE image, read from its import directory
+/// (`imp_off`, `imp_size`: nat_ir.fd ng_gen_win_imports' tables, the image
+/// at RVA 0x1000, each import address table slot still holding its
+/// hint/name entry's RVA): each slot's image offset, the function's name
+/// and its DLL, through the out parameters. "" or what is wrong.
+pub fn nat_coff_imports(image: &Vec<i64>, imp_off: i64, imp_size: i64, slots: &mut Vec<i64>, names: &mut Vec<str>, dlls: &mut Vec<str>) -> str {
+    var d: i64 = imp_off;
+    var more: bool = true;
+    while more && d + 20 <= imp_off + imp_size && d + 20 <= image.len() {
+        var name_rva: i64 = img_get_u32(image, d + 12);
+        var iat_rva: i64 = img_get_u32(image, d + 16);
+        if name_rva == 0 && iat_rva == 0 {
+            more = false;
+        } else {
+            var dll: str = nat_obj_cstr(image, name_rva - 0x1000);
+            var s: i64 = iat_rva - 0x1000;
+            var slot_more: bool = true;
+            while slot_more {
+                if s < 0 || s + 8 > image.len() {
+                    return "an import address table slot is outside the image";
+                }
+                var lo: i64 = img_get_u32(image, s);
+                var hi: i64 = img_get_u32(image, s + 4);
+                if lo == 0 && hi == 0 {
+                    slot_more = false;
+                } else {
+                    if hi != 0 {
+                        return "an import by ordinal (only imports by name become symbols)";
+                    }
+                    var nm: str = nat_obj_cstr(image, lo - 0x1000 + 2);
+                    if str_len(nm) == 0 {
+                        return "an import without a name";
+                    }
+                    slots.push(s);
+                    names.push(nm);
+                    dlls.push(dll);
+                    s = s + 8;
+                }
+            }
+            d = d + 20;
+        }
+    }
+    return "";
+}
+
+/// A section's relocations, with the COFF count overflow (more than 65535:
+/// the first entry holds the count, IMAGE_SCN_LNK_NRELOC_OVFL is set).
+fn nat_coff_put_relocs(out: &mut Vec<i64>, rel: &Vec<i64>) {
+    var n: i64 = rel.len() / 10;
+    if n > 0xFFFF {
+        img_coff_reloc(out, n + 1, 0, 0);
+    }
+    img_append(out, rel);
+}
+
+fn nat_coff_nreloc(rel: &Vec<i64>) -> i64 {
+    var n: i64 = rel.len() / 10;
+    if n > 0xFFFF {
+        return 0xFFFF;
+    }
+    return n;
+}
+
+fn nat_coff_ovfl(rel: &Vec<i64>) -> i64 {
+    if rel.len() / 10 > 0xFFFF {
+        return 0x01000000;
+    }
+    return 0;
+}
+
+/// TG12: the COFF object (AMD64) of a `--nat` PE image (see above): `e` the
+/// resolved image, `entry` its entry's offset, `data_off` where the data
+/// starts (a page boundary), `imp_off`/`imp_size` the import directory,
+/// `iat_off`/`iat_size` the import address table (nat_ir.fd passes what it
+/// gives nat_pe), `names`/`starts`/`ends` the functions (local symbols).
+/// Sections: 1 .text, 2 .data, 3 .drectve (/DEFAULTLIB for each DLL, the
+/// PE's 256 MB stack reserve). Symbols: 0 the start of .text, 1 the start
+/// of .data (static), the functions (static), `fid_main` (external), then
+/// one undefined external per imported function. An empty result:
+/// g_nat_obj_err says why.
+@wrapping
+pub fn nat_coff_object(e: &NatEnc, entry: i64, data_off: i64, imp_off: i64, imp_size: i64, iat_off: i64, iat_size: i64, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<i64>) -> Vec<i64> {
+    g_nat_obj_err = "";
+    var empty: Vec<i64> = Vec::new();
+    var image: Vec<i64> = Vec::new();
+    img_append(&mut image, &e.code);
+    var len: i64 = image.len();
+    if data_off <= 0 || data_off > len {
+        g_nat_obj_err = "native backend: --obj: the image has no data part";
+        return empty;
+    }
+    var islots: Vec<i64> = Vec::new();
+    var inames: Vec<str> = Vec::new();
+    var idlls: Vec<str> = Vec::new();
+    var ierr: str = nat_coff_imports(&image, imp_off, imp_size, &mut islots, &mut inames, &mut idlls);
+    if ierr != "" {
+        g_nat_obj_err = "native backend: --obj: " + ierr;
+        return empty;
+    }
+    var syms: Vec<ImgSym> = Vec::new();
+    syms.push(img_sym("fides$t", 0, 0, 1, IMG_SYM_NONE, IMG_LOCAL));
+    syms.push(img_sym("fides$d", 0, 0, 2, IMG_SYM_NONE, IMG_LOCAL));
+    var fsyms: Vec<ImgSym> = img_func_syms(names, starts, ends, 0, 1, IMG_LOCAL);
+    var j: i64 = 0;
+    while j < fsyms.len() {
+        syms.push(fsyms.get(j));
+        j = j + 1;
+    }
+    syms.push(img_sym("fid_main", entry, 0, 1, IMG_SYM_FUNC, IMG_GLOBAL));
+    var xsyms: Vec<ImgSym> = nat_obj_export_syms(1);
+    j = 0;
+    while j < xsyms.len() {
+        syms.push(xsyms.get(j));
+        j = j + 1;
+    }
+    var first_import: i64 = syms.len();
+    j = 0;
+    while j < inames.len() {
+        syms.push(img_sym(inames.get(j), 0, 0, 0, IMG_SYM_FUNC, IMG_GLOBAL));
+        j = j + 1;
+    }
+    // the fixups: IMAGE_REL_AMD64_ADDR64 (1), ADDR32NB (3), REL32 (4)
+    var trel: Vec<i64> = Vec::new();
+    var drel: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < e.fixups.len() {
+        var f: NatFix = e.fixups.get(i);
+        var t: i64 = 0 - 1;
+        if f.label > 0 && f.label < e.labels.len() {
+            t = e.labels.get(f.label);
+        }
+        var in_iat: bool = f.pos >= iat_off && f.pos < iat_off + iat_size;
+        if t < 0 {
+            g_nat_obj_err = "native backend: --obj: a fixup's label was never placed";
+            return empty;
+        }
+        var pbase: i64 = 0;
+        if f.pos >= data_off {
+            pbase = data_off;
+        }
+        var tbase: i64 = 0;
+        var tsym: i64 = 0;
+        if t >= data_off {
+            tbase = data_off;
+            tsym = 1;
+        }
+        var rtype: i64 = 0;
+        if in_iat {
+            // the slot becomes an ADDR64 against its function below
+            rtype = 0;
+        } else if f.kind == NATFIX_ABS64 {
+            img_set_u64(&mut image, f.pos, t - tbase);
+            rtype = 1;
+        } else if f.kind == NATFIX_RVA32 {
+            img_set_u32(&mut image, f.pos, t - tbase);
+            rtype = 3;
+        } else if f.kind == NATFIX_X64_REL32 {
+            if pbase != tbase {
+                img_set_u32(&mut image, f.pos, t - tbase);
+                rtype = 4;
+            }
+        } else if pbase != tbase {
+            g_nat_obj_err = "native backend: --obj: a fixup of kind " + int_to_str(f.kind) + " crosses from the code to the data";
+            return empty;
+        }
+        if rtype != 0 {
+            if pbase == 0 {
+                img_coff_reloc(&mut trel, f.pos, tsym, rtype);
+            } else {
+                img_coff_reloc(&mut drel, f.pos - data_off, tsym, rtype);
+            }
+        }
+        i = i + 1;
+    }
+    // each import address table slot: the address of its function
+    j = 0;
+    while j < islots.len() {
+        var s: i64 = islots.get(j);
+        img_set_u64(&mut image, s, 0);
+        if s >= data_off {
+            img_coff_reloc(&mut drel, s - data_off, first_import + j, 1);
+        } else {
+            img_coff_reloc(&mut trel, s, first_import + j, 1);
+        }
+        j = j + 1;
+    }
+    // the linker directives: each DLL's import library, the stack reserve
+    // and commit of nat_pe (SP16)
+    var dir: str = "";
+    var seen: i64 = HashMap_new();
+    j = 0;
+    while j < idlls.len() {
+        var lib: str = nat_coff_dll_lib(idlls.get(j));
+        if !HashMap_contains(seen, lib) {
+            HashMap_insert(seen, lib, 1);
+            dir = dir + " /DEFAULTLIB:" + lib;
+        }
+        j = j + 1;
+    }
+    dir = dir + " /STACK:268435456,65536 ";
+    var out: Vec<i64> = Vec::new();
+    img_coff_header(&mut out, 0x8664, 3, 0, 0, 0, 0);
+    var sh_at: i64 = out.len();
+    var z: i64 = 0;
+    while z < 120 {
+        out.push(0);
+        z = z + 1;
+    }
+    img_align(&mut out, 16);
+    var text_at: i64 = out.len();
+    img_append_range(&mut out, &image, 0, data_off);
+    img_align(&mut out, 4);
+    var trel_at: i64 = out.len();
+    nat_coff_put_relocs(&mut out, &trel);
+    img_align(&mut out, 16);
+    var data_at: i64 = out.len();
+    img_append_range(&mut out, &image, data_off, len);
+    img_align(&mut out, 4);
+    var drel_at: i64 = out.len();
+    nat_coff_put_relocs(&mut out, &drel);
+    var dir_at: i64 = out.len();
+    img_bytes(&mut out, dir);
+    var hdr: Vec<i64> = Vec::new();
+    // CODE | EXECUTE | READ, ALIGN_4096BYTES
+    img_coff_section(&mut hdr, ".text", 0, 0, data_off, text_at, trel_at, nat_coff_nreloc(&trel), 0x60D00020 | nat_coff_ovfl(&trel));
+    // INITIALIZED_DATA | READ | WRITE, ALIGN_4096BYTES
+    img_coff_section(&mut hdr, ".data", 0, 0, len - data_off, data_at, drel_at, nat_coff_nreloc(&drel), 0xC0D00040 | nat_coff_ovfl(&drel));
+    // LNK_INFO | LNK_REMOVE, ALIGN_1BYTES
+    img_coff_section(&mut hdr, ".drectve", 0, 0, str_len(dir), dir_at, 0, 0, 0x00100A00);
+    z = 0;
+    while z < hdr.len() {
+        out.set(sh_at + z, hdr.get(z));
+        z = z + 1;
+    }
+    var pre: Vec<str> = Vec::new();
+    img_coff_symbols(&mut out, &pre, &syms, IMG_COFF_SYMPTR_AT, IMG_COFF_NSYMS_AT);
+    return out;
+}
+
+/// TG12: the Mach-O object (MH_OBJECT) of a macOS image (see above): `e`
+/// the resolved image (its absolute words hold NAT_MACHO_BASE +
+/// NAT_MACHO_HDR + offset), `entry` the LC_MAIN entry's offset,
+/// `data_off` where the data starts, `imp_names`/`imp_offs` the GOT's
+/// symbols and slots (as nat_macho gets them), `names`/`starts`/`ends` the
+/// functions. One unnamed segment (the image's offsets are its addresses)
+/// with __TEXT,__text and __DATA,__data. x86-64 relocations against the
+/// sections (r_extern 0, the target's address in the bytes, as the
+/// image already holds it); AArch64 ones against symbols (r_extern 1):
+/// a local symbol at the start of each section (ltmp0, ltmp1) for the
+/// absolute words and one per ADRP target in the other section (ltmp_<offset>),
+/// the immediates cleared. Symbols: those locals and the functions,
+/// `_fid_main` (external), then the undefined imports. An empty result:
+/// g_nat_obj_err says why.
+@wrapping
+pub fn nat_macho_object(arch: i64, e: &NatEnc, entry: i64, data_off: i64, imp_names: &Vec<str>, imp_offs: &Vec<i64>, names: &Vec<str>, starts: &Vec<i64>, ends: &Vec<i64>) -> Vec<i64> {
+    g_nat_obj_err = "";
+    var empty: Vec<i64> = Vec::new();
+    var a64: bool = arch == NAT_A64;
+    if arch != NAT_A64 && arch != NAT_X64 {
+        g_nat_obj_err = "native backend: --obj: Mach-O objects are for x86-64 and AArch64";
+        return empty;
+    }
+    var image: Vec<i64> = Vec::new();
+    img_append(&mut image, &e.code);
+    var len: i64 = image.len();
+    if data_off <= 0 || data_off > len {
+        g_nat_obj_err = "native backend: --obj: the image has no data part";
+        return empty;
+    }
+    var isyms: Vec<str> = Vec::new();
+    var iords: Vec<i64> = Vec::new();
+    var idylibs: Vec<str> = Vec::new();
+    nat_macho_split_imports(imp_names, &mut isyms, &mut iords, &mut idylibs);
+    var nfn: i64 = 0;
+    while nfn < names.len() && nfn < starts.len() {
+        nfn = nfn + 1;
+    }
+    // AArch64: the ADRP targets in the other section, each a local symbol
+    // 2 + nfn + k
+    var tgt: Vec<i64> = Vec::new();
+    var tgt_ix: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < e.fixups.len() {
+        var f0: NatFix = e.fixups.get(i);
+        if a64 && f0.kind == NATFIX_A64_ADRP_ADD && f0.label > 0 && f0.label < e.labels.len() {
+            var t0: i64 = e.labels.get(f0.label);
+            var cross: bool = (f0.pos >= data_off && t0 < data_off) || (f0.pos < data_off && t0 >= data_off);
+            if cross {
+                var key: str = int_to_str(t0);
+                if !HashMap_contains(tgt_ix, key) {
+                    tgt.push(t0);
+                    HashMap_insert(tgt_ix, key, tgt.len());
+                }
+            }
+        }
+        i = i + 1;
+    }
+    var nlocal: i64 = 2 + nfn + tgt.len();
+    var ext_ix: i64 = nlocal;
+    var xsyms: Vec<ImgSym> = nat_obj_export_syms(1);
+    var undef_ix: i64 = nlocal + 1 + xsyms.len();
+    // the relocations: X86_64_RELOC_UNSIGNED 0 / SIGNED 1; ARM64_RELOC_
+    // UNSIGNED 0 / PAGE21 3 / PAGEOFF12 4
+    var trel: Vec<i64> = Vec::new();
+    var drel: Vec<i64> = Vec::new();
+    i = 0;
+    while i < e.fixups.len() {
+        var f: NatFix = e.fixups.get(i);
+        var t: i64 = 0 - 1;
+        if f.label > 0 && f.label < e.labels.len() {
+            t = e.labels.get(f.label);
+        }
+        if t < 0 {
+            g_nat_obj_err = "native backend: --obj: a fixup's label was never placed";
+            return empty;
+        }
+        var in_data: bool = f.pos >= data_off;
+        var pbase: i64 = 0;
+        if in_data {
+            pbase = data_off;
+        }
+        var tbase: i64 = 0;
+        var tsect: i64 = 1;
+        if t >= data_off {
+            tbase = data_off;
+            tsect = 2;
+        }
+        var rel: Vec<i64> = Vec::new();
+        if f.kind == NATFIX_ABS64 {
+            if a64 {
+                img_set_u64(&mut image, f.pos, t - tbase);
+                img_macho_reloc(&mut rel, f.pos - pbase, tsect - 1, false, 3, true, 0);
+            } else {
+                img_set_u64(&mut image, f.pos, t);
+                img_macho_reloc(&mut rel, f.pos - pbase, tsect, false, 3, false, 0);
+            }
+        } else if f.kind == NATFIX_X64_REL32 && pbase != tbase {
+            // the displacement already reaches the target at its address
+            img_macho_reloc(&mut rel, f.pos - pbase, tsect, true, 2, false, 1);
+        } else if f.kind == NATFIX_A64_ADRP_ADD && pbase != tbase {
+            var k: i64 = 2 + nfn + HashMap_get(tgt_ix, int_to_str(t)) - 1;
+            img_set_u32(&mut image, f.pos, img_get_u32(&image, f.pos) & 0x9F00001F);
+            img_set_u32(&mut image, f.pos + 4, img_get_u32(&image, f.pos + 4) & 0xFFC003FF);
+            img_macho_reloc(&mut rel, f.pos - pbase, k, true, 2, true, 3);
+            img_macho_reloc(&mut rel, f.pos + 4 - pbase, k, false, 2, true, 4);
+        } else if pbase != tbase {
+            g_nat_obj_err = "native backend: --obj: a fixup of kind " + int_to_str(f.kind) + " crosses from the code to the data";
+            return empty;
+        }
+        if in_data {
+            img_append(&mut drel, &rel);
+        } else {
+            img_append(&mut trel, &rel);
+        }
+        i = i + 1;
+    }
+    // each GOT slot: the address of its symbol
+    var j: i64 = 0;
+    while j < isyms.len() && j < imp_offs.len() {
+        var s: i64 = imp_offs.get(j);
+        img_set_u64(&mut image, s, 0);
+        if s >= data_off {
+            img_macho_reloc(&mut drel, s - data_off, undef_ix + j, false, 3, true, 0);
+        } else {
+            img_macho_reloc(&mut trel, s, undef_ix + j, false, 3, true, 0);
+        }
+        j = j + 1;
+    }
+    // the symbol table: the locals, _fid_main, the imports
+    var lsyms: Vec<ImgSym> = Vec::new();
+    lsyms.push(img_sym("ltmp0", 0, 0, 1, IMG_SYM_NONE, IMG_LOCAL));
+    lsyms.push(img_sym("ltmp1", data_off, 0, 2, IMG_SYM_NONE, IMG_LOCAL));
+    var fsyms: Vec<ImgSym> = img_func_syms(names, starts, ends, 0, 1, IMG_LOCAL);
+    j = 0;
+    while j < fsyms.len() {
+        lsyms.push(fsyms.get(j));
+        j = j + 1;
+    }
+    j = 0;
+    while j < tgt.len() {
+        var tt: i64 = tgt.get(j);
+        var ts: i64 = 1;
+        if tt >= data_off {
+            ts = 2;
+        }
+        lsyms.push(img_sym("ltmp_" + int_to_str(tt), tt, 0, ts, IMG_SYM_NONE, IMG_LOCAL));
+        j = j + 1;
+    }
+    lsyms.push(img_sym("fid_main", entry, 0, 1, IMG_SYM_FUNC, IMG_GLOBAL));
+    j = 0;
+    while j < xsyms.len() {
+        lsyms.push(xsyms.get(j));
+        j = j + 1;
+    }
+    var strtab: Vec<i64> = Vec::new();
+    strtab.push(0);
+    var symtab: Vec<i64> = img_macho_symtab(&lsyms, &mut strtab);
+    j = 0;
+    while j < isyms.len() {
+        var strx: i64 = img_str_add(&mut strtab, isyms.get(j));
+        // N_UNDF | N_EXT
+        img_macho_nlist(&mut symtab, strx, 0x01, 0, 0, 0);
+        j = j + 1;
+    }
+    img_align(&mut strtab, 8);
+    var nsyms: i64 = symtab.len() / 16;
+    // the layout: header, load commands, the image (its sections at their
+    // alignment), the relocations, the symbols, the strings
+    var cputype: i64 = 0x01000007;
+    var cpusub: i64 = 3;
+    var align: i64 = 12;
+    if a64 {
+        cputype = 0x0100000C;
+        cpusub = 0;
+        align = 14;
+    }
+    var sizeofcmds: i64 = (72 + 80 * 2) + 24 + 24 + 80;
+    var text_at: i64 = img_round(32 + sizeofcmds, 1 << align);
+    var trel_at: i64 = img_round(text_at + len, 8);
+    var drel_at: i64 = trel_at + trel.len();
+    var sym_at: i64 = drel_at + drel.len();
+    var str_at: i64 = sym_at + symtab.len();
+    var out: Vec<i64> = Vec::new();
+    img_macho_header(&mut out, cputype, cpusub, 1, 4, sizeofcmds, 0);
+    img_macho_segment(&mut out, "", 0, len, text_at, len, 7, 7, 2);
+    // S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
+    img_macho_section_rel(&mut out, "__text", "__TEXT", 0, data_off, text_at, align, trel_at, trel.len() / 8, 0x80000400);
+    img_macho_section_rel(&mut out, "__data", "__DATA", data_off, len - data_off, text_at + data_off, align, drel_at, drel.len() / 8, 0);
+    // LC_BUILD_VERSION: macOS, minos 11.0, sdk 13.0 (as nat_macho; XT77:
+    // the iOS platform when one was set)
+    nat_macho_build_version(&mut out);
+    img_macho_symtab_cmd(&mut out, sym_at, nsyms, str_at, strtab.len());
+    img_macho_dysymtab_cmd(&mut out, 0, nlocal, ext_ix, 1 + xsyms.len(), undef_ix, nsyms - undef_ix);
+    img_pad_to(&mut out, text_at);
+    img_append(&mut out, &image);
+    img_pad_to(&mut out, trel_at);
+    img_append(&mut out, &trel);
+    img_append(&mut out, &drel);
+    img_append(&mut out, &symtab);
+    img_append(&mut out, &strtab);
+    return out;
+}

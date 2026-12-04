@@ -1,0 +1,121 @@
+# clean-clone.yml — cons roadmap CN9: a clean clone builds `fid` with one
+# command, on three systems.
+#
+# Each job checks the ref out into an empty directory (no cache, no
+# release/, no target/), installs the C compiler and Rust (the fallback
+# stage 0 when the pinned seed cannot be fetched), and runs only
+#
+#     RELEASE=1 ./scripts/bootstrap.sh
+#
+# which fetches the pinned stage 0 (scripts/stage0-fetch.sh), builds three
+# stages, checks the fixpoint and writes release/fid(.exe) with its stamp.
+# Then the binary must pass scripts/release-fresh.sh (its stamp matches it
+# and the source), `fid version`, and the smoke test (hello on run and
+# ccompile, from a directory with no stdlib beside it), and release/ must
+# hold one binary for the host and nothing else (the stamp and the stage-0
+# seed directory aside). Runs on a v* tag and by hand with any ref.
+
+name: Clean clone
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "tag, branch or commit to build (default: the ref run from)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-clone-${{ github.event.inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            x: ""
+          - os: windows-latest
+            x: ".exe"
+          - os: macos-latest
+            x: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+        working-directory: clean
+    env:
+      CC: zig cc
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out into an empty directory
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          path: clean
+          clean: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - name: mold (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
+      - name: The tree is clean
+        run: |
+          for d in release target build; do
+            if [ -e "$d" ]; then echo "::error::$d/ exists in a fresh checkout"; exit 1; fi
+          done
+          git status --porcelain | head -5
+      - name: CN9 the one command
+        run: RELEASE=1 ./scripts/bootstrap.sh 2>&1 | tee ../bootstrap.log; exit ${PIPESTATUS[0]}
+      - name: release-fresh.sh
+        run: bash scripts/release-fresh.sh "release/fid${{ matrix.x }}"
+      - name: fid version
+        run: |
+          v=$("release/fid${{ matrix.x }}" version)
+          echo "$v"
+          case "$v" in fid\ *) ;; *) echo "::error::unexpected version line: $v"; exit 1 ;; esac
+      - name: Smoke test (run and ccompile from a directory without stdlib)
+        run: |
+          inst="$RUNNER_TEMP/fid-install"; work="$RUNNER_TEMP/fid-work"
+          rm -rf "$inst" "$work"; mkdir -p "$inst" "$work"
+          cp "release/fid${{ matrix.x }}" "$inst/"
+          cp -r stdlib "$inst/stdlib"
+          cp tests/bootstrap/hello.fd "$work/"
+          cd "$work"
+          want=$(tr -d '\r' < hello.fd | awk '/^\/\/ Expected output:/ { f = 1; next } f && /^\/\/ / { sub(/^\/\/ /, ""); print; next } f { exit }')
+          got=$(PATH="$inst:$PATH" fid run hello.fd | tr -d '\r')
+          echo "run: $got"
+          [ -z "$want" ] || [ "$got" = "$want" ] || { echo "::error::run printed '$got', expected '$want'"; exit 1; }
+          PATH="$inst:$PATH" fid ccompile hello.fd -o "hello${{ matrix.x }}"
+          got2=$("./hello${{ matrix.x }}" | tr -d '\r')
+          echo "ccompile: $got2"
+          [ "$got2" = "$got" ] || { echo "::error::the ccompile build printed '$got2', run printed '$got'"; exit 1; }
+      - name: One binary in release/
+        run: |
+          ls -la release
+          extra=$(cd release && ls -A | grep -v -x -e "fid${{ matrix.x }}" -e "fid${{ matrix.x }}.stamp" -e stage0 || true)
+          if [ -n "$extra" ]; then
+            echo "::error::release/ holds more than the host's binary: $(echo $extra)"
+            exit 1
+          fi
+      - name: Logs and the binary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-clone-${{ matrix.os }}
+          path: |
+            bootstrap.log
+            clean/release/fid${{ matrix.x }}
+            clean/release/fid${{ matrix.x }}.stamp
+          if-no-files-found: ignore
+          retention-days: 14

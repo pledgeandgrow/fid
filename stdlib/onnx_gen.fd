@@ -1,0 +1,266 @@
+// stdlib/onnx_gen.fd — the runtime of the sources tools/onnx2fd.fd writes
+// (aiml-roadmap AI30: ONNX to Fides source).
+//
+// A generated model is straight-line code: one statement group per ONNX
+// node, each building the node (og_node and the og_a* attribute setters)
+// and running it with og_apply on the tensors it reads. og_apply hands the
+// one node to onnx_run.fd, so a generated model computes with exactly the
+// kernels `onnx_run` uses (stdlib/onnx_run.fd keeps its kernels private;
+// og_apply goes through its public entry, a graph of one node).
+//
+// Weights are a safetensors file (F64, so every f32 weight and every int64
+// shape constant is kept exactly): og_open reads it, og_weight gives one
+// tensor as an RTen.
+//
+// og_test_input and og_print are the deterministic inputs and the output
+// format a generated `main` and `onnx2fd --ref` share, so the two outputs
+// can be compared byte for byte (tests/tooling/onnx2fd-check.sh).
+module onnx_gen;
+use onnx;
+use onnx_run;
+use safetensors;
+use fs;
+
+// ─── Nodes ──────────────────────────────────────────────────────────────
+
+/// A node of type `op` named `name`. `spec` has one character per input:
+/// '1' for an input given to og_apply, '0' for an absent optional input
+/// (ONNX's empty name). Its inputs are named i0, i1, ...; its `nout`
+/// outputs o0, o1, ...
+pub fn og_node(op: str, name: str, spec: str, nout: i64) -> OnnxNode {
+    var ins: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < str_len(spec) {
+        if str_byte_at(spec, i) == 49 {
+            ins.push("i" + int_to_str(i));
+        } else {
+            ins.push("");
+        }
+        i = i + 1;
+    }
+    var outs: Vec<str> = Vec::new();
+    i = 0;
+    while i < nout {
+        outs.push("o" + int_to_str(i));
+        i = i + 1;
+    }
+    return OnnxNode {
+        name: name, op_type: op, domain: "", inputs: ins, outputs: outs, attrs: Vec::new(), doc_string: "", graph: 0
+    };
+}
+
+fn og_attr(name: str, atype: i64) -> OnnxAttr {
+    return OnnxAttr {
+        name: name, atype: atype, f: 0.0, i: 0, s: "", tensor: -1, graph: -1, floats: Vec::new(), ints: Vec::new(), strings: Vec::new(), tensor_list: Vec::new(), graph_list: Vec::new()
+    };
+}
+
+/// An INT attribute.
+pub fn og_ai(n: &mut OnnxNode, name: str, v: i64) {
+    var a: OnnxAttr = og_attr(name, ONNX_ATTR_INT);
+    a.i = v;
+    n.attrs.push(a);
+}
+
+/// A FLOAT attribute given by its f64 bits (exact).
+pub fn og_af(n: &mut OnnxNode, name: str, bits: i64) {
+    var a: OnnxAttr = og_attr(name, ONNX_ATTR_FLOAT);
+    a.f = p_f64_from_bits(bits);
+    n.attrs.push(a);
+}
+
+/// A STRING attribute.
+pub fn og_as(n: &mut OnnxNode, name: str, v: str) {
+    var a: OnnxAttr = og_attr(name, ONNX_ATTR_STRING);
+    a.s = v;
+    n.attrs.push(a);
+}
+
+/// An INTS attribute from its values separated by spaces ("0 2 1 3").
+pub fn og_aints(n: &mut OnnxNode, name: str, list: str) {
+    var a: OnnxAttr = og_attr(name, ONNX_ATTR_INTS);
+    a.ints = og_parse_ints(list);
+    n.attrs.push(a);
+}
+
+/// A FLOATS attribute from the f64 bits of its values, separated by spaces.
+pub fn og_afloats(n: &mut OnnxNode, name: str, list: str) {
+    var a: OnnxAttr = og_attr(name, ONNX_ATTR_FLOATS);
+    val bits: Vec<i64> = og_parse_ints(list);
+    var i: i64 = 0;
+    while i < bits.len() {
+        a.floats.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    n.attrs.push(a);
+}
+
+/// Whole numbers separated by spaces, each with an optional '-'.
+pub fn og_parse_ints(list: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    val n: i64 = str_len(list);
+    while i < n {
+        while i < n && str_byte_at(list, i) == 32 {
+            i = i + 1;
+        }
+        if i < n {
+            var neg: bool = false;
+            if str_byte_at(list, i) == 45 {
+                neg = true;
+                i = i + 1;
+            }
+            var v: i64 = 0;
+            while i < n && str_byte_at(list, i) >= 48 && str_byte_at(list, i) <= 57 {
+                // accumulate negatively so -2^63 (a float's bits) fits
+                v = v * 10 - (str_byte_at(list, i) - 48);
+                i = i + 1;
+            }
+            if neg {
+                out.push(v);
+            } else {
+                out.push(0 - v);
+            }
+        }
+    }
+    return out;
+}
+
+/// A copy of `t` added to `args` (the inputs of the next og_apply).
+pub fn og_push(args: &mut Vec<RTen>, t: &RTen) {
+    args.push(RTen { shape: t.shape.clone(), data: t.data.clone() });
+}
+
+/// Run one node on its present inputs (in the order of its '1's) and give
+/// its outputs. An operation onnx_run does not implement stops the program
+/// with onnx_run's message, the node named.
+pub fn og_apply(n: OnnxNode, ins: &Vec<RTen>) -> Vec<RTen> {
+    var g: OnnxGraph = OnnxGraph {
+        name: "", doc_string: "", nodes: Vec::new(), initializers: Vec::new(), inputs: Vec::new(), outputs: Vec::new(), value_info: Vec::new()
+    };
+    g.nodes.push(0);
+    var m: OnnxModel = OnnxModel {
+        ok: true, err: "", ir_version: 0, producer_name: "", producer_version: "", domain: "", model_version: 0, doc_string: "", opset_domains: Vec::new(), opset_versions: Vec::new(), meta_keys: Vec::new(), meta_values: Vec::new(), graphs: Vec::new(), nodes: Vec::new(), tensors: Vec::new(), dir: "", bytes: Vec::new()
+    };
+    m.graphs.push(g);
+    m.nodes.push(n);
+    var names: Vec<str> = Vec::new();
+    var vals: Vec<RTen> = Vec::new();
+    var k: i64 = 0;
+    var i: i64 = 0;
+    while i < n.inputs.len() {
+        if str_len(n.inputs.get(i)) > 0 {
+            names.push(n.inputs.get(i));
+            vals.push(ins.get(k));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    val r: RunResult = onnx_run(&m, &names, &vals);
+    if !r.ok {
+        panic("onnx_gen: " + r.err);
+    }
+    var outs: Vec<RTen> = Vec::new();
+    i = 0;
+    while i < n.outputs.len() {
+        outs.push(og_find(&r, n.outputs.get(i)));
+        i = i + 1;
+    }
+    return outs;
+}
+
+// The last tensor named `name` in a run's environment; an empty tensor
+// (shape [0]) for an output the operation does not produce.
+fn og_find(r: &RunResult, name: str) -> RTen {
+    var i: i64 = r.env_names.len() - 1;
+    while i >= 0 {
+        if r.env_names.get(i) == name {
+            return r.env_vals.get(i);
+        }
+        i = i - 1;
+    }
+    var sh: Vec<i64> = Vec::new();
+    sh.push(0);
+    return RTen { shape: sh, data: Vec::new() };
+}
+
+// ─── Weights ────────────────────────────────────────────────────────────
+
+/// A weights file read whole and checked by st_parse.
+pub struct OgWeights {
+    pub path: str,
+    pub bytes: Vec<i64>,
+    pub file: StFile,
+}
+
+/// Read the safetensors file at `path`; stops the program when it cannot
+/// be read or is refused.
+pub fn og_open(path: str) -> OgWeights {
+    if !fs_exists(path) {
+        panic("onnx_gen: cannot read the weights " + path);
+    }
+    val b: Vec<i64> = fs_read_bytes(path);
+    val f: StFile = st_parse(b);
+    if !f.ok {
+        panic("onnx_gen: " + path + ": " + f.err);
+    }
+    return OgWeights { path: path, bytes: b, file: f };
+}
+
+/// The tensor `name` of a weights file as f64 values; stops the program
+/// when the file has no such tensor.
+pub fn og_weight(w: &OgWeights, name: str) -> RTen {
+    val t: StTensor = st_tensor(w.bytes, w.file, name);
+    if !t.found {
+        panic("onnx_gen: " + w.path + " has no tensor " + name);
+    }
+    return RTen { shape: t.shape.clone(), data: st_values(&w.bytes, &t) };
+}
+
+// ─── Test inputs and output format ──────────────────────────────────────
+
+/// A deterministic input of shape `shape`: for an integer input (token
+/// ids, masks) 0 and 1 alternating, from `seed`; for a float input values
+/// in [-1, 1).
+pub fn og_test_input(shape: &Vec<i64>, is_int: bool, seed: i64) -> RTen {
+    val n: i64 = rt_numel(shape);
+    var data: Vec<f64> = Vec::new();
+    var k: i64 = 0;
+    while k < n {
+        if is_int {
+            data.push(((k + seed) % 2) as f64);
+        } else {
+            val v: i64 = (k * 7919 + seed * 104729 + 13) % 2000;
+            data.push((v as f64) / 1000.0 - 1.0);
+        }
+        k = k + 1;
+    }
+    return RTen { shape: shape.clone(), data: data };
+}
+
+/// Whether an ONNX element type is an integer or bool type.
+pub fn og_is_int_type(elem_type: i64) -> bool {
+    return elem_type == ONNX_UINT8 || elem_type == ONNX_INT8 || elem_type == ONNX_UINT16 || elem_type == ONNX_INT16 || elem_type == ONNX_INT32 || elem_type == ONNX_INT64 || elem_type == ONNX_BOOL || elem_type == ONNX_UINT32 || elem_type == ONNX_UINT64;
+}
+
+/// Print an output: its name and shape, then each value's f64 bits in hex,
+/// one per line.
+pub fn og_print(name: str, t: &RTen) {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("output " + name + " [");
+    var i: i64 = 0;
+    while i < t.shape.len() {
+        if i > 0 {
+            sb.append_str(" ");
+        }
+        sb.append_str(int_to_str(t.shape.get(i)));
+        i = i + 1;
+    }
+    sb.append_str("] " + int_to_str(t.data.len()) + " values");
+    println(sb.to_str());
+    i = 0;
+    while i < t.data.len() {
+        println(onnx_hex64(p_f64_to_bits(t.data.get(i))));
+        i = i + 1;
+    }
+}

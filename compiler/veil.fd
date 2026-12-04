@@ -615,6 +615,161 @@ fn vl_cover_module(module: IrModule, source: str) -> CoverageRunResult {
     return CoverageRunResult_new(data, status, trace);
 }
 
+// ─── FC145: the user's own files, per file, and a threshold ───
+//
+// `--files` adds a "Per-File Coverage" section: each file of the program
+// (the input and the modules it imports from the project) with its own
+// line and function coverage; core, stdlib modules and pacts
+// (ark_modules/) are not the user's and are left out. `--fail-under P`
+// makes veil exit 1 when the line coverage of those files together is
+// below P percent (it implies --files). The rest of the report keeps every
+// lowered function, as src/veil.rs does (AD1).
+
+pub struct FileCount {
+    pub path: str,
+    pub lines_total: i64,
+    pub lines_covered: i64,
+    pub fns_total: i64,
+    pub fns_called: i64,
+}
+
+var g_vl_files: bool = false;
+var g_vl_fail_under: i64 = -1;   // percent, -1 for none
+var g_vl_user_total: i64 = 0;    // lines of the user's files, after veil_run
+var g_vl_user_covered: i64 = 0;
+
+pub fn veil_set_files(on: bool) {
+    g_vl_files = on;
+}
+
+pub fn veil_set_fail_under(pct: i64) {
+    g_vl_fail_under = pct;
+    if pct >= 0 {
+        g_vl_files = true;
+    }
+}
+
+/// Whether the last veil_run is under the --fail-under threshold.
+pub fn veil_under_threshold() -> bool {
+    if g_vl_fail_under < 0 {
+        return false;
+    }
+    if g_vl_user_total == 0 {
+        return false;
+    }
+    // covered/total < P/100, in integers
+    return g_vl_user_covered * 100 < g_vl_fail_under * g_vl_user_total;
+}
+
+fn vl_slashes(p: str) -> str {
+    return str_replace(p, "\\", "/");
+}
+
+/// The user's file a lowered function comes from, or "" when it is not the
+/// user's (core, the runtime, a stdlib module, a pact, compiler-made).
+fn vl_user_file(name: str) -> str {
+    val p: str = vl_slashes(ir_fn_src_file(name));
+    if str_len(p) == 0 {
+        return "";
+    }
+    val lib: str = vl_slashes(stdlib_dir());
+    if str_len(lib) > 0 && str_starts_with(p, lib) {
+        return "";
+    }
+    if str_contains(p, "/stdlib/") || str_starts_with(p, "stdlib/") || str_contains(p, "/ark_modules/") || str_starts_with(p, "ark_modules/") {
+        return "";
+    }
+    return p;
+}
+
+fn vl_file_index(files: &Vec<FileCount>, path: str) -> i64 {
+    var i: i64 = 0;
+    while i < files.len() {
+        if files.get(i).path == path {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// Line and function coverage of each user file, in the order first met.
+pub fn vl_per_file(data: &CoverageData) -> Vec<FileCount> {
+    var files: Vec<FileCount> = Vec::new();
+    var fi: i64 = 0;
+    while fi < data.all_functions.len() {
+        val name: str = data.all_functions.get(fi);
+        fi = fi + 1;
+        val p: str = vl_user_file(name);
+        if str_len(p) == 0 {
+            continue;
+        }
+        var k: i64 = vl_file_index(&files, p);
+        if k < 0 {
+            files.push(FileCount { path: p, lines_total: 0, lines_covered: 0, fns_total: 0, fns_called: 0 });
+            k = files.len() - 1;
+        }
+        var fc: FileCount = files.get(k);
+        fc.fns_total = fc.fns_total + 1;
+        if vl_str_vec_contains(data.called_functions, name) {
+            fc.fns_called = fc.fns_called + 1;
+        }
+        files.set(k, fc);
+    }
+    var li: i64 = 0;
+    while li < data.all_lines.len() {
+        val e: CovLineEntry = data.all_lines.get(li);
+        li = li + 1;
+        val p: str = vl_user_file(e.a);
+        if str_len(p) == 0 {
+            continue;
+        }
+        val k: i64 = vl_file_index(&files, p);
+        if k < 0 {
+            continue;
+        }
+        var fc: FileCount = files.get(k);
+        fc.lines_total = fc.lines_total + 1;
+        if line_vec_contains(data.covered_lines, e) {
+            fc.lines_covered = fc.lines_covered + 1;
+        }
+        files.set(k, fc);
+    }
+    return files;
+}
+
+fn vl_pct(covered: i64, total: i64) -> f64 {
+    if total == 0 {
+        return 100.0;
+    }
+    return 100.0 * (covered) / (total);
+}
+
+/// The "Per-File Coverage" section; sets the totals veil_under_threshold reads.
+pub fn generate_file_report(data: &CoverageData) -> str {
+    val files: Vec<FileCount> = vl_per_file(data);
+    var r: str = "Per-File Coverage\n";
+    r = r + "-----------------\n";
+    r = r + pad_str("File", 40) + " " + pad_left("Lines", 12) + " " + pad_left("Percent", 9) + " " + pad_left("Functions", 12) + "\n";
+    var tl: i64 = 0;
+    var tc: i64 = 0;
+    var i: i64 = 0;
+    while i < files.len() {
+        val f: FileCount = files.get(i);
+        tl = tl + f.lines_total;
+        tc = tc + f.lines_covered;
+        r = r + pad_str(f.path, 40) + " " + pad_left(int_to_str(f.lines_covered) + "/" + int_to_str(f.lines_total), 12) + " " + pad_left(float_to_str_1(vl_pct(f.lines_covered, f.lines_total)), 8) + "% " + pad_left(int_to_str(f.fns_called) + "/" + int_to_str(f.fns_total), 12) + "\n";
+        i = i + 1;
+    }
+    r = r + pad_str("total (your files)", 40) + " " + pad_left(int_to_str(tc) + "/" + int_to_str(tl), 12) + " " + pad_left(float_to_str_1(vl_pct(tc, tl)), 8) + "%\n";
+    g_vl_user_total = tl;
+    g_vl_user_covered = tc;
+    if g_vl_fail_under >= 0 && veil_under_threshold() {
+        r = r + "FAIL: line coverage of your files is under " + int_to_str(g_vl_fail_under) + "%\n";
+    }
+    return r;
+}
+
 pub fn veil_run(input_path: str, format: str, output_dir: str) -> str {
     var source: str = "";
     var source__ok: bool = false;
@@ -665,6 +820,16 @@ pub fn veil_run(input_path: str, format: str, output_dir: str) -> str {
     var _mk: i64 = p_mkdir(output_dir);
     if format == "html" {
         var html: str = generate_html_report(&cov.data, source, filename);
+        if g_vl_files {
+            // FC145: the per-file table, as text, before the page's end
+            val ftab: str = "<h2>Per-File Coverage</h2>\n<pre>" + vl_escape_html(generate_file_report(&cov.data)) + "</pre>\n";
+            val endb: i64 = str_find(html, "</body>");
+            if endb >= 0 {
+                html = str_slice(html, 0, endb) + ftab + str_slice(html, endb, str_len(html));
+            } else {
+                html = html + ftab;
+            }
+        }
         var path: str = output_dir + "/coverage.html";
         if p_file_write(path, html) < 0 {
             return status_line + "\nError: could not write " + path;
@@ -672,6 +837,9 @@ pub fn veil_run(input_path: str, format: str, output_dir: str) -> str {
         return status_line + "\nCoverage report: " + path;
     } else {
         var text: str = generate_text_report(&cov.data, source);
+        if g_vl_files {
+            text = text + "\n" + generate_file_report(&cov.data);
+        }
         var path: str = output_dir + "/coverage.txt";
         if p_file_write(path, text) < 0 {
             return status_line + text + "\n\nError: could not write " + path;
@@ -682,7 +850,7 @@ pub fn veil_run(input_path: str, format: str, output_dir: str) -> str {
 }
 
 pub fn veil_print_help() -> str {
-    return "veil — Code coverage tool for Fides\n\n" + "USAGE:\n" + "    veil <file.fd> [--format text|html] [--output <dir>]\n\n" + "OPTIONS:\n" + "    --format <format>   Report format: text (default) or html\n" + "    --output <dir>      Output directory (default: coverage/)\n" + "    --help, -h          Show this help\n\n" + "TRACKS:\n" + "    - Function coverage: which functions were called\n" + "    - Line coverage: which source lines were executed\n" + "    - Instruction coverage: which IR instructions ran\n";
+    return "veil — Code coverage tool for Fides\n\n" + "USAGE:\n" + "    veil <file.fd> [--format text|html] [--output <dir>]\n\n" + "OPTIONS:\n" + "    --format <format>   Report format: text (default) or html\n" + "    --output <dir>      Output directory (default: coverage/)\n" + "    --files             Coverage of each of your files (not core, stdlib or pacts)\n" + "    --fail-under <P>    Exit 1 when your files' line coverage is under P%\n" + "    --help, -h          Show this help\n\n" + "TRACKS:\n" + "    - Function coverage: which functions were called\n" + "    - Line coverage: which source lines were executed\n" + "    - Instruction coverage: which IR instructions ran\n";
 }
 
 pub fn generate_text_report(data: &CoverageData, source: str) -> str {
@@ -867,11 +1035,19 @@ pub fn veil_main() -> i64 {
         } else if a == "--output" && i + 1 < n {
             output_dir = p_argv(i + 1);
             i = i + 1;
+        } else if a == "--files" {
+            veil_set_files(true);
+        } else if a == "--fail-under" && i + 1 < n {
+            veil_set_fail_under(str_parse_int(p_argv(i + 1)));
+            i = i + 1;
         }
         i = i + 1;
     }
     var message: str = veil_run(input, format, output_dir);
     print(message);
     print("\n");
+    if veil_under_threshold() {
+        return 1;
+    }
     return 0;
 }

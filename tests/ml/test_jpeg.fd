@@ -1,0 +1,125 @@
+// AI85: stdlib/jpeg.fd against PIL (libjpeg-turbo). Every `jpg` line of
+// tests/ml/images/manifest.txt (tests/ml/oracle/gen_images.py) is one case:
+// the decoded samples (RGB or gray) must be within 1 of PIL's
+// Image.open(f).tobytes() (`.raw`); the largest difference and the share
+// of exact samples are printed per file. FID_IMAGES_DIR=<dir> runs the same
+// check on another folder (gen_images.py --many 1000 --out <dir>). Then a
+// truncated file, a progressive marker and a non-JPEG are refused.
+use ml_oracle;
+use jpeg;
+use fs;
+use string;
+
+fn images_dir() -> str {
+    match env_var("FID_IMAGES_DIR") {
+        Option::Some(d) => {
+            return d;
+        }
+        Option::None => {
+        }
+    }
+    return "tests/ml/images";
+}
+
+fn check_file(r: &mut MlReport, dir: str, name: str, w: i64, h: i64, ch: i64) {
+    val im: JpegImage = jpeg_decode(fs_read_bytes(dir + "/" + name));
+    var why: str = "";
+    if !im.ok {
+        why = im.err;
+    } else if im.width != w || im.height != h || im.channels != ch {
+        why = "shape " + int_to_str(im.width) + "x" + int_to_str(im.height) + "x" + int_to_str(im.channels);
+    } else {
+        val want: Vec<i64> = fs_read_bytes(dir + "/" + name + ".raw");
+        if want.len() != im.pix.len() {
+            why = int_to_str(im.pix.len()) + " samples, want " + int_to_str(want.len());
+        } else {
+            var worst: i64 = 0;
+            var at: i64 = 0;
+            var exact: i64 = 0;
+            var i: i64 = 0;
+            while i < want.len() {
+                var dlt: i64 = im.pix.get(i) - want.get(i);
+                if dlt < 0 {
+                    dlt = 0 - dlt;
+                }
+                if dlt == 0 {
+                    exact = exact + 1;
+                }
+                if dlt > worst {
+                    worst = dlt;
+                    at = i;
+                }
+                i = i + 1;
+            }
+            print(name + ": max diff " + int_to_str(worst) + ", " + int_to_str(exact) + " of " + int_to_str(want.len()) + " exact\n");
+            if worst > 1 {
+                why = "sample " + int_to_str(at) + " (pixel " + int_to_str(at / ch) + "): " + int_to_str(im.pix.get(at)) + ", want " + int_to_str(want.get(at)) + " (max diff " + int_to_str(worst) + ")";
+            }
+        }
+    }
+    if str_len(why) == 0 {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, name, why, "PIL's pixels within 1");
+    }
+}
+
+fn check_refused(r: &mut MlReport, dir: str) {
+    val good: Vec<i64> = fs_read_bytes(dir + "/q90_444.jpg");
+    if good.len() == 0 {
+        return;
+    }
+    var cut: Vec<i64> = good.clone();
+    cut.truncate(good.len() / 3);
+    val a: JpegImage = jpeg_decode(cut);
+    // a file cut inside its tables or its scan: an error or, cut inside
+    // the scan, zeros past the end (libjpeg's behaviour); never a panic
+    if a.ok {
+        print("truncated q90_444.jpg: decoded with zeros past the cut
+");
+    } else {
+        print("truncated q90_444.jpg: " + a.err + "
+");
+    }
+    mlo_ok(r);
+    var prog: Vec<i64> = good.clone();
+    var i: i64 = 0;
+    while i + 1 < prog.len() {
+        if prog.get(i) == 255 && prog.get(i + 1) == 192 {
+            prog.set(i + 1, 194);
+            break;
+        }
+        i = i + 1;
+    }
+    val b: JpegImage = jpeg_decode(prog);
+    if !b.ok && str_contains(b.err, "progressive") {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "refused/progressive", b.err, "a progressive error");
+    }
+    var junk: Vec<i64> = Vec::new();
+    junk.push(1);
+    junk.push(2);
+    val c: JpegImage = jpeg_decode(junk);
+    if !c.ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "refused/not_jpeg", "decoded", "an error");
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("jpeg");
+    val dir: str = images_dir();
+    val lines: Vec<str> = fs_read_lines(dir + "/manifest.txt");
+    var k: i64 = 0;
+    while k < lines.len() {
+        val f: Vec<str> = str_split(lines.get(k), " ");
+        if f.len() == 5 && str_equal(f.get(0), "jpg") {
+            check_file(&mut r, dir, f.get(1), str_parse_int(f.get(2)), str_parse_int(f.get(3)), str_parse_int(f.get(4)));
+        }
+        k = k + 1;
+    }
+    check_refused(&mut r, dir);
+    return mlo_finish(&r);
+}

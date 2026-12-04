@@ -273,7 +273,7 @@ Pre-existing failures (documented in `known-bugs.md` §2b.8): test_codegen_c, te
 13. Integrate Linux native codegen (port `elf64.rs`, `linker.rs`, `runtime_linux.rs`, wire into pipeline)
 14. ~~Assess debugger.rs porting feasibility~~ — **ASSESSED (session 9): NOT feasible without porting interp.rs (5,834 LOC, 251 runtime handlers, closures for debug hooks). Skip — debugger is a dev tool, not needed for self-hosting.**
 
-See `docs/roadmap/roadmap.md` for the comprehensive gap analysis (Categories A–F) and `docs/reference/known-bugs.md` for the full bug history.
+See `docs/roadmap/done/roadmap.md` for the comprehensive gap analysis (Categories A–F) and `docs/reference/known-bugs.md` for the full bug history.
 
 ### For Parallel Sessions
 
@@ -328,7 +328,7 @@ Every session, in this order:
 2. `AGENTS.md` — build/test commands and high-risk files.
 3. `docs/reference/selfhost.md` — this file.
 4. The relevant section of `docs/reference/selfhost.md` § Architecture or § Language Constraints or `calling-conventions.md`.
-5. `docs/roadmap/roadmap.md` — the phase you are in.
+5. `docs/roadmap/done/roadmap.md` — the phase you are in.
 
 ---
 
@@ -554,7 +554,7 @@ If you discover new information about the self-hosted compiler, update these
 files:
 
 - `AGENTS.md` → Current Baseline and `docs/reference/selfhost.md` → Numbers — counts and state
-- `docs/roadmap/roadmap.md` — phase status and known tasks (SH-13 for PE emitter)
+- `docs/roadmap/done/roadmap.md` — phase status and known tasks (SH-13 for PE emitter)
 - `docs/reference/known-bugs.md` — new bugs or gotchas
 - `docs/reference/calling-conventions.md` — new low-level conventions
 - `docs/reference/selfhost.md` § Architecture and `docs/file-analysis/<module>.md` — new modules or pipeline changes
@@ -927,7 +927,7 @@ compiler and the self-hosted compiler have been resolved:
 - `compiler/lower.fd` — registered externs + implemented `f64_to_bits`/`f32_to_bits`
 
 **Remaining Category B gaps (B1-B4, B9-B10):** Low priority — not used by
-the compiler source. See `docs/roadmap/roadmap.md` Category B table.
+the compiler source. See `docs/roadmap/done/roadmap.md` Category B table.
 
 ---
 
@@ -1126,7 +1126,7 @@ hex encoding the PE bytes and using PowerShell to decode to binary.
 
 **Remaining for full compiler source:** struct/enum support, Vec/HashMap
 runtime, float arithmetic, many-arg function calls. See SH-13 sub-tasks in
-`docs/roadmap/roadmap.md`.
+`docs/roadmap/done/roadmap.md`.
 
 #### [F4] Self-compilation works — Sep 9, 2026 (session 4)
 
@@ -2289,7 +2289,7 @@ The PE emitter does NOT yet support:
 - ⏳ Full compiler source compilation
 - ⏳ 20+ runtime stubs return placeholder values (see § Architecture, pe.fd section)
 
-See SH-13 sub-tasks in `docs/roadmap/roadmap.md` for the full list.
+See SH-13 sub-tasks in `docs/roadmap/done/roadmap.md` for the full list.
 
 ---
 
@@ -3056,7 +3056,7 @@ let t: (i64, str) = (1, "x");
 
 *From `selfhost.md` § Path to Fixpoint.*
 
-> Companion to `docs/roadmap/roadmap.md`.
+> Companion to `docs/roadmap/done/roadmap.md`.
 > The full plan with debugging workflows is there. This is the short version.
 >
 > Last updated: Sep 6, 2026 (session 16 — Tier 3 OS features added: @cpu_local, inline asm clobbers, --no-std, UEFI bindings. Bootstrap fixpoint preserved.).
@@ -4536,7 +4536,7 @@ They are now ported (session 20):
    hotreload, debugger, native_debugger, gpu) type-check but crash during
    C code generation. This is a self-hosted compiler bug, not a source error.
 2. **Port remaining PE emitter stubs** — 9 `p_string_*` functions still
-   return wrong values (see CB6 in docs/roadmap/roadmap.md § Issues & Debates)
+   return wrong values (see CB6 in docs/roadmap/done/roadmap.md § Issues & Debates)
 3. **Wire interpreter debug hook** — `Interpreter_set_debug_hook` is a no-op;
    needed for veil coverage and debugger stepping
 4. **Close Rust vs self-hosted parity gap** — c1=706K vs c2=701K lines (~5K difference)

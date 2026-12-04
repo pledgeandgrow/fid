@@ -19,7 +19,7 @@ medical, automotive or avionics use (release roadmap, Track L).
 | SR-6 | `@requires-audit` | A `@medical` function carries `@audit` | `test_safety_no_audit_fail` | `test_medical` |
 | SR-7 | transitive | An annotated function calls only functions with the same guarantees | `test_medical_fail`, `test_crashfree_method_fail` | `test_safety_annotations` |
 | SR-8 | `@firmware` | No OS-dependent call (files, sockets, processes, environment) | `test_firmware_os_fail` | `test_os_features` |
-| SR-9 | `@gas(N)` | Static cost within N; a loop with literal bounds counts per trip | `test_gas_fail`, `test_gas_loop_fail` | `test_gas` |
+| SR-9 | `@gas(N)` | Static cost within N, the callees' included. A loop counts per trip and needs a static trip count: a `for` over a range with literal bounds, or a counted `while` (`var i = <literal>` last sets `i` before it in the same block, the condition is `i < N` / `i <= N` with a literal `N`, the body steps `i` once at its top level by a literal `k >= 1`, writes it nowhere else and has no `continue`). Any other loop, a `loop`, and recursion are rejected, in the function and in everything it calls (FC41) | `test_gas_fail`, `test_gas_loop_fail`, `test_fc41_gas_while_param_fail`, `test_fc41_gas_loop_fail`, `test_fc41_gas_recursion_fail`, `test_fc41_gas_callee_loop_fail`, `test_fc41_gas_counter_reset_fail` | `test_gas`, `test_fc41_gas_counted` |
 | SR-10 | `@bounded-stack` | Nothing reachable recurses or calls through a function value | `test_bounded_stack_fail` | `test_bounded_stack` |
 | SR-11 | `@deterministic` | No IO, time or randomness effect | `test_deterministic_fail` | `test_deterministic` |
 | SR-12 | `@tainted` | A function with a tainted parameter does no IO or Net effect (on parameters only: function-level `@tainted` is rejected as misplaced; impl and trait-impl methods are checked too, FC43) | `test_tainted_param_fail`, `test_fc43_tainted_method_fail` | none yet |
@@ -42,14 +42,20 @@ expects on its first line (`// expect-error:`), and the harness
 - A method call is matched to a user method by name (`.m` → the first
   `Type_m`); the receiver's type is not used. A builtin method with the same
   name as a user method is checked as the user method.
-- `@gas` counts one trip for a loop whose bound is not a literal (only a
-  `for` over a literal range and `while i < N` / `i <= N` with a literal `N`
-  count their trips: `typechecker.fd:gas_trips_for`, `gas_trips_while`).
-  There is no run-time gas meter: `IrFunction.gas_limit` is recorded but no
-  backend checks it, so such a loop is not bounded at all. Bound the loop
-  with a literal, or do not rely on `@gas` for it.
+- `@gas` is a static bound only: there is no run-time gas meter
+  (`IrFunction.gas_limit` is recorded but no backend checks it), so a loop
+  whose trips it cannot count, a `loop` and recursion are rejected rather
+  than metered (FC41; `typechecker.fd:gas_bound_problem`, `gas_trips_for`,
+  `gas_trips_while`). What it does not see: a counter changed through a
+  reference (`&mut i` handed to a call) or inside an expression block; a
+  call through a function value, which is not charged (`@contract` forbids
+  it); and a builtin's own work (a builtin costs one node). A
+  constant (`const N`) is not a literal bound. The bound covers the library
+  code a `@gas` function reaches too, and a method call `.m` reaches every
+  method named `m`, so a library method that loops over its length is
+  rejected under `@gas`.
 - The checks run in `fid`; `fidesc` (frozen) checks less: see
   [language-guide.md § 10](language-guide.md).
 - `qualify` reports evidence only. The steps a certification needs (tool
   qualification plan, independent review, a qualified test suite) are in
-  [safety-critical.md](../roadmap/safety-critical.md).
+  [safety-critical.md](../proposals/safety-critical.md).

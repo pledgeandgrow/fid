@@ -1,0 +1,3145 @@
+// nat_sel_eval.fd -- the FID_VERIFY=1 evaluator of instruction selection (RL6),
+// moved out of nat_enc.fd (FC110): nsel_* / nsf_* / nsx_* / nsa_* / nsr_*
+// and nat_sel_eval_*. nat_ir.fd's nat_sel_check calls it; nat_enc.fd
+// imports this module (and its RVC checks call nsel_exec).
+
+module compiler::nat_sel_eval;
+use core;
+use vec;
+use string;
+
+// ===========================================================================
+// RL6: translation validation of instruction selection. nat_ir.fd's
+// `nat_sel_check` (run under FID_VERIFY=1) selects each integer MIR
+// operation alone, with physical registers, through the emitter's own path
+// (ng_mi_dispatch, as the replay after allocation calls it), and hands the
+// bytes to nat_sel_eval_case: a small evaluator of the instructions those
+// selections use runs them on edge and pseudo-random values, and the
+// destination must hold the operation's meaning (nat_sel_ref), with the
+// other input registers unchanged. An instruction the evaluator does not
+// know is an error, so a new selection cannot pass unchecked. Covered:
+// LI, MOV, ADD..SHR, NEG, NOT, DIV, REM, MULH (signed and unsigned),
+// SETCC (every condition, also against the zero register), EXT (every
+// kind), ASR63, ADDSHL, ADDI and SHI (TG1: add and shift by a constant).
+// Floats, memory, branches and calls run through the same evaluator, with
+// float registers, a memory model and jumps (nat_ir.fd nat_sel_check_more
+// and nat_sel_eval_float / _mem / _branch / _call below; nat_ir.fd
+// nat_isel_mem_check also compares their table rules with the
+// hand-written selection byte for byte). TG2: nat_ir.fd
+// nat_isel_rule_check runs each rule of the selection table alone on
+// random operands through this evaluator.
+// ===========================================================================
+
+// The MIR operation codes nat_sel_ref knows: nat_ir.fd's MO_* (a code that
+// drifts from them makes the check fail, never pass).
+const NSEL_LI: i64 = 1;
+const NSEL_MOV: i64 = 2;
+const NSEL_ADD: i64 = 16;
+const NSEL_SUB: i64 = 17;
+const NSEL_MUL: i64 = 18;
+const NSEL_AND: i64 = 19;
+const NSEL_OR: i64 = 20;
+const NSEL_XOR: i64 = 21;
+const NSEL_SHL: i64 = 22;
+const NSEL_SAR: i64 = 23;
+const NSEL_SHR: i64 = 24;
+const NSEL_NEG: i64 = 25;
+const NSEL_NOT: i64 = 26;
+const NSEL_DIV: i64 = 27;
+const NSEL_REM: i64 = 28;
+const NSEL_MULH: i64 = 29;
+const NSEL_SETCC: i64 = 30;
+const NSEL_EXT: i64 = 31;
+const NSEL_ASR63: i64 = 42;
+const NSEL_ADDSHL: i64 = 46;
+// TG1: MO_ADDI (r0 = r1 + i0) and MO_SHI (r0 = r1 shifted by i0, kind
+// i1: 0 shl, 1 sar, 2 shr). A case's one immediate holds a SHI's count
+// and kind as count | (kind << 6) (nat_ir.fd ng_sel_case_mi splits it).
+const NSEL_ADDI: i64 = 52;
+const NSEL_SHI: i64 = 56;
+
+@wrapping
+fn nsel_min() -> i64 {
+    return 1 << 63;
+}
+
+/// a < b as unsigned 64-bit numbers
+@wrapping
+fn nsel_ult(a: i64, b: i64) -> bool {
+    return (a ^ nsel_min()) < (b ^ nsel_min());
+}
+
+/// a >> n, logical (n taken mod 64)
+@wrapping
+fn nsel_shr(a: i64, n: i64) -> i64 {
+    var s: i64 = n & 63;
+    if s == 0 {
+        return a;
+    }
+    return (a >> s) & ((1 << (64 - s)) - 1);
+}
+
+/// The low `bits` bits of v, sign-extended
+@wrapping
+pub fn nsel_sext(v: i64, bits: i64) -> i64 {
+    var s: i64 = 64 - bits;
+    return (v << s) >> s;
+}
+
+/// The high 64 bits of the unsigned product a * b
+@wrapping
+fn nsel_mulhu(a: i64, b: i64) -> i64 {
+    var a0: i64 = a & 0xFFFFFFFF;
+    var a1: i64 = nsel_shr(a, 32);
+    var b0: i64 = b & 0xFFFFFFFF;
+    var b1: i64 = nsel_shr(b, 32);
+    var p00: i64 = a0 * b0;
+    var p01: i64 = a0 * b1;
+    var p10: i64 = a1 * b0;
+    var p11: i64 = a1 * b1;
+    var mid: i64 = nsel_shr(p00, 32) + (p01 & 0xFFFFFFFF) + (p10 & 0xFFFFFFFF);
+    return p11 + nsel_shr(p01, 32) + nsel_shr(p10, 32) + nsel_shr(mid, 32);
+}
+
+/// The high 64 bits of the signed product a * b
+@wrapping
+fn nsel_mulhs(a: i64, b: i64) -> i64 {
+    var h: i64 = nsel_mulhu(a, b);
+    if a < 0 {
+        h = h - b;
+    }
+    if b < 0 {
+        h = h - a;
+    }
+    return h;
+}
+
+/// a / b as unsigned numbers (b != 0)
+@wrapping
+fn nsel_udiv(a: i64, b: i64) -> i64 {
+    if b < 0 {
+        if nsel_ult(a, b) {
+            return 0;
+        }
+        return 1;
+    }
+    if a >= 0 {
+        return a / b;
+    }
+    var q: i64 = (nsel_shr(a, 1) / b) << 1;
+    var r: i64 = a - q * b;
+    if !nsel_ult(r, b) {
+        q = q + 1;
+    }
+    return q;
+}
+
+@wrapping
+fn nsel_urem(a: i64, b: i64) -> i64 {
+    return a - nsel_udiv(a, b) * b;
+}
+
+/// What MIR operation `op` (with its immediate `imm`) gives for inputs a, b.
+@wrapping
+pub fn nat_sel_ref(op: i64, imm: i64, a: i64, b: i64) -> i64 {
+    if op == NSEL_LI {
+        return imm;
+    }
+    if op == NSEL_MOV {
+        return a;
+    }
+    if op == NSEL_ADD {
+        return a + b;
+    }
+    if op == NSEL_SUB {
+        return a - b;
+    }
+    if op == NSEL_MUL {
+        return a * b;
+    }
+    if op == NSEL_AND {
+        return a & b;
+    }
+    if op == NSEL_OR {
+        return a | b;
+    }
+    if op == NSEL_XOR {
+        return a ^ b;
+    }
+    if op == NSEL_SHL {
+        return a << (b & 63);
+    }
+    if op == NSEL_SAR {
+        return a >> (b & 63);
+    }
+    if op == NSEL_SHR {
+        return nsel_shr(a, b);
+    }
+    if op == NSEL_NEG {
+        return 0 - a;
+    }
+    if op == NSEL_NOT {
+        return ~a;
+    }
+    if op == NSEL_DIV {
+        if imm != 0 {
+            return nsel_udiv(a, b);
+        }
+        return a / b;
+    }
+    if op == NSEL_REM {
+        if imm != 0 {
+            return nsel_urem(a, b);
+        }
+        return a % b;
+    }
+    if op == NSEL_MULH {
+        if imm != 0 {
+            return nsel_mulhu(a, b);
+        }
+        return nsel_mulhs(a, b);
+    }
+    if op == NSEL_SETCC {
+        var t: bool = false;
+        if imm == 0 {
+            t = a == b;
+        } else if imm == 1 {
+            t = a != b;
+        } else if imm == 2 {
+            t = a < b;
+        } else if imm == 3 {
+            t = a <= b;
+        } else if imm == 4 {
+            t = a > b;
+        } else if imm == 5 {
+            t = a >= b;
+        } else if imm == 6 {
+            t = nsel_ult(a, b);
+        } else if imm == 7 {
+            t = !nsel_ult(b, a);
+        } else if imm == 8 {
+            t = nsel_ult(b, a);
+        } else {
+            t = !nsel_ult(a, b);
+        }
+        if t {
+            return 1;
+        }
+        return 0;
+    }
+    if op == NSEL_EXT {
+        if imm == 1 {
+            return nsel_sext(a, 8);
+        }
+        if imm == 2 {
+            return nsel_sext(a, 16);
+        }
+        if imm == 3 {
+            return nsel_sext(a, 32);
+        }
+        if imm == 4 {
+            return a & 0xFF;
+        }
+        if imm == 5 {
+            return a & 0xFFFF;
+        }
+        return a & 0xFFFFFFFF;
+    }
+    if op == NSEL_ASR63 {
+        return a >> 63;
+    }
+    if op == NSEL_ADDSHL {
+        return a + (b << (imm & 63));
+    }
+    if op == NSEL_ADDI {
+        return a + imm;
+    }
+    if op == NSEL_SHI {
+        var sk: i64 = (imm >> 6) & 3;
+        var sc: i64 = imm & 63;
+        if sk == 0 {
+            return a << sc;
+        }
+        if sk == 1 {
+            return a >> sc;
+        }
+        return nsel_shr(a, sc);
+    }
+    return 0;
+}
+
+/// Inputs an operation is not defined on: division by zero, and MIN / -1
+/// signed (the lowering checks both before a MO_DIV / MO_REM).
+fn nsel_skip(op: i64, imm: i64, a: i64, b: i64) -> bool {
+    if op == NSEL_DIV || op == NSEL_REM {
+        if b == 0 {
+            return true;
+        }
+        return imm == 0 && a == nsel_min() && b == 0 - 1;
+    }
+    return false;
+}
+
+fn nsel_name(op: i64, imm: i64) -> str {
+    var names: Vec<str> = str_split("?,LI,MOV,?,?,?,?,?,?,?,?,?,?,?,?,?,ADD,SUB,MUL,AND,OR,XOR,SHL,SAR,SHR,NEG,NOT,DIV,REM,MULH,SETCC,EXT", ",");
+    var nm: str = "op " + int_to_str(op);
+    if op >= 0 && op < names.len() {
+        nm = "MO_" + names.get(op);
+    }
+    if op == NSEL_ASR63 {
+        nm = "MO_ASR63";
+    }
+    if op == NSEL_ADDSHL {
+        nm = "MO_ADDSHL";
+    }
+    if op == NSEL_ADDI {
+        nm = "MO_ADDI";
+    }
+    if op == NSEL_SHI {
+        nm = "MO_SHI";
+    }
+    return nm + " (" + int_to_str(imm) + ")";
+}
+
+/// Edge values first (their pairs are all tried), then pseudo-random ones
+/// (tried in neighbouring pairs).
+@wrapping
+fn nsel_values() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(0);
+    v.push(1);
+    v.push(0 - 1);
+    v.push(2);
+    v.push(63);
+    v.push(64);
+    v.push(65);
+    v.push(0x80);
+    v.push(0x8000);
+    v.push(0x7FFFFFFF);
+    v.push(0x80000000);
+    v.push(0xFFFFFFFF);
+    v.push(nsel_min());
+    v.push(nsel_min() - 1);
+    v.push(nsel_min() + 1);
+    v.push(0 - 128);
+    v.push(255);
+    v.push(0x100000000);
+    var x: i64 = 0x1E3779B97F4A7C15;
+    var i: i64 = 0;
+    while i < 48 {
+        x = x ^ (x << 13);
+        x = x ^ nsel_shr(x, 7);
+        x = x ^ (x << 17);
+        if i % 3 == 0 {
+            v.push(x & 0xFFFF);
+        } else {
+            v.push(x);
+        }
+        i = i + 1;
+    }
+    return v;
+}
+
+/// The cases nat_sel_check selects: [op, d, a, b, imm] each; b = -2 means
+/// the target's zero register (x86-64's 60, RISC-V's x0; nat_ir passes it).
+pub fn nat_sel_cases(arch: i64) -> Vec<i64> {
+    var c: Vec<i64> = Vec::new();
+    var d: i64 = 3;
+    var a: i64 = 12;
+    var b: i64 = 13;
+    if arch == NAT_A64 {
+        d = 19;
+        a = 20;
+        b = 21;
+    }
+    if arch == NAT_RV64 {
+        d = 18;
+        a = 19;
+        b = 20;
+    }
+    var lis: Vec<i64> = nsel_values();
+    var li: i64 = 0;
+    while li < lis.len() {
+        nsel_case(&mut c, NSEL_LI, d, a, b, lis.get(li));
+        li = li + 1;
+    }
+    nsel_case(&mut c, NSEL_MOV, d, a, b, 0);
+    var op: i64 = NSEL_ADD;
+    while op <= NSEL_SHR {
+        nsel_case(&mut c, op, d, a, b, 0);
+        nsel_case(&mut c, op, a, a, b, 0);
+        nsel_case(&mut c, op, b, a, b, 0);
+        nsel_case(&mut c, op, a, a, a, 0);
+        op = op + 1;
+    }
+    nsel_case(&mut c, NSEL_NEG, d, a, b, 0);
+    nsel_case(&mut c, NSEL_NEG, a, a, b, 0);
+    nsel_case(&mut c, NSEL_NOT, d, a, b, 0);
+    nsel_case(&mut c, NSEL_NOT, a, a, b, 0);
+    nsel_case(&mut c, NSEL_ASR63, d, a, b, 0);
+    nsel_case(&mut c, NSEL_ASR63, a, a, b, 0);
+    var u: i64 = 0;
+    while u < 2 {
+        nsel_case(&mut c, NSEL_DIV, d, a, b, u);
+        nsel_case(&mut c, NSEL_REM, d, a, b, u);
+        nsel_case(&mut c, NSEL_MULH, d, a, b, u);
+        u = u + 1;
+    }
+    var cc: i64 = 0;
+    while cc < 10 {
+        nsel_case(&mut c, NSEL_SETCC, d, a, b, cc);
+        nsel_case(&mut c, NSEL_SETCC, a, a, b, cc);
+        nsel_case(&mut c, NSEL_SETCC, b, a, b, cc);
+        if arch != NAT_A64 {
+            nsel_case(&mut c, NSEL_SETCC, d, a, 0 - 2, cc);
+        }
+        cc = cc + 1;
+    }
+    var k: i64 = 1;
+    while k <= 6 {
+        nsel_case(&mut c, NSEL_EXT, d, a, b, k);
+        nsel_case(&mut c, NSEL_EXT, a, a, b, k);
+        k = k + 1;
+    }
+    var sh: i64 = 0;
+    while sh <= 4 {
+        nsel_case(&mut c, NSEL_ADDSHL, d, a, b, sh);
+        nsel_case(&mut c, NSEL_ADDSHL, a, a, b, sh);
+        sh = sh + 1;
+    }
+    // TG1: adds of a constant the target's add takes as an immediate
+    // (nat_ir.fd ng_addi_fits), in place and into another register
+    var adds: Vec<i64> = nsel_addi_imms(arch);
+    var ai: i64 = 0;
+    while ai < adds.len() {
+        nsel_case(&mut c, NSEL_ADDI, d, a, b, adds.get(ai));
+        nsel_case(&mut c, NSEL_ADDI, a, a, b, adds.get(ai));
+        ai = ai + 1;
+    }
+    // TG1: shifts by a constant, every kind
+    var counts: Vec<i64> = Vec::new();
+    counts.push(0);
+    counts.push(1);
+    counts.push(7);
+    counts.push(31);
+    counts.push(32);
+    counts.push(63);
+    var kind: i64 = 0;
+    while kind < 3 {
+        var ci: i64 = 0;
+        while ci < counts.len() {
+            nsel_case(&mut c, NSEL_SHI, d, a, b, counts.get(ci) | (kind << 6));
+            nsel_case(&mut c, NSEL_SHI, a, a, b, counts.get(ci) | (kind << 6));
+            ci = ci + 1;
+        }
+        kind = kind + 1;
+    }
+    return c;
+}
+
+/// TG1: constants an MO_ADDI of `arch` may hold (nat_ir.fd ng_addi_fits:
+/// x86-64 a signed 32-bit immediate, AArch64 -4095..4095, RISC-V
+/// -2048..2047).
+pub fn nsel_addi_imms(arch: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(0);
+    v.push(1);
+    v.push(0 - 1);
+    v.push(7);
+    v.push(0 - 300);
+    v.push(127);
+    v.push(128);
+    v.push(0 - 128);
+    v.push(0 - 129);
+    v.push(2047);
+    v.push(0 - 2048);
+    if arch != NAT_RV64 {
+        v.push(4095);
+        v.push(0 - 4095);
+    }
+    if arch == NAT_X64 {
+        v.push(100000);
+        v.push(2147483647);
+        v.push(0 - 2147483647);
+    }
+    return v;
+}
+
+fn nsel_case(c: &mut Vec<i64>, op: i64, d: i64, a: i64, b: i64, imm: i64) {
+    c.push(op);
+    c.push(d);
+    c.push(a);
+    c.push(b);
+    c.push(imm);
+}
+
+/// Run the selected bytes `code` of one case on every value pair; "" or
+/// what went wrong. `zr` is the target's zero register (b == zr reads 0).
+@wrapping
+pub fn nat_sel_eval_case(arch: i64, code: Vec<i64>, op: i64, d: i64, a: i64, b: i64, imm: i64, zr: i64) -> str {
+    var vals: Vec<i64> = nsel_values();
+    var pa: Vec<i64> = Vec::new();
+    var pb: Vec<i64> = Vec::new();
+    var ne: i64 = 18;
+    var i: i64 = 0;
+    while i < ne {
+        var j: i64 = 0;
+        while j < ne {
+            pa.push(vals.get(i));
+            pb.push(vals.get(j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = ne;
+    while i + 1 < vals.len() {
+        pa.push(vals.get(i));
+        pb.push(vals.get(i + 1));
+        pa.push(vals.get(i + 1));
+        pb.push(vals.get(i));
+        i = i + 1;
+    }
+    var k: i64 = 0;
+    while k < pa.len() {
+        var av: i64 = pa.get(k);
+        var bv: i64 = pb.get(k);
+        if a == b {
+            bv = av;
+        }
+        if b == zr {
+            bv = 0;
+        }
+        if !nsel_skip(op, imm, av, bv) {
+            var regs: Vec<i64> = Vec::new();
+            var r: i64 = 0;
+            while r < 32 {
+                regs.push(0x5A5A5A5A00000000 + r * 0x10101);
+                r = r + 1;
+            }
+            regs.set(a, av);
+            if b != zr {
+                regs.set(b, bv);
+            }
+            var err: str = nsel_exec(arch, &code, &mut regs);
+            if err != "" {
+                return nsel_name(op, imm) + ": " + err;
+            }
+            var want: i64 = nat_sel_ref(op, imm, av, bv);
+            var got: i64 = regs.get(d);
+            if got != want {
+                return nsel_name(op, imm) + ": got " + int_to_str(got) + ", want " + int_to_str(want) + nsel_ctx(d, a, b, av, bv);
+            }
+            if op != NSEL_LI && a != d && regs.get(a) != av {
+                return nsel_name(op, imm) + ": changed its first input register" + nsel_ctx(d, a, b, av, bv);
+            }
+            if op != NSEL_LI && op != NSEL_MOV && b != d && b != a && b != zr && regs.get(b) != bv {
+                return nsel_name(op, imm) + ": changed its second input register" + nsel_ctx(d, a, b, av, bv);
+            }
+        }
+        k = k + 1;
+        if op == NSEL_LI {
+            k = pa.len();
+        }
+    }
+    return "";
+}
+
+fn nsel_ctx(d: i64, a: i64, b: i64, av: i64, bv: i64) -> str {
+    return " (registers d " + int_to_str(d) + ", a " + int_to_str(a) + ", b " + int_to_str(b) + "; inputs " + int_to_str(av) + ", " + int_to_str(bv) + ")";
+}
+
+/// An instruction the evaluator does not know.
+fn nsel_bad(what: str, v: i64, at: i64) -> str {
+    return "unknown " + what + " " + int_to_str(v) + " at byte " + int_to_str(at) + " (the evaluator covers what the integer selections emit)";
+}
+
+pub fn nsel_exec(arch: i64, code: &Vec<i64>, regs: &mut Vec<i64>) -> str {
+    var m: NselM = NselM_new(code.len());
+    return nsel_exec_m(arch, code, regs, &mut m);
+}
+
+/// RL6: run `code` from byte 0 with memory, branches and calls (NselM).
+pub fn nsel_exec_m(arch: i64, code: &Vec<i64>, regs: &mut Vec<i64>, m: &mut NselM) -> str {
+    while regs.len() < 64 {
+        regs.push(0x3C3C3C3C00000000 + regs.len() * 0x10101);
+    }
+    if arch == NAT_X64 {
+        return nsx_exec(code, regs, m);
+    }
+    if arch == NAT_A64 {
+        return nsa_exec(code, regs, m);
+    }
+    return nsr_exec(code, regs, m);
+}
+
+fn nsel_at(code: &Vec<i64>, p: i64) -> i64 {
+    if p < 0 || p >= code.len() {
+        return 0 - 1;
+    }
+    return code.get(p);
+}
+
+@wrapping
+fn nsel_word(code: &Vec<i64>, p: i64) -> i64 {
+    return code.get(p) | (code.get(p + 1) << 8) | (code.get(p + 2) << 16) | (code.get(p + 3) << 24);
+}
+
+// --- RL6: the rest of the machine state ------------------------------------
+// The registers of an evaluation are 64 words: the general registers 0..31
+// and the float registers at 32 + f (nat_ir.fd's NG_FREG numbering: xmm f,
+// d/s f, f f; the low 64 bits, an f32 in the low 32: x86-64 keeps the
+// rest of the register as it was, AArch64 clears it, RISC-V NaN-boxes it).
+// Memory is a byte map: a byte nothing wrote holds nsel_mem_init of its
+// address, and the writes are kept in order (the checks look at every
+// byte written). A run starts at byte 0 and ends at the first position at
+// or past `stop` (the end of the code, or where a branch's fall-through
+// and target were placed), or at a call: its position, target and the
+// registers then are kept, the callee is not run.
+
+pub struct NselM {
+    pub wa: Vec<i64>,
+    pub wv: Vec<i64>,
+    pub stop: i64,
+    pub pc: i64,
+    pub call_at: i64,
+    pub call_to: i64,
+    pub call_regs: Vec<i64>,
+    // scratch of the decoders: the next position, an effective address,
+    // the flags an SSE compare set (bit 0 ZF, 1 PF, 2 CF; -1 none)
+    pub np: i64,
+    pub ea: i64,
+    pub fl: i64,
+    // what a byte nothing wrote holds: -1 nsel_mem_init of its address,
+    // else this byte (0x80, 0xFF: every sign bit set)
+    pub fill: i64,
+}
+
+pub fn NselM_new(stop: i64) -> NselM {
+    return NselM {
+        wa: Vec::new(), wv: Vec::new(), stop: stop, pc: 0 - 1, call_at: 0 - 1, call_to: 0 - 1, call_regs: Vec::new(), np: 0, ea: 0, fl: 0 - 1, fill: 0 - 1
+    };
+}
+
+/// The byte at `addr` before anything wrote it.
+@wrapping
+pub fn nsel_mem_init(addr: i64) -> i64 {
+    var x: i64 = addr * 0x1E3779B97F4A7C15;
+    x = x ^ nsel_shr(x, 29);
+    return nsel_shr(x, 17) & 0xFF;
+}
+
+fn nsel_mem_byte(m: &NselM, addr: i64) -> i64 {
+    var i: i64 = m.wa.len() - 1;
+    while i >= 0 {
+        if m.wa.get(i) == addr {
+            return m.wv.get(i);
+        }
+        i = i - 1;
+    }
+    if m.fill >= 0 {
+        return m.fill;
+    }
+    return nsel_mem_init(addr);
+}
+
+/// `size` bytes at addr, little-endian, not extended
+@wrapping
+pub fn nsel_mem_rd(m: &NselM, addr: i64, size: i64) -> i64 {
+    var v: i64 = 0;
+    var k: i64 = size - 1;
+    while k >= 0 {
+        v = (v << 8) | nsel_mem_byte(m, addr + k);
+        k = k - 1;
+    }
+    return v;
+}
+
+@wrapping
+fn nsel_mem_wr(m: &mut NselM, addr: i64, size: i64, v: i64) {
+    var k: i64 = 0;
+    while k < size {
+        m.wa.push(addr + k);
+        m.wv.push(nsel_shr(v, 8 * k) & 0xFF);
+        k = k + 1;
+    }
+}
+
+/// The low `size` bytes of v extended to 64 bits
+@wrapping
+pub fn nsel_ext_sz(v: i64, size: i64, signed: bool) -> i64 {
+    if size >= 8 {
+        return v;
+    }
+    if signed {
+        return nsel_sext(v, size * 8);
+    }
+    return v & ((1 << (size * 8)) - 1);
+}
+
+/// The run stops at a call: where, its target, the registers then.
+fn nsel_call(m: &mut NselM, regs: &Vec<i64>, at: i64, to: i64) {
+    m.call_at = at;
+    m.call_to = to;
+    var i: i64 = 0;
+    while i < regs.len() {
+        m.call_regs.push(regs.get(i));
+        i = i + 1;
+    }
+}
+
+// --- RL6: IEEE values on bit patterns ---------------------------------------
+// The arithmetic is the host's f64 (one rounding); an f32 operation is the
+// f64 one on the widened operands rounded once to single, which is the
+// single-precision result for + - * / (and what every selection of them
+// computes). Compares and the f32 widening are done on the bits, so they
+// do not depend on how the compiler running this compares floats.
+
+@wrapping
+pub fn nsf_isnan(b: i64) -> bool {
+    return ((b >> 52) & 0x7FF) == 0x7FF && (b & 0xFFFFFFFFFFFFF) != 0;
+}
+
+pub fn nsf_isnan32(w: i64) -> bool {
+    return ((w >> 23) & 0xFF) == 0xFF && (w & 0x7FFFFF) != 0;
+}
+
+/// The f64 bits of the f32 whose pattern is the low 32 bits of w (exact).
+@wrapping
+pub fn nsf_widen(w0: i64) -> i64 {
+    var w: i64 = w0 & 0xFFFFFFFF;
+    var sign: i64 = ((w >> 31) & 1) << 63;
+    var e: i64 = (w >> 23) & 0xFF;
+    var m: i64 = w & 0x7FFFFF;
+    if e == 0xFF {
+        if m == 0 {
+            return sign | 0x7FF0000000000000;
+        }
+        return sign | 0x7FF8000000000000 | (m << 29);
+    }
+    if e == 0 {
+        if m == 0 {
+            return sign;
+        }
+        var ee: i64 = 897;
+        while (m & 0x800000) == 0 {
+            m = m << 1;
+            ee = ee - 1;
+        }
+        return sign | (ee << 52) | ((m & 0x7FFFFF) << 29);
+    }
+    return sign | ((e - 127 + 1023) << 52) | (m << 29);
+}
+
+/// The f32 pattern (zero-extended) of the f64 bits b rounded to single.
+@wrapping
+pub fn nsf_narrow(b: i64) -> i64 {
+    if nsf_isnan(b) {
+        return 0x7FC00000 | (nsel_shr(b, 32) & 0x80000000);
+    }
+    return p_f32_to_bits(p_f64_from_bits(b)) & 0xFFFFFFFF;
+}
+
+/// a op b (1 add, 2 sub, 3 mul, 4 div) on f64 bits, or on f32 patterns
+/// (is32: the result an f32 pattern too)
+@wrapping
+pub fn nsf_op(op: i64, a: i64, b: i64, is32: bool) -> i64 {
+    var ab: i64 = a;
+    var bb: i64 = b;
+    if is32 {
+        ab = nsf_widen(a);
+        bb = nsf_widen(b);
+    }
+    var x: f64 = p_f64_from_bits(ab);
+    var y: f64 = p_f64_from_bits(bb);
+    var r: f64 = x + y;
+    if op == 2 {
+        r = x - y;
+    }
+    if op == 3 {
+        r = x * y;
+    }
+    if op == 4 {
+        r = x / y;
+    }
+    var rb: i64 = p_f64_to_bits(r);
+    if is32 {
+        return nsf_narrow(rb);
+    }
+    return rb;
+}
+
+/// An order on f64 bits: 2 unordered (a NaN), -1 a < b, 0 equal (+0 and
+/// -0 too), 1 a > b.
+@wrapping
+pub fn nsf_cmp(a: i64, b: i64) -> i64 {
+    if nsf_isnan(a) || nsf_isnan(b) {
+        return 2;
+    }
+    var ma: i64 = a & 0x7FFFFFFFFFFFFFFF;
+    var mb: i64 = b & 0x7FFFFFFFFFFFFFFF;
+    if ma == 0 && mb == 0 {
+        return 0;
+    }
+    // sign-magnitude to a signed order
+    var ka: i64 = ma;
+    if a < 0 {
+        ka = 0 - ma;
+    }
+    var kb: i64 = mb;
+    if b < 0 {
+        kb = 0 - mb;
+    }
+    if ka < kb {
+        return 0 - 1;
+    }
+    if ka > kb {
+        return 1;
+    }
+    return 0;
+}
+
+/// Is the f64 (bits b) truncated toward zero an i64? (No NaN, |x| < 2^63
+/// or exactly -2^63.)
+@wrapping
+pub fn nsf_f2i_ok(b: i64) -> bool {
+    if nsf_isnan(b) {
+        return false;
+    }
+    var e: i64 = (b >> 52) & 0x7FF;
+    if e < 1023 + 63 {
+        return true;
+    }
+    return b == (0 - 4332462841530417152);
+}
+
+/// The f64 (bits b) truncated toward zero; out of range: `bad`.
+@wrapping
+pub fn nsf_f2i(b: i64, bad: i64) -> i64 {
+    if !nsf_f2i_ok(b) {
+        return bad;
+    }
+    var x: f64 = p_f64_from_bits(b);
+    return x as i64;
+}
+
+/// The f64 bits of integer v (rounded to nearest, ties to even).
+@wrapping
+pub fn nsf_i2f(v: i64) -> i64 {
+    var x: f64 = v as f64;
+    return p_f64_to_bits(x);
+}
+
+/// BG337: the f32 pattern (zero-extended) of integer v, rounded once
+/// (cvtsi2ss, scvtf s, fcvt.s.l): the bits below the 53 an f64 holds are
+/// folded into one sticky bit (round to odd), so the narrowing is the only
+/// rounding. v = MIN goes through the unsigned shift.
+@wrapping
+pub fn nsf_i2s(v: i64) -> i64 {
+    var neg: bool = v < 0;
+    var m: i64 = v;
+    if neg {
+        m = 0 - v;
+    }
+    var scale: f64 = 1.0;
+    var sticky: i64 = 0;
+    if m < 0 {
+        sticky = m & 1;
+        m = nsel_shr(m, 1);
+        scale = 2.0;
+    }
+    while m >= 9007199254740992 {
+        sticky = sticky | (m & 1);
+        m = m >> 1;
+        scale = scale * 2.0;
+    }
+    var x: f64 = ((m | sticky) as f64) * scale;
+    if neg {
+        x = 0.0 - x;
+    }
+    return nsf_narrow(p_f64_to_bits(x));
+}
+
+/// RISC-V: the f32 in a float register's 64 bits: its low 32 when
+/// NaN-boxed (the upper 32 all ones), else the canonical NaN.
+@wrapping
+fn nsf_rv_unbox(v: i64) -> i64 {
+    if nsel_shr(v, 32) == 0xFFFFFFFF {
+        return v & 0xFFFFFFFF;
+    }
+    return 0x7FC00000;
+}
+
+@wrapping
+fn nsf_rv_box(w: i64) -> i64 {
+    return (w & 0xFFFFFFFF) | (0 - 4294967296);
+}
+
+// --- x86-64 ----------------------------------------------------------------
+
+/// x86-64 condition `cc` (the low nibble of SETcc) on the flags.
+fn nsx_cond(cc: i64, zf: bool, sf: bool, cf: bool, of: bool) -> bool {
+    if cc == 0 {
+        return of;
+    }
+    if cc == 1 {
+        return !of;
+    }
+    if cc == 2 {
+        return cf;
+    }
+    if cc == 3 {
+        return !cf;
+    }
+    if cc == 4 {
+        return zf;
+    }
+    if cc == 5 {
+        return !zf;
+    }
+    if cc == 6 {
+        return cf || zf;
+    }
+    if cc == 7 {
+        return !cf && !zf;
+    }
+    if cc == 8 {
+        return sf;
+    }
+    if cc == 9 {
+        return !sf;
+    }
+    if cc == 12 {
+        return sf != of;
+    }
+    if cc == 13 {
+        return sf == of;
+    }
+    if cc == 14 {
+        return zf || sf != of;
+    }
+    return !zf && sf == of;
+}
+
+@wrapping
+fn nsx_exec(code: &Vec<i64>, regs: &mut Vec<i64>, st: &mut NselM) -> str {
+    var zf: bool = false;
+    var sf: bool = false;
+    var cf: bool = false;
+    var of: bool = false;
+    // RL6: the parity flag, known only after a float compare (pf_ok)
+    var pf: bool = false;
+    var pf_ok: bool = false;
+    var p: i64 = 0;
+    var steps: i64 = 0;
+    while p >= 0 && p < st.stop {
+        steps = steps + 1;
+        if steps > 4096 {
+            return "x86-64 code runs past 4096 instructions";
+        }
+        var at: i64 = p;
+        var rex: i64 = 0;
+        var pfx: i64 = 0;
+        var op: i64 = nsel_at(code, p);
+        if op == 0x66 || op == 0xF2 || op == 0xF3 {
+            pfx = op;
+            p = p + 1;
+            op = nsel_at(code, p);
+        }
+        if op >= 0x40 && op <= 0x4F {
+            rex = op;
+            p = p + 1;
+            op = nsel_at(code, p);
+        }
+        p = p + 1;
+        var w: bool = (rex & 8) != 0;
+        var xr: i64 = (rex >> 2) & 1;
+        var xx: i64 = (rex >> 1) & 1;
+        var xb: i64 = rex & 1;
+
+        if op < 0 {
+            return "x86-64 code ends inside an instruction";
+        }
+        // RL6: relative jumps and calls, SSE, TEST of the accumulator
+        var two0: i64 = 0 - 1;
+        if op == 0x0F {
+            two0 = nsel_at(code, p);
+        }
+        if op == 0xE8 || op == 0xE9 || op == 0xEB || (op >= 0x70 && op <= 0x7F) || (two0 >= 0x80 && two0 <= 0x8F) {
+            var rel: i64 = 0;
+            if op == 0xEB || (op >= 0x70 && op <= 0x7F) {
+                rel = nsel_sext(nsel_at(code, p), 8);
+                p = p + 1;
+            } else {
+                if op == 0x0F {
+                    p = p + 1;
+                }
+                if p + 3 >= code.len() {
+                    return "x86-64 code ends inside a branch";
+                }
+                rel = nsel_sext(nsel_word(code, p), 32);
+                p = p + 4;
+            }
+            var to: i64 = p + rel;
+            if op == 0xE8 {
+                nsel_call(st, regs, at, to);
+                st.pc = at;
+                return "";
+            }
+            var take: bool = true;
+            if op != 0xE9 && op != 0xEB {
+                var jcc: i64 = op & 15;
+                if op == 0x0F {
+                    jcc = two0 & 15;
+                }
+                if jcc == 10 || jcc == 11 {
+                    if !pf_ok {
+                        return "a branch on the parity flag after an integer operation (not evaluated) at byte " + int_to_str(at);
+                    }
+                    take = pf == (jcc == 10);
+                } else {
+                    take = nsx_cond(jcc, zf, sf, cf, of);
+                }
+            }
+            if take {
+                p = to;
+            }
+            continue;
+        }
+        if op == 0x0F && (pfx != 0 || two0 == 0x28 || two0 == 0x2E) {
+            var serr: str = nsx_sse(code, p, at, pfx, rex, regs, st);
+            if serr != "" {
+                return serr;
+            }
+            p = st.np;
+            if st.fl >= 0 {
+                zf = (st.fl & 1) != 0;
+                pf = (st.fl & 2) != 0;
+                cf = (st.fl & 4) != 0;
+                sf = false;
+                of = false;
+                pf_ok = true;
+            }
+            continue;
+        }
+        if pfx != 0 && !(pfx == 0x66 && op == 0x89) {
+            return nsel_bad("x86-64 byte after a prefix", op, at);
+        }
+        if op == 0xA8 || op == 0xA9 {
+            // TEST al, imm8 / eax, imm32 (TBNZ on rax)
+            var tv: i64 = 0;
+            var tr: i64 = 0;
+            if op == 0xA8 {
+                tv = nsel_at(code, p);
+                p = p + 1;
+                tr = regs.get(0) & tv & 0xFF;
+                sf = (tr & 0x80) != 0;
+            } else {
+                tv = nsel_word(code, p);
+                p = p + 4;
+                tr = regs.get(0) & tv & 0xFFFFFFFF;
+                sf = (tr & 0x80000000) != 0;
+            }
+            zf = tr == 0;
+            cf = false;
+            of = false;
+            pf_ok = false;
+            continue;
+        }
+        if op >= 0xB8 && op <= 0xBF {
+            var rd: i64 = (op - 0xB8) | (xb << 3);
+            var iv: i64 = 0;
+            var nb: i64 = 4;
+            if w {
+                nb = 8;
+            }
+            var bi: i64 = nb - 1;
+            while bi >= 0 {
+                var bv8: i64 = nsel_at(code, p + bi);
+                if bv8 < 0 {
+                    return "x86-64 code ends inside an immediate";
+                }
+                iv = (iv << 8) | bv8;
+                bi = bi - 1;
+            }
+            p = p + nb;
+            regs.set(rd, iv);
+        } else if op == 0x05 || op == 0x2D {
+            // add / sub rax, simm32 (x64_add_imm / x64_sub_imm's rax form)
+            if !w {
+                return nsel_bad("x86-64 byte", op, at);
+            }
+            var ri: i64 = nsel_sext(nsel_at(code, p) | (nsel_at(code, p + 1) << 8) | (nsel_at(code, p + 2) << 16) | (nsel_at(code, p + 3) << 24), 32);
+            p = p + 4;
+            if op == 0x05 {
+                regs.set(0, regs.get(0) + ri);
+            } else {
+                regs.set(0, regs.get(0) - ri);
+            }
+        } else if op == 0x99 {
+            if !w {
+                return nsel_bad("x86-64 byte", op, at);
+            }
+            regs.set(2, regs.get(0) >> 63);
+        } else if op == 0xC4 {
+            // VEX: SHLX / SARX / SHRX (BMI2)
+            var v1: i64 = nsel_at(code, p);
+            var v2: i64 = nsel_at(code, p + 1);
+            var vop: i64 = nsel_at(code, p + 2);
+            var vm: i64 = nsel_at(code, p + 3);
+            p = p + 4;
+            if vm < 0 || (v1 & 0x1F) != 2 || (v2 & 0x80) == 0 || vop != 0xF7 || (vm >> 6) != 3 {
+                return nsel_bad("x86-64 byte", op, at);
+            }
+            var vreg: i64 = ((vm >> 3) & 7) | ((1 - ((v1 >> 7) & 1)) << 3);
+            var vrm: i64 = (vm & 7) | ((1 - ((v1 >> 5) & 1)) << 3);
+            var vv: i64 = (~(v2 >> 3)) & 15;
+            var vcnt: i64 = regs.get(vv) & 63;
+            var vpp: i64 = v2 & 3;
+            if vpp == 1 {
+                regs.set(vreg, regs.get(vrm) << vcnt);
+            } else if vpp == 2 {
+                regs.set(vreg, regs.get(vrm) >> vcnt);
+            } else if vpp == 3 {
+                regs.set(vreg, nsel_shr(regs.get(vrm), vcnt));
+            } else {
+                return nsel_bad("x86-64 byte", op, at);
+            }
+        } else {
+            var two: i64 = 0 - 1;
+            if op == 0x0F {
+                two = nsel_at(code, p);
+                p = p + 1;
+            }
+            var m: i64 = nsel_at(code, p);
+            p = p + 1;
+            if m < 0 {
+                return "x86-64 code ends before a ModRM byte";
+            }
+            var md: i64 = m >> 6;
+            var reg: i64 = ((m >> 3) & 7) | (xr << 3);
+            var rm: i64 = (m & 7) | (xb << 3);
+            if op == 0x8D {
+                // lea reg, [base + index * scale + disp]
+                if !w || md == 3 {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                var base: i64 = rm;
+                var idx: i64 = 0 - 1;
+                var scale: i64 = 0;
+                if (m & 7) == 4 {
+                    var sib: i64 = nsel_at(code, p);
+                    p = p + 1;
+                    scale = sib >> 6;
+                    idx = ((sib >> 3) & 7) | (xx << 3);
+                    if idx == 4 {
+                        idx = 0 - 1;
+                    }
+                    base = (sib & 7) | (xb << 3);
+                    if (sib & 7) == 5 && md == 0 {
+                        return nsel_bad("x86-64 byte", op, at);
+                    }
+                } else if (m & 7) == 5 && md == 0 {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                var disp: i64 = 0;
+                if md == 1 {
+                    disp = nsel_sext(nsel_at(code, p), 8);
+                    p = p + 1;
+                } else if md == 2 {
+                    disp = nsel_sext(nsel_at(code, p) | (nsel_at(code, p + 1) << 8) | (nsel_at(code, p + 2) << 16) | (nsel_at(code, p + 3) << 24), 32);
+                    p = p + 4;
+                }
+                var addr: i64 = regs.get(base) + disp;
+                if idx >= 0 {
+                    addr = addr + (regs.get(idx) << scale);
+                }
+                regs.set(reg, addr);
+            } else if md != 3 {
+                // RL6: loads and stores (nsx_mem)
+                var merr: str = nsx_mem(code, p, at, pfx, rex, op, two, m, regs, st);
+                if merr != "" {
+                    return merr;
+                }
+                p = st.np;
+            } else if op == 0xFF {
+                // RL6: call / jmp through a register
+                var fext: i64 = (m >> 3) & 7;
+                if fext == 2 {
+                    nsel_call(st, regs, at, regs.get(rm));
+                    st.pc = at;
+                    return "";
+                }
+                if fext != 4 {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                p = regs.get(rm);
+            } else if op == 0xF6 {
+                // RL6: TEST r/m8, imm8 (TBNZ on bits 0..7)
+                if ((m >> 3) & 7) != 0 {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                if rex == 0 && rm >= 4 && rm <= 7 {
+                    return "byte register ah..bh (no REX)";
+                }
+                var t8: i64 = regs.get(rm) & nsel_at(code, p) & 0xFF;
+                p = p + 1;
+                zf = t8 == 0;
+                sf = (t8 & 0x80) != 0;
+                cf = false;
+                of = false;
+                pf_ok = false;
+            } else if op == 0xF7 && ((m >> 3) & 7) == 0 && !w {
+                // RL6: TEST r32, imm32 (TBNZ on bits 8..31)
+                var t32: i64 = regs.get(rm) & nsel_word(code, p) & 0xFFFFFFFF;
+                p = p + 4;
+                zf = t32 == 0;
+                sf = (t32 & 0x80000000) != 0;
+                cf = false;
+                of = false;
+                pf_ok = false;
+            } else if two == 0xBA {
+                // RL6: BT r64, imm8 (TBNZ on bits 32..63): CF = the bit
+                if ((m >> 3) & 7) != 4 || !w {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                cf = (nsel_shr(regs.get(rm), nsel_at(code, p) & 63) & 1) != 0;
+                p = p + 1;
+            } else if two >= 0 {
+                if two == 0xAF {
+                    if !w {
+                        return nsel_bad("x86-64 byte", op, at);
+                    }
+                    regs.set(reg, regs.get(reg) * regs.get(rm));
+                } else if two >= 0x90 && two <= 0x9F {
+                    if rex == 0 && rm >= 4 && rm <= 7 {
+                        return "SETcc of ah..bh (no REX)";
+                    }
+                    var cc: i64 = two - 0x90;
+                    var bit: i64 = 0;
+                    if cc == 10 || cc == 11 {
+                        // RL6: SETP / SETNP, after a float compare only
+                        if !pf_ok {
+                            return "SETP / SETNP after an integer operation (not evaluated) at byte " + int_to_str(at);
+                        }
+                        if pf == (cc == 10) {
+                            bit = 1;
+                        }
+                    } else if nsx_cond(cc, zf, sf, cf, of) {
+                        bit = 1;
+                    }
+                    regs.set(rm, (regs.get(rm) & (~255)) | bit);
+                } else if two == 0xB6 || two == 0xB7 || two == 0xBE || two == 0xBF {
+                    if rex == 0 && (two == 0xB6 || two == 0xBE) && rm >= 4 && rm <= 7 {
+                        return "byte register ah..bh (no REX)";
+                    }
+                    var src: i64 = regs.get(rm);
+                    var res: i64 = 0;
+                    if two == 0xB6 {
+                        res = src & 0xFF;
+                    } else if two == 0xB7 {
+                        res = src & 0xFFFF;
+                    } else if two == 0xBE {
+                        res = nsel_sext(src, 8);
+                    } else {
+                        res = nsel_sext(src, 16);
+                    }
+                    if !w {
+                        res = res & 0xFFFFFFFF;
+                    }
+                    regs.set(reg, res);
+                } else {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+            } else if op == 0x89 || op == 0x8B {
+                var mfrom: i64 = reg;
+                var mto: i64 = rm;
+                if op == 0x8B {
+                    mfrom = rm;
+                    mto = reg;
+                }
+                if w {
+                    regs.set(mto, regs.get(mfrom));
+                } else {
+                    regs.set(mto, regs.get(mfrom) & 0xFFFFFFFF);
+                }
+            } else if op == 0x01 || op == 0x09 || op == 0x21 || op == 0x29 || op == 0x31 || op == 0x39 || op == 0x85 {
+                var x: i64 = regs.get(rm);
+                var y: i64 = regs.get(reg);
+                if !w && op != 0x31 {
+                    return "32-bit x86-64 arithmetic (not evaluated) at byte " + int_to_str(at);
+                }
+                var res2: i64 = 0;
+                if op == 0x01 {
+                    res2 = x + y;
+                } else if op == 0x09 {
+                    res2 = x | y;
+                } else if op == 0x21 || op == 0x85 {
+                    res2 = x & y;
+                } else if op == 0x31 {
+                    res2 = x ^ y;
+                } else {
+                    res2 = x - y;
+                }
+                if !w {
+                    res2 = res2 & 0xFFFFFFFF;
+                }
+                zf = res2 == 0;
+                sf = res2 < 0;
+                cf = false;
+                of = false;
+                pf_ok = false;
+                if op == 0x29 || op == 0x39 {
+                    cf = nsel_ult(x, y);
+                    of = ((x ^ y) & (x ^ res2)) < 0;
+                }
+                if op == 0x01 {
+                    cf = nsel_ult(res2, x);
+                    of = ((~(x ^ y)) & (x ^ res2)) < 0;
+                }
+                if op != 0x39 && op != 0x85 {
+                    regs.set(rm, res2);
+                }
+            } else if op == 0x63 {
+                if !w {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                regs.set(reg, nsel_sext(regs.get(rm), 32));
+            } else if op == 0xF7 {
+                if !w {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                var ext: i64 = (m >> 3) & 7;
+                var v: i64 = regs.get(rm);
+                if ext == 2 {
+                    regs.set(rm, ~v);
+                } else if ext == 3 {
+                    regs.set(rm, 0 - v);
+                } else if ext == 4 {
+                    var ra: i64 = regs.get(0);
+                    regs.set(2, nsel_mulhu(ra, v));
+                    regs.set(0, ra * v);
+                } else if ext == 5 {
+                    var ra2: i64 = regs.get(0);
+                    regs.set(2, nsel_mulhs(ra2, v));
+                    regs.set(0, ra2 * v);
+                } else if ext == 6 {
+                    if regs.get(2) != 0 || v == 0 {
+                        return "div with rdx != 0 or a zero divisor";
+                    }
+                    var ua: i64 = regs.get(0);
+                    regs.set(0, nsel_udiv(ua, v));
+                    regs.set(2, nsel_urem(ua, v));
+                } else if ext == 7 {
+                    var sa: i64 = regs.get(0);
+                    if regs.get(2) != (sa >> 63) || v == 0 || (sa == nsel_min() && v == 0 - 1) {
+                        return "idiv without cqo, or a divisor that traps";
+                    }
+                    regs.set(0, sa / v);
+                    regs.set(2, sa % v);
+                } else {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+            } else if op == 0xD3 || op == 0xC1 || op == 0xD1 {
+                if !w {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                var cnt: i64 = regs.get(1) & 63;
+                if op == 0xC1 {
+                    cnt = nsel_at(code, p) & 63;
+                    p = p + 1;
+                } else if op == 0xD1 {
+                    cnt = 1;
+                }
+                var sext: i64 = (m >> 3) & 7;
+                var sv: i64 = regs.get(rm);
+                if sext == 4 {
+                    regs.set(rm, sv << cnt);
+                } else if sext == 5 {
+                    regs.set(rm, nsel_shr(sv, cnt));
+                } else if sext == 7 {
+                    regs.set(rm, sv >> cnt);
+                } else {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+            } else if op == 0xC7 {
+                var c7: i64 = nsel_at(code, p) | (nsel_at(code, p + 1) << 8) | (nsel_at(code, p + 2) << 16) | (nsel_at(code, p + 3) << 24);
+                p = p + 4;
+                if ((m >> 3) & 7) != 0 {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                if w {
+                    regs.set(rm, nsel_sext(c7, 32));
+                } else {
+                    regs.set(rm, c7 & 0xFFFFFFFF);
+                }
+            } else if op == 0x83 || op == 0x81 {
+                if !w {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+                var ai: i64 = 0;
+                if op == 0x83 {
+                    ai = nsel_sext(nsel_at(code, p), 8);
+                    p = p + 1;
+                } else {
+                    ai = nsel_sext(nsel_at(code, p) | (nsel_at(code, p + 1) << 8) | (nsel_at(code, p + 2) << 16) | (nsel_at(code, p + 3) << 24), 32);
+                    p = p + 4;
+                }
+                var aext: i64 = (m >> 3) & 7;
+                if aext == 0 {
+                    regs.set(rm, regs.get(rm) + ai);
+                } else if aext == 5 {
+                    regs.set(rm, regs.get(rm) - ai);
+                } else {
+                    return nsel_bad("x86-64 byte", op, at);
+                }
+            } else {
+                return nsel_bad("x86-64 byte", op, at);
+            }
+        }
+    }
+    st.pc = p;
+    return "";
+}
+
+/// RL6: the x86-64 effective address of the ModRM byte mrm (and SIB,
+/// displacement) at p: st.ea, st.np past it. No RIP-relative or base-less
+/// forms (the selections never make them).
+@wrapping
+fn nsx_ea(code: &Vec<i64>, p0: i64, at: i64, rex: i64, mrm: i64, regs: &Vec<i64>, st: &mut NselM) -> str {
+    var p: i64 = p0;
+    var md: i64 = mrm >> 6;
+    var xx: i64 = (rex >> 1) & 1;
+    var xb: i64 = rex & 1;
+    var base: i64 = (mrm & 7) | (xb << 3);
+    var idx: i64 = 0 - 1;
+    var scale: i64 = 0;
+    if md == 3 {
+        return "x86-64: a register where a memory operand was expected at byte " + int_to_str(at);
+    }
+    if (mrm & 7) == 4 {
+        var sib: i64 = nsel_at(code, p);
+        p = p + 1;
+        if sib < 0 {
+            return "x86-64 code ends inside a SIB byte";
+        }
+        scale = sib >> 6;
+        idx = ((sib >> 3) & 7) | (xx << 3);
+        if idx == 4 {
+            idx = 0 - 1;
+        }
+        base = (sib & 7) | (xb << 3);
+        if (sib & 7) == 5 && md == 0 {
+            return "x86-64: an address without a base (not evaluated) at byte " + int_to_str(at);
+        }
+    } else if (mrm & 7) == 5 && md == 0 {
+        return "x86-64: a RIP-relative address (not evaluated) at byte " + int_to_str(at);
+    }
+    var disp: i64 = 0;
+    if md == 1 {
+        disp = nsel_sext(nsel_at(code, p), 8);
+        p = p + 1;
+    } else if md == 2 {
+        disp = nsel_sext(nsel_word(code, p), 32);
+        p = p + 4;
+    }
+    var addr: i64 = regs.get(base) + disp;
+    if idx >= 0 {
+        addr = addr + (regs.get(idx) << scale);
+    }
+    st.ea = addr;
+    st.np = p;
+    return "";
+}
+
+/// RL6: an x86-64 load or store (op, or 0F two; mrm its ModRM at p, past
+/// the opcode): MOV r/m, MOVSXD, MOVZX / MOVSX, MOV m, imm32. st.np: the
+/// next position.
+@wrapping
+fn nsx_mem(code: &Vec<i64>, p: i64, at: i64, pfx: i64, rex: i64, op: i64, two: i64, mrm: i64, regs: &mut Vec<i64>, st: &mut NselM) -> str {
+    var err: str = nsx_ea(code, p, at, rex, mrm, regs, st);
+    if err != "" {
+        return err;
+    }
+    var w: bool = (rex & 8) != 0;
+    var reg: i64 = ((mrm >> 3) & 7) | (((rex >> 2) & 1) << 3);
+    var ea: i64 = st.ea;
+    if op == 0x8B && pfx == 0 {
+        if w {
+            regs.set(reg, nsel_mem_rd(st, ea, 8));
+        } else {
+            regs.set(reg, nsel_mem_rd(st, ea, 4));
+        }
+        return "";
+    }
+    if op == 0x63 && w {
+        regs.set(reg, nsel_sext(nsel_mem_rd(st, ea, 4), 32));
+        return "";
+    }
+    if op == 0x0F && (two == 0xB6 || two == 0xB7 || two == 0xBE || two == 0xBF) {
+        var sz: i64 = 1;
+        if two == 0xB7 || two == 0xBF {
+            sz = 2;
+        }
+        var v: i64 = nsel_ext_sz(nsel_mem_rd(st, ea, sz), sz, two == 0xBE || two == 0xBF);
+        if !w {
+            v = v & 0xFFFFFFFF;
+        }
+        regs.set(reg, v);
+        return "";
+    }
+    if op == 0x89 {
+        var ssz: i64 = 4;
+        if w {
+            ssz = 8;
+        }
+        if pfx == 0x66 {
+            if w {
+                return nsel_bad("x86-64 byte", op, at);
+            }
+            ssz = 2;
+        }
+        nsel_mem_wr(st, ea, ssz, regs.get(reg));
+        return "";
+    }
+    if op == 0x88 {
+        if rex == 0 && reg >= 4 && reg <= 7 {
+            return "a byte store of ah..bh (no REX)";
+        }
+        nsel_mem_wr(st, ea, 1, regs.get(reg));
+        return "";
+    }
+    if op == 0xC7 && ((mrm >> 3) & 7) == 0 {
+        var iv: i64 = nsel_sext(nsel_word(code, st.np), 32);
+        st.np = st.np + 4;
+        if w {
+            nsel_mem_wr(st, ea, 8, iv);
+        } else {
+            nsel_mem_wr(st, ea, 4, iv);
+        }
+        return "";
+    }
+    return "x86-64 memory operand of byte " + int_to_str(op) + " (not evaluated) at byte " + int_to_str(at);
+}
+
+/// RL6: x86-64 SSE (0F op after prefix pfx: 66, F2, F3, or none for
+/// movaps / ucomiss), p at the opcode byte after 0F. Registers 32 + n are
+/// xmm n's low 64 bits. st.fl: the flags of a compare (else -1).
+@wrapping
+fn nsx_sse(code: &Vec<i64>, p0: i64, at: i64, pfx: i64, rex: i64, regs: &mut Vec<i64>, st: &mut NselM) -> str {
+    st.fl = 0 - 1;
+    var op: i64 = nsel_at(code, p0);
+    var mrm: i64 = nsel_at(code, p0 + 1);
+    if mrm < 0 {
+        return "x86-64 code ends inside an SSE instruction";
+    }
+    var p: i64 = p0 + 2;
+    var w: bool = (rex & 8) != 0;
+    var reg: i64 = ((mrm >> 3) & 7) | (((rex >> 2) & 1) << 3);
+    var rm: i64 = (mrm & 7) | ((rex & 1) << 3);
+    var md: i64 = mrm >> 6;
+    var xr: i64 = 32 + reg;
+    var xm: i64 = 32 + rm;
+    st.np = p;
+    if (op == 0x10 || op == 0x11) && (pfx == 0xF2 || pfx == 0xF3) {
+        // movsd / movss
+        var sz: i64 = 8;
+        if pfx == 0xF3 {
+            sz = 4;
+        }
+        if md != 3 {
+            var err: str = nsx_ea(code, p, at, rex, mrm, regs, st);
+            if err != "" {
+                return err;
+            }
+            if op == 0x10 {
+                // a load zeroes the rest of the register
+                regs.set(xr, nsel_mem_rd(st, st.ea, sz));
+            } else {
+                nsel_mem_wr(st, st.ea, sz, regs.get(xr));
+            }
+            return "";
+        }
+        var to: i64 = xr;
+        var from: i64 = xm;
+        if op == 0x11 {
+            to = xm;
+            from = xr;
+        }
+        if sz == 8 {
+            regs.set(to, regs.get(from));
+        } else {
+            regs.set(to, (regs.get(to) & (0 - 4294967296)) | (regs.get(from) & 0xFFFFFFFF));
+        }
+        return "";
+    }
+    if md != 3 {
+        return "x86-64 SSE memory operand (not evaluated) at byte " + int_to_str(at);
+    }
+    if op == 0x28 && pfx == 0 {
+        regs.set(xr, regs.get(xm));
+        return "";
+    }
+    if op == 0xEF && pfx == 0x66 {
+        regs.set(xr, regs.get(xr) ^ regs.get(xm));
+        return "";
+    }
+    if (op == 0x6E || op == 0x7E) && pfx == 0x66 {
+        // movq / movd between an xmm register (reg) and a general one (rm)
+        if op == 0x6E {
+            if w {
+                regs.set(xr, regs.get(rm));
+            } else {
+                regs.set(xr, regs.get(rm) & 0xFFFFFFFF);
+            }
+        } else {
+            if w {
+                regs.set(rm, regs.get(xr));
+            } else {
+                regs.set(rm, regs.get(xr) & 0xFFFFFFFF);
+            }
+        }
+        return "";
+    }
+    if op == 0x2A && pfx == 0xF2 {
+        // cvtsi2sd xmm, r64
+        if !w {
+            return "a 32-bit integer conversion (not evaluated) at byte " + int_to_str(at);
+        }
+        regs.set(xr, nsf_i2f(regs.get(rm)));
+        return "";
+    }
+    if op == 0x2A && pfx == 0xF3 {
+        // BG337: cvtsi2ss xmm, r64: one rounding to single, the low 32
+        // bits only
+        if !w {
+            return "a 32-bit integer conversion (not evaluated) at byte " + int_to_str(at);
+        }
+        regs.set(xr, (regs.get(xr) & (0 - 4294967296)) | nsf_i2s(regs.get(rm)));
+        return "";
+    }
+    if op == 0x2C && (pfx == 0xF2 || pfx == 0xF3) {
+        // cvttsd2si / cvttss2si r64, xmm (out of range: the indefinite
+        // integer, MIN)
+        if !w {
+            return "a 32-bit integer conversion (not evaluated) at byte " + int_to_str(at);
+        }
+        var src: i64 = regs.get(xm);
+        if pfx == 0xF3 {
+            src = nsf_widen(src);
+        }
+        regs.set(reg, nsf_f2i(src, nsel_min()));
+        return "";
+    }
+    if op == 0x2E && (pfx == 0x66 || pfx == 0) {
+        // ucomisd / ucomiss: ZF PF CF = 111 unordered, 001 less, 100
+        // equal, 000 greater
+        var x: i64 = regs.get(xr);
+        var y: i64 = regs.get(xm);
+        if pfx == 0 {
+            x = nsf_widen(x);
+            y = nsf_widen(y);
+        }
+        var c: i64 = nsf_cmp(x, y);
+        if c == 2 {
+            st.fl = 7;
+        } else if c == 0 - 1 {
+            st.fl = 4;
+        } else if c == 0 {
+            st.fl = 1;
+        } else {
+            st.fl = 0;
+        }
+        return "";
+    }
+    if op == 0x5A && pfx == 0xF3 {
+        // cvtss2sd
+        regs.set(xr, nsf_widen(regs.get(xm)));
+        return "";
+    }
+    if op == 0x5A && pfx == 0xF2 {
+        // cvtsd2ss: the low 32 bits only
+        regs.set(xr, (regs.get(xr) & (0 - 4294967296)) | nsf_narrow(regs.get(xm)));
+        return "";
+    }
+    if (op == 0x58 || op == 0x5C || op == 0x59 || op == 0x5E) && (pfx == 0xF2 || pfx == 0xF3) {
+        var fo: i64 = 1;
+        if op == 0x5C {
+            fo = 2;
+        }
+        if op == 0x59 {
+            fo = 3;
+        }
+        if op == 0x5E {
+            fo = 4;
+        }
+        if pfx == 0xF2 {
+            regs.set(xr, nsf_op(fo, regs.get(xr), regs.get(xm), false));
+        } else {
+            regs.set(xr, (regs.get(xr) & (0 - 4294967296)) | nsf_op(fo, regs.get(xr), regs.get(xm), true));
+        }
+        return "";
+    }
+    return "unknown x86-64 SSE instruction " + int_to_str(op) + " (prefix " + int_to_str(pfx) + ") at byte " + int_to_str(at);
+}
+
+// --- AArch64 ---------------------------------------------------------------
+
+fn nsa_cond(cc: i64, nf: bool, zf: bool, cf: bool, vf: bool) -> bool {
+    var base: i64 = cc >> 1;
+    var t: bool = true;
+    if base == 0 {
+        t = zf;
+    } else if base == 1 {
+        t = cf;
+    } else if base == 2 {
+        t = nf;
+    } else if base == 3 {
+        t = vf;
+    } else if base == 4 {
+        t = cf && !zf;
+    } else if base == 5 {
+        t = nf == vf;
+    } else if base == 6 {
+        t = !zf && nf == vf;
+    } else {
+        return true;
+    }
+    if (cc & 1) == 1 {
+        return !t;
+    }
+    return t;
+}
+
+/// Register n of a data-processing instruction: 31 reads 0 (xzr).
+fn nsa_r(regs: &Vec<i64>, n: i64) -> i64 {
+    if n == 31 {
+        return 0;
+    }
+    return regs.get(n);
+}
+
+fn nsa_set(regs: &mut Vec<i64>, d: i64, v: i64) {
+    if d != 31 {
+        regs.set(d, v);
+    }
+}
+
+@wrapping
+fn nsa_shift(v: i64, typ: i64, n: i64) -> i64 {
+    if n == 0 {
+        return v;
+    }
+    if typ == 0 {
+        return v << n;
+    }
+    if typ == 1 {
+        return nsel_shr(v, n);
+    }
+    if typ == 2 {
+        return v >> n;
+    }
+    return nsel_shr(v, n) | (v << (64 - n));
+}
+
+@wrapping
+fn nsa_exec(code: &Vec<i64>, regs: &mut Vec<i64>, st: &mut NselM) -> str {
+    var nf: bool = false;
+    var zf: bool = false;
+    var cf: bool = false;
+    var vf: bool = false;
+    var p: i64 = 0;
+    var steps: i64 = 0;
+    while p >= 0 && p < st.stop {
+        steps = steps + 1;
+        if steps > 4096 {
+            return "AArch64 code runs past 4096 instructions";
+        }
+        if p + 3 >= code.len() {
+            return "AArch64 code ends inside a word (at byte " + int_to_str(p) + ")";
+        }
+        var w: i64 = nsel_word(code, p);
+
+        p = p + 4;
+        var d: i64 = w & 31;
+        var n: i64 = (w >> 5) & 31;
+        var m: i64 = (w >> 16) & 31;
+        var top: i64 = (w >> 24) & 0xFF;
+        if (top == 0x8B || top == 0xAB || top == 0xCB || top == 0xEB) && ((w >> 21) & 1) == 0 {
+            // ADD / ADDS / SUB / SUBS (shifted register)
+            var x: i64 = nsa_r(regs, n);
+            var y: i64 = nsa_shift(nsa_r(regs, m), (w >> 22) & 3, (w >> 10) & 63);
+            var res: i64 = 0;
+            if top == 0x8B || top == 0xAB {
+                res = x + y;
+            } else {
+                res = x - y;
+            }
+            if top == 0xAB {
+                nf = res < 0;
+                zf = res == 0;
+                cf = nsel_ult(res, x);
+                vf = ((~(x ^ y)) & (x ^ res)) < 0;
+            }
+            if top == 0xEB {
+                nf = res < 0;
+                zf = res == 0;
+                cf = !nsel_ult(x, y);
+                vf = ((x ^ y) & (x ^ res)) < 0;
+            }
+            nsa_set(regs, d, res);
+        } else if top == 0x8A || top == 0xAA || top == 0xCA || top == 0xEA {
+            // AND / ORR / EOR / ANDS (shifted register; N inverts the operand)
+            var lx: i64 = nsa_r(regs, n);
+            var ly: i64 = nsa_shift(nsa_r(regs, m), (w >> 22) & 3, (w >> 10) & 63);
+            if ((w >> 21) & 1) == 1 {
+                ly = ~ly;
+            }
+            var lres: i64 = 0;
+            if top == 0x8A || top == 0xEA {
+                lres = lx & ly;
+            } else if top == 0xAA {
+                lres = lx | ly;
+            } else {
+                lres = lx ^ ly;
+            }
+            if top == 0xEA {
+                nf = lres < 0;
+                zf = lres == 0;
+                cf = false;
+                vf = false;
+            }
+            nsa_set(regs, d, lres);
+        } else if (w & 0xFFE08000) == 0x9B000000 {
+            nsa_set(regs, d, nsa_r(regs, (w >> 10) & 31) + nsa_r(regs, n) * nsa_r(regs, m));
+        } else if (w & 0xFFE08000) == 0x9B008000 {
+            nsa_set(regs, d, nsa_r(regs, (w >> 10) & 31) - nsa_r(regs, n) * nsa_r(regs, m));
+        } else if (w & 0xFFE0FC00) == 0x9B407C00 {
+            nsa_set(regs, d, nsel_mulhs(nsa_r(regs, n), nsa_r(regs, m)));
+        } else if (w & 0xFFE0FC00) == 0x9BC07C00 {
+            nsa_set(regs, d, nsel_mulhu(nsa_r(regs, n), nsa_r(regs, m)));
+        } else if (w & 0xFFE0FC00) == 0x9AC00C00 || (w & 0xFFE0FC00) == 0x9AC00800 {
+            var dn: i64 = nsa_r(regs, n);
+            var dm: i64 = nsa_r(regs, m);
+            var q: i64 = 0;
+            if dm != 0 {
+                if (w & 0xFFE0FC00) == 0x9AC00800 {
+                    q = nsel_udiv(dn, dm);
+                } else if dn == nsel_min() && dm == 0 - 1 {
+                    q = dn;
+                } else {
+                    q = dn / dm;
+                }
+            }
+            nsa_set(regs, d, q);
+        } else if (w & 0xFFE0FC00) == 0x9AC02000 {
+            nsa_set(regs, d, nsa_r(regs, n) << (nsa_r(regs, m) & 63));
+        } else if (w & 0xFFE0FC00) == 0x9AC02400 {
+            nsa_set(regs, d, nsel_shr(nsa_r(regs, n), nsa_r(regs, m) & 63));
+        } else if (w & 0xFFE0FC00) == 0x9AC02800 {
+            nsa_set(regs, d, nsa_r(regs, n) >> (nsa_r(regs, m) & 63));
+        } else if (w & 0xFFE00C00) == 0x9A800400 || (w & 0xFFE00C00) == 0x9A800000 {
+            // CSINC / CSEL
+            var cv: i64 = nsa_r(regs, m);
+            if (w & 0xFFE00C00) == 0x9A800400 {
+                cv = cv + 1;
+            }
+            if nsa_cond((w >> 12) & 15, nf, zf, cf, vf) {
+                cv = nsa_r(regs, n);
+            }
+            nsa_set(regs, d, cv);
+        } else if (w & 0xFFC00000) == 0x93400000 || (w & 0xFFC00000) == 0xD3400000 {
+            // SBFM / UBFM (64-bit)
+            var immr: i64 = (w >> 16) & 63;
+            var imms: i64 = (w >> 10) & 63;
+            var src: i64 = nsa_r(regs, n);
+            var signed: bool = (w & 0xFFC00000) == 0x93400000;
+            var bf: i64 = 0;
+            if imms >= immr {
+                var up: i64 = src << (63 - imms);
+                if signed {
+                    bf = up >> (63 - imms + immr);
+                } else {
+                    bf = nsel_shr(up, 63 - imms + immr);
+                }
+            } else {
+                var low: i64 = src;
+                if imms < 63 {
+                    low = src & ((1 << (imms + 1)) - 1);
+                    if signed {
+                        low = nsel_sext(low, imms + 1);
+                    }
+                }
+                bf = low << (64 - immr);
+            }
+            nsa_set(regs, d, bf);
+        } else if (w & 0xFF800000) == 0xD2800000 || (w & 0xFF800000) == 0x92800000 || (w & 0xFF800000) == 0xF2800000 {
+            // MOVZ / MOVN / MOVK
+            var hw: i64 = ((w >> 21) & 3) * 16;
+            var imm16: i64 = (w >> 5) & 0xFFFF;
+            if (w & 0xFF800000) == 0xD2800000 {
+                nsa_set(regs, d, imm16 << hw);
+            } else if (w & 0xFF800000) == 0x92800000 {
+                nsa_set(regs, d, ~(imm16 << hw));
+            } else {
+                var old: i64 = nsa_r(regs, d);
+                nsa_set(regs, d, (old & (~(0xFFFF << hw))) | (imm16 << hw));
+            }
+        } else if (w & 0xFF800000) == 0x91000000 || (w & 0xFF800000) == 0xD1000000 {
+            // ADD / SUB (immediate): register 31 is sp here
+            var iv: i64 = (w >> 10) & 0xFFF;
+            if ((w >> 22) & 1) == 1 {
+                iv = iv << 12;
+            }
+            var base: i64 = regs.get(n);
+            if (w & 0xFF800000) == 0xD1000000 {
+                iv = 0 - iv;
+            }
+            regs.set(d, base + iv);
+        } else if w == 0xD503201F {
+        // nop
+        } else {
+            // RL6: branches, calls, loads and stores, floats (nsa_more)
+            st.fl = nsa_pack(nf, zf, cf, vf);
+            st.np = p;
+            var xerr: str = nsa_more(w, p - 4, regs, st);
+            if xerr != "" {
+                return xerr;
+            }
+            if st.call_at >= 0 {
+                st.pc = st.call_at;
+                return "";
+            }
+            nf = (st.fl & 8) != 0;
+            zf = (st.fl & 4) != 0;
+            cf = (st.fl & 2) != 0;
+            vf = (st.fl & 1) != 0;
+            p = st.np;
+        }
+    }
+    st.pc = p;
+    return "";
+}
+
+fn nsa_pack(nf: bool, zf: bool, cf: bool, vf: bool) -> i64 {
+    var f: i64 = 0;
+    if nf {
+        f = f | 8;
+    }
+    if zf {
+        f = f | 4;
+    }
+    if cf {
+        f = f | 2;
+    }
+    if vf {
+        f = f | 1;
+    }
+    return f;
+}
+
+/// RL6: AArch64 saturating float -> integer (FCVTZS): NaN 0, past the
+/// range MIN / MAX.
+@wrapping
+fn nsa_f2i(b: i64) -> i64 {
+    if nsf_isnan(b) {
+        return 0;
+    }
+    if !nsf_f2i_ok(b) {
+        if b < 0 {
+            return nsel_min();
+        }
+        return nsel_min() - 1;
+    }
+    return nsf_f2i(b, 0);
+}
+
+/// RL6: the AArch64 words nsa_exec's integer part does not know: B, BL,
+/// B.cond, CBZ / CBNZ, TBZ / TBNZ, BLR, BR; LDR / STR of every size and
+/// sign (unsigned offset, register offset; general and float registers);
+/// ADD (extended register); FMOV, FADD..FDIV, FCMP, FCVT, SCVTF, FCVTZS
+/// (double, and single where the selections use it). `at`: the word's
+/// position; st.np: the next one (the word after it, or the target);
+/// st.fl: NZCV in, and out after an FCMP; a call stops the run (st.call_at).
+@wrapping
+fn nsa_more(w: i64, at: i64, regs: &mut Vec<i64>, st: &mut NselM) -> str {
+    var d: i64 = w & 31;
+    var n: i64 = (w >> 5) & 31;
+    var m: i64 = (w >> 16) & 31;
+    var fl: i64 = st.fl;
+    if (w & 0x7C000000) == 0x14000000 {
+        // B / BL
+        var to: i64 = at + nsel_sext(w & 0x3FFFFFF, 26) * 4;
+        if (w & 0x80000000) != 0 {
+            nsel_call(st, regs, at, to);
+            return "";
+        }
+        st.np = to;
+        return "";
+    }
+    if (w & 0xFF000010) == 0x54000000 {
+        if nsa_cond(w & 15, (fl & 8) != 0, (fl & 4) != 0, (fl & 2) != 0, (fl & 1) != 0) {
+            st.np = at + nsel_sext((w >> 5) & 0x7FFFF, 19) * 4;
+        }
+        return "";
+    }
+    if (w & 0x7E000000) == 0x34000000 {
+        // CBZ / CBNZ (32 or 64 bits)
+        var cv: i64 = nsa_r(regs, d);
+        if (w & 0x80000000) == 0 {
+            cv = cv & 0xFFFFFFFF;
+        }
+        if (cv == 0) == ((w & 0x01000000) == 0) {
+            st.np = at + nsel_sext((w >> 5) & 0x7FFFF, 19) * 4;
+        }
+        return "";
+    }
+    if (w & 0x7E000000) == 0x36000000 {
+        // TBZ / TBNZ
+        var bit: i64 = (((w >> 31) & 1) << 5) | ((w >> 19) & 31);
+        var set: bool = (nsel_shr(nsa_r(regs, d), bit) & 1) != 0;
+        if set == ((w & 0x01000000) != 0) {
+            st.np = at + nsel_sext((w >> 5) & 0x3FFF, 14) * 4;
+        }
+        return "";
+    }
+    if (w & 0xFFFFFC1F) == 0xD63F0000 {
+        nsel_call(st, regs, at, nsa_r(regs, n));
+        return "";
+    }
+    if (w & 0xFFFFFC1F) == 0xD61F0000 {
+        st.np = nsa_r(regs, n);
+        return "";
+    }
+    if (w & 0xFFE00000) == 0x8B200000 {
+        // ADD (extended register), UXTX / SXTX: n and d may be sp
+        var opt: i64 = (w >> 13) & 7;
+        if opt != 3 && opt != 7 {
+            return nsel_bad("AArch64 word", w, at);
+        }
+        regs.set(d, regs.get(n) + (nsa_r(regs, m) << ((w >> 10) & 7)));
+        return "";
+    }
+    var uimm: bool = (w & 0x3B000000) == 0x39000000;
+    var roff: bool = (w & 0x3B200C00) == 0x38200800;
+    if uimm || roff {
+        var size: i64 = 1 << ((w >> 30) & 3);
+        var opc: i64 = (w >> 22) & 3;
+        var fp: bool = (w & 0x04000000) != 0;
+        var addr: i64 = regs.get(n);
+        if uimm {
+            addr = addr + ((w >> 10) & 0xFFF) * size;
+        } else {
+            var opt2: i64 = (w >> 13) & 7;
+            if opt2 != 3 && opt2 != 7 {
+                return "AArch64 register-offset access with an extension (not evaluated) at byte " + int_to_str(at);
+            }
+            var ix: i64 = nsa_r(regs, m);
+            if (w & 0x1000) != 0 {
+                ix = ix * size;
+            }
+            addr = addr + ix;
+        }
+        if fp {
+            if size != 4 && size != 8 {
+                return nsel_bad("AArch64 word", w, at);
+            }
+            if opc == 0 {
+                nsel_mem_wr(st, addr, size, regs.get(32 + d));
+            } else if opc == 1 {
+                regs.set(32 + d, nsel_mem_rd(st, addr, size));
+            } else {
+                return nsel_bad("AArch64 word", w, at);
+            }
+            return "";
+        }
+        if opc == 0 {
+            nsel_mem_wr(st, addr, size, nsa_r(regs, d));
+        } else if opc == 1 {
+            nsa_set(regs, d, nsel_mem_rd(st, addr, size));
+        } else if opc == 2 && size < 8 {
+            nsa_set(regs, d, nsel_ext_sz(nsel_mem_rd(st, addr, size), size, true));
+        } else if opc == 3 && size < 4 {
+            nsa_set(regs, d, nsel_ext_sz(nsel_mem_rd(st, addr, size), size, true) & 0xFFFFFFFF);
+        } else {
+            return nsel_bad("AArch64 word", w, at);
+        }
+        return "";
+    }
+    var fd: i64 = 32 + d;
+    var fnn: i64 = 32 + n;
+    var fm: i64 = 32 + m;
+    var mov: i64 = w & 0xFFFFFC00;
+    if mov == 0x9E670000 {
+        regs.set(fd, nsa_r(regs, n));
+        return "";
+    }
+    if mov == 0x9E660000 {
+        nsa_set(regs, d, regs.get(fnn));
+        return "";
+    }
+    if mov == 0x1E270000 {
+        regs.set(fd, nsa_r(regs, n) & 0xFFFFFFFF);
+        return "";
+    }
+    if mov == 0x1E260000 {
+        nsa_set(regs, d, regs.get(fnn) & 0xFFFFFFFF);
+        return "";
+    }
+    if mov == 0x1E604000 {
+        regs.set(fd, regs.get(fnn));
+        return "";
+    }
+    if mov == 0x1E204000 {
+        regs.set(fd, regs.get(fnn) & 0xFFFFFFFF);
+        return "";
+    }
+    if mov == 0x1E22C000 {
+        regs.set(fd, nsf_widen(regs.get(fnn)));
+        return "";
+    }
+    if mov == 0x1E624000 {
+        regs.set(fd, nsf_narrow(regs.get(fnn)));
+        return "";
+    }
+    if mov == 0x9E620000 {
+        regs.set(fd, nsf_i2f(nsa_r(regs, n)));
+        return "";
+    }
+    if mov == 0x9E220000 {
+        // BG337: scvtf s, x (one rounding to single)
+        regs.set(fd, nsf_i2s(nsa_r(regs, n)));
+        return "";
+    }
+    if mov == 0x9E780000 {
+        nsa_set(regs, d, nsa_f2i(regs.get(fnn)));
+        return "";
+    }
+    if mov == 0x9E380000 {
+        nsa_set(regs, d, nsa_f2i(nsf_widen(regs.get(fnn))));
+        return "";
+    }
+    var ftype: i64 = (w >> 22) & 3;
+    if (w & 0xFF200C00) == 0x1E200800 && ftype <= 1 {
+        // FMUL 0 / FDIV 1 / FADD 2 / FSUB 3
+        var fop: i64 = (w >> 12) & 15;
+        var fo: i64 = 0;
+        if fop == 0 {
+            fo = 3;
+        } else if fop == 1 {
+            fo = 4;
+        } else if fop == 2 {
+            fo = 1;
+        } else if fop == 3 {
+            fo = 2;
+        } else {
+            return nsel_bad("AArch64 word", w, at);
+        }
+        if ftype == 1 {
+            regs.set(fd, nsf_op(fo, regs.get(fnn), regs.get(fm), false));
+        } else {
+            regs.set(fd, nsf_op(fo, regs.get(fnn) & 0xFFFFFFFF, regs.get(fm) & 0xFFFFFFFF, true));
+        }
+        return "";
+    }
+    if (w & 0xFF20FC1F) == 0x1E202000 && ftype <= 1 {
+        // FCMP: NZCV 0011 unordered, 1000 less, 0110 equal, 0010 greater
+        var x: i64 = regs.get(fnn);
+        var y: i64 = regs.get(fm);
+        if ftype == 0 {
+            x = nsf_widen(x);
+            y = nsf_widen(y);
+        }
+        var c: i64 = nsf_cmp(x, y);
+        if c == 2 {
+            st.fl = 3;
+        } else if c == 0 - 1 {
+            st.fl = 8;
+        } else if c == 0 {
+            st.fl = 6;
+        } else {
+            st.fl = 2;
+        }
+        return "";
+    }
+    return nsel_bad("AArch64 word", w, at);
+}
+
+// --- RISC-V ----------------------------------------------------------------
+
+fn nsr_r(regs: &Vec<i64>, n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    return regs.get(n);
+}
+
+@wrapping
+fn nsr_exec(code: &Vec<i64>, regs: &mut Vec<i64>, st: &mut NselM) -> str {
+    var p: i64 = 0;
+    var steps: i64 = 0;
+    while p >= 0 && p < st.stop {
+        steps = steps + 1;
+        if steps > 4096 {
+            return "RISC-V code runs past 4096 instructions";
+        }
+        if p + 3 >= code.len() {
+            return "RISC-V code ends inside a word (at byte " + int_to_str(p) + ")";
+        }
+        var w: i64 = nsel_word(code, p);
+
+        p = p + 4;
+        var opc: i64 = w & 0x7F;
+        var rd: i64 = (w >> 7) & 31;
+        var f3: i64 = (w >> 12) & 7;
+        var rs1: i64 = (w >> 15) & 31;
+        var rs2: i64 = (w >> 20) & 31;
+        var f7: i64 = (w >> 25) & 0x7F;
+        var x: i64 = nsr_r(regs, rs1);
+        var y: i64 = nsr_r(regs, rs2);
+        var imm: i64 = nsel_sext((w >> 20) & 0xFFF, 12);
+        var res: i64 = 0;
+        if opc == 0x33 {
+            if f7 == 0 && f3 == 0 {
+                res = x + y;
+            } else if f7 == 0x20 && f3 == 0 {
+                res = x - y;
+            } else if f7 == 0 && f3 == 1 {
+                res = x << (y & 63);
+            } else if f7 == 0 && f3 == 2 {
+                if x < y {
+                    res = 1;
+                }
+            } else if f7 == 0 && f3 == 3 {
+                if nsel_ult(x, y) {
+                    res = 1;
+                }
+            } else if f7 == 0 && f3 == 4 {
+                res = x ^ y;
+            } else if f7 == 0 && f3 == 5 {
+                res = nsel_shr(x, y & 63);
+            } else if f7 == 0x20 && f3 == 5 {
+                res = x >> (y & 63);
+            } else if f7 == 0 && f3 == 6 {
+                res = x | y;
+            } else if f7 == 0 && f3 == 7 {
+                res = x & y;
+            } else if f7 == 1 && f3 == 0 {
+                res = x * y;
+            } else if f7 == 1 && f3 == 1 {
+                res = nsel_mulhs(x, y);
+            } else if f7 == 1 && f3 == 3 {
+                res = nsel_mulhu(x, y);
+            } else if f7 == 1 && (f3 == 4 || f3 == 6) {
+                // div / rem: by zero -1 / x; MIN / -1 MIN / 0
+                if y == 0 {
+                    if f3 == 4 {
+                        res = 0 - 1;
+                    } else {
+                        res = x;
+                    }
+                } else if x == nsel_min() && y == 0 - 1 {
+                    if f3 == 4 {
+                        res = x;
+                    } else {
+                        res = 0;
+                    }
+                } else if f3 == 4 {
+                    res = x / y;
+                } else {
+                    res = x % y;
+                }
+            } else if f7 == 1 && (f3 == 5 || f3 == 7) {
+                if y == 0 {
+                    if f3 == 5 {
+                        res = 0 - 1;
+                    } else {
+                        res = x;
+                    }
+                } else if f3 == 5 {
+                    res = nsel_udiv(x, y);
+                } else {
+                    res = nsel_urem(x, y);
+                }
+            } else if f7 == 0x10 && (f3 == 2 || f3 == 4 || f3 == 6) {
+                // Zba shNadd: rd = rs2 + (rs1 << N)
+                res = y + (x << (f3 / 2));
+            } else {
+                return nsel_bad("RISC-V word", w, p - 4);
+            }
+        } else if opc == 0x13 {
+            if f3 == 0 {
+                res = x + imm;
+            } else if f3 == 1 {
+                var i12: i64 = (w >> 20) & 0xFFF;
+                if (i12 >> 6) == 0 {
+                    res = x << (i12 & 63);
+                } else if i12 == 0x604 {
+                    res = nsel_sext(x, 8);
+                } else if i12 == 0x605 {
+                    res = nsel_sext(x, 16);
+                } else {
+                    return nsel_bad("RISC-V word", w, p - 4);
+                }
+            } else if f3 == 2 {
+                if x < imm {
+                    res = 1;
+                }
+            } else if f3 == 3 {
+                if nsel_ult(x, imm) {
+                    res = 1;
+                }
+            } else if f3 == 4 {
+                res = x ^ imm;
+            } else if f3 == 5 {
+                var sh: i64 = (w >> 20) & 63;
+                if ((w >> 26) & 0x3F) == 0x10 {
+                    res = x >> sh;
+                } else if ((w >> 26) & 0x3F) == 0 {
+                    res = nsel_shr(x, sh);
+                } else {
+                    return nsel_bad("RISC-V word", w, p - 4);
+                }
+            } else if f3 == 6 {
+                res = x | imm;
+            } else {
+                res = x & imm;
+            }
+        } else if opc == 0x1B && f3 == 0 {
+            res = nsel_sext(x + imm, 32);
+        } else if opc == 0x3B {
+            if f7 == 0x04 && f3 == 0 {
+                res = (x & 0xFFFFFFFF) + y;
+            } else if f7 == 0x04 && f3 == 4 && rs2 == 0 {
+                res = x & 0xFFFF;
+            } else if f7 == 0 && f3 == 0 {
+                res = nsel_sext(x + y, 32);
+            } else if f7 == 0x20 && f3 == 0 {
+                res = nsel_sext(x - y, 32);
+            } else {
+                return nsel_bad("RISC-V word", w, p - 4);
+            }
+        } else if opc == 0x37 {
+            res = nsel_sext(w & 0xFFFFF000, 32);
+        } else {
+            // RL6: branches, calls, loads and stores, floats (nsr_more)
+            st.np = p;
+            var xerr: str = nsr_more(w, p - 4, regs, st);
+            if xerr != "" {
+                return xerr;
+            }
+            if st.call_at >= 0 {
+                st.pc = st.call_at;
+                return "";
+            }
+            p = st.np;
+            continue;
+        }
+        if rd != 0 {
+            regs.set(rd, res);
+        }
+    }
+    st.pc = p;
+    return "";
+}
+
+/// RL6: RISC-V saturating float -> integer (FCVT.L.D / .S): NaN and past
+/// the top MAX, past the bottom MIN.
+@wrapping
+fn nsr_f2i(b: i64) -> i64 {
+    if nsf_isnan(b) {
+        return nsel_min() - 1;
+    }
+    if !nsf_f2i_ok(b) {
+        if b < 0 {
+            return nsel_min();
+        }
+        return nsel_min() - 1;
+    }
+    return nsf_f2i(b, 0);
+}
+
+fn nsr_setx(regs: &mut Vec<i64>, rd: i64, v: i64) {
+    if rd != 0 {
+        regs.set(rd, v);
+    }
+}
+
+/// RL6: the RISC-V words nsr_exec's integer part does not know: BEQ..BGEU,
+/// JAL, JALR (with rd ra: a call, which stops the run), AUIPC; LB..LD,
+/// LBU..LWU, SB..SD, FLW / FLD, FSW / FSD; FADD..FDIV (.d, .s), FEQ / FLT /
+/// FLE, FMV between the register files, FCVT between f32 and f64, from
+/// and to an integer (.d; .l.s), FSGNJ / FSGNJX. Float registers are
+/// 32 + f, an f32 NaN-boxed. `at`: the word's position; st.np: the next.
+@wrapping
+fn nsr_more(w: i64, at: i64, regs: &mut Vec<i64>, st: &mut NselM) -> str {
+    var opc: i64 = w & 0x7F;
+    var rd: i64 = (w >> 7) & 31;
+    var f3: i64 = (w >> 12) & 7;
+    var rs1: i64 = (w >> 15) & 31;
+    var rs2: i64 = (w >> 20) & 31;
+    var f7: i64 = (w >> 25) & 0x7F;
+    var x: i64 = nsr_r(regs, rs1);
+    var y: i64 = nsr_r(regs, rs2);
+    var imm: i64 = nsel_sext((w >> 20) & 0xFFF, 12);
+    if opc == 0x63 {
+        var boff: i64 = nsel_sext((((w >> 31) & 1) << 12) | (((w >> 7) & 1) << 11) | (((w >> 25) & 0x3F) << 5) | (((w >> 8) & 0xF) << 1), 13);
+        var t: bool = false;
+        if f3 == 0 {
+            t = x == y;
+        } else if f3 == 1 {
+            t = x != y;
+        } else if f3 == 4 {
+            t = x < y;
+        } else if f3 == 5 {
+            t = x >= y;
+        } else if f3 == 6 {
+            t = nsel_ult(x, y);
+        } else if f3 == 7 {
+            t = !nsel_ult(x, y);
+        } else {
+            return nsel_bad("RISC-V word", w, at);
+        }
+        if t {
+            st.np = at + boff;
+        }
+        return "";
+    }
+    if opc == 0x6F || opc == 0x67 {
+        var to: i64 = 0;
+        if opc == 0x6F {
+            to = at + nsel_sext((((w >> 31) & 1) << 20) | (((w >> 12) & 0xFF) << 12) | (((w >> 20) & 1) << 11) | (((w >> 21) & 0x3FF) << 1), 21);
+        } else {
+            if f3 != 0 {
+                return nsel_bad("RISC-V word", w, at);
+            }
+            to = (x + imm) & (0 - 2);
+        }
+        if rd == RV_RA {
+            nsel_call(st, regs, at, to);
+            return "";
+        }
+        nsr_setx(regs, rd, at + 4);
+        st.np = to;
+        return "";
+    }
+    if opc == 0x17 {
+        nsr_setx(regs, rd, at + nsel_sext(w & 0xFFFFF000, 32));
+        return "";
+    }
+    if opc == 0x03 {
+        var lsz: i64 = 1 << (f3 & 3);
+        if f3 == 7 {
+            return nsel_bad("RISC-V word", w, at);
+        }
+        nsr_setx(regs, rd, nsel_ext_sz(nsel_mem_rd(st, x + imm, lsz), lsz, f3 < 4));
+        return "";
+    }
+    if opc == 0x23 {
+        var simm: i64 = nsel_sext((((w >> 25) & 0x7F) << 5) | ((w >> 7) & 31), 12);
+        if f3 > 3 {
+            return nsel_bad("RISC-V word", w, at);
+        }
+        nsel_mem_wr(st, x + simm, 1 << f3, y);
+        return "";
+    }
+    if opc == 0x07 {
+        if f3 == 2 {
+            regs.set(32 + rd, nsf_rv_box(nsel_mem_rd(st, x + imm, 4)));
+        } else if f3 == 3 {
+            regs.set(32 + rd, nsel_mem_rd(st, x + imm, 8));
+        } else {
+            return nsel_bad("RISC-V word", w, at);
+        }
+        return "";
+    }
+    if opc == 0x27 {
+        var fimm: i64 = nsel_sext((((w >> 25) & 0x7F) << 5) | ((w >> 7) & 31), 12);
+        if f3 == 2 {
+            nsel_mem_wr(st, x + fimm, 4, regs.get(32 + rs2));
+        } else if f3 == 3 {
+            nsel_mem_wr(st, x + fimm, 8, regs.get(32 + rs2));
+        } else {
+            return nsel_bad("RISC-V word", w, at);
+        }
+        return "";
+    }
+    if opc != 0x53 {
+        return nsel_bad("RISC-V word", w, at);
+    }
+    var f1: i64 = regs.get(32 + rs1);
+    var f2: i64 = regs.get(32 + rs2);
+    var dbl: bool = (f7 & 3) == 1;
+    var sgl: bool = (f7 & 3) == 0;
+    if f7 <= 0x0D && (dbl || sgl) {
+        // FADD 0 / FSUB 1 / FMUL 2 / FDIV 3 (f7 >> 2), rounding to nearest
+        if f3 != 7 && f3 != 0 {
+            return "RISC-V float operation with a static rounding mode (not evaluated) at byte " + int_to_str(at);
+        }
+        var fo: i64 = (f7 >> 2) + 1;
+        if dbl {
+            regs.set(32 + rd, nsf_op(fo, f1, f2, false));
+        } else {
+            regs.set(32 + rd, nsf_rv_box(nsf_op(fo, nsf_rv_unbox(f1), nsf_rv_unbox(f2), true)));
+        }
+        return "";
+    }
+    if f7 == 0x51 || f7 == 0x50 {
+        // FEQ 2 / FLT 1 / FLE 0
+        var a: i64 = f1;
+        var b: i64 = f2;
+        if f7 == 0x50 {
+            a = nsf_widen(nsf_rv_unbox(f1));
+            b = nsf_widen(nsf_rv_unbox(f2));
+        }
+        var c: i64 = nsf_cmp(a, b);
+        var r: i64 = 0;
+        if f3 == 2 && c == 0 {
+            r = 1;
+        } else if f3 == 1 && c == 0 - 1 {
+            r = 1;
+        } else if f3 == 0 && (c == 0 - 1 || c == 0) {
+            r = 1;
+        } else if f3 > 2 {
+            return nsel_bad("RISC-V word", w, at);
+        }
+        nsr_setx(regs, rd, r);
+        return "";
+    }
+    if f7 == 0x79 && rs2 == 0 && f3 == 0 {
+        regs.set(32 + rd, x);
+        return "";
+    }
+    if f7 == 0x78 && rs2 == 0 && f3 == 0 {
+        regs.set(32 + rd, nsf_rv_box(x));
+        return "";
+    }
+    if f7 == 0x71 && rs2 == 0 && f3 == 0 {
+        nsr_setx(regs, rd, f1);
+        return "";
+    }
+    if f7 == 0x70 && rs2 == 0 && f3 == 0 {
+        nsr_setx(regs, rd, nsel_sext(f1, 32));
+        return "";
+    }
+    if f7 == 0x21 && rs2 == 0 {
+        regs.set(32 + rd, nsf_widen(nsf_rv_unbox(f1)));
+        return "";
+    }
+    if f7 == 0x20 && rs2 == 1 {
+        regs.set(32 + rd, nsf_rv_box(nsf_narrow(f1)));
+        return "";
+    }
+    if f7 == 0x69 && rs2 == 2 {
+        if f3 != 7 && f3 != 0 {
+            return "RISC-V conversion with a static rounding mode (not evaluated) at byte " + int_to_str(at);
+        }
+        regs.set(32 + rd, nsf_i2f(x));
+        return "";
+    }
+    if f7 == 0x68 && rs2 == 2 {
+        // BG337: fcvt.s.l (one rounding to single, NaN-boxed)
+        if f3 != 7 && f3 != 0 {
+            return "RISC-V conversion with a static rounding mode (not evaluated) at byte " + int_to_str(at);
+        }
+        regs.set(32 + rd, nsf_rv_box(nsf_i2s(x)));
+        return "";
+    }
+    if (f7 == 0x61 || f7 == 0x60) && rs2 == 2 {
+        if f3 != 1 {
+            return "RISC-V float to integer not toward zero (not evaluated) at byte " + int_to_str(at);
+        }
+        if f7 == 0x61 {
+            nsr_setx(regs, rd, nsr_f2i(f1));
+        } else {
+            nsr_setx(regs, rd, nsr_f2i(nsf_widen(nsf_rv_unbox(f1))));
+        }
+        return "";
+    }
+    if f7 == 0x11 && (f3 == 0 || f3 == 2) {
+        var sgn: i64 = nsel_min();
+        if f3 == 0 {
+            regs.set(32 + rd, (f1 & (~sgn)) | (f2 & sgn));
+        } else {
+            regs.set(32 + rd, f1 ^ (f2 & sgn));
+        }
+        return "";
+    }
+    return nsel_bad("RISC-V word", w, at);
+}
+
+// ===========================================================================
+// RL6 (continued): floats, memory, branches and calls. nat_ir.fd's
+// nat_sel_check_more selects each case alone with physical registers
+// through ng_mi_dispatch, as nat_sel_check does for the integer
+// operations, and hands the bytes to these with what the operation means:
+//   nat_sel_eval_float   MO_FBIN (+ - * /), MO_FCMP (EQ..GE, IEEE: NaN
+//                        unordered), MO_I2F, MO_F2I, f64 and f32, in
+//                        general registers (the bits; an f32 zero-extended)
+//                        or float registers (32 + f)
+//   nat_sel_eval_mem     MO_LOAD / MO_STORE / MO_LDX / MO_STX of every size
+//                        and sign: a load reads what the memory holds at
+//                        the address, extended, and writes nothing; a store
+//                        writes exactly its bytes there
+//   nat_sel_eval_branch  MO_BRCC (every kind, against a register or zero),
+//                        MO_BNEZ / MO_BEQZ, MO_TBNZ: taken exactly when the
+//                        condition holds, falling through otherwise
+//   nat_sel_eval_call    argument setup and MO_CALL / MO_CALLR: at the call
+//                        each argument is in its register or its outgoing
+//                        stack slot, the target is the callee's
+// ===========================================================================
+
+pub const NSEL_FBIN: i64 = 32;
+pub const NSEL_FCMP: i64 = 33;
+pub const NSEL_I2F: i64 = 34;
+pub const NSEL_F2I: i64 = 35;
+pub const NSEL_BNEZ: i64 = 12;
+pub const NSEL_BEQZ: i64 = 13;
+pub const NSEL_BRCC: i64 = 45;
+pub const NSEL_TBNZ: i64 = 53;
+
+/// Float values (bits; f32 patterns zero-extended when is32): edges first
+/// (zeros, ones, a fraction, subnormals, the largest, infinities, NaN,
+/// integers past 2^53, +-2^63), then pseudo-random ones of moderate size
+/// (F2I's range), then raw random patterns.
+@wrapping
+pub fn nsf_values(is32: bool) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    if is32 {
+        v.push(0);
+        v.push(0x80000000);
+        v.push(0x3F800000);
+        v.push(0xBFC00000);
+        v.push(0x40200000);
+        v.push(0x3DCCCCCD);
+        v.push(0x7F7FFFFF);
+        v.push(0x00000001);
+        v.push(0x80000001);
+        v.push(0x7F800000);
+        v.push(0xFF800000);
+        v.push(0x7FC00000);
+        v.push(0x4B000001);
+        v.push(0x5EFFFFFF);
+        v.push(0xDF000000);
+        v.push(0x5F000000);
+        v.push(0x00800000);
+        v.push(0xC2F6E979);
+    } else {
+        v.push(0);
+        v.push(nsel_min());
+        v.push(0x3FF0000000000000);
+        v.push(0 - 4609434218613702656);
+        v.push(0x4004000000000000);
+        v.push(0x3FB999999999999A);
+        v.push(0x7FEFFFFFFFFFFFFF);
+        v.push(1);
+        v.push(nsel_min() + 1);
+        v.push(0x7FF0000000000000);
+        v.push(0 - 4503599627370496);
+        v.push(0x7FF8000000000000);
+        v.push(0x4340000000000001);
+        v.push(0x43DFFFFFFFFFFFFF);
+        v.push(0 - 4332462841530417152);
+        v.push(0x43E0000000000000);
+        v.push(0x0010000000000000);
+        v.push(0x405EDD2F1A9FBE77);
+    }
+    var x: i64 = 0x2545F4914F6CDD1D;
+    var i: i64 = 0;
+    while i < 40 {
+        x = x ^ (x << 13);
+        x = x ^ nsel_shr(x, 7);
+        x = x ^ (x << 17);
+        if is32 {
+            if i % 2 == 0 {
+                // exponent 107..170: magnitudes about 2^-20 .. 2^43
+                v.push((x & 0x807FFFFF) | ((107 + (nsel_shr(x, 40) & 63)) << 23));
+            } else {
+                v.push(x & 0xFFFFFFFF);
+            }
+        } else {
+            if i % 2 == 0 {
+                v.push((x & (0 - 9218868437227405313)) | ((1003 + (nsel_shr(x, 52) & 63)) << 52));
+            } else {
+                v.push(x);
+            }
+        }
+        i = i + 1;
+    }
+    return v;
+}
+
+/// The value pairs a two-operand case runs on: every pair of the first
+/// `ne` values, then neighbouring pairs of the rest.
+fn nsel_pairs(vals: &Vec<i64>, ne: i64, pa: &mut Vec<i64>, pb: &mut Vec<i64>) {
+    var i: i64 = 0;
+    while i < ne && i < vals.len() {
+        var j: i64 = 0;
+        while j < ne && j < vals.len() {
+            pa.push(vals.get(i));
+            pb.push(vals.get(j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = ne;
+    while i + 1 < vals.len() {
+        pa.push(vals.get(i));
+        pb.push(vals.get(i + 1));
+        pa.push(vals.get(i + 1));
+        pb.push(vals.get(i));
+        i = i + 1;
+    }
+}
+
+/// Fresh registers: every one a different pattern.
+fn nsel_regs64() -> Vec<i64> {
+    var regs: Vec<i64> = Vec::new();
+    var r: i64 = 0;
+    while r < 64 {
+        regs.push(0x5A5A5A5A00000000 + r * 0x10101);
+        r = r + 1;
+    }
+    return regs;
+}
+
+/// Register r = float value v (bits; an f32 pattern when is32) as `arch`
+/// holds it: a general register its bits (an f32 zero-extended); a float
+/// register (32 + f) the double, or the single in the low 32 bits with
+/// what was there above it on x86-64, zeros on AArch64, NaN-boxed on
+/// RISC-V.
+@wrapping
+fn nsf_put(arch: i64, regs: &mut Vec<i64>, r: i64, v: i64, is32: bool) {
+    if r < 32 || !is32 {
+        regs.set(r, v);
+        return;
+    }
+    if arch == NAT_X64 {
+        regs.set(r, (regs.get(r) & (0 - 4294967296)) | (v & 0xFFFFFFFF));
+    } else if arch == NAT_A64 {
+        regs.set(r, v & 0xFFFFFFFF);
+    } else {
+        regs.set(r, nsf_rv_box(v));
+    }
+}
+
+/// The float value register r holds (nsf_put's inverse).
+@wrapping
+fn nsf_get(arch: i64, regs: &Vec<i64>, r: i64, is32: bool) -> i64 {
+    if r < 32 || !is32 {
+        return regs.get(r);
+    }
+    if arch == NAT_RV64 {
+        return nsf_rv_unbox(regs.get(r));
+    }
+    return regs.get(r) & 0xFFFFFFFF;
+}
+
+fn nsf_name(op: i64, imm: i64, w: i64) -> str {
+    var nm: str = "MO_FBIN";
+    if op == NSEL_FCMP {
+        nm = "MO_FCMP";
+    } else if op == NSEL_I2F {
+        nm = "MO_I2F";
+    } else if op == NSEL_F2I {
+        nm = "MO_F2I";
+    }
+    var ty: str = "f64";
+    if w != 0 {
+        ty = "f32";
+    }
+    return nm + " (" + int_to_str(imm) + ", " + ty + ")";
+}
+
+/// What float operation `op` gives (bits; FCMP 0 / 1, F2I the integer).
+/// is32: the f32 forms. ok[0] = 0 when the operation is not defined on
+/// these inputs (F2I of a NaN or past the i64 range).
+@wrapping
+pub fn nat_sel_fref(op: i64, imm: i64, is32: bool, a: i64, b: i64, ok: &mut Vec<i64>) -> i64 {
+    if op == NSEL_FBIN {
+        return nsf_op(imm, a, b, is32);
+    }
+    if op == NSEL_FCMP {
+        var x: i64 = a;
+        var y: i64 = b;
+        if is32 {
+            x = nsf_widen(a);
+            y = nsf_widen(b);
+        }
+        var c: i64 = nsf_cmp(x, y);
+        var t: bool = false;
+        if imm == 0 {
+            t = c == 0;
+        } else if imm == 1 {
+            t = c != 0;
+        } else if imm == 2 {
+            t = c == 0 - 1;
+        } else if imm == 3 {
+            t = c == 0 - 1 || c == 0;
+        } else if imm == 4 {
+            t = c == 1;
+        } else {
+            t = c == 1 || c == 0;
+        }
+        if t {
+            return 1;
+        }
+        return 0;
+    }
+    if op == NSEL_I2F {
+        // BG337: an integer becomes an f32 in one rounding (semantics-2
+        // §10 F32-cast), not through f64
+        if is32 {
+            return nsf_i2s(a);
+        }
+        return nsf_i2f(a);
+    }
+    var src: i64 = a;
+    if is32 {
+        src = nsf_widen(a);
+    }
+    if !nsf_f2i_ok(src) {
+        ok.set(0, 0);
+        return 0;
+    }
+    return nsf_f2i(src, 0);
+}
+
+/// RL6: run float case `code` (op with imm: FBIN's operation, FCMP's
+/// kind; w != 0: f32) on edge and pseudo-random values. d, a, b: its
+/// registers (32 + f: a float register). "" or what went wrong.
+@wrapping
+pub fn nat_sel_eval_float(arch: i64, code: Vec<i64>, op: i64, d: i64, a: i64, b: i64, imm: i64, w: i64) -> str {
+    var is32: bool = w != 0;
+    var two: bool = op == NSEL_FBIN || op == NSEL_FCMP;
+    var pa: Vec<i64> = Vec::new();
+    var pb: Vec<i64> = Vec::new();
+    if op == NSEL_I2F {
+        var iv: Vec<i64> = nsel_values();
+        var ii: i64 = 0;
+        while ii < iv.len() {
+            pa.push(iv.get(ii));
+            pb.push(0);
+            ii = ii + 1;
+        }
+    } else if two {
+        var fv: Vec<i64> = nsf_values(is32);
+        nsel_pairs(&fv, 18, &mut pa, &mut pb);
+    } else {
+        var fv1: Vec<i64> = nsf_values(is32);
+        var fi: i64 = 0;
+        while fi < fv1.len() {
+            pa.push(fv1.get(fi));
+            pb.push(0);
+            fi = fi + 1;
+        }
+    }
+    // the result: a float (bits) for FBIN and I2F, an integer otherwise
+    var fres: bool = op == NSEL_FBIN || op == NSEL_I2F;
+    var in32: bool = is32 && op != NSEL_I2F;
+    var k: i64 = 0;
+    while k < pa.len() {
+        var av: i64 = pa.get(k);
+        var bv: i64 = pb.get(k);
+        if a == b {
+            bv = av;
+        }
+        var ok: Vec<i64> = Vec::new();
+        ok.push(1);
+        var want: i64 = nat_sel_fref(op, imm, is32, av, bv, &mut ok);
+        if ok.get(0) != 0 {
+            var regs: Vec<i64> = nsel_regs64();
+            nsf_put(arch, &mut regs, a, av, in32);
+            if two {
+                nsf_put(arch, &mut regs, b, bv, in32);
+            }
+            var st: NselM = NselM_new(code.len());
+            var err: str = nsel_exec_m(arch, &code, &mut regs, &mut st);
+            if err != "" {
+                return nsf_name(op, imm, w) + ": " + err;
+            }
+            var got: i64 = 0;
+            if fres {
+                got = nsf_get(arch, &regs, d, is32);
+            } else {
+                got = regs.get(d);
+            }
+            var same: bool = got == want;
+            if fres && !same {
+                // any NaN is the NaN (the payload is the target's)
+                if is32 {
+                    same = nsf_isnan32(want) && nsf_isnan32(got) && (d >= 32 || nsel_shr(got, 32) == 0);
+                } else {
+                    same = nsf_isnan(want) && nsf_isnan(got);
+                }
+            }
+            if !same {
+                return nsf_name(op, imm, w) + ": got " + int_to_str(got) + ", want " + int_to_str(want) + nsel_ctx(d, a, b, av, bv);
+            }
+            if a != d && nsf_get(arch, &regs, a, in32) != av {
+                return nsf_name(op, imm, w) + ": changed its first input register" + nsel_ctx(d, a, b, av, bv);
+            }
+            if two && b != d && b != a && nsf_get(arch, &regs, b, in32) != bv {
+                return nsf_name(op, imm, w) + ": changed its second input register" + nsel_ctx(d, a, b, av, bv);
+            }
+        }
+        k = k + 1;
+    }
+    return "";
+}
+
+/// RL6: run memory case `code`: a load (store false) of `size` bytes
+/// (signed: sign-extended) into r, or a store of r, at [base + (idx << sh)
+/// + disp] (idx -1: none; r, base, idx may be float registers 32 + f or,
+/// on AArch64, 31: sp as the base, xzr as the index or value). Several
+/// base, index and stored values; the memory starts with a known pattern.
+/// sp: the stack pointer register (it holds the base when base is it).
+@wrapping
+pub fn nat_sel_eval_mem(arch: i64, code: Vec<i64>, store: bool, r: i64, base: i64, idx: i64, sh: i64, disp: i64, size: i64, signed: bool) -> str {
+    var what: str = "MO_LOAD";
+    if store {
+        what = "MO_STORE";
+    }
+    what = what + " (" + int_to_str(size) + " bytes";
+    if signed && !store {
+        what = what + " signed";
+    }
+    what = what + ", r " + int_to_str(r) + " base " + int_to_str(base) + " index " + int_to_str(idx) + " << " + int_to_str(sh) + " disp " + int_to_str(disp) + ")";
+    var bases: Vec<i64> = Vec::new();
+    bases.push(0x10000000);
+    bases.push(0x7FFF0000F008);
+    var ixs: Vec<i64> = Vec::new();
+    ixs.push(0);
+    if idx >= 0 {
+        ixs.push(1);
+        ixs.push(7);
+        ixs.push(0 - 3);
+        ixs.push(1000);
+    }
+    // a store's values; a load's memory: the address pattern, then every
+    // byte 0x80, 0x7F, 0xFF (sign bits set and clear)
+    var vs: Vec<i64> = Vec::new();
+    if store {
+        vs.push(0x1122334455667788);
+        vs.push(0 - 1);
+        vs.push(0x80);
+        vs.push(0 - 9151314442816847872);
+    } else {
+        vs.push(0 - 1);
+        vs.push(0x80);
+        vs.push(0x7F);
+        vs.push(0xFF);
+    }
+    var a64_zr_ix: bool = arch == NAT_A64 && idx == 31;
+    var a64_zr_v: bool = arch == NAT_A64 && r == 31;
+    var bi: i64 = 0;
+    while bi < bases.len() {
+        var ii: i64 = 0;
+        while ii < ixs.len() {
+            var vi: i64 = 0;
+            while vi < vs.len() {
+                var bv: i64 = bases.get(bi);
+                var iv: i64 = ixs.get(ii);
+                var vv: i64 = vs.get(vi);
+                var regs: Vec<i64> = nsel_regs64();
+                if idx >= 0 && idx != base {
+                    regs.set(idx, iv);
+                }
+                regs.set(base, bv);
+                if store && r != base && r != idx {
+                    regs.set(r, vv);
+                }
+                // what the registers hold when the code runs
+                var ieff: i64 = 0;
+                if idx >= 0 {
+                    ieff = regs.get(idx);
+                    if a64_zr_ix {
+                        ieff = 0;
+                    }
+                }
+                var vstore: i64 = regs.get(r);
+                if a64_zr_v {
+                    vstore = 0;
+                }
+                var ea: i64 = regs.get(base) + (ieff << sh) + disp;
+                var bsave: i64 = regs.get(base);
+                var isave: i64 = 0;
+                if idx >= 0 {
+                    isave = regs.get(idx);
+                }
+                var st: NselM = NselM_new(code.len());
+                if !store {
+                    st.fill = vv;
+                }
+                var err: str = nsel_exec_m(arch, &code, &mut regs, &mut st);
+                if err != "" {
+                    return what + ": " + err;
+                }
+                if store {
+                    var wi: i64 = 0;
+                    while wi < st.wa.len() {
+                        var wa: i64 = st.wa.get(wi);
+                        if wa < ea || wa >= ea + size {
+                            return what + ": wrote byte " + int_to_str(wa - ea) + " from the address (base " + int_to_str(bsave) + ", index " + int_to_str(ieff) + ")";
+                        }
+                        wi = wi + 1;
+                    }
+                    var got: i64 = nsel_mem_rd(&st, ea, size);
+                    var want: i64 = nsel_ext_sz(vstore, size, false);
+                    if got != want || st.wa.len() == 0 {
+                        return what + ": memory holds " + int_to_str(got) + ", want " + int_to_str(want);
+                    }
+                    if r != base && r != idx && !a64_zr_v && regs.get(r) != vstore {
+                        return what + ": changed the stored register";
+                    }
+                } else {
+                    if st.wa.len() != 0 {
+                        return what + ": a load wrote memory";
+                    }
+                    var want2: i64 = nsel_ext_sz(nsel_mem_rd(&st, ea, size), size, signed && r < 32);
+                    var got2: i64 = regs.get(r);
+                    if r >= 32 {
+                        got2 = nsf_get(arch, &regs, r, size == 4);
+                    }
+                    if got2 != want2 {
+                        return what + ": got " + int_to_str(got2) + ", want " + int_to_str(want2) + " (base " + int_to_str(bsave) + ", index " + int_to_str(ieff) + ")";
+                    }
+                }
+                if base != r || store {
+                    if regs.get(base) != bsave {
+                        return what + ": changed the base register";
+                    }
+                }
+                if idx >= 0 && (idx != r || store) && regs.get(idx) != isave {
+                    return what + ": changed the index register";
+                }
+                vi = vi + 1;
+            }
+            ii = ii + 1;
+        }
+        bi = bi + 1;
+    }
+    return "";
+}
+
+/// RL6: run branch case `code`: kind NSEL_BRCC (a i1 b, i1 a compare
+/// kind; b may be the zero register zr), NSEL_BNEZ / NSEL_BEQZ (a), or
+/// NSEL_TBNZ (bit i1 of a set, i2 = 0, or clear, i2 = 1). The branch's
+/// fall-through is at byte ft and its target at byte tk (> ft): every run
+/// must end at the one the condition picks.
+@wrapping
+pub fn nat_sel_eval_branch(arch: i64, code: Vec<i64>, ft: i64, tk: i64, kind: i64, a: i64, b: i64, i1: i64, i2: i64, zr: i64) -> str {
+    var what: str = "MO_BRCC (" + int_to_str(i1) + ")";
+    if kind == NSEL_BNEZ {
+        what = "MO_BNEZ";
+    } else if kind == NSEL_BEQZ {
+        what = "MO_BEQZ";
+    } else if kind == NSEL_TBNZ {
+        what = "MO_TBNZ (bit " + int_to_str(i1) + ", clear " + int_to_str(i2) + ")";
+    }
+    var vals: Vec<i64> = nsel_values();
+    var pa: Vec<i64> = Vec::new();
+    var pb: Vec<i64> = Vec::new();
+    nsel_pairs(&vals, 18, &mut pa, &mut pb);
+    var k: i64 = 0;
+    while k < pa.len() {
+        var av: i64 = pa.get(k);
+        var bv: i64 = pb.get(k);
+        if a == b {
+            bv = av;
+        }
+        if b == zr {
+            bv = 0;
+        }
+        var regs: Vec<i64> = nsel_regs64();
+        regs.set(a, av);
+        if kind == NSEL_BRCC && b != zr {
+            regs.set(b, bv);
+        }
+        var st: NselM = NselM_new(ft);
+        var err: str = nsel_exec_m(arch, &code, &mut regs, &mut st);
+        if err != "" {
+            return what + ": " + err;
+        }
+        if st.call_at >= 0 {
+            return what + ": a call";
+        }
+        var want: bool = false;
+        if kind == NSEL_BRCC {
+            want = nat_sel_ref(NSEL_SETCC, i1, av, bv) == 1;
+        } else if kind == NSEL_BNEZ {
+            want = av != 0;
+        } else if kind == NSEL_BEQZ {
+            want = av == 0;
+        } else {
+            want = (nsel_shr(av, i1) & 1) == 1;
+            if i2 != 0 {
+                want = !want;
+            }
+        }
+        var taken: bool = st.pc == tk;
+        if st.pc != tk && st.pc != ft {
+            return what + ": the run ended at byte " + int_to_str(st.pc) + " (the fall-through is " + int_to_str(ft) + ", the target " + int_to_str(tk) + ")" + nsel_ctx(0, a, b, av, bv);
+        }
+        if taken != want {
+            var tw: str = "taken";
+            if !want {
+                tw = "not taken";
+            }
+            return what + ": must be " + tw + nsel_ctx(0, a, b, av, bv);
+        }
+        if regs.get(a) != av {
+            return what + ": changed its register" + nsel_ctx(0, a, b, av, bv);
+        }
+        if kind == NSEL_BRCC && b != zr && regs.get(b) != bv {
+            return what + ": changed its second register" + nsel_ctx(0, a, b, av, bv);
+        }
+        k = k + 1;
+    }
+    return "";
+}
+
+/// RL6: run call case `code` (argument setup, then the call) from the
+/// registers init_r = init_v (the rest a pattern; sp = spv): it must stop
+/// at a call to byte `target` with each want_r register holding its
+/// want_v value and the k-th outgoing stack argument, the 8 bytes at
+/// spv + 8k, holding want_s[k]; sp unchanged.
+@wrapping
+pub fn nat_sel_eval_call(arch: i64, code: Vec<i64>, init_r: Vec<i64>, init_v: Vec<i64>, want_r: Vec<i64>, want_v: Vec<i64>, want_s: Vec<i64>, sp: i64, spv: i64, target: i64) -> str {
+    var regs: Vec<i64> = nsel_regs64();
+    var i: i64 = 0;
+    while i < init_r.len() {
+        regs.set(init_r.get(i), init_v.get(i));
+        i = i + 1;
+    }
+    regs.set(sp, spv);
+    var st: NselM = NselM_new(code.len());
+    var err: str = nsel_exec_m(arch, &code, &mut regs, &mut st);
+    if err != "" {
+        return "call: " + err;
+    }
+    if st.call_at < 0 {
+        return "call: the run reached no call";
+    }
+    if st.call_to != target {
+        return "call: to byte " + int_to_str(st.call_to) + ", want " + int_to_str(target);
+    }
+    if st.call_regs.get(sp) != spv {
+        return "call: the stack pointer moved";
+    }
+    i = 0;
+    while i < want_r.len() {
+        if st.call_regs.get(want_r.get(i)) != want_v.get(i) {
+            return "call: argument " + int_to_str(i) + " in register " + int_to_str(want_r.get(i)) + " is " + int_to_str(st.call_regs.get(want_r.get(i))) + ", want " + int_to_str(want_v.get(i));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < want_s.len() {
+        var sv: i64 = nsel_mem_rd(&st, spv + 8 * i, 8);
+        if sv != want_s.get(i) {
+            return "call: stack argument " + int_to_str(i) + " is " + int_to_str(sv) + ", want " + int_to_str(want_s.get(i));
+        }
+        i = i + 1;
+    }
+    return "";
+}

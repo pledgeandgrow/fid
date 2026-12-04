@@ -35,6 +35,51 @@ The `--no-pass=a,b` flag (or `--no-pass a,b`; `compiler/checks.fd`
 the mid-end's, the rules' (`ru_on`) and the e-graph's (`eg_on`). nat_ir's
 own `ng_on` reads `FID_NAT_OFF` only.
 
+## Pass pairs against the expected output (OM130)
+
+`scripts/pass-pairs.py` (Python, standard library only) tests how the
+mid-end's passes depend on each other. Where `pass-matrix.sh` compares a
+build with one switch off against the build with all on, this script
+compares every build with the program's own `// Expected output:` block
+(and `// Expected exit: N`), the same comparison as `cross-test.sh`. Its
+rounds: `base` (all as shipped), `singles` (each default-on pass off),
+`pairs` (two passes that feed each other both off: inline and sccp, gvn
+and licm, dse and promote, iv and unroll, ... the list and why each pair
+is in it are at the top of the script) and `on` (each opt-in pass of
+`FID_IROPT_ON` alone and with each of its partners off, e.g. rotate with
+licm, loops or version off). The compiler has no switch for the order of
+its passes, so order is exercised by taking out what runs between two
+passes and by putting opt-in passes into the pipeline. The pass lists come
+from the compiler's source (`iro_pass_on`, `ime_on`, `IME_DEFAULT_ON`), so
+a new pass is in the singles round at once.
+
+    FID=release/fid.exe python scripts/pass-pairs.py              # default corpus, emit
+    BACKEND=nat JOBS=2 LIMIT=10 python scripts/pass-pairs.py
+    PAIRS="gvn,licm +ipcp,inline" ROUNDS="pairs" python scripts/pass-pairs.py tests/midend/licm.fd
+    python scripts/pass-pairs.py --dry-run                         # the plan; nothing runs
+
+The corpus is `tests/midend/*.fd` and 35 programs of `tests/bootstrap`
+(loops, both inliners, closures, floats, strings, struct and enum
+payloads, tail calls), or the files given. `BACKEND=emit|nat|ccompile|run`
+(ccompile sets `FID_C_IROPT=1`, without which the C path runs no IR
+optimizer; `run` has none, so only the base round runs there).
+`PAIRS`, `ON`, `SINGLES` replace a round's list (a word is a comma list of
+passes off; `+name` turns one on); `ON_PARTNERS=all` pairs every opt-in
+pass with every default-on pass; `ROUNDS`, `JOBS`, `LIMIT`, `TIMEOUT`,
+`EMIT_ARGS`, `RUNNER` (e.g. a qemu for `EMIT_ARGS="--target
+aarch64-linux"`), `KNOWN` (expected failures, `<config> <program>` per
+line, `*` for any config). A pass name the compiler does not read, or an
+opt-in pass named as off, is a usage error (exit 2), since it would test
+nothing. Results: `build/pass-pairs/<backend>/results.tsv` (a row per
+run), `matrix.tsv` (program x configuration verdicts), `summary.txt` (a
+line per configuration; a failing pair whose passes each pass alone is
+marked "pair only") and the output of every failing run under `out/`. A
+program that fails with every pass on is reported once (`base`) and not
+again for each configuration failing the same way. Exit status 1 on any
+other difference. The default plan is about 110 configurations x 51
+programs (some 5,600 builds): use `LIMIT`, `ROUNDS` or a file list for a
+quick run.
+
 ## Language checks
 
 These turn off a check of the front end for one build, to compare against
@@ -43,6 +88,8 @@ or to work around it; every backend reads them (they act before lowering).
 | Switch | What it turns off |
 |---|---|
 | `FID_ENSURE_OFF=1` | the run-time checks of `given` conditions on entry (CN50) and of `ensure` conditions at each return (CN49, parser.fd `pd_ensure_off`) |
+| `FID_UPSERT_OFF=1` | FC119 (Dec 4, every backend): `m.insert(k, m.get_or(k, d) <op> x)` (op + - * & \| ^, i64 values, string or integer keys, key/default/operand only reading) is lowered as written again, two probes. By default lower.fd `Lowerer_fc119_upsert` calls core's `HashMap_upsert_slot[_i](m, k)` once and writes the value word in place; the statement as written runs only when the key is absent (`m.insert(k, d <op> x)`) or the map cannot be written in place. Part of the IR cache key. tests/tooling/fc119-upsert-ir-check.sh |
+| `FID_SCOPE_EXEC_OFF=1` | FC35 (Dec 4): a `spawn f(x)` inside a `spawn scope { }` of the same function starts with `p_thread_spawn` again. By default lower.fd `Lowerer_spawn_call_ex` emits `p_executor_spawn(exec, ..)` with the scope's executor, and the C runtime's scope end (`__p_ft_scan`) and the interpreter's (`p_executor_run_all`) join that executor's tasks (and, in C, the threads the scope's own thread started), not threads other threads started meanwhile. The C runtime's side has no switch. Part of the IR cache key. tests/bootstrap/test_fc35_scope_own_tasks.fd |
 | `FID_OWN_MOVE_OFF=1` | EV8: `x = f(x)` calls an owned variant of f that adopts the caller's owner (lower.fd `lw_own_variants`); off: the plain call, which copies the buffer the first time f changes it |
 | `FID_TC_LOOSE=1` | CN43/CN46: type parameters, associated types and `dyn` of another trait are compatible with anything again, as before Nov 29 (typechecker.fd `tc_strict_generics`) |
 | `FID_UNSAFE_COMPILER=0` | CN55: the compiler's own modules (`compiler::*`) are exempt from the `unsafe` rule again, as before Dec 1 (typechecker.fd `tc_unsafe_compiler_mode`). `FID_UNSAFE_COMPILER=2` is the other way: in those modules an i64 no longer becomes a str without a cast either (the compiler's old "a str is a word" conversion), to count the sites that do it |
@@ -72,6 +119,8 @@ or to work around it; every backend reads them (they act before lowering).
 | `FID_IROPT_OFF=guardcall` | calls with no effect but a panic moved out of loops by the licmguard guard (OP25, iropt_me.fd ime_guard_moves) |
 | `FID_IROPT_OFF=nowritecall` | memory facts kept across calls that write nothing (OP25, LF5/LF6, iropt_me.fd ime_writes) |
 | `FID_IROPT_OFF=dse` | dead-store elimination (OP8: on by default since Nov 15; opt-in through FID_IROPT_ON before) |
+| `FID_IROPT_OFF=dalloca` | OM134 (Dec 4): stack slots nothing uses after promote, dse and dce are deleted (not those @zeroize, @persist or a scope-end drop names, nor, under `-g`, a named local); on by default, counted as "dead allocas" under FID_IROPT_STATS=1 |
+| `FID_IROPT_OFF=tagcse` | OM150 (Dec 4): an enum's tag word (an i64 load at field 0) loaded again in a block the first load dominates (the else chain of a match, `if let` chains, a match nested in an arm, a later match of the same value) reuses the first load when no store, struct copy or call on any path between them may write it (iropt_me.fd `ime_tag_cse`, after gvn); on by default, "iropt: tagcse N tag loads removed" under FID_IROPT_STATS=1 |
 | `FID_IROPT_OFF=deadf` | dead functions removed after the mid-end when the module has a main (roots: main and `p_*` only; on by default, opt-in through FID_IROPT_ON before; tests/tooling/wp-defaults-check.sh runs the suite both ways) |
 | `FID_IROPT_OFF=envtrim` | unused closure-environment parameters removed (WP7; changes calling conventions; on by default since Nov 17, opt-in through FID_IROPT_ON before) |
 | `FID_IROPT_OFF=spec` | functions with mixed constant/varying parameters cloned per hot constant (WP14, `iro_call_weights`; each clone checked by `tv_spec_witness` under `--validate`; on by default since Nov 17, opt-in through FID_IROPT_ON before) |
@@ -130,9 +179,9 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 
 | Switch | What turns off |
 |--------|----------------|
-| `FID_NAT_OFF=mir` | the recorded machine IR and its allocator: the direct emission path of before |
 | `FID_NAT_OFF=promote` | locals kept in registers (they stay in frame slots) |
 | `FID_NAT_OFF=ipra` | interprocedural clobber sets: every call clobbers every caller-saved register |
+| `FID_NAT_OFF=cloclobber` | FC7: a closure call (`CallPtr` through word 0 of an environment whose function is known) takes the union clobber mask of its possible targets; off: every closure call clobbers every caller-saved register (`ng_clo_set_id`, `ng_clo_set_mask`) |
 | `FID_NAT_OFF=fold` | identical-function folding |
 | `FID_NAT_OFF=hint` | move-coalescing hints to the allocator |
 | `FID_NAT_OFF=coalesce` | copies between virtual registers merged |
@@ -237,6 +286,7 @@ macOS targets and `--nat` Windows) and by the rule passes it runs
 | `FID_NAT_OFF=dbginl` | a debug build's inlined calls on the machine layer (BG243): the line rows of an inlined body and its DW_TAG_inlined_subroutine entries, as `FID_PE_OFF=dbginl` on pe_ir; off: none |
 | `FID_NAT_OFF=unwind` | `--nat` Windows: .pdata / .xdata, the exception directory debuggers, profilers and the dispatcher walk (DB6) |
 | `FID_NAT_OFF=wxsplit` | Linux: the data on pages of its own (read/execute .text, read/write .data) instead of one RWX segment |
+| `FID_NAT_OFF=aslr` | FC95 (Dec 4, written, not yet run): `--nat` Windows images with a base relocation table (a DIR64 entry per NATFIX_ABS64 word, at the end of .data, directory 5), DYNAMIC_BASE and HIGH_ENTROPY_VA, RELOCS_STRIPPED dropped (nat_obj.fd `nat_pe_aslr`); off: the fixed base 0x400000, as before. Checked by `tests/nattools/fc95_aslr_check.sh` |
 | `FID_NAT_OFF=ldyn` | C functions imported through the dynamic linker (TG15: ELF dynamic section, dyld GOT slots, `--nat` Windows IAT) |
 | `FID_NAT_OFF=pie` | a position-independent Linux executable (TG14); wins over `--pie` and `FID_NAT_ON=pie` |
 | `FID_NAT_OFF=rvc` | RISC-V 2-byte instructions (TG9/TG19; on by default with every `--cpu` but `rv64g`) |
@@ -262,6 +312,9 @@ its per-function cache key):
 | `FID_PE_OFF=cswap` | a constant left operand moved right (`5 < x` as `x > 5`, D13) |
 | `FID_PE_OFF=asm` | `asm!` templates run in a process (LG13; off: every `asm!` gives 0) |
 | `FID_PE_OFF=wipe` | clearing the frame and scratch registers of a function holding secrets (LF20) |
+| `FID_PE_NX=0` | FC95 (Dec 4): pe_ir's PE header without NX_COMPAT and TERMINAL_SERVER_AWARE (0x8100, as nat_ir's `--nat` PE); DYNAMIC_BASE and HIGH_ENTROPY_VA follow `FID_PE_OFF=aslr` |
+| `FID_PE_OFF=aslr` | FC95 (Dec 4, written, not yet run): a base relocation table at the end of .rdata (directory 5; a DIR64 entry for each str-literal global slot and each nat_fn_names / nat_fn_table word), DYNAMIC_BASE and HIGH_ENTROPY_VA (0x8160), so the image loads at a random base; off: no table, the fixed base 0x140000000, as before. `FID_PE_ASLR_STATS=1` prints the count. Checked by `tests/nattools/fc95_aslr_check.sh` |
+| `FID_PE_OFF=relax` | FC100 (Dec 4, written, not yet run): branch relaxation, `jmp`/`jcc` rel8 (EB/7x d8) where a function's jump reaches its target inside the function, to a fixed point (`PeirEnc_relax`, `PeirGen_relax_fn`; not in bare images, `-g` functions or functions with `asm!`); off: every label jump rel32, as before. `FID_PE_RELAX_STATS=1`: a line per function. Checked by `tests/nattools/fc100_relax_check.sh` |
 | `FID_PE_OFF=tail` | sibling tail calls (OP13) |
 | `FID_PE_OFF=layout` | block layout with cold blocks last (OP15) |
 | `FID_PE_OFF=dbgvars` | variables, types and frames in the debug information (N9; line tables and functions stay) |
@@ -269,6 +322,7 @@ its per-function cache key):
 | `FID_PE_OFF=sqrt` | CN23: the C library's `sqrt` of an f64 (math_sqrt) as the `sqrtsd` instruction (`peir_is_c_sqrt`); off: the call through the msvcrt thunk. Test: test_cn23_sqrt_inline.fd |
 | `FID_PE_OFF=deadalloca` | CN22: an `Alloca` no instruction reads (its loads and stores promoted) gets no address in its slot; off: `lea` + store as before |
 | `FID_PE_OFF=blklabels` | FC101: block labels in a per-function vector indexed by block id; off: the old module-wide map keyed "func:block" (same image, to compare time against) |
+| `FID_PE_OFF=impprune` | FC107: only the kernel32/msvcrt names the code reads an IAT slot of are imported (`PeirRdata_used_slots`; one descriptor per run of used slots); off: all 141 names, one descriptor per DLL. Checked by `tests/nattools/fc107_pe_imports_check.py` |
 
 ## Opt-in parts of the backend
 
@@ -372,6 +426,9 @@ not check them (Nov 21):
 | `FID_IROPT_OFF` | `cfgcache` | the cached CFG, dominator and loop trees and use lists (OP3) |
 | `FID_IROPT_OFF` | `readcse`, `egplace` | the same as in `FID_NAT_OFF` (rules.fd, egraph.fd) |
 | `FID_IROPT_OFF` | `paramrange` | parameters start at the ranges every call gives them (LF10) |
+| `FID_IROPT_OFF` | `prmfast` | FC120 (Dec 4): paramrange's shortcuts (checks.fd `peir_note_param_ranges`): round 2 replays round 1's result for a function whose range analysis cannot change, a caller whose calls reach only parameters already at [MIN, MAX] is not analysed, the range switches are read once per batch. Off: every caller analysed in both rounds, as before. The facts, and so the image, are the same either way (tests/tooling/fc120-paramrange-check.sh) |
+| `FID_IROPT_OFF` | `rangerows` | FC120 (Dec 4): the range analysis makes its per-value id lists (`vzero_stores`, `vpushes`, `vbad`) on first use; off: nvals empty lists up front, as before. Same result |
+| `FID_IROPT_OFF` | `vsafecall` | FC116 (Dec 4): a call to a function that writes only its own locals and calls only such functions or Vec-length-keeping builtins (checks.fd `peir_note_vec_safe`, computed at the end of iropt and by `fid explain`) does not end a counted loop's bounds proof (`peir_may_shorten`) |
 | `FID_NAT_OFF` | `egskel` (`FID_NAT_OFF=egskel`) | the e-graph's side-effect skeleton (ME7, opt-in) |
 | `FID_NAT_OFF` | `declline` | DB2: a function's declaration line is its `fn` line in the debug info (nat_enc.fd); off: the first row's line |
 | `FID_NAT_OFF` | `ehframe` | DB6: `.eh_frame` and `.eh_frame_hdr` in Linux images (nat_enc.fd) |
@@ -394,16 +451,40 @@ Other run-time switches:
 | `FID_PE_CT_OFF=1` | pe_ir's machine-code `@constant_time` check off |
 | `FID_C_CT_OFF=1` | the C path's `@constant_time` check off (LF18) |
 | `FID_C_LT_OFF=1` | the C path writes no call-site rows (`P_L`, section `__p_lt`; CN73): a panic's trace shows each frame with its file only, the place keeps its line |
-| `FID_C_PRUNE=0` | the C backend emits every lowered function, global, struct and extern again (OM31–OM40). `FID_C_REACH=0` and `FID_LOWER_ALL=1` select the same conservative fallback; `FID_C_PRUNE_DIAG=1` prints the live/total function count |
+| `FID_C_GC=0` | OM52/OM53 (Dec 4): `ccompile` asks for no section garbage collection unless `--size` does, as before. By default ELF targets (linux, freebsd, openbsd, android) and Windows through zig cc or clang compile with `-ffunction-sections -fdata-sections` and link with `-Wl,--gc-sections` (clang with Microsoft's linker: `-Wl,/OPT:REF`); cl gets `/Gy /Gw` (OM54; with `-g` the link adds `/OPT:REF`, which `/DEBUG` turns off), macOS `-Wl,-dead_strip` (OM55) and WASI `-Wl,--gc-sections` (OM56); tcc and MinGW gcc (GNU ld for PE) get none. `-v` prints the decision (`section GC: ...`). Not `--lib` builds. tests/tooling/om52-section-gc-check.sh |
+| `FID_C_PRUNE=0` | the C backend emits every lowered function, global, struct and extern again (OM31–OM40). `FID_C_REACH=0` and `FID_LOWER_ALL=1` select the same conservative fallback; `FID_C_PRUNE_DIAG=1` prints the live/total function count and (OM39, Dec 4) one `[c-prune] dropped: <name>` line per function left out |
+| `FID_C_REGISTER_ALL=1` | OM31 (Dec 4): the forced dynamic-registration mode: every function stays and is registered by name (p_thread_register), for a program that builds function names at run time |
+| `FID_C_INIT_ROOTS=all` | OM109 (Dec 4): every global initializer roots the functions it names, as before; by default only the initializers of globals that survive (kept as observable, or used by a live function) do |
+| `FID_INIT_PRUNE=0` | OM108 (Dec 4, every backend): every global initializer runs at startup again. By default the lowering (lower.fd `lw_ginit_candidate`) does not run the initializer of a global nothing in the program names (reach.fd `reach_program_mentions`: identifiers, calls, strings, assignment targets, inline assembly words) when it is not `pub` or thread-local, its type is a word and the initializer only allocates and cannot panic (literals, names, struct/tuple/array/enum literals, `Vec::new()`, `HashMap::new()`, string concatenation); the global keeps its zero. `FID_LOWER_ALL=1` does the same as `=0`; both are in the IR cache key |
+| `FID_C_PRUNE_DROP=<name>[,<name>]` | OM114 (Dec 4), a test hook: takes live functions out of the C live set, so the compiler's missing-callee check fires: "C pruning left out `f`, which `g` reaches by a call edge ... FID_C_PRUNE=0 ..." before any C compiler runs (edge kinds: call, fnref, string, dyn, runtime, callback, export) |
 | `FID_RC_SLOTS_OFF=1` | lower.fd: copies into parameter slots stay counted (LF15, to compare) |
 | `FID_MONO_SHARE_OFF=1` | generic instances keyed by their spelled types, not shared (mono.fd) |
 | `FID_PE_PRUNE=0` | `emit` keeps every function before pe_ir or nat_ir (PE88) |
+| `FID_C_IROPT=1` (or `ccompile --iropt`) | OM21: `ccompile`/`dump-c` run the mid-end (`iropt_native`, with its `FID_IROPT_OFF`/`ON`, `FID_IROPT_STATS` and an `iropt` row under `--time`) on the lowered module before C generation (compiler.fd `c_iropt_on`). Off by default: the C is unchanged. Part of the IR cache key and of the FC21 stamp |
+| `FID_C_OFF=decls` | OM42 (Dec 4): the C declares every runtime function again. By default a one-line prototype of the "Runtime function declarations" section is left out when nothing else in the C names it (codegen_c.fd `cg_om42_prune_decls`; never under `-g` or `--inc`, nor for C over 64 MB). `FID_C_OFF` takes a comma list (`decls,boolcanon`; `all`: every one), is read once per process and is part of the build-cache key |
+| `FID_C_OFF=profsampler` | OM78 (Dec 4): the `fid profile` sampler (the `#ifdef P_PROFILE` text) is written into every C again; by default only a `ccompile --profile` build has it (`cg_om78_sampler_on`). The `__p_prof_anchor` of `fid profile --pid` is not this switch's: it stays in every build but `--size` (OM48) |
+| `FID_C_OFF=jumpthread` | OM65 (Dec 4): jumps and branches go to their written target again. By default a jump or branch to an empty block, or to one holding only a jump, goes straight to where that leads (codegen_c.fd `cg_thread_build`/`cg_thread`, at most 8 steps); the fix that a branch with both ways to one block jumps there is not under the switch |
+| `FID_C_OFF=boolcanon` | OM171 (Dec 4): the bool-to-bool conversions are written again (`(bool)v` of a bool into a bool slot, of a bool function's result, a Bool-to-Bool BitCast, `(bool)(w != 0)`); the invariant they break nothing of is in codegen_c.fd "OM171: the bool invariant" |
 
 ## Checks, not optimizations
 
 | Variable | What it does |
 |----------|--------------|
 | `FID_VERIFY=1` | the IR verifier after each mid-end stage (`irverify.fd`), the MIR verifier and the register-allocation checker (`nat_ir.fd` `ng_mir_verify`, `ng_mir_check`), and the instruction-selection check (RL6: `nat_sel_check`, each integer MIR operation's selected code run on edge and random values by `nat_enc.fd`'s evaluator) |
+| `FID_VERIFY=each` | everything `FID_VERIFY=1` does, and the IR verifier after every iropt pass that ran (FC24, iropt.fd `iro_verify_each`): the first pass whose result is malformed is named and the build stops (exit 1). `FID_VERIFY=1` (or `each`) also verifies the C path's module after lowering and, under `FID_C_IROPT=1`, after iropt (compiler.fd) |
+| `FID_VERIFY_INJECT=<pass>` | FC24 test hook, read only under `FID_VERIFY=each` (iropt.fd `iro_inject_bad`): the first function the per-function pass `<pass>` leaves gets a bad rewrite, so the verifier must stop the build naming `<pass>` (tests/tooling/fc24-verify-inject-check.sh). Never set in a real build |
+| `FID_IROPT_STATS=order` | OM121 (Dec 4): the iropt statistics list the passes in the order they first ran, with how many times each ran (iropt.fd `iro_stats_order`) |
+| `FID_ITASK_QUIET=1` | FC74 (Dec 4): no note on stderr when the interpreter runs tasks eagerly (interp.fd `itask_eager_warn`) |
+| `FID_C_DEF_DROP=<names>` | OM119 (Dec 4), a test hook: leaves those functions' definitions out of the C so the drift check (`cg_om119_check`) fires with `#error` |
+| `--fid-opt off\|fast\|size\|aggressive` | OM82 (Dec 4): the Fides optimization level of `ccompile`/`dump-c`; `off` keeps every function in the C (as `FID_C_PRUNE=0`) |
+| `FID_PE_RULES=1` | FC114 (Dec 4): the rewrite rules and the e-graph also run on the default Windows `emit` (pe_ir), after iropt. Off by default; part of the build key |
+| `FID_C_RT_ROOTS=all` | OM15 (Dec 4): `HashMap_to_str`/`HashMap_new` are C roots in every program, not only one whose live graph touches a map |
+| `FID_C_STR_ROOTS=all` | OM16 (Dec 4): every string constant in live code roots the function of the same name, as before; by default only a program that can look a function up by name (spawn/executor/dl/reflect builtins, `fides_call`, an indirect call) roots them |
+| `FID_C_WO_GLOBALS=0` | OM106 (Dec 4): a scalar global live code only stores to stays in the C (by default it leaves it, its stores with it) |
+| `FID_C_DYN_ALL=1` | OM17 (Dec 4): a dyn call `.m()` keeps every function whose name ends in `_m` live on the C path, as before; by default only `<T>_m` for the dyn types T (a trait impl's type or a MakeDyn's, `cg_collect_dyn_types`), the only names DynCall's dispatch compares a receiver with |
+| `FID_IROCACHE_PRM=0` | FC113 (Dec 4): the IR optimizer's memo (CS6) is off whenever paramrange is on, as before; by default it runs with paramrange, its key holding each closure member's LF10 parameter and return ranges (checks.fd `peir_prm_facts`). Output unchanged either way; FID_IROCACHE_VERIFY=1 compares a hit with the passes' result |
+| `FID_C_LINE_ALL=1` | OM72/OM73 (Dec 4): under -g the C stores the line at every source-line change and every function pushes its logical frame (no deferral, no frameless functions) |
+| `--panic full\|compact\|minimal` | OM75 (Dec 4): how much a `ccompile` program's panic prints; compact drops call-site line rows, minimal drops the frames (P_PANIC_MINIMAL) |
 | `FID_NAT_DUMP=<function>` | prints that function's machine IR after selection, after each MIR pass and after allocation (`*`: every function; `fid explain --stages` sets it too, DB7) |
 | `FID_RULE_STATS=1` | how often each rule fired |
 | `FID_VALIDATE=1` (or `--validate`) | translation validation (RL5/VF6, `compiler/tv.fd`): each iropt pass that changes a function, and the SSA round trip, is checked against the function before it; a rejected result is undone and reported on stderr (`tv: ...`) |
@@ -417,6 +498,10 @@ Other run-time switches:
 | `FID_CT_FALLBACK=1` | fatal comptime errors: a `comptime` that cannot be evaluated warns and runs when the program does, as before the hardening (reference.md §4.11, `s4_11_fallback_env_runs.fd`) |
 | `FID_CT_FUEL=N` | the comptime fuel budget (100 million steps by default; `<1` means a billion): the total work one evaluation pass may do, so a runaway comptime is an error, never a hang |
 | `FID_LOWER_ALL=1` | `emit` lowering only what `compiler/reach.fd` finds reachable |
+| `FID_REACH_ANN_ALL=1` | FC15: reach roots only functions with an entry-like annotation (`rc_entry_annotations`); on: every annotated function is a root, as before Dec 4 |
+| `FID_REACH_WHY=1` | (diagnostic, changes nothing) reach prints each non-core root and the name that keeps each other function |
+| `FID_PE88_LIST=1` | (diagnostic, changes nothing) the pe88 prune prints each function it drops; `lower` declares every function, so this lists declarations as well as lowered bodies |
+| `FID_LSP_CACHE=0` | FC132 (Dec 4): the language server's kept program per document (lsp.fd `lsp_program_entry`): with it, completion, hover, rename, signatureHelp, codeAction and the diagnostics reuse the last build while the document's text and the files that build loaded (time of last write and size) are unchanged, and the workspace's file texts and directory listings are kept by time of last write (`lsp_file_text`, `lsp_dir_list`); `0` or `off`: every request builds and reads again, as before. `$/fid/stats` answers the counts; scripts/tl/lsp_fc132_cache.py compares the two |
 | `FID_PARSE_AHEAD=off` | with `FID_PAR=N`: the parse ahead of the import closure in N threads (SP9, compiler.fd pp_parse_ahead); the closure is still lexed ahead. `FID_PP_VERIFY=1` keeps the parse ahead but has the import loop parse every module itself too, keep its own parse and report each one it would have taken that differs (`[pp] verify:`; the `--time` row counts them) |
 
 ## Switches that need a rebuilt compiler

@@ -1,0 +1,44 @@
+// compiler-roadmap CN91: module derive_json called directly (the compiler
+// adds it to a program that derives Deserialize; no test imported it):
+// value scanning, the typed readers, string unescaping and the error text.
+//
+// Expected output:
+// ws 2 end 5 15
+// find 7 -1 nested -1
+// raw [1, 2] | {"k": 1} | ""
+// int 7 -3 0
+// float 15 0
+// bool true false
+// number true true false false
+// str ab 4 | q"t | 2
+// utf8 1 2 3
+// obj "" | not a JSON object | not a JSON object
+// need "" | missing key 'zz' | key 'name' is not a number | key 'id' is not true or false | key 'id' is not a string | key 'id' is not an object | first
+// nest "" | key 'in': missing key 'x' | first
+use derive_json;
+
+fn cn91_b(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn main() -> i64 {
+    val j: str = "{\"id\": 7, \"name\": \"ab\\u00e9\", \"ok\": true, \"x\": 1.5, \"tags\": [1, 2], \"in\": {\"k\": 1}, \"neg\": -3, \"q\": \"q\\\"t\", \"nl\": \"a\\nb\"}";
+    println("ws " + int_to_str(djson_ws("  x", 0)) + " end " + int_to_str(djson_end("\"abc\" ,", 0)) + " " + int_to_str(djson_end("[1, {\"a\": \"]\"}]x", 0)));
+    // the value of "k" is inside "in": not one of the object's own keys
+    println("find " + int_to_str(djson_find(j, "id")) + " " + int_to_str(djson_find(j, "zz")) + " nested " + int_to_str(djson_find(j, "k")));
+    println("raw " + djson_raw(j, "tags") + " | " + djson_raw(j, "in") + " | \"" + djson_raw(j, "missing") + "\"");
+    println("int " + int_to_str(djson_int(j, "id")) + " " + int_to_str(djson_int(j, "neg")) + " " + int_to_str(djson_int(j, "name")));
+    println("float " + int_to_str((djson_float(j, "x") * 10.0) as i64) + " " + int_to_str(djson_float(j, "ok") as i64));
+    println("bool " + cn91_b(djson_bool(j, "ok")) + " " + cn91_b(djson_bool(j, "id")));
+    println("number " + cn91_b(djson_is_number("12")) + " " + cn91_b(djson_is_number("-1")) + " " + cn91_b(djson_is_number("x")) + " " + cn91_b(djson_is_number("")));
+    // "abé": two letters and a two-byte é
+    println("str " + str_slice(djson_str(j, "name"), 0, 2) + " " + int_to_str(str_len(djson_str(j, "name"))) + " | " + djson_str(j, "q") + " | " + int_to_str(str_len(str_lines(djson_str(j, "nl")).get(1)) + 1));
+    println("utf8 " + int_to_str(str_len(djson_utf8(65))) + " " + int_to_str(str_len(djson_utf8(233))) + " " + int_to_str(str_len(djson_utf8(8364))));
+    println("obj \"" + djson_object_error("  {}") + "\" | " + djson_object_error("[1]") + " | " + djson_object_error("   "));
+    println("need \"" + djson_need("", j, "id", 1) + "\" | " + djson_need("", j, "zz", 0) + " | " + djson_need("", j, "name", 2) + " | " + djson_need("", j, "id", 3) + " | " + djson_need("", j, "id", 4) + " | " + djson_need("", j, "id", 5) + " | " + djson_need("first", j, "zz", 1));
+    println("nest \"" + djson_nest("", "in", "") + "\" | " + djson_nest("", "in", "missing key 'x'") + " | " + djson_nest("first", "in", "x"));
+    return 0;
+}

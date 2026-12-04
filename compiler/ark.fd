@@ -57,6 +57,7 @@ use vec;
 use string;
 // FC140: SHA-256 of path pacts (ark_tree_hash)
 use sha256;  // crypto_sha256 (FC140): the hash alone, not crypto's HMAC with @secret keys
+use ed25519;  // FC144: the signatures of the index files
 // --- Constants ---
 
 const MANIFEST_FILE: str = "ark.toml";
@@ -1714,17 +1715,289 @@ fn ark_clause_matches(v: str, clause: str) -> bool {
     return v == w2 || str_starts_with(v, w2 + ".");
 }
 
-/// The newest version of `name` in the index at `index` matching `spec`.
-fn ark_index_lookup(index: str, name: str, spec: str) -> ArkIndexEntry {
+// --- FC144: the signed index ---------------------------------------------------
+//
+// The index is a git repository of one file per pact. git only says the
+// files came from the URL: anyone who can push to the registry, or stand
+// between ark and it, can change a line's commit and ark installs that
+// commit. A signed index has beside each file <name> a file <name>.sig: the
+// Ed25519 signature (RFC 8032; stdlib/ed25519.fd) of the file's bytes,
+// 128 hex digits on one line.
+//
+// The key ark trusts never comes from the index: ARK_INDEX_KEY (64 hex
+// digits, the public key), else <home>/.ark/index-key (the same, one line).
+// With a key, every index file ark reads must carry a valid signature, or
+// the read fails with an error that names the file. With no key the index
+// is read as before (unsigned), unless ARK_REQUIRE_SIGNED=1, which makes a
+// missing key an error.
+//
+// The registry signs with `ark index-sign <index-dir> [name...]` (every
+// pact file when no name is given), its seed (the secret key, 64 hex
+// digits) in ARK_INDEX_SEED; `ark publish` and `ark yank` sign the file
+// they change when ARK_INDEX_SEED is set. `ark index-key` prints the
+// public key of ARK_INDEX_SEED, the line to give users.
+
+/// An index file read through the signature check: `ok` with its text, or
+/// not ok with `err` ("" when the file does not exist).
+pub struct ArkIndexFile {
+    pub ok: bool,
+    pub content: str,
+    pub err: str,
+}
+
+/// The bytes of `s` as a Vec of 0..255 (what ed25519 takes).
+fn ark_str_bytes(s: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        out.push(str_byte_at(s, i) & 255);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ark_hex_digit(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48;
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87;
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55;
+    }
+    return -1;
+}
+
+/// The bytes of a hex string (whitespace around it ignored); an empty Vec
+/// when it is not an even number of hex digits.
+pub fn ark_hex_bytes(h0: str) -> Vec<i64> {
+    val h: str = str_trim(h0);
+    var out: Vec<i64> = Vec::new();
+    if str_len(h) % 2 != 0 {
+        return out;
+    }
+    var i: i64 = 0;
+    while i < str_len(h) {
+        val a: i64 = ark_hex_digit(str_byte_at(h, i));
+        val b: i64 = ark_hex_digit(str_byte_at(h, i + 1));
+        if a < 0 || b < 0 {
+            return Vec::new();
+        }
+        out.push(a * 16 + b);
+        i = i + 2;
+    }
+    return out;
+}
+
+pub fn ark_bytes_hex(v: Vec<i64>) -> str {
+    val digits: str = "0123456789abcdef";
+    var out: str = "";
+    var i: i64 = 0;
+    while i < v.len() {
+        val b: i64 = v[i] & 255;
+        out = out + str_slice(digits, b / 16, b / 16 + 1) + str_slice(digits, b % 16, b % 16 + 1);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The index public key ark trusts, as hex ("" when none is set):
+/// ARK_INDEX_KEY, else <home>/.ark/index-key.
+pub fn ark_index_key() -> str {
+    match env_var("ARK_INDEX_KEY") {
+        Option::Some(k) => {
+            if str_len(str_trim(k)) > 0 {
+                return str_trim(k);
+            }
+        }
+        Option::None => {
+        }
+    }
+    val home: str = ark_home();
+    if str_len(home) > 0 {
+        match read_file(home + "/.ark/index-key") {
+            Option::Some(k) => {
+                return str_trim(k);
+            }
+            Option::None => {
+            }
+        }
+    }
+    return "";
+}
+
+fn ark_require_signed() -> bool {
+    match env_var("ARK_REQUIRE_SIGNED") {
+        Option::Some(v) => {
+            return v == "1" || v == "yes" || v == "true";
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+/// Does `sig_hex` sign `content` under `key_hex`? The check itself, apart
+/// from files and the environment (tests call it).
+pub fn ark_index_sig_ok(key_hex: str, content: str, sig_hex: str) -> bool {
+    val key: Vec<i64> = ark_hex_bytes(key_hex);
+    val sig: Vec<i64> = ark_hex_bytes(sig_hex);
+    if key.len() != 32 || sig.len() != 64 {
+        return false;
+    }
+    return ed25519_verify(key, ark_str_bytes(content), sig);
+}
+
+/// The file `name` of the index at `index`, checked against `key_hex`
+/// ("" = no key: read as is). The check apart from the environment.
+pub fn ark_index_read_with(index: str, name: str, key_hex: str, require: bool) -> ArkIndexFile {
     var content: str = "";
     match read_file(index + "/" + name) {
         Option::Some(c) => {
             content = c;
         }
         Option::None => {
-            return ArkIndexEntry_none("no package '" + name + "' in the index");
+            return ArkIndexFile { ok: false, content: "", err: "" };
         }
     }
+    if str_len(key_hex) == 0 {
+        if require {
+            return ArkIndexFile { ok: false, content: "", err: "ARK_REQUIRE_SIGNED is set but no index key is (set ARK_INDEX_KEY or write it to ~/.ark/index-key)" };
+        }
+        return ArkIndexFile { ok: true, content: content, err: "" };
+    }
+    if ark_hex_bytes(key_hex).len() != 32 {
+        return ArkIndexFile { ok: false, content: "", err: "the index key is not 64 hex digits (ARK_INDEX_KEY or ~/.ark/index-key)" };
+    }
+    var sig: str = "";
+    match read_file(index + "/" + name + ".sig") {
+        Option::Some(s2) => {
+            sig = s2;
+        }
+        Option::None => {
+            return ArkIndexFile { ok: false, content: "", err: "the index file '" + name + "' has no signature (" + name + ".sig): the index is not signed with the key ark trusts; not using it" };
+        }
+    }
+    if !ark_index_sig_ok(key_hex, content, sig) {
+        return ArkIndexFile { ok: false, content: "", err: "the index file '" + name + "' does not match its signature: it was changed after it was signed (or signed with another key); not using it" };
+    }
+    return ArkIndexFile { ok: true, content: content, err: "" };
+}
+
+/// The file `name` of the index, checked with the key ark trusts.
+fn ark_index_read(index: str, name: str) -> ArkIndexFile {
+    return ark_index_read_with(index, name, ark_index_key(), ark_require_signed());
+}
+
+/// The seed in ARK_INDEX_SEED, as bytes (empty when it is not set).
+fn ark_index_seed() -> Vec<i64> {
+    match env_var("ARK_INDEX_SEED") {
+        Option::Some(h) => {
+            return ark_hex_bytes(h);
+        }
+        Option::None => {
+        }
+    }
+    return Vec::new();
+}
+
+/// The signature (hex) of `content` with a 32-byte seed.
+pub fn ark_index_sign_text(seed: Vec<i64>, content: str) -> str {
+    return ark_bytes_hex(ed25519_sign(seed, ark_str_bytes(content)));
+}
+
+/// Write <index>/<name>.sig with the seed of ARK_INDEX_SEED. With no seed:
+/// nothing (0), unless `required`. 1 on an error.
+fn ark_index_sign_one(index: str, name: str, required: bool) -> i64 {
+    val seed: Vec<i64> = ark_index_seed();
+    if seed.len() == 0 {
+        if required {
+            p_eprint_str("ark: set ARK_INDEX_SEED (the index's secret key, 64 hex digits) to sign\n");
+            return 1;
+        }
+        return 0;
+    }
+    if seed.len() != 32 {
+        p_eprint_str("ark: ARK_INDEX_SEED is not 64 hex digits\n");
+        return 1;
+    }
+    match read_file(index + "/" + name) {
+        Option::Some(c) => {
+            p_file_write(index + "/" + name + ".sig", ark_index_sign_text(seed, c) + "\n");
+            return 0;
+        }
+        Option::None => {
+            p_eprint_str("ark: no file '" + name + "' in the index at " + index + "\n");
+            return 1;
+        }
+    }
+    return 1;
+}
+
+/// " <name>.sig" for `git add` when the signature file exists.
+fn ark_index_sig_add(index: str, name: str) -> str {
+    match read_file(index + "/" + name + ".sig") {
+        Option::Some(_s) => {
+            return " " + ark_q(name + ".sig");
+        }
+        Option::None => {
+        }
+    }
+    return "";
+}
+
+/// `ark index-sign <index-dir> [name...]`: sign the named pact files, or
+/// every one, with ARK_INDEX_SEED.
+fn ark_cmd_index_sign(args: Vec<str>) -> i64 {
+    if args.len() == 0 {
+        p_eprint_str("Usage: ark index-sign <index-dir> [name...]   (ARK_INDEX_SEED: the secret key, 64 hex digits)\n");
+        return 1;
+    }
+    val index: str = args[0];
+    var names: Vec<str> = Vec::new();
+    var i: i64 = 1;
+    while i < args.len() {
+        names.push(args[i]);
+        i = i + 1;
+    }
+    if names.len() == 0 {
+        names = ark_index_names(index);
+    }
+    i = 0;
+    while i < names.len() {
+        if ark_index_sign_one(index, names[i], true) != 0 {
+            return 1;
+        }
+        i = i + 1;
+    }
+    print("Signed " + int_to_str(names.len()) + " index files in " + index + "\n");
+    return 0;
+}
+
+/// `ark index-key`: the public key of ARK_INDEX_SEED (the line users put in
+/// ARK_INDEX_KEY or ~/.ark/index-key).
+fn ark_cmd_index_key() -> i64 {
+    val seed: Vec<i64> = ark_index_seed();
+    if seed.len() != 32 {
+        p_eprint_str("ark: set ARK_INDEX_SEED (64 hex digits) to print its public key\n");
+        return 1;
+    }
+    print(ark_bytes_hex(ed25519_public_key(seed)) + "\n");
+    return 0;
+}
+
+/// The newest version of `name` in the index at `index` matching `spec`.
+fn ark_index_lookup(index: str, name: str, spec: str) -> ArkIndexEntry {
+    // FC144: read through the signature check
+    val rf: ArkIndexFile = ark_index_read(index, name);
+    if !rf.ok {
+        if str_len(rf.err) > 0 {
+            return ArkIndexEntry_none(rf.err);
+        }
+        return ArkIndexEntry_none("no package '" + name + "' in the index");
+    }
+    var content: str = rf.content;
     var best: ArkIndexEntry = ArkIndexEntry_none("no version of '" + name + "' matches '" + spec + "'");
     var yanked: i64 = 0;
     var lines: Vec<str> = str_split(content, "\n");
@@ -1759,15 +2032,15 @@ fn ark_index_has(name: str) -> bool {
     if str_len(index) == 0 {
         return false;
     }
-    var content: str = "";
-    match read_file(index + "/" + name) {
-        Option::Some(c) => {
-            content = c;
+    // FC144: a file that fails its signature check is no pact
+    val rf: ArkIndexFile = ark_index_read(index, name);
+    if !rf.ok {
+        if str_len(rf.err) > 0 {
+            p_eprint_str("ark: " + rf.err + "\n");
         }
-        Option::None => {
-            return false;
-        }
+        return false;
     }
+    var content: str = rf.content;
     var lines: Vec<str> = str_split(content, "\n");
     var i: i64 = 0;
     while i < lines.len() {
@@ -1888,7 +2161,7 @@ fn ark_index_names(index: str) -> Vec<str> {
     var i: i64 = 0;
     while i < names.len() {
         var nm: str = str_trim(names[i]);
-        if str_len(nm) > 0 && !str_starts_with(nm, ".") {
+        if str_len(nm) > 0 && !str_starts_with(nm, ".") && !str_ends_with(nm, ".sig") {
             out.push(nm);
         }
         i = i + 1;
@@ -2571,20 +2844,20 @@ fn ark_index_versions(index: str, name: str) -> Vec<ArkIndexEntry> {
     if str_len(index) == 0 {
         return out;
     }
-    match read_file(index + "/" + name) {
-        Option::Some(content) => {
-            var lines: Vec<str> = str_split(content, "\n");
-            var i: i64 = 0;
-            while i < lines.len() {
-                var e: ArkIndexEntry = ark_index_line(lines[i]);
-                if e.found {
-                    out.push(e);
-                }
-                i = i + 1;
+    // FC144: through the signature check (a failing file has no versions)
+    val rf: ArkIndexFile = ark_index_read(index, name);
+    if rf.ok {
+        var lines: Vec<str> = str_split(rf.content, "\n");
+        var i: i64 = 0;
+        while i < lines.len() {
+            var e: ArkIndexEntry = ark_index_line(lines[i]);
+            if e.found {
+                out.push(e);
             }
+            i = i + 1;
         }
-        Option::None => {
-        }
+    } else if str_len(rf.err) > 0 {
+        p_eprint_str("ark: " + rf.err + "\n");
     }
     return out;
 }
@@ -4970,7 +5243,12 @@ fn ark_cmd_publish(args: Vec<str>) -> i64 {
     }
     lines = lines + version + " " + git + " " + tag + " " + c.out + "\n";
     p_file_write(file, lines);
-    var added: ArkGitOut = ark_git_out(index, "add " + ark_q(name));
+    // FC144: signed again when ARK_INDEX_SEED holds the index key
+    var sig_rc: i64 = ark_index_sign_one(index, name, false);
+    if sig_rc != 0 {
+        return sig_rc;
+    }
+    var added: ArkGitOut = ark_git_out(index, "add " + ark_q(name) + ark_index_sig_add(index, name));
     var committed: ArkGitOut = ark_git_out(index, "commit -q -m " + ark_q(name + " " + version));
     if !added.ok || !committed.ok {
         p_eprint_str("ark: cannot commit " + name + " " + version + " to the index at " + index + "\n");
@@ -5307,8 +5585,6 @@ fn ark_cap_rules() -> Vec<str> {
     r.push("env\tp_getenv");
     r.push("env\tenv_var(");
     r.push("env\tuse env");
-    r.push("ffi\textern ");
-    r.push("ffi\tlink \"");
     r.push("unsafe\tunsafe {");
     r.push("unsafe\tunsafe{");
     return r;
@@ -5319,6 +5595,106 @@ fn ark_cap_rules() -> Vec<str> {
 struct ArkCaps {
     names: Vec<str>,
     why: Vec<str>,
+}
+
+/// CD1: whether the grants of a pact cover the use `usecap`. An exact
+/// entry covers it; an `ffi:<symbol>` use is also covered by the blanket
+/// "ffi" entry or by an `ffi:<pattern>` entry whose pattern matches the
+/// symbol (a trailing * matches any suffix, so "ffi:sqlite3_*" grants
+/// every sqlite3 extern; no other wildcard is special). A plain "ffi"
+/// use is covered by the blanket entry only: a pattern is a promise
+/// about named symbols. The same rule as compiler/compiler.fd's
+/// cd1_cap_granted, so ark and a direct build answer the same.
+fn ark_cap_granted(granted: Vec<str>, usecap: str) -> bool {
+    if ark_has(granted, usecap) {
+        return true;
+    }
+    if !str_starts_with(usecap, "ffi:") {
+        return false;
+    }
+    if ark_has(granted, "ffi") {
+        return true;
+    }
+    val sym: str = str_slice(usecap, 4, str_len(usecap));
+    var i: i64 = 0;
+    while i < granted.len() {
+        val g: str = granted[i];
+        if str_starts_with(g, "ffi:") && ark_ffi_match(str_slice(g, 4, str_len(g)), sym) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn ark_ffi_match(pat: str, sym: str) -> bool {
+    if pat == sym {
+        return true;
+    }
+    if str_ends_with(pat, "*") {
+        return str_starts_with(sym, str_slice(pat, 0, str_len(pat) - 1));
+    }
+    return false;
+}
+
+/// The index one past the `}` closing the first `{` of `s` (-1 when it
+/// never closes).
+fn ark_extern_block_end(s: str) -> i64 {
+    var open: i64 = str_find(s, "{");
+    if open < 0 {
+        return -1;
+    }
+    var depth: i64 = 0;
+    var i: i64 = open;
+    while i < str_len(s) {
+        var b: i64 = str_byte_at(s, i);
+        if b == 123 {
+            depth = depth + 1;
+        }
+        if b == 125 {
+            depth = depth - 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The C symbols of the extern blocks in `src`: each `fn name` up to the
+/// block's closing brace (a text scan, crude about comments and strings,
+/// as the rest of the capability scan is).
+fn ark_extern_syms(src: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var from: i64 = 0;
+    loop {
+        var rest: str = str_slice(src, from, str_len(src));
+        var at: i64 = str_find(rest, "extern");
+        if at < 0 {
+            return out;
+        }
+        var tail: str = str_slice(rest, at, str_len(rest));
+        var end: i64 = ark_extern_block_end(tail);
+        if end < 0 {
+            return out;
+        }
+        var body: str = str_slice(tail, 0, end);
+        var fpos: i64 = 0;
+        loop {
+            var fb: str = str_slice(body, fpos, str_len(body));
+            var fat: i64 = str_find(fb, "fn ");
+            if fat < 0 {
+                break;
+            }
+            var nm: str = ark_word_at(fb, fat + 3);
+            if str_len(nm) > 0 && !ark_has(out, nm) {
+                out.push(nm);
+            }
+            fpos = fpos + fat + 3 + str_len(nm);
+        }
+        from = from + at + end;
+    }
 }
 
 /// The capabilities the pact installed at `dest` uses (ark_cap_rules).
@@ -5348,11 +5724,30 @@ fn ark_pact_caps(dest: str) -> ArkCaps {
                 why.push(f + " (" + rule[1] + ")");
             }
         }
+        // CD1: each extern's symbol is its own use, so ark.toml can grant
+        // ffi by name ("ffi:sqlite3_*") rather than for the whole pact; an
+        // extern the scan cannot name falls back to the blanket use.
+        var syms: Vec<str> = ark_extern_syms(src);
+        if syms.len() == 0 && str_contains(src, "extern ") {
+            if !ark_has(names, "ffi") {
+                names.push("ffi");
+                why.push(f + " (extern)");
+            }
+        }
+        var si2: i64 = 0;
+        while si2 < syms.len() {
+            var fcap: str = "ffi:" + syms[si2];
+            if !ark_has(names, fcap) {
+                names.push(fcap);
+                why.push(f + " (extern fn " + syms[si2] + ")");
+            }
+            si2 = si2 + 1;
+        }
         var declared: Vec<str> = Vec::new();
         ark_audit_words(src, " with {", "}", &mut declared);
         var di: i64 = 0;
         while di < declared.len() {
-            var cap: str = str_to_lower(str_trim(declared[di]));
+            var cap: str = ark_cap_fold(str_trim(declared[di]));
             di = di + 1;
             if str_len(cap) > 0 && !ark_has(names, cap) {
                 names.push(cap);
@@ -5363,6 +5758,17 @@ fn ark_pact_caps(dest: str) -> ArkCaps {
     return ArkCaps {
         names: names, why: why
     };
+}
+
+/// A capability entry with its case folded for matching: the name folds,
+/// but what the first `:` introduces is a symbol and keeps its case (C
+/// names are case-sensitive: ffi:deflateInit is not ffi:deflateinit).
+fn ark_cap_fold(s: str) -> str {
+    var colon: i64 = str_find(s, ":");
+    if colon >= 0 {
+        return str_to_lower(str_slice(s, 0, colon + 1)) + str_slice(s, colon + 1, str_len(s));
+    }
+    return str_to_lower(s);
 }
 
 /// The [capabilities] of an ark.toml: `on` when the section is there;
@@ -5396,7 +5802,7 @@ fn ark_cap_grants_of(content: str) -> ArkGrants {
                 if k > 0 {
                     joined = joined + ",";
                 }
-                joined = joined + str_to_lower(str_trim(list[k]));
+                joined = joined + ark_cap_fold(str_trim(list[k]));
                 k = k + 1;
             }
             names.push(strip_quotes(toml[i].key));
@@ -5485,7 +5891,7 @@ fn ark_cap_check(units: Vec<ArkUnit>) -> i64 {
         var missing: str = "";
         var k: i64 = 0;
         while k < used.names.len() {
-            if !ark_has(granted, used.names[k]) {
+            if !ark_cap_granted(granted, used.names[k]) {
                 missing = missing + "  " + used.names[k] + "  " + used.why[k] + "\n";
             }
             k = k + 1;
@@ -5688,11 +6094,16 @@ fn ark_cmd_yank(args: Vec<str>) -> i64 {
         return 0;
     }
     p_file_write(file, out);
+    // FC144: signed again when ARK_INDEX_SEED holds the index key
+    var sig_rc: i64 = ark_index_sign_one(index, name, false);
+    if sig_rc != 0 {
+        return sig_rc;
+    }
     var what: str = "Yank";
     if undo {
         what = "Unyank";
     }
-    var added: ArkGitOut = ark_git_out(index, "add " + ark_q(name));
+    var added: ArkGitOut = ark_git_out(index, "add " + ark_q(name) + ark_index_sig_add(index, name));
     var committed: ArkGitOut = ark_git_out(index, "commit -q -m " + ark_q(what + " " + name + " " + version));
     if !added.ok || !committed.ok {
         p_eprint_str("ark: cannot commit to the index at " + index + "\n");
@@ -7794,6 +8205,9 @@ fn ark_print_help() -> void {
     print("    update [name]            Newest commit of every git pact and newest version of every registry\n");
     print("                             pact within its constraint (^1.2, ~1.2, 1.x...), or of one; installed\n");
     print("                             and written to ark.lock\n");
+    print("    index-sign <dir> [name...] Sign index files with ARK_INDEX_SEED (FC144); ark checks them\n");
+    print("                             against ARK_INDEX_KEY or ~/.ark/index-key when one is set\n");
+    print("    index-key                Print the public key of ARK_INDEX_SEED\n");
     print("    approve <name>... | --all Accept the effects (Net, IO, Spawn, FFI) a pact has now: ark.lock\n");
     print("                             records them; install, update, build, test and audit fail while a\n");
     print("                             pact has an effect its record lacks\n");
@@ -7969,6 +8383,12 @@ pub fn ark_main() -> i64 {
     }
     if command == "approve" {
         return ark_cmd_approve(args);
+    }
+    if command == "index-sign" {
+        return ark_cmd_index_sign(args);
+    }
+    if command == "index-key" {
+        return ark_cmd_index_key();
     }
     if command == "version" || command == "--version" || command == "-v" {
         return ark_cmd_version();

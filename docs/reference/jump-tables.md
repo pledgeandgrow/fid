@@ -7,7 +7,7 @@ default)`. The machine layer (compiler/nat_ir.fd) lowers a Switch in one of
 two ways:
 
 - **a jump table** when `ng_jt_span` says so: the machine IR is being
-  recorded (not the direct path, `FID_NAT_OFF=mir`), `FID_NAT_OFF=jtab` is
+  recorded, `FID_NAT_OFF=jtab` is
   not set, there are at least 4 keys, they fill at least 40% of their span
   (max - min + 1), the span is at most 1024, and the switch is not one the
   bit tests already do in one AND per block (a span of at most 64 values

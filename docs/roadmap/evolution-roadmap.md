@@ -1,5 +1,8 @@
 # Evolution Roadmap — Ideas From Other Languages
 
+> Finished goals (9) were moved on Dec 4 2026, unchanged and with their IDs,
+> to [done/evolution-roadmap.md](done/evolution-roadmap.md). This file keeps the open and partly done ones.
+
 > Language features that Fides does not have, taken from newer or research
 > languages (Goose, Hylo, Vale, Pony, Swift, Koka/Roc/Lean, Zig, Odin/Jai,
 > Erlang/Gleam, Dafny/SPARK, Unison), and ideas no known language has that
@@ -17,22 +20,6 @@
 > Sizes: (S) days, (M) weeks, (L) months.
 
 ## Before any of this
-
-- [x] EV0. Fix BG108 (the SSA round trip miscompiles loops that rotate
-      their variables, on pe_ir and nat) and run the full suite with `fid`
-      as the compiler. Building new features on a compiler that miscompiles
-      loops makes every estimate below slip.
-      Partly Nov 28: BG108 is fixed (bugs roadmap). The whole-suite run with a
-      fid built from the Nov 28 tree (fb9) was stopped at 07:00. The run lane
-      died at 05:48 (WinError 1455, the paging file too small while six agents
-      were building) after 393 ok and 14 failing; its two 'regressions'
-      (test_bg370_mavlink_signing, test_bg379_binding_types_ok) pass alone and
-      print what the previous fid prints. The ccompile lane finished: 1,806 of
-      2,362, and 526 of its 556 failures are builds that failed with no
-      message (the C compiler under memory pressure; not checked one by one);
-      the rerun of its failures with the previous fid was stopped at 10 ok of
-      38. The emit lane did not start. Left: the three lanes again on a quiet
-      machine (the session's scratchpad ev0.sh; logs in ev0x/).
 
 Two costs come on top of every entry:
 - **The test cycle.** A self-hosted build is about 10-15 minutes and the
@@ -52,62 +39,6 @@ Two costs come on top of every entry:
       (test_midend_rotate, test_verify_peir_rotate) pass on all three lanes.
 
 ## Phase 1 — small, low risk (about a month)
-
-- [x] EV1. `must_use` results (S). From Rust, Swift.
-      Ignoring a returned `Result` (or a function marked `@must_use`) is a
-      warning. Type checker only; it already emits warnings
-      (`self.warnings` in typechecker.fd).
-      First version: hours. Solid: 1 day.
-      Done Nov 28: typechecker.fd TypeChecker_check_must_use: a statement that
-      drops a returned Result, or the value of a function marked `@must_use`,
-      is a warning (the program's own code only, on every build, run and
-      check: compiler.fd prints it); `val _ = f();` says nothing.
-      test_ev1_must_use.fd passes on run, ccompile and emit with a fid built
-      from the tree; tests/tooling/ev1-must-use-check.sh ok (one warning per
-      dropped value, on its line, none from the stdlib). Reference section 11.
-
-- [x] EV2. `errdefer` (S). From Zig.
-      Cleanup that runs only when the function leaves through an error:
-      `?` passing up an `Err`/`None`, or a `return` of one. Today `defer`
-      always runs at function exit (reference §5.5). Lowering only: it
-      builds on `defer_stack` and the `?` path of
-      `Lowerer_lower_try_expr` (whose drops BG65 fixed), and lowers to
-      existing IR, so every backend gets it.
-      First version: 1 day. Solid: 2-3 days.
-      Done Nov 28: `errdefer { }` (parser: a contextual keyword, Stmt::Defer
-      with its line negated); lower.fd Lowerer_emit_defers_mode runs it on a
-      `?` error exit and on a `return` whose value's tag is Err or None (read
-      at the return), not on a normal exit; the type checker refuses it in a
-      function that returns no Option or Result. test_ev2_errdefer.fd (the ?
-      path, a returned literal and variable, an Option None, a branch not
-      taken, the order with defer) and test_ev2_errdefer_fail.fd pass on run,
-      ccompile and emit with a fid built from the tree. Reference section 5.5.
-
-- [x] EV3. Tuple, struct and or-patterns (S-M). From Rust, ML.
-      Reference §6: "there are no tuple, struct or `|` patterns". The
-      parser already rewrites nested constructor patterns into inner
-      matches (parser.fd `pd_desugar_arms`); these extend it. The
-      exhaustiveness check (`TypeChecker_check_exhaustive`) must learn the
-      new shapes.
-      First version: 2-3 days. Solid: about a week.
-      Nov 28, stopped by request before verification:
-      tests/bootstrap/test_ev3_*.fd (9 files) exist, with parser.fd,
-      typechecker.fd and lower.fd changes (or-patterns, tuple and struct
-      patterns). Not run by the parent; the compiler changes are not in any
-      built fid (the tree type-checks: `check compiler/main.fd` no errors).
-      Nov 28 (evening), first run ever: a `fid emit` build of the tree runs
-      test_ev3_patterns (prints its expected output) and every ev3 _fail
-      test is rejected with an error, on `run`. Not yet run on emit/ccompile.
-      Done Nov 29 (the first version: or-, tuple and struct patterns, nested,
-      checked for exhaustiveness). Verified with the fid built from the tree
-      (build/cn-surface/fid-cn2.exe, Nov 29): test_ev3_patterns matches its
-      expected output on run, emit, --nat and ccompile, and the eight
-      test_ev3_*_fail files are rejected with their messages (non-exhaustive
-      tuple, struct, `|` and enum-in-tuple matches; `|` alternatives binding
-      different names; a type on a tuple binding). Conformance: s6_or_pattern,
-      s6_tuple_pattern, s6_struct_pattern,
-      s6_tuple_pattern_nonexhaustive_rejected; reference section 6 describes
-      them.
 
 - [ ] EV4. Generators (M). From Python, C#.
       `yield` is a keyword, but `yield e` "evaluates `e`: not implemented
@@ -183,6 +114,37 @@ Two costs come on top of every entry:
       string. The same fast path is not yet in the self-hosted
       interpreter (compiler/interp.fd), which still walks the byte loops.
 
+- [ ] EV29. Sandboxed FFI: native libraries in a memory sandbox (L).
+      From RLBox/wasm2c (Firefox's isolation of image and font parsers).
+      Capabilities (CD1, now per-symbol `ffi:name` grants) answer "may this
+      dependency link native code"; they cannot answer "what can that code
+      do", because once native code runs in-process it reads and writes
+      the whole address space. That is inherent to raw FFI in every
+      language. The one design that closes it: build the C library to
+      wasm, compile the wasm to C (the wasm2c route) or run it on the
+      project's own wasm backend, and link it behind generated glue — the
+      library then executes inside a linear-memory sandbox and *cannot*
+      reach process memory outside its own region by construction, so a
+      malicious or compromised dependency's FFI surface is bounded by the
+      arguments it is passed. Fides is unusually placed for it: the wasm
+      encoder and backend exist (no new backend needed), extern blocks
+      are already machine-readable in the source, so the marshalling glue
+      can be generated from the same declarations the capability check
+      reads, and cd1 already knows exactly which symbols a pact uses.
+      Step 1: extern blocks marked (or granted) for sandboxing lower to a
+      wasm2c-style module plus generated thunk glue; scalars, strings and
+      buffers copy across the boundary. Measure the overhead (RLBox
+      reports roughly 1.2-2x on the library's own work).
+      Step 2: struct-by-value and callback support; `fid audit` reports
+      which externs run sandboxed.
+      What this does not do: protect the host from a library that is
+      passed sensitive data it then mishandles inside its own sandboxed
+      execution (that is what @secret is for), and step 1 does not cover
+      libraries that need their own threads or syscalls (they stay on the
+      process-isolation pattern: a helper binary behind a narrow IPC
+      protocol, which ark could generate from the same extern blocks).
+      First version: 3-4 weeks. Solid: 2-3 months.
+
 ## Phase 3 — the biggest friction (about three months)
 
 - [ ] EV7. Projections (L). From Hylo (`subscript` with `yield`).
@@ -196,36 +158,6 @@ Two costs come on top of every entry:
       First version: 3-4 weeks. Solid: 2-3 months.
 
 ## Later, if users ask for them
-
-- [x] EV8. Memory reuse in place (M). From Koka, Roc, Lean 4 (Perceus).
-      Half of it exists: `vec_own` (stdlib/core.fd) already writes in
-      place when a Vec has one owner. Left: hand the last owner over
-      instead of sharing then copying, and reuse a freed cell for the next
-      allocation of its size. The work is in lower.fd's ownership code,
-      where bugs have clustered (BG32, BG82, BG125). Measure the gain
-      before starting: it may be small.
-      Dec measurement (emit backend): a Vec moved by value into a fn and
-      back (`v = grow(v)`, push per call) copies its buffer every call �
-      300k pushes on a growing Vec: 82 s; the same loop on fresh Vecs:
-      0.35 s. The gain is large on this shape, not small.
-      First version: about a week. Solid: 2-3 weeks.
-      Done Dec 2 (built from the tree, build/lang-b/fid-dev.exe): the last
-      owner is handed over. In `x = f(.., x, ..)`, f's parameter (a str, Vec
-      or HashMap the body reads) adopts the caller's owner in a variant
-      `f__own<k>` (compiler/lower.fd lw_own_variants, lw_own_param_of): its
-      prologue takes no owner of its own and gives the parameter an owned
-      slot, so `var w = v; w.push(x); return w;` moves instead of copying; the
-      call passes `__move_local(x)`, which moves x out of its slot
-      (Lowerer_rc_try_move; one more owner when it cannot). Not into txn,
-      defer, regions, spawn scopes; variants are kept out of OP27's
-      stack-header analysis. FID_OWN_MOVE_OFF=1 keeps the plain call
-      (kill-switches.md). Measured on emit: 300,000 pushes through `v =
-      grow(v, i)` take 68 ms, against 70.8 s with FID_OWN_MOVE_OFF=1 (the 82 s
-      above). tests/bootstrap/test_ev8_own_move.fd (Vec, str, HashMap,
-      recursion, a caller that keeps its value) passes on run, ccompile, emit
-      and --nat, and `fid run --leaks` says every block was freed. The other
-      half was there already: a freed cell goes to the next allocation of its
-      size class (the free lists of the C, pe_ir and native Linux allocators).
 
 - [ ] EV9. Struct-of-arrays layout (M-L). From Jai, Odin, Zig's
       `MultiArrayList`.
@@ -342,25 +274,59 @@ model, so it is not proposed. These parts fit on their own:
       current tree, so a real regression sits in mono/lower's generic
       reference-method f64 return. Left open as a tree bug, not an EV12
       gap.
+      Alias CN65 (cons-roadmap.md, was [ ]), merged here Dec 4 2026. Its entry, as it was:
+        CN65. Slices (L). Finishes EV12.
+        Today: there is no slice type (reference §3.1); a function that
+        reads part of a `Vec` takes the `Vec` and two indexes. EV12 is not
+        started.
+        Done when: `&[T]`, a pointer and a length, bounds-checked and not
+        storable like other references, is a type a parameter and a local may
+        have; `v[a..b]`, slices of strings and `for x in slice` work on every
+        backend; the borrow rules of §8.4 apply; conformance tests.
 
-- [x] EV13. Verified byte images (M). `to_bytes` writes a structure in one
-      write; `from_bytes` checks every tag, length and link before the
-      bytes become a value, so a hostile file returns an error, never a
-      bad value. Parsing untrusted input with no parser to get wrong fits
-      the security niche. Fides has `@derive(Serialize)` only.
-      Nov 28, stopped by request before verification: stdlib/bytes_image.fd,
-      tests/bootstrap/test_ev13_bytes_image.fd and
-      tests/tooling/ev13-hostile-check.sh exist. Not verified.
-      Nov 28 (evening), first run ever: test_ev13_bytes_image passes on
-      `run` ("round trip: 3 nodes, equal") with the tree's `fid emit`
-      build. ev13-hostile-check.sh not run yet.
-      Done Nov 29 (the first version). Verified with the fid built from the
-      tree (build/cn-surface/fid-cn2.exe, Nov 29): test_ev13_bytes_image
-      matches its expected output on run, emit, --nat and ccompile, and
-      tests/tooling/ev13-hostile-check.sh passes: 314 one-byte changes give no
-      bad value, 314 cut bodies and 10 hand-made hostile images are all
-      refused. The format is documented in the header of
-      stdlib/bytes_image.fd.
+        Nov 30 IMPLEMENTATION MAP (from architectural investigation, no
+        code yet): the decisive problem is representation. Every value in
+        the language today is one machine word -- str and Vec are single
+        pointers to heap objects with headers. A slice is fat: pointer +
+        length, two words, and the done-when forbids the heap-boxing
+        cheat that would make it one word (it must be a borrow, not an
+        allocation). The phases, in order:
+        1. Type: add a variant to the Type enum (compiler/ast.fd:101),
+           shaped like Ref(Box<Type>, bool) -- element type plus
+           mutability. The exhaustiveness checker enumerates every match
+           site (the CN63 arity migration proved the pattern: ~176
+           mechanical sites; additive here, so most arms just need a
+           fallthrough or panic).
+        2. Parser: `&[T]` in type position (parse_type) and the `v[a..b]`
+           slice-expression syntax -- a new Expr::Slice or a desugar.
+           Reference the CN63 parse-time desugar machinery in parser.fd
+           for how additions wire in.
+        3. Lowering representation: the core surgery. The workable design
+           is the classic pair-splitting one -- the typechecker sees one
+           slice-typed binding, the lowerer allocates TWO slots (ptr,
+           len) per slice local and TWO IR parameters per slice function
+           parameter. Touch points: allocas/var_ast_types parallel arrays
+           (lower.fd:884 construction), parameter lowering, call-site
+           argument marshalling. This is where the multi-session cost
+           lives: every backend consumes the IR the same way, so getting
+           the IR shape right is backend-neutral, but returns and
+           struct-adjacent paths all assume one-slot-per-value.
+        4. Slice construction `v[a..b]`: bounds-check a and b against the
+           Vec len (Vec indexing already bounds-checks -- copy that
+           machinery), compute ptr = vec data + a*elemsize, len = b-a.
+        5. Indexing and `for x in slice`: index desugars through the len
+           half with the same bounds-check shape; for-in follows the
+           CN64 parse-desugar pattern (counter + len comparison).
+        6. String slices: str is a heap object with a header; a string
+           slice cannot reuse phase-4 layout verbatim -- decide whether
+           &str-slices are byte ranges into the same object (no
+           allocation, but the len half is byte count) before starting.
+        7. Borrow rules of §8.4: slices alias the source Vec -- the
+           borrow checker must treat a live slice as a borrow of the
+           source; look at how &T parameters are tracked today.
+        Do NOT attempt the heap-boxing shortcut: it allocates, violates
+        the not-storable requirement backwards, and would have to be
+        ripped out.
 
 - [ ] EV14. Variable-size enums (M-L). Each value takes the size of its
       own variant instead of `(1 + max payload)` words; Goose reports 4x
@@ -370,17 +336,6 @@ model, so it is not proposed. These parts fit on their own:
 - [ ] EV15. Returning an error several frames up (M). `return err from
       load` leaves a function any number of frames up the stack, checked
       statically, with no `Result` or `?` on each call.
-
-- [x] EV16. Case functions (S-M). One overload per enum variant; the
-      compiler checks they cover every variant and dispatches through a
-      jump table.
-      Nov 28, stopped by request before verification:
-      tests/bootstrap/test_ev16_*.fd (6 files) exist, with compiler changes.
-      Not run by the parent; the compiler changes are not in any built fid
-      (the tree type-checks: `check compiler/main.fd` no errors).
-      Nov 28 (evening), first run ever: test_ev16_case_functions passes on
-      `run` and every ev16 _fail test is rejected, with the tree's `fid
-      emit` build.
 
 ## Only possible with an own toolchain
 
@@ -410,6 +365,10 @@ done, some are half there.
       calls (allocator mmap, threads, the signal stack).
       First version (Linux, stdlib/linux_runtime and the C runtime): 1-2
       weeks. Solid (every OS, `sandbox { }` blocks too): 1-2 months.
+      Alias XT57 (target-roadmap.md, was [ ]), merged here Dec 4 2026. Its entry, as it was:
+        XT57. `pledge` and `unveil` from capabilities (M): the program's
+        effects (EV17) become a `pledge` promise string at start; a test that
+        a forbidden call is killed.
 
 - [ ] EV18. Diverse redundancy (M, then L).
       `@redundant` already makes two channels and a voter
@@ -449,28 +408,6 @@ done, some are half there.
 
 ## The pieces exist already
 
-- [x] EV21. A lockfile for the effects of dependencies (M).
-      `ark.lock` records each dependency's effects and capabilities; an
-      update in which a package gains `Net`, `IO` or `Spawn` (a JSON
-      library that starts opening sockets) fails the build until a person
-      approves it. Catches the common supply-chain attack automatically.
-      Artifacts already carry per-module metadata (LG4, version 5).
-      Closest: Capslock (analysis only), cargo-vet (human audits), Deno
-      (run-time permissions).
-      First version: 1-2 weeks. Solid: about a month.
-      Nov 28, stopped by request before verification: compiler/ark.fd changes
-      and tests/tooling/ev21-ark-effects-check.sh exist. Not run by the
-      parent; the compiler changes are not in any built fid (the tree
-      type-checks: `check compiler/main.fd` no errors).
-      Done Nov 29 (the first version). Verified with the fid built from the
-      tree (build/cn-surface/fid-cn2.exe, Nov 29): tests/tooling/ev21-ark-
-      effects-check.sh passes 9 of 9 (a pure pact records `effects = []`, a
-      socket call in a comment is not an effect, a pact that starts opening
-      sockets fails install, build and audit naming the pact, Net and the
-      file, `ark approve` records it, and a pact that drops it is narrowed).
-      docs/reference/ark.md has the section "The effects of each pact,
-      locked".
-
 - [ ] EV22. A privacy data map from `@sensitive` (M).
       The compiler already tracks where personal data flows
       (compiler/secrecy.fd). `fid privacy-report` writes where it goes
@@ -491,6 +428,11 @@ done, some are half there.
       emits and runs its expected output; the three _fail tests reject on
       check. First-version behaviour verified on run and emit; ccompile
       leg still open.
+      Dec 4 (build/shared4, a compiler built from the tree of Dec 4): the
+      ccompile leg passes: test_ev22_declared_destinations prints its expected
+      output and the three _fail tests are rejected. Every leg of the first
+      version has run (run, emit, ccompile); the open part is the solid
+      version.
 
 - [ ] EV23. Verified secret wiping (M).
       Secret functions zero their scratch registers at each return
@@ -524,6 +466,10 @@ done, some are half there.
       Nov 29 (legs, build/fid-tcheck.exe): emits and prints the identical
       deterministic output (same seeds, same counts) as run. ccompile leg
       still open.
+      Dec 4 (build/shared4): ccompile prints the same deterministic output
+      (same seeds, same counts) as run and emit, so every leg has run. Left
+      open by decision (Nov 29): OS threads and sockets are not driven by the
+      seed yet.
 
 Picks: EV17 and EV19 fit the security niche best and are the clearest "no
 other language does this"; EV18 turns four backends from a maintenance
@@ -580,33 +526,6 @@ predictable native code. These parts fit Fides:
       2-3 weeks. Solid (dependency identity and semantic rename): 1-2
       months.
 
-- [x] EV27. Durable schema versions (M). From Unison's typed durable
-      storage, narrowed to files and messages.
-      Builds on EV13 rather than duplicating it. A struct or enum marked
-      `@schema` gets a normalized schema hash; `to_bytes` writes it, and
-      `from_bytes` accepts only an exact hash or a declared migration. No
-      arbitrary functions or references are persisted, and hostile bytes
-      still go through EV13's checked decode. The value over plain
-      serialization is that a file written by an old binary cannot
-      silently mean the wrong thing in a new one. Closest: protobuf and
-      Cap'n Proto schema evolution; the difference is that the schema and
-      its migration rules come from the Fides types and are checked by the
-      same compiler.
-      First version (exact-version structs, no migrations): 1-2 weeks
-      after EV13. Solid (enum/Vec/string schemas and explicit migrations):
-      1-2 months.
-      Nov 28, stopped by request before verification:
-      tests/bootstrap/test_ev27_schema.fd exists (on stdlib/bytes_image.fd).
-      Not verified.
-      Nov 28 (evening), first run ever: passes on `run` with the tree's
-      `fid emit` build.
-      Done Nov 29 (the first version, and the explicit migrations of the solid
-      one). Verified with the fid built from the tree (build/cn-surface/fid-
-      cn2.exe, Nov 29): test_ev27_schema matches its expected output on run,
-      emit, --nat and ccompile. Note: there is no `@schema` annotation; a
-      schema is built by `schema_struct` from `comptime field_names(T)` and
-      checked by `schema_accept` (stdlib/bytes_image.fd).
-
 - [ ] EV28. Typed service boundaries (M-L). From Unison's typed service
       calls, without mobile computation.
       A declaration describes the functions a service exposes; the
@@ -641,3 +560,71 @@ to adopt; EV25 is the largest and needs a proposal before any code.
   more. Pick, do not queue them all.
 - EV25-EV28 first versions: about 3-4 months after their dependencies;
   solid: roughly 7-12 months more. Pick one; EV26 is cheapest, EV25 largest.
+
+## Moved here on Dec 4 2026 from cons-roadmap.md
+
+> These goals kept their IDs and their whole text; cons-roadmap.md keeps a `[>]` line for each.
+
+### F. The language surface: warts, dead constructs, size (CN57–CN72) (cons)
+
+- [ ] CN57. Operator precedence as everywhere else, in edition 2027 (M).
+      Today: the chain is `parse_or`, `parse_bit_or`, `parse_bit_xor`,
+      `parse_bit_and`, `parse_shift`, `parse_and`, `parse_equality`,
+      `parse_comparison`, `parse_addition`, … (parser.fd:6950–7297). So
+      `&&` binds tighter than `|`, `^`, `&`, `<<` and `>>`;
+      `flags & 1 != 0` is `flags & (1 != 0)`; `1 << 2 + 1` is 8; and `as`
+      binds tighter than any prefix operator (`-x as i32` is
+      `-(x as i32)`). Reference §4.1 calls it "the language's rule". No
+      goal of any roadmap names it.
+      Done when: edition 2027 parses the precedence of C, Rust, Go and Zig
+      (`*`, `+`, `<<`, `<`, `==`, `&`, `^`, `|`, `&&`, `||`, each tighter
+      than the next) and `-x as i32` is `(-x) as i32`; a conformance test
+      per level; `fid fix --edition=2027` inserts the parentheses that keep
+      each 2026 program's meaning, and its output gives the same result on
+      20 suite programs; reference §4.1 documents both editions.
+      Nov 29 (in the tree), the 2026 half: an operand of `&`, `|`, `^`, `<<`
+      or `>>` that is a comparison or an `&&` written without parentheses is
+      a parse error showing both groupings (`parser.fd:pd_bit_operand_err`),
+      so no program means what its author did not read; the compiler and
+      every file of tests/bootstrap, stdlib/*.fd, examples and tools check as
+      before under it (a verdict comparison of 2,939 files against the
+      Nov 28 fid found no parse fallout). Conformance: s4_1_bitand_of_comparison_
+      rejected, s4_1_comparison_of_bitand_rejected,
+      s4_1_shift_of_comparison_rejected, s4_1_bitand_parenthesized. Left:
+      the edition-2027 levels, `-x as i32`, `fid fix --edition=2027`.
+- [ ] CN71. Every keyword earns its place (M).
+      Today: 78 reserved words, 15 of them type names; `move` and `where`
+      are unused; the domain words `layer model grad backward kernel
+      component system query state on` are keywords of the grammar; word
+      keywords may name functions and variables in most positions
+      (reference §1.4). No goal looks at the surface as a whole.
+      Done when: reference §1.4 has a table with one row per reserved word
+      and a verdict: keyword, contextual word, or library; unused words
+      go in edition 2027; the domain words become contextual; this entry
+      gives the count after and the reason for each kept keyword; the
+      whole suite passes after `fid fix`.
+- [ ] CN72. `fid fix` carries a 2026 program to 2027 (M).
+      Finishes TL3's leftover.
+      Today: `fid fix` applies suggested fixes; a call of a deprecated
+      function is reported by `fid lint` only (CU3); `fid fix` neither
+      renames nor rewrites deprecated forms; TL3: "upgrades between
+      versions" is left.
+      Done when: for every change of section F, `fid fix --edition=2027
+      <file>` rewrites the mechanical cases and lists the rest with
+      file:line; on the compiler, the standard library, the tools, the
+      examples and the tests the rewritten files compile and the suite
+      passes.
+
+### G. Runtime behaviour: panics, tasks, errors (CN73–CN80) (cons)
+
+- [ ] CN74. A task that panics is an error at its `await` (L).
+      Today: reference §8.2: a panic "is never caught and never confined
+      to the task or thread that raised it: a panic in a spawned task ends
+      the whole program as one in `main` does"; nothing unwinds. RT15
+      records it as the decision. No goal revisits it.
+      Done when: the reference states the rule and a test on every backend
+      pins it: either a panic in a spawned task stops that task, its
+      `Future` yields an error at the `await` and the enclosing `spawn
+      scope` cancels its other tasks, while a panic on the main thread
+      still ends the program; or this entry records why the abort rule
+      stays, and status.md's Limits say what a service must do instead.

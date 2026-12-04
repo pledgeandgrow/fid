@@ -1,0 +1,113 @@
+// AI64: a parallel f64 reduction. 20,000 values of mixed magnitude (so
+// that the order of the additions shows in the bits) are summed three
+// ways: by five tasks, one per fixed chunk of DET_CHUNK (4096) values,
+// their partial sums awaited and added in chunk order; by
+// det_sum_f64_chunked on one thread (the same chunks, the same order: the
+// same bits whatever the scheduling); and split into det_threads(4) equal
+// parts, the way a kernel sized by its thread count would (one part, the
+// plain sum, under FIDES_DETERMINISTIC=1). Prints whether the first two
+// agree and the SHA-256 of the bit patterns of all four sums (the fourth
+// the plain index-order sum). Run by tests/determinism/check.sh.
+
+use determinism;
+
+const N: i64 = 20000;
+
+// value i: an integer recurrence scaled over 2^-20 .. 2^20
+@wrapping
+fn data_bits() -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    var x: i64 = 88172645463325252;
+    var i: i64 = 0;
+    while i < N {
+        x = x ^ (x << 13);
+        x = x ^ ((x >> 7) & 144115188075855871);
+        x = x ^ (x << 17);
+        val frac: f64 = ((x >> 11) & 9007199254740991) as f64 / 9007199254740992.0;
+        val scale: f64 = p_f64_from_bits((1003 + (i % 41)) << 52);   // 2^-20 .. 2^20
+        var val_: f64 = frac * scale;
+        if (i % 3) == 1 {
+            val_ = 0.0 - val_;
+        }
+        v.push(p_f64_to_bits(val_));
+        i = i + 1;
+    }
+    return v;
+}
+
+// the sum of values [start, end), in index order (a task)
+fn chunk_sum(bits: Vec<i64>, start: i64, end: i64) -> i64 {
+    var s: f64 = 0.0;
+    var i: i64 = start;
+    while i < end && i < bits.len() {
+        s = s + p_f64_from_bits(bits.get(i));
+        i = i + 1;
+    }
+    return p_f64_to_bits(s);
+}
+
+fn as_f64s(bits: &Vec<i64>) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        v.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return v;
+}
+
+// split into `parts` equal ranges, each summed in order, added in order
+fn split_sum(v: &Vec<f64>, parts: i64) -> f64 {
+    val step: i64 = (v.len() + parts - 1) / parts;
+    var total: f64 = 0.0;
+    var p: i64 = 0;
+    while p < parts {
+        var end: i64 = (p + 1) * step;
+        if end > v.len() {
+            end = v.len();
+        }
+        total = total + det_sum_f64_range(v, p * step, end);
+        p = p + 1;
+    }
+    return total;
+}
+
+fn main() -> i64 {
+    val bits: Vec<i64> = data_bits();
+    val c: i64 = DET_CHUNK;
+    // N = 20000 is five chunks of 4096 (the last one short)
+    val t0 = spawn chunk_sum(bits, 0, c);
+    val t1 = spawn chunk_sum(bits, c, 2 * c);
+    val t2 = spawn chunk_sum(bits, 2 * c, 3 * c);
+    val t3 = spawn chunk_sum(bits, 3 * c, 4 * c);
+    val t4 = spawn chunk_sum(bits, 4 * c, N);
+    val s0: i64 = await t0;
+    val s1: i64 = await t1;
+    val s2: i64 = await t2;
+    val s3: i64 = await t3;
+    val s4: i64 = await t4;
+    var tasks: f64 = 0.0;
+    tasks = tasks + p_f64_from_bits(s0);
+    tasks = tasks + p_f64_from_bits(s1);
+    tasks = tasks + p_f64_from_bits(s2);
+    tasks = tasks + p_f64_from_bits(s3);
+    tasks = tasks + p_f64_from_bits(s4);
+
+    val v: Vec<f64> = as_f64s(&bits);
+    val chunked: f64 = det_sum_f64_chunked(&v, c);
+    val split: f64 = split_sum(&v, det_threads(4));
+    val plain: f64 = det_sum_f64(&v);
+
+    if p_f64_to_bits(tasks) == p_f64_to_bits(chunked) {
+        println("tasks == chunked: true");
+    } else {
+        println("tasks == chunked: false");
+    }
+    var out: Vec<i64> = Vec::new();
+    out.push(p_f64_to_bits(tasks));
+    out.push(p_f64_to_bits(chunked));
+    out.push(p_f64_to_bits(split));
+    out.push(p_f64_to_bits(plain));
+    println("par_reduce " + det_sha256_words(&out));
+    return 0;
+}

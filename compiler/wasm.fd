@@ -1361,6 +1361,79 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
     // Node nf: a closure call; node nf + 1: the primitives
     var ind: i64 = nf;
     var seed: i64 = nf + 1;
+    // Reachable functions from the emission roots (CHA-style: a call edge
+    // or a reference in reachable code makes its target reachable). Only
+    // references in reachable code escape at run time; the concurrency
+    // runtime's pe_fn_lookup("pe_co_main"/"pe_worker_main") strings sit in
+    // spawn paths a numeric program never reaches, and must not contaminate
+    // its indirect calls. Without either root (never here: the emitter
+    // starts at _start) every function counts as reachable.
+    var reach: Vec<i64> = Vec::new();
+    fi = 0;
+    while fi < nf {
+        reach.push(0);
+        fi = fi + 1;
+    }
+    var nroots: i64 = 0;
+    fi = 0;
+    while fi < nf {
+        var rnm: str = module.functions.get(fi).name;
+        if rnm == "_start" || rnm == "main" {
+            reach.set(fi, 1);
+            nroots = nroots + 1;
+        }
+        fi = fi + 1;
+    }
+    if nroots == 0 {
+        fi = 0;
+        while fi < nf {
+            reach.set(fi, 1);
+            fi = fi + 1;
+        }
+    }
+    var rchanged: bool = true;
+    while rchanged {
+        rchanged = false;
+        fi = 0;
+        while fi < nf {
+            if reach.get(fi) != 0 {
+                var rf: IrFunction = module.functions.get(fi).func;
+                var rk: i64 = 0;
+                while rk < rf.insts.len() {
+                    var rinst: Inst = rf.insts.get(rk).inst;
+                    match rinst {
+                        Inst::ConstFnRef(rname) => {
+                            var rt2: str = c_fn_target(rname);
+                            if HashMap_contains(idx, rt2) && reach.get(HashMap_get(idx, rt2) - 1) == 0 {
+                                reach.set(HashMap_get(idx, rt2) - 1, 1);
+                                rchanged = true;
+                            }
+                        }
+                        Inst::ConstStr(sval) => {
+                            if HashMap_contains(idx, sval) && reach.get(HashMap_get(idx, sval) - 1) == 0 {
+                                reach.set(HashMap_get(idx, sval) - 1, 1);
+                                rchanged = true;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                    var rcs: Vec<str> = wg_as_callees(g, rinst);
+                    var rci: i64 = 0;
+                    while rci < rcs.len() {
+                        var rc: str = rcs.get(rci);
+                        if HashMap_contains(idx, rc) && reach.get(HashMap_get(idx, rc) - 1) == 0 {
+                            reach.set(HashMap_get(idx, rc) - 1, 1);
+                            rchanged = true;
+                        }
+                        rci = rci + 1;
+                    }
+                    rk = rk + 1;
+                }
+            }
+            fi = fi + 1;
+        }
+    }
     var starts: Vec<i64> = Vec::new();
     var edges: Vec<i64> = Vec::new();
     var enames: Vec<str> = Vec::new();
@@ -1374,8 +1447,17 @@ fn wg_as_analyze(g: &mut WasmGen, module: &IrModule) {
             match f.insts.get(k).inst {
                 Inst::ConstFnRef(rname) => {
                     var rt: str = c_fn_target(rname);
-                    if HashMap_contains(idx, rt) {
+                    if reach.get(fi) != 0 && HashMap_contains(idx, rt) {
                         refs.push(HashMap_get(idx, rt) - 1);
+                    }
+                }
+                Inst::ConstStr(sval) => {
+                    // a string naming a program function is a thread or
+                    // task entry, found by name at run time through
+                    // nat_fn_table (wg_gen_inst): as much a reference as
+                    // a ConstFnRef, and the only way task entries escape
+                    if reach.get(fi) != 0 && HashMap_contains(idx, sval) {
+                        refs.push(HashMap_get(idx, sval) - 1);
                     }
                 }
                 _ => {

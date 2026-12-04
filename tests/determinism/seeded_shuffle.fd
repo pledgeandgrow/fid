@@ -1,0 +1,71 @@
+// AI64: seeded shuffles and draws. random.fd's process generator seeded
+// with random_seed(1234) shuffles 0..99 (Fisher-Yates) and draws ints and
+// floats; an RngState::new(7) and nn_init's stream (seed 42, parameter 3)
+// draw uniforms and normals. All of it is a function of the seeds: prints
+// the SHA-256 of the words. Under FIDES_DETERMINISTIC=1 a generator that
+// seeds itself (RngState::new_os, which reads the OS and the clock
+// otherwise) is fixed too, and its draws go into a second hash; without
+// the switch that line says it is skipped, since those draws differ per
+// run. Run by tests/determinism/check.sh.
+
+use random;
+use nn_init;
+use determinism;
+
+fn main() -> i64 {
+    var out: Vec<i64> = Vec::new();
+    random_seed(1234);
+    var v: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 100 {
+        v.push(i);
+        i = i + 1;
+    }
+    random_shuffle(&mut v);
+    i = 0;
+    while i < v.len() {
+        out.push(v.get(i));
+        i = i + 1;
+    }
+    i = 0;
+    while i < 16 {
+        out.push(random_int(1000));
+        out.push(p_f64_to_bits(random_float()));
+        i = i + 1;
+    }
+    var g: RngState = RngState::new(7);
+    i = 0;
+    while i < 16 {
+        out.push(g.next_bounded(52));
+        i = i + 1;
+    }
+    var s: SeededStream = stream_new(42, 3);
+    i = 0;
+    while i < 16 {
+        out.push(p_f64_to_bits(stream_next_uniform(&mut s)));
+        out.push(p_f64_to_bits(stream_next_normal(&mut s)));
+        i = i + 1;
+    }
+    var line: str = "first ten";
+    i = 0;
+    while i < 10 {
+        line = line + " " + int_to_str(v.get(i));
+        i = i + 1;
+    }
+    println(line);
+    println("seeded_shuffle " + det_sha256_words(&out));
+
+    if det_on() {
+        var u: RngState = RngState::new_os();
+        var w: Vec<i64> = Vec::new();
+        i = 0;
+        while i < 16 {
+            w.push(u.next());
+            i = i + 1;
+        }
+        println("unseeded " + det_sha256_words(&w));
+    } else {
+        println("unseeded skipped (FIDES_DETERMINISTIC not set)");
+    }
+    return 0;
+}

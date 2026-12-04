@@ -10,9 +10,9 @@
 // allocator assigns it: the linear scan by default, the greedy allocator
 // under FID_NAT_ON=greedy (RA9), with live-range splitting (RA4), argument
 // and callee-saved register hints, and floats in float registers (fregs);
-// a value without a register lives in a frame slot (FID_NAT_OFF=mir, on
-// AArch64 and RISC-V only, takes the earlier direct path: a slot per
-// value). Integer semantics are pe_ir's (and the
+// a value without a register lives in a frame slot (FC10, Dec 4: the
+// earlier direct path, FID_NAT_OFF=mir, and its ng_regalloc are gone).
+// Integer semantics are pe_ir's (and the
 // interpreter's, release F6): i64/u64 arithmetic panics on overflow unless
 // the function is @wrapping, a narrow result that does not fit panics,
 // division and remainder by zero panic everywhere, MIN / -1 panics.
@@ -50,8 +50,10 @@ use compiler::nat_thumb;
 use compiler::checks;
 use compiler::inc;
 use compiler::ast_ser;
+use compiler::iropt;
 use compiler::pgo;
 use compiler::mir;
+use compiler::irverify;
 // MI1: the machine IR itself (MInst, the MO_* operations, the compare,
 // extension and panic kinds NCC_* / NEXT_* / NP_*, NG_VBASE, the blocks,
 // liveness, the printer and the structural verifier) is compiler/mir.fd.
@@ -8477,13 +8479,6 @@ fn ng_ld_val(g: &mut NatGen, r: i64, id: i64) {
         }
         return;
     }
-    var vr: i64 = ng_vreg(g, id);
-    if vr >= 0 {
-        if vr != r {
-            ng_mov(g, r, vr);
-        }
-        return;
-    }
     var off: i64 = ng_slot(g, id);
     if off < 0 {
         ng_li(g, r, 0);
@@ -8496,13 +8491,6 @@ fn ng_st_val(g: &mut NatGen, id: i64, r: i64) {
     if g.rec {
         if ng_slot(g, id) >= 0 {
             ng_mov(g, NG_VBASE + id, r);
-        }
-        return;
-    }
-    var vr: i64 = ng_vreg(g, id);
-    if vr >= 0 {
-        if vr != r {
-            ng_mov(g, vr, r);
         }
         return;
     }
@@ -8639,31 +8627,18 @@ fn ng_narrow_kind(t: IrType) -> i64 {
 }
 
 // ===========================================================================
-// Register allocation
+// Registers and operands
 //
-// A value lives in a callee-saved register for its whole live range, or in
-// its stack slot: AArch64 x19..x28, RISC-V s1..s11. Calls keep them (the
-// callee saves what it uses), so a value needs no saving around a call; the
-// task switch (nat_ctx_swap) saves them too. Live ranges are the hull of
-// every position where the value is live: its definition and uses in
-// layout order, and for a value used outside the block that defines it,
-// the starts and ends of the blocks it is live into and out of (block
-// liveness to a fixed point). Linear scan over the hulls; when the
-// registers run out, the range that ends last stays in its slot.
+// Allocation is the machine IR's (ng_mir_alloc and the allocators after
+// it). FC10 (Dec 4): the direct path's ng_regalloc (a value in a
+// callee-saved register for its whole hull, else in its slot) is gone,
+// with FID_NAT_OFF=mir.
 // ===========================================================================
 
-const NG_REGALLOC: bool = true;
 /// The callee-saved registers values may live in.
 fn ng_callee_saved(g: &NatGen) -> Vec<i64> {
     // MI4: the integer class's callee-saved pool of the target description
     return ng_class_pool(g, NG_RC_INT, true);
-}
-
-fn ng_vreg(g: &NatGen, id: i64) -> i64 {
-    if id < 0 || id >= g.vreg.len() {
-        return 0 - 1;
-    }
-    return g.vreg.get(id);
 }
 
 /// Every value `inst` reads (what ng_gen_inst loads with ng_ld_val).
@@ -8776,382 +8751,10 @@ fn ng_inst_operands(inst: Inst, out: &mut Vec<i64>) {
     }
 }
 
-fn ng_touch(lo: &mut Vec<i64>, hi: &mut Vec<i64>, v: i64, p: i64) {
-    if v < 0 || v >= lo.len() {
-        return;
-    }
-    if lo.get(v) < 0 || p < lo.get(v) {
-        lo.set(v, p);
-    }
-    if p > hi.get(v) {
-        hi.set(v, p);
-    }
-}
-
-/// g.vreg (value id -> register, -1: its slot) and g.save_regs for the
-/// function about to be compiled.
-fn ng_regalloc(g: &mut NatGen, func: &IrFunction, nvals: i64) {
-    var vreg: Vec<i64> = Vec::new();
-    var i: i64 = 0;
-    while i < nvals {
-        vreg.push(0 - 1);
-        i = i + 1;
-    }
-    g.save_regs = Vec::new();
-    g.vreg = vreg;
-    if !NG_REGALLOC || nvals == 0 {
-        return;
-    }
-
-    var lo: Vec<i64> = Vec::new();
-    var hi: Vec<i64> = Vec::new();
-    var defb: Vec<i64> = Vec::new();
-    var global: Vec<i64> = Vec::new();
-    i = 0;
-    while i < nvals {
-        lo.push(0 - 1);
-        hi.push(0 - 1);
-        defb.push(0 - 1);
-        global.push(0);
-        i = i + 1;
-    }
-    // Parameters are defined at position 0, in block 0
-    i = 0;
-    while i < func.params.len() {
-        var pid: i64 = func.params.get(i).id;
-        ng_touch(&mut lo, &mut hi, pid, 0);
-        if pid >= 0 && pid < nvals {
-            defb.set(pid, 0);
-        }
-        i = i + 1;
-    }
-    var nb: i64 = func.blocks.len();
-    var bindex: i64 = HashMap_new();
-    var bstart: Vec<i64> = Vec::new();
-    var bend: Vec<i64> = Vec::new();
-    var bi: i64 = 0;
-    while bi < nb {
-        HashMap_insert(bindex, int_to_str(func.blocks.get(bi).id), bi);
-        bi = bi + 1;
-    }
-    // Positions, definitions, uses; a value used outside its defining
-    // block is global
-    var ops: Vec<i64> = Vec::new();
-    var pos: i64 = 1;
-    bi = 0;
-    while bi < nb {
-        var block: BasicBlock = func.blocks.get(bi);
-        bstart.push(pos);
-        var ii: i64 = 0;
-        while ii < block.instructions.len() {
-            var iid: i64 = block.instructions.get(ii);
-            match IrFunction_get_inst(func, iid) {
-                OptInst::Some(inst) => {
-                    ops.clear();
-                    ng_inst_operands(inst, &mut ops);
-                    var k: i64 = 0;
-                    while k < ops.len() {
-                        var v: i64 = ops.get(k);
-                        if v >= 0 && v < nvals {
-                            ng_touch(&mut lo, &mut hi, v, pos);
-                            if defb.get(v) != bi {
-                                global.set(v, 1);
-                            }
-                        }
-                        k = k + 1;
-                    }
-                }
-                OptInst::None => {
-                }
-            }
-            if iid >= 0 && iid < nvals {
-                ng_touch(&mut lo, &mut hi, iid, pos);
-                defb.set(iid, bi);
-            }
-            pos = pos + 1;
-            ii = ii + 1;
-        }
-        bend.push(pos);
-        pos = pos + 1;
-        bi = bi + 1;
-    }
-    // Block liveness of the global values (bit sets of `words` words)
-    var gidx: Vec<i64> = Vec::new();
-    var gval: Vec<i64> = Vec::new();
-    i = 0;
-    while i < nvals {
-        if global.get(i) != 0 && lo.get(i) >= 0 {
-            gidx.push(gval.len());
-            gval.push(i);
-        } else {
-            gidx.push(0 - 1);
-        }
-        i = i + 1;
-    }
-    var ng: i64 = gval.len();
-    if ng > 0 && nb > 0 {
-        var words: i64 = (ng + 63) / 64;
-        var use_b: Vec<i64> = Vec::new();
-        var def_b: Vec<i64> = Vec::new();
-        var live_in: Vec<i64> = Vec::new();
-        var live_out: Vec<i64> = Vec::new();
-        i = 0;
-        while i < nb * words {
-            use_b.push(0);
-            def_b.push(0);
-            live_in.push(0);
-            live_out.push(0);
-            i = i + 1;
-        }
-        bi = 0;
-        while bi < nb {
-            var blk: BasicBlock = func.blocks.get(bi);
-            var j: i64 = 0;
-            while j < blk.instructions.len() {
-                var jid: i64 = blk.instructions.get(j);
-                match IrFunction_get_inst(func, jid) {
-                    OptInst::Some(inst2) => {
-                        ops.clear();
-                        ng_inst_operands(inst2, &mut ops);
-                        var k2: i64 = 0;
-                        while k2 < ops.len() {
-                            var u: i64 = ops.get(k2);
-                            if u >= 0 && u < nvals && gidx.get(u) >= 0 && defb.get(u) != bi {
-                                var gi: i64 = gidx.get(u);
-                                var w: i64 = bi * words + gi / 64;
-                                use_b.set(w, use_b.get(w) | (1 << (gi % 64)));
-                            }
-                            k2 = k2 + 1;
-                        }
-                    }
-                    OptInst::None => {
-                    }
-                }
-                j = j + 1;
-            }
-            bi = bi + 1;
-        }
-        i = 0;
-        while i < ng {
-            var dv: i64 = gval.get(i);
-            var db: i64 = defb.get(dv);
-            if db >= 0 {
-                var w2: i64 = db * words + i / 64;
-                def_b.set(w2, def_b.get(w2) | (1 << (i % 64)));
-            }
-            i = i + 1;
-        }
-        // Block successors, once: the fixpoint below reads them every
-        // round. Terminator targets through the shared inst_succ_blocks;
-        // an unterminated block still falls through to the next (the IR
-        // verifier rejects those; kept as a guard).
-        var bsuccs: Vec<Vec<i64>> = Vec::new();
-        bi = 0;
-        while bi < nb {
-            var ts: Vec<i64> = Vec::new();
-            var blk2: BasicBlock = func.blocks.get(bi);
-            var n2: i64 = blk2.instructions.len();
-            var ends: bool = false;
-            if n2 > 0 {
-                match IrFunction_get_inst(func, blk2.instructions.get(n2 - 1)) {
-                    OptInst::Some(last) => {
-                        match last {
-                            Inst::Jump(_) => { ends = true; }
-                            Inst::Branch(_, _, _) => { ends = true; }
-                            Inst::Switch(_, _, _, _) => { ends = true; }
-                            Inst::Return(_) => { ends = true; }
-                            Inst::Unreachable => { ends = true; }
-                            _ => {
-                            }
-                        }
-                        var targets: Vec<i64> = inst_succ_blocks(last);
-                        var ti: i64 = 0;
-                        while ti < targets.len() {
-                            var lbl: str = int_to_str(targets.get(ti));
-                            if HashMap_contains(bindex, lbl) {
-                                ts.push(HashMap_get(bindex, lbl));
-                            }
-                            ti = ti + 1;
-                        }
-                    }
-                    OptInst::None => {
-                    }
-                }
-            }
-            if !ends && bi + 1 < nb {
-                ts.push(bi + 1);
-            }
-            bsuccs.push(ts);
-            bi = bi + 1;
-        }
-        // FC4: no round cap: the sets start empty and only grow (a monotone
-        // union over a finite bit set), so this settles; a cap returned
-        // unsettled liveness without a word
-        var changed: bool = true;
-        while changed {
-            changed = false;
-            bi = nb - 1;
-            while bi >= 0 {
-                var succs: Vec<i64> = bsuccs.get(bi);
-                var wi: i64 = 0;
-                while wi < words {
-                    var o: i64 = 0;
-                    var si: i64 = 0;
-                    while si < succs.len() {
-                        o = o | live_in.get(succs.get(si) * words + wi);
-                        si = si + 1;
-                    }
-                    var at: i64 = bi * words + wi;
-                    var inn: i64 = use_b.get(at) | (o & ~def_b.get(at));
-                    if o != live_out.get(at) {
-                        live_out.set(at, o);
-                        changed = true;
-                    }
-                    if inn != live_in.get(at) {
-                        live_in.set(at, inn);
-                        changed = true;
-                    }
-                    wi = wi + 1;
-                }
-                bi = bi - 1;
-            }
-        }
-        bi = 0;
-        while bi < nb {
-            var gi2: i64 = 0;
-            while gi2 < ng {
-                var bit: i64 = 1 << (gi2 % 64);
-                var at2: i64 = bi * words + gi2 / 64;
-                if (live_in.get(at2) & bit) != 0 {
-                    ng_touch(&mut lo, &mut hi, gval.get(gi2), bstart.get(bi));
-                }
-                if (live_out.get(at2) & bit) != 0 {
-                    ng_touch(&mut lo, &mut hi, gval.get(gi2), bend.get(bi));
-                }
-                gi2 = gi2 + 1;
-            }
-            bi = bi + 1;
-        }
-    }
-
-    // Linear scan in order of start (a counting sort over positions)
-    var count: Vec<i64> = Vec::new();
-    i = 0;
-    while i <= pos + 1 {
-        count.push(0);
-        i = i + 1;
-    }
-    i = 0;
-    while i < nvals {
-        if lo.get(i) >= 0 {
-            count.set(lo.get(i) + 1, count.get(lo.get(i) + 1) + 1);
-        }
-        i = i + 1;
-    }
-    i = 1;
-    while i < count.len() {
-        count.set(i, count.get(i) + count.get(i - 1));
-        i = i + 1;
-    }
-    var order: Vec<i64> = Vec::new();
-    i = 0;
-    while i < nvals {
-        order.push(0 - 1);
-        i = i + 1;
-    }
-    var total: i64 = 0;
-    i = 0;
-    while i < nvals {
-        if lo.get(i) >= 0 {
-            var slot: i64 = count.get(lo.get(i));
-            order.set(slot, i);
-            count.set(lo.get(i), slot + 1);
-            total = total + 1;
-        }
-        i = i + 1;
-    }
-    var pool: Vec<i64> = ng_callee_saved(g);
-    var free: Vec<i64> = Vec::new();
-    i = pool.len() - 1;
-    while i >= 0 {
-        free.push(pool.get(i));
-        i = i - 1;
-    }
-    var used: Vec<i64> = Vec::new();
-    i = 0;
-    while i < pool.len() {
-        used.push(0);
-        i = i + 1;
-    }
-    var active: Vec<i64> = Vec::new();
-    var oi: i64 = 0;
-    while oi < total {
-        var v2: i64 = order.get(oi);
-        var st: i64 = lo.get(v2);
-        // Expire the ranges that ended
-        var kept: Vec<i64> = Vec::new();
-        var ai: i64 = 0;
-        while ai < active.len() {
-            var a: i64 = active.get(ai);
-            if hi.get(a) < st {
-                free.push(g.vreg.get(a));
-            } else {
-                kept.push(a);
-            }
-            ai = ai + 1;
-        }
-        active = kept;
-        if free.len() > 0 {
-            var r: i64 = free.get(free.len() - 1);
-            free.pop();
-            g.vreg.set(v2, r);
-            active.push(v2);
-        } else {
-            // The active range that ends last gives up its register
-            var far: i64 = 0 - 1;
-            var fi: i64 = 0;
-            while fi < active.len() {
-                if far < 0 || hi.get(active.get(fi)) > hi.get(active.get(far)) {
-                    far = fi;
-                }
-                fi = fi + 1;
-            }
-            if far >= 0 && hi.get(active.get(far)) > hi.get(v2) {
-                var loser: i64 = active.get(far);
-                g.vreg.set(v2, g.vreg.get(loser));
-                g.vreg.set(loser, 0 - 1);
-                active.set(far, v2);
-            }
-        }
-        oi = oi + 1;
-    }
-    i = 0;
-    while i < nvals {
-        var rr: i64 = g.vreg.get(i);
-        if rr >= 0 {
-            var pi: i64 = 0;
-            while pi < pool.len() {
-                if pool.get(pi) == rr {
-                    used.set(pi, 1);
-                }
-                pi = pi + 1;
-            }
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < pool.len() {
-        if used.get(i) != 0 {
-            g.save_regs.push(pool.get(i));
-        }
-        i = i + 1;
-    }
-}
-
 // ===========================================================================
 // The machine IR (own-backend roadmap, Tracks MI and RA)
 //
-// With NG_MIR on, lowering does not encode: each operation of the
+// Lowering does not encode: each operation of the
 // architecture layer above (ng_li, ng_add, ng_load, ng_call_label, ...)
 // records itself as an MInst whose register operands are physical (< 64:
 // argument registers, sp, the reserved scratch registers) or virtual (>= 64:
@@ -9164,8 +8767,7 @@ fn ng_regalloc(g: &mut NatGen, func: &IrFunction, nvals: i64) {
 // registers. Spilled vregs live in frame slots, reached through three
 // reserved scratch registers. Identical functions are emitted once.
 //
-// Kill switches (FID_NAT_OFF=name,name): mir (the direct path of before),
-// promote (locals stay in memory), ipra (every call clobbers every
+// Kill switches (FID_NAT_OFF=name,name): promote (locals stay in memory), ipra (every call clobbers every
 // caller-saved register), fold (no identical-function folding), hint (no
 // move coalescing hints), vecinline (Vec_len/get/set/push always calls),
 // unchecked (every overflow and bounds check stays, checks.fd unused),
@@ -9211,7 +8813,6 @@ fn ng_regalloc(g: &mut NatGen, func: &IrFunction, nvals: i64) {
 // are split too (MI14; FID_NAT_OFF=splitfloat: integers only).
 // ===========================================================================
 
-const NG_MIR: bool = true;
 // MI1: NG_VBASE, the operations (MO_*: what each takes is written there,
 // with MO_LAST, the highest code; a new operation goes there) and MInst
 // are in compiler/mir.fd.
@@ -13038,6 +12639,532 @@ fn ng_libfacts_load(g: &mut NatGen) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// FC7: the possible functions of a closure call (WP5 for closures).
+// A closure call (CallPtr) loads word 0 of the closure's environment and
+// calls it (MO_CALLR); ng_trace_label cannot follow a load, so every
+// closure call took the full clobber mask. Selection resolves the IR
+// instead (ng_clo_resolve): the callee value, through BitCasts and through
+// a local slot every store of which is resolvable, must be an environment
+// whose creation is in this function (lowering's Clos_alloc or p_malloc,
+// iropt's stack env as an Alloca, or a capture-less closure's
+// `__fnenv_<f>` global), and every store that may reach its word 0 must
+// store a ConstFnRef. The names, sorted, are interned under a hash of
+// their text (the same set gets the same id in every build: the function
+// cache and folding see the same MIR) and the id goes to the MO_CALLR's
+// i1. ng_call_mask_i then takes the union of the targets' masks
+// (ng_clo_set_mask) when each is known, and ng_mir_finish's post-order
+// allocates the targets before the caller. The ConstFnRef stores are in
+// the caller, so its cache entry depends on the targets' masks
+// (nc_note_deps reads the function references of its code).
+// `FID_NAT_OFF=cloclobber`: no target sets, every closure call clobbers
+// everything. `--stats`: a "[cloclobber]" line.
+// ---------------------------------------------------------------------------
+
+/// FC7: target set id -> the names joined by "," (0: none yet), and the
+/// --stats counts of this image (ng_mir_finish).
+var g_ng_clo_sets: i64 = 0;
+var g_ng_clo_n_callr: i64 = 0;
+var g_ng_clo_n_known: i64 = 0;
+var g_ng_clo_n_narrow: i64 = 0;
+
+/// FC7: forget the target sets and counts (each image).
+fn ng_clo_reset() {
+    g_ng_clo_sets = 0;
+    g_ng_clo_n_callr = 0;
+    g_ng_clo_n_known = 0;
+    g_ng_clo_n_narrow = 0;
+}
+
+/// FC7: `v` with BitCasts looked through.
+fn ng_clo_strip(func: &IrFunction, v0: i64) -> i64 {
+    var v: i64 = v0;
+    var n: i64 = 0;
+    while n < 16 {
+        var nx: i64 = 0 - 1;
+        match IrFunction_get_inst(func, v) {
+            OptInst::Some(inst) => {
+                match inst {
+                    Inst::BitCast(x, _, _) => {
+                        nx = x;
+                    }
+                    _ => {
+                    }
+                }
+            }
+            OptInst::None => {
+            }
+        }
+        if nx < 0 {
+            return v;
+        }
+        v = nx;
+        n = n + 1;
+    }
+    return v;
+}
+
+/// FC7: is value `v` the integer constant `c`?
+fn ng_clo_is_const(func: &IrFunction, v: i64, c: i64) -> bool {
+    match IrFunction_get_inst(func, v) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(k, _) => {
+                    return k == c;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+/// FC7: is `v` (through BitCasts) the constant 0 or a null?
+fn ng_clo_is_null(func: &IrFunction, v: i64) -> bool {
+    match IrFunction_get_inst(func, ng_clo_strip(func, v)) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstInt(k, _) => {
+                    return k == 0;
+                }
+                Inst::ConstNull(_) => {
+                    return true;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+/// FC7: the function a ConstFnRef value `v` names (through BitCasts), or "".
+fn ng_clo_fnref(func: &IrFunction, v: i64) -> str {
+    match IrFunction_get_inst(func, ng_clo_strip(func, v)) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstFnRef(n) => {
+                    return n;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return "";
+}
+
+/// FC7: add `n` to the sorted name list `out` once.
+fn ng_clo_add(out: &mut Vec<str>, n: str) {
+    var i: i64 = 0;
+    while i < out.len() {
+        if out.get(i) == n {
+            return;
+        }
+        i = i + 1;
+    }
+    out.push(n);
+    // insertion: keep the list sorted (the set's id is its text's hash)
+    var j: i64 = out.len() - 1;
+    while j > 0 && str_compare(out.get(j - 1), out.get(j)) > 0 {
+        var t: str = out.get(j - 1);
+        out.set(j - 1, out.get(j));
+        out.set(j, t);
+        j = j - 1;
+    }
+}
+
+/// FC7: does `func` hold a ConstFnRef of `name`?
+fn ng_clo_has_fnref(func: &IrFunction, name: str) -> bool {
+    var i: i64 = 0;
+    while i < func.insts.len() {
+        match func.insts.get(i).inst {
+            Inst::ConstFnRef(n) => {
+                if n == name {
+                    return true;
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// FC7: the functions word 0 of environment `env` (an allocation made in
+/// `func`: fresh, so what its word 0 holds at a call is what a store of
+/// this function put there) can hold, into `out`; false when one store
+/// that may reach word 0 stores anything but a ConstFnRef, when such a
+/// pointer goes where it could be written through (a call, an asm, a
+/// struct copy), or when no store is found. The pointers watched are `env`
+/// and everything derived from it (BitCast, GetElemPtr, GetFieldPtr), a
+/// GetElemPtr / GetFieldPtr by a nonzero constant of `env` itself excepted
+/// (another word); derived from those again counts as word 0 too.
+fn ng_clo_env_stores(func: &IrFunction, env: i64, out: &mut Vec<str>) -> bool {
+    var n: i64 = func.next_value + 1;
+    // 0: not derived, 1: `env` or a BitCast of it, 2: may address word 0,
+    // 3: another word of env
+    var kind: Vec<i64> = peir_zeros(n);
+    if env < 0 || env >= n {
+        return false;
+    }
+    kind.set(env, 1);
+    var changed: bool = true;
+    var rounds: i64 = 0;
+    while changed && rounds < 16 {
+        changed = false;
+        rounds = rounds + 1;
+        var i: i64 = 0;
+        while i < func.insts.len() {
+            var ve: ValueIdInst = func.insts.get(i);
+            var id: i64 = ve.id;
+            if id >= 0 && id < n && kind.get(id) == 0 {
+                var k: i64 = 0;
+                match ve.inst {
+                    Inst::BitCast(x, _, _) => {
+                        if x >= 0 && x < n && kind.get(x) != 0 {
+                            k = kind.get(x);
+                        }
+                    }
+                    Inst::GetElemPtr(p, ix, _) => {
+                        if p >= 0 && p < n && kind.get(p) != 0 {
+                            k = 2;
+                            if kind.get(p) == 1 && !ng_clo_is_const(func, ix, 0) {
+                                match IrFunction_get_inst(func, ix) {
+                                    OptInst::Some(ixi) => {
+                                        match ixi {
+                                            Inst::ConstInt(_, _) => {
+                                                k = 3;
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                    }
+                                    OptInst::None => {
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Inst::GetFieldPtr(p, fi, _) => {
+                        if p >= 0 && p < n && kind.get(p) != 0 {
+                            k = 2;
+                            if kind.get(p) == 1 && fi != 0 {
+                                k = 3;
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                if k != 0 {
+                    kind.set(id, k);
+                    changed = true;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    if changed {
+        return false;
+    }
+    var found: bool = false;
+    var ops: Vec<i64> = Vec::new();
+    var i2: i64 = 0;
+    while i2 < func.insts.len() {
+        var ve2: ValueIdInst = func.insts.get(i2);
+        match ve2.inst {
+            Inst::Store(p, sval, _) => {
+                if p >= 0 && p < n && (kind.get(p) == 1 || kind.get(p) == 2) {
+                    var fnm: str = ng_clo_fnref(func, sval);
+                    if str_len(fnm) == 0 {
+                        return false;
+                    }
+                    ng_clo_add(out, fnm);
+                    found = true;
+                }
+            }
+            Inst::StructCopy(d, _, _) => {
+                if d >= 0 && d < n && kind.get(d) != 0 {
+                    return false;
+                }
+            }
+            Inst::Call(cn, cargs, _, _) => {
+                var ci: i64 = 0;
+                while ci < cargs.len() {
+                    var ca: i64 = cargs.get(ci);
+                    if ca >= 0 && ca < n && kind.get(ca) != 0 {
+                        // the env itself goes to the closure's function and
+                        // to the runtime's closure and memory bookkeeping;
+                        // a derived pointer, or the env to a memory
+                        // writer, could be written through
+                        if kind.get(ca) != 1 || str_contains(cn, "mem") || str_contains(cn, "copy") {
+                            return false;
+                        }
+                    }
+                    ci = ci + 1;
+                }
+            }
+            Inst::CallPtr(_, pargs, _, _, _) => {
+                var pi: i64 = 0;
+                while pi < pargs.len() {
+                    var pa: i64 = pargs.get(pi);
+                    if pa >= 0 && pa < n && kind.get(pa) > 1 {
+                        return false;
+                    }
+                    pi = pi + 1;
+                }
+            }
+            Inst::DynCall(_, _, dargs, _, _) => {
+                var di: i64 = 0;
+                while di < dargs.len() {
+                    var da: i64 = dargs.get(di);
+                    if da >= 0 && da < n && kind.get(da) > 1 {
+                        return false;
+                    }
+                    di = di + 1;
+                }
+            }
+            Inst::Asm(_, _, _, _) => {
+                ops.clear();
+                ng_inst_operands(ve2.inst, &mut ops);
+                var ai: i64 = 0;
+                while ai < ops.len() {
+                    if ops.get(ai) >= 0 && ops.get(ai) < n && kind.get(ops.get(ai)) != 0 {
+                        return false;
+                    }
+                    ai = ai + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        i2 = i2 + 1;
+    }
+    return found;
+}
+
+/// FC7: the functions closure value `fp` (a CallPtr's callee) of `func`
+/// can call, sorted, into `out`; false when they are not all known.
+/// `depth`: how many local slots were looked through.
+fn ng_clo_resolve(func: &IrFunction, fp: i64, depth: i64, out: &mut Vec<str>) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    var v: i64 = ng_clo_strip(func, fp);
+    var inst: Inst = Inst::Unreachable;
+    var has: bool = false;
+    match IrFunction_get_inst(func, v) {
+        OptInst::Some(vi) => {
+            inst = vi;
+            has = true;
+        }
+        OptInst::None => {
+        }
+    }
+    if !has {
+        // a parameter: made elsewhere
+        return false;
+    }
+    match inst {
+        Inst::GlobalAddr(gname, _) => {
+            // a capture-less closure's static env: only lowering's
+            // Lowerer_make_fn_env stores to it, always `f`
+            if str_starts_with(gname, "__fnenv_") && str_len(gname) > 8 {
+                var gf: str = str_slice(gname, 8, str_len(gname));
+                // its ConstFnRef in this function: the cache entry's deps
+                if ng_clo_has_fnref(func, gf) {
+                    ng_clo_add(out, gf);
+                    return true;
+                }
+            }
+            return false;
+        }
+        Inst::Call(cn, _, _, _) => {
+            if cn == "Clos_alloc" || cn == "p_malloc" {
+                return ng_clo_env_stores(func, v, out);
+            }
+            return false;
+        }
+        Inst::Alloca(_, _) => {
+            // iropt's stack env (LG6)
+            return ng_clo_env_stores(func, v, out);
+        }
+        Inst::Load(slot0, _) => {
+            // a local slot: each value stored to it resolves, and the slot
+            // is only loaded and stored to
+            var slot: i64 = ng_clo_strip(func, slot0);
+            var is_alloca: bool = false;
+            match IrFunction_get_inst(func, slot) {
+                OptInst::Some(si) => {
+                    match si {
+                        Inst::Alloca(_, _) => {
+                            is_alloca = true;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            if !is_alloca {
+                return false;
+            }
+            var stored: Vec<i64> = Vec::new();
+            var ops: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i < func.insts.len() {
+                var ve: ValueIdInst = func.insts.get(i);
+                var fine: bool = false;
+                match ve.inst {
+                    Inst::Load(_, _) => {
+                        // reading the slot (or anything else) changes nothing
+                        fine = true;
+                    }
+                    Inst::Store(sp, sv, _) => {
+                        if ng_clo_strip(func, sv) == slot {
+                            // the slot's address stored away
+                            return false;
+                        }
+                        if ng_clo_strip(func, sp) == slot {
+                            stored.push(sv);
+                        }
+                        fine = true;
+                    }
+                    Inst::BitCast(_, _, _) => {
+                        // checked where the cast is used
+                        fine = true;
+                    }
+                    _ => {
+                    }
+                }
+                if !fine {
+                    ops.clear();
+                    ng_inst_operands(ve.inst, &mut ops);
+                    var oi: i64 = 0;
+                    while oi < ops.len() {
+                        if ops.get(oi) >= 0 && ng_clo_strip(func, ops.get(oi)) == slot {
+                            return false;
+                        }
+                        oi = oi + 1;
+                    }
+                }
+                i = i + 1;
+            }
+            if stored.len() == 0 {
+                return false;
+            }
+            var si2: i64 = 0;
+            while si2 < stored.len() {
+                // a null stored after the slot's closure was dropped
+                // (lowering's `Clos_drop` then `store 0` at scope end)
+                // names no function: a call through it never happens
+                if !ng_clo_is_null(func, stored.get(si2)) && !ng_clo_resolve(func, stored.get(si2), depth + 1, out) {
+                    return false;
+                }
+                si2 = si2 + 1;
+            }
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC7: the target set id of the closure call through `fp` in `func`
+/// (0: the targets are not all known). Interned under the hash of the
+/// sorted names; a hash already naming another set gives 0.
+fn ng_clo_set_id(func: &IrFunction, fp: i64) -> i64 {
+    var names: Vec<str> = Vec::new();
+    if !ng_clo_resolve(func, fp, 0, &mut names) || names.len() == 0 {
+        return 0;
+    }
+    var joined: str = str_join(names, ",");
+    var h: i64 = hash_source(joined) & 0x3FFFFFFFFFFFFFFF;
+    if h == 0 {
+        h = 1;
+    }
+    if g_ng_clo_sets == 0 {
+        g_ng_clo_sets = HashMap_new();
+    }
+    var key: str = int_to_str(h);
+    if HashMap_contains(g_ng_clo_sets, key) {
+        var had: str = HashMap_get(g_ng_clo_sets, key);
+        if had != joined {
+            return 0;
+        }
+        return h;
+    }
+    HashMap_insert(g_ng_clo_sets, key, joined);
+    return h;
+}
+
+/// FC7: the names of target set `set` (none when it is unknown).
+fn ng_clo_set_names(set: i64) -> Vec<str> {
+    if set == 0 || g_ng_clo_sets == 0 {
+        return Vec::new();
+    }
+    var key: str = int_to_str(set);
+    if !HashMap_contains(g_ng_clo_sets, key) {
+        return Vec::new();
+    }
+    var joined: str = HashMap_get(g_ng_clo_sets, key);
+    return str_split(joined, ",");
+}
+
+/// FC7: the union of the clobber masks of target set `set`, or -1 when
+/// one of them has none yet (not allocated: a cycle) or the set is unknown.
+fn ng_clo_set_mask(g: &NatGen, set: i64) -> i64 {
+    var names: Vec<str> = ng_clo_set_names(set);
+    if names.len() == 0 {
+        return -1;
+    }
+    var mask: i64 = 0;
+    var i: i64 = 0;
+    while i < names.len() {
+        var nm: str = names.get(i);
+        if !HashMap_contains(g.fn_labels, nm) {
+            return -1;
+        }
+        var lm: i64 = ng_label_mask(g, HashMap_get(g.fn_labels, nm));
+        if lm < 0 {
+            return -1;
+        }
+        mask = mask | lm;
+        i = i + 1;
+    }
+    return mask;
+}
+
+/// FC7 (--stats): count the closure calls of `rec` about to be allocated.
+fn ng_clo_count(g: &NatGen, rec: &NatFnRec) {
+    var k: i64 = 0;
+    while k < rec.mir.len() {
+        var m: MInst = rec.mir.get(k);
+        if m.op == MO_CALLR {
+            g_ng_clo_n_callr = g_ng_clo_n_callr + 1;
+            if m.i1 != 0 {
+                g_ng_clo_n_known = g_ng_clo_n_known + 1;
+                var cm: i64 = ng_clo_set_mask(g, m.i1);
+                if ng_on("ipra") && ng_on("cloclobber") && cm >= 0 && cm != ng_full_mask(g) {
+                    g_ng_clo_n_narrow = g_ng_clo_n_narrow + 1;
+                }
+            }
+        }
+        k = k + 1;
+    }
+}
+
 /// Trace `v` back through its most recent definitions before mir index `k`
 /// in the same block: [label] when the chain ends at MO_ADDR, [-1] when an
 /// unknown op writes it, [-2, v] when it was last defined in another block.
@@ -13089,6 +13216,14 @@ fn ng_call_mask_i(g: &NatGen, mir: &Vec<MInst>, mb: &MBlocks, k: i64) -> i64 {
         return ng_full_mask(g);
     }
     if m.op != MO_CALLR {
+        return ng_full_mask(g);
+    }
+    // FC7: a closure call whose possible functions selection knew
+    if m.i1 != 0 && ng_on("cloclobber") {
+        var cm: i64 = ng_clo_set_mask(g, m.i1);
+        if cm >= 0 {
+            return cm;
+        }
         return ng_full_mask(g);
     }
     var bs: i64 = ng_block_start(mb, k);
@@ -25699,6 +25834,25 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
                             }
                         }
                     }
+                    // FC7: a closure call's possible functions go before
+                    // it too (their masks are its); the call is visited
+                    // again until each of them is
+                    if m.op == MO_CALLR && m.i1 != 0 {
+                        var ctn: Vec<str> = ng_clo_set_names(m.i1);
+                        var cti: i64 = 0;
+                        while cti < ctn.len() && next < 0 {
+                            if HashMap_contains(by_name, ctn.get(cti)) {
+                                var cidx: i64 = HashMap_get(by_name, ctn.get(cti));
+                                if state.get(cidx) == 0 {
+                                    next = cidx;
+                                }
+                            }
+                            cti = cti + 1;
+                        }
+                        if next >= 0 {
+                            at = at - 1;
+                        }
+                    }
                 }
                 pos.set(pos.len() - 1, at);
                 if next >= 0 {
@@ -25789,6 +25943,11 @@ fn ng_mir_finish(g: &mut NatGen) -> str {
     while oi < order.len() {
         var rec2: NatFnRec = g.recs.get(order.get(oi));
         g.cur_name = rec2.name;
+        // FC7 (--stats): its closure calls, the masks of their targets
+        // known now (the post-order allocated them first)
+        if g_nat_stats && nc_hit_at(g, rec2.name) == 0 {
+            ng_clo_count(g, &rec2);
+        }
         // DB1: this function's line rows go against its own file
         g_nat_line_file_ix = nat_line_fn_file(rec2.name);
         // OP15: blocks calling a cold function after the hot code (not in
@@ -31916,7 +32075,7 @@ fn ng_gen_checked(g: &mut NatGen, kind: i64, ty: IrType, checked: bool) {
     // fresh vreg: g.ad is the address scratch a spill reload with a far
     // frame offset (RISC-V, AArch64) computes its address in, so a value
     // left in it from one MIR instruction to the next could be overwritten
-    // (a missed or a false overflow). The direct path has no allocator.
+    // (a missed or a false overflow).
     var sc: i64 = g.ad;
     if checked && is_i64 {
         if g.rec {
@@ -32203,8 +32362,7 @@ const NG_JT_MAX_SPAN: i64 = 1024;
 
 /// MI27: the length of the jump table Switch(_, keys, targets, _) gets (the
 /// keys' span, max - min + 1), or 0: the tree (ir_switch_plan) instead. A
-/// table when the machine IR is recorded (the direct path, FID_NAT_OFF=mir,
-/// keeps the tree), FID_NAT_OFF=jtab is not set, there are at least
+/// table when the machine IR is recorded, FID_NAT_OFF=jtab is not set, there are at least
 /// NG_JT_MIN_KEYS keys filling at least 40% of a span of at most
 /// NG_JT_MAX_SPAN, and the tree would not be bit tests anyway (a span of at
 /// most 64 values going to at most 3 blocks: one AND per block).
@@ -32730,7 +32888,17 @@ fn ng_gen_inst(g: &mut NatGen, id: i64, inst: Inst, func: &IrFunction, module: &
                     cp_env = ng_argreg(g, 1);
                 }
                 ng_load(g, g.ad2, cp_env, 0, 8, false);
-                ng_call_reg(g, g.ad2);
+                // FC7: the functions the closure can be, when its creation
+                // is in sight: their union clobber mask at allocation
+                var cp_set: i64 = 0;
+                if g.rec && ng_on("cloclobber") {
+                    cp_set = ng_clo_set_id(func, fn_ptr);
+                }
+                if cp_set != 0 {
+                    ng_rec(g, MO_CALLR, g.ad2, 0, 0, 0, cp_set, 0);
+                } else {
+                    ng_call_reg(g, g.ad2);
+                }
             }
             ng_st_val(g, id, ng_argreg(g, 0));
         }
@@ -33036,17 +33204,8 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
     // OP22: the blocks and their edges, for the loop vectorizer
     ng_vz_begin(name, func);
     // The machine IR records the function (placed when it is emitted, after
-    // allocation); the direct path places and encodes it now
-    var mir_on: bool = NG_MIR && (ng_on("mir") || ng_x64(g));
-    if !mir_on {
-        NatEnc_align(&mut g.e, ng_code_align(g, NG_ALIGN_FN));
-        NatEnc_place(&mut g.e, HashMap_get(g.fn_labels, name));
-        g.placed_fns.push(name);
-        // BG243: only the machine IR's emission marks the inlined calls
-        g_ng_inl_fns.push("");
-        // DB4: where each position's code starts (ng_dbg_vars_direct)
-        g_ng_dbg_dpos = Vec::new();
-    }
+    // allocation; FC10: the direct path that placed and encoded it here is
+    // gone)
 
     // Every value id gets a slot (8 bytes, or its type's size)
     var maxid: i64 = 0;
@@ -33106,8 +33265,7 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
     // MI8: on the machine IR a value lives in its vreg; only the
     // allocator's spill slots (ng_mir_alloc) take frame room, so a value's
     // slot here only says that the value exists (0, no bytes reserved).
-    // The direct path (FID_NAT_OFF=mir) keeps a slot in memory per value.
-    var vstep: bool = !mir_on || !ng_on("frameslots");
+    var vstep: bool = !ng_on("frameslots");
     i = 0;
     while i < func.value_metas.len() {
         var vm: ValueIdMeta = func.value_metas.get(i);
@@ -33223,33 +33381,20 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
     // TG11: vector spill slots of the vectorized loops go past the locals
     g_vz_frame0 = cur;
     g_vz_xbytes = 0;
-    if mir_on {
-        g.vreg = Vec::new();
-        g.save_regs = Vec::new();
-    } else {
-        // Registers for values, and the area that saves them
-        ng_regalloc(g, func, slots.len());
-        g.save_off = cur;
-        cur = cur + 8 * g.save_regs.len();
-        frame = (cur + 15) & (0 - 16);
-        if frame < 16 {
-            frame = 16;
-        }
-    }
+    g.vreg = Vec::new();
+    g.save_regs = Vec::new();
     g.slots = slots;
     g.alloca_data = adata;
     var saved_t: Vec<i64> = Vec::new();
-    if mir_on {
-        saved_t.push(g.t0);
-        saved_t.push(g.t1);
-        saved_t.push(g.t2);
-        saved_t.push(g.t3);
-        g.rec = true;
-        g.mir = Vec::new();
-        g.nvreg = NG_VBASE + g.slots.len();
-        g.promoted = ng_promotable(g, func, module, g.slots.len());
-        ng_fresh_temps(g);
-    }
+    saved_t.push(g.t0);
+    saved_t.push(g.t1);
+    saved_t.push(g.t2);
+    saved_t.push(g.t3);
+    g.rec = true;
+    g.mir = Vec::new();
+    g.nvreg = NG_VBASE + g.slots.len();
+    g.promoted = ng_promotable(g, func, module, g.slots.len());
+    ng_fresh_temps(g);
 
     ng_prologue(g, frame);
     // Parameters: registers, then the caller's stack
@@ -33295,9 +33440,6 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
             if g.lines_cur_fn {
                 ng_inl_nops(g, func, iid);
                 ng_note_line(g, func, iid);
-                if !mir_on && dbg_fn {
-                    ng_dbg_dpos_mark(g);
-                }
             }
             match IrFunction_get_inst(func, iid) {
                 OptInst::Some(inst) => {
@@ -33308,20 +33450,14 @@ fn ng_gen_function(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModu
             }
             ii = ii + 1;
         }
-        if dbg_fn && !mir_on {
-            ng_dbg_dpos_mark(g);
-        }
         bi = bi + 1;
     }
     // Falling off the end returns 0
     ng_li(g, ng_argreg(g, 0), 0);
     ng_epilogue(g);
-    // DB4: the direct path's variables (FID_NAT_OFF=mir), now that its
-    // code is in place
-    if !mir_on && dbg_fn && ng_on("dbgvars") {
-        ng_dbg_vars_direct(g, name, func, module, frame);
-    }
-    if mir_on {
+    // The recorded function goes to g.recs (a block since FC10 removed
+    // the direct path's branch)
+    {
         g.rec = false;
         // WP17: panic paths — segments containing MO_TRAP — go to the end of
         // the function's code so the hot path stays compact and contiguous.
@@ -35711,6 +35847,7 @@ pub fn nat_select_mir(module: &IrModule) -> NatGen {
                 var func: IrFunction = func0;
                 if ir_switch_on() {
                     IrFunction_form_switches(&mut func);
+                    ng_verify_switches(&func);
                 }
                 ng_gen_function(&mut g, name, &func, module);
             }
@@ -35862,6 +35999,8 @@ fn nat_generate_image(module: IrModule, arch: i64, win: bool, mac: bool) -> Resu
 /// and per-function scratch each function sets before use. Add a new
 /// image-scoped global here.
 fn ng_image_reset() {
+    // FC7: the closure calls' target sets and their --stats counts
+    ng_clo_reset();
     // BG243: the inlined calls' records (pe_ir's peir_inl_setup)
     g_ng_inl_fns = Vec::new();
     g_ng_inl_before = 0;
@@ -35879,7 +36018,6 @@ fn ng_image_reset() {
     g_ng_dbg_vars = 0;
     g_ng_dbg_split = 0;
     g_ng_dbg_size = 0;
-    g_ng_dbg_dpos = Vec::new();
     g_ng_dbg_line_fx = 0;
     // LF20: the secret values by function
     g_ng_sec = 0;
@@ -36101,6 +36239,7 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
                 var func: IrFunction = func0;
                 if ir_switch_on() {
                     IrFunction_form_switches(&mut func);
+                    ng_verify_switches(&func);
                 }
                 if g_nat_trace {
                     p_eprint_str("[nat] " + name + "\n");
@@ -36145,20 +36284,21 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
     }
     var t_rec: i64 = p_clock_now_ms();
     nat_time_mark("nat record", t_start);
-    if NG_MIR && (ng_on("mir") || ng_x64(&g)) {
-        var merr: str = ng_mir_finish(&mut g);
-        if merr != "" {
-            if merr == NC_RETRY {
-                // SP6: what this attempt compiled goes to the next one
-                nc_carry_keep(&g);
-            }
-            return ResultBytes::Err(c_vec1(merr));
+    var merr: str = ng_mir_finish(&mut g);
+    if merr != "" {
+        if merr == NC_RETRY {
+            // SP6: what this attempt compiled goes to the next one
+            nc_carry_keep(&g);
         }
-        nc_finish(&mut g);
+        return ResultBytes::Err(c_vec1(merr));
     }
+    nc_finish(&mut g);
     if g_nat_stats {
         // TG17: what the post-allocation load-after-store rule removed
         p_eprint_str("[ldfwd] " + int_to_str(g_nat_ldfwd_n) + " slot loads after a store became register moves\n");
+        // FC7: closure calls whose targets were known, and of those the
+        // ones whose clobber mask is narrower than every register
+        p_eprint_str("[cloclobber] " + int_to_str(g_ng_clo_n_callr) + " indirect calls, " + int_to_str(g_ng_clo_n_known) + " with known closure targets, " + int_to_str(g_ng_clo_n_narrow) + " with a narrowed clobber mask\n");
     }
     ng_line_close(&mut g);
     ng_gen_panic_line_stubs(&mut g);
@@ -36356,7 +36496,22 @@ fn nat_generate_image1(module: IrModule, arch: i64, win: bool, mac: bool) -> Res
             }
             pdata_size = g.e.code.len() - pdata_off;
         }
-        var pe_img: Vec<i64> = nat_pe(g.e.code, entry_off, data_off, imp_off, NatEnc_label_offset(&g.e, g.win_imp_end) - imp_off, iat_off, NatEnc_label_offset(&g.e, g.win_iat_end) - iat_off);
+        // FC95: ASLR, a base relocation per absolute word (nat_obj.fd
+        // nat_pe_aslr); FID_NAT_OFF=aslr: the fixed base, as before
+        var pe_img: Vec<i64> = Vec::new();
+        if ng_on("aslr") {
+            var win_abs: Vec<i64> = Vec::new();
+            var wai: i64 = 0;
+            while wai < g.e.fixups.len() {
+                if g.e.fixups.get(wai).kind == NATFIX_ABS64 {
+                    win_abs.push(g.e.fixups.get(wai).pos);
+                }
+                wai = wai + 1;
+            }
+            pe_img = nat_pe_aslr(g.e.code, entry_off, data_off, imp_off, NatEnc_label_offset(&g.e, g.win_imp_end) - imp_off, iat_off, NatEnc_label_offset(&g.e, g.win_iat_end) - iat_off, &win_abs);
+        } else {
+            pe_img = nat_pe(g.e.code, entry_off, data_off, imp_off, NatEnc_label_offset(&g.e, g.win_imp_end) - imp_off, iat_off, NatEnc_label_offset(&g.e, g.win_iat_end) - iat_off);
+        }
         if pdata_size > 0 {
             nat_pe_set_dir(&mut pe_img, 3, 0x1000 + pdata_off, pdata_size);
         }
@@ -38320,134 +38475,6 @@ pub fn nat_dbg_scope_unit(name: str, fstart: i64, fend: i64, lrows: Vec<i64>, li
     return ng_dbg_scope_blocks(&g, name, fstart, fend, &lines);
 }
 
-/// DB4: the position-to-code table of the direct path (FID_NAT_OFF=mir):
-/// where the code of each of ng_regalloc's positions after 0 starts (one
-/// per instruction, then one per block's end), recorded while a function
-/// with line rows is emitted (ng_dbg_dpos_mark); read by
-/// ng_dbg_vars_direct.
-pub var g_ng_dbg_dpos: Vec<i64> = Vec::new();
-
-/// DB4: the next position of the direct path starts here.
-fn ng_dbg_dpos_mark(g: &NatGen) {
-    g_ng_dbg_dpos.push(g.e.code.len());
-}
-
-/// DB4: the parameters and variables of a function the direct path
-/// (FID_NAT_OFF=mir: no machine IR, one frame slot per value and
-/// ng_regalloc's callee-saved registers) just emitted, with frame `frame`
-/// (sp = CFA - 16 - frame, as on the machine IR). As there: an alloca
-/// that something writes is at its data (sp + g.alloca_data); a value is
-/// in its register (g.vreg) where it is held, else in its slot. A register
-/// is the value's over ng_regalloc's whole range for it, which holds every
-/// position that defines or reads it: the location list covers the code
-/// from just after its first definition or read to the end of its last
-/// read (narrower than the range: never another value's register). The
-/// scopes as ng_dbg_scope_blocks makes them.
-fn ng_dbg_vars_direct(g: &mut NatGen, name: str, func: &IrFunction, module: &IrModule, frame: i64) {
-    // the machine IR's promotion does not apply here
-    g.promoted = Vec::new();
-    ng_dbg_vars_note(g, name, func, module);
-    if g_ng_dbg_pend == 0 || !HashMap_contains(g_ng_dbg_pend, name) {
-        return;
-    }
-    var fstart: i64 = ng_dbg_fn_start(g, name);
-    var fend: i64 = g.e.code.len();
-    if fstart < 0 {
-        return;
-    }
-    // first and last position (ng_regalloc's numbering) that defines or
-    // reads each value
-    var nv: i64 = g.vreg.len();
-    var tlo: Vec<i64> = Vec::new();
-    var thi: Vec<i64> = Vec::new();
-    var i: i64 = 0;
-    while i < nv {
-        tlo.push(0 - 1);
-        thi.push(0 - 1);
-        i = i + 1;
-    }
-    i = 0;
-    while i < func.params.len() {
-        ng_touch(&mut tlo, &mut thi, func.params.get(i).id, 0);
-        i = i + 1;
-    }
-    var ops: Vec<i64> = Vec::new();
-    var pos: i64 = 1;
-    var bi: i64 = 0;
-    while bi < func.blocks.len() {
-        var block: BasicBlock = func.blocks.get(bi);
-        var ii: i64 = 0;
-        while ii < block.instructions.len() {
-            var iid: i64 = block.instructions.get(ii);
-            match IrFunction_get_inst(func, iid) {
-                OptInst::Some(inst) => {
-                    ops.clear();
-                    ng_inst_operands(inst, &mut ops);
-                    var k: i64 = 0;
-                    while k < ops.len() {
-                        ng_touch(&mut tlo, &mut thi, ops.get(k), pos);
-                        k = k + 1;
-                    }
-                }
-                OptInst::None => {
-                }
-            }
-            ng_touch(&mut tlo, &mut thi, iid, pos);
-            pos = pos + 1;
-            ii = ii + 1;
-        }
-        pos = pos + 1;
-        bi = bi + 1;
-    }
-    var pend: str = HashMap_get(g_ng_dbg_pend, name);
-    var lines: Vec<str> = str_split(pend, "\n");
-    var out: Vec<str> = Vec::new();
-    var li: i64 = 0;
-    while li < lines.len() {
-        var p: Vec<str> = str_split(lines.get(li), "\t");
-        if p.len() >= 6 {
-            var loc: str = p.get(5);
-            var res: str = "";
-            if str_len(loc) >= 2 {
-                var v: i64 = str_parse_int(str_slice(loc, 1, str_len(loc)));
-                if str_byte_at(loc, 0) == 77 {
-                    // 'M': the alloca's data at sp + v
-                    res = "f" + int_to_str(v - frame - 16);
-                } else if v >= 0 && v < nv && g.vreg.get(v) >= 0 {
-                    var dr: i64 = ng_dbg_reg(g, g.vreg.get(v), p.get(3), p.get(4));
-                    var a: i64 = tlo.get(v);
-                    var b: i64 = thi.get(v);
-                    if dr >= 0 && a >= 0 && b + 1 <= g_ng_dbg_dpos.len() + 1 {
-                        var s: i64 = fend;
-                        if a < g_ng_dbg_dpos.len() {
-                            s = g_ng_dbg_dpos.get(a);
-                        }
-                        var e: i64 = fend;
-                        if b < g_ng_dbg_dpos.len() {
-                            e = g_ng_dbg_dpos.get(b);
-                        }
-                        if e > s && s >= fstart {
-                            res = "r" + int_to_str(dr) + "@" + int_to_str(s - fstart) + ":" + int_to_str(e - fstart);
-                        }
-                    }
-                } else if v >= 0 && v < g.slots.len() && g.slots.get(v) >= 0 {
-                    res = "f" + int_to_str(g.slots.get(v) - frame - 16);
-                }
-            }
-            var sc: str = "";
-            if p.len() >= 7 {
-                sc = "\t" + p.get(6);
-            }
-            out.push(p.get(0) + "\t" + p.get(1) + "\t" + p.get(2) + "\t" + p.get(3) + "\t" + p.get(4) + "\t" + res + sc);
-        }
-        li = li + 1;
-    }
-    if g_ng_dbg_vars == 0 {
-        g_ng_dbg_vars = HashMap_new();
-    }
-    HashMap_insert(g_ng_dbg_vars, name, ng_dbg_scope_blocks(g, name, fstart, fend, &out));
-}
-
 /// DB4: per function (by name) whose values RA4 split (ng_mir_alloc_split
 /// keeps a split), NgSplit.orig joined by ",": for each vreg - NG_VBASE,
 /// the vreg it is a piece of (-1: not a piece); "" none. 0: none yet.
@@ -40282,7 +40309,15 @@ fn ng_cold_last(mir: &Vec<MInst>, cold_calls: i64, cold_labels: i64) -> Vec<MIns
         }
         if m.op == MO_JMP || m.op == MO_EPILOGUE || m.op == MO_TRAP {
             falls = false;
-        } else if m.op != MO_LINE && m.op != MO_PLACE {
+        } else if m.op != MO_LINE {
+            // A label counts as code: control reaches it (by a jump) and
+            // goes on past it. A block of only its label and line rows
+            // (`if true { panic(..) }` after its constant condition is
+            // folded: no branch is left) falls into the next segment; with
+            // `falls` still false from the epilogue before it, the panic
+            // segment after it moved to the cold end with no JMP left
+            // behind, and the panic never ran (--nat, conformance
+            // s8_2_assert_false and five more, Dec 4).
             falls = true;
         }
         if mi_ends_block(m.op) {
@@ -42161,10 +42196,8 @@ pub fn nat_fncache_reemitted() -> Vec<str> {
     return g_nc_reemit;
 }
 
-/// Enable the cache when FID_FNCACHE names a file and the MIR path is the
-/// one that will emit (the record/direct path has no per-function slice to
-/// capture). The salt folds the whole backend configuration and module
-/// layout; a mismatch makes every stored entry dead on arrival.
+/// Enable the cache when FID_FNCACHE names a file. The salt folds the
+/// whole backend configuration and module layout; a mismatch makes every stored entry dead on arrival.
 fn nc_start(g: &mut NatGen, m: &IrModule) {
     // SP6: on by default (nc_path_pick)
     var path: str = nc_path_pick();
@@ -42177,9 +42210,6 @@ fn nc_start(g: &mut NatGen, m: &IrModule) {
     g_nc_retry = Vec::new();
     g_nc_addrs = 0;
     if str_len(path) == 0 {
-        return;
-    }
-    if !(NG_MIR && (ng_on("mir") || ng_x64(g))) {
         return;
     }
     g.nc_salt = nc_h(nc_cfg_salt(g), nc_mod_salt(g, m));
@@ -42377,6 +42407,35 @@ fn nc_denied(name: str) -> bool {
     // (0: gone without once, then compiled again by a later attempt, whose
     // entry may be replayed: nat_generate_image)
     return g_nc_deny != 0 && HashMap_contains(g_nc_deny, name) && HashMap_get(g_nc_deny, name) == 1;
+}
+
+// FC24: 0 not asked yet, 1 FID_VERIFY=each, 2 any other value
+var g_ng_vsw: i64 = 0;
+
+/// FC24: under FID_VERIFY=each, a function is verified after
+/// IrFunction_form_switches turned its compare chains into Switches; a
+/// malformed result names the step and stops the build.
+fn ng_verify_switches(f: &IrFunction) {
+    if g_ng_vsw == 0 {
+        g_ng_vsw = 2;
+        if ir_verify_each_on() {
+            g_ng_vsw = 1;
+        }
+    }
+    if g_ng_vsw != 1 {
+        return;
+    }
+    val errs: Vec<str> = ir_verify_function(f, "after switch forming");
+    if errs.len() == 0 {
+        return;
+    }
+    var i: i64 = 0;
+    while i < errs.len() {
+        print(errs.get(i) + "\n");
+        i = i + 1;
+    }
+    print("FID_VERIFY=each: stopped after switch forming (ir.fd IrFunction_form_switches)\n");
+    p_exit(1);
 }
 
 /// This build's content key of function `name`, as the driver's loop keys

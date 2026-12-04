@@ -1,0 +1,1229 @@
+// tools/app_bundle.fd — macOS and iOS app bundles from an executable that
+// `fid emit --target aarch64-macos|x86_64-macos|universal|aarch64-ios|
+// aarch64-ios-simulator` built, and `.ipa` packaging (target roadmap XT82).
+// `fid app ...` is meant to run this program with the same arguments.
+//
+//   fid run tools/app_bundle.fd --exe hello --name Hello --id org.example.hello
+//       --version 1.2.0 [--build 7] [--target aarch64-ios] [--display "Hello"]
+//       [--min-os 15.0] [--icon AppIcon.icns | --icon Icon@2x.png ...]
+//       [--resource file-or-dir ...] [--provision x.mobileprovision]
+//       [--plist KEY=VALUE ...] [--exe-name hello] [--out dir]
+//       [--ipa] [--zip] [--store]
+//
+// What it writes, in `--out` (default "."):
+//
+//  - macOS: <Name>.app/Contents/{Info.plist, PkgInfo, MacOS/<exe>,
+//    Resources/<icon and resources>}.
+//  - iOS: <Name>.app/ flat: Info.plist, the executable, the icons, the
+//    resources (and embedded.mobileprovision when --provision is given),
+//    with UIRequiredDeviceCapabilities, MinimumOSVersion,
+//    CFBundleSupportedPlatforms (iPhoneOS, or iPhoneSimulator for a
+//    simulator executable), UIDeviceFamily, LSRequiresIPhoneOS and an
+//    empty UILaunchScreen (a full-screen app without a storyboard).
+//  - `--ipa` (iOS): <Name>.ipa, the zip of Payload/<Name>.app/...; `--zip`
+//    (macOS): <Name>.app.zip, the zip of <Name>.app/... . In both the
+//    entries carry Unix mode bits (version made by: Unix; external
+//    attributes mode << 16): 0755 for the executable and directories, 0644
+//    for the rest. That is how the mode survives a Windows host, which
+//    cannot set it on the files it writes: unzip, ditto and the App Store
+//    tools restore it. On a Unix host the executable in the .app is also
+//    made 0755 with chmod. Entries are deflated (compress.fd), or stored
+//    with --store; times are 1980-01-01 00:00 so the archive is the same
+//    on every run.
+//
+// The platform comes from --target, else from the executable's Mach-O
+// header (LC_BUILD_VERSION: 1 macOS, 2 iOS, 7 iOS simulator; a fat file
+// is macOS); the minimum OS from --min-os, else LC_BUILD_VERSION's minos,
+// else 11.0 (macOS) / 15.0 (iOS). A disagreement between --target and the
+// header is an error, as is an iOS device executable that is not arm64.
+//
+// Info.plist is an XML property list (Apple's DTD), every string escaped
+// (& < > " '), control characters refused (XML 1.0 has none of them).
+//
+// Not done here: signing (target roadmap XT7 for macOS, XT81 for
+// devices); the bundle is written unsigned and the program says what
+// signing needs. No asset catalogs (Assets.car) are compiled: macOS gets
+// its icon from an .icns file (CFBundleIconFile), iOS from PNG files
+// (CFBundleIcons / CFBundlePrimaryIcon / CFBundleIconFiles), which iOS
+// still reads but the App Store wants an asset catalog for. The DT* keys
+// Xcode adds (DTSDKName, DTXcode, ...) are not written either, except
+// DTPlatformName; App Store submission checks them.
+
+use core;
+use args;
+use fs;
+use io;
+use process;
+use compress;
+
+const AB_KIND_DIR: i64 = 0;
+const AB_KIND_COPY: i64 = 1;
+const AB_KIND_TEXT: i64 = 2;
+
+/// Unix modes of the zip entries: S_IFDIR|0755, S_IFREG|0755, S_IFREG|0644.
+const AB_MODE_DIR: i64 = 0x41ED;
+const AB_MODE_EXE: i64 = 0x81ED;
+const AB_MODE_FILE: i64 = 0x81A4;
+
+const AB_CPU_X86_64: i64 = 0x01000007;
+const AB_CPU_ARM64: i64 = 0x0100000C;
+
+/// One thing the bundle holds, by its path inside the bundle (`rel`, a
+/// directory ends in "/"): a directory, a copy of file `src`, or `text`.
+pub struct AbFile {
+    pub rel: str,
+    pub src: str,
+    pub text: str,
+    pub mode: i64,
+    pub kind: i64,
+}
+
+/// What the executable's Mach-O header says. `platform`: 1 macOS, 2 iOS,
+/// 7 iOS simulator, 0 not said; `cpu` -1 for a fat file.
+pub struct AbMacho {
+    pub ok: bool,
+    pub err: str,
+    pub fat: bool,
+    pub cpu: i64,
+    pub platform: i64,
+    pub minos: str,
+}
+
+/// The command line.
+pub struct AbOpts {
+    pub exe: str,
+    pub name: str,
+    pub display: str,
+    pub id: str,
+    pub version: str,
+    pub build: str,
+    pub target: str,
+    pub min_os: str,
+    pub out: str,
+    pub exe_name: str,
+    pub provision: str,
+    pub icons: Vec<str>,
+    pub resources: Vec<str>,
+    pub extra_keys: Vec<str>,
+    pub extra_vals: Vec<str>,
+    pub ipa: bool,
+    pub zip: bool,
+    pub store: bool,
+    pub err: str,
+}
+
+fn ab_usage() -> str {
+    var u: str = "usage: app_bundle --exe <file> --name <Name> --id <bundle.id> --version <x.y.z>\n";
+    u = u + "         [--build <n>] [--target aarch64-macos|x86_64-macos|universal|aarch64-ios|aarch64-ios-simulator]\n";
+    u = u + "         [--display <name>] [--min-os <x.y>] [--icon <file.icns|file.png>]...\n";
+    u = u + "         [--resource <file|dir>]... [--provision <file.mobileprovision>]\n";
+    u = u + "         [--plist KEY=VALUE]... [--exe-name <name>] [--out <dir>] [--ipa] [--zip] [--store]\n";
+    u = u + "  Writes <out>/<Name>.app (macOS: Contents/...; iOS: flat), and with --ipa (iOS)\n";
+    u = u + "  <Name>.ipa or with --zip (macOS) <Name>.app.zip, Unix modes in the zip entries.\n";
+    u = u + "  The bundle is not signed.\n";
+    return u;
+}
+
+// ─── Arguments ──────────────────────────────────────────────────────────
+
+fn ab_opts_fail(o: AbOpts, msg: str) -> AbOpts {
+    var r: AbOpts = o;
+    if str_len(r.err) == 0 {
+        r.err = msg;
+    }
+    return r;
+}
+
+pub fn ab_parse_args(av: Vec<str>) -> AbOpts {
+    var o: AbOpts = AbOpts {
+        exe: "", name: "", display: "", id: "", version: "", build: "", target: "", min_os: "", out: ".", exe_name: "", provision: "", icons: Vec::new(), resources: Vec::new(), extra_keys: Vec::new(), extra_vals: Vec::new(), ipa: false, zip: false, store: false, err: ""
+    };
+    var i: i64 = 1;
+    while i < av.len() {
+        val a: str = av.get(i);
+        if a == "--ipa" {
+            o.ipa = true;
+            i = i + 1;
+            continue;
+        }
+        if a == "--zip" {
+            o.zip = true;
+            i = i + 1;
+            continue;
+        }
+        if a == "--store" {
+            o.store = true;
+            i = i + 1;
+            continue;
+        }
+        if !str_starts_with(a, "--") {
+            return ab_opts_fail(o, "unexpected argument: " + a);
+        }
+        if i + 1 >= av.len() {
+            return ab_opts_fail(o, a + " needs a value");
+        }
+        val v: str = av.get(i + 1);
+        i = i + 2;
+        if a == "--exe" {
+            o.exe = v;
+        } else if a == "--name" {
+            o.name = v;
+        } else if a == "--display" {
+            o.display = v;
+        } else if a == "--id" {
+            o.id = v;
+        } else if a == "--version" {
+            o.version = v;
+        } else if a == "--build" {
+            o.build = v;
+        } else if a == "--target" {
+            o.target = v;
+        } else if a == "--min-os" {
+            o.min_os = v;
+        } else if a == "--out" {
+            o.out = v;
+        } else if a == "--exe-name" {
+            o.exe_name = v;
+        } else if a == "--provision" {
+            o.provision = v;
+        } else if a == "--icon" {
+            o.icons.push(v);
+        } else if a == "--resource" {
+            o.resources.push(v);
+        } else if a == "--plist" {
+            val eq: i64 = str_find(v, "=");
+            if eq <= 0 {
+                return ab_opts_fail(o, "--plist wants KEY=VALUE, not " + v);
+            }
+            o.extra_keys.push(str_slice(v, 0, eq));
+            o.extra_vals.push(str_slice(v, eq + 1, str_len(v)));
+        } else {
+            return ab_opts_fail(o, "unknown option: " + a);
+        }
+    }
+    if str_len(o.exe) == 0 {
+        return ab_opts_fail(o, "--exe is required");
+    }
+    if str_len(o.name) == 0 {
+        return ab_opts_fail(o, "--name is required");
+    }
+    if str_len(o.id) == 0 {
+        return ab_opts_fail(o, "--id is required");
+    }
+    if str_len(o.version) == 0 {
+        return ab_opts_fail(o, "--version is required");
+    }
+    if str_len(o.build) == 0 {
+        o.build = o.version;
+    }
+    if str_len(o.display) == 0 {
+        o.display = o.name;
+    }
+    if str_len(o.exe_name) == 0 {
+        o.exe_name = o.name;
+    }
+    return o;
+}
+
+// ─── Checks of names and values ─────────────────────────────────────────
+
+/// A file name the bundle can hold: not empty, no path separator or ':',
+/// not "." / ".." or hidden, no control character.
+pub fn ab_file_name_ok(s: str) -> bool {
+    if str_len(s) == 0 || str_byte_at(s, 0) == 46 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        if c < 32 || c == 127 || c == 47 || c == 92 || c == 58 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// CFBundleIdentifier: letters, digits, '-' and '.', no empty component.
+pub fn ab_bundle_id_ok(s: str) -> bool {
+    if str_len(s) == 0 {
+        return false;
+    }
+    var prev_dot: bool = true;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        if c == 46 {
+            if prev_dot {
+                return false;
+            }
+            prev_dot = true;
+        } else {
+            val alnum: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+            if !alnum && c != 45 {
+                return false;
+            }
+            prev_dot = false;
+        }
+        i = i + 1;
+    }
+    return !prev_dot;
+}
+
+/// CFBundleShortVersionString / CFBundleVersion / an OS version: one to
+/// three integers separated by '.'.
+pub fn ab_version_ok(s: str) -> bool {
+    if str_len(s) == 0 {
+        return false;
+    }
+    var parts: i64 = 1;
+    var digits: i64 = 0;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        if c == 46 {
+            if digits == 0 {
+                return false;
+            }
+            parts = parts + 1;
+            digits = 0;
+        } else if c >= 48 && c <= 57 {
+            digits = digits + 1;
+        } else {
+            return false;
+        }
+        i = i + 1;
+    }
+    return digits > 0 && parts <= 3;
+}
+
+/// A plist key given with --plist: letters, digits, '_', '-' and '.'.
+pub fn ab_plist_key_ok(s: str) -> bool {
+    if str_len(s) == 0 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        val alnum: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        if !alnum && c != 95 && c != 45 && c != 46 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// ─── XML property list ──────────────────────────────────────────────────
+
+/// True when `s` can be XML 1.0 character data: no control character but
+/// tab, newline and carriage return.
+pub fn ab_xml_ok(s: str) -> bool {
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        if (c < 32 && c != 9 && c != 10 && c != 13) || c == 127 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// `s` as XML character data: & < > " ' as entities, other bytes (UTF-8
+/// included) as they are.
+pub fn ab_xml_escape(s: str) -> str {
+    var b: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        var ent: str = "";
+        if c == 38 {
+            ent = "&amp;";
+        } else if c == 60 {
+            ent = "&lt;";
+        } else if c == 62 {
+            ent = "&gt;";
+        } else if c == 34 {
+            ent = "&quot;";
+        } else if c == 39 {
+            ent = "&apos;";
+        }
+        if str_len(ent) > 0 {
+            var k: i64 = 0;
+            while k < str_len(ent) {
+                b.push(str_byte_at(ent, k));
+                k = k + 1;
+            }
+        } else {
+            b.push(c);
+        }
+        i = i + 1;
+    }
+    return str_from_bytes(b);
+}
+
+fn ab_pl_key(ind: str, k: str) -> str {
+    return ind + "<key>" + ab_xml_escape(k) + "</key>\n";
+}
+
+fn ab_pl_str(k: str, v: str) -> str {
+    return ab_pl_key("\t", k) + "\t<string>" + ab_xml_escape(v) + "</string>\n";
+}
+
+fn ab_pl_bool(k: str, v: bool) -> str {
+    if v {
+        return ab_pl_key("\t", k) + "\t<true/>\n";
+    }
+    return ab_pl_key("\t", k) + "\t<false/>\n";
+}
+
+fn ab_pl_str_array(ind: str, k: str, vs: &Vec<str>) -> str {
+    var s: str = ab_pl_key(ind, k) + ind + "<array>\n";
+    var i: i64 = 0;
+    while i < vs.len() {
+        s = s + ind + "\t<string>" + ab_xml_escape(vs.get(i)) + "</string>\n";
+        i = i + 1;
+    }
+    return s + ind + "</array>\n";
+}
+
+fn ab_pl_int_array(k: str, vs: &Vec<i64>) -> str {
+    var s: str = ab_pl_key("\t", k) + "\t<array>\n";
+    var i: i64 = 0;
+    while i < vs.len() {
+        s = s + "\t\t<integer>" + int_to_str(vs.get(i)) + "</integer>\n";
+        i = i + 1;
+    }
+    return s + "\t</array>\n";
+}
+
+fn ab_pl_head() -> str {
+    var s: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    s = s + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n";
+    return s + "<plist version=\"1.0\">\n<dict>\n";
+}
+
+/// The name of an icon file without its extension, and for iOS without
+/// the @2x/@3x scale and ~ipad/~iphone device suffixes
+/// (CFBundleIconFiles lists the base names; iOS picks the variant).
+pub fn ab_icon_base(path: str, strip_variants: bool) -> str {
+    var b: str = fs_basename(path);
+    var dot: i64 = str_len(b) - 1;
+    while dot >= 0 && str_byte_at(b, dot) != 46 {
+        dot = dot - 1;
+    }
+    if dot > 0 {
+        b = str_slice(b, 0, dot);
+    }
+    if strip_variants {
+        val tilde: i64 = str_find(b, "~");
+        if tilde > 0 {
+            b = str_slice(b, 0, tilde);
+        }
+        val at: i64 = str_find(b, "@");
+        if at > 0 {
+            b = str_slice(b, 0, at);
+        }
+    }
+    return b;
+}
+
+fn ab_has_str(v: &Vec<str>, s: str) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) == s {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Info.plist for `platform` ("macos", "ios" or "ios-sim"). `icon_names`
+/// are the icon files as copied into the bundle.
+pub fn ab_info_plist(o: &AbOpts, platform: str, min_os: str, icon_names: &Vec<str>) -> str {
+    val ios: bool = platform != "macos";
+    var s: str = ab_pl_head();
+    s = s + ab_pl_str("CFBundleDevelopmentRegion", "en");
+    s = s + ab_pl_str("CFBundleDisplayName", o.display);
+    s = s + ab_pl_str("CFBundleExecutable", o.exe_name);
+    s = s + ab_pl_str("CFBundleIdentifier", o.id);
+    s = s + ab_pl_str("CFBundleInfoDictionaryVersion", "6.0");
+    s = s + ab_pl_str("CFBundleName", o.name);
+    s = s + ab_pl_str("CFBundlePackageType", "APPL");
+    s = s + ab_pl_str("CFBundleShortVersionString", o.version);
+    s = s + ab_pl_str("CFBundleSignature", "????");
+    var plats: Vec<str> = Vec::new();
+    if platform == "macos" {
+        plats.push("MacOSX");
+    } else if platform == "ios-sim" {
+        plats.push("iPhoneSimulator");
+    } else {
+        plats.push("iPhoneOS");
+    }
+    s = s + ab_pl_str_array("\t", "CFBundleSupportedPlatforms", &plats);
+    s = s + ab_pl_str("CFBundleVersion", o.build);
+    if ios {
+        if platform == "ios-sim" {
+            s = s + ab_pl_str("DTPlatformName", "iphonesimulator");
+        } else {
+            s = s + ab_pl_str("DTPlatformName", "iphoneos");
+        }
+        s = s + ab_pl_bool("LSRequiresIPhoneOS", true);
+        s = s + ab_pl_str("MinimumOSVersion", min_os);
+        var caps: Vec<str> = Vec::new();
+        caps.push("arm64");
+        s = s + ab_pl_str_array("\t", "UIRequiredDeviceCapabilities", &caps);
+        var fam: Vec<i64> = Vec::new();
+        fam.push(1);
+        fam.push(2);
+        s = s + ab_pl_int_array("UIDeviceFamily", &fam);
+        s = s + ab_pl_key("\t", "UILaunchScreen") + "\t<dict/>\n";
+        if icon_names.len() > 0 {
+            var bases: Vec<str> = Vec::new();
+            var i: i64 = 0;
+            while i < icon_names.len() {
+                val b: str = ab_icon_base(icon_names.get(i), true);
+                if !ab_has_str(&bases, b) {
+                    bases.push(b);
+                }
+                i = i + 1;
+            }
+            s = s + ab_pl_key("\t", "CFBundleIcons") + "\t<dict>\n";
+            s = s + ab_pl_key("\t\t", "CFBundlePrimaryIcon") + "\t\t<dict>\n";
+            s = s + ab_pl_str_array("\t\t\t", "CFBundleIconFiles", &bases);
+            s = s + "\t\t</dict>\n\t</dict>\n";
+        }
+    } else {
+        s = s + ab_pl_str("LSMinimumSystemVersion", min_os);
+        s = s + ab_pl_bool("NSHighResolutionCapable", true);
+        if icon_names.len() > 0 {
+            s = s + ab_pl_str("CFBundleIconFile", ab_icon_base(icon_names.get(0), false));
+        }
+    }
+    var i: i64 = 0;
+    while i < o.extra_keys.len() {
+        s = s + ab_pl_str(o.extra_keys.get(i), o.extra_vals.get(i));
+        i = i + 1;
+    }
+    return s + "</dict>\n</plist>\n";
+}
+
+// ─── The executable's Mach-O header ─────────────────────────────────────
+
+fn ab_le32(b: &Vec<i64>, o: i64) -> i64 {
+    return (b.get(o) & 255) | ((b.get(o + 1) & 255) << 8) | ((b.get(o + 2) & 255) << 16) | ((b.get(o + 3) & 255) << 24);
+}
+
+fn ab_be32(b: &Vec<i64>, o: i64) -> i64 {
+    return ((b.get(o) & 255) << 24) | ((b.get(o + 1) & 255) << 16) | ((b.get(o + 2) & 255) << 8) | (b.get(o + 3) & 255);
+}
+
+/// A packed Mach-O version (xxxx.yy.zz in 16.8.8 bits) as text.
+pub fn ab_version_text(v: i64) -> str {
+    var s: str = int_to_str((v >> 16) & 0xFFFF) + "." + int_to_str((v >> 8) & 255);
+    if (v & 255) != 0 {
+        s = s + "." + int_to_str(v & 255);
+    }
+    return s;
+}
+
+fn ab_macho_fail(msg: str) -> AbMacho {
+    return AbMacho { ok: false, err: msg, fat: false, cpu: 0, platform: 0, minos: "" };
+}
+
+/// The thin 64-bit Mach-O at `base`: its CPU and LC_BUILD_VERSION (or
+/// the older LC_VERSION_MIN_MACOSX / _IPHONEOS).
+fn ab_macho_slice(b: &Vec<i64>, base: i64, fat: bool) -> AbMacho {
+    if base + 32 > b.len() || ab_le32(b, base) != 0xFEEDFACF {
+        return ab_macho_fail("not a 64-bit Mach-O");
+    }
+    var r: AbMacho = AbMacho { ok: true, err: "", fat: fat, cpu: ab_le32(b, base + 4), platform: 0, minos: "" };
+    if fat {
+        r.cpu = -1;
+    }
+    val ncmds: i64 = ab_le32(b, base + 16);
+    var p: i64 = base + 32;
+    var k: i64 = 0;
+    while k < ncmds && p + 8 <= b.len() {
+        val cmd: i64 = ab_le32(b, p);
+        val size: i64 = ab_le32(b, p + 4);
+        if size < 8 {
+            break;
+        }
+        if cmd == 0x32 && p + 16 <= b.len() {
+            r.platform = ab_le32(b, p + 8);
+            r.minos = ab_version_text(ab_le32(b, p + 12));
+        } else if (cmd == 0x24 || cmd == 0x25) && p + 12 <= b.len() && r.platform == 0 {
+            if cmd == 0x24 {
+                r.platform = 1;
+            } else {
+                r.platform = 2;
+            }
+            r.minos = ab_version_text(ab_le32(b, p + 8));
+        }
+        p = p + size;
+        k = k + 1;
+    }
+    return r;
+}
+
+/// What the header of the executable's bytes says: a thin 64-bit Mach-O,
+/// or a fat file (read through its first slice; a fat file is macOS).
+pub fn ab_macho_read(b: &Vec<i64>) -> AbMacho {
+    if b.len() < 32 {
+        return ab_macho_fail("too short for a Mach-O");
+    }
+    if ab_le32(b, 0) == 0xFEEDFACF {
+        return ab_macho_slice(b, 0, false);
+    }
+    if ab_be32(b, 0) == 0xCAFEBABE {
+        if ab_be32(b, 4) < 1 {
+            return ab_macho_fail("a fat Mach-O with no slice");
+        }
+        var r: AbMacho = ab_macho_slice(b, ab_be32(b, 16), true);
+        if r.ok && r.platform == 0 {
+            r.platform = 1;
+        }
+        return r;
+    }
+    return ab_macho_fail("not a 64-bit Mach-O (no 0xfeedfacf or fat magic)");
+}
+
+fn ab_platform_of_macho(m: &AbMacho) -> str {
+    if !m.ok {
+        return "";
+    }
+    if m.platform == 1 {
+        return "macos";
+    }
+    if m.platform == 2 {
+        return "ios";
+    }
+    if m.platform == 7 {
+        return "ios-sim";
+    }
+    return "";
+}
+
+/// The platform a `--target` names: "macos", "ios", "ios-sim", or "".
+pub fn ab_platform_of_target(t: str) -> str {
+    if str_contains(t, "-ios") || str_starts_with(t, "ios") {
+        if str_contains(t, "simulator") || str_ends_with(t, "-sim") {
+            return "ios-sim";
+        }
+        return "ios";
+    }
+    if str_contains(t, "macos") || str_contains(t, "darwin") || t == "universal" {
+        return "macos";
+    }
+    return "";
+}
+
+// ─── The bundle's contents ──────────────────────────────────────────────
+
+fn ab_dir(rel: str) -> AbFile {
+    return AbFile { rel: rel, src: "", text: "", mode: AB_MODE_DIR, kind: AB_KIND_DIR };
+}
+
+fn ab_copy(rel: str, src: str, mode: i64) -> AbFile {
+    return AbFile { rel: rel, src: src, text: "", mode: mode, kind: AB_KIND_COPY };
+}
+
+fn ab_text(rel: str, text: str) -> AbFile {
+    return AbFile { rel: rel, src: "", text: text, mode: AB_MODE_FILE, kind: AB_KIND_TEXT };
+}
+
+fn ab_sort(v: &mut Vec<str>) {
+    var i: i64 = 1;
+    while i < v.len() {
+        val x: str = v.get(i);
+        var j: i64 = i - 1;
+        while j >= 0 && str_compare(v.get(j), x) > 0 {
+            v.set(j + 1, v.get(j));
+            j = j - 1;
+        }
+        v.set(j + 1, x);
+        i = i + 1;
+    }
+}
+
+fn ab_strip_slash(p: str) -> str {
+    var s: str = p;
+    while str_len(s) > 1 && (str_ends_with(s, "/") || str_ends_with(s, "\\")) {
+        s = str_slice(s, 0, str_len(s) - 1);
+    }
+    return s;
+}
+
+/// A resource file, or a directory with everything under it (in name
+/// order), under `prefix`. "" when it went in, else what is wrong.
+fn ab_plan_resource(plan: &mut Vec<AbFile>, src: str, prefix: str) -> str {
+    val path: str = ab_strip_slash(src);
+    val base: str = fs_basename(path);
+    if !ab_file_name_ok(base) {
+        return "a resource name the bundle cannot hold: " + src;
+    }
+    if fs_is_dir(path) {
+        val rel: str = prefix + base + "/";
+        plan.push(ab_dir(rel));
+        var names: Vec<str> = fs_list_dir(path);
+        ab_sort(&mut names);
+        var i: i64 = 0;
+        while i < names.len() {
+            val n: str = names.get(i);
+            i = i + 1;
+            if n == "." || n == ".." || n == ".DS_Store" || str_len(n) == 0 {
+                continue;
+            }
+            val e: str = ab_plan_resource(plan, path + "/" + n, rel);
+            if str_len(e) > 0 {
+                return e;
+            }
+        }
+        return "";
+    }
+    if !fs_is_file(path) {
+        return "no such resource: " + src;
+    }
+    plan.push(ab_copy(prefix + base, path, AB_MODE_FILE));
+    return "";
+}
+
+/// "" when no two entries of the plan have the same path, else the path.
+fn ab_plan_duplicate(plan: &Vec<AbFile>) -> str {
+    var i: i64 = 0;
+    while i < plan.len() {
+        val r: str = plan.get(i).rel;
+        var j: i64 = i + 1;
+        while j < plan.len() {
+            if plan.get(j).rel == r {
+                return r;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// A bundle's plan: its entries and its Info.plist, or `err`.
+pub struct AbPlan {
+    pub files: Vec<AbFile>,
+    pub info: str,
+    pub err: str,
+}
+
+/// Everything the bundle holds, directories before what they hold, paths
+/// relative to <Name>.app. `err` set when a resource is missing.
+pub fn ab_plan(o: &AbOpts, platform: str, min_os: str) -> AbPlan {
+    var plan: Vec<AbFile> = Vec::new();
+    var icon_names: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < o.icons.len() {
+        icon_names.push(fs_basename(o.icons.get(i)));
+        i = i + 1;
+    }
+    val info: str = ab_info_plist(o, platform, min_os, &icon_names);
+    var res: str = "";
+    if platform == "macos" {
+        plan.push(ab_dir("Contents/"));
+        plan.push(ab_text("Contents/Info.plist", info));
+        plan.push(ab_text("Contents/PkgInfo", "APPL????"));
+        plan.push(ab_dir("Contents/MacOS/"));
+        plan.push(ab_copy("Contents/MacOS/" + o.exe_name, o.exe, AB_MODE_EXE));
+        plan.push(ab_dir("Contents/Resources/"));
+        res = "Contents/Resources/";
+    } else {
+        plan.push(ab_text("Info.plist", info));
+        plan.push(ab_copy(o.exe_name, o.exe, AB_MODE_EXE));
+        if str_len(o.provision) > 0 {
+            plan.push(ab_copy("embedded.mobileprovision", o.provision, AB_MODE_FILE));
+        }
+    }
+    i = 0;
+    while i < o.icons.len() {
+        plan.push(ab_copy(res + icon_names.get(i), o.icons.get(i), AB_MODE_FILE));
+        i = i + 1;
+    }
+    i = 0;
+    while i < o.resources.len() {
+        val e: str = ab_plan_resource(&mut plan, o.resources.get(i), res);
+        if str_len(e) > 0 {
+            return AbPlan { files: plan, info: info, err: e };
+        }
+        i = i + 1;
+    }
+    val dup: str = ab_plan_duplicate(&plan);
+    if str_len(dup) > 0 {
+        return AbPlan { files: plan, info: info, err: "two files would be written to " + dup + " in the bundle" };
+    }
+    return AbPlan { files: plan, info: info, err: "" };
+}
+
+/// The bytes of one plan entry (empty for a directory).
+fn ab_entry_bytes(f: &AbFile) -> Vec<i64> {
+    if f.kind == AB_KIND_COPY {
+        return fs_read_bytes(f.src);
+    }
+    if f.kind == AB_KIND_TEXT {
+        return str_bytes(f.text);
+    }
+    return Vec::new();
+}
+
+/// Write the plan under `root` (the .app directory). "" or what failed.
+pub fn ab_write_tree(root: str, plan: &Vec<AbFile>) -> str {
+    if !fs_mkdir_all(root) {
+        return "cannot create " + root;
+    }
+    var i: i64 = 0;
+    while i < plan.len() {
+        val f: AbFile = plan.get(i);
+        i = i + 1;
+        val path: str = root + "/" + ab_strip_slash(f.rel);
+        if f.kind == AB_KIND_DIR {
+            if !fs_mkdir_all(path) {
+                return "cannot create " + path;
+            }
+            continue;
+        }
+        if !fs_write_bytes(path, ab_entry_bytes(&f)) {
+            return "cannot write " + path;
+        }
+    }
+    return "";
+}
+
+/// Make `path` executable (0755) on a Unix host; false on Windows, which
+/// has no mode bits to set (the zip entries carry them instead).
+fn ab_chmod_exe(path: str) -> bool {
+    if process_is_windows() {
+        return false;
+    }
+    var argv: Vec<str> = Vec::new();
+    argv.push("chmod");
+    argv.push("755");
+    argv.push(path);
+    val r: ChildResult = process_run_argv(argv, Vec::new(), "", 30000);
+    return r.started && r.code == 0;
+}
+
+// ─── Zip with Unix modes ────────────────────────────────────────────────
+// stdlib/zip.fd's writer marks its entries as made on MS-DOS with no
+// external attributes, so unzip would give the executable no x bit. This
+// one says "made on Unix" (version made by 3 << 8 | 30) and puts the mode
+// in the high half of the external attributes, as Info-ZIP and ditto do.
+
+pub struct AbZip {
+    pub out: Vec<i64>,
+    pub central: Vec<i64>,
+    pub count: i64,
+    pub ok: bool,
+}
+
+fn ab_zip_new() -> AbZip {
+    return AbZip { out: Vec::new(), central: Vec::new(), count: 0, ok: true };
+}
+
+fn ab_w16(v: &mut Vec<i64>, x: i64) {
+    v.push(x & 255);
+    v.push((x >> 8) & 255);
+}
+
+fn ab_w32(v: &mut Vec<i64>, x: i64) {
+    ab_w16(v, x & 0xFFFF);
+    ab_w16(v, (x >> 16) & 0xFFFF);
+}
+
+fn ab_append(dst: &mut Vec<i64>, src: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(src.get(i) & 255);
+        i = i + 1;
+    }
+}
+
+/// Add entry `name` (a directory ends in "/") with Unix `mode`; deflated
+/// when `deflate` and it gets smaller. False (and the zip spoiled) when
+/// the archive would need ZIP64.
+pub fn ab_zip_add(z: &mut AbZip, name: str, data: &Vec<i64>, mode: i64, deflate: bool) -> bool {
+    var plain: Vec<i64> = Vec::new();
+    ab_append(&mut plain, data);
+    val crc: i64 = crc32_bytes(plain);
+    var method: i64 = 0;
+    var body: Vec<i64> = plain;
+    if deflate && plain.len() > 0 {
+        val packed: Vec<i64> = deflate_compress(plain, 6);
+        if packed.len() < plain.len() {
+            body = packed;
+            method = 8;
+        }
+    }
+    val nb: Vec<i64> = str_bytes(name);
+    var flags: i64 = 0;
+    var i: i64 = 0;
+    while i < nb.len() {
+        if (nb.get(i) & 255) >= 128 {
+            // bit 11: the name is UTF-8
+            flags = 0x800;
+        }
+        i = i + 1;
+    }
+    val off: i64 = z.out.len();
+    if z.count >= 65535 || plain.len() >= 0xFFFFFFFF || off + 30 + nb.len() + body.len() >= 0xFFFFFFFF || nb.len() > 65535 {
+        z.ok = false;
+        return false;
+    }
+    var h: Vec<i64> = Vec::new();
+    ab_w32(&mut h, 0x04034b50);
+    ab_w16(&mut h, 20);
+    ab_w16(&mut h, flags);
+    ab_w16(&mut h, method);
+    // 00:00:00, 1980-01-01
+    ab_w16(&mut h, 0);
+    ab_w16(&mut h, 33);
+    ab_w32(&mut h, crc);
+    ab_w32(&mut h, body.len());
+    ab_w32(&mut h, plain.len());
+    ab_w16(&mut h, nb.len());
+    ab_w16(&mut h, 0);
+    ab_append(&mut z.out, &h);
+    ab_append(&mut z.out, &nb);
+    ab_append(&mut z.out, &body);
+    var dos: i64 = 0;
+    if str_ends_with(name, "/") {
+        // MS-DOS directory attribute beside the Unix mode
+        dos = 0x10;
+    }
+    var c: Vec<i64> = Vec::new();
+    ab_w32(&mut c, 0x02014b50);
+    // version made by: Unix (3), spec 3.0
+    ab_w16(&mut c, (3 << 8) | 30);
+    ab_w16(&mut c, 20);
+    ab_w16(&mut c, flags);
+    ab_w16(&mut c, method);
+    ab_w16(&mut c, 0);
+    ab_w16(&mut c, 33);
+    ab_w32(&mut c, crc);
+    ab_w32(&mut c, body.len());
+    ab_w32(&mut c, plain.len());
+    ab_w16(&mut c, nb.len());
+    ab_w16(&mut c, 0);
+    ab_w16(&mut c, 0);
+    ab_w16(&mut c, 0);
+    ab_w16(&mut c, 0);
+    ab_w32(&mut c, ((mode & 0xFFFF) << 16) | dos);
+    ab_w32(&mut c, off);
+    ab_append(&mut z.central, &c);
+    ab_append(&mut z.central, &nb);
+    z.count = z.count + 1;
+    return true;
+}
+
+/// The archive's bytes; empty when an entry could not be added.
+pub fn ab_zip_finish(z: &AbZip) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if !z.ok {
+        return out;
+    }
+    ab_append(&mut out, &z.out);
+    val cd_off: i64 = out.len();
+    ab_append(&mut out, &z.central);
+    ab_w32(&mut out, 0x06054b50);
+    ab_w16(&mut out, 0);
+    ab_w16(&mut out, 0);
+    ab_w16(&mut out, z.count);
+    ab_w16(&mut out, z.count);
+    ab_w32(&mut out, z.central.len());
+    ab_w32(&mut out, cd_off);
+    ab_w16(&mut out, 0);
+    return out;
+}
+
+/// The zip of the plan with every path under `prefix` ("Payload/X.app/"
+/// for an .ipa, "X.app/" for a macOS zip); the directories of the prefix
+/// come first. Empty when it would need ZIP64.
+pub fn ab_zip_plan(plan: &Vec<AbFile>, prefix: str, deflate: bool) -> Vec<i64> {
+    var z: AbZip = ab_zip_new();
+    val none: Vec<i64> = Vec::new();
+    val parts: Vec<str> = str_split(prefix, "/");
+    var acc: str = "";
+    var i: i64 = 0;
+    while i < parts.len() {
+        if str_len(parts.get(i)) > 0 {
+            acc = acc + parts.get(i) + "/";
+            ab_zip_add(&mut z, acc, &none, AB_MODE_DIR, false);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < plan.len() {
+        val f: AbFile = plan.get(i);
+        i = i + 1;
+        if f.kind == AB_KIND_DIR {
+            ab_zip_add(&mut z, prefix + f.rel, &none, AB_MODE_DIR, false);
+        } else {
+            val data: Vec<i64> = ab_entry_bytes(&f);
+            ab_zip_add(&mut z, prefix + f.rel, &data, f.mode, deflate);
+        }
+    }
+    return ab_zip_finish(&z);
+}
+
+// ─── Signing: what it needs ─────────────────────────────────────────────
+
+pub fn ab_signing_note(platform: str, name: str, ipa: bool) -> str {
+    if platform == "macos" {
+        var s: str = "not signed. On a Mac, sign the whole bundle (this replaces the ad-hoc\n";
+        s = s + "signature fid gives the executable, XT7):\n";
+        s = s + "  codesign --force --options runtime --timestamp --sign \"Developer ID Application: <team>\" " + name + ".app\n";
+        s = s + "  (--sign - for an ad-hoc signature, enough to run it on this Mac), then for\n";
+        s = s + "  Gatekeeper elsewhere: xcrun notarytool submit, xcrun stapler staple " + name + ".app.\n";
+        s = s + "codesign writes Contents/_CodeSignature/CodeResources and the executable's\n";
+        s = s + "LC_CODE_SIGNATURE; a .zip made before signing must be made again after.\n";
+        return s;
+    }
+    if platform == "ios-sim" {
+        var s: str = "not signed. The simulator runs it as it is (or ad-hoc signed: codesign --sign - " + name + ".app):\n";
+        s = s + "  xcrun simctl install booted " + name + ".app; xcrun simctl launch booted <bundle id>\n";
+        return s;
+    }
+    var s: str = "not signed: a device and the App Store install only a signed app (XT81). Needed:\n";
+    s = s + "  an Apple Development or Distribution certificate and its private key;\n";
+    s = s + "  a provisioning profile for the bundle id, in the bundle as embedded.mobileprovision (--provision);\n";
+    s = s + "  an entitlements plist (application-identifier <TEAMID>.<bundle id>,\n";
+    s = s + "  com.apple.developer.team-identifier, get-task-allow for development);\n";
+    s = s + "  codesign --force --sign \"<identity>\" --entitlements ent.plist " + name + ".app\n";
+    if ipa {
+        s = s + "  and the .ipa made again from the signed bundle (Payload/" + name + ".app).\n";
+    }
+    return s;
+}
+
+// ─── main ───────────────────────────────────────────────────────────────
+
+fn ab_fail(msg: str) -> i64 {
+    io_eprintln("app_bundle: " + msg);
+    return 1;
+}
+
+/// The checks of the options that do not need the executable's bytes.
+fn ab_check_opts(o: &AbOpts) -> str {
+    if !ab_file_name_ok(o.name) {
+        return "--name must be a plain file name: " + o.name;
+    }
+    if !ab_file_name_ok(o.exe_name) {
+        return "--exe-name must be a plain file name: " + o.exe_name;
+    }
+    if !ab_bundle_id_ok(o.id) {
+        return "--id must be letters, digits, '-' and '.' (reverse DNS): " + o.id;
+    }
+    if !ab_version_ok(o.version) {
+        return "--version must be one to three integers separated by '.': " + o.version;
+    }
+    if !ab_version_ok(o.build) {
+        return "--build must be one to three integers separated by '.': " + o.build;
+    }
+    if str_len(o.min_os) > 0 && !ab_version_ok(o.min_os) {
+        return "--min-os must be a version like 15.0: " + o.min_os;
+    }
+    if !ab_xml_ok(o.display) {
+        return "--display holds a control character";
+    }
+    var i: i64 = 0;
+    while i < o.extra_keys.len() {
+        if !ab_plist_key_ok(o.extra_keys.get(i)) {
+            return "not a plist key: " + o.extra_keys.get(i);
+        }
+        if !ab_xml_ok(o.extra_vals.get(i)) {
+            return "the value of " + o.extra_keys.get(i) + " holds a control character";
+        }
+        i = i + 1;
+    }
+    if !fs_is_file(o.exe) {
+        return "no such executable: " + o.exe;
+    }
+    if str_len(o.provision) > 0 && !fs_is_file(o.provision) {
+        return "no such provisioning profile: " + o.provision;
+    }
+    i = 0;
+    while i < o.icons.len() {
+        if !fs_is_file(o.icons.get(i)) {
+            return "no such icon: " + o.icons.get(i);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// The checks of the icons for the platform: macOS takes one .icns, iOS
+/// PNG files.
+fn ab_check_icons(o: &AbOpts, platform: str) -> str {
+    var i: i64 = 0;
+    while i < o.icons.len() {
+        val ext: str = str_to_lower(fs_ext(o.icons.get(i)));
+        if platform == "macos" {
+            if ext != ".icns" {
+                return "a macOS icon is an .icns file (iconutil -c icns makes one from PNGs): " + o.icons.get(i);
+            }
+            if o.icons.len() > 1 {
+                return "a macOS bundle takes one .icns icon";
+            }
+        } else if ext != ".png" {
+            return "iOS icons are PNG files: " + o.icons.get(i);
+        }
+        if !ab_file_name_ok(fs_basename(o.icons.get(i))) {
+            return "an icon name the bundle cannot hold: " + o.icons.get(i);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// The plist keys the tool writes itself (a --plist key may not repeat
+/// one of them).
+fn ab_check_extra_keys(o: &AbOpts, info: str) -> str {
+    var i: i64 = 0;
+    while i < o.extra_keys.len() {
+        val k: str = o.extra_keys.get(i);
+        var count: i64 = 0;
+        var rest: str = info;
+        val needle: str = "<key>" + k + "</key>";
+        var at: i64 = str_find(rest, needle);
+        while at >= 0 {
+            count = count + 1;
+            rest = str_slice(rest, at + str_len(needle), str_len(rest));
+            at = str_find(rest, needle);
+        }
+        if count > 1 {
+            return "--plist " + k + " repeats a key already in Info.plist";
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn ab_run(o: AbOpts) -> i64 {
+    val bad: str = ab_check_opts(&o);
+    if str_len(bad) > 0 {
+        return ab_fail(bad);
+    }
+    val exe_bytes: Vec<i64> = fs_read_bytes(o.exe);
+    val m: AbMacho = ab_macho_read(&exe_bytes);
+    val mp: str = ab_platform_of_macho(&m);
+    var platform: str = "";
+    if str_len(o.target) > 0 {
+        platform = ab_platform_of_target(o.target);
+        if str_len(platform) == 0 {
+            return ab_fail("--target " + o.target + " is not a macOS or iOS target");
+        }
+        if str_len(mp) > 0 && mp != platform {
+            return ab_fail("the executable was built for " + mp + ", --target says " + platform);
+        }
+    } else {
+        platform = mp;
+        if str_len(platform) == 0 {
+            if !m.ok {
+                return ab_fail(o.exe + ": " + m.err + "; give --target");
+            }
+            return ab_fail(o.exe + ": no LC_BUILD_VERSION names the platform; give --target");
+        }
+    }
+    if !m.ok {
+        io_eprintln("app_bundle: warning: " + o.exe + ": " + m.err + " (bundled as it is)");
+    }
+    if platform == "ios" && m.ok && m.cpu != AB_CPU_ARM64 {
+        return ab_fail("an iOS device executable must be arm64 (fid emit --target aarch64-ios)");
+    }
+    val icon_bad: str = ab_check_icons(&o, platform);
+    if str_len(icon_bad) > 0 {
+        return ab_fail(icon_bad);
+    }
+    if o.ipa && platform == "macos" {
+        return ab_fail("--ipa is for iOS bundles (--zip zips a macOS one)");
+    }
+    if o.zip && platform != "macos" {
+        return ab_fail("--zip is for macOS bundles (--ipa packs an iOS one)");
+    }
+    if str_len(o.provision) > 0 && platform == "macos" {
+        return ab_fail("--provision is for iOS bundles (a macOS profile goes in Contents/embedded.provisionprofile at signing)");
+    }
+    var min_os: str = o.min_os;
+    if str_len(min_os) == 0 {
+        min_os = m.minos;
+    }
+    if str_len(min_os) == 0 || min_os == "0.0" {
+        if platform == "macos" {
+            min_os = "11.0";
+        } else {
+            min_os = "15.0";
+        }
+    }
+    val ap: AbPlan = ab_plan(&o, platform, min_os);
+    if str_len(ap.err) > 0 {
+        return ab_fail(ap.err);
+    }
+    val plan: Vec<AbFile> = ap.files;
+    val dup_key: str = ab_check_extra_keys(&o, ap.info);
+    if str_len(dup_key) > 0 {
+        return ab_fail(dup_key);
+    }
+    val root: str = fs_join(o.out, o.name + ".app");
+    // fs_exists answers for files only: a directory needs fs_is_dir
+    if fs_exists(root) || fs_is_dir(root) {
+        return ab_fail(root + " exists; remove it or give another --out");
+    }
+    val werr: str = ab_write_tree(root, &plan);
+    if str_len(werr) > 0 {
+        return ab_fail(werr);
+    }
+    var exe_rel: str = o.exe_name;
+    if platform == "macos" {
+        exe_rel = "Contents/MacOS/" + o.exe_name;
+    }
+    println("wrote " + root + " (" + platform + ", minimum OS " + min_os + ", " + int_to_str(plan.len()) + " entries)");
+    if ab_chmod_exe(root + "/" + exe_rel) {
+        println("mode 0755 set on " + exe_rel);
+    } else {
+        println("mode bits: this host cannot set them on " + exe_rel + "; the .ipa/.zip entries carry 0755");
+        println("  (copy the bundle to a Mac through the zip, or run chmod 755 on it there)");
+    }
+    if o.ipa || o.zip {
+        var prefix: str = o.name + ".app/";
+        var zpath: str = fs_join(o.out, o.name + ".app.zip");
+        if o.ipa {
+            prefix = "Payload/" + o.name + ".app/";
+            zpath = fs_join(o.out, o.name + ".ipa");
+        }
+        val zbytes: Vec<i64> = ab_zip_plan(&plan, prefix, !o.store);
+        if zbytes.len() == 0 {
+            return ab_fail("the archive would need ZIP64 (over 4 GiB or 65535 entries)");
+        }
+        if !fs_write_bytes(zpath, zbytes) {
+            return ab_fail("cannot write " + zpath);
+        }
+        println("wrote " + zpath + " (" + int_to_str(zbytes.len()) + " bytes, Unix modes in the entries)");
+    }
+    print(ab_signing_note(platform, o.name, o.ipa));
+    return 0;
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    if av.len() < 2 || av.get(1) == "--help" || av.get(1) == "-h" {
+        print(ab_usage());
+        if av.len() < 2 {
+            return 1;
+        }
+        return 0;
+    }
+    val o: AbOpts = ab_parse_args(av);
+    if str_len(o.err) > 0 {
+        io_eprintln("app_bundle: " + o.err);
+        io_eprint(ab_usage());
+        return 1;
+    }
+    return ab_run(o);
+}

@@ -1,0 +1,168 @@
+// AI35: TensorFlow Lite models (stdlib/tflite.fd) run and compared with
+// tests/ml/oracle/tflite.json (tests/ml/oracle/gen_tflite.py: the TFLite
+// interpreter's outputs when TensorFlow is installed, and four models its
+// own writer makes). One case per model run: float outputs within the
+// case's `tol` (absolute), int8 outputs exactly; an int8 case names the
+// SOFTMAX kernel ("fixed" or "table"). One case per model listing its
+// operators. Then truncated and corrupted models refused without a panic.
+use ml_oracle;
+use tflite;
+use fs;
+use json;
+use string;
+
+// The first difference between the run and the case's wanted output ("").
+fn diff_run(d: &JsonDoc, cn: i64, m: &TflModel) -> str {
+    val kind: str = mlo_str_of(d, jd_get(d, cn, "kind"));
+    val inode: i64 = jd_get(d, cn, "input");
+    val onode: i64 = jd_get(d, cn, "output");
+    var r: TflOut = tfl_run_f64(m, Vec::new());
+    if str_equal(kind, "int8") {
+        r = tfl_run_i64(m, mlo_int_list(d, inode));
+    } else {
+        val bits: Vec<i64> = mlo_bits_list(d, inode);
+        var x: Vec<f64> = Vec::new();
+        var i: i64 = 0;
+        while i < bits.len() {
+            x.push(p_f64_from_bits(bits.get(i)));
+            i = i + 1;
+        }
+        r = tfl_run_f64(m, x);
+    }
+    if !r.ok {
+        return "error: " + r.err;
+    }
+    if str_equal(kind, "int8") {
+        val want: Vec<i64> = mlo_int_list(d, onode);
+        if r.q.len() != want.len() {
+            return int_to_str(r.q.len()) + " outputs, want " + int_to_str(want.len());
+        }
+        var k: i64 = 0;
+        while k < want.len() {
+            if r.q.get(k) != want.get(k) {
+                return "output " + int_to_str(k) + " " + int_to_str(r.q.get(k)) + ", want " + int_to_str(want.get(k)) + " (all: " + mlo_ints_text(r.q) + ")";
+            }
+            k = k + 1;
+        }
+        return "";
+    }
+    val tol: f64 = jd_num(d, jd_get(d, cn, "tol"), 0.00001);
+    val wbits: Vec<i64> = mlo_bits_list(d, onode);
+    if r.f.len() != wbits.len() {
+        return int_to_str(r.f.len()) + " outputs, want " + int_to_str(wbits.len());
+    }
+    var j: i64 = 0;
+    while j < wbits.len() {
+        val w: f64 = p_f64_from_bits(wbits.get(j));
+        var e: f64 = r.f.get(j) - w;
+        if e < 0.0 {
+            e = 0.0 - e;
+        }
+        if !(e <= tol) {
+            return "output " + int_to_str(j) + " " + mlo_show(r.f.get(j)) + ", want " + mlo_show(w);
+        }
+        j = j + 1;
+    }
+    return "";
+}
+
+// The operator names of the model against the case's list.
+fn diff_ops(d: &JsonDoc, cn: i64, m: &TflModel) -> str {
+    val want: Vec<i64> = jd_children(d, jd_get(d, cn, "ops"));
+    if !m.ok {
+        return "error: " + m.err;
+    }
+    if m.ops.len() != want.len() {
+        return int_to_str(m.ops.len()) + " operators, want " + int_to_str(want.len());
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        val op: TflOp = m.ops.get(i);
+        val name: str = tfl_op_name(op.code);
+        if !str_equal(name, mlo_str_of(d, want.get(i))) {
+            return "operator " + int_to_str(i) + " " + name + ", want " + mlo_str_of(d, want.get(i));
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}
+
+// Truncated and corrupted models: refused (ok false), never a panic.
+fn check_refused(r: &mut MlReport) {
+    val raw: Vec<i64> = fs_read_bytes("tests/ml/tflite/ops_i8.tflite");
+    mlo_check_int(r, "refused/empty", b2i(tfl_open(Vec::new()).ok), 0);
+    var cut: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < raw.len() / 2 {
+        cut.push(raw.get(i));
+        i = i + 1;
+    }
+    mlo_check_int(r, "refused/truncated", b2i(tfl_open(cut).ok), 0);
+    var noid: Vec<i64> = Vec::new();
+    i = 0;
+    while i < raw.len() {
+        if i == 4 {
+            noid.push(88);
+        } else {
+            noid.push(raw.get(i));
+        }
+        i = i + 1;
+    }
+    mlo_check_int(r, "refused/identifier", b2i(tfl_open(noid).ok), 0);
+    // the root offset pointing past the end
+    var bad: Vec<i64> = Vec::new();
+    i = 0;
+    while i < raw.len() {
+        if i == 2 {
+            bad.push(127);
+        } else {
+            bad.push(raw.get(i));
+        }
+        i = i + 1;
+    }
+    mlo_check_int(r, "refused/root", b2i(tfl_open(bad).ok), 0);
+    // a good model fed the wrong number of inputs: an error, not a panic
+    val m: TflModel = tfl_open(raw);
+    var few: Vec<i64> = Vec::new();
+    few.push(1);
+    mlo_check_int(r, "refused/input_size", b2i(tfl_run_i64(&m, few).ok), 0);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("tflite");
+    val d: JsonDoc = mlo_open(&mut r, "tflite");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var k: i64 = 0;
+    while k < cases.len() {
+        val cn: i64 = cases.get(k);
+        val id: str = mlo_id(&d, cn);
+        val file: str = mlo_str_of(&d, jd_get(&d, cn, "model"));
+        var m: TflModel = tfl_load(file);
+        if str_equal(mlo_str_of(&d, jd_get(&d, cn, "softmax")), "table") {
+            m.softmax_mode = TFL_SOFTMAX_TABLE;
+        }
+        var why: str = "";
+        if !m.ok {
+            why = "error: " + m.err;
+        } else if str_equal(mlo_str_of(&d, jd_get(&d, cn, "kind")), "ops") {
+            why = diff_ops(&d, cn, &m);
+        } else {
+            why = diff_run(&d, cn, &m);
+        }
+        if str_len(why) == 0 {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id, why, "the oracle");
+        }
+        k = k + 1;
+    }
+    check_refused(&mut r);
+    return mlo_finish(&r);
+}

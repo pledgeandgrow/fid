@@ -1,0 +1,1067 @@
+// jpeg: a baseline JPEG decoder written in Fides (ITU-T T.81, JFIF).
+//
+// Baseline and extended sequential Huffman frames of 8-bit samples (SOF0,
+// SOF1): SOI, APPn and COM skipped (APP14 "Adobe" read for its transform
+// flag), DQT (8- and 16-bit tables), DHT, SOF, SOS (interleaved and
+// non-interleaved scans), DRI and the RSTn markers, EOI. Progressive,
+// lossless, arithmetic-coded and 12-bit files are refused with a message.
+//
+// The arithmetic is libjpeg's (and libjpeg-turbo's, which PIL uses), so the
+// pixels match PIL's within one level, mostly exactly:
+//   - the inverse DCT is jidctint.c's "islow" integer IDCT (13-bit
+//     constants, 2 extra bits in pass 1, the same descaling and the same
+//     range-limit table, wraparound included);
+//   - chroma is upsampled as jdsample.c does by default ("fancy"
+//     upsampling): h2v1 and h2v2 triangle filters with libjpeg's biases,
+//     h1v2 as libjpeg-turbo, plain replication when a component is two
+//     samples wide or less, or for other ratios; the rows above the first
+//     and below the last are copies of them, as jdmainct.c's context rows;
+//   - YCbCr to RGB uses jdcolor.c's 16-bit fixed-point tables.
+// Grayscale files give one channel; three components give RGB (no
+// conversion when the Adobe transform is 0 or the component ids are 'R',
+// 'G', 'B', as libjpeg). CMYK (four components) is refused.
+//
+// Usage:
+//   use jpeg;
+//   val im: JpegImage = jpeg_load("photo.jpg");
+//   if !im.ok { println(im.err); }
+//   // im.pix: width * height * im.channels values 0..255, row-major
+module jpeg;
+use vec;
+use fs;
+
+/// A decoded image; `ok` false and `err` set when the file is refused.
+pub struct JpegImage {
+    pub ok: bool,
+    pub err: str,
+    pub width: i64,
+    pub height: i64,
+    /// 1 (gray) or 3 (RGB)
+    pub channels: i64,
+    /// the samples, row-major, `channels` per pixel
+    pub pix: Vec<i64>,
+}
+
+// The decoder's state. Huffman tables are kept flat, table t = class * 4 +
+// id (class 0 DC, 1 AC); quantization tables in natural order, 64 per id.
+struct JDec {
+    data: Vec<i64>,
+    pos: i64,
+    // the entropy-coded bit reader: `nbits` bits in `acc`
+    acc: i64,
+    nbits: i64,
+    marker: bool,
+    bad: bool,
+    err: str,
+    qt: Vec<i64>,
+    hlook: Vec<i64>,
+    hmaxc: Vec<i64>,
+    hminc: Vec<i64>,
+    hptr: Vec<i64>,
+    hval: Vec<i64>,
+    hset: Vec<i64>,
+    width: i64,
+    height: i64,
+    ncomp: i64,
+    hmax: i64,
+    vmax: i64,
+    mcux: i64,
+    mcuy: i64,
+    cid: Vec<i64>,
+    ch: Vec<i64>,
+    cv: Vec<i64>,
+    ctq: Vec<i64>,
+    // component c's plane: planes[poff[c] ..], pw[c] x ph[c]
+    poff: Vec<i64>,
+    pw: Vec<i64>,
+    ph: Vec<i64>,
+    planes: Vec<i64>,
+    pred: Vec<i64>,
+    restart: i64,
+    adobe: i64,
+    frame: bool,
+    scanned: bool,
+    zz: Vec<i64>,
+    coef: Vec<i64>,
+    ws: Vec<i64>,
+    // the scan's components and tables
+    sc: Vec<i64>,
+    sdc: Vec<i64>,
+    sac: Vec<i64>,
+}
+
+fn jpeg_fail(msg: str) -> JpegImage {
+    return JpegImage {
+        ok: false, err: "jpeg: " + msg, width: 0, height: 0, channels: 0, pix: Vec::new()
+    };
+}
+
+// The zigzag order: zz[k] is the natural (row-major) index of the k-th
+// coefficient of the file (T.81 figure A.6).
+fn jpeg_zigzag() -> Vec<i64> {
+    var zz: Vec<i64> = Vec::filled(64, 0);
+    var k: i64 = 0;
+    var s: i64 = 0;
+    while s < 15 {
+        var lo: i64 = 0;
+        if s > 7 {
+            lo = s - 7;
+        }
+        var hi: i64 = s;
+        if hi > 7 {
+            hi = 7;
+        }
+        if (s % 2) == 0 {
+            var r: i64 = hi;
+            while r >= lo {
+                zz.set(k, r * 8 + (s - r));
+                k = k + 1;
+                r = r - 1;
+            }
+        } else {
+            var r2: i64 = lo;
+            while r2 <= hi {
+                zz.set(k, r2 * 8 + (s - r2));
+                k = k + 1;
+                r2 = r2 + 1;
+            }
+        }
+        s = s + 1;
+    }
+    return zz;
+}
+
+fn jd_new(bytes: Vec<i64>) -> JDec {
+    return JDec {
+        data: bytes, pos: 0, acc: 0, nbits: 0, marker: false, bad: false, err: "",
+        qt: Vec::filled(256, 0), hlook: Vec::filled(8 * 256, 0), hmaxc: Vec::filled(8 * 18, -1),
+        hminc: Vec::filled(8 * 17, 0), hptr: Vec::filled(8 * 17, 0), hval: Vec::filled(8 * 256, 0),
+        hset: Vec::filled(8, 0), width: 0, height: 0, ncomp: 0, hmax: 1, vmax: 1, mcux: 0, mcuy: 0,
+        cid: Vec::new(), ch: Vec::new(), cv: Vec::new(), ctq: Vec::new(), poff: Vec::new(),
+        pw: Vec::new(), ph: Vec::new(), planes: Vec::new(), pred: Vec::filled(4, 0), restart: 0,
+        adobe: -1, frame: false, scanned: false, zz: jpeg_zigzag(), coef: Vec::filled(64, 0),
+        ws: Vec::filled(64, 0), sc: Vec::new(), sdc: Vec::new(), sac: Vec::new()
+    };
+}
+
+fn jd_u16(d: &JDec, p: i64) -> i64 {
+    if p + 1 >= d.data.len() {
+        return 0;
+    }
+    return (d.data.get(p) << 8) | d.data.get(p + 1);
+}
+
+fn jd_byte(d: &JDec, p: i64) -> i64 {
+    if p >= d.data.len() {
+        return 0;
+    }
+    return d.data.get(p);
+}
+
+fn jd_error(d: &mut JDec, msg: str) -> void {
+    if !d.bad {
+        d.bad = true;
+        d.err = msg;
+    }
+}
+
+// ─── Bit reader ─────────────────────────────────────────────────────────
+
+// Top the bit buffer up to at least 25 bits. A marker (0xFF then a byte
+// that is not 0) ends the segment: zeros are read from there on, as
+// libjpeg does, and `pos` stays on the marker.
+fn jd_fill(d: &mut JDec) -> void {
+    while d.nbits <= 24 {
+        var b: i64 = 0;
+        if !d.marker && d.pos < d.data.len() {
+            b = d.data.get(d.pos);
+            if b == 255 {
+                var b2: i64 = 0;
+                if d.pos + 1 < d.data.len() {
+                    b2 = d.data.get(d.pos + 1);
+                }
+                if b2 == 0 {
+                    d.pos = d.pos + 2;
+                } else {
+                    d.marker = true;
+                    b = 0;
+                }
+            } else {
+                d.pos = d.pos + 1;
+            }
+        }
+        d.acc = (d.acc << 8) | b;
+        d.nbits = d.nbits + 8;
+    }
+}
+
+fn jd_bits(d: &mut JDec, n: i64) -> i64 {
+    if n == 0 {
+        return 0;
+    }
+    if d.nbits < n {
+        jd_fill(d);
+    }
+    d.nbits = d.nbits - n;
+    val v: i64 = (d.acc >> d.nbits) & ((1 << n) - 1);
+    d.acc = d.acc & ((1 << d.nbits) - 1);
+    return v;
+}
+
+// The value of an `s`-bit magnitude category (T.81 F.2.2.1 EXTEND).
+fn jd_extend(v: i64, s: i64) -> i64 {
+    if s == 0 {
+        return 0;
+    }
+    if v < (1 << (s - 1)) {
+        return v - (1 << s) + 1;
+    }
+    return v;
+}
+
+// ─── Huffman tables ─────────────────────────────────────────────────────
+
+// Build table t from the 16 code counts at data[cp..] and the values at
+// data[vp..] (T.81 annex C): canonical codes, an 8-bit lookahead table,
+// and maxcode/mincode/valptr for the longer codes (F.2.2.3).
+fn jd_build_huff(d: &mut JDec, t: i64, cp: i64, vp: i64) -> bool {
+    var i: i64 = 0;
+    while i < 256 {
+        d.hlook.set(t * 256 + i, 0);
+        i = i + 1;
+    }
+    var code: i64 = 0;
+    var k: i64 = 0;
+    var l: i64 = 1;
+    while l <= 16 {
+        val cnt: i64 = jd_byte(d, cp + l - 1);
+        d.hptr.set(t * 17 + l, k);
+        d.hminc.set(t * 17 + l, code);
+        var j: i64 = 0;
+        while j < cnt {
+            if k >= 256 {
+                return false;
+            }
+            val sym: i64 = jd_byte(d, vp + k);
+            d.hval.set(t * 256 + k, sym);
+            if l <= 8 {
+                val fill: i64 = 1 << (8 - l);
+                var s: i64 = 0;
+                while s < fill {
+                    d.hlook.set(t * 256 + ((code << (8 - l)) | s), (l << 8) | sym);
+                    s = s + 1;
+                }
+            }
+            code = code + 1;
+            k = k + 1;
+            j = j + 1;
+        }
+        if code > (1 << l) {
+            return false;
+        }
+        if cnt > 0 {
+            d.hmaxc.set(t * 18 + l, code - 1);
+        } else {
+            d.hmaxc.set(t * 18 + l, -1);
+        }
+        code = code << 1;
+        l = l + 1;
+    }
+    d.hmaxc.set(t * 18 + 17, 0x7FFFFFFF);
+    d.hset.set(t, 1);
+    return true;
+}
+
+// The next symbol of table t, -1 on a bad code.
+fn jd_huff(d: &mut JDec, t: i64) -> i64 {
+    if d.nbits < 16 {
+        jd_fill(d);
+    }
+    val peek: i64 = (d.acc >> (d.nbits - 8)) & 255;
+    val e: i64 = d.hlook.get(t * 256 + peek);
+    if e != 0 {
+        d.nbits = d.nbits - (e >> 8);
+        d.acc = d.acc & ((1 << d.nbits) - 1);
+        return e & 255;
+    }
+    var l: i64 = 9;
+    var code: i64 = (d.acc >> (d.nbits - 9)) & 511;
+    while l <= 16 && code > d.hmaxc.get(t * 18 + l) {
+        l = l + 1;
+        if l <= 16 {
+            code = (d.acc >> (d.nbits - l)) & ((1 << l) - 1);
+        }
+    }
+    if l > 16 {
+        jd_error(d, "bad Huffman code");
+        return -1;
+    }
+    d.nbits = d.nbits - l;
+    d.acc = d.acc & ((1 << d.nbits) - 1);
+    return d.hval.get(t * 256 + d.hptr.get(t * 17 + l) + code - d.hminc.get(t * 17 + l));
+}
+
+// ─── IDCT (libjpeg jidctint.c, "islow") ────────────────────────────────
+
+// The post-IDCT range limit: x + 128 clamped to 0..255 for x in -512..511,
+// wrapping as libjpeg's table (masked to 10 bits) outside.
+fn jd_range(x: i64) -> i64 {
+    val m: i64 = x & 1023;
+    if m < 128 {
+        return m + 128;
+    }
+    if m < 512 {
+        return 255;
+    }
+    if m < 896 {
+        return 0;
+    }
+    return m - 896;
+}
+
+// Dequantize d.coef with table base qb, inverse-transform it and store the
+// 8x8 samples at planes[off ..] with rows `stride` apart.
+@wrapping
+fn jd_idct(d: &mut JDec, qb: i64, off: i64, stride: i64) -> void {
+    // pass 1: columns, from the coefficients into the work array
+    var col: i64 = 0;
+    while col < 8 {
+        val c1: i64 = d.coef.get(8 + col);
+        val c2: i64 = d.coef.get(16 + col);
+        val c3: i64 = d.coef.get(24 + col);
+        val c4: i64 = d.coef.get(32 + col);
+        val c5: i64 = d.coef.get(40 + col);
+        val c6: i64 = d.coef.get(48 + col);
+        val c7: i64 = d.coef.get(56 + col);
+        if c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0 && c5 == 0 && c6 == 0 && c7 == 0 {
+            val dc: i64 = (d.coef.get(col) * d.qt.get(qb + col)) << 2;
+            var r: i64 = 0;
+            while r < 8 {
+                d.ws.set(r * 8 + col, dc);
+                r = r + 1;
+            }
+        } else {
+            // even part
+            var z2: i64 = c2 * d.qt.get(qb + 16 + col);
+            var z3: i64 = c6 * d.qt.get(qb + 48 + col);
+            var z1: i64 = (z2 + z3) * 4433;
+            var tmp2: i64 = z1 + z3 * (0 - 15137);
+            var tmp3: i64 = z1 + z2 * 6270;
+            z2 = d.coef.get(col) * d.qt.get(qb + col);
+            z3 = c4 * d.qt.get(qb + 32 + col);
+            var tmp0: i64 = (z2 + z3) << 13;
+            var tmp1: i64 = (z2 - z3) << 13;
+            val tmp10: i64 = tmp0 + tmp3;
+            val tmp13: i64 = tmp0 - tmp3;
+            val tmp11: i64 = tmp1 + tmp2;
+            val tmp12: i64 = tmp1 - tmp2;
+            // odd part
+            tmp0 = c7 * d.qt.get(qb + 56 + col);
+            tmp1 = c5 * d.qt.get(qb + 40 + col);
+            tmp2 = c3 * d.qt.get(qb + 24 + col);
+            tmp3 = c1 * d.qt.get(qb + 8 + col);
+            z1 = tmp0 + tmp3;
+            z2 = tmp1 + tmp2;
+            z3 = tmp0 + tmp2;
+            var z4: i64 = tmp1 + tmp3;
+            val z5: i64 = (z3 + z4) * 9633;
+            tmp0 = tmp0 * 2446;
+            tmp1 = tmp1 * 16819;
+            tmp2 = tmp2 * 25172;
+            tmp3 = tmp3 * 12299;
+            z1 = z1 * (0 - 7373);
+            z2 = z2 * (0 - 20995);
+            z3 = z3 * (0 - 16069);
+            z4 = z4 * (0 - 3196);
+            z3 = z3 + z5;
+            z4 = z4 + z5;
+            tmp0 = tmp0 + z1 + z3;
+            tmp1 = tmp1 + z2 + z4;
+            tmp2 = tmp2 + z2 + z3;
+            tmp3 = tmp3 + z1 + z4;
+            d.ws.set(col, (tmp10 + tmp3 + 1024) >> 11);
+            d.ws.set(56 + col, (tmp10 - tmp3 + 1024) >> 11);
+            d.ws.set(8 + col, (tmp11 + tmp2 + 1024) >> 11);
+            d.ws.set(48 + col, (tmp11 - tmp2 + 1024) >> 11);
+            d.ws.set(16 + col, (tmp12 + tmp1 + 1024) >> 11);
+            d.ws.set(40 + col, (tmp12 - tmp1 + 1024) >> 11);
+            d.ws.set(24 + col, (tmp13 + tmp0 + 1024) >> 11);
+            d.ws.set(32 + col, (tmp13 - tmp0 + 1024) >> 11);
+        }
+        col = col + 1;
+    }
+    // pass 2: rows, from the work array into the plane
+    var row: i64 = 0;
+    while row < 8 {
+        val w: i64 = row * 8;
+        val o: i64 = off + row * stride;
+        val w1: i64 = d.ws.get(w + 1);
+        val w2: i64 = d.ws.get(w + 2);
+        val w3: i64 = d.ws.get(w + 3);
+        val w4: i64 = d.ws.get(w + 4);
+        val w5: i64 = d.ws.get(w + 5);
+        val w6: i64 = d.ws.get(w + 6);
+        val w7: i64 = d.ws.get(w + 7);
+        if w1 == 0 && w2 == 0 && w3 == 0 && w4 == 0 && w5 == 0 && w6 == 0 && w7 == 0 {
+            val v: i64 = jd_range((d.ws.get(w) + 16) >> 5);
+            var k: i64 = 0;
+            while k < 8 {
+                d.planes.set(o + k, v);
+                k = k + 1;
+            }
+        } else {
+            var z1: i64 = (w2 + w6) * 4433;
+            var tmp2: i64 = z1 + w6 * (0 - 15137);
+            var tmp3: i64 = z1 + w2 * 6270;
+            var tmp0: i64 = (d.ws.get(w) + w4) << 13;
+            var tmp1: i64 = (d.ws.get(w) - w4) << 13;
+            val tmp10: i64 = tmp0 + tmp3;
+            val tmp13: i64 = tmp0 - tmp3;
+            val tmp11: i64 = tmp1 + tmp2;
+            val tmp12: i64 = tmp1 - tmp2;
+            tmp0 = w7;
+            tmp1 = w5;
+            tmp2 = w3;
+            tmp3 = w1;
+            z1 = tmp0 + tmp3;
+            var z2: i64 = tmp1 + tmp2;
+            var z3: i64 = tmp0 + tmp2;
+            var z4: i64 = tmp1 + tmp3;
+            val z5: i64 = (z3 + z4) * 9633;
+            tmp0 = tmp0 * 2446;
+            tmp1 = tmp1 * 16819;
+            tmp2 = tmp2 * 25172;
+            tmp3 = tmp3 * 12299;
+            z1 = z1 * (0 - 7373);
+            z2 = z2 * (0 - 20995);
+            z3 = z3 * (0 - 16069);
+            z4 = z4 * (0 - 3196);
+            z3 = z3 + z5;
+            z4 = z4 + z5;
+            tmp0 = tmp0 + z1 + z3;
+            tmp1 = tmp1 + z2 + z4;
+            tmp2 = tmp2 + z2 + z3;
+            tmp3 = tmp3 + z1 + z4;
+            val half: i64 = 131072;
+            d.planes.set(o, jd_range((tmp10 + tmp3 + half) >> 18));
+            d.planes.set(o + 7, jd_range((tmp10 - tmp3 + half) >> 18));
+            d.planes.set(o + 1, jd_range((tmp11 + tmp2 + half) >> 18));
+            d.planes.set(o + 6, jd_range((tmp11 - tmp2 + half) >> 18));
+            d.planes.set(o + 2, jd_range((tmp12 + tmp1 + half) >> 18));
+            d.planes.set(o + 5, jd_range((tmp12 - tmp1 + half) >> 18));
+            d.planes.set(o + 3, jd_range((tmp13 + tmp0 + half) >> 18));
+            d.planes.set(o + 4, jd_range((tmp13 - tmp0 + half) >> 18));
+        }
+        row = row + 1;
+    }
+}
+
+// ─── Segments ───────────────────────────────────────────────────────────
+
+// DQT: one or more tables in [s, e).
+fn jd_dqt(d: &mut JDec, s: i64, e: i64) -> bool {
+    var p: i64 = s;
+    while p < e {
+        val pq: i64 = jd_byte(d, p) >> 4;
+        val tq: i64 = jd_byte(d, p) & 15;
+        p = p + 1;
+        if tq > 3 || pq > 1 {
+            return false;
+        }
+        var k: i64 = 0;
+        while k < 64 {
+            var v: i64 = 0;
+            if pq == 0 {
+                v = jd_byte(d, p);
+                p = p + 1;
+            } else {
+                v = jd_u16(d, p);
+                p = p + 2;
+            }
+            d.qt.set(tq * 64 + d.zz.get(k), v);
+            k = k + 1;
+        }
+    }
+    return p == e;
+}
+
+// DHT: one or more tables in [s, e).
+fn jd_dht(d: &mut JDec, s: i64, e: i64) -> bool {
+    var p: i64 = s;
+    while p < e {
+        val tc: i64 = jd_byte(d, p) >> 4;
+        val th: i64 = jd_byte(d, p) & 15;
+        if tc > 1 || th > 3 {
+            return false;
+        }
+        var n: i64 = 0;
+        var i: i64 = 0;
+        while i < 16 {
+            n = n + jd_byte(d, p + 1 + i);
+            i = i + 1;
+        }
+        if n > 256 || p + 17 + n > e {
+            return false;
+        }
+        if !jd_build_huff(d, tc * 4 + th, p + 1, p + 17) {
+            return false;
+        }
+        p = p + 17 + n;
+    }
+    return p == e;
+}
+
+// SOF0/SOF1: the frame header; allocates the component planes.
+fn jd_sof(d: &mut JDec, s: i64, e: i64) -> bool {
+    if d.frame {
+        jd_error(d, "more than one frame");
+        return false;
+    }
+    if jd_byte(d, s) != 8 {
+        jd_error(d, int_to_str(jd_byte(d, s)) + "-bit samples are not supported");
+        return false;
+    }
+    d.height = jd_u16(d, s + 1);
+    d.width = jd_u16(d, s + 3);
+    d.ncomp = jd_byte(d, s + 5);
+    if d.height == 0 || d.width == 0 {
+        jd_error(d, "image height or width of 0 (a DNL marker) is not supported");
+        return false;
+    }
+    if d.ncomp != 1 && d.ncomp != 3 {
+        jd_error(d, int_to_str(d.ncomp) + " components are not supported (gray or YCbCr only)");
+        return false;
+    }
+    if s + 6 + d.ncomp * 3 > e {
+        jd_error(d, "SOF segment too short");
+        return false;
+    }
+    var c: i64 = 0;
+    while c < d.ncomp {
+        val p: i64 = s + 6 + c * 3;
+        d.cid.push(jd_byte(d, p));
+        val hv: i64 = jd_byte(d, p + 1);
+        val h: i64 = hv >> 4;
+        val v: i64 = hv & 15;
+        if h < 1 || h > 4 || v < 1 || v > 4 || jd_byte(d, p + 2) > 3 {
+            jd_error(d, "bad component sampling factors or table");
+            return false;
+        }
+        d.ch.push(h);
+        d.cv.push(v);
+        d.ctq.push(jd_byte(d, p + 2));
+        if h > d.hmax {
+            d.hmax = h;
+        }
+        if v > d.vmax {
+            d.vmax = v;
+        }
+        c = c + 1;
+    }
+    d.mcux = (d.width + 8 * d.hmax - 1) / (8 * d.hmax);
+    d.mcuy = (d.height + 8 * d.vmax - 1) / (8 * d.vmax);
+    var total: i64 = 0;
+    var c2: i64 = 0;
+    while c2 < d.ncomp {
+        if (d.hmax % d.ch.get(c2)) != 0 || (d.vmax % d.cv.get(c2)) != 0 {
+            jd_error(d, "sampling factors that do not divide the largest are not supported");
+            return false;
+        }
+        val w: i64 = d.mcux * d.ch.get(c2) * 8;
+        val h2: i64 = d.mcuy * d.cv.get(c2) * 8;
+        d.poff.push(total);
+        d.pw.push(w);
+        d.ph.push(h2);
+        total = total + w * h2;
+        c2 = c2 + 1;
+    }
+    if total > 1073741824 {
+        jd_error(d, "image too large");
+        return false;
+    }
+    d.planes = Vec::filled(total, 0);
+    d.frame = true;
+    return true;
+}
+
+// The real size of component c along one axis: ceil(size * f / fmax).
+fn jd_comp_len(size: i64, f: i64, fmax: i64) -> i64 {
+    return (size * f + fmax - 1) / fmax;
+}
+
+// Decode one block of component c into its plane at block (bx, by).
+fn jd_block(d: &mut JDec, c: i64, k: i64, bx: i64, by: i64) -> bool {
+    var i: i64 = 0;
+    while i < 64 {
+        d.coef.set(i, 0);
+        i = i + 1;
+    }
+    val dct: i64 = d.sdc.get(k);
+    val act: i64 = 4 + d.sac.get(k);
+    val s: i64 = jd_huff(d, dct);
+    if s < 0 || s > 11 {
+        jd_error(d, "bad DC code");
+        return false;
+    }
+    val diff: i64 = jd_extend(jd_bits(d, s), s);
+    val dc: i64 = d.pred.get(c) + diff;
+    d.pred.set(c, dc);
+    d.coef.set(0, dc);
+    var n: i64 = 1;
+    while n < 64 {
+        val rs: i64 = jd_huff(d, act);
+        if rs < 0 {
+            return false;
+        }
+        val r: i64 = rs >> 4;
+        val sz: i64 = rs & 15;
+        if sz == 0 {
+            if r != 15 {
+                break;
+            }
+            n = n + 16;
+        } else {
+            n = n + r;
+            if n > 63 {
+                jd_error(d, "coefficient index past 63");
+                return false;
+            }
+            d.coef.set(d.zz.get(n), jd_extend(jd_bits(d, sz), sz));
+            n = n + 1;
+        }
+    }
+    val stride: i64 = d.pw.get(c);
+    val off: i64 = d.poff.get(c) + by * 8 * stride + bx * 8;
+    jd_idct(d, d.ctq.get(c) * 64, off, stride);
+    return true;
+}
+
+// At a restart interval: drop the bits left, step over the RSTn marker and
+// reset the DC predictions.
+fn jd_restart(d: &mut JDec) -> void {
+    d.acc = 0;
+    d.nbits = 0;
+    d.marker = false;
+    var p: i64 = d.pos;
+    val n: i64 = d.data.len();
+    while p + 1 < n && !(d.data.get(p) == 255 && d.data.get(p + 1) >= 208 && d.data.get(p + 1) <= 215) {
+        p = p + 1;
+    }
+    if p + 1 < n {
+        p = p + 2;
+    }
+    d.pos = p;
+    var c: i64 = 0;
+    while c < 4 {
+        d.pred.set(c, 0);
+        c = c + 1;
+    }
+}
+
+// The entropy-coded data of a scan, starting at d.pos.
+fn jd_scan(d: &mut JDec) -> bool {
+    d.acc = 0;
+    d.nbits = 0;
+    d.marker = false;
+    var c0: i64 = 0;
+    while c0 < 4 {
+        d.pred.set(c0, 0);
+        c0 = c0 + 1;
+    }
+    val ns: i64 = d.sc.len();
+    if ns == 1 {
+        val c: i64 = d.sc.get(0);
+        val bw: i64 = (jd_comp_len(d.width, d.ch.get(c), d.hmax) + 7) / 8;
+        val bh: i64 = (jd_comp_len(d.height, d.cv.get(c), d.vmax) + 7) / 8;
+        val total: i64 = bw * bh;
+        var m: i64 = 0;
+        while m < total {
+            if d.restart > 0 && m > 0 && (m % d.restart) == 0 {
+                jd_restart(d);
+            }
+            if !jd_block(d, c, 0, m % bw, m / bw) {
+                return false;
+            }
+            m = m + 1;
+        }
+        return true;
+    }
+    val total2: i64 = d.mcux * d.mcuy;
+    var m2: i64 = 0;
+    while m2 < total2 {
+        if d.restart > 0 && m2 > 0 && (m2 % d.restart) == 0 {
+            jd_restart(d);
+        }
+        val mx: i64 = m2 % d.mcux;
+        val my: i64 = m2 / d.mcux;
+        var k: i64 = 0;
+        while k < ns {
+            val cc: i64 = d.sc.get(k);
+            val hh: i64 = d.ch.get(cc);
+            val vv: i64 = d.cv.get(cc);
+            var v: i64 = 0;
+            while v < vv {
+                var h: i64 = 0;
+                while h < hh {
+                    if !jd_block(d, cc, k, mx * hh + h, my * vv + v) {
+                        return false;
+                    }
+                    h = h + 1;
+                }
+                v = v + 1;
+            }
+            k = k + 1;
+        }
+        m2 = m2 + 1;
+    }
+    return true;
+}
+
+// SOS: the scan header in [s, e); the scan's data follows at e.
+fn jd_sos(d: &mut JDec, s: i64, e: i64) -> bool {
+    if !d.frame {
+        jd_error(d, "SOS before the frame header");
+        return false;
+    }
+    val ns: i64 = jd_byte(d, s);
+    if ns < 1 || ns > d.ncomp || s + 1 + ns * 2 + 3 > e {
+        jd_error(d, "bad SOS segment");
+        return false;
+    }
+    d.sc = Vec::new();
+    d.sdc = Vec::new();
+    d.sac = Vec::new();
+    var k: i64 = 0;
+    while k < ns {
+        val id: i64 = jd_byte(d, s + 1 + k * 2);
+        val tt: i64 = jd_byte(d, s + 2 + k * 2);
+        var c: i64 = 0;
+        var found: i64 = -1;
+        while c < d.ncomp {
+            if d.cid.get(c) == id {
+                found = c;
+            }
+            c = c + 1;
+        }
+        if found < 0 {
+            jd_error(d, "SOS names an unknown component");
+            return false;
+        }
+        val td: i64 = tt >> 4;
+        val ta: i64 = tt & 15;
+        if td > 3 || ta > 3 || d.hset.get(td) == 0 || d.hset.get(4 + ta) == 0 {
+            jd_error(d, "SOS uses a Huffman table that was not defined");
+            return false;
+        }
+        d.sc.push(found);
+        d.sdc.push(td);
+        d.sac.push(ta);
+        k = k + 1;
+    }
+    d.pos = e;
+    if !jd_scan(d) {
+        jd_error(d, "corrupt scan data");
+        return false;
+    }
+    d.scanned = true;
+    return true;
+}
+
+// ─── Upsampling and color ───────────────────────────────────────────────
+
+// Component c at full size: width * height samples (jdsample.c).
+fn jd_upsample(d: &JDec, c: i64) -> Vec<i64> {
+    val w: i64 = d.width;
+    val h: i64 = d.height;
+    val fx: i64 = d.hmax / d.ch.get(c);
+    val fy: i64 = d.vmax / d.cv.get(c);
+    val base: i64 = d.poff.get(c);
+    val st: i64 = d.pw.get(c);
+    val cw: i64 = jd_comp_len(w, d.ch.get(c), d.hmax);
+    val chh: i64 = jd_comp_len(h, d.cv.get(c), d.vmax);
+    var out: Vec<i64> = Vec::filled(w * h, 0);
+    var y: i64 = 0;
+    if fx == 1 && fy == 1 {
+        while y < h {
+            var x: i64 = 0;
+            while x < w {
+                out.set(y * w + x, d.planes.get(base + y * st + x));
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        return out;
+    }
+    if fx == 2 && fy == 1 && cw > 2 {
+        // h2v1 fancy: a triangle filter along the row
+        while y < h {
+            val rb: i64 = base + y * st;
+            var i: i64 = 0;
+            while i < cw {
+                val t: i64 = d.planes.get(rb + i) * 3;
+                var left: i64 = d.planes.get(rb + i);
+                var right: i64 = left;
+                if i > 0 {
+                    left = (t + d.planes.get(rb + i - 1) + 1) >> 2;
+                }
+                if i < cw - 1 {
+                    right = (t + d.planes.get(rb + i + 1) + 2) >> 2;
+                }
+                if 2 * i < w {
+                    out.set(y * w + 2 * i, left);
+                }
+                if 2 * i + 1 < w {
+                    out.set(y * w + 2 * i + 1, right);
+                }
+                i = i + 1;
+            }
+            y = y + 1;
+        }
+        return out;
+    }
+    if fx == 2 && fy == 2 && cw > 2 {
+        // h2v2 fancy: column sums of the nearest row (x3) and the next
+        // nearest, then the triangle filter along the row
+        var cs: Vec<i64> = Vec::filled(cw, 0);
+        while y < h {
+            val inrow: i64 = y >> 1;
+            var other: i64 = inrow + 1;
+            if (y & 1) == 0 {
+                other = inrow - 1;
+            }
+            if other < 0 {
+                other = 0;
+            }
+            if other > chh - 1 {
+                other = chh - 1;
+            }
+            val r0: i64 = base + inrow * st;
+            val r1: i64 = base + other * st;
+            var i2: i64 = 0;
+            while i2 < cw {
+                cs.set(i2, d.planes.get(r0 + i2) * 3 + d.planes.get(r1 + i2));
+                i2 = i2 + 1;
+            }
+            var i3: i64 = 0;
+            while i3 < cw {
+                val t2: i64 = cs.get(i3) * 3;
+                var l2: i64 = (cs.get(i3) * 4 + 8) >> 4;
+                var r2: i64 = (cs.get(i3) * 4 + 7) >> 4;
+                if i3 > 0 {
+                    l2 = (t2 + cs.get(i3 - 1) + 8) >> 4;
+                }
+                if i3 < cw - 1 {
+                    r2 = (t2 + cs.get(i3 + 1) + 7) >> 4;
+                }
+                if 2 * i3 < w {
+                    out.set(y * w + 2 * i3, l2);
+                }
+                if 2 * i3 + 1 < w {
+                    out.set(y * w + 2 * i3 + 1, r2);
+                }
+                i3 = i3 + 1;
+            }
+            y = y + 1;
+        }
+        return out;
+    }
+    if fx == 1 && fy == 2 {
+        // h1v2 fancy (libjpeg-turbo): vertical only, bias 1 above, 2 below
+        while y < h {
+            val inrow2: i64 = y >> 1;
+            var other2: i64 = inrow2 + 1;
+            var bias: i64 = 2;
+            if (y & 1) == 0 {
+                other2 = inrow2 - 1;
+                bias = 1;
+            }
+            if other2 < 0 {
+                other2 = 0;
+            }
+            if other2 > chh - 1 {
+                other2 = chh - 1;
+            }
+            var x2: i64 = 0;
+            while x2 < w {
+                val sum: i64 = d.planes.get(base + inrow2 * st + x2) * 3 + d.planes.get(base + other2 * st + x2);
+                out.set(y * w + x2, (sum + bias) >> 2);
+                x2 = x2 + 1;
+            }
+            y = y + 1;
+        }
+        return out;
+    }
+    // any other ratio, or a component too narrow for the filter: replicate
+    while y < h {
+        var x3: i64 = 0;
+        while x3 < w {
+            out.set(y * w + x3, d.planes.get(base + (y / fy) * st + x3 / fx));
+            x3 = x3 + 1;
+        }
+        y = y + 1;
+    }
+    return out;
+}
+
+fn jd_clamp(v: i64) -> i64 {
+    if v < 0 {
+        return 0;
+    }
+    if v > 255 {
+        return 255;
+    }
+    return v;
+}
+
+// The pixels of a decoded frame.
+@wrapping
+fn jd_output(d: &JDec) -> JpegImage {
+    val n: i64 = d.width * d.height;
+    if d.ncomp == 1 {
+        return JpegImage {
+            ok: true, err: "", width: d.width, height: d.height, channels: 1, pix: jd_upsample(d, 0)
+        };
+    }
+    val yp: Vec<i64> = jd_upsample(d, 0);
+    val bp: Vec<i64> = jd_upsample(d, 1);
+    val rp: Vec<i64> = jd_upsample(d, 2);
+    var out: Vec<i64> = Vec::filled(n * 3, 0);
+    val rgb: bool = d.adobe == 0 || (d.cid.get(0) == 82 && d.cid.get(1) == 71 && d.cid.get(2) == 66);
+    var i: i64 = 0;
+    if rgb {
+        while i < n {
+            out.set(i * 3, yp.get(i));
+            out.set(i * 3 + 1, bp.get(i));
+            out.set(i * 3 + 2, rp.get(i));
+            i = i + 1;
+        }
+    } else {
+        while i < n {
+            val yy: i64 = yp.get(i);
+            val cb: i64 = bp.get(i) - 128;
+            val cr: i64 = rp.get(i) - 128;
+            // jdcolor.c build_ycc_rgb_table: FIX(1.40200) = 91881,
+            // FIX(1.77200) = 116130, FIX(0.71414) = 46802, FIX(0.34414) = 22554
+            val r: i64 = yy + ((91881 * cr + 32768) >> 16);
+            val g: i64 = yy + (((0 - 22554) * cb + 32768 + (0 - 46802) * cr) >> 16);
+            val b: i64 = yy + ((116130 * cb + 32768) >> 16);
+            out.set(i * 3, jd_clamp(r));
+            out.set(i * 3 + 1, jd_clamp(g));
+            out.set(i * 3 + 2, jd_clamp(b));
+            i = i + 1;
+        }
+    }
+    return JpegImage {
+        ok: true, err: "", width: d.width, height: d.height, channels: 3, pix: out
+    };
+}
+
+// ─── Public API ─────────────────────────────────────────────────────────
+
+/// Decode a JPEG file's bytes: gray (channels 1) or RGB (channels 3).
+pub fn jpeg_decode(bytes: Vec<i64>) -> JpegImage {
+    var d: JDec = jd_new(bytes);
+    val n: i64 = d.data.len();
+    if n < 4 || d.data.get(0) != 255 || d.data.get(1) != 216 {
+        return jpeg_fail("not a JPEG file (no SOI marker)");
+    }
+    var p: i64 = 2;
+    var done: bool = false;
+    while !done && p + 1 < n && !d.bad {
+        if d.data.get(p) != 255 {
+            p = p + 1;
+            continue;
+        }
+        val m: i64 = d.data.get(p + 1);
+        if m == 255 {
+            p = p + 1;
+            continue;
+        }
+        if m == 0 || m == 1 || m == 216 || (m >= 208 && m <= 215) {
+            p = p + 2;
+            continue;
+        }
+        if m == 217 {
+            done = true;
+            break;
+        }
+        val len: i64 = jd_u16(&d, p + 2);
+        val s: i64 = p + 4;
+        val e: i64 = p + 2 + len;
+        if len < 2 || e > n {
+            return jpeg_fail("segment runs past the end of the file");
+        }
+        if m == 219 {
+            if !jd_dqt(&mut d, s, e) {
+                return jpeg_fail("bad DQT segment");
+            }
+        } else if m == 196 {
+            if !jd_dht(&mut d, s, e) {
+                return jpeg_fail("bad DHT segment");
+            }
+        } else if m == 192 || m == 193 {
+            if !jd_sof(&mut d, s, e) {
+                return jpeg_fail(d.err);
+            }
+        } else if m == 194 || m == 198 || m == 202 || m == 206 {
+            return jpeg_fail("progressive JPEG is not supported (baseline only)");
+        } else if m == 195 || m == 199 || m == 203 || m == 207 {
+            return jpeg_fail("lossless JPEG is not supported");
+        } else if m == 201 || m == 197 || m == 205 || m == 204 {
+            return jpeg_fail("arithmetic coding or hierarchical JPEG is not supported");
+        } else if m == 221 {
+            d.restart = jd_u16(&d, s);
+        } else if m == 238 {
+            // APP14 "Adobe": the transform byte at offset 11
+            if len >= 14 && jd_byte(&d, s) == 65 && jd_byte(&d, s + 1) == 100 && jd_byte(&d, s + 2) == 111 && jd_byte(&d, s + 3) == 98 && jd_byte(&d, s + 4) == 101 {
+                d.adobe = jd_byte(&d, s + 11);
+            }
+        } else if m == 218 {
+            if !jd_sos(&mut d, s, e) {
+                return jpeg_fail(d.err);
+            }
+            p = d.pos;
+            continue;
+        }
+        p = e;
+    }
+    if d.bad {
+        return jpeg_fail(d.err);
+    }
+    if !d.frame || !d.scanned {
+        return jpeg_fail("no frame or no scan in the file");
+    }
+    return jd_output(&d);
+}
+
+/// Read and decode the JPEG file at `path`.
+pub fn jpeg_load(path: str) -> JpegImage {
+    val b: Vec<i64> = fs_read_bytes(path);
+    if b.len() == 0 {
+        return jpeg_fail("cannot read " + path);
+    }
+    return jpeg_decode(b);
+}
+
+/// Whether `bytes` start with a JPEG SOI marker.
+pub fn jpeg_is_jpeg(bytes: &Vec<i64>) -> bool {
+    return bytes.len() >= 3 && bytes.get(0) == 255 && bytes.get(1) == 216 && bytes.get(2) == 255;
+}
+
+/// The same image as RGB: a gray image's sample repeated three times.
+pub fn jpeg_to_rgb(im: &JpegImage) -> Vec<i64> {
+    if im.channels == 3 {
+        return im.pix.clone();
+    }
+    val n: i64 = im.width * im.height;
+    var out: Vec<i64> = Vec::filled(n * 3, 0);
+    var i: i64 = 0;
+    while i < n {
+        val g: i64 = im.pix.get(i);
+        out.set(i * 3, g);
+        out.set(i * 3 + 1, g);
+        out.set(i * 3 + 2, g);
+        i = i + 1;
+    }
+    return out;
+}

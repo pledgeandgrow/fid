@@ -1,0 +1,681 @@
+// Fides DP-SGD and its privacy accountant (AI61)
+//
+// Differentially private training as Opacus does it (Abadi et al. 2016,
+// "Deep Learning with Differential Privacy"; Mironov 2017, "Renyi
+// Differential Privacy"; Mironov, Talwar, Zhang 2019, "Renyi Differential
+// Privacy of the Sampled Gaussian Mechanism"):
+//
+//   1. each example's gradient is scaled to L2 norm at most C (the clip
+//      factor is min(1, C / (norm + 1e-6)), Opacus's DPOptimizer);
+//   2. the clipped gradients are summed and N(0, (sigma C)^2) noise is
+//      added to each coordinate;
+//   3. the sum is divided by the expected batch size (Opacus's "mean"
+//      reduction);
+//   4. an accountant adds the step's Renyi DP at every order alpha
+//      (the subsampled Gaussian mechanism with sampling rate q and noise
+//      multiplier sigma) and converts the total to (epsilon, delta):
+//      epsilon = min over alpha of rdp - (log delta + log alpha)/(alpha - 1)
+//      + log((alpha - 1)/alpha) (Opacus's get_privacy_spent).
+//
+// The RDP is opacus/accountants/analysis/rdp.py function for function:
+// dp_compute_rdp is _compute_rdp, with the integer-order path (a sum of
+// binomial terms in log space) and the fractional-order path (two series
+// with log erfc, stopped when a term is below e^-30). The default orders
+// are Opacus's DEFAULT_ALPHAS: 1.1, 1.2, ..., 10.9, then 12, 13, ..., 63.
+// tests/ml/test_dp_sgd.fd checks epsilons within 1e-6 and the clipped and
+// noised gradient within 1e-12 (tests/ml/oracle/gen_dp.py).
+//
+// The accountant keeps the history Opacus's RDPAccountant keeps (entries
+// of (sigma, q, steps); a step with the same sigma and q as the last
+// entry adds to it) and each entry's RDP per step, so the epsilon after
+// any number of steps costs one pass over the orders. dp_step_allowed
+// says whether one more step stays within a target epsilon; DpSgd ties
+// it together and refuses a step that would cross the budget.
+//
+// stdlib/dp.fd is the runtime shim behind @dp(epsilon=N) (p_dp_noise);
+// this module is the mechanism and the accounting behind that number.
+//
+// Usage:
+//   use dp_sgd;
+//   use optim;
+//   var opt: Optimizer = sgd(0.1, 0.0, 0.0, 0.0, false);
+//   optim_add_group(&mut opt, 0, n_params);
+//   var dp: DpSgd = dp_sgd_new(1.0, 1.1, 256.0 / 60000.0, 256, 0.00001, 3.0, 61);
+//   // each step: per_example[i] = d loss_i / d params
+//   val r: DpStep = dp_sgd_step(&mut dp, &mut opt, &mut params, &per_example);
+//   if !r.taken { /* the budget is spent */ }
+//   println("epsilon " + float_to_str(r.epsilon));
+
+module dp_sgd;
+use math;
+use random;
+use optim;
+
+// ─── Numbers ───
+
+fn dps_inf() -> f64 {
+    return p_f64_from_bits(0x7FF0000000000000);
+}
+
+fn dps_neg_inf() -> f64 {
+    return 0.0 - dps_inf();
+}
+
+fn dps_nan() -> f64 {
+    return p_f64_from_bits(0x7FF8000000000000);
+}
+
+fn dps_is_nan(x: f64) -> bool {
+    return x != x;
+}
+
+// log(1 + t) for t >= 0 to a few ulps without a double-double kernel
+// (Goldberg's u = 1 + t correction)
+fn dps_log1p(t: f64) -> f64 {
+    val u: f64 = 1.0 + t;
+    if u == 1.0 {
+        return t;
+    }
+    return math_log(u) * t / (u - 1.0);
+}
+
+// e^d - 1 for d > 0 to a few ulps (Kahan's correction of exp(d) - 1)
+fn dps_expm1(d: f64) -> f64 {
+    val u: f64 = math_exp(d);
+    if u == 1.0 {
+        return d;
+    }
+    val um1: f64 = u - 1.0;
+    if d > 1.0 {
+        return um1;
+    }
+    return um1 * d / math_log(u);
+}
+
+// log(e^x + e^y) (rdp.py _log_add)
+fn dps_log_add(logx: f64, logy: f64) -> f64 {
+    var a: f64 = logx;
+    var b: f64 = logy;
+    if a > b {
+        a = logy;
+        b = logx;
+    }
+    if a == dps_neg_inf() {
+        return b;
+    }
+    return dps_log1p(math_exp(a - b)) + b;
+}
+
+// log(e^x - e^y), x >= y (rdp.py _log_sub; Opacus raises when x < y, here
+// the result is NaN and the order drops out of the minimum)
+fn dps_log_sub(logx: f64, logy: f64) -> f64 {
+    if logx < logy {
+        return dps_nan();
+    }
+    if logy == dps_neg_inf() {
+        return logx;
+    }
+    if logx == logy {
+        return dps_neg_inf();
+    }
+    val d: f64 = logx - logy;
+    // expm1 overflows past 709.78 (Python's OverflowError path returns
+    // logx); past 700 log(expm1(d)) + logy rounds to logx anyway
+    if d > 700.0 {
+        return logx;
+    }
+    return math_log(dps_expm1(d)) + logy;
+}
+
+// erfc(|x|) for |x| < 0.5 written as 1 - erf (Cody 1969, CALERF's first
+// rational function)
+fn dps_erfc_small(x: f64) -> f64 {
+    val z: f64 = x * x;
+    val num: f64 = (((0.185777706184603153 * z + 3.16112374387056560) * z + 113.864154151050156) * z + 377.485237685302021) * z + 3209.37758913846947;
+    val den: f64 = (((z + 23.6012909523441209) * z + 244.024637934444173) * z + 1282.61652607737228) * z + 2844.23683343917062;
+    return 1.0 - x * num / den;
+}
+
+// log(erfc(y) e^(y^2)) for 0.5 <= y (Cody 1969, CALERF's second and third
+// rational functions), so erfc(y) never has to be formed
+fn dps_log_erfcx(y: f64) -> f64 {
+    if y < 4.0 {
+        var num: f64 = 0.0000000215311535474403846 * y + 0.564188496988670089;
+        num = num * y + 8.88314979438837594;
+        num = num * y + 66.1191906371416295;
+        num = num * y + 298.635138197400131;
+        num = num * y + 881.952221241769090;
+        num = num * y + 1712.04761263407058;
+        num = num * y + 2051.07837782607147;
+        num = num * y + 1230.33935479799725;
+        var den: f64 = y + 15.7449261107098347;
+        den = den * y + 117.693950891312499;
+        den = den * y + 537.181101862009858;
+        den = den * y + 1621.38957456669019;
+        den = den * y + 3290.79923573345963;
+        den = den * y + 4362.61909014324716;
+        den = den * y + 3439.36767414372164;
+        den = den * y + 1230.33935480374942;
+        return math_log(num / den);
+    }
+    val z: f64 = 1.0 / (y * y);
+    var num2: f64 = 0.0163153871373020978 * z + 0.305326634961232344;
+    num2 = num2 * z + 0.360344899949804439;
+    num2 = num2 * z + 0.125781726111229246;
+    num2 = num2 * z + 0.0160837851487422766;
+    num2 = num2 * z + 0.000658749161529837803;
+    var den2: f64 = z + 2.56852019228982242;
+    den2 = den2 * z + 1.87295284992346725;
+    den2 = den2 * z + 0.527905102951428412;
+    den2 = den2 * z + 0.0605183413124413191;
+    den2 = den2 * z + 0.00233520497626869185;
+    // erfc(y) e^(y^2) = (1/sqrt(pi) - z num / den) / y
+    return math_log((0.564189583547756287 - z * num2 / den2) / y);
+}
+
+/// log erfc(x) for any finite x, also where erfc(x) underflows
+/// (rdp.py _log_erfc: log 2 + log_ndtr(-x sqrt 2)). Cody's rational
+/// functions in plain f64: about 1e-15 relative to scipy.
+///
+/// Example:
+///   assert(dp_log_erfc(0.0) == 0.0);
+pub fn dp_log_erfc(x: f64) -> f64 {
+    val ax: f64 = math_fabs(x);
+    if ax < 0.5 {
+        return math_log(dps_erfc_small(x));
+    }
+    if x < 0.0 {
+        // erfc(x) = 2 - erfc(|x|), between 1 and 2
+        return math_log(2.0 - math_exp(dps_log_erfcx(ax) - ax * ax));
+    }
+    return dps_log_erfcx(x) - x * x;
+}
+
+// C(n, k) for integers 0 <= k <= n (exact while it fits in 53 bits)
+fn dps_binom_int(n: i64, k: i64) -> f64 {
+    var kk: i64 = k;
+    if n - k < kk {
+        kk = n - k;
+    }
+    var b: f64 = 1.0;
+    var j: i64 = 1;
+    while j <= kk {
+        b = b * ((n - kk + j) as f64) / (j as f64);
+        j = j + 1;
+    }
+    return b;
+}
+
+// ─── Renyi DP of the subsampled Gaussian mechanism ───
+
+// log A_alpha for an integer alpha (rdp.py _compute_log_a_for_int_alpha)
+fn dps_log_a_int(q: f64, sigma: f64, alpha: i64) -> f64 {
+    var log_a: f64 = dps_neg_inf();
+    val lq: f64 = math_log(q);
+    val l1q: f64 = math_log(1.0 - q);
+    val s2: f64 = 2.0 * (sigma * sigma);
+    var i: i64 = 0;
+    while i <= alpha {
+        val fi: f64 = i as f64;
+        val log_coef: f64 = math_log(dps_binom_int(alpha, i)) + fi * lq + ((alpha - i) as f64) * l1q;
+        val s: f64 = log_coef + (fi * fi - fi) / s2;
+        log_a = dps_log_add(log_a, s);
+        i = i + 1;
+    }
+    return log_a;
+}
+
+// log A_alpha for a fractional alpha (rdp.py _compute_log_a_for_frac_alpha)
+fn dps_log_a_frac(q: f64, sigma: f64, alpha: f64) -> f64 {
+    var log_a0: f64 = dps_neg_inf();
+    var log_a1: f64 = dps_neg_inf();
+    val lq: f64 = math_log(q);
+    val l1q: f64 = math_log(1.0 - q);
+    val s2: f64 = 2.0 * (sigma * sigma);
+    val z0: f64 = sigma * sigma * math_log(1.0 / q - 1.0) + 0.5;
+    val r2s: f64 = math_sqrt(2.0) * sigma;
+    val lhalf: f64 = math_log(0.5);
+    // binom(alpha, i), from binom(alpha, i - 1)
+    var coef: f64 = 1.0;
+    var i: i64 = 0;
+    while true {
+        val fi: f64 = i as f64;
+        if i > 0 {
+            coef = coef * (alpha - fi + 1.0) / fi;
+        }
+        val log_coef: f64 = math_log(math_fabs(coef));
+        val j: f64 = alpha - fi;
+        val log_t0: f64 = log_coef + fi * lq + j * l1q;
+        val log_t1: f64 = log_coef + j * lq + fi * l1q;
+        val log_e0: f64 = lhalf + dp_log_erfc((fi - z0) / r2s);
+        val log_e1: f64 = lhalf + dp_log_erfc((z0 - j) / r2s);
+        val log_s0: f64 = log_t0 + (fi * fi - fi) / s2 + log_e0;
+        val log_s1: f64 = log_t1 + (j * j - j) / s2 + log_e1;
+        if coef > 0.0 {
+            log_a0 = dps_log_add(log_a0, log_s0);
+            log_a1 = dps_log_add(log_a1, log_s1);
+        } else {
+            log_a0 = dps_log_sub(log_a0, log_s0);
+            log_a1 = dps_log_sub(log_a1, log_s1);
+        }
+        i = i + 1;
+        var m: f64 = log_s0;
+        if log_s1 > m {
+            m = log_s1;
+        }
+        if m < -30.0 {
+            break;
+        }
+        // a NaN term never falls below -30: stop rather than loop
+        if dps_is_nan(m) || i > 100000 {
+            return dps_nan();
+        }
+    }
+    return dps_log_add(log_a0, log_a1);
+}
+
+/// The Renyi DP at order `alpha` of one step of the Gaussian mechanism
+/// with noise multiplier `sigma` on a batch sampled with rate `q`
+/// (Opacus _compute_rdp): 0 when q is 0, infinite when sigma is 0,
+/// alpha / (2 sigma^2) when q is 1.
+///
+/// Example:
+///   assert(dp_compute_rdp(1.0, 2.0, 3.0) == 0.375);
+pub fn dp_compute_rdp(q: f64, sigma: f64, alpha: f64) -> f64 {
+    if q == 0.0 {
+        return 0.0;
+    }
+    if sigma == 0.0 {
+        return dps_inf();
+    }
+    if q == 1.0 {
+        return alpha / (2.0 * (sigma * sigma));
+    }
+    if alpha == dps_inf() {
+        return dps_inf();
+    }
+    if math_floor(alpha) == alpha {
+        return dps_log_a_int(q, sigma, alpha as i64) / (alpha - 1.0);
+    }
+    return dps_log_a_frac(q, sigma, alpha) / (alpha - 1.0);
+}
+
+/// Opacus's DEFAULT_ALPHAS: 1 + x/10 for x in 1..99, then 12..63.
+pub fn dp_default_orders() -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var x: i64 = 1;
+    while x < 100 {
+        v.push(1.0 + (x as f64) / 10.0);
+        x = x + 1;
+    }
+    var k: i64 = 12;
+    while k < 64 {
+        v.push(k as f64);
+        k = k + 1;
+    }
+    return v;
+}
+
+/// The RDP of one step at each order.
+pub fn dp_rdp_orders(q: f64, sigma: f64, orders: &Vec<f64>) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < orders.len() {
+        v.push(dp_compute_rdp(q, sigma, orders.get(i)));
+        i = i + 1;
+    }
+    return v;
+}
+
+/// An (epsilon, delta) guarantee: the epsilon and the order it came from.
+pub struct DpEps {
+    pub epsilon: f64,
+    pub alpha: f64,
+}
+
+/// The best epsilon for `delta` from the RDP at each order (Opacus
+/// get_privacy_spent: NaN orders are skipped; all NaN gives infinity).
+pub fn dp_privacy_spent(orders: &Vec<f64>, rdp: &Vec<f64>, delta: f64) -> DpEps {
+    var best: f64 = dps_nan();
+    var best_alpha: f64 = dps_nan();
+    val ld: f64 = math_log(delta);
+    var i: i64 = 0;
+    while i < orders.len() {
+        val a: f64 = orders.get(i);
+        val e: f64 = rdp.get(i) - (ld + math_log(a)) / (a - 1.0) + math_log((a - 1.0) / a);
+        if !dps_is_nan(e) {
+            // the first minimum, as numpy's nanargmin
+            if dps_is_nan(best) || e < best {
+                best = e;
+                best_alpha = a;
+            }
+        }
+        i = i + 1;
+    }
+    if dps_is_nan(best) {
+        return DpEps {
+            epsilon: dps_inf(), alpha: dps_nan()
+        };
+    }
+    return DpEps {
+        epsilon: best, alpha: best_alpha
+    };
+}
+
+// ─── The accountant ───
+
+/// Opacus's RDPAccountant. `sigmas`, `qs`, `steps` are the history (one
+/// entry per run of steps with the same noise multiplier and sampling
+/// rate); `rdp` holds each entry's RDP per step at every order, entry e
+/// at [e * orders.len(), (e + 1) * orders.len()).
+pub struct DpAccountant {
+    pub orders: Vec<f64>,
+    pub sigmas: Vec<f64>,
+    pub qs: Vec<f64>,
+    pub steps: Vec<i64>,
+    pub rdp: Vec<f64>,
+}
+
+/// An accountant with Opacus's default orders and no step taken.
+pub fn dp_accountant_new() -> DpAccountant {
+    return dp_accountant_with_orders(dp_default_orders());
+}
+
+/// An accountant over the given orders (each > 1).
+pub fn dp_accountant_with_orders(orders: Vec<f64>) -> DpAccountant {
+    return DpAccountant {
+        orders: orders, sigmas: Vec::new(), qs: Vec::new(), steps: Vec::new(), rdp: Vec::new()
+    };
+}
+
+// the history entry with this sigma and q, or -1
+fn dps_find(acc: &DpAccountant, sigma: f64, q: f64) -> i64 {
+    var e: i64 = 0;
+    while e < acc.sigmas.len() {
+        if acc.sigmas.get(e) == sigma && acc.qs.get(e) == q {
+            return e;
+        }
+        e = e + 1;
+    }
+    return -1;
+}
+
+/// Record `n` steps of noise multiplier `sigma` at sampling rate `q`
+/// (Opacus RDPAccountant.step, n times: the last entry grows when sigma
+/// and q are its own, else a new entry starts).
+pub fn dp_accountant_steps(acc: &mut DpAccountant, sigma: f64, q: f64, n: i64) {
+    val last: i64 = acc.sigmas.len() - 1;
+    if last >= 0 && acc.sigmas.get(last) == sigma && acc.qs.get(last) == q {
+        acc.steps.set(last, acc.steps.get(last) + n);
+        return;
+    }
+    // the per-step RDP of these parameters, computed once (copied from an
+    // earlier entry with the same parameters when there is one)
+    val m: i64 = acc.orders.len();
+    val prev: i64 = dps_find(acc, sigma, q);
+    var r: Vec<f64> = Vec::new();
+    if prev >= 0 {
+        var i: i64 = 0;
+        while i < m {
+            r.push(acc.rdp.get(prev * m + i));
+            i = i + 1;
+        }
+    } else {
+        r = dp_rdp_orders(q, sigma, &acc.orders);
+    }
+    var i2: i64 = 0;
+    while i2 < m {
+        acc.rdp.push(r.get(i2));
+        i2 = i2 + 1;
+    }
+    acc.sigmas.push(sigma);
+    acc.qs.push(q);
+    acc.steps.push(n);
+}
+
+/// Record one step (Opacus RDPAccountant.step).
+pub fn dp_accountant_step(acc: &mut DpAccountant, sigma: f64, q: f64) {
+    dp_accountant_steps(acc, sigma, q, 1);
+}
+
+/// The steps recorded, over every entry.
+pub fn dp_accountant_total_steps(acc: &DpAccountant) -> i64 {
+    var t: i64 = 0;
+    var e: i64 = 0;
+    while e < acc.steps.len() {
+        t = t + acc.steps.get(e);
+        e = e + 1;
+    }
+    return t;
+}
+
+// the total RDP at each order: the sum of every entry's per-step RDP times
+// its steps (Opacus: sum(compute_rdp(...) for each entry), from 0), plus
+// `extra` steps of `x_rdp` (a per-step RDP vector, or empty)
+fn dps_total_rdp(acc: &DpAccountant, x_rdp: &Vec<f64>, extra: i64) -> Vec<f64> {
+    val m: i64 = acc.orders.len();
+    var tot: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < m {
+        var s: f64 = 0.0;
+        var e: i64 = 0;
+        while e < acc.steps.len() {
+            s = s + acc.rdp.get(e * m + i) * (acc.steps.get(e) as f64);
+            e = e + 1;
+        }
+        if extra > 0 {
+            s = s + x_rdp.get(i) * (extra as f64);
+        }
+        tot.push(s);
+        i = i + 1;
+    }
+    return tot;
+}
+
+/// The epsilon and best order of the steps recorded, for `delta`
+/// (Opacus RDPAccountant.get_privacy_spent). No step: epsilon 0.
+pub fn dp_accountant_spent(acc: &DpAccountant, delta: f64) -> DpEps {
+    if acc.steps.len() == 0 {
+        return DpEps {
+            epsilon: 0.0, alpha: dps_nan()
+        };
+    }
+    val none: Vec<f64> = Vec::new();
+    val tot: Vec<f64> = dps_total_rdp(acc, &none, 0);
+    return dp_privacy_spent(&acc.orders, &tot, delta);
+}
+
+/// The epsilon of the steps recorded, for `delta` (Opacus get_epsilon).
+pub fn dp_epsilon(acc: &DpAccountant, delta: f64) -> f64 {
+    return dp_accountant_spent(acc, delta).epsilon;
+}
+
+/// The epsilon `delta` would give after `n` more steps of (sigma, q),
+/// without recording them.
+pub fn dp_epsilon_after(acc: &DpAccountant, sigma: f64, q: f64, n: i64, delta: f64) -> f64 {
+    val m: i64 = acc.orders.len();
+    val prev: i64 = dps_find(acc, sigma, q);
+    var r: Vec<f64> = Vec::new();
+    if prev >= 0 {
+        var i: i64 = 0;
+        while i < m {
+            r.push(acc.rdp.get(prev * m + i));
+            i = i + 1;
+        }
+    } else {
+        r = dp_rdp_orders(q, sigma, &acc.orders);
+    }
+    val tot: Vec<f64> = dps_total_rdp(acc, &r, n);
+    return dp_privacy_spent(&acc.orders, &tot, delta).epsilon;
+}
+
+/// True when one more step of (sigma, q) keeps epsilon(delta) at most
+/// `target_eps`; a step that would cross the budget is refused.
+pub fn dp_step_allowed(acc: &DpAccountant, sigma: f64, q: f64, target_eps: f64, delta: f64) -> bool {
+    return dp_epsilon_after(acc, sigma, q, 1, delta) <= target_eps;
+}
+
+// ─── Clipping and noise (Opacus DPOptimizer) ───
+
+/// The L2 norm of each example's gradient (`grad_sample[i]` is example
+/// i's gradient, every parameter laid end to end).
+pub fn dp_per_sample_norms(grad_sample: &Vec<Vec<f64>>) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < grad_sample.len() {
+        val g: Vec<f64> = grad_sample.get(i);
+        var s: f64 = 0.0;
+        var k: i64 = 0;
+        while k < g.len() {
+            val x: f64 = g.get(k);
+            s = s + x * x;
+            k = k + 1;
+        }
+        v.push(math_sqrt(s));
+        i = i + 1;
+    }
+    return v;
+}
+
+/// Each example's clip factor min(1, C / (norm + 1e-6)).
+pub fn dp_clip_factors(grad_sample: &Vec<Vec<f64>>, max_grad_norm: f64) -> Vec<f64> {
+    val norms: Vec<f64> = dp_per_sample_norms(grad_sample);
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < norms.len() {
+        var f: f64 = max_grad_norm / (norms.get(i) + 0.000001);
+        if f > 1.0 {
+            f = 1.0;
+        }
+        v.push(f);
+        i = i + 1;
+    }
+    return v;
+}
+
+/// The sum of the clipped per-example gradients (`dim` coordinates).
+pub fn dp_clipped_sum(grad_sample: &Vec<Vec<f64>>, max_grad_norm: f64, dim: i64) -> Vec<f64> {
+    val f: Vec<f64> = dp_clip_factors(grad_sample, max_grad_norm);
+    var sum: Vec<f64> = Vec::new();
+    var k: i64 = 0;
+    while k < dim {
+        sum.push(0.0);
+        k = k + 1;
+    }
+    var i: i64 = 0;
+    while i < grad_sample.len() {
+        val g: Vec<f64> = grad_sample.get(i);
+        val fi: f64 = f.get(i);
+        var k2: i64 = 0;
+        while k2 < dim {
+            sum.set(k2, sum.get(k2) + fi * g.get(k2));
+            k2 = k2 + 1;
+        }
+        i = i + 1;
+    }
+    return sum;
+}
+
+/// The DP-SGD gradient from given noise: (clipped sum + sigma C z) /
+/// expected_batch_size, `z` one standard normal draw per coordinate. The
+/// deterministic entry (tests give the noise Opacus drew).
+pub fn dp_noised_grad(grad_sample: &Vec<Vec<f64>>, max_grad_norm: f64, noise_multiplier: f64, expected_batch_size: i64, z: &Vec<f64>) -> Vec<f64> {
+    val dim: i64 = z.len();
+    val sum: Vec<f64> = dp_clipped_sum(grad_sample, max_grad_norm, dim);
+    val std: f64 = noise_multiplier * max_grad_norm;
+    val ebs: f64 = expected_batch_size as f64;
+    var g: Vec<f64> = Vec::new();
+    var k: i64 = 0;
+    while k < dim {
+        g.push((sum.get(k) + std * z.get(k)) / ebs);
+        k = k + 1;
+    }
+    return g;
+}
+
+/// `n` standard normal draws from `rng` (Box-Muller over 53-bit uniforms).
+pub fn dp_gaussian_vec(rng: &mut RngState, n: i64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    while v.len() < n {
+        var u1: f64 = (((rng.next() >> 11) & 9007199254740991) as f64) / 9007199254740992.0;
+        val u2: f64 = (((rng.next() >> 11) & 9007199254740991) as f64) / 9007199254740992.0;
+        if u1 <= 0.0 {
+            u1 = 0.0000000000000001;
+        }
+        val r: f64 = math_sqrt(0.0 - 2.0 * math_log(u1));
+        val t: f64 = 2.0 * math_pi() * u2;
+        v.push(r * math_cos(t));
+        if v.len() < n {
+            v.push(r * math_sin(t));
+        }
+    }
+    return v;
+}
+
+/// The DP-SGD gradient with noise drawn from `rng`.
+pub fn dp_noised_grad_seeded(grad_sample: &Vec<Vec<f64>>, max_grad_norm: f64, noise_multiplier: f64, expected_batch_size: i64, dim: i64, rng: &mut RngState) -> Vec<f64> {
+    val z: Vec<f64> = dp_gaussian_vec(rng, dim);
+    return dp_noised_grad(grad_sample, max_grad_norm, noise_multiplier, expected_batch_size, &z);
+}
+
+// ─── The DP-SGD step ───
+
+/// DP-SGD's settings, its accountant and its noise generator.
+pub struct DpSgd {
+    /// C: each example's gradient is clipped to this L2 norm
+    pub max_grad_norm: f64,
+    /// sigma: the noise's standard deviation is sigma C
+    pub noise_multiplier: f64,
+    /// q: the probability an example is in a batch
+    pub sample_rate: f64,
+    /// the "mean" reduction divides by this
+    pub expected_batch_size: i64,
+    pub delta: f64,
+    /// a step whose epsilon(delta) would exceed this is refused
+    pub target_epsilon: f64,
+    pub acc: DpAccountant,
+    pub rng: RngState,
+}
+
+/// What a step did: `taken` is false when the budget refused it (nothing
+/// changed); `epsilon` is the epsilon spent after the step.
+pub struct DpStep {
+    pub taken: bool,
+    pub epsilon: f64,
+}
+
+/// DP-SGD with the default orders and noise from `seed`.
+pub fn dp_sgd_new(max_grad_norm: f64, noise_multiplier: f64, sample_rate: f64, expected_batch_size: i64, delta: f64, target_epsilon: f64, seed: i64) -> DpSgd {
+    return DpSgd {
+        max_grad_norm: max_grad_norm, noise_multiplier: noise_multiplier, sample_rate: sample_rate, expected_batch_size: expected_batch_size, delta: delta, target_epsilon: target_epsilon, acc: dp_accountant_new(), rng: RngState::new(seed)
+    };
+}
+
+/// One DP-SGD step with the given noise `z`: refused when it would cross
+/// the budget; else the clipped and noised gradient goes to `opt` and the
+/// accountant records the step.
+pub fn dp_sgd_step_with_noise(dp: &mut DpSgd, opt: &mut Optimizer, params: &mut Vec<f64>, grad_sample: &Vec<Vec<f64>>, z: &Vec<f64>) -> DpStep {
+    if !dp_step_allowed(&dp.acc, dp.noise_multiplier, dp.sample_rate, dp.target_epsilon, dp.delta) {
+        return DpStep {
+            taken: false, epsilon: dp_epsilon(&dp.acc, dp.delta)
+        };
+    }
+    val g: Vec<f64> = dp_noised_grad(grad_sample, dp.max_grad_norm, dp.noise_multiplier, dp.expected_batch_size, z);
+    optim_step(opt, params, &g);
+    dp_accountant_step(&mut dp.acc, dp.noise_multiplier, dp.sample_rate);
+    return DpStep {
+        taken: true, epsilon: dp_epsilon(&dp.acc, dp.delta)
+    };
+}
+
+/// One DP-SGD step with noise from the generator (see
+/// dp_sgd_step_with_noise). No noise is drawn for a refused step.
+pub fn dp_sgd_step(dp: &mut DpSgd, opt: &mut Optimizer, params: &mut Vec<f64>, grad_sample: &Vec<Vec<f64>>) -> DpStep {
+    if !dp_step_allowed(&dp.acc, dp.noise_multiplier, dp.sample_rate, dp.target_epsilon, dp.delta) {
+        return DpStep {
+            taken: false, epsilon: dp_epsilon(&dp.acc, dp.delta)
+        };
+    }
+    val z: Vec<f64> = dp_gaussian_vec(&mut dp.rng, params.len());
+    return dp_sgd_step_with_noise(dp, opt, params, grad_sample, &z);
+}

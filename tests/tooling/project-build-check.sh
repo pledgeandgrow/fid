@@ -1,5 +1,5 @@
 #!/bin/bash
-# L5B (docs/roadmap/roadmap.md, build system): `fid build` with no file in
+# L5B (docs/roadmap/done/roadmap.md, build system): `fid build` with no file in
 # a directory with an ark.toml builds the project: compiler/main.fd
 # project_build installs the dependencies ark.toml declares when they are
 # not there yet (`ark install`: here a path dependency), then runs `ark

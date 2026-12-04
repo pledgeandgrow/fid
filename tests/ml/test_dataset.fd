@@ -1,0 +1,420 @@
+// AI85: stdlib/dataset.fd. A seeded shuffle is a permutation and repeats
+// for its seed; map, filter, take; batch shapes with and without the short
+// last batch; a function source; the readers on the small files of
+// tests/ml/images (tests/ml/oracle/gen_images.py: IDX, CIFAR-10, tar, CSV)
+// and tests/ml/parquet; the augmentations (crop, flip, normalise, mixup)
+// reproducible for a seed and different for another; the parallel decoders
+// equal to one thread; the prefetching producers.
+use ml_oracle;
+use dataset;
+use fs;
+use string;
+use random;
+
+fn one(v: f64) -> Vec<f64> {
+    var x: Vec<f64> = Vec::new();
+    x.push(v);
+    return x;
+}
+
+fn shape1(n: i64) -> Vec<i64> {
+    var s: Vec<i64> = Vec::new();
+    s.push(n);
+    return s;
+}
+
+// Ten samples: x = [i], label i % 3.
+fn ten() -> Dataset {
+    var items: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < 10 {
+        items.push(ds_sample(one(i as f64), shape1(1), i % 3));
+        i = i + 1;
+    }
+    return ds_from_vec(items);
+}
+
+fn order_text(d: &Dataset) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < ds_len(d) {
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str(int_to_str(ds_get(d, i).x.get(0) as i64));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn ints_text(v: &Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str(int_to_str(v.get(i)));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn same_f64s(a: &Vec<f64>, b: &Vec<f64>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < a.len() {
+        if p_f64_to_bits(a.get(i)) != p_f64_to_bits(b.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn check(r: &mut MlReport, id: str, ok: bool, got: str) {
+    if ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id, got, "see the test");
+    }
+}
+
+fn twice(s: Sample) -> Sample {
+    var x: Vec<f64> = Vec::new();
+    x.push(s.x.get(0) * 2.0);
+    return ds_sample(x, s.shape, s.label);
+}
+
+fn label_zero(s: Sample) -> bool {
+    return s.label == 0;
+}
+
+fn square(i: i64) -> Sample {
+    return ds_sample(one((i * i) as f64), shape1(1), i);
+}
+
+fn check_basics(r: &mut MlReport) {
+    val d: Dataset = ten();
+    val a: Dataset = ds_shuffle(&d, 7);
+    val b: Dataset = ds_shuffle(&d, 7);
+    val c: Dataset = ds_shuffle(&d, 8);
+    check(r, "shuffle/same_seed", str_equal(order_text(&a), order_text(&b)), order_text(&a) + " vs " + order_text(&b));
+    check(r, "shuffle/other_seed", !str_equal(order_text(&a), order_text(&c)), order_text(&c));
+    var seen: Vec<i64> = Vec::filled(10, 0);
+    var i: i64 = 0;
+    while i < 10 {
+        val v: i64 = ds_get(&a, i).x.get(0) as i64;
+        seen.set(v, seen.get(v) + 1);
+        i = i + 1;
+    }
+    var perm: bool = true;
+    i = 0;
+    while i < 10 {
+        if seen.get(i) != 1 {
+            perm = false;
+        }
+        i = i + 1;
+    }
+    check(r, "shuffle/permutation", perm, order_text(&a));
+    print("shuffle(7): " + order_text(&a) + "\n");
+
+    val m: Dataset = ds_map(&d, twice);
+    check(r, "map", str_equal(order_text(&m), "0,2,4,6,8,10,12,14,16,18"), order_text(&m));
+    val f: Dataset = ds_filter(&d, label_zero);
+    check(r, "filter", str_equal(order_text(&f), "0,3,6,9"), order_text(&f));
+    val t: Dataset = ds_take(&a, 3);
+    check(r, "take", ds_len(&t) == 3 && ds_get(&t, 2).x.get(0) == ds_get(&a, 2).x.get(0), int_to_str(ds_len(&t)));
+
+    check(r, "batch/count", ds_batch_count(&d, 4, false) == 3 && ds_batch_count(&d, 4, true) == 2, int_to_str(ds_batch_count(&d, 4, false)));
+    val b0: Batch = ds_batch(&d, 0, 4);
+    val b2: Batch = ds_batch(&d, 2, 4);
+    check(r, "batch/shape", str_equal(ints_text(&b0.shape), "4,1") && str_equal(ints_text(&b2.shape), "2,1"), ints_text(&b0.shape) + " / " + ints_text(&b2.shape));
+    check(r, "batch/labels", str_equal(ints_text(&b0.labels), "0,1,2,0") && b2.x.len() == 2 && b2.x.get(1) == 9.0, ints_text(&b0.labels));
+    val all: Vec<Batch> = ds_batches(&d, 4, true);
+    check(r, "batches/drop_last", all.len() == 2, int_to_str(all.len()));
+
+    val lz: Dataset = ds_from_fn(5, square);
+    val ls: Dataset = ds_shuffle(&lz, 3);
+    var lok: bool = ds_len(&ls) == 5;
+    i = 0;
+    while i < 5 {
+        val s: Sample = ds_get(&ls, i);
+        if s.x.get(0) != (s.label * s.label) as f64 {
+            lok = false;
+        }
+        i = i + 1;
+    }
+    check(r, "fn_source", lok, order_text(&ls));
+}
+
+fn check_readers(r: &mut MlReport) {
+    val dir: str = "tests/ml/images";
+    val m: Dataset = ds_idx(dir + "/tiny.idx3", dir + "/tiny.idx1");
+    check(r, "idx/ok", ds_ok(&m) && ds_len(&m) == 6, m.err);
+    if ds_len(&m) == 6 {
+        val s: Sample = ds_get(&m, 1);
+        check(r, "idx/sample", str_equal(ints_text(&s.shape), "4,5") && s.label == 1 && s.x.get(3) == 23.0 && ds_get(&m, 2).label == 4, ints_text(&s.shape));
+    }
+
+    val c1: Dataset = ds_cifar_load(dir + "/tiny.cifar", 1);
+    val c2: Dataset = ds_cifar_load_par(dir + "/tiny.cifar", 2, 1);
+    val c3: Dataset = ds_cifar_parse(&fs_read_bytes(dir + "/tiny.cifar"), 1);
+    check(r, "cifar/ok", ds_ok(&c1) && ds_len(&c1) == 4 && ds_len(&c2) == 4 && ds_len(&c3) == 4, c1.err + c2.err + c3.err);
+    if ds_len(&c1) == 4 && ds_len(&c2) == 4 && ds_len(&c3) == 4 {
+        var labels: Vec<i64> = Vec::new();
+        var same: bool = true;
+        var k: i64 = 0;
+        while k < 4 {
+            labels.push(ds_get(&c2, k).label);
+            if !same_f64s(&ds_get(&c1, k).x, &ds_get(&c2, k).x) || !same_f64s(&ds_get(&c1, k).x, &ds_get(&c3, k).x) {
+                same = false;
+            }
+            k = k + 1;
+        }
+        check(r, "cifar/labels", str_equal(ints_text(&labels), "7,2,0,9"), ints_text(&labels));
+        check(r, "cifar/threads_same", same, "two threads or the bytes reader differ from one thread");
+        val s1: Sample = ds_get(&c2, 1);
+        check(r, "cifar/pixel", str_equal(ints_text(&s1.shape), "3,32,32") && s1.x.get(2 * 1024 + 5) == 115.0, mlo_show(s1.x.get(2 * 1024 + 5)));
+    }
+
+    val t: Dataset = ds_tar_load(dir + "/tiny.tar");
+    check(r, "tar/ok", ds_ok(&t) && ds_len(&t) == 3, t.err + " " + int_to_str(ds_len(&t)));
+    if ds_len(&t) == 3 {
+        var labels2: Vec<i64> = Vec::new();
+        var k2: i64 = 0;
+        while k2 < 3 {
+            labels2.push(ds_get(&t, k2).label);
+            k2 = k2 + 1;
+        }
+        check(r, "tar/classes", t.classes.len() == 2 && str_equal(t.classes.get(0), "cat") && str_equal(t.classes.get(1), "dog"), int_to_str(t.classes.len()));
+        check(r, "tar/labels", str_equal(ints_text(&labels2), "0,1,1"), ints_text(&labels2));
+        check(r, "tar/shapes", str_equal(ints_text(&ds_get(&t, 0).shape), "3,4,6") && str_equal(ints_text(&ds_get(&t, 1).shape), "3,8,8"), ints_text(&ds_get(&t, 0).shape));
+    }
+
+    var feats: Vec<str> = Vec::new();
+    feats.push("a");
+    feats.push("b");
+    val cs: Dataset = ds_csv_load(dir + "/tiny.csv", feats, "label");
+    check(r, "csv/ok", ds_ok(&cs) && ds_len(&cs) == 3, cs.err);
+    if ds_len(&cs) == 3 {
+        val s2: Sample = ds_get(&cs, 1);
+        check(r, "csv/row", s2.x.get(0) == -3.0 && s2.x.get(1) == 0.25 && s2.label == 1 && ds_get(&cs, 0).label == 0, mlo_show(s2.x.get(0)));
+    }
+
+    var pf: Vec<str> = Vec::new();
+    pf.push("price");
+    pf.push("id");
+    val pq: Dataset = ds_parquet("tests/ml/parquet/dict_zstd.parquet", pf, "code");
+    check(r, "parquet/ok", ds_ok(&pq) && ds_len(&pq) == 50, pq.err);
+    if ds_len(&pq) == 50 {
+        val s3: Sample = ds_get(&pq, 0);
+        check(r, "parquet/row", p_f64_to_bits(s3.x.get(0)) == 0x4023fae147ae147b && s3.x.get(1) == 100000.0 && s3.label == 0, mlo_show(s3.x.get(0)));
+    }
+}
+
+fn check_augment(r: &mut MlReport) {
+    val dir: str = "tests/ml/images";
+    val c: Dataset = ds_cifar_load(dir + "/tiny.cifar", 1);
+    if ds_len(&c) != 4 {
+        mlo_bad(r, "augment/data", c.err, "4 CIFAR records");
+        return;
+    }
+    val a1: Dataset = ds_augment(&c, aug_cifar(), 42, 0);
+    val a2: Dataset = ds_augment(&c, aug_cifar(), 42, 0);
+    val a3: Dataset = ds_augment(&c, aug_cifar(), 43, 0);
+    val a4: Dataset = ds_augment(&c, aug_cifar(), 42, 1);
+    var same: bool = true;
+    var diff3: bool = false;
+    var diff4: bool = false;
+    var k: i64 = 0;
+    while k < 4 {
+        if !same_f64s(&ds_get(&a1, k).x, &ds_get(&a2, k).x) {
+            same = false;
+        }
+        if !same_f64s(&ds_get(&a1, k).x, &ds_get(&a3, k).x) {
+            diff3 = true;
+        }
+        if !same_f64s(&ds_get(&a1, k).x, &ds_get(&a4, k).x) {
+            diff4 = true;
+        }
+        k = k + 1;
+    }
+    check(r, "augment/same_seed", same, "two runs with seed 42 differ");
+    check(r, "augment/other_seed", diff3, "seed 43 gives the same data");
+    check(r, "augment/other_epoch", diff4, "epoch 1 gives the same data");
+    // a sample's draws do not depend on the order it is seen in
+    val sh: Dataset = ds_shuffle(&c, 5);
+    val a5: Dataset = ds_augment(&sh, aug_cifar(), 42, 0);
+    var ord_ok: bool = true;
+    k = 0;
+    while k < 4 {
+        val src: i64 = sh.order.get(k);
+        if !same_f64s(&ds_get(&a5, k).x, &ds_get(&a1, src).x) {
+            ord_ok = false;
+        }
+        k = k + 1;
+    }
+    check(r, "augment/order_free", ord_ok, "a shuffled dataset augments differently");
+
+    // flip and crop on a 1x2x3 image: 1 2 3 / 4 5 6
+    var x: Vec<f64> = Vec::new();
+    var v: i64 = 1;
+    while v <= 6 {
+        x.push(v as f64);
+        v = v + 1;
+    }
+    var sh3: Vec<i64> = Vec::new();
+    sh3.push(1);
+    sh3.push(2);
+    sh3.push(3);
+    val img: Sample = ds_sample(x, sh3, 0);
+    var g: DsRng = dsr_new(1);
+    val fl: Sample = aug_hflip(&img, 1.0, &mut g);
+    check(r, "aug/hflip", fl.x.get(0) == 3.0 && fl.x.get(2) == 1.0 && fl.x.get(3) == 6.0, mlo_show(fl.x.get(0)));
+    val cr: Sample = aug_crop(&img, 0, &mut g);
+    check(r, "aug/crop_pad0", same_f64s(&cr.x, &img.x), "crop with pad 0 changed the image");
+    var mean: Vec<f64> = Vec::new();
+    mean.push(1.0);
+    var sd: Vec<f64> = Vec::new();
+    sd.push(2.0);
+    val nm: Sample = aug_normalize(&img, &mean, &sd);
+    check(r, "aug/normalize", nm.x.get(0) == 0.0 && nm.x.get(5) == 2.5, mlo_show(nm.x.get(5)));
+    // a padded crop keeps the shape and moves the image by at most pad
+    var g2: DsRng = dsr_new(9);
+    val cp: Sample = aug_crop(&ds_get(&c, 0), 4, &mut g2);
+    check(r, "aug/crop_shape", str_equal(ints_text(&cp.shape), "3,32,32") && cp.x.len() == 3072, ints_text(&cp.shape));
+
+    // mixup: soft labels sum to 1, reproducible
+    var m1: DsRng = dsr_new(77);
+    var m2: DsRng = dsr_new(77);
+    val p: Sample = aug_mixup(&ds_get(&c, 0), &ds_get(&c, 1), 0.4, 10, &mut m1);
+    val q: Sample = aug_mixup(&ds_get(&c, 0), &ds_get(&c, 1), 0.4, 10, &mut m2);
+    var tot: f64 = 0.0;
+    k = 0;
+    while k < p.y.len() {
+        tot = tot + p.y.get(k);
+        k = k + 1;
+    }
+    val lam: f64 = p.y.get(7);
+    check(r, "mixup/soft", p.y.len() == 10 && math_fabs(tot - 1.0) < 0.000000001 && lam >= 0.0 && lam <= 1.0 && math_fabs(p.y.get(2) - (1.0 - lam)) < 0.000000001, mlo_show(tot));
+    check(r, "mixup/same_seed", same_f64s(&p.x, &q.x) && same_f64s(&p.y, &q.y), "two draws with seed 77 differ");
+    val mx: Dataset = ds_mixup(&c, 0.4, 10, 42, 0);
+    val my: Dataset = ds_mixup(&c, 0.4, 10, 42, 0);
+    check(r, "mixup/dataset", ds_len(&mx) == 4 && same_f64s(&ds_get(&mx, 3).y, &ds_get(&my, 3).y), "ds_mixup not reproducible");
+    // Beta(2, 2): mean 0.5, variance 0.05
+    var bg: DsRng = dsr_new(123);
+    var sum: f64 = 0.0;
+    var sq: f64 = 0.0;
+    val nb: i64 = 2000;
+    k = 0;
+    while k < nb {
+        val z: f64 = ds_beta(&mut bg, 2.0, 2.0);
+        sum = sum + z;
+        sq = sq + z * z;
+        k = k + 1;
+    }
+    val mu: f64 = sum / (nb as f64);
+    val var2: f64 = sq / (nb as f64) - mu * mu;
+    check(r, "beta/moments", math_fabs(mu - 0.5) < 0.02 && math_fabs(var2 - 0.05) < 0.01, mlo_show(mu) + " " + mlo_show(var2));
+}
+
+fn check_parallel(r: &mut MlReport) {
+    val dir: str = "tests/ml/images";
+    var paths: Vec<str> = Vec::new();
+    paths.push(dir + "/g1.png");
+    paths.push(dir + "/p1.png");
+    paths.push(dir + "/q95_420_tiny.jpg");
+    paths.push(dir + "/gray_q85.jpg");
+    var labels: Vec<i64> = Vec::new();
+    labels.push(0);
+    labels.push(1);
+    labels.push(2);
+    labels.push(3);
+    val one_t: Dataset = ds_decode_files_par(paths.clone(), labels.clone(), 1);
+    val two_t: Dataset = ds_decode_files_par(paths, labels, 2);
+    var same: bool = ds_len(&one_t) == 4 && ds_len(&two_t) == 4;
+    var k: i64 = 0;
+    while same && k < 4 {
+        if !same_f64s(&ds_get(&one_t, k).x, &ds_get(&two_t, k).x) || ds_get(&two_t, k).label != k {
+            same = false;
+        }
+        k = k + 1;
+    }
+    check(r, "decode_par/same", same, "two threads differ from one");
+    if ds_len(&one_t) == 4 {
+        check(r, "decode_par/shapes", str_equal(ints_text(&ds_get(&one_t, 0).shape), "3,7,13") && str_equal(ints_text(&ds_get(&one_t, 2).shape), "3,3,5") && str_equal(ints_text(&ds_get(&one_t, 3).shape), "3,19,27"), ints_text(&ds_get(&one_t, 0).shape));
+    }
+
+    val d: Dataset = ten();
+    // depth 4 >= the 3 batches: a fid that runs a spawned task to its end
+    // before the caller goes on (a natively built fid's `run`) must not
+    // block the producer on a full channel
+    val p: Prefetch = ds_prefetch(&d, 4, 4, false);
+    var got: Vec<i64> = Vec::new();
+    var nb: i64 = 0;
+    var more: bool = true;
+    while more {
+        match ds_prefetch_next(&p) {
+            Option::Some(b) => {
+                nb = nb + 1;
+                var i: i64 = 0;
+                while i < b.labels.len() {
+                    got.push(b.x.get(i) as i64);
+                    i = i + 1;
+                }
+            }
+            Option::None => {
+                more = false;
+            }
+        }
+    }
+    val made: i64 = ds_prefetch_join(p);
+    check(r, "prefetch/batches", nb == 3 && made == 3 && str_equal(ints_text(&got), "0,1,2,3,4,5,6,7,8,9"), int_to_str(nb) + " " + ints_text(&got));
+
+    val e1: Vec<f64> = cifar_epoch(dir + "/tiny.cifar", 5);
+    val e2: Vec<f64> = cifar_epoch(dir + "/tiny.cifar", 5);
+    val e3: Vec<f64> = cifar_epoch(dir + "/tiny.cifar", 6);
+    check(r, "cifar_prefetch/size", e1.len() == 4 * 3072, int_to_str(e1.len()));
+    check(r, "cifar_prefetch/same_seed", same_f64s(&e1, &e2), "two epochs with seed 5 differ");
+    check(r, "cifar_prefetch/other_seed", !same_f64s(&e1, &e3), "seed 6 gives the same epoch");
+}
+
+// One augmented epoch of a CIFAR file through ds_cifar_prefetch, batches of 3.
+fn cifar_epoch(path: str, seed: i64) -> Vec<f64> {
+    val p: Prefetch = ds_cifar_prefetch(path, 1, 3, 4, aug_cifar(), seed, 0);
+    var x: Vec<f64> = Vec::new();
+    var more: bool = true;
+    while more {
+        match ds_prefetch_next(&p) {
+            Option::Some(b) => {
+                x.extend(b.x);
+            }
+            Option::None => {
+                more = false;
+            }
+        }
+    }
+    val made: i64 = ds_prefetch_join(p);
+    if made != 2 {
+        print("cifar_prefetch: " + int_to_str(made) + " batches, want 2\n");
+    }
+    return x;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("dataset");
+    check_basics(&mut r);
+    print("basics done
+");
+    check_readers(&mut r);
+    print("readers done
+");
+    check_augment(&mut r);
+    print("augment done
+");
+    check_parallel(&mut r);
+    return mlo_finish(&r);
+}

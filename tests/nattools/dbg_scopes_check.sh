@@ -16,8 +16,6 @@
 #     each marker sees the innermost binding) and dbg_run_check.py under
 #     qemu (--strict for --debug: every value available and right);
 #     test_machine_dbg_vars.fd passes dbg_vars_check.py;
-#   - the direct path (FID_NAT_OFF=mir, aarch64-linux and riscv64-linux):
-#     the same three checks, now that it writes variables too;
 #   - RA4's live-range splitting (FID_NAT_ON=splitall, x86-64 and
 #     AArch64): test_machine_dbg_run.fd under dbg_run_check.py, every
 #     value shown right (a split value's slot is not read where a piece
@@ -121,21 +119,7 @@ for t in x86_64-linux aarch64-linux riscv64-linux; do
     fi
 done
 
-# --- the direct path (no machine IR) ----------------------------------------
-for t in aarch64-linux riscv64-linux; do
-    exe="$OUT/sc-$t-direct"
-    if run_fid mir "" emit "$SRC" --target "$t" -o "$exe" > "$exe.log" 2>&1; then
-        check_build "$t direct" "$t" "$exe" ""
-    else
-        bad "build $t direct"; tail -3 "$exe.log"
-    fi
-    exe="$OUT/vars-$t-direct"
-    if run_fid mir "" emit "$VARS" --target "$t" -o "$exe" > "$exe.log" 2>&1; then
-        python3 tests/nattools/dbg_vars_check.py "$exe" "$VARS" > "$exe.vc" 2>&1 && ok "$t direct vars" || { bad "$t direct vars"; grep FAIL "$exe.vc"; }
-    else
-        bad "build vars $t direct"; tail -3 "$exe.log"
-    fi
-done
+# (the direct path, FID_NAT_OFF=mir, was deleted Dec 4, FC10: no checks)
 
 # --- RA4's split values (FID_NAT_ON=splitall: every value split) ------------
 # A value whose loop piece holds a newer value than its slot must not be

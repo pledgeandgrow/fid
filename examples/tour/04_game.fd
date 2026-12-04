@@ -1,0 +1,253 @@
+// Tour 4: a small game in the terminal, 2048, with no library at all.
+//
+// Slide the tiles of a 4x4 board left, right, up or down. Two equal tiles
+// that slide into each other merge into one of twice the value, and the
+// merged value is added to the score. After every move that changes the
+// board a new tile (a 2, sometimes a 4) appears on an empty cell. Reach
+// 2048 to win; when no move changes the board, the game is over.
+//
+//     fid run examples/tour/04_game.fd             a scripted demo game
+//     fid run examples/tour/04_game.fd -- --play   play it: type w a s d
+//                                                  (then Enter), q quits
+//
+// The "random" tiles come from a small generator with a fixed seed, so a
+// game plays out the same way on every machine: that makes the demo's
+// output below checkable (scripts/tour-check.sh).
+//
+// What it shows: a struct with methods (`impl`), `&mut self`, a Vec as a
+// grid, `match` on a character, reading standard input (Option).
+//
+// Expected output:
+// start
+//     2    .    .    .
+//     .    .    .    .
+//     .    .    .    2
+//     .    .    .    .
+// move l: score 0
+//     2    .    .    .
+//     .    .    .    .
+//     2    2    .    .
+//     .    .    .    .
+// after 40 turns: score 336, best tile 64, moves made 39
+//     2    4    4    .
+//     4    8    .    .
+//     8    8    2    .
+//    64    .    .    .
+// game over: false
+
+use args;   // args_flag
+use time;   // clock_now_ms, the seed of a real game
+
+const SIZE: i64 = 4;
+const GOAL: i64 = 2048;
+
+// The whole state of a game.
+struct Game {
+    cells: Vec<i64>,   // SIZE * SIZE values, row by row; 0 is empty
+    score: i64,
+    seed: i64,         // state of the tile generator
+    moves: i64,        // moves that changed the board
+}
+
+impl Game {
+    // A new game: two tiles on an empty board.
+    fn new(seed: i64) -> Game {
+        var g: Game = Game { cells: Vec::filled(SIZE * SIZE, 0), score: 0, seed: seed, moves: 0 };
+        g.add_tile();
+        g.add_tile();
+        return g;
+    }
+
+    // The next number of a linear congruential generator, 0 to 2^31 - 1.
+    fn next_random(self: &mut Game) -> i64 {
+        self.seed = (self.seed * 1103515245 + 12345) % 2147483648;
+        return self.seed;
+    }
+
+    // Puts a 2 (or, one time in ten, a 4) on an empty cell.
+    fn add_tile(self: &mut Game) {
+        var empty: Vec<i64> = Vec::new();
+        for i in 0..SIZE * SIZE {
+            if self.cells.get(i) == 0 {
+                empty.push(i);
+            }
+        }
+        if empty.len() == 0 {
+            return;
+        }
+        val at: i64 = empty.get(self.next_random() % empty.len());
+        var value: i64 = 2;
+        if self.next_random() % 10 == 0 {
+            value = 4;
+        }
+        self.cells.set(at, value);
+    }
+
+    // Slides one line of four cells toward its first cell. `line` holds
+    // the cells' indexes in the order the tiles move along. Returns true
+    // when anything moved.
+    fn slide(self: &mut Game, line: Vec<i64>) -> bool {
+        // the line's tiles, in order, without the gaps
+        var tiles: Vec<i64> = Vec::new();
+        for i in line {
+            if self.cells.get(i) != 0 {
+                tiles.push(self.cells.get(i));
+            }
+        }
+        // merge equal neighbours, each tile at most once
+        var merged: Vec<i64> = Vec::new();
+        var k: i64 = 0;
+        while k < tiles.len() {
+            if k + 1 < tiles.len() && tiles.get(k) == tiles.get(k + 1) {
+                merged.push(tiles.get(k) * 2);
+                self.score = self.score + tiles.get(k) * 2;
+                k = k + 2;
+            } else {
+                merged.push(tiles.get(k));
+                k = k + 1;
+            }
+        }
+        // write the line back, padded with empty cells
+        var moved: bool = false;
+        for j, i in line {
+            var v: i64 = 0;
+            if j < merged.len() {
+                v = merged.get(j);
+            }
+            if self.cells.get(i) != v {
+                moved = true;
+                self.cells.set(i, v);
+            }
+        }
+        return moved;
+    }
+
+    // One move: 'l', 'r', 'u' or 'd'. Returns true when the board changed
+    // (then a new tile is added).
+    fn play(self: &mut Game, dir: i64) -> bool {
+        var moved: bool = false;
+        for n in 0..SIZE {
+            var line: Vec<i64> = Vec::new();
+            for m in 0..SIZE {
+                // the m-th cell of line n, counted from where tiles go
+                val back: i64 = SIZE - 1 - m;
+                match dir {
+                    108 => { line.push(n * SIZE + m); }      // 'l': row n, from the left
+                    114 => { line.push(n * SIZE + back); }   // 'r': row n, from the right
+                    117 => { line.push(m * SIZE + n); }      // 'u': column n, from the top
+                    _ => { line.push(back * SIZE + n); }     // 'd': column n, from the bottom
+                }
+            }
+            if self.slide(line) {
+                moved = true;
+            }
+        }
+        if moved {
+            self.moves = self.moves + 1;
+            self.add_tile();
+        }
+        return moved;
+    }
+
+    fn best(self: &Game) -> i64 {
+        var b: i64 = 0;
+        for v in self.cells {
+            b = max(b, v);
+        }
+        return b;
+    }
+
+    // Over when the board is full and no two neighbours are equal.
+    fn over(self: &Game) -> bool {
+        for r in 0..SIZE {
+            for c in 0..SIZE {
+                val v: i64 = self.cells.get(r * SIZE + c);
+                if v == 0 {
+                    return false;
+                }
+                if c + 1 < SIZE && self.cells.get(r * SIZE + c + 1) == v {
+                    return false;
+                }
+                if r + 1 < SIZE && self.cells.get((r + 1) * SIZE + c) == v {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    fn show(self: &Game) {
+        for r in 0..SIZE {
+            var line: str = "";
+            for c in 0..SIZE {
+                val v: i64 = self.cells.get(r * SIZE + c);
+                var cell: str = ".";
+                if v > 0 {
+                    cell = int_to_str(v);
+                }
+                line = line + str_repeat(" ", 5 - str_len(cell)) + cell;
+            }
+            println(line);
+        }
+    }
+}
+
+// The scripted demo: a fixed list of moves, the boards printed along the
+// way. A real player would read the board; this one just cycles moves.
+fn demo() {
+    var g: Game = Game::new(2026);
+    println("start");
+    g.show();
+    g.play(108);
+    println("move l: score " + int_to_str(g.score));
+    g.show();
+    val script: str = "ldrdldldrdldrrdlddlu";
+    var turn: i64 = 1;
+    while turn < 40 && !g.over() {
+        if !g.play(str_byte_at(script, turn % str_len(script))) {
+            g.play(100);   // nothing moved: push down instead
+        }
+        turn = turn + 1;
+    }
+    println("after " + int_to_str(turn) + " turns: score " + int_to_str(g.score) + ", best tile " + int_to_str(g.best()) + ", moves made " + int_to_str(g.moves));
+    g.show();
+    println("game over: " + if g.over() { "true" } else { "false" });
+}
+
+// The interactive game: w a s d (or l r u d), Enter after each.
+fn interactive() {
+    var g: Game = Game::new(clock_now_ms() % 100000);
+    loop {
+        g.show();
+        println("score " + int_to_str(g.score) + "   move (w a s d, q quits):");
+        if g.over() || g.best() >= GOAL {
+            println(if g.best() >= GOAL { "you win!" } else { "game over" });
+            return;
+        }
+        val got: Option<str> = read_line();
+        if got.is_none() {
+            return;
+        }
+        val key: str = str_trim(got.unwrap_or(""));
+        if str_len(key) == 0 {
+            continue;
+        }
+        match str_byte_at(key, 0) {
+            119 => { g.play(117); }   // w: up
+            97 => { g.play(108); }    // a: left
+            115 => { g.play(100); }   // s: down
+            100 => { g.play(114); }   // d: right
+            113 => { return; }        // q: quit
+            _ => { println("use w, a, s or d"); }
+        }
+    }
+}
+
+fn main() -> i64 {
+    if args_flag("-p", "--play") {
+        interactive();
+    } else {
+        demo();
+    }
+    return 0;
+}

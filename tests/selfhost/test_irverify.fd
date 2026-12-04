@@ -12,11 +12,9 @@
 //   missing, switch with a key twice, switch keys/targets count, undominated
 //   use (a diamond), use before definition in one block, a value listed in
 //   two blocks, a block listing a value that is no instruction.
-// NOT caught today (asserted: ir_verify returns no message; these belong to
-// FC23, "one IR verifier that checks types and terminators too", and are
-// to be run on more paths by FC24):
-//   missing terminator, instruction after a terminator, Store type
-//   mismatch, wrong call arity.
+// Caught since FC23 (Dec 4; iv_block_end, iv_store, iv_call): a missing
+// terminator, an instruction after a terminator, a Store type mismatch (a
+// float stored as a word), a wrong call arity.
 //
 //   fid run tests/selfhost/test_irverify.fd
 //   fid ccompile tests/selfhost/test_irverify.fd -o t.exe && t.exe
@@ -127,6 +125,21 @@ fn swap_in(f: &mut IrFunction, b: i64, i: i64, j: i64) {
 fn push_id(f: &mut IrFunction, b: i64, id: i64) {
     var blk: BasicBlock = f.blocks.get(b);
     blk.instructions.push(id);
+    f.blocks.set(b, blk);
+}
+
+/// Put `id` first in block b (before its terminator, so the block still
+/// ends with one).
+fn push_front_id(f: &mut IrFunction, b: i64, id: i64) {
+    var blk: BasicBlock = f.blocks.get(b);
+    var ids: Vec<i64> = Vec::new();
+    ids.push(id);
+    var i: i64 = 0;
+    while i < blk.instructions.len() {
+        ids.push(blk.instructions.get(i));
+        i = i + 1;
+    }
+    blk.instructions = ids;
     f.blocks.set(b, blk);
 }
 
@@ -260,10 +273,11 @@ fn test_caught() {
     swap_in(&mut u, 0, 1, 2);
     check_msgs("use before definition", verify_fn(u), one("f_order", "%2 uses %1 before its definition"));
 
-    // a value listed in two blocks (b0's jump, %1, listed in b1 too)
+    // a value listed in two blocks (b0's constant, %0, listed first in b1
+    // too: both blocks still end with their terminator)
     var t: IrFunction = two_blocks("f_twice");
-    push_id(&mut t, 1, 1);
-    check_msgs("value in two blocks", verify_fn(t), one("f_twice", "value %1 is in two blocks"));
+    push_front_id(&mut t, 1, 0);
+    check_msgs("value in two blocks", verify_fn(t), one("f_twice", "value %0 is in two blocks"));
 
     // a block listing an id that is no instruction
     var n: IrFunction = straight("f_ghost");
@@ -271,26 +285,36 @@ fn test_caught() {
     check_msgs("block lists no instruction", verify_fn(n), one("f_ghost", "block 0 lists %50, which is no instruction"));
 }
 
-fn test_not_caught() {
-    print("Not caught (FC23/FC24: ir_verify gives no message):\n");
+fn test_fc23() {
+    print("Caught since FC23 (terminators, Store types, call arity):\n");
     // missing terminator: the block ends after the add
     var m: IrFunction = straight("f_noterm");
     drop_at(&mut m, 0, 3);
-    check_msgs("missing terminator", verify_fn(m), none());
+    check_msgs("missing terminator", verify_fn(m), one("f_noterm", "block 0 does not end with a terminator"));
 
     // an instruction after a terminator
     var a: IrFunction = straight("f_after");
     ci(&mut a, 99);
-    check_msgs("instruction after a terminator", verify_fn(a), none());
+    check_msgs("instruction after a terminator", verify_fn(a), one("f_after", "block 0 has %4 after its terminator"));
 
-    // Store type mismatch: a str stored into an i64 slot
+    // Store type mismatch: an f64 stored as an i64 (a str in an i64 slot is
+    // not one: words mix freely in lowered IR)
     var s: IrFunction = IrFunction_new("f_store", IrType::I64);
     var slot: i64 = IrFunction_emit(&mut s, Inst::Alloca(IrType::I64, Region::Stack));
-    var txt: i64 = IrFunction_emit(&mut s, Inst::ConstStr("text"));
-    IrFunction_emit(&mut s, Inst::Store(slot, txt, OptIrType::Some(IrType::I64)));
+    var fl: i64 = IrFunction_emit(&mut s, Inst::ConstFloat(1.5, IrType::F64));
+    IrFunction_emit(&mut s, Inst::Store(slot, fl, OptIrType::Some(IrType::I64)));
     var l: i64 = IrFunction_emit(&mut s, Inst::Load(slot, IrType::I64));
     ret(&mut s, l);
-    check_msgs("Store type mismatch", verify_fn(s), none());
+    check_msgs("Store type mismatch", verify_fn(s), one("f_store", "%2 stores %1 (f64) as i64"));
+
+    // a str kept in an i64 slot stays accepted
+    var w: IrFunction = IrFunction_new("ok_store_word", IrType::I64);
+    var wslot: i64 = IrFunction_emit(&mut w, Inst::Alloca(IrType::I64, Region::Stack));
+    var txt: i64 = IrFunction_emit(&mut w, Inst::ConstStr("text"));
+    IrFunction_emit(&mut w, Inst::Store(wslot, txt, OptIrType::Some(IrType::I64)));
+    var wl: i64 = IrFunction_emit(&mut w, Inst::Load(wslot, IrType::I64));
+    ret(&mut w, wl);
+    check_msgs("str stored in an i64 slot (valid)", verify_fn(w), none());
 
     // wrong call arity: g takes one parameter, f passes none
     var g: IrFunction = IrFunction_new("g_one", IrType::I64);
@@ -302,14 +326,14 @@ fn test_not_caught() {
     var c: IrFunction = IrFunction_new("f_arity", IrType::I64);
     var r: i64 = IrFunction_emit(&mut c, Inst::Call("g_one", Vec::new(), IrType::I64, EffectSet_new()));
     ret(&mut c, r);
-    check_msgs("wrong call arity", verify_fns(c, g), none());
+    check_msgs("wrong call arity", verify_fns(c, g), one("f_arity", "%0 calls g_one with 0 argument(s); it takes 1"));
 }
 
 fn main() -> i64 {
     print("=== FC25: ir_verify negative tests ===\n");
     test_valid();
     test_caught();
-    test_not_caught();
+    test_fc23();
     print(int_to_str(g_oks) + " ok, " + int_to_str(g_fails) + " failed\n");
     if g_fails > 0 {
         return 1;

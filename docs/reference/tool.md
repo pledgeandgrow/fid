@@ -28,7 +28,7 @@ binaries. Dispatch is in compiler/main.fd (docs/file-analysis/main.md).
 | Command | What it does | State (Nov 9) |
 |---|---|---|
 | `run <file>` | IR interpreter. `--leaks` / `--checked-alloc` rebuild through C (`ccompile --debug`, needs `CC`) and run with the debug allocator | works |
-| `ccompile` (`compile`) `<file> -o <out>` | C, then a C compiler. `--target`, `--cc-opt`, `--debug`, `--release`, `--inc`, `--no-cache`, `--profile`, `--leaks`, `--checked-alloc` | works |
+| `ccompile` (`compile`) `<file> -o <out>` | C, then a C compiler. `--target`, `--cc-opt`, `--debug`, `--release`, `--inc`, `--no-cache`, `--profile`, `--leaks`, `--checked-alloc`, `--size` | works |
 | `emit` / `build <file> -o <out>` | native: Windows PE (pe_ir) by default on Windows; `--target aarch64-linux\|riscv64-linux\|x86_64-linux` and `--nat` use the machine layer (also written OS first: `linux-arm64`, `linux-x64`, `macos-arm64`; TL6); `--target windows-x64` on any host is a pe_ir PE; `--bare`, `--elf`, `--boot`; through C on a POSIX host without `--target`; `--no-opt`, `--debug`, `--checked-alloc` | works; since Nov 17 (MI18) `--native` is the machine layer on every target and `--boot` the bootable image of pe_ir |
 | `dump-c`, `split-c <c> <prefix> <n>` | generated C to stdout; cut a C file into a header and n units | works |
 | `check <file> [--time]` | front end only: types, borrows, escapes | works |
@@ -308,6 +308,18 @@ scribe <dir>/ --output docs/              # generate docs for a directory
 scribe <dir>/ --format markdown           # Markdown for a directory
 ```
 
+### ark: the signed index (FC144)
+
+`ark` can check its registry index against an Ed25519 key (written Dec 4,
+not run yet). Each index file `<name>` is signed by `<name>.sig` beside it.
+The key ark trusts is `ARK_INDEX_KEY` (64 hex digits), else
+`~/.ark/index-key`; never one from the index. With a key, an index file
+with no signature or a wrong one is not used, and the error names it;
+without one the index is read unsigned, unless `ARK_REQUIRE_SIGNED=1`.
+The registry signs with `ARK_INDEX_SEED=<secret hex> ark index-sign <dir>`
+(`ark publish` and `ark yank` sign the file they change when the seed is
+set); `ark index-key` prints the public key to give users.
+
 ### veil — Coverage Tool
 
 A **veil** is a piece of fabric that covers or conceals. The coverage tool
@@ -325,7 +337,16 @@ colored lines and summary cards).
 veil <file.fd>                            # text coverage report
 veil <file.fd> --format html              # HTML coverage report
 veil <file.fd> --output coverage/         # custom output directory
+veil <file.fd> --files                    # + coverage of each of your own files
+veil <file.fd> --fail-under 80            # exit 1 under 80% of your own lines
 ```
+
+`--files` (FC145, Dec 4) adds a Per-File Coverage table: one row per file
+of the program itself (the standard library and `ark_modules/` left out),
+with its functions and lines, and a total of those files; `--fail-under N`
+implies it and makes veil exit 1 when that total is under N percent of the
+lines. Without either flag the report is as before. (Written Dec 4, not
+run yet.)
 
 ### trial — Test Framework
 
@@ -424,6 +445,20 @@ bodies on later builds (`FIDES_CHECK_CORE=1` forces the check).
 `ccompile --cc-opt 0|1|2|3|s` (or `FIDES_CC_OPT`) sets the C compiler's
 optimization level: `-O2` by default, `-O0` for a program over 16 MB of C
 (gcc and clang take tens of minutes to optimize one that large).
+
+How the modes compare (default, `--debug`, `--size`, `-g`), what each
+gives up and how to turn each optimization off:
+[optimization.md](optimization.md).
+
+`ccompile --size` (OM81) is one mode for a small executable: the C
+leaves out what only profiling from outside needs (the `FID_PROF` sampler
+and the `__p_prof_anchor` that `fid profile --pid` finds a program by;
+both stay when the program calls `p_prof_*` itself), the C compiler gets
+`-Os` (unless `--cc-opt` says otherwise) with `-ffunction-sections
+-fdata-sections`, and the linker drops unused sections (`-Wl,--gc-sections`,
+`-Wl,-dead_strip` on macOS; cl: `/Gy /Gw`; tcc has none). Pruning of
+unreachable functions, strings, globals and types is on in every build
+(`FID_C_PRUNE=0` turns it off). `dump-c --size` prints that C.
 
 ---
 

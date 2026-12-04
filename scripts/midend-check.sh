@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# OM132: the mid-end regression corpus (tests/midend/*.fd, README.md there).
+# Each program runs on `run`, `emit` and (on Windows) `emit --nat`, and its
+# stdout must be its `// Expected output:` block, its exit status 0. For
+# every `//@ pass: <names>` line the native builds are made again with
+# FID_IROPT_OFF=<names> and must print the same (the pass on and off agree).
+#   FID=build/x/fid.exe bash scripts/midend-check.sh [tests/midend/<name>.fd ...]
+# MIDEND_MODES="run emit nat" picks the lanes; MIDEND_OFF=0 skips the
+# pass-off reruns. Prints ok/FAIL per program and lane; exit 1 on a failure.
+set -u
+FID=${FID:-release/fid.exe}
+MODES=${MIDEND_MODES:-run emit nat}
+DO_OFF=${MIDEND_OFF:-1}
+TMP=${TMPDIR:-/tmp}/fid-midend-$$
+mkdir -p "$TMP"
+trap 'rm -rf "$TMP"' EXIT
+
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) WIN=1; EXE=.exe ;;
+    *) WIN=0; EXE= ;;
+esac
+
+if [ ! -x "$FID" ] && [ ! -f "$FID" ]; then
+    echo "FAIL no compiler at $FID (set FID)"
+    exit 1
+fi
+
+if [ $# -gt 0 ]; then
+    FILES=("$@")
+else
+    FILES=(tests/midend/*.fd)
+fi
+
+fails=0
+oks=0
+
+# The `// Expected output:` block: the comment lines after it, up to the
+# first line that is not a comment or is an empty comment.
+expected() {
+    awk '
+        /^\/\/ Expected output:/ { on = 1; next }
+        on && /^\/\/ / { sub(/^\/\/ /, ""); print; next }
+        on { exit }
+    ' "$1"
+}
+
+# The FID_IROPT_OFF values of the file's `//@ pass:` lines.
+passes() {
+    sed -n 's|^//@ pass: *\([^ ]*\).*$|\1|p' "$1"
+}
+
+# run_lane <file> <lane> <off> <out>: the program's stdout in <out>,
+# returns the exit status (a build failure: 125)
+run_lane() {
+    local f=$1 lane=$2 off=$3 out=$4 exe
+    exe="$TMP/$(basename "$f" .fd)-$lane$EXE"
+    rm -f "$exe"
+    case $lane in
+        run)
+            FID_IROPT_OFF=$off "$FID" run "$f" > "$out" 2> "$out.err"
+            return $?
+            ;;
+        emit)
+            FID_IROPT_OFF=$off "$FID" emit "$f" -o "$exe" > "$out.build" 2>&1 || return 125
+            ;;
+        nat)
+            FID_IROPT_OFF=$off "$FID" emit "$f" --nat -o "$exe" > "$out.build" 2>&1 || return 125
+            ;;
+    esac
+    [ -f "$exe" ] || return 125
+    "$exe" > "$out" 2> "$out.err"
+    return $?
+}
+
+check() {
+    local name=$1 lane=$2 off=$3 want=$4 got=$5 st=$6 label
+    label="$name $lane"
+    if [ -n "$off" ]; then
+        label="$label FID_IROPT_OFF=$off"
+    fi
+    if [ "$st" = 125 ]; then
+        echo "FAIL $label: build failed"
+        head -5 "$got.build" 2>/dev/null | sed 's/^/     /'
+        fails=$((fails + 1))
+    elif [ "$st" != 0 ]; then
+        echo "FAIL $label: exit status $st"
+        head -5 "$got.err" 2>/dev/null | sed 's/^/     /'
+        fails=$((fails + 1))
+    elif ! diff -q <(tr -d '\r' < "$got") "$want" > /dev/null; then
+        echo "FAIL $label: output differs"
+        diff <(tr -d '\r' < "$got") "$want" | head -8 | sed 's/^/     /'
+        fails=$((fails + 1))
+    else
+        echo "ok   $label"
+        oks=$((oks + 1))
+    fi
+}
+
+for f in "${FILES[@]}"; do
+    name=$(basename "$f" .fd)
+    want="$TMP/$name.want"
+    expected "$f" > "$want"
+    if [ ! -s "$want" ]; then
+        echo "FAIL $name: no // Expected output: block"
+        fails=$((fails + 1))
+        continue
+    fi
+    for lane in $MODES; do
+        if [ "$lane" = nat ] && [ "$WIN" = 0 ]; then
+            continue
+        fi
+        got="$TMP/$name-$lane.out"
+        run_lane "$f" "$lane" "" "$got"
+        check "$name" "$lane" "" "$want" "$got" $?
+        # the interpreter runs no IR optimizer: pass-off reruns are native
+        if [ "$DO_OFF" = 1 ] && [ "$lane" != run ]; then
+            for off in $(passes "$f"); do
+                got2="$TMP/$name-$lane-off.out"
+                run_lane "$f" "$lane" "$off" "$got2"
+                check "$name" "$lane" "$off" "$want" "$got2" $?
+            done
+        fi
+    done
+done
+
+echo "midend: $oks ok, $fails failed"
+if [ "$fails" -gt 0 ]; then
+    exit 1
+fi
+exit 0

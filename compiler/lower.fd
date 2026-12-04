@@ -25,7 +25,7 @@
 // Dependencies: compiler::ast, compiler::ir, compiler::ir_ser,
 // compiler::cowcheck, compiler::pgo, compiler::parser
 
-module compiler::lower; use core; use vec; use string; use compiler::ast; use compiler::ir_ser; use compiler::cowcheck; use compiler::ir; use compiler::pgo; use compiler::parser;  // --- Box unbox helpers ---------------------------------------------------
+module compiler::lower; use core; use vec; use string; use compiler::ast; use compiler::ir_ser; use compiler::cowcheck; use compiler::ir; use compiler::pgo; use compiler::parser; use compiler::reach;  // --- Box unbox helpers ---------------------------------------------------
 
 pub fn lw_box_type_unbox(b: Box<Type>) -> Type {
     match b {
@@ -4184,18 +4184,12 @@ pub fn Lowerer_register_runtime(self: & mut Lowerer) {
     Lowerer_add_extern_1(self, "p_rmdir", lw_ptr_u8(), IrType::I64);
     Lowerer_add_extern_2(self, "p_rename", lw_ptr_u8(), lw_ptr_u8(), IrType::I64);
     Lowerer_add_extern_1(self, "p_exit", IrType::I64, IrType::Void);
-    Lowerer_add_extern_0(self, "p_clock_now", IrType::I64);
-    Lowerer_add_extern_0(self, "p_clock_now_us", IrType::I64);
-    Lowerer_add_extern_0(self, "p_os_random_u64", IrType::I64);
-    Lowerer_add_extern_0(self, "p_clock_now_ms", IrType::I64);
-    Lowerer_add_extern_0(self, "p_clock_mono_ms", IrType::I64);
-    Lowerer_add_extern_2(self, "p_region_word", IrType::I64, IrType::I64, IrType::I64);
+    // FC31: the clocks, p_os_random_u64, p_region_word and p_intern_str
+    // are registered once, under "Timing" above (they were here a second
+    // time with the same signatures)
 
     // Regex
     Lowerer_add_extern_2(self, "p_regex_match", lw_ptr_u8(), lw_ptr_u8(), IrType::Bool);
-
-    // String interner
-    Lowerer_add_extern_1(self, "p_intern_str", lw_ptr_u8(), lw_ptr_u8());
 
     // Async/await
     Lowerer_add_extern_1(self, "p_future_ready", IrType::I64, IrType::I64);
@@ -4629,6 +4623,9 @@ pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModu
     // Register module-level mutable globals
     g_lw_tl_names = Vec::new();
     g_lw_tl_inits = Vec::new();
+    // OM108: the names the program mentions, made when a global first
+    // needs them (lw_ginit_candidate)
+    var ginit_mentions: i64 = 0;
     i = 0;
     while i < program.globals.len() {
         var g: GlobalVar = program.globals.get(i);
@@ -4636,7 +4633,18 @@ pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModu
         // 2g.119: fold what a compile-time constant the initializer is
         // (`0 - 1` -> -1) so it is written into the program's data, never
         // assigned at the top of main after the boot hooks.
-        val init: Expr = lw_fold_const_init(g.init);
+        var init: Expr = lw_fold_const_init(g.init);
+        // OM108: an initializer nothing can observe, of a global nothing
+        // names, is not run: the global keeps its zero (every backend, and
+        // the C path's pruning then drops it with what it would have called)
+        if !lw_is_const_init(init) && lw_ginit_candidate(g, ir_ty, init) {
+            if ginit_mentions == 0 {
+                ginit_mentions = reach_program_mentions(program);
+            }
+            if !HashMap_contains(ginit_mentions, g.name) {
+                init = Expr::IntLit(0);
+            }
+        }
         self.module.globals.push(GlobalEntry_new(g.name, ir_ty, init));
         // CN79: a thread-local is a slot of each thread's table
         // (Lowerer_tl_read / Lowerer_tl_assign); its entry above stays so
@@ -4655,6 +4663,9 @@ pub fn Lowerer_lower_program(self: & mut Lowerer, program_in: Program) -> IrModu
             self.global_inits.push(g);
         }
         i = i + 1;
+    }
+    if ginit_mentions != 0 {
+        HashMap_drop(ginit_mentions);
     }
 
     // Register type aliases
@@ -6356,6 +6367,209 @@ fn lw_fold_const_init(expr: Expr) -> Expr {
 }
 
 /// Whether a global's initializer is written into the program's data.
+/// OM108: whether global `g` may lose its initializer if nothing names it:
+/// it is not a thread-local or `pub` (another unit could read it), its type
+/// is a word whose zero is a valid "never set" (an integer, bool, pointer,
+/// str, Vec, HashMap, Box: not a struct, array or float), and its
+/// initializer is unobservable (lw_ginit_unobservable). FID_INIT_PRUNE=0
+/// and FID_LOWER_ALL=1 run every initializer (both are in compiler.fd's IR
+/// cache key).
+fn lw_ginit_candidate(g: GlobalVar, ir_ty: IrType, init: Expr) -> bool {
+    if g.is_thread_local || g.is_pub {
+        return false;
+    }
+    if p_getenv("FID_INIT_PRUNE") == "0" || p_getenv("FID_LOWER_ALL") == "1" {
+        return false;
+    }
+    var word: bool = false;
+    match ir_ty {
+        IrType::I64 => {
+            word = true;
+        }
+        IrType::I32 => {
+            word = true;
+        }
+        IrType::I16 => {
+            word = true;
+        }
+        IrType::I8 => {
+            word = true;
+        }
+        IrType::U64 => {
+            word = true;
+        }
+        IrType::U32 => {
+            word = true;
+        }
+        IrType::U16 => {
+            word = true;
+        }
+        IrType::U8 => {
+            word = true;
+        }
+        IrType::Bool => {
+            word = true;
+        }
+        IrType::Ptr(_) => {
+            word = true;
+        }
+        IrType::Generic(_, _) => {
+            word = true;
+        }
+        IrType::Opaque(_) => {
+            word = true;
+        }
+        _ => {
+        }
+    }
+    return word && lw_ginit_unobservable(init);
+}
+
+/// OM108: an initializer whose effects are at most allocation, which cannot
+/// panic and calls no code of the program: literals, reading a name (a
+/// constant, another global, a function value), struct, tuple, array and
+/// enum literals of such parts, `Vec::new()` and `HashMap::new()` (core's
+/// constructors: Alloc only), string concatenation (`+` with a string
+/// literal on one side, `++`), and an f-string of literals. Anything else
+/// -- a call of a program function or a method (its effects are not known
+/// here, and a panic is no effect: a bounds check or an overflow panics
+/// with none), arithmetic left after folding (it may overflow or divide by
+/// zero), a cast (a checked narrowing panics), a block, match or closure --
+/// is taken as observable and runs at startup as before.
+fn lw_ginit_unobservable(e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::FloatLit(_) => {
+            return true;
+        }
+        Expr::StringLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        Expr::Ident(_) => {
+            return true;
+        }
+        Expr::StructLit(_, fields, base) => {
+            match base {
+                OptBoxExpr::Some(_) => {
+                    return false;
+                }
+                OptBoxExpr::None => {
+                }
+            }
+            var fi: i64 = 0;
+            while fi < fields.len() {
+                if !lw_ginit_unobservable(fields.get(fi).value) {
+                    return false;
+                }
+                fi = fi + 1;
+            }
+            return true;
+        }
+        Expr::TupleLit(items) => {
+            return lw_ginit_all_unobservable(items);
+        }
+        Expr::ArrayLit(_, elems) => {
+            return lw_ginit_all_unobservable(elems);
+        }
+        Expr::EnumLit(_, _, eargs) => {
+            return lw_ginit_all_unobservable(eargs);
+        }
+        Expr::StrConcat(a, b) => {
+            return lw_ginit_unobservable(box_expr_unbox(a)) && lw_ginit_unobservable(box_expr_unbox(b));
+        }
+        Expr::Binary(op, l, r) => {
+            val le: Expr = box_expr_unbox(l);
+            val re: Expr = box_expr_unbox(r);
+            // string `+`: allocation, no overflow
+            if binop_eq(op, BinOp::Add) && (lw_ginit_is_strlit(le) || lw_ginit_is_strlit(re)) {
+                return lw_ginit_unobservable(le) && lw_ginit_unobservable(re);
+            }
+            return false;
+        }
+        Expr::FString(parts) => {
+            var pi: i64 = 0;
+            while pi < parts.len() {
+                match parts.get(pi) {
+                    FStringPart::Literal(_) => {
+                    }
+                    FStringPart::Expr(pe) => {
+                        if !lw_ginit_is_literal(pe) {
+                            return false;
+                        }
+                    }
+                }
+                pi = pi + 1;
+            }
+            return true;
+        }
+        Expr::MethodCall(recv, method, margs) => {
+            if margs.len() == 0 && method == "new" {
+                match box_expr_unbox(recv) {
+                    Expr::Ident(tn) => {
+                        return tn == "Vec" || tn == "HashMap";
+                    }
+                    _ => {
+                    }
+                }
+            }
+            return false;
+        }
+        Expr::Call(cname, cargs) => {
+            return cargs.len() == 0 && (cname == "Vec::new" || cname == "HashMap::new" || cname == "Vec_new" || cname == "HashMap_new");
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn lw_ginit_all_unobservable(es: Vec<Expr>) -> bool {
+    var k: i64 = 0;
+    while k < es.len() {
+        if !lw_ginit_unobservable(es.get(k)) {
+            return false;
+        }
+        k = k + 1;
+    }
+    return true;
+}
+
+fn lw_ginit_is_strlit(e: Expr) -> bool {
+    match e {
+        Expr::StringLit(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+fn lw_ginit_is_literal(e: Expr) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::FloatLit(_) => {
+            return true;
+        }
+        Expr::StringLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 fn lw_is_const_init(expr: Expr) -> bool {
     match expr {
         Expr::IntLit(_) => {
@@ -6769,6 +6983,11 @@ fn Lowerer_lower_func_body(self: & mut Lowerer, func: Func) {
     while ai < func.annotations.len() {
         var ann: Annotation = func.annotations.get(ai);
         if ann.name == "interrupt" {
+            // OM104: the annotation form `@interrupt(N)` is as much an
+            // interrupt entry as the `interrupt fn` keyword form (which the
+            // parser flags itself): without this the C backend's keep set
+            // never saw the root and pruned the handler out of the program.
+            ir_func.is_interrupt = true;
             if ann.args.len() > 0 {
                 var vec_str: str = ann.args.get(0);
                 var result: i64 = 0;
@@ -10216,6 +10435,50 @@ fn Lowerer_tl_assign(self: & mut Lowerer, slot: i64, ty: IrType, op: AssignOp, e
 /// thread writes what the other reads); the thread runs a wrapper that
 /// calls `callee` and then frees those values. `vals` are the lowered args.
 fn Lowerer_spawn_call(self: & mut Lowerer, callee: str, args: Vec<Expr>, vals: Vec<i64>) -> i64 {
+    return Lowerer_spawn_call_ex(self, callee, args, vals, false);
+}
+
+// --- FC35: a `spawn` inside a `spawn scope` starts through its executor ----
+// `spawn f(x)` written inside a `spawn scope { }` of the same function (not
+// in a closure or a nested function lowered meanwhile) is
+// p_executor_spawn(exec, ..) with the scope's executor, so the scope's end
+// (p_executor_run_all) joins the threads its own body started, not every
+// thread started since it opened (a thread another thread started meanwhile
+// was joined too; codegen_c.fd __p_ft_scan, interp.fd p_executor_run_all).
+// FID_SCOPE_EXEC_OFF=1: p_thread_spawn, as before.
+var g_lw_scope_exec: i64 = -1;
+// FC35: set while a `spawn detached` lowers its spawn (Lowerer_lower_spawn_detached)
+var g_lw_spawn_unscoped: bool = false;
+
+fn lw_scope_exec_on() -> bool {
+    if g_lw_scope_exec < 0 {
+        g_lw_scope_exec = 1;
+        val ev: str = p_getenv("FID_SCOPE_EXEC_OFF");
+        if (ev as i64) != 0 {
+            if ev == "1" {
+                g_lw_scope_exec = 0;
+            }
+        }
+    }
+    return g_lw_scope_exec == 1;
+}
+
+/// FC35: the executor of the innermost open `spawn scope` when it was
+/// opened in the function being lowered, else -1.
+fn Lowerer_ss_exec_here(self: & Lowerer) -> i64 {
+    val top: i64 = self.scope_executor_stack.len() - 1;
+    if top < 0 || top >= g_lw_ss_fn.len() {
+        return -1;
+    }
+    if g_lw_ss_fn.get(top) != self.current_func.name {
+        return -1;
+    }
+    return self.scope_executor_stack.get(top);
+}
+
+/// Lowerer_spawn_call; `scoped`: a `spawn` expression, which a `spawn
+/// scope` around it in this function starts through its executor (FC35).
+fn Lowerer_spawn_call_ex(self: & mut Lowerer, callee: str, args: Vec<Expr>, vals: Vec<i64>, scoped: bool) -> i64 {
     var tys: Vec<Type> = Vec::new();
     var irtys: Vec<IrType> = Vec::new();
     var copied: Vec<bool> = Vec::new();
@@ -10413,6 +10676,20 @@ fn Lowerer_spawn_call(self: & mut Lowerer, callee: str, args: Vec<Expr>, vals: V
         all_args.push(out.get(i));
         i = i + 1;
     }
+    // FC35: through the executor of the `spawn scope` around it
+    if scoped && lw_scope_exec_on() {
+        val ss_exec: i64 = Lowerer_ss_exec_here(self);
+        if ss_exec >= 0 {
+            var ex_args: Vec<i64> = Vec::new();
+            ex_args.push(ss_exec);
+            var xi: i64 = 0;
+            while xi < all_args.len() {
+                ex_args.push(all_args.get(xi));
+                xi = xi + 1;
+            }
+            return Lowerer_emit_inst(self, lw_rt_call("p_executor_spawn", ex_args, IrType::I64, EffectSet_new()));
+        }
+    }
     return Lowerer_emit_inst(self, lw_rt_call("p_thread_spawn", all_args, IrType::I64, EffectSet_new()));
 }
 
@@ -10436,7 +10713,12 @@ fn Lowerer_lower_spawn_detached(self: & mut Lowerer, sp: Expr) -> i64 {
         _ => {
         }
     }
+    // FC35: a detached thread is no task of the scope around it (it is let
+    // go at once): started with p_thread_spawn, not the scope's executor
+    val saved_unscoped: bool = g_lw_spawn_unscoped;
+    g_lw_spawn_unscoped = true;
     var handle: i64 = Lowerer_lower_expr(self, sp);
+    g_lw_spawn_unscoped = saved_unscoped;
     var h64: i64 = handle;
     match Lowerer_get_value_type(self, handle) {
         IrType::I64 => {
@@ -10944,6 +11226,9 @@ fn lw_vec_elem_code(t: Type) -> i64 {
                     Type::I32 => {
                         return - 4;
                     }
+                    Type::F32 => {
+                        return 4;
+                    }
                     _ => {
                     }
                 }
@@ -10953,6 +11238,45 @@ fn lw_vec_elem_code(t: Type) -> i64 {
         }
     }
     return 0;
+}
+
+/// Whether the elements of the Vec expression `e` are f32s.
+fn Lowerer_vec_elem_is_f32(self: & Lowerer, e: Expr) -> bool {
+    match Lowerer_resolve_type(self, Lowerer_rc_vec_elem_ast(self, e)) {
+        Type::F32 => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// TG21: value `v` as a Vec<f32>'s element word: the f32's IEEE bit
+/// pattern, zero-extended. An f64 given for the element is narrowed as
+/// `x as f32` first. Non-float values keep the old word path (the type
+/// checker rejects them for a Vec<f32>).
+fn Lowerer_f32_vec_word(self: & mut Lowerer, v: i64) -> i64 {
+    // An integer the type checker accepts for the element (`v.push(1)`)
+    // is the number 1.0f32 first; kept as the word 1 it reads back as a
+    // subnormal whose bits are 1.
+    var x: i64 = Lowerer_int_to_float_value(self, v, IrType::F32);
+    x = Lowerer_float_as(self, x, IrType::F32);
+    if !ir_type_eq(Lowerer_get_value_type(self, x), IrType::F32) {
+        return x;
+    }
+    var ba: Vec<i64> = Vec::new();
+    ba.push(x);
+    var bits: i64 = Lowerer_emit_inst(self, lw_rt_call("p_f32_to_bits", ba, IrType::I64, EffectSet_new()));
+    var mask: i64 = Lowerer_emit_inst(self, Inst::ConstInt(4294967295, IrType::I64));
+    return Lowerer_emit_inst(self, Inst::BinOp(BinOp::BitAnd, bits, mask, IrType::I64));
+}
+
+/// TG21: a Vec<f32>'s element word back as the f32 its low 32 bits are.
+fn Lowerer_f32_vec_read(self: & mut Lowerer, v: i64) -> i64 {
+    var ba: Vec<i64> = Vec::new();
+    ba.push(v);
+    return Lowerer_emit_inst(self, lw_rt_call("p_f32_from_bits", ba, IrType::F32, EffectSet_new()));
 }
 
 /// Is `e` the call `Vec::new()`?
@@ -11567,19 +11891,18 @@ fn Lowerer_lower_vec_filled(self: & mut Lowerer, args: Vec<Expr>, t: Type) -> i6
         _ => {
         }
     }
-    match Lowerer_get_value_type(self, xv) {
-        IrType::F64 => {
-            if filled_f32 {
-                var xv32: i64 = Lowerer_lower_cast(self, xv, IrType::F64, IrType::F32);
-                xw = Lowerer_rc_as_i64(self, xv32);
-            } else {
+    if filled_f32 {
+        xw = Lowerer_f32_vec_word(self, xv);
+    } else {
+        match Lowerer_get_value_type(self, xv) {
+            IrType::F64 => {
                 var xba: Vec<i64> = Vec::new();
                 xba.push(xv);
                 xw = Lowerer_emit_inst(self, lw_rt_call("p_f64_to_bits", xba, IrType::I64, EffectSet_new()));
             }
-        }
-        _ => {
-            xw = Lowerer_rc_as_i64(self, xv);
+            _ => {
+                xw = Lowerer_rc_as_i64(self, xv);
+            }
         }
     }
     a.push(xw);
@@ -12349,6 +12672,9 @@ fn Lowerer_lower_index_assign_stmt(self: & mut Lowerer, array_name: Box<Expr>, i
                     _ => {
                     }
                 }
+                if ir_type_eq(vec_elem_ty, IrType::F32) {
+                    set_val = Lowerer_f32_vec_word(self, set_val);
+                }
                 var args: Vec<i64> = Vec::new();
                 args.push(Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64)));
                 // __env
@@ -12364,7 +12690,14 @@ fn Lowerer_lower_index_assign_stmt(self: & mut Lowerer, array_name: Box<Expr>, i
                 get_args.push(arr_val);
                 get_args.push(idx_val);
                 var get_ret_ty: IrType = word_repr(vec_elem_ty);
+                var get_f32: bool = ir_type_eq(vec_elem_ty, IrType::F32);
+                if get_f32 {
+                    get_ret_ty = IrType::I64;
+                }
                 var current: i64 = Lowerer_emit_inst(self, lw_rt_call("Vec_get", get_args, get_ret_ty, EffectSet_new()));
+                if get_f32 {
+                    current = Lowerer_f32_vec_read(self, current);
+                }
                 // BG30: a string element read as a word is a string, so
                 // `v[i] += s` concatenates (Lowerer_lower_compound_assign)
                 if Lowerer_rc_kind(self, iet) == RC_STR && !ir_type_eq(get_ret_ty, lw_ptr_u8()) {
@@ -12389,6 +12722,9 @@ fn Lowerer_lower_index_assign_stmt(self: & mut Lowerer, array_name: Box<Expr>, i
                     }
                     _ => {
                     }
+                }
+                if ir_type_eq(vec_elem_ty, IrType::F32) {
+                    new_val = Lowerer_f32_vec_word(self, new_val);
                 }
                 var set_args: Vec<i64> = Vec::new();
                 set_args.push(Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64)));
@@ -13602,6 +13938,326 @@ pub fn Lowerer_lower_stmt(self: & mut Lowerer, stmt: Stmt) {
     Lowerer_lower_stmt_plain(self, stmt);
 }
 
+// --- FC119: one probe for `m.insert(k, m.get_or(k, d) <op> x)` -------------
+// The statement probes the map twice: get_or, then insert (k-nucleotide's
+// hot loop). It is lowered as core's HashMap_upsert_slot[_i](m, k), the
+// address of k's value word, then
+//   > 0   the word read, the operation applied, the result stored there;
+//   == 0  (k is not in the map) `m.insert(k, d <op> x)`;
+//   < 0   (a map whose word cannot be written in place) the statement as
+//         written.
+// Only for a map of i64 values with string or integer keys, the map a name
+// or a field of one (the same in both calls), the same key in both, <op>
+// one of + - * & | ^, and a key, default and operand that only read (a
+// literal, a name, a field of one; integer operations of those): evaluating
+// the key once more, or the operand before the insert, changes nothing, and
+// a panic in either comes before the map changes, as in the statement.
+// FID_UPSERT_OFF=1: the statement as written (two probes).
+var g_lw_upsert: i64 = -1;
+
+fn lw_upsert_on() -> bool {
+    if g_lw_upsert < 0 {
+        g_lw_upsert = 1;
+        val ev: str = p_getenv("FID_UPSERT_OFF");
+        if (ev as i64) != 0 {
+            if ev == "1" {
+                g_lw_upsert = 0;
+            }
+        }
+    }
+    return g_lw_upsert == 1;
+}
+
+/// FC119: `e` is a name or a field of one (`m`, `self.counts`).
+fn lw_upsert_place(e: Expr) -> bool {
+    match e {
+        Expr::Ident(_) => {
+            return true;
+        }
+        Expr::FieldAccess(o, _) => {
+            return lw_upsert_place(lw_box_expr_unbox(o));
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC119: `e` only reads: a literal, a name, a field of one; with `ints`
+/// (an integer expression) also unary, binary and cast operations of such
+/// (no string concatenation, which allocates; no call, no index).
+fn lw_upsert_pure(e: Expr, ints: bool) -> bool {
+    match e {
+        Expr::IntLit(_) => {
+            return true;
+        }
+        Expr::StringLit(_) => {
+            return true;
+        }
+        Expr::BoolLit(_) => {
+            return true;
+        }
+        Expr::Ident(_) => {
+            return true;
+        }
+        Expr::FieldAccess(_, _) => {
+            return lw_upsert_place(e);
+        }
+        Expr::Binary(_, bl, br) => {
+            return ints && lw_upsert_pure(lw_box_expr_unbox(bl), true) && lw_upsert_pure(lw_box_expr_unbox(br), true);
+        }
+        Expr::Unary(_, ux) => {
+            return ints && lw_upsert_pure(lw_box_expr_unbox(ux), true);
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC119: `a` and `b` are the same expression of the forms lw_upsert_pure
+/// accepts (literals, names, fields, binary operations).
+fn lw_upsert_same(a: Expr, b: Expr) -> bool {
+    match a {
+        Expr::IntLit(x) => {
+            match b {
+                Expr::IntLit(y) => {
+                    return x == y;
+                }
+                _ => {
+                }
+            }
+        }
+        Expr::StringLit(xs) => {
+            match b {
+                Expr::StringLit(ys) => {
+                    return xs == ys;
+                }
+                _ => {
+                }
+            }
+        }
+        Expr::BoolLit(xb) => {
+            match b {
+                Expr::BoolLit(yb) => {
+                    return xb == yb;
+                }
+                _ => {
+                }
+            }
+        }
+        Expr::Ident(xn) => {
+            match b {
+                Expr::Ident(yn) => {
+                    return xn == yn;
+                }
+                _ => {
+                }
+            }
+        }
+        Expr::FieldAccess(xo, xf) => {
+            match b {
+                Expr::FieldAccess(yo, yf) => {
+                    return xf == yf && lw_upsert_same(lw_box_expr_unbox(xo), lw_box_expr_unbox(yo));
+                }
+                _ => {
+                }
+            }
+        }
+        Expr::Binary(xop, xl, xr) => {
+            match b {
+                Expr::Binary(yop, yl, yr) => {
+                    return binop_eq(xop, yop) && lw_upsert_same(lw_box_expr_unbox(xl), lw_box_expr_unbox(yl)) && lw_upsert_same(lw_box_expr_unbox(xr), lw_box_expr_unbox(yr));
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// FC119: when `e` is `recv.get_or(key, d)` (the same receiver and key),
+/// a Vec holding d; else an empty one.
+fn lw_upsert_get_or(e: Expr, recv: Expr, key: Expr) -> Vec<Expr> {
+    var out: Vec<Expr> = Vec::new();
+    match e {
+        Expr::MethodCall(gr, gm, gargs) => {
+            if gm == "get_or" && gargs.len() == 2 && lw_upsert_same(lw_box_expr_unbox(gr), recv) && lw_upsert_same(gargs.get(0), key) {
+                out.push(gargs.get(1));
+            }
+        }
+        _ => {
+        }
+    }
+    return out;
+}
+
+/// FC119: the operations an upsert applies (no division: none of them can
+/// fail on a zero, and each is what `<op>=` does to a word).
+fn lw_upsert_op(op: BinOp) -> bool {
+    return binop_eq(op, BinOp::Add) || binop_eq(op, BinOp::Sub) || binop_eq(op, BinOp::Mul) || binop_eq(op, BinOp::BitAnd) || binop_eq(op, BinOp::BitOr) || binop_eq(op, BinOp::BitXor);
+}
+
+/// FC119: lower the expression statement `e` as one probe when it is
+/// `m.insert(k, m.get_or(k, d) <op> x)` (or `x <op> m.get_or(k, d)`);
+/// false (nothing emitted) when it is not.
+fn Lowerer_fc119_upsert(self: & mut Lowerer, e: Expr) -> bool {
+    if !lw_upsert_on() {
+        return false;
+    }
+    var recv: Expr = Expr::IntLit(0);
+    var ins_args: Vec<Expr> = Vec::new();
+    var is_insert: bool = false;
+    match e {
+        Expr::MethodCall(r, mname, margs) => {
+            if mname == "insert" && margs.len() == 2 {
+                recv = lw_box_expr_unbox(r);
+                ins_args = margs;
+                is_insert = true;
+            }
+        }
+        _ => {
+        }
+    }
+    if !is_insert || !lw_upsert_place(recv) {
+        return false;
+    }
+    var key: Expr = ins_args.get(0);
+    var op: BinOp = BinOp::Add;
+    var d: Expr = Expr::IntLit(0);
+    var x: Expr = Expr::IntLit(0);
+    var get_left: bool = true;
+    var found: bool = false;
+    match ins_args.get(1) {
+        Expr::Binary(bop, bl, br) => {
+            op = bop;
+            var ble: Expr = lw_box_expr_unbox(bl);
+            var bre: Expr = lw_box_expr_unbox(br);
+            var dl: Vec<Expr> = lw_upsert_get_or(ble, recv, key);
+            if dl.len() == 1 {
+                d = dl.get(0);
+                x = bre;
+                found = true;
+            } else {
+                var dr: Vec<Expr> = lw_upsert_get_or(bre, recv, key);
+                if dr.len() == 1 {
+                    d = dr.get(0);
+                    x = ble;
+                    get_left = false;
+                    found = true;
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    if !found || !lw_upsert_op(op) {
+        return false;
+    }
+    // a map of i64 values with string or integer keys
+    var kv: Vec<Type> = Lowerer_rc_map_kv_ast(self, recv);
+    if kv.len() != 2 {
+        return false;
+    }
+    match Lowerer_resolve_type(self, kv.get(1)) {
+        Type::I64 => {
+        }
+        _ => {
+            return false;
+        }
+    }
+    var key_ints: bool = false;
+    match Lowerer_resolve_type(self, kv.get(0)) {
+        Type::Str => {
+        }
+        Type::I64 => {
+            key_ints = true;
+        }
+        Type::I32 => {
+            key_ints = true;
+        }
+        Type::U32 => {
+            key_ints = true;
+        }
+        Type::U64 => {
+            key_ints = true;
+        }
+        _ => {
+            return false;
+        }
+    }
+    if !lw_upsert_pure(key, key_ints) || !lw_upsert_pure(d, true) || !lw_upsert_pure(x, true) {
+        return false;
+    }
+    if !Lowerer_has_function(self, "HashMap_upsert_slot") || !Lowerer_has_function(self, "HashMap_upsert_slot_i") {
+        return false;
+    }
+    // the address of k's value word (the method path picks the _i
+    // function for integer keys, as it does for insert and get_or)
+    var sk: Vec<Expr> = Vec::new();
+    sk.push(key);
+    var slot: i64 = Lowerer_lower_expr(self, Expr::MethodCall(Box::new(recv), "upsert_slot", sk));
+    var zero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+    var is_hit: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Gt, slot, zero, IrType::Bool));
+    var hit_bb: i64 = Lowerer_new_block(self);
+    var miss_bb: i64 = Lowerer_new_block(self);
+    var done_bb: i64 = Lowerer_new_block(self);
+    Lowerer_emit_terminator(self, Inst::Branch(is_hit, hit_bb, miss_bb));
+    // > 0: the word, the operation, the word stored back
+    Lowerer_set_current_block(self, hit_bb);
+    var hmark: i64 = self.own_temps.len();
+    var wp: i64 = Lowerer_emit_inst(self, Inst::BitCast(slot, IrType::I64, IrType::Ptr(Box::new(IrType::I64))));
+    var old: i64 = Lowerer_emit_inst(self, Inst::Load(wp, IrType::I64));
+    // the old value under a name no program can write, so that the
+    // operation is lowered as the statement's own `get_or(..) <op> x` is
+    // (its checks, its types)
+    var oname: str = "__fc119_old_" + int_to_str(old);
+    Lowerer_bind_local(self, oname, old);
+    var nexpr: Expr = Expr::Binary(op, Box::new(Expr::Ident(oname)), Box::new(x));
+    if !get_left {
+        nexpr = Expr::Binary(op, Box::new(x), Box::new(Expr::Ident(oname)));
+    }
+    var nv: i64 = Lowerer_lower_expr(self, nexpr);
+    var _st: i64 = Lowerer_emit_inst(self, Inst::Store(wp, nv, OptIrType::Some(IrType::I64)));
+    Lowerer_rc_flush(self, hmark);
+    if !Lowerer_current_block_has_terminator(self) {
+        Lowerer_emit_terminator(self, Inst::Jump(done_bb));
+    }
+    Lowerer_set_current_block(self, miss_bb);
+    var is_absent: i64 = Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, slot, zero, IrType::Bool));
+    var abs_bb: i64 = Lowerer_new_block(self);
+    var gen_bb: i64 = Lowerer_new_block(self);
+    Lowerer_emit_terminator(self, Inst::Branch(is_absent, abs_bb, gen_bb));
+    // == 0: k is not in the map: get_or gives d
+    Lowerer_set_current_block(self, abs_bb);
+    var amark: i64 = self.own_temps.len();
+    var aval: Expr = Expr::Binary(op, Box::new(d), Box::new(x));
+    if !get_left {
+        aval = Expr::Binary(op, Box::new(x), Box::new(d));
+    }
+    var ia: Vec<Expr> = Vec::new();
+    ia.push(key);
+    ia.push(aval);
+    var _ai: i64 = Lowerer_lower_expr(self, Expr::MethodCall(Box::new(recv), "insert", ia));
+    Lowerer_rc_flush(self, amark);
+    if !Lowerer_current_block_has_terminator(self) {
+        Lowerer_emit_terminator(self, Inst::Jump(done_bb));
+    }
+    // < 0: the statement as written
+    Lowerer_set_current_block(self, gen_bb);
+    var gmark: i64 = self.own_temps.len();
+    var _gi: i64 = Lowerer_lower_expr(self, e);
+    Lowerer_rc_flush(self, gmark);
+    if !Lowerer_current_block_has_terminator(self) {
+        Lowerer_emit_terminator(self, Inst::Jump(done_bb));
+    }
+    Lowerer_set_current_block(self, done_bb);
+    return true;
+}
+
 fn Lowerer_lower_stmt_plain(self: & mut Lowerer, stmt: Stmt) {
     var saved_line: i64 = self.cur_line;
     var sl: i64 = stmt_line(stmt);
@@ -14132,7 +14788,10 @@ fn Lowerer_lower_stmt_inner(self: & mut Lowerer, stmt: Stmt) {
             }
         }
         Stmt::Expr(expr, _line) => {
-            var _v: i64 = Lowerer_lower_expr(self, expr);
+            // FC119: `m.insert(k, m.get_or(k, d) + x)` in one probe
+            if !Lowerer_fc119_upsert(self, expr) {
+                var _v: i64 = Lowerer_lower_expr(self, expr);
+            }
         }
         Stmt::Return(expr, _line) => {
             // Evaluate the returned value first. Drops, @zeroize wipes,
@@ -15913,7 +16572,7 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
     // A Vec<f64>'s element code is a Vec<i64>'s, so the type says which.
     if mangled_name == "Vec_sort" && arg_vals.len() == 0 && Lowerer_has_function(self, "Vec_sort_f64") {
         var srt_f64: bool = false;
-        // BG301: a Vec<f32> too (Vec_sort_f32 reads either word form)
+        // BG301/TG21: a Vec<f32> too (Vec_sort_f32 reads its canonical f32 bits)
         var srt_f32: bool = false;
         // BG504: a Vec<u64> sorts as unsigned (Vec_sort_u64): words of 2^63
         // and above came before 0. u8..u32 are below 2^63 either way.
@@ -16020,6 +16679,13 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
         }
     }
 
+    // TG21: a Vec<f32> element goes in as its zero-extended f32 bits, not
+    // as the bits of the f64 it widens to. contains compares the same form.
+    if str_starts_with(mangled_name, "Vec_") && (method == "push" || method == "insert" || method == "set" || method == "contains") && arg_vals.len() > 0 && Lowerer_vec_elem_is_f32(self, lw_box_expr_unbox(receiver)) {
+        var f32last: i64 = arg_vals.len() - 1;
+        arg_vals.set(f32last, Lowerer_f32_vec_word(self, arg_vals.get(f32last)));
+    }
+
     // Determine return type
     var ret_ty: IrType = Lowerer_lookup_func_ret_ty_ir(self, mangled_name);
     // the bare method name only when the method itself is not known: a
@@ -16065,6 +16731,7 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
     // For Vec methods that return elements (get/pop/first/last/remove),
     // use word_repr(elem_ty) so struct elements get Ptr(Struct(...)) -
     // this lets the C codegen look up correct field offsets.
+    var vec_read_f32: bool = false;
     if str_starts_with(mangled_name, "Vec_") {
         if method == "get" || method == "pop" || method == "first" || method == "last" || method == "remove" {
             var vec_elem_ty: IrType = IrType::I64;
@@ -16135,6 +16802,13 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
                 vec_elem_ty = Lowerer_vec_elem_ir_of(self, lw_box_expr_unbox(receiver));
             }
             ret_ty = word_repr(vec_elem_ty);
+            // TG21: the core function returns the element word. Keep that
+            // type at the call boundary and convert the low 32 bits below;
+            // a call typed f32 made every backend guess at the word form.
+            vec_read_f32 = ir_type_eq(vec_elem_ty, IrType::F32);
+            if vec_read_f32 {
+                ret_ty = IrType::I64;
+            }
         }
     }
 
@@ -16342,6 +17016,9 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
     }
 
     var mres: i64 = Lowerer_emit_inst(self, Inst::Call(mangled_name, call_args, ret_ty, eff));
+    if vec_read_f32 {
+        mres = Lowerer_f32_vec_read(self, mres);
+    }
     // A map of f64 values keeps each one's bits (insert passes them so):
     // get / get_or give that word, made the f64 here. Used directly it was
     // the raw word (stdlib-agent-bugs 40: `float_to_str(h.get(k))` printed
@@ -18664,15 +19341,43 @@ fn Lowerer_lower_arg_for_param(self: & mut Lowerer, arg: Expr, callee: str, i: i
     // BG433: `fill(Vec::new())` makes the Vec with the element type the
     // parameter declares (as `var e: Vec<str> = Vec::new()` does): untyped,
     // its element type id was i64's, and the strings later pushed into it
-    // (or into a Vec that shares its buffer) were never dropped
-    if self.own_on && (lw_is_vec_new_expr(arg) || lw_rc_is_map_new_expr(arg)) {
-        var nat: i64 = HashMap_get(self.func_info_at, callee);
-        if nat > 0 && nat <= self.func_param_asts.len() {
-            var nps: Vec<Type> = self.func_param_asts.get(nat - 1);
-            if i < nps.len() {
-                var nv: i64 = Lowerer_rc_new_coll(self, lw_rc_strip_ref(nps.get(i)));
-                if nv >= 0 {
-                    return nv;
+    // (or into a Vec that shares its buffer) were never dropped. TG21:
+    // `fill(&mut Vec::new())` is the same construction, in the temporary
+    // slot the borrow needs, not the plain word-sized Vec it made before.
+    if self.own_on {
+        var coll_expr: Expr = arg;
+        var ref_new: bool = false;
+        match arg {
+            Expr::Ref(rinner, _) => {
+                // TG21: NOT typed yet: the typed construction registers its
+                // own rc temporary, and with the borrow machinery's drop of
+                // the reference temporary the Vec was dropped twice
+                // (`fill(&mut Vec::new())` panicked "Double free" at the
+                // statement). Until the drops are reconciled the reference
+                // construction lowers as it did before TG21.
+                ref_new = false;
+            }
+            _ => {
+            }
+        }
+        var coll_new: bool = lw_is_vec_new_expr(coll_expr) || lw_rc_is_map_new_expr(coll_expr) || lw_vec_filled_args(coll_expr).len() == 2;
+        if coll_new {
+            var nat: i64 = HashMap_get(self.func_info_at, callee);
+            if nat > 0 && nat <= self.func_param_asts.len() {
+                var nps: Vec<Type> = self.func_param_asts.get(nat - 1);
+                if i < nps.len() {
+                    var coll_ty: Type = lw_rc_strip_ref(nps.get(i));
+                    var nv: i64 = Lowerer_lower_result_coll_new(self, coll_expr, coll_ty);
+                    if nv >= 0 {
+                        if !ref_new {
+                            return nv;
+                        }
+                        Lowerer_rc_temp(self, nv, coll_ty);
+                        var nvt: IrType = Lowerer_get_value_type(self, nv);
+                        var nvp: i64 = Lowerer_emit_inst(self, Inst::Alloca(nvt, Lowerer_current_region(self)));
+                        Lowerer_emit_inst(self, Inst::Store(nvp, nv, OptIrType::None));
+                        return nvp;
+                    }
                 }
             }
         }
@@ -20436,6 +21141,24 @@ fn lw_is_struct_ir(t: IrType) -> bool {
     return false;
 }
 
+/// The typed Vec/HashMap construction a branch tail's `Vec::new()` needs.
+/// Its expression type is only `Vec`'s erased IR type; the collection type
+/// comes from the if/match result hint. -1 is no such construction.
+fn Lowerer_lower_result_coll_new(self: & mut Lowerer, e: Expr, t: Type) -> i64 {
+    if !self.own_on {
+        return -1;
+    }
+    var rt: Type = lw_rc_strip_ref(Lowerer_resolve_type(self, t));
+    if lw_is_vec_new_expr(e) || lw_rc_is_map_new_expr(e) {
+        return Lowerer_rc_new_coll(self, rt);
+    }
+    var fargs: Vec<Expr> = lw_vec_filled_args(e);
+    if fargs.len() == 2 && Lowerer_has_function(self, "Vec_filled_typed") {
+        return Lowerer_lower_vec_filled(self, fargs, rt);
+    }
+    return -1;
+}
+
 fn Lowerer_lower_if_expr(self: & mut Lowerer, cond: Box<Expr>, then_block0: Vec<Stmt>, else_block0: OptStmts) -> i64 {
     // A branch ending in `if .. else ..` or `match` (an else-if chain, a
     // nested if) has that expression's value
@@ -20532,7 +21255,13 @@ fn Lowerer_lower_if_expr(self: & mut Lowerer, cond: Box<Expr>, then_block0: Vec<
     while ti < then_block.len() {
         match then_block.get(ti) {
             Stmt::Expr(e, _) => {
-                var tv: i64 = Lowerer_lower_expr(self, e);
+                var tv: i64 = -1;
+                if ti + 1 == then_block.len() {
+                    tv = Lowerer_lower_result_coll_new(self, e, ires_ty);
+                }
+                if tv < 0 {
+                    tv = Lowerer_lower_expr(self, e);
+                }
                 if has_value && ti + 1 == then_block.len() && !Lowerer_current_block_has_terminator(self) {
                     tv = Lowerer_branch_value_to(self, tv, result_ty);
                     tv = Lowerer_rc_own_value(self, tv, ires_ty);
@@ -20564,7 +21293,13 @@ fn Lowerer_lower_if_expr(self: & mut Lowerer, cond: Box<Expr>, then_block0: Vec<
             while ei < else_stmts.len() {
                 match else_stmts.get(ei) {
                     Stmt::Expr(e2, _) => {
-                        var ev: i64 = Lowerer_lower_expr(self, e2);
+                        var ev: i64 = -1;
+                        if ei + 1 == else_stmts.len() {
+                            ev = Lowerer_lower_result_coll_new(self, e2, ires_ty);
+                        }
+                        if ev < 0 {
+                            ev = Lowerer_lower_expr(self, e2);
+                        }
                         if has_value && ei + 1 == else_stmts.len() && !Lowerer_current_block_has_terminator(self) {
                             ev = Lowerer_branch_value_to(self, ev, result_ty);
                             ev = Lowerer_rc_own_value(self, ev, ires_ty);
@@ -20793,8 +21528,11 @@ fn Lowerer_lower_match_expr(self: & mut Lowerer, e: Box<Expr>, arms0: Vec<MatchA
                         // owner of it before its copy is dropped)
                         var vmb_is_value: bool = Lowerer_rc_kind(self, mres_ty) == RC_NONE && lw_arm_tail_is(arm.body, binding.name);
                         // FC18: one the arm may read after replacing the
-                        // scrutinee owns a copy too
-                        if !is_param && !vmb_is_value && (Lowerer_mb_owns_copy(self, binding.name, binding_ast_tys.get(bi), arm.body) || Lowerer_mb_outlives_scrutinee(self, binding_ast_tys.get(bi), lw_box_expr_unbox(e), arm.body)) {
+                        // scrutinee owns a copy too (not `_`, which binds
+                        // nothing: its copy crashed the compiler built with
+                        // this rule, `match evt { IrType::Generic(_, _) =>
+                        // { evt = .. } }` in the tuple lowering)
+                        if !is_param && !vmb_is_value && (Lowerer_mb_owns_copy(self, binding.name, binding_ast_tys.get(bi), arm.body) || (binding.name != "_" && Lowerer_mb_outlives_scrutinee(self, binding_ast_tys.get(bi), lw_box_expr_unbox(e), arm.body))) {
                             vmb_names.push(binding.name);
                             vmb_tys.push(binding_ast_tys.get(bi));
                         } else if Lowerer_mb_plain_assigned(self, binding.name, binding_ast_tys.get(bi), arm.body) {
@@ -20847,7 +21585,13 @@ fn Lowerer_lower_match_expr(self: & mut Lowerer, e: Box<Expr>, arms0: Vec<MatchA
                 while si < arm.body.len() {
                     match arm.body.get(si) {
                         Stmt::Expr(e2, _) => {
-                            arm_result = Lowerer_lower_expr(self, e2);
+                            arm_result = -1;
+                            if si + 1 == arm.body.len() {
+                                arm_result = Lowerer_lower_result_coll_new(self, e2, mres_ty);
+                            }
+                            if arm_result < 0 {
+                                arm_result = Lowerer_lower_expr(self, e2);
+                            }
                             arm_has_value = si + 1 == arm.body.len();
                         }
                         s => {
@@ -20902,7 +21646,13 @@ fn Lowerer_lower_match_expr(self: & mut Lowerer, e: Box<Expr>, arms0: Vec<MatchA
         while si < arm.body.len() {
             match arm.body.get(si) {
                 Stmt::Expr(e2, _) => {
-                    arm_result = Lowerer_lower_expr(self, e2);
+                    arm_result = -1;
+                    if si + 1 == arm.body.len() {
+                        arm_result = Lowerer_lower_result_coll_new(self, e2, mres_ty);
+                    }
+                    if arm_result < 0 {
+                        arm_result = Lowerer_lower_expr(self, e2);
+                    }
                     arm_has_value = si + 1 == arm.body.len();
                 }
                 s => {
@@ -22512,6 +23262,10 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                 args.push(arr_val);
                 args.push(idx_val);
                 var ret_ty: IrType = word_repr(vec_elem_ty);
+                if ir_type_eq(vec_elem_ty, IrType::F32) {
+                    var raw_elem: i64 = Lowerer_emit_inst(self, lw_rt_call("p_vec_get", args, IrType::I64, EffectSet_new()));
+                    return Lowerer_f32_vec_read(self, raw_elem);
+                }
                 return Lowerer_emit_inst(self, lw_rt_call("p_vec_get", args, ret_ty, EffectSet_new()));
             }
 
@@ -22650,7 +23404,7 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
             // Casting to a trait object (dyn Trait) creates a Dyn value
             match ty {
                 Type::Dyn(trait_name) => {
-                    var val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
+                    var dyn_val: i64 = Lowerer_lower_expr(self, lw_box_expr_unbox(e));
                     // BG183: a generic instance's dyn values name its
                     // forwarders (`Slot__i64`): its methods are mono's
                     // `Slot__show__i64`, and `Slot_show` is no function
@@ -22659,7 +23413,7 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                     // called on the cast itself, `(q as dyn T).m()`, is a
                     // dynamic call, not a call of `dyn_m`; BG184's note)
                     if str_len(gdyn) > 0 {
-                        var gdv: i64 = Lowerer_emit_inst(self, Inst::MakeDyn(val, gdyn, trait_name));
+                        var gdv: i64 = Lowerer_emit_inst(self, Inst::MakeDyn(dyn_val, gdyn, trait_name));
                         Lowerer_set_value_type(self, gdv, IrType::Opaque("dyn:" + trait_name));
                         // RC_DYN: the box is this statement's until kept (the
                         // value it holds is not copied: nothing else to free)
@@ -22669,7 +23423,7 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                         }
                         return gdv;
                     }
-                    var src_ir_ty: IrType = Lowerer_get_value_type(self, val);
+                    var src_ir_ty: IrType = Lowerer_get_value_type(self, dyn_val);
                     var type_name: str = "Unknown";
                     match src_ir_ty {
                         IrType::Struct(n) => {
@@ -22697,7 +23451,7 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                     if type_name != "Unknown" {
                         match IrModule_get_struct(& self.module, type_name) {
                             OptStructLayout::Some(_) => {
-                                var dheap: i64 = Lowerer_task_heap_copy(self, val, type_name);
+                                var dheap: i64 = Lowerer_task_heap_copy(self, dyn_val, type_name);
                                 Lowerer_set_value_type(self, dheap, IrType::Ptr(Box::new(IrType::Struct(type_name))));
                                 if self.own_on {
                                     var dast: Type = lw_rc_strip_ref(Lowerer_resolve_type(self, Lowerer_rc_expr_type(self, lw_box_expr_unbox(e))));
@@ -22707,7 +23461,7 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                                     }
                                 }
                                 dcopied = type_name;
-                                val = dheap;
+                                dyn_val = dheap;
                             }
                             OptStructLayout::None => {
                             }
@@ -22715,7 +23469,7 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                     }
                     // BG144: a qualified impl's methods are
                     // `Type__Trait_method`, so its dyn values say `Type__Trait`
-                    var dv: i64 = Lowerer_emit_inst(self, Inst::MakeDyn(val, lw_tq_prefix(type_name, trait_name), trait_name));
+                    var dv: i64 = Lowerer_emit_inst(self, Inst::MakeDyn(dyn_val, lw_tq_prefix(type_name, trait_name), trait_name));
                     Lowerer_set_value_type(self, dv, IrType::Opaque("dyn:" + trait_name));
                     // RC_DYN: the value and its heap copy are this
                     // statement's until kept (a let, an argument kept, ...)
@@ -22808,7 +23562,13 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                 // a tuple some place keeps without an owner, an array
                 // literal's element, is dropped with its statement, and the
                 // variable's value must outlive it as before)
-                var ev: i64 = Lowerer_lower_expr(self, el);
+                var ev: i64 = -1;
+                if i < tl_hint.len() {
+                    ev = Lowerer_lower_result_coll_new(self, el, tl_hint.get(i));
+                }
+                if ev < 0 {
+                    ev = Lowerer_lower_expr(self, el);
+                }
                 // BG269: an f64 literal where the tuple's type says f32 is
                 // stored as an f32 (its f64 bits were read back as 0)
                 if i < tl_hint.len() {
@@ -23159,7 +23919,13 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
             var owned_tys: Vec<Type> = Vec::new();
             var ai: i64 = 0;
             while ai < args.len() {
-                var arg_val: i64 = Lowerer_lower_keep(self, args.get(ai));
+                var arg_val: i64 = -1;
+                if ai < declared_field_tys.len() {
+                    arg_val = Lowerer_lower_result_coll_new(self, args.get(ai), declared_field_tys.get(ai));
+                }
+                if arg_val < 0 {
+                    arg_val = Lowerer_lower_keep(self, args.get(ai));
+                }
                 // Ownership (proposal 0004): the enum keeps an owner of its
                 // payload
                 if self.own_on {
@@ -23712,16 +24478,42 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
         Expr::ArrayLit(elem_ty, elements) => {
             // Allocate array on stack
             var n: i64 = elements.len();
+            var arr_elem_ast: Type = lw_box_type_unbox(elem_ty);
+            match arr_elem_ast {
+                Type::Infer => {
+                    match self.let_hint {
+                        OptType::Some(alh) => {
+                            match Lowerer_resolve_type(self, alh) {
+                                Type::Array(ahe, _) => {
+                                    arr_elem_ast = lw_box_type_unbox(ahe);
+                                }
+                                Type::ArrayConst(ahe, _) => {
+                                    arr_elem_ast = lw_box_type_unbox(ahe);
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        OptType::None => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
             // CN58: an element type the parser could not see is the first
             // element's (as the type checker took it)
-            var ir_elem_ty: IrType = Lowerer_lower_type(self, lw_array_lit_elem(self, lw_box_type_unbox(elem_ty), elements));
+            var ir_elem_ty: IrType = Lowerer_lower_type(self, lw_array_lit_elem(self, arr_elem_ast, elements));
             var arr_ty: IrType = IrType::Array(Box::new(ir_elem_ty), n);
             var alloca: i64 = Lowerer_emit_inst(self, Inst::Alloca(arr_ty, Lowerer_current_region(self)));
 
             // Store each element
             var i: i64 = 0;
             while i < n {
-                var elem_val: i64 = Lowerer_lower_expr(self, elements.get(i));
+                var elem_val: i64 = Lowerer_lower_result_coll_new(self, elements.get(i), arr_elem_ast);
+                if elem_val < 0 {
+                    elem_val = Lowerer_lower_expr(self, elements.get(i));
+                }
                 // GetElemPtr takes the index as a value, not a literal.
                 var idx: i64 = Lowerer_emit_inst(self, Inst::ConstInt(i, IrType::I64));
                 var elem_ptr: i64 = Lowerer_emit_inst(self, Inst::GetElemPtr(alloca, idx, ir_elem_ty));
@@ -24016,7 +24808,8 @@ pub fn Lowerer_lower_expr(self: & mut Lowerer, expr: Expr) -> i64 {
                         svals.push(Lowerer_lower_keep(self, sargs.get(ai)));
                         ai = ai + 1;
                     }
-                    return Lowerer_spawn_call(self, callee, sargs, svals);
+                    // FC35: inside a `spawn scope`, through its executor
+                    return Lowerer_spawn_call_ex(self, callee, sargs, svals, !g_lw_spawn_unscoped);
                 }
                 _ => {
                     // Non-call spawn - fall back to eager evaluation
@@ -25825,7 +26618,13 @@ pub fn Lowerer_lower_for_vec(self: & mut Lowerer, loop_var: str, vec_val: i64, b
     get_args.push(vec_val);
     get_args.push(idx_val);
     var get_ret_ty: IrType = word_repr(elem_ty);
-    var elem_val: i64 = Lowerer_emit_inst(self, lw_rt_call("p_vec_get", get_args, get_ret_ty, EffectSet_new()));
+    var elem_val: i64 = - 1;
+    if ir_type_eq(elem_ty, IrType::F32) {
+        var raw_elem_val: i64 = Lowerer_emit_inst(self, lw_rt_call("p_vec_get", get_args, IrType::I64, EffectSet_new()));
+        elem_val = Lowerer_f32_vec_read(self, raw_elem_val);
+    } else {
+        elem_val = Lowerer_emit_inst(self, lw_rt_call("p_vec_get", get_args, get_ret_ty, EffectSet_new()));
+    }
     var _s2: i64 = Lowerer_emit_inst(self, Inst::Store(var_alloca, elem_val, OptIrType::None));
 
     Lowerer_lower_stmts(self, body);
@@ -26032,7 +26831,7 @@ pub fn Lowerer_lower_match(self: & mut Lowerer, expr: Expr, arms: Vec<MatchArm>)
                         // (below, after the guard)
                         // FC18: one the arm may read after replacing the
                         // scrutinee owns a copy too
-                        if !is_param && (Lowerer_mb_owns_copy(self, binding.name, binding_ast_tys.get(bi), arm.body) || Lowerer_mb_outlives_scrutinee(self, binding_ast_tys.get(bi), expr, arm.body)) {
+                        if !is_param && (Lowerer_mb_owns_copy(self, binding.name, binding_ast_tys.get(bi), arm.body) || (binding.name != "_" && Lowerer_mb_outlives_scrutinee(self, binding_ast_tys.get(bi), expr, arm.body))) {
                             mb_names.push(binding.name);
                             mb_tys.push(binding_ast_tys.get(bi));
                         } else if Lowerer_mb_plain_assigned(self, binding.name, binding_ast_tys.get(bi), arm.body) {

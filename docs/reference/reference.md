@@ -624,13 +624,21 @@ prim = i8 | i16 | i32 | i64 | i128 | u8 | u16 | u32 | u64 | u128
 
 | Type | Values |
 |---|---|
-| `i8` `i16` `i32` `i64` `i128` | signed integers |
-| `u8` `u16` `u32` `u64` `u128` | unsigned integers |
+| `i8` `i16` `i32` `i64` | signed integers |
+| `u8` `u16` `u32` `u64` | unsigned integers |
 | `f32` `f64` | IEEE floats |
 | `bool` | `true`, `false` |
 | `str` | a pointer to NUL-terminated bytes (immutable text) |
 | `void` | no value |
 | `!` | never returns |
+
+`i128` and `u128` are reserved words and parse as type names, but they are
+not implemented: a program that writes either as a type (an annotation, a
+cast, a field, a type argument) is rejected with E020 ("the type `u128` is
+not supported yet", `parser.fd:parse_wide_int_err`; compiler roadmap FC28).
+Earlier compilers accepted them and computed on one 64-bit word.
+`stdlib/wide.fd` provides 128-bit arithmetic on a two-word struct
+(`W128`) until the lowering of proposal 0010 makes them real types.
 
 `usize` and `isize` are the target's pointer-width integers: `u64` and `i64`
 on 64-bit targets, `u32` and `i32` on wasm32 and 32-bit ARM
@@ -654,7 +662,8 @@ struct or enum of one of these names keeps the name. Slices: `T[:]` (§3.2, EV12
   only an array whose elements are compatible with `T` (of any length, `N`
   being bound per call), never a value of another type, and a name `N`
   declared nowhere is an error, `unknown array length 'N'` (FC38,
-  `TypeChecker_fc38_size_known`; `test_fc38_array_const_str_fail.fd`,
+  `TypeChecker_fc38_size_known`; `s3_3_array_const_str_rejected.fd`, `s3_3_array_const_elem_rejected.fd`,
+  `s3_3_array_const_undeclared_rejected.fd`; `test_fc38_array_const_str_fail.fd`,
   `test_fc38_array_const_elem_fail.fd`,
   `test_fc38_array_const_undeclared_fail.fd`). Struct field types are not
   checked this way yet.
@@ -835,7 +844,8 @@ Consequences:
   `ShellString`, `HTMLString`, `JSONString`, `PathString`) is an error.
   Any other arithmetic with a `str` operand (`"n = " + 5`, `"abc" * 2`,
   `s - 1`) is a type error, `arithmetic on a str`, whose Fix line names
-  `int_to_str` or an f-string (FC37; `s4_2_str_plus_int_rejected.fd`,
+  `int_to_str` or an f-string (FC37; `s4_2_str_plus_int_rejected.fd`, `s4_2_str_mul_rejected.fd`,
+  `s4_2_str_sub_rejected.fd`,
   `test_fc37_str_plus_int_fail.fd`, `test_fc37_str_mul_fail.fd`,
   `test_fc37_str_sub_fail.fd`). The runtime layer and `compiler/` modules,
   where a `str` is a machine word, are exempt.
@@ -1221,7 +1231,7 @@ an error, since it could never run (`lower.fd:Lowerer_emit_defers_mode`;
 | Statement | Meaning |
 |---|---|
 | `{ stmts }` | a nested scope |
-| `unsafe { }` | allows raw-pointer and raw-memory operations (§8.5); references taken inside are not borrow-checked, but a change or read that conflicts with a borrow from outside is still an error (§8.4) |
+| `unsafe { }` | allows raw-pointer and raw-memory operations (§8.5); references taken inside are not borrow-checked, but a change or read that conflicts with a borrow from outside is still an error (§8.4; `s8_4_unsafe_not_checked.fd`) |
 | `sandbox { }` | revokes all capabilities (§9.3) |
 | `region r [with budget(N)] { }`, `region gpu r …`, `region kv_cache r with budget(N) [window(W)] { }` | §8.6 |
 | `txn { }`, `abort;` | a transaction over the function's local variables: at entry each live local is snapshotted (a string, Vec or HashMap shared copy-on-write, a struct copied with its owned fields); `abort;` (a contextual keyword, allowed only inside `txn`) puts every one back and leaves the innermost txn; reaching the end keeps the changes. The same on every backend (lowering, `Lowerer_txn_open`). Assigning a global inside a txn is an error, since it would not be rolled back; data reached through `&mut` parameters or pointers, and IO, are not rolled back (`test_txn_abort.fd`) |
@@ -1282,7 +1292,7 @@ binding = name [":" type-name]
   A `match` on integers or strings is not checked for exhaustiveness. A
   `match` used as a value on an integer, a string or a range, with no `_`
   or binding arm, panics `no arm matched` when no arm takes the value (it
-  gave garbage before FC39; `test_fc39_match_value_no_arm.fd`); a match
+  gave garbage before FC39; `s6_match_int_no_arm_panics.fd`, `test_fc39_match_value_no_arm.fd`); a match
   statement with no arm for the value does nothing.
 
 ---
@@ -1323,7 +1333,8 @@ gp             = T [":" Trait {"+" Trait}] | N ":" int-type | "const" N ":" int-
   (`test_const_generic_struct_size_fail.fd`).
 - A bound or `where` clause naming a trait declared nowhere is an error at
   the declaration (`fn pr<T: Shwo>`: ``unknown trait 'Shwo' in the bound `T: Shwo` ``), with a
-  did-you-mean Fix line (FC44; `test_fc44_unknown_bound_trait_fail.fd`,
+  did-you-mean Fix line (FC44; `s7_1_unknown_bound_trait_rejected.fd`,
+  `s7_1_unknown_where_trait_rejected.fd`, `test_fc44_unknown_bound_trait_fail.fd`,
   `test_fc44_unknown_where_trait_fail.fd`). Bounds on `impl` blocks and on
   trait method declarations are not checked this way yet.
 - In a generic body each type parameter is compatible with itself only:
@@ -1497,7 +1508,8 @@ access read through references automatically.
    changing method — is an error while a borrow of `x` is active
    (`test_field_borrow_fail.fd`). A user method taking `&mut self` is a
    changing method whatever its name, `get` or `first` included (FC40,
-   `bc_user_mut_method`; `test_fc40_mut_method_named_get_fail.fd`).
+   `bc_user_mut_method`; `s8_4_mut_method_named_get_rejected.fd`,
+   `test_fc40_mut_method_named_get_fail.fd`).
 4. Reading `x`, or a field path of it, is an error while a mutable borrow of
    it, of a field under it or of a path above it is active
    (`test_lg3_read_during_mut_borrow_fail.fd`,
@@ -1542,7 +1554,7 @@ loop iterates over (`check_mutation`, `check_read` do not look at
   `p_vec_push`/`set`/`insert`/`resize`, `p_map_insert`/`set`,
   `p_chan_send`, `p_tls_set`, `p_atomic_store`/`cas`, `p_thread_spawn`,
   `p_co_go`, `p_co_async` (FC45, `escape.fd:esc_keeps_arg_builtin`;
-  `test_fc45_builtin_keeps_ref_fail.fd`,
+  `s8_4_ref_to_keeping_builtin_rejected.fd`, `test_fc45_builtin_keeps_ref_fail.fd`,
   `test_fc45_builtin_ref_through_local_fail.fd`). The exception
   is a struct with a lifetime parameter: `struct View<'a> { r: &'a T }` may
   hold a reference in a field, and a value of it is held like a reference
@@ -2036,11 +2048,18 @@ joined before the statement ends.
 
 ### 10.4 spawn scope
 
-`spawn scope { … }` runs its body; at the end every spawned thread not yet
-joined is joined (`lower.fd`, `Stmt::SpawnScope`; the C runtime's
-`p_executor_run_all` joins all outstanding threads, not only those of the
-scope). `cancel scope;` cancels the pending tasks of the innermost scope
-(`test_spawn_scope.fd`, `test_cancellation.fd`).
+`spawn scope { … }` runs its body; at the end the threads the scope started
+and has not joined yet are joined (`lower.fd`, `Stmt::SpawnScope`). A
+`spawn f(x)` written in the scope's body (not in a closure or another
+function it calls) starts through the scope's executor (`p_executor_spawn`,
+FC35); a thread started before the scope, a `spawn detached` one, and one
+another thread starts while the scope is open are not waited for. In the C
+runtime the scope's end also joins the threads its own thread started with
+a plain spawn since the scope opened (a function the scope calls); the
+native runtimes (`emit`, `--nat`) still join every thread started since the
+scope opened. `cancel scope;` cancels the pending tasks of the innermost
+scope (`test_spawn_scope.fd`, `test_cancellation.fd`,
+`test_fc35_scope_own_tasks.fd`).
 
 ### 10.5 Channels and select
 
@@ -2236,7 +2255,9 @@ items, and an annotated function cannot also be `async`, `comptime` or
 `interrupt` (the parser expects `fn` after the annotations). A parameter
 annotation is allowed on a trait impl's method too. The `@tainted`, `@dp`,
 `@shard`, `@adapter` and `@allocator` checks below walk `impl` and trait-impl
-methods as well as free functions (FC43; `test_fc43_tainted_method_fail.fd`,
+methods as well as free functions (FC43; `s11_tainted_method_rejected.fd`, `s11_dp_method_rejected.fd`,
+`s11_shard_method_rejected.fd`, `s11_adapter_method_rejected.fd`,
+`s11_allocator_method_rejected.fd`; `test_fc43_tainted_method_fail.fd`,
 `test_fc43_dp_method_fail.fd`, `test_fc43_shard_method_fail.fd`,
 `test_fc43_adapter_method_fail.fd`, `test_fc43_allocator_method_fail.fd`).
 
@@ -2249,7 +2270,7 @@ Every annotation name is checked: a name not in the table below is an error
 |---|---|---|---|
 | `@deterministic` | fn | No `IO`, `Net`, `Spawn` or `Diverge` effect and no floating point; methods it calls must be `@deterministic` | `typechecker.fd:TypeChecker_verify_deterministic`, `TypeChecker_check_method_call_rules` |
 | `@conserve` | fn | No `IO`/`Net`/`Spawn`/`Diverge` effect, no floats, calls only `@conserve` functions and methods, never a mint (`Money_new`, `Money_from_cents`, `Money_from_dollars`), no `Money { .. }` literal outside `stdlib/money.fd` (whose `Money_add`/`Money_sub` build their result from their inputs; a `Money { .. }` literal does not parse outside the module that declares `Money`) | `typechecker.fd:TypeChecker_verify_conserve` |
-| `@gas(N)` | fn | The body's static cost (nodes, with trips of loops that have literal bounds) plus its callees' must not exceed `N`. A `for` over `a..b` / `a..=b` with literal bounds and a `while i < N` / `i <= N` with a literal `N` count their trips; any other loop (and `loop`) counts one trip, and nothing bounds it at run time (`s11_gas_exceeded.fd`, `s11_gas_within.fd`) | `typechecker.fd:TypeChecker_verify_gas`, `gas_trips_for`, `gas_trips_while` |
+| `@gas(N)` | fn | The body's static cost (nodes, loops counted per trip) plus its callees' must not exceed `N`. Every loop the function or anything it calls runs must have a static trip count: a `for` over `a..b` / `a..=b` with literal bounds, or a counted `while` (`var i = <literal>` last sets `i` before it in the same block; `while i < N` / `i <= N` with a literal `N`; the body steps `i` once at its top level by `i = i + k` / `i += k` with a literal `k >= 1`, writes it nowhere else and has no `continue`). Any other loop, a `loop`, and recursion are rejected (`Gas error: ... has no static bound`, E093): nothing meters gas at run time (`s11_gas_exceeded.fd`, `s11_gas_within.fd`, `s11_gas_nonliteral_loop_rejected.fd`; FC41) | `typechecker.fd:TypeChecker_verify_gas`, `gas_bound_problem`, `gas_trips_for`, `gas_trips_while` |
 | `@no-alloc` | fn | No allocating call or method (`push`, `Vec::new`, string `+`, …) | `typechecker.fd:check_safety_body` |
 | `@no-recursion` | fn | No direct or indirect recursion | `typechecker.fd:check_safety_body`, `TypeChecker_verify_safety_annotations` |
 | `@no-unbounded` | fn | No `while` loop | `typechecker.fd:check_safety_body` |

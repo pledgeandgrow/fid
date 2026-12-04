@@ -1540,8 +1540,14 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
     // 9. Patch RIP-relative references (strings + IAT calls)
     PeirEnc_resolve_rip_refs(&mut self.enc, PE_TEXT_RVA, rdata_rva);
 
-    // 10. Patch import table RVAs in .rdata
-    PeirRdata_patch_rvas(&mut rdata, rdata_rva);
+    // 10. Patch import table RVAs in .rdata. FC107: only the kernel32 and
+    // msvcrt names the code reads an IAT slot of are imported
+    // (PeirRdata_used_slots); FID_PE_OFF=impprune: every name, as before
+    var iat_used: Vec<i64> = Vec::new();
+    if peir_on("impprune") {
+        iat_used = PeirRdata_used_slots(&rdata, &self.enc);
+    }
+    PeirRdata_patch_rvas_used(&mut rdata, rdata_rva, iat_used);
 
     // 10b. Patch str-literal global initializers: each slot holds the
     // absolute VA of its string (image loads at preferred base — no relocs).
@@ -1565,8 +1571,53 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
     // every DLL's entries + null terminators
     var entry_rva: i64 = PE_TEXT_RVA + self.entry_offset;
 
+    // 11b. FC95: ASLR. Every absolute address the image holds gets a DIR64
+    //      base relocation, so the loader may put the image anywhere
+    //      (DYNAMIC_BASE | HIGH_ENTROPY_VA, pe_dll_chars). The code reaches
+    //      code and data RIP-relative (labels, .rdata, the IAT) and makes
+    //      function and string addresses with lea at run time; the
+    //      absolute words are the str-literal global slots in .rdata (10b)
+    //      and the nat_fn_names / nat_fn_table entries in .text
+    //      (PeirGen_nat_abs, MI20). The table goes at the end of .rdata
+    //      (nothing after it moves). FID_PE_OFF=aslr: none, the fixed base.
+    g_pe_reloc_rva = 0;
+    g_pe_reloc_size = 0;
+    if peir_on("aslr") {
+        var rel_rvas: Vec<i64> = Vec::new();
+        var rpi: i64 = 0;
+        while rpi < global_str_patches.len() {
+            rel_rvas.push(rdata_rva + global_str_patches.get(rpi));
+            rpi = rpi + 2;
+        }
+        var rni: i64 = 0;
+        while rni + 1 < self.nat_abs_fix.len() {
+            // a slot of no label holds 0 (and fails the build, FC94)
+            if self.enc.labels.get(self.nat_abs_fix.get(rni + 1)) >= 0 {
+                rel_rvas.push(PE_TEXT_RVA + self.nat_abs_fix.get(rni));
+            }
+            rni = rni + 2;
+        }
+        while rdata.data.len() % 8 != 0 {
+            rdata.data.push(0);
+        }
+        var reloc_off: i64 = rdata.data.len();
+        var blocks: Vec<i64> = pe_ir_base_relocs(&rel_rvas);
+        var rbi: i64 = 0;
+        while rbi < blocks.len() {
+            rdata.data.push(blocks.get(rbi));
+            rbi = rbi + 1;
+        }
+        g_pe_reloc_rva = rdata_rva + reloc_off;
+        g_pe_reloc_size = blocks.len();
+        if str_len(peir_env_or_empty("FID_PE_ASLR_STATS")) > 0 {
+            p_eprint_str("[aslr] " + int_to_str(rel_rvas.len()) + " base relocations (" + int_to_str(global_str_patches.len() / 2) + " global string slots, " + int_to_str(rel_rvas.len() - global_str_patches.len() / 2) + " table words), " + int_to_str(blocks.len()) + " bytes at RVA 0x" + pe_to_hex(g_pe_reloc_rva) + "\n");
+        }
+    }
+
     // 12. Build PE file
     var image: Vec<i64> = pe_build_file(self.enc.code, rdata.data, entry_rva, import_dir_rva, iat_rva, iat_size, rdata_rva);
+    g_pe_reloc_rva = 0;
+    g_pe_reloc_size = 0;
     // 12b. DB3: a debug build's DWARF line tables (pe_lines_setup)
     var dwarf: bool = self.dbg_names.len() > 0;
     if dwarf {
@@ -2135,6 +2186,15 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     }
     if str_len(peir_env_or_empty("PE_DUMP_FN")) > 0 {
         p_eprint_str("FN " + name + " @" + int_to_str(self.enc.code.len()) + "\n");
+    }
+    // FC100: note the function's jumps for branch relaxation
+    // (PeirGen_relax_fn). Not in a bare image, and not in a function with
+    // debug rows (-g: its line rows, inlined runs and variable ranges are
+    // taken as it is emitted; it keeps rel32). FID_PE_OFF=relax: rel32
+    // everywhere, as before.
+    var relax_fn: bool = !self.bare_mode && !self.lines_cur_fn && peir_on("relax");
+    if relax_fn {
+        PeirEnc_relax_begin(&mut self.enc);
     }
 
     if peir_is_interrupt(self, func) {
@@ -2760,6 +2820,11 @@ pub fn PeirGen_gen_function(self: &mut PeirGen, name: str, func: &IrFunction, mo
     // CN73: the checks' cold blocks, then the rows (both inside the
     // function's bytes, which the cache keeps)
     PeirGen_emit_cold_panics(self, fc_start);
+    // FC100: the in-reach jumps short, before the rows are written (and
+    // before the cache keeps the bytes)
+    if relax_fn {
+        PeirGen_relax_fn(self, fc_start, fc_pl0, fc_rr0);
+    }
     PeirGen_emit_line_trailer(self, fc_start);
     // B5: keep the function's code for the next build
     if fc_key != 0 {
@@ -6518,6 +6583,33 @@ fn PeirGen_emit_cold_panics(self: &mut PeirGen, fc_start: i64) {
     }
     g_peir_cold_list = Vec::new();
     g_peir_cold_keys = 0;
+}
+
+/// FC100: branch relaxation of the function just emitted at `fc_start`
+/// (its body, cold paths and cold panic blocks; pe_ir_enc.fd
+/// PeirEnc_relax). Its references from `pl0` / `rr0` and its labels move
+/// with the code; so do the panic rows (offsets from the function's
+/// start), which PeirGen_emit_line_trailer writes next. A function with
+/// asm! keeps its rel32 jumps (a template's bytes are not ours to move
+/// around). `FID_PE_RELAX_STATS=1`: a line per function on stderr.
+fn PeirGen_relax_fn(self: &mut PeirGen, fc_start: i64, pl0: i64, rr0: i64) {
+    if self.has_asm {
+        PeirEnc_relax_cancel(&mut self.enc);
+        return;
+    }
+    var before: i64 = self.enc.code.len() - fc_start;
+    var saved: i64 = PeirEnc_relax(&mut self.enc, fc_start, pl0, rr0);
+    if saved > 0 {
+        var i: i64 = 0;
+        while i + 2 < g_peir_rt_rows.len() {
+            var off: i64 = g_peir_rt_rows.get(i);
+            g_peir_rt_rows.set(i, PeirEnc_relax_map(&self.enc, fc_start + off) - fc_start);
+            i = i + 3;
+        }
+    }
+    if str_len(peir_env_or_empty("FID_PE_RELAX_STATS")) > 0 {
+        p_eprint_str("[relax] " + self.cur_func + ": " + int_to_str(before) + " -> " + int_to_str(before - saved) + " bytes\n");
+    }
 }
 
 /// The function's rows after its code: [offset u32, file << 24 | line

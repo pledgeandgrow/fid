@@ -1,0 +1,609 @@
+// Fides mixed precision on a CPU (aiml-roadmap AI76)
+//
+// Storage in bf16 or f16 (stdlib/half.fd, AI7), accumulation and master
+// weights in f32, a dynamic loss scale for f16, and an autocast policy that
+// says per kind of operation which type it runs in. This module gives:
+//   - f32 rounding as integer code (amp_r32): an f64 holding an f32
+//     operation's exact result rounded once to f32, the same bits on every
+//     backend. For + - * of f32 operands the f64 result rounded to f32 is
+//     the correctly rounded f32 result, so f32 arithmetic is simulated
+//     exactly (the language's f32 type is not used: its casts do not give
+//     the bits on every backend today, half.fd's note);
+//   - half storage tensors (AmpTensor: a type, a shape and the 16-bit
+//     patterns) with conversion to and from f32, rounded to nearest even
+//     by half.fd (checked bit for bit against NumPy and ml_dtypes, and here
+//     against PyTorch: tests/ml/test_amp.fd);
+//   - matmul and linear in low precision: inputs rounded to the storage
+//     type, products and sums in f32 (sequential over k), the output
+//     rounded once to the op's output type (what torch's CPU bf16/f16
+//     matmul does, up to the order of the f32 sum);
+//   - AmpPolicy: per op kind, the type it runs in (matmul, linear, conv,
+//     bmm -> the low type; softmax, log_softmax, losses, norms, reductions,
+//     exp/log -> f32; elementwise ops keep their input), amp_cast_for, and
+//     the autocast scope (amp_autocast_enter/exit, or autocast(p, body)
+//     with a closure);
+//   - AmpMaster: f32 master weights the optimizer updates, and the
+//     low-precision copy refreshed after each step;
+//   - GradScaler: torch.amp.GradScaler's dynamic loss scale (init 65536,
+//     growth 2, backoff 0.5, growth interval 2000; a step with an inf or
+//     NaN gradient is skipped and the scale backed off).
+//
+// Values are held as f64 throughout (an f32 or a half value widened, which
+// is exact). The 16-bit patterns are held in Vec<i64> (0..65535), as
+// half.fd holds them: no stdlib module uses Vec<u16> yet, and its element
+// layout is not exercised on every backend.
+//
+// A language-level `autocast { }` block is not here: it needs the compiler
+// (a statement in parser.fd, a scope the type checker and lower.fd carry,
+// and lowering that inserts amp_cast_for before each tensor op of a listed
+// kind, as torch's dispatcher does). The library form is the policy passed
+// explicitly, and `autocast(&mut p, fn(q: &AmpPolicy) -> f64 { ... })`.
+//
+// Usage:
+//   use amp;
+//   var p: AmpPolicy = amp_policy(AMP_BF16);
+//   val y: Vec<f64> = amp_matmul(&a, &b, m, k, n, AMP_BF16, AMP_BF16);
+//   val logits32: Vec<f64> = amp_cast_for(&p, AMP_OP_SOFTMAX, &y);
+//   var s: GradScaler = grad_scaler();
+//   val scaled: f64 = gs_scale_loss(&s, loss);
+//   // ... backward of the scaled loss into grads ...
+//   gs_step(&mut s, &mut master, &mut opt, &grads);
+//   gs_update(&mut s);
+
+module amp;
+use math;
+use half;
+use safetensors;
+use optim;
+
+// ─── Types ──────────────────────────────────────────────────────────────
+
+/// f32 (the accumulation and master type)
+pub const AMP_F32: i64 = 0;
+/// bfloat16
+pub const AMP_BF16: i64 = 1;
+/// IEEE binary16
+pub const AMP_F16: i64 = 2;
+/// "keep the input's type" (a policy entry, not a storage type)
+pub const AMP_KEEP: i64 = -1;
+
+/// The name of a type: "f32", "bf16", "f16" ("keep" for AMP_KEEP).
+pub fn amp_type_name(kind: i64) -> str {
+    if kind == AMP_BF16 {
+        return "bf16";
+    }
+    if kind == AMP_F16 {
+        return "f16";
+    }
+    if kind == AMP_KEEP {
+        return "keep";
+    }
+    return "f32";
+}
+
+// ─── f32 as integer code ────────────────────────────────────────────────
+
+/// x rounded once to f32, nearest even, as an f64 (an overflow gives the
+/// infinity, a NaN stays a NaN). Integer code: the same bits everywhere.
+///
+/// Example:
+///   assert(amp_r32(1.0) == 1.0);
+///   assert(amp_r32(0.1) == 0.100000001490116119384765625);
+pub fn amp_r32(x: f64) -> f64 {
+    return p_f64_from_bits(st_f32_to_f64_bits(st_f64_to_f32_bits(p_f64_to_bits(x)), true));
+}
+
+/// The f32 of 32-bit pattern `b`, as an f64 (exact).
+pub fn amp_f32_from_bits(b: i64) -> f64 {
+    return p_f64_from_bits(st_f32_to_f64_bits(b & 0xFFFFFFFF, true));
+}
+
+/// The 32-bit pattern of x rounded to f32.
+pub fn amp_f32_bits(x: f64) -> i64 {
+    return st_f64_to_f32_bits(p_f64_to_bits(x));
+}
+
+/// True when x is neither an infinity nor a NaN.
+pub fn amp_is_finite(x: f64) -> bool {
+    return ((p_f64_to_bits(x) >> 52) & 2047) != 2047;
+}
+
+// ─── Rounding to a storage type ─────────────────────────────────────────
+
+/// The pattern of x in type `kind`: x is first rounded to f32 (the master
+/// type), then to bf16 or f16 by half.fd, nearest even. For AMP_F32 the
+/// 32-bit pattern. A value already an f32 is rounded once.
+///
+/// Example:
+///   assert_eq(amp_bits(AMP_BF16, 1.00390625), 0x3F80);   // a tie, to even
+///   assert_eq(amp_bits(AMP_F16, 65520.0), 0x7C00);       // overflow
+pub fn amp_bits(kind: i64, x: f64) -> i64 {
+    val f: i64 = amp_f32_bits(x);
+    if kind == AMP_BF16 {
+        return bf16_from_f32_bits(f);
+    }
+    if kind == AMP_F16 {
+        return f16_from_f32_bits(f);
+    }
+    return f;
+}
+
+/// The value of pattern `b` of type `kind`, as an f64 (exact).
+pub fn amp_value(kind: i64, b: i64) -> f64 {
+    if kind == AMP_BF16 {
+        return bf16_to_f64(b);
+    }
+    if kind == AMP_F16 {
+        return f16_to_f64(b);
+    }
+    return amp_f32_from_bits(b);
+}
+
+/// x as type `kind` holds it (rounded through f32, then to the type).
+/// AMP_KEEP gives x unchanged.
+pub fn amp_round(kind: i64, x: f64) -> f64 {
+    if kind == AMP_KEEP {
+        return x;
+    }
+    return amp_value(kind, amp_bits(kind, x));
+}
+
+/// Every value rounded with amp_round.
+pub fn amp_round_vec(kind: i64, v: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        out.push(amp_round(kind, v.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// True when any value is an infinity or a NaN.
+pub fn amp_has_inf_nan(v: &Vec<f64>) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if !amp_is_finite(v.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// ─── Storage tensors ────────────────────────────────────────────────────
+
+/// A tensor stored in bf16, f16 or f32: its shape and one pattern per
+/// element in row-major order (16 bits for the half types, 32 for f32).
+pub struct AmpTensor {
+    pub kind: i64,
+    pub shape: Vec<i64>,
+    pub data: Vec<i64>,
+}
+
+fn amp_numel(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+/// The values (f32 values held in f64, row-major) stored as type `kind`.
+pub fn amp_tensor_from_f32(kind: i64, shape: &Vec<i64>, values: &Vec<f64>) -> AmpTensor {
+    val n: i64 = amp_numel(shape);
+    if n != values.len() {
+        panic("amp_tensor_from_f32: the shape does not match the values");
+    }
+    var data: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        data.push(amp_bits(kind, values.get(i)));
+        i = i + 1;
+    }
+    return AmpTensor { kind: kind, shape: shape.clone(), data: data };
+}
+
+/// The stored values widened to f32 (held in f64; exact).
+pub fn amp_tensor_to_f32(t: &AmpTensor) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < t.data.len() {
+        out.push(amp_value(t.kind, t.data.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The number of elements.
+pub fn amp_tensor_numel(t: &AmpTensor) -> i64 {
+    return t.data.len();
+}
+
+/// The tensor converted to type `kind` (through f32: exact when widening,
+/// rounded to nearest even when narrowing).
+pub fn amp_tensor_to(t: &AmpTensor, kind: i64) -> AmpTensor {
+    val v: Vec<f64> = amp_tensor_to_f32(t);
+    return amp_tensor_from_f32(kind, &t.shape, &v);
+}
+
+// ─── Low-precision ops with f32 accumulation ────────────────────────────
+
+/// C = A B for A [m x k] and B [k x n] (row-major): each input rounded to
+/// `in_kind`, each product and each partial sum in f32 (the sum over k in
+/// order), each output element rounded once to `out_kind` (AMP_F32 keeps
+/// the f32 sum). Products of two bf16 or two f16 values are exact in f32,
+/// so only the sum rounds.
+pub fn amp_matmul(a: &Vec<f64>, b: &Vec<f64>, m: i64, k: i64, n: i64, in_kind: i64, out_kind: i64) -> Vec<f64> {
+    val ar: Vec<f64> = amp_round_vec(in_kind, a);
+    val br: Vec<f64> = amp_round_vec(in_kind, b);
+    var out: Vec<f64> = Vec::filled(m * n, 0.0);
+    var i: i64 = 0;
+    while i < m {
+        var j: i64 = 0;
+        while j < n {
+            var acc: f64 = 0.0;
+            var t: i64 = 0;
+            while t < k {
+                acc = amp_r32(acc + amp_r32(ar.get(i * k + t) * br.get(t * n + j)));
+                t = t + 1;
+            }
+            out.set(i * n + j, amp_round(out_kind, acc));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// amp_matmul of two storage tensors (2-d), the result stored as
+/// `out_kind`.
+pub fn amp_matmul_t(a: &AmpTensor, b: &AmpTensor, out_kind: i64) -> AmpTensor {
+    if a.shape.len() != 2 || b.shape.len() != 2 || a.shape.get(1) != b.shape.get(0) {
+        panic("amp_matmul_t: shapes [m, k] and [k, n] wanted");
+    }
+    val m: i64 = a.shape.get(0);
+    val k: i64 = a.shape.get(1);
+    val n: i64 = b.shape.get(1);
+    val av: Vec<f64> = amp_tensor_to_f32(a);
+    // B's values in A's storage type (a mixed pair runs in A's type)
+    val bv: Vec<f64> = amp_round_vec(a.kind, &amp_tensor_to_f32(b));
+    val c: Vec<f64> = amp_matmul(&av, &bv, m, k, n, a.kind, out_kind);
+    var sh: Vec<i64> = Vec::new();
+    sh.push(m);
+    sh.push(n);
+    return amp_tensor_from_f32(out_kind, &sh, &c);
+}
+
+/// y = x W + bias for x [n x din] and W [din x dout] (input-major, the
+/// layout of tests/ml/mnist/mnist_mlp.fd; torch's weight is W
+/// transposed): inputs, weights and bias rounded to `in_kind`, the sum
+/// over din in f32, the bias added in f32 last, each output rounded once
+/// to `out_kind`. An empty bias adds nothing.
+pub fn amp_linear(x: &Vec<f64>, w: &Vec<f64>, bias: &Vec<f64>, n: i64, din: i64, dout: i64, in_kind: i64, out_kind: i64) -> Vec<f64> {
+    val acc: Vec<f64> = amp_matmul(x, w, n, din, dout, in_kind, AMP_F32);
+    val br: Vec<f64> = amp_round_vec(in_kind, bias);
+    var out: Vec<f64> = Vec::filled(n * dout, 0.0);
+    var r: i64 = 0;
+    while r < n {
+        var o: i64 = 0;
+        while o < dout {
+            var v: f64 = acc.get(r * dout + o);
+            if br.len() > 0 {
+                v = amp_r32(v + br.get(o));
+            }
+            out.set(r * dout + o, amp_round(out_kind, v));
+            o = o + 1;
+        }
+        r = r + 1;
+    }
+    return out;
+}
+
+/// The transpose of an [r x c] row-major matrix (for the backward pass:
+/// dX = dY W^T, dW = X^T dY).
+pub fn amp_transpose(a: &Vec<f64>, r: i64, c: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::filled(r * c, 0.0);
+    var i: i64 = 0;
+    while i < r {
+        var j: i64 = 0;
+        while j < c {
+            out.set(j * r + i, a.get(i * c + j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── The autocast policy ────────────────────────────────────────────────
+
+/// Op kinds a policy lists (the index into AmpPolicy.op_type).
+pub const AMP_OP_MATMUL: i64 = 0;
+pub const AMP_OP_LINEAR: i64 = 1;
+pub const AMP_OP_CONV: i64 = 2;
+pub const AMP_OP_BMM: i64 = 3;
+pub const AMP_OP_SOFTMAX: i64 = 4;
+pub const AMP_OP_LOG_SOFTMAX: i64 = 5;
+pub const AMP_OP_LOSS: i64 = 6;
+pub const AMP_OP_NORM: i64 = 7;
+pub const AMP_OP_REDUCE: i64 = 8;
+pub const AMP_OP_EXP_LOG: i64 = 9;
+pub const AMP_OP_ELEMENTWISE: i64 = 10;
+pub const AMP_OP_COUNT: i64 = 11;
+
+/// Which type each op kind runs in while autocast is on; `low` is the
+/// storage type of the run (AMP_BF16 or AMP_F16). `stack` holds the
+/// enabled flags of the enclosing scopes.
+pub struct AmpPolicy {
+    pub low: i64,
+    pub enabled: bool,
+    pub op_type: Vec<i64>,
+    pub stack: Vec<bool>,
+}
+
+/// The default policy for low type `low`: matmul, linear, conv and bmm
+/// run in `low` (torch's lower_precision_fp list, CPU and CUDA alike);
+/// softmax, log_softmax, losses, norms, reductions and exp/log run in f32
+/// (torch's CUDA fp32 list; on the CPU torch runs softmax, norms and sums
+/// in their input type, and only the losses in f32); elementwise ops keep
+/// their input's type. Autocast starts disabled: enter a scope to use it.
+pub fn amp_policy(low: i64) -> AmpPolicy {
+    var t: Vec<i64> = Vec::filled(AMP_OP_COUNT, AMP_F32);
+    t.set(AMP_OP_MATMUL, low);
+    t.set(AMP_OP_LINEAR, low);
+    t.set(AMP_OP_CONV, low);
+    t.set(AMP_OP_BMM, low);
+    t.set(AMP_OP_ELEMENTWISE, AMP_KEEP);
+    return AmpPolicy { low: low, enabled: false, op_type: t, stack: Vec::new() };
+}
+
+/// Run op kind `op` in type `kind` (AMP_F32, the low type, or AMP_KEEP).
+pub fn amp_set_op(p: &mut AmpPolicy, op: i64, kind: i64) {
+    p.op_type.set(op, kind);
+}
+
+/// The type op kind `op` runs in now: its entry while autocast is
+/// enabled, AMP_KEEP (no cast) while it is not.
+pub fn amp_op_type(p: &AmpPolicy, op: i64) -> i64 {
+    if !p.enabled {
+        return AMP_KEEP;
+    }
+    return p.op_type.get(op);
+}
+
+/// x as op kind `op` takes it under the policy: rounded to the op's type
+/// (a low type rounds, f32 rounds to f32, which is exact for values
+/// already stored in f32 or lower), unchanged for AMP_KEEP or outside
+/// autocast.
+pub fn amp_cast_for(p: &AmpPolicy, op: i64, x: &Vec<f64>) -> Vec<f64> {
+    val kind: i64 = amp_op_type(p, op);
+    if kind == AMP_KEEP {
+        return x.clone();
+    }
+    return amp_round_vec(kind, x);
+}
+
+/// Open an autocast scope (`enabled` false opens one that turns it off,
+/// as `autocast(enabled=False)` nested inside another).
+pub fn amp_autocast_enter(p: &mut AmpPolicy, enabled: bool) {
+    p.stack.push(p.enabled);
+    p.enabled = enabled;
+}
+
+/// Close the innermost scope: autocast is as it was before it.
+pub fn amp_autocast_exit(p: &mut AmpPolicy) {
+    val n: i64 = p.stack.len();
+    if n == 0 {
+        panic("amp_autocast_exit: no open autocast scope");
+    }
+    p.enabled = p.stack.get(n - 1);
+    p.stack.pop();
+}
+
+/// Run `body` with autocast enabled and return what it returns; the scope
+/// closes after it (the library form of an `autocast { }` block).
+pub fn autocast(p: &mut AmpPolicy, body: fn(&AmpPolicy) -> f64) -> f64 {
+    amp_autocast_enter(p, true);
+    val r: f64 = body(p);
+    amp_autocast_exit(p);
+    return r;
+}
+
+// ─── Master weights ─────────────────────────────────────────────────────
+
+/// f32 master weights and their copy in the low type. The optimizer
+/// updates `master`; `low_bits` (the stored patterns) and `low` (their
+/// values, what the forward pass reads) are refreshed from it after each
+/// step.
+pub struct AmpMaster {
+    pub kind: i64,
+    pub master: Vec<f64>,
+    pub low_bits: Vec<i64>,
+    pub low: Vec<f64>,
+}
+
+/// Master weights from initial values (each rounded to f32), and the low
+/// copy in `kind`.
+pub fn amp_master_new(kind: i64, init: &Vec<f64>) -> AmpMaster {
+    var m: AmpMaster = AmpMaster { kind: kind, master: amp_round_vec(AMP_F32, init), low_bits: Vec::new(), low: Vec::new() };
+    amp_master_refresh(&mut m);
+    return m;
+}
+
+/// The low copy made again from the master weights.
+pub fn amp_master_refresh(m: &mut AmpMaster) {
+    var bits: Vec<i64> = Vec::new();
+    var vals: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < m.master.len() {
+        val b: i64 = amp_bits(m.kind, m.master.get(i));
+        bits.push(b);
+        vals.push(amp_value(m.kind, b));
+        i = i + 1;
+    }
+    m.low_bits = bits;
+    m.low = vals;
+}
+
+/// One optimizer step on the master weights with f32 gradients, each
+/// updated weight rounded to f32, then the low copy refreshed. (optim.fd
+/// keeps its moment buffers in f64: torch keeps them in f32, so a long
+/// run can differ in the last bits of a step.)
+pub fn amp_master_step(m: &mut AmpMaster, opt: &mut Optimizer, grads: &Vec<f64>) {
+    optim_step(opt, &mut m.master, grads);
+    var i: i64 = 0;
+    while i < m.master.len() {
+        m.master.set(i, amp_r32(m.master.get(i)));
+        i = i + 1;
+    }
+    amp_master_refresh(m);
+}
+
+// ─── Dynamic loss scaling (torch.amp.GradScaler) ────────────────────────
+
+/// torch.amp.GradScaler's state. `scale` is an f32 value; `growth_tracker`
+/// counts the steps since the last inf/NaN or growth; `found_inf` and
+/// `unscaled` belong to the step in progress.
+pub struct GradScaler {
+    pub enabled: bool,
+    pub scale: f64,
+    pub growth_factor: f64,
+    pub backoff_factor: f64,
+    pub growth_interval: i64,
+    pub growth_tracker: i64,
+    pub found_inf: bool,
+    pub unscaled: bool,
+    /// steps skipped for an inf or NaN gradient
+    pub skipped: i64,
+}
+
+/// torch's defaults: init_scale 65536, growth_factor 2, backoff_factor
+/// 0.5, growth_interval 2000.
+pub fn grad_scaler() -> GradScaler {
+    return grad_scaler_with(65536.0, 2.0, 0.5, 2000);
+}
+
+/// A scaler with its own constants (torch's argument checks: growth above
+/// 1, backoff below 1).
+pub fn grad_scaler_with(init_scale: f64, growth_factor: f64, backoff_factor: f64, growth_interval: i64) -> GradScaler {
+    if growth_factor <= 1.0 {
+        panic("grad_scaler: growth_factor must be > 1.0");
+    }
+    if backoff_factor >= 1.0 {
+        panic("grad_scaler: backoff_factor must be < 1.0");
+    }
+    if growth_interval <= 0 {
+        panic("grad_scaler: growth_interval must be positive");
+    }
+    return GradScaler {
+        enabled: true, scale: amp_r32(init_scale), growth_factor: growth_factor, backoff_factor: backoff_factor,
+        growth_interval: growth_interval, growth_tracker: 0, found_inf: false, unscaled: false, skipped: 0
+    };
+}
+
+/// The loss multiplied by the scale (in f32), what the backward pass
+/// starts from. A disabled scaler gives the loss.
+pub fn gs_scale_loss(s: &GradScaler, loss: f64) -> f64 {
+    if !s.enabled {
+        return loss;
+    }
+    return amp_r32(amp_r32(loss) * s.scale);
+}
+
+/// A gradient value multiplied by the scale (for a backward pass that
+/// starts from dL/dlogits instead of the loss).
+pub fn gs_scale_value(s: &GradScaler, g: f64) -> f64 {
+    if !s.enabled {
+        return g;
+    }
+    return amp_r32(amp_r32(g) * s.scale);
+}
+
+/// The gradients divided by the scale, in place, as torch's unscale_: each
+/// multiplied in f32 by the f32 reciprocal of the scale; found_inf set when
+/// any gradient (before the multiply) is an infinity or a NaN. Returns
+/// found_inf. A second call before gs_update panics, as torch's does.
+pub fn gs_unscale(s: &mut GradScaler, grads: &mut Vec<f64>) -> bool {
+    if !s.enabled {
+        return false;
+    }
+    if s.unscaled {
+        panic("gs_unscale: already called since the last update");
+    }
+    val inv: f64 = amp_r32(1.0 / s.scale);
+    var found: bool = false;
+    var i: i64 = 0;
+    while i < grads.len() {
+        val g: f64 = grads.get(i);
+        if !amp_is_finite(g) {
+            found = true;
+        }
+        grads.set(i, amp_r32(amp_r32(g) * inv));
+        i = i + 1;
+    }
+    s.found_inf = found;
+    s.unscaled = true;
+    return found;
+}
+
+/// torch's scaler.step: the gradients unscaled (a copy: `grads` are the
+/// scaled ones), then the step on the master weights unless an inf or NaN
+/// was found, in which case the step is skipped. Returns true when the
+/// step was taken.
+pub fn gs_step(s: &mut GradScaler, m: &mut AmpMaster, opt: &mut Optimizer, grads: &Vec<f64>) -> bool {
+    var g: Vec<f64> = grads.clone();
+    if s.enabled {
+        gs_unscale(s, &mut g);
+    }
+    if s.enabled && s.found_inf {
+        s.skipped = s.skipped + 1;
+        return false;
+    }
+    amp_master_step(m, opt, &g);
+    return true;
+}
+
+/// gs_step for gradients already unscaled with gs_unscale (after clipping
+/// them, say): the step, or nothing when found_inf.
+pub fn gs_step_unscaled(s: &mut GradScaler, m: &mut AmpMaster, opt: &mut Optimizer, grads: &Vec<f64>) -> bool {
+    if s.enabled && !s.unscaled {
+        panic("gs_step_unscaled: call gs_unscale first");
+    }
+    if s.enabled && s.found_inf {
+        s.skipped = s.skipped + 1;
+        return false;
+    }
+    amp_master_step(m, opt, grads);
+    return true;
+}
+
+/// torch's scaler.update (_amp_update_scale_): after an inf or NaN the
+/// scale is multiplied by backoff_factor and the tracker reset; else the
+/// tracker counts the step, and at growth_interval clean steps in a row
+/// the scale is multiplied by growth_factor (kept only when finite) and
+/// the tracker reset. Products in f32.
+pub fn gs_update(s: &mut GradScaler) {
+    if !s.enabled {
+        return;
+    }
+    if s.found_inf {
+        s.scale = amp_r32(s.scale * s.backoff_factor);
+        s.growth_tracker = 0;
+    } else {
+        val ok: i64 = s.growth_tracker + 1;
+        if ok == s.growth_interval {
+            val grown: f64 = amp_r32(s.scale * s.growth_factor);
+            if amp_is_finite(grown) {
+                s.scale = grown;
+            }
+            s.growth_tracker = 0;
+        } else {
+            s.growth_tracker = ok;
+        }
+    }
+    s.found_inf = false;
+    s.unscaled = false;
+}

@@ -142,7 +142,7 @@ Every message is explained on the [Compiler Errors](https://fid-lang.org/docs/er
 | **Checks that stay on** | Bounds, integer overflow and double frees panic in every build, not only in debug. |
 | **No macros** | `comptime` runs ordinary Fid code at compile time, with reflection over types. |
 | **No LLVM** | `fid emit` encodes machine code and writes Windows and Linux executables itself: no assembler, no linker, no C compiler. |
-| **Self-hosted** | About 379K lines of Fid compile themselves. The 3-stage release bootstrap checks they rebuild to byte-identical output (last reached Nov 30, for v0.8.8-unstable); a self-compile to C takes 44 s (Nov 27). |
+| **Self-hosted** | About 400K lines of Fid compile themselves (exact count: [counts.md](docs/reference/counts.md)). The 3-stage release bootstrap checks they rebuild to byte-identical output (last reached Nov 30, on the ~379K-line tree of v0.8.8-unstable); a self-compile to C takes 44 s (Nov 27). |
 
 ## Install
 

@@ -1,0 +1,133 @@
+// FC7 (docs/roadmap/compiler-roadmap.md): a closure call whose possible
+// functions are all made in the caller takes the union of their clobber
+// masks (compiler/nat_ir.fd ng_clo_set_id / ng_clo_set_mask), not every
+// register. Each call below has values live across it, in loops, so a
+// wrong (too narrow) mask shows as a wrong sum.
+// tests/nattools/fc7_closure_clobber_check.sh builds it natively (--nat,
+// aarch64-linux, x86_64-linux), compares with `fid run`, under
+// FID_VERIFY=1 too, and reads the `--stats` line "[cloclobber]".
+//
+// Expected output:
+// pick 0 = 1714
+// pick 1 = 1272
+// pick 2 = 3504
+// pick 3 = 1564
+// chain = 535
+// table = 4619
+// counter = 249
+// total = 13457
+
+fn apply(c: fn(i64) -> i64, v: i64) -> i64 {
+    var acc: i64 = 0;
+    var i: i64 = 0;
+    while i < 3 {
+        acc = acc + c(v + i);
+        i = i + 1;
+    }
+    return acc;
+}
+
+/// One of two closures, chosen at run time: both are made here, so the
+/// call's targets are those two. The closure also escapes to `apply`
+/// (closuredevirt cannot turn the local calls into direct ones).
+fn pick(k: i64, a: i64, b: i64) -> i64 {
+    var f: fn(i64) -> i64 = fn(y: i64) -> i64 { y + a };
+    if k % 2 == 0 {
+        f = fn(y: i64) -> i64 { y * b };
+    }
+    var s: i64 = 0;
+    var t: i64 = k * 3;
+    var u: i64 = k + 11;
+    var i: i64 = 0;
+    while i < 40 {
+        s = s + f(i) + t - u;
+        t = t + 1;
+        u = u ^ i;
+        i = i + 1;
+    }
+    return s + apply(f, k);
+}
+
+/// Three closures made in a loop, each called while the others' values
+/// are live.
+fn chain(n: i64) -> i64 {
+    var base: i64 = 7;
+    var inc = fn(y: i64) -> i64 { y + 1 };
+    var dbl = fn(y: i64) -> i64 { y * 2 };
+    var mix = fn(y: i64) -> i64 { (y ^ base) + 3 };
+    var acc: i64 = 0;
+    var keep1: i64 = n;
+    var keep2: i64 = n * 5;
+    var i: i64 = 0;
+    while i < n {
+        var a: i64 = inc(i);
+        var b: i64 = dbl(a + keep1);
+        var c: i64 = mix(b - keep2);
+        acc = acc + a + b + c + keep1 - keep2;
+        keep1 = keep1 + 2;
+        keep2 = keep2 - 1;
+        i = i + 1;
+    }
+    return acc + apply(inc, 1) + apply(dbl, 2) + apply(mix, 3);
+}
+
+/// Closures without captures (a static environment each) chosen by index.
+fn table(n: i64) -> i64 {
+    var sq = fn(y: i64) -> i64 { y * y };
+    var neg = fn(y: i64) -> i64 { 0 - y };
+    var tri = fn(y: i64) -> i64 { y * 3 + 1 };
+    var acc: i64 = 0;
+    var live: i64 = 100;
+    var i: i64 = 0;
+    while i < n {
+        var g: fn(i64) -> i64 = sq;
+        if i % 3 == 1 {
+            g = neg;
+        }
+        if i % 3 == 2 {
+            g = tri;
+        }
+        acc = acc + g(i) + live;
+        live = live - 3;
+        i = i + 1;
+    }
+    return acc + apply(sq, 2);
+}
+
+/// A closure that changes its captured counter, called in a loop.
+fn counter(n: i64) -> i64 {
+    var count: i64 = 0;
+    val bump = fn(x: i64) -> i64 {
+        count = count + x;
+        return count;
+    };
+    var acc: i64 = 0;
+    var other: i64 = 1;
+    var i: i64 = 0;
+    while i < n {
+        acc = acc + bump(i) - other;
+        other = other + 1;
+        i = i + 1;
+    }
+    return acc + apply(bump, 0);
+}
+
+fn main() -> i64 {
+    var total: i64 = 0;
+    var k: i64 = 0;
+    while k < 4 {
+        var p: i64 = pick(k, k + 5, k + 2);
+        println(f"pick {k} = {p}");
+        total = total + p;
+        k = k + 1;
+    }
+    val c: i64 = chain(12);
+    println(f"chain = {c}");
+    val t: i64 = table(30);
+    println(f"table = {t}");
+    val n: i64 = counter(10);
+    println(f"counter = {n}");
+    total = total + c + t + n;
+    println(f"total = {total}");
+    return 0;
+}

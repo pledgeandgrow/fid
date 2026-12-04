@@ -19,6 +19,11 @@
 #                  UBSan, and the threaded programs under ThreadSanitizer
 #   soak      I6   scripts/verify/soak_http.py: an HTTP service on a real
 #                  socket under wrk for 30 minutes, flat memory, no failure
+#   gates     FC17 scripts/nattools-gates.sh: every gate script of
+#                  tests/nattools a Linux host can run (the Linux images
+#                  under qemu-user, riscv64/aarch64 bare images under
+#                  qemu-system); tests/nattools/linux-skips.txt lists the
+#                  others and why
 #
 # The seed is the date, so each night tries new inputs and a finding is
 # reproduced with that seed alone (see each script's header). Findings are
@@ -195,5 +200,54 @@ jobs:
             build/soak-http/*.csv
             build/soak-http/*.txt
             build/soak-http/*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  gates:
+    # FC17: the machine layer's gate scripts (allocator, splitting,
+    # argument registers, relink, vectorizer, encoders, ...). Each gate's
+    # log is uploaded; the job fails when a gate fails or times out.
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      CC: zig cc
+      FID: release/fid-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: mold, qemu-user, qemu-system, gdb, clang
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold clang gdb-multiarch             qemu-user qemu-user-static qemu-system-arm qemu-system-misc binfmt-support
+      - name: Build the Rust bootstrap compiler
+        run: cargo build --release
+      - name: Build fid (one stage)
+        run: ./scripts/build-selfhost.sh
+      - name: FC17 gate scripts
+        env:
+          OUT: build/nattools-gates
+          GATE_TIMEOUT: "1800"
+        run: |
+          set -o pipefail
+          bash scripts/nattools-gates.sh "$FID" | tee build/nattools-gates.txt
+      - name: Summary
+        if: always()
+        run: |
+          [ -f build/nattools-gates.txt ] || exit 0
+          { echo '```'; cat build/nattools-gates.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Gate logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nattools-gates-${{ github.run_id }}
+          path: |
+            build/nattools-gates/
+            build/nattools-gates.txt
           if-no-files-found: ignore
           retention-days: 30

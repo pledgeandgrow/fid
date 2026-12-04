@@ -63,6 +63,7 @@ runs when no library is found, until the blocked kernel of AI15 exists.
 - [blas_sgemm](#blas_sgemm) (function)
 - [blas_fides_sgemm](#blas_fides_sgemm) (function)
 - [blas_dgemm](#blas_dgemm) (function)
+- [blas_fides_sgemm_packed_range](#blas_fides_sgemm_packed_range) (function)
 - [blas_fides_dgemm](#blas_fides_dgemm) (function)
 - [blas_sgemv](#blas_sgemv) (function)
 - [blas_dgemv](#blas_dgemv) (function)
@@ -238,6 +239,34 @@ pub fn blas_dgemm(m: i64, n: i64, k: i64, alpha: f64, a: Vec<f64>, b: Vec<f64>, 
 **Returns:** `Vec<f64>`
 
 *Defined at line 327*
+
+---
+
+## blas_fides_sgemm_packed_range
+
+AI63: blas_sgemm_packed_range in Fides alone (no library looked up, no
+FFI call): pure, so a `!Pure` caller (stdlib/llm.fd llm_forward_pure)
+can use it. The same results as the fallback of blas_sgemm_packed_range.
+
+```fides
+pub fn blas_fides_sgemm_packed_range(m: i64, n: i64, k: i64, alpha: f32, a: &Vec<f32>, b: &Vec<i64>, b_offset: i64, beta: f32, c: &Vec<f32>) -> Vec<f32> {
+```
+
+**Parameters:**
+
+- `m`: `i64`
+- `n`: `i64`
+- `k`: `i64`
+- `alpha`: `f32`
+- `a`: `&Vec<f32>`
+- `b`: `&Vec<i64>`: B's f32 values as bit patterns, two to a word
+- `b_offset`: `i64`: where B starts in `b`, in f32 values
+- `beta`: `f32`
+- `c`: `&Vec<f32>`
+
+**Returns:** `Vec<f32>`
+
+*Defined at line 374*
 
 ---
 

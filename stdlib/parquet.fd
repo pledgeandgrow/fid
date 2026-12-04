@@ -1,0 +1,1614 @@
+// Fides Parquet reader (aiml-roadmap AI36)
+//
+// Reads flat Apache Parquet files into columns and tensors, in pure Fides.
+// Bytes are kept as Vec<i64> of 0..255, as in stdlib/compress and
+// stdlib/zstd.
+//
+//   footer:     "PAR1" at both ends, the 4-byte little-endian length of the
+//               FileMetaData before the closing magic; FileMetaData,
+//               SchemaElement, RowGroup, ColumnChunk, ColumnMetaData and
+//               PageHeader read with a Thrift compact-protocol reader
+//               (zigzag varints, field-id deltas, lists, maps, structs;
+//               unknown fields skipped)
+//   pages:      DATA_PAGE (v1), DATA_PAGE_V2 and DICTIONARY_PAGE; index
+//               pages are skipped
+//   levels:     definition levels in the RLE / bit-packed hybrid, for
+//               optional flat columns (max definition level 1)
+//   encodings:  PLAIN for BOOLEAN, INT32, INT64, FLOAT, DOUBLE, BYTE_ARRAY
+//               and FIXED_LEN_BYTE_ARRAY; PLAIN_DICTIONARY / RLE_DICTIONARY
+//               indices; RLE for BOOLEAN
+//   codecs:     UNCOMPRESSED, SNAPPY (raw blocks, decoded here), GZIP
+//               (stdlib/compress), ZSTD (stdlib/zstd)
+//
+// Limits:
+//   - nested or repeated columns (lists, maps, structs) are listed but
+//     reading one is an error that names it; INT96 is an error;
+//   - DELTA_* and BYTE_STREAM_SPLIT encodings, and LZO / BROTLI / LZ4
+//     codecs, are errors that name what was found;
+//   - unsigned INT32 columns (UINT_8/16/32) read as their unsigned value;
+//     UINT_64 reads as the i64 of the same bits;
+//   - the whole file is held in memory. Malformed input never panics: every
+//     read is bounds-checked and the result carries ok == false and `err`.
+//
+// Usage:
+//   use parquet;
+//   val f: PqFile = pq_load("data.parquet");
+//   if !f.ok { println(f.err); }
+//   val c: i64 = pq_column_index(&f, "price");
+//   val v: PqValues = pq_read(&f, c);       // v.floats, v.nulls
+//   val prices: Vec<f64> = pq_read_f64(&f, c);
+//   val t: Tensor = pq_tensor(&f, c);       // 1-D, nulls are NaN
+
+module parquet;
+use vec;
+use fs;
+use compress;
+use zstd;
+
+// Physical types
+pub const PQ_BOOLEAN: i64 = 0;
+pub const PQ_INT32: i64 = 1;
+pub const PQ_INT64: i64 = 2;
+pub const PQ_INT96: i64 = 3;
+pub const PQ_FLOAT: i64 = 4;
+pub const PQ_DOUBLE: i64 = 5;
+pub const PQ_BYTE_ARRAY: i64 = 6;
+pub const PQ_FIXED_LEN_BYTE_ARRAY: i64 = 7;
+
+// Compression codecs
+pub const PQ_UNCOMPRESSED: i64 = 0;
+pub const PQ_SNAPPY: i64 = 1;
+pub const PQ_GZIP: i64 = 2;
+pub const PQ_ZSTD: i64 = 6;
+
+// Encodings
+const PQE_PLAIN: i64 = 0;
+const PQE_PLAIN_DICTIONARY: i64 = 2;
+const PQE_RLE: i64 = 3;
+const PQE_RLE_DICTIONARY: i64 = 8;
+
+// Page types
+const PQP_DATA: i64 = 0;
+const PQP_DICTIONARY: i64 = 2;
+const PQP_DATA_V2: i64 = 3;
+
+// Thrift compact types
+const TC_STOP: i64 = 0;
+const TC_TRUE: i64 = 1;
+const TC_FALSE: i64 = 2;
+const TC_BYTE: i64 = 3;
+const TC_I16: i64 = 4;
+const TC_I32: i64 = 5;
+const TC_I64: i64 = 6;
+const TC_DOUBLE: i64 = 7;
+const TC_BINARY: i64 = 8;
+const TC_LIST: i64 = 9;
+const TC_SET: i64 = 10;
+const TC_MAP: i64 = 11;
+const TC_STRUCT: i64 = 12;
+
+// ─── Thrift compact protocol ────────────────────────────────────────────
+
+// A cursor over Thrift compact bytes. `fid` / `ftype` describe the field
+// tc_field just read; `last` is the previous field id of the struct being
+// read (pushed on `stack` when a nested struct starts). `etype` is the
+// element type tc_list just read. `ok` turns false on malformed input and
+// stays false; `err` says why.
+struct TcPos {
+    pos: i64,
+    end: i64,
+    ok: bool,
+    err: str,
+    fid: i64,
+    ftype: i64,
+    last: i64,
+    stack: Vec<i64>,
+    etype: i64,
+}
+
+fn tc_new(pos: i64, end: i64) -> TcPos {
+    return TcPos {
+        pos: pos, end: end, ok: true, err: "", fid: 0, ftype: 0, last: 0, stack: Vec::new(), etype: 0
+    };
+}
+
+fn tc_fail(r: &mut TcPos, msg: str) {
+    if r.ok {
+        r.ok = false;
+        r.err = "thrift: " + msg + " at byte " + int_to_str(r.pos);
+    }
+    r.pos = r.end;
+}
+
+fn tc_byte(b: &Vec<i64>, r: &mut TcPos) -> i64 {
+    if !r.ok || r.pos >= r.end {
+        tc_fail(r, "truncated");
+        return 0;
+    }
+    val v: i64 = b.get(r.pos) & 255;
+    r.pos = r.pos + 1;
+    return v;
+}
+
+// An unsigned varint (at most 10 bytes).
+@wrapping
+fn tc_varint(b: &Vec<i64>, r: &mut TcPos) -> i64 {
+    var x: u64 = 0;
+    var shift: i64 = 0;
+    while r.ok && shift < 70 {
+        val c: i64 = tc_byte(b, r);
+        x = x | (((c & 127) as u64) << shift);
+        if c < 128 {
+            return x as i64;
+        }
+        shift = shift + 7;
+    }
+    tc_fail(r, "varint too long");
+    return 0;
+}
+
+// A zigzag varint: i16, i32 and i64 values.
+@wrapping
+fn tc_int(b: &Vec<i64>, r: &mut TcPos) -> i64 {
+    val u: u64 = tc_varint(b, r) as u64;
+    return ((u >> 1) as i64) ^ (0 - ((u & 1) as i64));
+}
+
+// A double: 8 bytes little-endian.
+@wrapping
+fn tc_double(b: &Vec<i64>, r: &mut TcPos) -> f64 {
+    var w: i64 = 0;
+    var i: i64 = 0;
+    while i < 8 {
+        w = w | (tc_byte(b, r) << (i * 8));
+        i = i + 1;
+    }
+    return p_f64_from_bits(w);
+}
+
+// The length of a binary / string, its bytes left at r.pos.
+fn tc_bin_len(b: &Vec<i64>, r: &mut TcPos) -> i64 {
+    val n: i64 = tc_varint(b, r);
+    if n < 0 || n > r.end - r.pos {
+        tc_fail(r, "binary length out of range");
+        return 0;
+    }
+    return n;
+}
+
+fn tc_string(b: &Vec<i64>, r: &mut TcPos) -> str {
+    val n: i64 = tc_bin_len(b, r);
+    if !r.ok {
+        return "";
+    }
+    val s: str = str_from_bytes(pq_slice(b, r.pos, r.pos + n));
+    r.pos = r.pos + n;
+    return s;
+}
+
+fn tc_struct_begin(r: &mut TcPos) {
+    r.stack.push(r.last);
+    r.last = 0;
+    if r.stack.len() > 64 {
+        tc_fail(r, "structs nested too deep");
+    }
+}
+
+fn tc_struct_end(r: &mut TcPos) {
+    if r.stack.len() > 0 {
+        r.last = r.stack.get(r.stack.len() - 1);
+        r.stack.pop();
+    }
+}
+
+// The next field header of the current struct: false at its STOP (or on
+// an error). Sets r.fid and r.ftype.
+fn tc_field(b: &Vec<i64>, r: &mut TcPos) -> bool {
+    val h: i64 = tc_byte(b, r);
+    if !r.ok || h == TC_STOP {
+        return false;
+    }
+    val delta: i64 = h >> 4;
+    r.ftype = h & 15;
+    if delta == 0 {
+        r.fid = tc_int(b, r);
+    } else {
+        r.fid = r.last + delta;
+    }
+    r.last = r.fid;
+    return r.ok;
+}
+
+// A list or set header: the element count; the element type in r.etype.
+fn tc_list(b: &Vec<i64>, r: &mut TcPos) -> i64 {
+    val h: i64 = tc_byte(b, r);
+    r.etype = h & 15;
+    var n: i64 = h >> 4;
+    if n == 15 {
+        n = tc_varint(b, r);
+    }
+    if n < 0 || n > r.end - r.pos {
+        tc_fail(r, "list size out of range");
+        return 0;
+    }
+    return n;
+}
+
+// An integer field of any width (a bool field reads as 1 / 0).
+fn tc_value_int(b: &Vec<i64>, r: &mut TcPos, t: i64) -> i64 {
+    if t == TC_TRUE {
+        return 1;
+    }
+    if t == TC_FALSE {
+        return 0;
+    }
+    if t == TC_BYTE {
+        return tc_byte(b, r);
+    }
+    if t == TC_I16 || t == TC_I32 || t == TC_I64 {
+        return tc_int(b, r);
+    }
+    tc_skip(b, r, t, false);
+    return 0;
+}
+
+// Skips one value of type t. `elem` is true for a list / map element: a
+// bool element takes one byte there, while a bool field is in its header.
+fn tc_skip(b: &Vec<i64>, r: &mut TcPos, t: i64, elem: bool) {
+    if !r.ok {
+        return;
+    }
+    if t == TC_TRUE || t == TC_FALSE {
+        if elem {
+            tc_byte(b, r);
+        }
+    } else if t == TC_BYTE {
+        tc_byte(b, r);
+    } else if t == TC_I16 || t == TC_I32 || t == TC_I64 {
+        tc_varint(b, r);
+    } else if t == TC_DOUBLE {
+        if r.pos + 8 > r.end {
+            tc_fail(r, "truncated double");
+        } else {
+            r.pos = r.pos + 8;
+        }
+    } else if t == TC_BINARY {
+        val n: i64 = tc_bin_len(b, r);
+        r.pos = r.pos + n;
+    } else if t == TC_LIST || t == TC_SET {
+        val n: i64 = tc_list(b, r);
+        val et: i64 = r.etype;
+        var i: i64 = 0;
+        while i < n && r.ok {
+            tc_skip(b, r, et, true);
+            i = i + 1;
+        }
+    } else if t == TC_MAP {
+        val n: i64 = tc_varint(b, r);
+        if n < 0 || n > r.end - r.pos {
+            tc_fail(r, "map size out of range");
+            return;
+        }
+        if n > 0 {
+            val kv: i64 = tc_byte(b, r);
+            var i: i64 = 0;
+            while i < n && r.ok {
+                tc_skip(b, r, kv >> 4, true);
+                tc_skip(b, r, kv & 15, true);
+                i = i + 1;
+            }
+        }
+    } else if t == TC_STRUCT {
+        tc_struct_begin(r);
+        while tc_field(b, r) {
+            tc_skip(b, r, r.ftype, false);
+        }
+        tc_struct_end(r);
+    } else {
+        tc_fail(r, "unknown type " + int_to_str(t));
+    }
+}
+
+// ─── Bytes ──────────────────────────────────────────────────────────────
+
+// b[from..to] as a new Vec (to clipped to the end of b).
+fn pq_slice(b: &Vec<i64>, from: i64, to: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var e: i64 = to;
+    if e > b.len() {
+        e = b.len();
+    }
+    var i: i64 = from;
+    if i < 0 {
+        i = 0;
+    }
+    while i < e {
+        out.push(b.get(i) & 255);
+        i = i + 1;
+    }
+    return out;
+}
+
+// n bytes little-endian at b[p] (unsigned; the caller checks bounds).
+@wrapping
+fn pq_le(b: &Vec<i64>, p: i64, n: i64) -> i64 {
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        v = v | ((b.get(p + i) & 255) << (i * 8));
+        i = i + 1;
+    }
+    return v;
+}
+
+// The f64 of an IEEE-754 binary32 word (exact: every f32 is an f64).
+@wrapping
+pub fn pq_f32_to_f64(w: i64) -> f64 {
+    val s: i64 = (w >> 31) & 1;
+    var e: i64 = (w >> 23) & 255;
+    var m: i64 = w & 0x7FFFFF;
+    if e == 255 {
+        return p_f64_from_bits((s << 63) | (0x7FF << 52) | (m << 29));
+    }
+    if e == 0 {
+        if m == 0 {
+            return p_f64_from_bits(s << 63);
+        }
+        e = 1;
+        while (m & 0x800000) == 0 {
+            m = m << 1;
+            e = e - 1;
+        }
+        m = m & 0x7FFFFF;
+    }
+    return p_f64_from_bits((s << 63) | ((e - 127 + 1023) << 52) | (m << 29));
+}
+
+// The number of bits needed for values 0..v.
+fn pq_bit_width(v: i64) -> i64 {
+    var w: i64 = 0;
+    while w < 63 && (v >> w) > 0 {
+        w = w + 1;
+    }
+    return w;
+}
+
+// ─── Snappy ─────────────────────────────────────────────────────────────
+
+/// A decompressed buffer: `ok` false and `err` set on malformed input.
+pub struct PqBuf {
+    pub ok: bool,
+    pub err: str,
+    pub bytes: Vec<i64>,
+}
+
+fn pq_buf_err(msg: str) -> PqBuf {
+    return PqBuf {
+        ok: false, err: msg, bytes: Vec::new()
+    };
+}
+
+/// Decompress one raw Snappy block (the format Parquet's SNAPPY codec
+/// uses, not the framed stream): a varint of the uncompressed length, then
+/// literals and copies with 1-, 2- or 4-byte offsets. At most `max_out`
+/// bytes.
+pub fn snappy_decompress(b: &Vec<i64>, max_out: i64) -> PqBuf {
+    var r: TcPos = tc_new(0, b.len());
+    val n: i64 = tc_varint(b, &mut r);
+    if !r.ok || n < 0 || n > max_out {
+        return pq_buf_err("snappy: bad uncompressed length");
+    }
+    var out: Vec<i64> = Vec::new();
+    var p: i64 = r.pos;
+    val end: i64 = b.len();
+    while p < end {
+        val tag: i64 = b.get(p) & 255;
+        p = p + 1;
+        val kind: i64 = tag & 3;
+        if kind == 0 {
+            var len: i64 = (tag >> 2) + 1;
+            if len > 60 {
+                val nb: i64 = len - 60;
+                if p + nb > end {
+                    return pq_buf_err("snappy: truncated literal length");
+                }
+                len = pq_le(b, p, nb) + 1;
+                p = p + nb;
+            }
+            if len > end - p || out.len() + len > n {
+                return pq_buf_err("snappy: literal out of range");
+            }
+            var i: i64 = 0;
+            while i < len {
+                out.push(b.get(p + i) & 255);
+                i = i + 1;
+            }
+            p = p + len;
+        } else {
+            var len: i64 = 0;
+            var off: i64 = 0;
+            if kind == 1 {
+                if p + 1 > end {
+                    return pq_buf_err("snappy: truncated copy");
+                }
+                len = ((tag >> 2) & 7) + 4;
+                off = ((tag >> 5) << 8) | (b.get(p) & 255);
+                p = p + 1;
+            } else if kind == 2 {
+                if p + 2 > end {
+                    return pq_buf_err("snappy: truncated copy");
+                }
+                len = (tag >> 2) + 1;
+                off = pq_le(b, p, 2);
+                p = p + 2;
+            } else {
+                if p + 4 > end {
+                    return pq_buf_err("snappy: truncated copy");
+                }
+                len = (tag >> 2) + 1;
+                off = pq_le(b, p, 4);
+                p = p + 4;
+            }
+            if off <= 0 || off > out.len() || out.len() + len > n {
+                return pq_buf_err("snappy: copy out of range");
+            }
+            val from: i64 = out.len() - off;
+            var i: i64 = 0;
+            while i < len {
+                out.push(out.get(from + i));
+                i = i + 1;
+            }
+        }
+    }
+    if out.len() != n {
+        return pq_buf_err("snappy: " + int_to_str(out.len()) + " bytes, header says " + int_to_str(n));
+    }
+    return PqBuf {
+        ok: true, err: "", bytes: out
+    };
+}
+
+// A page body decompressed with the column's codec; its size must be
+// `size` (the page header's uncompressed_page_size).
+fn pq_decompress(codec: i64, body: &Vec<i64>, size: i64) -> PqBuf {
+    var res: PqBuf = pq_buf_err("");
+    if codec == PQ_UNCOMPRESSED {
+        res = PqBuf {
+            ok: true, err: "", bytes: pq_slice(body, 0, body.len())
+        };
+    } else if codec == PQ_SNAPPY {
+        res = snappy_decompress(body, size);
+    } else if codec == PQ_GZIP {
+        val g: Vec<i64> = gzip_decompress(pq_slice(body, 0, body.len()));
+        if g.len() == 0 && size > 0 {
+            return pq_buf_err("gzip: malformed page");
+        }
+        res = PqBuf {
+            ok: true, err: "", bytes: g
+        };
+    } else if codec == PQ_ZSTD {
+        val z: ZstdResult = zstd_decode_limit(pq_slice(body, 0, body.len()), size + 1);
+        if !z.ok {
+            return pq_buf_err("zstd: " + z.error);
+        }
+        res = PqBuf {
+            ok: true, err: "", bytes: z.bytes
+        };
+    } else {
+        return pq_buf_err("codec " + pq_codec_name(codec) + " not supported");
+    }
+    if res.ok && res.bytes.len() != size {
+        return pq_buf_err(pq_codec_name(codec) + ": page is " + int_to_str(res.bytes.len()) + " bytes, header says " + int_to_str(size));
+    }
+    return res;
+}
+
+/// The name of a compression codec number.
+pub fn pq_codec_name(codec: i64) -> str {
+    if codec == 0 {
+        return "UNCOMPRESSED";
+    }
+    if codec == 1 {
+        return "SNAPPY";
+    }
+    if codec == 2 {
+        return "GZIP";
+    }
+    if codec == 3 {
+        return "LZO";
+    }
+    if codec == 4 {
+        return "BROTLI";
+    }
+    if codec == 5 {
+        return "LZ4";
+    }
+    if codec == 6 {
+        return "ZSTD";
+    }
+    if codec == 7 {
+        return "LZ4_RAW";
+    }
+    return "codec#" + int_to_str(codec);
+}
+
+/// The name of an encoding number.
+pub fn pq_encoding_name(e: i64) -> str {
+    if e == 0 {
+        return "PLAIN";
+    }
+    if e == 2 {
+        return "PLAIN_DICTIONARY";
+    }
+    if e == 3 {
+        return "RLE";
+    }
+    if e == 4 {
+        return "BIT_PACKED";
+    }
+    if e == 5 {
+        return "DELTA_BINARY_PACKED";
+    }
+    if e == 6 {
+        return "DELTA_LENGTH_BYTE_ARRAY";
+    }
+    if e == 7 {
+        return "DELTA_BYTE_ARRAY";
+    }
+    if e == 8 {
+        return "RLE_DICTIONARY";
+    }
+    if e == 9 {
+        return "BYTE_STREAM_SPLIT";
+    }
+    return "encoding#" + int_to_str(e);
+}
+
+/// The name of a physical type number.
+pub fn pq_type_name(t: i64) -> str {
+    if t == PQ_BOOLEAN {
+        return "BOOLEAN";
+    }
+    if t == PQ_INT32 {
+        return "INT32";
+    }
+    if t == PQ_INT64 {
+        return "INT64";
+    }
+    if t == PQ_INT96 {
+        return "INT96";
+    }
+    if t == PQ_FLOAT {
+        return "FLOAT";
+    }
+    if t == PQ_DOUBLE {
+        return "DOUBLE";
+    }
+    if t == PQ_BYTE_ARRAY {
+        return "BYTE_ARRAY";
+    }
+    if t == PQ_FIXED_LEN_BYTE_ARRAY {
+        return "FIXED_LEN_BYTE_ARRAY";
+    }
+    return "type#" + int_to_str(t);
+}
+
+// ─── RLE / bit-packed hybrid ────────────────────────────────────────────
+
+// Decodes `count` values of `width` bits from b[start..end] into out.
+// Returns the offset after the last run read, or -1 on malformed input.
+fn pq_rle(b: &Vec<i64>, start: i64, end: i64, width: i64, count: i64, out: &mut Vec<i64>) -> i64 {
+    if width < 0 || width > 32 {
+        return -1;
+    }
+    var r: TcPos = tc_new(start, end);
+    var got: i64 = 0;
+    val vbytes: i64 = (width + 7) / 8;
+    while got < count {
+        if r.pos >= end {
+            return -1;
+        }
+        val h: i64 = tc_varint(b, &mut r);
+        if !r.ok {
+            return -1;
+        }
+        if (h & 1) == 0 {
+            val run: i64 = h >> 1;
+            if r.pos + vbytes > end {
+                return -1;
+            }
+            val v: i64 = pq_le(b, r.pos, vbytes);
+            r.pos = r.pos + vbytes;
+            var take: i64 = run;
+            if take > count - got {
+                take = count - got;
+            }
+            var i: i64 = 0;
+            while i < take {
+                out.push(v);
+                i = i + 1;
+            }
+            got = got + take;
+            if run == 0 && vbytes == 0 {
+                return -1;
+            }
+        } else {
+            val groups: i64 = h >> 1;
+            if groups == 0 {
+                return -1;
+            }
+            var take: i64 = groups * 8;
+            if take > count - got {
+                take = count - got;
+            }
+            val need: i64 = (take * width + 7) / 8;
+            if r.pos + need > end {
+                return -1;
+            }
+            val mask: i64 = (1 << width) - 1;
+            var acc: i64 = 0;
+            var bits: i64 = 0;
+            var p: i64 = r.pos;
+            var i: i64 = 0;
+            while i < take {
+                while bits < width {
+                    acc = acc | ((b.get(p) & 255) << bits);
+                    p = p + 1;
+                    bits = bits + 8;
+                }
+                out.push(acc & mask);
+                acc = acc >> width;
+                bits = bits - width;
+                i = i + 1;
+            }
+            var next: i64 = r.pos + groups * width;
+            if next > end {
+                next = end;
+            }
+            r.pos = next;
+            got = got + take;
+        }
+    }
+    return r.pos;
+}
+
+// ─── Metadata ───────────────────────────────────────────────────────────
+
+/// A leaf column of the schema. `name` is the dotted path from the root;
+/// `ptype` the physical type (PQ_*), `type_length` the width of a
+/// FIXED_LEN_BYTE_ARRAY; `converted` the ConvertedType number (-1 when
+/// absent: 0 UTF8, 11..14 UINT_8..UINT_64, 15..18 INT_8..INT_64, ...).
+/// `nested` is true for a column inside a group or a repeated column
+/// (listed, not readable).
+pub struct PqColumn {
+    pub name: str,
+    pub ptype: i64,
+    pub type_length: i64,
+    pub converted: i64,
+    pub optional: bool,
+    pub max_def: i64,
+    pub max_rep: i64,
+    pub nested: bool,
+}
+
+// One SchemaElement as read.
+struct PqEl {
+    name: str,
+    ptype: i64,
+    tlen: i64,
+    rep: i64,
+    nchild: i64,
+    conv: i64,
+}
+
+// One column chunk of a row group.
+struct PqChunk {
+    codec: i64,
+    num_values: i64,
+    data_off: i64,
+    dict_off: i64,
+    comp_size: i64,
+    ptype: i64,
+}
+
+/// An opened Parquet file. `ok` false and `err` set when the footer is
+/// malformed. `columns` are the leaf columns in file order; `num_rows` the
+/// total over the row groups.
+pub struct PqFile {
+    pub ok: bool,
+    pub err: str,
+    pub bytes: Vec<i64>,
+    pub num_rows: i64,
+    pub version: i64,
+    pub created_by: str,
+    pub columns: Vec<PqColumn>,
+    pub row_groups: i64,
+    rg_rows: Vec<i64>,
+    chunks: Vec<PqChunk>,
+}
+
+fn pq_file_err(msg: str) -> PqFile {
+    return PqFile {
+        ok: false, err: msg, bytes: Vec::new(), num_rows: 0, version: 0, created_by: "", columns: Vec::new(), row_groups: 0, rg_rows: Vec::new(), chunks: Vec::new()
+    };
+}
+
+fn pq_read_el(b: &Vec<i64>, r: &mut TcPos) -> PqEl {
+    var el: PqEl = PqEl {
+        name: "", ptype: -1, tlen: 0, rep: 0, nchild: 0, conv: -1
+    };
+    tc_struct_begin(r);
+    while tc_field(b, r) {
+        val t: i64 = r.ftype;
+        if r.fid == 1 {
+            el.ptype = tc_value_int(b, r, t);
+        } else if r.fid == 2 {
+            el.tlen = tc_value_int(b, r, t);
+        } else if r.fid == 3 {
+            el.rep = tc_value_int(b, r, t);
+        } else if r.fid == 4 && t == TC_BINARY {
+            el.name = tc_string(b, r);
+        } else if r.fid == 5 {
+            el.nchild = tc_value_int(b, r, t);
+        } else if r.fid == 6 {
+            el.conv = tc_value_int(b, r, t);
+        } else {
+            tc_skip(b, r, t, false);
+        }
+    }
+    tc_struct_end(r);
+    return el;
+}
+
+fn pq_read_meta(b: &Vec<i64>, r: &mut TcPos, ch: &mut PqChunk) {
+    tc_struct_begin(r);
+    while tc_field(b, r) {
+        val t: i64 = r.ftype;
+        if r.fid == 1 {
+            ch.ptype = tc_value_int(b, r, t);
+        } else if r.fid == 4 {
+            ch.codec = tc_value_int(b, r, t);
+        } else if r.fid == 5 {
+            ch.num_values = tc_value_int(b, r, t);
+        } else if r.fid == 7 {
+            ch.comp_size = tc_value_int(b, r, t);
+        } else if r.fid == 9 {
+            ch.data_off = tc_value_int(b, r, t);
+        } else if r.fid == 11 {
+            ch.dict_off = tc_value_int(b, r, t);
+        } else {
+            tc_skip(b, r, t, false);
+        }
+    }
+    tc_struct_end(r);
+}
+
+fn pq_read_chunk_meta(b: &Vec<i64>, r: &mut TcPos) -> PqChunk {
+    var ch: PqChunk = PqChunk {
+        codec: 0, num_values: 0, data_off: -1, dict_off: -1, comp_size: 0, ptype: -1
+    };
+    var external: bool = false;
+    tc_struct_begin(r);
+    while tc_field(b, r) {
+        val t: i64 = r.ftype;
+        if r.fid == 1 && t == TC_BINARY {
+            val path: str = tc_string(b, r);
+            if str_len(path) > 0 {
+                external = true;
+            }
+        } else if r.fid == 3 && t == TC_STRUCT {
+            pq_read_meta(b, r, &mut ch);
+        } else {
+            tc_skip(b, r, t, false);
+        }
+    }
+    tc_struct_end(r);
+    if external {
+        ch.data_off = -2;
+    }
+    return ch;
+}
+
+// One RowGroup: its chunks appended to `chunks`; returns its row count.
+fn pq_read_row_group(b: &Vec<i64>, r: &mut TcPos, chunks: &mut Vec<PqChunk>) -> i64 {
+    var rows: i64 = 0;
+    tc_struct_begin(r);
+    while tc_field(b, r) {
+        val t: i64 = r.ftype;
+        if r.fid == 1 && t == TC_LIST {
+            val n: i64 = tc_list(b, r);
+            var i: i64 = 0;
+            while i < n && r.ok {
+                chunks.push(pq_read_chunk_meta(b, r));
+                i = i + 1;
+            }
+        } else if r.fid == 3 {
+            rows = tc_value_int(b, r, t);
+        } else {
+            tc_skip(b, r, t, false);
+        }
+    }
+    tc_struct_end(r);
+    return rows;
+}
+
+// The leaves under schema element `idx` appended to cols; returns the index
+// of the element after its subtree, or -1 when the tree is malformed.
+fn pq_walk(els: &Vec<PqEl>, idx: i64, def: i64, rep: i64, prefix: str, nested: bool, cols: &mut Vec<PqColumn>) -> i64 {
+    if idx < 0 || idx >= els.len() {
+        return -1;
+    }
+    val el: PqEl = els.get(idx);
+    var d: i64 = def;
+    var rp: i64 = rep;
+    if el.rep == 1 || el.rep == 2 {
+        d = d + 1;
+    }
+    if el.rep == 2 {
+        rp = rp + 1;
+    }
+    var name: str = el.name;
+    if str_len(prefix) > 0 {
+        name = prefix + "." + el.name;
+    }
+    if el.nchild > 0 {
+        var next: i64 = idx + 1;
+        var c: i64 = 0;
+        while c < el.nchild && next >= 0 {
+            next = pq_walk(els, next, d, rp, name, true, cols);
+            c = c + 1;
+        }
+        return next;
+    }
+    cols.push(PqColumn {
+        name: name, ptype: el.ptype, type_length: el.tlen, converted: el.conv, optional: el.rep == 1, max_def: d, max_rep: rp, nested: nested || el.rep == 2
+    });
+    return idx + 1;
+}
+
+/// Opens a Parquet file held in memory. See PqFile.
+pub fn pq_open(bytes: Vec<i64>) -> PqFile {
+    val n: i64 = bytes.len();
+    if n < 12 {
+        return pq_file_err("parquet: file too short (" + int_to_str(n) + " bytes)");
+    }
+    if pq_le(&bytes, 0, 4) != 0x31524150 || pq_le(&bytes, n - 4, 4) != 0x31524150 {
+        return pq_file_err("parquet: no PAR1 magic");
+    }
+    val mlen: i64 = pq_le(&bytes, n - 8, 4);
+    if mlen <= 0 || mlen > n - 12 {
+        return pq_file_err("parquet: footer length " + int_to_str(mlen) + " out of range");
+    }
+    var r: TcPos = tc_new(n - 8 - mlen, n - 8);
+    var els: Vec<PqEl> = Vec::new();
+    var chunks: Vec<PqChunk> = Vec::new();
+    var rg_rows: Vec<i64> = Vec::new();
+    var version: i64 = 0;
+    var num_rows: i64 = 0;
+    var created: str = "";
+    tc_struct_begin(&mut r);
+    while tc_field(&bytes, &mut r) {
+        val t: i64 = r.ftype;
+        if r.fid == 1 {
+            version = tc_value_int(&bytes, &mut r, t);
+        } else if r.fid == 2 && t == TC_LIST {
+            val k: i64 = tc_list(&bytes, &mut r);
+            var i: i64 = 0;
+            while i < k && r.ok {
+                els.push(pq_read_el(&bytes, &mut r));
+                i = i + 1;
+            }
+        } else if r.fid == 3 {
+            num_rows = tc_value_int(&bytes, &mut r, t);
+        } else if r.fid == 4 && t == TC_LIST {
+            val k: i64 = tc_list(&bytes, &mut r);
+            var i: i64 = 0;
+            while i < k && r.ok {
+                rg_rows.push(pq_read_row_group(&bytes, &mut r, &mut chunks));
+                i = i + 1;
+            }
+        } else if r.fid == 6 && t == TC_BINARY {
+            created = tc_string(&bytes, &mut r);
+        } else {
+            tc_skip(&bytes, &mut r, t, false);
+        }
+    }
+    if !r.ok {
+        return pq_file_err("parquet: footer: " + r.err);
+    }
+    if els.len() == 0 {
+        return pq_file_err("parquet: empty schema");
+    }
+    var cols: Vec<PqColumn> = Vec::new();
+    val root: PqEl = els.get(0);
+    var next: i64 = 1;
+    var c: i64 = 0;
+    while c < root.nchild && next >= 0 {
+        next = pq_walk(&els, next, 0, 0, "", false, &mut cols);
+        c = c + 1;
+    }
+    if next != els.len() {
+        return pq_file_err("parquet: malformed schema tree");
+    }
+    if chunks.len() != rg_rows.len() * cols.len() {
+        return pq_file_err("parquet: " + int_to_str(chunks.len()) + " column chunks for " + int_to_str(rg_rows.len()) + " row groups of " + int_to_str(cols.len()) + " columns");
+    }
+    val ngroups: i64 = rg_rows.len();
+    return PqFile {
+        ok: true, err: "", bytes: bytes, num_rows: num_rows, version: version, created_by: created, columns: cols, row_groups: ngroups, rg_rows: rg_rows, chunks: chunks
+    };
+}
+
+/// Reads and opens a Parquet file (ok false when it cannot be read).
+pub fn pq_load(path: str) -> PqFile {
+    val b: Vec<i64> = fs_read_bytes(path);
+    if b.len() == 0 {
+        return pq_file_err("parquet: cannot read " + path);
+    }
+    return pq_open(b);
+}
+
+/// The number of leaf columns.
+pub fn pq_column_count(f: &PqFile) -> i64 {
+    return f.columns.len();
+}
+
+/// The index of the column named `name` (its dotted path), or -1.
+pub fn pq_column_index(f: &PqFile, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < f.columns.len() {
+        if str_equal(f.columns.get(i).name, name) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The name of column i.
+pub fn pq_column_name(f: &PqFile, i: i64) -> str {
+    if i < 0 || i >= f.columns.len() {
+        return "";
+    }
+    return f.columns.get(i).name;
+}
+
+/// The type of column i as text: the physical type, then "/UTF8" for a
+/// string column, "/UINT_32" etc. for a converted integer type, and
+/// " optional" when it has nulls allowed. E.g. "BYTE_ARRAY/UTF8 optional".
+pub fn pq_column_type(f: &PqFile, i: i64) -> str {
+    if i < 0 || i >= f.columns.len() {
+        return "";
+    }
+    val c: PqColumn = f.columns.get(i);
+    var s: str = pq_type_name(c.ptype);
+    if c.converted == 0 {
+        s = s + "/UTF8";
+    } else if c.converted >= 11 && c.converted <= 14 {
+        s = s + "/UINT_" + int_to_str(8 << (c.converted - 11));
+    } else if c.converted >= 15 && c.converted <= 18 {
+        s = s + "/INT_" + int_to_str(8 << (c.converted - 15));
+    }
+    if c.optional {
+        s = s + " optional";
+    }
+    if c.nested {
+        s = s + " nested";
+    }
+    return s;
+}
+
+// ─── Values ─────────────────────────────────────────────────────────────
+
+/// The values of one column, one entry per row in every Vec that its kind
+/// fills: `ints` for BOOLEAN (0 / 1), INT32 and INT64; `floats` for FLOAT
+/// and DOUBLE; `strs` for BYTE_ARRAY and FIXED_LEN_BYTE_ARRAY (bytes as
+/// they are). `nulls` has one entry per row, true for a null (whose value
+/// is 0, 0.0 or ""). `ok` false and `err` set on malformed data.
+pub struct PqValues {
+    pub ok: bool,
+    pub err: str,
+    pub ptype: i64,
+    pub n: i64,
+    pub nulls: Vec<bool>,
+    pub ints: Vec<i64>,
+    pub floats: Vec<f64>,
+    pub strs: Vec<str>,
+}
+
+fn pq_values_new(ptype: i64) -> PqValues {
+    return PqValues {
+        ok: true, err: "", ptype: ptype, n: 0, nulls: Vec::new(), ints: Vec::new(), floats: Vec::new(), strs: Vec::new()
+    };
+}
+
+fn pq_values_err(ptype: i64, msg: str) -> PqValues {
+    var v: PqValues = pq_values_new(ptype);
+    v.ok = false;
+    v.err = msg;
+    return v;
+}
+
+// 0 for values kept in ints, 1 floats, 2 strs.
+fn pq_kind(ptype: i64) -> i64 {
+    if ptype == PQ_FLOAT || ptype == PQ_DOUBLE {
+        return 1;
+    }
+    if ptype == PQ_BYTE_ARRAY || ptype == PQ_FIXED_LEN_BYTE_ARRAY {
+        return 2;
+    }
+    return 0;
+}
+
+fn pq_set_err(v: &mut PqValues, msg: str) {
+    if v.ok {
+        v.ok = false;
+        v.err = msg;
+    }
+}
+
+// Appends value j of src (same kind) to dst.
+fn pq_push_from(dst: &mut PqValues, src: &PqValues, j: i64) {
+    val k: i64 = pq_kind(dst.ptype);
+    if k == 0 {
+        dst.ints.push(src.ints.get(j));
+    } else if k == 1 {
+        dst.floats.push(src.floats.get(j));
+    } else {
+        dst.strs.push(src.strs.get(j));
+    }
+    dst.nulls.push(false);
+    dst.n = dst.n + 1;
+}
+
+fn pq_push_null(dst: &mut PqValues) {
+    val k: i64 = pq_kind(dst.ptype);
+    if k == 0 {
+        dst.ints.push(0);
+    } else if k == 1 {
+        dst.floats.push(0.0);
+    } else {
+        dst.strs.push("");
+    }
+    dst.nulls.push(true);
+    dst.n = dst.n + 1;
+}
+
+// k PLAIN values of column c from b[o..end] appended to dst. Returns the
+// offset after them, or -1 (dst.err set).
+@wrapping
+fn pq_plain(b: &Vec<i64>, o: i64, end: i64, k: i64, c: &PqColumn, dst: &mut PqValues) -> i64 {
+    val t: i64 = c.ptype;
+    var p: i64 = o;
+    var i: i64 = 0;
+    if t == PQ_BOOLEAN {
+        if o + (k + 7) / 8 > end {
+            pq_set_err(dst, "PLAIN BOOLEAN: page too short");
+            return -1;
+        }
+        while i < k {
+            dst.ints.push(((b.get(o + i / 8) & 255) >> (i % 8)) & 1);
+            dst.nulls.push(false);
+            i = i + 1;
+        }
+        dst.n = dst.n + k;
+        return o + (k + 7) / 8;
+    }
+    var w: i64 = 0;
+    if t == PQ_INT32 || t == PQ_FLOAT {
+        w = 4;
+    } else if t == PQ_INT64 || t == PQ_DOUBLE {
+        w = 8;
+    } else if t == PQ_FIXED_LEN_BYTE_ARRAY {
+        w = c.type_length;
+        if w < 0 {
+            pq_set_err(dst, "FIXED_LEN_BYTE_ARRAY: bad type_length");
+            return -1;
+        }
+    } else if t == PQ_BYTE_ARRAY {
+        w = -1;
+    } else {
+        pq_set_err(dst, "column '" + c.name + "': physical type " + pq_type_name(t) + " not supported");
+        return -1;
+    }
+    if w >= 0 && p + k * w > end {
+        pq_set_err(dst, "PLAIN " + pq_type_name(t) + ": page too short");
+        return -1;
+    }
+    val unsigned32: bool = c.converted >= 11 && c.converted <= 13;
+    while i < k {
+        if t == PQ_INT32 {
+            var v: i64 = pq_le(b, p, 4);
+            if !unsigned32 && v >= 2147483648 {
+                v = v - 4294967296;
+            }
+            dst.ints.push(v);
+        } else if t == PQ_INT64 {
+            dst.ints.push(pq_le(b, p, 8));
+        } else if t == PQ_FLOAT {
+            dst.floats.push(pq_f32_to_f64(pq_le(b, p, 4)));
+        } else if t == PQ_DOUBLE {
+            dst.floats.push(p_f64_from_bits(pq_le(b, p, 8)));
+        } else if t == PQ_FIXED_LEN_BYTE_ARRAY {
+            dst.strs.push(str_from_bytes(pq_slice(b, p, p + w)));
+        } else {
+            if p + 4 > end {
+                pq_set_err(dst, "PLAIN BYTE_ARRAY: page too short");
+                return -1;
+            }
+            val len: i64 = pq_le(b, p, 4);
+            if len > end - p - 4 {
+                pq_set_err(dst, "PLAIN BYTE_ARRAY: value runs past the page");
+                return -1;
+            }
+            dst.strs.push(str_from_bytes(pq_slice(b, p + 4, p + 4 + len)));
+            p = p + 4 + len;
+        }
+        if w >= 0 {
+            p = p + w;
+        }
+        dst.nulls.push(false);
+        i = i + 1;
+    }
+    dst.n = dst.n + k;
+    return p;
+}
+
+// The k non-null values of a data page from b[o..end], in `enc`, into vals.
+fn pq_page_values(b: &Vec<i64>, o: i64, end: i64, k: i64, enc: i64, c: &PqColumn, dict: &PqValues, have_dict: bool, vals: &mut PqValues) {
+    if enc == PQE_PLAIN {
+        pq_plain(b, o, end, k, c, vals);
+        return;
+    }
+    if enc == PQE_PLAIN_DICTIONARY || enc == PQE_RLE_DICTIONARY {
+        if !have_dict {
+            pq_set_err(vals, "column '" + c.name + "': dictionary-encoded page with no dictionary page");
+            return;
+        }
+        if k == 0 {
+            return;
+        }
+        if o >= end {
+            pq_set_err(vals, "dictionary indices: page too short");
+            return;
+        }
+        val width: i64 = b.get(o) & 255;
+        var idx: Vec<i64> = Vec::new();
+        if pq_rle(b, o + 1, end, width, k, &mut idx) < 0 {
+            pq_set_err(vals, "column '" + c.name + "': malformed dictionary indices");
+            return;
+        }
+        var i: i64 = 0;
+        while i < k {
+            val j: i64 = idx.get(i);
+            if j < 0 || j >= dict.n {
+                pq_set_err(vals, "dictionary index " + int_to_str(j) + " out of range (" + int_to_str(dict.n) + " entries)");
+                return;
+            }
+            pq_push_from(vals, dict, j);
+            i = i + 1;
+        }
+        return;
+    }
+    if enc == PQE_RLE && c.ptype == PQ_BOOLEAN {
+        if o + 4 > end {
+            pq_set_err(vals, "RLE BOOLEAN: page too short");
+            return;
+        }
+        val len: i64 = pq_le(b, o, 4);
+        if len > end - o - 4 {
+            pq_set_err(vals, "RLE BOOLEAN: length runs past the page");
+            return;
+        }
+        var bits: Vec<i64> = Vec::new();
+        if pq_rle(b, o + 4, o + 4 + len, 1, k, &mut bits) < 0 {
+            pq_set_err(vals, "RLE BOOLEAN: malformed runs");
+            return;
+        }
+        var i: i64 = 0;
+        while i < k {
+            vals.ints.push(bits.get(i));
+            vals.nulls.push(false);
+            i = i + 1;
+        }
+        vals.n = vals.n + k;
+        return;
+    }
+    pq_set_err(vals, "column '" + c.name + "': encoding " + pq_encoding_name(enc) + " not supported");
+}
+
+// Scatters the non-null `vals` over the page's `nv` rows into out: row i
+// is a value when its definition level is max_def (every row when the
+// column has no levels).
+fn pq_scatter(vals: &PqValues, defs: &Vec<i64>, has_defs: bool, max_def: i64, nv: i64, out: &mut PqValues) {
+    var j: i64 = 0;
+    var i: i64 = 0;
+    while i < nv {
+        if !has_defs || defs.get(i) == max_def {
+            if j >= vals.n {
+                pq_set_err(out, "page has fewer values than its definition levels say");
+                return;
+            }
+            pq_push_from(out, vals, j);
+            j = j + 1;
+        } else {
+            pq_push_null(out);
+        }
+        i = i + 1;
+    }
+}
+
+// The page header fields read.
+struct PqPage {
+    ptype: i64,
+    usize: i64,
+    csize: i64,
+    nv: i64,
+    enc: i64,
+    def_enc: i64,
+    nnulls: i64,
+    def_len: i64,
+    rep_len: i64,
+    compressed: bool,
+}
+
+fn pq_read_dph(b: &Vec<i64>, r: &mut TcPos, pg: &mut PqPage, v2: bool) {
+    tc_struct_begin(r);
+    while tc_field(b, r) {
+        val t: i64 = r.ftype;
+        val id: i64 = r.fid;
+        if id == 1 && t != TC_STRUCT {
+            pg.nv = tc_value_int(b, r, t);
+        } else if !v2 && id == 2 {
+            pg.enc = tc_value_int(b, r, t);
+        } else if !v2 && id == 3 {
+            pg.def_enc = tc_value_int(b, r, t);
+        } else if v2 && id == 2 {
+            pg.nnulls = tc_value_int(b, r, t);
+        } else if v2 && id == 4 {
+            pg.enc = tc_value_int(b, r, t);
+        } else if v2 && id == 5 {
+            pg.def_len = tc_value_int(b, r, t);
+        } else if v2 && id == 6 {
+            pg.rep_len = tc_value_int(b, r, t);
+        } else if v2 && id == 7 {
+            pg.compressed = tc_value_int(b, r, t) != 0;
+        } else {
+            tc_skip(b, r, t, false);
+        }
+    }
+    tc_struct_end(r);
+}
+
+fn pq_read_page_header(b: &Vec<i64>, r: &mut TcPos) -> PqPage {
+    var pg: PqPage = PqPage {
+        ptype: -1, usize: 0, csize: 0, nv: 0, enc: 0, def_enc: PQE_RLE, nnulls: 0, def_len: 0, rep_len: 0, compressed: true
+    };
+    tc_struct_begin(r);
+    while tc_field(b, r) {
+        val t: i64 = r.ftype;
+        val id: i64 = r.fid;
+        if id == 1 {
+            pg.ptype = tc_value_int(b, r, t);
+        } else if id == 2 {
+            pg.usize = tc_value_int(b, r, t);
+        } else if id == 3 {
+            pg.csize = tc_value_int(b, r, t);
+        } else if id == 5 && t == TC_STRUCT {
+            pq_read_dph(b, r, &mut pg, false);
+        } else if id == 7 && t == TC_STRUCT {
+            pq_read_dph(b, r, &mut pg, false);
+        } else if id == 8 && t == TC_STRUCT {
+            pq_read_dph(b, r, &mut pg, true);
+        } else {
+            tc_skip(b, r, t, false);
+        }
+    }
+    tc_struct_end(r);
+    return pg;
+}
+
+// Reads every page of one column chunk into out.
+fn pq_read_chunk(f: &PqFile, ch: &PqChunk, c: &PqColumn, out: &mut PqValues) {
+    val b: &Vec<i64> = &f.bytes;
+    if ch.data_off == -2 {
+        pq_set_err(out, "column '" + c.name + "': chunk stored in another file");
+        return;
+    }
+    var start: i64 = ch.data_off;
+    if ch.dict_off > 0 && ch.dict_off < start {
+        start = ch.dict_off;
+    }
+    val flen: i64 = b.len() - 8;
+    if start < 4 || start >= flen {
+        pq_set_err(out, "column '" + c.name + "': chunk offset " + int_to_str(start) + " out of range");
+        return;
+    }
+    var chunk_end: i64 = flen;
+    if ch.comp_size > 0 && start + ch.comp_size < flen {
+        chunk_end = start + ch.comp_size;
+    }
+    var dict: PqValues = pq_values_new(c.ptype);
+    var have_dict: bool = false;
+    var done: i64 = 0;
+    var pos: i64 = start;
+    while done < ch.num_values && pos < chunk_end && out.ok {
+        var r: TcPos = tc_new(pos, flen);
+        val pg: PqPage = pq_read_page_header(b, &mut r);
+        if !r.ok {
+            pq_set_err(out, "column '" + c.name + "': page header: " + r.err);
+            return;
+        }
+        val body_at: i64 = r.pos;
+        if pg.csize < 0 || pg.csize > flen - body_at || pg.usize < 0 {
+            pq_set_err(out, "column '" + c.name + "': page size out of range");
+            return;
+        }
+        pos = body_at + pg.csize;
+        if pg.ptype == PQP_DICTIONARY {
+            val body: Vec<i64> = pq_slice(b, body_at, body_at + pg.csize);
+            val page: PqBuf = pq_decompress(ch.codec, &body, pg.usize);
+            if !page.ok {
+                pq_set_err(out, "column '" + c.name + "': dictionary page: " + page.err);
+                return;
+            }
+            if pg.enc != PQE_PLAIN && pg.enc != PQE_PLAIN_DICTIONARY {
+                pq_set_err(out, "column '" + c.name + "': dictionary encoding " + pq_encoding_name(pg.enc) + " not supported");
+                return;
+            }
+            dict = pq_values_new(c.ptype);
+            pq_plain(&page.bytes, 0, page.bytes.len(), pg.nv, c, &mut dict);
+            if !dict.ok {
+                pq_set_err(out, "column '" + c.name + "': dictionary page: " + dict.err);
+                return;
+            }
+            have_dict = true;
+        } else if pg.ptype == PQP_DATA || pg.ptype == PQP_DATA_V2 {
+            var page: PqBuf = pq_buf_err("");
+            var o: i64 = 0;
+            var defs: Vec<i64> = Vec::new();
+            val nv: i64 = pg.nv;
+            if pg.ptype == PQP_DATA {
+                val body: Vec<i64> = pq_slice(b, body_at, body_at + pg.csize);
+                page = pq_decompress(ch.codec, &body, pg.usize);
+                if !page.ok {
+                    pq_set_err(out, "column '" + c.name + "': data page: " + page.err);
+                    return;
+                }
+                if c.max_def > 0 {
+                    if pg.def_enc != PQE_RLE {
+                        pq_set_err(out, "column '" + c.name + "': definition-level encoding " + pq_encoding_name(pg.def_enc) + " not supported");
+                        return;
+                    }
+                    if page.bytes.len() < 4 {
+                        pq_set_err(out, "column '" + c.name + "': page too short for its levels");
+                        return;
+                    }
+                    val dl: i64 = pq_le(&page.bytes, 0, 4);
+                    if dl > page.bytes.len() - 4 {
+                        pq_set_err(out, "column '" + c.name + "': definition levels run past the page");
+                        return;
+                    }
+                    if pq_rle(&page.bytes, 4, 4 + dl, pq_bit_width(c.max_def), nv, &mut defs) < 0 {
+                        pq_set_err(out, "column '" + c.name + "': malformed definition levels");
+                        return;
+                    }
+                    o = 4 + dl;
+                }
+            } else {
+                // V2: levels first, never compressed, lengths in the header.
+                val lv: i64 = pg.rep_len + pg.def_len;
+                if pg.rep_len < 0 || pg.def_len < 0 || lv > pg.csize || lv > pg.usize {
+                    pq_set_err(out, "column '" + c.name + "': V2 level lengths out of range");
+                    return;
+                }
+                val levels: Vec<i64> = pq_slice(b, body_at, body_at + lv);
+                val rest: Vec<i64> = pq_slice(b, body_at + lv, body_at + pg.csize);
+                var vb: PqBuf = pq_buf_err("");
+                if pg.compressed {
+                    vb = pq_decompress(ch.codec, &rest, pg.usize - lv);
+                } else {
+                    vb = pq_decompress(PQ_UNCOMPRESSED, &rest, pg.usize - lv);
+                }
+                if !vb.ok {
+                    pq_set_err(out, "column '" + c.name + "': data page v2: " + vb.err);
+                    return;
+                }
+                var all: Vec<i64> = levels;
+                all.extend(vb.bytes);
+                page = PqBuf {
+                    ok: true, err: "", bytes: all
+                };
+                if c.max_def > 0 {
+                    if pq_rle(&page.bytes, pg.rep_len, lv, pq_bit_width(c.max_def), nv, &mut defs) < 0 {
+                        pq_set_err(out, "column '" + c.name + "': malformed definition levels");
+                        return;
+                    }
+                }
+                o = lv;
+            }
+            var k: i64 = nv;
+            if c.max_def > 0 {
+                k = 0;
+                var i: i64 = 0;
+                while i < nv {
+                    if defs.get(i) == c.max_def {
+                        k = k + 1;
+                    }
+                    i = i + 1;
+                }
+            }
+            var vals: PqValues = pq_values_new(c.ptype);
+            pq_page_values(&page.bytes, o, page.bytes.len(), k, pg.enc, c, &dict, have_dict, &mut vals);
+            if !vals.ok {
+                pq_set_err(out, vals.err);
+                return;
+            }
+            pq_scatter(&vals, &defs, c.max_def > 0, c.max_def, nv, out);
+            done = done + nv;
+        }
+    }
+    if out.ok && done < ch.num_values {
+        pq_set_err(out, "column '" + c.name + "': chunk ended after " + int_to_str(done) + " of " + int_to_str(ch.num_values) + " values");
+    }
+}
+
+/// Reads column `col` over every row group. See PqValues.
+pub fn pq_read(f: &PqFile, col: i64) -> PqValues {
+    if !f.ok {
+        return pq_values_err(-1, f.err);
+    }
+    if col < 0 || col >= f.columns.len() {
+        return pq_values_err(-1, "parquet: no column " + int_to_str(col));
+    }
+    val c: PqColumn = f.columns.get(col);
+    if c.nested || c.max_rep > 0 || c.max_def > 1 {
+        return pq_values_err(c.ptype, "parquet: column '" + c.name + "' is nested or repeated (not supported)");
+    }
+    if c.ptype == PQ_INT96 {
+        return pq_values_err(c.ptype, "parquet: column '" + c.name + "' is INT96 (not supported)");
+    }
+    var out: PqValues = pq_values_new(c.ptype);
+    val ncols: i64 = f.columns.len();
+    var g: i64 = 0;
+    while g < f.row_groups && out.ok {
+        val ch: PqChunk = f.chunks.get(g * ncols + col);
+        if ch.ptype != c.ptype {
+            pq_set_err(&mut out, "column '" + c.name + "': chunk type " + pq_type_name(ch.ptype) + " differs from the schema");
+            return out;
+        }
+        pq_read_chunk(f, &ch, &c, &mut out);
+        g = g + 1;
+    }
+    return out;
+}
+
+/// Column `col` as integers (BOOLEAN, INT32, INT64; nulls are 0); empty on
+/// an error or another type.
+pub fn pq_read_i64(f: &PqFile, col: i64) -> Vec<i64> {
+    val v: PqValues = pq_read(f, col);
+    if !v.ok || pq_kind(v.ptype) != 0 {
+        return Vec::new();
+    }
+    return v.ints;
+}
+
+/// Column `col` as floats: FLOAT and DOUBLE as they are, integer columns
+/// converted; nulls are NaN. Empty on an error or a string column.
+pub fn pq_read_f64(f: &PqFile, col: i64) -> Vec<f64> {
+    val v: PqValues = pq_read(f, col);
+    var out: Vec<f64> = Vec::new();
+    if !v.ok || pq_kind(v.ptype) == 2 {
+        return out;
+    }
+    val nan: f64 = p_f64_from_bits(0x7FF8000000000000);
+    var i: i64 = 0;
+    while i < v.n {
+        if v.nulls.get(i) {
+            out.push(nan);
+        } else if pq_kind(v.ptype) == 1 {
+            out.push(v.floats.get(i));
+        } else {
+            out.push(v.ints.get(i) as f64);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Column `col` as strings (BYTE_ARRAY, FIXED_LEN_BYTE_ARRAY; nulls are "");
+/// empty on an error or another type.
+pub fn pq_read_str(f: &PqFile, col: i64) -> Vec<str> {
+    val v: PqValues = pq_read(f, col);
+    if !v.ok || pq_kind(v.ptype) != 2 {
+        return Vec::new();
+    }
+    return v.strs;
+}
+
+/// A BOOLEAN column as bools (nulls are false); empty on an error or
+/// another type.
+pub fn pq_read_bool(f: &PqFile, col: i64) -> Vec<bool> {
+    val v: PqValues = pq_read(f, col);
+    var out: Vec<bool> = Vec::new();
+    if !v.ok || v.ptype != PQ_BOOLEAN {
+        return out;
+    }
+    var i: i64 = 0;
+    while i < v.n {
+        out.push(v.ints.get(i) != 0);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The null mask of column `col`: true for a null row (empty on an error).
+pub fn pq_nulls(f: &PqFile, col: i64) -> Vec<bool> {
+    val v: PqValues = pq_read(f, col);
+    if !v.ok {
+        return Vec::new();
+    }
+    return v.nulls;
+}
+
+/// A numeric column as a 1-D tensor of its rows (nulls are NaN). An error
+/// or a string column gives a tensor of shape [0].
+pub fn pq_tensor(f: &PqFile, col: i64) -> Tensor {
+    val x: Vec<f64> = pq_read_f64(f, col);
+    var shape: Vec<i64> = Vec::new();
+    shape.push(x.len());
+    val t: Tensor = p_tensor_zeros(shape) as Tensor;
+    var i: i64 = 0;
+    while i < x.len() {
+        var at: Vec<i64> = Vec::new();
+        at.push(i);
+        p_tensor_set(t, at, x.get(i));
+        i = i + 1;
+    }
+    return t;
+}
+
+/// Numeric columns `cols` as a [rows, cols.len()] tensor (nulls are NaN).
+/// A column that cannot be read as numbers gives a tensor of shape [0, 0].
+pub fn pq_tensor_cols(f: &PqFile, cols: Vec<i64>) -> Tensor {
+    var data: Vec<Vec<f64>> = Vec::new();
+    var rows: i64 = -1;
+    var j: i64 = 0;
+    while j < cols.len() {
+        val x: Vec<f64> = pq_read_f64(f, cols.get(j));
+        if rows >= 0 && x.len() != rows {
+            rows = -2;
+        }
+        if rows == -1 {
+            rows = x.len();
+        }
+        if x.len() == 0 && f.num_rows > 0 {
+            rows = -2;
+        }
+        data.push(x);
+        j = j + 1;
+    }
+    var shape: Vec<i64> = Vec::new();
+    if rows < 0 {
+        shape.push(0);
+        shape.push(0);
+        return p_tensor_zeros(shape) as Tensor;
+    }
+    shape.push(rows);
+    shape.push(cols.len());
+    val t: Tensor = p_tensor_zeros(shape) as Tensor;
+    j = 0;
+    while j < cols.len() {
+        val x: Vec<f64> = data.get(j);
+        var i: i64 = 0;
+        while i < rows {
+            var at: Vec<i64> = Vec::new();
+            at.push(i);
+            at.push(j);
+            p_tensor_set(t, at, x.get(i));
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+    return t;
+}

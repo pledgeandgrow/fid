@@ -4,6 +4,17 @@
 # Runs on PRs, not pushes: it builds the base and head compilers, which
 # costs two full compiler builds per run.
 #
+# On a release tag (v*) the `scoreboard` job runs instead (CN21, BM9,
+# BM10): the tag's fid and the previous tag's are built on one runner, the
+# core, work and game sets run with each (bench/run.sh, Fides columns, 5
+# runs, JSON results), bench/compare.py fails on a program more than 5%
+# slower than the previous release beyond the measured spread, and the
+# release's scoreboard (bench/scoreboard.py) and every result file are kept
+# as an artifact. A runner is not a quiet machine: its runs are marked
+# (QUIET=mark); the published scoreboard comes from bench/quiet-run.sh on a
+# quiet one. workflow_dispatch with `scoreboard: true` runs that job on any
+# ref against its previous tag.
+#
 # Times depend on the machine, so both compilers are built and measured on
 # the same runner.
 #   run time      bench/check.sh --ab: bench/fides/*.fd, native (`fid emit
@@ -20,7 +31,14 @@ name: Benchmarks
 on:
   pull_request:
     branches: [main]
+  push:
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      scoreboard:
+        description: 'Run the release scoreboard job (against the previous tag) instead of the PR gates'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +49,8 @@ concurrency:
 
 jobs:
   bench:
+    # the PR gates; a release tag runs `scoreboard` below instead
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.scoreboard)
     runs-on: ubuntu-latest
     # about an hour of this is the two one-stage builds (the heavy C units
     # one at a time: scripts/build-units.sh)
@@ -175,3 +195,81 @@ jobs:
           FID: ${{ github.workspace }}/release/fid-dev
           SIZES: "hello 10000 100000"
         run: bash bench/compile-speed.sh
+
+  # CN21 / BM9 / BM10: on a release, this release against the previous one.
+  scoreboard:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.scoreboard)
+    runs-on: ubuntu-latest
+    # two one-stage builds (about an hour) and the three sets twice
+    timeout-minutes: 240
+    env:
+      CC: zig cc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - name: mold (the Linux linker .cargo/config.toml asks for)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold
+      - name: Previous release tag
+        id: prev
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)
+          echo "tag=$prev" >> "$GITHUB_OUTPUT"
+          echo "previous release: ${prev:-none (nothing to compare against)}"
+      - name: Build fid (this release)
+        run: |
+          cargo build --release
+          ./scripts/build-selfhost.sh
+      - name: Build fid (previous release)
+        if: steps.prev.outputs.tag != ''
+        run: |
+          git worktree add "$RUNNER_TEMP/prev-src" "${{ steps.prev.outputs.tag }}"
+          cd "$RUNNER_TEMP/prev-src"
+          STAGE0="$GITHUB_WORKSPACE/target/release/fidesc" ./scripts/build-selfhost.sh
+      # The same programs (this checkout's bench/) with each compiler; each
+      # fid finds its own stdlib at <exe>/../stdlib. The previous release and
+      # this one alternate per set, so a slow stretch of the runner hits both.
+      - name: Run the core, work and game sets with both compilers
+        env:
+          BASE_FID: ${{ runner.temp }}/prev-src/release/fid-dev
+          HEAD_FID: ${{ github.workspace }}/release/fid-dev
+          HAVE_BASE: ${{ steps.prev.outputs.tag != '' }}
+          LANGS: "fides fides-c"
+          RUNS: "5"
+          QUIET: mark
+        run: |
+          mkdir -p "$RUNNER_TEMP/scoreboard"
+          for s in core work game; do
+            suite="$s"; [ "$s" = core ] && suite=""
+            if [ "$HAVE_BASE" = true ]; then
+              SUITE="$suite" FID="$BASE_FID" RESULTS="$RUNNER_TEMP/scoreboard/base-$s.json" \
+                bash bench/run.sh | tee "$RUNNER_TEMP/scoreboard/base-$s.md"
+            fi
+            SUITE="$suite" FID="$HEAD_FID" RESULTS="$RUNNER_TEMP/scoreboard/head-$s.json" \
+              bash bench/run.sh | tee "$RUNNER_TEMP/scoreboard/head-$s.md"
+          done
+      - name: Scoreboard of this release
+        if: always()
+        run: |
+          python3 bench/scoreboard.py --allow-busy --print \
+            "$RUNNER_TEMP"/scoreboard/head-*.json | tee "$RUNNER_TEMP/scoreboard/scoreboard.md"
+      - name: No program more than 5% slower than the previous release (BM9)
+        if: steps.prev.outputs.tag != ''
+        run: |
+          fail=0
+          for s in core work game; do
+            echo "== $s =="
+            python3 bench/compare.py --limit 5 --langs fides,fides-c \
+              --json "$RUNNER_TEMP/scoreboard/compare-$s.json" \
+              "$RUNNER_TEMP/scoreboard/base-$s.json" "$RUNNER_TEMP/scoreboard/head-$s.json" || fail=1
+          done
+          exit $fail
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-scoreboard-${{ github.ref_name }}
+          path: ${{ runner.temp }}/scoreboard/

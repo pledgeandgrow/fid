@@ -1,0 +1,400 @@
+// Fides determinism switch (aiml-roadmap AI64; docs/ml/determinism.md)
+//
+// FIDES_DETERMINISTIC=1 (or true, on, yes) in the environment asks every
+// module that reads det_on() to take its fixed-order path: one thread or
+// fixed-size chunks for a reduction (never chunks sized by a thread
+// count), keys in sorted order, the process random generator seeded from
+// a fixed number instead of the OS and the clock, and exp/log computed in
+// Fides (det_exp, det_ln) instead of the C library, whose last bit
+// differs between Windows, Linux and macOS. The variable is read once,
+// on the first call; det_force sets the switch from a program (what a
+// `--deterministic` flag of the compiler would do).
+//
+// det_exp and det_ln are fdlibm's e_exp.c and e_log.c (Sun, 1993) with
+// + - * / and bit operations only: under 1 ulp of error, and the same bits
+// on every backend and system (no fused multiply-add: the C path turns
+// contraction off, the native backends emit none). They are not
+// math_exp/math_log bit for bit: a deterministic run and a normal run of
+// the same program can differ in the last bit of an exp or a log.
+//
+// Usage:
+//   use determinism;
+//   if det_on() { ... }                     // the fixed-order path
+//   val y: f64 = det_math_exp(x);           // det_exp when on, else math_exp
+//   val n: i64 = det_threads(8);            // 1 when on
+//   val s: f64 = det_sum_f64_chunked(&v, DET_CHUNK);
+//   val ks: Vec<str> = det_sorted_str_keys(&m);
+//   println(det_sha256_words(&words));      // the hash of an output
+
+module determinism;
+use math;
+use sha256;
+
+/// The chunk size of a fixed-chunk reduction: the partial sums of a
+/// reduction are taken over chunks of this many elements whatever the
+/// number of threads that compute them, and added in chunk order.
+pub const DET_CHUNK: i64 = 4096;
+
+// 0: the environment not read yet, 1: on, 2: off
+var g_det_state: i64 = 0;
+
+fn det_truthy(v: str) -> bool {
+    return v == "1" || v == "true" || v == "on" || v == "yes";
+}
+
+/// Whether FIDES_DETERMINISTIC asks for the fixed-order paths (read once).
+/// Two threads reading it the first time at once both store the same
+/// answer.
+pub fn det_on() -> bool {
+    if g_det_state == 0 {
+        var st: i64 = 2;
+        match env_var("FIDES_DETERMINISTIC") {
+            Option::Some(v) => {
+                if det_truthy(v) {
+                    st = 1;
+                }
+            }
+            Option::None => {
+            }
+        }
+        g_det_state = st;
+    }
+    return g_det_state == 1;
+}
+
+/// Set the switch from the program, over the environment.
+pub fn det_force(on: bool) {
+    if on {
+        g_det_state = 1;
+    } else {
+        g_det_state = 2;
+    }
+}
+
+/// The number of threads a kernel that wants `want` may use: 1 when
+/// deterministic (a kernel whose summation order depends on its thread
+/// count runs on one), else `want`.
+pub fn det_threads(want: i64) -> i64 {
+    if det_on() {
+        return 1;
+    }
+    return want;
+}
+
+/// The seed of a generator that would seed itself from the OS and the
+/// clock, when deterministic: FIDES_TEST_SEED if set (random.fd's
+/// random_seed_time reads it too), else 0.
+pub fn det_seed() -> i64 {
+    match env_var("FIDES_TEST_SEED") {
+        Option::Some(s) => {
+            return str_parse_int(s);
+        }
+        Option::None => {
+        }
+    }
+    return 0;
+}
+
+// ─── Reductions ─────────────────────────────────────────────────────────
+
+/// The sum of v in index order.
+pub fn det_sum_f64(v: &Vec<f64>) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = 0;
+    while i < v.len() {
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+/// The sum of v[start..end) in index order (one chunk of a reduction).
+pub fn det_sum_f64_range(v: &Vec<f64>, start: i64, end: i64) -> f64 {
+    var s: f64 = 0.0;
+    var i: i64 = start;
+    while i < end {
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
+/// The fixed-chunk sum of v: each chunk of `chunk` elements summed in index
+/// order, the partial sums added in chunk order. A threaded reduction that
+/// gives each chunk to some thread and adds the partials in chunk order
+/// returns exactly these bits, whatever the thread count.
+pub fn det_sum_f64_chunked(v: &Vec<f64>, chunk: i64) -> f64 {
+    var c: i64 = chunk;
+    if c <= 0 {
+        c = DET_CHUNK;
+    }
+    var total: f64 = 0.0;
+    var start: i64 = 0;
+    while start < v.len() {
+        var end: i64 = start + c;
+        if end > v.len() {
+            end = v.len();
+        }
+        total = total + det_sum_f64_range(v, start, end);
+        start = end;
+    }
+    return total;
+}
+
+// ─── Sorted iteration ───────────────────────────────────────────────────
+
+// Merge sort of strings by bytes (str_compare): stable, O(n log n).
+fn det_merge_sort_str(v: Vec<str>) -> Vec<str> {
+    var cur: Vec<str> = v;
+    var n: i64 = cur.len();
+    var width: i64 = 1;
+    while width < n {
+        var out: Vec<str> = Vec::new();
+        var lo: i64 = 0;
+        while lo < n {
+            var mid: i64 = lo + width;
+            if mid > n {
+                mid = n;
+            }
+            var hi: i64 = lo + 2 * width;
+            if hi > n {
+                hi = n;
+            }
+            var i: i64 = lo;
+            var j: i64 = mid;
+            while i < mid || j < hi {
+                if j >= hi || (i < mid && str_compare(cur.get(i), cur.get(j)) <= 0) {
+                    out.push(cur.get(i));
+                    i = i + 1;
+                } else {
+                    out.push(cur.get(j));
+                    j = j + 1;
+                }
+            }
+            lo = hi;
+        }
+        cur = out;
+        width = width * 2;
+    }
+    return cur;
+}
+
+/// The keys of m sorted by their bytes. core's keys() sorts them already
+/// (D22); this says so where an output depends on it and keeps holding if
+/// a map's walk order changes.
+pub fn det_sorted_str_keys(m: &HashMap<str, i64>) -> Vec<str> {
+    return det_merge_sort_str(m.keys());
+}
+
+/// The strings of v sorted by their bytes (a copy).
+pub fn det_sorted_strs(v: &Vec<str>) -> Vec<str> {
+    return det_merge_sort_str(v.clone());
+}
+
+// ─── exp and log in basic arithmetic ────────────────────────────────────
+
+fn dx_f(bits: i64) -> f64 {
+    return p_f64_from_bits(bits);
+}
+
+/// e^x (fdlibm e_exp.c): x = k ln2 + r, |r| <= 0.5 ln2, a degree-5
+/// rational approximation of e^r, then 2^k added to the exponent. NaN
+/// gives NaN, +inf +inf, -inf 0; overflow +inf, underflow 0.
+@wrapping
+pub fn det_exp(x: f64) -> f64 {
+    val bits: i64 = p_f64_to_bits(x);
+    val hx: i64 = (bits >> 32) & 0x7FFFFFFF;
+    val neg: bool = bits < 0;
+    if hx >= 0x7FF00000 {
+        if (bits & 0x000FFFFFFFFFFFFF) != 0 {
+            return x + x;
+        }
+        if neg {
+            return 0.0;
+        }
+        return x;
+    }
+    val o_threshold: f64 = dx_f(0x40862E42FEFA39EF);
+    val u_threshold: f64 = dx_f(0xC0874910D52D3051);
+    if x > o_threshold {
+        return dx_f(0x7FF0000000000000);
+    }
+    if x < u_threshold {
+        return 0.0;
+    }
+    val ln2hi: f64 = dx_f(0x3FE62E42FEE00000);
+    val ln2lo: f64 = dx_f(0x3DEA39EF35793C76);
+    val invln2: f64 = dx_f(0x3FF71547652B82FE);
+    var hi: f64 = 0.0;
+    var lo: f64 = 0.0;
+    var k: i64 = 0;
+    var r: f64 = x;
+    if hx > 0x3FD62E42 {
+        // |x| > 0.5 ln2
+        if hx < 0x3FF0A2B2 {
+            // |x| < 1.5 ln2: k = +-1
+            if neg {
+                hi = x + ln2hi;
+                lo = 0.0 - ln2lo;
+                k = -1;
+            } else {
+                hi = x - ln2hi;
+                lo = ln2lo;
+                k = 1;
+            }
+        } else {
+            var half: f64 = 0.5;
+            if neg {
+                half = -0.5;
+            }
+            k = (invln2 * x + half) as i64;
+            val t: f64 = k as f64;
+            hi = x - t * ln2hi;
+            lo = t * ln2lo;
+        }
+        r = hi - lo;
+    } else if hx < 0x3E300000 {
+        // |x| < 2^-28
+        return 1.0 + x;
+    }
+    val p1: f64 = dx_f(0x3FC555555555553E);
+    val p2: f64 = dx_f(0xBF66C16C16BEBD93);
+    val p3: f64 = dx_f(0x3F11566AAF25DE2C);
+    val p4: f64 = dx_f(0xBEBBBD41C5D26BF1);
+    val p5: f64 = dx_f(0x3E66376972BEA4D0);
+    val t2: f64 = r * r;
+    val c: f64 = r - t2 * (p1 + t2 * (p2 + t2 * (p3 + t2 * (p4 + t2 * p5))));
+    if k == 0 {
+        return 1.0 - ((r * c) / (c - 2.0) - r);
+    }
+    val y: f64 = 1.0 - ((lo - (r * c) / (2.0 - c)) - hi);
+    if k >= -1021 {
+        return dx_f(p_f64_to_bits(y) + (k << 52));
+    }
+    // a subnormal result: 2^(k + 1000) first, then 2^-1000
+    val y2: f64 = dx_f(p_f64_to_bits(y) + ((k + 1000) << 52));
+    return y2 * dx_f(0x0170000000000000);
+}
+
+/// ln x (fdlibm e_log.c): x = 2^k (1 + f), f in [sqrt(2)/2 - 1, sqrt(2) - 1),
+/// ln(1 + f) from s = f / (2 + f) and a degree-14 polynomial in s. 0 gives
+/// -inf, a negative x or NaN NaN, +inf +inf; subnormals are scaled first.
+@wrapping
+pub fn det_ln(x0: f64) -> f64 {
+    var x: f64 = x0;
+    var bits: i64 = p_f64_to_bits(x);
+    var hx: i64 = bits >> 32;   // the signed high word
+    val lx: i64 = bits & 0xFFFFFFFF;
+    var k: i64 = 0;
+    if hx < 0x00100000 {
+        // x < 2^-1022
+        if ((hx & 0x7FFFFFFF) | lx) == 0 {
+            return dx_f(0xFFF0000000000000);
+        }
+        if hx < 0 {
+            return dx_f(0x7FF8000000000000);
+        }
+        k = k - 54;
+        x = x * dx_f(0x4350000000000000);   // 2^54
+        bits = p_f64_to_bits(x);
+        hx = bits >> 32;
+    }
+    if hx >= 0x7FF00000 {
+        return x + x;
+    }
+    k = k + ((hx >> 20) - 1023);
+    hx = hx & 0x000FFFFF;
+    val i: i64 = (hx + 0x95F64) & 0x100000;
+    // normalize x or x/2
+    x = dx_f(((hx | (i ^ 0x3FF00000)) << 32) | (bits & 0xFFFFFFFF));
+    k = k + (i >> 20);
+    val f: f64 = x - 1.0;
+    val dk: f64 = k as f64;
+    val ln2hi: f64 = dx_f(0x3FE62E42FEE00000);
+    val ln2lo: f64 = dx_f(0x3DEA39EF35793C76);
+    if (0x000FFFFF & (2 + hx)) < 3 {
+        // |f| < 2^-20
+        if f == 0.0 {
+            if k == 0 {
+                return 0.0;
+            }
+            return dk * ln2hi + dk * ln2lo;
+        }
+        val third: f64 = dx_f(0x3FD5555555555555);
+        val rr: f64 = f * f * (0.5 - third * f);
+        if k == 0 {
+            return f - rr;
+        }
+        return dk * ln2hi - ((rr - dk * ln2lo) - f);
+    }
+    val lg1: f64 = dx_f(0x3FE5555555555593);
+    val lg2: f64 = dx_f(0x3FD999999997FA04);
+    val lg3: f64 = dx_f(0x3FD2492494229359);
+    val lg4: f64 = dx_f(0x3FCC71C51D8E78AF);
+    val lg5: f64 = dx_f(0x3FC7466496CB03DE);
+    val lg6: f64 = dx_f(0x3FC39A09D078C69F);
+    val lg7: f64 = dx_f(0x3FC2F112DF3E5244);
+    val s: f64 = f / (2.0 + f);
+    val z: f64 = s * s;
+    val w: f64 = z * z;
+    val t1: f64 = w * (lg2 + w * (lg4 + w * lg6));
+    val t2: f64 = z * (lg1 + w * (lg3 + w * (lg5 + w * lg7)));
+    val r: f64 = t2 + t1;
+    val sel: i64 = (hx - 0x6147A) | (0x6B851 - hx);
+    if sel > 0 {
+        val hfsq: f64 = 0.5 * f * f;
+        if k == 0 {
+            return f - (hfsq - s * (hfsq + r));
+        }
+        return dk * ln2hi - ((hfsq - (s * (hfsq + r) + dk * ln2lo)) - f);
+    }
+    if k == 0 {
+        return f - s * (f - r);
+    }
+    return dk * ln2hi - ((s * (f - r) - dk * ln2lo) - f);
+}
+
+/// e^x: det_exp when deterministic, else the C library's (math_exp).
+pub fn det_math_exp(x: f64) -> f64 {
+    if det_on() {
+        return det_exp(x);
+    }
+    return math_exp(x);
+}
+
+/// ln x: det_ln when deterministic, else the C library's (math_log).
+pub fn det_math_log(x: f64) -> f64 {
+    if det_on() {
+        return det_ln(x);
+    }
+    return math_log(x);
+}
+
+// ─── Hashes of outputs ──────────────────────────────────────────────────
+
+/// The bytes of the words of v, each little-endian (8 bytes a word).
+pub fn det_words_bytes(v: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        val w: i64 = v.get(i);
+        var b: i64 = 0;
+        while b < 8 {
+            out.push((w >> (8 * b)) & 255);
+            b = b + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The SHA-256 (hex) of the words of v as little-endian bytes: the hash of
+/// an output that is numbers (f64 values as their bit patterns).
+pub fn det_sha256_words(v: &Vec<i64>) -> str {
+    return crypto_sha256_hex(crypto_sha256_bytes(det_words_bytes(v)));
+}
+
+/// The SHA-256 (hex) of the bytes of a text.
+pub fn det_sha256_text(s: str) -> str {
+    return crypto_sha256_hex(crypto_sha256(s));
+}

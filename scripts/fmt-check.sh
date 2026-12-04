@@ -22,6 +22,9 @@
 #                                 else release/fid)
 #   LIMIT=<n>    test programs for steps 2-4 (default 30; 0: none)
 #   SKIP_TREE=1  skip step 1
+#   TREE_FMT_WIDTH=<n>  the width step 1 checks the tree at (default 0: the
+#                FC92 width rule off, Dec 4 2026, until the tree is
+#                reformatted under it, CN89; steps 0 and 2-4 use the rule)
 set -u
 cd "$(dirname "$0")/.." || exit 1
 FID="${1:-${FID:-}}"
@@ -90,7 +93,7 @@ if [ -z "${SKIP_TREE:-}" ]; then
   bad=0
   for f in $files; do
     n=$((n + 1))
-    if ! "$FID" fmt "$f" --check > "$WORK/check.log" 2>&1; then
+    if ! FID_FMT_WIDTH="${TREE_FMT_WIDTH:-0}" "$FID" fmt "$f" --check > "$WORK/check.log" 2>&1; then
       echo "  FAIL  $f: $(tr -d '\r' < "$WORK/check.log" | head -1)"
       bad=$((bad + 1))
     fi

@@ -1,0 +1,766 @@
+// examples/robot_policy/main.fd — aiml-roadmap AI98: a robot policy beside
+// the robotics stack of the standard library, at a fixed 50 Hz, in one
+// process.
+//
+// Each iteration (period 20 ms):
+//   1. sense     a simulated position sensor (noise sigma 0.05 m, from
+//                particle_filter.fd's SplitMix64 / Box-Muller generator);
+//   2. estimate  two constant-velocity Kalman filters (kalman.fd), one per
+//                axis, with the last commanded acceleration as their input;
+//   3. plan      the next waypoint of a route A* found on an occupancy grid
+//                (planner.fd: plan_astar, 4-connected, computed before
+//                the loop); the robot goes back and forth on it;
+//   4. act       the policy, a 4-16-2 MLP read from policy.onnx (onnx.fd),
+//                maps [waypoint - estimate, estimated velocity] to an
+//                acceleration; `rp_infer` runs it under @realtime, on
+//                buffers made before the loop (no allocation);
+//   5. publish   the velocity command as a geometry_msgs/Twist in CDR
+//                (ros2_msg.fd), written by a reliable RTPS writer (dds.fd)
+//                and carried in memory to a reader (DATA, HEARTBEAT,
+//                ACKNACK; no network); the simulated robot moves with the
+//                command the reader delivered, not with the local value.
+// The time of every iteration is kept (and written to a file with
+// --times), the maximum, mean and 99th percentile reported, and every
+// iteration over its budget (0.5 ms by default) is a missed deadline:
+// counted, the first ones listed with their time, and with --strict the
+// program exits 1.
+//
+// The loop runs free (the next iteration starts at once, the simulation
+// advancing 20 ms each time) unless --paced, which waits for each 20 ms
+// tick on the wall clock and also reports an iteration that ends after its
+// tick (a period overrun) and the largest start jitter.
+//
+// Usage (from the repository root):
+//   fid run      examples/robot_policy/main.fd [flags]
+//   fid ccompile examples/robot_policy/main.fd -o robot_policy.exe
+//   flags: --iters N (default 2000), --million (1,000,000 iterations),
+//          --budget-us N (default 500), --paced, --strict,
+//          --model PATH (default examples/robot_policy/policy.onnx),
+//          --times PATH (one iteration time in ns per line), --seed N
+// The budget is meant for a compiled build; the interpreter (`fid run`)
+// takes far longer than 0.5 ms an iteration and reports the misses.
+
+use math;
+use fs;
+use lqr;
+use kalman;
+use planner;
+use ros2_msg;
+use dds;
+use particle_filter;
+use onnx;
+use onnx_run;
+
+const RP_DT: f64 = 0.02;
+const RP_PERIOD_NS: i64 = 20000000;
+const RP_AMAX: f64 = 1.5;
+const RP_VMAX: f64 = 1.0;
+const RP_REACH: f64 = 0.35;
+const RP_SENSOR_SIGMA: f64 = 0.05;
+const RP_MOTION_SIGMA: f64 = 0.002;
+const RP_MISS_LOG: i64 = 8;
+const RP_HIST_US: i64 = 10000;
+
+// ─── The policy ───
+
+/// The MLP: y = W2 relu(W1 x + b1) + b2, the weights row-major as the
+/// ONNX Gemm nodes (transB = 1) hold them: W1 is n_hid x n_in.
+struct RpPolicy {
+    ok: bool,
+    err: str,
+    n_in: i64,
+    n_hid: i64,
+    n_out: i64,
+    w1: Vec<f64>,
+    b1: Vec<f64>,
+    w2: Vec<f64>,
+    b2: Vec<f64>,
+    in_name: str,
+    out_name: str,
+}
+
+fn rp_policy_fail(msg: str) -> RpPolicy {
+    return RpPolicy {
+        ok: false, err: msg, n_in: 0, n_hid: 0, n_out: 0, w1: Vec::new(), b1: Vec::new(), w2: Vec::new(), b2: Vec::new(), in_name: "", out_name: ""
+    };
+}
+
+/// Whether a Gemm node is y = a b' + c (transB 1, transA 0, alpha and
+/// beta 1), the form rp_infer computes.
+fn rp_gemm_plain(n: &OnnxNode) -> bool {
+    var trans_b: bool = false;
+    var i: i64 = 0;
+    while i < n.attrs.len() {
+        val a: OnnxAttr = n.attrs.get(i);
+        if a.name == "transB" && a.i == 1 {
+            trans_b = true;
+        }
+        if a.name == "transA" && a.i != 0 {
+            return false;
+        }
+        if (a.name == "alpha" || a.name == "beta") && a.f != 1.0 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return trans_b && n.inputs.len() == 3;
+}
+
+/// The values of initializer `name`, or an empty vec when there is none.
+fn rp_init_values(m: &OnnxModel, name: str) -> Vec<f64> {
+    val ti: i64 = onnx_find_initializer(m, name);
+    if ti < 0 {
+        return Vec::new();
+    }
+    return onnx_tensor_f64(m, ti);
+}
+
+/// The policy of a loaded model: a graph Gemm, Relu, Gemm (as
+/// gen_policy.py writes it); anything else is refused with a message.
+fn rp_policy_from(m: &OnnxModel) -> RpPolicy {
+    if !m.ok {
+        return rp_policy_fail("onnx: " + m.err);
+    }
+    val g: OnnxGraph = m.graphs.get(0);
+    if g.nodes.len() != 3 || g.inputs.len() < 1 {
+        return rp_policy_fail("policy: expected the 3 nodes Gemm, Relu, Gemm");
+    }
+    val n0: OnnxNode = m.nodes.get(g.nodes.get(0));
+    val n1: OnnxNode = m.nodes.get(g.nodes.get(1));
+    val n2: OnnxNode = m.nodes.get(g.nodes.get(2));
+    if n0.op_type != "Gemm" || n1.op_type != "Relu" || n2.op_type != "Gemm" {
+        return rp_policy_fail("policy: expected Gemm, Relu, Gemm, found " + n0.op_type + ", " + n1.op_type + ", " + n2.op_type);
+    }
+    if !rp_gemm_plain(&n0) || !rp_gemm_plain(&n2) {
+        return rp_policy_fail("policy: a Gemm is not x W' + b (transB 1, alpha and beta 1)");
+    }
+    val ti1: i64 = onnx_find_initializer(m, n0.inputs.get(1));
+    val ti2: i64 = onnx_find_initializer(m, n2.inputs.get(1));
+    if ti1 < 0 || ti2 < 0 {
+        return rp_policy_fail("policy: the Gemm weights are not initializers");
+    }
+    val d1: Vec<i64> = m.tensors.get(ti1).dims;
+    val d2: Vec<i64> = m.tensors.get(ti2).dims;
+    if d1.len() != 2 || d2.len() != 2 || d2.get(1) != d1.get(0) {
+        return rp_policy_fail("policy: the weight shapes do not chain");
+    }
+    val w1: Vec<f64> = onnx_tensor_f64(m, ti1);
+    val b1: Vec<f64> = rp_init_values(m, n0.inputs.get(2));
+    val w2: Vec<f64> = onnx_tensor_f64(m, ti2);
+    val b2: Vec<f64> = rp_init_values(m, n2.inputs.get(2));
+    val n_hid: i64 = d1.get(0);
+    val n_in: i64 = d1.get(1);
+    val n_out: i64 = d2.get(0);
+    if b1.len() != n_hid || b2.len() != n_out || w1.len() != n_hid * n_in || w2.len() != n_out * n_hid {
+        return rp_policy_fail("policy: a bias or weight has the wrong number of values");
+    }
+    if n_in != 4 || n_out != 2 {
+        return rp_policy_fail("policy: expected 4 inputs and 2 outputs, found " + int_to_str(n_in) + " and " + int_to_str(n_out));
+    }
+    return RpPolicy {
+        ok: true, err: "", n_in: n_in, n_hid: n_hid, n_out: n_out, w1: w1, b1: b1, w2: w2, b2: b2, in_name: g.inputs.get(0).name, out_name: n2.outputs.get(0)
+    };
+}
+
+/// The policy's forward pass into `y`, with `h` as the hidden layer: both
+/// made before the loop (rp_buffers), so nothing here allocates, and
+/// every loop is bounded by the layer sizes (@realtime).
+@realtime
+fn rp_infer(p: &RpPolicy, x: &Vec<f64>, h: &mut Vec<f64>, y: &mut Vec<f64>) {
+    for j in 0..p.n_hid {
+        var acc: f64 = p.b1.get(j);
+        val row: i64 = j * p.n_in;
+        for k in 0..p.n_in {
+            acc = acc + p.w1.get(row + k) * x.get(k);
+        }
+        if acc < 0.0 {
+            acc = 0.0;
+        }
+        h.set(j, acc);
+    }
+    for j in 0..p.n_out {
+        var acc: f64 = p.b2.get(j);
+        val row: i64 = j * p.n_hid;
+        for k in 0..p.n_hid {
+            acc = acc + p.w2.get(row + k) * h.get(k);
+        }
+        y.set(j, acc);
+    }
+}
+
+/// v limited to [-lim, lim].
+@realtime
+fn rp_saturate(v: f64, lim: f64) -> f64 {
+    if v > lim {
+        return lim;
+    }
+    if v < 0.0 - lim {
+        return 0.0 - lim;
+    }
+    return v;
+}
+
+/// A vec of n zeros (a buffer for rp_infer).
+fn rp_buffer(n: i64) -> Vec<f64> {
+    return Vec::filled(n, 0.0);
+}
+
+/// The largest difference between rp_infer and stdlib/onnx_run.fd's
+/// interpreter of the same model on a few fixed observations (-1 when
+/// onnx_run fails).
+fn rp_check_onnx(m: &OnnxModel, p: &RpPolicy) -> f64 {
+    var probes: Vec<f64> = Vec::new();
+    probes.push(1.0);
+    probes.push(-0.5);
+    probes.push(0.2);
+    probes.push(0.1);
+    probes.push(0.3);
+    probes.push(0.4);
+    probes.push(-0.6);
+    probes.push(0.0);
+    probes.push(-1.7);
+    probes.push(0.05);
+    probes.push(0.9);
+    probes.push(-1.1);
+    var x: Vec<f64> = rp_buffer(p.n_in);
+    var h: Vec<f64> = rp_buffer(p.n_hid);
+    var y: Vec<f64> = rp_buffer(p.n_out);
+    var worst: f64 = 0.0;
+    var c: i64 = 0;
+    while c * p.n_in < probes.len() {
+        var data: Vec<f64> = Vec::new();
+        var k: i64 = 0;
+        while k < p.n_in {
+            data.push(probes.get(c * p.n_in + k));
+            x.set(k, probes.get(c * p.n_in + k));
+            k = k + 1;
+        }
+        var shape: Vec<i64> = Vec::new();
+        shape.push(1);
+        shape.push(p.n_in);
+        var names: Vec<str> = Vec::new();
+        names.push(p.in_name);
+        var vals: Vec<RTen> = Vec::new();
+        vals.push(RTen { shape: shape, data: data });
+        val res: RunResult = onnx_run(m, &names, &vals);
+        if !res.ok {
+            return -1.0;
+        }
+        rp_infer(p, &x, &mut h, &mut y);
+        var found: bool = false;
+        var e: i64 = 0;
+        while e < res.env_names.len() {
+            if res.env_names.get(e) == p.out_name {
+                found = true;
+                val got: RTen = res.env_vals.get(e);
+                var j: i64 = 0;
+                while j < p.n_out {
+                    val d: f64 = math_fabs(got.data.get(j) - y.get(j));
+                    if d > worst {
+                        worst = d;
+                    }
+                    j = j + 1;
+                }
+            }
+            e = e + 1;
+        }
+        if !found {
+            return -1.0;
+        }
+        c = c + 1;
+    }
+    return worst;
+}
+
+// ─── The map and the route ───
+
+/// The occupancy grid, 1 m cells ('#' blocked).
+fn rp_map_rows() -> Vec<str> {
+    var r: Vec<str> = Vec::new();
+    r.push("................");
+    r.push("..####..........");
+    r.push("..#......####...");
+    r.push("..#..##.....#...");
+    r.push(".....##..#..#...");
+    r.push("..........#.....");
+    r.push("####..#...#.###.");
+    r.push("......#.........");
+    r.push("..#####..####...");
+    r.push("................");
+    return r;
+}
+
+/// A route: the waypoints (cell centres, m) and the A* cost.
+struct RpRoute {
+    found: bool,
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    cost: f64,
+    cells: i64,
+}
+
+/// A* from (sx, sy) to (gx, gy), 4-connected; every cell centre is a
+/// waypoint. (A route through plan_grid_shortcut, or 8-connected, cuts
+/// past the corners of blocked cells, and the robot, which overshoots a
+/// little, then grazed them: collisions in the first runs.)
+fn rp_route(g: &PlanGrid, sx: i64, sy: i64, gx: i64, gy: i64) -> RpRoute {
+    val p: GridPath = plan_astar(g, sx, sy, gx, gy, false);
+    var xs: Vec<f64> = Vec::new();
+    var ys: Vec<f64> = Vec::new();
+    if !p.found {
+        return RpRoute { found: false, xs: xs, ys: ys, cost: 0.0, cells: 0 };
+    }
+    val wp: Vec<i64> = p.cells;
+    var i: i64 = 0;
+    while i < wp.len() {
+        val id: i64 = wp.get(i);
+        xs.push(((id % g.width) as f64) + 0.5);
+        ys.push(((id / g.width) as f64) + 0.5);
+        i = i + 1;
+    }
+    return RpRoute { found: true, xs: xs, ys: ys, cost: p.cost, cells: p.cells.len() };
+}
+
+// ─── The estimator ───
+
+/// One axis: a constant-velocity Kalman filter (state [position;
+/// velocity]) measuring the position, its input the acceleration.
+fn rp_axis_filter(x0: f64) -> Kf {
+    val model: Vec<DMat> = kf_cv_model(RP_DT, 0.5);
+    var x: DMat = dm_zeros(2, 1);
+    dm_set(&mut x, 0, 0, x0);
+    val p0: DMat = dm_scale(&dm_identity(2), 0.1);
+    var kf: Kf = kf_new(model.get(0), dm_parse("1 0"), model.get(1), dm_parse("0.0025"), x, p0);
+    var b: DMat = dm_zeros(2, 1);
+    dm_set(&mut b, 0, 0, 0.5 * RP_DT * RP_DT);
+    dm_set(&mut b, 1, 0, RP_DT);
+    kf_set_control(&mut kf, b);
+    return kf;
+}
+
+/// Predict with acceleration `a`, then fold in the position `z`; false
+/// when the update failed (a singular innovation covariance).
+fn rp_axis_step(kf: &mut Kf, a: f64, z: f64) -> bool {
+    var u: DMat = dm_zeros(1, 1);
+    dm_set(&mut u, 0, 0, a);
+    kf_predict_u(kf, &u);
+    var zm: DMat = dm_zeros(1, 1);
+    dm_set(&mut zm, 0, 0, z);
+    match kf_update(kf, &zm) {
+        Result::Ok(v) => {
+            return true;
+        }
+        Result::Err(e) => {
+            return false;
+        }
+    }
+}
+
+// ─── The transport ───
+
+/// Drop the changes every matched reader acknowledged (the writer keeps
+/// its history until then; without this it would grow with every command).
+fn rp_trim_history(w: &mut RtpsWriter) {
+    var acked: i64 = w.next_sn - 1;
+    var i: i64 = 0;
+    while i < w.readers.len() {
+        if w.readers.get(i).acked < acked {
+            acked = w.readers.get(i).acked;
+        }
+        i = i + 1;
+    }
+    while w.history.len() > 0 && w.history.get(0).sn <= acked {
+        w.history.remove(0);
+    }
+}
+
+/// Publish `payload` through the writer and carry the datagrams in memory
+/// both ways (DATA and HEARTBEAT to the reader, its ACKNACK back); the
+/// last sample the reader delivered, or an empty vec.
+fn rp_publish(w: &mut RtpsWriter, r: &mut RtpsReader, payload: Vec<i64>) -> Vec<i64> {
+    rtps_writer_write(w, payload);
+    rtps_writer_flush(w);
+    val out: Vec<Vec<i64>> = rtps_writer_take_outbox(w);
+    var i: i64 = 0;
+    while i < out.len() {
+        val d: Vec<i64> = out.get(i);
+        rtps_reader_receive(r, &d);
+        i = i + 1;
+    }
+    val back: Vec<Vec<i64>> = rtps_reader_take_outbox(r);
+    i = 0;
+    while i < back.len() {
+        val d2: Vec<i64> = back.get(i);
+        rtps_writer_receive(w, &d2);
+        i = i + 1;
+    }
+    rp_trim_history(w);
+    var got: Vec<i64> = Vec::new();
+    if r.delivered.len() > 0 {
+        got = r.delivered.get(r.delivered.len() - 1);
+    }
+    r.delivered = Vec::new();
+    r.delivered_sn = Vec::new();
+    return got;
+}
+
+// ─── Iteration times and deadlines ───
+
+/// The iteration times: count, sum, maximum and where, a histogram in
+/// microseconds (the last bucket holds everything from RP_HIST_US up),
+/// and the misses (the first RP_MISS_LOG kept with their time).
+struct RpStats {
+    budget_ns: i64,
+    n: i64,
+    sum_ns: i64,
+    max_ns: i64,
+    max_at: i64,
+    misses: i64,
+    miss_at: Vec<i64>,
+    miss_ns: Vec<i64>,
+    hist: Vec<i64>,
+}
+
+fn rp_stats_new(budget_ns: i64) -> RpStats {
+    return RpStats {
+        budget_ns: budget_ns, n: 0, sum_ns: 0, max_ns: 0, max_at: -1, misses: 0, miss_at: Vec::filled(RP_MISS_LOG, 0), miss_ns: Vec::filled(RP_MISS_LOG, 0), hist: Vec::filled(RP_HIST_US + 1, 0)
+    };
+}
+
+/// Record iteration `i`'s time; true when it missed its deadline (took
+/// longer than the budget). Runs inside the timed loop: no allocation.
+@realtime
+fn rp_stats_record(s: &mut RpStats, i: i64, dt_ns: i64) -> bool {
+    s.n = s.n + 1;
+    s.sum_ns = s.sum_ns + dt_ns;
+    if dt_ns > s.max_ns || s.max_at < 0 {
+        s.max_ns = dt_ns;
+        s.max_at = i;
+    }
+    var b: i64 = dt_ns / 1000;
+    if b > RP_HIST_US {
+        b = RP_HIST_US;
+    }
+    if b < 0 {
+        b = 0;
+    }
+    s.hist.set(b, s.hist.get(b) + 1);
+    if dt_ns > s.budget_ns {
+        if s.misses < RP_MISS_LOG {
+            s.miss_at.set(s.misses, i);
+            s.miss_ns.set(s.misses, dt_ns);
+        }
+        s.misses = s.misses + 1;
+        return true;
+    }
+    return false;
+}
+
+/// The smallest whole number of microseconds at or under which a fraction
+/// `q` of the iterations ended (RP_HIST_US means "that or more").
+fn rp_stats_quantile_us(s: &RpStats, q: f64) -> i64 {
+    val want: f64 = q * (s.n as f64);
+    var seen: i64 = 0;
+    var b: i64 = 0;
+    while b <= RP_HIST_US {
+        seen = seen + s.hist.get(b);
+        if (seen as f64) >= want {
+            return b + 1;
+        }
+        b = b + 1;
+    }
+    return RP_HIST_US;
+}
+
+/// The deadline report: one line when every iteration kept its budget,
+/// else the count and the first misses with their time.
+fn rp_stats_deadline_report(s: &RpStats) {
+    if s.misses == 0 {
+        println("deadline: every iteration within " + rp_us(s.budget_ns) + " us");
+        return;
+    }
+    println("DEADLINE MISSED: " + int_to_str(s.misses) + " of " + int_to_str(s.n) + " iterations over " + rp_us(s.budget_ns) + " us");
+    var k: i64 = 0;
+    while k < s.misses && k < RP_MISS_LOG {
+        println("  iteration " + int_to_str(s.miss_at.get(k)) + ": " + rp_us(s.miss_ns.get(k)) + " us");
+        k = k + 1;
+    }
+    if s.misses > RP_MISS_LOG {
+        println("  (" + int_to_str(s.misses - RP_MISS_LOG) + " more)");
+    }
+}
+
+// ─── Text ───
+
+/// x with `d` digits after the point.
+fn rp_fixed(x: f64, d: i64) -> str {
+    return fstr_fmt_f64(x, "." + int_to_str(d));
+}
+
+/// Nanoseconds as microseconds with one decimal.
+fn rp_us(ns: i64) -> str {
+    return rp_fixed((ns as f64) / 1000.0, 1);
+}
+
+// ─── The command line ───
+
+struct RpConfig {
+    iters: i64,
+    budget_ns: i64,
+    paced: bool,
+    strict: bool,
+    model: str,
+    times_path: str,
+    seed: i64,
+    err: str,
+}
+
+fn rp_config() -> RpConfig {
+    var c: RpConfig = RpConfig {
+        iters: 2000, budget_ns: 500000, paced: false, strict: false, model: "examples/robot_policy/policy.onnx", times_path: "", seed: 98, err: ""
+    };
+    var i: i64 = 1;
+    var more: bool = true;
+    while more {
+        match arg_at(i) {
+            Option::Some(a) => {
+                var v: str = "";
+                match arg_at(i + 1) {
+                    Option::Some(n) => {
+                        v = n;
+                    }
+                    Option::None => {
+                    }
+                }
+                if a == "--iters" {
+                    c.iters = str_parse_int(v);
+                    i = i + 1;
+                } else if a == "--million" {
+                    c.iters = 1000000;
+                } else if a == "--budget-us" {
+                    c.budget_ns = str_parse_int(v) * 1000;
+                    i = i + 1;
+                } else if a == "--paced" {
+                    c.paced = true;
+                } else if a == "--strict" {
+                    c.strict = true;
+                } else if a == "--model" {
+                    c.model = v;
+                    i = i + 1;
+                } else if a == "--times" {
+                    c.times_path = v;
+                    i = i + 1;
+                } else if a == "--seed" {
+                    c.seed = str_parse_int(v);
+                    i = i + 1;
+                } else {
+                    c.err = "unknown flag " + a;
+                }
+                i = i + 1;
+            }
+            Option::None => {
+                more = false;
+            }
+        }
+    }
+    if c.iters < 1 {
+        c.err = "--iters must be at least 1";
+    }
+    return c;
+}
+
+/// Write the iteration times, one per line in nanoseconds (in chunks, so
+/// a million lines do not build one string by repeated concatenation).
+fn rp_write_times(path: str, times: &Vec<i64>, n: i64) {
+    file_write(path, "");
+    var chunk: str = "";
+    var i: i64 = 0;
+    while i < n {
+        chunk = chunk + int_to_str(times.get(i)) + "\n";
+        if i % 2048 == 2047 {
+            file_append(path, chunk);
+            chunk = "";
+        }
+        i = i + 1;
+    }
+    file_append(path, chunk);
+}
+
+/// Wait on the wall clock until `deadline` (ns): sleep while more than
+/// 2 ms are left, then spin.
+fn rp_wait_until(deadline: i64) {
+    var left: i64 = deadline - p_clock_now();
+    while left > 0 {
+        if left > 2000000 {
+            p_co_sleep(left / 1000000 - 1);
+        }
+        left = deadline - p_clock_now();
+    }
+}
+
+// ─── The loop ───
+
+fn main() -> i64 {
+    val cfg: RpConfig = rp_config();
+    if cfg.err != "" {
+        println("robot_policy: " + cfg.err);
+        return 2;
+    }
+    // the policy, checked against the ONNX interpreter
+    val model: OnnxModel = onnx_load(cfg.model);
+    val pol: RpPolicy = rp_policy_from(&model);
+    if !pol.ok {
+        println("robot_policy: " + pol.err + " (" + cfg.model + "; make it with python examples/robot_policy/gen_policy.py)");
+        return 1;
+    }
+    val agree: f64 = rp_check_onnx(&model, &pol);
+    if agree < 0.0 || agree > 0.000001 {
+        println("robot_policy: rp_infer and onnx_run disagree (" + rp_fixed(agree, 9) + ")");
+        return 1;
+    }
+    println("policy: " + int_to_str(pol.n_in) + "-" + int_to_str(pol.n_hid) + "-" + int_to_str(pol.n_out) + " MLP from " + cfg.model + ", rp_infer equals onnx_run within 1e-6");
+    // the route there; the robot comes back along it
+    val grid: PlanGrid = plan_grid_from_rows(&rp_map_rows());
+    val route: RpRoute = rp_route(&grid, 0, 0, 15, 9);
+    if !route.found {
+        println("robot_policy: no route");
+        return 1;
+    }
+    println("route: " + int_to_str(route.xs.len()) + " waypoints over " + int_to_str(route.cells) + " cells, A* cost " + rp_fixed(route.cost, 3) + " m");
+    // the transport: a writer and a reader matched in memory
+    val pa: Vec<i64> = rtps_prefix(0x0a0b0c0d, 0x00000098, 1);
+    val pb: Vec<i64> = rtps_prefix(0x0a0b0c0d, 0x00000098, 2);
+    val wid: i64 = rtps_entity(1, RTPS_KIND_WRITER_NO_KEY);
+    val rid: i64 = rtps_entity(1, RTPS_KIND_READER_NO_KEY);
+    var w: RtpsWriter = rtps_writer_new(pa, wid);
+    var r: RtpsReader = rtps_reader_new(pb, rid);
+    rtps_writer_add_reader(&mut w, pb, rid);
+    rtps_reader_add_writer(&mut r, pa, wid);
+    // the world, the filters and every buffer of the loop
+    var rng: PfRng = pfrng_new(cfg.seed);
+    var rx: f64 = route.xs.get(0);
+    var ry: f64 = route.ys.get(0);
+    var rvx: f64 = 0.0;
+    var rvy: f64 = 0.0;
+    var kfx: Kf = rp_axis_filter(rx);
+    var kfy: Kf = rp_axis_filter(ry);
+    var obs: Vec<f64> = rp_buffer(pol.n_in);
+    var hid: Vec<f64> = rp_buffer(pol.n_hid);
+    var act: Vec<f64> = rp_buffer(pol.n_out);
+    var times: Vec<i64> = Vec::filled(cfg.iters, 0);
+    var st: RpStats = rp_stats_new(cfg.budget_ns);
+    var ax: f64 = 0.0;
+    var ay: f64 = 0.0;
+    var wp: i64 = 1;
+    var dir: i64 = 1;
+    var reached: i64 = 0;
+    var legs: i64 = 0;
+    var delivered: i64 = 0;
+    var bad: i64 = 0;
+    var filter_fail: i64 = 0;
+    var collisions: i64 = 0;
+    var cmd_bytes: i64 = 0;
+    var err2: f64 = 0.0;
+    var overruns: i64 = 0;
+    var jitter_max: i64 = 0;
+    val start: i64 = p_clock_now();
+    var i: i64 = 0;
+    while i < cfg.iters {
+        val t0: i64 = p_clock_now();
+        if cfg.paced {
+            val late: i64 = t0 - (start + i * RP_PERIOD_NS);
+            if late > jitter_max {
+                jitter_max = late;
+            }
+        }
+        // 1. sense
+        val zx: f64 = rx + RP_SENSOR_SIGMA * pfrng_gauss(&mut rng);
+        val zy: f64 = ry + RP_SENSOR_SIGMA * pfrng_gauss(&mut rng);
+        // 2. estimate
+        if !rp_axis_step(&mut kfx, ax, zx) || !rp_axis_step(&mut kfy, ay, zy) {
+            filter_fail = filter_fail + 1;
+        }
+        val ex: f64 = dm_get(&kfx.x, 0, 0);
+        val ey: f64 = dm_get(&kfy.x, 0, 0);
+        val evx: f64 = dm_get(&kfx.x, 1, 0);
+        val evy: f64 = dm_get(&kfy.x, 1, 0);
+        err2 = err2 + (ex - rx) * (ex - rx) + (ey - ry) * (ey - ry);
+        // 3. the waypoint: the next one once this one is reached, turning
+        //    back at either end of the route
+        val dx: f64 = route.xs.get(wp) - ex;
+        val dy: f64 = route.ys.get(wp) - ey;
+        if dx * dx + dy * dy < RP_REACH * RP_REACH {
+            reached = reached + 1;
+            if wp + dir < 0 || wp + dir >= route.xs.len() {
+                dir = 0 - dir;
+                legs = legs + 1;
+            }
+            wp = wp + dir;
+        }
+        // 4. the policy
+        obs.set(0, route.xs.get(wp) - ex);
+        obs.set(1, route.ys.get(wp) - ey);
+        obs.set(2, evx);
+        obs.set(3, evy);
+        rp_infer(&pol, &obs, &mut hid, &mut act);
+        ax = rp_saturate(act.get(0), RP_AMAX);
+        ay = rp_saturate(act.get(1), RP_AMAX);
+        // 5. publish the command; the robot obeys what the reader delivered
+        val cvx: f64 = rp_saturate(evx + ax * RP_DT, RP_VMAX);
+        val cvy: f64 = rp_saturate(evy + ay * RP_DT, RP_VMAX);
+        val tw: RosTwist = ros_twist(ros_vec3(cvx, cvy, 0.0), ros_vec3(0.0, 0.0, 0.0));
+        val payload: Vec<i64> = ros_serialize_twist(&tw);
+        cmd_bytes = payload.len();
+        val got: Vec<i64> = rp_publish(&mut w, &mut r, payload);
+        if got.len() > 0 {
+            var cr: CdrReader = cdr_reader(got);
+            val cmd: RosTwist = ros_read_twist(&mut cr);
+            if cr.ok {
+                rvx = cmd.linear.x;
+                rvy = cmd.linear.y;
+                delivered = delivered + 1;
+            } else {
+                bad = bad + 1;
+            }
+        }
+        // the simulated world moves on by one period
+        rx = rx + rvx * RP_DT + RP_MOTION_SIGMA * pfrng_gauss(&mut rng);
+        ry = ry + rvy * RP_DT + RP_MOTION_SIGMA * pfrng_gauss(&mut rng);
+        if !plan_grid_free(&grid, math_floor(rx) as i64, math_floor(ry) as i64) {
+            collisions = collisions + 1;
+        }
+        val t1: i64 = p_clock_now();
+        times.set(i, t1 - t0);
+        rp_stats_record(&mut st, i, t1 - t0);
+        if cfg.paced {
+            val tick: i64 = start + (i + 1) * RP_PERIOD_NS;
+            if t1 > tick {
+                overruns = overruns + 1;
+            }
+            rp_wait_until(tick);
+        }
+        i = i + 1;
+    }
+    // the report
+    var mode: str = "free-running, simulated clock";
+    if cfg.paced {
+        mode = "paced on the wall clock";
+    }
+    println("ran " + int_to_str(cfg.iters) + " iterations at 50 Hz (" + mode + "): " + rp_fixed((cfg.iters as f64) * RP_DT, 1) + " s simulated");
+    println("waypoints reached " + int_to_str(reached) + ", route ends reached " + int_to_str(legs) + ", collisions " + int_to_str(collisions) + ", filter failures " + int_to_str(filter_fail));
+    println("estimate rms error " + rp_fixed(math_sqrt(err2 / (cfg.iters as f64)), 4) + " m (sensor sigma " + rp_fixed(RP_SENSOR_SIGMA, 2) + " m)");
+    println("commands: " + int_to_str(w.next_sn - 1) + " published, " + int_to_str(delivered) + " delivered, " + int_to_str(bad) + " unreadable, " + int_to_str(cmd_bytes) + " CDR bytes each, writer history " + int_to_str(w.history.len()));
+    println("iteration time: max " + rp_us(st.max_ns) + " us (iteration " + int_to_str(st.max_at) + "), mean " + rp_us(st.sum_ns / st.n) + " us, p99 <= " + int_to_str(rp_stats_quantile_us(&st, 0.99)) + " us, budget " + rp_us(st.budget_ns) + " us");
+    if cfg.paced {
+        println("period: " + int_to_str(overruns) + " iterations ended after their 20 ms tick, largest start jitter " + rp_us(jitter_max) + " us");
+    }
+    rp_stats_deadline_report(&st);
+    if cfg.times_path != "" {
+        rp_write_times(cfg.times_path, &times, cfg.iters);
+        println("iteration times (ns) written to " + cfg.times_path);
+    }
+    if cfg.strict && (st.misses > 0 || overruns > 0) {
+        return 1;
+    }
+    return 0;
+}

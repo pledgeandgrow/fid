@@ -1883,8 +1883,20 @@ fn fmt_statement_break(tokens: Vec<FTok>, idx: i64) -> bool {
 
 // --- Printer ----------------------------------------------------------
 
-/// Format Fides source code. Returns the formatted string.
+/// Format Fides source code. Returns the formatted string: the tokens
+/// spaced and indented by `fmt_print_flat`, then each line wider than the
+/// width rule broken between tokens by `fmt_wrap_lines` (FC92).
 pub fn format_source(src: str) -> str {
+    var flat: str = fmt_print_flat(src);
+    val width: i64 = fmt_width();
+    if width <= 0 {
+        return flat;
+    }
+    return fmt_wrap_lines(flat, width);
+}
+
+/// The printer: one line per statement, field or item, however long.
+fn fmt_print_flat(src: str) -> str {
     var line_starts: Vec<i64> = Vec::new();
     var tokens: Vec<FTok> = fmt_tokenize_lines(src, &mut line_starts);
     // BG174: which tokens began a line in the source
@@ -2380,6 +2392,382 @@ pub fn format_source(src: str) -> str {
         }
     }
     return result;
+}
+
+// --- Width rule (FC92) ------------------------------------------------
+
+/// FC92: the columns a formatted line may take. A longer line is broken
+/// between two tokens, never inside a string or a comment.
+const FMT_WIDTH: i64 = 100;
+
+/// The width rule: FMT_WIDTH, or FID_FMT_WIDTH when it is set to a number
+/// (0: no line is broken, the printer's output as it was before FC92).
+fn fmt_width() -> i64 {
+    var width: i64 = FMT_WIDTH;
+    match env_var("FID_FMT_WIDTH") {
+        Option::Some(v) => {
+            val asked: i64 = str_parse_int(v);
+            if asked > 0 || v == "0" {
+                width = asked;
+            }
+        }
+        Option::None => {
+        }
+    }
+    return width;
+}
+
+/// The columns the bytes `from`..`to` of `s` take: one a character (a
+/// UTF-8 continuation byte takes none).
+fn fmt_cols(s: str, from: i64, to: i64) -> i64 {
+    var cols: i64 = 0;
+    var i: i64 = from;
+    while i < to {
+        val b: i64 = str_byte_at(s, i);
+        if b < 128 || b >= 192 {
+            cols = cols + 1;
+        }
+        i = i + 1;
+    }
+    return cols;
+}
+
+fn fmt_is_space_byte(b: i64) -> bool {
+    return b == 32 || b == 10 || b == 13 || b == 9;
+}
+
+/// What the width rule makes of a token: 0 code, 1 a line comment, 2 a
+/// block comment, 3 a marker with no text (blank lines, end of file).
+fn fmt_wrap_kind(t: FTok) -> i64 {
+    match t {
+        FTok::LineComment(_) => {
+            return 1;
+        }
+        FTok::BlockComment(_) => {
+            return 2;
+        }
+        FTok::BlankLines(_) => {
+            return 3;
+        }
+        FTok::Eof => {
+            return 3;
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+/// Whether an expression can end with `t` (a name or literal, `)`, `]`,
+/// `?`): a `&&`, `||` or `+` after it is a binary operator, not a closure's
+/// `||` or a prefix `&&`.
+fn fmt_wrap_operand_end(t: FTok) -> bool {
+    match t {
+        FTok::Word(w) => {
+            return !fmt_word_continues(w);
+        }
+        FTok::Number(_) => {
+            return true;
+        }
+        FTok::Str(_) => {
+            return true;
+        }
+        FTok::FStr(_) => {
+            return true;
+        }
+        FTok::Punct(p) => {
+            return p == ")" || p == "]" || p == "?";
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// Where each token of `toks` (the tokens of `out`) starts in `out`, -1 for
+/// a marker. Empty when a token's text is not where the one before it
+/// ended, past spaces and line breaks: the caller then leaves `out` as it
+/// is.
+fn fmt_tok_starts(out: str, toks: Vec<FTok>) -> Vec<i64> {
+    var starts: Vec<i64> = Vec::new();
+    val len: i64 = str_len(out);
+    var pos: i64 = 0;
+    var k: i64 = 0;
+    while k < toks.len() {
+        var t: FTok = toks.get(k);
+        if fmt_wrap_kind(t) == 3 {
+            starts.push(-1);
+        } else {
+            while pos < len && fmt_is_space_byte(str_byte_at(out, pos)) {
+                pos = pos + 1;
+            }
+            val text: str = ftok_text(t);
+            val tl: i64 = str_len(text);
+            if tl == 0 || pos + tl > len || str_slice(out, pos, pos + tl) != text {
+                return Vec::new();
+            }
+            starts.push(pos);
+            pos = pos + tl;
+        }
+        k = k + 1;
+    }
+    return starts;
+}
+
+/// FC92: `out` (the printer's output) with every line wider than `width`
+/// columns broken by `fmt_wrap_line`. A line that starts or ends inside a
+/// token (a string spanning lines) is left as it is. Only line breaks and
+/// indentation are added, at places where the printer joins lines again:
+/// formatting the result once more prints the same long line and breaks it
+/// the same way, so formatting is stable.
+fn fmt_wrap_lines(out: str, width: i64) -> str {
+    var toks: Vec<FTok> = fmt_tokenize(out);
+    var starts: Vec<i64> = fmt_tok_starts(out, toks);
+    if starts.len() != toks.len() {
+        return out;
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    val len: i64 = str_len(out);
+    val n: i64 = toks.len();
+    var pos: i64 = 0;
+    var t: i64 = 0;
+    // where the last token seen so far ends
+    var last_end: i64 = 0;
+    while pos < len {
+        var eol: i64 = pos;
+        while eol < len && str_byte_at(out, eol) != 10 {
+            eol = eol + 1;
+        }
+        // the tokens starting on this line are lo..t (markers among them)
+        val lo: i64 = t;
+        val inside: bool = last_end > pos;
+        while t < n && starts.get(t) < eol {
+            if starts.get(t) >= 0 {
+                last_end = starts.get(t) + str_len(ftok_text(toks.get(t)));
+            }
+            t = t + 1;
+        }
+        if !inside && last_end <= eol && fmt_cols(out, pos, eol) > width {
+            sb.append_str(fmt_wrap_line(out, toks, starts, lo, t, pos, eol, width));
+        } else {
+            sb.append_str(str_slice(out, pos, eol));
+        }
+        if eol < len {
+            sb.append_str("\n");
+        }
+        pos = eol + 1;
+    }
+    return sb.to_str();
+}
+
+/// One line of `out` (bytes `pos`..`eol`, its tokens among `lo`..`hi`)
+/// broken to fit `width` columns where it can be. A break goes after a `,`
+/// (not before a closing bracket), after an opening `(` or `[`, or before a
+/// binary `&&`, `||` or `+`, and never inside generic brackets
+/// (`HashMap<str, i64>`): the printer joins the pieces again at each of
+/// these (a `(` starting a line would start a statement, so no break goes
+/// before one). Of the places after a `,` or before an operator that keep
+/// a piece within `width` and fill it past a third of the room, the one
+/// inside the fewest brackets is taken, and of those the loosest (`,`,
+/// then `||`, `&&`, `+`), the last of those: an `if` condition breaks at
+/// its `&&`/`||` before it breaks inside a call or at a `+`, a call
+/// between its arguments, and `println(int_to_str(f(a, b, ...)))` between
+/// the arguments of `f`. Then the same of every such place that fits, then
+/// the shallowest opening bracket that fits (`Type::Array(` of
+/// `Type::Array(box_new(f(g(elem), args)), size)`, whose first `,` is past
+/// the width); when nothing fits, the first place. The next piece is
+/// indented one level more, two before the `{` of a header (`if`, `while`,
+/// `fn`: the condition does not line up with the body), and not at all
+/// after a `,` outside every bracket (the fields of a struct literal). A line with a block comment is left as it is; a trailing line
+/// comment stays at the end of the last piece.
+fn fmt_wrap_line(out: str, toks: Vec<FTok>, starts: Vec<i64>, lo: i64, hi: i64, pos: i64, eol: i64, width: i64) -> str {
+    // the code tokens of the line (indexes into toks)
+    var idx: Vec<i64> = Vec::new();
+    var comment: bool = false;
+    var k: i64 = lo;
+    while k < hi {
+        if starts.get(k) >= 0 {
+            val kind: i64 = fmt_wrap_kind(toks.get(k));
+            if kind == 2 || comment {
+                return str_slice(out, pos, eol);
+            }
+            if kind == 1 {
+                comment = true;
+            } else {
+                idx.push(k);
+            }
+        }
+        k = k + 1;
+    }
+    val m: i64 = idx.len();
+    if m < 2 {
+        return str_slice(out, pos, eol);
+    }
+    // the indentation: spaces only
+    val first_start: i64 = starts.get(idx.get(0));
+    var p: i64 = pos;
+    while p < first_start {
+        if str_byte_at(out, p) != 32 {
+            return str_slice(out, pos, eol);
+        }
+        p = p + 1;
+    }
+    val indent: i64 = first_start - pos;
+    // each code token: where it ends, its width, the spaces before it
+    var ends: Vec<i64> = Vec::new();
+    var wid: Vec<i64> = Vec::new();
+    var gap: Vec<i64> = Vec::new();
+    var j: i64 = 0;
+    while j < m {
+        val st: i64 = starts.get(idx.get(j));
+        val en: i64 = st + str_len(ftok_text(toks.get(idx.get(j))));
+        if j == 0 {
+            gap.push(0);
+        } else {
+            gap.push(fmt_cols(out, ends.get(j - 1), st));
+        }
+        ends.push(en);
+        wid.push(fmt_cols(out, st, en));
+        j = j + 1;
+    }
+    if fmt_cols(out, pos, ends.get(m - 1)) <= width {
+        // only the trailing comment is past the width
+        return str_slice(out, pos, eol);
+    }
+    // the places to break, before token j: 1 after a `,` or before an
+    // operator, 2 after an opening bracket (taken only when no 1 fits);
+    // rank_at: the brackets around the place, then what binds loosest
+    // first (`,` 0, `||` 1, `&&` 2, `+` 3): `a && b + c` breaks at `&&`
+    var can: Vec<i64> = Vec::new();
+    var rank_at: Vec<i64> = Vec::new();
+    var top_comma: Vec<bool> = Vec::new();
+    var depth: i64 = 0;
+    var gdepth: i64 = 0;
+    j = 0;
+    while j < m {
+        val cp: str = fmt_punct(toks.get(idx.get(j)));
+        var ok: i64 = 0;
+        var rank: i64 = depth * 4;
+        var comma: bool = false;
+        if j > 0 && gdepth == 0 {
+            val pp: str = fmt_punct(toks.get(idx.get(j - 1)));
+            val closing: bool = cp == ")" || cp == "]" || cp == "}";
+            if pp == "," && !closing {
+                ok = 1;
+                comma = depth == 0;
+            }
+            if (pp == "(" || pp == "[") && !closing {
+                ok = 2;
+            }
+            if (cp == "&&" || cp == "||" || cp == "+") && gap.get(j) > 0 && j + 1 < m && gap.get(j + 1) > 0 && fmt_wrap_operand_end(toks.get(idx.get(j - 1))) {
+                ok = 1;
+                if cp == "||" {
+                    rank = rank + 1;
+                } else if cp == "&&" {
+                    rank = rank + 2;
+                } else {
+                    rank = rank + 3;
+                }
+            }
+        }
+        can.push(ok);
+        rank_at.push(rank);
+        top_comma.push(comma);
+        // the brackets token j opens or closes; a generic `<` is printed
+        // with no space before it, a comparison with one
+        if cp == "(" || cp == "[" || cp == "{" {
+            depth = depth + 1;
+        } else if cp == ")" || cp == "]" || cp == "}" {
+            depth = depth - 1;
+        } else if cp == "<" && j > 0 && gap.get(j) == 0 {
+            gdepth = gdepth + 1;
+        } else if cp == ">" && gdepth > 0 && gap.get(j) == 0 {
+            gdepth = gdepth - 1;
+        } else if cp == ">>" && gdepth > 0 && gap.get(j) == 0 {
+            gdepth = gdepth - 2;
+            if gdepth < 0 {
+                gdepth = 0;
+            }
+        }
+        j = j + 1;
+    }
+    var cont: i64 = indent + 4;
+    if fmt_punct(toks.get(idx.get(m - 1))) == "{" {
+        cont = indent + 8;
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str(str_slice(out, pos, first_start));
+    var s: i64 = 0;
+    var col: i64 = indent;
+    while true {
+        // the column each token of the piece from s ends at, and the place
+        // to break
+        // best_far: of the places that fill the piece past a third of the
+        // room, the lowest rank (the last of those); best_any: the same of
+        // every place that fits; open_fit: the same of the brackets
+        val third: i64 = col + (width - col) / 3;
+        var c: i64 = col;
+        var best_far: i64 = -1;
+        var best_any: i64 = -1;
+        var open_fit: i64 = -1;
+        var first_ok: i64 = -1;
+        j = s;
+        while j < m {
+            if j > s {
+                if can.get(j) > 0 && first_ok < 0 {
+                    first_ok = j;
+                }
+                // the piece would end with token j - 1, at column c
+                if can.get(j) == 1 && c <= width {
+                    if best_any < 0 || rank_at.get(j) <= rank_at.get(best_any) {
+                        best_any = j;
+                    }
+                    if c >= third && (best_far < 0 || rank_at.get(j) <= rank_at.get(best_far)) {
+                        best_far = j;
+                    }
+                }
+                if can.get(j) == 2 && c <= width && (open_fit < 0 || rank_at.get(j) <= rank_at.get(open_fit)) {
+                    open_fit = j;
+                }
+                c = c + gap.get(j);
+            }
+            c = c + wid.get(j);
+            j = j + 1;
+        }
+        var best: i64 = -1;
+        if c > width {
+            best = best_far;
+            if best < 0 {
+                best = best_any;
+            }
+            if best < 0 {
+                best = open_fit;
+            }
+            if best < 0 {
+                // nothing fits: the first place, the shortest overflow
+                best = first_ok;
+            }
+        }
+        if best < 0 {
+            // the rest, with what follows it on the line (a comment)
+            sb.append_str(str_slice(out, starts.get(idx.get(s)), eol));
+            break;
+        }
+        sb.append_str(str_slice(out, starts.get(idx.get(s)), ends.get(best - 1)));
+        sb.append_str("\n");
+        var nind: i64 = cont;
+        if top_comma.get(best) && cont == indent + 4 {
+            nind = indent;
+        }
+        var b: i64 = 0;
+        while b < nind {
+            sb.append_str(" ");
+            b = b + 1;
+        }
+        s = best;
+        col = nind;
+    }
+    return sb.to_str();
 }
 
 /// Check if source is already formatted. Returns true if formatting would

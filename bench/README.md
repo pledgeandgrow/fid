@@ -79,9 +79,17 @@ programs).
 | `bash bench/alloc/run.sh` | RT8 | `bench/alloc/`: five allocator programs (small, churn, sizes, threads, large: mimalloc-bench's shapes) in C, built with the C library's malloc/calloc, mimalloc's mi_malloc/mi_zalloc and fid's p_malloc (the C runtime of `fid dump-c bench/alloc/c/rt.fd`), and in Fides through ccompile and emit; prints the best time of each and fid over mimalloc. See bench/alloc/README.md. |
 | `bench/versions.txt` | BM2 | The pinned toolchain versions (rustc, zig, clang, go and gcc); `run.sh` names any installed version that differs. `run.sh` prefers a real `clang++` for the C++ (Clang) column and also has a C++ (GCC) column (`g++ -O2`, when on the PATH; on Windows without one, the g++ of WSL, built and timed inside WSL and marked so under the table; `GCC_WSL=0` turns that off). |
 | `./bench/history.sh <tables.md> "<machine>"` | BM10 | Adds a run's tables, unchanged, to `docs/benchmarks.md` (newest first). |
+| `bash bench/quiet.sh` | CN21, BM8 | One sample of how busy the machine is (CPU share busy, load average, compilers running); exit 3 when over `QUIET_MAX_PCT` (20). `run.sh` sources it and samples before the first program, before each row and after the last (`QUIET=mark` default, `refuse`, `off`). |
+| `bash bench/quiet-run.sh` | CN21 | The scoreboard run: the core, work and game sets with `QUIET=refuse`, 5 runs each, JSON results in `bench/out/scoreboard/<date>-<commit>/`, then the scoreboard (`WRITE=1` writes it into `docs/benchmarks.md`). |
+| `python3 bench/compare.py old.json new.json` | BM9 | Compares two `run.sh` result files: fails when a Fides cell is more than `--limit` (5) percent slower beyond the larger spread, or WRONG / over the time limit where it was right. |
+| `python3 bench/scoreboard.py <set>.json ...` | BM10 | Writes the table between the `scoreboard:begin` / `scoreboard:end` markers of `docs/benchmarks.md` from result files, naming the commit and the fid binary (SHA-256, `fid version`); refuses a busy run unless `--allow-busy`; `--check`, `--print`. |
 
-`run.sh` reports the spread of the runs beside each best time (BM8) and the
-load average before and after; on Linux "Fides native" is the machine layer
+`run.sh` reports the median of the runs and their spread, (slowest -
+fastest) / median, flagging one over 10% with `!` (BM8; the best time
+before Dec 4, `STAT=best` still), how busy the machine was before, during
+and after (`bench/quiet.sh`), and writes the results as JSON
+(`bench/out/results-<set>.json`: every run's time, the commit, the fid
+binary's SHA-256 and `fid version`); on Linux "Fides native" is the machine layer
 (`emit --target x86_64-linux`). `.github/workflows/verify-weekly.yml` runs
 `run.sh` and `size.sh` on Linux every week and keeps the tables as an
 artifact.

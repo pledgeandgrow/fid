@@ -369,7 +369,7 @@ def gaps(acc, entries, owner, lines_of, modules):
 
 def self_test_variants():
     offs = off_passes()
-    assert "mir" in offs and "egraph" in offs and len(offs) >= 20, offs
+    assert "promote" in offs and "egraph" in offs and len(offs) >= 20, offs
     tests = [f"t{i:02}.fd" for i in range(20)] + ["x_fail.fd"]
     s = sample(tests, 5)
     assert s == ["t00.fd", "t04.fd", "t08.fd", "t12.fd", "t16.fd"], s
@@ -387,7 +387,7 @@ def self_test_variants():
     assert job_cmd("fid", "cmd:dump-mir+--target+riscv64-linux", "a.fd", "o") == ["fid", "dump-mir", "a.fd", "--target", "riscv64-linux"]
     allj = variant_jobs(tests, ["nat"], "all", 3, 1)
     names = {j[5] for j in allj}
-    assert {"verify", "cache", "x86-v3", "macos", "on-greedy", "once", "off-mir"} <= names, names
+    assert {"verify", "cache", "x86-v3", "macos", "on-greedy", "once", "off-promote"} <= names, names
     assert all(j[4] == 2 for j in allj if j[5] == "cache")
     print(f"variants: {len(VARIANTS)} switches, {len(offs)} passes off, {len(ONCE)} commands once")
 

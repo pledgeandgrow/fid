@@ -49,6 +49,15 @@ Only compiler.fd imports it.
    (main.fd links them), wrappers for externs taking/returning structs by
    value (`c_wrapped`).
 4. `emit_runtime_types` :1482: PVec/PMap types, runtime prototypes.
+   OM42 (Dec 4): once the whole C is written, `cg_om42_prune_decls` drops
+   each one-line prototype of the "Runtime function declarations" section
+   whose name nothing else in the C names (a prototype or a definition
+   header at the start of a line is not a use; a call, an address, a macro
+   body, a string or a comment is). Not under `-g` (line counts for
+   `#line`), `--inc` (the units share the prelude) or above 64 MB of C;
+   `FID_C_OFF=decls` keeps them all. Hello: 309 of ~670 prototypes go
+   (~13 KB of C), among them the bare-metal port I/O, page-table and
+   CPU-control stubs.
 5. String constants, struct definitions, module globals + runtime
    initializer, prototypes.
 6. Each function (`gen_function` :2863), with `//@FN name` marks for
@@ -73,9 +82,14 @@ Only compiler.fd imports it.
 - Panic traces from the machine stack (`__p_frames`, `__p_print_trace_ctx`
   :4348): vectored handler + `SetThreadStackGuarantee` on Windows,
   `sigaction` + `sigaltstack` on POSIX.
-- `P_PROFILE` sampler (:4450): a thread suspending the main thread every
-  1 ms (Windows) or `SIGPROF`/`setitimer` (POSIX); writes collapsed stacks
-  to `$FIDES_PROFILE_OUT` or `fides-profile.folded` at exit.
+- `P_PROFILE` sampler (`cg_emit_profile_sampler`): a thread suspending the
+  main thread every 1 ms (Windows) or `SIGPROF`/`setitimer` (POSIX); writes
+  collapsed stacks to `$FIDES_PROFILE_OUT` or `fides-profile.folded` at
+  exit. OM78 (Dec 4): written only into a `ccompile --profile` C (the only
+  build that defines `P_PROFILE`); `FID_C_OFF=profsampler` writes it always.
+  `__p_prof_anchor` (CO5, `fid profile --pid`) stays in every build except
+  `--size` (OM48); `__p_fns`/`__p_fn_name`/`__p_fn_lines` are the panic
+  trace's.
 - Block allocator (:4553-4648): 4 MB arena chunks, 8-byte header
   `P_BLOCK_MAGIC | class`, power-of-two (and 3/4) classes up to 1 MB in
   per-thread free lists, larger blocks `calloc`; `p_free` panics on double
@@ -91,6 +105,20 @@ Only compiler.fd imports it.
 - Sockets, readiness poll, signals, mmap; bare-metal builtins as no-op
   stubs; SIMD over Vec<f64>; tensors + autograd tape + KV cache +
   quantization + DP/TP stubs; JSON, HTTP, in-memory DB; simulated dlopen.
+
+### The bool invariant (OM171, Dec 4)
+
+Every IR value of type Bool is a C99 `bool` (_Bool): its variables,
+parameters, results, struct fields (`*(bool*)`) and slots. C stores only 0
+or 1 in a _Bool, so every bool the C reads is 0 or 1. The places where a
+value not yet 0/1 becomes a bool are explicit and normalize once: a word
+holding a bool (a Vec<bool> element, a thunk's or task's word argument) is
+`(w != 0)`; a callee whose C result is not `bool` gets `(bool)`; an
+`as bool` from a non-bool is a `(bool)` cast. A bool leaves as
+`(int64_t)b`, 0 or 1. No bool-to-bool conversion is written (a bool stored
+into a bool slot, a bool function's result, a Bool-to-Bool BitCast);
+`FID_C_OFF=boolcanon` writes them again. Code: `cg_bool_canon`,
+`cg_word_to_bool`. Test: tests/bootstrap/test_om171_bool_canon.fd.
 
 ### Debug allocator (`--leaks`, `--checked-alloc`; :4589-4835)
 

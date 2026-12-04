@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """macho_fat_check.py <file> — checks a macOS universal binary the way
-`lipo -info` reads it (L2B, docs/roadmap/roadmap.md): a big-endian fat
+`lipo -info` reads it (L2B, docs/roadmap/done/roadmap.md): a big-endian fat
 header (0xCAFEBABE), one x86_64 and one arm64 slice, each at an offset
 aligned to 2^align inside the file, each a 64-bit Mach-O (0xFEEDFACF)
 whose own header names the CPU type its fat_arch entry gives. Prints

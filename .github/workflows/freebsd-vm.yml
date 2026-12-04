@@ -45,6 +45,7 @@ jobs:
             qemu_pkg: qemu-system-x86 ovmf
             routes: nat,c
             tests: ""
+            suite: true
           - arch: aarch64
             iso_arch: arm64/aarch64
             iso_name: arm64-aarch64-bootonly
@@ -55,11 +56,12 @@ jobs:
               tests/bootstrap/strings.fd tests/bootstrap/test_file.fd
               tests/bootstrap/test_fs.fd tests/bootstrap/test_time.fd
               tests/bootstrap/test_env_var_unset.fd
+            suite: false
     runs-on: ubuntu-latest
     # about 30 minutes of this is the one-stage build (the heavy C units one
     # at a time: scripts/build-units.sh); the arm64 VM under TCG takes about
-    # as long again
-    timeout-minutes: 180
+    # as long again; the x86_64 suite (XT51) about 90 minutes more
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -104,6 +106,29 @@ jobs:
           CC: zig cc
           OUT: ${{ runner.temp }}/fbvm
         run: bash tests/nattools/xt_freebsd_vm_check.sh ${{ matrix.tests }}
+      # XT51: the whole suite (tests/nattools/xt_freebsd_suite.sh: the
+      # selection and comparison of tests/android/adb-test.sh, 250 images
+      # per FreeBSD boot). x86_64 only: arm64 under TCG would not finish in
+      # the job's time (run it locally: ARCH=aarch64). Not blocking until a
+      # first CI run has set what passes; its results are the artifact.
+      - name: The suite on FreeBSD under QEMU (XT51)
+        if: matrix.suite
+        continue-on-error: true
+        env:
+          FID: release/fid-dev
+          ARCH: ${{ matrix.arch }}
+          JOBS: "4"
+          OUT: ${{ runner.temp }}/fbsuite
+        run: bash tests/nattools/xt_freebsd_suite.sh
+      - name: Suite results
+        if: always() && matrix.suite
+        uses: actions/upload-artifact@v4
+        with:
+          name: freebsd-suite-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/fbsuite/results.txt
+            ${{ runner.temp }}/fbsuite/vm-*.out
+          if-no-files-found: ignore
       - name: Logs
         if: failure()
         run: |

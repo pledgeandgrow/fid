@@ -1,0 +1,714 @@
+// Fides convolutions and pooling (aiml-roadmap AI22)
+//
+// conv2d by im2col and a plain GEMM loop, and by a direct loop tiled over
+// output channels and columns; NCHW and NHWC; stride, zero padding
+// (symmetric, per axis), dilation, groups (depthwise is groups == C_in) and
+// a bias. conv1d (audio) is conv2d with H = 1. The transposed convolution
+// (conv_transpose2d: stride, padding, output_padding, groups, dilation).
+// max_pool2d (kernel, stride, padding, dilation) and avg_pool2d (kernel,
+// stride, padding, count_include_pad).
+//
+// Everything works on flat Vec<f64> with the shapes given explicitly:
+//   input   NCHW [N, C, H, W] or NHWC [N, H, W, C] (CV_NCHW, CV_NHWC);
+//           the output comes in the same layout as the input;
+//   weight  always torch's layout: conv [C_out, C_in / groups, KH, KW],
+//           transposed [C_in, C_out / groups, KH, KW];
+//   bias    [C_out], read only when has_bias is true.
+// The output sizes are torch's (floor division, no ceil_mode).
+//
+// The results are torch's within rounding: the sums run in another order
+// (tests/ml/test_conv.fd checks 1e-5 against torch in float64).
+// Not here: padding='same', padding modes other than zeros, ceil_mode,
+// return_indices, divisor_override, the backward passes (nn_layers.fd
+// has the training layers).
+
+module conv;
+
+/// Input layouts.
+pub const CV_NCHW: i64 = 0;
+pub const CV_NHWC: i64 = 1;
+
+/// Output tiles of the direct loop: output channels by output columns.
+pub const CV_TILE_OC: i64 = 4;
+pub const CV_TILE_OW: i64 = 8;
+
+/// The shape of a convolution: batch n, input channels c, input h x w,
+/// output channels co, kernel kh x kw, stride, padding, dilation, groups.
+/// For a transposed convolution also output_padding (oph, opw).
+pub struct CvConv {
+    pub n: i64,
+    pub c: i64,
+    pub h: i64,
+    pub w: i64,
+    pub co: i64,
+    pub kh: i64,
+    pub kw: i64,
+    pub sh: i64,
+    pub sw: i64,
+    pub ph: i64,
+    pub pw: i64,
+    pub dh: i64,
+    pub dw: i64,
+    pub groups: i64,
+    pub oph: i64,
+    pub opw: i64,
+}
+
+/// The shape of a pooling: batch n, channels c, input h x w, kernel,
+/// stride, padding, dilation (max only; avg needs 1).
+pub struct CvPool {
+    pub n: i64,
+    pub c: i64,
+    pub h: i64,
+    pub w: i64,
+    pub kh: i64,
+    pub kw: i64,
+    pub sh: i64,
+    pub sw: i64,
+    pub ph: i64,
+    pub pw: i64,
+    pub dh: i64,
+    pub dw: i64,
+}
+
+// ─── Shapes ───
+
+/// A convolution's shape (output_padding 0).
+///
+/// Example:
+///   val s: CvConv = cv_conv(1, 3, 8, 8, 4, 3, 3, 1, 1, 1, 1, 1, 1, 1);
+///   assert_eq(cv_out_h(&s), 8);
+pub fn cv_conv(n: i64, c: i64, h: i64, w: i64, co: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, dh: i64, dw: i64, groups: i64) -> CvConv {
+    return CvConv {
+        n: n, c: c, h: h, w: w, co: co, kh: kh, kw: kw, sh: sh, sw: sw, ph: ph, pw: pw, dh: dh, dw: dw, groups: groups, oph: 0, opw: 0
+    };
+}
+
+/// A transposed convolution's shape (c input channels, co output channels).
+pub fn cv_conv_t(n: i64, c: i64, h: i64, w: i64, co: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, oph: i64, opw: i64, dh: i64, dw: i64, groups: i64) -> CvConv {
+    return CvConv {
+        n: n, c: c, h: h, w: w, co: co, kh: kh, kw: kw, sh: sh, sw: sw, ph: ph, pw: pw, dh: dh, dw: dw, groups: groups, oph: oph, opw: opw
+    };
+}
+
+/// A pooling's shape, dilation 1.
+pub fn cv_pool(n: i64, c: i64, h: i64, w: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64) -> CvPool {
+    return CvPool {
+        n: n, c: c, h: h, w: w, kh: kh, kw: kw, sh: sh, sw: sw, ph: ph, pw: pw, dh: 1, dw: 1
+    };
+}
+
+/// A max pooling's shape with a dilation.
+pub fn cv_pool_dil(n: i64, c: i64, h: i64, w: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, dh: i64, dw: i64) -> CvPool {
+    return CvPool {
+        n: n, c: c, h: h, w: w, kh: kh, kw: kw, sh: sh, sw: sw, ph: ph, pw: pw, dh: dh, dw: dw
+    };
+}
+
+/// torch's output size of a convolution or pooling along one axis.
+///
+/// Example:
+///   assert_eq(cv_out_size(8, 3, 2, 1, 1), 4);
+pub fn cv_out_size(n: i64, k: i64, s: i64, p: i64, d: i64) -> i64 {
+    val num: i64 = n + 2 * p - d * (k - 1) - 1;
+    if num < 0 || s <= 0 {
+        panic("conv: the kernel is larger than the padded input (or the stride is not positive)");
+    }
+    return num / s + 1;
+}
+
+/// The output size of a transposed convolution along one axis.
+///
+/// Example:
+///   assert_eq(cv_out_size_t(4, 3, 2, 1, 1, 1), 8);
+pub fn cv_out_size_t(n: i64, k: i64, s: i64, p: i64, op: i64, d: i64) -> i64 {
+    return (n - 1) * s - 2 * p + d * (k - 1) + op + 1;
+}
+
+/// Output height of a convolution.
+pub fn cv_out_h(s: &CvConv) -> i64 {
+    return cv_out_size(s.h, s.kh, s.sh, s.ph, s.dh);
+}
+
+/// Output width of a convolution.
+pub fn cv_out_w(s: &CvConv) -> i64 {
+    return cv_out_size(s.w, s.kw, s.sw, s.pw, s.dw);
+}
+
+/// Output height of a transposed convolution.
+pub fn cv_out_h_t(s: &CvConv) -> i64 {
+    return cv_out_size_t(s.h, s.kh, s.sh, s.ph, s.oph, s.dh);
+}
+
+/// Output width of a transposed convolution.
+pub fn cv_out_w_t(s: &CvConv) -> i64 {
+    return cv_out_size_t(s.w, s.kw, s.sw, s.pw, s.opw, s.dw);
+}
+
+/// The flat index of (b, ch, y, x) in a [N, C, H, W] or [N, H, W, C]
+/// buffer of c channels and h x w pixels.
+pub fn cv_idx(layout: i64, b: i64, ch: i64, y: i64, x: i64, c: i64, h: i64, w: i64) -> i64 {
+    if layout == CV_NHWC {
+        return ((b * h + y) * w + x) * c + ch;
+    }
+    return ((b * c + ch) * h + y) * w + x;
+}
+
+// Panics unless the shapes, the weight and the bias agree.
+fn cv_check(s: &CvConv, layout: i64, x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, transposed: bool) {
+    if layout != CV_NCHW && layout != CV_NHWC {
+        panic("conv: unknown layout " + int_to_str(layout));
+    }
+    if s.groups <= 0 || s.c % s.groups != 0 || s.co % s.groups != 0 {
+        panic("conv: in and out channels must be divisible by groups");
+    }
+    if s.kh <= 0 || s.kw <= 0 || s.dh <= 0 || s.dw <= 0 || s.ph < 0 || s.pw < 0 {
+        panic("conv: kernel and dilation must be positive, padding not negative");
+    }
+    if x.len() != s.n * s.c * s.h * s.w {
+        panic("conv: the input has " + int_to_str(x.len()) + " values, the shape " + int_to_str(s.n * s.c * s.h * s.w));
+    }
+    var wn: i64 = s.co * (s.c / s.groups) * s.kh * s.kw;
+    if transposed {
+        wn = s.c * (s.co / s.groups) * s.kh * s.kw;
+    }
+    if wt.len() != wn {
+        panic("conv: the weight has " + int_to_str(wt.len()) + " values, the shape " + int_to_str(wn));
+    }
+    if has_bias && bias.len() != s.co {
+        panic("conv: the bias has " + int_to_str(bias.len()) + " values, out channels " + int_to_str(s.co));
+    }
+}
+
+fn cv_bias_at(bias: &Vec<f64>, has_bias: bool, oc: i64) -> f64 {
+    if has_bias {
+        return bias.get(oc);
+    }
+    return 0.0;
+}
+
+// ─── conv2d: im2col + GEMM ───
+
+/// The columns of group g of batch b: a [cg * kh * kw, oh * ow] matrix,
+/// row (icl, i, j), column (oy, ox), zero where the kernel reads padding.
+pub fn cv_im2col(x: &Vec<f64>, s: &CvConv, layout: i64, b: i64, g: i64) -> Vec<f64> {
+    val cg: i64 = s.c / s.groups;
+    val oh: i64 = cv_out_h(s);
+    val ow: i64 = cv_out_w(s);
+    val p: i64 = oh * ow;
+    var cols: Vec<f64> = Vec::filled(cg * s.kh * s.kw * p, 0.0);
+    var icl: i64 = 0;
+    while icl < cg {
+        val ic: i64 = g * cg + icl;
+        var i: i64 = 0;
+        while i < s.kh {
+            var j: i64 = 0;
+            while j < s.kw {
+                val row: i64 = ((icl * s.kh + i) * s.kw + j) * p;
+                var oy: i64 = 0;
+                while oy < oh {
+                    val iy: i64 = oy * s.sh - s.ph + i * s.dh;
+                    if iy >= 0 && iy < s.h {
+                        var ox: i64 = 0;
+                        while ox < ow {
+                            val ix: i64 = ox * s.sw - s.pw + j * s.dw;
+                            if ix >= 0 && ix < s.w {
+                                cols.set(row + oy * ow + ox, x.get(cv_idx(layout, b, ic, iy, ix, s.c, s.h, s.w)));
+                            }
+                            ox = ox + 1;
+                        }
+                    }
+                    oy = oy + 1;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        icl = icl + 1;
+    }
+    return cols;
+}
+
+/// C[m, n] = A[m, k] B[k, n], where A starts at a_off in `a` (row-major,
+/// the i-k-j loop: B and C are read along their rows).
+pub fn cv_gemm(a: &Vec<f64>, a_off: i64, bm: &Vec<f64>, m: i64, k: i64, n: i64) -> Vec<f64> {
+    var c: Vec<f64> = Vec::filled(m * n, 0.0);
+    var i: i64 = 0;
+    while i < m {
+        var kk: i64 = 0;
+        while kk < k {
+            val av: f64 = a.get(a_off + i * k + kk);
+            if av != 0.0 {
+                val brow: i64 = kk * n;
+                val crow: i64 = i * n;
+                var j: i64 = 0;
+                while j < n {
+                    c.set(crow + j, c.get(crow + j) + av * bm.get(brow + j));
+                    j = j + 1;
+                }
+            }
+            kk = kk + 1;
+        }
+        i = i + 1;
+    }
+    return c;
+}
+
+/// conv2d by im2col and GEMM: per batch and group, the group's weight
+/// [co / groups, cg * kh * kw] times its columns.
+pub fn cv_conv2d_im2col(x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, s: &CvConv, layout: i64) -> Vec<f64> {
+    cv_check(s, layout, x, wt, bias, has_bias, false);
+    val cg: i64 = s.c / s.groups;
+    val og: i64 = s.co / s.groups;
+    val oh: i64 = cv_out_h(s);
+    val ow: i64 = cv_out_w(s);
+    val p: i64 = oh * ow;
+    val kk: i64 = cg * s.kh * s.kw;
+    var y: Vec<f64> = Vec::filled(s.n * s.co * p, 0.0);
+    var b: i64 = 0;
+    while b < s.n {
+        var g: i64 = 0;
+        while g < s.groups {
+            val cols: Vec<f64> = cv_im2col(x, s, layout, b, g);
+            val prod: Vec<f64> = cv_gemm(wt, g * og * kk, &cols, og, kk, p);
+            var ocl: i64 = 0;
+            while ocl < og {
+                val oc: i64 = g * og + ocl;
+                val bv: f64 = cv_bias_at(bias, has_bias, oc);
+                var oy: i64 = 0;
+                while oy < oh {
+                    var ox: i64 = 0;
+                    while ox < ow {
+                        y.set(cv_idx(layout, b, oc, oy, ox, s.co, oh, ow), prod.get(ocl * p + oy * ow + ox) + bv);
+                        ox = ox + 1;
+                    }
+                    oy = oy + 1;
+                }
+                ocl = ocl + 1;
+            }
+            g = g + 1;
+        }
+        b = b + 1;
+    }
+    return y;
+}
+
+// ─── conv2d: direct tiled loop ───
+
+/// conv2d by a direct loop: output tiles of CV_TILE_OC channels by
+/// CV_TILE_OW columns, each input value read once per tile.
+pub fn cv_conv2d_direct(x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, s: &CvConv, layout: i64) -> Vec<f64> {
+    cv_check(s, layout, x, wt, bias, has_bias, false);
+    val og: i64 = s.co / s.groups;
+    val oh: i64 = cv_out_h(s);
+    val ow: i64 = cv_out_w(s);
+    var y: Vec<f64> = Vec::filled(s.n * s.co * oh * ow, 0.0);
+    var acc: Vec<f64> = Vec::filled(CV_TILE_OC * CV_TILE_OW, 0.0);
+    var b: i64 = 0;
+    while b < s.n {
+        var g: i64 = 0;
+        while g < s.groups {
+            var oc0: i64 = 0;
+            while oc0 < og {
+                var to: i64 = og - oc0;
+                if to > CV_TILE_OC {
+                    to = CV_TILE_OC;
+                }
+                var oy: i64 = 0;
+                while oy < oh {
+                    var ox0: i64 = 0;
+                    while ox0 < ow {
+                        var tx: i64 = ow - ox0;
+                        if tx > CV_TILE_OW {
+                            tx = CV_TILE_OW;
+                        }
+                        cv_tile(x, wt, s, layout, b, g * og + oc0, to, oy, ox0, tx, &mut acc);
+                        cv_tile_store(&acc, bias, has_bias, s, layout, b, g * og + oc0, to, oy, ox0, tx, oh, ow, &mut y);
+                        ox0 = ox0 + tx;
+                    }
+                    oy = oy + 1;
+                }
+                oc0 = oc0 + to;
+            }
+            g = g + 1;
+        }
+        b = b + 1;
+    }
+    return y;
+}
+
+// One tile: acc[t * CV_TILE_OW + u] = the sum for output channel oc0 + t
+// at (oy, ox0 + u); all to channels are in the same group.
+fn cv_tile(x: &Vec<f64>, wt: &Vec<f64>, s: &CvConv, layout: i64, b: i64, oc0: i64, to: i64, oy: i64, ox0: i64, tx: i64, acc: &mut Vec<f64>) {
+    val cg: i64 = s.c / s.groups;
+    val g: i64 = oc0 / (s.co / s.groups);
+    var z: i64 = 0;
+    while z < CV_TILE_OC * CV_TILE_OW {
+        acc.set(z, 0.0);
+        z = z + 1;
+    }
+    var icl: i64 = 0;
+    while icl < cg {
+        val ic: i64 = g * cg + icl;
+        var i: i64 = 0;
+        while i < s.kh {
+            val iy: i64 = oy * s.sh - s.ph + i * s.dh;
+            if iy >= 0 && iy < s.h {
+                var j: i64 = 0;
+                while j < s.kw {
+                    var u: i64 = 0;
+                    while u < tx {
+                        val ix: i64 = (ox0 + u) * s.sw - s.pw + j * s.dw;
+                        if ix >= 0 && ix < s.w {
+                            val xv: f64 = x.get(cv_idx(layout, b, ic, iy, ix, s.c, s.h, s.w));
+                            var t: i64 = 0;
+                            while t < to {
+                                val wk: i64 = (((oc0 + t) * cg + icl) * s.kh + i) * s.kw + j;
+                                val a: i64 = t * CV_TILE_OW + u;
+                                acc.set(a, acc.get(a) + xv * wt.get(wk));
+                                t = t + 1;
+                            }
+                        }
+                        u = u + 1;
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        icl = icl + 1;
+    }
+}
+
+// Writes a tile, bias added, into y.
+fn cv_tile_store(acc: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, s: &CvConv, layout: i64, b: i64, oc0: i64, to: i64, oy: i64, ox0: i64, tx: i64, oh: i64, ow: i64, y: &mut Vec<f64>) {
+    var t: i64 = 0;
+    while t < to {
+        val bv: f64 = cv_bias_at(bias, has_bias, oc0 + t);
+        var u: i64 = 0;
+        while u < tx {
+            y.set(cv_idx(layout, b, oc0 + t, oy, ox0 + u, s.co, oh, ow), acc.get(t * CV_TILE_OW + u) + bv);
+            u = u + 1;
+        }
+        t = t + 1;
+    }
+}
+
+/// conv2d (torch.nn.functional.conv2d), by im2col and GEMM.
+pub fn cv_conv2d(x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, s: &CvConv, layout: i64) -> Vec<f64> {
+    return cv_conv2d_im2col(x, wt, bias, has_bias, s, layout);
+}
+
+/// Depthwise conv2d: groups == channels, `mult` output channels per
+/// input channel; weight [c * mult, 1, kh, kw].
+pub fn cv_depthwise2d(x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, n: i64, c: i64, h: i64, w: i64, mult: i64, kh: i64, kw: i64, sh: i64, sw: i64, ph: i64, pw: i64, dh: i64, dw: i64, layout: i64) -> Vec<f64> {
+    val s: CvConv = cv_conv(n, c, h, w, c * mult, kh, kw, sh, sw, ph, pw, dh, dw, c);
+    return cv_conv2d_direct(x, wt, bias, has_bias, &s, layout);
+}
+
+// ─── conv1d ───
+
+/// conv1d over [N, C, L] (CV_NCHW) or [N, L, C] (CV_NHWC): weight
+/// [co, c / groups, k]. Output [N, co, OL] or [N, OL, co]. `direct`
+/// picks the direct loop over im2col.
+pub fn cv_conv1d(x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, n: i64, c: i64, l: i64, co: i64, k: i64, stride: i64, padding: i64, dilation: i64, groups: i64, layout: i64, direct: bool) -> Vec<f64> {
+    val s: CvConv = cv_conv(n, c, 1, l, co, 1, k, 1, stride, 0, padding, 1, dilation, groups);
+    if direct {
+        return cv_conv2d_direct(x, wt, bias, has_bias, &s, layout);
+    }
+    return cv_conv2d_im2col(x, wt, bias, has_bias, &s, layout);
+}
+
+/// conv1d's output length.
+pub fn cv_conv1d_out(l: i64, k: i64, stride: i64, padding: i64, dilation: i64) -> i64 {
+    return cv_out_size(l, k, stride, padding, dilation);
+}
+
+// ─── The transposed convolution ───
+
+/// conv_transpose2d (torch.nn.functional.conv_transpose2d): s.c input
+/// channels, s.co output channels, weight [c, co / groups, kh, kw]; every
+/// input value spreads its kernel over the output.
+pub fn cv_conv_transpose2d(x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, s: &CvConv, layout: i64) -> Vec<f64> {
+    cv_check(s, layout, x, wt, bias, has_bias, true);
+    if s.oph < 0 || s.opw < 0 || (s.oph >= s.sh && s.oph >= s.dh) || (s.opw >= s.sw && s.opw >= s.dw) {
+        panic("conv_transpose2d: output padding must be smaller than either stride or dilation");
+    }
+    val cig: i64 = s.c / s.groups;
+    val og: i64 = s.co / s.groups;
+    val oh: i64 = cv_out_h_t(s);
+    val ow: i64 = cv_out_w_t(s);
+    if oh <= 0 || ow <= 0 {
+        panic("conv_transpose2d: the output would be empty");
+    }
+    var y: Vec<f64> = Vec::filled(s.n * s.co * oh * ow, 0.0);
+    var b: i64 = 0;
+    while b < s.n {
+        var oc: i64 = 0;
+        while oc < s.co {
+            val bv: f64 = cv_bias_at(bias, has_bias, oc);
+            if bv != 0.0 {
+                var oy: i64 = 0;
+                while oy < oh {
+                    var ox: i64 = 0;
+                    while ox < ow {
+                        y.set(cv_idx(layout, b, oc, oy, ox, s.co, oh, ow), bv);
+                        ox = ox + 1;
+                    }
+                    oy = oy + 1;
+                }
+            }
+            oc = oc + 1;
+        }
+        var ic: i64 = 0;
+        while ic < s.c {
+            val g: i64 = ic / cig;
+            var iy: i64 = 0;
+            while iy < s.h {
+                var ix: i64 = 0;
+                while ix < s.w {
+                    val xv: f64 = x.get(cv_idx(layout, b, ic, iy, ix, s.c, s.h, s.w));
+                    cv_spread(&mut y, wt, s, layout, b, g * og, og, ic, iy, ix, xv, oh, ow);
+                    ix = ix + 1;
+                }
+                iy = iy + 1;
+            }
+            ic = ic + 1;
+        }
+        b = b + 1;
+    }
+    return y;
+}
+
+// Adds x[b, ic, iy, ix] times the kernel of ic into the og output channels
+// from oc0.
+fn cv_spread(y: &mut Vec<f64>, wt: &Vec<f64>, s: &CvConv, layout: i64, b: i64, oc0: i64, og: i64, ic: i64, iy: i64, ix: i64, xv: f64, oh: i64, ow: i64) {
+    var ocl: i64 = 0;
+    while ocl < og {
+        var i: i64 = 0;
+        while i < s.kh {
+            val oy: i64 = iy * s.sh - s.ph + i * s.dh;
+            if oy >= 0 && oy < oh {
+                var j: i64 = 0;
+                while j < s.kw {
+                    val ox: i64 = ix * s.sw - s.pw + j * s.dw;
+                    if ox >= 0 && ox < ow {
+                        val yk: i64 = cv_idx(layout, b, oc0 + ocl, oy, ox, s.co, oh, ow);
+                        val wk: i64 = ((ic * og + ocl) * s.kh + i) * s.kw + j;
+                        y.set(yk, y.get(yk) + xv * wt.get(wk));
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        ocl = ocl + 1;
+    }
+}
+
+// ─── Pooling ───
+
+fn cv_pool_check(p: &CvPool, layout: i64, x: &Vec<f64>) {
+    if layout != CV_NCHW && layout != CV_NHWC {
+        panic("pool: unknown layout " + int_to_str(layout));
+    }
+    if p.kh <= 0 || p.kw <= 0 || p.dh <= 0 || p.dw <= 0 {
+        panic("pool: kernel and dilation must be positive");
+    }
+    if p.ph < 0 || p.pw < 0 || 2 * p.ph > p.kh || 2 * p.pw > p.kw {
+        panic("pool: padding should be at most half of the kernel size");
+    }
+    if x.len() != p.n * p.c * p.h * p.w {
+        panic("pool: the input has " + int_to_str(x.len()) + " values, the shape " + int_to_str(p.n * p.c * p.h * p.w));
+    }
+}
+
+/// Output height of a pooling.
+pub fn cv_pool_out_h(p: &CvPool) -> i64 {
+    return cv_out_size(p.h, p.kh, p.sh, p.ph, p.dh);
+}
+
+/// Output width of a pooling.
+pub fn cv_pool_out_w(p: &CvPool) -> i64 {
+    return cv_out_size(p.w, p.kw, p.sw, p.pw, p.dw);
+}
+
+/// max_pool2d (torch.nn.functional.max_pool2d): the padding never wins
+/// (it is -inf); a NaN in the window wins, as in torch.
+pub fn cv_max_pool2d(x: &Vec<f64>, p: &CvPool, layout: i64) -> Vec<f64> {
+    cv_pool_check(p, layout, x);
+    val oh: i64 = cv_pool_out_h(p);
+    val ow: i64 = cv_pool_out_w(p);
+    var y: Vec<f64> = Vec::filled(p.n * p.c * oh * ow, 0.0);
+    var b: i64 = 0;
+    while b < p.n {
+        var ch: i64 = 0;
+        while ch < p.c {
+            var oy: i64 = 0;
+            while oy < oh {
+                var ox: i64 = 0;
+                while ox < ow {
+                    y.set(cv_idx(layout, b, ch, oy, ox, p.c, oh, ow), cv_max_window(x, p, layout, b, ch, oy, ox));
+                    ox = ox + 1;
+                }
+                oy = oy + 1;
+            }
+            ch = ch + 1;
+        }
+        b = b + 1;
+    }
+    return y;
+}
+
+fn cv_max_window(x: &Vec<f64>, p: &CvPool, layout: i64, b: i64, ch: i64, oy: i64, ox: i64) -> f64 {
+    var best: f64 = 0.0;
+    var have: bool = false;
+    var i: i64 = 0;
+    while i < p.kh {
+        val iy: i64 = oy * p.sh - p.ph + i * p.dh;
+        if iy >= 0 && iy < p.h {
+            var j: i64 = 0;
+            while j < p.kw {
+                val ix: i64 = ox * p.sw - p.pw + j * p.dw;
+                if ix >= 0 && ix < p.w {
+                    val v: f64 = x.get(cv_idx(layout, b, ch, iy, ix, p.c, p.h, p.w));
+                    if !have {
+                        best = v;
+                        have = true;
+                    } else if best == best {
+                        if v > best || v != v {
+                            best = v;
+                        }
+                    }
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return best;
+}
+
+/// avg_pool2d (torch.nn.functional.avg_pool2d, ceil_mode false): with
+/// count_include_pad (torch's default) the padding counts in the divisor.
+pub fn cv_avg_pool2d(x: &Vec<f64>, p: &CvPool, layout: i64, count_include_pad: bool) -> Vec<f64> {
+    cv_pool_check(p, layout, x);
+    if p.dh != 1 || p.dw != 1 {
+        panic("avg_pool2d: no dilation");
+    }
+    val oh: i64 = cv_pool_out_h(p);
+    val ow: i64 = cv_pool_out_w(p);
+    var y: Vec<f64> = Vec::filled(p.n * p.c * oh * ow, 0.0);
+    var b: i64 = 0;
+    while b < p.n {
+        var ch: i64 = 0;
+        while ch < p.c {
+            var oy: i64 = 0;
+            while oy < oh {
+                var ox: i64 = 0;
+                while ox < ow {
+                    y.set(cv_idx(layout, b, ch, oy, ox, p.c, oh, ow), cv_avg_window(x, p, layout, b, ch, oy, ox, count_include_pad));
+                    ox = ox + 1;
+                }
+                oy = oy + 1;
+            }
+            ch = ch + 1;
+        }
+        b = b + 1;
+    }
+    return y;
+}
+
+// torch's avg_pool2d window: the divisor is the window cut at the padded
+// edge (count_include_pad) or at the input's edge.
+fn cv_avg_window(x: &Vec<f64>, p: &CvPool, layout: i64, b: i64, ch: i64, oy: i64, ox: i64, count_include_pad: bool) -> f64 {
+    var hs: i64 = oy * p.sh - p.ph;
+    var ws: i64 = ox * p.sw - p.pw;
+    var he: i64 = hs + p.kh;
+    if he > p.h + p.ph {
+        he = p.h + p.ph;
+    }
+    var we: i64 = ws + p.kw;
+    if we > p.w + p.pw {
+        we = p.w + p.pw;
+    }
+    val padded: i64 = (he - hs) * (we - ws);
+    if hs < 0 {
+        hs = 0;
+    }
+    if ws < 0 {
+        ws = 0;
+    }
+    if he > p.h {
+        he = p.h;
+    }
+    if we > p.w {
+        we = p.w;
+    }
+    var sum: f64 = 0.0;
+    var iy: i64 = hs;
+    while iy < he {
+        var ix: i64 = ws;
+        while ix < we {
+            sum = sum + x.get(cv_idx(layout, b, ch, iy, ix, p.c, p.h, p.w));
+            ix = ix + 1;
+        }
+        iy = iy + 1;
+    }
+    var div: i64 = (he - hs) * (we - ws);
+    if count_include_pad {
+        div = padded;
+    }
+    if div <= 0 {
+        return 0.0;
+    }
+    return sum / (div as f64);
+}
+
+// ─── Layout conversion ───
+
+/// [N, C, H, W] to [N, H, W, C].
+pub fn cv_nchw_to_nhwc(x: &Vec<f64>, n: i64, c: i64, h: i64, w: i64) -> Vec<f64> {
+    var y: Vec<f64> = Vec::filled(n * c * h * w, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        var ch: i64 = 0;
+        while ch < c {
+            var iy: i64 = 0;
+            while iy < h {
+                var ix: i64 = 0;
+                while ix < w {
+                    y.set(cv_idx(CV_NHWC, b, ch, iy, ix, c, h, w), x.get(cv_idx(CV_NCHW, b, ch, iy, ix, c, h, w)));
+                    ix = ix + 1;
+                }
+                iy = iy + 1;
+            }
+            ch = ch + 1;
+        }
+        b = b + 1;
+    }
+    return y;
+}
+
+/// [N, H, W, C] to [N, C, H, W].
+pub fn cv_nhwc_to_nchw(x: &Vec<f64>, n: i64, c: i64, h: i64, w: i64) -> Vec<f64> {
+    var y: Vec<f64> = Vec::filled(n * c * h * w, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        var ch: i64 = 0;
+        while ch < c {
+            var iy: i64 = 0;
+            while iy < h {
+                var ix: i64 = 0;
+                while ix < w {
+                    y.set(cv_idx(CV_NCHW, b, ch, iy, ix, c, h, w), x.get(cv_idx(CV_NHWC, b, ch, iy, ix, c, h, w)));
+                    ix = ix + 1;
+                }
+                iy = iy + 1;
+            }
+            ch = ch + 1;
+        }
+        b = b + 1;
+    }
+    return y;
+}

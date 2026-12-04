@@ -716,9 +716,12 @@ fn llm_rms_all(x: &Vec<f32>, n: i64, e: i64, weights: &Vec<i64>, w: &LlmTensorRe
 }
 
 // rows of x [n, inn] times an already-transposed weight [inn, out].
-fn llm_linear_all(x: &Vec<f32>, weights: &Vec<i64>, wt: &LlmTensorRef, bias: &LlmTensorRef, n: i64, inn: i64, outn: i64) -> Vec<f32> {
+/// x times the packed weight `wt` (+ bias), by `gemm`: blas_sgemm_packed_range
+/// (a BLAS library when there is one) or blas_fides_sgemm_packed_range
+/// (Fides alone: what llm_forward_pure, declared !Pure, passes, AI63).
+fn llm_linear_all(x: &Vec<f32>, weights: &Vec<i64>, wt: &LlmTensorRef, bias: &LlmTensorRef, n: i64, inn: i64, outn: i64, gemm: fn(i64, i64, i64, f32, &Vec<f32>, &Vec<i64>, i64, f32, &Vec<f32>) -> Vec<f32>) -> Vec<f32> {
     val z: Vec<f32> = Vec::filled(n * outn, 0.0 as f32);
-    var out: Vec<f32> = blas_sgemm_packed_range(n, outn, inn, 1.0 as f32, x, weights, wt.offset, 0.0 as f32, &z);
+    var out: Vec<f32> = gemm(n, outn, inn, 1.0 as f32, x, weights, wt.offset, 0.0 as f32, &z);
     if bias.len() == outn {
         var t: i64 = 0;
         while t < n {
@@ -809,6 +812,21 @@ fn llm_attn_row(m: &LlmModel, qall: &Vec<f32>, kall: &Vec<f32>, vall: &Vec<f32>,
 
 /// Full prefill: tokens -> logits row-major [tokens.len, vocab_size].
 pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
+    val logits: Vec<f32> = llm_forward_with(m, tokens, blas_sgemm_packed_range);
+    return logits;
+}
+
+/// AI63: llm_forward with no IO, Net or Spawn, proved by its type: the GEMM
+/// is Fides alone (no BLAS library looked up through the environment and
+/// called through FFI). The same logits as llm_forward without a BLAS
+/// library.
+pub fn llm_forward_pure(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> !Pure {
+    val logits: Vec<f32> = llm_forward_with(m, tokens, blas_fides_sgemm_packed_range);
+    return logits;
+}
+
+/// The decoder's prefill, its matrix products by `gemm` (llm_linear_all).
+fn llm_forward_with(m: &LlmModel, tokens: Vec<i64>, gemm: fn(i64, i64, i64, f32, &Vec<f32>, &Vec<i64>, i64, f32, &Vec<f32>) -> Vec<f32>) -> Vec<f32> {
     val n: i64 = tokens.len();
     val e: i64 = m.cfg.hidden_size;
     val h: i64 = m.cfg.num_attention_heads;
@@ -834,9 +852,9 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
     while li < m.layers.len() {
         val z: LlmLayer = m.layers.get(li);
         val nx: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
-        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d);
-        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d);
-        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, n, e, h * d, gemm);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, n, e, hk * d, gemm);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, n, e, hk * d, gemm);
         t = 0;
         while t < n {
             var hh: i64 = 0;
@@ -862,22 +880,22 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
             }
             t = t + 1;
         }
-        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, n, h * d, e);
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, n, h * d, e, gemm);
         t = 0;
         while t < n * e {
             x.set(t, x.get(t) + ao.get(t));
             t = t + 1;
         }
         val nx2: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
-        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter);
-        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, n, e, inter, gemm);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, n, e, inter, gemm);
         var act: Vec<f32> = Vec::filled(n * inter, 0.0 as f32);
         t = 0;
         while t < n * inter {
             act.set(t, llm_silu(gate.get(t)) * up.get(t));
             t = t + 1;
         }
-        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e);
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, n, inter, e, gemm);
         t = 0;
         while t < n * e {
             x.set(t, x.get(t) + ff.get(t));
@@ -886,7 +904,8 @@ pub fn llm_forward(m: &LlmModel, tokens: Vec<i64>) -> Vec<f32> {
         li = li + 1;
     }
     val nx3: Vec<f32> = llm_rms_all(&x, n, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
-    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size);
+    val logits_out: Vec<f32> = llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, n, e, m.cfg.vocab_size, gemm);
+    return logits_out;
 }
 
 /// The last position's logits.
@@ -1000,9 +1019,9 @@ pub fn llm_kv_step(m: &LlmModel, cache: &mut LlmKv, token: i64) -> Vec<f32> {
     while li < m.layers.len() {
         val z: LlmLayer = m.layers.get(li);
         val nx: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
-        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, 1, e, h * d);
-        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, 1, e, hk * d);
-        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, 1, e, hk * d);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, 1, e, h * d, blas_sgemm_packed_range);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, 1, e, hk * d, blas_sgemm_packed_range);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, 1, e, hk * d, blas_sgemm_packed_range);
         var hh: i64 = 0;
         while hh < h {
             llm_rope_row(&mut qall, hh * d, pos, d, m.cfg.rope_theta);
@@ -1020,22 +1039,22 @@ pub fn llm_kv_step(m: &LlmModel, cache: &mut LlmKv, token: i64) -> Vec<f32> {
             c = c + 1;
         }
         val ctx: Vec<f32> = llm_attn_cached(m, &qall, &cache.ks, &cache.vs, pos + 1, li, cache.layers);
-        val ao: Vec<f32> = llm_linear_all(&ctx, &m.weights, &z.o, &nobias, 1, h * d, e);
+        val ao: Vec<f32> = llm_linear_all(&ctx, &m.weights, &z.o, &nobias, 1, h * d, e, blas_sgemm_packed_range);
         c = 0;
         while c < e {
             x.set(c, x.get(c) + ao.get(c));
             c = c + 1;
         }
         val nx2: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
-        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, 1, e, inter);
-        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, 1, e, inter);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, 1, e, inter, blas_sgemm_packed_range);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, 1, e, inter, blas_sgemm_packed_range);
         var act: Vec<f32> = Vec::filled(inter, 0.0 as f32);
         c = 0;
         while c < inter {
             act.set(c, llm_silu(gate.get(c)) * up.get(c));
             c = c + 1;
         }
-        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, 1, inter, e);
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, 1, inter, e, blas_sgemm_packed_range);
         c = 0;
         while c < e {
             x.set(c, x.get(c) + ff.get(c));
@@ -1045,7 +1064,7 @@ pub fn llm_kv_step(m: &LlmModel, cache: &mut LlmKv, token: i64) -> Vec<f32> {
     }
     cache.len = pos + 1;
     val nx3: Vec<f32> = llm_rms_all(&x, 1, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
-    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, 1, e, m.cfg.vocab_size);
+    return llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, 1, e, m.cfg.vocab_size, blas_sgemm_packed_range);
 }
 
 fn llm_argmax(logits: &Vec<f32>) -> i64 {
@@ -1280,9 +1299,9 @@ pub fn llm_batch_step(m: &LlmModel, caches: &mut Vec<LlmKv>, tokens: Vec<i64>) -
     while li < m.layers.len() {
         val z: LlmLayer = m.layers.get(li);
         val nx: Vec<f32> = llm_rms_all(&x, nb, e, &m.weights, &z.input_ln, m.cfg.rms_norm_eps);
-        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, nb, e, h * d);
-        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, nb, e, hk * d);
-        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, nb, e, hk * d);
+        var qall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.q, &z.q_bias, nb, e, h * d, blas_sgemm_packed_range);
+        var kall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.k, &z.k_bias, nb, e, hk * d, blas_sgemm_packed_range);
+        val vall: Vec<f32> = llm_linear_all(&nx, &m.weights, &z.v, &z.v_bias, nb, e, hk * d, blas_sgemm_packed_range);
         // rope at each sequence's own position, then append the rows to
         // the caches (the current row included in attention below)
         b = 0;
@@ -1326,22 +1345,22 @@ pub fn llm_batch_step(m: &LlmModel, caches: &mut Vec<LlmKv>, tokens: Vec<i64>) -
             }
             b = b + 1;
         }
-        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, nb, h * d, e);
+        val ao: Vec<f32> = llm_linear_all(&ctxall, &m.weights, &z.o, &nobias, nb, h * d, e, blas_sgemm_packed_range);
         var t: i64 = 0;
         while t < nb * e {
             x.set(t, x.get(t) + ao.get(t));
             t = t + 1;
         }
         val nx2: Vec<f32> = llm_rms_all(&x, nb, e, &m.weights, &z.post_ln, m.cfg.rms_norm_eps);
-        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, nb, e, inter);
-        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, nb, e, inter);
+        val gate: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.gate, &nobias, nb, e, inter, blas_sgemm_packed_range);
+        val up: Vec<f32> = llm_linear_all(&nx2, &m.weights, &z.up, &nobias, nb, e, inter, blas_sgemm_packed_range);
         var act: Vec<f32> = Vec::filled(nb * inter, 0.0 as f32);
         t = 0;
         while t < nb * inter {
             act.set(t, llm_silu(gate.get(t)) * up.get(t));
             t = t + 1;
         }
-        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, nb, inter, e);
+        val ff: Vec<f32> = llm_linear_all(&act, &m.weights, &z.down, &nobias, nb, inter, e, blas_sgemm_packed_range);
         t = 0;
         while t < nb * e {
             x.set(t, x.get(t) + ff.get(t));
@@ -1357,7 +1376,7 @@ pub fn llm_batch_step(m: &LlmModel, caches: &mut Vec<LlmKv>, tokens: Vec<i64>) -
         b = b + 1;
     }
     val nx3: Vec<f32> = llm_rms_all(&x, nb, e, &m.weights, &m.final_ln, m.cfg.rms_norm_eps);
-    val logits: Vec<f32> = llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, nb, e, m.cfg.vocab_size);
+    val logits: Vec<f32> = llm_linear_all(&nx3, &m.weights, &m.lm_head, &nobias, nb, e, m.cfg.vocab_size, blas_sgemm_packed_range);
     var out: Vec<Vec<f32>> = Vec::new();
     b = 0;
     while b < nb {

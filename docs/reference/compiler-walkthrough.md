@@ -584,8 +584,8 @@ Run all tests: `./target/release/fidesc test` (or `cargo test --test harness`)
 
 - `docs/reference/syntax.md` — Complete Fides syntax specification (current `fn`/`val`/`const` syntax + proposed `fn`/`val`/`var` migration)
 - `docs/reference/architecture.md` — Compiler architecture, pipeline stages, and internal design
-- `docs/roadmap/roadmap.md` — Full 8-phase roadmap (currently at Phase 8 in progress)
-- `docs/roadmap/roadmap.md` § Limitations — Verified gap analysis (claimed vs actual)
+- `docs/roadmap/done/roadmap.md` — Full 8-phase roadmap (currently at Phase 8 in progress)
+- `docs/roadmap/done/roadmap.md` § Limitations — Verified gap analysis (claimed vs actual)
 - `docs/reference/vision.md` — Language vision and 8 pillars (Originality, Security, Performance, etc.)
 - `docs/reference/vision.md` — Vision, design principles, decisions, future direction
 - `docs/reference/changelog.md` — Version history and detailed change log
@@ -596,7 +596,7 @@ Run all tests: `./target/release/fidesc test` (or `cargo test --test harness`)
 - `docs/reference/vision.md` § Future — Innovation (AI/robotics) + community goals
 - `docs/reference/best-practices.md` — Best practices guide
 - `docs/reference/borrowchecker.md` — Borrow checker documentation
-- `docs/roadmap/roadmap.md` § Opportunities — AI/ML + industry opportunities
+- `docs/roadmap/done/roadmap.md` § Opportunities — AI/ML + industry opportunities
 - `docs/reference/testing.md` — Test results across all backends + test batch specifications
 - `docs/reference/tool.md` — Tooling guide
 
@@ -612,7 +612,7 @@ Run all tests: `./target/release/fidesc test` (or `cargo test --test harness`)
 
 ## Roadmap
 
-See `docs/roadmap/roadmap.md` for the full phase status and milestones.
-See `docs/roadmap/roadmap.md` § Self-Host Details for the self-hosting plan.
+See `docs/roadmap/done/roadmap.md` for the full phase status and milestones.
+See `docs/roadmap/done/roadmap.md` § Self-Host Details for the self-hosting plan.
 
 **Self-hosting status:** Bootstrap fixpoint verified (stage 2 == stage 3 byte-for-byte, checked on every release build; last verified Nov 8, 2026, before the ~2.3x Nov 10–19 growth). 65 self-hosted modules (~361K lines) in `compiler/*.fd`. The self-hosted compiler is the release compiler (`fid.exe`) and defines the language; the Rust compiler (`fidesc.exe`) is frozen.

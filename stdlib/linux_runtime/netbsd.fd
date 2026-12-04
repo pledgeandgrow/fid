@@ -1,0 +1,2114 @@
+// stdlib/linux_runtime/netbsd.fd — the Linux runtime on NetBSD (x86-64
+// and AArch64), target roadmap XT59 (files, processes, time, environment,
+// signals), XT60 (threads: _lwp_create, _lwp_park) and XT61 (sockets,
+// kqueue).
+//
+// Written Dec 4 2026 and NOT yet built or run: nat_ir.fd does not know the
+// NetBSD targets yet. What nat_ir.fd, nat_obj.fd, main.fd and compiler.fd
+// need for it is in docs/notes/netbsd-port.md.
+//
+// `fid emit --target x86_64-netbsd|aarch64-netbsd` (to come, as FreeBSD's
+// XT43/XT49): the machine layer's code in a static ELF carrying NetBSD's
+// identification note (.note.netbsd.ident, and the PaX note), the Linux
+// runtime of this directory unchanged over it. Its system calls
+// (nat_syscall, Linux's generic numbers and structures) come here, to
+// pe_nbsd_syscall, which makes each a NetBSD system call through
+// nat_nbsd_sc: NetBSD's number (sys/kern/syscalls.master), the error the
+// carry flag with the errno in the result register, which nat_nbsd_sc
+// returns as -errno.
+//
+// The calling convention (from NetBSD's libc SYS.h; the AArch64 one is to
+// be checked in the VM):
+//   amd64:   `syscall`, the number in rax, arguments in rdi, rsi, rdx, r10,
+//            r8, r9 and a seventh at [rsp + 8] (the kernel copies arguments
+//            past the sixth from the user stack, above the return-address
+//            slot); carry set on error, errno in rax. A second result (fork,
+//            getpid, pipe) is in rdx.
+//   aarch64: `svc #0`, the number in x17 (NOT x8 as on Linux and FreeBSD),
+//            arguments in x0-x7; carry (PSTATE.C) set on error, errno in x0;
+//            a second result in x1.
+// nat_nbsd_sc therefore takes seven system-call arguments: mmap has a PAD
+// word before its offset (`mmap(addr, len, prot, flags, fd, PAD, pos)`), so
+// its offset is the seventh.
+//
+// What differs from Linux and is translated here: the system call numbers
+// (many calls are versioned: __stat50, __clock_gettime50, __socket30...);
+// errno values (35 and up, EDEADLK; 72 and up differ from FreeBSD's too);
+// open, at-, mmap, madvise and fcntl flags; clock ids; signal numbers (the
+// BSD ones, as FreeBSD), struct sigaction (handler, 128-bit mask, flags),
+// the signal trampoline (__sigaction_sigtramp, version 2), stack_t,
+// siginfo (si_code before si_errno) and the ucontext the profiler reads;
+// struct stat (mode before ino); directory entries (the name at 13); the
+// fork result (the child gets the parent's pid in rax, rdx = 1); futexes
+// (a table of parked LWPs: ___lwp_park60 / _lwp_unpark); threads
+// (_lwp_create from a ucontext; the stack unmapped after _lwp_wait);
+// sysinfo, getrandom, affinity (sysctl); sockets (AF_INET6 is 24, the
+// sockaddr length byte, MSG_NOSIGNAL 0x400, accept4 as paccept) and epoll /
+// eventfd (kqueue, a pipe), as freebsd.fd does them.
+//
+// Numbers marked (?) below are from memory of NetBSD 10's syscalls.master
+// and headers and are to be checked against the NetBSD sources before the
+// first run (docs/notes/netbsd-port.md, "Numbers to check").
+
+extern "C" {
+    fn nat_nbsd_sc(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64;
+    fn nat_arch() -> i64;
+    fn nat_nb_thread_tramp() -> i64;
+    fn nat_sig_restorer() -> i64;
+}
+
+// NetBSD system call numbers (sys/kern/syscalls.master, NetBSD 10).
+// The same numbers on amd64 and aarch64 (one table for every port).
+const NB_EXIT: i64 = 1;
+const NB_FORK: i64 = 2;
+const NB_READ: i64 = 3;
+const NB_WRITE: i64 = 4;
+const NB_CLOSE: i64 = 6;
+const NB_GETPID: i64 = 20;            // pid in rax/x0, ppid in rdx/x1
+const NB_GETUID: i64 = 24;
+const NB_GETEUID: i64 = 25;
+const NB_RECVFROM: i64 = 29;
+const NB_ACCEPT: i64 = 30;
+const NB_GETPEERNAME: i64 = 31;
+const NB_GETSOCKNAME: i64 = 32;
+const NB_KILL: i64 = 37;
+const NB_GETPPID: i64 = 39;
+const NB_GETEGID: i64 = 43;
+const NB_GETGID: i64 = 47;
+const NB_EXECVE: i64 = 59;
+const NB_MUNMAP: i64 = 73;
+const NB_MPROTECT: i64 = 74;
+const NB_MADVISE: i64 = 75;
+const NB_FCNTL: i64 = 92;
+const NB_CONNECT: i64 = 98;
+const NB_BIND: i64 = 104;
+const NB_SETSOCKOPT: i64 = 105;
+const NB_LISTEN: i64 = 106;
+const NB_GETSOCKOPT: i64 = 118;
+const NB_SENDTO: i64 = 133;
+const NB_SHUTDOWN: i64 = 134;
+const NB_SOCKETPAIR: i64 = 135;
+const NB_GETRLIMIT: i64 = 194;
+const NB_SETRLIMIT: i64 = 195;
+const NB_MMAP: i64 = 197;             // (addr, len, prot, flags, fd, PAD, pos)
+const NB_LSEEK: i64 = 199;            // (fd, PAD, offset, whence)
+const NB_SYSCTL: i64 = 202;           // __sysctl(name, namelen, old, oldlenp, new, newlen)
+const NB_SIGALTSTACK: i64 = 281;      // __sigaltstack14
+const NB_SIGPROCMASK: i64 = 293;      // __sigprocmask14
+const NB_GETCONTEXT: i64 = 307;
+const NB_LWP_CREATE: i64 = 309;       // (ucontext, flags, *new_lwp)
+const NB_LWP_EXIT: i64 = 310;
+const NB_LWP_SELF: i64 = 311;
+const NB_LWP_WAIT: i64 = 312;         // (wait_for, *departed)
+const NB_LWP_KILL: i64 = 318;         // (lid, sig)
+const NB_LWP_UNPARK: i64 = 321;       // (lid, hint)
+const NB_SIGACTION_SIGTRAMP: i64 = 340; // (sig, nsa, osa, tramp, vers)
+const NB_KQUEUE: i64 = 344;
+const NB_SCHED_YIELD: i64 = 350;      // (?)
+const NB_GETDENTS: i64 = 390;         // __getdents30
+const NB_SOCKET: i64 = 394;           // __socket30
+const NB_SETITIMER: i64 = 425;        // __setitimer50
+const NB_CLOCK_GETTIME: i64 = 427;    // __clock_gettime50
+const NB_NANOSLEEP: i64 = 430;        // __nanosleep50
+const NB_KEVENT: i64 = 435;           // __kevent50 (?: see NB_KEV_SIZE)
+const NB_POLLTS: i64 = 437;           // __pollts50: ppoll
+const NB_FSTAT: i64 = 440;            // __fstat50
+const NB_WAIT4: i64 = 449;            // __wait450
+const NB_PIPE2: i64 = 453;            // (?)
+const NB_PACCEPT: i64 = 456;          // (?) (fd, sa, salen, sigmask, flags)
+const NB_RENAMEAT: i64 = 458;         // (?)
+const NB_MKDIRAT: i64 = 461;          // (?)
+const NB_FSTATAT: i64 = 466;          // (?)
+const NB_OPENAT: i64 = 468;           // (?)
+const NB_UNLINKAT: i64 = 471;         // (?)
+const NB_LWP_PARK: i64 = 478;         // ___lwp_park60 (clock, flags, ts, unpark, hint, unparkhint)
+
+// sysctl MIB numbers (sys/sysctl.h)
+const NB_CTL_KERN: i64 = 1;
+const NB_CTL_VM: i64 = 2;
+const NB_CTL_HW: i64 = 6;
+const NB_KERN_ARND: i64 = 81;         // kern.arandom: at most 256 bytes a call
+const NB_VM_UVMEXP2: i64 = 5;         // struct uvmexp_sysctl (free pages at 32) (?)
+const NB_HW_NCPU: i64 = 3;
+const NB_HW_PAGESIZE: i64 = 7;
+const NB_HW_PHYSMEM64: i64 = 13;
+const NB_HW_NCPUONLINE: i64 = 16;     // (?)
+
+// ucontext (sys/ucontext.h, the machine's mcontext.h)
+const NB_UC_CPU: i64 = 4;             // _UC_CPU
+const NB_UC_TLSBASE: i64 = 524288;    // _UC_TLSBASE 0x00080000 (amd64, aarch64) (?)
+const NB_UC_SIZE: i64 = 1088;         // room for sizeof(ucontext_t): 784 amd64, 944 aarch64
+// amd64: uc_mcontext at 56: __gregs[26] (RDI 0, RBP 12, RIP 21, RSP 24),
+// then _mc_tlsbase at 56 + 208
+const NB_X64_MC: i64 = 56;
+const NB_X64_TLSBASE: i64 = 264;
+// aarch64: uc_mcontext at 64 (16-aligned: its __fregs hold 128-bit
+// registers) (?): __gregs[35] (x0..x30, SP 31, PC 32, SPSR 33, TPIDR 34)
+const NB_A64_MC: i64 = 64;
+
+const NB_CLOCK_MONOTONIC: i64 = 3;
+const NB_ENOSYS_LINUX: i64 = -38;
+
+var pe_nb_info: i64 = 0;  // the Linux siginfo handed to pe_on_signal
+
+fn pe_nb(n: i64, a: i64, b: i64, c: i64) -> i64 {
+    return pe_nb_ret(nat_nbsd_sc(n, a, b, c, 0, 0, 0, 0));
+}
+
+fn pe_nb6(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    return pe_nb_ret(nat_nbsd_sc(n, a, b, c, d, e, f, 0));
+}
+
+// ─── errno ──────────────────────────────────────────────────────────────
+
+/// The Linux number of NetBSD errno `e` (sys/errno.h). 1-34 are the same
+/// but EDEADLK; 35-71 are FreeBSD's; from 72 on NetBSD has its own order.
+fn pe_nb_errno_linux(e: i64) -> i64 {
+    if e == 11 {
+        return 35;
+    }  // EDEADLK
+    if e >= 1 && e <= 34 {
+        return e;
+    }
+    if e == 35 {
+        return 11;
+    }  // EAGAIN
+    if e == 36 {
+        return 115;
+    }  // EINPROGRESS
+    if e == 37 {
+        return 114;
+    }  // EALREADY
+    if e >= 38 && e <= 61 {
+        // ENOTSOCK .. ECONNREFUSED: Linux 88 .. 111 in the same order
+        return e + 50;
+    }
+    if e == 62 {
+        return 40;
+    }  // ELOOP
+    if e == 63 {
+        return 36;
+    }  // ENAMETOOLONG
+    if e == 64 {
+        return 112;
+    }  // EHOSTDOWN
+    if e == 65 {
+        return 113;
+    }  // EHOSTUNREACH
+    if e == 66 {
+        return 39;
+    }  // ENOTEMPTY
+    if e == 67 {
+        return 11;
+    }  // EPROCLIM: EAGAIN
+    if e == 68 {
+        return 87;
+    }  // EUSERS
+    if e == 69 {
+        return 122;
+    }  // EDQUOT
+    if e == 70 {
+        return 116;
+    }  // ESTALE
+    if e == 71 {
+        return 66;
+    }  // EREMOTE
+    if e == 77 {
+        return 37;
+    }  // ENOLCK
+    if e == 78 {
+        return 38;
+    }  // ENOSYS
+    if e == 79 {
+        return 22;
+    }  // EFTYPE: EINVAL
+    if e == 80 || e == 81 {
+        return 13;
+    }  // EAUTH, ENEEDAUTH: EACCES
+    if e == 82 {
+        return 43;
+    }  // EIDRM
+    if e == 83 {
+        return 42;
+    }  // ENOMSG
+    if e == 84 {
+        return 75;
+    }  // EOVERFLOW
+    if e == 85 {
+        return 84;
+    }  // EILSEQ
+    if e == 86 {
+        return 95;
+    }  // ENOTSUP: EOPNOTSUPP
+    if e == 87 {
+        return 125;
+    }  // ECANCELED
+    if e == 88 {
+        return 74;
+    }  // EBADMSG
+    if e == 89 || e == 93 {
+        return 61;
+    }  // ENODATA, ENOATTR: ENODATA
+    if e == 90 {
+        return 63;
+    }  // ENOSR
+    if e == 91 {
+        return 60;
+    }  // ENOSTR
+    if e == 92 {
+        return 62;
+    }  // ETIME
+    if e == 94 {
+        return 72;
+    }  // EMULTIHOP
+    if e == 95 {
+        return 67;
+    }  // ENOLINK
+    if e == 96 {
+        return 71;
+    }  // EPROTO
+    if e == 97 {
+        return 130;
+    }  // EOWNERDEAD
+    if e == 98 {
+        return 131;
+    }  // ENOTRECOVERABLE
+    return 5;  // EIO (the RPC errors 72-76 among them)
+}
+
+/// A result of nat_nbsd_sc as Linux gives it: -errno in Linux's numbers.
+fn pe_nb_ret(r: i64) -> i64 {
+    if r < 0 && r > 0 - 4096 {
+        return 0 - pe_nb_errno_linux(0 - r);
+    }
+    return r;
+}
+
+// ─── Signal numbers ─────────────────────────────────────────────────────
+// NetBSD numbers 1-31 as FreeBSD does (the BSD numbering): Linux and NetBSD
+// agree on 1-6, 8, 9, 11, 13-15 and 21-28. SIGPWR (Linux 30) is NetBSD's
+// 32 and is not translated (the runtime does not use it).
+
+fn pe_nb_sig_from_linux(s: i64) -> i64 {
+    if s == 7 {
+        return 10;
+    }  // SIGBUS
+    if s == 10 {
+        return 30;
+    }  // SIGUSR1
+    if s == 12 {
+        return 31;
+    }  // SIGUSR2
+    if s == 17 {
+        return 20;
+    }  // SIGCHLD
+    if s == 18 {
+        return 19;
+    }  // SIGCONT
+    if s == 19 {
+        return 17;
+    }  // SIGSTOP
+    if s == 20 {
+        return 18;
+    }  // SIGTSTP
+    if s == 23 {
+        return 16;
+    }  // SIGURG
+    if s == 29 {
+        return 23;
+    }  // SIGIO
+    if s == 31 {
+        return 12;
+    }  // SIGSYS
+    return s;
+}
+
+fn pe_nb_sig_to_linux(s: i64) -> i64 {
+    if s == 10 {
+        return 7;
+    }
+    if s == 30 {
+        return 10;
+    }
+    if s == 31 {
+        return 12;
+    }
+    if s == 20 {
+        return 17;
+    }
+    if s == 19 {
+        return 18;
+    }
+    if s == 17 {
+        return 19;
+    }
+    if s == 18 {
+        return 20;
+    }
+    if s == 16 {
+        return 23;
+    }
+    if s == 23 {
+        return 29;
+    }
+    if s == 12 {
+        return 31;
+    }
+    return s;
+}
+
+/// A Linux sigset (64 bits, bit s-1 for signal s) into NetBSD's sigset_t at
+/// out (four 32-bit words, the same rule with NetBSD's numbers).
+fn pe_nb_sigset_in(lmask: i64, out: i64) {
+    pe_zero(out, 16);
+    var lo: i64 = 0;
+    var s: i64 = 1;
+    while s <= 31 {
+        if (lmask & (1 << (s - 1))) != 0 {
+            lo = lo | (1 << (pe_nb_sig_from_linux(s) - 1));
+        }
+        s = s + 1;
+    }
+    pe_st(out, lo);
+}
+
+/// The Linux sigset of NetBSD's at nset.
+fn pe_nb_sigset_out(nset: i64) -> i64 {
+    var lo: i64 = pe_ld(nset);
+    var m: i64 = 0;
+    var s: i64 = 1;
+    while s <= 31 {
+        if (lo & (1 << (s - 1))) != 0 {
+            m = m | (1 << (pe_nb_sig_to_linux(s) - 1));
+        }
+        s = s + 1;
+    }
+    return m;
+}
+
+// ─── Signals ────────────────────────────────────────────────────────────
+
+/// Linux sa_flags -> NetBSD's (the BSD values, as FreeBSD's: ONSTACK 1,
+/// RESTART 2, RESETHAND 4, NOCLDSTOP 8, NODEFER 0x10, NOCLDWAIT 0x20,
+/// SIGINFO 0x40). SA_RESTORER is dropped: the trampoline is
+/// __sigaction_sigtramp's argument.
+fn pe_nb_saflags_in(lf: i64) -> i64 {
+    var f: i64 = 0;
+    if (lf & 1) != 0 {
+        f = f | 8;
+    }  // SA_NOCLDSTOP
+    if (lf & 2) != 0 {
+        f = f | 0x20;
+    }  // SA_NOCLDWAIT
+    if (lf & 4) != 0 {
+        f = f | 0x40;
+    }  // SA_SIGINFO
+    if (lf & 0x08000000) != 0 {
+        f = f | 1;
+    }  // SA_ONSTACK
+    if (lf & 0x10000000) != 0 {
+        f = f | 2;
+    }  // SA_RESTART
+    if (lf & 0x40000000) != 0 {
+        f = f | 0x10;
+    }  // SA_NODEFER
+    if (lf & 0x80000000) != 0 {
+        f = f | 4;
+    }  // SA_RESETHAND
+    return f;
+}
+
+fn pe_nb_saflags_out(f: i64) -> i64 {
+    var lf: i64 = 0;
+    if (f & 8) != 0 {
+        lf = lf | 1;
+    }
+    if (f & 0x20) != 0 {
+        lf = lf | 2;
+    }
+    if (f & 0x40) != 0 {
+        lf = lf | 4;
+    }
+    if (f & 1) != 0 {
+        lf = lf | 0x08000000;
+    }
+    if (f & 2) != 0 {
+        lf = lf | 0x10000000;
+    }
+    if (f & 0x10) != 0 {
+        lf = lf | 0x40000000;
+    }
+    if (f & 4) != 0 {
+        lf = lf | 0x80000000;
+    }
+    return lf;
+}
+
+/// rt_sigaction(sig, act, oact): the Linux kernel struct (handler at 0,
+/// flags at 8, restorer at 16, mask at 24) <-> NetBSD's struct sigaction
+/// (handler at 0, the 128-bit mask at 8, flags an int at 24; 32 bytes),
+/// through __sigaction_sigtramp(sig, nsa, osa, tramp, 2). NetBSD 10 has no
+/// kernel signal trampoline for native programs: a handler returns to the
+/// `tramp` given here, version 2 (__SIGTRAMP_SIGINFO_VERSION), which must
+/// do setcontext(the ucontext the kernel left) — amd64: the ucontext is in
+/// r15; aarch64: in x28 — then exit(-1) should setcontext fail. nat_ir's
+/// nat_sig_restorer gives that code on NetBSD (docs/notes/netbsd-port.md);
+/// base.fd hands it in act's restorer with SA_RESTORER, which is used
+/// when present.
+fn pe_nb_sigaction(sig: i64, act: i64, oact: i64) -> i64 {
+    if pe_nb_info == 0 {
+        // the siginfo pe_nbsd_on_signal fills (allocated here, before any
+        // handler can run: a handler allocates nothing)
+        pe_nb_info = pert_malloc(128);
+        pe_zero(pe_nb_info, 128);
+    }
+    var tramp: i64 = nat_sig_restorer();
+    var na: i64 = 0;
+    if act != 0 {
+        na = pert_malloc(32);
+        pe_zero(na, 32);
+        pe_st(na, pe_ld(act));
+        pe_nb_sigset_in(pe_ld(act + 24), na + 8);
+        // flags, an int at 24: the store's upper half lands in the padding
+        pe_st(na + 24, pe_nb_saflags_in(pe_ld(act + 8)) & 0xFFFFFFFF);
+        if (pe_ld(act + 8) & 0x04000000) != 0 && pe_ld(act + 16) != 0 {
+            tramp = pe_ld(act + 16);
+        }
+    }
+    var no: i64 = 0;
+    if oact != 0 {
+        no = pert_malloc(32);
+        pe_zero(no, 32);
+    }
+    var vers: i64 = 2;
+    if tramp == 0 {
+        // no trampoline: the kernel refuses a handler then (EINVAL), as it
+        // must; SIG_DFL / SIG_IGN and queries pass
+        vers = 0;
+    }
+    var r: i64 = pe_nb_ret(nat_nbsd_sc(NB_SIGACTION_SIGTRAMP, pe_nb_sig_from_linux(sig), na, no, tramp, vers, 0, 0));
+    if na != 0 {
+        pert_free(na);
+    }
+    if no != 0 {
+        if r == 0 {
+            pe_zero(oact, 32);
+            pe_st(oact, pe_ld(no));
+            pe_st(oact + 8, pe_nb_saflags_out(pe_ld(no + 24) & 0xFFFFFFFF));
+            pe_st(oact + 24, pe_nb_sigset_out(no + 8));
+        }
+        pert_free(no);
+    }
+    return r;
+}
+
+/// rt_sigprocmask(how, set, oset): SIG_BLOCK/UNBLOCK/SETMASK are 0/1/2 on
+/// Linux, 1/2/3 here; the sets are 128 bits (__sigprocmask14).
+fn pe_nb_sigprocmask(how: i64, set: i64, oset: i64) -> i64 {
+    var ns: i64 = 0;
+    if set != 0 {
+        ns = pert_malloc(16);
+        pe_nb_sigset_in(pe_ld(set), ns);
+    }
+    var no: i64 = 0;
+    if oset != 0 {
+        no = pert_malloc(16);
+        pe_zero(no, 16);
+    }
+    var r: i64 = pe_nb(NB_SIGPROCMASK, how + 1, ns, no);
+    if ns != 0 {
+        pert_free(ns);
+    }
+    if no != 0 {
+        if r == 0 {
+            pe_st(oset, pe_nb_sigset_out(no));
+        }
+        pert_free(no);
+    }
+    return r;
+}
+
+/// sigaltstack: Linux stack_t { sp, flags int, size } <-> NetBSD's { sp,
+/// size, flags int } (__sigaltstack14); SS_DISABLE is 2 on Linux, 4 here,
+/// SS_ONSTACK 1 on both.
+fn pe_nb_sigaltstack(ss: i64, old: i64) -> i64 {
+    var ns: i64 = 0;
+    if ss != 0 {
+        ns = pert_malloc(24);
+        pe_zero(ns, 24);
+        pe_st(ns, pe_ld(ss));
+        pe_st(ns + 8, pe_ld(ss + 16));
+        var lf: i64 = pe_ld(ss + 8) & 0xFFFFFFFF;
+        var nf: i64 = 0;
+        if (lf & 1) != 0 {
+            nf = nf | 1;
+        }
+        if (lf & 2) != 0 {
+            nf = nf | 4;
+        }
+        pe_st(ns + 16, nf);
+    }
+    var no: i64 = 0;
+    if old != 0 {
+        no = pert_malloc(24);
+        pe_zero(no, 24);
+    }
+    var r: i64 = pe_nb(NB_SIGALTSTACK, ns, no, 0);
+    if ns != 0 {
+        pert_free(ns);
+    }
+    if no != 0 {
+        if r == 0 {
+            var of: i64 = pe_ld(no + 16) & 0xFFFFFFFF;
+            var lof: i64 = 0;
+            if (of & 1) != 0 {
+                lof = lof | 1;
+            }
+            if (of & 4) != 0 {
+                lof = lof | 2;
+            }
+            pe_st(old, pe_ld(no));
+            pe_st(old + 8, lof);
+            pe_st(old + 16, pe_ld(no + 8));
+        }
+        pert_free(no);
+    }
+    return r;
+}
+
+/// The signal handler's call into the shared runtime (nat_ir's
+/// nat_sig_handler on NetBSD calls it, ng_sig_fn): NetBSD's numbers and
+/// siginfo (struct _ksiginfo: si_signo 0, si_code 4, si_errno 8, si_addr
+/// at 16 on LP64) become Linux ones (si_code at 8, si_addr at 16) in
+/// pe_nb_info. SIGPROF is a sample of the profiler (sys.fd, DB9) read from
+/// the NetBSD ucontext; SIGUSR2 with the profiler on asks for its report.
+/// Allocates nothing.
+pub fn pe_nbsd_on_signal(sig: i64, info: i64, uc: i64) {
+    var lsig: i64 = pe_nb_sig_to_linux(sig);
+    if lsig == 27 && pe_prof_m != 0 {
+        pe_nb_prof_sample(uc);
+        return;
+    }
+    if lsig == 12 && pe_prof_m != 0 {
+        pe_prof_request();
+        return;
+    }
+    if pe_nb_info != 0 && info != 0 {
+        pe_zero(pe_nb_info, 128);
+        pe_st(pe_nb_info, lsig);
+        pe_st(pe_nb_info + 8, (pe_ld(info) >> 32) & 0xFFFFFFFF);
+        pe_st(pe_nb_info + 16, pe_ld(info + 16));
+        pe_on_signal(lsig, pe_nb_info);
+        return;
+    }
+    pe_on_signal(lsig, info);
+}
+
+/// The interrupted pc, frame pointer, sp and link register of a NetBSD
+/// ucontext: amd64 __gregs at 56 (RBP 12, RIP 21, RSP 24); aarch64 __gregs
+/// at NB_A64_MC (x29 the frame pointer, x30 the link register, SP 31, PC
+/// 32). One sample of the profiler (sys.fd pe_prof_tick_regs).
+fn pe_nb_prof_sample(uc: i64) {
+    if uc == 0 {
+        return;
+    }
+    if nat_arch() == 3 {
+        var g: i64 = uc + NB_X64_MC;
+        pe_prof_tick_regs(pe_ld(g + 21 * 8), pe_ld(g + 12 * 8), pe_ld(g + 24 * 8), 0);
+        return;
+    }
+    var a: i64 = uc + NB_A64_MC;
+    pe_prof_tick_regs(pe_ld(a + 32 * 8), pe_ld(a + 29 * 8), pe_ld(a + 31 * 8), pe_ld(a + 30 * 8));
+}
+
+// ─── Memory ─────────────────────────────────────────────────────────────
+
+/// mmap: Linux flags -> NetBSD's. SHARED 1, PRIVATE 2 and FIXED 0x10 are
+/// the same; ANONYMOUS 0x20 is MAP_ANON 0x1000 (fd -1, offset 0). NetBSD has
+/// no MAP_EXCL: FIXED_NOREPLACE 0x100000 asks for the address as a hint and
+/// gives -EEXIST when the kernel put the mapping elsewhere (what Linux says
+/// when the range is taken). The offset is the seventh argument (after
+/// NetBSD's PAD word).
+fn pe_nb_mmap(addr: i64, len: i64, prot: i64, flags: i64, fd: i64, off: i64) -> i64 {
+    var nf: i64 = flags & 0x13;
+    var n_fd: i64 = fd;
+    var n_off: i64 = off;
+    if (flags & 0x20) != 0 {
+        nf = nf | 0x1000;
+        n_fd = 0 - 1;
+        n_off = 0;
+    }
+    var noreplace: bool = (flags & 0x100000) != 0 && (flags & 0x10) == 0;
+    var r: i64 = pe_nb_ret(nat_nbsd_sc(NB_MMAP, addr, len, prot, nf, n_fd, 0, n_off));
+    if noreplace && r >= 0 && r != addr {
+        nat_nbsd_sc(NB_MUNMAP, r, len, 0, 0, 0, 0, 0);
+        return 0 - 17;
+    }
+    return r;
+}
+
+/// madvise: NORMAL .. DONTNEED (0-4) are the same; Linux MADV_FREE (8) is
+/// NetBSD's 6 (?); anything else is EINVAL, as a Linux kernel without it
+/// says (conc.fd falls back to mprotect).
+fn pe_nb_madvise(addr: i64, len: i64, advice: i64) -> i64 {
+    var na: i64 = 0 - 1;
+    if advice >= 0 && advice <= 4 {
+        na = advice;
+    }
+    if advice == 8 {
+        na = 6;
+    }
+    if na < 0 {
+        return 0 - 22;
+    }
+    return pe_nb(NB_MADVISE, addr, len, na);
+}
+
+// ─── Files ──────────────────────────────────────────────────────────────
+
+/// Linux open flags -> NetBSD's (the access mode, bits 0-1, is the same).
+/// Linux: CREAT 0x40, EXCL 0x80, NOCTTY 0x100, TRUNC 0x200, APPEND 0x400,
+/// NONBLOCK 0x800, DSYNC 0x1000, SYNC 0x101000, CLOEXEC 0x80000, PATH
+/// 0x200000; DIRECTORY / NOFOLLOW / DIRECT are 0x10000 / 0x20000 / 0x4000
+/// on x86-64 and 0x4000 / 0x8000 / 0x10000 on the generic ABI (AArch64).
+/// NetBSD (sys/fcntl.h): NONBLOCK 0x4, APPEND 0x8, SYNC 0x80, NOFOLLOW
+/// 0x100, CREAT 0x200, TRUNC 0x400, EXCL 0x800, NOCTTY 0x8000, DSYNC
+/// 0x10000, DIRECT 0x80000, DIRECTORY 0x200000, CLOEXEC 0x400000. O_PATH
+/// has no NetBSD equal and is dropped (the open is then an ordinary
+/// read-only one).
+fn pe_nb_oflags(f: i64) -> i64 {
+    var m: i64 = f & 3;
+    if (f & 0x40) != 0 {
+        m = m | 0x200;
+    }
+    if (f & 0x80) != 0 {
+        m = m | 0x800;
+    }
+    if (f & 0x100) != 0 {
+        m = m | 0x8000;
+    }
+    if (f & 0x200) != 0 {
+        m = m | 0x400;
+    }
+    if (f & 0x400) != 0 {
+        m = m | 0x8;
+    }
+    if (f & 0x800) != 0 {
+        m = m | 0x4;
+    }
+    if (f & 0x101000) == 0x101000 {
+        m = m | 0x80;
+    } else if (f & 0x1000) != 0 {
+        m = m | 0x10000;
+    }
+    var dir_bit: i64 = 0x4000;
+    var nofollow_bit: i64 = 0x8000;
+    var direct_bit: i64 = 0x10000;
+    if nat_arch() == 3 {
+        dir_bit = 0x10000;
+        nofollow_bit = 0x20000;
+        direct_bit = 0x4000;
+    }
+    if (f & dir_bit) != 0 {
+        m = m | 0x200000;
+    }
+    if (f & nofollow_bit) != 0 {
+        m = m | 0x100;
+    }
+    if (f & direct_bit) != 0 {
+        m = m | 0x80000;
+    }
+    if (f & 0x80000) != 0 {
+        m = m | 0x400000;
+    }
+    return m;
+}
+
+/// NetBSD status flags (F_GETFL) -> Linux's: NONBLOCK, APPEND, ASYNC
+/// (0x40 -> 0x2000), SYNC, DSYNC (0x10000 -> 0x1000) and the access mode.
+fn pe_nb_flflags_out(m: i64) -> i64 {
+    var f: i64 = m & 3;
+    if (m & 0x4) != 0 {
+        f = f | 0x800;
+    }
+    if (m & 0x8) != 0 {
+        f = f | 0x400;
+    }
+    if (m & 0x40) != 0 {
+        f = f | 0x2000;
+    }
+    if (m & 0x80) != 0 {
+        f = f | 0x101000;
+    } else if (m & 0x10000) != 0 {
+        f = f | 0x1000;
+    }
+    return f;
+}
+
+fn pe_nb_flflags_in(f: i64) -> i64 {
+    var m: i64 = f & 3;
+    if (f & 0x800) != 0 {
+        m = m | 0x4;
+    }
+    if (f & 0x400) != 0 {
+        m = m | 0x8;
+    }
+    if (f & 0x2000) != 0 {
+        m = m | 0x40;
+    }
+    return m;
+}
+
+/// fcntl: F_DUPFD, F_GETFD, F_SETFD (FD_CLOEXEC 1) are the same; the
+/// status flags of F_GETFL/F_SETFL are translated; F_DUPFD_CLOEXEC is 1030
+/// on Linux, 12 here.
+fn pe_nb_fcntl(fd: i64, cmd: i64, arg: i64) -> i64 {
+    if cmd == 0 || cmd == 1 || cmd == 2 {
+        return pe_nb(NB_FCNTL, fd, cmd, arg);
+    }
+    if cmd == 3 {
+        var r: i64 = pe_nb(NB_FCNTL, fd, 3, 0);
+        if r < 0 {
+            return r;
+        }
+        return pe_nb_flflags_out(r);
+    }
+    if cmd == 4 {
+        return pe_nb(NB_FCNTL, fd, 4, pe_nb_flflags_in(arg));
+    }
+    if cmd == 1030 {
+        return pe_nb(NB_FCNTL, fd, 12, arg);
+    }
+    return 0 - 22;
+}
+
+/// Linux AT_SYMLINK_NOFOLLOW 0x100, AT_REMOVEDIR 0x200, AT_SYMLINK_FOLLOW
+/// 0x400 -> NetBSD 0x200, 0x800, 0x400. AT_EMPTY_PATH (0x1000) has no NetBSD
+/// equal: pe_nb_fstatat does it with fstat.
+fn pe_nb_atflags(f: i64) -> i64 {
+    var m: i64 = 0;
+    if (f & 0x100) != 0 {
+        m = m | 0x200;
+    }
+    if (f & 0x200) != 0 {
+        m = m | 0x800;
+    }
+    if (f & 0x400) != 0 {
+        m = m | 0x400;
+    }
+    return m;
+}
+
+/// The Linux struct stat at st from NetBSD's at nb (struct stat of
+/// __stat50, 152 bytes on LP64): st_dev 0, st_mode 8 (u32), st_ino 16,
+/// st_nlink 24 (u32), st_uid 28, st_gid 32, st_rdev 40, st_atim 48,
+/// st_mtim 64, st_ctim 80, st_birthtim 96, st_size 112, st_blocks 120,
+/// st_blksize 128 (u32). Linux x86-64 (144): dev 0, ino 8, nlink 16, mode
+/// 24 (u32), uid 28, gid 32, rdev 40, size 48, blksize 56, blocks 64,
+/// atime 72, mtime 88, ctime 104. The generic layout (AArch64, 128): dev
+/// 0, ino 8, mode 16, nlink 20 (u32), uid 24, gid 28, rdev 32, size 48,
+/// blksize 56 (i32), blocks 64, then the times as on x86-64.
+fn pe_nb_stat_out(nb: i64, st: i64) {
+    var mode: i64 = pe_ld(nb + 8) & 0xFFFFFFFF;
+    var nlink: i64 = pe_ld(nb + 24) & 0xFFFFFFFF;
+    var uid: i64 = (pe_ld(nb + 24) >> 32) & 0xFFFFFFFF;
+    var gid: i64 = pe_ld(nb + 32) & 0xFFFFFFFF;
+    var blksize: i64 = pe_ld(nb + 128) & 0xFFFFFFFF;
+    if nat_arch() == 3 {
+        pe_zero(st, 144);
+        pe_st(st + 16, nlink);
+        pe_st(st + 24, mode | (uid << 32));
+        pe_st(st + 32, gid);
+        pe_st(st + 40, pe_ld(nb + 40));
+    } else {
+        pe_zero(st, 128);
+        pe_st(st + 16, mode | (nlink << 32));
+        pe_st(st + 24, uid | (gid << 32));
+        pe_st(st + 32, pe_ld(nb + 40));
+    }
+    pe_st(st, pe_ld(nb));
+    pe_st(st + 8, pe_ld(nb + 16));
+    pe_st(st + 48, pe_ld(nb + 112));
+    pe_st(st + 56, blksize);
+    pe_st(st + 64, pe_ld(nb + 120));
+    pe_st(st + 72, pe_ld(nb + 48));
+    pe_st(st + 80, pe_ld(nb + 56));
+    pe_st(st + 88, pe_ld(nb + 64));
+    pe_st(st + 96, pe_ld(nb + 72));
+    pe_st(st + 104, pe_ld(nb + 80));
+    pe_st(st + 112, pe_ld(nb + 88));
+}
+
+fn pe_nb_fstat(fd: i64, st: i64) -> i64 {
+    var nb: i64 = pert_malloc(256);
+    pe_zero(nb, 256);
+    var r: i64 = pe_nb(NB_FSTAT, fd, nb, 0);
+    if r == 0 {
+        pe_nb_stat_out(nb, st);
+    }
+    pert_free(nb);
+    return r;
+}
+
+/// newfstatat(dirfd, path, st, flags) through NetBSD's fstatat into a
+/// temporary, then Linux's layout at st. AT_EMPTY_PATH with "" is fstat.
+fn pe_nb_fstatat(dirfd: i64, path: i64, st: i64, flags: i64) -> i64 {
+    if (flags & 0x1000) != 0 && path != 0 && pe_ldb(path) == 0 {
+        return pe_nb_fstat(dirfd, st);
+    }
+    var nb: i64 = pert_malloc(256);
+    pe_zero(nb, 256);
+    var r: i64 = pe_nb_ret(nat_nbsd_sc(NB_FSTATAT, dirfd, path, nb, pe_nb_atflags(flags), 0, 0, 0));
+    if r == 0 {
+        pe_nb_stat_out(nb, st);
+    }
+    pert_free(nb);
+    return r;
+}
+
+/// getdents64(fd, buf, count) through __getdents30: NetBSD's struct dirent
+/// { d_fileno u64, d_reclen u16 at 8, d_namlen u16 at 10, d_type u8 at 12,
+/// d_name at 13 } becomes Linux's struct linux_dirent64 { ino u64, off i64,
+/// reclen u16, type u8, name at 19 }, each record 8-aligned (d_off is 0:
+/// NetBSD has none). A Linux record can be longer than the NetBSD one (19
+/// bytes before the name, not 13: at most 1.5 times as long, a one-byte
+/// name taking 24 bytes for 16), so at most two thirds of count is read.
+fn pe_nb_getdents(fd: i64, buf: i64, count: i64) -> i64 {
+    var want: i64 = (count * 2) / 3;
+    if want < 512 {
+        want = count;
+    }
+    var tmp: i64 = pert_malloc(want);
+    var n: i64 = pe_nb_ret(nat_nbsd_sc(NB_GETDENTS, fd, tmp, want, 0, 0, 0, 0));
+    if n <= 0 {
+        pert_free(tmp);
+        return n;
+    }
+    var used: i64 = 0;
+    var off: i64 = 0;
+    while off + 13 <= n {
+        var rec: i64 = tmp + off;
+        var reclen: i64 = pe_ldb(rec + 8) | (pe_ldb(rec + 9) << 8);
+        var namlen: i64 = pe_ldb(rec + 10) | (pe_ldb(rec + 11) << 8);
+        var rl: i64 = (19 + namlen + 1 + 7) & (0 - 8);
+        if reclen <= 0 || used + rl > count {
+            // a record that does not fit is lost to this read: only when
+            // count is under 512 bytes, which no caller asks for
+            off = n;
+        } else {
+            var o: i64 = buf + used;
+            pe_zero(o, rl);
+            pe_st(o, pe_ld(rec));
+            pe_stb(o + 16, rl & 255);
+            pe_stb(o + 17, (rl >> 8) & 255);
+            pe_stb(o + 18, pe_ldb(rec + 12));
+            var k: i64 = 0;
+            while k < namlen {
+                pe_stb(o + 19 + k, pe_ldb(rec + 13 + k));
+                k = k + 1;
+            }
+            used = used + rl;
+            off = off + reclen;
+        }
+    }
+    pert_free(tmp);
+    return used;
+}
+
+// ─── Time ───────────────────────────────────────────────────────────────
+
+/// Linux clock ids -> NetBSD's (sys/time.h): REALTIME 0 -> 0, MONOTONIC 1
+/// -> 3, PROCESS_CPUTIME 2 -> 0x40000000, THREAD_CPUTIME 3 -> 0x20000000,
+/// MONOTONIC_RAW 4, MONOTONIC_COARSE 6 and BOOTTIME 7 -> 3 (NetBSD's
+/// monotonic clock counts from boot), REALTIME_COARSE 5 -> 0; -1 for any
+/// other (TAI 11 included: NetBSD has no TAI clock).
+fn pe_nb_clock(c: i64) -> i64 {
+    if c == 0 || c == 5 {
+        return 0;
+    }
+    if c == 1 || c == 4 || c == 6 || c == 7 {
+        return 3;
+    }
+    if c == 2 {
+        return 0x40000000;
+    }
+    if c == 3 {
+        return 0x20000000;
+    }
+    return 0 - 1;
+}
+
+// ─── Tables: a pair list under a spinlock ───────────────────────────────
+// A table is a header that never moves: [0] count, [8] capacity, [16] the
+// pairs (moved when it grows), [24] its lock word (base.fd pe_lock).
+
+fn pe_nb_tab_new() -> i64 {
+    var h: i64 = pert_malloc(32);
+    pe_st(h, 0);
+    pe_st(h + 8, 32);
+    pe_st(h + 16, pert_malloc(32 * 16));
+    pe_st(h + 24, 0);
+    return h;
+}
+
+/// Add the pair (k, v). The caller holds the lock.
+fn pe_nb_tab_add(h: i64, k: i64, v: i64) {
+    var n: i64 = pe_ld(h);
+    var cap: i64 = pe_ld(h + 8);
+    var d: i64 = pe_ld(h + 16);
+    if n == cap {
+        var bigger: i64 = pert_malloc(cap * 2 * 16);
+        var i: i64 = 0;
+        while i < n * 2 {
+            pe_st(bigger + i * 8, pe_ld(d + i * 8));
+            i = i + 1;
+        }
+        pert_free(d);
+        d = bigger;
+        pe_st(h + 8, cap * 2);
+        pe_st(h + 16, d);
+    }
+    pe_st(d + n * 16, k);
+    pe_st(d + n * 16 + 8, v);
+    pe_st(h, n + 1);
+}
+
+/// Remove pair i (the last one takes its place). The caller holds the lock.
+fn pe_nb_tab_drop(h: i64, i: i64) {
+    var n: i64 = pe_ld(h);
+    var d: i64 = pe_ld(h + 16);
+    pe_st(d + i * 16, pe_ld(d + (n - 1) * 16));
+    pe_st(d + i * 16 + 8, pe_ld(d + (n - 1) * 16 + 8));
+    pe_st(h, n - 1);
+}
+
+/// Take the first pair of key k out: its value, or 0 when there is none.
+/// The caller holds the lock.
+fn pe_nb_tab_take(h: i64, k: i64) -> i64 {
+    var n: i64 = pe_ld(h);
+    var d: i64 = pe_ld(h + 16);
+    var i: i64 = 0;
+    while i < n {
+        if pe_ld(d + i * 16) == k {
+            var v: i64 = pe_ld(d + i * 16 + 8);
+            pe_nb_tab_drop(h, i);
+            return v;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+/// Remove the pair (k, v) if it is there. The caller holds the lock.
+fn pe_nb_tab_remove(h: i64, k: i64, v: i64) {
+    var n: i64 = pe_ld(h);
+    var d: i64 = pe_ld(h + 16);
+    var i: i64 = 0;
+    while i < n {
+        if pe_ld(d + i * 16) == k && pe_ld(d + i * 16 + 8) == v {
+            pe_nb_tab_drop(h, i);
+            return;
+        }
+        i = i + 1;
+    }
+}
+
+// The two tables: LWPs parked on a futex word (word -> lid) and thread
+// stacks waiting for their LWP's exit (stack base -> the lid word). Both
+// are made by the first thread start (pe_nb_clone) or the first futex
+// call, while only the main thread runs.
+var pe_nb_parks: i64 = 0;
+var pe_nb_stacks: i64 = 0;
+
+fn pe_nb_tables() {
+    if pe_nb_parks == 0 {
+        pe_nb_parks = pe_nb_tab_new();
+    }
+    if pe_nb_stacks == 0 {
+        pe_nb_stacks = pe_nb_tab_new();
+    }
+}
+
+// ─── Futexes: _lwp_park / _lwp_unpark (XT60) ────────────────────────────
+// NetBSD's own sleep primitive is per LWP, not per address: ___lwp_park60
+// sleeps the calling LWP until an _lwp_unpark of it (or the timeout); an
+// unpark that comes before the park is remembered, so the park then returns
+// at once (EALREADY) — no wake-up is lost between the table and the park.
+// A futex word's waiters are kept in pe_nb_parks.
+// (NetBSD 10 also has a Linux-style futex system call, __futex; its number
+// is not certain here, so the runtime does not depend on it.)
+
+/// futex(addr, op, val, ts): WAIT (0, 9) sleeps while the 32-bit word at
+/// addr holds val (ts a relative timespec, 0: none); WAKE (1, 10) wakes up
+/// to val waiters and gives how many. The private and shared forms are the
+/// same here (every futex of the runtime is a word of this process).
+fn pe_nb_futex(addr: i64, op: i64, val: i64, ts: i64) -> i64 {
+    var cmd: i64 = op & 127;
+    pe_nb_tables();
+    if cmd == 0 || cmd == 9 {
+        return pe_nb_futex_wait(addr, val, ts);
+    }
+    if cmd == 1 || cmd == 10 {
+        return pe_nb_futex_wake(addr, val);
+    }
+    return NB_ENOSYS_LINUX;
+}
+
+fn pe_nb_futex_wait(addr: i64, val: i64, ts: i64) -> i64 {
+    var h: i64 = pe_nb_parks;
+    var lid: i64 = nat_nbsd_sc(NB_LWP_SELF, 0, 0, 0, 0, 0, 0, 0);
+    pe_lock(h + 24);
+    if (nat_atomic_load(addr) & 0xFFFFFFFF) != (val & 0xFFFFFFFF) {
+        pe_unlock(h + 24);
+        return 0 - 11;  // EAGAIN, as Linux
+    }
+    pe_nb_tab_add(h, addr, lid);
+    pe_unlock(h + 24);
+    var tsc: i64 = 0;
+    if ts != 0 {
+        // the kernel may write the time left back: a copy, not the caller's
+        tsc = pert_malloc(16);
+        pe_st(tsc, pe_ld(ts));
+        pe_st(tsc + 8, pe_ld(ts + 8));
+    }
+    // CLOCK_MONOTONIC, flags 0 (a relative timeout), no LWP to unpark, the
+    // word as the hint
+    var r: i64 = nat_nbsd_sc(NB_LWP_PARK, NB_CLOCK_MONOTONIC, 0, tsc, 0, addr, 0, 0);
+    if tsc != 0 {
+        pert_free(tsc);
+    }
+    pe_lock(h + 24);
+    pe_nb_tab_remove(h, addr, lid);
+    pe_unlock(h + 24);
+    if r == 0 - 37 {
+        return 0;
+    }  // EALREADY: the unpark came first
+    return pe_nb_ret(r);  // 0, -ETIMEDOUT (110), -EINTR
+}
+
+fn pe_nb_futex_wake(addr: i64, n: i64) -> i64 {
+    var h: i64 = pe_nb_parks;
+    var woken: i64 = 0;
+    while woken < n {
+        pe_lock(h + 24);
+        var lid: i64 = pe_nb_tab_take(h, addr);
+        pe_unlock(h + 24);
+        if lid == 0 {
+            return woken;
+        }
+        // ESRCH (the LWP already left the park by its timeout) is fine
+        nat_nbsd_sc(NB_LWP_UNPARK, lid, addr, 0, 0, 0, 0, 0);
+        woken = woken + 1;
+    }
+    return woken;
+}
+
+// ─── Threads: _lwp_create (XT60) ────────────────────────────────────────
+
+/// The thread's first function (nat_nb_thread_tramp's target): run the
+/// entry, then clear the ctid word, wake its waiters and _lwp_exit. NetBSD
+/// has no cleartid: the clearing is the trampoline's work here, and the
+/// thread may still be in its last instructions on its stack when the
+/// joiner sees the word clear — pe_nb_munmap waits for the LWP itself
+/// (_lwp_wait) before unmapping that stack. Never returns.
+pub fn pe_nb_thread_main(p: i64) -> i64 {
+    var entry: i64 = pe_ld(p);
+    var ctid: i64 = pe_ld(p + 16);
+    var argv: i64 = pert_malloc(64);
+    pe_zero(argv, 64);
+    pe_st(argv, pe_ld(p + 8));
+    pert_free(p);
+    nat_call_fn(entry, 1, argv);
+    pert_free(argv);
+    nat_atomic_store(ctid, 0);
+    pe_futex_wake(ctid, 2147483647);
+    nat_nbsd_sc(NB_LWP_EXIT, 0, 0, 0, 0, 0, 0, 0);
+    return 0;
+}
+
+/// nat_clone_thread(entry, arg, stack_top, ctid, tls) on NetBSD:
+/// _lwp_create(ucontext, 0, &lid). The ucontext is this LWP's
+/// (getcontext: valid segment selectors, flags and SPSR, which the kernel
+/// checks) with the new LWP's registers put in: the trampoline
+/// (nat_nb_thread_tramp) as its pc, the start block as its first argument,
+/// the stack, a zero frame pointer, and the thread pointer through
+/// _UC_TLSBASE (amd64 _mc_tlsbase, the fs base: the block + 72 as Linux's
+/// SETTLS; aarch64 __gregs[_REG_TPIDR]: the block itself). Not
+/// LWP_DETACHED: the LWP is reaped by the _lwp_wait of pe_nb_munmap. The
+/// LWP id is the thread id; its word is recorded by the stack's base
+/// before the LWP exists, so the stack's munmap can always find it.
+pub fn pe_nb_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -> i64 {
+    pe_nb_tables();
+    var uc: i64 = pert_malloc(NB_UC_SIZE);
+    pe_zero(uc, NB_UC_SIZE);
+    var rg: i64 = pe_nb(NB_GETCONTEXT, uc, 0, 0);
+    if rg < 0 {
+        pert_free(uc);
+        return rg;
+    }
+    var p: i64 = pert_malloc(24);
+    pe_st(p, entry);
+    pe_st(p + 8, arg);
+    pe_st(p + 16, ctid);
+    if nat_arch() == 3 {
+        var g: i64 = uc + NB_X64_MC;
+        pe_st(g, p);                                   // rdi
+        pe_st(g + 12 * 8, 0);                          // rbp
+        pe_st(g + 21 * 8, nat_nb_thread_tramp());      // rip
+        pe_st(g + 24 * 8, stack_top - 8);              // rsp, as after a call
+        pe_st(uc + NB_X64_TLSBASE, tls + 72);
+    } else {
+        var a: i64 = uc + NB_A64_MC;
+        pe_st(a, p);                                   // x0
+        pe_st(a + 29 * 8, 0);                          // x29
+        pe_st(a + 30 * 8, 0);                          // x30
+        pe_st(a + 31 * 8, stack_top);                  // sp
+        pe_st(a + 32 * 8, nat_nb_thread_tramp());      // pc
+        pe_st(a + 34 * 8, tls);                        // tpidr_el0
+    }
+    // uc_flags (an int: the upper half is the padding before uc_link),
+    // uc_link 0
+    pe_st(uc, NB_UC_CPU | NB_UC_TLSBASE);
+    pe_st(uc + 8, 0);
+    var lidw: i64 = pe_zeroed(1);
+    var base: i64 = stack_top - PE_THREAD_STACK - PE_GUARD;
+    pe_lock(pe_nb_stacks + 24);
+    pe_nb_tab_add(pe_nb_stacks, base, lidw);
+    pe_unlock(pe_nb_stacks + 24);
+    var r: i64 = pe_nb(NB_LWP_CREATE, uc, 0, lidw);
+    pert_free(uc);
+    if r < 0 {
+        pert_free(p);
+        // no LWP: the stack's munmap must not wait
+        nat_atomic_store(lidw, 0 - 1);
+        return r;
+    }
+    var lid: i64 = nat_atomic_load(lidw) & 0xFFFFFFFF;
+    if lid > 0 {
+        return lid;
+    }
+    return 1;
+}
+
+/// munmap: a thread stack (PE_THREAD_STACK + PE_GUARD exactly, from its
+/// base) is unmapped once its LWP is gone: _lwp_wait(lid) returns when it
+/// has exited (and reaps it). Its id word may still be 0 just after
+/// _lwp_create when another thread joins: wait for the kernel's copyout.
+fn pe_nb_munmap(a: i64, b: i64) -> i64 {
+    if b == PE_THREAD_STACK + PE_GUARD && pe_nb_stacks != 0 {
+        pe_lock(pe_nb_stacks + 24);
+        var w: i64 = pe_nb_tab_take(pe_nb_stacks, a);
+        pe_unlock(pe_nb_stacks + 24);
+        if w != 0 {
+            var lid: i64 = nat_atomic_load(w);
+            while lid == 0 {
+                nat_nbsd_sc(NB_SCHED_YIELD, 0, 0, 0, 0, 0, 0, 0);
+                lid = nat_atomic_load(w);
+            }
+            if lid > 0 {
+                var r: i64 = nat_nbsd_sc(NB_LWP_WAIT, lid & 0xFFFFFFFF, 0, 0, 0, 0, 0, 0);
+                while r == 0 - 4 {
+                    r = nat_nbsd_sc(NB_LWP_WAIT, lid & 0xFFFFFFFF, 0, 0, 0, 0, 0, 0);
+                }  // EINTR
+            }
+            pert_free(w);
+        }
+    }
+    return pe_nb(NB_MUNMAP, a, b, 0);
+}
+
+// ─── Processes ──────────────────────────────────────────────────────────
+
+/// fork: the parent gets the child's pid; the child gets the parent's pid
+/// in rax / x0 with 1 in rdx / x1 (the BSD convention; libc's fork turns it
+/// into 0). nat_nbsd_sc gives only the first result, so the child is told
+/// by its result being the pid the caller had before the fork.
+fn pe_nb_fork() -> i64 {
+    var me: i64 = nat_nbsd_sc(NB_GETPID, 0, 0, 0, 0, 0, 0, 0);
+    var r: i64 = pe_nb(NB_FORK, 0, 0, 0);
+    if r == me || r == 0 {
+        return 0;
+    }
+    return r;
+}
+
+/// wait4 (__wait450): WNOHANG 1 and WUNTRACED 2 are the same, WCONTINUED is
+/// 8 on Linux and 0x10 here; the status's signal numbers are NetBSD's
+/// (exited: code << 8; signaled: the signal, 0x80 for a core; stopped:
+/// signal << 8 | 0x7f).
+fn pe_nb_wait4(pid: i64, status: i64, options: i64, ru: i64) -> i64 {
+    var no: i64 = options & 3;
+    if (options & 8) != 0 {
+        no = no | 0x10;
+    }
+    var st: i64 = pert_malloc(8);
+    pe_st(st, 0);
+    var r: i64 = pe_nb_ret(nat_nbsd_sc(NB_WAIT4, pid, st, no, ru, 0, 0, 0));
+    if r > 0 && status != 0 {
+        var s: i64 = pe_ld(st) & 0xFFFFFFFF;
+        var low: i64 = s & 0x7f;
+        var ls: i64 = s;
+        if low == 0x7f {
+            ls = (pe_nb_sig_to_linux((s >> 8) & 0xff) << 8) | 0x7f;
+        } else if low != 0 {
+            ls = (s & 0x80) | pe_nb_sig_to_linux(low);
+        }
+        // the status is an int: its word's upper half is left as it was
+        var cur: i64 = pe_ld(status);
+        pe_st(status, (cur & (0 - 4294967296)) | (ls & 0xFFFFFFFF));
+    }
+    pert_free(st);
+    return r;
+}
+
+/// prlimit64(pid, resource, new, old) of this process: getrlimit /
+/// setrlimit. Linux's NPROC 6, NOFILE 7, MEMLOCK 8, AS 9 are NetBSD's 7,
+/// 8, 6, 10 (0-5 are the same; as FreeBSD); RLIM_INFINITY is all ones on
+/// Linux, 2^63 - 1 here.
+fn pe_nb_prlimit(res: i64, nlim: i64, olim: i64) -> i64 {
+    var nr: i64 = 0 - 1;
+    if res >= 0 && res <= 5 {
+        nr = res;
+    }
+    if res == 6 {
+        nr = 7;
+    }
+    if res == 7 {
+        nr = 8;
+    }
+    if res == 8 {
+        nr = 6;
+    }
+    if res == 9 {
+        nr = 10;
+    }
+    if nr < 0 {
+        return 0 - 22;
+    }
+    var inf: i64 = 9223372036854775807;
+    if olim != 0 {
+        var r: i64 = pe_nb(NB_GETRLIMIT, nr, olim, 0);
+        if r < 0 {
+            return r;
+        }
+        if pe_ld(olim) == inf {
+            pe_st(olim, 0 - 1);
+        }
+        if pe_ld(olim + 8) == inf {
+            pe_st(olim + 8, 0 - 1);
+        }
+    }
+    if nlim != 0 {
+        var t: i64 = pert_malloc(16);
+        pe_st(t, pe_ld(nlim));
+        pe_st(t + 8, pe_ld(nlim + 8));
+        if pe_ld(t) == 0 - 1 {
+            pe_st(t, inf);
+        }
+        if pe_ld(t + 8) == 0 - 1 {
+            pe_st(t + 8, inf);
+        }
+        var r2: i64 = pe_nb(NB_SETRLIMIT, nr, t, 0);
+        pert_free(t);
+        return r2;
+    }
+    return 0;
+}
+
+// ─── sysctl: sysinfo, getrandom, the CPU count ──────────────────────────
+
+/// __sysctl of the two-level name {a, b} into out (len bytes): the bytes
+/// the kernel wrote, or -errno.
+fn pe_nb_sysctl2(a: i64, b: i64, out: i64, len: i64) -> i64 {
+    var mib: i64 = pert_malloc(16);
+    // two ints
+    pe_st(mib, (a & 0xFFFFFFFF) | ((b & 0xFFFFFFFF) << 32));
+    pe_st(mib + 8, len);
+    var r: i64 = pe_nb6(NB_SYSCTL, mib, 2, out, mib + 8, 0, 0);
+    var got: i64 = pe_ld(mib + 8);
+    pert_free(mib);
+    if r < 0 {
+        return r;
+    }
+    return got;
+}
+
+/// A sysctl value of up to 8 bytes by its two-level name, 0 when there is
+/// none (an int's upper half is not part of it).
+fn pe_nb_sysctl_word(a: i64, b: i64) -> i64 {
+    var out: i64 = pert_malloc(8);
+    pe_st(out, 0);
+    var n: i64 = pe_nb_sysctl2(a, b, out, 8);
+    var v: i64 = pe_ld(out);
+    pert_free(out);
+    if n == 4 {
+        v = v & 0xFFFFFFFF;
+    }
+    if n < 0 {
+        return 0;
+    }
+    return v;
+}
+
+/// sysinfo(si): uptime (CLOCK_MONOTONIC counts from boot), total memory
+/// (hw.physmem64) and free memory (vm.uvmexp2's free pages, at 32 in
+/// struct uvmexp_sysctl (?), times hw.pagesize); unit 1 byte.
+fn pe_nb_sysinfo(si: i64) -> i64 {
+    pe_zero(si, 112);
+    var ts: i64 = pert_malloc(16);
+    pe_zero(ts, 16);
+    if nat_nbsd_sc(NB_CLOCK_GETTIME, NB_CLOCK_MONOTONIC, ts, 0, 0, 0, 0, 0) == 0 {
+        pe_st(si, pe_ld(ts));
+    }
+    pert_free(ts);
+    var page: i64 = pe_nb_sysctl_word(NB_CTL_HW, NB_HW_PAGESIZE);
+    if page <= 0 {
+        page = 4096;
+    }
+    pe_st(si + 32, pe_nb_sysctl_word(NB_CTL_HW, NB_HW_PHYSMEM64));
+    var ux: i64 = pert_malloc(1024);
+    pe_zero(ux, 1024);
+    if pe_nb_sysctl2(NB_CTL_VM, NB_VM_UVMEXP2, ux, 1024) >= 40 {
+        pe_st(si + 40, pe_ld(ux + 32) * page);
+    }
+    pert_free(ux);
+    pe_st(si + 104, 1);
+    return 0;
+}
+
+/// getrandom(buf, len, flags) through kern.arandom, at most 256 bytes a
+/// call: the bytes given.
+fn pe_nb_getrandom(buf: i64, len: i64) -> i64 {
+    var done: i64 = 0;
+    while done < len {
+        var chunk: i64 = len - done;
+        if chunk > 256 {
+            chunk = 256;
+        }
+        var got: i64 = pe_nb_sysctl2(NB_CTL_KERN, NB_KERN_ARND, buf + done, chunk);
+        if got <= 0 {
+            if done > 0 {
+                return done;
+            }
+            if got < 0 {
+                return got;
+            }
+            return 0 - 5;
+        }
+        done = done + got;
+    }
+    return done;
+}
+
+/// sched_getaffinity(pid, size, mask) of this process: as many bits as
+/// there are CPUs online (hw.ncpuonline, else hw.ncpu); NetBSD's own
+/// affinity calls take an opaque cpuset. The bytes written (size), as
+/// Linux returns them.
+fn pe_nb_affinity(size: i64, mask: i64) -> i64 {
+    var n: i64 = pe_nb_sysctl_word(NB_CTL_HW, NB_HW_NCPUONLINE);
+    if n <= 0 {
+        n = pe_nb_sysctl_word(NB_CTL_HW, NB_HW_NCPU);
+    }
+    if n <= 0 {
+        n = 1;
+    }
+    pe_zero(mask, size);
+    var i: i64 = 0;
+    while i < n && i < size * 8 {
+        var at: i64 = mask + i / 8;
+        pe_stb(at, pe_ldb(at) | (1 << (i % 8)));
+        i = i + 1;
+    }
+    return size;
+}
+
+/// ppoll(fds, n, ts, sigmask) as __pollts50: struct pollfd and the POLL*
+/// bits are the same; the mask is 128 bits.
+fn pe_nb_ppoll(fds: i64, n: i64, ts: i64, mask: i64) -> i64 {
+    if mask == 0 {
+        return pe_nb(NB_POLLTS, fds, n, ts);
+    }
+    var nm: i64 = pert_malloc(16);
+    pe_nb_sigset_in(pe_ld(mask), nm);
+    var r: i64 = pe_nb_ret(nat_nbsd_sc(NB_POLLTS, fds, n, ts, nm, 0, 0, 0));
+    pert_free(nm);
+    return r;
+}
+
+// ─── Sockets (XT61) ─────────────────────────────────────────────────────
+// Address families, socket types and their creation flags, sockaddrs (the
+// len byte first), the socket options, the MSG flags; epoll and eventfd
+// through kqueue and a pipe below.
+
+/// The NetBSD address family of Linux's (AF_INET6 10 -> 24; the rest the
+/// runtime uses, UNIX 1 and INET 2, are the same).
+fn pe_nb_af(f: i64) -> i64 {
+    if f == 10 {
+        return 24;
+    }
+    return f;
+}
+
+fn pe_nb_af_linux(f: i64) -> i64 {
+    if f == 24 {
+        return 10;
+    }
+    return f;
+}
+
+/// Linux's SOCK_CLOEXEC 0x80000 and SOCK_NONBLOCK 0x800 as NetBSD's
+/// (0x10000000, 0x20000000), for socket types and paccept's flags.
+fn pe_nb_sockflags(t: i64) -> i64 {
+    var r: i64 = 0;
+    if (t & 524288) != 0 {
+        r = r | 268435456;
+    }
+    if (t & 2048) != 0 {
+        r = r | 536870912;
+    }
+    return r;
+}
+
+fn pe_nb_socktype(t: i64) -> i64 {
+    return (t & 15) | pe_nb_sockflags(t);
+}
+
+/// Linux's sockaddr at sa as NetBSD's in nb (n bytes): the same but the
+/// first two bytes — Linux has the family as a u16 at 0, NetBSD the length
+/// at 0 and the family at 1.
+fn pe_nb_sa_in(sa: i64, nb: i64, n: i64) {
+    var fam: i64 = pe_ldb(sa) | (pe_ldb(sa + 1) << 8);
+    var i: i64 = 2;
+    while i < n {
+        pe_stb(nb + i, pe_ldb(sa + i));
+        i = i + 1;
+    }
+    if n >= 1 {
+        pe_stb(nb, n & 255);
+    }
+    if n >= 2 {
+        pe_stb(nb + 1, pe_nb_af(fam) & 255);
+    }
+}
+
+/// The kernel wrote a NetBSD sockaddr at sa (in place): the first two
+/// bytes to Linux's.
+fn pe_nb_sa_out(sa: i64) {
+    var fam: i64 = pe_nb_af_linux(pe_ldb(sa + 1));
+    pe_stb(sa, fam & 255);
+    pe_stb(sa + 1, (fam >> 8) & 255);
+}
+
+fn pe_nb_bind_connect(sc: i64, fd: i64, sa: i64, salen: i64) -> i64 {
+    if sa == 0 || salen <= 0 || salen > 128 {
+        return 0 - 22;
+    }
+    var nb: i64 = pert_malloc(128);
+    pe_zero(nb, 128);
+    pe_nb_sa_in(sa, nb, salen);
+    var r: i64 = pe_nb(sc, fd, nb, salen);
+    pert_free(nb);
+    return r;
+}
+
+/// Linux's MSG flags as NetBSD's: DONTWAIT 0x40 -> 0x80, EOR 0x80 -> 8,
+/// WAITALL 0x100 -> 0x40, NOSIGNAL 0x4000 -> 0x400; OOB 1, PEEK 2,
+/// DONTROUTE 4 are the same.
+fn pe_nb_msg_flags(fl: i64) -> i64 {
+    var r: i64 = fl & 7;
+    if (fl & 64) != 0 {
+        r = r | 128;
+    }
+    if (fl & 128) != 0 {
+        r = r | 8;
+    }
+    if (fl & 256) != 0 {
+        r = r | 64;
+    }
+    if (fl & 16384) != 0 {
+        r = r | 1024;
+    }
+    return r;
+}
+
+/// The NetBSD level and optname of Linux's: SOL_SOCKET 1 -> 0xffff with
+/// the BSD option numbers (as FreeBSD's, but SO_SNDTIMEO / SO_RCVTIMEO,
+/// 0x100b / 0x100c since NetBSD 6's 64-bit time_t (?)); other levels pass
+/// through but IPV6_V6ONLY (IPPROTO_IPV6 41: 26 -> 27).
+fn pe_nb_sockopt(level: i64, name: i64, outl: i64, outn: i64) {
+    if level == 1 {
+        pe_st(outl, 65535);
+        var n: i64 = name;
+        if name == 2 {
+            n = 4;
+        }  // SO_REUSEADDR
+        if name == 3 {
+            n = 4104;
+        }  // SO_TYPE
+        if name == 4 {
+            n = 4103;
+        }  // SO_ERROR
+        if name == 5 {
+            n = 16;
+        }  // SO_DONTROUTE
+        if name == 6 {
+            n = 32;
+        }  // SO_BROADCAST
+        if name == 7 {
+            n = 4097;
+        }  // SO_SNDBUF
+        if name == 8 {
+            n = 4098;
+        }  // SO_RCVBUF
+        if name == 9 {
+            n = 8;
+        }  // SO_KEEPALIVE
+        if name == 10 {
+            n = 256;
+        }  // SO_OOBINLINE
+        if name == 13 {
+            n = 128;
+        }  // SO_LINGER
+        if name == 15 {
+            n = 512;
+        }  // SO_REUSEPORT
+        if name == 18 {
+            n = 4100;
+        }  // SO_RCVLOWAT
+        if name == 20 {
+            n = 4108;
+        }  // SO_RCVTIMEO
+        if name == 21 {
+            n = 4107;
+        }  // SO_SNDTIMEO
+        pe_st(outn, n);
+        return;
+    }
+    pe_st(outl, level);
+    if level == 41 && name == 26 {
+        pe_st(outn, 27);
+        return;
+    }
+    pe_st(outn, name);
+}
+
+fn pe_nb_sockopt_call(sc: i64, fd: i64, level: i64, name: i64, val: i64, len: i64) -> i64 {
+    var both: i64 = pert_malloc(16);
+    pe_nb_sockopt(level, name, both, both + 8);
+    var r: i64 = pe_nb_ret(nat_nbsd_sc(sc, fd, pe_ld(both), pe_ld(both + 8), val, len, 0, 0));
+    pert_free(both);
+    return r;
+}
+
+/// socket(domain, type, protocol) (__socket30): the domain and type
+/// translated; a stream socket also gets SO_NOSIGPIPE (0x800), so a send
+/// never raises SIGPIPE, as Linux's MSG_NOSIGNAL sends expect.
+fn pe_nb_socket(domain: i64, ty: i64, protocol: i64) -> i64 {
+    var fd: i64 = pe_nb(NB_SOCKET, pe_nb_af(domain), pe_nb_socktype(ty), protocol);
+    if fd >= 0 {
+        var on: i64 = pert_malloc(8);
+        pe_st(on, 1);
+        // SOL_SOCKET, SO_NOSIGPIPE
+        nat_nbsd_sc(NB_SETSOCKOPT, fd, 65535, 2048, on, 4, 0, 0);
+        pert_free(on);
+    }
+    return fd;
+}
+
+fn pe_nb_sendto(fd: i64, buf: i64, len: i64, flags: i64, sa: i64, salen: i64) -> i64 {
+    if sa == 0 {
+        return pe_nb6(NB_SENDTO, fd, buf, len, pe_nb_msg_flags(flags), 0, 0);
+    }
+    if salen <= 0 || salen > 128 {
+        return 0 - 22;
+    }
+    var nb: i64 = pert_malloc(128);
+    pe_zero(nb, 128);
+    pe_nb_sa_in(sa, nb, salen);
+    var r: i64 = pe_nb6(NB_SENDTO, fd, buf, len, pe_nb_msg_flags(flags), nb, salen);
+    pert_free(nb);
+    return r;
+}
+
+fn pe_nb_recvfrom(fd: i64, buf: i64, len: i64, flags: i64, sa: i64, salen: i64) -> i64 {
+    var r: i64 = pe_nb6(NB_RECVFROM, fd, buf, len, pe_nb_msg_flags(flags), sa, salen);
+    if r >= 0 && sa != 0 {
+        pe_nb_sa_out(sa);
+    }
+    return r;
+}
+
+/// accept / accept4: accept4's flags through paccept(fd, sa, salen, no
+/// signal mask, flags); the output sockaddr fixed.
+fn pe_nb_accept(fd: i64, sa: i64, salen: i64, flags: i64) -> i64 {
+    var r: i64 = 0;
+    if flags != 0 {
+        r = pe_nb6(NB_PACCEPT, fd, sa, salen, 0, pe_nb_sockflags(flags), 0);
+    } else {
+        r = pe_nb(NB_ACCEPT, fd, sa, salen);
+    }
+    if r >= 0 && sa != 0 {
+        pe_nb_sa_out(sa);
+    }
+    return r;
+}
+
+// epoll through kqueue, eventfd through a pipe. NetBSD's struct kevent
+// (the one of __kevent50): ident @0 (uintptr_t), filter @8 (u32), flags
+// @12 (u32), fflags @16 (u32), data @24 (i64), udata @32 — 40 bytes.
+// EVFILT_READ 0, EVFILT_WRITE 1 (not negative, unlike FreeBSD); EV_ADD 1,
+// EV_DELETE 2, EV_ERROR 0x4000, EV_EOF 0x8000. (?) NetBSD 10 may have
+// added `ext[4]` to struct kevent with a new kevent number (__kevent100):
+// then the 40-byte layout stays right for __kevent50 under the kernel's
+// compatibility code; to check in the VM.
+const NB_KEV_SIZE: i64 = 40;
+
+fn pe_nb_kev(kv: i64, ident: i64, filter: i64, flags: i64, udata: i64) {
+    pe_zero(kv, NB_KEV_SIZE);
+    pe_st(kv, ident);
+    pe_st(kv + 8, (filter & 0xFFFFFFFF) | ((flags & 0xFFFFFFFF) << 32));
+    pe_st(kv + 32, udata);
+}
+
+/// The events and data of the epoll_event at ev, in the layout the runtime
+/// writes them (packed 12 bytes on x86-64, 16 elsewhere).
+fn pe_nb_ep_ev(ev: i64, out: i64) {
+    if nat_arch() == 3 {
+        var w: i64 = pe_ld(ev);
+        pe_st(out, w & 4294967295);
+        pe_st(out + 8, ((w >> 32) & 4294967295) | ((pe_ld(ev + 8) & 4294967295) << 32));
+    } else {
+        pe_st(out, pe_ld(ev) & 4294967295);
+        pe_st(out + 8, pe_ld(ev + 8));
+    }
+}
+
+/// epoll_ctl(ep, op, fd, ev): the registration of fd's two filters under
+/// the event's data, which kqueue's udata carries back unchanged. ADD is
+/// also MOD (EV_ADD replaces); a filter the events lack is deleted.
+fn pe_nb_epoll_ctl(ep: i64, op: i64, fd: i64, ev: i64) -> i64 {
+    var e: i64 = pert_malloc(16);
+    pe_zero(e, 16);
+    if ev != 0 {
+        pe_nb_ep_ev(ev, e);
+    }
+    var events: i64 = pe_ld(e);
+    var data: i64 = pe_ld(e + 8);
+    pert_free(e);
+    var kv: i64 = pert_malloc(NB_KEV_SIZE);
+    if op == 2 {
+        // DEL: both filters away, each failure ignored (not there is fine)
+        pe_nb_kev(kv, fd, 0, 2, 0);
+        nat_nbsd_sc(NB_KEVENT, ep, kv, 1, 0, 0, 0, 0);
+        pe_nb_kev(kv, fd, 1, 2, 0);
+        var r2: i64 = pe_nb6(NB_KEVENT, ep, kv, 1, 0, 0, 0);
+        pert_free(kv);
+        return r2;
+    }
+    var r: i64 = 0;
+    // EVFILT_READ for EPOLLIN | EPOLLRDHUP, EVFILT_WRITE for EPOLLOUT
+    var rd_flag: i64 = 2;
+    if (events & (1 | 8192)) != 0 {
+        rd_flag = 1;
+    }
+    pe_nb_kev(kv, fd, 0, rd_flag, data);
+    var rr: i64 = pe_nb6(NB_KEVENT, ep, kv, 1, 0, 0, 0);
+    if rr < 0 && rd_flag == 1 {
+        r = rr;
+    }
+    var wr_flag: i64 = 2;
+    if (events & 4) != 0 {
+        wr_flag = 1;
+    }
+    pe_nb_kev(kv, fd, 1, wr_flag, data);
+    var rw: i64 = pe_nb6(NB_KEVENT, ep, kv, 1, 0, 0, 0);
+    if rw < 0 && wr_flag == 1 {
+        r = rw;
+    }
+    pert_free(kv);
+    return r;
+}
+
+/// Write the epoll_event of a kevent result (index i) into buf in the
+/// runtime's layout: EVFILT_READ -> EPOLLIN 1, WRITE -> EPOLLOUT 4, EV_EOF
+/// -> IN|OUT|HUP|RDHUP, EV_ERROR -> EPOLLERR 8; the data is udata.
+fn pe_nb_ep_out(buf: i64, i: i64, kv: i64) {
+    var events: i64 = 0;
+    var w: i64 = pe_ld(kv + 8);
+    var filter: i64 = w & 0xFFFFFFFF;
+    var fl: i64 = (w >> 32) & 0xFFFFFFFF;
+    if filter == 0 {
+        events = 1;
+    }
+    if filter == 1 {
+        events = 4;
+    }
+    if (fl & 32768) != 0 {
+        events = events | 1 | 4 | 16 | 8192;
+    }  // EV_EOF
+    if (fl & 16384) != 0 {
+        events = events | 8;
+    }  // EV_ERROR
+    var data: i64 = pe_ld(kv + 32);
+    var e: i64 = 0;
+    if nat_arch() == 3 {
+        e = buf + i * 12;
+        pe_st(e, (events & 4294967295) | ((data & 4294967295) << 32));
+        pe_st(e + 8, (data >> 32) & 4294967295);
+    } else {
+        e = buf + i * 16;
+        pe_st(e, events);
+        pe_st(e + 8, data);
+    }
+}
+
+/// epoll_pwait(ep, buf, maxevents, ms, ...): kevent with the timeout (ms,
+/// -1 none), the results as Linux epoll_events in buf.
+fn pe_nb_epoll_pwait(ep: i64, buf: i64, maxevents: i64, ms: i64) -> i64 {
+    if maxevents <= 0 {
+        return 0 - 22;
+    }
+    var maxn: i64 = maxevents;
+    if maxn > 64 {
+        maxn = 64;
+    }
+    var out: i64 = pert_malloc(maxn * NB_KEV_SIZE);
+    var ts: i64 = pert_malloc(16);
+    var tsp: i64 = 0;
+    if ms >= 0 {
+        pe_st(ts, ms / 1000);
+        pe_st(ts + 8, (ms % 1000) * 1000000);
+        tsp = ts;
+    }
+    var k: i64 = pe_nb6(NB_KEVENT, ep, 0, 0, out, maxn, tsp);
+    pert_free(ts);
+    if k <= 0 {
+        pert_free(out);
+        return k;
+    }
+    var i: i64 = 0;
+    while i < k {
+        pe_nb_ep_out(buf, i, out + i * NB_KEV_SIZE);
+        i = i + 1;
+    }
+    pert_free(out);
+    return k;
+}
+
+// eventfd2: a pipe whose read end is the fd; its write end is in this
+// table (16 slots of two fds), because Linux's eventfd is one fd for both.
+
+var pe_nb_efd_tab: i64 = 0;
+
+fn pe_nb_efd_table() -> i64 {
+    if pe_nb_efd_tab == 0 {
+        pe_nb_efd_tab = pert_malloc(16 * 16);
+        pe_zero(pe_nb_efd_tab, 16 * 16);
+    }
+    return pe_nb_efd_tab;
+}
+
+/// fd's write end when fd is an eventfd of ours, 0 when it is not.
+fn pe_nb_efd_write_end(fd: i64) -> i64 {
+    if pe_nb_efd_tab == 0 || fd == 0 {
+        return 0;
+    }
+    var i: i64 = 0;
+    while i < 16 {
+        if pe_ld(pe_nb_efd_tab + i * 16) == fd {
+            return pe_ld(pe_nb_efd_tab + i * 16 + 8);
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn pe_nb_efd_forget(fd: i64) {
+    if pe_nb_efd_tab == 0 {
+        return;
+    }
+    var i: i64 = 0;
+    while i < 16 {
+        if pe_ld(pe_nb_efd_tab + i * 16) == fd {
+            pe_st(pe_nb_efd_tab + i * 16, 0);
+            pe_st(pe_nb_efd_tab + i * 16 + 8, 0);
+        }
+        i = i + 1;
+    }
+}
+
+/// eventfd2(val, flags): a pipe (pipe2, O_CLOEXEC 0x400000 / O_NONBLOCK 4
+/// from EFD_CLOEXEC 0x80000 / EFD_NONBLOCK 0x800); the read end is the fd.
+fn pe_nb_eventfd2(flags: i64) -> i64 {
+    var pp: i64 = pert_malloc(16);
+    pe_zero(pp, 16);
+    var fl: i64 = 0;
+    if (flags & 2048) != 0 {
+        fl = fl | 4;
+    }
+    if (flags & 524288) != 0 {
+        fl = fl | 4194304;
+    }
+    var r: i64 = pe_nb(NB_PIPE2, pp, fl, 0);
+    if r < 0 {
+        pert_free(pp);
+        return r;
+    }
+    var rd: i64 = pe_ld(pp) & 4294967295;
+    var wr: i64 = (pe_ld(pp) >> 32) & 4294967295;
+    pert_free(pp);
+    var tab: i64 = pe_nb_efd_table();
+    var i: i64 = 0;
+    while i < 16 {
+        if pe_ld(tab + i * 16) == 0 {
+            pe_st(tab + i * 16, rd);
+            pe_st(tab + i * 16 + 8, wr);
+            return rd;
+        }
+        i = i + 1;
+    }
+    nat_nbsd_sc(NB_CLOSE, rd, 0, 0, 0, 0, 0, 0);
+    nat_nbsd_sc(NB_CLOSE, wr, 0, 0, 0, 0, 0, 0);
+    return 0 - 12;
+}
+
+// ─── The system call ────────────────────────────────────────────────────
+
+/// nat_syscall on NetBSD (nat_ir.fd is to forward it here, as it does
+/// pe_fbsd_syscall on FreeBSD): Linux system call n (generic numbering)
+/// with Linux's arguments and structures, done with NetBSD's; the result
+/// as Linux gives it (-errno on failure, Linux's numbers). An unknown call
+/// is -ENOSYS.
+pub fn pe_nbsd_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    if n == 63 {  // read
+        var efr: i64 = pe_nb_efd_write_end(a);
+        if efr != 0 {
+            // an eventfd's read drains it: read until the pipe is empty
+            var total: i64 = 0;
+            var chunk: i64 = pe_nb(NB_READ, a, b, c);
+            while chunk > 0 {
+                total = total + chunk;
+                chunk = pe_nb(NB_READ, a, b, c);
+            }
+            if total > 0 {
+                return total;
+            }
+            return chunk;
+        }
+        return pe_nb(NB_READ, a, b, c);
+    }
+    if n == 64 {  // write
+        var efw: i64 = pe_nb_efd_write_end(a);
+        if efw != 0 {
+            return pe_nb(NB_WRITE, efw, b, c);
+        }
+        return pe_nb(NB_WRITE, a, b, c);
+    }
+    if n == 56 {
+        return pe_nb_ret(nat_nbsd_sc(NB_OPENAT, a, b, pe_nb_oflags(c), d, 0, 0, 0));
+    }  // openat (AT_FDCWD is -100 on both)
+    if n == 57 {  // close
+        var efc: i64 = pe_nb_efd_write_end(a);
+        if efc != 0 {
+            pe_nb_efd_forget(a);
+            nat_nbsd_sc(NB_CLOSE, efc, 0, 0, 0, 0, 0, 0);
+        }
+        return pe_nb(NB_CLOSE, a, 0, 0);
+    }
+    if n == 62 {
+        return pe_nb_ret(nat_nbsd_sc(NB_LSEEK, a, 0, b, c, 0, 0, 0));
+    }  // lseek (fd, PAD, offset, whence; SEEK_* the same)
+    if n == 79 {
+        return pe_nb_fstatat(a, b, c, d);
+    }  // newfstatat
+    if n == 80 {
+        return pe_nb_fstat(a, b);
+    }  // fstat
+    if n == 61 {
+        return pe_nb_getdents(a, b, c);
+    }  // getdents64
+    if n == 35 {
+        return pe_nb(NB_UNLINKAT, a, b, pe_nb_atflags(c));
+    }  // unlinkat
+    if n == 34 {
+        return pe_nb(NB_MKDIRAT, a, b, c);
+    }  // mkdirat
+    if n == 276 || n == 38 {  // renameat2 / renameat
+        if n == 276 && e != 0 {
+            return 0 - 22;
+        }
+        return pe_nb_ret(nat_nbsd_sc(NB_RENAMEAT, a, b, c, d, 0, 0, 0));
+    }
+    if n == 25 {
+        return pe_nb_fcntl(a, b, c);
+    }  // fcntl
+    if n == 222 {
+        return pe_nb_mmap(a, b, c, d, e, f);
+    }  // mmap
+    if n == 215 {
+        return pe_nb_munmap(a, b);
+    }  // munmap (thread stacks after their LWP, above)
+    if n == 226 {
+        return pe_nb(NB_MPROTECT, a, b, c);
+    }  // mprotect (PROT_* are the same)
+    if n == 233 {
+        return pe_nb_madvise(a, b, c);
+    }  // madvise
+    if n == 113 {  // clock_gettime
+        var clk: i64 = pe_nb_clock(a);
+        if clk < 0 {
+            return 0 - 22;
+        }
+        return pe_nb(NB_CLOCK_GETTIME, clk, b, 0);
+    }
+    if n == 101 {
+        return pe_nb(NB_NANOSLEEP, a, b, 0);
+    }  // nanosleep (-EINTR: the rest in b)
+    if n == 124 {
+        return pe_nb(NB_SCHED_YIELD, 0, 0, 0);
+    }  // sched_yield
+    if n == 123 {
+        return pe_nb_affinity(b, c);
+    }  // sched_getaffinity
+    if n == 172 {
+        return pe_nb(NB_GETPID, 0, 0, 0);
+    }  // getpid
+    if n == 173 {
+        return pe_nb(NB_GETPPID, 0, 0, 0);
+    }  // getppid
+    if n == 174 {
+        return pe_nb(NB_GETUID, 0, 0, 0);
+    }  // getuid
+    if n == 175 {
+        return pe_nb(NB_GETEUID, 0, 0, 0);
+    }  // geteuid
+    if n == 176 {
+        return pe_nb(NB_GETGID, 0, 0, 0);
+    }  // getgid
+    if n == 177 {
+        return pe_nb(NB_GETEGID, 0, 0, 0);
+    }  // getegid
+    if n == 178 {
+        return pe_nb(NB_LWP_SELF, 0, 0, 0);
+    }  // gettid: the LWP id
+    if n == 278 {
+        return pe_nb_getrandom(a, b);
+    }  // getrandom (kern.arandom; never blocks)
+    if n == 93 || n == 94 {
+        // exit / exit_group: NetBSD's exit ends every LWP of the process
+        nat_nbsd_sc(NB_EXIT, a, 0, 0, 0, 0, 0, 0);
+        return 0;
+    }
+    if n == 98 {
+        return pe_nb_futex(a, b, c, d);
+    }  // futex
+    if n == 134 {
+        return pe_nb_sigaction(a, b, c);
+    }  // rt_sigaction
+    if n == 135 {
+        return pe_nb_sigprocmask(a, b, c);
+    }  // rt_sigprocmask
+    if n == 132 {
+        return pe_nb_sigaltstack(a, b);
+    }  // sigaltstack
+    if n == 103 {
+        return pe_nb(NB_SETITIMER, a, b, c);
+    }  // setitimer (ITIMER_PROF 2; struct itimerval of 16-byte timevals)
+    if n == 129 {
+        return pe_nb(NB_KILL, a, pe_nb_sig_from_linux(b), 0);
+    }  // kill
+    if n == 131 {
+        return pe_nb(NB_LWP_KILL, b, pe_nb_sig_from_linux(c), 0);
+    }  // tgkill(tgid, tid, sig): _lwp_kill(lid, sig) in this process
+    if n == 220 {  // clone
+        // clone(SIGCHLD, 0, ...) is fork (sys.fd process spawn); a thread's
+        // clone is nat_clone_thread's (pe_nb_clone)
+        if (a & 0xFFFFFF00) == 0 && b == 0 {
+            return pe_nb_fork();
+        }
+        return NB_ENOSYS_LINUX;
+    }
+    if n == 221 {
+        return pe_nb(NB_EXECVE, a, b, c);
+    }  // execve
+    if n == 260 {
+        return pe_nb_wait4(a, b, c, d);
+    }  // wait4
+    if n == 261 {  // prlimit64 (of this process)
+        if a != 0 && a != pe_nb(NB_GETPID, 0, 0, 0) {
+            return 0 - 1;
+        }
+        return pe_nb_prlimit(b, c, d);
+    }
+    if n == 179 {
+        return pe_nb_sysinfo(a);
+    }  // sysinfo
+    if n == 73 {
+        return pe_nb_ppoll(a, b, c, d);
+    }  // ppoll
+    if n == 198 {
+        return pe_nb_socket(a, b, c);
+    }  // socket
+    if n == 200 {
+        return pe_nb_bind_connect(NB_BIND, a, b, c);
+    }  // bind
+    if n == 203 {
+        return pe_nb_bind_connect(NB_CONNECT, a, b, c);
+    }  // connect
+    if n == 201 {
+        return pe_nb(NB_LISTEN, a, b, 0);
+    }  // listen
+    if n == 202 {
+        return pe_nb_accept(a, b, c, 0);
+    }  // accept
+    if n == 242 {
+        return pe_nb_accept(a, b, c, d);
+    }  // accept4
+    if n == 206 {
+        return pe_nb_sendto(a, b, c, d, e, f);
+    }  // sendto
+    if n == 207 {
+        return pe_nb_recvfrom(a, b, c, d, e, f);
+    }  // recvfrom
+    if n == 208 {
+        return pe_nb_sockopt_call(NB_SETSOCKOPT, a, b, c, d, e);
+    }  // setsockopt
+    if n == 209 {
+        return pe_nb_sockopt_call(NB_GETSOCKOPT, a, b, c, d, e);
+    }  // getsockopt
+    if n == 210 {
+        return pe_nb(NB_SHUTDOWN, a, b, 0);
+    }  // shutdown (the how is the same)
+    if n == 199 {
+        return pe_nb_ret(nat_nbsd_sc(NB_SOCKETPAIR, pe_nb_af(a), pe_nb_socktype(b), c, d, 0, 0, 0));
+    }  // socketpair
+    if n == 204 {
+        var rgsn: i64 = pe_nb(NB_GETSOCKNAME, a, b, c);
+        if rgsn >= 0 && b != 0 {
+            pe_nb_sa_out(b);
+        }
+        return rgsn;
+    }  // getsockname
+    if n == 205 {
+        var rgpn: i64 = pe_nb(NB_GETPEERNAME, a, b, c);
+        if rgpn >= 0 && b != 0 {
+            pe_nb_sa_out(b);
+        }
+        return rgpn;
+    }  // getpeername
+    if n == 20 {
+        return pe_nb(NB_KQUEUE, 0, 0, 0);
+    }  // epoll_create1: kqueue
+    if n == 21 {
+        return pe_nb_epoll_ctl(a, b, c, d);
+    }  // epoll_ctl
+    if n == 22 {
+        return pe_nb_epoll_pwait(a, b, c, d);
+    }  // epoll_pwait
+    if n == 19 {
+        return pe_nb_eventfd2(b);
+    }  // eventfd2
+    // sendfile / copy_file_range (the runtime copies by itself then),
+    // sendmsg / recvmsg (no user yet), anything else
+    return NB_ENOSYS_LINUX;
+}

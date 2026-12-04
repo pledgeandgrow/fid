@@ -58,7 +58,9 @@ a compiler from a copy of a tree with edits; VF4, VF7, VF8 use it.
 
 | Workflow | When | What |
 |---|---|---|
-| `.github/workflows/verify-nightly.yml` | every night, and by hand | VF1 (`nightly.sh`, plain and `--rich`), VF2 (Clang and GCC against `run`, `ccompile`, `ccompile-O2`, `emit:x86_64-linux`), VF3 (`check` and `emit`), VF15; VF14 ASan + UBSan over the suite and ThreadSanitizer over the threaded programs. The seed is the date; findings are the run's artifact |
+| `.github/workflows/verify-nightly.yml` | every night, and by hand | VF1 (`nightly.sh`, plain and `--rich`), VF2 (Clang and GCC against `run`, `ccompile`, `ccompile-O2`, `emit:x86_64-linux`), VF3 (`check` and `emit`), VF15; VF14 ASan + UBSan over the suite and ThreadSanitizer over the threaded programs; I6 the socket soak; FC17 (Dec 4) every Linux-hostable gate script of tests/nattools through `scripts/nattools-gates.sh` (skips: tests/nattools/linux-skips.txt). The seed is the date; findings are the run's artifact |
+| `.github/workflows/clean-clone.yml` (Dec 4) | on a v* tag, and by hand | CN9: a fresh checkout builds with `RELEASE=1 ./scripts/bootstrap.sh` alone on ubuntu, windows and macos; `release-fresh.sh`, `fid version`, a smoke test, one binary in release/ |
+| `.github/workflows/suite-all.yml` `conformance` (Dec 4) | every push and pull request | CN11: tests/conformance on run, ccompile, emit and nat (Windows) through `scripts/verify/expect.py` |
 | `.github/workflows/verify-weekly.yml` | Saturdays, and by hand | VF13 clean-tree bootstrap with the fixpoint; VF7 mutants; VF4 every run-time switch and the ranges off; VF8 coverage in the run's summary; VF12 reproducibility (and a manifest to compare with a Windows one); VF18 3000 interleavings; BM3/BM4/BM6/BM7/BM8 benchmark tables on Linux |
 
 Neither had run when they were written (Nov 15): the first runs are

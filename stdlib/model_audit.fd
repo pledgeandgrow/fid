@@ -1,0 +1,1421 @@
+// model_audit: what a model file holds and what running it would take,
+// without running it (aiml-roadmap AI58, `fid audit --model`).
+//
+// model_audit(path, opts) reads only the header of a safetensors file
+// (st_map: the JSON header, no tensor data) or of a GGUF file (gguf_open:
+// the metadata and the tensor infos) and reports:
+//
+//   - every tensor: name, dtype, shape, elements, bytes;
+//   - the parameters (elements of the weights; BatchNorm running
+//     statistics and counters are buffers, counted apart, as torchinfo
+//     counts them) and the weight bytes, in all and per dtype;
+//   - the architecture, from the tensor names (and GGUF metadata):
+//       "decoder"  a llama-style decoder (Hugging Face names model.layers.N
+//                  .self_attn.q_proj ...; GGUF names blk.N.attn_q ...);
+//       "cnn"      convolution weights (rank 3, 4 or 5);
+//       "mlp"      only rank 1 and 2 weights;
+//       "generic"  anything else: its tensors grouped into layers by name;
+//   - the operations of a dry run, each with its input and output shape in
+//     a symbolic batch B and sequence length T (a decoder: [B, T, 4096];
+//     the shapes of a prefill, the attention scores [B, H, T, T]); for a
+//     CNN the spatial sizes are symbols too (H1, W1, ...): a weights file
+//     does not say the strides;
+//   - for a context length and a batch: the KV-cache bytes and the
+//     activation bytes of a prefill (f32, as stdlib/llm.fd computes);
+//   - whether each operation has a kernel on the chosen device, and the
+//     names of those that do not (`missing`), so that a server can refuse a
+//     model before it starts (model_audit_preflight).
+//
+// Shapes are in PyTorch order ([out, in] for a Linear weight): a GGUF
+// tensor's dims (ne[0] fastest) are reversed.
+//
+// Kernels. "cpu": what the standard library runs. A decoder runs in
+// stdlib/llm.fd (embedding, RMSNorm, the q/k/v/o and MLP matmuls through
+// blas.fd, q/k/v bias, RoPE, causal grouped-query attention, softmax,
+// SwiGLU, residual adds, the output head); its weights load from
+// safetensors F32, F16 and BF16 (st_map_f32) and from every GGUF type
+// gguf.fd dequantizes (ggml_block_elems > 0); its GGUF loader takes the
+// architectures llama, qwen2 and mistral, its config loader
+// LlamaForCausalLM, MistralForCausalLM and Qwen2ForCausalLM. It has no
+// q/k norm (Qwen3), no fused qkv or gate_up projection (Phi-3). Other
+// models run in stdlib/nn_layers.fd: Linear, Embedding, Conv1d, Conv2d,
+// BatchNorm, LayerNorm, RMSNorm (no Conv3d). "gpu": compiler/gpu.fd
+// compiles a program's own @kernel functions to SPIR-V and PTX; the
+// standard library has no model kernels for it, so every operation is
+// reported missing there.
+//
+// Usage:
+//   use model_audit;
+//   val r: ModelReport = model_audit("model.safetensors", model_audit_opts());
+//   print(model_report_text(&r));
+//   print(model_report_json(&r));
+//
+// tools/audit_model.fd is the command line.
+module model_audit;
+use vec;
+use fs;
+use json;
+use safetensors;
+use gguf;
+
+/// What to audit for: the device ("cpu" or "gpu"), the context length (0:
+/// the model's own maximum, else 2048), the batch, and the bytes of an
+/// activation and of a KV-cache entry (4: llm.fd computes in f32).
+pub struct ModelOpts {
+    pub device: str,
+    pub ctx: i64,
+    pub batch: i64,
+    pub act_bytes: i64,
+    pub kv_bytes: i64,
+}
+
+/// One tensor of the file.
+pub struct MaTensor {
+    pub name: str,
+    pub dtype: str,
+    /// PyTorch order
+    pub shape: Vec<i64>,
+    pub elems: i64,
+    pub bytes: i64,
+    /// a running statistic or counter, not a parameter
+    pub buffer: bool,
+}
+
+/// The tensors of one dtype.
+pub struct MaDtype {
+    pub dtype: str,
+    pub tensors: i64,
+    pub elems: i64,
+    pub bytes: i64,
+}
+
+/// One operation of the dry run.
+pub struct MaOp {
+    /// the module it belongs to (a tensor name without .weight), or a
+    /// made-up name for an operation with no weight
+    pub name: str,
+    pub kind: str,
+    /// the decoder block, -1 outside one
+    pub layer: i64,
+    pub inp: Vec<str>,
+    pub out: Vec<str>,
+    /// the weight tensor it reads, "" when none
+    pub weight: str,
+    pub kernel: bool,
+    /// where the kernel is, or why there is none
+    pub via: str,
+}
+
+/// A decoder's configuration, from the shapes, the GGUF metadata, the
+/// safetensors __metadata__ or a config.json beside the file.
+pub struct MaConfig {
+    pub vocab: i64,
+    pub hidden: i64,
+    pub ffn: i64,
+    pub layers: i64,
+    pub heads: i64,
+    pub kv_heads: i64,
+    pub head_dim: i64,
+    pub max_pos: i64,
+    pub tied: bool,
+    /// the head count was not in the file: head_dim 64 (or 128) assumed
+    pub heads_assumed: bool,
+}
+
+/// The report. `ok` false and `err` set when the file could not be read.
+pub struct ModelReport {
+    pub ok: bool,
+    pub err: str,
+    pub path: str,
+    pub format: str,
+    /// "decoder", "cnn", "mlp" or "generic"
+    pub family: str,
+    /// GGUF general.architecture or config.json's architectures[0]
+    pub arch: str,
+    pub tensors: Vec<MaTensor>,
+    pub params: i64,
+    pub buffer_elems: i64,
+    pub weight_bytes: i64,
+    pub dtypes: Vec<MaDtype>,
+    pub cfg: MaConfig,
+    pub ops: Vec<MaOp>,
+    pub device: str,
+    pub ctx: i64,
+    pub batch: i64,
+    /// -1 when unknown (no decoder)
+    pub kv_cache_bytes: i64,
+    /// -1 when unknown (a CNN: the spatial sizes are not in the file)
+    pub activation_bytes: i64,
+    /// the parts of activation_bytes: residual stream and its normed copy,
+    /// the widest projection outputs of a block, one block's attention
+    /// scores, the logits of every position
+    pub act_residual: i64,
+    pub act_proj: i64,
+    pub act_scores: i64,
+    pub act_logits: i64,
+    /// the operations with no kernel on the device: "name (kind): why"
+    pub missing: Vec<str>,
+}
+
+/// The default options: cpu, the model's context length, batch 1, f32.
+pub fn model_audit_opts() -> ModelOpts {
+    return ModelOpts { device: "cpu", ctx: 0, batch: 1, act_bytes: 4, kv_bytes: 4 };
+}
+
+fn ma_config_empty() -> MaConfig {
+    return MaConfig {
+        vocab: 0, hidden: 0, ffn: 0, layers: 0, heads: 0, kv_heads: 0, head_dim: 0, max_pos: 0, tied: false, heads_assumed: false
+    };
+}
+
+fn ma_report_empty(path: str, opts: &ModelOpts) -> ModelReport {
+    return ModelReport {
+        ok: false, err: "", path: path, format: "", family: "", arch: "", tensors: Vec::new(), params: 0, buffer_elems: 0, weight_bytes: 0, dtypes: Vec::new(), cfg: ma_config_empty(), ops: Vec::new(), device: opts.device, ctx: opts.ctx, batch: opts.batch, kv_cache_bytes: -1, activation_bytes: -1, act_residual: 0, act_proj: 0, act_scores: 0, act_logits: 0, missing: Vec::new()
+    };
+}
+
+// ─── Names ──────────────────────────────────────────────────────────────
+
+fn ma_is_digit(c: i64) -> bool {
+    return c >= 48 && c <= 57;
+}
+
+/// a < b with runs of digits compared as numbers ("layers.2" before
+/// "layers.10"), as a model's modules are registered.
+pub fn ma_name_less(a: str, b: str) -> bool {
+    val na: i64 = str_len(a);
+    val nb: i64 = str_len(b);
+    var i: i64 = 0;
+    var j: i64 = 0;
+    while i < na && j < nb {
+        val ca: i64 = str_byte_at(a, i);
+        val cb: i64 = str_byte_at(b, j);
+        if ma_is_digit(ca) && ma_is_digit(cb) {
+            var ea: i64 = i;
+            while ea < na && ma_is_digit(str_byte_at(a, ea)) {
+                ea = ea + 1;
+            }
+            var eb: i64 = j;
+            while eb < nb && ma_is_digit(str_byte_at(b, eb)) {
+                eb = eb + 1;
+            }
+            val va: i64 = str_parse_int(str_slice(a, i, ea));
+            val vb: i64 = str_parse_int(str_slice(b, j, eb));
+            if va != vb {
+                return va < vb;
+            }
+            i = ea;
+            j = eb;
+        } else {
+            if ca != cb {
+                return ca < cb;
+            }
+            i = i + 1;
+            j = j + 1;
+        }
+    }
+    return (na - i) < (nb - j);
+}
+
+/// The indexes of `names` in natural order (insertion sort: a model has
+/// hundreds of tensors, not millions).
+fn ma_order(names: &Vec<str>) -> Vec<i64> {
+    var idx: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < names.len() {
+        idx.push(i);
+        var k: i64 = idx.len() - 1;
+        while k > 0 && ma_name_less(names.get(idx.get(k)), names.get(idx.get(k - 1))) {
+            val t: i64 = idx.get(k);
+            idx.set(k, idx.get(k - 1));
+            idx.set(k - 1, t);
+            k = k - 1;
+        }
+        i = i + 1;
+    }
+    return idx;
+}
+
+/// The name without its last ".part" ("a.b.weight" -> "a.b").
+fn ma_module_of(name: str) -> str {
+    var i: i64 = str_len(name) - 1;
+    while i >= 0 {
+        if str_byte_at(name, i) == 46 {
+            return str_slice(name, 0, i);
+        }
+        i = i - 1;
+    }
+    return name;
+}
+
+/// The last ".part" of a name ("a.b.weight" -> "weight").
+fn ma_leaf_of(name: str) -> str {
+    var i: i64 = str_len(name) - 1;
+    while i >= 0 {
+        if str_byte_at(name, i) == 46 {
+            return str_slice(name, i + 1, str_len(name));
+        }
+        i = i - 1;
+    }
+    return name;
+}
+
+fn ma_is_buffer(name: str) -> bool {
+    return str_ends_with(name, ".running_mean") || str_ends_with(name, ".running_var") || str_ends_with(name, ".num_batches_tracked");
+}
+
+// The number after `prefix` at the start of `name` and before the next
+// ".", -1 when the name does not start so.
+fn ma_layer_after(name: str, prefix: str) -> i64 {
+    if !str_starts_with(name, prefix) {
+        return -1;
+    }
+    val p: i64 = str_len(prefix);
+    var e: i64 = p;
+    while e < str_len(name) && ma_is_digit(str_byte_at(name, e)) {
+        e = e + 1;
+    }
+    if e == p || e >= str_len(name) || str_byte_at(name, e) != 46 {
+        return -1;
+    }
+    return str_parse_int(str_slice(name, p, e));
+}
+
+/// The decoder block of a tensor name (Hugging Face "model.layers.N." or
+/// GGUF "blk.N."), -1 when it is in none.
+pub fn ma_layer_of(name: str) -> i64 {
+    val a: i64 = ma_layer_after(name, "model.layers.");
+    if a >= 0 {
+        return a;
+    }
+    return ma_layer_after(name, "blk.");
+}
+
+/// What a decoder tensor is: embed, attn_norm, q, k, v, o, q_bias, k_bias,
+/// v_bias, q_norm, k_norm, qkv, ffn_norm, gate, up, gate_up, down,
+/// final_norm, lm_head, or "" for a name the llama layout does not have.
+pub fn ma_role(name: str) -> str {
+    if name == "model.embed_tokens.weight" || name == "token_embd.weight" {
+        return "embed";
+    }
+    if name == "model.norm.weight" || name == "output_norm.weight" {
+        return "final_norm";
+    }
+    if name == "lm_head.weight" || name == "output.weight" {
+        return "lm_head";
+    }
+    if ma_layer_of(name) < 0 {
+        return "";
+    }
+    // the part after "model.layers.N." or "blk.N."
+    var rest: str = "";
+    if str_starts_with(name, "model.layers.") {
+        rest = str_slice(name, str_len("model.layers.") + str_len(int_to_str(ma_layer_of(name))) + 1, str_len(name));
+    } else {
+        rest = str_slice(name, str_len("blk.") + str_len(int_to_str(ma_layer_of(name))) + 1, str_len(name));
+    }
+    if rest == "input_layernorm.weight" || rest == "attn_norm.weight" { return "attn_norm"; }
+    if rest == "post_attention_layernorm.weight" || rest == "ffn_norm.weight" { return "ffn_norm"; }
+    if rest == "self_attn.q_proj.weight" || rest == "attn_q.weight" { return "q"; }
+    if rest == "self_attn.k_proj.weight" || rest == "attn_k.weight" { return "k"; }
+    if rest == "self_attn.v_proj.weight" || rest == "attn_v.weight" { return "v"; }
+    if rest == "self_attn.o_proj.weight" || rest == "attn_output.weight" { return "o"; }
+    if rest == "self_attn.q_proj.bias" || rest == "attn_q.bias" { return "q_bias"; }
+    if rest == "self_attn.k_proj.bias" || rest == "attn_k.bias" { return "k_bias"; }
+    if rest == "self_attn.v_proj.bias" || rest == "attn_v.bias" { return "v_bias"; }
+    if rest == "self_attn.q_norm.weight" || rest == "attn_q_norm.weight" { return "q_norm"; }
+    if rest == "self_attn.k_norm.weight" || rest == "attn_k_norm.weight" { return "k_norm"; }
+    if rest == "self_attn.qkv_proj.weight" || rest == "attn_qkv.weight" { return "qkv"; }
+    if rest == "mlp.gate_proj.weight" || rest == "ffn_gate.weight" { return "gate"; }
+    if rest == "mlp.up_proj.weight" || rest == "ffn_up.weight" { return "up"; }
+    if rest == "mlp.gate_up_proj.weight" { return "gate_up"; }
+    if rest == "mlp.down_proj.weight" || rest == "ffn_down.weight" { return "down"; }
+    return "";
+}
+
+// ─── Reading the file ───────────────────────────────────────────────────
+
+fn ma_prod(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+fn ma_read_safetensors(r: &mut ModelReport, path: str) -> bool {
+    var v: StView = st_map(path);
+    if !v.ok {
+        r.err = v.err;
+        st_unmap(&mut v);
+        return false;
+    }
+    val f: StFile = v.file;
+    var i: i64 = 0;
+    while i < f.infos.len() {
+        val t: StTensor = f.infos.get(i);
+        val name: str = f.names.get(i);
+        r.tensors.push(MaTensor {
+            name: name, dtype: t.dtype, shape: t.shape, elems: ma_prod(&t.shape), bytes: t.data_end - t.data_begin, buffer: ma_is_buffer(name)
+        });
+        i = i + 1;
+    }
+    r.format = "safetensors";
+    // the configuration a decoder needs and the shapes do not give
+    ma_cfg_from_pairs(r, &f.meta_keys, &f.meta_vals);
+    ma_cfg_from_config_json(r, path);
+    st_unmap(&mut v);
+    return true;
+}
+
+fn ma_read_gguf(r: &mut ModelReport, path: str) -> bool {
+    var f: GgufFile = gguf_open(path);
+    if !f.ok {
+        r.err = f.err;
+        gguf_close(&mut f);
+        return false;
+    }
+    var i: i64 = 0;
+    while i < f.tensors.len() {
+        val t: GgufTensor = f.tensors.get(i);
+        // ne order (ne[0] fastest) to PyTorch order
+        var shape: Vec<i64> = Vec::new();
+        var k: i64 = t.dims.len() - 1;
+        while k >= 0 {
+            shape.push(t.dims.get(k));
+            k = k - 1;
+        }
+        r.tensors.push(MaTensor {
+            name: t.name, dtype: ggml_type_name(t.ggml_type), shape: shape, elems: t.count, bytes: t.nbytes, buffer: false
+        });
+        i = i + 1;
+    }
+    r.format = "gguf";
+    val arch: str = gguf_get_str(&f, "general.architecture");
+    r.arch = arch;
+    r.cfg.heads = gguf_get_int(&f, arch + ".attention.head_count", 0);
+    r.cfg.kv_heads = gguf_get_int(&f, arch + ".attention.head_count_kv", r.cfg.heads);
+    r.cfg.head_dim = gguf_get_int(&f, arch + ".attention.key_length", 0);
+    r.cfg.max_pos = gguf_get_int(&f, arch + ".context_length", 0);
+    gguf_close(&mut f);
+    return true;
+}
+
+// head counts from key/value pairs (safetensors __metadata__): the
+// config.json names, all optional
+fn ma_cfg_from_pairs(r: &mut ModelReport, keys: &Vec<str>, vals: &Vec<str>) {
+    var i: i64 = 0;
+    while i < keys.len() {
+        val k: str = keys.get(i);
+        val n: i64 = str_parse_int(vals.get(i));
+        if k == "num_attention_heads" { r.cfg.heads = n; }
+        if k == "num_key_value_heads" { r.cfg.kv_heads = n; }
+        if k == "head_dim" { r.cfg.head_dim = n; }
+        if k == "max_position_embeddings" { r.cfg.max_pos = n; }
+        if k == "architecture" { r.arch = vals.get(i); }
+        i = i + 1;
+    }
+}
+
+// The directory part of a path ("" for a bare file name).
+fn ma_dir_of(path: str) -> str {
+    var i: i64 = str_len(path) - 1;
+    while i >= 0 {
+        val c: i64 = str_byte_at(path, i);
+        if c == 47 || c == 92 {
+            return str_slice(path, 0, i);
+        }
+        i = i - 1;
+    }
+    return "";
+}
+
+// A Hugging Face model directory keeps its configuration in config.json
+// beside the weights: what it says wins over the __metadata__.
+fn ma_cfg_from_config_json(r: &mut ModelReport, path: str) {
+    val dir: str = ma_dir_of(path);
+    var cj: str = "config.json";
+    if str_len(dir) > 0 {
+        cj = dir + "/config.json";
+    }
+    if !fs_is_file(cj) {
+        return;
+    }
+    val d: JsonDoc = json_index(fs_read_text(cj));
+    if !d.ok {
+        return;
+    }
+    val root: i64 = jd_root(&d);
+    if jd_has(&d, root, "num_attention_heads") {
+        r.cfg.heads = jd_int(&d, jd_get(&d, root, "num_attention_heads"), 0);
+        r.cfg.kv_heads = r.cfg.heads;
+    }
+    if jd_has(&d, root, "num_key_value_heads") {
+        r.cfg.kv_heads = jd_int(&d, jd_get(&d, root, "num_key_value_heads"), 0);
+    }
+    if jd_has(&d, root, "head_dim") {
+        r.cfg.head_dim = jd_int(&d, jd_get(&d, root, "head_dim"), 0);
+    }
+    if jd_has(&d, root, "max_position_embeddings") {
+        r.cfg.max_pos = jd_int(&d, jd_get(&d, root, "max_position_embeddings"), 0);
+    }
+    if jd_has(&d, root, "architectures") {
+        val a: i64 = jd_get(&d, root, "architectures");
+        if jd_len(&d, a) > 0 {
+            r.arch = jd_str(&d, jd_at(&d, a, 0));
+        }
+    }
+}
+
+// ─── Totals ─────────────────────────────────────────────────────────────
+
+fn ma_totals(r: &mut ModelReport) {
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        val t: MaTensor = r.tensors.get(i);
+        if t.buffer {
+            r.buffer_elems = r.buffer_elems + t.elems;
+        } else {
+            r.params = r.params + t.elems;
+        }
+        r.weight_bytes = r.weight_bytes + t.bytes;
+        var k: i64 = 0;
+        var found: bool = false;
+        while k < r.dtypes.len() {
+            var d: MaDtype = r.dtypes.get(k);
+            if d.dtype == t.dtype {
+                d.tensors = d.tensors + 1;
+                d.elems = d.elems + t.elems;
+                d.bytes = d.bytes + t.bytes;
+                r.dtypes.set(k, d);
+                found = true;
+            }
+            k = k + 1;
+        }
+        if !found {
+            r.dtypes.push(MaDtype { dtype: t.dtype, tensors: 1, elems: t.elems, bytes: t.bytes });
+        }
+        i = i + 1;
+    }
+}
+
+/// The index of the tensor called `name`, -1 when there is none.
+pub fn ma_find(r: &ModelReport, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        if r.tensors.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// The first tensor with this role (any block), -1 when none.
+fn ma_find_role(r: &ModelReport, role: str) -> i64 {
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        if ma_role(r.tensors.get(i).name) == role {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn ma_dim(r: &ModelReport, ti: i64, d: i64) -> i64 {
+    if ti < 0 {
+        return 0;
+    }
+    val s: Vec<i64> = r.tensors.get(ti).shape;
+    if d >= s.len() {
+        return 0;
+    }
+    return s.get(d);
+}
+
+// ─── The architecture ───────────────────────────────────────────────────
+
+fn ma_family(r: &ModelReport) -> str {
+    if ma_find_role(r, "embed") >= 0 && (ma_find_role(r, "q") >= 0 || ma_find_role(r, "qkv") >= 0) {
+        return "decoder";
+    }
+    var conv: bool = false;
+    var linear: bool = false;
+    var other: bool = false;
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        val t: MaTensor = r.tensors.get(i);
+        if !t.buffer && ma_leaf_of(t.name) == "weight" {
+            val rk: i64 = t.shape.len();
+            if rk >= 3 && rk <= 5 {
+                conv = true;
+            } else if rk == 2 {
+                linear = true;
+            } else if rk != 1 {
+                other = true;
+            }
+        }
+        i = i + 1;
+    }
+    if other {
+        return "generic";
+    }
+    if conv {
+        return "cnn";
+    }
+    if linear {
+        return "mlp";
+    }
+    return "generic";
+}
+
+fn ma_decoder_config(r: &mut ModelReport) {
+    val emb: i64 = ma_find_role(r, "embed");
+    r.cfg.vocab = ma_dim(r, emb, 0);
+    r.cfg.hidden = ma_dim(r, emb, 1);
+    var ff: i64 = ma_dim(r, ma_find_role(r, "gate"), 0);
+    if ff == 0 {
+        ff = ma_dim(r, ma_find_role(r, "gate_up"), 0) / 2;
+    }
+    r.cfg.ffn = ff;
+    var layers: i64 = 0;
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        val l: i64 = ma_layer_of(r.tensors.get(i).name);
+        if l + 1 > layers {
+            layers = l + 1;
+        }
+        i = i + 1;
+    }
+    r.cfg.layers = layers;
+    r.cfg.tied = ma_find_role(r, "lm_head") < 0;
+    // q: [Hq * hd, E], k: [Hk * hd, E] (or one fused [(Hq + 2 Hk) hd, E])
+    var qrows: i64 = ma_dim(r, ma_find_role(r, "q"), 0);
+    var krows: i64 = ma_dim(r, ma_find_role(r, "k"), 0);
+    if qrows == 0 {
+        // fused qkv with no head counts: take q, k and v the same width
+        qrows = ma_dim(r, ma_find_role(r, "qkv"), 0) / 3;
+        krows = qrows;
+    }
+    if r.cfg.head_dim == 0 {
+        // a q/k norm weight is one head wide (Qwen3)
+        r.cfg.head_dim = ma_dim(r, ma_find_role(r, "q_norm"), 0);
+    }
+    if r.cfg.head_dim == 0 && r.cfg.heads > 0 && qrows % r.cfg.heads == 0 {
+        r.cfg.head_dim = qrows / r.cfg.heads;
+    }
+    if r.cfg.head_dim == 0 {
+        // nothing says: the common widths
+        r.cfg.heads_assumed = true;
+        if qrows % 128 == 0 && r.cfg.hidden >= 2048 {
+            r.cfg.head_dim = 128;
+        } else if qrows % 64 == 0 {
+            r.cfg.head_dim = 64;
+        } else {
+            r.cfg.head_dim = qrows;
+        }
+    }
+    if r.cfg.head_dim > 0 {
+        r.cfg.heads = qrows / r.cfg.head_dim;
+        r.cfg.kv_heads = krows / r.cfg.head_dim;
+    }
+}
+
+// ─── Kernels ────────────────────────────────────────────────────────────
+
+// The cpu kernel of a decoder operation kind, "" when llm.fd has none.
+fn ma_cpu_decoder_kernel(kind: str) -> str {
+    if kind == "embedding" { return "llm.fd embedding lookup"; }
+    if kind == "rmsnorm" { return "llm.fd rmsnorm (f32)"; }
+    if kind == "matmul" { return "llm.fd linear over blas.fd sgemm (f32)"; }
+    if kind == "bias_add" { return "llm.fd q/k/v bias"; }
+    if kind == "rope" { return "llm.fd rope"; }
+    if kind == "attention" { return "llm.fd causal grouped-query attention"; }
+    if kind == "softmax" { return "llm.fd softmax"; }
+    if kind == "silu_mul" { return "llm.fd swiglu"; }
+    if kind == "add" { return "llm.fd residual add"; }
+    return "";
+}
+
+// Why llm.fd has no kernel for a kind it does not run.
+fn ma_cpu_decoder_gap(kind: str) -> str {
+    if kind == "qk_norm" { return "llm.fd has no q/k norm (Qwen3)"; }
+    if kind == "fused_qkv" { return "llm.fd has no fused qkv projection (Phi-3)"; }
+    if kind == "fused_gate_up" { return "llm.fd has no fused gate_up projection (Phi-3)"; }
+    return "not an operation llm.fd runs";
+}
+
+// The cpu kernel of a layer of a generic model, "" when nn_layers.fd has none.
+fn ma_cpu_layer_kernel(kind: str) -> str {
+    if kind == "linear" { return "nn_layers.fd Linear"; }
+    if kind == "embedding" { return "nn_layers.fd Embedding"; }
+    if kind == "conv1d" { return "nn_layers.fd Conv1d"; }
+    if kind == "conv2d" { return "nn_layers.fd Conv2d"; }
+    if kind == "batchnorm1d" { return "nn_layers.fd BatchNorm1d"; }
+    if kind == "batchnorm2d" { return "nn_layers.fd BatchNorm2d"; }
+    if kind == "layernorm" { return "nn_layers.fd LayerNorm"; }
+    if kind == "norm" { return "nn_layers.fd LayerNorm or RMSNorm"; }
+    return "";
+}
+
+// Can llm.fd load weights of this dtype (format: safetensors or gguf)?
+fn ma_cpu_loads(format: str, dtype: str) -> bool {
+    if format == "gguf" {
+        var t: i64 = 0;
+        while t < 40 {
+            if ggml_type_name(t) == dtype {
+                return ggml_block_elems(t) > 0;
+            }
+            t = t + 1;
+        }
+        return false;
+    }
+    return dtype == "F32" || dtype == "F16" || dtype == "BF16";
+}
+
+// Can nn_layers.fd's path (st_convert to f64) load this dtype?
+fn ma_cpu_converts(dtype: str) -> bool {
+    return dtype == "F64" || dtype == "F32" || dtype == "F16" || dtype == "BF16" || dtype == "I64" || dtype == "I32" || dtype == "I16" || dtype == "I8" || dtype == "U8" || dtype == "U16" || dtype == "U32" || dtype == "U64" || dtype == "BOOL";
+}
+
+fn ma_set_kernel(op: &mut MaOp, device: str, family: str) {
+    if device != "cpu" {
+        op.kernel = false;
+        op.via = "no stdlib " + device + " kernel (fid gpu compiles a program's own @kernel functions only)";
+        return;
+    }
+    var k: str = "";
+    if family == "decoder" {
+        k = ma_cpu_decoder_kernel(op.kind);
+        if str_len(k) == 0 {
+            op.kernel = false;
+            op.via = ma_cpu_decoder_gap(op.kind);
+            return;
+        }
+    } else {
+        k = ma_cpu_layer_kernel(op.kind);
+        if str_len(k) == 0 {
+            op.kernel = false;
+            op.via = "not a layer nn_layers.fd has";
+            return;
+        }
+    }
+    op.kernel = true;
+    op.via = k;
+}
+
+// ─── The dry run ────────────────────────────────────────────────────────
+
+fn ma_s(n: i64) -> str {
+    return int_to_str(n);
+}
+
+fn ma_shape2(a: str, b: str) -> Vec<str> {
+    var v: Vec<str> = Vec::new();
+    v.push(a);
+    v.push(b);
+    return v;
+}
+
+fn ma_shape3(a: str, b: str, c: str) -> Vec<str> {
+    var v: Vec<str> = ma_shape2(a, b);
+    v.push(c);
+    return v;
+}
+
+fn ma_shape4(a: str, b: str, c: str, d: str) -> Vec<str> {
+    var v: Vec<str> = ma_shape3(a, b, c);
+    v.push(d);
+    return v;
+}
+
+fn ma_btn(n: i64) -> Vec<str> {
+    return ma_shape3("B", "T", ma_s(n));
+}
+
+fn ma_add_op(r: &mut ModelReport, name: str, kind: str, layer: i64, inp: Vec<str>, out: Vec<str>, weight: str) {
+    var op: MaOp = MaOp {
+        name: name, kind: kind, layer: layer, inp: inp, out: out, weight: weight, kernel: false, via: ""
+    };
+    ma_set_kernel(&mut op, r.device, r.family);
+    r.ops.push(op);
+}
+
+// The name of a tensor of block `l` with role `role`, "" when absent.
+fn ma_layer_tensor(r: &ModelReport, l: i64, role: str) -> str {
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        val n: str = r.tensors.get(i).name;
+        if ma_layer_of(n) == l && ma_role(n) == role {
+            return n;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn ma_decoder_ops(r: &mut ModelReport) {
+    val e: i64 = r.cfg.hidden;
+    val hq: i64 = r.cfg.heads;
+    val hk: i64 = r.cfg.kv_heads;
+    val hd: i64 = r.cfg.head_dim;
+    val ff: i64 = r.cfg.ffn;
+    val v: i64 = r.cfg.vocab;
+    val emb: str = r.tensors.get(ma_find_role(r, "embed")).name;
+    ma_add_op(r, ma_module_of(emb), "embedding", -1, ma_shape2("B", "T"), ma_btn(e), emb);
+    var l: i64 = 0;
+    while l < r.cfg.layers {
+        ma_decoder_block(r, l, e, hq, hk, hd, ff);
+        l = l + 1;
+    }
+    val fnorm: i64 = ma_find_role(r, "final_norm");
+    if fnorm >= 0 {
+        val fn_name: str = r.tensors.get(fnorm).name;
+        ma_add_op(r, ma_module_of(fn_name), "rmsnorm", -1, ma_btn(e), ma_btn(e), fn_name);
+    }
+    val head: i64 = ma_find_role(r, "lm_head");
+    if head >= 0 {
+        val hn: str = r.tensors.get(head).name;
+        ma_add_op(r, ma_module_of(hn), "matmul", -1, ma_btn(e), ma_btn(v), hn);
+    } else {
+        // tied: the output head is the embedding matrix
+        ma_add_op(r, "lm_head (tied to " + ma_module_of(emb) + ")", "matmul", -1, ma_btn(e), ma_btn(v), emb);
+    }
+    // what loading the weights takes: one operation per dtype
+    var di: i64 = 0;
+    while di < r.dtypes.len() {
+        val dt: str = r.dtypes.get(di).dtype;
+        var op: MaOp = MaOp {
+            name: "load " + dt + " weights", kind: "dequant", layer: -1, inp: Vec::new(), out: Vec::new(), weight: "", kernel: false, via: ""
+        };
+        if r.device != "cpu" {
+            ma_set_kernel(&mut op, r.device, r.family);
+        } else if ma_cpu_loads(r.format, dt) {
+            op.kernel = true;
+            if r.format == "gguf" {
+                op.via = "gguf.fd dequantize to f32";
+            } else {
+                op.via = "safetensors.fd st_map_f32";
+            }
+        } else if r.format == "gguf" {
+            op.via = "gguf.fd does not dequantize " + dt;
+        } else {
+            op.via = "llm.fd loads F32, F16 and BF16 safetensors weights only";
+        }
+        r.ops.push(op);
+        di = di + 1;
+    }
+    ma_arch_check(r);
+}
+
+// An architecture the loaders refuse is an operation with no kernel too.
+fn ma_arch_check(r: &mut ModelReport) {
+    if r.device != "cpu" || str_len(r.arch) == 0 {
+        return;
+    }
+    var why: str = "";
+    if r.format == "gguf" {
+        if r.arch != "llama" && r.arch != "qwen2" && r.arch != "mistral" {
+            why = "llm_load_gguf takes the architectures llama, qwen2 and mistral";
+        }
+    } else if str_ends_with(r.arch, "ForCausalLM") || str_ends_with(r.arch, "LMHeadModel") {
+        if r.arch != "LlamaForCausalLM" && r.arch != "MistralForCausalLM" && r.arch != "Qwen2ForCausalLM" {
+            why = "llm_load takes LlamaForCausalLM, MistralForCausalLM and Qwen2ForCausalLM";
+        }
+    }
+    if str_len(why) > 0 {
+        r.ops.push(MaOp {
+            name: "architecture " + r.arch, kind: "load", layer: -1, inp: Vec::new(), out: Vec::new(), weight: "", kernel: false, via: why
+        });
+    }
+}
+
+fn ma_decoder_block(r: &mut ModelReport, l: i64, e: i64, hq: i64, hk: i64, hd: i64, ff: i64) {
+    val pre: str = ma_layer_prefix(r, l);
+    val an: str = ma_layer_tensor(r, l, "attn_norm");
+    ma_add_op(r, ma_module_of(an), "rmsnorm", l, ma_btn(e), ma_btn(e), an);
+    val qkv: str = ma_layer_tensor(r, l, "qkv");
+    if str_len(qkv) > 0 {
+        ma_add_op(r, ma_module_of(qkv), "fused_qkv", l, ma_btn(e), ma_btn(hq * hd + 2 * hk * hd), qkv);
+    } else {
+        val q: str = ma_layer_tensor(r, l, "q");
+        val k: str = ma_layer_tensor(r, l, "k");
+        val v: str = ma_layer_tensor(r, l, "v");
+        ma_add_op(r, ma_module_of(q), "matmul", l, ma_btn(e), ma_btn(hq * hd), q);
+        ma_add_op(r, ma_module_of(k), "matmul", l, ma_btn(e), ma_btn(hk * hd), k);
+        ma_add_op(r, ma_module_of(v), "matmul", l, ma_btn(e), ma_btn(hk * hd), v);
+    }
+    ma_bias_op(r, l, "q_bias", hq * hd);
+    ma_bias_op(r, l, "k_bias", hk * hd);
+    ma_bias_op(r, l, "v_bias", hk * hd);
+    val qh: Vec<str> = ma_shape4("B", ma_s(hq), "T", ma_s(hd));
+    val kh: Vec<str> = ma_shape4("B", ma_s(hk), "T", ma_s(hd));
+    val qn: str = ma_layer_tensor(r, l, "q_norm");
+    if str_len(qn) > 0 {
+        ma_add_op(r, ma_module_of(qn), "qk_norm", l, qh, qh, qn);
+    }
+    val kn: str = ma_layer_tensor(r, l, "k_norm");
+    if str_len(kn) > 0 {
+        ma_add_op(r, ma_module_of(kn), "qk_norm", l, kh, kh, kn);
+    }
+    ma_add_op(r, pre + "rope_q", "rope", l, qh, qh, "");
+    ma_add_op(r, pre + "rope_k", "rope", l, kh, kh, "");
+    val scores: Vec<str> = ma_shape4("B", ma_s(hq), "T", "T");
+    ma_add_op(r, pre + "attn_scores", "attention", l, qh, scores, "");
+    ma_add_op(r, pre + "attn_softmax", "softmax", l, scores, scores, "");
+    ma_add_op(r, pre + "attn_values", "attention", l, scores, qh, "");
+    val o: str = ma_layer_tensor(r, l, "o");
+    ma_add_op(r, ma_module_of(o), "matmul", l, ma_btn(hq * hd), ma_btn(e), o);
+    ma_add_op(r, pre + "attn_residual", "add", l, ma_btn(e), ma_btn(e), "");
+    val fnm: str = ma_layer_tensor(r, l, "ffn_norm");
+    ma_add_op(r, ma_module_of(fnm), "rmsnorm", l, ma_btn(e), ma_btn(e), fnm);
+    val gu: str = ma_layer_tensor(r, l, "gate_up");
+    if str_len(gu) > 0 {
+        ma_add_op(r, ma_module_of(gu), "fused_gate_up", l, ma_btn(e), ma_btn(2 * ff), gu);
+    } else {
+        val g: str = ma_layer_tensor(r, l, "gate");
+        val u: str = ma_layer_tensor(r, l, "up");
+        ma_add_op(r, ma_module_of(g), "matmul", l, ma_btn(e), ma_btn(ff), g);
+        ma_add_op(r, ma_module_of(u), "matmul", l, ma_btn(e), ma_btn(ff), u);
+    }
+    ma_add_op(r, pre + "silu_mul", "silu_mul", l, ma_btn(ff), ma_btn(ff), "");
+    val d: str = ma_layer_tensor(r, l, "down");
+    ma_add_op(r, ma_module_of(d), "matmul", l, ma_btn(ff), ma_btn(e), d);
+    ma_add_op(r, pre + "mlp_residual", "add", l, ma_btn(e), ma_btn(e), "");
+    // a tensor of this block the llama layout does not have
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        val n: str = r.tensors.get(i).name;
+        if ma_layer_of(n) == l && str_len(ma_role(n)) == 0 {
+            ma_add_op(r, ma_module_of(n), "unknown", l, Vec::new(), Vec::new(), n);
+        }
+        i = i + 1;
+    }
+}
+
+fn ma_bias_op(r: &mut ModelReport, l: i64, role: str, n: i64) {
+    val b: str = ma_layer_tensor(r, l, role);
+    if str_len(b) > 0 {
+        ma_add_op(r, b, "bias_add", l, ma_btn(n), ma_btn(n), b);
+    }
+}
+
+// "model.layers.N." or "blk.N.", as the file names its blocks.
+fn ma_layer_prefix(r: &ModelReport, l: i64) -> str {
+    if r.format == "gguf" {
+        return "blk." + ma_s(l) + ".";
+    }
+    return "model.layers." + ma_s(l) + ".";
+}
+
+fn ma_decoder_memory(r: &mut ModelReport, opts: &ModelOpts) {
+    var ctx: i64 = opts.ctx;
+    if ctx <= 0 {
+        ctx = r.cfg.max_pos;
+    }
+    if ctx <= 0 {
+        ctx = 2048;
+    }
+    r.ctx = ctx;
+    val b: i64 = opts.batch;
+    val e: i64 = r.cfg.hidden;
+    val q: i64 = r.cfg.heads * r.cfg.head_dim;
+    val kv: i64 = r.cfg.kv_heads * r.cfg.head_dim;
+    // K and V of every block, every position
+    r.kv_cache_bytes = 2 * r.cfg.layers * b * ctx * kv * opts.kv_bytes;
+    var proj: i64 = q + 2 * kv;
+    if 2 * r.cfg.ffn > proj {
+        proj = 2 * r.cfg.ffn;
+    }
+    r.act_residual = opts.act_bytes * b * ctx * 2 * e;
+    r.act_proj = opts.act_bytes * b * ctx * proj;
+    r.act_scores = opts.act_bytes * b * r.cfg.heads * ctx * ctx;
+    r.act_logits = opts.act_bytes * b * ctx * r.cfg.vocab;
+    r.activation_bytes = r.act_residual + r.act_proj + r.act_scores + r.act_logits;
+}
+
+// ─── Other models: layers in name order ─────────────────────────────────
+
+fn ma_layer_ops(r: &mut ModelReport, opts: &ModelOpts) {
+    // the modules, in natural order of their names
+    var mods: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < r.tensors.len() {
+        val m: str = ma_module_of(r.tensors.get(i).name);
+        var seen: bool = false;
+        var k: i64 = 0;
+        while k < mods.len() {
+            if mods.get(k) == m {
+                seen = true;
+            }
+            k = k + 1;
+        }
+        if !seen {
+            mods.push(m);
+        }
+        i = i + 1;
+    }
+    val order: Vec<i64> = ma_order(&mods);
+    var cur: Vec<str> = Vec::new();
+    var spatial: i64 = 0;
+    var act: i64 = 0;
+    var act_known: bool = true;
+    var prev: str = "";
+    var j: i64 = 0;
+    while j < order.len() {
+        val m: str = mods.get(order.get(j));
+        val wi: i64 = ma_find(r, m + ".weight");
+        val has_stats: bool = ma_find(r, m + ".running_mean") >= 0;
+        var kind: str = "unknown";
+        var inp: Vec<str> = cur;
+        var out: Vec<str> = cur;
+        var wname: str = "";
+        if wi >= 0 {
+            wname = m + ".weight";
+            val s: Vec<i64> = r.tensors.get(wi).shape;
+            val rk: i64 = s.len();
+            if rk == 2 && str_contains(m, "embed") {
+                kind = "embedding";
+                inp = ma_shape2("B", "T");
+                out = ma_btn(s.get(1));
+            } else if rk == 2 {
+                // after a convolution the input is flattened to [B, in]
+                kind = "linear";
+                if cur.len() == 3 && cur.get(1) == "T" {
+                    inp = ma_btn(s.get(1));
+                    out = ma_btn(s.get(0));
+                } else {
+                    inp = ma_shape2("B", ma_s(s.get(1)));
+                    out = ma_shape2("B", ma_s(s.get(0)));
+                }
+                act = act + s.get(0);
+                if j == 0 || cur.len() == 0 {
+                    act = act + s.get(1);
+                }
+            } else if rk == 3 {
+                kind = "conv1d";
+                inp = ma_shape3("B", ma_s(s.get(1)), "L" + ma_s(spatial));
+                spatial = spatial + 1;
+                out = ma_shape3("B", ma_s(s.get(0)), "L" + ma_s(spatial));
+                act_known = false;
+            } else if rk == 4 {
+                kind = "conv2d";
+                inp = ma_shape4("B", ma_s(s.get(1)), "H" + ma_s(spatial), "W" + ma_s(spatial));
+                spatial = spatial + 1;
+                out = ma_shape4("B", ma_s(s.get(0)), "H" + ma_s(spatial), "W" + ma_s(spatial));
+                act_known = false;
+            } else if rk == 5 {
+                kind = "conv3d";
+                inp = Vec::new();
+                inp.push("B");
+                inp.push(ma_s(s.get(1)));
+                inp.push("D" + ma_s(spatial));
+                inp.push("H" + ma_s(spatial));
+                inp.push("W" + ma_s(spatial));
+                spatial = spatial + 1;
+                out = Vec::new();
+                out.push("B");
+                out.push(ma_s(s.get(0)));
+                out.push("D" + ma_s(spatial));
+                out.push("H" + ma_s(spatial));
+                out.push("W" + ma_s(spatial));
+                act_known = false;
+            } else if rk == 1 && has_stats {
+                if prev == "conv2d" {
+                    kind = "batchnorm2d";
+                } else {
+                    kind = "batchnorm1d";
+                }
+            } else if rk == 1 {
+                if ma_find(r, m + ".bias") >= 0 {
+                    kind = "layernorm";
+                } else {
+                    kind = "norm";
+                }
+            }
+        }
+        if kind == "unknown" && wi < 0 {
+            // a module of buffers or a lone bias: list its first tensor
+            wname = "";
+        }
+        var op: MaOp = MaOp {
+            name: m, kind: kind, layer: -1, inp: inp, out: out, weight: wname, kernel: false, via: ""
+        };
+        ma_set_kernel(&mut op, r.device, r.family);
+        r.ops.push(op);
+        cur = out;
+        if kind != "unknown" {
+            prev = kind;
+        }
+        j = j + 1;
+    }
+    // weights the nn_layers.fd path cannot convert
+    var di: i64 = 0;
+    while di < r.dtypes.len() {
+        val dt: str = r.dtypes.get(di).dtype;
+        var op: MaOp = MaOp {
+            name: "load " + dt + " weights", kind: "dequant", layer: -1, inp: Vec::new(), out: Vec::new(), weight: "", kernel: false, via: ""
+        };
+        if r.device != "cpu" {
+            ma_set_kernel(&mut op, r.device, r.family);
+        } else if r.format == "safetensors" && ma_cpu_converts(dt) {
+            op.kernel = true;
+            op.via = "safetensors.fd st_convert";
+        } else if r.format == "gguf" && ma_cpu_loads(r.format, dt) {
+            op.kernel = true;
+            op.via = "gguf.fd dequantize to f32";
+        } else {
+            op.via = "no converter for " + dt;
+        }
+        r.ops.push(op);
+        di = di + 1;
+    }
+    r.ctx = opts.ctx;
+    if act_known && r.family == "mlp" {
+        r.activation_bytes = opts.act_bytes * opts.batch * act;
+    }
+}
+
+// ─── The audit ──────────────────────────────────────────────────────────
+
+/// Audit the model file at `path` (safetensors or GGUF, by its first
+/// bytes) for `opts`, without reading its weights.
+pub fn model_audit(path: str, opts: ModelOpts) -> ModelReport {
+    var r: ModelReport = ma_report_empty(path, &opts);
+    if opts.device != "cpu" && opts.device != "gpu" {
+        r.err = "unknown device '" + opts.device + "' (cpu or gpu)";
+        return r;
+    }
+    if !fs_is_file(path) {
+        r.err = "cannot read " + path;
+        return r;
+    }
+    var read: bool = false;
+    if ma_is_gguf(path) {
+        read = ma_read_gguf(&mut r, path);
+    } else {
+        read = ma_read_safetensors(&mut r, path);
+    }
+    if !read {
+        return r;
+    }
+    ma_totals(&mut r);
+    r.family = ma_family(&r);
+    if r.family == "decoder" {
+        ma_decoder_config(&mut r);
+        ma_decoder_ops(&mut r);
+        ma_decoder_memory(&mut r, &opts);
+    } else {
+        ma_layer_ops(&mut r, &opts);
+    }
+    var i: i64 = 0;
+    while i < r.ops.len() {
+        val op: MaOp = r.ops.get(i);
+        if !op.kernel {
+            r.missing.push(op.name + " (" + op.kind + "): " + op.via);
+        }
+        i = i + 1;
+    }
+    r.ok = true;
+    return r;
+}
+
+// The file starts with "GGUF".
+fn ma_is_gguf(path: str) -> bool {
+    match FileView::open(path) {
+        Option::Some(v) => {
+            var fv: FileView = v;
+            var gg: bool = false;
+            if fv.len >= 4 {
+                gg = fv.byte(0) == 71 && fv.byte(1) == 71 && fv.byte(2) == 85 && fv.byte(3) == 70;
+            }
+            fv.close();
+            return gg;
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+/// "" when every operation of the model has a kernel on `device`, else
+/// the message a server prints before it refuses to start.
+pub fn model_audit_preflight(path: str, device: str) -> str {
+    var o: ModelOpts = model_audit_opts();
+    o.device = device;
+    val r: ModelReport = model_audit(path, o);
+    if !r.ok {
+        return "model audit: " + r.err;
+    }
+    if r.missing.len() == 0 {
+        return "";
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str(path + ": " + ma_s(r.missing.len()) + " operations have no kernel on " + device + ":\n");
+    var i: i64 = 0;
+    while i < r.missing.len() {
+        sb.append_str("  " + r.missing.get(i) + "\n");
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+/// How many operations of the report are of this kind.
+pub fn ma_count_kind(r: &ModelReport, kind: str) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < r.ops.len() {
+        if r.ops.get(i).kind == kind {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+/// The index of the operation called `name`, -1 when none.
+pub fn ma_find_op(r: &ModelReport, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < r.ops.len() {
+        if r.ops.get(i).name == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// ─── Text ───────────────────────────────────────────────────────────────
+
+/// A shape as "[B, T, 64]".
+pub fn ma_shape_text(s: &Vec<str>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("[");
+    var i: i64 = 0;
+    while i < s.len() {
+        if i > 0 {
+            sb.append_str(", ");
+        }
+        sb.append_str(s.get(i));
+        i = i + 1;
+    }
+    sb.append_str("]");
+    return sb.to_str();
+}
+
+fn ma_ints_text(s: &Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("[");
+    var i: i64 = 0;
+    while i < s.len() {
+        if i > 0 {
+            sb.append_str(", ");
+        }
+        sb.append_str(ma_s(s.get(i)));
+        i = i + 1;
+    }
+    sb.append_str("]");
+    return sb.to_str();
+}
+
+/// Bytes with a binary unit and two decimals ("1.50 MiB"), in integers.
+pub fn ma_bytes_text(n: i64) -> str {
+    if n < 0 {
+        return "unknown";
+    }
+    if n < 1024 {
+        return ma_s(n) + " B";
+    }
+    var unit: str = "KiB";
+    var div: i64 = 1024;
+    if n >= 1024 * 1024 * 1024 {
+        unit = "GiB";
+        div = 1024 * 1024 * 1024;
+    } else if n >= 1024 * 1024 {
+        unit = "MiB";
+        div = 1024 * 1024;
+    }
+    val hundredths: i64 = (n * 100 + div / 2) / div;
+    var frac: str = ma_s(hundredths % 100);
+    if hundredths % 100 < 10 {
+        frac = "0" + frac;
+    }
+    return ma_s(hundredths / 100) + "." + frac + " " + unit;
+}
+
+fn ma_yes(b: bool) -> str {
+    if b {
+        return "yes";
+    }
+    return "no";
+}
+
+fn ma_op_line(sb: &mut StringBuilder, op: &MaOp) {
+    sb.append_str("  " + op.kind + "  " + op.name);
+    if op.inp.len() > 0 || op.out.len() > 0 {
+        sb.append_str("  " + ma_shape_text(&op.inp) + " -> " + ma_shape_text(&op.out));
+    }
+    if op.kernel {
+        sb.append_str("  [" + op.via + "]\n");
+    } else {
+        sb.append_str("  [NO KERNEL: " + op.via + "]\n");
+    }
+}
+
+/// The report as text for people.
+pub fn model_report_text(r: &ModelReport) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    if !r.ok {
+        sb.append_str("model audit: " + r.path + ": " + r.err + "\n");
+        return sb.to_str();
+    }
+    sb.append_str("model: " + r.path + " (" + r.format + ", " + ma_s(r.tensors.len()) + " tensors)\n");
+    var arch: str = r.family;
+    if str_len(r.arch) > 0 {
+        arch = arch + " (" + r.arch + ")";
+    }
+    sb.append_str("architecture: " + arch + "\n");
+    if r.family == "decoder" {
+        var head: str = "untied";
+        if r.cfg.tied {
+            head = "tied to the embedding";
+        }
+        sb.append_str("config: vocab " + ma_s(r.cfg.vocab) + ", hidden " + ma_s(r.cfg.hidden) + ", ffn " + ma_s(r.cfg.ffn) + ", layers " + ma_s(r.cfg.layers) + ", heads " + ma_s(r.cfg.heads) + ", kv heads " + ma_s(r.cfg.kv_heads) + ", head dim " + ma_s(r.cfg.head_dim) + ", lm_head " + head + "\n");
+        if r.cfg.heads_assumed {
+            sb.append_str("  (the head count is not in the file: head dim " + ma_s(r.cfg.head_dim) + " assumed; a config.json beside it says)\n");
+        }
+    }
+    sb.append_str("parameters: " + ma_s(r.params));
+    if r.buffer_elems > 0 {
+        sb.append_str(" (and " + ma_s(r.buffer_elems) + " buffer elements)");
+    }
+    sb.append_str("\nweight bytes: " + ma_s(r.weight_bytes) + " (" + ma_bytes_text(r.weight_bytes) + ")\n");
+    var i: i64 = 0;
+    while i < r.dtypes.len() {
+        val d: MaDtype = r.dtypes.get(i);
+        sb.append_str("  " + d.dtype + ": " + ma_s(d.tensors) + " tensors, " + ma_s(d.elems) + " elements, " + ma_s(d.bytes) + " bytes\n");
+        i = i + 1;
+    }
+    sb.append_str("tensors:\n");
+    i = 0;
+    while i < r.tensors.len() {
+        val t: MaTensor = r.tensors.get(i);
+        sb.append_str("  " + t.name + "  " + t.dtype + " " + ma_ints_text(&t.shape) + "  " + ma_s(t.bytes) + " bytes\n");
+        i = i + 1;
+    }
+    sb.append_str("dry run (B batch, T sequence length):\n");
+    i = 0;
+    var repeated: bool = false;
+    while i < r.ops.len() {
+        val op: MaOp = r.ops.get(i);
+        if op.layer >= 1 {
+            // blocks 1.. are block 0 again
+            if !repeated {
+                if r.cfg.layers == 2 {
+                    sb.append_str("  ... block 1: as block 0\n");
+                } else {
+                    sb.append_str("  ... blocks 1-" + ma_s(r.cfg.layers - 1) + ": as block 0\n");
+                }
+                repeated = true;
+            }
+        } else {
+            ma_op_line(&mut sb, &op);
+        }
+        i = i + 1;
+    }
+    if r.family == "decoder" {
+        sb.append_str("memory at context " + ma_s(r.ctx) + ", batch " + ma_s(r.batch) + " (f32):\n");
+        sb.append_str("  kv cache: " + ma_s(r.kv_cache_bytes) + " (" + ma_bytes_text(r.kv_cache_bytes) + ")\n");
+        sb.append_str("  activations (prefill): " + ma_s(r.activation_bytes) + " (" + ma_bytes_text(r.activation_bytes) + "): residual " + ma_s(r.act_residual) + ", projections " + ma_s(r.act_proj) + ", attention scores " + ma_s(r.act_scores) + ", logits " + ma_s(r.act_logits) + "\n");
+    } else if r.activation_bytes >= 0 {
+        sb.append_str("activations, batch " + ma_s(r.batch) + " (f32): " + ma_s(r.activation_bytes) + " (" + ma_bytes_text(r.activation_bytes) + ")\n");
+    } else {
+        sb.append_str("activations: unknown (the spatial sizes are not in the weights)\n");
+    }
+    if r.missing.len() == 0 {
+        sb.append_str("kernels on " + r.device + ": every operation has one\n");
+    } else {
+        sb.append_str("kernels on " + r.device + ": " + ma_s(r.missing.len()) + " operations have none:\n");
+        i = 0;
+        while i < r.missing.len() {
+            sb.append_str("  MISSING " + r.missing.get(i) + "\n");
+            i = i + 1;
+        }
+    }
+    return sb.to_str();
+}
+
+// ─── JSON ───────────────────────────────────────────────────────────────
+
+fn ma_json_strs(s: &Vec<str>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("[");
+    var i: i64 = 0;
+    while i < s.len() {
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str(json_string(s.get(i)));
+        i = i + 1;
+    }
+    sb.append_str("]");
+    return sb.to_str();
+}
+
+fn ma_json_bool(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+/// The report as one JSON object (the fields of ModelReport).
+pub fn model_report_json(r: &ModelReport) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_str("{\"ok\":" + ma_json_bool(r.ok) + ",\"err\":" + json_string(r.err));
+    sb.append_str(",\"path\":" + json_string(r.path) + ",\"format\":" + json_string(r.format));
+    sb.append_str(",\"family\":" + json_string(r.family) + ",\"arch\":" + json_string(r.arch));
+    sb.append_str(",\"params\":" + ma_s(r.params) + ",\"buffer_elems\":" + ma_s(r.buffer_elems) + ",\"weight_bytes\":" + ma_s(r.weight_bytes));
+    sb.append_str(",\"dtypes\":[");
+    var i: i64 = 0;
+    while i < r.dtypes.len() {
+        val d: MaDtype = r.dtypes.get(i);
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str("{\"dtype\":" + json_string(d.dtype) + ",\"tensors\":" + ma_s(d.tensors) + ",\"elems\":" + ma_s(d.elems) + ",\"bytes\":" + ma_s(d.bytes) + "}");
+        i = i + 1;
+    }
+    sb.append_str("],\"tensors\":[");
+    i = 0;
+    while i < r.tensors.len() {
+        val t: MaTensor = r.tensors.get(i);
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str("{\"name\":" + json_string(t.name) + ",\"dtype\":" + json_string(t.dtype) + ",\"shape\":" + ma_ints_text(&t.shape) + ",\"elems\":" + ma_s(t.elems) + ",\"bytes\":" + ma_s(t.bytes) + ",\"buffer\":" + ma_json_bool(t.buffer) + "}");
+        i = i + 1;
+    }
+    sb.append_str("]");
+    if r.family == "decoder" {
+        sb.append_str(",\"config\":{\"vocab\":" + ma_s(r.cfg.vocab) + ",\"hidden\":" + ma_s(r.cfg.hidden) + ",\"ffn\":" + ma_s(r.cfg.ffn) + ",\"layers\":" + ma_s(r.cfg.layers) + ",\"heads\":" + ma_s(r.cfg.heads) + ",\"kv_heads\":" + ma_s(r.cfg.kv_heads) + ",\"head_dim\":" + ma_s(r.cfg.head_dim) + ",\"max_pos\":" + ma_s(r.cfg.max_pos) + ",\"tied\":" + ma_json_bool(r.cfg.tied) + ",\"heads_assumed\":" + ma_json_bool(r.cfg.heads_assumed) + "}");
+    }
+    sb.append_str(",\"ops\":[");
+    i = 0;
+    while i < r.ops.len() {
+        val op: MaOp = r.ops.get(i);
+        if i > 0 {
+            sb.append_str(",");
+        }
+        sb.append_str("{\"name\":" + json_string(op.name) + ",\"kind\":" + json_string(op.kind) + ",\"layer\":" + ma_s(op.layer) + ",\"in\":" + ma_json_strs(&op.inp) + ",\"out\":" + ma_json_strs(&op.out) + ",\"weight\":" + json_string(op.weight) + ",\"kernel\":" + ma_json_bool(op.kernel) + ",\"via\":" + json_string(op.via) + "}");
+        i = i + 1;
+    }
+    sb.append_str("],\"device\":" + json_string(r.device) + ",\"ctx\":" + ma_s(r.ctx) + ",\"batch\":" + ma_s(r.batch));
+    sb.append_str(",\"kv_cache_bytes\":" + ma_s(r.kv_cache_bytes) + ",\"activation_bytes\":" + ma_s(r.activation_bytes));
+    sb.append_str(",\"activation_parts\":{\"residual\":" + ma_s(r.act_residual) + ",\"projections\":" + ma_s(r.act_proj) + ",\"scores\":" + ma_s(r.act_scores) + ",\"logits\":" + ma_s(r.act_logits) + "}");
+    sb.append_str(",\"missing\":" + ma_json_strs(&r.missing) + "}\n");
+    return sb.to_str();
+}

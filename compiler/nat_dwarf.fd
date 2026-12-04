@@ -1,0 +1,2638 @@
+// nat_dwarf.fd -- debug sections of the machine layer, moved out of nat_enc.fd
+// (FC110): the symbol table, DWARF .debug_info / .debug_line /
+// .debug_frame (DB2, DB4, DB6, DB10, CT9, BG243) and .eh_frame /
+// .eh_frame_hdr. The image writers that call them are in nat_obj.fd;
+// nat_enc.fd imports this module.
+
+module compiler::nat_dwarf;
+use core;
+use vec;
+use string;
+use compiler::image_writer;
+
+// ---------------------------------------------------------------------------
+// Debug sections (own-backend roadmap DB2, DB6, DB10): a symbol table, DWARF
+// function entries (.debug_info) and call frame information (.debug_frame),
+// so gdb, perf and addr2line name our functions and walk our stacks. After
+// the loaded image, outside the PT_LOAD: the program does not see them.
+// Line tables wait for the lowering to record source lines.
+// ---------------------------------------------------------------------------
+
+pub fn nat_put_u16(out: &mut Vec<i64>, v: i64) {
+    out.push(v & 255);
+    out.push((v >> 8) & 255);
+}
+
+pub fn nat_put_u32(out: &mut Vec<i64>, v: i64) {
+    nat_put_u16(out, v);
+    nat_put_u16(out, v >> 16);
+}
+
+pub fn nat_put_u64(out: &mut Vec<i64>, v: i64) {
+    nat_put_u32(out, v);
+    nat_put_u32(out, v >> 32);
+}
+
+pub fn nat_put_str(out: &mut Vec<i64>, s: str) {
+    var i: i64 = 0;
+    while i < str_len(s) {
+        out.push(str_byte_at(s, i));
+        i = i + 1;
+    }
+    out.push(0);
+}
+
+pub fn nat_set_u32(out: &mut Vec<i64>, at: i64, v: i64) {
+    var i: i64 = 0;
+    while i < 4 {
+        out.set(at + i, (v >> (i * 8)) & 255);
+        i = i + 1;
+    }
+}
+
+pub fn nat_set_u16(out: &mut Vec<i64>, at: i64, v: i64) {
+    out.set(at, v & 255);
+    out.set(at + 1, (v >> 8) & 255);
+}
+
+fn nat_set_u64(out: &mut Vec<i64>, at: i64, v: i64) {
+    nat_set_u32(out, at, v);
+    nat_set_u32(out, at + 4, v >> 32);
+}
+
+/// The CFI of one function: our prologue's frame record, then the frame
+/// pointer as the CFA for the rest of the body.
+fn nat_fde_body(arch: i64, out: &mut Vec<i64>) {
+    if arch == NAT_X64 {
+        out.push(0x41);
+        // advance 1: after push rbp
+        out.push(0x0E);
+        out.push(16);
+        // def_cfa_offset 16
+        out.push(0x80 | 6);
+        out.push(2);
+        // rbp at cfa - 16
+        out.push(0x43);
+        // advance 3: after mov rbp, rsp
+        out.push(0x0D);
+        out.push(6);
+        // def_cfa_register rbp
+        return;
+    }
+    if arch == NAT_A64 {
+        out.push(0x41);
+        // advance 1: after stp x29, x30, [sp, #-16]!
+        out.push(0x0E);
+        out.push(16);
+        // def_cfa_offset 16
+        out.push(0x80 | 29);
+        out.push(2);
+        // x29 at cfa - 16
+        out.push(0x80 | 30);
+        out.push(1);
+        // x30 at cfa - 8
+        out.push(0x41);
+        // advance 1: after mov x29, sp
+        out.push(0x0D);
+        out.push(29);
+        // def_cfa_register x29
+    } else {
+        // (one 4-byte word: TG9 keeps the prologue uncompressed, so with
+        // RVC's code alignment 2 a word is an advance of 2)
+        var adv: i64 = 0x40 | (4 / nat_code_align(arch));
+        out.push(adv);
+        // advance 1: after addi sp, sp, -16
+        out.push(0x0E);
+        out.push(16);
+        // def_cfa_offset 16
+        out.push(adv);
+        // advance 1: after sd ra, 8(sp)
+        out.push(0x80 | 1);
+        out.push(1);
+        // ra at cfa - 8
+        out.push(adv);
+        // advance 1: after sd s0, 0(sp)
+        out.push(0x80 | 8);
+        out.push(2);
+        // s0 at cfa - 16
+        out.push(adv);
+        // advance 1: after addi s0, sp, 16
+        out.push(0x0C);
+        out.push(8);
+        out.push(0);
+        // def_cfa s0, 0
+    }
+}
+
+/// DB6: the function at image offset `at` starts with our frame prologue
+/// (ng_prologue: x86-64 `push rbp; mov rbp, rsp`, AArch64 `stp x29, x30,
+/// [sp, #-16]!`, RISC-V `addi sp, sp, -16`). A WP8 leaf, a primitive or a
+/// function whose code does not start so keeps the CIE's entry rules
+/// throughout: the CFA from sp, the return address where the call left it.
+pub fn nat_has_frame(arch: i64, image: &Vec<i64>, at: i64) -> bool {
+    if at < 0 || at + 4 > image.len() {
+        return false;
+    }
+    if arch == NAT_X64 {
+        return image.get(at) == 0x55 && image.get(at + 1) == 0x48 && image.get(at + 2) == 0x89 && image.get(at + 3) == 0xE5;
+    }
+    var w: i64 = image.get(at) | (image.get(at + 1) << 8) | (image.get(at + 2) << 16) | (image.get(at + 3) << 24);
+    if arch == NAT_A64 {
+        return w == 0xA9BF7BFD;
+    }
+    return w == 0xFF010113;
+}
+
+/// DB6: the bytes nat_fde_body's rules cover (the prologue's length).
+fn nat_prologue_len(arch: i64) -> i64 {
+    if arch == NAT_X64 {
+        return 4;
+    }
+    if arch == NAT_A64 {
+        return 8;
+    }
+    return 16;
+}
+
+/// DB6: the CIE's code alignment factor: 1 on x86-64, 4 on AArch64 and
+/// RISC-V, TG9: 2 on RISC-V when the code holds 2-byte instructions.
+fn nat_code_align(arch: i64) -> i64 {
+    if arch == NAT_X64 {
+        return 1;
+    }
+    if arch == NAT_RV64 && g_nat_rvc {
+        return 2;
+    }
+    return 4;
+}
+
+/// DB6: DW_CFA_advance_loc* by `delta` bytes (in units of nat_code_align).
+fn nat_cfa_advance(arch: i64, out: &mut Vec<i64>, delta: i64) {
+    var d: i64 = delta;
+    if arch != NAT_X64 {
+        d = delta / nat_code_align(arch);
+    }
+    if d <= 0 {
+        return;
+    }
+    if d < 64 {
+        out.push(0x40 | d);
+    } else if d < 256 {
+        out.push(0x02);
+        out.push(d);
+    } else if d < 65536 {
+        out.push(0x03);
+        nat_put_u16(out, d);
+    } else {
+        out.push(0x04);
+        nat_put_u32(out, d);
+    }
+}
+
+/// DB6: one epilogue's rules (ng_cfi_row's [p1, p2, pend]), `loc` the
+/// offset the FDE's rules have reached; returns the new one. From p1 the
+/// frame record is gone: the CFA is sp-based and the frame pointer and
+/// return address are restored (the CIE's same-value rules); RISC-V's
+/// `addi sp, sp, 16` ends at p2. After the ret (pend), when the function
+/// goes on, the body's rules come back (remember / restore state).
+fn nat_fde_epilogue(arch: i64, out: &mut Vec<i64>, loc: i64, p1: i64, p2: i64, pend: i64, end: i64, saved: &Vec<i64>) -> i64 {
+    var at: i64 = loc;
+    nat_cfa_advance(arch, out, p1 - at);
+    at = p1;
+    out.push(0x0A);
+    // remember_state
+    // the callee-saved registers are back (restored before p1): the CIE's
+    // rule for each (DW_CFA_restore)
+    var si: i64 = 0;
+    while si < saved.len() {
+        out.push(0xC0 | (saved.get(si) & 63));
+        si = si + 1;
+    }
+    if arch == NAT_X64 {
+        out.push(0x0C);
+        out.push(7);
+        out.push(8);
+        // def_cfa rsp, 8
+        out.push(0xC0 | 6);
+        // restore rbp
+    } else if arch == NAT_A64 {
+        out.push(0x0C);
+        out.push(31);
+        out.push(0);
+        // def_cfa sp, 0
+        out.push(0xC0 | 29);
+        out.push(0xC0 | 30);
+        // restore x29, x30
+    } else {
+        out.push(0x0C);
+        out.push(2);
+        out.push(16);
+        // def_cfa sp, 16
+        out.push(0xC0 | 8);
+        out.push(0xC0 | 1);
+        // restore s0, ra
+        if p2 > at {
+            nat_cfa_advance(arch, out, p2 - at);
+            at = p2;
+            out.push(0x0E);
+            out.push(0);
+            // def_cfa_offset 0
+        }
+    }
+    if pend < end {
+        nat_cfa_advance(arch, out, pend - at);
+        at = pend;
+        out.push(0x0B);
+        // restore_state
+    }
+    return at;
+}
+
+/// nat_elf, with a symbol table and DWARF for the functions [name, start,
+/// end) (image offsets, in address order).
+fn nat_put_uleb(out: &mut Vec<i64>, v: i64) {
+    var x: i64 = v;
+    while true {
+        var b: i64 = x & 127;
+        x = x >> 7;
+        if x == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 128);
+    }
+}
+
+fn nat_put_sleb(out: &mut Vec<i64>, v: i64) {
+    var x: i64 = v;
+    while true {
+        var b: i64 = x & 127;
+        x = x >> 7;
+        if (x == 0 && (b & 64) == 0) || (x == 0 - 1 && (b & 64) != 0) {
+            out.push(b);
+            return;
+        }
+        out.push(b | 128);
+    }
+}
+
+/// .debug_line (DWARF 4) of the rows [image offset, line, 2 * file + end?]:
+/// a sequence per function (DB1). The files are g_nat_line_files (`file`,
+/// the input file, when that table is empty); DWARF numbers them from 1.
+fn nat_debug_line(file: str, rows: Vec<i64>) -> Vec<i64> {
+    return nat_debug_line_at(file, rows, nat_elf_image_base());
+}
+
+/// TL5: the same with image offset 0 at address `abase` (a Mach-O image's
+/// code starts at NAT_MACHO_BASE + NAT_MACHO_HDR, nat_macho_dwarf).
+pub fn nat_debug_line_at(file: str, rows: Vec<i64>, abase: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    nat_put_u32(&mut out, 0);
+    // unit length, set below
+    nat_put_u16(&mut out, 4);
+    nat_put_u32(&mut out, 0);
+    // header length, set below
+    var hstart: i64 = out.len();
+    out.push(1);
+    // minimum instruction length
+    out.push(1);
+    // maximum operations per instruction
+    out.push(1);
+    // default is_stmt
+    out.push(0xFB);
+    // line_base -5
+    out.push(14);
+    // line_range
+    out.push(13);
+    // opcode_base
+    out.push(0);
+    out.push(1);
+    out.push(1);
+    out.push(1);
+    out.push(1);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(1);
+    out.push(0);
+    out.push(0);
+    out.push(1);
+    out.push(0);
+    // no include directories
+    var nfiles: i64 = g_nat_line_files.len();
+    if nfiles == 0 {
+        nat_put_str(&mut out, nat_dbg_written_path(file));
+        out.push(0);
+        out.push(0);
+        out.push(0);
+    }
+    var fi: i64 = 0;
+    while fi < nfiles {
+        var fname: str = g_nat_line_files.get(fi);
+        if fi == 0 && str_len(fname) == 0 {
+            fname = file;
+        }
+        // RL13 R2: not the build's own paths unless --debug / -g
+        nat_put_str(&mut out, nat_dbg_written_path(fname));
+        out.push(0);
+        out.push(0);
+        out.push(0);
+        // directory, time, size
+        fi = fi + 1;
+    }
+    out.push(0);
+    nat_set_u32(&mut out, 6, out.len() - hstart);
+    var open: bool = false;
+    var addr: i64 = 0;
+    var line: i64 = 1;
+    var cur_file: i64 = 1;
+    var i: i64 = 0;
+    while i + 2 < rows.len() {
+        var at: i64 = abase + rows.get(i);
+        var l: i64 = rows.get(i + 1);
+        var rflag: i64 = rows.get(i + 2);
+        var rfile: i64 = (rflag >> 1) + 1;
+        if (rflag & 1) == 1 {
+            if open {
+                out.push(0x02);
+                nat_put_uleb(&mut out, at - addr);
+                // advance_pc
+                out.push(0);
+                out.push(1);
+                out.push(1);
+                // end_sequence
+                open = false;
+                line = 1;
+                cur_file = 1;
+            }
+        } else {
+            if !open {
+                out.push(0);
+                out.push(9);
+                out.push(2);
+                // set_address
+                nat_put_u64(&mut out, at);
+                addr = at;
+                open = true;
+            } else if at != addr {
+                out.push(0x02);
+                nat_put_uleb(&mut out, at - addr);
+                addr = at;
+            }
+            if rfile != cur_file {
+                out.push(0x04);
+                nat_put_uleb(&mut out, rfile);
+                // set_file (DB1: a function of another file)
+                cur_file = rfile;
+            }
+            if l != line {
+                out.push(0x03);
+                nat_put_sleb(&mut out, l - line);
+                // advance_line
+                line = l;
+            }
+            out.push(0x01);
+            // copy
+        }
+        i = i + 3;
+    }
+    nat_set_u32(&mut out, 0, out.len() - 4);
+    return out;
+}
+
+// --- CT9: Fides names and types in .debug_info ---------------------------
+
+/// The name a debugger shows for each of nat_elf_debug's `names`, in the
+/// same order (a method as written: `Point::len` for the symbol
+/// `Point_len`); empty: every function shows its symbol. Set by
+/// compiler/nat_ir.fd (ng_dbg_shown_names) before nat_elf_debug.
+pub var g_nat_dbg_shown: Vec<str> = Vec::new();
+/// The program's struct types, one per entry: the name, the byte size,
+/// then per field its name, offset, type name (as written), byte size and
+/// encoding ("5" signed, "7" unsigned, "4" float, "2" boolean, "S" a
+/// struct of this list held inline, "P" a pointer to one, "Z" a str),
+/// separated by tabs (compiler/nat_ir.fd ng_dbg_type_descs).
+pub var g_nat_dbg_types: Vec<str> = Vec::new();
+
+/// CT9: the type `str`: a typedef named str of a pointer to u8 characters
+/// (DW_ATE_unsigned_char), so a debugger prints the text a str points to.
+/// Three entries at the top level of `info`; returns the typedef's offset.
+fn nat_dbg_str_type(info: &mut Vec<i64>) -> i64 {
+    var ch: i64 = info.len();
+    info.push(5);
+    nat_put_str(info, "u8");
+    info.push(8);
+    info.push(1);
+    var ptr: i64 = info.len();
+    info.push(17);
+    info.push(8);
+    nat_put_u32(info, ch);
+    var td: i64 = info.len();
+    info.push(16);
+    nat_put_str(info, "str");
+    nat_put_u32(info, ptr);
+    return td;
+}
+
+/// Abbreviations 3 a struct type (children: its members), 4 a member, 5 a
+/// base type, 6 a function with a linkage name; CT9: 16 a typedef, 17 a
+/// pointer type.
+fn nat_dbg_abbrevs(abbrev: &mut Vec<i64>) {
+    // 16: DW_TAG_typedef; name string, type ref4
+    abbrev.push(16);
+    abbrev.push(0x16);
+    abbrev.push(0);
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    abbrev.push(0x49);
+    abbrev.push(0x13);
+    abbrev.push(0);
+    abbrev.push(0);
+    // 17: DW_TAG_pointer_type; byte_size data1, type ref4
+    abbrev.push(17);
+    abbrev.push(0x0F);
+    abbrev.push(0);
+    abbrev.push(0x0B);
+    abbrev.push(0x0B);
+    abbrev.push(0x49);
+    abbrev.push(0x13);
+    abbrev.push(0);
+    abbrev.push(0);
+    // 3: DW_TAG_structure_type, children; name string, byte_size data4
+    abbrev.push(3);
+    abbrev.push(0x13);
+    abbrev.push(1);
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    abbrev.push(0x0B);
+    abbrev.push(0x06);
+    abbrev.push(0);
+    abbrev.push(0);
+    // 4: DW_TAG_member; name string, type ref4, data_member_location data4
+    abbrev.push(4);
+    abbrev.push(0x0D);
+    abbrev.push(0);
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    abbrev.push(0x49);
+    abbrev.push(0x13);
+    abbrev.push(0x38);
+    abbrev.push(0x06);
+    abbrev.push(0);
+    abbrev.push(0);
+    // 5: DW_TAG_base_type; name string, encoding data1, byte_size data1
+    abbrev.push(5);
+    abbrev.push(0x24);
+    abbrev.push(0);
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    abbrev.push(0x3E);
+    abbrev.push(0x0B);
+    abbrev.push(0x0B);
+    abbrev.push(0x0B);
+    abbrev.push(0);
+    abbrev.push(0);
+    // 6: DW_TAG_subprogram; name string, linkage_name string, low_pc addr,
+    // high_pc data8, external flag_present
+    abbrev.push(6);
+    abbrev.push(0x2E);
+    abbrev.push(0);
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    abbrev.push(0x6E);
+    abbrev.push(0x08);
+    abbrev.push(0x11);
+    abbrev.push(0x01);
+    abbrev.push(0x12);
+    abbrev.push(0x07);
+    abbrev.push(0x3F);
+    abbrev.push(0x19);
+    abbrev.push(0);
+    abbrev.push(0);
+}
+
+/// The base types the fields use (one DIE per name, size and encoding),
+/// then each struct with its members. A member's type is a reference
+/// (an offset in the unit, which starts at info's offset 0): to its base
+/// type, or to the struct it holds inline, patched once every struct is
+/// placed.
+fn nat_dbg_types(info: &mut Vec<i64>, descs: Vec<str>) -> i64 {
+    var base_at: i64 = HashMap_new();
+    var struct_at: i64 = HashMap_new();
+    var fix_pos: Vec<i64> = Vec::new();
+    var fix_name: Vec<str> = Vec::new();
+    var di: i64 = 0;
+    while di < descs.len() {
+        var p: Vec<str> = str_split(descs.get(di), "\t");
+        var f: i64 = 2;
+        while f + 4 < p.len() {
+            var enc: str = p.get(f + 4);
+            if enc == "Z" {
+                // CT9: the str type, once (also for the variables:
+                // nat_dbg_var_types finds it in the map returned)
+                if !HashMap_contains(base_at, "\tstr") {
+                    var st: i64 = nat_dbg_str_type(info);
+                    HashMap_insert(base_at, "\tstr", st);
+                    HashMap_insert(struct_at, "\tstr", st);
+                }
+            } else if enc == "P" {
+                // CT9: a pointer to a struct of the list, once per struct;
+                // its target patched below
+                if !HashMap_contains(base_at, "P\t" + p.get(f + 2)) {
+                    HashMap_insert(base_at, "P\t" + p.get(f + 2), info.len());
+                    info.push(17);
+                    info.push(8);
+                    fix_pos.push(info.len());
+                    fix_name.push(p.get(f + 2));
+                    nat_put_u32(info, 0);
+                }
+            } else if enc != "S" {
+                var key: str = p.get(f + 2) + "\t" + p.get(f + 3) + "\t" + enc;
+                if !HashMap_contains(base_at, key) {
+                    HashMap_insert(base_at, key, info.len());
+                    info.push(5);
+                    nat_put_str(info, p.get(f + 2));
+                    info.push(str_parse_int(enc));
+                    info.push(str_parse_int(p.get(f + 3)));
+                }
+            }
+            f = f + 5;
+        }
+        di = di + 1;
+    }
+    di = 0;
+    while di < descs.len() {
+        var q: Vec<str> = str_split(descs.get(di), "\t");
+        if q.len() >= 2 {
+            HashMap_insert(struct_at, q.get(0), info.len());
+            info.push(3);
+            nat_put_str(info, q.get(0));
+            nat_put_u32(info, str_parse_int(q.get(1)));
+            var g: i64 = 2;
+            while g + 4 < q.len() {
+                info.push(4);
+                nat_put_str(info, q.get(g));
+                var enc2: str = q.get(g + 4);
+                if enc2 == "S" {
+                    fix_pos.push(info.len());
+                    fix_name.push(q.get(g + 2));
+                    nat_put_u32(info, 0);
+                } else if enc2 == "Z" {
+                    nat_put_u32(info, HashMap_get(base_at, "\tstr"));
+                } else if enc2 == "P" {
+                    nat_put_u32(info, HashMap_get(base_at, "P\t" + q.get(g + 2)));
+                } else {
+                    nat_put_u32(info, HashMap_get(base_at, q.get(g + 2) + "\t" + q.get(g + 3) + "\t" + enc2));
+                }
+                nat_put_u32(info, str_parse_int(q.get(g + 1)));
+                g = g + 5;
+            }
+            info.push(0);
+            // the end of the struct's members
+        }
+        di = di + 1;
+    }
+    var k: i64 = 0;
+    while k < fix_pos.len() {
+        if HashMap_contains(struct_at, fix_name.get(k)) {
+            nat_set_u32(info, fix_pos.get(k), HashMap_get(struct_at, fix_name.get(k)));
+        }
+        k = k + 1;
+    }
+    return struct_at;
+}
+
+// --- DB2 / DB4: frame bases, declaration lines and variables ----------------
+
+/// DB2/DB4: on, nat_elf_debug gives each function a DW_AT_frame_base
+/// (DW_OP_call_frame_cfa: the .debug_frame CFA), its declaration file (of
+/// the first line row inside it) and line (its `fn` line in that file,
+/// nat_dbg_decl_line), and its parameters and variables
+/// (g_nat_dbg_vars) as children. Set by compiler/nat_ir.fd
+/// (`FID_NAT_OFF=dbgvars`: off, the sections as before).
+pub var g_nat_dbg_ext: bool = false;
+/// DB4: per function of nat_elf_debug's `names` (same order; shorter or
+/// empty: no variables), its parameters and variables, one per line:
+/// kind ("P" a parameter, "V" a variable), name, type name, byte size,
+/// encoding (as g_nat_dbg_types: 5, 8, 4, 2; "S" a struct of
+/// g_nat_dbg_types held inline, "P" a pointer to one), location, separated
+/// by tabs. A location is "r<n>" (DWARF register n, the whole function),
+/// "f<off>" (at CFA + off), "c<v>" (the constant v) or "" (none: shown as
+/// optimized out). Filled by compiler/nat_ir.fd (ng_dbg_vars_resolve).
+/// DB4: a seventh field is the id of the lexical scope a variable is in,
+/// given by a line "B", id, parent id (0: the function), start and end
+/// from the function's start (ng_dbg_scope_blocks; nat_dbg_put_vars).
+pub var g_nat_dbg_vars: Vec<str> = Vec::new();
+/// BG243: per function of nat_dwarf_build's `names` (same order; shorter
+/// or empty: none), the calls inlined into it, one per line: "I", the
+/// callee (as a debugger shows it), the call's line, the callee's `fn`
+/// line, and the start and end of the inlined code (offsets from the
+/// function's start), separated by tabs. Each callee gets an abstract
+/// DW_TAG_subprogram (DW_AT_inline, no code of its own: abbreviation 21)
+/// and each call a DW_TAG_inlined_subroutine in its caller (22:
+/// abstract_origin, low_pc, high_pc, call_file, call_line), as other
+/// compilers describe inlined code, so a debugger names the callee at a
+/// stop in it and `break <callee>` finds its inlined copies. Set by
+/// compiler/pe_ir_enc.fd pe_add_dwarf (pe_ir, from iropt.fd's records of
+/// the calls it inlined); the machine layer gives none yet.
+pub var g_nat_dbg_inl: Vec<str> = Vec::new();
+/// BG243: callee -> offset in .debug_info of its abstract entry, for the
+/// image nat_dwarf_build is writing (0: none).
+var g_nat_dbg_inl_at: i64 = 0;
+/// BG243: the caller's declaration file (the inlined calls' call_file).
+var g_nat_dbg_inl_file: i64 = 1;
+
+// --- DB2: a function's declaration line is its `fn` line -------------------
+// The line rows start at the body (lower.fd gives what is lowered outside
+// a statement the body's first line), so the first row of a function is
+// not where it is declared when doc comments, annotations, a signature
+// over several lines or a comment come between. nat_dbg_decl_line looks
+// up, in the source file the row names, the nearest line at or above that
+// row that declares the function (`fn <name>`, outside a `//` comment).
+// A function the scan does not find (a closure, a generated function, a
+// file that cannot be read) keeps the first row's line, as before.
+// `FID_NAT_OFF=declline`: the first row's line for every function.
+
+/// DB2: the source files read for one image's declaration lines, with
+/// where each line starts: line l (from 1) of file f begins at offset
+/// `starts[first[f] + l - 1]` of `texts[f]`, which has `count[f]` lines
+/// (0: the file could not be read).
+pub struct NatDeclSrc {
+    pub paths: Vec<str>,
+    pub texts: Vec<str>,
+    pub first: Vec<i64>,
+    pub count: Vec<i64>,
+    pub starts: Vec<i64>,
+}
+
+pub fn NatDeclSrc_new() -> NatDeclSrc {
+    return NatDeclSrc {
+        paths: Vec::new(), texts: Vec::new(), first: Vec::new(), count: Vec::new(), starts: Vec::new()
+    };
+}
+
+/// DB2: false when `FID_NAT_OFF` names `declline`.
+pub fn nat_dbg_decl_on() -> bool {
+    var off: str = "";
+    match env_var("FID_NAT_OFF") {
+        Option::Some(v) => {
+            off = v;
+        }
+        Option::None => {
+        }
+    }
+    if str_len(off) == 0 {
+        return true;
+    }
+    return !str_contains("," + off + ",", ",declline,");
+}
+
+/// DB2: the index of `path` in `src`, reading the file the first time.
+fn nat_decl_src_index(src: &mut NatDeclSrc, path: str) -> i64 {
+    var i: i64 = 0;
+    while i < src.paths.len() {
+        if src.paths.get(i) == path {
+            return i;
+        }
+        i = i + 1;
+    }
+    var text: str = "";
+    var ok: bool = false;
+    match read_file(path) {
+        Option::Some(t) => {
+            text = t;
+            ok = true;
+        }
+        Option::None => {
+        }
+    }
+    var at: i64 = src.starts.len();
+    if ok {
+        src.starts.push(0);
+        var n: i64 = str_len(text);
+        var k: i64 = 0;
+        while k < n {
+            if str_byte_at(text, k) == 10 && k + 1 < n {
+                src.starts.push(k + 1);
+            }
+            k = k + 1;
+        }
+    }
+    src.paths.push(path);
+    src.texts.push(text);
+    src.first.push(at);
+    src.count.push(src.starts.len() - at);
+    return src.paths.len() - 1;
+}
+
+/// DB2: a byte of an identifier (letter, digit, `_`).
+fn nat_decl_ident(c: i64) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+/// DB2: true when bytes [a, b) of `text` hold `fn <name>`: `fn` a whole
+/// word, then spaces, then `name` not followed by an identifier byte.
+fn nat_decl_line_has(text: str, a: i64, b: i64, name: str) -> bool {
+    var n: i64 = str_len(name);
+    if n == 0 {
+        return false;
+    }
+    var i: i64 = a;
+    while i + 3 + n <= b {
+        if str_byte_at(text, i) == 102 && str_byte_at(text, i + 1) == 110 && (i == a || !nat_decl_ident(str_byte_at(text, i - 1))) {
+            var j: i64 = i + 2;
+            var sp: i64 = 0;
+            while j < b && (str_byte_at(text, j) == 32 || str_byte_at(text, j) == 9) {
+                j = j + 1;
+                sp = sp + 1;
+            }
+            if sp > 0 && j + n <= b {
+                var k: i64 = 0;
+                while k < n && str_byte_at(text, j + k) == str_byte_at(name, k) {
+                    k = k + 1;
+                }
+                if k == n && (j + n == b || !nat_decl_ident(str_byte_at(text, j + n))) {
+                    return true;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// DB2: the names function `name` (shown by a debugger as `shown`, "" when
+/// as its symbol) may be declared under: the symbol; the shown name's last
+/// `::` segment without type arguments (`Point::len` -> len, `max<i64>` ->
+/// max); a mono instance's base (`max__i64` -> max, `Stack__push__i64` ->
+/// push); a method's name after the type (`Point_len` -> len, after the
+/// first and after the last `_`).
+fn nat_decl_names(name: str, shown: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    out.push(name);
+    if str_len(shown) > 0 {
+        var s: str = shown;
+        var lt: i64 = str_find(s, "<");
+        if lt > 0 {
+            s = str_slice(s, 0, lt);
+        }
+        var cc: i64 = str_rfind(s, "::");
+        if cc >= 0 {
+            s = str_slice(s, cc + 2, str_len(s));
+        }
+        if str_len(s) > 0 {
+            out.push(s);
+        }
+    }
+    var base: str = name;
+    var dbl: i64 = str_find(name, "__");
+    if dbl > 0 {
+        base = str_slice(name, 0, dbl);
+        out.push(base);
+        var rest: str = str_slice(name, dbl + 2, str_len(name));
+        var dbl2: i64 = str_find(rest, "__");
+        if dbl2 > 0 {
+            out.push(str_slice(rest, 0, dbl2));
+        }
+    }
+    var us: i64 = str_find(base, "_");
+    if us > 0 && us + 1 < str_len(base) {
+        out.push(str_slice(base, us + 1, str_len(base)));
+        var ul: i64 = str_rfind(base, "_");
+        if ul > us && ul + 1 < str_len(base) {
+            out.push(str_slice(base, ul + 1, str_len(base)));
+        }
+    }
+    return out;
+}
+
+/// DB2: the declaration line of function `name` (`shown` as
+/// nat_decl_names takes it) whose first line row is `line` of file
+/// `path`: the nearest line at or above it, at most 400 lines up, that
+/// holds `fn <one of its names>` before any `//`. `line` itself when there
+/// is none, the name is a generated one (`__...`), the file cannot be read
+/// or `FID_NAT_OFF=declline`.
+pub fn nat_dbg_decl_line(src: &mut NatDeclSrc, path: str, line: i64, name: str, shown: str) -> i64 {
+    var d: i64 = nat_dbg_decl_find(src, path, line, name, shown);
+    if d <= 0 {
+        return line;
+    }
+    return d;
+}
+
+/// DB2 (2g.102): the declaration of function `name` whose code is
+/// [start, end) of the image, from its line rows (`lrows`, triples of
+/// image position, line, 2 * file index + end flag, in image order; the
+/// scan starts at row `from`): [file (from 1), line]. The first row whose
+/// line has the function's `fn` line at or above it in its file
+/// (nat_dbg_decl_find) gives both: a function that begins with inlined
+/// code has first rows of the callee's lines (in its file, maybe below the
+/// callee's own `fn` and above the caller's: main got scale's line 56,
+/// not its own 76), so a row the scan finds nothing for is passed over, up
+/// to 8 of them. Else the first row's file and line, as before.
+pub fn nat_dbg_decl_of(src: &mut NatDeclSrc, file: str, lrows: &Vec<i64>, from: i64, end: i64, name: str, shown: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var ffile: i64 = 0;
+    var fline: i64 = 0;
+    // the rows already scanned without a find: file and line range
+    var nf: Vec<i64> = Vec::new();
+    var nlo: Vec<i64> = Vec::new();
+    var nhi: Vec<i64> = Vec::new();
+    var tries: i64 = 0;
+    var dk: i64 = from;
+    if dk < 0 {
+        dk = 0;
+    }
+    while tries < 8 && dk + 2 < lrows.len() && lrows.get(dk) < end {
+        if (lrows.get(dk + 2) & 1) == 0 && lrows.get(dk + 1) > 0 {
+            var f: i64 = (lrows.get(dk + 2) >> 1) + 1;
+            var l: i64 = lrows.get(dk + 1);
+            if fline == 0 {
+                ffile = f;
+                fline = l;
+            }
+            var known: bool = false;
+            var q: i64 = 0;
+            while q < nf.len() {
+                if nf.get(q) == f && l >= nlo.get(q) && l <= nhi.get(q) {
+                    known = true;
+                }
+                q = q + 1;
+            }
+            if !known {
+                var d: i64 = nat_dbg_decl_find(src, nat_decl_path(file, f), l, name, shown);
+                if d > 0 {
+                    out.push(f);
+                    out.push(d);
+                    return out;
+                }
+                if !nat_dbg_decl_on() || str_starts_with(name, "__") {
+                    // (no scan: switched off, a generated name: the first
+                    // row, as before)
+                    tries = 8;
+                }
+                nf.push(f);
+                nlo.push(l - 400);
+                nhi.push(l);
+                tries = tries + 1;
+            }
+        }
+        dk = dk + 3;
+    }
+    out.push(ffile);
+    out.push(fline);
+    return out;
+}
+
+/// DB2: nat_dbg_decl_line's scan: the `fn` line found, -1 when the scan
+/// finds none, 0 when there is nothing to scan (off, a generated name, no
+/// file or a line past its end).
+fn nat_dbg_decl_find(src: &mut NatDeclSrc, path: str, line: i64, name: str, shown: str) -> i64 {
+    if line <= 0 || str_len(path) == 0 || str_len(name) == 0 || !nat_dbg_decl_on() {
+        return 0;
+    }
+    // a generated function (`__closure_3`, `__own_dup_2`) has no `fn` line
+    if str_starts_with(name, "__") {
+        return 0;
+    }
+    var fi: i64 = nat_decl_src_index(src, path);
+    var cnt: i64 = src.count.get(fi);
+    if line > cnt {
+        return 0;
+    }
+    var text: str = src.texts.get(fi);
+    var tlen: i64 = str_len(text);
+    var first: i64 = src.first.get(fi);
+    var cands: Vec<str> = nat_decl_names(name, shown);
+    var stop: i64 = line - 400;
+    if stop < 1 {
+        stop = 1;
+    }
+    var l: i64 = line;
+    while l >= stop {
+        var a: i64 = src.starts.get(first + l - 1);
+        var b: i64 = tlen;
+        if l < cnt {
+            b = src.starts.get(first + l) - 1;
+        }
+        // up to a `//` comment
+        var c: i64 = a;
+        while c + 1 < b {
+            if str_byte_at(text, c) == 47 && str_byte_at(text, c + 1) == 47 {
+                b = c;
+            }
+            c = c + 1;
+        }
+        var ci: i64 = 0;
+        while ci < cands.len() {
+            if nat_decl_line_has(text, a, b, cands.get(ci)) {
+                return l;
+            }
+            ci = ci + 1;
+        }
+        l = l - 1;
+    }
+    return 0 - 1;
+}
+
+/// RL13 R2: whether the debug info writes the build's own paths (`--debug`
+/// or `-g`, set by main.fd): a debugger then finds the sources where they
+/// were. Otherwise nat_dbg_written_path shortens them.
+pub var g_nat_dbg_full_paths: bool = false;
+
+/// Set by main.fd for each native build (`--debug` or `-g`).
+pub fn nat_dbg_set_full_paths(on: bool) {
+    g_nat_dbg_full_paths = on;
+}
+
+fn nat_dbg_slashes(p: str) -> str {
+    return str_replace(p, "\\", "/");
+}
+
+/// `q` (slashes normalized) is an absolute path: "/x", "//x", "C:/x".
+fn nat_dbg_is_absolute(q: str) -> bool {
+    if str_len(q) == 0 {
+        return false;
+    }
+    if str_byte_at(q, 0) == 47 {
+        return true;
+    }
+    return str_len(q) > 2 && str_byte_at(q, 1) == 58 && str_byte_at(q, 2) == 47;
+}
+
+/// RL13 R2: a file name as the debug info writes it (.debug_line's file
+/// table, the compile unit's name). Two hosts that build the same program
+/// by absolute path must give the same image, so unless
+/// g_nat_dbg_full_paths: FID_DEBUG_PREFIX_MAP=<old>=<new> replaces a
+/// leading <old>; else a file in the input file's directory (or below)
+/// is written relative to it (the input file is its name alone), a stdlib
+/// module from its `stdlib/` on, any other file by its name alone. The
+/// files are still read by their real paths (nat_decl_path).
+pub fn nat_dbg_written_path(p: str) -> str {
+    if g_nat_dbg_full_paths || str_len(p) == 0 {
+        return p;
+    }
+    var q: str = nat_dbg_slashes(p);
+    var pm: str = "";
+    match env_var("FID_DEBUG_PREFIX_MAP") {
+        Option::Some(v) => {
+            pm = v;
+        }
+        Option::None => {
+        }
+    }
+    var eq: i64 = str_find(pm, "=");
+    if eq > 0 {
+        var old: str = nat_dbg_slashes(str_slice(pm, 0, eq));
+        if str_starts_with(q, old) {
+            return str_slice(pm, eq + 1, str_len(pm)) + str_slice(q, str_len(old), str_len(q));
+        }
+    }
+    var main_dir: str = "";
+    if g_nat_line_files.len() > 0 {
+        var m: str = nat_dbg_slashes(g_nat_line_files.get(0));
+        var ms: i64 = str_rfind(m, "/");
+        if ms >= 0 {
+            main_dir = str_slice(m, 0, ms + 1);
+        }
+    }
+    if str_len(main_dir) > 0 && str_starts_with(q, main_dir) {
+        return str_slice(q, str_len(main_dir), str_len(q));
+    }
+    // The input file's directory is the current one (main_dir is ""):
+    // a relative path is below it and written as is ("lib/util.fd", not
+    // "util.fd"); an absolute one is another file, by its name alone.
+    if str_len(main_dir) == 0 && !nat_dbg_is_absolute(q) {
+        return q;
+    }
+    if str_starts_with(q, "stdlib/") {
+        return q;
+    }
+    var si: i64 = str_rfind(q, "/stdlib/");
+    if si >= 0 {
+        return str_slice(q, si + 1, str_len(q));
+    }
+    var s: i64 = str_rfind(q, "/");
+    if s >= 0 {
+        return str_slice(q, s + 1, str_len(q));
+    }
+    return q;
+}
+
+/// DB2: the path of a line row's file `dfile` (1-based, as DW_AT_decl_file
+/// and nat_debug_line_at number g_nat_line_files; `file` when that table
+/// is empty or its first entry is).
+fn nat_decl_path(file: str, dfile: i64) -> str {
+    if dfile <= 0 {
+        return "";
+    }
+    if g_nat_line_files.len() == 0 {
+        if dfile == 1 {
+            return file;
+        }
+        return "";
+    }
+    if dfile > g_nat_line_files.len() {
+        return "";
+    }
+    var p: str = g_nat_line_files.get(dfile - 1);
+    if dfile == 1 && str_len(p) == 0 {
+        return file;
+    }
+    return p;
+}
+
+/// DB4: the source files nat_dbg_scope_end has read (a NatDeclSrc kept
+/// for the whole build: one read per file).
+pub var g_nat_scope_paths: Vec<str> = Vec::new();
+pub var g_nat_scope_texts: Vec<str> = Vec::new();
+pub var g_nat_scope_first: Vec<i64> = Vec::new();
+pub var g_nat_scope_count: Vec<i64> = Vec::new();
+pub var g_nat_scope_starts: Vec<i64> = Vec::new();
+
+/// DB4: the line of the `}` that closes the block holding line `line` of
+/// the source file `path` (a declaration's line: where its scope ends),
+/// found by scanning forward from the start of that line and counting
+/// braces, past string and character literals and `//` comments; 0 when
+/// the file cannot be read, the line is past its end, or no such brace
+/// comes within 20000 lines.
+pub fn nat_dbg_scope_end(path: str, line: i64) -> i64 {
+    if line <= 0 || str_len(path) == 0 {
+        return 0;
+    }
+    var src: NatDeclSrc = NatDeclSrc {
+        paths: g_nat_scope_paths, texts: g_nat_scope_texts, first: g_nat_scope_first, count: g_nat_scope_count, starts: g_nat_scope_starts
+    };
+    var fi: i64 = nat_decl_src_index(&mut src, path);
+    g_nat_scope_paths = src.paths;
+    g_nat_scope_texts = src.texts;
+    g_nat_scope_first = src.first;
+    g_nat_scope_count = src.count;
+    g_nat_scope_starts = src.starts;
+    var cnt: i64 = g_nat_scope_count.get(fi);
+    if line > cnt {
+        return 0;
+    }
+    var text: str = g_nat_scope_texts.get(fi);
+    var n: i64 = str_len(text);
+    var k: i64 = g_nat_scope_starts.get(g_nat_scope_first.get(fi) + line - 1);
+    var l: i64 = line;
+    var depth: i64 = 0;
+    while k < n && l < line + 20000 {
+        var ch: i64 = str_byte_at(text, k);
+        if ch == 10 {
+            l = l + 1;
+        } else if ch == 47 && k + 1 < n && str_byte_at(text, k + 1) == 47 {
+            // a comment, to the end of its line
+            while k + 1 < n && str_byte_at(text, k + 1) != 10 {
+                k = k + 1;
+            }
+        } else if ch == 34 {
+            // a string, to its closing quote
+            k = k + 1;
+            while k < n && str_byte_at(text, k) != 34 {
+                if str_byte_at(text, k) == 92 {
+                    k = k + 1;
+                } else if str_byte_at(text, k) == 10 {
+                    l = l + 1;
+                }
+                k = k + 1;
+            }
+        } else if ch == 39 {
+            // a character literal: 'x' or '\x'
+            if k + 2 < n && str_byte_at(text, k + 2) == 39 {
+                k = k + 2;
+            } else if k + 3 < n && str_byte_at(text, k + 1) == 92 && str_byte_at(text, k + 3) == 39 {
+                k = k + 3;
+            }
+        } else if ch == 123 {
+            depth = depth + 1;
+        } else if ch == 125 {
+            depth = depth - 1;
+            if depth < 0 {
+                return l;
+            }
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+/// Abbreviations 7 a function with a frame base, declaration and children,
+/// 8 the same with a linkage name, 9 / 10 a parameter / variable with a
+/// location, 11 / 12 without one, 13 a pointer type; CT6 14 / 15 with a
+/// location list; DB4 18 a lexical block; 19 / 20 a generated function
+/// without a declaration, the second with a linkage name.
+fn nat_dbg_abbrevs_ext(abbrev: &mut Vec<i64>) {
+    var code: i64 = 7;
+    while code <= 8 {
+        abbrev.push(code);
+        abbrev.push(0x2E);
+        abbrev.push(1);
+        abbrev.push(0x03);
+        abbrev.push(0x08);
+        if code == 8 {
+            abbrev.push(0x6E);
+            abbrev.push(0x08);
+        }
+        abbrev.push(0x11);
+        abbrev.push(0x01);
+        abbrev.push(0x12);
+        abbrev.push(0x07);
+        abbrev.push(0x3F);
+        abbrev.push(0x19);
+        abbrev.push(0x40);
+        abbrev.push(0x18);
+        // frame_base, exprloc
+        abbrev.push(0x3A);
+        abbrev.push(0x05);
+        // decl_file, data2
+        abbrev.push(0x3B);
+        abbrev.push(0x06);
+        // decl_line, data4
+        abbrev.push(0);
+        abbrev.push(0);
+        code = code + 1;
+    }
+    code = 19;
+    while code <= 20 {
+        abbrev.push(code);
+        abbrev.push(0x2E);
+        abbrev.push(0);
+        abbrev.push(0x03);
+        abbrev.push(0x08);
+        if code == 20 {
+            abbrev.push(0x6E);
+            abbrev.push(0x08);
+        }
+        abbrev.push(0x11);
+        abbrev.push(0x01);
+        abbrev.push(0x12);
+        abbrev.push(0x07);
+        abbrev.push(0x3F);
+        abbrev.push(0x19);
+        abbrev.push(0x40);
+        abbrev.push(0x18);
+        abbrev.push(0);
+        abbrev.push(0);
+        code = code + 1;
+    }
+    code = 9;
+    while code <= 12 {
+        abbrev.push(code);
+        if code == 9 || code == 11 {
+            abbrev.push(0x05);
+            // DW_TAG_formal_parameter
+        } else {
+            abbrev.push(0x34);
+            // DW_TAG_variable
+        }
+        abbrev.push(0);
+        abbrev.push(0x03);
+        abbrev.push(0x08);
+        abbrev.push(0x49);
+        abbrev.push(0x13);
+        if code <= 10 {
+            abbrev.push(0x02);
+            abbrev.push(0x18);
+            // location, exprloc
+        }
+        abbrev.push(0);
+        abbrev.push(0);
+        code = code + 1;
+    }
+    // 13: DW_TAG_pointer_type; byte_size data1, type ref4
+    abbrev.push(13);
+    abbrev.push(0x0F);
+    abbrev.push(0);
+    abbrev.push(0x0B);
+    abbrev.push(0x0B);
+    abbrev.push(0x49);
+    abbrev.push(0x13);
+    abbrev.push(0);
+    abbrev.push(0);
+    // CT6: 14 / 15 a parameter / variable whose location is a location
+    // list (.debug_loc, DW_FORM_sec_offset)
+    code = 14;
+    while code <= 15 {
+        abbrev.push(code);
+        if code == 14 {
+            abbrev.push(0x05);
+        } else {
+            abbrev.push(0x34);
+        }
+        abbrev.push(0);
+        abbrev.push(0x03);
+        abbrev.push(0x08);
+        abbrev.push(0x49);
+        abbrev.push(0x13);
+        abbrev.push(0x02);
+        abbrev.push(0x17);
+        abbrev.push(0);
+        abbrev.push(0);
+        code = code + 1;
+    }
+    // DB4: 18 DW_TAG_lexical_block with children (the variables of a
+    // scope, nat_dbg_put_vars); low_pc addr, high_pc data8 (a length)
+    abbrev.push(18);
+    abbrev.push(0x0B);
+    abbrev.push(1);
+    abbrev.push(0x11);
+    abbrev.push(0x01);
+    abbrev.push(0x12);
+    abbrev.push(0x07);
+    abbrev.push(0);
+    abbrev.push(0);
+}
+
+/// CT6: the part of a g_nat_dbg_vars location after "@" (its code
+/// ranges, "<start>:<end>,..." from the function's start); "" when it has
+/// none (the whole function).
+fn nat_dbg_loc_ranges(loc: str) -> str {
+    var at: i64 = str_find(loc, "@");
+    if at < 0 {
+        return "";
+    }
+    return str_slice(loc, at + 1, str_len(loc));
+}
+
+/// The DWARF expression of a g_nat_dbg_vars location (empty: none); its
+/// ranges (CT6, after "@") are left to nat_dbg_put_vars.
+fn nat_dbg_loc_expr(loc0: str) -> Vec<i64> {
+    var e: Vec<i64> = Vec::new();
+    var loc: str = loc0;
+    var at: i64 = str_find(loc0, "@");
+    if at >= 0 {
+        loc = str_slice(loc0, 0, at);
+    }
+    if str_len(loc) < 2 {
+        return e;
+    }
+    var kind: i64 = str_byte_at(loc, 0);
+    var v: i64 = str_parse_int(str_slice(loc, 1, str_len(loc)));
+    if kind == 114 {
+        // 'r': DW_OP_reg<n> / DW_OP_regx n
+        if v >= 0 && v < 32 {
+            e.push(0x50 + v);
+        } else if v >= 0 {
+            e.push(0x90);
+            nat_put_uleb(&mut e, v);
+        }
+    } else if kind == 102 {
+        // 'f': DW_OP_fbreg off (the frame base is the CFA)
+        e.push(0x91);
+        nat_put_sleb(&mut e, v);
+    } else if kind == 99 {
+        // 'c': DW_OP_consts v; DW_OP_stack_value
+        e.push(0x11);
+        nat_put_sleb(&mut e, v);
+        e.push(0x9F);
+    }
+    return e;
+}
+
+/// CT9: the location of what a pointer points to, from the location
+/// expression `e` of the pointer itself (nat_dbg_loc_expr): in register r,
+/// the memory at r + 0 (DW_OP_breg<r> 0 / DW_OP_bregx r 0); in a frame
+/// slot, the slot's word read (DW_OP_fbreg off; DW_OP_deref); a constant,
+/// the memory at that address. Empty stays empty.
+fn nat_dbg_addr_expr(e: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if e.len() == 0 {
+        return out;
+    }
+    var op: i64 = e.get(0);
+    if op >= 0x50 && op <= 0x6F && e.len() == 1 {
+        out.push(0x70 + (op - 0x50));
+        out.push(0);
+        return out;
+    }
+    if op == 0x90 {
+        out.push(0x92);
+        var k: i64 = 1;
+        while k < e.len() {
+            out.push(e.get(k));
+            k = k + 1;
+        }
+        out.push(0);
+        return out;
+    }
+    var j: i64 = 0;
+    var n: i64 = e.len();
+    if op == 0x11 && e.get(n - 1) == 0x9F {
+        // the constant is the address: drop DW_OP_stack_value
+        n = n - 1;
+    }
+    while j < n {
+        out.push(e.get(j));
+        j = j + 1;
+    }
+    if op == 0x91 {
+        out.push(0x06);
+    }
+    return out;
+}
+
+/// The type DIE of each variable type of `vars` (DB4), placed in `info`
+/// before the functions: a base type per name, size and encoding; a
+/// struct held inline, or (CT9) by its address, refers to its entry of
+/// nat_dbg_types (`struct_at`, 0: none); a str to the str type. Returns
+/// the map from a variable's type key (nat_dbg_var_key) to its DIE's
+/// offset ("*" + key: the variable holds the struct's address).
+fn nat_dbg_var_types(info: &mut Vec<i64>, vars: Vec<str>, struct_at: i64) -> i64 {
+    var at: i64 = HashMap_new();
+    var fi: i64 = 0;
+    while fi < vars.len() {
+        var lines: Vec<str> = str_split(vars.get(fi), "\n");
+        var li: i64 = 0;
+        while li < lines.len() {
+            var p: Vec<str> = str_split(lines.get(li), "\t");
+            if p.len() >= 6 {
+                var key: str = nat_dbg_var_key(p.get(2), p.get(3), p.get(4));
+                if !HashMap_contains(at, key) {
+                    var enc: str = p.get(4);
+                    if enc == "S" && struct_at != 0 && HashMap_contains(struct_at, p.get(2)) {
+                        HashMap_insert(at, key, HashMap_get(struct_at, p.get(2)));
+                    } else if enc == "P" && struct_at != 0 && HashMap_contains(struct_at, p.get(2)) {
+                        // CT9: a struct the variable holds by its address
+                        // shows as the struct, as written (`print p`:
+                        // {x = 3, y = 4}); its location becomes the
+                        // struct's address (nat_dbg_addr_expr, marked
+                        // "*" + key)
+                        HashMap_insert(at, key, HashMap_get(struct_at, p.get(2)));
+                        HashMap_insert(at, "*" + key, 1);
+                    } else if enc == "Z" {
+                        // CT9: str, a pointer to its characters
+                        if struct_at != 0 && HashMap_contains(struct_at, "\tstr") {
+                            HashMap_insert(at, key, HashMap_get(struct_at, "\tstr"));
+                        } else {
+                            HashMap_insert(at, key, nat_dbg_str_type(info));
+                        }
+                    } else {
+                        // a scalar, or a struct / pointer not described:
+                        // a word of that name
+                        HashMap_insert(at, key, info.len());
+                        info.push(5);
+                        var shown: str = p.get(2);
+                        var e: i64 = 7;
+                        var sz: i64 = str_parse_int(p.get(3));
+                        if enc == "P" {
+                            shown = "*" + shown;
+                            sz = 8;
+                        } else if enc != "S" {
+                            e = str_parse_int(enc);
+                        }
+                        if sz <= 0 || sz > 8 {
+                            sz = 8;
+                        }
+                        nat_put_str(info, shown);
+                        info.push(e);
+                        info.push(sz);
+                    }
+                }
+            }
+            li = li + 1;
+        }
+        fi = fi + 1;
+    }
+    return at;
+}
+
+fn nat_dbg_var_key(tname: str, size: str, enc: str) -> str {
+    return tname + "\t" + size + "\t" + enc;
+}
+
+/// The children of function `fi` (DB4): its parameters, then its
+/// variables, each with its type (`type_at`) and location; then the null
+/// entry that ends the function's children. CT6: a location with code
+/// ranges ("r3@0:12,40:96") becomes a location list in `dloc`
+/// (.debug_loc, DWARF 4: begin and end from the unit's low_pc, `fpc` the
+/// function's start from there) when `lists`; else the expression for the
+/// whole function, as before.
+///
+/// DB4: lexical scopes. A "B" line (id, parent id, code range from the
+/// function's start: compiler/nat_ir.fd ng_dbg_scope_blocks, in pre-order)
+/// becomes a DW_TAG_lexical_block (abbreviation 18: low_pc at `upc` (the
+/// unit's low_pc) + `fpc` + start, high_pc its length) inside its parent's,
+/// holding the variables whose seventh field is its id; the variables
+/// without one are the function's. A range is cut to the function's
+/// `flen` bytes; one left empty is dropped with what it holds.
+fn nat_dbg_put_vars(info: &mut Vec<i64>, fi: i64, type_at: i64, fpc: i64, dloc: &mut Vec<i64>, lists: bool, upc: i64, flen: i64, dranges: &mut Vec<i64>) {
+    if fi < g_nat_dbg_vars.len() {
+        var lines: Vec<str> = str_split(g_nat_dbg_vars.get(fi), "\n");
+        var pass: i64 = 0;
+        while pass < 2 {
+            var li: i64 = 0;
+            while li < lines.len() {
+                var p: Vec<str> = str_split(lines.get(li), "\t");
+                var want: str = "P";
+                if pass == 1 {
+                    want = "V";
+                }
+                if p.len() >= 6 && p.get(0) == want && (p.len() < 7 || str_len(p.get(6)) == 0) {
+                    nat_dbg_put_var(info, p, pass, type_at, fpc, dloc, lists);
+                }
+                li = li + 1;
+            }
+            pass = pass + 1;
+        }
+        // DB4: the scopes, each closed when the next is not inside it
+        var open: Vec<str> = Vec::new();
+        var bi: i64 = 0;
+        while bi < lines.len() {
+            var b: Vec<str> = str_split(lines.get(bi), "\t");
+            if b.len() >= 5 && b.get(0) == "B" {
+                var bid: str = b.get(1);
+                var par: str = b.get(2);
+                var bs: i64 = str_parse_int(b.get(3));
+                var be: i64 = str_parse_int(b.get(4));
+                if bs < 0 {
+                    bs = 0;
+                }
+                if be > flen {
+                    be = flen;
+                }
+                var par_open: bool = par == "0";
+                var oi: i64 = 0;
+                while oi < open.len() {
+                    if open.get(oi) == par {
+                        par_open = true;
+                    }
+                    oi = oi + 1;
+                }
+                if be > bs && par_open {
+                    while open.len() > 0 && open.get(open.len() - 1) != par {
+                        info.push(0);
+                        open.pop();
+                    }
+                    info.push(18);
+                    nat_put_u64(info, upc + fpc + bs);
+                    nat_put_u64(info, be - bs);
+                    var vi: i64 = 0;
+                    while vi < lines.len() {
+                        var q: Vec<str> = str_split(lines.get(vi), "\t");
+                        if q.len() >= 7 && q.get(0) == "V" && q.get(6) == bid {
+                            nat_dbg_put_var(info, q, 1, type_at, fpc, dloc, lists);
+                        }
+                        vi = vi + 1;
+                    }
+                    open.push(bid);
+                }
+            }
+            bi = bi + 1;
+        }
+        while open.len() > 0 {
+            info.push(0);
+            open.pop();
+        }
+    }
+    // BG243: the calls inlined into it
+    nat_dbg_put_inl(info, fi, upc + fpc, flen, dranges);
+    info.push(0);
+}
+
+// --- BG243: inlined calls ---------------------------------------------------
+
+/// BG243: does any function have an inlined call (g_nat_dbg_inl)?
+fn nat_dbg_inl_any() -> bool {
+    var i: i64 = 0;
+    while i < g_nat_dbg_inl.len() {
+        if str_len(g_nat_dbg_inl.get(i)) > 0 {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// BG243: abbreviations 21, an inlined function's abstract entry (name,
+/// decl_file, decl_line, inline), and 22, one inlined call of it
+/// (abstract_origin, low_pc, high_pc a length, call_file, call_line).
+fn nat_dbg_abbrevs_inl(abbrev: &mut Vec<i64>) {
+    abbrev.push(21);
+    abbrev.push(0x2E);
+    abbrev.push(0);
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    abbrev.push(0x3A);
+    abbrev.push(0x05);
+    abbrev.push(0x3B);
+    abbrev.push(0x06);
+    abbrev.push(0x20);
+    abbrev.push(0x0B);
+    // inline, data1 (DW_INL_inlined)
+    abbrev.push(0);
+    abbrev.push(0);
+    abbrev.push(22);
+    abbrev.push(0x1D);
+    abbrev.push(0);
+    abbrev.push(0x31);
+    abbrev.push(0x13);
+    // abstract_origin, ref4
+    abbrev.push(0x11);
+    abbrev.push(0x01);
+    abbrev.push(0x12);
+    abbrev.push(0x07);
+    abbrev.push(0x58);
+    abbrev.push(0x05);
+    // call_file, data2
+    abbrev.push(0x59);
+    abbrev.push(0x06);
+    // call_line, data4
+    abbrev.push(0);
+    abbrev.push(0);
+    // BG503: 23, the same call with DW_AT_ranges (sec_offset) in place of
+    // low_pc/high_pc: block layout spreads an inlined body over runs that
+    // are not contiguous, and one hull around them overlaps the siblings
+    abbrev.push(23);
+    abbrev.push(0x1D);
+    abbrev.push(0);
+    abbrev.push(0x31);
+    abbrev.push(0x13);
+    // abstract_origin, ref4
+    abbrev.push(0x55);
+    abbrev.push(0x17);
+    // ranges, sec_offset
+    abbrev.push(0x58);
+    abbrev.push(0x05);
+    abbrev.push(0x59);
+    abbrev.push(0x06);
+    abbrev.push(0);
+    abbrev.push(0);
+}
+
+/// BG243: the abstract entry of each callee g_nat_dbg_inl names (its
+/// declaration in file 1, the input file's, where pe_ir's callees are);
+/// returns callee -> its offset in `info`.
+fn nat_dbg_inl_abstract(info: &mut Vec<i64>) -> i64 {
+    var at: i64 = HashMap_new();
+    var i: i64 = 0;
+    while i < g_nat_dbg_inl.len() {
+        var lines: Vec<str> = str_split(g_nat_dbg_inl.get(i), "\n");
+        var j: i64 = 0;
+        while j < lines.len() {
+            var p: Vec<str> = str_split(lines.get(j), "\t");
+            j = j + 1;
+            if p.len() < 6 || p.get(0) != "I" || HashMap_contains(at, p.get(1)) {
+                continue;
+            }
+            HashMap_insert(at, p.get(1), info.len());
+            info.push(21);
+            nat_put_str(info, p.get(1));
+            nat_put_u16(info, 1);
+            nat_put_u32(info, str_parse_int(p.get(3)));
+            info.push(1);
+        }
+        i = i + 1;
+    }
+    return at;
+}
+
+/// BG243: the inlined calls of function `fi` (at address `pc0`, `flen`
+/// bytes long): a DW_TAG_inlined_subroutine each, its range cut to the
+/// function. BG503: a record whose seventh field gives the runs the
+/// copies make ("s:e,s:e,...") is written with DW_AT_ranges into
+/// `dranges` (.debug_ranges): one hull around them overlaps the sibling
+/// calls when block layout spreads the copies apart.
+fn nat_dbg_put_inl(info: &mut Vec<i64>, fi: i64, pc0: i64, flen: i64, dranges: &mut Vec<i64>) {
+    if g_nat_dbg_inl_at == 0 || fi >= g_nat_dbg_inl.len() || str_len(g_nat_dbg_inl.get(fi)) == 0 {
+        return;
+    }
+    // BG505: escapes, not a raw newline and tab inside the literals (raw,
+    // the module's split saw one line: only the first call was written)
+    var lines: Vec<str> = str_split(g_nat_dbg_inl.get(fi), "\n");
+    var j: i64 = 0;
+    while j < lines.len() {
+        var p: Vec<str> = str_split(lines.get(j), "\t");
+        j = j + 1;
+        if p.len() < 6 || p.get(0) != "I" || !HashMap_contains(g_nat_dbg_inl_at, p.get(1)) {
+            continue;
+        }
+        var s: i64 = str_parse_int(p.get(4));
+        var e: i64 = str_parse_int(p.get(5));
+        if s < 0 {
+            s = 0;
+        }
+        if e > flen {
+            e = flen;
+        }
+        if e <= s {
+            continue;
+        }
+        var runs: str = "";
+        if p.len() > 6 {
+            runs = p.get(6);
+        }
+        var nr: i64 = 0;
+        if str_len(runs) > 0 {
+            var rl: Vec<str> = str_split(runs, ",");
+            var ri: i64 = 0;
+            while ri < rl.len() {
+                var se: Vec<str> = str_split(rl.get(ri), ":");
+                ri = ri + 1;
+                if se.len() == 2 && str_parse_int(se.get(1)) > str_parse_int(se.get(0)) {
+                    nr = nr + 1;
+                }
+            }
+        }
+        if nr == 0 || (nr == 1 && runs == int_to_str(s) + ":" + int_to_str(e)) {
+            info.push(22);
+            nat_put_u32(info, HashMap_get(g_nat_dbg_inl_at, p.get(1)));
+            nat_put_u64(info, pc0 + s);
+            nat_put_u64(info, e - s);
+            nat_put_u16(info, g_nat_dbg_inl_file);
+            nat_put_u32(info, str_parse_int(p.get(2)));
+            continue;
+        }
+        // BG503: the runs, each cut to the function, then a terminator
+        info.push(23);
+        nat_put_u32(info, HashMap_get(g_nat_dbg_inl_at, p.get(1)));
+        nat_put_u32(info, dranges.len());
+        var rl2: Vec<str> = str_split(runs, ",");
+        var ri2: i64 = 0;
+        while ri2 < rl2.len() {
+            var se2: Vec<str> = str_split(rl2.get(ri2), ":");
+            ri2 = ri2 + 1;
+            if se2.len() != 2 {
+                continue;
+            }
+            var rs: i64 = str_parse_int(se2.get(0));
+            var re: i64 = str_parse_int(se2.get(1));
+            if rs < 0 {
+                rs = 0;
+            }
+            if re > flen {
+                re = flen;
+            }
+            if re <= rs {
+                continue;
+            }
+            nat_put_u64(dranges, pc0 + rs);
+            nat_put_u64(dranges, pc0 + re);
+        }
+        nat_put_u64(dranges, 0);
+        nat_put_u64(dranges, 0);
+        nat_put_u16(info, g_nat_dbg_inl_file);
+        nat_put_u32(info, str_parse_int(p.get(2)));
+    }
+}
+
+/// DB4: one parameter (`pass` 0) or variable (1) of g_nat_dbg_vars, its
+/// fields `p`, as nat_dbg_put_vars writes it.
+fn nat_dbg_put_var(info: &mut Vec<i64>, p: Vec<str>, pass: i64, type_at: i64, fpc: i64, dloc: &mut Vec<i64>, lists: bool) {
+    var key: str = nat_dbg_var_key(p.get(2), p.get(3), p.get(4));
+    if str_contains(p.get(5), ";") {
+        // DB4: several places, each over its own code ranges (a value
+        // split into pieces): one location list; without lists, none
+        nat_dbg_put_var_multi(info, p, pass, type_at, key, fpc, dloc, lists);
+        return;
+    }
+    var expr: Vec<i64> = nat_dbg_loc_expr(p.get(5));
+    if HashMap_contains(type_at, "*" + key) {
+        // CT9: shown as the struct it points to
+        expr = nat_dbg_addr_expr(expr);
+    }
+    var rngs: str = nat_dbg_loc_ranges(p.get(5));
+    var as_list: bool = lists && expr.len() > 0 && str_len(rngs) > 0;
+    var code: i64 = 9 + pass;
+    if expr.len() == 0 {
+        code = 11 + pass;
+    } else if as_list {
+        code = 14 + pass;
+    }
+    info.push(code);
+    nat_put_str(info, p.get(1));
+    var tat: i64 = 0;
+    if HashMap_contains(type_at, key) {
+        tat = HashMap_get(type_at, key);
+    }
+    nat_put_u32(info, tat);
+    if as_list {
+        // CT6: the list's offset, then its entries
+        nat_put_u32(info, dloc.len());
+        var rl: Vec<str> = str_split(rngs, ",");
+        var ri: i64 = 0;
+        while ri < rl.len() {
+            var se: Vec<str> = str_split(rl.get(ri), ":");
+            if se.len() == 2 {
+                var rs: i64 = str_parse_int(se.get(0));
+                var re: i64 = str_parse_int(se.get(1));
+                if re > rs && rs >= 0 {
+                    nat_put_u64(dloc, fpc + rs);
+                    nat_put_u64(dloc, fpc + re);
+                    nat_put_u16(dloc, expr.len());
+                    var ek: i64 = 0;
+                    while ek < expr.len() {
+                        dloc.push(expr.get(ek));
+                        ek = ek + 1;
+                    }
+                }
+            }
+            ri = ri + 1;
+        }
+        nat_put_u64(dloc, 0);
+        nat_put_u64(dloc, 0);
+    } else if expr.len() > 0 {
+        nat_put_uleb(info, expr.len());
+        var k: i64 = 0;
+        while k < expr.len() {
+            info.push(expr.get(k));
+            k = k + 1;
+        }
+    }
+}
+
+/// DB4: a variable whose location has several places ("f-24@0:8;r3@8:40",
+/// compiler/nat_ir.fd ng_dbg_split_loc), each with its code ranges: one
+/// location list in `dloc` holding every place's entries (`lists`), else
+/// no location (one place for the whole function would be wrong where the
+/// others hold the value).
+fn nat_dbg_put_var_multi(info: &mut Vec<i64>, p: Vec<str>, pass: i64, type_at: i64, key: str, fpc: i64, dloc: &mut Vec<i64>, lists: bool) {
+    var code: i64 = 11 + pass;
+    if lists {
+        code = 14 + pass;
+    }
+    info.push(code);
+    nat_put_str(info, p.get(1));
+    var tat: i64 = 0;
+    if HashMap_contains(type_at, key) {
+        tat = HashMap_get(type_at, key);
+    }
+    nat_put_u32(info, tat);
+    if !lists {
+        return;
+    }
+    nat_put_u32(info, dloc.len());
+    var places: Vec<str> = str_split(p.get(5), ";");
+    var pi: i64 = 0;
+    while pi < places.len() {
+        var expr: Vec<i64> = nat_dbg_loc_expr(places.get(pi));
+        if HashMap_contains(type_at, "*" + key) {
+            expr = nat_dbg_addr_expr(expr);
+        }
+        var rngs: str = nat_dbg_loc_ranges(places.get(pi));
+        if expr.len() > 0 && str_len(rngs) > 0 {
+            var rl: Vec<str> = str_split(rngs, ",");
+            var ri: i64 = 0;
+            while ri < rl.len() {
+                var se: Vec<str> = str_split(rl.get(ri), ":");
+                if se.len() == 2 {
+                    var rs: i64 = str_parse_int(se.get(0));
+                    var re: i64 = str_parse_int(se.get(1));
+                    if re > rs && rs >= 0 {
+                        nat_put_u64(dloc, fpc + rs);
+                        nat_put_u64(dloc, fpc + re);
+                        nat_put_u16(dloc, expr.len());
+                        var ek: i64 = 0;
+                        while ek < expr.len() {
+                            dloc.push(expr.get(ek));
+                            ek = ek + 1;
+                        }
+                    }
+                }
+                ri = ri + 1;
+            }
+        }
+        pi = pi + 1;
+    }
+    nat_put_u64(dloc, 0);
+    nat_put_u64(dloc, 0);
+}
+
+pub fn nat_elf_debug(arch: i64, image: Vec<i64>, entry: i64, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, cfi: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = nat_elf(arch, image, entry);
+    var base: i64 = nat_elf_image_base();
+    // .strtab and .symtab
+    var strtab: Vec<i64> = Vec::new();
+    strtab.push(0);
+    // TG13: global function symbols of .text (section 1)
+    var fsyms: Vec<ImgSym> = img_func_syms(&names, &starts, &ends, base, 1, IMG_GLOBAL);
+    var symtab: Vec<i64> = img_elf_symtab(&fsyms, &mut strtab);
+    // .debug_abbrev, .debug_info, .debug_frame and (CT6) .debug_loc, as
+    // nat_pe_debug writes them too (nat_dwarf_build)
+    var dw: NatDwarf = nat_dwarf_build(arch, image, base, names, starts, ends, file, lrows, cfi, true);
+    var abbrev: Vec<i64> = dw.abbrev;
+    var info: Vec<i64> = dw.info;
+    var frame: Vec<i64> = dw.frame;
+    var dloc: Vec<i64> = dw.dloc;
+    var dranges: Vec<i64> = dw.dranges;
+    // DB6: .eh_frame and .eh_frame_hdr (PT_GNU_EH_FRAME) right after the
+    // image, for the unwinders that read only those (nat_elf_eh_frame;
+    // `FID_NAT_OFF=ehframe`: none)
+    var eh: Vec<i64> = Vec::new();
+    if nat_eh_frame_on() {
+        out = nat_elf_eh_frame(out, image.len(), &frame, &mut eh);
+    }
+    // TG13: the sections and their headers from image_writer (the old
+    // body, checked byte for byte against it on Nov 17 with
+    // FID_NAT_OFF=ehframe, is gone: docs/reference/image-writer.md)
+    return nat_elf_debug_sections(arch, out, image.len(), base, symtab, strtab, abbrev, info, frame, file, lrows, dloc, dranges, eh);
+}
+
+/// CT6: the DWARF of a native image that an ELF (nat_elf_debug) and a
+/// `--nat` PE (nat_pe_debug) share: .debug_abbrev, .debug_info (the compile
+/// unit, its types, a subprogram per function with its parameters and
+/// variables), .debug_frame (a CIE, an FDE per function) and .debug_loc
+/// (the location lists of values held in registers; empty when `lists` is
+/// off or nothing needs one).
+pub struct NatDwarf {
+    pub abbrev: Vec<i64>,
+    pub info: Vec<i64>,
+    pub frame: Vec<i64>,
+    pub dloc: Vec<i64>,
+    pub dranges: Vec<i64>,
+}
+
+/// CT6: the DWARF sections of `image` (code offset 0 at address `base`)
+/// for nat_elf_debug and nat_pe_debug: the functions `names` at [starts,
+/// ends), the line rows `lrows` (their declarations), the frame rows `cfi`
+/// (DB6), the variables of g_nat_dbg_vars (DB4) with location lists when
+/// `lists` (.debug_loc), the types and names of g_nat_dbg_types /
+/// g_nat_dbg_shown (CT9).
+pub fn nat_dwarf_build(arch: i64, image: Vec<i64>, base: i64, names: Vec<str>, starts: Vec<i64>, ends: Vec<i64>, file: str, lrows: Vec<i64>, cfi: Vec<i64>, lists: bool) -> NatDwarf {
+    var i: i64 = 0;
+    // .debug_abbrev: 1 the compile unit, 2 a function
+    var abbrev: Vec<i64> = Vec::new();
+    abbrev.push(1);
+    abbrev.push(0x11);
+    abbrev.push(1);
+    abbrev.push(0x25);
+    abbrev.push(0x08);
+    // producer, string
+    abbrev.push(0x13);
+    abbrev.push(0x05);
+    // language, data2
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    // name, string
+    abbrev.push(0x11);
+    abbrev.push(0x01);
+    // low_pc, addr
+    abbrev.push(0x12);
+    abbrev.push(0x07);
+    // high_pc, data8 (a length)
+    abbrev.push(0x10);
+    abbrev.push(0x17);
+    // stmt_list, sec_offset
+    abbrev.push(0);
+    abbrev.push(0);
+    abbrev.push(2);
+    abbrev.push(0x2E);
+    abbrev.push(0);
+    abbrev.push(0x03);
+    abbrev.push(0x08);
+    abbrev.push(0x11);
+    abbrev.push(0x01);
+    abbrev.push(0x12);
+    abbrev.push(0x07);
+    abbrev.push(0x3F);
+    abbrev.push(0x19);
+    // external, flag_present
+    abbrev.push(0);
+    abbrev.push(0);
+    // CT9: the struct types and the names as Fides writes them
+    // (g_nat_dbg_types, g_nat_dbg_shown); without them the sections are
+    // what they were
+    if g_nat_dbg_types.len() > 0 || g_nat_dbg_shown.len() > 0 || g_nat_dbg_ext {
+        nat_dbg_abbrevs(&mut abbrev);
+    }
+    // DB2/DB4: frame bases, declarations, variables
+    if g_nat_dbg_ext {
+        nat_dbg_abbrevs_ext(&mut abbrev);
+    }
+    // BG243: inlined calls (none: the sections are what they were)
+    var inl_on: bool = g_nat_dbg_ext && nat_dbg_inl_any();
+    if inl_on {
+        nat_dbg_abbrevs_inl(&mut abbrev);
+    }
+    abbrev.push(0);
+    // .debug_info (DWARF 4)
+    var info: Vec<i64> = Vec::new();
+    nat_put_u32(&mut info, 0);
+    // unit length, set below
+    nat_put_u16(&mut info, 4);
+    nat_put_u32(&mut info, 0);
+    // abbrev offset
+    info.push(8);
+    // address size
+    info.push(1);
+    nat_put_str(&mut info, "fid (Fides)");
+    nat_put_u16(&mut info, 0x0C);
+    // DW_LANG_C99: what debuggers expect
+    if file == "" {
+        nat_put_str(&mut info, "fides");
+    } else {
+        // RL13 R2: the input file's name, not its path, unless --debug / -g
+        nat_put_str(&mut info, nat_dbg_written_path(file));
+    }
+    var lo: i64 = 0;
+    var hi: i64 = image.len();
+    if starts.len() > 0 {
+        lo = starts.get(0);
+        hi = ends.get(ends.len() - 1);
+    }
+    nat_put_u64(&mut info, base + lo);
+    nat_put_u64(&mut info, hi - lo);
+    nat_put_u32(&mut info, 0);
+    // the line program at .debug_line + 0
+    var dbg_sat: i64 = 0;
+    if g_nat_dbg_types.len() > 0 {
+        dbg_sat = nat_dbg_types(&mut info, g_nat_dbg_types);
+    }
+    // DB4: the variables' types
+    var dbg_vat: i64 = 0;
+    // CT6: the location lists of values held in registers (.debug_loc;
+    // only with image_writer's sections, nat_elf_debug_sections)
+    var dloc: Vec<i64> = Vec::new();
+    // BG503: the address ranges of inlined calls whose copies are split
+    // into more than one run (.debug_ranges)
+    var dranges: Vec<i64> = Vec::new();
+    if g_nat_dbg_ext {
+        dbg_vat = nat_dbg_var_types(&mut info, g_nat_dbg_vars, dbg_sat);
+    }
+    // BG243: an abstract entry per inlined callee, before the functions
+    g_nat_dbg_inl_at = 0;
+    if inl_on {
+        g_nat_dbg_inl_at = nat_dbg_inl_abstract(&mut info);
+    }
+    // DB2: the line rows, in image order, give each function its
+    // declaration file (the first row inside it) and, read from that
+    // file, its `fn` line (nat_dbg_decl_line)
+    var dri: i64 = 0;
+    var dsrc: NatDeclSrc = NatDeclSrc_new();
+    i = 0;
+    while i < names.len() {
+        // CT9: a method as written (Point::len), its symbol (Point_len) as
+        // the linkage name
+        var shown: str = "";
+        if i < g_nat_dbg_shown.len() {
+            shown = g_nat_dbg_shown.get(i);
+        }
+        var with_link: bool = str_len(shown) > 0 && shown != names.get(i);
+        var has_decl: bool = false;
+        var dfile: i64 = 0;
+        var dline: i64 = 0;
+        if g_nat_dbg_ext {
+            while dri + 2 < lrows.len() && lrows.get(dri) < starts.get(i) {
+                dri = dri + 3;
+            }
+            // (2g.102: the first row of the function's own code)
+            var ddecl: Vec<i64> = nat_dbg_decl_of(&mut dsrc, file, &lrows, dri, ends.get(i), names.get(i), shown);
+            dfile = ddecl.get(0);
+            dline = ddecl.get(1);
+            has_decl = dfile > 0 && dline > 0;
+            if has_decl {
+                if with_link {
+                    info.push(8);
+                    nat_put_str(&mut info, shown);
+                    nat_put_str(&mut info, names.get(i));
+                } else {
+                    info.push(7);
+                    nat_put_str(&mut info, names.get(i));
+                }
+            } else {
+                if with_link {
+                    info.push(20);
+                    nat_put_str(&mut info, shown);
+                    nat_put_str(&mut info, names.get(i));
+                } else {
+                    info.push(19);
+                    nat_put_str(&mut info, names.get(i));
+                }
+            }
+        } else if with_link {
+            info.push(6);
+            nat_put_str(&mut info, shown);
+            nat_put_str(&mut info, names.get(i));
+        } else {
+            info.push(2);
+            nat_put_str(&mut info, names.get(i));
+        }
+        nat_put_u64(&mut info, base + starts.get(i));
+        nat_put_u64(&mut info, ends.get(i) - starts.get(i));
+        if g_nat_dbg_ext {
+            // frame_base: DW_OP_call_frame_cfa
+            info.push(1);
+            info.push(0x9C);
+            if has_decl {
+                nat_put_u16(&mut info, dfile);
+                nat_put_u32(&mut info, dline);
+                g_nat_dbg_inl_file = dfile;
+                nat_dbg_put_vars(&mut info, i, dbg_vat, starts.get(i) - lo, &mut dloc, lists, base + lo, ends.get(i) - starts.get(i), &mut dranges);
+            }
+        }
+        i = i + 1;
+    }
+    info.push(0);
+    nat_set_u32(&mut info, 0, info.len() - 4);
+    // .debug_frame: one CIE, an FDE per function
+    var frame: Vec<i64> = Vec::new();
+    nat_put_u32(&mut frame, 0);
+    // CIE length, set below
+    nat_put_u32(&mut frame, 4294967295);
+    // CIE id
+    frame.push(1);
+    // version
+    frame.push(0);
+    // augmentation ""
+    frame.push(nat_code_align(arch));
+    // code alignment (TG9: 2 on RISC-V with RVC)
+    frame.push(0x78);
+    // data alignment -8
+    if arch == NAT_A64 {
+        frame.push(30);
+    } else if arch == NAT_X64 {
+        frame.push(16);
+    } else {
+        frame.push(1);
+    }
+    // The entry state of every function; DB6: the frame pointer and the
+    // return address register hold the caller's values (same_value), which
+    // an epilogue's DW_CFA_restore returns to
+    if arch == NAT_X64 {
+        frame.push(0x0C);
+        frame.push(7);
+        frame.push(8);
+        // def_cfa rsp, 8
+        frame.push(0x80 | 16);
+        frame.push(1);
+        // rip at cfa - 8
+        frame.push(0x08);
+        frame.push(6);
+        // same_value rbp
+    } else {
+        frame.push(0x0C);
+        // def_cfa sp, 0
+        if arch == NAT_A64 {
+            frame.push(31);
+        } else {
+            frame.push(2);
+        }
+        frame.push(0);
+        frame.push(0x08);
+        if arch == NAT_A64 {
+            frame.push(29);
+            frame.push(0x08);
+            frame.push(30);
+            // same_value x29, x30
+        } else {
+            frame.push(8);
+            frame.push(0x08);
+            frame.push(1);
+            // same_value s0, ra
+        }
+    }
+    while frame.len() % 8 != 0 {
+        frame.push(0);
+    }
+    nat_set_u32(&mut frame, 0, frame.len() - 4);
+    i = 0;
+    var ci: i64 = 0;
+    while i < names.len() {
+        var at: i64 = frame.len();
+        nat_put_u32(&mut frame, 0);
+        nat_put_u32(&mut frame, 0);
+        // the CIE at offset 0
+        nat_put_u64(&mut frame, base + starts.get(i));
+        nat_put_u64(&mut frame, ends.get(i) - starts.get(i));
+        // DB6: a framed function's prologue and epilogues; a leaf (no
+        // frame record) keeps the CIE's entry rules
+        while ci + 2 < cfi.len() && cfi.get(ci) < starts.get(i) {
+            ci = ci + 3;
+        }
+        if nat_has_frame(arch, &image, starts.get(i)) {
+            nat_fde_body(arch, &mut frame);
+            var loc: i64 = starts.get(i) + nat_prologue_len(arch);
+            // DB6: the callee-saved registers the prologue stored
+            // (nat_ir.fd ng_cfi_saves: p2 = -2 - (reg | n << 8)), saved
+            // at CFA - 8n until an epilogue restores them
+            var saved: Vec<i64> = Vec::new();
+            while ci + 2 < cfi.len() && cfi.get(ci) < ends.get(i) {
+                var p2: i64 = cfi.get(ci + 1);
+                if p2 <= 0 - 2 {
+                    if cfi.get(ci) >= loc {
+                        var code: i64 = 0 - 2 - p2;
+                        nat_cfa_advance(arch, &mut frame, cfi.get(ci) - loc);
+                        loc = cfi.get(ci);
+                        // (DB6: a register named again leaves `saved`
+                        // first, so an epilogue restores it once)
+                        var kept: Vec<i64> = Vec::new();
+                        var sk: i64 = 0;
+                        while sk < saved.len() {
+                            if saved.get(sk) != (code & 63) {
+                                kept.push(saved.get(sk));
+                            }
+                            sk = sk + 1;
+                        }
+                        saved = kept;
+                        if (code >> 8) == 0 {
+                            // DB6: n = 0, a save RA12 deferred that is
+                            // given back here or not made on the way to
+                            // this block (nat_ir.fd ng_dbg_sw_to): the
+                            // CIE's rule again (DW_CFA_restore reg)
+                            frame.push(0xC0 | (code & 63));
+                        } else {
+                            frame.push(0x80 | (code & 63));
+                            nat_put_uleb(&mut frame, code >> 8);
+                            // DW_CFA_offset reg, n
+                            saved.push(code & 63);
+                        }
+                    }
+                } else if cfi.get(ci) > loc {
+                    loc = nat_fde_epilogue(arch, &mut frame, loc, cfi.get(ci), p2, cfi.get(ci + 2), ends.get(i), &saved);
+                }
+                ci = ci + 3;
+            }
+        }
+        while (frame.len() - at) % 8 != 0 {
+            frame.push(0);
+        }
+        nat_set_u32(&mut frame, at, frame.len() - at - 4);
+        i = i + 1;
+    }
+    return NatDwarf {
+        abbrev: abbrev, info: info, frame: frame, dloc: dloc, dranges: dranges
+    };
+}
+
+/// TG13: nat_elf_debug's sections after the executable `elf` (an image of
+/// `image_len` bytes at `base`): .symtab, .strtab and the DWARF, 8-aligned
+/// after the loaded image, then the section headers (image_writer).
+/// CT6: `dloc`, when not empty, is .debug_loc (the last section).
+/// DB6: `eh`, when not empty, places .eh_frame_hdr and .eh_frame in the
+/// loaded image (nat_elf_eh_frame's [hdr offset, length, address, frame
+/// offset, length, address]); their headers come last.
+fn nat_elf_debug_sections(arch: i64, elf: Vec<i64>, image_len: i64, base: i64, symtab: Vec<i64>, strtab: Vec<i64>, abbrev: Vec<i64>, info: Vec<i64>, frame: Vec<i64>, file: str, lrows: Vec<i64>, dloc: Vec<i64>, dranges: Vec<i64>, eh: Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = elf;
+    // BG234: an image nat_elf_img maps as two PT_LOADs (TG14: the code R+X,
+    // the data RW from g_nat_elf_data_off, the same test as there) gets a
+    // section per segment: .text (ALLOC | EXECINSTR) over the code, .data
+    // (WRITE | ALLOC) over the data. One .text flagged WAX over the whole
+    // image mapped to no segment (readelf -l) and objdump -d took the data
+    // for code. Without the split, .text is the one RWX segment as before.
+    var dsplit: i64 = g_nat_elf_data_off;
+    if dsplit <= 0 || dsplit >= image_len || ((0x1000 + dsplit) & (nat_elf_page(arch) - 1)) != 0 {
+        dsplit = 0 - 1;
+    }
+    // .data is section 2 when there is one: the later sections move up one
+    var sh_after: i64 = 0;
+    if dsplit > 0 {
+        sh_after = 1;
+    }
+    var shnames: Vec<str> = Vec::new();
+    shnames.push("");
+    shnames.push(".text");
+    if dsplit > 0 {
+        shnames.push(".data");
+    }
+    shnames.push(".symtab");
+    shnames.push(".strtab");
+    shnames.push(".debug_abbrev");
+    shnames.push(".debug_info");
+    shnames.push(".debug_frame");
+    shnames.push(".shstrtab");
+    shnames.push(".debug_line");
+    if dloc.len() > 0 {
+        shnames.push(".debug_loc");
+    }
+    if dranges.len() > 0 {
+        shnames.push(".debug_ranges");
+    }
+    var has_eh: bool = eh.len() >= 6;
+    if has_eh {
+        shnames.push(".eh_frame_hdr");
+        shnames.push(".eh_frame");
+    }
+    // TG13: a dynamically linked image (CI2) names its PT_INTERP and
+    // PT_DYNAMIC as .interp and .dynamic too: with section headers and no
+    // SHT_DYNAMIC one, readelf says "no .dynamic section in the dynamic
+    // segment" (the loader reads only the segments). .dynamic's sh_link is
+    // the string table DT_STRTAB / DT_STRSZ give (.dynstr); without them
+    // (never in an image ng_gen_ldyn made) .strtab, so it is a string table
+    var has_dyn: bool = g_nat_ldyn_dyn >= 0 && g_nat_ldyn_interp >= 0 && g_nat_ldyn_dyn + g_nat_ldyn_dyn_len <= image_len && g_nat_ldyn_interp + g_nat_ldyn_interp_len <= image_len;
+    var dstr_off: i64 = 0 - 1;
+    var dstr_len: i64 = 0;
+    if has_dyn {
+        var dstr_addr: i64 = nat_elf_dyn_value(&out, 5);
+        dstr_len = nat_elf_dyn_value(&out, 10);
+        if dstr_addr >= base && dstr_len > 0 && dstr_addr - base + dstr_len <= image_len {
+            dstr_off = dstr_addr - base;
+        }
+        shnames.push(".interp");
+        if dstr_off >= 0 {
+            shnames.push(".dynstr");
+        }
+        shnames.push(".dynamic");
+    }
+    // XT44/XT54/XT64: the identification note nat_elf_img put in the header
+    // page, as an SHT_NOTE section too (readelf -n reads a file's notes from
+    // its sections when it has any); last, so no index above moves
+    var note_len: i64 = nat_elf_note().len();
+    if note_len > 0 {
+        shnames.push(nat_elf_note_section());
+    }
+    var fname: str = file;
+    if fname == "" {
+        fname = "fides";
+    }
+    var parts: Vec<Vec<i64>> = Vec::new();
+    parts.push(symtab);
+    parts.push(strtab);
+    parts.push(abbrev);
+    parts.push(info);
+    parts.push(frame);
+    parts.push(img_elf_shstrtab(&shnames));
+    parts.push(nat_debug_line(fname, lrows));
+    var next_part: i64 = 7;
+    if dloc.len() > 0 {
+        parts.push(dloc);
+        next_part = 8;
+    }
+    var ranges_part: i64 = -1;
+    if dranges.len() > 0 {
+        ranges_part = next_part;
+        parts.push(dranges);
+    }
+    var offs: Vec<i64> = img_place_parts(&mut out, &parts, 8);
+    var secs: Vec<ImgSec> = Vec::new();
+    secs.push(img_sec("", 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    if dsplit > 0 {
+        // PROGBITS, ALLOC | EXECINSTR: the code segment's image bytes;
+        // PROGBITS, WRITE | ALLOC: the data segment's (BG234)
+        secs.push(img_sec(".text", 1, 6, base, 0x1000, dsplit, 0, 0, 16, 0));
+        secs.push(img_sec(".data", 1, 3, base + dsplit, 0x1000 + dsplit, image_len - dsplit, 0, 0, 16, 0));
+    } else {
+        secs.push(img_sec(".text", 1, 7, base, 0x1000, image_len, 0, 0, 16, 0));
+        // PROGBITS, WRITE | ALLOC | EXECINSTR: the loaded image
+    }
+    secs.push(img_sec(".symtab", 2, 0, 0, offs.get(0), parts.get(0).len(), 3 + sh_after, 1, 8, 24));
+    // SYMTAB, names in .strtab (3, or 4 after .data), every symbol global
+    // (sh_info 1)
+    secs.push(img_sec(".strtab", 3, 0, 0, offs.get(1), parts.get(1).len(), 0, 0, 1, 0));
+    secs.push(img_sec(".debug_abbrev", 1, 0, 0, offs.get(2), parts.get(2).len(), 0, 0, 1, 0));
+    secs.push(img_sec(".debug_info", 1, 0, 0, offs.get(3), parts.get(3).len(), 0, 0, 1, 0));
+    secs.push(img_sec(".debug_frame", 1, 0, 0, offs.get(4), parts.get(4).len(), 0, 0, 8, 0));
+    secs.push(img_sec(".shstrtab", 3, 0, 0, offs.get(5), parts.get(5).len(), 0, 0, 1, 0));
+    secs.push(img_sec(".debug_line", 1, 0, 0, offs.get(6), parts.get(6).len(), 0, 0, 1, 0));
+    if dloc.len() > 0 {
+        secs.push(img_sec(".debug_loc", 1, 0, 0, offs.get(7), parts.get(7).len(), 0, 0, 1, 0));
+    }
+    if ranges_part >= 0 {
+        secs.push(img_sec(".debug_ranges", 1, 0, 0, offs.get(ranges_part), parts.get(ranges_part).len(), 0, 0, 1, 0));
+    }
+    if has_eh {
+        // DB6: PROGBITS, ALLOC: inside the image's last PT_LOAD
+        secs.push(img_sec(".eh_frame_hdr", 1, 2, eh.get(2), eh.get(0), eh.get(1), 0, 0, 4, 0));
+        secs.push(img_sec(".eh_frame", 1, 2, eh.get(5), eh.get(3), eh.get(4), 0, 0, 8, 0));
+    }
+    if has_dyn {
+        // PROGBITS, ALLOC; DYNAMIC, WRITE | ALLOC, 16-byte entries: the
+        // bytes of PT_INTERP and PT_DYNAMIC (file offset 0x1000 + image
+        // offset, as nat_elf_img's program headers say)
+        secs.push(img_sec(".interp", 1, 2, base + g_nat_ldyn_interp, 0x1000 + g_nat_ldyn_interp, g_nat_ldyn_interp_len, 0, 0, 1, 0));
+        var dlink: i64 = 3 + sh_after;
+        if dstr_off >= 0 {
+            // STRTAB, ALLOC
+            dlink = secs.len();
+            secs.push(img_sec(".dynstr", 3, 2, base + dstr_off, 0x1000 + dstr_off, dstr_len, 0, 0, 1, 0));
+        }
+        secs.push(img_sec(".dynamic", 6, 3, base + g_nat_ldyn_dyn, 0x1000 + g_nat_ldyn_dyn, g_nat_ldyn_dyn_len, dlink, 0, 8, 16));
+    }
+    if note_len > 0 {
+        // NOTE, ALLOC, 4-aligned: inside the first PT_LOAD (the header page)
+        secs.push(img_sec(nat_elf_note_section(), 7, 2, base - 0x1000 + NAT_ELF_NOTE_AT, NAT_ELF_NOTE_AT, note_len, 0, 0, 4, 0));
+    }
+    img_elf_sections(&mut out, &secs);
+    return out;
+}
+
+/// TG13: the value of the first entry tagged `tag` in the dynamic section
+/// of the executable `elf` (nat_elf's PT_DYNAMIC: file offset 0x1000 +
+/// g_nat_ldyn_dyn), or -1 (none before DT_NULL).
+fn nat_elf_dyn_value(elf: &Vec<i64>, tag: i64) -> i64 {
+    var at: i64 = 0x1000 + g_nat_ldyn_dyn;
+    var end: i64 = at + g_nat_ldyn_dyn_len;
+    while at + 16 <= end && at + 16 <= elf.len() {
+        // the words' high halves are 0 for every tag and address we read
+        var t: i64 = nat_le32_at(elf, at);
+        var th: i64 = nat_le32_at(elf, at + 4);
+        if t == 0 && th == 0 {
+            return 0 - 1;
+        }
+        if t == tag && th == 0 {
+            if nat_le32_at(elf, at + 12) != 0 {
+                return 0 - 1;
+            }
+            return nat_le32_at(elf, at + 8);
+        }
+        at = at + 16;
+    }
+    return 0 - 1;
+}
+
+/// DB6: false when `FID_NAT_OFF` names `ehframe` (the image as before:
+/// no .eh_frame, no PT_GNU_EH_FRAME).
+pub fn nat_eh_frame_on() -> bool {
+    var off: str = "";
+    match env_var("FID_NAT_OFF") {
+        Option::Some(v) => {
+            off = v;
+        }
+        Option::None => {
+        }
+    }
+    if str_len(off) == 0 {
+        return true;
+    }
+    return !str_contains("," + off + ",", ",ehframe,");
+}
+
+/// DB6: the number of FDEs of nat_dwarf_build's .debug_frame `frame` (a
+/// CIE at 0, then the FDEs).
+fn nat_frame_fde_count(frame: &Vec<i64>) -> i64 {
+    if frame.len() < 8 {
+        return 0;
+    }
+    var q: i64 = 4 + nat_elf_rd(frame, 0, 4);
+    var n: i64 = 0;
+    var going: bool = true;
+    while going && q + 24 <= frame.len() {
+        var flen: i64 = nat_elf_rd(frame, q, 4);
+        if flen < 20 || q + 4 + flen > frame.len() {
+            going = false;
+        } else {
+            n = n + 1;
+            q = q + 4 + flen;
+        }
+    }
+    return n;
+}
+
+/// DB6: .eh_frame from nat_dwarf_build's .debug_frame `frame` (a version 1
+/// CIE with no augmentation at 0, then FDEs [length, CIE 0, start (8
+/// bytes), length (8), rules]), placed at address `eh_addr`: the CIE with
+/// augmentation "zR" and FDE addresses pc-relative in 4 bytes
+/// (DW_EH_PE_pcrel | sdata4), each FDE with the same rules, entries
+/// 8-aligned with DW_CFA_nop, then a zero terminator. `fdes` gets [start
+/// address, offset in .eh_frame] for each FDE. Empty when `frame` is not
+/// that shape.
+pub fn nat_eh_frame(frame: &Vec<i64>, eh_addr: i64, fdes: &mut Vec<i64>) -> Vec<i64> {
+    var eh: Vec<i64> = Vec::new();
+    fdes.clear();
+    if frame.len() < 16 {
+        return eh;
+    }
+    var cend: i64 = 4 + nat_elf_rd(frame, 0, 4);
+    if cend > frame.len() || nat_elf_rd(frame, 4, 4) != 4294967295 || frame.get(8) != 1 {
+        return eh;
+    }
+    // the augmentation string, the code and data alignment, the return
+    // address column (one byte in version 1), the initial rules
+    var p: i64 = 9;
+    while p < cend && frame.get(p) != 0 {
+        p = p + 1;
+    }
+    p = p + 1;
+    var align_at: i64 = p;
+    while p < cend && (frame.get(p) & 128) != 0 {
+        p = p + 1;
+    }
+    p = p + 1;
+    while p < cend && (frame.get(p) & 128) != 0 {
+        p = p + 1;
+    }
+    p = p + 1;
+    if p >= cend {
+        return eh;
+    }
+    var align_end: i64 = p;
+    var ra: i64 = frame.get(p);
+    p = p + 1;
+    nat_put_u32(&mut eh, 0);
+    // length, set below
+    nat_put_u32(&mut eh, 0);
+    // CIE id 0 (.eh_frame's)
+    eh.push(1);
+    eh.push(0x7A);
+    eh.push(0x52);
+    eh.push(0);
+    // version 1, augmentation "zR"
+    img_append_range(&mut eh, frame, align_at, align_end);
+    nat_put_uleb(&mut eh, ra);
+    eh.push(1);
+    // augmentation data: 1 byte, the FDE address encoding
+    eh.push(0x1B);
+    // DW_EH_PE_pcrel | DW_EH_PE_sdata4
+    img_append_range(&mut eh, frame, p, cend);
+    while eh.len() % 8 != 0 {
+        eh.push(0);
+    }
+    nat_set_u32(&mut eh, 0, eh.len() - 4);
+    var q: i64 = cend;
+    var going: bool = true;
+    while going && q + 24 <= frame.len() {
+        var flen: i64 = nat_elf_rd(frame, q, 4);
+        if flen < 20 || q + 4 + flen > frame.len() {
+            going = false;
+        } else {
+            var start: i64 = nat_elf_rd(frame, q + 8, 8);
+            var range: i64 = nat_elf_rd(frame, q + 16, 8);
+            var at: i64 = eh.len();
+            nat_put_u32(&mut eh, 0);
+            // length, set below
+            nat_put_u32(&mut eh, at + 4);
+            // CIE pointer: back from this field to the CIE at 0
+            nat_put_u32(&mut eh, start - (eh_addr + at + 8));
+            // pc_begin, from this field
+            nat_put_u32(&mut eh, range);
+            eh.push(0);
+            // no augmentation data
+            img_append_range(&mut eh, frame, q + 24, q + 4 + flen);
+            while eh.len() % 8 != 0 {
+                eh.push(0);
+            }
+            nat_set_u32(&mut eh, at, eh.len() - at - 4);
+            fdes.push(start);
+            fdes.push(at);
+            q = q + 4 + flen;
+        }
+    }
+    nat_put_u32(&mut eh, 0);
+    // the terminator
+    return eh;
+}
+
+/// DB6: .eh_frame_hdr at address `hdr_addr` for the .eh_frame at
+/// `eh_addr` whose FDEs nat_eh_frame listed in `fdes` ([start, offset]):
+/// version 1, .eh_frame's address pc-relative, the FDE count, and the
+/// binary search table [start, FDE address] relative to the header,
+/// sorted by start (one entry per start).
+pub fn nat_eh_frame_hdr(hdr_addr: i64, eh_addr: i64, fdes: &Vec<i64>) -> Vec<i64> {
+    var n: i64 = fdes.len() / 2;
+    // the FDEs in order of their start (a merge sort of their indexes)
+    var ord: Vec<i64> = Vec::new();
+    var tmp: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        ord.push(i);
+        tmp.push(0);
+        i = i + 1;
+    }
+    var width: i64 = 1;
+    while width < n {
+        var lo: i64 = 0;
+        while lo < n {
+            var mid: i64 = lo + width;
+            if mid > n {
+                mid = n;
+            }
+            var hi: i64 = lo + 2 * width;
+            if hi > n {
+                hi = n;
+            }
+            var a: i64 = lo;
+            var b: i64 = mid;
+            var o: i64 = lo;
+            while o < hi {
+                var take_a: bool = false;
+                if a < mid && b < hi {
+                    take_a = fdes.get(2 * ord.get(a)) <= fdes.get(2 * ord.get(b));
+                } else {
+                    take_a = a < mid;
+                }
+                if take_a {
+                    tmp.set(o, ord.get(a));
+                    a = a + 1;
+                } else {
+                    tmp.set(o, ord.get(b));
+                    b = b + 1;
+                }
+                o = o + 1;
+            }
+            lo = hi;
+        }
+        i = 0;
+        while i < n {
+            ord.set(i, tmp.get(i));
+            i = i + 1;
+        }
+        width = width * 2;
+    }
+    var table: Vec<i64> = Vec::new();
+    var count: i64 = 0;
+    var last: i64 = 0;
+    i = 0;
+    while i < n {
+        var f: i64 = ord.get(i);
+        var st: i64 = fdes.get(2 * f);
+        if count == 0 || st != last {
+            nat_put_u32(&mut table, st - hdr_addr);
+            nat_put_u32(&mut table, eh_addr + fdes.get(2 * f + 1) - hdr_addr);
+            count = count + 1;
+            last = st;
+        }
+        i = i + 1;
+    }
+    var h: Vec<i64> = Vec::new();
+    h.push(1);
+    // version
+    h.push(0x1B);
+    // eh_frame_ptr: pcrel sdata4
+    h.push(0x03);
+    // fde_count: udata4
+    h.push(0x3B);
+    // the table: datarel sdata4
+    nat_put_u32(&mut h, eh_addr - (hdr_addr + 4));
+    nat_put_u32(&mut h, count);
+    img_append(&mut h, &table);
+    return h;
+}
+
+/// DB6: the executable `elf` (nat_elf's: the image of `image_len` bytes at
+/// file offset 0x1000, ending the file) with .eh_frame_hdr and .eh_frame
+/// (from the .debug_frame `frame`) after the image, 8-aligned: the PT_LOAD
+/// that ends at the image's end (the data, or the one RWX segment) grows
+/// over them, so they are mapped at addresses that keep their file
+/// offsets' distance, and a PT_GNU_EH_FRAME names the header for
+/// unwinders (libgcc, libunwind, perf, gdb). `eh` gets [hdr offset,
+/// length, address, .eh_frame offset, length, address]. Unchanged (and
+/// `eh` empty) when the program headers leave no room or no PT_LOAD ends
+/// at the image's end.
+pub fn nat_elf_eh_frame(elf: Vec<i64>, image_len: i64, frame: &Vec<i64>, eh: &mut Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = elf;
+    eh.clear();
+    var fend: i64 = 0x1000 + image_len;
+    var nf: i64 = nat_frame_fde_count(frame);
+    if out.len() != fend || nf == 0 {
+        return out;
+    }
+    var phoff: i64 = nat_elf_rd(&out, 0x20, 8);
+    var phnum: i64 = nat_elf_rd(&out, 0x38, 2);
+    if phoff < 64 || phoff + 56 * (phnum + 1) > 0x1000 {
+        return out;
+    }
+    // the PT_LOAD whose file bytes end where the image does
+    var li: i64 = 0 - 1;
+    var i: i64 = 0;
+    while i < phnum {
+        var at: i64 = phoff + 56 * i;
+        if nat_elf_rd(&out, at, 4) == 1 && nat_elf_rd(&out, at + 8, 8) + nat_elf_rd(&out, at + 32, 8) == fend && nat_elf_rd(&out, at + 32, 8) == nat_elf_rd(&out, at + 40, 8) {
+            li = at;
+        }
+        i = i + 1;
+    }
+    // (the room for one more program header must be the padding)
+    var slot: i64 = phoff + 56 * phnum;
+    i = slot;
+    while i < slot + 56 {
+        if out.get(i) != 0 {
+            return out;
+        }
+        i = i + 1;
+    }
+    if li < 0 {
+        return out;
+    }
+    var seg_off: i64 = nat_elf_rd(&out, li + 8, 8);
+    var seg_addr: i64 = nat_elf_rd(&out, li + 16, 8);
+    var hoff: i64 = (fend + 7) / 8 * 8;
+    var hdr_addr: i64 = seg_addr + (hoff - seg_off);
+    var hlen: i64 = 12 + 8 * nf;
+    var eoff: i64 = hoff + (hlen + 7) / 8 * 8;
+    var eh_addr: i64 = seg_addr + (eoff - seg_off);
+    var fdes: Vec<i64> = Vec::new();
+    var ehf: Vec<i64> = nat_eh_frame(frame, eh_addr, &mut fdes);
+    if ehf.len() == 0 {
+        return out;
+    }
+    var hdr: Vec<i64> = nat_eh_frame_hdr(hdr_addr, eh_addr, &fdes);
+    img_pad_to(&mut out, hoff);
+    img_append(&mut out, &hdr);
+    img_pad_to(&mut out, eoff);
+    img_append(&mut out, &ehf);
+    var grow: i64 = out.len() - fend;
+    nat_set_u64(&mut out, li + 32, nat_elf_rd(&out, li + 32, 8) + grow);
+    nat_set_u64(&mut out, li + 40, nat_elf_rd(&out, li + 40, 8) + grow);
+    // PT_GNU_EH_FRAME, read-only, 4-aligned
+    nat_set_u32(&mut out, slot, 0x6474E550);
+    nat_set_u32(&mut out, slot + 4, 4);
+    nat_set_u64(&mut out, slot + 8, hoff);
+    nat_set_u64(&mut out, slot + 16, hdr_addr);
+    nat_set_u64(&mut out, slot + 24, hdr_addr);
+    nat_set_u64(&mut out, slot + 32, hdr.len());
+    nat_set_u64(&mut out, slot + 40, hdr.len());
+    nat_set_u64(&mut out, slot + 48, 4);
+    nat_set_u16(&mut out, 0x38, phnum + 1);
+    // TG14: a PT_PHDR (nat_elf_img, first) covers every program header
+    if nat_elf_rd(&out, phoff, 4) == 6 {
+        nat_set_u64(&mut out, phoff + 32, 56 * (phnum + 1));
+        nat_set_u64(&mut out, phoff + 40, 56 * (phnum + 1));
+    }
+    eh.push(hoff);
+    eh.push(hdr.len());
+    eh.push(hdr_addr);
+    eh.push(eoff);
+    eh.push(ehf.len());
+    eh.push(eh_addr);
+    return out;
+}

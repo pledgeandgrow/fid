@@ -1,0 +1,182 @@
+// Tour 1: a command-line tool.
+//
+// `wordfreq` counts the lines, words and bytes of text files and lists the
+// words used most often, like a small `wc` with a frequency table.
+//
+//     fid run examples/tour/01_cli.fd -- --top 3 notes.txt
+//     fid emit examples/tour/01_cli.fd -o wordfreq.exe
+//     wordfreq --top 3 --ignore-case notes.txt other.txt
+//
+// Given no file, it runs a demo on a text built into the program, so the
+// output below is always the same (scripts/tour-check.sh compares it).
+//
+// What it shows: `use` of stdlib modules (args, file), functions, structs,
+// `while` and `for` loops, Vec and HashMap, strings, and an exit code.
+//
+// Expected output:
+// == demo text (no file given) ==
+// lines: 6  words: 39  bytes: 211
+// top 5 words:
+//    3  Fides
+//    3  the
+//    2  a
+//    2  and
+//    2  is
+// == the same text, --top 2 --ignore-case ==
+//    4  the
+//    3  a
+
+use args;   // args_all, args_flag_in, args_int_in, args_positionals_exact_in
+use file;   // file_exists, file_read
+
+// The text the demo counts. A `\n` in a string literal is a newline.
+const DEMO: str = "The Fides compiler is written in Fides.\nA program is checked, then built.\nthe checker reads the program once\nand the backends write a native file.\nFides runs on three systems\nand a small fid binary does it all.\n";
+
+// Counts for one text: a struct groups named fields.
+struct Counts {
+    lines: i64,
+    words: i64,
+    bytes: i64,
+}
+
+// True for the bytes that end a word: space, tab, newline, carriage return
+// and the punctuation the demo uses. Characters are bytes (`i64`) here.
+fn is_separator(b: i64) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 46 || b == 44 || b == 59 || b == 58;
+}
+
+// Walks the text once, byte by byte. Every word goes into `freq`, a map
+// from word to count; `&mut` lets the function change the caller's map.
+fn count_text(text: str, ignore_case: bool, freq: &mut HashMap<str, i64>) -> Counts {
+    var c: Counts = Counts { lines: 0, words: 0, bytes: str_len(text) };
+    var start: i64 = 0 - 1;          // where the current word began, -1: none
+    var i: i64 = 0;
+    while i <= c.bytes {
+        // one step past the end acts as a separator, closing the last word
+        var b: i64 = 32;
+        if i < c.bytes {
+            b = str_byte_at(text, i);
+        }
+        if b == 10 {
+            c.lines = c.lines + 1;
+        }
+        if is_separator(b) {
+            if start >= 0 {
+                var word: str = str_slice(text, start, i);
+                if ignore_case {
+                    word = str_to_lower(word);
+                }
+                freq.insert(word, freq.get_or(word, 0) + 1);
+                c.words = c.words + 1;
+                start = 0 - 1;
+            }
+        } else if start < 0 {
+            start = i;
+        }
+        i = i + 1;
+    }
+    return c;
+}
+
+// The `n` most frequent words, most frequent first; equal counts in
+// alphabetical order. `keys()` already gives the words sorted, so a stable
+// insertion by count keeps that order among equals.
+fn top_words(freq: HashMap<str, i64>, n: i64) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    for word in freq.keys() {
+        var at: i64 = out.len();
+        while at > 0 && freq.get_or(out.get(at - 1), 0) < freq.get_or(word, 0) {
+            at = at - 1;
+        }
+        out.insert(at, word);
+    }
+    out.truncate(n);
+    return out;
+}
+
+// Right-aligns a number in a field of `width` characters.
+fn pad_left(n: i64, width: i64) -> str {
+    var s: str = int_to_str(n);
+    while str_len(s) < width {
+        s = " " + s;
+    }
+    return s;
+}
+
+// Prints the counts and the frequency table.
+fn report(c: Counts, freq: HashMap<str, i64>, top: i64) {
+    println("lines: " + int_to_str(c.lines) + "  words: " + int_to_str(c.words) + "  bytes: " + int_to_str(c.bytes));
+    if top <= 0 {
+        return;
+    }
+    println("top " + int_to_str(top) + " words:");
+    for word in top_words(freq, top) {
+        println(pad_left(freq.get_or(word, 0), 4) + "  " + word);
+    }
+}
+
+fn usage() {
+    println("usage: wordfreq [--top N] [-i|--ignore-case] [FILE...]");
+    println("  counts lines, words and bytes, then lists the N most used words");
+    println("  (default 5); with no FILE it runs a demo on a built-in text");
+}
+
+// Runs the tool on one argument list. `av` is what the command line gave:
+// av[0] is the program, then options and file names. Returns the exit code.
+fn run(av: Vec<str>) -> i64 {
+    if args_flag_in(av, "-h", "--help") {
+        usage();
+        return 0;
+    }
+    val top: i64 = args_int_in(av, "-n", "--top", 5);
+    val ignore_case: bool = args_flag_in(av, "-i", "--ignore-case");
+    // the file names: everything that is not a flag or an option's value
+    val files: Vec<str> = args_positionals_exact_in(av, "-i,--ignore-case,-h,--help", "-n,--top");
+
+    var freq: HashMap<str, i64> = HashMap::new();
+    if files.len() == 0 {
+        report(count_text(DEMO, ignore_case, &mut freq), freq, top);
+        return 0;
+    }
+    var total: Counts = Counts { lines: 0, words: 0, bytes: 0 };
+    for path in files {
+        if !file_exists(path) {
+            println("wordfreq: no such file: " + path);
+            return 1;
+        }
+        val c: Counts = count_text(file_read(path), ignore_case, &mut freq);
+        total.lines = total.lines + c.lines;
+        total.words = total.words + c.words;
+        total.bytes = total.bytes + c.bytes;
+    }
+    report(total, freq, top);
+    return 0;
+}
+
+// The demo's second run: the same text with a scripted argument list,
+// the way a user would type `wordfreq --top 2 --ignore-case`.
+fn demo_options() {
+    var av: Vec<str> = Vec::new();
+    av.push("wordfreq");
+    av.push("--top");
+    av.push("2");
+    av.push("--ignore-case");
+    var freq: HashMap<str, i64> = HashMap::new();
+    count_text(DEMO, args_flag_in(av, "-i", "--ignore-case"), &mut freq);
+    for word in top_words(freq, args_int_in(av, "-n", "--top", 5)) {
+        println(pad_left(freq.get_or(word, 0), 4) + "  " + word);
+    }
+}
+
+// `main` returns the process's exit code.
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    if av.len() > 1 {
+        return run(av);
+    }
+    println("== demo text (no file given) ==");
+    run(av);
+    println("== the same text, --top 2 --ignore-case ==");
+    demo_options();
+    return 0;
+}

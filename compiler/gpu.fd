@@ -20,9 +20,20 @@
 // Input: the IR module (compiler/ir.fd) from `fid gpu <file> --target
 // spirv|ptx` (main.fd cmd_gpu, no optimizer). Nov 16 (llvm-roadmap MI18):
 // read from the IR, no longer from PIR's L3, so `fid gpu` does not keep
-// pir.fd on a build path. Integer kernels only: see SpirVCodeGen and
-// PtxCodeGen below for what is translated. scripts/spirv-check.py checks
-// the structure of a written .spv.
+// pir.fd on a build path. See SpirVCodeGen and PtxCodeGen below for what
+// is translated. scripts/spirv-check.py checks the structure of a written
+// .spv; tests/tooling/gpu-spirv-val-check.sh runs spirv-val on it.
+//
+// Dec 4 (AI87): integers, f32 and f64 (arithmetic, comparisons, casts,
+// constants) and buffers: a kernel parameter whose value, offset by integer
+// arithmetic, is the address of a load or store is a buffer (SPIR-V: a
+// Uniform BufferBlock with a runtime array at descriptor set 0, binding =
+// its number among the buffers; PTX: a global pointer). The other
+// parameters are read from one more BufferBlock at the next binding, one
+// 8-byte slot each (an i64, f32 or f64), in the order of the parameters.
+// Dec 4 (FC127): SPIR-V control flow is structured (gpu_cfg_structure):
+// OpLoopMerge in a loop header of our own, OpSelectionMerge before each
+// two-way branch that is not a break or continue.
 
 module compiler::gpu;
 use core;
@@ -74,6 +85,9 @@ const SPV_CAPABILITY: i64 = 17;
 const SPV_TYPE_VOID: i64 = 19;
 const SPV_TYPE_BOOL: i64 = 20;
 const SPV_TYPE_INT: i64 = 21;
+const SPV_TYPE_FLOAT: i64 = 22;
+const SPV_TYPE_RUNTIME_ARRAY: i64 = 29;
+const SPV_TYPE_STRUCT: i64 = 30;
 const SPV_TYPE_POINTER: i64 = 32;
 const SPV_TYPE_FUNCTION: i64 = 33;
 const SPV_CONSTANT: i64 = 43;
@@ -82,12 +96,25 @@ const SPV_FUNCTION_END: i64 = 56;
 const SPV_VARIABLE: i64 = 59;
 const SPV_LOAD: i64 = 61;
 const SPV_STORE: i64 = 62;
+const SPV_ACCESS_CHAIN: i64 = 65;
+const SPV_DECORATE: i64 = 71;
+const SPV_MEMBER_DECORATE: i64 = 72;
+const SPV_CONVERT_F_TO_S: i64 = 110;
+const SPV_CONVERT_S_TO_F: i64 = 111;
+const SPV_S_CONVERT: i64 = 114;
+const SPV_F_CONVERT: i64 = 115;
 const SPV_S_NEGATE: i64 = 126;
+const SPV_F_NEGATE: i64 = 127;
 const SPV_IADD: i64 = 128;
+const SPV_FADD: i64 = 129;
 const SPV_ISUB: i64 = 130;
+const SPV_FSUB: i64 = 131;
 const SPV_IMUL: i64 = 132;
+const SPV_FMUL: i64 = 133;
 const SPV_SDIV: i64 = 135;
+const SPV_FDIV: i64 = 136;
 const SPV_SREM: i64 = 138;
+const SPV_FREM: i64 = 140;
 const SPV_SELECT: i64 = 169;
 const SPV_IEQUAL: i64 = 170;
 const SPV_INOT_EQUAL: i64 = 171;
@@ -95,12 +122,20 @@ const SPV_SGREATER: i64 = 173;
 const SPV_SGREATER_EQ: i64 = 175;
 const SPV_SLESS: i64 = 177;
 const SPV_SLESS_EQ: i64 = 179;
+const SPV_FORD_EQUAL: i64 = 180;
+const SPV_FUNORD_NOT_EQUAL: i64 = 183;
+const SPV_FORD_LESS: i64 = 184;
+const SPV_FORD_GREATER: i64 = 186;
+const SPV_FORD_LESS_EQ: i64 = 188;
+const SPV_FORD_GREATER_EQ: i64 = 190;
 const SPV_SHR_ARITH: i64 = 195;
 const SPV_SHL: i64 = 196;
 const SPV_BIT_OR: i64 = 197;
 const SPV_BIT_XOR: i64 = 198;
 const SPV_BIT_AND: i64 = 199;
 const SPV_NOT: i64 = 200;
+const SPV_LOOP_MERGE: i64 = 246;
+const SPV_SELECTION_MERGE: i64 = 247;
 const SPV_LABEL: i64 = 248;
 const SPV_BRANCH: i64 = 249;
 const SPV_BRANCH_COND: i64 = 250;
@@ -108,12 +143,19 @@ const SPV_RETURN: i64 = 253;
 const SPV_UNREACHABLE: i64 = 255;
 // Operand values
 const SPV_CAP_SHADER: i64 = 1;
+const SPV_CAP_FLOAT64: i64 = 10;
 const SPV_CAP_INT64: i64 = 11;
 const SPV_EXEC_GLCOMPUTE: i64 = 5;
 const SPV_ADDR_LOGICAL: i64 = 0;
 const SPV_MEM_GLSL450: i64 = 1;
 const SPV_MODE_LOCAL_SIZE: i64 = 17;
+const SPV_SC_UNIFORM: i64 = 2;
 const SPV_SC_FUNCTION: i64 = 7;
+const SPV_DEC_BUFFER_BLOCK: i64 = 3;
+const SPV_DEC_ARRAY_STRIDE: i64 = 6;
+const SPV_DEC_BINDING: i64 = 33;
+const SPV_DEC_DESCRIPTOR_SET: i64 = 34;
+const SPV_DEC_OFFSET: i64 = 35;
 
 // --- Reading the IR (both generators) ---
 
@@ -133,35 +175,57 @@ pub fn gpu_untranslated() -> i64 {
     return g_gpu_untranslated;
 }
 
-/// FC126: does the kernel (gpu_kernel_index) call a function? `fid gpu`
+/// The functions to write: every @kernel function, else `main`.
+fn gpu_kernel_indices(module: &IrModule) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var main_idx: i64 = -1;
+    var i: i64 = 0;
+    while i < module.functions.len() {
+        var f: IrFunction = module.functions.get(i).func;
+        if f.is_kernel {
+            out.push(i);
+        }
+        if module.functions.get(i).name == "main" && main_idx < 0 {
+            main_idx = i;
+        }
+        i = i + 1;
+    }
+    if out.len() == 0 && main_idx >= 0 {
+        out.push(main_idx);
+    }
+    return out;
+}
+
+/// FC126: does a kernel (gpu_kernel_indices) call a function? `fid gpu`
 /// inlines first then (main.fd cmd_gpu).
 pub fn gpu_kernel_has_call(module: &IrModule) -> bool {
-    val ki: i64 = gpu_kernel_index(module);
-    if ki < 0 {
-        return false;
-    }
-    var f: IrFunction = module.functions.get(ki).func;
-    var b: i64 = 0;
-    while b < f.blocks.len() {
-        var ids: Vec<i64> = f.blocks.get(b).instructions;
-        var k: i64 = 0;
-        while k < ids.len() {
-            match IrFunction_get_inst(&f, ids.get(k)) {
-                OptInst::Some(inst) => {
-                    match inst {
-                        Inst::Call(_, _, _, _) => {
-                            return true;
-                        }
-                        _ => {
+    var kis: Vec<i64> = gpu_kernel_indices(module);
+    var ki: i64 = 0;
+    while ki < kis.len() {
+        var f: IrFunction = module.functions.get(kis.get(ki)).func;
+        var b: i64 = 0;
+        while b < f.blocks.len() {
+            var ids: Vec<i64> = f.blocks.get(b).instructions;
+            var k: i64 = 0;
+            while k < ids.len() {
+                match IrFunction_get_inst(&f, ids.get(k)) {
+                    OptInst::Some(inst) => {
+                        match inst {
+                            Inst::Call(_, _, _, _) => {
+                                return true;
+                            }
+                            _ => {
+                            }
                         }
                     }
+                    OptInst::None => {
+                    }
                 }
-                OptInst::None => {
-                }
+                k = k + 1;
             }
-            k = k + 1;
+            b = b + 1;
         }
-        b = b + 1;
+        ki = ki + 1;
     }
     return false;
 }
@@ -232,23 +296,6 @@ fn gpu_dead(id: i64, inst: Inst) -> bool {
         }
     }
     return false;
-}
-
-/// The kernel to write: the first @kernel function, else `main`, else -1.
-fn gpu_kernel_index(module: &IrModule) -> i64 {
-    var main_idx: i64 = -1;
-    var i: i64 = 0;
-    while i < module.functions.len() {
-        var f: IrFunction = module.functions.get(i).func;
-        if f.is_kernel {
-            return i;
-        }
-        if module.functions.get(i).name == "main" && main_idx < 0 {
-            main_idx = i;
-        }
-        i = i + 1;
-    }
-    return main_idx;
 }
 
 /// The type of value `id` of `f`: a parameter's from f.params (it has no
@@ -324,6 +371,79 @@ fn gpu_has_result(inst: Inst) -> bool {
     return true;
 }
 
+// --- Value kinds (AI87) ---
+//
+// A value is kept as an i64 (integers, bools, and addresses: an address
+// into a buffer is its byte offset in SPIR-V), an f32 or an f64.
+// GPU_K_I32 is only the element of a buffer.
+const GPU_K_INT: i64 = 0;
+const GPU_K_F32: i64 = 1;
+const GPU_K_F64: i64 = 2;
+const GPU_K_I32: i64 = 3;
+
+// value id -> its kind, for the function being written
+var g_gpu_kind: Vec<i64> = Vec::new();
+
+fn gpu_kind_of(t: IrType) -> i64 {
+    match t {
+        IrType::F32 => {
+            return GPU_K_F32;
+        }
+        IrType::F64 => {
+            return GPU_K_F64;
+        }
+        _ => {
+        }
+    }
+    return GPU_K_INT;
+}
+
+fn gpu_kind_is_float(k: i64) -> bool {
+    return k == GPU_K_F32 || k == GPU_K_F64;
+}
+
+/// The bytes of a buffer element of kind `k`.
+fn gpu_kind_size(k: i64) -> i64 {
+    if k == GPU_K_F32 || k == GPU_K_I32 {
+        return 4;
+    }
+    return 8;
+}
+
+/// The kind of every value of `f`.
+fn gpu_value_kinds(f: &IrFunction) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var id: i64 = 0;
+    while id <= f.next_value {
+        out.push(gpu_kind_of(gpu_value_ty(f, id)));
+        id = id + 1;
+    }
+    return out;
+}
+
+fn gpu_vkind(id: i64) -> i64 {
+    if id >= 0 && id < g_gpu_kind.len() {
+        return g_gpu_kind.get(id);
+    }
+    return GPU_K_INT;
+}
+
+/// A parameter a kernel takes: a number, a bool, or a pointer to one.
+fn gpu_param_ok(t: IrType) -> bool {
+    if gpu_is_scalar(t) || ir_type_is_float(t) {
+        return true;
+    }
+    match t {
+        IrType::Ptr(inner) => {
+            val it: IrType = box_ir_type_unbox(inner);
+            return gpu_is_scalar(it) || ir_type_is_float(it);
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 /// The parameters a kernel takes: all but `__env` (and a struct-return
 /// pointer, which a kernel has no use for).
 fn gpu_kernel_params(f: &IrFunction) -> Vec<i64> {
@@ -339,7 +459,7 @@ fn gpu_kernel_params(f: &IrFunction) -> Vec<i64> {
     var i: i64 = 0;
     while i < f.params.len() {
         var p: ValueIdType = f.params.get(i);
-        if p.id != env && gpu_is_scalar(p.ty) {
+        if p.id != env && gpu_param_ok(p.ty) {
             out.push(p.id);
         }
         i = i + 1;
@@ -347,7 +467,8 @@ fn gpu_kernel_params(f: &IrFunction) -> Vec<i64> {
     return out;
 }
 
-/// The block order: the entry block first, then the others as they are.
+/// The block order of the PTX and of an unstructured SPIR-V function: the
+/// entry block first, then the others as they are.
 fn gpu_block_order(f: &IrFunction) -> Vec<i64> {
     var out: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -367,13 +488,14 @@ fn gpu_block_order(f: &IrFunction) -> Vec<i64> {
     return out;
 }
 
-/// Values of `f` that are scalar stack slots (an Alloca of an integer or
-/// bool): their loads and stores are translated, as a register each.
-fn gpu_slots(f: &IrFunction) -> Vec<bool> {
-    var out: Vec<bool> = Vec::new();
+/// Values of `f` that are stack slots of a number (an Alloca of an
+/// integer, bool or float): their loads and stores are translated, as a
+/// register each. value id -> the kind it holds, -1 if not a slot.
+fn gpu_slots(f: &IrFunction) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
     var i: i64 = 0;
-    while i < f.next_value {
-        out.push(false);
+    while i <= f.next_value {
+        out.push(-1);
         i = i + 1;
     }
     i = 0;
@@ -381,8 +503,8 @@ fn gpu_slots(f: &IrFunction) -> Vec<bool> {
         var vi: ValueIdInst = f.insts.get(i);
         match vi.inst {
             Inst::Alloca(ty, _) => {
-                if gpu_is_scalar(ty) && vi.id >= 0 && vi.id < out.len() {
-                    out.set(vi.id, true);
+                if (gpu_is_scalar(ty) || ir_type_is_float(ty)) && vi.id >= 0 && vi.id < out.len() {
+                    out.set(vi.id, gpu_kind_of(ty));
                 }
             }
             _ => {
@@ -393,38 +515,1013 @@ fn gpu_slots(f: &IrFunction) -> Vec<bool> {
     return out;
 }
 
-fn gpu_is_slot(slots: &Vec<bool>, id: i64) -> bool {
-    return id >= 0 && id < slots.len() && slots.get(id);
+fn gpu_is_slot(slots: &Vec<i64>, id: i64) -> bool {
+    return id >= 0 && id < slots.len() && slots.get(id) >= 0;
+}
+
+fn gpu_slot_kind(slots: &Vec<i64>, id: i64) -> i64 {
+    if gpu_is_slot(slots, id) {
+        return slots.get(id);
+    }
+    return GPU_K_INT;
+}
+
+fn gpu_fill(n: i64, v: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(v);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn gpu_bools(n: i64) -> Vec<bool> {
+    var out: Vec<bool> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(false);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// v[i], or -1 out of range
+fn gpu_at(v: &Vec<i64>, i: i64) -> i64 {
+    if i >= 0 && i < v.len() {
+        return v.get(i);
+    }
+    return -1;
+}
+
+fn gpu_flag(v: &Vec<bool>, i: i64) -> bool {
+    return i >= 0 && i < v.len() && v.get(i);
+}
+
+// --- Buffers (AI87) ---
+//
+// A buffer is a kernel parameter (a raw pointer, or an integer holding an
+// address) whose value, moved by integer additions, casts and element
+// addresses, is the address of a Load or Store. Such an address is kept
+// as the buffer's number (g_gpu_base) and its byte offset (the value).
+
+// value id -> the buffer it is an address into, -1 none, -2 more than one
+var g_gpu_base: Vec<i64> = Vec::new();
+// buffer number -> its parameter's value id
+var g_gpu_bufs: Vec<i64> = Vec::new();
+// buffer number -> its element kind (GPU_K_*), -1 if never read or written
+var g_gpu_buf_elem: Vec<i64> = Vec::new();
+
+/// The buffer element kind of a load or store of type `t`, -1 if it has
+/// none (narrow integers, bools, pointers, structs).
+fn gpu_elem_kind(t: IrType) -> i64 {
+    match t {
+        IrType::I64 => {
+            return GPU_K_INT;
+        }
+        IrType::U64 => {
+            return GPU_K_INT;
+        }
+        IrType::I32 => {
+            return GPU_K_I32;
+        }
+        IrType::U32 => {
+            return GPU_K_I32;
+        }
+        IrType::F32 => {
+            return GPU_K_F32;
+        }
+        IrType::F64 => {
+            return GPU_K_F64;
+        }
+        _ => {
+        }
+    }
+    return -1;
+}
+
+/// The element kind a Store writes: its type, else its value's kind.
+fn gpu_store_elem(oty: OptIrType, v: i64) -> i64 {
+    match oty {
+        OptIrType::Some(t) => {
+            return gpu_elem_kind(t);
+        }
+        OptIrType::None => {
+        }
+    }
+    return gpu_vkind(v);
+}
+
+/// The buffer address `p` is into (-1 if a slot or no buffer's).
+fn gpu_buf_at(slots: &Vec<i64>, p: i64) -> i64 {
+    if gpu_is_slot(slots, p) || p < 0 || p >= g_gpu_base.len() {
+        return -1;
+    }
+    val b: i64 = g_gpu_base.get(p);
+    if b < 0 {
+        return -1;
+    }
+    return b;
+}
+
+/// The buffer number of parameter `p`, -1 if it is no buffer.
+fn gpu_param_buffer(p: i64) -> i64 {
+    var i: i64 = 0;
+    while i < g_gpu_bufs.len() {
+        if g_gpu_bufs.get(i) == p {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// Spread buffer numbers from the parameters in `base` through additions,
+/// casts and element addresses (to a fixed point: blocks are in any order).
+fn gpu_propagate_bases(f: &IrFunction, base: &mut Vec<i64>) {
+    var changed: bool = true;
+    var rounds: i64 = 0;
+    while changed && rounds < 64 {
+        changed = false;
+        rounds = rounds + 1;
+        var i: i64 = 0;
+        while i < f.insts.len() {
+            var vi: ValueIdInst = f.insts.get(i);
+            var nb: i64 = -1;
+            match vi.inst {
+                Inst::BitCast(v, _, _) => {
+                    nb = gpu_at(base, v);
+                }
+                Inst::IntExtend(v, _, _) => {
+                    nb = gpu_at(base, v);
+                }
+                Inst::IntTrunc(v, _, _) => {
+                    nb = gpu_at(base, v);
+                }
+                Inst::GetElemPtr(p, _, _) => {
+                    nb = gpu_at(base, p);
+                }
+                Inst::BinOp(op, a, b, _) => {
+                    val ba: i64 = gpu_at(base, a);
+                    val bb: i64 = gpu_at(base, b);
+                    if binop_eq(op, BinOp::Add) {
+                        if ba == -1 {
+                            nb = bb;
+                        } else if bb == -1 {
+                            nb = ba;
+                        } else {
+                            nb = -2;
+                        }
+                    } else if binop_eq(op, BinOp::Sub) {
+                        if bb == -1 {
+                            nb = ba;
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            val id: i64 = vi.id;
+            if nb != -1 && id >= 0 && id < base.len() {
+                val cur: i64 = base.get(id);
+                if cur != nb && cur != -2 {
+                    if cur == -1 {
+                        base.set(id, nb);
+                    } else {
+                        base.set(id, -2);
+                    }
+                    changed = true;
+                }
+            }
+            i = i + 1;
+        }
+    }
+}
+
+/// AI87: which kernel parameters (`params`) are buffers, the buffer each
+/// value is an address into, each buffer's element kind (into g_gpu_base,
+/// g_gpu_bufs, g_gpu_buf_elem). Needs g_gpu_kind.
+fn gpu_analyze_buffers(f: &IrFunction, params: &Vec<i64>, slots: &Vec<i64>) {
+    // Pass 1: every parameter that is no float may be a buffer
+    var base: Vec<i64> = gpu_fill(f.next_value + 1, -1);
+    var k: i64 = 0;
+    while k < params.len() {
+        val p: i64 = params.get(k);
+        if gpu_vkind(p) == GPU_K_INT && p >= 0 && p < base.len() {
+            base.set(p, k);
+        }
+        k = k + 1;
+    }
+    gpu_propagate_bases(f, &mut base);
+    var is_buf: Vec<bool> = gpu_bools(params.len());
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        var vi: ValueIdInst = f.insts.get(i);
+        var addr: i64 = -1;
+        match vi.inst {
+            Inst::Load(p, _) => {
+                addr = p;
+            }
+            Inst::Store(p, _, _) => {
+                addr = p;
+            }
+            _ => {
+            }
+        }
+        if addr >= 0 && !gpu_is_slot(slots, addr) {
+            val b: i64 = gpu_at(&base, addr);
+            if b >= 0 && b < is_buf.len() {
+                is_buf.set(b, true);
+            }
+        }
+        i = i + 1;
+    }
+    // Pass 2: only the buffers
+    var base2: Vec<i64> = gpu_fill(f.next_value + 1, -1);
+    var bufs: Vec<i64> = Vec::new();
+    k = 0;
+    while k < params.len() {
+        if is_buf.get(k) {
+            base2.set(params.get(k), bufs.len());
+            bufs.push(params.get(k));
+        }
+        k = k + 1;
+    }
+    gpu_propagate_bases(f, &mut base2);
+    var elem: Vec<i64> = gpu_fill(bufs.len(), -1);
+    i = 0;
+    while i < f.insts.len() {
+        var vi2: ValueIdInst = f.insts.get(i);
+        var a2: i64 = -1;
+        var ek: i64 = -1;
+        match vi2.inst {
+            Inst::Load(p, ty) => {
+                a2 = p;
+                ek = gpu_elem_kind(ty);
+            }
+            Inst::Store(p, v, oty) => {
+                a2 = p;
+                ek = gpu_store_elem(oty, v);
+            }
+            _ => {
+            }
+        }
+        if a2 >= 0 && ek >= 0 && !gpu_is_slot(slots, a2) {
+            val b2: i64 = gpu_at(&base2, a2);
+            if b2 >= 0 && b2 < elem.len() && elem.get(b2) < 0 {
+                elem.set(b2, ek);
+            }
+        }
+        i = i + 1;
+    }
+    g_gpu_base = base2;
+    g_gpu_bufs = bufs;
+    g_gpu_buf_elem = elem;
+}
+
+/// A load or store of kind `ek` through `p` that is translated: an address
+/// into a buffer of that element kind.
+fn gpu_buf_access(slots: &Vec<i64>, p: i64, ek: i64) -> i64 {
+    val b: i64 = gpu_buf_at(slots, p);
+    if b < 0 || ek < 0 || b >= g_gpu_buf_elem.len() || g_gpu_buf_elem.get(b) != ek {
+        return -1;
+    }
+    return b;
+}
+
+// --- Structured control flow (FC127) ---
+//
+// A Vulkan SPIR-V function must be structured: each loop has a header with
+// OpLoopMerge (its merge block and continue target), each other two-way
+// branch an OpSelectionMerge, a block is the merge of at most one
+// construct, and a branch leaves a construct only to its merge, to the
+// innermost loop's merge or continue target, or by returning. The CFG of
+// the IR (blocks of while/for/if/else and the lowering's checks) is made so
+// here, on a graph of our own (GpuCfg): the IR blocks plus blocks of ours
+// (loop headers, continue blocks, merge blocks split off). The blocks are
+// written in reverse postorder (dominators first).
+
+pub struct GpuCfg {
+    // 0: an IR block, 1: ours, a branch to s0, 2: ours, a loop header
+    // (OpLoopMerge, then a branch to s0), 3: ours, an unreachable merge
+    pub kind: Vec<i64>,
+    // the IR block index of a kind 0 node, else -1
+    pub blk: Vec<i64>,
+    // 0: no successor (a return), 1: s0, 2: s0 if the condition holds, else s1
+    pub term: Vec<i64>,
+    pub s0: Vec<i64>,
+    pub s1: Vec<i64>,
+    // a two-way node's OpSelectionMerge block, -1
+    pub smerge: Vec<i64>,
+    // a loop header's (kind 2) merge block and continue target
+    pub lmerge: Vec<i64>,
+    pub lcont: Vec<i64>,
+    // the innermost loop header a node is in, -1
+    pub inloop: Vec<i64>,
+    // a merge block or continue target already
+    pub claimed: Vec<bool>,
+    pub entry: i64,
+    // the order the nodes are written in
+    pub order: Vec<i64>,
+    // why the CFG could not be structured ("" if it was)
+    pub why: str,
+}
+
+/// Dominators of a GpuCfg: reverse postorder, each node's number in it
+/// (-1 unreachable), its immediate dominator (the entry's is itself).
+pub struct GpuDom {
+    pub rpo: Vec<i64>,
+    pub num: Vec<i64>,
+    pub idom: Vec<i64>,
+}
+
+fn gpu_cfg_add(g: &mut GpuCfg, kind: i64, blk: i64, term: i64, s0: i64, s1: i64) -> i64 {
+    val n: i64 = g.kind.len();
+    g.kind.push(kind);
+    g.blk.push(blk);
+    g.term.push(term);
+    g.s0.push(s0);
+    g.s1.push(s1);
+    g.smerge.push(-1);
+    g.lmerge.push(-1);
+    g.lcont.push(-1);
+    g.inloop.push(-1);
+    g.claimed.push(false);
+    return n;
+}
+
+/// The k-th successor of node n (k 0 or 1), -1 if none.
+fn gpu_cfg_succ(g: &GpuCfg, n: i64, k: i64) -> i64 {
+    val t: i64 = g.term.get(n);
+    if k == 0 && t >= 1 {
+        return g.s0.get(n);
+    }
+    if k == 1 && t == 2 {
+        return g.s1.get(n);
+    }
+    return -1;
+}
+
+/// Node u's edges to `from` go to `to`.
+fn gpu_cfg_retarget(g: &mut GpuCfg, u: i64, from: i64, to: i64) {
+    val t: i64 = g.term.get(u);
+    if t >= 1 && g.s0.get(u) == from {
+        g.s0.set(u, to);
+    }
+    if t == 2 && g.s1.get(u) == from {
+        g.s1.set(u, to);
+    }
+}
+
+/// The graph of `f`'s blocks: node i is block f.blocks[i], its successors
+/// from its first terminator.
+fn gpu_cfg_build(f: &IrFunction) -> GpuCfg {
+    var g: GpuCfg = GpuCfg {
+        kind: Vec::new(), blk: Vec::new(), term: Vec::new(), s0: Vec::new(), s1: Vec::new(), smerge: Vec::new(), lmerge: Vec::new(), lcont: Vec::new(), inloop: Vec::new(), claimed: Vec::new(), entry: -1, order: Vec::new(), why: "",
+    };
+    // IR block id -> node + 1
+    var at: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < f.blocks.len() {
+        gpu_map_set(&mut at, f.blocks.get(i).id, i);
+        gpu_cfg_add(&mut g, 0, i, 0, -1, -1);
+        i = i + 1;
+    }
+    i = 0;
+    while i < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(i).instructions;
+        var k: i64 = 0;
+        var done: bool = false;
+        while k < ids.len() && !done {
+            match IrFunction_get_inst(f, ids.get(k)) {
+                OptInst::Some(inst) => {
+                    match inst {
+                        Inst::Jump(t) => {
+                            g.term.set(i, 1);
+                            g.s0.set(i, gpu_map_get(&at, t));
+                            done = true;
+                        }
+                        Inst::Branch(_, t, e) => {
+                            val tn: i64 = gpu_map_get(&at, t);
+                            val en: i64 = gpu_map_get(&at, e);
+                            g.s0.set(i, tn);
+                            if tn == en {
+                                g.term.set(i, 1);
+                            } else {
+                                g.term.set(i, 2);
+                                g.s1.set(i, en);
+                            }
+                            done = true;
+                        }
+                        Inst::Return(_) => {
+                            done = true;
+                        }
+                        Inst::Unreachable => {
+                            done = true;
+                        }
+                        Inst::Panic(_) => {
+                            done = true;
+                        }
+                        Inst::Switch(_, _, _, _) => {
+                            // not translated: written as a return
+                            done = true;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        val tm: i64 = g.term.get(i);
+        if (tm >= 1 && g.s0.get(i) < 0) || (tm == 2 && g.s1.get(i) < 0) {
+            g.term.set(i, 0);
+            g.why = "a branch to a block the function does not have";
+        }
+        i = i + 1;
+    }
+    g.entry = gpu_map_get(&at, f.entry);
+    return g;
+}
+
+/// Reverse postorder from the entry, and the dominator tree (Cooper,
+/// Harvey and Kennedy's iteration).
+fn gpu_dom(g: &GpuCfg) -> GpuDom {
+    val n: i64 = g.kind.len();
+    var seen: Vec<bool> = gpu_bools(n);
+    var post: Vec<i64> = Vec::new();
+    var stack: Vec<i64> = Vec::new();
+    var next: Vec<i64> = Vec::new();
+    if g.entry >= 0 {
+        stack.push(g.entry);
+        next.push(0);
+        seen.set(g.entry, true);
+    }
+    while stack.len() > 0 {
+        val top: i64 = stack.len() - 1;
+        val u: i64 = stack.get(top);
+        val k: i64 = next.get(top);
+        if k < 2 {
+            next.set(top, k + 1);
+            val s: i64 = gpu_cfg_succ(g, u, k);
+            if s >= 0 && !seen.get(s) {
+                seen.set(s, true);
+                stack.push(s);
+                next.push(0);
+            }
+        } else {
+            post.push(u);
+            stack.pop();
+            next.pop();
+        }
+    }
+    var rpo: Vec<i64> = Vec::new();
+    var pi: i64 = post.len() - 1;
+    while pi >= 0 {
+        rpo.push(post.get(pi));
+        pi = pi - 1;
+    }
+    var num: Vec<i64> = gpu_fill(n, -1);
+    var ri: i64 = 0;
+    while ri < rpo.len() {
+        num.set(rpo.get(ri), ri);
+        ri = ri + 1;
+    }
+    var idom: Vec<i64> = gpu_fill(n, -1);
+    if g.entry >= 0 {
+        idom.set(g.entry, g.entry);
+    }
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var bi: i64 = 1;
+        while bi < rpo.len() {
+            val b: i64 = rpo.get(bi);
+            var nd: i64 = -1;
+            var ui: i64 = 0;
+            while ui < rpo.len() {
+                val u2: i64 = rpo.get(ui);
+                if idom.get(u2) >= 0 && (gpu_cfg_succ(g, u2, 0) == b || gpu_cfg_succ(g, u2, 1) == b) {
+                    if nd < 0 {
+                        nd = u2;
+                    } else {
+                        nd = gpu_dom_intersect(&idom, &num, u2, nd);
+                    }
+                }
+                ui = ui + 1;
+            }
+            if nd >= 0 && idom.get(b) != nd {
+                idom.set(b, nd);
+                changed = true;
+            }
+            bi = bi + 1;
+        }
+    }
+    return GpuDom {
+        rpo: rpo, num: num, idom: idom
+    };
+}
+
+fn gpu_dom_intersect(idom: &Vec<i64>, num: &Vec<i64>, a0: i64, b0: i64) -> i64 {
+    var a: i64 = a0;
+    var b: i64 = b0;
+    while a != b {
+        while num.get(a) > num.get(b) {
+            a = idom.get(a);
+        }
+        while num.get(b) > num.get(a) {
+            b = idom.get(b);
+        }
+    }
+    return a;
+}
+
+/// Does `a` dominate `b`? (False when either is unreachable.)
+fn gpu_dominates(d: &GpuDom, a: i64, b: i64) -> bool {
+    if a < 0 || b < 0 || a >= d.idom.len() || b >= d.idom.len() {
+        return false;
+    }
+    if d.idom.get(a) < 0 || d.idom.get(b) < 0 {
+        return false;
+    }
+    var x: i64 = b;
+    while true {
+        if x == a {
+            return true;
+        }
+        val up: i64 = d.idom.get(x);
+        if up == x {
+            return false;
+        }
+        x = up;
+    }
+    return false;
+}
+
+/// The natural loop of header h with back edges from `latches`: h and
+/// every reachable node that reaches a latch without passing h.
+fn gpu_cfg_natloop(g: &GpuCfg, d: &GpuDom, h: i64, latches: &Vec<i64>) -> Vec<bool> {
+    val n: i64 = g.kind.len();
+    var body: Vec<bool> = gpu_bools(n);
+    body.set(h, true);
+    var work: Vec<i64> = Vec::new();
+    var li: i64 = 0;
+    while li < latches.len() {
+        val l: i64 = latches.get(li);
+        if !body.get(l) {
+            body.set(l, true);
+            work.push(l);
+        }
+        li = li + 1;
+    }
+    var wi: i64 = 0;
+    while wi < work.len() {
+        val x: i64 = work.get(wi);
+        var u: i64 = 0;
+        while u < n {
+            if !body.get(u) && gpu_at(&d.num, u) >= 0 && (gpu_cfg_succ(g, u, 0) == x || gpu_cfg_succ(g, u, 1) == x) {
+                body.set(u, true);
+                work.push(u);
+            }
+            u = u + 1;
+        }
+        wi = wi + 1;
+    }
+    return body;
+}
+
+/// The nodes `from` reaches (itself included) without entering a loop
+/// exit (`lex`: a loop's merge or continue target) or `avoid`.
+fn gpu_cfg_reach(g: &GpuCfg, lex: &Vec<i64>, from: i64, avoid: i64) -> Vec<bool> {
+    var r: Vec<bool> = gpu_bools(g.kind.len());
+    if from < 0 || from == avoid || gpu_at(lex, from) >= 0 {
+        return r;
+    }
+    var work: Vec<i64> = Vec::new();
+    r.set(from, true);
+    work.push(from);
+    var wi: i64 = 0;
+    while wi < work.len() {
+        val u: i64 = work.get(wi);
+        var k: i64 = 0;
+        while k < 2 {
+            val s: i64 = gpu_cfg_succ(g, u, k);
+            if s >= 0 && s != avoid && !r.get(s) && gpu_at(lex, s) < 0 {
+                r.set(s, true);
+                work.push(s);
+            }
+            k = k + 1;
+        }
+        wi = wi + 1;
+    }
+    return r;
+}
+
+/// Does a path from n, not passing `avoid`, end (a return, or a branch to
+/// a loop exit)?
+fn gpu_cfg_reach_end(g: &GpuCfg, lex: &Vec<i64>, n: i64, avoid: i64) -> bool {
+    var r: Vec<bool> = gpu_cfg_reach(g, lex, n, avoid);
+    var u: i64 = 0;
+    while u < r.len() {
+        if r.get(u) {
+            if g.term.get(u) == 0 {
+                return true;
+            }
+            var k: i64 = 0;
+            while k < 2 {
+                val s: i64 = gpu_cfg_succ(g, u, k);
+                if s >= 0 && gpu_at(lex, s) >= 0 {
+                    return true;
+                }
+                k = k + 1;
+            }
+        }
+        u = u + 1;
+    }
+    return false;
+}
+
+/// Does what x reaches leave n's construct (a node n does not dominate, or
+/// a loop exit)?
+fn gpu_cfg_escapes(g: &GpuCfg, d: &GpuDom, lex: &Vec<i64>, n: i64, x: i64) -> bool {
+    if gpu_at(lex, x) >= 0 {
+        return true;
+    }
+    var r: Vec<bool> = gpu_cfg_reach(g, lex, x, -1);
+    var u: i64 = 0;
+    while u < r.len() {
+        if r.get(u) {
+            if !gpu_dominates(d, n, u) {
+                return true;
+            }
+            var k: i64 = 0;
+            while k < 2 {
+                val s: i64 = gpu_cfg_succ(g, u, k);
+                if s >= 0 && gpu_at(lex, s) >= 0 {
+                    return true;
+                }
+                k = k + 1;
+            }
+        }
+        u = u + 1;
+    }
+    return false;
+}
+
+/// The merge block of two-way node n: the nearest node every path from n
+/// to its end passes (its immediate post-dominator within its loop); when
+/// a branch returns, the first node both branches reach; else the branch
+/// that goes on.
+fn gpu_cfg_sel_merge(g: &GpuCfg, d: &GpuDom, lex: &Vec<i64>, n: i64) -> i64 {
+    val nn: i64 = d.num.get(n);
+    var r: Vec<bool> = gpu_cfg_reach(g, lex, n, -1);
+    var ri: i64 = nn + 1;
+    while ri < d.rpo.len() {
+        val m: i64 = d.rpo.get(ri);
+        if r.get(m) && !gpu_cfg_reach_end(g, lex, n, m) {
+            return m;
+        }
+        ri = ri + 1;
+    }
+    // Every path ends at the same loop exit (both branches `continue`, say):
+    // that exit, split off by the caller (it is the loop's already)
+    var only_exit: i64 = -1;
+    var exits: i64 = 0;
+    var ret: bool = false;
+    var u: i64 = 0;
+    while u < r.len() {
+        if r.get(u) {
+            if g.term.get(u) == 0 {
+                ret = true;
+            }
+            var k: i64 = 0;
+            while k < 2 {
+                val s: i64 = gpu_cfg_succ(g, u, k);
+                if s >= 0 && gpu_at(lex, s) >= 0 && s != only_exit {
+                    only_exit = s;
+                    exits = exits + 1;
+                }
+                k = k + 1;
+            }
+        }
+        u = u + 1;
+    }
+    if !ret && exits == 1 {
+        return only_exit;
+    }
+    val t: i64 = g.s0.get(n);
+    val e: i64 = g.s1.get(n);
+    var rt: Vec<bool> = gpu_cfg_reach(g, lex, t, -1);
+    var re: Vec<bool> = gpu_cfg_reach(g, lex, e, -1);
+    ri = nn + 1;
+    while ri < d.rpo.len() {
+        val m2: i64 = d.rpo.get(ri);
+        if rt.get(m2) && re.get(m2) {
+            return m2;
+        }
+        ri = ri + 1;
+    }
+    if gpu_cfg_escapes(g, d, lex, n, t) && !gpu_cfg_escapes(g, d, lex, n, e) {
+        return t;
+    }
+    return e;
+}
+
+/// The loop exits: node -> the loop header whose merge or continue target
+/// it is, -1.
+fn gpu_cfg_loop_exits(g: &GpuCfg, loops: &Vec<i64>) -> Vec<i64> {
+    var lex: Vec<i64> = gpu_fill(g.kind.len(), -1);
+    var i: i64 = 0;
+    while i < loops.len() {
+        val hs: i64 = loops.get(i);
+        if g.lmerge.get(hs) >= 0 {
+            lex.set(g.lmerge.get(hs), hs);
+        }
+        if g.lcont.get(hs) >= 0 {
+            lex.set(g.lcont.get(hs), hs);
+        }
+        i = i + 1;
+    }
+    return lex;
+}
+
+/// FC127: make the graph structured (see the section comment) and set
+/// g.order. False, with g.why, for a graph this does not structure: an
+/// irreducible loop, a loop left for two places, a break or continue out
+/// of a loop that is not the innermost.
+fn gpu_cfg_structure(g: &mut GpuCfg) -> bool {
+    if str_len(g.why) > 0 {
+        return false;
+    }
+    if g.entry < 0 {
+        g.why = "no entry block";
+        return false;
+    }
+    // Loop headers: the targets of retreating edges, in reverse postorder
+    var d: GpuDom = gpu_dom(g);
+    var is_hdr: Vec<bool> = gpu_bools(g.kind.len());
+    var ri: i64 = 0;
+    while ri < d.rpo.len() {
+        val u: i64 = d.rpo.get(ri);
+        var k: i64 = 0;
+        while k < 2 {
+            val s: i64 = gpu_cfg_succ(g, u, k);
+            if s >= 0 && d.num.get(s) <= d.num.get(u) {
+                if !gpu_dominates(&d, s, u) {
+                    g.why = "an irreducible loop (one entered other than through its header)";
+                    return false;
+                }
+                is_hdr.set(s, true);
+            }
+            k = k + 1;
+        }
+        ri = ri + 1;
+    }
+    var headers: Vec<i64> = Vec::new();
+    ri = 0;
+    while ri < d.rpo.len() {
+        if is_hdr.get(d.rpo.get(ri)) {
+            headers.push(d.rpo.get(ri));
+        }
+        ri = ri + 1;
+    }
+    // 1. Each loop gets a header of ours (hs) in front of h, which every
+    // edge from outside goes to, and a continue block of ours (c), which
+    // every back edge goes to; outer loops first
+    var loops: Vec<i64> = Vec::new();
+    var parents: Vec<i64> = Vec::new();
+    var hi: i64 = 0;
+    while hi < headers.len() {
+        val h: i64 = headers.get(hi);
+        d = gpu_dom(g);
+        var latches: Vec<i64> = Vec::new();
+        ri = 0;
+        while ri < d.rpo.len() {
+            val u2: i64 = d.rpo.get(ri);
+            if (gpu_cfg_succ(g, u2, 0) == h || gpu_cfg_succ(g, u2, 1) == h) && gpu_dominates(&d, h, u2) {
+                latches.push(u2);
+            }
+            ri = ri + 1;
+        }
+        var body: Vec<bool> = gpu_cfg_natloop(g, &d, h, &latches);
+        val parent: i64 = g.inloop.get(h);
+        val hs: i64 = gpu_cfg_add(g, 2, -1, 1, h, -1);
+        val c: i64 = gpu_cfg_add(g, 1, -1, 1, hs, -1);
+        var u3: i64 = 0;
+        while u3 < hs {
+            if gpu_flag(&body, u3) {
+                gpu_cfg_retarget(g, u3, h, c);
+            } else {
+                gpu_cfg_retarget(g, u3, h, hs);
+            }
+            u3 = u3 + 1;
+        }
+        if g.entry == h {
+            g.entry = hs;
+        }
+        u3 = 0;
+        while u3 < body.len() {
+            if body.get(u3) {
+                g.inloop.set(u3, hs);
+            }
+            u3 = u3 + 1;
+        }
+        g.inloop.set(hs, hs);
+        g.inloop.set(c, hs);
+        g.claimed.set(c, true);
+        g.lcont.set(hs, c);
+        loops.push(hs);
+        parents.push(parent);
+        hi = hi + 1;
+    }
+    // 2. Each loop's merge: the one node its body leaves for (a block of
+    // ours when it is taken, a loop header, or not dominated by the loop)
+    var li: i64 = 0;
+    while li < loops.len() {
+        val lh: i64 = loops.get(li);
+        val lparent: i64 = parents.get(li);
+        d = gpu_dom(g);
+        var lat: Vec<i64> = Vec::new();
+        lat.push(g.lcont.get(lh));
+        var lbody: Vec<bool> = gpu_cfg_natloop(g, &d, lh, &lat);
+        var target: i64 = -1;
+        var count: i64 = 0;
+        var u4: i64 = 0;
+        while u4 < lbody.len() {
+            if lbody.get(u4) {
+                var k2: i64 = 0;
+                while k2 < 2 {
+                    val s2: i64 = gpu_cfg_succ(g, u4, k2);
+                    if s2 >= 0 && !gpu_flag(&lbody, s2) && s2 != target {
+                        if target < 0 {
+                            target = s2;
+                            count = 1;
+                        } else {
+                            count = 2;
+                        }
+                    }
+                    k2 = k2 + 1;
+                }
+            }
+            u4 = u4 + 1;
+        }
+        if count > 1 {
+            g.why = "a loop left for more than one place (a break out of two loops?)";
+            return false;
+        }
+        var lm: i64 = target;
+        if lm < 0 {
+            lm = gpu_cfg_add(g, 3, -1, 0, -1, -1);
+            g.inloop.set(lm, lparent);
+        } else if g.claimed.get(lm) || g.kind.get(lm) == 2 || !gpu_dominates(&d, lh, lm) {
+            val m2: i64 = gpu_cfg_add(g, 1, -1, 1, lm, -1);
+            g.inloop.set(m2, lparent);
+            u4 = 0;
+            while u4 < lbody.len() {
+                if lbody.get(u4) {
+                    gpu_cfg_retarget(g, u4, lm, m2);
+                }
+                u4 = u4 + 1;
+            }
+            lm = m2;
+        }
+        g.claimed.set(lm, true);
+        g.lmerge.set(lh, lm);
+        li = li + 1;
+    }
+    // 3. A break or continue leaves the innermost loop only
+    var lex: Vec<i64> = gpu_cfg_loop_exits(g, &loops);
+    d = gpu_dom(g);
+    ri = 0;
+    while ri < d.rpo.len() {
+        val u5: i64 = d.rpo.get(ri);
+        var k3: i64 = 0;
+        while k3 < 2 {
+            val s3: i64 = gpu_cfg_succ(g, u5, k3);
+            if s3 >= 0 && gpu_at(&lex, s3) >= 0 && g.inloop.get(u5) != lex.get(s3) {
+                g.why = "a break or continue out of a loop that is not the innermost";
+                return false;
+            }
+            k3 = k3 + 1;
+        }
+        ri = ri + 1;
+    }
+    // 4. Each two-way branch that is no break or continue gets a merge
+    // (split off when it is taken, a loop header, or not dominated by the
+    // branch), outer branches first
+    var sels: Vec<i64> = Vec::new();
+    ri = 0;
+    while ri < d.rpo.len() {
+        val sn: i64 = d.rpo.get(ri);
+        if g.kind.get(sn) == 0 && g.term.get(sn) == 2 {
+            sels.push(sn);
+        }
+        ri = ri + 1;
+    }
+    var si: i64 = 0;
+    while si < sels.len() {
+        val n: i64 = sels.get(si);
+        val t: i64 = g.s0.get(n);
+        val e: i64 = g.s1.get(n);
+        if gpu_at(&lex, t) < 0 && gpu_at(&lex, e) < 0 {
+            d = gpu_dom(g);
+            var m: i64 = gpu_cfg_sel_merge(g, &d, &lex, n);
+            if m < 0 {
+                g.why = "a two-way branch with no merge block";
+                return false;
+            }
+            if g.claimed.get(m) || g.kind.get(m) == 2 || !gpu_dominates(&d, n, m) {
+                val nodes: i64 = g.kind.len();
+                val sm: i64 = gpu_cfg_add(g, 1, -1, 1, m, -1);
+                g.inloop.set(sm, g.inloop.get(n));
+                var u6: i64 = 0;
+                while u6 < nodes {
+                    if gpu_dominates(&d, n, u6) && !gpu_dominates(&d, m, u6) {
+                        gpu_cfg_retarget(g, u6, m, sm);
+                    }
+                    u6 = u6 + 1;
+                }
+                m = sm;
+            }
+            g.claimed.set(m, true);
+            g.smerge.set(n, m);
+        }
+        si = si + 1;
+    }
+    // The order: reverse postorder, then the unreachable merges of ours
+    d = gpu_dom(g);
+    g.order = d.rpo;
+    var x: i64 = 0;
+    while x < g.kind.len() {
+        if g.kind.get(x) == 3 && d.num.get(x) < 0 {
+            g.order.push(x);
+        }
+        x = x + 1;
+    }
+    return true;
+}
+
+/// The unstructured fallback: the IR blocks, the entry first, no merges.
+fn gpu_cfg_plain(g: &mut GpuCfg) {
+    g.order = Vec::new();
+    if g.entry >= 0 {
+        g.order.push(g.entry);
+    }
+    var i: i64 = 0;
+    while i < g.kind.len() {
+        if i != g.entry && g.kind.get(i) == 0 {
+            g.order.push(i);
+        }
+        i = i + 1;
+    }
 }
 
 // --- SPIR-V Code Generator ---
 //
-// One entry point: the first @kernel function (else `main`), a GLCompute
-// shader `void()` with its @kernel workgroup size. Every IR value is a
-// Function-storage i64 variable (OpVariable), read with OpLoad and written
-// with OpStore, so a value used in other blocks needs no phi; a scalar
-// stack slot (Alloca of an integer) is a variable of its own, its Load and
-// Store an OpLoad/OpStore of it. A comparison's bool becomes 1 or 0
-// (OpSelect); a branch tests its condition != 0. The function's first
-// block is one of our own: the variables, then a branch to the IR entry
-// block (an entry block may not be a branch target).
+// One entry point per @kernel function (else `main`), a GLCompute shader
+// `void()` with its @kernel workgroup size. Every IR value is a
+// Function-storage variable (OpVariable) of its kind (an i64, f32 or f64),
+// read with OpLoad and written with OpStore, so a value used in other
+// blocks needs no phi; a stack slot of a number (Alloca) is a variable of
+// its own, its Load and Store an OpLoad/OpStore of it. A comparison's bool
+// becomes 1 or 0 (OpSelect); a branch tests its condition != 0. The
+// function's first block is one of our own: the variables, the parameters
+// read from their buffer, then a branch to the IR entry block (an entry
+// block may not be a branch target).
+//
+// Buffers (AI87): buffer b is a Uniform variable at descriptor set 0,
+// binding b, of a BufferBlock struct whose one member is a runtime array of
+// its elements (ArrayStride the element size); an address into it is its
+// byte offset, and a Load or Store through it an OpAccessChain to element
+// offset / size. The other parameters are the members of one more
+// BufferBlock at binding <number of buffers>, 8 bytes apart.
+//
+// Control flow (FC127): structured by gpu_cfg_structure; a CFG it cannot
+// structure is written as it is, with a warning (a Vulkan validator
+// rejects it).
 //
 // Not translated (counted in `skipped`, an error since FC126 unless
 // --allow-untranslated, then their results are 0): calls `fid gpu` could
-// not inline, memory other than scalar slots, floats, prints, dyn values.
-// Parameters are not bound to buffers (they start at 0). Branches
-// are written as an unstructured CFG: a Vulkan validator (Shader
-// capability) requires OpSelectionMerge / OpLoopMerge, which this
-// generator does not write; straight-line kernels are valid.
+// not inline, memory other than slots and buffers, prints, dyn values,
+// a float remainder in PTX.
 
 pub struct SpirVCodeGen {
     // The finished module (generate_spirv's result)
     pub words: Vec<i64>,
-    // Types and constants, in definition order (before the function)
+    // Decorations (before the types)
+    pub decos: Vec<i64>,
+    // Types, constants and the buffers' variables, in definition order
     pub types: Vec<i64>,
+    // OpEntryPoint and OpExecutionMode of the functions written
+    pub eps: Vec<i64>,
+    pub modes: Vec<i64>,
+    // The functions written
+    pub funcs: Vec<i64>,
     // The OpVariables of the function (the start of its first block)
     pub vars: Vec<i64>,
-    // Stores after the variables in the first block (parameters at 0)
+    // Code after the variables in the first block (the parameters)
     pub pre: Vec<i64>,
     // The function's code after its first block
     pub code: Vec<i64>,
@@ -435,17 +1532,27 @@ pub struct SpirVCodeGen {
     pub const_ids: i64,
     // value id -> its variable's id + 1
     pub vreg_ids: Vec<i64>,
-    // scalar slot (Alloca value id) -> its contents' variable id + 1
+    // slot (Alloca value id) -> its contents' variable id + 1
     pub slot_ids: Vec<i64>,
     // IR block id -> OpLabel id + 1
     pub label_ids: Vec<i64>,
+    // GpuCfg node -> OpLabel id
+    pub node_labels: Vec<i64>,
+    // buffer number -> its OpVariable
+    pub buf_vars: Vec<i64>,
+    // the label the function's first block branches to
+    pub start_target: i64,
+    // an f64 type was made (OpCapability Float64)
+    pub uses_f64: bool,
     // IR instructions with no translation
     pub skipped: i64,
+    // functions written with an unstructured CFG
+    pub unstructured: i64,
 }
 
 pub fn SpirVCodeGen_new() -> SpirVCodeGen {
     return SpirVCodeGen {
-        words: Vec::new(), types: Vec::new(), vars: Vec::new(), pre: Vec::new(), code: Vec::new(), next_id: 1, type_ids: Vec::new(), const_ids: HashMap_new(), vreg_ids: Vec::new(), slot_ids: Vec::new(), label_ids: Vec::new(), skipped: 0,
+        words: Vec::new(), decos: Vec::new(), types: Vec::new(), eps: Vec::new(), modes: Vec::new(), funcs: Vec::new(), vars: Vec::new(), pre: Vec::new(), code: Vec::new(), next_id: 1, type_ids: Vec::new(), const_ids: HashMap_new(), vreg_ids: Vec::new(), slot_ids: Vec::new(), label_ids: Vec::new(), node_labels: Vec::new(), buf_vars: Vec::new(), start_target: 0, uses_f64: false, skipped: 0, unstructured: 0,
     };
 }
 
@@ -535,9 +1642,35 @@ fn spv_type(self: &mut SpirVCodeGen, key: str, opcode: i64, operands: Vec<i64>) 
     return id;
 }
 
+fn spv_has_type(self: &SpirVCodeGen, key: str) -> bool {
+    return lookup_str(self.type_ids, key) >= 0;
+}
+
 /// The signed int type of `bits` bits.
 pub fn SpirVCodeGen_get_int_type(self: &mut SpirVCodeGen, bits: i64) -> i64 {
     return spv_type(self, "int" + int_to_str(bits), SPV_TYPE_INT, spv_v2(bits, 1));
+}
+
+/// The float type of `bits` bits (32 or 64).
+fn spv_float_type(self: &mut SpirVCodeGen, bits: i64) -> i64 {
+    if bits == 64 {
+        self.uses_f64 = true;
+    }
+    return spv_type(self, "float" + int_to_str(bits), SPV_TYPE_FLOAT, spv_v1(bits));
+}
+
+/// The type of a value or element of kind `k` (GPU_K_*).
+fn spv_kind_type(self: &mut SpirVCodeGen, k: i64) -> i64 {
+    if k == GPU_K_F32 {
+        return spv_float_type(self, 32);
+    }
+    if k == GPU_K_F64 {
+        return spv_float_type(self, 64);
+    }
+    if k == GPU_K_I32 {
+        return SpirVCodeGen_get_int_type(self, 32);
+    }
+    return SpirVCodeGen_get_int_type(self, 64);
 }
 
 pub fn SpirVCodeGen_get_void_type(self: &mut SpirVCodeGen) -> i64 {
@@ -554,10 +1687,16 @@ fn spv_fn_void_type(self: &mut SpirVCodeGen) -> i64 {
     return spv_type(self, "fn_void", SPV_TYPE_FUNCTION, spv_v1(void_t));
 }
 
-/// Pointer to a Function-storage i64 (a value's variable)
-fn spv_ptr_type(self: &mut SpirVCodeGen) -> i64 {
-    var int_t: i64 = SpirVCodeGen_get_int_type(self, 64);
-    return spv_type(self, "ptr_fn_int64", SPV_TYPE_POINTER, spv_v2(SPV_SC_FUNCTION, int_t));
+/// Pointer to a Function-storage value of kind `k` (a value's variable)
+fn spv_ptr_type(self: &mut SpirVCodeGen, k: i64) -> i64 {
+    var t: i64 = spv_kind_type(self, k);
+    return spv_type(self, "ptr_fn_" + int_to_str(k), SPV_TYPE_POINTER, spv_v2(SPV_SC_FUNCTION, t));
+}
+
+/// Pointer to a Uniform-storage element of kind `k` (in a buffer)
+fn spv_uni_ptr_type(self: &mut SpirVCodeGen, k: i64) -> i64 {
+    var t: i64 = spv_kind_type(self, k);
+    return spv_type(self, "ptr_uni_" + int_to_str(k), SPV_TYPE_POINTER, spv_v2(SPV_SC_UNIFORM, t));
 }
 
 /// An i64 constant, made once per value (low word first).
@@ -574,9 +1713,57 @@ pub fn SpirVCodeGen_get_constant(self: &mut SpirVCodeGen, value: i64) -> i64 {
     return id;
 }
 
-/// A new Function-storage i64 variable (an OpVariable in the first block).
-fn spv_new_var(self: &mut SpirVCodeGen) -> i64 {
-    var ptr_t: i64 = spv_ptr_type(self);
+/// A constant of type `type_id` with the literal `words`, made once per key.
+fn spv_const_words(self: &mut SpirVCodeGen, key: str, type_id: i64, words: Vec<i64>) -> i64 {
+    var existing: i64 = lookup_str(self.type_ids, key);
+    if existing >= 0 {
+        return existing;
+    }
+    var id: i64 = SpirVCodeGen_alloc_id(self);
+    var ops: Vec<i64> = spv_v2(type_id, id);
+    var i: i64 = 0;
+    while i < words.len() {
+        ops.push(words.get(i));
+        i = i + 1;
+    }
+    spv_inst(&mut self.types, SPV_CONSTANT, ops);
+    self.type_ids.push(GpuStrI64 {
+        a: key, b: id
+    });
+    return id;
+}
+
+/// An i32 constant (struct member indexes, buffer element indexes).
+fn spv_const32(self: &mut SpirVCodeGen, v: i64) -> i64 {
+    var t: i64 = SpirVCodeGen_get_int_type(self, 32);
+    return spv_const_words(self, "c32:" + int_to_str(v), t, spv_v1(v & 0xFFFFFFFF));
+}
+
+/// A float constant of kind `k` (GPU_K_F32 or GPU_K_F64), by its bits.
+@wrapping
+fn spv_const_float(self: &mut SpirVCodeGen, v: f64, k: i64) -> i64 {
+    if k == GPU_K_F32 {
+        var t32: i64 = spv_float_type(self, 32);
+        var b32: i64 = p_f32_to_bits(v as f32) & 0xFFFFFFFF;
+        return spv_const_words(self, "cf32:" + int_to_str(b32), t32, spv_v1(b32));
+    }
+    var t64: i64 = spv_float_type(self, 64);
+    var b64: i64 = p_f64_to_bits(v);
+    return spv_const_words(self, "cf64:" + int_to_str(b64), t64, spv_v2(b64 & 0xFFFFFFFF, (b64 >> 32) & 0xFFFFFFFF));
+}
+
+/// The zero of kind `k`.
+fn spv_zero(self: &mut SpirVCodeGen, k: i64) -> i64 {
+    if gpu_kind_is_float(k) {
+        return spv_const_float(self, 0.0, k);
+    }
+    return SpirVCodeGen_get_constant(self, 0);
+}
+
+/// A new Function-storage variable of kind `k` (an OpVariable in the first
+/// block).
+fn spv_new_var(self: &mut SpirVCodeGen, k: i64) -> i64 {
+    var ptr_t: i64 = spv_ptr_type(self, k);
     var id: i64 = SpirVCodeGen_alloc_id(self);
     spv_inst(&mut self.vars, SPV_VARIABLE, spv_v3(ptr_t, id, SPV_SC_FUNCTION));
     return id;
@@ -597,24 +1784,24 @@ fn gpu_map_set(map: &mut Vec<i64>, key: i64, value: i64) {
     map.set(key, value + 1);
 }
 
-/// The variable of IR value `vreg`.
+/// The variable of IR value `vreg` (of the value's kind).
 pub fn SpirVCodeGen_get_vreg_id(self: &mut SpirVCodeGen, vreg: i64) -> i64 {
     var existing: i64 = gpu_map_get(&self.vreg_ids, vreg);
     if existing >= 0 {
         return existing;
     }
-    var id: i64 = spv_new_var(self);
+    var id: i64 = spv_new_var(self, gpu_vkind(vreg));
     gpu_map_set(&mut self.vreg_ids, vreg, id);
     return id;
 }
 
-/// The variable holding the contents of scalar slot `slot`.
-fn spv_slot_var(self: &mut SpirVCodeGen, slot: i64) -> i64 {
+/// The variable holding the contents of slot `slot` (of kind `k`).
+fn spv_slot_var(self: &mut SpirVCodeGen, slot: i64, k: i64) -> i64 {
     var existing: i64 = gpu_map_get(&self.slot_ids, slot);
     if existing >= 0 {
         return existing;
     }
-    var id: i64 = spv_new_var(self);
+    var id: i64 = spv_new_var(self, k);
     gpu_map_set(&mut self.slot_ids, slot, id);
     return id;
 }
@@ -630,19 +1817,51 @@ fn spv_label(self: &mut SpirVCodeGen, block_id: i64) -> i64 {
     return id;
 }
 
-/// The id of IR value `v`'s i64 (loaded from its variable).
+/// The id of IR value `v` (loaded from its variable; of v's kind).
 pub fn SpirVCodeGen_operand_to_id(self: &mut SpirVCodeGen, v: i64) -> i64 {
     var var_id: i64 = SpirVCodeGen_get_vreg_id(self, v);
-    var int_t: i64 = SpirVCodeGen_get_int_type(self, 64);
+    var t: i64 = spv_kind_type(self, gpu_vkind(v));
     var id: i64 = SpirVCodeGen_alloc_id(self);
-    spv_inst(&mut self.code, SPV_LOAD, spv_v3(int_t, id, var_id));
+    spv_inst(&mut self.code, SPV_LOAD, spv_v3(t, id, var_id));
     return id;
 }
 
-/// Value `vreg` = value `value_id`
+/// Value `id` of kind `from` as kind `to` (OpSConvert, OpFConvert,
+/// OpConvertSToF, OpConvertFToS; the same id when the kinds agree).
+fn spv_convert(self: &mut SpirVCodeGen, id: i64, from: i64, to: i64) -> i64 {
+    if from == to {
+        return id;
+    }
+    var to_t: i64 = spv_kind_type(self, to);
+    var op: i64 = SPV_S_CONVERT;
+    if gpu_kind_is_float(from) && gpu_kind_is_float(to) {
+        op = SPV_F_CONVERT;
+    } else if gpu_kind_is_float(from) {
+        op = SPV_CONVERT_F_TO_S;
+    } else if gpu_kind_is_float(to) {
+        op = SPV_CONVERT_S_TO_F;
+    }
+    var r: i64 = SpirVCodeGen_alloc_id(self);
+    spv_inst(&mut self.code, op, spv_v3(to_t, r, id));
+    return r;
+}
+
+/// IR value `v` as kind `k`.
+fn spv_operand_as(self: &mut SpirVCodeGen, v: i64, k: i64) -> i64 {
+    var id: i64 = SpirVCodeGen_operand_to_id(self, v);
+    return spv_convert(self, id, gpu_vkind(v), k);
+}
+
+/// Value `vreg` = value `value_id` (of vreg's kind)
 fn spv_store(self: &mut SpirVCodeGen, vreg: i64, value_id: i64) {
     var var_id: i64 = SpirVCodeGen_get_vreg_id(self, vreg);
     spv_inst(&mut self.code, SPV_STORE, spv_v2(var_id, value_id));
+}
+
+/// Value `vreg` = value `value_id` of kind `k`, converted to vreg's kind
+fn spv_store_k(self: &mut SpirVCodeGen, vreg: i64, value_id: i64, k: i64) {
+    var c: i64 = spv_convert(self, value_id, k, gpu_vkind(vreg));
+    spv_store(self, vreg, c);
 }
 
 /// A two-operand instruction with a result: returns the result's id
@@ -666,7 +1885,7 @@ fn spv_bool_to_int(self: &mut SpirVCodeGen, b: i64) -> i64 {
 fn spv_skip(self: &mut SpirVCodeGen, id: i64, has_result: bool) {
     self.skipped = self.skipped + 1;
     if has_result {
-        spv_store(self, id, SpirVCodeGen_get_constant(self, 0));
+        spv_store(self, id, spv_zero(self, gpu_vkind(id)));
     }
 }
 
@@ -729,29 +1948,84 @@ fn spv_cmp_opcode(op: BinOp) -> i64 {
     return 0;
 }
 
+/// AI87: the float comparison opcode of a BinOp, 0 if none. Ordered (false
+/// when an operand is NaN), but `!=` unordered (true then), as on the CPU.
+fn spv_fcmp_opcode(op: BinOp) -> i64 {
+    if binop_eq(op, BinOp::Eq) {
+        return SPV_FORD_EQUAL;
+    }
+    if binop_eq(op, BinOp::Neq) {
+        return SPV_FUNORD_NOT_EQUAL;
+    }
+    if binop_eq(op, BinOp::Lt) {
+        return SPV_FORD_LESS;
+    }
+    if binop_eq(op, BinOp::Gt) {
+        return SPV_FORD_GREATER;
+    }
+    if binop_eq(op, BinOp::LtEq) {
+        return SPV_FORD_LESS_EQ;
+    }
+    if binop_eq(op, BinOp::GtEq) {
+        return SPV_FORD_GREATER_EQ;
+    }
+    return 0;
+}
+
+/// AI87: the float arithmetic opcode of a BinOp, 0 if none (`%` is C's
+/// fmod: OpFRem).
+fn spv_farith_opcode(op: BinOp) -> i64 {
+    if binop_eq(op, BinOp::Add) {
+        return SPV_FADD;
+    }
+    if binop_eq(op, BinOp::Sub) {
+        return SPV_FSUB;
+    }
+    if binop_eq(op, BinOp::Mul) {
+        return SPV_FMUL;
+    }
+    if binop_eq(op, BinOp::Div) {
+        return SPV_FDIV;
+    }
+    if binop_eq(op, BinOp::Mod) {
+        return SPV_FREM;
+    }
+    return 0;
+}
+
 /// Check if a BinOp is a comparison (result type is bool).
 pub fn binop_is_spirv_comparison(op: BinOp) -> bool {
     return spv_cmp_opcode(op) != 0;
 }
 
-/// Generate the module (into self.words): header, capabilities, memory
-/// model, entry point, execution mode, types and constants, the function.
-pub fn SpirVCodeGen_gen_module(self: &mut SpirVCodeGen, module: &IrModule) -> void {
-    var kernel_idx: i64 = gpu_kernel_index(module);
-    var w: Vec<i64> = Vec::new();
-    w.push(SPIRV_MAGIC);
-    w.push(SPIRV_VERSION_1_0);
-    w.push(SPIRV_GENERATOR);
-    // The bound (set at the end), then the schema
-    w.push(0);
-    w.push(0);
-    spv_inst(&mut w, SPV_CAPABILITY, spv_v1(SPV_CAP_SHADER));
-    spv_inst(&mut w, SPV_CAPABILITY, spv_v1(SPV_CAP_INT64));
-    spv_inst(&mut w, SPV_MEMORY_MODEL, spv_v2(SPV_ADDR_LOGICAL, SPV_MEM_GLSL450));
+/// The kind a BinOp computes in: a float result's kind; for a comparison
+/// (or an integer result) the widest float kind of its operands, else
+/// GPU_K_INT.
+fn gpu_binop_kind(a: i64, b: i64, ty: IrType) -> i64 {
+    val rk: i64 = gpu_kind_of(ty);
+    if gpu_kind_is_float(rk) {
+        return rk;
+    }
+    val ka: i64 = gpu_vkind(a);
+    val kb: i64 = gpu_vkind(b);
+    if ka == GPU_K_F64 || kb == GPU_K_F64 {
+        return GPU_K_F64;
+    }
+    if ka == GPU_K_F32 || kb == GPU_K_F32 {
+        return GPU_K_F32;
+    }
+    return GPU_K_INT;
+}
 
-    if kernel_idx >= 0 {
-        var func: IrFunction = module.functions.get(kernel_idx).func;
-        var fname: str = module.functions.get(kernel_idx).name;
+/// Generate the module (into self.words): header, capabilities, memory
+/// model, entry points, execution modes, decorations, types, constants and
+/// buffers, the functions.
+pub fn SpirVCodeGen_gen_module(self: &mut SpirVCodeGen, module: &IrModule) -> void {
+    var kis: Vec<i64> = gpu_kernel_indices(module);
+    var ki: i64 = 0;
+    while ki < kis.len() {
+        var func: IrFunction = module.functions.get(kis.get(ki)).func;
+        var fname: str = module.functions.get(kis.get(ki)).name;
         var wg_x: i64 = 1;
         var wg_y: i64 = 1;
         var wg_z: i64 = 1;
@@ -764,25 +2038,51 @@ pub fn SpirVCodeGen_gen_module(self: &mut SpirVCodeGen, module: &IrModule) -> vo
         var fn_t: i64 = spv_fn_void_type(self);
         var func_id: i64 = SpirVCodeGen_alloc_id(self);
         var start_label: i64 = SpirVCodeGen_alloc_id(self);
-        SpirVCodeGen_gen_function(self, &func);
+        SpirVCodeGen_gen_function(self, fname, &func);
 
-        // OpEntryPoint GLCompute %func "name" (no interface variables)
+        // OpEntryPoint GLCompute %func "name" (no interface variables:
+        // SPIR-V 1.0 lists only Input and Output ones)
         var ep: Vec<i64> = spv_v2(SPV_EXEC_GLCOMPUTE, func_id);
         spv_push_string(&mut ep, fname);
-        spv_inst(&mut w, SPV_ENTRY_POINT, ep);
-        spv_inst(&mut w, SPV_EXECUTION_MODE, spv_v5(func_id, SPV_MODE_LOCAL_SIZE, wg_x, wg_y, wg_z));
-        spv_append(&mut w, self.types);
+        spv_inst(&mut self.eps, SPV_ENTRY_POINT, ep);
+        spv_inst(&mut self.modes, SPV_EXECUTION_MODE, spv_v5(func_id, SPV_MODE_LOCAL_SIZE, wg_x, wg_y, wg_z));
         // OpFunction %void %func None %fn_void
-        spv_inst(&mut w, SPV_FUNCTION, spv_v4(void_t, func_id, 0, fn_t));
-        spv_inst(&mut w, SPV_LABEL, spv_v1(start_label));
-        spv_append(&mut w, self.vars);
-        spv_append(&mut w, self.pre);
-        spv_inst(&mut w, SPV_BRANCH, spv_v1(spv_label(self, func.entry)));
-        spv_append(&mut w, self.code);
-        spv_inst(&mut w, SPV_FUNCTION_END, Vec::new());
-    } else {
-        spv_append(&mut w, self.types);
+        spv_inst(&mut self.funcs, SPV_FUNCTION, spv_v4(void_t, func_id, 0, fn_t));
+        spv_inst(&mut self.funcs, SPV_LABEL, spv_v1(start_label));
+        var fvars: Vec<i64> = self.vars;
+        var fpre: Vec<i64> = self.pre;
+        var fcode: Vec<i64> = self.code;
+        val target: i64 = self.start_target;
+        spv_append(&mut self.funcs, fvars);
+        spv_append(&mut self.funcs, fpre);
+        spv_inst(&mut self.funcs, SPV_BRANCH, spv_v1(target));
+        spv_append(&mut self.funcs, fcode);
+        spv_inst(&mut self.funcs, SPV_FUNCTION_END, Vec::new());
+        ki = ki + 1;
     }
+    var w: Vec<i64> = Vec::new();
+    w.push(SPIRV_MAGIC);
+    w.push(SPIRV_VERSION_1_0);
+    w.push(SPIRV_GENERATOR);
+    // The bound (set at the end), then the schema
+    w.push(0);
+    w.push(0);
+    spv_inst(&mut w, SPV_CAPABILITY, spv_v1(SPV_CAP_SHADER));
+    spv_inst(&mut w, SPV_CAPABILITY, spv_v1(SPV_CAP_INT64));
+    if self.uses_f64 {
+        spv_inst(&mut w, SPV_CAPABILITY, spv_v1(SPV_CAP_FLOAT64));
+    }
+    spv_inst(&mut w, SPV_MEMORY_MODEL, spv_v2(SPV_ADDR_LOGICAL, SPV_MEM_GLSL450));
+    var eps: Vec<i64> = self.eps;
+    var modes: Vec<i64> = self.modes;
+    var decos: Vec<i64> = self.decos;
+    var types: Vec<i64> = self.types;
+    var funcs: Vec<i64> = self.funcs;
+    spv_append(&mut w, eps);
+    spv_append(&mut w, modes);
+    spv_append(&mut w, decos);
+    spv_append(&mut w, types);
+    spv_append(&mut w, funcs);
     // The bound: every id is below it
     w.set(3, self.next_id);
     self.words = w;
@@ -796,33 +2096,189 @@ fn spv_append(dst: &mut Vec<i64>, src: Vec<i64>) {
     }
 }
 
-/// The function's blocks into self.code (each with its OpLabel, the IR
-/// entry block first), its variables into self.vars, the parameters'
-/// zero stores into self.pre.
-pub fn SpirVCodeGen_gen_function(self: &mut SpirVCodeGen, func: &IrFunction) -> void {
-    // Parameters are not bound to buffers: they start at 0
-    var params: Vec<i64> = gpu_kernel_params(func);
-    var pi: i64 = 0;
-    while pi < params.len() {
-        var p_var: i64 = SpirVCodeGen_get_vreg_id(self, params.get(pi));
-        var zero: i64 = SpirVCodeGen_get_constant(self, 0);
-        spv_inst(&mut self.pre, SPV_STORE, spv_v2(p_var, zero));
-        pi = pi + 1;
+/// AI87: the Uniform variable of a BufferBlock struct holding a runtime
+/// array of elements of kind `elem`, at descriptor set 0, binding
+/// `binding`.
+fn spv_buffer_var(self: &mut SpirVCodeGen, elem: i64, binding: i64) -> i64 {
+    var et: i64 = spv_kind_type(self, elem);
+    var ks: str = int_to_str(elem);
+    var arr_new: bool = !spv_has_type(self, "rta" + ks);
+    var arr: i64 = spv_type(self, "rta" + ks, SPV_TYPE_RUNTIME_ARRAY, spv_v1(et));
+    if arr_new {
+        spv_inst(&mut self.decos, SPV_DECORATE, spv_v3(arr, SPV_DEC_ARRAY_STRIDE, gpu_kind_size(elem)));
     }
-    var slots: Vec<bool> = gpu_slots(func);
-    g_gpu_used = gpu_used_values(func);
-    var order: Vec<i64> = gpu_block_order(func);
-    var bi: i64 = 0;
-    while bi < order.len() {
-        SpirVCodeGen_gen_block(self, func, func.blocks.get(order.get(bi)), &slots);
-        bi = bi + 1;
+    var st_new: bool = !spv_has_type(self, "bufst" + ks);
+    var st: i64 = spv_type(self, "bufst" + ks, SPV_TYPE_STRUCT, spv_v1(arr));
+    if st_new {
+        spv_inst(&mut self.decos, SPV_DECORATE, spv_v2(st, SPV_DEC_BUFFER_BLOCK));
+        spv_inst(&mut self.decos, SPV_MEMBER_DECORATE, spv_v4(st, 0, SPV_DEC_OFFSET, 0));
+    }
+    var pt: i64 = spv_type(self, "ptr_uni_bufst" + ks, SPV_TYPE_POINTER, spv_v2(SPV_SC_UNIFORM, st));
+    return spv_uniform_var(self, pt, binding);
+}
+
+/// A Uniform OpVariable of pointer type `pt` at set 0, binding `binding`.
+fn spv_uniform_var(self: &mut SpirVCodeGen, pt: i64, binding: i64) -> i64 {
+    var id: i64 = SpirVCodeGen_alloc_id(self);
+    spv_inst(&mut self.types, SPV_VARIABLE, spv_v3(pt, id, SPV_SC_UNIFORM));
+    spv_inst(&mut self.decos, SPV_DECORATE, spv_v3(id, SPV_DEC_DESCRIPTOR_SET, 0));
+    spv_inst(&mut self.decos, SPV_DECORATE, spv_v3(id, SPV_DEC_BINDING, binding));
+    return id;
+}
+
+/// AI87: the parameters that are no buffer, as the members of one
+/// BufferBlock at `binding` (8 bytes each), loaded into their variables in
+/// the function's first block.
+fn spv_load_scalar_params(self: &mut SpirVCodeGen, sparams: &Vec<i64>, binding: i64) {
+    if sparams.len() == 0 {
+        return;
+    }
+    var key: str = "pst";
+    var members: Vec<i64> = Vec::new();
+    var m: i64 = 0;
+    while m < sparams.len() {
+        val k: i64 = gpu_vkind(sparams.get(m));
+        key = key + ":" + int_to_str(k);
+        members.push(spv_kind_type(self, k));
+        m = m + 1;
+    }
+    var st_new: bool = !spv_has_type(self, key);
+    var st: i64 = spv_type(self, key, SPV_TYPE_STRUCT, members);
+    if st_new {
+        spv_inst(&mut self.decos, SPV_DECORATE, spv_v2(st, SPV_DEC_BUFFER_BLOCK));
+        m = 0;
+        while m < sparams.len() {
+            spv_inst(&mut self.decos, SPV_MEMBER_DECORATE, spv_v4(st, m, SPV_DEC_OFFSET, m * 8));
+            m = m + 1;
+        }
+    }
+    var pt: i64 = spv_type(self, "ptr_uni_" + key, SPV_TYPE_POINTER, spv_v2(SPV_SC_UNIFORM, st));
+    var pv: i64 = spv_uniform_var(self, pt, binding);
+    m = 0;
+    while m < sparams.len() {
+        val p: i64 = sparams.get(m);
+        val k2: i64 = gpu_vkind(p);
+        var mt: i64 = spv_kind_type(self, k2);
+        var ept: i64 = spv_uni_ptr_type(self, k2);
+        var idx: i64 = spv_const32(self, m);
+        var ac: i64 = SpirVCodeGen_alloc_id(self);
+        spv_inst(&mut self.pre, SPV_ACCESS_CHAIN, spv_v4(ept, ac, pv, idx));
+        var ld: i64 = SpirVCodeGen_alloc_id(self);
+        spv_inst(&mut self.pre, SPV_LOAD, spv_v3(mt, ld, ac));
+        var pvar: i64 = SpirVCodeGen_get_vreg_id(self, p);
+        spv_inst(&mut self.pre, SPV_STORE, spv_v2(pvar, ld));
+        m = m + 1;
     }
 }
 
-/// One block: its label, its instructions up to the first terminator, and
-/// OpReturn if it has none.
-pub fn SpirVCodeGen_gen_block(self: &mut SpirVCodeGen, func: &IrFunction, block: BasicBlock, slots: &Vec<bool>) -> void {
-    var label: i64 = spv_label(self, block.id);
+/// AI87: a pointer to the element of buffer `b` that address `p` (a byte
+/// offset) is at.
+fn spv_buffer_ptr(self: &mut SpirVCodeGen, b: i64, p: i64) -> i64 {
+    val elem: i64 = g_gpu_buf_elem.get(b);
+    var off: i64 = spv_operand_as(self, p, GPU_K_INT);
+    var int_t: i64 = SpirVCodeGen_get_int_type(self, 64);
+    var size_c: i64 = SpirVCodeGen_get_constant(self, gpu_kind_size(elem));
+    var idx: i64 = spv_op2(self, SPV_SDIV, int_t, off, size_c);
+    var idx32: i64 = spv_convert(self, idx, GPU_K_INT, GPU_K_I32);
+    var ept: i64 = spv_uni_ptr_type(self, elem);
+    var zero32: i64 = spv_const32(self, 0);
+    val bvar: i64 = self.buf_vars.get(b);
+    var r: i64 = SpirVCodeGen_alloc_id(self);
+    spv_inst(&mut self.code, SPV_ACCESS_CHAIN, spv_v5(ept, r, bvar, zero32, idx32));
+    return r;
+}
+
+/// One function: its variables into self.vars, its parameters' setup into
+/// self.pre, its blocks into self.code (FC127: in the structured order of
+/// gpu_cfg_structure, with the blocks of ours).
+pub fn SpirVCodeGen_gen_function(self: &mut SpirVCodeGen, name: str, func: &IrFunction) -> void {
+    self.vars = Vec::new();
+    self.pre = Vec::new();
+    self.code = Vec::new();
+    self.vreg_ids = Vec::new();
+    self.slot_ids = Vec::new();
+    self.label_ids = Vec::new();
+    self.buf_vars = Vec::new();
+    g_gpu_kind = gpu_value_kinds(func);
+    g_gpu_used = gpu_used_values(func);
+    var slots: Vec<i64> = gpu_slots(func);
+    var params: Vec<i64> = gpu_kernel_params(func);
+    gpu_analyze_buffers(func, &params, &slots);
+    // Buffers: bindings 0 .. n-1; an address into one starts at offset 0
+    var b: i64 = 0;
+    while b < g_gpu_bufs.len() {
+        var ek: i64 = g_gpu_buf_elem.get(b);
+        if ek < 0 {
+            ek = GPU_K_INT;
+        }
+        self.buf_vars.push(spv_buffer_var(self, ek, b));
+        var bvar: i64 = SpirVCodeGen_get_vreg_id(self, g_gpu_bufs.get(b));
+        var zero: i64 = SpirVCodeGen_get_constant(self, 0);
+        spv_inst(&mut self.pre, SPV_STORE, spv_v2(bvar, zero));
+        b = b + 1;
+    }
+    // The other parameters: binding n
+    var sparams: Vec<i64> = Vec::new();
+    var pi: i64 = 0;
+    while pi < params.len() {
+        if gpu_param_buffer(params.get(pi)) < 0 {
+            sparams.push(params.get(pi));
+        }
+        pi = pi + 1;
+    }
+    spv_load_scalar_params(self, &sparams, g_gpu_bufs.len());
+
+    // The control flow
+    var g: GpuCfg = gpu_cfg_build(func);
+    if !gpu_cfg_structure(&mut g) {
+        self.unstructured = self.unstructured + 1;
+        p_eprint_str("warning: fid gpu: " + name + ": the control flow is not structured (" + g.why + "): its SPIR-V has no merge instructions, and a Vulkan validator rejects it\n");
+        g = gpu_cfg_build(func);
+        gpu_cfg_plain(&mut g);
+    }
+    self.node_labels = Vec::new();
+    var n: i64 = 0;
+    while n < g.kind.len() {
+        var nl: i64 = 0;
+        if g.kind.get(n) == 0 {
+            nl = spv_label(self, func.blocks.get(g.blk.get(n)).id);
+        } else {
+            nl = SpirVCodeGen_alloc_id(self);
+        }
+        self.node_labels.push(nl);
+        n = n + 1;
+    }
+    self.start_target = self.node_labels.get(g.entry);
+    var oi: i64 = 0;
+    while oi < g.order.len() {
+        val node: i64 = g.order.get(oi);
+        val nk: i64 = g.kind.get(node);
+        if nk == 0 {
+            SpirVCodeGen_gen_block(self, func, func.blocks.get(g.blk.get(node)), &slots, &g, node);
+        } else {
+            val own: i64 = self.node_labels.get(node);
+            spv_inst(&mut self.code, SPV_LABEL, spv_v1(own));
+            if nk == 2 {
+                val lml: i64 = self.node_labels.get(g.lmerge.get(node));
+                val lcl: i64 = self.node_labels.get(g.lcont.get(node));
+                spv_inst(&mut self.code, SPV_LOOP_MERGE, spv_v3(lml, lcl, 0));
+            }
+            if nk == 3 {
+                spv_inst(&mut self.code, SPV_UNREACHABLE, Vec::new());
+            } else {
+                val nxt: i64 = self.node_labels.get(g.s0.get(node));
+                spv_inst(&mut self.code, SPV_BRANCH, spv_v1(nxt));
+            }
+        }
+        oi = oi + 1;
+    }
+}
+
+/// One block (node `node` of `g`): its label, its instructions up to the
+/// first terminator, and OpReturn if it has none. A jump or two-way branch
+/// goes where the graph says (FC127: blocks of ours may stand between).
+pub fn SpirVCodeGen_gen_block(self: &mut SpirVCodeGen, func: &IrFunction, block: BasicBlock, slots: &Vec<i64>, g: &GpuCfg, node: i64) -> void {
+    val label: i64 = self.node_labels.get(node);
     spv_inst(&mut self.code, SPV_LABEL, spv_v1(label));
     var i: i64 = 0;
     var ended: bool = false;
@@ -830,8 +2286,20 @@ pub fn SpirVCodeGen_gen_block(self: &mut SpirVCodeGen, func: &IrFunction, block:
         var id: i64 = block.instructions.get(i);
         match IrFunction_get_inst(func, id) {
             OptInst::Some(inst) => {
-                if !gpu_dead(id, inst) {
-                    ended = SpirVCodeGen_gen_inst(self, func, id, inst, slots);
+                match inst {
+                    Inst::Jump(_) => {
+                        spv_gen_term(self, g, node, -1);
+                        ended = true;
+                    }
+                    Inst::Branch(c, _, _) => {
+                        spv_gen_term(self, g, node, c);
+                        ended = true;
+                    }
+                    _ => {
+                        if !gpu_dead(id, inst) {
+                            ended = SpirVCodeGen_gen_inst(self, func, id, inst, slots);
+                        }
+                    }
                 }
             }
             OptInst::None => {
@@ -844,56 +2312,120 @@ pub fn SpirVCodeGen_gen_block(self: &mut SpirVCodeGen, func: &IrFunction, block:
     }
 }
 
-/// One IR instruction (value `id`); true when it ends the block.
-pub fn SpirVCodeGen_gen_inst(self: &mut SpirVCodeGen, func: &IrFunction, id: i64, inst: Inst, slots: &Vec<bool>) -> bool {
+/// The end of a block with a jump or branch: OpBranch, or the condition
+/// != 0, OpSelectionMerge when the graph gives one, OpBranchConditional.
+fn spv_gen_term(self: &mut SpirVCodeGen, g: &GpuCfg, node: i64, cond: i64) {
+    val t: i64 = g.term.get(node);
+    if t == 1 {
+        val jl: i64 = self.node_labels.get(g.s0.get(node));
+        spv_inst(&mut self.code, SPV_BRANCH, spv_v1(jl));
+        return;
+    }
+    if t != 2 || cond < 0 {
+        // a branch to no block of the function (gpu_cfg_build)
+        self.skipped = self.skipped + 1;
+        spv_inst(&mut self.code, SPV_RETURN, Vec::new());
+        return;
+    }
+    var c_id: i64 = spv_operand_as(self, cond, GPU_K_INT);
+    var bool_t: i64 = SpirVCodeGen_get_bool_type(self);
+    var zero: i64 = SpirVCodeGen_get_constant(self, 0);
+    var nz: i64 = spv_op2(self, SPV_INOT_EQUAL, bool_t, c_id, zero);
+    val m: i64 = g.smerge.get(node);
+    if m >= 0 {
+        val ml: i64 = self.node_labels.get(m);
+        spv_inst(&mut self.code, SPV_SELECTION_MERGE, spv_v2(ml, 0));
+    }
+    var lt: i64 = self.node_labels.get(g.s0.get(node));
+    var le: i64 = self.node_labels.get(g.s1.get(node));
+    spv_inst(&mut self.code, SPV_BRANCH_COND, spv_v3(nz, lt, le));
+}
+
+/// A BinOp: integer or (AI87) float arithmetic, or a comparison as 1 or 0.
+fn spv_gen_binop(self: &mut SpirVCodeGen, id: i64, op: BinOp, a: i64, b: i64, ty: IrType) {
+    val k: i64 = gpu_binop_kind(a, b, ty);
+    var a_id: i64 = spv_operand_as(self, a, k);
+    var b_id: i64 = spv_operand_as(self, b, k);
+    var bool_t: i64 = SpirVCodeGen_get_bool_type(self);
+    if gpu_kind_is_float(k) {
+        var fcmp: i64 = spv_fcmp_opcode(op);
+        if fcmp != 0 {
+            var fc: i64 = spv_op2(self, fcmp, bool_t, a_id, b_id);
+            spv_store_k(self, id, spv_bool_to_int(self, fc), GPU_K_INT);
+            return;
+        }
+        var farith: i64 = spv_farith_opcode(op);
+        if farith != 0 {
+            var ft: i64 = spv_kind_type(self, k);
+            spv_store_k(self, id, spv_op2(self, farith, ft, a_id, b_id), k);
+        } else {
+            spv_skip(self, id, true);
+        }
+        return;
+    }
+    var int_t: i64 = SpirVCodeGen_get_int_type(self, 64);
+    var cmp: i64 = spv_cmp_opcode(op);
+    if cmp != 0 {
+        var c: i64 = spv_op2(self, cmp, bool_t, a_id, b_id);
+        spv_store_k(self, id, spv_bool_to_int(self, c), GPU_K_INT);
+    } else {
+        var arith: i64 = binop_to_spirv_opcode(op);
+        if arith != 0 {
+            spv_store_k(self, id, spv_op2(self, arith, int_t, a_id, b_id), GPU_K_INT);
+        } else {
+            spv_skip(self, id, true);
+        }
+    }
+}
+
+/// One IR instruction (value `id`), not a jump or branch; true when it
+/// ends the block.
+pub fn SpirVCodeGen_gen_inst(self: &mut SpirVCodeGen, func: &IrFunction, id: i64, inst: Inst, slots: &Vec<i64>) -> bool {
     match inst {
         Inst::ConstInt(v, _) => {
-            spv_store(self, id, SpirVCodeGen_get_constant(self, v));
+            spv_store_k(self, id, SpirVCodeGen_get_constant(self, v), GPU_K_INT);
+        }
+        Inst::ConstFloat(fv, fty) => {
+            var fk: i64 = gpu_kind_of(fty);
+            if !gpu_kind_is_float(fk) {
+                fk = GPU_K_F64;
+            }
+            spv_store_k(self, id, spv_const_float(self, fv, fk), fk);
         }
         Inst::ConstBool(b) => {
             var bv: i64 = 0;
             if b {
                 bv = 1;
             }
-            spv_store(self, id, SpirVCodeGen_get_constant(self, bv));
+            spv_store_k(self, id, SpirVCodeGen_get_constant(self, bv), GPU_K_INT);
         }
         Inst::ConstNull(_) => {
-            spv_store(self, id, SpirVCodeGen_get_constant(self, 0));
+            spv_store_k(self, id, SpirVCodeGen_get_constant(self, 0), GPU_K_INT);
         }
         Inst::BinOp(op, a, b, ty) => {
-            if ir_type_is_float(ty) || ir_type_is_float(gpu_value_ty(func, a)) {
-                spv_skip(self, id, true);
-                return false;
-            }
-            var a_id: i64 = SpirVCodeGen_operand_to_id(self, a);
-            var b_id: i64 = SpirVCodeGen_operand_to_id(self, b);
-            var int_t: i64 = SpirVCodeGen_get_int_type(self, 64);
-            var cmp: i64 = spv_cmp_opcode(op);
-            if cmp != 0 {
-                var bool_t: i64 = SpirVCodeGen_get_bool_type(self);
-                var c: i64 = spv_op2(self, cmp, bool_t, a_id, b_id);
-                spv_store(self, id, spv_bool_to_int(self, c));
-            } else {
-                var arith: i64 = binop_to_spirv_opcode(op);
-                if arith != 0 {
-                    spv_store(self, id, spv_op2(self, arith, int_t, a_id, b_id));
+            spv_gen_binop(self, id, op, a, b, ty);
+        }
+        Inst::UnaryOp(op, a, ty) => {
+            val uk: i64 = gpu_binop_kind(a, a, ty);
+            if gpu_kind_is_float(uk) {
+                if unaryop_eq(op, UnaryOp::Neg) {
+                    var fa: i64 = spv_operand_as(self, a, uk);
+                    var fr: i64 = SpirVCodeGen_alloc_id(self);
+                    var ft: i64 = spv_kind_type(self, uk);
+                    spv_inst(&mut self.code, SPV_F_NEGATE, spv_v3(ft, fr, fa));
+                    spv_store_k(self, id, fr, uk);
                 } else {
                     spv_skip(self, id, true);
                 }
-            }
-        }
-        Inst::UnaryOp(op, a, ty) => {
-            if ir_type_is_float(ty) {
-                spv_skip(self, id, true);
                 return false;
             }
-            var u_id: i64 = SpirVCodeGen_operand_to_id(self, a);
+            var u_id: i64 = spv_operand_as(self, a, GPU_K_INT);
             var int_t2: i64 = SpirVCodeGen_get_int_type(self, 64);
             if unaryop_eq(op, UnaryOp::Not) {
                 var bool_t2: i64 = SpirVCodeGen_get_bool_type(self);
                 var z: i64 = SpirVCodeGen_get_constant(self, 0);
                 var isz: i64 = spv_op2(self, SPV_IEQUAL, bool_t2, u_id, z);
-                spv_store(self, id, spv_bool_to_int(self, isz));
+                spv_store_k(self, id, spv_bool_to_int(self, isz), GPU_K_INT);
             } else {
                 var uop: i64 = SPV_S_NEGATE;
                 if unaryop_eq(op, UnaryOp::BitNot) {
@@ -901,64 +2433,107 @@ pub fn SpirVCodeGen_gen_inst(self: &mut SpirVCodeGen, func: &IrFunction, id: i64
                 }
                 var r: i64 = SpirVCodeGen_alloc_id(self);
                 spv_inst(&mut self.code, uop, spv_v3(int_t2, r, u_id));
-                spv_store(self, id, r);
+                spv_store_k(self, id, r, GPU_K_INT);
             }
         }
         Inst::IntExtend(v, _, _) => {
             // Integers are kept as i64: the value as it is
-            spv_store(self, id, SpirVCodeGen_operand_to_id(self, v));
+            spv_store_k(self, id, spv_operand_as(self, v, GPU_K_INT), GPU_K_INT);
         }
         Inst::IntTrunc(v, _, _) => {
-            spv_store(self, id, SpirVCodeGen_operand_to_id(self, v));
+            spv_store_k(self, id, spv_operand_as(self, v, GPU_K_INT), GPU_K_INT);
+        }
+        Inst::IntToFloat(v, _, to) => {
+            val tk: i64 = gpu_kind_of(to);
+            if gpu_kind_is_float(tk) {
+                var iv: i64 = spv_operand_as(self, v, GPU_K_INT);
+                spv_store_k(self, id, spv_convert(self, iv, GPU_K_INT, tk), tk);
+            } else {
+                spv_skip(self, id, true);
+            }
+        }
+        Inst::FloatToInt(v, _, _) => {
+            // OpConvertFToS truncates toward zero; the lowering's
+            // saturation of NaN and out-of-range values is its own branches
+            spv_store_k(self, id, spv_operand_as(self, v, GPU_K_INT), GPU_K_INT);
         }
         Inst::BitCast(v, from, to) => {
-            if gpu_is_scalar(from) && gpu_is_scalar(to) {
-                spv_store(self, id, SpirVCodeGen_operand_to_id(self, v));
+            val from_int: bool = gpu_is_scalar(from) || ir_type_is_ptr(from);
+            val to_int: bool = gpu_is_scalar(to) || ir_type_is_ptr(to);
+            if from_int && to_int {
+                // integers and addresses (a byte offset into a buffer)
+                spv_store_k(self, id, spv_operand_as(self, v, GPU_K_INT), GPU_K_INT);
+            } else if ir_type_is_float(from) && ir_type_is_float(to) {
+                // `as f32` / `as f64`
+                val ck: i64 = gpu_kind_of(to);
+                spv_store_k(self, id, spv_operand_as(self, v, ck), ck);
             } else {
                 spv_skip(self, id, true);
             }
         }
-        Inst::Alloca(ty, _) => {
-            // A scalar slot is a variable of its own (spv_slot_var); the
-            // address itself is not translated
-            if !gpu_is_scalar(ty) {
+        Inst::Alloca(_, _) => {
+            // A slot is a variable of its own (spv_slot_var); the address
+            // itself is not translated
+            if !gpu_is_slot(slots, id) {
                 spv_skip(self, id, true);
             }
         }
-        Inst::Load(p, _) => {
+        Inst::Load(p, ty) => {
             if gpu_is_slot(slots, p) {
-                var sv: i64 = spv_slot_var(self, p);
-                var int_t3: i64 = SpirVCodeGen_get_int_type(self, 64);
+                val sk: i64 = gpu_slot_kind(slots, p);
+                var sv: i64 = spv_slot_var(self, p, sk);
+                var st: i64 = spv_kind_type(self, sk);
                 var lid: i64 = SpirVCodeGen_alloc_id(self);
-                spv_inst(&mut self.code, SPV_LOAD, spv_v3(int_t3, lid, sv));
-                spv_store(self, id, lid);
+                spv_inst(&mut self.code, SPV_LOAD, spv_v3(st, lid, sv));
+                spv_store_k(self, id, lid, sk);
             } else {
-                spv_skip(self, id, true);
+                val ek: i64 = gpu_elem_kind(ty);
+                val lb: i64 = gpu_buf_access(slots, p, ek);
+                if lb >= 0 {
+                    var ptr: i64 = spv_buffer_ptr(self, lb, p);
+                    var et: i64 = spv_kind_type(self, ek);
+                    var bl: i64 = SpirVCodeGen_alloc_id(self);
+                    spv_inst(&mut self.code, SPV_LOAD, spv_v3(et, bl, ptr));
+                    if ek == GPU_K_I32 {
+                        spv_store_k(self, id, spv_convert(self, bl, GPU_K_I32, GPU_K_INT), GPU_K_INT);
+                    } else {
+                        spv_store_k(self, id, bl, ek);
+                    }
+                } else {
+                    spv_skip(self, id, true);
+                }
             }
         }
-        Inst::Store(p, v, _) => {
+        Inst::Store(p, v, oty) => {
             if gpu_is_slot(slots, p) {
-                var sv2: i64 = spv_slot_var(self, p);
-                var vid: i64 = SpirVCodeGen_operand_to_id(self, v);
+                val sk2: i64 = gpu_slot_kind(slots, p);
+                var sv2: i64 = spv_slot_var(self, p, sk2);
+                var vid: i64 = spv_operand_as(self, v, sk2);
                 spv_inst(&mut self.code, SPV_STORE, spv_v2(sv2, vid));
             } else {
-                self.skipped = self.skipped + 1;
+                val sek: i64 = gpu_store_elem(oty, v);
+                val sb: i64 = gpu_buf_access(slots, p, sek);
+                if sb >= 0 {
+                    var sptr: i64 = spv_buffer_ptr(self, sb, p);
+                    var sval: i64 = spv_operand_as(self, v, sek);
+                    spv_inst(&mut self.code, SPV_STORE, spv_v2(sptr, sval));
+                } else {
+                    self.skipped = self.skipped + 1;
+                }
             }
         }
-        Inst::Jump(target) => {
-            var jl: i64 = spv_label(self, target);
-            spv_inst(&mut self.code, SPV_BRANCH, spv_v1(jl));
-            return true;
-        }
-        Inst::Branch(cond, then_b, else_b) => {
-            var c_id: i64 = SpirVCodeGen_operand_to_id(self, cond);
-            var bool_t3: i64 = SpirVCodeGen_get_bool_type(self);
-            var zero: i64 = SpirVCodeGen_get_constant(self, 0);
-            var nz: i64 = spv_op2(self, SPV_INOT_EQUAL, bool_t3, c_id, zero);
-            var lt: i64 = spv_label(self, then_b);
-            var le: i64 = spv_label(self, else_b);
-            spv_inst(&mut self.code, SPV_BRANCH_COND, spv_v3(nz, lt, le));
-            return true;
+        Inst::GetElemPtr(p, ix, ety) => {
+            // An element address into a buffer: offset + index * size
+            if gpu_buf_at(slots, p) >= 0 {
+                var off: i64 = spv_operand_as(self, p, GPU_K_INT);
+                var ixv: i64 = spv_operand_as(self, ix, GPU_K_INT);
+                var int_t4: i64 = SpirVCodeGen_get_int_type(self, 64);
+                var sz: i64 = SpirVCodeGen_get_constant(self, ir_type_size(ety));
+                var scaled: i64 = spv_op2(self, SPV_IMUL, int_t4, ixv, sz);
+                spv_store_k(self, id, spv_op2(self, SPV_IADD, int_t4, off, scaled), GPU_K_INT);
+            } else {
+                spv_skip(self, id, true);
+            }
         }
         Inst::Return(_) => {
             // The entry point is void(): a returned value has nowhere to go
@@ -975,8 +2550,13 @@ pub fn SpirVCodeGen_gen_inst(self: &mut SpirVCodeGen, func: &IrFunction, id: i64
             spv_inst(&mut self.code, SPV_RETURN, Vec::new());
             return true;
         }
+        Inst::UnsafeBegin => {
+            // `unsafe { }` marks: no code
+        }
+        Inst::UnsafeEnd => {
+        }
         _ => {
-            // Calls, other memory, floats, prints, dyn values, regions
+            // Calls, other memory, prints, dyn values, regions
             spv_skip(self, id, gpu_has_result(inst));
         }
     }
@@ -1040,6 +2620,15 @@ pub fn opcode_name(opcode: i64) -> str {
     if opcode == SPV_TYPE_INT {
         return "OpTypeInt";
     }
+    if opcode == SPV_TYPE_FLOAT {
+        return "OpTypeFloat";
+    }
+    if opcode == SPV_TYPE_RUNTIME_ARRAY {
+        return "OpTypeRuntimeArray";
+    }
+    if opcode == SPV_TYPE_STRUCT {
+        return "OpTypeStruct";
+    }
     if opcode == SPV_TYPE_POINTER {
         return "OpTypePointer";
     }
@@ -1064,23 +2653,62 @@ pub fn opcode_name(opcode: i64) -> str {
     if opcode == SPV_STORE {
         return "OpStore";
     }
+    if opcode == SPV_ACCESS_CHAIN {
+        return "OpAccessChain";
+    }
+    if opcode == SPV_DECORATE {
+        return "OpDecorate";
+    }
+    if opcode == SPV_MEMBER_DECORATE {
+        return "OpMemberDecorate";
+    }
+    if opcode == SPV_CONVERT_F_TO_S {
+        return "OpConvertFToS";
+    }
+    if opcode == SPV_CONVERT_S_TO_F {
+        return "OpConvertSToF";
+    }
+    if opcode == SPV_S_CONVERT {
+        return "OpSConvert";
+    }
+    if opcode == SPV_F_CONVERT {
+        return "OpFConvert";
+    }
     if opcode == SPV_S_NEGATE {
         return "OpSNegate";
+    }
+    if opcode == SPV_F_NEGATE {
+        return "OpFNegate";
     }
     if opcode == SPV_IADD {
         return "OpIAdd";
     }
+    if opcode == SPV_FADD {
+        return "OpFAdd";
+    }
     if opcode == SPV_ISUB {
         return "OpISub";
+    }
+    if opcode == SPV_FSUB {
+        return "OpFSub";
     }
     if opcode == SPV_IMUL {
         return "OpIMul";
     }
+    if opcode == SPV_FMUL {
+        return "OpFMul";
+    }
     if opcode == SPV_SDIV {
         return "OpSDiv";
     }
+    if opcode == SPV_FDIV {
+        return "OpFDiv";
+    }
     if opcode == SPV_SREM {
         return "OpSRem";
+    }
+    if opcode == SPV_FREM {
+        return "OpFRem";
     }
     if opcode == SPV_SELECT {
         return "OpSelect";
@@ -1103,6 +2731,24 @@ pub fn opcode_name(opcode: i64) -> str {
     if opcode == SPV_SLESS_EQ {
         return "OpSLessThanEqual";
     }
+    if opcode == SPV_FORD_EQUAL {
+        return "OpFOrdEqual";
+    }
+    if opcode == SPV_FUNORD_NOT_EQUAL {
+        return "OpFUnordNotEqual";
+    }
+    if opcode == SPV_FORD_LESS {
+        return "OpFOrdLessThan";
+    }
+    if opcode == SPV_FORD_GREATER {
+        return "OpFOrdGreaterThan";
+    }
+    if opcode == SPV_FORD_LESS_EQ {
+        return "OpFOrdLessThanEqual";
+    }
+    if opcode == SPV_FORD_GREATER_EQ {
+        return "OpFOrdGreaterThanEqual";
+    }
     if opcode == SPV_SHR_ARITH {
         return "OpShiftRightArithmetic";
     }
@@ -1120,6 +2766,12 @@ pub fn opcode_name(opcode: i64) -> str {
     }
     if opcode == SPV_NOT {
         return "OpNot";
+    }
+    if opcode == SPV_LOOP_MERGE {
+        return "OpLoopMerge";
+    }
+    if opcode == SPV_SELECTION_MERGE {
+        return "OpSelectionMerge";
     }
     if opcode == SPV_LABEL {
         return "OpLabel";
@@ -1142,16 +2794,19 @@ pub fn opcode_name(opcode: i64) -> str {
 // --- PTX Code Generator (NVIDIA) ---
 //
 // The @kernel functions (else `main`) as `.entry` kernels: parameters as
-// `.param .u64`, loaded into their registers; every IR value is a `.u64`
-// register r<id>, and a scalar stack slot (Alloca of an integer) is the
-// register of its Alloca value, which its Load and Store copy; immediates
-// go through t0/t1 where an instruction needs a register; a comparison is
-// setp + selp (1 or 0); a branch tests != 0. Labels are
+// `.param` (.u64 for integers and pointers, .f32/.f64 for floats), loaded
+// into their registers (a buffer's address made global with cvta); every
+// IR value is a register of its kind, r<id> (.u64), f<id> (.f32) or
+// d<id> (.f64), and a stack slot of a number (Alloca) is the register of
+// its Alloca value, of the kind it holds, which its Load and Store copy;
+// t0/t1, tf0/tf1, td0/td1 hold converted operands; a comparison is setp +
+// selp (1 or 0); a branch tests != 0. A Load or Store through an address
+// into a buffer (AI87) is ld.global / st.global. Labels are
 // <function>_b<block id>, the targets of bra too (2g.21: branches went to
 // `target_N`, which no label defined; `ret_val` and registers past r31 were
 // undeclared, `return;` is not PTX). Not translated (a comment, counted,
 // reported on stderr; the result register is 0): calls, other memory,
-// floats, prints, dyn values.
+// prints, dyn values, a float remainder.
 
 pub struct PtxCodeGen {
     pub output: str,
@@ -1182,36 +2837,156 @@ fn ptx_label_name(self: &PtxCodeGen, block_id: i64) -> str {
     return self.fname + "_b" + int_to_str(block_id);
 }
 
+/// The register of value `v` held as kind `k`.
+fn ptx_kreg(k: i64, v: i64) -> str {
+    if k == GPU_K_F32 {
+        return "f" + int_to_str(v);
+    }
+    if k == GPU_K_F64 {
+        return "d" + int_to_str(v);
+    }
+    return "r" + int_to_str(v);
+}
+
 /// The register of IR value `v`.
 fn ptx_reg(v: i64) -> str {
-    return "r" + int_to_str(v);
+    return ptx_kreg(gpu_vkind(v), v);
+}
+
+/// The PTX type of kind `k` (an i32 element is .s32).
+fn ptx_ty(k: i64) -> str {
+    if k == GPU_K_F32 {
+        return "f32";
+    }
+    if k == GPU_K_F64 {
+        return "f64";
+    }
+    if k == GPU_K_I32 {
+        return "s32";
+    }
+    return "u64";
+}
+
+/// Scratch register `i` (0 or 1) of kind `k`.
+fn ptx_tmp(k: i64, i: i64) -> str {
+    if k == GPU_K_F32 {
+        return "tf" + int_to_str(i);
+    }
+    if k == GPU_K_F64 {
+        return "td" + int_to_str(i);
+    }
+    return "t" + int_to_str(i);
+}
+
+/// `dst` (kind dk) = `src` (kind sk), converted: mov, or cvt (round to
+/// nearest into a float, toward zero into an integer).
+fn ptx_conv(self: &mut PtxCodeGen, dst: str, dk: i64, src: str, sk: i64) {
+    if dk == sk {
+        ptx_line(self, "mov." + ptx_ty(dk) + " " + dst + ", " + src + ";");
+    } else if gpu_kind_is_float(dk) && gpu_kind_is_float(sk) {
+        if dk == GPU_K_F64 {
+            ptx_line(self, "cvt.f64.f32 " + dst + ", " + src + ";");
+        } else {
+            ptx_line(self, "cvt.rn.f32.f64 " + dst + ", " + src + ";");
+        }
+    } else if gpu_kind_is_float(dk) {
+        ptx_line(self, "cvt.rn." + ptx_ty(dk) + ".s64 " + dst + ", " + src + ";");
+    } else {
+        ptx_line(self, "cvt.rzi.s64." + ptx_ty(sk) + " " + dst + ", " + src + ";");
+    }
+}
+
+/// IR value `v` as kind `k`: its register, or scratch register `slot`
+/// holding it converted.
+fn ptx_operand_as(self: &mut PtxCodeGen, v: i64, k: i64, slot: i64) -> str {
+    val vk: i64 = gpu_vkind(v);
+    if vk == k {
+        return ptx_reg(v);
+    }
+    var t: str = ptx_tmp(k, slot);
+    ptx_conv(self, t, k, ptx_reg(v), vk);
+    return t;
+}
+
+/// Where a result of kind `k` for value `id` is computed: id's register,
+/// or scratch register 0 when id is of another kind (ptx_finish).
+fn ptx_dst(id: i64, k: i64) -> str {
+    if gpu_vkind(id) == k {
+        return ptx_reg(id);
+    }
+    return ptx_tmp(k, 0);
+}
+
+fn ptx_finish(self: &mut PtxCodeGen, id: i64, dst: str, k: i64) {
+    if gpu_vkind(id) != k {
+        ptx_conv(self, ptx_reg(id), gpu_vkind(id), dst, k);
+    }
+}
+
+/// The hex digit of n (0..15)
+fn gpu_hex_digit(n: i64) -> str {
+    if n < 10 {
+        return int_to_str(n);
+    }
+    if n == 10 {
+        return "A";
+    }
+    if n == 11 {
+        return "B";
+    }
+    if n == 12 {
+        return "C";
+    }
+    if n == 13 {
+        return "D";
+    }
+    if n == 14 {
+        return "E";
+    }
+    return "F";
+}
+
+/// The low `digits` hex digits of v, most significant first.
+fn gpu_hex(v: i64, digits: i64) -> str {
+    var s: str = "";
+    var i: i64 = digits - 1;
+    while i >= 0 {
+        s = s + gpu_hex_digit((v >> (i * 4)) & 15);
+        i = i - 1;
+    }
+    return s;
+}
+
+/// A float immediate of kind `k`: 0f<8 hex digits> or 0d<16>, its bits.
+@wrapping
+fn ptx_fimm(v: f64, k: i64) -> str {
+    if k == GPU_K_F32 {
+        return "0f" + gpu_hex(p_f32_to_bits(v as f32), 8);
+    }
+    return "0d" + gpu_hex(p_f64_to_bits(v), 16);
 }
 
 fn ptx_skip(self: &mut PtxCodeGen, what: str, id: i64, has_result: bool) {
     self.skipped = self.skipped + 1;
     ptx_line(self, "// not translated: " + what);
     if has_result {
-        ptx_line(self, "mov.u64 " + ptx_reg(id) + ", 0;");
+        val k: i64 = gpu_vkind(id);
+        if gpu_kind_is_float(k) {
+            ptx_line(self, "mov." + ptx_ty(k) + " " + ptx_reg(id) + ", " + ptx_fimm(0.0, k) + ";");
+        } else {
+            ptx_line(self, "mov.u64 " + ptx_reg(id) + ", 0;");
+        }
     }
 }
 
 /// Generate PTX for an IR module: its kernels (else `main`).
 pub fn PtxCodeGen_gen_module(self: &mut PtxCodeGen, module: &IrModule) -> void {
     PtxCodeGen_emit_header(self);
-    var any_kernel: bool = false;
+    var kis: Vec<i64> = gpu_kernel_indices(module);
     var i: i64 = 0;
-    while i < module.functions.len() {
-        if module.functions.get(i).func.is_kernel {
-            any_kernel = true;
-        }
-        i = i + 1;
-    }
-    i = 0;
-    while i < module.functions.len() {
-        var f: IrFunction = module.functions.get(i).func;
-        if f.is_kernel || (!any_kernel && module.functions.get(i).name == "main") {
-            PtxCodeGen_gen_function(self, module.functions.get(i).name, &f);
-        }
+    while i < kis.len() {
+        var f: IrFunction = module.functions.get(kis.get(i)).func;
+        PtxCodeGen_gen_function(self, module.functions.get(kis.get(i)).name, &f);
         i = i + 1;
     }
 }
@@ -1219,14 +2994,18 @@ pub fn PtxCodeGen_gen_module(self: &mut PtxCodeGen, module: &IrModule) -> void {
 /// One function as a `.entry` kernel.
 pub fn PtxCodeGen_gen_function(self: &mut PtxCodeGen, name: str, func: &IrFunction) -> void {
     self.fname = name;
+    g_gpu_kind = gpu_value_kinds(func);
+    g_gpu_used = gpu_used_values(func);
+    var slots: Vec<i64> = gpu_slots(func);
     var params: Vec<i64> = gpu_kernel_params(func);
+    gpu_analyze_buffers(func, &params, &slots);
     var head: str = ".visible .entry " + name + "(";
     var pi: i64 = 0;
     while pi < params.len() {
         if pi > 0 {
             head = head + ", ";
         }
-        head = head + ".param .u64 " + name + "_param_" + int_to_str(pi);
+        head = head + ".param ." + ptx_ty(gpu_vkind(params.get(pi))) + " " + name + "_param_" + int_to_str(pi);
         pi = pi + 1;
     }
     head = head + ")";
@@ -1235,24 +3014,28 @@ pub fn PtxCodeGen_gen_function(self: &mut PtxCodeGen, name: str, func: &IrFuncti
     }
     self.output = self.output + head + "\n{\n";
 
-    // Registers: r0 .. r<n-1> for the IR values
-    var nregs: i64 = func.next_value;
-    if nregs < 1 {
-        nregs = 1;
-    }
+    // Registers: r0 .. r<n-1>, f.., d.. for the IR values
+    var nregs: i64 = func.next_value + 1;
     ptx_line(self, ".reg .u64 r<" + int_to_str(nregs) + ">;");
+    ptx_line(self, ".reg .f32 f<" + int_to_str(nregs) + ">;");
+    ptx_line(self, ".reg .f64 d<" + int_to_str(nregs) + ">;");
     ptx_line(self, ".reg .u64 t<2>;");
+    ptx_line(self, ".reg .f32 tf<2>;");
+    ptx_line(self, ".reg .f64 td<2>;");
     ptx_line(self, ".reg .u32 s<1>;");
+    ptx_line(self, ".reg .s32 w<1>;");
     ptx_line(self, ".reg .pred p<2>;");
     pi = 0;
     while pi < params.len() {
-        ptx_line(self, "ld.param.u64 " + ptx_reg(params.get(pi)) + ", [" + name + "_param_" + int_to_str(pi) + "];");
+        val p: i64 = params.get(pi);
+        ptx_line(self, "ld.param." + ptx_ty(gpu_vkind(p)) + " " + ptx_reg(p) + ", [" + name + "_param_" + int_to_str(pi) + "];");
+        if gpu_param_buffer(p) >= 0 {
+            ptx_line(self, "cvta.to.global.u64 " + ptx_reg(p) + ", " + ptx_reg(p) + ";");
+        }
         pi = pi + 1;
     }
 
     // The entry block first: execution starts at the top
-    var slots: Vec<bool> = gpu_slots(func);
-    g_gpu_used = gpu_used_values(func);
     var order: Vec<i64> = gpu_block_order(func);
     var bi: i64 = 0;
     while bi < order.len() {
@@ -1264,7 +3047,7 @@ pub fn PtxCodeGen_gen_function(self: &mut PtxCodeGen, name: str, func: &IrFuncti
 
 /// One block: its label, its instructions up to the first terminator, and
 /// `ret` if it has none.
-pub fn PtxCodeGen_gen_block(self: &mut PtxCodeGen, func: &IrFunction, block: BasicBlock, slots: &Vec<bool>) -> void {
+pub fn PtxCodeGen_gen_block(self: &mut PtxCodeGen, func: &IrFunction, block: BasicBlock, slots: &Vec<i64>) -> void {
     self.output = self.output + ptx_label_name(self, block.id) + ":\n";
     var i: i64 = 0;
     var ended: bool = false;
@@ -1339,94 +3122,228 @@ fn ptx_arith(op: BinOp) -> str {
     return "";
 }
 
+/// AI87: the PTX float arithmetic of a BinOp, without its type ("" if
+/// none: PTX has no float remainder).
+fn ptx_farith(op: BinOp) -> str {
+    if binop_eq(op, BinOp::Add) {
+        return "add.rn";
+    }
+    if binop_eq(op, BinOp::Sub) {
+        return "sub.rn";
+    }
+    if binop_eq(op, BinOp::Mul) {
+        return "mul.rn";
+    }
+    if binop_eq(op, BinOp::Div) {
+        return "div.rn";
+    }
+    return "";
+}
+
+/// AI87: the PTX float comparison of a BinOp ("" if none): ordered, `!=`
+/// unordered (true for NaN), as on the CPU.
+fn ptx_fcmp(op: BinOp) -> str {
+    if binop_eq(op, BinOp::Neq) {
+        return "neu";
+    }
+    return ptx_cmp(op);
+}
+
+/// A BinOp: integer or float arithmetic, or a comparison as 1 or 0.
+fn ptx_gen_binop(self: &mut PtxCodeGen, id: i64, op: BinOp, a: i64, b: i64, ty: IrType) {
+    val k: i64 = gpu_binop_kind(a, b, ty);
+    if gpu_kind_is_float(k) {
+        var fa: str = ptx_operand_as(self, a, k, 0);
+        var fb: str = ptx_operand_as(self, b, k, 1);
+        var fc: str = ptx_fcmp(op);
+        var fo: str = ptx_farith(op);
+        if str_len(fc) > 0 {
+            ptx_line(self, "setp." + fc + "." + ptx_ty(k) + " p1, " + fa + ", " + fb + ";");
+            var cd: str = ptx_dst(id, GPU_K_INT);
+            ptx_line(self, "selp.u64 " + cd + ", 1, 0, p1;");
+            ptx_finish(self, id, cd, GPU_K_INT);
+        } else if str_len(fo) > 0 {
+            var fd: str = ptx_dst(id, k);
+            ptx_line(self, fo + "." + ptx_ty(k) + " " + fd + ", " + fa + ", " + fb + ";");
+            ptx_finish(self, id, fd, k);
+        } else {
+            ptx_skip(self, "float remainder", id, true);
+        }
+        return;
+    }
+    var ar: str = ptx_operand_as(self, a, GPU_K_INT, 0);
+    var br: str = ptx_operand_as(self, b, GPU_K_INT, 1);
+    var cmp: str = ptx_cmp(op);
+    var arith: str = ptx_arith(op);
+    var d: str = ptx_dst(id, GPU_K_INT);
+    if str_len(cmp) > 0 {
+        ptx_line(self, "setp." + cmp + ".s64 p1, " + ar + ", " + br + ";");
+        ptx_line(self, "selp.u64 " + d + ", 1, 0, p1;");
+    } else if str_len(arith) > 0 {
+        ptx_line(self, arith + " " + d + ", " + ar + ", " + br + ";");
+    } else if binop_eq(op, BinOp::Shl) || binop_eq(op, BinOp::Shr) {
+        ptx_line(self, "cvt.u32.u64 s0, " + br + ";");
+        if binop_eq(op, BinOp::Shl) {
+            ptx_line(self, "shl.b64 " + d + ", " + ar + ", s0;");
+        } else {
+            ptx_line(self, "shr.s64 " + d + ", " + ar + ", s0;");
+        }
+    } else {
+        ptx_skip(self, "binary operator", id, true);
+        return;
+    }
+    ptx_finish(self, id, d, GPU_K_INT);
+}
+
 /// One IR instruction (value `id`); true when it ends the block.
-pub fn PtxCodeGen_gen_inst(self: &mut PtxCodeGen, func: &IrFunction, id: i64, inst: Inst, slots: &Vec<bool>) -> bool {
-    var d: str = ptx_reg(id);
+pub fn PtxCodeGen_gen_inst(self: &mut PtxCodeGen, func: &IrFunction, id: i64, inst: Inst, slots: &Vec<i64>) -> bool {
     match inst {
         Inst::ConstInt(v, _) => {
-            ptx_line(self, "mov.u64 " + d + ", " + int_to_str(v) + ";");
+            var cd: str = ptx_dst(id, GPU_K_INT);
+            ptx_line(self, "mov.u64 " + cd + ", " + int_to_str(v) + ";");
+            ptx_finish(self, id, cd, GPU_K_INT);
+        }
+        Inst::ConstFloat(fv, fty) => {
+            var fk: i64 = gpu_kind_of(fty);
+            if !gpu_kind_is_float(fk) {
+                fk = GPU_K_F64;
+            }
+            var fd: str = ptx_dst(id, fk);
+            ptx_line(self, "mov." + ptx_ty(fk) + " " + fd + ", " + ptx_fimm(fv, fk) + ";");
+            ptx_finish(self, id, fd, fk);
         }
         Inst::ConstBool(b) => {
+            var bd: str = ptx_dst(id, GPU_K_INT);
             if b {
-                ptx_line(self, "mov.u64 " + d + ", 1;");
+                ptx_line(self, "mov.u64 " + bd + ", 1;");
             } else {
-                ptx_line(self, "mov.u64 " + d + ", 0;");
+                ptx_line(self, "mov.u64 " + bd + ", 0;");
             }
+            ptx_finish(self, id, bd, GPU_K_INT);
         }
         Inst::ConstNull(_) => {
-            ptx_line(self, "mov.u64 " + d + ", 0;");
+            var nd: str = ptx_dst(id, GPU_K_INT);
+            ptx_line(self, "mov.u64 " + nd + ", 0;");
+            ptx_finish(self, id, nd, GPU_K_INT);
         }
         Inst::BinOp(op, a, b, ty) => {
-            if ir_type_is_float(ty) || ir_type_is_float(gpu_value_ty(func, a)) {
-                ptx_skip(self, "float operation", id, true);
-                return false;
-            }
-            var ar: str = ptx_reg(a);
-            var br: str = ptx_reg(b);
-            var cmp: str = ptx_cmp(op);
-            var arith: str = ptx_arith(op);
-            if str_len(cmp) > 0 {
-                ptx_line(self, "setp." + cmp + ".s64 p1, " + ar + ", " + br + ";");
-                ptx_line(self, "selp.u64 " + d + ", 1, 0, p1;");
-            } else if str_len(arith) > 0 {
-                ptx_line(self, arith + " " + d + ", " + ar + ", " + br + ";");
-            } else if binop_eq(op, BinOp::Shl) || binop_eq(op, BinOp::Shr) {
-                ptx_line(self, "cvt.u32.u64 s0, " + br + ";");
-                if binop_eq(op, BinOp::Shl) {
-                    ptx_line(self, "shl.b64 " + d + ", " + ar + ", s0;");
-                } else {
-                    ptx_line(self, "shr.s64 " + d + ", " + ar + ", s0;");
-                }
-            } else {
-                ptx_skip(self, "binary operator", id, true);
-            }
+            ptx_gen_binop(self, id, op, a, b, ty);
         }
         Inst::UnaryOp(op, a, ty) => {
-            if ir_type_is_float(ty) {
-                ptx_skip(self, "float operation", id, true);
+            val uk: i64 = gpu_binop_kind(a, a, ty);
+            if gpu_kind_is_float(uk) {
+                if unaryop_eq(op, UnaryOp::Neg) {
+                    var fa: str = ptx_operand_as(self, a, uk, 0);
+                    var fdst: str = ptx_dst(id, uk);
+                    ptx_line(self, "neg." + ptx_ty(uk) + " " + fdst + ", " + fa + ";");
+                    ptx_finish(self, id, fdst, uk);
+                } else {
+                    ptx_skip(self, "float operation", id, true);
+                }
                 return false;
             }
-            var ua: str = ptx_reg(a);
+            var ua: str = ptx_operand_as(self, a, GPU_K_INT, 0);
+            var ud: str = ptx_dst(id, GPU_K_INT);
             if unaryop_eq(op, UnaryOp::Not) {
                 ptx_line(self, "setp.eq.s64 p1, " + ua + ", 0;");
-                ptx_line(self, "selp.u64 " + d + ", 1, 0, p1;");
+                ptx_line(self, "selp.u64 " + ud + ", 1, 0, p1;");
             } else if unaryop_eq(op, UnaryOp::BitNot) {
-                ptx_line(self, "not.b64 " + d + ", " + ua + ";");
+                ptx_line(self, "not.b64 " + ud + ", " + ua + ";");
             } else {
-                ptx_line(self, "neg.s64 " + d + ", " + ua + ";");
+                ptx_line(self, "neg.s64 " + ud + ", " + ua + ";");
             }
+            ptx_finish(self, id, ud, GPU_K_INT);
         }
         Inst::IntExtend(v, _, _) => {
-            ptx_line(self, "mov.u64 " + d + ", " + ptx_reg(v) + ";");
+            ptx_conv(self, ptx_reg(id), gpu_vkind(id), ptx_operand_as(self, v, GPU_K_INT, 0), GPU_K_INT);
         }
         Inst::IntTrunc(v, _, _) => {
-            ptx_line(self, "mov.u64 " + d + ", " + ptx_reg(v) + ";");
+            ptx_conv(self, ptx_reg(id), gpu_vkind(id), ptx_operand_as(self, v, GPU_K_INT, 0), GPU_K_INT);
+        }
+        Inst::IntToFloat(v, _, to) => {
+            val tk: i64 = gpu_kind_of(to);
+            if gpu_kind_is_float(tk) {
+                var iv: str = ptx_operand_as(self, v, GPU_K_INT, 0);
+                var cvd: str = ptx_dst(id, tk);
+                ptx_conv(self, cvd, tk, iv, GPU_K_INT);
+                ptx_finish(self, id, cvd, tk);
+            } else {
+                ptx_skip(self, "int to float", id, true);
+            }
+        }
+        Inst::FloatToInt(v, _, _) => {
+            ptx_conv(self, ptx_reg(id), gpu_vkind(id), ptx_reg(v), gpu_vkind(v));
         }
         Inst::BitCast(v, from, to) => {
-            if gpu_is_scalar(from) && gpu_is_scalar(to) {
-                ptx_line(self, "mov.u64 " + d + ", " + ptx_reg(v) + ";");
+            val from_int: bool = gpu_is_scalar(from) || ir_type_is_ptr(from);
+            val to_int: bool = gpu_is_scalar(to) || ir_type_is_ptr(to);
+            if from_int && to_int {
+                ptx_conv(self, ptx_reg(id), gpu_vkind(id), ptx_operand_as(self, v, GPU_K_INT, 0), GPU_K_INT);
+            } else if ir_type_is_float(from) && ir_type_is_float(to) {
+                ptx_conv(self, ptx_reg(id), gpu_vkind(id), ptx_reg(v), gpu_vkind(v));
             } else {
                 ptx_skip(self, "bit cast", id, true);
             }
         }
-        Inst::Alloca(ty, _) => {
-            // A scalar slot is the register of its Alloca value
-            if !gpu_is_scalar(ty) {
+        Inst::Alloca(_, _) => {
+            // A slot is the register of its Alloca value
+            if !gpu_is_slot(slots, id) {
                 ptx_skip(self, "stack allocation", id, true);
             }
         }
-        Inst::Load(p, _) => {
+        Inst::Load(p, ty) => {
             if gpu_is_slot(slots, p) {
-                ptx_line(self, "mov.u64 " + d + ", " + ptx_reg(p) + ";");
+                val sk: i64 = gpu_slot_kind(slots, p);
+                ptx_conv(self, ptx_reg(id), gpu_vkind(id), ptx_kreg(sk, p), sk);
             } else {
-                ptx_skip(self, "load", id, true);
+                val ek: i64 = gpu_elem_kind(ty);
+                if gpu_buf_access(slots, p, ek) >= 0 {
+                    var addr: str = ptx_operand_as(self, p, GPU_K_INT, 1);
+                    if ek == GPU_K_I32 {
+                        ptx_line(self, "ld.global.s32 w0, [" + addr + "];");
+                        ptx_line(self, "cvt.s64.s32 t0, w0;");
+                        ptx_conv(self, ptx_reg(id), gpu_vkind(id), "t0", GPU_K_INT);
+                    } else {
+                        var ld: str = ptx_dst(id, ek);
+                        ptx_line(self, "ld.global." + ptx_ty(ek) + " " + ld + ", [" + addr + "];");
+                        ptx_finish(self, id, ld, ek);
+                    }
+                } else {
+                    ptx_skip(self, "load", id, true);
+                }
             }
         }
-        Inst::Store(p, v, _) => {
+        Inst::Store(p, v, oty) => {
             if gpu_is_slot(slots, p) {
-                ptx_line(self, "mov.u64 " + ptx_reg(p) + ", " + ptx_reg(v) + ";");
+                val sk2: i64 = gpu_slot_kind(slots, p);
+                ptx_conv(self, ptx_kreg(sk2, p), sk2, ptx_reg(v), gpu_vkind(v));
             } else {
-                ptx_skip(self, "store", id, false);
+                val sek: i64 = gpu_store_elem(oty, v);
+                if gpu_buf_access(slots, p, sek) >= 0 {
+                    var saddr: str = ptx_operand_as(self, p, GPU_K_INT, 1);
+                    if sek == GPU_K_I32 {
+                        var iv2: str = ptx_operand_as(self, v, GPU_K_INT, 0);
+                        ptx_line(self, "cvt.s32.s64 w0, " + iv2 + ";");
+                        ptx_line(self, "st.global.s32 [" + saddr + "], w0;");
+                    } else {
+                        var sv: str = ptx_operand_as(self, v, sek, 0);
+                        ptx_line(self, "st.global." + ptx_ty(sek) + " [" + saddr + "], " + sv + ";");
+                    }
+                } else {
+                    ptx_skip(self, "store", id, false);
+                }
+            }
+        }
+        Inst::GetElemPtr(p, ix, ety) => {
+            // An element address into a buffer: address + index * size
+            if gpu_buf_at(slots, p) >= 0 {
+                var gi: str = ptx_operand_as(self, ix, GPU_K_INT, 0);
+                var gp: str = ptx_operand_as(self, p, GPU_K_INT, 1);
+                var gd: str = ptx_dst(id, GPU_K_INT);
+                ptx_line(self, "mad.lo.s64 " + gd + ", " + gi + ", " + int_to_str(ir_type_size(ety)) + ", " + gp + ";");
+                ptx_finish(self, id, gd, GPU_K_INT);
+            } else {
+                ptx_skip(self, "element address", id, true);
             }
         }
         Inst::Jump(target) => {
@@ -1434,7 +3351,8 @@ pub fn PtxCodeGen_gen_inst(self: &mut PtxCodeGen, func: &IrFunction, id: i64, in
             return true;
         }
         Inst::Branch(cond, then_b, else_b) => {
-            ptx_line(self, "setp.ne.s64 p0, " + ptx_reg(cond) + ", 0;");
+            var cr: str = ptx_operand_as(self, cond, GPU_K_INT, 0);
+            ptx_line(self, "setp.ne.s64 p0, " + cr + ", 0;");
             ptx_line(self, "@p0 bra " + ptx_label_name(self, then_b) + ";");
             ptx_line(self, "bra.uni " + ptx_label_name(self, else_b) + ";");
             return true;
@@ -1451,6 +3369,11 @@ pub fn PtxCodeGen_gen_inst(self: &mut PtxCodeGen, func: &IrFunction, id: i64, in
         Inst::Panic(_) => {
             ptx_line(self, "trap;");
             return true;
+        }
+        Inst::UnsafeBegin => {
+            // `unsafe { }` marks: no code
+        }
+        Inst::UnsafeEnd => {
         }
         Inst::Call(name, _, _, _) => {
             ptx_skip(self, "call " + name, id, gpu_has_result(inst));
@@ -1472,9 +3395,9 @@ pub fn generate_spirv(module: &IrModule) -> Vec<i64> {
     g_gpu_untranslated = gen.skipped;
     if gen.skipped > 0 {
         if g_gpu_allow_untranslated {
-            p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no SPIR-V translation (calls, memory, floats); their results are 0\n");
+            p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no SPIR-V translation (calls, memory other than slots and buffers); their results are 0\n");
         } else {
-            p_eprint_str("error: fid gpu: " + int_to_str(gen.skipped) + " instructions have no SPIR-V translation (calls the inliner could not remove, memory, floats)\n    Fix: keep the kernel to integer arithmetic on its parameters, locals and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
+            p_eprint_str("error: fid gpu: " + int_to_str(gen.skipped) + " instructions have no SPIR-V translation (calls the inliner could not remove, memory other than slots and buffers)\n    Fix: keep the kernel to arithmetic on its parameters, locals, buffer elements and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
         }
     }
     return gen.words;
@@ -1493,9 +3416,9 @@ pub fn generate_ptx(module: &IrModule) -> str {
     g_gpu_untranslated = gen.skipped;
     if gen.skipped > 0 {
         if g_gpu_allow_untranslated {
-            p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no PTX translation (calls, memory, floats); their results are 0\n");
+            p_eprint_str("warning: fid gpu: " + int_to_str(gen.skipped) + " instructions have no PTX translation (calls, memory other than slots and buffers, float remainder); their results are 0\n");
         } else {
-            p_eprint_str("error: fid gpu: " + int_to_str(gen.skipped) + " instructions have no PTX translation (calls the inliner could not remove, memory, floats)\n    Fix: keep the kernel to integer arithmetic on its parameters, locals and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
+            p_eprint_str("error: fid gpu: " + int_to_str(gen.skipped) + " instructions have no PTX translation (calls the inliner could not remove, memory other than slots and buffers, float remainder)\n    Fix: keep the kernel to arithmetic on its parameters, locals, buffer elements and one-block helpers; --allow-untranslated writes them as 0 (the old behaviour)\n");
         }
     }
     return gen.output;

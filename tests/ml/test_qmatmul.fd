@@ -1,0 +1,154 @@
+// tests/ml/test_qmatmul.fd — aiml-roadmap AI23.
+//
+// stdlib/qmatmul.fd against tests/ml/oracle/qmatmul.json (gen_qmatmul.py:
+// a NumPy port of ggml's reference C, every float operation in float32):
+//
+//   quant_q8 / quant_q4   the Q8_0 / Q4_0 bytes, byte for byte
+//   dot_q8q8 / dot_q4q8   each block's integer sum, exactly, and the f32
+//                         result, bit for bit
+//   matmul_q8 / matmul_q4 the weight and activation bytes, byte for byte,
+//                         and every f32 output, bit for bit
+//
+// Every float is exact (tolerance "exact"): the reference rounds each
+// operation to f32 and so does qmatmul.fd. One report case per check; a
+// byte mismatch names its first bad index. Prints `PASS qmatmul <n> cases`.
+
+use ml_oracle;
+use json;
+use qmatmul;
+
+fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// Integer lists equal, element by element.
+fn check_bytes(r: &mut MlReport, id: str, got: &Vec<i64>, want: &Vec<i64>) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + " length", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        if got.get(i) != want.get(i) {
+            mlo_bad(r, id + "[" + int_to_str(i) + "]", int_to_str(got.get(i)), int_to_str(want.get(i)));
+            return;
+        }
+        i = i + 1;
+    }
+    mlo_ok(r);
+}
+
+// Floats equal bit for bit.
+fn check_floats(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<f64>, t: &MlTol) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + " length", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        if !mlo_f64_ok(got.get(i), want.get(i), t) {
+            mlo_bad(r, id + "[" + int_to_str(i) + "]", mlo_show(got.get(i)), mlo_show(want.get(i)));
+            return;
+        }
+        i = i + 1;
+    }
+    mlo_ok(r);
+}
+
+fn run_quant(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool) {
+    val x: Vec<f64> = hexs(d, mlo_field(d, c, "x"));
+    val want: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "bytes"));
+    if q4 {
+        val got: Vec<i64> = qm_quantize_row_q4_0(&x);
+        check_bytes(r, id, &got, &want);
+    } else {
+        val got: Vec<i64> = qm_quantize_row_q8_0(&x);
+        check_bytes(r, id, &got, &want);
+    }
+}
+
+fn run_dot(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTol) {
+    val a: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "a"));
+    val b: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "b"));
+    val want_sums: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "sumi"));
+    val want: f64 = mlo_f64_of(d, mlo_field(d, c, "y"));
+    val nb: i64 = b.len() / QM_Q8_0_BYTES;
+    var kind: i64 = QM_Q8_0;
+    if q4 {
+        kind = QM_Q4_0;
+    }
+    val sums: Vec<i64> = qm_block_sums(kind, &a, 0, &b, 0, nb);
+    check_bytes(r, id + " sumi", &sums, &want_sums);
+    var got: f64 = 0.0;
+    if q4 {
+        got = qm_vec_dot_q4_0_q8_0(&a, 0, &b, 0, nb);
+    } else {
+        got = qm_vec_dot_q8_0_q8_0(&a, 0, &b, 0, nb);
+    }
+    mlo_check_f64(r, id + " y", got, want, t);
+}
+
+fn run_matmul(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, q4: bool, t: &MlTol) {
+    val m: i64 = mlo_int_of(d, mlo_field(d, c, "m"));
+    val n: i64 = mlo_int_of(d, mlo_field(d, c, "n"));
+    val k: i64 = mlo_int_of(d, mlo_field(d, c, "k"));
+    val w: Vec<f64> = hexs(d, mlo_field(d, c, "w"));
+    val x: Vec<f64> = hexs(d, mlo_field(d, c, "x"));
+    val want_wq: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "wq"));
+    val want_xq: Vec<i64> = mlo_int_list(d, mlo_field(d, c, "xq"));
+    val want_y: Vec<f64> = hexs(d, mlo_field(d, c, "y"));
+    var kind: i64 = QM_Q8_0;
+    if q4 {
+        kind = QM_Q4_0;
+    }
+    val wq: QmMat = qm_quantize(kind, m, k, &w);
+    check_bytes(r, id + " wq", &wq.bytes, &want_wq);
+    val xq: QmMat = qm_quantize(QM_Q8_0, n, k, &x);
+    check_bytes(r, id + " xq", &xq.bytes, &want_xq);
+    val y: Vec<f64> = qm_matmul(&wq, &xq);
+    check_floats(r, id + " y", &y, &want_y, t);
+    // the same from f32 activations, and from the oracle's own bytes
+    val y2: Vec<f64> = qm_matmul_f32(&wq, &x, n);
+    check_floats(r, id + " y (f32 activations)", &y2, &want_y, t);
+    val wq3: QmMat = qm_mat(kind, m, k, want_wq);
+    val xq3: QmMat = qm_mat(QM_Q8_0, n, k, want_xq);
+    val y3: Vec<f64> = qm_matmul(&wq3, &xq3);
+    check_floats(r, id + " y (oracle bytes)", &y3, &want_y, t);
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("qmatmul");
+    val d: JsonDoc = mlo_open(&mut r, "qmatmul");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        val c: i64 = cases.get(i);
+        val id: str = mlo_id(&d, c);
+        val op: str = mlo_str_of(&d, mlo_field(&d, c, "op"));
+        val t: MlTol = mlo_tol(&d, c);
+        if str_equal(op, "quant_q8") {
+            run_quant(&mut r, &d, c, id, false);
+        } else if str_equal(op, "quant_q4") {
+            run_quant(&mut r, &d, c, id, true);
+        } else if str_equal(op, "dot_q8q8") {
+            run_dot(&mut r, &d, c, id, false, &t);
+        } else if str_equal(op, "dot_q4q8") {
+            run_dot(&mut r, &d, c, id, true, &t);
+        } else if str_equal(op, "matmul_q8") {
+            run_matmul(&mut r, &d, c, id, false, &t);
+        } else if str_equal(op, "matmul_q4") {
+            run_matmul(&mut r, &d, c, id, true, &t);
+        } else {
+            mlo_bad(&mut r, id, op, "a known op");
+        }
+        i = i + 1;
+    }
+    return mlo_finish(&r);
+}

@@ -84,9 +84,12 @@ pub fn peir_load_of(f: &IrFunction, id: i64, ptr: i64) -> bool {
 pub fn peir_may_shorten(f: &IrFunction, id: i64) -> bool {
     match peir_inst_of(f, id) {
         Inst::Call(name, _, _, _) => {
-            return !(name == "Vec_get" || name == "Vec_set" || name == "Vec_len" || name == "Vec_push" || name == "Vec_is_empty" || name == "Vec_capacity" || name == "p_vec_get" || name == "p_vec_set" || name == "p_vec_len" || name == "p_vec_push" || name == "p_vec_is_empty" || name == "print" || name == "println" || name == "int_to_str" || name == "p_print_int" || name == "p_print_str" || name == "p_print_float" || name == "p_print_bool" || name == "p_print_newline"  // Destructors and to-string helpers run after a value's last
-                // use and only ever free other temporaries inside a region.
-                || name == "Str_drop" || name == "Vec_drop" || name == "Vec_drop_inplace" || name == "Box_drop_t" || name == "__p_mem_drop" || name == "__p_elem_drop" || name == "p_allocator_free" || name == "p_free" || name == "vec_box_free" || name == "vec_buf_free" || name == "byte_to_str" || name == "p_char_to_str" || name == "p_float_to_str" || name == "p_to_str" || name == "p_sb_to_str");
+            // FC116: a function of the module that, transitively, writes
+            // only its own locals and calls only these (peir_note_vec_safe)
+            if g_peir_vsafe != 0 && HashMap_contains(g_peir_vsafe, name) {
+                return false;
+            }
+            return !peir_call_keeps_lens(name);
         }
         Inst::CallPtr(_, _, _, _, _) => {
             return true;
@@ -104,6 +107,214 @@ pub fn peir_may_shorten(f: &IrFunction, id: i64) -> bool {
             return false;
         }
     }
+}
+
+/// The calls peir_may_shorten lets through: none of them makes a Vec
+/// shorter.
+fn peir_call_keeps_lens(name: str) -> bool {
+    return (name == "Vec_get" || name == "Vec_set" || name == "Vec_len" || name == "Vec_push" || name == "Vec_is_empty" || name == "Vec_capacity" || name == "p_vec_get" || name == "p_vec_set" || name == "p_vec_len" || name == "p_vec_push" || name == "p_vec_is_empty" || name == "print" || name == "println" || name == "int_to_str" || name == "p_print_int" || name == "p_print_str" || name == "p_print_float" || name == "p_print_bool" || name == "p_print_newline"  // Destructors and to-string helpers run after a value's last
+                // use and only ever free other temporaries inside a region.
+                || name == "Str_drop" || name == "Vec_drop" || name == "Vec_drop_inplace" || name == "Box_drop_t" || name == "__p_mem_drop" || name == "__p_elem_drop" || name == "p_allocator_free" || name == "p_free" || name == "vec_box_free" || name == "vec_buf_free" || name == "byte_to_str" || name == "p_char_to_str" || name == "p_float_to_str" || name == "p_to_str" || name == "p_sb_to_str"
+                // FC50: the ownership helpers make a new owner and leave the
+                // value they copy as it was: Str_dup copies a string,
+                // HashMap_share counts one more owner of a map, Vec_share
+                // gives a new header over the same buffer (the length is in
+                // each header, so no Vec gets shorter), __own_dup_N copies a
+                // struct's owned fields
+                || name == "Str_dup" || name == "Vec_share" || name == "HashMap_share" || str_starts_with(name, "__own_dup_"));
+}
+
+// --- FC116: calls that keep every Vec the caller can reach as it was -------
+//
+// A counted loop whose body calls a function of the program (find_at's
+// loop over `p.alts` calls match_at in bench/game/fides/regexredux.fd) kept
+// every bounds check: any call but the few peir_call_keeps_lens names might
+// make the Vec shorter. A function whose every store and struct copy goes
+// to its own locals (an Alloca of its own, or a field of one), that has no
+// indirect, dyn, asm, region, persist, transaction or gradient
+// instruction, and that calls only peir_call_keeps_lens names and such
+// functions (transitively: a greatest fixpoint, so recursion is fine)
+// cannot shorten, replace or free a Vec its caller holds: no call to it
+// does (peir_may_shorten). Computed by iropt_native at its end on the
+// module the backends compile, and by explain_checks on the module it
+// explains; empty otherwise (the C path never sees it unless a native build
+// ran before in the same process, as LF10's facts).
+// FID_IROPT_OFF=vsafecall: not computed.
+
+/// Name -> 1 for the functions above (0: none).
+var g_peir_vsafe: i64 = 0;
+
+pub fn peir_vsafe_clear() {
+    g_peir_vsafe = 0;
+}
+
+/// Is `p` memory of `f`'s own: one of its Allocas, or a field of one
+/// (through GetFieldPtr and BitCast)?
+fn peir_vsafe_local(f: &IrFunction, p: i64) -> bool {
+    var cur: i64 = p;
+    var depth: i64 = 0;
+    while depth < 16 {
+        var pos: i64 = peir_inst_pos(f, cur);
+        if pos < 0 {
+            return false;
+        }
+        match f.insts.get(pos).inst {
+            Inst::Alloca(_, _) => {
+                return true;
+            }
+            Inst::GetFieldPtr(b, _, _) => {
+                cur = b;
+            }
+            Inst::BitCast(v, _, _) => {
+                cur = v;
+            }
+            _ => {
+                return false;
+            }
+        }
+        depth = depth + 1;
+    }
+    return false;
+}
+
+/// FC116: fill g_peir_vsafe for `module` (cleared first; left empty with
+/// FID_IROPT_OFF=vsafecall). Returns how many functions are in it.
+pub fn peir_note_vec_safe(module: &IrModule) -> i64 {
+    g_peir_vsafe = 0;
+    if iro_named_off(p_getenv("FID_IROPT_OFF"), "vsafecall") {
+        return 0;
+    }
+    var nfn: i64 = module.functions.len();
+    // one id per name (a name defined twice is safe only if both are)
+    var ids: i64 = HashMap_new();
+    var names: Vec<str> = Vec::new();
+    var fi: i64 = 0;
+    while fi < nfn {
+        var nm: str = module.functions.get(fi).name;
+        if !HashMap_contains(ids, nm) {
+            names.push(nm);
+            HashMap_insert(ids, nm, names.len());
+        }
+        fi = fi + 1;
+    }
+    var nn: i64 = names.len();
+    var bad: Vec<i64> = peir_zeros(nn);
+    // callers of each name (by id), for the propagation
+    var callers: Vec<Vec<i64>> = Vec::new();
+    var ci: i64 = 0;
+    while ci < nn {
+        callers.push(Vec::new());
+        ci = ci + 1;
+    }
+    fi = 0;
+    while fi < nfn {
+        var ent: IrFunctionEntry = module.functions.get(fi);
+        var me: i64 = HashMap_get(ids, ent.name) - 1;
+        var g: IrFunction = ent.func;
+        var isbad: bool = g.blocks.len() == 0;
+        var ii: i64 = 0;
+        while ii < g.insts.len() && !isbad {
+            match g.insts.get(ii).inst {
+                Inst::Store(p, _, _) => {
+                    isbad = !peir_vsafe_local(&g, p);
+                }
+                Inst::StructCopy(dst, _, _) => {
+                    isbad = !peir_vsafe_local(&g, dst);
+                }
+                Inst::Call(cn, _, _, _) => {
+                    if !peir_call_keeps_lens(cn) {
+                        if HashMap_contains(ids, cn) {
+                            var cid: i64 = HashMap_get(ids, cn) - 1;
+                            if cid != me {
+                                var cl: Vec<i64> = callers.get(cid);
+                                cl.push(me);
+                                callers.set(cid, cl);
+                            }
+                        } else {
+                            isbad = true;
+                        }
+                    }
+                }
+                Inst::CallPtr(_, _, _, _, _) => {
+                    isbad = true;
+                }
+                Inst::DynCall(_, _, _, _, _) => {
+                    isbad = true;
+                }
+                Inst::Asm(_, _, _, _) => {
+                    isbad = true;
+                }
+                Inst::Backward(_) => {
+                    isbad = true;
+                }
+                Inst::RegionBegin(_, _, _, _) => {
+                    isbad = true;
+                }
+                Inst::RegionEnd(_, _, _) => {
+                    isbad = true;
+                }
+                Inst::PersistLoad(_, _, _) => {
+                    isbad = true;
+                }
+                Inst::PersistSave(_, _) => {
+                    isbad = true;
+                }
+                Inst::TxnBegin => {
+                    isbad = true;
+                }
+                Inst::TxnEnd => {
+                    isbad = true;
+                }
+                Inst::GradBegin(_) => {
+                    isbad = true;
+                }
+                Inst::GradEnd => {
+                    isbad = true;
+                }
+                _ => {
+                }
+            }
+            ii = ii + 1;
+        }
+        if isbad {
+            bad.set(me, 1);
+        }
+        fi = fi + 1;
+    }
+    // a caller of a function that is not safe is not either
+    var work: Vec<i64> = Vec::new();
+    var wi: i64 = 0;
+    while wi < nn {
+        if bad.get(wi) == 1 {
+            work.push(wi);
+        }
+        wi = wi + 1;
+    }
+    while work.len() > 0 {
+        var c: i64 = work.pop();
+        var cs: Vec<i64> = callers.get(c);
+        var k: i64 = 0;
+        while k < cs.len() {
+            var who: i64 = cs.get(k);
+            if bad.get(who) == 0 {
+                bad.set(who, 1);
+                work.push(who);
+            }
+            k = k + 1;
+        }
+    }
+    var out: i64 = HashMap_new();
+    var count: i64 = 0;
+    wi = 0;
+    while wi < nn {
+        if bad.get(wi) == 0 {
+            HashMap_insert(out, names.get(wi), 1);
+            count = count + 1;
+        }
+        wi = wi + 1;
+    }
+    g_peir_vsafe = out;
+    return count;
 }
 
 fn peir_same_ptr_depth(f: &IrFunction, a: i64, b: i64, depth: i64) -> bool {
@@ -5014,10 +5225,71 @@ fn peir_lf_update(f: &IrFunction, r: &PeirRanges, single: &Vec<i64>, preds: &Vec
     return changed;
 }
 
+// FC120: the range analysis's switches, read once per call of
+// peir_range_ops (four FID_IROPT_OFF lookups, each scanning argv, cost ~6%
+// of it) and once for a whole paramrange batch (g_peir_rsw_hold, set by
+// peir_note_param_ranges, where neither the environment nor argv changes).
+// Bits: 1 rangejoin, 2 rangeset, 4 rangedom, 8 rangeloop, 16 rangerows
+// (each set when the pass is ON).
+var g_peir_rsw_hold: bool = false;
+var g_peir_rsw: i64 = -1;
+
+/// The off list as iro_named_off reads it (FID_IROPT_OFF, then --no-pass),
+/// wrapped in commas: `str_contains(list, ",name,")` is iro_named_off.
+fn peir_off_list() -> str {
+    var off: str = iro_cli_off();
+    val env: str = p_getenv("FID_IROPT_OFF");
+    if (env as i64) != 0 && str_len(env) > 0 {
+        off = env + off;
+    }
+    return "," + off + ",";
+}
+
+fn peir_range_switches() -> i64 {
+    if g_peir_rsw_hold && g_peir_rsw >= 0 {
+        return g_peir_rsw;
+    }
+    val list: str = peir_off_list();
+    var m: i64 = 0;
+    if !str_contains(list, ",rangejoin,") {
+        m = m | 1;
+    }
+    if !str_contains(list, ",rangeset,") {
+        m = m | 2;
+    }
+    if !str_contains(list, ",rangedom,") {
+        m = m | 4;
+    }
+    if !str_contains(list, ",rangeloop,") {
+        m = m | 8;
+    }
+    if !str_contains(list, ",rangerows,") {
+        m = m | 16;
+    }
+    if g_peir_rsw_hold {
+        g_peir_rsw = m;
+    }
+    return m;
+}
+
+/// FC120: row `row` of a per-value list of ids (PeirRanges vzero_stores,
+/// vpushes, vbad), empty when the row was never filled: with `rangerows`
+/// on (the default) the rows are made only when an id is added
+/// (peir_add_nested_id), not nvals empty Vecs per range analysis, each
+/// allocated and freed again (~10% of peir_range_ops).
+fn peir_row(rows: &Vec<Vec<i64>>, row: i64) -> Vec<i64> {
+    if row >= 0 && row < rows.len() {
+        return rows.get(row);
+    }
+    return Vec::new();
+}
+
 pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
     var r: PeirRanges = PeirRanges {
         lo: Vec::new(), hi: Vec::new(), loc_lo: Vec::new(), loc_hi: Vec::new(), plain: peir_zeros(nvals), ref_v: -1, ref_loc: -1, ref_lo: 0, ref_hi: 0, ref_live: false, vstable: peir_zeros(nvals), vnew: peir_zeros(nvals), vlen: Vec::new(), vinit: Vec::new(), vinit_store: Vec::new(), vstore_count: Vec::new(), vzero_count: Vec::new(), vzero_stores: Vec::new(), vpushes: Vec::new(), vbad: Vec::new(), cf_v: Vec::new(), cf_lo: Vec::new(), cf_hi: Vec::new(), sf_on: false, sf_loc: Vec::new(), sf_lo: Vec::new(), sf_hi: Vec::new(), def_b: Vec::new(), plain_cfg: true,
     };
+    val rsw: i64 = peir_range_switches();
+    val eager_rows: bool = (rsw & 16) == 0;
     var vi: i64 = 0;
     while vi < nvals {
         r.vlen.push(-1);
@@ -5025,9 +5297,11 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
         r.vinit_store.push(-1);
         r.vstore_count.push(0);
         r.vzero_count.push(0);
-        r.vzero_stores.push(Vec::new());
-        r.vpushes.push(Vec::new());
-        r.vbad.push(Vec::new());
+        if eager_rows {
+            r.vzero_stores.push(Vec::new());
+            r.vpushes.push(Vec::new());
+            r.vbad.push(Vec::new());
+        }
         vi = vi + 1;
     }
     peir_filled_vecs(f, nvals, &mut r);
@@ -5042,11 +5316,12 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
     // Locals only loads and stores of whole i64 values use
     i = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        // FC120: matched in place (CS4), not copied with its operands
+        val ve_id: i64 = f.insts.get(i).id;
+        match f.insts.get(i).inst {
             Inst::Alloca(ty, _) => {
-                if ve.id >= 0 && ve.id < nvals && ir_type_eq(ty, IrType::I64) {
-                    r.plain.set(ve.id, 1);
+                if ve_id >= 0 && ve_id < nvals && ir_type_eq(ty, IrType::I64) {
+                    r.plain.set(ve_id, 1);
                 }
             }
             _ => {
@@ -5113,7 +5388,7 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
         }
         b = b + 1;
     }
-    var joins: bool = !iro_named_off(p_getenv("FID_IROPT_OFF"), "rangejoin");
+    var joins: bool = (rsw & 1) != 0;
     // Scan in reverse postorder: a join can be laid out before the bodies
     // that enter it (hull's merge is), and layout order is not control-flow
     // order. Unreachable blocks go last, where they cannot supply facts to
@@ -5135,18 +5410,18 @@ pub fn peir_range_ops(f: &IrFunction, nvals: i64, out: &mut Vec<i64>) {
         ub = ub + 1;
     }
     // LF8: the range set: several facts per block (FID_IROPT_OFF=rangeset)
-    r.sf_on = joins && !iro_named_off(p_getenv("FID_IROPT_OFF"), "rangeset");
+    r.sf_on = joins && (rsw & 2) != 0;
     if r.sf_on {
         peir_def_blocks(f, &mut r, nvals);
     }
     // OP24: facts of dominating blocks reach loads (FID_IROPT_OFF=rangedom)
-    var domf: bool = !iro_named_off(p_getenv("FID_IROPT_OFF"), "rangedom");
+    var domf: bool = (rsw & 4) != 0;
     var dom: PeirDomFacts = peir_dom_new(f, &r, &jcfg, domf);
     domf = dom.on;
     // LF8: facts over loops' back edges, for the final scan
     // (FID_IROPT_OFF=rangeloop); the rounds below scan without them
     var lf_none: PeirBackFacts = peir_lf_new(&jcfg, n, false);
-    var lf: PeirBackFacts = peir_lf_new(&jcfg, n, joins && !iro_named_off(p_getenv("FID_IROPT_OFF"), "rangeloop"));
+    var lf: PeirBackFacts = peir_lf_new(&jcfg, n, joins && (rsw & 8) != 0);
     // Rounds: value ranges from the locals' bounds, the locals' bounds from
     // the values they are stored
     var dummy: Vec<i64> = peir_zeros(nvals);
@@ -5488,8 +5763,13 @@ fn peir_add_unique_id(ids: &mut Vec<i64>, id: i64) {
 }
 
 fn peir_add_nested_id(rows: &mut Vec<Vec<i64>>, row: i64, id: i64) {
-    if row < 0 || row >= rows.len() {
+    // (every caller passes a value id below nvals; FC120: with `rangerows`
+    // the rows are made here, on first use, instead of all up front)
+    if row < 0 {
         return;
+    }
+    while rows.len() <= row {
+        rows.push(Vec::new());
     }
     var ids: Vec<i64> = rows.get(row);
     peir_add_unique_id(&mut ids, id);
@@ -5507,8 +5787,9 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
     }
     i = 0;
     while i < f.insts.len() {
-        var ve: ValueIdInst = f.insts.get(i);
-        match ve.inst {
+        // FC120: matched in place (CS4), not copied with its operands
+        val ve_id: i64 = f.insts.get(i).id;
+        match f.insts.get(i).inst {
             Inst::Store(p, sv, _) => {
                 if p >= 0 && p < nvals && peir_is_vec_init_call(f, sv) {
                     var ppos: i64 = peir_inst_pos(f, p);
@@ -5541,8 +5822,8 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
                 }
             }
             Inst::Load(p2, _) => {
-                if ve.id >= 0 && ve.id < nvals && p2 >= 0 && p2 < nvals {
-                    load_of.set(ve.id, p2);
+                if ve_id >= 0 && ve_id < nvals && p2 >= 0 && p2 < nvals {
+                    load_of.set(ve_id, p2);
                 }
             }
             _ => {
@@ -5554,20 +5835,21 @@ fn peir_filled_vecs(f: &IrFunction, nvals: i64, r: &mut PeirRanges) {
     // zero store before Vec_init_typed is allowed; later resets are not.
     i = 0;
     while i < f.insts.len() {
-        var init_inst: ValueIdInst = f.insts.get(i);
-        match init_inst.inst {
+        // FC120: matched in place, as above
+        val init_id: i64 = f.insts.get(i).id;
+        match f.insts.get(i).inst {
             Inst::Store(p, sv, _) => {
                 if p >= 0 && p < nvals && r.vnew.get(p) == 1 {
                     r.vstore_count.set(p, r.vstore_count.get(p) + 1);
                     if peir_is_vec_new_call(f, sv) {
                         r.vinit.set(p, sv);
-                        r.vinit_store.set(p, init_inst.id);
+                        r.vinit_store.set(p, init_id);
                     } else if peir_is_zero_const(f, sv) {
                         r.vzero_count.set(p, r.vzero_count.get(p) + 1);
                         if r.vinit_store.get(p) < 0 {
-                            peir_add_nested_id(&mut r.vzero_stores, p, init_inst.id);
+                            peir_add_nested_id(&mut r.vzero_stores, p, init_id);
                         } else {
-                            peir_add_nested_id(&mut r.vbad, p, init_inst.id);
+                            peir_add_nested_id(&mut r.vbad, p, init_id);
                         }
                     }
                 }
@@ -5790,7 +6072,7 @@ fn peir_vec_min_len_at(r: &PeirRanges, slot: i64, b: i64, k: i64, access: i64, d
     // Any other reassignment needs a control-flow merge this proof does not model.
     var init_value: i64 = r.vinit.get(slot);
     var init_store: i64 = r.vinit_store.get(slot);
-    var zeros: Vec<i64> = r.vzero_stores.get(slot);
+    var zeros: Vec<i64> = peir_row(&r.vzero_stores, slot);
     if init_value < 0 || init_store < 0 || r.vstore_count.get(slot) != r.vzero_count.get(slot) + 1 {
         return -1;
     }
@@ -5829,7 +6111,7 @@ fn peir_vec_min_len_at(r: &PeirRanges, slot: i64, b: i64, k: i64, access: i64, d
 
     // Risky uses are precollected once per local. Only those that can reach
     // this access (including a later loop trip) invalidate the length fact.
-    var bad: Vec<i64> = r.vbad.get(slot);
+    var bad: Vec<i64> = peir_row(&r.vbad, slot);
     i = 0;
     while i < bad.len() {
         if peir_vec_use_may_precede(dom, bad.get(i), b, k) {
@@ -5839,7 +6121,7 @@ fn peir_vec_min_len_at(r: &PeirRanges, slot: i64, b: i64, k: i64, access: i64, d
     }
 
     var pushes: i64 = 0;
-    var push_ids: Vec<i64> = r.vpushes.get(slot);
+    var push_ids: Vec<i64> = peir_row(&r.vpushes, slot);
     i = 0;
     while i < push_ids.len() {
         var push_id: i64 = push_ids.get(i);
@@ -5909,6 +6191,44 @@ pub fn peir_prm_clear() {
 /// LF10: `paramrange` is on unless FID_IROPT_OFF names it.
 pub fn peir_prm_wanted() -> bool {
     return !iro_named_off(p_getenv("FID_IROPT_OFF"), "paramrange");
+}
+
+/// FC113: what LF10 found about function `name`, as words for the
+/// optimizer memo's key (iropt.fd iro_imc_key): its parameter count and,
+/// per parameter, the value id and range (paramrange), then -7, then its
+/// return's range (retrange) when there is one. The passes read these
+/// facts and the function's IR does not hold them; they come from every
+/// call of it, which are outside its key's closure.
+pub fn peir_prm_facts(name: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if g_peir_prm_map != 0 && HashMap_contains(g_peir_prm_map, name) {
+        var base: i64 = HashMap_get(g_peir_prm_map, name) - 1;
+        if base >= 0 && base < g_peir_prm_np.len() {
+            var np: i64 = g_peir_prm_np.get(base);
+            out.push(np);
+            var k: i64 = 0;
+            while k < np {
+                var e: i64 = base + k;
+                if e >= g_peir_prm_id.len() || e >= g_peir_prm_lo.len() || e >= g_peir_prm_hi.len() || g_peir_prm_fn.get(e) != base {
+                    k = np;
+                } else {
+                    out.push(g_peir_prm_id.get(e));
+                    out.push(g_peir_prm_lo.get(e));
+                    out.push(g_peir_prm_hi.get(e));
+                    k = k + 1;
+                }
+            }
+        }
+    }
+    out.push(-7);
+    if g_peir_ret_map != 0 && HashMap_contains(g_peir_ret_map, name) {
+        var r: i64 = HashMap_get(g_peir_ret_map, name) - 1;
+        if r >= 0 && r < g_peir_ret_lo.len() && r < g_peir_ret_hi.len() {
+            out.push(g_peir_ret_lo.get(r));
+            out.push(g_peir_ret_hi.get(r));
+        }
+    }
+    return out;
 }
 
 /// LF10: start `f`'s i64 parameters at the ranges every call gives them.
@@ -6150,6 +6470,73 @@ fn peir_prm_internal(module: &IrModule) -> i64 {
     return out;
 }
 
+/// FC120: could the range analysis of `g` differ from the previous round's,
+/// given the facts that round left (g_peir_prm_*, g_peir_ret_*)? Yes when
+/// one of g's own parameters has a range (what peir_prm_seed reads) or g
+/// calls a function with a return range (what peir_ret_seed reads); both
+/// tests take more than those functions do, never less.
+fn peir_prm_inputs_changed(g: &IrFunction) -> bool {
+    if g_peir_prm_map != 0 && HashMap_contains(g_peir_prm_map, g.name) {
+        var base: i64 = HashMap_get(g_peir_prm_map, g.name) - 1;
+        if base >= 0 && base < g_peir_prm_np.len() {
+            var np: i64 = g_peir_prm_np.get(base);
+            var k: i64 = 0;
+            while k < np {
+                var e: i64 = base + k;
+                if e < g_peir_prm_id.len() && g_peir_prm_id.get(e) >= 0 {
+                    return true;
+                }
+                k = k + 1;
+            }
+        }
+    }
+    if g_peir_ret_map != 0 {
+        var ii: i64 = 0;
+        while ii < g.insts.len() {
+            match g.insts.get(ii).inst {
+                Inst::Call(nm, _, _, _) => {
+                    if HashMap_contains(g_peir_ret_map, nm) {
+                        return true;
+                    }
+                }
+                _ => {
+                }
+            }
+            ii = ii + 1;
+        }
+    }
+    return false;
+}
+
+/// FC120: does every call of `g` to a candidate pass only parameters
+/// whose range this round is already [MIN, MAX] (or that take no range)?
+/// Then the joins of its arguments change nothing.
+fn peir_prm_calls_settled(g: &IrFunction, cand: i64, c_np: &Vec<i64>, c_id: &Vec<i64>, c_lo: &Vec<i64>, c_hi: &Vec<i64>) -> bool {
+    var ii: i64 = 0;
+    while ii < g.insts.len() {
+        match g.insts.get(ii).inst {
+            Inst::Call(nm, _, _, _) => {
+                if HashMap_contains(cand, nm) {
+                    var base: i64 = HashMap_get(cand, nm) - 1;
+                    var np: i64 = c_np.get(base);
+                    var k: i64 = 0;
+                    while k < np {
+                        var e: i64 = base + k;
+                        if c_id.get(e) >= 0 && (c_lo.get(e) != PEIR_I64_MIN || c_hi.get(e) != PEIR_I64_MAX) {
+                            return false;
+                        }
+                        k = k + 1;
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        ii = ii + 1;
+    }
+    return true;
+}
+
 /// LF10: fill the parameter facts for the whole program `module` (none
 /// without a `main`). Returns how many parameters got a range.
 pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
@@ -6168,6 +6555,44 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
     }
     var internal: i64 = peir_prm_internal(module);
     var retr: bool = peir_ret_wanted();
+    // FC120 (FID_IROPT_OFF=prmfast: every caller scanned in both rounds, as
+    // before): the same facts with fewer range analyses (peir_range_ops is
+    // nearly all of paramrange's time).
+    //  - round 2 replays what round 1 found in a function whose analysis
+    //    cannot change: no parameter of its own got a range in round 1 and
+    //    it calls no function that got a return range (peir_prm_seed and
+    //    peir_ret_seed are the only inputs the rounds change);
+    //  - a function that wants no return range and whose every call to a
+    //    candidate passes only parameters already at [MIN, MAX] in this
+    //    round is not analysed (joins only widen: its calls change nothing);
+    //  - the analysis's switches are read once (g_peir_rsw_hold).
+    val fast: bool = !iro_named_off(p_getenv("FID_IROPT_OFF"), "prmfast");
+    val hold0: bool = g_peir_rsw_hold;
+    val rsw0: i64 = g_peir_rsw;
+    if fast {
+        g_peir_rsw_hold = true;
+        g_peir_rsw = -1;
+    }
+    // round 1's results per function position: rec_at (first entry + 1;
+    // 0: not analysed), rec_end, rec_want (want_ret then), rec_ret (1: a
+    // return range rec_rlo/rec_rhi), the joins (entry, lo, hi) in order
+    var rec_at: Vec<i64> = Vec::new();
+    var rec_end: Vec<i64> = Vec::new();
+    var rec_want: Vec<i64> = Vec::new();
+    var rec_ret: Vec<i64> = Vec::new();
+    var rec_rlo: Vec<i64> = Vec::new();
+    var rec_rhi: Vec<i64> = Vec::new();
+    var rec_e: Vec<i64> = Vec::new();
+    var rec_lo: Vec<i64> = Vec::new();
+    var rec_hi: Vec<i64> = Vec::new();
+    if fast {
+        rec_at = peir_zeros(nfn);
+        rec_end = peir_zeros(nfn);
+        rec_want = peir_zeros(nfn);
+        rec_ret = peir_zeros(nfn);
+        rec_rlo = peir_zeros(nfn);
+        rec_rhi = peir_zeros(nfn);
+    }
     var facts: i64 = 0;
     var round: i64 = 0;
     while round < 2 {
@@ -6225,7 +6650,37 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
                 }
                 ii = ii + 1;
             }
-            if calls || want_ret {
+            var want_i: i64 = 0;
+            if want_ret {
+                want_i = 1;
+            }
+            // FC120: round 2 replays round 1's joins and return range of a
+            // function whose analysis gives the same ranges again
+            var replay: bool = false;
+            if fast && (calls || want_ret) && round == 1 && rec_at.get(fi) > 0 && rec_want.get(fi) == want_i && !peir_prm_inputs_changed(&g) {
+                replay = true;
+            }
+            if replay {
+                if want_ret && rec_ret.get(fi) == 1 {
+                    HashMap_insert(r_map, gname, r_lo.len() + 1);
+                    r_lo.push(rec_rlo.get(fi));
+                    r_hi.push(rec_rhi.get(fi));
+                }
+                var q: i64 = rec_at.get(fi) - 1;
+                while q < rec_end.get(fi) {
+                    var qe: i64 = rec_e.get(q);
+                    if rec_lo.get(q) < c_lo.get(qe) {
+                        c_lo.set(qe, rec_lo.get(q));
+                    }
+                    if rec_hi.get(q) > c_hi.get(qe) {
+                        c_hi.set(qe, rec_hi.get(q));
+                    }
+                    q = q + 1;
+                }
+            } else if fast && calls && !want_ret && peir_prm_calls_settled(&g, cand, &c_np, &c_id, &c_lo, &c_hi) {
+                // FC120: every parameter its calls reach is already at
+                // [MIN, MAX]: joining its arguments changes nothing
+            } else if calls || want_ret {
                 var nvals: i64 = g.value_metas.len() + g.insts.len() + 16;
                 var dummy: Vec<i64> = peir_zeros(nvals);
                 g_peir_keep_ranges = true;
@@ -6235,6 +6690,11 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
                 g_peir_keep_ranges = false;
                 var klo: Vec<i64> = g_peir_kept_lo;
                 var khi: Vec<i64> = g_peir_kept_hi;
+                var rec_on: bool = fast && round == 0;
+                if rec_on {
+                    rec_at.set(fi, rec_e.len() + 1);
+                    rec_want.set(fi, want_i);
+                }
                 // LF10: what g returns, for the calls to it next round
                 if want_ret {
                     var rj: Vec<i64> = Vec::new();
@@ -6242,6 +6702,11 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
                         HashMap_insert(r_map, gname, r_lo.len() + 1);
                         r_lo.push(rj.get(0));
                         r_hi.push(rj.get(1));
+                        if rec_on {
+                            rec_ret.set(fi, 1);
+                            rec_rlo.set(fi, rj.get(0));
+                            rec_rhi.set(fi, rj.get(1));
+                        }
                     }
                 }
                 ii = 0;
@@ -6270,6 +6735,11 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
                                         if hi > c_hi.get(e) {
                                             c_hi.set(e, hi);
                                         }
+                                        if rec_on {
+                                            rec_e.push(e);
+                                            rec_lo.push(lo);
+                                            rec_hi.push(hi);
+                                        }
                                     }
                                     k2 = k2 + 1;
                                 }
@@ -6279,6 +6749,9 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
                         }
                     }
                     ii = ii + 1;
+                }
+                if rec_on {
+                    rec_end.set(fi, rec_e.len());
                 }
             }
             fi = fi + 1;
@@ -6310,6 +6783,8 @@ pub fn peir_note_param_ranges(module: &IrModule) -> i64 {
         facts = facts + r_lo.len();
         round = round + 1;
     }
+    g_peir_rsw_hold = hold0;
+    g_peir_rsw = rsw0;
     return facts;
 }
 
@@ -6390,6 +6865,8 @@ pub fn explain_checks(module: IrModule, filt: str) -> Vec<str> {
     if peir_prm_wanted() {
         peir_note_param_ranges(&module);
     }
+    // FC116: calls that keep the caller's Vecs, as emit has them
+    peir_note_vec_safe(&module);
     var fi: i64 = 0;
     while fi < module.functions.len() {
         var ent: IrFunctionEntry = module.functions.get(fi);
@@ -6936,6 +7413,191 @@ pub fn explain_clone_reason(f: &IrFunction, b: i64, k: i64) -> str {
         at = "line " + int_to_str(line) + ": ";
     }
     return at + "clone required here because " + explain_clone_source(f, src) + ", and " + explain_clone_sink(f, b, k, kept) + " (" + explain_clone_cost(n) + ")";
+}
+
+// --- OM131: what blocked a missed optimization -------------------------------
+// `fid explain <file.fd> --missed` (iropt.fd iropt_explain_missed) names, for
+// each optimization that did not happen, the constraint in the way: alias
+// (a value lives in memory a store or call may change), effect (a call the
+// optimizer cannot see through), ownership (a second owner or a drop the
+// ownership rule requires), panic (a check whose panic must stay) or input
+// (a value only known at run time).
+
+/// OM131: every second owner the lowering made in `f`, with why the
+/// ownership rule needs it (CP4's reason).
+pub fn explain_missed_copies(f: &IrFunction) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            var why: str = explain_clone_reason(f, b, k);
+            if str_len(why) > 0 {
+                out.push("copy v" + int_to_str(ids.get(k)) + " (" + explain_clone_callee(peir_inst_of(f, ids.get(k))) + ") kept: ownership constraint: " + why);
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return out;
+}
+
+/// OM131: " (line N)" for `id`, or "".
+pub fn explain_at_line(f: &IrFunction, id: i64) -> str {
+    var line: i64 = explain_line(f, id);
+    if line > 0 {
+        return " (line " + int_to_str(line) + ")";
+    }
+    return "";
+}
+
+fn explain_is_const(f: &IrFunction, v: i64) -> bool {
+    match peir_inst_of(f, v) {
+        Inst::ConstInt(_, _) => {
+            return true;
+        }
+        Inst::ConstBool(_) => {
+            return true;
+        }
+        Inst::ConstFloat(_, _) => {
+            return true;
+        }
+        Inst::ConstNull(_) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+/// OM131: the parameter stored into slot `slot` when that is its only
+/// store and the slot's address goes nowhere but loads and that store;
+/// -1 otherwise.
+fn explain_slot_param(f: &IrFunction, slot: i64) -> i64 {
+    var found: i64 = -1;
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            match peir_inst_of(f, ids.get(k)) {
+                Inst::Store(ptr, value, _) => {
+                    if value == slot {
+                        return -1;
+                    }
+                    if ptr == slot {
+                        if found >= 0 || !explain_is_param(f, value) {
+                            return -1;
+                        }
+                        found = value;
+                    }
+                }
+                Inst::Load(_, _) => {
+                }
+                Inst::Alloca(_, _) => {
+                }
+                _ => {
+                    if explain_uses(f, ids.get(k), slot) {
+                        return -1;
+                    }
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return found;
+}
+
+fn explain_uses(f: &IrFunction, id: i64, v: i64) -> bool {
+    var ops: Vec<i64> = Vec::new();
+    peir_inst_operands(peir_inst_of(f, id), &mut ops);
+    var i: i64 = 0;
+    while i < ops.len() {
+        if ops.get(i) == v {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// OM131: the constraint that keeps a branch on `cond` in `f`: what the
+/// condition depends on that no pass could know, following compares,
+/// logic and casts.
+pub fn explain_branch_why(f: &IrFunction, cond: i64) -> str {
+    return explain_branch_leaf(f, cond, 0);
+}
+
+fn explain_branch_leaf(f: &IrFunction, v: i64, depth: i64) -> str {
+    if explain_is_param(f, v) {
+        return "input: it depends on parameter v" + int_to_str(v) + ", known only at run time (inlining or specializing the function at a call with constant arguments would fold it)";
+    }
+    if depth > 6 {
+        return "input: it is computed in more than 6 steps from values known only at run time";
+    }
+    var inst: Inst = peir_inst_of(f, v);
+    match inst {
+        Inst::Load(p, _) => {
+            match peir_inst_of(f, p) {
+                Inst::GlobalAddr(g, _) => {
+                    return "alias constraint: it reads global " + g + ", which any call or task may write";
+                }
+                Inst::Alloca(_, _) => {
+                    // A parameter's slot (stored once, from the parameter):
+                    // promotion runs after the mid-end, so the branch reads
+                    // the slot here, but what it depends on is the parameter.
+                    val pv: i64 = explain_slot_param(f, p);
+                    if pv >= 0 {
+                        return "input: it depends on parameter v" + int_to_str(pv) + ", known only at run time (inlining or specializing the function at a call with constant arguments would fold it)";
+                    }
+                    var nm: str = explain_local_name(f, p);
+                    if str_len(nm) > 0 {
+                        nm = " `" + nm + "`";
+                    }
+                    return "alias constraint: it reads the local" + nm + " from its stack slot v" + int_to_str(p) + ": the slot's address is taken or it is written on another path, so promotion left it in memory";
+                }
+                _ => {
+                    return "alias constraint: it reads memory through v" + int_to_str(p) + ", which a store or a call may change";
+                }
+            }
+        }
+        Inst::Call(n, _, _, _) => {
+            return "effect constraint: it is the result of a call to " + n + ", which was not inlined or folded (a call may have effects; only pure calls with constant arguments fold)";
+        }
+        Inst::CallPtr(_, _, _, _, _) => {
+            return "effect constraint: it is the result of a call through a function value, which the optimizer cannot see through";
+        }
+        Inst::DynCall(_, m, _, _, _) => {
+            return "effect constraint: it is the result of a dyn call ." + m + ", whose target is chosen at run time";
+        }
+        Inst::BinOp(_, l, r, _) => {
+            if explain_is_const(f, l) {
+                return explain_branch_leaf(f, r, depth + 1);
+            }
+            return explain_branch_leaf(f, l, depth + 1);
+        }
+        Inst::UnaryOp(_, x, _) => {
+            return explain_branch_leaf(f, x, depth + 1);
+        }
+        Inst::BitCast(x, _, _) => {
+            return explain_branch_leaf(f, x, depth + 1);
+        }
+        Inst::ConstBool(_) => {
+            return "none: the condition is a constant (branchfold is off: FID_IROPT_OFF=branchfold, or this path runs no IR optimizer)";
+        }
+        Inst::ConstInt(_, _) => {
+            return "none: the condition is a constant (branchfold is off: FID_IROPT_OFF=branchfold, or this path runs no IR optimizer)";
+        }
+        Inst::Unreachable => {
+            return "input: it is a block parameter, a value merged from several paths, which differs per path";
+        }
+        _ => {
+        }
+    }
+    return "input: it comes from " + inst_kind_name(&inst) + ", not known before run time";
 }
 
 // --- Shared CFG facts (competitive OP3) -------------------------------------

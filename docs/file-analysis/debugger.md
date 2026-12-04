@@ -44,6 +44,12 @@ Imports: `core`, `vec`, `string`, `compiler::ast`, `compiler::lexer`,
   included); `Debugger_backtrace` prints frames with arguments and lines.
 - `save_trace` / `load_trace` / `replay_trace` (:2044-2173): a text trace
   format; nothing outside this file calls them.
+- Dec 4 (FC146, written, not run): the functions of imported modules
+  outside the standard library are stepped too, each frame listed from its
+  own file (`frame_files`, `Debugger_load_file`); `break <spec> if <cond>`
+  and `condition` (`dbg_cond_holds`); `up`/`down`/`frame` over the values
+  each caller had at the call (`frame_values`, `sel_frame`); `print p.a.b`
+  (`dbg_value_of`). tests/tooling/fid-debug-session-check.sh session 4.
 
 Probe (Dec 4, build/r4/fid.exe): `break add:2`, `run`, `print a`, `bt`,
 `continue` on a two-function program stop at line 2 with `add (a = 2, b =

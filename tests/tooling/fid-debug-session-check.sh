@@ -18,6 +18,11 @@
 #      variables readable; continue ends it with the panic.
 #   3. quit at a breakpoint ends the session; the end of the input does
 #      too (no hang: every run has a timeout).
+#   4. FC146: a breakpoint in a module the program imports (geo.fd beside
+#      it), under a condition (`if n == 2`: the calls with n = 0 and 1 do
+#      not stop); bt across the two files; `up` to main and `print p.a` (a
+#      field path) and main's locals there; `down` back; a field path
+#      that names nothing; continue to the end.
 #   FID=release/fid.exe bash tests/tooling/fid-debug-session-check.sh
 # Run from the repository root. Exit 0 when every check passes.
 FID=${FID:-release/fid.exe}
@@ -260,6 +265,74 @@ main () at panic.fd:7
 [session ended]
 EOF
 run eof1 panic.fd 0 start
+
+# 4. FC146: a module, a condition, frames and a field path
+cat > "$D/geo.fd" <<'EOF'
+module geo;
+
+pub struct Pair {
+    pub a: i64,
+    pub b: i64,
+}
+
+pub fn weight(n: i64) -> i64 {
+    var w: i64 = n * 10;
+    return w;
+}
+EOF
+cat > "$D/mods.fd" <<'EOF'
+use geo;
+
+fn main() -> i64 {
+    var p: Pair = Pair { a: 7, b: 2 };
+    var total: i64 = 0;
+    var i: i64 = 0;
+    while i < 4 {
+        total = total + weight(i);
+        i = i + 1;
+    }
+    println(total);
+    return 0;
+}
+EOF
+cat > "$D/mods1.want" <<'EOF'
+Fides debugger: mods.fd
+Type "help" for the commands, "run" to start the program.
+(fid) break geo.fd:9 if n == 2
+Breakpoint 1 at weight: geo.fd:9
+Stop only if n == 2
+(fid) info breakpoints
+  #1 weight:9 if n == 2 (hits: 0)
+(fid) run
+
+Breakpoint 1, weight (n = 2) at geo.fd:9
+9	var w: i64 = n * 10;
+(fid) print n
+n = 2
+(fid) bt
+#0  weight (n = 2) at geo.fd:9
+#1  main () at mods.fd:8
+(fid) up
+#1  main () at mods.fd:8
+8	total = total + weight(i);
+(fid) print p.a
+p.a = 7
+(fid) print i
+i = 2
+(fid) print total
+total = 10
+(fid) up
+Initial frame selected; you cannot go up.
+(fid) down
+#0  weight (n = 2) at geo.fd:9
+9	var w: i64 = n * 10;
+(fid) print p.b
+No symbol or field "p.b" in the current frame.
+(fid) continue
+60
+[program exited with code 0]
+EOF
+run mods1 mods.fd 0 "break geo.fd:9 if n == 2" "info breakpoints" run "print n" bt up "print p.a" "print i" "print total" up down "print p.b" continue
 
 [ $fail = 0 ] && echo "fid-debug-session-check: ok" || echo "fid-debug-session-check: FAILED"
 exit $fail

@@ -4,7 +4,9 @@
 // scikit-learn): linear regression and ridge coefficients exact to the
 // solver's arithmetic, logistic regression converging to sklearn's loss,
 // k-means centroids from the same seeding, k-nearest-neighbour predictions,
-// and the metrics. Prints `PASS learn <n> cases`.
+// and the metrics; the CART tree, the random forest from sklearn's own
+// bootstrap rows and the full-covariance Gaussian mixture (EM).
+// Prints `PASS learn <n> cases`.
 
 use ml_oracle;
 use json;
@@ -260,6 +262,96 @@ fn main() -> i64 {
     while pi < nt {
         mlo_check_int(&mut r, "dtree pred " + int_to_str(pi), tree_predict_one(&tm, &xt, pi), wpredt.get(pi));
         pi = pi + 1;
+    }
+
+    // --- random forest: sklearn's own bootstrap rows, every feature per
+    // node (max_features = d), so the trees and the soft vote are exact ---
+    val cfo: i64 = jd_get(&d, cases, "forest");
+    val xfo: Vec<f64> = hexs(&d, jd_get(&d, cfo, "x"));
+    val yfo: Vec<i64> = mlo_int_list(&d, jd_get(&d, cfo, "y"));
+    val nfo: i64 = mlo_int_of(&d, jd_get(&d, cfo, "n"));
+    val dfo: i64 = mlo_int_of(&d, jd_get(&d, cfo, "d"));
+    val kfo: i64 = mlo_int_of(&d, jd_get(&d, cfo, "k"));
+    val mdfo: i64 = mlo_int_of(&d, jd_get(&d, cfo, "max_depth"));
+    val sk: Vec<i64> = jd_children(&d, jd_get(&d, cfo, "samples"));
+    var samples: Vec<Vec<i64>> = Vec::new();
+    var si: i64 = 0;
+    while si < sk.len() {
+        samples.push(mlo_int_list(&d, sk.get(si)));
+        si = si + 1;
+    }
+    val noorders: Vec<Vec<i64>> = Vec::new();
+    val rfm: RfModel = rf_fit_with(&xfo, &yfo, nfo, dfo, kfo, &samples, &noorders, mdfo, dfo);
+    mlo_check_int(&mut r, "forest trees", rfm.starts.len(), mlo_int_of(&d, jd_get(&d, cfo, "trees")));
+    val tk: Vec<i64> = jd_children(&d, jd_get(&d, cfo, "tree"));
+    var ti: i64 = 0;
+    while ti < tk.len() && ti < rfm.starts.len() {
+        val tn: i64 = tk.get(ti);
+        val tid: str = "forest tree " + int_to_str(ti);
+        mlo_check_int(&mut r, tid + " nodes", rfm.sizes.get(ti), mlo_int_of(&d, jd_get(&d, tn, "node_count")));
+        val tf: Vec<i64> = mlo_int_list(&d, jd_get(&d, tn, "feature"));
+        val tth: Vec<f64> = hexs(&d, jd_get(&d, tn, "threshold"));
+        val tl: Vec<i64> = mlo_int_list(&d, jd_get(&d, tn, "children_left"));
+        val tr: Vec<i64> = mlo_int_list(&d, jd_get(&d, tn, "children_right"));
+        val tc: Vec<i64> = mlo_int_list(&d, jd_get(&d, tn, "value_cls"));
+        var nj: i64 = 0;
+        while nj < rfm.sizes.get(ti) && nj < tf.len() {
+            val tnd: DtNode = rfm.nodes.get(rfm.starts.get(ti) + nj);
+            val nid: str = tid + " node " + int_to_str(nj);
+            mlo_check_int(&mut r, nid + " feat", tnd.feature, tf.get(nj));
+            if tnd.feature >= 0 {
+                // the threshold is exact: midpoints of the same f32 values
+                mlo_check_f64(&mut r, nid + " thr", tnd.threshold, tth.get(nj), &mlo_tol_exact());
+            }
+            mlo_check_int(&mut r, nid + " left", tnd.left, tl.get(nj));
+            mlo_check_int(&mut r, nid + " right", tnd.right, tr.get(nj));
+            mlo_check_int(&mut r, nid + " cls", tnd.cls, tc.get(nj));
+            nj = nj + 1;
+        }
+        ti = ti + 1;
+    }
+    val xq: Vec<f64> = hexs(&d, jd_get(&d, cfo, "xq"));
+    val nq: i64 = mlo_int_of(&d, jd_get(&d, cfo, "nq"));
+    val gproba: Vec<f64> = rf_predict_proba(&rfm, &xq, nq);
+    val wproba: Vec<f64> = hexs(&d, jd_get(&d, cfo, "proba"));
+    check_vec(&mut r, "forest proba", &gproba, &wproba, &t12);
+    val gfp: Vec<i64> = rf_predict(&rfm, &xq, nq);
+    val wfp: Vec<i64> = mlo_int_list(&d, jd_get(&d, cfo, "pred"));
+    var qi: i64 = 0;
+    while qi < nq {
+        mlo_check_int(&mut r, "forest pred " + int_to_str(qi), gfp.get(qi), wfp.get(qi));
+        qi = qi + 1;
+    }
+    // the seeded forest: same seed, same forest; sqrt features
+    val rs1: RfModel = rf_fit(&xfo, &yfo, nfo, dfo, kfo, 4, mdfo, 0, 42);
+    val rs2: RfModel = rf_fit(&xfo, &yfo, nfo, dfo, kfo, 4, mdfo, 0, 42);
+    val ps1: Vec<f64> = rf_predict_proba(&rs1, &xq, nq);
+    val ps2: Vec<f64> = rf_predict_proba(&rs2, &xq, nq);
+    check_vec(&mut r, "forest seeded repeat", &ps1, &ps2, &mlo_tol_exact());
+    mlo_check_int(&mut r, "forest sqrt features", rf_max_features_sqrt(dfo), 1);
+
+    // --- gaussian mixture, full covariance, EM from sklearn's k-means
+    // centres (means_init): parameters within 1e-6, labels exact ---
+    val cg: i64 = jd_get(&d, cases, "gmm");
+    val xg: Vec<f64> = hexs(&d, jd_get(&d, cg, "x"));
+    val ng: i64 = mlo_int_of(&d, jd_get(&d, cg, "n"));
+    val dg: i64 = mlo_int_of(&d, jd_get(&d, cg, "d"));
+    val kg: i64 = mlo_int_of(&d, jd_get(&d, cg, "k"));
+    val m0: Vec<f64> = hexs(&d, jd_get(&d, cg, "means0"));
+    val gm: GmmModel = gmm_fit_from(&xg, ng, dg, kg, &m0, 0.000001, 0.001, 100);
+    val t6: MlTol = mlo_tol_close(0.000001, 0.000001);
+    check_vec(&mut r, "gmm weights", &gm.weights, &hexs(&d, jd_get(&d, cg, "weights")), &t6);
+    check_vec(&mut r, "gmm means", &gm.means, &hexs(&d, jd_get(&d, cg, "means")), &t6);
+    check_vec(&mut r, "gmm covariances", &gm.covs, &hexs(&d, jd_get(&d, cg, "covariances")), &t6);
+    mlo_check_int(&mut r, "gmm n_iter", gm.n_iter, mlo_int_of(&d, jd_get(&d, cg, "n_iter")));
+    mlo_check_f64(&mut r, "gmm lower bound", gm.lower_bound, hex1(&d, jd_get(&d, cg, "lower_bound")), &t6);
+    mlo_check_f64(&mut r, "gmm score", gmm_score(&gm, &xg, ng), hex1(&d, jd_get(&d, cg, "score")), &t6);
+    val glab: Vec<i64> = gmm_predict(&gm, &xg, ng);
+    val wglab: Vec<i64> = mlo_int_list(&d, jd_get(&d, cg, "labels"));
+    var gi: i64 = 0;
+    while gi < ng {
+        mlo_check_int(&mut r, "gmm label " + int_to_str(gi), glab.get(gi), wglab.get(gi));
+        gi = gi + 1;
     }
 
     println("PASS learn " + int_to_str(r.n - r.bad) + " of " + int_to_str(r.n) + " cases");

@@ -3,7 +3,8 @@
 // Pseudo-random number generation: a 64-bit xorshift* generator seeded with
 // SplitMix64. The process-wide generator seeds itself from the OS entropy
 // source (p_os_random_u64) mixed with the clock on first use, so two runs
-// see different sequences unless seeded explicitly with random_seed().
+// see different sequences unless seeded explicitly with random_seed() or
+// run with FIDES_DETERMINISTIC=1 (a fixed seed then: os_seed).
 // Not cryptographically secure — use crypto.fd (crypto_random) for keys,
 // nonces and tokens.
 //
@@ -18,6 +19,7 @@
 module random;
 use vec;
 use math;
+use determinism;
 
 // ─── Core generator ─────────────────────────────────────────────────────
 
@@ -42,10 +44,20 @@ fn sm64(seed: i64) -> i64 {
     return z;
 }
 
+// How many generators have taken a deterministic "OS" seed (det_on()).
+var RNG_DET_COUNT: i64 = 0;
+
 /// Seed from the operating system (p_os_random_u64) mixed with the clock;
-/// falls back to the clock alone.
+/// falls back to the clock alone. Under FIDES_DETERMINISTIC=1
+/// (determinism.fd) neither: the n-th generator that asks gets
+/// det_seed() + n, so a program that never seeds repeats its numbers and
+/// two such generators still differ.
 @wrapping
 fn os_seed() -> i64 {
+    if det_on() {
+        RNG_DET_COUNT = RNG_DET_COUNT + 1;
+        return sm64(det_seed() + RNG_DET_COUNT * -7046029254386353131);
+    }
     var s: i64 = p_os_random_u64();
     s = s ^ (p_clock_now_us() * -7046029254386353131);
     s = s ^ (p_clock_now_ms() << 21);

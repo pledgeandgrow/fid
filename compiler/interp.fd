@@ -1983,6 +1983,10 @@ pub struct Interpreter {
     // is the current function @wrapping
     pub cur_wrapping: bool,
     pub vec_side_table: Vec<VecSideEntry>,
+    // FC85: vec_side_table by address and by handle (HashMap, integer keys:
+    // the first entry's position + 1), kept by interp_vst_push
+    pub vst_by_addr: i64,
+    pub vst_by_handle: i64,
     pub vec_values: Vec<VecValueEntry>,
     pub map_values: Vec<MapValueEntry>,
     pub tensors: Vec<TensorData>,
@@ -2080,7 +2084,7 @@ pub struct Interpreter {
 
 pub fn Interpreter_new(module: IrModule) -> Interpreter {
     var interp: Interpreter = Interpreter {
-        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), cur_wrapping: false, vec_side_table: Vec::new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 20000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), alloc_ptr: 0x10000, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
+        module: module, memory: Memory_new(), string_addrs: Vec::new(), global_addrs: Vec::new(), opaque_values: I64Table_new(), dyn_types: I64Table_new(), fn_cache: StrTable_new(1024), rt_cache: StrTable_new(256), cur_wrapping: false, vec_side_table: Vec::new(), vst_by_addr: HashMap_new(), vst_by_handle: HashMap_new(), vec_values: Vec::new(), map_values: Vec::new(), tensors: Vec::new(), tensor_side_table: Vec::new(), tensor_index: I64Table_new(), kv_caches: Vec::new(), verbose: false, debug_mode: true, cov_on: false, cov_seen: HashMap_new(), cov_fns: Vec::new(), cov_ids: Vec::new(), cov_br_seen: HashMap_new(), array_bounds: I64Table_new(), frame_allocas: Vec::new(), current_func_name: "", call_stack: Vec::new(), call_site_lines: Vec::new(), pending_call_site: OptU64::None, panic_stack_trace: OptStr::None, interp_unsafe_depth: 0, txn_op_addr: Vec::new(), txn_op_old: Vec::new(), txn_op_had: Vec::new(), txn_op_marks: Vec::new(), max_recursion: 20000, max_steps: 0, step_count: 0, max_memory: 0, region_stack: Vec::new(), prng_state_a: 0x9E3779B97F4A7C15, prng_state_b: 0xBF58476D1CE4E5B9, dp_epsilon_budget: 0.0, dp_epsilon_limit: 0.0, thread_handle_count: 0, future_values: Vec::new(), future_exec: Vec::new(), executor_count: 0, shared_mem: I64Table_new(), next_shared_addr: 0x10000000, next_mutex_handle: 1, tls: I64Table_new(), next_tls_key: 0, chans: Vec::new(), dl_handles: I64Table_new(), next_dl_handle: 1, ecs_entity_count: 0, ecs_comps: Vec::new(), sb_strs: Vec::new(), db_rows: Vec::new(), next_db_handle: 1, closed_dbs: Vec::new(), alloc_ptr: 0x10000, persist_keys: Vec::new(), persist_vals: Vec::new(), ag_enabled: false, ag_checkpoint: false, ag_tape: Vec::new(), ag_grad_keys: Vec::new(), ag_grad_vals: Vec::new(), gt_scheduler: GreenThreadScheduler_new(), revoked_caps: Vec::new(), cap_marks: Vec::new(), itasks: Vec::new(), itask_cur: -1, itask_pending: Vec::new(), itask_pending_at: 0, itask_live: 0, itask_open: 0,
     };
     // Function index (first definition wins, as IrModule_get_function)
     var fi: i64 = 0;
@@ -7215,7 +7219,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
         // Also create a side-table entry for interpreter-level Vec operations
         var handle: i64 = self.vec_values.len();
         self.vec_values.push(VecValueEntry_new(handle));
-        self.vec_side_table.push(VecSideEntry_new(vec_addr, handle));
+        interp_vst_push(self, vec_addr, handle);
         // known by address to the side table: never reused
         Memory_set_block(&mut self.memory, vec_addr, Value::Int(1));
         return ExecOutcome::Value(Value::Int(vec_addr));
@@ -9619,7 +9623,7 @@ pub fn Interpreter_call_runtime(self: &mut Interpreter, name: str, args: &mut Ve
             Memory_store_i64(&mut self.memory, raddr + 16, cap);
             var rhandle: i64 = self.vec_values.len();
             self.vec_values.push(VecValueEntry_new(rhandle));
-            self.vec_side_table.push(VecSideEntry_new(raddr, rhandle));
+            interp_vst_push(self, raddr, rhandle);
             // known by address to the side table: never reused
             Memory_set_block(&mut self.memory, raddr, Value::Int(1));
             return ExecOutcome::Value(Value::Int(raddr));
@@ -9796,7 +9800,7 @@ fn Interpreter_new_byte_vec(self: &mut Interpreter, bytes: Vec<i64>) -> i64 {
     Memory_store_i64(&mut self.memory, addr + 16, cap);
     var handle: i64 = self.vec_values.len();
     self.vec_values.push(VecValueEntry_new(handle));
-    self.vec_side_table.push(VecSideEntry_new(addr, handle));
+    interp_vst_push(self, addr, handle);
     // known by address to the side table: never reused
     Memory_set_block(&mut self.memory, addr, Value::Int(1));
     return addr;
@@ -9946,7 +9950,7 @@ fn Interpreter_rr_new_bytes_vec(self: &mut Interpreter, bytes: Vec<i64>) -> i64 
     Memory_store_i64(&mut self.memory, raddr + 16, cap);
     var rhandle: i64 = self.vec_values.len();
     self.vec_values.push(VecValueEntry_new(rhandle));
-    self.vec_side_table.push(VecSideEntry_new(raddr, rhandle));
+    interp_vst_push(self, raddr, rhandle);
     // known by address to the side table: never reused
     Memory_set_block(&mut self.memory, raddr, Value::Int(1));
     return raddr;
@@ -10671,21 +10675,79 @@ pub fn Interpreter_arg_string(self: &Interpreter, v: Value) -> OptStr {
     }
 }
 
+// --- FC85: the Vec side table by address and by handle ------------------------
+//
+// vec_side_table only grows (four pushes, all through interp_vst_push), and
+// its lookups took the first entry for an address or a handle by scanning
+// the whole table: every Vec builtin on a program with many Vecs paid for
+// all of them. The indexes hold the first entry's position. A key the index
+// does not have was never pushed. A position it gives that does not hold
+// the key (an Interpreter copied with its table, the index shared) falls
+// back to the scan, so the answer is the scan's in every case.
+
+fn interp_vst_push(self: &mut Interpreter, addr: i64, handle: i64) {
+    val pos: i64 = self.vec_side_table.len();
+    self.vec_side_table.push(VecSideEntry_new(addr, handle));
+    if !HashMap_contains_i(self.vst_by_addr, addr) {
+        HashMap_insert_i(self.vst_by_addr, addr, pos + 1);
+    }
+    if !HashMap_contains_i(self.vst_by_handle, handle) {
+        HashMap_insert_i(self.vst_by_handle, handle, pos + 1);
+    }
+}
+
+/// The first entry of vec_side_table with this address, or -1.
+fn interp_vst_at_addr(self: &Interpreter, addr: i64) -> i64 {
+    val at: i64 = HashMap_get_or_i(self.vst_by_addr, addr, 0) - 1;
+    if at >= 0 && at < self.vec_side_table.len() && self.vec_side_table.get(at).vec_addr == addr {
+        return at;
+    }
+    if at < 0 {
+        // never pushed: every push goes through interp_vst_push
+        return -1;
+    }
+    var si: i64 = 0;
+    while si < self.vec_side_table.len() {
+        if self.vec_side_table.get(si).vec_addr == addr {
+            return si;
+        }
+        si = si + 1;
+    }
+    return -1;
+}
+
+/// The first entry of vec_side_table with this handle, or -1.
+fn interp_vst_at_handle(self: &Interpreter, handle: i64) -> i64 {
+    val at: i64 = HashMap_get_or_i(self.vst_by_handle, handle, 0) - 1;
+    if at >= 0 && at < self.vec_side_table.len() && self.vec_side_table.get(at).side_idx == handle {
+        return at;
+    }
+    if at < 0 {
+        // never pushed: every push goes through interp_vst_push
+        return -1;
+    }
+    var si: i64 = 0;
+    while si < self.vec_side_table.len() {
+        if self.vec_side_table.get(si).side_idx == handle {
+            return si;
+        }
+        si = si + 1;
+    }
+    return -1;
+}
+
 /// lookup_vec_value — look up a Vec Value from an Int/Ptr address.
 /// Checks the vec_side_table first, then the opaque_values table.
 pub fn Interpreter_lookup_vec_value(self: &Interpreter, arg: Value) -> OptValue {
     match arg {
         Value::Int(addr) => {
             if addr > 0 {
-                // Check vec_side_table
-                var si: i64 = 0;
-                while si < self.vec_side_table.len() {
-                    if self.vec_side_table.get(si).vec_addr == addr {
-                        var side_idx: i64 = self.vec_side_table.get(si).side_idx;
-                        // Look up in opaque_values by side_idx as address
-                        return Interpreter_lookup_opaque(self, side_idx);
-                    }
-                    si = si + 1;
+                // Check vec_side_table (FC85: by its address index)
+                val si: i64 = interp_vst_at_addr(self, addr);
+                if si >= 0 {
+                    var side_idx: i64 = self.vec_side_table.get(si).side_idx;
+                    // Look up in opaque_values by side_idx as address
+                    return Interpreter_lookup_opaque(self, side_idx);
                 }
                 // Try opaque_values directly
                 return Interpreter_lookup_opaque(self, addr);
@@ -10694,13 +10756,10 @@ pub fn Interpreter_lookup_vec_value(self: &Interpreter, arg: Value) -> OptValue 
         }
         Value::Ptr(addr) => {
             if addr > 0 {
-                var si2: i64 = 0;
-                while si2 < self.vec_side_table.len() {
-                    if self.vec_side_table.get(si2).vec_addr == addr {
-                        var side_idx2: i64 = self.vec_side_table.get(si2).side_idx;
-                        return Interpreter_lookup_opaque(self, side_idx2);
-                    }
-                    si2 = si2 + 1;
+                val si2: i64 = interp_vst_at_addr(self, addr);
+                if si2 >= 0 {
+                    var side_idx2: i64 = self.vec_side_table.get(si2).side_idx;
+                    return Interpreter_lookup_opaque(self, side_idx2);
                 }
                 return Interpreter_lookup_opaque(self, addr);
             }
@@ -11051,12 +11110,10 @@ pub fn Interpreter_fides_vec_to_value_vec(self: &mut Interpreter, vec_ptr: i64) 
 pub fn Interpreter_find_vec_addr(self: &Interpreter, v: Value) -> i64 {
     match v {
         Value::Vec(target_handle) => {
-            var si: i64 = 0;
-            while si < self.vec_side_table.len() {
-                if self.vec_side_table.get(si).side_idx == target_handle {
-                    return self.vec_side_table.get(si).vec_addr;
-                }
-                si = si + 1;
+            // FC85: by the handle index
+            val si: i64 = interp_vst_at_handle(self, target_handle);
+            if si >= 0 {
+                return self.vec_side_table.get(si).vec_addr;
             }
         }
         _ => {
@@ -12314,6 +12371,7 @@ fn itask_mode() -> i64 {
             if wr > 1 {
                 // tasks were started already, on several workers: they
                 // cannot share the interpreter, each runs to its end
+                itask_eager_warn("its tasks already run on several workers");
                 return g_itask_mode;
             }
             // p_co_stack by name: -1 from a runtime that has no such thing
@@ -12330,9 +12388,25 @@ fn itask_mode() -> i64 {
                     g_itask_budget = b;
                 }
             }
+            if g_itask_mode == 2 {
+                // FC74: the native runtimes (pe_ir, nat_ir) answer -2: no
+                // task stacks to switch to
+                itask_eager_warn("it has no task stacks to switch between (a natively built fid)");
+            }
         }
     }
     return g_itask_mode;
+}
+
+/// FC74: an interpreted task that cannot be interleaved runs to its end
+/// when it is spawned, so task order differs from a C-built fid's. Said
+/// once on stderr; FID_ITASK_QUIET=1 keeps it quiet.
+fn itask_eager_warn(why: str) {
+    var q: str = p_getenv("FID_ITASK_QUIET");
+    if (q as i64) != 0 && q == "1" {
+        return;
+    }
+    p_eprint_str("note: fid run runs each task to its end when it is spawned: this fid's runtime cannot interleave them (" + why + "); output that depends on task order can differ from a C-built fid\n");
 }
 
 /// A task's stack in a C runtime older than p_co_stack.
@@ -12534,7 +12608,31 @@ pub fn Interpreter_itask_new(self: &mut Interpreter, func: str, targs: Vec<Value
     self.itasks.push(ITask {
         func: func, args: targs, what: what, started: false, done: false, result: Value::Int(0), token: 0
     });
+    // FC35: no executor's until p_executor_spawn says so
+    itask_exec_set(self.itasks.len() - 1, 0);
     return self.itasks.len() - 1;
+}
+
+/// FC35: the executor each task was spawned through, by task index: the
+/// number p_executor_new gave plus 1; 0 none (p_thread_spawn, p_co_async,
+/// p_co_go, or detached).
+var g_itask_exec: Vec<i64> = Vec::new();
+
+fn itask_exec_set(idx: i64, ex1: i64) {
+    if idx < 0 {
+        return;
+    }
+    while g_itask_exec.len() <= idx {
+        g_itask_exec.push(0);
+    }
+    g_itask_exec.set(idx, ex1);
+}
+
+fn itask_exec_of(idx: i64) -> i64 {
+    if idx < 0 || idx >= g_itask_exec.len() {
+        return 0;
+    }
+    return g_itask_exec.get(idx);
 }
 
 /// Make task `idx` run: when tasks interleave on a stack of its own
@@ -12913,6 +13011,63 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
         Interpreter_itask_start(self, ti, true);
         return ExecOutcome::Value(Value::Int(itask_handle(ti)));
     }
+    // FC35: a task spawned through an executor (`spawn` inside a `spawn
+    // scope`, async.fd's Executor) is a task like p_thread_spawn's, marked
+    // as the executor's: its run_all, cancel and poll_all reach those only.
+    // (It ran to its end when spawned, and the scope's end waited for
+    // nothing, not even its own threads.)
+    if name == "p_executor_spawn" {
+        val sex: i64 = arg_int(args, 0, -1);
+        var sfname: str = Interpreter_value_to_string(self, arg_value(args, 1));
+        var snargs: i64 = arg_int(args, 2, 0);
+        var stargs: Vec<Value> = Vec::new();
+        var sai: i64 = 3;
+        while sai < args.len() && sai < 3 + snargs {
+            stargs.push(args.get(sai));
+            sai = sai + 1;
+        }
+        var sti: i64 = Interpreter_itask_new(self, sfname, stargs, "Thread");
+        if sex >= 0 && sex < self.executor_count {
+            itask_exec_set(sti, sex + 1);
+        }
+        Interpreter_itask_start(self, sti, true);
+        return ExecOutcome::Value(Value::Int(itask_handle(sti)));
+    }
+    if name == "p_executor_run_all" || name == "p_executor_cancel" || name == "p_executor_poll_all" {
+        val ex: i64 = arg_int(args, 0, -1);
+        if ex < 0 || ex >= self.executor_count {
+            return ExecOutcome::Jump(-99);
+        }
+        // run_all: how many tasks it had; cancel: how many were unfinished
+        // (their results dropped, as the C runtime's); poll_all: how many
+        // are unfinished (none waited for)
+        var ecount: i64 = 0;
+        var eti: i64 = 0;
+        while eti < self.itasks.len() {
+            if itask_exec_of(eti) == ex + 1 && eti != self.itask_cur {
+                val was_done: bool = self.itasks.get(eti).done;
+                if name == "p_executor_poll_all" {
+                    if !was_done {
+                        ecount = ecount + 1;
+                    }
+                } else {
+                    if !was_done {
+                        var _ev: Value = Interpreter_itask_await(self, eti);
+                    }
+                    if name == "p_executor_run_all" {
+                        ecount = ecount + 1;
+                    } else if !was_done {
+                        ecount = ecount + 1;
+                        var ct: ITask = self.itasks.get(eti);
+                        ct.result = Value::Int(0);
+                        self.itasks.set(eti, ct);
+                    }
+                }
+            }
+            eti = eti + 1;
+        }
+        return ExecOutcome::Value(Value::Int(ecount));
+    }
     if name == "p_future_poll" || name == "p_task_poll" || name == "p_executor_block_on" || name == "p_thread_join" {
         var pa: i64 = 0;
         if name == "p_executor_block_on" {
@@ -12977,7 +13132,12 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
     }
     if name == "p_co_detach" {
         // the result stays in self.itasks; the runtime's block was let go
-        // when the task started
+        // when the task started. FC35: a detached task is no executor's
+        // (a scope's end does not wait for it)
+        val dti: i64 = Interpreter_itask_of(self, arg_value(args, 0), false);
+        if dti >= 0 {
+            itask_exec_set(dti, 0);
+        }
         return ExecOutcome::Value(Value::Void);
     }
     if name == "p_co_yield" {
@@ -13061,7 +13221,7 @@ pub fn Interpreter_itask_builtin(self: &mut Interpreter, name: str, args: &mut V
 
 pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut Vec<Value>) -> ExecOutcome {
     // LG11: tasks, their futures and the waits that switch between them
-    if str_starts_with(name, "p_co_") || name == "p_thread_spawn" || name == "p_thread_join" || name == "p_future_poll" || str_starts_with(name, "p_task_") || name == "p_executor_block_on" {
+    if str_starts_with(name, "p_co_") || name == "p_thread_spawn" || name == "p_thread_join" || name == "p_future_poll" || str_starts_with(name, "p_task_") || name == "p_executor_block_on" || name == "p_executor_spawn" || name == "p_executor_run_all" || name == "p_executor_cancel" || name == "p_executor_poll_all" {
         var tout: ExecOutcome = Interpreter_itask_builtin(self, name, args);
         if !outcome_is_unhandled(tout) {
             return tout;
@@ -13169,28 +13329,11 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         // Every task ran eagerly: nothing pending, nothing to cancel
         return ExecOutcome::Value(Value::Int(0));
     }
-    // ─── Simulated async IO: the futures resolve to the thread's result ───
-    if name == "p_net_connect" {
-        var cfi: i64 = self.future_values.len();
-        self.future_values.push(Value::Int(arg_int(args, 1, 0) + 0x10000));
-        self.future_exec.push(-1);
-        return ExecOutcome::Value(Value::Int(cfi));
-    }
-    if name == "p_net_read" {
-        var rlen: i64 = arg_int(args, 2, 0);
-        if rlen > 13 {
-            rlen = 13;
-        }
-        var rfi: i64 = self.future_values.len();
-        self.future_values.push(Value::Int(rlen));
-        self.future_exec.push(-1);
-        return ExecOutcome::Value(Value::Int(rfi));
-    }
-    if name == "p_net_write" {
-        var wfi: i64 = self.future_values.len();
-        self.future_values.push(Value::Int(arg_int(args, 2, 0)));
-        self.future_exec.push(-1);
-        return ExecOutcome::Value(Value::Int(wfi));
+    // ─── Async IO: the futures resolve to the thread's result ───
+    // FC77: TCP is not simulated (a connect gave a made-up handle and every
+    // read 13 bytes): the program stops and says it needs a native build
+    if name == "p_net_connect" || name == "p_net_read" || name == "p_net_write" {
+        return interp_needs_native(name, "a TCP connection");
     }
     if name == "p_fs_read_async" {
         var fpath: str = Interpreter_value_to_string(self, arg_value(args, 0));
@@ -14072,35 +14215,15 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
             return ExecOutcome::Continue;
         }
     }
-    if name == "p_socket_write_str" {
-        return ExecOutcome::Value(Value::Int(str_len(Interpreter_value_to_string(self, arg_value(args, 1)))));
-    }
-    if name == "p_socket_listen" {
-        return ExecOutcome::Value(Value::Int(1));
-    }
-    if name == "p_socket_accept" {
-        return ExecOutcome::Value(Value::Int(2));
-    }
-    if name == "p_socket_read" {
-        return ExecOutcome::Value(Interpreter_new_vec_value(self, Vec::new()));
-    }
-    if name == "p_socket_write" {
-        match arg_value(args, 1) {
-            Value::Vec(wh) => {
-                if wh >= 0 && wh < self.vec_values.len() {
-                    return ExecOutcome::Value(Value::Int(self.vec_values.get(wh).elements.len()));
-                }
-            }
-            _ => {
-            }
-        }
-        return ExecOutcome::Value(Value::Int(0));
+    // FC77: a TCP socket (not one of the Unix-domain sockets simulated
+    // above) is not faked: listen gave 1, accept 2, every read was empty
+    // and every write "sent" its whole length
+    if name == "p_socket_listen" || name == "p_socket_accept" || name == "p_socket_read" || name == "p_socket_write" || name == "p_socket_write_str" || name == "p_socket_recv_str" {
+        return interp_needs_native(name, "a TCP socket");
     }
     if name == "p_socket_close" {
+        // closing what was never opened here changes nothing
         return ExecOutcome::Continue;
-    }
-    if name == "p_socket_recv_str" {
-        return ExecOutcome::Value(Value::Str(""));
     }
     if name == "p_http_parse_request" {
         if args.len() == 0 || !Interpreter_arg_str_ok(self, args.get(0)) {
@@ -14318,30 +14441,12 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         }
         return ExecOutcome::Value(Value::Int(0));
     }
-    // ─── SQLite stubs ───
-    if name == "p_sqlite3_prepare_v2" {
-        return ExecOutcome::Value(Value::Int(1));
-    }
-    if name == "p_sqlite3_step" {
-        return ExecOutcome::Value(Value::Int(101));
-    }
-    if name == "p_sqlite3_column_type" {
-        return ExecOutcome::Value(Value::Int(5));
-    }
-    if name == "p_sqlite3_column_double" {
-        return ExecOutcome::Value(Value::Float(0.0));
-    }
-    if name == "p_sqlite3_column_name" || name == "p_sqlite3_column_text" {
-        return ExecOutcome::Value(Value::Str(""));
-    }
-    if name == "p_sqlite3_errmsg" {
-        return ExecOutcome::Value(Value::Str("interpreter does not support SQLite"));
-    }
-    if name == "p_sqlite3_free" {
-        return ExecOutcome::Continue;
-    }
+    // ─── SQLite ───
+    // FC77: no stubs (open and prepare answered SQLITE_OK and every step
+    // SQLITE_DONE, so a query "returned no rows"): the program stops and
+    // says it needs a native build, which links the real libsqlite3
     if str_starts_with(name, "p_sqlite3_") {
-        return ExecOutcome::Value(Value::Int(0));
+        return interp_needs_native(name, "SQLite");
     }
 
     // ─── Bare-metal stubs ───
@@ -14480,6 +14585,22 @@ pub fn Interpreter_call_runtime2(self: &mut Interpreter, name: str, args: &mut V
         }
         return ExecOutcome::Value(Value::Int(0));
     }
+    // TG21: the bit pattern of a single (the interpreter keeps it as an
+    // f64); the low 32 bits are the pattern, sign-extended as the native
+    // runtimes' p_f32_to_bits.
+    if name == "p_f32_to_bits" {
+        match arg_value(args, 0) {
+            Value::Float(sf) => {
+                return ExecOutcome::Value(Value::Int(p_f32_to_bits(sf)));
+            }
+            Value::Int(si) => {
+                return ExecOutcome::Value(Value::Int(p_f32_to_bits(si as f64)));
+            }
+            _ => {
+            }
+        }
+        return ExecOutcome::Value(Value::Int(0));
+    }
     // BG493: the single whose bit pattern is the low 32 bits (held, as every
     // float of the interpreter, as an f64)
     if name == "p_f32_from_bits" {
@@ -14517,6 +14638,13 @@ var g_iux_peer: Vec<i64> = Vec::new();  // a stream's other end (index)
 var g_iux_buf: Vec<str> = Vec::new();  // bytes waiting to be read
 var g_iux_q_owner: Vec<i64> = Vec::new();  // pending accepts: the listener
 var g_iux_q_end: Vec<i64> = Vec::new();  // and the server's end
+
+/// FC77: a builtin `fid run` does not simulate: the program stops with a
+/// message naming it and what to build instead (it never gets a made-up
+/// success).
+fn interp_needs_native(name: str, what: str) -> ExecOutcome {
+    return ExecOutcome::Panic(name + ": " + what + " needs a native build: `fid run` does not open one (build with `fid ccompile` or `fid emit`)");
+}
 
 /// The index of simulated socket fd, -1 when it is not one (or closed).
 fn iux_index(fd: i64) -> i64 {

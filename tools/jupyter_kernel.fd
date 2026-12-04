@@ -1,0 +1,1509 @@
+// tools/jupyter_kernel.fd — a Jupyter kernel for Fides (aiml-roadmap AI54).
+//
+// Jupyter starts a kernel with a connection file (JSON: transport, ip, the
+// five ports, the HMAC key and its scheme) and talks to it over ZeroMQ.
+// This program is that kernel with no ZeroMQ library: it speaks ZMTP 3.0
+// (the ZeroMQ wire protocol, rfc.zeromq.org/spec/23) itself over the
+// stdlib's TCP sockets, with the NULL security mechanism:
+//
+//   shell, control, stdin  ROUTER sockets (the client is a DEALER)
+//   iopub                  PUB (the client is a SUB)
+//   hb                     REP: every message is echoed back
+//
+// On those it carries Jupyter messages (protocol 5.3): the client's
+// envelope, the `<IDS|MSG>` delimiter, the HMAC-SHA256 signature (hex)
+// over header, parent_header, metadata and content, then those four JSON
+// parts. Messages answered: kernel_info, execute, is_complete, complete,
+// inspect, history, comm_info, interrupt (control) and shutdown.
+//
+// A cell runs as `fid run` of a program built from the session (docs:
+// docs/tools/jupyter.md): the definitions of every earlier cell that ran
+// (fn, struct, enum, impl, trait, const, type, use, extern and @annotated
+// items; a new definition of the same name replaces the old one), the
+// cell's own definitions, and a `main` holding the cell's other lines. A
+// last line that is an expression is printed as the cell's result
+// (execute_result). Variables do not live on to the next cell: each cell
+// is its own `main`. Errors point at the cell and line (`cell[3]:2:5`)
+// instead of the temporary file. Output arrives when the cell ends.
+//
+// Rich display (AI55): a program prints
+//   @@fid-display <mime type>
+//   ...the data (SVG text, base64 PNG, HTML)...
+//   @@fid-end
+// and the lines between go out as display_data of that type; a result
+// that starts with `<svg` is also sent as image/svg+xml.
+//
+// Interrupt: interrupt_request on the control channel (kernel.json says
+// "interrupt_mode": "message") stops the running cell's `fid run` child
+// (process_kill); the cell ends with a KeyboardInterrupt error.
+//
+// Build (the interpreter has no sockets, so `fid run` of this file exits):
+//   fid ccompile tools/jupyter_kernel.fd -o fid-jupyter-kernel.exe
+//   fid-jupyter-kernel.exe -f <connection file> [--fid <path to fid>]
+// The `fid` that runs cells: --fid, else $FID, else `fid` on PATH.
+
+use json;
+use sha256;
+use encoding;
+use time;
+use process;
+use fs;
+use env;
+use args;
+use task;
+use tcp_local;
+
+const JK_SHELL: i64 = 0;
+const JK_CONTROL: i64 = 1;
+const JK_STDIN: i64 = 2;
+const JK_IOPUB: i64 = 3;
+const JK_HB: i64 = 4;
+
+/// Each connection: 0 waits for the peer's 64-byte greeting, 1 for its
+/// READY command, 2 is ready for messages.
+const JK_GREETING: i64 = 0;
+const JK_HANDSHAKE: i64 = 1;
+const JK_READY: i64 = 2;
+
+/// The line a cell's program prints before its result value.
+const JK_RESULT_MARK: str = "@@fid-jupyter-result@@";
+
+/// The kernel: its sockets, the connections on them, the session's
+/// definitions and the execution count.
+struct Kernel {
+    key: Vec<i64>,
+    session: str,
+    fid: str,
+    lfd: Vec<i64>,
+    cfd: Vec<i64>,
+    ckind: Vec<i64>,
+    cstate: Vec<i64>,
+    cbuf: Vec<Vec<i64>>,
+    count: i64,
+    interrupted: bool,
+    quit: bool,
+    defs: Vec<str>,
+    dkeys: Vec<str>,
+    dcell: Vec<i64>,
+    dline: Vec<i64>,
+}
+
+/// What `fid run` of a cell gave: whether it started, its exit code, its
+/// output before the result mark, the result, its stderr, and whether an
+/// interrupt stopped it.
+struct CellRun {
+    started: bool,
+    code: i64,
+    out: str,
+    result: str,
+    err: str,
+    interrupted: bool,
+}
+
+/// A cell split into its definitions (each with its first line) and the
+/// other lines (each with its line number and the bracket depth before it).
+struct CellParts {
+    def_text: Vec<str>,
+    def_line: Vec<i64>,
+    body: Vec<str>,
+    body_line: Vec<i64>,
+    body_depth: Vec<i64>,
+}
+
+// ─── Bytes ─────────────────────────────────────────────────────────────────
+
+/// Append the bytes of `s`.
+fn jk_push_str(out: &mut Vec<i64>, s: str) {
+    var i: i64 = 0;
+    val n: i64 = str_len(s);
+    while i < n {
+        out.push(str_byte_at(s, i));
+        i = i + 1;
+    }
+}
+
+/// Append the bytes of `b`.
+fn jk_push_bytes(out: &mut Vec<i64>, b: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < b.len() {
+        out.push(b.get(i) & 255);
+        i = i + 1;
+    }
+}
+
+/// The bytes of `s`.
+fn jk_bytes(s: str) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    jk_push_str(&mut out, s);
+    return out;
+}
+
+/// The bytes b[from..to).
+fn jk_slice(b: &Vec<i64>, from: i64, to: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = from;
+    while i < to {
+        out.push(b.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Whether bytes `b` spell `s`.
+fn jk_bytes_are(b: &Vec<i64>, s: str) -> bool {
+    if b.len() != str_len(s) {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < b.len() {
+        if b.get(i) != str_byte_at(s, i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// ─── Sockets ───────────────────────────────────────────────────────────────
+
+/// Send all the bytes of `data` on socket `fd`. False when the connection
+/// failed.
+fn jk_send(fd: i64, data: &Vec<i64>) -> bool {
+    val n: i64 = data.len();
+    if n == 0 {
+        return true;
+    }
+    var buf: i64 = 0;
+    // SAFETY: p_malloc only allocates the fresh n-byte block filled below.
+    unsafe {
+        buf = p_malloc(n);
+    }
+    if buf == 0 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < n {
+        var p: *mut u8 = (buf + i) as *mut u8;
+        // SAFETY: i < n: inside the n bytes p_malloc just gave.
+        unsafe {
+            *p = (data.get(i) & 255) as u8;
+        }
+        i = i + 1;
+    }
+    var sent: i64 = 0;
+    var ok: bool = true;
+    while sent < n && ok {
+        val r: i64 = p_co_send(fd, buf + sent, n - sent);
+        if r <= 0 {
+            ok = false;
+        } else {
+            sent = sent + r;
+        }
+    }
+    // SAFETY: buf is the block allocated above; nothing holds it after this.
+    unsafe {
+        p_free(buf);
+    }
+    return ok;
+}
+
+/// Receive what socket `fd` has (it was reported readable). `closed` is
+/// set when the peer closed the connection or it failed.
+fn jk_recv(fd: i64, closed: &mut bool) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val cap: i64 = 65536;
+    var buf: i64 = 0;
+    // SAFETY: p_malloc only allocates a fresh cap-byte block.
+    unsafe {
+        buf = p_malloc(cap);
+    }
+    if buf == 0 {
+        return out;
+    }
+    val r: i64 = p_co_recv(fd, buf, cap, 100);
+    if r <= 0 {
+        *closed = true;
+    }
+    var i: i64 = 0;
+    while i < r && i < cap {
+        var p: *mut u8 = (buf + i) as *mut u8;
+        var b: i64 = 0;
+        // SAFETY: i < r <= cap: inside the block, written by p_co_recv.
+        unsafe {
+            b = (*p) as i64;
+        }
+        out.push(b & 255);
+        i = i + 1;
+    }
+    // SAFETY: buf is the block allocated above, copied into out.
+    unsafe {
+        p_free(buf);
+    }
+    return out;
+}
+
+/// Whether socket `fd` has data (or, listening, a connection) now.
+fn jk_readable(fd: i64) -> bool {
+    return p_co_wait_fd(fd, 0, 0) != 0;
+}
+
+/// A listening socket on `port` of `ip`: 127.0.0.1 only for the loopback
+/// address (Jupyter's default), every address otherwise. -1 on failure.
+fn jk_listen(ip: str, port: i64) -> i64 {
+    if ip == "127.0.0.1" || ip == "localhost" || str_len(ip) == 0 {
+        return tcp_listen_local(port);
+    }
+    return p_socket_listen(port);
+}
+
+// ─── ZMTP 3.0 ──────────────────────────────────────────────────────────────
+
+/// Our greeting: signature, version 3.0, mechanism NULL, as-server 0, filler.
+fn jk_greeting() -> Vec<i64> {
+    var g: Vec<i64> = Vec::new();
+    g.push(255);
+    var i: i64 = 0;
+    while i < 8 {
+        g.push(0);
+        i = i + 1;
+    }
+    g.push(127);
+    g.push(3);
+    g.push(0);
+    jk_push_str(&mut g, "NULL");
+    i = 4;
+    while i < 20 {
+        g.push(0);
+        i = i + 1;
+    }
+    g.push(0);
+    i = 0;
+    while i < 31 {
+        g.push(0);
+        i = i + 1;
+    }
+    return g;
+}
+
+/// Append one frame: flags (MORE 1, LONG 2, COMMAND 4), its size (one
+/// byte, or eight big-endian when over 255) and `body`.
+fn jk_frame(out: &mut Vec<i64>, body: &Vec<i64>, more: bool, cmd: bool) {
+    var flags: i64 = 0;
+    if more {
+        flags = flags | 1;
+    }
+    if cmd {
+        flags = flags | 4;
+    }
+    val n: i64 = body.len();
+    if n > 255 {
+        out.push(flags | 2);
+        var sh: i64 = 56;
+        while sh >= 0 {
+            out.push((n >> sh) & 255);
+            sh = sh - 8;
+        }
+    } else {
+        out.push(flags);
+        out.push(n);
+    }
+    jk_push_bytes(out, body);
+}
+
+/// The READY command saying our socket type.
+fn jk_ready_cmd(socket_type: str) -> Vec<i64> {
+    var body: Vec<i64> = Vec::new();
+    body.push(5);
+    jk_push_str(&mut body, "READY");
+    body.push(11);
+    jk_push_str(&mut body, "Socket-Type");
+    val n: i64 = str_len(socket_type);
+    body.push((n >> 24) & 255);
+    body.push((n >> 16) & 255);
+    body.push((n >> 8) & 255);
+    body.push(n & 255);
+    jk_push_str(&mut body, socket_type);
+    var out: Vec<i64> = Vec::new();
+    jk_frame(&mut out, &body, false, true);
+    return out;
+}
+
+/// The ZMTP socket type of channel `kind`.
+fn jk_socket_type(kind: i64) -> str {
+    if kind == JK_IOPUB {
+        return "PUB";
+    }
+    if kind == JK_HB {
+        return "REP";
+    }
+    return "ROUTER";
+}
+
+/// Take one whole message (or command) from the front of `buf` into
+/// `parts`: the bytes used, 0 when it has not all arrived yet. `is_cmd` is
+/// set for a command frame (always alone).
+fn jk_take_message(buf: &Vec<i64>, parts: &mut Vec<Vec<i64>>, is_cmd: &mut bool) -> i64 {
+    var pos: i64 = 0;
+    val len: i64 = buf.len();
+    while true {
+        if pos + 2 > len {
+            return 0;
+        }
+        val flags: i64 = buf.get(pos);
+        var size: i64 = 0;
+        var hdr: i64 = 2;
+        if (flags & 2) != 0 {
+            if pos + 9 > len {
+                return 0;
+            }
+            var k: i64 = 1;
+            while k <= 8 {
+                size = (size << 8) | buf.get(pos + k);
+                k = k + 1;
+            }
+            hdr = 9;
+        } else {
+            size = buf.get(pos + 1);
+        }
+        if size < 0 || pos + hdr + size > len {
+            return 0;
+        }
+        parts.push(jk_slice(buf, pos + hdr, pos + hdr + size));
+        pos = pos + hdr + size;
+        if (flags & 4) != 0 {
+            *is_cmd = true;
+            return pos;
+        }
+        if (flags & 1) == 0 {
+            return pos;
+        }
+    }
+    return 0;
+}
+
+/// The frames of a message, MORE on all but the last.
+fn jk_frames(parts: &Vec<Vec<i64>>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < parts.len() {
+        val p: Vec<i64> = parts.get(i);
+        jk_frame(&mut out, &p, i + 1 < parts.len(), false);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Connections ───────────────────────────────────────────────────────────
+
+/// A new connection `fd` on channel `kind`: our greeting goes out at once.
+fn jk_add_conn(k: &mut Kernel, fd: i64, kind: i64) {
+    k.cfd.push(fd);
+    k.ckind.push(kind);
+    k.cstate.push(JK_GREETING);
+    k.cbuf.push(Vec::new());
+    val g: Vec<i64> = jk_greeting();
+    jk_send(fd, &g);
+}
+
+/// Close connection i (its slot stays, with socket -1).
+fn jk_close(k: &mut Kernel, i: i64) {
+    val fd: i64 = k.cfd.get(i);
+    if fd >= 0 {
+        p_socket_close(fd);
+    }
+    k.cfd.set(i, -1);
+    k.cbuf.set(i, Vec::new());
+}
+
+/// A command from connection i: READY ends the handshake; PING gets PONG.
+fn jk_on_command(k: &mut Kernel, i: i64, body: &Vec<i64>) {
+    if body.len() < 1 {
+        return;
+    }
+    val nlen: i64 = body.get(0);
+    if body.len() < 1 + nlen {
+        return;
+    }
+    val name: Vec<i64> = jk_slice(body, 1, 1 + nlen);
+    if jk_bytes_are(&name, "READY") {
+        k.cstate.set(i, JK_READY);
+    } else if jk_bytes_are(&name, "PING") {
+        // PING: name, a 2-byte TTL, then a context PONG sends back
+        var pong: Vec<i64> = Vec::new();
+        pong.push(4);
+        jk_push_str(&mut pong, "PONG");
+        var j: i64 = 1 + nlen + 2;
+        while j < body.len() {
+            pong.push(body.get(j));
+            j = j + 1;
+        }
+        var out: Vec<i64> = Vec::new();
+        jk_frame(&mut out, &pong, false, true);
+        jk_send(k.cfd.get(i), &out);
+    } else if jk_bytes_are(&name, "ERROR") {
+        jk_close(k, i);
+    }
+}
+
+/// Connection i is readable: take its bytes and handle every whole message.
+fn jk_on_readable(k: &mut Kernel, i: i64) {
+    val fd: i64 = k.cfd.get(i);
+    var closed: bool = false;
+    val data: Vec<i64> = jk_recv(fd, &mut closed);
+    if closed {
+        jk_close(k, i);
+        return;
+    }
+    var buf: Vec<i64> = k.cbuf.get(i);
+    jk_push_bytes(&mut buf, &data);
+    var more: bool = true;
+    while more {
+        if k.cfd.get(i) < 0 {
+            return;
+        }
+        val state: i64 = k.cstate.get(i);
+        if state == JK_GREETING {
+            if buf.len() >= 64 {
+                buf = jk_slice(&buf, 64, buf.len());
+                k.cstate.set(i, JK_HANDSHAKE);
+                val ready: Vec<i64> = jk_ready_cmd(jk_socket_type(k.ckind.get(i)));
+                jk_send(fd, &ready);
+            } else {
+                more = false;
+            }
+        } else {
+            var parts: Vec<Vec<i64>> = Vec::new();
+            var is_cmd: bool = false;
+            val used: i64 = jk_take_message(&buf, &mut parts, &mut is_cmd);
+            if used == 0 {
+                more = false;
+            } else {
+                buf = jk_slice(&buf, used, buf.len());
+                // the rest is stored before the message is handled: running
+                // a cell polls the connections again
+                k.cbuf.set(i, buf);
+                if is_cmd {
+                    val body: Vec<i64> = parts.get(0);
+                    jk_on_command(k, i, &body);
+                } else if state == JK_READY {
+                    jk_on_message(k, i, &parts);
+                }
+                if k.cfd.get(i) < 0 {
+                    return;
+                }
+                buf = k.cbuf.get(i);
+            }
+        }
+    }
+    k.cbuf.set(i, buf);
+}
+
+/// One round over the sockets: new connections, then whatever arrived.
+/// While a cell runs (`busy`) shell connections wait, so a second
+/// execute_request is taken after the first. True when anything happened.
+fn jk_poll(k: &mut Kernel, busy: bool) -> bool {
+    var did: bool = false;
+    var ch: i64 = 0;
+    while ch < k.lfd.len() {
+        val lfd: i64 = k.lfd.get(ch);
+        if lfd >= 0 && jk_readable(lfd) {
+            val c: i64 = p_co_accept(lfd);
+            if c >= 0 {
+                jk_add_conn(k, c, ch);
+                did = true;
+            }
+        }
+        ch = ch + 1;
+    }
+    var i: i64 = 0;
+    while i < k.cfd.len() {
+        val fd: i64 = k.cfd.get(i);
+        val skip: bool = busy && k.ckind.get(i) == JK_SHELL;
+        if fd >= 0 && !skip && jk_readable(fd) {
+            jk_on_readable(k, i);
+            did = true;
+        }
+        i = i + 1;
+    }
+    return did;
+}
+
+// ─── Jupyter messages ──────────────────────────────────────────────────────
+
+/// HMAC-SHA256 of the four parts, as lowercase hex ("" without a key).
+fn jk_sign(k: &mut Kernel, header: str, parent: str, meta: str, content: str) -> str {
+    if k.key.len() == 0 {
+        return "";
+    }
+    val msg: Vec<i64> = jk_bytes(header + parent + meta + content);
+    return hex_encode_bytes(jk_hmac_sha256(&k.key, &msg));
+}
+
+/// HMAC-SHA256 (RFC 2104) over sha256.fd's hash. Written here rather than
+/// taken from kdf.fd (which uuid.fd imports too): kdf imports crypto.fd,
+/// whose @secret HMAC the checker rejects (E059, 12 errors located in the
+/// importing file) with build/r11/fid.exe (Dec 4).
+fn jk_hmac_sha256(key: &Vec<i64>, msg: &Vec<i64>) -> Vec<i64> {
+    var kb: Vec<i64> = Vec::new();
+    if key.len() > 64 {
+        kb = crypto_sha256_bytes(jk_slice(key, 0, key.len()));
+    } else {
+        jk_push_bytes(&mut kb, key);
+    }
+    while kb.len() < 64 {
+        kb.push(0);
+    }
+    var inner: Vec<i64> = Vec::new();
+    var outer: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 64 {
+        inner.push(kb.get(i) ^ 54);
+        outer.push(kb.get(i) ^ 92);
+        i = i + 1;
+    }
+    jk_push_bytes(&mut inner, msg);
+    val ih: Vec<i64> = crypto_sha256_bytes(inner);
+    jk_push_bytes(&mut outer, &ih);
+    return crypto_sha256_bytes(outer);
+}
+
+/// A random UUID (version 4) as text. Not uuid.fd's: it imports kdf.fd and
+/// so crypto.fd (see jk_hmac_sha256).
+fn jk_uuid() -> str {
+    val hi: i64 = p_os_random_u64();
+    val lo: i64 = p_os_random_u64();
+    var b: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 8 {
+        b.push((hi >> (i * 8)) & 255);
+        i = i + 1;
+    }
+    i = 0;
+    while i < 8 {
+        b.push((lo >> (i * 8)) & 255);
+        i = i + 1;
+    }
+    b.set(6, (b.get(6) & 15) | 64);
+    b.set(8, (b.get(8) & 63) | 128);
+    val h: str = hex_encode_bytes(b);
+    return str_slice(h, 0, 8) + "-" + str_slice(h, 8, 12) + "-" + str_slice(h, 12, 16) + "-" + str_slice(h, 16, 20) + "-" + str_slice(h, 20, 32);
+}
+
+/// The header of a new message of type `msg_type`.
+fn jk_header(k: &mut Kernel, msg_type: str) -> str {
+    val date: str = time_to_iso(time_from_timestamp(clock_now_ms() / 1000));
+    return "{\"msg_id\": " + json_string(jk_uuid()) +
+        ", \"session\": " + json_string(k.session) +
+        ", \"username\": \"kernel\", \"date\": " + json_string(date) +
+        ", \"msg_type\": " + json_string(msg_type) +
+        ", \"version\": \"5.3\"}";
+}
+
+/// Send a message on socket `fd` behind the envelope `ids`.
+fn jk_send_msg(k: &mut Kernel, fd: i64, ids: &Vec<Vec<i64>>, msg_type: str, parent: str, content: str) {
+    val header: str = jk_header(k, msg_type);
+    val meta: str = "{}";
+    val sig: str = jk_sign(k, header, parent, meta, content);
+    var parts: Vec<Vec<i64>> = Vec::new();
+    var i: i64 = 0;
+    while i < ids.len() {
+        parts.push(ids.get(i));
+        i = i + 1;
+    }
+    parts.push(jk_bytes("<IDS|MSG>"));
+    parts.push(jk_bytes(sig));
+    parts.push(jk_bytes(header));
+    parts.push(jk_bytes(parent));
+    parts.push(jk_bytes(meta));
+    parts.push(jk_bytes(content));
+    val out: Vec<i64> = jk_frames(&parts);
+    jk_send(fd, &out);
+}
+
+/// Publish a message on iopub (to every subscriber, topic
+/// kernel.<session>.<type>).
+fn jk_publish(k: &mut Kernel, msg_type: str, parent: str, content: str) {
+    var i: i64 = 0;
+    while i < k.cfd.len() {
+        val fd: i64 = k.cfd.get(i);
+        if fd >= 0 && k.ckind.get(i) == JK_IOPUB && k.cstate.get(i) == JK_READY {
+            var ids: Vec<Vec<i64>> = Vec::new();
+            ids.push(jk_bytes("kernel." + k.session + "." + msg_type));
+            jk_send_msg(k, fd, &ids, msg_type, parent, content);
+        }
+        i = i + 1;
+    }
+}
+
+/// Publish the kernel's status ("busy", "idle", "starting").
+fn jk_status(k: &mut Kernel, parent: str, state: str) {
+    jk_publish(k, "status", parent, "{\"execution_state\": " + json_string(state) + "}");
+}
+
+/// The reply type of a request type (x_request -> x_reply).
+fn jk_reply_type(msg_type: str) -> str {
+    if str_ends_with(msg_type, "_request") {
+        return str_slice(msg_type, 0, str_len(msg_type) - 8) + "_reply";
+    }
+    return msg_type + "_reply";
+}
+
+/// A Jupyter message from connection i (shell, control or hb).
+fn jk_on_message(k: &mut Kernel, i: i64, parts: &Vec<Vec<i64>>) {
+    val kind: i64 = k.ckind.get(i);
+    val fd: i64 = k.cfd.get(i);
+    if kind == JK_HB {
+        val echo: Vec<i64> = jk_frames(parts);
+        jk_send(fd, &echo);
+        return;
+    }
+    if kind == JK_IOPUB || kind == JK_STDIN {
+        return;
+    }
+    var d: i64 = -1;
+    var j: i64 = 0;
+    while j < parts.len() && d < 0 {
+        val p: Vec<i64> = parts.get(j);
+        if jk_bytes_are(&p, "<IDS|MSG>") {
+            d = j;
+        }
+        j = j + 1;
+    }
+    if d < 0 || parts.len() < d + 6 {
+        return;
+    }
+    var ids: Vec<Vec<i64>> = Vec::new();
+    j = 0;
+    while j < d {
+        ids.push(parts.get(j));
+        j = j + 1;
+    }
+    val sig: str = str_from_bytes(parts.get(d + 1));
+    val header: str = str_from_bytes(parts.get(d + 2));
+    val parent: str = str_from_bytes(parts.get(d + 3));
+    val meta: str = str_from_bytes(parts.get(d + 4));
+    val content: str = str_from_bytes(parts.get(d + 5));
+    if k.key.len() > 0 && jk_sign(k, header, parent, meta, content) != sig {
+        p_eprint_str("fid-jupyter-kernel: a message with a wrong signature was dropped\n");
+        return;
+    }
+    if !json_is_valid(header) || !json_is_valid(content) {
+        return;
+    }
+    val msg_type: str = json_get_str(header, "msg_type");
+    jk_dispatch(k, i, &ids, msg_type, header, content);
+}
+
+/// Answer request `msg_type` (its header is the reply's parent).
+fn jk_dispatch(k: &mut Kernel, i: i64, ids: &Vec<Vec<i64>>, msg_type: str, header: str, content: str) {
+    val fd: i64 = k.cfd.get(i);
+    val kind: i64 = k.ckind.get(i);
+    val reply: str = jk_reply_type(msg_type);
+    if msg_type == "execute_request" {
+        if kind == JK_SHELL {
+            jk_execute(k, fd, ids, header, content);
+        }
+        return;
+    }
+    jk_status(k, header, "busy");
+    if msg_type == "kernel_info_request" {
+        jk_send_msg(k, fd, ids, reply, header, jk_kernel_info());
+    } else if msg_type == "is_complete_request" {
+        jk_send_msg(k, fd, ids, reply, header, jk_is_complete(json_get_str(content, "code")));
+    } else if msg_type == "complete_request" {
+        val cur: str = int_to_str(json_get_int(content, "cursor_pos", 0));
+        jk_send_msg(k, fd, ids, reply, header, "{\"status\": \"ok\", \"matches\": [], \"cursor_start\": " + cur + ", \"cursor_end\": " + cur + ", \"metadata\": {}}");
+    } else if msg_type == "inspect_request" {
+        jk_send_msg(k, fd, ids, reply, header, "{\"status\": \"ok\", \"found\": false, \"data\": {}, \"metadata\": {}}");
+    } else if msg_type == "history_request" {
+        jk_send_msg(k, fd, ids, reply, header, "{\"status\": \"ok\", \"history\": []}");
+    } else if msg_type == "comm_info_request" {
+        jk_send_msg(k, fd, ids, reply, header, "{\"status\": \"ok\", \"comms\": {}}");
+    } else if msg_type == "interrupt_request" {
+        // the running cell (if any) is stopped by jk_run_cell's wait loop
+        k.interrupted = true;
+        jk_send_msg(k, fd, ids, reply, header, "{\"status\": \"ok\"}");
+    } else if msg_type == "shutdown_request" {
+        val restart: bool = json_get_bool(content, "restart", false);
+        k.quit = true;
+        k.interrupted = true;
+        jk_send_msg(k, fd, ids, reply, header, "{\"status\": \"ok\", \"restart\": " + json_bool(restart) + "}");
+    }
+    jk_status(k, header, "idle");
+}
+
+/// The kernel_info_reply content.
+fn jk_kernel_info() -> str {
+    return "{\"status\": \"ok\", \"protocol_version\": \"5.3\", " +
+        "\"implementation\": \"fid-jupyter-kernel\", \"implementation_version\": \"0.1\", " +
+        "\"language_info\": {\"name\": \"fides\", \"version\": \"1.0\", " +
+        "\"mimetype\": \"text/x-fides\", \"file_extension\": \".fd\", " +
+        "\"pygments_lexer\": \"rust\", \"codemirror_mode\": \"rust\"}, " +
+        "\"banner\": \"Fides: each cell runs as `fid run` of the session's definitions and the cell\", " +
+        "\"help_links\": []}";
+}
+
+/// is_complete_reply content: incomplete while a bracket is open.
+fn jk_is_complete(code: str) -> str {
+    var depth: i64 = 0;
+    val lines: Vec<str> = str_lines(code);
+    var i: i64 = 0;
+    while i < lines.len() {
+        depth = depth + jk_depth_delta(lines.get(i));
+        i = i + 1;
+    }
+    if depth > 0 {
+        return "{\"status\": \"incomplete\", \"indent\": \"    \"}";
+    }
+    return "{\"status\": \"complete\"}";
+}
+
+// ─── Execution ─────────────────────────────────────────────────────────────
+
+/// execute_request: busy, the input, the output, the reply, idle.
+fn jk_execute(k: &mut Kernel, fd: i64, ids: &Vec<Vec<i64>>, header: str, content: str) {
+    val code: str = json_get_str(content, "code");
+    val silent: bool = json_get_bool(content, "silent", false);
+    jk_status(k, header, "busy");
+    if !silent {
+        k.count = k.count + 1;
+    }
+    val n: i64 = k.count;
+    val ncount: str = int_to_str(n);
+    if !silent {
+        jk_publish(k, "execute_input", header, "{\"code\": " + json_string(code) + ", \"execution_count\": " + ncount + "}");
+    }
+    var reply: str = "{\"status\": \"ok\", \"execution_count\": " + ncount + ", \"user_expressions\": {}, \"payload\": []}";
+    if str_len(str_trim(code)) > 0 {
+        val run: CellRun = jk_run_cell(k, code, n);
+        if !silent {
+            jk_publish_output(k, header, run.out);
+        }
+        val failed: bool = !run.started || run.interrupted || run.code != 0;
+        if failed {
+            var ename: str = "RuntimeError";
+            if !run.started {
+                ename = "KernelError";
+            } else if run.interrupted {
+                ename = "KeyboardInterrupt";
+            } else if str_contains(run.err, "error[") || str_contains(run.err, "error:") {
+                ename = "CompileError";
+            }
+            var evalue: str = jk_first_line(run.err);
+            if run.interrupted {
+                evalue = "the cell was interrupted";
+            }
+            val tb: str = jk_json_lines(run.err);
+            val ebody: str = "\"ename\": " + json_string(ename) + ", \"evalue\": " + json_string(evalue) + ", \"traceback\": " + tb;
+            jk_publish(k, "error", header, "{" + ebody + "}");
+            reply = "{\"status\": \"error\", \"execution_count\": " + ncount + ", " + ebody + "}";
+        } else {
+            if str_len(run.err) > 0 && !silent {
+                jk_publish(k, "stream", header, "{\"name\": \"stderr\", \"text\": " + json_string(run.err) + "}");
+            }
+            if str_len(run.result) > 0 && !silent {
+                jk_publish(k, "execute_result", header, "{\"execution_count\": " + ncount + ", \"data\": " + jk_result_data(run.result) + ", \"metadata\": {}}");
+            }
+        }
+    }
+    jk_send_msg(k, fd, ids, "execute_reply", header, reply);
+    jk_status(k, header, "idle");
+}
+
+/// The data bundle of a result: text/plain, and image/svg+xml for SVG.
+fn jk_result_data(result: str) -> str {
+    var data: str = "{\"text/plain\": " + json_string(result);
+    if str_starts_with(str_trim(result), "<svg") {
+        data = data + ", \"image/svg+xml\": " + json_string(result);
+    }
+    return data + "}";
+}
+
+/// Publish a cell's stdout: plain lines as stream messages, each
+/// `@@fid-display <mime>` ... `@@fid-end` block as display_data, in order.
+fn jk_publish_output(k: &mut Kernel, parent: str, out: str) {
+    val lines: Vec<str> = str_split(out, "\n");
+    var text: str = "";
+    var mime: str = "";
+    var block: str = "";
+    var in_block: bool = false;
+    var i: i64 = 0;
+    while i < lines.len() {
+        val line: str = lines.get(i);
+        val last: bool = i + 1 == lines.len();
+        val t: str = str_trim(line);
+        if !in_block && str_starts_with(t, "@@fid-display ") {
+            jk_stream(k, parent, text);
+            text = "";
+            mime = str_trim(str_slice(t, 14, str_len(t)));
+            block = "";
+            in_block = true;
+        } else if in_block && t == "@@fid-end" {
+            in_block = false;
+            jk_publish(k, "display_data", parent, "{\"data\": {" + json_string(mime) + ": " + json_string(block) + ", \"text/plain\": " + json_string("<" + mime + ">") + "}, \"metadata\": {}, \"transient\": {}}");
+        } else if in_block {
+            if str_len(block) > 0 {
+                block = block + "\n";
+            }
+            block = block + line;
+        } else if last {
+            text = text + line;
+        } else {
+            text = text + line + "\n";
+        }
+        i = i + 1;
+    }
+    if in_block {
+        text = text + block;
+    }
+    jk_stream(k, parent, text);
+}
+
+/// A stdout stream message (none for "").
+fn jk_stream(k: &mut Kernel, parent: str, text: str) {
+    if str_len(text) > 0 {
+        jk_publish(k, "stream", parent, "{\"name\": \"stdout\", \"text\": " + json_string(text) + "}");
+    }
+}
+
+/// The first non-empty line of `s`.
+fn jk_first_line(s: str) -> str {
+    val lines: Vec<str> = str_lines(s);
+    var i: i64 = 0;
+    while i < lines.len() {
+        val t: str = str_trim(lines.get(i));
+        if str_len(t) > 0 {
+            return t;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// The lines of `s` as a JSON array of strings.
+fn jk_json_lines(s: str) -> str {
+    val lines: Vec<str> = str_lines(s);
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < lines.len() {
+        if i > 0 {
+            out = out + ", ";
+        }
+        out = out + json_string(str_trim_end(lines.get(i)));
+        i = i + 1;
+    }
+    return out + "]";
+}
+
+// ─── Cells ─────────────────────────────────────────────────────────────────
+
+/// How much line `line` opens brackets ((, [, {) net of what it closes,
+/// strings, character literals and // comments left out.
+fn jk_depth_delta(line: str) -> i64 {
+    var d: i64 = 0;
+    var i: i64 = 0;
+    val n: i64 = str_len(line);
+    while i < n {
+        val c: i64 = str_byte_at(line, i);
+        if c == 47 && i + 1 < n && str_byte_at(line, i + 1) == 47 {
+            return d;
+        }
+        if c == 34 {
+            i = i + 1;
+            while i < n && str_byte_at(line, i) != 34 {
+                if str_byte_at(line, i) == 92 {
+                    i = i + 1;
+                }
+                i = i + 1;
+            }
+        } else if c == 39 && i + 2 < n && str_byte_at(line, i + 2) == 39 {
+            i = i + 2;
+        } else if c == 39 && i + 3 < n && str_byte_at(line, i + 1) == 92 && str_byte_at(line, i + 3) == 39 {
+            i = i + 3;
+        } else if c == 40 || c == 91 || c == 123 {
+            d = d + 1;
+        } else if c == 41 || c == 93 || c == 125 {
+            d = d - 1;
+        }
+        i = i + 1;
+    }
+    return d;
+}
+
+/// Whether a line (trimmed) starts an item the session keeps: as the
+/// REPL's repl_is_definition (compiler/compiler.fd).
+fn jk_is_def_head(t: str) -> bool {
+    if str_starts_with(t, "@") {
+        return true;
+    }
+    var heads: Vec<str> = Vec::new();
+    heads.push("fn ");
+    heads.push("pub ");
+    heads.push("async fn ");
+    heads.push("struct ");
+    heads.push("enum ");
+    heads.push("impl ");
+    heads.push("impl<");
+    heads.push("trait ");
+    heads.push("const ");
+    heads.push("type ");
+    heads.push("use ");
+    heads.push("extern ");
+    var i: i64 = 0;
+    while i < heads.len() {
+        if str_starts_with(t, heads.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Split a cell into its definitions and its other lines.
+fn jk_split(code: str) -> CellParts {
+    var parts: CellParts = CellParts {
+        def_text: Vec::new(), def_line: Vec::new(),
+        body: Vec::new(), body_line: Vec::new(), body_depth: Vec::new(),
+    };
+    val lines: Vec<str> = str_split(code, "\n");
+    var depth: i64 = 0;
+    var in_def: bool = false;
+    var chunk: str = "";
+    var chunk_line: i64 = 0;
+    var i: i64 = 0;
+    while i < lines.len() {
+        val line: str = str_trim_end(lines.get(i));
+        val t: str = str_trim(line);
+        if !in_def && depth == 0 && jk_is_def_head(t) {
+            in_def = true;
+            chunk = "";
+            chunk_line = i + 1;
+        }
+        if in_def {
+            chunk = chunk + line + "\n";
+        } else {
+            parts.body.push(line);
+            parts.body_line.push(i + 1);
+            parts.body_depth.push(depth);
+        }
+        depth = depth + jk_depth_delta(line);
+        if depth < 0 {
+            depth = 0;
+        }
+        if in_def && depth == 0 {
+            // an annotation line alone goes on to the item it annotates
+            val annotation_only: bool = str_starts_with(t, "@") && !str_contains(t, "{") && !str_contains(t, ";");
+            if !annotation_only {
+                in_def = false;
+                parts.def_text.push(chunk);
+                parts.def_line.push(chunk_line);
+            }
+        }
+        i = i + 1;
+    }
+    if in_def {
+        parts.def_text.push(chunk);
+        parts.def_line.push(chunk_line);
+    }
+    return parts;
+}
+
+/// The name a definition is known by in the session, so a new definition
+/// replaces the old one: `fn name`, `struct Name`, ...; the whole first
+/// line for impl, use and extern items.
+fn jk_def_key(text: str) -> str {
+    val lines: Vec<str> = str_lines(text);
+    var first: str = "";
+    var i: i64 = 0;
+    while i < lines.len() && str_len(first) == 0 {
+        val t: str = str_trim(lines.get(i));
+        if str_len(t) > 0 && !str_starts_with(t, "@") && !str_starts_with(t, "//") {
+            first = t;
+        }
+        i = i + 1;
+    }
+    if str_starts_with(first, "pub ") {
+        first = str_trim(str_slice(first, 4, str_len(first)));
+    }
+    if str_starts_with(first, "async ") {
+        first = str_trim(str_slice(first, 6, str_len(first)));
+    }
+    var kinds: Vec<str> = Vec::new();
+    kinds.push("fn ");
+    kinds.push("struct ");
+    kinds.push("enum ");
+    kinds.push("trait ");
+    kinds.push("const ");
+    kinds.push("type ");
+    var j: i64 = 0;
+    while j < kinds.len() {
+        val kd: str = kinds.get(j);
+        if str_starts_with(first, kd) {
+            var e: i64 = str_len(kd);
+            while e < str_len(first) && jk_ident_byte(str_byte_at(first, e)) {
+                e = e + 1;
+            }
+            return str_slice(first, 0, e);
+        }
+        j = j + 1;
+    }
+    return first;
+}
+
+/// Letters, digits and _.
+fn jk_ident_byte(c: i64) -> bool {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95;
+}
+
+/// What the last line of a cell is: 1 an expression to print, 2 a call to
+/// print (or an assignment) that lacks its `;`, 0 anything else.
+fn jk_last_kind(t: str) -> i64 {
+    if str_len(t) == 0 || str_starts_with(t, "//") {
+        return 0;
+    }
+    if str_ends_with(t, ";") || str_ends_with(t, "{") || str_ends_with(t, "}") || str_ends_with(t, ",") {
+        return 0;
+    }
+    var e: i64 = 0;
+    while e < str_len(t) && jk_ident_byte(str_byte_at(t, e)) {
+        e = e + 1;
+    }
+    val word: str = str_slice(t, 0, e);
+    var stmt: Vec<str> = Vec::new();
+    stmt.push("var");
+    stmt.push("val");
+    stmt.push("let");
+    stmt.push("if");
+    stmt.push("while");
+    stmt.push("for");
+    stmt.push("return");
+    stmt.push("match");
+    stmt.push("loop");
+    stmt.push("else");
+    stmt.push("break");
+    stmt.push("continue");
+    stmt.push("unsafe");
+    stmt.push("defer");
+    stmt.push("parallel");
+    stmt.push("spawn");
+    stmt.push("cancel");
+    var j: i64 = 0;
+    while j < stmt.len() {
+        if word == stmt.get(j) {
+            return 0;
+        }
+        j = j + 1;
+    }
+    if word == "print" || word == "println" || word == "eprint" || word == "eprintln" || word == "assert" || word == "assert_eq" {
+        return 2;
+    }
+    if jk_has_assignment(t) {
+        return 2;
+    }
+    return 1;
+}
+
+/// Whether `t` holds an assignment (=, +=, ...) outside strings.
+fn jk_has_assignment(t: str) -> bool {
+    val n: i64 = str_len(t);
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = str_byte_at(t, i);
+        if c == 34 {
+            i = i + 1;
+            while i < n && str_byte_at(t, i) != 34 {
+                if str_byte_at(t, i) == 92 {
+                    i = i + 1;
+                }
+                i = i + 1;
+            }
+        } else if c == 61 {
+            var prev: i64 = 0;
+            if i > 0 {
+                prev = str_byte_at(t, i - 1);
+            }
+            var next: i64 = 0;
+            if i + 1 < n {
+                next = str_byte_at(t, i + 1);
+            }
+            // not ==, !=, <=, >= or =>
+            if next != 61 && next != 62 && prev != 61 && prev != 33 && prev != 60 && prev != 62 {
+                return true;
+            }
+            if next == 61 {
+                i = i + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// "cell[n]:line" (or "session" for definitions of unknown origin).
+fn jk_label(cell: i64, line: i64) -> str {
+    if cell <= 0 {
+        return "session:" + int_to_str(line);
+    }
+    return "cell[" + int_to_str(cell) + "]:" + int_to_str(line);
+}
+
+/// Push the lines of `text` (ending with \n) to the program, labelled from
+/// line `first` of cell `cell`.
+fn jk_push_chunk(prog: &mut Vec<str>, labels: &mut Vec<str>, text: str, cell: i64, first: i64) {
+    val lines: Vec<str> = str_lines(text);
+    var i: i64 = 0;
+    while i < lines.len() {
+        prog.push(lines.get(i));
+        labels.push(jk_label(cell, first + i));
+        i = i + 1;
+    }
+}
+
+/// Whether `key` is among the keys of the cell's definitions.
+fn jk_key_in(keys: &Vec<str>, key: str) -> bool {
+    var i: i64 = 0;
+    while i < keys.len() {
+        if keys.get(i) == key {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// Replace every `<path>fid_jupyter_<pid>.fd:L` in `text` by the label of
+/// program line L.
+fn jk_map_lines(text: str, base: str, labels: &Vec<str>) -> str {
+    var out: str = "";
+    var rest: str = text;
+    var at: i64 = str_find(rest, base);
+    while at >= 0 {
+        // the path before the base name goes with it
+        var start: i64 = at;
+        while start > 0 {
+            val c: i64 = str_byte_at(rest, start - 1);
+            if c == 32 || c == 9 || c == 10 || c == 34 || c == 39 || c == 40 || c == 91 {
+                break;
+            }
+            start = start - 1;
+        }
+        var e: i64 = at + str_len(base);
+        var line: i64 = -1;
+        if e < str_len(rest) && str_byte_at(rest, e) == 58 {
+            var d: i64 = e + 1;
+            var v: i64 = 0;
+            while d < str_len(rest) && str_byte_at(rest, d) >= 48 && str_byte_at(rest, d) <= 57 {
+                v = v * 10 + (str_byte_at(rest, d) - 48);
+                d = d + 1;
+            }
+            if d > e + 1 {
+                line = v;
+                e = d;
+            }
+        }
+        out = out + str_slice(rest, 0, start);
+        if line >= 1 && line <= labels.len() && str_len(labels.get(line - 1)) > 0 {
+            out = out + labels.get(line - 1);
+        } else if line >= 1 {
+            out = out + "<cell wrapper>:" + int_to_str(line);
+        } else {
+            out = out + "<cell>";
+        }
+        rest = str_slice(rest, e, str_len(rest));
+        at = str_find(rest, base);
+    }
+    return out + rest;
+}
+
+/// The directory for the output files: $TEMP, $TMP or /tmp.
+fn jk_temp_dir() -> str {
+    val t: str = env_get("TEMP");
+    if str_len(t) > 0 {
+        return t;
+    }
+    val t2: str = env_get("TMP");
+    if str_len(t2) > 0 {
+        return t2;
+    }
+    return "/tmp";
+}
+
+/// Run cell `n`: build its program, run it with `fid run` while the
+/// control and heartbeat channels are served, and keep its definitions
+/// when it compiled.
+fn jk_run_cell(k: &mut Kernel, code: str, n: i64) -> CellRun {
+    val parts: CellParts = jk_split(code);
+    var prog: Vec<str> = Vec::new();
+    var labels: Vec<str> = Vec::new();
+    // the cell's definitions replace the session's of the same name
+    var new_keys: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < parts.def_text.len() {
+        new_keys.push(jk_def_key(parts.def_text.get(i)));
+        i = i + 1;
+    }
+    i = 0;
+    while i < k.defs.len() {
+        if !jk_key_in(&new_keys, k.dkeys.get(i)) {
+            jk_push_chunk(&mut prog, &mut labels, k.defs.get(i), k.dcell.get(i), k.dline.get(i));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < parts.def_text.len() {
+        jk_push_chunk(&mut prog, &mut labels, parts.def_text.get(i), n, parts.def_line.get(i));
+        i = i + 1;
+    }
+    prog.push("fn main() -> i64 {");
+    labels.push("");
+    // the last line that says something: printed when it is an expression
+    var last: i64 = -1;
+    i = 0;
+    while i < parts.body.len() {
+        val t: str = str_trim(parts.body.get(i));
+        if str_len(t) > 0 && !str_starts_with(t, "//") {
+            last = i;
+        }
+        i = i + 1;
+    }
+    var last_kind: i64 = 0;
+    if last >= 0 && parts.body_depth.get(last) == 0 && jk_depth_delta(parts.body.get(last)) == 0 {
+        last_kind = jk_last_kind(str_trim(parts.body.get(last)));
+    }
+    i = 0;
+    while i < parts.body.len() {
+        val label: str = jk_label(n, parts.body_line.get(i));
+        val line: str = parts.body.get(i);
+        if i == last && last_kind == 1 {
+            prog.push("    print(\"" + JK_RESULT_MARK + "\\n\");");
+            labels.push(label);
+            prog.push("    println(" + str_trim(line) + ");");
+            labels.push(label);
+        } else if i == last && last_kind == 2 {
+            prog.push(line + ";");
+            labels.push(label);
+        } else {
+            prog.push(line);
+            labels.push(label);
+        }
+        i = i + 1;
+    }
+    prog.push("    return 0;");
+    labels.push("");
+    prog.push("}");
+    labels.push("");
+    var source: str = "";
+    i = 0;
+    while i < prog.len() {
+        source = source + prog.get(i) + "\n";
+        i = i + 1;
+    }
+    var run: CellRun = jk_spawn(k, source);
+    // the output and errors name the cell's lines
+    val base: str = "fid_jupyter_" + int_to_str(process_pid()) + ".fd";
+    run.err = jk_map_lines(run.err, base, &labels);
+    val mark_at: i64 = str_find(run.out, JK_RESULT_MARK + "\n");
+    if mark_at >= 0 {
+        var res: str = str_slice(run.out, mark_at + str_len(JK_RESULT_MARK) + 1, str_len(run.out));
+        if str_ends_with(res, "\n") {
+            res = str_slice(res, 0, str_len(res) - 1);
+        }
+        run.result = res;
+        run.out = str_slice(run.out, 0, mark_at);
+    }
+    val compiled: bool = run.started && !run.interrupted && !str_contains(run.err, "error[") && !str_contains(run.err, "error:");
+    if compiled {
+        jk_commit_defs(k, &parts, &new_keys, n);
+    }
+    return run;
+}
+
+/// Keep the cell's definitions in the session, replacing those of the
+/// same name.
+fn jk_commit_defs(k: &mut Kernel, parts: &CellParts, new_keys: &Vec<str>, n: i64) {
+    var defs: Vec<str> = Vec::new();
+    var keys: Vec<str> = Vec::new();
+    var cells: Vec<i64> = Vec::new();
+    var lines: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < k.defs.len() {
+        if !jk_key_in(new_keys, k.dkeys.get(i)) {
+            defs.push(k.defs.get(i));
+            keys.push(k.dkeys.get(i));
+            cells.push(k.dcell.get(i));
+            lines.push(k.dline.get(i));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < parts.def_text.len() {
+        defs.push(parts.def_text.get(i));
+        keys.push(new_keys.get(i));
+        cells.push(n);
+        lines.push(parts.def_line.get(i));
+        i = i + 1;
+    }
+    k.defs = defs;
+    k.dkeys = keys;
+    k.dcell = cells;
+    k.dline = lines;
+}
+
+/// Write `source` beside us (so its `use` of the notebook directory's
+/// modules resolves), run `fid run` on it, and serve control and
+/// heartbeat until it ends; an interrupt or a shutdown kills it.
+fn jk_spawn(k: &mut Kernel, source: str) -> CellRun {
+    var run: CellRun = CellRun {
+        started: false, code: -1, out: "", result: "", err: "", interrupted: false,
+    };
+    val pid: str = int_to_str(process_pid());
+    val path: str = "fid_jupyter_" + pid + ".fd";
+    val out_path: str = fs_join(jk_temp_dir(), "fid_jupyter_" + pid + ".out");
+    val err_path: str = fs_join(jk_temp_dir(), "fid_jupyter_" + pid + ".err");
+    if !fs_write_text(path, source) {
+        run.err = "fid-jupyter-kernel: cannot write " + path + " in the current directory\n";
+        return run;
+    }
+    var argv: Vec<str> = Vec::new();
+    argv.push(k.fid);
+    argv.push("run");
+    argv.push(path);
+    val h: i64 = process_spawn_files(argv, Vec::new(), "", out_path, err_path);
+    if h == 0 {
+        run.err = "fid-jupyter-kernel: cannot start `" + k.fid + " run` (set --fid or $FID)\n";
+        fs_delete(path);
+        return run;
+    }
+    run.started = true;
+    k.interrupted = false;
+    var killed: bool = false;
+    var done: bool = false;
+    while !done {
+        match process_wait(h, 20) {
+            Option::Some(c) => {
+                run.code = c;
+                done = true;
+            }
+            Option::None => {
+                jk_poll(k, true);
+                if k.interrupted && !killed {
+                    process_kill(h);
+                    killed = true;
+                }
+            }
+        }
+    }
+    process_release(h);
+    run.interrupted = killed;
+    k.interrupted = false;
+    run.out = fs_read_text(out_path);
+    run.err = fs_read_text(err_path);
+    fs_delete(out_path);
+    fs_delete(err_path);
+    fs_delete(path);
+    return run;
+}
+
+// ─── Start ─────────────────────────────────────────────────────────────────
+
+/// The bytes of the key as given (Jupyter signs with the UTF-8 of the
+/// string, not its hex decoding).
+fn jk_key_bytes(key: str) -> Vec<i64> {
+    return jk_bytes(key);
+}
+
+fn jk_usage() -> i64 {
+    p_eprint_str("Usage: fid-jupyter-kernel -f <connection file> [--fid <path to fid>]\n");
+    return 2;
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    if av.len() > 0 && str_ends_with(av.get(0), ".fd") {
+        p_eprint_str("fid-jupyter-kernel: `fid run` has no sockets; build it: fid ccompile tools/jupyter_kernel.fd -o fid-jupyter-kernel.exe\n");
+        return 1;
+    }
+    var conn_path: str = "";
+    var fid: str = env_get("FID");
+    if str_len(fid) == 0 {
+        fid = "fid";
+    }
+    var i: i64 = 1;
+    while i < av.len() {
+        val a: str = av.get(i);
+        if (a == "-f" || a == "--connection-file") && i + 1 < av.len() {
+            conn_path = av.get(i + 1);
+            i = i + 1;
+        } else if a == "--fid" && i + 1 < av.len() {
+            fid = av.get(i + 1);
+            i = i + 1;
+        } else if !str_starts_with(a, "-") {
+            conn_path = a;
+        }
+        i = i + 1;
+    }
+    if str_len(conn_path) == 0 {
+        return jk_usage();
+    }
+    val conn: str = fs_read_text(conn_path);
+    if str_len(conn) == 0 || !json_is_valid(conn) {
+        p_eprint_str("fid-jupyter-kernel: cannot read the connection file " + conn_path + "\n");
+        return 1;
+    }
+    val transport: str = json_get_str(conn, "transport");
+    if str_len(transport) > 0 && transport != "tcp" {
+        p_eprint_str("fid-jupyter-kernel: transport " + transport + " is not supported (tcp only)\n");
+        return 1;
+    }
+    val scheme: str = json_get_str(conn, "signature_scheme");
+    if str_len(scheme) > 0 && scheme != "hmac-sha256" {
+        p_eprint_str("fid-jupyter-kernel: signature scheme " + scheme + " is not supported (hmac-sha256 only)\n");
+        return 1;
+    }
+    val ip: str = json_get_str(conn, "ip");
+    var names: Vec<str> = Vec::new();
+    names.push("shell_port");
+    names.push("control_port");
+    names.push("stdin_port");
+    names.push("iopub_port");
+    names.push("hb_port");
+    var k: Kernel = Kernel {
+        key: jk_key_bytes(json_get_str(conn, "key")),
+        session: jk_uuid(),
+        fid: fid,
+        lfd: Vec::new(), cfd: Vec::new(), ckind: Vec::new(), cstate: Vec::new(),
+        cbuf: Vec::new(), count: 0, interrupted: false, quit: false,
+        defs: Vec::new(), dkeys: Vec::new(), dcell: Vec::new(), dline: Vec::new(),
+    };
+    var c: i64 = 0;
+    while c < names.len() {
+        val port: i64 = json_get_int(conn, names.get(c), -1);
+        val fd: i64 = jk_listen(ip, port);
+        if port <= 0 || fd < 0 {
+            p_eprint_str("fid-jupyter-kernel: cannot listen on " + ip + ":" + int_to_str(port) + " (" + names.get(c) + ")\n");
+            return 1;
+        }
+        k.lfd.push(fd);
+        c = c + 1;
+    }
+    p_eprint_str("fid-jupyter-kernel: listening (shell " + int_to_str(json_get_int(conn, "shell_port", -1)) + "), cells run with " + fid + "\n");
+    jk_status(&mut k, "{}", "starting");
+    while !k.quit {
+        if !jk_poll(&mut k, false) {
+            task_sleep(5);
+        }
+    }
+    // let the shutdown reply and the last status leave before closing
+    task_sleep(50);
+    var j: i64 = 0;
+    while j < k.cfd.len() {
+        jk_close(&mut k, j);
+        j = j + 1;
+    }
+    j = 0;
+    while j < k.lfd.len() {
+        p_socket_close(k.lfd.get(j));
+        j = j + 1;
+    }
+    return 0;
+}

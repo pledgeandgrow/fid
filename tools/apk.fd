@@ -1,0 +1,1492 @@
+// tools/apk.fd — an Android APK from a native library, with no SDK build
+// tool (target roadmap XT72): the manifest in Android's binary XML, the
+// zip with the library stored and page aligned, and APK Signature Scheme
+// v2 and v3 signing. `fid apk ...` is meant to run this program with the
+// same arguments.
+//
+//   fid run tools/apk.fd --lib libhello.so --package org.example.hello
+//       --key key.pk8 -o hello.apk [--name "Hello"] [--lib-name hello]
+//       [--lib more.so ...] [--abi arm64-v8a] [--min-sdk 24]
+//       [--target-sdk 35] [--version-code 1] [--version-name 1.0]
+//       [--assets dir] [--store-assets] [--cert cert.pem] [--debuggable]
+//       [--no-v3] [--unsigned] [--page-align 16]
+//
+// What the APK holds:
+//
+//  - AndroidManifest.xml, binary XML (AXML): a UTF-16 string pool whose
+//    first strings are the android: attribute names, the resource map of
+//    their framework ids (android.R.attr), the android namespace, then
+//    <manifest package versionCode versionName> <uses-sdk min target>
+//    <application label hasCode=false extractNativeLibs=false
+//    [debuggable]> <activity android.app.NativeActivity label
+//    exported=true configChanges> <meta-data android.app.lib_name =
+//    the library's name> and the MAIN/LAUNCHER intent filter. Values are
+//    literal (strings, integers, booleans), never resource references.
+//  - No resources.arsc: nothing in the manifest names a resource (the
+//    label is a literal string, there is no icon or theme), and the
+//    package manager and aapt2 read an APK without a resource table.
+//    An icon would need one (a mipmap entry), and is not done here.
+//  - lib/<abi>/lib<name>.so, stored (not compressed) with its data at a
+//    multiple of 16 KiB (--page-align, in KiB), so the platform maps it
+//    from the APK in place (extractNativeLibs=false) on 4 KiB and 16 KiB
+//    page devices alike; Google Play wants 16 KiB page support for apps
+//    targeting Android 15 (API 35) and up. The ABI comes from the ELF
+//    header's machine (AArch64 arm64-v8a, x86-64 x86_64, ARM armeabi-v7a,
+//    i386 x86, RISC-V riscv64) or --abi. A library whose PT_LOAD
+//    segments are aligned below 16 KiB is packed with a warning (a 16 KiB
+//    page device refuses to load it), as is one that is not ET_DYN.
+//  - assets/<path> for every file under --assets, deflated (stored and
+//    4-byte aligned with --store-assets, for AAsset_openFileDescriptor).
+//  - Padding for alignment goes into the local header's extra field as
+//    the 0xd935 alignment record apksigner and zipalign write.
+//
+// Signing (https://source.android.com/docs/security/features/apksigning):
+// the key is PKCS#8 (DER, or PEM "PRIVATE KEY"; PEM "RSA PRIVATE KEY"
+// too), RSA (RSASSA-PKCS1-v1_5 with SHA-256, algorithm 0x0103) or ECDSA
+// P-256 (SHA-256, 0x0201). The certificate is --cert (DER or PEM), else a
+// self-signed one made here (CN = the package, 2025-01-01 to 2075-01-01,
+// serial from the key's hash): Android checks the signature, not a chain.
+// The content digest is the chunked SHA-256 of the three sections (zip
+// entries, central directory, end record with the directory offset as it
+// is before the signing block goes in). The APK Signing Block holds a v2
+// signer and, unless --no-v3, a v3 signer (SDK 24 to 0x7fffffff, no key
+// rotation); with v3 present the v2 signer carries the stripping
+// protection attribute (0xbeeff00d = 3). There is no v1 (JAR) signature,
+// so Android 6 and below cannot install the APK: --min-sdk below 24 is
+// packed with a warning.
+//
+// The keys' private operations come from stdlib/rsa.fd and
+// stdlib/ecdsa.fd, which are not constant time (see their headers):
+// fine for a developer's machine, not for a signing service.
+//
+// Exit status: 0 written; 1 failed; 2 usage.
+
+use core;
+use args;
+use fs;
+use io;
+use compress;
+use asn1;
+use bigint;
+use pem;
+use kdf;
+use rsa;
+use ecdsa;
+
+const AX_ANDROID_URI: str = "http://schemas.android.com/apk/res/android";
+
+const AX_TYPE_STRING: i64 = 0x03;
+const AX_TYPE_INT_DEC: i64 = 0x10;
+const AX_TYPE_INT_HEX: i64 = 0x11;
+const AX_TYPE_INT_BOOLEAN: i64 = 0x12;
+
+const APK_SIG_V2: i64 = 0x7109871a;
+const APK_SIG_V3: i64 = 0xf05368c0;
+const APK_STRIP_PROTECTION: i64 = 0xbeeff00d;
+const APK_ALG_RSA_PKCS1_SHA256: i64 = 0x0103;
+const APK_ALG_ECDSA_SHA256: i64 = 0x0201;
+const APK_V3_MAX_SDK: i64 = 0x7fffffff;
+const APK_V3_MIN_SDK: i64 = 24;
+const APK_CHUNK: i64 = 1048576;
+
+const APK_KEY_RSA: i64 = 1;
+const APK_KEY_EC: i64 = 2;
+
+/// The command line.
+pub struct ApkOpts {
+    pub libs: Vec<str>,
+    pub abi: str,
+    pub lib_name: str,
+    pub label: str,
+    pub package: str,
+    pub out: str,
+    pub key: str,
+    pub cert: str,
+    pub min_sdk: i64,
+    pub target_sdk: i64,
+    pub version_code: i64,
+    pub version_name: str,
+    pub assets: str,
+    pub store_assets: bool,
+    pub debuggable: bool,
+    pub v3: bool,
+    pub sign: bool,
+    pub page_align: i64,
+    pub err: str,
+}
+
+/// What a library's ELF header says: `abi` "" when it is not ELF or the
+/// machine is not one Android has.
+pub struct ApkElf {
+    pub elf: bool,
+    pub abi: str,
+    pub is_dyn: bool,
+    pub min_align: i64,
+}
+
+/// A signing key: RSA or P-256, its SubjectPublicKeyInfo, or `err`.
+pub struct ApkKey {
+    pub ok: bool,
+    pub err: str,
+    pub kind: i64,
+    pub rsa: RsaPrivateKey,
+    pub ec_d: Vec<i64>,
+    pub spki: Vec<i64>,
+}
+
+/// The binary XML being written: the string pool (the first `nattr`
+/// strings are attribute names, with their ids in `resids`) and the
+/// element chunks so far.
+pub struct Axml {
+    pub strings: Vec<str>,
+    pub nattr: i64,
+    pub resids: Vec<i64>,
+    pub body: Vec<i64>,
+    pub line: i64,
+}
+
+/// A zip being written.
+pub struct ApkZip {
+    pub out: Vec<i64>,
+    pub central: Vec<i64>,
+    pub names: Vec<str>,
+    pub count: i64,
+    pub ok: bool,
+    pub err: str,
+}
+
+fn apk_usage() -> str {
+    var u: str = "usage: apk --lib <lib.so> --package <id> --key <key.pk8|key.pem> -o <out.apk>\n";
+    u = u + "           [--name <label>] [--lib-name <name>] [--lib <more.so>]... [--abi <abi>]\n";
+    u = u + "           [--min-sdk N] [--target-sdk N] [--version-code N] [--version-name S]\n";
+    u = u + "           [--assets <dir>] [--store-assets] [--cert <cert.der|cert.pem>]\n";
+    u = u + "           [--debuggable] [--no-v3] [--unsigned] [--page-align <KiB>]\n";
+    u = u + "  Writes a NativeActivity APK: binary AndroidManifest.xml, lib/<abi>/lib<name>.so\n";
+    u = u + "  stored and page aligned, assets/, signed with APK Signature Scheme v2 (and v3).\n";
+    return u;
+}
+
+// ─── Bytes ──────────────────────────────────────────────────────────────
+
+fn apk_w16(v: &mut Vec<i64>, x: i64) {
+    v.push(x & 255);
+    v.push((x >> 8) & 255);
+}
+
+fn apk_w32(v: &mut Vec<i64>, x: i64) {
+    apk_w16(v, x & 0xFFFF);
+    apk_w16(v, (x >> 16) & 0xFFFF);
+}
+
+fn apk_w64(v: &mut Vec<i64>, x: i64) {
+    apk_w32(v, x & 0xFFFFFFFF);
+    apk_w32(v, (x >> 32) & 0xFFFFFFFF);
+}
+
+fn apk_append(dst: &mut Vec<i64>, src: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < src.len() {
+        dst.push(src.get(i) & 255);
+        i = i + 1;
+    }
+}
+
+fn apk_append_range(dst: &mut Vec<i64>, src: &Vec<i64>, from: i64, to: i64) {
+    var i: i64 = from;
+    while i < to {
+        dst.push(src.get(i) & 255);
+        i = i + 1;
+    }
+}
+
+fn apk_rd16(b: &Vec<i64>, o: i64) -> i64 {
+    return (b.get(o) & 255) | ((b.get(o + 1) & 255) << 8);
+}
+
+fn apk_rd32(b: &Vec<i64>, o: i64) -> i64 {
+    return apk_rd16(b, o) | (apk_rd16(b, o + 2) << 16);
+}
+
+fn apk_rd64(b: &Vec<i64>, o: i64) -> i64 {
+    return apk_rd32(b, o) | (apk_rd32(b, o + 4) << 32);
+}
+
+/// `b` behind its u32 little-endian length, as the signing block nests
+/// everything.
+pub fn apk_lp(b: &Vec<i64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    apk_w32(&mut out, b.len());
+    apk_append(&mut out, b);
+    return out;
+}
+
+// ─── Names and numbers ──────────────────────────────────────────────────
+
+fn apk_is_digits(s: str) -> bool {
+    if str_len(s) == 0 || str_len(s) > 10 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        if c < 48 || c > 57 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// A Java package name as Android wants it: two or more segments, each a
+/// letter then letters, digits and '_'.
+pub fn apk_package_ok(s: str) -> bool {
+    var segs: i64 = 1;
+    var at_start: bool = true;
+    var i: i64 = 0;
+    if str_len(s) == 0 {
+        return false;
+    }
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        val letter: bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        val digit: bool = c >= 48 && c <= 57;
+        if c == 46 {
+            if at_start {
+                return false;
+            }
+            segs = segs + 1;
+            at_start = true;
+        } else if at_start {
+            if !letter {
+                return false;
+            }
+            at_start = false;
+        } else if !letter && !digit && c != 95 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return !at_start && segs >= 2;
+}
+
+/// A library name (the part between "lib" and ".so"): letters, digits,
+/// '_', '-' and '.', not empty.
+pub fn apk_lib_name_ok(s: str) -> bool {
+    if str_len(s) == 0 || str_len(s) > 200 {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i) & 255;
+        val alnum: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        if !alnum && c != 95 && c != 45 && c != 46 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// The library name of a file: "libhello.so" -> "hello".
+pub fn apk_lib_name_of(path: str) -> str {
+    var b: str = fs_basename(path);
+    if str_ends_with(b, ".so") {
+        b = str_slice(b, 0, str_len(b) - 3);
+    }
+    if str_starts_with(b, "lib") && str_len(b) > 3 {
+        b = str_slice(b, 3, str_len(b));
+    }
+    return b;
+}
+
+pub fn apk_abi_ok(abi: str) -> bool {
+    return abi == "arm64-v8a" || abi == "x86_64" || abi == "armeabi-v7a" || abi == "x86" || abi == "riscv64";
+}
+
+// ─── Arguments ──────────────────────────────────────────────────────────
+
+fn apk_opts_fail(o: ApkOpts, msg: str) -> ApkOpts {
+    var r: ApkOpts = o;
+    if str_len(r.err) == 0 {
+        r.err = msg;
+    }
+    return r;
+}
+
+fn apk_int_opt(o: ApkOpts, name: str, v: str, into: &mut i64) -> ApkOpts {
+    if !apk_is_digits(v) {
+        return apk_opts_fail(o, name + " takes a number, not " + v);
+    }
+    *into = str_parse_int(v);
+    return o;
+}
+
+pub fn apk_parse_args(av: Vec<str>) -> ApkOpts {
+    var o: ApkOpts = ApkOpts {
+        libs: Vec::new(), abi: "", lib_name: "", label: "", package: "", out: "", key: "", cert: "", min_sdk: 24, target_sdk: 35, version_code: 1, version_name: "1.0", assets: "", store_assets: false, debuggable: false, v3: true, sign: true, page_align: 16, err: ""
+    };
+    var i: i64 = 1;
+    while i < av.len() {
+        val a: str = av.get(i);
+        if a == "--store-assets" {
+            o.store_assets = true;
+            i = i + 1;
+            continue;
+        }
+        if a == "--debuggable" {
+            o.debuggable = true;
+            i = i + 1;
+            continue;
+        }
+        if a == "--no-v3" {
+            o.v3 = false;
+            i = i + 1;
+            continue;
+        }
+        if a == "--unsigned" {
+            o.sign = false;
+            i = i + 1;
+            continue;
+        }
+        if !str_starts_with(a, "-") {
+            return apk_opts_fail(o, "unexpected argument: " + a);
+        }
+        if i + 1 >= av.len() {
+            return apk_opts_fail(o, a + " needs a value");
+        }
+        val v: str = av.get(i + 1);
+        i = i + 2;
+        var n: i64 = 0;
+        if a == "--lib" {
+            o.libs.push(v);
+        } else if a == "--abi" {
+            o.abi = v;
+        } else if a == "--lib-name" {
+            o.lib_name = v;
+        } else if a == "--name" || a == "--label" {
+            o.label = v;
+        } else if a == "--package" || a == "--id" {
+            o.package = v;
+        } else if a == "-o" || a == "--out" {
+            o.out = v;
+        } else if a == "--key" {
+            o.key = v;
+        } else if a == "--cert" {
+            o.cert = v;
+        } else if a == "--assets" {
+            o.assets = v;
+        } else if a == "--version-name" {
+            o.version_name = v;
+        } else if a == "--min-sdk" {
+            o = apk_int_opt(o, a, v, &mut n);
+            o.min_sdk = n;
+        } else if a == "--target-sdk" {
+            o = apk_int_opt(o, a, v, &mut n);
+            o.target_sdk = n;
+        } else if a == "--version-code" {
+            o = apk_int_opt(o, a, v, &mut n);
+            o.version_code = n;
+        } else if a == "--page-align" {
+            o = apk_int_opt(o, a, v, &mut n);
+            o.page_align = n;
+        } else {
+            return apk_opts_fail(o, "unknown option: " + a);
+        }
+    }
+    return apk_check_opts(o);
+}
+
+fn apk_check_opts(o: ApkOpts) -> ApkOpts {
+    if o.libs.len() == 0 {
+        return apk_opts_fail(o, "--lib is required");
+    }
+    if str_len(o.package) == 0 {
+        return apk_opts_fail(o, "--package is required");
+    }
+    if !apk_package_ok(o.package) {
+        return apk_opts_fail(o, "--package " + o.package + ": not a package name (two or more segments, each a letter then letters, digits or _)");
+    }
+    if str_len(o.out) == 0 {
+        return apk_opts_fail(o, "-o <out.apk> is required");
+    }
+    if o.sign && str_len(o.key) == 0 {
+        return apk_opts_fail(o, "--key is required (or --unsigned)");
+    }
+    if str_len(o.abi) > 0 && !apk_abi_ok(o.abi) {
+        return apk_opts_fail(o, "--abi " + o.abi + ": one of arm64-v8a, x86_64, armeabi-v7a, x86, riscv64");
+    }
+    if o.min_sdk < 9 {
+        return apk_opts_fail(o, "--min-sdk below 9: NativeActivity came with API 9");
+    }
+    if o.target_sdk < o.min_sdk {
+        return apk_opts_fail(o, "--target-sdk is below --min-sdk");
+    }
+    if o.version_code < 1 || o.version_code > 2100000000 {
+        return apk_opts_fail(o, "--version-code must be 1 to 2100000000");
+    }
+    val pa: i64 = o.page_align;
+    if pa != 4 && pa != 16 && pa != 64 {
+        return apk_opts_fail(o, "--page-align takes 4, 16 or 64 (KiB)");
+    }
+    var r: ApkOpts = o;
+    if str_len(r.lib_name) == 0 {
+        r.lib_name = apk_lib_name_of(r.libs.get(0));
+    }
+    if !apk_lib_name_ok(r.lib_name) {
+        return apk_opts_fail(r, "library name " + r.lib_name + ": letters, digits, _ - . only (--lib-name)");
+    }
+    if str_len(r.label) == 0 {
+        r.label = r.lib_name;
+    }
+    return r;
+}
+
+// ─── The library's ELF header ───────────────────────────────────────────
+
+/// The ABI directory of an ELF machine number, "" for one Android lacks.
+pub fn apk_abi_of_machine(machine: i64, is64: bool) -> str {
+    if machine == 183 && is64 {
+        return "arm64-v8a";
+    }
+    if machine == 62 && is64 {
+        return "x86_64";
+    }
+    if machine == 243 && is64 {
+        return "riscv64";
+    }
+    if machine == 40 && !is64 {
+        return "armeabi-v7a";
+    }
+    if machine == 3 && !is64 {
+        return "x86";
+    }
+    return "";
+}
+
+/// ELF header facts: the ABI, whether it is ET_DYN, and the smallest
+/// PT_LOAD alignment (0 when there is no PT_LOAD).
+pub fn apk_elf_info(b: &Vec<i64>) -> ApkElf {
+    var e: ApkElf = ApkElf { elf: false, abi: "", is_dyn: false, min_align: 0 };
+    if b.len() < 52 || b.get(0) != 0x7F || b.get(1) != 69 || b.get(2) != 76 || b.get(3) != 70 {
+        return e;
+    }
+    if b.get(5) != 1 {
+        // big-endian: no Android ABI
+        return e;
+    }
+    val is64: bool = b.get(4) == 2;
+    if is64 && b.len() < 64 {
+        return e;
+    }
+    e.elf = true;
+    e.is_dyn = apk_rd16(b, 16) == 3;
+    e.abi = apk_abi_of_machine(apk_rd16(b, 18), is64);
+    var phoff: i64 = 0;
+    var phent: i64 = 0;
+    var phnum: i64 = 0;
+    if is64 {
+        phoff = apk_rd64(b, 32);
+        phent = apk_rd16(b, 54);
+        phnum = apk_rd16(b, 56);
+    } else {
+        phoff = apk_rd32(b, 28);
+        phent = apk_rd16(b, 42);
+        phnum = apk_rd16(b, 44);
+    }
+    var k: i64 = 0;
+    while k < phnum {
+        val p: i64 = phoff + k * phent;
+        if p < 0 || p + phent > b.len() || phent < 32 {
+            break;
+        }
+        if apk_rd32(b, p) == 1 {
+            var al: i64 = 0;
+            if is64 {
+                al = apk_rd64(b, p + 48);
+            } else {
+                al = apk_rd32(b, p + 28);
+            }
+            if e.min_align == 0 || al < e.min_align {
+                e.min_align = al;
+            }
+        }
+        k = k + 1;
+    }
+    return e;
+}
+
+// ─── Binary XML (AXML) ──────────────────────────────────────────────────
+// ResChunk_header { u16 type, u16 headerSize, u32 size }; the file is a
+// RES_XML_TYPE (0x0003) chunk holding the string pool (0x0001), the
+// resource map (0x0180), START_NAMESPACE (0x0100), the START_ELEMENT
+// (0x0102) / END_ELEMENT (0x0103) chunks, END_NAMESPACE (0x0101).
+
+/// The android: attributes the manifest uses with their android.R.attr
+/// ids, in the order they open the string pool.
+fn ax_new() -> Axml {
+    var a: Axml = Axml { strings: Vec::new(), nattr: 0, resids: Vec::new(), body: Vec::new(), line: 2 };
+    ax_attr_name(&mut a, "label", 0x01010001);
+    ax_attr_name(&mut a, "name", 0x01010003);
+    ax_attr_name(&mut a, "hasCode", 0x0101000c);
+    ax_attr_name(&mut a, "debuggable", 0x0101000f);
+    ax_attr_name(&mut a, "exported", 0x01010010);
+    ax_attr_name(&mut a, "configChanges", 0x0101001f);
+    ax_attr_name(&mut a, "value", 0x01010024);
+    ax_attr_name(&mut a, "minSdkVersion", 0x0101020c);
+    ax_attr_name(&mut a, "versionCode", 0x0101021b);
+    ax_attr_name(&mut a, "versionName", 0x0101021c);
+    ax_attr_name(&mut a, "targetSdkVersion", 0x01010270);
+    ax_attr_name(&mut a, "extractNativeLibs", 0x010104ea);
+    return a;
+}
+
+fn ax_attr_name(a: &mut Axml, name: str, id: i64) {
+    a.strings.push(name);
+    a.resids.push(id);
+    a.nattr = a.nattr + 1;
+}
+
+/// The pool index of an android: attribute name; -1 if not in the table.
+fn ax_attr_slot(a: &Axml, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < a.nattr {
+        if a.strings.get(i) == name {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The pool index of any other string, added when new.
+fn ax_idx(a: &mut Axml, s: str) -> i64 {
+    var i: i64 = a.nattr;
+    while i < a.strings.len() {
+        if a.strings.get(i) == s {
+            return i;
+        }
+        i = i + 1;
+    }
+    a.strings.push(s);
+    return a.strings.len() - 1;
+}
+
+/// One ResXMLTree_attribute: ns, name, rawValue, Res_value { size 8,
+/// res0 0, dataType, data }.
+fn ax_attr(out: &mut Vec<i64>, ns: i64, name: i64, raw: i64, dtype: i64, data: i64) {
+    apk_w32(out, ns);
+    apk_w32(out, name);
+    apk_w32(out, raw);
+    apk_w16(out, 8);
+    out.push(0);
+    out.push(dtype);
+    apk_w32(out, data);
+}
+
+fn ax_a_str(a: &mut Axml, out: &mut Vec<i64>, attr: str, value: str) {
+    val ns: i64 = ax_idx(a, AX_ANDROID_URI);
+    val v: i64 = ax_idx(a, value);
+    ax_attr(out, ns, ax_attr_slot(a, attr), v, AX_TYPE_STRING, v);
+}
+
+fn ax_a_int(a: &mut Axml, out: &mut Vec<i64>, attr: str, x: i64, dtype: i64) {
+    val ns: i64 = ax_idx(a, AX_ANDROID_URI);
+    ax_attr(out, ns, ax_attr_slot(a, attr), -1, dtype, x);
+}
+
+fn ax_a_bool(a: &mut Axml, out: &mut Vec<i64>, attr: str, b: bool) {
+    var d: i64 = 0;
+    if b {
+        d = 0xFFFFFFFF;
+    }
+    ax_a_int(a, out, attr, d, AX_TYPE_INT_BOOLEAN);
+}
+
+/// An attribute with no namespace and no resource id (manifest's package).
+fn ax_p_str(a: &mut Axml, out: &mut Vec<i64>, attr: str, value: str) {
+    val n: i64 = ax_idx(a, attr);
+    val v: i64 = ax_idx(a, value);
+    ax_attr(out, -1, n, v, AX_TYPE_STRING, v);
+}
+
+/// START_ELEMENT with `attrs` (20 bytes each, already in resource id
+/// order, the attributes without an id last, as aapt2 sorts them).
+fn ax_start(a: &mut Axml, name: str, attrs: &Vec<i64>) {
+    val n: i64 = ax_idx(a, name);
+    apk_w16(&mut a.body, 0x0102);
+    apk_w16(&mut a.body, 16);
+    apk_w32(&mut a.body, 36 + attrs.len());
+    apk_w32(&mut a.body, a.line);
+    apk_w32(&mut a.body, -1);
+    apk_w32(&mut a.body, -1);
+    apk_w32(&mut a.body, n);
+    apk_w16(&mut a.body, 20);
+    apk_w16(&mut a.body, 20);
+    apk_w16(&mut a.body, attrs.len() / 20);
+    apk_w16(&mut a.body, 0);
+    apk_w16(&mut a.body, 0);
+    apk_w16(&mut a.body, 0);
+    apk_append(&mut a.body, attrs);
+    a.line = a.line + 1;
+}
+
+fn ax_end(a: &mut Axml, name: str) {
+    val n: i64 = ax_idx(a, name);
+    apk_w16(&mut a.body, 0x0103);
+    apk_w16(&mut a.body, 16);
+    apk_w32(&mut a.body, 24);
+    apk_w32(&mut a.body, a.line);
+    apk_w32(&mut a.body, -1);
+    apk_w32(&mut a.body, -1);
+    apk_w32(&mut a.body, n);
+    a.line = a.line + 1;
+}
+
+/// The UTF-16 code units of a UTF-8 string (a malformed byte is U+FFFD).
+pub fn ax_utf16(s: str) -> Vec<i64> {
+    val b: Vec<i64> = str_bytes(s);
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < b.len() {
+        val c: i64 = b.get(i) & 255;
+        var cp: i64 = 0xFFFD;
+        var n: i64 = 0;
+        if c < 0x80 {
+            cp = c;
+        } else if c >= 0xC0 && c < 0xE0 {
+            cp = c & 0x1F;
+            n = 1;
+        } else if c >= 0xE0 && c < 0xF0 {
+            cp = c & 0x0F;
+            n = 2;
+        } else if c >= 0xF0 && c < 0xF8 {
+            cp = c & 0x07;
+            n = 3;
+        }
+        i = i + 1;
+        var k: i64 = 0;
+        while k < n {
+            if i >= b.len() || (b.get(i) & 0xC0) != 0x80 {
+                cp = 0xFFFD;
+                break;
+            }
+            cp = (cp << 6) | (b.get(i) & 0x3F);
+            i = i + 1;
+            k = k + 1;
+        }
+        if cp >= 0x10000 && cp <= 0x10FFFF {
+            val v: i64 = cp - 0x10000;
+            out.push(0xD800 | (v >> 10));
+            out.push(0xDC00 | (v & 0x3FF));
+        } else if cp > 0x10FFFF {
+            out.push(0xFFFD);
+        } else {
+            out.push(cp);
+        }
+    }
+    return out;
+}
+
+/// The string pool chunk, UTF-16 strings (u16 length, units, u16 0), no
+/// styles, padded to 4 bytes.
+pub fn ax_pool(strings: &Vec<str>) -> Vec<i64> {
+    var data: Vec<i64> = Vec::new();
+    var offs: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < strings.len() {
+        offs.push(data.len());
+        val u: Vec<i64> = ax_utf16(strings.get(i));
+        if u.len() > 0x7FFF {
+            apk_w16(&mut data, ((u.len() >> 16) & 0x7FFF) | 0x8000);
+            apk_w16(&mut data, u.len() & 0xFFFF);
+        } else {
+            apk_w16(&mut data, u.len());
+        }
+        var k: i64 = 0;
+        while k < u.len() {
+            apk_w16(&mut data, u.get(k));
+            k = k + 1;
+        }
+        apk_w16(&mut data, 0);
+        i = i + 1;
+    }
+    while data.len() % 4 != 0 {
+        data.push(0);
+    }
+    val n: i64 = strings.len();
+    var out: Vec<i64> = Vec::new();
+    apk_w16(&mut out, 0x0001);
+    apk_w16(&mut out, 28);
+    apk_w32(&mut out, 28 + 4 * n + data.len());
+    apk_w32(&mut out, n);
+    apk_w32(&mut out, 0);
+    // flags: UTF-16, not sorted
+    apk_w32(&mut out, 0);
+    apk_w32(&mut out, 28 + 4 * n);
+    apk_w32(&mut out, 0);
+    i = 0;
+    while i < n {
+        apk_w32(&mut out, offs.get(i));
+        i = i + 1;
+    }
+    apk_append(&mut out, &data);
+    return out;
+}
+
+/// The whole document: pool, resource map, namespace around the body.
+fn ax_finish(a: &mut Axml) -> Vec<i64> {
+    val pfx: i64 = ax_idx(a, "android");
+    val uri: i64 = ax_idx(a, AX_ANDROID_URI);
+    val pool: Vec<i64> = ax_pool(&a.strings);
+    var inner: Vec<i64> = Vec::new();
+    apk_append(&mut inner, &pool);
+    apk_w16(&mut inner, 0x0180);
+    apk_w16(&mut inner, 8);
+    apk_w32(&mut inner, 8 + 4 * a.nattr);
+    var i: i64 = 0;
+    while i < a.nattr {
+        apk_w32(&mut inner, a.resids.get(i));
+        i = i + 1;
+    }
+    apk_w16(&mut inner, 0x0100);
+    apk_w16(&mut inner, 16);
+    apk_w32(&mut inner, 24);
+    apk_w32(&mut inner, 1);
+    apk_w32(&mut inner, -1);
+    apk_w32(&mut inner, pfx);
+    apk_w32(&mut inner, uri);
+    apk_append(&mut inner, &a.body);
+    apk_w16(&mut inner, 0x0101);
+    apk_w16(&mut inner, 16);
+    apk_w32(&mut inner, 24);
+    apk_w32(&mut inner, a.line);
+    apk_w32(&mut inner, -1);
+    apk_w32(&mut inner, pfx);
+    apk_w32(&mut inner, uri);
+    var out: Vec<i64> = Vec::new();
+    apk_w16(&mut out, 0x0003);
+    apk_w16(&mut out, 8);
+    apk_w32(&mut out, 8 + inner.len());
+    apk_append(&mut out, &inner);
+    return out;
+}
+
+/// AndroidManifest.xml of a NativeActivity app, in binary XML.
+pub fn apk_manifest(o: &ApkOpts) -> Vec<i64> {
+    var a: Axml = ax_new();
+    // the namespace strings first, so their indices do not move
+    ax_idx(&mut a, "android");
+    ax_idx(&mut a, AX_ANDROID_URI);
+    var at: Vec<i64> = Vec::new();
+    ax_a_int(&mut a, &mut at, "versionCode", o.version_code, AX_TYPE_INT_DEC);
+    ax_a_str(&mut a, &mut at, "versionName", o.version_name);
+    ax_p_str(&mut a, &mut at, "package", o.package);
+    ax_start(&mut a, "manifest", &at);
+
+    at = Vec::new();
+    ax_a_int(&mut a, &mut at, "minSdkVersion", o.min_sdk, AX_TYPE_INT_DEC);
+    ax_a_int(&mut a, &mut at, "targetSdkVersion", o.target_sdk, AX_TYPE_INT_DEC);
+    ax_start(&mut a, "uses-sdk", &at);
+    ax_end(&mut a, "uses-sdk");
+
+    at = Vec::new();
+    ax_a_str(&mut a, &mut at, "label", o.label);
+    ax_a_bool(&mut a, &mut at, "hasCode", false);
+    if o.debuggable {
+        ax_a_bool(&mut a, &mut at, "debuggable", true);
+    }
+    ax_a_bool(&mut a, &mut at, "extractNativeLibs", false);
+    ax_start(&mut a, "application", &at);
+
+    at = Vec::new();
+    ax_a_str(&mut a, &mut at, "label", o.label);
+    ax_a_str(&mut a, &mut at, "name", "android.app.NativeActivity");
+    ax_a_bool(&mut a, &mut at, "exported", true);
+    // orientation | keyboardHidden | screenSize: the native code handles them
+    ax_a_int(&mut a, &mut at, "configChanges", 0x04A0, AX_TYPE_INT_HEX);
+    ax_start(&mut a, "activity", &at);
+
+    at = Vec::new();
+    ax_a_str(&mut a, &mut at, "name", "android.app.lib_name");
+    ax_a_str(&mut a, &mut at, "value", o.lib_name);
+    ax_start(&mut a, "meta-data", &at);
+    ax_end(&mut a, "meta-data");
+
+    at = Vec::new();
+    ax_start(&mut a, "intent-filter", &at);
+    ax_a_str(&mut a, &mut at, "name", "android.intent.action.MAIN");
+    ax_start(&mut a, "action", &at);
+    ax_end(&mut a, "action");
+    at = Vec::new();
+    ax_a_str(&mut a, &mut at, "name", "android.intent.category.LAUNCHER");
+    ax_start(&mut a, "category", &at);
+    ax_end(&mut a, "category");
+    ax_end(&mut a, "intent-filter");
+
+    ax_end(&mut a, "activity");
+    ax_end(&mut a, "application");
+    ax_end(&mut a, "manifest");
+    return ax_finish(&mut a);
+}
+
+// ─── Zip with aligned entries ───────────────────────────────────────────
+
+fn apk_zip_new() -> ApkZip {
+    return ApkZip { out: Vec::new(), central: Vec::new(), names: Vec::new(), count: 0, ok: true, err: "" };
+}
+
+fn apk_zip_fail(z: &mut ApkZip, msg: str) -> bool {
+    if z.ok {
+        z.err = msg;
+    }
+    z.ok = false;
+    return false;
+}
+
+/// The extra field that puts the data of an entry whose local header
+/// starts at `off` with a name of `nlen` bytes at a multiple of `align`:
+/// the 0xd935 record (u16 id, u16 size, u16 alignment, zero padding).
+pub fn apk_align_extra(off: i64, nlen: i64, align: i64) -> Vec<i64> {
+    var x: Vec<i64> = Vec::new();
+    if align <= 1 {
+        return x;
+    }
+    val base: i64 = off + 30 + nlen + 6;
+    val pad: i64 = (align - base % align) % align;
+    apk_w16(&mut x, 0xd935);
+    apk_w16(&mut x, 2 + pad);
+    apk_w16(&mut x, align);
+    var i: i64 = 0;
+    while i < pad {
+        x.push(0);
+        i = i + 1;
+    }
+    return x;
+}
+
+/// Add an entry: deflated when `deflate` and it gets smaller, else stored
+/// with its data at a multiple of `align` (1: anywhere).
+pub fn apk_zip_add(z: &mut ApkZip, name: str, data: &Vec<i64>, deflate: bool, align: i64) -> bool {
+    if !z.ok {
+        return false;
+    }
+    var k: i64 = 0;
+    while k < z.names.len() {
+        if z.names.get(k) == name {
+            return apk_zip_fail(z, "two entries named " + name);
+        }
+        k = k + 1;
+    }
+    var plain: Vec<i64> = Vec::new();
+    apk_append(&mut plain, data);
+    val crc: i64 = crc32_bytes(plain);
+    var method: i64 = 0;
+    var body: Vec<i64> = plain;
+    if deflate && plain.len() > 0 {
+        val packed: Vec<i64> = deflate_compress(plain, 6);
+        if packed.len() < plain.len() {
+            body = packed;
+            method = 8;
+        }
+    }
+    val nb: Vec<i64> = str_bytes(name);
+    var flags: i64 = 0;
+    var i: i64 = 0;
+    while i < nb.len() {
+        if (nb.get(i) & 255) >= 128 {
+            // bit 11: the name is UTF-8
+            flags = 0x800;
+        }
+        i = i + 1;
+    }
+    val off: i64 = z.out.len();
+    var extra: Vec<i64> = Vec::new();
+    if method == 0 {
+        extra = apk_align_extra(off, nb.len(), align);
+    }
+    if z.count >= 65535 || plain.len() >= 0xFFFFFFFF || off + 30 + nb.len() + extra.len() + body.len() >= 0xFFFFFFFF || nb.len() > 65535 {
+        return apk_zip_fail(z, "the APK would need ZIP64 (over 4 GiB or 65535 entries)");
+    }
+    var version: i64 = 10;
+    if method == 8 {
+        version = 20;
+    }
+    var h: Vec<i64> = Vec::new();
+    apk_w32(&mut h, 0x04034b50);
+    apk_w16(&mut h, version);
+    apk_w16(&mut h, flags);
+    apk_w16(&mut h, method);
+    // 00:00:00, 1980-01-01: the same APK on every run
+    apk_w16(&mut h, 0);
+    apk_w16(&mut h, 33);
+    apk_w32(&mut h, crc);
+    apk_w32(&mut h, body.len());
+    apk_w32(&mut h, plain.len());
+    apk_w16(&mut h, nb.len());
+    apk_w16(&mut h, extra.len());
+    apk_append(&mut z.out, &h);
+    apk_append(&mut z.out, &nb);
+    apk_append(&mut z.out, &extra);
+    apk_append(&mut z.out, &body);
+    var c: Vec<i64> = Vec::new();
+    apk_w32(&mut c, 0x02014b50);
+    apk_w16(&mut c, 20);
+    apk_w16(&mut c, version);
+    apk_w16(&mut c, flags);
+    apk_w16(&mut c, method);
+    apk_w16(&mut c, 0);
+    apk_w16(&mut c, 33);
+    apk_w32(&mut c, crc);
+    apk_w32(&mut c, body.len());
+    apk_w32(&mut c, plain.len());
+    apk_w16(&mut c, nb.len());
+    apk_w16(&mut c, 0);
+    apk_w16(&mut c, 0);
+    apk_w16(&mut c, 0);
+    apk_w16(&mut c, 0);
+    apk_w32(&mut c, 0);
+    apk_w32(&mut c, off);
+    apk_append(&mut z.central, &c);
+    apk_append(&mut z.central, &nb);
+    z.names.push(name);
+    z.count = z.count + 1;
+    return true;
+}
+
+/// The archive: entries, central directory, end record (no comment, so
+/// the end record is the last 22 bytes).
+pub fn apk_zip_finish(z: &ApkZip) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    if !z.ok {
+        return out;
+    }
+    apk_append(&mut out, &z.out);
+    val cd_off: i64 = out.len();
+    apk_append(&mut out, &z.central);
+    apk_w32(&mut out, 0x06054b50);
+    apk_w16(&mut out, 0);
+    apk_w16(&mut out, 0);
+    apk_w16(&mut out, z.count);
+    apk_w16(&mut out, z.count);
+    apk_w32(&mut out, z.central.len());
+    apk_w32(&mut out, cd_off);
+    apk_w16(&mut out, 0);
+    return out;
+}
+
+// ─── Keys and the certificate ───────────────────────────────────────────
+
+fn apk_key_fail(msg: str) -> ApkKey {
+    val z: BigInt = bigint_zero();
+    return ApkKey {
+        ok: false, err: msg, kind: 0, rsa: RsaPrivateKey {
+            ok: false, n: z, e: z, d: z, p: z, q: z, dp: z, dq: z, qinv: z, k: 0, bits: 0
+        }, ec_d: Vec::new(), spki: Vec::new()
+    };
+}
+
+/// The DER inside a file: the bytes when they start a SEQUENCE, else the
+/// first PEM block with `label` (or `label2`), else empty.
+fn apk_der_of_file(bytes: &Vec<i64>, label: str, label2: str, found: &mut str) -> Vec<i64> {
+    if bytes.len() > 0 && bytes.get(0) == 0x30 {
+        *found = "DER";
+        var d: Vec<i64> = Vec::new();
+        apk_append(&mut d, bytes);
+        return d;
+    }
+    var copy: Vec<i64> = Vec::new();
+    apk_append(&mut copy, bytes);
+    val text: str = str_from_bytes(copy);
+    val b: PemBlock = pem_decode(text, label);
+    if b.ok {
+        *found = label;
+        return b.der;
+    }
+    if str_len(label2) > 0 {
+        val b2: PemBlock = pem_decode(text, label2);
+        if b2.ok {
+            *found = label2;
+            return b2.der;
+        }
+    }
+    if str_contains(text, "ENCRYPTED") {
+        *found = "ENCRYPTED";
+    }
+    return Vec::new();
+}
+
+fn apk_rsa_key(sk: RsaPrivateKey) -> ApkKey {
+    if !sk.ok {
+        return apk_key_fail("the RSA key does not parse");
+    }
+    if sk.bits < 2048 {
+        return apk_key_fail("the RSA key has " + int_to_str(sk.bits) + " bits; use 2048 or more");
+    }
+    val spki: Vec<i64> = spki_encode(PEM_OID_RSA, "", rsa_public_to_der(rsa_public_of(sk)));
+    return ApkKey { ok: true, err: "", kind: APK_KEY_RSA, rsa: sk, ec_d: Vec::new(), spki: spki };
+}
+
+/// A private key from a PKCS#8 file (DER or PEM), or a PEM PKCS#1 RSA key.
+pub fn apk_load_key(path: str) -> ApkKey {
+    val bytes: Vec<i64> = fs_read_bytes(path);
+    if bytes.len() == 0 {
+        return apk_key_fail("cannot read the key " + path);
+    }
+    var found: str = "";
+    val der: Vec<i64> = apk_der_of_file(&bytes, "PRIVATE KEY", "RSA PRIVATE KEY", &mut found);
+    if der.len() == 0 {
+        if found == "ENCRYPTED" {
+            return apk_key_fail(path + " is encrypted; write it unencrypted: openssl pkcs8 -topk8 -nocrypt -in <key> -out key.pk8");
+        }
+        return apk_key_fail(path + " holds no PKCS#8 private key (DER, or PEM \"PRIVATE KEY\")");
+    }
+    if found == "RSA PRIVATE KEY" {
+        return apk_rsa_key(rsa_private_from_der(der));
+    }
+    val k: Pkcs8Key = pkcs8_parse(der);
+    if !k.ok {
+        return apk_key_fail(path + ": the PKCS#8 structure does not parse");
+    }
+    if str_equal(k.alg, PEM_OID_RSA) {
+        return apk_rsa_key(rsa_private_from_der(k.key));
+    }
+    if str_equal(k.alg, PEM_OID_EC) {
+        if !str_equal(k.params, PEM_OID_P256) {
+            return apk_key_fail(path + ": an EC key on curve " + k.params + "; only P-256 (prime256v1) is supported");
+        }
+        var d: Vec<i64> = Vec::new();
+        var i: i64 = k.secret.len();
+        while i < 32 {
+            d.push(0);
+            i = i + 1;
+        }
+        apk_append(&mut d, &k.secret);
+        val c: EcCurve = ec_p256();
+        val pt: Vec<i64> = ec_public_key(&c, d);
+        if d.len() != 32 || pt.len() == 0 {
+            return apk_key_fail(path + ": the P-256 private scalar is not valid");
+        }
+        return ApkKey { ok: true, err: "", kind: APK_KEY_EC, rsa: apk_key_fail("").rsa, ec_d: d, spki: spki_encode(PEM_OID_EC, PEM_OID_P256, pt) };
+    }
+    return apk_key_fail(path + ": a " + k.alg_name + " key (" + k.alg + "); APK signing here takes RSA or EC P-256");
+}
+
+/// The APK signature algorithm id of a key.
+pub fn apk_alg_id(k: &ApkKey) -> i64 {
+    if k.kind == APK_KEY_EC {
+        return APK_ALG_ECDSA_SHA256;
+    }
+    return APK_ALG_RSA_PKCS1_SHA256;
+}
+
+/// Sign `msg`: PKCS#1 v1.5 / SHA-256 for RSA, DER ECDSA / SHA-256 for
+/// P-256. Empty on failure.
+pub fn apk_sign_bytes(k: &ApkKey, msg: &Vec<i64>) -> Vec<i64> {
+    var m: Vec<i64> = Vec::new();
+    apk_append(&mut m, msg);
+    if k.kind == APK_KEY_EC {
+        val c: EcCurve = ec_p256();
+        val rs: Vec<i64> = ecdsa_sign(&c, k.ec_d, KDF_SHA256, m);
+        if rs.len() != 64 {
+            return Vec::new();
+        }
+        return ecdsa_sig_to_der(rs);
+    }
+    return rsa_pkcs1_sign(k.rsa, KDF_SHA256, m);
+}
+
+/// AlgorithmIdentifier of the certificate signature.
+fn apk_cert_sig_alg(k: &ApkKey) -> Vec<i64> {
+    if k.kind == APK_KEY_EC {
+        return asn1_enc_seq(asn1_enc_oid("1.2.840.10045.4.3.2"));
+    }
+    return asn1_enc_seq(asn1_cat(asn1_enc_oid("1.2.840.113549.1.1.11"), asn1_enc_null()));
+}
+
+/// Name ::= SEQUENCE { SET { SEQUENCE { commonName, UTF8String cn } } }.
+fn apk_cert_name(cn: str) -> Vec<i64> {
+    val atv: Vec<i64> = asn1_enc_seq(asn1_cat(asn1_enc_oid("2.5.4.3"), asn1_enc_utf8(cn)));
+    return asn1_enc_seq(asn1_enc_set(atv));
+}
+
+/// A self-signed X.509 v3 certificate for the key (CN = `cn`), the same
+/// bytes on every run. Empty when signing fails.
+pub fn apk_self_signed_cert(k: &ApkKey, cn: str) -> Vec<i64> {
+    val h: Vec<i64> = kdf_hash(KDF_SHA256, k.spki);
+    var serial: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < 8 {
+        serial.push(h.get(i) & 255);
+        i = i + 1;
+    }
+    serial.set(0, (serial.get(0) & 0x7F) | 0x01);
+    val alg: Vec<i64> = apk_cert_sig_alg(k);
+    val name: Vec<i64> = apk_cert_name(cn);
+    val validity: Vec<i64> = asn1_enc_seq(asn1_cat(asn1_enc_time(asn1_unix_time(2025, 1, 1, 0, 0, 0)), asn1_enc_time(asn1_unix_time(2075, 1, 1, 0, 0, 0))));
+    var tbs_in: Vec<i64> = asn1_enc_explicit(0, asn1_enc_int(2));
+    tbs_in = asn1_cat(tbs_in, asn1_enc_uint(serial));
+    tbs_in = asn1_cat(tbs_in, alg);
+    tbs_in = asn1_cat(tbs_in, name);
+    tbs_in = asn1_cat(tbs_in, validity);
+    tbs_in = asn1_cat(tbs_in, name);
+    tbs_in = asn1_cat(tbs_in, k.spki);
+    val tbs: Vec<i64> = asn1_enc_seq(tbs_in);
+    val sig: Vec<i64> = apk_sign_bytes(k, &tbs);
+    if sig.len() == 0 {
+        return Vec::new();
+    }
+    return asn1_enc_seq(asn1_cat(asn1_cat(tbs, alg), asn1_enc_bits(sig, 0)));
+}
+
+/// A certificate from a file (DER, or PEM "CERTIFICATE").
+pub fn apk_load_cert(path: str) -> Vec<i64> {
+    val bytes: Vec<i64> = fs_read_bytes(path);
+    var found: str = "";
+    return apk_der_of_file(&bytes, "CERTIFICATE", "", &mut found);
+}
+
+/// The SubjectPublicKeyInfo of a certificate, as its bytes; empty when
+/// the certificate does not parse.
+pub fn apk_cert_spki(cert: &Vec<i64>) -> Vec<i64> {
+    val c: Asn1Tlv = asn1_read_der(cert, 0, cert.len());
+    if !asn1_is(c, ASN1_SEQUENCE) {
+        return Vec::new();
+    }
+    val parts: Vec<Asn1Tlv> = asn1_children(cert, c);
+    if parts.len() != 3 || !asn1_is(parts.get(0), ASN1_SEQUENCE) {
+        return Vec::new();
+    }
+    val tbs: Vec<Asn1Tlv> = asn1_children(cert, parts.get(0));
+    var at: i64 = 5;
+    if tbs.len() > 0 && asn1_is_ctx(tbs.get(0), 0) {
+        at = 6;
+    }
+    if tbs.len() <= at || !asn1_is(tbs.get(at), ASN1_SEQUENCE) {
+        return Vec::new();
+    }
+    return asn1_raw(cert, tbs.get(at));
+}
+
+// ─── APK Signature Scheme v2 / v3 ───────────────────────────────────────
+
+/// Chunk digests of b[from, to): SHA-256(0xa5 || u32 len || chunk) for
+/// each 1 MiB chunk, appended to `out`; the number of chunks.
+fn apk_chunk_digests(b: &Vec<i64>, from: i64, to: i64, out: &mut Vec<i64>) -> i64 {
+    var n: i64 = 0;
+    var at: i64 = from;
+    while at < to {
+        var end: i64 = at + APK_CHUNK;
+        if end > to {
+            end = to;
+        }
+        var m: Vec<i64> = Vec::new();
+        m.push(0xa5);
+        apk_w32(&mut m, end - at);
+        apk_append_range(&mut m, b, at, end);
+        val d: Vec<i64> = kdf_hash(KDF_SHA256, m);
+        apk_append(out, &d);
+        n = n + 1;
+        at = end;
+    }
+    return n;
+}
+
+/// The v2/v3 content digest of an unsigned zip (whose end record is its
+/// last 22 bytes): the entries, the central directory, the end record.
+pub fn apk_content_digest(zip: &Vec<i64>) -> Vec<i64> {
+    val eocd: i64 = zip.len() - 22;
+    val cd_off: i64 = apk_rd32(zip, eocd + 16);
+    var ds: Vec<i64> = Vec::new();
+    var n: i64 = apk_chunk_digests(zip, 0, cd_off, &mut ds);
+    n = n + apk_chunk_digests(zip, cd_off, eocd, &mut ds);
+    n = n + apk_chunk_digests(zip, eocd, zip.len(), &mut ds);
+    var top: Vec<i64> = Vec::new();
+    top.push(0x5a);
+    apk_w32(&mut top, n);
+    apk_append(&mut top, &ds);
+    return kdf_hash(KDF_SHA256, top);
+}
+
+/// lp(lp(u32 alg || lp(bytes))): the one-element digest or signature
+/// sequence.
+fn apk_alg_seq(alg: i64, bytes: &Vec<i64>) -> Vec<i64> {
+    var e: Vec<i64> = Vec::new();
+    apk_w32(&mut e, alg);
+    val inner: Vec<i64> = apk_lp(bytes);
+    apk_append(&mut e, &inner);
+    val one: Vec<i64> = apk_lp(&e);
+    return apk_lp(&one);
+}
+
+/// One signer: lp(signed data) [min max] lp(signatures) lp(public key),
+/// inside the sequence of signers. `v3` adds the SDK range.
+fn apk_signer_block(k: &ApkKey, cert: &Vec<i64>, digest: &Vec<i64>, v3: bool, strip_protect: bool) -> Vec<i64> {
+    val alg: i64 = apk_alg_id(k);
+    var sd: Vec<i64> = apk_alg_seq(alg, digest);
+    val c1: Vec<i64> = apk_lp(cert);
+    val certs: Vec<i64> = apk_lp(&c1);
+    apk_append(&mut sd, &certs);
+    if v3 {
+        apk_w32(&mut sd, APK_V3_MIN_SDK);
+        apk_w32(&mut sd, APK_V3_MAX_SDK);
+    }
+    var attrs: Vec<i64> = Vec::new();
+    if strip_protect {
+        var at: Vec<i64> = Vec::new();
+        apk_w32(&mut at, APK_STRIP_PROTECTION);
+        apk_w32(&mut at, 3);
+        attrs = apk_lp(&at);
+    }
+    val attr_seq: Vec<i64> = apk_lp(&attrs);
+    apk_append(&mut sd, &attr_seq);
+    val sig: Vec<i64> = apk_sign_bytes(k, &sd);
+    if sig.len() == 0 {
+        return Vec::new();
+    }
+    var signer: Vec<i64> = apk_lp(&sd);
+    if v3 {
+        apk_w32(&mut signer, APK_V3_MIN_SDK);
+        apk_w32(&mut signer, APK_V3_MAX_SDK);
+    }
+    val sigs: Vec<i64> = apk_alg_seq(alg, &sig);
+    apk_append(&mut signer, &sigs);
+    val pk: Vec<i64> = apk_lp(&k.spki);
+    apk_append(&mut signer, &pk);
+    val one: Vec<i64> = apk_lp(&signer);
+    return apk_lp(&one);
+}
+
+fn apk_block_pair(out: &mut Vec<i64>, id: i64, value: &Vec<i64>) {
+    apk_w64(out, 4 + value.len());
+    apk_w32(out, id);
+    apk_append(out, value);
+}
+
+/// The APK Signing Block: u64 size, the (id, value) pairs, u64 size, the
+/// magic "APK Sig Block 42". Empty when a signature fails.
+pub fn apk_signing_block(k: &ApkKey, cert: &Vec<i64>, digest: &Vec<i64>, v3: bool) -> Vec<i64> {
+    val v2v: Vec<i64> = apk_signer_block(k, cert, digest, false, v3);
+    if v2v.len() == 0 {
+        return Vec::new();
+    }
+    var pairs: Vec<i64> = Vec::new();
+    apk_block_pair(&mut pairs, APK_SIG_V2, &v2v);
+    if v3 {
+        val v3v: Vec<i64> = apk_signer_block(k, cert, digest, true, false);
+        if v3v.len() == 0 {
+            return Vec::new();
+        }
+        apk_block_pair(&mut pairs, APK_SIG_V3, &v3v);
+    }
+    val size: i64 = pairs.len() + 8 + 16;
+    var out: Vec<i64> = Vec::new();
+    apk_w64(&mut out, size);
+    apk_append(&mut out, &pairs);
+    apk_w64(&mut out, size);
+    val magic: Vec<i64> = str_bytes("APK Sig Block 42");
+    apk_append(&mut out, &magic);
+    return out;
+}
+
+/// The signed APK: the block between the entries and the central
+/// directory, the end record's directory offset moved past it.
+pub fn apk_insert_block(zip: &Vec<i64>, block: &Vec<i64>) -> Vec<i64> {
+    val eocd: i64 = zip.len() - 22;
+    val cd_off: i64 = apk_rd32(zip, eocd + 16);
+    var out: Vec<i64> = Vec::new();
+    apk_append_range(&mut out, zip, 0, cd_off);
+    apk_append(&mut out, block);
+    apk_append_range(&mut out, zip, cd_off, eocd);
+    var end: Vec<i64> = Vec::new();
+    apk_append_range(&mut end, zip, eocd, zip.len());
+    val moved: i64 = cd_off + block.len();
+    end.set(16, moved & 255);
+    end.set(17, (moved >> 8) & 255);
+    end.set(18, (moved >> 16) & 255);
+    end.set(19, (moved >> 24) & 255);
+    apk_append(&mut out, &end);
+    return out;
+}
+
+// ─── The APK ────────────────────────────────────────────────────────────
+
+fn apk_fail(msg: str) -> i64 {
+    io_eprintln("apk: " + msg);
+    return 1;
+}
+
+fn apk_warn(msg: str) {
+    io_eprintln("apk: warning: " + msg);
+}
+
+/// Add every library: lib/<abi>/lib<name>.so, stored, page aligned. The
+/// first takes --lib-name. "" or the reason it failed.
+fn apk_add_libs(z: &mut ApkZip, o: &ApkOpts) -> str {
+    var i: i64 = 0;
+    while i < o.libs.len() {
+        val path: str = o.libs.get(i);
+        val bytes: Vec<i64> = fs_read_bytes(path);
+        if bytes.len() == 0 {
+            return "cannot read the library " + path;
+        }
+        val e: ApkElf = apk_elf_info(&bytes);
+        var abi: str = o.abi;
+        if e.elf && str_len(e.abi) == 0 {
+            return path + ": an ELF file for a machine Android has no ABI for";
+        }
+        if str_len(abi) == 0 {
+            abi = e.abi;
+        }
+        if str_len(abi) == 0 {
+            return path + " is not an ELF file; give its ABI with --abi";
+        }
+        if e.elf && abi != e.abi {
+            return path + " is " + e.abi + ", not the --abi " + abi;
+        }
+        if e.elf && !e.is_dyn {
+            apk_warn(path + " is not a shared object (ET_DYN): NativeActivity dlopen()s lib" + o.lib_name + ".so (fid build --shared is XT69)");
+        }
+        val is64: bool = abi == "arm64-v8a" || abi == "x86_64" || abi == "riscv64";
+        if e.elf && is64 && e.min_align > 0 && e.min_align < 16384 {
+            apk_warn(path + ": PT_LOAD segments aligned to " + int_to_str(e.min_align) + " bytes; a device with 16 KiB pages (Android 15+) refuses it, and Google Play wants 16384 for targetSdk 35+");
+        }
+        var name: str = o.lib_name;
+        if i > 0 {
+            name = apk_lib_name_of(path);
+            if !apk_lib_name_ok(name) {
+                return path + ": library name " + name + " has characters a library name cannot";
+            }
+        }
+        if !apk_zip_add(z, "lib/" + abi + "/lib" + name + ".so", &bytes, false, o.page_align * 1024) {
+            return z.err;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// Every file under the assets directory as assets/<relative path>.
+fn apk_add_assets(z: &mut ApkZip, o: &ApkOpts) -> str {
+    if str_len(o.assets) == 0 {
+        return "";
+    }
+    if !fs_is_dir(o.assets) {
+        return "--assets " + o.assets + " is not a directory";
+    }
+    var files: Vec<str> = fs_walk_files(o.assets);
+    // a stable order: sort the paths
+    var i: i64 = 1;
+    while i < files.len() {
+        var j: i64 = i;
+        while j > 0 && str_compare(files.get(j - 1), files.get(j)) > 0 {
+            val t: str = files.get(j);
+            files.set(j, files.get(j - 1));
+            files.set(j - 1, t);
+            j = j - 1;
+        }
+        i = i + 1;
+    }
+    val root: i64 = str_len(o.assets);
+    i = 0;
+    while i < files.len() {
+        val p: str = files.get(i);
+        var rel: str = str_replace(str_slice(p, root, str_len(p)), "\\", "/");
+        while str_starts_with(rel, "/") {
+            rel = str_slice(rel, 1, str_len(rel));
+        }
+        val data: Vec<i64> = fs_read_bytes(p);
+        if !apk_zip_add(z, "assets/" + rel, &data, !o.store_assets, 4) {
+            return z.err;
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn apk_run(o: ApkOpts) -> i64 {
+    if o.min_sdk < 24 && o.sign {
+        apk_warn("--min-sdk " + int_to_str(o.min_sdk) + ": there is no v1 (JAR) signature, so Android 6 (API 23) and below cannot install this APK");
+    }
+    var key: ApkKey = apk_key_fail("");
+    var cert: Vec<i64> = Vec::new();
+    if o.sign {
+        key = apk_load_key(o.key);
+        if !key.ok {
+            return apk_fail(key.err);
+        }
+        if str_len(o.cert) > 0 {
+            cert = apk_load_cert(o.cert);
+            if cert.len() == 0 {
+                return apk_fail("cannot read a certificate from " + o.cert);
+            }
+            val cs: Vec<i64> = apk_cert_spki(&cert);
+            if cs.len() == 0 {
+                return apk_fail(o.cert + ": the certificate does not parse");
+            }
+            if asn1_bytes_cmp(&cs, &key.spki) != 0 {
+                return apk_fail(o.cert + " is not the certificate of the key " + o.key);
+            }
+        } else {
+            cert = apk_self_signed_cert(&key, o.package);
+            if cert.len() == 0 {
+                return apk_fail("signing the certificate failed");
+            }
+        }
+    }
+    var z: ApkZip = apk_zip_new();
+    val manifest: Vec<i64> = apk_manifest(&o);
+    apk_zip_add(&mut z, "AndroidManifest.xml", &manifest, true, 4);
+    val le: str = apk_add_libs(&mut z, &o);
+    if str_len(le) > 0 {
+        return apk_fail(le);
+    }
+    val ae: str = apk_add_assets(&mut z, &o);
+    if str_len(ae) > 0 {
+        return apk_fail(ae);
+    }
+    var zip: Vec<i64> = apk_zip_finish(&z);
+    if zip.len() == 0 {
+        return apk_fail(z.err);
+    }
+    var how: str = "unsigned";
+    if o.sign {
+        val digest: Vec<i64> = apk_content_digest(&zip);
+        val block: Vec<i64> = apk_signing_block(&key, &cert, &digest, o.v3);
+        if block.len() == 0 {
+            return apk_fail("signing failed");
+        }
+        zip = apk_insert_block(&zip, &block);
+        how = "signed v2";
+        if o.v3 {
+            how = how + "+v3";
+        }
+        if key.kind == APK_KEY_EC {
+            how = how + ", ECDSA P-256";
+        } else {
+            how = how + ", RSA-" + int_to_str(key.rsa.bits);
+        }
+    }
+    if !fs_write_bytes(o.out, zip) {
+        return apk_fail("cannot write " + o.out);
+    }
+    println("wrote " + o.out + " (" + int_to_str(zip.len()) + " bytes, " + int_to_str(z.count) + " entries, " + how + "): " + o.package + ", lib" + o.lib_name + ".so, minSdk " + int_to_str(o.min_sdk) + ", targetSdk " + int_to_str(o.target_sdk));
+    return 0;
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    if av.len() < 2 || av.get(1) == "--help" || av.get(1) == "-h" {
+        print(apk_usage());
+        if av.len() < 2 {
+            return 2;
+        }
+        return 0;
+    }
+    val o: ApkOpts = apk_parse_args(av);
+    if str_len(o.err) > 0 {
+        io_eprintln("apk: " + o.err);
+        io_eprint(apk_usage());
+        return 2;
+    }
+    return apk_run(o);
+}

@@ -1,0 +1,136 @@
+// tests/ml/test_conv.fd — aiml-roadmap AI22.
+//
+// stdlib/conv.fd against tests/ml/oracle/conv.json (gen_conv.py, torch on
+// the CPU in float64): conv2d by im2col + GEMM and by the direct tiled
+// loop, conv1d both ways, conv_transpose2d, max_pool2d and avg_pool2d, each
+// in NCHW and NHWC, over stride, padding, dilation, groups, depthwise and
+// bias; every output value within 1e-5 (the file's tolerance). One report
+// case per oracle case and method; a mismatch names its first bad index.
+// Prints `PASS conv <n> cases`.
+
+use ml_oracle;
+use json;
+use conv;
+
+fn hexs(d: &JsonDoc, node: i64) -> Vec<f64> {
+    val bits: Vec<i64> = mlo_bits_list(d, node);
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < bits.len() {
+        out.push(p_f64_from_bits(bits.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// One case: every value of `got` within `t` of `want`.
+fn check_all(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<f64>, t: &MlTol) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + " length", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        if !mlo_f64_ok(got.get(i), want.get(i), t) {
+            mlo_bad(r, id + "[" + int_to_str(i) + "]", mlo_show(got.get(i)), mlo_show(want.get(i)));
+            return;
+        }
+        i = i + 1;
+    }
+    mlo_ok(r);
+}
+
+fn run_conv2d(r: &mut MlReport, id: str, sh: &Vec<i64>, layout: i64, has_bias: bool, x: &Vec<f64>, w: &Vec<f64>, b: &Vec<f64>, y: &Vec<f64>, t: &MlTol) {
+    val s: CvConv = cv_conv(sh.get(0), sh.get(1), sh.get(2), sh.get(3), sh.get(4), sh.get(5), sh.get(6), sh.get(7), sh.get(8), sh.get(9), sh.get(10), sh.get(11), sh.get(12), sh.get(13));
+    val g1: Vec<f64> = cv_conv2d_im2col(x, w, b, has_bias, &s, layout);
+    check_all(r, id + " im2col", &g1, y, t);
+    val g2: Vec<f64> = cv_conv2d_direct(x, w, b, has_bias, &s, layout);
+    check_all(r, id + " direct", &g2, y, t);
+}
+
+fn run_conv1d(r: &mut MlReport, id: str, sh: &Vec<i64>, layout: i64, has_bias: bool, x: &Vec<f64>, w: &Vec<f64>, b: &Vec<f64>, y: &Vec<f64>, t: &MlTol) {
+    val g1: Vec<f64> = cv_conv1d(x, w, b, has_bias, sh.get(0), sh.get(1), sh.get(2), sh.get(3), sh.get(4), sh.get(5), sh.get(6), sh.get(7), sh.get(8), layout, false);
+    check_all(r, id + " im2col", &g1, y, t);
+    val g2: Vec<f64> = cv_conv1d(x, w, b, has_bias, sh.get(0), sh.get(1), sh.get(2), sh.get(3), sh.get(4), sh.get(5), sh.get(6), sh.get(7), sh.get(8), layout, true);
+    check_all(r, id + " direct", &g2, y, t);
+}
+
+fn run_convt(r: &mut MlReport, id: str, sh: &Vec<i64>, layout: i64, has_bias: bool, x: &Vec<f64>, w: &Vec<f64>, b: &Vec<f64>, y: &Vec<f64>, t: &MlTol) {
+    val s: CvConv = cv_conv_t(sh.get(0), sh.get(1), sh.get(2), sh.get(3), sh.get(4), sh.get(5), sh.get(6), sh.get(7), sh.get(8), sh.get(9), sh.get(10), sh.get(11), sh.get(12), sh.get(13), sh.get(14), sh.get(15));
+    val g: Vec<f64> = cv_conv_transpose2d(x, w, b, has_bias, &s, layout);
+    check_all(r, id, &g, y, t);
+}
+
+fn run_maxpool(r: &mut MlReport, id: str, sh: &Vec<i64>, layout: i64, x: &Vec<f64>, y: &Vec<f64>, t: &MlTol) {
+    val p: CvPool = cv_pool_dil(sh.get(0), sh.get(1), sh.get(2), sh.get(3), sh.get(4), sh.get(5), sh.get(6), sh.get(7), sh.get(8), sh.get(9), sh.get(10), sh.get(11));
+    val g: Vec<f64> = cv_max_pool2d(x, &p, layout);
+    check_all(r, id, &g, y, t);
+}
+
+fn run_avgpool(r: &mut MlReport, id: str, sh: &Vec<i64>, layout: i64, x: &Vec<f64>, y: &Vec<f64>, t: &MlTol) {
+    val p: CvPool = cv_pool(sh.get(0), sh.get(1), sh.get(2), sh.get(3), sh.get(4), sh.get(5), sh.get(6), sh.get(7), sh.get(8), sh.get(9));
+    val g: Vec<f64> = cv_avg_pool2d(x, &p, layout, sh.get(10) != 0);
+    check_all(r, id, &g, y, t);
+}
+
+// The layout conversions undo each other, and NHWC conv2d is NCHW conv2d
+// with its input and output converted.
+fn check_layouts(r: &mut MlReport) {
+    var x: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 2 * 3 * 4 * 5 {
+        x.push((i * 7 % 11) as f64 - 5.0);
+        i = i + 1;
+    }
+    val a: Vec<f64> = cv_nchw_to_nhwc(&x, 2, 3, 4, 5);
+    val back: Vec<f64> = cv_nhwc_to_nchw(&a, 2, 3, 4, 5);
+    check_all(r, "layout roundtrip", &back, &x, &mlo_tol_exact());
+    var w: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 2 * 3 * 3 * 3 {
+        w.push((i % 5) as f64 * 0.25 - 0.5);
+        i = i + 1;
+    }
+    val none: Vec<f64> = Vec::new();
+    val s: CvConv = cv_conv(2, 3, 4, 5, 2, 3, 3, 1, 1, 1, 1, 1, 1, 1);
+    val y1: Vec<f64> = cv_conv2d(&x, &w, &none, false, &s, CV_NCHW);
+    val y2: Vec<f64> = cv_conv2d(&a, &w, &none, false, &s, CV_NHWC);
+    val y2c: Vec<f64> = cv_nhwc_to_nchw(&y2, 2, 2, cv_out_h(&s), cv_out_w(&s));
+    check_all(r, "layout conv2d nhwc == nchw", &y2c, &y1, &mlo_tol_exact());
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("conv");
+    val d: JsonDoc = mlo_open(&mut r, "conv");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var k: i64 = 0;
+    while k < cases.len() {
+        val c: i64 = cases.get(k);
+        val id: str = mlo_id(&d, c);
+        val op: str = mlo_str_of(&d, mlo_field(&d, c, "op"));
+        val layout: i64 = mlo_int_of(&d, mlo_field(&d, c, "layout"));
+        val sh: Vec<i64> = mlo_int_list(&d, mlo_field(&d, c, "shape"));
+        val has_bias: bool = mlo_int_of(&d, mlo_field(&d, c, "has_bias")) != 0;
+        val x: Vec<f64> = hexs(&d, mlo_field(&d, c, "x"));
+        val w: Vec<f64> = hexs(&d, mlo_field(&d, c, "w"));
+        val b: Vec<f64> = hexs(&d, mlo_field(&d, c, "b"));
+        val y: Vec<f64> = hexs(&d, mlo_field(&d, c, "y"));
+        val t: MlTol = mlo_tol(&d, c);
+        if str_equal(op, "conv2d") {
+            run_conv2d(&mut r, id, &sh, layout, has_bias, &x, &w, &b, &y, &t);
+        } else if str_equal(op, "conv1d") {
+            run_conv1d(&mut r, id, &sh, layout, has_bias, &x, &w, &b, &y, &t);
+        } else if str_equal(op, "convt2d") {
+            run_convt(&mut r, id, &sh, layout, has_bias, &x, &w, &b, &y, &t);
+        } else if str_equal(op, "maxpool") {
+            run_maxpool(&mut r, id, &sh, layout, &x, &y, &t);
+        } else if str_equal(op, "avgpool") {
+            run_avgpool(&mut r, id, &sh, layout, &x, &y, &t);
+        } else {
+            mlo_bad(&mut r, id, op, "a known op");
+        }
+        k = k + 1;
+    }
+    check_layouts(&mut r);
+    return mlo_finish(&r);
+}

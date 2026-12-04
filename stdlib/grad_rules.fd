@@ -1,0 +1,1441 @@
+// Gradient rules (vector-Jacobian products) for the operation set of
+// aiml-roadmap AI66.
+//
+// Each operation <op> has a forward function `gr_<op>_fwd` and a backward
+// function `gr_<op>_vjp`. The backward function takes what the forward one
+// took (or the part of it the gradient needs) and the gradient `g` of a
+// scalar loss with respect to the forward output, and returns the gradient
+// of that loss with respect to each differentiable input: the
+// vector-Jacobian product torch.autograd computes. An operation with two or
+// three differentiable inputs returns a GrGrad2 or GrGrad3 whose fields
+// a, b, c follow the order of the forward function's arguments.
+//
+// Everything works on flat Vec<f64> in row-major (C) order with the shapes
+// given explicitly as Vec<i64>. Integer inputs (indices, targets) get no
+// gradient. The definitions are PyTorch's (torch.nn.functional and the
+// tensor methods of the same names); docs/ml/gradient-rules.md has the
+// table of the rules and tests/ml/test_grad_rules.fd checks every rule
+// against central finite differences and against torch.autograd.
+//
+// conv2d and pooling run on the NCHW layout and reuse stdlib/conv.fd's
+// forward functions and shapes (CvConv, CvPool). Batch norm is the
+// training form (the batch's own mean and biased variance; the running
+// statistics are not this module's business).
+
+module grad_rules;
+use math;
+use activations;
+use conv;
+
+/// The gradients of an operation with two differentiable inputs, in the
+/// order of the forward function's arguments.
+pub struct GrGrad2 {
+    pub a: Vec<f64>,
+    pub b: Vec<f64>,
+}
+
+/// The gradients of an operation with three differentiable inputs (conv2d:
+/// input, weight, bias; the norms: input, gamma, beta).
+pub struct GrGrad3 {
+    pub a: Vec<f64>,
+    pub b: Vec<f64>,
+    pub c: Vec<f64>,
+}
+
+// ─── Shapes ─────────────────────────────────────────────────────────────
+
+/// The number of values of a shape (1 for the empty shape).
+pub fn gr_numel(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+/// The row-major strides of a shape, in values.
+pub fn gr_strides(shape: &Vec<i64>) -> Vec<i64> {
+    var st: Vec<i64> = Vec::filled(shape.len(), 1);
+    var k: i64 = shape.len() - 2;
+    while k >= 0 {
+        st.set(k, st.get(k + 1) * shape.get(k + 1));
+        k = k - 1;
+    }
+    return st;
+}
+
+/// The product of the dimensions before `axis`.
+pub fn gr_outer(shape: &Vec<i64>, axis: i64) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < axis {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+/// The product of the dimensions after `axis`.
+pub fn gr_inner(shape: &Vec<i64>, axis: i64) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = axis + 1;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+fn gr_check_axis(shape: &Vec<i64>, axis: i64, what: str) {
+    if axis < 0 || axis >= shape.len() {
+        panic("grad_rules: " + what + ": axis " + int_to_str(axis) + " out of range for rank " + int_to_str(shape.len()));
+    }
+}
+
+fn gr_check_len(v: &Vec<f64>, n: i64, what: str) {
+    if v.len() != n {
+        panic("grad_rules: " + what + " has " + int_to_str(v.len()) + " values, expected " + int_to_str(n));
+    }
+}
+
+// Coordinate k of linear index `lin` under strides `st` and shape `shape`.
+fn gr_coord(lin: i64, st: &Vec<i64>, shape: &Vec<i64>, k: i64) -> i64 {
+    return (lin / st.get(k)) % shape.get(k);
+}
+
+// ─── Elementwise: exp, log, sqrt, tanh, gelu, silu, pow ────────────────
+
+/// exp(x).
+pub fn gr_exp_fwd(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(math_exp(x.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// d exp(x) = exp(x): g * exp(x).
+pub fn gr_exp_vjp(x: &Vec<f64>, g: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(g, x.len(), "exp: g");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(g.get(i) * math_exp(x.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// log(x) (natural).
+pub fn gr_log_fwd(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(math_log(x.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// d log(x) = 1 / x: g / x.
+pub fn gr_log_vjp(x: &Vec<f64>, g: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(g, x.len(), "log: g");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(g.get(i) / x.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// sqrt(x).
+pub fn gr_sqrt_fwd(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(math_sqrt(x.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// d sqrt(x) = 1 / (2 sqrt(x)): g / (2 sqrt(x)).
+pub fn gr_sqrt_vjp(x: &Vec<f64>, g: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(g, x.len(), "sqrt: g");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(g.get(i) / (2.0 * math_sqrt(x.get(i))));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// tanh(x).
+pub fn gr_tanh_fwd(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push(act_tanh1(x.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// d tanh(x) = 1 - tanh(x)^2.
+pub fn gr_tanh_vjp(x: &Vec<f64>, g: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(g, x.len(), "tanh: g");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val t: f64 = act_tanh1(x.get(i));
+        out.push(g.get(i) * (1.0 - t * t));
+        i = i + 1;
+    }
+    return out;
+}
+
+// The standard normal CDF Phi(v) = (1 + erf(v / sqrt 2)) / 2 and density.
+fn gr_phi_cdf(v: f64) -> f64 {
+    return 0.5 * (1.0 + act_erf1(v * 0.7071067811865476));
+}
+
+fn gr_phi_pdf(v: f64) -> f64 {
+    return 0.3989422804014327 * math_exp(0.0 - 0.5 * v * v);
+}
+
+/// GELU, exact form (torch's default): x Phi(x).
+pub fn gr_gelu_fwd(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val v: f64 = x.get(i);
+        out.push(v * gr_phi_cdf(v));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// d gelu(x) = Phi(x) + x phi(x).
+pub fn gr_gelu_vjp(x: &Vec<f64>, g: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(g, x.len(), "gelu: g");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val v: f64 = x.get(i);
+        out.push(g.get(i) * (gr_phi_cdf(v) + v * gr_phi_pdf(v)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// SiLU: x sigmoid(x).
+pub fn gr_silu_fwd(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val v: f64 = x.get(i);
+        out.push(v * act_sigmoid1(v));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// d silu(x) = s (1 + x (1 - s)), s = sigmoid(x).
+pub fn gr_silu_vjp(x: &Vec<f64>, g: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(g, x.len(), "silu: g");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val v: f64 = x.get(i);
+        val s: f64 = act_sigmoid1(v);
+        out.push(g.get(i) * s * (1.0 + v * (1.0 - s)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// a ^ b elementwise, both operands of the same shape (broadcast them first
+/// with gr_broadcast_fwd and reduce their gradients with gr_unbroadcast).
+pub fn gr_pow_fwd(a: &Vec<f64>, b: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(b, a.len(), "pow: b");
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        out.push(math_pow(a.get(i), b.get(i)));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// d a^b / da = b a^(b-1); d a^b / db = a^b ln a (a > 0 for the second;
+/// torch gives 0 there where a == 0 and b >= 0, and so does this).
+pub fn gr_pow_vjp(a: &Vec<f64>, b: &Vec<f64>, g: &Vec<f64>) -> GrGrad2 {
+    gr_check_len(b, a.len(), "pow: b");
+    gr_check_len(g, a.len(), "pow: g");
+    var da: Vec<f64> = Vec::new();
+    var db: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.len() {
+        val av: f64 = a.get(i);
+        val bv: f64 = b.get(i);
+        val gv: f64 = g.get(i);
+        if bv == 0.0 {
+            da.push(0.0);
+        } else {
+            da.push(gv * bv * math_pow(av, bv - 1.0));
+        }
+        if av == 0.0 && bv >= 0.0 {
+            db.push(0.0);
+        } else {
+            db.push(gv * math_pow(av, bv) * math_log(av));
+        }
+        i = i + 1;
+    }
+    return GrGrad2 {
+        a: da, b: db
+    };
+}
+
+// ─── Softmax, sums and means along an axis ─────────────────────────────
+
+/// softmax along `axis` (max subtracted first).
+pub fn gr_softmax_fwd(x: &Vec<f64>, shape: &Vec<i64>, axis: i64) -> Vec<f64> {
+    gr_check_axis(shape, axis, "softmax");
+    gr_check_len(x, gr_numel(shape), "softmax: x");
+    val outer: i64 = gr_outer(shape, axis);
+    val n: i64 = shape.get(axis);
+    val inner: i64 = gr_inner(shape, axis);
+    var y: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var o: i64 = 0;
+    while o < outer {
+        var i: i64 = 0;
+        while i < inner {
+            val base: i64 = o * n * inner + i;
+            var m: f64 = x.get(base);
+            var k: i64 = 1;
+            while k < n {
+                if x.get(base + k * inner) > m {
+                    m = x.get(base + k * inner);
+                }
+                k = k + 1;
+            }
+            var s: f64 = 0.0;
+            k = 0;
+            while k < n {
+                val e: f64 = math_exp(x.get(base + k * inner) - m);
+                y.set(base + k * inner, e);
+                s = s + e;
+                k = k + 1;
+            }
+            k = 0;
+            while k < n {
+                y.set(base + k * inner, y.get(base + k * inner) / s);
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        o = o + 1;
+    }
+    return y;
+}
+
+/// The softmax gradient: dx = y (g - sum_k g_k y_k) along the axis.
+pub fn gr_softmax_vjp(x: &Vec<f64>, shape: &Vec<i64>, axis: i64, g: &Vec<f64>) -> Vec<f64> {
+    gr_check_len(g, x.len(), "softmax: g");
+    val y: Vec<f64> = gr_softmax_fwd(x, shape, axis);
+    val outer: i64 = gr_outer(shape, axis);
+    val n: i64 = shape.get(axis);
+    val inner: i64 = gr_inner(shape, axis);
+    var dx: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var o: i64 = 0;
+    while o < outer {
+        var i: i64 = 0;
+        while i < inner {
+            val base: i64 = o * n * inner + i;
+            var dot: f64 = 0.0;
+            var k: i64 = 0;
+            while k < n {
+                dot = dot + g.get(base + k * inner) * y.get(base + k * inner);
+                k = k + 1;
+            }
+            k = 0;
+            while k < n {
+                val at: i64 = base + k * inner;
+                dx.set(at, y.get(at) * (g.get(at) - dot));
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        o = o + 1;
+    }
+    return dx;
+}
+
+/// The sum along `axis`; the output has the shape with that axis removed.
+pub fn gr_sum_fwd(x: &Vec<f64>, shape: &Vec<i64>, axis: i64) -> Vec<f64> {
+    gr_check_axis(shape, axis, "sum");
+    gr_check_len(x, gr_numel(shape), "sum: x");
+    val outer: i64 = gr_outer(shape, axis);
+    val n: i64 = shape.get(axis);
+    val inner: i64 = gr_inner(shape, axis);
+    var y: Vec<f64> = Vec::filled(outer * inner, 0.0);
+    var o: i64 = 0;
+    while o < outer {
+        var k: i64 = 0;
+        while k < n {
+            var i: i64 = 0;
+            while i < inner {
+                y.set(o * inner + i, y.get(o * inner + i) + x.get((o * n + k) * inner + i));
+                i = i + 1;
+            }
+            k = k + 1;
+        }
+        o = o + 1;
+    }
+    return y;
+}
+
+// g (the reduced shape) copied along `axis`, times `scale`.
+fn gr_spread_axis(g: &Vec<f64>, shape: &Vec<i64>, axis: i64, scale: f64) -> Vec<f64> {
+    gr_check_axis(shape, axis, "sum/mean vjp");
+    val outer: i64 = gr_outer(shape, axis);
+    val n: i64 = shape.get(axis);
+    val inner: i64 = gr_inner(shape, axis);
+    gr_check_len(g, outer * inner, "sum/mean: g");
+    var dx: Vec<f64> = Vec::filled(outer * n * inner, 0.0);
+    var o: i64 = 0;
+    while o < outer {
+        var k: i64 = 0;
+        while k < n {
+            var i: i64 = 0;
+            while i < inner {
+                dx.set((o * n + k) * inner + i, g.get(o * inner + i) * scale);
+                i = i + 1;
+            }
+            k = k + 1;
+        }
+        o = o + 1;
+    }
+    return dx;
+}
+
+/// The sum's gradient: g copied along the summed axis.
+pub fn gr_sum_vjp(g: &Vec<f64>, shape: &Vec<i64>, axis: i64) -> Vec<f64> {
+    return gr_spread_axis(g, shape, axis, 1.0);
+}
+
+/// The mean along `axis`.
+pub fn gr_mean_fwd(x: &Vec<f64>, shape: &Vec<i64>, axis: i64) -> Vec<f64> {
+    var y: Vec<f64> = gr_sum_fwd(x, shape, axis);
+    val n: f64 = shape.get(axis) as f64;
+    var i: i64 = 0;
+    while i < y.len() {
+        y.set(i, y.get(i) / n);
+        i = i + 1;
+    }
+    return y;
+}
+
+/// The mean's gradient: g / n copied along the axis.
+pub fn gr_mean_vjp(g: &Vec<f64>, shape: &Vec<i64>, axis: i64) -> Vec<f64> {
+    gr_check_axis(shape, axis, "mean");
+    return gr_spread_axis(g, shape, axis, 1.0 / (shape.get(axis) as f64));
+}
+
+// ─── Concat, slice, pad ─────────────────────────────────────────────────
+
+/// a and b joined along `axis` (every other dimension equal).
+pub fn gr_concat_fwd(a: &Vec<f64>, a_shape: &Vec<i64>, b: &Vec<f64>, b_shape: &Vec<i64>, axis: i64) -> Vec<f64> {
+    gr_check_axis(a_shape, axis, "concat");
+    if a_shape.len() != b_shape.len() {
+        panic("grad_rules: concat: the operands have different ranks");
+    }
+    gr_check_len(a, gr_numel(a_shape), "concat: a");
+    gr_check_len(b, gr_numel(b_shape), "concat: b");
+    val outer: i64 = gr_outer(a_shape, axis);
+    val ra: i64 = a_shape.get(axis) * gr_inner(a_shape, axis);
+    val rb: i64 = b_shape.get(axis) * gr_inner(b_shape, axis);
+    var y: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < outer {
+        var i: i64 = 0;
+        while i < ra {
+            y.push(a.get(o * ra + i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < rb {
+            y.push(b.get(o * rb + i));
+            i = i + 1;
+        }
+        o = o + 1;
+    }
+    return y;
+}
+
+/// The concat's gradient: g split back into the operands' parts.
+pub fn gr_concat_vjp(g: &Vec<f64>, a_shape: &Vec<i64>, b_shape: &Vec<i64>, axis: i64) -> GrGrad2 {
+    gr_check_axis(a_shape, axis, "concat");
+    val outer: i64 = gr_outer(a_shape, axis);
+    val ra: i64 = a_shape.get(axis) * gr_inner(a_shape, axis);
+    val rb: i64 = b_shape.get(axis) * gr_inner(b_shape, axis);
+    gr_check_len(g, outer * (ra + rb), "concat: g");
+    var da: Vec<f64> = Vec::new();
+    var db: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < outer {
+        val base: i64 = o * (ra + rb);
+        var i: i64 = 0;
+        while i < ra {
+            da.push(g.get(base + i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < rb {
+            db.push(g.get(base + ra + i));
+            i = i + 1;
+        }
+        o = o + 1;
+    }
+    return GrGrad2 {
+        a: da, b: db
+    };
+}
+
+// The input index of output position `o` of a strided slice.
+fn gr_slice_src(o: i64, shape: &Vec<i64>, ist: &Vec<i64>, start: &Vec<i64>, size: &Vec<i64>, ost: &Vec<i64>, step: &Vec<i64>) -> i64 {
+    var at: i64 = 0;
+    var k: i64 = 0;
+    while k < shape.len() {
+        val c: i64 = gr_coord(o, ost, size, k);
+        at = at + (start.get(k) + c * step.get(k)) * ist.get(k);
+        k = k + 1;
+    }
+    return at;
+}
+
+fn gr_slice_check(shape: &Vec<i64>, start: &Vec<i64>, size: &Vec<i64>, step: &Vec<i64>) {
+    if start.len() != shape.len() || size.len() != shape.len() || step.len() != shape.len() {
+        panic("grad_rules: slice: start, size and step need one entry per axis");
+    }
+    var k: i64 = 0;
+    while k < shape.len() {
+        if step.get(k) <= 0 || start.get(k) < 0 || size.get(k) < 0 || (size.get(k) > 0 && start.get(k) + (size.get(k) - 1) * step.get(k) >= shape.get(k)) {
+            panic("grad_rules: slice: axis " + int_to_str(k) + " out of range");
+        }
+        k = k + 1;
+    }
+}
+
+/// x[start : start + size * step : step] on every axis (`size` values per
+/// axis, a positive step).
+pub fn gr_slice_fwd(x: &Vec<f64>, shape: &Vec<i64>, start: &Vec<i64>, size: &Vec<i64>, step: &Vec<i64>) -> Vec<f64> {
+    gr_slice_check(shape, start, size, step);
+    gr_check_len(x, gr_numel(shape), "slice: x");
+    val ist: Vec<i64> = gr_strides(shape);
+    val ost: Vec<i64> = gr_strides(size);
+    val n: i64 = gr_numel(size);
+    var y: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < n {
+        y.push(x.get(gr_slice_src(o, shape, &ist, start, size, &ost, step)));
+        o = o + 1;
+    }
+    return y;
+}
+
+/// The slice's gradient: g put back at the sliced places, zero elsewhere.
+pub fn gr_slice_vjp(g: &Vec<f64>, shape: &Vec<i64>, start: &Vec<i64>, size: &Vec<i64>, step: &Vec<i64>) -> Vec<f64> {
+    gr_slice_check(shape, start, size, step);
+    val n: i64 = gr_numel(size);
+    gr_check_len(g, n, "slice: g");
+    val ist: Vec<i64> = gr_strides(shape);
+    val ost: Vec<i64> = gr_strides(size);
+    var dx: Vec<f64> = Vec::filled(gr_numel(shape), 0.0);
+    var o: i64 = 0;
+    while o < n {
+        val at: i64 = gr_slice_src(o, shape, &ist, start, size, &ost, step);
+        dx.set(at, dx.get(at) + g.get(o));
+        o = o + 1;
+    }
+    return dx;
+}
+
+/// The shape of x padded with before[k] and after[k] values on axis k.
+pub fn gr_pad_shape(shape: &Vec<i64>, before: &Vec<i64>, after: &Vec<i64>) -> Vec<i64> {
+    if before.len() != shape.len() || after.len() != shape.len() {
+        panic("grad_rules: pad: before and after need one entry per axis");
+    }
+    var out: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < shape.len() {
+        if before.get(k) < 0 || after.get(k) < 0 {
+            panic("grad_rules: pad: negative padding");
+        }
+        out.push(shape.get(k) + before.get(k) + after.get(k));
+        k = k + 1;
+    }
+    return out;
+}
+
+// The padded index of input position i.
+fn gr_pad_dst(i: i64, shape: &Vec<i64>, ist: &Vec<i64>, before: &Vec<i64>, ost: &Vec<i64>) -> i64 {
+    var at: i64 = 0;
+    var k: i64 = 0;
+    while k < shape.len() {
+        at = at + (gr_coord(i, ist, shape, k) + before.get(k)) * ost.get(k);
+        k = k + 1;
+    }
+    return at;
+}
+
+/// Constant padding (torch.nn.functional.pad, mode 'constant').
+pub fn gr_pad_fwd(x: &Vec<f64>, shape: &Vec<i64>, before: &Vec<i64>, after: &Vec<i64>, value: f64) -> Vec<f64> {
+    gr_check_len(x, gr_numel(shape), "pad: x");
+    val os: Vec<i64> = gr_pad_shape(shape, before, after);
+    val ist: Vec<i64> = gr_strides(shape);
+    val ost: Vec<i64> = gr_strides(&os);
+    var y: Vec<f64> = Vec::filled(gr_numel(&os), value);
+    var i: i64 = 0;
+    while i < x.len() {
+        y.set(gr_pad_dst(i, shape, &ist, before, &ost), x.get(i));
+        i = i + 1;
+    }
+    return y;
+}
+
+/// The pad's gradient: the part of g over the input (the padding value is
+/// a constant and gets none).
+pub fn gr_pad_vjp(g: &Vec<f64>, shape: &Vec<i64>, before: &Vec<i64>, after: &Vec<i64>) -> Vec<f64> {
+    val os: Vec<i64> = gr_pad_shape(shape, before, after);
+    gr_check_len(g, gr_numel(&os), "pad: g");
+    val ist: Vec<i64> = gr_strides(shape);
+    val ost: Vec<i64> = gr_strides(&os);
+    val n: i64 = gr_numel(shape);
+    var dx: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        dx.push(g.get(gr_pad_dst(i, shape, &ist, before, &ost)));
+        i = i + 1;
+    }
+    return dx;
+}
+
+// ─── Gather and scatter (torch.gather, Tensor.scatter, scatter_add) ─────
+
+// The index into a tensor of shape `shape` of position `p` of the index
+// tensor (shape `ishape`), its coordinate on `axis` replaced by index[p].
+fn gr_index_at(p: i64, ishape: &Vec<i64>, ist: &Vec<i64>, shape: &Vec<i64>, st: &Vec<i64>, axis: i64, index: &Vec<i64>) -> i64 {
+    var at: i64 = 0;
+    var k: i64 = 0;
+    while k < shape.len() {
+        var c: i64 = gr_coord(p, ist, ishape, k);
+        if k == axis {
+            c = index.get(p);
+            if c < 0 || c >= shape.get(k) {
+                panic("grad_rules: gather/scatter: index " + int_to_str(c) + " out of range " + int_to_str(shape.get(k)));
+            }
+        } else if c >= shape.get(k) {
+            panic("grad_rules: gather/scatter: the index tensor is larger than the input on axis " + int_to_str(k));
+        }
+        at = at + c * st.get(k);
+        k = k + 1;
+    }
+    return at;
+}
+
+fn gr_index_check(shape: &Vec<i64>, axis: i64, index: &Vec<i64>, ishape: &Vec<i64>) {
+    gr_check_axis(shape, axis, "gather/scatter");
+    if ishape.len() != shape.len() {
+        panic("grad_rules: gather/scatter: the index has another rank than the input");
+    }
+    if index.len() != gr_numel(ishape) {
+        panic("grad_rules: gather/scatter: the index has " + int_to_str(index.len()) + " values, its shape " + int_to_str(gr_numel(ishape)));
+    }
+}
+
+/// torch.gather(x, axis, index): out[p] = x[p with coordinate `axis` =
+/// index[p]]; the output has the index's shape.
+pub fn gr_gather_fwd(x: &Vec<f64>, shape: &Vec<i64>, axis: i64, index: &Vec<i64>, ishape: &Vec<i64>) -> Vec<f64> {
+    gr_index_check(shape, axis, index, ishape);
+    gr_check_len(x, gr_numel(shape), "gather: x");
+    val st: Vec<i64> = gr_strides(shape);
+    val ist: Vec<i64> = gr_strides(ishape);
+    var y: Vec<f64> = Vec::new();
+    var p: i64 = 0;
+    while p < index.len() {
+        y.push(x.get(gr_index_at(p, ishape, &ist, shape, &st, axis, index)));
+        p = p + 1;
+    }
+    return y;
+}
+
+/// The gather's gradient: g added into the gathered places (a place read
+/// twice gets both).
+pub fn gr_gather_vjp(g: &Vec<f64>, shape: &Vec<i64>, axis: i64, index: &Vec<i64>, ishape: &Vec<i64>) -> Vec<f64> {
+    gr_index_check(shape, axis, index, ishape);
+    gr_check_len(g, index.len(), "gather: g");
+    val st: Vec<i64> = gr_strides(shape);
+    val ist: Vec<i64> = gr_strides(ishape);
+    var dx: Vec<f64> = Vec::filled(gr_numel(shape), 0.0);
+    var p: i64 = 0;
+    while p < index.len() {
+        val at: i64 = gr_index_at(p, ishape, &ist, shape, &st, axis, index);
+        dx.set(at, dx.get(at) + g.get(p));
+        p = p + 1;
+    }
+    return dx;
+}
+
+/// x.scatter(axis, index, src): a copy of x with out[p with coordinate
+/// `axis` = index[p]] = src[p]. src has the index's shape. When two
+/// positions write the same place the last one wins here; torch leaves that
+/// case unspecified, so its gradient is only defined without repeats.
+pub fn gr_scatter_fwd(x: &Vec<f64>, shape: &Vec<i64>, axis: i64, index: &Vec<i64>, ishape: &Vec<i64>, src: &Vec<f64>) -> Vec<f64> {
+    gr_index_check(shape, axis, index, ishape);
+    gr_check_len(x, gr_numel(shape), "scatter: x");
+    gr_check_len(src, index.len(), "scatter: src");
+    val st: Vec<i64> = gr_strides(shape);
+    val ist: Vec<i64> = gr_strides(ishape);
+    var y: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        y.push(x.get(i));
+        i = i + 1;
+    }
+    var p: i64 = 0;
+    while p < index.len() {
+        y.set(gr_index_at(p, ishape, &ist, shape, &st, axis, index), src.get(p));
+        p = p + 1;
+    }
+    return y;
+}
+
+/// The scatter's gradient: for x, g with the overwritten places zeroed; for
+/// src, g read back at the places each value went to.
+pub fn gr_scatter_vjp(g: &Vec<f64>, shape: &Vec<i64>, axis: i64, index: &Vec<i64>, ishape: &Vec<i64>) -> GrGrad2 {
+    gr_index_check(shape, axis, index, ishape);
+    gr_check_len(g, gr_numel(shape), "scatter: g");
+    val st: Vec<i64> = gr_strides(shape);
+    val ist: Vec<i64> = gr_strides(ishape);
+    var dx: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < g.len() {
+        dx.push(g.get(i));
+        i = i + 1;
+    }
+    var dsrc: Vec<f64> = Vec::new();
+    var p: i64 = 0;
+    while p < index.len() {
+        val at: i64 = gr_index_at(p, ishape, &ist, shape, &st, axis, index);
+        dsrc.push(g.get(at));
+        dx.set(at, 0.0);
+        p = p + 1;
+    }
+    return GrGrad2 {
+        a: dx, b: dsrc
+    };
+}
+
+/// x.scatter_add(axis, index, src): a copy of x with src[p] added at
+/// p with coordinate `axis` = index[p] (repeats add up).
+pub fn gr_scatter_add_fwd(x: &Vec<f64>, shape: &Vec<i64>, axis: i64, index: &Vec<i64>, ishape: &Vec<i64>, src: &Vec<f64>) -> Vec<f64> {
+    gr_index_check(shape, axis, index, ishape);
+    gr_check_len(x, gr_numel(shape), "scatter_add: x");
+    gr_check_len(src, index.len(), "scatter_add: src");
+    val st: Vec<i64> = gr_strides(shape);
+    val ist: Vec<i64> = gr_strides(ishape);
+    var y: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        y.push(x.get(i));
+        i = i + 1;
+    }
+    var p: i64 = 0;
+    while p < index.len() {
+        val at: i64 = gr_index_at(p, ishape, &ist, shape, &st, axis, index);
+        y.set(at, y.get(at) + src.get(p));
+        p = p + 1;
+    }
+    return y;
+}
+
+/// The scatter_add's gradient: g for x; for src, g gathered by the index.
+pub fn gr_scatter_add_vjp(g: &Vec<f64>, shape: &Vec<i64>, axis: i64, index: &Vec<i64>, ishape: &Vec<i64>) -> GrGrad2 {
+    gr_check_len(g, gr_numel(shape), "scatter_add: g");
+    var dx: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < g.len() {
+        dx.push(g.get(i));
+        i = i + 1;
+    }
+    return GrGrad2 {
+        a: dx, b: gr_gather_fwd(g, shape, axis, index, ishape)
+    };
+}
+
+// ─── Transpose, reshape, broadcast ──────────────────────────────────────
+
+/// The shape of x.permute(perm): out[k] = shape[perm[k]].
+pub fn gr_permute_shape(shape: &Vec<i64>, perm: &Vec<i64>) -> Vec<i64> {
+    if perm.len() != shape.len() {
+        panic("grad_rules: transpose: the permutation has another rank than the input");
+    }
+    var seen: Vec<i64> = Vec::filled(shape.len(), 0);
+    var out: Vec<i64> = Vec::new();
+    var k: i64 = 0;
+    while k < perm.len() {
+        val p: i64 = perm.get(k);
+        if p < 0 || p >= shape.len() || seen.get(p) != 0 {
+            panic("grad_rules: transpose: not a permutation");
+        }
+        seen.set(p, 1);
+        out.push(shape.get(p));
+        k = k + 1;
+    }
+    return out;
+}
+
+// The input index of output position o of a permutation.
+fn gr_perm_src(o: i64, os: &Vec<i64>, ost: &Vec<i64>, ist: &Vec<i64>, perm: &Vec<i64>) -> i64 {
+    var at: i64 = 0;
+    var k: i64 = 0;
+    while k < os.len() {
+        at = at + gr_coord(o, ost, os, k) * ist.get(perm.get(k));
+        k = k + 1;
+    }
+    return at;
+}
+
+/// x.permute(perm) made contiguous (a transpose of two axes is the
+/// permutation that swaps them).
+pub fn gr_transpose_fwd(x: &Vec<f64>, shape: &Vec<i64>, perm: &Vec<i64>) -> Vec<f64> {
+    gr_check_len(x, gr_numel(shape), "transpose: x");
+    val os: Vec<i64> = gr_permute_shape(shape, perm);
+    val ost: Vec<i64> = gr_strides(&os);
+    val ist: Vec<i64> = gr_strides(shape);
+    var y: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < x.len() {
+        y.push(x.get(gr_perm_src(o, &os, &ost, &ist, perm)));
+        o = o + 1;
+    }
+    return y;
+}
+
+/// The transpose's gradient: g permuted back by the inverse permutation
+/// (`shape` is the input's shape).
+pub fn gr_transpose_vjp(g: &Vec<f64>, shape: &Vec<i64>, perm: &Vec<i64>) -> Vec<f64> {
+    gr_check_len(g, gr_numel(shape), "transpose: g");
+    val os: Vec<i64> = gr_permute_shape(shape, perm);
+    val ost: Vec<i64> = gr_strides(&os);
+    val ist: Vec<i64> = gr_strides(shape);
+    var dx: Vec<f64> = Vec::filled(g.len(), 0.0);
+    var o: i64 = 0;
+    while o < g.len() {
+        dx.set(gr_perm_src(o, &os, &ost, &ist, perm), g.get(o));
+        o = o + 1;
+    }
+    return dx;
+}
+
+/// x.reshape(new_shape): the same values in the same order.
+pub fn gr_reshape_fwd(x: &Vec<f64>, shape: &Vec<i64>, new_shape: &Vec<i64>) -> Vec<f64> {
+    if gr_numel(shape) != gr_numel(new_shape) {
+        panic("grad_rules: reshape: the shapes have different sizes");
+    }
+    gr_check_len(x, gr_numel(shape), "reshape: x");
+    var y: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        y.push(x.get(i));
+        i = i + 1;
+    }
+    return y;
+}
+
+/// The reshape's gradient: g reshaped back (the values unchanged).
+pub fn gr_reshape_vjp(g: &Vec<f64>, shape: &Vec<i64>, new_shape: &Vec<i64>) -> Vec<f64> {
+    return gr_reshape_fwd(g, new_shape, shape);
+}
+
+// The input index of output position o of a broadcast (NumPy's rule: the
+// shapes aligned at the right, a size-1 input axis repeated).
+fn gr_bcast_src(o: i64, shape: &Vec<i64>, ist: &Vec<i64>, os: &Vec<i64>, ost: &Vec<i64>) -> i64 {
+    val off: i64 = os.len() - shape.len();
+    var at: i64 = 0;
+    var k: i64 = 0;
+    while k < shape.len() {
+        if shape.get(k) != 1 {
+            at = at + gr_coord(o, ost, os, k + off) * ist.get(k);
+        }
+        k = k + 1;
+    }
+    return at;
+}
+
+fn gr_bcast_check(shape: &Vec<i64>, out_shape: &Vec<i64>) {
+    val off: i64 = out_shape.len() - shape.len();
+    if off < 0 {
+        panic("grad_rules: broadcast: the input has a higher rank than the output");
+    }
+    var k: i64 = 0;
+    while k < shape.len() {
+        if shape.get(k) != 1 && shape.get(k) != out_shape.get(k + off) {
+            panic("grad_rules: broadcast: axis " + int_to_str(k) + " of size " + int_to_str(shape.get(k)) + " cannot become " + int_to_str(out_shape.get(k + off)));
+        }
+        k = k + 1;
+    }
+}
+
+/// x of shape `shape` broadcast to `out_shape` (torch.broadcast_to /
+/// expand, made contiguous).
+pub fn gr_broadcast_fwd(x: &Vec<f64>, shape: &Vec<i64>, out_shape: &Vec<i64>) -> Vec<f64> {
+    gr_bcast_check(shape, out_shape);
+    gr_check_len(x, gr_numel(shape), "broadcast: x");
+    val ist: Vec<i64> = gr_strides(shape);
+    val ost: Vec<i64> = gr_strides(out_shape);
+    val n: i64 = gr_numel(out_shape);
+    var y: Vec<f64> = Vec::new();
+    var o: i64 = 0;
+    while o < n {
+        y.push(x.get(gr_bcast_src(o, shape, &ist, out_shape, &ost)));
+        o = o + 1;
+    }
+    return y;
+}
+
+/// The gradient of a broadcast operand: g (of `out_shape`) summed back to
+/// the operand's `shape` over the axes the broadcast added or repeated.
+/// Every binary operation that broadcasts its operands ends its backward
+/// pass with this on each operand.
+pub fn gr_unbroadcast(g: &Vec<f64>, out_shape: &Vec<i64>, shape: &Vec<i64>) -> Vec<f64> {
+    gr_bcast_check(shape, out_shape);
+    gr_check_len(g, gr_numel(out_shape), "unbroadcast: g");
+    val ist: Vec<i64> = gr_strides(shape);
+    val ost: Vec<i64> = gr_strides(out_shape);
+    var dx: Vec<f64> = Vec::filled(gr_numel(shape), 0.0);
+    var o: i64 = 0;
+    while o < g.len() {
+        val at: i64 = gr_bcast_src(o, shape, &ist, out_shape, &ost);
+        dx.set(at, dx.get(at) + g.get(o));
+        o = o + 1;
+    }
+    return dx;
+}
+
+/// The broadcast's VJP under the module's naming: gr_unbroadcast.
+pub fn gr_broadcast_vjp(g: &Vec<f64>, shape: &Vec<i64>, out_shape: &Vec<i64>) -> Vec<f64> {
+    return gr_unbroadcast(g, out_shape, shape);
+}
+
+// ─── Layer norm and batch norm ──────────────────────────────────────────
+
+// Normalizes the values of group `grp` (positions at(grp, j) for j in
+// 0..m) into xhat; returns 1 / sqrt(var + eps), the variance biased.
+fn gr_norm_group(x: &Vec<f64>, at: &Vec<i64>, eps: f64, xhat: &mut Vec<f64>) -> f64 {
+    val m: i64 = at.len();
+    var mu: f64 = 0.0;
+    var j: i64 = 0;
+    while j < m {
+        mu = mu + x.get(at.get(j));
+        j = j + 1;
+    }
+    mu = mu / (m as f64);
+    var v: f64 = 0.0;
+    j = 0;
+    while j < m {
+        val d: f64 = x.get(at.get(j)) - mu;
+        v = v + d * d;
+        j = j + 1;
+    }
+    v = v / (m as f64);
+    val rstd: f64 = 1.0 / math_sqrt(v + eps);
+    j = 0;
+    while j < m {
+        xhat.set(at.get(j), (x.get(at.get(j)) - mu) * rstd);
+        j = j + 1;
+    }
+    return rstd;
+}
+
+// The positions of layer-norm row r (d values) or batch-norm channel ch.
+fn gr_ln_row(r: i64, d: i64) -> Vec<i64> {
+    var at: Vec<i64> = Vec::new();
+    var j: i64 = 0;
+    while j < d {
+        at.push(r * d + j);
+        j = j + 1;
+    }
+    return at;
+}
+
+fn gr_bn_channel(ch: i64, n: i64, c: i64, s: i64) -> Vec<i64> {
+    var at: Vec<i64> = Vec::new();
+    var b: i64 = 0;
+    while b < n {
+        var j: i64 = 0;
+        while j < s {
+            at.push((b * c + ch) * s + j);
+            j = j + 1;
+        }
+        b = b + 1;
+    }
+    return at;
+}
+
+// The input gradient of one normalized group, given dxhat = g * gamma:
+// dx = rstd (dxhat - mean(dxhat) - xhat mean(dxhat xhat)).
+fn gr_norm_back(at: &Vec<i64>, xhat: &Vec<f64>, dxhat: &Vec<f64>, rstd: f64, dx: &mut Vec<f64>) {
+    val m: i64 = at.len();
+    var s1: f64 = 0.0;
+    var s2: f64 = 0.0;
+    var j: i64 = 0;
+    while j < m {
+        val p: i64 = at.get(j);
+        s1 = s1 + dxhat.get(p);
+        s2 = s2 + dxhat.get(p) * xhat.get(p);
+        j = j + 1;
+    }
+    s1 = s1 / (m as f64);
+    s2 = s2 / (m as f64);
+    j = 0;
+    while j < m {
+        val p: i64 = at.get(j);
+        dx.set(p, rstd * (dxhat.get(p) - s1 - xhat.get(p) * s2));
+        j = j + 1;
+    }
+}
+
+/// Layer norm over the last axis (torch.nn.functional.layer_norm with
+/// normalized_shape [d]): x is [rows, d], gamma and beta [d].
+pub fn gr_layer_norm_fwd(x: &Vec<f64>, rows: i64, d: i64, gamma: &Vec<f64>, beta: &Vec<f64>, eps: f64) -> Vec<f64> {
+    gr_check_len(x, rows * d, "layer_norm: x");
+    gr_check_len(gamma, d, "layer_norm: gamma");
+    gr_check_len(beta, d, "layer_norm: beta");
+    var xhat: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var r: i64 = 0;
+    while r < rows {
+        val at: Vec<i64> = gr_ln_row(r, d);
+        gr_norm_group(x, &at, eps, &mut xhat);
+        r = r + 1;
+    }
+    var y: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        y.push(xhat.get(i) * gamma.get(i % d) + beta.get(i % d));
+        i = i + 1;
+    }
+    return y;
+}
+
+/// Layer norm's gradients: input, gamma (sum over rows of g xhat), beta
+/// (sum over rows of g).
+pub fn gr_layer_norm_vjp(x: &Vec<f64>, rows: i64, d: i64, gamma: &Vec<f64>, eps: f64, g: &Vec<f64>) -> GrGrad3 {
+    gr_check_len(x, rows * d, "layer_norm: x");
+    gr_check_len(g, rows * d, "layer_norm: g");
+    gr_check_len(gamma, d, "layer_norm: gamma");
+    var xhat: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var dxhat: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var dx: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var dgamma: Vec<f64> = Vec::filled(d, 0.0);
+    var dbeta: Vec<f64> = Vec::filled(d, 0.0);
+    var r: i64 = 0;
+    while r < rows {
+        val at: Vec<i64> = gr_ln_row(r, d);
+        val rstd: f64 = gr_norm_group(x, &at, eps, &mut xhat);
+        var j: i64 = 0;
+        while j < d {
+            val p: i64 = r * d + j;
+            dxhat.set(p, g.get(p) * gamma.get(j));
+            dgamma.set(j, dgamma.get(j) + g.get(p) * xhat.get(p));
+            dbeta.set(j, dbeta.get(j) + g.get(p));
+            j = j + 1;
+        }
+        gr_norm_back(&at, &xhat, &dxhat, rstd, &mut dx);
+        r = r + 1;
+    }
+    return GrGrad3 {
+        a: dx, b: dgamma, c: dbeta
+    };
+}
+
+/// Batch norm, training form (torch.nn.functional.batch_norm with
+/// training=True): x is [n, c, s] (s the product of the spatial axes, 1
+/// for [n, c]), each channel normalized by the batch's mean and biased
+/// variance; gamma and beta [c].
+pub fn gr_batch_norm_fwd(x: &Vec<f64>, n: i64, c: i64, s: i64, gamma: &Vec<f64>, beta: &Vec<f64>, eps: f64) -> Vec<f64> {
+    gr_check_len(x, n * c * s, "batch_norm: x");
+    gr_check_len(gamma, c, "batch_norm: gamma");
+    gr_check_len(beta, c, "batch_norm: beta");
+    var xhat: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var ch: i64 = 0;
+    while ch < c {
+        val at: Vec<i64> = gr_bn_channel(ch, n, c, s);
+        gr_norm_group(x, &at, eps, &mut xhat);
+        ch = ch + 1;
+    }
+    var y: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        val k: i64 = (i / s) % c;
+        y.push(xhat.get(i) * gamma.get(k) + beta.get(k));
+        i = i + 1;
+    }
+    return y;
+}
+
+/// Batch norm's gradients (training form): input, gamma, beta.
+pub fn gr_batch_norm_vjp(x: &Vec<f64>, n: i64, c: i64, s: i64, gamma: &Vec<f64>, eps: f64, g: &Vec<f64>) -> GrGrad3 {
+    gr_check_len(x, n * c * s, "batch_norm: x");
+    gr_check_len(g, n * c * s, "batch_norm: g");
+    gr_check_len(gamma, c, "batch_norm: gamma");
+    var xhat: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var dxhat: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var dx: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var dgamma: Vec<f64> = Vec::filled(c, 0.0);
+    var dbeta: Vec<f64> = Vec::filled(c, 0.0);
+    var ch: i64 = 0;
+    while ch < c {
+        val at: Vec<i64> = gr_bn_channel(ch, n, c, s);
+        val rstd: f64 = gr_norm_group(x, &at, eps, &mut xhat);
+        var j: i64 = 0;
+        while j < at.len() {
+            val p: i64 = at.get(j);
+            dxhat.set(p, g.get(p) * gamma.get(ch));
+            dgamma.set(ch, dgamma.get(ch) + g.get(p) * xhat.get(p));
+            dbeta.set(ch, dbeta.get(ch) + g.get(p));
+            j = j + 1;
+        }
+        gr_norm_back(&at, &xhat, &dxhat, rstd, &mut dx);
+        ch = ch + 1;
+    }
+    return GrGrad3 {
+        a: dx, b: dgamma, c: dbeta
+    };
+}
+
+// ─── Embedding and cross-entropy ────────────────────────────────────────
+
+/// Embedding lookup: table [v, d], out [idx.len(), d], row i = table row
+/// idx[i].
+pub fn gr_embedding_fwd(table: &Vec<f64>, v: i64, d: i64, idx: &Vec<i64>) -> Vec<f64> {
+    gr_check_len(table, v * d, "embedding: table");
+    var y: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < idx.len() {
+        val row: i64 = idx.get(i);
+        if row < 0 || row >= v {
+            panic("grad_rules: embedding: index " + int_to_str(row) + " out of range " + int_to_str(v));
+        }
+        var j: i64 = 0;
+        while j < d {
+            y.push(table.get(row * d + j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return y;
+}
+
+/// The embedding's gradient for the table: g's rows added into the rows
+/// they were read from (a row read twice gets both).
+pub fn gr_embedding_vjp(g: &Vec<f64>, v: i64, d: i64, idx: &Vec<i64>) -> Vec<f64> {
+    gr_check_len(g, idx.len() * d, "embedding: g");
+    var dt: Vec<f64> = Vec::filled(v * d, 0.0);
+    var i: i64 = 0;
+    while i < idx.len() {
+        val row: i64 = idx.get(i);
+        if row < 0 || row >= v {
+            panic("grad_rules: embedding: index " + int_to_str(row) + " out of range " + int_to_str(v));
+        }
+        var j: i64 = 0;
+        while j < d {
+            dt.set(row * d + j, dt.get(row * d + j) + g.get(i * d + j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return dt;
+}
+
+// log sum exp of row r of [n, c].
+fn gr_row_lse(z: &Vec<f64>, r: i64, c: i64) -> f64 {
+    var m: f64 = z.get(r * c);
+    var j: i64 = 1;
+    while j < c {
+        if z.get(r * c + j) > m {
+            m = z.get(r * c + j);
+        }
+        j = j + 1;
+    }
+    var s: f64 = 0.0;
+    j = 0;
+    while j < c {
+        s = s + math_exp(z.get(r * c + j) - m);
+        j = j + 1;
+    }
+    return m + math_log(s);
+}
+
+fn gr_check_targets(targets: &Vec<i64>, n: i64, c: i64) {
+    if targets.len() != n {
+        panic("grad_rules: cross_entropy: " + int_to_str(targets.len()) + " targets for " + int_to_str(n) + " rows");
+    }
+    var r: i64 = 0;
+    while r < n {
+        if targets.get(r) < 0 || targets.get(r) >= c {
+            panic("grad_rules: cross_entropy: target " + int_to_str(targets.get(r)) + " out of range " + int_to_str(c));
+        }
+        r = r + 1;
+    }
+}
+
+/// Cross-entropy from logits [n, c] with class targets, the mean over the
+/// rows (torch.nn.functional.cross_entropy, reduction 'mean'):
+/// (1/n) sum_r (logsumexp(z_r) - z_r[t_r]).
+pub fn gr_cross_entropy_fwd(logits: &Vec<f64>, n: i64, c: i64, targets: &Vec<i64>) -> f64 {
+    gr_check_len(logits, n * c, "cross_entropy: logits");
+    gr_check_targets(targets, n, c);
+    var s: f64 = 0.0;
+    var r: i64 = 0;
+    while r < n {
+        s = s + gr_row_lse(logits, r, c) - logits.get(r * c + targets.get(r));
+        r = r + 1;
+    }
+    return s / (n as f64);
+}
+
+/// The cross-entropy's gradient for the logits, g the gradient of the
+/// (scalar) loss: g / n (softmax(z_r) - onehot(t_r)).
+pub fn gr_cross_entropy_vjp(logits: &Vec<f64>, n: i64, c: i64, targets: &Vec<i64>, g: f64) -> Vec<f64> {
+    gr_check_len(logits, n * c, "cross_entropy: logits");
+    gr_check_targets(targets, n, c);
+    val scale: f64 = g / (n as f64);
+    var dz: Vec<f64> = Vec::new();
+    var r: i64 = 0;
+    while r < n {
+        val lse: f64 = gr_row_lse(logits, r, c);
+        var j: i64 = 0;
+        while j < c {
+            var p: f64 = math_exp(logits.get(r * c + j) - lse);
+            if j == targets.get(r) {
+                p = p - 1.0;
+            }
+            dz.push(scale * p);
+            j = j + 1;
+        }
+        r = r + 1;
+    }
+    return dz;
+}
+
+// ─── conv2d and pooling (NCHW; forwards from stdlib/conv.fd) ────────────
+
+/// conv2d, NCHW (stdlib/conv.fd cv_conv2d): x [n, c, h, w], weight
+/// [co, c / groups, kh, kw], bias [co] when has_bias.
+pub fn gr_conv2d_fwd(x: &Vec<f64>, wt: &Vec<f64>, bias: &Vec<f64>, has_bias: bool, s: &CvConv) -> Vec<f64> {
+    return cv_conv2d(x, wt, bias, has_bias, s, CV_NCHW);
+}
+
+/// conv2d's gradients: input (the transposed convolution of g), weight
+/// (the correlation of g with the input) and bias (g summed over batch and
+/// positions; empty when has_bias is false). Stride, padding, dilation and
+/// groups as in the forward.
+pub fn gr_conv2d_vjp(x: &Vec<f64>, wt: &Vec<f64>, has_bias: bool, s: &CvConv, g: &Vec<f64>) -> GrGrad3 {
+    val oh: i64 = cv_out_h(s);
+    val ow: i64 = cv_out_w(s);
+    gr_check_len(x, s.n * s.c * s.h * s.w, "conv2d: x");
+    val cg: i64 = s.c / s.groups;
+    val cog: i64 = s.co / s.groups;
+    gr_check_len(wt, s.co * cg * s.kh * s.kw, "conv2d: weight");
+    gr_check_len(g, s.n * s.co * oh * ow, "conv2d: g");
+    var dx: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var dw: Vec<f64> = Vec::filled(wt.len(), 0.0);
+    var db: Vec<f64> = Vec::new();
+    if has_bias {
+        db = Vec::filled(s.co, 0.0);
+    }
+    var b: i64 = 0;
+    while b < s.n {
+        var oc: i64 = 0;
+        while oc < s.co {
+            val c0: i64 = (oc / cog) * cg;
+            var oy: i64 = 0;
+            while oy < oh {
+                var ox: i64 = 0;
+                while ox < ow {
+                    val gv: f64 = g.get(((b * s.co + oc) * oh + oy) * ow + ox);
+                    if has_bias {
+                        db.set(oc, db.get(oc) + gv);
+                    }
+                    gr_conv_point(x, wt, s, b, oc, c0, oy, ox, gv, &mut dx, &mut dw);
+                    ox = ox + 1;
+                }
+                oy = oy + 1;
+            }
+            oc = oc + 1;
+        }
+        b = b + 1;
+    }
+    return GrGrad3 {
+        a: dx, b: dw, c: db
+    };
+}
+
+// One output position's share of the input and weight gradients.
+fn gr_conv_point(x: &Vec<f64>, wt: &Vec<f64>, s: &CvConv, b: i64, oc: i64, c0: i64, oy: i64, ox: i64, gv: f64, dx: &mut Vec<f64>, dw: &mut Vec<f64>) {
+    val cg: i64 = s.c / s.groups;
+    var icl: i64 = 0;
+    while icl < cg {
+        var i: i64 = 0;
+        while i < s.kh {
+            val iy: i64 = oy * s.sh - s.ph + i * s.dh;
+            if iy >= 0 && iy < s.h {
+                var j: i64 = 0;
+                while j < s.kw {
+                    val ix: i64 = ox * s.sw - s.pw + j * s.dw;
+                    if ix >= 0 && ix < s.w {
+                        val xi: i64 = ((b * s.c + c0 + icl) * s.h + iy) * s.w + ix;
+                        val wi: i64 = ((oc * cg + icl) * s.kh + i) * s.kw + j;
+                        dx.set(xi, dx.get(xi) + gv * wt.get(wi));
+                        dw.set(wi, dw.get(wi) + gv * x.get(xi));
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        icl = icl + 1;
+    }
+}
+
+/// max_pool2d, NCHW (stdlib/conv.fd cv_max_pool2d).
+pub fn gr_max_pool2d_fwd(x: &Vec<f64>, p: &CvPool) -> Vec<f64> {
+    return cv_max_pool2d(x, p, CV_NCHW);
+}
+
+// The input index of the maximum of one window, picked as cv_max_window
+// picks it (the first of equal maxima; -1 when the window is all padding).
+fn gr_max_arg(x: &Vec<f64>, p: &CvPool, b: i64, ch: i64, oy: i64, ox: i64) -> i64 {
+    var best: f64 = 0.0;
+    var arg: i64 = -1;
+    var i: i64 = 0;
+    while i < p.kh {
+        val iy: i64 = oy * p.sh - p.ph + i * p.dh;
+        if iy >= 0 && iy < p.h {
+            var j: i64 = 0;
+            while j < p.kw {
+                val ix: i64 = ox * p.sw - p.pw + j * p.dw;
+                if ix >= 0 && ix < p.w {
+                    val at: i64 = ((b * p.c + ch) * p.h + iy) * p.w + ix;
+                    val v: f64 = x.get(at);
+                    if arg < 0 {
+                        best = v;
+                        arg = at;
+                    } else if best == best {
+                        if v > best || v != v {
+                            best = v;
+                            arg = at;
+                        }
+                    }
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return arg;
+}
+
+/// max_pool2d's gradient: each output's g goes to the input that was its
+/// window's maximum.
+pub fn gr_max_pool2d_vjp(x: &Vec<f64>, p: &CvPool, g: &Vec<f64>) -> Vec<f64> {
+    val oh: i64 = cv_pool_out_h(p);
+    val ow: i64 = cv_pool_out_w(p);
+    gr_check_len(x, p.n * p.c * p.h * p.w, "max_pool2d: x");
+    gr_check_len(g, p.n * p.c * oh * ow, "max_pool2d: g");
+    var dx: Vec<f64> = Vec::filled(x.len(), 0.0);
+    var o: i64 = 0;
+    while o < g.len() {
+        val ox: i64 = o % ow;
+        val oy: i64 = (o / ow) % oh;
+        val ch: i64 = (o / (ow * oh)) % p.c;
+        val b: i64 = o / (ow * oh * p.c);
+        val at: i64 = gr_max_arg(x, p, b, ch, oy, ox);
+        if at >= 0 {
+            dx.set(at, dx.get(at) + g.get(o));
+        }
+        o = o + 1;
+    }
+    return dx;
+}
+
+/// avg_pool2d, NCHW (stdlib/conv.fd cv_avg_pool2d).
+pub fn gr_avg_pool2d_fwd(x: &Vec<f64>, p: &CvPool, count_include_pad: bool) -> Vec<f64> {
+    return cv_avg_pool2d(x, p, CV_NCHW, count_include_pad);
+}
+
+/// avg_pool2d's gradient: each output's g divided by its window's divisor
+/// (torch's: the window cut at the padded edge with count_include_pad, at
+/// the input's edge without) and spread over the window's inputs.
+pub fn gr_avg_pool2d_vjp(p: &CvPool, count_include_pad: bool, g: &Vec<f64>) -> Vec<f64> {
+    val oh: i64 = cv_pool_out_h(p);
+    val ow: i64 = cv_pool_out_w(p);
+    gr_check_len(g, p.n * p.c * oh * ow, "avg_pool2d: g");
+    var dx: Vec<f64> = Vec::filled(p.n * p.c * p.h * p.w, 0.0);
+    var o: i64 = 0;
+    while o < g.len() {
+        val ox: i64 = o % ow;
+        val oy: i64 = (o / ow) % oh;
+        val plane: i64 = o / (ow * oh);
+        var hs: i64 = oy * p.sh - p.ph;
+        var ws: i64 = ox * p.sw - p.pw;
+        var he: i64 = hs + p.kh;
+        if he > p.h + p.ph {
+            he = p.h + p.ph;
+        }
+        var we: i64 = ws + p.kw;
+        if we > p.w + p.pw {
+            we = p.w + p.pw;
+        }
+        val padded: i64 = (he - hs) * (we - ws);
+        if hs < 0 {
+            hs = 0;
+        }
+        if ws < 0 {
+            ws = 0;
+        }
+        if he > p.h {
+            he = p.h;
+        }
+        if we > p.w {
+            we = p.w;
+        }
+        var div: i64 = (he - hs) * (we - ws);
+        if count_include_pad {
+            div = padded;
+        }
+        if div > 0 {
+            val share: f64 = g.get(o) / (div as f64);
+            var iy: i64 = hs;
+            while iy < he {
+                var ix: i64 = ws;
+                while ix < we {
+                    val at: i64 = (plane * p.h + iy) * p.w + ix;
+                    dx.set(at, dx.get(at) + share);
+                    ix = ix + 1;
+                }
+                iy = iy + 1;
+            }
+        }
+        o = o + 1;
+    }
+    return dx;
+}

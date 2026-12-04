@@ -97,6 +97,7 @@ const FB_GETRANDOM: i64 = 563;
 const FB_SYSCTLBYNAME: i64 = 570;
 
 // _umtx_op operations (sys/sys/umtx.h)
+const FB_UMTX_WAIT_UINT: i64 = 11;
 const FB_UMTX_WAIT_UINT_PRIVATE: i64 = 15;
 const FB_UMTX_WAKE_PRIVATE: i64 = 16;
 
@@ -896,10 +897,14 @@ fn pe_fb_futex(addr: i64, op: i64, val: i64, ts: i64) -> i64 {
 /// The thread's first function (nat_fb_thread_tramp's target): run the
 /// entry, then clear the ctid word and wake its waiters and exit the
 /// thread — thr_new has no cleartid, so the word pe_join waits on is the
-/// trampoline's work here. Never returns.
+/// trampoline's work here. thr_exit(state) is given the thread's exit word
+/// (pe_fb_clone): the kernel sets it once the thread has left user mode
+/// for good, and pe_fb_munmap waits for it before unmapping the stack
+/// (the munmap race below). Never returns.
 pub fn pe_fb_thread_main(p: i64) -> i64 {
     var entry: i64 = pe_ld(p);
     var ctid: i64 = pe_ld(p + 16);
+    var gone: i64 = pe_ld(p + 24);
     var argv: i64 = pert_malloc(64);
     pe_zero(argv, 64);
     pe_st(argv, pe_ld(p + 8));
@@ -910,7 +915,7 @@ pub fn pe_fb_thread_main(p: i64) -> i64 {
     // on FreeBSD as on Linux, conc.fd), unlike on macOS
     nat_atomic_store(ctid, 0);
     pe_futex_wake(ctid, 2147483647);
-    nat_fbsd_sc(FB_THR_EXIT, 0, 0, 0, 0, 0, 0);
+    nat_fbsd_sc(FB_THR_EXIT, gone, 0, 0, 0, 0, 0);
     return 0;
 }
 
@@ -924,10 +929,12 @@ pub fn pe_fb_thread_main(p: i64) -> i64 {
 /// identifier is in parent_tid before thr_new returns (the copyout happens
 /// before the thread is scheduled).
 pub fn pe_fb_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -> i64 {
-    var p: i64 = pert_malloc(24);
+    var p: i64 = pert_malloc(32);
     pe_st(p, entry);
     pe_st(p + 8, arg);
     pe_st(p + 16, ctid);
+    var gone: i64 = pe_fb_exit_word(stack_top - PE_THREAD_STACK - PE_GUARD);
+    pe_st(p + 24, gone);
     var tp: i64 = pert_malloc(112);
     pe_zero(tp, 112);
     var tb: i64 = pert_malloc(8);
@@ -952,6 +959,8 @@ pub fn pe_fb_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) ->
     pert_free(tp);
     if r < 0 {
         pert_free(p);
+        // no thread will set it: the stack's munmap must not wait
+        nat_atomic_store(gone, 1);
         return pe_fb_ret(r);
     }
     if tid > 0 {
@@ -1575,45 +1584,105 @@ fn pe_fb_eventfd2(flags: i64) -> i64 {
     return 0 - 12;
 }
 
-// ─── munmap deferral (XT46) ─────────────────────────────────────────────
+// ─── Thread stacks: unmapped once the thread is gone (XT46, XT49) ───────
 // FreeBSD has no cleartid: the thread trampoline clears the join word and
 // wakes BEFORE thr_exit, and the joiner (conc.fd pe_join) unmaps the
-// thread's stack the moment the word reads zero — while the exiting
-// thread can still be in the few userland instructions of the wake and
-// exit calls. The fault then is the kernel's "trashed its stack" SIGILL:
-// the sigframe cannot be copied out onto the unmapped stack. Windows and
-// macOS share the shape; here the unmap of a thread stack (PE_THREAD_STACK
-// + PE_GUARD exactly) is deferred in a ring of 32: a region is unmapped
-// for real when its slot is reused, 32 thread lifecycles later, past any
-// scheduling delay. The cost is at most 32 x 8.5 MB of virtual memory
-// (the pages themselves are mostly untouched). Anything else unmaps at
-// once.
+// thread's stack the moment the word reads zero, while the exiting thread
+// can still be in the few userland instructions of the wake and exit
+// calls. The fault then is SIGILL ("trashed its stack": a sigframe cannot
+// be copied out onto the unmapped stack), or a fault in the code itself.
+// A ring that put each unmap off by 32 thread lifecycles narrowed this
+// and did not close it: under emulation (aarch64 FreeBSD on TCG, Dec 4)
+// an exiting thread was descheduled across 32 joins of a spawn scope of
+// 300, and test_native_spawn_many died with rc 132.
+// Now each thread has an exit word (pe_fb_exit_word, by its stack's base)
+// that thr_exit(state) sets — the kernel writes 1 to it and wakes it after
+// the thread has left user mode — and the munmap of a thread stack
+// (PE_THREAD_STACK + PE_GUARD exactly, from its base) waits for that word
+// first. The wait is the length of the exiting thread's last
+// instructions. Anything else unmaps at once.
 
-var pe_fb_umq: i64 = 0;
-var pe_fb_umq_lock: i64 = 0;
+var pe_fb_xw: i64 = 0;       // [0] count, [1] capacity, [2] pairs: base, word
+var pe_fb_xw_lock: i64 = 0;
+
+/// The exit word of the thread whose stack starts at base: a new zeroed
+/// word, recorded by base until the stack is unmapped.
+fn pe_fb_exit_word(base: i64) -> i64 {
+    if pe_fb_xw_lock == 0 {
+        // the first thread is started by one thread (the main one)
+        pe_fb_xw_lock = pe_zeroed(1);
+    }
+    var w: i64 = pe_zeroed(1);
+    pe_lock(pe_fb_xw_lock);
+    if pe_fb_xw == 0 {
+        pe_fb_xw = pert_malloc(16 + 64 * 16);
+        pe_st(pe_fb_xw, 0);
+        pe_st(pe_fb_xw + 8, 64);
+    }
+    var n: i64 = pe_ld(pe_fb_xw);
+    var cap: i64 = pe_ld(pe_fb_xw + 8);
+    if n == cap {
+        var bigger: i64 = pert_malloc(16 + cap * 2 * 16);
+        var i: i64 = 0;
+        while i < 2 + n * 2 {
+            pe_st(bigger + i * 8, pe_ld(pe_fb_xw + i * 8));
+            i = i + 1;
+        }
+        pe_st(bigger + 8, cap * 2);
+        pert_free(pe_fb_xw);
+        pe_fb_xw = bigger;
+    }
+    pe_st(pe_fb_xw + 16 + n * 16, base);
+    pe_st(pe_fb_xw + 24 + n * 16, w);
+    pe_st(pe_fb_xw, n + 1);
+    pe_unlock(pe_fb_xw_lock);
+    return w;
+}
+
+/// Take the exit word recorded for base out of the table: the word, or 0.
+fn pe_fb_exit_take(base: i64) -> i64 {
+    if pe_fb_xw_lock == 0 {
+        return 0;
+    }
+    var w: i64 = 0;
+    pe_lock(pe_fb_xw_lock);
+    if pe_fb_xw != 0 {
+        var n: i64 = pe_ld(pe_fb_xw);
+        var i: i64 = 0;
+        while i < n {
+            if pe_ld(pe_fb_xw + 16 + i * 16) == base {
+                w = pe_ld(pe_fb_xw + 24 + i * 16);
+                // the last pair takes its place
+                pe_st(pe_fb_xw + 16 + i * 16, pe_ld(pe_fb_xw + 16 + (n - 1) * 16));
+                pe_st(pe_fb_xw + 24 + i * 16, pe_ld(pe_fb_xw + 24 + (n - 1) * 16));
+                pe_st(pe_fb_xw, n - 1);
+                i = n;
+            }
+            i = i + 1;
+        }
+    }
+    pe_unlock(pe_fb_xw_lock);
+    return w;
+}
 
 fn pe_fb_munmap(a: i64, b: i64) -> i64 {
-    if b != 8454144 {
-        return pe_fb(FB_MUNMAP, a, b, 0);
+    if b == PE_THREAD_STACK + PE_GUARD {
+        var w: i64 = pe_fb_exit_take(a);
+        if w != 0 {
+            // thr_exit's wake is a shared one (kern_umtx_wake, not
+            // private): the shared wait; 1 ms at a time, so a wake that
+            // came between the load and the wait costs a millisecond
+            var ts: i64 = pert_malloc(16);
+            while (nat_atomic_load(w) & 0xFFFFFFFF) == 0 {
+                pe_st(ts, 0);
+                pe_st(ts + 8, 1000000);
+                nat_fbsd_sc(FB_UMTX_OP, w, FB_UMTX_WAIT_UINT, 0, 16, ts, 0);
+            }
+            pert_free(ts);
+            pert_free(w);
+        }
     }
-    if pe_fb_umq == 0 {
-        pe_fb_umq = pert_malloc(33 * 16);
-        pe_zero(pe_fb_umq, 33 * 16);
-        pe_fb_umq_lock = pe_zeroed(1);
-    }
-    // several joiners can arrive at once: the ring is under a lock
-    pe_lock(pe_fb_umq_lock);
-    var cur: i64 = pe_ld(pe_fb_umq + 32 * 16);
-    var slot: i64 = pe_fb_umq + cur * 16;
-    var old: i64 = pe_ld(slot);
-    if old != 0 {
-        nat_fbsd_sc(FB_MUNMAP, old, pe_ld(slot + 8), 0, 0, 0, 0);
-    }
-    pe_st(slot, a);
-    pe_st(slot + 8, b);
-    pe_st(pe_fb_umq + 32 * 16, (cur + 1) % 32);
-    pe_unlock(pe_fb_umq_lock);
-    return 0;
+    return pe_fb(FB_MUNMAP, a, b, 0);
 }
 
 // ─── The system call ────────────────────────────────────────────────────

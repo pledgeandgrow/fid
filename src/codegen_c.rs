@@ -3567,6 +3567,25 @@ impl CCodeGen {
         wln!(self, "    return (int64_t)v;");
         wln!(self, "}}");
         wln!(self, "");
+        // Counted-string helpers (proposal 0004). Values of Fides type str
+        // carry [P_STR_RC + owners][len] immediately before their bytes;
+        // string literals carry the static form emitted above. Runtime
+        // producers that return str must use this layout: core's Str_drop
+        // and Str_dup rightly panic on a raw malloc block.
+        wln!(self, "static char* __p_str_copy_n_c(const char* s, size_t n) {{");
+        wln!(self, "    uint64_t* b = (uint64_t*)p_malloc((int64_t)(16 + n + 1));");
+        wln!(self, "    if (!b) return NULL;");
+        wln!(self, "    b[0] = 0x4649444500000000ULL + 1; /* P_STR_RC, one owner */");
+        wln!(self, "    b[1] = (uint64_t)n;");
+        wln!(self, "    char* out = (char*)(b + 2);");
+        wln!(self, "    if (n) memcpy(out, s ? s : \"\", n);");
+        wln!(self, "    out[n] = 0;");
+        wln!(self, "    return out;");
+        wln!(self, "}}");
+        wln!(self, "static char* __p_str_copy_c(const char* s) {{");
+        wln!(self, "    return __p_str_copy_n_c(s ? s : \"\", s ? strlen(s) : 0);");
+        wln!(self, "}}");
+        wln!(self, "");
         // String runtime
         wln!(self, "int64_t p_string_len(const char* s) {{ return s ? (int64_t)strlen(s) : 0; }}");
         wln!(self, "bool p_string_is_empty(const char* s) {{ return !s || s[0] == 0; }}");
@@ -3596,20 +3615,23 @@ impl CCodeGen {
         wln!(self, "}}");
         wln!(self, "");
         wln!(self, "char* p_to_str(int64_t val) {{");
-        wln!(self, "    char* buf = (char*)p_malloc(32);");
-        wln!(self, "    snprintf(buf, 32, \"%lld\", (long long)val);");
-        wln!(self, "    return buf;");
+        wln!(self, "    char tmp[32];");
+        wln!(self, "    snprintf(tmp, sizeof tmp, \"%lld\", (long long)val);");
+        wln!(self, "    return __p_str_copy_c(tmp);");
         wln!(self, "}}");
         wln!(self, "");
         wln!(self, "char* p_str_concat(const char* a, const char* b) {{");
         wln!(self, "    size_t la = strlen(a), lb = strlen(b);");
-        wln!(self, "    // Issue 25: overflow check before allocation");
-        wln!(self, "    if (la > SIZE_MAX - lb - 1) {{ char* r = (char*)p_malloc(1); r[0] = 0; return r; }}");
+        wln!(self, "    if (la > SIZE_MAX - lb - 1) return __p_str_copy_c(\"\");");
         wln!(self, "    size_t len = la + lb;");
-        wln!(self, "    char* result = (char*)p_malloc((int64_t)(len + 1));");
-        wln!(self, "    if (!result) {{ char* r = (char*)p_malloc(1); r[0] = 0; return r; }}");
-        wln!(self, "    strcpy(result, a);");
-        wln!(self, "    strcat(result, b);");
+        wln!(self, "    uint64_t* h = (uint64_t*)p_malloc((int64_t)(16 + len + 1));");
+        wln!(self, "    if (!h) return __p_str_copy_c(\"\");");
+        wln!(self, "    h[0] = 0x4649444500000000ULL + 1; /* P_STR_RC, one owner */");
+        wln!(self, "    h[1] = (uint64_t)len;");
+        wln!(self, "    char* result = (char*)(h + 2);");
+        wln!(self, "    memcpy(result, a, la);");
+        wln!(self, "    memcpy(result + la, b, lb);");
+        wln!(self, "    result[len] = 0;");
         wln!(self, "    return result;");
         wln!(self, "}}");
         wln!(self, "");
@@ -3654,11 +3676,7 @@ impl CCodeGen {
         wln!(self, "}}");
         wln!(self, "const char* p_sb_to_str(void* vsb) {{");
         wln!(self, "    p_sb* sb = (p_sb*)vsb;");
-        wln!(self, "    size_t len = (size_t)sb->len;");
-        wln!(self, "    char* result = (char*)p_malloc((int64_t)(len + 1));");
-        wln!(self, "    memcpy(result, sb->buf, len);");
-        wln!(self, "    result[len] = 0;");
-        wln!(self, "    return result;");
+        wln!(self, "    return __p_str_copy_n_c(sb->buf, (size_t)sb->len);");
         wln!(self, "}}");
         wln!(self, "");
         // One write per print: stdout is unbuffered, and printf then writes each
@@ -4219,17 +4237,6 @@ impl CCodeGen {
         // [P_STR_RC + 1][len] bytes NUL), as fid's runtime does (runtime.fd
         // p_str_wrap) — the stdlib and the compiler's own sources use the
         // raw result as a str (pe_ir_enc.fd pe_dll_found).
-        wln!(self, "// 0004: a counted copy of a const string (the input is not freed)");
-        wln!(self, "static char* __p_str_copy_c(const char* s) {{");
-        wln!(self, "    if (!s) return NULL;");
-        wln!(self, "    size_t n = strlen(s);");
-        wln!(self, "    uint64_t* b = (uint64_t*)p_malloc((int64_t)(16 + n + 1));");
-        wln!(self, "    if (!b) return NULL;");
-        wln!(self, "    b[0] = 0x4649444500000000ULL + 1; /* P_STR_RC, one owner */");
-        wln!(self, "    b[1] = (uint64_t)n;");
-        wln!(self, "    memcpy((char*)(b + 2), s, n + 1);");
-        wln!(self, "    return (char*)(b + 2);");
-        wln!(self, "}}");
         wln!(self, "// 0004: take ownership of a raw p_malloc string (counted copy, raw freed)");
         wln!(self, "static char* p_str_own_c(char* s) {{");
         wln!(self, "    if (!s) return s;");
@@ -5664,7 +5671,7 @@ impl CCodeGen {
         wln!(self, "}}");
         wln!(self, "char* p_to_str_str(const char* s) {{ return strdup(s); }}");
         wln!(self, "char* p_char_to_str(int64_t val) {{ char* s = (char*)malloc(2); s[0] = (char)val; s[1] = 0; return s; }}");
-        wln!(self, "char* p_to_str_bool(bool val) {{ return strdup(val ? \"true\" : \"false\"); }}");
+        wln!(self, "char* p_to_str_bool(bool val) {{ return __p_str_copy_c(val ? \"true\" : \"false\"); }}");
         wln!(self, "char* p_to_str_float(double val) {{");
         wln!(self, "    char* buf = (char*)malloc(512);");
         wln!(self, "    // Match Rust's {{}} format: shortest representation that round-trips.");

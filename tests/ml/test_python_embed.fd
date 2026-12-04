@@ -1,0 +1,389 @@
+// AI53 (aiml-roadmap): calling Python from Fides through stdlib/python.fd.
+//
+//   1. NumPy: numpy.array of a Fides list, numpy.sum, back to an f64;
+//      numpy.arange(5) * 2 back to a Vec<f64>;
+//   2. matplotlib (the Agg backend, no display): a line plot saved as a
+//      PNG in the system's temporary folder, then checked on disk;
+//   3. 1e5 calls of math.fsum([i, 0.5]) (an argument list made and
+//      released each time): Python's allocated blocks
+//      (sys.getallocatedblocks) after them may exceed those before by at
+//      most 1000, i.e. no reference is kept per call;
+//   4. an exception comes back as Err with its type and message.
+//
+// Prints only the lines below and, last, `PASS python_embed` (or `PASS
+// python_embed skipped (<why>)` when no Python library or no NumPy /
+// matplotlib is found, unless FIDES_PYTHON_REQUIRE=1, which makes that a
+// failure: tests/tooling/python-embed-check.sh sets it). `fid run` always
+// skips: the interpreter cannot call a C function pointer.
+use python;
+use fs;
+
+var g_fail: i64 = 0;
+
+fn bad(what: str) {
+    println("MISMATCH " + what);
+    g_fail = g_fail + 1;
+}
+
+fn required() -> bool {
+    match env_var("FIDES_PYTHON_REQUIRE") {
+        Option::Some(v) => {
+            return v == "1";
+        }
+        Option::None => {
+        }
+    }
+    return false;
+}
+
+// Skip (or fail, when required) for a missing Python piece.
+fn missing(why: str) {
+    if required() {
+        println("MISMATCH required but " + why);
+        println("FAIL python_embed");
+        return;
+    }
+    println("PASS python_embed skipped (" + why + ")");
+}
+
+fn check_numpy(np: PyObj) {
+    var xs: Vec<f64> = Vec::new();
+    xs.push(1.5);
+    xs.push(2.5);
+    xs.push(3.0);
+    var lst: PyObj = py_list_f64(&xs);
+    match py_call_method(np, "array", py_args1(lst)) {
+        Result::Ok(a) => {
+            var arr: PyObj = a;
+            match py_call_method(np, "sum", py_args1(arr)) {
+                Result::Ok(s) => {
+                    var sum: PyObj = s;
+                    match py_to_f64(sum) {
+                        Result::Ok(x) => {
+                            if x != 7.0 {
+                                bad("numpy.sum got " + float_to_str(x) + " want 7");
+                            }
+                        }
+                        Result::Err(e) => {
+                            bad(e);
+                        }
+                    }
+                    sum.release();
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            arr.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    lst.release();
+    // numpy.arange(5) * 2 -> [0, 2, 4, 6, 8]
+    var five: PyObj = py_int(5);
+    var two: PyObj = py_int(2);
+    match py_call_method(np, "arange", py_args1(five)) {
+        Result::Ok(a) => {
+            var r: PyObj = a;
+            match py_call_method(r, "__mul__", py_args1(two)) {
+                Result::Ok(m) => {
+                    var doubled: PyObj = m;
+                    match py_to_vec_f64(doubled) {
+                        Result::Ok(v) => {
+                            if v.len() != 5 || v.get(4) != 8.0 || v.get(1) != 2.0 {
+                                bad("numpy.arange(5) * 2 got " + int_to_str(v.len()) + " elements");
+                            }
+                        }
+                        Result::Err(e) => {
+                            bad(e);
+                        }
+                    }
+                    doubled.release();
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            r.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    five.release();
+    two.release();
+}
+
+// The path of a new PNG in the system's temporary folder (tempfile).
+fn plot_path() -> str {
+    match py_eval("__import__('os').path.join(__import__('tempfile').gettempdir(), 'fides_ai53_plot.png')") {
+        Result::Ok(p) => {
+            var po: PyObj = p;
+            var r: str = "";
+            match py_to_str(po) {
+                Result::Ok(s) => {
+                    r = s;
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            po.release();
+            return r;
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    return "";
+}
+
+fn check_matplotlib(mpl: PyObj) {
+    var agg: PyObj = py_str("Agg");
+    match py_call_method(mpl, "use", py_args1(agg)) {
+        Result::Ok(r) => {
+            py_release(r);
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    agg.release();
+    val path: str = plot_path();
+    if str_len(path) == 0 {
+        return;
+    }
+    if file_exists(path) {
+        file_delete(path);
+    }
+    match py_import("matplotlib.pyplot") {
+        Result::Ok(m) => {
+            var plt: PyObj = m;
+            var ys: Vec<f64> = Vec::new();
+            ys.push(1.0);
+            ys.push(4.0);
+            ys.push(9.0);
+            ys.push(16.0);
+            var yl: PyObj = py_list_f64(&ys);
+            match py_call_method(plt, "plot", py_args1(yl)) {
+                Result::Ok(r) => {
+                    py_release(r);
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            yl.release();
+            var po: PyObj = py_str(path);
+            match py_call_method(plt, "savefig", py_args1(po)) {
+                Result::Ok(r) => {
+                    py_release(r);
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            po.release();
+            match py_call_method(plt, "close", py_args0()) {
+                Result::Ok(r) => {
+                    py_release(r);
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            plt.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    if !file_exists(path) || file_size(path) <= 0 {
+        bad("matplotlib wrote no " + path);
+    } else {
+        println("PLOT written (" + int_to_str(file_size(path)) + " bytes)");
+        file_delete(path);
+    }
+}
+
+fn allocated_blocks(sys: PyObj) -> i64 {
+    match py_call_method(sys, "getallocatedblocks", py_args0()) {
+        Result::Ok(r) => {
+            var ro: PyObj = r;
+            var n: i64 = 0;
+            match py_to_i64(ro) {
+                Result::Ok(x) => {
+                    n = x;
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            ro.release();
+            return n;
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    return 0;
+}
+
+fn check_calls() {
+    match py_import("math") {
+        Result::Ok(mm) => {
+            var math: PyObj = mm;
+            match py_import("sys") {
+                Result::Ok(sm) => {
+                    var sys: PyObj = sm;
+                    match py_import("gc") {
+                        Result::Ok(g) => {
+                            var gc: PyObj = g;
+                            match py_call_method(gc, "collect", py_args0()) {
+                                Result::Ok(r) => {
+                                    py_release(r);
+                                }
+                                Result::Err(e) => {
+                                    bad(e);
+                                }
+                            }
+                            gc.release();
+                        }
+                        Result::Err(e) => {
+                            bad(e);
+                        }
+                    }
+                    val before: i64 = allocated_blocks(sys);
+                    var count: i64 = 0;
+                    var i: i64 = 0;
+                    while i < 100000 {
+                        var pair: Vec<f64> = Vec::new();
+                        pair.push(i as f64);
+                        pair.push(0.5);
+                        var arg: PyObj = py_list_f64(&pair);
+                        match py_call_method(math, "fsum", py_args1(arg)) {
+                            Result::Ok(r) => {
+                                var ro: PyObj = r;
+                                match py_to_f64(ro) {
+                                    Result::Ok(x) => {
+                                        if x == (i as f64) + 0.5 {
+                                            count = count + 1;
+                                        }
+                                    }
+                                    Result::Err(e) => {
+                                        bad(e);
+                                    }
+                                }
+                                ro.release();
+                            }
+                            Result::Err(e) => {
+                                bad(e);
+                            }
+                        }
+                        arg.release();
+                        i = i + 1;
+                    }
+                    val after: i64 = allocated_blocks(sys);
+                    println("CALLS " + int_to_str(count));
+                    if count != 100000 {
+                        bad("calls: " + int_to_str(count) + " of 100000 right");
+                    }
+                    if after - before > 1000 {
+                        bad("1e5 calls kept " + int_to_str(after - before) + " Python blocks");
+                    }
+                    sys.release();
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            math.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+}
+
+fn check_error() {
+    match py_eval("1 // 0") {
+        Result::Ok(r) => {
+            py_release(r);
+            bad("1 // 0 gave a value");
+        }
+        Result::Err(e) => {
+            if !str_contains(e, "ZeroDivisionError") {
+                bad("error text: " + e);
+            }
+        }
+    }
+    match py_run("x_ai53 = 6 * 7") {
+        Result::Ok(_) => {
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+    match py_eval("x_ai53") {
+        Result::Ok(r) => {
+            var ro: PyObj = r;
+            match py_to_i64(ro) {
+                Result::Ok(x) => {
+                    if x != 42 {
+                        bad("py_run/py_eval got " + int_to_str(x));
+                    }
+                }
+                Result::Err(e) => {
+                    bad(e);
+                }
+            }
+            ro.release();
+        }
+        Result::Err(e) => {
+            bad(e);
+        }
+    }
+}
+
+fn main() {
+    match py_init() {
+        Result::Ok(lib) => {
+            println("BACKEND python (" + lib + ")");
+        }
+        Result::Err(why) => {
+            missing(why);
+            return;
+        }
+    }
+    match py_import("numpy") {
+        Result::Ok(n) => {
+            var np: PyObj = n;
+            check_numpy(np);
+            np.release();
+        }
+        Result::Err(e) => {
+            missing("no numpy: " + e);
+            return;
+        }
+    }
+    match py_import("matplotlib") {
+        Result::Ok(m) => {
+            var mpl: PyObj = m;
+            check_matplotlib(mpl);
+            mpl.release();
+        }
+        Result::Err(e) => {
+            missing("no matplotlib: " + e);
+            return;
+        }
+    }
+    check_calls();
+    check_error();
+    if g_fail > 0 {
+        println("FAIL python_embed " + int_to_str(g_fail) + " mismatches");
+        return;
+    }
+    println("PASS python_embed");
+}

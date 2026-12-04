@@ -1,0 +1,80 @@
+// CN18 D20 (the runtime half): 128-bit integers as a library
+// (stdlib/wide.fd). The language's i128/u128 are still lowered to 64 bits
+// (miscompile log D20); this checks the arithmetic a 128-bit lowering will
+// call: carries across the two words, the full 64x64 product, long
+// division, signed and unsigned shifts, the decimal text both ways, and
+// the values at the edges (i128's minimum and maximum, u128's maximum).
+// The expected values were computed with Python's integers.
+// Expected output:
+// 9223372036854775808
+// 85070591730234615847396907784232501249
+// 340282366920938463463374607431768211455
+// -170141183460469231731687303715884105728
+// 170141183460469231731687303715884105727
+// 1267650591354675262013 976383630
+// 1267650600228229401496703205376
+// -2
+// -3 -1
+// -15950735949418990474845684723364134912
+// 1
+// 999999999961000000 1521000000
+// -170141183460469231731687303715884105723
+// parse ok
+// true false
+// -5
+// 1 -1
+
+use wide;
+
+fn yes_no(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn main() -> i64 {
+    // a carry from the low word into the high word
+    val i64max: W128 = i128_from_i64(9223372036854775807);
+    println(i128_to_str(i128_add(i64max, i128_from_i64(1))));
+    // the full product of two 63-bit values
+    println(i128_to_str(i128_mul(i64max, i64max)));
+    // the edges
+    println(u128_to_str(u128_max()));
+    println(i128_to_str(i128_min()));
+    println(i128_to_str(i128_max()));
+    // long division (the divisor has a zero high word, the dividend not)
+    val one: W128 = u128_from_u64(1);
+    val n: W128 = w128_add_wrap(w128_shl(one, 100), u128_from_u64(12345));
+    val d: W128 = u128_from_u64(1000000007);
+    println(u128_to_str(u128_div(n, d)) + " " + u128_to_str(u128_rem(n, d)));
+    println(u128_to_str(w128_shl(one, 100)));
+    // an arithmetic shift of a negative value across the word boundary
+    println(i128_to_str(i128_shr(i128_neg(w128_shl(one, 100)), 99)));
+    // signed division truncates toward zero
+    val m7: W128 = i128_from_i64(-7);
+    val two: W128 = i128_from_i64(2);
+    println(i128_to_str(i128_div(m7, two)) + " " + i128_to_str(i128_rem(m7, two)));
+    // a negative product over 64 bits
+    println(i128_to_str(i128_mul(i128_from_i64(-4611686018427387904), i128_from_i64(3458764513820540928))));
+    // (2^128 - 1)^2 modulo 2^128
+    println(u128_to_str(w128_mul_wrap(u128_max(), u128_max())));
+    // a parsed 31-digit value divided by a 13-digit one
+    val big: W128 = u128_parse("1000000000000000000000000000000");
+    val dv: W128 = u128_from_u64(1000000000039);
+    println(u128_to_str(u128_div(big, dv)) + " " + u128_to_str(u128_rem(big, dv)));
+    // wrapping past i128's maximum
+    println(i128_to_str(w128_add_wrap(i128_max(), i128_from_i64(6))));
+    // the text of i128's minimum reads back as itself
+    val txt: str = "-170141183460469231731687303715884105728";
+    if w128_eq(i128_parse(txt), i128_min()) && i128_to_str(i128_parse(txt)) == txt {
+        println("parse ok");
+    } else {
+        println("parse wrong");
+    }
+    // the same bits compare differently signed and unsigned
+    println(yes_no(i128_lt(i128_min(), w128_zero())) + " " + yes_no(u128_lt(i128_min(), w128_zero())));
+    println(int_to_str(i128_to_i64(i128_from_i64(-5))));
+    println(u128_to_str(u128_shr(u128_max(), 127)) + " " + i128_to_str(i128_shr(i128_min(), 127)));
+    return 0;
+}

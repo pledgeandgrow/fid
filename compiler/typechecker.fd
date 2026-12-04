@@ -833,6 +833,10 @@ pub struct TypeChecker {
     sname_indexed: i64,
     ename_index: i64,
     ename_indexed: i64,
+    // FC49: the next position of an enum with the same name (-1: none), and
+    // each name's last position + 1: every entry of a name in order
+    ename_next: Vec<i64>,
+    ename_tail: i64,
     // Generic functions (proposal 0002): name, type parameters, bounds
     func_generic_names: Vec<str>,
     func_generic_tps: Vec<Vec<str>>,
@@ -1093,6 +1097,9 @@ pub fn TypeChecker_free_maps(self: &mut TypeChecker) {
     self.sname_index = HashMap_new();
     HashMap_drop(self.ename_index);
     self.ename_index = HashMap_new();
+    HashMap_drop(self.ename_tail);
+    self.ename_tail = HashMap_new();
+    self.ename_next = Vec::new();
     HashMap_drop(self.func_effects_index);
     self.func_effects_index = HashMap_new();
     HashMap_drop(self.heap_alloc_index);
@@ -1220,7 +1227,7 @@ impl TypeChecker {
         // FC47: nothing of an earlier check
         tc_globals_reset();
         var tc: TypeChecker = TypeChecker {
-            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
+            scopes: Vec::new(), funcs: Vec::new(), structs: Vec::new(), enums: Vec::new(), enum_variants: Vec::new(), enum_type_params: Vec::new(), enum_tp_set: HashMap_new(), consts: Vec::new(), globals: Vec::new(), type_aliases: Vec::new(), methods: Vec::new(), current_type_params: Vec::new(), current_type_param_bounds: Vec::new(), skip_bodies: 0, scoped_structs: Vec::new(), methods_index: HashMap_new(), methods_indexed: 0, methods_hm: Vec::new(), sname_index: HashMap_new(), sname_indexed: 0, ename_index: HashMap_new(), ename_indexed: 0, ename_next: Vec::new(), ename_tail: HashMap_new(), func_generic_names: Vec::new(), func_generic_tps: Vec::new(), func_generic_bounds: Vec::new(), impl_pairs: Vec::new(), impl_tp_names: Vec::new(), impl_tp_lists: Vec::new(), value_param_names: Vec::new(), value_param_types: Vec::new(), traits: Vec::new(), trait_assoc_types: Vec::new(), trait_impl_assoc_bindings: Vec::new(), item_modules: Vec::new(), item_visibility: Vec::new(), field_visibility: Vec::new(), struct_modules: Vec::new(), current_module: "", errors: Vec::new(), warnings: Vec::new(), granted_caps: Vec::new(), strict_caps: false, func_effects: Vec::new(), ho_param_effects: Vec::new(), region_stack: Vec::new(), cap_verified: Vec::new(), current_func_name: OptString::None, reported_undefined: Vec::new(), ca6_scope_depth: 0, ca6_names: Vec::new(), ca6_lines: Vec::new(), func_effects_index: HashMap_new(), heap_alloc_index: HashMap_new(), ffi_reach_index: HashMap_new(), cap_bits_at: HashMap_new(), cap_pos_at: HashMap_new(), cap_names: Vec::new(), cap_calls: Vec::new(), ho_param_effects_index: HashMap_new(), cur_ho_params: Vec::new(), ho_fn_index: HashMap_new(), ho_fn_idx: Vec::new(), ho_fn_pnames: Vec::new(), item_modules_index: HashMap_new(), item_visibility_index: HashMap_new(), struct_modules_index: HashMap_new(), method_call_callers: Vec::new(), method_call_owners: Vec::new(), method_call_names: Vec::new(), current_return_types: Vec::new(), current_ret_ty: OptType::None, extern_fns: Vec::new(), current_self_type: OptString::None, sandbox_depth: 0, in_conserve: false, in_no_alloc: false, txn_depth: 0, struct_tp_names: Vec::new(), struct_tp_lists: Vec::new(), gpu_region_depth: 0, region_budgets: Vec::new(), region_lines: Vec::new(), var_alloc_lines: Vec::new(), linear_structs: Vec::new(), send_structs: Vec::new(), sync_structs: Vec::new(), consumed_vars: Vec::new(), scope_linear_vars: Vec::new(), loop_depth: 0, loop_kinds: Vec::new(), unsafe_depth: 0, checking_fn: "", thread_entries: Vec::new(), write_funcs: Vec::new(), write_globals: Vec::new(), write_lines: Vec::new(), read_funcs: Vec::new(), read_globals: Vec::new(), read_lines: Vec::new(), uninit_vars: Vec::new(), current_line: 0, val_vars_per_scope: Vec::new(), check_depth: 0, func_cache: HashMap_new(), private_fields: HashMap_new(), private_field_modules: Vec::new(), struct_cache: HashMap_new(), enum_cache: HashMap_new(), const_cache: HashMap_new(), global_cache: HashMap_new(), alias_cache: HashMap_new(), caches_built: false, field_default_at: HashMap_new(), field_default_exprs: Vec::new(), fn_pnames_at: HashMap_new(), fn_pnames: Vec::new(), fn_pdefaults: Vec::new(), deprecated_at: HashMap_new(), deprecated_msgs: Vec::new(), last_fn_names: HashMap_new(),
         };
         // Push initial scope
         tc.scopes.push(Vec::new());
@@ -4383,9 +4390,62 @@ fn TypeChecker_enum_pos(self: &mut TypeChecker, name: str) -> i64 {
         if !HashMap_contains(self.ename_index, key) {
             HashMap_insert(self.ename_index, key, self.ename_indexed + 1);
         }
+        // FC49: link it after the name's last entry
+        self.ename_next.push(-1);
+        val tail: i64 = HashMap_get(self.ename_tail, key) - 1;
+        if tail >= 0 && tail < self.ename_next.len() {
+            self.ename_next.set(tail, self.ename_indexed);
+        }
+        HashMap_insert(self.ename_tail, key, self.ename_indexed + 1);
         self.ename_indexed = self.ename_indexed + 1;
     }
     return HashMap_get(self.ename_index, name) - 1;
+}
+
+/// FC49: the position after `after` (-1: from the start) of an enum named
+/// `name` in self.enum_variants, or -1: every entry of a name in order, as
+/// the scan `while ei < len { if key == name {..} ei = ei + 1 }` visits them.
+/// Through the chain when the index covers every enum, else that scan.
+/// `after` must be -1 or a position holding `name`.
+fn tc_enum_next_ro(self: &TypeChecker, after: i64, name: str) -> i64 {
+    if self.ename_indexed == self.enums.len() && self.ename_next.len() == self.enums.len() {
+        if after < 0 {
+            return HashMap_get(self.ename_index, name) - 1;
+        }
+        // a caller that ends its walk by setting `after` past the last
+        // enum (TypeChecker_enum_is_send) asks for the next one: none
+        if after >= self.ename_next.len() {
+            return -1;
+        }
+        return self.ename_next.get(after);
+    }
+    var ei: i64 = after + 1;
+    while ei < self.enum_variants.len() {
+        if self.enum_variants.get(ei).key == name {
+            return ei;
+        }
+        ei = ei + 1;
+    }
+    return -1;
+}
+
+/// FC49: TypeChecker_enum_pos for a caller that holds the checker read-only
+/// (it cannot bring the index up to date): the index when it covers every
+/// enum, else the scan it replaces. self.enum_variants is in the order of
+/// self.enums (TypeChecker_register_enum pushes both), so a position in one
+/// is the position in the other.
+fn tc_enum_pos_ro(self: &TypeChecker, name: str) -> i64 {
+    if self.ename_indexed == self.enums.len() {
+        return HashMap_get(self.ename_index, name) - 1;
+    }
+    var ei: i64 = 0;
+    while ei < self.enum_variants.len() {
+        if self.enum_variants.get(ei).key == name {
+            return ei;
+        }
+        ei = ei + 1;
+    }
+    return -1;
 }
 
 /// The name the race check knows the function `name` by: a call or spawn
@@ -5248,14 +5308,8 @@ fn TypeChecker_type_is_enum(self: &mut TypeChecker, t: Type) -> bool {
     if en == "" {
         return false;
     }
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
-        if self.enum_variants.get(ei).key == en {
-            return true;
-        }
-        ei = ei + 1;
-    }
-    return false;
+    // FC49: by the enum index, not a scan of every enum
+    return TypeChecker_enum_pos(self, en) >= 0;
 }
 
 fn TypeChecker_check_exhaustive(self: &mut TypeChecker, match_ty: Type, arms: Vec<MatchArm>, line: i64) {
@@ -5288,14 +5342,11 @@ fn TypeChecker_check_exhaustive(self: &mut TypeChecker, match_ty: Type, arms: Ve
     var variants: Vec<EnumVariantEntry> = Vec::new();
     var is_enum: bool = false;
     if enum_name != "" {
-        var ei: i64 = 0;
-        while ei < self.enum_variants.len() {
-            if self.enum_variants.get(ei).key == enum_name {
-                variants = self.enum_variants.get(ei).val;
-                is_enum = true;
-                ei = self.enum_variants.len();
-            }
-            ei = ei + 1;
+        // FC49: by the enum index, not a scan of every enum
+        val epos: i64 = TypeChecker_enum_pos(self, enum_name);
+        if epos >= 0 {
+            variants = self.enum_variants.get(epos).val;
+            is_enum = true;
         }
     }
     var covered: Vec<str> = Vec::new();
@@ -6708,9 +6759,26 @@ pub fn TypeChecker_verify_gas(self: &mut TypeChecker, program: Program) {
     }
     var cache_names: Vec<str> = Vec::new();
     var cache_vals: Vec<i64> = Vec::new();
+    // FC41: functions whose cost, through everything they call, is bounded
+    var gas_clean: Vec<str> = Vec::new();
     var li: i64 = 0;
     while li < limit_names.len() {
         var lname: str = limit_names.get(li);
+        // FC41: a loop with no static trip count or a recursion, in the
+        // function or in anything it calls, has no bound for @gas to check
+        // (such a loop was counted as one trip: @gas(50) ran a million)
+        var gas_path: Vec<str> = Vec::new();
+        g_gas_unb_line = 0;
+        var problem: str = gas_bound_problem(lname, names, bodies, &mut gas_path, &mut gas_clean);
+        if problem != "" {
+            var at: str = "";
+            if g_gas_unb_line > 0 {
+                at = " (line " + int_to_str(g_gas_unb_line) + ")";
+            }
+            self.errors.push("Gas error: function '" + lname + "' has @gas(" + int_to_str(limits.get(li)) + ") but its cost has no static bound: " + problem + "." + at + "\n    Fix: count each loop to a literal (`var i = 0; while i < 64 { ..; i = i + 1; }` or `for i in 0..64`), use no `loop` and no recursion under @gas, or remove @gas from '" + lname + "'.");
+            li = li + 1;
+            continue;
+        }
         var visited: Vec<str> = Vec::new();
         var total: i64 = gas_total(lname, names, bodies, &mut visited, &mut cache_names, &mut cache_vals);
         if total > limits.get(li) {
@@ -6785,6 +6853,94 @@ fn gas_call_total(c: str, names: Vec<str>, bodies: Vec<StmtList>, visited: &mut 
     return best;
 }
 
+/// FC41: the first loop gas_cost_stmts met whose trip count has no static
+/// bound ("" when every loop it costed has one), and its line.
+var g_gas_unb: str = "";
+var g_gas_unb_at: i64 = 0;
+/// FC41: the line of the unbounded loop of a @gas function's own body (0
+/// when the problem is in a callee, whose line is in another place).
+var g_gas_unb_line: i64 = 0;
+
+fn gas_note_unbounded(what: str, line: i64) {
+    if g_gas_unb == "" {
+        g_gas_unb = what;
+        g_gas_unb_at = line;
+    }
+}
+
+/// FC41: why the cost of `name`, with everything it calls, has no static
+/// bound: a loop whose trip count is not counted to a literal, or a
+/// recursion. "" when it is bounded. Calls are found as gas_total finds
+/// them (a method call `.m` reaches every method named m). `path` holds
+/// the functions being walked, `clean` those found bounded.
+fn gas_bound_problem(name: str, names: Vec<str>, bodies: Vec<StmtList>, path: &mut Vec<str>, clean: &mut Vec<str>) -> str {
+    if gas_index(name, clean) >= 0 {
+        return "";
+    }
+    var pi: i64 = gas_index(name, path);
+    if pi >= 0 {
+        var chain: str = "";
+        var k: i64 = pi;
+        while k < path.len() {
+            chain = chain + path.get(k) + " -> ";
+            k = k + 1;
+        }
+        return "'" + name + "' calls itself (" + chain + name + ")";
+    }
+    var idx: i64 = gas_index(name, names);
+    if idx < 0 {
+        // a builtin or an extern: no body here
+        clean.push(name);
+        return "";
+    }
+    g_gas_unb = "";
+    g_gas_unb_at = 0;
+    gas_cost_stmts(bodies.get(idx));
+    if g_gas_unb != "" {
+        if path.len() == 0 {
+            g_gas_unb_line = g_gas_unb_at;
+            return "it has " + g_gas_unb;
+        }
+        return "'" + name + "', which it calls, has " + g_gas_unb;
+    }
+    path.push(name);
+    var calls: Vec<str> = Vec::new();
+    var saved_dot: bool = g_scan_dot_methods;
+    g_scan_dot_methods = true;
+    scan_stmts_for_calls(bodies.get(idx), &mut calls);
+    g_scan_dot_methods = saved_dot;
+    var seen: Vec<str> = Vec::new();
+    var ci: i64 = 0;
+    while ci < calls.len() {
+        var c: str = calls.get(ci);
+        if gas_index(c, seen) < 0 {
+            seen.push(c);
+            if str_starts_with(c, ".") {
+                var m: str = str_slice(c, 1, str_len(c));
+                var mi: i64 = 0;
+                while mi < g_gas_mshort.len() && mi < names.len() {
+                    if g_gas_mshort.get(mi) == m {
+                        var mr: str = gas_bound_problem(names.get(mi), names, bodies, path, clean);
+                        if mr != "" {
+                            return mr;
+                        }
+                    }
+                    mi = mi + 1;
+                }
+            } else {
+                var r: str = gas_bound_problem(c, names, bodies, path, clean);
+                if r != "" {
+                    return r;
+                }
+            }
+        }
+        ci = ci + 1;
+    }
+    path.pop();
+    clean.push(name);
+    return "";
+}
+
 /// Own cost plus the (memoized) totals of the distinct callees; a callee
 /// already on the current path counts only its own cost (cycles).
 fn gas_total(name: str, names: Vec<str>, bodies: Vec<StmtList>, visited: &mut Vec<str>, cache_names: &mut Vec<str>, cache_vals: &mut Vec<i64>) -> i64 {
@@ -6829,10 +6985,41 @@ fn gas_cost_stmts(stmts: Vec<Stmt>) -> i64 {
     var c: i64 = 0;
     var i: i64 = 0;
     while i < stmts.len() {
-        c = c + gas_cost_stmt(stmts.get(i));
+        match stmts.get(i) {
+            Stmt::While(wc, wb, wl) => {
+                // FC41: the trips need the statements before the loop (the
+                // counter's start)
+                var trips: i64 = gas_trips_while(stmts, i, wc, wb);
+                if trips < 0 {
+                    gas_note_unbounded("a `while` loop that is not counted to a literal bound", wl);
+                    trips = 1;
+                }
+                c = c + 1 + gas_mul_sat(trips, gas_cost_expr(wc) + gas_cost_stmts(wb));
+            }
+            _ => {
+                c = c + gas_cost_stmt(stmts.get(i));
+            }
+        }
         i = i + 1;
     }
     return c;
+}
+
+/// FC41: a * b for trip counts, held at 2^50 so nested loops with huge
+/// literal bounds cannot wrap to a small cost.
+fn gas_mul_sat(a: i64, b: i64) -> i64 {
+    val cap: i64 = 1125899906842624;
+    if a <= 0 || b <= 0 {
+        return 0;
+    }
+    if a > cap / b {
+        return cap;
+    }
+    var p: i64 = a * b;
+    if p > cap {
+        return cap;
+    }
+    return p;
 }
 
 fn gas_cost_opt_stmts(o: OptStmts) -> i64 {
@@ -6902,20 +7089,59 @@ fn gas_cost_stmt(stmt: Stmt) -> i64 {
         Stmt::If(c, tb, eb, _) => {
             cost = cost + gas_cost_expr(c) + gas_cost_stmts(tb) + gas_cost_opt_stmts(eb);
         }
-        Stmt::While(c, b, _) => {
-            cost = cost + gas_trips_while(c) * (gas_cost_expr(c) + gas_cost_stmts(b));
+        Stmt::While(c, b, wl) => {
+            // gas_cost_stmts counts a while's trips; met alone it has none
+            gas_note_unbounded("a `while` loop that is not counted to a literal bound", wl);
+            cost = cost + gas_cost_expr(c) + gas_cost_stmts(b);
         }
-        Stmt::Loop(b, _) => {
+        Stmt::Loop(b, ll) => {
+            // FC41: a `loop` runs until a break: no trip count
+            gas_note_unbounded("a `loop`", ll);
             cost = cost + gas_cost_stmts(b);
         }
-        Stmt::For(_, it, b, _) => {
-            cost = cost + gas_cost_expr(it) + gas_trips_for(it) * gas_cost_stmts(b);
+        Stmt::For(_, it, b, fl) => {
+            var ft: i64 = gas_trips_for(it);
+            if ft < 0 {
+                gas_note_unbounded("a `for` loop over something other than a range with literal bounds", fl);
+                ft = 1;
+            }
+            cost = cost + gas_cost_expr(it) + gas_mul_sat(ft, gas_cost_stmts(b));
         }
         Stmt::Defer(b, _) => {
             cost = cost + gas_cost_stmts(b);
         }
         Stmt::Match(e, arms, _) => {
             cost = cost + gas_cost_expr(e) + gas_cost_arms(arms);
+        }
+        // FC41: the bodies these hold run too (they were not counted)
+        Stmt::Handle(b, handlers, _) => {
+            cost = cost + gas_cost_stmts(b);
+            var hi: i64 = 0;
+            while hi < handlers.len() {
+                cost = cost + gas_cost_stmts(handlers.get(hi).body);
+                hi = hi + 1;
+            }
+        }
+        Stmt::Query(_, b, _) => {
+            cost = cost + gas_cost_stmts(b);
+        }
+        Stmt::Select(cases, def, _) => {
+            var si: i64 = 0;
+            while si < cases.len() {
+                cost = cost + gas_cost_expr(cases.get(si).channel) + gas_cost_stmts(cases.get(si).body);
+                si = si + 1;
+            }
+            cost = cost + gas_cost_opt_stmts(def);
+        }
+        Stmt::Parallel(branches, _) => {
+            var bi: i64 = 0;
+            while bi < branches.len() {
+                cost = cost + gas_cost_stmts(branches.get(bi));
+                bi = bi + 1;
+            }
+        }
+        Stmt::SpawnScope(b, _) => {
+            cost = cost + gas_cost_stmts(b);
         }
         Stmt::RegionBlock(_, _, _, _, _, b, _) => {
             cost = cost + gas_cost_stmts(b);
@@ -6942,8 +7168,9 @@ fn gas_cost_stmt(stmt: Stmt) -> i64 {
 }
 
 /// Trip count of `for x in a..b` with literal bounds (release L1: a loop
-/// counted its body once whatever its bounds). Other loops count one trip;
-/// the runtime gas meter (IrFunction.gas_limit) bounds them.
+/// counted its body once whatever its bounds). -1 for any other loop: its
+/// trips have no static bound (FC41: it counted one trip, and there is no
+/// runtime gas meter to stop it).
 fn gas_trips_for(it: Expr) -> i64 {
     match it {
         Expr::Range(st, en, inclusive) => {
@@ -6971,20 +7198,41 @@ fn gas_trips_for(it: Expr) -> i64 {
         _ => {
         }
     }
-    return 1;
+    return -1;
 }
 
-/// Trip count of `while i < N` / `while i <= N` with a literal bound.
-fn gas_trips_while(c: Expr) -> i64 {
+/// FC41: trip count of the while loop `stmts[at]` (condition `c`, body
+/// `body`), or -1 when it has no static bound. Bounded is the counted
+/// loop: `while v < N` / `while v <= N` with a literal N, where `v` is set
+/// last before the loop in the same block by `var v = <literal>`, the body
+/// steps it once at its top level by `v = v + k` / `v += k` (literal k >=
+/// 1), assigns it nowhere else and has no `continue` (which could skip
+/// the step). Before FC41 any `while v < N` with a literal N counted N
+/// trips (a counter that never moved looped forever) and any other while
+/// one trip.
+fn gas_trips_while(stmts: Vec<Stmt>, at: i64, c: Expr, body: Vec<Stmt>) -> i64 {
+    var v: str = "";
+    var bound: i64 = 0;
+    var ok: bool = false;
     match c {
-        Expr::Binary(op, _, r) => {
-            match box_expr_unbox(r) {
-                Expr::IntLit(n) => {
-                    if binop_eq(op, BinOp::Lt) && n > 0 {
-                        return n;
-                    }
-                    if binop_eq(op, BinOp::LtEq) && n >= 0 {
-                        return n + 1;
+        Expr::Binary(op, l, r) => {
+            match box_expr_unbox(l) {
+                Expr::Ident(name) => {
+                    match box_expr_unbox(r) {
+                        Expr::IntLit(n) => {
+                            if binop_eq(op, BinOp::Lt) {
+                                v = name;
+                                bound = n;
+                                ok = true;
+                            }
+                            if binop_eq(op, BinOp::LtEq) && n < 9223372036854775807 {
+                                v = name;
+                                bound = n + 1;
+                                ok = true;
+                            }
+                        }
+                        _ => {
+                        }
                     }
                 }
                 _ => {
@@ -6994,7 +7242,296 @@ fn gas_trips_while(c: Expr) -> i64 {
         _ => {
         }
     }
-    return 1;
+    if !ok {
+        return -1;
+    }
+    // the step: one top-level `v = v + k` / `v += k`, no other write of v
+    var step: i64 = 0;
+    var k: i64 = 0;
+    while k < body.len() {
+        var s: i64 = gas_counter_step(body.get(k), v);
+        if s > 0 {
+            if step > 0 {
+                return -1;
+            }
+            step = s;
+        }
+        k = k + 1;
+    }
+    if step <= 0 {
+        return -1;
+    }
+    if gas_writes_of(body, v) != 1 || gas_has_continue(body) {
+        return -1;
+    }
+    // the start: the last statement before the loop that sets v is
+    // `var v = <literal>`
+    var start: i64 = 0;
+    var found: bool = false;
+    var j: i64 = at - 1;
+    while j >= 0 && !found {
+        var sj: Stmt = stmts.get(j);
+        match sj {
+            Stmt::Let(name, _, init, _, _, _, _) => {
+                if name == v {
+                    match init {
+                        Expr::IntLit(sv) => {
+                            start = sv;
+                            found = true;
+                        }
+                        _ => {
+                            return -1;
+                        }
+                    }
+                }
+            }
+            _ => {
+            }
+        }
+        if !found {
+            var one: Vec<Stmt> = Vec::new();
+            one.push(sj);
+            if gas_writes_of(one, v) > 0 {
+                return -1;
+            }
+        }
+        j = j - 1;
+    }
+    if !found {
+        return -1;
+    }
+    if start > bound {
+        return 1;
+    }
+    var span: i64 = bound - start;
+    if span < 0 {
+        // the subtraction wrapped: no useful bound
+        return -1;
+    }
+    if span < 1 {
+        return 1;
+    }
+    if span % step != 0 {
+        return span / step + 1;
+    }
+    return span / step;
+}
+
+/// FC41: k when `stmt` is `v = v + k` or `v += k` with a literal k >= 1,
+/// else 0.
+fn gas_counter_step(stmt: Stmt, v: str) -> i64 {
+    match stmt {
+        Stmt::Assign(name, op, e, _) => {
+            if name != v {
+                return 0;
+            }
+            match op {
+                AssignOp::AddAssign => {
+                    match e {
+                        Expr::IntLit(k) => {
+                            if k >= 1 {
+                                return k;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                AssignOp::Assign => {
+                    match e {
+                        Expr::Binary(bop, l, r) => {
+                            if binop_eq(bop, BinOp::Add) {
+                                match box_expr_unbox(l) {
+                                    Expr::Ident(n2) => {
+                                        if n2 == v {
+                                            match box_expr_unbox(r) {
+                                                Expr::IntLit(k) => {
+                                                    if k >= 1 {
+                                                        return k;
+                                                    }
+                                                }
+                                                _ => {
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return 0;
+}
+
+/// FC41: the statement lists nested in `stmt` (bodies of ifs, loops,
+/// arms, blocks), not those inside expressions.
+fn gas_child_lists(stmt: Stmt) -> Vec<StmtList> {
+    var out: Vec<StmtList> = Vec::new();
+    match stmt {
+        Stmt::If(_, tb, eb, _) => {
+            out.push(tb);
+            match eb {
+                OptStmts::Some(b) => {
+                    out.push(b);
+                }
+                OptStmts::None => {
+                }
+            }
+        }
+        Stmt::While(_, b, _) => {
+            out.push(b);
+        }
+        Stmt::Loop(b, _) => {
+            out.push(b);
+        }
+        Stmt::For(_, _, b, _) => {
+            out.push(b);
+        }
+        Stmt::Defer(b, _) => {
+            out.push(b);
+        }
+        Stmt::Match(_, arms, _) => {
+            var ai: i64 = 0;
+            while ai < arms.len() {
+                out.push(arms.get(ai).body);
+                ai = ai + 1;
+            }
+        }
+        Stmt::Handle(b, handlers, _) => {
+            out.push(b);
+            var hi: i64 = 0;
+            while hi < handlers.len() {
+                out.push(handlers.get(hi).body);
+                hi = hi + 1;
+            }
+        }
+        Stmt::RegionBlock(_, _, _, _, _, b, _) => {
+            out.push(b);
+        }
+        Stmt::Sandbox(b, _) => {
+            out.push(b);
+        }
+        Stmt::Unsafe(b, _) => {
+            out.push(b);
+        }
+        Stmt::Txn(b, _) => {
+            out.push(b);
+        }
+        Stmt::ComptimeGen(b, _) => {
+            out.push(b);
+        }
+        Stmt::GradBlock(_, b, _) => {
+            out.push(b);
+        }
+        Stmt::Query(_, b, _) => {
+            out.push(b);
+        }
+        Stmt::Select(cases, def, _) => {
+            var ci: i64 = 0;
+            while ci < cases.len() {
+                out.push(cases.get(ci).body);
+                ci = ci + 1;
+            }
+            match def {
+                OptStmts::Some(db) => {
+                    out.push(db);
+                }
+                OptStmts::None => {
+                }
+            }
+        }
+        Stmt::Parallel(branches, _) => {
+            var bi: i64 = 0;
+            while bi < branches.len() {
+                out.push(branches.get(bi));
+                bi = bi + 1;
+            }
+        }
+        Stmt::SpawnScope(b, _) => {
+            out.push(b);
+        }
+        _ => {
+        }
+    }
+    return out;
+}
+
+/// FC41: how many statements in `stmts`, nested ones included, assign or
+/// rebind `v` (`v = ..`, `v op= ..`, `var v`, `for v in`).
+fn gas_writes_of(stmts: Vec<Stmt>, v: str) -> i64 {
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < stmts.len() {
+        var s: Stmt = stmts.get(i);
+        match s {
+            Stmt::Assign(name, _, _, _) => {
+                if name == v {
+                    n = n + 1;
+                }
+            }
+            Stmt::Let(name, _, _, _, _, _, _) => {
+                if name == v {
+                    n = n + 1;
+                }
+            }
+            Stmt::LetUninit(name, _, _, _) => {
+                if name == v {
+                    n = n + 1;
+                }
+            }
+            Stmt::For(name, _, _, _) => {
+                if name == v {
+                    n = n + 1;
+                }
+            }
+            _ => {
+            }
+        }
+        var kids: Vec<StmtList> = gas_child_lists(s);
+        var ki: i64 = 0;
+        while ki < kids.len() {
+            n = n + gas_writes_of(kids.get(ki), v);
+            ki = ki + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+/// FC41: whether `stmts`, nested ones included, hold a `continue`.
+fn gas_has_continue(stmts: Vec<Stmt>) -> bool {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        var s: Stmt = stmts.get(i);
+        match s {
+            Stmt::Continue(_) => {
+                return true;
+            }
+            _ => {
+            }
+        }
+        var kids: Vec<StmtList> = gas_child_lists(s);
+        var ki: i64 = 0;
+        while ki < kids.len() {
+            if gas_has_continue(kids.get(ki)) {
+                return true;
+            }
+            ki = ki + 1;
+        }
+        i = i + 1;
+    }
+    return false;
 }
 
 fn gas_cost_expr(expr: Expr) -> i64 {
@@ -7067,6 +7604,14 @@ fn gas_cost_expr(expr: Expr) -> i64 {
         }
         Expr::Range(st, en, _) => {
             cost = cost + gas_cost_expr(box_expr_unbox(st)) + gas_cost_expr(box_expr_unbox(en));
+        }
+        // FC41: a try block's body runs; a closure's body is counted once
+        // (and its loops must be bounded like the function's own)
+        Expr::TryBlock(b) => {
+            cost = cost + gas_cost_stmts(b);
+        }
+        Expr::Closure(_, b, _) => {
+            cost = cost + gas_cost_stmts(b);
         }
         _ => {
         }
@@ -23618,8 +24163,8 @@ fn TypeChecker_has_owned(self: &TypeChecker, ty: Type, depth: i64) -> bool {
                 OptVecStructField::None => {
                 }
             }
-            var ei: i64 = 0;
-            while ei < self.enum_variants.len() {
+            var ei: i64 = tc_enum_next_ro(self, -1, name);
+            while ei >= 0 {
                 if self.enum_variants.get(ei).key == name {
                     var vs: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
                     var vi: i64 = 0;
@@ -23636,7 +24181,7 @@ fn TypeChecker_has_owned(self: &TypeChecker, ty: Type, depth: i64) -> bool {
                     }
                     return false;
                 }
-                ei = ei + 1;
+                ei = tc_enum_next_ro(self, ei, name);
             }
             return false;
         }
@@ -23720,8 +24265,8 @@ fn TypeChecker_isolate_generic_err(self: &TypeChecker, name: str, args: Vec<Type
     }
     if tc_str_vec_contains(self.enums, name) {
         var etps: Vec<str> = TypeChecker_enum_params_of(self, name);
-        var ei: i64 = 0;
-        while ei < self.enum_variants.len() {
+        var ei: i64 = tc_enum_next_ro(self, -1, name);
+        while ei >= 0 {
             if self.enum_variants.get(ei).key == name {
                 g_tc_send_visiting.push(name);
                 var vs: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
@@ -23742,7 +24287,7 @@ fn TypeChecker_isolate_generic_err(self: &TypeChecker, name: str, args: Vec<Type
                 g_tc_send_visiting.pop();
                 return OptString::Some("");
             }
-            ei = ei + 1;
+            ei = tc_enum_next_ro(self, ei, name);
         }
         return OptString::None;
     }
@@ -23856,8 +24401,8 @@ fn TypeChecker_isolate_err(self: &TypeChecker, ty: Type, depth: i64) -> str {
                 OptVecStructField::None => {
                 }
             }
-            var ei: i64 = 0;
-            while ei < self.enum_variants.len() {
+            var ei: i64 = tc_enum_next_ro(self, -1, name);
+            while ei >= 0 {
                 if self.enum_variants.get(ei).key == name {
                     var vs: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
                     var vi: i64 = 0;
@@ -23875,7 +24420,7 @@ fn TypeChecker_isolate_err(self: &TypeChecker, ty: Type, depth: i64) -> str {
                     }
                     return "";
                 }
-                ei = ei + 1;
+                ei = tc_enum_next_ro(self, ei, name);
             }
         }
         Type::Array(at, _) => {
@@ -24189,8 +24734,8 @@ fn TypeChecker_enum_is_send(self: &TypeChecker, name: str, args: Vec<Type>) -> b
     }
     var ok: bool = true;
     g_tc_send_visiting.push(name);
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() && ok {
+    var ei: i64 = tc_enum_next_ro(self, -1, name);
+    while ei >= 0 && ok {
         if self.enum_variants.get(ei).key == name {
             var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
             var vi: i64 = 0;
@@ -24210,7 +24755,7 @@ fn TypeChecker_enum_is_send(self: &TypeChecker, name: str, args: Vec<Type>) -> b
             }
             ei = self.enum_variants.len();
         }
-        ei = ei + 1;
+        ei = tc_enum_next_ro(self, ei, name);
     }
     g_tc_send_visiting.pop();
     return ok;
@@ -24337,8 +24882,8 @@ fn TypeChecker_aggregate_is_sync(self: &TypeChecker, name: str, args: Vec<Type>)
         var tps: Vec<str> = TypeChecker_enum_params_of(self, name);
         var ok: bool = true;
         g_tc_sync_visiting.push(name);
-        var ei: i64 = 0;
-        while ei < self.enum_variants.len() && ok {
+        var ei: i64 = tc_enum_next_ro(self, -1, name);
+        while ei >= 0 && ok {
             if self.enum_variants.get(ei).key == name {
                 var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
                 var vi: i64 = 0;
@@ -24359,7 +24904,7 @@ fn TypeChecker_aggregate_is_sync(self: &TypeChecker, name: str, args: Vec<Type>)
                 }
                 ei = self.enum_variants.len();
             }
-            ei = ei + 1;
+            ei = tc_enum_next_ro(self, ei, name);
         }
         g_tc_sync_visiting.pop();
         return ok;
@@ -30107,20 +30652,18 @@ pub fn TypeChecker_bare_pattern_is_unit_variant(self: &TypeChecker, match_ty: Ty
     if str_len(ename) == 0 {
         return false;
     }
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
-        if self.enum_variants.get(ei).key == ename {
-            var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
-            var vi: i64 = 0;
-            while vi < variants.len() {
-                if variants.get(vi).name == name {
-                    return variants.get(vi).payload_types.len() == 0;
-                }
-                vi = vi + 1;
-            }
-            return false;
+    // FC49: by the enum index, not a scan of every enum
+    val epos: i64 = tc_enum_pos_ro(self, ename);
+    if epos < 0 {
+        return false;
+    }
+    var variants: Vec<EnumVariantEntry> = self.enum_variants.get(epos).val;
+    var vi: i64 = 0;
+    while vi < variants.len() {
+        if variants.get(vi).name == name {
+            return variants.get(vi).payload_types.len() == 0;
         }
-        ei = ei + 1;
+        vi = vi + 1;
     }
     return false;
 }
@@ -30131,21 +30674,13 @@ pub fn TypeChecker_resolve_pattern_enum(self: &TypeChecker, match_ty: Type, enum
     // If enum_name is non-empty, try resolving it directly
     if enum_name != "" {
         var resolved: str = TypeChecker_resolve_struct_name(self, enum_name);
-        // Check if resolved name is a known enum
-        var ei: i64 = 0;
-        while ei < self.enum_variants.len() {
-            if self.enum_variants.get(ei).key == resolved {
-                return OptString::Some(resolved);
-            }
-            ei = ei + 1;
+        // Check if resolved name is a known enum (FC49: by the index)
+        if tc_enum_pos_ro(self, resolved) >= 0 {
+            return OptString::Some(resolved);
         }
         // Check original name
-        ei = 0;
-        while ei < self.enum_variants.len() {
-            if self.enum_variants.get(ei).key == enum_name {
-                return OptString::Some(enum_name);
-            }
-            ei = ei + 1;
+        if tc_enum_pos_ro(self, enum_name) >= 0 {
+            return OptString::Some(enum_name);
         }
     }
     // Try to infer from the scrutinee type
@@ -30163,12 +30698,9 @@ pub fn TypeChecker_resolve_pattern_enum(self: &TypeChecker, match_ty: Type, enum
     match from_scrutinee {
         OptString::Some(n) => {
             var resolved: str = TypeChecker_resolve_struct_name(self, n);
-            var ei: i64 = 0;
-            while ei < self.enum_variants.len() {
-                if self.enum_variants.get(ei).key == resolved {
-                    return OptString::Some(resolved);
-                }
-                ei = ei + 1;
+            // FC49: by the enum index
+            if tc_enum_pos_ro(self, resolved) >= 0 {
+                return OptString::Some(resolved);
             }
         }
         OptString::None => {
@@ -31460,8 +31992,8 @@ pub fn TypeChecker_check_enum_pattern(self: &mut TypeChecker, match_ty: Type, en
         self.errors.push("Type error (line " + int_to_str(self.current_line) + "): pattern " + pshown + " is a variant of enum '" + ename + "', but the value matched is a '" + type_to_str(match_ty) + "', which is no enum.\n    Fix: match a value of enum '" + ename + "' (Vec's pop() and get() give the element itself), or match this value by its own patterns (literals, a name, `_`).");
         return;
     }
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
+    var ei: i64 = tc_enum_next_ro(self, -1, ename);
+    while ei >= 0 {
         if self.enum_variants.get(ei).key == ename {
             var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
             var vi: i64 = 0;
@@ -31481,7 +32013,7 @@ pub fn TypeChecker_check_enum_pattern(self: &mut TypeChecker, match_ty: Type, en
             self.errors.push("Type error (line " + int_to_str(self.current_line) + "): enum '" + ename + "' has no variant '" + variant + "'\n    Fix: use one of the variants enum '" + ename + "' declares, or add `" + variant + "` to it.");
             return;
         }
-        ei = ei + 1;
+        ei = tc_enum_next_ro(self, ei, ename);
     }
 }
 
@@ -31704,8 +32236,8 @@ fn TypeChecker_check_is_variant(self: &mut TypeChecker, operand_ty: Type, name: 
         self.errors.push("Type error (line " + int_to_str(self.current_line) + "): `is " + name + "` tests an enum's variant, but the value is a '" + type_to_str(operand_ty) + "', which is no enum.\n    Fix: test a value of an enum that has a variant '" + name + "', or a type (`x is i64`).");
         return;
     }
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
+    var ei: i64 = tc_enum_next_ro(self, -1, ename);
+    while ei >= 0 {
         if self.enum_variants.get(ei).key == ename {
             var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
             var vi: i64 = 0;
@@ -31718,7 +32250,7 @@ fn TypeChecker_check_is_variant(self: &mut TypeChecker, operand_ty: Type, name: 
             self.errors.push("Type error (line " + int_to_str(self.current_line) + "): `is " + name + "`: enum '" + ename + "' has no variant '" + name + "'.\n    Fix: use one of the variants enum '" + ename + "' declares, or add `" + name + "` to it.");
             return;
         }
-        ei = ei + 1;
+        ei = tc_enum_next_ro(self, ei, ename);
     }
 }
 
@@ -31814,8 +32346,8 @@ pub fn TypeChecker_pattern_binding_types(self: &TypeChecker, match_ty: Type, enu
         }
     }
     // Find enum variant payload types
-    var ei: i64 = 0;
-    while ei < self.enum_variants.len() {
+    var ei: i64 = tc_enum_next_ro(self, -1, ename);
+    while ei >= 0 {
         if self.enum_variants.get(ei).key == ename {
             var variants: Vec<EnumVariantEntry> = self.enum_variants.get(ei).val;
             var vi: i64 = 0;
@@ -31909,7 +32441,7 @@ pub fn TypeChecker_pattern_binding_types(self: &TypeChecker, match_ty: Type, enu
             }
             ei = self.enum_variants.len();
         }
-        ei = ei + 1;
+        ei = tc_enum_next_ro(self, ei, ename);
     }
     // Default: all i64
     var bi: i64 = 0;

@@ -1,0 +1,58 @@
+// tools/audit_model.fd — audit a model file without running it
+// (aiml-roadmap AI58): the command line of stdlib/model_audit.fd, and what
+// `fid audit --model <file>` runs.
+// (Not tools/model_audit.fd: a file of that name beside the program would
+// be found first by `use model_audit;`, in place of the stdlib module.)
+//
+//   fid ccompile tools/audit_model.fd -o audit_model.exe     (or fid emit)
+//   audit_model FILE [--device cpu|gpu] [--ctx N] [--batch N] [--json]
+//
+// FILE is a safetensors or GGUF file (told apart by its first bytes). The
+// report: the architecture, the tensors and their dtypes, the parameters
+// and weight bytes, the operations of a dry run with their shapes in a
+// symbolic batch B and length T, the KV-cache and activation bytes at the
+// context --ctx (default: the model's own, else 2048) and batch --batch
+// (default 1), and whether each operation has a kernel on --device
+// (default cpu). --json prints the report as one JSON object instead.
+//
+// Exit status: 0 every operation has a kernel; 3 some have none (named on
+// the report's MISSING lines: a server's start script can stop on it);
+// 1 the file could not be read; 2 usage.
+
+use core;
+use args;
+use io;
+use model_audit;
+
+fn mat_usage() -> i64 {
+    io_eprintln("usage: audit_model FILE [--device cpu|gpu] [--ctx N] [--batch N] [--json]");
+    return 2;
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    val pos: Vec<str> = args_positionals_exact_in(av, "--json", "--device,--ctx,--batch");
+    if pos.len() != 1 {
+        return mat_usage();
+    }
+    var o: ModelOpts = model_audit_opts();
+    o.device = args_option_in(av, "", "--device", "cpu");
+    o.ctx = args_int_in(av, "", "--ctx", 0);
+    o.batch = args_int_in(av, "", "--batch", 1);
+    if o.batch < 1 || o.ctx < 0 {
+        return mat_usage();
+    }
+    val r: ModelReport = model_audit(pos.get(0), o);
+    if args_flag_in(av, "", "--json") {
+        print(model_report_json(&r));
+    } else {
+        print(model_report_text(&r));
+    }
+    if !r.ok {
+        return 1;
+    }
+    if r.missing.len() > 0 {
+        return 3;
+    }
+    return 0;
+}

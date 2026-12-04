@@ -45,11 +45,26 @@ pub struct Parser {
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Parser { tokens, pos: 0, struct_names: Vec::new(), enum_names: Vec::new(), alias_to_struct: Vec::new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256 }
+        Self::with_names(tokens, Vec::new(), Vec::new())
     }
 
     /// Create a parser with pre-populated struct/enum names (for stdlib auto-include)
     pub fn with_names(tokens: Vec<Token>, struct_names: Vec<String>, enum_names: Vec<String>) -> Self {
+        // Type declarations are order-independent in Fides, but the parser
+        // uses type names to tell `Name { ... }` from a block after an
+        // identifier. Scan the token stream before parsing so a literal may
+        // appear before its struct/enum declaration in the same source.
+        let mut struct_names = struct_names;
+        let mut enum_names = enum_names;
+        for pair in tokens.windows(2) {
+            if let TokenKind::Ident(name) = &pair[1].kind {
+                match pair[0].kind {
+                    TokenKind::Struct if !struct_names.iter().any(|s| s == name) => struct_names.push(name.clone()),
+                    TokenKind::Enum if !enum_names.iter().any(|s| s == name) => enum_names.push(name.clone()),
+                    _ => {}
+                }
+            }
+        }
         Parser { tokens, pos: 0, struct_names, enum_names, alias_to_struct: Vec::new(), errors: Vec::new(), expr_depth: 0, max_expr_depth: 256 }
     }
 
@@ -2247,7 +2262,9 @@ impl Parser {
         nests: &mut Vec<(String, Pattern)>,
         ctr: &mut i64,
     ) -> Result<(), String> {
-        if !matches!(self.peek_token().kind, TokenKind::Ident(_)) {
+        let keyword_binding = self.peek_token().kind.is_word_keyword()
+            && !matches!(self.peek_token().kind, TokenKind::True | TokenKind::False);
+        if !matches!(self.peek_token().kind, TokenKind::Ident(_)) && !keyword_binding {
             let p = self.parse_pattern(nests, ctr)?;
             let sn = format!("__np{}", *ctr);
             *ctr += 1;
@@ -2268,7 +2285,7 @@ impl Parser {
             bindings.push((sn, String::new()));
             return Ok(());
         }
-        let bname = self.expect_ident()?;
+        let bname = self.expect_ident_or_keyword()?;
         // Type annotation is optional: `x: Type` or just `x`
         let bty = if self.match_tok(TokenKind::Colon) {
             self.read_type_name()?
@@ -4026,4 +4043,56 @@ fn pd_desugar_arms(
         rest = out;
     }
     rest
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::Lexer;
+
+    fn parse(src: &str) -> Result<Program, String> {
+        Parser::new(Lexer::new(src).tokenize()).parse()
+    }
+
+    #[test]
+    fn forward_struct_literal_parses() {
+        let src = r#"
+fn main() -> i64 {
+    val x = Foo { a: 1 };
+    return x.a;
+}
+struct Foo { a: i64 }
+"#;
+        assert!(parse(src).is_ok(), "forward struct literal rejected: {:?}", parse(src).err());
+    }
+
+    #[test]
+    fn keyword_pattern_binding_parses() {
+        let src = r#"
+enum Inst { Store(i64, i64, i64) }
+fn f(x: Inst) -> i64 {
+    match x {
+        Inst::Store(p, val, _) => { return val; }
+    }
+    return 0;
+}
+"#;
+        assert!(parse(src).is_ok(), "keyword pattern binding rejected: {:?}", parse(src).err());
+    }
+
+    #[test]
+    fn bool_literal_pattern_arg_stays_a_literal() {
+        let src = r#"
+enum Inst { Flag(bool) }
+fn f(x: Inst) -> i64 {
+    match x {
+        Inst::Flag(true) => { return 1; }
+        Inst::Flag(false) => { return 0; }
+    }
+    return 2;
+}
+"#;
+        assert!(parse(src).is_ok(), "bool literal pattern rejected: {:?}", parse(src).err());
+    }
 }

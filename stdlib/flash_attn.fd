@@ -1,0 +1,407 @@
+// Fides flash attention on a CPU (aiml-roadmap AI21)
+//
+// Scaled dot-product attention computed in tiles with the online softmax
+// (a running maximum and a running sum per query row, FlashAttention's
+// recurrence), so the T x T matrix of scores is never built: a query tile
+// of `bq` rows meets the keys `bk` at a time, and only that bq x bk tile
+// of scores exists at any moment. For prefill (every query position at
+// once); several heads, grouped key/value heads, the causal mask and a
+// padding mask given as the number of valid keys per batch.
+//
+// Everything works on flat Vec<f64> with the shapes given explicitly, in
+// torch's sdpa layout:
+//   q    [B, H,  Tq, D]
+//   k    [B, Hk, Tk, D]
+//   v    [B, Hk, Tk, Dv]
+//   out  [B, H,  Tq, Dv]
+// Hk divides H; query head h reads key/value head h / (H / Hk) (torch's
+// repeat_interleave, enable_gqa). The scale defaults to 1 / sqrt(D).
+// Masks:
+//   causal   query i sees keys j <= i (torch's is_causal, top-left
+//            alignment, `ones(Tq, Tk).tril()`);
+//   padding  `lens` holds one key length per batch (keys j >= lens[b] are
+//            not attended); an empty `lens` means every key is valid.
+// A query row no key may attend (a key length of 0) gives zeros, as
+// torch's sdpa does (its safe softmax) and as nn_attention.fd does.
+//
+// f32: the values are f32 numbers held in f64 (the stdlib's convention,
+// nn_attention.fd and conv.fd); the arithmetic runs in f64, so the result
+// is the exact attention of the f32 inputs within f64 rounding.
+// fa_round_f32 rounds a vector to f32 for a caller that stores f32.
+//
+// Peak working memory of fa_flash beyond its inputs and its output
+// (fa_work_words): bq * bk + bq * (Dv + 2) f64 words, one score tile, the
+// accumulator of the query tile and its running max and sum, allocated
+// once per call and reused for every head and tile. It depends on the tile
+// sizes and Dv only, never on Tq or Tk; the output itself is B*H*Tq*Dv
+// words, linear in the length. fa_reference, kept for comparison, builds
+// the whole Tq x Tk matrix of one head (Tq * Tk + Tq * Dv words).
+//
+// Not here: dropout, an additive or arbitrary boolean mask (nn_attention.fd
+// has them, with the full matrix), the lower-right causal alignment of a
+// decode step after a KV cache, the backward pass, vectorized f32 kernels.
+
+module flash_attn;
+use math;
+
+/// Default tile sizes: query rows by key columns.
+pub const FA_TILE_Q: i64 = 32;
+pub const FA_TILE_K: i64 = 32;
+
+/// The shape of one attention call: batch b, query heads h, key/value
+/// heads hk, query length tq, key length tk, head dimension d, value
+/// dimension dv, the scale and the causal mask.
+pub struct FaShape {
+    pub b: i64,
+    pub h: i64,
+    pub hk: i64,
+    pub tq: i64,
+    pub tk: i64,
+    pub d: i64,
+    pub dv: i64,
+    pub scale: f64,
+    pub causal: bool,
+}
+
+/// The tile sizes of fa_flash: bq query rows, bk key columns.
+pub struct FaTile {
+    pub bq: i64,
+    pub bk: i64,
+}
+
+// ─── Shapes ───
+
+/// An attention shape with the scale 1 / sqrt(d).
+///
+/// Example:
+///   val s: FaShape = fa_shape(1, 8, 8, 128, 128, 64, 64, true);
+///   assert(s.scale == 0.125);
+pub fn fa_shape(b: i64, h: i64, hk: i64, tq: i64, tk: i64, d: i64, dv: i64, causal: bool) -> FaShape {
+    if b <= 0 || h <= 0 || hk <= 0 || tq <= 0 || tk <= 0 || d <= 0 || dv <= 0 {
+        panic("flash_attn: every dimension must be positive");
+    }
+    if h % hk != 0 {
+        panic("flash_attn: the key/value heads must divide the query heads");
+    }
+    return FaShape {
+        b: b, h: h, hk: hk, tq: tq, tk: tk, d: d, dv: dv, scale: 1.0 / math_sqrt(d as f64), causal: causal
+    };
+}
+
+/// The same shape with another scale.
+pub fn fa_with_scale(s: &FaShape, scale: f64) -> FaShape {
+    return FaShape {
+        b: s.b, h: s.h, hk: s.hk, tq: s.tq, tk: s.tk, d: s.d, dv: s.dv, scale: scale, causal: s.causal
+    };
+}
+
+/// Tile sizes (each at least 1).
+pub fn fa_tile(bq: i64, bk: i64) -> FaTile {
+    if bq <= 0 || bk <= 0 {
+        panic("flash_attn: tile sizes must be positive");
+    }
+    return FaTile { bq: bq, bk: bk };
+}
+
+/// The default tiles, FA_TILE_Q x FA_TILE_K.
+pub fn fa_tile_default() -> FaTile {
+    return fa_tile(FA_TILE_Q, FA_TILE_K);
+}
+
+/// The words fa_flash allocates for its work, beyond its inputs and its
+/// output: bq * bk + bq * (dv + 2). Independent of the lengths.
+///
+/// Example:
+///   assert_eq(fa_work_words(&fa_tile(32, 32), 128), 32 * 32 + 32 * 130);
+pub fn fa_work_words(t: &FaTile, dv: i64) -> i64 {
+    return t.bq * t.bk + t.bq * (dv + 2);
+}
+
+/// The words of the output, B * H * Tq * Dv.
+pub fn fa_out_words(s: &FaShape) -> i64 {
+    return s.b * s.h * s.tq * s.dv;
+}
+
+/// Each value rounded to the nearest f32.
+pub fn fa_round_f32(x: &Vec<f64>) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < x.len() {
+        out.push((x.get(i) as f32) as f64);
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Helpers ───
+
+@wrapping
+fn fa_neg_inf() -> f64 {
+    return p_f64_from_bits(0 - 4503599627370496);
+}
+
+fn fa_min(a: i64, b: i64) -> i64 {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn fa_check(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>, s: &FaShape, lens: &Vec<i64>) {
+    if q.len() != s.b * s.h * s.tq * s.d {
+        panic("flash_attn: q is not [B, H, Tq, D]");
+    }
+    if k.len() != s.b * s.hk * s.tk * s.d {
+        panic("flash_attn: k is not [B, Hk, Tk, D]");
+    }
+    if v.len() != s.b * s.hk * s.tk * s.dv {
+        panic("flash_attn: v is not [B, Hk, Tk, Dv]");
+    }
+    if lens.len() != 0 && lens.len() != s.b {
+        panic("flash_attn: lens must be empty or hold one key length per batch");
+    }
+}
+
+/// The number of valid keys of batch b (the padding mask).
+fn fa_key_len(s: &FaShape, lens: &Vec<i64>, b: i64) -> i64 {
+    if lens.len() == 0 {
+        return s.tk;
+    }
+    val n: i64 = lens.get(b);
+    if n < 0 {
+        return 0;
+    }
+    return fa_min(n, s.tk);
+}
+
+/// q row `qrow` (a word offset) times k row `krow`, times the scale.
+fn fa_score(q: &Vec<f64>, qrow: i64, k: &Vec<f64>, krow: i64, d: i64, scale: f64) -> f64 {
+    var dot: f64 = 0.0;
+    var c: i64 = 0;
+    while c < d {
+        dot = dot + q.get(qrow + c) * k.get(krow + c);
+        c = c + 1;
+    }
+    return dot * scale;
+}
+
+// ─── Flash attention ───
+
+/// The online-softmax update of query row r of the tile against keys
+/// j0 .. j0 + cols: scores into the tile, then the running max m, sum l
+/// and accumulator acc rescaled and extended. `i` is the row's position.
+fn fa_row_update(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>, s: &FaShape, qrow: i64, kbase: i64, vbase: i64, i: i64, j0: i64, cols: i64, r: i64, bk: i64, sc: &mut Vec<f64>, m: &mut Vec<f64>, l: &mut Vec<f64>, acc: &mut Vec<f64>) {
+    val ninf: f64 = fa_neg_inf();
+    var tmx: f64 = ninf;
+    var c: i64 = 0;
+    while c < cols {
+        val j: i64 = j0 + c;
+        var x: f64 = ninf;
+        if !s.causal || j <= i {
+            x = fa_score(q, qrow, k, kbase + j * s.d, s.d, s.scale);
+        }
+        sc.set(r * bk + c, x);
+        if x > tmx {
+            tmx = x;
+        }
+        c = c + 1;
+    }
+    if tmx == ninf {
+        return;
+    }
+    val mold: f64 = m.get(r);
+    var mnew: f64 = mold;
+    if tmx > mnew {
+        mnew = tmx;
+    }
+    var corr: f64 = 0.0;
+    if mold > ninf {
+        corr = math_exp(mold - mnew);
+    }
+    var sum: f64 = 0.0;
+    c = 0;
+    while c < cols {
+        val x: f64 = sc.get(r * bk + c);
+        var p: f64 = 0.0;
+        if x > ninf {
+            p = math_exp(x - mnew);
+        }
+        sc.set(r * bk + c, p);
+        sum = sum + p;
+        c = c + 1;
+    }
+    l.set(r, l.get(r) * corr + sum);
+    m.set(r, mnew);
+    val dv: i64 = s.dv;
+    var e: i64 = 0;
+    while e < dv {
+        var a: f64 = acc.get(r * dv + e) * corr;
+        c = 0;
+        while c < cols {
+            a = a + sc.get(r * bk + c) * v.get(vbase + (j0 + c) * dv + e);
+            c = c + 1;
+        }
+        acc.set(r * dv + e, a);
+        e = e + 1;
+    }
+}
+
+/// One query tile of one head: rows i0 .. i0 + rows, every key tile up to
+/// the key length (and, causal, up to the tile's last row), then the
+/// normalized rows into out.
+fn fa_query_tile(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>, s: &FaShape, t: &FaTile, qbase: i64, kbase: i64, vbase: i64, obase: i64, klen: i64, i0: i64, rows: i64, sc: &mut Vec<f64>, m: &mut Vec<f64>, l: &mut Vec<f64>, acc: &mut Vec<f64>, out: &mut Vec<f64>) {
+    val ninf: f64 = fa_neg_inf();
+    val dv: i64 = s.dv;
+    var r: i64 = 0;
+    while r < rows {
+        m.set(r, ninf);
+        l.set(r, 0.0);
+        var e: i64 = 0;
+        while e < dv {
+            acc.set(r * dv + e, 0.0);
+            e = e + 1;
+        }
+        r = r + 1;
+    }
+    var kend: i64 = klen;
+    if s.causal {
+        kend = fa_min(kend, i0 + rows);
+    }
+    var j0: i64 = 0;
+    while j0 < kend {
+        val cols: i64 = fa_min(t.bk, kend - j0);
+        r = 0;
+        while r < rows {
+            val i: i64 = i0 + r;
+            fa_row_update(q, k, v, s, qbase + i * s.d, kbase, vbase, i, j0, cols, r, t.bk, sc, m, l, acc);
+            r = r + 1;
+        }
+        j0 = j0 + t.bk;
+    }
+    r = 0;
+    while r < rows {
+        val z: f64 = l.get(r);
+        var e: i64 = 0;
+        while e < dv {
+            var y: f64 = 0.0;
+            if z > 0.0 {
+                y = acc.get(r * dv + e) / z;
+            }
+            out.set(obase + (i0 + r) * dv + e, y);
+            e = e + 1;
+        }
+        r = r + 1;
+    }
+}
+
+/// Attention in tiles with the online softmax: out [B, H, Tq, Dv]. `lens`
+/// is the padding mask (one key length per batch, or empty). The working
+/// memory is fa_work_words(t, s.dv) words whatever the lengths.
+///
+/// Example:
+///   val s: FaShape = fa_shape(1, 1, 1, 2, 2, 1, 1, true);
+///   val x: Vec<f64> = Vec::filled(2, 1.0);
+///   val none: Vec<i64> = Vec::new();
+///   val y: Vec<f64> = fa_flash(&x, &x, &x, &s, &none, &fa_tile_default());
+///   assert(y.get(1) == 1.0);
+pub fn fa_flash(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>, s: &FaShape, lens: &Vec<i64>, t: &FaTile) -> Vec<f64> {
+    fa_check(q, k, v, s, lens);
+    var out: Vec<f64> = Vec::filled(fa_out_words(s), 0.0);
+    var sc: Vec<f64> = Vec::filled(t.bq * t.bk, 0.0);
+    var m: Vec<f64> = Vec::filled(t.bq, 0.0);
+    var l: Vec<f64> = Vec::filled(t.bq, 0.0);
+    var acc: Vec<f64> = Vec::filled(t.bq * s.dv, 0.0);
+    val group: i64 = s.h / s.hk;
+    var b: i64 = 0;
+    while b < s.b {
+        val klen: i64 = fa_key_len(s, lens, b);
+        var hq: i64 = 0;
+        while hq < s.h {
+            val kh: i64 = hq / group;
+            val qbase: i64 = (b * s.h + hq) * s.tq * s.d;
+            val kbase: i64 = (b * s.hk + kh) * s.tk * s.d;
+            val vbase: i64 = (b * s.hk + kh) * s.tk * s.dv;
+            val obase: i64 = (b * s.h + hq) * s.tq * s.dv;
+            var i0: i64 = 0;
+            while i0 < s.tq {
+                val rows: i64 = fa_min(t.bq, s.tq - i0);
+                fa_query_tile(q, k, v, s, t, qbase, kbase, vbase, obase, klen, i0, rows, &mut sc, &mut m, &mut l, &mut acc, &mut out);
+                i0 = i0 + t.bq;
+            }
+            hq = hq + 1;
+        }
+        b = b + 1;
+    }
+    return out;
+}
+
+// ─── The plain reference ───
+
+/// Attention the direct way, for comparison: for each head the whole
+/// Tq x Tk matrix of scores, a softmax per row (max subtracted), then the
+/// product with v. Same layout, masks and zero rows as fa_flash.
+pub fn fa_reference(q: &Vec<f64>, k: &Vec<f64>, v: &Vec<f64>, s: &FaShape, lens: &Vec<i64>) -> Vec<f64> {
+    fa_check(q, k, v, s, lens);
+    val ninf: f64 = fa_neg_inf();
+    var out: Vec<f64> = Vec::filled(fa_out_words(s), 0.0);
+    var p: Vec<f64> = Vec::filled(s.tq * s.tk, 0.0);
+    val group: i64 = s.h / s.hk;
+    var b: i64 = 0;
+    while b < s.b {
+        val klen: i64 = fa_key_len(s, lens, b);
+        var hq: i64 = 0;
+        while hq < s.h {
+            val kh: i64 = hq / group;
+            val qbase: i64 = (b * s.h + hq) * s.tq * s.d;
+            val kbase: i64 = (b * s.hk + kh) * s.tk * s.d;
+            val vbase: i64 = (b * s.hk + kh) * s.tk * s.dv;
+            val obase: i64 = (b * s.h + hq) * s.tq * s.dv;
+            var i: i64 = 0;
+            while i < s.tq {
+                var mx: f64 = ninf;
+                var j: i64 = 0;
+                while j < s.tk {
+                    var x: f64 = ninf;
+                    if j < klen && (!s.causal || j <= i) {
+                        x = fa_score(q, qbase + i * s.d, k, kbase + j * s.d, s.d, s.scale);
+                    }
+                    p.set(i * s.tk + j, x);
+                    if x > mx {
+                        mx = x;
+                    }
+                    j = j + 1;
+                }
+                var z: f64 = 0.0;
+                j = 0;
+                while j < s.tk {
+                    val x: f64 = p.get(i * s.tk + j);
+                    var w: f64 = 0.0;
+                    if x > ninf {
+                        w = math_exp(x - mx);
+                    }
+                    p.set(i * s.tk + j, w);
+                    z = z + w;
+                    j = j + 1;
+                }
+                var e: i64 = 0;
+                while e < s.dv {
+                    var y: f64 = 0.0;
+                    if z > 0.0 {
+                        j = 0;
+                        while j < s.tk {
+                            y = y + p.get(i * s.tk + j) * v.get(vbase + j * s.dv + e);
+                            j = j + 1;
+                        }
+                        y = y / z;
+                    }
+                    out.set(obase + i * s.dv + e, y);
+                    e = e + 1;
+                }
+                i = i + 1;
+            }
+            hq = hq + 1;
+        }
+        b = b + 1;
+    }
+    return out;
+}

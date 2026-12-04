@@ -1,0 +1,79 @@
+// AI64: a seeded sampler over a tiny fixed model. A two-layer MLP
+// (tensorcore: matmul, add, silu, softmax) whose weights come from
+// nn_init's counter-based streams maps the one-hot of the previous token to
+// next-token logits; sampling.fd's seeded sampler (temperature 0.8, top-k 6)
+// draws 32 tokens. The output is the tokens and the bit patterns of every
+// step's probabilities, printed as one SHA-256. Run by
+// tests/determinism/check.sh: the same hash on every run, backend and
+// system (with FIDES_DETERMINISTIC=1 the exps are determinism.fd's det_exp,
+// not the C library's).
+
+use tensorcore;
+use nn_init;
+use sampling;
+use determinism;
+
+const VOCAB: i64 = 12;
+const HIDDEN: i64 = 16;
+
+// rows x cols weights in [-0.5, 0.5) from stream (seed, param)
+fn weights(seed: i64, param: i64, rows: i64, cols: i64) -> TcTensor {
+    val key: i64 = stream_key(seed, param);
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < rows * cols {
+        v.push(stream_uniform_at(key, i) - 0.5);
+        i = i + 1;
+    }
+    var shape: Vec<i64> = Vec::new();
+    shape.push(rows);
+    shape.push(cols);
+    return tc_from_f64s(v, shape);
+}
+
+fn one_hot(tok: i64) -> TcTensor {
+    var v: Vec<f64> = Vec::filled(VOCAB, 0.0);
+    v.set(tok, 1.0);
+    var shape: Vec<i64> = Vec::new();
+    shape.push(1);
+    shape.push(VOCAB);
+    return tc_from_f64s(v, shape);
+}
+
+fn main() -> i64 {
+    val w1: TcTensor = weights(7, 0, VOCAB, HIDDEN);
+    val b1: TcTensor = weights(7, 1, 1, HIDDEN);
+    val w2: TcTensor = weights(7, 2, HIDDEN, VOCAB);
+    var cfg: SamplingConfig = sampling_config_default();
+    cfg.temperature = 0.8;
+    cfg.top_k = 6;
+    var s: Sampler = sampler_new(cfg, 42);
+    var history: Vec<i64> = Vec::new();
+    var out: Vec<i64> = Vec::new();
+    var tok: i64 = 1;
+    var step: i64 = 0;
+    while step < 32 {
+        val h: TcTensor = tc_silu(tc_add(tc_matmul(one_hot(tok), w1), b1));
+        val logits_t: TcTensor = tc_matmul(h, w2);
+        val probs: Vec<f64> = tc_flatten_f64(tc_softmax(logits_t, 1));
+        var j: i64 = 0;
+        while j < probs.len() {
+            out.push(p_f64_to_bits(probs.get(j)));
+            j = j + 1;
+        }
+        val logits: Vec<f64> = tc_flatten_f64(logits_t);
+        tok = sampler_next(&mut s, &logits, &history);
+        history.push(tok);
+        out.push(tok);
+        step = step + 1;
+    }
+    var line: str = "tokens";
+    var k: i64 = 0;
+    while k < history.len() {
+        line = line + " " + int_to_str(history.get(k));
+        k = k + 1;
+    }
+    println(line);
+    println("sampler_mlp " + det_sha256_words(&out));
+    return 0;
+}

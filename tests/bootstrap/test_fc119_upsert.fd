@@ -1,0 +1,160 @@
+// Compiler roadmap FC119: `m.insert(k, m.get_or(k, d) <op> x)` probes the
+// map twice (get_or, then insert). The lowering (lower.fd
+// Lowerer_fc119_upsert) makes it one probe, core's
+// HashMap_upsert_slot[_i]: the address of k's value word, written in place;
+// the key absent, `m.insert(k, d <op> x)`; a map that cannot be written in
+// place (shared with a copy), the statement as written. The output is the
+// statement's as written, with FID_UPSERT_OFF=1 too: integer and string
+// keys; + - * | ^; the operand on either side; a key that is a field or a
+// literal; a map reached through `&mut` and a field; a key with a call,
+// which is not merged (the call runs twice); a map shared with a copy.
+// tests/tooling/fc119-upsert-ir-check.sh checks the probe count in the IR.
+//
+// Expected output:
+// int: 143 143 143 143 143 143 142
+// len: 7
+// mul: 120
+// sub: 85
+// left: 10 0
+// bits: 5
+// str: 3 2 1
+// field key: 10
+// literal key: 14
+// call key: 2 2 2 calls 12
+// aliased: 14
+// shared: 14 15
+// field map: 4
+// absent: 6 -3
+// arith key: 1
+
+struct Rec {
+    name: str,
+    n: i64,
+}
+
+struct Counter {
+    m: HashMap<str, i64>,
+}
+
+var g_calls: i64 = 0;
+
+fn next_key(n: i64) -> i64 {
+    g_calls = g_calls + 1;
+    return n % 3;
+}
+
+fn bump(m: &mut HashMap<str, i64>, k: str) {
+    m.insert(k, m.get_or(k, 0) + 1);
+}
+
+fn bump_ref(m: &mut HashMap<str, i64>) {
+    m.insert("k", m.get_or("k", 0) + 10);
+}
+
+fn main() -> i64 {
+    // integer keys, the k-nucleotide loop
+    var m: HashMap<i64, i64> = HashMap::new();
+    var i: i64 = 0;
+    while i < 1000 {
+        val k: i64 = i % 7;
+        m.insert(k, m.get_or(k, 0) + 1);
+        i = i + 1;
+    }
+    println("int: " + int_to_str(m.get_or(0, -1)) + " " + int_to_str(m.get_or(1, -1)) + " " + int_to_str(m.get_or(2, -1)) + " " + int_to_str(m.get_or(3, -1)) + " " + int_to_str(m.get_or(4, -1)) + " " + int_to_str(m.get_or(5, -1)) + " " + int_to_str(m.get_or(6, -1)));
+    println("len: " + int_to_str(m.len()));
+
+    // * and -, the default used once
+    var p: HashMap<i64, i64> = HashMap::new();
+    i = 1;
+    while i <= 5 {
+        p.insert(2, p.get_or(2, 1) * i);
+        p.insert(3, p.get_or(3, 100) - i);
+        i = i + 1;
+    }
+    println("mul: " + int_to_str(p.get_or(2, 0)));
+    println("sub: " + int_to_str(p.get_or(3, 0)));
+
+    // the get_or on the right of the operation
+    p.insert(4, 10 - p.get_or(4, 0));
+    val first: i64 = p.get_or(4, -1);
+    p.insert(4, 10 - p.get_or(4, 0));
+    println("left: " + int_to_str(first) + " " + int_to_str(p.get_or(4, -1)));
+
+    // bit operations
+    p.insert(5, p.get_or(5, 0) | 4);
+    p.insert(5, p.get_or(5, 0) ^ 1);
+    println("bits: " + int_to_str(p.get_or(5, 0)));
+
+    // string keys
+    var words: Vec<str> = Vec::new();
+    words.push("a");
+    words.push("b");
+    words.push("a");
+    words.push("c");
+    words.push("b");
+    words.push("a");
+    var s: HashMap<str, i64> = HashMap::new();
+    var j: i64 = 0;
+    while j < words.len() {
+        val w: str = words.get(j);
+        s.insert(w, s.get_or(w, 0) + 1);
+        j = j + 1;
+    }
+    println("str: " + int_to_str(s.get_or("a", 0)) + " " + int_to_str(s.get_or("b", 0)) + " " + int_to_str(s.get_or("c", 0)));
+
+    // a key that is a field of a struct, and the operand too
+    val r: Rec = Rec {
+        name: "x", n: 5
+    };
+    s.insert(r.name, s.get_or(r.name, 0) + r.n);
+    s.insert(r.name, s.get_or(r.name, 0) + r.n);
+    println("field key: " + int_to_str(s.get_or("x", 0)));
+
+    // a literal key
+    s.insert("lit", s.get_or("lit", 7) * 2);
+    println("literal key: " + int_to_str(s.get_or("lit", 0)));
+
+    // a key with a call is not merged: the call runs twice each time
+    var c: HashMap<i64, i64> = HashMap::new();
+    j = 0;
+    while j < 6 {
+        c.insert(next_key(j), c.get_or(next_key(j), 0) + 1);
+        j = j + 1;
+    }
+    println("call key: " + int_to_str(c.get_or(0, 0)) + " " + int_to_str(c.get_or(1, 0)) + " " + int_to_str(c.get_or(2, 0)) + " calls " + int_to_str(g_calls));
+
+    // a map changed through `&mut` between updates
+    var a: HashMap<str, i64> = HashMap::new();
+    a.insert("k", a.get_or("k", 0) + 1);
+    bump(&mut a, "k");
+    a.insert("k", a.get_or("k", 0) + 1);
+    bump_ref(&mut a);
+    a.insert("k", a.get_or("k", 0) + 1);
+    println("aliased: " + int_to_str(a.get_or("k", 0)));
+
+    // a map shared with a copy: the copy keeps its value
+    var b: HashMap<str, i64> = a;
+    a.insert("k", a.get_or("k", 0) + 1);
+    println("shared: " + int_to_str(b.get_or("k", 0)) + " " + int_to_str(a.get_or("k", 0)));
+
+    // a map in a struct field
+    var ctr: Counter = Counter {
+        m: HashMap::new()
+    };
+    ctr.m.insert("z", ctr.m.get_or("z", 0) + 2);
+    ctr.m.insert("z", ctr.m.get_or("z", 0) + 2);
+    println("field map: " + int_to_str(ctr.m.get_or("z", 0)));
+
+    // absent keys take the default, then the operation
+    var e: HashMap<i64, i64> = HashMap::new();
+    e.insert(-4, e.get_or(-4, 2) * 3);
+    e.insert(9, 0 - e.get_or(9, 3));
+    println("absent: " + int_to_str(e.get_or(-4, 0)) + " " + int_to_str(e.get_or(9, 0)));
+
+    // a key computed by integer arithmetic (merged: it only reads)
+    var q: HashMap<i64, i64> = HashMap::new();
+    val base: i64 = 40;
+    q.insert(base + 2, q.get_or(base + 2, 0) + 1);
+    println("arith key: " + int_to_str(q.get_or(42, 0)));
+    return 0;
+}

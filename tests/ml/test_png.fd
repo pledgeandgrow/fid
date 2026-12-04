@@ -1,0 +1,124 @@
+// AI85: stdlib/png.fd against PIL. Every `png` line of
+// tests/ml/images/manifest.txt (tests/ml/oracle/gen_images.py) is one case:
+// the file decoded to RGBA8 must equal PIL's convert("RGBA") byte for byte
+// (`.rgba`), or, for 16-bit gray, its samples must equal PIL's I;16 values
+// (`.s16`). FID_IMAGES_DIR=<dir> runs the same check on another folder
+// (gen_images.py --many 1000 --out <dir>). Then a corrupt CRC, a truncated
+// file and a non-PNG are refused.
+use ml_oracle;
+use png;
+use fs;
+use string;
+
+fn images_dir() -> str {
+    match env_var("FID_IMAGES_DIR") {
+        Option::Some(d) => {
+            return d;
+        }
+        Option::None => {
+        }
+    }
+    return "tests/ml/images";
+}
+
+// The first difference between got and want ("" if none).
+fn first_diff(got: &Vec<i64>, want: &Vec<i64>, ch: i64) -> str {
+    if got.len() != want.len() {
+        return int_to_str(got.len()) + " values, want " + int_to_str(want.len());
+    }
+    var i: i64 = 0;
+    while i < got.len() {
+        if got.get(i) != want.get(i) {
+            return "pixel " + int_to_str(i / ch) + " channel " + int_to_str(i % ch) + ": " + int_to_str(got.get(i)) + ", want " + int_to_str(want.get(i));
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn check_file(r: &mut MlReport, dir: str, name: str, w: i64, h: i64, kind: str) {
+    val bytes: Vec<i64> = fs_read_bytes(dir + "/" + name);
+    var why: str = "";
+    if str_equal(kind, "s16") {
+        val im: PngImage = png_decode_samples(bytes);
+        if !im.ok {
+            why = im.err;
+        } else if im.width != w || im.height != h || im.channels != 1 || im.depth != 16 {
+            why = "shape " + int_to_str(im.width) + "x" + int_to_str(im.height) + "x" + int_to_str(im.channels);
+        } else {
+            val raw: Vec<i64> = fs_read_bytes(dir + "/" + name + ".s16");
+            var want: Vec<i64> = Vec::new();
+            var i: i64 = 0;
+            while i + 1 < raw.len() {
+                want.push((raw.get(i) << 8) | raw.get(i + 1));
+                i = i + 2;
+            }
+            why = first_diff(&im.pix, &want, 1);
+        }
+    } else {
+        val im2: PngImage = png_decode(bytes);
+        if !im2.ok {
+            why = im2.err;
+        } else if im2.width != w || im2.height != h || im2.channels != 4 {
+            why = "shape " + int_to_str(im2.width) + "x" + int_to_str(im2.height) + "x" + int_to_str(im2.channels);
+        } else {
+            val want2: Vec<i64> = fs_read_bytes(dir + "/" + name + ".rgba");
+            why = first_diff(&im2.pix, &want2, 4);
+        }
+    }
+    if str_len(why) == 0 {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, name, why, "PIL's pixels");
+    }
+}
+
+// Damaged inputs are refused with a message, never a panic.
+fn check_refused(r: &mut MlReport, dir: str) {
+    val good: Vec<i64> = fs_read_bytes(dir + "/rgb8.png");
+    if good.len() == 0 {
+        return;
+    }
+    // a flipped byte inside IHDR's data: the CRC no longer matches
+    var bad: Vec<i64> = good.clone();
+    bad.set(20, bad.get(20) ^ 1);
+    val a: PngImage = png_decode(bad);
+    if !a.ok && str_contains(a.err, "CRC") {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "refused/crc", a.err, "a CRC error");
+    }
+    var cut: Vec<i64> = good.clone();
+    cut.truncate(good.len() - 30);
+    val b: PngImage = png_decode(cut);
+    if !b.ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "refused/truncated", "decoded", "an error");
+    }
+    var junk: Vec<i64> = Vec::new();
+    junk.push(1);
+    junk.push(2);
+    val c: PngImage = png_decode(junk);
+    if !c.ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "refused/not_png", "decoded", "an error");
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("png");
+    val dir: str = images_dir();
+    val lines: Vec<str> = fs_read_lines(dir + "/manifest.txt");
+    var k: i64 = 0;
+    while k < lines.len() {
+        val f: Vec<str> = str_split(lines.get(k), " ");
+        if f.len() == 5 && str_equal(f.get(0), "png") {
+            check_file(&mut r, dir, f.get(1), str_parse_int(f.get(2)), str_parse_int(f.get(3)), f.get(4));
+        }
+        k = k + 1;
+    }
+    check_refused(&mut r, dir);
+    return mlo_finish(&r);
+}

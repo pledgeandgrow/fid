@@ -21,7 +21,7 @@ each target).
 | `aarch64-ios-simulator` / `iossim-arm64`, `x86_64-ios-simulator` (XT77) | the same | a Mach-O, platform iOS simulator (7) |
 | `aarch64-windows` / `windows-arm64` (XT22) | the machine layer, once it writes ARM64 PEs (XT14) | none yet: an error naming XT14 (below) |
 | `aarch64-android` / `android-arm64`, `aarch64-android<api>`, NDK's `aarch64-linux-android<api>` (XT64), `x86_64-android` (XT73: for the emulator) | the machine layer, runtime stdlib/linux_runtime/ (Android is the Linux kernel) | a static PIE (ET_DYN, no PT_INTERP), `.note.android.ident` with the API level (34 by default): structure checked and run through `adb shell` on the emulator (tests/android/adb-test.sh, XT68/XT73; below) |
-| `x86_64-freebsd` / `freebsd-x64`, `aarch64-freebsd` (XT44, XT50) | the machine layer; no FreeBSD runtime yet (XT43) | none yet: an error naming XT43; `FID_IMAGE_ONLY=1` writes the branded ELF (EI_OSABI FreeBSD, `.note.tag`) over the Linux runtime, for its headers only (below) |
+| `x86_64-freebsd` / `freebsd-x64`, `aarch64-freebsd` (XT44, XT49, XT50) | the machine layer, runtime linux_runtime/freebsd.fd (XT43) | a static ELF branded for FreeBSD (EI_OSABI FreeBSD, `.note.tag`): run on a FreeBSD 15.1 kernel under QEMU (below) |
 | `x86_64-openbsd` / `openbsd-x64`, `aarch64-openbsd` (XT54) | the machine layer; no OpenBSD runtime (XT53, XT55) | none yet: an error naming XT53; `FID_IMAGE_ONLY=1` writes the ELF with `.note.openbsd.ident` and `PT_OPENBSD_NOBTCFI` (below) |
 
 The OS-first names (`linux-arm64`, `windows-x64`, `darwin-x64`, `ios-arm64`,
@@ -52,6 +52,29 @@ entitlements (XT81), apps are `.app` bundles (XT82), the simulator run in CI
 (XT80), and the runtime's App Store limits (XT79): darwin.fd calls
 `__ulock_wait`/`__ulock_wake` (private), `fork`/`execve` (denied in the
 sandbox), and `extern "C" link` checks other dylibs against the macOS SDK.
+
+#### App Store rules (XT88)
+
+What Apple's rules for iOS apps mean for a Fides program, and where `fid`
+stands on each. Apple's App Review Guidelines are the authority (2.5.1:
+only public APIs; 2.5.2: no code downloaded or changed at run time); this
+list is how they map onto the compiler and the runtime.
+
+| Rule | What it asks | Fides |
+|------|--------------|-------|
+| No JIT | iOS gives an App Store app no memory it may write and then execute (no `dynamic-codesigning` entitlement) | met: `fid emit` compiles ahead of time; nothing in an iOS image writes code at run time. The runtime's `mprotect` makes guard pages (no access), never executable memory. `fid run` (the interpreter) and hot reload are compiler-side tools, not in the image |
+| No code from elsewhere | an app may not download or load code that changes what it does (2.5.2), nor interpret downloaded programs as its features | met by the compiler: an image holds only what was compiled into it. A program that loads a library at run time (`p_dl_*`, `dlopen`) can only reach system libraries inside the sandbox; the program, not `fid`, decides what it loads |
+| No raw system calls | the kernel's system-call numbers are private ABI; an app calls libSystem | met: darwin.fd does every system call through a libSystem function (`nat_mac_call`), never `svc` |
+| Public API only | private symbols are rejected at review (2.5.1) | NOT met (XT79): darwin.fd's futex is `__ulock_wait` / `__ulock_wake` (private); `os_unfair_lock` or pthread condition variables are the public route |
+| Sandbox | no `fork` / `execve`, files only in the app's container | NOT met (XT79): darwin.fd implements processes with `fork` / `execve`, which the sandbox denies: a program that starts processes fails there. File paths are the program's: it must use the container's directories |
+| Signing | a device runs only a signed image: a real certificate and entitlements | NOT met (XT81): `fid` writes an ad-hoc signature, enough for the simulator and for macOS, not for a device or the store |
+| Packaging | an app is a `.app` bundle (Info.plist, executable, resources), shipped as an `.ipa` | NOT met (XT82): `fid` writes the bare executable |
+| Libraries | `extern "C" link` libraries must be the iOS SDK's or ship inside the app | partly: the check runs against the macOS SDK (XT79) |
+
+So today an iOS image built by `fid` follows the rules that concern code
+generation (ahead of time, no JIT, libSystem only); the runtime's private
+futex and processes (XT79), signing (XT81) and bundles (XT82) stand
+between it and the store.
 
 ### Windows on ARM64 (XT22)
 
@@ -92,15 +115,16 @@ dynamic linking against bionic of XT65 (DT_NEEDED libc.so, the linker's
 rules), and nothing in a program that calls no C function needs it. `@cfg`
 sees `linux`. A program that calls C functions (`extern "C"`) is refused
 on these three systems: the machine layer links those for glibc's loader
-only (XT65 for bionic, XT53 for OpenBSD, XT43-XT45 for FreeBSD).
+only (XT65 for bionic, XT53 for OpenBSD; FreeBSD has no dynamic-link path yet).
 
-**FreeBSD** needs its own runtime (XT43: FreeBSD's system call numbers,
-errors in the carry flag) before an image runs; the build stops with an
-error naming XT43 (`fid ccompile --target x86_64-freebsd`, through zig cc,
-is the working route). **OpenBSD** takes system calls only from libc
+**FreeBSD** has its own runtime, stdlib/linux_runtime/freebsd.fd (XT43:
+FreeBSD's system call numbers, errors in the carry flag), so
+`fid emit --target x86_64-freebsd|aarch64-freebsd` writes an image that runs
+there with no C compiler (`fid ccompile --target x86_64-freebsd`, through zig
+cc, is the other route). **OpenBSD** takes system calls only from libc
 (pinsyscalls; a static executable with raw system calls is refused since
 7.5), so its images need the dynamic libc link of XT53 and the runtime of
-XT55; the build stops with an error naming XT53. For both,
+XT55; the build stops with an error naming XT53. For OpenBSD,
 `FID_IMAGE_ONLY=1` writes the branded image over the Linux runtime so its
 headers can be checked: it does not run on that system. `@cfg` sees
 `freebsd` or `openbsd`. Riscv64 is refused for the three.
@@ -115,8 +139,11 @@ the binaries to a booted emulator or device in one batch, runs them with
 and compares output, exit code and panic with `fid run`, as
 scripts/wasm-test.sh does for WebAssembly; the starter set and the
 panic/vec/hashmap/closure/match sample pass byte for byte on the API 35
-x86_64 emulator (Dec 1). Still open on the real systems: a FreeBSD kernel
-accepting the brand (XT51's VM), OpenBSD's execute-only text (the machine
+x86_64 emulator (Dec 1). FreeBSD runs on the real system too:
+tests/nattools/xt_freebsd_vm_check.sh boots a FreeBSD 15.1 bootonly ISO under
+QEMU (x86_64, or aarch64 with `ARCH=aarch64`), runs the images there and
+compares output and exit code with `fid run` (x86_64 Dec 1-2, aarch64 Dec 4).
+Still open on the real systems: OpenBSD's execute-only text (the machine
 layer may read constants from its R+X segment).
 
 Every backend in this table is Fides code inside `fid`: machine code, the
@@ -148,9 +175,9 @@ PATH; when neither exists it warns and falls back to the host's C compiler,
 which builds for the host, not for `<t>`. Use `fid build --target <t>` then.
 
 Targets only the C route reaches today: `wasm32-wasi` through C (the native
-`fid wasm` needs no C compiler), `aarch64-windows`, `x86_64-freebsd`
-(tier 2; the machine layer writes its branded image but has no FreeBSD
-runtime yet, XT43). zig ships no libc for OpenBSD or Android (bionic needs
+`fid wasm` needs no C compiler) and `aarch64-windows`; FreeBSD is
+reached by both routes (`fid emit --target x86_64-freebsd` needs no C
+compiler since XT43). zig ships no libc for OpenBSD or Android (bionic needs
 the NDK), so `ccompile --target x86_64-openbsd|aarch64-android` stops in
 zig. `ccompile` with no `--target` uses the host's C compiler (CC, else
 gcc, clang, zig cc).
@@ -174,4 +201,9 @@ gcc, clang, zig cc).
   it is installed (CI: ci.yml `natgate`, x86_64-linux, reported).
   `tests/tooling/tl6-cross-route-check.sh` checks that routing with a
   stand-in fid and wine.
+- `scripts/cross-test.sh thumbv7m-linux` (FC12, Dec 4, not run yet): the
+  suite on Cortex-M, always through the native backend (`emit --target
+  thumbv7m-linux`, compiler/nat_thumb.fd) under qemu-arm. A test that uses
+  floats (FC13), threads or tasks, C or autograd is SKIP with that reason;
+  `THUMB_ALL=1` builds them anyway.
 - `scripts/tl-check.sh`: hello built for each OS-first target name.

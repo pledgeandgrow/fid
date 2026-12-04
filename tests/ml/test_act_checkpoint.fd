@@ -1,0 +1,183 @@
+// tests/ml/test_act_checkpoint.fd — aiml-roadmap AI71, checkpointing measured.
+//
+// A toy transformer of 12 pre-norm encoder blocks (stdlib/nn_transformer.fd,
+// embed 8, 2 heads, feed-forward 16) over one sequence of 6 tokens, built
+// twice from the same seed. One copy runs forward and backward keeping every
+// activation; the other checkpoints every block (stdlib/act_checkpoint.fd:
+// the block keeps only its input, its forward runs again on the way back).
+// Loss 0.5 * sum(y^2), so the output's gradient is y.
+//
+// Checked: the outputs, the input's gradient and every parameter's gradient
+// are the same bits; the peak of f64 values held for backward with
+// checkpointing is below a third of the peak without; 12 forwards ran again.
+// Printed: both peaks (values and bytes at 8 a value), their ratio, and the
+// time of each forward+backward (the cost of the recomputation).
+//
+// Prints `PASS act_checkpoint <n> cases` when every check holds.
+
+use nn_module;
+use nn_layers;
+use nn_transformer;
+use act_checkpoint;
+
+const NBLOCKS: i64 = 12;
+const EMB: i64 = 8;
+const HEADS: i64 = 2;
+const FF: i64 = 16;
+const SEQ: i64 = 6;
+const SEED: i64 = 71;
+
+var cases: i64 = 0;
+
+fn ok(cond: bool, name: str) {
+    cases = cases + 1;
+    if !cond {
+        panic("act_checkpoint: " + name);
+    }
+}
+
+// The 12 blocks, from the seed.
+fn build_model() -> Vec<EncBlock> {
+    nn_manual_seed(SEED);
+    var blocks: Vec<EncBlock> = Vec::new();
+    var i: i64 = 0;
+    while i < NBLOCKS {
+        blocks.push(enc_block(EMB, HEADS, FF, true));
+        i = i + 1;
+    }
+    return blocks;
+}
+
+// A fixed input [1, SEQ, EMB].
+fn make_input() -> NdVec {
+    var d: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < SEQ * EMB {
+        d.push((((i * 37) % 17) - 8) as f64 * 0.125);
+        i = i + 1;
+    }
+    return nd(nn_shape3(1, SEQ, EMB), d);
+}
+
+// Every parameter (or gradient, `grads`) of the stack, block after block.
+fn stack_values(blocks: &Vec<EncBlock>, grads: bool) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < blocks.len() {
+        // the block's state dict (visit directly: nn_grads' generic call on
+        // a Vec element did not resolve on `fid run`)
+        val b: EncBlock = blocks.get(i);
+        var sd: StateDict = sd_new();
+        b.visit("", &mut sd);
+        var k: i64 = 0;
+        while k < sd_len(&sd) {
+            if sd_kind(&sd, k) == NN_PARAM {
+                var v: Vec<f64> = Vec::new();
+                if grads {
+                    v = sd_grad(&sd, k);
+                } else {
+                    v = sd_data(&sd, k);
+                }
+                var j: i64 = 0;
+                while j < v.len() {
+                    out.push(v.get(j));
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// The number of positions where the bits differ (-1: lengths differ).
+fn bit_diffs(a: &Vec<f64>, b: &Vec<f64>) -> i64 {
+    if a.len() != b.len() {
+        return -1;
+    }
+    var n: i64 = 0;
+    var i: i64 = 0;
+    while i < a.len() {
+        if p_f64_to_bits(a.get(i)) != p_f64_to_bits(b.get(i)) {
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+struct RunResult {
+    y: Vec<f64>,
+    gx: Vec<f64>,
+    grads: Vec<f64>,
+    peak: i64,
+    live_after: i64,
+    recomputes: i64,
+    micros: i64,
+}
+
+// One forward and backward of a fresh model, checkpointed when `on`.
+fn run_once(on: bool) -> RunResult {
+    var blocks: Vec<EncBlock> = build_model();
+    val x: NdVec = make_input();
+    ack_reset();
+    val t0: i64 = p_clock_now_us();
+    val y: NdVec = ack_stack_forward(&mut blocks, &x, on);
+    // loss = 0.5 * sum(y^2): dL/dy = y
+    val gx: NdVec = ack_stack_backward(&mut blocks, &y, on);
+    val t1: i64 = p_clock_now_us();
+    return RunResult {
+        y: y.data.clone(),
+        gx: gx.data.clone(),
+        grads: stack_values(&blocks, true),
+        peak: ack_peak(),
+        live_after: ack_live(),
+        recomputes: ack_recomputes(),
+        micros: t1 - t0,
+    };
+}
+
+fn main() {
+    // the two builds start from the same weights
+    val m1: Vec<EncBlock> = build_model();
+    val m2: Vec<EncBlock> = build_model();
+    val p1: Vec<f64> = stack_values(&m1, false);
+    val p2: Vec<f64> = stack_values(&m2, false);
+    ok(p1.len() > 0, "the model has parameters");
+    ok(bit_diffs(&p1, &p2) == 0, "same seed, same weights");
+
+    val plain: RunResult = run_once(false);
+    val ck: RunResult = run_once(true);
+
+    ok(bit_diffs(&plain.y, &ck.y) == 0, "outputs identical");
+    ok(bit_diffs(&plain.gx, &ck.gx) == 0, "input gradients identical");
+    ok(plain.grads.len() == p1.len(), "one gradient per parameter");
+    ok(bit_diffs(&plain.grads, &ck.grads) == 0, "parameter gradients identical bit for bit");
+    var nonzero: i64 = 0;
+    var i: i64 = 0;
+    while i < plain.grads.len() {
+        if plain.grads.get(i) != 0.0 {
+            nonzero = nonzero + 1;
+        }
+        i = i + 1;
+    }
+    ok(nonzero > plain.grads.len() / 2, "the gradients are not all zero");
+
+    ok(plain.live_after == 0, "plain run frees every activation");
+    ok(ck.live_after == 0, "checkpointed run frees every activation");
+    ok(plain.recomputes == 0, "plain run recomputes nothing");
+    ok(ck.recomputes == NBLOCKS, "one recomputation per block");
+    ok(ck.peak * 3 < plain.peak, "checkpointed peak below a third");
+
+    println("blocks " + int_to_str(NBLOCKS) + ", embed " + int_to_str(EMB) + ", heads " + int_to_str(HEADS) + ", ff " + int_to_str(FF) + ", tokens " + int_to_str(SEQ) + ", parameters " + int_to_str(p1.len()));
+    println("peak activations, no checkpointing: " + int_to_str(plain.peak) + " f64 (" + int_to_str(plain.peak * 8) + " bytes)");
+    println("peak activations, checkpointed:     " + int_to_str(ck.peak) + " f64 (" + int_to_str(ck.peak * 8) + " bytes)");
+    println("ratio checkpointed/plain: " + float_to_str(ck.peak as f64 / plain.peak as f64));
+    println("time forward+backward, no checkpointing: " + int_to_str(plain.micros) + " us");
+    println("time forward+backward, checkpointed:     " + int_to_str(ck.micros) + " us");
+    if plain.micros > 0 {
+        println("time ratio checkpointed/plain: " + float_to_str(ck.micros as f64 / plain.micros as f64));
+    }
+    println("PASS act_checkpoint " + int_to_str(cases) + " cases");
+}

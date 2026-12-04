@@ -1,0 +1,58 @@
+// FC127 (docs/roadmap/compiler-roadmap.md): `fid gpu --target spirv`
+// writes structured control flow (compiler/gpu.fd gpu_cfg_structure):
+// each loop gets a header of its own with OpLoopMerge (merge block and
+// continue target), each two-way branch that is not a break or continue an
+// OpSelectionMerge, so a kernel with an `if` and a loop passes
+// `spirv-val --target-env vulkan1.0` (it had no merge instructions, and a
+// Vulkan validator rejects any branch then). k_branchy has an if/else and
+// an if without else in a loop; k_nested a loop in a loop with a `break`
+// inside an `if`. tests/tooling/gpu-spirv-val-check.sh runs `fid gpu` and
+// spirv-val on it. On any backend it is an ordinary program.
+//
+// Expected output:
+// 15
+// 4
+// 10
+
+@kernel(64, 1, 1)
+fn k_branchy(n: i64, lim: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        if (i & 1) == 0 {
+            s = s + i;
+        } else {
+            s = s - 1;
+        }
+        if s > lim {
+            s = lim;
+        }
+        i = i + 1;
+    }
+    return s;
+}
+
+@kernel(64, 1, 1)
+fn k_nested(n: i64) -> i64 {
+    var t: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        var j: i64 = 0;
+        while j < i {
+            if j == 3 {
+                break;
+            }
+            t = t + j;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return t;
+}
+
+fn main() -> i64 {
+    println(k_branchy(10, 100));
+    println(k_branchy(10, 5));
+    println(k_nested(6));
+    return 0;
+}

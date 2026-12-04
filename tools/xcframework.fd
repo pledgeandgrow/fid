@@ -1,0 +1,1245 @@
+// tools/xcframework.fd — static libraries and XCFrameworks of Fides code
+// for Xcode projects (XT84, docs/roadmap/target-roadmap.md § G): the parts
+// of `libtool -static`, `lipo` and `xcodebuild -create-xcframework` a
+// Swift app needs to call exported Fides functions, written in Fides so
+// they run on any host (no Mac needed to package):
+//
+//   fid ccompile tools/xcframework.fd -o xcframework.exe
+//   xcframework lib -o libfoo.a a.o b.o ...
+//       a BSD `ar` archive with the `__.SYMDEF SORTED` table of contents
+//       Apple's ld reads (every global symbol of every Mach-O object,
+//       sorted by name). Objects of more than one CPU (arm64 and x86_64)
+//       give a universal (fat) file of one archive per CPU, as `lipo
+//       -create` would.
+//   xcframework header -o foo.h [--fides-api] <file.fd | spec.txt>
+//       a C header of the exported functions: in a .fd file the `@export`
+//       functions and the `pub extern "C" fn` / `extern "C" fn` definitions
+//       (with a body); in any other file every `fn name(a: T, ...) -> R`
+//       line (a spec of one Fides signature per line). Parameters and
+//       results must have a C form (integers, f32/f64, bool, str, pointers);
+//       the others are left out with a warning. --fides-api also declares
+//       fides_init/fides_call/fides_last_error/fides_str_free, the C API
+//       `fid ccompile --lib` adds.
+//   xcframework framework -o Foo.xcframework --header foo.h [--module Foo]
+//                         [--no-check] <id>=<lib.a> ...
+//       the .xcframework directory: Info.plist (AvailableLibraries, one
+//       entry per <id>), and per library <id>/<lib.a> and
+//       <id>/Headers/<Module>/{<header>, module.modulemap}, so a Swift
+//       file says `import Foo`. <id> is a library identifier as xcodebuild
+//       writes them: ios-arm64, ios-arm64-simulator,
+//       ios-arm64_x86_64-simulator, macos-arm64_x86_64, macos-arm64, ...
+//       Unless --no-check, each archive's CPUs must be the identifier's
+//       and its objects' LC_BUILD_VERSION platform the identifier's (1
+//       macOS, 2 iOS, 7 iOS simulator).
+//   xcframework symbols <file.a | file.o>
+//       prints "<arch> <member> <symbol>" for each entry of an archive's
+//       table of contents (each slice of a fat file), or each global of an
+//       object: what `nm -s` shows, for checks on a machine without nm.
+//
+//   fid run tools/xcframework.fd <command> ...   (slower)
+//
+// Where the objects come from (Dec 4): `fid emit x.fd --obj --target
+// aarch64-macos|x86_64-macos|aarch64-ios|aarch64-ios-simulator -o x.o`
+// writes a Mach-O MH_OBJECT whose only global is `_fid_main` (the
+// `@export` functions stay local symbols: nat_ir.fd does not fill
+// nat_obj.fd's g_nat_obj_exports yet), so such an archive links but Swift
+// cannot call a Fides function by name in it. The C path has real
+// exports: `fid ccompile x.fd --lib` leaves its C beside the library
+// (<lib>.c); compile that with `clang -c -target arm64-apple-ios15.0`
+// (or `zig cc -c -target aarch64-macos`) for each slice and package the
+// objects here.
+//
+// Exit status: 0 when the output was written, 1 on an error, 2 on bad
+// usage.
+
+use core;
+use args;
+use fs;
+use io;
+use string;
+
+const XF_MH_MAGIC_64: i64 = 0xFEEDFACF;
+const XF_FAT_MAGIC: i64 = 0xCAFEBABE;
+const XF_MH_OBJECT: i64 = 1;
+const XF_LC_SYMTAB: i64 = 2;
+const XF_LC_VERSION_MIN_MACOSX: i64 = 0x24;
+const XF_LC_VERSION_MIN_IPHONEOS: i64 = 0x25;
+const XF_LC_BUILD_VERSION: i64 = 0x32;
+const XF_CPU_X86_64: i64 = 0x01000007;
+const XF_CPU_ARM64: i64 = 0x0100000C;
+const XF_PLATFORM_MACOS: i64 = 1;
+const XF_PLATFORM_IOS: i64 = 2;
+const XF_PLATFORM_IOS_SIM: i64 = 7;
+/// The archive's table of contents member, as Apple's libtool names it
+const XF_SYMDEF: str = "__.SYMDEF SORTED";
+
+/// The errors so far (each printed when found).
+var xf_errors: i64 = 0;
+
+fn xf_err(m: str) {
+    io_eprintln("xcframework: error: " + m);
+    xf_errors = xf_errors + 1;
+}
+
+fn xf_warn(m: str) {
+    io_eprintln("xcframework: warning: " + m);
+}
+
+// ─── Bytes ───
+
+fn xf_byte(d: &Vec<i64>, o: i64) -> i64 {
+    if o < 0 || o >= d.len() { return 0; }
+    return d.get(o) & 255;
+}
+
+/// A little-endian u32 at `o` (0 past the end).
+fn xf_le32(d: &Vec<i64>, o: i64) -> i64 {
+    return xf_byte(d, o) | (xf_byte(d, o + 1) << 8) | (xf_byte(d, o + 2) << 16) | (xf_byte(d, o + 3) << 24);
+}
+
+/// A big-endian u32 at `o` (the fat header).
+fn xf_be32(d: &Vec<i64>, o: i64) -> i64 {
+    return (xf_byte(d, o) << 24) | (xf_byte(d, o + 1) << 16) | (xf_byte(d, o + 2) << 8) | xf_byte(d, o + 3);
+}
+
+fn xf_put_le32(out: &mut Vec<i64>, v: i64) {
+    out.push(v & 255);
+    out.push((v >> 8) & 255);
+    out.push((v >> 16) & 255);
+    out.push((v >> 24) & 255);
+}
+
+fn xf_put_be32(out: &mut Vec<i64>, v: i64) {
+    out.push((v >> 24) & 255);
+    out.push((v >> 16) & 255);
+    out.push((v >> 8) & 255);
+    out.push(v & 255);
+}
+
+fn xf_put_str(out: &mut Vec<i64>, s: str) {
+    var i: i64 = 0;
+    while i < str_len(s) {
+        out.push(str_byte_at(s, i));
+        i = i + 1;
+    }
+}
+
+fn xf_append(out: &mut Vec<i64>, d: &Vec<i64>) {
+    var i: i64 = 0;
+    while i < d.len() {
+        out.push(d.get(i));
+        i = i + 1;
+    }
+}
+
+/// The NUL-terminated text at `lo`, read no further than `hi`.
+fn xf_cstr(d: &Vec<i64>, lo: i64, hi: i64) -> str {
+    var b: Vec<i64> = Vec::new();
+    var i: i64 = lo;
+    while i < hi && i < d.len() && d.get(i) != 0 {
+        b.push(d.get(i));
+        i = i + 1;
+    }
+    return str_from_bytes(b);
+}
+
+/// d[lo:hi], clipped to the data.
+fn xf_slice(d: &Vec<i64>, lo: i64, hi: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = lo;
+    if i < 0 { i = 0; }
+    while i < hi && i < d.len() {
+        out.push(d.get(i));
+        i = i + 1;
+    }
+    return out;
+}
+
+/// `a` before `b` comparing bytes (strcmp's order, which ld's binary
+/// search of a sorted table of contents assumes).
+fn xf_less(a: str, b: str) -> bool {
+    val na: i64 = str_len(a);
+    val nb: i64 = str_len(b);
+    var i: i64 = 0;
+    while i < na && i < nb {
+        val ca: i64 = str_byte_at(a, i);
+        val cb: i64 = str_byte_at(b, i);
+        if ca != cb { return ca < cb; }
+        i = i + 1;
+    }
+    return na < nb;
+}
+
+fn xf_round(v: i64, a: i64) -> i64 {
+    return (v + a - 1) / a * a;
+}
+
+// ─── Mach-O objects ───
+
+/// One Mach-O object: its CPU, its platform (LC_BUILD_VERSION, 0: none)
+/// and its global symbols.
+pub struct XfObj {
+    pub name: str,
+    pub bytes: Vec<i64>,
+    pub cputype: i64,
+    pub cpusub: i64,
+    pub platform: i64,
+    pub globals: Vec<str>,
+    pub err: str,
+}
+
+/// The architecture name of a CPU type ("" if not one of the two).
+pub fn xf_arch_name(cputype: i64) -> str {
+    if cputype == XF_CPU_ARM64 { return "arm64"; }
+    if cputype == XF_CPU_X86_64 { return "x86_64"; }
+    return "";
+}
+
+/// Reads a 64-bit Mach-O object: header, LC_SYMTAB and the platform. The
+/// globals are the symbols an archive's table of contents lists: external
+/// (N_EXT, private externs included, as cctools' ranlib), not debugging
+/// entries (N_STAB), and defined (N_SECT, N_ABS, N_INDR) or common
+/// (N_UNDF with a size).
+pub fn xf_obj_parse(name: str, d: Vec<i64>) -> XfObj {
+    var o: XfObj = XfObj { name: name, bytes: d, cputype: 0, cpusub: 0, platform: 0, globals: Vec::new(), err: "" };
+    val n: i64 = d.len();
+    if n < 32 || xf_le32(&d, 0) != XF_MH_MAGIC_64 {
+        o.err = name + ": not a 64-bit little-endian Mach-O file";
+        return o;
+    }
+    o.cputype = xf_le32(&d, 4);
+    o.cpusub = xf_le32(&d, 8);
+    if xf_le32(&d, 12) != XF_MH_OBJECT {
+        o.err = name + ": not an object file (Mach-O filetype " + int_to_str(xf_le32(&d, 12)) + ", MH_OBJECT is 1)";
+        return o;
+    }
+    val ncmds: i64 = xf_le32(&d, 16);
+    var off: i64 = 32;
+    var symoff: i64 = 0;
+    var nsyms: i64 = 0;
+    var stroff: i64 = 0;
+    var strsize: i64 = 0;
+    var c: i64 = 0;
+    while c < ncmds {
+        val cmd: i64 = xf_le32(&d, off);
+        val size: i64 = xf_le32(&d, off + 4);
+        if size < 8 || off + size > n {
+            o.err = name + ": load command " + int_to_str(c) + " runs past the file";
+            return o;
+        }
+        if cmd == XF_LC_SYMTAB {
+            symoff = xf_le32(&d, off + 8);
+            nsyms = xf_le32(&d, off + 12);
+            stroff = xf_le32(&d, off + 16);
+            strsize = xf_le32(&d, off + 20);
+        }
+        if cmd == XF_LC_BUILD_VERSION {
+            o.platform = xf_le32(&d, off + 8);
+        }
+        if cmd == XF_LC_VERSION_MIN_MACOSX && o.platform == 0 {
+            o.platform = XF_PLATFORM_MACOS;
+        }
+        if cmd == XF_LC_VERSION_MIN_IPHONEOS && o.platform == 0 {
+            o.platform = XF_PLATFORM_IOS;
+        }
+        off = off + size;
+        c = c + 1;
+    }
+    if symoff + nsyms * 16 > n || stroff + strsize > n {
+        o.err = name + ": the symbol table runs past the file";
+        return o;
+    }
+    var i: i64 = 0;
+    while i < nsyms {
+        val e: i64 = symoff + i * 16;
+        val strx: i64 = xf_le32(&d, e);
+        val ntype: i64 = xf_byte(&d, e + 4);
+        val has_value: bool = xf_le32(&d, e + 8) != 0 || xf_le32(&d, e + 12) != 0;
+        val kind: i64 = ntype & 0x0E;
+        val ext: bool = (ntype & 0x01) != 0 && (ntype & 0xE0) == 0;
+        if ext && (kind != 0 || has_value) && strx < strsize {
+            o.globals.push(xf_cstr(&d, stroff + strx, stroff + strsize));
+        }
+        i = i + 1;
+    }
+    return o;
+}
+
+// ─── Archives ───
+
+/// A header field: `text` padded with spaces to `width`.
+fn xf_field(out: &mut Vec<i64>, text: str, width: i64) {
+    var i: i64 = 0;
+    while i < width {
+        if i < str_len(text) {
+            out.push(str_byte_at(text, i));
+        } else {
+            out.push(32);
+        }
+        i = i + 1;
+    }
+}
+
+/// The length of a member's name as written after its header (BSD
+/// "#1/<n>"): NUL padded so that the header and the name end on 8 bytes
+/// (n = 4 mod 8), which keeps every object 8-aligned in the file as
+/// ld64 wants. "__.SYMDEF SORTED" gets 20, as libtool writes it.
+fn xf_name_room(name: str) -> i64 {
+    var n: i64 = str_len(name) + 1;
+    while n % 8 != 4 { n = n + 1; }
+    return n;
+}
+
+/// A member: the 60-byte header (name "#1/<n>", time, uid and gid 0 so
+/// the archive is the same on every build, mode 644), the name, the data
+/// (zero padded to 8 bytes; the size counts the name and the padding).
+fn xf_member(out: &mut Vec<i64>, name: str, data: &Vec<i64>) {
+    val room: i64 = xf_name_room(name);
+    val dlen: i64 = xf_round(data.len(), 8);
+    xf_field(out, "#1/" + int_to_str(room), 16);
+    xf_field(out, "0", 12);
+    xf_field(out, "0", 6);
+    xf_field(out, "0", 6);
+    xf_field(out, "100644", 8);
+    xf_field(out, int_to_str(room + dlen), 10);
+    out.push(96);
+    out.push(10);
+    var i: i64 = 0;
+    while i < room {
+        if i < str_len(name) { out.push(str_byte_at(name, i)); } else { out.push(0); }
+        i = i + 1;
+    }
+    xf_append(out, data);
+    i = data.len();
+    while i < dlen {
+        out.push(0);
+        i = i + 1;
+    }
+}
+
+/// The size a member takes in the archive (header, name, padded data).
+fn xf_member_size(name: str, dlen: i64) -> i64 {
+    return 60 + xf_name_room(name) + xf_round(dlen, 8);
+}
+
+/// Member names of `objs`, unique (a repeated basename gets "-<i>").
+fn xf_member_names(objs: &Vec<XfObj>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < objs.len() {
+        var nm: str = objs.get(i).name;
+        var j: i64 = 0;
+        while j < out.len() {
+            if out.get(j) == nm {
+                nm = int_to_str(i) + "-" + objs.get(i).name;
+                j = -1;
+            }
+            j = j + 1;
+        }
+        out.push(nm);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// One CPU's archive: "!<arch>\n", the `__.SYMDEF SORTED` member, the
+/// objects. The table of contents (struct ranlib, 32-bit): the byte size
+/// of the entries, the entries {name's offset in the strings, offset of
+/// the defining member's header from the archive's start}, sorted by
+/// name, then the strings' size and the strings (NUL-terminated, padded
+/// to 8 bytes). A symbol two objects define is listed once, for the
+/// first, with a warning (ld would report the duplicate).
+pub fn xf_archive(objs: &Vec<XfObj>) -> Vec<i64> {
+    val names: Vec<str> = xf_member_names(objs);
+    // the symbols and their member, in object order, first definition only
+    var syms: Vec<str> = Vec::new();
+    var sym_obj: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < objs.len() {
+        val g: Vec<str> = objs.get(i).globals;
+        var k: i64 = 0;
+        while k < g.len() {
+            val s: str = g.get(k);
+            var seen: i64 = -1;
+            var j: i64 = 0;
+            while j < syms.len() && seen < 0 {
+                if syms.get(j) == s { seen = j; }
+                j = j + 1;
+            }
+            if seen < 0 {
+                syms.push(s);
+                sym_obj.push(i);
+            } else if sym_obj.get(seen) != i {
+                xf_warn("symbol " + s + " is defined in " + names.get(sym_obj.get(seen)) + " and " + names.get(i) + " (the table lists the first)");
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    // sorted by name (insertion sort over an index)
+    var order: Vec<i64> = Vec::new();
+    i = 0;
+    while i < syms.len() {
+        var at: i64 = order.len();
+        while at > 0 && xf_less(syms.get(i), syms.get(order.get(at - 1))) {
+            at = at - 1;
+        }
+        order.insert(at, i);
+        i = i + 1;
+    }
+    // the strings
+    var strs: Vec<i64> = Vec::new();
+    var strx: Vec<i64> = Vec::new();
+    i = 0;
+    while i < order.len() {
+        strx.push(strs.len());
+        xf_put_str(&mut strs, syms.get(order.get(i)));
+        strs.push(0);
+        i = i + 1;
+    }
+    while strs.len() % 8 != 0 { strs.push(0); }
+    // where each member's header starts
+    val toc_len: i64 = 4 + 8 * order.len() + 4 + strs.len();
+    var member_at: Vec<i64> = Vec::new();
+    var at2: i64 = 8 + xf_member_size(XF_SYMDEF, toc_len);
+    i = 0;
+    while i < objs.len() {
+        member_at.push(at2);
+        at2 = at2 + xf_member_size(names.get(i), objs.get(i).bytes.len());
+        i = i + 1;
+    }
+    var toc: Vec<i64> = Vec::new();
+    xf_put_le32(&mut toc, 8 * order.len());
+    i = 0;
+    while i < order.len() {
+        xf_put_le32(&mut toc, strx.get(i));
+        xf_put_le32(&mut toc, member_at.get(sym_obj.get(order.get(i))));
+        i = i + 1;
+    }
+    xf_put_le32(&mut toc, strs.len());
+    xf_append(&mut toc, &strs);
+    var out: Vec<i64> = Vec::new();
+    xf_put_str(&mut out, "!<arch>\n");
+    xf_member(&mut out, XF_SYMDEF, &toc);
+    i = 0;
+    while i < objs.len() {
+        val b: Vec<i64> = objs.get(i).bytes;
+        xf_member(&mut out, names.get(i), &b);
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The CPU types of `objs`, in ascending order, each once.
+fn xf_cputypes(objs: &Vec<XfObj>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < objs.len() {
+        val c: i64 = objs.get(i).cputype;
+        var at: i64 = 0;
+        var dup: bool = false;
+        while at < out.len() && out.get(at) <= c {
+            if out.get(at) == c { dup = true; }
+            at = at + 1;
+        }
+        if !dup { out.insert(at, c); }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// A slice's alignment in a fat file, as lipo picks it: 2^14 for arm64,
+/// 2^12 for x86_64.
+fn xf_fat_align(cputype: i64) -> i64 {
+    if cputype == XF_CPU_ARM64 { return 14; }
+    return 12;
+}
+
+/// The library of `objs`: one archive, or with several CPUs a fat file
+/// (FAT_MAGIC, big-endian fat_arch entries {cputype, cpusubtype, offset,
+/// size, align}) of one archive per CPU, each slice aligned.
+pub fn xf_library(objs: &Vec<XfObj>) -> Vec<i64> {
+    val cpus: Vec<i64> = xf_cputypes(objs);
+    if cpus.len() == 1 {
+        return xf_archive(objs);
+    }
+    var slices: Vec<Vec<i64>> = Vec::new();
+    var subs: Vec<i64> = Vec::new();
+    var c: i64 = 0;
+    while c < cpus.len() {
+        var group: Vec<XfObj> = Vec::new();
+        var sub: i64 = -1;
+        var i: i64 = 0;
+        while i < objs.len() {
+            if objs.get(i).cputype == cpus.get(c) {
+                group.push(objs.get(i));
+                if sub < 0 { sub = objs.get(i).cpusub & 0x00FFFFFF; }
+            }
+            i = i + 1;
+        }
+        slices.push(xf_archive(&group));
+        subs.push(sub);
+        c = c + 1;
+    }
+    var out: Vec<i64> = Vec::new();
+    xf_put_be32(&mut out, XF_FAT_MAGIC);
+    xf_put_be32(&mut out, cpus.len());
+    var at: i64 = 8 + 20 * cpus.len();
+    var offs: Vec<i64> = Vec::new();
+    c = 0;
+    while c < cpus.len() {
+        val al: i64 = xf_fat_align(cpus.get(c));
+        at = xf_round(at, 1 << al);
+        offs.push(at);
+        xf_put_be32(&mut out, cpus.get(c));
+        xf_put_be32(&mut out, subs.get(c));
+        xf_put_be32(&mut out, at);
+        xf_put_be32(&mut out, slices.get(c).len());
+        xf_put_be32(&mut out, al);
+        at = at + slices.get(c).len();
+        c = c + 1;
+    }
+    c = 0;
+    while c < cpus.len() {
+        while out.len() < offs.get(c) { out.push(0); }
+        val s: Vec<i64> = slices.get(c);
+        xf_append(&mut out, &s);
+        c = c + 1;
+    }
+    return out;
+}
+
+// ─── Reading archives back (framework checks, `symbols`) ───
+
+/// What an archive or fat file holds: per table-of-contents entry its
+/// arch, member and symbol; per object member its arch and platform.
+pub struct XfLib {
+    pub toc_arch: Vec<str>,
+    pub toc_member: Vec<str>,
+    pub toc_sym: Vec<str>,
+    pub obj_arch: Vec<str>,
+    pub obj_name: Vec<str>,
+    pub obj_platform: Vec<i64>,
+    pub archs: Vec<str>,
+    pub err: str,
+}
+
+fn xf_lib_new() -> XfLib {
+    return XfLib {
+        toc_arch: Vec::new(), toc_member: Vec::new(), toc_sym: Vec::new(),
+        obj_arch: Vec::new(), obj_name: Vec::new(), obj_platform: Vec::new(),
+        archs: Vec::new(), err: ""
+    };
+}
+
+/// A decimal header field (spaces end it).
+fn xf_dec(d: &Vec<i64>, lo: i64, width: i64) -> i64 {
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < width {
+        val c: i64 = xf_byte(d, lo + i);
+        if c < 48 || c > 57 { return v; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+/// The member whose header is at `hdr` in the archive at `base` (its
+/// name from the member list `at`/`names`), "?" if none.
+fn xf_member_at(ats: &Vec<i64>, names: &Vec<str>, hdr: i64) -> str {
+    var i: i64 = 0;
+    while i < ats.len() {
+        if ats.get(i) == hdr { return names.get(i); }
+        i = i + 1;
+    }
+    return "?";
+}
+
+/// Reads one archive d[base .. base + len) into `lib`.
+fn xf_read_archive(lib: &mut XfLib, d: &Vec<i64>, base: i64, len: i64, fat_arch: str) {
+    if str_from_bytes(xf_slice(d, base, base + 8)) != "!<arch>\n" {
+        lib.err = "not an ar archive";
+        return;
+    }
+    var at: i64 = base + 8;
+    var toc_lo: i64 = -1;
+    var toc_len: i64 = 0;
+    var ats: Vec<i64> = Vec::new();
+    var names: Vec<str> = Vec::new();
+    var arch: str = fat_arch;
+    while at + 60 <= base + len {
+        val raw: str = str_trim(str_from_bytes(xf_slice(d, at, at + 16)));
+        val size: i64 = xf_dec(d, at + 48, 10);
+        if xf_byte(d, at + 58) != 96 || xf_byte(d, at + 59) != 10 {
+            lib.err = "bad member header at " + int_to_str(at - base);
+            return;
+        }
+        var name: str = raw;
+        var data_lo: i64 = at + 60;
+        var data_len: i64 = size;
+        if str_starts_with(raw, "#1/") {
+            val room: i64 = str_parse_int(str_slice(raw, 3, str_len(raw)));
+            name = xf_cstr(d, at + 60, at + 60 + room);
+            data_lo = at + 60 + room;
+            data_len = size - room;
+        }
+        if name == XF_SYMDEF || name == "__.SYMDEF" {
+            toc_lo = data_lo;
+            toc_len = data_len;
+        } else {
+            ats.push(at - base);
+            names.push(name);
+            val o: XfObj = xf_obj_parse(name, xf_slice(d, data_lo, data_lo + data_len));
+            if str_len(o.err) > 0 {
+                lib.err = o.err;
+                return;
+            }
+            val an: str = xf_arch_name(o.cputype);
+            if str_len(arch) == 0 { arch = an; }
+            lib.obj_arch.push(an);
+            lib.obj_name.push(name);
+            lib.obj_platform.push(o.platform);
+        }
+        at = at + 60 + size;
+        if at % 2 == 1 { at = at + 1; }
+    }
+    if toc_lo < 0 {
+        lib.err = "no __.SYMDEF table of contents (run ranlib)";
+        return;
+    }
+    val nbytes: i64 = xf_le32(d, toc_lo);
+    val str_lo: i64 = toc_lo + 4 + nbytes + 4;
+    val str_len2: i64 = xf_le32(d, toc_lo + 4 + nbytes);
+    if 8 + nbytes + str_len2 > toc_len {
+        lib.err = "the table of contents runs past its member";
+        return;
+    }
+    var e: i64 = 0;
+    while e < nbytes / 8 {
+        val strx: i64 = xf_le32(d, toc_lo + 4 + e * 8);
+        val off: i64 = xf_le32(d, toc_lo + 8 + e * 8);
+        lib.toc_arch.push(arch);
+        lib.toc_member.push(xf_member_at(&ats, &names, off));
+        lib.toc_sym.push(xf_cstr(d, str_lo + strx, str_lo + str_len2));
+        e = e + 1;
+    }
+    lib.archs.push(arch);
+}
+
+/// Reads a library: a fat file of archives, or one archive.
+pub fn xf_read_lib(d: &Vec<i64>) -> XfLib {
+    var lib: XfLib = xf_lib_new();
+    if xf_be32(d, 0) == XF_FAT_MAGIC {
+        val n: i64 = xf_be32(d, 4);
+        var i: i64 = 0;
+        while i < n && str_len(lib.err) == 0 {
+            val e: i64 = 8 + 20 * i;
+            val arch: str = xf_arch_name(xf_be32(d, e));
+            xf_read_archive(&mut lib, d, xf_be32(d, e + 8), xf_be32(d, e + 12), arch);
+            i = i + 1;
+        }
+        return lib;
+    }
+    xf_read_archive(&mut lib, d, 0, d.len(), "");
+    return lib;
+}
+
+// ─── The C header ───
+
+/// The C type of a Fides type in an exported signature ("" = no C form).
+pub fn xf_c_type(t0: str) -> str {
+    val t: str = str_trim(t0);
+    if t == "" || t == "void" || t == "()" { return "void"; }
+    if t == "i64" || t == "isize" { return "int64_t"; }
+    if t == "i32" { return "int32_t"; }
+    if t == "i16" { return "int16_t"; }
+    if t == "i8" { return "int8_t"; }
+    if t == "u64" || t == "usize" { return "uint64_t"; }
+    if t == "u32" { return "uint32_t"; }
+    if t == "u16" { return "uint16_t"; }
+    if t == "u8" { return "uint8_t"; }
+    if t == "f64" { return "double"; }
+    if t == "f32" { return "float"; }
+    if t == "bool" { return "bool"; }
+    if t == "str" || t == "&str" { return "const char*"; }
+    if str_starts_with(t, "*") || str_starts_with(t, "&") || str_starts_with(t, "Ptr<") { return "void*"; }
+    return "";
+}
+
+/// `s` split at the commas outside <>, () and [].
+fn xf_split_top(s: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var depth: i64 = 0;
+    var lo: i64 = 0;
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c == 60 || c == 40 || c == 91 { depth = depth + 1; }
+        if c == 62 || c == 41 || c == 93 { depth = depth - 1; }
+        if c == 44 && depth == 0 {
+            out.push(str_slice(s, lo, i));
+            lo = i + 1;
+        }
+        i = i + 1;
+    }
+    if str_len(str_trim(str_slice(s, lo, str_len(s)))) > 0 {
+        out.push(str_slice(s, lo, str_len(s)));
+    }
+    return out;
+}
+
+/// The index of the `)` closing the `(` at `open`, -1 if none.
+fn xf_close_paren(s: str, open: i64) -> i64 {
+    var depth: i64 = 0;
+    var i: i64 = open;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c == 40 { depth = depth + 1; }
+        if c == 41 {
+            depth = depth - 1;
+            if depth == 0 { return i; }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The C declaration of the Fides signature `sig` ("fn name(a: T, ...)
+/// -> R ..."), "" with a warning when it has no C form.
+pub fn xf_c_decl(sig: str) -> str {
+    val f: i64 = str_find(sig, "fn ");
+    val open: i64 = str_find(sig, "(");
+    if f < 0 || open < 0 || open < f {
+        return "";
+    }
+    val name: str = str_trim(str_slice(sig, f + 3, open));
+    if str_contains(name, "<") {
+        xf_warn(name + ": a generic function has no C form; left out");
+        return "";
+    }
+    val close: i64 = xf_close_paren(sig, open);
+    if close < 0 {
+        xf_warn(name + ": no `)` in its signature; left out");
+        return "";
+    }
+    var ret: str = "";
+    var rest: str = str_slice(sig, close + 1, str_len(sig));
+    val arrow: i64 = str_find(rest, "->");
+    if arrow >= 0 {
+        ret = str_slice(rest, arrow + 2, str_len(rest));
+        val brace: i64 = str_find(ret, "{");
+        if brace >= 0 { ret = str_slice(ret, 0, brace); }
+        val semi: i64 = str_find(ret, ";");
+        if semi >= 0 { ret = str_slice(ret, 0, semi); }
+    }
+    val cret: str = xf_c_type(ret);
+    if str_len(cret) == 0 {
+        xf_warn(name + ": its result type `" + str_trim(ret) + "` has no C form; left out");
+        return "";
+    }
+    val params: Vec<str> = xf_split_top(str_slice(sig, open + 1, close));
+    var cparams: str = "";
+    var i: i64 = 0;
+    while i < params.len() {
+        val p: str = str_trim(params.get(i));
+        val colon: i64 = str_find(p, ":");
+        if colon < 0 {
+            xf_warn(name + ": parameter `" + p + "` (a method's self?) has no C form; left out");
+            return "";
+        }
+        var pname: str = str_trim(str_slice(p, 0, colon));
+        if str_starts_with(pname, "mut ") { pname = str_trim(str_slice(pname, 4, str_len(pname))); }
+        val ptype: str = str_slice(p, colon + 1, str_len(p));
+        val ct: str = xf_c_type(ptype);
+        if str_len(ct) == 0 || ct == "void" {
+            xf_warn(name + ": parameter " + pname + " of type `" + str_trim(ptype) + "` has no C form; left out");
+            return "";
+        }
+        if i > 0 { cparams = cparams + ", "; }
+        cparams = cparams + ct + " " + pname;
+        i = i + 1;
+    }
+    if params.len() == 0 { cparams = "void"; }
+    return cret + " " + name + "(" + cparams + ");";
+}
+
+/// The exported signatures of a source: in a .fd file the function after
+/// an `@export` line and every `extern "C" fn` with a body; in a spec
+/// every `fn` line. A signature runs over lines until its `(` closes.
+/// The `///` comments right above become `docs` (one entry per
+/// signature, lines joined by "\n").
+pub fn xf_exports(text: str, spec: bool, docs: &mut Vec<str>) -> Vec<str> {
+    val lines: Vec<str> = str_split(str_replace(text, "\r", ""), "\n");
+    var out: Vec<str> = Vec::new();
+    var pending: bool = false;
+    var doc: str = "";
+    var i: i64 = 0;
+    while i < lines.len() {
+        val t: str = str_trim(lines.get(i));
+        i = i + 1;
+        if str_starts_with(t, "///") {
+            val dl: str = str_trim(str_slice(t, 3, str_len(t)));
+            if str_len(doc) > 0 { doc = doc + "\n"; }
+            doc = doc + dl;
+            continue;
+        }
+        if str_starts_with(t, "@export") {
+            pending = true;
+            continue;
+        }
+        if str_starts_with(t, "@") || str_starts_with(t, "//") || (spec && str_starts_with(t, "#")) {
+            continue;
+        }
+        var is_fn: bool = str_starts_with(t, "fn ") || str_starts_with(t, "pub fn ");
+        val is_extern: bool = str_starts_with(t, "extern \"C\" fn ") || str_starts_with(t, "pub extern \"C\" fn ");
+        if (is_fn || is_extern) && (spec || pending || is_extern) {
+            // the signature, over lines until its `(` closes
+            var sig: str = t;
+            while xf_close_paren(sig, str_find(sig, "(")) < 0 && i < lines.len() {
+                sig = sig + " " + str_trim(lines.get(i));
+                i = i + 1;
+            }
+            // an extern "C" declaration without a body is an import
+            val close: i64 = xf_close_paren(sig, str_find(sig, "("));
+            var tail: str = "";
+            if close >= 0 { tail = str_slice(sig, close, str_len(sig)); }
+            if spec || pending || str_contains(tail, "{") {
+                out.push(sig);
+                docs.push(doc);
+            }
+        }
+        pending = false;
+        doc = "";
+    }
+    return out;
+}
+
+/// A C identifier from `s` (letters, digits, `_`), upper-cased.
+fn xf_guard(s: str) -> str {
+    var b: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < str_len(s) {
+        var c: i64 = str_byte_at(s, i);
+        if c >= 97 && c <= 122 { c = c - 32; }
+        if (c >= 65 && c <= 90) || (c >= 48 && c <= 57) { b.push(c); } else { b.push(95); }
+        i = i + 1;
+    }
+    return str_from_bytes(b);
+}
+
+/// The header of `sigs` (C declarations, with their docs as comments).
+pub fn xf_header(stem: str, src: str, sigs: &Vec<str>, docs: &Vec<str>, fides_api: bool) -> str {
+    val guard: str = xf_guard(stem) + "_H";
+    var h: Vec<str> = Vec::new();
+    h.push("/* Generated by tools/xcframework.fd from " + src + ": the C API of a Fides library. */");
+    h.push("#ifndef " + guard);
+    h.push("#define " + guard);
+    h.push("#include <stdint.h>");
+    h.push("#include <stdbool.h>");
+    h.push("#ifdef __cplusplus");
+    h.push("extern \"C\" {");
+    h.push("#endif");
+    if fides_api {
+        h.push("/* The C API of `fid ccompile --lib` (compiler/codegen_c.fd). */");
+        h.push("int fides_init(void);");
+        h.push("int fides_call(const char* name, uint64_t caps, int64_t nargs, const int64_t* args, int64_t* result);");
+        h.push("const char* fides_last_error(void);");
+        h.push("void fides_str_free(const char* s);");
+    }
+    var i: i64 = 0;
+    var count: i64 = 0;
+    while i < sigs.len() {
+        val decl: str = xf_c_decl(sigs.get(i));
+        if str_len(decl) > 0 {
+            val d: str = docs.get(i);
+            if str_len(d) > 0 {
+                val dl: Vec<str> = str_split(d, "\n");
+                var k: i64 = 0;
+                while k < dl.len() {
+                    h.push("/// " + dl.get(k));
+                    k = k + 1;
+                }
+            }
+            h.push(decl);
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    h.push("#ifdef __cplusplus");
+    h.push("}");
+    h.push("#endif");
+    h.push("#endif /* " + guard + " */");
+    if count == 0 { xf_warn("no exported function with a C form in " + src); }
+    return str_join(h, "\n") + "\n";
+}
+
+// ─── The .xcframework ───
+
+/// A library identifier's parts: platform ("ios", "macos", ...), its
+/// architectures (x86_64 kept whole) and the variant ("simulator" or "").
+pub struct XfId {
+    pub platform: str,
+    pub archs: Vec<str>,
+    pub variant: str,
+}
+
+pub fn xf_id_parse(id: str) -> XfId {
+    val parts: Vec<str> = str_split(id, "-");
+    var r: XfId = XfId { platform: "", archs: Vec::new(), variant: "" };
+    if parts.len() < 2 { return r; }
+    r.platform = parts.get(0);
+    if parts.len() >= 3 { r.variant = parts.get(2); }
+    val toks: Vec<str> = str_split(parts.get(1), "_");
+    var i: i64 = 0;
+    while i < toks.len() {
+        if toks.get(i) == "x86" && i + 1 < toks.len() && toks.get(i + 1) == "64" {
+            r.archs.push("x86_64");
+            i = i + 2;
+        } else {
+            r.archs.push(toks.get(i));
+            i = i + 1;
+        }
+    }
+    return r;
+}
+
+/// The LC_BUILD_VERSION platform an identifier's objects carry (0: not
+/// one checked here).
+fn xf_id_platform(r: &XfId) -> i64 {
+    if r.platform == "macos" { return XF_PLATFORM_MACOS; }
+    if r.platform == "ios" && r.variant == "simulator" { return XF_PLATFORM_IOS_SIM; }
+    if r.platform == "ios" && r.variant == "" { return XF_PLATFORM_IOS; }
+    return 0;
+}
+
+fn xf_has(v: &Vec<str>, s: str) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) == s { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// The archive `d` fits identifier `id`: the same architectures, and each
+/// object built for the identifier's platform. Errors are reported.
+fn xf_check_lib(id: str, path: str, d: &Vec<i64>) {
+    val r: XfId = xf_id_parse(id);
+    if str_len(r.platform) == 0 || r.archs.len() == 0 {
+        xf_err(id + ": not a library identifier (platform-archs[-variant], e.g. ios-arm64-simulator)");
+        return;
+    }
+    val lib: XfLib = xf_read_lib(d);
+    if str_len(lib.err) > 0 {
+        xf_err(path + ": " + lib.err);
+        return;
+    }
+    var i: i64 = 0;
+    while i < r.archs.len() {
+        if !xf_has(&lib.archs, r.archs.get(i)) {
+            xf_err(path + ": no " + r.archs.get(i) + " slice, which " + id + " names");
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < lib.archs.len() {
+        if !xf_has(&r.archs, lib.archs.get(i)) {
+            xf_err(path + ": a " + lib.archs.get(i) + " slice, which " + id + " does not name");
+        }
+        i = i + 1;
+    }
+    val want: i64 = xf_id_platform(&r);
+    i = 0;
+    while i < lib.obj_platform.len() {
+        val p: i64 = lib.obj_platform.get(i);
+        if p == 0 {
+            xf_warn(path + ": " + lib.obj_name.get(i) + " has no LC_BUILD_VERSION (ld assumes a platform)");
+        } else if want != 0 && p != want {
+            xf_err(path + ": " + lib.obj_name.get(i) + " (" + lib.obj_arch.get(i) + ") is built for platform " + int_to_str(p) + ", " + id + " needs " + int_to_str(want) + " (1 macOS, 2 iOS, 7 iOS simulator)");
+        }
+        i = i + 1;
+    }
+}
+
+/// The Info.plist of an .xcframework of static libraries: one
+/// AvailableLibraries entry per identifier, as xcodebuild writes it.
+pub fn xf_info_plist(ids: &Vec<str>, bins: &Vec<str>) -> str {
+    var p: Vec<str> = Vec::new();
+    p.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+    p.push("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">");
+    p.push("<plist version=\"1.0\">");
+    p.push("<dict>");
+    p.push("\t<key>AvailableLibraries</key>");
+    p.push("\t<array>");
+    var i: i64 = 0;
+    while i < ids.len() {
+        val r: XfId = xf_id_parse(ids.get(i));
+        p.push("\t\t<dict>");
+        p.push("\t\t\t<key>BinaryPath</key>");
+        p.push("\t\t\t<string>" + bins.get(i) + "</string>");
+        p.push("\t\t\t<key>HeadersPath</key>");
+        p.push("\t\t\t<string>Headers</string>");
+        p.push("\t\t\t<key>LibraryIdentifier</key>");
+        p.push("\t\t\t<string>" + ids.get(i) + "</string>");
+        p.push("\t\t\t<key>LibraryPath</key>");
+        p.push("\t\t\t<string>" + bins.get(i) + "</string>");
+        p.push("\t\t\t<key>SupportedArchitectures</key>");
+        p.push("\t\t\t<array>");
+        var a: i64 = 0;
+        while a < r.archs.len() {
+            p.push("\t\t\t\t<string>" + r.archs.get(a) + "</string>");
+            a = a + 1;
+        }
+        p.push("\t\t\t</array>");
+        p.push("\t\t\t<key>SupportedPlatform</key>");
+        p.push("\t\t\t<string>" + r.platform + "</string>");
+        if str_len(r.variant) > 0 {
+            p.push("\t\t\t<key>SupportedPlatformVariant</key>");
+            p.push("\t\t\t<string>" + r.variant + "</string>");
+        }
+        p.push("\t\t</dict>");
+        i = i + 1;
+    }
+    p.push("\t</array>");
+    p.push("\t<key>CFBundlePackageType</key>");
+    p.push("\t<string>XFWK</string>");
+    p.push("\t<key>XCFrameworkFormatVersion</key>");
+    p.push("\t<string>1.0</string>");
+    p.push("</dict>");
+    p.push("</plist>");
+    return str_join(p, "\n") + "\n";
+}
+
+/// The module map that lets Swift `import <module>` the header. It sits
+/// in Headers/<module>/ so the headers of several XCFrameworks copied into
+/// one include directory do not collide (clang finds <dir>/<Module>/
+/// module.modulemap when it looks for the module).
+pub fn xf_modulemap(module: str, header: str) -> str {
+    return "module " + module + " {\n    header \"" + header + "\"\n    export *\n}\n";
+}
+
+// ─── Commands ───
+
+/// Where a tool's own arguments start: 1, or 3 under `fid run <tool.fd>`.
+fn xf_first_arg(av: &Vec<str>) -> i64 {
+    if av.len() >= 3 && av.get(1) == "run" && str_ends_with(av.get(2), ".fd") { return 3; }
+    return 1;
+}
+
+fn xf_write(path: str, bytes: Vec<i64>) -> bool {
+    if !fs_write_bytes(path, bytes) {
+        xf_err("cannot write " + path);
+        return false;
+    }
+    return true;
+}
+
+/// `lib -o <out.a> <obj.o>...`
+fn xf_cmd_lib(out: str, inputs: &Vec<str>) -> i64 {
+    if str_len(out) == 0 || inputs.len() == 0 {
+        println("usage: xcframework lib -o lib<name>.a <file.o>...");
+        return 2;
+    }
+    var objs: Vec<XfObj> = Vec::new();
+    var i: i64 = 0;
+    while i < inputs.len() {
+        val path: str = inputs.get(i);
+        if !fs_is_file(path) {
+            xf_err("cannot read " + path);
+        } else {
+            val o: XfObj = xf_obj_parse(fs_basename(path), fs_read_bytes(path));
+            if str_len(o.err) > 0 {
+                xf_err(o.err);
+            } else if str_len(xf_arch_name(o.cputype)) == 0 {
+                xf_err(path + ": CPU type " + int_to_str(o.cputype) + " (arm64 and x86_64 only)");
+            } else {
+                if o.globals.len() == 0 { xf_warn(path + ": no global symbols"); }
+                objs.push(o);
+            }
+        }
+        i = i + 1;
+    }
+    if xf_errors > 0 { return 1; }
+    if !xf_write(out, xf_library(&objs)) { return 1; }
+    println("Wrote " + out + " (" + int_to_str(objs.len()) + " object(s), " + int_to_str(xf_cputypes(&objs).len()) + " architecture(s))");
+    return 0;
+}
+
+/// `header -o <out.h> [--fides-api] <file.fd | spec>`
+fn xf_cmd_header(out: str, inputs: &Vec<str>, fides_api: bool) -> i64 {
+    if str_len(out) == 0 || inputs.len() != 1 {
+        println("usage: xcframework header -o <name>.h [--fides-api] <file.fd | spec.txt>");
+        return 2;
+    }
+    val src: str = inputs.get(0);
+    if !fs_is_file(src) {
+        xf_err("cannot read " + src);
+        return 1;
+    }
+    var docs: Vec<str> = Vec::new();
+    val sigs: Vec<str> = xf_exports(fs_read_text(src), !str_ends_with(src, ".fd"), &mut docs);
+    val text: str = xf_header(fs_stem(fs_basename(out)), fs_basename(src), &sigs, &docs, fides_api);
+    if !fs_write_text(out, text) {
+        xf_err("cannot write " + out);
+        return 1;
+    }
+    println("Wrote " + out);
+    return 0;
+}
+
+/// `framework -o <Name>.xcframework --header <h> [--module M] [--no-check] <id>=<lib.a>...`
+fn xf_cmd_framework(out: str, header: str, module0: str, check: bool, inputs: &Vec<str>) -> i64 {
+    if str_len(out) == 0 || str_len(header) == 0 || inputs.len() == 0 {
+        println("usage: xcframework framework -o <Name>.xcframework --header <name>.h [--module <Name>] [--no-check] <id>=<lib.a>...");
+        return 2;
+    }
+    var module: str = module0;
+    if str_len(module) == 0 {
+        module = fs_stem(fs_basename(out));
+    }
+    if !fs_is_file(header) {
+        xf_err("cannot read " + header);
+        return 1;
+    }
+    var ids: Vec<str> = Vec::new();
+    var libs: Vec<str> = Vec::new();
+    var bins: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < inputs.len() {
+        val a: str = inputs.get(i);
+        val eq: i64 = str_find(a, "=");
+        if eq <= 0 {
+            xf_err(a + ": give <identifier>=<library.a>");
+        } else {
+            val id: str = str_slice(a, 0, eq);
+            val path: str = str_slice(a, eq + 1, str_len(a));
+            if xf_has(&ids, id) {
+                xf_err(id + " given twice");
+            } else if !fs_is_file(path) {
+                xf_err("cannot read " + path);
+            } else {
+                if check {
+                    val lb: Vec<i64> = fs_read_bytes(path);
+                    xf_check_lib(id, path, &lb);
+                }
+                ids.push(id);
+                libs.push(path);
+                bins.push(fs_basename(path));
+            }
+        }
+        i = i + 1;
+    }
+    if xf_errors > 0 { return 1; }
+    if fs_exists(out) {
+        xf_err(out + " exists: remove it first (this tool does not delete)");
+        return 1;
+    }
+    val htext: str = fs_read_text(header);
+    val hname: str = fs_basename(header);
+    i = 0;
+    while i < ids.len() {
+        val dir: str = fs_join(out, ids.get(i));
+        val hdir: str = fs_join(fs_join(dir, "Headers"), module);
+        if !fs_mkdir_all(hdir) {
+            xf_err("cannot create " + hdir);
+            return 1;
+        }
+        if !xf_write(fs_join(dir, bins.get(i)), fs_read_bytes(libs.get(i))) { return 1; }
+        if !fs_write_text(fs_join(hdir, hname), htext) || !fs_write_text(fs_join(hdir, "module.modulemap"), xf_modulemap(module, hname)) {
+            xf_err("cannot write the headers in " + hdir);
+            return 1;
+        }
+        i = i + 1;
+    }
+    if !fs_write_text(fs_join(out, "Info.plist"), xf_info_plist(&ids, &bins)) {
+        xf_err("cannot write " + fs_join(out, "Info.plist"));
+        return 1;
+    }
+    var plural: str = "libraries";
+    if ids.len() == 1 { plural = "library"; }
+    println("Wrote " + out + " (" + int_to_str(ids.len()) + " " + plural + ", module " + module + ")");
+    return 0;
+}
+
+/// `symbols <file.a | file.o>`
+fn xf_cmd_symbols(inputs: &Vec<str>) -> i64 {
+    if inputs.len() != 1 {
+        println("usage: xcframework symbols <file.a | file.o>");
+        return 2;
+    }
+    val path: str = inputs.get(0);
+    if !fs_is_file(path) {
+        xf_err("cannot read " + path);
+        return 1;
+    }
+    val d: Vec<i64> = fs_read_bytes(path);
+    if xf_le32(&d, 0) == XF_MH_MAGIC_64 {
+        val o: XfObj = xf_obj_parse(fs_basename(path), d);
+        if str_len(o.err) > 0 {
+            xf_err(o.err);
+            return 1;
+        }
+        var i: i64 = 0;
+        while i < o.globals.len() {
+            println(xf_arch_name(o.cputype) + " " + o.name + " " + o.globals.get(i));
+            i = i + 1;
+        }
+        return 0;
+    }
+    val lib: XfLib = xf_read_lib(&d);
+    if str_len(lib.err) > 0 {
+        xf_err(path + ": " + lib.err);
+        return 1;
+    }
+    var j: i64 = 0;
+    while j < lib.toc_sym.len() {
+        println(lib.toc_arch.get(j) + " " + lib.toc_member.get(j) + " " + lib.toc_sym.get(j));
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    var i: i64 = xf_first_arg(&av);
+    if i >= av.len() {
+        println("usage: xcframework lib|header|framework|symbols ... (see tools/xcframework.fd)");
+        return 2;
+    }
+    val cmd: str = av.get(i);
+    i = i + 1;
+    var out: str = "";
+    var header: str = "";
+    var module: str = "";
+    var check: bool = true;
+    var fides_api: bool = false;
+    var inputs: Vec<str> = Vec::new();
+    while i < av.len() {
+        val a: str = av.get(i);
+        if (a == "-o" || a == "--header" || a == "--module") && i + 1 < av.len() {
+            if a == "-o" { out = av.get(i + 1); }
+            if a == "--header" { header = av.get(i + 1); }
+            if a == "--module" { module = av.get(i + 1); }
+            i = i + 2;
+            continue;
+        }
+        if a == "--no-check" {
+            check = false;
+        } else if a == "--fides-api" {
+            fides_api = true;
+        } else if str_starts_with(a, "--") {
+            xf_err("unknown option " + a);
+            return 2;
+        } else {
+            inputs.push(a);
+        }
+        i = i + 1;
+    }
+    if cmd == "lib" { return xf_cmd_lib(out, &inputs); }
+    if cmd == "header" { return xf_cmd_header(out, &inputs, fides_api); }
+    if cmd == "framework" { return xf_cmd_framework(out, header, module, check, &inputs); }
+    if cmd == "symbols" { return xf_cmd_symbols(&inputs); }
+    println("usage: xcframework lib|header|framework|symbols ... (unknown command " + cmd + ")");
+    return 2;
+}

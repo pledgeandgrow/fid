@@ -54,6 +54,7 @@ PORT="${PORT:-4555}"
 VM_TIMEOUT="${VM_TIMEOUT:-2400}"
 OUT="${OUT:-$(mktemp -d "${TMPDIR:-/tmp}/xt-freebsd-vm.XXXXXX")}"
 mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)   # the runs below cd into their own folders
 PY=python3
 command -v "$PY" > /dev/null 2>&1 || PY=python
 if [ -z "$FID" ] || [ -z "$ISO" ] || [ ! -f "$ISO" ]; then

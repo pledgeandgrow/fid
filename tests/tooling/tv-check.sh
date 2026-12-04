@@ -36,6 +36,16 @@
 #    the FID_TV_INJECT, FID_TV_INJECT_IN of its //@ env lines prints its
 #    expected output, and the compiler's stderr has at least one "injected
 #    a fault ... caught" and no "NOT caught".
+# 6. FC122, floats: tests/verify/tv_float_nbody.fd (nbody and small
+#    f64/f32/u64 functions) with FID_VALIDATE=1 FID_TV_LOG=1: expected
+#    output, 0 rejected, tvf_ and nbody functions "accepted"; then with its
+#    //@ env faults (FID_TV_INJECT_KIND=float): every fault caught.
+# 7. FC121: tests/verify/tv_passes.fd, whose tvm_ functions the passes
+#    checked since Dec 4 change (closuredevirt, dynspec, fielddevirt,
+#    vecsroa/soleown, envtrim, quietcall, version, deadf; rules and egraph
+#    with FID_PE_RULES=1): validation on, nothing rejected; then one
+#    FID_TV_INJECT=<pass> fault per pass, each caught (tests/verify/tv/
+#    fc121.tvp checks the same passes on pairs in step 1b).
 # 5. SUITE=1: every tests/bootstrap program that is not expected to fail,
 #    built with FID_VALIDATE=1 and without: one line each,
 #      SAME    same output and exit status, nothing rejected
@@ -234,6 +244,115 @@ else
     diff <(expected "$t") <(tr -d '\r' < "$exe.out") | head -6 | sed 's/^/      /'
   fi
 fi
+
+# 6. FC122: float code (tests/verify/tv_float_nbody.fd: nbody on 1000 steps
+#    and small f64/f32/u64 functions named tvf_). With validation on and
+#    FID_TV_LOG=1: the expected output, nothing rejected, and at least one
+#    tvf_ function and nbody's `energy` or `nbody` accepted. Then with the
+#    faults of its //@ env lines (float values of the tvf_ functions only):
+#    the expected output, a fault caught, none missed.
+t=tests/verify/tv_float_nbody.fd
+exe="$OUT/tv_float_nbody.valid.exe"
+rm -f "$exe"
+FID_VALIDATE=1 FID_TV_LOG=1 "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
+if [ ! -f "$exe" ]; then
+  no "tv_float_nbody: does not build with validation on: $(grep -m1 -i -E 'error|panic' "$exe.log")"
+else
+  timeout 60 "$exe" > "$exe.out" 2>&1 < /dev/null
+  rep=$(tr -d '\r' < "$exe.log" | grep -m1 '^tv: [0-9]* pass results checked')
+  rej=$(echo "$rep" | sed -n 's/^tv: \([0-9]*\) pass results checked, \([0-9]*\) rejected.*/\2/p')
+  tvf_ok=$(tr -d '\r' < "$exe.log" | grep -c '^tv: tvf_[a-z0-9_]* after [a-z0-9_]*: accepted')
+  nb_ok=$(tr -d '\r' < "$exe.log" | grep -c -E '^tv: (energy|nbody) after [a-z0-9_]*: accepted')
+  if ! cmp -s <(expected "$t") <(tr -d '\r' < "$exe.out"); then
+    no "tv_float_nbody: not the expected output with validation on"
+    diff <(expected "$t") <(tr -d '\r' < "$exe.out") | head -6 | sed 's/^/      /'
+  elif [ "${rej:-1}" = 0 ] && [ "$tvf_ok" -gt 0 ] && [ "$nb_ok" -gt 0 ]; then
+    ok "tv_float_nbody: expected output; $rep; $tvf_ok tvf_ and $nb_ok nbody results accepted"
+  else
+    no "tv_float_nbody: report '$rep', $tvf_ok tvf_ and $nb_ok nbody results accepted (want 0 rejected, both > 0)"
+    tr -d '\r' < "$exe.log" | grep -E 'rejected:|^tv: (tvf_|energy|nbody).*not checkable' | head -8 | sed 's/^/      /'
+  fi
+fi
+exe="$OUT/tv_float_nbody.inj.exe"
+rm -f "$exe"
+envs=()
+for e in $(envs_of "$t"); do envs+=("$e"); done
+env "${envs[@]}" "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
+if [ ! -f "$exe" ]; then
+  no "tv_float_nbody (float faults): does not build: $(grep -m1 -i -E 'error|panic' "$exe.log")"
+else
+  timeout 60 "$exe" > "$exe.out" 2>&1 < /dev/null
+  rc=$?
+  caught=$(tr -d '\r' < "$exe.log" | grep -c 'injected a fault into .*: caught')
+  missed=$(tr -d '\r' < "$exe.log" | grep -c 'NOT caught')
+  if [ "$rc" = 0 ] && cmp -s <(expected "$t") <(tr -d '\r' < "$exe.out") && [ "$caught" -gt 0 ] && [ "$missed" = 0 ]; then
+    ok "tv_float_nbody (float faults): expected output, $caught faults caught, none missed"
+  else
+    no "tv_float_nbody (float faults): rc $rc, $caught caught, $missed not caught"
+    tr -d '\r' < "$exe.log" | grep 'NOT caught' | head -8 | sed 's/^/      /'
+    diff <(expected "$t") <(tr -d '\r' < "$exe.out") | head -6 | sed 's/^/      /'
+  fi
+fi
+
+# 7. FC121: the passes checked since Dec 4 (tests/verify/tv_passes.fd:
+#    closuredevirt, dynspec, fielddevirt, vecsroa (soleown with it),
+#    envtrim, quietcall, version, deadf, and rules/egraph after the
+#    mid-end). With validation on, vecsroa and soleown on and the rewrite
+#    rules on pe_ir (FID_PE_RULES=1): the expected output and nothing
+#    rejected, in the mid-end report and in its "after the mid-end" line.
+#    Then once per pass, a fault injected into the function that pass
+#    changes (FID_TV_INJECT=<pass>, FID_TV_INJECT_IN=<prefix>): the
+#    expected output, at least one fault after that pass caught, none
+#    missed. A pass with no fault injected fails as "not exercised": the
+#    program no longer gives that pass anything to change.
+t=tests/verify/tv_passes.fd
+p7env=(FID_IROPT_ON=vecsroa,soleown FID_PE_RULES=1)
+exe="$OUT/tv_passes.valid.exe"
+rm -f "$exe"
+env FID_VALIDATE=1 FID_TV_LOG=1 "${p7env[@]}" "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
+if [ ! -f "$exe" ]; then
+  no "tv_passes: does not build with validation on: $(grep -m1 -i -E 'error|panic' "$exe.log")"
+else
+  timeout 60 "$exe" > "$exe.out" 2>&1 < /dev/null
+  rep=$(tr -d '\r' < "$exe.log" | grep -m1 '^tv: [0-9]* pass results checked')
+  rej=$(echo "$rep" | sed -n 's/^tv: \([0-9]*\) pass results checked, \([0-9]*\) rejected.*/\2/p')
+  late=$(tr -d '\r' < "$exe.log" | grep -m1 '^tv: after the mid-end: [0-9]* pass results checked')
+  lrej=$(echo "$late" | sed -n 's/^tv: after the mid-end: \([0-9]*\) pass results checked, \([0-9]*\) rejected.*/\2/p')
+  if ! cmp -s <(expected "$t") <(tr -d '\r' < "$exe.out"); then
+    no "tv_passes: not the expected output with validation on"
+    diff <(expected "$t") <(tr -d '\r' < "$exe.out") | head -6 | sed 's/^/      /'
+  elif [ "${rej:-1}" = 0 ] && [ "${lrej:-1}" = 0 ]; then
+    ok "tv_passes: expected output; $rep; $late"
+  else
+    no "tv_passes: report '$rep', '$late' (want both, 0 rejected)"
+    tr -d '\r' < "$exe.log" | grep 'rejected:' | head -8 | sed 's/^/      /'
+  fi
+fi
+for pp in closuredevirt:tvm_clo dynspec:tvm_dyn fielddevirt:tvm_field vecsroa:tvm_vec \
+          envtrim:tvm_quiet quietcall:tvm_q1 version:tvm_ver deadf:tvm_quiet \
+          rules:tvm_q1 egraph:tvm_; do
+  pass=${pp%%:*}; in=${pp#*:}
+  exe="$OUT/tv_passes.inj-$pass.exe"
+  rm -f "$exe"
+  env FID_VALIDATE=1 "FID_TV_INJECT=$pass" "FID_TV_INJECT_IN=$in" "${p7env[@]}" "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
+  if [ ! -f "$exe" ]; then
+    no "tv_passes ($pass fault): does not build: $(grep -m1 -i -E 'error|panic' "$exe.log")"
+    continue
+  fi
+  timeout 60 "$exe" > "$exe.out" 2>&1 < /dev/null
+  rc=$?
+  caught=$(tr -d '\r' < "$exe.log" | grep -c "injected a fault into .* after pass $pass: caught")
+  missed=$(tr -d '\r' < "$exe.log" | grep -c 'NOT caught')
+  if [ "$caught" = 0 ] && [ "$missed" = 0 ]; then
+    no "tv_passes ($pass fault): not exercised (no fault injected into $in* after $pass)"
+  elif [ "$rc" = 0 ] && cmp -s <(expected "$t") <(tr -d '\r' < "$exe.out") && [ "$caught" -gt 0 ] && [ "$missed" = 0 ]; then
+    ok "tv_passes ($pass fault in $in*): expected output, $caught caught, none missed"
+  else
+    no "tv_passes ($pass fault in $in*): rc $rc, $caught caught, $missed not caught"
+    tr -d '\r' < "$exe.log" | grep 'NOT caught' | head -8 | sed 's/^/      /'
+    diff <(expected "$t") <(tr -d '\r' < "$exe.out") | head -6 | sed 's/^/      /'
+  fi
+done
 
 # 5. the suite with validation on
 if [ "$SUITE" = 1 ]; then

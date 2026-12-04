@@ -187,12 +187,6 @@ when installed, run the same session as a script.
   `ng_dbg_scope_lines`, `ng_dbg_scope_blocks`; `nat_enc.fd`
   `nat_dbg_put_vars`). Names bound once stay variables of the whole
   function, as before.
-- **The direct path (`FID_NAT_OFF=mir`, AArch64 and RISC-V).** It writes
-  variables too (`ng_dbg_vars_direct`): an alloca at its frame data, a
-  value in the callee-saved register `ng_regalloc` gave it (a location list
-  from just after its first definition or read to the end of its last
-  read: inside the register's range, so never another value's) or else in
-  its frame slot.
 - **The function cache (`FID_FNCACHE`).** A function served from the cache
   keeps the variables and scopes of the build that compiled it (its entry
   holds them, CS6/SP20), so a cached build has the same debug sections.

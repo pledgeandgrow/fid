@@ -1,0 +1,137 @@
+// Tour 2: an HTTP service and its test client, in one program.
+//
+// The service keeps a list of notes in memory:
+//     GET  /hello        a greeting
+//     GET  /notes        every note, as a JSON array
+//     POST /notes        adds the request body as a note (201 Created)
+//     anything else      404 Not Found
+//
+// main() opens a socket on 127.0.0.1, serves it from tasks, then runs a
+// client against it in the same process and prints what comes back. Tasks
+// share one thread: while the client waits for an answer, the server's
+// tasks run (http_listen_tasks starts them). So the program needs no
+// second terminal and stops by itself.
+// (`fid run` has no sockets: there the same requests reach the same
+// handler through module world's test network, and print the same.)
+//
+//     fid run examples/tour/02_http.fd
+//     fid emit examples/tour/02_http.fd -o notes.exe
+//
+// To keep the service running for curl instead, see examples/http_server.fd
+// (`http_serve(8080, route)` serves until Ctrl-C).
+//
+// What it shows: the http server and http_client modules, a handler
+// function passed as a value, async fn / await, a global, JSON text.
+//
+// Expected output:
+// GET /hello -> 200 Hello from Fides!
+// GET /notes -> 200 []
+// POST /notes -> 201 saved note 1
+// POST /notes -> 201 saved note 2
+// GET /notes -> 200 ["buy milk","write the tour"]
+// GET /missing -> 404 Not Found
+// DELETE /notes -> 405 Method Not Allowed
+// client done: 7 requests
+
+use args;          // args_get
+use http;          // HttpRequest, build_response, http_listen_tasks
+use http_client;   // http_get, http_post, http_request, HttpResponse
+use json;          // json_string: a str quoted and escaped as JSON
+use tcp_local;     // tcp_listen_local, tcp_local_port
+use world;         // world_fake_network, for `fid run`
+
+// The service's state: the notes posted so far. A global lives as long
+// as the program.
+var g_notes: Vec<str> = Vec::new();
+
+// The notes as a JSON array of strings.
+fn notes_json() -> str {
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < g_notes.len() {
+        if i > 0 {
+            out = out + ",";
+        }
+        out = out + json_string(g_notes.get(i));
+        i = i + 1;
+    }
+    return out + "]";
+}
+
+// The handler: one request in, the whole response text out. The server
+// calls it for every request it reads (build_response adds the status
+// line, Content-Type and Content-Length).
+fn route(req: HttpRequest) -> str {
+    if req.path == "/hello" {
+        return build_response(200, "text/plain", "Hello from Fides!");
+    }
+    if req.path == "/notes" {
+        if req.method == "GET" {
+            return build_response(200, "application/json", notes_json());
+        }
+        if req.method == "POST" {
+            g_notes.push(req.body);
+            return build_response(201, "text/plain", "saved note " + int_to_str(g_notes.len()));
+        }
+        return build_response(405, "text/plain", "Method Not Allowed");
+    }
+    return build_response(404, "text/plain", "Not Found");
+}
+
+// `fid run` (the interpreter) cannot open a socket. There the client's
+// requests go to `route` directly through the test network of module
+// `world`: the same request text, the same handler, no socket.
+fn fake_server(_host: str, _port: i64, raw: str) -> str {
+    val split: i64 = str_find(raw, "\r\n\r\n");
+    var req: HttpRequest = http_parse_head(str_slice(raw, 0, split + 2));
+    req.body = str_slice(raw, split + 4, str_len(raw));
+    return route(req);
+}
+
+// True under `fid run`, whose argument 0 is the .fd file itself.
+fn interpreted() -> bool {
+    return str_ends_with(args_get(0), ".fd");
+}
+
+// Prints one exchange: what was asked and what came back.
+fn show(what: str, r: HttpResponse) {
+    println(what + " -> " + int_to_str(r.status) + " " + r.body);
+}
+
+// The test client. An `async fn` runs as a task; `await` in main waits
+// for it to finish. Each http_* call connects, sends, and reads the
+// answer; while it waits, the server's tasks answer.
+async fn client(port: i64) -> Future<i64> {
+    val host: str = "127.0.0.1";
+    show("GET /hello", http_get(host, port, "/hello"));
+    show("GET /notes", http_get(host, port, "/notes"));
+    show("POST /notes", http_post(host, port, "/notes", "text/plain", "buy milk"));
+    show("POST /notes", http_post(host, port, "/notes", "text/plain", "write the tour"));
+    show("GET /notes", http_get(host, port, "/notes"));
+    show("GET /missing", http_get(host, port, "/missing"));
+    show("DELETE /notes", http_request("DELETE", host, port, "/notes", "", ""));
+    return 7;
+}
+
+fn main() -> i64 {
+    if interpreted() {
+        world_fake_network(fake_server);
+        val n: i64 = await client(80);
+        println("client done: " + int_to_str(n) + " requests");
+        return 0;
+    }
+    // A socket on 127.0.0.1 only. Port 0 asks the system for a free port,
+    // so two copies of the program never collide; tcp_local_port reads
+    // back which one it gave.
+    val fd: i64 = tcp_listen_local(0);
+    if fd < 0 {
+        println("cannot open a port on 127.0.0.1");
+        return 1;
+    }
+    // Serve the socket from tasks and return at once: the accept loop and
+    // each connection are tasks that run whenever the client waits.
+    http_listen_tasks(fd, route);
+    val sent: i64 = await client(tcp_local_port(fd));
+    println("client done: " + int_to_str(sent) + " requests");
+    return 0;
+}

@@ -1,0 +1,442 @@
+// qmatmul: quantized dot products and matmul (aiml-roadmap AI23), with
+// the semantics of ggml's reference C code:
+//
+//   quantize_row_q8_0_ref, quantize_row_q4_0_ref       (ggml-quants.c)
+//   ggml_vec_dot_q8_0_q8_0_generic, ggml_vec_dot_q4_0_q8_0_generic
+//                                                     (ggml-cpu/quants.c)
+//
+// Blocks are kept as their bytes, in the layout of a GGUF file (gguf.fd
+// reads the same bytes), one byte per Vec<i64> element, 0..255:
+//
+//   Q8_0  34 bytes: f16 scale d (little endian), 32 x int8 q;  x = d * q
+//   Q4_0  18 bytes: f16 scale d, 16 bytes; byte j holds element j in its
+//         low nibble and element j + 16 in its high nibble, each q + 8;
+//         x = d * (nibble - 8). Nibbles are unpacked as they are read.
+//
+// Integer parts are exact: each 32-element block is summed in an integer
+// (an i32 in ggml: |sum| <= 32 * 128 * 128 = 2^19). The float parts are
+// done in f32 as the C code does them, each operation rounded to f32
+// (`as f32`, nearest even, reference.md "Numeric casts"); values are
+// carried in f64 that hold f32 values:
+//
+//   q8_0 . q8_0   sumf = sumf + sumi * (dx * dy)
+//   q4_0 . q8_0   sumf = sumf + sumi * dx * dy       ((sumi * dx) * dy)
+//
+// Quantization of activations to Q8_0 follows quantize_row_q8_0_ref:
+// d = amax / 127 (f32), id = 1 / d, q = roundf(x * id) (half away from
+// zero), d stored as f16 (nearest even). Not ggml's AVX/NEON
+// quantize_row_q8_0, which rounds to nearest even and scales by 127 / amax,
+// nor its SIMD dot products (another summation order, FMA): those can
+// differ from these values in the last bits.
+//
+// A matmul is ggml's mul_mat with quantized weights (src0, M rows of K)
+// and activations quantized to Q8_0 (src1, N rows of K): out[n * M + m]
+// is the dot product of weight row m and activation row n.
+//
+// The seam for SIMD: the whole inner loop is qm_block_dot_q8_q8 /
+// qm_block_dot_q4_q8 (32 quants in, one integer out); everything around it
+// (scales, the f32 combine, the row/column loops) stays as written. A
+// vector kernel replaces those two functions: on x86 `vpsignb` (|a|, the
+// sign moved to b), `vpmaddubsw` (u8 x i8 pairs into i16), `vpmaddwd` with
+// ones (into i32), a horizontal add; for q4, `vpand`/`vpsrlw` by 4 and
+// `vpsubb` 8 to unpack the nibbles in registers; on AArch64 `sdot` (the
+// dot-product extension) over 16-byte lanes, `ushr`/`and` for nibbles.
+// What the compiler does not have yet for that: a byte-packed buffer the
+// kernel can address (today one byte per i64 element), integer vector
+// types or intrinsics for 8/16-bit lanes (stdlib/simd.fd has f64/f32 and
+// i64 lanes only), encodings of those instructions in nat_enc.fd /
+// pe_ir_enc.fd, and dispatch on the CPU's features (AVX2 / AVX-VNNI
+// `vpdpbusd`, FEAT_DotProd).
+//
+// Usage:
+//   use qmatmul;
+//   val w: QmMat = qm_quantize(QM_Q4_0, m, k, &weights);   // f32 values
+//   val y: Vec<f64> = qm_matmul_f32(&w, &acts, n);          // n x m, f32
+module qmatmul;
+use vec;
+use safetensors;
+
+/// ggml's type ids (gguf.fd GGML_Q4_0, GGML_Q8_0).
+pub const QM_Q4_0: i64 = 2;
+pub const QM_Q8_0: i64 = 8;
+/// Elements in a block (QK8_0 = QK4_0 = 32).
+pub const QM_QK: i64 = 32;
+/// Bytes in a block.
+pub const QM_Q8_0_BYTES: i64 = 34;
+pub const QM_Q4_0_BYTES: i64 = 18;
+
+// ─── f32 and f16 ────────────────────────────────────────────────────────
+
+// x rounded to f32 (nearest even), back in an f64.
+fn qm_r32(x: f64) -> f64 {
+    return (x as f32) as f64;
+}
+
+// An f16 bit pattern as its value (exact).
+fn qm_f16_value(h: i64) -> f64 {
+    return p_f64_from_bits(st_f32_to_f64_bits(st_f16_to_f32_bits(h), false));
+}
+
+// An f32 value (held in an f64) as f16 bits, nearest even
+// (GGML_FP32_TO_FP16).
+fn qm_f16_bits(x: f64) -> i64 {
+    return st_f32_to_f16_bits(st_f64_to_f32_bits(p_f64_to_bits(x)));
+}
+
+fn qm_fabs(x: f64) -> f64 {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+// C's roundf of an f32 value: half away from zero. |x| + 0.5 is exact in
+// f64, so truncating it is the floor.
+fn qm_roundf(x: f64) -> i64 {
+    val a: i64 = (qm_fabs(x) + 0.5) as i64;
+    if x < 0.0 {
+        return 0 - a;
+    }
+    return a;
+}
+
+// A byte read as int8.
+fn qm_i8(b: i64) -> i64 {
+    if b >= 128 {
+        return b - 256;
+    }
+    return b;
+}
+
+// The f16 scale of the block at byte o.
+fn qm_scale_at(b: &Vec<i64>, o: i64) -> f64 {
+    return qm_f16_value(b.get(o) | (b.get(o + 1) << 8));
+}
+
+fn qm_put_f16(out: &mut Vec<i64>, o: i64, h: i64) {
+    out.set(o, h & 255);
+    out.set(o + 1, (h >> 8) & 255);
+}
+
+// ─── Sizes ──────────────────────────────────────────────────────────────
+
+/// Bytes in one block of `kind` (QM_Q8_0 or QM_Q4_0).
+pub fn qm_block_bytes(kind: i64) -> i64 {
+    if kind == QM_Q8_0 {
+        return QM_Q8_0_BYTES;
+    }
+    if kind == QM_Q4_0 {
+        return QM_Q4_0_BYTES;
+    }
+    panic("qmatmul: unsupported block type " + int_to_str(kind) + " (Q8_0 = 8, Q4_0 = 2)");
+    return 0;
+}
+
+/// Bytes in a row of k elements (k a multiple of 32).
+pub fn qm_row_bytes(kind: i64, k: i64) -> i64 {
+    if k % QM_QK != 0 {
+        panic("qmatmul: a row of " + int_to_str(k) + " elements is not whole blocks of 32");
+    }
+    return (k / QM_QK) * qm_block_bytes(kind);
+}
+
+// ─── Quantization (the reference quantizers) ────────────────────────────
+
+/// Quantize x[xo .. xo + k] (f32 values) to Q8_0 bytes at out[oo ..], as
+/// quantize_row_q8_0_ref does.
+pub fn qm_quantize_row_q8_0_into(x: &Vec<f64>, xo: i64, k: i64, out: &mut Vec<i64>, oo: i64) {
+    val nb: i64 = qm_row_bytes(QM_Q8_0, k) / QM_Q8_0_BYTES;
+    var i: i64 = 0;
+    while i < nb {
+        val base: i64 = xo + i * QM_QK;
+        var amax: f64 = 0.0;
+        var j: i64 = 0;
+        while j < QM_QK {
+            val v: f64 = qm_fabs(x.get(base + j));
+            if v > amax {
+                amax = v;
+            }
+            j = j + 1;
+        }
+        val d: f64 = qm_r32(amax / 127.0);
+        var id: f64 = 0.0;
+        if d != 0.0 {
+            id = qm_r32(1.0 / d);
+        }
+        val o: i64 = oo + i * QM_Q8_0_BYTES;
+        qm_put_f16(out, o, qm_f16_bits(d));
+        j = 0;
+        while j < QM_QK {
+            val q: i64 = qm_roundf(qm_r32(x.get(base + j) * id));
+            out.set(o + 2 + j, q & 255);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+/// A row of f32 values as Q8_0 bytes.
+///
+/// Example:
+///   var x: Vec<f64> = Vec::filled(32, 0.0);
+///   x.set(0, 127.0);
+///   x.set(1, -2.5);
+///   val q: Vec<i64> = qm_quantize_row_q8_0(&x);
+///   assert_eq(q.len(), 34);
+///   assert_eq(q.get(1), 60);
+///   assert_eq(q.get(2), 127);
+///   assert_eq(q.get(3), 253);
+pub fn qm_quantize_row_q8_0(x: &Vec<f64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::filled(qm_row_bytes(QM_Q8_0, x.len()), 0);
+    qm_quantize_row_q8_0_into(x, 0, x.len(), &mut out, 0);
+    return out;
+}
+
+/// Quantize x[xo .. xo + k] (f32 values) to Q4_0 bytes at out[oo ..], as
+/// quantize_row_q4_0_ref does: d = max / -8 where max is the first value
+/// of largest magnitude, q = min(15, trunc(x * id + 8.5)).
+pub fn qm_quantize_row_q4_0_into(x: &Vec<f64>, xo: i64, k: i64, out: &mut Vec<i64>, oo: i64) {
+    val nb: i64 = qm_row_bytes(QM_Q4_0, k) / QM_Q4_0_BYTES;
+    val half: i64 = QM_QK / 2;
+    var i: i64 = 0;
+    while i < nb {
+        val base: i64 = xo + i * QM_QK;
+        var amax: f64 = 0.0;
+        var mx: f64 = 0.0;
+        var j: i64 = 0;
+        while j < QM_QK {
+            val v: f64 = x.get(base + j);
+            if amax < qm_fabs(v) {
+                amax = qm_fabs(v);
+                mx = v;
+            }
+            j = j + 1;
+        }
+        val d: f64 = qm_r32(mx / -8.0);
+        var id: f64 = 0.0;
+        if d != 0.0 {
+            id = qm_r32(1.0 / d);
+        }
+        val o: i64 = oo + i * QM_Q4_0_BYTES;
+        qm_put_f16(out, o, qm_f16_bits(d));
+        j = 0;
+        while j < half {
+            val x0: f64 = qm_r32(x.get(base + j) * id);
+            val x1: f64 = qm_r32(x.get(base + half + j) * id);
+            var q0: i64 = qm_r32(x0 + 8.5) as i64;
+            var q1: i64 = qm_r32(x1 + 8.5) as i64;
+            if q0 > 15 {
+                q0 = 15;
+            }
+            if q1 > 15 {
+                q1 = 15;
+            }
+            out.set(o + 2 + j, q0 | (q1 << 4));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+/// A row of f32 values as Q4_0 bytes.
+pub fn qm_quantize_row_q4_0(x: &Vec<f64>) -> Vec<i64> {
+    var out: Vec<i64> = Vec::filled(qm_row_bytes(QM_Q4_0, x.len()), 0);
+    qm_quantize_row_q4_0_into(x, 0, x.len(), &mut out, 0);
+    return out;
+}
+
+// ─── The integer kernels (the SIMD seam) ────────────────────────────────
+
+/// The integer dot product of 32 int8 quants at a[ao ..] and b[bo ..]
+/// (the quants, past the scale).
+pub fn qm_block_dot_q8_q8(a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64) -> i64 {
+    var s: i64 = 0;
+    var j: i64 = 0;
+    while j < QM_QK {
+        s = s + qm_i8(a.get(ao + j)) * qm_i8(b.get(bo + j));
+        j = j + 1;
+    }
+    return s;
+}
+
+/// The integer dot product of 16 bytes of Q4_0 nibbles at a[ao ..] with
+/// 32 int8 quants at b[bo ..]: low nibbles meet b[0 .. 16], high nibbles
+/// b[16 .. 32], each nibble minus 8.
+pub fn qm_block_dot_q4_q8(a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64) -> i64 {
+    var s0: i64 = 0;
+    var s1: i64 = 0;
+    var j: i64 = 0;
+    while j < 16 {
+        val byte: i64 = a.get(ao + j);
+        s0 = s0 + ((byte & 15) - 8) * qm_i8(b.get(bo + j));
+        s1 = s1 + ((byte >> 4) - 8) * qm_i8(b.get(bo + j + 16));
+        j = j + 1;
+    }
+    return s0 + s1;
+}
+
+// The integer sum of block ib of a row of `kind` at a[ao ..] with the
+// Q8_0 block ib of b[bo ..].
+fn qm_block_sum(kind: i64, a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64, ib: i64) -> i64 {
+    val pb: i64 = bo + ib * QM_Q8_0_BYTES + 2;
+    if kind == QM_Q4_0 {
+        return qm_block_dot_q4_q8(a, ao + ib * QM_Q4_0_BYTES + 2, b, pb);
+    }
+    return qm_block_dot_q8_q8(a, ao + ib * QM_Q8_0_BYTES + 2, b, pb);
+}
+
+/// The integer sum of each of nb blocks (what ggml keeps in `sumi`).
+pub fn qm_block_sums(kind: i64, a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64, nb: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    var ib: i64 = 0;
+    while ib < nb {
+        out.push(qm_block_sum(kind, a, ao, b, bo, ib));
+        ib = ib + 1;
+    }
+    return out;
+}
+
+// ─── Dot products ───────────────────────────────────────────────────────
+
+// sumf after adding one block's integer sum with scales dx (of a) and dy
+// (of b), in f32 the way the reference orders it.
+fn qm_combine(kind: i64, sumf: f64, sumi: i64, dx: f64, dy: f64) -> f64 {
+    if kind == QM_Q4_0 {
+        return qm_r32(sumf + qm_r32(qm_r32((sumi as f64) * dx) * dy));
+    }
+    return qm_r32(sumf + qm_r32((sumi as f64) * qm_r32(dx * dy)));
+}
+
+// The dot product of nb blocks, the scales given (sa[sao + ib], sb[sbo +
+// ib]: what a matmul decodes once per row).
+fn qm_dot_scaled(kind: i64, a: &Vec<i64>, ao: i64, sa: &Vec<f64>, sao: i64, b: &Vec<i64>, bo: i64, sb: &Vec<f64>, sbo: i64, nb: i64) -> f64 {
+    var sumf: f64 = 0.0;
+    var ib: i64 = 0;
+    while ib < nb {
+        val sumi: i64 = qm_block_sum(kind, a, ao, b, bo, ib);
+        sumf = qm_combine(kind, sumf, sumi, sa.get(sao + ib), sb.get(sbo + ib));
+        ib = ib + 1;
+    }
+    return sumf;
+}
+
+// The scales of nb blocks of `kind` at b[o ..], appended to out.
+fn qm_scales_into(kind: i64, b: &Vec<i64>, o: i64, nb: i64, out: &mut Vec<f64>) {
+    val bb: i64 = qm_block_bytes(kind);
+    var ib: i64 = 0;
+    while ib < nb {
+        out.push(qm_scale_at(b, o + ib * bb));
+        ib = ib + 1;
+    }
+}
+
+fn qm_vec_dot(kind: i64, a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64, nb: i64) -> f64 {
+    var sa: Vec<f64> = Vec::new();
+    qm_scales_into(kind, a, ao, nb, &mut sa);
+    var sb: Vec<f64> = Vec::new();
+    qm_scales_into(QM_Q8_0, b, bo, nb, &mut sb);
+    return qm_dot_scaled(kind, a, ao, &sa, 0, b, bo, &sb, 0, nb);
+}
+
+/// ggml_vec_dot_q8_0_q8_0: nb Q8_0 blocks at a[ao ..] and b[bo ..]; the
+/// f32 result.
+///
+/// Example:
+///   var x: Vec<f64> = Vec::filled(32, 127.0);
+///   val q: Vec<i64> = qm_quantize_row_q8_0(&x);
+///   assert(qm_vec_dot_q8_0_q8_0(&q, 0, &q, 0, 1) == 516128.0);
+pub fn qm_vec_dot_q8_0_q8_0(a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64, nb: i64) -> f64 {
+    return qm_vec_dot(QM_Q8_0, a, ao, b, bo, nb);
+}
+
+/// ggml_vec_dot_q4_0_q8_0: nb Q4_0 blocks at a[ao ..] (weights) with nb
+/// Q8_0 blocks at b[bo ..] (activations); the f32 result.
+pub fn qm_vec_dot_q4_0_q8_0(a: &Vec<i64>, ao: i64, b: &Vec<i64>, bo: i64, nb: i64) -> f64 {
+    return qm_vec_dot(QM_Q4_0, a, ao, b, bo, nb);
+}
+
+// ─── Matrices and matmul ────────────────────────────────────────────────
+
+/// A quantized matrix: `rows` rows of `cols` elements (a multiple of 32),
+/// each row its blocks' bytes, rows one after another (a GGUF tensor of
+/// type Q8_0 or Q4_0 with ne[0] = cols has exactly these bytes).
+pub struct QmMat {
+    pub kind: i64,
+    pub rows: i64,
+    pub cols: i64,
+    pub bytes: Vec<i64>,
+}
+
+/// A matrix from bytes already in the block layout (a GGUF tensor's data).
+pub fn qm_mat(kind: i64, rows: i64, cols: i64, bytes: Vec<i64>) -> QmMat {
+    if bytes.len() != rows * qm_row_bytes(kind, cols) {
+        panic("qmatmul: " + int_to_str(bytes.len()) + " bytes for " + int_to_str(rows) + " rows of " + int_to_str(cols));
+    }
+    return QmMat {
+        kind: kind, rows: rows, cols: cols, bytes: bytes
+    };
+}
+
+/// rows x cols f32 values (row-major) quantized row by row to `kind`.
+pub fn qm_quantize(kind: i64, rows: i64, cols: i64, x: &Vec<f64>) -> QmMat {
+    if x.len() != rows * cols {
+        panic("qmatmul: " + int_to_str(x.len()) + " values for " + int_to_str(rows) + " x " + int_to_str(cols));
+    }
+    val rb: i64 = qm_row_bytes(kind, cols);
+    var out: Vec<i64> = Vec::filled(rows * rb, 0);
+    var r: i64 = 0;
+    while r < rows {
+        if kind == QM_Q4_0 {
+            qm_quantize_row_q4_0_into(x, r * cols, cols, &mut out, r * rb);
+        } else {
+            qm_quantize_row_q8_0_into(x, r * cols, cols, &mut out, r * rb);
+        }
+        r = r + 1;
+    }
+    return QmMat {
+        kind: kind, rows: rows, cols: cols, bytes: out
+    };
+}
+
+/// The f32 scale of every block of m, row by row.
+pub fn qm_scales(m: &QmMat) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    qm_scales_into(m.kind, &m.bytes, 0, m.rows * (m.cols / QM_QK), &mut out);
+    return out;
+}
+
+/// w (Q8_0 or Q4_0, M x K) times x (Q8_0, N x K): out[n * M + m] is
+/// vec_dot(w row m, x row n) in f32, as ggml's mul_mat computes it. The
+/// scales are decoded once; the inner loop is the integer kernel.
+pub fn qm_matmul(w: &QmMat, x: &QmMat) -> Vec<f64> {
+    if x.kind != QM_Q8_0 {
+        panic("qmatmul: activations must be Q8_0");
+    }
+    if w.cols != x.cols {
+        panic("qmatmul: " + int_to_str(w.cols) + " columns of weights, " + int_to_str(x.cols) + " of activations");
+    }
+    val nb: i64 = w.cols / QM_QK;
+    val wrb: i64 = qm_row_bytes(w.kind, w.cols);
+    val xrb: i64 = qm_row_bytes(QM_Q8_0, x.cols);
+    val sw: Vec<f64> = qm_scales(w);
+    val sx: Vec<f64> = qm_scales(x);
+    var out: Vec<f64> = Vec::filled(x.rows * w.rows, 0.0);
+    var n: i64 = 0;
+    while n < x.rows {
+        var m: i64 = 0;
+        while m < w.rows {
+            val v: f64 = qm_dot_scaled(w.kind, &w.bytes, m * wrb, &sw, m * nb, &x.bytes, n * xrb, &sx, n * nb, nb);
+            out.set(n * w.rows + m, v);
+            m = m + 1;
+        }
+        n = n + 1;
+    }
+    return out;
+}
+
+/// w times n rows of f32 activations (row-major, n x w.cols), quantized to
+/// Q8_0 first as ggml quantizes src1: out is n x w.rows, f32 values.
+pub fn qm_matmul_f32(w: &QmMat, x: &Vec<f64>, n: i64) -> Vec<f64> {
+    val xq: QmMat = qm_quantize(QM_Q8_0, n, w.cols, x);
+    return qm_matmul(w, &xq);
+}

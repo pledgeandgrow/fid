@@ -1,0 +1,711 @@
+// tools/onnx2fd.fd — ONNX to Fides source (aiml-roadmap AI30), and what a
+// `fid onnx2fd` command would run.
+//
+//   fid run tools/onnx2fd.fd MODEL.onnx OUT.fd [OUT.safetensors] [--name NAME] [--lib]
+//   fid run tools/onnx2fd.fd --ref MODEL.onnx
+//
+// The first form reads MODEL.onnx with stdlib/onnx.fd and writes
+//   OUT.fd           the model as Fides source: a struct of its weights
+//                    (NAMEWeights, loaded by name_weights_load(path) or
+//                    NAMEWeights_new() from the path given here) and a
+//                    `model NAME { w: NAMEWeights, fn forward(...) }` whose
+//                    forward is the graph as straight-line code, one group
+//                    of statements per node, each running the node with
+//                    the kernels of stdlib/onnx_run.fd (stdlib/onnx_gen.fd
+//                    og_apply); then, unless --lib, a `main` that runs the
+//                    model on deterministic inputs and prints its outputs
+//   OUT.safetensors  the initializers and the Constant nodes' tensors, F64
+//                    (exact for f32 weights and int64 shape constants);
+//                    default: OUT.fd with .safetensors in place of .fd
+// The operator set is onnx_run's; a node outside it (or in another domain,
+// or with an attribute kind onnx_run does not read) is refused with its
+// operator and node named, and nothing is written.
+//
+// --ref prints what onnx_run computes for MODEL.onnx on the same
+// deterministic inputs, in the generated main's format, so the two can be
+// compared byte for byte (tests/tooling/onnx2fd-check.sh).
+//
+// Exit status: 0 done; 1 refused or failed; 2 usage.
+
+use core;
+use args;
+use fs;
+use io;
+use onnx;
+use onnx_run;
+use onnx_gen;
+use safetensors;
+
+// ─── The operator set (stdlib/onnx_run.fd run_node) ─────────────────────
+
+fn o2f_supported(op: str) -> bool {
+    val ops: Vec<str> = str_split("Constant Identity Add Sub Mul Div Pow Greater MatMul Relu Erf Sqrt Softmax Transpose Reshape Flatten Concat Shape ReduceMean ReduceMax Gather Unsqueeze Squeeze Slice Cast Trilu Gemm LayerNormalization Conv MaxPool BatchNormalization Where Expand Pad Split", " ");
+    var i: i64 = 0;
+    while i < ops.len() {
+        if ops.get(i) == op {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// ─── Generator state ────────────────────────────────────────────────────
+
+struct O2fGen {
+    // ONNX value names known so far and the Fides expression (an &RTen)
+    // that gives each
+    names: Vec<str>,
+    refs: Vec<str>,
+    // the value names some node reads or the graph outputs
+    used: Vec<str>,
+    // the weights: ONNX names in the order of the struct's fields
+    wnames: Vec<str>,
+    wdims: Vec<str>,
+    lines: Vec<str>,
+    errs: Vec<str>,
+}
+
+fn o2f_line(g: &mut O2fGen, s: str) {
+    g.lines.push(s);
+}
+
+fn o2f_ref(g: &O2fGen, name: str) -> str {
+    var i: i64 = g.names.len() - 1;
+    while i >= 0 {
+        if g.names.get(i) == name {
+            return g.refs.get(i);
+        }
+        i = i - 1;
+    }
+    return "";
+}
+
+fn o2f_is_used(g: &O2fGen, name: str) -> bool {
+    var i: i64 = 0;
+    while i < g.used.len() {
+        if g.used.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn o2f_is_init(m: &OnnxModel, gr: &OnnxGraph, name: str) -> bool {
+    var i: i64 = 0;
+    while i < gr.initializers.len() {
+        if m.tensors.get(gr.initializers.get(i)).name == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// A string literal of `s`: backslash, quote and line breaks escaped.
+fn o2f_lit(s: str) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    sb.append_char(34);
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c == 92 || c == 34 {
+            sb.append_char(92);
+            sb.append_char(c);
+        } else if c == 10 {
+            sb.append_str("\\n");
+        } else if c == 13 {
+            sb.append_str("\\r");
+        } else if c == 9 {
+            sb.append_str("\\t");
+        } else {
+            sb.append_char(c);
+        }
+        i = i + 1;
+    }
+    sb.append_char(34);
+    return sb.to_str();
+}
+
+// `s` with line breaks made spaces (for comments).
+fn o2f_flat(s: str) -> str {
+    return str_replace(str_replace(s, "\n", " "), "\r", " ");
+}
+
+// An i64 as a Fides expression (the one value with no literal spelled
+// out as a sum).
+fn o2f_int(v: i64) -> str {
+    if v == 0 - 9223372036854775807 - 1 {
+        return "(0 - 9223372036854775807 - 1)";
+    }
+    return int_to_str(v);
+}
+
+fn o2f_join(v: &Vec<i64>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            sb.append_str(" ");
+        }
+        sb.append_str(int_to_str(v.get(i)));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn o2f_join_names(v: &Vec<str>) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 {
+            sb.append_str(", ");
+        }
+        sb.append_str(v.get(i));
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+// The type name from a file name: letters and digits, the first letter
+// capitalised ("mnist-12" -> "Mnist12").
+fn o2f_type_name(path: str) -> str {
+    var base: str = fs_basename(path);
+    if str_ends_with(base, ".onnx") {
+        base = str_slice(base, 0, str_len(base) - 5);
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < str_len(base) {
+        var c: i64 = str_byte_at(base, i);
+        val alpha: bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        val digit: bool = c >= 48 && c <= 57;
+        if alpha || digit {
+            if sb.len() == 0 {
+                if digit {
+                    sb.append_str("M");
+                } else if c >= 97 {
+                    c = c - 32;
+                }
+            }
+            sb.append_char(c);
+        }
+        i = i + 1;
+    }
+    if sb.len() == 0 {
+        return "Model";
+    }
+    return sb.to_str();
+}
+
+// The function prefix from the type name: lower case ("Mnist12" -> "mnist12").
+fn o2f_fn_name(tname: str) -> str {
+    var sb: StringBuilder = StringBuilder::new();
+    var i: i64 = 0;
+    while i < str_len(tname) {
+        var c: i64 = str_byte_at(tname, i);
+        if c >= 65 && c <= 90 {
+            c = c + 32;
+        }
+        sb.append_char(c);
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+// The test shape of a graph input: its dims, an unknown or named one 1.
+fn o2f_input_shape(v: &OnnxValueInfo) -> Vec<i64> {
+    var sh: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < v.dims.len() {
+        var d: i64 = v.dims.get(i);
+        if d <= 0 {
+            d = 1;
+        }
+        sh.push(d);
+        i = i + 1;
+    }
+    return sh;
+}
+
+// The graph inputs that are not initializers (the forward's parameters).
+fn o2f_inputs(m: &OnnxModel, gr: &OnnxGraph) -> Vec<OnnxValueInfo> {
+    var out: Vec<OnnxValueInfo> = Vec::new();
+    var i: i64 = 0;
+    while i < gr.inputs.len() {
+        if !o2f_is_init(m, gr, gr.inputs.get(i).name) {
+            out.push(gr.inputs.get(i));
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── Checking the graph ─────────────────────────────────────────────────
+
+// Why a node cannot be converted, or "".
+fn o2f_refusal(m: &OnnxModel, n: &OnnxNode) -> str {
+    val who: str = n.op_type + " (node " + o2f_lit(n.name) + ")";
+    if n.domain != "" && n.domain != "ai.onnx" {
+        return "operator " + n.domain + "::" + who + ": domain " + n.domain + " is not supported";
+    }
+    if !o2f_supported(n.op_type) {
+        return "operator " + who + " is not supported (onnx_run's operator set)";
+    }
+    var i: i64 = 0;
+    while i < n.attrs.len() {
+        val a: OnnxAttr = n.attrs.get(i);
+        if n.op_type == "Constant" {
+            if a.name != "value" || a.atype != ONNX_ATTR_TENSOR || a.tensor < 0 {
+                return "operator " + who + ": only a Constant with a `value` tensor is supported (attribute " + a.name + ")";
+            }
+        } else if a.atype != ONNX_ATTR_INT && a.atype != ONNX_ATTR_FLOAT && a.atype != ONNX_ATTR_STRING && a.atype != ONNX_ATTR_INTS && a.atype != ONNX_ATTR_FLOATS {
+            return "operator " + who + ": attribute " + a.name + " of kind " + int_to_str(a.atype) + " is not supported";
+        }
+        i = i + 1;
+    }
+    if n.op_type == "Constant" && n.attrs.len() == 0 {
+        return "operator " + who + ": a Constant with no value";
+    }
+    return "";
+}
+
+// ─── Writing the source ─────────────────────────────────────────────────
+
+// Add a weight (an initializer or a Constant's tensor) to the file and to
+// the struct; its reference is &self.w.wK.
+fn o2f_weight(g: &mut O2fGen, w: &mut StWriter, m: &OnnxModel, ti: i64, name: str) {
+    val t: OnnxTensor = m.tensors.get(ti);
+    val vals: Vec<f64> = onnx_tensor_f64(m, ti);
+    if !st_put_f64(w, name, t.dims.clone(), vals) {
+        g.errs.push("weight " + name + ": " + w.err);
+        return;
+    }
+    val k: i64 = g.wnames.len();
+    g.wnames.push(name);
+    g.wdims.push(o2f_join(&t.dims));
+    g.names.push(name);
+    g.refs.push("&self.w.w" + int_to_str(k));
+}
+
+fn o2f_attr_line(k: i64, a: &OnnxAttr) -> str {
+    val n: str = "&mut n" + int_to_str(k) + ", " + o2f_lit(a.name) + ", ";
+    if a.atype == ONNX_ATTR_INT {
+        return "        og_ai(" + n + o2f_int(a.i) + ");";
+    }
+    if a.atype == ONNX_ATTR_FLOAT {
+        return "        og_af(" + n + o2f_int(p_f64_to_bits(a.f)) + ");  // " + float_to_str(a.f);
+    }
+    if a.atype == ONNX_ATTR_STRING {
+        return "        og_as(" + n + o2f_lit(a.s) + ");";
+    }
+    if a.atype == ONNX_ATTR_INTS {
+        return "        og_aints(" + n + o2f_lit(o2f_join(&a.ints)) + ");";
+    }
+    var bits: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < a.floats.len() {
+        bits.push(p_f64_to_bits(a.floats.get(i)));
+        i = i + 1;
+    }
+    return "        og_afloats(" + n + o2f_lit(o2f_join(&bits)) + ");";
+}
+
+// One node as statements of forward.
+fn o2f_node(g: &mut O2fGen, k: i64, n: &OnnxNode) {
+    var spec: StringBuilder = StringBuilder::new();
+    var args: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < n.inputs.len() {
+        val nm: str = n.inputs.get(i);
+        if str_len(nm) == 0 {
+            spec.append_str("0");
+        } else {
+            val r: str = o2f_ref(g, nm);
+            if str_len(r) == 0 {
+                g.errs.push("operator " + n.op_type + " (node " + o2f_lit(n.name) + "): input " + nm + " is not defined in the main graph");
+                return;
+            }
+            spec.append_str("1");
+            args.push(r);
+        }
+        i = i + 1;
+    }
+    val ks: str = int_to_str(k);
+    o2f_line(g, "        // " + o2f_flat(n.op_type + " " + n.name + ": " + o2f_join_names(&n.inputs) + " -> " + o2f_join_names(&n.outputs)));
+    o2f_line(g, "        var n" + ks + ": OnnxNode = og_node(" + o2f_lit(n.op_type) + ", " + o2f_lit(n.name) + ", " + o2f_lit(spec.to_str()) + ", " + int_to_str(n.outputs.len()) + ");");
+    i = 0;
+    while i < n.attrs.len() {
+        o2f_line(g, o2f_attr_line(k, &n.attrs.get(i)));
+        i = i + 1;
+    }
+    o2f_line(g, "        var a" + ks + ": Vec<RTen> = Vec::new();");
+    i = 0;
+    while i < args.len() {
+        o2f_line(g, "        og_push(&mut a" + ks + ", " + args.get(i) + ");");
+        i = i + 1;
+    }
+    o2f_line(g, "        val r" + ks + ": Vec<RTen> = og_apply(n" + ks + ", &a" + ks + ");");
+    i = 0;
+    while i < n.outputs.len() {
+        val on: str = n.outputs.get(i);
+        if str_len(on) > 0 && o2f_is_used(g, on) {
+            val v: str = "t" + int_to_str(g.names.len());
+            o2f_line(g, "        val " + v + ": RTen = r" + ks + ".get(" + int_to_str(i) + ");");
+            g.names.push(on);
+            g.refs.push("&" + v);
+        }
+        i = i + 1;
+    }
+}
+
+fn o2f_usage() -> i64 {
+    io_eprintln("usage: onnx2fd MODEL.onnx OUT.fd [OUT.safetensors] [--name NAME] [--lib]");
+    io_eprintln("       onnx2fd --ref MODEL.onnx");
+    return 2;
+}
+
+// The program's deterministic inputs for the graph's inputs, in order.
+fn o2f_test_inputs(ins: &Vec<OnnxValueInfo>) -> Vec<RTen> {
+    var out: Vec<RTen> = Vec::new();
+    var i: i64 = 0;
+    while i < ins.len() {
+        val sh: Vec<i64> = o2f_input_shape(&ins.get(i));
+        out.push(og_test_input(&sh, og_is_int_type(ins.get(i).elem_type), i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// --ref: onnx_run's outputs on the test inputs.
+fn o2f_ref_run(path: str) -> i64 {
+    val m: OnnxModel = onnx_load(path);
+    if !m.ok {
+        io_eprintln("onnx2fd: " + m.err);
+        return 1;
+    }
+    val gr: OnnxGraph = m.graphs.get(0);
+    val ins: Vec<OnnxValueInfo> = o2f_inputs(&m, &gr);
+    var names: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < ins.len() {
+        names.push(ins.get(i).name);
+        i = i + 1;
+    }
+    val vals: Vec<RTen> = o2f_test_inputs(&ins);
+    val r: RunResult = onnx_run(&m, &names, &vals);
+    if !r.ok {
+        io_eprintln("onnx2fd: onnx_run: " + r.err);
+        return 1;
+    }
+    i = 0;
+    while i < gr.outputs.len() {
+        val on: str = gr.outputs.get(i).name;
+        var j: i64 = r.env_names.len() - 1;
+        var found: bool = false;
+        while j >= 0 && !found {
+            if r.env_names.get(j) == on {
+                og_print(on, &r.env_vals.get(j));
+                found = true;
+            }
+            j = j - 1;
+        }
+        if !found {
+            io_eprintln("onnx2fd: onnx_run gave no output " + on);
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Convert: returns the exit status.
+fn o2f_convert(path: str, out_fd: str, out_st: str, tname: str, with_main: bool) -> i64 {
+    val m: OnnxModel = onnx_load(path);
+    if !m.ok {
+        io_eprintln("onnx2fd: " + m.err);
+        return 1;
+    }
+    val gr: OnnxGraph = m.graphs.get(0);
+    var g: O2fGen = O2fGen {
+        names: Vec::new(), refs: Vec::new(), used: Vec::new(), wnames: Vec::new(), wdims: Vec::new(), lines: Vec::new(), errs: Vec::new()
+    };
+    // refuse what onnx_run does not run, every node named
+    var i: i64 = 0;
+    while i < gr.nodes.len() {
+        val why: str = o2f_refusal(&m, &m.nodes.get(gr.nodes.get(i)));
+        if str_len(why) > 0 {
+            g.errs.push(why);
+        }
+        i = i + 1;
+    }
+    if g.errs.len() > 0 {
+        i = 0;
+        while i < g.errs.len() {
+            io_eprintln("onnx2fd: refused: " + g.errs.get(i));
+            i = i + 1;
+        }
+        return 1;
+    }
+    // the values read later: node inputs and graph outputs
+    i = 0;
+    while i < gr.nodes.len() {
+        val n: OnnxNode = m.nodes.get(gr.nodes.get(i));
+        var j: i64 = 0;
+        while j < n.inputs.len() {
+            g.used.push(n.inputs.get(j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < gr.outputs.len() {
+        g.used.push(gr.outputs.get(i).name);
+        i = i + 1;
+    }
+    // the weights: initializers, then Constant nodes' tensors
+    var w: StWriter = st_writer();
+    i = 0;
+    while i < gr.initializers.len() {
+        val ti: i64 = gr.initializers.get(i);
+        o2f_weight(&mut g, &mut w, &m, ti, m.tensors.get(ti).name);
+        i = i + 1;
+    }
+    i = 0;
+    while i < gr.nodes.len() {
+        val n: OnnxNode = m.nodes.get(gr.nodes.get(i));
+        if n.op_type == "Constant" && n.outputs.len() > 0 {
+            o2f_weight(&mut g, &mut w, &m, n.attrs.get(0).tensor, n.outputs.get(0));
+        }
+        i = i + 1;
+    }
+    // the parameters
+    val ins: Vec<OnnxValueInfo> = o2f_inputs(&m, &gr);
+    i = 0;
+    while i < ins.len() {
+        g.names.push(ins.get(i).name);
+        g.refs.push("x" + int_to_str(i));
+        i = i + 1;
+    }
+    // forward's body
+    i = 0;
+    while i < gr.nodes.len() {
+        val n: OnnxNode = m.nodes.get(gr.nodes.get(i));
+        if n.op_type != "Constant" {
+            o2f_node(&mut g, i, &n);
+        }
+        i = i + 1;
+    }
+    var outs: Vec<str> = Vec::new();
+    i = 0;
+    while i < gr.outputs.len() {
+        val r: str = o2f_ref(&g, gr.outputs.get(i).name);
+        if str_len(r) == 0 {
+            g.errs.push("graph output " + gr.outputs.get(i).name + " is not computed");
+        }
+        outs.push(r);
+        i = i + 1;
+    }
+    if g.errs.len() > 0 || !w.ok {
+        i = 0;
+        while i < g.errs.len() {
+            io_eprintln("onnx2fd: refused: " + g.errs.get(i));
+            i = i + 1;
+        }
+        return 1;
+    }
+    val src: str = o2f_source(&g, &m, &gr, &ins, &outs, path, out_st, tname, with_main);
+    if !fs_write_text(out_fd, src) {
+        io_eprintln("onnx2fd: cannot write " + out_fd);
+        return 1;
+    }
+    if !st_save(&w, out_st) {
+        io_eprintln("onnx2fd: cannot write " + out_st + " " + w.err);
+        return 1;
+    }
+    println("onnx2fd: " + path + ": " + int_to_str(gr.nodes.len()) + " nodes, " + int_to_str(g.wnames.len()) + " weights -> " + out_fd + ", " + out_st);
+    return 0;
+}
+
+// The whole source file.
+fn o2f_source(g: &O2fGen, m: &OnnxModel, gr: &OnnxGraph, ins: &Vec<OnnxValueInfo>, outs: &Vec<str>, path: str, out_st: str, tname: str, with_main: bool) -> str {
+    val fname: str = o2f_fn_name(tname);
+    val wt: str = tname + "Weights";
+    var o: Vec<str> = Vec::new();
+    o.push("// " + tname + ": generated by tools/onnx2fd.fd (aiml-roadmap AI30) from");
+    o.push("// " + o2f_flat(fs_basename(path)) + " (producer " + o2f_flat(m.producer_name) + ", opset " + int_to_str(onnx_opset(m, "")) + "): " + int_to_str(gr.nodes.len()) + " nodes, " + int_to_str(g.wnames.len()) + " weights.");
+    o.push("// The weights are " + o2f_flat(out_st) + " (F64), loaded at start.");
+    o.push("// Each node runs with the kernels of stdlib/onnx_run.fd (onnx_gen og_apply).");
+    o.push("use core;");
+    o.push("use args;");
+    o.push("use onnx;");
+    o.push("use onnx_run;");
+    o.push("use onnx_gen;");
+    o.push("");
+    o.push("/// The weights of " + tname + ", one field per initializer or Constant.");
+    o.push("pub struct " + wt + " {");
+    var i: i64 = 0;
+    while i < g.wnames.len() {
+        o.push("    pub w" + int_to_str(i) + ": RTen,  // " + o2f_flat(g.wnames.get(i)) + " [" + g.wdims.get(i) + "]");
+        i = i + 1;
+    }
+    o.push("}");
+    o.push("");
+    o.push("/// Load the weights of " + tname + " from the safetensors file at `path`.");
+    o.push("pub fn " + fname + "_weights_load(path: str) -> " + wt + " {");
+    o.push("    val f: OgWeights = og_open(path);");
+    o.push("    return " + wt + " {");
+    i = 0;
+    while i < g.wnames.len() {
+        var sep: str = ",";
+        if i == g.wnames.len() - 1 {
+            sep = "";
+        }
+        o.push("        w" + int_to_str(i) + ": og_weight(&f, " + o2f_lit(g.wnames.get(i)) + ")" + sep);
+        i = i + 1;
+    }
+    o.push("    };");
+    o.push("}");
+    o.push("");
+    o.push("/// The weights from the file written with this source (the model's");
+    o.push("/// constructor " + tname + "_new() calls it).");
+    o.push("pub fn " + wt + "_new() -> " + wt + " {");
+    o.push("    return " + fname + "_weights_load(" + o2f_lit(out_st) + ");");
+    o.push("}");
+    o.push("");
+    // forward's signature
+    var params: StringBuilder = StringBuilder::new();
+    params.append_str("self: &mut " + tname);
+    i = 0;
+    while i < ins.len() {
+        params.append_str(", x" + int_to_str(i) + ": &RTen");
+        i = i + 1;
+    }
+    o.push("model " + tname + " {");
+    o.push("    w: " + wt + ",");
+    o.push("    // inputs:");
+    i = 0;
+    while i < ins.len() {
+        o.push("    //   x" + int_to_str(i) + " = " + o2f_flat(ins.get(i).name) + " " + onnx_dims_text(&ins.get(i)));
+        i = i + 1;
+    }
+    o.push("    // outputs, in order:");
+    i = 0;
+    while i < gr.outputs.len() {
+        o.push("    //   " + o2f_flat(gr.outputs.get(i).name) + " " + onnx_dims_text(&gr.outputs.get(i)));
+        i = i + 1;
+    }
+    o.push("    fn forward(" + params.to_str() + ") -> Vec<RTen> {");
+    i = 0;
+    while i < g.lines.len() {
+        o.push(g.lines.get(i));
+        i = i + 1;
+    }
+    o.push("        var outs: Vec<RTen> = Vec::new();");
+    i = 0;
+    while i < outs.len() {
+        o.push("        og_push(&mut outs, " + outs.get(i) + ");");
+        i = i + 1;
+    }
+    o.push("        return outs;");
+    o.push("    }");
+    o.push("}");
+    o.push("");
+    o.push("/// " + tname + " with the weights of the safetensors file at `path`.");
+    o.push("pub fn " + fname + "_load(path: str) -> " + tname + " {");
+    o.push("    return " + tname + " { w: " + fname + "_weights_load(path) };");
+    o.push("}");
+    if with_main {
+        o.push("");
+        o.push("// Runs the model on onnx2fd's deterministic inputs (og_test_input) and");
+        o.push("// prints its outputs (og_print); the weights file may be given as the");
+        o.push("// first argument.");
+        o.push("fn main() -> i64 {");
+        o.push("    var path: str = " + o2f_lit(out_st) + ";");
+        o.push("    val av: Vec<str> = args_all();");
+        o.push("    if av.len() > 1 {");
+        o.push("        path = av.get(1);");
+        o.push("    }");
+        o.push("    var m: " + tname + " = " + fname + "_load(path);");
+        var call: StringBuilder = StringBuilder::new();
+        i = 0;
+        while i < ins.len() {
+            val is: str = int_to_str(i);
+            val sh: Vec<i64> = o2f_input_shape(&ins.get(i));
+            var isint: str = "false";
+            if og_is_int_type(ins.get(i).elem_type) {
+                isint = "true";
+            }
+            o.push("    val s" + is + ": Vec<i64> = og_parse_ints(" + o2f_lit(o2f_join(&sh)) + ");");
+            o.push("    val x" + is + ": RTen = og_test_input(&s" + is + ", " + isint + ", " + is + ");");
+            if i > 0 {
+                call.append_str(", ");
+            }
+            call.append_str("&x" + is);
+            i = i + 1;
+        }
+        o.push("    val outs: Vec<RTen> = m.forward(" + call.to_str() + ");");
+        i = 0;
+        while i < gr.outputs.len() {
+            o.push("    og_print(" + o2f_lit(gr.outputs.get(i).name) + ", &outs.get(" + int_to_str(i) + "));");
+            i = i + 1;
+        }
+        o.push("    return 0;");
+        o.push("}");
+    }
+    var sb: StringBuilder = StringBuilder::new();
+    i = 0;
+    while i < o.len() {
+        sb.append_str(o.get(i));
+        sb.append_str("\n");
+        i = i + 1;
+    }
+    return sb.to_str();
+}
+
+fn main() -> i64 {
+    val av: Vec<str> = args_all();
+    if av.len() < 2 {
+        return o2f_usage();
+    }
+    if av.get(1) == "--ref" {
+        if av.len() < 3 {
+            return o2f_usage();
+        }
+        return o2f_ref_run(av.get(2));
+    }
+    var pos: Vec<str> = Vec::new();
+    var tname: str = "";
+    var with_main: bool = true;
+    var i: i64 = 1;
+    while i < av.len() {
+        val a: str = av.get(i);
+        if a == "--lib" {
+            with_main = false;
+        } else if a == "--name" && i + 1 < av.len() {
+            tname = av.get(i + 1);
+            i = i + 1;
+        } else {
+            pos.push(a);
+        }
+        i = i + 1;
+    }
+    if pos.len() < 2 {
+        return o2f_usage();
+    }
+    val model: str = pos.get(0);
+    val out_fd: str = pos.get(1);
+    var out_st: str = "";
+    if pos.len() > 2 {
+        out_st = pos.get(2);
+    } else if str_ends_with(out_fd, ".fd") {
+        out_st = str_slice(out_fd, 0, str_len(out_fd) - 3) + ".safetensors";
+    } else {
+        out_st = out_fd + ".safetensors";
+    }
+    if str_len(tname) == 0 {
+        tname = o2f_type_name(model);
+    }
+    return o2f_convert(model, out_fd, out_st, tname, with_main);
+}

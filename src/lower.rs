@@ -5102,6 +5102,25 @@ impl Lowerer {
                         });
                     }
                 }
+                // Check if this is Vec::filled(n, x). The bootstrap runtime
+                // stores elements in word slots, so pass type code 0 and no
+                // ownership type id. This is enough for the integer/bool and
+                // pointer values the bootstrap compiler itself uses.
+                if let Expr::Ident(name) = receiver.as_ref() {
+                    if name == "Vec" && method == "filled" {
+                        let elem_ty = self.infer_vec_elem_type();
+                        let len_v = self.lower_expr(&args[0]);
+                        let x_v = self.lower_expr(&args[1]);
+                        let dummy_env = self.emit_inst(Inst::ConstInt { value: 0, ty: IrType::I64 });
+                        let zero = self.emit_inst(Inst::ConstInt { value: 0, ty: IrType::I64 });
+                        return self.emit_inst(Inst::Call {
+                            func: "Vec_filled_typed".to_string(),
+                            args: vec![dummy_env, len_v, x_v, zero, zero],
+                            ret_ty: IrType::Generic("Vec".to_string(), vec![elem_ty]),
+                            effects: EffectSet::new(),
+                        });
+                    }
+                }
                 // Check if this is HashMap::new() — Phase 10B: calls Fides implementation
                 if let Expr::Ident(name) = receiver.as_ref() {
                     if name == "HashMap" && method == "new" {

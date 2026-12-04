@@ -7,7 +7,21 @@
 json        = []                 # pure code: nothing
 http_client = ["net"]
 tool        = ["fs", "process"]  # "*" grants everything
+db          = ["ffi:sqlite3_*"]  # ffi by symbol: only the sqlite3 externs
 ```
+
+`ffi` entries name the extern symbols they grant: `"ffi"` allows every
+extern the pact declares, `"ffi:sqlite3_open"` one symbol, and a trailing
+`*` any suffix (`"ffi:sqlite3_*"` the whole sqlite3 surface). A use the
+checker cannot tie to a symbol (a dynamic-load builtin, an extern the text
+scan cannot name) is covered by the blanket `"ffi"` only: a pattern is a
+promise about named symbols.
+
+The extern surface a pact links is part of the build log, one line per
+pact with its symbols sorted (`[ffi] pact 'db' externs: deflateInit
+sqlite3_close sqlite3_open`), granted or not: a dependency version bump
+that grows the surface shows in CI instead of passing silently under the
+grant.
 
 Once the section is there, a pact it does not list is granted nothing.
 `ark install`, `ark build`, `ark test`, `ark audit` and `ark update` check
@@ -39,7 +53,7 @@ What a pact uses is taken from the checked program, not from its text
 |---|---|
 | net, fs, process, env, ffi | the calls of the pact's functions, followed through the stdlib and core down to the runtime builtins (`cd1_builtin_cap`: `p_socket_*`, `p_tcp_*`, `p_file_*`, `p_dir_*`, `p_system`, `p_getenv`, `p_dl_*`, ...). Methods are followed by name when the type checker inferred IO or Net for them. The walk stops at another pact's functions: each pact answers for its own. |
 | net | also when the type checker inferred the Net effect for a pact function (calls through function values and methods the walk does not resolve) |
-| ffi | an `extern` declaration in the pact |
+| ffi:<symbol> | an `extern` declaration in the pact (the symbol is the C name; blanket `ffi` when it cannot be named) |
 | io, crypto, ... | what the pact's imports ask for: `use core with { IO }` |
 | unsafe | `unsafe {` in the pact's files |
 

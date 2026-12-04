@@ -186,7 +186,7 @@ node scripts/wasm-run.mjs out.wasm
 NATIVE=1 FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh x86_64-windows
 # Checks of the own backend (docs/roadmap/llvm-roadmap.md): FID_VERIFY=1 runs
 # the IR verifier and the register-allocation checker; FID_NAT_OFF=<passes>
-# turns native passes off (nat_ir: mir, promote, ipra, fold, hint, coalesce,
+# turns native passes off (nat_ir: promote, ipra, cloclobber, fold, hint, coalesce,
 # remat (a spilled rematerialized value has no slot), rematmov (moves
 # between coalesced vregs do not count as definitions), weights,
 # segscan (RA2: the scan over hulls), uselive (RA2: liveness to a block
@@ -361,7 +361,7 @@ FID=release/fid.exe JOBS=4 bash scripts/cross-test.sh aarch64-linux
 > and SP9 are green after their defects were fixed; those goals stay
 > partly done for what their entries name. Each of the 19 partly-done
 > goals whose code sits in files another session edits says in its entry
-> what is exactly left (docs/roadmap/goal-workflow.md, section A, has the
+> what is exactly left (docs/notes/goal-workflow.md, section A, has the
 > queue).
 > Nov 27: v0.8.5-unstable is being prepared from be36317 ("0.8.5
 > unstable"). Its fid.exe is a ONE-STAGE build from a self-hosted stage 0,
@@ -499,13 +499,17 @@ RUST BOOTSTRAP (reference + test harness):
 WINDOWS INSTALLER (fides.nsi's default VERSION is 0.8.0):
   installer/:     NSIS script + build helper (5 tracked files; the built
                   Fid-Setup-*.exe beside them are not tracked)
-  CI:            .github/workflows/: 14 workflows — ci.yml, tier1.yml and
+  CI:            .github/workflows/: 20 workflows — ci.yml, tier1.yml and
                  tier2.yml (scripts/tier1.sh/tier2.sh lanes on Windows,
                  Linux, Linux-ARM, macOS), suite-all.yml,
                  macos-native.yml, release.yml, bench.yml, bare-metal.yml,
                  editors.yml, pages.yml, verify-nightly.yml,
                  verify-weekly.yml, cross.yml (Nov 25), stage0-native.yml
-                 (Nov 27: the native stage 0 seed)
+                 (Nov 27: the native stage 0 seed); since then android,
+                 freebsd-vm, size, wasm-runtimes, windows-arm and (Dec 4)
+                 clean-clone.yml (CN9: a fresh checkout, RELEASE=1
+                 bootstrap.sh on three OSes). verify-nightly.yml's `gates`
+                 job runs scripts/nattools-gates.sh (FC17)
   Output:        Fid-Setup-<version>.exe (named Fides-Setup up to
                  0.8.0; Fides-Setup-1.0.0.exe was 2.5 MB, tested on Windows)
   Ships:         fid.exe = self-hosted (release/fid.exe), fidesc.exe =
@@ -853,7 +857,7 @@ touching them.
 
 ## Known Bugs (Do Not Re-Introduce)
 
-> **Critical Blockers:** See `docs/roadmap/roadmap.md` § Issues & Debates → "Critical
+> **Critical Blockers:** See `docs/roadmap/done/roadmap.md` (the old roadmap, archived Dec 4) § Issues & Debates → "Critical
 > Blockers" section for the highest-priority issues that must be fixed
 > before production use:
 > 1. CB1: Safety annotations — ✅ in `fid` (Nov 4): every rule enforced, each with a negative test (docs/reference/safety-rules.md)

@@ -152,9 +152,9 @@ Before it: `set_native_runtime("linux_runtime")` merges
   overwrites a register a live value holds.
 - **Identical-function folding** (`ng_mir_key`, a double hash of the
   allocated MIR): later copies point their label at the first one.
-- **Old direct path** (`FID_NAT_OFF=mir`, AArch64 / RISC-V only; x86-64
-  always uses the MIR): `ng_regalloc` gives values callee-saved registers
-  over hulls; encodes while lowering. So there are still two allocators.
+- **Old direct path**: deleted Dec 4 (FC10) with `ng_regalloc`,
+  `ng_dbg_vars_direct` and the `FID_NAT_OFF=mir` switch; every target
+  records machine IR, one allocator.
 - **Primitives in machine code**: `_start`, `nat_syscall` (x86-64 maps the
   generic Linux numbers through a table, `ng_x64_sysmap`), `nat_start_sp`,
   atomics, clone, thread pointer, signal entry, context switch, single
@@ -176,9 +176,6 @@ Before it: `set_native_runtime("linux_runtime")` merges
 
 | Name | Effect |
 |---|---|
-| `NG_MIR` = true (const) | machine IR path; false = direct path |
-| `NG_REGALLOC` = true (const) | direct path's allocator |
-| `FID_NAT_OFF=mir` | direct path (AArch64 / RISC-V; ignored on x86-64) |
 | `FID_NAT_OFF=promote` | locals stay in memory |
 | `FID_NAT_OFF=ipra` | every call clobbers the full pool |
 | `FID_NAT_OFF=fold` | no identical-function folding |
@@ -242,9 +239,8 @@ Before it: `set_native_runtime("linux_runtime")` merges
    is `CallPtr`, whose target register is loaded from the closure's word 0
    (`MO_LOAD`), so `ng_trace_label` returns -1 and the full mask is used.
    Safe, but the roadmap's [x] WP5 has no effect.
-6. **LOW — two allocators.** `FID_NAT_OFF=mir` still runs `ng_regalloc`
-   (callee-saved only, no checker) on AArch64 / RISC-V. Docs say "one
-   allocator".
+6. **LOW — two allocators.** Fixed Dec 4 (FC10): `ng_regalloc` and the
+   direct path (`FID_NAT_OFF=mir`) are deleted.
 7. **LOW — file header is stale.** The comment at the top says AArch64 and
    RISC-V only and "every IR value has a stack slot"; x86-64 Linux,
    Windows and the MIR allocator are not mentioned.

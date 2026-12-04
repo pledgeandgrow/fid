@@ -1,0 +1,369 @@
+# Compiler roadmap: 150 goals from the Dec 1 review of compiler/ — finished goals
+
+> Archived Dec 4 2026 from [../compiler-roadmap.md](../compiler-roadmap.md): every finished (`[x]`) entry,
+> unchanged, with its ID, under the headings it had there. Open and
+> partly done goals stay in the live file. IDs cited in code, tests and
+> scripts/ci-wiring-check.sh are found here.
+
+## The machine layer (nat_ir, mir, nat_thumb, reach, pgo)
+
+- [x] FC1. Find and fix the native miscompile behind wrong SHA and HMAC results (known-bugs 2g.118) (M, bug).
+      Done Dec 2: the cause was ssa.fd ssa_materialize (the native-only SSA round trip re-loaded a phi's slot after the loop tail had overwritten it, in loops that rotate variables as SHA's round does), fixed by 0dcfe61a (Nov 24); every compiler from Nov 27 on is right. Test test_fc1_sha256_native on run, ccompile, emit, --nat, x86_64-linux, aarch64-linux, riscv64-linux.
+      known-bugs.md:1469 (2g.118) is open: `crypto_sha256_hex_str("abc")` gives `0e55ec8a…` on emit and `--nat` but the right `ba7816bf…` on run and ccompile; sha1, hmac, prf, hpke, dsp, apriltag and geolocation tests are wrong natively too, with or without the optimizer. It has no roadmap id.
+      Done when: test_std_cookie, test_std_dtls, test_std_hpke and a new test_sha256_native print the run output on emit, `--nat`, x86_64-linux and aarch64-linux.
+- [x] FC2. Pass records to and from C callbacks correctly on the native backends (known-bugs 2g.120) (M, bug).
+      Done Dec 2: rl25_abi_lanes_check passes its record lanes (8 pass, 2 skipped where no target glibc exists); the BG248 change fixed it. Left: a callback that returns a struct still gets no adapter in ng_cbx_sig (no libc function takes one).
+      test_verify_abi_c_records returns `1:10 1:10…` on `--nat` and x86_64-linux; `ng_cbx_sig` (nat_ir.fd:797) gives struct-returning callbacks no adapter.
+      Done when: rl25_abi_lanes_check's record lanes pass on `--nat` and x86_64-linux (and AArch64/RISC-V where glibc is available). Related: RL25.
+- [x] FC4. Stop dataflow fixpoints from stopping silently after 1000 rounds (S, bug).
+      Fixed Dec 2: the 1000-round caps are gone from mi_liveness and nat_ir's liveness and ng_ra7_info fixpoints (monotone dataflow); the split checker's must-analysis already reports when it does not settle.
+      `while changed && rounds < 1000` in mir.fd:533 (`mi_liveness`) and nat_ir.fd:14712, 14772 (`ng_ra7_info`, behind the default argument-register hints), 8964 and 18615 return unconverged liveness without a word.
+      Done when: no `rounds < 1000` remains, or each cap is an internal compiler error naming the function; a deep-loop-nest unit test allocates correctly under FID_VERIFY=1.
+- [x] FC5. Reset all image-scoped state at the start of each `nat_generate_image1` (M, bug).
+      Fixed Dec 2: ng_image_reset() at the start of nat_generate_image1 clears the image-scoped globals (inlining records, label map, debug, secrets, callbacks, asm errors, parallel state); g_nc_*/g_nl_* carry state across attempts on purpose.
+      The cache retry (nat_ir.fd:34849), the relink retry (:35248) and `fid serve` generate several images per process; `g_ng_label_block` (:38962-38972), `g_ng_decl_map` (:22580) and `g_ng_inl_index` (:22603) are never cleared, so a retry can read the previous attempt's label map; 2g.82 is still partly open.
+      Done when: a forced retry and a `fid serve` rebuild are byte-identical to a fresh emit, with and without --debug and --profile-use. Related: SP20.
+- [x] FC9. Cut nat_ir's dependence on pe_ir_stubs.fd (S, health).
+      Done Dec 4: the asm! encoder moved to compiler/asm_x86.fd, prim_interface_names/g_pe_checked_alloc/pe_persist_* to checks.fd; nat_ir.fd and wasm.fd no longer import pe_ir_stubs. Verified Dec 4 with a compiler built from the tree (build/r5): `check compiler/main.fd` clean, enc-oracle 1,249 forms 0 mismatches.
+      nat_ir.fd:29 imports the 10,904-line pe_ir_stubs for `prim_interface_names`, `pe_asm_privileged`, `pe_asm_encode` and `g_pe_checked_alloc` (:296) only.
+      Done when: nat_ir.fd has no `use compiler::pe_ir_stubs`, and `check compiler/main.fd` and enc-oracle pass. Related: MI17.
+- [x] FC11. Check the `--nat` Windows import table against win.fd's PE_W_* constants (S, test).
+      Done Dec 4: tests/nattools/fc11_win_imports_check.py (83 imports = 83 PE_W_* constants, each index names its function; 85 ok); swapping WriteFile/ReadFile or sendto/recvfrom, or a duplicate constant, fails it. In ci.yml (gates); not yet run in CI.
+      `ng_win_imports` (nat_ir.fd:38405-38520) lists 85 entries by hand whose index must equal win.fd's 83 `PE_W_*` constants; nothing compares them, and BG499 reached a release this way.
+      Done when: a CI check passes and fails when one entry is reordered.
+- [x] FC15. Root only entry-like annotations in reach (S, perf).
+      Done Dec 4: rc_root roots only entry-like annotations (rc_property_annotation lists the property ones; FID_REACH_ANN_ALL=1 restores the old rule). Verified Dec 4 with a compiler built from the tree (build/r10): functions and methods reach keeps outside core (FID_REACH_WHY=1): hello+crypto 697 -> 686 (crypto's @declassify functions and sha256's helpers no longer roots), x25519+ed25519 745 -> 688. pe88's "of N" did not move because `lower` declares every function (an empty IrFunction) before lowering the kept ones; FID_PE88_LIST=1 lists them. Conformance 1,876 of 1,883 on run (the 7: 3 known gaps, 3 tests of unfinished work that fail on r4 too, 1 transient); a 100-test sample on run, ccompile and emit gives the same 276 of 294 as r4; check-diff over 2,559 tests 0 verdict changes.
+      `rc_root` (reach.fd:150-152) keeps any annotated function: 255 @wrapping, 64 @declassify, 35 @constant_time … stdlib functions are lowered whether called or not.
+      Done when: hello plus `use crypto` lowers measurably fewer functions, and the suite and conformance pass on emit and ccompile. Related: OM13.
+- [x] FC16. Confirm identical-function folding with an exact compare (S, bug).
+      Fixed Dec 2: a fold needs an exact MIR match (ng_mir_canon/ng_mir_same), serial and parallel paths; FID_NAT_ON=foldcollide forces collisions (tests/nattools/fc16_fold_collide_check.sh). Left: a fold onto a function replayed from the function cache still trusts the hash.
+      `ng_mir_key` (nat_ir.fd:23259-23318) reduces a function to two 64-bit hashes plus sizes, and `ng_mir_finish` (:25894-25897) folds on a key match without comparing the MIR; a collision would swap function bodies.
+      Done when: a forced-collision unit test does not fold different functions and the suite's fold counts are unchanged.
+
+## Lowering and the IR (lower, ir, ssa, irverify, ir_ser)
+
+- [x] FC18. Drop the old value in `*p = v` through `&mut S` (M, bug).
+      Fixed Dec 2: the root cause was match bindings that own nothing being read after their arm replaced the scrutinee; such bindings are now owned copies, and `*p = v` drops the old value of struct and enum places. Tests tests/leaks/deref_assign_enum, test_fc18_binding_after_replace.
+      `Stmt::DerefAssign` (lower.fd:15000-15046) stores a new owning struct without dropping the old one; the comment at :15039 says "it leaks" (a compiler built with the drop crashed in `aggressive_comptime_expr`), while :15020 claims the old value is dropped.
+      Done when: `fn set(p: &mut S) { *p = S{ s: f"x{1}", v: Vec::new() }; }` called twice under `fid run --leaks` frees every block, the program joins tests/leaks, and `check compiler/main.fd` stays clean. Related: CN54.
+- [x] FC19. Make `@zeroize` wipe struct and fixed-array locals (S, bug).
+      Fixed Dec 2: a struct or array local is wiped (sized through the module); one that owns heap fields is refused (the wipe runs before the drops). Tests test_fc19_zeroize_struct, test_fc19_zeroize_owning_struct_fail.
+      lower.fd:12897 and :14258 register a zeroize local only if `ir_type_size(ty) > 0`, and `ir_type_size` is 0 for `IrType::Struct` (ir.fd:256), so `@zeroize var k: Key` is never wiped, silently; every zeroize test uses scalars or Vecs.
+      Done when: a new test_zeroize_struct.fd (a struct and `[S; 2]`) shows the bytes zeroed after the scope on run, ccompile, emit and `--nat`, and an unknown-size `@zeroize` is an error.
+- [x] FC20. Size arrays of structs correctly, and make `ir_type_size` of a struct an internal error (S, bug).
+      Fixed Dec 2: IrModule_type_size learned Array; the C generator sizes arrays of structs through the module (cg_type_size); an inline struct element is read by its address, not loaded (that crashed `a[i].x` on C and native). Test test_fc20_array_of_struct_result on run, ccompile and emit.
+      The sret block of an array result is `p_malloc(ir_type_size(ret_ty))` (lower.fd:5277, :20469): 0 bytes for `[P; 3]` with P a struct, into which the callee writes 3 structs; `IrModule_type_size` has no Array case; no test returns an array of structs.
+      Done when: `fn mk() -> [P; 3]` returns the right values on all four backends under `--checked-alloc`, and no aggregate reaches the plain `ir_type_size`.
+- [x] FC21. One registry of build-affecting environment variables, used by the build stamp and the IR-cache salt (S, bug).
+      Fixed Dec 2: inc_build_env_names() (63 names) feeds the build stamp and the IR-cache salt; tests/tooling/fc21-env-registry-check.sh fails on an unregistered FID*/FIDES* read (132 variables classified).
+      Lowering reads FID_OWN_MOVE_OFF (lower.fd:5418), FID_RC_SLOTS_OFF (:35528), FID_EV6_STATIC (:10679), FID_REGION_ARENA (:13317) and ir.fd:5402 FID_SWITCH; `inc_key_env` (inc.fd:507-527) also lacks FID_VERIFY (2g.15), FID_RULES_ON, FID_NAT_ON, FID_LIBFACTS, FIDES_COW_CHECK, FIDES_CFLAGS (in the artifact key, main.fd:6297, not the stamp) and FID_CT_FALLBACK; `irc_salt` (ir_ser.fd:1329) has none. The compiler reads 85 `FID*` variables, so stamp and cache hits replay output built under other switches.
+      Done when: changing each variable between two `emit -o` runs rebuilds and misses FID_IRCACHE (a second emit with FID_VERIFY=1 runs the verifier), and a check fails when a new `env_or_empty("FID_…")` is missing from the registry.
+- [x] FC22. Give lowering's direct runtime calls their real effects (S, bug).
+      Fixed Dec 2: every direct runtime call goes through lw_rt_call with real effects (Read, Alloc, Write, IO); none keeps an empty set except the pure bit casts. Test test_fc22_spawn_twice.
+      78 `Inst::Call("<name>", …, EffectSet_new())` sites, including `p_thread_spawn` (:11139), `p_future_poll`, the executor calls (:15744-15763), `p_chan_try_recv` (:13209), `p_vec_get` (:22876) and `Vec_set`; `inst_effects` (ir.fd:1877) passes the empty set to iropt, rules and tv, so a spawning function looks pure.
+      Done when: no such call has an empty effect set, and two calls of `start() { spawn work(); }` both survive `purecse` on aarch64 and x86_64.
+- [x] FC25. Negative tests that prove the IR verifier catches each error class (S, test).
+      Done Dec 4: tests/selfhost/test_irverify.fd, 11 error classes each caught with exactly one message (dropped def, swapped blocks, missing jump/branch/switch target, duplicate switch key, key/target count, undominated use, use before def, value in two blocks, non-instruction id); missing terminator, instruction after a terminator, Store type and call arity are asserted silent (FC23). Verified Dec 4 with a compiler built from the tree (build/r5): 19 ok on run; 19 ok on C and emit with build/r4.
+      No test builds broken IR; the Switch rules (irverify.fd:120-137) never fire in a test.
+      Done when: tests/selfhost/test_irverify.fd mutates valid functions (dropped def, swapped blocks, bad target, duplicate switch key, undominated use) and gets exactly one message for each, on run and C.
+- [x] FC29. Handle `Inst::Switch` in ssa.fd, or refuse functions that contain one (S, bug).
+      Fixed Dec 2: ssa_has_unhandled refuses a function with a Switch. Test test_fc29_ssa_switch.
+      `ssa_remap` (:276-355) leaves a Switch's scrutinee unrenamed and `ssa_is_jump` (:160) would place phi stores after it; latent until switches form before the mid-end (`LOWER_SWITCH`, lower.fd:5400; ME28 note ir.fd:5384-5392).
+      Done when: with `LOWER_SWITCH = true`, a 5-arm match on a loop variable gives the same output with ssa on and off, clean under FID_VERIFY=1 and --validate. Related: ME28.
+- [x] FC30. Make `IrModule_get_function` check the name it finds (S, bug).
+      Fixed Dec 2: IrModule_get_function goes through IrModule_fn_pos. Test test_fc30_get_function_checks_name.
+      ir.fd:2863-2878 returns `functions[at-1]` without comparing names, and its index never catches up once a name is duplicated; `IrModule_fn_pos` already does it right (ir.md fix #1 since Nov 9).
+      Done when: a unit test that replaces `functions` without clearing the index still gets the right function, and self dump-c is byte-identical.
+- [x] FC32. Delete the ownership-off paths in lower.fd (S, health).
+      Fixed Dec 3: about 1,340 lines of ownership-off code deleted from lower.fd (the auto-drop passes and helpers, Lowerer_emit_struct_share, the copy-on-write leftovers, LOWER_SWITCH, LOWER_ARG_SHARE); `check compiler/main.fd` clean. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): leak gate and conformance unchanged.
+      `LOWER_RC` is const true (:30526), so `lw_auto_drop_vecs/strs` and ~1,000 lines of helpers (:6035-7470) never run; `Lowerer_emit_struct_share` (:2664) only calls itself; `LOWER_ARG_SHARE` (:18187) and `LOWER_SWITCH` are fixed false.
+      Done when: lower.fd shrinks by about 1,000 lines with byte-identical self-compile C.
+- [x] FC34. Import compiler::checks, not compiler::pe_ir, in lower.fd (S, health).
+      Fixed Mar 12: lower.fd no longer imports pe_ir. It no longer uses `peir_inst_operands`, so no replacement compiler::checks import was needed. Verified with build/fc-optimize/fid-current10.exe: `check compiler/main.fd` no errors; tests/selfhost/test_codegen_c.fd still prints `codegen_c basic OK`. Its generated C was byte-identical (19,547,686 bytes both ways): that test does not import lower, so the old shrink half of the criterion was stale; AGENTS.md #17's size regression was codegen_c's own former pe_ir import.
+      lower.fd:27 imported pe_ir only for `peir_inst_operands`, defined in checks.fd:2368; AGENTS.md #17 records that the same import doubled codegen_c's C.
+      Done when: lower.fd has no pe_ir import and test_codegen_c's output is unchanged.
+- [x] FC36. Turn silent placeholder lowerings into internal errors (S, bug).
+      Fixed Dec 2: both arms report error[E999] internal compiler error with the line (Lowerer_internal_error). Test test_fc36_comptime_reflect_no_ice.
+      `Expr::ComptimeReflect` lowers to `ConstInt(0)` (lower.fd:24302-24304) and `Lowerer_lower_expr` ends in a catch-all `ConstInt(0)` (:24340).
+      Done when: reaching either arm is a coded internal-compiler-error with the source line, and the suite is unchanged.
+
+## The checkers (typechecker, borrowck, escape, secrecy, cowcheck, lockcheck, mono, checks)
+
+- [x] FC37. Reject arithmetic on `str` outside the runtime layer (known-bugs 2g.75) (S, bug).
+      Fixed Dec 2: arithmetic with a str operand is E079 with a Fix line outside the runtime layer and compiler modules. Tests test_fc37_*.
+      typechecker.fd:25293-25304 ("Treat str as i64 for arithmetic") applies in every module: `val k = "n = " + 5;` compiles and panics at run time with "a str without a string header"; `"abc" * 2` is accepted. reference §4.2 allows `+` only on two strs.
+      Done when: the probe is rejected with a code and a Fix line (`int_to_str(n)` or an f-string), with conformance tests for `+`, `*` and `-`, and the compiler and stdlib still check clean.
+- [x] FC38. Make `[T; N]` compatible only with arrays (S, bug).
+      Fixed Dec 2: ArrayConst matches only arrays of a compatible element type; an undeclared length is an error. Tests test_fc38_*. Struct field types are not checked yet.
+      `types_compatible` (typechecker.fd:18459-18472) accepts `Type::ArrayConst` against anything: `val x: [i64; N] = "hello";` with N never declared compiles and runs.
+      Done when: the probe is rejected (an undeclared N too), with conformance tests, and the const-generic tests pass.
+- [x] FC39. Require a total value-producing `match` on integers and strings (S, bug).
+      Fixed Dec 2 at run time: a value match on an integer, string or range with no arm for the value panics "no arm matched" (it gave garbage); no compile-time rejection, so existing code is unaffected. Test test_fc39_match_value_no_arm.
+      `TypeChecker_check_exhaustive` (typechecker.fd:4754-4884) checks enums and bool only (reference.md:1133): `val s: str = match n { 1 => "one", 2 => "two" };` with n = 3 yields garbage with no panic.
+      Done when: the probe is rejected (or panics "no arm matched"), with a conformance test and reference §6 updated.
+- [x] FC40. Stop treating a user `&mut self` method named `get`, `first`, `eq`… as a read (S, bug).
+      Fixed Dec 2: bc_user_mut_method makes a `&mut self` user method a mutation whatever its name. Tests test_fc40_*.
+      borrowck.fd:3366 consults the builtin read-method name list (`bc_read_method`, :2807) before `g_bc_meth_kind`, which already knows the user method takes `&mut self` (:598-617): such a call under a live `&s` compiles and the reference reads a stale value.
+      Done when: the probe is rejected under rule 3 with a negative test, and the borrow tests are unchanged.
+- [x] FC43. Apply `@tainted`, `@dp`, `@shard`, `@adapter` and `@allocator` checks to impl methods (S, bug).
+      Fixed Dec 2: the five verifiers also walk impl and trait-impl methods. Tests test_fc43_*.
+      `verify_tainted` (:11082), `verify_dp` (:10746), `verify_shard` (:10942), `verify_adapter` (:10974) and `verify_allocator_params` (:14558) walk `program.funcs` only: a method with a `@tainted` parameter that prints it compiles.
+      Done when: the probe is rejected, with a negative test per annotation on a method. Related: SR-12.
+- [x] FC44. Report an unknown trait in a generic bound (S, bug).
+      Fixed Dec 2: an undeclared trait in a bound or where clause is an error with a did-you-mean Fix. Tests test_fc44_*. Bounds on impl blocks and trait method declarations are not checked yet.
+      Bound checks skip undeclared traits (typechecker.fd:19439, :27038): `fn pr<T: Shwo>(x: T) -> T` compiles and runs.
+      Done when: it is rejected at the declaration with a did-you-mean Fix (`tc_edit_distance` exists), with a conformance test.
+- [x] FC45. Check references passed to builtins in the escape check (S, bug).
+      Fixed Dec 2: a reference to a local passed to a builtin that keeps it (vec push/set/insert, map insert, chan send, spawn, …) is rejected. Tests test_fc45_*.
+      `esc_call` (escape.fd:2184-2186) checks no argument of a non-program callee: `p_vec_push(v, &y)` with `y` a local stores a dangling address in the caller's Vec.
+      Done when: the probe is rejected with a negative test, and the stdlib and compiler check clean.
+- [x] FC46. Keep distinct type parameters distinct in a generic body (S, bug).
+      Fixed Dec 2: two different type parameters are no longer compatible in strict modules (core/vec and FID_TC_LOOSE=1 keep the old rule). Tests test_fc46_*, conformance s3_2_type_param_other_rejected.
+      `types_compatible` returns true for any two type parameters (typechecker.fd:18399): `fn conv<T, U>(x: T) -> U { return x; }` checks clean, and the error appears only per instance under a mangled name.
+      Done when: the body is rejected at its declaration with a conformance test, and the stdlib and compiler pass. Related: CN46.
+- [x] FC47. Reset the type checker's global state per check (M, bug).
+      Fixed Dec 2: tc_globals_reset() at the start of each check; tests/tooling/fc47-tc-globals-check.sh lists every g_tc_ global as reset or left on purpose (61).
+      `g_tc_must_use` (:1548), `g_tc_dyn_callers`/`targets` (:4535) and `g_cn75_*` (:32875-32884) are never cleared, so `fid serve` and `fid lsp` keep reporting a removed `@must_use`, dyn call or async fn.
+      Done when: a serve/LSP test that removes `@must_use` and re-checks sees no warning, and a gate lists every `var g_tc_` with its reset.
+- [x] FC51. Make cowcheck's walkers fail closed (S, health).
+      Done Dec 4: the four walkers match all 33 Stmt and 40 Expr variants with no default; a block's last expression is a use; line 0 maps to 1. Verified Dec 4 with a compiler built from the tree (build/r5): test_fc51_cow_match_defer on run, ccompile, emit; leak gate results identical to r4's (its 10 failures are other work's new tests in tests/leaks/). Not seen yet: a `&mut self` user method called on the copy.
+      `cow_first_change` (cowcheck.fd:262-400) handles 14 statement kinds and `cow_expr_changes` (:415-484) 11 expression kinds; Match, Closure, StructLit, FString, Try, Defer, Select and others fall to `_ => {}` ("unchanged"), which lower.fd:2319 and :18876 rely on to let a copy borrow its source; the report text (:5, :63) still describes copy-on-write.
+      Done when: no default returns "unchanged", the leak gate passes, and a change inside a match or defer prints correct values on run, C and emit.
+- [x] FC52. Fail closed in `sec_expr` and check the secrecy fixpoint converged (S, bug).
+      Fixed Dec 2: sec_expr labels asm!, yield and comptime forms and fails closed; the analysis runs to convergence (cap 256 passes, then an internal error). Tests test_fc52_*.
+      `sec_expr`'s catch-all (secrecy.fd:1685-1687) gives `yield`, `asm!` and comptime expressions no label; `sec_analyze_func` stops after 8 passes (:1030-1046) without checking convergence.
+      Done when: a secret through `yield` and through `asm!` is rejected, and non-convergence is an internal error. Related: CN68.
+- [x] FC53. Bring reference.md and safety-rules.md in line with the checkers (S, docs).
+      Done Dec 4: reference.md (named arguments, §3.2, §4.2, §5.6 unsafe, §6, §7.1, §8.4, §9.1, §11) and safety-rules.md (gas, SR-12, SR-13, SR-17) rewritten from probes and the checkers; each new sentence cites a conformance test (FC55's `_rejected` files, s6_match_int_no_arm_panics, s8_4_unsafe_not_checked; the @gas row names its known gap, s11_gas_nonliteral_loop_rejected). scripts/reference-check.sh: 217 rules, 0 problems.
+      reference.md:1529 says effect names are not validated (CN47 rejects unknown ones); :1328 says `unsafe` code is unchecked; :242 says named method arguments are unchecked (they are a parse error); safety-rules.md:45 cites a gas meter that does not exist.
+      Done when: each sentence matches the code and is backed by a conformance test. Related: CN83.
+- [x] FC54. Rename generic calls inside `resume`, uninitialized `let` and cancel scopes in mono (S, bug).
+      Fixed Dec 2: Resume is renamed and the catch-all is gone. Test test_fc54_resume_generic_call.
+      `fixup_generic_calls_stmt` (mono.fd:4173-4590) has no arm for `Stmt::Resume`, `LetUninit` or `CancelScope` and ends in `other => return other`, so `resume f(x)` with generic f keeps an unmangled name.
+      Done when: a handler test whose `resume` value is a generic call runs on run, C and emit, and the catch-all default is gone.
+- [x] FC55. Add a failing conformance test for each checker hole above, before its fix (S, test).
+      Done Dec 4: 15 `_rejected` conformance files (FC37, 38, 40, 43, 44, 45, 52; FC46 already had one) plus s6_match_int_no_arm_panics; the three open holes (FC39 s6_match_int_partial_rejected, FC41 s11_gas_nonliteral_loop_rejected, FC42 s11_secret_serial_putc_rejected) are in known-gaps.txt by id. Verified Dec 4 with a compiler built from the tree (build/r5): 18 of 21 pass, the 3 failures are exactly the known gaps.
+      None exists for str arithmetic, `[T; N]` against a non-array, a partial int match, a `&mut` method named `get`, a non-literal `@gas` loop, a secret to `p_serial_putc`, `@tainted` on a method, an unknown bound trait, `p_vec_push(v, &local)` or `T` returned as `U`; every probe passed silently.
+      Done when: one `_rejected` file per rule exists and known-gaps.txt lists the unfixed ones by id. Related: CN11.
+
+## The C backend and the driver (codegen_c, compiler, main, csplit, inc, json, diag)
+
+- [x] FC56. Keep imported `impl S` methods when another module adds its own `impl S` (S, bug).
+      Fixed Dec 2: impl blocks of the same struct from several modules are merged; a method defined in two of them is E060. Tests test_fc56_*, conformance s2_4_impl_*_two_modules*.
+      `merge_programs` (compiler.fd:10383-10401) drops every earlier `impl` block of a struct the later program also extends: geo.fd with `impl Point { fn sum }` plus main.fd adding `impl Point { fn twice }` checks clean, then `fid run` panics "Unknown function 'Point_sum'" and dump-c calls an undefined function.
+      Done when: the two-file probe prints its values on run, ccompile and emit, with a conformance test; only a duplicate method name is an error.
+- [x] FC57. Make the generated C build with MSVC-target compilers, or stop choosing them (S, bug).
+      Fixed Dec 2: the runtime header defines _USE_MATH_DEFINES, includes malloc.h and gives ssize_t on MSVC targets; plain clang builds on Windows (no -fPIE); cl.exe and clang-cl are refused with a Fix line (cl lacks the __atomic builtins). tests/tooling/fc57-msvc-clang-check.sh. Left: --inc with clang's MSVC target.
+      `clang -fsyntax-only` (MSVC target) on hello's C gives 9 errors: `alloca` before `<malloc.h>` (line 1391 vs 57303), `ssize_t` in the IO worker, `M_PI` without `_USE_MATH_DEFINES`; yet `cmd_ccompile` picks plain clang on Windows (main.fd:6027) and claims cl.exe support (main.fd:6104, 6245, 6313).
+      Done when: hello and test_threads build and run with `CC=clang` and `CC=cl` on Windows, or fid says the toolchain is unsupported.
+- [x] FC59. Lift the 8,192-entry spawn registry limit and its linear lookup (S, bug).
+      Fixed Dec 2: the spawn registry is a growing hash table (p_thread_find); no registration is dropped.
+      `p_thread_entries[8192]` ignores later registrations (codegen_c.fd ~14998-15005) and each spawn looks names up with a `strcmp` loop (~15540, ~16703, ~17244, ~17469); the compiler's own C registers 9,355 functions, so 1,163 cannot be spawned ("task: no such function").
+      Done when: a 9,000+ function program spawns its last-registered function, and spawn cost no longer depends on the function count.
+- [x] FC60. Make channel `try_recv` tell "closed" from "nothing yet" (S, bug).
+      Fixed Dec 3: try_recv gives CHAN_PENDING() on an open empty channel and CHAN_CLOSED() once closed and empty, on run, C, pe_runtime and linux_runtime (task.fd and sync.fd follow). Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): test_fc60_try_recv_closed.
+      The C `p_chan_try_recv` returns `closed ? 0 : P_CHAN_PENDING` (codegen_c.fd ~17948), and P_CHAN_PENDING equals channel.fd:29's `CHAN_CLOSED()`, which it is documented to return when closed (channel.fd:61-63); task.fd:379-382's workaround misreads a real 0 sent before close.
+      Done when: send 0, close, try_recv twice gives 0 then CLOSED on all backends.
+- [x] FC63. Stop declaring a C variable for every void value (S, perf).
+      Fixed Dec 3: only a void value something reads gets a C variable. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): hello's C has 0 placeholder lines (8,702 before).
+      `gen_function` (codegen_c.fd ~7584-7606) declares every value up front: the compiler's own C has 565,509 `/* placeholder for void */` lines (27.7 MB of 125 MB) and 1.95 M up-front declarations (45%).
+      Done when: self dump-c shrinks by at least 20% with an unchanged suite, and the largest unit's `zig cc` time is recorded before and after. Related: CN38.
+- [x] FC64. Replace constant-size `alloca` slots with fixed locals (S, perf).
+      Fixed Dec 3: constant-size slots are fixed local arrays. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): hello's C has 0 `alloca(` (1,899 before); with FC63, hello's C is 839,793 bytes (2,093,499 before).
+      The prologue emits `vN = alloca(size)` for every Alloca (codegen_c.fd ~7675-7700): 92,505 in the compiler's C, 1,753 in hello; GCC will not inline a function that calls alloca, and it is the first MSVC error.
+      Done when: hello's C has no `alloca(`, gcc `-Winline` stops refusing for it on the self C, and benchmarks through gcc are not slower. Related: CN38.
+- [x] FC66. Make the C path keep `persist` variables like the interpreter (S, bug).
+      Fixed Dec 2: integer, float and bool persist values are kept across calls on C (a static slot per function), pe_ir (16 bytes of data: value and saved flag), nat_ir (two data words, a branch-free select) and wasm; specialized clones share the original's slot. Test test_fc66_persist_calls on run, ccompile, emit and --nat. Left: str, Vec and struct persists still start from their default.
+      PersistLoad writes the default and PersistSave emits nothing (codegen_c.fd ~9207-9212); the interpreter keeps values (interp.fd:5219-5245): `persist var c` incremented twice prints 1 2 on run, 1 1 through ccompile.
+      Done when: the probe prints the same on run, ccompile and emit as a suite test, or `persist` is rejected outside the interpreter.
+- [x] FC71. Use private temp files, and pass program arguments in `run --leaks` (S, bug).
+      Fixed Dec 2: scratch files go to a per-process temp directory, cleaned up; `run --leaks -- a b` passes its arguments. tests/tooling/fc71-private-scratch-check.sh.
+      14 fixed scratch names in the working directory (`_fides_memcheck_tmp`, `_fides_bench_tmp`, …) collide between concurrent runs; `run --leaks/--mem/--checked-alloc` passes no program arguments (main.fd:1638-1649) and leaves the stamp and C behind.
+      Done when: two parallel `fid run --leaks` in one directory both pass, nothing is left in cwd, and `--leaks -- a b` passes `a b`.
+- [x] FC72. Make `p_intern_str` copy its key and take a lock (S, bug).
+      Fixed Dec 2: p_intern_str copies its key into a persistent block under its own lock. Test test_fc72_intern_str_copy (ccompile; the builtin exists only in the C runtime).
+      `p_intern_str` (codegen_c.fd ~14859-14873) stores the caller's pointer without copying and grows the table without a lock: a dropped temporary leaves a dangling key, and two threads can corrupt the table.
+      Done when: an ASan test interning a dropped temporary twice and a TSan test interning from 4 threads are clean.
+- [x] FC73. Make the C generator reject IR it cannot express (S, health).
+      Fixed Dec 4: `gen_inst` has an explicit arm for each of the 43 `Inst` variants and no top-level catch-all; the intentionally empty transaction/unsafe arms and the region/persist limitations are documented. `Inst::Panic` messages use `escape_c_string`, and `Backward` passes pointer/integer loss handles rather than always NULL. tests/selfhost/test_codegen_c.fd covers direct `Inst::Panic` quote/backslash/newline escaping and the `Backward` operand on run, ccompile and emit; tests/bootstrap/test_fc73_panic_quote.fd passes end-to-end, and test_fc66_persist_calls, test_autodiff_grad and test_fc128_mul_matmul_grad pass through ccompile. A full `fid emit compiler/main.fd` self-build completed in 424 s.
+      `Inst::Panic` writes its message into a C string unescaped (codegen_c.fd ~9192; ir_ser.fd:992 and tv.fd:5997 can produce one), `Backward` becomes `p_autograd_backward(NULL)`, `PersistSave` emits nothing.
+      Done when: `gen_inst` has no silent empty arm except documented ones, and a panic message containing a quote compiles.
+
+## Front end and interpreter (interp, parser, lexer, token, ast, ast_ser, flat_ast, fmt, comptime_eval)
+
+- [x] FC75. Format `printf` in the interpreter, or refuse it (known-bugs 2g.20) (S, bug).
+      Fixed Dec 2: the interpreter formats printf, fprintf, sprintf and snprintf (Interpreter_c_format). Test test_fc75_interp_printf on run, ccompile and emit.
+      interp.fd:13396 prints the format raw and :16096 prints the last argument: `printf("value=%d\n", 42)` gives `value=%d` on run, `value=42` natively.
+      Done when: a test of `%d %i %u %x %s %c %f %%` with width and precision prints the same on run, ccompile and emit; other conversions panic with the FFI message.
+- [x] FC76. Accept `str` parameters in the interpreter's string builtins (known-bugs 2g.45) (S, bug).
+      Fixed Dec 2: the interpreter's p_string_* builtins read str parameters (Interpreter_str_text) and panic on a bad argument. Tests test_fc76_*.
+      `p_string_len` (interp.fd:8513), `p_string_is_empty` (:8525) and `p_string_from` (:8485) match only `Value::Str` and fall back to 0, true and "": `fn slen(s: str) -> i64 { return p_string_len(s); }` gives 0 on run, 5 natively.
+      Done when: a 2g.45 test passes on run, ccompile and emit, and no `p_string_*` handler silently returns a default.
+- [x] FC79. Fix `p_gt_yield` twice losing the next green thread (S, bug).
+      Fixed Dec 2 on the interpreter: a yield runs the next new thread to its end, then resumes the yielder. Test test_fc79_gt_yield_twice (run only: no backend but the interpreter has the p_gt_* builtins).
+      `yield_current` (green_thread.fd:97-122) marks the next thread RUNNING without running it, and `p_gt_run_all` (interp.fd:7777-7830) runs only READY/SUSPENDED threads (2g.20).
+      Done when: a test where w1 yields twice sees w2 finish with the right result on every backend.
+- [x] FC80. Give every parse error its own code, location and caret (S, feature).
+      Done Dec 4: the parser keeps each error (parse_error_list) and compiler.fd reports each through enrich_errors. Verified Dec 4 with a compiler built from the tree (build/r5): tests/tooling/fid-ast-check.sh, two error[E020] blocks with their own --> lines (2 and 6); tests/selfhost/test_flat_ast.fd; check-diff over 2,559 tests: 0 verdict changes. lint and the REPL still report one joined error.
+      parser.fd:1071 joins all errors into one string that compiler.fd:3537 reports as one `error[E020]` with one caret; the second error appears as raw text.
+      Done when: a two-error file prints two `error[E020]` blocks, each with its `-->` line and caret, and the expect-error suite is unchanged.
+- [x] FC81. Parse f-string expressions with the program's names and real positions (S, bug).
+      Fixed Dec 2: f-string expressions are parsed at the brace's line and column with the program's names. Tests test_fc81_*, conformance s1_8_fstring_*.
+      parser.fd:11096 uses a fresh `Parser::new(sub_tokens)` (no user struct/enum names, lines restart at 1): `println(f"{p.x + }")` on line 4 reports 1:7 with a caret on line 1; `parse_expression_source` (:12654) already does it right.
+      Done when: the probe points inside the f-string on line 4, `f"{P { x: 3 }.x}"` still prints 3, with a conformance test.
+- [x] FC82. Substitute `comptime` inside impl and trait methods (S, bug).
+      Fixed Dec 2: substitute walks impl and trait-impl methods in every phase. Test test_fc82_comptime_in_methods.
+      `substitute` (comptime_eval.fd:2073, loops ~:2098-2170) walks only functions and consts: `impl P { fn m(self: P) -> i64 { return comptime sq(6); } }` still calls sq at run time.
+      Done when: P_m's IR has no call to sq, with a conformance test.
+- [x] FC83. Make an unfoldable `comptime` expression an error (S, bug).
+      Fixed Dec 2: comptime tuple, array, enum and struct literals fold element-wise; a comptime that is not a value is "comptime error (line N)" (FID_CT_FALLBACK=1 keeps the old fallback). Tests test_fc83_*, conformance s4_11_comptime_*.
+      `evaluate` (comptime_eval.fd:4366-4368) returns an unknown kind unevaluated: `val (a, b) = comptime (sq(2), 1);` runs sq at run time, against the Nov 21 rule.
+      Done when: tuple, array and struct literals fold element-wise, and anything else is "comptime error (line N)", with a conformance test.
+- [x] FC84. Support float `%` in comptime (S, bug).
+      Fixed Dec 2: float % at comptime. Test test_fc84_comptime_float_mod.
+      `eval_binop` (comptime_eval.fd:6169, float arms ~:6300-6334) errors on float Mod: `comptime (7.5 % 2.0)` fails to compile while `println(7.5 % 2.0)` prints 1.5.
+      Done when: it folds to 1.5, and a conformance test runs every binary operator at comptime and at run time.
+- [x] FC86. Lex string literals in linear time (S, perf).
+      Fixed Dec 3: string, f-string and raw literals are copied in runs and joined once. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): tests/tooling/fc86-long-literal-check.sh, a 1.6 MB literal tokenized in 300 ms (did not finish before), check 920 ms; test_fc86_long_string_literals.
+      `read_string` (lexer.fd ~700-766), `read_fstring` and `read_raw_string` append one character at a time: a 400 KB literal takes 6.8 s and a 1.6 MB one did not finish in 120 s; `parse_fstring_parts` (parser.fd:11027, 11143) does the same.
+      Done when: a 1.6 MB literal lexes in under 1 s and dump-tokens output is unchanged on the suite.
+- [x] FC88. Make `asm!` under `fid run` refuse instead of returning 0 (S, bug).
+      Fixed Dec 2: asm! under fid run panics "asm! needs a native build"; the asm tests carry `//@ backends:` lines. Test test_fc88_asm_run_refused.
+      `Inst::Asm` returns 0/Void in the interpreter (interp.fd:5192-5200).
+      Done when: an expect-fail run test shows "asm! needs a native build" and native output is unaffected.
+- [x] FC89. Make `fid ast` dump the AST: wire flat_ast and drop the REPL copy (S, feature).
+      Done Dec 4: `fid ast [--json]` (and dump-ast-flat/dump-ast-raw) print flat_ast's tree; the REPL's rast_* copy (about 620 lines) is gone, :ast uses expr_flat/stmt_flat. Verified Dec 4 with a compiler built from the tree (build/r5): fid-ast-check.sh, repl-exit-check and repl-inspect-check pass; tests/selfhost/test_flat_ast.fd golden passes.
+      `ast`, `dump-ast`, `dump-ast-raw` and `dump-ast-flat` all run `cmd_ast`, which prints counts and names only (main.fd:265-276, :1293 "no full AST formatter yet"); flat_ast.fd (1,481 lines) is unwired because its `int_to_hex` (:66) clashes with string.fd's; compiler.fd:7064-7300 (`rast_*`) re-implements it for the REPL.
+      Done when: `fid ast hello.fd` and `fid dump-ast-flat` print the full tree (with a `--json` form), the aliases are listed in help or removed, `rast_` is gone, and tests/selfhost has a golden for it.
+- [x] FC90. Reset the parser's module globals per parse (S, bug).
+      Fixed Dec 2: parser_reset_build() at the start of every build (compiler.fd imp_build_start).
+      `g_turbofish_types` (parser.fd:233, append-only), `g_saw_secret` (:12636) and `g_saw_splice` (:12643) are never reset, so in `fid serve`/`lsp` turbofish numbering grows and one `@secret` keeps the secrecy pass on for every later request.
+      Done when: 100 alternating serve requests keep memory flat, and `parser_saw_secret()` is false for a request without `@secret`.
+- [x] FC91. Round-trip the AST cache over the whole corpus (S, test).
+      Done Dec 4: tests/tooling/fc91-ast-cache-roundtrip-check.sh: 2,272 files identical before and after the cache, 0 differ, 65 conformance parse-rejection files skipped; an ar_program that drops Program.module makes 50 of 50 differ. In ci.yml (MUTATE=0); not yet run in CI.
+      The only test is test_ast_ser_words.fd; `aw_program`/`ar_program` feed the checked-library and import caches (compiler.fd:1299-1340, :5292), where a dropped field loses meaning silently (BG35); `ast_ser_program`/`ast_deser_program`/`ast_deser_ok` (ast_ser.fd:2667-2697) are unused and the header (:3) is wrong.
+      Done when: a CI check gets identical flat ASTs before and after the cache for 1,600+ files, and an unserialized new field makes it fail.
+- [x] FC93. Report an unterminated block comment (S, bug).
+      Fixed Dec 2: unterminated block comment (opened at L:C) with a Fix line. Test test_fc93_unterminated_block_comment_fail.
+      `skip_block_comment` (lexer.fd:356-370) runs to end of file silently: a file ending in `/* forgot to close` then `fn other() {}` compiles and `other` vanishes.
+      Done when: an expect-error test is rejected with "unterminated block comment (opened at L:C)".
+
+## Encoders, object writers and the Windows backend (pe_ir)
+
+- [x] FC94. Make unplaced labels and unknown fixups hard errors, and fix 2g.114 (M, bug).
+      Fixed Dec 2: the six references were pert_leak_malloc/free calling pe_lk_raw_malloc/free, placed only under --leaks; without it those labels are p_malloc/p_free. Unplaced labels are now a hard error naming the function. The self-emit prints none. Tests test_fc94_named_leak_fns, tests/tooling/fc94-unplaced-label-check.sh.
+      `PeirEnc_resolve_labels` (pe_ir_enc.fd:2037-2057) prints a warning and leaves rel32 = 0, so the jump falls through; `PeirGen_nat_patch_abs` (pe_ir.fd:1855-1866) writes VA 0 for an unplaced label; `NatEnc_resolve` (nat_enc.fd:147-232) skips an unknown fixup kind silently. known-bugs 2g.114's six label 8577/8578 references remain.
+      Done when: `fid emit compiler/main.fd` prints no unresolved label, and a test that drops a label fails `emit` with exit 1.
+- [x] FC98. Range-check the unchecked nat_enc fixups (S, bug).
+      Fixed Dec 2: ADRP_ADD, RV_AUIPC_I, X64_REL32 and RVA32 fixups are range-checked, an unknown kind is an error. tests/nattools/fc98_fixup_range_unit.fd.
+      `NatEnc_resolve` patches ADRP_ADD (:166-170), RV_AUIPC_I (:176-180), X64_REL32 (:181-188) and RVA32 (:189-195) without the range check the other kinds have.
+      Done when: a tests/nattools unit test with a far label gets an "out of range" error for each kind.
+- [x] FC101. Replace pe_ir's string-keyed block-label map (S, perf).
+      Done Dec 4: block labels are a per-function Vec indexed by block id (PeirGen_block_label); FID_PE_OFF=blklabels brings back the old "func:block" map to compare against. Verified Dec 4 with a compiler built from the tree (build/r10): `emit compiler/main.fd --no-cache --time` native code 107.1 s and 99.7 s with the Vec, 116.5 s and 121.7 s with the map (about 10-15% less); images byte-identical with the switch on and off for hello, test_collections and test_match_range. On compiler/main.fd the image is not reproducible from run to run (two runs with the map gave two images, 8 functions differing by inlining decisions made before pe_ir; two runs with the Vec gave the same one): a separate nondeterminism in the mid-end, not caused by this change.
+      `pe_block_key` (pe_ir.fd:326) builds `func + ":" + block` strings for every block and branch; `block_labels` (pe_ir_stubs.fd:160) is never cleared; the self-emit's code phase took 188 s.
+      Done when: `fid emit compiler/main.fd --time` shows less native-code time with a byte-identical image.
+- [x] FC102. Delete pe_ir's dead machine p_vec_* and p_map_* stubs (S, health).
+      Fixed Dec 3: the 23 machine p_vec_*/p_map_* generators and their labels are gone; a direct p_map_* call is refused as on nat_ir. Verified: hello.exe 232,109 -> 228,856 bytes, the emit tests unchanged.
+      `PeirGen_gen_runtime_stubs` (pe_ir_stubs.fd:2384-2410, bodies ~6568-7850) still generates them; `gen_vec_new` makes a 32-byte header, not the 40-byte one; every p_vec_* call is aliased to core (AGENTS #16, #25).
+      Done when: the generators and labels are gone, hello's .text is smaller, test_vec_builtins and the Windows emit lane unchanged.
+- [x] FC104. Retire pe_ir's ELF path (`FID_ELF_PEIR`) (S, health).
+      Fixed Dec 3: pe_ir_generate_elf, g_pe_elf and FID_ELF_PEIR are gone; `--elf` builds through nat_ir (an ELF64 PIE that runs under WSL). Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): no g_pe_elf left in compiler/.
+      `pe_ir_generate_elf` (pe_ir.fd:9712-9798) hand-writes one RWX segment; 7 `g_pe_elf` branches in pe_ir_stubs; nothing sets the switch (main.fd:8963-8988).
+      Done when: `grep g_pe_elf compiler/` is empty and `emit --elf` is unchanged.
+- [x] FC105. Make an unknown `asm!` instruction a compile error (S, bug).
+      Fixed Dec 2: an unknown instruction or register in asm! is a compile error with the line and a Fix line on pe_ir, --nat and the Linux targets (clobbers are checked, not passed); privileged templates still give 0 in a process. pe_asm_one learned `imul r64, r64` and `lea`. tests/nattools/fc105_asm_check.sh (17 ok).
+      pe_ir.fd:6027-6032 and nat_enc.fd:9921-9926 turn an unknown template into 0; `pe_asm_one` (pe_ir_stubs.fd:10412) already returns a reason that is dropped; nat_ir's `ng_gen_asm` (nat_ir.fd:44971-45009) computes an error for unknown templates and registers, then stores 0.
+      Done when: expect-error tests with `asm!("frobnicate rax")` and an unknown `in("xyz")` register are rejected on emit, `--nat`, x86_64-linux and aarch64-linux, and test_asm still passes. Related: LG13, CN51.
+- [x] FC106. Oracle rows for the live nat_enc encoders that have none (S, test).
+      Done Dec 4: rows for scvtf/ucvtf (s), fcvt.s.l/lu, cvtsi2ss, lea with index (rbp/r13 bases, every scale), fs/gs loads and stores, and x64_bit_cc (as test/bt + setcc), in enc-oracle.py and tools/enc_oracle.fd. Verified Dec 4 with a compiler built from the tree (build/r5): 1,249 forms, 0 mismatches.
+      `a64_scvtf_s`/`a64_ucvtf_s` (:877, :880), `rv_fcvt_sl`/`slu` (:1296, :1299), `x64_cvtsi2ss` (:7929), `x64_lea_idx` (:6938), `x64_load_gs`/`store_fs`/`store_gs` (:7054-7074), `x64_bit_cc` (:6868) are untested.
+      Done when: enc-oracle covers them with 0 mismatches.
+- [x] FC111. Remove `Inst::TryUnwrap` from the IR, or make every backend honest about it (S, health).
+      Done Dec 4: Inst::TryUnwrap is removed from ir.fd and every backend and pass; ir_ser drops tag 27 and IR_FILE_VERSION is 4. Verified Dec 4 with a compiler built from the tree (build/r5): check-diff over 2,559 tests 0 verdict changes, conformance unchanged; a 200-test run/ccompile/emit comparison with r4 was still running when marked.
+      pe_ir.fd:5977-5980 emits a nop ("Not fully implemented"), the interpreter jumps without checking the tag (interp.fd:5067), and lower.fd never builds one, yet iropt, iropt_me, ssa and nat_ir all carry arms for it.
+      Done when: no backend silently emits a nop for it (internal error, or the instruction removed from the IR) and the suite is unchanged.
+
+## Optimizer, translation validation, WebAssembly and GPU
+
+- [x] FC112. Replace the "+2" constant sentinel in ipcp and gconst (S, bug).
+      Fixed Dec 2: ipcp and gconst keep a state apart from the raw value. Tests test_fc112_ipcp_negative_arg (FID_IROPT_ON=ipcp), test_fc112_gconst_extremes.
+      `iro_ipcp` stores a constant argument as `cval + 2`, 0 meaning unseen (iropt.fd:6131-6133, 6199-6205): a call passing -2 leaves the slot "unseen" and a later f(5) makes 5 the constant for every call (miscompile, opt-in pass). `iro_const_globals_in` (iropt.fd:8096, default on) computes `iv + 2`, overflowing on an `i64::MAX` initializer and never folding globals of -2 or -3.
+      Done when: with `FID_IROPT_ON=ipcp`, f(-2) and f(5) print -2 and 5 on emit and `--nat`, and a global `= 9223372036854775807` builds and folds. Related: WP13, WP18.
+- [x] FC115. Remove division and modulo checks whose divisor range excludes 0 and -1 (S, perf).
+      Fixed Dec 3: a Div/Mod whose divisor range excludes 0 and (-1, or MIN for the dividend) is check-free on nat_ir and C; explain gives the true reason. Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): `fid explain test_fc115_div_range.fd _div` lists the div and mod checks removed by range analysis. (pidigits' bigint_mul_i64 no longer divides, so the original evidence is moot.) pe_ir still emits its zero check.
+      `peir_range_scan`'s Div/Mod arms (checks.fd:3663-3683) never mark the op check-free; `fid explain` on pidigits' `bigint_mul_i64` keeps a mod check on a divisor proved to be 1e9, with a false reason.
+      Done when: explain lists those checks as removed, and `fid disasm` of a divisor in [1, 10] shows no zero check.
+- [x] FC117. Track Vec lengths built by N pushes onto `Vec::new()` (M, perf).
+      `Vec_new`/`Vec_push_mem` facts now cover the five-push Vecs in nbody. Current `fid explain` removes all 44 bounds checks (0 kept); the positive push test and conditional/insufficient-push negatives pass across Windows native, C, and PE.
+      Done when: explain on nbody shows the step loop's get/set checks removed.
+- [x] FC118. Stop `fid explain` counting float and @wrapping operations as overflow checks (S, bug).
+      Fixed Dec 2: explain counts only integer ops outside @wrapping, and only divisions that check. Test test_fc118_explain_float_checks.
+      `explain_check_kind` (checks.fd:5806-5840) ignores the operand type: nbody's "99 kept" is mostly f64 arithmetic.
+      Done when: explain on nbody reports no check on any f64 operation (tooling test). Related: CP3, DB8.
+- [x] FC125. Run the IR optimizer before `fid wasm` (S, perf).
+      Done (XT38, commit 2b0eacaf): cmd_wasm runs iropt_native before wasm_generate; confirmed Dec 3 in compiler/main.fd (now main.fd:5443). Evidence Mar 12 with build/fc-optimize/fid-current10.exe: the ALL=1 wasm lane had 1,432 PASS, 79 FAIL, 9 BUILD and 103 SKIP over the current expanded corpus (1,549 runnable before run-time/reference skips); the fast aggregation matched the shell aggregator on all 221 overlapping verdicts. This is far above the old absolute 316-pass floor, but not a clean lane. nbody before/after artifacts were valid and output-identical (-169083133): 405,520 bytes with named optimizer passes off vs 461,950 optimized (+13.9%); one busy-machine Node run was 50.816 s vs 75.932 s, so the first performance evidence is negative, not a win.
+      `cmd_wasm` (main.fd:5277-5291) lowered and generated with no `iropt_native`.
+      Done when: wasm-test.sh ALL=1 passes at least 316/344 with it on, and size or run time of a benchmark is recorded before and after. Related: PL4, TG16.
+      Follow-up Dec 4 (fid-wasm2, uncommitted): the negative evidence above was investigated and partly fixed.
+      (a) cmd_wasm now runs iropt_native_wasm: on wasm inline2 and unroll default off (FID_IROPT_ON=inline2,unroll re-enables) because inline2's control-flow copies cost a state dispatch per block in the backend's task switch loops and its once-rule inflated the hot ownership dispatchers with cold code, while unroll only grew cold runtime code. (b) nat_c_sqrt/fabs/floor/ceil/trunc are emitted as their single wasm instructions at the call site (no call, no primitive body in the module; nat_c_round stays a call). (c) the task-switch analysis treats nat_call_fn/nat_clone_thread as indirect calls (edges to the ind node) instead of unconditional seeds, with references collected from both ConstFnRef and ConstStr — task entries escape as name strings through pe_fn_lookup/nat_fn_table, which a ConstFnRef-only scan misses (test_machine_tasks_once broke without the ConstStr half: tasks produced no work).
+      nbody 1m same-round Node, identical output: old compiler 17.8-19.9s, new 9.5s (wasmtime 20.7s vs 3.4s for the first, unsound build; sound-build wasmtime not re-measured); size 462,031 to 415,555 bytes. Correctness: test_machine_tasks_once/test_bg227_wake_delay/test_pe_task_order wasm outputs match the old compiler's, and 5 math/vec spot tests match the interpreter.
+      Dec 4 later (fid-wasm3, uncommitted): the remaining false contamination is fixed too. wg_as_analyze now computes CHA-style reachability from the emission roots (_start/main) — calls plus ConstFnRef/ConstStr references in reachable code make their targets reachable — and only references in reachable code contaminate indirect calls. The concurrency runtime's pe_fn_lookup("pe_co_main"/"pe_worker_main"/"pe_thread_main") strings sit in spawn paths nbody never reaches, so they no longer force the machinery into it. nbody 1m: 156,898 bytes (was 462,031 with the old compiler), 247 structured and 0 switch loops (was 63 switch loops), Node 2.3s (was 17.8-19.9s; wasmtime 3.4s vs 20.7s on the same-shape first build), output identical. Tasks still correct: test_machine_tasks_once prints the reference 2820/2795/610/true, and test_bg227_wake_delay/test_pe_task_order/test_cn23_sqrt_inline/test_stdlib_math wasm outputs match the old compiler's byte for byte. The full wasm lane was not re-run.
+- [x] FC126. Inline before `fid gpu` and fail on untranslated instructions (S, bug).
+      Fixed Dec 2: fid gpu inlines small helpers (iro_inline, 4 rounds) and stops on anything untranslated; --allow-untranslated keeps the old warning. tests/tooling/fc126-gpu-inline-check.sh. Left: helpers with branches are not inlined.
+      `cmd_gpu` (main.fd:6618-6659) runs no optimizer; calls, memory and floats become 0 with only a warning (gpu.fd:294-296, 1358, 1374), so a kernel calling a helper computes 0.
+      Done when: a kernel calling a one-line helper gives correct SPIR-V and PTX, and anything left untranslated exits non-zero. Related: AI87.
+- [x] FC128. Fix the multiply and matmul gradients (M, bug).
+      Fixed Dec 2: the tape keeps the forward inputs of mul and matmul (interpreter and C runtime); grad x*y and a 2x2 matmul match hand values and finite differences. Test test_fc128_mul_matmul_grad (run, ccompile).
+      interp.fd:14671-14673 passes `grad_out` unchanged to both multiply inputs, :14683-14685 gives matmul inputs all-ones; the C runtime's AG_MUL does the same (codegen_c.fd ~19195).
+      Done when: grad of x*y at (2, 3) is (3, 2), a finite-difference check of a 2x2 matmul passes on run and ccompile, and roadmap.md:474's "full reverse-mode AD for mul/matmul" is true. Related: AI66.
+- [x] FC130. Divide by constants with multiply-high on the machine layer (S, perf).
+      Fixed Dec 3: ng_gen_divmod_const (multiply-high and shifts, signed and unsigned, shared magic numbers in checks.fd ck_div_magic/ck_udiv_magic; FID_NAT_OFF=divmagic). Verified Dec 3 with a compiler built from the tree (build/r4, 23:27): `fid disasm` of x / 7 shows imul/sar/shr on x86_64-linux and smulh/asr/lsr on aarch64-linux, no divide; test_fc130_div_const on run, ccompile, emit, --nat.
+      Only pe_ir has `peir_div_magic` (pe_ir.fd:4555, 7411-7461); nat_ir's `ng_gen_divmod` (nat_ir.fd:31483) always emits a hardware divide.
+      Done when: `fid disasm` of `x / 7` on x86_64-linux and aarch64-linux shows no divide, with the pass matrix unchanged. Related: D2.
+
+## Tools: ark, lsp, debugger, scribe, veil, cparser
+
+- [x] FC134. Re-check open documents when a module they import changes (S, bug).
+      Fixed Dec 2: after didChange and didSave, every open document that imports the changed module (through chains) is re-checked. scripts/tl/lsp_fc134_dependents.py. Left: unsaved edits of an imported module are not seen (imports are read from disk).
+      didChange (lsp.fd:151-160) republishes diagnostics for the changed document only.
+      Done when: a probe opens a.fd and b.fd (b uses a), removes a function from a, and gets an error for b.fd without editing it.
+- [x] FC138. Keep the docs of annotated items in scribe (S, bug).
+      Fixed Dec 2 in compiler/scribe.fd and src/scribe.rs: annotation lines between a doc block and its item keep the doc and show in the signature. Test test_fc138_scribe_annotations, tests/tooling/scribe-annotations-check.sh.
+      `extract_docs` (scribe.fd:94-205) drops the `///` block when an `@annotation` line sits between it and the item; 353 stdlib doc blocks are followed by one (docs/stdlib/aes_gcm.md `aes_key_expand` has no description though aes_gcm.fd:165-166 has one).
+      Done when: a test with `/// doc` + `@pure` + `pub fn f` gets doc "doc", and aes_gcm.md describes aes_key_expand. Related: BG360.
+- [x] FC139. Split scribe parameters at top-level commas only (S, bug).
+      Fixed Dec 2: parameters split at top-level commas only, annotations kept apart from the name (scribe.fd and src/scribe.rs). tests/tooling/scribe-annotations-check.sh.
+      `extract_params_and_return` (scribe.fd:685-750) splits at every comma: docs/stdlib/plc.md:536 publishes `` `mem`: `&HashMap<str` ``; function-typed parameters break; annotations land in the name (`` `@secret key` ``).
+      Done when: scribe of `fn f(m: HashMap<str, i64>, g: fn(i64, i64) -> i64)` lists both parameters with full types. Related: BG360.
+- [x] FC140. Hash path pacts with SHA-256 over every file (S, bug).
+      Fixed Dec 2: path pacts hash every file (except .git and .fidcache) with SHA-256 (stdlib/sha256.fd, split out of crypto so the compiler does not import crypto's @secret code); old fnv: locks are accepted with a warning. tests/ark/ark-hash-index.sh.
+      `ark_tree_hash` (ark.fd:1033-1050) sums FNV-1a hashes (not collision-resistant) of `.fd` files only (`ark_collect_fd`, :993-1010), so C sources, data files and the pact's ark.toml change unnoticed.
+      Done when: changing a non-.fd file of a path pact makes `ark install` report a hash mismatch; old "fnv:" locks are accepted with a warning. Related: TL9.
+- [x] FC141. Delete the dead modules: hotreload, native_debugger, embedded, runtime, autograd, and wire or delete diag (S, health).
+      Fixed Dec 3: hotreload, native_debugger, embedded, runtime, autograd and diag deleted (59 modules), nothing imported them; test_diag.fd removed with diag; AGENTS.md, INDEX.md, the file-analysis and docs/compiler pages updated. Edit distance stays duplicated (compiler.fd, lsp, typechecker, main).
+      Nothing in compiler/, tools/ or tests/ imports the first five: `fid watch` is `cmd_watch` (main.fd:3790), Cortex-M is nat_thumb.fd, the Linux runtime is stdlib/linux_runtime/, autograd.fd is a 38-line no-op; main.fd:11459 keeps a dangling `cmd_native_debug` comment. diag.fd is used only by two selfhost tests and carries its own 37 error codes and edit distance while compiler.fd has `edit_distance` (:2672) and lsp, typechecker and main their own.
+      Done when: the five files and the comment are gone, diag.fd is either the one diagnostic and edit-distance module or deleted with its tests, `fid check compiler/main.fd` is clean, and AGENTS.md, INDEX.md, counts.md and the file-analysis pages give the new module count. Related: AI68.
+- [x] FC142. Make the ark index directory follow ARK_INDEX (S, bug).
+      Fixed Dec 2: each ARK_INDEX URL gets its own local copy (~/.ark/index-<hash>). tests/ark/ark-hash-index.sh.
+      `ark_index_dir` (ark.fd:1403-1409) is always ~/.ark/index and `ark_update_index` (:1458-1487) only reads ARK_INDEX when cloning, so switching registries keeps pulling the old one.
+      Done when: a tests/ark script resolves from index A, sets ARK_INDEX=B, and gets B's versions. Related: N6.
+- [x] FC143. Add `ark install --locked` (S, feature).
+      Done Dec 4: `ark install --locked` compares the resolution and the would-be lock with ark.lock and fails without writing it (missing lock, pact added or removed, changed path or files). tests/ark/ark-locked.sh 24 ok; ark-hash-index.sh and ark-paths.sh pass. Not caught: a pact whose effects ark.lock never recorded.
+      `ark_cmd_install` (ark.fd:3808-3818) knows only `--no-dev`, and resolution may rewrite ark.lock silently.
+      Done when: after a requirement edit in ark.toml, `ark install --locked` fails without writing the lock. Related: CU5.
+
+## Across the compiler
+
+- [x] FC150. Refresh the module headers and file-analysis pages against the code (S, docs).
+      Done Dec 4: headers of nat_ir, nat_enc, reach, lower, cparser, iropt, iropt_me, pe_ir_enc and irverify brought to the code; file-analysis pages debugger, veil, lsp, wasm, irverify, ir, iropt, egraph, rules, lower, nat_ir, iropt_me, cparser, reach, nat_enc refreshed; every page's LOC line regenerated; scripts/docs/file-analysis-counts-check.py: 58 match, 0 differ.
+      Stale against the code (each is listed in the review notes):
+      - nat_ir.fd:1-21 ("every IR value has a stack slot", "nothing calls C").
+      - nat_enc.fd's header (one RWX segment, though W^X and PIE exist).
+      - reach.fd:16 (emit only, though the C path uses it since CD3).
+      - The lower.fd header (describes the Rust port).
+      - Seven collapsed declaration lines in lower.fd that hide functions from grep.
+      - cparser.fd:13-14 (#if "not evaluated").
+      - iropt.fd:226 and iropt_me.fd:44-47 (passes "opt-in", "never run on the suite").
+      - pe_ir_enc.fd:2908 (the 4 GB stack reason).
+      - docs/file-analysis pages for lower, nat_ir, irverify, ir, debugger ("DEAD", 978 lines), veil ("broken"), lsp, iropt (Nov 9 pass table), egraph and rules (fixed findings listed open), and wasm.
+      Done when: each page's status, line count and findings match the code (a script compares the counts with `wc -l`), no header claims a limit the code has removed, and every pass in `FID_IROPT_STATS` output appears in iropt.md with its real default. Related: CN84.

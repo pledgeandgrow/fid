@@ -15,6 +15,9 @@
 #             built here; run on Windows ARM64 / FreeBSD)
 #             x86_64-windows | x86_64-windows-pe              (on Windows; TL6:
 #             from Linux/macOS too, run under wine when installed)
+#             thumbv7m-linux                                  (FC12: Cortex-M
+#             Thumb-2, compiler/nat_thumb.fd; always the native backend,
+#             run under qemu-arm; see THUMB below)
 #   A target this host cannot run is built only: its results say "BUILT"
 #   for each test that built (BUILD_ONLY=1 forces that on any target).
 #   FID=<path to fid>   default release/fid.exe (release/fid on Linux)
@@ -67,6 +70,9 @@ if [ -z "${FID:-}" ]; then
   if [ "$HOST" = windows ]; then FID=release/fid.exe; else FID=release/fid; fi
 fi
 JOBS="${JOBS:-8}"
+# FC12: Cortex-M has no C path (zig cc has no thumbv7m-linux libc here):
+# its lane is the native backend (`fid emit --target thumbv7m-linux`)
+case "$TARGET" in thumbv7m-linux*) NATIVE=1 ;; esac
 OUT="${OUT:-build/cross/$TARGET}"
 if [ "${NATIVE:-}" = 1 ]; then OUT="${OUT}-native"; fi
 EXT=bin
@@ -77,6 +83,7 @@ export CC="${CC:-zig cc}"
 case "$TARGET" in
   aarch64-linux*|arm64-linux*) RUNNER=qemu-aarch64; TOS=linux ;;
   riscv64-linux*)              RUNNER=qemu-riscv64; TOS=linux ;;
+  thumbv7m-linux*)             RUNNER=qemu-arm;     TOS=linux ;;   # FC12: a static ARMv7-M ELF, run as tests/nattools/thumb_check.sh runs it
   x86_64-linux*)               RUNNER="";           TOS=linux ;;
   x86_64-windows*)             RUNNER="";           TOS=windows ;;   # NATIVE=1: emit --nat, run here
   aarch64-windows*|arm64-windows*) RUNNER="";       TOS=windows ;;   # PL3: through C (aarch64-windows-gnu)
@@ -100,7 +107,7 @@ fi
 # also on Windows ARM64); macOS ones on a Mac (x86-64 on Apple silicon
 # through Rosetta 2, when installed); FreeBSD ones on FreeBSD. Anything
 # else is built only.
-case "$TARGET" in aarch64*|arm64*) TARCH=aarch64 ;; riscv64*) TARCH=riscv64 ;; wasm*|wasi) TARCH=wasm32 ;; *) TARCH=x86_64 ;; esac
+case "$TARGET" in aarch64*|arm64*) TARCH=aarch64 ;; riscv64*) TARCH=riscv64 ;; thumb*) TARCH=arm ;; wasm*|wasi) TARCH=wasm32 ;; *) TARCH=x86_64 ;; esac
 RUN_HERE=1
 case "$TOS" in
   windows) { [ "$HOST" = windows ] && { [ "$TARCH" = "$HARCH" ] || [ "$TARCH" = x86_64 ]; }; } || RUN_HERE=0 ;;
@@ -198,6 +205,35 @@ if [ ! -f compiler/main.fd ]; then
     fi
   done
 fi
+# THUMB (FC12): what compiler/nat_thumb.fd does not generate, by design or
+# not yet, read from each test's text: floats (every f32/f64 operation is
+# a th_unsupported error until FC13), threads and tasks (spawn, async,
+# channels, parallel blocks: no scheduler in the Cortex-M runtime), C
+# (extern "C": a static image with no C library), autograd. Each such test
+# is "SKIP (<reason>)" with the reason; the rest of the list is
+# scripts/lane-skips.txt's `thumbv7m-linux*` lines. THUMB_ALL=1 builds
+# them all (to see what FC13 and later work changes).
+case "$TARGET" in
+  thumbv7m-linux*)
+    if [ "${THUMB_ALL:-}" != 1 ]; then
+      for f in "${TESTS[@]+"${TESTS[@]}"}"; do
+        b="${f##*/}"; b="${b%.fd}"
+        [[ "$LSKIP" == *$'\n'"$b|"* ]] && continue
+        txt=$(tr -d '\r' < "$f" 2> /dev/null | sed 's#//.*$##')
+        why=""
+        if printf '%s\n' "$txt" | grep -aqE '\bf(32|64)\b|[0-9]\.[0-9]|\bto_float\b|float_to_str|sqrt\('; then
+          why="floats: nat_thumb has no floating point yet (FC13)"
+        elif printf '%s\n' "$txt" | grep -aqE '\b(spawn|async|await|parallel|select)\b|chan_|Channel|Mutex|Atomic|\btask_'; then
+          why="threads and tasks: the Cortex-M runtime has no scheduler"
+        elif printf '%s\n' "$txt" | grep -aqE 'extern "C"|p_dl_|dlopen'; then
+          why="calls C: a thumbv7m-linux image is static, with no C library"
+        elif printf '%s\n' "$txt" | grep -aqE 'autograd|\bTensor\b|tensor_'; then
+          why="autograd and tensors: not in nat_thumb"
+        fi
+        [ -n "$why" ] && LSKIP="$LSKIP$b|$why"$'\n'
+      done
+    fi ;;
+esac
 ALL_TESTS=("${TESTS[@]+"${TESTS[@]}"}")
 TESTS=()
 lskip=0

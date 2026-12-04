@@ -41,6 +41,7 @@ use compiler::tv;
 use compiler::ast_ser;
 use compiler::ir_ser;
 use compiler::pgo;
+use compiler::irverify;
 /// Largest callee (instructions, its return included) that is inlined.
 const IRO_INLINE_MAX: i64 = 16;
 /// SP2: per-pass times of the last iropt_native for the --time table
@@ -72,9 +73,69 @@ pub fn iropt_native_wasm(module: &mut IrModule) {
     iropt_native(module);
 }
 
+/// FC24: FID_VERIFY=each, read once per iropt_native.
+var g_iro_verify_each: bool = false;
+
+/// FC24: with FID_VERIFY=each, the module after module pass `pass`; the
+/// first malformed result stops the build with the verifier's messages,
+/// which name the pass.
+fn iro_verify_each(module: &IrModule, pass: str) {
+    if g_iro_verify_each {
+        iro_verify_stop(ir_verify(module, "after iropt pass " + pass));
+    }
+}
+
+/// FC24: the same after a per-function pass that changed `f`.
+fn iro_verify_fn_each(f: &mut IrFunction, pass: str) {
+    if g_iro_verify_each {
+        iro_inject_bad(f, pass);
+        iro_verify_stop(ir_verify_function(f, "after iropt pass " + pass));
+    }
+}
+
+/// FC24's test hook: with FID_VERIFY=each and FID_VERIFY_INJECT=<pass>,
+/// the first function that per-function pass leaves gets a bad rewrite
+/// (its first block lists a value that is no instruction), so a check can
+/// see the verifier stop the build and name <pass>
+/// (tests/tooling/fc24-verify-inject-check.sh). Per-function passes only:
+/// midend, devirt, closuredevirt, quietcall, licm, version, rotate and
+/// every pass iro_time runs.
+var g_iro_inject: str = "";
+var g_iro_inject_read: bool = false;
+
+fn iro_inject_bad(f: &mut IrFunction, pass: str) {
+    if !g_iro_inject_read {
+        g_iro_inject_read = true;
+        var v: str = p_getenv("FID_VERIFY_INJECT");
+        if (v as i64) != 0 {
+            g_iro_inject = v;
+        }
+    }
+    if g_iro_inject == "" || g_iro_inject != pass || f.blocks.len() == 0 {
+        return;
+    }
+    var blk: BasicBlock = f.blocks.get(0);
+    blk.instructions.push(f.next_value + 1000000);
+    f.blocks.set(0, blk);
+}
+
+fn iro_verify_stop(errs: Vec<str>) {
+    if errs.len() == 0 {
+        return;
+    }
+    var i: i64 = 0;
+    while i < errs.len() {
+        print(errs.get(i) + "\n");
+        i = i + 1;
+    }
+    print("FID_VERIFY=each: stopped after the first pass whose result is malformed\n");
+    p_exit(1);
+}
+
 /// Run every pass on `module` (the pass manager: see iro_pass_on).
 pub fn iropt_native(module: &mut IrModule) {
     var stats: bool = iro_stats_on();
+    g_iro_verify_each = ir_verify_each_on();
     // SP2: the per-pass times are also kept for the --time table
     // (g_iro_time_on, set by compiler.fd set_time_on)
     var timing: bool = stats || g_iro_time_on;
@@ -82,6 +143,9 @@ pub fn iropt_native(module: &mut IrModule) {
     g_iro_pass_ms = Vec::new();
     // BG243: the inlined calls of this module only
     iro_inl_sites_reset();
+    // FC116: no calls count as keeping Vec lengths while the passes run
+    // (the set is made at the end, from the IR the backend compiles)
+    peir_vsafe_clear();
     if g_iro_remarks_on {
         g_iro_remarks = Vec::new();
     }
@@ -124,6 +188,7 @@ pub fn iropt_native(module: &mut IrModule) {
             cfi = cfi + 1;
         }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0);
+        iro_verify_each(module, "closuredevirt");
     }
     // LG5: clone higher-order fns per known closure env so their inner
     // CallPtr dispatch becomes a direct Call — inlinable below.
@@ -139,6 +204,7 @@ pub fn iropt_native(module: &mut IrModule) {
             n_hof = 0;
         }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "hofspec", timing, tm0);
+        iro_verify_each(module, "hofspec");
     }
     // OP14: clone a function per concrete type of a `dyn` argument whose
     // trait calls it makes on that parameter (they become direct calls,
@@ -149,6 +215,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_trace("dynspec", "-");
         n_dspec = iro_dyn_specialize(module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "dynspec", timing, tm0);
+        iro_verify_each(module, "dynspec");
     }
     // OP14: a trait call or closure call on a value read from a struct
     // field every store of which stores one dyn type / one closure target
@@ -161,6 +228,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_trace("fielddevirt", "-");
         iro_field_devirt(module, &mut n_fdv);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "fielddevirt", timing, tm0);
+        iro_verify_each(module, "fielddevirt");
     }
     // LF16, LF14 (opt-in: FID_IROPT_ON=soleown, vecsroa; iro_vec_locals):
     // vec_own on a Vec nothing shares goes, a small local Vec of words
@@ -172,6 +240,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_trace("vecsroa", "-");
         iro_vec_locals(module, on_soleown, on_vecsroa);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "vecsroa", timing, tm0);
+        iro_verify_each(module, "vecsroa");
     }
     // SP3: functions added since reach0 was computed (hofspec's and
     // dynspec's clones) are inlined into like the functions they copy
@@ -190,6 +259,7 @@ pub fn iropt_native(module: &mut IrModule) {
         iro_inline_in(module, reach0);
         var _tv_inl: bool = tv_mod_after("inline", &tvm_inl, module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inline", timing, tm0);
+        iro_verify_each(module, "inline");
     }
     // ME20, ME21: inlining across functions, bottom-up, only into functions
     // main reaches (on by default since OP5: iropt_me.fd IME_DEFAULT_ON;
@@ -201,6 +271,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_inline_reached(module, iro_inline_reach(module));
         var _tv_inl2: bool = tv_mod_after("inline2", &tvm_inl2, module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inline2", timing, tm0);
+        iro_verify_each(module, "inline2");
     } else if ime_on("inlineclo") {
         // WP16: inline2's once-called rule for closures only, when inline2
         // is off (on by default since Nov 17: iropt_me.fd IME_DEFAULT_ON;
@@ -211,6 +282,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_inline_closures(module);
         var _tv_clo: bool = tv_mod_after("inlineclo", &tvm_clo, module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "inlineclo", timing, tm0);
+        iro_verify_each(module, "inlineclo");
     }
     var n_fold: i64 = 0;
     var n_spec: i64 = 0;
@@ -266,6 +338,15 @@ pub fn iropt_native(module: &mut IrModule) {
     // OP8: on by default since Nov 15 (41 programs of the suite emitted with
     // it on and off: same output and exit status; FID_IROPT_OFF=dse)
     var on_dse: bool = iro_pass_on("dse");
+    // OM134: stack slots nothing uses after promote, dse and dce
+    // (FID_IROPT_OFF=dalloca keeps them)
+    var on_dalloca: bool = iro_pass_on("dalloca");
+    var n_dalloca: i64 = 0;
+    // OM150: a tag word loaded again in a block the first load dominates,
+    // with no write in between, reuses the first load (iropt_me.fd
+    // ime_tag_cse; FID_IROPT_OFF=tagcse keeps every load)
+    var on_tagcse: bool = iro_pass_on("tagcse");
+    var n_tagcse: i64 = 0;
     var on_simplify: bool = iro_pass_on("simplify") && ime_on("simplify");
     var n_cdev: i64 = 0;
     var n_branch: i64 = 0;
@@ -317,6 +398,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_trace("envtrim", "-");
         n_envtrim = iro_env_trim(module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "envtrim", timing, tm0);
+        iro_verify_each(module, "envtrim");
     }
     // WP13: constants from the call sites move into the callees first, so the
     // per-function passes below see them.
@@ -329,6 +411,7 @@ pub fn iropt_native(module: &mut IrModule) {
             n_ipcp = 0;
         }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "ipcp", timing, tm0);
+        iro_verify_each(module, "ipcp");
     }
     // WP14: mixed constant/varying parameters get specialized clones.
     if has_main && on_spec {
@@ -344,6 +427,7 @@ pub fn iropt_native(module: &mut IrModule) {
             n_spec = 0;
         }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "spec", timing, tm0);
+        iro_verify_each(module, "spec");
     }
     // WP18: never-written globals fold to their initializer.
     if has_main && on_gconst {
@@ -355,6 +439,7 @@ pub fn iropt_native(module: &mut IrModule) {
             n_gconst = 0;
         }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "gconst", timing, tm0);
+        iro_verify_each(module, "gconst");
     }
     // LF10 (checks.fd peir_note_param_ranges, on by default;
     // FID_IROPT_OFF=paramrange): an internal function's i64 parameters
@@ -370,6 +455,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_trace("paramrange", "-");
         peir_note_param_ranges(module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "paramrange", timing, tm0);
+        iro_verify_each(module, "paramrange");
     }
     // OP25: what each function does, transitively, so LICM can move a call
     // that does nothing but compute (and maybe panic) out of a loop's
@@ -382,6 +468,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_trace("licmcall", "-");
         licm_masks = iro_effect_masks_in(module, mid_reach);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "licmcall", timing, tm0);
+        iro_verify_each(module, "licmcall");
     }
     // OP25 (Nov 16; on by default since Nov 17, FID_IROPT_OFF=quietcall):
     // the functions every call of which ends without a panic (no loop, no
@@ -402,6 +489,7 @@ pub fn iropt_native(module: &mut IrModule) {
         }
         g_iro_quiet = iro_quiet_fns_in(module, mid_reach);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "quietcall", timing, tm0);
+        iro_verify_each(module, "quietcall");
     }
     var n_dcall: i64 = 0;
     // OP25: the same masks, by name, for the mid-end passes of iropt_me,
@@ -452,6 +540,7 @@ pub fn iropt_native(module: &mut IrModule) {
         }
         ime_set_call_facts(pure_set, nowrite_set);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "callfacts", timing, tm0);
+        iro_verify_each(module, "callfacts");
     }
     // LF2: reference parameters no callee lets go of, so the alias query
     // (iropt_me) knows a local passed by `&`/`&mut` is reached only by the
@@ -464,6 +553,7 @@ pub fn iropt_native(module: &mut IrModule) {
         ime_trace("lendref", "-");
         ime_note_ref_params(module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "lendref", timing, tm0);
+        iro_verify_each(module, "lendref");
     } else {
         ime_forget_ref_params();
     }
@@ -472,18 +562,27 @@ pub fn iropt_native(module: &mut IrModule) {
     // imc_emit_default_path): a function whose IR, the IR of every function
     // it names (transitively, iro_imc_key) and the switches are an earlier
     // build's gets what the passes made of it then. Off with the counters
-    // (FID_IROPT_STATS), --validate, remarks, a profile, paramrange or
-    // FID_LIBFACTS_IN, whose inputs the key does not hold.
+    // (FID_IROPT_STATS), --validate, remarks, a profile or
+    // FID_LIBFACTS_IN, whose inputs the key does not hold. FC113: on with
+    // paramrange (the default, so the memo never ran): the key holds each
+    // closure member's LF10 facts (iro_imc_key, checks.fd peir_prm_facts).
+    // FID_IROCACHE_PRM=0: off with paramrange, as before.
     var imc_verify: bool = imc_verify_on();
-    var imc_on: bool = !stats && !tv_on() && !g_iro_remarks_on && !pgo_active() && !peir_prm_wanted() && !imc_env_set("FID_LIBFACTS_IN") && imc_begin();
+    var imc_prm_ok: bool = true;
+    val imc_prm_env: str = p_getenv("FID_IROCACHE_PRM");
+    if (imc_prm_env as i64) != 0 && imc_prm_env == "0" && peir_prm_wanted() {
+        imc_prm_ok = false;
+    }
+    var imc_on: bool = !stats && !tv_on() && !g_iro_remarks_on && !pgo_active() && imc_prm_ok && !imc_env_set("FID_LIBFACTS_IN") && imc_begin();
     var imc_salt: i64 = 0;
     var imc: IroImc = iro_imc_empty();
     if imc_on {
         tm0 = iro_clock(timing);
-        var imc_flags: i64 = iro_imc_bit(on_fold, 0) + iro_imc_bit(on_simplify, 1) + iro_imc_bit(on_branch, 2) + iro_imc_bit(on_facts, 3) + iro_imc_bit(on_sccp, 4) + iro_imc_bit(on_promote, 5) + iro_imc_bit(on_devirt, 6) + iro_imc_bit(on_cdev, 7) + iro_imc_bit(on_dse, 8) + iro_imc_bit(on_quiet, 9) + iro_imc_bit(on_dce, 10) + iro_imc_bit(on_tail, 11) + iro_imc_bit(on_gvn, 12) + iro_imc_bit(on_licm, 13) + iro_imc_bit(on_iv, 14) + iro_imc_bit(on_version, 15) + iro_imc_bit(on_guardcall, 16) + iro_imc_bit(on_nowrite, 17) + iro_imc_bit(has_main, 18) + iro_imc_bit(licm_masks.len() > 0, 19) + iro_imc_bit(quiet_masks.len() > 0, 20) + iro_imc_bit(on_rotate, 21);
+        var imc_flags: i64 = iro_imc_bit(on_fold, 0) + iro_imc_bit(on_simplify, 1) + iro_imc_bit(on_branch, 2) + iro_imc_bit(on_facts, 3) + iro_imc_bit(on_sccp, 4) + iro_imc_bit(on_promote, 5) + iro_imc_bit(on_devirt, 6) + iro_imc_bit(on_cdev, 7) + iro_imc_bit(on_dse, 8) + iro_imc_bit(on_quiet, 9) + iro_imc_bit(on_dce, 10) + iro_imc_bit(on_tail, 11) + iro_imc_bit(on_gvn, 12) + iro_imc_bit(on_licm, 13) + iro_imc_bit(on_iv, 14) + iro_imc_bit(on_version, 15) + iro_imc_bit(on_guardcall, 16) + iro_imc_bit(on_nowrite, 17) + iro_imc_bit(has_main, 18) + iro_imc_bit(licm_masks.len() > 0, 19) + iro_imc_bit(quiet_masks.len() > 0, 20) + iro_imc_bit(on_rotate, 21) + iro_imc_bit(on_dalloca, 22) + iro_imc_bit(on_tagcse, 23);
         imc_salt = iro_imc_salt(module, imc_flags);
         imc = iro_imc_prepare(module, reach, has_main);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "irocache", timing, tm0);
+        iro_verify_each(module, "irocache");
     }
     // 2g.90 (VF6): with --validate, the runs that check the passes below
     // read the module's constant globals as their literals
@@ -546,6 +645,7 @@ pub fn iropt_native(module: &mut IrModule) {
             iro_uses_forget();
         }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "midend", timing, tm0);
+        iro_verify_fn_each(&mut f, "midend");
         if on_fold && iro_time(&mut tp_names, &mut tp_ms, &mut tp_hits, "fold", timing, &mut f) {
             changed = true;
             n_fold = n_fold + 1;
@@ -592,6 +692,7 @@ pub fn iropt_native(module: &mut IrModule) {
                 iro_uses_forget();
             }
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "devirt", timing, tm0);
+            iro_verify_fn_each(&mut f, "devirt");
             if dv {
                 changed = true;
                 n_devirt = n_devirt + 1;
@@ -606,6 +707,7 @@ pub fn iropt_native(module: &mut IrModule) {
             ime_trace("closuredevirt", f.name);
             var cdv: bool = iro_closure_devirt(module, &mut f);
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0);
+            iro_verify_fn_each(&mut f, "closuredevirt");
             if cdv {
                 changed = true;
                 n_cdev = n_cdev + 1;
@@ -624,6 +726,7 @@ pub fn iropt_native(module: &mut IrModule) {
             ime_trace("quietcall", f.name);
             var dcl: bool = iro_dead_calls(module, &quiet_masks, &mut f);
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "quietcall", timing, tm0);
+            iro_verify_fn_each(&mut f, "quietcall");
             if dcl {
                 changed = true;
                 n_dcall = n_dcall + 1;
@@ -641,6 +744,11 @@ pub fn iropt_native(module: &mut IrModule) {
             // frequent cleanup pass and the passes around it share it
             iro_uses_dead(&f);
         }
+        if on_dalloca && iro_time(&mut tp_names, &mut tp_ms, &mut tp_hits, "dalloca", timing, &mut f) {
+            changed = true;
+            n_dalloca = n_dalloca + 1;
+            iro_uses_forget();
+        }
         if on_tail && iro_time(&mut tp_names, &mut tp_ms, &mut tp_hits, "tailcall", timing, &mut f) {
             changed = true;
             n_tail = n_tail + 1;
@@ -649,6 +757,12 @@ pub fn iropt_native(module: &mut IrModule) {
         if on_gvn && iro_time(&mut tp_names, &mut tp_ms, &mut tp_hits, "gvn", timing, &mut f) {
             changed = true;
             n_gvn = n_gvn + 1;
+            iro_uses_forget();
+        }
+        // OM150: after gvn, which made each arm's tag address one value
+        if on_tagcse && iro_time(&mut tp_names, &mut tp_ms, &mut tp_hits, "tagcse", timing, &mut f) {
+            changed = true;
+            n_tagcse = n_tagcse + 1;
             iro_uses_forget();
         }
         if on_licm {
@@ -667,6 +781,7 @@ pub fn iropt_native(module: &mut IrModule) {
                 }
             }
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "licm", timing, tm0);
+            iro_verify_fn_each(&mut f, "licm");
             if lc {
                 changed = true;
                 n_licm = n_licm + 1;
@@ -686,6 +801,7 @@ pub fn iropt_native(module: &mut IrModule) {
             f = iro_version(f);
             iro_uses_forget();
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "version", timing, tm0);
+            iro_verify_fn_each(&mut f, "version");
             if g_iro_nver > 0 {
                 changed = true;
                 n_ver = n_ver + g_iro_nver;
@@ -699,6 +815,7 @@ pub fn iropt_native(module: &mut IrModule) {
             ime_trace("rotate", f.name);
             var rot: bool = ime_rotate_pass(&mut f);
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "rotate", timing, tm0);
+            iro_verify_fn_each(&mut f, "rotate");
             if rot {
                 changed = true;
                 n_rot = n_rot + 1;
@@ -748,6 +865,7 @@ pub fn iropt_native(module: &mut IrModule) {
             n_icf = 0;
         }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "icf", timing, tm0);
+        iro_verify_each(module, "icf");
     }
     // WP15: functions optimization made unreachable (callers inlined,
     // calls rewritten) are removed now, not only before optimization.
@@ -769,7 +887,15 @@ pub fn iropt_native(module: &mut IrModule) {
         deadf = IrModule_dead_function_elimination(module);
         deadg = IrModule_dead_global_elimination(module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "deadf", timing, tm0);
+        iro_verify_each(module, "deadf");
     }
+    // FC116 (checks.fd peir_note_vec_safe; FID_IROPT_OFF=vsafecall): the
+    // functions a call to which leaves every Vec of the caller as it was,
+    // so a counted loop that calls one keeps its bounds proof in the
+    // backend (pe_ir, nat_ir: peir_unchecked_ops). Last, on the final IR.
+    tm0 = iro_clock(timing);
+    var n_vsafe: i64 = peir_note_vec_safe(module);
+    iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "vsafecall", timing, tm0);
     // WP20: emit the library-facts artifact when the consumer asked for one.
     iro_libfacts(module);
     if g_iro_time_on {
@@ -782,6 +908,8 @@ pub fn iropt_native(module: &mut IrModule) {
         // WP7/WP15: tests/tooling/wp-defaults-check.sh reads these lines
         p_eprint_str("iropt: dead functions " + int_to_str(deadf) + ", dead globals " + int_to_str(deadg) + "\n");
         p_eprint_str("iropt: envtrim " + int_to_str(n_envtrim) + " calls\n");
+        // FC116: tests/tooling/fc116-regexredux-check.sh reads this line
+        p_eprint_str("iropt: vsafecall " + int_to_str(n_vsafe) + " functions keep their callers' Vecs\n");
         if n_icf > 0 {
             p_eprint_str("iropt: identical functions folded " + int_to_str(n_icf) + "\n");
         }
@@ -794,7 +922,7 @@ pub fn iropt_native(module: &mut IrModule) {
         // a call that writes nothing kept a memory fact (loadhoist, forward,
         // match facts, vecdata); tests/tooling/op25-check.sh reads this line
         p_eprint_str("iropt: guardcall " + int_to_str(ime_guardcall_count()) + " calls, nowritecall " + int_to_str(ime_nowrite_count()) + " facts kept\n");
-        p_eprint_str("iropt: fold " + int_to_str(n_fold) + ", simplify " + int_to_str(n_simp) + ", branchfold " + int_to_str(n_branch) + ", branchfacts " + int_to_str(n_facts) + ", sccp " + int_to_str(n_sccp) + ", promote " + int_to_str(n_promote) + ", ipcp " + int_to_str(n_ipcp) + ", devirt " + int_to_str(n_devirt) + ", gconst " + int_to_str(n_gconst) + ", dse " + int_to_str(n_dse) + ", dce " + int_to_str(n_dce) + ", tailcall " + int_to_str(n_tail) + ", gvn " + int_to_str(n_gvn) + ", licm " + int_to_str(n_licm) + ", iv " + int_to_str(n_iv) + ", spec " + int_to_str(n_spec) + ", cdevirt " + int_to_str(n_cdev) + ", hofspec " + int_to_str(n_hof) + ", versioned loops " + int_to_str(n_ver) + " functions changed\n");
+        p_eprint_str("iropt: fold " + int_to_str(n_fold) + ", simplify " + int_to_str(n_simp) + ", branchfold " + int_to_str(n_branch) + ", branchfacts " + int_to_str(n_facts) + ", sccp " + int_to_str(n_sccp) + ", promote " + int_to_str(n_promote) + ", ipcp " + int_to_str(n_ipcp) + ", devirt " + int_to_str(n_devirt) + ", gconst " + int_to_str(n_gconst) + ", dse " + int_to_str(n_dse) + ", dce " + int_to_str(n_dce) + ", dead allocas " + int_to_str(n_dalloca) + ", tailcall " + int_to_str(n_tail) + ", gvn " + int_to_str(n_gvn) + ", licm " + int_to_str(n_licm) + ", iv " + int_to_str(n_iv) + ", spec " + int_to_str(n_spec) + ", cdevirt " + int_to_str(n_cdev) + ", hofspec " + int_to_str(n_hof) + ", versioned loops " + int_to_str(n_ver) + " functions changed\n");
         // OP9 (compiler/iropt_me.fd): operations moved out of loops under a
         // guard, Vec element reads off a data pointer loaded before the
         // loop; tests/tooling/licmguard-check.sh reads this line
@@ -821,6 +949,9 @@ pub fn iropt_native(module: &mut IrModule) {
         // was copied to their latch; tests/tooling/rotate-check.sh reads it
         p_eprint_str(ssa_exit_stats_line());
         p_eprint_str("iropt: rotate " + int_to_str(ime_rotate_count()) + " loops in " + int_to_str(n_rot) + " functions\n");
+        // OM150 (iropt_me.fd ime_tag_cse): tag loads reused from a
+        // dominating block; scripts/midend-check.sh's tagcse test reads it
+        p_eprint_str("iropt: tagcse " + int_to_str(ime_tagcse_count()) + " tag loads removed in " + int_to_str(n_tagcse) + " functions\n");
         // OP3: CFGs built vs handed back unchanged (iro_cfg's cache), and
         // the analyses cached with it: loop trees (iro_loops), use lists
         // (iro_uses_entry); tests/tooling/cfgcache-check.sh reads these
@@ -829,10 +960,19 @@ pub fn iropt_native(module: &mut IrModule) {
         p_eprint_str("iropt: uses built " + int_to_str(iro_uses_builds()) + ", reused " + int_to_str(iro_uses_reused()) + "\n");
         // ME30: what the mid-end did, for scripts/me-measure.sh
         p_eprint_str("iropt: instructions " + int_to_str(insts_before) + " -> " + int_to_str(insts_after) + " in " + int_to_str(p_clock_now_ms() - t_start) + " ms\n");
-        // ME5: per-pass timing, most expensive first
+        // ME5: per-pass timing, most expensive first. OM121:
+        // FID_IROPT_STATS=order keeps the order the passes first ran in (the
+        // pipeline, with how many times each ran)
+        val by_order: bool = iro_stats_order();
+        if by_order {
+            p_eprint_str("iropt: passes in the order they first ran\n");
+        }
         var ti: i64 = 0;
         while ti < tp_ms.len() {
             var tj: i64 = ti + 1;
+            if by_order {
+                tj = tp_ms.len();
+            }
             while tj < tp_ms.len() {
                 if tp_ms.get(tj) > tp_ms.get(ti) {
                     var m1: i64 = tp_ms.get(ti);
@@ -847,7 +987,7 @@ pub fn iropt_native(module: &mut IrModule) {
                 }
                 tj = tj + 1;
             }
-            p_eprint_str("iropt: pass " + tp_names.get(ti) + ": " + int_to_str(tp_ms.get(ti)) + " ms (" + int_to_str(tp_hits.get(ti)) + " calls)\n");
+            p_eprint_str("iropt: pass " + tp_names.get(ti) + ": " + int_to_str(tp_ms.get(ti)) + " ms (" + int_to_str(tp_hits.get(ti)) + " calls" + iro_pass_delta_text(tp_names.get(ti)) + ")\n");
             ti = ti + 1;
         }
     }
@@ -1095,6 +1235,14 @@ fn iro_imc_key(imc: &mut IroImc, module: &IrModule, i: i64, salt: i64) -> i64 {
         h = mec_mix(h, imc_hs(module.functions.get(m2).name));
         h = mec_mix(h, imc.ext.get(m2));
         h = mec_mix(h, imc.runs.get(m2));
+        // FC113: the ranges LF10 gives its parameters (from every call of
+        // it, callers outside this closure included) and its return
+        val facts: Vec<i64> = peir_prm_facts(module.functions.get(m2).name);
+        var fk: i64 = 0;
+        while fk < facts.len() {
+            h = mec_mix(h, facts.get(fk));
+            fk = fk + 1;
+        }
         if m2 == i {
             h = mec_mix(h, 7);
         }
@@ -1109,8 +1257,10 @@ fn iro_time(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: 
     // RL20: "[iropt] <pass> <fn>" under FID_CRASH_TRACE (iropt_me.fd)
     ime_trace(name, f.name);
     var t0: i64 = 0;
+    var n0: i64 = 0;
     if stats {
         t0 = p_clock_now_ms();
+        n0 = iro_count_insts(f);
     }
     var changed: bool = false;
     // RL5/VF6: with --validate the function before the pass is kept and the
@@ -1140,11 +1290,17 @@ fn iro_time(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: 
     if name == "dce" {
         changed = iro_dce(f);
     }
+    if name == "dalloca" {
+        changed = iro_dead_allocas(f);
+    }
     if name == "tailcall" {
         changed = iro_tailcalls(f);
     }
     if name == "gvn" {
         changed = iro_gvn(f);
+    }
+    if name == "tagcse" {
+        changed = ime_tag_cse(f);
     }
     if name == "iv" {
         changed = iro_iv(f);
@@ -1156,8 +1312,48 @@ fn iro_time(names: &mut Vec<str>, ms: &mut Vec<i64>, hits: &mut Vec<i64>, name: 
     if changed && !tv_after(name, &tv_pre, f) {
         changed = false;
     }
+    if changed {
+        iro_verify_fn_each(f, name);
+    }
+    if stats && changed {
+        iro_pass_delta(name, iro_count_insts(f) - n0);
+    }
     iro_time_note(names, ms, hits, name, stats, t0);
     return changed;
+}
+
+// OM125: instructions each per-function pass removed and added, summed
+// over the functions it changed (FID_IROPT_STATS): pass name -> count
+var g_iro_pass_rm: i64 = 0;
+var g_iro_pass_add: i64 = 0;
+
+/// OM125: record that pass `name` changed a function's instruction count
+/// by `delta` (negative: removed).
+fn iro_pass_delta(name: str, delta: i64) {
+    if g_iro_pass_rm == 0 {
+        g_iro_pass_rm = HashMap_new();
+        g_iro_pass_add = HashMap_new();
+    }
+    if delta < 0 {
+        HashMap_insert(g_iro_pass_rm, name, HashMap_get_or(g_iro_pass_rm, name, 0) - delta);
+    }
+    if delta > 0 {
+        HashMap_insert(g_iro_pass_add, name, HashMap_get_or(g_iro_pass_add, name, 0) + delta);
+    }
+}
+
+/// OM125: ", -R +A instructions" for pass `name`, or "" when it is not a
+/// per-function pass or changed no count.
+fn iro_pass_delta_text(name: str) -> str {
+    if g_iro_pass_rm == 0 {
+        return "";
+    }
+    var rm: i64 = HashMap_get_or(g_iro_pass_rm, name, 0);
+    var add: i64 = HashMap_get_or(g_iro_pass_add, name, 0);
+    if rm == 0 && add == 0 {
+        return "";
+    }
+    return ", -" + int_to_str(rm) + " +" + int_to_str(add) + " instructions";
 }
 
 /// The clock when `stats` (0 otherwise: no clock read without stats).
@@ -1770,6 +1966,15 @@ fn iro_not_inlined_why(callee: &IrFunction, caller: &IrFunction, site: i64) -> s
                             }
                         }
                     }
+                    // OM131: a call names its callee (and a panic is one)
+                    Inst::Call(icn, _, _, _) => {
+                        if !iro_inlinable_inst(inst) {
+                            if str_contains(icn, "panic") {
+                                return "it calls " + icn + " (a panic path stays in its own function)";
+                            }
+                            return "it calls " + icn + " (the straight-line inliner takes no callee that calls)";
+                        }
+                    }
                     _ => {
                         if !iro_inlinable_inst(inst) {
                             return "it does " + inst_kind_name(&inst) + " (calls, prints, memory and regions are not inlined)";
@@ -1799,7 +2004,188 @@ fn iro_remark_inline(caller: &IrFunction, callee: &IrFunction, why: str) {
         return;
     }
     HashMap_insert(g_iro_remark_seen, key, 1);
-    g_iro_remarks.push("fn " + caller.name + ": call to " + callee.name + " not inlined: " + why);
+    g_iro_remarks.push("fn " + caller.name + ": call to " + callee.name + " not inlined: " + why + iro_why_constraint(why));
+}
+
+/// OM131: whether `fid explain --missed` reports on function `name`: one
+/// whose name holds `filt`, or with no filter one of the program's own
+/// files (not core, not the standard library).
+fn iro_missed_wanted(name: str, filt: str) -> bool {
+    if str_len(filt) > 0 {
+        return str_find(name, filt) >= 0;
+    }
+    val p: str = str_replace(ir_fn_file(name), "\\", "/");
+    return str_len(p) > 0 && !str_contains(p, "stdlib/");
+}
+
+/// OM131: the names `f` still calls, as ",a,b,".
+fn iro_missed_callees(f: &IrFunction) -> str {
+    var s: str = ",";
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        match f.insts.get(i).inst {
+            Inst::Call(n, _, _, _) => {
+                if !str_contains(s, "," + n + ",") {
+                    s = s + n + ",";
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+    return s;
+}
+
+/// OM131: `fid explain <file.fd> --missed [<name>]`: each optimization the
+/// mid-end did not make in the program's functions (or those whose name
+/// holds `name`), with the constraint in its way:
+///   scalar replacement (LF14) of a small local Vec, probed on a copy;
+///   copies the ownership rule required (CP4);
+///   calls iropt_native left (the inliner's reason, iro_not_inlined_why);
+///   branches it did not fold (what the condition depends on);
+///   runtime checks that stay (what the range analysis knew).
+/// Each line: "fn F: <what> ... <kind> constraint: <why>".
+pub fn iropt_explain_missed(module: IrModule, filt: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    // 1 and 2 on the lowered module
+    var fi: i64 = 0;
+    while fi < module.functions.len() {
+        var ent: IrFunctionEntry = module.functions.get(fi);
+        if iro_missed_wanted(ent.name, filt) {
+            var f: IrFunction = ent.func;
+            if f.blocks.len() > 0 && f.persist_vars.len() == 0 && !iro_vl_has_region(&f) {
+                var cb: i64 = 0;
+                while cb < f.blocks.len() {
+                    var cids: Vec<i64> = f.blocks.get(cb).instructions;
+                    var ck: i64 = 0;
+                    while ck < cids.len() {
+                        val hid: i64 = cids.get(ck);
+                        if iro_vs_plain_new(&f, peir_inst_of(&f, hid)) {
+                            var probe: IrFunction = f;
+                            g_iro_vs_why_on = true;
+                            g_iro_vs_why = "";
+                            val ok: bool = iro_vec_sroa_one(&mut probe, hid);
+                            g_iro_vs_why_on = false;
+                            if ok {
+                                out.push("fn " + ent.name + ": Vec v" + int_to_str(hid) + explain_at_line(&f, hid) + " can become stack slots, but scalar replacement of Vecs is opt-in (FID_IROPT_ON=vecsroa)");
+                            } else if str_len(g_iro_vs_why) > 0 {
+                                out.push("fn " + ent.name + ": Vec v" + int_to_str(hid) + explain_at_line(&f, hid) + " not scalar-replaced: " + g_iro_vs_why);
+                            } else {
+                                out.push("fn " + ent.name + ": Vec v" + int_to_str(hid) + explain_at_line(&f, hid) + " not scalar-replaced: alias constraint: it is not kept in one local variable");
+                            }
+                        }
+                        ck = ck + 1;
+                    }
+                    cb = cb + 1;
+                }
+            }
+            val copies: Vec<str> = explain_missed_copies(&f);
+            var ci: i64 = 0;
+            while ci < copies.len() {
+                out.push("fn " + ent.name + ": " + copies.get(ci));
+                ci = ci + 1;
+            }
+        }
+        fi = fi + 1;
+    }
+    // 3 and 4 after the mid-end, with its inlining remarks
+    var m2: IrModule = module;
+    val was_on: bool = g_iro_remarks_on;
+    g_iro_remarks_on = true;
+    g_iro_remarks = Vec::new();
+    if g_iro_remark_seen != 0 {
+        HashMap_clear(g_iro_remark_seen);
+    }
+    iropt_native(&mut m2);
+    g_iro_remarks_on = was_on;
+    var callees: i64 = HashMap_new();
+    fi = 0;
+    while fi < m2.functions.len() {
+        var e2: IrFunctionEntry = m2.functions.get(fi);
+        if iro_missed_wanted(e2.name, filt) {
+            var g: IrFunction = e2.func;
+            HashMap_insert(callees, e2.name, fi + 1);
+            var bb: i64 = 0;
+            while bb < g.blocks.len() {
+                var bids: Vec<i64> = g.blocks.get(bb).instructions;
+                if bids.len() > 0 {
+                    val tid: i64 = bids.get(bids.len() - 1);
+                    match peir_inst_of(&g, tid) {
+                        Inst::Branch(c, _, _) => {
+                            out.push("fn " + e2.name + ": branch on v" + int_to_str(c) + explain_at_line(&g, tid) + " not folded: " + explain_branch_why(&g, c));
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                bb = bb + 1;
+            }
+        }
+        fi = fi + 1;
+    }
+    var ri: i64 = 0;
+    while ri < g_iro_remarks.len() {
+        val rl: str = g_iro_remarks.get(ri);
+        // "fn CALLER: call to CALLEE not inlined: ..."
+        val c1: i64 = str_find(rl, ": call to ");
+        val c2: i64 = str_find(rl, " not inlined: ");
+        if str_starts_with(rl, "fn ") && c1 > 3 && c2 > c1 {
+            val caller: str = str_slice(rl, 3, c1);
+            val callee: str = str_slice(rl, c1 + str_len(": call to "), c2);
+            val at: i64 = HashMap_get(callees, caller);
+            if at > 0 {
+                var cf: IrFunction = m2.functions.get(at - 1).func;
+                if str_contains(iro_missed_callees(&cf), "," + callee + ",") {
+                    out.push(rl);
+                }
+            }
+        }
+        ri = ri + 1;
+    }
+    HashMap_drop(callees);
+    // 5: the checks that stay, by function (explain_checks' kept lines)
+    val cl: Vec<str> = explain_checks(m2, filt);
+    var cur: str = "";
+    var li: i64 = 0;
+    while li < cl.len() {
+        val ln: str = cl.get(li);
+        if str_starts_with(ln, "fn ") {
+            val cc: i64 = str_find(ln, ": ");
+            cur = "";
+            if cc > 3 {
+                cur = str_slice(ln, 3, cc);
+            }
+        } else if str_starts_with(ln, "    kept ") && str_len(cur) > 0 && iro_missed_wanted(cur, filt) {
+            out.push("fn " + cur + ": " + str_slice(ln, 9, str_len(ln)) + ": panic constraint: the check's panic must stay");
+        }
+        li = li + 1;
+    }
+    if out.len() == 0 {
+        out.push("no missed optimization found in the program's functions (name one: fid explain <file.fd> --missed <name>)");
+    }
+    return out;
+}
+
+/// OM131: the kind of constraint an iro_not_inlined_why reason is, as a
+/// suffix: effect, ownership, panic, size or structure.
+fn iro_why_constraint(why: str) -> str {
+    if str_starts_with(why, "too large") {
+        return " [size constraint]";
+    }
+    if str_contains(why, "@wrapping") {
+        return " [panic constraint: overflow checks differ between the two]";
+    }
+    if str_contains(why, "panic") {
+        return " [panic constraint]";
+    }
+    if str_contains(why, "drops locals") || str_contains(why, "not a scalar") || str_contains(why, "region") {
+        return " [ownership constraint]";
+    }
+    if str_contains(why, "@secret") || str_contains(why, "@constant_time") || str_contains(why, "interrupt") || str_contains(why, "persist") || str_starts_with(why, "it calls") || str_starts_with(why, "it does") {
+        return " [effect constraint]";
+    }
+    return " [structure constraint]";
 }
 
 /// Inline small functions at their call sites, in every function.
@@ -3079,6 +3465,12 @@ fn iro_pass_on(name: str) -> bool {
 fn iro_stats_on() -> bool {
     var st: str = p_getenv("FID_IROPT_STATS");
     return (st as i64) != 0 && str_len(st) > 0;
+}
+
+/// OM121: FID_IROPT_STATS=order lists the passes in the order they ran.
+fn iro_stats_order() -> bool {
+    var st: str = p_getenv("FID_IROPT_STATS");
+    return (st as i64) != 0 && st == "order";
 }
 
 // --- Shared CFG facts ------------------------------------------------------
@@ -5396,6 +5788,124 @@ fn iro_dse(f: &mut IrFunction) -> bool {
     return changed;
 }
 
+/// OM134: delete the stack slots nothing uses any more (promotion, dse and
+/// dce took their loads and stores), unless something outside the
+/// instructions names them: @zeroize (zeroize_locals), @persist
+/// (persist_vars), a drop at scope end (drop_locals), and under -g or
+/// `fid debug` a named local (dbg_locals: the debugger shows it). The
+/// lowering's own name table (locals) is not a use: it only resolves names.
+fn iro_dead_allocas(f: &mut IrFunction) -> bool {
+    var uses: Vec<i64> = peir_zeros(f.next_value + 1);
+    var b: i64 = 0;
+    var n_alloca: i64 = 0;
+    while b < f.blocks.len() {
+        var ids: Vec<i64> = f.blocks.get(b).instructions;
+        var k: i64 = 0;
+        while k < ids.len() {
+            var inst: Inst = peir_inst_of(f, ids.get(k));
+            match inst {
+                Inst::Alloca(_, _) => {
+                    n_alloca = n_alloca + 1;
+                }
+                _ => {
+                }
+            }
+            var ops: Vec<i64> = Vec::new();
+            peir_inst_operands(inst, &mut ops);
+            var o: i64 = 0;
+            while o < ops.len() {
+                var v: i64 = ops.get(o);
+                if v >= 0 && v < uses.len() {
+                    uses.set(v, uses.get(v) + 1);
+                }
+                o = o + 1;
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    if n_alloca == 0 {
+        return false;
+    }
+    // the slots something outside the instructions names
+    var i: i64 = 0;
+    while i < f.zeroize_locals.len() {
+        var zv: i64 = f.zeroize_locals.get(i).id;
+        if zv >= 0 && zv < uses.len() {
+            uses.set(zv, uses.get(zv) + 1);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < f.persist_vars.len() {
+        var pv: i64 = f.persist_vars.get(i).id;
+        if pv >= 0 && pv < uses.len() {
+            uses.set(pv, uses.get(pv) + 1);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < f.drop_locals.len() {
+        var dv: i64 = f.drop_locals.get(i).id;
+        if dv >= 0 && dv < uses.len() {
+            uses.set(dv, uses.get(dv) + 1);
+        }
+        i = i + 1;
+    }
+    if g_iro_keep_dbg_slots {
+        i = 0;
+        while i < f.dbg_locals.len() {
+            var gv: i64 = f.dbg_locals.get(i).id;
+            if gv >= 0 && gv < uses.len() {
+                uses.set(gv, uses.get(gv) + 1);
+            }
+            i = i + 1;
+        }
+    }
+    var any: bool = false;
+    b = 0;
+    while b < f.blocks.len() {
+        var blk: BasicBlock = f.blocks.get(b);
+        var keep: Vec<i64> = Vec::new();
+        var gone: bool = false;
+        var k: i64 = 0;
+        while k < blk.instructions.len() {
+            var id: i64 = blk.instructions.get(k);
+            var dead: bool = false;
+            if id >= 0 && id < uses.len() && uses.get(id) == 0 {
+                match peir_inst_of(f, id) {
+                    Inst::Alloca(_, _) => {
+                        dead = true;
+                    }
+                    _ => {
+                    }
+                }
+            }
+            if dead {
+                gone = true;
+            } else {
+                keep.push(id);
+            }
+            k = k + 1;
+        }
+        if gone {
+            blk.instructions = keep;
+            f.blocks.set(b, blk);
+            any = true;
+        }
+        b = b + 1;
+    }
+    return any;
+}
+
+/// OM134: keep named slots for the debugger (set by the driver under -g and
+/// `fid debug`).
+var g_iro_keep_dbg_slots: bool = false;
+
+pub fn iro_set_keep_dbg_slots(v: bool) {
+    g_iro_keep_dbg_slots = v;
+}
+
 /// Values DCE may drop beyond iro_pure: ones that cannot panic, read no
 /// memory others write and do nothing else (comparisons, bit operations,
 /// widening, a load of a plain local). Checked arithmetic is not among
@@ -6715,7 +7225,12 @@ fn iro_cdev_env_of(f: &IrFunction, fp: i64) -> i64 {
                     // before it is set and after its env is dropped (lower.fd
                     // Lowerer_rc_new_slot, Lowerer_rc_clear_slot): no env
                     if sp == lptr && !iro_cdev_zero(f, sv) {
-                        if env_id < 0 {
+                        // -1: no store yet; -2: two different values (kept:
+                        // a third store must not take -2 for "none yet" and
+                        // resolve the slot to itself, which made `g = a;
+                        // if c1 { g = b; } if c2 { g = c; } g()` always
+                        // call c)
+                        if env_id == -1 {
                             env_id = sv;
                         } else {
                             if env_id != sv {
@@ -7032,6 +7547,23 @@ fn iro_cdev_scan(module: &IrModule, f: &IrFunction, u: &IroUses, env_id: i64) ->
                     r.escape = true;
                 }
                 var lus: Vec<i64> = u.users.get(sp);
+                // the slot holds only this env (or a cleared 0): else a
+                // call through one of its loads may be another closure's,
+                // and none of them is this env's to devirtualize
+                var slot_only: bool = slot_ok;
+                var lz: i64 = 0;
+                while lz < lus.len() {
+                    match peir_inst_of(f, lus.get(lz)) {
+                        Inst::Store(szp, szv, _) => {
+                            if szp == sp && szv != env_id && !iro_cdev_zero(f, szv) {
+                                slot_only = false;
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                    lz = lz + 1;
+                }
                 var li: i64 = 0;
                 while li < lus.len() {
                     var lid: i64 = lus.get(li);
@@ -7049,7 +7581,7 @@ fn iro_cdev_scan(module: &IrModule, f: &IrFunction, u: &IroUses, env_id: i64) ->
                                 match peir_inst_of(f, cid) {
                                     Inst::CallPtr(callee, cargs, _, _, _) => {
                                         if callee == lid {
-                                            if !iro_i64_in(r.calls, cid) {
+                                            if slot_only && !iro_i64_in(r.calls, cid) {
                                                 r.calls.push(cid);
                                             }
                                         } else {
@@ -11789,8 +12321,57 @@ fn iro_vs_zero_reaches(cfg: &IroCfg, zero_blocks: &Vec<i64>, to: i64) -> bool {
 /// died, at instruction `at` (-1: before the scan), in the function
 /// iro_vec_sroa_one is on (g_iro_vs_dbg_fn)
 var g_iro_vs_dbg_fn: str = "";
+// OM131: iro_vs_dbg's last reason, when g_iro_vs_why_on
+var g_iro_vs_why_on: bool = false;
+var g_iro_vs_why: str = "";
+
+/// OM131: what an LF14 reason means, named by its constraint.
+fn iro_vs_constraint(msg: str) -> str {
+    if str_starts_with(msg, "slot-conflict") {
+        return "alias constraint: the Vec handle is stored in more than one place (or a slot that is not a plain local), so its elements cannot be tracked as slots";
+    }
+    if str_starts_with(msg, "slot-use-not-ok") {
+        return "alias constraint: the Vec's variable is used other than by loading or storing the handle (its address is taken or passed on)";
+    }
+    if str_starts_with(msg, "unclassified-touch") {
+        var what: str = "";
+        if str_len(msg) > str_len("unclassified-touch: ") {
+            what = " (" + str_slice(msg, str_len("unclassified-touch: "), str_len(msg)) + ")";
+        }
+        return "effect constraint: the Vec is handed to something other than push/get/set/len/drop" + what + ", which may keep or change it";
+    }
+    if str_starts_with(msg, "handle-does-not-hold") {
+        return "ownership constraint: on some path the variable may be dropped or moved out before this use, so the use may not see this Vec";
+    }
+    if str_starts_with(msg, "push-after-read") {
+        return "input constraint: a push after a read: the length is not known where the read happens";
+    }
+    if str_starts_with(msg, "push-over-max") {
+        return "size constraint: more pushes than the stack-slot limit (8)";
+    }
+    if str_starts_with(msg, "index-out-of-pushes") {
+        return "panic constraint: an index not proved below the number of pushes, so the bounds check and its panic must stay";
+    }
+    return "constraint: " + msg;
+}
+
+/// OM131: what touched a Vec LF14 could not classify.
+fn iro_vs_touch_name(inst: Inst) -> str {
+    match inst {
+        Inst::Call(n, _, _, _) => {
+            return "a call to " + n;
+        }
+        _ => {
+        }
+    }
+    return inst_kind_name(&inst);
+}
 
 fn iro_vs_dbg(msg: str, h: i64, at: i64) -> void {
+    // OM131: `fid explain --missed` keeps the last reason, as a constraint
+    if g_iro_vs_why_on {
+        g_iro_vs_why = iro_vs_constraint(msg) + " (at v" + int_to_str(at) + ")";
+    }
     var d: str = p_getenv("FID_VSROA_DBG");
     if str_len(d) > 0 && d != "0" {
         p_eprint_str("[vsroa] " + g_iro_vs_dbg_fn + ": h=" + int_to_str(h) + " at=" + int_to_str(at) + " " + msg + "
@@ -11974,7 +12555,7 @@ fn iro_vec_sroa_one(f: &mut IrFunction, h: i64) -> bool {
             if touches {
                 var w: i64 = iro_vs_classify(f, inst3, &kind, slot);
                 if w == 0 || iid3 < 0 || iid3 >= nv {
-                    iro_vs_dbg("unclassified-touch", h, iid3);
+                    iro_vs_dbg("unclassified-touch: " + iro_vs_touch_name(inst3), h, iid3);
                     return false;
                 }
                 if w <= 4 {

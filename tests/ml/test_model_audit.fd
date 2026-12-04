@@ -1,0 +1,233 @@
+// tests/ml/test_model_audit.fd — `fid audit --model` (aiml-roadmap AI58).
+//
+// Oracle: tests/ml/oracle/model_audit.json (gen_model_audit.py: torch,
+// safetensors safe_open, gguf GGUFReader, torchinfo when installed). Five
+// model files (a llama-shaped decoder, a Qwen3-shaped one, an MLP, a CNN,
+// a GGUF llama) audited by stdlib/model_audit.fd without running them:
+// the parameter count against torch (torchinfo's total), the weight bytes,
+// tensors and per-dtype totals against the reference readers, the decoder
+// configuration, every module's output shape of the dry run with B and T
+// set to the batch and length of a real torch forward (symbolic spatial
+// sizes of a CNN are not compared), the KV-cache and activation bytes
+// against the tensors of a real f32 forward, and the operations that must
+// be named as having no cpu kernel. Then: on "gpu" every operation is
+// named, the preflight is empty for a model the cpu runs and names the
+// missing kernels for one it does not, and the JSON output parses.
+use ml_oracle;
+use json;
+use string;
+use model_audit;
+
+fn dim_value(s: str, b: i64, t: i64) -> i64 {
+    if s == "B" {
+        return b;
+    }
+    if s == "T" {
+        return t;
+    }
+    if str_len(s) == 0 {
+        return -1;
+    }
+    var i: i64 = 0;
+    while i < str_len(s) {
+        val c: i64 = str_byte_at(s, i);
+        if c < 48 || c > 57 {
+            // a symbol (H1, W1, L0): not in the weights
+            return -1;
+        }
+        i = i + 1;
+    }
+    return str_parse_int(s);
+}
+
+fn check_shape(r: &mut MlReport, id: str, rep: &ModelReport, op: str, want: Vec<i64>, b: i64, t: i64) {
+    val k: i64 = ma_find_op(rep, op);
+    if k < 0 {
+        mlo_bad(r, id + "/shape/" + op, "no such operation", mlo_ints_text(want));
+        return;
+    }
+    val out: Vec<str> = rep.ops.get(k).out;
+    if out.len() != want.len() {
+        mlo_bad(r, id + "/shape/" + op, ma_shape_text(&out), mlo_ints_text(want));
+        return;
+    }
+    var i: i64 = 0;
+    var ok: bool = true;
+    while i < out.len() {
+        val v: i64 = dim_value(out.get(i), b, t);
+        if v >= 0 && v != want.get(i) {
+            ok = false;
+        }
+        i = i + 1;
+    }
+    if ok {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id + "/shape/" + op, ma_shape_text(&out), mlo_ints_text(want));
+    }
+}
+
+fn check_dtypes(r: &mut MlReport, id: str, rep: &ModelReport, d: &JsonDoc, node: i64) {
+    val kids: Vec<i64> = jd_children(d, node);
+    mlo_check_int(r, id + "/dtypes", rep.dtypes.len(), kids.len());
+    var i: i64 = 0;
+    while i < kids.len() {
+        val dt: str = mlo_str_of(d, jd_get(d, kids.get(i), "dtype"));
+        var k: i64 = 0;
+        var at: i64 = -1;
+        while k < rep.dtypes.len() {
+            if rep.dtypes.get(k).dtype == dt {
+                at = k;
+            }
+            k = k + 1;
+        }
+        if at < 0 {
+            mlo_bad(r, id + "/dtype/" + dt, "absent", dt);
+        } else {
+            val m: MaDtype = rep.dtypes.get(at);
+            mlo_check_int(r, id + "/dtype/" + dt + "/tensors", m.tensors, mlo_int_of(d, jd_get(d, kids.get(i), "tensors")));
+            mlo_check_int(r, id + "/dtype/" + dt + "/elems", m.elems, mlo_int_of(d, jd_get(d, kids.get(i), "elems")));
+            mlo_check_int(r, id + "/dtype/" + dt + "/bytes", m.bytes, mlo_int_of(d, jd_get(d, kids.get(i), "bytes")));
+        }
+        i = i + 1;
+    }
+}
+
+fn check_config(r: &mut MlReport, id: str, rep: &ModelReport, d: &JsonDoc, c: i64) {
+    mlo_check_int(r, id + "/vocab", rep.cfg.vocab, mlo_int_of(d, jd_get(d, c, "vocab")));
+    mlo_check_int(r, id + "/hidden", rep.cfg.hidden, mlo_int_of(d, jd_get(d, c, "hidden")));
+    mlo_check_int(r, id + "/ffn", rep.cfg.ffn, mlo_int_of(d, jd_get(d, c, "ffn")));
+    mlo_check_int(r, id + "/layers", rep.cfg.layers, mlo_int_of(d, jd_get(d, c, "layers")));
+    mlo_check_int(r, id + "/heads", rep.cfg.heads, mlo_int_of(d, jd_get(d, c, "heads")));
+    mlo_check_int(r, id + "/kv_heads", rep.cfg.kv_heads, mlo_int_of(d, jd_get(d, c, "kv_heads")));
+    mlo_check_int(r, id + "/head_dim", rep.cfg.head_dim, mlo_int_of(d, jd_get(d, c, "head_dim")));
+    var tied: str = "false";
+    if rep.cfg.tied {
+        tied = "true";
+    }
+    mlo_check_str(r, id + "/tied", tied, jd_raw(d, jd_get(d, c, "tied")));
+}
+
+fn check_missing(r: &mut MlReport, id: str, rep: &ModelReport, d: &JsonDoc, node: i64) {
+    val kids: Vec<i64> = jd_children(d, node);
+    mlo_check_int(r, id + "/missing_count", rep.missing.len(), kids.len());
+    var i: i64 = 0;
+    while i < kids.len() {
+        val name: str = mlo_str_of(d, jd_get(d, kids.get(i), "name"));
+        val kind: str = mlo_str_of(d, jd_get(d, kids.get(i), "kind"));
+        val k: i64 = ma_find_op(rep, name);
+        if k < 0 {
+            mlo_bad(r, id + "/missing/" + name, "no such operation", kind);
+        } else {
+            val op: MaOp = rep.ops.get(k);
+            if op.kind == kind && !op.kernel {
+                mlo_ok(r);
+            } else {
+                mlo_bad(r, id + "/missing/" + name, op.kind + " kernel=" + op.via, kind + " without a kernel");
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn check_case(r: &mut MlReport, d: &JsonDoc, c: i64, sb: i64, st: i64) {
+    val id: str = mlo_id(d, c);
+    val file: str = mlo_str_of(d, jd_get(d, c, "file"));
+    var o: ModelOpts = model_audit_opts();
+    o.ctx = mlo_int_of(d, jd_get(d, c, "ctx"));
+    o.batch = mlo_int_of(d, jd_get(d, c, "batch"));
+    val rep: ModelReport = model_audit(file, o);
+    mlo_check_str(r, id + "/err", rep.err, "");
+    if !rep.ok {
+        return;
+    }
+    mlo_check_str(r, id + "/format", rep.format, mlo_str_of(d, jd_get(d, c, "format")));
+    mlo_check_str(r, id + "/family", rep.family, mlo_str_of(d, jd_get(d, c, "family")));
+    mlo_check_str(r, id + "/arch", rep.arch, mlo_str_of(d, jd_get(d, c, "arch")));
+    mlo_check_int(r, id + "/params", rep.params, mlo_int_of(d, jd_get(d, c, "params")));
+    mlo_check_int(r, id + "/torch_params", rep.params, mlo_int_of(d, jd_get(d, c, "torch_params")));
+    mlo_check_int(r, id + "/buffer_elems", rep.buffer_elems, mlo_int_of(d, jd_get(d, c, "buffer_elems")));
+    mlo_check_int(r, id + "/weight_bytes", rep.weight_bytes, mlo_int_of(d, jd_get(d, c, "weight_bytes")));
+    mlo_check_int(r, id + "/tensors", rep.tensors.len(), mlo_int_of(d, jd_get(d, c, "tensors")));
+    check_dtypes(r, id, &rep, d, jd_get(d, c, "dtypes"));
+    if jd_has(d, c, "config") {
+        check_config(r, id, &rep, d, jd_get(d, c, "config"));
+    }
+    val shapes: Vec<i64> = jd_children(d, jd_get(d, c, "shapes"));
+    var i: i64 = 0;
+    while i < shapes.len() {
+        val s: i64 = shapes.get(i);
+        check_shape(r, id, &rep, mlo_str_of(d, jd_get(d, s, "op")), mlo_int_list(d, jd_get(d, s, "out")), sb, st);
+        i = i + 1;
+    }
+    mlo_check_int(r, id + "/kv_cache_bytes", rep.kv_cache_bytes, mlo_int_of(d, jd_get(d, c, "kv_cache_bytes")));
+    mlo_check_int(r, id + "/activation_bytes", rep.activation_bytes, mlo_int_of(d, jd_get(d, c, "activation_bytes")));
+    if jd_has(d, c, "parts") {
+        val p: i64 = jd_get(d, c, "parts");
+        mlo_check_int(r, id + "/act/residual", rep.act_residual, mlo_int_of(d, jd_get(d, p, "residual")));
+        mlo_check_int(r, id + "/act/projections", rep.act_proj, mlo_int_of(d, jd_get(d, p, "projections")));
+        mlo_check_int(r, id + "/act/scores", rep.act_scores, mlo_int_of(d, jd_get(d, p, "scores")));
+        mlo_check_int(r, id + "/act/logits", rep.act_logits, mlo_int_of(d, jd_get(d, p, "logits")));
+    }
+    check_missing(r, id, &rep, d, jd_get(d, c, "missing_cpu"));
+    // the JSON output parses and carries the same totals
+    val jd: JsonDoc = json_index(model_report_json(&rep));
+    if !jd.ok {
+        mlo_bad(r, id + "/json", "does not parse", "an object");
+    } else {
+        mlo_check_int(r, id + "/json/params", jd_int(&jd, jd_get(&jd, jd_root(&jd), "params"), -1), rep.params);
+        mlo_check_int(r, id + "/json/ops", jd_len(&jd, jd_get(&jd, jd_root(&jd), "ops")), rep.ops.len());
+    }
+    // the text report names every missing operation
+    val text: str = model_report_text(&rep);
+    var named: bool = true;
+    i = 0;
+    while i < rep.missing.len() {
+        if !str_contains(text, "MISSING " + rep.missing.get(i)) {
+            named = false;
+        }
+        i = i + 1;
+    }
+    if named {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id + "/text", "a missing operation not named", "every one");
+    }
+    if id == "decoder" {
+        print(text);
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("model_audit");
+    val d: JsonDoc = mlo_open(&mut r, "model_audit");
+    val root: i64 = jd_root(&d);
+    val sb: i64 = mlo_int_of(&d, jd_get(&d, root, "shape_b"));
+    val st: i64 = mlo_int_of(&d, jd_get(&d, root, "shape_t"));
+    val cases: Vec<i64> = mlo_cases(&d);
+    var i: i64 = 0;
+    while i < cases.len() {
+        check_case(&mut r, &d, cases.get(i), sb, st);
+        i = i + 1;
+    }
+    // gpu: the standard library has no model kernels there
+    var g: ModelOpts = model_audit_opts();
+    g.device = "gpu";
+    val gr: ModelReport = model_audit("tests/ml/data/model_audit/decoder.safetensors", g);
+    mlo_check_int(&mut r, "gpu/missing", gr.missing.len(), gr.ops.len());
+    // a server's preflight: empty when the cpu runs every operation, the
+    // missing ones named otherwise
+    mlo_check_str(&mut r, "preflight/decoder", model_audit_preflight("tests/ml/data/model_audit/decoder.safetensors", "cpu"), "");
+    val pf: str = model_audit_preflight("tests/ml/data/model_audit/qknorm.safetensors", "cpu");
+    if str_contains(pf, "model.layers.0.self_attn.q_norm (qk_norm)") && str_contains(pf, "Qwen3ForCausalLM") {
+        mlo_ok(&mut r);
+    } else {
+        mlo_bad(&mut r, "preflight/qknorm", pf, "names q_norm and the architecture");
+    }
+    // a file that is not there and a device that is not one
+    mlo_check_str(&mut r, "err/missing_file", model_audit("tests/ml/data/model_audit/none.safetensors", model_audit_opts()).err, "cannot read tests/ml/data/model_audit/none.safetensors");
+    var bad: ModelOpts = model_audit_opts();
+    bad.device = "tpu";
+    mlo_check_str(&mut r, "err/device", model_audit("tests/ml/data/model_audit/mlp.safetensors", bad).err, "unknown device 'tpu' (cpu or gpu)");
+    return mlo_finish(&r);
+}

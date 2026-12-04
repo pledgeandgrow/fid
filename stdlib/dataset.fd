@@ -1,0 +1,1352 @@
+// dataset: the data pipeline of training (aiml-roadmap AI85).
+//
+// A Dataset is a list of Samples seen through an index order: either a Vec
+// of samples (a "Vec source") or a length and a function from an index to
+// a Sample (a "function source", read when a sample is asked for). On it:
+//
+//   ds_map, ds_filter          a function on every sample (the result is a
+//                              Vec source in the current order)
+//   ds_shuffle(d, seed)        a seeded Fisher-Yates permutation of the
+//                              order (random.fd's RngState), no copying
+//   ds_take, ds_batch, ds_batches, ds_batch_count
+//   ds_augment(d, aug, seed, epoch)   random crop with padding,
+//                              horizontal flip, scaling and per-channel
+//                              normalisation; each sample's random draws
+//                              come from (seed, epoch, its index), so the
+//                              augmented data of a seed is reproducible
+//                              whatever the order or the thread
+//   aug_mixup(a, b, ...)       mixup with a seeded Beta(alpha, alpha) draw
+//
+// Readers: IDX (MNIST, idx.fd), CIFAR-10/100 binary records, tar archives
+// of images in class folders (tar.fd; PNG and JPEG decoded by png.fd and
+// jpeg.fd), the columns of a CSV (csv.fd) and of a Parquet file
+// (parquet.fd).
+//
+// Threads: a function value cannot cross to another thread (reference
+// §10.1, BG256), so the parallel paths take the work as data, not as a
+// function: ds_decode_files_par decodes image files on N threads,
+// ds_cifar_load_par decodes the records of a CIFAR file on N threads (each
+// maps or reads the file itself, DsView), and ds_prefetch / ds_cifar_prefetch fill a
+// bounded channel of batches from a producer thread while the caller
+// trains on the previous ones (ds_prefetch hands the producer the samples,
+// already read; ds_cifar_prefetch decodes and augments in the producer).
+//
+// A sample's `x` is row-major with the shape in `shape`; images are CHW
+// with values 0..255 as decoded (aug_scale / AugSpec.scale to rescale).
+//
+// Usage:
+//   use dataset;
+//   val train: Dataset = ds_cifar_load_par("data_batch_1.bin", 4, 1);
+//   val sh: Dataset = ds_shuffle(&train, 42);
+//   val aug: Dataset = ds_augment(&sh, aug_cifar(), 42, 0);
+//   var b: i64 = 0;
+//   while b < ds_batch_count(&aug, 128, true) {
+//       val batch: Batch = ds_batch(&aug, b, 128);   // x: [128, 3, 32, 32]
+//       b = b + 1;
+//   }
+module dataset;
+use vec;
+use string;
+use fs;
+use math;
+use random;
+use channel;
+use idx;
+use tar;
+use csv;
+use parquet;
+use png;
+use jpeg;
+
+/// One example: features `x` (row-major, `shape`), a class `label` (-1
+/// when there is none) and, after mixup, soft labels `y` (empty otherwise).
+pub struct Sample {
+    pub x: Vec<f64>,
+    pub shape: Vec<i64>,
+    pub label: i64,
+    pub y: Vec<f64>,
+}
+
+/// A dataset: a Vec source (`items`) or a function source (`n`, `src`,
+/// `lazy` true), seen in the order `order` (indexes into the source).
+/// `classes` names the labels when the reader knows them; `err` is "" or
+/// what a reader refused.
+pub struct Dataset {
+    pub items: Vec<Sample>,
+    pub n: i64,
+    pub src: fn(i64) -> Sample,
+    pub lazy: bool,
+    pub order: Vec<i64>,
+    pub classes: Vec<str>,
+    pub err: str,
+}
+
+/// Samples stacked: `x` is [count, ...shape] row-major, `labels` one per
+/// sample, `y` the stacked soft labels when every sample has them.
+pub struct Batch {
+    pub x: Vec<f64>,
+    pub shape: Vec<i64>,
+    pub labels: Vec<i64>,
+    pub y: Vec<f64>,
+}
+
+// ─── Building ───────────────────────────────────────────────────────────
+
+/// A sample with no soft labels.
+pub fn ds_sample(x: Vec<f64>, shape: Vec<i64>, label: i64) -> Sample {
+    return Sample {
+        x: x, shape: shape, label: label, y: Vec::new()
+    };
+}
+
+fn ds_no_source(i: i64) -> Sample {
+    return ds_sample(Vec::new(), Vec::new(), -1);
+}
+
+fn ds_iota(n: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::filled(n, 0);
+    var i: i64 = 0;
+    while i < n {
+        v.set(i, i);
+        i = i + 1;
+    }
+    return v;
+}
+
+/// A dataset over a Vec of samples, in their order.
+pub fn ds_from_vec(items: Vec<Sample>) -> Dataset {
+    val n: i64 = items.len();
+    return Dataset {
+        items: items, n: n, src: ds_no_source, lazy: false, order: ds_iota(n), classes: Vec::new(), err: ""
+    };
+}
+
+/// A dataset of `n` samples made on demand by `f(index)`.
+pub fn ds_from_fn(n: i64, f: fn(i64) -> Sample) -> Dataset {
+    return Dataset {
+        items: Vec::new(), n: n, src: f, lazy: true, order: ds_iota(n), classes: Vec::new(), err: ""
+    };
+}
+
+fn ds_failed(msg: str) -> Dataset {
+    var d: Dataset = ds_from_vec(Vec::new());
+    d.err = "dataset: " + msg;
+    return d;
+}
+
+/// The number of samples in the dataset's order.
+pub fn ds_len(d: &Dataset) -> i64 {
+    return d.order.len();
+}
+
+/// Whether a reader refused its input (`d.err` says why).
+pub fn ds_ok(d: &Dataset) -> bool {
+    return str_len(d.err) == 0;
+}
+
+/// The i-th sample in the dataset's order.
+pub fn ds_get(d: &Dataset, i: i64) -> Sample {
+    val j: i64 = d.order.get(i);
+    if d.lazy {
+        val f: fn(i64) -> Sample = d.src;
+        return f(j);
+    }
+    return d.items.get(j);
+}
+
+/// Every sample, in the dataset's order, as a Vec.
+pub fn ds_collect(d: &Dataset) -> Vec<Sample> {
+    var out: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < ds_len(d) {
+        out.push(ds_get(d, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ds_with_items(d: &Dataset, items: Vec<Sample>) -> Dataset {
+    var r: Dataset = ds_from_vec(items);
+    r.classes = d.classes.clone();
+    r.err = d.err;
+    return r;
+}
+
+/// `f` applied to every sample (a Vec source, in the current order).
+pub fn ds_map(d: &Dataset, f: fn(Sample) -> Sample) -> Dataset {
+    var out: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < ds_len(d) {
+        out.push(f(ds_get(d, i)));
+        i = i + 1;
+    }
+    return ds_with_items(d, out);
+}
+
+/// The samples for which `keep` is true, in the current order.
+pub fn ds_filter(d: &Dataset, keep: fn(Sample) -> bool) -> Dataset {
+    var out: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < ds_len(d) {
+        val s: Sample = ds_get(d, i);
+        if keep(s) {
+            out.push(s);
+        }
+        i = i + 1;
+    }
+    return ds_with_items(d, out);
+}
+
+/// The same samples in an order shuffled by Fisher-Yates with
+/// RngState::new(seed): the same seed gives the same order.
+pub fn ds_shuffle(d: &Dataset, seed: i64) -> Dataset {
+    var rng: RngState = RngState::new(seed);
+    var ord: Vec<i64> = d.order.clone();
+    var i: i64 = ord.len() - 1;
+    while i > 0 {
+        val j: i64 = rng.next_bounded(i + 1);
+        val t: i64 = ord.get(i);
+        ord.set(i, ord.get(j));
+        ord.set(j, t);
+        i = i - 1;
+    }
+    return Dataset {
+        items: d.items.clone(), n: d.n, src: d.src, lazy: d.lazy, order: ord, classes: d.classes.clone(), err: d.err
+    };
+}
+
+/// The first `k` samples of the order.
+pub fn ds_take(d: &Dataset, k: i64) -> Dataset {
+    var ord: Vec<i64> = d.order.clone();
+    if k < ord.len() {
+        ord.truncate(k);
+    }
+    return Dataset {
+        items: d.items.clone(), n: d.n, src: d.src, lazy: d.lazy, order: ord, classes: d.classes.clone(), err: d.err
+    };
+}
+
+// ─── Batches ────────────────────────────────────────────────────────────
+
+/// Stack samples (all of one shape) into a batch.
+pub fn ds_stack(items: &Vec<Sample>) -> Batch {
+    var x: Vec<f64> = Vec::new();
+    var y: Vec<f64> = Vec::new();
+    var labels: Vec<i64> = Vec::new();
+    var shape: Vec<i64> = Vec::new();
+    shape.push(items.len());
+    var all_y: bool = items.len() > 0;
+    var i: i64 = 0;
+    while i < items.len() {
+        val s: Sample = items.get(i);
+        if i == 0 {
+            var k: i64 = 0;
+            while k < s.shape.len() {
+                shape.push(s.shape.get(k));
+                k = k + 1;
+            }
+        }
+        x.extend(s.x);
+        labels.push(s.label);
+        if s.y.len() == 0 {
+            all_y = false;
+        } else {
+            y.extend(s.y);
+        }
+        i = i + 1;
+    }
+    if !all_y {
+        y = Vec::new();
+    }
+    return Batch {
+        x: x, shape: shape, labels: labels, y: y
+    };
+}
+
+/// The number of batches of `size`; with `drop_last` a short last batch
+/// is not counted.
+pub fn ds_batch_count(d: &Dataset, size: i64, drop_last: bool) -> i64 {
+    if size <= 0 {
+        return 0;
+    }
+    val n: i64 = ds_len(d);
+    if drop_last {
+        return n / size;
+    }
+    return (n + size - 1) / size;
+}
+
+/// Batch `b` of `size` samples (the last one may be shorter).
+pub fn ds_batch(d: &Dataset, b: i64, size: i64) -> Batch {
+    var items: Vec<Sample> = Vec::new();
+    var i: i64 = b * size;
+    val end: i64 = math_min_i64(ds_len(d), (b + 1) * size);
+    while i < end {
+        items.push(ds_get(d, i));
+        i = i + 1;
+    }
+    return ds_stack(&items);
+}
+
+/// Every batch of `size`, in order.
+pub fn ds_batches(d: &Dataset, size: i64, drop_last: bool) -> Vec<Batch> {
+    var out: Vec<Batch> = Vec::new();
+    val nb: i64 = ds_batch_count(d, size, drop_last);
+    var b: i64 = 0;
+    while b < nb {
+        out.push(ds_batch(d, b, size));
+        b = b + 1;
+    }
+    return out;
+}
+
+fn math_min_i64(a: i64, b: i64) -> i64 {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+// ─── Random draws ───────────────────────────────────────────────────────
+
+/// A float in (0, 1) from a generator (53 random bits, never 0 or 1).
+pub fn ds_uniform(rng: &mut DsRng) -> f64 {
+    val bits: i64 = (dsr_next(rng) >> 11) & 9007199254740991;
+    return ((bits as f64) + 0.5) / 9007199254740992.0;
+}
+
+/// A standard normal draw (Box-Muller).
+pub fn ds_normal(rng: &mut DsRng) -> f64 {
+    val u1: f64 = ds_uniform(rng);
+    val u2: f64 = ds_uniform(rng);
+    return math_sqrt(-2.0 * math_log(u1)) * math_cos(2.0 * math_pi() * u2);
+}
+
+/// A Gamma(shape, 1) draw (Marsaglia and Tsang; shape < 1 by boosting).
+pub fn ds_gamma(rng: &mut DsRng, shape: f64) -> f64 {
+    if shape <= 0.0 {
+        return 0.0;
+    }
+    if shape < 1.0 {
+        val g: f64 = ds_gamma(rng, shape + 1.0);
+        return g * math_pow(ds_uniform(rng), 1.0 / shape);
+    }
+    val dd: f64 = shape - 1.0 / 3.0;
+    val c: f64 = 1.0 / math_sqrt(9.0 * dd);
+    while true {
+        val x: f64 = ds_normal(rng);
+        var v: f64 = 1.0 + c * x;
+        if v <= 0.0 {
+            continue;
+        }
+        v = v * v * v;
+        val u: f64 = ds_uniform(rng);
+        if u < 1.0 - 0.0331 * x * x * x * x {
+            return dd * v;
+        }
+        if math_log(u) < 0.5 * x * x + dd * (1.0 - v + math_log(v)) {
+            return dd * v;
+        }
+    }
+    return dd;
+}
+
+/// A Beta(a, b) draw: X / (X + Y) with X ~ Gamma(a), Y ~ Gamma(b).
+pub fn ds_beta(rng: &mut DsRng, a: f64, b: f64) -> f64 {
+    val x: f64 = ds_gamma(rng, a);
+    val y: f64 = ds_gamma(rng, b);
+    if x + y <= 0.0 {
+        return 0.5;
+    }
+    return x / (x + y);
+}
+
+// The seed of sample `index` in `epoch` of a run seeded `seed`.
+@wrapping
+fn ds_mix(seed: i64, epoch: i64, index: i64) -> i64 {
+    return seed ^ (epoch * -7046029254386353131) ^ (index * 2685821657736338717);
+}
+
+/// The generator of sample `index` in `epoch`: the same draws whatever
+/// the order the samples are seen in, and on any thread.
+pub fn ds_rng(seed: i64, epoch: i64, index: i64) -> DsRng {
+    return dsr_new(ds_mix(seed, epoch, index));
+}
+
+/// The augmentations' generator: SplitMix64 (Steele, Lea and Flood 2014)
+/// on one word. random.fd's RngState is not used here because its lazy
+/// self-seeding touches globals (OS entropy, the determinism switch) that
+/// a producer thread may not read; a DsRng is always seeded.
+pub struct DsRng {
+    pub state: i64,
+}
+
+/// A generator for `seed`.
+pub fn dsr_new(seed: i64) -> DsRng {
+    return DsRng {
+        state: seed
+    };
+}
+
+/// The next 64-bit word.
+@wrapping
+pub fn dsr_next(r: &mut DsRng) -> i64 {
+    r.state = r.state + -7046029254386353131;
+    var z: i64 = r.state;
+    z = (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687;
+    z = (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685;
+    return z ^ ((z >> 31) & 8589934591);
+}
+
+/// A value in [0, bound) with no modulo bias (masked draws, rejected when
+/// too large); bound <= 0 gives 0.
+pub fn dsr_bounded(r: &mut DsRng, bound: i64) -> i64 {
+    if bound <= 0 {
+        return 0;
+    }
+    var mask: i64 = 1;
+    while mask < bound - 1 {
+        mask = mask * 2 + 1;
+    }
+    var v: i64 = dsr_next(r) & mask;
+    while v >= bound {
+        v = dsr_next(r) & mask;
+    }
+    return v;
+}
+
+// ─── Augmentations (CHW images) ─────────────────────────────────────────
+
+fn ds_chw(s: &Sample) -> bool {
+    return s.shape.len() == 3;
+}
+
+/// A random HxW crop of the image padded with `pad` zeros on each side.
+pub fn aug_crop(s: &Sample, pad: i64, rng: &mut DsRng) -> Sample {
+    if !ds_chw(s) || pad <= 0 {
+        return Sample {
+            x: s.x.clone(), shape: s.shape.clone(), label: s.label, y: s.y.clone()
+        };
+    }
+    val c: i64 = s.shape.get(0);
+    val h: i64 = s.shape.get(1);
+    val w: i64 = s.shape.get(2);
+    val oy: i64 = dsr_bounded(rng, 2 * pad + 1) - pad;
+    val ox: i64 = dsr_bounded(rng, 2 * pad + 1) - pad;
+    var x: Vec<f64> = Vec::filled(c * h * w, 0.0);
+    var ch: i64 = 0;
+    while ch < c {
+        var y: i64 = 0;
+        while y < h {
+            val sy: i64 = y + oy;
+            if sy >= 0 && sy < h {
+                var xx: i64 = 0;
+                while xx < w {
+                    val sx: i64 = xx + ox;
+                    if sx >= 0 && sx < w {
+                        x.set((ch * h + y) * w + xx, s.x.get((ch * h + sy) * w + sx));
+                    }
+                    xx = xx + 1;
+                }
+            }
+            y = y + 1;
+        }
+        ch = ch + 1;
+    }
+    return Sample {
+        x: x, shape: s.shape.clone(), label: s.label, y: s.y.clone()
+    };
+}
+
+/// The image mirrored left-right with probability `p`.
+pub fn aug_hflip(s: &Sample, p: f64, rng: &mut DsRng) -> Sample {
+    val u: f64 = ds_uniform(rng);
+    if !ds_chw(s) || u >= p {
+        return Sample {
+            x: s.x.clone(), shape: s.shape.clone(), label: s.label, y: s.y.clone()
+        };
+    }
+    val c: i64 = s.shape.get(0);
+    val h: i64 = s.shape.get(1);
+    val w: i64 = s.shape.get(2);
+    var x: Vec<f64> = Vec::filled(c * h * w, 0.0);
+    var r: i64 = 0;
+    while r < c * h {
+        var xx: i64 = 0;
+        while xx < w {
+            x.set(r * w + xx, s.x.get(r * w + (w - 1 - xx)));
+            xx = xx + 1;
+        }
+        r = r + 1;
+    }
+    return Sample {
+        x: x, shape: s.shape.clone(), label: s.label, y: s.y.clone()
+    };
+}
+
+/// Every value multiplied by `k` (1/255 to bring pixels to 0..1).
+pub fn aug_scale(s: &Sample, k: f64) -> Sample {
+    var x: Vec<f64> = Vec::filled(s.x.len(), 0.0);
+    var i: i64 = 0;
+    while i < s.x.len() {
+        x.set(i, s.x.get(i) * k);
+        i = i + 1;
+    }
+    return Sample {
+        x: x, shape: s.shape.clone(), label: s.label, y: s.y.clone()
+    };
+}
+
+/// (x - mean[c]) / std[c] per channel of a CHW image (a non-image sample:
+/// per feature, mean and std cycling over its values).
+pub fn aug_normalize(s: &Sample, mean: &Vec<f64>, std: &Vec<f64>) -> Sample {
+    val n: i64 = s.x.len();
+    var per: i64 = 1;
+    if ds_chw(s) {
+        per = s.shape.get(1) * s.shape.get(2);
+    }
+    var x: Vec<f64> = Vec::filled(n, 0.0);
+    var i: i64 = 0;
+    while i < n {
+        val c: i64 = (i / per) % mean.len();
+        x.set(i, (s.x.get(i) - mean.get(c)) / std.get(c));
+        i = i + 1;
+    }
+    return Sample {
+        x: x, shape: s.shape.clone(), label: s.label, y: s.y.clone()
+    };
+}
+
+fn ds_soft(s: &Sample, classes: i64) -> Vec<f64> {
+    if s.y.len() == classes {
+        return s.y.clone();
+    }
+    var y: Vec<f64> = Vec::filled(classes, 0.0);
+    if s.label >= 0 && s.label < classes {
+        y.set(s.label, 1.0);
+    }
+    return y;
+}
+
+/// Mixup (Zhang et al. 2018): lam ~ Beta(alpha, alpha) from `rng`;
+/// x = lam * a.x + (1 - lam) * b.x, y = lam * onehot(a) + (1 - lam) *
+/// onehot(b) over `classes`; the label is a's when lam >= 0.5, else b's.
+pub fn aug_mixup(a: &Sample, b: &Sample, alpha: f64, classes: i64, rng: &mut DsRng) -> Sample {
+    val lam: f64 = ds_beta(rng, alpha, alpha);
+    val n: i64 = a.x.len();
+    var x: Vec<f64> = Vec::filled(n, 0.0);
+    var i: i64 = 0;
+    while i < n && i < b.x.len() {
+        x.set(i, lam * a.x.get(i) + (1.0 - lam) * b.x.get(i));
+        i = i + 1;
+    }
+    val ya: Vec<f64> = ds_soft(a, classes);
+    val yb: Vec<f64> = ds_soft(b, classes);
+    var y: Vec<f64> = Vec::filled(classes, 0.0);
+    var k: i64 = 0;
+    while k < classes {
+        y.set(k, lam * ya.get(k) + (1.0 - lam) * yb.get(k));
+        k = k + 1;
+    }
+    var label: i64 = a.label;
+    if lam < 0.5 {
+        label = b.label;
+    }
+    return Sample {
+        x: x, shape: a.shape.clone(), label: label, y: y
+    };
+}
+
+/// What ds_augment does to each sample, in this order: scale, crop with
+/// `pad` (0: none), flip with probability `flip` (0.0: none), normalise
+/// with `mean`/`std` (empty: none).
+pub struct AugSpec {
+    pub scale: f64,
+    pub pad: i64,
+    pub flip: f64,
+    pub mean: Vec<f64>,
+    pub std: Vec<f64>,
+}
+
+/// No augmentation.
+pub fn aug_none() -> AugSpec {
+    return AugSpec {
+        scale: 1.0, pad: 0, flip: 0.0, mean: Vec::new(), std: Vec::new()
+    };
+}
+
+/// The usual CIFAR-10 recipe: 0..1, 4-pixel padded crop, flip half the
+/// time, normalised with the training set's channel means and deviations.
+pub fn aug_cifar() -> AugSpec {
+    var mean: Vec<f64> = Vec::new();
+    mean.push(0.4914);
+    mean.push(0.4822);
+    mean.push(0.4465);
+    var std: Vec<f64> = Vec::new();
+    std.push(0.2470);
+    std.push(0.2435);
+    std.push(0.2616);
+    return AugSpec {
+        scale: 1.0 / 255.0, pad: 4, flip: 0.5, mean: mean, std: std
+    };
+}
+
+/// One sample augmented with its own generator.
+pub fn aug_apply(s: &Sample, a: &AugSpec, rng: &mut DsRng) -> Sample {
+    var t: Sample = aug_scale(s, a.scale);
+    if a.pad > 0 {
+        t = aug_crop(&t, a.pad, rng);
+    }
+    if a.flip > 0.0 {
+        t = aug_hflip(&t, a.flip, rng);
+    }
+    if a.mean.len() > 0 && a.std.len() > 0 {
+        t = aug_normalize(&t, &a.mean, &a.std);
+    }
+    return t;
+}
+
+/// Every sample augmented; sample i of the source draws from ds_rng(seed,
+/// epoch, i), so the result depends on the seed and the epoch only.
+pub fn ds_augment(d: &Dataset, a: AugSpec, seed: i64, epoch: i64) -> Dataset {
+    var out: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < ds_len(d) {
+        var rng: DsRng = ds_rng(seed, epoch, d.order.get(i));
+        val s: Sample = ds_get(d, i);
+        out.push(aug_apply(&s, &a, &mut rng));
+        i = i + 1;
+    }
+    return ds_with_items(d, out);
+}
+
+/// Mixup of every sample with its neighbour in a seeded shuffle of the
+/// dataset (lam from ds_rng(seed, epoch, i)).
+pub fn ds_mixup(d: &Dataset, alpha: f64, classes: i64, seed: i64, epoch: i64) -> Dataset {
+    val partner: Dataset = ds_shuffle(d, ds_mix(seed, epoch, -1));
+    var out: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < ds_len(d) {
+        var rng: DsRng = ds_rng(seed, epoch, i);
+        val a: Sample = ds_get(d, i);
+        val b: Sample = ds_get(&partner, i);
+        out.push(aug_mixup(&a, &b, alpha, classes, &mut rng));
+        i = i + 1;
+    }
+    return ds_with_items(d, out);
+}
+
+// ─── Images ─────────────────────────────────────────────────────────────
+
+/// A CHW sample from interleaved pixels (HWC, `c` channels).
+pub fn ds_hwc_sample(pix: &Vec<i64>, w: i64, h: i64, c: i64, label: i64) -> Sample {
+    var x: Vec<f64> = Vec::filled(c * h * w, 0.0);
+    val plane: i64 = h * w;
+    var p: i64 = 0;
+    while p < plane {
+        var k: i64 = 0;
+        while k < c {
+            x.set(k * plane + p, pix.get(p * c + k) as f64);
+            k = k + 1;
+        }
+        p = p + 1;
+    }
+    var shape: Vec<i64> = Vec::new();
+    shape.push(c);
+    shape.push(h);
+    shape.push(w);
+    return ds_sample(x, shape, label);
+}
+
+/// A PNG or JPEG file's bytes as an RGB CHW sample (shape [3, H, W]); a
+/// file that does not decode gives shape [0] and the error in `err`.
+pub fn ds_decode_image(bytes: Vec<i64>, label: i64) -> Sample {
+    if png_is_png(&bytes) {
+        val im: PngImage = png_decode_rgb(bytes);
+        if im.ok {
+            return ds_hwc_sample(&im.pix, im.width, im.height, 3, label);
+        }
+        return ds_bad_sample(label);
+    }
+    if jpeg_is_jpeg(&bytes) {
+        val jm: JpegImage = jpeg_decode(bytes);
+        if jm.ok {
+            val rgb: Vec<i64> = jpeg_to_rgb(&jm);
+            return ds_hwc_sample(&rgb, jm.width, jm.height, 3, label);
+        }
+    }
+    return ds_bad_sample(label);
+}
+
+fn ds_bad_sample(label: i64) -> Sample {
+    var shape: Vec<i64> = Vec::new();
+    shape.push(0);
+    return ds_sample(Vec::new(), shape, label);
+}
+
+/// Whether a file name ends in .png, .jpg or .jpeg (any case).
+pub fn ds_is_image_name(name: str) -> bool {
+    val l: str = str_to_lower(name);
+    return str_ends_with(l, ".png") || str_ends_with(l, ".jpg") || str_ends_with(l, ".jpeg");
+}
+
+// What a decoding worker gives back: the samples' values one after the
+// other, and per sample its label, channels, height and width (0 x 0 x 0
+// for a file that did not decode).
+struct DsChunk {
+    x: Vec<f64>,
+    dims: Vec<i64>,
+}
+
+fn dsw_decode_files(paths: Vec<str>, labels: Vec<i64>, start: i64, end: i64) -> DsChunk {
+    var x: Vec<f64> = Vec::new();
+    var dims: Vec<i64> = Vec::new();
+    var i: i64 = start;
+    while i < end {
+        // p_file_read_bytes, not fs_read_bytes: the fake-world switches of
+        // fs.fd are globals a worker thread may not read
+        val s: Sample = ds_decode_image(p_file_read_bytes(paths.get(i)), labels.get(i));
+        dims.push(s.label);
+        if s.shape.len() == 3 {
+            dims.push(s.shape.get(0));
+            dims.push(s.shape.get(1));
+            dims.push(s.shape.get(2));
+            x.extend(s.x);
+        } else {
+            dims.push(0);
+            dims.push(0);
+            dims.push(0);
+        }
+        i = i + 1;
+    }
+    return DsChunk {
+        x: x, dims: dims
+    };
+}
+
+// The samples of a worker's chunk appended to `out`.
+fn ds_unchunk(c: &DsChunk, out: &mut Vec<Sample>) -> void {
+    var off: i64 = 0;
+    var k: i64 = 0;
+    while k + 3 < c.dims.len() {
+        val label: i64 = c.dims.get(k);
+        val ch: i64 = c.dims.get(k + 1);
+        val h: i64 = c.dims.get(k + 2);
+        val w: i64 = c.dims.get(k + 3);
+        val n: i64 = ch * h * w;
+        if n == 0 {
+            out.push(ds_bad_sample(label));
+        } else {
+            var x: Vec<f64> = Vec::filled(n, 0.0);
+            var i: i64 = 0;
+            while i < n {
+                x.set(i, c.x.get(off + i));
+                i = i + 1;
+            }
+            off = off + n;
+            var shape: Vec<i64> = Vec::new();
+            shape.push(ch);
+            shape.push(h);
+            shape.push(w);
+            out.push(ds_sample(x, shape, label));
+        }
+        k = k + 4;
+    }
+}
+
+// Where worker t of `threads` starts in `n` items.
+fn ds_split(n: i64, threads: i64, t: i64) -> i64 {
+    return (n * t) / threads;
+}
+
+/// Decode image files (PNG or JPEG) on `threads` threads, in order; a
+/// file that does not decode gives a sample of shape [0].
+pub fn ds_decode_files_par(paths: Vec<str>, labels: Vec<i64>, threads: i64) -> Dataset {
+    val n: i64 = paths.len();
+    var th: i64 = threads;
+    if th < 1 {
+        th = 1;
+    }
+    if th > n {
+        th = n;
+    }
+    var out: Vec<Sample> = Vec::new();
+    if th <= 1 {
+        val c: DsChunk = dsw_decode_files(paths, labels, 0, n);
+        ds_unchunk(&c, &mut out);
+        return ds_from_vec(out);
+    }
+    var futs: Vec<Future<DsChunk>> = Vec::new();
+    var t: i64 = 0;
+    while t < th {
+        val f = spawn dsw_decode_files(paths, labels, ds_split(n, th, t), ds_split(n, th, t + 1));
+        futs.push(f);
+        t = t + 1;
+    }
+    var k: i64 = 0;
+    while k < th {
+        val fut: Future<DsChunk> = futs.get(k);
+        val c2: DsChunk = await fut;
+        ds_unchunk(&c2, &mut out);
+        k = k + 1;
+    }
+    return ds_from_vec(out);
+}
+
+// ─── Readers ────────────────────────────────────────────────────────────
+
+/// MNIST-style IDX files: images [n, ...] and labels [n] (idx.fd). Each
+/// sample has the shape of one image ([28, 28] for MNIST), values 0..255.
+pub fn ds_idx(images_path: str, labels_path: str) -> Dataset {
+    val im: IdxArray = idx_load(images_path);
+    if !im.ok {
+        return ds_failed(im.err);
+    }
+    val lb: IdxArray = idx_load(labels_path);
+    if !lb.ok {
+        return ds_failed(lb.err);
+    }
+    val n: i64 = im.shape.get(0);
+    if lb.shape.len() != 1 || lb.shape.get(0) != n {
+        return ds_failed("the label file does not have one label per image");
+    }
+    var shape: Vec<i64> = Vec::new();
+    var per: i64 = 1;
+    var k: i64 = 1;
+    while k < im.shape.len() {
+        shape.push(im.shape.get(k));
+        per = per * im.shape.get(k);
+        k = k + 1;
+    }
+    var out: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var x: Vec<f64> = Vec::filled(per, 0.0);
+        var j: i64 = 0;
+        while j < per {
+            x.set(j, im.data.get(i * per + j));
+            j = j + 1;
+        }
+        out.push(ds_sample(x, shape.clone(), lb.data.get(i) as i64));
+        i = i + 1;
+    }
+    return ds_from_vec(out);
+}
+
+/// The record size of the CIFAR binary format: `label_bytes` (1 for
+/// CIFAR-10; 2 for CIFAR-100, coarse then fine) then 3 x 32 x 32 bytes.
+pub fn ds_cifar_record(label_bytes: i64) -> i64 {
+    return label_bytes + 3072;
+}
+
+fn ds_cifar_shape() -> Vec<i64> {
+    var shape: Vec<i64> = Vec::new();
+    shape.push(3);
+    shape.push(32);
+    shape.push(32);
+    return shape;
+}
+
+/// CIFAR-10 / CIFAR-100 binary records already in memory. The label is
+/// the last label byte (CIFAR-100: the fine label). Samples are [3, 32,
+/// 32], values 0..255.
+pub fn ds_cifar_parse(bytes: &Vec<i64>, label_bytes: i64) -> Dataset {
+    val rec: i64 = ds_cifar_record(label_bytes);
+    if bytes.len() == 0 || (bytes.len() % rec) != 0 {
+        return ds_failed("a CIFAR file is a whole number of " + int_to_str(rec) + "-byte records, this one has " + int_to_str(bytes.len()) + " bytes");
+    }
+    val n: i64 = bytes.len() / rec;
+    var out: Vec<Sample> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        val base: i64 = i * rec;
+        var x: Vec<f64> = Vec::filled(3072, 0.0);
+        var j: i64 = 0;
+        while j < 3072 {
+            x.set(j, bytes.get(base + label_bytes + j) as f64);
+            j = j + 1;
+        }
+        out.push(ds_sample(x, ds_cifar_shape(), bytes.get(base + label_bytes - 1)));
+        i = i + 1;
+    }
+    return ds_from_vec(out);
+}
+
+// Records [start, end) of a CIFAR file, read by a worker through a DsView:
+// the pixels one record after the other, and the labels.
+struct DsCifarChunk {
+    x: Vec<f64>,
+    labels: Vec<i64>,
+}
+
+fn dsw_cifar(path: str, label_bytes: i64, start: i64, end: i64) -> DsCifarChunk {
+    val rec: i64 = ds_cifar_record(label_bytes);
+    var x: Vec<f64> = Vec::filled((end - start) * 3072, 0.0);
+    var labels: Vec<i64> = Vec::new();
+    var fv: DsView = dsv_open(path);
+    if fv.len >= end * rec {
+        var i: i64 = start;
+        var o: i64 = 0;
+        while i < end {
+            val base: i64 = i * rec;
+            labels.push(dsv_byte(&fv, base + label_bytes - 1));
+            var j: i64 = 0;
+            while j < 3072 {
+                x.set(o, dsv_byte(&fv, base + label_bytes + j) as f64);
+                o = o + 1;
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    dsv_close(&mut fv);
+    return DsCifarChunk {
+        x: x, labels: labels
+    };
+}
+
+fn ds_cifar_unchunk(c: &DsCifarChunk, out: &mut Vec<Sample>) -> void {
+    var i: i64 = 0;
+    while i < c.labels.len() {
+        var x: Vec<f64> = Vec::filled(3072, 0.0);
+        var j: i64 = 0;
+        while j < 3072 {
+            x.set(j, c.x.get(i * 3072 + j));
+            j = j + 1;
+        }
+        out.push(ds_sample(x, ds_cifar_shape(), c.labels.get(i)));
+        i = i + 1;
+    }
+}
+
+/// The CIFAR binary file at `path`, decoded on `threads` threads (each
+/// reads its share of the records through its own view of the file).
+pub fn ds_cifar_load_par(path: str, threads: i64, label_bytes: i64) -> Dataset {
+    val size: i64 = fs_file_size_of(path);
+    val rec: i64 = ds_cifar_record(label_bytes);
+    if size <= 0 || (size % rec) != 0 {
+        return ds_failed("cannot read " + path + " as CIFAR records of " + int_to_str(rec) + " bytes (" + int_to_str(size) + " bytes)");
+    }
+    val n: i64 = size / rec;
+    var th: i64 = threads;
+    if th < 1 {
+        th = 1;
+    }
+    if th > n {
+        th = n;
+    }
+    var out: Vec<Sample> = Vec::new();
+    if th == 1 {
+        val c: DsCifarChunk = dsw_cifar(path, label_bytes, 0, n);
+        ds_cifar_unchunk(&c, &mut out);
+        return ds_from_vec(out);
+    }
+    var futs: Vec<Future<DsCifarChunk>> = Vec::new();
+    var t: i64 = 0;
+    while t < th {
+        val f = spawn dsw_cifar(path, label_bytes, ds_split(n, th, t), ds_split(n, th, t + 1));
+        futs.push(f);
+        t = t + 1;
+    }
+    var k: i64 = 0;
+    while k < th {
+        val fut: Future<DsCifarChunk> = futs.get(k);
+        val c2: DsCifarChunk = await fut;
+        ds_cifar_unchunk(&c2, &mut out);
+        k = k + 1;
+    }
+    return ds_from_vec(out);
+}
+
+/// The CIFAR binary file at `path`, read on one thread.
+pub fn ds_cifar_load(path: str, label_bytes: i64) -> Dataset {
+    return ds_cifar_load_par(path, 1, label_bytes);
+}
+
+// The size of a file in bytes, -1 when it cannot be opened.
+fn fs_file_size_of(path: str) -> i64 {
+    if !fs_exists(path) {
+        return -1;
+    }
+    return p_file_size(path);
+}
+
+// A file read in place by a worker thread: fs.fd's FileView without its
+// fake-world and trace switches (globals a thread may not read). Mapped
+// where the back end maps files (p_fs_map), else read whole.
+struct DsView {
+    len: i64,
+    addr: i64,
+    size: i64,
+    data: Vec<i64>,
+}
+
+fn dsv_open(path: str) -> DsView {
+    val size: i64 = p_file_size(path);
+    if size > 0 {
+        val a: i64 = p_fs_map(path, size);
+        if a != 0 {
+            return DsView {
+                len: size, addr: a, size: size, data: Vec::new()
+            };
+        }
+    }
+    val bytes: Vec<i64> = p_file_read_bytes(path);
+    return DsView {
+        len: bytes.len(), addr: 0, size: 0, data: bytes
+    };
+}
+
+// The byte at i (0..255), -1 outside the file.
+fn dsv_byte(v: &DsView, i: i64) -> i64 {
+    if i < 0 || i >= v.len {
+        return -1;
+    }
+    if v.addr == 0 {
+        return v.data.get(i) & 255;
+    }
+    var p: *mut u8 = (v.addr + i) as *mut u8;
+    var b: i64 = 0;
+    // SAFETY: 0 <= i < len: a byte of the len bytes mapped at addr, which
+    // stay mapped until dsv_close (that sets addr and len to 0).
+    unsafe {
+        b = (*p) as i64;
+    }
+    return b & 255;
+}
+
+fn dsv_close(v: &mut DsView) -> void {
+    if v.addr != 0 {
+        p_fs_unmap(v.addr, v.size);
+    }
+    v.addr = 0;
+    v.len = 0;
+    v.data = Vec::new();
+}
+
+// The first folder of a path inside an archive ("" when there is none).
+fn ds_top_folder(name: str) -> str {
+    val p: i64 = str_find(name, "/");
+    if p <= 0 {
+        return "";
+    }
+    return str_slice(name, 0, p);
+}
+
+fn ds_sorted_unique(v: &Vec<str>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < v.len() {
+        val s: str = v.get(i);
+        // insertion into the sorted list, skipping duplicates
+        var at: i64 = 0;
+        var dup: bool = false;
+        while at < out.len() && !dup {
+            val c: i64 = str_compare(out.get(at), s);
+            if c == 0 {
+                dup = true;
+            } else if c > 0 {
+                break;
+            } else {
+                at = at + 1;
+            }
+        }
+        if !dup {
+            out.insert(at, s);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// The images (.png, .jpg, .jpeg) of a tar archive in class folders, as
+/// torchvision's ImageFolder: the label is the index of the image's top
+/// folder among the folders sorted by name (`classes`); images outside a
+/// folder and other files are skipped. Decoded on this thread (the
+/// images are in memory already; ds_decode_files_par decodes files on N).
+pub fn ds_tar_images(bytes: Vec<i64>) -> Dataset {
+    val a: TarArchive = tar_parse(bytes);
+    if str_len(a.err) > 0 {
+        return ds_failed(a.err);
+    }
+    var names: Vec<str> = Vec::new();
+    var tops: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < a.entries.len() {
+        val e: TarEntry = a.entries.get(i);
+        if tar_is_file(&e) && ds_is_image_name(e.name) && str_len(ds_top_folder(e.name)) > 0 {
+            names.push(e.name);
+            tops.push(ds_top_folder(e.name));
+        }
+        i = i + 1;
+    }
+    val classes: Vec<str> = ds_sorted_unique(&tops);
+    var out: Vec<Sample> = Vec::new();
+    var k: i64 = 0;
+    while k < names.len() {
+        val e2: TarEntry = a.entries.get(tar_find(&a, names.get(k)));
+        var label: i64 = 0;
+        while label < classes.len() && !str_equal(classes.get(label), tops.get(k)) {
+            label = label + 1;
+        }
+        out.push(ds_decode_image(e2.data, label));
+        k = k + 1;
+    }
+    var d: Dataset = ds_from_vec(out);
+    d.classes = classes;
+    return d;
+}
+
+/// The tar archive at `path`, as ds_tar_images.
+pub fn ds_tar_load(path: str) -> Dataset {
+    val b: Vec<i64> = fs_read_bytes(path);
+    if b.len() == 0 {
+        return ds_failed("cannot read " + path);
+    }
+    return ds_tar_images(b);
+}
+
+fn ds_col_index(header: &CsvRow, name: str) -> i64 {
+    var i: i64 = 0;
+    while i < header.fields.len() {
+        if str_equal(header.fields.get(i), name) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// The columns `features` of a CSV text with a header row as float
+/// features (shape [len(features)]) and the integer column `label` ("":
+/// no label, -1). An unknown column or a malformed CSV is refused.
+pub fn ds_csv(text: str, features: Vec<str>, label: str) -> Dataset {
+    val res: CsvResult = csv_read(text, csv_options());
+    if !res.ok {
+        return ds_failed("csv line " + int_to_str(res.line) + ": " + res.err);
+    }
+    if res.rows.len() == 0 {
+        return ds_failed("csv: no header row");
+    }
+    val header: CsvRow = res.rows.get(0);
+    var cols: Vec<i64> = Vec::new();
+    var f: i64 = 0;
+    while f < features.len() {
+        val c: i64 = ds_col_index(&header, features.get(f));
+        if c < 0 {
+            return ds_failed("csv: no column '" + features.get(f) + "'");
+        }
+        cols.push(c);
+        f = f + 1;
+    }
+    var lc: i64 = -1;
+    if str_len(label) > 0 {
+        lc = ds_col_index(&header, label);
+        if lc < 0 {
+            return ds_failed("csv: no column '" + label + "'");
+        }
+    }
+    var shape: Vec<i64> = Vec::new();
+    shape.push(cols.len());
+    var out: Vec<Sample> = Vec::new();
+    var r: i64 = 1;
+    while r < res.rows.len() {
+        val row: CsvRow = res.rows.get(r);
+        var x: Vec<f64> = Vec::filled(cols.len(), 0.0);
+        var k: i64 = 0;
+        while k < cols.len() {
+            if cols.get(k) < row.fields.len() {
+                x.set(k, str_parse_float(str_trim(row.fields.get(cols.get(k)))));
+            }
+            k = k + 1;
+        }
+        var lab: i64 = -1;
+        if lc >= 0 && lc < row.fields.len() {
+            lab = str_parse_int(str_trim(row.fields.get(lc)));
+        }
+        out.push(ds_sample(x, shape.clone(), lab));
+        r = r + 1;
+    }
+    return ds_from_vec(out);
+}
+
+/// The CSV file at `path`, as ds_csv.
+pub fn ds_csv_load(path: str, features: Vec<str>, label: str) -> Dataset {
+    return ds_csv(fs_read_text(path), features, label);
+}
+
+/// The numeric columns `features` of a Parquet file as float features
+/// (nulls are NaN) and the integer column `label` ("": no label, -1).
+pub fn ds_parquet(path: str, features: Vec<str>, label: str) -> Dataset {
+    val f: PqFile = pq_load(path);
+    if !f.ok {
+        return ds_failed(f.err);
+    }
+    var cols: Vec<Vec<f64>> = Vec::new();
+    var k: i64 = 0;
+    while k < features.len() {
+        val c: i64 = pq_column_index(&f, features.get(k));
+        if c < 0 {
+            return ds_failed("parquet: no column '" + features.get(k) + "'");
+        }
+        val v: Vec<f64> = pq_read_f64(&f, c);
+        if v.len() != f.num_rows {
+            return ds_failed("parquet: column '" + features.get(k) + "' is not numeric or does not read");
+        }
+        cols.push(v);
+        k = k + 1;
+    }
+    var labels: Vec<i64> = Vec::new();
+    if str_len(label) > 0 {
+        val lc: i64 = pq_column_index(&f, label);
+        if lc < 0 {
+            return ds_failed("parquet: no column '" + label + "'");
+        }
+        labels = pq_read_i64(&f, lc);
+        if labels.len() != f.num_rows {
+            return ds_failed("parquet: label column '" + label + "' is not an integer column");
+        }
+    }
+    var shape: Vec<i64> = Vec::new();
+    shape.push(features.len());
+    var out: Vec<Sample> = Vec::new();
+    var r: i64 = 0;
+    while r < f.num_rows {
+        var x: Vec<f64> = Vec::filled(features.len(), 0.0);
+        var j: i64 = 0;
+        while j < features.len() {
+            val col: Vec<f64> = cols.get(j);
+            x.set(j, col.get(r));
+            j = j + 1;
+        }
+        var lab: i64 = -1;
+        if labels.len() > 0 {
+            lab = labels.get(r);
+        }
+        out.push(ds_sample(x, shape.clone(), lab));
+        r = r + 1;
+    }
+    return ds_from_vec(out);
+}
+
+// ─── Prefetch ───────────────────────────────────────────────────────────
+
+/// Batches made ahead by a producer thread into a channel of `depth`
+/// batches: ds_prefetch_next gives them in order, None after the last;
+/// ds_prefetch_join waits for the producer (the number of batches made).
+pub struct Prefetch {
+    pub ch: Chan<Batch>,
+    pub worker: Future<i64>,
+    pub count: i64,
+}
+
+fn dsw_produce(ch: Chan<Batch>, items: Vec<Sample>, size: i64, drop_last: bool) -> i64 {
+    val n: i64 = items.len();
+    var made: i64 = 0;
+    var b: i64 = 0;
+    while b * size < n {
+        val end: i64 = math_min_i64(n, (b + 1) * size);
+        if drop_last && end - b * size < size {
+            break;
+        }
+        var part: Vec<Sample> = Vec::new();
+        var i: i64 = b * size;
+        while i < end {
+            part.push(items.get(i));
+            i = i + 1;
+        }
+        if !ch.send(ds_stack(&part)) {
+            break;
+        }
+        made = made + 1;
+        b = b + 1;
+    }
+    ch.close();
+    return made;
+}
+
+/// Batches of `size` of the dataset made by a producer thread, at most
+/// `depth` ahead of the reader. The samples are read here, in the order,
+/// and handed to the producer (a function source is evaluated first:
+/// function values cannot cross threads, BG256).
+pub fn ds_prefetch(d: &Dataset, size: i64, depth: i64, drop_last: bool) -> Prefetch {
+    val ch: Chan<Batch> = chan_new(depth);
+    val items: Vec<Sample> = ds_collect(d);
+    val w = spawn dsw_produce(ch, items, size, drop_last);
+    return Prefetch {
+        ch: ch, worker: w, count: ds_batch_count(d, size, drop_last)
+    };
+}
+
+fn dsw_cifar_produce(ch: Chan<Batch>, path: str, label_bytes: i64, order: Vec<i64>, size: i64, a: AugSpec, seed: i64, epoch: i64) -> i64 {
+    val rec: i64 = ds_cifar_record(label_bytes);
+    var made: i64 = 0;
+    var fv: DsView = dsv_open(path);
+    var b: i64 = 0;
+    val n: i64 = order.len();
+    while b * size < n && fv.len > 0 {
+        val end: i64 = math_min_i64(n, (b + 1) * size);
+        var part: Vec<Sample> = Vec::new();
+        var i: i64 = b * size;
+        while i < end {
+            val r: i64 = order.get(i);
+            val base: i64 = r * rec;
+            var x: Vec<f64> = Vec::filled(3072, 0.0);
+            var j: i64 = 0;
+            while j < 3072 {
+                x.set(j, dsv_byte(&fv, base + label_bytes + j) as f64);
+                j = j + 1;
+            }
+            val s: Sample = ds_sample(x, ds_cifar_shape(), dsv_byte(&fv, base + label_bytes - 1));
+            var rng: DsRng = ds_rng(seed, epoch, r);
+            part.push(aug_apply(&s, &a, &mut rng));
+            i = i + 1;
+        }
+        if !ch.send(ds_stack(&part)) {
+            break;
+        }
+        made = made + 1;
+        b = b + 1;
+    }
+    dsv_close(&mut fv);
+    ch.close();
+    return made;
+}
+
+/// One epoch of a CIFAR file as batches made by a producer thread: the
+/// records in a seeded shuffle (`seed`, `epoch`), decoded and augmented
+/// with `a` (each record's draws from ds_rng(seed, epoch, record)), at
+/// most `depth` batches ahead.
+pub fn ds_cifar_prefetch(path: str, label_bytes: i64, size: i64, depth: i64, a: AugSpec, seed: i64, epoch: i64) -> Prefetch {
+    val rec: i64 = ds_cifar_record(label_bytes);
+    var n: i64 = fs_file_size_of(path) / rec;
+    if n < 0 {
+        n = 0;
+    }
+    var order: Vec<i64> = ds_iota(n);
+    var rng: RngState = RngState::new(ds_mix(seed, epoch, -2));
+    var i: i64 = n - 1;
+    while i > 0 {
+        val j: i64 = rng.next_bounded(i + 1);
+        val t: i64 = order.get(i);
+        order.set(i, order.get(j));
+        order.set(j, t);
+        i = i - 1;
+    }
+    val ch: Chan<Batch> = chan_new(depth);
+    val w = spawn dsw_cifar_produce(ch, path, label_bytes, order, size, a, seed, epoch);
+    return Prefetch {
+        ch: ch, worker: w, count: (n + size - 1) / size
+    };
+}
+
+/// The next prefetched batch, None after the last.
+pub fn ds_prefetch_next(p: &Prefetch) -> Option<Batch> {
+    return p.ch.recv();
+}
+
+/// Wait for the producer; the number of batches it made.
+pub fn ds_prefetch_join(p: Prefetch) -> i64 {
+    val w: Future<i64> = p.worker;
+    return await w;
+}

@@ -87,7 +87,7 @@ above), **no** (the tool is someone else's, or must not depend on `fid`).
 | `scripts/leak-check.sh` | Bash, 62 | **ported**: `tools/leak_check.fd` (Nov 25) | — | Runs `fid run --leaks` (or `NATIVE=<target>` `emit --leaks` through `RUNNER`), compares with `.expected`, `JOBS` at once. `tests/tools/leak_check/check.sh`: 3 runs the same, the report folder's files too (below). |
 | `scripts/nat-gate.sh`, `pass-matrix.sh`, `me-measure.sh` | Bash, 91/214/65 | **ported**: `tools/nat_gate.fd`, `tools/pass_matrix.fd`, `tools/me_measure.fd` (Nov 25) | — | Native builds with checkers on, then results compared. The builds and runs stay `scripts/cross-test.sh`'s (nat_gate, pass_matrix; its own port is `tools/cross_test.fd`), as do `scripts/rules-smt.sh` (nat_gate) and `scripts/switch-check.sh --list` (pass_matrix). `tests/tools/{nat_gate,pass_matrix,me_measure}/check.sh`: 3, 4 and 3 cases the same (below). |
 | `scripts/rules-smt.sh` | Bash, 36 | **ported**: `tools/rules_smt.fd` (Nov 25) | — | Runs z3 (or z3's Python module) on files `fid test-rules --smt` writes; z3 stays. `tests/tools/rules_smt/check.sh`: 5 cases the same, the 253 real obligations included (below). |
-| `scripts/enc-oracle.py` | Python, 362 | **ported**: `tools/enc_oracle.fd` (Nov 25) | — | Our encoders against clang's assembler (`zig cc -target`); clang stays. `tests/tools/enc_oracle/check.sh`: 7 cases the same, the 1,200 real forms included (below). |
+| `scripts/enc-oracle.py` | Python, 362 | **ported**: `tools/enc_oracle.fd` (Nov 25) | — | Our encoders against clang's assembler (`zig cc -target`); clang stays. `tests/tools/enc_oracle/check.sh`: 7 cases the same, the 1,200 real forms included (below). Dec 4: `--pe` (FC96, pe_ir's PeirEnc_* encoders) exists in the Python script only; tools/enc_oracle.fd does not have it yet. |
 | `scripts/macho-check.py` | Python, 297 | **ported**: `tools/macho_check.fd` | — | Same output and exit status on the aarch64-macos and x86_64-macos hello builds and on 124 of 126 damaged copies; the other 2 crash the script (UnicodeEncodeError on a name byte >= 0x80 on a cp1252 console). Native `emit` was blocked by `use crypto`'s @secret errors (known-bugs 2g.71, fixed Nov 19). |
 
 ### Testing on other targets
@@ -284,13 +284,15 @@ status and files compared (`tests/tools/<name>/check.sh`; the compiler's
   FUZZ_BACKENDS=run,check`: the two generator runs and all kept files the
   same, the triage lines not (next paragraph).
 
-`tools/fuzz_triage.fd` (Nov 16) is older than scripts/fuzz/triage.py's
-Nov 19 changes, so it no longer gives the script's output: without a
-`.want` file the script takes the majority's result (gen_programs.py keep
-folders), groups failures that point at the machine under "environment?",
-adds `[likely M25]`/`[maybe M24]` hints, says "exit N, expected M" and
-"want" (the port: "C exits", "C") and ends with two "seeds with ..."
-lines. Bringing it up to date is left (it was outside this pass's files).
+`tools/fuzz_triage.fd` was older than scripts/fuzz/triage.py's Nov 19
+changes until Dec 4, when they were ported: without a `.want` file it takes
+the majority's result (gen_programs.py keep folders; with no majority, the
+most common result of the backends that finished, else `run`'s), groups
+failures that point at the machine under "environment?", adds the
+`[likely M25]`/`[maybe M24]` and q4/q8 hints, writes addresses in the key
+line as `0x`, says "exit N, expected M" and "want", and ends with the two
+"seeds with ..." lines. Not yet compared with the script again (no build
+since): `tests/tools/fuzz_nightly/check.sh` is the check.
 
 Differences of the fuzz ports, none of which these runs reach: children's
 output is decoded as UTF-8 (Python on Windows uses the console's code page

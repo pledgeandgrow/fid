@@ -45,12 +45,23 @@ pub fn reach_keep_set(program: Program, core_names: Vec<str>) -> i64 {
     // FC15: FID_REACH_ANN_ALL=1 roots every annotated function, as before
     val ann_env: str = p_getenv("FID_REACH_ANN_ALL");
     g_rc_ann_all = (ann_env as i64) != 0 && str_len(ann_env) > 0 && ann_env != "0";
+    // FID_REACH_WHY=1: each non-core root, and the name that keeps each other function
+    val why_env: str = p_getenv("FID_REACH_WHY");
+    g_rc_why = (why_env as i64) != 0 && why_env == "1";
+    if g_rc_why {
+        p_eprint_str("[reach] " + int_to_str(core_names.len()) + " core names, " + int_to_str(program.funcs.len()) + " functions
+");
+    }
     // Bodies still to scan: (kind 0 fn / 1 impl, index, method index)
     var todo: Vec<i64> = Vec::new();
     var fi: i64 = 0;
     while fi < program.funcs.len() {
         var f: Func = program.funcs.get(fi);
         if rc_root(f, HashMap_contains(core, f.name)) {
+            if g_rc_why && !HashMap_contains(core, f.name) {
+                p_eprint_str("[reach] root " + f.name + "
+");
+            }
             HashMap_insert(keep, "fn:" + f.name, 1);
             todo.push(0);
             todo.push(fi);
@@ -189,6 +200,7 @@ pub fn reach_keep_set(program: Program, core_names: Vec<str>) -> i64 {
         while nq < g_rc_new.len() {
             val n: str = g_rc_new.get(nq);
             nq = nq + 1;
+            g_rc_why_name = n;
             rc_keep_fns(program.funcs, keep, &mut todo, HashMap_get_or(fn_head, n, -1), fn_next);
             rc_keep_methods(program.impls, keep, &mut todo, HashMap_get_or(mname_head, n, -1), mname_next, m_ii, m_mi);
             if str_starts_with(n, "#m:") {
@@ -219,11 +231,18 @@ var g_rc_track: bool = false;
 var g_rc_new: Vec<str> = Vec::new();
 // FC15: FID_REACH_ANN_ALL=1 (rc_entry_annotations: any annotation roots)
 var g_rc_ann_all: bool = false;
+// FID_REACH_WHY=1 (reach_keep_set): the name being handled
+var g_rc_why: bool = false;
+var g_rc_why_name: str = "";
 
 /// FC14: keep function `fi` (its "fn:" key) and queue its body, once.
 fn rc_keep_fn(funcs: Vec<Func>, keep: i64, todo: &mut Vec<i64>, fi: i64) {
     val k: str = "fn:" + funcs.get(fi).name;
     if !HashMap_contains(keep, k) {
+        if g_rc_why {
+            p_eprint_str("[reach] " + k + " by name " + g_rc_why_name + "
+");
+        }
         HashMap_insert(keep, k, 1);
         todo.push(0);
         todo.push(fi);
@@ -349,6 +368,16 @@ fn rc_dyn_instance(n: str, names: i64) -> bool {
 }
 
 fn rc_name(names: i64, n: str) {
+    // OM108: `m::g` names `g` too (reach_program_mentions)
+    if g_rc_targets {
+        val q: i64 = str_rfind(n, "::");
+        if q >= 0 && q + 2 < str_len(n) {
+            val tail: str = str_slice(n, q + 2, str_len(n));
+            if !HashMap_contains(names, tail) {
+                HashMap_insert(names, tail, 1);
+            }
+        }
+    }
     if !HashMap_contains(names, n) {
         HashMap_insert(names, n, 1);
         if g_rc_track {
@@ -434,14 +463,21 @@ fn rc_collect_stmt(stmt: Stmt, names: i64) {
         }
         Stmt::LetUninit(_, _, _, _) => {
         }
-        Stmt::Assign(_, aop, e, _) => {
+        Stmt::Assign(aname, aop, e, _) => {
+            // OM108: reach_program_mentions counts the variable assigned
+            if g_rc_targets {
+                rc_name(names, aname);
+            }
             // `x op= e` on a struct calls its operator method (CL10)
             if assign_op_is_arith(aop) {
                 rc_name(names, "#m:" + binop_operator_method(assign_op_binop(aop)));
             }
             rc_collect_expr(e, names);
         }
-        Stmt::IndexAssign(_, ix, _, e, _) => {
+        Stmt::IndexAssign(iname, ix, _, e, _) => {
+            if g_rc_targets {
+                rc_name(names, iname);
+            }
             rc_collect_expr(ix, names);
             rc_collect_expr(e, names);
         }
@@ -724,8 +760,35 @@ fn rc_collect_expr(expr: Expr, names: i64) {
         Expr::NamedArg(_, e) => {
             rc_collect_expr(box_expr_unbox(e), names);
         }
+        // OM108: inline assembly can name a global in its text
+        Expr::Asm(tpl, _) => {
+            if g_rc_targets {
+                rc_asm_words(tpl, names);
+            }
+        }
         _ => {
         }
+    }
+}
+
+/// OM108: each identifier-like word of an inline assembly template.
+fn rc_asm_words(tpl: str, names: i64) {
+    var start: i64 = -1;
+    var k: i64 = 0;
+    val n: i64 = str_len(tpl);
+    while k <= n {
+        var c: i64 = 0;
+        if k < n {
+            c = str_byte_at(tpl, k);
+        }
+        val word: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+        if word && start < 0 {
+            start = k;
+        } else if !word && start >= 0 {
+            rc_name(names, str_slice(tpl, start, k));
+            start = -1;
+        }
+        k = k + 1;
     }
 }
 
@@ -744,6 +807,62 @@ pub fn reach_collect_expr_names(expr: Expr, names: i64) {
 // calls to the lock check (a name in a string, as the compiler's own tables
 // hold, starts nothing it follows), so they are not counted here.
 var g_rc_no_strings: bool = false;
+
+// OM108: rc_collect_stmt also records the variable an assignment writes
+// (`x = e`, `x[i] = e`), for reach_program_mentions.
+var g_rc_targets: bool = false;
+
+/// OM108: every name the bodies of `program` mention (functions, impl and
+/// trait impl methods, parameter defaults and contracts, global and
+/// constant initializers): identifiers, called names, method names as
+/// `#m:<name>`, strings (a name in a string may be looked up at run time),
+/// and the variables assignments write. A HashMap name -> 1; the caller
+/// drops it. The lowering (lower.fd lw_ginit_droppable) asks it whether a
+/// global is named anywhere at all.
+pub fn reach_program_mentions(program: Program) -> i64 {
+    var names: i64 = HashMap_new();
+    val saved_strings: bool = g_rc_no_strings;
+    g_rc_no_strings = false;
+    g_rc_targets = true;
+    var fi: i64 = 0;
+    while fi < program.funcs.len() {
+        rc_collect_func(program.funcs.get(fi), names);
+        fi = fi + 1;
+    }
+    var ii: i64 = 0;
+    while ii < program.impls.len() {
+        var ms: Vec<Func> = program.impls.get(ii).methods;
+        var mi: i64 = 0;
+        while mi < ms.len() {
+            rc_collect_func(ms.get(mi), names);
+            mi = mi + 1;
+        }
+        ii = ii + 1;
+    }
+    var ti: i64 = 0;
+    while ti < program.trait_impls.len() {
+        var tms: Vec<Func> = program.trait_impls.get(ti).methods;
+        var tm: i64 = 0;
+        while tm < tms.len() {
+            rc_collect_func(tms.get(tm), names);
+            tm = tm + 1;
+        }
+        ti = ti + 1;
+    }
+    var gi: i64 = 0;
+    while gi < program.globals.len() {
+        rc_collect_expr(program.globals.get(gi).init, names);
+        gi = gi + 1;
+    }
+    var ki: i64 = 0;
+    while ki < program.consts.len() {
+        rc_collect_expr(program.consts.get(ki).expr, names);
+        ki = ki + 1;
+    }
+    g_rc_targets = false;
+    g_rc_no_strings = saved_strings;
+    return names;
+}
 
 /// CN34: does any body of `program` (functions, impl and trait impl
 /// methods, global and constant initializers) mention a lock acquire, by

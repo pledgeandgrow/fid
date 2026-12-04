@@ -1,0 +1,72 @@
+// iropt closuredevirt (iro_cdev_env_of): a closure variable assigned three
+// different closures resolved to the last one. The slot's "two different
+// values" mark (-2) was taken for "no store yet" by the third store, so
+// `g(i)` became a direct call of `tri` on every native backend (run and
+// the C path, which run no IR optimizer, were right). Also: calls through
+// a slot that holds another closure too are not devirtualized to one of
+// them (iro_cdev_scan).
+//
+// Expected output:
+// 0
+// -1
+// 7
+// 9
+// -4
+// 16
+// 15 17 24 60
+// 6 0
+
+fn main() -> i64 {
+    var sq = fn(y: i64) -> i64 { y * y };
+    var neg = fn(y: i64) -> i64 { 0 - y };
+    var tri = fn(y: i64) -> i64 { y * 3 + 1 };
+    var i: i64 = 0;
+    while i < 6 {
+        var g: fn(i64) -> i64 = sq;
+        if i % 3 == 1 {
+            g = neg;
+        }
+        if i % 3 == 2 {
+            g = tri;
+        }
+        println(g(i));
+        i = i + 1;
+    }
+
+    // closures with captures, four assignments
+    var a: i64 = 10;
+    var b: i64 = 3;
+    var h: fn(i64) -> i64 = fn(y: i64) -> i64 { y + a };
+    var out: str = "";
+    var k: i64 = 0;
+    while k < 4 {
+        if k == 1 {
+            h = fn(y: i64) -> i64 { y + b + a };
+        }
+        if k == 2 {
+            h = fn(y: i64) -> i64 { y * 8 };
+        }
+        if k == 3 {
+            h = fn(y: i64) -> i64 { y * b * a };
+        }
+        if k > 0 {
+            out = out + " ";
+        }
+        out = out + int_to_str(h(k + 5 - 2 * k));
+        k = k + 1;
+    }
+    println(out);
+
+    // one closure called directly, and a slot that also holds another
+    var p = fn(y: i64) -> i64 { y * 2 };
+    var q = fn(y: i64) -> i64 { y - 3 };
+    var s: fn(i64) -> i64 = p;
+    if a > 100 {
+        s = q;
+    }
+    var r1: i64 = p(3);
+    s = q;
+    var r2: i64 = s(3);
+    println(f"{r1} {r2}");
+    return 0;
+}

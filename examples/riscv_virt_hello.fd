@@ -1,0 +1,101 @@
+// A RISC-V board example: qemu's `virt` machine, no OS (target roadmap
+// XT99). OpenSBI starts the image in S-mode at 0x80200000; the program
+// prints through the runtime (XT94: the console of the bare riscv64
+// target), drives the board's 16550 UART at 0x10000000 itself through
+// Volatile (stdlib/uart.fd's init sequence, LSR.THRE polled before each
+// byte), uses the heap and structs, and ends QEMU with its exit status
+// through the SiFive test device (main's return value).
+//
+// Build and run (no C compiler, no linker script):
+//   fid emit examples/riscv_virt_hello.fd --bare --target riscv64-none -o hello.elf
+//   qemu-system-riscv64 -M virt -bios default -nographic -kernel hello.elf
+// OpenSBI's banner comes first; then the lines below, and QEMU exits with
+// status 0. tests/nattools/xt_bare_arm_rv_check.sh boots it and compares.
+// Under `fid run` (or any hosted build) it prints the same lines without
+// the hardware.
+//@ arch: riscv64
+// Expected output:
+// fides on riscv64 virt
+// uart: 7 register writes, then this line through MMIO
+// fib(0..10): 0 1 1 2 3 5 8 13 21 34
+// boards: 2, ram 128 MiB
+// bye
+
+use uart;
+use volatile;
+
+struct Board {
+    name: str,
+    ram_mib: i64,
+}
+
+/// The board's 16550, programmed and written to directly.
+@cfg(arch = "riscv64")
+@unsafe
+fn uart_line(msg: str) {
+    val base: i64 = 268435456;  // 0x10000000
+    val lsr = Volatile::new(base + UART_LSR());
+    val thr = Volatile::new(base + UART_THR());
+    // what the runtime printed before must leave the UART first
+    while (lsr.load8() & UART_LSR_TEMT()) == 0 {
+    }
+    val seq = uart_init_seq(115200);
+    var i: i64 = 0;
+    while i < seq.len() {
+        val w = seq.get(i);
+        Volatile::new(base + w / 256).store8(w % 256);
+        i = i + 1;
+    }
+    var k: i64 = 0;
+    while k < msg.len() {
+        while (lsr.load8() & UART_LSR_THRE()) == 0 {
+        }
+        thr.store8(str_byte_at(msg, k));
+        k = k + 1;
+    }
+    while (lsr.load8() & UART_LSR_TEMT()) == 0 {
+    }
+}
+
+/// Elsewhere (a hosted build of the example): the same line, printed.
+@cfg(arch = "x86_64")
+fn uart_line(msg: str) {
+    print(msg);
+}
+
+@cfg(arch = "aarch64")
+fn uart_line(msg: str) {
+    print(msg);
+}
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+@unsafe
+fn main() -> i64 {
+    println("fides on riscv64 virt");
+    val line = "uart: " + int_to_str(uart_init_seq(115200).len()) + " register writes, then this line through MMIO\n";
+    if p_argc() == 0 {
+        // bare metal: no arguments on a bare image
+        uart_line(line);
+    } else {
+        print(line);
+    }
+    var s: str = "fib(0..10):";
+    var i: i64 = 0;
+    while i < 10 {
+        s = s + " " + int_to_str(fib(i));
+        i = i + 1;
+    }
+    println(s);
+    var boards: Vec<Board> = Vec::new();
+    boards.push(Board { name: "qemu virt", ram_mib: 128 });
+    boards.push(Board { name: "VisionFive 2", ram_mib: 8192 });
+    println("boards: " + int_to_str(boards.len()) + ", ram " + int_to_str(boards.get(0).ram_mib) + " MiB");
+    println("bye");
+    return 0;
+}

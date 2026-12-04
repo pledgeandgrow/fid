@@ -369,10 +369,25 @@ pub fn build_program_with_runtime(source: &str, source_path: Option<&str>, runti
     // Save tokens for re-parsing after imports are loaded
     let user_tokens = tokens.clone();
     let mut parser = Parser::with_names(tokens, struct_names.clone(), enum_names.clone());
-    let mut user = parser.parse().map_err(|e| {
-        let file = source_path.unwrap_or("<stdin>");
-        enrich_errors(&[e], source, file)
-    })?;
+    let first_parse = parser.parse();
+    // A root file may use a struct or enum imported through one of its own
+    // `use` lines. Imports are resolved after this first parse, so keep a
+    // placeholder and let the post-import re-parse produce the program (or
+    // the real error) in that case. Without a source path there are no disk
+    // imports to wait for.
+    let initial_parse_error = match &first_parse {
+        Ok(_) => None,
+        Err(e) => Some(e.clone()),
+    };
+    let mut user = match first_parse {
+        Ok(u) => u,
+        Err(e) => {
+            if source_path.is_none() {
+                return Err(enrich_errors(&[e], source, "<stdin>"));
+            }
+            Program::default()
+        }
+    };
 
     // Collect all known struct/enum names (stdlib + user + resolved modules)
     struct_names.extend(user.structs.iter().map(|s| s.name.clone()));
@@ -392,8 +407,8 @@ pub fn build_program_with_runtime(source: &str, source_path: Option<&str>, runti
         // processed before later ones (e.g. compiler::parser) when using pop()
         // (LIFO). This ensures struct/enum names from dependencies are available
         // when parsing dependent modules.
-        let mut imports_to_process: Vec<String> = user.imports.iter()
-            .map(|i| i.path.clone())
+        let mut imports_to_process: Vec<String> = imports_from_tokens(&user_tokens)
+            .into_iter()
             .rev()
             .collect();
 
@@ -588,11 +603,17 @@ pub fn build_program_with_runtime(source: &str, source_path: Option<&str>, runti
     // to correctly recognize EnumName::Variant expressions from imported modules.
     if source_path.is_some() {
         let mut reparser = Parser::with_names(user_tokens.clone(), struct_names.clone(), enum_names.clone());
-        if let Ok(reparsed) = reparser.parse() {
-            user = reparsed;
+        match reparser.parse() {
+            Ok(reparsed) => user = reparsed,
+            Err(e) => {
+                if initial_parse_error.is_some() {
+                    let file = source_path.unwrap_or("<stdin>");
+                    return Err(enrich_errors(&[e], source, file));
+                }
+                // If re-parsing fails after a clean first parse, keep the original
+                // parse (it's likely a real error that the first parse already caught).
+            }
         }
-        // If re-parsing fails, keep the original parse (it's likely a real error
-        // that the first parse already caught).
     }
 
     timer.mark("re-parse");
@@ -3481,4 +3502,28 @@ mod tests {
         assert!(module.functions.contains_key("main"));
         assert!(module.functions.contains_key("pure_func"));
     }
+    #[test]
+    fn root_imported_struct_literal_parses_after_imports() {
+        let dir = std::env::temp_dir().join(format!(
+            "fidesc-import-struct-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("imported.fd"), "module imported;
+pub struct Imported { pub a: i64 }
+").unwrap();
+        let main_path = dir.join("main.fd");
+        let main_src = "use imported;
+fn main() -> i64 {
+    val x: Imported = Imported { a: 7 };
+    return x.a;
+}
+";
+        std::fs::write(&main_path, main_src).unwrap();
+        let built = build_program_with_path(main_src, Some(main_path.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(built.is_ok(), "imported root struct literal rejected: {:?}", built.err());
+    }
+
 }

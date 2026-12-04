@@ -1,0 +1,292 @@
+// The MLP of mnist_mlp.fd (784-256-10, ReLU, Adam, softmax cross-entropy,
+// trained with stdlib/train.fd's fit) under mixed precision
+// (aiml-roadmap AI76, stdlib/amp.fd): the two linear layers run in bf16
+// or f16 with f32 accumulation, the loss and its gradient in f32, master
+// weights in f32 updated by the optimizer and their low copy refreshed
+// after each step; with f16 a GradScaler (torch's defaults) scales the
+// gradient, skips the steps whose gradient overflowed and backs the scale
+// off. Compare its accuracy with mnist_mlp.fd's (the f32 run) for the
+// same epochs: the goal is within 0.3 points.
+//
+//   fid emit tests/ml/mnist/mnist_mlp_amp.fd -o mlp_amp.exe
+//   ./mlp_amp.exe <mnist dir> [epochs] [bf16|f16] [metrics.jsonl] [max_samples]
+//
+// The last line is `RESULT mlp_amp <type> test_accuracy <a> ... skipped
+// <steps> scale <s>`.
+//
+// Numerics, as torch.autocast + GradScaler do them on a CPU:
+//   forward   x, W1, b1 rounded to the low type; h = x W1 + b1 summed in
+//             f32 in order over the inputs, rounded to the low type; ReLU
+//             in the low type; logits = h W2 + b2 the same way (amp_linear);
+//             the loss takes the logits widened to f32 (AMP_OP_LOSS).
+//   backward  dL/dlogits in f32, times the loss scale, rounded to the low
+//             type (the gradient enters a low-precision op); dW2 = h^T dl,
+//             dh = dl W2^T, dW1 = x^T dh with f32 sums rounded to the low
+//             type (amp_matmul); bias gradients the f32 column sums
+//             rounded to the low type; all widened to f32 for the master.
+// The first layer skips the zero pixels (as mnist_mlp.fd does): a zero
+// input adds +-0 to the f32 sum, which changes nothing but the sign of a
+// zero sum. Every other product goes through amp_r32 (integer code), so a
+// step is several times slower than mnist_mlp.fd's.
+use train;
+use optim;
+use nn_init;
+use math;
+use time;
+use args;
+use amp;
+
+const IN: i64 = 784;
+const HID: i64 = 256;
+const OUT: i64 = 10;
+
+const OFF_W1: i64 = 0;
+const OFF_B1: i64 = 200704;
+const OFF_W2: i64 = 200960;
+const OFF_B2: i64 = 203520;
+const NPARAM: i64 = 203530;
+
+struct AmpMlp {
+    low: i64,
+    pol: AmpPolicy,
+    ms: AmpMaster,
+    sc: GradScaler,
+    // scratch of the last batch (values of the low type, the logits f32)
+    xl: Vec<f64>,
+    h: Vec<f64>,
+    lg: Vec<f64>,
+}
+
+fn slice(v: &Vec<f64>, off: i64, len: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < len {
+        out.push(v.get(off + i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn amlp_new(seed: i64, low: i64) -> AmpMlp {
+    // the same initial weights as mnist_mlp.fd's mlp_new
+    var p: Vec<f64> = Vec::filled(NPARAM, 0.0);
+    var s1: SeededStream = stream_new(seed, 0);
+    val b1: f64 = 1.0 / math_sqrt(IN as f64);
+    val w1: Vec<f64> = uniform_init(&mut s1, IN * HID + HID, 0.0 - b1, b1);
+    var i: i64 = 0;
+    while i < IN * HID + HID {
+        p.set(OFF_W1 + i, w1.get(i));
+        i = i + 1;
+    }
+    var s2: SeededStream = stream_new(seed, 1);
+    val b2: f64 = 1.0 / math_sqrt(HID as f64);
+    val w2: Vec<f64> = uniform_init(&mut s2, HID * OUT + OUT, 0.0 - b2, b2);
+    i = 0;
+    while i < HID * OUT + OUT {
+        p.set(OFF_W2 + i, w2.get(i));
+        i = i + 1;
+    }
+    var sc: GradScaler = grad_scaler();
+    // bf16 has f32's range: torch trains it without a loss scale
+    sc.enabled = low == AMP_F16;
+    return AmpMlp {
+        low: low, pol: amp_policy(low), ms: amp_master_new(low, &p), sc: sc,
+        xl: Vec::new(), h: Vec::new(), lg: Vec::new()
+    };
+}
+
+// h = relu(x W1 + b1) and the f32 logits, for a batch of n, under autocast.
+fn amlp_forward(m: &mut AmpMlp, x: &Vec<f64>, n: i64) {
+    amp_autocast_enter(&mut m.pol, true);
+    val lk: i64 = amp_op_type(&m.pol, AMP_OP_LINEAR);
+    m.xl = amp_cast_for(&m.pol, AMP_OP_LINEAR, x);
+    // layer 1: f32 sums in order over the inputs, zero pixels skipped
+    var acc: Vec<f64> = Vec::filled(n * HID, 0.0);
+    var b: i64 = 0;
+    while b < n {
+        val hb: i64 = b * HID;
+        val xb: i64 = b * IN;
+        var i: i64 = 0;
+        while i < IN {
+            val xv: f64 = m.xl.get(xb + i);
+            if xv != 0.0 {
+                val wb: i64 = OFF_W1 + i * HID;
+                var o: i64 = 0;
+                while o < HID {
+                    acc.set(hb + o, amp_r32(acc.get(hb + o) + amp_r32(xv * m.ms.low.get(wb + o))));
+                    o = o + 1;
+                }
+            }
+            i = i + 1;
+        }
+        b = b + 1;
+    }
+    m.h = Vec::filled(n * HID, 0.0);
+    var k: i64 = 0;
+    while k < n * HID {
+        val o: i64 = k % HID;
+        val hv: f64 = amp_round(lk, amp_r32(acc.get(k) + m.ms.low.get(OFF_B1 + o)));
+        // ReLU keeps the type (AMP_OP_ELEMENTWISE)
+        if hv > 0.0 {
+            m.h.set(k, hv);
+        }
+        k = k + 1;
+    }
+    // layer 2
+    val w2: Vec<f64> = slice(&m.ms.low, OFF_W2, HID * OUT);
+    val b2: Vec<f64> = slice(&m.ms.low, OFF_B2, OUT);
+    val lg: Vec<f64> = amp_linear(&m.h, &w2, &b2, n, HID, OUT, lk, lk);
+    // the loss runs in f32
+    m.lg = amp_cast_for(&m.pol, AMP_OP_LOSS, &lg);
+    amp_autocast_exit(&mut m.pol);
+}
+
+// The f32 column sums of an [n x c] matrix, rounded to `kind`.
+fn col_sums(a: &Vec<f64>, n: i64, c: i64, kind: i64) -> Vec<f64> {
+    var s: Vec<f64> = Vec::filled(c, 0.0);
+    var r: i64 = 0;
+    while r < n {
+        var j: i64 = 0;
+        while j < c {
+            s.set(j, amp_r32(s.get(j) + a.get(r * c + j)));
+            j = j + 1;
+        }
+        r = r + 1;
+    }
+    return amp_round_vec(kind, &s);
+}
+
+impl Trainable for AmpMlp {
+    fn param_count(self: &AmpMlp) -> i64 {
+        return NPARAM;
+    }
+
+    fn loss_and_grad(self: &mut AmpMlp, x: &Vec<f64>, y: &Vec<i64>, n: i64, grads: &mut Vec<f64>) -> f64 {
+        amlp_forward(self, x, n);
+        val lk: i64 = self.low;
+        var dl: Vec<f64> = Vec::filled(n * OUT, 0.0);
+        val loss: f64 = amp_r32(softmax_ce_grad(&self.lg, y, n, OUT, &mut dl));
+        // the scaled f32 gradient enters the low-precision linear
+        var dlow: Vec<f64> = Vec::filled(n * OUT, 0.0);
+        var i: i64 = 0;
+        while i < n * OUT {
+            dlow.set(i, amp_round(lk, gs_scale_value(&self.sc, amp_r32(dl.get(i)))));
+            i = i + 1;
+        }
+        // layer 2: dW2 = h^T dl, db2, dh = dl W2^T (masked by the ReLU)
+        val dw2: Vec<f64> = amp_matmul(&amp_transpose(&self.h, n, HID), &dlow, HID, n, OUT, lk, lk);
+        val db2: Vec<f64> = col_sums(&dlow, n, OUT, lk);
+        val w2t: Vec<f64> = amp_transpose(&slice(&self.ms.low, OFF_W2, HID * OUT), HID, OUT);
+        var dh: Vec<f64> = amp_matmul(&dlow, &w2t, n, OUT, HID, lk, lk);
+        i = 0;
+        while i < n * HID {
+            if !(self.h.get(i) > 0.0) {
+                dh.set(i, 0.0);
+            }
+            i = i + 1;
+        }
+        val db1: Vec<f64> = col_sums(&dh, n, HID, lk);
+        // layer 1: dW1 = x^T dh, f32 sums in order over the batch
+        var dw1: Vec<f64> = Vec::filled(IN * HID, 0.0);
+        var b: i64 = 0;
+        while b < n {
+            val xb: i64 = b * IN;
+            val hb: i64 = b * HID;
+            var k: i64 = 0;
+            while k < IN {
+                val xv: f64 = self.xl.get(xb + k);
+                if xv != 0.0 {
+                    val wb: i64 = k * HID;
+                    var o: i64 = 0;
+                    while o < HID {
+                        dw1.set(wb + o, amp_r32(dw1.get(wb + o) + amp_r32(xv * dh.get(hb + o))));
+                        o = o + 1;
+                    }
+                }
+                k = k + 1;
+            }
+            b = b + 1;
+        }
+        // the master gradient: each low-type value widened to f32
+        i = 0;
+        while i < IN * HID {
+            grads.set(OFF_W1 + i, amp_round(lk, dw1.get(i)));
+            i = i + 1;
+        }
+        i = 0;
+        while i < HID {
+            grads.set(OFF_B1 + i, db1.get(i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < HID * OUT {
+            grads.set(OFF_W2 + i, dw2.get(i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < OUT {
+            grads.set(OFF_B2 + i, db2.get(i));
+            i = i + 1;
+        }
+        return loss;
+    }
+
+    fn logits(self: &mut AmpMlp, x: &Vec<f64>, n: i64) -> Vec<f64> {
+        amlp_forward(self, x, n);
+        return self.lg.clone();
+    }
+
+    fn apply_step(self: &mut AmpMlp, opt: &mut Optimizer, grads: &Vec<f64>) {
+        // unscale, skip on inf/NaN, step the master, refresh the low copy
+        gs_step(&mut self.sc, &mut self.ms, opt, grads);
+        gs_update(&mut self.sc);
+    }
+
+    fn set_training(self: &mut AmpMlp, training: bool) {
+    }
+}
+
+fn main() -> i64 {
+    var dir: str = "data";
+    if args_len() > 1 {
+        dir = args_get(1);
+    }
+    var epochs: i64 = 8;
+    if args_len() > 2 {
+        epochs = str_parse_int(args_get(2));
+    }
+    var low: i64 = AMP_BF16;
+    if args_len() > 3 && str_equal(args_get(3), "f16") {
+        low = AMP_F16;
+    }
+    var metrics: str = "";
+    if args_len() > 4 {
+        metrics = args_get(4);
+    }
+    var maxs: i64 = 0;
+    if args_len() > 5 {
+        maxs = str_parse_int(args_get(5));
+    }
+    val t0: i64 = clock_now_ms();
+    var tr: Dataset = mnist_load(dir + "/train-images-idx3-ubyte", dir + "/train-labels-idx1-ubyte");
+    var te: Dataset = mnist_load(dir + "/t10k-images-idx3-ubyte", dir + "/t10k-labels-idx1-ubyte");
+    if !tr.ok || !te.ok {
+        println("cannot load MNIST: " + tr.err + te.err);
+        return 1;
+    }
+    dataset_normalize(&mut tr, 1.0 / 255.0, 0.0, 1.0);
+    dataset_normalize(&mut te, 1.0 / 255.0, 0.0, 1.0);
+    println(f"loaded {tr.n} train, {te.n} test in {clock_now_ms() - t0} ms");
+    var cfg: TrainConfig = train_config(epochs, 64, 0.001);
+    cfg.run = "mnist_mlp_amp_" + amp_type_name(low);
+    cfg.metrics_path = metrics;
+    cfg.log_every = 100;
+    cfg.max_samples = maxs;
+    var m: AmpMlp = amlp_new(1, low);
+    var opt: Optimizer = adam(cfg.lr, 0.9, 0.999, 0.00000001, 0.0);
+    val r: FitResult = fit(&mut m, &mut opt, &tr, &te, &cfg);
+    val secs: f64 = ((clock_now_ms() - t0) as f64) / 1000.0;
+    val tn: str = amp_type_name(low);
+    println(f"RESULT mlp_amp {tn} test_accuracy {r.final_eval.accuracy} best {r.best_accuracy} epoch {r.best_epoch} train_s {r.seconds} seconds {secs} skipped {m.sc.skipped} scale {m.sc.scale}");
+    return 0;
+}

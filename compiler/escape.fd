@@ -883,6 +883,32 @@ fn esc_ret_noref(self: &EscapeChecker, t: Type) -> bool {
             // LG3: a struct with lifetime parameters holds references
             return HashMap_get(self.type_names, n) != 0 && !esc_is_lt_struct(n);
         }
+        // AI63: a container of the standard library holds a reference only
+        // through its type arguments (`fn(&Vec<f32>) -> Vec<f32>` gives
+        // back a value, not a reference to an argument)
+        Type::Generic(gn, gargs) => {
+            if gn != "Vec" && gn != "HashMap" && gn != "Option" && gn != "Result" && gn != "Box" {
+                return false;
+            }
+            var gi: i64 = 0;
+            while gi < gargs.len() {
+                if !esc_ret_noref(self, gargs.get(gi)) {
+                    return false;
+                }
+                gi = gi + 1;
+            }
+            return true;
+        }
+        Type::Tuple(titems) => {
+            var ti: i64 = 0;
+            while ti < titems.len() {
+                if !esc_ret_noref(self, titems.get(ti)) {
+                    return false;
+                }
+                ti = ti + 1;
+            }
+            return true;
+        }
         _ => {
             return false;
         }

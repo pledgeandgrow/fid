@@ -295,6 +295,16 @@ pub fn pgo_instrument(module: &mut IrModule) -> i64 {
 /// Indices of `names` ordered by their counts, most first; equal counts
 /// keep their order.
 fn pgo_order(names: Vec<str>, counts: Vec<i64>) -> Vec<i64> {
+    return pgo_order_ties(names, counts, false);
+}
+
+/// OM199: as pgo_order, and with `by_name` equal counts go by name (byte
+/// order) instead of by their place in `names`. The profile file uses it:
+/// its names are in the order the run first called them, which threads and
+/// tasks can change from run to run, so two runs with the same counts wrote
+/// different files. The module's own order (pgo_apply) is the
+/// source order, the same on every build, and stays the tie-break there.
+fn pgo_order_ties(names: Vec<str>, counts: Vec<i64>, by_name: bool) -> Vec<i64> {
     var idx: Vec<i64> = Vec::new();
     var i: i64 = 0;
     while i < names.len() {
@@ -306,7 +316,7 @@ fn pgo_order(names: Vec<str>, counts: Vec<i64>) -> Vec<i64> {
     while k < idx.len() {
         var cur: i64 = idx.get(k);
         var j: i64 = k - 1;
-        while j >= 0 && counts.get(idx.get(j)) < counts.get(cur) {
+        while j >= 0 && pgo_before(names, counts, cur, idx.get(j), by_name) {
             idx.set(j + 1, idx.get(j));
             j = j - 1;
         }
@@ -314,6 +324,15 @@ fn pgo_order(names: Vec<str>, counts: Vec<i64>) -> Vec<i64> {
         k = k + 1;
     }
     return idx;
+}
+
+/// OM199: whether entry `a` goes before entry `b` (more calls; with
+/// `by_name`, equal calls and a smaller name).
+fn pgo_before(names: Vec<str>, counts: Vec<i64>, a: i64, b: i64, by_name: bool) -> bool {
+    if counts.get(a) != counts.get(b) {
+        return counts.get(a) > counts.get(b);
+    }
+    return by_name && str_compare(names.get(a), names.get(b)) < 0;
 }
 
 /// Write the recorded counts to `path`; false when it cannot be written.
@@ -330,7 +349,7 @@ pub fn pgo_write(path: str) -> bool {
         }
         i = i + 1;
     }
-    var order: Vec<i64> = pgo_order(names, counts);
+    var order: Vec<i64> = pgo_order_ties(names, counts, true);
     // OP30: one line per function, then one per block of it (1 + the times
     // the run entered it); lines joined once at the end (a profile of a
     // large program has tens of thousands)

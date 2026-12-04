@@ -13,7 +13,17 @@
 //     functions; the type of a local declared without one), codeAction
 //     (quick fixes)
 //   - rename/references: a local in its scope only; a top-level name also
-//     in the other files that declare or import it (TL4)
+//     in the other files that declare or import it (TL4); a method only
+//     where its receiver is that type, and the new name checked (FC135)
+//   - definition through `use` as the compiler resolves it: beside the
+//     document, pacts, the stdlib, the project root (FC131)
+//   - diagnostics with their severity, E-code and span, and the lint
+//     warnings of a clean file (FC133); hover of locals, doc comments
+//     and the receiver's method (FC136)
+//   - the last checked program of each document reused while its text and
+//     the files it loaded are unchanged, and the workspace's files kept by
+//     their time of last write (FC132; FID_LSP_CACHE=0 turns it off;
+//     `$/fid/stats` gives the counts)
 //
 // The suggested-fix engine (fix_suggestions, fix_apply) is shared with
 // `fid fix` (compiler/main.fd cmd_fix).
@@ -133,6 +143,9 @@ pub fn lsp_run() -> i64 {
                     continue;
                 }
                 if method == "initialize" {
+                    // FC131: the workspace root (a relative stdlib path is
+                    // taken against it)
+                    lsp_note_root(params);
                     handle_initialize(id);
                 } else if method == "initialized" {  // No response needed
                 } else if method == "shutdown" {
@@ -149,6 +162,8 @@ pub fn lsp_run() -> i64 {
                     var text: str = json_get_str(text_doc, "text");
                     doc_set(&mut documents, uri, text);
                     lsp_note_docs(documents);
+                    // FC132: a new file may be in a listing kept before
+                    lsp_dirs_forget();
                     publish_diagnostics(uri, text);
                 } else if method == "textDocument/didChange" {
                     var text_doc: Json = json_get(params, "textDocument");
@@ -161,6 +176,8 @@ pub fn lsp_run() -> i64 {
                                 var text: str = json_get_str(first, "text");
                                 doc_set(&mut documents, uri, text);
                                 lsp_note_docs(documents);
+                                // FC132: its kept program is stale
+                                lsp_pc_drop(uri);
                                 publish_diagnostics(uri, text);
                                 // FC134: the open documents that import it
                                 publish_dependents(documents, uri);
@@ -173,6 +190,8 @@ pub fn lsp_run() -> i64 {
                     // FC134: an imported module is read from its file: once
                     // it is saved, the documents that import it again
                     var uri: str = json_get_str(json_get(params, "textDocument"), "uri");
+                    // FC132: the programs built from the saved file go
+                    lsp_pc_saved(uri);
                     var saved: str = doc_get(documents, uri);
                     if str_len(saved) > 0 {
                         publish_diagnostics(uri, saved);
@@ -183,6 +202,12 @@ pub fn lsp_run() -> i64 {
                     var uri: str = json_get_str(text_doc, "uri");
                     doc_remove(&mut documents, uri);
                     lsp_note_docs(documents);
+                    // FC132: its kept program goes
+                    lsp_pc_drop(uri);
+                    lsp_dirs_forget();
+                } else if method == "$/fid/stats" {
+                    // FC132: builds run, kept programs reused, files read
+                    send_response(id, lsp_stats_json());
                 } else if method == "textDocument/completion" {
                     var uri: str = json_get_str(json_get(params, "textDocument"), "uri");
                     var line: i64 = json_get_int(json_get(params, "position"), "line");
@@ -209,9 +234,19 @@ pub fn lsp_run() -> i64 {
                     var line: i64 = json_get_int(json_get(params, "position"), "line");
                     var character: i64 = lsp_in_char(params);
                     var new_name: str = json_get_str(params, "newName");
-                    var text: str = doc_get(documents, uri);
-                    var result: Json = handle_rename(text, uri, line, character, new_name, documents);
-                    send_response(id, result);
+                    // FC135: a keyword or a text that is no name is
+                    // refused (InvalidParams), not written into the code
+                    val bad_name: str = lsp_bad_name(new_name);
+                    if str_len(bad_name) > 0 {
+                        var rn_err: JsonObject = JsonObject::new();
+                        rn_err.insert("code", Json::Num(-32602.0));
+                        rn_err.insert("message", Json::Str(bad_name));
+                        send_error(id, Json::Obj(rn_err));
+                    } else {
+                        var text: str = doc_get(documents, uri);
+                        var result: Json = handle_rename(text, uri, line, character, new_name, documents);
+                        send_response(id, result);
+                    }
                 } else if method == "textDocument/references" {
                     var uri: str = json_get_str(json_get(params, "textDocument"), "uri");
                     var line: i64 = json_get_int(json_get(params, "position"), "line");
@@ -732,6 +767,557 @@ fn lsp_doc_path(uri: str) -> OptStr {
     return OptStr::None;
 }
 
+// --- FC132: the last checked program of each document ---------------------
+// completion, hover, rename and signatureHelp each built the program again
+// on unchanged text (the whole compiler, for a hover in compiler/main.fd),
+// and definition/references/rename read up to 500 files from disk per
+// request. Kept here, per document URI: the text the program was built
+// from, the default edition, the files the build loaded (each with its time
+// of last write and size; core.fd too), the program (or the parsed
+// fallback of a build with errors), the errors and how long the check took.
+// A request reuses them while the text is the same and no loaded file
+// changed. didChange and didClose drop the document's entry; didSave drops
+// the entries whose build loaded a file of the saved file's name, and those
+// of builds with errors (the saved file may be a module one was missing).
+// The workspace's file texts and directory listings are kept the same way,
+// by time of last write (and size); didOpen, didSave and didClose forget
+// the listings, didSave the saved file's text. FID_LSP_CACHE=0 (or off):
+// every request builds and reads again, as before FC132. `$/fid/stats`
+// answers the counts.
+
+pub struct LspProgEntry {
+    pub uri: str,
+    pub text: str,
+    pub ed: i64,
+    pub has_program: bool,
+    pub program: Program,
+    pub errors: Vec<str>,
+    pub check_ms: i64,
+    pub dep_paths: Vec<str>,
+    pub dep_mtimes: Vec<i64>,
+    pub dep_sizes: Vec<i64>,
+}
+
+var g_lsp_pc: Vec<LspProgEntry> = Vec::new();
+var g_lsp_pc_uris: Vec<str> = Vec::new();
+// -1: FID_LSP_CACHE not read yet; 0 off; 1 on
+var g_lsp_cache_mode: i64 = -1;
+var g_lsp_builds: i64 = 0;
+var g_lsp_pc_hits: i64 = 0;
+var g_lsp_file_reads: i64 = 0;
+var g_lsp_file_hits: i64 = 0;
+var g_lsp_last_deps: i64 = 0;
+var g_lsp_fc_paths: Vec<str> = Vec::new();
+var g_lsp_fc_mtimes: Vec<i64> = Vec::new();
+var g_lsp_fc_sizes: Vec<i64> = Vec::new();
+var g_lsp_fc_texts: Vec<str> = Vec::new();
+var g_lsp_dir_paths: Vec<str> = Vec::new();
+var g_lsp_dir_mtimes: Vec<i64> = Vec::new();
+var g_lsp_dir_lists: Vec<str> = Vec::new();
+
+/// FC132: is the cache on (FID_LSP_CACHE is not 0 / off)?
+fn lsp_cache_on() -> bool {
+    if g_lsp_cache_mode < 0 {
+        g_lsp_cache_mode = 1;
+        match env_var("FID_LSP_CACHE") {
+            Option::Some(v) => {
+                if v == "0" || v == "off" {
+                    g_lsp_cache_mode = 0;
+                }
+            }
+            Option::None => {
+            }
+        }
+    }
+    return g_lsp_cache_mode == 1;
+}
+
+/// Do the files `e`'s build loaded still have the time of last write and
+/// the size they had then?
+fn lsp_deps_same(e: LspProgEntry) -> bool {
+    var i: i64 = 0;
+    while i < e.dep_paths.len() {
+        val p: str = e.dep_paths.get(i);
+        if p_file_mtime_ms(p) != e.dep_mtimes.get(i) || p_file_size(p) != e.dep_sizes.get(i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// The index of document `uri`'s entry, or -1.
+fn lsp_pc_index(uri: str) -> i64 {
+    var i: i64 = 0;
+    while i < g_lsp_pc_uris.len() {
+        if g_lsp_pc_uris.get(i) == uri {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn lsp_pc_drop_at(i: i64) {
+    g_lsp_pc.remove(i);
+    g_lsp_pc_uris.remove(i);
+}
+
+/// didChange, didClose: the entry of document `uri` goes.
+fn lsp_pc_drop(uri: str) {
+    val i: i64 = lsp_pc_index(uri);
+    if i >= 0 {
+        lsp_pc_drop_at(i);
+    }
+}
+
+/// Keep `e` (in place of its document's earlier entry; 8 documents at
+/// most, the oldest goes first).
+fn lsp_pc_put(e: LspProgEntry) {
+    val i: i64 = lsp_pc_index(e.uri);
+    if i >= 0 {
+        lsp_pc_drop_at(i);
+    }
+    if g_lsp_pc.len() >= 8 {
+        lsp_pc_drop_at(0);
+    }
+    g_lsp_pc_uris.push(e.uri);
+    g_lsp_pc.push(e);
+}
+
+/// A path compared loosely: `/` for `\`, lower case.
+fn lsp_norm_path(p: str) -> str {
+    return str_to_lower(str_replace(p, "\\", "/"));
+}
+
+/// The file name of a path, lower case.
+fn lsp_base_name(p: str) -> str {
+    val q: str = lsp_norm_path(p);
+    val slash: i64 = c_str_find_last(q, "/");
+    return str_slice(q, slash + 1, str_len(q));
+}
+
+/// didSave of `uri`: the entries of the other documents whose build loaded
+/// a file of that name, or that had errors, go; the saved file's text and
+/// the directory listings are read again. (A time of last write can stay
+/// the same over a quick save: the C runtime on Windows counts seconds.)
+fn lsp_pc_saved(uri: str) {
+    val path: str = lsp_uri_path(uri);
+    val base: str = lsp_base_name(path);
+    var i: i64 = g_lsp_pc.len() - 1;
+    while i >= 0 {
+        val e: LspProgEntry = g_lsp_pc.get(i);
+        var drop: bool = false;
+        if e.uri != uri {
+            if e.errors.len() > 0 || !e.has_program {
+                drop = true;
+            }
+            var k: i64 = 0;
+            while k < e.dep_paths.len() && !drop {
+                if lsp_base_name(e.dep_paths.get(k)) == base {
+                    drop = true;
+                }
+                k = k + 1;
+            }
+        }
+        if drop {
+            lsp_pc_drop_at(i);
+        }
+        i = i - 1;
+    }
+    val np: str = lsp_norm_path(path);
+    var j: i64 = g_lsp_fc_paths.len() - 1;
+    while j >= 0 {
+        if lsp_norm_path(g_lsp_fc_paths.get(j)) == np {
+            g_lsp_fc_paths.remove(j);
+            g_lsp_fc_mtimes.remove(j);
+            g_lsp_fc_sizes.remove(j);
+            g_lsp_fc_texts.remove(j);
+        }
+        j = j - 1;
+    }
+    lsp_dirs_forget();
+}
+
+/// didOpen, didSave, didClose: the directory listings are taken again (a
+/// file created within the second of the last listing keeps the
+/// directory's time of last write on Windows).
+fn lsp_dirs_forget() {
+    g_lsp_dir_paths = Vec::new();
+    g_lsp_dir_mtimes = Vec::new();
+    g_lsp_dir_lists = Vec::new();
+}
+
+/// The program of document `uri` (text `text`) with its errors: the kept
+/// one while nothing it was built from changed, else built and kept.
+/// `check`: for the diagnostics; with the cache off (or a `fid serve` to
+/// ask) that is check_text_errors as before FC132, with no program.
+fn lsp_program_entry(uri: str, text: str, check: bool) -> LspProgEntry {
+    val source_path: OptStr = lsp_doc_path(uri);
+    val on: bool = lsp_cache_on();
+    if on {
+        val at: i64 = lsp_pc_index(uri);
+        if at >= 0 {
+            val kept: LspProgEntry = g_lsp_pc.get(at);
+            if kept.text == text && kept.ed == default_edition() && lsp_deps_same(kept) {
+                g_lsp_pc_hits = g_lsp_pc_hits + 1;
+                return kept;
+            }
+        }
+    }
+    g_lsp_builds = g_lsp_builds + 1;
+    var e: LspProgEntry = LspProgEntry {
+        uri: uri, text: text, ed: default_edition(), has_program: false, program: program_new(), errors: Vec::new(), check_ms: 0, dep_paths: Vec::new(), dep_mtimes: Vec::new(), dep_sizes: Vec::new()
+    };
+    val t0: i64 = p_clock_now_ms();
+    if check && (!on || serve_env_port() > 0) {
+        e.errors = check_text_errors(text, source_path);
+        e.check_ms = p_clock_now_ms() - t0;
+        return e;
+    }
+    val n0: i64 = module_file_count();
+    // CB2: checked as check_text_errors checks in this process (only what
+    // an edit since the last clean check can reach)
+    if on {
+        cb2_request(true);
+    }
+    var result: ResultProgram = build_program_with_path(text, source_path);
+    if on {
+        cb2_request(false);
+    }
+    e.check_ms = p_clock_now_ms() - t0;
+    match result {
+        ResultProgram::Ok(p) => {
+            e.program = p;
+            e.has_program = true;
+        }
+        ResultProgram::Err(errs) => {
+            e.errors = errs;
+            // A type error elsewhere: the symbols of the parsed program
+            // still answer (they gave nothing while the file had any error)
+            match parse_program_only(text) {
+                OptProgram::Some(pp) => {
+                    e.program = pp;
+                    e.has_program = true;
+                }
+                OptProgram::None => {
+                }
+            }
+        }
+    }
+    if !on {
+        return e;
+    }
+    // the files this build loaded (record_module_file), and core
+    var k: i64 = n0;
+    while k < module_file_count() {
+        val dp: str = module_file_path_at(k);
+        if !lsp_listed(e.dep_paths, dp) {
+            e.dep_paths.push(dp);
+            e.dep_mtimes.push(p_file_mtime_ms(dp));
+            e.dep_sizes.push(p_file_size(dp));
+        }
+        k = k + 1;
+    }
+    val core_path: str = stdlib_dir() + "/core.fd";
+    if !lsp_listed(e.dep_paths, core_path) {
+        e.dep_paths.push(core_path);
+        e.dep_mtimes.push(p_file_mtime_ms(core_path));
+        e.dep_sizes.push(p_file_size(core_path));
+    }
+    g_lsp_last_deps = e.dep_paths.len();
+    lsp_pc_put(e);
+    return e;
+}
+
+/// FC132: the text of the file `path` ("" when it cannot be read): the kept
+/// one while the file's time of last write and size are the same.
+fn lsp_file_text(path: str) -> str {
+    if !lsp_cache_on() {
+        g_lsp_file_reads = g_lsp_file_reads + 1;
+        return c_file_read(path);
+    }
+    val mt: i64 = p_file_mtime_ms(path);
+    if mt < 0 {
+        // no such file (or no time to key it by): read as before
+        g_lsp_file_reads = g_lsp_file_reads + 1;
+        return c_file_read(path);
+    }
+    val sz: i64 = p_file_size(path);
+    var i: i64 = 0;
+    while i < g_lsp_fc_paths.len() {
+        if g_lsp_fc_paths.get(i) == path {
+            if g_lsp_fc_mtimes.get(i) == mt && g_lsp_fc_sizes.get(i) == sz {
+                g_lsp_file_hits = g_lsp_file_hits + 1;
+                return g_lsp_fc_texts.get(i);
+            }
+            val t: str = c_file_read(path);
+            g_lsp_file_reads = g_lsp_file_reads + 1;
+            g_lsp_fc_mtimes.set(i, mt);
+            g_lsp_fc_sizes.set(i, sz);
+            g_lsp_fc_texts.set(i, t);
+            return t;
+        }
+        i = i + 1;
+    }
+    val t2: str = c_file_read(path);
+    g_lsp_file_reads = g_lsp_file_reads + 1;
+    g_lsp_fc_paths.push(path);
+    g_lsp_fc_mtimes.push(mt);
+    g_lsp_fc_sizes.push(sz);
+    g_lsp_fc_texts.push(t2);
+    return t2;
+}
+
+/// FC132: the listing of directory `dir` (p_dir_list), kept while the
+/// directory's time of last write is the same.
+fn lsp_dir_list(dir: str) -> str {
+    if !lsp_cache_on() {
+        return p_dir_list(dir);
+    }
+    val mt: i64 = p_file_mtime_ms(dir);
+    if mt < 0 {
+        return p_dir_list(dir);
+    }
+    var i: i64 = 0;
+    while i < g_lsp_dir_paths.len() {
+        if g_lsp_dir_paths.get(i) == dir {
+            if g_lsp_dir_mtimes.get(i) == mt {
+                return g_lsp_dir_lists.get(i);
+            }
+            val l: str = p_dir_list(dir);
+            g_lsp_dir_mtimes.set(i, mt);
+            g_lsp_dir_lists.set(i, l);
+            return l;
+        }
+        i = i + 1;
+    }
+    val l2: str = p_dir_list(dir);
+    g_lsp_dir_paths.push(dir);
+    g_lsp_dir_mtimes.push(mt);
+    g_lsp_dir_lists.push(l2);
+    return l2;
+}
+
+/// FC132: `$/fid/stats`: the builds this server ran, the requests that
+/// reused a kept program, the files read and those answered from the cache.
+fn lsp_stats_json() -> Json {
+    var st: JsonObject = JsonObject::new();
+    st.insert("builds", Json::Num(g_lsp_builds as f64));
+    st.insert("cacheHits", Json::Num(g_lsp_pc_hits as f64));
+    st.insert("fileReads", Json::Num(g_lsp_file_reads as f64));
+    st.insert("fileCacheHits", Json::Num(g_lsp_file_hits as f64));
+    st.insert("entries", Json::Num(g_lsp_pc.len() as f64));
+    st.insert("lastDeps", Json::Num(g_lsp_last_deps as f64));
+    st.insert("cache", Json::Bool(lsp_cache_on()));
+    return Json::Obj(st);
+}
+
+// --- FC131: `use` resolved as the compiler resolves it --------------------
+
+/// The workspace root of `initialize` (rootUri, else the first workspace
+/// folder, else rootPath), as a path; "" when the client sent none.
+var g_lsp_root: str = "";
+
+fn lsp_note_root(params: Json) {
+    var r: str = lsp_uri_path(json_get_str(params, "rootUri"));
+    if str_len(r) == 0 {
+        match json_get(params, "workspaceFolders") {
+            Json::Arr(fs) => {
+                if fs.len() > 0 {
+                    r = lsp_uri_path(json_get_str(fs.get(0), "uri"));
+                }
+            }
+            _ => {
+            }
+        }
+    }
+    if str_len(r) == 0 {
+        r = json_get_str(params, "rootPath");
+    }
+    g_lsp_root = r;
+}
+
+/// Is `p` an absolute path (`/x`, `C:/x`, `C:\x`, `\\host`)?
+fn lsp_is_abs(p: str) -> bool {
+    if str_len(p) == 0 {
+        return false;
+    }
+    val b: i64 = str_byte_at(p, 0);
+    if b == 47 || b == 92 {
+        return true;
+    }
+    return str_len(p) >= 2 && str_byte_at(p, 1) == 58;
+}
+
+/// The standard library's directory as the compiler finds it
+/// (compiler.fd stdlib_dir), made absolute: a relative one (`stdlib`, the
+/// server's working directory) is taken against the workspace root, else
+/// against the project root above `base_dir`.
+fn lsp_stdlib_dir(base_dir: str) -> str {
+    val sd: str = stdlib_dir();
+    if lsp_is_abs(sd) {
+        return sd;
+    }
+    if str_len(g_lsp_root) > 0 && c_file_exists(c_path_join(c_path_join(g_lsp_root, sd), "core.fd")) {
+        return c_path_join(g_lsp_root, sd);
+    }
+    val pr: str = find_project_root(base_dir);
+    if c_file_exists(c_path_join(pr, "stdlib/core.fd")) {
+        return c_path_join(pr, "stdlib");
+    }
+    return sd;
+}
+
+/// The file `use <import_path>` names in a document of directory
+/// `base_dir`, found where and in the order the compiler's import loop
+/// looks (compiler.fd imp_module_file): beside the document, an installed
+/// pact (vendor/, ark_modules/), the standard library, the project root;
+/// "" when none. Before, the server took `use a::b` as <document dir>/a/b.fd
+/// only: `use compiler::lexer` in compiler/main.fd, the stdlib and the
+/// pacts were never found.
+fn lsp_module_file(import_path: str, base_dir: str) -> str {
+    val path_str: str = c_platform_module(str_replace(import_path, "::", "/"));
+    var candidates: Vec<str> = Vec::new();
+    candidates.push(c_path_join(base_dir, path_str + ".fd"));
+    candidates.push(c_path_join(base_dir, c_path_join(path_str, "mod.fd")));
+    ark_push_candidates(&mut candidates, ark_project_root(base_dir), path_str);
+    val sd: str = lsp_stdlib_dir(base_dir);
+    candidates.push(c_path_join(sd, path_str + ".fd"));
+    candidates.push(c_path_join(sd, c_path_join(path_str, "mod.fd")));
+    val pr: str = find_project_root(base_dir);
+    candidates.push(c_path_join(pr, path_str + ".fd"));
+    candidates.push(c_path_join(pr, c_path_join(path_str, "mod.fd")));
+    var ci: i64 = 0;
+    while ci < candidates.len() {
+        if c_file_exists(candidates.get(ci)) {
+            return candidates.get(ci);
+        }
+        ci = ci + 1;
+    }
+    return "";
+}
+
+/// The `file://` URI of the path `p` (`\` made `/`, a space `%20`).
+fn lsp_path_uri(p: str) -> str {
+    val q: str = str_replace(str_replace(p, "\\", "/"), " ", "%20");
+    if str_starts_with(q, "/") {
+        return "file://" + q;
+    }
+    return "file:///" + q;
+}
+
+/// The module paths of the `use` lines of `text` (`use a::b;`,
+/// `use m::{x, y};`, several on a `module` line), in order, and `core`.
+fn lsp_use_paths(text: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var ulines: Vec<str> = split_lines(text);
+    var ui: i64 = 0;
+    while ui < ulines.len() && ui < 4000 {
+        var ut: str = str_trim(ulines.get(ui));
+        var at: i64 = str_find(ut, "use ");
+        if !str_starts_with(ut, "use ") && !str_starts_with(ut, "pub use ") && !str_starts_with(ut, "module ") {
+            at = -1;
+        }
+        while at >= 0 && (at == 0 || !is_ident_char(str_byte_at(ut, at - 1))) {
+            var rest: str = str_slice(ut, at + 4, str_len(ut));
+            var e: i64 = 0;
+            while e < str_len(rest) && (is_ident_char(str_byte_at(rest, e)) || str_byte_at(rest, e) == 58) {
+                e = e + 1;
+            }
+            var mpath: str = str_slice(rest, 0, e);
+            if str_ends_with(mpath, "::") {
+                mpath = str_slice(mpath, 0, str_len(mpath) - 2);
+            }
+            if str_len(mpath) > 0 && !lsp_listed(out, mpath) {
+                out.push(mpath);
+            }
+            var nx: i64 = str_find(rest, "use ");
+            if nx < 0 {
+                at = -1;
+            } else {
+                at = at + 4 + nx;
+            }
+        }
+        ui = ui + 1;
+    }
+    if !lsp_listed(out, "core") {
+        out.push("core");
+    }
+    return out;
+}
+
+/// FC131: the modules document `uri` (text `text`) imports, each read from
+/// the file the compiler would load (lsp_module_file); an open document's
+/// text and URI when that file is open.
+fn lsp_import_files(text: str, uri: str) -> Vec<DocEntry> {
+    var out: Vec<DocEntry> = Vec::new();
+    val path: str = lsp_uri_path(uri);
+    if str_len(path) == 0 {
+        return out;
+    }
+    val base_dir: str = c_path_dirname(path);
+    val paths: Vec<str> = lsp_use_paths(text);
+    var seen: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < paths.len() {
+        val f: str = lsp_module_file(paths.get(i), base_dir);
+        val key: str = str_replace(f, "\\", "/");
+        if str_len(f) > 0 && !lsp_listed(seen, key) && key != str_replace(path, "\\", "/") {
+            seen.push(key);
+            var furi: str = lsp_path_uri(f);
+            var ftext: str = "";
+            var open: bool = false;
+            var j: i64 = 0;
+            while j < g_lsp_doc_uris.len() && !open {
+                if str_replace(lsp_uri_path(g_lsp_doc_uris.get(j)), "\\", "/") == key {
+                    furi = g_lsp_doc_uris.get(j);
+                    ftext = g_lsp_doc_texts.get(j);
+                    open = true;
+                }
+                j = j + 1;
+            }
+            if !open {
+                // FC132: kept while the file is unchanged
+                ftext = lsp_file_text(f);
+            }
+            if str_len(ftext) > 0 {
+                out.push(DocEntry_new(furi, ftext));
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// FC131: the declaration of `name` in the modules `text` imports:
+/// [index into `files`, line, column], top level first; [-1, -1, -1].
+fn lsp_import_decl(files: Vec<DocEntry>, name: str) -> Vec<i64> {
+    var r: Vec<i64> = Vec::new();
+    var pass: i64 = 1;
+    while pass <= 2 {
+        var i: i64 = 0;
+        while i < files.len() {
+            val ft: str = files.get(i).text;
+            if str_contains(ft, name) && lsp_declares(ft, name) == pass {
+                val at: Vec<i64> = lsp_decl_loc(split_lines(ft), name);
+                if at.get(0) >= 0 {
+                    r.push(i);
+                    r.push(at.get(0));
+                    r.push(at.get(1));
+                    return r;
+                }
+            }
+            i = i + 1;
+        }
+        pass = pass + 1;
+    }
+    r.push(-1);
+    r.push(-1);
+    r.push(-1);
+    return r;
+}
+
 /// The LSP Diagnostic objects of `text` (the document `uri`): pushed by
 /// publish_diagnostics, pulled by textDocument/diagnostic.
 fn diagnostics_json(uri: str, text: str) -> Vec<Json> {
@@ -743,7 +1329,14 @@ fn diagnostics_json(uri: str, text: str) -> Vec<Json> {
         source_path = OptStr::Some(lsp_uri_path(uri));
     }
 
-    var diags: Vec<StrTriple> = get_diagnostics(text, source_path);
+    // FC133: the errors as the compiler words them (`error[E044]: ...`, a
+    // ` --> file:L:C` line and a caret line under the span), so each
+    // diagnostic gets its code and the span's width, not one column
+    // FC132: the check also keeps the program for the requests that follow
+    // (or reuses the kept one); check_ms is the time of the check itself
+    val checked: LspProgEntry = lsp_program_entry(uri, text, true);
+    var errs: Vec<str> = checked.errors;
+    val check_ms: i64 = checked.check_ms;
     // BG330: a diagnostic's column counts characters (the lexer's); the
     // positions here are byte columns, as everywhere in this server
     // (send_notification makes them UTF-16 units)
@@ -751,32 +1344,265 @@ fn diagnostics_json(uri: str, text: str) -> Vec<Json> {
 
     var diag_array: Vec<Json> = Vec::new();
     var i: i64 = 0;
-    while i < diags.len() {
-        var d: StrTriple = diags.get(i);
-        var dline: str = "";
-        if d.line >= 1 && d.line <= dlines.len() {
-            dline = dlines.get(d.line - 1);
+    while i < errs.len() {
+        val full: str = errs.get(i);
+        var d: StrTriple = parse_error_position(full);
+        var col: i64 = d.col;
+        var width: i64 = lsp_err_caret(full, d.line);
+        val arrow_col: i64 = lsp_err_arrow_col(full, d.line);
+        if arrow_col > 0 {
+            col = arrow_col;
         }
-        var range: JsonObject = JsonObject::new();
-        var start: JsonObject = JsonObject::new();
-        start.insert("line", Json::Num((d.line - 1) as f64));
-        start.insert("character", Json::Num(lsp_cp_to_byte(dline, d.col - 1) as f64));
-        var end: JsonObject = JsonObject::new();
-        end.insert("line", Json::Num((d.line - 1) as f64));
-        end.insert("character", Json::Num(lsp_cp_to_byte(dline, d.col) as f64));
-        range.insert("start", Json::Obj(start));
-        range.insert("end", Json::Obj(end));
-
-        var diag_obj: JsonObject = JsonObject::new();
-        diag_obj.insert("range", Json::Obj(range));
-        diag_obj.insert("severity", Json::Num(1.0));
-        // Error
-        diag_obj.insert("message", Json::Str(d.msg));
-        diag_obj.insert("source", Json::Str("fides"));
-        diag_array.push(Json::Obj(diag_obj));
+        diag_array.push(lsp_diag_json(dlines, d.line, col, width, 1, lsp_err_code(full), d.msg));
         i = i + 1;
     }
+    // FC133: the warnings `fid lint` gives (an unused import or function,
+    // an unused variable, naming), once the file has no error. It is a
+    // second check: skipped when the first took longer than
+    // FID_LSP_LINT_MS (3000 ms by default; a file importing the whole
+    // compiler), and with FID_LSP_LINT=off
+    if errs.len() == 0 && lsp_lint_wanted(check_ms) {
+        var lpath: str = "";
+        match source_path {
+            OptStr::Some(sp) => {
+                lpath = sp;
+            }
+            OptStr::None => {
+            }
+        }
+        match lint_source(text, lpath, false) {
+            ResultVecStr::Ok(warns) => {
+                var wi: i64 = 0;
+                while wi < warns.len() {
+                    val w: str = warns.get(wi);
+                    val wl: Vec<i64> = lsp_warn_place(dlines, w);
+                    if wl.get(0) >= 1 {
+                        var wsev: i64 = 2;
+                        if str_starts_with(w, "error:") {
+                            wsev = 1;
+                        }
+                        var wmsg: str = w;
+                        val nl: i64 = str_find(wmsg, "\n");
+                        if nl > 0 {
+                            wmsg = str_slice(wmsg, 0, nl);
+                        }
+                        diag_array.push(lsp_diag_json(dlines, wl.get(0), wl.get(1), wl.get(2), wsev, "", wmsg));
+                    }
+                    wi = wi + 1;
+                }
+            }
+            ResultVecStr::Err(_) => {
+            }
+        }
+    }
     return diag_array;
+}
+
+/// FC133: run the lint pass after a clean check that took `check_ms`?
+fn lsp_lint_wanted(check_ms: i64) -> bool {
+    var limit: i64 = 3000;
+    match env_var("FID_LSP_LINT") {
+        Option::Some(v) => {
+            if v == "off" || v == "0" {
+                return false;
+            }
+        }
+        Option::None => {
+        }
+    }
+    match env_var("FID_LSP_LINT_MS") {
+        Option::Some(ms) => {
+            if str_len(ms) > 0 {
+                limit = str_parse_int(ms);
+            }
+        }
+        Option::None => {
+        }
+    }
+    return check_ms <= limit;
+}
+
+/// FC133: one LSP Diagnostic: 1-based `line`, 1-based character column
+/// `col`, `width` characters (0: the word at the column, else the rest of
+/// the line), `severity` (1 error, 2 warning), `code` ("" for none).
+fn lsp_diag_json(dlines: Vec<str>, line: i64, col: i64, width: i64, severity: i64, code: str, msg: str) -> Json {
+    var dline: str = "";
+    if line >= 1 && line <= dlines.len() {
+        dline = dlines.get(line - 1);
+    }
+    var c0: i64 = col - 1;
+    if c0 < 0 {
+        c0 = 0;
+    }
+    var b0: i64 = lsp_cp_to_byte(dline, c0);
+    var b1: i64 = b0 + 1;
+    if width > 0 {
+        b1 = lsp_cp_to_byte(dline, c0 + width);
+    } else {
+        // the word at the column; a column-1 placement (`Type error (line
+        // N)`) without a word there: the line's text, from its indent
+        var k: i64 = b0;
+        while k < str_len(dline) && is_ident_char(str_byte_at(dline, k)) {
+            k = k + 1;
+        }
+        if k > b0 {
+            b1 = k;
+        } else if c0 == 0 {
+            b0 = str_len(fix_indent(dline));
+            b1 = str_len(str_trim_end(dline));
+            if b1 <= b0 {
+                b1 = b0 + 1;
+            }
+        }
+    }
+    var range: JsonObject = JsonObject::new();
+    var start: JsonObject = JsonObject::new();
+    start.insert("line", Json::Num((line - 1) as f64));
+    start.insert("character", Json::Num(b0 as f64));
+    var end: JsonObject = JsonObject::new();
+    end.insert("line", Json::Num((line - 1) as f64));
+    end.insert("character", Json::Num(b1 as f64));
+    range.insert("start", Json::Obj(start));
+    range.insert("end", Json::Obj(end));
+    var diag_obj: JsonObject = JsonObject::new();
+    diag_obj.insert("range", Json::Obj(range));
+    diag_obj.insert("severity", Json::Num(severity as f64));
+    if str_len(code) > 0 {
+        diag_obj.insert("code", Json::Str(code));
+    }
+    diag_obj.insert("message", Json::Str(msg));
+    diag_obj.insert("source", Json::Str("fides"));
+    return Json::Obj(diag_obj);
+}
+
+/// FC133: the code of an enriched error (`error[E044]: ...` -> "E044"), "".
+fn lsp_err_code(full: str) -> str {
+    if !str_starts_with(full, "error[") {
+        return "";
+    }
+    val close: i64 = str_find(full, "]");
+    if close <= 6 || close > 16 {
+        return "";
+    }
+    return str_slice(full, 6, close);
+}
+
+/// FC133: the column of an enriched error's ` --> file:L:C` line when its L
+/// is `line` (the error is in this document), else 0.
+fn lsp_err_arrow_col(full: str, line: i64) -> i64 {
+    val at: i64 = str_find(full, "--> ");
+    if at < 0 {
+        return 0;
+    }
+    var rest: str = str_slice(full, at + 4, str_len(full));
+    val nl: i64 = str_find(rest, "\n");
+    if nl >= 0 {
+        rest = str_slice(rest, 0, nl);
+    }
+    rest = str_trim(rest);
+    val c2: i64 = c_str_find_last(rest, ":");
+    if c2 <= 0 {
+        return 0;
+    }
+    val head: str = str_slice(rest, 0, c2);
+    val c1: i64 = c_str_find_last(head, ":");
+    if c1 <= 0 {
+        return 0;
+    }
+    if str_parse_int(str_slice(head, c1 + 1, str_len(head))) != line {
+        return 0;
+    }
+    return str_parse_int(str_slice(rest, c2 + 1, str_len(rest)));
+}
+
+/// FC133: the width of the span an enriched error marks under its source
+/// line (`^~~~~`: 5), when its ` --> ` line names `line`; else 0.
+fn lsp_err_caret(full: str, line: i64) -> i64 {
+    if lsp_err_arrow_col(full, line) <= 0 {
+        return 0;
+    }
+    var ls: Vec<str> = split_lines(full);
+    var i: i64 = 0;
+    while i < ls.len() {
+        val l: str = ls.get(i);
+        val t: str = str_trim(l);
+        if str_starts_with(t, "|") {
+            val c: i64 = str_find(l, "^");
+            if c >= 0 {
+                var k: i64 = c + 1;
+                while k < str_len(l) && (str_byte_at(l, k) == 126 || str_byte_at(l, k) == 94) {
+                    k = k + 1;
+                }
+                return k - c;
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+/// FC133: where a lint warning `w` belongs: [1-based line, column, width];
+/// [0, 0, 0] when it names no place in this document. An unused import is
+/// its `use` line, an unused function its `fn`, the others the line they
+/// name (`line N: ...`, `(line N)`).
+fn lsp_warn_place(dlines: Vec<str>, w: str) -> Vec<i64> {
+    var r: Vec<i64> = Vec::new();
+    val imp: str = fix_between(w, "unused import: '", "'");
+    if str_len(imp) > 0 {
+        var i: i64 = 0;
+        while i < dlines.len() {
+            if fix_is_use_of(dlines.get(i), imp) {
+                val l: str = dlines.get(i);
+                val c: i64 = str_find(l, imp);
+                r.push(i + 1);
+                r.push(c + 1);
+                r.push(str_len(imp));
+                return r;
+            }
+            i = i + 1;
+        }
+    }
+    val fname: str = fix_between(w, "unused function '", "'");
+    if str_len(fname) > 0 {
+        val at: Vec<i64> = lsp_decl_loc(dlines, fname);
+        if at.get(0) >= 0 {
+            r.push(at.get(0) + 1);
+            r.push(at.get(1) + 1);
+            r.push(str_len(fname));
+            return r;
+        }
+    }
+    var n: i64 = 0;
+    var t: str = w;
+    if str_starts_with(t, "error: ") {
+        t = str_slice(t, 7, str_len(t));
+    }
+    if str_starts_with(t, "line ") {
+        n = fix_num_after(t, "line ");
+    } else {
+        n = fix_num_after(t, "(line ");
+    }
+    if n < 1 || n > dlines.len() {
+        r.push(0);
+        r.push(0);
+        r.push(0);
+        return r;
+    }
+    // the name the warning quotes, when it is on that line
+    var c2: i64 = 1;
+    var wd: i64 = 0;
+    val q: str = fix_between(w, "'", "'");
+    if str_len(q) > 0 {
+        val qc: i64 = fix_word_col(dlines.get(n - 1), q);
+        if qc >= 0 {
+            c2 = qc + 1;
+            wd = str_len(q);
+        }
+    }
+    r.push(n);
+    r.push(c2);
+    r.push(wd);
+    return r;
 }
 
 // --- Completion / Hover / Goto-Definition -------------------------------
@@ -1049,29 +1875,11 @@ fn lsp_receiver_type(lines: Vec<str>, receiver: str, line: i64, character: i64, 
 /// Handle textDocument/completion.
 fn handle_completion(text: str, uri: str, line: i64, character: i64) -> Json {
     // Build program to get symbol info (BG461: with the document's path, so
-    // its `use`s resolve)
-    var result: ResultProgram = build_program_with_path(text, lsp_doc_path(uri));
-    var program: Program = program_new();
-    var has_program: bool = false;
-    match result {
-        ResultProgram::Ok(p) => {
-            program = p;
-            has_program = true;
-        }
-        ResultProgram::Err(_) => {
-            // A type error elsewhere: the symbols of the parsed program
-            // still answer (they gave nothing while the file had any error)
-            match parse_program_only(text) {
-                OptProgram::Some(pp) => {
-                    program = pp;
-                    has_program = true;
-                }
-                OptProgram::None => {
-                    has_program = false;
-                }
-            }
-        }
-    }
+    // its `use`s resolve; on a type error, the parsed program). FC132: the
+    // kept one while the text and its imports are unchanged
+    val built: LspProgEntry = lsp_program_entry(uri, text, false);
+    var program: Program = built.program;
+    var has_program: bool = built.has_program;
 
     var items: Vec<Json> = Vec::new();
 
@@ -1246,47 +2054,58 @@ fn handle_hover(text: str, uri: str, line: i64, character: i64) -> Json {
 
     // BG461: built with the document's path, as its diagnostics are: without
     // it a `use` could not be resolved, the build failed, and the parsed
-    // fallback holds neither the imported functions nor core's
-    var result: ResultProgram = build_program_with_path(text, lsp_doc_path(uri));
-    var program: Program = program_new();
-    var has_program: bool = false;
-    match result {
-        ResultProgram::Ok(p) => {
-            program = p;
-            has_program = true;
+    // fallback holds neither the imported functions nor core's. FC132: the
+    // kept program while the text and its imports are unchanged
+    val built: LspProgEntry = lsp_program_entry(uri, text, false);
+    var program: Program = built.program;
+    var has_program: bool = built.has_program;
+
+    var content: str = "";
+    var found: bool = false;
+    var i: i64 = 0;
+    // FC136: a local or parameter: its type (declared, else that of its
+    // initializer: a literal, `T { .. }`, `T::f(..)`, a call's result)
+    var hlines: Vec<str> = split_lines(text);
+    var hsc: Vec<i64> = lsp_local_scope(hlines, word, line, character);
+    if hsc.get(0) >= 0 {
+        var hfuncs: Vec<Func> = Vec::new();
+        if has_program {
+            hfuncs = program.funcs;
         }
-        ResultProgram::Err(_) => {
-            // A type error elsewhere: the symbols of the parsed program
-            // still answer (they gave nothing while the file had any error)
-            match parse_program_only(text) {
-                OptProgram::Some(pp) => {
-                    program = pp;
-                    has_program = true;
-                }
-                OptProgram::None => {
-                    has_program = false;
-                }
-            }
-        }
+        var lcontents: JsonObject = JsonObject::new();
+        lcontents.insert("kind", Json::Str("markdown"));
+        lcontents.insert("value", Json::Str(lsp_local_hover(hlines, word, hsc, hfuncs)));
+        var lhover: JsonObject = JsonObject::new();
+        lhover.insert("contents", Json::Obj(lcontents));
+        return Json::Obj(lhover);
     }
 
     if !has_program {
         return Json::Null;
     }
-
-    var content: str = "";
+    // FC136: `x.m`, `T::m`, the `fn m` of `impl T`: the method of that
+    // type, not the first `m` of any impl
+    var hws: i64 = lsp_word_start(hlines, line, character);
+    var howner: str = lsp_method_owner(hlines, word, line, hws, program.funcs);
+    if str_len(howner) > 0 && howner != "?" {
+        var hm: str = lsp_method_sig(program, howner, word);
+        if str_len(hm) > 0 {
+            content = hm;
+            found = true;
+        }
+    }
 
     // Check functions
-    var found: bool = false;
-    var i: i64 = 0;
-    while i < program.funcs.len() {
-        if program.funcs.get(i).name == word {
-            var f: Func = program.funcs.get(i);
-            content = "**fn " + word + "(" + params_to_str(f.params) + ") -> " + type_to_str(f.ret_ty) + "**";
-            found = true;
-            break;
+    if !found {
+        while i < program.funcs.len() {
+            if program.funcs.get(i).name == word {
+                var f: Func = program.funcs.get(i);
+                content = "**fn " + word + "(" + params_to_str(f.params) + ") -> " + type_to_str(f.ret_ty) + "**";
+                found = true;
+                break;
+            }
+            i = i + 1;
         }
-        i = i + 1;
     }
 
     // Check structs
@@ -1385,9 +2204,32 @@ fn handle_hover(text: str, uri: str, line: i64, character: i64) -> Json {
             i = i + 1;
         }
     }
+    // a method of a trait impl (`impl Show for A`), never looked at before
+    if !found {
+        i = 0;
+        while i < program.trait_impls.len() && !found {
+            var timp: TraitImpl = program.trait_impls.get(i);
+            var tj: i64 = 0;
+            while tj < timp.methods.len() && !found {
+                if timp.methods.get(tj).name == word {
+                    var tm: Func = timp.methods.get(tj);
+                    content = "**method " + timp.type_name + "::" + word + "(" + params_to_str(tm.params) + ") -> " + type_to_str(tm.ret_ty) + "** (" + timp.trait_name + ")";
+                    found = true;
+                }
+                tj = tj + 1;
+            }
+            i = i + 1;
+        }
+    }
 
     if !found {
         return Json::Null;
+    }
+    // FC136: the `///` comment above the declaration (in this document, else
+    // in the module it is imported from)
+    var hdoc: str = lsp_hover_doc(text, uri, word, howner, program.funcs);
+    if str_len(hdoc) > 0 {
+        content = content + "\n\n" + hdoc;
     }
 
     var contents: JsonObject = JsonObject::new();
@@ -1445,6 +2287,14 @@ fn handle_definition(text: str, uri: str, line: i64, character: i64, documents: 
             ri = ri + 1;
         }
         pass = pass + 1;
+    }
+    // FC131: the module that declares it among those the document imports,
+    // found as the compiler finds them (`use compiler::lexer` from
+    // compiler/main.fd, the standard library, an installed pact, core)
+    var imported: Vec<DocEntry> = lsp_import_files(text, uri);
+    var ix: Vec<i64> = lsp_import_decl(imported, word);
+    if ix.get(0) >= 0 {
+        return location_json(imported.get(ix.get(0)).uri, ix.get(1), ix.get(2), word);
     }
     return Json::Null;
 }
@@ -1629,32 +2479,22 @@ fn handle_rename(text: str, uri: str, line: i64, character: i64, new_name: str, 
         return Json::Obj(lres);
     }
 
-    var result: ResultProgram = build_program_with_path(text, OptStr::None);
-    var program: Program = program_new();
-    var has_program: bool = false;
-    match result {
-        ResultProgram::Ok(p) => {
-            program = p;
-            has_program = true;
-        }
-        ResultProgram::Err(_) => {
-            // A type error elsewhere: the symbols of the parsed program
-            // still answer (they gave nothing while the file had any error)
-            match parse_program_only(text) {
-                OptProgram::Some(pp) => {
-                    program = pp;
-                    has_program = true;
-                }
-                OptProgram::None => {
-                    has_program = false;
-                }
-            }
-        }
-    }
+    // BG461 / FC135: with the document's path, so its `use`s resolve (it
+    // built with none, so a file with an import fell back to the parse).
+    // FC132: the kept program while the text and its imports are unchanged
+    val built: LspProgEntry = lsp_program_entry(uri, text, false);
+    var program: Program = built.program;
+    var has_program: bool = built.has_program;
 
     if !has_program {
         return Json::Null;
     }
+    // FC135: the type whose method is renamed (`a.sum` with `a: A`, the
+    // `fn sum` of `impl A`, `A::sum`): another type's method of the same
+    // name, and its calls, are left alone. "" for a function, "?" when the
+    // receiver's type is not known (every `.sum` is renamed, as before)
+    var rlines0: Vec<str> = split_lines(text);
+    val owner: str = lsp_method_owner(rlines0, word, line, lsp_word_start(rlines0, line, character), program.funcs);
 
     // Determine if the word is a known symbol
     var is_known: bool = false;
@@ -1704,6 +2544,18 @@ fn handle_rename(text: str, uri: str, line: i64, character: i64, new_name: str, 
         }
         i = i + 1;
     }
+    // a method of a trait impl (`impl Show for A`)
+    i = 0;
+    while i < program.trait_impls.len() {
+        var tj: i64 = 0;
+        while tj < program.trait_impls.get(i).methods.len() {
+            if program.trait_impls.get(i).methods.get(tj).name == word {
+                is_known = true;
+            }
+            tj = tj + 1;
+        }
+        i = i + 1;
+    }
 
     // TL4: the files where the symbol is the same one (its declaring file,
     // and those that `use` it)
@@ -1724,7 +2576,7 @@ fn handle_rename(text: str, uri: str, line: i64, character: i64, new_name: str, 
 
     // Find all occurrences in code (not in strings or comments)
     var tlines: Vec<str> = split_lines(text);
-    var edits: Vec<I64Triple> = lsp_drop_locals(text, word, lsp_code_occ(tlines, word, 0, tlines.len() - 1, -1, tlines.len(), skip_dot, false));
+    var edits: Vec<I64Triple> = lsp_owner_occ(tlines, word, owner, program.funcs, lsp_drop_locals(text, word, lsp_code_occ(tlines, word, 0, tlines.len() - 1, -1, tlines.len(), skip_dot, false)));
     if edits.len() == 0 && related.len() == 0 {
         return Json::Null;
     }
@@ -1757,7 +2609,7 @@ fn handle_rename(text: str, uri: str, line: i64, character: i64, new_name: str, 
     while ri < related.len() {
         var rd: DocEntry = related.get(ri);
         var rlines: Vec<str> = split_lines(rd.text);
-        var rocc: Vec<I64Triple> = lsp_drop_locals(rd.text, word, lsp_code_occ(rlines, word, 0, rlines.len() - 1, -1, rlines.len(), skip_dot, false));
+        var rocc: Vec<I64Triple> = lsp_owner_occ(rlines, word, owner, program.funcs, lsp_drop_locals(rd.text, word, lsp_code_occ(rlines, word, 0, rlines.len() - 1, -1, rlines.len(), skip_dot, false)));
         if rocc.len() > 0 {
             var redits: Vec<Json> = Vec::new();
             var rj: i64 = 0;
@@ -1772,6 +2624,355 @@ fn handle_rename(text: str, uri: str, line: i64, character: i64, new_name: str, 
     var result_obj: JsonObject = JsonObject::new();
     result_obj.insert("changes", Json::Obj(changes));
     return Json::Obj(result_obj);
+}
+
+// --- FC136: hover of locals, documented items and methods ----------------
+
+/// The type text at the start of `s` (after a `:`): up to a `=`, `;`, `,`,
+/// `)` or `{` outside brackets, trimmed.
+fn lsp_type_text(s: str) -> str {
+    var depth: i64 = 0;
+    var k: i64 = 0;
+    while k < str_len(s) {
+        val b: i64 = str_byte_at(s, k);
+        if b == 60 || b == 40 || b == 91 {
+            depth = depth + 1;
+        } else if b == 62 || b == 93 || (b == 41 && depth > 0) {
+            depth = depth - 1;
+        } else if depth == 0 && (b == 61 || b == 59 || b == 44 || b == 41 || b == 123) {
+            return str_trim(str_slice(s, 0, k));
+        }
+        k = k + 1;
+    }
+    return str_trim(s);
+}
+
+/// The type of the initializer `init` of a local declared without one: a
+/// literal's, `T` of `T { .. }` / `T::f(..)` (`T::f`'s result when it is a
+/// known function), a function's result type; "" when not known.
+fn lsp_init_type(init: str, funcs: Vec<Func>) -> str {
+    val x: str = str_trim(init);
+    if str_len(x) == 0 {
+        return "";
+    }
+    val b: i64 = str_byte_at(x, 0);
+    if b == 34 {
+        return "str";
+    }
+    if b == 39 {
+        return "char";
+    }
+    if str_starts_with(x, "true") || str_starts_with(x, "false") {
+        return "bool";
+    }
+    if b >= 48 && b <= 57 {
+        var k: i64 = 0;
+        var flt: bool = false;
+        while k < str_len(x) && (is_ident_char(str_byte_at(x, k)) || str_byte_at(x, k) == 46) {
+            if str_byte_at(x, k) == 46 {
+                flt = true;
+            }
+            k = k + 1;
+        }
+        if flt {
+            return "f64";
+        }
+        return "i64";
+    }
+    val head: str = lsp_type_head(x);
+    if str_len(head) == 0 {
+        return "";
+    }
+    val rest: str = str_trim(str_slice(x, str_len(head), str_len(x)));
+    if str_starts_with(rest, "::") {
+        // `T::f(..)`: f's result when known (methods are `T_f` once built)
+        val r2: str = str_slice(rest, 2, str_len(rest));
+        var k2: i64 = 0;
+        while k2 < str_len(r2) && is_ident_char(str_byte_at(r2, k2)) {
+            k2 = k2 + 1;
+        }
+        val mname: str = head + "_" + str_slice(r2, 0, k2);
+        var fi2: i64 = 0;
+        while fi2 < funcs.len() {
+            if funcs.get(fi2).name == mname {
+                return type_to_str(funcs.get(fi2).ret_ty);
+            }
+            fi2 = fi2 + 1;
+        }
+        return head;
+    }
+    if str_starts_with(rest, "{") {
+        return head;
+    }
+    if str_starts_with(rest, "(") {
+        var fi: i64 = 0;
+        while fi < funcs.len() {
+            if funcs.get(fi).name == head {
+                return type_to_str(funcs.get(fi).ret_ty);
+            }
+            fi = fi + 1;
+        }
+    }
+    return "";
+}
+
+/// The hover text of the local `name` whose scope lsp_local_scope gave
+/// (`sc`): `**var name**: T` (`val`, `param`, a `for` variable).
+fn lsp_local_hover(lines: Vec<str>, name: str, sc: Vec<i64>, funcs: Vec<Func>) -> str {
+    val dl: str = lines.get(sc.get(3));
+    val before: str = str_trim(str_slice(dl, 0, sc.get(4)));
+    var kind: str = "local";
+    if str_ends_with(before, "var") || str_ends_with(before, "var mut") {
+        kind = "var";
+    } else if str_ends_with(before, "val") {
+        kind = "val";
+    } else if str_ends_with(before, "for") {
+        kind = "for";
+    } else if str_ends_with(before, "(") || str_ends_with(before, ",") {
+        kind = "param";
+    }
+    val after: str = str_trim(str_slice(dl, sc.get(4) + str_len(name), str_len(dl)));
+    var ty: str = "";
+    if str_starts_with(after, ":") {
+        ty = lsp_type_text(str_slice(after, 1, str_len(after)));
+    } else if str_starts_with(after, "=") && !str_starts_with(after, "==") {
+        ty = lsp_init_type(str_slice(after, 1, str_len(after)), funcs);
+    }
+    if str_len(ty) == 0 {
+        return "**" + kind + " " + name + "**";
+    }
+    return "**" + kind + " " + name + "**: " + ty;
+}
+
+/// The hover text of `owner`'s method `name` (an impl or a trait impl);
+/// "" when the program has none.
+fn lsp_method_sig(program: Program, owner: str, name: str) -> str {
+    var i: i64 = 0;
+    while i < program.impls.len() {
+        val imp: ImplDef = program.impls.get(i);
+        if imp.struct_name == owner {
+            var j: i64 = 0;
+            while j < imp.methods.len() {
+                val m: Func = imp.methods.get(j);
+                if m.name == name || m.name == owner + "_" + name {
+                    return "**method " + owner + "::" + name + "(" + params_to_str(m.params) + ") -> " + type_to_str(m.ret_ty) + "**";
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < program.trait_impls.len() {
+        val timp: TraitImpl = program.trait_impls.get(i);
+        if timp.type_name == owner {
+            var tj: i64 = 0;
+            while tj < timp.methods.len() {
+                val tm: Func = timp.methods.get(tj);
+                if tm.name == name || tm.name == owner + "_" + name {
+                    return "**method " + owner + "::" + name + "(" + params_to_str(tm.params) + ") -> " + type_to_str(tm.ret_ty) + "** (" + timp.trait_name + ")";
+                }
+                tj = tj + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// The `///` lines right above line `li` of `lines` (annotation lines
+/// between them and the item skipped), without the slashes; "".
+fn lsp_doc_comment(lines: Vec<str>, li: i64) -> str {
+    var docs: Vec<str> = Vec::new();
+    var k: i64 = li - 1;
+    while k >= 0 {
+        val t: str = str_trim(lines.get(k));
+        if str_starts_with(t, "///") {
+            var d: str = str_slice(t, 3, str_len(t));
+            if str_starts_with(d, " ") {
+                d = str_slice(d, 1, str_len(d));
+            }
+            docs.push(d);
+        } else if !str_starts_with(t, "@") {
+            k = 0;
+        }
+        k = k - 1;
+    }
+    var out: str = "";
+    var i: i64 = docs.len() - 1;
+    while i >= 0 {
+        if str_len(out) > 0 {
+            out = out + "\n";
+        }
+        out = out + docs.get(i);
+        i = i - 1;
+    }
+    return out;
+}
+
+/// The line of the declaration of `name` in `lines`: `owner`'s method
+/// when `owner` names a type, else lsp_decl_loc's; -1.
+fn lsp_decl_line_of(lines: Vec<str>, name: str, owner: str, funcs: Vec<Func>) -> i64 {
+    if str_len(owner) > 0 && owner != "?" {
+        var i: i64 = 0;
+        while i < lines.len() {
+            val l: str = lines.get(i);
+            if lsp_decl_name(l) == name && str_len(fix_indent(l)) > 0 && lsp_receiver_type(lines, "self", i, 0, funcs) == owner {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+    return lsp_decl_loc(lines, name).get(0);
+}
+
+/// FC136: the doc comment of `name` (`owner`'s method when it names a
+/// type): from its declaration in `text`, else in a module the document
+/// `uri` imports (lsp_import_files); "".
+fn lsp_hover_doc(text: str, uri: str, name: str, owner: str, funcs: Vec<Func>) -> str {
+    val lines: Vec<str> = split_lines(text);
+    val li: i64 = lsp_decl_line_of(lines, name, owner, funcs);
+    if li >= 0 {
+        return lsp_doc_comment(lines, li);
+    }
+    val files: Vec<DocEntry> = lsp_import_files(text, uri);
+    var i: i64 = 0;
+    while i < files.len() {
+        val ft: str = files.get(i).text;
+        if str_contains(ft, name) {
+            val fl: Vec<str> = split_lines(ft);
+            val fli: i64 = lsp_decl_line_of(fl, name, owner, funcs);
+            if fli >= 0 {
+                return lsp_doc_comment(fl, fli);
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// --- FC135: rename of one type's method, and the new name checked -------
+
+/// The column where the word at (`line`, `character`) of `lines` starts.
+fn lsp_word_start(lines: Vec<str>, line: i64, character: i64) -> i64 {
+    if line < 0 || line >= lines.len() {
+        return character;
+    }
+    val l: str = lines.get(line);
+    var k: i64 = character;
+    if k > str_len(l) {
+        k = str_len(l);
+    }
+    if k < str_len(l) && !is_ident_char(str_byte_at(l, k)) && k > 0 && is_ident_char(str_byte_at(l, k - 1)) {
+        k = k - 1;
+    }
+    while k > 0 && is_ident_char(str_byte_at(l, k - 1)) {
+        k = k - 1;
+    }
+    return k;
+}
+
+/// The type whose method the occurrence of `name` at (`line`, `col`: its
+/// first column) is: the receiver's type of `x.name` (lsp_receiver_type),
+/// `T` of `T::name`, the impl's type of an indented `fn name`. "" when it
+/// is no method (a plain call or a top-level `fn`), "?" when it is one
+/// whose type is not known.
+fn lsp_method_owner(lines: Vec<str>, name: str, line: i64, col: i64, funcs: Vec<Func>) -> str {
+    if line < 0 || line >= lines.len() {
+        return "";
+    }
+    val l: str = lines.get(line);
+    var p: i64 = col - 1;
+    while p >= 0 && (str_byte_at(l, p) == 32 || str_byte_at(l, p) == 9) {
+        p = p - 1;
+    }
+    if p >= 0 && str_byte_at(l, p) == 46 {
+        // `recv.name`: the identifier before the dot
+        var q: i64 = p - 1;
+        while q >= 0 && (str_byte_at(l, q) == 32 || str_byte_at(l, q) == 9) {
+            q = q - 1;
+        }
+        val e: i64 = q + 1;
+        while q >= 0 && is_ident_char(str_byte_at(l, q)) {
+            q = q - 1;
+        }
+        val recv: str = str_slice(l, q + 1, e);
+        if str_len(recv) == 0 || (q >= 0 && str_byte_at(l, q) == 46) {
+            return "?";
+        }
+        val t: str = lsp_receiver_type(lines, recv, line, p + 1, funcs);
+        if str_len(t) == 0 {
+            return "?";
+        }
+        return t;
+    }
+    if p >= 1 && str_byte_at(l, p) == 58 && str_byte_at(l, p - 1) == 58 {
+        var q2: i64 = p - 2;
+        val e2: i64 = q2 + 1;
+        while q2 >= 0 && is_ident_char(str_byte_at(l, q2)) {
+            q2 = q2 - 1;
+        }
+        val tn: str = str_slice(l, q2 + 1, e2);
+        if str_len(tn) > 0 && str_byte_at(tn, 0) >= 65 && str_byte_at(tn, 0) <= 90 {
+            return tn;
+        }
+        return "";
+    }
+    if lsp_decl_name(l) == name && str_len(fix_indent(l)) > 0 {
+        val it: str = lsp_receiver_type(lines, "self", line, col, funcs);
+        if str_len(it) == 0 {
+            return "?";
+        }
+        return it;
+    }
+    return "";
+}
+
+/// `occ` (occurrences of `name` in `lines`) without those that are the
+/// method `name` of another type than `owner` (nothing dropped when
+/// `owner` is "" or "?").
+fn lsp_owner_occ(lines: Vec<str>, name: str, owner: str, funcs: Vec<Func>, occ: Vec<I64Triple>) -> Vec<I64Triple> {
+    if str_len(owner) == 0 || owner == "?" {
+        return occ;
+    }
+    var out: Vec<I64Triple> = Vec::new();
+    var i: i64 = 0;
+    while i < occ.len() {
+        val t: I64Triple = occ.get(i);
+        val o: str = lsp_method_owner(lines, name, t.a, t.b, funcs);
+        if str_len(o) == 0 || o == "?" || o == owner {
+            out.push(t);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// Why `n` cannot be the new name of a rename ("" when it can): it must be
+/// an identifier (a letter or `_`, then letters, digits, `_`) and no
+/// keyword.
+fn lsp_bad_name(n: str) -> str {
+    if str_len(n) == 0 {
+        return "rename: the new name is empty";
+    }
+    val b0: i64 = str_byte_at(n, 0);
+    if b0 >= 48 && b0 <= 57 {
+        return "rename: '" + n + "' is not a name: it starts with a digit";
+    }
+    var k: i64 = 0;
+    while k < str_len(n) {
+        if !is_ident_char(str_byte_at(n, k)) {
+            return "rename: '" + n + "' is not a name: only letters, digits and `_` (not starting with a digit)";
+        }
+        k = k + 1;
+    }
+    // the lexer's keywords (lexer.fd keyword_or_ident_a and after), and `self`
+    val kws: Vec<str> = str_split("fn val var mut const given ensure cap type return if else match select struct enum impl pub use module with async await comptime defer spawn yield move static try in as dyn where region sandbox unsafe txn persist for while loop break continue handle do interrupt extern guard is resume true false layer model self", " ");
+    if lsp_listed(kws, n) {
+        return "rename: '" + n + "' is a keyword and cannot be a name";
+    }
+    return "";
 }
 
 // --- Source search helpers ----------------------------------------------
@@ -2161,27 +3362,11 @@ fn handle_signature_help(text: str, uri: str, line: i64, character: i64) -> Json
     }
 
     // Look up the callee in the parsed program (BG461: built with the
-    // document's path, so its `use`s resolve).
-    var result: ResultProgram = build_program_with_path(text, lsp_doc_path(uri));
-    var program: Program = program_new();
-    var has_program: bool = false;
-    match result {
-        ResultProgram::Ok(p) => {
-            program = p;
-            has_program = true;
-        }
-        ResultProgram::Err(_) => {
-            match parse_program_only(text) {
-                OptProgram::Some(pp) => {
-                    program = pp;
-                    has_program = true;
-                }
-                OptProgram::None => {
-                    has_program = false;
-                }
-            }
-        }
-    }
+    // document's path, so its `use`s resolve). FC132: the kept program
+    // while the text and its imports are unchanged
+    val built: LspProgEntry = lsp_program_entry(uri, text, false);
+    var program: Program = built.program;
+    var has_program: bool = built.has_program;
     if !has_program {
         return Json::Null;
     }
@@ -3781,14 +4966,10 @@ fn fix_pos_json(starts: Vec<i64>, off: i64) -> Json {
 fn handle_code_action(text: str, uri: str, first_line: i64, last_line: i64) -> Json {
     var actions: Vec<Json> = Vec::new();
     var errs: Vec<str> = Vec::new();
-    var source_path: OptStr = OptStr::None;
-    // BG53: the path decoded (`%3A`, `%20`, ...), as lsp_uri_path gives it:
-    // the raw URI text found no sibling module of the document
-    if str_starts_with(uri, "file://") {
-        source_path = OptStr::Some(lsp_uri_path(uri));
-    }
-    // SP19: from `fid serve --port` when FID_SERVE names it (as diagnostics)
-    errs = check_text_errors(text, source_path);
+    // SP19: from `fid serve --port` when FID_SERVE names it (as diagnostics;
+    // BG53: the document's path decoded, lsp_doc_path). FC132: the errors
+    // of the kept check while nothing changed
+    errs = lsp_program_entry(uri, text, true).errors;
     var fixes: Vec<SrcFix> = fix_suggestions(text, errs);
     var starts: Vec<i64> = fix_line_starts(split_lines(text));
     var i: i64 = 0;
@@ -4497,7 +5678,8 @@ fn lsp_workspace_files(documents: Vec<DocEntry>, uri: str) -> Vec<DocEntry> {
     var dir: str = c_path_dirname(path);
     var dir_uri: str = str_slice(uri, 0, slash);
     var me: str = str_slice(uri, slash + 1, str_len(uri));
-    var listing: str = p_dir_list(dir);
+    // FC132: the listing and the texts kept while unchanged on disk
+    var listing: str = lsp_dir_list(dir);
     if str_len(listing) == 0 {
         return out;
     }
@@ -4515,7 +5697,7 @@ fn lsp_workspace_files(documents: Vec<DocEntry>, uri: str) -> Vec<DocEntry> {
                 j = j + 1;
             }
             if !open {
-                var src: str = c_file_read(dir + "/" + nm);
+                var src: str = lsp_file_text(dir + "/" + nm);
                 if str_len(src) > 0 {
                     out.push(DocEntry_new(dir_uri + "/" + nm, src));
                 }
@@ -4560,7 +5742,7 @@ fn lsp_workspace_files(documents: Vec<DocEntry>, uri: str) -> Vec<DocEntry> {
                     oi = oi + 1;
                 }
                 if !have {
-                    var msrc: str = c_file_read(dir + "/" + rel);
+                    var msrc: str = lsp_file_text(dir + "/" + rel);
                     if str_len(msrc) > 0 {
                         out.push(DocEntry_new(muri, msrc));
                     }
@@ -5212,11 +6394,12 @@ fn ih_imported_funcs(program: Program, uri: str, table: &mut Vec<Func>, impls: &
     while i < program.imports.len() && i < 64 {
         var ip: str = program.imports.get(i).path;
         var rel: str = str_replace(ip, "::", "/");
-        var src: str = c_file_read(dir + "/" + rel + ".fd");
+        // FC132: kept while the file is unchanged
+        var src: str = lsp_file_text(dir + "/" + rel + ".fd");
         if str_len(src) == 0 {
             var last: i64 = c_str_find_last(rel, "/");
             if last >= 0 {
-                src = c_file_read(dir + "/" + str_slice(rel, last + 1, str_len(rel)) + ".fd");
+                src = lsp_file_text(dir + "/" + str_slice(rel, last + 1, str_len(rel)) + ".fd");
             }
         }
         if str_len(src) > 0 {

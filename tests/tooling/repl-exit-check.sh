@@ -1,5 +1,5 @@
 #!/bin/bash
-# L7 exit criterion (docs/roadmap/roadmap.md, "REPL with type/effect/
+# L7 exit criterion (docs/roadmap/done/roadmap.md, "REPL with type/effect/
 # capability inspection"): every L7G REPL command in ONE scripted session of
 # `fid repl` (compiler/main.fd cmd_repl): a multi-line definition, one-line
 # definitions, :type, :ast, :ir (of a function and of an expression),

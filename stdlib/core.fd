@@ -3505,12 +3505,20 @@ fn f64_bits_eq(a: i64, b: i64) -> bool {
     return ((a | b) & 0x7FFFFFFFFFFFFFFF) == 0;
 }
 
-/// BG464: a Vec<f32>'s (or a map's f32 value's) word as the bits of the
-/// f64 equal to it, from either word form (Vec_sort_f32).
+/// A map's f32 value word as the bits of the f64 equal to it. A map still
+/// widens an f32 and stores the f64's bits; the low-half form is accepted
+/// for words copied out of a Vec<f32>.
 fn f32_word_f64_bits(w: i64) -> i64 {
     if ((w >> 32) & 0xFFFFFFFF) != 0 {
         return w;
     }
+    return vec_f32_bits_to_f64_bits(w & 0xFFFFFFFF);
+}
+
+/// TG21: a Vec<f32>'s stored word as the bits of the f64 equal to it. The
+/// vector form is the f32's own IEEE bits, zero-extended, whether the Vec is
+/// compact (code 4) or still one word per element.
+fn vec_f32_stored_f64_bits(w: i64) -> i64 {
     return vec_f32_bits_to_f64_bits(w & 0xFFFFFFFF);
 }
 
@@ -3536,7 +3544,8 @@ pub fn Vec_eq_f64(a: i64, b: i64) -> bool {
     return true;
 }
 
-/// BG464: `==` on two Vec<f32>, as Vec_eq_f64 (each word in either form).
+/// BG464/TG21: `==` on two Vec<f32>, as Vec_eq_f64. Each stored word is
+/// the element's zero-extended f32 bits.
 pub fn Vec_eq_f32(a: i64, b: i64) -> bool {
     if a == 0 || b == 0 {
         return a == b;
@@ -3547,7 +3556,7 @@ pub fn Vec_eq_f32(a: i64, b: i64) -> bool {
     }
     var i: i64 = 0;
     while i < n {
-        if !f64_bits_eq(f32_word_f64_bits(Vec_get(a, i)), f32_word_f64_bits(Vec_get(b, i))) {
+        if !f64_bits_eq(vec_f32_stored_f64_bits(Vec_get(a, i)), vec_f32_stored_f64_bits(Vec_get(b, i))) {
             return false;
         }
         i = i + 1;
@@ -4602,11 +4611,7 @@ fn vec_sift_down_f64(data: i64, root: i64, n: i64) {
 /// after every positive one).
 pub fn Vec_sort_f32(v: i64) {
     vec_own(v);
-    if vec_code(v) != 0 {
-        // not one word per element: no f32s in it
-        vec_raw_sort(v);
-        return;
-    }
+    var code: i64 = vec_code(v);
     var len_ptr: *mut i64 = v + 8;
     var data_ptr_ptr: *mut i64 = v;
     var len: i64 = 0;
@@ -4621,24 +4626,20 @@ pub fn Vec_sort_f32(v: i64) {
     }
     var start: i64 = len / 2 - 1;
     while start >= 0 {
-        vec_sift_down_f32(data, start, len);
+        vec_sift_down_f32(data, code, start, len);
         start = start - 1;
     }
     var end: i64 = len - 1;
     while end > 0 {
-        vec_swap_slots(data, 0, end);
-        vec_sift_down_f32(data, 0, end);
+        vec_f32_swap(data, code, 0, end);
+        vec_sift_down_f32(data, code, 0, end);
         end = end - 1;
     }
 }
 
-/// BG301: the order key (vec_f64_key) of a Vec<f32>'s word, in either of
-/// its two forms (Vec_sort_f32).
+/// BG301/TG21: the order key (vec_f64_key) of a Vec<f32>'s stored word.
 fn vec_f32_word_key(w: i64) -> i64 {
-    if ((w >> 32) & 0xFFFFFFFF) != 0 {
-        return vec_f64_key(w);
-    }
-    return vec_f64_key(vec_f32_bits_to_f64_bits(w & 0xFFFFFFFF));
+    return vec_f64_key(vec_f32_stored_f64_bits(w));
 }
 
 /// BG301: the bits of the f64 equal to the f32 whose 32-bit pattern is `b`
@@ -4670,7 +4671,13 @@ fn vec_f32_bits_to_f64_bits(b: i64) -> i64 {
     return s64 | ((e - 127 + 1023) << 52) | (m << 29);
 }
 
-fn vec_sift_down_f32(data: i64, root: i64, n: i64) {
+fn vec_f32_swap(data: i64, code: i64, i: i64, j: i64) {
+    var a: i64 = vec_ld(data, i, code);
+    vec_st(data, i, code, vec_ld(data, j, code));
+    vec_st(data, j, code, a);
+}
+
+fn vec_sift_down_f32(data: i64, code: i64, root: i64, n: i64) {
     var r: i64 = root;
     var done: bool = false;
     while !done {
@@ -4678,13 +4685,13 @@ fn vec_sift_down_f32(data: i64, root: i64, n: i64) {
         if child >= n {
             done = true;
         } else {
-            if child + 1 < n && vec_f32_word_key(vec_slot(data, child)) < vec_f32_word_key(vec_slot(data, child + 1)) {
+            if child + 1 < n && vec_f32_word_key(vec_ld(data, child, code)) < vec_f32_word_key(vec_ld(data, child + 1, code)) {
                 child = child + 1;
             }
-            if vec_f32_word_key(vec_slot(data, r)) >= vec_f32_word_key(vec_slot(data, child)) {
+            if vec_f32_word_key(vec_ld(data, r, code)) >= vec_f32_word_key(vec_ld(data, child, code)) {
                 done = true;
             } else {
-                vec_swap_slots(data, r, child);
+                vec_f32_swap(data, code, r, child);
                 r = child;
             }
         }
@@ -5733,6 +5740,89 @@ pub fn HashMap_get_or_i(m: i64, key: i64, default: i64) -> i64 {
         return default;
     }
     return HashMap_get_or(m, hm_store_i(m, key), default);
+}
+
+// --- One probe for `m.insert(k, m.get_or(k, d) <op> x)` (FC119) ----------
+// The lowering (lower.fd Lowerer_fc119_upsert) asks for the address of k's
+// value word. When there is one it reads the word, applies the operation
+// and stores the result there: one probe where the statement as written
+// took two (get_or, then insert). When the key is absent (0) it runs
+// `m.insert(k, d <op> x)`, what the statement does then; when the map is
+// not of a kind whose value word can be written in place (-1) it runs the
+// statement as written. FID_UPSERT_OFF=1 turns the lowering off.
+
+/// The address of the value word of integer key `key` in `m` when the map
+/// holds it and the word can be written in place (hm_int_fast_find's kind
+/// of map, not shared, its values plain words); 0 when the map does not
+/// hold the key; -1 when the statement must run as written.
+pub fn HashMap_upsert_slot_i(m: i64, key: i64) -> i64 {
+    val idx: i64 = hm_int_fast_find(m, key ^ HM_INT_XOR);
+    if idx == -1 {
+        return 0;
+    }
+    if idx < 0 {
+        return -1;
+    }
+    var vals: i64 = 0;
+    var shared: i64 = 0;
+    // SAFETY: header words 1 and 4 of the map m (hm_int_fast_find read its
+    // header: m is a map with a capacity).
+    unsafe {
+        vals = *((m + 8) as *mut i64);
+        shared = *((m + 32) as *mut i64);
+    }
+    if shared != 0 || hm_vtid(m) != 0 {
+        return -1;
+    }
+    return vals + idx * 8;
+}
+
+/// HashMap_upsert_slot_i for a map whose keys are not integers (string
+/// keys): the address of `key`'s value word, 0 when the map does not hold
+/// the key, -1 when the statement must run as written (a shared map, values
+/// that are not plain words, struct keys).
+pub fn HashMap_upsert_slot(m: i64, key: i64) -> i64 {
+    var capacity: i64 = 0;
+    // SAFETY: word 3 (+24) of the map m's header.
+    unsafe {
+        capacity = *((m + 24) as *mut i64);
+    }
+    if capacity == 0 {
+        return 0;
+    }
+    if hm_vtid(m) != 0 || hm_mem_size(m) > 0 || hm_skey_size(m) > 0 {
+        return -1;
+    }
+    val h: i64 = hm_hash(m, key);
+    var idx: i64 = -1;
+    if hm_ctrl(m) {
+        idx = hm_ctrl_lookup(m, key, h);
+    } else {
+        idx = HashMap_find_slot_h(m, key, h);
+        var sk: i64 = 0;
+        // SAFETY: capacity > 0 and find_slot returns an index in
+        // [0, capacity): inside the keys block (header word 0).
+        unsafe {
+            sk = *((*(m as *mut i64) + idx * 8) as *mut i64);
+        }
+        if sk == 0 || sk == -1 {
+            idx = -1;
+        }
+    }
+    if idx < 0 {
+        return 0;
+    }
+    var vals: i64 = 0;
+    var shared: i64 = 0;
+    // SAFETY: header words 1 and 4 of m.
+    unsafe {
+        vals = *((m + 8) as *mut i64);
+        shared = *((m + 32) as *mut i64);
+    }
+    if shared != 0 {
+        return -1;
+    }
+    return vals + idx * 8;
 }
 
 pub fn HashMap_keys_i(m: i64) -> i64 {
@@ -7752,7 +7842,14 @@ pub fn Vec_to_str_k(v: i64, kind: i64) -> str {
         if i > 0 {
             r = r + ", ";
         }
-        r = r + coll_word_text(Vec_get(v, i), kind);
+        var vw: i64 = Vec_get(v, i);
+        if kind == 2 {
+            // TG21: unlike a map value, a Vec<f32> element is already the
+            // single's own zero-extended bits, never widened f64 bits.
+            r = r + float_to_str(p_f64_from_bits(vec_f32_stored_f64_bits(vw)));
+        } else {
+            r = r + coll_word_text(vw, kind);
+        }
         i = i + 1;
     }
     return r + "]";

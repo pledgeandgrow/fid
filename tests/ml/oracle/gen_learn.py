@@ -14,6 +14,7 @@ from sklearn.naive_bayes import GaussianNB
 from sklearn.model_selection import cross_val_score, KFold
 from sklearn.decomposition import PCA
 from sklearn.tree import DecisionTreeClassifier
+from sklearn.mixture import GaussianMixture
 
 import struct
 
@@ -163,6 +164,117 @@ out["cases"]["dtree"] = {
     "pred": [int(v) for v in dt.predict(xo)],
     # the majority class per node (argmax of value, lowest index on ties)
     "value_cls": [int(np.argmax(t.value[i][0])) for i in range(t.node_count)],
+}
+
+# --- random forest (AI84 second slice) ---
+# sklearn's RandomForestClassifier draws its bootstrap rows from numpy's
+# MT19937 and, per node, shuffles the features with the tree's own RNG;
+# learn.fd does not reproduce either generator. The comparison is made
+# deterministic instead: the forest is sklearn's own RandomForestClassifier
+# with max_features=None (every feature at every node, so the feature draw
+# only orders the candidates) and its bootstrap rows are read back with
+# sklearn's _generate_sample_indices; learn.fd's rf_fit_with takes those
+# rows. Each tree must then be the same CART tree on the bootstrap weights.
+# The feature order only matters on an exact tie between two features'
+# splits; the oracle refits every tree under several random_states and
+# requires the same structure, so the data has no such tie. LIMIT: a
+# forest with max_features < d (sklearn's default 'sqrt') is not compared:
+# its per-node feature subsets come from sklearn's tree RNG.
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble._forest import _generate_sample_indices, _get_n_samples_bootstrap
+
+def tree_dump(t):
+    return {
+        "node_count": int(t.node_count),
+        "feature": [int(v) for v in t.feature],
+        "threshold": fv(t.threshold),
+        "children_left": [int(v) for v in t.children_left],
+        "children_right": [int(v) for v in t.children_right],
+        "value_cls": [int(np.argmax(t.value[i][0])) for i in range(t.node_count)],
+    }
+
+def tree_key(t):
+    return (tuple(t.feature), tuple(t.threshold), tuple(t.children_left),
+            tuple(t.children_right))
+
+rng = np.random.RandomState(19)
+xr = np.concatenate([rng.randn(8, 3) * 0.9 + np.array([0.0, 0.0, 0.0]),
+                     rng.randn(8, 3) * 0.9 + np.array([1.4, 1.0, 0.0]),
+                     rng.randn(8, 3) * 0.9 + np.array([0.0, 1.5, 1.2])])
+yr_ = np.array([0] * 8 + [1] * 8 + [2] * 8)
+n_r, d_r, k_r = xr.shape[0], xr.shape[1], 3
+rf_depth, rf_trees = 3, 5
+rf = RandomForestClassifier(n_estimators=rf_trees, max_features=None,
+                            max_depth=rf_depth, bootstrap=True,
+                            random_state=9).fit(xr, yr_)
+nboot = _get_n_samples_bootstrap(n_r, rf.max_samples, None)
+samples, trees = [], []
+for est in rf.estimators_:
+    idx = _generate_sample_indices(est.random_state, n_r, nboot, None)
+    w = np.bincount(idx, minlength=n_r).astype(np.float64)
+    # no exact feature tie: the structure does not depend on the draw order
+    for rs in range(12):
+        alt = DecisionTreeClassifier(max_depth=rf_depth, random_state=rs).fit(
+            xr, yr_, sample_weight=w)
+        assert tree_key(alt.tree_) == tree_key(est.tree_), "feature tie in a tree"
+    # the bootstrap rows repeated (the brief's form) build the same tree
+    dup = DecisionTreeClassifier(max_depth=rf_depth, random_state=0).fit(xr[idx], yr_[idx])
+    assert tree_key(dup.tree_) == tree_key(est.tree_)
+    samples.append([int(v) for v in idx])
+    trees.append(tree_dump(est.tree_))
+# the soft vote, as RandomForestClassifier.predict_proba: the mean of the
+# trees' class probabilities; query rows = the training rows plus 4 more
+xq = np.concatenate([xr, np.array([[0.5, 0.5, 0.5], [1.5, 0.2, -0.3],
+                                   [-0.4, 2.0, 1.0], [0.9, 1.1, 0.4]])])
+proba = rf.predict_proba(xq)
+manual = np.zeros_like(proba)
+for est in rf.estimators_:
+    manual += est.predict_proba(xq)
+manual /= len(rf.estimators_)
+assert np.array_equal(manual, proba)
+out["cases"]["forest"] = {
+    "x": fv(xr), "y": [int(v) for v in yr_], "n": n_r, "d": d_r, "k": k_r,
+    "max_depth": rf_depth, "trees": rf_trees,
+    "samples": samples, "tree": trees,
+    "xq": fv(xq), "nq": int(xq.shape[0]),
+    "proba": fv(proba),
+    "pred": [int(v) for v in rf.predict(xq)],
+}
+
+# --- gaussian mixture, full covariance, EM ---
+# sklearn's init_params='kmeans' takes the hard labels of
+# KMeans(n_init=1, random_state) as the first responsibilities. The oracle
+# runs that same KMeans, gives its centres as means_init, and checks that
+# its labels are the nearest-centre assignment of those centres: learn.fd's
+# gmm_fit_from(means0) starts from exactly those responsibilities (the
+# weights and covariances from them, the means = means0, as sklearn's
+# _initialize does with means_init). Defaults: reg_covar 1e-6, tol 1e-3 on
+# the mean log-likelihood, max_iter 100. Tolerance 1e-6 on the parameters
+# (summation order differs from numpy's BLAS), labels exact.
+rng = np.random.RandomState(11)
+xg = np.concatenate([
+    rng.multivariate_normal([0.0, 0.0], [[1.0, 0.6], [0.6, 0.8]], 15),
+    rng.multivariate_normal([2.5, 1.0], [[0.5, -0.2], [-0.2, 0.7]], 12),
+    rng.multivariate_normal([1.0, 3.0], [[0.9, 0.0], [0.0, 0.3]], 13)])
+kg = 3
+km0 = KMeans(n_clusters=kg, n_init=1, random_state=0).fit(xg)
+m0 = km0.cluster_centers_
+near = np.argmin(((xg[:, None, :] - m0[None, :, :]) ** 2).sum(axis=2), axis=1)
+assert np.array_equal(near, km0.labels_)
+gmm = GaussianMixture(n_components=kg, covariance_type="full",
+                      init_params="kmeans", means_init=m0,
+                      random_state=0).fit(xg)
+assert gmm.converged_
+out["cases"]["gmm"] = {
+    "x": fv(xg), "n": int(xg.shape[0]), "d": 2, "k": kg,
+    "means0": fv(m0),
+    "weights": fv(gmm.weights_),
+    "means": fv(gmm.means_),
+    "covariances": fv(gmm.covariances_),
+    "labels": [int(v) for v in gmm.predict(xg)],
+    "n_iter": int(gmm.n_iter_),
+    "lower_bound": f(gmm.lower_bound_),
+    "score": f(gmm.score(xg)),
 }
 
 with open("tests/ml/oracle/learn.json", "w") as fp:

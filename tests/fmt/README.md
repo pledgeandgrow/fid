@@ -58,3 +58,17 @@ under `fid run`.
   passing `fid fmt --check`. Both files print `4096`, `4096`, `4097`, `6`.
 - `deref_after_block`: a `*` after a block's `}` is a deref that starts the
   next statement (BG494); it was written `* bad = true;`.
+- `wrap_call`, `wrap_struct`, `wrap_signature`, `wrap_binop`, `wrap_if`,
+  `wrap_keep`, `wrap_idem` (FC92, the width rule): a line wider than 100
+  columns is broken between tokens, never inside a string or a comment
+  (compiler/fmt.fd `fmt_wrap_lines`): after a `,` (not inside generic
+  brackets: `Result<i64, str>`), after an opening `(` or `[`, or before a
+  binary `&&`, `||` or `+`, which then starts the next line. The next line
+  is indented one level more, two after an `if`/`while`/`fn` header ending
+  in `{`, and not at all between the fields of a struct literal. A line
+  that fits, a comment, a line whose trailing comment alone is too long and
+  a string spanning lines are left alone (`wrap_keep`). The printer joins
+  the pieces back into one line, so a file already broken formats to itself
+  (`wrap_idem`), and a line broken by hand elsewhere is broken again at the
+  same places (`wrap_call`, `wrap_if`). `FID_FMT_WIDTH=<n>` sets the width,
+  0 turns the rule off.

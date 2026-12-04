@@ -1,5 +1,8 @@
 # Target Roadmap — Every Major Platform, No Toolchain
 
+> Finished goals (24) were moved on Dec 4 2026, unchanged and with their IDs,
+> to [done/target-roadmap.md](done/target-roadmap.md). This file keeps the open and partly done ones.
+
 > Goal: `fid build --target <t>` produces a working program for every
 > mainstream platform from any host, with no C compiler, no LLVM, no linker
 > and no libc download, and each target is tier 1 (its suite runs in CI on
@@ -36,15 +39,55 @@
 - [ ] XT4. Threads and green tasks on Darwin (M). pthread-free threads
       through `bsdthread_create` or libSystem; the task and channel tests
       (test_spawn*, test_chan*, test_task*, test_async*) pass.
-- [ ] XT5. Thread-local storage on Darwin (M): the TLS slot the runtime
+- [~] XT5. Thread-local storage on Darwin (M): the TLS slot the runtime
       uses (pe_scope_key / word 0 of the TLS table on Linux) works on
       macOS ARM64 and x64.
-- [ ] XT6. Signals and panics with traces (S-M): stack overflow from the
+      Dec 4 (written, not run): on macOS the thread block lives under a
+      pthread key: nat_ir's macOS `nat_tls_get`/`nat_tls_set` call
+      `nat_tls_get_mac`/`nat_tls_set_mac` and emit no TPIDR_EL0 or fs
+      access, so `@thread_local`, sync_tls keys, the `spawn scope` slot
+      and per-thread heaps all go through it.
+      stdlib/linux_runtime/darwin.fd now creates the key in
+      `pe_mac_start` (aborting if pthread_key_create fails, the ready
+      flag set only after the key exists), and `pe_mac_clone` starts
+      detached pthreads with the Linux thread stack size (8 MB;
+      `pe_mac_thread_attr`); the import-33 constant has its true name,
+      PE_M_PTHREAD_ATTR_SETSTACKSIZE. tests/nattools/xt5_darwin_tls.fd
+      (four threads, a nested scope) and xt5_darwin_tls_check.sh (skips
+      off Darwin); both macOS targets emit hello and the test with
+      build/r11/fid.exe. Still needed: run xt5_darwin_tls_check.sh on
+      arm64 and x86-64 macOS; optionally an inline TPIDRRO_EL0/gs read
+      in nat_ir's `ng_gen_primitives_mac` instead of calling
+      pthread_getspecific; drop the unused runtime stack mapped per
+      macOS thread in conc.fd `pe_spawn_os`; then [x].
+- [~] XT6. Signals and panics with traces (S-M): stack overflow from the
       guard page, SIGSEGV/SIGBUS to "Invalid memory access", traces with
       function names (`pe_fn_name_at`).
-- [ ] XT7. Code signing that Gatekeeper and `codesign --verify` accept
+      Dec 4 (written, not run): stdlib/linux_runtime/darwin.fd's `pe_mac_on_signal` decides whether a SIGSEGV/SIGBUS is a stack overflow from the Darwin ucontext's sp (within 64 KB of it, or inside the main thread's window below the frame `pe_mac_start` now records in `pe_mac_stack_top`), and tells `pe_on_signal` through the thread block's guard words (on macOS `nat_start_sp` is a heap block and pthread stacks are not the runtime's). The trace starts at the faulting frame: the handler's frame record is pointed at the ucontext's pc and fp (x86-64 rip/rbp/rsp at 144/64/72, arm64 pc/fp/sp at 272/248/264 of the mcontext), so `pe_fn_name_at` names the faulting function. Hello emits for aarch64-macos and x86_64-macos still build; `fid check` passes on tests/nattools/xt6_overflow.fd, xt6_null_write.fd and xt6_panic.fd. Still needed: run tests/nattools/xt6_darwin_fault_check.sh on an arm64 and an x86-64 Mac, and an overflow test on a spawned thread (exact thread guards need runtime-owned pthread stacks with a safe unmap at exit); then [x].
+- [~] XT7. Code signing that Gatekeeper and `codesign --verify` accept
       (M): the ad-hoc signature nat_enc.fd writes, checked on the runner,
       plus hardened-runtime flags as an option.
+      Dec 4 (written, checker run; new writer run once in the
+      interpreter): compiler/nat_obj.fd writes the ad-hoc signature as
+      `codesign -s -` does: CodeDirectory 0x20400 with the executable
+      segment, SHA-256 and 4 KB pages, an empty requirement set in
+      special slot 2 and an empty CMS blob. FID_MAC_HARDENED=1 adds
+      CS_RUNTIME with a 0x20500 directory whose runtime field is the SDK
+      version; FID_MAC_ENTITLEMENTS=<plist> embeds the entitlements as
+      XML (slot 5) and DER (slot 7); FID_MAC_IDENTIFIER sets the
+      identifier. tools/macho-sign-check.py recomputes every page and
+      special-slot hash and checks fields and layout; it passes the old
+      fid's aarch64 and x86_64 hello images and catches four injected
+      corruptions; the new writer's hardened, entitled output (run in
+      the interpreter on a fake arm64 image) passes it with all
+      expectations; the default output has not been run.
+      tests/nattools/xt7_codesign_check.sh runs the checker everywhere
+      and codesign --verify --strict, spctl and the image on a Mac
+      (ad-hoc images are rejected by Gatekeeper by design). Still
+      needed: rebuild fid, run xt7_codesign_check.sh on Windows or Linux
+      and on a macOS arm64 and x86_64 machine (the DER entitlements as
+      codesign -d shows them); the FID_MAC_* switches in the build key
+      (inc.fd); then [x].
 - [~] XT8. Universal binaries tier 1 (S): `--target universal` fat files
       (both slices) run on both runners.
       Dec 1, verified on Windows: the writer and its structural test were
@@ -65,6 +108,7 @@
 - [ ] XT11. Native self-host on macOS (M): `fid emit compiler/main.fd`
       on a Mac builds a `fid` that rebuilds itself byte for byte, as the
       Windows native fixpoint of Nov 24.
+      Related, not merged (Dec 4 2026 review of overlaps): CN14 (cons-roadmap.md), macOS confirmed.
 - [~] XT12. CI blocks on the macOS native suite (S): macos-native.yml
       required on every PR; platforms.md moves macOS native to tier 1.
       Done: macos-native.yml exists and runs on every push/PR -
@@ -149,100 +193,13 @@
 
 ## C. WASM native to tier 1, WASI preview 2, the browser (XT28-XT42)
 
-- [~] XT28. The last 28 suite tests on `fid wasm` (M):
-      scripts/wasm-test.sh to 344 of 344; each failure fixed or given a
-      reason in the test's backends line.
-      Partly Nov 28: `ALL=1` now selects 1,390 tests (the 344 is stale).
-      With a zig-built fid of the Nov 27 tree: 1,287 passed, 7 failed,
-      1 did not build, 95 skipped (lane-skips.txt wasm32-wasi-native, or
-      `fid run` gives no reference). Fixed for it: float `%` (pert_c_fmod),
-      the WASI no-op overridable only by the program's own definition,
-      pert_c_nat_fma and 16-bit volatile loads/stores in wasi.fd, a 64 MB
-      stack in wasm-run.mjs, `//@ backends`/`//@ env` and the Expected-block
-      fallback in wasm-test.sh and tools/wasm_test.fd. Of the 8 left, 3 are
-      the reference, not wasm (wasm prints what `fid ccompile` prints):
-      test_pe88_prune_reach (the interpreter omits "dropped 5", which the
-      test's Expected block has), test_zeroize_vec (the interpreter prints
-      "interp: skipped"), test_std_x509 (`fid run` times out; wasm == C,
-      and both differ from the test's line 38). Real wasm failures:
-      test_deref_minimal (address 0 is valid memory: a null write is not
-      caught), test_bg249_task_stack_grow and test_tasks (320 KB task
-      stacks run out of memory; test_tasks passes on C),
-      test_fix_fnval_c_ptr (a C function as a value gets table index 0),
-      test_std_motion (builds, 171,510 bytes, exits 0 and prints nothing;
-      in the gate run its build failed with an empty log).
-      Nov 28, stopped by request before verification: the wasm agent changed
-      compiler/wasm.fd, stdlib/linux_runtime/wasi.fd, scripts/wasm-run.mjs,
-      scripts/wasm-test.sh, scripts/lane-skips.txt and tests/wasm for the null
-      write at address 0, the C function table index, test_std_motion, the
-      task stack size and the interpreter-reference tests; it was waiting on
-      its full ALL=1 run when stopped. Not run by the parent; the wasm.fd
-      changes are in no built fid.
-      Dec 1, verified: the stopped agent's fixes are committed in HEAD and
-      in the built fid, and 7 of the 8 are resolved — the three reference
-      mismatches (test_pe88_prune_reach, test_zeroize_vec, test_std_x509)
-      pass, test_deref_minimal passes (the null write correctly panics
-      "Invalid memory access"; the last gap was scripts/wasm-test.sh's
-      panic_key normalization not stripping the interpreter's
-      ` at file:line in function` suffix the way cross-test.sh does —
-      aligned with cross-test.sh today), test_fix_fnval_c_ptr and
-      test_std_motion pass, test_bg249_task_stack_grow correctly skips
-      on the lane. The one left is test_tasks (times out: tasks in WASM
-      run without real task stacks/preemption), which is XT29's scope,
-      documented there. The wider ALL=1 lane still has file-I/O, async,
-      f32 and cparser failures — the general WASM lane work, not these
-      8; XT39's size ratchet measures the lane in CI.
 - [ ] XT29. Green tasks that interleave on WASM (L): today tasks run to
       their end when entered (docs/reference/interp-tasks.md); stack
       switching through asyncify-style transformation or the stack-switching
       proposal, so channels between tasks work.
-- [x] XT30. Exceptions and panics with traces on WASM (M): a panic
-      prints the Fides function names, not a wasm trap number.
-      Done Dec 1: the Nov 28 work (compiler/wasm.fd frame records,
-      tests/wasm/trace-check.sh) verified with a fid built from the
-      tree: 9 passed, 0 failed — trace_panic/trace_overflow/trace_task/
-      trace_null under both node and wasmtime, the trace innermost
-      first with repeat counts and the task chain, and no trace with
-      FID_NAT_OFF=wtrace. The panic line names the panicking function
-      ("Panic: boom in inner"), as the machine layer's does without a
-      line table; the expected_err files, written speculatively on
-      Nov 28 and never run, were corrected to it.
-- [x] XT31. Memory growth and the allocator (M): `memory.grow` on
-      demand, the allocator freeing back, a test allocating past 4 GB on
-      wasm64 later.
-      Done Nov 27: stdlib/linux_runtime/wasi.fd keeps a list of free
-      regions (best fit; freed pages reused), refuses more than 4 GB with
-      ENOMEM, and every `-> str` builtin of the Linux runtime gives its
-      string to its owner (base.fd `p_str_give`; 33 return sites in
-      base.fd/sys.fd leaked a string each call on WASM and the machine
-      layer). tests/wasm/memory-check.sh 5/5 with the fid of the Nov 27
-      evening tree, also with FID_NAT_OFF=wpromote,wnoop: 200 MB held in
-      three rounds peaks under 360 MB (was 1,828), 3 million strings and
-      30,000 file reads under 32 MB (was 332), a refused memory.grow
-      prints "out of memory (...)". Peak memory is printed by
-      FID_WASM_MEMSTAT=1 (scripts/wasm-run.mjs). Later, as written:
-      wasm64. Not part of this goal: test_bg249_task_stack_grow (20,000
-      tasks with 320 KB stacks) runs out near 1.8 GB; task stacks on WASI
-      can be smaller.
-- [x] XT32. WASI preview 1 coverage (M): every file, clock, random,
-      args and environment function the stdlib uses, run under wasmtime and
-      Node.
-      Done Nov 28: wasmtime 50.0.3 installed here; tests/wasm/wasi-check.sh
-      10/10 (each of the 5 checks under Node and wasmtime). wasmtime found
-      one bug Node could not: a directory was opened with the write rights,
-      wasmtime refuses that with EISDIR, and every listing (fs_list_dir,
-      fs_walk, fs_glob) came back empty (Node on Windows has no
-      fd_readdir; scripts/wasm-run.mjs lists folders itself). Fixed in
-      stdlib/linux_runtime/wasi.fd pe_wasi_openat: a directory asks for no
-      fd_datasync/fd_write/fd_allocate/fd_filestat_set_size.
-      memory-check.sh 5/5 after the fix.
-      Nov 27: docs/reference/wasi.md lists each preview 1 call the runtime
-      makes and what the stdlib reaches through it;
-      tests/wasm/wasi-check.sh (files, directories, clocks and random,
-      args and environment, file pages) 5/5 under Node with the fid of the
-      Nov 27 evening tree, each run leaving its folder empty. Left:
-      wasmtime is not on this machine, so the wasmtime half has not run
-      (the script runs it when wasmtime is on PATH).
+      Its test: test_tasks (from XT28, Dec 4), which times out on
+      `fid wasm` because a task runs to its end when entered; it passes
+      on C.
 - [ ] XT33. WASI preview 2 / the component model (L): a `--target
       wasm32-wasip2` that emits a component with WIT imports for files,
       sockets and HTTP.
@@ -350,191 +307,27 @@
 - [ ] XT40. Debug info (M): DWARF custom sections (or source maps) that
       Chrome DevTools reads.
 - [~] XT41. A CI lane per runtime (S): wasmtime, Node and a headless
-      Dec 4: scripts/wasm-test.sh WASM_RUNTIME=node|wasmtime|browser (scripts/wasm-browser-run.mjs: headless Chrome/Edge over DevTools, a WASI host without files); .github/workflows/wasm-runtimes.yml runs the suite in three lanes. Locally the wasm subset is 10 of 13 on all three. Left: a CI run, and two bugs it found: every panic in a `fid wasm` program recurses in pert_panic (stack exhausted), and wasmtime refuses exit codes of 126 and up (mask with 0xff).
       browser run the suite.
+      Dec 4: scripts/wasm-test.sh WASM_RUNTIME=node|wasmtime|browser
+      (scripts/wasm-browser-run.mjs: headless Chrome/Edge over DevTools, a
+      WASI host without files); .github/workflows/wasm-runtimes.yml runs
+      the suite in three lanes. The two bugs the lanes found are fixed:
+      every panic recursed (wasm.fd had no nat_panic_hook primitive; now
+      0, so pert_panic reports), and the exit status is its low byte
+      (wasm.fd _start, wasi.fd exit), so wasmtime takes 300 as 44. With
+      build/r10 the wasm subset passes 13 of 13 on node, wasmtime 50 and
+      headless Chrome (10 of 13 before).
+      Dec 4, later (written, not run): wasmtime refuses an exit status of
+      126 to 255 (WASI reserves them), so on WASM_RUNTIME=wasmtime
+      scripts/wasm-test.sh lists a test whose wanted status (its Expected
+      exit, else `fid run`'s) is 126 or more, after the low byte, as SKIP
+      with that reason instead of FAIL. Left: a CI run of the three lanes
+      (needs a push).
 - [ ] XT42. Tier 1 (S): platforms.md moves `fid wasm` to tier 1; the C
       route for wasm32-wasi becomes optional.
 
 ## D. FreeBSD native (XT43-XT52)
 
-- [~] XT43. A FreeBSD runtime file (M): stdlib/linux_runtime/freebsd.fd
-      Dec 1, validated on the real system: the file already existed as a
-      complete syscall translation layer (numbers, errno, signals, stat,
-      dirent, futex as _umtx_op, rlimits, sysinfo as sysctl; threads,
-      sockets and kqueue give -ENOSYS: XT46/XT47).
-      tests/nattools/xt_freebsd_vm_check.sh on a FreeBSD 15.1 amd64
-      kernel under QEMU/WHPX on Windows: 0 of 21 failed — the sample
-      suite tests plus the harness's own argv/environment, files,
-      clocks, pid and randomness programs all match `fid run`
-      byte for byte.
-      with FreeBSD's system call numbers and calling convention (carry flag
-      for errors, not negative returns).
-      Nov 28, stopped by request before verification:
-      stdlib/linux_runtime/freebsd.fd and
-      tests/nattools/xt_freebsd_vm_check.sh exist, with compiler/main.fd and
-      nat_ir.fd changes; the agent was waiting on a FreeBSD VM run. Not run by
-      the parent; the compiler changes are not in any built fid (the tree
-      type-checks: `check compiler/main.fd` no errors).
-- [x] XT44. ELF branding (S): the FreeBSD ABI note / `EI_OSABI` so the
-      kernel runs the static executable.
-      Done Nov 28, on FreeBSD 15.1-RELEASE kernels under QEMU (amd64 with
-      WHPX, arm64 with TCG; the official bootonly images): the
-      `FID_IMAGE_ONLY=1` hello of `x86_64-freebsd` and of `aarch64-freebsd`
-      is taken as a FreeBSD binary (`brandelf`: brand 'FreeBSD' (9);
-      `elfdump -n`: FreeBSD 1400097 NT_FREEBSD_ABI_TAG; `file`: "for
-      FreeBSD 14.0 (1400097)"); execve succeeds and the program runs under
-      the FreeBSD ABI: ktrace shows its first call, Linux mmap, taken as
-      FreeBSD's call of that number (link on amd64, semop on arm64), then
-      SIGSEGV. An OpenBSD-branded image on the same kernel: "Exec format
-      error". Printing waits on the FreeBSD runtime (XT43).
-      Nov 27: compiler/nat_enc.fd brands `x86_64-freebsd` and
-      `aarch64-freebsd` images: EI_OSABI 9, a PT_NOTE inside the first
-      PT_LOAD holding the "FreeBSD" note (type 1, NT_FREEBSD_ABI_TAG, desc
-      1400097), and a .note.tag SHT_NOTE section at it; Linux images stay
-      System V with no note. tests/nattools/xt_elf_notes_check.sh all
-      passed with the fid of the Nov 27 evening tree, and llvm-readelf
-      reads "UNIX - FreeBSD" and the note. Left: no FreeBSD here, so no
-      FreeBSD kernel has run one; there is no FreeBSD runtime yet (XT43),
-      so the image is written only with FID_IMAGE_ONLY=1, over the Linux
-      runtime.
-- [~] XT45. Files, directories, processes, environment, time (M) on the
-      Dec 1: validated with XT43 — the VM check's own programs exercise
-      exactly these (xt_files: create/read/list/remove in the working
-      directory; xt_time: the clocks and sleep; xt_args_env: argv and
-      the environment), 0 of 21 failed on FreeBSD 15.1.
-      FreeBSD runtime.
-- [x] XT46. Threads through `thr_new` and futex-like waits through
-      `_umtx_op` (M).
-      Dec 2 final verification (fid build/fid-xt46.exe with the nat_ir
-      trampoline; freebsd.fd at the same commit, FreeBSD 15.1 VM,
-      x86_64-freebsd, xt_freebsd_vm_check.sh byte-for-byte):
-      test_native_spawn_many, test_lib_atomic, test_par_gen_threads,
-      test_async_threads, test_channel, test_async, real_threads PASS;
-      test_alloc_thread_heaps prints all four documented lines exactly
-      (its harness FAIL line is the interpreter reference stopping at two
-      lines with rc 1). Known harness artifacts, not bugs: xt_time
-      "slept>=100" (the interpreter's sleep is the inaccurate one),
-      test_runtime_connect_retry "closed port: -1" (correct native
-      behavior), test_chan_one_worker (annotated backends: run,ccompile —
-      not a native test). Remaining risk: the exit-race deferral is
-      timing-based in extremis (32-deep ring); heavy repeated stress on
-      many-core machines would harden it further.
-      Dec 2 (fid build/fid-xt46.exe, FreeBSD 15.1 VM, x86_64): implemented,
-      partially verified. thr_new creation + trampoline
-      (nat_fb_thread_tramp, nat_ir.x64 fbsd section), TLS fsbase=block+72
-      (probe: distinct per thread), ctid cleared + umtx wake in
-      pe_fb_thread_main before thr_exit. PASS byte-for-byte: real_threads,
-      test_channel, test_async, test_async_io (kqueue epoll emulation),
-      p5_trivial_threads (4 spawn+join), p1_heap_inthread (2000 alloc/free
-      in ONE thread: per-thread heap attach works). CRASH (unfixed):
-      concurrent allocation on several threads — p2_four_threads (4 makers
-      x 600 blocks, probe in /tmp/fbprobe/) and test_alloc_thread_heaps die
-      rc 132, zero output, kernel logs "has trashed its stack, killing" +
-      "Illegal instruction"; test_async_threads dies in the p_shared_alloc
-      workers phase after correct early output. Ruled out: TLS aliasing,
-      single-thread heap use, create/exit/join mechanics, locks (spinlock
-      + yield, no futex). Open suspects: spawn executor task migration
-      across OS threads, the shared heap-pool handoff under true
-      concurrency, or the ctid-before-thr_exit exit race (the joiner
-      munmaps the live stack; wide open when pe_join spins instead of
-      futex-waiting). Next probe: concurrent allocation on raw channel-API
-      threads vs spawn tasks.
-      Dec 2 afternoon, root cause found and fixed: the exit race. The
-      kernel's "trashed its stack" is sendsig failing to copy out the
-      signal frame onto an already-unmapped user stack: the exiting
-      thread, its join word cleared and the wake sent, was still inside
-      the last userland calls when the joiner unmapped its stack, and
-      faulted there (no runtime panic output is ever seen because the
-      sigframe copyout fails before any handler). thr_exit cannot fix it:
-      the kernel writes 1, not 0 (kern_thr.c suword_lwpid(state, 1)), and
-      the last thread's thr_exit silently returns. Fix in freebsd.fd
-      (runtime only, no compiler build): munmap of exactly
-      PE_THREAD_STACK + PE_GUARD (8,454,144 bytes) is deferred in a
-      locked ring of 32, unmapped for real when the slot is reused 32
-      thread lifecycles later — past any scheduling delay; cost at most
-      32 x 8.5 MB of virtual memory. After the fix, byte-for-byte in the
-      VM: test_async_threads PASS, test_alloc_thread_heaps prints all
-      four documented lines exactly ("cross-thread frees: 2400 kept
-      their numbers" / "reused after cross-thread frees: zeroed" /
-      "16 threads of 32 MB, one after another: memory reused" /
-      "large blocks on 4 threads: 160 zeroed and intact"), real_threads,
-      p2_four_threads, p9_serial_alloc, p10_overlap_exit PASS. The
-      heap-test harness FAIL lines are reference artifacts: `fid run`
-      (the comparison reference) stops after two lines with rc 1 in the
-      interpreter, and xt_time's "slept>=100" is the interpreter's own
-      sleep inaccuracy — the native outputs are the correct ones, see
-      below. NOT BUGS (interpreter-vs-native differences,
-      lane-skip candidates): xt_time "slept>=100 t" is correct native
-      behavior (the interpreter's sleep is the inaccurate one);
-      test_runtime_connect_retry "closed port: -1" is correct (real TCP
-      connects pass: localhost/127.0.0.1/::1 all true — sockets WORK);
-      test_chan_one_worker differs likewise. fid-xt46.exe (built Dec 2
-      ~11:25) is the only binary with the nat_ir.fd trampoline edits;
-      freebsd.fd changes need no rebuild (compile-time merge). nat_ir.fd
-      also holds another session's ~700 uncommitted lines: do not commit
-      it by path.
-- [x] XT47. Sockets and kqueue for async IO (M).
-      Dec 2 final verification (same fid and VM): test_async_io PASS
-      byte-for-byte (epoll_create1/ctl/pwait through kqueue, eventfd2
-      through pipe2 with the write-end table), test_std_mdns PASS (875
-      bytes: UDP sendto/recvfrom with source-address translation),
-      test_dns PASS (UDP DNS), test_runtime_connect_retry: real TCP
-      connects to localhost/127.0.0.1/::1 and listeners correct (the
-      "closed port: -1" harness line is the correct native answer — the
-      interpreter simulates sockets). Translation surface in freebsd.fd:
-      AF_INET6 10<->28, SOCK_CLOEXEC/NONBLOCK flag bits, SOL_SOCKET
-      1->0xffff optname table (incl. SO_ERROR, RCVTIMEO), IPV6_V6ONLY
-      26->27, MSG flags, sockaddr len-byte both ways, SO_NOSIGPIPE set at
-      socket creation. Edge cases not individually exercised: socketpair,
-      getsockname/getpeername output (pass-through implemented), SCTP/
-      raw sockets (no users).
-      Dec 2: implemented in freebsd.fd (no compiler build needed): socket/
-      bind/connect/listen/accept/accept4/sendto/recvfrom/setsockopt/
-      getsockopt/shutdown/socketpair translation (AF_INET6 10<->28,
-      SOCK_CLOEXEC/NONBLOCK flags, SOL_SOCKET 1->0xffff optname table,
-      MSG flags, sockaddr len-byte both ways, SO_NOSIGPIPE at creation),
-      epoll_create1/epoll_ctl/epoll_pwait through kqueue with Linux-layout
-      event reconstruction, eventfd2 through pipe2 with a write-end table
-      (read drains, write/close redirected). Partially verified in the VM:
-      test_async_io passes byte-for-byte, TCP connects and listening work
-      (see XT46 note). Not yet verified: UDP recvfrom source addresses,
-      accept output sockaddrs, socketpair, sockopt edge cases.
-- [x] XT48. Signals, stack overflow and panic traces (S-M).
-      Dec 2 (fid build/fid-xt46.exe, FreeBSD 15.1 VM, x86_64,
-      byte-for-byte where comparable): test_signal_flags PASS
-      (sigaction/sigprocmask translation, delivery through
-      pe_fbsd_on_signal), test_bg362_trace_lines PASS (panic traces with
-      line numbers), test_bg490_assert_eq_args PASS (panic path, rc 1),
-      test_bg249_task_stack_grow PASS. The stack-overflow machinery
-      end-to-end (probe p11_recursion): the guard-page hit delivers
-      SIGSEGV on the per-thread alternate signal stack and the runtime
-      prints "Panic: Stack overflow" with a compressed trace of function
-      names ("- deep", "-| called from deep (252 times)"), exit 1 —
-      proof that sigaltstack translation, SA_ONSTACK delivery and the
-      unwinder all work. Not a bug: test_alloc_oom_panic does not panic
-      on FreeBSD — a 1 TB anonymous mmap succeeds there (overcommit)
-      where Linux refuses it; the OOM path is unreachable for sizes the
-      kernel grants.
-- [ ] XT49. ARM64 FreeBSD (M): the same runtime for `aarch64-freebsd`.
-      Nov 28, stopped by request before verification: the same runtime is
-      meant for aarch64-freebsd; not run. Not run by the parent; the compiler
-      changes are not in any built fid (the tree type-checks: `check
-      compiler/main.fd` no errors).
-- [~] XT50. `--target x86_64-freebsd` on the no-toolchain path (S): no
-      `zig cc` needed.
-      Nov 27: `emit --target x86_64-freebsd` (and `aarch64-freebsd`) goes
-      to the machine layer, not to C; with no zig on PATH it is refused
-      naming XT43 (no FreeBSD runtime yet) and pointing to `ccompile` and
-      FID_IMAGE_ONLY=1, which writes the branded image with no zig
-      (xt_elf_notes_check.sh). Left: a program that runs, which needs the
-      FreeBSD runtime (XT43).
-      Nov 28: the C route ran on FreeBSD 15.1: `ccompile --target
-      x86_64-freebsd` of hello, arithmetic, strings, test_vec_builtins,
-      test_struct_eq, test_vec_f64 and test_bg129_match_patterns, run on
-      the amd64 kernel: rc 0 and stdout byte for byte `fid run`'s; hello
-      through `--target aarch64-freebsd` on the arm64 kernel the same. The
-      machine-layer image execs there (XT44) and faults at its first
-      system call, as expected without XT43.
 - [~] XT51. CI in a FreeBSD VM (M): the suite under a FreeBSD image
       (qemu or a hosted runner).
       Done: .github/workflows/freebsd-vm.yml exists - a matrix job that
@@ -544,7 +337,54 @@
       strings, file, fs, time, env_var_unset) inside the VM under QEMU
       via tests/nattools/xt_freebsd_vm_check.sh. Left: a green CI run;
       the subset growing toward the suite.
-- [ ] XT52. Tier 1 (S): platforms.md, cross-compilation.md updated.
+      Dec 4: the suite. tests/nattools/xt_freebsd_suite.sh runs every test
+      of the suite (adb-test.sh's selection: 1,622 on aarch64) on a FreeBSD
+      kernel: built with `fid emit --target <arch>-freebsd`, 250 images per
+      boot on a FAT drive with tests/bootstrap's fixtures, stdout back in
+      base64, compared with `fid run` by adb-test.sh's rules (lane-skips,
+      `//@ backends:`, Expected blocks, panic keys); the VM driver is
+      tests/nattools/fbvm.py. Checked first on 13 socket tests on aarch64
+      (10 pass; test_runtime_connect_retry is the interpreter reference,
+      test_bg205_socket_poll_fd_range needs p_socket_poll, which no native
+      Linux target has). freebsd-vm.yml runs it on x86_64 after the
+      sample (KVM; aarch64 under TCG would not fit the job), not blocking
+      until a first CI run sets the baseline, results uploaded as an
+      artifact. Left: that CI run, then making the step blocking.
+      Dec 4 (run, aarch64 under TCG on this machine): the whole suite on
+      aarch64-freebsd with build/xt49/fid-xt49.exe
+      (tests/nattools/xt_freebsd_suite.sh, FreeBSD 15.1 bootonly ISO,
+      JOBS=3): 1,546 passed, 29 failed, 25 did not build, 23 skipped, of
+      1,623 (build/freebsd-suite/aarch64/results.txt,
+      build/freebsd-suite-aarch64.log). Of the 25 that did not build, 10
+      call C functions (extern "C"; the machine layer links those for
+      glibc only, not FreeBSD's libc), 5 use builtins no native
+      Linux-family target has (p_socket_poll, p_intern_str,
+      p_string_is_empty/parse_int, p_gt_*), 2 are the
+      comptime-reflection internal error (test_ev27_schema,
+      test_fc36_comptime_reflect_no_ice), 3 ran out of memory in the
+      .fidcache writers (ast_ser.fd:23, ir_ser.fd:2368) with three
+      builds at once, and 5 (test_bg340, bg374, bg465, bg468, fc52) gave
+      compile errors to look at. The failures are mostly tasks and
+      channels (test_task_interleave, test_task_wait_cancel,
+      test_chan_one_worker, test_chan_send_waits_full,
+      test_async_suspend, test_bg194_chan_task_wait ...), dynamic
+      loading (test_dl_find, test_dlsym_typed_call, test_dynlib),
+      processes and sockets (test_process_pipes, test_ws_local,
+      test_runtime_connect_retry, the interpreter reference), and a few
+      others (test_qualified_names, test_fc39_match_value_no_arm,
+      test_zeroize_vec, test_alloc_oom_panic); the outputs read back
+      from the VM were not kept, so each still needs triage, first
+      against the same tests on aarch64-linux to tell FreeBSD faults
+      from machine-layer ones. Still needed: that triage, the x86_64 run
+      in CI (KVM), dynamic linking against FreeBSD's libc for extern
+      "C", then making the freebsd-vm.yml step blocking; then [x].
+- [~] XT52. Tier 1 (S): platforms.md, cross-compilation.md updated.
+      Dec 4: both documents updated — platforms.md moves FreeBSD native
+      from tier 3 to tier 2 (runtime, branding, what the VM check covers on
+      x86_64 and aarch64); cross-compilation.md no
+      longer says there is no FreeBSD runtime (target table, the FreeBSD
+      paragraph, the C-only list). Left for tier 1: a green, blocking
+      freebsd-vm.yml (XT51) and the suite in the VM, not a sample.
 
 ## E. OpenBSD and NetBSD (XT53-XT63)
 
@@ -552,73 +392,59 @@
       calls from libc (pinsyscalls), so the runtime calls libc functions
       through a dynamically linked `libc.so`: an ELF with PT_INTERP,
       DT_NEEDED and the relocations (the CI2 dynamic-link path).
-- [x] XT54. OpenBSD ELF notes (S): the OpenBSD identification note and
-      the `PT_OPENBSD_*` headers the kernel requires (W^X).
-      **Done Dec 1:** xt_elf_notes_check.sh all passed with fid
-      0.8.8-unstable (both architectures, the RWX build, the Linux
-      control, the refusals). The kernel accepts the image — the
-      OpenBSD 8.0 run of Nov 28 execs it and stops only at pinsyscalls,
-      which is XT53's scope, not this goal's. "randomize" is re-scoped
-      out: PT_OPENBSD_RANDOMIZE is an opt-in header naming a
-      `.openbsd.randomdata` section the kernel randomizes; a static
-      no-libc image has no such section, and the kernel does not require
-      the header to exec (the Nov 28 EINVAL was the missing PT_PHDR,
-      fixed that day — nat_enc.fd writes no PT_OPENBSD_RANDOMIZE with a
-      comment saying why). Original notes follow.
-      Nov 27: `x86_64-openbsd` / `aarch64-openbsd` images have the
-      "OpenBSD" note (type 1, desc 0, .note.openbsd.ident) and
-      PT_OPENBSD_NOBTCFI, and PT_OPENBSD_WXNEEDED only when the program
-      needs writable code (xt_elf_notes_check.sh all passed with the fid
-      of the Nov 27 evening tree; llvm-readelf reads the note). Left: no
-      OpenBSD kernel has loaded one, and only FID_IMAGE_ONLY=1 writes it,
-      since OpenBSD takes system calls only from libc (XT53).
-      Nov 28, on OpenBSD 8.0 (GENERIC#82 installed with the autoinstaller,
-      and the RAMDISK_CD miniroot; QEMU, WHPX): every image is REFUSED at
-      exec with EINVAL ("Invalid argument"; ktrace: exec failed). The note
-      works: with the PT_NOTE removed the kernel says ENOEXEC instead, as
-      it does for a FreeBSD image. The cause is the missing PT_PHDR: an
-      ET_DYN without one is refused (exec_elf.c, "need phdr and load
-      sections for PIE"). A copy with PT_PHDR patched in (over GNU_STACK)
-      execs and is killed by pinsyscalls on its first call ("pinsyscalls
-      addr ... code 9 ... error 78", SIGABRT): that part is XT53. Also
-      found: the writable-code build (FID_NAT_OFF=wxsplit: one RWX LOAD
-      with PT_OPENBSD_WXNEEDED), patched the same way, execs on a
-      wxallowed mount and faults at its entry point before any call
-      (SEGV_ACCERR): the kernel maps a W|X segment without X, so a static
-      image with an RWX LOAD can never run there, WXNEEDED or not.
-      Also found: `ccompile --target x86_64-openbsd` linked -lws2_32
-      (main.fd's C link had no OpenBSD branch: the Windows flags) and
-      failed "unable to find dynamic system library 'ws2_32'"; so did
-      `ccompile --target aarch64-android`.
-      Fixed Nov 28: nat_enc.fd nat_elf_img writes PT_PHDR (first, R, over
-      the program headers) in every OpenBSD image; xt_elf_notes_check.sh
-      checks it on both architectures and the RWX build, and that Linux
-      images still have none (all passed with a fid built from the
-      fixed tree). On OpenBSD 8.0 the new image now execs and is stopped
-      by pinsyscalls at its first call (SIGABRT, rc 134): that is XT53.
-      main.fd: an OpenBSD branch for the C link (-lm -lpthread, zig's
-      -lunwind) and the ELF -z options; Android through zig is refused
-      with a message (zig ships no bionic: `emit --target`, or CC = the
-      NDK's clang). codegen_c.fd: no `<alloca.h>` on OpenBSD (alloca is in
-      stdlib.h there). With these the C route works on OpenBSD 8.0: with a
-      fid built from the fixed tree, plain `fid ccompile --target
-      x86_64-openbsd` of hello, arithmetic, strings, test_vec_builtins,
-      test_struct_eq, test_vec_f64 and test_bg129_match_patterns, run on
-      GENERIC#82: 7 of 7 rc 0, stderr empty, stdout byte for byte `fid
-      run`'s (ld.so binds libc.so.104.0 and libpthread.so.28.1). Left: the
-      static image needs libc's pinned system calls (XT53).
 - [ ] XT55. An OpenBSD runtime file over libc (M): files, processes,
       time, environment.
 - [ ] XT56. Threads and waits on OpenBSD (M): `__tfork` / pthread from
       libc, `futex`.
-- [ ] XT57. `pledge` and `unveil` from capabilities (M): the program's
-      effects (EV17) become a `pledge` promise string at start; a test that
-      a forbidden call is killed.
+- [>] XT57. `pledge` and `unveil` from capabilities (M): the program's → merged into EV17 (evolution-roadmap.md), Dec 4 2026; its text is kept there.
 - [ ] XT58. Sockets and kqueue on OpenBSD (M).
-- [ ] XT59. A NetBSD runtime file (M): NetBSD system calls (direct calls
+- [~] XT59. A NetBSD runtime file (M): NetBSD system calls (direct calls
       are allowed), its ELF note.
-- [ ] XT60. Threads on NetBSD (M): `_lwp_create`, `_lwp_park`.
-- [ ] XT61. Sockets and kqueue on NetBSD (S-M).
+      Dec 4 (written, not built: nothing selects it yet):
+      stdlib/linux_runtime/netbsd.fd is the Linux runtime's NetBSD
+      layer, built like freebsd.fd: `pe_nbsd_syscall` turns the
+      runtime's Linux system calls into NetBSD ones through a new
+      seven-argument primitive `nat_nbsd_sc` (mmap's padding word; amd64
+      `syscall` with the 7th argument at [rsp+8], aarch64 `svc #0` with
+      the number in x17, carry flag on error), with the call numbers for
+      amd64 and aarch64 in one table (doubtful ones marked `(?)`), errno
+      mapping, open/fcntl/at/mmap flags, stat and getdents layouts,
+      clocks, signals (`__sigaction_sigtramp` with a version-2
+      trampoline the image must supply as `nat_sig_restorer`; siginfo
+      and ucontext translated), fork, wait4, sysinfo/getrandom/affinity
+      through sysctl. docs/notes/netbsd-port.md gives the nat_ir
+      primitives to add (with FreeBSD's functions as the model), the
+      `.note.netbsd.ident` (name NetBSD, type 1, desc 1000000000) and
+      `.note.netbsd.pax` notes byte for byte, and the main.fd,
+      compiler.fd and nat_obj.fd changes. `fid check` of the file merged
+      with the base runtime gives only the errors freebsd.fd also gives
+      (base runtime, unsafe). Still needed: the
+      x86_64-netbsd/aarch64-netbsd targets in main.fd, nat_ir.fd,
+      nat_obj.fd and compiler.fd; checking every `(?)` number against
+      NetBSD 10's syscalls.master and headers; a run in a NetBSD VM
+      (hello, files, spawn, a crash report, sockets) on both
+      architectures; then [x].
+- [~] XT60. Threads on NetBSD (M): `_lwp_create`, `_lwp_park`.
+      Dec 4 (written with XT59, not built): netbsd.fd's threads:
+      `pe_nb_clone` takes a `getcontext` and calls `_lwp_create` with
+      pc, sp, the argument and the thread pointer replaced;
+      `pe_nb_thread_main` clears the join word, wakes waiters and calls
+      `_lwp_exit`; futexes are a spinlock-protected table of parked LWPs
+      over `___lwp_park60`/`_lwp_unpark` (a wake before the park is
+      remembered); a thread's stack is unmapped only after `_lwp_wait`
+      (in place of FreeBSD's thr_exit state word). NetBSD's own
+      `__futex` is not used (its number unconfirmed). Still needed: the
+      compiler side of XT59, `_lwp_setprivate` for the thread pointer in
+      nat_ir, and test_native_spawn_many and the task tests in a NetBSD
+      VM; then [x].
+- [~] XT61. Sockets and kqueue on NetBSD (S-M).
+      Dec 4 (written with XT59, not built): netbsd.fd's sockets as on
+      FreeBSD (AF_INET6 24, MSG_NOSIGNAL 0x400, accept4 through
+      `paccept`) and epoll/eventfd over kqueue (40-byte kevent, read and
+      write filters) and a pipe; kevent's number (435) is marked
+      doubtful, since NetBSD 10 may have a newer kevent call. Still
+      needed: the compiler side of XT59, the numbers checked, and the
+      socket tests in a NetBSD VM; then [x].
 - [ ] XT62. ARM64 for both (M): `aarch64-openbsd`, `aarch64-netbsd`.
 - [ ] XT63. CI VMs for both, then tier 2 (M): the suite in qemu images;
       tier 2 in platforms.md (tier 1 needs blocking CI).
@@ -673,25 +499,25 @@
       The audit IS the XT66 worklist; the goal's scope: files, time,
       threads through bionic's pthread, sockets, `__android_log_write`
       for output.
+      Dec 4, the harness half of the worklist (written, not yet run on the
+      emulator): tests/android/adb-test.sh pushes all of tests/bootstrap
+      (one tar, unpacked by toybox tar under /data/local/tmp/fidtest/tests)
+      instead of only at_import/, for the fixture tests (test_fs,
+      test_file_read_at, test_binary_io, the BG426-469 file tests, the
+      cparser include tests, test_lib_fs_*, test_io_streams, ...); the
+      lane-skips added for Android since Dec 1 cover the dlopen and C
+      linkage tests, and four more are added now (test_tls13_local,
+      test_stdlib_postgres_tls, test_verify_abi_c_mixed,
+      test_verify_abi_c_tls: C linkage, XT65). Not skipped:
+      test_std_aarch64_sys, test_std_regmap and test_std_riscv_csr, whose
+      Dec 1 BUILD errors (no p_volatile_load16/store16) predate the 16-bit
+      volatile builtins added the same afternoon (8b90c603, linux_runtime
+      sys.fd pert_volatile_load16/store16): the next run should build them.
+      Next: an ALL=1 emulator run to see
+      what is left of (a), then (c): the OOM tests, test_config,
+      test_lib_log, test_stdlib_trace, test_trace_spans.
 - [ ] XT67. TLS on Android (M): bionic's TLS layout (the `TPIDR_EL0`
       slots bionic reserves).
-- [~] XT68. Command-line executables (S): run with `adb shell` on an
-      emulator; the suite through adb.
-      Dec 1: tests/android/adb-test.sh exists — builds with
-      `fid emit --target x86_64-android` (or TARGET=aarch64-android),
-      pushes the binaries and a generated device-side runner in one
-      batch, runs them on the emulator with output redirected per test
-      (adb shell merges the streams otherwise), pulls the results in one
-      round trip and compares with `fid run` exactly as
-      scripts/wasm-test.sh does (panic-key normalization, Expected
-      output blocks, lane-skips, `//@ backends:` naming `android`).
-      Verified on the fid_test emulator (API 35 x86_64, booted under
-      WHPX): the 7-test starter set 7/7, plus panic tests
-      (test_panic_overflow_fail, test_panic_div_zero_fail) and
-      vec/hashmap/closure/match samples — 6/6, panic output compared
-      correctly through the device path. Git Bash note: adb needs
-      MSYS_NO_PATHCONV=1 or /data/... is mangled. Left: the ALL=1 suite
-      through adb (a long run; the harness supports it).
 - [ ] XT69. Shared libraries (M): `fid build --shared` writes a `.so`
       with exported C functions (needed for apps).
       Dec 1, scoped: the ELF writer already has the import side of
@@ -714,19 +540,28 @@
 - [ ] XT71. NativeActivity apps (L): `android_main` through
       stdlib/android_ndk.fd, input and a surface, no Java written by the
       user.
-- [ ] XT72. APK packaging without the SDK build tools (L): `fid apk`
+- [~] XT72. APK packaging without the SDK build tools (L): `fid apk`
       writes the manifest (binary XML), the zip, aligns it and signs it
       with APK Signature Scheme v2.
-- [~] XT73. x86-64 Android for the emulator (M): `x86_64-android`.
-      Dec 1: the target already builds (XT64's emulator run was
-      x86_64-android: 126 of 134 runnable tests matching `fid run`,
-      aarch64 qemu output identical) and is now the default target of
-      tests/android/adb-test.sh, so every adb run exercises it: 7/7
-      starter tests and the panic/vec/hashmap/closure/match sample pass
-      on the API 35 x86_64 emulator, byte-for-byte against `fid run`.
-      xt_elf_notes_check.sh covers its ELF structure. Left: the wider
-      suite through adb (with XT68) and the platforms.md tier note
-      (XT76).
+      Dec 4 (written, partly run): tools/apk.fd builds a NativeActivity
+      APK with no SDK build tool: a binary XML AndroidManifest.xml,
+      lib/<abi>/lib<name>.so stored and 16 KiB aligned, assets, and APK
+      Signature Scheme v2+v3 signing with an RSA-2048+ or P-256 PKCS#8
+      key and a self-signed certificate or --cert; no resources.arsc,
+      since the manifest refers to no resource. On a fake arm64 .so with
+      a P-256 key, `fid run tools/apk.fd` produced an APK that
+      `apksigner verify` (build-tools 35) accepts with v2 and v3 true,
+      that `zipalign -c -P 16 4` accepts, and that
+      tests/tooling/apk_check.py checks in full; aapt2 dump badging read
+      the unsigned build's package, SDK levels, NativeActivity and
+      native-code arm64-v8a. Signing in the interpreter took about 37
+      minutes; the RSA, unsigned and refusal cases of
+      tests/tooling/apk-check.sh have not been run. Still needed: the
+      `fid apk` route in compiler/main.fd (owned by another session) and
+      tools/apk.fd in the installer, a full run of apk-check.sh, a
+      compiled apk tool for practical signing speed, and installing and
+      launching an APK on a device or emulator once XT69 builds a real
+      .so; then [x].
 - [ ] XT74. Debugging on Android (M): DWARF that `lldb` through
       `adb` reads.
 - [~] XT75. CI with the Android emulator (M): an emulator in CI runs the
@@ -738,7 +573,6 @@
       runs the suite through it; per-test results uploaded as an
       artifact. Not yet run: needs the push (first run will validate
       sdkmanager/avdmanager details).
-- [ ] XT76. Tier 2 (S): platforms.md (PL6) updated.
 
 ## G. iOS (XT77-XT88)
 
@@ -757,67 +591,96 @@
       "platform ios"; universal_check ok with the same fid). Left: no Mac
       or iPhone here, so nothing has run; signing and dyld for iOS are
       XT78.
-- [x] XT78. Mach-O for iOS (M): `LC_BUILD_VERSION` with platform iOS,
-      minimum version, no `LC_MAIN` restrictions; dyld binds to libSystem.
-      Dec 3 (build/uefi/fid.exe): what XT77's writer produces is the whole
-      of it — `--target aarch64-ios` writes MH_EXECUTE | PIE for arm64 with
-      LC_BUILD_VERSION platform 2 (minos 15.0, sdk 17.0; aarch64-ios17.2:
-      17.2), LC_LOAD_DYLINKER /usr/lib/dyld, LC_LOAD_DYLIB
-      /usr/lib/libSystem.B.dylib as ordinal 1, LC_MAIN in __text, classic
-      LC_DYLD_INFO_ONLY opcodes (hello: 1,405 rebases, 65 binds, every one
-      to libSystem: _write, _read, _exit, _mmap, ...), the ad-hoc signature.
-      tests/nattools/xt78_ios_macho_check.sh reads it four ways, all ok:
-      scripts/macho-check.py --platform=2, tools/macho_check.fd
-      --platform=2 (the option is new), tests/nattools/xt78_macho_dump.py
-      (an independent reader that replays the bind/rebase opcodes) and
-      llvm-objdump --macho --private-headers / --bind ("platform ios",
-      65 binds from libSystem). Not proven: running it (no iPhone or
-      simulator here); a real signature is XT81, raw-system-call freedom
-      XT79 (the darwin runtime already calls libSystem only).
 - [ ] XT79. An iOS runtime (M): darwin.fd over libSystem calls only
       (iOS forbids raw system calls in App Store apps), the sandbox's paths.
-- [ ] XT80. Running on the simulator (M): `xcrun simctl spawn` runs a
+- [~] XT80. Running on the simulator (M): `xcrun simctl spawn` runs a
       command-line test binary; the suite on the simulator in CI.
+      Dec 4 (written, not run): scripts/ios-sim-test.sh builds each test
+      with `fid emit --target aarch64-ios-simulator` (x86_64 on an Intel
+      Mac), picks or creates an iPhone simulator, boots it, runs each
+      binary with `xcrun simctl spawn` and compares with `fid run` or the
+      test's Expected output (results.txt: PASS/FAIL/BUILD/SKIP; `*-ios*`
+      lane skips honored; SUITE=1 for the whole suite). Still needed: a
+      run on a Mac (none here), then [x] with the pass count.
 - [ ] XT81. Code signing for devices (L): a real signature (not ad-hoc)
       with a certificate and an entitlements blob, written by `fid`
       (CodeDirectory with SHA-256, the CMS signature); checked with
       `codesign --verify`.
-- [ ] XT82. App bundles (M): `fid app` writes `.app` with Info.plist,
+- [~] XT82. App bundles (M): `fid app` writes `.app` with Info.plist,
       the executable and resources; `.ipa` packaging for distribution.
+      Dec 4 (written; checked on Windows, not on a Mac):
+      tools/app_bundle.fd builds `<Name>.app` from a `fid emit` macOS or
+      iOS executable: macOS gets Contents/{Info.plist, PkgInfo,
+      MacOS/<exe>, Resources/}, iOS a flat bundle with MinimumOSVersion,
+      UIRequiredDeviceCapabilities, CFBundleSupportedPlatforms (iPhoneOS
+      or iPhoneSimulator), UIDeviceFamily, UILaunchScreen, PNG icons and
+      an optional embedded.mobileprovision. The platform and minimum OS
+      come from the Mach-O header's LC_BUILD_VERSION (a `--target` that
+      disagrees, or an x86-64 executable for an iOS device, is refused);
+      Info.plist is an escaped XML plist (`--plist KEY=VALUE` extras).
+      `--ipa` (Payload/<Name>.app) and `--zip` write archives with their
+      own zip writer (deflate and CRC from compress.fd) whose entries
+      are marked made on Unix with modes 0755 for the executable and
+      directories and 0644 for files, so a bundle made on Windows keeps
+      its x bit. tests/tooling/app-bundle-check.sh passes on Windows
+      with build/r11/fid.exe (57 ok: layout, plistlib, zipfile modes and
+      CRCs, six refusals); the bundle is unsigned and the tool prints
+      what codesign, notarization or the provisioning profile need.
+      Still needed: `fid app` in main.fd (a cmd_app running the tool)
+      and the tool in the installer; the check on a Mac (plutil -lint,
+      simctl install); signing through XT7/XT81; Assets.car and the DT*
+      keys App Store submission checks; then [x].
 - [ ] XT83. Calling UIKit (L): stdlib/objc.fd's message sending for an
       app delegate and a window, with a minimal example app.
-- [ ] XT84. Static libraries and frameworks for Xcode projects (M): a
+- [~] XT84. Static libraries and frameworks for Xcode projects (M): a
       `.a` or `.xcframework` exporting C functions, so Swift apps call
       Fides.
+      Dec 4 (written; checked here, not on a Mac): tools/xcframework.fd
+      writes Apple static libraries (`lib`: a BSD ar archive whose first
+      member is a sorted `__.SYMDEF SORTED` table read from each
+      Mach-O's LC_SYMTAB, deterministic headers, a fat file for
+      arm64+x86_64), C headers of a .fd file's `@export` and `extern
+      "C"` functions or of a signature spec (`header`, `--fides-api` for
+      the fides_init/fides_call entry points), and .xcframework
+      directories (`framework`: xcodebuild's Info.plist with
+      AvailableLibraries for ios-arm64, ios-arm64-simulator and
+      macos-arm64_x86_64, Headers/<Module>/module.modulemap so Swift can
+      `import` it, each archive's architectures and LC_BUILD_VERSION
+      platform checked against its identifier).
+      tests/tooling/xcframework-check.sh passes here with 0 failures
+      against an independent Python reader and generator
+      (tests/tooling/xcframework_check.py); an archive of a real `fid
+      emit --obj --target aarch64-ios` object also passes, but that
+      object's only global is `_fid_main`: native objects export no
+      `@export` function yet (nat_obj.fd's g_nat_obj_exports is filled
+      by no code in nat_ir.fd) and have no init entry, so two fid
+      objects in one archive collide. Working path today: `fid ccompile
+      --lib` then `clang -c -target arm64-apple-ios` per slice, then
+      this tool. Still needed: C-convention export wrappers and an init
+      entry in nat_ir.fd's object path, a `--staticlib` option, and the
+      check on macOS (nm, lipo, xcodebuild, a Swift link); then [x].
 - [ ] XT85. Threads, TLS and GCD (M): pthread from libSystem;
       `dispatch_async` bindings.
 - [ ] XT86. Debug info for lldb on iOS (M).
-- [ ] XT87. CI on a macOS runner with the simulator (S).
-- [ ] XT88. Tier 2 (S): platforms.md (PL6) updated; App Store rules
+- [~] XT87. CI on a macOS runner with the simulator (S).
+      Dec 4 (written, not run): .github/workflows/ios-simulator.yml
+      (macos-15; on pushes that touch the iOS files and by hand, input
+      `suite`) builds fid in one stage, runs xt_ios_target_check.sh, then
+      scripts/ios-sim-test.sh, and puts results.txt in the job summary
+      and an artifact. Still needed: its first run, then [x].
+- [~] XT88. Tier 2 (S): platforms.md (PL6) updated; App Store rules
       documented (no JIT, no raw system calls).
+      Dec 4: the App Store rules are documented
+      (cross-compilation.md § App Store rules, and the iOS row of
+      platforms.md): no JIT and no raw system calls are met by
+      construction (ahead-of-time code, every system call through
+      libSystem); the private `__ulock_*` futex and fork/execve (XT79),
+      signing (XT81) and bundles (XT82) are not. Left: tier 2 needs a
+      checked build at release time, which needs the simulator run (XT80,
+      XT87); iOS stays tier 3 until then.
 
 ## H. UEFI and freestanding for ARM64 and RISC-V (XT89-XT100)
 
-- [x] XT89. UEFI images for ARM64 (M): PE32+ with machine 0xAA64,
-      subsystem EFI_APPLICATION, from the machine layer (x86-64 UEFI goes
-      through pe_ir's `pe_ir_generate_uefi`).
-      Dec 3: `fid emit <f> --target aarch64-uefi` (or `--uefi --target
-      aarch64|arm64`; main.fd target_uefi) builds with the whole stdlib
-      through nat_ir (ng_gen_primitives_uefi) into nat_enc.fd nat_pe_efi.
-      Booted under QEMU 11.1 + edk2-aarch64-code.fd (stable202408) as
-      EFI/BOOT/BOOTAA64.EFI: all ten expected lines, then QEMU powers off
-      (tests/uefi/run_arm_rv.sh). docs/reference/uefi.md.
-- [x] XT90. UEFI images for RISC-V 64 (M): machine 0x5064.
-      Dec 3: `--target riscv64-uefi`, the same path; booted under
-      qemu-system-riscv64 -M virt + edk2-riscv-code.fd as BOOTRISCV64.EFI
-      (loaded at 0x8E277000, relocated from 0x400000): all ten lines, then
-      power-off. The entry turns sstatus.FS on (floats work).
-- [x] XT91. A UEFI runtime for both (M): console output, memory through
-      boot services, `ExitBootServices`; the same API as x86-64 UEFI.
-      Dec 3: stdlib/linux_runtime/uefi.fd (merged for these targets only,
-      compiler.fd g_native_rt_uefi): the Linux runtime's system calls on
-      boot services — write on ConOut (UTF-8 to UCS-2, 
- as 
 ), mmap /
       munmap on AllocatePages / FreePages (zeroed with SetMem), exit back
       to the firmware with main's result as EFI_STATUS through the saved
@@ -829,155 +692,6 @@
       struct, f64, ExitBootServices then printing and ResetSystem; and the
       return path: started from the UEFI shell, the shell prints
       `%lasterror%` = 0x3, main's result.
-- [x] XT92. UEFI tests under qemu (S-M): tests/uefi/run.sh with
-      `qemu-system-aarch64` + AAVMF and `qemu-system-riscv64` + EDK2.
-      Dec 3: tests/uefi/run_arm_rv.sh (FID, QEMU_DIR, FW_DIR, ARCHS):
-      a hand-written harness image per architecture first
-      (tests/uefi/efi_harness.py), then build, check_efi_nat.py, the boot
-      as the removable-media file and the shell's return path: all ok on
-      aarch64 and riscv64 (QEMU for Windows, firmware from its share/).
-      x86-64 `--uefi` (tests/uefi/run.sh) unchanged: the image is
-      byte-identical to release/fid.exe's and boots under
-      edk2-x86_64-code.fd.
-- [x] XT93. Freestanding ARM64 (`--bare --target aarch64-none`) (M):
-      Dec 1, implemented and in verification: the machine layer
-      takes `<arch>-none` (compiler/main.fd target_none) with no OS layer;
-      nat_ir.fd ng_gen_primitives_bare writes _start (its own stack at
-      0x47FFF000, argc 0), implements nat_syscall (write fd 1/2 polls the
-      PL011 at 0x09000000, exit/exit_group the semihosting
-      SYS_EXIT_EXTENDED hlt #0xf000, mmap a bump heap at 0x44000000,
-      the rest -ENOSYS) and the image links as ET_EXEC at 0x40080000
-      (nat_enc.fd g_nat_bare_base through nat_elf_image_base). Bugs the
-      first boots caught: a64_li cannot target sp (31 reads as xzr in
-      mov/movz: x9 then add sp, x9, 0), ADP_Stopped_ApplicationExit is
-      0x20026 = 131110, pe_rt_exit takes the code in x0/a0 and never
-      returns, rv rounding past the 12-bit immediate.
-      Dec 1 evening, verified under qemu (build/fid-bare4.exe):
-      AARCH64 BOOTS AND THE RUNTIME WORKS — test_bare_print's output is
-      byte-perfect ("hello from bare metal" through "done": fib
-      recursion, structs, the bump allocator, print all work), and the
-      panic path prints "Panic: Integer overflow on addition at
-      file:line in main" with the trace and exits 1. OPEN ITEMS:
-      (1) the semihosting exit code is wrong — qemu exits 16 for
-      return-0/3/5 alike and 1 for the print test though the hlt setup
-      is byte-identical to the harness's (which exits 3); next debug
-      step: write the parameter block to the fixed scratch page
-      (0x43FFF000) instead of the stack — RESOLVED differently: the
-      semihosting exit was never the problem (the panic path's exit 1
-      worked through it all along); pe_rt_exit is an internal Fides
-      function with the hidden env parameter in x0, so the original
-      Linux shuffle (result to the SECOND argument) was correct and
-      the "fix" that passed it in x0 broke the codes. Restored: qemu
-      now exits 0/3/5 for main returning 0/3/5, byte-perfect output
-      and correct panic trace (fid-bare5, Dec 1 evening).
-      (2) @panic_handler — RESOLVED by wiring: nat_panic_hook() is a
-      new machine primitive (0 on hosted targets, x86 included — x86
-      bare is pe_ir's), the handler's address (a64_addr/rv_addr of its
-      function label) on a bare target whose program has one; main.fd
-      scans the annotations on `<arch>-none` into
-      g_nat_bare_panic_handler; pert_panic calls the hook through
-      nat_call_fn with the message in place of the hosted report, then
-      exits 1 (stdlib/linux_runtime/base.fd).
-      (3) RISC-V — RESOLVED, two bugs. (a) qemu's riscv kernel boot
-      jumps to the first PT_LOAD's start, NOT e_entry: the stock ELF
-      layout maps the header page first (base - 0x1000, inside
-      OpenSBI's PMP-protected firmware memory), so execution faulted
-      in the ELF headers. nat_elf_img now writes a bare image's first
-      PT_LOAD from file offset 0x1000 at the base itself (headers
-      unmapped, alignment 0x1000) when g_nat_bare_base != 0 — _start
-      is the image's first byte either way. (b) the real fault after
-      that (single-stepped through qemu's gdb stub, /tmp/rvsteps.txt):
-      the bump mmap clobbered s0 — RV_T0+3/+4 in the scratch-register
-      arithmetic are x8/x9 = s0/s1 CALLEE-SAVED, because the RISC-V
-      temporaries are not contiguous (t0-t2 x5-x7, t3-t6 x28-x31);
-      the caller's frame then restored sp from the ruined s0
-      (tval 0xffffffffffffeff8). Fixed: t3/t4 (x28/x29) for the mmap
-      arithmetic, t3/t4/t5 for the UART write loop. Debugging notes:
-      the gdb-stub stepping harness is /tmp/rvgdb3.py (qemu -S -gdb
-      tcp:port, hw breakpoint at 0x80200000, legacy s/g packets —
-      vCont does not advance); the FDT lands at 0x87e00000 (a1 on
-      entry) so it does NOT overlap the 0x87FFF000 stack; rvc
-      compression is NOT implicated (FID_NAT_OFF=rvc build fails the
-      same before the fix). Debug artifacts in build/baretest/.
-      a flat or ELF image with a start routine, no OS, a linker-script-free
-      memory layout option.
-      Dec 1 blueprint (from the in-tree templates): thumbv7m-none IS the
-      model — a bare machine-layer target merging stdlib/linux_runtime,
-      whose board layer implements output/exit without an OS
-      (compiler/nat_thumb.fd, g_nat_thumb_bare; tests/nattools/thumb_check.sh
-      boots it under qemu-system-arm). For aarch64: nat_ir already emits
-      AArch64 for the OS targets and `--no-pie` writes fixed-address
-      ET_EXEC, so the work is (1) target parsing accepts `aarch64-none`
-      and routes it past the OS checks, (2) a bare layer of the runtime
-      implementing output through the PL011 at 0x09000000 (qemu virt;
-      the driver math is stdlib/uart.fd since XT97) and exit through
-      semihosting (hlt #0xf000, SYS_EXIT 0x18/0x20), allocation as a bump
-      over static RAM, (3) the ELF entry at 0x40080000 where qemu's
-      -kernel jumps, a start routine setting the stack and calling main,
-      main's return value becoming the semihosting exit code. The exact
-      boot contract is tests/nattools/xt_bare_arm_rv_check.sh (it already
-      boots hand-written reference images; today `fid emit --bare` always
-      writes the x86 Multiboot kernel through pe_ir_generate_flat —
-      main.fd line ~8938 — which is what step 2 of the harness reports
-      as a skip). MMU/vector setup is NOT needed for qemu virt (XT95/XT96
-      helpers exist for kernels that want them).
-      Dec 2 end-to-end harness run (fid build/fid-xt46.exe, both qemu
-      harness-reference images boot and exit 3 correctly): NOT done.
-      test_bare_print does not compile on aarch64/riscv64 — the test is
-      x86-only by design (its `twice` uses asm! with rax/rcx), the
-      harness needs its own arch-neutral print test or a lane skip.
-      test_bare_panic_handler: on aarch64 print works ("wrapped",
-      "before") but the @panic_handler never engages — the panic goes
-      out as the hosted "Panic: ... stack trace:" report instead of the
-      handler's line; on riscv64 even the print lines before the panic
-      are missing (the panic report itself does print). NOTE: the scan
-      wiring in compiler/main.fd carries a "[bare-debug] handler scan"
-      print — in-flight work of the concurrent session of Dec 2; do not
-      debug this in parallel with them, re-run the harness when their
-      main.fd work lands.
-      Dec 3: DONE, verified under QEMU (qemu-system-aarch64 11.1 for
-      Windows, `XT_BARE_STRICT=1 bash tests/nattools/xt_bare_arm_rv_check.sh`
-      with a compiler built from the Dec 3 tree, build/xtv/fid.exe: no
-      failure, 0 skipped). test_bare_print (now with an asm! per
-      architecture under @cfg(arch)), test_bare_panic_handler and
-      test_bare_vectors byte-exact with the right exit statuses. The
-      @panic_handler never ran for three reasons: `.len()` on a global str
-      returned a wrong value (worked around in nat_panic_hook; the compiler
-      bug is BG506), the prune dropped the never-called handler (main.fd now
-      marks it is_kernel on <arch>-none), and riscv64's earlier lines were
-      pushed out of the harness's window by the hosted report. The
-      [bare-debug] prints are gone.
-
-- [x] XT94. Freestanding RISC-V 64 (M): `riscv64-none` with an SBI
-      console.
-      Dec 1 blueprint: the same shape as XT93 (its note) with RISC-V
-      differences only: ELF machine 243, entry at 0x80200000 in S-mode
-      after OpenSBI (-bios default), console output either through the
-      16550 UART at 0x10000000 (the divisor math is stdlib/uart.fd's) or
-      the SBI console call (ecall, a7=1), exit through the SiFive test
-      device at 0x100000 (write code<<16|0x3333, or 0x5555 for 0). Boot
-      contract in tests/nattools/xt_bare_arm_rv_check.sh, which strips
-      OpenSBI's banner by comparing only the output's last lines.
-      Dec 3: DONE, verified under qemu-system-riscv64 with OpenSBI by the
-      same harness run as XT93: test_bare_print, test_bare_panic_handler and
-      test_bare_vectors byte-exact on riscv64 too. RVC compression is off
-      on bare targets (it moved labels after layout; stvec needs 4-byte
-      alignment).
-
-- [x] XT95. Exception vectors (M): ARM64 vector table and RISC-V trap
-      handler through `@interrupt`, as x86's IDT setup.
-      Dec 3: DONE for synchronous exceptions, verified under QEMU on both
-      (test_bare_vectors in xt_bare_arm_rv_check.sh; x86's int3 path passes
-      in scripts/bare-qemu-test.sh). _start sets VBAR_EL1 (aarch64: a
-      2 KB-aligned 16-entry table saving x0-x30, ELR, SPSR, q0-q31,
-      dispatching on ESR_EL1's class) and stvec (riscv64, direct mode:
-      x1-x31, sepc, sstatus, f0-f31, dispatching on scause); `@interrupt(N)`
-      functions are the handlers (N = the exception class / scause); a
-      handler that returns resumes after the trapping instruction (svc:
-      already the next one; RVC: +2); anything unhandled prints "panic: CPU
-      exception <cause>, pc 0x<pc>" and exits 1. Not supported: IRQ/FIQ/
-      SError handling (reported as unhandled), saving FPSR/FPCR and fcsr,
-      nested exceptions.
 
 - [~] XT96. MMU setup helpers (M): page tables for ARM64 and Sv39/Sv48
       for RISC-V, as the x86 paging tests (test_bare_paging).
@@ -1003,9 +717,26 @@
       test_os_stdlib.fd checks both models (9 new ck() lines, all ok).
       Left: a driver that pokes the registers through Volatile in a
       booted image — that is XT93/XT94's runtime, not this item.
+      Dec 4 (written, not built or booted): tests/bootstrap/test_bare_uart.fd
+      is that driver. On a bare aarch64 image it programs the PL011 at
+      0x09000000 itself (pl011_init_seq through Volatile store32, FR.BUSY
+      and FR.TXFF polled) and writes its middle line byte by byte into DR;
+      on riscv64 the same with the 16550 at 0x10000000 (uart_init_seq,
+      store8, LSR.THRE/TEMT polled); hosted builds print the line.
+      tests/nattools/xt_bare_arm_rv_check.sh boots it on both. Done when
+      that script shows its three lines on both boards.
 - [ ] XT98. Raspberry Pi 4/5 (ARM64) bare-metal example (M): boots on
       real hardware and under qemu's raspi machine.
-- [ ] XT99. A RISC-V board example (M): VisionFive 2 or qemu virt.
+- [~] XT99. A RISC-V board example (M): VisionFive 2 or qemu virt.
+      Dec 4 (written, not built or booted): examples/riscv_virt_hello.fd
+      for qemu virt (`fid emit --bare --target riscv64-none`, then
+      `qemu-system-riscv64 -M virt -bios default -nographic -kernel`):
+      prints through the runtime's console, programs and writes the 16550
+      itself through Volatile, uses the heap, a Vec of structs and
+      recursion, and ends QEMU with main's status through the SiFive test
+      device; examples/README.md describes it. Its `//@ arch: riscv64`
+      line makes xt_bare_arm_rv_check.sh (which now reads that line) boot
+      it on riscv64 only. Done when that check shows its five lines.
 - [~] XT100. CI for both (S): bare-metal.yml boots the ARM64 and
       RISC-V tests under qemu, as it does for x86.
       Nov 28, stopped by request before verification:
@@ -1031,3 +762,300 @@ Rough total: A ~3-4 weeks, B ~5-6 weeks, C ~6-8 weeks, D ~2-3 weeks,
 E ~4-5 weeks, F ~6-8 weeks, G ~6-8 weeks, H ~4 weeks, about 9-12 months
 of serial work. All of it is after the 1.0 language freeze; XT12 (macOS
 tier 1) is the one worth having before 1.0.
+
+## Moved here on Dec 4 2026 from competitive-roadmap.md
+
+> These goals kept their IDs and their whole text; competitive-roadmap.md keeps a `[>]` line for each.
+
+### Track PL — Platforms (competitive)
+
+- [~] PL2. Tier 1: Windows x64, Linux x64, macOS ARM64, Linux ARM64 (release F4–F8)
+      Nov 22 audit: the three Nov 22 blocker fixes are in the tree
+      (cross-test HOST_ARCH; native_debugger PTRACE_GETREGSET;
+      pe_win_stat st_dev/st_ino). Precise gap: a green tier1.yml run has
+      never happened (33 runs: 30 cancelled, 2 failed, 0 success) and
+      macOS ARM64's self-hosted fid dies in the 3-stage fixpoint
+      (CB8/2g.79) — the single blocker also behind PL7 and PL6's iOS.
+      (XL).
+      Nov 17: scripts/tier1.sh (lanes, expected-fail, binaries) per
+      platform; .github/workflows/tier1.yml on windows-latest,
+      ubuntu-latest, ubuntu-24.04-arm, macos-15; scripts/lane-skips.txt
+      for tests a target cannot run; dynamic binaries without a qemu
+      loader are SKIP; bin-target-check.py fails runtime names imported
+      from a shared library (docs/reference/tier-checks.md). Left: green
+      full runs on all four (validation run and CI).
+      Nov 22: two blockers fixed on this machine. pl2-lane-skips-check
+      failed on a real aarch64 host (ubuntu-24.04-arm): cross-test.sh
+      dropped the qemu runner on `uname -m`, ignoring HOST_ARCH, so the
+      stand-in ELFs were exec'd directly (rc 126); the runner now follows
+      HOST_ARCH and the check forces x86_64 — PASS in WSL. A smoke tier1
+      (c and pe lanes PASS on Windows) exposed an `--nat` lane bug:
+      fs_copy_file onto itself returned 0 and emptied the file —
+      pe_win_stat never filled st_dev/st_ino, so pe_zc_same_file always
+      said different files; pe_win_stat now fills them through
+      GetFileInformationByHandle (import slot 80); `self: 27 true` on
+      the --nat lane with a fid-dev rebuilt with the new import, and
+      the focused tier1 lane passes. Third blocker: the arm64 runner
+      itself failed cargo build — src/native_debugger.rs used the
+      x86-only PTRACE_GETREGS; it now uses PTRACE_GETREGSET/NT_PRSTATUS
+      on aarch64 (cargo check --target aarch64-unknown-linux-gnu PASS,
+      in the worktree). Left: green full runs
+      on all four; macos-arm64 has no machine here (CI's macos-15).
+- [~] PL3. Tier 2: Windows ARM64, macOS x64, FreeBSD, RISC-V (L).
+      Nov 22 audit: all four targets build and pass bin-target-check; 7
+      riscv64 binaries ran under qemu matching `fid run` (Nov 21).
+      Precise gap: the Windows ARM64, FreeBSD and macOS x64 binaries have
+      never been EXECUTED (format checked only); tier2.yml has never been
+      green (31 runs, 0 success).
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      validated — `@cfg` knows freebsd and unix (test_cfg, test_cfg_unix,
+      test_cfg_platforms pass), and tier2-targets-check.sh passes: every
+      program builds for aarch64-windows, x86_64-macos, x86_64-freebsd and
+      riscv64-linux and passes bin-target-check, and the 7 riscv64 binaries
+      run under qemu-riscv64 as under `fid run`. Left: running the Windows
+      ARM64, FreeBSD and macOS x64 binaries (only their file format was
+      checked here; tier2.yml's jobs were not looked at).
+      Nov 27 check (release/fid-v27.exe, a copy of the fid-dev of Nov 25; a
+      smoke run, not the suite: hello, test_closure, test_hashmap,
+      test_float, test_tasks, test_int_semantics through scripts/tier2.sh
+      WITH_NATIVE=1): every program builds on all six lanes —
+      c:aarch64-windows, c:x86_64-macos, c:x86_64-freebsd,
+      c:riscv64-linux, native:riscv64-linux, native:x86_64-macos (the
+      C build of test_tasks for x86_64-freebsd died once inside the
+      parallel run, with no error text, and builds on its own; it passes
+      scripts/bin-target-check.py); 35 built binaries checked, 0 not an
+      executable of their target. No lane ran: this host has no QEMU, no
+      WSL distribution, no ARM64 Windows and no Mac, and tier2.yml still
+      has no green run. Left, unchanged: the whole suite on each lane, a
+      green tier2.yml, and executing the Windows ARM64, FreeBSD, macOS x64
+      and RISC-V binaries. Still partly.
+- [~] PL4. WebAssembly with WASI (release F9) (L).
+      Nov 22 audit: wasi_snapshot_preview1-only imports, _start export,
+      task switching validated (task-switch-check.sh 3 passed); CI lane
+      wired in suite-all.yml. Precise gaps: the full suite through
+      wasm-test.sh (316/344; sample: test_fix_fnval_struct_ret fails),
+      threads run to their end (preview 1 has none), lane 0 successes
+      (4 failed, 27 cancelled).
+      Done: `fidesc wasm` emits a runnable .wasm (80 KB on hello) via
+      `src/wasm.rs`/`compiler/wasm.fd`. Left: it imports a custom Fides
+      `env` host API (`p_print`, `p_str_concat`, `p_panic`, …), not
+      `wasi_snapshot_preview1` — real WASI needs fd_write/proc_exit
+      mapping and a `_start` export.
+      Checked Nov 15: that "Left" is done in `fid`. Two paths: `fid
+      ccompile --target wasm32-wasi` (C through zig cc, Nov 7) and `fid
+      wasm` (compiler/wasm.fd rewritten Nov 15: imports only
+      `wasi_snapshot_preview1`, exports `_start` and `memory`; the Linux
+      runtime over WASI in stdlib/linux_runtime/wasi.fd; no C compiler).
+      Both run under `node scripts/wasm-run.mjs`; `fid wasm`: 316 of 344
+      suite tests match `fid run` (scripts/wasm-test.sh `ALL=1`), hello is
+      37.7 KB. Float `%` and f32 <-> f64 casts fixed on both paths Nov 15
+      (known-bugs 2g.13). Left: the other 28 tests (processes, Node's
+      fd_readdir on Windows, bugs shared with the native backends), tasks
+      that switch stacks (they run to their end), `fid wasm` in CI
+      (scripts/ci/cross.yml runs the C path's wasm32-wasi before a release).
+      Nov 18 (not yet run with a built compiler): `fid wasm` tasks switch
+      stacks (compiler/wasm.fd "Tasks": the WASM stack is unwound and
+      rewound, asyncify-style); processes are a clear panic `not available
+      in WebAssembly: processes (...)`, and so on the C path (codegen_c.fd
+      p_system, p_process_run, process_spawn, `system`); C functions
+      without a WebAssembly version panic when called; bare-metal builtins
+      do nothing. scripts/wasm-run.mjs lists directories itself on Windows
+      (Node's fd_readdir there is ENOSYS); scripts/wasm-test.sh counts
+      `not available in WebAssembly` and FFI the interpreter cannot run as
+      SKIP and an invalid module as BUILD. CI's wasm32 lane
+      (.github/workflows/suite-all.yml) runs scripts/wasm-test.sh,
+      tests/wasm/task-switch-check.sh and tests/wasm/stackify-check.sh.
+      Left: a full run of those; threads still run to their end when they
+      start (WASI preview 1 has none).
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      validated — task-switch-check.sh: 3 passed (test_wasm_task_switch as
+      expected; test_wasm_process panics "not available in WebAssembly:
+      processes (p_system)"; test_wasm_array_bounds); stackify-check gives
+      the same output with 35 task-switch loops; wasm-test.sh skips C
+      functions with no wasm version with a clear message. Left: the full
+      suite through wasm-test.sh (a 40-test sample: 35 pass, and
+      test_fix_fnval_struct_ret fails); threads; the CI lane not checked.
+      Nov 27 (night): the whole suite through scripts/wasm-test.sh ALL=1
+      with release/fid-v27.exe (the compiler of Nov 25): 1,315 programs, 4
+      at a time, 04:07 to 06:17, beside a compiler build: `fid wasm: 1116
+      passed, 35 failed, 25 did not build, 139 skipped`. Not a clean count:
+      the run shared the machine with that build, and most of the skips
+      (97) are programs whose interpreter reference did not finish in 300
+      s under that load; the other skips are FFI and processes, which
+      WebAssembly does not have. The 154 worth running again are listed in
+      build/verify-nov27/wasm-rerun-files.txt: by the run's per-program
+      files, the 146 whose WebAssembly output or exit code differs from
+      their reference and 8 build failures besides the 19 the checker
+      rejects on every backend. Named in the log: failures test_float_rem_exact,
+      test_machine_float_mod, test_interp_f32_narrow,
+      test_machine_tailcall_narrow, test_deref_minimal, test_alloc_oom_panic,
+      test_alloc_thread_heaps, test_bg195_mutex_task_sleep, the FFI
+      programs test_ffi, test_dynlib, test_dl_find, test_dlsym_typed_call
+      (a skip elsewhere), and three in flight in another session (BG182,
+      BG183, BG184); build failures test_asm_c, test_cfg_platforms,
+      test_bg184_dyn_cast_inline and the checker's 20. test_bg224_xml_toml_
+      depth_limit failed there and is fixed for WebAssembly since
+      18255c75. Left: run that list on a quiet machine and sort it (the
+      interpreter's own bugs, tests in flight, gaps of WebAssembly, gaps
+      every backend has), then the gaps it names; threads; the CI lane.
+      Nov 27 (night), the evening's three checks with release/fid-v27.exe:
+      the default WebAssembly set 13 of 13, tests/wasm/task-switch-check.sh
+      3 of 3, tests/wasm/stackify-check.sh 12 of 12.
+- [~] PL5. Freestanding and embedded: Cortex-M, RISC-V boards, with no OS (release G)
+      Nov 22 audit: Thumb-2 oracles green (enc-oracle-pl5.py 226 forms,
+      op21 662 forms, 0 mismatches), test_thumb_core 23/23, thumb_check
+      10 passed under qemu-arm. Precise gap: the no-OS images (vector
+      table, UART, semihosting exit) have never been executed — no
+      qemu-system-arm locally and bare-metal.yml has no thumb step.
+      (L).
+      Done: `--no-std` skips `core.fd` and still emits static ELFs —
+      verified on `riscv64-linux` (43 KB) and `arm64-linux` (40 KB) with
+      zero external tools; `compiler/embedded.fd` holds the bare-metal
+      helpers. Left: a true no-OS target (flat binary, no ELF runtime),
+      Cortex-M (needs a Thumb-2 encoder — arm64 emits A64 only).
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      validated — Cortex-M code generation (compiler/nat_thumb.fd, Thumb-2):
+      enc-oracle-pl5.py 226 forms and enc-oracle-op21.py 662 forms, 0
+      mismatches; test_thumb_core 23/23; thumb_check.sh: 10 passed
+      (thumbv7m-linux under qemu-arm: core, overflow panic, exit status;
+      the thumbv7m-none qemu-user board; image shape for mps2-an385 and
+      lm3s6965evb). Left: the no-OS images (vector table, UART, semihosting
+      exit) were not run: no qemu-system-arm here.
+      Nov 22: the no-OS images RUN — qemu-system-arm installed (WSL, apt),
+      thumb_check.sh 11 passed 0 failed: the mps2-an385 board images boot
+      under qemu-system-arm (-semihosting-config, UART on stdio) and print
+      the same lines with the same exit statuses as `fid run` for both
+      test_thumb_core and thumb_exit. lm3s6965evb: thumb_exit's image
+      (312 KB) outgrew the board's 256 KB flash — a capacity fact the
+      emit reports cleanly ("does not fit in the board's flash"), now a
+      documented skip in thumb_check.sh; the whole check also runs under
+      WSL from Windows (the MSYS path mangling of wsl.exe arguments broke
+      the board runs from Git Bash — run it inside WSL instead).
+      bare-metal.yml installs qemu-system-arm + qemu-user and runs
+      thumb_check.sh as its own step. Left: RISC-V no-OS boards (no
+      emitter for a riscv64 `none` target), and a green bare-metal.yml
+      run with the new step.
+      Nov 27 check (no QEMU on this host): enc-oracle-pl5.py 226 forms and
+      enc-oracle-op21.py 662 forms, 0 mismatches (release/fid-v27.exe, a
+      copy of the fid-dev of Nov 25); thumb_check.sh with its default
+      release/fid.exe of Nov 23: 3 passed, 1 failed — the interpreter run
+      of test_thumb_core and the shape of the two thumbv7m-none images of
+      mps2-an385 (test_thumb_core, thumb_exit) pass, and the failure is
+      "qemu-arm is not installed" (the no-OS images were checked, not run;
+      their execution was last verified Nov 22, 11 passed). No riscv
+      `none` target is in compiler/ at 7b32d1e9. Left, unchanged: the QEMU
+      legs here, RISC-V no-OS boards, a green bare-metal.yml run. Still
+      partly.
+- [~] PL6. Android and iOS (XL).
+      Nov 22 audit: NOT done, and the entry understates what exists —
+      stdlib/jni.fd, objc.fd, android_ndk.fd (+lifecycle/biometrics/
+      haptics) since 49fb2b9: bridge logic tested in the interpreter
+      against fake VMs (test_std_jni, test_std_objc). Nothing links for
+      real: no android/ios target in normalize_target, no .so/apk/ipa
+      production, iOS blocked behind PL7's Mach-O-on-Mac gap.
+      Done: the static arm64-linux ELF is Android-adjacent — direct
+      syscalls, no libc dependency, so it should run under `adb shell`
+      (unverified on a device). Left: device testing, Android NDK/ABI
+      quirks, and iOS entirely (needs the Mach-O backend + Apple syscall
+      numbers + code signing).
+      Nov 27 check: unchanged, not done — no android or ios target string
+      exists in compiler/ at 7b32d1e9; what exists is the bridge logic
+      (stdlib/jni.fd, objc.fd, android_ndk.fd) with its interpreter tests
+      (test_std_jni, test_std_objc, test_std_android_ndk). Nothing is
+      linked for or run on a device. Still partly.
+- [~] PL7. Native backends for ELF and Mach-O, sharing one encoder (L).
+      Nov 22 audit: the one-encoder claim is real — nat_enc.fd (13,289
+      lines) holds nat_elf (:2712), nat_pe (:3501) and nat_macho (:8133,
+      PIE, dyld binds, ad-hoc signature) over the single nat_ir MIR;
+      macos-native.yml is fully written. Precise gap: no Mach-O binary
+      has ever run on a Mac — all 4 completed runs died in the self-hosted
+      fixpoint (CB8/2g.79), the same blocker as PL2's macOS lane.
+      Done: `build --target` emits valid static ELF64 executables for all
+      three arches with zero external tools — x86-64-linux, arm64-linux, and
+      riscv64-linux all produce correct ELF headers (machine 62/183/243,
+      ET_EXEC), and the x86-64 ELF **runs natively under WSL** (prints
+      `Hello, Fides!`). Fixed a VReg-shadowing bug that printed raw virtual
+      registers (`str v6`, `sd v9`), non-canonical `fp`/`return` mnemonics,
+      unsigned-only immediates on negative offsets (`add xN, x29, #-24` →
+      `sub`; `[x29, #-N]` → LDUR/STUR), and >255-byte stack slots (via x9).
+      Left: Mach-O backend, encoder sharing between ELF targets, and running
+      the emitted binaries under qemu/native CI.
+      Checked Nov 15: the old `build --target` path above is retired in
+      practice (platforms.md, Tier 3); `fid emit --target` on the machine
+      layer (compiler/nat_ir.fd, one MIR, one allocator, the encoders of
+      compiler/nat_enc.fd) writes ELF for x86_64/aarch64/riscv64-linux
+      (`nat_elf`, `nat_elf_debug`: symbols, DWARF lines, CFI), Mach-O for
+      x86_64/aarch64-macos (`nat_macho`: PIE, dyld binds, an ad-hoc code
+      signature, and since Nov 15 a symbol table) and PE for `--nat`
+      (`nat_pe`, with COFF symbols since Nov 15), so the "Mach-O backend"
+      and the shared encoder are done. The Linux binaries run under
+      qemu-user/WSL (`NATIVE=1 scripts/cross-test.sh <target>`;
+      scripts/ci/cross.yml before a release). Left: running the Mach-O
+      output on a Mac (`.github/workflows/macos-native.yml` is written; no
+      recorded run), and the suite on each commit (PL2).
+      Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
+      validated — the stage-0 rename (`guard` -> `hops` in ssa.fd and
+      egraph.fd): stage0-names-check.sh (FROM=compiler/main.fd) PASS, 72
+      files; fidesc dump-ast parses both with no parse error. The Nov 20
+      macos-native.yml run passes stage 1 (dump-c and C compile on both
+      macOS jobs) and stops at stage 2 (the CB8 memory blocker). Left: no
+      Mach-O binary has run on a Mac yet; the suite on each commit (PL2).
+      Nov 27 check (release/fid-v27.exe of Nov 25; clang 21 and the LLVM
+      tools are on this host now, so the image readers run for real):
+      scripts/image-check.sh over hello, test_closure, test_hashmap,
+      test_float, test_tasks and test_uefi_hello, every writer (elf, pe,
+      macho, obj, efi, coff) read by the readers installed here (only otool
+      is missing): 211 checks passed, 15 failed — all one defect in the
+      debug information, llvm-dwarfdump on the three Linux ELFs of five
+      programs: "DIE has DW_AT_decl_file with an invalid file index 0".
+      Index 0 is what ng_gen_function records for a function without a
+      source file (nat_ir.fd: g_nat_line_file_ix = 0 when ir_fn_src_file is
+      empty), written as decl_file for the ten generated ownership helpers
+      (__own_dup_N, __own_drop_N, __p_mem_dup/drop, __p_elem_dup/drop); the
+      Mach-O writer shares it (macho_dwarf_check.py on hello built with -g
+      for aarch64-macos: llvm-dwarfdump --verify fails on 10). The Mach-O
+      images are otherwise sound: macho_imports_check.py ok on
+      test_machine_ldyn_targets (atoi, hypot, ldexp bound through
+      libSystem), macho-check.py "well-formed Mach-O executable" for it and
+      for hello -g (page hashes verified). No Mach-O binary has run on a
+      Mac: macos-native.yml failed Nov 23, 24 and 25. Left: that decl_file
+      (index 1, or no attribute, for a generated function), running the
+      Mach-O output on a Mac, the suite on each commit (PL2). Still partly.
+
+## Moved here on Dec 4 2026 from cons-roadmap.md
+
+> These goals kept their IDs and their whole text; cons-roadmap.md keeps a `[>]` line for each.
+
+### B. Test truth: conformance, platforms, oracles (CN11–CN20) (cons)
+
+- [ ] CN13. Linux runs, not only builds (M).
+      Today: status.md: "Linux targets were not run" for v0.8.7; real
+      coverage is Windows x64 and Linux through C. The dev machine has no
+      WSL distribution and no QEMU (AGENTS.md trap 28), so Linux runs are
+      CI-only. `Cross` had no result on e1115799.
+      Done when: `cross-test.sh` for x86_64-linux, aarch64-linux and
+      riscv64-linux is green in CI on a release commit: every program's
+      output and exit status equal `fid run`'s; the three counts are in
+      this entry and in status.md's platform paragraph.
+- [ ] CN14. macOS confirmed (M).
+      Today: PL7 and F7: no Mach-O binary built by `fid` has ever run on a
+      Mac; `macos-native.yml` has no completed green run; status.md:
+      "nothing is confirmed on a Mac".
+      Done when: on a macOS runner `fid emit` of hello and of the service
+      benchmark builds and runs; CN4's script completes its `run`, C and
+      native lanes there; PL7, F7 and MI16 close with the numbers.
+      Related, not merged (Dec 4 2026 review of overlaps): XT11 (target-roadmap.md), the native self-host fixpoint on a Mac, a narrower goal than this one.
+- [ ] CN15. Real hardware (M).
+      Today: end-roadmap "Real hardware testing": a real ARM64 board, a
+      real RISC-V board and real UEFI firmware are left; bare metal ran
+      hosted, then under QEMU (`bare-metal.yml`, green Nov 22).
+      Done when: one program built by `fid emit --target aarch64-linux`
+      runs on a physical ARM64 board and one built by `emit --uefi` boots
+      on real firmware or on OVMF; a serial log or a photo is under
+      `docs/verification/`; this entry names the board.
+      Alias (no ID) (end-roadmap.md, was [~]), merged here Dec 4 2026. Its entry, as it was:
+        Real hardware testing (QEMU ARM64, QEMU RISC-V, real UEFI firmware)
+        Nov 22: QEMU ARM64/RISC-V/x86-64 and OVMF UEFI all work (release F8/G1);
+        real boards and real UEFI firmware need hardware CI runners (competitive PL3/PL5).
+        — QEMU ARM64 and RISC-V done (release F8), x86-64 bare images under qemu-system-x86_64 (release G1). UEFI images (above) boot under OVMF in QEMU (`tests/uefi/run.sh`). Left: real boards (competitive PL3, PL5) and real UEFI firmware (not tried).
+      Related, not merged (Dec 4 2026 review of overlaps): XT98 and XT100 (target-roadmap.md), boards of their own targets.

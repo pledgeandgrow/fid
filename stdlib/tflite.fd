@@ -1,0 +1,2067 @@
+// Fides TensorFlow Lite model reader and interpreter (aiml-roadmap AI35)
+//
+// Reads a .tflite file (a FlatBuffer of TensorFlow Lite's schema.fbs,
+// file identifier "TFL3") and runs its first subgraph in pure Fides, in
+// float32 and in int8. Bytes are kept as Vec<i64> of 0..255.
+//
+//   schema:     Model (version, operator_codes with builtin_code and
+//               deprecated_builtin_code, subgraphs, buffers including the
+//               offset/size form of large models), SubGraph (tensors,
+//               inputs, outputs, operators), Tensor (shape, type, buffer,
+//               name, quantization: scale, zero_point,
+//               quantized_dimension), Operator (opcode_index, inputs,
+//               outputs, builtin_options)
+//   options:    Conv2DOptions (padding SAME/VALID, strides, dilations,
+//               fused activation), DepthwiseConv2DOptions (+
+//               depth_multiplier), Pool2DOptions, FullyConnectedOptions,
+//               SoftmaxOptions (beta), ReshapeOptions, AddOptions
+//   operators:  FULLY_CONNECTED, CONV_2D, DEPTHWISE_CONV_2D,
+//               AVERAGE_POOL_2D, MAX_POOL_2D, SOFTMAX, RESHAPE, ADD,
+//               LOGISTIC, TANH; also QUANTIZE (float to int8), DEQUANTIZE,
+//               RELU and RELU6, which converted int8 models contain
+//
+// Arithmetic. Float kernels compute in f64 (TFLite computes in float32:
+// the results agree to about 1e-6 relative). Int8 kernels follow
+// TensorFlow Lite's reference kernels (tensorflow/lite/kernels/internal/
+// reference/integer_ops) bit for bit: per-channel multipliers for
+// conv/depthwise (and per-channel FULLY_CONNECTED), QuantizeMultiplier on
+// the double scales, MultiplyByQuantizedMultiplier with the double
+// rounding of SaturatingRoundingDoublingHighMul + RoundingDivideByPOT,
+// int32 bias, the fused ReLU/ReLU6/ReLU-1..1 clamps of
+// CalculateActivationRangeQuantized, AveragePool's rounded division, ADD's
+// left shift of 20 and three multipliers. LOGISTIC and TANH in int8 use
+// what TFLite's kernels (reference and optimized alike) use: a 256-entry
+// table filled through the float function (LUTPopulate), with every
+// float32 step rounded here as float32 would round it. SOFTMAX in int8 has
+// two modes (TflModel.softmax_mode): TFL_SOFTMAX_FIXED, reference_ops::
+// Softmax's gemmlowp fixed-point exp and reciprocal (the default), and
+// TFL_SOFTMAX_TABLE, optimized_ops::Softmax's float table. Which one the
+// TFLite reference resolver (BUILTIN_REF) runs is settled by the oracle
+// (tests/ml/oracle/gen_tflite.py records both).
+//
+// Limits: one subgraph is run (the first); one input and one output are
+// fed and read (tfl_run); shapes are the model's static shapes; uint8,
+// int16 and float16 tensors, sparse tensors, custom operators and other
+// builtin operators are errors that name what was found. Malformed input
+// never panics: every FlatBuffer read is bounds-checked and the model has
+// ok == false and `err`.
+//
+// Usage:
+//   use tflite;
+//   val m: TflModel = tfl_load("model.tflite");
+//   if !m.ok { println(m.err); }
+//   val r: TflOut = tfl_run_f64(&m, pixels);      // a float input
+//   val q: TflOut = tfl_run_i64(&m, quantized);   // an int8 input
+//   // r.f (floats; an int8 output dequantized), r.q (an int8 output), r.shape
+
+module tflite;
+use vec;
+use fs;
+use math;
+use activations;
+use safetensors;
+
+// TensorType of schema.fbs
+pub const TFL_FLOAT32: i64 = 0;
+pub const TFL_FLOAT16: i64 = 1;
+pub const TFL_INT32: i64 = 2;
+pub const TFL_UINT8: i64 = 3;
+pub const TFL_INT64: i64 = 4;
+pub const TFL_INT16: i64 = 7;
+pub const TFL_INT8: i64 = 9;
+
+// BuiltinOperator of schema.fbs
+pub const TFL_OP_ADD: i64 = 0;
+pub const TFL_OP_AVERAGE_POOL_2D: i64 = 1;
+pub const TFL_OP_CONV_2D: i64 = 3;
+pub const TFL_OP_DEPTHWISE_CONV_2D: i64 = 4;
+pub const TFL_OP_DEQUANTIZE: i64 = 6;
+pub const TFL_OP_FULLY_CONNECTED: i64 = 9;
+pub const TFL_OP_LOGISTIC: i64 = 14;
+pub const TFL_OP_MAX_POOL_2D: i64 = 17;
+pub const TFL_OP_RELU: i64 = 19;
+pub const TFL_OP_RELU6: i64 = 21;
+pub const TFL_OP_RESHAPE: i64 = 22;
+pub const TFL_OP_SOFTMAX: i64 = 25;
+pub const TFL_OP_TANH: i64 = 28;
+pub const TFL_OP_QUANTIZE: i64 = 114;
+
+// Padding and ActivationFunctionType of schema.fbs
+pub const TFL_PAD_SAME: i64 = 0;
+pub const TFL_PAD_VALID: i64 = 1;
+pub const TFL_ACT_NONE: i64 = 0;
+pub const TFL_ACT_RELU: i64 = 1;
+pub const TFL_ACT_RELU_N1_TO_1: i64 = 2;
+pub const TFL_ACT_RELU6: i64 = 3;
+pub const TFL_ACT_TANH: i64 = 4;
+
+// The two int8 SOFTMAX kernels (see the header).
+pub const TFL_SOFTMAX_FIXED: i64 = 0;
+pub const TFL_SOFTMAX_TABLE: i64 = 1;
+
+// ─── FlatBuffers ────────────────────────────────────────────────────────
+// The reader of stdlib/arrow.fd, with this module's prefix.
+
+// The bytes a FlatBuffer may be read from: [lo, hi). `ok` turns false on
+// the first read outside them.
+struct TflFb {
+    lo: i64,
+    hi: i64,
+    ok: bool,
+}
+
+@wrapping
+fn tfl_le(b: &Vec<i64>, x: &mut TflFb, p: i64, n: i64) -> i64 {
+    if p < x.lo || p + n > x.hi {
+        x.ok = false;
+        return 0;
+    }
+    var v: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        v = v | ((b.get(p + i) & 255) << (i * 8));
+        i = i + 1;
+    }
+    return v;
+}
+
+// A little-endian value of n bytes, sign-extended.
+@wrapping
+fn tfl_les(b: &Vec<i64>, x: &mut TflFb, p: i64, n: i64) -> i64 {
+    val v: i64 = tfl_le(b, x, p, n);
+    if n >= 8 {
+        return v;
+    }
+    val sh: i64 = 64 - 8 * n;
+    return (v << sh) >> sh;
+}
+
+// The target of the uoffset stored at p (a table, vector or string).
+fn tfl_ref(b: &Vec<i64>, x: &mut TflFb, p: i64) -> i64 {
+    return p + tfl_le(b, x, p, 4);
+}
+
+// The position of field `i` of the table at t, or -1 when it is absent.
+fn tfl_field(b: &Vec<i64>, x: &mut TflFb, t: i64, i: i64) -> i64 {
+    if t < 0 || !x.ok {
+        return -1;
+    }
+    val vt: i64 = t - tfl_les(b, x, t, 4);
+    val vsize: i64 = tfl_le(b, x, vt, 2);
+    if !x.ok || 4 + 2 * i + 2 > vsize {
+        return -1;
+    }
+    val off: i64 = tfl_le(b, x, vt + 4 + 2 * i, 2);
+    if off == 0 {
+        return -1;
+    }
+    return t + off;
+}
+
+// A scalar field of n bytes (unsigned), or `def` when it is absent.
+fn tfl_scalar(b: &Vec<i64>, x: &mut TflFb, t: i64, i: i64, n: i64, def: i64) -> i64 {
+    val p: i64 = tfl_field(b, x, t, i);
+    if p < 0 {
+        return def;
+    }
+    return tfl_le(b, x, p, n);
+}
+
+// A signed scalar field of n bytes, or `def` when it is absent.
+fn tfl_sscalar(b: &Vec<i64>, x: &mut TflFb, t: i64, i: i64, n: i64, def: i64) -> i64 {
+    val p: i64 = tfl_field(b, x, t, i);
+    if p < 0 {
+        return def;
+    }
+    return tfl_les(b, x, p, n);
+}
+
+// The table / vector / string a field refers to, or -1 when absent.
+fn tfl_child(b: &Vec<i64>, x: &mut TflFb, t: i64, i: i64) -> i64 {
+    val p: i64 = tfl_field(b, x, t, i);
+    if p < 0 {
+        return -1;
+    }
+    return tfl_ref(b, x, p);
+}
+
+// The element count of the vector at v (0 when absent); `size` is the
+// element size, so a count that cannot fit is refused.
+fn tfl_vlen(b: &Vec<i64>, x: &mut TflFb, v: i64, size: i64) -> i64 {
+    if v < 0 {
+        return 0;
+    }
+    val n: i64 = tfl_le(b, x, v, 4);
+    if n * size > x.hi - v - 4 {
+        x.ok = false;
+        return 0;
+    }
+    return n;
+}
+
+fn tfl_string(b: &Vec<i64>, x: &mut TflFb, s: i64) -> str {
+    if s < 0 {
+        return "";
+    }
+    val n: i64 = tfl_vlen(b, x, s, 1);
+    if !x.ok {
+        return "";
+    }
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        out.push(b.get(s + 4 + i) & 255);
+        i = i + 1;
+    }
+    return str_from_bytes(out);
+}
+
+// A vector of int32 (signed).
+fn tfl_ints(b: &Vec<i64>, x: &mut TflFb, v: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val n: i64 = tfl_vlen(b, x, v, 4);
+    var i: i64 = 0;
+    while i < n {
+        out.push(tfl_les(b, x, v + 4 + 4 * i, 4));
+        i = i + 1;
+    }
+    return out;
+}
+
+// A vector of int64.
+fn tfl_longs(b: &Vec<i64>, x: &mut TflFb, v: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new();
+    val n: i64 = tfl_vlen(b, x, v, 8);
+    var i: i64 = 0;
+    while i < n {
+        out.push(tfl_le(b, x, v + 4 + 8 * i, 8));
+        i = i + 1;
+    }
+    return out;
+}
+
+// A vector of float32, each exactly as an f64.
+fn tfl_floats(b: &Vec<i64>, x: &mut TflFb, v: i64) -> Vec<f64> {
+    var out: Vec<f64> = Vec::new();
+    val n: i64 = tfl_vlen(b, x, v, 4);
+    var i: i64 = 0;
+    while i < n {
+        out.push(tfl_f32_word(tfl_le(b, x, v + 4 + 4 * i, 4)));
+        i = i + 1;
+    }
+    return out;
+}
+
+// ─── float32 ────────────────────────────────────────────────────────────
+
+// The f64 of an IEEE-754 binary32 word.
+fn tfl_f32_word(w: i64) -> f64 {
+    return p_f64_from_bits(st_f32_to_f64_bits(w & 0xFFFFFFFF, false));
+}
+
+/// x rounded to the nearest float32 (ties to even), as an f64: what a
+/// float32 operation whose exact result is x gives.
+pub fn tfl_f32(x: f64) -> f64 {
+    return tfl_f32_word(st_f64_to_f32_bits(p_f64_to_bits(x)));
+}
+
+/// Rounds half away from zero (std::round, TfLiteRound).
+pub fn tfl_round(x: f64) -> i64 {
+    var a: f64 = x;
+    if x < 0.0 {
+        a = 0.0 - x;
+    }
+    val fl: f64 = math_floor(a);
+    var r: i64 = fl as i64;
+    if a - fl >= 0.5 {
+        r = r + 1;
+    }
+    if x < 0.0 {
+        return 0 - r;
+    }
+    return r;
+}
+
+// ─── Model ──────────────────────────────────────────────────────────────
+
+/// A tensor of the subgraph. `ttype` is a TFL_* type; `buffer` the index
+/// of its buffer (0: none, the tensor is computed); `scales` and
+/// `zero_points` its quantization (one each per tensor, or one per channel
+/// of axis `qdim`), empty when it is not quantized.
+pub struct TflTensor {
+    pub name: str,
+    pub shape: Vec<i64>,
+    pub ttype: i64,
+    pub buffer: i64,
+    pub scales: Vec<f64>,
+    pub zero_points: Vec<i64>,
+    pub qdim: i64,
+}
+
+/// An operator with its builtin options (the fields its operator does not
+/// have keep their defaults). `code` is the builtin operator (TFL_OP_*):
+/// the larger of builtin_code and deprecated_builtin_code.
+pub struct TflOp {
+    pub code: i64,
+    pub inputs: Vec<i64>,
+    pub outputs: Vec<i64>,
+    pub padding: i64,
+    pub stride_w: i64,
+    pub stride_h: i64,
+    pub dil_w: i64,
+    pub dil_h: i64,
+    pub filter_w: i64,
+    pub filter_h: i64,
+    pub depth_mult: i64,
+    pub act: i64,
+    pub beta: f64,
+    pub keep_dims: bool,
+    pub weights_format: i64,
+    pub new_shape: Vec<i64>,
+}
+
+/// A model read by tfl_open. `ok` false and `err` set when it is
+/// malformed. `tensors`, `ops`, `inputs` and `outputs` are those of the
+/// first subgraph; `subgraphs` the number of subgraphs. `softmax_mode`
+/// picks the int8 SOFTMAX kernel (TFL_SOFTMAX_FIXED by default).
+pub struct TflModel {
+    pub ok: bool,
+    pub err: str,
+    pub version: i64,
+    pub description: str,
+    pub bytes: Vec<i64>,
+    pub opcodes: Vec<i64>,
+    pub tensors: Vec<TflTensor>,
+    pub ops: Vec<TflOp>,
+    pub inputs: Vec<i64>,
+    pub outputs: Vec<i64>,
+    pub subgraphs: i64,
+    pub softmax_mode: i64,
+    buf_at: Vec<i64>,
+    buf_len: Vec<i64>,
+}
+
+fn tfl_fail(msg: str) -> TflModel {
+    return TflModel {
+        ok: false, err: msg, version: 0, description: "", bytes: Vec::new(), opcodes: Vec::new(), tensors: Vec::new(), ops: Vec::new(), inputs: Vec::new(), outputs: Vec::new(), subgraphs: 0, softmax_mode: TFL_SOFTMAX_FIXED, buf_at: Vec::new(), buf_len: Vec::new()
+    };
+}
+
+/// The name of a builtin operator code ("CONV_2D"), or "OP_<n>".
+pub fn tfl_op_name(code: i64) -> str {
+    if code == TFL_OP_ADD {
+        return "ADD";
+    }
+    if code == TFL_OP_AVERAGE_POOL_2D {
+        return "AVERAGE_POOL_2D";
+    }
+    if code == TFL_OP_CONV_2D {
+        return "CONV_2D";
+    }
+    if code == TFL_OP_DEPTHWISE_CONV_2D {
+        return "DEPTHWISE_CONV_2D";
+    }
+    if code == TFL_OP_DEQUANTIZE {
+        return "DEQUANTIZE";
+    }
+    if code == TFL_OP_FULLY_CONNECTED {
+        return "FULLY_CONNECTED";
+    }
+    if code == TFL_OP_LOGISTIC {
+        return "LOGISTIC";
+    }
+    if code == TFL_OP_MAX_POOL_2D {
+        return "MAX_POOL_2D";
+    }
+    if code == TFL_OP_RELU {
+        return "RELU";
+    }
+    if code == TFL_OP_RELU6 {
+        return "RELU6";
+    }
+    if code == TFL_OP_RESHAPE {
+        return "RESHAPE";
+    }
+    if code == TFL_OP_SOFTMAX {
+        return "SOFTMAX";
+    }
+    if code == TFL_OP_TANH {
+        return "TANH";
+    }
+    if code == TFL_OP_QUANTIZE {
+        return "QUANTIZE";
+    }
+    if code == 32 {
+        return "CUSTOM";
+    }
+    return "OP_" + int_to_str(code);
+}
+
+/// The name of a tensor type ("float32", "int8", ...).
+pub fn tfl_type_name(t: i64) -> str {
+    if t == TFL_FLOAT32 {
+        return "float32";
+    }
+    if t == TFL_FLOAT16 {
+        return "float16";
+    }
+    if t == TFL_INT32 {
+        return "int32";
+    }
+    if t == TFL_UINT8 {
+        return "uint8";
+    }
+    if t == TFL_INT64 {
+        return "int64";
+    }
+    if t == TFL_INT16 {
+        return "int16";
+    }
+    if t == TFL_INT8 {
+        return "int8";
+    }
+    return "type_" + int_to_str(t);
+}
+
+fn tfl_read_tensor(b: &Vec<i64>, x: &mut TflFb, t: i64) -> TflTensor {
+    val q: i64 = tfl_child(b, x, t, 4);
+    return TflTensor {
+        name: tfl_string(b, x, tfl_child(b, x, t, 3)), shape: tfl_ints(b, x, tfl_child(b, x, t, 0)), ttype: tfl_scalar(b, x, t, 1, 1, 0), buffer: tfl_scalar(b, x, t, 2, 4, 0), scales: tfl_floats(b, x, tfl_child(b, x, q, 2)), zero_points: tfl_longs(b, x, tfl_child(b, x, q, 3)), qdim: tfl_sscalar(b, x, q, 6, 4, 0)
+    };
+}
+
+// The operator at t with the options of its builtin operator.
+fn tfl_read_op(b: &Vec<i64>, x: &mut TflFb, t: i64, opcodes: &Vec<i64>) -> TflOp {
+    val idx: i64 = tfl_scalar(b, x, t, 0, 4, 0);
+    var code: i64 = -1;
+    if idx >= 0 && idx < opcodes.len() {
+        code = opcodes.get(idx);
+    }
+    val ns: Vec<i64> = Vec::new();
+    var op: TflOp = TflOp {
+        code: code, inputs: tfl_ints(b, x, tfl_child(b, x, t, 1)), outputs: tfl_ints(b, x, tfl_child(b, x, t, 2)), padding: TFL_PAD_SAME, stride_w: 1, stride_h: 1, dil_w: 1, dil_h: 1, filter_w: 1, filter_h: 1, depth_mult: 0, act: TFL_ACT_NONE, beta: 0.0, keep_dims: false, weights_format: 0, new_shape: ns
+    };
+    val o: i64 = tfl_child(b, x, t, 4);
+    if o < 0 {
+        return op;
+    }
+    if code == TFL_OP_CONV_2D {
+        op.padding = tfl_scalar(b, x, o, 0, 1, 0);
+        op.stride_w = tfl_sscalar(b, x, o, 1, 4, 0);
+        op.stride_h = tfl_sscalar(b, x, o, 2, 4, 0);
+        op.act = tfl_scalar(b, x, o, 3, 1, 0);
+        op.dil_w = tfl_sscalar(b, x, o, 4, 4, 1);
+        op.dil_h = tfl_sscalar(b, x, o, 5, 4, 1);
+    } else if code == TFL_OP_DEPTHWISE_CONV_2D {
+        op.padding = tfl_scalar(b, x, o, 0, 1, 0);
+        op.stride_w = tfl_sscalar(b, x, o, 1, 4, 0);
+        op.stride_h = tfl_sscalar(b, x, o, 2, 4, 0);
+        op.depth_mult = tfl_sscalar(b, x, o, 3, 4, 0);
+        op.act = tfl_scalar(b, x, o, 4, 1, 0);
+        op.dil_w = tfl_sscalar(b, x, o, 5, 4, 1);
+        op.dil_h = tfl_sscalar(b, x, o, 6, 4, 1);
+    } else if code == TFL_OP_AVERAGE_POOL_2D || code == TFL_OP_MAX_POOL_2D {
+        op.padding = tfl_scalar(b, x, o, 0, 1, 0);
+        op.stride_w = tfl_sscalar(b, x, o, 1, 4, 0);
+        op.stride_h = tfl_sscalar(b, x, o, 2, 4, 0);
+        op.filter_w = tfl_sscalar(b, x, o, 3, 4, 0);
+        op.filter_h = tfl_sscalar(b, x, o, 4, 4, 0);
+        op.act = tfl_scalar(b, x, o, 5, 1, 0);
+    } else if code == TFL_OP_FULLY_CONNECTED {
+        op.act = tfl_scalar(b, x, o, 0, 1, 0);
+        op.weights_format = tfl_scalar(b, x, o, 1, 1, 0);
+        op.keep_dims = tfl_scalar(b, x, o, 2, 1, 0) != 0;
+    } else if code == TFL_OP_SOFTMAX {
+        op.beta = tfl_f32_word(tfl_scalar(b, x, o, 0, 4, 0));
+    } else if code == TFL_OP_RESHAPE {
+        op.new_shape = tfl_ints(b, x, tfl_child(b, x, o, 0));
+    } else if code == TFL_OP_ADD {
+        op.act = tfl_scalar(b, x, o, 0, 1, 0);
+    }
+    return op;
+}
+
+/// Reads a .tflite model held in memory. See TflModel.
+pub fn tfl_open(bytes: Vec<i64>) -> TflModel {
+    val n: i64 = bytes.len();
+    if n < 8 {
+        return tfl_fail("tflite: " + int_to_str(n) + " bytes, too short for a model");
+    }
+    if bytes.get(4) != 84 || bytes.get(5) != 70 || bytes.get(6) != 76 || bytes.get(7) != 51 {
+        return tfl_fail("tflite: no TFL3 file identifier");
+    }
+    var x: TflFb = TflFb {
+        lo: 0, hi: n, ok: true
+    };
+    val root: i64 = tfl_ref(&bytes, &mut x, 0);
+    val version: i64 = tfl_scalar(&bytes, &mut x, root, 0, 4, 0);
+    val dpos: i64 = tfl_child(&bytes, &mut x, root, 3);
+    val desc: str = tfl_string(&bytes, &mut x, dpos);
+    // operator codes
+    var opcodes: Vec<i64> = Vec::new();
+    val ocv: i64 = tfl_child(&bytes, &mut x, root, 1);
+    val noc: i64 = tfl_vlen(&bytes, &mut x, ocv, 4);
+    var i: i64 = 0;
+    while i < noc {
+        val oc: i64 = tfl_ref(&bytes, &mut x, ocv + 4 + 4 * i);
+        val dep: i64 = tfl_sscalar(&bytes, &mut x, oc, 0, 1, 0);
+        val bc: i64 = tfl_sscalar(&bytes, &mut x, oc, 3, 4, 0);
+        if bc > dep {
+            opcodes.push(bc);
+        } else {
+            opcodes.push(dep);
+        }
+        i = i + 1;
+    }
+    // buffers: data in the FlatBuffer, or offset/size from the file start
+    var bat: Vec<i64> = Vec::new();
+    var blen: Vec<i64> = Vec::new();
+    val bv: i64 = tfl_child(&bytes, &mut x, root, 4);
+    val nbuf: i64 = tfl_vlen(&bytes, &mut x, bv, 4);
+    i = 0;
+    while i < nbuf {
+        val bt: i64 = tfl_ref(&bytes, &mut x, bv + 4 + 4 * i);
+        val data: i64 = tfl_child(&bytes, &mut x, bt, 0);
+        if data >= 0 {
+            bat.push(data + 4);
+            blen.push(tfl_vlen(&bytes, &mut x, data, 1));
+        } else {
+            val off: i64 = tfl_scalar(&bytes, &mut x, bt, 1, 8, 0);
+            val size: i64 = tfl_scalar(&bytes, &mut x, bt, 2, 8, 0);
+            if off > 1 {
+                if off < 0 || size < 0 || off > n || size > n - off {
+                    return tfl_fail("tflite: buffer " + int_to_str(i) + " lies outside the file");
+                }
+                bat.push(off);
+                blen.push(size);
+            } else {
+                bat.push(0);
+                blen.push(0);
+            }
+        }
+        i = i + 1;
+    }
+    if !x.ok {
+        return tfl_fail("tflite: malformed model header");
+    }
+    // the first subgraph
+    val sgv: i64 = tfl_child(&bytes, &mut x, root, 2);
+    val nsg: i64 = tfl_vlen(&bytes, &mut x, sgv, 4);
+    if nsg < 1 {
+        return tfl_fail("tflite: no subgraph");
+    }
+    val sg: i64 = tfl_ref(&bytes, &mut x, sgv + 4);
+    var tensors: Vec<TflTensor> = Vec::new();
+    val tv: i64 = tfl_child(&bytes, &mut x, sg, 0);
+    val nt: i64 = tfl_vlen(&bytes, &mut x, tv, 4);
+    i = 0;
+    while i < nt {
+        val tpos: i64 = tfl_ref(&bytes, &mut x, tv + 4 + 4 * i);
+        val t: TflTensor = tfl_read_tensor(&bytes, &mut x, tpos);
+        if t.buffer < 0 || (t.buffer >= nbuf && nbuf > 0) {
+            return tfl_fail("tflite: tensor " + int_to_str(i) + " names buffer " + int_to_str(t.buffer));
+        }
+        tensors.push(t);
+        i = i + 1;
+    }
+    val inpos: i64 = tfl_child(&bytes, &mut x, sg, 1);
+    val sin: Vec<i64> = tfl_ints(&bytes, &mut x, inpos);
+    val outpos: i64 = tfl_child(&bytes, &mut x, sg, 2);
+    val sout: Vec<i64> = tfl_ints(&bytes, &mut x, outpos);
+    var ops: Vec<TflOp> = Vec::new();
+    val opv: i64 = tfl_child(&bytes, &mut x, sg, 3);
+    val nop: i64 = tfl_vlen(&bytes, &mut x, opv, 4);
+    i = 0;
+    while i < nop {
+        val opos: i64 = tfl_ref(&bytes, &mut x, opv + 4 + 4 * i);
+        val op: TflOp = tfl_read_op(&bytes, &mut x, opos, &opcodes);
+        if op.code < 0 {
+            return tfl_fail("tflite: operator " + int_to_str(i) + " has no operator code");
+        }
+        var k: i64 = 0;
+        while k < op.inputs.len() + op.outputs.len() {
+            var ti: i64 = 0;
+            if k < op.inputs.len() {
+                ti = op.inputs.get(k);
+            } else {
+                ti = op.outputs.get(k - op.inputs.len());
+            }
+            if ti < -1 || ti >= nt {
+                return tfl_fail("tflite: operator " + int_to_str(i) + " names tensor " + int_to_str(ti));
+            }
+            k = k + 1;
+        }
+        ops.push(op);
+        i = i + 1;
+    }
+    if !x.ok {
+        return tfl_fail("tflite: malformed subgraph");
+    }
+    return TflModel {
+        ok: true, err: "", version: version, description: desc, bytes: bytes, opcodes: opcodes, tensors: tensors, ops: ops, inputs: sin, outputs: sout, subgraphs: nsg, softmax_mode: TFL_SOFTMAX_FIXED, buf_at: bat, buf_len: blen
+    };
+}
+
+/// Reads a .tflite file. See TflModel.
+pub fn tfl_load(path: str) -> TflModel {
+    return tfl_open(fs_read_bytes(path));
+}
+
+/// The number of elements of a shape (1 for a scalar).
+pub fn tfl_numel(shape: &Vec<i64>) -> i64 {
+    var n: i64 = 1;
+    var i: i64 = 0;
+    while i < shape.len() {
+        n = n * shape.get(i);
+        i = i + 1;
+    }
+    return n;
+}
+
+// ─── Values ─────────────────────────────────────────────────────────────
+
+// The value of a tensor while the model runs: floats for a float32
+// tensor, integers for the others.
+struct TflVal {
+    ready: bool,
+    f: Vec<f64>,
+    q: Vec<i64>,
+}
+
+fn tfl_none() -> TflVal {
+    return TflVal {
+        ready: false, f: Vec::new(), q: Vec::new()
+    };
+}
+
+// The constant held in tensor ti's buffer (not ready when it has none).
+fn tfl_const(m: &TflModel, ti: i64) -> TflVal {
+    val t: TflTensor = m.tensors.get(ti);
+    if t.buffer <= 0 || t.buffer >= m.buf_len.len() {
+        return tfl_none();
+    }
+    val at: i64 = m.buf_at.get(t.buffer);
+    val len: i64 = m.buf_len.get(t.buffer);
+    if len == 0 {
+        return tfl_none();
+    }
+    var size: i64 = 0;
+    if t.ttype == TFL_FLOAT32 || t.ttype == TFL_INT32 {
+        size = 4;
+    } else if t.ttype == TFL_INT8 || t.ttype == TFL_UINT8 {
+        size = 1;
+    } else if t.ttype == TFL_INT16 {
+        size = 2;
+    } else if t.ttype == TFL_INT64 {
+        size = 8;
+    } else {
+        return tfl_none();
+    }
+    val n: i64 = tfl_numel(&t.shape);
+    if n * size > len {
+        return tfl_none();
+    }
+    var x: TflFb = TflFb {
+        lo: at, hi: at + len, ok: true
+    };
+    var f: Vec<f64> = Vec::new();
+    var q: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        if t.ttype == TFL_FLOAT32 {
+            f.push(tfl_f32_word(tfl_le(&m.bytes, &mut x, at + 4 * i, 4)));
+        } else if t.ttype == TFL_UINT8 {
+            q.push(tfl_le(&m.bytes, &mut x, at + i, 1));
+        } else {
+            q.push(tfl_les(&m.bytes, &mut x, at + size * i, size));
+        }
+        i = i + 1;
+    }
+    return TflVal {
+        ready: x.ok, f: f, q: q
+    };
+}
+
+// Tensor ti's value: computed, or its constant.
+fn tfl_get(m: &TflModel, vals: &Vec<TflVal>, ti: i64) -> TflVal {
+    if ti < 0 || ti >= vals.len() {
+        return tfl_none();
+    }
+    val v: TflVal = vals.get(ti);
+    if v.ready {
+        return v;
+    }
+    return tfl_const(m, ti);
+}
+
+fn tfl_put_f(vals: &mut Vec<TflVal>, ti: i64, f: Vec<f64>) {
+    vals.set(ti, TflVal {
+        ready: true, f: f, q: Vec::new()
+    });
+}
+
+fn tfl_put_q(vals: &mut Vec<TflVal>, ti: i64, q: Vec<i64>) {
+    vals.set(ti, TflVal {
+        ready: true, f: Vec::new(), q: q
+    });
+}
+
+fn tfl_scale(t: &TflTensor) -> f64 {
+    if t.scales.len() == 0 {
+        return 0.0;
+    }
+    return t.scales.get(0);
+}
+
+fn tfl_zp(t: &TflTensor) -> i64 {
+    if t.zero_points.len() == 0 {
+        return 0;
+    }
+    return t.zero_points.get(0);
+}
+
+// ─── Fixed-point arithmetic (TFLite common.h, gemmlowp fixedpoint.h) ────
+
+// The int32 that the low 32 bits of v make.
+@wrapping
+fn tfl_wrap32(v: i64) -> i64 {
+    val w: i64 = v & 0xFFFFFFFF;
+    if w >= 2147483648 {
+        return w - 4294967296;
+    }
+    return w;
+}
+
+// C++ integer division by 2^k (truncation toward zero).
+fn tfl_div_pot(v: i64, k: i64) -> i64 {
+    if v >= 0 {
+        return v >> k;
+    }
+    return 0 - ((0 - v) >> k);
+}
+
+/// gemmlowp SaturatingRoundingDoublingHighMul on int32 values.
+pub fn tfl_srdhm(a: i64, b: i64) -> i64 {
+    if a == b && a == -2147483648 {
+        return 2147483647;
+    }
+    val ab: i64 = a * b;
+    var nudge: i64 = 1073741824;
+    if ab < 0 {
+        nudge = 1 - 1073741824;
+    }
+    return tfl_wrap32(tfl_div_pot(ab + nudge, 31));
+}
+
+/// gemmlowp RoundingDivideByPOT on an int32 value (0 <= e <= 31).
+pub fn tfl_rdbp(v: i64, e: i64) -> i64 {
+    val mask: i64 = (1 << e) - 1;
+    val rem: i64 = v & mask;
+    var threshold: i64 = mask >> 1;
+    if v < 0 {
+        threshold = threshold + 1;
+    }
+    var r: i64 = v >> e;
+    if rem > threshold {
+        r = r + 1;
+    }
+    return r;
+}
+
+/// TFLite MultiplyByQuantizedMultiplier (double rounding).
+pub fn tfl_mbqm(x: i64, qm: i64, shift: i64) -> i64 {
+    var ls: i64 = 0;
+    var rs: i64 = 0;
+    if shift > 0 {
+        ls = shift;
+    } else {
+        rs = 0 - shift;
+    }
+    return tfl_rdbp(tfl_srdhm(tfl_wrap32(x * (1 << ls)), qm), rs);
+}
+
+/// A quantized multiplier: the int32 `mult` (Q0.31) and the power of two
+/// `shift` (left when positive).
+pub struct TflQm {
+    pub mult: i64,
+    pub shift: i64,
+}
+
+/// TFLite QuantizeMultiplier of a double multiplier m >= 0.
+pub fn tfl_quantize_multiplier(m: f64) -> TflQm {
+    if m != m || m <= 0.0 {
+        return TflQm {
+            mult: 0, shift: 0
+        };
+    }
+    // frexp: m = q * 2^shift with q in [0.5, 1)
+    val bits: i64 = p_f64_to_bits(m);
+    val e: i64 = (bits >> 52) & 2047;
+    if e == 0 || e == 2047 {
+        return TflQm {
+            mult: 0, shift: 0
+        };
+    }
+    val q: f64 = p_f64_from_bits((bits & 0xFFFFFFFFFFFFF) | (1022 << 52));
+    var shift: i64 = e - 1022;
+    var qf: i64 = tfl_round(q * 2147483648.0);
+    if qf == 2147483648 {
+        qf = qf / 2;
+        shift = shift + 1;
+    }
+    if shift < -31 {
+        shift = 0;
+        qf = 0;
+    }
+    return TflQm {
+        mult: qf, shift: shift
+    };
+}
+
+// x << e of an int32, saturated (gemmlowp SaturatingRoundingMultiplyByPOT
+// with a positive exponent).
+fn tfl_sat_shl(x: i64, e: i64) -> i64 {
+    val threshold: i64 = (1 << (31 - e)) - 1;
+    if x > threshold {
+        return 2147483647;
+    }
+    if x < 0 - threshold {
+        return -2147483648;
+    }
+    return x << e;
+}
+
+fn tfl_add32(a: i64, b: i64) -> i64 {
+    return tfl_wrap32(a + b);
+}
+
+fn tfl_sub32(a: i64, b: i64) -> i64 {
+    return tfl_wrap32(a - b);
+}
+
+// gemmlowp exp_on_interval_between_negative_one_quarter_and_0_excl (Q0.31).
+fn tfl_exp_quarter(a: i64) -> i64 {
+    val constant_term: i64 = 1895147668;
+    val one_third: i64 = 715827883;
+    val x: i64 = tfl_add32(a, 1 << 28);
+    val x2: i64 = tfl_srdhm(x, x);
+    val x3: i64 = tfl_srdhm(x2, x);
+    val x4: i64 = tfl_srdhm(x2, x2);
+    val x4_over_4: i64 = tfl_rdbp(x4, 2);
+    val poly: i64 = tfl_rdbp(tfl_add32(tfl_srdhm(tfl_add32(x4_over_4, x3), one_third), x2), 1);
+    return tfl_add32(constant_term, tfl_srdhm(constant_term, tfl_add32(x, poly)));
+}
+
+/// gemmlowp exp_on_negative_values of a Q5.26 value <= 0: a Q0.31 value.
+pub fn tfl_exp_neg_q5(a: i64) -> i64 {
+    val one_quarter: i64 = 1 << 24;
+    val mask: i64 = one_quarter - 1;
+    val a_mod: i64 = tfl_sub32(a & mask, one_quarter);
+    var result: i64 = tfl_exp_quarter(tfl_sat_shl(a_mod, 5));
+    val remainder: i64 = tfl_sub32(a_mod, a);
+    var mults: Vec<i64> = Vec::new();
+    mults.push(1672461947);
+    mults.push(1302514674);
+    mults.push(790015084);
+    mults.push(290630308);
+    mults.push(39332535);
+    mults.push(720401);
+    mults.push(242);
+    var k: i64 = 0;
+    while k < 7 {
+        // exponents -2 .. 4: bit 26 + exponent of the remainder
+        if (remainder & (1 << (24 + k))) != 0 {
+            result = tfl_srdhm(result, mults.get(k));
+        }
+        k = k + 1;
+    }
+    if a == 0 {
+        result = 2147483647;
+    }
+    return result;
+}
+
+// gemmlowp RoundingHalfSum on int32.
+fn tfl_half_sum(a: i64, b: i64) -> i64 {
+    val s: i64 = a + b;
+    if s >= 0 {
+        return (s + 1) / 2;
+    }
+    return 0 - ((0 - (s - 1)) / 2);
+}
+
+/// gemmlowp one_over_one_plus_x_for_x_in_0_1 (Q0.31 in and out).
+pub fn tfl_one_over_one_plus_x(a: i64) -> i64 {
+    val half_den: i64 = tfl_half_sum(a, 2147483647);
+    var x: i64 = tfl_add32(1515870810, tfl_srdhm(half_den, -1010580540));
+    var i: i64 = 0;
+    while i < 3 {
+        val hdx: i64 = tfl_srdhm(half_den, x);
+        val omh: i64 = tfl_sub32(1 << 29, hdx);
+        x = tfl_add32(x, tfl_sat_shl(tfl_srdhm(x, omh), 2));
+        i = i + 1;
+    }
+    return tfl_sat_shl(x, 1);
+}
+
+fn tfl_clz32(v: i64) -> i64 {
+    var n: i64 = 0;
+    var bit: i64 = 31;
+    while bit >= 0 && ((v >> bit) & 1) == 0 {
+        n = n + 1;
+        bit = bit - 1;
+    }
+    return n;
+}
+
+// ─── Activations and geometry ───────────────────────────────────────────
+
+fn tfl_act_f(act: i64, v: f64) -> f64 {
+    if act == TFL_ACT_RELU {
+        if v < 0.0 {
+            return 0.0;
+        }
+        return v;
+    }
+    if act == TFL_ACT_RELU6 {
+        if v < 0.0 {
+            return 0.0;
+        }
+        if v > 6.0 {
+            return 6.0;
+        }
+        return v;
+    }
+    if act == TFL_ACT_RELU_N1_TO_1 {
+        if v < -1.0 {
+            return -1.0;
+        }
+        if v > 1.0 {
+            return 1.0;
+        }
+        return v;
+    }
+    if act == TFL_ACT_TANH {
+        return act_tanh1(v);
+    }
+    return v;
+}
+
+// An int8 clamp range [lo, hi].
+struct TflRange {
+    lo: i64,
+    hi: i64,
+}
+
+// TFLite's Quantize of a float constant f: zp + round(f / scale), the
+// division in float32.
+fn tfl_quantize_const(f: f64, scale: f64, zp: i64) -> i64 {
+    return zp + tfl_round(tfl_f32(f / scale));
+}
+
+fn tfl_imax(a: i64, b: i64) -> i64 {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn tfl_imin(a: i64, b: i64) -> i64 {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+// CalculateActivationRangeQuantized for an int8 output (TANH and
+// SIGN_BIT, which int8 kernels do not fuse, give the full range).
+fn tfl_act_range(act: i64, t: &TflTensor) -> TflRange {
+    val s: f64 = tfl_scale(t);
+    val zp: i64 = tfl_zp(t);
+    var lo: i64 = -128;
+    var hi: i64 = 127;
+    if act == TFL_ACT_RELU {
+        lo = tfl_imax(lo, tfl_quantize_const(0.0, s, zp));
+    } else if act == TFL_ACT_RELU6 {
+        lo = tfl_imax(lo, tfl_quantize_const(0.0, s, zp));
+        hi = tfl_imin(hi, tfl_quantize_const(6.0, s, zp));
+    } else if act == TFL_ACT_RELU_N1_TO_1 {
+        lo = tfl_imax(lo, tfl_quantize_const(-1.0, s, zp));
+        hi = tfl_imin(hi, tfl_quantize_const(1.0, s, zp));
+    }
+    return TflRange {
+        lo: lo, hi: hi
+    };
+}
+
+fn tfl_clamp(v: i64, r: &TflRange) -> i64 {
+    if v < r.lo {
+        return r.lo;
+    }
+    if v > r.hi {
+        return r.hi;
+    }
+    return v;
+}
+
+// ComputeOutSize: the output extent of a window.
+fn tfl_out_size(padding: i64, n: i64, filter: i64, stride: i64, dil: i64) -> i64 {
+    val eff: i64 = (filter - 1) * dil + 1;
+    if stride <= 0 {
+        return 0;
+    }
+    if padding == TFL_PAD_SAME {
+        return (n + stride - 1) / stride;
+    }
+    return (n + stride - eff) / stride;
+}
+
+// ComputePaddingWithOffset: the padding before the first row / column.
+fn tfl_pad(stride: i64, dil: i64, n: i64, filter: i64, out: i64) -> i64 {
+    val eff: i64 = (filter - 1) * dil + 1;
+    var total: i64 = (out - 1) * stride + eff - n;
+    if total < 0 {
+        total = 0;
+    }
+    return total / 2;
+}
+
+fn tfl_shape_text(s: &Vec<i64>) -> str {
+    var out: str = "[";
+    var i: i64 = 0;
+    while i < s.len() {
+        if i > 0 {
+            out = out + ", ";
+        }
+        out = out + int_to_str(s.get(i));
+        i = i + 1;
+    }
+    return out + "]";
+}
+
+// ─── Kernels ────────────────────────────────────────────────────────────
+// Each takes the operator and the values so far, writes its output value
+// and returns "" or what is wrong.
+
+fn tfl_in(op: &TflOp, k: i64) -> i64 {
+    if k < op.inputs.len() {
+        return op.inputs.get(k);
+    }
+    return -1;
+}
+
+// CONV_2D (dw false) and DEPTHWISE_CONV_2D (dw true).
+fn tfl_op_conv(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>, dw: bool) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    val fi: i64 = tfl_in(op, 1);
+    val bi: i64 = tfl_in(op, 2);
+    if ti < 0 || fi < 0 || op.outputs.len() < 1 {
+        return "needs an input, a filter and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val tf: TflTensor = m.tensors.get(fi);
+    val tout: TflTensor = m.tensors.get(oi);
+    if tin.shape.len() != 4 || tf.shape.len() != 4 || tout.shape.len() != 4 {
+        return "input, filter and output must be 4-D";
+    }
+    val nb: i64 = tin.shape.get(0);
+    val ih: i64 = tin.shape.get(1);
+    val iw: i64 = tin.shape.get(2);
+    val ic: i64 = tin.shape.get(3);
+    val fh: i64 = tf.shape.get(1);
+    val fw: i64 = tf.shape.get(2);
+    val oc: i64 = tout.shape.get(3);
+    var dm: i64 = 1;
+    if dw {
+        if ic <= 0 || tf.shape.get(0) != 1 || tf.shape.get(3) != oc || oc % ic != 0 {
+            return "filter " + tfl_shape_text(&tf.shape) + " does not fit input " + tfl_shape_text(&tin.shape) + " and output " + tfl_shape_text(&tout.shape);
+        }
+        dm = oc / ic;
+        if op.depth_mult != 0 && op.depth_mult != dm {
+            return "depth_multiplier " + int_to_str(op.depth_mult) + ", the shapes give " + int_to_str(dm);
+        }
+    } else if tf.shape.get(0) != oc || tf.shape.get(3) != ic {
+        return "filter " + tfl_shape_text(&tf.shape) + " does not fit input " + tfl_shape_text(&tin.shape) + " and output " + tfl_shape_text(&tout.shape);
+    }
+    if op.stride_h <= 0 || op.stride_w <= 0 || op.dil_h <= 0 || op.dil_w <= 0 {
+        return "strides and dilations must be positive";
+    }
+    val oh: i64 = tfl_out_size(op.padding, ih, fh, op.stride_h, op.dil_h);
+    val ow: i64 = tfl_out_size(op.padding, iw, fw, op.stride_w, op.dil_w);
+    if tout.shape.get(0) != nb || tout.shape.get(1) != oh || tout.shape.get(2) != ow {
+        return "output " + tfl_shape_text(&tout.shape) + ", the options give " + int_to_str(oh) + "x" + int_to_str(ow);
+    }
+    val ph: i64 = tfl_pad(op.stride_h, op.dil_h, ih, fh, oh);
+    val pw: i64 = tfl_pad(op.stride_w, op.dil_w, iw, fw, ow);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    val wv: TflVal = tfl_get(m, vals, fi);
+    val bv: TflVal = tfl_get(m, vals, bi);
+    if !xv.ready || !wv.ready {
+        return "input or filter has no value";
+    }
+    val quant: bool = tin.ttype == TFL_INT8;
+    if !quant && tin.ttype != TFL_FLOAT32 {
+        return "input type " + tfl_type_name(tin.ttype) + " not supported";
+    }
+    if quant && (tf.ttype != TFL_INT8 || tout.ttype != TFL_INT8) {
+        return "int8 input needs an int8 filter and output";
+    }
+    // int8: one multiplier per output channel
+    var mults: Vec<i64> = Vec::new();
+    var shifts: Vec<i64> = Vec::new();
+    var in_off: i64 = 0;
+    var out_zp: i64 = 0;
+    var r: TflRange = TflRange {
+        lo: -128, hi: 127
+    };
+    if quant {
+        if tf.scales.len() == 0 || tin.scales.len() == 0 || tout.scales.len() == 0 {
+            return "int8 tensors without a scale";
+        }
+        var o: i64 = 0;
+        while o < oc {
+            var fsc: f64 = tf.scales.get(0);
+            if tf.scales.len() == oc {
+                fsc = tf.scales.get(o);
+            }
+            val qm: TflQm = tfl_quantize_multiplier(tfl_scale(&tin) * fsc / tfl_scale(&tout));
+            mults.push(qm.mult);
+            shifts.push(qm.shift);
+            o = o + 1;
+        }
+        in_off = 0 - tfl_zp(&tin);
+        out_zp = tfl_zp(&tout);
+        r = tfl_act_range(op.act, &tout);
+    }
+    val have_bias: bool = bv.ready;
+    var outf: Vec<f64> = Vec::new();
+    var outq: Vec<i64> = Vec::new();
+    var b: i64 = 0;
+    while b < nb {
+        var oy: i64 = 0;
+        while oy < oh {
+            var ox: i64 = 0;
+            while ox < ow {
+                var o: i64 = 0;
+                while o < oc {
+                    var c0: i64 = 0;
+                    var c1: i64 = ic;
+                    if dw {
+                        c0 = o / dm;
+                        c1 = c0 + 1;
+                    }
+                    var accf: f64 = 0.0;
+                    var accq: i64 = 0;
+                    var fy: i64 = 0;
+                    while fy < fh {
+                        val iy: i64 = oy * op.stride_h - ph + op.dil_h * fy;
+                        if iy >= 0 && iy < ih {
+                            var fx: i64 = 0;
+                            while fx < fw {
+                                val ix: i64 = ox * op.stride_w - pw + op.dil_w * fx;
+                                if ix >= 0 && ix < iw {
+                                    var c: i64 = c0;
+                                    while c < c1 {
+                                        val xi: i64 = ((b * ih + iy) * iw + ix) * ic + c;
+                                        var wi: i64 = ((o * fh + fy) * fw + fx) * ic + c;
+                                        if dw {
+                                            wi = (fy * fw + fx) * oc + o;
+                                        }
+                                        if quant {
+                                            accq = accq + wv.q.get(wi) * (xv.q.get(xi) + in_off);
+                                        } else {
+                                            accf = accf + xv.f.get(xi) * wv.f.get(wi);
+                                        }
+                                        c = c + 1;
+                                    }
+                                }
+                                fx = fx + 1;
+                            }
+                        }
+                        fy = fy + 1;
+                    }
+                    if quant {
+                        if have_bias {
+                            accq = accq + bv.q.get(o);
+                        }
+                        val v: i64 = tfl_mbqm(tfl_wrap32(accq), mults.get(o), shifts.get(o)) + out_zp;
+                        outq.push(tfl_clamp(v, &r));
+                    } else {
+                        if have_bias {
+                            accf = accf + bv.f.get(o);
+                        }
+                        outf.push(tfl_act_f(op.act, accf));
+                    }
+                    o = o + 1;
+                }
+                ox = ox + 1;
+            }
+            oy = oy + 1;
+        }
+        b = b + 1;
+    }
+    if quant {
+        tfl_put_q(vals, oi, outq);
+    } else {
+        tfl_put_f(vals, oi, outf);
+    }
+    return "";
+}
+
+fn tfl_op_fc(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    val fi: i64 = tfl_in(op, 1);
+    val bi: i64 = tfl_in(op, 2);
+    if ti < 0 || fi < 0 || op.outputs.len() < 1 {
+        return "needs an input, weights and an output";
+    }
+    if op.weights_format != 0 {
+        return "shuffled weights not supported";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val tf: TflTensor = m.tensors.get(fi);
+    val tout: TflTensor = m.tensors.get(oi);
+    if tf.shape.len() != 2 {
+        return "weights must be 2-D, not " + tfl_shape_text(&tf.shape);
+    }
+    val no: i64 = tf.shape.get(0);
+    val depth: i64 = tf.shape.get(1);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    val wv: TflVal = tfl_get(m, vals, fi);
+    val bv: TflVal = tfl_get(m, vals, bi);
+    if !xv.ready || !wv.ready {
+        return "input or weights have no value";
+    }
+    val quant: bool = tin.ttype == TFL_INT8;
+    var n: i64 = xv.f.len();
+    if quant {
+        n = xv.q.len();
+    }
+    if depth <= 0 || n % depth != 0 {
+        return int_to_str(n) + " input values do not split into rows of " + int_to_str(depth);
+    }
+    val batches: i64 = n / depth;
+    if tfl_numel(&tout.shape) != batches * no {
+        return "output " + tfl_shape_text(&tout.shape) + ", want " + int_to_str(batches) + " x " + int_to_str(no);
+    }
+    var mults: Vec<i64> = Vec::new();
+    var shifts: Vec<i64> = Vec::new();
+    var in_off: i64 = 0;
+    var w_off: i64 = 0;
+    var out_zp: i64 = 0;
+    var r: TflRange = TflRange {
+        lo: -128, hi: 127
+    };
+    if quant {
+        if tf.ttype != TFL_INT8 || tout.ttype != TFL_INT8 {
+            return "int8 input needs int8 weights and output";
+        }
+        if tf.scales.len() == 0 || tin.scales.len() == 0 || tout.scales.len() == 0 {
+            return "int8 tensors without a scale";
+        }
+        var o: i64 = 0;
+        while o < no {
+            if tf.scales.len() == no && no > 1 {
+                // per channel: PopulateConvolutionQuantizationParams
+                val qm: TflQm = tfl_quantize_multiplier(tfl_scale(&tin) * tf.scales.get(o) / tfl_scale(&tout));
+                mults.push(qm.mult);
+                shifts.push(qm.shift);
+            } else {
+                // per tensor: GetQuantizedConvolutionMultipler, the input
+                // product in float32
+                val qm2: TflQm = tfl_quantize_multiplier(tfl_f32(tfl_scale(&tin) * tf.scales.get(0)) / tfl_scale(&tout));
+                mults.push(qm2.mult);
+                shifts.push(qm2.shift);
+            }
+            o = o + 1;
+        }
+        in_off = 0 - tfl_zp(&tin);
+        w_off = 0 - tfl_zp(&tf);
+        out_zp = tfl_zp(&tout);
+        r = tfl_act_range(op.act, &tout);
+    } else if tin.ttype != TFL_FLOAT32 {
+        return "input type " + tfl_type_name(tin.ttype) + " not supported";
+    }
+    var outf: Vec<f64> = Vec::new();
+    var outq: Vec<i64> = Vec::new();
+    var b: i64 = 0;
+    while b < batches {
+        var o: i64 = 0;
+        while o < no {
+            var accf: f64 = 0.0;
+            var accq: i64 = 0;
+            var d: i64 = 0;
+            while d < depth {
+                if quant {
+                    accq = accq + (wv.q.get(o * depth + d) + w_off) * (xv.q.get(b * depth + d) + in_off);
+                } else {
+                    accf = accf + xv.f.get(b * depth + d) * wv.f.get(o * depth + d);
+                }
+                d = d + 1;
+            }
+            if quant {
+                if bv.ready {
+                    accq = accq + bv.q.get(o);
+                }
+                val v: i64 = tfl_mbqm(tfl_wrap32(accq), mults.get(o), shifts.get(o)) + out_zp;
+                outq.push(tfl_clamp(v, &r));
+            } else {
+                if bv.ready {
+                    accf = accf + bv.f.get(o);
+                }
+                outf.push(tfl_act_f(op.act, accf));
+            }
+            o = o + 1;
+        }
+        b = b + 1;
+    }
+    if quant {
+        tfl_put_q(vals, oi, outq);
+    } else {
+        tfl_put_f(vals, oi, outf);
+    }
+    return "";
+}
+
+// AVERAGE_POOL_2D (avg true) and MAX_POOL_2D.
+fn tfl_op_pool(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>, avg: bool) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    if ti < 0 || op.outputs.len() < 1 {
+        return "needs an input and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val tout: TflTensor = m.tensors.get(oi);
+    if tin.shape.len() != 4 || tout.shape.len() != 4 {
+        return "input and output must be 4-D";
+    }
+    val nb: i64 = tin.shape.get(0);
+    val ih: i64 = tin.shape.get(1);
+    val iw: i64 = tin.shape.get(2);
+    val ch: i64 = tin.shape.get(3);
+    val fh: i64 = op.filter_h;
+    val fw: i64 = op.filter_w;
+    if fh <= 0 || fw <= 0 || op.stride_h <= 0 || op.stride_w <= 0 {
+        return "filter and strides must be positive";
+    }
+    val oh: i64 = tfl_out_size(op.padding, ih, fh, op.stride_h, 1);
+    val ow: i64 = tfl_out_size(op.padding, iw, fw, op.stride_w, 1);
+    if tout.shape.get(0) != nb || tout.shape.get(1) != oh || tout.shape.get(2) != ow || tout.shape.get(3) != ch {
+        return "output " + tfl_shape_text(&tout.shape) + ", the options give " + int_to_str(oh) + "x" + int_to_str(ow);
+    }
+    val ph: i64 = tfl_pad(op.stride_h, 1, ih, fh, oh);
+    val pw: i64 = tfl_pad(op.stride_w, 1, iw, fw, ow);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    if !xv.ready {
+        return "input has no value";
+    }
+    val quant: bool = tin.ttype == TFL_INT8;
+    if !quant && tin.ttype != TFL_FLOAT32 {
+        return "input type " + tfl_type_name(tin.ttype) + " not supported";
+    }
+    var r: TflRange = TflRange {
+        lo: -128, hi: 127
+    };
+    if quant {
+        r = tfl_act_range(op.act, &tout);
+    }
+    var outf: Vec<f64> = Vec::new();
+    var outq: Vec<i64> = Vec::new();
+    var b: i64 = 0;
+    while b < nb {
+        var oy: i64 = 0;
+        while oy < oh {
+            var ox: i64 = 0;
+            while ox < ow {
+                val y0: i64 = oy * op.stride_h - ph;
+                val x0: i64 = ox * op.stride_w - pw;
+                val fy0: i64 = tfl_imax(0, 0 - y0);
+                val fy1: i64 = tfl_imin(fh, ih - y0);
+                val fx0: i64 = tfl_imax(0, 0 - x0);
+                val fx1: i64 = tfl_imin(fw, iw - x0);
+                var c: i64 = 0;
+                while c < ch {
+                    var sumf: f64 = 0.0;
+                    var maxf: f64 = 0.0;
+                    var sumq: i64 = 0;
+                    var maxq: i64 = -128;
+                    var count: i64 = 0;
+                    var fy: i64 = fy0;
+                    while fy < fy1 {
+                        var fx: i64 = fx0;
+                        while fx < fx1 {
+                            val xi: i64 = ((b * ih + y0 + fy) * iw + x0 + fx) * ch + c;
+                            if quant {
+                                val q: i64 = xv.q.get(xi);
+                                sumq = sumq + q;
+                                if count == 0 || q > maxq {
+                                    maxq = q;
+                                }
+                            } else {
+                                val f: f64 = xv.f.get(xi);
+                                sumf = sumf + f;
+                                if count == 0 || f > maxf {
+                                    maxf = f;
+                                }
+                            }
+                            count = count + 1;
+                            fx = fx + 1;
+                        }
+                        fy = fy + 1;
+                    }
+                    if count == 0 {
+                        return "an empty pooling window";
+                    }
+                    if quant {
+                        var v: i64 = maxq;
+                        if avg {
+                            // round to the nearest, halves away from zero
+                            if sumq > 0 {
+                                v = (sumq + count / 2) / count;
+                            } else {
+                                v = 0 - ((0 - sumq + count / 2) / count);
+                            }
+                        }
+                        outq.push(tfl_clamp(v, &r));
+                    } else {
+                        var vf: f64 = maxf;
+                        if avg {
+                            vf = sumf / (count as f64);
+                        }
+                        outf.push(tfl_act_f(op.act, vf));
+                    }
+                    c = c + 1;
+                }
+                ox = ox + 1;
+            }
+            oy = oy + 1;
+        }
+        b = b + 1;
+    }
+    if quant {
+        tfl_put_q(vals, oi, outq);
+    } else {
+        tfl_put_f(vals, oi, outf);
+    }
+    return "";
+}
+
+// The strides of `shape` read as a shape of rank `rank` (ones in front),
+// 0 on a broadcast axis of extent 1.
+fn tfl_bstrides(shape: &Vec<i64>, rank: i64) -> Vec<i64> {
+    var st: Vec<i64> = Vec::filled(rank, 0);
+    var s: i64 = 1;
+    var k: i64 = 0;
+    while k < shape.len() {
+        val ax: i64 = shape.len() - 1 - k;
+        val d: i64 = shape.get(ax);
+        if d != 1 {
+            st.set(rank - 1 - k, s);
+        }
+        s = s * d;
+        k = k + 1;
+    }
+    return st;
+}
+
+fn tfl_op_add(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>) -> str {
+    val ai: i64 = tfl_in(op, 0);
+    val bi: i64 = tfl_in(op, 1);
+    if ai < 0 || bi < 0 || op.outputs.len() < 1 {
+        return "needs two inputs and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val ta: TflTensor = m.tensors.get(ai);
+    val tb: TflTensor = m.tensors.get(bi);
+    val tout: TflTensor = m.tensors.get(oi);
+    val av: TflVal = tfl_get(m, vals, ai);
+    val bv: TflVal = tfl_get(m, vals, bi);
+    if !av.ready || !bv.ready {
+        return "an input has no value";
+    }
+    val rank: i64 = tout.shape.len();
+    if ta.shape.len() > rank || tb.shape.len() > rank {
+        return "inputs " + tfl_shape_text(&ta.shape) + " and " + tfl_shape_text(&tb.shape) + " do not broadcast to " + tfl_shape_text(&tout.shape);
+    }
+    var k: i64 = 0;
+    while k < rank {
+        val od: i64 = tout.shape.get(rank - 1 - k);
+        if k < ta.shape.len() {
+            val d: i64 = ta.shape.get(ta.shape.len() - 1 - k);
+            if d != 1 && d != od {
+                return "input " + tfl_shape_text(&ta.shape) + " does not broadcast to " + tfl_shape_text(&tout.shape);
+            }
+        }
+        if k < tb.shape.len() {
+            val d2: i64 = tb.shape.get(tb.shape.len() - 1 - k);
+            if d2 != 1 && d2 != od {
+                return "input " + tfl_shape_text(&tb.shape) + " does not broadcast to " + tfl_shape_text(&tout.shape);
+            }
+        }
+        k = k + 1;
+    }
+    val sa: Vec<i64> = tfl_bstrides(&ta.shape, rank);
+    val sb: Vec<i64> = tfl_bstrides(&tb.shape, rank);
+    val quant: bool = ta.ttype == TFL_INT8;
+    if !quant && ta.ttype != TFL_FLOAT32 {
+        return "input type " + tfl_type_name(ta.ttype) + " not supported";
+    }
+    if quant && (tb.ttype != TFL_INT8 || tout.ttype != TFL_INT8) {
+        return "int8 ADD needs int8 inputs and output";
+    }
+    // int8: ADD's Prepare (left shift 20, three multipliers)
+    var q1: TflQm = TflQm {
+        mult: 0, shift: 0
+    };
+    var q2: TflQm = TflQm {
+        mult: 0, shift: 0
+    };
+    var qo: TflQm = TflQm {
+        mult: 0, shift: 0
+    };
+    var r: TflRange = TflRange {
+        lo: -128, hi: 127
+    };
+    if quant {
+        val s1: f64 = tfl_scale(&ta);
+        val s2: f64 = tfl_scale(&tb);
+        val so: f64 = tfl_scale(&tout);
+        val twice_max: f64 = 2.0 * math_max_f64(s1, s2);
+        q1 = tfl_quantize_multiplier(s1 / twice_max);
+        q2 = tfl_quantize_multiplier(s2 / twice_max);
+        qo = tfl_quantize_multiplier(twice_max / (1048576.0 * so));
+        r = tfl_act_range(op.act, &tout);
+    }
+    val za: i64 = tfl_zp(&ta);
+    val zb: i64 = tfl_zp(&tb);
+    val zo: i64 = tfl_zp(&tout);
+    val n: i64 = tfl_numel(&tout.shape);
+    var outf: Vec<f64> = Vec::new();
+    var outq: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        var rest: i64 = i;
+        var ia: i64 = 0;
+        var ib: i64 = 0;
+        var ax: i64 = rank - 1;
+        while ax >= 0 {
+            val d: i64 = tout.shape.get(ax);
+            val idx: i64 = rest % d;
+            rest = rest / d;
+            ia = ia + idx * sa.get(ax);
+            ib = ib + idx * sb.get(ax);
+            ax = ax - 1;
+        }
+        if quant {
+            val x1: i64 = tfl_mbqm(tfl_wrap32((av.q.get(ia) - za) * 1048576), q1.mult, q1.shift);
+            val x2: i64 = tfl_mbqm(tfl_wrap32((bv.q.get(ib) - zb) * 1048576), q2.mult, q2.shift);
+            val v: i64 = tfl_mbqm(tfl_wrap32(x1 + x2), qo.mult, qo.shift) + zo;
+            outq.push(tfl_clamp(v, &r));
+        } else {
+            outf.push(tfl_act_f(op.act, av.f.get(ia) + bv.f.get(ib)));
+        }
+        i = i + 1;
+    }
+    if quant {
+        tfl_put_q(vals, oi, outq);
+    } else {
+        tfl_put_f(vals, oi, outf);
+    }
+    return "";
+}
+
+fn tfl_op_reshape(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    if ti < 0 || op.outputs.len() < 1 {
+        return "needs an input and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    if !xv.ready {
+        return "input has no value";
+    }
+    val tout: TflTensor = m.tensors.get(oi);
+    val n: i64 = xv.f.len() + xv.q.len();
+    val want: i64 = tfl_numel(&tout.shape);
+    if want > 0 && want != n {
+        return "output " + tfl_shape_text(&tout.shape) + " does not hold " + int_to_str(n) + " values";
+    }
+    vals.set(oi, xv);
+    return "";
+}
+
+// The 256-entry int8 table of LOGISTIC (tanh false) or TANH (LUTPopulate:
+// every step in float32).
+fn tfl_lut(tin: &TflTensor, tout: &TflTensor, tanh: bool) -> Vec<i64> {
+    val in_s: f64 = tfl_scale(tin);
+    val in_zp: i64 = tfl_zp(tin);
+    val inv: f64 = tfl_f32(1.0 / tfl_scale(tout));
+    val out_zp: i64 = tfl_zp(tout);
+    var lut: Vec<i64> = Vec::new();
+    var v: i64 = -128;
+    while v <= 127 {
+        val deq: f64 = tfl_f32(in_s * ((v - in_zp) as f64));
+        var t: f64 = 0.0;
+        if tanh {
+            t = tfl_f32(act_tanh1(deq));
+        } else {
+            val e: f64 = tfl_f32(math_exp(0.0 - deq));
+            t = tfl_f32(1.0 / tfl_f32(1.0 + e));
+        }
+        val q: i64 = tfl_round(tfl_f32(t * inv)) + out_zp;
+        lut.push(tfl_imax(-128, tfl_imin(127, q)));
+        v = v + 1;
+    }
+    return lut;
+}
+
+// LOGISTIC (tanh false) and TANH.
+fn tfl_op_sigmoid(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>, tanh: bool) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    if ti < 0 || op.outputs.len() < 1 {
+        return "needs an input and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val tout: TflTensor = m.tensors.get(oi);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    if !xv.ready {
+        return "input has no value";
+    }
+    if tin.ttype == TFL_INT8 {
+        if tin.scales.len() == 0 || tout.scales.len() == 0 {
+            return "int8 tensors without a scale";
+        }
+        val lut: Vec<i64> = tfl_lut(&tin, &tout, tanh);
+        var outq: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < xv.q.len() {
+            outq.push(lut.get(xv.q.get(i) + 128));
+            i = i + 1;
+        }
+        tfl_put_q(vals, oi, outq);
+        return "";
+    }
+    if tin.ttype != TFL_FLOAT32 {
+        return "input type " + tfl_type_name(tin.ttype) + " not supported";
+    }
+    var outf: Vec<f64> = Vec::new();
+    var j: i64 = 0;
+    while j < xv.f.len() {
+        val f: f64 = xv.f.get(j);
+        if tanh {
+            outf.push(act_tanh1(f));
+        } else {
+            outf.push(1.0 / (1.0 + math_exp(0.0 - f)));
+        }
+        j = j + 1;
+    }
+    tfl_put_f(vals, oi, outf);
+    return "";
+}
+
+// int8 SOFTMAX, reference_ops::Softmax: gemmlowp fixed point.
+fn tfl_softmax_fixed(x: &Vec<i64>, rows: i64, depth: i64, in_scale: f64, beta: f64) -> Vec<i64> {
+    // PreprocessSoftmaxScaling with 5 integer bits
+    var real: f64 = beta * in_scale * 67108864.0;
+    if real > 2147483647.0 {
+        real = 2147483647.0;
+    }
+    val qm: TflQm = tfl_quantize_multiplier(real);
+    // CalculateInputRadius(5, left shift)
+    val radius: f64 = math_floor(31.0 * 67108864.0 / math_pow(2.0, qm.shift as f64));
+    val diff_min: i64 = 0 - (radius as i64);
+    var out: Vec<i64> = Vec::new();
+    var row: i64 = 0;
+    while row < rows {
+        val base: i64 = row * depth;
+        var mx: i64 = -128;
+        var c: i64 = 0;
+        while c < depth {
+            mx = tfl_imax(mx, x.get(base + c));
+            c = c + 1;
+        }
+        var sum: i64 = 0;
+        c = 0;
+        while c < depth {
+            val diff: i64 = x.get(base + c) - mx;
+            if diff >= diff_min {
+                val sc: i64 = tfl_srdhm(tfl_wrap32(diff * (1 << qm.shift)), qm.mult);
+                sum = tfl_add32(sum, tfl_rdbp(tfl_exp_neg_q5(sc), 12));
+            }
+            c = c + 1;
+        }
+        // GetReciprocal(sum, 12)
+        val headroom: i64 = tfl_clz32(sum);
+        val over: i64 = 12 - headroom;
+        val shifted: i64 = tfl_wrap32(((sum << headroom) & 0xFFFFFFFF) - 2147483648);
+        val scale: i64 = tfl_one_over_one_plus_x(shifted);
+        c = 0;
+        while c < depth {
+            val diff2: i64 = x.get(base + c) - mx;
+            if diff2 >= diff_min {
+                val sc2: i64 = tfl_srdhm(tfl_wrap32(diff2 * (1 << qm.shift)), qm.mult);
+                val e: i64 = tfl_exp_neg_q5(sc2);
+                val unsat: i64 = tfl_rdbp(tfl_srdhm(scale, e), over + 31 - 8);
+                out.push(tfl_imax(-128, tfl_imin(127, unsat - 128)));
+            } else {
+                out.push(-128);
+            }
+            c = c + 1;
+        }
+        row = row + 1;
+    }
+    return out;
+}
+
+// int8 SOFTMAX, optimized_ops::Softmax: a float32 table of exp.
+fn tfl_softmax_table(x: &Vec<i64>, rows: i64, depth: i64, in_scale: f64, beta: f64, out_scale: f64, out_zp: i64) -> Vec<i64> {
+    val sc: f64 = 0.0 - tfl_f32(in_scale * beta);
+    var table: Vec<f64> = Vec::filled(256, 0.0);
+    var v: i64 = 0;
+    while v <= 255 {
+        table.set(255 - v, tfl_f32(math_exp(tfl_f32(sc * (v as f64)))));
+        v = v + 1;
+    }
+    var out: Vec<i64> = Vec::new();
+    var row: i64 = 0;
+    while row < rows {
+        val base: i64 = row * depth;
+        var mx: i64 = -128;
+        var c: i64 = 0;
+        while c < depth {
+            mx = tfl_imax(mx, x.get(base + c));
+            c = c + 1;
+        }
+        var sum: f64 = 0.0;
+        c = 0;
+        while c < depth {
+            sum = tfl_f32(sum + table.get(255 - mx + x.get(base + c)));
+            c = c + 1;
+        }
+        val inv: f64 = tfl_f32(1.0 / tfl_f32(sum * out_scale));
+        c = 0;
+        while c < depth {
+            val p: f64 = tfl_f32(table.get(255 - mx + x.get(base + c)) * inv);
+            out.push(tfl_imax(-128, tfl_imin(127, tfl_round(p) + out_zp)));
+            c = c + 1;
+        }
+        row = row + 1;
+    }
+    return out;
+}
+
+fn tfl_op_softmax(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    if ti < 0 || op.outputs.len() < 1 {
+        return "needs an input and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val tout: TflTensor = m.tensors.get(oi);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    if !xv.ready {
+        return "input has no value";
+    }
+    if tin.shape.len() == 0 {
+        return "a scalar input";
+    }
+    val depth: i64 = tin.shape.get(tin.shape.len() - 1);
+    if tin.ttype == TFL_INT8 {
+        if depth <= 0 || xv.q.len() % depth != 0 {
+            return "bad input shape " + tfl_shape_text(&tin.shape);
+        }
+        if tin.scales.len() == 0 || tout.scales.len() == 0 || tout.ttype != TFL_INT8 {
+            return "int8 SOFTMAX needs quantized int8 input and output";
+        }
+        val rows: i64 = xv.q.len() / depth;
+        if m.softmax_mode == TFL_SOFTMAX_TABLE {
+            tfl_put_q(vals, oi, tfl_softmax_table(&xv.q, rows, depth, tfl_scale(&tin), op.beta, tfl_scale(&tout), tfl_zp(&tout)));
+        } else {
+            if tfl_zp(&tout) != -128 {
+                return "int8 SOFTMAX output zero point " + int_to_str(tfl_zp(&tout)) + ", the kernel needs -128";
+            }
+            tfl_put_q(vals, oi, tfl_softmax_fixed(&xv.q, rows, depth, tfl_scale(&tin), op.beta));
+        }
+        return "";
+    }
+    if tin.ttype != TFL_FLOAT32 {
+        return "input type " + tfl_type_name(tin.ttype) + " not supported";
+    }
+    if depth <= 0 || xv.f.len() % depth != 0 {
+        return "bad input shape " + tfl_shape_text(&tin.shape);
+    }
+    val rows2: i64 = xv.f.len() / depth;
+    var outf: Vec<f64> = Vec::filled(xv.f.len(), 0.0);
+    var row: i64 = 0;
+    while row < rows2 {
+        val base: i64 = row * depth;
+        var mx: f64 = xv.f.get(base);
+        var c: i64 = 1;
+        while c < depth {
+            mx = math_max_f64(mx, xv.f.get(base + c));
+            c = c + 1;
+        }
+        var sum: f64 = 0.0;
+        c = 0;
+        while c < depth {
+            val e: f64 = math_exp((xv.f.get(base + c) - mx) * op.beta);
+            outf.set(base + c, e);
+            sum = sum + e;
+            c = c + 1;
+        }
+        c = 0;
+        while c < depth {
+            outf.set(base + c, outf.get(base + c) / sum);
+            c = c + 1;
+        }
+        row = row + 1;
+    }
+    tfl_put_f(vals, oi, outf);
+    return "";
+}
+
+// QUANTIZE (float32 to int8: AffineQuantize, the division in double) and
+// DEQUANTIZE (int8 to float32).
+fn tfl_op_quant(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>, to_int: bool) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    if ti < 0 || op.outputs.len() < 1 {
+        return "needs an input and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val tout: TflTensor = m.tensors.get(oi);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    if !xv.ready {
+        return "input has no value";
+    }
+    if to_int {
+        if tin.ttype != TFL_FLOAT32 || tout.ttype != TFL_INT8 || tout.scales.len() == 0 {
+            return "QUANTIZE from " + tfl_type_name(tin.ttype) + " to " + tfl_type_name(tout.ttype) + " not supported";
+        }
+        val s: f64 = tfl_scale(&tout);
+        val zp: i64 = tfl_zp(&tout);
+        var outq: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < xv.f.len() {
+            val q: i64 = tfl_round(tfl_f32(xv.f.get(i)) / s) + zp;
+            outq.push(tfl_imax(-128, tfl_imin(127, q)));
+            i = i + 1;
+        }
+        tfl_put_q(vals, oi, outq);
+        return "";
+    }
+    if tin.ttype != TFL_INT8 || tout.ttype != TFL_FLOAT32 || tin.scales.len() == 0 {
+        return "DEQUANTIZE from " + tfl_type_name(tin.ttype) + " to " + tfl_type_name(tout.ttype) + " not supported";
+    }
+    val s2: f64 = tfl_scale(&tin);
+    val zp2: i64 = tfl_zp(&tin);
+    var outf: Vec<f64> = Vec::new();
+    var j: i64 = 0;
+    while j < xv.q.len() {
+        outf.push(tfl_f32(s2 * ((xv.q.get(j) - zp2) as f64)));
+        j = j + 1;
+    }
+    tfl_put_f(vals, oi, outf);
+    return "";
+}
+
+// RELU and RELU6 (six true): float clamps; int8 rescales to the output's
+// quantization (QuantizedReluX) and clamps.
+fn tfl_op_relu(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>, six: bool) -> str {
+    val ti: i64 = tfl_in(op, 0);
+    if ti < 0 || op.outputs.len() < 1 {
+        return "needs an input and an output";
+    }
+    val oi: i64 = op.outputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val tout: TflTensor = m.tensors.get(oi);
+    val xv: TflVal = tfl_get(m, vals, ti);
+    if !xv.ready {
+        return "input has no value";
+    }
+    var act: i64 = TFL_ACT_RELU;
+    if six {
+        act = TFL_ACT_RELU6;
+    }
+    if tin.ttype == TFL_INT8 {
+        if tin.scales.len() == 0 || tout.scales.len() == 0 {
+            return "int8 tensors without a scale";
+        }
+        val qm: TflQm = tfl_quantize_multiplier(tfl_scale(&tin) / tfl_scale(&tout));
+        val zi: i64 = tfl_zp(&tin);
+        val zo: i64 = tfl_zp(&tout);
+        val r: TflRange = tfl_act_range(act, &tout);
+        var outq: Vec<i64> = Vec::new();
+        var i: i64 = 0;
+        while i < xv.q.len() {
+            val v: i64 = zo + tfl_mbqm(xv.q.get(i) - zi, qm.mult, qm.shift);
+            outq.push(tfl_clamp(v, &r));
+            i = i + 1;
+        }
+        tfl_put_q(vals, oi, outq);
+        return "";
+    }
+    if tin.ttype != TFL_FLOAT32 {
+        return "input type " + tfl_type_name(tin.ttype) + " not supported";
+    }
+    var outf: Vec<f64> = Vec::new();
+    var j: i64 = 0;
+    while j < xv.f.len() {
+        outf.push(tfl_act_f(act, xv.f.get(j)));
+        j = j + 1;
+    }
+    tfl_put_f(vals, oi, outf);
+    return "";
+}
+
+fn tfl_exec(m: &TflModel, op: &TflOp, vals: &mut Vec<TflVal>) -> str {
+    val c: i64 = op.code;
+    if c == TFL_OP_CONV_2D {
+        return tfl_op_conv(m, op, vals, false);
+    }
+    if c == TFL_OP_DEPTHWISE_CONV_2D {
+        return tfl_op_conv(m, op, vals, true);
+    }
+    if c == TFL_OP_FULLY_CONNECTED {
+        return tfl_op_fc(m, op, vals);
+    }
+    if c == TFL_OP_AVERAGE_POOL_2D {
+        return tfl_op_pool(m, op, vals, true);
+    }
+    if c == TFL_OP_MAX_POOL_2D {
+        return tfl_op_pool(m, op, vals, false);
+    }
+    if c == TFL_OP_ADD {
+        return tfl_op_add(m, op, vals);
+    }
+    if c == TFL_OP_RESHAPE {
+        return tfl_op_reshape(m, op, vals);
+    }
+    if c == TFL_OP_SOFTMAX {
+        return tfl_op_softmax(m, op, vals);
+    }
+    if c == TFL_OP_LOGISTIC {
+        return tfl_op_sigmoid(m, op, vals, false);
+    }
+    if c == TFL_OP_TANH {
+        return tfl_op_sigmoid(m, op, vals, true);
+    }
+    if c == TFL_OP_QUANTIZE {
+        return tfl_op_quant(m, op, vals, true);
+    }
+    if c == TFL_OP_DEQUANTIZE {
+        return tfl_op_quant(m, op, vals, false);
+    }
+    if c == TFL_OP_RELU {
+        return tfl_op_relu(m, op, vals, false);
+    }
+    if c == TFL_OP_RELU6 {
+        return tfl_op_relu(m, op, vals, true);
+    }
+    return "operator not supported";
+}
+
+// ─── Running ────────────────────────────────────────────────────────────
+
+/// The result of tfl_run: the model's first output. `f` holds its values
+/// as floats (an int8 output dequantized: (q - zero_point) * scale), `q`
+/// the integers of an integer output (empty for a float output).
+pub struct TflOut {
+    pub ok: bool,
+    pub err: str,
+    pub shape: Vec<i64>,
+    pub ttype: i64,
+    pub f: Vec<f64>,
+    pub q: Vec<i64>,
+}
+
+fn tfl_out_err(msg: str) -> TflOut {
+    return TflOut {
+        ok: false, err: msg, shape: Vec::new(), ttype: 0, f: Vec::new(), q: Vec::new()
+    };
+}
+
+/// Runs the model on one input: `input_f` for a float32 input tensor,
+/// `input_q` for an integer one (int8 values in -128..127). The values are
+/// in row-major order of the input's shape.
+pub fn tfl_run(m: &TflModel, input_f: Vec<f64>, input_q: Vec<i64>) -> TflOut {
+    if !m.ok {
+        return tfl_out_err(m.err);
+    }
+    if m.inputs.len() != 1 || m.outputs.len() < 1 {
+        return tfl_out_err("tflite: " + int_to_str(m.inputs.len()) + " inputs; tfl_run feeds one");
+    }
+    var vals: Vec<TflVal> = Vec::new();
+    var i: i64 = 0;
+    while i < m.tensors.len() {
+        vals.push(tfl_none());
+        i = i + 1;
+    }
+    val ti: i64 = m.inputs.get(0);
+    val tin: TflTensor = m.tensors.get(ti);
+    val want: i64 = tfl_numel(&tin.shape);
+    if tin.ttype == TFL_FLOAT32 {
+        if input_f.len() != want {
+            return tfl_out_err("tflite: input " + tfl_shape_text(&tin.shape) + " takes " + int_to_str(want) + " floats, got " + int_to_str(input_f.len()));
+        }
+        tfl_put_f(&mut vals, ti, input_f);
+    } else if tin.ttype == TFL_INT8 {
+        if input_q.len() != want {
+            return tfl_out_err("tflite: input " + tfl_shape_text(&tin.shape) + " takes " + int_to_str(want) + " int8 values, got " + int_to_str(input_q.len()));
+        }
+        var k: i64 = 0;
+        while k < input_q.len() {
+            if input_q.get(k) < -128 || input_q.get(k) > 127 {
+                return tfl_out_err("tflite: input value " + int_to_str(input_q.get(k)) + " is not an int8");
+            }
+            k = k + 1;
+        }
+        tfl_put_q(&mut vals, ti, input_q);
+    } else {
+        return tfl_out_err("tflite: input type " + tfl_type_name(tin.ttype) + " not supported");
+    }
+    var j: i64 = 0;
+    while j < m.ops.len() {
+        val op: TflOp = m.ops.get(j);
+        val e: str = tfl_exec(m, &op, &mut vals);
+        if str_len(e) > 0 {
+            return tfl_out_err("tflite: operator " + int_to_str(j) + " (" + tfl_op_name(op.code) + "): " + e);
+        }
+        j = j + 1;
+    }
+    val oi: i64 = m.outputs.get(0);
+    val tout: TflTensor = m.tensors.get(oi);
+    val v: TflVal = tfl_get(m, &vals, oi);
+    if !v.ready {
+        return tfl_out_err("tflite: the output has no value");
+    }
+    if tout.ttype == TFL_FLOAT32 {
+        return TflOut {
+            ok: true, err: "", shape: tout.shape, ttype: tout.ttype, f: v.f, q: Vec::new()
+        };
+    }
+    val s: f64 = tfl_scale(&tout);
+    val zp: i64 = tfl_zp(&tout);
+    var f: Vec<f64> = Vec::new();
+    var k2: i64 = 0;
+    while k2 < v.q.len() {
+        f.push(((v.q.get(k2) - zp) as f64) * s);
+        k2 = k2 + 1;
+    }
+    return TflOut {
+        ok: true, err: "", shape: tout.shape, ttype: tout.ttype, f: f, q: v.q
+    };
+}
+
+/// tfl_run with a float32 input.
+pub fn tfl_run_f64(m: &TflModel, input: Vec<f64>) -> TflOut {
+    return tfl_run(m, input, Vec::new());
+}
+
+/// tfl_run with an int8 input.
+pub fn tfl_run_i64(m: &TflModel, input: Vec<i64>) -> TflOut {
+    return tfl_run(m, Vec::new(), input);
+}

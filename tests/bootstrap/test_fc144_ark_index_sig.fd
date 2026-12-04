@@ -1,0 +1,73 @@
+// FC144 (docs/roadmap/compiler-roadmap.md): ark reads its registry index
+// through an Ed25519 signature check (compiler/ark.fd ark_index_read_with,
+// ark_index_sig_ok). The key it trusts comes from ARK_INDEX_KEY or
+// ~/.ark/index-key, never from the index; each file <name> has
+// <name>.sig beside it.
+//   - RFC 8032 test 1: the known signature of the empty message verifies,
+//     and signing gives the same bytes;
+//   - a signed fixture index file passes;
+//   - the same file with one line changed (another commit) is rejected
+//     with an error that names the file;
+//   - a file with no .sig is rejected when a key is set;
+//   - with no key the file is read as before, unless signing is required.
+//
+// Expected output:
+// rfc8032 verify ok
+// rfc8032 sign ok
+// signed passes ok
+// tampered rejected ok
+// tampered error ok
+// unsigned rejected ok
+// no key reads ok
+// required no key rejected ok
+
+use core;
+use vec;
+use string;
+use compiler::ark;
+
+fn check(label: str, cond: bool) {
+    if cond {
+        println(label + " ok");
+    } else {
+        println(label + " FAILED");
+    }
+}
+
+fn main() -> i64 {
+    val seed_hex: str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    val key_hex: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    val sig_empty: str = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
+    check("rfc8032 verify", ark_index_sig_ok(key_hex, "", sig_empty));
+    check("rfc8032 sign", ark_index_sign_text(ark_hex_bytes(seed_hex), "") == sig_empty);
+
+    val dir: str = "fc144_index_tmp";
+    p_mkdir(dir);
+    val good: str = "1.0.0 https://example.com/demo.git v1.0.0 0123456789abcdef0123456789abcdef01234567\n1.1.0 https://example.com/demo.git v1.1.0 89abcdef0123456789abcdef0123456789abcdef\n";
+    p_file_write(dir + "/demo", good);
+    p_file_write(dir + "/demo.sig", ark_index_sign_text(ark_hex_bytes(seed_hex), good) + "\n");
+    val r1: ArkIndexFile = ark_index_read_with(dir, "demo", key_hex, false);
+    check("signed passes", r1.ok && r1.content == good);
+
+    // one line changed after signing: 1.1.0 now points at another commit
+    val bad: str = str_replace(good, "89abcdef0123456789abcdef0123456789abcdef", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    p_file_write(dir + "/demo", bad);
+    val r2: ArkIndexFile = ark_index_read_with(dir, "demo", key_hex, false);
+    check("tampered rejected", !r2.ok);
+    check("tampered error", str_contains(r2.err, "'demo' does not match its signature"));
+
+    p_file_write(dir + "/other", good);
+    val r3: ArkIndexFile = ark_index_read_with(dir, "other", key_hex, false);
+    check("unsigned rejected", !r3.ok && str_contains(r3.err, "has no signature"));
+
+    val r4: ArkIndexFile = ark_index_read_with(dir, "other", "", false);
+    check("no key reads", r4.ok && r4.content == good);
+    val r5: ArkIndexFile = ark_index_read_with(dir, "other", "", true);
+    check("required no key rejected", !r5.ok && str_contains(r5.err, "ARK_REQUIRE_SIGNED"));
+
+    p_file_delete(dir + "/demo");
+    p_file_delete(dir + "/demo.sig");
+    p_file_delete(dir + "/other");
+    p_rmdir(dir);
+    return 0;
+}

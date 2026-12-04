@@ -1,0 +1,70 @@
+// FC148 (docs/roadmap/compiler-roadmap.md): `fid parse-header` binds C
+// structs as @repr(C) Fides structs and float and string #defines as
+// constants, and lists what it leaves out (compiler/cparser.fd
+// cp_struct_body, cp_define_literal), on at_import/fc148_structs.h:
+//   - `typedef struct TAG {..} NAME;`, `typedef struct {..} NAME;` and
+//     `struct NAME {..};` each give a @repr(C) struct;
+//   - `float x, y;` gives two fields; a pointer field is i64, char* str;
+//   - a field of a struct bound before is that struct by value;
+//   - a bit-field or an array field leaves the struct out, with the reason;
+//   - FC_SCALE 1.5 is an f64, FC_VERSION a str, adjacent strings joined;
+//   - a function-like macro is not a constant; an object-like one that
+//     does not evaluate is listed under "#defines not bound".
+//
+// Expected output:
+// int const ok
+// float const ok
+// float suffix ok
+// float exponent ok
+// string const ok
+// joined string ok
+// SDL_Point ok
+// SDL_Point x ok
+// SDL_FRect ok
+// SDL_FRect pair ok
+// fc_vfs ok
+// fc_vfs zName ok
+// fc_vfs pNext ok
+// fc_line nested ok
+// fc_line u8 ok
+// bitfield skipped ok
+// array skipped ok
+// unbound define ok
+// function still bound ok
+
+use core;
+use vec;
+use string;
+use compiler::cparser;
+
+fn check(label: str, out: str, want: str) {
+    if str_contains(out, want) {
+        println(label + " ok");
+    } else {
+        println(label + " MISSING: " + want);
+    }
+}
+
+fn main() -> i64 {
+    val out: str = cparse_header_file("tests/bootstrap/at_import/fc148_structs.h", "", "");
+    check("int const", out, "pub const FC_MAX_RECTS: i64 = 16;");
+    check("float const", out, "pub const FC_SCALE: f64 = 1.5;");
+    check("float suffix", out, "pub const FC_HALF: f64 = 0.5;");
+    check("float exponent", out, "pub const FC_BIG: f64 = 2.0e3;");
+    check("string const", out, "pub const FC_VERSION: str = \"3.45.1\";");
+    check("joined string", out, "pub const FC_SOURCE_ID: str = \"2024-01-30 abc123\";");
+    check("SDL_Point", out, "@repr(C)\npub struct SDL_Point {");
+    check("SDL_Point x", out, "    pub x: i32,\n    pub y: i32,\n");
+    check("SDL_FRect", out, "pub struct SDL_FRect {");
+    check("SDL_FRect pair", out, "pub x: f32, pub y: f32,");
+    check("fc_vfs", out, "pub struct fc_vfs {");
+    check("fc_vfs zName", out, "pub zName: str,");
+    check("fc_vfs pNext", out, "pub pNext: i64,");
+    check("fc_line nested", out, "    pub a: SDL_Point,\n");
+    check("fc_line u8", out, "pub color: u8,");
+    check("bitfield skipped", out, "struct fc_bits: a bit-field");
+    check("array skipped", out, "struct fc_buf: an array field");
+    check("unbound define", out, "//   FC_EXPR: not a constant");
+    check("function still bound", out, "fn fc_rect_count(");
+    return 0;
+}

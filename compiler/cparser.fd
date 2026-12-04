@@ -113,11 +113,22 @@ pub struct CHeaderState {
     pub cx_tmpl_len: Vec<i64>,
     pub cx_tt: Vec<str>,
     pub cx_tk: Vec<i64>,
+    // FC148: the structs bound as @repr(C) (C tag or typedef name -> 1 +
+    // index; the Fides text of each), the float and string #defines, and
+    // the object-like #defines bound as nothing (name: why)
+    pub sd_index: i64,
+    pub sd_names: Vec<str>,
+    pub sd_text: Vec<str>,
+    pub fl_names: Vec<str>,
+    pub fl_values: Vec<str>,
+    pub sl_names: Vec<str>,
+    pub sl_values: Vec<str>,
+    pub mac_skipped: Vec<str>,
 }
 
 pub fn CHeaderState_new() -> CHeaderState {
     return CHeaderState {
-        macro_index: HashMap_new(), macro_names: Vec::new(), macro_bodies: Vec::new(), macro_params: Vec::new(), macro_noise: Vec::new(), included: Vec::new(), code: StringBuilder::new(), toks: Vec::new(), kinds: Vec::new(), td_index: HashMap_new(), td_names: Vec::new(), td_base: Vec::new(), td_ptr: Vec::new(), const_index: HashMap_new(), const_names: Vec::new(), const_values: Vec::new(), fn_index: HashMap_new(), fn_lines: Vec::new(), skipped: Vec::new(), cpp: false, tok_ns: Vec::new(), tok_c: Vec::new(), inc_dirs: Vec::new(), inc_top: "", inc_depth: 0, inc_notes: Vec::new(), raw: Vec::new(), rawk: Vec::new(), tok_raw: Vec::new(), tok_sys: Vec::new(), tok_nsq: Vec::new(), cx_lines: Vec::new(), cx_code: Vec::new(), cx_names: HashMap_new(), cx_class_q: Vec::new(), cx_class_s: Vec::new(), cx_notes: Vec::new(), cx_tmpl_prefix: Vec::new(), cx_tmpl_q: Vec::new(), cx_tmpl_params: Vec::new(), cx_tmpl_at: Vec::new(), cx_tmpl_len: Vec::new(), cx_tt: Vec::new(), cx_tk: Vec::new(),
+        macro_index: HashMap_new(), macro_names: Vec::new(), macro_bodies: Vec::new(), macro_params: Vec::new(), macro_noise: Vec::new(), included: Vec::new(), code: StringBuilder::new(), toks: Vec::new(), kinds: Vec::new(), td_index: HashMap_new(), td_names: Vec::new(), td_base: Vec::new(), td_ptr: Vec::new(), const_index: HashMap_new(), const_names: Vec::new(), const_values: Vec::new(), fn_index: HashMap_new(), fn_lines: Vec::new(), skipped: Vec::new(), cpp: false, tok_ns: Vec::new(), tok_c: Vec::new(), inc_dirs: Vec::new(), inc_top: "", inc_depth: 0, inc_notes: Vec::new(), raw: Vec::new(), rawk: Vec::new(), tok_raw: Vec::new(), tok_sys: Vec::new(), tok_nsq: Vec::new(), cx_lines: Vec::new(), cx_code: Vec::new(), cx_names: HashMap_new(), cx_class_q: Vec::new(), cx_class_s: Vec::new(), cx_notes: Vec::new(), cx_tmpl_prefix: Vec::new(), cx_tmpl_q: Vec::new(), cx_tmpl_params: Vec::new(), cx_tmpl_at: Vec::new(), cx_tmpl_len: Vec::new(), cx_tt: Vec::new(), cx_tk: Vec::new(), sd_index: HashMap_new(), sd_names: Vec::new(), sd_text: Vec::new(), fl_names: Vec::new(), fl_values: Vec::new(), sl_names: Vec::new(), sl_values: Vec::new(), mac_skipped: Vec::new(),
     };
 }
 
@@ -1357,6 +1368,10 @@ fn cp_decl(st: &mut CHeaderState, a: i64, b: i64) {
             if first == "enum" {
                 cp_enum_body(st, brace);
             }
+            // FC148: `struct TAG { fields };` as a @repr(C) struct
+            if first == "struct" && brace == a + 2 && st.kinds.get(a + 1) == CTK_IDENT {
+                cp_struct_body(st, st.toks.get(a + 1), brace);
+            }
             return;
             // `struct X { .. };` -- a variable after it is not kept
         }
@@ -1489,6 +1504,23 @@ fn cp_typedef(st: &mut CHeaderState, a: i64, b: i64) {
         if p < b && st.toks.get(p) == "{" {
             if first == "enum" {
                 cp_enum_body(st, p);
+            }
+            // FC148: the struct's fields, bound under its typedef name
+            // (and its tag when it has one)
+            if first == "struct" {
+                val close: i64 = cp_close_of(st, p);
+                var tname: str = "";
+                if close + 1 < b && st.kinds.get(close + 1) == CTK_IDENT {
+                    tname = st.toks.get(close + 1);
+                }
+                if str_len(tname) > 0 {
+                    cp_struct_body(st, tname, p);
+                    if str_len(tag) > 0 && tag != tname && !HashMap_contains(st.sd_index, tag) && HashMap_contains(st.sd_index, tname) {
+                        HashMap_insert(st.sd_index, tag, HashMap_get(st.sd_index, tname));
+                    }
+                } else if str_len(tag) > 0 {
+                    cp_struct_body(st, tag, p);
+                }
             }
             p = cp_close_of(st, p) + 1;
         }
@@ -2830,10 +2862,254 @@ fn cp_collect_define_consts(st: &mut CHeaderState) {
             var r: CpEval = cp_eval_tokens(st, t, k, 0);
             if r.ok {
                 cp_add_const(st, name, r.value);
+            } else {
+                // FC148: a float or a string literal is a constant too;
+                // anything else is listed as not bound
+                cp_define_literal(st, name, st.macro_bodies.get(i));
             }
         }
         i = i + 1;
     }
+}
+
+// --- FC148: structs and literal #defines -------------------------------------
+
+/// Bind `struct NAME { fields }` (the body opening at `brace`) as a
+/// @repr(C) struct, when every field has a Fides type: a C scalar, a
+/// pointer (an address, i64; char* as str), or a struct bound before by
+/// value. A bit-field, an array, a nested struct or union body, or an
+/// unknown type leaves the struct out, listed with the reason.
+fn cp_struct_body(st: &mut CHeaderState, name: str, brace: i64) {
+    if HashMap_contains(st.sd_index, name) || cp_safe_name(name) != name {
+        return;
+    }
+    val close: i64 = cp_close_of(st, brace);
+    if close <= brace {
+        return;
+    }
+    var fields: Vec<str> = Vec::new();
+    var why: str = "";
+    var s: i64 = brace + 1;
+    var i: i64 = brace + 1;
+    while i < close && why == "" {
+        val t: str = st.toks.get(i);
+        if t == "{" {
+            why = "a nested struct or union body";
+        } else if t == ";" {
+            if i > s {
+                val f: str = cp_struct_field(st, s, i);
+                if str_starts_with(f, "!") {
+                    why = str_slice(f, 1, str_len(f));
+                } else {
+                    fields.push(f);
+                }
+            }
+            s = i + 1;
+        }
+        i = i + 1;
+    }
+    if why == "" && fields.len() == 0 {
+        why = "no fields";
+    }
+    if why != "" {
+        st.skipped.push("struct " + name + ": " + why);
+        return;
+    }
+    var text: str = "@repr(C)\npub struct " + name + " {\n";
+    var k: i64 = 0;
+    while k < fields.len() {
+        text = text + "    pub " + fields.get(k) + ",\n";
+        k = k + 1;
+    }
+    text = text + "}\n";
+    st.sd_names.push(name);
+    st.sd_text.push(text);
+    HashMap_insert(st.sd_index, name, st.sd_names.len());
+}
+
+/// One field declaration in [a, b) as `name: type` (`a: i32, b: i32` for
+/// `int a, b`), or "!why".
+fn cp_struct_field(st: &mut CHeaderState, a: i64, b: i64) -> str {
+    if cp_find(st, a, b, ":") >= 0 {
+        return "!a bit-field";
+    }
+    if cp_find(st, a, b, "[") >= 0 {
+        return "!an array field";
+    }
+    if cp_find(st, a, b, "(") >= 0 {
+        return "!a function pointer field written out (use a typedef)";
+    }
+    // the first declarator: base, stars, name
+    var comma: i64 = cp_find(st, a, b, ",");
+    var end1: i64 = b;
+    if comma >= 0 {
+        end1 = comma;
+    }
+    val nm: i64 = end1 - 1;
+    if nm <= a || st.kinds.get(nm) != CTK_IDENT {
+        return "!a field without a name";
+    }
+    var ptr: i64 = 0;
+    var be: i64 = nm;
+    while be > a && st.toks.get(be - 1) == "*" {
+        ptr = ptr + 1;
+        be = be - 1;
+    }
+    val base: str = cp_base_of(st, a, be);
+    var out: str = "";
+    val one: str = cp_field_type(st, base, ptr);
+    if str_starts_with(one, "!") {
+        return one;
+    }
+    out = cp_safe_name(st.toks.get(nm)) + ": " + one;
+    // more declarators of the same base: `int a, *b;`
+    var s: i64 = comma + 1;
+    while comma >= 0 && s < b {
+        var e: i64 = s;
+        while e < b && st.toks.get(e) != "," {
+            e = e + 1;
+        }
+        var p2: i64 = 0;
+        var q: i64 = s;
+        while q < e && st.toks.get(q) == "*" {
+            p2 = p2 + 1;
+            q = q + 1;
+        }
+        if q + 1 != e || st.kinds.get(q) != CTK_IDENT {
+            return "!a field declarator this parser does not read";
+        }
+        val ty: str = cp_field_type(st, base, p2);
+        if str_starts_with(ty, "!") {
+            return ty;
+        }
+        out = out + ", pub " + cp_safe_name(st.toks.get(q)) + ": " + ty;
+        s = e + 1;
+    }
+    return out;
+}
+
+/// The Fides type of a struct field, or "!why".
+fn cp_field_type(st: &CHeaderState, base: str, ptr: i64) -> str {
+    val ty: str = cp_resolve(st, base, ptr, 0);
+    if ty == "?" {
+        return "!a field of a type this parser does not know";
+    }
+    if ty == "valist" {
+        return "!a va_list field";
+    }
+    if ty == "void" {
+        return "!a void field";
+    }
+    if str_starts_with(ty, "struct:") {
+        val inner: str = str_trim(str_slice(ty, 7, str_len(ty)));
+        if HashMap_contains(st.sd_index, inner) {
+            return st.sd_names.get(HashMap_get(st.sd_index, inner) - 1);
+        }
+        return "!a struct field of a struct not bound (" + inner + ")";
+    }
+    return ty;
+}
+
+/// A float literal (`1.5`, `(-2.0e3)`, `0.5f`) or a string literal
+/// (`"abc"`, adjacent ones joined) #defined as `name`: bound as an f64 or
+/// str constant; anything else listed in mac_skipped.
+fn cp_define_literal(st: &mut CHeaderState, name: str, body0: str) {
+    if cp_safe_name(name) != name {
+        return;
+    }
+    var body: str = str_trim(body0);
+    // one pair of parentheses around it
+    while str_len(body) >= 2 && str_byte_at(body, 0) == 40 && str_byte_at(body, str_len(body) - 1) == 41 {
+        body = str_trim(str_slice(body, 1, str_len(body) - 1));
+    }
+    val n: i64 = str_len(body);
+    if n == 0 {
+        return;
+    }
+    // a string: "..." ["..."]... (escapes kept as C wrote them: Fides
+    // reads \n, \t, \\ and \" the same way)
+    if str_byte_at(body, 0) == 34 {
+        var joined: str = "";
+        var i: i64 = 0;
+        while i < n {
+            val c: i64 = str_byte_at(body, i);
+            if c == 34 {
+                var j: i64 = i + 1;
+                while j < n && str_byte_at(body, j) != 34 {
+                    if str_byte_at(body, j) == 92 {
+                        j = j + 1;
+                    }
+                    j = j + 1;
+                }
+                if j >= n {
+                    st.mac_skipped.push(name + ": an unterminated string");
+                    return;
+                }
+                joined = joined + str_slice(body, i + 1, j);
+                i = j + 1;
+            } else if cp_is_space(c) {
+                i = i + 1;
+            } else {
+                st.mac_skipped.push(name + ": not a constant (" + body + ")");
+                return;
+            }
+        }
+        st.sl_names.push(name);
+        st.sl_values.push("\"" + joined + "\"");
+        return;
+    }
+    // a float: [-+]digits[.digits][e[-+]digits][fFlL]
+    var i: i64 = 0;
+    var lit: str = "";
+    if str_byte_at(body, 0) == 45 || str_byte_at(body, 0) == 43 {
+        if str_byte_at(body, 0) == 45 {
+            lit = "-";
+        }
+        i = 1;
+    }
+    var digits: i64 = 0;
+    var dot: bool = false;
+    var expo: bool = false;
+    while i < n {
+        val c: i64 = str_byte_at(body, i);
+        if cp_is_digit(c) {
+            digits = digits + 1;
+            lit = lit + str_slice(body, i, i + 1);
+        } else if c == 46 && !dot && !expo {
+            dot = true;
+            lit = lit + ".";
+        } else if (c == 101 || c == 69) && digits > 0 && !expo {
+            expo = true;
+            lit = lit + "e";
+            if i + 1 < n && (str_byte_at(body, i + 1) == 45 || str_byte_at(body, i + 1) == 43) {
+                lit = lit + str_slice(body, i + 1, i + 2);
+                i = i + 1;
+            }
+        } else if (c == 102 || c == 70 || c == 108 || c == 76) && i == n - 1 {
+            // the f / l suffix
+        } else {
+            st.mac_skipped.push(name + ": not a constant (" + body + ")");
+            return;
+        }
+        i = i + 1;
+    }
+    if digits == 0 || (!dot && !expo) {
+        st.mac_skipped.push(name + ": not a constant (" + body + ")");
+        return;
+    }
+    if str_ends_with(lit, ".") {
+        lit = lit + "0";
+    }
+    if str_starts_with(lit, ".") || str_starts_with(lit, "-.") {
+        lit = str_replace(lit, ".", "0.");
+    }
+    if !str_contains(lit, ".") {
+        // 1e3: Fides wants a digit after a point
+        val e: i64 = str_find(lit, "e");
+        lit = str_slice(lit, 0, e) + ".0" + str_slice(lit, e, str_len(lit));
+    }
+    st.fl_names.push(name);
+    st.fl_values.push(lit);
 }
 
 // --- Output ---------------------------------------------------------------
@@ -2862,6 +3138,23 @@ fn cp_render_with(st: &mut CHeaderState, path: str, link: str, module_name: str,
         }
         i = i + 1;
     }
+    // FC148: float and string #defines
+    i = 0;
+    while i < st.fl_names.len() {
+        out.append_str("pub const " + st.fl_names.get(i) + ": f64 = " + st.fl_values.get(i) + ";\n");
+        i = i + 1;
+    }
+    i = 0;
+    while i < st.sl_names.len() {
+        out.append_str("pub const " + st.sl_names.get(i) + ": str = " + st.sl_values.get(i) + ";\n");
+        i = i + 1;
+    }
+    // FC148: the header's structs, laid out as C lays them out
+    i = 0;
+    while i < st.sd_text.len() {
+        out.append_str("\n" + st.sd_text.get(i));
+        i = i + 1;
+    }
     if str_len(include) > 0 {
         out.append_str("\nextern \"C\" include \"" + include + "\" link \"" + link + "\" {\n");
     } else {
@@ -2884,6 +3177,18 @@ fn cp_render_with(st: &mut CHeaderState, path: str, link: str, module_name: str,
         while i < st.skipped.len() {
             out.append_str("//   " + st.skipped.get(i) + "\n");
             i = i + 1;
+        }
+    }
+    // FC148: the object-like #defines that are no constant (at most 100)
+    if st.mac_skipped.len() > 0 {
+        out.append_str("\n// #defines not bound (" + int_to_str(st.mac_skipped.len()) + "):\n");
+        i = 0;
+        while i < st.mac_skipped.len() && i < 100 {
+            out.append_str("//   " + st.mac_skipped.get(i) + "\n");
+            i = i + 1;
+        }
+        if st.mac_skipped.len() > 100 {
+            out.append_str("//   ... and " + int_to_str(st.mac_skipped.len() - 100) + " more\n");
         }
     }
     // LG15: the includes not followed (not found, or past a limit)

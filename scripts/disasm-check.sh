@@ -7,6 +7,18 @@
 #     TARGETS="x86_64-linux aarch64-linux riscv64-linux"
 #     ZIG=<zig>            for the round trip (default zig; ROUNDTRIP=0: off)
 #     PY=<python>          default python3, else python
+#     SUBSET=<n>           with no file given: n programs spread over
+#                          tests/bootstrap (no *_fail.fd, no expect-error)
+#                          in place of the three default ones (FC97)
+#
+# FC97: TARGETS may name x86_64-windows-pe, the default Windows `emit`
+# (pe_ir; on a Windows host only, skipped elsewhere): the image is an .exe,
+# `fid disasm` reads it by section, disasm_pad.py lays the padding of a PE
+# out as nops, and on top of the checks below no byte of its code may be
+# left undecoded (a `.byte` line in the listing fails: pe_ir_stubs.fd's
+# raw pe_emitN byte runs are checked this way, they have no encoder the
+# oracle reaches). Example:
+#   TARGETS=x86_64-windows-pe SUBSET=40 bash scripts/disasm-check.sh
 #
 # For each program and target: `fid emit` writes the image, `fid disasm`
 # lists it by function (compiler/disasm.fd), llvm-objdump -d lists the same
@@ -48,9 +60,18 @@ command -v "$ZIG" > /dev/null || have_zig=0
 OUT=build/disasm-check
 mkdir -p "$OUT"
 files=("$@")
+if [ ${#files[@]} -eq 0 ] && [ -n "${SUBSET:-}" ]; then
+  # FC97: SUBSET programs spread evenly over the suite (sorted, every k-th)
+  mapfile -t pool < <(ls tests/bootstrap/test_*.fd | grep -v '_fail\.fd$' | while read -r p; do grep -q 'expect-error' "$p" || echo "$p"; done)
+  step=$(( ${#pool[@]} / SUBSET )); [ "$step" -lt 1 ] && step=1
+  for ((k = 0; k < ${#pool[@]} && ${#files[@]} < SUBSET; k += step)); do files+=("${pool[$k]}"); done
+fi
 if [ ${#files[@]} -eq 0 ]; then
   files=(tests/bootstrap/test_driver_disasm.fd tests/bootstrap/test_driver_fast_alloc.fd tests/bootstrap/test_machine_fast.fd)
 fi
+host_windows=0
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) host_windows=1 ;; esac
+pe_undecoded_total=0
 have_objdump=1
 command -v "$OBJDUMP" > /dev/null || have_objdump=0
 [ "$have_objdump" = 0 ] && echo "disasm-check: no $OBJDUMP: no comparison with objdump"
@@ -75,7 +96,16 @@ for f in "${files[@]}"; do
   base="$(basename "$f" .fd)"
   for t in $TARGETS; do
     img="$OUT/$base-$t"
-    if ! "$FID" emit "$f" --target "$t" -o "$img" > "$img.log" 2>&1; then
+    if [ "$t" = x86_64-windows-pe ]; then
+      # FC97: pe_ir, the default `emit` of a Windows host
+      if [ "$host_windows" = 0 ]; then
+        echo "  skip  $base $t: pe_ir is the default emit of a Windows host only"; continue
+      fi
+      img="$img.exe"
+      if ! "$FID" emit "$f" -o "$img" > "$img.log" 2>&1; then
+        echo "  FAIL  $base $t: emit failed (see $img.log)"; fail=1; continue
+      fi
+    elif ! "$FID" emit "$f" --target "$t" -o "$img" > "$img.log" 2>&1; then
       echo "  FAIL  $base $t: emit failed (see $img.log)"; fail=1; continue
     fi
     "$FID" disasm "$img" > "$img.ours" 2>&1
@@ -83,6 +113,16 @@ for f in "${files[@]}"; do
       echo "  FAIL  $base $t: fid disasm lists no main (see $img.ours)"; fail=1; continue
     fi
     roundtrip "$img.ours" "$t"
+    if [ "$t" = x86_64-windows-pe ]; then
+      # FC97: every byte of pe_ir's code decoded (no `.byte` line)
+      undecoded="$(grep -E '^  [0-9a-f]{8}:  ' "$img.ours" | grep -c '\.byte')"
+      pe_undecoded_total=$((pe_undecoded_total + undecoded))
+      if [ "$undecoded" -gt 0 ]; then
+        echo "  FAIL  $base $t: $undecoded instructions not decoded (grep '.byte' $img.ours)"
+        grep -E '^  [0-9a-f]{8}:  ' "$img.ours" | grep '\.byte' | head -3 | sed 's/^/        /'
+        fail=1
+      fi
+    fi
     [ "$have_objdump" = 0 ] && { echo "  ok    $base $t (disassembles)"; continue; }
     case "$t" in
       x86_64*)
@@ -114,4 +154,7 @@ for f in "${files[@]}"; do
     esac
   done
 done
+case " $TARGETS " in
+  *" x86_64-windows-pe "*) [ "$host_windows" = 1 ] && echo "disasm-check: pe_ir: $pe_undecoded_total undecoded instructions over ${#files[@]} programs" ;;
+esac
 exit "$fail"

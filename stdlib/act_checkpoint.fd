@@ -1,0 +1,239 @@
+// Fides activation checkpointing over the layer modules (aiml-roadmap AI71)
+//
+// The layers of nn_layers.fd, nn_attention.fd and nn_transformer.fd keep
+// in their own fields what their backward needs (Linear.x, LayerNorm's x,
+// mean and invstd, MultiheadAttention's inputs and heads, EncBlock's
+// intermediates). Checkpointing a block means: run its forward, then throw
+// away everything it kept except its input; on the backward pass run its
+// forward again from that input (the activations come back, the same bits:
+// the forward is deterministic and has no dropout) and then its backward.
+// The parameters' gradients are the same bits as without checkpointing.
+//
+// (stdlib/checkpoint.fd is the other kind of checkpoint: training state
+// saved to a file, AI77. The runtime tape's `@checkpoint` and
+// ag_checkpoint_mode are the compiler's; this module works on the layer
+// modules only.)
+//
+// Memory is measured by counting: every f64 a layer holds for its backward
+// is one value. `ack_live()` is what all blocks hold now, `ack_peak()` the
+// most they held at once since `ack_reset()`. Real bytes are 8 per value
+// plus the Vec headers (40 bytes each) and allocator rounding; `fid run
+// <file> --leaks` reports the blocks still allocated at exit (not the
+// peak), and `fid explain <file> --alloc <name>` lists the allocation sites
+// of a function (where the activations are made), so the count here is
+// the measure of the peak.
+//
+// Usage (a stack of encoder blocks):
+//   ack_reset();
+//   val y: NdVec = ack_stack_forward(&mut blocks, &x, true);
+//   ... loss and its gradient gy ...
+//   val gx: NdVec = ack_stack_backward(&mut blocks, &gy, true);
+//   ack_peak()  // the most f64 values held for backward at once
+//
+// One block at a time: `checkpoint_block(&mut b, &x)` and, on the way
+// back, `checkpoint_backward(&mut b, &gy)`; `ack_plain_forward` and
+// `ack_plain_backward` are the same calls without checkpointing (counted
+// the same way, for comparison).
+
+module act_checkpoint;
+use nn_module;
+use nn_layers;
+use nn_attention;
+use nn_transformer;
+
+// ─── The counter of values held for backward ───
+
+var ACK_LIVE: i64 = 0;
+var ACK_PEAK: i64 = 0;
+var ACK_RECOMPUTES: i64 = 0;
+
+/// Starts a measurement: nothing held, peak 0, no recomputation.
+pub fn ack_reset() {
+    ACK_LIVE = 0;
+    ACK_PEAK = 0;
+    ACK_RECOMPUTES = 0;
+}
+
+/// The f64 values held for backward now.
+pub fn ack_live() -> i64 {
+    return ACK_LIVE;
+}
+
+/// The most f64 values held for backward at once since ack_reset.
+pub fn ack_peak() -> i64 {
+    return ACK_PEAK;
+}
+
+/// The forwards run again by checkpoint_backward since ack_reset.
+pub fn ack_recomputes() -> i64 {
+    return ACK_RECOMPUTES;
+}
+
+// Adds `delta` values (negative: released) and keeps the peak.
+fn ack_note(delta: i64) {
+    ACK_LIVE = ACK_LIVE + delta;
+    if ACK_LIVE > ACK_PEAK {
+        ACK_PEAK = ACK_LIVE;
+    }
+}
+
+// ─── What each layer holds for its backward ───
+
+/// Values a Linear holds: its last input.
+pub fn ack_linear_saved(l: &Linear) -> i64 {
+    return l.x.data.len();
+}
+
+/// Values a LayerNorm holds: its last input, the means and 1/std per row.
+pub fn ack_ln_saved(ln: &LayerNorm) -> i64 {
+    return ln.x.data.len() + ln.mean.len() + ln.invstd.len();
+}
+
+/// Values a MultiheadAttention holds: its three inputs, the projected
+/// heads, the mask and the input of its output projection.
+pub fn ack_mha_saved(m: &MultiheadAttention) -> i64 {
+    var n: i64 = m.xq.data.len() + m.xk.data.len() + m.xv.data.len();
+    n = n + m.qh.data.len() + m.kh.data.len() + m.vh.data.len();
+    n = n + m.mask.data.len();
+    return n + ack_linear_saved(&m.out_proj);
+}
+
+/// Values an encoder block holds: its input, its intermediates and its
+/// layers' saved values.
+pub fn ack_enc_saved(b: &EncBlock) -> i64 {
+    var n: i64 = b.x_in.data.len() + b.n1.data.len() + b.att.data.len() + b.r1.data.len();
+    n = n + b.n2.data.len() + b.a1.data.len() + b.act.data.len() + b.r2in.data.len();
+    n = n + ack_mha_saved(&b.mha) + ack_ln_saved(&b.ln1) + ack_ln_saved(&b.ln2);
+    return n + ack_linear_saved(&b.fc1) + ack_linear_saved(&b.fc2);
+}
+
+// ─── Throwing the saved values away ───
+
+/// Frees a Linear's saved input.
+pub fn ack_linear_drop(l: &mut Linear) {
+    l.x = nd_empty();
+}
+
+/// Frees a LayerNorm's saved input and statistics.
+pub fn ack_ln_drop(ln: &mut LayerNorm) {
+    ln.x = nd_empty();
+    ln.mean = Vec::new();
+    ln.invstd = Vec::new();
+}
+
+/// Frees a MultiheadAttention's saved inputs, heads and mask.
+pub fn ack_mha_drop(m: &mut MultiheadAttention) {
+    m.xq = nd_empty();
+    m.xk = nd_empty();
+    m.xv = nd_empty();
+    m.qh = nd_empty();
+    m.kh = nd_empty();
+    m.vh = nd_empty();
+    m.mask = mask_none();
+    ack_linear_drop(&mut m.out_proj);
+}
+
+/// Frees everything an encoder block keeps for backward; its input too
+/// unless `keep_input`.
+pub fn ack_enc_drop(b: &mut EncBlock, keep_input: bool) {
+    if !keep_input {
+        b.x_in = nd_empty();
+    }
+    b.n1 = nd_empty();
+    b.att = nd_empty();
+    b.r1 = nd_empty();
+    b.n2 = nd_empty();
+    b.a1 = nd_empty();
+    b.act = nd_empty();
+    b.r2in = nd_empty();
+    ack_mha_drop(&mut b.mha);
+    ack_ln_drop(&mut b.ln1);
+    ack_ln_drop(&mut b.ln2);
+    ack_linear_drop(&mut b.fc1);
+    ack_linear_drop(&mut b.fc2);
+}
+
+// ─── One block ───
+
+/// forward without checkpointing: the block keeps every activation.
+pub fn ack_plain_forward(b: &mut EncBlock, x: &NdVec) -> NdVec {
+    val before: i64 = ack_enc_saved(b);
+    val y: NdVec = b.forward(x);
+    ack_note(ack_enc_saved(b) - before);
+    return y;
+}
+
+/// backward without checkpointing; the activations are freed after it.
+pub fn ack_plain_backward(b: &mut EncBlock, gy: &NdVec) -> NdVec {
+    val gx: NdVec = b.backward(gy);
+    ack_note(0 - ack_enc_saved(b));
+    ack_enc_drop(b, false);
+    return gx;
+}
+
+/// checkpoint(block, x): runs the block's forward and keeps only its
+/// input (in b.x_in). Its activations are held while it runs, so they
+/// count toward the peak.
+pub fn checkpoint_block(b: &mut EncBlock, x: &NdVec) -> NdVec {
+    val before: i64 = ack_enc_saved(b);
+    val y: NdVec = b.forward(x);
+    val full: i64 = ack_enc_saved(b);
+    ack_note(full - before);
+    ack_enc_drop(b, true);
+    ack_note(ack_enc_saved(b) - full);
+    return y;
+}
+
+/// The backward of a checkpointed block: its forward runs again from the
+/// kept input, then its backward; everything it held is freed after.
+pub fn checkpoint_backward(b: &mut EncBlock, gy: &NdVec) -> NdVec {
+    val before: i64 = ack_enc_saved(b);
+    val x: NdVec = b.x_in.clone();
+    val y: NdVec = b.forward(&x);
+    ACK_RECOMPUTES = ACK_RECOMPUTES + 1;
+    ack_note(ack_enc_saved(b) - before);
+    val gx: NdVec = b.backward(gy);
+    ack_note(0 - ack_enc_saved(b));
+    ack_enc_drop(b, false);
+    if y.data.len() != gy.data.len() {
+        panic("act_checkpoint: the gradient has " + int_to_str(gy.data.len()) + " values, the block's output " + int_to_str(y.data.len()));
+    }
+    return gx;
+}
+
+// ─── A stack of blocks ───
+
+/// The blocks one after the other, each checkpointed when `on`.
+pub fn ack_stack_forward(blocks: &mut Vec<EncBlock>, x: &NdVec, on: bool) -> NdVec {
+    var h: NdVec = x.clone();
+    var i: i64 = 0;
+    while i < blocks.len() {
+        var b: EncBlock = blocks.get(i);
+        if on {
+            h = checkpoint_block(&mut b, &h);
+        } else {
+            h = ack_plain_forward(&mut b, &h);
+        }
+        blocks.set(i, b);
+        i = i + 1;
+    }
+    return h;
+}
+
+/// The backward of ack_stack_forward with the same `on`: the gradient of
+/// the input; the parameters' gradients accumulate in the blocks.
+pub fn ack_stack_backward(blocks: &mut Vec<EncBlock>, gy: &NdVec, on: bool) -> NdVec {
+    var g: NdVec = gy.clone();
+    var i: i64 = blocks.len() - 1;
+    while i >= 0 {
+        var b: EncBlock = blocks.get(i);
+        if on {
+            g = checkpoint_backward(&mut b, &g);
+        } else {
+            g = ack_plain_backward(&mut b, &g);
+        }
+        blocks.set(i, b);
+        i = i - 1;
+    }
+    return g;
+}

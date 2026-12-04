@@ -55,6 +55,7 @@ use compiler::disasm;
 use compiler::pdb;
 use compiler::secrecy;
 use compiler::flat_ast;
+use compiler::cli;
 // --- Global flag state ---------------------------------------------------
 // Parsed from --borrowck= and --timeout flags before command dispatch.
 // Fides does not support module-level mutable vars, so these are passed
@@ -211,9 +212,21 @@ pub fn main() -> i64 {
 
     var command: str = p_argv(start);
     if command == "help" {
+        // FC69: `fid help <command>`: its flags (cli.fd)
+        if start + 1 < n {
+            return cli_print_command_help(argv_at(start + 1));
+        }
         print_usage();
         return 0;
     }
+
+    // FC69: the command line is checked once: an unknown --flag is an
+    // error naming the closest known one (cli.fd cli_check); flags before
+    // the file count as after it (`fid run -v x.fd`, cli_reorder)
+    if cli_check(n, main_args_start(n), start) != 0 {
+        return 1;
+    }
+    cli_reorder(n, start);
 
     // RL20: `--crash-report` on any command runs it again as a child that
     // names its stages; a crash is reported with the stage and the function
@@ -241,6 +254,21 @@ pub fn main() -> i64 {
     // RL20: fid reduce <file.fd> [-o <out.fd>] [--fails <cmd> | --cmd <c>]
     if command == "reduce" {
         return cmd_reduce(n, start, g_timeout);
+    }
+
+    // FC69: a flag no part of fid reads is a typo: with a near known flag
+    // the command stops and names it, otherwise it is said on stderr
+    if command == "ccompile" || command == "build" || command == "emit" || command == "check" || command == "dump-c" || command == "test" || command == "lint" || command == "fmt" || command == "explain" || command == "audit" || command == "doc" || command == "fix" || command == "qualify" {
+        if !fid_flags_ok(n, start, n) {
+            return 1;
+        }
+    }
+    // FC69: `fid run`: the words after the file are the program's, so only
+    // run's own flags before it are checked
+    if command == "run" {
+        if !fid_flags_ok(n, start, fid_first_file_arg(n, start)) {
+            return 1;
+        }
     }
 
     if command == "compile" {
@@ -337,7 +365,7 @@ pub fn main() -> i64 {
     if command == "test-rules" {
         // fid test-rules [--smt <dir>]: the rules on values; with --smt, an
         // SMT-LIB proof obligation per rule and width as well
-        if start + 3 <= n && p_argv(start + 1) == "--smt" {
+        if start + 3 <= n && argv_at(start + 1) == "--smt" {
             return rules_selftest() + rules_smt(p_argv(start + 2));
         }
         return rules_selftest();
@@ -418,6 +446,11 @@ pub fn main() -> i64 {
     print("Unknown command: ");
     print(command);
     print("\n");
+    // FC69: the closest command of the table
+    val near_cmd: str = cli_closest_command(command);
+    if str_len(near_cmd) > 0 {
+        eprint_str("Did you mean '" + near_cmd + "'?\n");
+    }
     print_usage();
     return 1;
 }
@@ -461,6 +494,212 @@ fn str_substring_from(s: str, start: i64) -> str {
         start = 0;
     }
     return str_slice(s, start, slen);
+}
+
+// --- OM82: the Fides optimization level ---------------------------------------
+
+/// OM82: `--fid-opt <level>` of `ccompile` and `dump-c`, what Fides does
+/// before the C compiler (whose level stays `--cc-opt`):
+///   off         every function kept in the C (no pruning), no mid-end
+///   fast        the default: reachability pruning, no mid-end
+///   size        fast, and the C without what only introspection reads
+///               (profiling anchors, call-site line rows: `--size`'s Fides
+///               half, without its C and linker flags)
+///   aggressive  fast, and the mid-end before C generation (`--iropt`)
+/// `off` with `--iropt` or `--size` contradicts itself and is refused, as is
+/// an unknown level. Called after --size and --iropt are set.
+fn apply_fid_opt(n: i64, start: i64) -> bool {
+    val lvl: str = get_flag_value(n, start, "--fid-opt", "fast");
+    set_c_no_prune(false);
+    if lvl == "fast" {
+        return true;
+    }
+    if lvl == "off" {
+        if has_flag(n, start, "--iropt") || has_flag(n, start, "--size") {
+            eprint_str("error: --fid-opt off keeps the program as written; it cannot go with --iropt or --size\n");
+            return false;
+        }
+        set_c_no_prune(true);
+        return true;
+    }
+    if lvl == "size" {
+        set_c_size(true);
+        return true;
+    }
+    if lvl == "aggressive" {
+        set_c_iropt(true);
+        return true;
+    }
+    eprint_str("error: --fid-opt " + lvl + ": the levels are off, fast, size and aggressive\n");
+    return false;
+}
+
+// --- OM75: panic detail ------------------------------------------------------
+
+/// OM75: `ccompile --panic full|compact|minimal` (codegen_c.fd
+/// g_c_panic_mode): full is the default, every frame with the line of each
+/// call; compact keeps the frames' functions and files without the
+/// call-site rows; minimal prints the message and its line only. An unknown
+/// mode is refused.
+fn apply_panic_mode(n: i64, start: i64) -> bool {
+    val mode: str = get_flag_value(n, start, "--panic", "full");
+    if mode == "full" {
+        set_c_panic_mode(0);
+        return true;
+    }
+    if mode == "compact" {
+        set_c_panic_mode(1);
+        return true;
+    }
+    if mode == "minimal" {
+        set_c_panic_mode(2);
+        return true;
+    }
+    eprint_str("error: --panic " + mode + ": the modes are full, compact and minimal\n");
+    return false;
+}
+
+// --- OM203: the size, speed and debug modes together ---------------------------
+
+/// OM203: `ccompile` modes that pull the build two ways. None is refused
+/// (`--fid-opt off` with `--iropt`/`--size` is, in apply_fid_opt): each says
+/// on stderr which one wins, so the output's shape is not a surprise.
+///   --size + --debug|-g        -Os, debug information and symbols kept (no -s)
+///   --size + --release         -Os, not --release's -O2
+///   --size + --cc-opt <n>      -O<n> replaces --size's -Os; sections and GC stay
+///   --size + --profile         the profiling anchors and tables stay
+///   --size + --leaks|--mem|--checked-alloc
+///                              the recording allocator stays
+///   --debug + --release        --debug's -O0 (without --size or --cc-opt)
+fn c_mode_check(n: i64, start: i64) {
+    val size: bool = has_flag(n, start, "--size");
+    val dbg: bool = has_flag(n, start, "--debug") || has_flag(n, start, "-g");
+    val rel: bool = has_flag(n, start, "--release");
+    val cc_opt: str = get_flag_value(n, start, "--cc-opt", "");
+    if size && dbg {
+        eprint_str("note: --size with --debug/-g: the C is built for size (-Os) and keeps its debug information and symbols\n");
+    }
+    if size && rel {
+        eprint_str("note: --size with --release: -Os, not --release's -O2\n");
+    }
+    if size && str_len(cc_opt) > 0 && cc_opt != "s" && cc_opt != "z" {
+        eprint_str("note: --size with --cc-opt " + cc_opt + ": -O" + cc_opt + " replaces --size's -Os (function sections and the linker's GC stay)\n");
+    }
+    if size && has_flag(n, start, "--profile") {
+        eprint_str("note: --size with --profile: the profiling anchors and tables stay in the program\n");
+    }
+    if size && (has_flag(n, start, "--leaks") || has_flag(n, start, "--mem") || has_flag(n, start, "--checked-alloc")) {
+        eprint_str("note: --size with --leaks/--mem/--checked-alloc: the recording allocator stays in the program\n");
+    }
+    if has_flag(n, start, "--debug") && rel && !size && str_len(cc_opt) == 0 {
+        eprint_str("note: --debug with --release: --debug's -O0 is used\n");
+    }
+}
+
+// --- FC69: flags fid does not know -------------------------------------------
+
+/// FC69: every `--flag` some part of fid reads (a flag with a value, as
+/// `--borrowck=on`, by its name before the `=`), each between commas.
+/// tests/tooling/fc69-flag-table-check.sh fails when a flag read in
+/// compiler/*.fd is missing here: add it when adding a flag.
+fn fid_known_flags() -> str {
+    val flags: str =
+    "," +
+    "--against,--all,--alloc,--allow-untranslated,--arch,--author," +
+    "--backends,--bare,--base,--bin,--binary,--boot,--borrowck,--branch," +
+    "--caps,--cc-opt,--check,--checked-alloc,--cmd,--coff,--coverage," +
+    "--cpu,--cpu-limit,--crash-file,--crash-report,--dap,--debug,--description," +
+    "--dev,--dev-deps,--dry-run,--dump-mir,--echo,--edition,--elf,--emit," +
+    "--emit-only,--entry,--expect,--explain,--export,--fail,--fail-under," +
+    "--fails,--fast,--fast-alloc,--feature,--features,--files,--filter," +
+    "--flag,--fn,--format,--from,--fuzz,--fuzz-cov,--fuzz-cov-std," +
+    "--fuzz-maxlen,--fuzz-seed,--fuzz-std,--git,--help,--inc,--interval," +
+    "--ir-cache,--iropt,--jobs,--json,--leaks,--lib,--license,--link," +
+    "--load,--locked,--lto,--macho,--match,--max-mem,--max-memory," +
+    "--max-recursion,--max-steps,--mem,--mid-end,--nat,--native," +
+    "--native-only,--no-cache,--no-dev,--no-fncache,--no-irocache," +
+    "--no-opt,--no-pass,--no-pie,--no-timeout,--no-workspace,--obj," +
+    "--output,--package,--path,--perf,--pid,--pie,--port,--profile," +
+    "--profile-use,--raw,--real-clock,--record,--reduce,--release," +
+    "--relink,--remarks,--row,--run,--save-ir,--seconds,--seed-store," +
+    "--seeds,--server,--size,--smt,--source,--stages,--stats,--stdlib," +
+    "--steps,--strict,--tag,--target,--text,--time,--timeout,--trace," +
+    "--trace-spans,--uefi,--undo,--until,--update,--validate,--verbose," +
+    "--version,--via-c,--wat,--write," +
+    "--fid-opt,--panic,--reach,--reach-all,--missed,";
+    return flags;
+}
+
+/// FC69: the `--` arguments after the command (from `start + 1`) that fid
+/// does not know. One within two edits of a known flag is a typo: the
+/// command stops with "did you mean". Any other is said on stderr and the
+/// command goes on, as before.
+fn fid_flags_ok(n: i64, start: i64, stop: i64) -> bool {
+    val known: str = fid_known_flags();
+    var ok: bool = true;
+    var i: i64 = start + 1;
+    while i < n && i < stop {
+        val a: str = argv_at(i);
+        if a == "--" {
+            // the program's own arguments follow
+            return ok;
+        }
+        if str_starts_with(a, "--") && str_len(a) > 2 {
+            var name: str = a;
+            val eq: i64 = str_find(a, "=");
+            if eq > 0 {
+                name = str_slice(a, 0, eq);
+            }
+            if !str_contains(known, "," + name + ",") {
+                val near: str = fid_flag_near(known, name);
+                if str_len(near) > 0 {
+                    eprint_str("error: unknown flag `" + name + "`; did you mean `" + near + "`?\n");
+                    ok = false;
+                } else {
+                    eprint_str("warning: unknown flag `" + name + "` (fid does not read it)\n");
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return ok;
+}
+
+/// FC69: the position of the first `.fd` argument after the command (`n`
+/// when there is none): `fid run`'s flags stand before it.
+fn fid_first_file_arg(n: i64, start: i64) -> i64 {
+    var i: i64 = start + 1;
+    while i < n {
+        if str_ends_with(argv_at(i), ".fd") {
+            return i;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+/// FC69: the known flag nearest to `name` within two edits ("" for none;
+/// names of 4 characters or fewer get no suggestion).
+fn fid_flag_near(known: str, name: str) -> str {
+    if str_len(name) <= 4 {
+        return "";
+    }
+    val all: Vec<str> = str_split(known, ",");
+    var best: str = "";
+    var best_d: i64 = 3;
+    var k: i64 = 0;
+    while k < all.len() {
+        val cand: str = all.get(k);
+        if str_len(cand) > 0 {
+            val d: i64 = edit_distance(name, cand);
+            if d < best_d {
+                best_d = d;
+                best = cand;
+            }
+        }
+        k = k + 1;
+    }
+    return best;
 }
 
 // --- Helper: check if a string arg is in the args list --------------------
@@ -1321,7 +1560,7 @@ fn cmd_tokens(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid tokens <file.fd>\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: ");
@@ -1365,7 +1604,7 @@ fn cmd_ast(n: i64, start: i64) -> i64 {
     var as_json: bool = false;
     var ai: i64 = start + 1;
     while ai < n {
-        val a: str = p_argv(ai);
+        val a: str = argv_at(ai);
         if a == "--json" {
             as_json = true;
         } else if str_len(input) == 0 {
@@ -1415,7 +1654,7 @@ fn cmd_ir(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid ir <file.fd>\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: ");
@@ -1452,6 +1691,14 @@ fn cmd_dump_c(n: i64, start: i64) -> i64 {
         return 1;
     }
     set_c_stats(has_flag(n, start, "--stats"));
+    // OM81: the C of `ccompile --size`
+    set_c_size(has_flag(n, start, "--size"));
+    // OM21: the mid-end before C generation (as FID_C_IROPT=1)
+    set_c_iropt(has_flag(n, start, "--iropt"));
+    // OM82: the Fides optimization level
+    if !apply_fid_opt(n, start) {
+        return 1;
+    }
     // CN19: dump-c is the reproducible C text of the same target on every
     // host. ccompile already interprets @cfg for --target; without this the
     // host OS leaked into the text and a Windows and a Linux compiler could
@@ -1466,7 +1713,7 @@ fn cmd_dump_c(n: i64, start: i64) -> i64 {
         g_cfg_os = dump_tgt_os;
         g_cfg_arch = cross_target_arch(target);
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: ");
@@ -1499,7 +1746,7 @@ fn cmd_split_c(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid split-c <in.c> <out-prefix> <n>\n");
         return 1;
     }
-    var in_c: str = p_argv(start + 1);
+    var in_c: str = argv_at(start + 1);
     var prefix: str = p_argv(start + 2);
     var parts_s: str = p_argv(start + 3);
     var parts: i64 = str_parse_int(parts_s);
@@ -1533,7 +1780,7 @@ fn cmd_opt(n: i64, start: i64) -> i64 {
         eprint_str("       the IR after the IR optimizer (iropt); FID_IROPT_OFF=<passes>, FID_IROPT_ON=<passes>|all, FID_IROPT_STATS=1\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: ");
@@ -1581,12 +1828,12 @@ fn cmd_fmt(n: i64, start: i64) -> i64 {
     // stands (`fid fmt --check file.fd` read the flag as the file name)
     var ai: i64 = start + 1;
     while ai < n {
-        if p_argv(ai) == "--check" {
+        if argv_at(ai) == "--check" {
             check_mode = true;
-        } else if p_argv(ai) == "-w" || p_argv(ai) == "--write" {
+        } else if argv_at(ai) == "-w" || argv_at(ai) == "--write" {
             write_mode = true;
         } else if str_len(input) == 0 {
-            input = p_argv(ai);
+            input = argv_at(ai);
         }
         ai = ai + 1;
     }
@@ -1720,7 +1967,7 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         eprint_str("Usage: fid run <file.fd> [-v] [--time] [--release] [--max-recursion N] [--max-steps N] [--max-memory N] [--timeout N] [--trace <fn>[,<fn>...]] [--crash-file <file>] [--record <trace>] [--leaks] [--mem] [--checked-alloc] [--max-mem <bytes[K|M|G]>] [--cpu-limit <seconds>]\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
 
     // roadmap P12: --max-mem <bytes[K|M|G]> / --cpu-limit <seconds>, as
     // ccompile takes them: the program's limits when FID_MEM_LIMIT /
@@ -1801,11 +2048,11 @@ fn cmd_run(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     var trace_list: str = "";
     var tri: i64 = start + 2;
     while tri < n {
-        var tra: str = p_argv(tri);
+        var tra: str = argv_at(tri);
         if str_starts_with(tra, "--trace=") {
             trace_list = str_slice(tra, 8, str_len(tra));
         } else if tra == "--trace" && tri + 1 < n {
-            var trn: str = p_argv(tri + 1);
+            var trn: str = argv_at(tri + 1);
             if !str_starts_with(trn, "-") && !str_ends_with(trn, ".fd") {
                 trace_list = trn;
             }
@@ -2946,7 +3193,7 @@ fn fz_harness_driver(t: str) -> str {
 /// fails that test only), then each `fn bench_*()` runs until it has taken
 /// 200 ms and reports its time per call, as `go test -bench` does.
 fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: " + input + "\n");
@@ -3310,7 +3557,7 @@ fn cmd_test_file(n: i64, start: i64, fuzz_only: bool) -> i64 {
 
 fn cmd_test(n: i64, start: i64) -> i64 {
     // fid test <file.fd>: that file's test_* and bench_* functions
-    if start + 2 <= n && str_ends_with(p_argv(start + 1), ".fd") {
+    if start + 2 <= n && str_ends_with(argv_at(start + 1), ".fd") {
         return cmd_test_file(n, start, false);
     }
     // --coverage covers one file's tests (cmd_test_file's CT8); without a
@@ -3374,91 +3621,6 @@ fn cmd_test(n: i64, start: i64) -> i64 {
         return 1;
     }
 
-    // Known-fail tests: these test compiler error detection.
-    // They SHOULD fail to compile/run -- failing is the correct behavior.
-    // Reference: src/main.rs:1398-1453
-    var expected_fail: Vec<str> = Vec::new();
-    expected_fail.push("test_trait_verify_fail");
-    expected_fail.push("test_budget_fail");
-    expected_fail.push("test_sandbox_fail");
-    expected_fail.push("test_deterministic_fail");
-    expected_fail.push("test_field_privacy_fail");
-    expected_fail.push("test_money_linear_fail");
-    expected_fail.push("test_money_conserve_fail");
-    expected_fail.push("test_banking_double_credit_fail");
-    expected_fail.push("test_banking_lost_money_fail");
-    expected_fail.push("test_loop_linear_fail");
-    expected_fail.push("test_gas_fail");
-    expected_fail.push("test_crashfree_fail");
-    expected_fail.push("test_machine_crashfree_fail");
-    expected_fail.push("test_typed_strings_fail");
-    expected_fail.push("test_init_guarantee_fail");
-    expected_fail.push("test_init_guarantee_cond_fail");
-    expected_fail.push("test_param_queries_fail");
-    expected_fail.push("test_medical_fail");
-    expected_fail.push("test_contracts_fail");
-    expected_fail.push("test_safety_annotations_fail");
-    expected_fail.push("test_safety_no_audit_fail");
-    expected_fail.push("test_borrowck_fail");
-    expected_fail.push("test_async_fail");
-    expected_fail.push("test_constant_time_fail");
-    expected_fail.push("test_constant_time_fail2");
-    expected_fail.push("test_send_fail");
-    expected_fail.push("test_gpu_region_fail");
-    expected_fail.push("test_shape_verify_fail");
-    expected_fail.push("test_realtime_fail");
-    expected_fail.push("test_realtime_fail2");
-    expected_fail.push("test_autodiff_fail");
-    expected_fail.push("test_kv_cache_fail");
-    expected_fail.push("test_val_assign_fail");
-    expected_fail.push("test_const_assign_fail");
-    expected_fail.push("test_match_nonexhaustive_fail");
-    expected_fail.push("test_vec_elem_fail");
-    expected_fail.push("test_str_int_fail");
-    expected_fail.push("test_crashfree_method_fail");
-    expected_fail.push("test_double_free_fail");
-    expected_fail.push("test_bad_free_fail");
-    expected_fail.push("test_deref_safe_fail");
-    expected_fail.push("test_malloc_safe_fail");
-    expected_fail.push("test_malloc_uninit_fail");
-    expected_fail.push("test_int_to_ptr_safe_fail");
-    expected_fail.push("test_literal_range_fail");
-    expected_fail.push("test_narrowing_fail");
-    expected_fail.push("test_race_global_fail");
-    expected_fail.push("test_quantization_fail");
-    expected_fail.push("test_checkpoint_fail");
-    expected_fail.push("test_dp_fail");
-    expected_fail.push("test_shard_fail");
-    expected_fail.push("test_vec_shape_fail");
-    // @constant_time: data-dependent branch on secret — rejected by the
-    // source-level checker (not just the asm verifier)
-    expected_fail.push("test_ct_asm_fail");
-    // @sensitive (CO7): consent-gated information flow
-    expected_fail.push("test_sensitive_fail");
-    // CO6: a required config key no source supplies panics
-    expected_fail.push("test_config_missing_fail");
-    // Proposal 0002; release L1, K4, K5, H4
-    expected_fail.push("test_generic_infer_fail");
-    expected_fail.push("test_generic_bound_fail");
-    expected_fail.push("test_turbofish_arity_fail");
-    expected_fail.push("test_safety_method_alloc_fail");
-    expected_fail.push("test_safety_indirect_fail");
-    expected_fail.push("test_gas_loop_fail");
-    expected_fail.push("test_tainted_param_fail");
-    expected_fail.push("test_iter_invalidation_fail");
-    expected_fail.push("test_field_borrow_fail");
-    expected_fail.push("test_spawn_send_fail");
-    expected_fail.push("test_safety_recursion_fail");
-    expected_fail.push("test_firmware_os_fail");
-    expected_fail.push("test_bounded_stack_fail");
-    expected_fail.push("test_borrowed_str_return_fail");
-    expected_fail.push("test_borrowed_str_pass_fail");
-    expected_fail.push("test_scoped_store_fail");
-    expected_fail.push("test_race_ptr_fail");
-    // Release E4: a missing DLL, a missing function in a DLL
-    expected_fail.push("test_pe_dll_missing_fail");
-    expected_fail.push("test_pe_dll_nofn_fail");
-
     // Skip list -- tests that fail on C codegen due to missing builtins
     // or legitimate design differences. These pass on interpreter + PE.
     // Reference: src/main.rs:1543-1545
@@ -3481,10 +3643,11 @@ fn cmd_test(n: i64, start: i64) -> i64 {
         if str_ends_with(stem, ".fd") {
             stem = str_slice(stem, 0, str_len(stem) - 3);
         }
-        // BG455: an expected-fail test is one the list names or one the
-        // file itself marks (`// expect-error` in its first three lines, or
-        // a *_fail.fd name), as scripts/tier1.sh's is_reject_test decides
-        var is_fail: bool = str_vec_contains_str(expected_fail, stem) || test_is_expected_fail(stem, c_file_read("tests/bootstrap/" + fname));
+        // BG455, FC68: an expected-fail test is one the file itself marks
+        // (`// expect-error` in its first three lines, or a *_fail.fd
+        // name), as scripts/tier1.sh's is_reject_test decides; the list of
+        // 74 names written here is gone
+        var is_fail: bool = test_is_expected_fail(stem, c_file_read("tests/bootstrap/" + fname));
         var is_bench: bool = str_starts_with(stem, "bench_");
 
         if fail_only {
@@ -3519,15 +3682,24 @@ fn cmd_test(n: i64, start: i64) -> i64 {
     eprint_str(batch_label);
     eprint_str(" tests...\n\n");
 
-    // Multi-backend test runner
-    // Reference: src/main.rs:1517-1530
-    // TODO: The self-hosted compiler does not yet have an interpreter
-    // backend. Currently we test on C codegen and PE emitter only.
-    // When the interpreter is ported, add interp_pass/interp_fail counters.
+    // FC68: every test runs on each backend `--backends` names (run,
+    // ccompile and emit by default) and passes when it exits as its
+    // `// Expected exit:` says (0 when it says nothing) and prints its
+    // `// Expected output:` block (when it has one) -- the rule of
+    // scripts/verify/expect.py. Before, a test passed on exit code 0 alone
+    // and the "PE" column only checked that the program type-checked.
+    var backends: Vec<str> = test_backends(n, start);
+    var b_pass: Vec<i64> = Vec::new();
+    var b_fail: Vec<i64> = Vec::new();
+    var bi0: i64 = 0;
+    while bi0 < backends.len() {
+        b_pass.push(0);
+        b_fail.push(0);
+        bi0 = bi0 + 1;
+    }
+    // the expected-fail batch counts here
     var c_pass: i64 = 0;
     var c_fail: i64 = 0;
-    var pe_pass: i64 = 0;
-    var pe_fail: i64 = 0;
 
     var fi: i64 = 0;
     while fi < test_files.len() {
@@ -3540,26 +3712,19 @@ fn cmd_test(n: i64, start: i64) -> i64 {
             stem2 = str_slice(stem2, 0, str_len(stem2) - 3);
         }
 
-        // Skip tests for C codegen limitations
+        // Skip tests a hosted build cannot run
         if str_vec_contains_str(skip_tests, stem2) {
             fi = fi + 1;
             continue;
         }
 
-        // Read and compile
         var source: str = c_file_read(test_path);
         if str_len(source) == 0 {
-            eprint_str("  [FAIL] ");
-            eprint_str(fname);
-            eprint_str(" (could not read)\n");
+            eprint_str("  [FAIL] " + fname + " (could not read)\n");
             c_fail = c_fail + 1;
             fi = fi + 1;
             continue;
         }
-
-        // BG455: an expected-fail test passes when `fid run` refuses it
-        // with every `// expect-error:` text it names (scripts/tier1.sh
-        // expect_missing), not when anything at all fails
         if fail_only {
             var rargv: Vec<str> = Vec::new();
             rargv.push(p_argv(0));
@@ -3589,103 +3754,28 @@ fn cmd_test(n: i64, start: i64) -> i64 {
             continue;
         }
 
-        // -- Backend 1: C codegen --
-        var c_ok: bool = false;
-        var result: ResultStr = ccompile_source_with_path(source, test_path, "on");
-        match result {
-            ResultStr::Ok(c_code) => {
-                // FC71: in the scratch directory (was tests/_fides_test_tmp)
-                var c_file: str = scratch_path("test_tmp.c");
-                p_file_write(c_file, c_code);
-                var exe_name: str = scratch_path("test_tmp.exe");
-                if is_posix_host() {
-                    exe_name = scratch_path("test_tmp");
-                }
-                var cc: str = env_or_empty("CC");
-                if str_len(cc) == 0 {
-                    if is_posix_host() {
-                        cc = "gcc";
-                    } else {
-                        cc = "tcc";
-                    }
-                }
-                var cc_cmd: str = "";
-                if is_posix_host() {
-                    cc_cmd = cc + " -O2 -w -o " + shell_word(exe_name) + " " + shell_word(c_file) + " -lm";
-                } else {
-                    cc_cmd = cc + " -O2 -w -o " + shell_word(exe_name) + " " + shell_word(c_file) + " -lws2_32";
-                }
-                var ret: i64 = p_system(cc_cmd);
-                if ret != 0 {
-                    c_ok = false;
-                } else {
-                    // BG410: run by its whole path, quoted (cmd.exe read
-                    // the `/` of a relative "tests/..." as a switch)
-                    var run_ret: i64 = run_quoted_cmd("\"" + exe_name + "\"");
-                    c_ok = run_ret == 0;
-                }
-            }
-            ResultStr::Err(errs) => {
-                c_ok = false;
-            }
-        }
-
-        // -- Backend 2: PE emitter --
-        // TODO: PE emitter test would require building and running the PE.
-        // For now, just check that compilation succeeds (parse + typecheck).
-        var pe_ok: bool = false;
-        var pe_result: ResultProgram = build_program_with_path(source, OptStr::Some(test_path));
-        match pe_result {
-            ResultProgram::Ok(program) => {
-                pe_ok = true;
-            }
-            ResultProgram::Err(errs) => {
-                pe_ok = false;
-            }
-        }
-
-        // Report results
-        if fail_only {
-            // For expected-fail tests, failing is correct
-            if !c_ok {
-                eprint_str("  [PASS] ");
-                eprint_str(fname);
-                eprint_str(" (C: correctly failed)\n");
-                c_pass = c_pass + 1;
+        var line: str = "";
+        var all_ok: bool = true;
+        val has_block: bool = test_has_expected_block(source);
+        val want: Vec<str> = test_expected_block(source);
+        val want_exit: i64 = test_expected_exit(source);
+        var bk: i64 = 0;
+        while bk < backends.len() {
+            val why: str = test_on_backend(backends.get(bk), test_path, has_block, want, want_exit);
+            if str_len(why) == 0 {
+                b_pass.set(bk, b_pass.get(bk) + 1);
+                line = line + " " + backends.get(bk) + " ok";
             } else {
-                eprint_str("  [FAIL] ");
-                eprint_str(fname);
-                eprint_str(" (C: should have failed)\n");
-                c_fail = c_fail + 1;
+                b_fail.set(bk, b_fail.get(bk) + 1);
+                line = line + " " + backends.get(bk) + ": " + why;
+                all_ok = false;
             }
+            bk = bk + 1;
+        }
+        if all_ok {
+            eprint_str("  [PASS] " + fname + " (" + str_trim(line) + ")\n");
         } else {
-            if c_ok {
-                eprint_str("  [PASS] ");
-                eprint_str(fname);
-                eprint_str(" (C");
-                if pe_ok {
-                    eprint_str("+PE");
-                }
-                eprint_str(")\n");
-                c_pass = c_pass + 1;
-                if pe_ok {
-                    pe_pass = pe_pass + 1;
-                }
-            } else {
-                eprint_str("  [FAIL] ");
-                eprint_str(fname);
-                eprint_str(" (C");
-                if pe_ok {
-                    eprint_str(", PE ok");
-                } else {
-                    eprint_str("+PE");
-                }
-                eprint_str(")\n");
-                c_fail = c_fail + 1;
-                if !pe_ok {
-                    pe_fail = pe_fail + 1;
-                }
-            }
+            eprint_str("  [FAIL] " + fname + " (" + str_trim(line) + ")\n");
         }
         fi = fi + 1;
     }
@@ -3694,22 +3784,207 @@ fn cmd_test(n: i64, start: i64) -> i64 {
     scratch_cleanup();
 
     eprint_str("\n=== Results ===\n");
-    eprint_str("C codegen:  ");
-    eprint_str(int_to_str(c_pass));
-    eprint_str(" passed, ");
-    eprint_str(int_to_str(c_fail));
-    eprint_str(" failed\n");
-    eprint_str("PE emitter: ");
-    eprint_str(int_to_str(pe_pass));
-    eprint_str(" passed, ");
-    eprint_str(int_to_str(pe_fail));
-    eprint_str(" failed\n");
-    // TODO: Add interpreter backend results when ported.
-
-    if c_fail > 0 {
+    if fail_only {
+        eprint_str("expected-fail (run):  " + int_to_str(c_pass) + " passed, " + int_to_str(c_fail) + " failed\n");
+        if c_fail > 0 {
+            return 1;
+        }
+        return 0;
+    }
+    var any_fail: bool = c_fail > 0;
+    var bs: i64 = 0;
+    while bs < backends.len() {
+        eprint_str(str_pad_right(backends.get(bs) + ":", 10, 32) + int_to_str(b_pass.get(bs)) + " passed, " + int_to_str(b_fail.get(bs)) + " failed\n");
+        if b_fail.get(bs) > 0 {
+            any_fail = true;
+        }
+        bs = bs + 1;
+    }
+    if any_fail {
         return 1;
     }
     return 0;
+}
+
+/// FC68: the backends `fid test` runs: `--backends run,ccompile,emit` (a
+/// comma list), all three by default.
+fn test_backends(n: i64, start: i64) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = start + 1;
+    while i + 1 < n {
+        if p_argv(i) == "--backends" {
+            val parts: Vec<str> = str_split(p_argv(i + 1), ",");
+            var k: i64 = 0;
+            while k < parts.len() {
+                val b: str = str_trim(parts.get(k));
+                if b == "run" || b == "ccompile" || b == "emit" {
+                    out.push(b);
+                } else if str_len(b) > 0 {
+                    eprint_str("fid test: unknown backend '" + b + "' (run, ccompile or emit)\n");
+                }
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    if out.len() == 0 {
+        out.push("run");
+        out.push("ccompile");
+        out.push("emit");
+    }
+    return out;
+}
+
+/// FC68: whether `source` has a `// Expected output:` block.
+fn test_has_expected_block(source: str) -> bool {
+    val lines: Vec<str> = str_split(source, "\n");
+    var i: i64 = 0;
+    while i < lines.len() {
+        if str_trim(lines.get(i)) == "// Expected output:" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// FC68: the lines of the first `// Expected output:` block: each comment
+/// line after it, up to the first line that is not a comment (an
+/// `// Expected exit:` line inside it is not output), as
+/// scripts/verify/expect.py spec_of reads them.
+fn test_expected_block(source: str) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    val lines: Vec<str> = str_split(source, "\n");
+    var in_block: bool = false;
+    var i: i64 = 0;
+    while i < lines.len() {
+        val s: str = str_trim(lines.get(i));
+        if in_block {
+            if str_starts_with(s, "// Expected exit:") {
+                i = i + 1;
+                continue;
+            }
+            if !str_starts_with(s, "//") {
+                return out;
+            }
+            if str_starts_with(s, "// ") {
+                out.push(str_slice(s, 3, str_len(s)));
+            } else {
+                out.push(str_slice(s, 2, str_len(s)));
+            }
+        } else if s == "// Expected output:" {
+            in_block = true;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+/// FC68: the status `// Expected exit: N` names (0 when none does).
+fn test_expected_exit(source: str) -> i64 {
+    val lines: Vec<str> = str_split(source, "\n");
+    var i: i64 = 0;
+    while i < lines.len() {
+        val s: str = str_trim(lines.get(i));
+        if str_starts_with(s, "// Expected exit:") {
+            return c_str_parse_i64(str_trim(str_slice(s, 17, str_len(s))));
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn test_trim_blanks(s: str) -> str {
+    var a: i64 = 0;
+    var b: i64 = str_len(s);
+    while a < b && (str_byte_at(s, a) == 32 || str_byte_at(s, a) == 9) {
+        a = a + 1;
+    }
+    while b > a && (str_byte_at(s, b - 1) == 32 || str_byte_at(s, b - 1) == 9) {
+        b = b - 1;
+    }
+    return str_slice(s, a, b);
+}
+
+/// FC68: whether the output `got` is the block `want`, line by line, both
+/// without leading and trailing blanks; a wanted line ending in `...`
+/// matches any line that starts with the rest (expect.py same_output).
+fn test_output_matches(want: Vec<str>, got: str) -> bool {
+    var text: str = str_replace(got, "\r", "");
+    while str_ends_with(text, "\n") {
+        text = str_slice(text, 0, str_len(text) - 1);
+    }
+    var gl: Vec<str> = Vec::new();
+    if str_len(text) > 0 || want.len() > 0 {
+        gl = str_split(text, "\n");
+    }
+    if gl.len() != want.len() {
+        return false;
+    }
+    var i: i64 = 0;
+    while i < want.len() {
+        val w: str = test_trim_blanks(want.get(i));
+        val g: str = test_trim_blanks(gl.get(i));
+        if w != g {
+            if !(str_ends_with(w, "...") && str_starts_with(g, str_slice(w, 0, str_len(w) - 3))) {
+                return false;
+            }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// FC68: test `path` on `backend` (run, ccompile or emit, each through
+/// this fid as a child process): "" when it exits with `want_exit` and,
+/// with a block, prints `want`; else why not, in a few words.
+fn test_on_backend(backend: str, path: str, has_block: bool, want: Vec<str>, want_exit: i64) -> str {
+    var exe: str = scratch_path("test_tmp.exe");
+    if is_posix_host() {
+        exe = scratch_path("test_tmp");
+    }
+    var result: ChildResult = ChildResult {
+        started: false, timed_out: false, code: 0, output: "", errors: ""
+    };
+    if backend == "run" {
+        var rargv: Vec<str> = Vec::new();
+        rargv.push(p_argv(0));
+        rargv.push("run");
+        rargv.push(path);
+        result = process_run_argv(rargv, Vec::new(), "", 120000);
+    } else {
+        p_file_delete(exe);
+        var bargv: Vec<str> = Vec::new();
+        bargv.push(p_argv(0));
+        bargv.push(backend);
+        bargv.push(path);
+        bargv.push("-o");
+        bargv.push(exe);
+        val built: ChildResult = process_run_argv(bargv, Vec::new(), "", 300000);
+        if built.timed_out {
+            return "build timed out";
+        }
+        if !built.started || built.code != 0 || p_file_exists(exe) == 0 {
+            return "does not build";
+        }
+        var xargv: Vec<str> = Vec::new();
+        xargv.push(exe);
+        result = process_run_argv(xargv, Vec::new(), "", 120000);
+        p_file_delete(exe);
+    }
+    if result.timed_out {
+        return "timed out";
+    }
+    if !result.started {
+        return "did not start";
+    }
+    if result.code != want_exit {
+        return "exit " + int_to_str(result.code) + ", expected " + int_to_str(want_exit);
+    }
+    if has_block && !test_output_matches(want, result.output) {
+        return "wrong output";
+    }
+    return "";
 }
 
 /// BG455: whether test `stem` (its text `source`) must be refused, as
@@ -3809,14 +4084,14 @@ fn cmd_bench(n: i64, start: i64) -> i64 {
         eprint_str("  Builds through `fid ccompile` (uses $CC when set) and times n runs.\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var count: i64 = 10;
 
     var ai: i64 = start + 2;
     while ai < n {
-        if p_argv(ai) == "-n" {
+        if argv_at(ai) == "-n" {
             if ai + 1 < n {
-                count = c_str_parse_i64(p_argv(ai + 1));
+                count = c_str_parse_i64(argv_at(ai + 1));
             }
         }
         ai = ai + 1;
@@ -3923,7 +4198,7 @@ fn cmd_watch(n: i64, start: i64) -> i64 {
         eprint_str("  <command>: run (default), check, build, emit, ccompile, test, lint, fmt, fix, veil\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var wcmd: str = "run";
     var extra: str = "";
     var seen_dd: bool = false;
@@ -3984,18 +4259,18 @@ fn cmd_profile(n: i64, start: i64) -> i64 {
         eprint_str("  thread for S seconds (default 10; Ctrl-C stops early).\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var out: str = get_flag_value(n, start, "-o", "fides-profile.folded");
     // CO5: --pid <N> [--seconds S]: sample a running program (codegen_c.fd cg_prof_attach)
     var pid_arg: str = "";
     var secs_arg: str = "10";
     var pa: i64 = start + 1;
     while pa + 1 < n {
-        if p_argv(pa) == "--pid" {
-            pid_arg = p_argv(pa + 1);
+        if argv_at(pa) == "--pid" {
+            pid_arg = argv_at(pa + 1);
         }
-        if p_argv(pa) == "--seconds" {
-            secs_arg = p_argv(pa + 1);
+        if argv_at(pa) == "--seconds" {
+            secs_arg = argv_at(pa + 1);
         }
         pa = pa + 1;
     }
@@ -4453,18 +4728,18 @@ fn cmd_notebook(n: i64, start: i64) -> i64 {
         eprint_str("  --run: also run it (`fid run`) and add its output as the last cell.\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var output: str = input + ".html";
     var run_it: bool = false;
 
     var ai: i64 = start + 2;
     while ai < n {
-        if p_argv(ai) == "-o" {
+        if argv_at(ai) == "-o" {
             if ai + 1 < n {
-                output = p_argv(ai + 1);
+                output = argv_at(ai + 1);
             }
         }
-        if p_argv(ai) == "--run" {
+        if argv_at(ai) == "--run" {
             run_it = true;
         }
         ai = ai + 1;
@@ -4574,7 +4849,7 @@ fn cmd_check(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid check <file.fd>\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: " + input + "\n");
@@ -4661,7 +4936,7 @@ fn cmd_fix(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid fix <file.fd> [--check] [--edition N]\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var check_only: bool = has_flag(n, start, "--check") || has_flag(n, start, "--dry-run");
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
@@ -4675,9 +4950,9 @@ fn cmd_fix(n: i64, start: i64) -> i64 {
     var ed_target: i64 = 0;
     var eai: i64 = start + 2;
     while eai < n {
-        var ea: str = p_argv(eai);
+        var ea: str = argv_at(eai);
         if ea == "--edition" && eai + 1 < n {
-            ed_target = c_str_parse_i64(p_argv(eai + 1));
+            ed_target = c_str_parse_i64(argv_at(eai + 1));
         } else if str_starts_with(ea, "--edition=") {
             ed_target = c_str_parse_i64(str_substring_from(ea, 10));
         }
@@ -5234,11 +5509,11 @@ fn cmd_lint(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid lint <file.fd>\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var perf: bool = false;
     var ai: i64 = start + 2;
     while ai < n {
-        if p_argv(ai) == "--perf" {
+        if argv_at(ai) == "--perf" {
             perf = true;
         }
         ai = ai + 1;
@@ -5301,23 +5576,92 @@ fn cmd_explain_error(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid explain-error <code>   (e.g. fid explain-error E044)\n");
         return 1;
     }
-    val text: str = explain_error_text(p_argv(start + 1));
+    val text: str = explain_error_text(argv_at(start + 1));
     if str_len(text) == 0 {
-        eprint_str("fid explain-error: '" + p_argv(start + 1) + "' is no error code fid gives (docs/reference/error-codes.md lists them)\n");
+        eprint_str("fid explain-error: '" + argv_at(start + 1) + "' is no error code fid gives (docs/reference/error-codes.md lists them)\n");
         return 1;
     }
     print(text);
     return 0;
 }
 
+/// OM11: `fid explain <file.fd> --reach-all`: cg_reach_audit's table.
+fn cmd_explain_reach_all(n: i64, start: i64) -> i64 {
+    val input: str = argv_at(start + 1);
+    var source: str = c_file_read(input);
+    if str_len(source) == 0 {
+        eprint_str("Error: could not read file: " + input + "\n");
+        return 1;
+    }
+    match lower_to_ir_module_with_path(source, input, "on") {
+        ResultIrModule::Err(errs) => {
+            print_errors(errs);
+            return 1;
+        }
+        ResultIrModule::Ok(m) => {
+            var lines: Vec<str> = cg_reach_audit(m);
+            var i: i64 = 0;
+            while i < lines.len() {
+                print(lines.get(i) + "\n");
+                i = i + 1;
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/// OM20: `fid explain <file.fd> --reach <name>`: whether `name` is in the
+/// C that `ccompile` writes, and if so a shortest path back to a root (main,
+/// the C runtime, an export, a global initializer, a callback) with the
+/// admission rule and the exact use of each edge, every live referrer, and
+/// the emitted / address-taken / linker-collectable state (codegen_c.fd
+/// cg_explain_reach). The module is lowered as ccompile lowers it (only
+/// what reach.fd keeps: compiler.fd set_c_reach_lowering).
+fn cmd_explain_reach(n: i64, start: i64) -> i64 {
+    val input: str = argv_at(start + 1);
+    val name: str = get_flag_value(n, start, "--reach", "");
+    if str_len(name) == 0 {
+        eprint_str("Usage: fid explain <file.fd> --reach <function>\n");
+        return 1;
+    }
+    var source: str = c_file_read(input);
+    if str_len(source) == 0 {
+        eprint_str("Error: could not read file: " + input + "\n");
+        return 1;
+    }
+    set_c_reach_lowering(true);
+    val lowered: ResultIrModule = lower_to_ir_module_with_path(source, input, "on");
+    set_c_reach_lowering(false);
+    match lowered {
+        ResultIrModule::Err(errs) => {
+            print_errors(errs);
+            return 1;
+        }
+        ResultIrModule::Ok(m) => {
+            var lines: Vec<str> = cg_explain_reach(m, name);
+            var i: i64 = 0;
+            while i < lines.len() {
+                print(lines.get(i) + "\n");
+                i = i + 1;
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+
 fn cmd_explain(n: i64, start: i64) -> i64 {
     if start + 2 > n {
         eprint_str("Usage: fid explain <file.fd> [--alloc] [<name-substring>]\n");
         eprint_str("       fid explain <file.fd> --stages <function> [--target <triple>]\n");
+        eprint_str("       fid explain <file.fd> --reach <function>   (why it is in the C)\n");
+        eprint_str("       fid explain <file.fd> --reach-all          (every function in the C, and the suspects)\n");
+        eprint_str("       fid explain <file.fd> --missed [<name>]    (optimizations not made, and what blocked each)\n");
         eprint_str("       fid explain <code>   (an error code, as fid explain-error)\n");
         return 1;
     }
-    if (str_starts_with(p_argv(start + 1), "E") || str_starts_with(p_argv(start + 1), "e")) && str_len(errcode_normalize(p_argv(start + 1))) > 0 {
+    if (str_starts_with(argv_at(start + 1), "E") || str_starts_with(argv_at(start + 1), "e")) && str_len(errcode_normalize(argv_at(start + 1))) > 0 {
         return cmd_explain_error(n, start);
     }
     // DB7: one function through the native pipeline (cmd_build reads
@@ -5326,14 +5670,27 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
     if has_flag(n, start, "--stages") {
         return cmd_build(n, start, "on", 0);
     }
-    var input: str = p_argv(start + 1);
+    // OM11: every function in the C, how it came in, and the suspects
+    if has_flag(n, start, "--reach-all") {
+        return cmd_explain_reach_all(n, start);
+    }
+    // OM20: why a function is in the C (`fid explain <file> --reach <name>`)
+    if has_flag(n, start, "--reach") {
+        return cmd_explain_reach(n, start);
+    }
+    var input: str = argv_at(start + 1);
     var alloc_mode: bool = false;
+    // OM131: `--missed`: each optimization not made, and the constraint
+    // that blocked it (iropt.fd iropt_explain_missed)
+    var missed_mode: bool = false;
     var filt: str = "";
     var ai: i64 = start + 2;
     while ai < n {
-        var a: str = p_argv(ai);
+        var a: str = argv_at(ai);
         if a == "--alloc" {
             alloc_mode = true;
+        } else if a == "--missed" {
+            missed_mode = true;
         } else if str_len(a) > 0 {
             filt = a;
         }
@@ -5354,7 +5711,9 @@ fn cmd_explain(n: i64, start: i64) -> i64 {
         }
         ResultIrModule::Ok(m) => {
             var lines: Vec<str> = Vec::new();
-            if alloc_mode {
+            if missed_mode {
+                lines = iropt_explain_missed(m, filt);
+            } else if alloc_mode {
                 lines = explain_allocs(m, filt);
             } else {
                 // ME25/ME23: loops versioned (and, with FID_IROPT_ON=rotate,
@@ -5382,17 +5741,17 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
         eprint_str("Usage: fid wasm <file.fd> [-o output.wasm] [--wat]\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var wat_mode: bool = false;
     var output: str = "";
     var i: i64 = start + 2;
     while i < n {
-        var arg: str = p_argv(i);
+        var arg: str = argv_at(i);
         if arg == "--wat" {
             wat_mode = true;
         } else if arg == "-o" {
             if i + 1 < n {
-                output = p_argv(i + 1);
+                output = argv_at(i + 1);
                 i = i + 1;
             } else {
                 eprint_str("Error: -o requires an argument\n");
@@ -6070,6 +6429,23 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
     inc_deps_reset();
 
     set_c_stats(has_flag(n, start, "--stats"));
+    // OM81: --size, one mode: the C without the profiling-only parts
+    // (codegen_c.fd set_c_size), -Os unless --cc-opt says otherwise,
+    // function/data sections and the linker's GC
+    val size_mode: bool = has_flag(n, start, "--size");
+    set_c_size(size_mode);
+    // OM21: --iropt runs the mid-end before C generation (FID_C_IROPT=1)
+    set_c_iropt(has_flag(n, start, "--iropt"));
+    // OM82: the Fides optimization level, apart from --cc-opt's
+    if !apply_fid_opt(n, start) {
+        return 1;
+    }
+    // OM203: say which of two pulling modes wins
+    c_mode_check(n, start);
+    // OM75: how much a panic prints
+    if !apply_panic_mode(n, start) {
+        return 1;
+    }
     var unit_build: bool = has_flag(n, start, "--inc");
     if unit_build {
         set_c_unit_marks(true);
@@ -6162,43 +6538,14 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 return 0;
             }
 
-            // Find a C compiler: check CC env var, then gcc, clang, tcc
-            var cc: str = env_or_empty("CC");
-            if str_len(cc) == 0 {
-                if is_posix_host() {
-                    // Linux: check gcc, clang, cc, tcc
-                    if p_system("which gcc >/dev/null 2>&1") == 0 {
-                        cc = "gcc";
-                    } else {
-                        if p_system("which clang >/dev/null 2>&1") == 0 {
-                            cc = "clang";
-                        } else {
-                            if p_system("which cc >/dev/null 2>&1") == 0 {
-                                cc = "cc";
-                            } else {
-                                if p_system("which tcc >/dev/null 2>&1") == 0 {
-                                    cc = "tcc";
-                                } else {
-                                    cc = "gcc";
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Windows: check gcc, clang, tcc (not cl.exe: the
-                    // generated C is GNU C, FC57; clang's default MSVC
-                    // target builds it)
-                    if p_system("gcc --version >nul 2>&1") == 0 {
-                        cc = "gcc";
-                    } else {
-                        if p_system("clang --version >nul 2>&1") == 0 {
-                            cc = "clang";
-                        } else {
-                            cc = "tcc";
-                        }
-                    }
-                }
+            // Find a C compiler (FC58: codegen_c.fd c_find_compiler): CC,
+            // then gcc, clang, cc (POSIX) and tcc; not cl.exe: the generated
+            // C is GNU C, FC57; clang's default MSVC target builds it
+            var cc_fallback: str = "tcc";
+            if is_posix_host() {
+                cc_fallback = "gcc";
             }
+            var cc: str = c_find_compiler(is_posix_host(), false, true, cc_fallback);
 
             // If --target is specified: zig cc cross-compiles to every target
             // from any host; else try a cross-compiler prefix
@@ -6350,6 +6697,10 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
             // translation unit at -O1/-O2 (the compiler itself is ~35 MB of
             // C: 26 min at -O2, 40 s at -O0), so one gets -O0.
             var cc_opt: str = get_flag_value(n, start, "--cc-opt", "");
+            // OM81: --size: -Os
+            if str_len(cc_opt) == 0 && size_mode {
+                cc_opt = "s";
+            }
             // --debug: no C optimization (fast to build, easy to debug); --release: -O2
             if str_len(cc_opt) == 0 && has_flag(n, start, "--debug") {
                 cc_opt = "0";
@@ -6430,6 +6781,89 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
             // the --max-mem / --cpu-limit defaults (above)
             gcc_opt = gcc_opt + lim_defs;
             cl_opt = cl_opt + lim_defs;
+            // OM81: --size: each function and datum in a section of its
+            // own and the linker drops those nothing uses (cl: /Gy /Gw, its
+            // /OPT:REF is on by default); tcc has neither
+            // OM51: the decision is said under -v, and always when the
+            // toolchain has no section GC (it was skipped silently)
+            // OM52/OM53 (Dec 4): section GC is on by default, not only
+            // under --size, for ELF targets (linux, freebsd, openbsd,
+            // android: GNU ld or lld) and for Windows through zig cc (lld)
+            // or clang with Microsoft's linker (-Wl,/OPT:REF; it takes no
+            // --gc-sections). Not for GNU ld making a PE (MinGW gcc):
+            // measured on hello, its .text did not shrink and
+            // -fdata-sections moved .bss into file-backed .data (397 KB ->
+            // 867 KB). OM55 (Dec 4): macOS too (-Wl,-dead_strip; ld64 keeps
+            // `main`, constructors and whatever a kept function or __p_fns
+            // references; Mach-O has no __p_lt rows to lose, see P_LT).
+            // OM56 (Dec 4): WASI too (wasm-ld, -Wl,--gc-sections; it keeps
+            // _start and every export_name'd function, and its data
+            // segments go one per datum with -fdata-sections).
+            // What stays: anything a kept section references (__p_fns,
+            // function pointers in data, the __p_lt rows: section flag R
+            // under clang, __start_/__stop_ under GNU ld, a non-COMDAT
+            // section on COFF), .init_array/.CRT$XL* (the linkers keep
+            // them). `--lib` builds go through ccompile_lib and are not
+            // touched. FID_C_GC=0: the flags as before (only --size).
+            val c_gc_off: bool = env_or_empty("FID_C_GC") == "0";
+            val gc_zig: bool = str_contains(cc, "zig");
+            val gc_elf: bool = tgt_os == "linux" || tgt_os == "freebsd" || tgt_os == "openbsd" || tgt_os == "android";
+            val gc_gnu_pe: bool = tgt_os == "windows" && !gc_zig && !str_contains(cc, "clang");
+            val gc_msvc_link: bool = tgt_os == "windows" && !gc_zig && str_contains(cc, "clang") && !str_contains(cc, "mingw") && !str_contains(cc, "gnu");
+            var want_gc: bool = size_mode || (!c_gc_off && (gc_elf || tgt_os == "windows" || tgt_os == "macos" || tgt_os == "wasi"));
+            if is_tcc || gc_gnu_pe {
+                want_gc = false;
+            }
+            var gc_note: str = "";
+            // OM54 (Dec 4): cl gets function-level linking by default too,
+            // as zig cc and clang get section GC (FID_C_GC=0: only under
+            // --size, as before). link.exe's /OPT:REF is on by default,
+            // but /DEBUG turns it off: a -g build asks for it (below). No
+            // /OPT:ICF: folding identical functions would give two __p_fns
+            // rows one address, and a trace could name the other one.
+            val cl_gc: bool = is_cl && (size_mode || !c_gc_off);
+            if cl_gc {
+                cl_opt = cl_opt + " /Gy /Gw";
+                gc_note = "function-level linking (/Gy /Gw), /OPT:REF (cl)";
+            } else if want_gc && !is_cl {
+                gcc_opt = gcc_opt + " -ffunction-sections -fdata-sections";
+                if tgt_os == "macos" {
+                    extra_libs = extra_libs + " -Wl,-dead_strip";
+                    gc_note = "function and data sections, -Wl,-dead_strip (" + cc + ", Mach-O)";
+                } else if gc_msvc_link {
+                    extra_libs = extra_libs + " -Wl,/OPT:REF";
+                    gc_note = "function and data sections, -Wl,/OPT:REF (" + cc + ", Microsoft linker)";
+                } else {
+                    extra_libs = extra_libs + " -Wl,--gc-sections";
+                    gc_note = "function and data sections, -Wl,--gc-sections (" + cc + ")";
+                }
+            }
+            // OM58: --size also drops the symbol table (-s), unless the
+            // build keeps debug info (-g, --debug). Panic traces name
+            // functions from __p_fns, not from symbols, so they do not
+            // change. (Not Mach-O, not cl, not clang's MSVC driver.)
+            if size_mode && !is_tcc && !is_cl && tgt_os != "macos" && !gc_msvc_link {
+                if !has_flag(n, start, "-g") && !has_flag(n, start, "--debug") {
+                    extra_libs = extra_libs + " -s";
+                    gc_note = gc_note + ", symbols stripped (-s)";
+                }
+            }
+            val gc_verbose: bool = has_flag(n, start, "-v") || has_flag(n, start, "--verbose");
+            if size_mode && is_tcc {
+                eprint_str("note: --size: tcc has no section garbage collection; the binary keeps every function the C defines (set CC to gcc, clang or zig cc)\n");
+            } else if size_mode && gc_gnu_pe {
+                eprint_str("note: --size: GNU ld for Windows gains nothing from section garbage collection (measured: .text the same, .bss moved into .data), so none is asked for; set CC to \"zig cc\" or clang for it\n");
+            } else if size_mode && gc_verbose {
+                eprint_str("--size: " + gc_note + "\n");
+            } else if gc_verbose && !is_tcc {
+                if str_len(gc_note) > 0 {
+                    eprint_str("section GC: " + gc_note + "\n");
+                } else if c_gc_off {
+                    eprint_str("section GC: off (FID_C_GC=0)\n");
+                } else {
+                    eprint_str("section GC: none for this toolchain/target (" + cc + ", " + tgt_os + ")\n");
+                }
+            }
 
             // --inc: one translation unit per module, each compiled to a
             // cached object, then linked.
@@ -6462,6 +6896,18 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 if str_len(cc_march) > 0 {
                     art_cpu = " march=" + cc_march;
                 }
+                // OM59: --size's sections are compiler flags the key did not
+                // hold (cl's /Gy /Gw have no linker flag in extra_libs
+                // either): `--size --cc-opt 2` and `--cc-opt 2` of a program
+                // whose C --size does not change shared one binary. The key
+                // without --size stays as it was.
+                if size_mode {
+                    art_cpu = art_cpu + " size=sections+gc";
+                } else if cl_gc {
+                    // OM54: cl's /Gy /Gw by default, a compiler flag the
+                    // key does not hold either
+                    art_cpu = art_cpu + " gc=cl";
+                }
                 art_path = inc_artifact_path(output, inc_canon_hash(c_code), cc, cc_opt + " " + target + extra_libs + " " + env_or_empty("FIDES_CFLAGS") + art_cpu + lim_defs);
                 if inc_artifact_get(art_path, output) {
                     // BG36: the copy is a new file without the execute bit
@@ -6488,12 +6934,19 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                 cc_cmd = cc + " " + cl_opt + c_debug_clflags() + " /nologo" + cl_obj + " /Fe:" + shell_word(output) + " " + shell_word(c_file);
                 if str_len(c_debug_clflags()) > 0 {
                     cc_cmd = cc_cmd + " /link /DEBUG";
+                    // OM54: /DEBUG turns /OPT:REF off; keep the GC
+                    if cl_gc {
+                        cc_cmd = cc_cmd + " /OPT:REF";
+                    }
                 }
                 // VF12 (R1): no time stamps in the objects or the PE
                 if repro_on() {
                     cc_cmd = cc + " " + cl_opt + c_debug_clflags() + " /nologo /Brepro" + cl_obj + " /Fe:" + shell_word(output) + " " + shell_word(c_file) + " /link /Brepro";
                     if str_len(c_debug_clflags()) > 0 {
                         cc_cmd = cc_cmd + " /DEBUG";
+                        if cl_gc {
+                            cc_cmd = cc_cmd + " /OPT:REF";
+                        }
                     }
                 }
             } else {
@@ -6668,7 +7121,7 @@ fn cmd_build_x86(n: i64, start: i64) -> i64 {
         eprint_str("       Builds a Linux ELF executable using the x86 stack-machine backend (AT&T syntax)\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var output: str = find_output_arg(n, start, "a.out");
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
@@ -6780,7 +7233,7 @@ fn cmd_gpu(n: i64, start: i64) -> i64 {
         eprint_str("       --allow-untranslated  write an instruction with no GPU translation as 0 (else an error)\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var target: str = get_flag_value(n, start, "--target", "spirv");
     var output: str = get_flag_value(n, start, "-o", "");
     var text_mode: bool = has_flag(n, start, "--text");
@@ -6984,12 +7437,12 @@ fn cmd_qualify(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid qualify <file.fd> [-o out.json]\n");
         return 1;
     }
-    val input: str = p_argv(start + 1);
+    val input: str = argv_at(start + 1);
     var out_path: str = "";
     var ai: i64 = start + 2;
     while ai + 1 < n {
-        if p_argv(ai) == "-o" {
-            out_path = p_argv(ai + 1);
+        if argv_at(ai) == "-o" {
+            out_path = argv_at(ai + 1);
         }
         ai = ai + 1;
     }
@@ -7332,7 +7785,7 @@ fn cmd_privacy_report(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid privacy-report <file.fd> [-o <file>]\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var out_path: str = get_flag_value(n, start, "-o", "");
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
@@ -7423,15 +7876,15 @@ fn cmd_audit(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid audit <file.fd> [--stdlib] [--strict]\n");
         return 1;
     }
-    val input: str = p_argv(start + 1);
+    val input: str = argv_at(start + 1);
     var show_std: bool = false;
     var strict: bool = false;
     var ai: i64 = start + 2;
     while ai < n {
-        if p_argv(ai) == "--stdlib" {
+        if argv_at(ai) == "--stdlib" {
             show_std = true;
         }
-        if p_argv(ai) == "--strict" {
+        if argv_at(ai) == "--strict" {
             strict = true;
         }
         ai = ai + 1;
@@ -7548,7 +8001,7 @@ fn cmd_verify(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid verify <file.fd>\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: ");
@@ -7592,7 +8045,7 @@ fn cmd_sourcemap(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid sourcemap <file.fd>\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
         eprint_str("Error: could not read file: ");
@@ -7626,7 +8079,7 @@ fn cmd_parse_header(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid parse-header <file.h> [-o output.fd] [--link <lib>]\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var output: str = find_output_arg(n, start, "");
     var source: str = c_file_read(input);
     if str_len(source) == 0 {
@@ -7748,6 +8201,49 @@ fn lw_keep_set(program: Program) -> i64 {
 // built with and without it.
 
 /// PE88: the prune runs unless FID_PE_PRUNE=0 or FID_LOWER_ALL is set.
+/// FC114: FID_PE_RULES=1 runs rules.fd and egraph.fd on the default
+/// Windows `emit` (pe_ir) after iropt, as the machine layer does; their own
+/// switches (FID_NAT_OFF=rules,purecse,readcse,egraph,forward,
+/// FID_RULES_OFF) still apply. Registered in inc.fd's build key.
+fn pe_rules_on() -> bool {
+    return env_or_empty("FID_PE_RULES") == "1";
+}
+
+/// FC114: the rules and the e-graph on a pe_ir module, each checked by the
+/// IR verifier under FID_VERIFY; false when the module is not valid after
+/// one. Prints the [prof] line nat_ir prints for the same passes.
+fn pe_rules_egraph(m: &mut IrModule, verify: bool) -> bool {
+    val t0: i64 = p_clock_now_ms();
+    crash_stage("rules");
+    var rr: Vec<i64> = rules_run(m);
+    if verify && !nat_verified(m, "after rules (pe_ir)") {
+        return false;
+    }
+    crash_stage("e-graph");
+    var eg: Vec<i64> = egraph_run(m);
+    if verify && !nat_verified(m, "after the e-graph (pe_ir)") {
+        return false;
+    }
+    var placed: str = "";
+    if eg.len() > 2 {
+        placed = ", " + int_to_str(eg.get(2)) + " placed by the e-graph";
+    }
+    var rr0: i64 = 0;
+    var rr1: i64 = 0;
+    if rr.len() > 1 {
+        rr0 = rr.get(0);
+        rr1 = rr.get(1);
+    }
+    var eg0: i64 = 0;
+    var eg1: i64 = 0;
+    if eg.len() > 1 {
+        eg0 = eg.get(0);
+        eg1 = eg.get(1);
+    }
+    blog_str("[prof] pe_ir rules+egraph: " + int_to_str(p_clock_now_ms() - t0) + "ms, " + int_to_str(rr0) + " rewritten by rules, " + int_to_str(rr1) + " pure calls merged, " + int_to_str(eg0) + " loads forwarded, " + int_to_str(eg1) + " rewritten by the e-graph" + placed + "\n");
+    return true;
+}
+
 fn pe88_prune_on() -> bool {
     if env_or_empty("FID_PE_PRUNE") == "0" {
         return false;
@@ -8643,6 +9139,11 @@ fn serve_reset_backend_state() {
     CGen_lib_set(false);
     clear_c_debug_info();
     CGen_lib_reset_exports();
+    // OM112: the C generator's own state (live sets, --size, register-all,
+    // the extern function-parameter casts) and the debug-slot switch of
+    // `emit -g` (OM134)
+    cg_reset_state();
+    iro_set_keep_dbg_slots(false);
 }
 
 /// L2B: `--target universal` (also `universal-macos`, `universal-darwin`,
@@ -9031,6 +9532,8 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // CE8: -g: a panic prints the failing frame's values (nat_ir.fd ng_dbg_frames_data)
     if has_flag(n, start, "-g") {
         g_nat_dbg_frames = true;
+        // OM134: named slots stay for the debug info
+        iro_set_keep_dbg_slots(true);
     }
     if debug_mode {
         do_opt = false;
@@ -9202,7 +9705,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // no stdlib, as --bare. docs/reference/uefi.md, tests/uefi/run.sh.
     if uefi_flag && !target_uefi {
         blog_str("[build] UEFI mode: generating a UEFI application...\n");
-        match build_program_no_std(source, OptStr::Some(input)) {
+        // FC62: the --borrowck mode reaches the no-std front end too (it
+        // was always off there)
+        match build_program_no_std_borrowck(source, OptStr::Some(input), g_borrowck) {
             ResultProgram::Err(errs) => {
                 print("Compilation errors:\n");
                 var uei: i64 = 0;
@@ -9257,7 +9762,8 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
     // the machine layer's own bare-metal path (XT93/XT94, below)
     if bare_mode && !str_ends_with(target, "-none") {
         blog_str("[build] Bare mode: generating flat binary...\n");
-        var bare_result: ResultProgram = build_program_no_std(source, OptStr::Some(input));
+        // FC62: borrow checked as a hosted build is (--borrowck=off: not)
+        var bare_result: ResultProgram = build_program_no_std_borrowck(source, OptStr::Some(input), g_borrowck);
         match bare_result {
             ResultProgram::Err(errs) => {
                 print("Compilation errors:\n");
@@ -10012,11 +10518,20 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 }
                 t_run = time_mark("iropt", t_run);
                 blog_str("[prof] iropt: " + int_to_str(p_clock_now_ms() - t_io) + "ms\n");
-                if remarks {
-                    print_remarks(ir_mod, "");
-                }
                 if pe_verify && !nat_verified(&ir_mod, "after iropt") {
                     return 1;
+                }
+                // FC114: the rewrite rules and the e-graph, as nat_ir runs
+                // them, under FID_PE_RULES=1 (opt-in until the suite and the
+                // game geomean are measured with them on)
+                if do_opt && pe_rules_on() {
+                    if !pe_rules_egraph(&mut ir_mod, pe_verify) {
+                        return 1;
+                    }
+                    t_run = time_mark("rules+egraph", t_run);
+                }
+                if remarks {
+                    print_remarks(ir_mod, "");
                 }
                 // DB3: a debug build's image carries DWARF line tables
                 // for the input file's functions (pe_ir.fd pe_lines_setup)
@@ -10044,6 +10559,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                     g_lower_keep = 0;
                     if do_opt {
                         iropt_native(&mut ir_all);
+                        if pe_rules_on() && !pe_rules_egraph(&mut ir_all, pe_verify) {
+                            return 1;
+                        }
                     }
                     pe_res = pe_ir_generate_pe(ir_all);
                     t_run = time_mark("again, unpruned", t_run);
@@ -10095,19 +10613,22 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 var c_source: str = CCodeGen_generate(&mut cgen, ir_mod);
                 var c_file: str = output + ".c";
                 p_file_write(c_file, c_source);
-                // Try gcc first, then clang
-                var cc_cmd: str = "gcc -O2 -o " + shell_word(output) + " " + shell_word(c_file) + " -lm 2>/dev/null";
+                // FC58: the compiler ccompile would use (CC, gcc, clang, cc,
+                // tcc), with the flags the generated C needs (it was gcc,
+                // clang, then cc, without -fno-strict-aliasing or pthread)
+                var bcc: str = c_find_compiler(true, false, true, "gcc");
+                // and the libraries: the program's own (`// PLINK:` lines,
+                // `extern "C" link`), the host's system set as an `--inc`
+                // build has it (-lunwind under zig cc), and libdl when the
+                // runtime opens libraries (glibc before 2.34)
+                var b_libs: str = plink_libs(c_source) + inc_system_libs(bcc, host_os(), false);
+                if host_os() == "linux" && str_contains(c_source, "p_dl_load(") {
+                    b_libs = b_libs + " -ldl";
+                }
+                var cc_cmd: str = bcc + " -O2 -w -fno-strict-aliasing -o " + shell_word(output) + " " + shell_word(c_file) + b_libs;
                 var cc_ret: i64 = p_system(cc_cmd);
                 if cc_ret != 0 {
-                    cc_cmd = "clang -O2 -o " + shell_word(output) + " " + shell_word(c_file) + " -lm 2>/dev/null";
-                    cc_ret = p_system(cc_cmd);
-                }
-                if cc_ret != 0 {
-                    cc_cmd = "cc -O2 -o " + shell_word(output) + " " + shell_word(c_file) + " -lm";
-                    cc_ret = p_system(cc_cmd);
-                }
-                if cc_ret != 0 {
-                    print("Error: C compilation failed (tried gcc, clang, cc)\n");
+                    print("Error: C compilation failed (" + bcc + "; set CC to choose the compiler)\n");
                     return 1;
                 }
                 blog_str("[build] Native executable built via C codegen.\n");
@@ -10667,7 +11188,7 @@ fn cmd_reduce(n: i64, start: i64, g_timeout: i64) -> i64 {
     if has_flag(n, start, "--no-timeout") {
         secs = 0;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var stem: str = input;
     if str_ends_with(input, ".fd") {
         stem = str_slice(input, 0, str_len(input) - 3);
@@ -10693,7 +11214,7 @@ fn crash_report_run(n: i64, start: i64) -> i64 {
     var input: str = "";
     var i: i64 = argv_first();
     while i < n {
-        var a: str = p_argv(i);
+        var a: str = argv_at(i);
         if a != "--crash-report" && a != "--reduce" {
             args = args + " " + shell_word(a);
             if i == start + 1 && str_ends_with(a, ".fd") {
@@ -10853,7 +11374,7 @@ fn cmd_disasm(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         eprint_str("       fid disasm <file.bin> --raw --arch x86_64|aarch64|riscv64 [--base <addr>]\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     if str_ends_with(input, ".fd") {
         g_main_disasm = true;
         return cmd_build(n, start, g_borrowck, g_timeout);
@@ -10898,7 +11419,7 @@ fn cmd_ir_fuzz(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
         eprint_str("Usage: fid ir-fuzz <seed> [--target <t>] [-o <out>] [--save-ir <file.fir>] [--mid-end] [--expect]\n");
         return 1;
     }
-    g_main_irfuzz_seed = str_parse_int(p_argv(start + 1));
+    g_main_irfuzz_seed = str_parse_int(argv_at(start + 1));
     // --expect: only the value, no build (the fuzzer's reference)
     if has_flag(n, start, "--expect") {
         print("expected: " + int_to_str(irfuzz_eval(g_main_irfuzz_seed)) + "\n");
@@ -10945,7 +11466,7 @@ fn cmd_emit_ir(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid emit-ir <file.fir> [--target <t>] [-o <out>] [--mid-end]\n");
         return 1;
     }
-    var path: str = p_argv(start + 1);
+    var path: str = argv_at(start + 1);
     var ld: IrModuleLoad = ir_module_load(path);
     if !ld.ok {
         print("Error: " + ld.err + "\n");
@@ -11158,27 +11679,10 @@ fn ccompile_lib(n: i64, start: i64, source: str, input: str, g_borrowck: str, _o
     p_file_write(c_file, c_code);
     var header_path: str = lib_dir + stem + ".h";
     p_file_write(header_path, CGen_lib_header(stem));
-    // The C compiler: CC, else gcc, clang, zig cc; zig cc for a cross --target
-    var cc: str = env_or_empty("CC");
-    if str_len(cc) == 0 {
-        if is_posix_host() {
-            if p_system("which gcc >/dev/null 2>&1") == 0 {
-                cc = "gcc";
-            } else if p_system("which clang >/dev/null 2>&1") == 0 {
-                cc = "clang";
-            } else {
-                cc = "zig cc";
-            }
-        } else {
-            if p_system("gcc --version >nul 2>&1") == 0 {
-                cc = "gcc";
-            } else if p_system("clang --version >nul 2>&1") == 0 {
-                cc = "clang";
-            } else {
-                cc = "zig cc";
-            }
-        }
-    }
+    // The C compiler: CC, else gcc, clang, cc (POSIX), zig cc (FC58:
+    // codegen_c.fd c_find_compiler; no tcc for a library); zig cc for a
+    // cross --target
+    var cc: str = c_find_compiler(is_posix_host(), false, false, "zig cc");
     if str_len(target) > 0 && cross_zig_triple(target) != "" && (str_contains(cc, "zig") || str_len(env_or_empty("CC")) == 0) {
         cc = "zig cc -target " + cross_zig_triple(target);
     }
@@ -11228,90 +11732,8 @@ fn ccompile_lib(n: i64, start: i64, source: str, input: str, g_borrowck: str, _o
 
 // --- print_usage ---------------------------------------------------------
 fn print_usage() {
-    eprint_str("fid -- Fides self-hosted compiler\n");
-    eprint_str("\n");
-    eprint_str("Usage:\n");
-    eprint_str("  fid ccompile <file.fd> -o <output>    Compile via C codegen (tcc)\n");
-    eprint_str("  fid build    <file.fd> -o <output>    Compile to native executable (no C compiler or linker; --via-c: through C)\n");
-    eprint_str("  fid emit     <file.fd> -o <output>    Alias for build\n");
-    eprint_str("  fid build-x86 <file.fd> [-o <out>]    Linux ELF via x86 stack-machine backend\n");
-    eprint_str("  fid emit     <file.fd> --boot -o <out>  Multiboot 1+2 kernel (as --bare) [--load <addr>]\n");
-    eprint_str("  fid emit     <file.fd> --bare -o <out>  Bare-metal kernel (Multiboot; QEMU -kernel) [--load <addr>]\n");
-    eprint_str("  fid emit     <file.fd> --uefi -o <out.efi>  UEFI application (PE32+, EFI_APPLICATION; no stdlib)\n");
-    eprint_str("  fid emit     <file.fd> --target aarch64-uefi|riscv64-uefi -o <out.efi>  UEFI application of the machine layer (stdlib)\n");
-    eprint_str("  fid emit     <file.fd> --elf -o <out>   Static Linux x86-64 executable (machine layer, with stdlib)\n");
-    eprint_str("  fid emit     <file.fd> --target universal -o <out>  macOS universal binary (x86_64 + arm64 slices)\n");
-    eprint_str("  fid emit     <file.fd> --target <arch>-linux --pie|--no-pie -o <out>  position-independent (ET_DYN) or fixed-address (ET_EXEC) executable; neither: FID_NAT_ON=pie\n");
-    eprint_str("  fid run      <file.fd>                Compile + execute\n");
-    eprint_str("  fid tokens   <file.fd>                Show tokens\n");
-    eprint_str("  fid ast      <file.fd> [--json]       Show the file's AST (one node per line, or JSON)\n");
-    eprint_str("  fid ir       <file.fd>                Show IR\n");
-    eprint_str("  fid dump-tokens|dump-ast|dump-ir <file.fd>  The same as tokens, ast and ir\n");
-    eprint_str("  fid dump-ast-flat|dump-ast-raw <file.fd>    The same as ast\n");
-    eprint_str("  fid dump-c   <file.fd>                Show generated C source\n");
-    eprint_str("  fid split-c  <in.c> <prefix> <n>      Split generated C into n units + a header\n");
-    eprint_str("  fid opt      <file.fd> [--fn <name>]  Show the IR after the IR optimizer (iropt)\n");
-    eprint_str("  fid fmt      <file.fd> [--check] [-w] Format source code\n");
-    eprint_str("  fid test                             Run all tests in tests/bootstrap/\n");
-    eprint_str("  fid test     <file.fd>               Run its fn test_*() (one process each), time fn bench_*()\n");
-    eprint_str("  fid test     <file.fd> --coverage    The tests' coverage through veil (report: coverage/)\n");
-    eprint_str("  fid watch    <file.fd> [<command>] [--interval <ms>] [-- <args>]\n");
-    eprint_str("                                           `fid <command> <file.fd> <args>` again on change\n");
-    eprint_str("  fid doctest  <file.fd|dir> [--emit]  Run the /// Example: blocks as tests\n");
-    eprint_str("  fid bench    <file.fd> [-n <count>]   Benchmark: run N times\n");
-    eprint_str("  fid profile  <file.fd>               Per-function timing\n");
-    eprint_str("  fid fuzz     <file.fd> [--seeds <n>]  Run its fn fuzz_*(data: Vec<u8>) on n inputs (1000)\n");
-    eprint_str("  fid debug    <file.fd>               Interactive IR debugger (break, step, print)\n");
-    eprint_str("  fid lint     <file.fd>               Run lint checks\n");
-    eprint_str("  fid check    <file.fd>               Type, borrow and effect checks only\n");
-    eprint_str("  fid fix      <file.fd> [--check]     Apply the suggested fixes (each kept only if it helps)\n");
-    eprint_str("  fid doc      <file.fd|dir> ...        Generate documentation (as scribe)\n");
-    eprint_str("  fid ccompile <file.fd> --debug|--release  C at -O0, or -O2 (the default)\n");
-    eprint_str("  fid run      <file.fd> --leaks        Report the blocks never freed, by where allocated\n");
-    eprint_str("  fid run      <file.fd> --checked-alloc  Fault on use after free or past a block's end\n");
-    eprint_str("  fid run|ccompile <file.fd> --mem      At exit: peak memory, bytes by function and line\n");
-    eprint_str("  fid run      <file.fd> --trace-spans  Print the program's trace spans (FIDES_TRACE=1)\n");
-    eprint_str("  fid wasm     <file.fd> [-o <out>] [--wat]  Compile to WASM/WAT\n");
-    eprint_str("  fid version                          Show version\n");
-    eprint_str("  fid scribe   <file.fd|dir> [--format html|markdown] [--output <dir>]\n");
-    eprint_str("                                           Generate documentation\n");
-    eprint_str("  fid veil     <file.fd> [--format text|html] [--output <dir>]\n");
-    eprint_str("                                           Code coverage report\n");
-    eprint_str("  fid inspect  <crash-report>              Print a crash report (fid run --crash-file <file>,\n");
-    eprint_str("                                           or FID_CRASH_REPORT=<file> for any program)\n");
-    eprint_str("  fid replay   <trace> [--steps]           Run again what fid run --record <trace> recorded\n");
-    eprint_str("  fid codegen  <file.fd> [--target x86-64|arm64|riscv|<triple>] [--fn <name>]\n");
-    eprint_str("                       [--elf <o>] [--coff <o>] [--macho <o>]\n");
-    eprint_str("                                           Machine code as instructions, or an object file\n");
-    eprint_str("  fid gpu      <file.fd> --target spirv|ptx [-o <out>] [--text]\n");
-    eprint_str("                                           Generate GPU code\n");
-    eprint_str("  fid verify   <file.fd>              Verify IR correctness\n");
-    eprint_str("  fid explain  <file.fd>              Runtime checks the optimizer removed, and why\n");
-    eprint_str("  fid explain  <file.fd> --stages <fn> [--target <t>]  One function: IR after each stage, machine code\n");
-    eprint_str("  fid explain-error <code>           An error code (E044): meaning, example, fix\n");
-    eprint_str("  fid emit     <file.fd> --remarks     Optimization remarks (checks removed/kept, spills) on stderr\n");
-    eprint_str("  fid check|emit|ccompile|dump-c <file.fd> --time  Per-stage timing table on stderr\n");
-    eprint_str("  fid serve                            Long-lived checker: 'check <file.fd>' a line on stdin\n");
-    eprint_str("  fid audit    <file.fd> [--stdlib] [--strict]  List the unsafe code it can reach\n");
-    eprint_str("  fid privacy-report <file.fd> [-o <file>]  Where its @sensitive data goes (GDPR Art. 30)\n");
-    eprint_str("  fid qualify  <file.fd> [-o out.json]  Safety evidence: rules, their tests, the program's annotations\n");
-    eprint_str("  fid sourcemap <file.fd>             Show IR-to-source mapping\n");
-    eprint_str("  fid dump-mir <file.fd> [--target <t>] [--fn <name>]  Machine IR after allocation (stderr)\n");
-    eprint_str("  fid disasm   <file.fd|exe> [--target <t>] [--fn <name>]  The machine code as instructions\n");
-    eprint_str("  fid emit     <file.fd> --save-ir <f.fir>  Also save the IR the machine layer gets\n");
-    eprint_str("  fid emit-ir  <f.fir> [--target <t>] [-o <out>] [--mid-end]  The machine layer on saved IR\n");
-    eprint_str("  fid ir-fuzz  <seed> [--target <t>] [-o <out>]  A program of random IR; prints the expected value\n");
-    eprint_str("  fid reduce   <file.fd> [--cmd \"<c {}>\" | --fails <backend>] [--match <t>]  Shrink a failing program\n");
-    eprint_str("  fid <command> ... --crash-report [--reduce]  On a crash: the stage and function, how to reduce\n");
-    eprint_str("  fid emit     <file.fd> --fast-alloc | --size  The fast allocator (RA14) / smaller code (TG19; RISC-V is compressed by default, FID_NAT_OFF=rvc: not)\n");
-    eprint_str("  fid test     <file.fd> -run <test>/<row>  Only those tests, and those rows of their table tests\n");
-    eprint_str("  fid parse-header <file.h> [-o <fd>] [--link <lib>] FFI bindings from a C header\n");
-    eprint_str("  fid lsp                              Language server (JSON-RPC over stdio, for editors)\n");
-    eprint_str("  fid repl                             Read-eval-print loop (expressions built through C)\n");
-    eprint_str("  fid ark      <command> ...           Package manager (init, add, install, remove, ...; fid ark help)\n");
-    eprint_str("  fid notebook <file.fd>               The file as an HTML page, its /// comments as text\n");
-    eprint_str("  fid test-rules [--smt <dir>]         Check the IR rewrite rules on values (SMT-LIB obligations)\n");
-    eprint_str("  fid help | --help | -h               This text\n");
+    // FC69: generated from the command table (cli.fd cli_commands)
+    cli_print_usage();
 }
 
 // --- cmd_parse_header ----------------------------------------------------
@@ -11382,7 +11804,7 @@ fn cmd_veil(n: i64, start: i64) -> i64 {
         print(veil_print_help());
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var format: str = get_flag_value(n, start, "--format", "text");
     var output_dir: str = get_flag_value(n, start, "--output", "coverage");
     var message: str = veil_run(input, format, output_dir);
@@ -11411,7 +11833,7 @@ fn cmd_doctest(n: i64, start: i64) -> i64 {
         eprint_str("  block's own `use` lines hoisted, the rest inside `fn main`.\n");
         return 1;
     }
-    var input: str = p_argv(start + 1);
+    var input: str = argv_at(start + 1);
     var emit_only: bool = has_flag(n, start, "--emit-only");
     var want_emit: bool = emit_only || has_flag(n, start, "--emit");
     var native_only: bool = has_flag(n, start, "--native-only");
@@ -11645,7 +12067,7 @@ fn cmd_inspect(n: i64, start: i64) -> i64 {
         eprint_str("Usage: fid inspect <crash-report>\n");
         return 1;
     }
-    var path: str = p_argv(start + 1);
+    var path: str = argv_at(start + 1);
     var text: str = "";
     match read_file(path) {
         Option::Some(t) => {

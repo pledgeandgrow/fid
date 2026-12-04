@@ -208,6 +208,10 @@ impl Lexer {
             var c: i64 = str_byte_at(self.source, p);
             if c == 34 || c == 92 || c == 0 || (stop_brace && c == 123) {
                 going = false;
+            } else if c == 13 && p + 1 < self.src_len && str_byte_at(self.source, p + 1) == 10 {
+                // BG507: a CR LF line break ends the run; read_text_piece
+                // gives it as one line feed, whatever the checkout's line ends
+                going = false;
             } else if c < 128 {
                 p = p + 1;
                 if c == 10 {
@@ -243,6 +247,25 @@ impl Lexer {
         self.line = ln;
         self.col = cl;
         return str_slice_len(self.source, self.src_len, start, p);
+    }
+
+    /// The next piece of a string literal's text (plain, raw or f-string):
+    /// a run of plain bytes, else one UTF-8 character. BG507: a raw line
+    /// break inside a literal is one line feed whether the file has LF or
+    /// CR LF line ends (a CRLF checkout of a file with such a literal would
+    /// otherwise put CR LF in the string, and the program would differ
+    /// between a Windows and a Linux checkout).
+    fn read_text_piece(self: &mut Lexer, stop_brace: bool) -> str {
+        val run: str = self.read_plain_run(stop_brace);
+        if str_len(run) > 0 {
+            return run;
+        }
+        if self.peek() == 13 && self.peek_at(1) == 10 {
+            self.advance();
+            self.advance();
+            return "\n";
+        }
+        return self.read_utf8();
     }
 
     /// Decode one UTF-8 scalar at the cursor and advance past it.
@@ -766,10 +789,7 @@ impl Lexer {
                 }
             } else {
                 // FC86: a run of plain text as one slice
-                var frun: str = self.read_plain_run(true);
-                if str_len(frun) == 0 {
-                    frun = self.read_utf8();
-                }
+                var frun: str = self.read_text_piece(true);
                 s = lex_acc_add(&mut parts, s, frun);
             }
         }
@@ -839,10 +859,7 @@ impl Lexer {
                 }
             } else {
                 // FC86: a run of plain bytes as one slice
-                var run: str = self.read_plain_run(false);
-                if str_len(run) == 0 {
-                    run = self.read_utf8();
-                }
+                var run: str = self.read_text_piece(false);
                 s = lex_acc_add(&mut parts, s, run);
             }
         }
@@ -911,10 +928,7 @@ impl Lexer {
             }
             // FC86: a run of plain bytes as one slice (it stops at a `\`
             // too, which is then read alone: no escapes here)
-            var run: str = self.read_plain_run(false);
-            if str_len(run) == 0 {
-                run = self.read_utf8();
-            }
+            var run: str = self.read_text_piece(false);
             s = lex_acc_add(&mut parts, s, run);
         }
 

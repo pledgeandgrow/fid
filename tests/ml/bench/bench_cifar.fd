@@ -1,0 +1,94 @@
+// AI85 bar: an epoch of CIFAR-10 decodes at 5,000 images a second or
+// better with four threads. Build and run (not with `fid run`: its tasks
+// run one after the other):
+//
+//   fid ccompile tests/ml/bench/bench_cifar.fd -o bench_cifar.exe
+//   ./bench_cifar.exe data/cifar-10-batches-bin/data_batch_1.bin
+//   ./bench_cifar.exe            # a synthetic file of 10,000 records in $TMP
+//
+// Prints images/s for ds_cifar_load_par with 1 and 4 threads, and for one
+// augmented epoch through ds_cifar_prefetch (decode, crop, flip, normalise
+// in the producer thread, batches of 128, 4 ahead).
+use dataset;
+use fs;
+use string;
+
+fn now_s() -> f64 {
+    return (p_clock_now_us() as f64) / 1000000.0;
+}
+
+fn synthetic(path: str, n: i64) -> void {
+    var b: Vec<i64> = Vec::filled(n * 3073, 0);
+    var i: i64 = 0;
+    while i < n {
+        b.set(i * 3073, i % 10);
+        var j: i64 = 1;
+        while j < 3073 {
+            b.set(i * 3073 + j, (i * 7 + j * 13) & 255);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    fs_write_bytes(path, b);
+}
+
+fn rate(n: i64, t: f64) -> str {
+    return int_to_str(((n as f64) / t) as i64) + " images/s";
+}
+
+fn main() -> i64 {
+    var path: str = "";
+    match arg_at(1) {
+        Option::Some(a) => {
+            path = a;
+        }
+        Option::None => {
+            var tmp: str = "/tmp";
+            match env_var("TEMP") {
+                Option::Some(t) => {
+                    tmp = t;
+                }
+                Option::None => {
+                }
+            }
+            path = tmp + "/fid_bench_cifar.bin";
+            synthetic(path, 10000);
+        }
+    }
+    var t0: f64 = now_s();
+    val d1: Dataset = ds_cifar_load_par(path, 1, 1);
+    val t1: f64 = now_s() - t0;
+    if !ds_ok(&d1) {
+        println(d1.err);
+        return 1;
+    }
+    val n: i64 = ds_len(&d1);
+    println("load, 1 thread:  " + rate(n, t1));
+    t0 = now_s();
+    val d4: Dataset = ds_cifar_load_par(path, 4, 1);
+    val t4: f64 = now_s() - t0;
+    println("load, 4 threads: " + rate(ds_len(&d4), t4));
+    t0 = now_s();
+    val p: Prefetch = ds_cifar_prefetch(path, 1, 128, 4, aug_cifar(), 1, 0);
+    var seen: i64 = 0;
+    var more: bool = true;
+    while more {
+        match ds_prefetch_next(&p) {
+            Option::Some(b) => {
+                seen = seen + b.labels.len();
+            }
+            Option::None => {
+                more = false;
+            }
+        }
+    }
+    val made: i64 = ds_prefetch_join(p);
+    val te: f64 = now_s() - t0;
+    println("augmented epoch through the prefetcher: " + rate(seen, te) + " (" + int_to_str(made) + " batches)");
+    if (n as f64) / t4 >= 5000.0 {
+        println("BAR MET: 5,000 images/s with four threads");
+    } else {
+        println("BAR NOT MET: under 5,000 images/s with four threads");
+    }
+    return 0;
+}

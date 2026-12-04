@@ -7,12 +7,22 @@
 //   fid run tools/fuzz_triage.fd <keep dir>
 //
 // For each kept seed (a <seed>.want file: "exit: <code>" then the C
-// oracle's output), each <seed>.<backend>.out ("exit: <code>", the output,
+// oracle's output, or the majority of its backends), each <seed>.<backend>.out ("exit: <code>", the output,
 // then "--- stderr ---" and the error text) that differs from it: how it
 // differs, the first line that differs, and the line of stderr that names
 // the problem (a panic message, a compile error) with its numbers as N.
 // Seeds are grouped by that signature, most frequent first, so one bug that
 // many programs hit shows once with its count and up to four examples.
+// A seed without a .want (gen_programs.py) is compared with what most of
+// its backends printed; with no majority, the most common result of the
+// backends that finished, else the interpreter's.
+//
+// triage.py's Nov 19 changes (VF1), ported Dec 4: a failure that points at
+// the machine (out of memory, a C compiler that could not start, a
+// timeout) is grouped under "environment?" and its seed listed at the end
+// to run again; a signature that looks like a logged bug gets a hint
+// ([likely M25], [maybe M24]); addresses in stderr lines are 0x; the
+// detail says "want", not "C".
 //
 // Files are read as the script reads them: UTF-8 with each bad sequence as
 // U+FFFD, "\r\n" and "\r" as "\n"; lines are quoted as Python's repr()
@@ -303,6 +313,39 @@ fn tr_digit(c: i64) -> bool {
 
 /// re.sub(r"\d+", "N", s)[:110]
 fn tr_squash(s: str) -> str {
+    return tr_squash_n(s, 110);
+}
+
+fn tr_hexd(c: i64) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+/// \w for ASCII text (letters, digits, underscore).
+fn tr_word(c: i64) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+/// re.sub(r"0x[0-9A-Fa-f]+", "0x", s): addresses differ from run to run.
+fn tr_unhex(s: str) -> str {
+    val cps: Vec<i64> = tr_cps(s);
+    var out: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < cps.len() {
+        if cps.get(i) == 48 && i + 2 < cps.len() && cps.get(i + 1) == 120 && tr_hexd(cps.get(i + 2)) {
+            out.push(48);
+            out.push(120);
+            i = i + 2;
+            while i < cps.len() && tr_hexd(cps.get(i)) { i = i + 1; }
+        } else {
+            out.push(cps.get(i));
+            i = i + 1;
+        }
+    }
+    return tr_encode(out, 0, out.len());
+}
+
+/// re.sub(r"\d+", "N", s)[:n]
+fn tr_squash_n(s: str, limit: i64) -> str {
     val cps: Vec<i64> = tr_cps(s);
     var out: Vec<i64> = Vec::new();
     var i: i64 = 0;
@@ -316,7 +359,7 @@ fn tr_squash(s: str) -> str {
         }
     }
     var n: i64 = out.len();
-    if n > 110 { n = 110; }
+    if n > limit { n = limit; }
     return tr_encode(out, 0, n);
 }
 
@@ -329,7 +372,102 @@ pub fn tr_key_line(err: str) -> str {
         i = i + 1;
         if str_len(s) == 0 || str_starts_with(s, "[") || str_starts_with(s, "-->") || str_starts_with(s, "|") { continue; }
         if str_contains(s, "Panic") || str_contains(s, "error") || str_contains(s, "Error") || str_contains(s, "OOM") || str_contains(s, "CRASH") || str_contains(s, "violation") || str_contains(s, "overflow") {
-            return tr_squash(s);
+            return tr_squash(tr_unhex(s));
+        }
+    }
+    return "";
+}
+
+/// Why a backend's failure may come from the machine, not the compiler
+/// (VF1, Nov 17: on a machine running several fid builds at once, `zig cc`
+/// ran out of memory, could not be started, or a step ran out of time).
+/// Such a failure is grouped apart; run its seed again on a quiet machine
+/// before counting it. Empty when nothing points at the machine.
+pub fn tr_env_reason(rc: str, err: str) -> str {
+    if rc == "timeout" { return "timeout"; }
+    var words: Vec<str> = Vec::new();
+    words.push("out of memory");
+    words.push("Allocation failed");
+    words.push("failed to spawn");
+    words.push("OOM");
+    words.push("not enough memory");
+    words.push("paging file is too small");
+    val ls: Vec<str> = tr_lines(err);
+    var i: i64 = 0;
+    while i < ls.len() {
+        val l: str = ls.get(i);
+        i = i + 1;
+        var k: i64 = 0;
+        while k < words.len() {
+            if str_contains(l, words.get(k)) {
+                return tr_squash_n(tr_strip(l), 80);
+            }
+            k = k + 1;
+        }
+    }
+    return "";
+}
+
+/// re.search(r"Invalid memory access[^\n]* at 0x[0-9A-Fa-f]*FFE8\b", text)
+fn tr_m25_probe(text: str) -> bool {
+    val ls: Vec<str> = tr_lines(text);
+    var i: i64 = 0;
+    while i < ls.len() {
+        val l: str = ls.get(i);
+        i = i + 1;
+        val a: i64 = str_find(l, "Invalid memory access");
+        if a < 0 { continue; }
+        var p: i64 = a + 21;
+        while p < str_len(l) {
+            val rest: str = str_slice(l, p, str_len(l));
+            val q: i64 = str_find(rest, " at 0x");
+            if q < 0 { break; }
+            var e: i64 = p + q + 6;
+            val h0: i64 = e;
+            while e < str_len(l) && tr_hexd(str_byte_at(l, e)) { e = e + 1; }
+            // the hex run must end in FFE8 at a word boundary
+            if e - h0 >= 4 && str_slice(l, e - 4, e) == "FFE8" && (e == str_len(l) || !tr_word(str_byte_at(l, e))) {
+                return true;
+            }
+            p = p + q + 1;
+        }
+    }
+    return false;
+}
+
+/// re.search(r"^\s*(\w+) = \1;", src, re.M): a variable assigned to itself.
+fn tr_self_assign(src: str) -> bool {
+    val ls: Vec<str> = tr_lines(src);
+    var i: i64 = 0;
+    while i < ls.len() {
+        val l: str = ls.get(i);
+        i = i + 1;
+        var a: i64 = 0;
+        while a < str_len(l) && tr_space(str_byte_at(l, a)) { a = a + 1; }
+        var b: i64 = a;
+        while b < str_len(l) && tr_word(str_byte_at(l, b)) { b = b + 1; }
+        if b == a { continue; }
+        val w: str = str_slice(l, a, b);
+        val want: str = " = " + w + ";";
+        if str_len(l) - b >= str_len(want) && str_slice(l, b, b + str_len(want)) == want { return true; }
+    }
+    return false;
+}
+
+/// A bug of docs/verification/miscompile-log.md the failure looks like
+/// (a hint for the reader, not a proof: reduce the program to be sure).
+/// `text` is what the backend printed (stdout and stderr).
+pub fn tr_known_hint(d: str, seed: str, b: str, text: str, rc: str) -> str {
+    if str_contains(text, "expected identifier but got 'I8'") {
+        return "q4/q8 as a variable name: a compiler from before the fix of stdlib-agent-bugs 13 (test_fix_type_word_idents.fd)";
+    }
+    if b == "checked" && tr_m25_probe(text) {
+        return "likely M25: a Vec buffer's tag probe under --checked-alloc";
+    }
+    if str_starts_with(b, "emit") && rc != "build-failed" {
+        val p: str = tr_join(d, seed + ".fd");
+        if fs_exists(p) && tr_self_assign(tr_read(p)) {
+            return "maybe M24: self-assignment and promote; try FID_IROPT_OFF=promote";
         }
     }
     return "";
@@ -418,6 +556,99 @@ fn tr_w3(n: i64) -> str {
     return s;
 }
 
+/// Insert `seed` (number `num`) into the sorted lists, after equal numbers
+/// (Python's sort is stable).
+fn tr_insert(seeds: &mut Vec<str>, nums: &mut Vec<i64>, rcs: &mut Vec<str>, bodies: &mut Vec<str>, seed: str, num: i64, rc: str, body: str) {
+    var j: i64 = seeds.len();
+    seeds.push(seed);
+    nums.push(num);
+    rcs.push(rc);
+    bodies.push(body);
+    while j > 0 && nums.get(j - 1) > num {
+        seeds.set(j, seeds.get(j - 1));
+        nums.set(j, nums.get(j - 1));
+        rcs.set(j, rcs.get(j - 1));
+        bodies.set(j, bodies.get(j - 1));
+        j = j - 1;
+    }
+    seeds.set(j, seed);
+    nums.set(j, num);
+    rcs.set(j, rc);
+    bodies.set(j, body);
+}
+
+/// The backend of "<seed>.<backend>.out": the piece before ".out".
+fn tr_backend(on: str) -> str {
+    val stem: str = str_slice(on, 0, str_len(on) - 4);
+    var k: i64 = str_len(stem) - 1;
+    while k >= 0 && str_byte_at(stem, k) != 46 { k = k - 1; }
+    return str_slice(stem, k + 1, str_len(stem));
+}
+
+/// The index of (rc, body) in the tallies, adding it with count 0.
+fn tr_tally(trc: &mut Vec<str>, tbody: &mut Vec<str>, tn: &mut Vec<i64>, rc: str, body: str) -> i64 {
+    var t: i64 = 0;
+    while t < trc.len() {
+        if trc.get(t) == rc && tbody.get(t) == body { return t; }
+        t = t + 1;
+    }
+    trc.push(rc);
+    tbody.push(body);
+    tn.push(0);
+    return trc.len() - 1;
+}
+
+/// Counter.most_common(): the index of the largest count, the first seen
+/// on a tie; -1 when there is none. `skip` is left out (the first's index
+/// when looking for the second).
+fn tr_top(tn: Vec<i64>, skip: i64) -> i64 {
+    var best: i64 = -1;
+    var t: i64 = 0;
+    while t < tn.len() {
+        if t != skip && tn.get(t) > 0 && (best < 0 || tn.get(t) > tn.get(best)) { best = t; }
+        t = t + 1;
+    }
+    return best;
+}
+
+/// Seeds of a group's entries ("<seed> (<detail>)"), unique, by number.
+fn tr_add_seeds(out: &mut Vec<str>, outn: &mut Vec<i64>, entries: Vec<str>) {
+    var i: i64 = 0;
+    while i < entries.len() {
+        val seed: str = tr_partition(entries.get(i), " ").get(0);
+        i = i + 1;
+        var have: bool = false;
+        var k: i64 = 0;
+        while k < out.len() {
+            if out.get(k) == seed { have = true; }
+            k = k + 1;
+        }
+        if have { continue; }
+        val num: i64 = tr_seed_num(seed);
+        var j: i64 = out.len();
+        out.push(seed);
+        outn.push(num);
+        while j > 0 && outn.get(j - 1) > num {
+            out.set(j, out.get(j - 1));
+            outn.set(j, outn.get(j - 1));
+            j = j - 1;
+        }
+        out.set(j, seed);
+        outn.set(j, num);
+    }
+}
+
+fn tr_join_sp(v: Vec<str>) -> str {
+    var s: str = "";
+    var i: i64 = 0;
+    while i < v.len() {
+        if i > 0 { s = s + " "; }
+        s = s + v.get(i);
+        i = i + 1;
+    }
+    return s;
+}
+
 fn main() -> i64 {
     val av: Vec<str> = args_all();
     var first: i64 = 1;
@@ -429,10 +660,13 @@ fn main() -> i64 {
     val d: str = av.get(first);
     var names: Vec<str> = fs_list_dir(d);
     tr_sort(&mut names);
-    // the .want files (glob skips names starting with "."), by seed number;
-    // the sort is stable, as Python's is
-    var wants: Vec<str> = Vec::new();
-    var nums: Vec<i64> = Vec::new();
+    // What each kept seed should give: the C oracle's <seed>.want
+    // (gen_vs_c.py), or else (gen_programs.py) what most backends printed
+    // (glob skips names starting with ".")
+    var wseeds: Vec<str> = Vec::new();
+    var wnums: Vec<i64> = Vec::new();
+    var wrcs: Vec<str> = Vec::new();
+    var wbodies: Vec<str> = Vec::new();
     var i: i64 = 0;
     while i < names.len() {
         val n: str = names.get(i);
@@ -444,37 +678,105 @@ fn main() -> i64 {
             io_eprintln("fuzz_triage: seed of " + n + " is not an integer");
             return 1;
         }
-        var j: i64 = wants.len();
-        wants.push(n);
-        nums.push(num);
-        while j > 0 && nums.get(j - 1) > num {
-            wants.set(j, wants.get(j - 1));
-            nums.set(j, nums.get(j - 1));
-            j = j - 1;
+        val w: Vec<str> = tr_partition(tr_read(tr_join(d, n)), "\n");
+        tr_insert(&mut wseeds, &mut wnums, &mut wrcs, &mut wbodies, seed, num, tr_rc(w.get(0)), w.get(1));
+    }
+    val nwant: i64 = wseeds.len();
+    // seeds with .out files and no .want, in the order glob finds them
+    var vseeds: Vec<str> = Vec::new();
+    i = 0;
+    while i < names.len() {
+        val n: str = names.get(i);
+        i = i + 1;
+        if !str_ends_with(n, ".out") || str_starts_with(n, ".") { continue; }
+        val seed: str = tr_partition(n, ".").get(0);
+        if tr_seed_num(seed) < 0 { continue; }
+        var have: bool = false;
+        var k: i64 = 0;
+        while k < nwant {
+            if wseeds.get(k) == seed { have = true; }
+            k = k + 1;
         }
-        wants.set(j, n);
-        nums.set(j, num);
+        k = 0;
+        while k < vseeds.len() {
+            if vseeds.get(k) == seed { have = true; }
+            k = k + 1;
+        }
+        if !have { vseeds.push(seed); }
+    }
+    var vi: i64 = 0;
+    while vi < vseeds.len() {
+        val seed: str = vseeds.get(vi);
+        vi = vi + 1;
+        var brs: Vec<str> = Vec::new();
+        var trc: Vec<str> = Vec::new();
+        var tbody: Vec<str> = Vec::new();
+        var tn: Vec<i64> = Vec::new();
+        var frc: Vec<str> = Vec::new();
+        var fbody: Vec<str> = Vec::new();
+        var fcount: Vec<i64> = Vec::new();
+        var run_rc: str = "";
+        var run_body: str = "";
+        var has_run: bool = false;
+        var outs: i64 = 0;
+        var oi: i64 = 0;
+        while oi < names.len() {
+            val on: str = names.get(oi);
+            oi = oi + 1;
+            if !str_ends_with(on, ".out") || str_starts_with(on, ".") { continue; }
+            if tr_partition(on, ".").get(0) != seed { continue; }
+            val parts: Vec<str> = tr_partition(tr_read(tr_join(d, on)), "\n--- stderr ---\n");
+            val hb: Vec<str> = tr_partition(parts.get(0), "\n");
+            val rc: str = tr_rc(hb.get(0));
+            val body: str = tr_rstrip_nl(hb.get(1));
+            outs = outs + 1;
+            val t: i64 = tr_tally(&mut trc, &mut tbody, &mut tn, rc, body);
+            tn.set(t, tn.get(t) + 1);
+            if rc != "timeout" && rc != "build-failed" {
+                val f: i64 = tr_tally(&mut frc, &mut fbody, &mut fcount, rc, body);
+                fcount.set(f, fcount.get(f) + 1);
+            }
+            if !has_run && tr_backend(on) == "run" {
+                has_run = true;
+                run_rc = rc;
+                run_body = body;
+            }
+        }
+        val top: i64 = tr_top(tn, -1);
+        if top < 0 { continue; }
+        var rc: str = trc.get(top);
+        var body: str = tbody.get(top);
+        if tn.get(top) * 2 <= outs {
+            // no majority: the most common result of the backends that
+            // finished (a timeout of `run` and a crash of `checked` left two
+            // agreeing backends a minority, VF1 seed 1000504), else run's
+            val f1: i64 = tr_top(fcount, -1);
+            val f2: i64 = tr_top(fcount, f1);
+            if f1 >= 0 && (f2 < 0 || fcount.get(f1) > fcount.get(f2)) {
+                rc = frc.get(f1);
+                body = fbody.get(f1);
+            } else if has_run {
+                rc = run_rc;
+                body = run_body;
+            }
+        }
+        tr_insert(&mut wseeds, &mut wnums, &mut wrcs, &mut wbodies, seed, tr_seed_num(seed), rc, body);
     }
     var sigs: Vec<str> = Vec::new();
     var groups: Vec<Vec<str>> = Vec::new();
     var wi: i64 = 0;
-    while wi < wants.len() {
-        val wname: str = wants.get(wi);
+    while wi < wseeds.len() {
+        val seed: str = wseeds.get(wi);
+        val wrc: str = wrcs.get(wi);
+        val wbody: str = wbodies.get(wi);
         wi = wi + 1;
-        val seed: str = tr_partition(wname, ".").get(0);
-        val w: Vec<str> = tr_partition(tr_read(tr_join(d, wname)), "\n");
-        val wrc: str = tr_rc(w.get(0));
-        val wbody: str = w.get(1);
         var oi: i64 = 0;
         while oi < names.len() {
             val on: str = names.get(oi);
             oi = oi + 1;
             // glob f"{seed}.*.out"
             if !str_starts_with(on, seed + ".") || !str_ends_with(on, ".out") || str_len(on) < str_len(seed) + 5 { continue; }
-            val stem: str = str_slice(on, 0, str_len(on) - 4);
-            var k: i64 = str_len(stem) - 1;
-            while k >= 0 && str_byte_at(stem, k) != 46 { k = k - 1; }
-            val b: str = str_slice(stem, k + 1, str_len(stem));
+            val b: str = tr_backend(on);
             val parts: Vec<str> = tr_partition(tr_read(tr_join(d, on)), "\n--- stderr ---\n");
             val hb: Vec<str> = tr_partition(parts.get(0), "\n");
             val rc: str = tr_rc(hb.get(0));
@@ -498,14 +800,18 @@ fn main() -> i64 {
             if rc == "build-failed" {
                 kind = "does not compile";
             } else if rc != wrc {
-                kind = "exit " + rc + ", C exits " + wrc;
+                kind = "exit " + rc + ", expected " + wrc;
             }
-            val sig: str = b + ": " + kind + ": " + tr_key_line(err);
+            val env: str = tr_env_reason(rc, err);
+            var sig: str = b + ": " + kind + ": " + tr_key_line(err);
+            if str_len(env) > 0 { sig = "environment? " + b + ": " + kind + ": " + env; }
+            val known: str = tr_known_hint(d, seed, b, body + "\n" + err, rc);
+            if str_len(known) > 0 && str_len(env) == 0 { sig = sig + " [" + known + "]"; }
             var wv: str = "<end>";
             if line < wl.len() { wv = wl.get(line); }
             var gv: str = "<end>";
             if line < gl.len() { gv = gl.get(line); }
-            val detail: str = "line " + int_to_str(line + 1) + ": C " + tr_repr(wv) + ", " + b + " " + tr_repr(gv);
+            val detail: str = "line " + int_to_str(line + 1) + ": want " + tr_repr(wv) + ", " + b + " " + tr_repr(gv);
             var g: i64 = 0;
             while g < sigs.len() && sigs.get(g) != sig { g = g + 1; }
             if g == sigs.len() {
@@ -543,5 +849,34 @@ fn main() -> i64 {
         }
         i = i + 1;
     }
+    // the seeds with at least one failure that is not the machine's, and
+    // those whose every failure points at the machine (run them again)
+    var real: Vec<str> = Vec::new();
+    var realn: Vec<i64> = Vec::new();
+    var envs: Vec<str> = Vec::new();
+    var envn: Vec<i64> = Vec::new();
+    i = 0;
+    while i < sigs.len() {
+        if str_starts_with(sigs.get(i), "environment?") {
+            tr_add_seeds(&mut envs, &mut envn, groups.get(i));
+        } else {
+            tr_add_seeds(&mut real, &mut realn, groups.get(i));
+        }
+        i = i + 1;
+    }
+    var envonly: Vec<str> = Vec::new();
+    i = 0;
+    while i < envs.len() {
+        var inreal: bool = false;
+        var k: i64 = 0;
+        while k < real.len() {
+            if real.get(k) == envs.get(i) { inreal = true; }
+            k = k + 1;
+        }
+        if !inreal { envonly.push(envs.get(i)); }
+        i = i + 1;
+    }
+    tr_print("seeds with a compiler-side signature: " + int_to_str(real.len()) + " " + tr_join_sp(real));
+    tr_print("seeds with only machine-side signatures (rerun them): " + int_to_str(envonly.len()) + " " + tr_join_sp(envonly));
     return 0;
 }

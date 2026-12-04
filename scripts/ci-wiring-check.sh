@@ -39,6 +39,11 @@
 #         and the suite as Windows PEs built on Linux (cross-test.sh)
 #   CI4   ci.yml natgate (and suite-all/tier2 riscv64): the target's C
 #         library for qemu-user, REQUIRE_LOADER=1 (no dynamic test skipped)
+#   FC17  verify-nightly.yml gates: scripts/nattools-gates.sh, with the
+#         Linux skip list it reads
+#   CN9   clean-clone.yml: RELEASE=1 bootstrap.sh from a fresh checkout on
+#         ubuntu, windows and macos, then release-fresh.sh
+#   CN11  suite-all.yml conformance: expect.py on run,ccompile,emit,nat
 set -u
 cd "$(dirname "$0")/.." || exit 1
 bad=0
@@ -233,6 +238,19 @@ need RL13 $W/ci.yml "run: bash tests/tooling/rl13-repro-check.sh"
 need CE4 $W/ci.yml "run: python3 scripts/diag-coverage.py --self-test"
 need CE4 $W/ci.yml "run: python3 scripts/diag-tests-check.py --fid ./release/fid-dev --jobs 4 tests/bootstrap/test_diag_*_fail.fd"
 need CE4 $W/ci.yml "run: FID=./release/fid-dev bash tests/tooling/ce4-asm-register-check.sh"
+# FC17, CN9, CN11 (Dec 4)
+need FC17 $W/verify-nightly.yml 'bash scripts/nattools-gates.sh "$FID"'
+need FC17 tests/nattools/linux-skips.txt "pe_ir"
+need CN9 $W/clean-clone.yml "run: RELEASE=1 ./scripts/bootstrap.sh"
+need CN9 $W/clean-clone.yml "run: bash scripts/release-fresh.sh"
+need CN9 $W/clean-clone.yml "- os: macos-latest"
+need CN11 $W/suite-all.yml "--backends run,ccompile,emit,nat"
+# FC87, FC96, XT87 (Dec 4)
+need FC87 $W/ci.yml "run: python3 scripts/builtin-coverage.py"
+# roadmap organisation (Dec 4): docs/roadmap/roadmap.md, "Checks"
+need roadmap-check $W/ci.yml "run: python3 scripts/roadmap-check.py"
+need FC96 $W/ci.yml "run: python3 scripts/enc-oracle.py --pe"
+need XT87 $W/ios-simulator.yml "run: bash scripts/ios-sim-test.sh"
 # every test long-tests.txt names exists
 for name in $(tr -d '\r' < scripts/long-tests.txt | grep -v '^#' | awk '{print $1}'); do
   if [ ! -f "tests/selfhost/$name.fd" ] && [ ! -f "tests/bootstrap/$name.fd" ]; then

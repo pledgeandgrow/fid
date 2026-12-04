@@ -37,6 +37,11 @@ def roadmap(path):
         text = open(path, encoding="cp1252", errors="replace").read()
     except OSError:
         return None
+    # Finished goals were moved to docs/roadmap/done/<file> on Dec 4 2026;
+    # a file's totals are its live entries plus its archived ones.
+    archived = os.path.join(os.path.dirname(path), "done", os.path.basename(path))
+    if os.path.exists(archived):
+        text += "\n" + open(archived, encoding="cp1252", errors="replace").read()
     done = len(re.findall(r"^- \[x\]", text, re.M))
     part = len(re.findall(r"^- \[~\]", text, re.M))
     open_ = len(re.findall(r"^- \[ \]", text, re.M))

@@ -1,0 +1,83 @@
+// Compiler roadmap FC35: the end of a `spawn scope { }` joined every thread
+// started since the scope opened (the C runtime's __p_ft_scan went over the
+// future table from the executor's first slot), so a thread ANOTHER thread
+// started while the scope was open was joined too. Here `starter` (started
+// before the scope) starts `blocker` while the scope is open, and blocker
+// ends only once main sets a flag after the scope: the scope waited for it
+// forever. Now a `spawn` inside the scope goes through the scope's executor
+// (lower.fd Lowerer_spawn_call_ex: p_executor_spawn) and the scope's end
+// joins the executor's own threads, and those its own thread started
+// (codegen_c.fd P_EX_MAKE, __p_ft_scan; interp.fd p_executor_run_all), not
+// other threads'. A nested scope joins its own; the outer one still ends
+// after it.
+// The native runtimes (emit, --nat) still join every thread started since
+// the scope opened: C and `fid run` only.
+//@ backends: run,ccompile
+//
+// Expected output:
+// scope: 11
+// nested: 3
+// other: 7
+
+use task;
+
+fn wait_set(addr: i64) {
+    while p_atomic_load(addr) == 0 {
+        task_sleep(1);
+    }
+}
+
+fn blocker(flag: i64) -> i64 {
+    wait_set(flag);
+    return 7;
+}
+
+// started before the scope: once the scope is open, it starts a thread of
+// its own that the scope must not wait for
+fn starter(go: i64, flag: i64, started: i64) -> i64 {
+    wait_set(go);
+    val h = spawn blocker(flag);
+    p_atomic_store(started, 1);
+    return await h;
+}
+
+fn add_to(total: i64, n: i64) -> i64 {
+    p_atomic_add(total, n);
+    return n;
+}
+
+fn main() -> i64 {
+    val go = p_shared_alloc(8);
+    val flag = p_shared_alloc(8);
+    val started = p_shared_alloc(8);
+    val total = p_shared_alloc(8);
+    p_atomic_store(go, 0);
+    p_atomic_store(flag, 0);
+    p_atomic_store(started, 0);
+    p_atomic_store(total, 0);
+    val st = spawn starter(go, flag, started);
+    spawn scope {
+        p_atomic_store(go, 1);
+        // the other thread's spawn happens while this scope is open
+        wait_set(started);
+        spawn add_to(total, 5);
+        spawn add_to(total, 6);
+    }
+    println("scope: " + int_to_str(p_atomic_load(total)));
+
+    // nested scopes: each joins its own threads
+    val n2 = p_shared_alloc(8);
+    p_atomic_store(n2, 0);
+    spawn scope {
+        spawn add_to(n2, 1);
+        spawn scope {
+            spawn add_to(n2, 2);
+        }
+    }
+    println("nested: " + int_to_str(p_atomic_load(n2)));
+
+    // blocker ends only now
+    p_atomic_store(flag, 1);
+    println("other: " + int_to_str(await st));
+    return 0;
+}

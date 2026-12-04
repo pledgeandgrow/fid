@@ -147,11 +147,23 @@ pub struct PeirEnc {
     pub last_mov_dst: i64,
     pub last_mov_src: i64,
     pub last_mov_end: i64,
+    /// FC100 (branch relaxation): while rx_on, each jmp_label / jcc_label
+    /// is noted in rx_sites as [position, cc (-1: jmp), label] and each
+    /// label placed in rx_placed as [label, position]; PeirEnc_relax
+    /// shortens the jumps whose
+    /// target is in reach and leaves in rx_sp / rx_cum the map of its last
+    /// run (the shortened jumps' old positions, bytes removed up to and
+    /// with each), for PeirEnc_relax_map.
+    pub rx_on: bool,
+    pub rx_sites: Vec<i64>,
+    pub rx_placed: Vec<i64>,
+    pub rx_sp: Vec<i64>,
+    pub rx_cum: Vec<i64>,
 }
 
 pub fn PeirEnc_new() -> PeirEnc {
     return PeirEnc {
-        code: Vec::new(), labels: Vec::new(), pending_labels: Vec::new(), pending_rip_refs: Vec::new(), next_label: 0, last_store_disp: 0, last_store_reg: 0, last_store_end: -1, last_mov_kind: 0, last_mov_dst: 0, last_mov_src: 0, last_mov_end: -1,
+        code: Vec::new(), labels: Vec::new(), pending_labels: Vec::new(), pending_rip_refs: Vec::new(), next_label: 0, last_store_disp: 0, last_store_reg: 0, last_store_end: -1, last_mov_kind: 0, last_mov_dst: 0, last_mov_src: 0, last_mov_end: -1, rx_on: false, rx_sites: Vec::new(), rx_placed: Vec::new(), rx_sp: Vec::new(), rx_cum: Vec::new(),
     };
 }
 
@@ -168,11 +180,19 @@ pub fn PeirEnc_place_label(self: &mut PeirEnc, label: i64) -> void {
     self.last_store_end = -1;
     self.last_mov_end = -1;
     self.labels.set(label, self.code.len());
+    if self.rx_on {
+        self.rx_placed.push(label);
+        self.rx_placed.push(self.code.len());
+    }
 }
 
 /// B5 (the per-function cache): a label at code offset `pos`
 pub fn PeirEnc_set_label(self: &mut PeirEnc, label: i64, pos: i64) -> void {
     self.labels.set(label, pos);
+    if self.rx_on {
+        self.rx_placed.push(label);
+        self.rx_placed.push(pos);
+    }
 }
 
 /// B5: bytes copied in as they are (their references come after)
@@ -1065,8 +1085,14 @@ pub fn PeirEnc_call_label(self: &mut PeirEnc, label: i64) -> void {
     // placeholder
 }
 
-/// jmp rel32 — unconditional jump to a local label
+/// jmp rel32 — unconditional jump to a local label (FC100: PeirEnc_relax
+/// may make it jmp rel8, EB d8)
 pub fn PeirEnc_jmp_label(self: &mut PeirEnc, label: i64) -> void {
+    if self.rx_on {
+        self.rx_sites.push(self.code.len());
+        self.rx_sites.push(0 - 1);
+        self.rx_sites.push(label);
+    }
     self.code.push(0xE9);
     self.pending_labels.push(PeirReloc_new(self.code.len(), label, PEIR_RELOC_REL32));
     PeirEnc_emit_i32(self, 0);
@@ -1075,7 +1101,13 @@ pub fn PeirEnc_jmp_label(self: &mut PeirEnc, label: i64) -> void {
 
 /// jcc rel32 — conditional jump to a local label
 /// cc is the condition code (e.g., 0x0=jo, 0x4=je, 0x5=jne, etc.)
+/// (FC100: PeirEnc_relax may make it jcc rel8, 7x d8)
 pub fn PeirEnc_jcc_label(self: &mut PeirEnc, cc: i64, label: i64) -> void {
+    if self.rx_on {
+        self.rx_sites.push(self.code.len());
+        self.rx_sites.push(cc & 0xF);
+        self.rx_sites.push(label);
+    }
     self.code.push(0x0F);
     self.code.push((0x80 + cc) & 0xFF);
     self.pending_labels.push(PeirReloc_new(self.code.len(), label, PEIR_RELOC_REL32));
@@ -2066,6 +2098,322 @@ pub fn PeirEnc_resolve_labels(self: &mut PeirEnc) -> void {
     }
 }
 
+// ─── FC100: branch relaxation ───
+// A function's jumps are emitted as rel32 (E9 d32, 0F 8x d32), noted while
+// rx_on. At the function's end (before its line trailer, pe_ir.fd
+// PeirGen_relax_fn) PeirEnc_relax picks the jumps whose target label is
+// placed inside the function and whose displacement fits a signed byte,
+// to a fixed point: removing bytes only brings code closer (pe_ir puts no
+// alignment padding inside a function), so a jump once in reach stays in
+// reach and each round can only add jumps. Then it rewrites the function's
+// bytes with the short forms (EB d8, 7x d8) and moves what it knows that
+// points into them: the labels placed since PeirEnc_relax_begin, the label
+// and .rdata references from `pl0` / `rr0` on (the shortened jumps' own
+// references are resolved and dropped). PeirEnc_relax_map gives the caller
+// the new position of any other old offset it kept (the panic rows).
+
+/// FC100: note the jumps and labels of the function about to be emitted.
+pub fn PeirEnc_relax_begin(self: &mut PeirEnc) -> void {
+    self.rx_on = true;
+    self.rx_sites = Vec::new();
+    self.rx_placed = Vec::new();
+    self.rx_sp = Vec::new();
+    self.rx_cum = Vec::new();
+}
+
+/// FC100: stop noting, shorten nothing (the map is the identity).
+pub fn PeirEnc_relax_cancel(self: &mut PeirEnc) -> void {
+    self.rx_on = false;
+    self.rx_sites = Vec::new();
+    self.rx_placed = Vec::new();
+    self.rx_sp = Vec::new();
+    self.rx_cum = Vec::new();
+}
+
+/// FC100: the number of positions of `sp` (ascending) below `x`.
+fn peir_rx_below(sp: &Vec<i64>, x: i64) -> i64 {
+    var lo: i64 = 0;
+    var hi: i64 = sp.len();
+    while lo < hi {
+        var mid: i64 = (lo + hi) / 2;
+        if sp.get(mid) < x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+/// FC100: where old offset `x` is after the last PeirEnc_relax: minus the
+/// bytes removed from the shortened jumps that start before it. (An offset
+/// inside a shortened jump's old displacement has no new place; nothing
+/// but the jump's own reference, which PeirEnc_relax drops, points there.)
+pub fn PeirEnc_relax_map(self: &PeirEnc, x: i64) -> i64 {
+    var k: i64 = peir_rx_below(&self.rx_sp, x);
+    if k == 0 {
+        return x;
+    }
+    return x - self.rx_cum.get(k - 1);
+}
+
+/// FC100: shorten the in-reach jumps of the function at [start, end of
+/// code) (see above). Returns the bytes removed (0: nothing changed, the
+/// map is the identity). Any surprise (a site whose bytes or reference are
+/// not what jmp_label / jcc_label wrote) changes nothing.
+pub fn PeirEnc_relax(self: &mut PeirEnc, start: i64, pl0: i64, rr0: i64) -> i64 {
+    var sites: Vec<i64> = self.rx_sites;
+    var placed: Vec<i64> = self.rx_placed;
+    PeirEnc_relax_cancel(self);
+    var end: i64 = self.code.len();
+    // the candidates: [old position, cc or -1, old target]
+    var cpos: Vec<i64> = Vec::new();
+    var ccc: Vec<i64> = Vec::new();
+    var ctgt: Vec<i64> = Vec::new();
+    var last: i64 = start - 1;
+    var i: i64 = 0;
+    while i + 2 < sites.len() {
+        var p: i64 = sites.get(i);
+        var cc: i64 = sites.get(i + 1);
+        var lab: i64 = sites.get(i + 2);
+        i = i + 3;
+        if p < start || p <= last {
+            continue;
+        }
+        var t: i64 = 0 - 1;
+        if lab >= 0 && lab < self.labels.len() {
+            t = self.labels.get(lab);
+        }
+        if t < start || t > end {
+            continue;
+        }
+        if cc < 0 {
+            if p + 5 > end || self.code.get(p) != 0xE9 {
+                continue;
+            }
+        } else {
+            if p + 6 > end || self.code.get(p) != 0x0F || self.code.get(p + 1) != 0x80 + cc {
+                continue;
+            }
+        }
+        cpos.push(p);
+        ccc.push(cc);
+        ctgt.push(t);
+        last = p;
+    }
+    var n: i64 = cpos.len();
+    if n == 0 {
+        return 0;
+    }
+    // each candidate's reference (the label reloc at its displacement)
+    // must be there: it is resolved here, not by resolve_labels
+    var has_ref: Vec<i64> = Vec::new();
+    i = 0;
+    while i < n {
+        has_ref.push(0);
+        i = i + 1;
+    }
+    i = pl0;
+    while i < self.pending_labels.len() {
+        var r: PeirReloc = self.pending_labels.get(i);
+        if r.kind == PEIR_RELOC_REL32 && r.code_offset > start {
+            var k: i64 = peir_rx_below(&cpos, r.code_offset) - 1;
+            if k >= 0 {
+                var fld: i64 = cpos.get(k) + 1;
+                if ccc.get(k) >= 0 {
+                    fld = cpos.get(k) + 2;
+                }
+                if fld == r.code_offset {
+                    has_ref.set(k, 1);
+                }
+            }
+        }
+        i = i + 1;
+    }
+    // to a fixed point (capped: stopping early only leaves jumps long)
+    var short: Vec<i64> = Vec::new();
+    i = 0;
+    while i < n {
+        short.push(0);
+        i = i + 1;
+    }
+    var sp: Vec<i64> = Vec::new();
+    var cum: Vec<i64> = Vec::new();
+    var rounds: i64 = 0;
+    var changed: bool = true;
+    while changed && rounds < 16 {
+        changed = false;
+        rounds = rounds + 1;
+        // the layout so far: shortened positions, bytes removed through each
+        sp = Vec::new();
+        cum = Vec::new();
+        var acc: i64 = 0;
+        i = 0;
+        while i < n {
+            if short.get(i) == 1 {
+                acc = acc + peir_rx_saved(ccc.get(i));
+                sp.push(cpos.get(i));
+                cum.push(acc);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while i < n {
+            if short.get(i) == 0 && has_ref.get(i) == 1 {
+                var p2: i64 = cpos.get(i);
+                var t2: i64 = ctgt.get(i);
+                var np: i64 = p2 - peir_rx_removed(&sp, &cum, p2);
+                var nt: i64 = t2 - peir_rx_removed(&sp, &cum, t2);
+                if t2 > p2 {
+                    nt = nt - peir_rx_saved(ccc.get(i));
+                }
+                var d: i64 = nt - (np + 2);
+                if d >= 0 - 128 && d <= 127 {
+                    short.set(i, 1);
+                    changed = true;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    // the final layout, and every short displacement checked in it
+    sp = Vec::new();
+    cum = Vec::new();
+    var sidx: Vec<i64> = Vec::new();
+    var acc2: i64 = 0;
+    i = 0;
+    while i < n {
+        if short.get(i) == 1 {
+            acc2 = acc2 + peir_rx_saved(ccc.get(i));
+            sp.push(cpos.get(i));
+            cum.push(acc2);
+            sidx.push(i);
+        }
+        i = i + 1;
+    }
+    if sp.len() == 0 {
+        return 0;
+    }
+    var disp: Vec<i64> = Vec::new();
+    i = 0;
+    while i < sidx.len() {
+        var ix: i64 = sidx.get(i);
+        var p3: i64 = cpos.get(ix);
+        var np3: i64 = p3 - peir_rx_removed(&sp, &cum, p3);
+        var nt3: i64 = ctgt.get(ix) - peir_rx_removed(&sp, &cum, ctgt.get(ix));
+        var d3: i64 = nt3 - (np3 + 2);
+        if d3 < 0 - 128 || d3 > 127 {
+            return 0;
+        }
+        disp.push(d3);
+        i = i + 1;
+    }
+    // the function's new bytes
+    var out: Vec<i64> = Vec::new();
+    var c: i64 = start;
+    var j: i64 = 0;
+    while c < end {
+        if j < sp.len() && c == sp.get(j) {
+            var cc4: i64 = ccc.get(sidx.get(j));
+            if cc4 < 0 {
+                out.push(0xEB);
+                c = c + 5;
+            } else {
+                out.push(0x70 + cc4);
+                c = c + 6;
+            }
+            out.push(disp.get(j) & 0xFF);
+            j = j + 1;
+        } else {
+            out.push(self.code.get(c));
+            c = c + 1;
+        }
+    }
+    self.code.truncate(start);
+    i = 0;
+    while i < out.len() {
+        self.code.push(out.get(i));
+        i = i + 1;
+    }
+    // the labels placed in the function, in the order they were placed:
+    // one is moved when it still holds the position that placing gave it
+    // (a label placed twice, or at the same place twice, moves once)
+    i = 0;
+    while i + 1 < placed.len() {
+        var l: i64 = placed.get(i);
+        var at: i64 = placed.get(i + 1);
+        if l >= 0 && l < self.labels.len() && self.labels.get(l) == at && at > start && at <= end {
+            self.labels.set(l, at - peir_rx_removed(&sp, &cum, at));
+        }
+        i = i + 2;
+    }
+    // its label references: a shortened jump's dropped, the others moved
+    var keep: Vec<PeirReloc> = Vec::new();
+    i = pl0;
+    while i < self.pending_labels.len() {
+        var r2: PeirReloc = self.pending_labels.get(i);
+        var o: i64 = r2.code_offset;
+        var drop: bool = false;
+        if o > start && o < end {
+            var k2: i64 = peir_rx_below(&sp, o) - 1;
+            if k2 >= 0 {
+                var sp2: i64 = sp.get(k2);
+                // inside a shortened jump: its own displacement
+                if o < sp2 + 6 && (o == sp2 + 1 || o == sp2 + 2) {
+                    drop = true;
+                }
+            }
+            if !drop {
+                r2.code_offset = o - peir_rx_removed(&sp, &cum, o);
+            }
+        }
+        if !drop {
+            keep.push(r2);
+        }
+        i = i + 1;
+    }
+    self.pending_labels.truncate(pl0);
+    i = 0;
+    while i < keep.len() {
+        self.pending_labels.push(keep.get(i));
+        i = i + 1;
+    }
+    // its .rdata references
+    i = rr0;
+    while i < self.pending_rip_refs.len() {
+        var rr: PeirRipRef = self.pending_rip_refs.get(i);
+        if rr.code_offset > start && rr.code_offset < end {
+            rr.code_offset = rr.code_offset - peir_rx_removed(&sp, &cum, rr.code_offset);
+            self.pending_rip_refs.set(i, rr);
+        }
+        i = i + 1;
+    }
+    // the peepholes' "right after" positions are old
+    self.last_store_end = 0 - 1;
+    self.last_mov_end = 0 - 1;
+    self.rx_sp = sp;
+    self.rx_cum = cum;
+    return end - self.code.len();
+}
+
+/// FC100: bytes a jump saves when short: jmp 5 -> 2, jcc 6 -> 2.
+fn peir_rx_saved(cc: i64) -> i64 {
+    if cc < 0 {
+        return 3;
+    }
+    return 4;
+}
+
+/// FC100: bytes removed before old offset `x` with shortened jumps at
+/// `sp` (ascending) and running totals `cum`.
+fn peir_rx_removed(sp: &Vec<i64>, cum: &Vec<i64>, x: i64) -> i64 {
+    var k: i64 = peir_rx_below(sp, x);
+    if k == 0 {
+        return 0;
+    }
+    return cum.get(k - 1);
+}
+
 /// Resolve all RIP-relative references to .rdata
 /// text_rva: virtual address of .text section start
 /// rdata_rva: virtual address of .rdata section start
@@ -2666,22 +3014,103 @@ pub fn PeirRdata_build(self: &mut PeirRdata, string_constants: Vec<str>) -> void
     // null terminator descriptor
 }
 
+/// FC107: the import descriptors the last PeirRdata_patch_rvas_used wrote
+/// (not counting the null one): the import data directory's size is this
+/// + 1 descriptors (pe_build_file_img).
+var g_pe_import_descs: i64 = 2;
+
+/// FC107: which IAT slots (iat_offsets order, 1 = read) the code reads: a
+/// RIP-relative reference (call, mov or lea; PeirEnc pending_rip_refs) at
+/// the slot, or a few bytes before it (an immediate after the displacement
+/// moves the target back: PeirEnc add_rip_ref callers). Taken wide: a
+/// reference near two slots keeps both.
+pub fn PeirRdata_used_slots(self: &PeirRdata, enc: &PeirEnc) -> Vec<i64> {
+    var used: Vec<i64> = Vec::new();
+    val nslots: i64 = self.iat_offsets.len();
+    var s: i64 = 0;
+    while s < nslots {
+        used.push(0);
+        s = s + 1;
+    }
+    if nslots == 0 {
+        return used;
+    }
+    val lo: i64 = self.iat_offset - 8;
+    val hi: i64 = self.iat_offset + self.iat_size + 8;
+    var i: i64 = 0;
+    while i < enc.pending_rip_refs.len() {
+        val t: i64 = enc.pending_rip_refs.get(i).rdata_offset;
+        if t >= lo && t < hi {
+            var j: i64 = 0;
+            while j < nslots {
+                val off: i64 = self.iat_offsets.get(j);
+                if t >= off - 4 && t < off + 8 {
+                    used.set(j, 1);
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return used;
+}
+
 /// Patch RVAs in the import table now that we know the .rdata RVA
 pub fn PeirRdata_patch_rvas(self: &mut PeirRdata, rdata_rva: i64) -> void {
+    PeirRdata_patch_rvas_used(self, rdata_rva, Vec::new());
+}
+
+/// FC107: PeirRdata_patch_rvas importing only the names `used` marks
+/// (PeirRdata_used_slots; empty: all of them). The IAT keeps its layout
+/// (the code's references to it are resolved): an unused slot of
+/// kernel32/msvcrt gets 0 in its ILT and IAT entries and its hint/name
+/// entry is cleared, so the loader binds only what the program calls. A
+/// DLL's used slots form runs; each run gets a descriptor of its own (its
+/// ILT part ends at the next unused slot's 0), several for one DLL as
+/// linkers write for merged libraries, none for a DLL nothing calls. When
+/// the runs outnumber the descriptors PeirRdata_build reserved, the
+/// directory is written again at the end of .rdata.
+pub fn PeirRdata_patch_rvas_used(self: &mut PeirRdata, rdata_rva: i64, used: Vec<i64>) -> void {
     var dlls: Vec<PeDllImport> = pe_dll_imports();
+    val all: bool = used.len() == 0;
+    // (ilt rva, name rva, iat rva) of each descriptor, in order
+    var descs: Vec<i64> = Vec::new();
     var k: i64 = 0;
     var d: i64 = 0;
     while d < dlls.len() {
         var names: Vec<str> = dlls.get(d).names;
-        // ILT and IAT entries: RVAs to IMAGE_IMPORT_BY_NAME
+        var run_at: i64 = -1;
         var j: i64 = 0;
         while j < names.len() {
             var rva: i64 = rdata_rva + self.import_by_name_offsets.get(k);
             var ilt_entry: i64 = self.ilt_offsets.get(d) + j * 8;
             var iat_entry: i64 = self.dll_iat_offsets.get(d) + j * 8;
             if d < PE_STATIC_DLLS {
-                self.data = pe_put_u32(self.data, ilt_entry, rva);
-                self.data = pe_put_u32(self.data, iat_entry, rva);
+                if all || used.get(k) != 0 {
+                    self.data = pe_put_u32(self.data, ilt_entry, rva);
+                    self.data = pe_put_u32(self.data, iat_entry, rva);
+                    if run_at < 0 {
+                        run_at = j;
+                    }
+                } else {
+                    self.data = pe_put_u32(self.data, ilt_entry, 0);
+                    self.data = pe_put_u32(self.data, iat_entry, 0);
+                    // the hint and the name: not imported, not in the file
+                    var b: i64 = self.import_by_name_offsets.get(k);
+                    self.data.set(b, 0);
+                    self.data.set(b + 1, 0);
+                    b = b + 2;
+                    while b < self.data.len() && self.data.get(b) != 0 {
+                        self.data.set(b, 0);
+                        b = b + 1;
+                    }
+                    if run_at >= 0 {
+                        descs.push(rdata_rva + self.ilt_offsets.get(d) + run_at * 8);
+                        descs.push(rdata_rva + self.dll_name_offs.get(d));
+                        descs.push(rdata_rva + self.dll_iat_offsets.get(d) + run_at * 8);
+                        run_at = -1;
+                    }
+                }
             } else {
                 // Filled by the start-up loader: no descriptor names it
                 self.data = pe_put_u32(self.data, iat_entry, 0);
@@ -2689,20 +3118,36 @@ pub fn PeirRdata_patch_rvas(self: &mut PeirRdata, rdata_rva: i64) -> void {
             k = k + 1;
             j = j + 1;
         }
-        if d >= PE_STATIC_DLLS {
-            d = d + 1;
-            continue;
+        if d < PE_STATIC_DLLS && run_at >= 0 {
+            descs.push(rdata_rva + self.ilt_offsets.get(d) + run_at * 8);
+            descs.push(rdata_rva + self.dll_name_offs.get(d));
+            descs.push(rdata_rva + self.dll_iat_offsets.get(d) + run_at * 8);
         }
-        // Import descriptor (TimeDateStamp and ForwarderChain stay 0)
-        var dir: i64 = self.import_dir_offset + d * 20;
-        var ilt_rva: i64 = rdata_rva + self.ilt_offsets.get(d);
-        var name_rva: i64 = rdata_rva + self.dll_name_offs.get(d);
-        var iat_rva: i64 = rdata_rva + self.dll_iat_offsets.get(d);
-        self.data = pe_put_u32(self.data, dir, ilt_rva);
-        self.data = pe_put_u32(self.data, dir + 12, name_rva);
-        self.data = pe_put_u32(self.data, dir + 16, iat_rva);
         d = d + 1;
     }
+    val ndesc: i64 = descs.len() / 3;
+    // PeirRdata_build reserved one descriptor per DLL and the null one
+    if ndesc > dlls.len() {
+        while (self.data.len() % 4) != 0 {
+            self.data.push(0);
+        }
+        self.import_dir_offset = self.data.len();
+        var z: i64 = 0;
+        while z < (ndesc + 1) * 20 {
+            self.data.push(0);
+            z = z + 1;
+        }
+    }
+    // Import descriptors (TimeDateStamp and ForwarderChain stay 0)
+    var q: i64 = 0;
+    while q < ndesc {
+        var dir: i64 = self.import_dir_offset + q * 20;
+        self.data = pe_put_u32(self.data, dir, descs.get(q * 3));
+        self.data = pe_put_u32(self.data, dir + 12, descs.get(q * 3 + 1));
+        self.data = pe_put_u32(self.data, dir + 16, descs.get(q * 3 + 2));
+        q = q + 1;
+    }
+    g_pe_import_descs = ndesc;
 }
 
 // ===========================================================================
@@ -2900,6 +3345,41 @@ pub fn pe_build_file(text: Vec<i64>, rdata: Vec<i64>, entry_point_rva: i64, impo
     return pe_build_file_img(&text, &rdata, entry_point_rva, import_dir_rva, iat_rva, iat_size, rdata_rva);
 }
 
+/// FC95: the base relocation table of the next pe_build_file image (RVA
+/// and size; size 0: none, the image loads at its fixed base). pe_ir.fd
+/// sets it (pe_ir_base_relocs) right before pe_build_file and clears it
+/// after.
+pub var g_pe_reloc_rva: i64 = 0;
+pub var g_pe_reloc_size: i64 = 0;
+
+/// FC95: the DllCharacteristics of a Windows executable pe_ir writes:
+/// NX_COMPAT (0x0100: data and stacks are not executable; .text is the
+/// only executable section, .rdata is read/write without execute, task
+/// stacks are PAGE_READWRITE) and TERMINAL_SERVER_AWARE (0x8000), as nat_pe
+/// (--nat) writes them; with a base relocation table (g_pe_reloc_size > 0)
+/// also DYNAMIC_BASE (0x0040: the loader may put the image anywhere, ASLR)
+/// and HIGH_ENTROPY_VA (0x0020: anywhere in the 64-bit address space).
+/// FID_PE_NX=0 drops NX_COMPAT and TERMINAL_SERVER_AWARE, as before.
+fn pe_dll_chars() -> i64 {
+    var c: i64 = 0x8100;
+    var v: str = p_getenv("FID_PE_NX");
+    if (v as i64) != 0 && v == "0" {
+        c = 0;
+    }
+    if g_pe_reloc_size > 0 {
+        c = c | 0x0060;
+    }
+    return c;
+}
+
+/// FC95: the base relocations of a pe_ir executable, one DIR64 entry per
+/// RVA of `rvas` (an absolute address the image holds), as the .reloc data
+/// img_pe_base_relocs writes; no RVA: one block of padding only (the image
+/// still says it may move).
+pub fn pe_ir_base_relocs(rvas: &Vec<i64>) -> Vec<i64> {
+    return img_pe_base_relocs(rvas, PE_TEXT_RVA);
+}
+
 /// TG13: pe_build_file as a layout over image_writer (same bytes): a full
 /// DOS header, COFF header, PE32+ optional header (console, 4 GB stack
 /// reserve, imports in directories 1 and 12), .text and .rdata.
@@ -2922,14 +3402,19 @@ pub fn pe_build_file_img(text: &Vec<i64>, rdata: &Vec<i64>, entry_point_rva: i64
     // pool, pe_ir.fd "Slot reuse", but every other IR value keeps its own
     // slot, and asm!, bare and interrupt functions keep every value in one)
     var o: ImgPeOpt = ImgPeOpt {
-        linker_major: 14, code_size: text_raw_size, init_size: rdata_raw_size, entry: entry_point_rva, base_of_code: PE_TEXT_RVA, image_base: PE_IMAGE_BASE, sect_align: PE_SECTION_ALIGN, file_align: PE_FILE_ALIGN, os_major: 6, subsys_major: 6, image_size: size_of_image, header_size: header_size, subsystem: 3, dll_chars: 0, stack_reserve: 0x100000000, stack_commit: 0x100000, heap_reserve: 0x100000, heap_commit: 0x1000
+        linker_major: 14, code_size: text_raw_size, init_size: rdata_raw_size, entry: entry_point_rva, base_of_code: PE_TEXT_RVA, image_base: PE_IMAGE_BASE, sect_align: PE_SECTION_ALIGN, file_align: PE_FILE_ALIGN, os_major: 6, subsys_major: 6, image_size: size_of_image, header_size: header_size, subsystem: 3, dll_chars: pe_dll_chars(), stack_reserve: 0x100000000, stack_commit: 0x100000, heap_reserve: 0x100000, heap_commit: 0x1000
     };
     var dirs: Vec<i64> = img_pe_dirs();
-    // FC107: one 20-byte descriptor per DLL the loader binds (kernel32,
-    // msvcrt) + the null one that ends the table (PeirRdata_build; the
-    // `link` DLLs' descriptors stay zero, so the first of them is it)
-    img_pe_dir(&mut dirs, 1, import_dir_rva, (PE_STATIC_DLLS + 1) * 20);
+    // FC107: one 20-byte descriptor per run of imported names of the DLLs
+    // the loader binds (kernel32, msvcrt; PeirRdata_patch_rvas_used) + the
+    // null one that ends the table (the `link` DLLs' descriptors stay
+    // zero, so the first of them is it)
+    img_pe_dir(&mut dirs, 1, import_dir_rva, (g_pe_import_descs + 1) * 20);
     img_pe_dir(&mut dirs, 12, iat_rva, iat_size);
+    // FC95: the base relocation table (in .rdata, after everything else)
+    if g_pe_reloc_size > 0 {
+        img_pe_dir(&mut dirs, 5, g_pe_reloc_rva, g_pe_reloc_size);
+    }
     img_pe_optional(&mut pe, &o, &dirs);
     img_pe_section(&mut pe, ".text", text_virt_size, PE_TEXT_RVA, text_raw_size, PE_FILE_ALIGN, 0x60000020);
     // CODE | EXECUTE | READ

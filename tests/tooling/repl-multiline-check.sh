@@ -1,5 +1,5 @@
 #!/bin/bash
-# L7G multi-line input (docs/roadmap/roadmap.md, REPL improvements): `fid repl`
+# L7G multi-line input (docs/roadmap/done/roadmap.md, REPL improvements): `fid repl`
 # keeps reading lines while a `(`, `[` or `{` is open (compiler/main.fd
 # cmd_repl, repl_open_depth), so a function can be typed over several lines.
 #   FID=release/fid.exe bash tests/tooling/repl-multiline-check.sh

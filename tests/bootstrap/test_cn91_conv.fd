@@ -1,0 +1,143 @@
+// compiler-roadmap CN91: module conv (shapes, im2col and GEMM, conv2d by
+// both loops, depthwise, conv1d, the transposed convolution, max and
+// average pooling, layout changes), which no test imported. Whole-number
+// data, printed as integers, so every backend prints the same digits.
+//
+// Expected output:
+// sizes 8 8 4 8 4 8 4 2 2 3 3
+// idx 27 23
+// gemm 19 22 43 50
+// im2col 36 1 2 3 5 6 7 9 10 11
+// conv 15 19 23 31 35 39 47 51 55
+// direct 15 19 23 31 35 39 47 51 55
+// im2col 15 19 23 31 35 39 47 51 55
+// nhwc 15 19 23 31 35 39 47 51 55
+// depthwise 2 4 6 8 3 6 9 12
+// conv1d -2 -2 -2
+// direct1d -2 -2 -2
+// transposed 1 3 2 4 10 6 3 7 4
+// maxpool 6 8 14 16
+// maxpool_dil 11 12 15 16
+// avgpool_x2 7 11 23 27
+// avgpool_pad_x4 1 7 22 54
+// layout 1 5 2 6 3 7 4 8
+// back 1 2 3 4 5 6 7 8
+use conv;
+
+/// A Vec<f64> of 1.0 .. n.0.
+fn cn91_seq(n: i64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 1;
+    while i <= n {
+        v.push(i as f64);
+        i = i + 1;
+    }
+    return v;
+}
+
+/// A Vec<f64> of n copies of x.
+fn cn91_fill(n: i64, x: f64) -> Vec<f64> {
+    var v: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < n {
+        v.push(x);
+        i = i + 1;
+    }
+    return v;
+}
+
+/// `label` and the elements of `v` times `scale`, as whole numbers.
+fn cn91_print(label: str, v: &Vec<f64>, scale: f64) {
+    var line: str = label;
+    var i: i64 = 0;
+    while i < v.len() {
+        val x: f64 = v.get(i) * scale;
+        line = line + " " + int_to_str(x as i64);
+        i = i + 1;
+    }
+    println(line);
+}
+
+fn main() -> i64 {
+    // 1x1x4x4 input 1..16, a 2x2 kernel of ones, bias 1
+    val s: CvConv = cv_conv(1, 1, 4, 4, 1, 2, 2, 1, 1, 0, 0, 1, 1, 1);
+    val s8: CvConv = cv_conv(1, 3, 8, 8, 4, 3, 3, 1, 1, 1, 1, 1, 1, 1);
+    val st: CvConv = cv_conv_t(1, 1, 4, 4, 1, 3, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1);
+    val pd: CvPool = cv_pool_dil(1, 1, 4, 4, 2, 2, 1, 1, 0, 0, 2, 2);
+    println("sizes " + int_to_str(cv_out_h(&s8)) + " " + int_to_str(cv_out_w(&s8)) + " " + int_to_str(cv_out_size(8, 3, 2, 1, 1)) + " " + int_to_str(cv_out_size_t(4, 3, 2, 1, 1, 1)) + " " + int_to_str(cv_out_h_t(&st) / 2) + " " + int_to_str(cv_out_w_t(&st)) + " " + int_to_str(cv_out_size(4, 2, 1, 0, 1) + 1) + " " + int_to_str(cv_pool_out_h(&pd)) + " " + int_to_str(cv_pool_out_w(&pd)) + " " + int_to_str(cv_conv1d_out(5, 3, 1, 0, 1)) + " " + int_to_str(cv_out_h(&s)));
+    println("idx " + int_to_str(cv_idx(CV_NCHW, 0, 1, 2, 3, 2, 4, 4)) + " " + int_to_str(cv_idx(CV_NHWC, 0, 1, 2, 3, 2, 4, 4)));
+
+    val ga: Vec<f64> = cn91_seq(4);
+    var gb: Vec<f64> = Vec::new();
+    gb.push(5.0);
+    gb.push(6.0);
+    gb.push(7.0);
+    gb.push(8.0);
+    val gc: Vec<f64> = cv_gemm(&ga, 0, &gb, 2, 2, 2);
+    cn91_print("gemm", &gc, 1.0);
+
+    val x: Vec<f64> = cn91_seq(16);
+    val wt: Vec<f64> = cn91_fill(4, 1.0);
+    val bias: Vec<f64> = cn91_fill(1, 1.0);
+    val cols: Vec<f64> = cv_im2col(&x, &s, CV_NCHW, 0, 0);
+    var row0: Vec<f64> = Vec::new();
+    var i: i64 = 0;
+    while i < 9 {
+        row0.push(cols.get(i));
+        i = i + 1;
+    }
+    cn91_print("im2col " + int_to_str(cols.len()), &row0, 1.0);
+    cn91_print("conv", &cv_conv2d(&x, &wt, &bias, true, &s, CV_NCHW), 1.0);
+    cn91_print("direct", &cv_conv2d_direct(&x, &wt, &bias, true, &s, CV_NCHW), 1.0);
+    cn91_print("im2col", &cv_conv2d_im2col(&x, &wt, &bias, true, &s, CV_NCHW), 1.0);
+    // one channel: NHWC holds the same numbers
+    cn91_print("nhwc", &cv_conv2d(&x, &wt, &bias, true, &s, CV_NHWC), 1.0);
+
+    // depthwise: 2 channels of 2x2, 1x1 kernels 2 and 3, no bias
+    val dx: Vec<f64> = cn91_seq(4);
+    var dx2: Vec<f64> = Vec::new();
+    i = 0;
+    while i < 2 {
+        var k: i64 = 0;
+        while k < 4 {
+            dx2.push(dx.get(k));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    var dw: Vec<f64> = Vec::new();
+    dw.push(2.0);
+    dw.push(3.0);
+    val none: Vec<f64> = Vec::new();
+    cn91_print("depthwise", &cv_depthwise2d(&dx2, &dw, &none, false, 1, 2, 2, 2, 1, 1, 1, 1, 1, 0, 0, 1, 1, CV_NCHW), 1.0);
+
+    // conv1d: 1..5 with the kernel [1, 0, -1]
+    val lx: Vec<f64> = cn91_seq(5);
+    var lw: Vec<f64> = Vec::new();
+    lw.push(1.0);
+    lw.push(0.0);
+    lw.push(-1.0);
+    cn91_print("conv1d", &cv_conv1d(&lx, &lw, &none, false, 1, 1, 5, 1, 3, 1, 0, 1, 1, CV_NCHW, false), 1.0);
+    cn91_print("direct1d", &cv_conv1d(&lx, &lw, &none, false, 1, 1, 5, 1, 3, 1, 0, 1, 1, CV_NCHW, true), 1.0);
+
+    // transposed: 2x2 input 1..4, 2x2 kernel of ones, stride 1
+    val tsh: CvConv = cv_conv_t(1, 1, 2, 2, 1, 2, 2, 1, 1, 0, 0, 0, 0, 1, 1, 1);
+    cn91_print("transposed", &cv_conv_transpose2d(&dx, &wt, &none, false, &tsh, CV_NCHW), 1.0);
+
+    // pooling over the 4x4 input
+    val p2: CvPool = cv_pool(1, 1, 4, 4, 2, 2, 2, 2, 0, 0);
+    cn91_print("maxpool", &cv_max_pool2d(&x, &p2, CV_NCHW), 1.0);
+    cn91_print("maxpool_dil", &cv_max_pool2d(&x, &pd, CV_NCHW), 1.0);
+    cn91_print("avgpool_x2", &cv_avg_pool2d(&x, &p2, CV_NCHW, true), 2.0);
+    // 2x2 windows, stride 3, padding 1: the sums 1, 3+4, 9+13 and
+    // 11+12+15+16, each divided by 4 (the padding counts)
+    val pp: CvPool = cv_pool(1, 1, 4, 4, 2, 2, 3, 3, 1, 1);
+    cn91_print("avgpool_pad_x4", &cv_avg_pool2d(&x, &pp, CV_NCHW, true), 4.0);
+
+    // [1, 2, 2, 2] NCHW to NHWC and back
+    val lx8: Vec<f64> = cn91_seq(8);
+    val nhwc: Vec<f64> = cv_nchw_to_nhwc(&lx8, 1, 2, 2, 2);
+    cn91_print("layout", &nhwc, 1.0);
+    cn91_print("back", &cv_nhwc_to_nchw(&nhwc, 1, 2, 2, 2), 1.0);
+    return 0;
+}

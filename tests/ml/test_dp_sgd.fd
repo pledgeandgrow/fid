@@ -1,0 +1,180 @@
+// AI61: DP-SGD against Opacus (tests/ml/oracle/dp_sgd.json, written by
+// gen_dp.py from Opacus's formulas). Checked: _compute_rdp at single
+// orders (integer and fractional paths), the RDP accountant's epsilon
+// within 1e-6 (one and two history entries), the budget (the steps a
+// target allows, the next one refused, also through DpSgd), and the
+// per-example norms, clip factors, clipped sum and noised gradient of one
+// DP-SGD step within 1e-12.
+use ml_oracle;
+use json;
+use math;
+use optim;
+use dp_sgd;
+
+fn fget(d: &JsonDoc, c: i64, key: str) -> f64 {
+    return mlo_f64_of(d, jd_get(d, c, key));
+}
+
+fn iget(d: &JsonDoc, c: i64, key: str) -> i64 {
+    return mlo_int_of(d, jd_get(d, c, key));
+}
+
+fn check_list(r: &mut MlReport, id: str, got: &Vec<f64>, want: &Vec<i64>, tol: &MlTol) {
+    if got.len() != want.len() {
+        mlo_bad(r, id + "/len", int_to_str(got.len()), int_to_str(want.len()));
+        return;
+    }
+    var k: i64 = 0;
+    while k < got.len() {
+        val w: f64 = p_f64_from_bits(want.get(k));
+        if mlo_f64_ok(got.get(k), w, tol) {
+            mlo_ok(r);
+        } else {
+            mlo_check_f64(r, id + "[" + int_to_str(k) + "]", got.get(k), w, tol);
+        }
+        k = k + 1;
+    }
+}
+
+fn track(worst: &mut f64, got: f64, want: f64) {
+    val diff: f64 = math_fabs(got - want);
+    if diff > *worst {
+        *worst = diff;
+    }
+}
+
+fn check_budget(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, tol: &MlTol) {
+    val sigma: f64 = fget(d, c, "sigma");
+    val q: f64 = fget(d, c, "q");
+    val delta: f64 = fget(d, c, "delta");
+    val target: f64 = fget(d, c, "target");
+    val allowed: i64 = iget(d, c, "allowed_steps");
+    // the accountant alone: step while allowed
+    var acc: DpAccountant = dp_accountant_new();
+    var n: i64 = 0;
+    while dp_step_allowed(&acc, sigma, q, target, delta) && n < 100000 {
+        dp_accountant_step(&mut acc, sigma, q);
+        n = n + 1;
+    }
+    mlo_check_int(r, id + "/steps", n, allowed);
+    mlo_check_f64(r, id + "/eps_last", dp_epsilon(&acc, delta), fget(d, c, "eps_last"), tol);
+    mlo_check_f64(r, id + "/eps_refused", dp_epsilon_after(&acc, sigma, q, 1, delta), fget(d, c, "eps_refused"), tol);
+    // DpSgd refuses the same step and leaves the parameters alone
+    var opt: Optimizer = sgd(0.1, 0.0, 0.0, 0.0, false);
+    optim_add_group(&mut opt, 0, 2);
+    var params: Vec<f64> = Vec::new();
+    params.push(1.0);
+    params.push(-1.0);
+    var gs: Vec<Vec<f64>> = Vec::new();
+    var g0: Vec<f64> = Vec::new();
+    g0.push(0.5);
+    g0.push(0.25);
+    gs.push(g0);
+    var dp: DpSgd = dp_sgd_new(1.0, sigma, q, 1, delta, target, 61);
+    dp_accountant_steps(&mut dp.acc, sigma, q, allowed - 1);
+    val s1: DpStep = dp_sgd_step(&mut dp, &mut opt, &mut params, &gs);
+    if s1.taken {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, id + "/dpsgd_last_taken", "false", "true");
+    }
+    mlo_check_f64(r, id + "/dpsgd_eps", s1.epsilon, fget(d, c, "eps_last"), tol);
+    val p0: f64 = params.get(0);
+    val s2: DpStep = dp_sgd_step(&mut dp, &mut opt, &mut params, &gs);
+    if s2.taken {
+        mlo_bad(r, id + "/dpsgd_refused", "taken", "refused");
+    } else {
+        mlo_ok(r);
+    }
+    mlo_check_f64(r, id + "/dpsgd_unchanged", params.get(0), p0, &mlo_tol_exact());
+    mlo_check_int(r, id + "/dpsgd_steps", dp_accountant_total_steps(&dp.acc), allowed);
+}
+
+fn check_grad(r: &mut MlReport, d: &JsonDoc, c: i64, id: str, tol: &MlTol) {
+    val rows: i64 = iget(d, c, "rows");
+    val cols: i64 = iget(d, c, "cols");
+    val flat: Vec<i64> = mlo_bits_list(d, jd_get(d, c, "grad_sample"));
+    var gs: Vec<Vec<f64>> = Vec::new();
+    var i: i64 = 0;
+    while i < rows {
+        var row: Vec<f64> = Vec::new();
+        var k: i64 = 0;
+        while k < cols {
+            row.push(p_f64_from_bits(flat.get(i * cols + k)));
+            k = k + 1;
+        }
+        gs.push(row);
+        i = i + 1;
+    }
+    val zb: Vec<i64> = mlo_bits_list(d, jd_get(d, c, "z"));
+    var z: Vec<f64> = Vec::new();
+    var k2: i64 = 0;
+    while k2 < zb.len() {
+        z.push(p_f64_from_bits(zb.get(k2)));
+        k2 = k2 + 1;
+    }
+    val cn: f64 = fget(d, c, "max_grad_norm");
+    val sigma: f64 = fget(d, c, "noise_multiplier");
+    val ebs: i64 = iget(d, c, "expected_batch_size");
+    val norms: Vec<f64> = dp_per_sample_norms(&gs);
+    check_list(r, id + "/norms", &norms, &mlo_bits_list(d, jd_get(d, c, "norms")), tol);
+    val factors: Vec<f64> = dp_clip_factors(&gs, cn);
+    check_list(r, id + "/factors", &factors, &mlo_bits_list(d, jd_get(d, c, "factors")), tol);
+    val summed: Vec<f64> = dp_clipped_sum(&gs, cn, cols);
+    check_list(r, id + "/summed", &summed, &mlo_bits_list(d, jd_get(d, c, "summed")), tol);
+    val grad: Vec<f64> = dp_noised_grad(&gs, cn, sigma, ebs, &z);
+    check_list(r, id + "/grad", &grad, &mlo_bits_list(d, jd_get(d, c, "grad")), tol);
+    // every clipped example has norm <= C
+    var j: i64 = 0;
+    while j < rows {
+        if norms.get(j) * factors.get(j) <= cn {
+            mlo_ok(r);
+        } else {
+            mlo_bad(r, id + "/clipped_norm[" + int_to_str(j) + "]", mlo_show(norms.get(j) * factors.get(j)), "<= C");
+        }
+        j = j + 1;
+    }
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("dp_sgd");
+    val d: JsonDoc = mlo_open(&mut r, "dp_sgd");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var worst: f64 = 0.0;
+    var ci: i64 = 0;
+    while ci < cases.len() {
+        val c: i64 = cases.get(ci);
+        val id: str = mlo_id(&d, c);
+        val tol: MlTol = mlo_tol(&d, c);
+        val kind: str = mlo_str_of(&d, jd_get(&d, c, "kind"));
+        if str_equal(kind, "rdp") {
+            val got: f64 = dp_compute_rdp(fget(&d, c, "q"), fget(&d, c, "sigma"), fget(&d, c, "alpha"));
+            val want: f64 = fget(&d, c, "rdp");
+            track(&mut worst, got, want);
+            mlo_check_f64(&mut r, id, got, want, &tol);
+        } else if str_equal(kind, "eps") {
+            var acc: DpAccountant = dp_accountant_new();
+            val hist: Vec<i64> = jd_children(&d, jd_get(&d, c, "history"));
+            var h: i64 = 0;
+            while h < hist.len() {
+                val e: i64 = hist.get(h);
+                dp_accountant_steps(&mut acc, fget(&d, e, "sigma"), fget(&d, e, "q"), iget(&d, e, "steps"));
+                h = h + 1;
+            }
+            val sp: DpEps = dp_accountant_spent(&acc, fget(&d, c, "delta"));
+            val want: f64 = fget(&d, c, "eps");
+            track(&mut worst, sp.epsilon, want);
+            mlo_check_f64(&mut r, id, sp.epsilon, want, &tol);
+            mlo_check_f64(&mut r, id + "/alpha", sp.alpha, fget(&d, c, "best_alpha"), &mlo_tol_exact());
+        } else if str_equal(kind, "budget") {
+            check_budget(&mut r, &d, c, id, &tol);
+        } else if str_equal(kind, "grad") {
+            check_grad(&mut r, &d, c, id, &tol);
+        } else {
+            mlo_bad(&mut r, id, kind, "a known kind");
+        }
+        ci = ci + 1;
+    }
+    println("worst epsilon/rdp difference " + mlo_show(worst));
+    return mlo_finish(&r);
+}

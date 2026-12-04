@@ -1,0 +1,194 @@
+// OM150 (compiler/iropt_me.fd ime_tag_cse, pass `tagcse`): a match's
+// else chain, an `if let`-like chain of matches, a match nested in an arm
+// and a second match of the same value read the tag word once. Edge cases
+// where the tag must be read again: the arm assigns the scrutinee and
+// matches it again, a call that changes the value through `&mut` sits
+// between two matches, and a loop changes the value between iterations.
+//
+//@ pass: tagcse
+//@ pass: tagcse,matchfacts
+//
+// Expected output:
+// 3
+// 12
+// 103
+// 7
+// 2
+// 51
+// 1
+// 20
+// 9
+// 5
+// 64
+
+enum Tok {
+    Num(i64),
+    Plus,
+    Minus,
+    Star,
+    Ident(i64),
+}
+
+fn kind(t: Tok) -> i64 {
+    // the else chain: one tag load for five tests
+    match t {
+        Tok::Num(_) => {
+            return 1;
+        }
+        Tok::Plus => {
+            return 2;
+        }
+        Tok::Minus => {
+            return 3;
+        }
+        Tok::Star => {
+            return 4;
+        }
+        Tok::Ident(_) => {
+            return 5;
+        }
+    }
+    return 0;
+}
+
+fn nested(t: Tok) -> i64 {
+    // a match nested in an arm on the same value
+    match t {
+        Tok::Num(n) => {
+            match t {
+                Tok::Num(m) => {
+                    return n + m + 2;
+                }
+                _ => {
+                    return 0 - 1;
+                }
+            }
+        }
+        _ => {
+            return 100;
+        }
+    }
+    return 0;
+}
+
+fn twice(t: Tok) -> i64 {
+    // two matches of the same value in a row (a join between them)
+    var r: i64 = 0;
+    match t {
+        Tok::Ident(v) => {
+            r = v;
+        }
+        _ => {
+            r = 100;
+        }
+    }
+    match t {
+        Tok::Plus => {
+            r = r + 3;
+        }
+        Tok::Ident(w) => {
+            r = r + w;
+        }
+        _ => {
+            r = r + 1000;
+        }
+    }
+    return r;
+}
+
+fn reassign() -> i64 {
+    // the arm assigns the scrutinee: the second match sees the new tag
+    var t: Tok = Tok::Plus;
+    var r: i64 = 0;
+    match t {
+        Tok::Plus => {
+            t = Tok::Num(5);
+            r = 2;
+        }
+        _ => {
+            r = 1000;
+        }
+    }
+    match t {
+        Tok::Num(n) => {
+            r = r + n;
+        }
+        Tok::Plus => {
+            r = r + 2000;
+        }
+        _ => {
+            r = r + 3000;
+        }
+    }
+    return r;
+}
+
+fn flip(t: &mut Tok) {
+    *t = Tok::Star;
+}
+
+fn through_call() -> i64 {
+    // a call writes the value through `&mut` between two matches
+    var t: Tok = Tok::Minus;
+    var r: i64 = 0;
+    match t {
+        Tok::Minus => {
+            r = 1;
+        }
+        _ => {
+            r = 10;
+        }
+    }
+    flip(&mut t);
+    match t {
+        Tok::Star => {
+            r = r + 1;
+        }
+        Tok::Minus => {
+            r = r + 100;
+        }
+        _ => {
+            r = r + 1000;
+        }
+    }
+    return r;
+}
+
+fn in_loop() -> i64 {
+    // the value changes each iteration: every test reads the new tag
+    var t: Tok = Tok::Num(0);
+    var sum: i64 = 0;
+    var i: i64 = 0;
+    while i < 6 {
+        match t {
+            Tok::Num(n) => {
+                sum = sum + n;
+                t = Tok::Ident(i);
+            }
+            Tok::Ident(k) => {
+                sum = sum + k * 10;
+                t = Tok::Num(i);
+            }
+            _ => {
+                sum = sum + 10000;
+            }
+        }
+        i = i + 1;
+    }
+    return sum;
+}
+
+fn main() -> i64 {
+    println(kind(Tok::Minus));
+    println(nested(Tok::Num(5)));
+    println(twice(Tok::Ident(1)) + twice(Tok::Plus) - 2);
+    println(reassign() - 0);
+    println(through_call());
+    println(twice(Tok::Ident(25)) + 1);
+    println(kind(Tok::Num(9)));
+    println(kind(Tok::Num(1)) + kind(Tok::Plus) + kind(Tok::Minus) + kind(Tok::Star) + kind(Tok::Ident(3)) + 5);
+    println(nested(Tok::Num(1)) + nested(Tok::Num(2)) - 1);
+    println(kind(Tok::Ident(0)));
+    println(in_loop());
+    return 0;
+}

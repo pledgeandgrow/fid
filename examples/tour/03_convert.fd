@@ -1,0 +1,186 @@
+// Tour 3: a file-format converter, CSV to JSON and back.
+//
+//     fid run examples/tour/03_convert.fd                  (the demo)
+//     fid run examples/tour/03_convert.fd -- people.csv     (a file of yours)
+//     fid emit examples/tour/03_convert.fd -o csv2json.exe
+//
+// The first CSV line names the columns; every other line becomes one JSON
+// object with those keys, in the same order. A field of digits becomes a
+// JSON number, an empty field `null`, anything else a JSON string (quotes,
+// commas and newlines inside it are escaped). Then the JSON is converted
+// back to CSV, and the program checks it got the text it started from.
+//
+// What it shows: the csv and json modules, structs in a Vec, building a
+// string in pieces, a round-trip check that makes the program test itself.
+//
+// Expected output:
+// == CSV in ==
+// id,name,city,score,note
+// 1,Ada Lovelace,London,98,first program
+// 2,"Hopper, Grace",New York,95,"said ""ship it"""
+// 3,Linus,Helsinki,,kernel
+// 4,Margaret,Boston,100,"line one
+// line two"
+// == JSON out (4 records, valid: true) ==
+// [
+//   {"id": 1, "name": "Ada Lovelace", "city": "London", "score": 98, "note": "first program"},
+//   {"id": 2, "name": "Hopper, Grace", "city": "New York", "score": 95, "note": "said \"ship it\""},
+//   {"id": 3, "name": "Linus", "city": "Helsinki", "score": null, "note": "kernel"},
+//   {"id": 4, "name": "Margaret", "city": "Boston", "score": 100, "note": "line one\nline two"}
+// ]
+// == reading the JSON ==
+// record 2 is named Hopper, Grace
+// total score: 293
+// == back to CSV ==
+// round trip: identical
+
+use string; // bool_to_str
+use args;   // args_positional
+use csv;    // csv_parse, csv_row, csv_serialize, CsvRow
+use file;   // file_read, file_exists
+use json;   // json_string, json_is_valid, json_items, json_keys, json_get...
+
+// The demo's table. `\"` is a quote inside a Fides string, so the CSV
+// text holds `"said ""ship it"""`: CSV doubles a quote inside a field.
+const DEMO_CSV: str = "id,name,city,score,note\n1,Ada Lovelace,London,98,first program\n2,\"Hopper, Grace\",New York,95,\"said \"\"ship it\"\"\"\n3,Linus,Helsinki,,kernel\n4,Margaret,Boston,100,\"line one\nline two\"\n";
+
+// True when `s` is a whole number JSON can hold as is: digits, at most
+// 18 of them, no leading zero (so "007" stays the string "007").
+fn is_number(s: str) -> bool {
+    val n: i64 = str_len(s);
+    if n == 0 || n > 18 {
+        return false;
+    }
+    if n > 1 && str_byte_at(s, 0) == 48 {
+        return false;
+    }
+    for b in str_bytes(s) {
+        if b < 48 || b > 57 {
+            return false;
+        }
+    }
+    return true;
+}
+
+// One CSV field as a JSON value.
+fn field_to_json(s: str) -> str {
+    if str_len(s) == 0 {
+        return "null";
+    }
+    if is_number(s) {
+        return s;
+    }
+    return json_string(s);   // quoted, with \" \n \\ escapes
+}
+
+// CSV text to a JSON array of objects, one object per line.
+fn csv_to_json(text: str) -> str {
+    val rows: Vec<CsvRow> = csv_parse(text);
+    if rows.len() == 0 {
+        return "[]";
+    }
+    val header: Vec<str> = rows.get(0).fields;
+    var out: str = "[\n";
+    var r: i64 = 1;
+    while r < rows.len() {
+        val fields: Vec<str> = rows.get(r).fields;
+        var obj: str = "  {";
+        var c: i64 = 0;
+        while c < header.len() {
+            if c > 0 {
+                obj = obj + ", ";
+            }
+            var value: str = "";
+            if c < fields.len() {
+                value = fields.get(c);
+            }
+            obj = obj + json_string(header.get(c)) + ": " + field_to_json(value);
+            c = c + 1;
+        }
+        obj = obj + "}";
+        if r + 1 < rows.len() {
+            obj = obj + ",";
+        }
+        out = out + obj + "\n";
+        r = r + 1;
+    }
+    return out + "]";
+}
+
+// One JSON value back to CSV field text: the inverse of field_to_json.
+fn json_to_field(v: str) -> str {
+    val kind: str = json_type_safe(v);
+    if kind == "null" {
+        return "";
+    }
+    if kind == "string" {
+        return json_unescape(v);   // drops the quotes, undoes the escapes
+    }
+    return v;                      // a number (or true/false) as written
+}
+
+// A JSON array of objects to CSV. The first object's keys, in the order
+// the document gives them, become the header line.
+fn json_to_csv(doc: str) -> str {
+    val items: Vec<str> = json_items(doc);
+    var rows: Vec<CsvRow> = Vec::new();
+    if items.len() == 0 {
+        return "";
+    }
+    val keys: Vec<str> = json_keys(items.get(0));
+    rows.push(csv_row(keys));
+    for item in items {
+        var fields: Vec<str> = Vec::new();
+        for key in keys {
+            fields.push(json_to_field(json_get_safe(item, key)));
+        }
+        rows.push(csv_row(fields));
+    }
+    return csv_serialize(rows);   // quotes a field only where it must
+}
+
+// Reads the converted data the way a consumer of the JSON would.
+fn summarize(doc: str) {
+    val items: Vec<str> = json_items(doc);
+    if items.len() > 1 {
+        println("record 2 is named " + json_get_str(items.get(1), "name"));
+    }
+    var total: i64 = 0;
+    for item in items {
+        total = total + json_get_int(item, "score", 0);   // null counts 0
+    }
+    println("total score: " + int_to_str(total));
+}
+
+// Converts `text`, prints every stage, and returns 0 when the round trip
+// gives back the same CSV (1 when it does not).
+fn convert(text: str) -> i64 {
+    println("== CSV in ==");
+    print(text);
+    val doc: str = csv_to_json(text);
+    println("== JSON out (" + int_to_str(json_len_safe(doc)) + " records, valid: " + bool_to_str(json_is_valid(doc)) + ") ==");
+    println(doc);
+    println("== reading the JSON ==");
+    summarize(doc);
+    println("== back to CSV ==");
+    val back: str = json_to_csv(doc);
+    if back == text {
+        println("round trip: identical");
+        return 0;
+    }
+    println("round trip: DIFFERENT");
+    print(back);
+    return 1;
+}
+
+fn main() -> i64 {
+    val path: str = args_positional(0);
+    if str_len(path) == 0 {
+        return convert(DEMO_CSV);
+    }
+    if !file_exists(path) {
+        println("csv2json: no such file: " + path);
+        return 1;
+    }
+    return convert(file_read(path));
+}

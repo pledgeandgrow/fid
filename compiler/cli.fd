@@ -1,0 +1,465 @@
+// cli.fd -- fid's command table and its command line check (FC69).
+//
+// One table (cli_commands) names every command fid dispatches, what it
+// takes and what it does; `fid help` prints it and `fid help <command>`
+// the flags of one command. One list (cli_known_flags) names every
+// `--flag` that any command or any stage of the pipeline reads (main.fd's
+// has_flag/get_flag_value, and the argv scans of checks.fd, nat_ir.fd,
+// pe_ir.fd, ir_ser.fd, inc.fd, veil.fd, scribe.fd, ark.fd). main.fd checks
+// the command line once at dispatch (cli_check): a `--flag` in neither is
+// an error naming the closest known flag (compiler.fd edit_distance), not
+// silently ignored. A flag is checked against the whole list, not only its
+// command's: a stage deep in the pipeline reads flags no command table
+// would name, and a wrongly rejected flag breaks scripts.
+//
+// cli_reorder makes `fid run -v x.fd` mean `fid run x.fd -v`: the command
+// handlers read their file at start + 1 and their flags after it.
+//
+// Keep cli_known_flags in step with the source: a new quoted --flag literal in
+// compiler/*.fd that is not listed here is rejected at dispatch.
+// tests/tooling/fc69-cli-flags-check.sh fails on such a flag.
+
+module compiler::cli;
+use core;
+use vec;
+use string;
+use compiler::compiler;
+use compiler::inc;
+use compiler::interp;
+
+/// The commands: "names|synopsis|mode|summary|flags". names: the command
+/// and its aliases, comma-separated. mode: what cli_check checks after the
+/// command: A every flag up to a `--`; P only the flags before the first
+/// positional argument (what follows the file is the program's: run,
+/// debug, ...); N nothing (the command reads its own arguments: ark, lsp,
+/// watch, ...). flags: the command's own flags, for `fid help <command>`.
+pub fn cli_commands() -> Vec<str> {
+    var t: Vec<str> = Vec::new();
+    t.push("ccompile,compile|<file.fd> -o <output>|A|Compile via C (zig cc, cl, gcc, clang or tcc)|-o --debug --release --cc-opt --target --no-cache --inc --seed-store --lib --leaks --mem --checked-alloc --max-mem --cpu-limit --profile --coverage --time --remarks --dev-deps --no-fncache --pie --no-pie --size --iropt --fid-opt --panic -g");
+    t.push("build,emit|<file.fd> -o <output>|A|Native executable (no C compiler or linker; --via-c: through C)|-o --target --nat --elf --bare --boot --uefi --load --debug -g --release --cpu --size --fast-alloc --pie --no-pie --save-ir --profile-use --remarks --time --validate --stats --obj --relink --no-cache --no-fncache --no-irocache --via-c --lto --no-opt --mid-end --emit-only");
+    t.push("build-x86|<file.fd> [-o <out>]|A|Linux ELF via the x86 stack-machine backend|-o");
+    t.push("run|<file.fd> [args]|P|Compile and execute (flags before or after the file)|-v --verbose --time --release --max-recursion --max-steps --max-memory --timeout --trace --trace-spans --crash-file --record --leaks --mem --checked-alloc --max-mem --cpu-limit --profile --no-timeout --real-clock");
+    t.push("check|<file.fd>|A|Type, borrow and effect checks only|--time --json --explain --strict");
+    t.push("tokens,dump-tokens|<file.fd>|A|Show tokens|");
+    t.push("ast,dump-ast,dump-ast-raw,dump-ast-flat|<file.fd> [--json]|A|Show the file's AST (one node per line, or JSON)|--json");
+    t.push("ir,dump-ir|<file.fd>|A|Show IR|");
+    t.push("dump-c|<file.fd>|A|Show generated C source|--time --release --debug");
+    t.push("split-c|<in.c> <prefix> <n>|A|Split generated C into n units and a header|");
+    t.push("opt|<file.fd> [--fn <name>]|A|Show the IR after the IR optimizer (iropt)|--fn --target");
+    t.push("pir,dump-pir|<file.fd>|A|Removed (MI18): says where its views went|");
+    t.push("dump-mir|<file.fd> [--target <t>] [--fn <name>]|A|Machine IR after allocation (stderr)|--target --fn");
+    t.push("disasm|<file.fd|exe> [--target <t>] [--fn <name>]|A|The machine code as instructions|--target --fn --raw");
+    t.push("emit-ir|<f.fir> [--target <t>] [-o <out>]|A|The machine layer on saved IR|--target -o --mid-end");
+    t.push("ir-fuzz|<seed> [--target <t>] [-o <out>]|A|A program of random IR; prints the expected value|--target -o --save-ir");
+    t.push("codegen|<file.fd> [--target <t>] [--fn <name>]|A|Machine code as instructions, or an object file|--target --fn --elf --coff --macho");
+    t.push("wasm|<file.fd> [-o <out>] [--wat]|A|Compile to WASM/WAT|-o --wat");
+    t.push("gpu|<file.fd> --target spirv|ptx [-o <out>]|A|Generate GPU code|--target -o --text");
+    t.push("fmt|<file.fd> [--check] [-w]|A|Format source code|--check -w --write");
+    t.push("test|[<file.fd>] [-run <test>/<row>]|A|Run the tests of a file, or the whole suite in tests/bootstrap/|-run --run --coverage --fail --jobs -j --row --update --real-clock --backends");
+    t.push("fuzz|<file.fd> [--seeds <n>]|A|Run its fn fuzz_*(data: Vec<u8>) on n inputs (1000)|--seeds");
+    t.push("bench|<file.fd> [-n <count>]|P|Benchmark: run N times|-n --cc-opt");
+    t.push("profile|<file.fd>|P|Per-function timing|-o --pid --seconds");
+    t.push("watch|<file.fd> [<command>] [--interval <ms>] [-- <args>]|N|Run `fid <command> <file.fd>` again on change|--interval");
+    t.push("debug|<file.fd>|P|Interactive IR debugger (break, step, print)|--dap");
+    t.push("replay|<trace> [--steps]|P|Run again what fid run --record <trace> recorded|--steps");
+    t.push("inspect|<crash-report>|A|Print a crash report (fid run --crash-file <file>)|");
+    t.push("lint|<file.fd>|A|Run lint checks|--perf");
+    t.push("fix|<file.fd> [--check]|A|Apply the suggested fixes (each kept only if it helps)|--check --dry-run");
+    t.push("explain|<file.fd> [<fn>]|A|Runtime checks the optimizer removed, and why|--alloc --stages --target --reach --reach-all --missed");
+    t.push("explain-error|<code>|A|An error code (E044): meaning, example, fix|");
+    t.push("verify|<file.fd>|A|Verify IR correctness|");
+    t.push("audit|<file.fd> [--stdlib] [--strict]|A|List the unsafe code it can reach|--stdlib --strict");
+    t.push("privacy-report|<file.fd> [-o <file>]|A|Where its @sensitive data goes (GDPR Art. 30)|-o");
+    t.push("qualify|<file.fd> [-o out.json]|A|Safety evidence: rules, their tests, the program's annotations|-o");
+    t.push("sourcemap|<file.fd>|A|Show IR-to-source mapping|");
+    t.push("reduce|<file.fd> [--cmd \"<c {}>\" | --fails <backend>]|A|Shrink a failing program|-o --cmd --fails --match");
+    t.push("doc,scribe|<file.fd|dir> [--format html|markdown] [--output <dir>]|A|Generate documentation|--format --output");
+    t.push("veil|<file.fd> [--format text|html] [--output <dir>]|P|Code coverage report|--format --output --files --fail-under");
+    t.push("doctest|<file.fd|dir> [--emit]|A|Run the /// Example: blocks as tests|--emit");
+    t.push("notebook|<file.fd> [-o <out>]|A|The file as an HTML page, its /// comments as text|-o");
+    t.push("parse-header|<file.h> [-o <fd>] [--link <lib>]|A|FFI bindings from a C header|-o --link");
+    t.push("serve|[--port <n>]|A|Long-lived checker: 'check <file.fd>' a line on stdin|--port");
+    t.push("lsp||N|Language server (JSON-RPC over stdio, for editors)|");
+    t.push("repl||N|Read-eval-print loop (expressions built through C)|");
+    t.push("ark|<command> ...|N|Package manager (init, add, install, remove, ...; fid ark help)|");
+    t.push("test-rules|[--smt <dir>]|N|Check the IR rewrite rules on values (SMT-LIB obligations)|--smt");
+    t.push("version,-V||N|Show version|");
+    t.push("help|[<command>]|N|This text, or the flags of one command|");
+    return t;
+}
+
+/// Field `k` of a table entry (cli_commands).
+fn cli_field(entry: str, k: i64) -> str {
+    var i: i64 = 0;
+    var from: i64 = 0;
+    var field: i64 = 0;
+    val len: i64 = str_len(entry);
+    while i < len {
+        if str_byte_at(entry, i) == 124 {
+            if field == k {
+                return str_slice(entry, from, i);
+            }
+            field = field + 1;
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+    if field == k {
+        return str_slice(entry, from, len);
+    }
+    return "";
+}
+
+/// `name` is one of the comma-separated names of `names`.
+fn cli_name_in(names: str, name: str) -> bool {
+    var i: i64 = 0;
+    var from: i64 = 0;
+    val len: i64 = str_len(names);
+    while i <= len {
+        if i == len || str_byte_at(names, i) == 44 {
+            if str_slice(names, from, i) == name {
+                return true;
+            }
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// The table entry of command `cmd` ("" when there is none).
+pub fn cli_command_entry(cmd: str) -> str {
+    val t: Vec<str> = cli_commands();
+    var i: i64 = 0;
+    while i < t.len() {
+        if cli_name_in(cli_field(t.get(i), 0), cmd) {
+            return t.get(i);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+/// Every `--flag` fid or a stage of its pipeline reads (without the `=` of
+/// a `--flag=value` form). Generated from the `"--..."` literals of
+/// compiler/*.fd; keep it in step (fc69-cli-flags-check.sh).
+pub fn cli_known_flags() -> Vec<str> {
+    var f: Vec<str> = Vec::new();
+    val s: str = "--against --all --alloc --allow-untranslated --arch --author --backends --bare --base --bin --binary --boot --borrowck --branch --caps --cc-opt --check --checked-alloc --cmd --coff --coverage --cpu --cpu-limit --crash-file --crash-report --debug --description --dap --dev --dev-deps --dry-run --dump-mir --echo --edition --elf --emit --emit-only --entry --expect --explain --export --fail --fail-under --fails --fast --fast-alloc --feature --features --fid-opt --files --filter --fn --format --from --fuzz --fuzz-cov --fuzz-cov-std --fuzz-maxlen --fuzz-seed --fuzz-std --git --help --inc --interval --ir-cache --iropt --jobs --json --leaks --lib --license --link --load --locked --lto --macho --match --max-mem --max-memory --max-recursion --max-steps --mem --mid-end --missed --nat --native --native-only --no-cache --no-dev --no-fncache --no-irocache --no-opt --no-pass --no-pie --no-timeout --no-workspace --obj --output --package --panic --path --perf --pid --pie --port --profile --profile-use --raw --reach --reach-all --real-clock --record --reduce --release --relink --remarks --row --run --save-ir --seconds --seed-store --seeds --server --size --smt --source --stages --stats --stdlib --steps --strict --tag --target --text --time --timeout --trace --trace-spans --uefi --undo --until --update --validate --verbose --version --via-c --wat --write";
+    cli_split_words(s, &mut f);
+    return f;
+}
+
+/// The flags that take the next word as their value (some only for some
+/// commands: `codegen --elf <o>`, `run --trace <fns>`): cli_check does not
+/// read that word as a flag, cli_reorder not as the file unless it ends in
+/// `.fd`.
+fn cli_value_flags() -> Vec<str> {
+    var f: Vec<str> = Vec::new();
+    val s: str = "-o -n -j -f -p -run --arch --against --author --backends --base --bin --branch --caps --cc-opt --cmd --coff --cpu --cpu-limit --crash-file --description --dump-mir --edition --elf --emit --entry --expect --explain --export --fail-under --fails --feature --features --fid-opt --panic --reach --files --filter --fn --format --from --fuzz-maxlen --fuzz-seed --git --interval --jobs --lib --license --link --load --macho --match --max-mem --max-memory --max-recursion --max-steps --no-pass --output --package --path --pid --port --profile --profile-use --record --row --run --save-ir --seconds --seed-store --seeds --server --smt --stages --tag --target --timeout --trace --until";
+    cli_split_words(s, &mut f);
+    return f;
+}
+
+fn cli_split_words(s: str, out: &mut Vec<str>) {
+    var i: i64 = 0;
+    var from: i64 = 0;
+    val len: i64 = str_len(s);
+    while i <= len {
+        if i == len || str_byte_at(s, i) == 32 {
+            if i > from {
+                out.push(str_slice(s, from, i));
+            }
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn cli_vec_has(v: Vec<str>, s: str) -> bool {
+    var i: i64 = 0;
+    while i < v.len() {
+        if v.get(i) == s {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// A `--flag` or `--flag=value` word without its value.
+fn cli_flag_name(word: str) -> str {
+    val eq: i64 = str_find(word, "=");
+    if eq > 0 {
+        return str_slice(word, 0, eq);
+    }
+    return word;
+}
+
+/// `word` is a long flag to check: `--x...` (not `--` alone).
+fn cli_is_long_flag(word: str) -> bool {
+    return str_len(word) > 2 && str_starts_with(word, "--");
+}
+
+/// The known flag closest to `name` ("" when none is close): the command's
+/// own flags first, then all of them.
+fn cli_closest_flag(name: str, cmd: str, known: Vec<str>) -> str {
+    var best: str = "";
+    var best_d: i64 = 1000000;
+    var limit: i64 = str_len(name) / 3;
+    if limit < 2 {
+        limit = 2;
+    }
+    var own: Vec<str> = Vec::new();
+    val entry: str = cli_command_entry(cmd);
+    if str_len(entry) > 0 {
+        cli_split_words(cli_field(entry, 4), &mut own);
+    }
+    var i: i64 = 0;
+    while i < own.len() {
+        val d: i64 = edit_distance(name, own.get(i));
+        if d < best_d && str_starts_with(own.get(i), "--") {
+            best_d = d;
+            best = own.get(i);
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < known.len() {
+        val d2: i64 = edit_distance(name, known.get(i));
+        if d2 < best_d {
+            best_d = d2;
+            best = known.get(i);
+        }
+        i = i + 1;
+    }
+    if best_d > limit {
+        return "";
+    }
+    return best;
+}
+
+fn cli_unknown_flag(cmd: str, word: str, known: Vec<str>) -> i64 {
+    val name: str = cli_flag_name(word);
+    var where_: str = "fid";
+    if str_len(cmd) > 0 {
+        where_ = "fid " + cmd;
+    }
+    var msg: str = where_ + ": unknown flag '" + name + "'";
+    val near: str = cli_closest_flag(name, cmd, known);
+    if str_len(near) > 0 {
+        msg = msg + "; did you mean '" + near + "'?";
+    }
+    eprint_str(msg + "\n");
+    if str_len(cmd) > 0 && str_len(cli_command_entry(cmd)) > 0 {
+        eprint_str("(fid help " + cmd + " lists its flags)\n");
+    } else {
+        eprint_str("(fid help lists the commands)\n");
+    }
+    return 1;
+}
+
+/// FC69: check the command line once. `first` is fid's first argument,
+/// `cmd_at` the command's index. Every `--flag` before the command, and
+/// after it as the command's mode says (cli_commands), must be known
+/// (cli_known_flags). 0, or 1 after an error naming the closest flag.
+pub fn cli_check(n: i64, first: i64, cmd_at: i64) -> i64 {
+    val known: Vec<str> = cli_known_flags();
+    val values: Vec<str> = cli_value_flags();
+    var i: i64 = first;
+    while i < cmd_at {
+        val w: str = argv_at(i);
+        if cli_is_long_flag(w) && !cli_vec_has(known, cli_flag_name(w)) {
+            return cli_unknown_flag("", w, known);
+        }
+        i = i + 1;
+    }
+    val cmd: str = argv_at(cmd_at);
+    val entry: str = cli_command_entry(cmd);
+    if str_len(entry) == 0 {
+        return 0;
+    }
+    val mode: str = cli_field(entry, 2);
+    if mode == "N" {
+        return 0;
+    }
+    i = cmd_at + 1;
+    while i < n {
+        val a: str = argv_at(i);
+        if a == "--" {
+            return 0;
+        }
+        if str_starts_with(a, "-") && str_len(a) > 1 {
+            if cli_is_long_flag(a) && !cli_vec_has(known, cli_flag_name(a)) {
+                return cli_unknown_flag(cmd, a, known);
+            }
+            // a value that ends in .fd is taken for the file (cli_reorder)
+            if str_find(a, "=") < 0 && cli_vec_has(values, a) && i + 1 < n && !str_ends_with(argv_at(i + 1), ".fd") {
+                i = i + 1;
+            }
+        } else if mode == "P" {
+            // the program's arguments follow its file
+            return 0;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+/// FC69: `fid <cmd> <flags> <file> ...` as `fid <cmd> <file> <flags> ...`,
+/// so a command that reads its file at start + 1 and its flags after it
+/// takes flags before the file too (`fid run -v x.fd`). The words go
+/// through inc.fd's argv_at (argv_request_set); the process's own are
+/// left as they are. Under `run` the interpreted program is told where its
+/// file and arguments are (interp_set_program_args), the flags before the
+/// file not among them. Only when the first positional word ends in `.fd`
+/// or names a file; nothing for the N commands.
+pub fn cli_reorder(n: i64, cmd_at: i64) {
+    val cmd: str = argv_at(cmd_at);
+    val entry: str = cli_command_entry(cmd);
+    if str_len(entry) == 0 || cli_field(entry, 2) == "N" {
+        return;
+    }
+    val values: Vec<str> = cli_value_flags();
+    var p: i64 = cmd_at + 1;
+    while p < n {
+        val a: str = argv_at(p);
+        if a == "--" {
+            return;
+        }
+        if !(str_starts_with(a, "-") && str_len(a) > 1) {
+            break;
+        }
+        if str_find(a, "=") < 0 && cli_vec_has(values, a) && p + 1 < n && !str_ends_with(argv_at(p + 1), ".fd") {
+            p = p + 1;
+        }
+        p = p + 1;
+    }
+    if p >= n || p == cmd_at + 1 {
+        return;
+    }
+    val file: str = argv_at(p);
+    if !str_ends_with(file, ".fd") && p_file_exists(file) == 0 {
+        return;
+    }
+    var words: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i <= cmd_at {
+        words.push(argv_at(i));
+        i = i + 1;
+    }
+    words.push(file);
+    i = cmd_at + 1;
+    while i < n {
+        if i != p {
+            words.push(argv_at(i));
+        }
+        i = i + 1;
+    }
+    if cmd == "run" {
+        var from: i64 = p + 1;
+        if from < n && argv_at(from) == "--" {
+            from = from + 1;
+        }
+        interp_set_program_args(p, from);
+    }
+    argv_request_set(words);
+}
+
+/// The command closest to an unknown `cmd` ("" when none is close).
+pub fn cli_closest_command(cmd: str) -> str {
+    val t: Vec<str> = cli_commands();
+    var best: str = "";
+    var best_d: i64 = 3;
+    var i: i64 = 0;
+    while i < t.len() {
+        var names: Vec<str> = Vec::new();
+        cli_split_names(cli_field(t.get(i), 0), &mut names);
+        var j: i64 = 0;
+        while j < names.len() {
+            val d: i64 = edit_distance(cmd, names.get(j));
+            if d < best_d {
+                best_d = d;
+                best = names.get(j);
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return best;
+}
+
+fn cli_split_names(names: str, out: &mut Vec<str>) {
+    var i: i64 = 0;
+    var from: i64 = 0;
+    val len: i64 = str_len(names);
+    while i <= len {
+        if i == len || str_byte_at(names, i) == 44 {
+            if i > from {
+                out.push(str_slice(names, from, i));
+            }
+            from = i + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn cli_pad(s: str, w: i64) -> str {
+    var out: str = s;
+    var k: i64 = str_len(s);
+    while k < w {
+        out = out + " ";
+        k = k + 1;
+    }
+    return out;
+}
+
+/// `fid help`: the usage, one line per command of the table.
+pub fn cli_print_usage() {
+    eprint_str("fid -- Fides self-hosted compiler\n\n");
+    eprint_str("Usage: fid [global flags] <command> [arguments] [flags]\n\nCommands:\n");
+    val t: Vec<str> = cli_commands();
+    var i: i64 = 0;
+    while i < t.len() {
+        val e: str = t.get(i);
+        val names: str = str_replace(cli_field(e, 0), ",", "|");
+        var head: str = "  fid " + names;
+        val syn: str = cli_field(e, 1);
+        if str_len(syn) > 0 {
+            head = head + " " + syn;
+        }
+        if str_len(head) >= 46 {
+            eprint_str(head + "\n" + cli_pad("", 46) + cli_field(e, 3) + "\n");
+        } else {
+            eprint_str(cli_pad(head, 46) + cli_field(e, 3) + "\n");
+        }
+        i = i + 1;
+    }
+    eprint_str("\nGlobal flags (any command): --borrowck=off|warn|on  --timeout <s>  --edition=<n>\n");
+    eprint_str("  --debug  --profile-use <file>  --crash-report [--reduce]  --version  --help\n");
+    eprint_str("Flags go before or after the file (`fid run -v x.fd`); after `--`, the program's.\n");
+    eprint_str("An unknown --flag is an error. fid help <command>: its flags.\n");
+}
+
+/// `fid help <command>`: its line and its flags. 0, or 1 for an unknown
+/// command.
+pub fn cli_print_command_help(cmd: str) -> i64 {
+    val e: str = cli_command_entry(cmd);
+    if str_len(e) == 0 {
+        eprint_str("fid help: unknown command '" + cmd + "'");
+        val near: str = cli_closest_command(cmd);
+        if str_len(near) > 0 {
+            eprint_str("; did you mean '" + near + "'?");
+        }
+        eprint_str("\n");
+        return 1;
+    }
+    eprint_str("fid " + str_replace(cli_field(e, 0), ",", "|") + " " + cli_field(e, 1) + "\n");
+    eprint_str("  " + cli_field(e, 3) + "\n");
+    val flags: str = cli_field(e, 4);
+    if str_len(flags) > 0 {
+        eprint_str("Flags: " + flags + "\n");
+    }
+    eprint_str("Global flags: --borrowck=off|warn|on --timeout <s> --edition=<n> --debug --profile-use <file> --crash-report\n");
+    return 0;
+}

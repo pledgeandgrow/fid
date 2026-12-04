@@ -1,0 +1,134 @@
+// Tour 5: effects, capabilities and a safety annotation.
+//
+// Fides knows what every function can do to the world outside it: print
+// (IO), touch files (FS), use the network (Net), start processes (Spawn).
+// This example prices a shopping cart and shows four ways to say, and have
+// the compiler check, what code may do:
+//
+//   1. capabilities: `use core with { IO }` below grants this program IO
+//      and nothing else. A call that reaches a file, a socket or a process,
+//      at any depth, is a compile error (try adding `read_file("x")`).
+//   2. declared effects: `!{}` after a function's return type says it has
+//      none: no printing, no files. `!IO` says it may print. The compiler
+//      infers what each body does and rejects a body that does more.
+//   3. sandbox { }: code inside may call only functions with no IO, Net or
+//      Spawn effect, whatever the program was granted.
+//   4. a safety annotation: `@crashfree` promises the function cannot
+//      panic (no unwrap, no division that may fail, no overflow) and has no
+//      unbounded loop. The compiler checks it (docs/reference/safety-rules.md).
+//
+// And a user-defined effect: `do Log.line(..)` asks whoever handles `Log`
+// to do something; the `handle { } with { }` block decides what (here it
+// numbers the lines and prints them).
+//
+//     fid run examples/tour/05_effects.fd
+//     fid emit examples/tour/05_effects.fd -o cart.exe
+//
+// Expected output:
+// [1] cart: 3 items
+// [2] apple x6 at 40 = 240 (discount 0%)
+// [3] bread x2 at 250 = 500 (discount 0%)
+// [4] tea x12 at 300 = 3240 (discount 10%)
+// [5] total 3980, checked in a sandbox: 3980
+// [6] rounded to whole units: 40
+// log: 6 lines
+
+// The capability grant. Remove IO from the braces and every println below
+// becomes an error: "requires 'IO' capability".
+use core with { IO }
+
+// One line of the cart.
+struct Item {
+    name: str,
+    qty: i64,
+    unit_cents: i64,
+}
+
+// The discount for a quantity, in percent.
+// @crashfree: this cannot panic and has no `while` loop. It may only call
+// functions that are @crashfree too. A division here (`qty / n`) or an
+// arithmetic step that could overflow (`qty * 1000`) would be rejected:
+// comparisons and constants are all it needs.
+@crashfree
+fn discount_pct(qty: i64) -> i64 !{} {
+    if qty >= 20 {
+        return 15;
+    }
+    if qty >= 10 {
+        return 10;
+    }
+    return 0;
+}
+
+// The price of one line in cents. `!{}`: no effects at all, so it is safe
+// to call anywhere, a sandbox included. Putting a println here would be a
+// compile error: "inferred effect '!IO'".
+fn line_cents(it: Item) -> i64 !{} {
+    val gross: i64 = it.qty * it.unit_cents;
+    return gross - gross * discount_pct(it.qty) / 100;
+}
+
+// The total of a cart, also without effects.
+fn total_cents(cart: Vec<Item>) -> i64 !{} {
+    var sum: i64 = 0;
+    for it in cart {
+        sum = sum + line_cents(it);
+    }
+    return sum;
+}
+
+// Rounds cents to whole units, half up. Pure as well.
+fn whole_units(cents: i64) -> i64 !{} {
+    return (cents + 50) / 100;
+}
+
+// Builds the text of one line. Joining strings allocates memory: that is
+// the effect `Alloc`, declared here. Still no IO, so a sandbox may call it.
+fn describe(it: Item) -> str !Alloc {
+    return it.name + " x" + int_to_str(it.qty) + " at " + int_to_str(it.unit_cents) + " = " + int_to_str(line_cents(it)) + " (discount " + int_to_str(discount_pct(it.qty)) + "%)";
+}
+
+fn make_cart() -> Vec<Item> !Alloc {
+    var cart: Vec<Item> = Vec::new();
+    cart.push(Item { name: "apple", qty: 6, unit_cents: 40 });
+    cart.push(Item { name: "bread", qty: 2, unit_cents: 250 });
+    cart.push(Item { name: "tea", qty: 12, unit_cents: 300 });
+    return cart;
+}
+
+// The report. `!{IO, Alloc}`: it prints and allocates, and says so. Every line goes out through
+// the user effect `Log`: the code that does `do Log.line(..)` does not
+// know where the line goes; the handler below decides.
+fn report(cart: Vec<Item>) -> i64 !{IO, Alloc} {
+    var count: i64 = 0;
+    handle {
+        do Log.line("cart: " + int_to_str(cart.len()) + " items");
+        for it in cart {
+            do Log.line(describe(it));
+        }
+        val total: i64 = total_cents(cart);
+        // Inside sandbox { } only effect-free code may run: total_cents is
+        // `!{}`, so this compiles; a println inside would not.
+        var checked: i64 = 0;
+        sandbox {
+            checked = total_cents(cart);
+        }
+        do Log.line("total " + int_to_str(total) + ", checked in a sandbox: " + int_to_str(checked));
+        do Log.line("rounded to whole units: " + int_to_str(whole_units(total)));
+    } with {
+        // The handler: runs for every `do Log.line(..)` above. `resume`
+        // goes back to just after the `do`.
+        Log.line(text: str) => {
+            count = count + 1;
+            println("[" + int_to_str(count) + "] " + text);
+            resume(cont, 0);
+        }
+    }
+    return count;
+}
+
+fn main() -> i64 {
+    val lines: i64 = report(make_cart());
+    println("log: " + int_to_str(lines) + " lines");
+    return 0;
+}

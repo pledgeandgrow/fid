@@ -171,7 +171,64 @@ fn sec_none() -> Vec<i64> {
 }
 
 fn sec_is_output_sink(name: str) -> bool {
-    return name == "print" || name == "println" || name == "eprint" || name == "eprintln" || name == "p_print_int" || name == "p_print_str" || name == "p_print_float" || name == "p_print_bool" || name == "p_print_newline" || name == "p_eprint_str" || name == "p_print_vec" || name == "p_socket_send" || name == "p_socket_send_str" || name == "p_http_send_response" || name == "p_file_write" || name == "p_file_append" || name == "p_file_write_bin" || name == "p_file_write_vec" || name == "write_file" || name == "append_file" || str_starts_with(name, "p_write") || str_starts_with(name, "p_fs_write") || str_starts_with(name, "p_socket_write") || str_starts_with(name, "p_net_send") || str_starts_with(name, "p_net_write") || name == "log_info" || name == "log_warn" || name == "log_error" || name == "log_debug" || name == "p_chan_send" || sec_is_command_sink(name) || sec_is_exit_sink(name);
+    // FC42: a builtin whose effect is IO or Net (sec_builtin_effect, the
+    // type checker's K7 table and the hardware writes) is a sink unless it
+    // only reads (sec_effect_exempt); the names below are the Fides-level
+    // outputs and the sinks that are not IO/Net builtins.
+    val eff: str = sec_builtin_effect(name);
+    if (eff == "IO" || eff == "Net") && !sec_effect_exempt(name) {
+        return true;
+    }
+    return name == "print" || name == "println" || name == "eprint" || name == "eprintln" || name == "write_file" || name == "append_file" || name == "log_info" || name == "log_warn" || name == "log_error" || name == "log_debug" || name == "p_chan_send" || sec_is_command_sink(name) || sec_is_exit_sink(name);
+}
+
+/// FC42: the effect of runtime builtin `name` ("" for none): "IO", "Net",
+/// "Spawn". The families of the type checker's builtin table
+/// (TypeChecker_scan_expr_for_effects, release K7), and what that table
+/// leaves out though it leaves the program: the serial port, port I/O,
+/// physical memory and MMIO writes, the framebuffer, logging and the
+/// database (IO), and the unprefixed print family.
+pub fn sec_builtin_effect(name: str) -> str {
+    if !str_starts_with(name, "p_") {
+        return "";
+    }
+    if str_starts_with(name, "p_print") || str_starts_with(name, "p_eprint") || str_starts_with(name, "p_println") || str_starts_with(name, "p_write") || str_starts_with(name, "p_fs_") || str_starts_with(name, "p_file_") || str_starts_with(name, "p_dir_") || name == "p_mkdir" || name == "p_rmdir" || name == "p_rename" || name == "p_remove" || name == "p_system" || str_starts_with(name, "p_clock_") || name == "p_time_now" || name == "p_getenv" || name == "p_setenv" || str_starts_with(name, "p_env_") || name == "p_read_line" || name == "p_read_stdin" || name == "p_os_random_u64" {
+        return "IO";
+    }
+    // the hardware: what a bare-metal program writes leaves the machine
+    if str_starts_with(name, "p_serial_") || name == "p_outb" || name == "p_outw" || name == "p_outl" || name == "p_inb" || name == "p_inw" || name == "p_inl" || str_starts_with(name, "p_phys_") || str_starts_with(name, "p_mmio_") || str_starts_with(name, "p_volatile_") || str_starts_with(name, "p_fb_") || str_starts_with(name, "p_vga_") || str_starts_with(name, "p_uart_") || str_starts_with(name, "p_gpio_") {
+        return "IO";
+    }
+    if str_starts_with(name, "p_log_") || str_starts_with(name, "p_db_") || str_starts_with(name, "p_sqlite3_") || str_starts_with(name, "p_audio_") {
+        return "IO";
+    }
+    if str_starts_with(name, "p_socket") || str_starts_with(name, "p_unix_") || str_starts_with(name, "p_net_") || str_starts_with(name, "p_tcp_") || str_starts_with(name, "p_udp_") || str_starts_with(name, "p_tls_") || str_starts_with(name, "p_dns_") || (str_starts_with(name, "p_http_") && !str_contains(name, "build") && !str_contains(name, "parse")) {
+        return "Net";
+    }
+    if str_starts_with(name, "p_process_") || name == "p_spawn_process" || name == "p_spawn_thread" || name == "p_thread_spawn" || str_starts_with(name, "p_exec") {
+        return "Spawn";
+    }
+    return "";
+}
+
+/// FC42: the IO/Net builtins that only bring data in (or ask the time):
+/// a secret passed to one of them does not leave the program. Each name
+/// here is an explicit exemption from sec_is_output_sink; everything else
+/// sec_builtin_effect calls IO or Net is a sink.
+pub fn sec_effect_exempt(name: str) -> bool {
+    if name == "p_read_line" || name == "p_read_stdin" || name == "p_getenv" || str_starts_with(name, "p_env_get") || name == "p_os_random_u64" || name == "p_time_now" || str_starts_with(name, "p_clock_") {
+        return true;
+    }
+    if str_starts_with(name, "p_file_read") || name == "p_file_exists" || name == "p_file_size" || name == "p_file_mtime" || str_starts_with(name, "p_fs_read") || name == "p_fs_exists" || name == "p_fs_stat" || name == "p_dir_list" || name == "p_dir_exists" || name == "p_is_dir" {
+        return true;
+    }
+    if str_starts_with(name, "p_socket_recv") || str_starts_with(name, "p_socket_read") || name == "p_socket_poll" || str_starts_with(name, "p_net_recv") || str_starts_with(name, "p_net_read") || str_starts_with(name, "p_udp_recv") || str_starts_with(name, "p_tcp_read") || str_starts_with(name, "p_tls_read") {
+        return true;
+    }
+    if name == "p_serial_read" || name == "p_serial_ready" || name == "p_serial_getc" || name == "p_serial_available" || name == "p_inb" || name == "p_inw" || name == "p_inl" || str_starts_with(name, "p_phys_read") || str_starts_with(name, "p_mmio_read") || name == "p_volatile_load" || str_starts_with(name, "p_volatile_load") || str_starts_with(name, "p_uart_read") || str_starts_with(name, "p_gpio_read") {
+        return true;
+    }
+    return false;
 }
 
 /// BG172: a command line, an environment variable, a serial port and a
@@ -1977,6 +2034,47 @@ fn sec_apply_summary(self: &mut SecrecyChecker, name: str, slot: i64, summ: SecS
     return out;
 }
 
+/// FC42: the methods `receiver.method(..)` can call, of `keys` (every
+/// method of that name). A receiver of a known type with a method of that
+/// name calls that one; one of a builtin type (Vec, HashMap, str, ...)
+/// with no such method calls none of them (the builtin's rule applies);
+/// an unknown type, or a known one without the method (a trait's default
+/// method, a generic), keeps them all.
+fn sec_method_keys_for(self: &SecrecyChecker, receiver: Expr, method: str, keys: Vec<str>) -> Vec<str> {
+    var rt: str = sec_expr_ty(self, receiver);
+    if str_len(rt) == 0 {
+        // `Vec::new()`, `S::new(..)`: a method call on the type's name
+        match receiver {
+            Expr::Ident(tn) => {
+                if !sec_has_var(self, tn) && str_len(tn) > 0 && str_byte_at(tn, 0) >= 65 && str_byte_at(tn, 0) <= 90 {
+                    rt = tn;
+                }
+            }
+            _ => {
+            }
+        }
+    }
+    if str_len(rt) == 0 {
+        return keys;
+    }
+    val want: str = rt + "_" + method;
+    var mine: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < keys.len() {
+        if keys.get(i) == want {
+            mine.push(keys.get(i));
+        }
+        i = i + 1;
+    }
+    if mine.len() > 0 {
+        return mine;
+    }
+    if rt == "Vec" || rt == "HashMap" || rt == "HashSet" || rt == "str" || rt == "String" || rt == "Option" || rt == "Result" || rt == "Box" || rt == "StringBuilder" || rt == "i64" || rt == "i32" || rt == "u8" || rt == "f64" || rt == "bool" {
+        return mine;
+    }
+    return keys;
+}
+
 fn sec_method_call(self: &mut SecrecyChecker, receiver: Expr, method: str, args: Vec<Expr>) -> Vec<i64> {
     var recv: Vec<i64> = sec_expr(self, receiver);
     var ls: Vec<Vec<i64>> = Vec::new();
@@ -2001,6 +2099,14 @@ fn sec_method_call(self: &mut SecrecyChecker, receiver: Expr, method: str, args:
     var mslot: i64 = HashMap_get(self.method_index, method);
     if mslot != 0 {
         keys = self.method_keys.get(mslot - 1);
+    }
+    // FC42: when the receiver's type is known, only that type's method is
+    // called. Every method of the name was taken: `v.get(i)` on a Vec in
+    // stdlib's ed25519/x25519 took some other type's `get` in the
+    // compiler's import closure, and once FC42 made more builtins sinks
+    // that one "output" its receiver (E059 on the compiler's own build).
+    if keys.len() > 0 {
+        keys = sec_method_keys_for(self, receiver, method, keys);
     }
     // A method may store its arguments into its receiver.
     if !sec_read_only_method(method) {

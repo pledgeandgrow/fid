@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L2B (docs/roadmap/roadmap.md): `fid emit <file> --target universal`
+# L2B (docs/roadmap/done/roadmap.md): `fid emit <file> --target universal`
 # writes one macOS universal (fat) binary with an x86-64 and an arm64
 # slice (compiler/main.fd build_universal_macho, compiler/nat_enc.fd
 # nat_macho_fat). Checks, on any host:

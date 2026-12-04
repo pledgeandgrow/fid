@@ -6687,6 +6687,33 @@ impl TypeChecker {
                         return Type::Named("Vec".to_string());
                     }
                 }
+                // Check if this is Vec::filled(n, x) — built-in. The bootstrap
+                // runtime stores Vec elements in word slots, so this supports
+                // word-sized values; structured elements remain a self-hosted
+                // compiler feature.
+                if let Expr::Ident(name) = receiver.as_ref() {
+                    if name == "Vec" && method == "filled" {
+                        if args.len() != 2 {
+                            self.errors.push("Type error: Vec::filled takes a length and a value".to_string());
+                            return Type::Never;
+                        }
+                        let len_ty = self.check_expr(&args[0]);
+                        if !self.is_integer(&len_ty) {
+                            self.errors.push("Type error: Vec::filled takes an integer length first".to_string());
+                        }
+                        let mut elem_ty = self.check_expr(&args[1]);
+                        if let Type::Generic { name: hn, args: hargs } = hint {
+                            if hn == "Vec" && hargs.len() == 1 {
+                                elem_ty = hargs[0].clone();
+                            }
+                        }
+                        if !self.is_integer(&elem_ty) && elem_ty != Type::Bool {
+                            self.errors.push("Type error: fidesc Vec::filled supports integer and bool elements; use Vec::new() and push for other elements".to_string());
+                            return Type::Never;
+                        }
+                        return Type::Generic { name: "Vec".to_string(), args: vec![elem_ty] };
+                    }
+                }
                 // Check if this is HashMap::new() — built-in
                 if let Expr::Ident(name) = receiver.as_ref() {
                     if name == "HashMap" && method == "new" {

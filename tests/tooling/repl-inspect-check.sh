@@ -1,5 +1,5 @@
 #!/bin/bash
-# L7G (docs/roadmap/roadmap.md, REPL improvements): `fid repl` keeps one-line
+# L7G (docs/roadmap/done/roadmap.md, REPL improvements): `fid repl` keeps one-line
 # definitions and inspects them and expressions without running anything:
 # :type, :ast, :ir, :effects, :caps, :opt (MI18: it replaced :pir, which
 # now only says it was removed) (compiler/main.fd cmd_repl,

@@ -249,6 +249,16 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
   if [ "$WASM_RUNTIME" = browser ] && grep -aq '^Panic: not available in the browser' "$OUT/$b.stderr" 2>/dev/null; then
     echo "SKIP  $b ($(grep -a -m1 '^Panic: not available in the browser' "$OUT/$b.stderr" | cut -c8-120))" >> "$OUT/results.txt"; skip=$((skip+1)); continue
   fi
+  # XT41: WASI reserves exit statuses 126 and up and wasmtime refuses them
+  # (the runtime already passes only the low byte, wasi.fd): a test that
+  # must end with one cannot pass under wasmtime, whatever the program does
+  if [ "$WASM_RUNTIME" = wasmtime ]; then
+    if [ "$byblock" = 1 ]; then wrc=$(block_exit_of "$f"); else wrc="${erc:-0}"; fi
+    case "$wrc" in ''|*[!0-9]*) wrc=0 ;; esac
+    if [ $((wrc & 255)) -ge 126 ]; then
+      echo "SKIP  $b (exit status $((wrc & 255)): WASI reserves 126 and up, and wasmtime refuses them)" >> "$OUT/results.txt"; skip=$((skip+1)); continue
+    fi
+  fi
   arc=$(cat "$OUT/$b.actual_rc" 2>/dev/null)
   if [ "$byblock" = 1 ]; then
     block_of "$f" > "$OUT/$b.expected_block"

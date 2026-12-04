@@ -1,0 +1,91 @@
+# ios-simulator.yml — target roadmap XT80 and XT87: iOS programs built by
+# `fid emit --target aarch64-ios-simulator` run on the iOS simulator of a
+# macOS runner (macos-15: Apple silicon, Xcode and an iOS runtime
+# installed). Not blocking yet: iOS is tier 3 (docs/reference/platforms.md)
+# until this lane has been green.
+#
+#   1. tests/nattools/xt_ios_target_check.sh: the Mach-O's platform,
+#      versions and structure, llvm-objdump reading it
+#   2. scripts/ios-sim-test.sh: a small set of programs (every push to the
+#      iOS files, and by hand), or the whole suite (by hand, suite: true)
+
+name: iOS simulator
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'compiler/nat_enc.fd'
+      - 'compiler/nat_ir.fd'
+      - 'stdlib/linux_runtime/darwin.fd'
+      - 'scripts/ios-sim-test.sh'
+      - 'tests/nattools/xt_ios_target_check.sh'
+      - '.github/workflows/ios-simulator.yml'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "run the whole suite on the simulator"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      RUST_MIN_STACK: "268435456"
+      CC: zig cc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.16.0
+      - name: coreutils (GNU timeout), llvm
+        run: |
+          brew install coreutils llvm || true
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "LLVM_BIN=$(brew --prefix llvm)/bin" >> "$GITHUB_ENV"
+      - name: The simulators this runner has
+        run: |
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available | head -40
+      - name: Build the Rust bootstrap compiler (stage 0)
+        run: cargo build --release
+      - name: Build fid (one stage)
+        run: |
+          ./scripts/build-selfhost.sh
+          cp release/fid-dev release/fid
+      - name: XT77 the iOS Mach-O
+        env:
+          FID: release/fid
+        run: bash tests/nattools/xt_ios_target_check.sh
+      - name: XT80 programs on the simulator
+        env:
+          FID: release/fid
+          SUITE: ${{ github.event.inputs.suite == 'true' && '1' || '' }}
+          JOBS: "3"
+        run: bash scripts/ios-sim-test.sh
+      - name: Results
+        if: always()
+        run: |
+          [ -f build/ios-sim/results.txt ] || exit 0
+          { echo '```text'; grep -v '^PASS' build/ios-sim/results.txt | head -200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sim-${{ github.run_id }}
+          path: |
+            build/ios-sim/results.txt
+            build/ios-sim/*.build.log
+            build/ios-sim/*.stderr
+          if-no-files-found: ignore
+          retention-days: 14

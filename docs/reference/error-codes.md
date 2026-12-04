@@ -95,7 +95,8 @@ Test: test_diag_lex_empty_char_fail.fd
 
 `Parse error at L:C: ...`: the tokens do not form the construct the parser
 expects (a missing `)`, `}` or `;`, a keyword where a name goes, a `use`
-with a version pin, text after the expression of an f-string).
+with a version pin, text after the expression of an f-string, an `i128`
+or `u128` type, which is not implemented yet: FC28).
 
 ```fides
 use mathlib = "1.0";
@@ -105,7 +106,8 @@ fn main() -> i64 {
 ```
 
 Fix: what the message's `Fix:` line says; here remove the pin, `use mathlib;`.
-Tests: test_diag_parse_use_version_fail.fd, test_diag_tl2_fstr_trailing_fail.fd
+Tests: test_diag_parse_use_version_fail.fd, test_diag_tl2_fstr_trailing_fail.fd,
+test_fc28_i128_rejected_fail.fd
 
 ## E040 — Undefined variable
 
@@ -565,6 +567,18 @@ fn sum_to_100() -> i64 {
 Fix: raise the bound to the cost the message gives (`@gas(408)`), or do
 less work in the function and its callees.
 Test: test_gas_loop_fail.fd
+
+The same code is given when the cost has no static bound (FC41):
+`Gas error: function 'spin' has @gas(50) but its cost has no static bound:
+it has a `while` loop that is not counted to a literal bound.` A loop whose
+trips are not counted to a literal, a `loop`, or a recursion, in the
+function or in anything it calls, cannot be bounded, and nothing meters gas
+at run time.
+
+Fix: count each loop to a literal (`var i = 0; while i < 64 { ..; i = i +
+1; }` or `for i in 0..64`), use no `loop` and no recursion under `@gas`, or
+remove `@gas`.
+Test: test_fc41_gas_while_param_fail.fd, test_fc41_gas_recursion_fail.fd
 
 ## E097 — Safety annotation violated
 

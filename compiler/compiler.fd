@@ -48,6 +48,7 @@ use compiler::linker;
 use compiler::x86;
 use compiler::wasm;
 use compiler::iropt;
+use compiler::irverify;
 use compiler::cowcheck;
 use compiler::ir_ser;
 use compiler::build_info;
@@ -3007,7 +3008,16 @@ fn cd1_toml_list(value: str) -> str {
     var out: str = "";
     var i: i64 = 0;
     while i < parts.len() {
-        var item: str = str_to_lower(cd1_unquote(parts.get(i)));
+        var raw: str = cd1_unquote(parts.get(i));
+        // capability names fold case; the symbol a capability like
+        // ffi:deflateInit names does not (C names are case-sensitive)
+        var colon: i64 = str_find(raw, ":");
+        var item: str;
+        if colon >= 0 {
+            item = str_to_lower(str_slice(raw, 0, colon + 1)) + str_slice(raw, colon + 1, str_len(raw));
+        } else {
+            item = str_to_lower(raw);
+        }
         if str_len(item) > 0 {
             if str_len(out) > 0 {
                 out = out + ",";
@@ -3117,6 +3127,46 @@ pub fn cd1_builtin_cap(c: str) -> str {
         return "ffi";
     }
     return "";
+}
+
+/// CD1: whether the grants of a pact cover the use `usecap`. An exact
+/// entry covers it; an `ffi:<symbol>` use is also covered by the blanket
+/// "ffi" entry or by an `ffi:<pattern>` entry whose pattern matches the
+/// symbol (a trailing * matches any suffix, so "ffi:sqlite3_*" grants
+/// every sqlite3 extern; no other wildcard is special). A plain "ffi"
+/// use (a `link` or a dynamic-load builtin, whose symbol text does not
+/// know) is covered by the blanket entry only: a pattern is a promise
+/// about named symbols.
+pub fn cd1_cap_granted(granted: Vec<str>, usecap: str) -> bool {
+    if cc_c_str_vec_contains(granted, usecap) {
+        return true;
+    }
+    if !str_starts_with(usecap, "ffi:") {
+        return false;
+    }
+    if cc_c_str_vec_contains(granted, "ffi") {
+        return true;
+    }
+    val sym: str = str_slice(usecap, 4, str_len(usecap));
+    var i: i64 = 0;
+    while i < granted.len() {
+        val g: str = granted.get(i);
+        if str_starts_with(g, "ffi:") && cd1_ffi_match(str_slice(g, 4, str_len(g)), sym) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn cd1_ffi_match(pat: str, sym: str) -> bool {
+    if pat == sym {
+        return true;
+    }
+    if str_ends_with(pat, "*") {
+        return str_starts_with(sym, str_slice(pat, 0, str_len(pat) - 1));
+    }
+    return false;
 }
 
 /// What a pact uses: each capability once, with where it was first seen.
@@ -3296,7 +3346,7 @@ fn cd1_pact_uses(program: Program, ix: Cd1Index, tc: &TypeChecker, pact: str, mo
             while ei < m.extern_decls.len() {
                 var ed: ExternDecl = m.extern_decls.get(ei);
                 if !str_starts_with(ed.pledge_name, "p_") {
-                    cd1_add(&mut u, "ffi", file + " (extern \"" + ed.abi + "\" " + ed.c_name + ")");
+                    cd1_add(&mut u, "ffi:" + ed.c_name, file + " (extern \"" + ed.abi + "\" " + ed.c_name + ")");
                 }
                 ei = ei + 1;
             }
@@ -3426,10 +3476,40 @@ pub fn cd1_check(program: Program, tc: &TypeChecker, mods: Vec<Program>, mod_nam
         }
         var used: Cd1Use = cd1_pact_uses(program, ix, tc, pact, mods, mod_names, stop);
         HashMap_drop(stop);
+        // the extern surface a pact links is part of the build log, so a
+        // dependency version bump that grows it shows in CI rather than
+        // passing silently under the ffi grant
+        var ffis: Vec<str> = Vec::new();
+        var coarse_ffi: bool = false;
+        var k3: i64 = 0;
+        while k3 < used.names.len() {
+            var uname: str = used.names.get(k3);
+            if uname == "ffi" {
+                coarse_ffi = true;
+            } else if str_starts_with(uname, "ffi:") {
+                ffis.push(str_slice(uname, 4, str_len(uname)));
+            }
+            k3 = k3 + 1;
+        }
+        if ffis.len() > 0 || coarse_ffi {
+            var surf: str = "[ffi] pact '" + pact + "' externs:";
+            if ffis.len() > 0 {
+                var sortedf: Vec<str> = cd1_sorted(ffis);
+                var sf: i64 = 0;
+                while sf < sortedf.len() {
+                    surf = surf + " " + sortedf.get(sf);
+                    sf = sf + 1;
+                }
+            }
+            if coarse_ffi {
+                surf = surf + " (the scan could not resolve every extern by symbol: the grant covers the whole surface)";
+            }
+            blog_str(surf + "\n");
+        }
         var missing: str = "";
         var k2: i64 = 0;
         while k2 < used.names.len() {
-            if !cc_c_str_vec_contains(granted, used.names.get(k2)) {
+            if !cd1_cap_granted(granted, used.names.get(k2)) {
                 missing = missing + "  " + used.names.get(k2) + "  " + used.why.get(k2) + "\n";
             }
             k2 = k2 + 1;
@@ -6680,7 +6760,7 @@ fn ir_cache_key(source: str, source_path: str, borrowck_mode: str) -> i64 {
     g_cfg_features = cfg_ark_features(base_dir);
     val cfg: i64 = cb2_config(0, borrowck_mode, base_dir);
     g_cfg_features = saved_features;
-    return hash_str(int_to_str(hash_source(source)) + "|" + int_to_str(cfg) + "|cr" + p_getenv("FID_C_REACH") + "|la" + p_getenv("FID_LOWER_ALL"));
+    return hash_str(int_to_str(hash_source(source)) + "|" + int_to_str(cfg) + "|cr" + p_getenv("FID_C_REACH") + "|la" + p_getenv("FID_LOWER_ALL") + "|ip" + p_getenv("FID_INIT_PRUNE") + "|ci" + p_getenv("FID_C_IROPT") + "|cf" + c_iropt_flag_key() + "|iv" + p_getenv("FID_VERIFY"));
 }
 
 /// Compile source to C code.
@@ -8327,15 +8407,81 @@ pub fn lint_perf(user: Program) -> Vec<str> {
 
 fn lint_perf_func(f: Func, warnings: &mut Vec<str>) {
     var str_names: Vec<str> = Vec::new();
+    // OM214: the by-value str/Vec/HashMap parameters
+    g_lp_params = Vec::new();
+    g_lp_warned = Vec::new();
     var pi: i64 = 0;
     while pi < f.params.len() {
         var prm: Param = f.params.get(pi);
         if lint_perf_ty_str(prm.ty) {
             str_names.push(prm.name);
         }
+        if lint_perf_ty_owned(prm.ty) {
+            g_lp_params.push(prm.name);
+        }
         pi = pi + 1;
     }
     lint_perf_stmts(f.body, f.name, 0, str_names.clone(), warnings);
+    g_lp_params = Vec::new();
+    g_lp_warned = Vec::new();
+}
+
+// --- OM214: pessimizations the compiler cannot undo --------------------------
+// Two source shapes cost what the optimizer may not take back (proposal 0004
+// ownership): a by-value str/Vec/HashMap parameter the body changes is copied
+// whole at the function's entry (the caller's value is only borrowed), and
+// `x.clone()` in a loop copies all of x each iteration. Both only under
+// `--perf`, with the change that avoids the cost.
+
+// the function's by-value collection parameters, and those already warned of
+var g_lp_params: Vec<str> = Vec::new();
+var g_lp_warned: Vec<str> = Vec::new();
+
+/// True for a parameter type the body would copy at entry if it changed it:
+/// `str`, `Vec<T>`, `HashMap<K, V>` taken by value (not `&`/`&mut`).
+fn lint_perf_ty_owned(ty: Type) -> bool {
+    match ty {
+        Type::Str => {
+            return true;
+        }
+        Type::Named(n) => {
+            return n == "str" || n == "String";
+        }
+        Type::Generic(g, _) => {
+            return g == "Vec" || g == "HashMap";
+        }
+        _ => {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn lint_perf_in(names: Vec<str>, n: str) -> bool {
+    var i: i64 = 0;
+    while i < names.len() {
+        if names.get(i) == n {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// OM214: `name` (a statement's target or a method's receiver) is changed;
+/// a by-value collection parameter is then copied at entry. Once per
+/// parameter.
+fn lint_perf_param_changed(warnings: &mut Vec<str>, fname: str, line: i64, name: str) {
+    if !lint_perf_in(g_lp_params.clone(), name) || lint_perf_in(g_lp_warned.clone(), name) {
+        return;
+    }
+    g_lp_warned.push(name);
+    lint_perf_warn(warnings, fname, line, "parameter `" + name + "` is changed in the body, so the whole value is copied when the function starts (parameters are borrowed).\n    Fix: take it as `&mut`, or copy it into a local only on the path that changes it.");
+}
+
+/// True for a method that changes its receiver in place.
+fn lint_perf_mutating(m: str) -> bool {
+    return m == "push" || m == "pop" || m == "set" || m == "insert" || m == "remove" || m == "clear" || m == "sort" || m == "reverse" || m == "truncate" || m == "extend" || m == "append" || m == "push_str" || m == "retain" || m == "dedup" || m == "swap";
 }
 
 /// True when a declared type is `str`/`String` (or a reference to one).
@@ -8476,10 +8622,12 @@ fn lint_perf_stmt(s: Stmt, fname: str, depth: i64, site: i64, str_names: Vec<str
         }
         Stmt::LetUninit(_, _, _, _) => {
         }
-        Stmt::Assign(_, _, e, _) => {
+        Stmt::Assign(an, _, e, _) => {
+            lint_perf_param_changed(warnings, fname, site, an);
             lint_perf_expr(e, fname, depth, site, str_names.clone(), warnings);
         }
-        Stmt::IndexAssign(_, a, _, b, _) => {
+        Stmt::IndexAssign(ian, a, _, b, _) => {
+            lint_perf_param_changed(warnings, fname, site, ian);
             lint_perf_expr(a, fname, depth, site, str_names.clone(), warnings);
             lint_perf_expr(b, fname, depth, site, str_names.clone(), warnings);
         }
@@ -8665,6 +8813,26 @@ fn lint_perf_expr(e: Expr, fname: str, depth: i64, site: i64, str_names: Vec<str
                 }
                 if m == "index_of" || m == "position" || m == "find" || m == "rfind" || m == "contains" {
                     lint_perf_warn(warnings, fname, site, m + " in a loop is a linear lookup each iteration — quadratic on a Vec.\n    Fix: use a HashMap/Set, or hoist the lookup out of the loop.");
+                }
+                // OM214: a whole copy each iteration
+                if m == "clone" && args.len() == 0 {
+                    match box_expr_unbox(recv) {
+                        Expr::Ident(cn) => {
+                            lint_perf_warn(warnings, fname, site, cn + ".clone() in a loop copies all of " + cn + " each iteration.\n    Fix: pass a reference (&" + cn + "), or clone once before the loop.");
+                        }
+                        _ => {
+                        }
+                    }
+                }
+            }
+            // OM214: a by-value parameter changed in place
+            if lint_perf_mutating(m) {
+                match box_expr_unbox(recv) {
+                    Expr::Ident(rn) => {
+                        lint_perf_param_changed(warnings, fname, site, rn);
+                    }
+                    _ => {
+                    }
                 }
             }
             lint_perf_expr(box_expr_unbox(recv), fname, depth, site, str_names.clone(), warnings);
@@ -8864,6 +9032,13 @@ pub fn lower_to_ir_module(source: str) -> ResultIrModule {
 // CD3: set by the C path (ccompile_source_with_path, ccompile_inc_prepare):
 // lower only what reach_keep_set keeps, as emit does
 var g_c_reach: bool = false;
+
+/// OM20: `fid explain --reach` lowers as ccompile does (only what
+/// reach_keep_set keeps), so its answer is about the C ccompile writes.
+pub fn set_c_reach_lowering(v: bool) {
+    g_c_reach = v;
+}
+
 /// G8.3: Lower source to IR with source path (for import resolution).
 pub fn lower_to_ir_module_with_path(source: str, source_path: str, borrowck_mode: str) -> ResultIrModule {
     var result: ResultProgram = build_program_with_path_borrowck(source, OptStr::Some(source_path), borrowck_mode);
@@ -8894,10 +9069,61 @@ pub fn lower_to_ir_module_with_path(source: str, source_path: str, borrowck_mode
                 return ResultIrModule::Err(lc_errs);
             }
             time_mark("lower", t_lw);
+            if g_c_reach {
+                // FC24: FID_VERIFY=1 checks the lowered module on the C
+                // path too (the native paths verify after each stage,
+                // main.fd)
+                if ir_verify_on() {
+                    val verrs: Vec<str> = ir_verify(&module, "after lowering (C)");
+                    if verrs.len() > 0 {
+                        return ResultIrModule::Err(verrs);
+                    }
+                }
+                // OM21: FID_C_IROPT=1 runs the mid-end's pass manager (the
+                // native paths' iropt_native: its FID_IROPT_OFF/ON,
+                // FID_IROPT_STATS and the --time rows) before C generation.
+                // Off by default: the C stays byte for byte what it was
+                // until the C mid-end goals (OM22-OM30) turn it on.
+                if c_iropt_on() {
+                    var t_io: i64 = p_clock_now_ms();
+                    iropt_native(&mut module);
+                    time_mark("iropt", t_io);
+                    if ir_verify_on() {
+                        val verrs2: Vec<str> = ir_verify(&module, "after iropt (C)");
+                        if verrs2.len() > 0 {
+                            return ResultIrModule::Err(verrs2);
+                        }
+                    }
+                }
+            }
             return ResultIrModule::Ok(module);
         }
     }
     return ResultIrModule::Err(c_vec1("unreachable"));
+}
+
+// OM21: `ccompile --iropt` / `dump-c --iropt` (set_c_iropt)
+var g_c_iropt_flag: bool = false;
+
+pub fn set_c_iropt(v: bool) {
+    g_c_iropt_flag = v;
+}
+
+fn c_iropt_flag_key() -> str {
+    if g_c_iropt_flag {
+        return "1";
+    }
+    return "0";
+}
+
+/// OM21: `--iropt`, or FID_C_IROPT=1 (any value but empty or 0): the C
+/// path runs iropt.
+pub fn c_iropt_on() -> bool {
+    if g_c_iropt_flag {
+        return true;
+    }
+    var v: str = env_or_empty("FID_C_IROPT");
+    return str_len(v) > 0 && v != "0";
 }
 
 /// B1: lower.fd `ir_units_roundtrip` with each function's source module
@@ -8949,7 +9175,12 @@ fn c_reach_keep_set(program: Program) -> i64 {
         core_names.push(lib_exports.get(lei));
         lei = lei + 1;
     }
-    return reach_keep_set(program, core_names);
+    // FC14: reach's own row in --time on the C path too, as on emit
+    // (main.fd lw_keep_set); it runs inside the lower row
+    var t_reach: i64 = p_clock_now_ms();
+    var keep: i64 = reach_keep_set(program, core_names);
+    time_mark("reach (in lower)", t_reach);
+    return keep;
 }
 
 /// Interpret a source file by lowering to IR and executing via the
@@ -16977,7 +17208,9 @@ pub fn ccompile_inc_prepare(source: str, source_path: str, borrowck_mode: str, b
     // the libraries the C names (codegen_c.fd emit_extern_decls), and the
     // loader the runtime header declares
     var libs: Vec<str> = Vec::new();
-    var unused_libs: i64 = cg_unused_link_libs(module);
+    // OM111: the live graph of the whole module (the units' generates
+    // compute their own)
+    var unused_libs: i64 = cg_unused_link_libs(module, false);
     var ed: i64 = 0;
     while ed < module.extern_decls.len() {
         var ext: ExternDecl = module.extern_decls.get(ed);

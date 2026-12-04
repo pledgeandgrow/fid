@@ -1,0 +1,178 @@
+// FC121: translation validation of the optimizer passes it did not check
+// before Dec 4 (compiler/tv.fd): closuredevirt (a call through a closure
+// env), dynspec (a dyn argument), fielddevirt (a dyn value in a struct
+// field), vecsroa (a local Vec; opt-in, FID_IROPT_ON=vecsroa), envtrim (an
+// unused env parameter), quietcall (an unused call of a quiet function),
+// version (a loop over a Vec), deadf (a function left unused), and the
+// rewrite rules (a pure call made twice) and the e-graph after the mid-end
+// (FID_PE_RULES=1 on pe_ir). Each tvm_ function is shaped so that its pass
+// changes it, and the validator's memory model (pointers into allocas and
+// closure envs, struct fields, dyn values, core's Vec) can run it.
+// tests/tooling/tv-check.sh step 7 builds it with FID_VALIDATE=1 (nothing
+// may be rejected), then once per pass with FID_TV_INJECT=<pass> and
+// FID_TV_INJECT_IN=<the function that pass changes>: the fault must be
+// caught and the output stay this one.
+// Native `emit` only: `run` and the C path run no IR optimizer.
+//@ env: FID_VALIDATE=1
+//
+// Expected output:
+// 42
+// 79
+// 39
+// 27
+// 22
+// 25
+// 1018
+// 80
+// 117
+
+cap TvmShape {
+    fn area(self) -> i64;
+}
+
+struct TvmSq { s: i64 }
+
+impl TvmShape for TvmSq {
+    pub fn area(self: TvmSq) -> i64 { return self.s * self.s + 1; }
+}
+
+struct TvmBox { sh: dyn TvmShape, k: i64 }
+
+/// closuredevirt: a closure with a capture, called through its env twice.
+fn tvm_clo(x: i64) -> i64 {
+    val k: i64 = x + 3;
+    val f = fn(y: i64) -> i64 { return y * k; };
+    return f(x) + f(2);
+}
+
+/// dynspec: the trait call on `s` becomes a direct call in a clone.
+fn tvm_dyn_use(s: dyn TvmShape, n: i64) -> i64 {
+    return s.area() * n + 1;
+}
+
+fn tvm_dyn(x: i64) -> i64 {
+    val q = TvmSq { s: x };
+    return tvm_dyn_use(q as dyn TvmShape, 3);
+}
+
+/// fielddevirt: every store of TvmBox.sh stores a TvmSq.
+fn tvm_field(x: i64) -> i64 {
+    val b = TvmBox { sh: TvmSq { s: x } as dyn TvmShape, k: 2 };
+    return b.sh.area() + b.k;
+}
+
+/// vecsroa: three words pushed in the block that makes the Vec, read at
+/// constant indexes.
+fn tvm_vec(x: i64) -> i64 {
+    var v: Vec<i64> = Vec::new();
+    v.push(x);
+    v.push(x + 4);
+    v.push(9);
+    return v.get(0) * v.get(2) + v.get(1) + v.len();
+}
+
+/// Quiet (no loop, no recursion, nothing that traps, no write), too big to
+/// inline (over inline2's 60 instructions) and called from two functions:
+/// envtrim drops its env, quietcall the unused call of it in tvm_q1, and
+/// deadf must keep it. a ^ (2^25 - 1).
+fn tvm_quiet(a: i64) -> i64 {
+    var h: i64 = a;
+    h = h ^ 1;
+    h = h ^ 2;
+    h = h ^ 4;
+    h = h ^ 8;
+    h = h ^ 16;
+    h = h ^ 32;
+    h = h ^ 64;
+    h = h ^ 128;
+    h = h ^ 256;
+    h = h ^ 512;
+    h = h ^ 1024;
+    h = h ^ 2048;
+    h = h ^ 4096;
+    h = h ^ 8192;
+    h = h ^ 16384;
+    h = h ^ 32768;
+    h = h ^ 65536;
+    h = h ^ 131072;
+    h = h ^ 262144;
+    h = h ^ 524288;
+    h = h ^ 1048576;
+    h = h ^ 2097152;
+    h = h ^ 4194304;
+    h = h ^ 8388608;
+    h = h ^ 16777216;
+    return h;
+}
+
+/// quietcall: `_unused` is never read; the rules merge the two equal pure
+/// calls (purecse). Padded past inline2's limit, called twice.
+fn tvm_q1(x: i64) -> i64 {
+    val _unused: i64 = tvm_quiet(x);
+    var r: i64 = x * 3 + 1;
+    val c: i64 = tvm_quiet(x) & 15;
+    val d: i64 = tvm_quiet(x) & 15;
+    r = r + c - d;
+    r = r ^ 1;
+    r = r ^ 1;
+    r = r ^ 2;
+    r = r ^ 2;
+    r = r ^ 4;
+    r = r ^ 4;
+    r = r ^ 8;
+    r = r ^ 8;
+    r = r ^ 16;
+    r = r ^ 16;
+    r = r ^ 32;
+    r = r ^ 32;
+    r = r ^ 64;
+    r = r ^ 64;
+    r = r ^ 128;
+    r = r ^ 128;
+    return r;
+}
+
+fn tvm_q2(x: i64) -> i64 {
+    return tvm_quiet(x) & 1023;
+}
+
+/// version: `v.get(i)` in a loop to `n`, which nothing proves <= v.len();
+/// padded past inline2's limit, called twice.
+fn tvm_ver(v: Vec<i64>, n: i64) -> i64 {
+    var s: i64 = 0;
+    var t: i64 = 0;
+    var u: i64 = 0;
+    var w: i64 = 0;
+    var x: i64 = 0;
+    var y: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        s = s + v.get(i) * 3;
+        t = t ^ v.get(i);
+        u = u + i * v.get(i);
+        w = w + v.get(i) - i;
+        x = x + (v.get(i) & 6);
+        y = y | (v.get(i) * 2);
+        i = i + 1;
+    }
+    return s + t + u + w + x + y;
+}
+
+fn main() -> i64 {
+    println(tvm_clo(4));
+    println(tvm_dyn(5));
+    println(tvm_field(6));
+    println(tvm_vec(2));
+    println(tvm_q1(7));
+    println(tvm_q1(8));
+    println(tvm_q2(5));
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    v.push(4);
+    v.push(5);
+    println(tvm_ver(v, 4));
+    println(tvm_ver(v, 5));
+    return 0;
+}

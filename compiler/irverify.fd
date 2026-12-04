@@ -6,10 +6,16 @@
 // function (a Switch's targets too, one per distinct key), and a value is
 // defined before its use: earlier in the same block,
 // or in a block that dominates the use's block (dominators from iropt).
-// Unreachable blocks are not checked for dominance. Run by `emit` with
+// Unreachable blocks are not checked for dominance. FC23 (Dec 4): a
+// reachable block ends with its only terminator, a Store does not keep a
+// float as a word or a word as a float, and a direct call to a function of
+// the module passes one argument per parameter. Run by `emit` with
 // FID_VERIFY=1 (the machine layer: after lowering and after each optimizer
 // stage; pe_ir: after lowering and iropt), and always by `emit-ir` on the
-// module it reads (main.fd nat_verified, cmd_emit_ir).
+// module it reads (main.fd nat_verified, cmd_emit_ir). FC24 (Dec 4): also
+// by ccompile and dump-c after lowering (compiler.fd), and with
+// FID_VERIFY=each after every iropt pass, stopping at the first pass whose
+// result is malformed and naming it (iropt.fd iro_verify_each).
 
 module compiler::irverify;
 use core;
@@ -18,7 +24,6 @@ use string;
 use compiler::ast;
 use compiler::ir;
 use compiler::checks;
-use compiler::iropt;
 const IV_MAX_ERRORS: i64 = 20;
 /// The problems of `module`, at most IV_MAX_ERRORS; empty when it is sound.
 /// `stage` names the point of the pipeline in each message.
@@ -28,10 +33,31 @@ pub fn ir_verify(module: &IrModule, stage: str) -> Vec<str> {
     while fi < module.functions.len() && errs.len() < IV_MAX_ERRORS {
         var entry: IrFunctionEntry = module.functions.get(fi);
         var f: IrFunction = entry.func;
-        iv_function(&f, stage, &mut errs);
+        iv_function(module, &f, stage, &mut errs);
         fi = fi + 1;
     }
     return errs;
+}
+
+/// FC24: the problems of one function alone (FID_VERIFY=each after a
+/// per-function pass). The call-arity rule needs the module and is left out.
+pub fn ir_verify_function(f: &IrFunction, stage: str) -> Vec<str> {
+    var errs: Vec<str> = Vec::new();
+    var empty: IrModule = IrModule_new();
+    iv_function(&empty, f, stage, &mut errs);
+    return errs;
+}
+
+/// FC24: FID_VERIFY=1 (or `each`) is set.
+pub fn ir_verify_on() -> bool {
+    var v: str = p_getenv("FID_VERIFY");
+    return (v as i64) != 0 && str_len(v) > 0 && v != "0";
+}
+
+/// FC24: FID_VERIFY=each: the IR is verified after every optimizer pass.
+pub fn ir_verify_each_on() -> bool {
+    var v: str = p_getenv("FID_VERIFY");
+    return (v as i64) != 0 && v == "each";
 }
 
 fn iv_err(errs: &mut Vec<str>, f: &IrFunction, stage: str, msg: str) {
@@ -40,7 +66,7 @@ fn iv_err(errs: &mut Vec<str>, f: &IrFunction, stage: str, msg: str) {
     }
 }
 
-fn iv_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
+fn iv_function(module: &IrModule, f: &IrFunction, stage: str, errs: &mut Vec<str>) {
     var n: i64 = f.next_value;
     var i: i64 = 0;
     while i < f.insts.len() {
@@ -106,6 +132,9 @@ fn iv_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
     while b < f.blocks.len() {
         var blk: BasicBlock = f.blocks.get(b);
         var reachable: bool = cfg.rpo_num.get(b) >= 0;
+        if reachable {
+            iv_block_end(f, &blk, stage, errs);
+        }
         var k2: i64 = 0;
         while k2 < blk.instructions.len() {
             var uid: i64 = blk.instructions.get(k2);
@@ -138,6 +167,12 @@ fn iv_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
                             }
                             iv_target(f, &cfg, sd, stage, errs);
                         }
+                        Inst::Store(sp, sv, sty) => {
+                            iv_store(f, uid, sp, sv, sty, stage, errs);
+                        }
+                        Inst::Call(cname, cargs, _, _) => {
+                            iv_call(module, f, uid, cname, cargs.len(), stage, errs);
+                        }
                         _ => {
                         }
                     }
@@ -167,6 +202,150 @@ fn iv_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
             k2 = k2 + 1;
         }
         b = b + 1;
+    }
+}
+
+/// FC23: a reachable block ends with its only terminator (Jump, Branch,
+/// Switch, Return, Unreachable, Panic). Ids that are no instruction are
+/// reported elsewhere and left out here, so each fault gives one message.
+fn iv_block_end(f: &IrFunction, blk: &BasicBlock, stage: str, errs: &mut Vec<str>) {
+    var term_at: i64 = 0 - 1;
+    var last_real: i64 = 0 - 1;
+    var after: i64 = 0 - 1;
+    var k: i64 = 0;
+    while k < blk.instructions.len() {
+        var id: i64 = blk.instructions.get(k);
+        match IrFunction_get_inst(f, id) {
+            OptInst::Some(inst) => {
+                last_real = k;
+                if term_at >= 0 && after < 0 {
+                    after = id;
+                }
+                if term_at < 0 && inst_is_terminator(inst) {
+                    term_at = k;
+                }
+            }
+            OptInst::None => {
+            }
+        }
+        k = k + 1;
+    }
+    if last_real < 0 {
+        iv_err(errs, f, stage, "block " + int_to_str(blk.id) + " is empty");
+    } else if after >= 0 {
+        iv_err(errs, f, stage, "block " + int_to_str(blk.id) + " has %" + int_to_str(after) + " after its terminator");
+    } else if term_at < 0 {
+        iv_err(errs, f, stage, "block " + int_to_str(blk.id) + " does not end with a terminator");
+    }
+}
+
+/// The type of value `id`: its meta, else its parameter entry.
+fn iv_value_ty(f: &IrFunction, id: i64) -> OptIrType {
+    match IrFunction_get_meta(f, id) {
+        OptValueMeta::Some(m) => {
+            return OptIrType::Some(m.ty);
+        }
+        OptValueMeta::None => {
+        }
+    }
+    var i: i64 = 0;
+    while i < f.params.len() {
+        if f.params.get(i).id == id {
+            return OptIrType::Some(f.params.get(i).ty);
+        }
+        i = i + 1;
+    }
+    return OptIrType::None;
+}
+
+/// 1 for a float type, 2 for a word (an integer, bool or pointer), 0 for
+/// what the Store rule does not judge (structs, arrays, void).
+fn iv_word_kind(t: IrType) -> i64 {
+    match t {
+        IrType::F32 => {
+            return 1;
+        }
+        IrType::F64 => {
+            return 1;
+        }
+        IrType::Struct(_) => {
+            return 0;
+        }
+        IrType::Array(_, _) => {
+            return 0;
+        }
+        IrType::Void => {
+            return 0;
+        }
+        IrType::Never => {
+            return 0;
+        }
+        _ => {
+            return 2;
+        }
+    }
+}
+
+/// FC23: a Store's value and the type it is stored as (its explicit type,
+/// else the pointer's pointee) are both floats or both words. Integers,
+/// bools and pointers mix freely in lowered IR (a str or a Vec handle is
+/// kept in an i64 slot), so only float against word is a mismatch.
+fn iv_store(f: &IrFunction, uid: i64, ptr: i64, val: i64, sty: OptIrType, stage: str, errs: &mut Vec<str>) {
+    var target: OptIrType = OptIrType::None;
+    match sty {
+        OptIrType::Some(t) => {
+            target = OptIrType::Some(t);
+        }
+        OptIrType::None => {
+            match iv_value_ty(f, ptr) {
+                OptIrType::Some(pt) => {
+                    match pt {
+                        IrType::Ptr(inner) => {
+                            target = OptIrType::Some(inner);
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptIrType::None => {
+                }
+            }
+        }
+    }
+    match target {
+        OptIrType::Some(tt) => {
+            match iv_value_ty(f, val) {
+                OptIrType::Some(vt) => {
+                    var kt: i64 = iv_word_kind(tt);
+                    var kv: i64 = iv_word_kind(vt);
+                    if kt != 0 && kv != 0 && kt != kv {
+                        iv_err(errs, f, stage, "%" + int_to_str(uid) + " stores %" + int_to_str(val) + " (" + ir_type_to_str(vt) + ") as " + ir_type_to_str(tt));
+                    }
+                }
+                OptIrType::None => {
+                }
+            }
+        }
+        OptIrType::None => {
+        }
+    }
+}
+
+/// FC23: a direct call to a function of the module passes as many
+/// arguments as it has parameters. Runtime builtins (`p_*`, `__*`) are not
+/// judged: a backend may call core's function of that name with the env
+/// word added (AGENTS.md: p_mem_copy), and externs are not in the module.
+fn iv_call(module: &IrModule, f: &IrFunction, uid: i64, name: str, nargs: i64, stage: str, errs: &mut Vec<str>) {
+    if str_starts_with(name, "p_") || str_starts_with(name, "__") {
+        return;
+    }
+    var pos: i64 = IrModule_fn_pos(module, name);
+    if pos < 0 {
+        return;
+    }
+    var np: i64 = module.functions.get(pos).func.params.len();
+    if np != nargs {
+        iv_err(errs, f, stage, "%" + int_to_str(uid) + " calls " + name + " with " + int_to_str(nargs) + " argument(s); it takes " + int_to_str(np));
     }
 }
 

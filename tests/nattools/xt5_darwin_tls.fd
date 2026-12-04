@@ -1,0 +1,95 @@
+// XT5 (docs/roadmap/target-roadmap.md): the runtime's thread pointer on
+// native macOS (stdlib/linux_runtime/darwin.fd: a pthread key holds each
+// thread's block, nat_tls_get_mac / nat_tls_set_mac; pe_mac_clone gives a
+// new thread its block). Everything thread-local in the shared runtime
+// goes through that block: `@thread_local var` (word 64 of the key table,
+// conc.fd pert_tl_get), sync_tls_* keys (the key table, block word 32),
+// the open `spawn scope` of code outside tasks (word 0 of that table,
+// pe_scope_cur), and the thread's heap (block word 88, base.fd pe_heap).
+//
+// Four threads each count in a thread-local, set a TLS key, build a
+// string on their own heap and open a `spawn scope` whose inner thread
+// must start fresh (key 0, thread-locals at their initializers). Each
+// returns id * 1000 + its check bits (31: all five hold); main's own
+// values must be untouched. Run by tests/nattools/xt5_darwin_tls_check.sh
+// (macOS only); on any target it prints the same.
+//
+// Expected output:
+// 1031
+// 2031
+// 3031
+// 4031
+// main 3 7 5
+use sync;
+
+@thread_local var tl_count: i64 = 0;
+@thread_local var tl_tag: i64 = 5;
+
+/// The inner thread of a scope: n * n * 10, plus 1 when it starts with
+/// nothing of its parent's (key unset, thread-locals at their initializers).
+fn xt5_inner(n: i64, key: i64) -> i64 {
+    var fresh: i64 = 0;
+    if sync_tls_get(key) == 0 && tl_count == 0 && tl_tag == 5 {
+        fresh = 1;
+    }
+    tl_count = 99;
+    return n * n * 10 + fresh;
+}
+
+fn xt5_work(id: i64, key: i64) -> i64 {
+    sync_tls_set(key, id * 100);
+    tl_tag = tl_tag + id;
+    var s: str = "";
+    var want: str = "";
+    var i: i64 = 0;
+    while i < 20000 {
+        tl_count = tl_count + 1;
+        if i % 2000 == 0 {
+            s = s + int_to_str(id);
+        }
+        i = i + 1;
+    }
+    var j: i64 = 0;
+    while j < 10 {
+        want = want + int_to_str(id);
+        j = j + 1;
+    }
+    var r: i64 = 0;
+    spawn scope {
+        val t = spawn xt5_inner(id, key);
+        r = await t;
+    }
+    var bits: i64 = 0;
+    if tl_count == 20000 {
+        bits = bits + 1;
+    }
+    if sync_tls_get(key) == id * 100 {
+        bits = bits + 2;
+    }
+    if tl_tag == 5 + id {
+        bits = bits + 4;
+    }
+    if r == id * id * 10 + 1 {
+        bits = bits + 8;
+    }
+    if s == want {
+        bits = bits + 16;
+    }
+    return id * 1000 + bits;
+}
+
+fn main() -> i64 {
+    val key = sync_tls_create();
+    sync_tls_set(key, 7);
+    tl_count = 3;
+    val t1 = spawn xt5_work(1, key);
+    val t2 = spawn xt5_work(2, key);
+    val t3 = spawn xt5_work(3, key);
+    val t4 = spawn xt5_work(4, key);
+    println(await t1);
+    println(await t2);
+    println(await t3);
+    println(await t4);
+    println("main " + int_to_str(tl_count) + " " + int_to_str(sync_tls_get(key)) + " " + int_to_str(tl_tag));
+    return 0;
+}

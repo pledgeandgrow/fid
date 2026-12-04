@@ -1,0 +1,131 @@
+// FC100 (docs/roadmap/compiler-roadmap.md): branch relaxation in pe_ir.
+// Jumps of every reach: short loops (a backward jcc of a few bytes), a
+// loop whose body is longer than a rel8 reaches, a match of many arms
+// (forward jumps to the join, some near the 127-byte edge), a closure
+// called in a loop, early returns, and at the end a panic at a known line
+// (an index past the end), so the panic's place must come out the same
+// with FID_PE_OFF=relax and without. tests/nattools/fc100_relax_check.sh
+// builds it both ways and compares stdout, stderr and the exit code.
+
+fn small_loop(n: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < n {
+        s = s + i;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn long_loop(n: i64) -> i64 {
+    var a: i64 = 1;
+    var b: i64 = 2;
+    var c: i64 = 3;
+    var d: i64 = 4;
+    var i: i64 = 0;
+    while i < n {
+        a = a * 3 + b - (c % 7) + (d / 3);
+        b = b * 5 + c - (d % 11) + (a / 7);
+        c = c * 7 + d - (a % 13) + (b / 11);
+        d = d * 11 + a - (b % 17) + (c / 13);
+        a = a % 1000003;
+        b = b % 1000033;
+        c = c % 1000037;
+        d = d % 1000039;
+        if a > b {
+            a = a - b;
+        } else {
+            b = b - a;
+        }
+        if c > d {
+            c = c - d;
+        } else {
+            d = d - c;
+        }
+        i = i + 1;
+    }
+    return a + b + c + d;
+}
+
+fn arms(x: i64) -> i64 {
+    match x {
+        0 => {
+            return 11;
+        }
+        1 => {
+            return 23;
+        }
+        2 => {
+            return small_loop(5);
+        }
+        3 => {
+            return long_loop(3);
+        }
+        4 => {
+            return x * x * x;
+        }
+        5 => {
+            return 0 - x;
+        }
+        6 => {
+            return x % 4;
+        }
+        7 => {
+            return x / 2;
+        }
+        8 => {
+            return small_loop(x) + long_loop(x);
+        }
+        9 => {
+            return 99;
+        }
+        _ => {
+            return x + 1000;
+        }
+    }
+    return 0;
+}
+
+fn classify(x: i64) -> str {
+    if x < 0 {
+        return "negative";
+    }
+    if x == 0 {
+        return "zero";
+    }
+    if x < 10 {
+        return "small";
+    }
+    if x < 1000 {
+        return "medium";
+    }
+    return "large";
+}
+
+fn main() -> i64 {
+    println(small_loop(100));
+    println(long_loop(50));
+    var k: i64 = 0;
+    var total: i64 = 0;
+    while k < 12 {
+        total = total + arms(k);
+        println(classify(arms(k)));
+        k = k + 1;
+    }
+    println(total);
+    val bump = fn(x: i64) -> i64 => x * 2 + 1;
+    var j: i64 = 0;
+    var acc: i64 = 0;
+    while j < 20 {
+        acc = acc + bump(j);
+        j = j + 1;
+    }
+    println(acc);
+    var v: Vec<i64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    println(v.get(2));
+    println(v.get(total % 7 + 3));
+    return 0;
+}

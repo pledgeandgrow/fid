@@ -1,0 +1,227 @@
+// AI36: Parquet files and an Arrow IPC stream read column by column and
+// compared with tests/ml/oracle/parquet.json (tests/ml/oracle/gen_parquet.py:
+// pyarrow / pandas when installed, else its built-in writer). One case per
+// column: the row count, the null mask and every value (floats bit for bit).
+// Then two tensors (pq_tensor, pq_tensor_cols) against the same values, and
+// truncated / empty inputs refused without a panic.
+use ml_oracle;
+use parquet;
+use arrow;
+use tensor;
+use fs;
+use json;
+use string;
+
+// One column's values as either reader gives them.
+struct Col {
+    ok: bool,
+    err: str,
+    n: i64,
+    nulls: Vec<bool>,
+    ints: Vec<i64>,
+    floats: Vec<f64>,
+    strs: Vec<str>,
+}
+
+fn col_of_pq(v: PqValues) -> Col {
+    return Col {
+        ok: v.ok, err: v.err, n: v.n, nulls: v.nulls, ints: v.ints, floats: v.floats, strs: v.strs
+    };
+}
+
+fn col_of_ar(v: ArValues) -> Col {
+    return Col {
+        ok: v.ok, err: v.err, n: v.n, nulls: v.nulls, ints: v.ints, floats: v.floats, strs: v.strs
+    };
+}
+
+// The first difference between c and the case's wanted values ("" if none).
+fn diff(d: &JsonDoc, cn: i64, c: &Col) -> str {
+    if !c.ok {
+        return "error: " + c.err;
+    }
+    val kind: str = jd_str(d, jd_get(d, cn, "kind"));
+    val want: i64 = jd_get(d, cn, "values");
+    val rows: i64 = jd_len(d, want);
+    if c.n != rows || c.nulls.len() != rows {
+        return int_to_str(c.n) + " rows, want " + int_to_str(rows);
+    }
+    var i: i64 = 0;
+    while i < rows {
+        val w: i64 = jd_at(d, want, i);
+        val at: str = "row " + int_to_str(i) + ": ";
+        if jd_is_null(d, w) {
+            if !c.nulls.get(i) {
+                return at + "a value, want null";
+            }
+        } else if c.nulls.get(i) {
+            return at + "null, want a value";
+        } else if str_equal(kind, "int") {
+            if c.ints.get(i) != jd_int(d, w, 0) {
+                return at + int_to_str(c.ints.get(i)) + ", want " + int_to_str(jd_int(d, w, 0));
+            }
+        } else if str_equal(kind, "bool") {
+            if (c.ints.get(i) != 0) != jd_bool(d, w, false) {
+                return at + int_to_str(c.ints.get(i)) + ", want " + jd_raw(d, w);
+            }
+        } else if str_equal(kind, "float") {
+            val bits: i64 = mlo_hex_to_bits(jd_str(d, w));
+            if p_f64_to_bits(c.floats.get(i)) != bits {
+                return at + mlo_show(c.floats.get(i)) + ", want " + mlo_show(p_f64_from_bits(bits));
+            }
+        } else {
+            if !str_equal(c.strs.get(i), jd_str(d, w)) {
+                return at + json_string(c.strs.get(i)) + ", want " + json_string(jd_str(d, w));
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn same_f64(a: f64, b: f64) -> bool {
+    if a != a {
+        return b != b;
+    }
+    return p_f64_to_bits(a) == p_f64_to_bits(b);
+}
+
+// pq_tensor and pq_tensor_cols against pq_read_f64.
+fn check_tensors(r: &mut MlReport) {
+    val f: PqFile = pq_load("tests/ml/parquet/nulls_snappy.parquet");
+    val c: i64 = pq_column_index(&f, "f64");
+    val x: Vec<f64> = pq_read_f64(&f, c);
+    val t: Tensor = pq_tensor(&f, c);
+    var bad: str = "";
+    if x.len() != 30 || size(t) != x.len() {
+        bad = int_to_str(size(t)) + " elements, want 30";
+    }
+    var i: i64 = 0;
+    while str_len(bad) == 0 && i < x.len() {
+        var at: Vec<i64> = Vec::new();
+        at.push(i);
+        if !same_f64(get(t, at), x.get(i)) {
+            bad = "element " + int_to_str(i) + " " + mlo_show(get(t, at)) + ", want " + mlo_show(x.get(i));
+        }
+        i = i + 1;
+    }
+    if str_len(bad) == 0 {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "tensor/nulls_snappy.f64", bad, "the column");
+    }
+    val g: PqFile = pq_load("tests/ml/parquet/dict_zstd.parquet");
+    var cols: Vec<i64> = Vec::new();
+    cols.push(pq_column_index(&g, "code"));
+    cols.push(pq_column_index(&g, "price"));
+    val t2: Tensor = pq_tensor_cols(&g, cols);
+    val sh: Vec<i64> = shape(t2);
+    var want: Vec<i64> = Vec::new();
+    want.push(50);
+    want.push(2);
+    mlo_check_ints(r, "tensor/dict_zstd.shape", sh, want);
+    val code: Vec<f64> = pq_read_f64(&g, cols.get(0));
+    val price: Vec<f64> = pq_read_f64(&g, cols.get(1));
+    bad = "";
+    i = 0;
+    while str_len(bad) == 0 && i < 50 && sh.len() == 2 && sh.get(0) == 50 {
+        var a: Vec<i64> = Vec::new();
+        a.push(i);
+        a.push(0);
+        var b: Vec<i64> = Vec::new();
+        b.push(i);
+        b.push(1);
+        if !same_f64(get(t2, a), code.get(i)) || !same_f64(get(t2, b), price.get(i)) {
+            bad = "row " + int_to_str(i);
+        }
+        i = i + 1;
+    }
+    if str_len(bad) == 0 {
+        mlo_ok(r);
+    } else {
+        mlo_bad(r, "tensor/dict_zstd.values", bad, "the columns");
+    }
+}
+
+// Truncated and empty inputs: refused, never a panic.
+fn check_refused(r: &mut MlReport) {
+    val raw: Vec<i64> = fs_read_bytes("tests/ml/parquet/plain_none.parquet");
+    var cut: Vec<i64> = Vec::new();
+    var i: i64 = 0;
+    while i < raw.len() - 10 {
+        cut.push(raw.get(i));
+        i = i + 1;
+    }
+    mlo_check_int(r, "refused/parquet_empty", b2i(pq_open(Vec::new()).ok), 0);
+    mlo_check_int(r, "refused/parquet_truncated", b2i(pq_open(cut).ok), 0);
+    // The footer intact, a page body cut: pq_open succeeds, pq_read fails.
+    var hole: Vec<i64> = Vec::new();
+    i = 0;
+    while i < raw.len() {
+        if i >= 4 && i < 40 {
+            hole.push(255);
+        } else {
+            hole.push(raw.get(i));
+        }
+        i = i + 1;
+    }
+    val fh: PqFile = pq_open(hole);
+    mlo_check_int(r, "refused/parquet_bad_page", b2i(fh.ok && pq_read(&fh, 0).ok), 0);
+    val sraw: Vec<i64> = fs_read_bytes("tests/ml/parquet/stream.arrows");
+    var scut: Vec<i64> = Vec::new();
+    i = 0;
+    while i < 200 && i < sraw.len() {
+        scut.push(sraw.get(i));
+        i = i + 1;
+    }
+    val s: ArStream = ar_open(scut);
+    mlo_check_int(r, "refused/arrow_truncated", b2i(s.ok && ar_read(&s, 0).ok), 0);
+}
+
+fn b2i(x: bool) -> i64 {
+    if x {
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    var r: MlReport = mlo_report("parquet");
+    val d: JsonDoc = mlo_open(&mut r, "parquet");
+    val cases: Vec<i64> = mlo_cases(&d);
+    var pfile: str = "";
+    var pf: PqFile = pq_open(Vec::new());
+    var afile: str = "";
+    var af: ArStream = ar_open(Vec::new());
+    var k: i64 = 0;
+    while k < cases.len() {
+        val cn: i64 = cases.get(k);
+        val id: str = mlo_id(&d, cn);
+        val file: str = jd_str(&d, jd_get(&d, cn, "file"));
+        val name: str = jd_str(&d, jd_get(&d, cn, "column"));
+        var c: Col = col_of_pq(pq_read(&pf, -1));
+        if str_equal(jd_str(&d, jd_get(&d, cn, "format")), "arrow") {
+            if !str_equal(afile, file) {
+                af = ar_open(fs_read_bytes(file));
+                afile = file;
+            }
+            c = col_of_ar(ar_read(&af, ar_column_index(&af, name)));
+        } else {
+            if !str_equal(pfile, file) {
+                pf = pq_load(file);
+                pfile = file;
+            }
+            c = col_of_pq(pq_read(&pf, pq_column_index(&pf, name)));
+        }
+        val why: str = diff(&d, cn, &c);
+        if str_len(why) == 0 {
+            mlo_ok(&mut r);
+        } else {
+            mlo_bad(&mut r, id, why, "the oracle");
+        }
+        k = k + 1;
+    }
+    check_tensors(&mut r);
+    check_refused(&mut r);
+    return mlo_finish(&r);
+}

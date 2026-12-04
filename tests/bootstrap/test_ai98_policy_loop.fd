@@ -1,0 +1,476 @@
+// test_ai98_policy_loop.fd — aiml-roadmap AI98: the robot policy loop of
+// examples/robot_policy/main.fd, short and deterministic: the 4-16-2 MLP
+// read from examples/robot_policy/policy.onnx (onnx.fd) and run by an
+// @realtime forward pass on buffers made before the loop, checked against
+// onnx_run.fd; 150 iterations of 50 Hz with Kalman filters (kalman.fd) on
+// simulated sensor data, the A* route (planner.fd) and every command sent
+// as a ROS 2 Twist in CDR (ros2_msg.fd) through an RTPS writer and reader
+// in memory (dds.fd). Iteration times are not printed (they vary); the
+// deadline detector is checked on fixed durations instead.
+// Expected output:
+// policy: 4-16-2 MLP, rp_infer equals onnx_run: true
+// route: 25 waypoints, A* cost 24.000
+// after 150 iterations: x 1.909 y 0.507, waypoint 2, reached 1
+// commands: 150 published, 150 delivered, 0 unreadable, 52 CDR bytes each, writer history 0
+// collisions 0, filter failures 0, estimate rms error below 0.05 m: true
+// timed iterations 150, max recorded: true
+// synthetic: misses 3 of 6 over 500.0 us, max 980.0 us at iteration 3
+// miss 1 at iteration 1: 610.0 us
+// miss 2 at iteration 3: 980.0 us
+// miss 3 at iteration 5: 501.0 us
+
+use math;
+use lqr;
+use kalman;
+use planner;
+use ros2_msg;
+use dds;
+use particle_filter;
+use onnx;
+use onnx_run;
+
+const RP_DT: f64 = 0.02;
+const RP_AMAX: f64 = 1.5;
+const RP_VMAX: f64 = 1.0;
+const RP_REACH: f64 = 0.35;
+const RP_MISS_LOG: i64 = 8;
+const RP_HIST_US: i64 = 10000;
+
+struct RpPolicy {
+    ok: bool,
+    n_in: i64,
+    n_hid: i64,
+    n_out: i64,
+    w1: Vec<f64>,
+    b1: Vec<f64>,
+    w2: Vec<f64>,
+    b2: Vec<f64>,
+    in_name: str,
+    out_name: str,
+}
+
+fn rp_policy_fail() -> RpPolicy {
+    return RpPolicy {
+        ok: false, n_in: 0, n_hid: 0, n_out: 0, w1: Vec::new(), b1: Vec::new(), w2: Vec::new(), b2: Vec::new(), in_name: "", out_name: ""
+    };
+}
+
+fn rp_init_values(m: &OnnxModel, name: str) -> Vec<f64> {
+    val ti: i64 = onnx_find_initializer(m, name);
+    if ti < 0 {
+        return Vec::new();
+    }
+    return onnx_tensor_f64(m, ti);
+}
+
+// the weights of the graph Gemm, Relu, Gemm (gen_policy.py's form)
+fn rp_policy_from(m: &OnnxModel) -> RpPolicy {
+    if !m.ok {
+        return rp_policy_fail();
+    }
+    val g: OnnxGraph = m.graphs.get(0);
+    if g.nodes.len() != 3 {
+        return rp_policy_fail();
+    }
+    val n0: OnnxNode = m.nodes.get(g.nodes.get(0));
+    val n1: OnnxNode = m.nodes.get(g.nodes.get(1));
+    val n2: OnnxNode = m.nodes.get(g.nodes.get(2));
+    if n0.op_type != "Gemm" || n1.op_type != "Relu" || n2.op_type != "Gemm" {
+        return rp_policy_fail();
+    }
+    val ti1: i64 = onnx_find_initializer(m, n0.inputs.get(1));
+    val ti2: i64 = onnx_find_initializer(m, n2.inputs.get(1));
+    if ti1 < 0 || ti2 < 0 {
+        return rp_policy_fail();
+    }
+    val d1: Vec<i64> = m.tensors.get(ti1).dims;
+    val d2: Vec<i64> = m.tensors.get(ti2).dims;
+    return RpPolicy {
+        ok: true, n_in: d1.get(1), n_hid: d1.get(0), n_out: d2.get(0), w1: onnx_tensor_f64(m, ti1), b1: rp_init_values(m, n0.inputs.get(2)), w2: onnx_tensor_f64(m, ti2), b2: rp_init_values(m, n2.inputs.get(2)), in_name: g.inputs.get(0).name, out_name: n2.outputs.get(0)
+    };
+}
+
+@realtime
+fn rp_infer(p: &RpPolicy, x: &Vec<f64>, h: &mut Vec<f64>, y: &mut Vec<f64>) {
+    for j in 0..p.n_hid {
+        var acc: f64 = p.b1.get(j);
+        val row: i64 = j * p.n_in;
+        for k in 0..p.n_in {
+            acc = acc + p.w1.get(row + k) * x.get(k);
+        }
+        if acc < 0.0 {
+            acc = 0.0;
+        }
+        h.set(j, acc);
+    }
+    for j in 0..p.n_out {
+        var acc: f64 = p.b2.get(j);
+        val row: i64 = j * p.n_hid;
+        for k in 0..p.n_hid {
+            acc = acc + p.w2.get(row + k) * h.get(k);
+        }
+        y.set(j, acc);
+    }
+}
+
+@realtime
+fn rp_saturate(v: f64, lim: f64) -> f64 {
+    if v > lim {
+        return lim;
+    }
+    if v < 0.0 - lim {
+        return 0.0 - lim;
+    }
+    return v;
+}
+
+// the largest |rp_infer - onnx_run| over two observations (-1 on failure)
+fn rp_check_onnx(m: &OnnxModel, p: &RpPolicy) -> f64 {
+    var probes: Vec<f64> = Vec::new();
+    probes.push(1.0);
+    probes.push(-0.5);
+    probes.push(0.2);
+    probes.push(0.1);
+    probes.push(-1.7);
+    probes.push(0.05);
+    probes.push(0.9);
+    probes.push(-1.1);
+    var x: Vec<f64> = Vec::filled(p.n_in, 0.0);
+    var h: Vec<f64> = Vec::filled(p.n_hid, 0.0);
+    var y: Vec<f64> = Vec::filled(p.n_out, 0.0);
+    var worst: f64 = 0.0;
+    var c: i64 = 0;
+    while c * p.n_in < probes.len() {
+        var data: Vec<f64> = Vec::new();
+        var k: i64 = 0;
+        while k < p.n_in {
+            data.push(probes.get(c * p.n_in + k));
+            x.set(k, probes.get(c * p.n_in + k));
+            k = k + 1;
+        }
+        var shape: Vec<i64> = Vec::new();
+        shape.push(1);
+        shape.push(p.n_in);
+        var names: Vec<str> = Vec::new();
+        names.push(p.in_name);
+        var vals: Vec<RTen> = Vec::new();
+        vals.push(RTen { shape: shape, data: data });
+        val res: RunResult = onnx_run(m, &names, &vals);
+        if !res.ok {
+            return -1.0;
+        }
+        rp_infer(p, &x, &mut h, &mut y);
+        var found: bool = false;
+        var e: i64 = 0;
+        while e < res.env_names.len() {
+            if res.env_names.get(e) == p.out_name {
+                found = true;
+                val got: RTen = res.env_vals.get(e);
+                var j: i64 = 0;
+                while j < p.n_out {
+                    val d: f64 = math_fabs(got.data.get(j) - y.get(j));
+                    if d > worst {
+                        worst = d;
+                    }
+                    j = j + 1;
+                }
+            }
+            e = e + 1;
+        }
+        if !found {
+            return -1.0;
+        }
+        c = c + 1;
+    }
+    return worst;
+}
+
+fn rp_map_rows() -> Vec<str> {
+    var r: Vec<str> = Vec::new();
+    r.push("................");
+    r.push("..####..........");
+    r.push("..#......####...");
+    r.push("..#..##.....#...");
+    r.push(".....##..#..#...");
+    r.push("..........#.....");
+    r.push("####..#...#.###.");
+    r.push("......#.........");
+    r.push("..#####..####...");
+    r.push("................");
+    return r;
+}
+
+fn rp_axis_filter(x0: f64) -> Kf {
+    val model: Vec<DMat> = kf_cv_model(RP_DT, 0.5);
+    var x: DMat = dm_zeros(2, 1);
+    dm_set(&mut x, 0, 0, x0);
+    val p0: DMat = dm_scale(&dm_identity(2), 0.1);
+    var kf: Kf = kf_new(model.get(0), dm_parse("1 0"), model.get(1), dm_parse("0.0025"), x, p0);
+    var b: DMat = dm_zeros(2, 1);
+    dm_set(&mut b, 0, 0, 0.5 * RP_DT * RP_DT);
+    dm_set(&mut b, 1, 0, RP_DT);
+    kf_set_control(&mut kf, b);
+    return kf;
+}
+
+fn rp_axis_step(kf: &mut Kf, a: f64, z: f64) -> bool {
+    var u: DMat = dm_zeros(1, 1);
+    dm_set(&mut u, 0, 0, a);
+    kf_predict_u(kf, &u);
+    var zm: DMat = dm_zeros(1, 1);
+    dm_set(&mut zm, 0, 0, z);
+    match kf_update(kf, &zm) {
+        Result::Ok(v) => {
+            return true;
+        }
+        Result::Err(e) => {
+            return false;
+        }
+    }
+}
+
+fn rp_trim_history(w: &mut RtpsWriter) {
+    var acked: i64 = w.next_sn - 1;
+    var i: i64 = 0;
+    while i < w.readers.len() {
+        if w.readers.get(i).acked < acked {
+            acked = w.readers.get(i).acked;
+        }
+        i = i + 1;
+    }
+    while w.history.len() > 0 && w.history.get(0).sn <= acked {
+        w.history.remove(0);
+    }
+}
+
+fn rp_publish(w: &mut RtpsWriter, r: &mut RtpsReader, payload: Vec<i64>) -> Vec<i64> {
+    rtps_writer_write(w, payload);
+    rtps_writer_flush(w);
+    val out: Vec<Vec<i64>> = rtps_writer_take_outbox(w);
+    var i: i64 = 0;
+    while i < out.len() {
+        val d: Vec<i64> = out.get(i);
+        rtps_reader_receive(r, &d);
+        i = i + 1;
+    }
+    val back: Vec<Vec<i64>> = rtps_reader_take_outbox(r);
+    i = 0;
+    while i < back.len() {
+        val d2: Vec<i64> = back.get(i);
+        rtps_writer_receive(w, &d2);
+        i = i + 1;
+    }
+    rp_trim_history(w);
+    var got: Vec<i64> = Vec::new();
+    if r.delivered.len() > 0 {
+        got = r.delivered.get(r.delivered.len() - 1);
+    }
+    r.delivered = Vec::new();
+    r.delivered_sn = Vec::new();
+    return got;
+}
+
+struct RpStats {
+    budget_ns: i64,
+    n: i64,
+    sum_ns: i64,
+    max_ns: i64,
+    max_at: i64,
+    misses: i64,
+    miss_at: Vec<i64>,
+    miss_ns: Vec<i64>,
+    hist: Vec<i64>,
+}
+
+fn rp_stats_new(budget_ns: i64) -> RpStats {
+    return RpStats {
+        budget_ns: budget_ns, n: 0, sum_ns: 0, max_ns: 0, max_at: -1, misses: 0, miss_at: Vec::filled(RP_MISS_LOG, 0), miss_ns: Vec::filled(RP_MISS_LOG, 0), hist: Vec::filled(RP_HIST_US + 1, 0)
+    };
+}
+
+@realtime
+fn rp_stats_record(s: &mut RpStats, i: i64, dt_ns: i64) -> bool {
+    s.n = s.n + 1;
+    s.sum_ns = s.sum_ns + dt_ns;
+    if dt_ns > s.max_ns || s.max_at < 0 {
+        s.max_ns = dt_ns;
+        s.max_at = i;
+    }
+    var b: i64 = dt_ns / 1000;
+    if b > RP_HIST_US {
+        b = RP_HIST_US;
+    }
+    if b < 0 {
+        b = 0;
+    }
+    s.hist.set(b, s.hist.get(b) + 1);
+    if dt_ns > s.budget_ns {
+        if s.misses < RP_MISS_LOG {
+            s.miss_at.set(s.misses, i);
+            s.miss_ns.set(s.misses, dt_ns);
+        }
+        s.misses = s.misses + 1;
+        return true;
+    }
+    return false;
+}
+
+fn rp_fixed(x: f64, d: i64) -> str {
+    return fstr_fmt_f64(x, "." + int_to_str(d));
+}
+
+fn rp_us(ns: i64) -> str {
+    return rp_fixed((ns as f64) / 1000.0, 1);
+}
+
+fn yes(b: bool) -> str {
+    if b {
+        return "true";
+    }
+    return "false";
+}
+
+fn main() -> i64 {
+    val model: OnnxModel = onnx_load("examples/robot_policy/policy.onnx");
+    val pol: RpPolicy = rp_policy_from(&model);
+    if !pol.ok {
+        println("policy: not loaded");
+        return 1;
+    }
+    val agree: f64 = rp_check_onnx(&model, &pol);
+    println("policy: " + int_to_str(pol.n_in) + "-" + int_to_str(pol.n_hid) + "-" + int_to_str(pol.n_out) + " MLP, rp_infer equals onnx_run: " + yes(agree >= 0.0 && agree < 0.000001));
+    val grid: PlanGrid = plan_grid_from_rows(&rp_map_rows());
+    val path: GridPath = plan_astar(&grid, 0, 0, 15, 9, false);
+    val cells: Vec<i64> = path.cells;
+    var wxs: Vec<f64> = Vec::new();
+    var wys: Vec<f64> = Vec::new();
+    var c: i64 = 0;
+    while c < cells.len() {
+        wxs.push(((cells.get(c) % grid.width) as f64) + 0.5);
+        wys.push(((cells.get(c) / grid.width) as f64) + 0.5);
+        c = c + 1;
+    }
+    println("route: " + int_to_str(wxs.len()) + " waypoints, A* cost " + rp_fixed(path.cost, 3));
+    val pa: Vec<i64> = rtps_prefix(0x0a0b0c0d, 0x00000098, 1);
+    val pb: Vec<i64> = rtps_prefix(0x0a0b0c0d, 0x00000098, 2);
+    val wid: i64 = rtps_entity(1, RTPS_KIND_WRITER_NO_KEY);
+    val rid: i64 = rtps_entity(1, RTPS_KIND_READER_NO_KEY);
+    var w: RtpsWriter = rtps_writer_new(pa, wid);
+    var r: RtpsReader = rtps_reader_new(pb, rid);
+    rtps_writer_add_reader(&mut w, pb, rid);
+    rtps_reader_add_writer(&mut r, pa, wid);
+    var rng: PfRng = pfrng_new(98);
+    var rx: f64 = wxs.get(0);
+    var ry: f64 = wys.get(0);
+    var rvx: f64 = 0.0;
+    var rvy: f64 = 0.0;
+    var kfx: Kf = rp_axis_filter(rx);
+    var kfy: Kf = rp_axis_filter(ry);
+    var obs: Vec<f64> = Vec::filled(pol.n_in, 0.0);
+    var hid: Vec<f64> = Vec::filled(pol.n_hid, 0.0);
+    var act: Vec<f64> = Vec::filled(pol.n_out, 0.0);
+    val iters: i64 = 150;
+    var times: Vec<i64> = Vec::filled(iters, 0);
+    var st: RpStats = rp_stats_new(500000);
+    var ax: f64 = 0.0;
+    var ay: f64 = 0.0;
+    var wp: i64 = 1;
+    var dir: i64 = 1;
+    var reached: i64 = 0;
+    var delivered: i64 = 0;
+    var bad: i64 = 0;
+    var filter_fail: i64 = 0;
+    var collisions: i64 = 0;
+    var cmd_bytes: i64 = 0;
+    var err2: f64 = 0.0;
+    var i: i64 = 0;
+    while i < iters {
+        val t0: i64 = p_clock_now();
+        val zx: f64 = rx + 0.05 * pfrng_gauss(&mut rng);
+        val zy: f64 = ry + 0.05 * pfrng_gauss(&mut rng);
+        if !rp_axis_step(&mut kfx, ax, zx) || !rp_axis_step(&mut kfy, ay, zy) {
+            filter_fail = filter_fail + 1;
+        }
+        val ex: f64 = dm_get(&kfx.x, 0, 0);
+        val ey: f64 = dm_get(&kfy.x, 0, 0);
+        val evx: f64 = dm_get(&kfx.x, 1, 0);
+        val evy: f64 = dm_get(&kfy.x, 1, 0);
+        err2 = err2 + (ex - rx) * (ex - rx) + (ey - ry) * (ey - ry);
+        val dx: f64 = wxs.get(wp) - ex;
+        val dy: f64 = wys.get(wp) - ey;
+        if dx * dx + dy * dy < RP_REACH * RP_REACH {
+            reached = reached + 1;
+            if wp + dir < 0 || wp + dir >= wxs.len() {
+                dir = 0 - dir;
+            }
+            wp = wp + dir;
+        }
+        obs.set(0, wxs.get(wp) - ex);
+        obs.set(1, wys.get(wp) - ey);
+        obs.set(2, evx);
+        obs.set(3, evy);
+        rp_infer(&pol, &obs, &mut hid, &mut act);
+        ax = rp_saturate(act.get(0), RP_AMAX);
+        ay = rp_saturate(act.get(1), RP_AMAX);
+        val cvx: f64 = rp_saturate(evx + ax * RP_DT, RP_VMAX);
+        val cvy: f64 = rp_saturate(evy + ay * RP_DT, RP_VMAX);
+        val tw: RosTwist = ros_twist(ros_vec3(cvx, cvy, 0.0), ros_vec3(0.0, 0.0, 0.0));
+        val payload: Vec<i64> = ros_serialize_twist(&tw);
+        cmd_bytes = payload.len();
+        val got: Vec<i64> = rp_publish(&mut w, &mut r, payload);
+        if got.len() > 0 {
+            var cr: CdrReader = cdr_reader(got);
+            val cmd: RosTwist = ros_read_twist(&mut cr);
+            if cr.ok {
+                rvx = cmd.linear.x;
+                rvy = cmd.linear.y;
+                delivered = delivered + 1;
+            } else {
+                bad = bad + 1;
+            }
+        }
+        rx = rx + rvx * RP_DT + 0.002 * pfrng_gauss(&mut rng);
+        ry = ry + rvy * RP_DT + 0.002 * pfrng_gauss(&mut rng);
+        if !plan_grid_free(&grid, math_floor(rx) as i64, math_floor(ry) as i64) {
+            collisions = collisions + 1;
+        }
+        val t1: i64 = p_clock_now();
+        times.set(i, t1 - t0);
+        rp_stats_record(&mut st, i, t1 - t0);
+        i = i + 1;
+    }
+    println("after " + int_to_str(iters) + " iterations: x " + rp_fixed(rx, 3) + " y " + rp_fixed(ry, 3) + ", waypoint " + int_to_str(wp) + ", reached " + int_to_str(reached));
+    println("commands: " + int_to_str(w.next_sn - 1) + " published, " + int_to_str(delivered) + " delivered, " + int_to_str(bad) + " unreadable, " + int_to_str(cmd_bytes) + " CDR bytes each, writer history " + int_to_str(w.history.len()));
+    println("collisions " + int_to_str(collisions) + ", filter failures " + int_to_str(filter_fail) + ", estimate rms error below 0.05 m: " + yes(math_sqrt(err2 / (iters as f64)) < 0.05));
+    // every iteration was timed and the maximum is one of the times
+    var top: i64 = 0;
+    var k: i64 = 0;
+    while k < iters {
+        if times.get(k) > top {
+            top = times.get(k);
+        }
+        k = k + 1;
+    }
+    println("timed iterations " + int_to_str(st.n) + ", max recorded: " + yes(st.max_ns == top && times.get(st.max_at) == top));
+    // the deadline detector on fixed durations (500 us is within budget)
+    var syn: RpStats = rp_stats_new(500000);
+    var dur: Vec<i64> = Vec::new();
+    dur.push(120000);
+    dur.push(610000);
+    dur.push(90000);
+    dur.push(980000);
+    dur.push(500000);
+    dur.push(501000);
+    k = 0;
+    while k < dur.len() {
+        rp_stats_record(&mut syn, k, dur.get(k));
+        k = k + 1;
+    }
+    println("synthetic: misses " + int_to_str(syn.misses) + " of " + int_to_str(syn.n) + " over " + rp_us(syn.budget_ns) + " us, max " + rp_us(syn.max_ns) + " us at iteration " + int_to_str(syn.max_at));
+    k = 0;
+    while k < syn.misses {
+        println("miss " + int_to_str(k + 1) + " at iteration " + int_to_str(syn.miss_at.get(k)) + ": " + rp_us(syn.miss_ns.get(k)) + " us");
+        k = k + 1;
+    }
+    return 0;
+}

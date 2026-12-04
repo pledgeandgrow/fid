@@ -1,0 +1,221 @@
+// FC122: translation validation of float code (compiler/tv.fd). The
+// validator's evaluator computes f64 and f32 values (IEEE, as f64 bits),
+// conversions between integers and floats, and unsigned 64-bit
+// multiplication, division and remainder, so the functions below and
+// bench/game/fides/nbody.fd's (here on 1000 steps, as
+// tests/bootstrap/test_verify_bm_nbody.fd) are checked by runs on random
+// inputs instead of "not checkable". tests/tooling/tv-check.sh step 6
+// builds this program with FID_VALIDATE=1 (FID_TV_LOG=1: one verdict line
+// per pass result) and wants this output, nothing rejected and verdicts
+// "accepted" for the tvf_ functions; then again with faults put into the
+// float values of the tvf_ functions (the //@ env lines below), which
+// must all be caught: the output stays this one.
+// Native `emit` only: `run` and the C path run no IR optimizer.
+//@ env: FID_VALIDATE=1
+//@ env: FID_TV_INJECT=fold,simplify,branchfold,branchfacts,sccp,promote,dse,dce,gvn,iv,licm,ssa,sra,loops,unroll,loadhoist,forward,matchfacts,inline,inline2,ipcp,spec,gconst,icf
+//@ env: FID_TV_INJECT_IN=tvf_
+//@ env: FID_TV_INJECT_KIND=float
+//
+// Expected output:
+// 188
+// 48
+// 3000000026
+// 25
+// 11
+// 7
+// -169087605
+use math;
+
+/// Horner's rule on doubles: 2.0 gives 47.0.
+fn tvf_poly(x: f64) -> f64 {
+    var acc: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 4 {
+        acc = acc * x + 1.5;
+        i = i + 1;
+    }
+    return acc * 2.0 + x;
+}
+
+/// Single precision: (1.5, 3.0) gives 24.0.
+fn tvf_mix32(a: f32, b: f32) -> f32 {
+    var s: f32 = a;
+    var k: i64 = 0;
+    while k < 3 {
+        s = s * b - a;
+        k = k + 1;
+    }
+    return s + (k as f32);
+}
+
+/// Unsigned 64-bit product, quotient and remainder.
+fn tvf_u64(a: u64, b: u64) -> u64 {
+    val p: u64 = a * b;
+    val q: u64 = p / (b + (1 as u64));
+    return q % (1000 as u64) + p;
+}
+
+/// Integer to f64, f64 to f32 and back, float to integer.
+fn tvf_conv(n: i64) -> i64 {
+    val x: f64 = n as f64;
+    val y: f64 = x / 4.0 - 0.25;
+    val z: f32 = y as f32;
+    return ((z as f64) * 8.0) as i64 + n;
+}
+
+/// Comparisons and negation.
+fn tvf_cmp(a: f64, b: f64) -> i64 {
+    var c: i64 = 0;
+    if a < b {
+        c = c + 1;
+    }
+    if -a > b {
+        c = c + 10;
+    }
+    if a == b {
+        c = c + 100;
+    }
+    return c;
+}
+
+/// A loop on f64 with a float compare as its condition: 7 halvings take
+/// 100.0 below 1.0.
+fn tvf_halve(x: f64) -> i64 {
+    var v: f64 = x;
+    var n: i64 = 0;
+    while v >= 1.0 {
+        v = v * 0.5;
+        n = n + 1;
+    }
+    return n;
+}
+
+fn energy(x: Vec<f64>, y: Vec<f64>, z: Vec<f64>, vx: Vec<f64>, vy: Vec<f64>, vz: Vec<f64>, m: Vec<f64>) -> f64 {
+    var e: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 5 {
+        e = e + 0.5 * m.get(i) * (vx.get(i) * vx.get(i) + vy.get(i) * vy.get(i) + vz.get(i) * vz.get(i));
+        var j: i64 = i + 1;
+        while j < 5 {
+            val dx: f64 = x.get(i) - x.get(j);
+            val dy: f64 = y.get(i) - y.get(j);
+            val dz: f64 = z.get(i) - z.get(j);
+            val d: f64 = math_sqrt(dx * dx + dy * dy + dz * dz);
+            e = e - (m.get(i) * m.get(j)) / d;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return e;
+}
+
+fn nbody(steps: i64) -> i64 {
+    val pi: f64 = 3.141592653589793;
+    val sm: f64 = 4.0 * pi * pi;
+    val dpy: f64 = 365.24;
+    // the sun, Jupiter, Saturn, Uranus, Neptune
+    var x: Vec<f64> = Vec::new();
+    var y: Vec<f64> = Vec::new();
+    var z: Vec<f64> = Vec::new();
+    var vx: Vec<f64> = Vec::new();
+    var vy: Vec<f64> = Vec::new();
+    var vz: Vec<f64> = Vec::new();
+    var m: Vec<f64> = Vec::new();
+    x.push(0.0);
+    y.push(0.0);
+    z.push(0.0);
+    vx.push(0.0);
+    vy.push(0.0);
+    vz.push(0.0);
+    m.push(sm);
+    x.push(4.84143144246472090e+00);
+    y.push(-1.16032004402742839e+00);
+    z.push(-1.03622044471123109e-01);
+    vx.push(1.66007664274403694e-03 * dpy);
+    vy.push(7.69901118419740425e-03 * dpy);
+    vz.push(-6.90460016972063023e-05 * dpy);
+    m.push(9.54791938424326609e-04 * sm);
+    x.push(8.34336671824457987e+00);
+    y.push(4.12479856412430479e+00);
+    z.push(-4.03523417114321381e-01);
+    vx.push(-2.76742510726862411e-03 * dpy);
+    vy.push(4.99852801234917238e-03 * dpy);
+    vz.push(2.30417297573763929e-05 * dpy);
+    m.push(2.85885980666130812e-04 * sm);
+    x.push(1.28943695621391310e+01);
+    y.push(-1.51111514016986312e+01);
+    z.push(-2.23307578892655734e-01);
+    vx.push(2.96460137564761618e-03 * dpy);
+    vy.push(2.37847173959480950e-03 * dpy);
+    vz.push(-2.96589568540237556e-05 * dpy);
+    m.push(4.36624404335156298e-05 * sm);
+    x.push(1.53796971148509165e+01);
+    y.push(-2.59193146099879641e+01);
+    z.push(1.79258772950371181e-01);
+    vx.push(2.68067772490389322e-03 * dpy);
+    vy.push(1.62824170038242295e-03 * dpy);
+    vz.push(-9.51592254519715870e-05 * dpy);
+    m.push(5.15138902046611451e-05 * sm);
+
+    // the sun takes the momentum that makes the total zero
+    var px: f64 = 0.0;
+    var py: f64 = 0.0;
+    var pz: f64 = 0.0;
+    var i: i64 = 0;
+    while i < 5 {
+        px = px + vx.get(i) * m.get(i);
+        py = py + vy.get(i) * m.get(i);
+        pz = pz + vz.get(i) * m.get(i);
+        i = i + 1;
+    }
+    vx.set(0, (0.0 - px) / sm);
+    vy.set(0, (0.0 - py) / sm);
+    vz.set(0, (0.0 - pz) / sm);
+
+    val dt: f64 = 0.01;
+    var s: i64 = 0;
+    while s < steps {
+        var a: i64 = 0;
+        while a < 5 {
+            var b: i64 = a + 1;
+            while b < 5 {
+                val dx: f64 = x.get(a) - x.get(b);
+                val dy: f64 = y.get(a) - y.get(b);
+                val dz: f64 = z.get(a) - z.get(b);
+                val d2: f64 = dx * dx + dy * dy + dz * dz;
+                val mag: f64 = dt / (d2 * math_sqrt(d2));
+                val mb: f64 = m.get(b) * mag;
+                val ma: f64 = m.get(a) * mag;
+                vx.set(a, vx.get(a) - dx * mb);
+                vy.set(a, vy.get(a) - dy * mb);
+                vz.set(a, vz.get(a) - dz * mb);
+                vx.set(b, vx.get(b) + dx * ma);
+                vy.set(b, vy.get(b) + dy * ma);
+                vz.set(b, vz.get(b) + dz * ma);
+                b = b + 1;
+            }
+            a = a + 1;
+        }
+        a = 0;
+        while a < 5 {
+            x.set(a, x.get(a) + dt * vx.get(a));
+            y.set(a, y.get(a) + dt * vy.get(a));
+            z.set(a, z.get(a) + dt * vz.get(a));
+            a = a + 1;
+        }
+        s = s + 1;
+    }
+    val e: f64 = energy(x, y, z, vx, vy, vz, m);
+    return (e * 1000000000.0) as i64;
+}
+
+fn main() -> i64 {
+    println((tvf_poly(2.0) * 4.0) as i64);
+    println(((tvf_mix32(1.5 as f32, 3.0 as f32) as f64) * 2.0) as i64);
+    println(tvf_u64(1000000007 as u64, 3 as u64) as i64);
+    println(tvf_conv(9));
+    println(tvf_cmp(-3.0, 2.0));
+    println(tvf_halve(100.0));
+    println(nbody(1000));
+    return 0;
+}

@@ -175,12 +175,16 @@ if [ ${#run_names[@]} -gt 0 ]; then
   for b in "${run_names[@]+"${run_names[@]}"}"; do
     adbh push "$OUT/$b.bin" "$DEV/bin/$b" > /dev/null 2>&1 || echo "adb-test: push failed for $b" >&2
   done
-  # the fixtures tests read with paths relative to the repo root
-  # (tests/bootstrap/at_import/...), small enough to push whole
-  adbh shell "mkdir -p $DEV/tests/bootstrap" < /dev/null > /dev/null 2>&1
-  if [ -d tests/bootstrap/at_import ]; then
-    adbh push tests/bootstrap/at_import "$DEV/tests/bootstrap/at_import" > /dev/null 2>&1
-  fi
+  # the fixtures tests read with paths relative to the repo root: all of
+  # tests/bootstrap (data files, cparser headers, at_import/, the sources
+  # some tests read), as one tar unpacked by the device's toybox tar
+  # (XT66: test_fs, test_file_read_at, the BG426-469 file tests and the
+  # cparser include tests failed for want of them; ~60 MB, one push)
+  adbh shell "mkdir -p $DEV/tests" < /dev/null > /dev/null 2>&1
+  (cd tests && tar cf - --exclude='*.fidcache' --exclude='.fidcache' --exclude='*.fides-*' bootstrap) > "$OUT/fixtures.tar"
+  adbh push "$OUT/fixtures.tar" "$DEV/fixtures.tar" > /dev/null 2>&1
+  adbh shell "cd $DEV/tests && tar xf $DEV/fixtures.tar && rm $DEV/fixtures.tar" < /dev/null > /dev/null 2>&1
+  rm -f "$OUT/fixtures.tar"
   adbh push "$OUT/device-run.sh" "$DEV/run.sh" > /dev/null 2>&1
   adbh shell "chmod 755 $DEV/bin/*; sh $DEV/run.sh" < /dev/null > /dev/null 2>&1
   rm -rf "$OUT/device"

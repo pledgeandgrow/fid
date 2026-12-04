@@ -55,7 +55,7 @@ const PE_M_FTRUNCATE: i64 = 29;
 const PE_M_KILL: i64 = 30;
 const PE_M_SIGALTSTACK: i64 = 31;
 const PE_M_PTHREAD_ATTR_INIT: i64 = 32;
-const PE_M_PTHREAD_ATTR_SETSTACK: i64 = 33;
+const PE_M_PTHREAD_ATTR_SETSTACKSIZE: i64 = 33;  // _pthread_attr_setstacksize
 const PE_M_PTHREAD_ATTR_SETDETACH: i64 = 34;
 const PE_M_ABORT: i64 = 35;
 const PE_M_ERROR: i64 = 36;  // __error(): the thread's errno
@@ -96,7 +96,9 @@ var pe_mac_top: i64 = 0;  // the start block (nat_start_sp reads it)
 var pe_mac_info: i64 = 0;  // the siginfo handed to pe_on_signal
 var pe_mac_tls_key: i64 = 0;  // *i64: the pthread key for the thread block
 var pe_mac_key_ready: bool = false;
+var pe_mac_key_val: i64 = 0;  // XT5: the key itself, once made
 var pe_mac_forked: bool = false;  // in a child of fork(): exit with _exit
+var pe_mac_stack_top: i64 = 0;  // XT6: the main thread's frame at the start
 
 // ─── Start ──────────────────────────────────────────────────────────────
 
@@ -134,19 +136,48 @@ pub fn pe_mac_start(argc: i64, argv: i64, envp: i64) -> i64 {
     pe_mac_info = pert_malloc(128);
     pe_zero(pe_mac_info, 128);
     pe_mac_top = block;
+    // XT6: the main thread's stack near its top (the Mach-O entry calls this
+    // first, on the stack dyld gave main); nat_start_sp is the heap block
+    // above, so pe_on_signal's main-stack window cannot use it here
+    pe_mac_stack_top = nat_frame_fp();
+    // XT5: the thread pointer's key now, while only this thread runs
+    pe_mac_key();
     return block;
 }
 
 // ─── Thread pointer: a pthread key ──────────────────────────────────────
+// XT5. On Linux the thread pointer is a register (fs base on x86-64, set
+// by arch_prctl or clone's tls; TPIDR_EL0 on AArch64) and holds the
+// thread's block (base.fd pe_tls: [0] its task, [32] its TLS key table,
+// whose word 0 is the open `spawn scope` and word 64 the `@thread_local`
+// table, [88] its heap, ...). Neither works on macOS: arm64 user code may
+// not rely on TPIDR_EL0 (TPIDRRO_EL0, read-only, is libSystem's TSD) and
+// x86-64's gs base is libSystem's, fs not settable. nat_ir does not emit a
+// thread-pointer access of its own on macOS: its nat_tls_get / nat_tls_set
+// primitives (ng_gen_primitives_mac) call nat_tls_get_mac /
+// nat_tls_set_mac, and every runtime use goes through those. So the block
+// is the value of one pthread key: pthread_getspecific is a load from the
+// TSD libSystem keeps in TPIDRRO_EL0 / gs, safe in a signal handler too.
+// The key is made in pe_mac_start, before anything reads it and before a
+// second thread can exist; a thread the runtime did not start reads 0 and
+// gets a block at its first allocation (base.fd pe_heap_attach).
 
+/// The pthread key of the thread pointer (pthread_key_t: 8 bytes on both
+/// arches), made the first time (pe_mac_start). No destructor: a thread's
+/// block is the shared runtime's to free.
 fn pe_mac_key() -> i64 {
     if !pe_mac_key_ready {
-        pe_mac_key_ready = true;
         pe_mac_tls_key = pert_malloc(8);
         pe_st(pe_mac_tls_key, 0);
-        pe_m(PE_M_KEY_CREATE, pe_mac_tls_key, 0, 0);
+        if pe_m(PE_M_KEY_CREATE, pe_mac_tls_key, 0, 0) != 0 {
+            // (no panic: printing it reads the thread pointer)
+            pe_write_all(2, "Panic: pthread_key_create failed\n" as i64, 33);
+            pe_m(PE_M_ABORT, 0, 0, 0);
+        }
+        pe_mac_key_val = pe_ld(pe_mac_tls_key);
+        pe_mac_key_ready = true;
     }
-    return pe_ld(pe_mac_tls_key);
+    return pe_mac_key_val;
 }
 
 pub fn nat_tls_get_mac() -> i64 {
@@ -161,7 +192,14 @@ pub fn nat_tls_set_mac(v: i64) {
 
 /// nat_clone_thread: entry(env 0, arg) on a new pthread with the thread
 /// block tls; *ctid cleared (and woken) when it is done. The stack the
-/// shared runtime made (stack_top) is not used — pthreads have their own.
+/// shared runtime made (stack_top) is not used — pthreads have their own,
+/// which a thread still runs on after it cleared *ctid (pthread_exit), so
+/// the runtime's, freed at the join, could not be it. XT5: the pthread is
+/// detached (nothing joins it: the runtime waits on *ctid, and a joinable
+/// thread nobody joins keeps its pthread_t) and gets the stack size of a
+/// Linux thread (conc.fd PE_THREAD_STACK, 8 MB; a pthread's default is 512
+/// KB). Its block is its thread pointer from its first instruction of
+/// Fides code on (pe_mac_thread_main), as clone's tls is on Linux.
 pub fn pe_mac_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -> i64 {
     var p: i64 = pert_malloc(32);
     pe_st(p, entry);
@@ -170,8 +208,17 @@ pub fn pe_mac_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -
     pe_st(p + 24, tls);
     var th: i64 = pert_malloc(8);
     pe_st(th, 0);
-    // pthread_create(&thread, NULL, tramp, p)
-    var r: i64 = nat_mac_call(PE_M_PTHREAD_CREATE, th, 0, nat_mac_thread_tramp(), p, 0, 0);
+    var attr: i64 = pe_mac_thread_attr();
+    // pthread_create(&thread, attr, tramp, p)
+    var r: i64 = nat_mac_call(PE_M_PTHREAD_CREATE, th, attr, nat_mac_thread_tramp(), p, 0, 0);
+    if r != 0 && attr != 0 {
+        // the attributes refused: the defaults (joinable, 512 KB)
+        r = nat_mac_call(PE_M_PTHREAD_CREATE, th, 0, nat_mac_thread_tramp(), p, 0, 0);
+    }
+    if attr != 0 {
+        // pthread_create copied them; pthread_attr_destroy only clears them
+        pert_free(attr);
+    }
     pert_free(th);
     if r != 0 {
         pert_free(p);
@@ -181,7 +228,25 @@ pub fn pe_mac_clone(entry: i64, arg: i64, stack_top: i64, ctid: i64, tls: i64) -
     return 1;
 }
 
+/// The attributes of a runtime thread (pthread_attr_t: 64 bytes on both
+/// arches): detached, PE_THREAD_STACK bytes of stack. 0 when
+/// pthread_attr_init fails; a setting that fails is left at its default.
+fn pe_mac_thread_attr() -> i64 {
+    var attr: i64 = pert_malloc(64);
+    pe_zero(attr, 64);
+    if pe_m(PE_M_PTHREAD_ATTR_INIT, attr, 0, 0) != 0 {
+        pert_free(attr);
+        return 0;
+    }
+    pe_m(PE_M_PTHREAD_ATTR_SETSTACKSIZE, attr, PE_THREAD_STACK, 0);
+    // PTHREAD_CREATE_DETACHED = 2 on Darwin
+    pe_m(PE_M_PTHREAD_ATTR_SETDETACH, attr, 2, 0);
+    return attr;
+}
+
 /// A thread's first function (nat_mac_thread_tramp): never returns normally.
+/// XT5: the thread pointer is set before anything else of the runtime
+/// runs on this thread (a pthread's key starts at 0).
 pub fn pe_mac_thread_main(p: i64) -> i64 {
     var entry: i64 = pe_ld(p);
     var ctid: i64 = pe_ld(p + 16);
@@ -529,6 +594,9 @@ fn pe_mac_sig_to_linux(s: i64) -> i64 {
 /// pe_mac_info. Called by nat_ir's macOS nat_sig_handler with the Darwin
 /// ucontext uc: SIGPROF is a sample of the profiler (sys.fd, DB9) read
 /// from uc's mcontext, SIGUSR2 with the profiler on asks for its report.
+/// XT6: a crash (SIGSEGV, SIGBUS, ...) is told a stack overflow or an
+/// invalid access here (pe_mac_overflow), and its trace starts at the
+/// faulting frame read from uc (pc, frame pointer), as on Linux.
 pub fn pe_mac_on_signal(sig: i64, info: i64, uc: i64) {
     var lsig: i64 = pe_mac_sig_to_linux(sig);
     if lsig == 27 && pe_prof_m != 0 {
@@ -543,13 +611,178 @@ pub fn pe_mac_on_signal(sig: i64, info: i64, uc: i64) {
     if info != 0 {
         addr = pe_ld(info + 24);
     }
-    if pe_mac_info != 0 {
-        pe_zero(pe_mac_info, 128);
-        pe_st(pe_mac_info + 16, addr);
-        pe_on_signal(pe_mac_sig_to_linux(sig), pe_mac_info);
+    if pe_mac_info == 0 {
+        pe_on_signal(lsig, info);
         return;
     }
-    pe_on_signal(pe_mac_sig_to_linux(sig), info);
+    pe_zero(pe_mac_info, 128);
+    pe_st(pe_mac_info + 16, addr);
+    if !pe_mac_crash_sig(lsig) || pe_mac_sig_registered(lsig) {
+        pe_on_signal(lsig, pe_mac_info);
+        return;
+    }
+    // XT6: a crash. pe_on_signal tells a stack overflow by the thread
+    // block's guard region [t + 16, t + 24) (or the task's stack, or the
+    // window below nat_start_sp, a heap block on macOS). The guard region
+    // of a pthread is not the one the runtime mapped (pe_mac_clone), so the
+    // decision is made here (pe_mac_overflow) and handed over through that
+    // region: [addr, addr + 1) for an overflow, an empty one otherwise
+    // (which also turns off the nat_start_sp window); put back afterwards.
+    var t: i64 = nat_tls_get();
+    var glo: i64 = 0;
+    var ghi: i64 = 0;
+    var msp: i64 = pe_mac_uc_sp(uc);
+    if t != 0 && (lsig == 11 || lsig == 7) {
+        glo = pe_ld(t + 16);
+        ghi = pe_ld(t + 24);
+        if pe_mac_overflow(addr, msp) {
+            pe_st(t + 16, addr);
+            pe_st(t + 24, addr + 1);
+        } else if glo == 0 {
+            pe_st(t + 16, 1);
+            pe_st(t + 24, 1);
+        }
+    }
+    // The trace (pe_on_signal: pe_trace_from(nat_frame_fp())) walks frame
+    // records up from the handler. Between this frame and the faulting one
+    // are nat_sig_handler's and libSystem's _sigtramp, whose frame pointer
+    // is whatever the kernel left: this frame's record is pointed at the
+    // faulting frame instead. Its return address becomes the faulting pc + 4
+    // (pe_trace_to looks up ret - 4: the faulting function itself, by name
+    // through pe_fn_name_at's table), its saved frame pointer the faulting
+    // frame pointer. The record is put back if pe_on_signal returns (it
+    // does not for a crash: it exits with status 1).
+    var fp: i64 = nat_frame_fp();
+    var old_next: i64 = 0;
+    var old_ret: i64 = 0;
+    var patched: bool = false;
+    var mpc: i64 = pe_mac_uc_pc(uc);
+    var mfp: i64 = pe_mac_uc_fp(uc);
+    if fp != 0 && (fp & 7) == 0 && mpc != 0 && pe_mac_fp_sane(mfp, msp) {
+        old_next = pe_ld(fp);
+        old_ret = pe_ld(fp + 8);
+        pe_st(fp, mfp);
+        pe_st(fp + 8, mpc + 4);
+        patched = true;
+    }
+    pe_on_signal(lsig, pe_mac_info);
+    if patched {
+        pe_st(fp, old_next);
+        pe_st(fp + 8, old_ret);
+    }
+    if t != 0 && (lsig == 11 || lsig == 7) {
+        pe_st(t + 16, glo);
+        pe_st(t + 24, ghi);
+    }
+}
+
+/// A signal pe_on_signal reports as a crash and exits on (Linux numbers):
+/// SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP (pe_rt_init installs these).
+fn pe_mac_crash_sig(lsig: i64) -> bool {
+    return lsig == 11 || lsig == 7 || lsig == 8 || lsig == 4 || lsig == 5;
+}
+
+/// Did the program register a handler for lsig (p_signal: pe_on_signal
+/// only notes it and returns)?
+fn pe_mac_sig_registered(lsig: i64) -> bool {
+    if lsig < 0 || lsig >= 64 || pe_sig_flags == 0 {
+        return false;
+    }
+    return pe_ld(pe_sig_flags + 512 + lsig * 8) != 0;
+}
+
+// The registers of a Darwin ucontext (XT6; the profiler reads the same,
+// pe_mac_prof_sample). <sys/_types/_ucontext.h>, 64-bit:
+//   uc_onstack int @0, uc_sigmask u32 @4, uc_stack (stack_t: ss_sp @8,
+//   ss_size @16, ss_flags int @24, padded to 32) @8..40, uc_link @32,
+//   uc_mcsize @40, uc_mcontext (a pointer) @48.
+// x86-64 (<mach/i386/_structs.h>): mcontext64 = __es (x86_exception_state64:
+//   trapno u16, cpu u16, err u32, faultvaddr u64 = 16 bytes), then __ss
+//   (x86_thread_state64: rax rbx rcx rdx rdi rsi rbp rsp r8..r15 rip ...):
+//   rbp @16 + 6*8 = 64, rsp @72, rip @16 + 16*8 = 144.
+// arm64 (<mach/arm/_structs.h>): mcontext64 = __es (arm_exception_state64:
+//   far u64, esr u32, exception u32 = 16 bytes), then __ss
+//   (arm_thread_state64: x[29], fp, lr, sp, pc, cpsr): x0 @16, fp (x29)
+//   @16 + 29*8 = 248, lr @256, sp @264, pc @272.
+// nat_arch() == 3 is x86-64 (pe_mac_prof_sample).
+
+fn pe_mac_uc_mc(uc: i64) -> i64 {
+    if uc == 0 {
+        return 0;
+    }
+    return pe_ld(uc + 48);
+}
+
+/// The interrupted pc of ucontext uc, 0 when there is none.
+fn pe_mac_uc_pc(uc: i64) -> i64 {
+    var mc: i64 = pe_mac_uc_mc(uc);
+    if mc == 0 {
+        return 0;
+    }
+    if nat_arch() == 3 {
+        return pe_ld(mc + 144);
+    }
+    return pe_ld(mc + 272);
+}
+
+/// The interrupted frame pointer (rbp / x29) of ucontext uc, 0 when none.
+fn pe_mac_uc_fp(uc: i64) -> i64 {
+    var mc: i64 = pe_mac_uc_mc(uc);
+    if mc == 0 {
+        return 0;
+    }
+    if nat_arch() == 3 {
+        return pe_ld(mc + 64);
+    }
+    return pe_ld(mc + 248);
+}
+
+/// The interrupted stack pointer of ucontext uc, 0 when none.
+fn pe_mac_uc_sp(uc: i64) -> i64 {
+    var mc: i64 = pe_mac_uc_mc(uc);
+    if mc == 0 {
+        return 0;
+    }
+    if nat_arch() == 3 {
+        return pe_ld(mc + 72);
+    }
+    return pe_ld(mc + 264);
+}
+
+/// Is the faulting frame pointer fp worth walking from: aligned, at or
+/// above the faulting sp and within 16 MB of it (a frame record of the
+/// stack the fault happened on). Otherwise the trace walks from the
+/// handler as on Linux.
+fn pe_mac_fp_sane(fp: i64, sp: i64) -> bool {
+    if fp == 0 || (fp & 7) != 0 || sp == 0 {
+        return false;
+    }
+    return fp >= sp && fp < sp + 16777216;
+}
+
+/// Is a SIGSEGV / SIGBUS at addr, with the interrupted sp, a stack
+/// overflow? Darwin's raw view: a pthread's stack (512 KB unless set,
+/// with a guard page under it) and the main thread's (8 MB `ulimit -s`, at
+/// most 64 MB) are not the regions the shared runtime recorded. So:
+///  - the fault is within PE_GUARD (64 KB) of sp: a push, a call, a frame's
+///    stores just below the stack's end, where nothing is mapped but the
+///    guard (any stack's, a task's included);
+///  - or sp and addr are both in the main thread's window (pe_main_stack_win
+///    below the frame pe_mac_start recorded, plus 1 MB for what dyld's
+///    frames above it hold): a frame larger than the guard that skipped it.
+/// A task's own guard region (its stack base, conc.fd) is still checked by
+/// pe_on_signal as on Linux.
+fn pe_mac_overflow(addr: i64, sp: i64) -> bool {
+    if sp != 0 && addr >= sp - PE_GUARD && addr < sp + PE_GUARD {
+        return true;
+    }
+    var top: i64 = pe_mac_stack_top;
+    if top == 0 || sp == 0 {
+        return false;
+    }
+    var win: i64 = pe_main_stack_win + 1048576;
+    var low: i64 = top - win;
+    return sp > low && sp <= top && addr >= low && addr < top;
 }
 
 /// The interrupted pc, frame pointer, sp and link register of a Darwin
