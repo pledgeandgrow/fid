@@ -1427,6 +1427,11 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       `match q.b { Some(w) => w.y }` on an `Option<Point>` struct field
       reads w.y as w.x; `p.s.len()` on a str field gives garbage (run) or 0
       (C).
+      Dec 5: both leftover bugs PASS on a current-tree compiler
+      (build/cnfix/fid-fixed.exe): s6_match_option_struct_field prints
+      8/7/none/8 as expected and `p.s.len()` prints 5 on run — fixed by
+      the Dec 3-5 lowering work, entry stale. Remaining live CN51 work:
+      the reference §11 `@sync` acceptance question (CN83 decides).
       Dec 3 evening (build/shared2/fid-dev.exe of 22:39, which has the Coalesce
       fix): test_bg182_optional_float_field, test_bg182_optional_field,
       test_optional_chain and every s4_5_optional_chain_* pass on run,
