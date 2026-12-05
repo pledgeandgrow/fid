@@ -573,6 +573,18 @@ in memory. This track is where most of the speed is.
       one is ever added — worth adding now exactly for this.
       The verification script is build/cnfix/sweep-native.sh; the failed
       build log is build/cnfix/verify-build.log.
+      Dec 5 evening — PARADOX ESCAPED LOCALLY: escape path (1) works.
+      A snapshot of compiler/+stdlib/ with every annotation token stripped
+      (build/cnfix/snap) compiles under the pinned stage0 (EMIT_EXIT=0),
+      giving build/cnfix/fid-fixed.exe — a binary whose secrecy analysis
+      is the fixed audited-zone one. Gate result: `fid-fixed.exe check
+      compiler/main.fd` on the REAL annotated tree prints `no errors`,
+      zero E059 — the tree compiles for the first time since 095e215c.
+      What remains is mechanical and cross-compilable from one machine
+      (scripted in build/cnfix/verify-and-repin.sh): dump-c the real tree
+      with fid-fixed, wrap, stage0-build-all.sh -> all six seeds (the
+      macOS pair CN1 lacks included), upload to the `stage0` release,
+      update the sha256 pins. CI then compiles the tree again.
 - [ ] CN4. The suite completes on every lane, with the release compiler (L).
       Today: the whole bootstrap suite (2,433 programs) has completed only
       on the interpreter: 1,897 of 1,983 on Nov 25. On `emit` and `--nat`,
