@@ -602,6 +602,25 @@ in memory. This track is where most of the speed is.
       build/tg21); whether the compiler itself now runs is decided by the
       rebuild in flight, and the wall re-measurement is
       build/tg21/run-coldboot-measure.sh.
+
+      Dec 5: closed in the second direction. The corruption classes were
+      root-caused one after another, each already fixed in source the
+      artifacts predated: the counted-string producers (56ce03f0),
+      NULL-passing concat ("|cr" + p_getenv), and the malloc-rename
+      recursion — fidesc relies on the textual ordering of its
+      `#define malloc p_malloc` against the allocator implementation,
+      which `fid split-c` breaks by hoisting every define into the
+      header all units share; the first allocation recursed
+      arena -> malloc -> p_malloc -> arena to the stack guard. With the
+      immune `(malloc)` calls a fidesc-built fid compiles the tree and
+      produces working binaries (build/tg21/stage1-clean.exe). But the
+      wall re-measurement settled the offer: 14.9 GB in 42 seconds of
+      type-checking, still climbing — the frozen lowerer frees a fifth
+      of what the current sources allocate, and finishing its drop port
+      is not worth it against CN101's chain. `bootstrap.sh` now stops
+      when no stage 0 is pinned; README, AGENTS.md and stability.md say
+      the Rust compiler no longer builds a working fid; 2g.79/CB8 close
+      in the same commit.
 - [ ] CN101. Version-chain bootstrapping: a release builds the next release (L).
       The structural answer to the frozen-bootstrap drift tax, the rustc
       model. Today's design keeps a frozen foreign compiler (src/*.rs) as
