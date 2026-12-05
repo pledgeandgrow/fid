@@ -71,7 +71,9 @@ compiler (`src/*.rs`, `fidesc`) is frozen (item ST1):
   it has been pinned: the compiler learns a change first, its own source
   uses it after the next pin.
 - `src/*.rs` keeps the test harness (`fidesc test --compiler <fid>` runs the
-  suite on any `fid`) and a cold start when no stage 0 is available; it
+  suite on any `fid`). It no longer provides the cold start: a fidesc-built
+  `fid` cannot self-compile within machine memory (2g.79), so `bootstrap.sh`
+  stops when no stage 0 is pinned rather than falling back (CN7, Dec 5); it
   gets no new features and checks less than `fid` (see
   [language-guide.md § 10](language-guide.md#where-fid-and-fidesc-differ-nov-4)).
 

@@ -35,6 +35,8 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   Stage 0: STAGE0=<exe>, else release/stage0/fid(.exe) (scripts/stage0.sha256,
 #   fetched by scripts/stage0-fetch.sh), else fidesc. A fidesc stage 0 runs out
 #   of memory at stage 2 (known-bugs 2g.79): give a self-hosted STAGE0.
+#   Dec 5: the frozen Rust compiler no longer builds a working fid (CN7);
+#   bootstrap.sh stops when no stage 0 is pinned instead of falling back.
 
 # One stage (development, no fixpoint): build/selfhost/ C -> release/fid-dev(.exe)
 ./scripts/build-selfhost.sh

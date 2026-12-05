@@ -70,8 +70,17 @@ if [ -z "${STAGE0:-}" ]; then
     # stage0-fetch.sh places the verified binary at $PINNED
     STAGE0="$PINNED"
   else
-    STAGE0=./target/release/fidesc
-    echo "note: no pinned stage 0 ($PINNED); cold start from the frozen Rust compiler"
+    # CN7 (Dec 5): the fidesc fallback is gone. A fidesc-built fid cannot
+    # self-compile within machine memory (2g.79: 14.9 GB in 42 seconds of
+    # type-checking, still climbing), so the silent fallback produced a
+    # build that failed hours later. The supported cold path is the pinned
+    # self-hosted stage 0; the trust chain is documented per CN101. An
+    # explicit STAGE0=./target/release/fidesc still runs, for fidesc work.
+    echo "error: no pinned stage 0 ($PINNED) and none could be fetched." >&2
+    echo "  The frozen Rust compiler no longer builds a working fid (2g.79)." >&2
+    echo "  Fetch the pinned stage 0 with scripts/stage0-fetch.sh, or pass" >&2
+    echo "  STAGE0=<a fid binary> explicitly." >&2
+    exit 1
   fi
 fi
 echo "stage 0: $STAGE0"

@@ -8,16 +8,20 @@ kept entry keeps its id and a fixed one is deleted, not renumbered.
 
 ## Open bugs
 
-**2g.79 — a `fid` built by `fidesc` runs out of memory compiling the tree.**
+**2g.79 — closed Dec 5: the fidesc bootstrap is no longer offered (CN7).**
 Stage 1 of a bootstrap from the frozen Rust compiler climbs past 16 GB of
 arena chunks in C generation (`p_malloc: OOM`), because `src/lower.rs`
 predates the ownership rule (proposal 0004) and does not drop everything the
-current sources allocate; the same build under memory pressure also shows
-`run --leaks` segfaults and truncated interpreter output. Workaround: start
-the bootstrap from a released self-hosted `fid` (`STAGE0=`, the pinned
-`release/stage0/fid.exe`); route leak and native gates through a
-self-hosted-lineage binary. Fix: port `Lowerer_rc_own_value`/drops into
-`src/lower.rs` (roadmap CB8).
+current sources allocate. Re-measured Dec 5 with the corruption classes
+fixed (the counted-string producers of 56ce03f0, the malloc-rename recursion
+the split build hoisted into the allocator itself): a fidesc-built `fid`
+compiles and runs correctly, but the wall stands exactly as documented —
+14.9 GB of private memory in 42 seconds of type-checking the tree, linear,
+still climbing when killed. Completing the drop port in the frozen lowerer
+is not worth it against the release-to-release chain (CN101), so CN7 closed
+in its second direction: `bootstrap.sh` stops when no stage 0 is pinned, and
+the docs no longer offer the fidesc cold start. An explicit
+`STAGE0=./target/release/fidesc` still runs for fidesc work.
 
 **2g.23 — pe_ir: a by-value fixed array past ~28 KB reads garbage.**
 A `[i64; N]` parameter passed by value truncates past about index 3,500 under

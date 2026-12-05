@@ -579,7 +579,7 @@ in memory. This track is where most of the speed is.
       Dec 1 evidence: `bash scripts/release-gate.sh 0.8.8-unstable --fid release/fid.exe --tag v0.8.8-unstable` passes locally. GitHub now shows both v0.8.7-unstable and v0.8.8-unstable as public prereleases with a Windows installer and SHA256SUMS.txt, but no Linux/macOS archives; the v0.8.8 release notes name only the installer truthfully. Not done: the release workflow evidence is still bad/skipped for the missing artifacts, v0.8.7 has not been withdrawn or given its archives, and this entry cannot honestly link a complete release.
 
       Dec 1 release-run inspection: GitHub run 46606521952 for v0.8.8-unstable failed before packaging because the pinned stage 0 could not compile the tagged typechecker (`LinearVarStack` method resolution). The current worktree's one-line typechecker compatibility change fixes that input: `release/stage0/fid.exe dump-c compiler/main.fd` now exits 0 on this machine (137 MB of C in build/cn1-probe/stage0.c). That removes the observed bootstrap-compatibility failure for a future tagged tree, but it does not repair the already published v0.8.8 release: Linux and macOS artifacts are still absent, and replacing/withdrawing published assets remains a maintainer decision.
-- [ ] CN7. The bootstrap from fidesc works, or is not offered (M).
+- [x] CN7. The bootstrap from fidesc works, or is not offered (M).
       Today: CB8 is open: a `fid` built by `fidesc` needs more than 16 GB
       to self-compile (known-bugs 2g.79), so `bootstrap.sh` falls back to
       `fidesc` only to fail later; part of the ownership lowering was
