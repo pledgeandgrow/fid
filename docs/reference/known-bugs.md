@@ -33,6 +33,19 @@ while the prior stage-4 output does not. A same-source fixed-chain comparison is
 still needed before calling this a compiler determinism bug.
 
 
+**2g.120 — match bindings of `Vec`/`HashMap` enum payloads can mutate the
+scrutinee.** A pattern binding is a copy under the value rule of §8.1, but
+`Lowerer_load_enum_field` reads the owning handle without adding an owner and
+`Lowerer_mb_owns_copy` makes an owning copy only for strings and owning
+structs. A direct `Vec` or `HashMap` payload binding therefore still aliases
+the payload when the arm writes through it. For example, matching
+`E::VecPayload(v)` and running `v.push(7)` inside the arm makes the original
+payload one element longer on `fid run`, `ccompile` and `emit`; it should
+change only the binding's copy. `HashMap.insert` through a binding shows the
+same bug. The copy path must treat `RC_VEC` and `RC_MAP` as owning payloads
+when the arm assigns or mutates the binding (and code that means to replace
+the enum must write the enum back explicitly).
+
 **2g.23 — pe_ir: a by-value fixed array past ~28 KB reads garbage.**
 A `[i64; N]` parameter passed by value truncates past about index 3,500 under
 the default Windows `emit`; `pub const` arrays and a local copy read fine.
