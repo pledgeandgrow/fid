@@ -25,7 +25,8 @@
 //
 // Dependencies: compiler::ast, compiler::ir
 
-module compiler::typechecker; use compiler::comptime_eval;
+module compiler::typechecker;
+use compiler::comptime_eval;
 use core;
 use vec;
 use string;
@@ -19566,7 +19567,7 @@ fn tc_comptime_fold(e: Expr) -> Expr {
         return e;
     }
     var prog: Program = g_tc_program_copy.get(0);
-    match evaluate(& e, & prog) {
+    match evaluate(&e, &prog) {
         ResultExpr::Ok(v) => {
             match v {
                 Expr::IntLit(_) => {
@@ -22675,7 +22676,6 @@ fn tc_cap_prim_bits(callee: str) -> i64 {
     }
     return 0;
 }
-
 
 /// The callees the hardcoded direct checks in check_expr already cover;
 /// check_cap_transitive leaves those to them and covers everything else
@@ -26611,25 +26611,25 @@ fn TypeChecker_check_stmt_inner(self: &mut TypeChecker, stmt: Stmt) {
                         TypeChecker_check_expr(self, expr);
                     }
                     if gknown {
-                    match gfty {
-                        OptType::Some(fty) => {
-                            var gexpr_ty: Type = TypeChecker_check_expr(self, TypeChecker_compound_field_expr(self, object, field, op, fty, expr));
-                            TypeChecker_consume_linear_in_expr(self, expr, line);
-                            var gok: bool = type_eq(gexpr_ty, fty) || type_eq(gexpr_ty, Type::Never) || (TypeChecker_is_integer(self, gexpr_ty) && TypeChecker_is_integer(self, fty)) || TypeChecker_types_compatible(self, fty, gexpr_ty);
-                            if !gok {
-                                self.errors.push("Type error (line " + int_to_str(line) + "): cannot assign " + type_to_str(gexpr_ty) + " to field '" + field + "' of type " + type_to_str(fty) + "\n    Fix: assign a " + type_to_str(fty) + " (for a number, cast it: `x as " + type_to_str(fty) + "`), or change the field's type.");
-                            } else {
-                                // BG286: as for a field of a plain struct
-                                TypeChecker_check_value_fits(self, fty, gexpr_ty, expr, line);
+                        match gfty {
+                            OptType::Some(fty) => {
+                                var gexpr_ty: Type = TypeChecker_check_expr(self, TypeChecker_compound_field_expr(self, object, field, op, fty, expr));
+                                TypeChecker_consume_linear_in_expr(self, expr, line);
+                                var gok: bool = type_eq(gexpr_ty, fty) || type_eq(gexpr_ty, Type::Never) || (TypeChecker_is_integer(self, gexpr_ty) && TypeChecker_is_integer(self, fty)) || TypeChecker_types_compatible(self, fty, gexpr_ty);
+                                if !gok {
+                                    self.errors.push("Type error (line " + int_to_str(line) + "): cannot assign " + type_to_str(gexpr_ty) + " to field '" + field + "' of type " + type_to_str(fty) + "\n    Fix: assign a " + type_to_str(fty) + " (for a number, cast it: `x as " + type_to_str(fty) + "`), or change the field's type.");
+                                } else {
+                                    // BG286: as for a field of a plain struct
+                                    TypeChecker_check_value_fits(self, fty, gexpr_ty, expr, line);
+                                }
+                                // BG293: another module's private field
+                                TypeChecker_check_private_field_write(self, gsn, field);
                             }
-                            // BG293: another module's private field
-                            TypeChecker_check_private_field_write(self, gsn, field);
+                            OptType::None => {
+                                self.errors.push("Type error (line " + int_to_str(line) + "): struct '" + gsn + "' has no field '" + field + "'\n    Fix: use one of the fields struct '" + gsn + "' declares, or add `" + field + ": T` to it.");
+                                TypeChecker_check_expr(self, expr);
+                            }
                         }
-                        OptType::None => {
-                            self.errors.push("Type error (line " + int_to_str(line) + "): struct '" + gsn + "' has no field '" + field + "'\n    Fix: use one of the fields struct '" + gsn + "' declares, or add `" + field + ": T` to it.");
-                            TypeChecker_check_expr(self, expr);
-                        }
-                    }
                     }
                 }
                 _ => {
@@ -35637,18 +35637,42 @@ fn tc_cn75_note_async(func: Func) {
 fn TypeChecker_cn75_carries(self: &TypeChecker, t: Type) -> bool {
     var r: Type = TypeChecker_resolve_type(self, t);
     match r {
-        Type::I8 => { return true; }
-        Type::I16 => { return true; }
-        Type::I32 => { return true; }
-        Type::I64 => { return true; }
-        Type::U8 => { return true; }
-        Type::U16 => { return true; }
-        Type::U32 => { return true; }
-        Type::U64 => { return true; }
-        Type::Bool => { return true; }
-        Type::Str => { return true; }
-        Type::Void => { return true; }
-        Type::F64 => { return true; }
+        Type::I8 => {
+            return true;
+        }
+        Type::I16 => {
+            return true;
+        }
+        Type::I32 => {
+            return true;
+        }
+        Type::I64 => {
+            return true;
+        }
+        Type::U8 => {
+            return true;
+        }
+        Type::U16 => {
+            return true;
+        }
+        Type::U32 => {
+            return true;
+        }
+        Type::U64 => {
+            return true;
+        }
+        Type::Bool => {
+            return true;
+        }
+        Type::Str => {
+            return true;
+        }
+        Type::Void => {
+            return true;
+        }
+        Type::F64 => {
+            return true;
+        }
         Type::Named(n) => {
             return n == "str" || tc_is_struct(self, n);
         }
@@ -36322,7 +36346,7 @@ fn TypeChecker_check_handle(self: &mut TypeChecker, body: Vec<Stmt>, handlers: V
 /// (the `val`'s type or the assigned variable's), else what the handler's
 /// first `resume` gives.
 fn TypeChecker_check_do(self: &mut TypeChecker, effect: str, op: str, args: Vec<Expr>, want: bool, hint: Type, line: i64) -> Type {
-    var at: i64 = - 1;
+    var at: i64 = -1;
     var lv: i64 = g_tc_hx_lv.len() - 1;
     while lv >= 0 && at < 0 {
         var k: i64 = g_tc_hx_lv.get(lv);

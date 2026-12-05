@@ -3990,106 +3990,106 @@ pub fn PeirGen_gen_panic(self: &mut PeirGen) -> void {
         PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
         PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "pert_panic_tail"));
     } else {
-    PeirEnc_mov_imm64(&mut self.enc, PEIR_RAX, 0x0A);
-    PeirEnc_mov_mem_rbp_reg(&mut self.enc, -48, PEIR_RAX);
-    PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -48);
-    PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 1);
-    PeirGen_gen_panic_write(self);
+        PeirEnc_mov_imm64(&mut self.enc, PEIR_RAX, 0x0A);
+        PeirEnc_mov_mem_rbp_reg(&mut self.enc, -48, PEIR_RAX);
+        PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -48);
+        PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 1);
+        PeirGen_gen_panic_write(self);
 
-    // CO9 (Nov 22): the stack trace — walk the frame-pointer chain
-    // and print each return address as hex. Symbolizable with `fid disasm`.
-    // Everything the walk keeps lives in registers WriteFile preserves
-    // (Win64 callee-saved: r14 the frame, r15 the frame count, rsi the
-    // digit count, rdi the address being printed); the Nov 22 first
-    // version kept the digit count in rcx and the address in rax, which
-    // every WriteFile clobbers, so each panic printed '0's forever
-    // (known-bugs 2g.116). A frame is followed only while it is 8-aligned,
-    // at or above this stub's frame, below the thread's stack base
-    // (TEB gs:[8]) and each next frame is above the last, so a chain that
-    // ends in code without frame pointers stops instead of faulting.
-    // Four pushes: rsp stays 16-aligned for the calls.
-    PeirEnc_push(&mut self.enc, PEIR_R14);
-    PeirEnc_push(&mut self.enc, PEIR_R15);
-    PeirEnc_push(&mut self.enc, PEIR_RSI);
-    PeirEnc_push(&mut self.enc, PEIR_RDI);
-    // "trace" + newline at [rbp-56]
-    PeirEnc_xor_self(&mut self.enc, PEIR_RAX);
-    PeirEnc_mov_mem_rbp_reg(&mut self.enc, -48, PEIR_RAX);
-    PeirEnc_mov_imm64(&mut self.enc, PEIR_RAX, 0x000A6563617274);
-    PeirEnc_mov_mem_rbp_reg(&mut self.enc, -56, PEIR_RAX);
-    PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -56);
-    PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 6);
-    PeirGen_gen_panic_write(self);
-    // r14 = this stub's frame: its [r14 + 8] returns into the panicking
-    // function, so that function is the first line
-    PeirEnc_mov_rr(&mut self.enc, PEIR_R14, PEIR_RBP);
-    PeirEnc_xor_self(&mut self.enc, PEIR_R15);
-    var st_loop: i64 = PeirEnc_alloc_label(&mut self.enc);
-    var st_done: i64 = PeirEnc_alloc_label(&mut self.enc);
-    PeirEnc_place_label(&mut self.enc, st_loop);
-    PeirEnc_test_rr(&mut self.enc, PEIR_R14, PEIR_R14);
-    PeirEnc_jcc_label(&mut self.enc, 0x4, st_done);
-    PeirEnc_cmp_r_imm(&mut self.enc, PEIR_R15, 32);
-    PeirEnc_jcc_label(&mut self.enc, 0xD, st_done);
-    // 8-aligned: shl rax, 61 of a copy leaves the low three bits
-    PeirEnc_mov_rr(&mut self.enc, PEIR_RAX, PEIR_R14);
-    PeirEnc_shl_r_i8(&mut self.enc, PEIR_RAX, 61);
-    PeirEnc_jcc_label(&mut self.enc, 0x5, st_done);
-    // not below this stub's frame (jb)
-    PeirEnc_cmp_rr(&mut self.enc, PEIR_R14, PEIR_RBP);
-    PeirEnc_jcc_label(&mut self.enc, 0x2, st_done);
-    // [r14 + 8] below the stack base: mov rax, gs:[8]; sub 16; r14 > it: stop
-    PeirEnc_emit_u8(&mut self.enc, 0x65);
-    PeirEnc_emit_u8(&mut self.enc, 0x48);
-    PeirEnc_emit_u8(&mut self.enc, 0x8B);
-    PeirEnc_emit_u8(&mut self.enc, 0x04);
-    PeirEnc_emit_u8(&mut self.enc, 0x25);
-    PeirEnc_emit_u32(&mut self.enc, 8);
-    PeirEnc_add_r_i8(&mut self.enc, PEIR_RAX, 0 - 16);
-    PeirEnc_cmp_rr(&mut self.enc, PEIR_R14, PEIR_RAX);
-    PeirEnc_jcc_label(&mut self.enc, 0x7, st_done);
-    // rdi = the return address [r14 + 8]; rsi = 16 digits (MSB first)
-    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDI, PEIR_R14, 8);
-    PeirEnc_mov_imm32(&mut self.enc, PEIR_RSI, 16);
-    var st_nib: i64 = PeirEnc_alloc_label(&mut self.enc);
-    PeirEnc_place_label(&mut self.enc, st_nib);
-    // r9 = the top nibble of rdi (shr r9, cl with cl = 60)
-    PeirEnc_mov_rr(&mut self.enc, PEIR_R9, PEIR_RDI);
-    PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
-    PeirEnc_mov_r8_imm(&mut self.enc, PEIR_RCX, 60);
-    PeirEnc_shr_cl(&mut self.enc, PEIR_R9);
-    PeirEnc_shl_r_i8(&mut self.enc, PEIR_RDI, 4);
-    // char: '0' + nibble (or 'a' + nibble - 10)
-    PeirEnc_add_r_i8(&mut self.enc, PEIR_R9, 48);
-    PeirEnc_cmp_r8_i8(&mut self.enc, PEIR_R9, 57);
-    var st_skip: i64 = PeirEnc_alloc_label(&mut self.enc);
-    PeirEnc_jcc_label(&mut self.enc, 0x6, st_skip);
-    PeirEnc_add_r_i8(&mut self.enc, PEIR_R9, 39);
-    PeirEnc_place_label(&mut self.enc, st_skip);
-    PeirEnc_mov_mem_rbp_reg(&mut self.enc, -56, PEIR_R9);
-    PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -56);
-    PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 1);
-    PeirGen_gen_panic_write(self);
-    PeirEnc_dec_r(&mut self.enc, PEIR_RSI);
-    PeirEnc_jcc_label(&mut self.enc, 0x5, st_nib);
-    // newline
-    PeirEnc_mov_imm32(&mut self.enc, PEIR_RAX, 10);
-    PeirEnc_mov_mem_rbp_reg(&mut self.enc, -56, PEIR_RAX);
-    PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -56);
-    PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 1);
-    PeirGen_gen_panic_write(self);
-    // next frame [r14], only when it is above this one (jbe: stop)
-    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RAX, PEIR_R14, 0);
-    PeirEnc_cmp_rr(&mut self.enc, PEIR_RAX, PEIR_R14);
-    PeirEnc_jcc_label(&mut self.enc, 0x6, st_done);
-    PeirEnc_mov_rr(&mut self.enc, PEIR_R14, PEIR_RAX);
-    PeirEnc_inc_r(&mut self.enc, PEIR_R15);
-    PeirEnc_jmp_label(&mut self.enc, st_loop);
-    PeirEnc_place_label(&mut self.enc, st_done);
-    PeirEnc_pop(&mut self.enc, PEIR_RDI);
-    PeirEnc_pop(&mut self.enc, PEIR_RSI);
-    PeirEnc_pop(&mut self.enc, PEIR_R15);
-    PeirEnc_pop(&mut self.enc, PEIR_R14);
+        // CO9 (Nov 22): the stack trace — walk the frame-pointer chain
+        // and print each return address as hex. Symbolizable with `fid disasm`.
+        // Everything the walk keeps lives in registers WriteFile preserves
+        // (Win64 callee-saved: r14 the frame, r15 the frame count, rsi the
+        // digit count, rdi the address being printed); the Nov 22 first
+        // version kept the digit count in rcx and the address in rax, which
+        // every WriteFile clobbers, so each panic printed '0's forever
+        // (known-bugs 2g.116). A frame is followed only while it is 8-aligned,
+        // at or above this stub's frame, below the thread's stack base
+        // (TEB gs:[8]) and each next frame is above the last, so a chain that
+        // ends in code without frame pointers stops instead of faulting.
+        // Four pushes: rsp stays 16-aligned for the calls.
+        PeirEnc_push(&mut self.enc, PEIR_R14);
+        PeirEnc_push(&mut self.enc, PEIR_R15);
+        PeirEnc_push(&mut self.enc, PEIR_RSI);
+        PeirEnc_push(&mut self.enc, PEIR_RDI);
+        // "trace" + newline at [rbp-56]
+        PeirEnc_xor_self(&mut self.enc, PEIR_RAX);
+        PeirEnc_mov_mem_rbp_reg(&mut self.enc, -48, PEIR_RAX);
+        PeirEnc_mov_imm64(&mut self.enc, PEIR_RAX, 0x000A6563617274);
+        PeirEnc_mov_mem_rbp_reg(&mut self.enc, -56, PEIR_RAX);
+        PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -56);
+        PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 6);
+        PeirGen_gen_panic_write(self);
+        // r14 = this stub's frame: its [r14 + 8] returns into the panicking
+        // function, so that function is the first line
+        PeirEnc_mov_rr(&mut self.enc, PEIR_R14, PEIR_RBP);
+        PeirEnc_xor_self(&mut self.enc, PEIR_R15);
+        var st_loop: i64 = PeirEnc_alloc_label(&mut self.enc);
+        var st_done: i64 = PeirEnc_alloc_label(&mut self.enc);
+        PeirEnc_place_label(&mut self.enc, st_loop);
+        PeirEnc_test_rr(&mut self.enc, PEIR_R14, PEIR_R14);
+        PeirEnc_jcc_label(&mut self.enc, 0x4, st_done);
+        PeirEnc_cmp_r_imm(&mut self.enc, PEIR_R15, 32);
+        PeirEnc_jcc_label(&mut self.enc, 0xD, st_done);
+        // 8-aligned: shl rax, 61 of a copy leaves the low three bits
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RAX, PEIR_R14);
+        PeirEnc_shl_r_i8(&mut self.enc, PEIR_RAX, 61);
+        PeirEnc_jcc_label(&mut self.enc, 0x5, st_done);
+        // not below this stub's frame (jb)
+        PeirEnc_cmp_rr(&mut self.enc, PEIR_R14, PEIR_RBP);
+        PeirEnc_jcc_label(&mut self.enc, 0x2, st_done);
+        // [r14 + 8] below the stack base: mov rax, gs:[8]; sub 16; r14 > it: stop
+        PeirEnc_emit_u8(&mut self.enc, 0x65);
+        PeirEnc_emit_u8(&mut self.enc, 0x48);
+        PeirEnc_emit_u8(&mut self.enc, 0x8B);
+        PeirEnc_emit_u8(&mut self.enc, 0x04);
+        PeirEnc_emit_u8(&mut self.enc, 0x25);
+        PeirEnc_emit_u32(&mut self.enc, 8);
+        PeirEnc_add_r_i8(&mut self.enc, PEIR_RAX, 0 - 16);
+        PeirEnc_cmp_rr(&mut self.enc, PEIR_R14, PEIR_RAX);
+        PeirEnc_jcc_label(&mut self.enc, 0x7, st_done);
+        // rdi = the return address [r14 + 8]; rsi = 16 digits (MSB first)
+        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDI, PEIR_R14, 8);
+        PeirEnc_mov_imm32(&mut self.enc, PEIR_RSI, 16);
+        var st_nib: i64 = PeirEnc_alloc_label(&mut self.enc);
+        PeirEnc_place_label(&mut self.enc, st_nib);
+        // r9 = the top nibble of rdi (shr r9, cl with cl = 60)
+        PeirEnc_mov_rr(&mut self.enc, PEIR_R9, PEIR_RDI);
+        PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
+        PeirEnc_mov_r8_imm(&mut self.enc, PEIR_RCX, 60);
+        PeirEnc_shr_cl(&mut self.enc, PEIR_R9);
+        PeirEnc_shl_r_i8(&mut self.enc, PEIR_RDI, 4);
+        // char: '0' + nibble (or 'a' + nibble - 10)
+        PeirEnc_add_r_i8(&mut self.enc, PEIR_R9, 48);
+        PeirEnc_cmp_r8_i8(&mut self.enc, PEIR_R9, 57);
+        var st_skip: i64 = PeirEnc_alloc_label(&mut self.enc);
+        PeirEnc_jcc_label(&mut self.enc, 0x6, st_skip);
+        PeirEnc_add_r_i8(&mut self.enc, PEIR_R9, 39);
+        PeirEnc_place_label(&mut self.enc, st_skip);
+        PeirEnc_mov_mem_rbp_reg(&mut self.enc, -56, PEIR_R9);
+        PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -56);
+        PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 1);
+        PeirGen_gen_panic_write(self);
+        PeirEnc_dec_r(&mut self.enc, PEIR_RSI);
+        PeirEnc_jcc_label(&mut self.enc, 0x5, st_nib);
+        // newline
+        PeirEnc_mov_imm32(&mut self.enc, PEIR_RAX, 10);
+        PeirEnc_mov_mem_rbp_reg(&mut self.enc, -56, PEIR_RAX);
+        PeirEnc_lea_rbp(&mut self.enc, PEIR_RDX, -56);
+        PeirEnc_mov_imm32(&mut self.enc, PEIR_R8, 1);
+        PeirGen_gen_panic_write(self);
+        // next frame [r14], only when it is above this one (jbe: stop)
+        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RAX, PEIR_R14, 0);
+        PeirEnc_cmp_rr(&mut self.enc, PEIR_RAX, PEIR_R14);
+        PeirEnc_jcc_label(&mut self.enc, 0x6, st_done);
+        PeirEnc_mov_rr(&mut self.enc, PEIR_R14, PEIR_RAX);
+        PeirEnc_inc_r(&mut self.enc, PEIR_R15);
+        PeirEnc_jmp_label(&mut self.enc, st_loop);
+        PeirEnc_place_label(&mut self.enc, st_done);
+        PeirEnc_pop(&mut self.enc, PEIR_RDI);
+        PeirEnc_pop(&mut self.enc, PEIR_RSI);
+        PeirEnc_pop(&mut self.enc, PEIR_R15);
+        PeirEnc_pop(&mut self.enc, PEIR_R14);
     }
 
     // CA9: the tasks the panicking one ran for (pe_runtime/conc.fd

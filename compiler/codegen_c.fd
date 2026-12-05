@@ -9217,18 +9217,42 @@ fn fast_core_vec_body(name: str, func: IrFunction, c_ret: str) -> Vec<str> {
 
 fn cg_scalar_type_ok(ty: IrType) -> bool {
     match ty {
-        IrType::I8 => { return true; }
-        IrType::I16 => { return true; }
-        IrType::I32 => { return true; }
-        IrType::I64 => { return true; }
-        IrType::U8 => { return true; }
-        IrType::U16 => { return true; }
-        IrType::U32 => { return true; }
-        IrType::U64 => { return true; }
-        IrType::F32 => { return true; }
-        IrType::F64 => { return true; }
-        IrType::Bool => { return true; }
-        _ => { return false; }
+        IrType::I8 => {
+            return true;
+        }
+        IrType::I16 => {
+            return true;
+        }
+        IrType::I32 => {
+            return true;
+        }
+        IrType::I64 => {
+            return true;
+        }
+        IrType::U8 => {
+            return true;
+        }
+        IrType::U16 => {
+            return true;
+        }
+        IrType::U32 => {
+            return true;
+        }
+        IrType::U64 => {
+            return true;
+        }
+        IrType::F32 => {
+            return true;
+        }
+        IrType::F64 => {
+            return true;
+        }
+        IrType::Bool => {
+            return true;
+        }
+        _ => {
+            return false;
+        }
     }
 }
 
@@ -10918,75 +10942,75 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 }
             }
             if !cg_slot_is(self, ptr) {
-            // Determine the effective store type, matching the Rust codegen:
-            // 1. If store_ty is explicitly set (e.g. by load_enum_field), use it
-            // 2. If the pointer has a Ptr(T) type, use the pointee type T
-            // 3. Fall back to the value's type
-            var effective_ty: IrType = value_ty_for_id(func, value);
-            match store_ty {
-                OptIrType::Some(ty) => {
-                    effective_ty = ty;
-                }
-                OptIrType::None => {
-                    // Check if the pointer's pointee type is available
-                    var ptr_meta_ty: IrType = value_ty_for_id(func, ptr);
-                    match ptr_meta_ty {
-                        IrType::Ptr(inner) => {
-                            // Use the pointee type for the store (matches Rust codegen)
-                            effective_ty = cc_box_ir_type_unbox(inner);
-                        }
-                        _ => {
+                // Determine the effective store type, matching the Rust codegen:
+                // 1. If store_ty is explicitly set (e.g. by load_enum_field), use it
+                // 2. If the pointer has a Ptr(T) type, use the pointee type T
+                // 3. Fall back to the value's type
+                var effective_ty: IrType = value_ty_for_id(func, value);
+                match store_ty {
+                    OptIrType::Some(ty) => {
+                        effective_ty = ty;
+                    }
+                    OptIrType::None => {
+                        // Check if the pointer's pointee type is available
+                        var ptr_meta_ty: IrType = value_ty_for_id(func, ptr);
+                        match ptr_meta_ty {
+                            IrType::Ptr(inner) => {
+                                // Use the pointee type for the store (matches Rust codegen)
+                                effective_ty = cc_box_ir_type_unbox(inner);
+                            }
+                            _ => {
+                            }
                         }
                     }
                 }
-            }
-            // Struct store: copy the full struct content via memcpy, not just
-            // 8 bytes. The value is a pointer to the source struct data, and
-            // the destination is a pointer to the target buffer. This is
-            // critical for load_enum_field to correctly extract inline enum
-            // payloads (e.g. Expr from ParseResultExpr::Ok(e)).
-            match effective_ty {
-                IrType::Struct(sname) => {
-                    var size: i64 = 8;
-                    var si: i64 = 0;
-                    while si < self.struct_layouts.len() {
-                        if self.struct_layouts.get(si).name == sname {
-                            size = self.struct_layouts.get(si).layout.size;
-                            break;
+                // Struct store: copy the full struct content via memcpy, not just
+                // 8 bytes. The value is a pointer to the source struct data, and
+                // the destination is a pointer to the target buffer. This is
+                // critical for load_enum_field to correctly extract inline enum
+                // payloads (e.g. Expr from ParseResultExpr::Ok(e)).
+                match effective_ty {
+                    IrType::Struct(sname) => {
+                        var size: i64 = 8;
+                        var si: i64 = 0;
+                        while si < self.struct_layouts.len() {
+                            if self.struct_layouts.get(si).name == sname {
+                                size = self.struct_layouts.get(si).layout.size;
+                                break;
+                            }
+                            si = si + 1;
                         }
-                        si = si + 1;
+                        wln(self, "    memcpy(" + p + ", " + v + ", " + int_to_str(size) + ");");
                     }
-                    wln(self, "    memcpy(" + p + ", " + v + ", " + int_to_str(size) + ");");
-                }
-                _ => {
-                    var val_ty: IrType = effective_ty;
-                    if is_ptr_type(val_ty) {
-                        wln(self, "    *(void**)" + p + " = (void*)" + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::F64) {
-                        wln(self, "    *(double*)" + p + " = " + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::F32) {
-                        wln(self, "    *(float*)" + p + " = " + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::Bool) {
-                        wln(self, "    *(bool*)" + p + " = " + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::I8) {
-                        wln(self, "    *(int8_t*)" + p + " = (int8_t)" + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::I16) {
-                        wln(self, "    *(int16_t*)" + p + " = (int16_t)" + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::I32) {
-                        wln(self, "    *(int32_t*)" + p + " = (int32_t)" + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::U8) {
-                        wln(self, "    *(uint8_t*)" + p + " = (uint8_t)" + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::U16) {
-                        wln(self, "    *(uint16_t*)" + p + " = (uint16_t)" + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::U32) {
-                        wln(self, "    *(uint32_t*)" + p + " = (uint32_t)" + v + ";");
-                    } else if ir_type_eq(val_ty, IrType::U64) {
-                        wln(self, "    *(uint64_t*)" + p + " = (uint64_t)" + v + ";");
-                    } else {
-                        wln(self, "    *(int64_t*)" + p + " = (int64_t)" + v + ";");
+                    _ => {
+                        var val_ty: IrType = effective_ty;
+                        if is_ptr_type(val_ty) {
+                            wln(self, "    *(void**)" + p + " = (void*)" + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::F64) {
+                            wln(self, "    *(double*)" + p + " = " + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::F32) {
+                            wln(self, "    *(float*)" + p + " = " + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::Bool) {
+                            wln(self, "    *(bool*)" + p + " = " + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::I8) {
+                            wln(self, "    *(int8_t*)" + p + " = (int8_t)" + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::I16) {
+                            wln(self, "    *(int16_t*)" + p + " = (int16_t)" + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::I32) {
+                            wln(self, "    *(int32_t*)" + p + " = (int32_t)" + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::U8) {
+                            wln(self, "    *(uint8_t*)" + p + " = (uint8_t)" + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::U16) {
+                            wln(self, "    *(uint16_t*)" + p + " = (uint16_t)" + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::U32) {
+                            wln(self, "    *(uint32_t*)" + p + " = (uint32_t)" + v + ";");
+                        } else if ir_type_eq(val_ty, IrType::U64) {
+                            wln(self, "    *(uint64_t*)" + p + " = (uint64_t)" + v + ";");
+                        } else {
+                            wln(self, "    *(int64_t*)" + p + " = (int64_t)" + v + ";");
+                        }
                     }
                 }
-            }
             }
         }
         Inst::GetFieldPtr(struct_ptr, field_index, _) => {
@@ -13364,19 +13388,7 @@ fn cg_report_c_stats(module: &IrModule, emitted_functions: i64, string_count: i6
         }
         ss = ss + 1;
     }
-    p_eprint_str("[c-stats] lowered_functions=" + int_to_str(module.functions.len())
-        + " live_functions=" + int_to_str(live_functions)
-        + " emitted_functions=" + int_to_str(emitted_functions)
-        + " runtime_functions=" + int_to_str(g_c_stats_runtime_fns)
-        + " lines=" + int_to_str(g_c_stats_lines)
-        + " bytes=" + int_to_str(g_c_stats_bytes)
-        + " strings=" + int_to_str(string_count)
-        + " trace_sites=" + int_to_str(g_c_stats_trace_sites)
-        + " pruned_functions=" + int_to_str(module.functions.len() - emitted_functions)
-        + " pruned_globals=" + int_to_str(module.globals.len() - live_globals)
-        + " pruned_externs=" + int_to_str(module.extern_decls.len() - live_externs)
-        + " pruned_structs=" + int_to_str(module.struct_layouts.len() - live_structs)
-        + "\n");
+    p_eprint_str("[c-stats] lowered_functions=" + int_to_str(module.functions.len()) + " live_functions=" + int_to_str(live_functions) + " emitted_functions=" + int_to_str(emitted_functions) + " runtime_functions=" + int_to_str(g_c_stats_runtime_fns) + " lines=" + int_to_str(g_c_stats_lines) + " bytes=" + int_to_str(g_c_stats_bytes) + " strings=" + int_to_str(string_count) + " trace_sites=" + int_to_str(g_c_stats_trace_sites) + " pruned_functions=" + int_to_str(module.functions.len() - emitted_functions) + " pruned_globals=" + int_to_str(module.globals.len() - live_globals) + " pruned_externs=" + int_to_str(module.extern_decls.len() - live_externs) + " pruned_structs=" + int_to_str(module.struct_layouts.len() - live_structs) + "\n");
 }
 
 pub fn CCodeGen_generate(self: &mut CCodeGen, module: IrModule) -> str {
