@@ -537,6 +537,23 @@ in memory. This track is where most of the speed is.
       step added). The rest of the red jobs followed from `fid` not
       building. None of this is pushed yet; the next layer (suite failures,
       runner memory) shows only once `fid` builds in CI.
+
+      Dec 5: the next layer is named. The committed tree does not pass
+      its own secrecy analysis under ANY compiler (reproduced with the
+      Nov 30 stage0 and with build/shared4 of Dec 3-4): since 095e215c
+      ed25519_public_key (@declassify) passes its @secret seed by reference
+      to ed_check_seed/ed_expand, and E059 forbids a secret reaching a
+      reference parameter — `@declassify` declassifies the return edge only,
+      it does not relax flows INSIDE the audited function, yet the E059 fix
+      line itself says 'call X from a function marked @declassify'.
+      Annotating the helpers is impossible: the taint then cascades through
+      sha512_bytes, ed_slice and even Vec.get/set (verified). The fix is in
+      compiler/secrecy.fd: a @declassify function must be an audited zone
+      whose internal secret flows are unreported, with only the return edge
+      declassified — or the ed25519/x25519 restructure the analysis demands.
+      Until then every workflow fails at the same step: Build fid (one stage),
+      E059 in ed25519_public_key lines 424-425. The qemu-kvm ubuntu-24.04
+      failure of android.yml was fixed the same day (qemu-system-x86).
 - [ ] CN4. The suite completes on every lane, with the release compiler (L).
       Today: the whole bootstrap suite (2,433 programs) has completed only
       on the interpreter: 1,897 of 1,983 on Nov 25. On `emit` and `--nat`,
