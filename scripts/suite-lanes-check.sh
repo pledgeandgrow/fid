@@ -33,7 +33,7 @@ lanes_of_dir() {
       on && /^  push:/ { p = 1 }
       on && /^  pull_request:/ { r = 1 }
       END { exit !(p && r) }' <(tr -d '\r' < "$f") || continue
-    if [ "$(basename "$f")" = tier1.yml ]; then
+    if [ "$(basename "$f")" = tiers.yml ]; then
       for p in $(tr -d '\r' < "$f" | sed -n 's/^ *- platform: *\([a-z0-9-]*\).*/\1/p'); do
         lanes=$(tr -d '\r' < scripts/tier1.sh | sed -n "s/^ *$p) *DEF_LANES=\"\\([^\"]*\\)\".*/\\1/p")
         printf '%s\n' $lanes

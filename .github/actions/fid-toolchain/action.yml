@@ -1,0 +1,48 @@
+# The toolchain every CI job starts from: the stable Rust compiler (the
+# frozen bootstrap lives in src/), zig (the C compiler of the self-hosted
+# build and the cross targets) and mold (the linker .cargo/config.toml asks
+# for on Linux). One place for the versions: bump them here, not in twenty
+# workflow files.
+#
+#   - uses: actions/checkout@v4
+#   - uses: ./.github/actions/fid-toolchain            # rust + zig + mold
+#   - uses: ./.github/actions/fid-toolchain
+#     with:
+#       zig: 'false'    # a job that never builds through C
+#
+# Not here: the core.autocrlf fix of the Windows jobs — it must run BEFORE
+# actions/checkout or the bash scripts arrive with CRLF, and a local action
+# does not exist on the runner until after checkout.
+
+name: fid toolchain
+description: "stable rust + zig + mold, the versions pinned in one place"
+inputs:
+  rust:
+    description: "install the stable rust toolchain"
+    required: false
+    default: 'true'
+  zig:
+    description: "install zig (the C compiler of the self-hosted build)"
+    required: false
+    default: 'true'
+  zig-version:
+    description: "zig version"
+    required: false
+    default: '0.16.0'
+  mold-extra:
+    description: "extra apt packages to install with mold on Linux (e.g. 'clang')"
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      if: inputs.rust == 'true'
+    - uses: mlugg/setup-zig@v2.2.1
+      if: inputs.zig == 'true'
+      with:
+        version: ${{ inputs.zig-version }}
+    - name: mold (Linux; the linker .cargo/config.toml asks for)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq mold ${{ inputs.mold-extra }}

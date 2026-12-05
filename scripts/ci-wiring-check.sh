@@ -164,17 +164,17 @@ for s in game work; do
 done
 # batch 13: PL2 the suite on the four tier-1 platforms per commit, RL14 the
 # fixpoint through our own backend weekly, VF11 the ownership calculus
-need PL2 $W/tier1.yml "run: |"
-need PL2 $W/tier1.yml 'FID="release/fid-dev$x" bash scripts/tier1.sh'
+need PL2 $W/tiers.yml "run: |"
+need PL2 $W/tiers.yml 'FID="release/fid-dev$x" bash scripts/tier1.sh'
 for p in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-  need PL2 $W/tier1.yml "platform: $p"
+  need PL2 $W/tiers.yml "platform: $p"
 done
 need PL2 scripts/cross-test.sh "aarch64-qemu-aarch64|arm64-qemu-aarch64"
 # PL2: runtime names imported dynamically fail the binary check; tests a
 # target cannot run (lane-skips.txt) and dynamic binaries without a loader
 # for qemu are SKIP with a reason, each with its self-test in tier1.yml
-need PL2 $W/tier1.yml "tests/tooling/bin-target-check-selftest.py"
-need PL2 $W/tier1.yml "bash tests/tooling/pl2-lane-skips-check.sh"
+need PL2 $W/tiers.yml "tests/tooling/bin-target-check-selftest.py"
+need PL2 $W/tiers.yml "bash tests/tooling/pl2-lane-skips-check.sh"
 need PL2 scripts/cross-test.sh 'LANE_SKIPS="${LANE_SKIPS:-scripts/lane-skips.txt}"'
 need PL2 scripts/cross-test.sh "bin-target-check.py --loader -"
 need PL2 scripts/bin-target-check.py "def runtime_imports(d):"
@@ -186,21 +186,21 @@ need CI4 scripts/nat-gate.sh 'if [ "${REQUIRE_LOADER:-}" = 1 ]'
 need CI4 $W/suite-all.yml "libc6-riscv64-cross"
 # PL3: Tier 2 builds and runs x86_64-macos (Mach-O checked); riscv64-linux
 # moved to suite-all.yml (both its lanes under qemu)
-need PL3 $W/tier2.yml "target: x86_64-macos"
-need PL3 $W/tier2.yml "python3 scripts/macho-check.py"
-need PL3 $W/tier2.yml 'bash scripts/cross-test.sh "$TARGET"'
+need PL3 $W/tiers.yml "target: x86_64-macos"
+need PL3 $W/tiers.yml "python3 scripts/macho-check.py"
+need PL3 $W/tiers.yml 'bash scripts/cross-test.sh "$TARGET"'
 # PL3: all four through C (scripts/tier2.sh), Windows ARM64 and FreeBSD
 # built on Linux and run on a windows-11-arm runner and in a FreeBSD VM
-need PL3 $W/tier2.yml 'LANES="c:$TARGET" FID=release/fid JOBS=3 bash scripts/tier2.sh'
-need PL3 $W/tier2.yml 'LANES="c:aarch64-windows c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh'
-need PL3 $W/tier2.yml "runs-on: windows-11-arm"
-need PL3 $W/tier2.yml "uses: vmactions/freebsd-vm@v1"
-need PL3 $W/tier2.yml "COMPARE_ONLY=1 OUT=build/tier2/lanes/c-aarch64-windows bash scripts/cross-test.sh aarch64-windows"
-need PL3 $W/tier2.yml "COMPARE_ONLY=1 OUT=build/tier2/lanes/c-x86_64-freebsd bash scripts/cross-test.sh x86_64-freebsd"
+need PL3 $W/tiers.yml 'LANES="c:$TARGET" FID=release/fid JOBS=3 bash scripts/tier2.sh'
+need PL3 $W/tiers.yml 'LANES="c:aarch64-windows c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh'
+need PL3 $W/tiers.yml "runs-on: windows-11-arm"
+need PL3 $W/tiers.yml "uses: vmactions/freebsd-vm@v1"
+need PL3 $W/tiers.yml "COMPARE_ONLY=1 OUT=build/tier2/lanes/c-aarch64-windows bash scripts/cross-test.sh aarch64-windows"
+need PL3 $W/tiers.yml "COMPARE_ONLY=1 OUT=build/tier2/lanes/c-x86_64-freebsd bash scripts/cross-test.sh x86_64-freebsd"
 need PL3 scripts/cross-test.sh 'if [ "${COMPARE_ONLY:-}" = 1 ]; then'
 need PL3 scripts/tier2.sh 'DEF_LANES="c:aarch64-windows c:x86_64-macos c:x86_64-freebsd c:riscv64-linux"'
-need PL3 $W/tier2.yml "run: FID=release/fid bash tests/tooling/tier2-targets-check.sh"
-need PL3 $W/tier2.yml "run: bash tests/tooling/tier2_compare_check.sh"
+need PL3 $W/tiers.yml "run: FID=release/fid bash tests/tooling/tier2-targets-check.sh"
+need PL3 $W/tiers.yml "run: bash tests/tooling/tier2_compare_check.sh"
 # RL2: every lane scripts/suite-all.sh knows runs on every push and pull
 # request (tier1.yml's platforms, suite-all.yml's riscv64 and wasm32 lanes)
 need RL2 $W/suite-all.yml 'run: bash scripts/suite-all.sh ${{ matrix.lanes }}'

@@ -65,6 +65,7 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
       - name: Static checks of every config (no editor, no fid)
         run: STATIC=1 bash scripts/tl/editor-check.sh
       - name: Tree-sitter CLI
@@ -74,32 +75,22 @@ jobs:
         run: npm install -g tree-sitter-cli@0.27.2
       - name: Tree-sitter grammar and Zed extension (generate, corpus, parse, queries)
         run: REQUIRE=1 bash tests/tooling/zed-check.sh
-      - uses: dtolnay/rust-toolchain@stable
       - name: Compile the Zed extension (wasm32-wasip2)
         run: |
           rustup target add wasm32-wasip2
           cd editors/zed
           cargo check --target wasm32-wasip2
-      - uses: mlugg/setup-zig@v2.2.1
-        with:
-          version: 0.16.0
-      - name: mold
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mold
       # only the files this job's build of fid reads (core and main.fd's
       # `use` closure), as bare-metal.yml does: a stdlib module the build
       # never parses (asset.fd, pe_runtime/conc.fd) must not stop the
       # editors from being run
       - name: The compiler's sources parse with stage 0
         run: FROM=compiler/main.fd bash scripts/stage0-names-check.sh
-      - name: Build the Rust bootstrap compiler
-        run: cargo build --release
       - name: Build fid (one stage)
         id: build
         env:
           CC: zig cc
-        run: ./scripts/build-selfhost.sh
+        run: bash scripts/ci/build-fid.sh
       # FC137: each check is its own step and runs whatever the others did
       # (a failing LSP check must not hide a failing debugger check)
       - name: "LSP: TL4 features (hover, definition, symbols, ...)"
