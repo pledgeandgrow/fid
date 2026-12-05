@@ -1,0 +1,1037 @@
+# Main CI (Dec 2026 consolidation; was ci.yml + suite-all.yml + tiers.yml +
+# cross.yml + windows-arm.yml, which shared the same push/PR triggers but
+# could not share builds across workflow files: the same compiler was built
+# up to six times per push on ubuntu-latest alone). Now each platform builds
+# fid once and the test jobs download it (jobs keep their historical names,
+# so branch protection keeps working):
+#
+#   build-ubuntu        zig cc build -> artifact fid-linux-x64
+#   build-ubuntu-gcc    gcc build (the generated C's portability coverage)
+#                       -> artifact fid-linux-x64-gcc
+#   build-windows       -> fid-windows-x64;  build-windows-arm on ARM64
+#   build-linux-arm     -> fid-linux-arm64;  build-macos-arm on macos-15
+#
+#   rust, gates         no fid build at all (fidesc unit tests; tree checks)
+#   selfhost            ubuntu user-facing gates (was ci.yml)
+#   selfhost-windows    the same on Windows (was ci.yml)
+#   natgate             own-backend gate, z3 proofs, encoder oracles (ci.yml)
+#   lanes               riscv64 + wasm32 suite lanes (was suite-all.yml; the
+#                       wasm leg also carries cross.yml's XT39 size gate —
+#                       cross.yml's wasm job ran the identical lane)
+#   conformance         CN11 on four backends, Windows (was suite-all.yml)
+#   tier1               PL2's four-platform proof (was tiers.yml)
+#   tier2               macOS x64 (was tiers.yml; builds in-job: one consumer)
+#   macos               the 3-stage fixpoint bootstrap on macOS — the build
+#                       IS the test, so it is never artifact-fed (cross.yml)
+#   cross, native       qemu lanes with the gcc-built fid (was cross.yml)
+#   build-only          tier2 cross lane binaries (was tiers.yml)
+#   windows-arm64       runs the aarch64-windows lane on ARM64 hardware
+#   windows-arm64-host  XT23's host checks on Windows ARM64 (windows-arm.yml)
+#   freebsd             runs the freebsd lane in a vm (was tiers.yml)
+#
+# Not here (different triggers or trust boundaries): release.yml, pages.yml,
+# verify-nightly/weekly (cron), bench/size/editors, the exotic lanes
+# (android, ios-simulator, bare-metal, freebsd-vm, wasm-runtimes).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ─── Builds: one per platform, everything else downloads ──────────────
+  build-ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: bash scripts/ci/build-fid.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release/fid-dev
+          retention-days: 1
+
+  build-ubuntu-gcc:
+    # CC=gcc on purpose: the self-host C must stay portable across compilers
+    # (was cross.yml's three identical gcc builds, now one).
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build fid (one stage, gcc)
+        run: |
+          cargo build --release
+          CC=gcc ./scripts/build-selfhost.sh
+          test -x release/fid-dev
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fid-linux-x64-gcc
+          path: release/fid-dev
+          retention-days: 1
+
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: bash scripts/ci/build-fid.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fid-windows-x64
+          path: release/fid-dev.exe
+          retention-days: 1
+
+  build-windows-arm:
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: The compiler's sources parse with stage 0
+        run: bash scripts/stage0-names-check.sh
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: bash scripts/ci/build-fid.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fid-windows-arm64
+          path: release/fid-dev.exe
+          retention-days: 1
+
+  build-linux-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build the Rust bootstrap compiler (stage 0)
+        run: cargo build --release
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: ./scripts/build-selfhost.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fid-linux-arm64
+          path: release/fid-dev
+          retention-days: 1
+
+  build-macos-arm:
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build the Rust bootstrap compiler (stage 0)
+        run: cargo build --release
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: ./scripts/build-selfhost.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fid-macos-arm64
+          path: release/fid-dev
+          retention-days: 1
+
+  # ─── No-build jobs ────────────────────────────────────────────────────
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+        with:
+          zig: 'false'
+      - name: Build
+        run: cargo build --release
+      - name: Unit tests
+        run: cargo test --release --lib
+      - name: hello.fd through the interpreter
+        shell: bash
+        run: ./target/release/fidesc run tests/bootstrap/hello.fd
+
+  gates:
+    # Checks that read the tree only (no compiler is built), so they are
+    # cheap on every push: a fixed miscompile names a test that exists
+    # (RL4), every pass switch is documented (RL19), and the rest.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Miscompile log gate (RL4)
+        run: bash scripts/miscompile-gate.sh
+      - name: Miscompile gate checks itself (RL4)
+        run: FID=none bash tests/tooling/miscompile-gate-check.sh
+      - name: Kill switches documented (RL19)
+        run: bash scripts/switch-check.sh
+      - name: No non-ASCII bytes outside comments and strings in compiler/*.fd (CN10, issue 4)
+        run: python3 scripts/ascii-check.py
+      - name: Every builtin is run by fid run or refused (FC87)
+        run: python3 scripts/builtin-coverage.py
+      - name: Roadmap files stay organised (docs/roadmap/roadmap.md)
+        run: python3 scripts/roadmap-check.py
+      - name: --nat Windows import table matches win.fd's PE_W_* constants (FC11)
+        run: python3 tests/nattools/fc11_win_imports_check.py
+      - name: Generated project counts are current (CN85)
+        run: bash scripts/counts-check.sh
+      - name: The reference's functions exist and its rules have conformance tests (CN83)
+        run: bash scripts/reference-check.sh
+      - name: Roadmap gates still wired into CI (RA16, ME17, SP15, A10, N8, N10, A12)
+        run: bash scripts/ci-wiring-check.sh
+      - name: Sources parse with the stage-0 compiler (fidesc keywords as names)
+        run: bash scripts/stage0-names-check.sh
+      - name: Error messages tested, with a Fix line and a code, no fewer than before (CE4, TL2)
+        run: python3 scripts/diag-coverage.py
+      - name: The coverage script's message and test matching (CE4)
+        run: python3 scripts/diag-coverage.py --self-test
+      - name: RL13 repro.sh verdicts, stand-in compilers
+        run: bash tests/tooling/rl13-repro-check.sh
+      - name: Mutants and constant toggles still match the sources (VF7, VF4)
+        run: python3 scripts/verify/variants.py check
+      - name: Coverage report's source mapping and line figures (VF8)
+        run: python3 scripts/verify/coverage.py --self-test
+      - name: Coverage counters' instrumenter, block and line counters (VF8)
+        run: python3 scripts/verify/cov_instrument.py --self-test
+      - name: Ownership calculus, every program up to 4 statements, and its mutants (VF11)
+        run: python3 scripts/verify/own_model.py --size 4 --self-test
+      - name: native-fixpoint.sh's verdicts, with stand-in compilers (RL14)
+        run: bash scripts/native-fixpoint-check.sh
+
+  # ─── Test jobs fed by the artifacts ───────────────────────────────────
+  selfhost:
+    needs: build-ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release
+      - name: Restore the binary
+        run: chmod +x release/fid-dev && release/fid-dev version
+      - name: fid run / ccompile
+        env:
+          CC: zig cc
+        run: |
+          ./release/fid-dev run tests/bootstrap/hello.fd
+          ./release/fid-dev ccompile tests/bootstrap/test_vec_filled.fd -o vf
+          ./vf
+      - name: Leak gate (tests/leaks)
+        env:
+          CC: zig cc
+        run: bash scripts/leak-check.sh release/fid-dev
+      - name: Expected-fail tests print what they expect (CE4)
+        run: python3 scripts/diag-tests-check.py --fid ./release/fid-dev --jobs 4 tests/bootstrap/test_diag_*_fail.fd tests/bootstrap/diagnostics/err_*.fd
+      - name: asm! register errors of emit --bare (CE4)
+        run: FID=./release/fid-dev bash tests/tooling/ce4-asm-register-check.sh
+      - name: wine (runs the Windows PE a Linux fid builds, TL6)
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends wine wine64
+          WINEDEBUG=-all timeout 300 "$(command -v wine || command -v wine64)" wineboot --init > /dev/null 2>&1 || true
+      - name: fid build with no C compiler, and --target windows-x64 run under wine (CB4, CB5, TL6)
+        env:
+          FID: release/fid-dev
+          REQUIRE_WINE: "1"
+          WINEDEBUG: "-all"
+        run: bash tests/tooling/build-no-toolchain-check.sh
+      - name: ASan + UBSan through C on a sample (M8; the whole suite runs nightly)
+        env:
+          CC: clang
+          FID: release/fid-dev
+          OUT: build/sanitize-sample
+        run: bash scripts/sanitize.sh hello test_vec_filled test_vec_builtins test_closure test_hashmap test_mem_owned_drop
+      - name: Doc examples (CU7)
+        run: python3 scripts/doctest.py stdlib --fid ./release/fid-dev
+      - name: Doc examples marked native only, built with fid emit (CU7)
+        env:
+          CC: zig cc
+        run: python3 scripts/doctest.py stdlib --fid ./release/fid-dev --emit --native-only
+      - name: Getting-started guide, step by step (N2)
+        env:
+          CC: zig cc
+        run: bash scripts/quickstart-check.sh ./release/fid-dev
+      - name: Examples lint-clean and run
+        run: bash scripts/examples-check.sh ./release/fid-dev
+      - name: Five example projects built and run (N11)
+        env:
+          CC: zig cc
+        run: bash scripts/projects-check.sh ./release/fid-dev
+      - name: fmt on compiler + stdlib, comments and behaviour kept (N4)
+        env:
+          LIMIT: "20"
+        run: bash scripts/fmt-check.sh ./release/fid-dev
+      - name: lint on every stdlib module (N5)
+        run: bash scripts/lint-check.sh ./release/fid-dev
+      - name: fid doc documents every stdlib module (N10)
+        run: FID=./release/fid-dev bash scripts/stdlib-docs.sh --gen
+      - name: the book's examples (AD6)
+        run: FID_HOME=$PWD python3 tests/book/check_book.py --fid ./release/fid-dev
+      - name: ark on a clean machine, init / add / install / build (N1)
+        env:
+          CC: zig cc
+        run: bash scripts/ark-check.sh ./release/fid-dev
+      - name: "ark suites - paths, features, projects, registry (2g.63)"
+        run: |
+          for t in ark-paths ark-features ark-projects ark-registry ark-hash-index; do
+            echo "== $t"
+            bash tests/ark/$t.sh ./release/fid-dev ark
+          done
+      - name: the package index answers (pledgeandgrow/pacts)
+        run: ./release/fid-dev ark search textkit | grep -q textkit
+      - name: fid from an installed layout, run / ccompile / emit (A10, N12)
+        env:
+          CC: zig cc
+        run: bash scripts/install-layout-check.sh ./release/fid-dev
+
+  selfhost-windows:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-windows-x64
+          path: release
+      - name: fid run hello.fd
+        run: ./release/fid-dev.exe run tests/bootstrap/hello.fd
+      - name: ark on a clean machine (N1)
+        env:
+          CC: zig cc
+        run: bash scripts/ark-check.sh ./release/fid-dev.exe
+      - name: "ark suites - paths, features, projects, registry (2g.63)"
+        run: |
+          for t in ark-paths ark-features ark-projects ark-registry ark-hash-index; do
+            echo "== $t"
+            bash tests/ark/$t.sh ./release/fid-dev.exe ark
+          done
+      - name: the package index answers (pledgeandgrow/pacts)
+        run: ./release/fid-dev.exe ark search textkit | grep -q textkit
+      - name: Getting-started guide, step by step (N2)
+        env:
+          CC: zig cc
+        run: bash scripts/quickstart-check.sh ./release/fid-dev.exe
+      - name: Five example projects built and run (N11)
+        env:
+          CC: zig cc
+        run: bash scripts/projects-check.sh ./release/fid-dev.exe
+      - name: fid from an installed layout, run / ccompile / emit (A10, N12)
+        env:
+          CC: zig cc
+        run: bash scripts/install-layout-check.sh ./release/fid-dev.exe
+
+  natgate:
+    # The own-backend gate (llvm-roadmap RL7, RA16): the IR verifier and the
+    # register-allocation checker on every emit of the whole suite, the z3
+    # proofs (ME17), the encoder oracles (RL8, TG4, FC96), the AST cache
+    # round trip (FC91). aarch64-linux runs on real hardware in tier1,
+    # riscv64-linux under qemu in the lanes job, so they are not repeated.
+    needs: build-ubuntu
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release
+      - name: Restore the binary
+        run: chmod +x release/fid-dev && release/fid-dev version
+      - name: z3 (the z3-solver wheel; rules-smt.sh uses its Python module)
+        run: python3 -m pip install --quiet z3-solver
+      - name: Rules proved by z3, every obligation unsat (ME17)
+        run: bash scripts/rules-smt.sh release/fid-dev
+      - name: nat-gate on ${{ matrix.target }}, the whole suite (RA16)
+        env:
+          CC: zig cc
+          FID: release/fid-dev
+          ALL: "1"
+          JOBS: "4"
+          REQUIRE_Z3: "1"
+          REQUIRE_LOADER: "1"
+        run: bash scripts/nat-gate.sh ${{ matrix.target }}
+      - name: nat-gate logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nat-gate-${{ matrix.target }}-${{ github.run_id }}
+          path: |
+            build/nat-gate-*.log
+            build/nat-gate/*/results.txt
+            build/nat-gate/*-native/results.txt
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: The suite as Windows PEs built by this Linux fid, run under wine (TL6)
+        continue-on-error: true
+        env:
+          FID: release/fid-dev
+          NATIVE: "1"
+          JOBS: "4"
+          WINEDEBUG: "-all"
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends wine wine64
+          bash scripts/cross-test.sh x86_64-windows-pe
+      - name: Windows PEs from Linux, results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-windows-from-linux-${{ github.run_id }}
+          path: build/cross/x86_64-windows-pe-native/results.txt
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Encoder oracles, AArch64 / RV64 / x86-64 against clang (RL8, TG4)
+        run: python3 scripts/enc-oracle.py --fid release/fid-dev --zig zig
+      - name: Encoder oracle, pe_ir's x86-64 encoders against clang (FC96)
+        run: python3 scripts/enc-oracle.py --pe --fid release/fid-dev --zig zig
+      - name: AST cache round trip over the corpus (FC91)
+        run: FID=release/fid-dev MUTATE=0 bash tests/tooling/fc91-ast-cache-roundtrip-check.sh
+
+  lanes:
+    # RL2: the suite on every backend and target, against the interpreter,
+    # the lanes of a target agreeing test by test (AGREE=1). The tier-1
+    # platforms' lanes run in the tier1 job; here: riscv64 under qemu with
+    # FID_VERIFY=1, and wasm32 — whose leg also carries cross.yml's XT39
+    # size gate and the native wasm backend checks (cross.yml's wasm job
+    # ran the identical c:wasm32-wasi lane; merged here).
+    needs: build-ubuntu
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: riscv64
+            lanes: "c:riscv64-linux native:riscv64-linux"
+          - name: wasm32
+            lanes: "c:wasm32-wasi"
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: qemu-user
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+      - name: RISC-V C library for qemu-user (CI4; dynamic native programs)
+        if: matrix.name == 'riscv64'
+        run: sudo apt-get install -y -qq libc6-riscv64-cross
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release
+      - name: Restore the binary
+        run: |
+          chmod +x release/fid-dev
+          cp release/fid-dev release/fid
+          release/fid version
+      - name: "wasmtime (XT41: a second WASI runtime on the wasm lane)"
+        if: matrix.name == 'wasm32'
+        run: |
+          curl -fsSL https://wasmtime.dev/install.sh | bash -s -- --version v37.0.0 >/dev/null
+          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+      - name: Hello-size regression gate (XT39)
+        # Ratchet: hello was 103,550 bytes with fid 0.8.8-unstable (Dec 1);
+        # LIMIT=20480 is the target, not yet (was cross.yml's wasm job).
+        if: matrix.name == 'wasm32'
+        run: FID=release/fid LIMIT=105000 bash tests/wasm/size-check.sh
+      - name: C through wasm32-wasi builds and runs (known bug 2g.61)
+        if: matrix.name == 'wasm32'
+        env:
+          CC: zig cc
+        run: bash tests/tooling/wasm-c-2g61-check.sh release/fid
+      - name: The suite on ${{ matrix.lanes }}
+        env:
+          CC: zig cc
+          FID: release/fid
+          FID_VERIFY: "1"
+          JOBS: "4"
+          AGREE: "1"
+          OUT: build/suite-all
+        run: bash scripts/suite-all.sh ${{ matrix.lanes }}
+      - name: The native WebAssembly backend (fid wasm)
+        if: always() && matrix.name == 'wasm32'
+        env:
+          FID: release/fid
+          JOBS: "4"
+        run: bash scripts/wasm-test.sh
+      - name: "fid wasm under Node and wasmtime (XT41: WASI coverage and panic traces)"
+        if: always() && matrix.name == 'wasm32'
+        env:
+          FID: release/fid
+        run: |
+          bash tests/wasm/wasi-check.sh
+          bash tests/wasm/trace-check.sh
+      - name: fid wasm tasks that switch stacks, processes, array bounds (PL4, CI5)
+        if: always() && matrix.name == 'wasm32'
+        env:
+          FID: release/fid
+        run: bash tests/wasm/task-switch-check.sh
+      - name: fid wasm structured control flow (TG16)
+        if: always() && matrix.name == 'wasm32'
+        env:
+          FID: release/fid
+        run: bash tests/wasm/stackify-check.sh
+      - name: Human-readable suite summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f build/suite-all/report.md ]; then
+            cat build/suite-all/report.md >> "$GITHUB_STEP_SUMMARY"
+          elif [ -f build/suite-all/report.txt ]; then
+            printf '```text\n' >> "$GITHUB_STEP_SUMMARY"
+            cat build/suite-all/report.txt >> "$GITHUB_STEP_SUMMARY"
+            printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-all-${{ matrix.name }}-${{ github.run_id }}
+          path: |
+            build/suite-all/*/results.txt
+            build/suite-all/*-native/results.txt
+            build/suite-all/disagree.txt
+            build/suite-all/report.md
+            build/suite-all/report.txt
+            build/suite-all/failures/**
+            build/wasm-native/results.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  conformance:
+    # CN11: every rule of reference.md, one program each, on four backends.
+    # A program that fails on any backend fails the job.
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-windows-x64
+          path: release
+      - name: Conformance on run, ccompile, emit, nat
+        env:
+          CC: zig cc
+        run: |
+          mkdir -p build
+          python scripts/verify/expect.py --fid release/fid-dev.exe             --backends run,ccompile,emit,nat -j 4 -q             --summary build/conformance-summary.txt tests/conformance
+      - name: Conformance summary
+        if: always()
+        run: |
+          [ -f build/conformance-summary.txt ] || exit 0
+          { echo '### Conformance (CN11)'; echo '```text'; cat build/conformance-summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-${{ github.run_id }}
+          path: build/conformance-summary.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  tier1:
+    # PL2 (competitive-roadmap): tier 1 is Windows x64, Linux x64, macOS ARM64
+    # and Linux ARM64, and on tier 1 the whole suite passes on every commit:
+    # scripts/tier1.sh, each test through the C path and through our own
+    # backend against the interpreter, every lane agreeing, every
+    # expected-fail test refused. A platform is tier 1 while its leg is green.
+    needs: [build-ubuntu, build-windows, build-linux-arm, build-macos-arm]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+            artifact: fid-windows-x64
+          - platform: linux-x64
+            os: ubuntu-latest
+            artifact: fid-linux-x64
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            artifact: fid-linux-arm64
+          - platform: macos-arm64
+            os: macos-15
+            artifact: fid-macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: coreutils (macOS; GNU timeout for the suite scripts)
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils || true
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: The tier-1 scripts' own checks (no compiler)
+        run: |
+          py=python3; command -v python3 > /dev/null 2>&1 || py=python
+          "$py" tests/tooling/bin-target-check-selftest.py
+          if [ "$RUNNER_OS" = Linux ]; then bash tests/tooling/pl2-lane-skips-check.sh; fi
+      - name: The compiler's sources parse with stage 0
+        run: bash scripts/stage0-names-check.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: release
+      - name: Seed sanity (the pinned stage-0 compiler runs at all)
+        run: |
+          bash scripts/stage0-fetch.sh || echo "no seed for this host yet"
+          x=""; [ "$RUNNER_OS" = Windows ] && x=".exe"
+          chmod +x "release/fid-dev$x" 2>/dev/null || true
+          if [ -x "release/stage0/fid$x" ]; then
+            "release/stage0/fid$x" version
+            "release/stage0/fid$x" run tests/bootstrap/hello.fd | head -1
+          fi
+      - name: The whole suite on ${{ matrix.platform }}
+        env:
+          CC: zig cc
+          PLATFORM: ${{ matrix.platform }}
+          JOBS: "4"
+        run: |
+          x=""; [ "$RUNNER_OS" = Windows ] && x=".exe"
+          FID="release/fid-dev$x" bash scripts/tier1.sh
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier1-${{ matrix.platform }}-${{ github.run_id }}
+          path: |
+            build/tier1/summary.md
+            build/tier1/lanes.txt
+            build/tier1/rejected.txt
+            build/tier1/lanes/*/results.txt
+            build/tier1/lanes/*-native/results.txt
+            build/tier1/lanes/disagree.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  tier2:
+    # macOS x64: one consumer on one platform, so the build stays in-job.
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-x64
+            os: macos-15-intel
+            target: x86_64-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"   # rustc overflowed its stack on macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: coreutils (macOS; GNU timeout for the suite scripts)
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils || true
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: The compiler's sources parse with stage 0
+        run: bash scripts/stage0-names-check.sh
+      - name: Build the Rust bootstrap compiler (stage 0)
+        run: cargo build --release
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+          SPLIT: "16"
+          JOBS: "2"
+        run: |
+          ./scripts/build-selfhost.sh
+          cp release/fid-dev release/fid
+
+      - name: hello on ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -e
+          mkdir -p build/tier2
+          ./release/fid emit tests/bootstrap/hello.fd --target "$TARGET" -o build/tier2/hello
+          case "$TARGET" in
+            *-macos) python3 scripts/macho-check.py build/tier2/hello ;;
+          esac
+          chmod +x build/tier2/hello
+          ./release/fid run tests/bootstrap/hello.fd > build/tier2/hello.ref
+          ./build/tier2/hello > build/tier2/hello.got
+          diff -u build/tier2/hello.ref build/tier2/hello.got
+
+      - name: The suite on ${{ matrix.target }}, compared with the interpreter
+        env:
+          TARGET: ${{ matrix.target }}
+        run: NATIVE=1 FID=release/fid JOBS=3 bash scripts/cross-test.sh "$TARGET"
+
+      - name: The suite through C on ${{ matrix.target }} (scripts/tier2.sh)
+        if: always()
+        env:
+          TARGET: ${{ matrix.target }}
+          CC: zig cc
+        run: LANES="c:$TARGET" FID=release/fid JOBS=3 bash scripts/tier2.sh
+
+      - name: ark on a clean machine, and the package index (N1, pacts)
+        if: always()
+        env:
+          CC: zig cc
+        run: |
+          bash scripts/ark-check.sh release/fid
+          for t in ark-paths ark-features ark-projects ark-registry ark-hash-index; do
+            echo "== $t"
+            bash tests/ark/$t.sh ./release/fid ark
+          done
+          ./release/fid ark search textkit | grep -q '^textkit 1\.'
+
+      - name: Every suite binary is a well-formed Mach-O (x86_64-macos)
+        if: always() && matrix.target == 'x86_64-macos'
+        run: |
+          bad=0; n=0
+          for b in build/cross/x86_64-macos-native/*.bin; do
+            [ -f "$b" ] || continue
+            n=$((n + 1))
+            python3 scripts/macho-check.py "$b" --quiet || { echo "macho-check: $b"; bad=$((bad + 1)); }
+          done
+          echo "macho-check: $n binaries, $bad bad"
+          [ "$n" -gt 0 ] && [ "$bad" = 0 ]
+
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier2-${{ matrix.platform }}-${{ github.run_id }}
+          path: |
+            build/cross/${{ matrix.target }}-native/results.txt
+            build/tier2/summary.md
+            build/tier2/lanes/*/results.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  macos:
+    # The 3-stage fixpoint bootstrap on macOS (cross.yml): the build IS the
+    # test, so this job is never artifact-fed.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-macos
+          - os: macos-15-intel
+            target: x86_64-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      CC: clang
+      RUST_MIN_STACK: "268435456"   # rustc overflowed its stack (SIGBUS) on macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Build the Rust bootstrap compiler
+        run: cargo build --release
+      - name: Bootstrap fid (3 stages, fixpoint)
+        run: RELEASE=1 ./scripts/bootstrap.sh
+      - name: hello through C
+        run: |
+          ./release/fid ccompile tests/bootstrap/hello.fd -o hello
+          ./hello
+      - name: coreutils (GNU timeout for cross-test.sh; macOS has none)
+        run: |
+          brew install coreutils || true
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Suite through C, compared with the interpreter
+        env:
+          CC: zig cc
+        run: FID=release/fid JOBS=3 bash scripts/cross-test.sh ${{ matrix.target }}
+
+  cross:
+    needs: build-ubuntu-gcc
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux, riscv64-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: qemu-user
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64-gcc
+          path: release
+      - name: Restore the binary
+        run: |
+          chmod +x release/fid-dev
+          cp release/fid-dev release/fid
+          release/fid version
+      - name: Suite on ${{ matrix.target }} (zig cc, qemu-user)
+        env:
+          CC: zig cc
+        run: FID=release/fid JOBS=4 bash scripts/cross-test.sh ${{ matrix.target }}
+
+  native:
+    # Our own backend (compiler/nat_ir.fd) on the three Linux targets, the
+    # whole suite with the IR verifier on, and the C path on the same target
+    # compared test by test (RL2, RL22).
+    needs: build-ubuntu-gcc
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-linux, aarch64-linux, riscv64-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: qemu-user
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64-gcc
+          path: release
+      - name: Restore the binary
+        run: |
+          chmod +x release/fid-dev
+          cp release/fid-dev release/fid
+          release/fid version
+      - name: Suite, our backend and the C path, on ${{ matrix.target }}
+        env:
+          CC: zig cc
+          FID: release/fid
+          FID_VERIFY: 1
+          JOBS: 4
+          AGREE: 1
+        run: bash scripts/suite-all.sh native:${{ matrix.target }} c:${{ matrix.target }}
+
+  build-only:
+    # Windows ARM64 and FreeBSD through C: the lane binaries are built here
+    # (zig cc cross-compiles), then run on the target by the windows-arm64
+    # and freebsd jobs below.
+    if: github.event_name != 'pull_request'
+    needs: build-ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+        with:
+          mold-extra: 'qemu-user'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release
+      - name: Restore the binary
+        run: |
+          chmod +x release/fid-dev
+          cp release/fid-dev release/fid
+          release/fid version
+      - name: The Tier 2 targets in both spellings, binaries checked (riscv64 run)
+        run: FID=release/fid bash tests/tooling/tier2-targets-check.sh
+      - name: A lane built here and run elsewhere is compared (no compiler)
+        run: bash tests/tooling/tier2_compare_check.sh
+      - name: The suite built for aarch64-windows and x86_64-freebsd
+        env:
+          CC: zig cc
+        run: LANES="c:aarch64-windows c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh
+      - name: The Windows ARM64 binaries and their references
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier2-aarch64-windows-${{ github.run_id }}
+          path: build/tier2/lanes/c-aarch64-windows/
+          if-no-files-found: error
+          retention-days: 3
+      - name: The FreeBSD binaries and their references
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier2-x86_64-freebsd-${{ github.run_id }}
+          path: build/tier2/lanes/c-x86_64-freebsd/
+          if-no-files-found: error
+          retention-days: 3
+
+  windows-arm64:
+    if: github.event_name != 'pull_request'
+    needs: build-only
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tier2-aarch64-windows-${{ github.run_id }}
+          path: build/tier2/lanes/c-aarch64-windows
+      - name: Run the suite's ARM64 executables
+        run: bash build/tier2/lanes/c-aarch64-windows/run-all.sh
+      - name: Compare with the interpreter's output
+        env:
+          HOST_ARCH: aarch64
+        run: COMPARE_ONLY=1 OUT=build/tier2/lanes/c-aarch64-windows bash scripts/cross-test.sh aarch64-windows
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier2-windows-arm64-results-${{ github.run_id }}
+          path: build/tier2/lanes/c-aarch64-windows/results.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-arm64-host:
+    # XT23 (target-roadmap): the suite on a Windows ARM64 host — the
+    # interpreter and the aarch64-windows C path, and the ARM64 PE writer's
+    # honest refusal (XT22; was windows-arm.yml).
+    needs: build-windows-arm
+    runs-on: windows-11-arm
+    timeout-minutes: 200
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-windows-arm64
+          path: release
+      - name: The suite through the interpreter and the aarch64-windows C path
+        env:
+          CC: zig cc
+          JOBS: "4"
+        run: |
+          python3 scripts/verify/expect.py --fid release/fid-dev.exe \
+            --backends run,ccompile
+      - name: The ARM64 PE writer's refusal is still the honest one (XT22)
+        run: |
+          set +e
+          out=$(release/fid-dev.exe emit tests/bootstrap/hello.fd --target aarch64-windows -o build/hello-arm64.exe 2>&1)
+          rc=$?
+          echo "$out" | head -3
+          test $rc -ne 0 && echo "$out" | grep -qi "aarch64-windows"
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64-host-${{ github.run_id }}
+          path: build/expect/
+          if-no-files-found: ignore
+
+  freebsd:
+    if: github.event_name != 'pull_request'
+    needs: build-only
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tier2-x86_64-freebsd-${{ github.run_id }}
+          path: build/tier2/lanes/c-x86_64-freebsd
+      - name: Run the suite's FreeBSD executables in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y bash
+          run: |
+            chmod +x build/tier2/lanes/c-x86_64-freebsd/*.bin
+            bash build/tier2/lanes/c-x86_64-freebsd/run-all.sh
+      - name: Compare with the interpreter's output
+        run: COMPARE_ONLY=1 OUT=build/tier2/lanes/c-x86_64-freebsd bash scripts/cross-test.sh x86_64-freebsd
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier2-freebsd-results-${{ github.run_id }}
+          path: build/tier2/lanes/c-x86_64-freebsd/results.txt
+          if-no-files-found: ignore
+          retention-days: 14
