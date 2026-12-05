@@ -554,6 +554,25 @@ in memory. This track is where most of the speed is.
       Until then every workflow fails at the same step: Build fid (one stage),
       E059 in ed25519_public_key lines 424-425. The qemu-kvm ubuntu-24.04
       failure of android.yml was fixed the same day (qemu-system-x86).
+      Dec 5 addition — THE BOOTSTRAP PARADOX: the audited-zone fix was
+      applied to compiler/secrecy.fd (the missing `!self.declassify` guard
+      in sec_apply_summary, matching the guards sec_ret and the
+      write-through-reference check already had) — and the verification
+      build still failed with the same E059s. Reason: the secrecy analysis
+      is frozen INTO the stage0 binary; the fixed secrecy.fd only takes
+      effect in a compiler built FROM it, which stage0 can never produce
+      because its own frozen analysis rejects the tree first. The fix
+      cannot bootstrap itself. Escape paths, in order of preference:
+      (1) strip the @secret/@declassify annotations from stdlib crypto
+      LOCALLY (uncommitted), build stage1 with stage0 — no annotations, no
+      analysis — then restore them and let the fixed stage1 build the real
+      tree; annotations affect checking only, not codegen;
+      (2) pin an older stage0 from before the secrecy analysis existed, if
+      the tree still compiles under it (unlikely, the tree moves fast);
+      (3) a compiler flag/env switch that disables secrecy analysis, if
+      one is ever added — worth adding now exactly for this.
+      The verification script is build/cnfix/sweep-native.sh; the failed
+      build log is build/cnfix/verify-build.log.
 - [ ] CN4. The suite completes on every lane, with the release compiler (L).
       Today: the whole bootstrap suite (2,433 programs) has completed only
       on the interpreter: 1,897 of 1,983 on Nov 25. On `emit` and `--nat`,
