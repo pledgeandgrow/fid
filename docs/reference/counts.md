@@ -7,19 +7,19 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 405,762 |
-| Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 115,698 |
-| Standard library (`stdlib/*.fd`, top level) | 466 | 352,274 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 406,161 |
+| Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
+| Standard library (`stdlib/*.fd`, top level) | 466 | 352,287 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,523 |
 | Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,218 |
 | Tools (`tools/*.fd`) | 49 | 47,492 |
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5269 |
-| Bootstrap tests (`tests/bootstrap/*.fd`) | 2595 |
+| All `.fd` files under `tests/` | 5293 |
+| Bootstrap tests (`tests/bootstrap/*.fd`) | 2616 |
 | Self-host tests (`tests/selfhost/*.fd`) | 48 |
-| Conformance programs (`tests/conformance/**/*.fd`) | 1891 |
+| Conformance programs (`tests/conformance/**/*.fd`) | 1895 |
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |
 | Leak-gate programs (`tests/leaks/*.fd`) | 23 |
 | Native-tool `.fd` files (`tests/nattools/*.fd`) | 90 |
@@ -29,8 +29,8 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Tooling `.fd` files (`tests/tooling/*.fd`) | 23 |
 | Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 245 |
 | Examples (`examples/*.fd`) | 13 |
-| CI workflows (`.github/workflows/*.yml` + `.yaml`) | 21 |
-| Installer directory entries (`installer/*`) | 14 |
+| CI workflows (`.github/workflows/*.yml` + `.yaml`) | 16 |
+| Installer directory entries (`installer/*`) | 5 |
 
 | Roadmap file | Done | Partial | Open |
 |--------------|------|---------|------|
@@ -40,7 +40,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `compiler-roadmap.md` | 92 | 62 | 26 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
-| `end-roadmap.md` | 1 | 25 | 5 |
+| `end-roadmap.md` | 2 | 25 | 4 |
 | `evolution-roadmap.md` | 9 | 1 | 24 |
 | `external-roadmap.md` | 1 | 0 | 14 |
 | `inc-roadmap.md` | 29 | 0 | 0 |

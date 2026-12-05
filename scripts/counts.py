@@ -171,7 +171,7 @@ def github_counts():
     out["latest_release_prerelease"] = bool(rel.get("prerelease"))
     out["latest_release_assets"] = len(rel.get("assets", []))
     workflows = {}
-    for wf in ["ci.yml", "tiers.yml", "macos-native.yml", "suite-all.yml", "verify-weekly.yml"]:
+    for wf in ["main.yml", "macos-native.yml", "verify-weekly.yml"]:
         try:
             data = gh_api_json(f"repos/{repo}/actions/workflows/{wf}/runs?per_page=1")
             workflows[wf] = int(data.get("total_count", 0))
