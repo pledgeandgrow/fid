@@ -127,6 +127,11 @@ need BM9 bench/check.sh 'AB_REUSE'
 # batch 7: BM10 results history and the website, RT11 idle connections,
 # VF4 PEIR_* toggles on Windows
 need BM10 $W/verify-weekly.yml "bash bench/history.sh build/bench/run-all.md"
+# CN21 (Dec 5): the release-tag scoreboard job compares this and the
+# previous tag's fid and keeps the results as an artifact
+need CN21 $W/bench.yml "scoreboard"
+need CN21 $W/bench.yml "bench/compare.py"
+need CN21 $W/bench.yml "bench/scoreboard.py"
 need BM10 $W/verify-weekly.yml "name: bench-weekly-history"
 need BM10 $W/pages.yml "bash bench/page-merge.sh"
 need RT11 $W/verify-weekly.yml "bash bench/idle/run.sh"

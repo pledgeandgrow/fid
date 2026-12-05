@@ -47,7 +47,7 @@
 >   taken while another session compiles is not a result.
 > - **Release compiler**: the binary `RELEASE=1 ./scripts/bootstrap.sh`
 >   makes, which `scripts/release-fresh.sh` accepts.
-> - **Done means proved** ([goal-workflow.md](../notes/goal-workflow.md) rule 4): a dated note in the
+> - **Done means proved** ([goal-workflow.md](../reference/goal-workflow.md) rule 4): a dated note in the
 >   entry with the numbers and the binary that gave them.
 
 ## The state it starts from (Nov 28)
@@ -58,7 +58,7 @@
 | CI | `.github/workflows/` (14 workflows) | On e1115799 six workflows failed and three had no result; only the `rust` job passes; no green `ci.yml` or `tier1.yml` since Nov 21; the runs on 95f10537 had no result when this was written |
 | Release | the six documents of 95f10537, the `v0.8.7-unstable` release | The documents say a fixpoint-checked 3-stage build; the release is a draft with one `SHA256SUMS.txt` and its Release workflow run was cancelled; on the dev machine `release/fid.exe` is still the Nov 27 build, which `release-fresh.sh` calls stale |
 | Suite | `tests/bootstrap` (2,433 programs) | Completed on `run` only (1,897 of 1,983, Nov 25); the C lane never completed; not rerun on the v0.8.7 compiler |
-| Native backends | `tests/conformance`, miscompile log | 1,618 of 1,618 on `run`; CF33 to CF36 fail natively: a closure that captures a `str` prints an address, one that captures a reference exits 1, `main` without `return` exits 1073872504, `comptime if` in a generic function prints nothing; 14 of the 22 wrong-code rows of the log are open |
+| Native backends | `tests/conformance`, miscompile log | 1,618 of 1,618 on `run`. Stale when written, corrected Dec 5: CF33 to CF36 were fixed by CN18 on Dec 1-3 and re-verified on Dec 5 (a closure capturing a `str` prints it, capture-by-reference exits 0, `main` without `return` exits 0, `comptime if` in a generic prints both branches); every wrong-code row of the miscompile log is fixed except D20 (`i128`, a redesign — rejected with E020 since FC28, so a controlled rejection, not a miscompile). Left for CN12: a full native conformance sweep green in CI |
 | Speed of generated code | `docs/benchmarks.md`, Nov 28 | fib(40) 2x Rust; n-body and spectral-norm 3 to 9x; k-nucleotide 4 to 7x; pidigits 11 to 18x |
 | Compile speed | CS1, CS4, CS6, BM6 | hello `emit` 0.93 to 0.96 s (target 0.5), `check` 0.33 to 0.40 s; self `dump-c` 43.5 s; a one-line edit about 700 ms; the 1M-line build never completed |
 | Type checker | `compiler/typechecker.fd` | `T::Item`, `dyn T`, a type parameter and `_` are compatible with everything; narrowing is checked in `main` only; effect names are not validated; a capability is decided by the callee's name |
@@ -103,7 +103,7 @@
 - **Stage 0 pins the language, and the pin is broken.** Until CN1 lands no
   change to `compiler/*.fd` is checked by CI, and every proof in this file
   is by hand.
-- **Another session edits the tree.** [goal-workflow.md](../notes/goal-workflow.md) rule 2: run
+- **Another session edits the tree.** [goal-workflow.md](../reference/goal-workflow.md) rule 2: run
   `git status --porcelain -- <file>` before touching a file. While this
   file was written on Nov 28, another session committed seven documents
   (95f10537) and modified four files of `compiler/`.
