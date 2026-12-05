@@ -25,7 +25,7 @@ check() { # check <label> <text> <fixed string> <want: 1 present, 0 absent>
     fi
 }
 main_of() { # main_of <c file>: the body of main_entry
-    awk '/^int64_t main_entry\(void\* v0\) \{/{p=1} p{print} p&&/^}/{exit}' "$1"
+    awk '/^(static )?int64_t main_entry\(void\* v0\) \{/{p=1} p{print} p&&/^}/{exit}' "$1"
 }
 expected() { # the "// Expected output:" block of a test
     awk '/^\/\/ Expected output:/{p=1; next} p&&/^\/\/ /{sub(/^\/\/ /,""); print; next} p{exit}' "$1"
@@ -51,5 +51,52 @@ check "parser: main calls no config_keys" "$pbody" "config_keys((" 0
 check "parser: main calls no config_values" "$pbody" "config_values((" 0
 check "parser: main still calls the run-time parser" "$pbody" "parse_nums_rt((" 1
 check "parser: the parsed 300 is in main" "$pbody" "300LL" 1
+# Nested compile-time unrolling: a literal inner `for` inside a
+# non-literal outer `for` or `while` must still be unrolled. The
+# compile-time pass rebuilds those statements after transforming their
+# bodies; when it did not, the inner loop survived in `main` (one call to
+# the marker instead of sixteen) and the cold-bootstrap C differed.
+cat >"$tmp/nested-unroll.fd" <<'EOF'
+fn ct_nested_mark_for(x: i64) -> i64 { return x + 1; }
+fn ct_nested_mark_while(x: i64) -> i64 { return x + 2; }
+
+fn main() -> i64 {
+    var acc: i64 = 0;
+    var blocks: i64 = 1;
+    for block in 0..blocks {
+        for i in 0..16 {
+            acc = acc + ct_nested_mark_for(block + i);
+        }
+    }
+    var n: i64 = 0;
+    while n < 1 {
+        for j in 0..16 {
+            acc = acc + ct_nested_mark_while(n + j);
+        }
+        n = n + 1;
+    }
+    println(acc);
+    return 0;
+}
+EOF
+if "$FID" dump-c "$tmp/nested-unroll.fd" >"$tmp/nested-unroll.c" 2>"$tmp/nested-unroll.err"; then
+    for nm in ct_nested_mark_for ct_nested_mark_while; do
+        calls=$(grep -oF "$nm((void*)" "$tmp/nested-unroll.c" | wc -l | tr -d ' ')
+        if [ "$calls" = 16 ]; then
+            echo "ok    nested unroll: $nm sixteen times"
+        else
+            echo "FAIL  nested unroll: $nm call count $calls (want 16)"
+            fail=1
+        fi
+    done
+else
+    echo "FAIL  nested unroll: does not compile"
+    sed 's/^/      /' "$tmp/nested-unroll.err" | head -12
+    fail=1
+fi
+nu_out=$("$FID" run "$tmp/nested-unroll.fd" 2>/dev/null | grep -v '^\[')
+if [ "$nu_out" = 288 ]; then echo "ok    nested unroll: output"; else
+    echo "FAIL  nested unroll: output '$nu_out' (want 288)"; fail=1; fi
+
 rm -rf "$tmp"
 exit $fail
