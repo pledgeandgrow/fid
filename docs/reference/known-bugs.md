@@ -17,7 +17,13 @@ needs the conservative collector (currently Windows-only), runs with the AST
 and import cache serializers disabled, and is far slower and more memory-hungry
 than the pinned self-hosted bootstrap. `scripts/cold-bootstrap.sh` is therefore
 a provenance proof, while `scripts/bootstrap.sh` still requires a self-hosted
-stage 0.
+stage 0. Follow-up validation on Dec 5 ran two full cache-enabled checks: the
+first saved 77 import-cache entries and the second hit all 77, both with no
+errors. The strict stage-2/stage-3 C fixpoint does not yet hold: the outputs
+contain the same strings and function names, but ordering differs and 47
+compared function bodies differ. The stage-3 binary compiles and passes smoke
+tests, so this is a remaining determinism/correctness investigation rather
+than a failure to produce a working compiler.
 
 **2g.23 — pe_ir: a by-value fixed array past ~28 KB reads garbage.**
 A `[i64; N]` parameter passed by value truncates past about index 3,500 under
