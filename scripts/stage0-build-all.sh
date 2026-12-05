@@ -14,7 +14,7 @@ mk() {  # mk <zig-triple> <out> <extra-libs>
   local ok=1
   for i in 0 1 2 3 4 5 6 7; do
     if [ ! -f "$S/fid_w_$i.$t.o" ]; then
-      zig cc -target "$t" -O2 -w -fno-strict-aliasing -fwrapv -D_GNU_SOURCE \
+      zig cc -target "$t" -O2 -w -fno-strict-aliasing -fwrapv -D_GNU_SOURCE -Wno-error -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-return-type \
         -c "$S/fid_w_$i.c" -o "$S/fid_w_$i.$t.o" || { ok=0; break; }
     fi
   done

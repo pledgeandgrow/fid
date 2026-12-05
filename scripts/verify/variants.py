@@ -127,11 +127,11 @@ MUTANTS = [
     # test_verify_opt_promote_facts.fd. ipcp: two different constants for
     # one parameter no longer make it vary (the first one wins)
     ("ipcp-first-constant-wins", ("compiler/iropt.fd",
-                                  "} else if old != cval + 2 {",
-                                  "} else if old != cval + 2 && false {"), ["emit"]),
+                                  "} else if cvals.get(ci * 8 + aj) != cval {",
+                                  "} else if cvals.get(ci * 8 + aj) != cval && false {"), ["emit"]),
     # gconst: a global stored to keeps its loads folded to the initializer
     ("gconst-stored-folded", ("compiler/iropt.fd",
-                              "bad.set(o, 1);\n                                cval.set(cand.get(o) - 1, 0 - 1);",
+                              "bad.set(o, 1);\n                                cfold.set(cand.get(o) - 1, 0);",
                               "bad.set(o, 0);"), ["emit"]),
     # promote: at a join whose predecessors stored different values, the
     # first predecessor's value is used
