@@ -16,7 +16,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5296 |
+| All `.fd` files under `tests/` | 5295 |
 | Bootstrap tests (`tests/bootstrap/*.fd`) | 2616 |
 | Self-host tests (`tests/selfhost/*.fd`) | 48 |
 | Conformance programs (`tests/conformance/**/*.fd`) | 1897 |
@@ -30,7 +30,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 245 |
 | Examples (`examples/*.fd`) | 13 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 16 |
-| Installer directory entries (`installer/*`) | 14 |
+| Installer directory entries (`installer/*`) | 5 |
 
 | Roadmap file | Done | Partial | Open |
 |--------------|------|---------|------|
