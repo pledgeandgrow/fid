@@ -19,18 +19,22 @@ than the pinned self-hosted bootstrap. `scripts/cold-bootstrap.sh` is therefore
 a provenance proof, while `scripts/bootstrap.sh` still requires a self-hosted
 stage 0. Follow-up validation on Dec 5 ran two full cache-enabled checks: the
 first saved 77 import-cache entries and the second hit all 77 and decoded the
-stdlib AST artifact (`Stdlib parsed ok (cached)`), both with no errors. The strict stage-2/stage-3 C fixpoint does not yet hold. Its main
-cause was identified and fixed: fidesc emitted negative global initializers as
-zero, so `g_lw_own_move` never enabled the EV8 ownership-move optimization. With
-that fixed, stage 1 emits the same 63 `__own<N>` variant names and 479 references
-as the later stages. An apparent `sec_apply_summary` difference in the first
-stage-3/stage-4 comparison was not a miscompile: `compiler/secrecy.fd` changed
-between those two emissions, so that comparison did not use identical input. The
-fixed stage-2 C is still not byte-identical to the prior stage-4 C. Function
-order and all function bodies except `crypto_sha256_bytes` match. In that one
-function the fixed stage-2 output unrolls the literal `for i in 0..16` loop
-while the prior stage-4 output does not. A same-source fixed-chain comparison is
-still needed before calling this a compiler determinism bug.
+stdlib AST artifact (`Stdlib parsed ok (cached)`), both with no errors. The
+strict-C mismatch that remained after those checks has been isolated and fixed.
+fidesc emitted negative global initializers as zero, so `g_lw_own_move` never
+enabled the EV8 ownership-move optimization; and `aggressive_comptime_stmt`
+dropped mutations made inside `for`/`while` bodies because it never wrote the
+statement back, making nested compile-time loop unrolling depend on enum-payload
+aliasing. An apparent `sec_apply_summary` difference in the first comparison was
+not a miscompile: `compiler/secrecy.fd` changed between those two emissions. On
+Dec 5 a same-source snapshot stamped with identical build metadata was emitted
+by the fixed compiler, that C was compiled, and the child emitted the compiler
+again: the two C files were byte-identical (117,741,805 bytes, sha256
+`cb278fb6919ae5badb348c87d2a87bb69e8d580977dca1afc47a50f20394eed4`). This was a
+self-hosted parent/child validation of the compiler source; the full fidesc cold
+chain has not yet been rerun end-to-end after the writeback fix. The remaining
+cold-bootstrap bug is practicality and portability, not a known correctness
+blocker.
 
 
 **2g.120 — match bindings of `Vec`/`HashMap` enum payloads can mutate the
