@@ -156,7 +156,8 @@ def classify(text):
         (lambda: n.startswith("Type error"), "OtherTypeError"),
         # TL2: inline assembly (pe_ir.fd), and checks of the compiler's own
         # output (ir.fd's verifier, the C split's units): E078, E999
-        (lambda: n.startswith("asm! in "), "OtherCheck"),
+        (lambda: n.startswith("asm! in ") or n.startswith('asm!("'), "OtherCheck"),
+        (lambda: n.startswith("internal compiler error"), "InternalError"),
         (lambda: n.startswith("function '") and ("' has no blocks" in n or "': block " in n
                                                  or "' is defined twice (units " in n), "InternalError"),
     ]
@@ -185,6 +186,11 @@ def lexer_class(n):
 # TL2: helpers that prefix a message with its class (escape.fd, secrecy.fd,
 # borrowck.fd); a call `helper(self, ..., "text" + ...)` is a message
 HELPER = re.compile(r"\b(esc_error|sec_error|violation)\(self\s*,")
+# FC105: the asm! template errors (nat_ir.fd ng_asm_error(g, tpl, line, why),
+# pe_ir.fd peir_asm_error(tpl, fn, line, why, fix)) print
+# `asm!("tpl") in f (line N): why` and always end in a Fix line; the
+# literal of a peir_asm_error call is its Fix, not a message
+ASM_HELPER = re.compile(r"\b(ng_asm_error|peir_asm_error)\(")
 HELPER_CLASS = {
     "esc_error": "Reference error (line 1): ",
     "sec_error": "Security error (@secret) (line 1): ",
@@ -262,10 +268,13 @@ def collect_messages():
             # (escape.fd esc_error, secrecy.fd sec_error, borrowck.fd
             # violation): each call's text is a message of the helper's class
             helper = HELPER.search(line)
+            asm = ASM_HELPER.search(line)
+            if asm and asm.group(1) == "peir_asm_error":
+                continue
             if helper and helper.group(1) == "sec_error":
                 lits = lits[1:]  # the first literal is the kind ("@secret")
             starts = any(l.startswith(ERROR_PREFIXES) for l in lits)
-            if not (is_push or starts or helper):
+            if not (is_push or starts or helper or asm):
                 continue
             # a test of an error's text (classify_error, enrich_errors) is
             # not a message
@@ -288,12 +297,21 @@ def collect_messages():
             # (`var head: str = "Event error: @event '" + func.name + "' ";`
             # then `errors.push(head + "is generic. ...")`): its text too
             hm = re.search(r"errors(?:\.push|_push)\(\s*([a-z_][a-z0-9_]*)\s*\+", lines[i])
+            # (or a class prefix kept in a local and passed through a
+            # helper: `self.errors.push(tc_ts_fix(p, a, where_s + "..."))`
+            # after `var where_s: str = "Type error (line " + ...`)
+            prefix_only = False
+            if not hm:
+                hm = re.search(r"errors(?:\.push|_push)\(.*?\b([a-z_][a-z0-9_]*)\s*\+\s*\"", lines[i])
+                prefix_only = True
             if hm:
                 decl = re.compile(r"\b(?:var|val)\s+" + re.escape(hm.group(1)) + r"\s*:\s*str\s*=\s*(.*)$")
                 for k in range(i - 1, max(-1, i - 80), -1):
                     dm = decl.search(lines[k])
                     if dm:
-                        lits = literals(dm.group(1)) + lits
+                        dl = literals(dm.group(1))
+                        if not prefix_only or (dl and dl[0].startswith(ERROR_PREFIXES)):
+                            lits = dl + lits
                         break
             full = unescape("".join(lits))
             pieces = message_pieces(lits)
@@ -306,6 +324,9 @@ def collect_messages():
             cls = full
             if helper:
                 cls = HELPER_CLASS[helper.group(1)] + full
+            if asm:
+                fix = True
+                cls = 'asm!("") in f: ' + full
             msgs.append({
                 "where": f"{mod}:{i + 1}",
                 "text": cls,

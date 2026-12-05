@@ -84,7 +84,7 @@ What Fides is not:
 ## The memory model, as decided
 
 Fides first promised one memory model, regions. The language now has one
-ownership rule ([proposal 0004](../proposals/0004-ownership-and-layout.md)):
+ownership rule ([proposal 0004](../archive/proposals/0004-ownership-and-layout.md)):
 a variable owns its value and is dropped at its scope's end; reading borrows;
 storing takes an owner. Around it:
 

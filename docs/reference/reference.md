@@ -1261,7 +1261,7 @@ binding = name [":" type-name] | pattern
 ## 7. Generics
 
 Source: `parser.fd:parse_func`, `typechecker.fd:TypeChecker_check_generic_call`,
-`compiler/mono.fd`. Design: `docs/proposals/0002-real-generics.md`.
+`compiler/mono.fd`. Design: `docs/archive/proposals/0002-real-generics.md`.
 
 ### 7.1 Declarations
 
@@ -2196,7 +2196,7 @@ Every annotation name is checked: a name not in the table below is an error
 | `@no-recursion` | fn | No direct or indirect recursion | `typechecker.fd:check_safety_body`, `TypeChecker_verify_safety_annotations` |
 | `@no-unbounded` | fn | No `while` loop | `typechecker.fd:check_safety_body` |
 | `@no-indirect` | fn | No call through a function or `dyn` parameter or dynamic dispatch | `typechecker.fd:check_safety_body` |
-| `@no-panic` | fn | No `unwrap`/`expect`/`p_panic`, no division or remainder by a value not proven non-zero, no unchecked indexing or overflow (unless `@wrapping`) | `typechecker.fd:check_safety_body`, `scan_for_panic_risks` |
+| `@no-panic` | fn | No `unwrap`/`expect`/`p_panic`, no division or remainder unless the divisor is a non-zero literal or a never-assigned parameter that leading `if p == 0 { return ..; }` and `if p == -1 { return ..; }` guards (or one `||` guard) exclude, no unchecked indexing or overflow (unless `@wrapping`) | `typechecker.fd:check_safety_body`, `scan_for_panic_risks` |
 | `@requires-audit` | fn | The function must also be `@audit` | `typechecker.fd:check_safety_body` |
 | `@bounded-stack[(N)]` | fn | Everything reachable is non-recursive and called directly; with `N`, the deepest call chain is at most `N` frames | `typechecker.fd:TypeChecker_verify_safety_annotations` |
 | `@firmware` | fn | No OS-dependent runtime call (files, sockets, processes, threads, environment) | `typechecker.fd:check_safety_body`, `is_os_dependent_func` |

@@ -7,7 +7,7 @@
 # $OFF off (FID_IROPT_OFF; default the passes of that change). From iropt's
 # own report it takes the IR instructions after iropt and the time iropt
 # took, and the time of the whole build; one line per program and the
-# totals go to docs/perf/mid-end/LABEL.txt. The two builds' programs must
+# totals go to build/perf/mid-end/LABEL.txt. The two builds' programs must
 # print the same: a line says DIFF when they do not.
 #
 #   OFF=simplify,branchfold,dse ./scripts/me-measure.sh me12-14-15 release/fid.exe
@@ -22,8 +22,8 @@ if [ ${#FILES[@]} -eq 0 ]; then
   # programs with output and no failure expected, no network or devices
   mapfile -t FILES < <(ls tests/bootstrap/*.fd | grep -v -e '_fail' -e 'sqlite' -e 'sdl' -e 'socket' -e 'http' -e '_ws' -e 'bare' -e 'bench_')
 fi
-mkdir -p docs/perf/mid-end
-OUTF="docs/perf/mid-end/$LABEL.txt"
+mkdir -p build/perf/mid-end
+OUTF="build/perf/mid-end/$LABEL.txt"
 TMP=$(mktemp -d)
 {
   echo "# $LABEL: iropt with every pass vs with $OFF off ($(date +%F), $(basename "$FID"))"

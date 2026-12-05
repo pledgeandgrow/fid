@@ -16577,6 +16577,8 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
         // BG504: a Vec<u64> sorts as unsigned (Vec_sort_u64): words of 2^63
         // and above came before 0. u8..u32 are below 2^63 either way.
         var srt_u64: bool = false;
+        // a Vec<str> sorts by text (Vec_sort_str), not by address
+        var srt_str: bool = false;
         var srt_ty: IrType = recv_ty;
         match recv_ty {
             IrType::Ptr(srt_in) => {
@@ -16591,12 +16593,13 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
                     srt_f64 = ir_type_eq(srt_et, IrType::F64);
                     srt_f32 = ir_type_eq(srt_et, IrType::F32);
                     srt_u64 = ir_type_eq(srt_et, IrType::U64);
+                    srt_str = ir_type_eq(srt_et, lw_ptr_u8());
                 }
                 OptIrType::None => {
                 }
             }
         }
-        if !srt_f64 && !srt_f32 && !srt_u64 {
+        if !srt_f64 && !srt_f32 && !srt_u64 && !srt_str {
             match lw_rc_strip_ref(Lowerer_eq_ast_type(self, lw_box_expr_unbox(receiver))) {
                 Type::Generic(srt_gn, srt_ga) => {
                     if srt_gn == "Vec" && srt_ga.len() == 1 {
@@ -16609,6 +16612,9 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
                             }
                             Type::U64 => {
                                 srt_u64 = true;
+                            }
+                            Type::Str => {
+                                srt_str = true;
                             }
                             _ => {
                             }
@@ -16625,6 +16631,8 @@ pub fn Lowerer_lower_method_call(self: & mut Lowerer, receiver: Box<Expr>, metho
             mangled_name = "Vec_sort_f32";
         } else if srt_u64 && Lowerer_has_function(self, "Vec_sort_u64") {
             mangled_name = "Vec_sort_u64";
+        } else if srt_str && Lowerer_has_function(self, "Vec_sort_str") {
+            mangled_name = "Vec_sort_str";
         }
     }
 
@@ -18462,7 +18470,7 @@ fn Lowerer_c_callback(self: & Lowerer, ext_idx: i64, i: i64, arg: Expr) -> str {
     return "";
 }
 
-// CM3 (release M5, docs/proposals/0006-m5-ownership-replaces-cow.md): the
+// CM3 (release M5, docs/archive/proposals/0006-m5-ownership-replaces-cow.md): the
 // copy-on-write lowering of proposal 0001 (`LOWER_COW`: a share inserted
 // at each copy, passed argument and stored struct) is retired and its code
 // removed. Ownership (proposal 0004, LOWER_RC below) is the one rule: a
@@ -19944,6 +19952,33 @@ fn Lowerer_coll_to_str(self: & mut Lowerer, v: i64, ty: IrType, ast: Type) -> i6
 
 /// BG336: whether `recv` is a map whose keys are u64 (as
 /// Lowerer_map_values_f32 tests the values).
+/// The IR type of the keys of map `recv` (of IR type `recv_ty`): from its
+/// generic IR type, else from its AST type; i64 when neither says.
+fn Lowerer_map_key_ir(self: & Lowerer, recv: Expr, recv_ty: IrType) -> IrType {
+    var rt: IrType = recv_ty;
+    match rt {
+        IrType::Ptr(inner) => {
+            rt = box_ir_type_unbox(inner);
+        }
+        _ => {
+        }
+    }
+    match rt {
+        IrType::Generic(gn, gargs) => {
+            if gn == "HashMap" && gargs.len() == 2 {
+                return gargs.get(0);
+            }
+        }
+        _ => {
+        }
+    }
+    var kv: Vec<Type> = Lowerer_rc_map_kv_ast(self, recv);
+    if kv.len() == 2 {
+        return Lowerer_lower_type(self, kv.get(0));
+    }
+    return IrType::I64;
+}
+
 fn Lowerer_map_keys_u64(self: & Lowerer, recv: Expr, recv_ty: IrType) -> bool {
     var rt: IrType = recv_ty;
     match rt {
@@ -26358,7 +26393,16 @@ pub fn Lowerer_lower_for(self: & mut Lowerer, loop_var: str, iterator: Expr, bod
                 if Lowerer_map_keys_u64(self, iterator, iter_ty) && Lowerer_has_function(self, "HashMap_keys_u64") {
                     for_keys_fn = "HashMap_keys_u64";
                 }
-                var keys_vec: i64 = Lowerer_emit_inst(self, Inst::Call(for_keys_fn, args, opaque_ty("Vec"), EffectSet_new()));
+                // The loop variable takes the key type (a str, bool, f64 or
+                // u64 key read as a raw word printed as a number)
+                var keys_ty: IrType = opaque_ty("Vec");
+                var key_ir: IrType = Lowerer_map_key_ir(self, iterator, iter_ty);
+                if ir_type_eq(key_ir, lw_ptr_u8()) || ir_type_eq(key_ir, IrType::Bool) || ir_type_eq(key_ir, IrType::F64) || ir_type_eq(key_ir, IrType::U64) {
+                    var kargs: Vec<IrType> = Vec::new();
+                    kargs.push(key_ir);
+                    keys_ty = IrType::Generic("Vec", kargs);
+                }
+                var keys_vec: i64 = Lowerer_emit_inst(self, Inst::Call(for_keys_fn, args, keys_ty, EffectSet_new()));
                 Lowerer_lower_for_vec(self, loop_var, keys_vec, body);
                 return;
             }
@@ -32431,17 +32475,48 @@ pub fn Lowerer_rc_scope_open(self: & mut Lowerer) {
     self.own_marks.push(self.own_slots.len());
 }
 
-/// The end of a block: its variables are dropped.
+/// Whether `slot` is a local whose struct has a `drop` method (its drop
+/// runs when the function returns: Lowerer_emit_drops).
+fn Lowerer_rc_is_drop_local(self: & Lowerer, slot: i64) -> bool {
+    var i: i64 = 0;
+    while i < self.current_func.drop_locals.len() {
+        if self.current_func.drop_locals.get(i).id == slot {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+/// The end of a block: its variables are dropped. A local with a `drop`
+/// method keeps what it owns until the function returns, where its `drop`
+/// runs and reads it (it moves to the function's own scope).
 pub fn Lowerer_rc_scope_close(self: & mut Lowerer) {
     if self.own_marks.len() == 0 {
         return;
     }
     var m: i64 = self.own_marks.get(self.own_marks.len() - 1);
     self.own_marks.pop();
+    var kept: Vec<OwnSlot> = Vec::new();
     if self.own_on && !Lowerer_current_block_has_terminator(self) {
-        Lowerer_rc_drop_slots(self, m);
-    } while self.own_slots.len() > m {
+        var i: i64 = self.own_slots.len() - 1;
+        while i >= m {
+            var s: OwnSlot = self.own_slots.get(i);
+            if Lowerer_rc_is_drop_local(self, s.slot) {
+                kept.push(s);
+            } else {
+                Lowerer_rc_drop_slot(self, s);
+            }
+            i = i - 1;
+        }
+    }
+    while self.own_slots.len() > m {
         self.own_slots.pop();
+    }
+    var k: i64 = 0;
+    while k < kept.len() {
+        Lowerer_defer_own_keep(self, kept.get(k).slot, kept.get(k).ty);
+        k = k + 1;
     }
 }
 

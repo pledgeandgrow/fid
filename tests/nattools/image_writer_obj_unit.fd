@@ -1,27 +1,21 @@
 // TG13 (docs/roadmap/llvm-roadmap.md, docs/reference/image-writer.md): the writers
 // outside the machine layer as layouts over compiler/image_writer.fd.
-//   - the bytes the old bodies wrote: pe_ir_enc.fd pe_build_file,
-//     pe_build_efi, pe_efi_relocs, pe_append_coff_symbols_pre,
-//     pe_add_debug_sections; coff.fd CoffEmitter_build_coff; linker.fd
-//     Linker_build_executable. Until Nov 17 the old bodies stayed behind
-//     FID_IMG_OLD=1 and this test compared old and new byte for byte; all
-//     were the same (the COFF object of asm_full apart from a long-name
-//     offset the old body got wrong). The old bodies are gone now, so each
-//     output is compared with the digest it had then (golden): "same" means
+//   - pinned bytes: pe_ir_enc.fd pe_build_file, pe_build_efi,
+//     pe_efi_relocs, pe_append_coff_symbols_pre, pe_add_debug_sections;
+//     linker.fd Linker_build_executable. Each output is compared with the
+//     digest it had when the old bodies were retired (golden): "same" means
 //     the bytes did not change; an intended change shows "CHANGED: digest
 //     N" (check the bytes, then put N in golden()). Each writer runs twice
 //     and the two runs must agree.
-//   - well-formed where the old bodies were not: elf64.fd
-//     ElfEmitter_build_elf (ELF64 ET_REL) and macho.fd
-//     MachOEmitter_build_macho (MH_OBJECT); each is read back by a small
-//     checker here (which rejected the old bytes), and the ELF object goes
-//     through compiler/linker.fd (which reads it as ld would)
+//   - well-formed: elf64.fd ElfEmitter_build_elf (ELF64 ET_REL) is read
+//     back by a small checker here, and the object goes through
+//     compiler/linker.fd (which reads it as ld would).
+// The COFF and Mach-O object writers (coff.fd, macho.fd) were deleted with
+// the retired PIR path, and their checks with them.
 // (tests/nattools/image_writer_unit.fd covers nat_enc.fd's writers.)
 // Run:
 //   fid run tests/nattools/image_writer_obj_unit.fd
 //   (or, faster: fid ccompile tests/nattools/image_writer_obj_unit.fd -o t.exe && ./t.exe)
-// ("coff ok": the COFF object of asm_full has its pinned bytes and its long
-// names resolve.)
 // Expected output:
 // pe file same
 // pe file nsect 2
@@ -31,10 +25,6 @@
 // pe coff symbols same
 // pe coff symbols nsyms 3
 // pe debug sections same
-// coff ok
-// coff linkable same
-// coff text only same
-// coff nsyms 6
 // linker x64 same
 // linker a64 same
 // elf object well-formed
@@ -42,16 +32,12 @@
 // elf object rodata label defined
 // elf object comment ok
 // elf object links
-// macho object well-formed
-// macho object const symbol at __const
 use core;
 use vec;
 use string;
 use compiler::image_writer;
 use compiler::pe_ir_enc;
 use compiler::elf64;
-use compiler::coff;
-use compiler::macho;
 use compiler::linker;
 
 fn stand_in(n: i64, seed: i64) -> Vec<i64> {
@@ -95,7 +81,7 @@ fn img_digest(b: & Vec<i64>) -> i64 {
 /// bodies (Nov 17); 0 for a label without one.
 fn golden(label: str) -> i64 {
     if label == "pe file" {
-        return 322189245672193039;
+        return 818164876119643650;
     }
     if label == "pe efi" {
         return 236806528322778228;
@@ -107,19 +93,10 @@ fn golden(label: str) -> i64 {
         return 158143268236917478;
     }
     if label == "pe coff symbols" {
-        return 478741674051434131;
+        return 632911635212338150;
     }
     if label == "pe debug sections" {
-        return 917213333134604990;
-    }
-    if label == "coff" {
-        return 566598166898402962;
-    }
-    if label == "coff linkable" {
-        return 769365180753328204;
-    }
-    if label == "coff text only" {
-        return 473511066884987717;
+        return 378610517862165956;
     }
     if label == "linker x64" {
         return 179779136748176245;
@@ -294,64 +271,6 @@ fn asm_text_only() -> str {
     s = s + "    nop\n";
     s = s + "    ret\n";
     return s;
-}
-
-fn coff_bytes(asm: str, old: bool) -> Vec<i64> {
-    match emit_coff_file(0, asm) {
-        ResultVec::Ok(b) => {
-            return b;
-        }
-        ResultVec::Err(e) => {
-            println("coff error: " + e);
-        }
-    }
-    return Vec::new();
-}
-
-/// The long (more than 8 bytes) symbol names of the COFF object `b`, as
-/// its string table gives them ("" for an offset that names nothing).
-fn coff_long_names(b: & Vec<i64>) -> Vec<str> {
-    var v: Vec<str> = Vec::new();
-    var symptr: i64 = rd32(b, 8);
-    var nsyms: i64 = rd32(b, 12);
-    var strtab: i64 = symptr + 18 * nsyms;
-    var i: i64 = 0;
-    while i < nsyms {
-        var at: i64 = symptr + 18 * i;
-        if rd32(b, at) == 0 {
-            var off: i64 = rd32(b, at + 4);
-            if off >= 4 {
-                v.push(rdname(b, strtab + off));
-            } else {
-                v.push("");
-            }
-        }
-        i = i + 1;
-    }
-    return v;
-}
-
-fn check_coff() {
-    var a: Vec<i64> = coff_bytes(asm_full(), true);
-    var b: Vec<i64> = coff_bytes(asm_full(), false);
-    var names: Vec<str> = coff_long_names(& b);
-    var names_ok: bool = names.len() == 2 && names.get(0) == "a_long_helper_name" && names.get(1) == ".vtable_T";
-    if first_diff(& a, & b) < 0 && names_ok && img_digest(& b) == golden("coff") {
-        println("coff ok");
-    } else {
-        report("coff", & a, & b);
-        if !names_ok {
-            println("coff long names WRONG");
-        }
-    }
-    a = coff_bytes(asm_linkable(), true);
-    b = coff_bytes(asm_linkable(), false);
-    report("coff linkable", & a, & b);
-    a = coff_bytes(asm_text_only(), true);
-    b = coff_bytes(asm_text_only(), false);
-    report("coff text only", & a, & b);
-    var c: Vec<i64> = coff_bytes(asm_full(), false);
-    println("coff nsyms " + int_to_str(rd32(& c, 12)));
 }
 
 fn linker_bytes(lk: & Linker, old: bool) -> Vec<i64> {
@@ -550,171 +469,8 @@ fn check_elf_object() {
     }
 }
 
-fn macho_bytes(asm: str, old: bool) -> Vec<i64> {
-    match emit_macho_file(0, asm) {
-        ResultVec::Ok(b) => {
-            return b;
-        }
-        ResultVec::Err(e) => {
-            println("macho error: " + e);
-        }
-    }
-    return Vec::new();
-}
-
-/// "" when `b` is a well-formed Mach-O object: the load commands where
-/// sizeofcmds says, each section's data and relocations inside the file
-/// with a sane alignment, LC_SYMTAB's tables inside the file, LC_DYSYMTAB's
-/// ranges covering the symbols in order, every relocation's symbol.
-fn macho_check(b: & Vec<i64>) -> str {
-    if rd32(b, 0) != 0xFEEDFACF || rd32(b, 12) != 1 {
-        return "header";
-    }
-    var ncmds: i64 = rd32(b, 16);
-    var at: i64 = 32;
-    var nsyms: i64 = 0 - 1;
-    var symoff: i64 = 0;
-    var dys: i64 = 0 - 1;
-    var rel_at: Vec<i64> = Vec::new();
-    var rel_n: Vec<i64> = Vec::new();
-    var c: i64 = 0;
-    while c < ncmds {
-        var cmd: i64 = rd32(b, at);
-        var size: i64 = rd32(b, at + 4);
-        if size <= 0 {
-            return "load command " + int_to_str(c);
-        }
-        if cmd == 0x19 {
-            var nsects: i64 = rd32(b, at + 64);
-            if size != 72 + 80 * nsects {
-                return "segment size";
-            }
-            var s: i64 = 0;
-            while s < nsects {
-                var h: i64 = at + 72 + 80 * s;
-                var off: i64 = rd32(b, h + 48);
-                var align: i64 = rd32(b, h + 52);
-                var reloff: i64 = rd32(b, h + 56);
-                var nreloc: i64 = rd32(b, h + 60);
-                if align < 0 || align > 15 || off + rd64(b, h + 40) > b.len() || reloff + 8 * nreloc > b.len() {
-                    return "section " + int_to_str(s);
-                }
-                rel_at.push(reloff);
-                rel_n.push(nreloc);
-                s = s + 1;
-            }
-        } else if cmd == 2 {
-            symoff = rd32(b, at + 8);
-            nsyms = rd32(b, at + 12);
-            if symoff + 16 * nsyms > b.len() || rd32(b, at + 16) + rd32(b, at + 20) > b.len() {
-                return "LC_SYMTAB";
-            }
-        } else if cmd == 0xB {
-            dys = at;
-        } else {
-            return "unknown load command " + int_to_str(cmd);
-        }
-        at = at + size;
-        c = c + 1;
-    }
-    if at != 32 + rd32(b, 20) {
-        return "sizeofcmds";
-    }
-    if nsyms < 0 || dys < 0 {
-        return "no LC_SYMTAB/LC_DYSYMTAB";
-    }
-    var nloc: i64 = rd32(b, dys + 12);
-    var next: i64 = rd32(b, dys + 20);
-    if rd32(b, dys + 16) != nloc || rd32(b, dys + 24) != nloc + next || nloc + next + rd32(b, dys + 28) != nsyms {
-        return "LC_DYSYMTAB ranges";
-    }
-    var i: i64 = 0;
-    while i < nsyms {
-        var ty: i64 = rd8(b, symoff + 16 * i + 4);
-        var want: i64 = 0x0E;
-        if i >= nloc + next {
-            want = 0x01;
-        } else if i >= nloc {
-            want = 0x0F;
-        }
-        if ty != want {
-            return "symbol " + int_to_str(i) + " out of order";
-        }
-        i = i + 1;
-    }
-    var r: i64 = 0;
-    while r < rel_at.len() {
-        var j: i64 = 0;
-        while j < rel_n.get(r) {
-            if (rd32(b, rel_at.get(r) + 8 * j + 4) & 0xFFFFFF) >= nsyms {
-                return "relocation symbol";
-            }
-            j = j + 1;
-        }
-        r = r + 1;
-    }
-    return "";
-}
-
-/// n_value of symbol `name` (-1: none).
-fn macho_sym_value(b: & Vec<i64>, name: str) -> i64 {
-    var at: i64 = 32;
-    var c: i64 = 0;
-    while c < rd32(b, 16) {
-        if rd32(b, at) == 2 {
-            var symoff: i64 = rd32(b, at + 8);
-            var nsyms: i64 = rd32(b, at + 12);
-            var stroff: i64 = rd32(b, at + 16);
-            var i: i64 = 0;
-            while i < nsyms {
-                if rdname(b, stroff + rd32(b, symoff + 16 * i)) == name {
-                    return rd64(b, symoff + 16 * i + 8);
-                }
-                i = i + 1;
-            }
-        }
-        at = at + rd32(b, at + 4);
-        c = c + 1;
-    }
-    return 0 - 1;
-}
-
-fn check_macho_object() {
-    var b: Vec<i64> = macho_bytes(asm_full(), false);
-    var why: str = macho_check(& b);
-    if why == "" {
-        println("macho object well-formed");
-    } else {
-        println("macho object MALFORMED: " + why);
-    }
-    // .str_0 is __const's first byte: its n_value is __const's address
-    // (the second section header's addr), the next 8-byte address after
-    // __text (the old body wrote the offset, 0)
-    var text_size: i64 = rd64(& b, 32 + 72 + 40);
-    var const_addr: i64 = rd64(& b, 32 + 72 + 80 + 32);
-    var v: i64 = macho_sym_value(& b, ".str_0");
-    if v == const_addr && const_addr == (text_size + 7) / 8 * 8 && v > 0 {
-        println("macho object const symbol at __const");
-    } else {
-        println("macho object const symbol WRONG at 0x" + int_to_hex(v) + " (__const at 0x" + int_to_hex(const_addr) + ")");
-    }
-}
-
-fn int_to_hex(v: i64) -> str {
-    if v < 0 {
-        return "-" + int_to_hex(0 - v);
-    }
-    var digits: str = "0123456789abcdef";
-    if v < 16 {
-        return char_from_byte(str_byte_at(digits, v));
-    }
-    return int_to_hex(v / 16) + char_from_byte(str_byte_at(digits, v % 16));
-}
-
 fn main() {
     check_pe_ir();
-    check_coff();
     check_linker();
     check_elf_object();
-    check_macho_object();
 }

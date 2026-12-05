@@ -1019,7 +1019,7 @@
       inline2-limits-check pass; inline2-tune.sh exits 0, with the default
       verdict OK on 18 programs (0 output differences or build failures;
       instructions 109% of off, iropt time 100%, build time 98%, run time
-      100%, 608 sites; docs/perf/mid-end/me20-inline2-tune.txt).
+      100%, 608 sites; docs/archive/perf/mid-end/me20-inline2-tune.txt).
       inline2-bench-check is green (4/4 OK; fib 673 vs 665 ms, hashmap 1574
       vs 1561 ms, loop 1508 vs 1501 ms, sieve 235 vs 236 ms on vs off).
       test_regex_linear now builds and runs under `--nat` with FID_VERIFY=1
@@ -1051,7 +1051,7 @@
       1236 vs 2927 weighings). The final serial me-measure run over the 13
       ME20 programs has 0 output differences; instructions 56614 on vs
       51637 off (109.6%), iropt 6780 vs 6667 ms (101.7%), whole builds
-      25408 vs 25054 ms (101.4%) — docs/perf/mid-end/me20-inline2.txt.
+      25408 vs 25054 ms (101.4%) — docs/archive/perf/mid-end/me20-inline2.txt.
       The `--nat` test_regex_linear allocation-check failure is cleared.
 - [x] ME23. Induction variables: strength reduction, exit-value replacement,
       rotation shared by every backend (`PEIR_ROTATE` moves out of pe_ir) (M).
@@ -1079,7 +1079,7 @@
       slower (nat_ir's vectorizer looks for a Jump into a loop); pe_ir's
       `PEIR_ROTATE` stays meanwhile and does not fire twice. Test
       `tests/bootstrap/test_midend_rotate.fd`, check
-      tests/tooling/rotate-check.sh; docs/perf/mid-end/me23-me25-rotate-exit-version.txt.
+      tests/tooling/rotate-check.sh; docs/archive/perf/mid-end/me23-me25-rotate-exit-version.txt.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       partly — exit values from bounds that are not constants work
       (ssaexit-check 0 failed on pe_ir and `--nat`), but rotate-check fails
@@ -1262,13 +1262,13 @@
       `scripts/me-measure.sh` exists; `FID_IROPT_STATS=1` reports
       instruction counts and per-pass timing. Files per change not kept yet.
       Checked Nov 15: the script already writes one file per change
-      (`docs/perf/mid-end/<label>.txt`: instructions, iropt and build time
+      (`docs/archive/perf/mid-end/<label>.txt`: instructions, iropt and build time
       on and off, same-output check), and since Nov 15 the stats time the
       module passes too (ME5); an opt-in pass is measured with
       `FID_IROPT_ON=<pass> OFF=<pass>`. Left: no file has been recorded yet
       (it needs a built `fid` and a suite run).
 
-      Nov 22 code audit: docs/perf/mid-end/ now holds ~27 recorded measurement files (me2/me3/me7/me20/me21/me23-25/lf8/op*). The 'no file recorded' Left was stale.
+      Nov 22 code audit: docs/archive/perf/mid-end/ now holds ~27 recorded measurement files (me2/me3/me7/me20/me21/me23-25/lf8/op*). The 'no file recorded' Left was stale.
 
 ## Track WP — The whole program (20)
 
@@ -1319,7 +1319,7 @@
       (nat_ir's vector loops call it by name with a null env) and every
       function the module's data names (ir.fd `ir_data_named_fns`: a string
       constant or a global's string initializer). Details and the on/off runs:
-      docs/perf/mid-end/wp7-wp14-wp15-defaults.txt; check
+      docs/archive/perf/mid-end/wp7-wp14-wp15-defaults.txt; check
       tests/tooling/wp-defaults-check.sh. Left: that check and the suite with
       this run's compiler.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
@@ -1390,7 +1390,7 @@
       SUITE=1 NAT=1).
       Nov 17: on by default since OP25 (rules.fd `g_ru_readcse`;
       `FID_NAT_OFF=readcse` or `FID_IROPT_OFF=readcse` turns it off); see
-      docs/perf/mid-end/wp7-wp14-wp15-defaults.txt.
+      docs/archive/perf/mid-end/wp7-wp14-wp15-defaults.txt.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
       validated — readcse on by default: op25-check 0 failed (readcse 14, 0
       with it off), midend-optin-check 33 SAME on `--nat`, a 60-test sample
@@ -1441,7 +1441,7 @@
       per-function passes fold them (before, they were made after `reach`
       and skipped: spec cloned but folded nothing), and the pass is linear:
       each candidate's call sites are recorded once and only those are
-      weighed and redirected. docs/perf/mid-end/wp7-wp14-wp15-defaults.txt;
+      weighed and redirected. docs/archive/perf/mid-end/wp7-wp14-wp15-defaults.txt;
       check tests/tooling/wp-defaults-check.sh. Left: hotness; that check and
       the suite with this run's compiler.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):
@@ -1507,7 +1507,7 @@
       stays. The reachability it shares with `reach`, pe_ir and nat_ir
       (`pe_ir_reachable_from`) is linear now (a table for the seen set, one
       scan per dyn method, a merge sort): it cost 1.4 s of hello at -O0.
-      docs/perf/mid-end/wp7-wp14-wp15-defaults.txt; check
+      docs/archive/perf/mid-end/wp7-wp14-wp15-defaults.txt; check
       tests/tooling/wp-defaults-check.sh. Left: that check and the suite with
       this run's compiler.
       Nov 21 check (fid built from the self-hosted stage 0 at 86cc919):

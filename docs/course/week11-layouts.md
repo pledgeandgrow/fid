@@ -1,7 +1,7 @@
 # Week 11 — Systems programming I: data in memory
 
 **Reading:** proposal 0004, section "Layout"
-(`docs/proposals/0004-ownership-and-layout.md`); reference §3.1 and §11
+(`docs/archive/proposals/0004-ownership-and-layout.md`); reference §3.1 and §11
 (`@repr(C)`, `@packed`); `docs/reference/language-guide.md` §3.5
 ("Compile-time reflection") and §7.5 ("Enum Representation");
 `stdlib/vec.fd` (`fid doc stdlib/vec.fd` renders its docs).

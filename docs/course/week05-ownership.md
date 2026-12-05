@@ -1,7 +1,7 @@
 # Week 5 — Memory safety I: ownership
 
 **Reading:** book chapter 4, up to "Borrowing" (`docs/book/04-ownership.md`);
-proposal 0004 (`docs/proposals/0004-ownership-and-layout.md`), sections
+proposal 0004 (`docs/archive/proposals/0004-ownership-and-layout.md`), sections
 "Ownership" and "Alternatives"; reference §8.1, §8.3 and §8.7.
 
 **After this week you can:** state Fid's ownership rule; predict when a

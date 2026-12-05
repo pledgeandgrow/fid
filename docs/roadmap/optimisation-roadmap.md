@@ -188,7 +188,7 @@ without a documented reason is also not done.
 ## B. Precise reachability (OM11–OM20)
 
 - [x] OM11. The current reachability set is audited (S).
-      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): scripts/reach-audit.py on hello wrote docs/perf/reach-audit-hello.md (175 functions, 364,999 bytes of C, 40 suspect admissions listed with their rule and path).
+      Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): scripts/reach-audit.py on hello wrote docs/archive/perf/reach-audit-hello.md (175 functions, 364,999 bytes of C, 40 suspect admissions listed with their rule and path).
       Dec 4, sixth batch (written, not yet built or run): `fid explain
       <file.fd> --reach-all` (main.fd `cmd_explain_reach_all`, codegen_c.fd
       `cg_reach_audit`) prints every function in the C with its depth from a
@@ -203,7 +203,7 @@ without a documented reason is also not done.
       reads `--reach-all`'s table (falls back to one `--reach <fn>` per
       function on an older fid), measures each kept function's C from `fid
       dump-c` (its `static` definition; the `__p_fns` table maps C names
-      back), and writes docs/perf/reach-audit-hello.md: per-rule totals, the
+      back), and writes build/reach-audit-hello.md: per-rule totals, the
       top 20 suspects by the C their subtree brings in (runtime roots, late
       roots, strings, dyn calls, global initializers, and edges out of the
       type-id dispatch helpers), every kept function with its path, and a

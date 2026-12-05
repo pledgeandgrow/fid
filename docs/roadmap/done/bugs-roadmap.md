@@ -7543,7 +7543,7 @@
       a content comparison; a HashMap falls to the plain word BinOp) and
       compiler/compiler.fd synthesize_struct_eq (a field compares with `==`,
       or with vec_eq_fn_for's function): proposal 0001
-      (docs/proposals/0001-value-semantics.md rule 5) says `==` compares by
+      (docs/archive/proposals/0001-value-semantics.md rule 5) says `==` compares by
       content, "`Vec` and `HashMap` element by element", and reference §8.1
       says a HashMap behaves as a value: assigning one gives an independent
       value (a new handle sharing the data, `HashMap_share`). The type checker

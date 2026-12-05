@@ -7633,6 +7633,7 @@ pub fn TypeChecker_verify_safety_annotations(self: &mut TypeChecker, program: Pr
     var func_bodies: Vec<StmtList> = Vec::new();
     var func_anns: Vec<AnnList> = Vec::new();
     var func_fn_params: Vec<StrStack> = Vec::new();
+    var func_all_params: Vec<StrStack> = Vec::new();
     // Methods of user types (core's Option/Result methods count as builtin)
     var method_names: Vec<str> = Vec::new();
 
@@ -7646,6 +7647,7 @@ pub fn TypeChecker_verify_safety_annotations(self: &mut TypeChecker, program: Pr
         func_bodies.push(func.body);
         func_anns.push(func.annotations);
         func_fn_params.push(safety_fn_params(func.params));
+        func_all_params.push(safety_param_names(func.params));
         fi = fi + 1;
     }
     // Collect from impl methods (qualified as StructName_method)
@@ -7665,6 +7667,7 @@ pub fn TypeChecker_verify_safety_annotations(self: &mut TypeChecker, program: Pr
             func_bodies.push(method.body);
             func_anns.push(method.annotations);
             func_fn_params.push(safety_fn_params(method.params));
+            func_all_params.push(safety_param_names(method.params));
             mi = mi + 1;
         }
         ii = ii + 1;
@@ -7684,6 +7687,7 @@ pub fn TypeChecker_verify_safety_annotations(self: &mut TypeChecker, program: Pr
             func_bodies.push(method.body);
             func_anns.push(method.annotations);
             func_fn_params.push(safety_fn_params(method.params));
+            func_all_params.push(safety_param_names(method.params));
             mi = mi + 1;
         }
         ti = ti + 1;
@@ -7760,6 +7764,7 @@ pub fn TypeChecker_verify_safety_annotations(self: &mut TypeChecker, program: Pr
             var fname: str = func_names.get(ci);
             var body: Vec<Stmt> = func_bodies.get(ci);
             var anns: Vec<Annotation> = func_anns.get(ci);
+            g_div_params = func_all_params.get(ci);
             var errs: Vec<str> = check_safety_body(fname, body, prims, anns, func_pos, func_prim_lists, func_fn_params.get(ci), method_names, msuf);
             var ei: i64 = 0;
             while ei < errs.len() {
@@ -8374,6 +8379,17 @@ pub fn is_os_dependent_func(name: str) -> bool {
 }
 
 /// Parameters of function or `dyn` type: a call through one is indirect.
+/// Every parameter's name (the @crashfree division guards: div_guarded_params)
+fn safety_param_names(params: Vec<Param>) -> Vec<str> {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < params.len() {
+        out.push(params.get(i).name);
+        i = i + 1;
+    }
+    return out;
+}
+
 pub fn safety_fn_params(params: Vec<Param>) -> Vec<str> {
     var out: Vec<str> = Vec::new();
     var i: i64 = 0;
@@ -8666,10 +8682,12 @@ pub fn check_safety_body(func_name: str, body: Vec<Stmt>, prims: Vec<str>, anns:
     // @no-panic: check for division/modulo (division by zero risk)
     if has_primitive(prims, "no-panic") {
         var div_sites: Vec<str> = Vec::new();
+        g_div_guarded = div_guarded_params(body, g_div_params);
         scan_for_division(body, &mut div_sites);
+        g_div_guarded = Vec::new();
         var di: i64 = 0;
         while di < div_sites.len() {
-            errs.push("Safety error (" + label + "): function '" + func_name + "' uses '" + div_sites.get(di) + "'.\n    Division/modulo by zero aborts at runtime.\n    Crashfree functions cannot use '" + div_sites.get(di) + "' unless the divisor is proven non-zero.\n    Fix: use a checked-divide helper, or remove the safety annotation.");
+            errs.push("Safety error (" + label + "): function '" + func_name + "' uses '" + div_sites.get(di) + "'.\n    Division/modulo by zero aborts at runtime.\n    Crashfree functions cannot use '" + div_sites.get(di) + "' unless the divisor is a non-zero literal or a parameter the function first returns for when it is 0 or -1.\n    Fix: start the function with `if b == 0 || b == -1 { return ..; }` for divisor parameter `b` (never assigned), or remove the safety annotation.");
             di = di + 1;
         }
     }
@@ -9843,6 +9861,299 @@ fn pr_expr(e: Expr, wrapping: bool, safe_idx: &mut Vec<str>, safe_vec: &mut Vec<
     }
 }
 
+// @crashfree division by a parameter: `if b == 0 { return ..; }` and
+// `if b == -1 { return ..; }` (or one `if` joining the tests with `||`)
+// at the top level of the body, before any division, prove `a / b` and
+// `a % b` cannot panic (zero divisor; MIN / -1 overflows). The parameter
+// must not be assigned or redeclared anywhere in the body. Set by
+// check_safety_body around scan_for_division.
+var g_div_guarded: Vec<str> = Vec::new();
+// The names of the parameters of the function check_safety_body checks
+var g_div_params: Vec<str> = Vec::new();
+
+fn div_name_guarded(name: str) -> bool {
+    var i: i64 = 0;
+    while i < g_div_guarded.len() {
+        if g_div_guarded.get(i) == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// `x == k` or `k == x` with k an integer literal (`-1` parses as a
+// negated literal): pushes x and k
+fn div_guard_eq(e: Expr, names: &mut Vec<str>, vals: &mut Vec<i64>) {
+    match e {
+        Expr::Binary(op, l, r) => {
+            if binop_eq(op, BinOp::Or) {
+                div_guard_eq(box_expr_unbox(l), names, vals);
+                div_guard_eq(box_expr_unbox(r), names, vals);
+                return;
+            }
+            if !binop_eq(op, BinOp::Eq) {
+                return;
+            }
+            var le: Expr = box_expr_unbox(l);
+            var re: Expr = box_expr_unbox(r);
+            var nm: str = div_guard_ident(le);
+            var k: Expr = re;
+            if str_len(nm) == 0 {
+                nm = div_guard_ident(re);
+                k = le;
+            }
+            if str_len(nm) == 0 {
+                return;
+            }
+            match k {
+                Expr::IntLit(v) => {
+                    names.push(nm);
+                    vals.push(v);
+                }
+                Expr::Unary(uop, ue) => {
+                    match uop {
+                        UnaryOp::Neg => {
+                            match box_expr_unbox(ue) {
+                                Expr::IntLit(v) => {
+                                    names.push(nm);
+                                    vals.push(0 - v);
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+fn div_guard_ident(e: Expr) -> str {
+    match e {
+        Expr::Ident(n) => {
+            return n;
+        }
+        _ => {
+        }
+    }
+    return "";
+}
+
+// The then-block ends in `return`
+fn div_guard_returns(b: Vec<Stmt>) -> bool {
+    if b.len() == 0 {
+        return false;
+    }
+    match b.get(b.len() - 1) {
+        Stmt::Return(_, _) => {
+            return true;
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
+// Names assigned, declared or bound by a loop anywhere in `stmts`
+fn div_collect_writes(stmts: Vec<Stmt>, out: &mut Vec<str>) {
+    var i: i64 = 0;
+    while i < stmts.len() {
+        match stmts.get(i) {
+            Stmt::Assign(t, _, _, _) => {
+                out.push(t);
+            }
+            Stmt::Let(n, _, _, _, _, _, _) => {
+                out.push(n);
+            }
+            Stmt::LetTuple(ns, _, _, _) => {
+                var j: i64 = 0;
+                while j < ns.len() {
+                    out.push(ns.get(j));
+                    j = j + 1;
+                }
+            }
+            Stmt::For(n, _, b, _) => {
+                out.push(n);
+                div_collect_writes(b, out);
+            }
+            Stmt::If(_, tb, eb, _) => {
+                div_collect_writes(tb, out);
+                match eb {
+                    OptStmts::Some(x) => {
+                        div_collect_writes(x, out);
+                    }
+                    OptStmts::None => {
+                    }
+                }
+            }
+            Stmt::While(_, b, _) => {
+                div_collect_writes(b, out);
+            }
+            Stmt::Loop(b, _) => {
+                div_collect_writes(b, out);
+            }
+            Stmt::Defer(b, _) => {
+                div_collect_writes(b, out);
+            }
+            Stmt::Unsafe(b, _) => {
+                div_collect_writes(b, out);
+            }
+            Stmt::Sandbox(b, _) => {
+                div_collect_writes(b, out);
+            }
+            Stmt::Txn(b, _) => {
+                div_collect_writes(b, out);
+            }
+            Stmt::Match(_, arms, _) => {
+                var a: i64 = 0;
+                while a < arms.len() {
+                    div_collect_writes(arms.get(a).body, out);
+                    a = a + 1;
+                }
+            }
+            Stmt::Expr(e, _) => {
+                div_collect_writes_expr(e, out);
+            }
+            _ => {
+            }
+        }
+        i = i + 1;
+    }
+}
+
+// An `if`, block or `match` used as a statement holds statements too
+fn div_collect_writes_expr(e: Expr, out: &mut Vec<str>) {
+    match e {
+        Expr::If(_, tb, eb) => {
+            div_collect_writes(tb, out);
+            match eb {
+                OptStmts::Some(x) => {
+                    div_collect_writes(x, out);
+                }
+                OptStmts::None => {
+                }
+            }
+        }
+        Expr::Block(b) => {
+            div_collect_writes(b, out);
+        }
+        Expr::Match(_, arms) => {
+            var a: i64 = 0;
+            while a < arms.len() {
+                div_collect_writes(arms.get(a).body, out);
+                a = a + 1;
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+// One leading guard `if <tests> { ..; return ..; }` (no else, no division
+// in it): the names its `x == 0` / `x == -1` tests exclude. False when the
+// statement is no such guard (the guards end there).
+fn div_guard_take(c: Expr, tb: Vec<Stmt>, eb: OptStmts, zero: &mut Vec<str>, neg1: &mut Vec<str>) -> bool {
+    match eb {
+        OptStmts::Some(_) => {
+            return false;
+        }
+        OptStmts::None => {
+        }
+    }
+    var ds: Vec<str> = Vec::new();
+    scan_expr_for_division(c, &mut ds);
+    scan_stmts_for_division(tb, &mut ds);
+    if !div_guard_returns(tb) || ds.len() > 0 {
+        return false;
+    }
+    var ns: Vec<str> = Vec::new();
+    var vs: Vec<i64> = Vec::new();
+    div_guard_eq(c, &mut ns, &mut vs);
+    var j: i64 = 0;
+    while j < ns.len() {
+        if vs.get(j) == 0 {
+            zero.push(ns.get(j));
+        }
+        if vs.get(j) == 0 - 1 {
+            neg1.push(ns.get(j));
+        }
+        j = j + 1;
+    }
+    return true;
+}
+
+// The parameters the leading guards of `body` prove neither 0 nor -1
+pub fn div_guarded_params(body: Vec<Stmt>, params: Vec<str>) -> Vec<str> {
+    var zero: Vec<str> = Vec::new();
+    var neg1: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    var done: bool = false;
+    while i < body.len() && !done {
+        match body.get(i) {
+            Stmt::If(c, tb, eb, _) => {
+                done = !div_guard_take(c, tb, eb, &mut zero, &mut neg1);
+            }
+            Stmt::Expr(e, _) => {
+                match e {
+                    Expr::If(bc, tb, eb) => {
+                        done = !div_guard_take(box_expr_deref(bc), tb, eb, &mut zero, &mut neg1);
+                    }
+                    _ => {
+                        done = true;
+                    }
+                }
+            }
+            _ => {
+                done = true;
+            }
+        }
+        i = i + 1;
+    }
+    var writes: Vec<str> = Vec::new();
+    div_collect_writes(body, &mut writes);
+    var out: Vec<str> = Vec::new();
+    var z: i64 = 0;
+    while z < zero.len() {
+        var n: str = zero.get(z);
+        var ok: bool = false;
+        var p: i64 = 0;
+        while p < params.len() {
+            if params.get(p) == n {
+                ok = true;
+            }
+            p = p + 1;
+        }
+        var m: i64 = 0;
+        var in_neg: bool = false;
+        while m < neg1.len() {
+            if neg1.get(m) == n {
+                in_neg = true;
+            }
+            m = m + 1;
+        }
+        var w: i64 = 0;
+        while w < writes.len() {
+            if writes.get(w) == n {
+                ok = false;
+            }
+            w = w + 1;
+        }
+        if ok && in_neg {
+            out.push(n);
+        }
+        z = z + 1;
+    }
+    return out;
+}
+
 pub fn scan_for_division(stmts: Vec<Stmt>, sites: &mut Vec<str>) {
     var i: i64 = 0;
     while i < stmts.len() {
@@ -9871,6 +10182,11 @@ fn scan_assign_op_for_division(op: AssignOp, expr: Expr, sites: &mut Vec<str>) {
     match expr {
         Expr::IntLit(n) => {
             if n != 0 {
+                return;
+            }
+        }
+        Expr::Ident(dn) => {
+            if div_name_guarded(dn) {
                 return;
             }
         }
@@ -10019,6 +10335,9 @@ pub fn scan_expr_for_division(expr: Expr, sites: &mut Vec<str>) {
                         if n != 0 {
                             is_safe = true;
                         }
+                    }
+                    Expr::Ident(dn) => {
+                        is_safe = div_name_guarded(dn);
                     }
                     _ => {
                     }

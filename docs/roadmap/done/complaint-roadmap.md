@@ -103,7 +103,7 @@
       validated — s5_3_copy_then_change.fd and test_spawn_mutate_both.fd
       pass on run, ccompile and emit; `LOWER_COW` is left only in comments
       of compiler/lower.fd; the M5 decision is
-      docs/proposals/0006-m5-ownership-replaces-cow.md (ownership replaces
+      docs/archive/proposals/0006-m5-ownership-replaces-cow.md (ownership replaces
       copy-on-write). Leak gate: 10 programs, 0 failed.
 - [x] CM4. **"Integer overflow is undefined, or silently wraps"** (C, C++, Go,
       Rust in release). Every integer operation means the same on every backend,

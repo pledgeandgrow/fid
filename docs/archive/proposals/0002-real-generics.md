@@ -75,7 +75,7 @@ turbofish `f::<T>()` must give as many types as `f` has parameters. Tests:
 `test_generic_infer_fail.fd`, `test_generic_bound_fail.fd`,
 `safety/test_generic_unbound_fail.fd`, `test_diag_turbofish_count_fail.fd`
 (checked with `fid run`, `fid ccompile` and `fid emit`; the full suite has
-not been rerun since Nov 2). The rules: [reference.md §7](../reference/reference.md#7-generics).
+not been rerun since Nov 2). The rules: [reference.md §7](../../reference/reference.md#7-generics).
 The "Left" list above was written on Nov 3 and has not been rechecked.
 
 ## What it breaks

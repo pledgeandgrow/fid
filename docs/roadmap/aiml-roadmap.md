@@ -41,7 +41,7 @@
 >   `--nat`.
 > - **Within x**: the largest absolute difference over all elements is at
 >   most x, unless the goal says relative.
-> - **Done means proved** ([goal-workflow.md](../notes/goal-workflow.md) rule 4): a dated note in the
+> - **Done means proved** ([goal-workflow.md](../reference/goal-workflow.md) rule 4): a dated note in the
 >   entry with the numbers and the binary that gave them.
 
 ## The state it starts from (Nov 27)
@@ -72,7 +72,7 @@
   stage 0 (`scripts/stage0.sha256`). New syntax (AI9's operators, AI60's
   shape types) cannot appear in the compiler's own source until stage 0 is
   re-pinned to a fid that has it.
-- **Another session edits the tree.** [goal-workflow.md](../notes/goal-workflow.md) rule 2: run
+- **Another session edits the tree.** [goal-workflow.md](../reference/goal-workflow.md) rule 2: run
   `git status --porcelain -- <file>` before touching a file.
 - **A number needs a quiet machine.** A benchmark taken while another
   session compiles is not a result (AGENTS.md: several fid processes at
@@ -997,7 +997,7 @@ get the result without a copy.
       (ROUTER shell/control/stdin, PUB iopub, REP heartbeat; NULL
       mechanism, PING/PONG; protocol 5.3 messages signed with
       HMAC-SHA256), with editors/jupyter/kernel.json (interrupt_mode
-      message) and docs/tools/jupyter.md. Each cell runs as `fid run` of
+      message) and docs/guides/jupyter.md. Each cell runs as `fid run` of
       a program made from the session's kept definitions plus the cell
       (`jk_split`, `jk_run_cell`); its last expression becomes
       execute_result with the execution count, errors name
@@ -1205,7 +1205,7 @@ weights.
       everywhere), used by tensorcore (exp/log/sigmoid/silu, softmax),
       nn_reg, nn_attention, nn_transformer and random.fd's OS seed (the
       n-th self-seeding generator gets `det_seed()` plus a counter);
-      with the switch off they behave as before. docs/ml/determinism.md
+      with the switch off they behave as before. docs/reference/ml-determinism.md
       lists every nondeterministic ML path with file:line: an installed
       BLAS library (blas.fd:122) and the C library's exp/log/pow/sin/cos
       are the open ones, and struct-keyed maps walked in slot order
@@ -1254,7 +1254,7 @@ trained in Fides, and a run that resumes bit for bit.
       grad_rules.json, 81 cases, 1e-9): with GR_POINTS=2 it passed 135
       cases in 5 min 41 s with build/r11/fid.exe (largest error 3.9e-10,
       conv2d); the interpreter needs about 2.3 minutes per point.
-      docs/ml/gradient-rules.md has the table of rules. Not covered:
+      docs/reference/ml-gradient-rules.md has the table of rules. Not covered:
       NHWC, the transposed convolution's backward, batch norm's running
       statistics, scatter with repeated targets, second derivatives.
       Still needed: the 100-point run on ccompile or emit, a link from

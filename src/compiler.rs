@@ -316,6 +316,34 @@ impl PassTimer {
     }
 }
 
+/// The import cycle through `start`: `start`, then the module each one
+/// waits for, back to `start` (only `start` when no path closes).
+fn import_cycle(start: &str, deps_of: &HashMap<String, Vec<String>>) -> Vec<String> {
+    fn waits_for(cur: &str, start: &str, deps_of: &HashMap<String, Vec<String>>, path: &mut Vec<String>, seen: &mut HashSet<String>) -> bool {
+        if let Some(deps) = deps_of.get(cur) {
+            for dep in deps {
+                if dep == start {
+                    path.push(dep.clone());
+                    return true;
+                }
+                if seen.insert(dep.clone()) {
+                    path.push(dep.clone());
+                    if waits_for(dep, start, deps_of, path, seen) {
+                        return true;
+                    }
+                    path.pop();
+                }
+            }
+        }
+        path.pop();
+        false
+    }
+    let mut path = vec![start.to_string()];
+    let mut seen: HashSet<String> = vec![start.to_string()].into_iter().collect();
+    waits_for(start, start, deps_of, &mut path, &mut seen);
+    path
+}
+
 pub fn build_program_with_path(source: &str, source_path: Option<&str>) -> Result<Program, Vec<String>> {
     build_program_with_runtime(source, source_path, &[])
 }
@@ -397,6 +425,9 @@ pub fn build_program_with_runtime(source: &str, source_path: Option<&str>, runti
     let mut imported_modules: Vec<(String, Program)> = Vec::new();
     // Track which modules have been loaded to avoid duplicates
     let mut loaded_module_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Modules put back until their imports are loaded, and those imports
+    let mut deferred: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut deps_of: HashMap<String, Vec<String>> = HashMap::new();
     if let Some(src_path) = source_path {
         let base_dir = Path::new(src_path)
             .parent()
@@ -516,6 +547,20 @@ pub fn build_program_with_runtime(source: &str, source_path: Option<&str>, runti
                     .cloned()
                     .collect();
                 if !unloaded_deps.is_empty() {
+                    // A module deferred before is met again once everything
+                    // above it on the stack is dealt with. A dependency of
+                    // it that is still unloaded is deferred too, or waits
+                    // behind one that is: the two import each other. fid
+                    // rejects a cycle as well (E041); without this the loop
+                    // pushed the same modules until the memory was gone.
+                    if deferred.contains(&import_path) {
+                        return Err(vec![format!(
+                            "Import cycle: {}\n  Fix: move what they share into a third module that both import.",
+                            import_cycle(&import_path, &deps_of).join(" -> ")
+                        )]);
+                    }
+                    deferred.insert(import_path.clone());
+                    deps_of.insert(import_path.clone(), unloaded_deps.clone());
                     // Push this module back first, then push deps on top (LIFO)
                     imports_to_process.push(import_path.clone());
                     for dep in &unloaded_deps {
@@ -3524,6 +3569,29 @@ fn main() -> i64 {
         let built = build_program_with_path(main_src, Some(main_path.to_str().unwrap()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(built.is_ok(), "imported root struct literal rejected: {:?}", built.err());
+    }
+
+    /// Two modules that import each other: the loader put each back until
+    /// the other was loaded, forever (a `fidesc ccompile` was found after
+    /// hours, at 100% of a core). fid rejects the cycle as well (E041).
+    #[test]
+    fn import_cycle_is_reported() {
+        let dir = std::env::temp_dir().join(format!(
+            "fidesc-import-cycle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("modb.fd"), "use modc;\npub fn hello_b() -> str {\n    return \"B\" + hello_c();\n}\n").unwrap();
+        std::fs::write(dir.join("modc.fd"), "use modb;\npub fn hello_c() -> str {\n    return \"C\";\n}\n").unwrap();
+        let main_path = dir.join("main.fd");
+        let main_src = "use modb;\nfn main() -> i64 {\n    return 0;\n}\n";
+        std::fs::write(&main_path, main_src).unwrap();
+        let built = build_program_with_path(main_src, Some(main_path.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = built.err().unwrap_or_else(|| panic!("an import cycle was accepted"));
+        let text = err.join("\n");
+        assert!(text.contains("Import cycle: modb -> modc -> modb"), "{text:?}");
     }
 
 }

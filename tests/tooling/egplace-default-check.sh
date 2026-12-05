@@ -23,7 +23,7 @@
 #     none of the three builds is SKIP (the machine layer cannot build it).
 #     One line per program goes to $OUT/me8-egplace.txt: values placed,
 #     hoisted, sunk, build ms and run ms of each build; SAVE=1 also writes
-#     it to docs/perf/mid-end/me8-egplace.txt (the ME8 numbers).
+#     it to build/perf/mid-end/me8-egplace.txt (the ME8 numbers).
 #
 # Usage: tests/tooling/egplace-default-check.sh [test.fd ...]
 #   FID=<compiler>   default release/fid.exe
@@ -32,7 +32,7 @@
 #                    layer, where the e-graph runs); on Linux
 #                    TARGET="--target x86_64-linux"
 #   ALL=1            the whole suite instead of PROGS
-#   SAVE=1           write docs/perf/mid-end/me8-egplace.txt
+#   SAVE=1           write build/perf/mid-end/me8-egplace.txt
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 FID="${FID:-release/fid.exe}"
@@ -186,8 +186,8 @@ else
   fail "suite: $ndiff programs differ or fail to build (FID_VERIFY=1) (see $TAB)"
 fi
 if [ "$SAVE" = 1 ]; then
-  mkdir -p docs/perf/mid-end
-  cp "$TAB" docs/perf/mid-end/me8-egplace.txt
-  echo "wrote docs/perf/mid-end/me8-egplace.txt"
+  mkdir -p build/perf/mid-end
+  cp "$TAB" build/perf/mid-end/me8-egplace.txt
+  echo "wrote build/perf/mid-end/me8-egplace.txt"
 fi
 exit $bad

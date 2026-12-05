@@ -10,7 +10,7 @@
 # Usage: tests/tooling/inline2-tune.sh [program.fd ...]
 #   FID=<compiler>     default release/fid.exe
 #   OUT=<dir>          default build/inline2-tune
-#   REPORT=<file>      default docs/perf/mid-end/me20-inline2-tune.txt
+#   REPORT=<file>      default build/perf/mid-end/me20-inline2-tune.txt
 #   SETTINGS="default;caller=2000;..."  the settings, `;` between them
 #   RUNS=<n>           best of n runs of each executable (default 3)
 #   GROW_PCT=<pct>     instructions after iropt at most this % of off (140)
@@ -18,7 +18,7 @@
 #   SLOW_PCT=<pct>     run time at most this % of off, plus 5 ms a program
 #                      for runs too short to time (default 105)
 #   EXTRA="--nat"      more `emit` arguments
-#   no programs: the 13 of docs/perf/mid-end/me20-inline2.txt and the
+#   no programs: the 13 of docs/archive/perf/mid-end/me20-inline2.txt and the
 #   benchmarks of bench/fides/
 #
 # For each setting and program: `fid emit` with FID_IROPT_STATS=1, then the
@@ -34,7 +34,7 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 FID="${FID:-release/fid.exe}"
 OUT="${OUT:-build/inline2-tune}"
-REPORT="${REPORT:-docs/perf/mid-end/me20-inline2-tune.txt}"
+REPORT="${REPORT:-build/perf/mid-end/me20-inline2-tune.txt}"
 RUNS="${RUNS:-3}"
 GROW_PCT="${GROW_PCT:-140}"
 TIME_PCT="${TIME_PCT:-150}"

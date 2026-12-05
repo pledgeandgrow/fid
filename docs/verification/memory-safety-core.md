@@ -1,7 +1,7 @@
 # Memory safety on a core calculus (VF11)
 
 A small calculus, λ-own, for the ownership rule of
-[proposal 0004](../proposals/0004-ownership-and-layout.md), the claim stated
+[proposal 0004](../archive/proposals/0004-ownership-and-layout.md), the claim stated
 for it, and a pen-and-paper proof sketch naming the compiler checks the
 claim rests on. The calculus is checked by machine up to a bound
 (`scripts/verify/own_model.py`, [The bounded model](#the-bounded-model-own_modelpy)),

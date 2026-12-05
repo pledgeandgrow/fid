@@ -49,7 +49,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/stability.md](docs/reference/stability.md) | Stability promise, releases, language-change rules. |
 | [reference/releasing.md](docs/reference/releasing.md) | How to cut a release. |
 | [roadmap/roadmap.md](docs/roadmap/roadmap.md) | Roadmap index: open goals per subject file, next free IDs. Finished goals are in [roadmap/done/](docs/roadmap/done/). |
-| [notes/goal-workflow.md](docs/notes/goal-workflow.md) | How a roadmap goal is worked and closed. |
+| [reference/goal-workflow.md](docs/reference/goal-workflow.md) | How a roadmap goal is worked and closed. |
 
 ### The language
 | File | What it holds |
@@ -93,7 +93,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/ark.md](docs/reference/ark.md) | Packages: manifests, the pacts index, capabilities per pact. |
 | [reference/internal-tools.md](docs/reference/internal-tools.md) | The project's own tools and gates. |
 | [reference/c2fd.md](docs/reference/c2fd.md) | C99 to Fid translation. |
-| [tools/jupyter.md](docs/tools/jupyter.md) | The Jupyter kernel. |
+| [guides/jupyter.md](docs/guides/jupyter.md) | The Jupyter kernel. |
 | [website.md](docs/website.md) | The project website (`tools/site.fd`). |
 
 ### Verification, security, proposals
@@ -102,9 +102,9 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [verification/README.md](docs/verification/README.md) | **Index of what is verified and how**, past runs. Pages: [semantics](docs/verification/semantics.md), [memory-safety-core](docs/verification/memory-safety-core.md), [translation-validation](docs/verification/translation-validation.md), [backend-checks](docs/verification/backend-checks.md), [kill-switches](docs/verification/kill-switches.md), [hidden-inputs](docs/verification/hidden-inputs.md), [miscompile-log](docs/verification/miscompile-log.md), [soak-http](docs/verification/soak-http.md), [signal-safety](docs/verification/signal-safety.md). |
 | [security/review-index.md](docs/security/review-index.md) | The package for an independent security review. |
 | [security/security-roadmap.md](docs/security/security-roadmap.md), [safety-critical.md](docs/security/safety-critical.md) | Exploit classes and their status; safety-critical (IEC 62304 / DO-178C class) work. |
-| [proposals/](docs/proposals/) | Language proposals 0001–0010, each with its status ([template](docs/proposals/0000-template.md)). |
-| [ml/](docs/ml/determinism.md) | ML determinism and gradient rules. |
-| [perf/](docs/perf/) | The mid-end measurement logs and the hello reach audit. |
+| [proposals/](docs/proposals/) | Active language proposals and the template; implemented decision records are in [archive/proposals/](docs/archive/proposals/). |
+| [reference/ml-determinism.md](docs/reference/ml-determinism.md), [ml-gradient-rules.md](docs/reference/ml-gradient-rules.md) | ML determinism and gradient rules. |
+| [archive/perf/](docs/archive/perf/) | Historical performance evidence; new measurement output goes under `build/`. |
 
 ### Learning
 | File | What it holds |

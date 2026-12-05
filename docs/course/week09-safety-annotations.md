@@ -141,8 +141,8 @@ fn main() -> i64 {
 $ fid check rules_fail.fd
 error[E097]: Safety error (crashfree): function 'average' uses '/'. (line 5)
     Division/modulo by zero aborts at runtime.
-    Crashfree functions cannot use '/' unless the divisor is proven non-zero.
-    Fix: use a checked-divide helper, or remove the safety annotation.
+    Crashfree functions cannot use '/' unless the divisor is a non-zero literal or a parameter the function first returns for when it is 0 or -1.
+    Fix: start the function with `if b == 0 || b == -1 { return ..; }` for divisor parameter `b` (never assigned), or remove the safety annotation.
 ...
 error[E097]: Safety error (crashfree): function 'uses_helper' is safety-annotated but calls 'helper', (line 10)
     which has no safety annotations.

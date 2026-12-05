@@ -1,7 +1,7 @@
 # Week 13 — Concurrency: the four themes together, and the project
 
 **Reading:** book chapter 8 (`docs/book/08-concurrency.md`); reference §10;
-proposal 0003 (`docs/proposals/0003-memory-model-and-cancellation.md`);
+proposal 0003 (`docs/archive/proposals/0003-memory-model-and-cancellation.md`);
 book chapter 9 (`docs/book/09-service.md`) for the project.
 
 **After this week you can:** run work on threads and tasks; explain how

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/me_measure.fd (roadmap AD4) does what scripts/me-measure.sh does:
 # both run with the same arguments and environment in a scratch copy of
-# the tree (the script writes docs/perf/mid-end/<label>.txt under the
+# the tree (the script writes build/perf/mid-end/<label>.txt under the
 # current folder), and the output, exit status and that file are compared
 # with the times masked (instruction counts and same/DIFF are compared).
 #
@@ -41,14 +41,14 @@ mask() {
 }
 compare() {   # name, label, then the arguments after it (environment from the caller)
     local name="$1"; shift
-    rm -rf "$T/docs"
+    rm -rf "$T/build"
     (cd "$T" && bash scripts/me-measure.sh "$@") > "$OUT/$name.sh" 2>&1
     echo "exit $?" >> "$OUT/$name.sh"
-    [ -n "${1:-}" ] && { cp "$T/docs/perf/mid-end/$1.txt" "$OUT/$name.sh.txt" 2>/dev/null || echo none > "$OUT/$name.sh.txt"; }
-    rm -rf "$T/docs"
+    [ -n "${1:-}" ] && { cp "$T/build/perf/mid-end/$1.txt" "$OUT/$name.sh.txt" 2>/dev/null || echo none > "$OUT/$name.sh.txt"; }
+    rm -rf "$T/build"
     (cd "$T" && "$exe" "$@") > "$OUT/$name.fd" 2>&1
     echo "exit $?" >> "$OUT/$name.fd"
-    [ -n "${1:-}" ] && { cp "$T/docs/perf/mid-end/$1.txt" "$OUT/$name.fd.txt" 2>/dev/null || echo none > "$OUT/$name.fd.txt"; }
+    [ -n "${1:-}" ] && { cp "$T/build/perf/mid-end/$1.txt" "$OUT/$name.fd.txt" 2>/dev/null || echo none > "$OUT/$name.fd.txt"; }
     [ -n "${1:-}" ] || { echo none > "$OUT/$name.sh.txt"; echo none > "$OUT/$name.fd.txt"; }
     if diff <(mask "$OUT/$name.sh") <(mask "$OUT/$name.fd") > "$OUT/$name.diff" \
        && diff <(mask "$OUT/$name.sh.txt") <(mask "$OUT/$name.fd.txt") >> "$OUT/$name.diff"; then

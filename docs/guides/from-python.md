@@ -377,7 +377,8 @@ What changed, and why:
   standard library, but a byte loop is short and has no surprises. Note
   `'a'` is a number: character literals are integers.
 - **`sorted(…, key=…)` became an insertion sort.** `v.sort()` sorts
-  numbers; it does not sort strings or structs, and there is no `key=`.
+  numbers and strings (strings by bytes); it does not sort structs, and
+  there is no `key=`.
   The comparison is a plain function, `ranks_above`, which is also where
   the tie-break lives.
 - **The `(word, count)` tuples became a struct.** Tuples exist
@@ -392,11 +393,8 @@ What changed, and why:
 - **Nothing is freed by hand**, and `fid run topwords.fd --leaks` (which
   builds through C) reports `every block was freed`.
 
-`fid run` reads standard input too. One thing the port may run into: a
-Windows build from `fid emit` never sees the end of standard input
-(`read_line` keeps returning lines), so it loops; build through
-`ccompile` on Windows, or read the text from a file with `read_file(path)`
-instead.
+`fid run` reads standard input too, and so does a built program:
+`read_line()` gives `None` at the end of the input.
 
 ## What doesn't carry over
 
@@ -412,7 +410,7 @@ instead.
 - **No big integers, and different division.** Overflow panics;
   `-7 / 2` is `-3`.
 - **No `sorted(key=…)`.** Sort records with your own comparison (as in
-  the port); under `fid run`, `v.sort()` orders numbers only. Don't rely
+  the port); `v.sort()` orders numbers and strings only. Don't rely
   on the order of `m.keys()`.
 - **Missing dict keys are not errors.** `m.get(k)` on a key that isn't
   there gives a zero value — `0` for numbers, an empty string for `str`

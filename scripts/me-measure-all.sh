@@ -1,5 +1,5 @@
 #!/bin/bash
-# me-measure-all.sh [FID] [FILE...]: one docs/perf/mid-end/<label>.txt per
+# me-measure-all.sh [FID] [FILE...]: one build/perf/mid-end/<label>.txt per
 # opt-in mid-end pass (docs/roadmap/llvm-roadmap.md ME30).
 #
 # The opt-in passes are the names compiler/*.fd tests with `ime_on("...")`
@@ -27,8 +27,8 @@ fi
 # Since Nov 18 the run is scripts/me-measure-suite.py: the same files, with
 # the default build shared by every pass (N + P x N builds, not 2 x P x N),
 # JOBS builds at once, results cached under build/me-measure/ so a stopped
-# run goes on, and the table for docs/perf/mid-end/README.md written to
-# docs/perf/mid-end/optin-suite.md. SERIAL=1 keeps the old loop (two builds
+# run goes on, and the summary table written to
+# build/perf/mid-end/optin-suite.md. SERIAL=1 keeps the old loop (two builds
 # per program and pass through scripts/me-measure.sh).
 if [ "${SERIAL:-0}" != 1 ]; then
   PY=python3

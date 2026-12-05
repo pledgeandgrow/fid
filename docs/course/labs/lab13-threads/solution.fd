@@ -4,16 +4,15 @@
 //! playground: no
 use sync;
 
-var served: i64 = 0;
-var served_lock: i64 = 0;
+// The only state two threads share is `served`. It lives in a
+// `Mutex<i64>`: `update` takes the lock, applies the function and releases
+// it, so the read and the write cannot interleave with the other thread's.
+// Arguments are copied into each thread (Vec and str by value), so the rest
+// needs no lock.
+var served: Mutex<i64> = mutex_new(0);
 
-// The only state two threads share is `served`, and every write to it
-// holds the one mutex. Arguments are copied into each thread (Vec and str
-// by value), so the rest needs no lock.
 fn handle(id: i64) -> i64 {
-    sync_mutex_lock(served_lock);
-    served = served + 1;
-    sync_mutex_unlock(served_lock);
+    served.update(fn(x: i64) -> i64 { x + 1 });
     return id * 10;
 }
 
@@ -35,11 +34,10 @@ fn split_half(words: &Vec<str>, first: bool) -> Vec<str> {
 }
 
 fn main() -> i64 {
-    served_lock = sync_mutex_create();
     val r1 = spawn handle(1);
     val r2 = spawn handle(2);
     println("responses " + int_to_str((await r1) + (await r2)));
-    println("served " + int_to_str(served));
+    println("served " + int_to_str(served.get()));
     val words: Vec<str> = str_split("ownership borrows regions effects capabilities sandbox layouts ffi", " ");
     val left: Vec<str> = split_half(&words, true);
     val right: Vec<str> = split_half(&words, false);

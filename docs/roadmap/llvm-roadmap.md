@@ -1280,7 +1280,7 @@ it replaces that file's lowering.
       lowering 0.45, native code 0.09; `[prof]` lines on `emit`).
       Nov 17: rules + e-graph memoized per function across builds
       (compiler/ir_ser.fd mec_*, FID_MECACHE, default on;
-      docs/perf/mid-end/cs1-midend-memo.txt; tests/tooling/mecache-check.sh).
+      docs/archive/perf/mid-end/cs1-midend-memo.txt; tests/tooling/mecache-check.sh).
       On a synthetic module of 300 functions (probes built by the Nov 16
       compiler): rules + e-graph ~400-500 ms with the memo off, ~430-480 ms
       cold, ~27-36 ms warm. Left: hello's cold/warm rows with this run's

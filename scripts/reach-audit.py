@@ -9,7 +9,7 @@ under explain, Dec 4), and rank the
 admissions most likely to be over-conservative by the C bytes they bring in.
 
     python3 scripts/reach-audit.py [--fid build/r14/fid.exe]
-        [--file tests/bootstrap/hello.fd] [--out docs/perf/reach-audit-hello.md]
+        [--file tests/bootstrap/hello.fd] [--out build/reach-audit-hello.md]
 
 A fid without --reach-all (built before Dec 4) is asked once per function
 with `--reach <fn>` instead (slower; such a fid walks depth first, so its
@@ -151,7 +151,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fid", default=os.environ.get("FID", "build/r14/fid.exe"))
     ap.add_argument("--file", default="tests/bootstrap/hello.fd")
-    ap.add_argument("--out", default="docs/perf/reach-audit-hello.md")
+    ap.add_argument("--out", default="build/reach-audit-hello.md")
     args = ap.parse_args()
     fid_shown = args.fid.replace("\\", "/")
     if os.path.exists(args.fid):

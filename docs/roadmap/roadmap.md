@@ -130,8 +130,8 @@ from the highest anywhere (roadmap-check.py checks the table).
 ## Not roadmaps
 
 Working notes and guides that used to sit here moved on Dec 4 2026:
-[goal-workflow.md](../notes/goal-workflow.md) and
-[ai-next-10-briefs.md](../archive/notes/ai-next-10-briefs.md) to `docs/notes/`,
+[goal-workflow.md](../reference/goal-workflow.md) to `docs/reference/`,
+[ai-next-10-briefs.md](../archive/notes/ai-next-10-briefs.md) to `docs/archive/notes/`,
 the security hardening guide to
 [docs/security/security-roadmap.md](../security/security-roadmap.md) with
 the salvaged constant-time verifier ([ct-verify-salvage/](../security/ct-verify-salvage/)),

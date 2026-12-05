@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """me-measure-suite.py: every opt-in (and default-on) mid-end pass measured
-on the whole suite, one docs/perf/mid-end/optin-<pass>.txt per pass
+on the whole suite, one build/perf/mid-end/optin-<pass>.txt per pass
 (docs/roadmap/llvm-roadmap.md ME30). scripts/me-measure-all.sh runs this.
 
 What one file holds is what scripts/me-measure.sh writes for one change: each
@@ -29,8 +29,9 @@ What makes a suite run fit in a night instead of days:
 
 The files are written after the default builds and again after each pass, so
 a run stopped half-way still leaves complete files for the passes it did.
-Besides the per-pass files it writes docs/perf/mid-end/optin-suite.md, the
-table for docs/perf/mid-end/README.md.
+Besides the per-pass files it writes build/perf/mid-end/optin-suite.md, the
+summary table to copy into docs/archive/perf/mid-end/README.md when a run is
+recorded.
 
   python scripts/me-measure-suite.py --fid release/fid.exe --jobs 4
   python scripts/me-measure-suite.py --fid release/fid.exe --passes "inline2 spec" \
@@ -244,7 +245,7 @@ def write_reports(out_dir, cache, passes, on_default, files, fid, jobs, share_ba
                 f"`{os.path.basename(fid)}` (sha1 {file_hash(fid)}), `fid emit`, {len(files)} programs of "
                 f"the suite ({nbuilt} built with the default passes), `--jobs {jobs}` (times are comparable "
                 f"within this run only). On / off per pass; a pass marked * is on by default, so its \"on\" "
-                f"column is the default build. Each line is `docs/perf/mid-end/optin-<pass>.txt`.\n\n")
+                f"column is the default build. Each line is `build/perf/mid-end/optin-<pass>.txt`.\n\n")
         h.write("| Pass | Programs | Instructions on / off | Change | iropt ms on / off | Build ms on / off | "
                 "Different output | Built on one side only |\n")
         h.write("|---|---|---|---|---|---|---|---|\n")
@@ -276,7 +277,7 @@ def main():
                     help="space or comma list (default: every ime_on name of compiler/*.fd)")
     ap.add_argument("--jobs", type=int, default=int(os.environ.get("JOBS", "1") or 1))
     ap.add_argument("--cache", default="", help="default build/me-measure/<compiler hash>")
-    ap.add_argument("--out-dir", default=os.path.join("docs", "perf", "mid-end"))
+    ap.add_argument("--out-dir", default=os.path.join("build", "perf", "mid-end"))
     ap.add_argument("--check-share", type=int, default=0, metavar="K",
                     help="also build the first K programs with FID_IROPT_ON=p FID_IROPT_OFF=p per pass "
                          "and check they equal the default build")
