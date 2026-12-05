@@ -20,15 +20,17 @@ a provenance proof, while `scripts/bootstrap.sh` still requires a self-hosted
 stage 0. Follow-up validation on Dec 5 ran two full cache-enabled checks: the
 first saved 77 import-cache entries and the second hit all 77 and decoded the
 stdlib AST artifact (`Stdlib parsed ok (cached)`), both with no errors. The strict stage-2/stage-3 C fixpoint does not yet hold. Its main
-cause is now identified: the fidesc-built stage 1 emits no EV8 `__own<N>`
-ownership-move variants at all, while stage 2 emits 63, so stage 2 and stage 3
-differ in 47 compared function bodies. Stage 3 is much closer to a fixpoint:
-its emitted stage-4 C has the same 63 owned variants, identical function-name
-sets and identical line counts for every compared function; only 545 bytes and
-ordering/local-numbering details differ. Thus the remaining strict mismatch is
-a compiler determinism bug after the fidesc artifact disappears, while the
-larger stage-2/stage-3 delta is a fidesc stage-1 EV8 miscompilation or missed
-analysis. The stage-3 binary compiles and passes smoke tests.
+cause was identified and fixed: fidesc emitted negative global initializers as
+zero, so `g_lw_own_move` never enabled the EV8 ownership-move optimization. With
+that fixed, stage 1 emits the same 63 `__own<N>` variant names and 479 references
+as the later stages. Its stage-2 C also has the correct `!self.declassify` tests
+in `sec_apply_summary`; the earlier EV8-less chain dropped them there. The fixed
+stage-2 C is still not byte-identical to the prior stage-4 C. Function order and
+all function bodies except `crypto_sha256_bytes` match. In that one function the
+fixed stage-2 output unrolls the literal `for i in 0..16` loop while the prior
+stage-4 output does not, so the remaining strict mismatch is localized to
+nondeterministic compile-time loop unrolling (or the state that controls it),
+not a broad ordering or ownership-variant difference.
 
 
 **2g.23 — pe_ir: a by-value fixed array past ~28 KB reads garbage.**
