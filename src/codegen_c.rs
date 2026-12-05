@@ -2688,6 +2688,14 @@ impl CCodeGen {
                 else { format!("{}", v) }
             }
             Expr::BoolLit(b) => if *b { "true".to_string() } else { "false".to_string() },
+            Expr::Unary { op, expr } => {
+                let inner = self.gen_global_init_expr(expr, ty);
+                match op {
+                    UnaryOp::Neg => format!("-({})", inner),
+                    UnaryOp::Not => format!("!({})", inner),
+                    UnaryOp::BitNot => format!("~({})", inner),
+                }
+            }
             Expr::StringLit(s) => {
                 let escaped = Self::escape_c_string(s);
                 format!("\"{}\"", escaped)
