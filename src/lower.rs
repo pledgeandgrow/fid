@@ -16,6 +16,12 @@ use crate::ast::*;
 use crate::ir::*;
 use std::collections::{HashMap, HashSet};
 
+/// The IR type of a str: the address of its bytes. `+` concatenates and `==`
+/// compares content when both operands have it.
+fn str_ptr() -> IrType {
+    IrType::Ptr(Box::new(IrType::U8))
+}
+
 /// A Box value is the address of its content (Box::new = p_malloc + store;
 /// compiler/lower.fd does the same): unwrap `Generic("Box", [T])` to the
 /// pointer the Box behaves as, so field access and deref see the struct
@@ -1082,18 +1088,23 @@ impl Lowerer {
         // stdin / stdout
         self.module.add_extern("p_flush_stdout", vec![], IrType::Void);
         self.module.add_extern("p_stdin_eof", vec![], IrType::I64);
-        // p_read_line() -> i64 — raw address of one line without the trailing
-        // newline; 0 at EOF (wrap with read_line/p_str_take, AGENTS §25)
-        self.module.add_extern("p_read_line", vec![], IrType::I64);
-        // p_read_stdin(n: i64) -> i64 — raw address of up to n raw bytes from stdin
-        self.module.add_extern("p_read_stdin", vec![IrType::I64], IrType::I64);
+        // p_read_line(), p_read_stdin(n), p_file_read(path), p_getenv(name)
+        // and p_argv(index) give a string the caller owns, or NULL: at the
+        // end of the input, on failure, for an unset name, out of range.
+        // Their result has the IR type of a str, as in fid: the compiler's
+        // own sources concatenate and compare it as text
+        // (`"|cr" + p_getenv(..)`), which an i64 result turned into
+        // arithmetic on addresses. wrap with read_line, read_file, env_var
+        // and arg_at (stdlib core.fd, AGENTS §25) for an Option.
+        self.module.add_extern("p_read_line", vec![], str_ptr());
+        self.module.add_extern("p_read_stdin", vec![IrType::I64], str_ptr());
 
-        // p_file_read(path: *u8) -> i64 — raw address of the file's content, 0 on
-        // failure (wrap with read_file/p_str_take, AGENTS §25)
+        // p_file_read(path: *u8) -> str or NULL — the file's content, NULL on
+        // failure (wrap with read_file, AGENTS §25)
         // p_file_write(path: *u8, content: *u8) -> i64  — write content to file, return 0 on success, -1 on error
         // p_file_exists(path: *u8) -> bool  — check if file exists
         // p_file_append(path: *u8, content: *u8) -> i64  — append content to file
-        self.module.add_extern("p_file_read", vec![IrType::Ptr(Box::new(IrType::U8))], IrType::I64);
+        self.module.add_extern("p_file_read", vec![IrType::Ptr(Box::new(IrType::U8))], str_ptr());
         self.module.add_extern("p_file_write", vec![IrType::Ptr(Box::new(IrType::U8)), IrType::Ptr(Box::new(IrType::U8))], IrType::I64);
         self.module.add_extern("p_file_write_bin", vec![IrType::Ptr(Box::new(IrType::U8)), IrType::Ptr(Box::new(IrType::U8)), IrType::I64], IrType::I64);
         self.module.add_extern("p_file_write_vec", vec![IrType::Ptr(Box::new(IrType::U8)), IrType::Ptr(Box::new(IrType::U8))], IrType::I64);
@@ -1179,16 +1190,16 @@ impl Lowerer {
         self.module.add_extern("p_serial_ready", vec![], IrType::I64);           // check if data available
 
         // ─── Environment variable builtins ───
-        // p_getenv(name: *u8) -> i64  — raw address of the value (0 when unset);
-        // wrap with env_var/p_str_adopt (stdlib core.fd, AGENTS §25)
-        self.module.add_extern("p_getenv", vec![IrType::Ptr(Box::new(IrType::U8))], IrType::I64);
+        // p_getenv(name: *u8) -> str or NULL — the value, NULL when unset
+        // (wrap with env_var, AGENTS §25)
+        self.module.add_extern("p_getenv", vec![IrType::Ptr(Box::new(IrType::U8))], str_ptr());
 
         // ─── Command-line argument builtins ───
         // p_argc() -> i64  — number of command-line arguments
         self.module.add_extern("p_argc", vec![], IrType::I64);
-        // p_argv(index: i64) -> i64  — raw address of the argument (0 when out of
-        // bounds); wrap with arg_at/p_str_take (stdlib core.fd, AGENTS §25)
-        self.module.add_extern("p_argv", vec![IrType::I64], IrType::I64);
+        // p_argv(index: i64) -> str or NULL — the argument, NULL out of range
+        // (wrap with arg_at, AGENTS §25)
+        self.module.add_extern("p_argv", vec![IrType::I64], str_ptr());
 
         // ─── Process control builtins ───
         // p_system(cmd: *u8) -> i64  — run a shell command, return exit status
@@ -8033,9 +8044,6 @@ impl Lowerer {
             return;
         }
         let Some(layout) = self.module.get_struct(name).cloned() else { return };
-        if name == "StructDef" {
-            eprintln!("ESHARE {} fields={:?}", name, layout.fields.iter().map(|(n,t,o)| format!("{}@{:?}@{:?}", n, o, t)).collect::<Vec<_>>());
-        }
         // The field addresses are taken from a pointer typed as this
         // struct: `ptr` may be typed as what holds it (an enum's payload
         // slot, Ptr(I64)), whose layout gives other offsets — without the
@@ -8930,8 +8938,15 @@ fn task_word(ty: &Type) -> bool {
 pub fn lower(program: &Program) -> IrModule {
     let mut lowerer = Lowerer::new();
     let mut module = lowerer.lower_program(program);
-    auto_drop_vecs(&mut module);
-    auto_drop_strs(&mut module);
+    // fidesc's ownership heuristics are deliberately conservative, but a
+    // wrong drop is far worse than a leak: a cold-bootstrap stage 1 runs
+    // with the conservative collector, which can reclaim leaks but cannot
+    // repair a live value whose container was dropped early. The bootstrap
+    // therefore turns these heuristic drops off and relies on P_GC.
+    if std::env::var_os("FIDESC_NO_AUTODROP").is_none() {
+        auto_drop_vecs(&mut module);
+        auto_drop_strs(&mut module);
+    }
     module
 }
 
@@ -9039,21 +9054,85 @@ fn auto_drop_vecs(module: &mut IrModule) {
         return;
     }
     let borrows = vec_borrows(module);
+    let fresh = fresh_returning_fns(module);
     for func in module.functions.values_mut() {
-        drop_function_vecs(func, &borrows);
+        drop_function_vecs(func, &borrows, &fresh);
+    }
+}
+
+/// Functions whose every return value is a header the caller alone owns, to
+/// the drop of that header. A return value is such a header when it is made
+/// by Vec_new, Vec_share, Vec_share_deep (HashMap_new, HashMap_share) or by
+/// a call to another of these functions. `return v` shares the place it
+/// reads (lower_value), so a function returning a parameter or a field is
+/// one of these: the compiler's label vectors (sec_union, sec_summary)
+/// return a new handle at each call, 133 million in 18 s of a self-compile,
+/// and none was ever dropped. An accessor is not: Vec_get returns the
+/// element's own handle, which its Vec still holds.
+fn fresh_returning_fns(module: &IrModule) -> HashMap<String, &'static str> {
+    let header = |func: &str| match func {
+        "Vec_new" | "Vec_share" | "Vec_share_deep" => Some("Vec_drop"),
+        "HashMap_new" | "HashMap_share" => Some("HashMap_drop"),
+        _ => None,
+    };
+    let returns: HashMap<String, Vec<ValueId>> = module.functions.iter().map(|(name, f)| {
+        let vals = f.blocks.iter()
+            .flat_map(|b| b.instructions.iter().filter_map(|id| match f.instructions.get(id) {
+                Some(Inst::Return { value: Some(v) }) => Some(*v),
+                _ => None,
+            }))
+            .collect();
+        (name.clone(), vals)
+    }).collect();
+    let mut fresh: HashMap<String, &'static str> = HashMap::new();
+    // Functions call each other: repeat until no function is added
+    loop {
+        let mut changed = false;
+        for (name, vals) in &returns {
+            if fresh.contains_key(name) || vals.is_empty() {
+                continue;
+            }
+            let f = &module.functions[name];
+            let mut kind: Option<&'static str> = None;
+            let mut made = true;
+            for v in vals {
+                let inst = f.instructions.get(v);
+                let k = match inst {
+                    Some(Inst::Call { func, .. }) => header(func).or_else(|| fresh.get(func).copied()),
+                    _ => None,
+                };
+                match k {
+                    Some(k) if kind.map_or(true, |k0| k0 == k) => kind = Some(k),
+                    _ => {
+                        made = false;
+                        break;
+                    }
+                }
+            }
+            if made {
+                if let Some(k) = kind {
+                    fresh.insert(name.clone(), k);
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            return fresh;
+        }
     }
 }
 
 /// Fresh producers a statement may own, to their drop: a new Vec or map
-/// header (and `HashMap_keys`' result Vec). A `HashMap_get`/`Vec_get`
-/// result is not listed: whether the element is an owner is the
+/// header (and `HashMap_keys`' result Vec), or the header a function hands
+/// back for the statement alone (`fresh_returning_fns`). A `HashMap_get`/
+/// `Vec_get` result is not listed: whether the element is an owner is the
 /// consumer's business, and a missed temporary only leaks.
-fn temp_drop_fn(f: &IrFunction, id: &ValueId) -> Option<&'static str> {
+fn temp_drop_fn(f: &IrFunction, id: &ValueId, fresh: &HashMap<String, &'static str>) -> Option<&'static str> {
     match f.instructions.get(id) {
         Some(Inst::Call { func, .. }) => match func.as_str() {
             "Vec_new" | "Vec_share" | "Vec_share_deep" | "HashMap_keys" => Some("Vec_drop"),
             "HashMap_new" | "HashMap_share" => Some("HashMap_drop"),
-            _ => None,
+            other => fresh.get(other).copied(),
         },
         _ => None,
     }
@@ -9087,7 +9166,7 @@ fn temp_user_keeps_nothing(inst: &Inst, value: ValueId) -> bool {
     }
 }
 
-fn drop_function_vecs(f: &mut IrFunction, borrows: &VecBorrows) {
+fn drop_function_vecs(f: &mut IrFunction, borrows: &VecBorrows, fresh: &HashMap<String, &'static str>) {
     let order: Vec<ValueId> = f.blocks.iter().flat_map(|b| b.instructions.iter().copied()).collect();
     let mut block_of: HashMap<ValueId, usize> = HashMap::new();
     for (b, block) in f.blocks.iter().enumerate() {
@@ -9111,7 +9190,7 @@ fn drop_function_vecs(f: &mut IrFunction, borrows: &VecBorrows) {
     // statement (drop_function_strs does the same for strings).
     let mut temps: HashMap<ValueId, Vec<(ValueId, &'static str)>> = HashMap::new();
     for id in &order {
-        let Some(drop_fn) = temp_drop_fn(f, id) else { continue; };
+        let Some(drop_fn) = temp_drop_fn(f, id, fresh) else { continue; };
         if uses.get(id) != Some(&1) {
             continue;
         }
@@ -9128,8 +9207,12 @@ fn drop_function_vecs(f: &mut IrFunction, borrows: &VecBorrows) {
         }
     }
     // A share makes a header the slot owns (its buffer is counted), so a
-    // slot receiving one may be dropped like one holding a Vec_new.
-    let is_new = |f: &IrFunction, id: &ValueId| matches!(f.instructions.get(id), Some(Inst::Call { func, .. }) if func == "Vec_new" || func == "Vec_share" || func == "Vec_share_deep");
+    // slot receiving one may be dropped like one holding a Vec_new. So may
+    // a slot holding the header a function returned (a map has no slot
+    // drop here, only the temporary one).
+    let is_new = |f: &IrFunction, id: &ValueId| matches!(f.instructions.get(id), Some(Inst::Call { func, .. })
+        if func == "Vec_new" || func == "Vec_share" || func == "Vec_share_deep"
+            || fresh.get(func) == Some(&"Vec_drop"));
     if !order.iter().any(|id| is_new(f, id)) && temps.is_empty() {
         return;
     }
@@ -9234,8 +9317,17 @@ fn drop_function_vecs(f: &mut IrFunction, borrows: &VecBorrows) {
     }
 }
 
-/// Calls that return a new string, held only by their caller.
-const STR_FRESH_CALLS: &[&str] = &["p_str_concat", "int_to_str", "Str_dup", "Vec_to_str"];
+/// Calls that return a new string, held only by their caller. After the first
+/// four, fid's `lw_rc_fresh_builtin`: the runtime gives a new counted copy
+/// at each call, or NULL, which Str_drop accepts (p_char_to_str gives one of
+/// 256 static strings, which it leaves alone).
+const STR_FRESH_CALLS: &[&str] = &[
+    "p_str_concat", "int_to_str", "Str_dup", "Vec_to_str",
+    "p_file_read", "p_read_line", "p_read_stdin", "p_getenv", "p_argv",
+    "p_char_to_str", "p_to_str_float", "p_float_to_str", "p_to_str_bool", "p_bool_to_str",
+    "p_to_str_vec", "p_vec_to_str", "p_to_str_map", "p_str_join_n",
+    "p_process_stdout", "p_process_stderr", "p_dir_list",
+];
 /// Calls that read a string, keeping no pointer to it and returning none.
 const STR_READ_CALLS: &[&str] = &[
     "p_str_concat", "str_len", "str_byte_at", "str_equal", "str_starts_with", "str_ends_with",
@@ -9449,5 +9541,96 @@ fn ir_type_to_ast_type(ty: &IrType) -> Type {
             name: name.clone(),
             args: args.iter().map(ir_type_to_ast_type).collect(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The compiler's own sources write `"|cr" + p_getenv(..) + "|la"`
+    /// (compiler/compiler.fd ir_cache_key): these results are str at the IR
+    /// level, so `+` concatenates them. As i64 the chain was arithmetic on
+    /// addresses, and a stage 1 built by fidesc crashed in its first dump-c.
+    #[test]
+    fn raw_word_builtins_are_strs() {
+        let src = r#"
+module compiler::probe;
+fn hash_like(s: str) -> i64 { return str_len(s); }
+fn main() -> i64 {
+    val k = "|cr" + p_getenv("FID_C_REACH") + "|la" + p_getenv("FID_LOWER_ALL");
+    println(hash_like(k));
+    return 0;
+}
+"#;
+        let module = crate::compiler::lower_to_ir_module(src).expect("the probe lowers");
+        for name in ["p_file_read", "p_read_line", "p_read_stdin", "p_getenv", "p_argv"] {
+            let (_, ret) = module.extern_functions.get(name).unwrap_or_else(|| panic!("{name} is not declared"));
+            assert_eq!(*ret, str_ptr(), "{name} does not return a str");
+        }
+        let main = &module.functions["main"];
+        let concats = main.instructions.values()
+            .filter(|i| matches!(i, Inst::Call { func, .. } if func == "p_str_concat"))
+            .count();
+        let adds = main.instructions.values()
+            .filter(|i| matches!(i, Inst::BinOp { op: BinOp::Add, .. }))
+            .count();
+        assert_eq!((concats, adds), (3, 0), "the + chain is not string concatenation");
+    }
+
+    /// A function's return value is a header the caller alone owns (`return
+    /// v` shares the place it reads), so the caller drops it. Without this
+    /// the compiler's label vectors kept a new handle at every call and the
+    /// stage 1 fidesc builds ran out of memory on them (2g.79). An
+    /// accessor's result is the element's own handle: never a fresh one.
+    #[test]
+    fn returned_vec_handle_is_dropped_by_the_caller() {
+        let src = r#"
+fn labels(n: i64) -> Vec<i64> {
+    var v: Vec<i64> = Vec::new();
+    v.push(n);
+    return v;
+}
+fn either(c: bool, a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    if c {
+        return a;
+    }
+    return b;
+}
+fn first_of(ls: Vec<Vec<i64>>) -> Vec<i64> {
+    return ls.get(0);
+}
+fn main() -> i64 {
+    var kept: Vec<i64> = either(true, labels(1), labels(2));
+    println(kept.get(0));
+    var inner: Vec<i64> = first_of(all());
+    println(inner.len());
+    return 0;
+}
+fn all() -> Vec<Vec<i64>> {
+    var ls: Vec<Vec<i64>> = Vec::new();
+    var one: Vec<i64> = Vec::new();
+    one.push(7);
+    ls.push(one);
+    return ls;
+}
+"#;
+        let module = crate::compiler::lower_to_ir_module(src).expect("the probe lowers");
+        let fresh = fresh_returning_fns(&module);
+        for name in ["labels", "either", "first_of", "all"] {
+            assert_eq!(fresh.get(name), Some(&"Vec_drop"), "{name} returns a handle the caller owns");
+        }
+        for name in ["Vec_get", "Vec_first", "Vec_last"] {
+            assert!(!fresh.contains_key(name), "{name} returns the element's own handle");
+        }
+        let main = &module.functions["main"];
+        let drops = main.instructions.values()
+            .filter(|i| matches!(i, Inst::Call { func, .. } if func == "Vec_drop"))
+            .count();
+        let returns = main.instructions.values().filter(|i| matches!(i, Inst::Return { .. })).count();
+        assert!(returns >= 1, "main returns");
+        // Each handle is dropped at the store that replaces it (of nothing,
+        // the first time) and at every return.
+        assert_eq!(drops, 2 * 2 * returns, "main drops the two handles it was returned");
     }
 }

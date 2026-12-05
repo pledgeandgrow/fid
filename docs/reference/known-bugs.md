@@ -8,20 +8,16 @@ kept entry keeps its id and a fixed one is deleted, not renumbered.
 
 ## Open bugs
 
-**2g.79 — closed Dec 5: the fidesc bootstrap is no longer offered (CN7).**
-Stage 1 of a bootstrap from the frozen Rust compiler climbs past 16 GB of
-arena chunks in C generation (`p_malloc: OOM`), because `src/lower.rs`
-predates the ownership rule (proposal 0004) and does not drop everything the
-current sources allocate. Re-measured Dec 5 with the corruption classes
-fixed (the counted-string producers of 56ce03f0, the malloc-rename recursion
-the split build hoisted into the allocator itself): a fidesc-built `fid`
-compiles and runs correctly, but the wall stands exactly as documented —
-14.9 GB of private memory in 42 seconds of type-checking the tree, linear,
-still climbing when killed. Completing the drop port in the frozen lowerer
-is not worth it against the release-to-release chain (CN101), so CN7 closed
-in its second direction: `bootstrap.sh` stops when no stage 0 is pinned, and
-the docs no longer offer the fidesc cold start. An explicit
-`STAGE0=./target/release/fidesc` still runs for fidesc work.
+**2g.79 — fidesc cold bootstrap works, but is too slow and memory-hungry.**
+The correctness blockers are fixed: on Dec 5 a fidesc-built stage 1 checked
+`compiler/main.fd` under `P_GC=1` in 548 seconds at about 1.7 GiB RSS, emitted
+stage 2 in 14 minutes with about 4.5 GiB peak RSS, and the stage-2 binary
+passed smoke tests. The remaining bug is practicality, not existence. The path
+needs the conservative collector (currently Windows-only), runs with the AST
+and import cache serializers disabled, and is far slower and more memory-hungry
+than the pinned self-hosted bootstrap. `scripts/cold-bootstrap.sh` is therefore
+a provenance proof, while `scripts/bootstrap.sh` still requires a self-hosted
+stage 0.
 
 **2g.23 — pe_ir: a by-value fixed array past ~28 KB reads garbage.**
 A `[i64; N]` parameter passed by value truncates past about index 3,500 under

@@ -15,8 +15,10 @@ documents and modules is [INDEX.md](INDEX.md).
   `release/fid.exe`, which the installer ships. `fid` checks more than the
   Rust compiler: generics, borrows, safety annotations and borrowed strings
   ([language-guide.md § 10](docs/reference/language-guide.md)).
-- **`src/*.rs` (`fidesc`) is frozen.** It builds stage 1 when
-  `compiler/*.fd` changes and runs the test harness. Do not edit it.
+- **`src/*.rs` (`fidesc`) is frozen as a language implementation.** It
+  builds stage 1 when `compiler/*.fd` changes and runs the test harness. Do
+  not extend it. The Dec 5 cold-bootstrap repairs in its generated-C runtime
+  and ownership lowering are intentional bug fixes, not renewed development.
 - **On this dev machine the commit limit, not free RAM, is the build wall.**
   Compare `CommitLimit - CommittedBytes` before a build. `fid emit
   compiler/main.fd` peaks at about 5.4 GiB of commit (Dec 4: 499 s), so do
@@ -33,10 +35,9 @@ documents and modules is [INDEX.md](INDEX.md).
 # Release: 3 stages, fixpoint checked -> release/fid.exe
 RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh
 #   Stage 0: STAGE0=<exe>, else release/stage0/fid(.exe) (scripts/stage0.sha256,
-#   fetched by scripts/stage0-fetch.sh), else fidesc. A fidesc stage 0 runs out
-#   of memory at stage 2 (known-bugs 2g.79): give a self-hosted STAGE0.
-#   Dec 5: the frozen Rust compiler no longer builds a working fid (CN7);
-#   bootstrap.sh stops when no stage 0 is pinned instead of falling back.
+#   fetched by scripts/stage0-fetch.sh). bootstrap.sh does not fall back to
+#   fidesc. The experimental cold proof is scripts/cold-bootstrap.sh: it reaches
+#   stage 2 on Windows x64 with P_GC=1, but is slow and memory-hungry (2g.79).
 
 # One stage (development, no fixpoint): build/selfhost/ C -> release/fid-dev(.exe)
 ./scripts/build-selfhost.sh

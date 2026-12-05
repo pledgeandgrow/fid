@@ -20,15 +20,20 @@ here instead of repeating it. Updated Dec 4, 2026.
 
 - The compiler in `compiler/*.fd` compiles itself. The release bootstrap
   (`RELEASE=1 scripts/bootstrap.sh`) starts from a released `fid` as stage 0.
-  A bootstrap from the frozen Rust compiler (`fidesc`) still cannot finish:
-  a `fidesc`-built `fid` needs more than 16 GB to compile the tree
+  The experimental cold bootstrap from the frozen Rust compiler now reaches
+  stage 2 on Windows x64 (`scripts/cold-bootstrap.sh`, Dec 5): stage 1 checked
+  the compiler in 548 s at about 1.7 GiB RSS, emitted stage 2 in 14 minutes at
+  about 4.5 GiB peak RSS, and stage 2 passed its smoke tests. This proves
+  provenance, but it is not yet a practical or portable build path
   (known-bugs 2g.79).
 - The native path builds the compiler with no C compiler: `fid emit
   compiler/main.fd` gives a `fid` that rebuilds itself byte for byte
   (`scripts/native-fixpoint.sh`). Dec 4: 499 s, peak commit 5.41 GiB.
-- `src/*.rs` (`fidesc`) is frozen. It builds stage 1 when `compiler/*.fd`
-  changes and runs the test harness. It checks less than `fid`
-  ([language-guide.md § 10](language-guide.md)).
+- `src/*.rs` (`fidesc`) is frozen as a language implementation: it does not
+  receive new language features and checks less than `fid`
+  ([language-guide.md § 10](language-guide.md)). The Dec 5 cold-bootstrap work
+  deliberately repaired its generated-C runtime and ownership lowering; those
+  are bug fixes needed for provenance, not a resumption of fidesc development.
 
 ## Tests (last full runs)
 

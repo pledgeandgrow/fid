@@ -69,7 +69,7 @@ Every build starts from a stage-0 compiler that compiles the tree:
 | `STAGE0=<exe>` | given explicitly; overrides everything below |
 | `release/stage0/fid(.exe)` | the pinned self-hosted seed, checked against this host's pin file (`scripts/stage0.sha256` on Windows x64; `scripts/fid-<host>.sha256` elsewhere). The pin file names the build it pins |
 | fetched by `scripts/stage0-fetch.sh` | when no pinned binary is present, or (bootstrap.sh) when its hash does not match the pin: downloads this host's asset from the `stage0` GitHub release (`FID_STAGE0_REF=<tag>` for another ref). `FID_STAGE0_FETCH=0` turns fetching off |
-| `target/release/fidesc` | the cold start, when none of the above exists |
+| `target/release/fidesc` | the experimental cold start used by `scripts/cold-bootstrap.sh`; `bootstrap.sh` does not fall back to it automatically |
 
 Before compiling, `scripts/stage0-check.sh` runs the stage-0 `fid`'s `check
 compiler/main.fd`: a source line the pinned compiler does not accept is
@@ -80,9 +80,14 @@ The rule that follows: the compiler's own source must stay compilable by
 the pinned stage 0. A language change lands in two steps, the compiler
 first, its own source using the change after the next pin.
 
-A `fidesc`-built `fid` runs out of memory self-compiling the current tree
-(known-bugs 2g.79): a cold start from `fidesc` does not reach the fixpoint.
-Start from a self-hosted stage 0.
+A cold start from `fidesc` is possible again, but only as an experimental
+proof path. `scripts/cold-bootstrap.sh` builds `fidesc`, emits and compiles
+stage 1, checks the compiler with stage 1, uses stage 1 to emit stage 2, and
+compiles stage 2. On Windows x64 on Dec 5 the stage-1 compiler check took 548
+seconds at about 1.7 GiB RSS; the stage-2 emit took 14 minutes and peaked at
+about 4.5 GiB RSS. Both cache serializers were off and `P_GC=1` was required.
+The collector is currently implemented for Windows, so this script rejects
+other hosts. Use the pinned self-hosted stage 0 for normal builds.
 
 ## The 3-stage bootstrap (`scripts/bootstrap.sh`)
 

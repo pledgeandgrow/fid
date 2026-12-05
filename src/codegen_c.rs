@@ -565,6 +565,510 @@ fn is_internal_function(name: &str) -> bool {
         || name.starts_with("c_")
 }
 
+/// The arena's opt-in collector (P_GC=1), written as it is into the C
+/// runtime between the free lists and p_malloc; its first comment says what
+/// it is for (2g.79: the frozen lowerer drops only part of what the current
+/// sources allocate).
+const ARENA_COLLECTOR: &str = r#"
+/* === The arena's collector (P_GC=1) =======================================
+   The frozen lowerer drops only part of what sources written for proposal
+   0004 allocate (2g.79): a compiler it built makes about 11 million
+   allocations a second and frees a fifth of them, and runs out of memory
+   compiling the tree. With P_GC=1 the arena takes back every block that
+   nothing reachable points at, as p_free would have: onto the free list of
+   its size class. Reachable is read conservatively: every word of the
+   process's committed memory is a candidate pointer, except inside blocks
+   not found reachable themselves, and a word anywhere inside a block keeps
+   the block. The other threads stand still from the end of the registries'
+   copy to the end of the sweep. A block whose header is not written yet is
+   being carved and is left alone. Windows x64 only: elsewhere P_GC is not
+   read. */
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__)) && !defined(__TINYC__)
+#define __P_GC 1
+#else
+#define __P_GC 0
+#endif
+static void __p_gc_chunk_add(__p_arena_chunk* c);
+#if __P_GC
+#include <windows.h>
+#include <tlhelp32.h>
+#include <intrin.h>
+/* The mark is bit 6 of the class byte: the classes stop at 40. */
+#define P_GC_MARK 0x40ULL
+#define __P_GC_THREADS 1024
+/* A chunk's bit maps: one bit per 8-byte word that starts a block, and one bit per 64 of those. */
+#define __P_GC_GROUPS ((size_t)__P_ARENA_CHUNK_SIZE / 8 / 64)
+#define __P_GC_SUMS (__P_GC_GROUPS / 64)
+typedef struct { __p_arena_chunk* c; uint64_t* starts; uint64_t* sum; } __p_gc_piece;
+/* GetThreadContext and RtlCaptureContext save the vector registers with
+   aligned stores: the context must be 16-byte aligned. */
+typedef struct { HANDLE h; CONTEXT ctx; } __attribute__((aligned(16))) __p_gc_thr;
+static __p_gc_piece* __p_gc_reg; static size_t __p_gc_nreg, __p_gc_regcap;
+static uint64_t** __p_gc_lreg; static size_t __p_gc_nlarge, __p_gc_largecap;
+static void** __p_gc_old; static size_t __p_gc_nold, __p_gc_oldcap;
+static uint64_t** __p_gc_oldlarge; static size_t __p_gc_noldlarge, __p_gc_oldlargecap;
+static CRITICAL_SECTION __p_gc_lock;
+static volatile LONG __p_gc_in;
+static uint64_t __p_gc_since, __p_gc_live, __p_gc_threshold = (uint64_t)256 << 20;
+static uint64_t __p_gc_runs, __p_gc_log, __p_gc_slack = 100;
+static __p_gc_thr __p_gc_th[__P_GC_THREADS];
+/* the collection in progress */
+static __p_gc_piece* __p_gc_p; static size_t __p_gc_np;
+static uint64_t** __p_gc_l; static unsigned char* __p_gc_lm; static size_t __p_gc_nl;
+static uint64_t* __p_gc_work; static size_t __p_gc_nw, __p_gc_wcap; static int __p_gc_overflow;
+static uintptr_t __p_gc_lo, __p_gc_hi;
+
+static int __p_gc_grow(void** arr, size_t* cap, size_t elem) {
+    size_t nc = *cap ? *cap * 2 : 256;
+    void* a = (malloc)(nc * elem);
+    if (!a) return 0;
+    if (*arr) { memcpy(a, *arr, *cap * elem); (free)(*arr); }
+    *arr = a; *cap = nc; return 1;
+}
+static void __p_gc_init(void) {
+    char v[8] = "", s[8] = "", mb[16] = "";
+    if (InterlockedCompareExchange((volatile LONG*)&__p_gc_on, 1, 0) != 0) return;
+    if (GetEnvironmentVariableA("P_GC_LOG", v, 8)) __p_gc_log = (uint64_t)atoi(v);
+    if (GetEnvironmentVariableA("P_GC_SLACK", s, 8) && s[0] >= '1' && s[0] <= '9') __p_gc_slack = (uint64_t)atoi(s);
+    /* Tests and small reproducers cannot afford the 256 MB default. The
+       bootstrap itself leaves P_GC_MB unset. */
+    if (GetEnvironmentVariableA("P_GC_MB", mb, sizeof mb)) {
+        int m_ = atoi(mb);
+        if (m_ > 0) __p_gc_threshold = (uint64_t)m_ << 20;
+    }
+    GetEnvironmentVariableA("P_GC", v, 8);
+    if (v[0] != '1') return;
+    InitializeCriticalSection(&__p_gc_lock);
+    __p_gc_on = 2;
+}
+/* Every chunk is in one registry. */
+static void __p_gc_chunk_add(__p_arena_chunk* c) {
+    EnterCriticalSection(&__p_gc_lock);
+    if (__p_gc_nreg < __p_gc_regcap || __p_gc_grow((void**)&__p_gc_reg, &__p_gc_regcap, sizeof(__p_gc_piece))) {
+        __p_gc_reg[__p_gc_nreg].c = c;
+        __p_gc_nreg++;
+    }
+    LeaveCriticalSection(&__p_gc_lock);
+}
+static void __p_gc_keep(void** arr, size_t* n, size_t* cap, void* p) {
+    EnterCriticalSection(&__p_gc_lock);
+    if (*n < *cap || __p_gc_grow(arr, cap, sizeof(void*))) ((void**)*arr)[(*n)++] = p;
+    LeaveCriticalSection(&__p_gc_lock);
+}
+/* A chunk p_arena_restore gives up: out of the registry at once, so that no copy of the registry taken after this holds it, and its end cleared before that, so that a copy taken just before sees it and leaves it alone. The memory goes back to the C library at the next collection, when no copy is out. */
+static void __p_gc_chunk_retire(__p_arena_chunk* c) {
+    size_t i;
+    c->end = NULL;
+    EnterCriticalSection(&__p_gc_lock);
+    for (i = __p_gc_nreg; i > 0; i--) {
+        if (__p_gc_reg[i - 1].c == c) { __p_gc_reg[i - 1] = __p_gc_reg[--__p_gc_nreg]; break; }
+    }
+    LeaveCriticalSection(&__p_gc_lock);
+    __p_gc_keep((void**)&__p_gc_old, &__p_gc_nold, &__p_gc_oldcap, c->base);
+    __p_gc_keep((void**)&__p_gc_old, &__p_gc_nold, &__p_gc_oldcap, c);
+}
+/* A block over 1 MB is page-granular here, so that it is given back without
+   the C library's heap lock: the sweep runs while the other threads stand
+   still, one of them possibly inside malloc. */
+static uint64_t* __p_gc_large_alloc(size_t bytes) {
+    SIZE_T need = (SIZE_T)((bytes + 0xFFFF) & ~(size_t)0xFFFF);
+    return (uint64_t*)VirtualAlloc(NULL, need, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+}
+static void __p_gc_large_add(uint64_t* h) {
+    EnterCriticalSection(&__p_gc_lock);
+    if (__p_gc_nlarge < __p_gc_largecap || __p_gc_grow((void**)&__p_gc_lreg, &__p_gc_largecap, sizeof(uint64_t*))) __p_gc_lreg[__p_gc_nlarge++] = h;
+    LeaveCriticalSection(&__p_gc_lock);
+}
+/* p_free has written P_BLOCK_FREED into the header already: a copy taken before this reads it and leaves the block alone. */
+static void __p_gc_large_retire(uint64_t* h) {
+    size_t i;
+    EnterCriticalSection(&__p_gc_lock);
+    for (i = __p_gc_nlarge; i > 0; i--) {
+        if (__p_gc_lreg[i - 1] == h) { __p_gc_lreg[i - 1] = __p_gc_lreg[--__p_gc_nlarge]; break; }
+    }
+    LeaveCriticalSection(&__p_gc_lock);
+    __p_gc_keep((void**)&__p_gc_oldlarge, &__p_gc_noldlarge, &__p_gc_oldlargecap, h);
+}
+/* p_arena_restore drops its thread's free lists: with the collector that
+   happens after the chunks are given up, and the blocks the lists held look
+   allocated from then on, so that the next sweep takes them back wherever
+   they are. */
+static void __p_gc_lists_drop(void) {
+    int k;
+    for (k = 0; k < 41; k++) {
+        uint64_t* b = __p_free_lists[k];
+        while (b) { uint64_t* n = (uint64_t*)b[0]; b[-1] = P_BLOCK_MAGIC | (uint64_t)k; b = n; }
+    }
+    memset(__p_free_lists, 0, sizeof(__p_free_lists));
+}
+/* What left the arena since the last collection goes back to the system now: no copy is out. */
+static void __p_gc_release_old(void) {
+    size_t i, n, m;
+    EnterCriticalSection(&__p_gc_lock);
+    n = __p_gc_nold; __p_gc_nold = 0; m = __p_gc_noldlarge; __p_gc_noldlarge = 0;
+    LeaveCriticalSection(&__p_gc_lock);
+    for (i = 0; i < n; i++) (free)(__p_gc_old[i]);
+    for (i = 0; i < m; i++) VirtualFree(__p_gc_oldlarge[i], 0, MEM_RELEASE);
+}
+static size_t __p_gc_size(int k) { size_t sz = (size_t)1 << ((k + 1) >> 1); if (k & 1) sz -= sz >> 2; return sz; }
+static int __p_gc_cmp_piece(const void* a, const void* b) {
+    char* x = ((const __p_gc_piece*)a)->c->base, * y = ((const __p_gc_piece*)b)->c->base;
+    return x < y ? -1 : x > y;
+}
+static int __p_gc_cmp_large(const void* a, const void* b) {
+    uint64_t* x = *(uint64_t* const*)a, * y = *(uint64_t* const*)b;
+    return x < y ? -1 : x > y;
+}
+static void __p_gc_push(uint64_t w) {
+    uint64_t* a;
+    if (__p_gc_nw < __p_gc_wcap) { __p_gc_work[__p_gc_nw++] = w; return; }
+    if (__p_gc_wcap >= ((size_t)1 << 28)) { __p_gc_overflow = 1; return; } /* 2 GB: the marked blocks are read again */
+    a = (uint64_t*)VirtualAlloc(NULL, (__p_gc_wcap ? __p_gc_wcap * 2 : ((size_t)1 << 16)) * 8, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!a) { __p_gc_overflow = 1; return; }
+    memcpy(a, __p_gc_work, __p_gc_nw * 8);
+    if (__p_gc_work) VirtualFree(__p_gc_work, 0, MEM_RELEASE);
+    __p_gc_work = a;
+    __p_gc_wcap = __p_gc_wcap ? __p_gc_wcap * 2 : ((size_t)1 << 16);
+    __p_gc_work[__p_gc_nw++] = w;
+}
+/* The block of chunk `p` that holds its word `w`: the highest start bit at
+   or below it. The summary says which group of 64 words has one at all. */
+static size_t __p_gc_block_start(const __p_gc_piece* p, size_t w) {
+    size_t g = w >> 6, sg = g >> 6, from;
+    int wb = (int)(w & 63); /* the pointer's bit in its word */
+    for (from = sg; ; from--) {
+        int sb = (from == sg) ? (int)(g & 63) : 63; /* its group's bit in the summary word */
+        uint64_t sm = p->sum[from] & ((sb == 63) ? ~(uint64_t)0 : (((uint64_t)1 << (sb + 1)) - 1));
+        while (sm) {
+            /* Try each summary bit downward. A group can have a start only
+               after the pointer's word; that start does not contain the
+               pointer, so look at the next older group rather than reading
+               clzll(0) or giving up. */
+            size_t bit = (size_t)(63 - __builtin_clzll(sm));
+            size_t gw = (from << 6) + bit;
+            uint64_t m = p->starts[gw] & ((gw < g || wb == 63) ? ~(uint64_t)0 : (((uint64_t)1 << (wb + 1)) - 1));
+            if (m) return (gw << 6) + (size_t)(63 - __builtin_clzll(m));
+            sm &= ~((uint64_t)1 << bit);
+        }
+        if (from == 0) return (size_t)-1;
+    }
+}
+/* A word read somewhere in memory: when it lies in a block, that block is
+   reachable. A small block is pushed as its first word, a large one with
+   the low bit set (both are 8-byte aligned). */
+static void __p_gc_mark(uint64_t v) {
+    size_t a, b;
+    if (v < __p_gc_lo || v >= __p_gc_hi) return;
+    if (__p_gc_nl) {
+        uint64_t* h;
+        a = 0; b = __p_gc_nl;
+        while (a < b) { size_t m = (a + b) >> 1; if ((uint64_t)__p_gc_l[m] <= v) a = m + 1; else b = m; }
+        if (a) {
+            h = __p_gc_l[a - 1];
+            if (v < (uint64_t)h + h[1] + 16) {
+                if (!__p_gc_lm[a - 1]) {
+                    __p_gc_lm[a - 1] = 1; __p_gc_push((uint64_t)h | 1);
+                }
+                return;
+            }
+        }
+    }
+    if (!__p_gc_np) return;
+    a = 0; b = __p_gc_np;
+    while (a < b) { size_t m = (a + b) >> 1; if ((uint64_t)__p_gc_p[m].c->base <= v) a = m + 1; else b = m; }
+    if (!a) return;
+    {
+        __p_gc_piece* p = &__p_gc_p[a - 1];
+        uintptr_t off = (uintptr_t)(v - (uint64_t)p->c->base);
+        uint64_t* blk; uint64_t h; size_t bw;
+        if (off >= (uintptr_t)(p->c->ptr - p->c->base)) return;
+        bw = __p_gc_block_start(p, off >> 3);
+        if (bw == (size_t)-1) return;
+        blk = (uint64_t*)(p->c->base + (bw << 3));
+        h = blk[0];
+        if ((h & ~(uint64_t)0xFF) != P_BLOCK_MAGIC) return; /* free, or being carved */
+        if (h & P_GC_MARK) return;
+        blk[0] = h | P_GC_MARK;
+        __p_gc_push((uint64_t)blk);
+    }
+}
+static void __p_gc_scan(void* from, void* to) {
+    uint64_t* p = (uint64_t*)(((uintptr_t)from + 7) & ~(uintptr_t)7);
+    uint64_t* e = (uint64_t*)((uintptr_t)to & ~(uintptr_t)7);
+    /* A shared Vec keeps its owner-count box only as ~box in the negative
+       capacity word. Scan that encoded pointer too; over-retaining an
+       accidental negative integer is conservative, sweeping it is a
+       double free. */
+    for (; p < e; p++) { uint64_t v = *p; __p_gc_mark(v); if ((int64_t)v < 0) __p_gc_mark(~v); }
+}
+/* Ranges that hold addresses of blocks and say nothing about reachability:
+   the collector's own registries and their copy. */
+static void* __p_gc_xlo[8], * __p_gc_xhi[8];
+static int __p_gc_nx;
+static void __p_gc_exclude(void* lo, void* hi) {
+    if (lo && (char*)hi > (char*)lo && __p_gc_nx < 8) { __p_gc_xlo[__p_gc_nx] = lo; __p_gc_xhi[__p_gc_nx] = hi; __p_gc_nx++; }
+}
+static void __p_gc_roots(void* from, void* to) {
+    int i;
+    for (i = 0; i < __p_gc_nx; i++) {
+        char* lo = (char*)__p_gc_xlo[i], * hi = (char*)__p_gc_xhi[i];
+        if (lo >= to || hi <= from) continue;
+        if (lo > from) __p_gc_scan(from, lo);
+        from = hi;
+        if ((char*)from >= (char*)to) return;
+    }
+    __p_gc_scan(from, to);
+}
+static void __p_gc_drain(void) {
+    while (__p_gc_nw) {
+        uint64_t w = __p_gc_work[--__p_gc_nw];
+        if (w & 1) { uint64_t* h = (uint64_t*)(w - 1); __p_gc_scan(h + 2, (char*)h + h[1] + 8); }
+        else { uint64_t* b = (uint64_t*)w; __p_gc_scan(b + 1, (char*)b + __p_gc_size((int)(b[0] & 0x3F))); }
+    }
+}
+/* From a chunk's base to its carve point: each block's header, class and
+   size (the chunk, as `c_`). The walk stops at a header that is not
+   written yet: that block is being carved. */
+#define __P_GC_WALK(c_, body) { \
+    char* cur_ = (c_)->base, * end_ = (c_)->ptr; \
+    while (cur_ + 8 <= end_) { \
+        uint64_t h_ = *(uint64_t*)cur_; \
+        int k_ = (int)(h_ & 0x3F); size_t sz_ = __p_gc_size(k_); \
+        if ((h_ & ~(uint64_t)0xFF) != P_BLOCK_MAGIC && (h_ & ~(uint64_t)0xFF) != P_BLOCK_FREED) break; \
+        if (sz_ < 8 || cur_ + sz_ > end_) break; \
+        body \
+        cur_ += sz_; \
+    } \
+}
+/* The work list ran out of room: the blocks found so far are read again. */
+static void __p_gc_rescan(void) {
+    size_t i;
+    for (i = 0; i < __p_gc_np; i++) {
+        __p_gc_piece* p = &__p_gc_p[i];
+        __P_GC_WALK(p->c, {
+            if ((h_ & ~(uint64_t)0xFF) == P_BLOCK_MAGIC && (h_ & P_GC_MARK)) __p_gc_scan(cur_ + 8, cur_ + sz_);
+        });
+    }
+    for (i = 0; i < __p_gc_nl; i++) {
+        if (__p_gc_lm[i]) __p_gc_scan(__p_gc_l[i] + 2, (char*)__p_gc_l[i] + __p_gc_l[i][1] + 8);
+    }
+}
+/* The first piece (they are in address order) that ends after `r`. */
+static size_t __p_gc_first_after(const __p_gc_piece* p, size_t n, char* r) {
+    size_t a = 0, b = n;
+    while (a < b) { size_t m = (a + b) >> 1; if (p[m].c->end <= r) a = m + 1; else b = m; }
+    return a;
+}
+static size_t __p_gc_first_large_after(uint64_t** l, size_t n, char* r) {
+    size_t a = 0, b = n;
+    while (a < b) { size_t m = (a + b) >> 1; if ((char*)l[m] + l[m][1] + 16 <= r) a = m + 1; else b = m; }
+    return a;
+}
+static void __p_gc_collect(void) {
+    size_t np, nl, i, j, nthr = 0;
+    uint64_t freed_bytes = 0, live = 0, nblocks = 0, nmarked = 0, nfree = 0, ntaken = 0, smark = 0, sfree = 0;
+    uint64_t lmark = 0, lfreed = 0, llive = 0;
+    CONTEXT selfctx __attribute__((aligned(16)));
+    char* bits = NULL; char* self_sp; ULONGLONG t0;
+    __p_gc_piece* P = NULL; uint64_t** L = NULL; unsigned char* LM = NULL;
+    if (InterlockedCompareExchange(&__p_gc_in, 1, 0) != 0) { __p_gc_since = 0; return; }
+    t0 = GetTickCount64();
+    __p_gc_release_old();
+    __p_gc_nx = 0;
+    __p_gc_exclude(__p_gc_reg, (char*)__p_gc_reg + __p_gc_regcap * sizeof(__p_gc_piece));
+    __p_gc_exclude(__p_gc_lreg, (char*)__p_gc_lreg + __p_gc_largecap * sizeof(uint64_t*));
+    __p_gc_exclude(__p_gc_oldlarge, (char*)__p_gc_oldlarge + __p_gc_oldlargecap * sizeof(uint64_t*));
+    __p_gc_exclude(__p_gc_old, (char*)__p_gc_old + __p_gc_oldcap * sizeof(void*));
+    /* The registries, copied whole: what joins or leaves them from here on is seen by the next collection. */
+    EnterCriticalSection(&__p_gc_lock);
+    np = __p_gc_nreg; nl = __p_gc_nlarge;
+    P = (__p_gc_piece*)(malloc)((np + 1) * sizeof(__p_gc_piece));
+    L = (uint64_t**)(malloc)((nl + 1) * sizeof(uint64_t*));
+    LM = (unsigned char*)(malloc)(nl + 8);
+    if (P && L && LM) {
+        memcpy(P, __p_gc_reg, np * sizeof(__p_gc_piece));
+        memcpy(L, __p_gc_lreg, nl * sizeof(uint64_t*));
+    } else { np = 0; nl = 0; }
+    LeaveCriticalSection(&__p_gc_lock);
+    __p_gc_exclude(P, (char*)P + (np + 1) * sizeof(__p_gc_piece));
+    __p_gc_exclude(L, (char*)L + (nl + 1) * sizeof(uint64_t*));
+    /* The other threads stand still. One of them may hold a lock of the C
+       library or of the loader: nothing below takes one before they run on. */
+    {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        THREADENTRY32 te; DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
+        if (snap != INVALID_HANDLE_VALUE) {
+            te.dwSize = sizeof te;
+            if (Thread32First(snap, &te)) do {
+                HANDLE h; __p_gc_thr* t;
+                if (te.th32OwnerProcessID != pid || te.th32ThreadID == self || nthr == __P_GC_THREADS) continue;
+                h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+                if (!h) continue;
+                if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); continue; }
+                t = &__p_gc_th[nthr];
+                memset(&t->ctx, 0, sizeof t->ctx);
+                t->ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
+                t->h = h;
+                if (GetThreadContext(h, &t->ctx)) nthr++;
+                else { ResumeThread(h); CloseHandle(h); }
+            } while (Thread32Next(snap, &te));
+            CloseHandle(snap);
+        }
+    }
+    /* What was given up, or written free, since the copy is left alone. */
+    __p_gc_lo = UINTPTR_MAX; __p_gc_hi = 0; __p_gc_np = 0; __p_gc_nl = 0;
+    for (i = 0; i < np; i++) {
+        if (!P[i].c->end) continue;
+        P[__p_gc_np++] = P[i];
+        if ((uintptr_t)P[i].c->base < __p_gc_lo) __p_gc_lo = (uintptr_t)P[i].c->base;
+        if ((uintptr_t)P[i].c->end > __p_gc_hi) __p_gc_hi = (uintptr_t)P[i].c->end;
+    }
+    for (i = 0; i < nl; i++) {
+        uint64_t* h = L[i];
+        if ((h[0] & ~(uint64_t)0xFF) != P_BLOCK_MAGIC) continue;
+        L[__p_gc_nl] = h; LM[__p_gc_nl] = 0; __p_gc_nl++;
+        if ((uintptr_t)h < __p_gc_lo) __p_gc_lo = (uintptr_t)h;
+        if ((uintptr_t)h + h[1] + 16 > __p_gc_hi) __p_gc_hi = (uintptr_t)h + h[1] + 16;
+    }
+    qsort(P, __p_gc_np, sizeof(__p_gc_piece), __p_gc_cmp_piece);
+    qsort(L, __p_gc_nl, sizeof(uint64_t*), __p_gc_cmp_large);
+    __p_gc_p = P; __p_gc_l = L; __p_gc_lm = LM;
+    /* One bit map per chunk says where its blocks start: a word anywhere in a block keeps it. */
+    if (__p_gc_np) {
+        size_t bitsz_ = __p_gc_np * (__P_GC_GROUPS + __P_GC_SUMS) * 8;
+        bits = (char*)VirtualAlloc(NULL, bitsz_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!bits) __p_gc_np = 0;
+        else __p_gc_exclude(bits, bits + bitsz_);
+    }
+    for (i = 0; i < __p_gc_np; i++) {
+        __p_gc_piece* p = &__p_gc_p[i];
+        p->starts = (uint64_t*)(bits + i * (__P_GC_GROUPS + __P_GC_SUMS) * 8);
+        p->sum = p->starts + __P_GC_GROUPS;
+        __P_GC_WALK(p->c, {
+            size_t w_ = (size_t)(cur_ - p->c->base) >> 3;
+            p->starts[w_ >> 6] |= (uint64_t)1 << (w_ & 63);
+            p->sum[w_ >> 12] |= (uint64_t)1 << ((w_ >> 6) & 63);
+        });
+    }
+    __p_gc_work = NULL; __p_gc_nw = 0; __p_gc_wcap = 0; __p_gc_overflow = 0;
+    /* Roots: every committed word outside the arena, the large blocks and
+       the collector's registries; a thread's stack from its stack pointer
+       up (below it is what deeper calls have left); the registers of the
+       threads standing still, and of this one: a pointer the code keeps
+       only in a callee-saved register is on no stack. The scan of this
+       thread's stack starts in this function's frame, below the registers
+       it saved for its caller: a word left in its own frame keeps a block
+       a while longer, and nothing else. */
+    memset(&selfctx, 0, sizeof selfctx);
+    selfctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
+    RtlCaptureContext(&selfctx);
+    self_sp = (char*)&selfctx;
+    {
+        MEMORY_BASIC_INFORMATION mbi; char* a = NULL;
+        while (VirtualQuery(a, &mbi, sizeof mbi) == sizeof mbi) {
+            char* r = (char*)mbi.BaseAddress, * rend = r + mbi.RegionSize;
+            if (rend <= a) break;
+            if (mbi.State == MEM_COMMIT && mbi.Protect != PAGE_NOACCESS && !(mbi.Protect & PAGE_GUARD) && rend > r) {
+                if (self_sp >= r && self_sp < rend) r = self_sp;
+                for (j = 0; j < nthr; j++) {
+                    char* sp = (char*)__p_gc_th[j].ctx.Rsp;
+                    if (sp > r && sp < rend) r = sp;
+                }
+                while (r < rend) {
+                    char* next = rend; size_t pi, li;
+                    pi = __p_gc_first_after(__p_gc_p, __p_gc_np, r);
+                    if (pi < __p_gc_np) {
+                        if (__p_gc_p[pi].c->base > r) { if (__p_gc_p[pi].c->base < next) next = __p_gc_p[pi].c->base; }
+                        else { r = __p_gc_p[pi].c->end; continue; }
+                    }
+                    li = __p_gc_first_large_after(__p_gc_l, __p_gc_nl, r);
+                    if (li < __p_gc_nl) {
+                        char* b = (char*)__p_gc_l[li];
+                        if (b > r) { if (b < next) next = b; }
+                        else { r = b + __p_gc_l[li][1] + 16; continue; }
+                    }
+                    __p_gc_roots(r, next);
+                    r = next;
+                }
+            }
+            a = rend;
+            if ((uintptr_t)a < (uintptr_t)mbi.BaseAddress) break;
+        }
+    }
+    for (j = 0; j < nthr; j++) {
+        __p_gc_scan(&__p_gc_th[j].ctx.Rax, (&__p_gc_th[j].ctx.R15) + 1);
+        __p_gc_scan(&__p_gc_th[j].ctx.Xmm0, (&__p_gc_th[j].ctx.Xmm15) + 1);
+    }
+    __p_gc_scan(&selfctx.Rax, (&selfctx.R15) + 1);
+    __p_gc_scan(&selfctx.Xmm0, (&selfctx.Xmm15) + 1);
+    __p_gc_drain();
+    while (__p_gc_overflow) { __p_gc_overflow = 0; __p_gc_rescan(); __p_gc_drain(); }
+    /* The sweep: what nothing points at goes to the free lists, as p_free puts it there. */
+    for (i = 0; i < __p_gc_np; i++) {
+        __p_gc_piece* p = &__p_gc_p[i];
+        __P_GC_WALK(p->c, {
+            nblocks++;
+            if ((h_ & ~(uint64_t)0xFF) != P_BLOCK_MAGIC) { nfree++; /* already free */ }
+            else if (h_ & P_GC_MARK) { nmarked++; smark += (uint64_t)sz_; *(uint64_t*)cur_ = h_ & ~P_GC_MARK; live += (uint64_t)sz_; }
+            else {
+                /* as p_free: the header says free, and the block's data (what
+                   p_malloc takes off the list) is linked for its class */
+                uint64_t* b_ = (uint64_t*)(cur_ + 8);
+                sfree += (uint64_t)sz_; ntaken++;
+                b_[-1] = P_BLOCK_FREED | (uint64_t)k_;
+                b_[0] = (uint64_t)__p_free_lists[k_];
+                __p_free_lists[k_] = b_;
+                freed_bytes += (uint64_t)sz_;
+            }
+        });
+    }
+    for (i = 0; i < __p_gc_nl; i++) {
+        if (__p_gc_lm[i]) { live += __p_gc_l[i][1]; lmark += __p_gc_l[i][1]; llive++; }
+        else lfreed += __p_gc_l[i][1];
+    }
+    /* The threads run on. */
+    while (nthr) { nthr--; ResumeThread(__p_gc_th[nthr].h); CloseHandle(__p_gc_th[nthr].h); }
+    if (__p_gc_nl) {
+        EnterCriticalSection(&__p_gc_lock);
+        for (i = 0; i < __p_gc_nl; i++) {
+            if (__p_gc_lm[i]) continue;
+            for (j = __p_gc_nlarge; j > 0; j--) {
+                if (__p_gc_lreg[j - 1] == __p_gc_l[i]) { __p_gc_lreg[j - 1] = __p_gc_lreg[--__p_gc_nlarge]; break; }
+            }
+            VirtualFree(__p_gc_l[i], 0, MEM_RELEASE);
+        }
+        LeaveCriticalSection(&__p_gc_lock);
+    }
+    (free)(P); (free)(L); (free)(LM);
+    if (bits) VirtualFree(bits, 0, MEM_RELEASE);
+    if (__p_gc_work) VirtualFree(__p_gc_work, 0, MEM_RELEASE);
+    __p_gc_work = NULL; __p_gc_wcap = 0;
+    __p_gc_p = NULL; __p_gc_l = NULL; __p_gc_lm = NULL;
+    __p_gc_live = live; __p_gc_runs++;
+    __p_gc_threshold = live + live * __p_gc_slack / 100;
+    if (__p_gc_threshold < ((uint64_t)256 << 20)) __p_gc_threshold = (uint64_t)256 << 20;
+    __p_gc_since = 0;
+    InterlockedExchange(&__p_gc_in, 0);
+    if (__p_gc_log) fprintf(stderr, "[gc] %llu: %llu MB live, %llu MB taken back, %llu ms; chunks %llu; blocks %llu: %llu live (%llu MB), %llu taken (%llu MB), %llu free; large %llu live (%llu MB), %llu taken (%llu MB); span %llu GB\n",
+        (unsigned long long)__p_gc_runs, (unsigned long long)(live >> 20), (unsigned long long)(freed_bytes >> 20),
+        (unsigned long long)(GetTickCount64() - t0), (unsigned long long)__p_gc_np,
+        (unsigned long long)nblocks, (unsigned long long)nmarked, (unsigned long long)(smark >> 20),
+        (unsigned long long)ntaken, (unsigned long long)(sfree >> 20), (unsigned long long)nfree,
+        (unsigned long long)llive, (unsigned long long)(lmark >> 20), (unsigned long long)__p_gc_nl, (unsigned long long)(lfreed >> 20),
+        (unsigned long long)((__p_gc_hi - __p_gc_lo) >> 30));
+}
+#else
+static void __p_gc_init(void) {}
+static void __p_gc_chunk_add(__p_arena_chunk* c) { (void)c; }
+static void __p_gc_chunk_retire(__p_arena_chunk* c) { (void)c; }
+static uint64_t* __p_gc_large_alloc(size_t bytes) { (void)bytes; return NULL; }
+static void __p_gc_large_add(uint64_t* h) { (void)h; }
+static void __p_gc_large_retire(uint64_t* h) { (void)h; }
+static void __p_gc_lists_drop(void) {}
+static void __p_gc_collect(void) {}
+#endif
+"#;
+
 pub struct CCodeGen {
     /// Instructions of the current function whose checks a counted loop makes
     /// needless (pe::unchecked_ops)
@@ -1848,7 +2352,10 @@ impl CCodeGen {
         wln!(self, "   behind a tag (core's vec_buf_alloc): it is freed with the");
         wln!(self, "   data, never on its own */");
         wln!(self, "#define P_VBUF_KEY_C 0x5646425546494445LL");
-        wln!(self, "#define P_VBUF_TAGGED(d) ((d) && ((const int64_t*)(d))[-3] == (int64_t)((uint64_t)P_VBUF_KEY_C + (uint64_t)(uintptr_t)(d)))");
+        wln!(self, "/* core keeps VEC_BUF_RC false for fidesc-built stages: untagged buffers do
+   not have three probe words in front of them, and reading them can step
+   off a page-aligned large allocation. */
+#define P_VBUF_TAGGED(d) (0)");
         // J8: sensitive-buffer registry (mirrors codegen_c.fd). Buffers of a
         // marked @zeroize Vec live in __p_sens_buf; __p_vbuf_free wipes them
         // so the wipe follows the buffer through growth and shared owners.
@@ -1953,12 +2460,12 @@ impl CCodeGen {
         // has no region arenas, so the state stays "no regions open"
         wln!(self, "int64_t p_region_word(int64_t op, int64_t x);");
         // Environment variable builtins
-        wln!(self, "int64_t p_getenv(const char* name);");
+        wln!(self, "char* p_getenv(const char* name);");
         // Command-line argument builtins — globals saved by main wrapper
         wln!(self, "static int __p_argc = 0;");
         wln!(self, "static char** __p_argv = NULL;");
         wln!(self, "int64_t p_argc(void);");
-        wln!(self, "int64_t p_argv(int64_t index);");
+        wln!(self, "char* p_argv(int64_t index);");
         // Process control builtins
         wln!(self, "int64_t p_system(const char* cmd);");
         wln!(self, "int64_t p_process_run(const char* cmd);");
@@ -3585,12 +4092,24 @@ impl CCodeGen {
         wln!(self, "static char* __p_str_copy_c(const char* s) {{");
         wln!(self, "    return __p_str_copy_n_c(s ? s : \"\", s ? strlen(s) : 0);");
         wln!(self, "}}");
+        // A counted copy of a block the C library made, which is given back
+        // here: the caller then owns the copy and may drop it.
+        wln!(self, "static char* __p_str_own_libc_c(char* s) {{");
+        wln!(self, "    if (!s) return NULL;");
+        wln!(self, "    char* r = __p_str_copy_c(s);");
+        wln!(self, "    (free)(s);");
+        wln!(self, "    return r;");
+        wln!(self, "}}");
         wln!(self, "");
+        // __p_counted_string_patch: runtime-produced strings use the counted layout.
+        wln!(self, "static char* p_str_own_c(char* s);");
         // String runtime
         wln!(self, "int64_t p_string_len(const char* s) {{ return s ? (int64_t)strlen(s) : 0; }}");
         wln!(self, "bool p_string_is_empty(const char* s) {{ return !s || s[0] == 0; }}");
         wln!(self, "");
-        wln!(self, "char* p_string_push_str(const char* s, const char* other) {{");
+        wln!(self, "static char* p_string_push_str__raw(const char* s, const char* other);");
+        wln!(self, "char* p_string_push_str(const char* s, const char* other) {{ return __p_str_own_libc_c(p_string_push_str__raw(s, other)); }}");
+        wln!(self, "static char* p_string_push_str__raw(const char* s, const char* other) {{");
         wln!(self, "    if (!s) s = \"\"; if (!other) other = \"\";");
         wln!(self, "    size_t len = strlen(s) + strlen(other);");
         wln!(self, "    char* result = (char*)malloc(len + 1);");
@@ -3599,9 +4118,13 @@ impl CCodeGen {
         wln!(self, "    return result;");
         wln!(self, "}}");
         wln!(self, "");
-        wln!(self, "char* p_string_from(const char* s) {{ return s ? strdup(s) : strdup(\"\"); }}");
+        wln!(self, "static char* p_string_from__raw(const char* s);");
+        wln!(self, "char* p_string_from(const char* s) {{ return __p_str_own_libc_c(p_string_from__raw(s)); }}");
+        wln!(self, "static char* p_string_from__raw(const char* s) {{ return s ? strdup(s) : strdup(\"\"); }}");
         wln!(self, "");
-        wln!(self, "char* p_string_slice(const char* s, int64_t start, int64_t end) {{");
+        wln!(self, "static char* p_string_slice__raw(const char* s, int64_t start, int64_t end);");
+        wln!(self, "char* p_string_slice(const char* s, int64_t start, int64_t end) {{ return __p_str_own_libc_c(p_string_slice__raw(s, start, end)); }}");
+        wln!(self, "static char* p_string_slice__raw(const char* s, int64_t start, int64_t end) {{");
         wln!(self, "    if (!s) return strdup(\"\");");
         wln!(self, "    int64_t len = (int64_t)strlen(s);");
         wln!(self, "    if (start < 0) start = 0;");
@@ -3620,8 +4143,12 @@ impl CCodeGen {
         wln!(self, "    return __p_str_copy_c(tmp);");
         wln!(self, "}}");
         wln!(self, "");
+        // p_getenv, p_argv, p_read_line and p_read_stdin return NULL for an
+        // unset name, an index out of range and the end of the input; the
+        // compiler's own sources concatenate them (`"|cr" + p_getenv(..)`),
+        // so either side may be NULL and reads as the empty string.
         wln!(self, "char* p_str_concat(const char* a, const char* b) {{");
-        wln!(self, "    size_t la = strlen(a), lb = strlen(b);");
+        wln!(self, "    size_t la = a ? strlen(a) : 0, lb = b ? strlen(b) : 0;");
         wln!(self, "    if (la > SIZE_MAX - lb - 1) return __p_str_copy_c(\"\");");
         wln!(self, "    size_t len = la + lb;");
         wln!(self, "    uint64_t* h = (uint64_t*)p_malloc((int64_t)(16 + len + 1));");
@@ -3629,13 +4156,16 @@ impl CCodeGen {
         wln!(self, "    h[0] = 0x4649444500000000ULL + 1; /* P_STR_RC, one owner */");
         wln!(self, "    h[1] = (uint64_t)len;");
         wln!(self, "    char* result = (char*)(h + 2);");
-        wln!(self, "    memcpy(result, a, la);");
-        wln!(self, "    memcpy(result + la, b, lb);");
+        wln!(self, "    if (la) memcpy(result, a, la);");
+        wln!(self, "    if (lb) memcpy(result + la, b, lb);");
         wln!(self, "    result[len] = 0;");
         wln!(self, "    return result;");
         wln!(self, "}}");
         wln!(self, "");
         // Efficient join: calculates total length first, allocates once, copies.
+        // p_str_own_c is defined below the renames; declare it here, the
+        // joined text is given to it as a counted string the caller owns.
+        wln!(self, "static char* p_str_own_c(char* s);");
         wln!(self, "char* p_str_join_n(PVec* parts) {{");
         wln!(self, "    size_t total = 1;");
         wln!(self, "    for (int64_t i = 0; i < parts->len; i++) {{");
@@ -3644,12 +4174,12 @@ impl CCodeGen {
         wln!(self, "        total += pl;");
         wln!(self, "    }}");
         wln!(self, "    char* result = (char*)p_malloc((int64_t)total);");
-        wln!(self, "    if (!result) {{ char* r = (char*)p_malloc(1); r[0] = 0; return r; }}");
+        wln!(self, "    if (!result) {{ char* r = (char*)p_malloc(1); r[0] = 0; return p_str_own_c(r); }}");
         wln!(self, "    result[0] = 0;");
         wln!(self, "    for (int64_t i = 0; i < parts->len; i++) {{");
         wln!(self, "        strcat(result, (char*)parts->data[i]);");
         wln!(self, "    }}");
-        wln!(self, "    return result;");
+        wln!(self, "    return p_str_own_c(result);");
         wln!(self, "}}");
         wln!(self, "");
         // Mutable string builder — uses malloc (not arena) for efficient appending.
@@ -3686,15 +4216,17 @@ impl CCodeGen {
         wln!(self, "void p_eprint_str(const char* s) { fwrite(s, 1, strlen(s), stderr); fflush(stderr); }");
         wln!(self, "void p_flush_stdout(void) { fflush(stdout); }");
         wln!(self, "int64_t p_stdin_eof(void) { return (int64_t)feof(stdin); }");
+        // A counted copy the caller owns and may drop, as fid's runtime
+        // gives: the lowering types this result as str and drops it.
         wln!(self, "char* p_read_line(void) {");
         wln!(self, "    static char buf[65536];");
         wln!(self, "    if (fgets(buf, sizeof(buf), stdin) == NULL) return NULL;");
         wln!(self, "    size_t len = strlen(buf);");
         wln!(self, "    if (len > 0 && buf[len-1] == '\\n') buf[len-1] = '\\0';");
-        wln!(self, "    return buf;");
+        wln!(self, "    return __p_str_copy_c(buf);");
         wln!(self, "}");
         wln!(self, "char* p_read_stdin(int64_t n) {");
-        wln!(self, "    char* buf = (char*)malloc(n + 1);");
+        wln!(self, "    char* buf = (char*)(malloc)(n + 1);");
         wln!(self, "    if (!buf) return NULL;");
         wln!(self, "    int64_t read = 0;");
         wln!(self, "    while (read < n) {");
@@ -3704,11 +4236,11 @@ impl CCodeGen {
         wln!(self, "        read++;");
         wln!(self, "    }");
         wln!(self, "    buf[read] = '\\0';");
-        wln!(self, "    return buf;");
+        wln!(self, "    return __p_str_own_libc_c(buf);");
         wln!(self, "}");
         wln!(self, "void p_print_int(int64_t val) { char b[32]; int n = snprintf(b, sizeof b, \"%lld\", (long long)val); fwrite(b, 1, (size_t)n, stdout); }");
         wln!(self, "void p_print_bool(bool val) { if (val) fwrite(\"true\", 1, 4, stdout); else fwrite(\"false\", 1, 5, stdout); }");
-        wln!(self, "void p_print_float(double val) {{ char* _s = p_to_str_float(val); fwrite(_s, 1, strlen(_s), stdout); free(_s); }}");
+        wln!(self, "void p_print_float(double val) {{ char* _s = p_to_str_float(val); fwrite(_s, 1, strlen(_s), stdout); if (_s) p_free((uint64_t*)_s - 2); }}");
         wln!(self, "void p_print_newline(void) { fwrite(\"\\n\", 1, 1, stdout); }");
         wln!(self, "/* Crashes, stack overflow and panic traces. Nothing is recorded per call:");
         wln!(self, "   a trace walks the machine stack and names each frame that starts at a");
@@ -3877,14 +4409,26 @@ impl CCodeGen {
         wln!(self, "typedef struct __p_arena_chunk { char* base; char* ptr; char* end; struct __p_arena_chunk* next; } __p_arena_chunk;");
         wln!(self, "static P_THREAD_LOCAL __p_arena_chunk* __p_arena_head = NULL;");
         wln!(self, "static P_THREAD_LOCAL __p_arena_chunk* __p_arena_cur = NULL;");
+        wln!(self, "static void __p_gc_chunk_add(__p_arena_chunk* c);");
+        wln!(self, "static int __p_gc_on; /* 0: P_GC is not read yet, 1: off, 2: on */");
+        // The allocator family up to p_strdup_p is written before the
+        // malloc/calloc/free renames below, so its own calls reach the C
+        // library. A build that splits the generated C into units (`fid
+        // split-c`, scripts/build-selfhost.sh) moves every #define into the
+        // one header all units include, and the renames then cover this
+        // family too: __p_arena_new_chunk's malloc became p_malloc, which
+        // asked it for a chunk again at the first allocation (stack overflow
+        // at start), and every block over 1 MB recursed the same way. The
+        // parenthesised name is never expanded as a function-like macro.
         wln!(self, "static __p_arena_chunk* __p_arena_new_chunk(void) {");
-        wln!(self, "    __p_arena_chunk* c = (__p_arena_chunk*)malloc(sizeof(__p_arena_chunk));");
+        wln!(self, "    __p_arena_chunk* c = (__p_arena_chunk*)(malloc)(sizeof(__p_arena_chunk));");
         wln!(self, "    if (!c) return NULL;");
-        wln!(self, "    c->base = (char*)malloc(__P_ARENA_CHUNK_SIZE);");
-        wln!(self, "    if (!c->base) { free(c); return NULL; }");
+        wln!(self, "    c->base = (char*)(malloc)(__P_ARENA_CHUNK_SIZE);");
+        wln!(self, "    if (!c->base) { (free)(c); return NULL; }");
         wln!(self, "    c->ptr = c->base;");
         wln!(self, "    c->end = c->base + __P_ARENA_CHUNK_SIZE;");
         wln!(self, "    c->next = NULL;");
+        wln!(self, "    if (__p_gc_on == 2) __p_gc_chunk_add(c);");
         wln!(self, "    return c;");
         wln!(self, "}");
         // Blocks: an 8-byte header (P_BLOCK_MAGIC | size class) and the payload.
@@ -3897,14 +4441,21 @@ impl CCodeGen {
         wln!(self, "#define P_BLOCK_FREED 0xF1DE5B0000000000ULL");
         wln!(self, "#define P_CLASS_LARGE 63");
         wln!(self, "static P_THREAD_LOCAL uint64_t* __p_free_lists[41];");
+        for line in ARENA_COLLECTOR.lines() {
+            self.out.push_str(line);
+            self.out.push('\n');
+        }
         wln!(self, "void* p_malloc(int64_t size) {");
         wln!(self, "    if (size < 0) { fprintf(stderr, \"p_malloc: negative size %lld\\n\", (long long)size); abort(); }");
+        wln!(self, "    if (!__p_gc_on) __p_gc_init();");
+        wln!(self, "    if (__p_gc_on == 2) { __p_gc_since += (uint64_t)size + 8; if (__p_gc_since >= __p_gc_threshold) __p_gc_collect(); }");
         wln!(self, "    size_t total = (size_t)size + 8;");
         wln!(self, "    if (total > ((size_t)1 << 20)) {");
-        wln!(self, "        uint64_t* big = (uint64_t*)calloc(1, total + 8);");
+        wln!(self, "        uint64_t* big = __p_gc_on == 2 ? __p_gc_large_alloc(total + 8) : (uint64_t*)(calloc)(1, total + 8);");
         wln!(self, "        if (!big) { fprintf(stderr, \"p_malloc: OOM allocating %zu bytes\\n\", total); abort(); }");
         wln!(self, "        big[0] = P_BLOCK_MAGIC | P_CLASS_LARGE;");
         wln!(self, "        big[1] = (uint64_t)total; /* p_realloc reads it */");
+        wln!(self, "        if (__p_gc_on == 2) __p_gc_large_add(big);");
         wln!(self, "        return big + 2;");
         wln!(self, "    }");
         wln!(self, "    int k = 4;");
@@ -3932,7 +4483,7 @@ impl CCodeGen {
         wln!(self, "    block[0] = P_BLOCK_MAGIC | (uint64_t)k;");
         wln!(self, "    return block + 1;");
         wln!(self, "}");
-        wln!(self, "void* p_malloc_persistent(int64_t size) { if (size < 0) return NULL; return malloc((size_t)size); }");
+        wln!(self, "void* p_malloc_persistent(int64_t size) { if (size < 0) return NULL; return (malloc)((size_t)size); }");
         wln!(self, "void* p_alloc(int64_t size) { return p_malloc(size); }");
         // Note: p_alloc is also forward-declared as int64_t p_alloc(int64_t) from
         // the fn_param_types table. TCC treats void* and int64_t as compatible
@@ -3950,7 +4501,7 @@ impl CCodeGen {
         wln!(self, "        return;");
         wln!(self, "    }");
         wln!(self, "    uint64_t h2 = b[-2];");
-        wln!(self, "    if ((h2 & ~(uint64_t)0xFF) == P_BLOCK_MAGIC && (h2 & 0xFF) == P_CLASS_LARGE) { b[-2] = P_BLOCK_FREED | P_CLASS_LARGE; free(b - 2); return; }");
+        wln!(self, "    if ((h2 & ~(uint64_t)0xFF) == P_BLOCK_MAGIC && (h2 & 0xFF) == P_CLASS_LARGE) { b[-2] = P_BLOCK_FREED | P_CLASS_LARGE; if (__p_gc_on == 2) { __p_gc_large_retire(b - 2); return; } (free)(b - 2); return; }");
         wln!(self, "    if ((h & ~(uint64_t)0xFF) == P_BLOCK_FREED || (h2 & ~(uint64_t)0xFF) == P_BLOCK_FREED) p_panic(\"Double free\");");
         wln!(self, "    p_panic(\"Invalid free: not an allocated block\");");
         wln!(self, "}");
@@ -3971,7 +4522,8 @@ impl CCodeGen {
         wln!(self, "    int64_t old = 0;");
         wln!(self, "    uint64_t m2 = w[-2];");
         wln!(self, "    if ((m2 & ~(uint64_t)0xFF) == P_BLOCK_MAGIC && (m2 & 0xFF) == P_CLASS_LARGE) {{");
-        wln!(self, "        old = (int64_t)w[-1];");
+        wln!(self, "        /* large blocks store payload + 8; old is the payload size */");
+        wln!(self, "        old = (int64_t)w[-1] - 8;");
         wln!(self, "    }} else {{");
         wln!(self, "        uint64_t m1 = w[-1];");
         wln!(self, "        int k = (int)(m1 & 0xFF);");
@@ -4075,7 +4627,7 @@ impl CCodeGen {
         wln!(self, "}");
         wln!(self, "void p_arena_restore(int64_t mark) {");
         // Blocks past the mark may sit in the free lists: drop those lists.
-        wln!(self, "    memset(__p_free_lists, 0, sizeof(__p_free_lists));");
+        wln!(self, "    if (__p_gc_on != 2) memset(__p_free_lists, 0, sizeof(__p_free_lists));");
         wln!(self, "    int64_t idx = mark >> 32, off = mark & 0xffffffffLL, i = 0;");
         wln!(self, "    __p_arena_chunk* keep = __p_arena_head;");
         wln!(self, "    if (!keep) return;");
@@ -4087,8 +4639,12 @@ impl CCodeGen {
         wln!(self, "    }");
         wln!(self, "    __p_arena_chunk* c = keep->next;");
         wln!(self, "    keep->next = NULL;");
-        wln!(self, "    while (c) { __p_arena_chunk* n = c->next; free(c->base); free(c); c = n; }");
+        wln!(self, "    while (c) { __p_arena_chunk* n = c->next; if (__p_gc_on == 2) { __p_gc_chunk_retire(c); } else { (free)(c->base); (free)(c); } c = n; }");
         wln!(self, "    __p_arena_cur = keep;");
+        // With the collector a sweep may have put blocks into these lists
+        // while this thread stood still, blocks of the chunks just given up
+        // included: drop the lists now that they are out of its registry.
+        wln!(self, "    if (__p_gc_on == 2) __p_gc_lists_drop();");
         wln!(self, "}");
         // File I/O builtins
         wln!(self, "static char* p_str_own_c(char* s);");
@@ -4233,10 +4789,6 @@ impl CCodeGen {
         // route; op 2 (set current) reports "no previous one".
         wln!(self, "int64_t p_region_word(int64_t op, int64_t x) {{ (void)x; if (op == 2) return 0; return 0; }}");
         // Environment variable builtins
-        // p_getenv/p_argv return COUNTED strings (proposal 0004 layout:
-        // [P_STR_RC + 1][len] bytes NUL), as fid's runtime does (runtime.fd
-        // p_str_wrap) — the stdlib and the compiler's own sources use the
-        // raw result as a str (pe_ir_enc.fd pe_dll_found).
         wln!(self, "// 0004: take ownership of a raw p_malloc string (counted copy, raw freed)");
         wln!(self, "static char* p_str_own_c(char* s) {{");
         wln!(self, "    if (!s) return s;");
@@ -4244,27 +4796,16 @@ impl CCodeGen {
         wln!(self, "    p_free(s);");
         wln!(self, "    return r;");
         wln!(self, "}}");
-        wln!(self, "static char* __p_str_wrap(const char* s) {{");
-        wln!(self, "    if (!s) return NULL;");
-        wln!(self, "    /* one counted copy per distinct name: p_getenv is called from");
-        wln!(self, "       pass-gating helpers that run per function, and each copy is a");
-        wln!(self, "       fresh block nobody frees in this runtime */");
-        wln!(self, "    static char* names[64]; static char* vals[64]; static int n = 0;");
-        wln!(self, "    for (int i = 0; i < n; i++) if (strcmp(names[i], s) == 0) return vals[i];");
-        wln!(self, "    size_t len = strlen(s);");
-        wln!(self, "    uint64_t* b = (uint64_t*)p_malloc((int64_t)(16 + len + 1));");
-        wln!(self, "    if (!b) return NULL;");
-        wln!(self, "    b[0] = 0x4649444500000000ULL + 1; /* P_STR_RC, one owner */");
-        wln!(self, "    b[1] = (uint64_t)len;");
-        wln!(self, "    memcpy((char*)(b + 2), s, len + 1);");
-        wln!(self, "    if (n < 64) {{ names[n] = (char*)p_malloc_persistent((int64_t)len + 1);");
-        wln!(self, "                       if (names[n]) {{ strcpy(names[n], s); vals[n] = (char*)(b + 2); n++; }} }}");
-        wln!(self, "    return (char*)(b + 2);");
-        wln!(self, "}}");
-        wln!(self, "int64_t p_getenv(const char* name) {{ return (int64_t)(intptr_t)__p_str_wrap(getenv(name)); }}");
+        // p_getenv and p_argv give a counted string the caller owns (proposal
+        // 0004 layout: [P_STR_RC + 1][len] bytes NUL): a new copy at each
+        // call, as fid's runtime does, or NULL for an unset name and an
+        // index out of range. The lowering types both results as str and
+        // drops what it can (STR_FRESH_CALLS), so one copy shared between
+        // calls would be freed under a later one.
+        wln!(self, "char* p_getenv(const char* name) {{ const char* v = getenv(name); return v ? __p_str_copy_c(v) : NULL; }}");
         // Command-line argument builtins — globals declared in emit_runtime_types
         wln!(self, "int64_t p_argc(void) {{ return (int64_t)__p_argc; }}");
-        wln!(self, "int64_t p_argv(int64_t index) {{ if (index < 0 || index >= __p_argc) return 0; return (int64_t)(intptr_t)__p_str_wrap(__p_argv[index]); }}");
+        wln!(self, "char* p_argv(int64_t index) {{ if (index < 0 || index >= __p_argc) return NULL; return __p_str_copy_c(__p_argv[index]); }}");
         // Process control builtins
         wln!(self, "int64_t p_system(const char* cmd) {{");
         wln!(self, "    int st = system(cmd);");
@@ -4294,10 +4835,10 @@ impl CCodeGen {
         wln!(self, "    size_t got = fread(buf, 1, (size_t)n, f);");
         wln!(self, "    buf[got] = 0; fclose(f); return buf;");
         wln!(self, "}}");
+        // A counted copy, as fid's runtime gives: the compiler's sources
+        // keep the output of a process as a str.
         wln!(self, "static char* __p_proc_text(const char* s) {{");
-        wln!(self, "    char* r = (char*)p_malloc((int64_t)strlen(s) + 1);");
-        wln!(self, "    strcpy(r, s);");
-        wln!(self, "    return r;");
+        wln!(self, "    return __p_str_copy_c(s);");
         wln!(self, "}}");
         wln!(self, "int64_t p_process_run(const char* cmd) {{");
         wln!(self, "    if (!cmd || !*cmd) return 0;");
@@ -4323,11 +4864,11 @@ impl CCodeGen {
         wln!(self, "    return (int64_t)slot + 1;");
         wln!(self, "}}");
         wln!(self, "char* p_process_stdout(int64_t h) {{");
-        wln!(self, "    if (h < 1 || h > 128 || !__p_proc_table[h-1].used) return \"\";");
+        wln!(self, "    if (h < 1 || h > 128 || !__p_proc_table[h-1].used) return __p_str_copy_c(\"\");");
         wln!(self, "    return __p_proc_text(__p_proc_table[h-1].out);");
         wln!(self, "}}");
         wln!(self, "char* p_process_stderr(int64_t h) {{");
-        wln!(self, "    if (h < 1 || h > 128 || !__p_proc_table[h-1].used) return \"\";");
+        wln!(self, "    if (h < 1 || h > 128 || !__p_proc_table[h-1].used) return __p_str_copy_c(\"\");");
         wln!(self, "    return __p_proc_text(__p_proc_table[h-1].err);");
         wln!(self, "}}");
         wln!(self, "int64_t p_process_code(int64_t h) {{");
@@ -4362,7 +4903,9 @@ impl CCodeGen {
         wln!(self, "    if (stat(path, &st) != 0) return false;");
         wln!(self, "    return (st.st_mode & S_IFMT) == S_IFDIR;");
         wln!(self, "}}");
-        wln!(self, "char* p_dir_list(const char* path) {{");
+        // A counted string the caller owns, as fid's runtime gives: the
+        // compiler's sources keep a directory listing as a str.
+        wln!(self, "static char* p_dir_list__raw(const char* path) {{");
         wln!(self, "    // entry names joined by '\\n', no \".\"/\"..\"; \"\" on failure");
         wln!(self, "    size_t need = 1;");
         wln!(self, "#ifdef _WIN32");
@@ -4410,6 +4953,7 @@ impl CCodeGen {
         wln!(self, "    return out;");
         wln!(self, "#endif");
         wln!(self, "}}");
+        wln!(self, "char* p_dir_list(const char* path) {{ return p_str_own_c(p_dir_list__raw(path)); }}");
         // Wall-clock timing builtins — use clock_gettime(CLOCK_REALTIME)
         wln!(self, "#if defined(__linux__) || defined(__APPLE__)");
         wln!(self, "#include <time.h>");
@@ -5509,7 +6053,9 @@ impl CCodeGen {
         wln!(self, "    const char* p = strstr(s, sub);");
         wln!(self, "    return p ? (int64_t)(p - s) : -1;");
         wln!(self, "}}");
-        wln!(self, "char* p_string_trim(const char* s) {{");
+        wln!(self, "static char* p_string_trim__raw(const char* s);");
+        wln!(self, "char* p_string_trim(const char* s) {{ return p_str_own_c(p_string_trim__raw(s)); }}");
+        wln!(self, "static char* p_string_trim__raw(const char* s) {{");
         wln!(self, "    if (!s) return strdup(\"\");");
         wln!(self, "    while (*s == ' ' || *s == '\\t' || *s == '\\n' || *s == '\\r') s++;");
         wln!(self, "    size_t len = strlen(s);");
@@ -5519,7 +6065,9 @@ impl CCodeGen {
         wln!(self, "    result[len] = 0;");
         wln!(self, "    return result;");
         wln!(self, "}}");
-        wln!(self, "char* p_string_to_uppercase(const char* s) {{");
+        wln!(self, "static char* p_string_to_uppercase__raw(const char* s);");
+        wln!(self, "char* p_string_to_uppercase(const char* s) {{ return p_str_own_c(p_string_to_uppercase__raw(s)); }}");
+        wln!(self, "static char* p_string_to_uppercase__raw(const char* s) {{");
         wln!(self, "    if (!s) return strdup(\"\");");
         wln!(self, "    size_t len = strlen(s);");
         wln!(self, "    char* result = (char*)malloc(len + 1);");
@@ -5527,7 +6075,9 @@ impl CCodeGen {
         wln!(self, "    result[len] = 0;");
         wln!(self, "    return result;");
         wln!(self, "}}");
-        wln!(self, "char* p_string_to_lowercase(const char* s) {{");
+        wln!(self, "static char* p_string_to_lowercase__raw(const char* s);");
+        wln!(self, "char* p_string_to_lowercase(const char* s) {{ return p_str_own_c(p_string_to_lowercase__raw(s)); }}");
+        wln!(self, "static char* p_string_to_lowercase__raw(const char* s) {{");
         wln!(self, "    if (!s) return strdup(\"\");");
         wln!(self, "    size_t len = strlen(s);");
         wln!(self, "    char* result = (char*)malloc(len + 1);");
@@ -5535,7 +6085,9 @@ impl CCodeGen {
         wln!(self, "    result[len] = 0;");
         wln!(self, "    return result;");
         wln!(self, "}}");
-        wln!(self, "char* p_string_repeat(const char* s, int64_t n) {{");
+        wln!(self, "static char* p_string_repeat__raw(const char* s, int64_t n);");
+        wln!(self, "char* p_string_repeat(const char* s, int64_t n) {{ return p_str_own_c(p_string_repeat__raw(s, n)); }}");
+        wln!(self, "static char* p_string_repeat__raw(const char* s, int64_t n) {{");
         wln!(self, "    if (!s || n < 0) return strdup(\"\");");
         wln!(self, "    size_t slen = strlen(s);");
         wln!(self, "    if (slen == 0 || n == 0) return strdup(\"\");");
@@ -5547,7 +6099,9 @@ impl CCodeGen {
         wln!(self, "    for (int64_t i = 0; i < n; i++) strcat(result, s);");
         wln!(self, "    return result;");
         wln!(self, "}}");
-        wln!(self, "char* p_string_replace(const char* s, const char* from, const char* to) {{");
+        wln!(self, "static char* p_string_replace__raw(const char* s, const char* from, const char* to);");
+        wln!(self, "char* p_string_replace(const char* s, const char* from, const char* to) {{ return p_str_own_c(p_string_replace__raw(s, from, to)); }}");
+        wln!(self, "static char* p_string_replace__raw(const char* s, const char* from, const char* to) {{");
         wln!(self, "    if (!s) return strdup(\"\");");
         wln!(self, "    if (!from || !to || !*from) return strdup(s);");
         wln!(self, "    size_t slen = strlen(s), flen = strlen(from), tlen = strlen(to);");
@@ -5568,17 +6122,19 @@ impl CCodeGen {
         wln!(self, "    size_t dlen = strlen(delim);");
         wln!(self, "    while (*start) {{");
         wln!(self, "        const char* p = strstr(start, delim);");
-        wln!(self, "        if (!p) {{ p_vec_push(v, (void*)strdup(start)); break; }}");
+        wln!(self, "        if (!p) {{ p_vec_push(v, (void*)__p_str_copy_c(start)); break; }}");
         wln!(self, "        size_t len = p - start;");
-        wln!(self, "        char* part = (char*)malloc(len + 1);");
-        wln!(self, "        memcpy(part, start, len); part[len] = 0;");
+        wln!(self, "        char* part = __p_str_copy_n_c(start, len);");
+        wln!(self, "        ");
         wln!(self, "        p_vec_push(v, (void*)part);");
         wln!(self, "        start = p + dlen;");
         wln!(self, "    }}");
         wln!(self, "    return (int64_t)v;");
         wln!(self, "}}");
         wln!(self, "int64_t p_string_parse_int(const char* s) {{ return s ? (int64_t)atoll(s) : 0; }}");
-        wln!(self, "char* p_string_char_at(const char* s, int64_t idx) {{");
+        wln!(self, "static char* p_string_char_at__raw(const char* s, int64_t idx);");
+        wln!(self, "char* p_string_char_at(const char* s, int64_t idx) {{ return p_str_own_c(p_string_char_at__raw(s, idx)); }}");
+        wln!(self, "static char* p_string_char_at__raw(const char* s, int64_t idx) {{");
         wln!(self, "    if (!s) return strdup(\"\");");
         wln!(self, "    char* result = (char*)malloc(2);");
         wln!(self, "    result[0] = s[idx]; result[1] = 0;");
@@ -5642,11 +6198,11 @@ impl CCodeGen {
         wln!(self, "char* p_to_str_vec(PVec* v) {{");
         wln!(self, "    char* result = strdup(\"[\");");
         wln!(self, "    for (int64_t i = 0; i < v->len; i++) {{");
-        wln!(self, "        if (i > 0) {{ char* tmp = p_str_concat(result, \", \"); free(result); result = tmp; }}");
+        wln!(self, "        if (i > 0) {{ char* tmp = p_str_concat(result, \", \"); p_free((uint64_t*)result - 2); result = tmp; }}");
         wln!(self, "        char* s = p_to_str((int64_t)v->data[i]);");
-        wln!(self, "        char* tmp = p_str_concat(result, s); free(result); free(s); result = tmp;");
+        wln!(self, "        char* tmp = p_str_concat(result, s); p_free((uint64_t*)result - 2); p_free((uint64_t*)s - 2); result = tmp;");
         wln!(self, "    }}");
-        wln!(self, "    char* tmp = p_str_concat(result, \"]\"); free(result); result = tmp;");
+        wln!(self, "    char* tmp = p_str_concat(result, \"]\"); p_free((uint64_t*)result - 2); result = tmp;");
         wln!(self, "    return result;");
         wln!(self, "}}");
         wln!(self, "char* p_to_str_map(PMap* m) {{");
@@ -5659,20 +6215,35 @@ impl CCodeGen {
         wln!(self, "            if (strcmp(m->keys[order[i]], m->keys[order[j]]) > 0) {{ int64_t t = order[i]; order[i] = order[j]; order[j] = t; }}");
         wln!(self, "    char* result = strdup(\"{\");");
         wln!(self, "    for (int64_t i = 0; i < m->len; i++) {{");
-        wln!(self, "        if (i > 0) {{ char* tmp = p_str_concat(result, \", \"); free(result); result = tmp; }}");
-        wln!(self, "        char* tmp = p_str_concat(result, m->keys[order[i]]); free(result); result = tmp;");
-        wln!(self, "        tmp = p_str_concat(result, \": \"); free(result); result = tmp;");
+        wln!(self, "        if (i > 0) {{ char* tmp = p_str_concat(result, \", \"); p_free((uint64_t*)result - 2); result = tmp; }}");
+        wln!(self, "        char* tmp = p_str_concat(result, m->keys[order[i]]); p_free((uint64_t*)result - 2); result = tmp;");
+        wln!(self, "        tmp = p_str_concat(result, \": \"); p_free((uint64_t*)result - 2); result = tmp;");
         wln!(self, "        char* vs = p_to_str(m->vals[order[i]]);");
-        wln!(self, "        tmp = p_str_concat(result, vs); free(result); free(vs); result = tmp;");
+        wln!(self, "        tmp = p_str_concat(result, vs); p_free((uint64_t*)result - 2); p_free((uint64_t*)vs - 2); result = tmp;");
         wln!(self, "    }}");
-        wln!(self, "    char* tmp = p_str_concat(result, \"}\"); free(result); result = tmp;");
+        wln!(self, "    char* tmp = p_str_concat(result, \"}\"); p_free((uint64_t*)result - 2); result = tmp;");
         wln!(self, "    free(order);");
         wln!(self, "    return result;");
         wln!(self, "}}");
-        wln!(self, "char* p_to_str_str(const char* s) {{ return strdup(s); }}");
-        wln!(self, "char* p_char_to_str(int64_t val) {{ char* s = (char*)malloc(2); s[0] = (char)val; s[1] = 0; return s; }}");
+        wln!(self, "char* p_to_str_str(const char* s) {{ return __p_str_copy_c(s ? s : \"\"); }}");
+        // RT3, as fid's runtime: every one-byte string is one of 256 static
+        // strings in the literal layout ([P_STR_STATIC][1] byte NUL), so
+        // p_char_to_str (and core's one-byte slices, which call it) never
+        // allocate. The 2-byte block it returned had no header, and a str is
+        // checked for one when it is stored.
+        wln!(self, "typedef struct { int64_t m; int64_t l; char s[8]; } __p_chr1_t;");
+        wln!(self, "#define P_C1(c) { 0x4649444553545202ULL, 1LL, { (char)(c), 0 } }");
+        wln!(self, "#define P_C1x8(c) P_C1(c), P_C1((c) + 1), P_C1((c) + 2), P_C1((c) + 3), P_C1((c) + 4), P_C1((c) + 5), P_C1((c) + 6), P_C1((c) + 7)");
+        wln!(self, "#define P_C1x64(c) P_C1x8(c), P_C1x8((c) + 8), P_C1x8((c) + 16), P_C1x8((c) + 24), P_C1x8((c) + 32), P_C1x8((c) + 40), P_C1x8((c) + 48), P_C1x8((c) + 56)");
+        wln!(self, "static const __p_chr1_t __p_chr1[256] = { P_C1x64(0), P_C1x64(64), P_C1x64(128), P_C1x64(192) };");
+        wln!(self, "#undef P_C1x64");
+        wln!(self, "#undef P_C1x8");
+        wln!(self, "#undef P_C1");
+        wln!(self, "char* p_char_to_str(int64_t val) { return (char*)__p_chr1[(uint8_t)val].s; }");
         wln!(self, "char* p_to_str_bool(bool val) {{ return __p_str_copy_c(val ? \"true\" : \"false\"); }}");
-        wln!(self, "char* p_to_str_float(double val) {{");
+        // A counted string the caller owns, as fid's runtime gives: the
+        // compiler's sources keep a number's text as a str.
+        wln!(self, "static char* p_to_str_float__raw(double val) {{");
         wln!(self, "    char* buf = (char*)malloc(512);");
         wln!(self, "    // Match Rust's {{}} format: shortest representation that round-trips.");
         wln!(self, "    // Rust's Display for f64 always uses fixed-point (never scientific notation).");
@@ -5704,6 +6275,7 @@ impl CCodeGen {
         wln!(self, "    snprintf(buf, 512, \"%.*f\", max_prec, val);");
         wln!(self, "    return buf;");
         wln!(self, "}}");
+        wln!(self, "char* p_to_str_float(double val) {{ return p_str_own_c(p_to_str_float__raw(val)); }}");
         // Aliases for the new naming convention used by fstring lowering
         wln!(self, "char* p_float_to_str(double val) {{ return p_to_str_float(val); }}");
         wln!(self, "char* p_bool_to_str(bool val) {{ return p_to_str_bool(val); }}");
@@ -5823,7 +6395,7 @@ impl CCodeGen {
         wln!(self, "    if (n <= 0) return strdup(\"\");");
         wln!(self, "    if (n >= (int64_t)sizeof(buf)) n = sizeof(buf) - 1;");
         wln!(self, "    buf[n] = 0;");
-        wln!(self, "    return strdup(buf);");
+        wln!(self, "    return __p_str_copy_c(buf);");
         wln!(self, "}");
         wln!(self, "");
         wln!(self, "// ─── Nonblocking sockets + readiness poll (async event loop) ───");
@@ -7647,5 +8219,56 @@ fn c_int_helper(ty: &IrType) -> Option<(&'static str, &'static str)> {
         IrType::U32 => Some(("u32", "uint32_t")),
         IrType::U64 => Some(("u64", "uint64_t")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c_of(src: &str) -> String {
+        crate::compiler::ccompile_source_with_path(src, "probe.fd").expect("the probe compiles")
+    }
+
+    const PROBE: &str = r#"
+module compiler::probe;
+fn main() -> i64 {
+    val k = "|cr" + p_getenv("FID_C_REACH") + "|la";
+    println(k);
+    return 0;
+}
+"#;
+
+    /// The allocator family is written before the malloc/calloc/free renames.
+    /// `fid split-c` moves the renames into the one header every unit
+    /// includes, where they cover the family too: its own calls must be the
+    /// C library's whatever macros a unit starts with, or p_malloc asks
+    /// itself for the first chunk (a stack overflow at the first allocation).
+    #[test]
+    fn allocator_family_keeps_the_c_library_calls() {
+        let c = c_of(PROBE);
+        for want in [
+            "(__p_arena_chunk*)(malloc)(sizeof(__p_arena_chunk))",
+            "(char*)(malloc)(__P_ARENA_CHUNK_SIZE)",
+            "{ (free)(c); return NULL; }",
+            "(uint64_t*)(calloc)(1, total + 8)",
+            "return (malloc)((size_t)size); }",
+            "(free)(b - 2); return; }",
+        ] {
+            assert!(c.contains(want), "the runtime lost `{want}`");
+        }
+    }
+
+    /// p_getenv and p_argv give a new counted copy at each call, or NULL,
+    /// and text concatenated with NULL reads as text with the empty string.
+    #[test]
+    fn raw_word_strings_are_fresh_copies_and_null_is_empty() {
+        let c = c_of(PROBE);
+        assert!(c.contains("char* p_getenv(const char* name) { const char* v = getenv(name); return v ? __p_str_copy_c(v) : NULL; }"));
+        assert!(c.contains("char* p_argv(int64_t index) { if (index < 0 || index >= __p_argc) return NULL; return __p_str_copy_c(__p_argv[index]); }"));
+        assert!(!c.contains("__p_str_wrap"), "one copy shared between calls is freed under a later one");
+        assert!(c.contains("size_t la = a ? strlen(a) : 0, lb = b ? strlen(b) : 0;"));
+        assert!(c.contains("return __p_str_copy_c(buf);"));
+        assert!(c.contains("return __p_str_own_libc_c(buf);"));
     }
 }
