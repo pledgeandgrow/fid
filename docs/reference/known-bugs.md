@@ -23,14 +23,14 @@ stdlib AST artifact (`Stdlib parsed ok (cached)`), both with no errors. The stri
 cause was identified and fixed: fidesc emitted negative global initializers as
 zero, so `g_lw_own_move` never enabled the EV8 ownership-move optimization. With
 that fixed, stage 1 emits the same 63 `__own<N>` variant names and 479 references
-as the later stages. Its stage-2 C also has the correct `!self.declassify` tests
-in `sec_apply_summary`; the earlier EV8-less chain dropped them there. The fixed
-stage-2 C is still not byte-identical to the prior stage-4 C. Function order and
-all function bodies except `crypto_sha256_bytes` match. In that one function the
-fixed stage-2 output unrolls the literal `for i in 0..16` loop while the prior
-stage-4 output does not, so the remaining strict mismatch is localized to
-nondeterministic compile-time loop unrolling (or the state that controls it),
-not a broad ordering or ownership-variant difference.
+as the later stages. An apparent `sec_apply_summary` difference in the first
+stage-3/stage-4 comparison was not a miscompile: `compiler/secrecy.fd` changed
+between those two emissions, so that comparison did not use identical input. The
+fixed stage-2 C is still not byte-identical to the prior stage-4 C. Function
+order and all function bodies except `crypto_sha256_bytes` match. In that one
+function the fixed stage-2 output unrolls the literal `for i in 0..16` loop
+while the prior stage-4 output does not. A same-source fixed-chain comparison is
+still needed before calling this a compiler determinism bug.
 
 
 **2g.23 — pe_ir: a by-value fixed array past ~28 KB reads garbage.**
