@@ -148,10 +148,11 @@ Two costs come on top of every entry:
 ## Phase 3 — the biggest friction (about three months)
 
 - [ ] EV7. Projections (L). From Hylo (`subscript` with `yield`).
-      References are second-class: they cannot be returned (reference
-      §8.4), which is the main pain of writing Fides. A projection lends
-      access to the caller without returning a reference, so `get_mut(i)`
-      becomes safe with no lifetimes. It fits the second-class design
+      References cannot be returned freely: a returned borrow must be tied
+      to an input (reference §8.4), which can make projections awkward. A
+      projection lends access to the caller without returning a reference,
+      so `get_mut(i)` becomes safe without an explicit lifetime. It fits the
+      restricted-reference design
       exactly. New syntax, plus type checker, borrow check, escape check
       and lowering. Write a design proposal first, as for generics (0002)
       and ownership (0004).
@@ -179,8 +180,8 @@ Two costs come on top of every entry:
       escape hatch for graphs, where Fides uses indices today. Needs a new
       pointer representation and allocator header in three runtimes
       (core, the C runtime, pe_runtime/linux_runtime) and a check on every
-      use. It works against the rule that references cannot be stored:
-      last priority.
+      use. Unlike a lifetime-tied view struct, it would support long-lived
+      graph edges without borrow lifetimes: last priority.
       First version: 1-2 months. Solid: 3+ months.
 
 ## From Goose

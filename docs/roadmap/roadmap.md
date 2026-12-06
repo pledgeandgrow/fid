@@ -10,28 +10,25 @@ Markers: `[ ]` not started, `[~]` partly done, `[x]` done and verified (then
 moved to `done/`), `[>]` a pointer to where the goal lives now. Sizes are
 effort, not dates: S hours, M days, L weeks, XL months.
 
-## Open work per subject (Dec 4 2026)
+## Open work by subject
 
-Counts are live goals, open / partly done, on Dec 4 2026 (evening) (the generated
-totals per file are in [counts.md](../reference/counts.md)). Each subject has
-one file: a new goal of that subject goes there, with the next free ID of
-the prefix named. Goals moved in from other files keep their IDs (CN, VF, CS,
-PL, BG, ...), under a "Moved here on Dec 4 2026 from ..." section.
+Each subject has one file. This table owns only the file mapping and next-free
+IDs; current open, partly-done, pointer and archived totals are generated in
+[counts.md](../reference/counts.md). A new goal uses the next free ID for its
+subject. Goals moved in from other files keep their IDs (CN, VF, CS, PL, BG,
+...), under a "Moved here on Dec 4 2026 from ..." section.
 
-| Subject | File | New IDs: next free | Open | Partly |
-|---------|------|--------------------|-----:|-------:|
-| Compiler: front end, checks, language depth, stdlib, tools, interop, and bugs | [compiler-roadmap.md](compiler-roadmap.md) | **FC151**; a bug: **BG509** | 32 | 59 |
-| Speed of generated code | [optimisation-roadmap.md](optimisation-roadmap.md) | **OM221** | 127 | 92 |
-| Native backends, machine layer, compile speed, debug info, verification | [llvm-roadmap.md](llvm-roadmap.md) | per track: MI31, ME31, LF26, TG24, RA21, WP21, SP21, DB11; verification **RL26** | 7 | 46 |
-| Compiler memory use, incremental compilation and implementation scalability | [mature-roadmap.md](mature-roadmap.md) | **MM101** | 100 | 0 |
-| Targets and platforms, hardware | [target-roadmap.md](target-roadmap.md) | **XT101** | 48 | 36 |
-| AI and ML | [aiml-roadmap.md](aiml-roadmap.md) | **AI101** | 25 | 37 |
-| Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV30** | 24 | 1 |
-| Outside parties: users, reviews, money, launch | [external-roadmap.md](external-roadmap.md) | **AD25** | 14 | 0 |
-| Final gate: release, CI truth, soak, published docs and numbers | [end-roadmap.md](end-roadmap.md) | **ST11** | 4 | 25 |
-| **All** | | | **381** | **296** |
-
-677 live goals, 152 `[>]` pointers, and 1,956 finished goals in `done/`.
+| Subject | File | New IDs: next free |
+|---------|------|--------------------|
+| Compiler: front end, checks, language depth, stdlib, tools, interop, and bugs | [compiler-roadmap.md](compiler-roadmap.md) | **FC151**; a bug: **BG509** |
+| Speed of generated code | [optimisation-roadmap.md](optimisation-roadmap.md) | **OM221** |
+| Native backends, machine layer, compile speed, debug info, verification | [llvm-roadmap.md](llvm-roadmap.md) | per track: MI31, ME31, LF26, TG24, RA21, WP21, SP21, DB11; verification **RL26** |
+| Compiler memory use, incremental compilation and implementation scalability | [mature-roadmap.md](mature-roadmap.md) | **MM101** |
+| Targets and platforms, hardware | [target-roadmap.md](target-roadmap.md) | **XT101** |
+| AI and ML | [aiml-roadmap.md](aiml-roadmap.md) | **AI101** |
+| Language evolution and editions | [evolution-roadmap.md](evolution-roadmap.md) | **EV30** |
+| Outside parties: users, reviews, money, launch | [external-roadmap.md](external-roadmap.md) | **AD25** |
+| Final gate: release, CI truth, soak, published docs and numbers | [end-roadmap.md](end-roadmap.md) | **ST11** |
 
 **The order of work** is [cons-roadmap.md](cons-roadmap.md): the weaknesses
 the Nov 28 analysis found, section by section, each line a `[>]` to the goal
@@ -70,10 +67,12 @@ there as they were:
    the same change (`scripts/roadmap-check.py` fails otherwise). IDs are
    never reused, renumbered or moved to another prefix; a goal moved to
    another file keeps its ID.
-4. **Write the entry** in the file's form:
+4. **Write the entry** in the file's form. Usually:
    `- [ ] FC151. <What, in one line> (<size>, <kind>).`, then indented lines:
    what is true today, with file:line where it helps, and
    `Done when: <the check that proves it>`. Name related goals by ID.
+   `mature-roadmap.md` instead supplies the shared lifecycle and completion
+   contract once; add only entry-specific criteria and dated evidence there.
 5. **Mark progress** with dated notes under the entry, e.g.
    `Dec 4 (written, not run): ...` or `Checked Dec 5: ...`, and `[~]` once
    part of it is in.

@@ -141,7 +141,8 @@ programs today. Fix them first.
 - [ ] FC33. Make lowering re-entrant so functions can be lowered in parallel (L, perf).
       About 55 `g_lw_*` globals are written while lowering (:8639-9410, :7553-7566, :24954-24981, …) plus `g_irc_*` in ir_ser.fd; lowering is the biggest front-end phase (11.8 of 43.5 s of self dump-c) and the only one SP9 does not parallelize.
       Done when: no `g_lw_` global is written during `Lowerer_lower_func`, and FID_PAR=4 lowering gives byte-identical C. Related: CS5, SP9.
-- [~] FC35. Register `spawn` inside `spawn scope` with the scope's executor (M, feature).
+- [x] FC35. Register `spawn` inside `spawn scope` with the scope's executor (M, feature).
+      Verified Dec 6 with build/batch50/c-built/fid-dev.exe (C-built, so interpreted tasks keep their scheduling): test_fc35_scope_own_tasks.fd passes on run and ccompile, as do test_spawn_scope.fd, test_spawn_scope_detached_thread.fd, test_spawn_scope_outer_thread.fd, test_spawn_detached.fd, test_cancellation.fd, test_bg196_scope_own_tasks.fd, test_bg199_spawn_scope_exit.fd and seven async tests (async, async_executor, async_interleave, async_threads, async_state, async_suspend, cn91_async) on both lanes. This covers the goal's C and interpreter requirement; the native runtimes remain outside it.
       Verified Dec 4 with build/r16 (two-step build r15 -> r16a -> r16; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23; LSP probes, midend 114 ok, switch-check ok): test_fc35_scope_own_tasks.fd on ccompile prints the expected output 5 of 5 runs (it hung with r15). Not checked: the interpreter half, which needs a C-built fid as the reference (a natively built fid runs interpreted tasks to completion and the test times out); the native runtimes are unchanged.
       `p_executor_spawn` is declared (lower.fd:4172) but never emitted; spawns in a scope still emit `p_thread_spawn` (:11139), and the join scans slots from the executor's start (codegen_c.fd:17293), catching tasks spawned by other threads.
       Done when: a test where another thread spawns during an open scope shows the scope joins only its own tasks, on C and the interpreter.
@@ -189,6 +190,7 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       explain` check, the CN24 benchmark.
       `peir_may_shorten` (checks.fd:84-107) treats any call off a fixed list as shortening a Vec, including `Str_dup`, `Vec_share`, `HashMap_share` and pure user functions, so such loops keep their bounds checks.
       Done when: `fid explain` on a loop with a string temporary and a pure helper call shows the checks removed, and the CN24 benchmark improves with FID_VERIFY clean. Related: CN24.
+      Dec 6: the explain/runtime half passes on run, ccompile, emit and --nat with FID_VERIFY=1, and fc50-loop-calls-check.sh passes. The performance criterion fails: seven interleaved runs of the CN24 shape give best 198 -> 200 ms and median 205 -> 218 ms (old -> new), so this stays partial.
 
 ## The C backend and the driver (codegen_c, compiler, main, csplit, inc, json, diag)
 
@@ -353,13 +355,15 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       or VirtualProtect around the loader's writes).
       `pe_build_file_img` (pe_ir_enc.fd:2914) sets `dll_chars: 0`, `.rdata` is writable, the base is fixed with no .reloc (pe_ir.fd:1548, 1862); `nat_pe` (nat_enc.fd:3672, :2822) strips relocations. `img_pe_base_relocs` already exists for EFI (pe_ir_enc.fd:2870-2883).
       Done when: llvm-readobj shows DYNAMIC_BASE, HIGH_ENTROPY_VA, NX_COMPAT and a .reloc directory on hello built both ways, two runs load at different bases, and the Windows lanes are unchanged. Related: TG14.
-- [~] FC96. A byte oracle for pe_ir's x86-64 encoder (M, test).
+- [x] FC96. A byte oracle for pe_ir's x86-64 encoder (M, test).
+      Verified Dec 6 with build/batch50/fid-batch5.exe: scripts/enc-oracle.py --pe compares 824 forms in individual ELF sections against Clang and reports 0 mismatches (7 accepted one-byte-longer empty-REX forms); the natgate job in .github/workflows/main.yml runs the check. Accumulator-specific ALU forms, cmp operand order and redundant movsd REX.W prefixes were corrected on the way.
       The enc-oracle scripts call nat_enc only; pe_ir_enc's 158 `PeirEnc_*` encoders have none, and BG88-BG92 (REX, VEX, rbp-as-RIP) were found by reading.
       Done when: `enc-oracle.py --pe` reports its forms with 0 mismatches and runs in the natgate job.
       Dec 4 (written, not run): `enc-oracle.py --pe` encodes 824 forms of 70 PeirEnc_* encoders (ALU, shifts, moves of every immediate size, setcc, movzx/movsx, memory operands with the rsp/r12 SIB and rbp/r13 displacement cases, lea with index and scale, rsp adjustments, scalar SSE, movq and conversions) with `fid run` and compares each with clang's bytes (`zig cc -c`, one instruction per 16 bytes). An empty REX prefix in front of clang's bytes (PeirEnc_rex always writes one: `call rax` is 40 FF D0) is reported as "longer", not failed; --strict fails it. ci.yml runs it after the nat_enc oracle. Still needed: run it and read the mismatches (the expected assembly of a form may be wrong as well as the encoder); forms taking labels, RIP-relative references and the 158th-encoder long tail are not covered; then [x].
 - [~] FC97. Round-trip pe_ir images through the disassembler (M, test).
       scripts/disasm-check.sh:37 targets Linux only; pe_ir_stubs.fd has 507 raw `pe_emitN` byte sequences no encoder checks (`pe_ctx_swap_code` :502).
       Done when: disasm-check on pe_ir reports 0 undecoded bytes and 0 round-trip mismatches on a suite subset. Related: TG5.
+      Dec 6: the directed ModRM/SIB and disassembler-form checks pass, but the real PE image does not: 49,803 listed instructions, 6,819 forms, 262 byte differences, 9 assembler rejections and 3,528 undecoded .byte instructions. The listing also decodes embedded non-code bytes between symbols; disasm_pad reports 14002dffa outside a loaded image and only 72 padding runs converted. These failures keep FC97 open.
       Dec 4 (written, not run): scripts/disasm-check.sh takes TARGETS=x86_64-windows-pe (pe_ir, the default `emit` of a Windows host; skipped elsewhere): the .exe goes through `fid disasm`, the round trip through clang and llvm-objdump as the Linux targets do (disasm_pad.py already reads PE sections), and any `.byte` line of the listing (an instruction left undecoded) fails, with a total at the end. SUBSET=n picks n programs spread over tests/bootstrap in place of the three defaults. Still needed: run `TARGETS=x86_64-windows-pe SUBSET=40 bash scripts/disasm-check.sh` on Windows, fix what it reports (decoder or pe_ir_stubs bytes), and wire it into a Windows CI job; then [x].
 - [>] FC99. Jump tables and switch plans on pe_ir (M, perf). → merged into OM69 (optimisation-roadmap.md), Dec 4 2026; its text is kept there.
 - [~] FC100. Branch relaxation (short jumps) in pe_ir (M, perf).
@@ -402,7 +406,8 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       Partly done Dec 2: the import directory size is (descriptors + 1) * 20. Left: importing only the names a program uses (IAT slots are indexed statically).
       `img_pe_dir(&mut dirs, 1, import_dir_rva, 20)` (pe_ir_enc.fd:2915) declares one descriptor though there are three; all 59 kernel32 and 82 msvcrt names go into every executable (:2085, :2164, :2371-2374).
       Done when: llvm-readobj agrees with the descriptor count, hello's import table shrinks, and the Windows lane is unchanged.
-- [ ] FC108. Fix by-value fixed arrays past ~28 KB on pe_ir (known-bugs 2g.23) (M, bug).
+- [x] FC108. Fix by-value fixed arrays past ~28 KB on pe_ir (known-bugs 2g.23) (M, bug).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: test_fc108_large_array_value.fd passes a 4,000-element `[i64; 4000]` by value and prints 210 on run, ccompile, emit and --nat.
       known-bugs.md:1422: `[i64; N]` passed by value truncates past index ~3500 and reads out of bounds; no fix note, no roadmap entry.
       Done when: a 4,000-element by-value array test prints the same on run, ccompile, emit and `--nat`.
 - [ ] FC109. Pass debug info to the DWARF and PDB writers as typed records (M, health).
@@ -518,27 +523,28 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       any non-empty value gave another image than an unset one, whatever
       the names. Left: build, run it; then [x] if the share is met.
 - [~] FC121. Cover the remaining optimizer passes with translation validation (M, test).
-      Only inline, inline2, inlineclo, hofspec, ipcp, spec, gconst and icf are validated; envtrim, dynspec, closuredevirt, fielddevirt, deadf, vecsroa, soleown, `iro_version`, rules.fd and egraph.fd are not.
+      The hooks now cover envtrim, dynspec, closuredevirt, fielddevirt, deadf, vecsroa/soleown, `iro_version`, rules.fd and egraph.fd in addition to the earlier module passes.
       Done when: `FID_TV_INJECT=<pass>` faults are caught for each in tv-check.sh. Related: RL5, VF6.
-      Dec 4 (written, not run): compiler/tv.fd runs code with pointers
-      and memory (allocas, closure envs, struct fields, dyn values,
-      globals, core's Vec), follows callees through the module, and has
-      checks of its own for envtrim, deadf, quietcall and version.
-      closuredevirt, dynspec, fielddevirt, vecsroa/soleown, envtrim,
-      deadf, rules and egraph are checked as module passes; per-function
-      closuredevirt, quietcall and version through the new tv_after_in.
-      tests/verify/tv/fc121.tvp (22 pairs) and tests/verify/tv_passes.fd
-      with tv-check.sh step 7 test them, with a FID_TV_INJECT=<pass>
-      fault for each; fid check passes on tv.fd and the test. The hooks
-      in iropt.fd and main.fd (owned by another session) are written as
-      a patch, not applied. Still needed: apply the hooks, build fid,
-      run tv-check.sh steps 1b and 7 and a SUITE=1 lane for false
-      alarms, settle fielddevirt's env passed as fp where codegen_c
-      passes 0, confirm egraph changes a tvm_ function; then [x].
+      Dec 6: build/batch50/fid-tvstore.exe passes the complete directed
+      tv-check.sh gate with 0 failures. tvm_dyn after dynspec and tvm_field
+      after fielddevirt are now accepted: struct-typed Store and StructCopy
+      use the module's layouts and copy whole words as the backends do.
+      tv_passes.fd keeps its nine-line output, with 419 checked, 0 rejected,
+      plus 27 checked and 0 rejected after the mid-end. All ten injections
+      (closuredevirt, dynspec, fielddevirt, vecsroa, envtrim, quietcall,
+      version, deadf, rules and egraph) are caught with none missed.
+      Still needed: the SUITE=1 false-rejection lane; then [x].
 - [~] FC122. Evaluate floats and u64 mul/div in the translation validator (M, test).
-      `tv_binop` gives up on any float operand (tv.fd:507-509) and the eligibility scan rejects float functions (:869-899), so nbody, spectral and mandelbrot are "not checkable".
+      The evaluator models f64/f32, conversions and exact u64 multiply/divide/remainder; it now also handles ConstFloat and C-style float remainder in constant folding.
       Done when: `FID_VALIDATE=1 emit` of nbody checks its functions and rejects an injected float fault. Related: VF6.
-      Dec 4 (written, not run): compiler/tv.fd's evaluator holds f64 and f32 values as f64 bits (IEEE arithmetic, one rounding to single for f32; int↔float, f32↔f64 and BitCast as codegen_c does them; any NaN equals any NaN on output) and computes u64 multiply, divide and remainder exactly; `tv_shape_x` no longer rejects float functions, so they get the random-input runs instead of "not checkable". The fault injector puts faults into float values (`+`↔`-`, `*` and `/` to `+`, a float constant changed); FID_TV_INJECT_KIND=float restricts it to them and FID_TV_LOG=1 prints each verdict. tests/verify/tv_float_nbody.fd (nbody over 1000 steps plus f64, f32, u64 and conversion functions) and tv-check.sh step 6 check that validation accepts them and catches every injected float fault. `fid check compiler/tv.fd` and of the test pass. Still needed: build fid and run tv-check.sh (steps 1-6) and a SUITE=1 lane for false rejections on float programs; a float tv_selftest case; ConstFloat in `tv_constk`; float `%`; spectral and mandelbrot; then [x].
+      Dec 6: build/batch50/fid-tvstore.exe passes the complete directed
+      tv-check.sh gate with 0 failures. The standalone and in-compiler
+      self-tests pass 26/26 cases, including correct and deliberately wrong
+      float-remainder folds. tv_float_nbody.fd keeps its expected eight-line
+      output, with 35 tvf_ and 9 nbody results accepted, 0 rejected, and all
+      9 injected float faults caught. Spectral (8 accepted results) and
+      mandelbrot (4) also keep their expected output with 0 rejected.
+      Still needed: the SUITE=1 false-rejection lane; then [x].
 - [ ] FC123. Settle the six passes marked done but still opt-in (M, health).
       branchfold, simplify, ipcp and rotate need `FID_IROPT_ON` (iropt.fd:224-260); switch and ivsr are missing from `IME_DEFAULT_ON` (iropt_me.fd:206); their entries ME12, ME14, ME23, ME28, WP13 are marked done.
       Done when: each is default-on with a suite run recorded, or deleted. Related: RL3.
@@ -582,7 +588,8 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       `ark_update_index` (ark.fd:1474-1486) trusts whatever git returns; index lines (`ark_index_line`, :1510) carry no signature.
       Done when: a fixture with one tampered line is rejected with a clear error and a signed fixture passes. Related: N6, CD6.
       Dec 4 (written, not run): an index file <name> is signed by <name>.sig, the Ed25519 signature (stdlib/ed25519.fd) of its bytes in hex. ark trusts the key in ARK_INDEX_KEY, else ~/.ark/index-key, never one from the index; with a key every read (ark_index_lookup, ark_index_has, ark_index_versions, through ark_index_read) fails on a missing or wrong signature with an error naming the file; with none the index reads as before unless ARK_REQUIRE_SIGNED=1. `ark index-sign <dir> [name...]` signs with ARK_INDEX_SEED, `ark index-key` prints its public key, and publish/yank re-sign the file they change when the seed is set. Test: tests/bootstrap/test_fc144_ark_index_sig.fd (RFC 8032 test 1, a signed file passes, one changed line and an unsigned file rejected, no key, required key). Still needed: run the test and tests/ark/ark-safety.sh; sign the default registry (pledgeandgrow/pacts) and ship its public key with fid, so the default index is checked without setting anything; then [x].
-- [~] FC145. Report the user's own code per file in veil, with `--fail-under` (M, feature).
+- [x] FC145. Report the user's own code per file in veil, with `--fail-under` (M, feature).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: tests/tooling/fc145-veil-files-check.sh passes all seven assertions; both user modules appear with their own percentages, stdlib/core are absent, and --fail-under 100 exits 1 on partial coverage.
       `vl_cover_module` (veil.fd:572-616) reports every lowered function (mostly core); reports take one source text; no threshold flag.
       Done when: veil of a two-module program lists both files with their own percentages, core absent; `--fail-under 100` exits 1 on partial coverage. Related: CT8, AD1.
       Dec 4 (written, not run): `fid veil --files` (and tools/veil.fd) adds a Per-File Coverage table, one row per file of the program's own (ir_fn_src_file; the stdlib directory, /stdlib/ and /ark_modules/ left out) with its functions and lines, and a total of those files; in HTML the same table before </body>. `--fail-under N` implies --files and exits 1 when the user files' line coverage is under N percent. The default report is unchanged (AD1 parity with src/veil.rs). Still needed: run veil on a two-module program (both files listed, core absent) and `--fail-under 100` on partial coverage (exit 1), add that as a tests/tooling check, then [x].
@@ -590,11 +597,13 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       debugger.fd:21-22: stepping covers the input file only; `Debugger_parse_bp_spec` (:93-106) has no conditions; no `up`/`down`/`frame` (:1386-1470); `print` takes a name only (:1107).
       Done when: fid-debug-session-check.sh breaks in an imported module under a condition and prints `p.a` from a parent frame. Related: TL5.
       Dec 4 (written, not run): the session steps through the functions of every module the program imports from outside the standard library (user_fns grown from ir_fn_src_file after lowering), each frame listed from its own file (frame_files, sources read once; an imported file shown by its file name); `break <spec> if <cond>` and `condition <n> [<cond>]` (`<path> == != < > <= >= <value>`, or `<path>` alone; a condition that names nothing stops with a note); `up`/`down`/`frame [n]` select a caller, whose values are kept as they were at the call, and print / info locals|args / list then read it; `print p.a.b` follows a field path. A bare line number is a line of the input file only, `geo.fd:9` of that file. fid-debug-session-check.sh gets session 4 (mods.fd with geo.fd beside it: a conditional breakpoint in geo.fd, bt over both files, up and `print p.a`, down). Still needed: run the check (its transcript is written by hand: the exact names an imported function lowers to are not checked yet), then [x].
-- [~] FC147. Add a Debug Adapter Protocol server (`fid debug --dap`) and register it in VS Code (L, feature).
+- [x] FC147. Add a Debug Adapter Protocol server (`fid debug --dap`) and register it in VS Code (L, feature).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: tests/tooling/fid-dap-check.py drives bare/file --dap, initialize, launch, breakpoints, continue, stackTrace, scopes/variables, evaluate, stepping, output events and lifecycle to the expected line and locals; the interactive debugger session check also passed with batch2.
       `fid debug` reads stdin commands only (debugger.fd:3-6); editors/vscode contributes no debugger.
       Done when: a script drives initialize, launch, setBreakpoints, continue, stackTrace and variables and gets the expected stop line and locals. Related: TL10.
       Dec 4 (written, not run): compiler/debugger.fd has a Debug Adapter Protocol server (`Debugger_run_dap`, `Debugger_dap_stop`), started by `fid debug <file.fd> --dap` or FID_DEBUG_DAP=1. It drives the existing stepping engine for initialize, launch, setBreakpoints (with conditions), configurationDone, threads, stackTrace, scopes (Locals, Arguments), variables, evaluate, continue, next, stepIn, stepOut and disconnect, and sends stopped, output, exited and terminated events. editors/vscode contributes a "fid" debugger whose adapter runs `fid debug <program> --dap` (the .vsix not rebuilt). tests/tooling/fid-dap-check.py drives a session: a conditional breakpoint, stackTrace, an argument, a local after `next`, the exit code. `fid check compiler/debugger.fd` passes. Still needed: run the check and fid-debug-session-check.sh with a fid built from the tree; bare `fid debug --dap` needs a branch in main.fd's `cmd_debug` and `--dap` in cli.fd's `cli_known_flags` and main.fd's `fid_known_flags` (fc69-flag-table-check.sh flags the literal until then); the program's own output reaches stdout outside the protocol framing and is not shown as output events (needs an output hook in interp.fd); then [x].
-- [~] FC148. Emit `@repr(C)` structs and float/string macros from parse-header (M, feature).
+- [x] FC148. Emit `@repr(C)` structs and float/string macros from parse-header (M, feature).
+      Verified Dec 6 with build/batch50/fid-batch3.exe: tests/tooling/fc148-real-headers-check.sh parses real SDL2 SDL_rect.h and SQLite sqlite.h.in, fid check accepts the generated bindings, and the C/Fides field-offset and layout probes agree.
       The output (cparser.fd:2850-2893) has integer consts and functions only; by-value struct functions are skipped (:1943); float and string #defines are dropped without being listed.
       Done when: parse-header of SDL_rect.h and sqlite3.h yields structs `fid check` accepts, and a test checks a field offset against the C compiler. Related: LG15.
 
@@ -1294,8 +1303,9 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
 
 ### Found by the Nov 28 ML batch (AI1, AI11, AI25/26, AI56, AI72-75, AI80/81) (bugs)
 
-- [~] BG507. **A string literal that spans a raw line break did not act as
+- [x] BG507. **A string literal that spans a raw line break did not act as
       `\n` in an imported compiler module.** Found Dec 3 behind BG505:
+      Verified Dec 6 with build/batch50/fid-batch5.exe and the batch3 import/cache check: plain, raw and f-string multiline literals in an imported module print the same on run, ccompile, emit and --nat, with both import-cache miss and hit; CRLF input also passes on all four.
       commit 2b0eacaf left `nat_dbg_put_inl` (compiler/nat_enc.fd) with a raw
       newline and a raw tab inside two literals where `"\n"` and `"\t"` had
       been; built into fid, the debug-info note then held one line, not one
@@ -1316,8 +1326,9 @@ Probes: a small program run with the release `fid.exe` (Nov 30); "accepted" mean
       (saved with CRLF). Left: run it on 4 backends; nat_enc.fd is an LF
       file, so its lost newline is not explained by CR LF yet.
 
-- [ ] BG508. **A method of a Slice whose type was inferred panics on `fid run`**
-      (S, bug). Found Dec 4 by CN91's slice test: with `val s =
+- [x] BG508. **A method of a Slice whose type was inferred panics on `fid run`**
+      (S, bug). Verified Dec 6 with build/batch50/fid-batch5.exe: the repro prints 3 and 2 on run, ccompile, emit and --nat. Monomorphization now infers direct generic result types, carries refined let types through later expressions and collects specializations in that same sequential context. Seven broader generic/Slice tests plus test_ev12_slice_after_use also pass on all four; test_ev12_slices now passes after correcting its tail-length expectation from 3 to 2.
+      Found Dec 4 by CN91's slice test: with `val s =
       slice_of(&v, 0, 3);`, `s.len()` works but `s.sub(1, 3)` stops with
       "Panic: Arithmetic error (void, int) at stdlib/slice.fd:25 in
       slice_bounds_check" (reproduced with build/r11/fid.exe); with the

@@ -99,8 +99,9 @@ Fides looks like Rust with a few changes: `val`/`var` instead of
 `let`/`let mut`, `cap` instead of `trait`, `fn(x) => x * 2` closures,
 f-strings instead of `format!`, prefix `await`, and `comptime` code instead
 of macros. It adds effects, capabilities, safety annotations and secrecy
-checks, and has no lifetime annotations on ordinary code: references cannot
-be stored, so they cannot dangle.
+checks. Lifetimes are usually inferred; stored references and returned
+borrows use explicit lifetime parameters where the restricted reference rules
+require them.
 
 ---
 
@@ -458,9 +459,8 @@ a value turned into a word (`f() as i64`), are yours to free
 
 ### References
 
-`&x` and `&mut x` borrow for the duration of a call or a local; they can
-never be kept anywhere that could outlive their referent, so no lifetimes
-are written:
+`&x` and `&mut x` borrow for the duration of a call or a local. Their escape
+is checked, so ordinary code usually needs no lifetime annotations:
 
 ```fides
 fn norm1(p: &Point) -> i64 { return p.x + p.y; }
@@ -484,7 +484,8 @@ The compiler rejects:
 `str` is owned and `&str` borrowed: a borrowed string can be read, compared,
 printed and joined, but not returned as `str` or stored; `str_clone(s)`
 makes an owned copy. Explicit lifetimes (`fn first<'a>(x: &'a i64, y: &i64)
--> &'a i64`) are optional. Rules: [reference §8.4](reference.md#84-references),
+-> &'a i64`) can tie a result to selected inputs and are required on structs
+that hold references. Rules: [reference §8.4](reference.md#84-references),
 [borrowchecker.md](borrowchecker.md).
 
 ### Regions
@@ -804,8 +805,9 @@ index is [docs/stdlib/README.md](../stdlib/README.md).
 ## Where `fid` and `fidesc` differ
 
 `fid` defines the language. The frozen Rust compiler `fidesc` (`src/*.rs`)
-builds stage 1 of the self-hosted compiler and runs the test harness; it
-accepts programs `fid` rejects and lacks most features added since it froze.
+runs the Rust test harness and supports the experimental cold-bootstrap proof;
+normal builds use a pinned self-hosted stage 0. `fidesc` accepts programs `fid`
+rejects and lacks most features added since it froze.
 `fid` checks more of generics (inference failures, bounds, turbofish
 arity), borrows (iterator invalidation, field assignment while borrowed),
 safety annotations, borrowed strings and `@scoped` structs, `spawn`

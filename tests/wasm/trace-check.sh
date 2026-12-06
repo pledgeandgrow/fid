@@ -39,7 +39,7 @@ for name in trace_panic trace_overflow trace_task trace_null; do
     echo "BUILD $name: $(grep -a -m1 -i 'error\|not available' "$OUT/$name.build.log" | cut -c1-160)"
     fail=$((fail+1)); continue
   fi
-  timeout 60 node scripts/wasm-run.mjs "$OUT/$name.wasm" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
+  timeout 60 node --no-warnings scripts/wasm-run.mjs "$OUT/$name.wasm" < /dev/null > "$OUT/$name.out" 2> "$OUT/$name.err"
   rc=$?
   ok=1; why=""
   [ "$rc" = 1 ] || { ok=0; why="rc $rc, want 1"; }
@@ -66,7 +66,7 @@ done
 
 # FID_NAT_OFF=wtrace: the message alone
 if FID_NAT_OFF=wtrace timeout 600 "$FID" wasm tests/wasm/trace_panic.fd -o "$OUT/trace_off.wasm" > "$OUT/trace_off.build.log" 2>&1; then
-  timeout 60 node scripts/wasm-run.mjs "$OUT/trace_off.wasm" < /dev/null > "$OUT/trace_off.out" 2> "$OUT/trace_off.err"
+  timeout 60 node --no-warnings scripts/wasm-run.mjs "$OUT/trace_off.wasm" < /dev/null > "$OUT/trace_off.out" 2> "$OUT/trace_off.err"
   got=$(errlines "$OUT/trace_off.err")
   if [ "$got" = "Panic: boom" ]; then res 1 "trace_panic with FID_NAT_OFF=wtrace: no trace" ""; else res 0 "trace_panic with FID_NAT_OFF=wtrace" "stderr: $(echo "$got" | head -3 | tr '\n' '|')"; fi
 else

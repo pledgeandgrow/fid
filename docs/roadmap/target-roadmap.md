@@ -412,8 +412,8 @@
       clocks, signals (`__sigaction_sigtramp` with a version-2
       trampoline the image must supply as `nat_sig_restorer`; siginfo
       and ucontext translated), fork, wait4, sysinfo/getrandom/affinity
-      through sysctl. docs/reference/netbsd-port.md gives the nat_ir
-      primitives to add (with FreeBSD's functions as the model), the
+      through sysctl. The [unverified NetBSD design note](../reference/netbsd-port.md)
+      gives the nat_ir primitives to add (with FreeBSD's functions as the model), the
       `.note.netbsd.ident` (name NetBSD, type 1, desc 1000000000) and
       `.note.netbsd.pax` notes byte for byte, and the main.fd,
       compiler.fd and nat_obj.fd changes. `fid check` of the file merged

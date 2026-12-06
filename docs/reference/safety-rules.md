@@ -9,7 +9,8 @@ in `fid`; the frozen `fidesc` checks less
 
 This is evidence for a reviewer, not a certificate: no certification body has
 assessed the toolchain, and Fides is not described as suitable for medical,
-automotive or avionics use. The steps a certification needs are in
+automotive or avionics use. Current qualification, information-flow, SBOM and
+constant-time verification status is in
 [safety-critical.md](../security/safety-critical.md).
 
 ## The safe-fast contract
@@ -133,7 +134,7 @@ and `fid check compiler/main.fd` (the compiler's own modules).
 | SR-9 | `@gas(N)` | Static cost within N, the callees' included. A loop counts per trip and needs a static trip count: a `for` over a range with literal bounds, or a counted `while` (`var i = <literal>` last sets `i` before it in the same block, the condition is `i < N` / `i <= N` with a literal `N`, the body steps `i` once at its top level by a literal `k >= 1`, writes it nowhere else and has no `continue`). Any other loop, a `loop`, and recursion are rejected, in the function and in everything it calls (FC41) | `test_gas_fail`, `test_gas_loop_fail`, `test_fc41_gas_while_param_fail`, `test_fc41_gas_loop_fail`, `test_fc41_gas_recursion_fail`, `test_fc41_gas_callee_loop_fail`, `test_fc41_gas_counter_reset_fail` | `test_gas`, `test_fc41_gas_counted` |
 | SR-10 | `@bounded-stack` | Nothing reachable recurses or calls through a function value | `test_bounded_stack_fail` | `test_bounded_stack` |
 | SR-11 | `@deterministic` | No IO, time or randomness effect | `test_deterministic_fail` | `test_deterministic` |
-| SR-12 | `@tainted` | A function with a tainted parameter does no IO or Net effect (on parameters only: function-level `@tainted` is rejected as misplaced; impl and trait-impl methods are checked too, FC43) | `test_tainted_param_fail`, `test_fc43_tainted_method_fail` | none yet |
+| SR-12 | `@tainted` | A tainted parameter's value reaches no sink (output, files, network, processes, SQL/shell/HTML builders or a `@sink` function) before a sanitizer, and is not returned unsanitized. Function-level `@tainted` is rejected as misplaced; impl and trait-impl methods are checked too (FC43) | `test_tainted_param_fail`, `test_taint_flow_var_fail`, `test_taint_flow_callee_fail`, `test_taint_flow_return_fail`, `test_fc43_tainted_method_fail` | `test_taint_flow`, `test_taint_flow_sanitized_call` |
 | SR-13 | `@secret` | A secret reaches no output, global, branch or unmarked return. A match guard on a secret taints its arm, an early return or loop exit under a secret condition taints what follows, and file writes (`p_file_write*`, `p_write*`, `write_file`) are sinks (`secrecy.fd:sec_is_output_sink`) | `test_secret_output_fail`, `test_secret_global_fail`, `test_secret_branch_fail`, `test_secret_helper_fail`, `test_secret_return_fail` | `test_secret` |
 | SR-14 | `@constant_time` | No secret-dependent branch, early return or index | `test_constant_time_fail`, `test_constant_time_branch_fail`, `test_constant_time_index_fail` | `test_constant_time` |
 | SR-15 | `sandbox` | Code in a sandbox uses only granted capabilities. Under `fid run` the block also runs with every capability revoked (lowering calls `p_sandbox_enter`/`p_sandbox_exit` around it, on every way out), so a call the checker cannot see through is stopped too (`tests/tooling/runtime-sandbox-block-check.sh`); compiled programs rely on the compile-time check | `test_sandbox_fail`, `test_sandbox_alloc_fail`, `test_runtime_sandbox_fail` | `test_sandbox`, `test_runtime_sandbox_block` |

@@ -175,11 +175,11 @@ fi
 # A test's own `//@ backends:` line (scripts/verify/expect.py): a C lane
 # (not NATIVE) skips a test whose line does not name ccompile (a feature the
 # C path lacks by design: test_bg374_ct_ok's indirect call in @constant_time
-# code). A test whose line leaves out `run` is checked against its
+# code). A native Linux or macOS lane likewise needs its target named:
+# `emit` and `nat` are the Windows backends, not permission to run on every
+# native target. A test whose line leaves out `run` is checked against its
 # `// Expected output:` block, whatever `fid run` prints (a test the
-# interpreter cannot run by design), as scripts/wasm-test.sh does. Native
-# lanes keep running such tests: a line that names no Linux target does not
-# mean the machine layer cannot (test_float_text_long).
+# interpreter cannot run by design), as scripts/wasm-test.sh does.
 BLK_BY_LINE=$'\n'
 if [ "${#TESTS[@]}" -gt 0 ]; then
   while IFS='|' read -r bf bl; do
@@ -187,6 +187,11 @@ if [ "${#TESTS[@]}" -gt 0 ]; then
     bb="${bf##*/}"; bb="${bb%.fd}"
     if [ "${NATIVE:-}" != 1 ]; then
       case ",$bl," in *,ccompile,*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac
+    else
+      case "$TARGET" in
+        *-linux*|*-macos*)
+          case ",$bl," in *",$TARGET,"*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac ;;
+      esac
     fi
     case ",$bl," in *,run,*) ;; *) BLK_BY_LINE="$BLK_BY_LINE$bb"$'\n' ;; esac
   done < <(awk '{ sub(/\r$/, "") } /^\/\/@ backends:/ { v = $0; sub(/^\/\/@ backends: */, "", v); gsub(/[ \t]/, "", v); print FILENAME "|" v; nextfile }' "${TESTS[@]}" 2>/dev/null)

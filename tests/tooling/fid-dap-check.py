@@ -20,7 +20,7 @@ import sys
 import tempfile
 import threading
 
-FID = os.environ.get("FID", "release/fid.exe")
+FID = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("FID", "release/fid.exe")
 if not os.path.isabs(FID):
     FID = os.path.abspath(FID)
 TIMEOUT = float(os.environ.get("FID_DAP_TIMEOUT", "120"))
@@ -60,6 +60,7 @@ class Dap:
         self.seq = 1
         self.msgs = queue.Queue()
         self.pending = []
+        self.output = []
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._stderr, daemon=True).start()
 
@@ -114,7 +115,9 @@ class Dap:
         if m is None:
             raise EOFError("fid debug --dap closed its output")
         if m.get("type") == "event" and m.get("event") == "output":
-            sys.stderr.write("[output] " + m["body"].get("output", ""))
+            text = m["body"].get("output", "")
+            self.output.append(text)
+            sys.stderr.write("[output] " + text)
         return m
 
     def wait(self, pred):
@@ -145,6 +148,32 @@ def body(m):
 def var_map(dap, ref):
     r = dap.request("variables", {"variablesReference": ref})
     return {v["name"]: v["value"] for v in body(r).get("variables", [])}
+
+
+def check_bare_session(tmp, prog):
+    """A bare `fid debug --dap` takes its source from the launch request."""
+    dap = Dap([FID, "debug", "--dap"], tmp)
+    try:
+        r = dap.request("initialize", {"adapterID": "fid"})
+        check(r is not None and r.get("success"), "bare --dap initialize")
+        r = dap.request("launch", {"program": prog, "stopOnEntry": False})
+        check(r is not None and r.get("success"), "bare --dap launch supplies the program")
+        check(dap.event("initialized") is not None, "bare --dap initialized event")
+        r = dap.request("configurationDone")
+        check(r is not None and r.get("success"), "bare --dap configurationDone")
+        ex = dap.event("exited")
+        check(ex is not None and body(ex).get("exitCode") == 0, "bare --dap exited with code 0")
+        check("20\n" in "".join(dap.output), "program stdout is a DAP output event")
+        check(dap.event("terminated") is not None, "bare --dap terminated event")
+        r = dap.request("disconnect", {})
+        check(r is not None and r.get("success"), "bare --dap disconnect")
+    except (EOFError, BrokenPipeError, OSError) as e:
+        check(False, "bare --dap session ended early: %s" % e)
+    try:
+        dap.p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        dap.p.kill()
+        check(False, "bare --dap exits after disconnect")
 
 
 def main():
@@ -233,6 +262,8 @@ def main():
     except subprocess.TimeoutExpired:
         dap.p.kill()
         check(False, "fid debug --dap exits after disconnect")
+    check("20\n" in "".join(dap.output), "program stdout is framed before exited")
+    check_bare_session(tmp, prog)
     if failures:
         print("%d check(s) failed" % len(failures))
         return 1

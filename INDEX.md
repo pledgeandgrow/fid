@@ -7,8 +7,8 @@
 >
 > The primary compiler is `compiler/*.fd` (`fid`, self-hosted; it defines the
 > language: [reference.md](docs/reference/reference.md)). `src/*.rs`
-> (`fidesc`) is the frozen Rust bootstrap: it builds stage 1 and runs the
-> test harness.
+> (`fidesc`) is the frozen Rust compiler: it runs the test harness and
+> supports the experimental cold-bootstrap proof. Normal builds use stage 0.
 
 ---
 
@@ -42,7 +42,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/counts.md](docs/reference/counts.md) | Generated file, line, test and roadmap counts (`scripts/counts.py`). |
 | [reference/changelog.md](docs/reference/changelog.md) | History, one section per release, newest first. |
 | [benchmarks.md](docs/benchmarks.md) | What is measured, how to reproduce it, every result, losses included. |
-| [reference/features.md](docs/reference/features.md) | Feature status by area (tables checked by `scripts/feature-tables.py`). |
+| [reference/features.md](docs/reference/features.md) | Feature support and implementation notes by area. Comparison tables are generated in `reference/positioning.md`. |
 | [reference/platforms.md](docs/reference/platforms.md) | Platforms by tier: what runs where and how it is tested. |
 | [reference/vision.md](docs/reference/vision.md) | Design principles, decisions and lessons. |
 | [reference/positioning.md](docs/reference/positioning.md) | Fid against Rust, Zig, Go, C++ and others; adoption. |
@@ -56,7 +56,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 |------|---------------|
 | [reference/reference.md](docs/reference/reference.md) | **The language reference**: what `fid` accepts, rule by rule, with the compiler function that enforces each (one conformance test per rule). |
 | [reference/syntax.md](docs/reference/syntax.md) | Syntax cheat sheet, linking into the reference. |
-| [reference/language-guide.md](docs/reference/language-guide.md) | Tutorial-style guide: types, ownership, effects; `fid` vs `fidesc` (§ 10). |
+| [reference/language-guide.md](docs/reference/language-guide.md) | Tutorial-style guide: types, ownership, effects; `fid` vs `fidesc`. |
 | [reference/quickstart.md](docs/reference/quickstart.md) | Install and first program. |
 | [reference/best-practices.md](docs/reference/best-practices.md) | Rules of thumb for writing Fid. |
 | [reference/memory-model.md](docs/reference/memory-model.md) | Threads and atomics (proposal 0003); the `str` ABI. |
@@ -79,9 +79,11 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/calling-conventions.md](docs/reference/calling-conventions.md) | ABIs per backend, layouts, tail calls. |
 | [reference/image-writer.md](docs/reference/image-writer.md) | ELF, PE/COFF and Mach-O writers; object files; `fid disasm`. |
 | [reference/incremental.md](docs/reference/incremental.md) | Caches, `fid serve`, what names a build of `fid`. |
+| [reference/memory-maturity-inventory.md](docs/reference/memory-maturity-inventory.md) | MM81/MM51/MM61/MM31/MM71 baseline: generated-C composition, serialization boundaries, incremental layers, IR ids, duplicate instances; ownership, costs, gaps. |
 | [reference/compiler-speed.md](docs/reference/compiler-speed.md) | Compile time and parallel checking. |
 | [reference/compiler-crash-reports.md](docs/reference/compiler-crash-reports.md) | `--crash-report`, `fid reduce`, `explain --stages`; the retired PIR path. |
 | [reference/cross-compilation.md](docs/reference/cross-compilation.md) | Targets through C and native: Linux, macOS, WASI, Cortex-M. |
+| [reference/netbsd-port.md](docs/reference/netbsd-port.md) | Unverified XT59–XT61 implementation design; not current platform support. |
 | [reference/uefi.md](docs/reference/uefi.md), [tier-checks.md](docs/reference/tier-checks.md) | UEFI images; the tier-check scripts. |
 | [reference/known-bugs.md](docs/reference/known-bugs.md) | Open known bugs and the traps developers must know. |
 | [reference/testing.md](docs/reference/testing.md) | Test suites, how to run them, how to add a test. |
@@ -101,7 +103,7 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 |------|---------------|
 | [verification/README.md](docs/verification/README.md) | **Index of what is verified and how**, past runs. Pages: [semantics](docs/verification/semantics.md), [memory-safety-core](docs/verification/memory-safety-core.md), [translation-validation](docs/verification/translation-validation.md), [backend-checks](docs/verification/backend-checks.md), [kill-switches](docs/verification/kill-switches.md), [hidden-inputs](docs/verification/hidden-inputs.md), [miscompile-log](docs/verification/miscompile-log.md), [soak-http](docs/verification/soak-http.md), [signal-safety](docs/verification/signal-safety.md). |
 | [security/review-index.md](docs/security/review-index.md) | The package for an independent security review. |
-| [security/security-roadmap.md](docs/security/security-roadmap.md), [safety-critical.md](docs/security/safety-critical.md) | Exploit classes and their status; safety-critical (IEC 62304 / DO-178C class) work. |
+| [security/security-roadmap.md](docs/security/security-roadmap.md), [safety-critical.md](docs/security/safety-critical.md) | Exploit classes and binary hardening; current qualification, information-flow, SBOM and constant-time status. |
 | [proposals/](docs/proposals/) | Active language proposals and the template; implemented decision records are in [archive/proposals/](docs/archive/proposals/). |
 | [reference/ml-determinism.md](docs/reference/ml-determinism.md), [ml-gradient-rules.md](docs/reference/ml-gradient-rules.md) | ML determinism and gradient rules. |
 | [archive/perf/](docs/archive/perf/) | Historical performance evidence; new measurement output goes under `build/`. |
@@ -168,7 +170,7 @@ ships as `fid.exe`. The Nov 9 per-module audits are archived in
 | [mono.fd](compiler/mono.fd) | Turbofish resolution and monomorphization |
 | **Checks** | |
 | [typechecker.fd](compiler/typechecker.fd) | Types, effects, capabilities, safety annotations, generics (bounds, inference), `&str`/`@scoped`, `@linear`, `@send`, sandbox |
-| [escape.fd](compiler/escape.fd) | Second-class references: none stored, returned from a local or sent to a task |
+| [escape.fd](compiler/escape.fd) | Restricted references: lifetime-tied views, no returns of local borrows or references sent to tasks |
 | [secrecy.fd](compiler/secrecy.fd) | `@secret`/`@sensitive` information flow (runs only when a program uses them) |
 | [borrowck.fd](compiler/borrowck.fd) | Borrow checker: NLL, field borrows, `for`-loop invalidation (`--borrowck=warn` prints nothing) |
 | [cowcheck.fd](compiler/cowcheck.fd) | `FIDES_COW_CHECK=1` report; use/change walkers the ownership lowering uses |
@@ -410,7 +412,7 @@ Counts per directory: [counts.md](docs/reference/counts.md). Last results:
 
 ## Scripts (scripts/)
 
-~140 scripts; the ones you reach for first:
+The scripts you reach for first:
 
 | File | Description |
 |------|-------------|
@@ -418,7 +420,8 @@ Counts per directory: [counts.md](docs/reference/counts.md). Last results:
 | [verify-selfhost.sh](verify-selfhost.sh) | *(root)* tests/selfhost/ on 3 backends (interp, in-process C, in-process PE). |
 | [bootstrap.sh](scripts/bootstrap.sh) | Multi-stage bootstrap: builds c1…cN and checks the C fixpoint. `RELEASE=1` builds 3 stages, installs `release/fid.exe` and smoke-tests it from an installed layout. |
 | [build-selfhost.sh](scripts/build-selfhost.sh) | Builds in ignored `build/selfhost/`, publishes only `release/fid-dev(.exe)`. |
-| [tier1.sh](scripts/tier1.sh) / [tier2.sh](scripts/tier2.sh) | The CI lanes run by `.github/workflows/tier1.yml`/`tier2.yml` (what each lane checks: `docs/reference/tier-checks.md`). |
+| [docs-check.py](scripts/docs-check.py) | Checks tracked Markdown for valid UTF-8 and resolving local file/anchor links; runs in the main CI gates. |
+| [tier1.sh](scripts/tier1.sh) / [tier2.sh](scripts/tier2.sh) | Platform suites called by `.github/workflows/main.yml` (what each lane checks: `docs/reference/tier-checks.md`). |
 | [cross-test.sh](scripts/cross-test.sh) | Build + run the suite for a cross target under qemu/Node; `NATIVE=1` uses `fid emit` instead of C. |
 | [leak-check.sh](scripts/leak-check.sh) | tests/leaks: output + "every block was freed" gate. |
 | [wasm-test.sh](scripts/wasm-test.sh) | The suite through `fid wasm` under Node (`ALL=1` for everything). |
@@ -537,7 +540,6 @@ All are gitignored (see `.gitignore`).
 | `tests/bootstrap/golden/*/` | Per-test golden output subdirectories (regenerate manually — `gen_golden.sh` does not exist). |
 | `output.s` | Generated assembly output. |
 | `_ast.txt`, `_ir.txt`, `_ir2.txt` | Dumped AST/IR snapshots (debugging artifacts). |
-| `out.txt` | Empty output capture file. |
 
 ---
 

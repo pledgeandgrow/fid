@@ -12,10 +12,12 @@ each stage's own page is linked from its section.
   [selfhost.md](selfhost.md).
 - The language `fid` accepts: [reference.md](reference.md).
 
-The Rust compiler in `src/*.rs` (`fidesc`) is frozen: it builds stage 1 of
-the bootstrap when no self-hosted stage 0 is given and runs the test
-harness. It checks less than `fid` and has its own, older pipeline (the
-retired PIR path); nothing on this page describes it.
+The Rust compiler in `src/*.rs` (`fidesc`) is frozen and runs the Rust test
+harness. Normal builds require a pinned self-hosted stage 0; `bootstrap.sh`
+does not fall back to `fidesc`. The separate `scripts/cold-bootstrap.sh` is an
+experimental Windows x64 provenance proof, not the normal build path. `fidesc`
+checks less than `fid` and has its own, older pipeline (the retired PIR path);
+nothing on this page describes it.
 
 ## Why its own toolchain
 

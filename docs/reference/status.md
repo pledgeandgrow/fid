@@ -4,7 +4,7 @@ The one page for where the project stands. Counts of files, lines and tests
 are generated in [counts.md](counts.md); benchmark results are in
 [benchmarks.md](../benchmarks.md); history is in [changelog.md](changelog.md);
 open goals are in the [roadmap index](../roadmap/roadmap.md). Other pages link
-here instead of repeating it. Updated Dec 4, 2026.
+here instead of repeating it. Updated Dec 6, 2026.
 
 ## Release
 
@@ -31,7 +31,7 @@ here instead of repeating it. Updated Dec 4, 2026.
   (`scripts/native-fixpoint.sh`). Dec 4: 499 s, peak commit 5.41 GiB.
 - `src/*.rs` (`fidesc`) is frozen as a language implementation: it does not
   receive new language features and checks less than `fid`
-  ([language-guide.md § 10](language-guide.md)). The Dec 5 cold-bootstrap work
+  ([language-guide.md](language-guide.md#where-fid-and-fidesc-differ)). The Dec 5 cold-bootstrap work
   deliberately repaired its generated-C runtime and ownership lowering; those
   are bug fixes needed for provenance, not a resumption of fidesc development.
 
@@ -39,16 +39,18 @@ here instead of repeating it. Updated Dec 4, 2026.
 
 | What | Compiler | Result |
 |---|---|---|
-| Conformance (one program per rule of [reference.md](reference.md)) | v0.8.8, Nov 30 | 1,675 of 1,675 |
-| Leak gate (`scripts/leak-check.sh`) | v0.8.8, Nov 30 | 11 of 11 (the gate has grown since: [counts.md](counts.md)) |
-| `fid check compiler/main.fd` | v0.8.8, Nov 30 | no errors |
+| Conformance (one program per rule of [reference.md](reference.md)) | Dec 6 tree, C-built Windows | 1,890 of 1,891 on each of `run`, `ccompile`, `emit` and `nat`; the one exception is documented FC39 |
+| Leak gate (`scripts/leak-check.sh`) | Dec 6 tree, C-built Windows | 23 of 23 |
+| `fid check compiler/main.fd` | Dec 6 tree, C-built Windows | no errors |
+| FreeBSD 15.1 VM, native and C routes | Dec 6 tree, C-built Linux | 42 of 42 images |
+| ARM64/RISC-V bare metal under QEMU, strict gate | Dec 6 tree, C-built Linux | 11 of 11, 0 skipped |
 | Suite, Windows, through C | v0.8.8, Dec 1 | 1,532 of ~1,560 |
 | Suite, Windows, `emit` (pe_ir) | v0.8.8, Dec 1 | 1,525 of ~1,560 |
 | Suite, Windows, `--nat` | v0.8.8, Dec 1 | 1,536 of ~1,560 |
 | Suite, Linux x86-64 / AArch64, through C under QEMU | Nov 29 tree | 1,467 / 1,466 of ~1,560 |
 | Native fixpoint (`fid emit`, stage 2 == stage 3) | Nov 29 tree, again Dec 4 | holds |
 
-Most of the remaining failures fall into three groups:
+For the Dec 1 Windows suites above, most of the remaining failures fall into three groups:
 - programs that need a system library (SDL2, sqlite3) or sockets and
   signals under QEMU;
 - programs compared against the wrong reference: the suite's reference
@@ -58,9 +60,9 @@ Most of the remaining failures fall into three groups:
 
 RISC-V was not run on v0.8.8.
 
-**CI.** Most workflows fail on the Dec 4 commits: CI, Benchmarks, the suite
-lanes, Bare metal, FreeBSD, Windows ARM64 and Android. The stage-0 seeds and
-runner memory block most jobs. The results above were run by hand on a
+**CI.** Checked Dec 6 on the Dec 5 HEAD (`5fa1581f`): Pages succeeded,
+Android and FreeBSD failed, and the main CI run remained in progress (its
+last update was Dec 5 at 22:26 UTC). The results above were run by hand on a
 Windows machine. Nothing is confirmed on a Mac: the macOS lanes reached the
 suite but have never gone green.
 
@@ -80,15 +82,15 @@ suite but have never gone green.
 
 ## What holds
 
-- Borrow checking without lifetime annotations, on by default. References
-  are second-class: they are not stored, not returned from locals and not
-  sent to tasks.
+- Borrow checking with lifetimes usually inferred, on by default. References
+  are restricted: stored references need lifetime parameters, returned
+  references must be tied to inputs, and references cannot be sent to tasks.
 - Value semantics for `Vec`/`HashMap`/`str`: `var b = a` gives an
   independent value. It is implemented with ownership and counts (proposal
   0004).
 - Capabilities on imports (`use m with { IO, FS }`) and `sandbox { }`,
   checked per call site. The sandbox check is transitive. Grants do not
-  propagate through the call graph (reference § 15).
+  propagate through the call graph (reference § 9.2).
 - Effects (`!IO`, `!Net`, `!{}`, ...) inferred across the call graph, and
   resumable handlers.
 - Bounds, overflow and double-free checks panic in every build on every

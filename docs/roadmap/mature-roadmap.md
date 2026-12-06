@@ -8,9 +8,8 @@
 > and memory-aware parallelization. Generated-code performance remains in
 > optimisation-roadmap.md; backend architecture remains in llvm-roadmap.md.
 >
-> Markers: `[ ]` open, `[~]` partly done, `[x]` done. Sizes: S days, M weeks,
-> L months. Every status change needs dated proof. Memory evidence must distinguish
-> commit/private bytes from working set.
+> Markers: `[ ]` open, `[~]` partly done, `[x]` done. Every status change needs
+> dated proof. Memory evidence must distinguish commit/private bytes from working set.
 
 ## Direction
 
@@ -21,432 +20,338 @@ not a permanent requirement of the language. The target compiler uses compact nu
 representations, explicit temporary lifetimes, reusable validated artifacts and a
 memory-aware parallel build scheduler.
 
+## Shared ten-stage lifecycle
 
-## Track 1: interned strings and symbols (MM1–MM10)
+Each track applies the same ten stages to its scope. The entry's ID encodes its
+position: stage 1 is MM1/MM11/.../MM91, stage 2 is MM2/MM12/.../MM92, and so on.
+The table owns the common deliverable and effort; entries below own status and
+entry-specific acceptance criteria or dated evidence.
 
-- [ ] MM1. For interned strings and symbols, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+| Stage | Deliverable | Size |
+|---:|---|:---:|
+| 1 | Inventory current costs and ownership; record a written measurement baseline | M |
+| 2 | Design a compact canonical representation with explicit ownership and lifetime rules | M |
+| 3 | Prototype the hottest compiler path without changing output | M |
+| 4 | Integrate the mechanism into the main copy/string/scan-heavy path | L |
+| 5 | Enforce correctness invariants with verifier, leak, race and conformance gates | M |
+| 6 | Make serialization or deterministic ordering stable across processes and platforms | M |
+| 7 | Measure memory on hello, 100k-line and compiler-sized inputs | M |
+| 8 | Make incremental caches and dependency keys account for the representation | M |
+| 9 | Add a blocking regression gate that preserves the measured improvement | M |
+| 10 | Prove the mechanism end-to-end in self-hosting with byte-identical output | L |
 
-- [ ] MM2. For interned strings and symbols, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+For stages 2–10, completion requires the deliverable to cover the track's scope,
+measurements on representative compiler-sized input where meaningful, deterministic
+and cache-safe behaviour where relevant, and the applicable conformance, leak, race,
+verifier and self-host gates. Stage 7 must report all three named input scales; stage
+10 requires byte-identical self-hosted output. Stage 1 requires a written inventory
+of current mechanisms, ownership and lifetimes, gaps, and scale-labelled measurements.
+Completed inventory entries retain their more specific acceptance criteria below.
 
-- [ ] MM3. For interned strings and symbols, a prototype covers the hottest compiler path without changing output (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+Without entry-specific dated evidence, a mechanism is absent, partial or not
+continuously proven; compiler-wide evidence alone does not complete an item.
 
-- [ ] MM4. For interned strings and symbols, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track and scope matrix
 
-- [ ] MM5. For interned strings and symbols, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+| Track | Scope | IDs |
+|---:|---|---|
+| 1: interned strings and symbols | Identifier, function-name, method-name and literal storage | MM1–MM10 |
+| 2: interned types | Structural type identity and monomorphized instance keys | MM11–MM20 |
+| 3: arena allocation | Parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes | MM21–MM30 |
+| 4: compact numeric IR IDs | Values, instructions, blocks, functions, types, symbols and sparse metadata | MM31–MM40 |
+| 5: update-in-place passes | Ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites | MM41–MM50 |
+| 6: serialization boundaries | Parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety | MM51–MM60 |
+| 7: incremental function-level compilation | Content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use | MM61–MM70 |
+| 8: duplicate-instance coalescing | Layout compatibility, drops, provenance, cross-module identity and cache invalidation | MM71–MM80 |
+| 9: generated-C reduction | Live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing | MM81–MM90 |
+| 10: precise reachability and ownership-copy reduction | Semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision | MM91–MM100 |
 
-- [ ] MM6. For interned strings and symbols, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 1: interned strings and symbols
 
-- [ ] MM7. For interned strings and symbols, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM1. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
 
-- [ ] MM8. For interned strings and symbols, incremental caches and dependency keys account for the representation correctly (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM2. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM9. For interned strings and symbols, a blocking regression gate preserves the measured improvement (M).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM3. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM10. For interned strings and symbols, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: identifier, function-name, method-name and literal storage are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for identifier, function-name, method-name and literal storage, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM4. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM5. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 2: interned types (MM11–MM20)
+- [ ] MM6. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM11. For interned types, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM7. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM12. For interned types, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM8. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM13. For interned types, a prototype covers the hottest compiler path without changing output (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM9. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM14. For interned types, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM10. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM15. For interned types, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM16. For interned types, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 2: interned types
 
-- [ ] MM17. For interned types, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM11. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
 
-- [ ] MM18. For interned types, incremental caches and dependency keys account for the representation correctly (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM12. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM19. For interned types, a blocking regression gate preserves the measured improvement (M).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM13. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM20. For interned types, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: structural type identity and monomorphized instance keys are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for structural type identity and monomorphized instance keys, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM14. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM15. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 3: arena allocation (MM21–MM30)
+- [ ] MM16. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM21. For arena allocation, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM17. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM22. For arena allocation, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM18. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM23. For arena allocation, a prototype covers the hottest compiler path without changing output (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM19. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM24. For arena allocation, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM20. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM25. For arena allocation, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM26. For arena allocation, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 3: arena allocation
 
-- [ ] MM27. For arena allocation, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM21. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
 
-- [ ] MM28. For arena allocation, incremental caches and dependency keys account for the representation correctly (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM22. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM29. For arena allocation, a blocking regression gate preserves the measured improvement (M).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM23. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM30. For arena allocation, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parser, typechecker, mono, lowering, optimizer and backend temporary lifetimes, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM24. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM25. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 4: compact numeric IR IDs (MM31–MM40)
+- [ ] MM26. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM31. For compact numeric IR IDs, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM27. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM32. For compact numeric IR IDs, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM28. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM33. For compact numeric IR IDs, a prototype covers the hottest compiler path without changing output (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM29. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM34. For compact numeric IR IDs, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM30. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM35. For compact numeric IR IDs, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM36. For compact numeric IR IDs, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 4: compact numeric IR IDs
 
-- [ ] MM37. For compact numeric IR IDs, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [x] MM31. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
+      Today: values, instructions and blocks already used dense numeric ids with indexed lookup (`inst_at`, `fn_index`, `str_index`), but types, symbols and metadata were still stringly typed or dense-by-default, and the remaining sparse-metadata paths had never been enumerated.
+      Done when: a written inventory covers values, instructions, blocks, functions, types, symbols and sparse metadata: what is numeric versus stringly typed today, ownership and lifetime of each index, the memory cost evidence, and the remaining scan/duplication paths, with a consistency check.
+      Dec 5: done as an inventory. `docs/reference/memory-maturity-inventory.md`
+      covers all seven aspects; `python3 tests/tooling/mm-inventory-check.py` passes.
+      Central finding: numeric ids exist where they help lookup speed but not where
+      they help memory — type trees are copied into every value meta, function
+      identity is a string at every call site (13 of 43 Inst variants carry string
+      payloads), and `ValueMeta` is dense-by-default although most values need only
+      a type. Serialized lowered IR averages about 8.1 KB per function on hello
+      and about 32.8 KB per function at compiler scale (348.5 MB / 10,640
+      entries, `scripts/mm-baseline.py` Dec 5).
+      CN39 supplies the compiler-sized evidence: `emit` peak 4,190 MB on
+      `compiler/main.fd`, held by the whole-program lowered IR and checked AST.
 
-- [ ] MM38. For compact numeric IR IDs, incremental caches and dependency keys account for the representation correctly (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM32. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM39. For compact numeric IR IDs, a blocking regression gate preserves the measured improvement (M).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM33. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM40. For compact numeric IR IDs, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: values, instructions, blocks, functions, types, symbols and sparse metadata are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for values, instructions, blocks, functions, types, symbols and sparse metadata, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM34. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM35. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 5: update-in-place passes (MM41–MM50)
+- [ ] MM36. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM41. For update-in-place passes, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM37. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM42. For update-in-place passes, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM38. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM43. For update-in-place passes, a prototype covers the hottest compiler path without changing output (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM39. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM44. For update-in-place passes, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM40. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM45. For update-in-place passes, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM46. For update-in-place passes, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 5: update-in-place passes
 
-- [ ] MM47. For update-in-place passes, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM41. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
 
-- [ ] MM48. For update-in-place passes, incremental caches and dependency keys account for the representation correctly (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM42. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM49. For update-in-place passes, a blocking regression gate preserves the measured improvement (M).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM43. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM50. For update-in-place passes, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for ownership contracts, verifier-checked editing, metadata transfer and speculative rewrites, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM44. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM45. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 6: serialization boundaries (MM51–MM60)
+- [ ] MM46. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM51. For serialization boundaries, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM47. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM52. For serialization boundaries, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM48. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM53. For serialization boundaries, a prototype covers the hottest compiler path without changing output (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM49. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM54. For serialization boundaries, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM50. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM55. For serialization boundaries, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM56. For serialization boundaries, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 6: serialization boundaries
 
-- [ ] MM57. For serialization boundaries, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [x] MM51. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
+      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety existed in partial form (stdlib AST artifact, import cache, lowered-IR cache, mid-end/iropt memos, build stamps) but were not mapped as one boundary.
+      Done when: a written inventory covers every artifact boundary's format and version, key and provenance, ownership and lifetime, lazy-versus-eager loading and schema safety, with measurements labeled by input scale and a consistency check keeping the inventory anchored to the source.
+      Dec 5: done as an inventory. `docs/reference/memory-maturity-inventory.md`
+      maps all six boundaries; `python3 tests/tooling/mm-inventory-check.py` passes.
+      Measured on hello: `FID_IRCACHE` payload 3,891,648 bytes / 478 entries (478
+      hits on the identical rerun), iropt memo 3,154,191 bytes. At compiler
+      scale, writing the opt-in lowered-IR artifact during `dump-c` cost
+      348.5 MB on disk and raised peak commit to about 13.25 GB against the
+      3.2 GB plain baseline (`scripts/mm-baseline.py`, Dec 5). Gaps handed to
+      MM52: no schema/version registry, no lazy decode, cache payloads are whole
+      vectors in memory, and the stdlib AST artifact save is not rename-atomic.
 
-- [ ] MM58. For serialization boundaries, incremental caches and dependency keys account for the representation correctly (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM52. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM59. For serialization boundaries, a blocking regression gate preserves the measured improvement (M).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM53. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM60. For serialization boundaries, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for parse artifacts, typed interfaces, IR, dependency provenance, lazy loading and schema safety, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM54. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM55. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 7: incremental function-level compilation (MM61–MM70)
+- [ ] MM56. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM61. For incremental function-level compilation, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM57. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM62. For incremental function-level compilation, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM58. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM63. For incremental function-level compilation, a prototype covers the hottest compiler path without changing output (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM59. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM64. For incremental function-level compilation, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM60. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM65. For incremental function-level compilation, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM66. For incremental function-level compilation, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 7: incremental function-level compilation
 
-- [ ] MM67. For incremental function-level compilation, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [x] MM61. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
+      Today: function caches, relinking, `fid serve`, content hashes and dependency stamps already existed, but which parts are genuinely function-level versus whole-program had not been separated.
+      Done when: a written inventory classifies every incremental layer (parse, checking, lowering, optimization, backend artifacts, relinking, C units, stamps) by what is reused, key/dependency precision, ownership and parallelism, states what remains whole-program, and carries a measurement baseline with a consistency check.
+      Dec 5: done as an inventory. `docs/reference/memory-maturity-inventory.md`
+      separates function-level reuse (checking in serve, `FID_IRCACHE` lowering,
+      iropt memos, `FID_FNCACHE` machine bytes) from whole-program remnants
+      (salts, semantic summaries, IR ownership, image layout, cache generations);
+      `python3 tests/tooling/mm-inventory-check.py` passes. Measured on hello:
+      machine function cache 925,467 bytes beside a 418,368-byte executable.
+      `scripts/mm-baseline.py` (Dec 5) measured a warm generated-100k rebuild
+      at 0.75x cold wall time with the machine cache absorbing native codegen,
+      but the iropt memo re-running a fixed unstable-key set of about 137
+      functions on every build, and hello's warm emit slower than cold.
+      Parallel cache use is partial and conservative, not a designed invariant.
 
-- [ ] MM68. For incremental function-level compilation, incremental caches and dependency keys account for the representation correctly (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM62. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM69. For incremental function-level compilation, a blocking regression gate preserves the measured improvement (M).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM63. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM70. For incremental function-level compilation, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for content hashes, precise dependencies, lowering, optimization, backend artifacts and parallel cache use, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM64. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM65. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 8: duplicate-instance coalescing (MM71–MM80)
+- [ ] MM66. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM71. For duplicate-instance coalescing, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM67. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM72. For duplicate-instance coalescing, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM68. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM73. For duplicate-instance coalescing, a prototype covers the hottest compiler path without changing output (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM69. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM74. For duplicate-instance coalescing, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM70. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM75. For duplicate-instance coalescing, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM76. For duplicate-instance coalescing, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 8: duplicate-instance coalescing
 
-- [ ] MM77. For duplicate-instance coalescing, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [x] MM71. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
+      Today: WP19 already shares instances whose type arguments lower alike, and icf already folds byte-identical IR, but layout compatibility, drops, provenance, cross-module identity and cache invalidation had never been inventoried as one mechanism, and the OM200 audit had only a December 4 smoke run.
+      Done when: a written inventory covers layout compatibility, drops, provenance, cross-module identity and cache invalidation: what is coalesced at each layer today, what is deliberately not shared and why, ownership of the sharing state, measured duplicate rates on representative small inputs, and what the audit can and cannot see.
+      Dec 5: done as an inventory. `docs/reference/memory-maturity-inventory.md`
+      covers all five aspects; `python3 tests/tooling/mm-inventory-check.py` passes.
+      Measured with fresh stage0 output: hello 772 C functions with 5 duplicate
+      groups / 10 instances, om2_medium 800 functions with the same 5 / 10 — every
+      one a 1-line handwritten runtime wrapper, zero monomorphized instances on any
+      probe. Key finding: exact-shape duplication barely exists; the target problem
+      is near-duplicates (same shape modulo callee names/type constants) and
+      cross-unit copies under `--inc`, which the current audit cannot measure.
+      Also found: the highest-volume generic class (`Vec_`/`HashMap_` instances) is
+      excluded from icf candidacy, unexamined since WP19.
 
-- [ ] MM78. For duplicate-instance coalescing, incremental caches and dependency keys account for the representation correctly (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM72. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM79. For duplicate-instance coalescing, a blocking regression gate preserves the measured improvement (M).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM73. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM80. For duplicate-instance coalescing, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: layout compatibility, drops, provenance, cross-module identity and cache invalidation are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for layout compatibility, drops, provenance, cross-module identity and cache invalidation, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM74. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM75. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 9: generated-C reduction (MM81–MM90)
+- [ ] MM76. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM81. For generated-C reduction, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM77. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM82. For generated-C reduction, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM78. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM83. For generated-C reduction, a prototype covers the hottest compiler path without changing output (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM79. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM84. For generated-C reduction, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM80. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM85. For generated-C reduction, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM86. For generated-C reduction, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 9: generated-C reduction
 
-- [ ] MM87. For generated-C reduction, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [x] MM81. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
+      Today: live-only emission, runtime-fragment gates, pooled literals, dead-global pruning, metadata gates and unit packing all existed in some form, with CN39 compile-memory measurements, but there was no single map of what is live-only, gated, pooled, pruned or unit-packed.
+      Done when: a written inventory classifies generated-C composition across live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, with ownership/lifetime, measured size evidence, the compile-memory baseline, and a consistency check.
+      Dec 5: done as an inventory. `docs/reference/memory-maturity-inventory.md`
+      covers all six aspects; `python3 tests/tooling/mm-inventory-check.py` passes.
+      Measured on hello with `release/stage0/fid.exe`: pruning cuts generated C
+      from 1,594,452 to 680,297 bytes (57.3%, 309 dropped functions). Runtime
+      static inventory: 575 functions / ~292,871 bytes of C text, 173,206 always
+      written, of which 105,694 outside the minimal core closure. Compile-memory
+      baseline cited from bench/compile-mem-baseline.txt (peak commit: check
+      compiler/main.fd 1,150 MB, dump-c 3,220 MB, emit 4,190 MB). Key finding:
+      smaller emitted C is not lower compile memory; the whole IR and output
+      text still exist before pruning.
 
-- [ ] MM88. For generated-C reduction, incremental caches and dependency keys account for the representation correctly (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM82. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM89. For generated-C reduction, a blocking regression gate preserves the measured improvement (M).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM83. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM90. For generated-C reduction, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for live-only emission, runtime fragments, pooled literals, dead globals, metadata gates and unit packing, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM84. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
 
+- [ ] MM85. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
 
-## Track 10: precise reachability and ownership-copy reduction (MM91–MM100)
+- [ ] MM86. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
 
-- [ ] MM91. For precise reachability and ownership-copy reduction, current costs and ownership are inventoried with a written measurement baseline (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM87. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
 
-- [ ] MM92. For precise reachability and ownership-copy reduction, a compact canonical representation is designed with explicit ownership and lifetime rules (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM88. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
 
-- [ ] MM93. For precise reachability and ownership-copy reduction, a prototype covers the hottest compiler path without changing output (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM89. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
 
-- [ ] MM94. For precise reachability and ownership-copy reduction, integration replaces the main copy/string/scan-heavy implementation path (L).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM90. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).
 
-- [ ] MM95. For precise reachability and ownership-copy reduction, correctness invariants are enforced by verifier, leak, race and conformance gates (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
 
-- [ ] MM96. For precise reachability and ownership-copy reduction, serialization or deterministic ordering is stable across processes and platforms (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+## Track 10: precise reachability and ownership-copy reduction
 
-- [ ] MM97. For precise reachability and ownership-copy reduction, memory savings are measured on hello, 100k lines and compiler-sized inputs (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM91. Lifecycle stage 1: inventory current costs and ownership; record a written measurement baseline (M).
 
-- [ ] MM98. For precise reachability and ownership-copy reduction, incremental caches and dependency keys account for the representation correctly (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM92. Lifecycle stage 2: design a compact canonical representation with explicit ownership and lifetime rules (M).
 
-- [ ] MM99. For precise reachability and ownership-copy reduction, a blocking regression gate preserves the measured improvement (M).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM93. Lifecycle stage 3: prototype the hottest compiler path without changing output (M).
 
-- [ ] MM100. For precise reachability and ownership-copy reduction, the mechanism is proven end-to-end in self-hosting with byte-identical output (L).
-      Today: semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision are absent, partial, or not continuously proven; current evidence is mostly compiler-wide rather than attributed to this mechanism.
-      Done when: this aspect is implemented for semantic roots, indirect edges, trait retention, memory-frugal graphs, copy attribution and last-use precision, measured on representative compiler-sized input, deterministic, cache-safe where relevant, and clean under the relevant conformance, leak, race, verifier and self-host gates.
+- [ ] MM94. Lifecycle stage 4: integrate the mechanism into the main copy/string/scan-heavy path (L).
+
+- [ ] MM95. Lifecycle stage 5: enforce correctness invariants with verifier, leak, race and conformance gates (M).
+
+- [ ] MM96. Lifecycle stage 6: make serialization or deterministic ordering stable across processes and platforms (M).
+
+- [ ] MM97. Lifecycle stage 7: measure memory on hello, 100k-line and compiler-sized inputs (M).
+
+- [ ] MM98. Lifecycle stage 8: make incremental caches and dependency keys account for the representation (M).
+
+- [ ] MM99. Lifecycle stage 9: add a blocking regression gate that preserves the measured improvement (M).
+
+- [ ] MM100. Lifecycle stage 10: prove the mechanism end-to-end in self-hosting with byte-identical output (L).

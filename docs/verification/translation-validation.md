@@ -1,16 +1,16 @@
 # Translation validation (VF6)
 
-Status: a first validator is written (`compiler/tv.fd`, "What is built"
-below) and has not been run on the whole suite (`SUITE=1`). This page
-records what is checked besides it, the design chosen, and what is left.
+Status (Dec 6): the validator covers integer and floating-point code,
+module passes and a pointer/Vec/dynamic-dispatch memory model. With
+build/batch50/fid-tvstore.exe, the complete directed `tv-check.sh` gate
+passes with zero failures: 26/26 self-tests, 78/78 pairs, all ten FC121
+fault injections and all nine FC122 float faults are as expected. Dynspec
+and fielddevirt accept their dynamic-dispatch cases; struct-typed Store
+and StructCopy now follow the backends' full-object copy rule. FC121 and
+FC122 remain partial until the `SUITE=1` false-rejection lane passes.
 
-Last check (Nov 21, roadmap VF6/RL5): `tests/tooling/tv-check.sh` ends 3
-failed. The self-test (24 cases), the nine SMT examples and the 56 pairs of
-`tests/verify/tv` are as expected, but 6 of 12 faults injected after
-inline, gconst, fold, forward, sccp and dse are not caught (one reached the
-executable: 43 printed instead of 42), `FID_VALIDATE=1` rejects inline2 on
-`Str_drop` in test_ssa_validate and test_tv_inject (not triaged), and the
-tests produce no SMT obligation. So the passes below are not validated yet.
+The dated sections below are historical evidence, not the current test
+status. In particular, the Nov 21 failures describe that older build.
 
 ## What is checked today (testing, not validation)
 
@@ -160,10 +160,10 @@ Written Nov 17 (VF6), checked with a compiler of the day before only
   first in the value the function returns), only into functions whose
   name starts with `FID_TV_INJECT_IN` when that is set; the compiler
   reports each as caught or NOT caught. `FID_TV_SELFTEST=1` (with
-  validation on) runs `tv_selftest`: 24 pairs built by hand, one per rule
-  a check must accept and one per mistake it must reject (fold, dce, gvn,
-  licm, inline, gconst, icf, ipcp, spec, devirt, an injected fault, the
-  SMT writer).
+  validation on) runs `tv_selftest`: 26 cases built by hand, one per rule
+  a check must accept and one per mistake it must reject (fold, including
+  float remainder, dce, gvn, licm, inline, gconst, icf, ipcp, spec, devirt,
+  an injected fault, the SMT writer).
 
 Tests:
 
@@ -181,7 +181,9 @@ Tests:
   and on the obligations the compiler writes for the tests (each pair the
   validator accepted must be `unsat`), the two tests above, and with
   `SUITE=1` the whole suite with validation on (lines SAME / REJECT /
-  DIFF / BUILD, and the totals checked, rejected and not checkable).
+  DIFF / BUILD, and the totals checked, rejected and not checkable). Duration
+  values in benchmark output are normalized; all other output bytes and the
+  exit status must match exactly.
 
 How it was checked (Nov 17): `tv_selftest_main.fd`, built through C by
 the compiler of Nov 16 against the tree of Nov 17, prints "24 cases, 24 as

@@ -33,20 +33,14 @@ such an install first.
 ```bash
 git clone https://github.com/pledgeandgrow/fid.git
 cd fid
-cargo build --release
-```
-
-This produces `target/release/fidesc`, the frozen Rust compiler that builds
-stage 1 of the self-hosted compiler. Then build `fid`, the release compiler:
-
-```bash
 RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh    # 3 stages, fixpoint checked
-./release/fid ccompile hello.fd -o hello
-./hello
+./release/fid run tests/bootstrap/hello.fd
 ```
 
-See [selfhost.md](selfhost.md) § Build Pipeline. `fid` defines the language
-([reference.md](reference.md)); `fidesc` checks less.
+The normal build fetches a pinned self-hosted stage 0; it does not require
+Rust. Rust is needed only for the Rust test harness or the experimental cold
+bootstrap. Build details: [selfhost.md](selfhost.md). `fid` defines the
+language ([reference.md](reference.md)); the frozen `fidesc` checks less.
 
 ## Your First Program
 

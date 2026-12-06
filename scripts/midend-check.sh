@@ -4,6 +4,9 @@
 # stdout must be its `// Expected output:` block, its exit status 0. For
 # every `//@ pass: <names>` line the native builds are made again with
 # FID_IROPT_OFF=<names> and must print the same (the pass on and off agree).
+# Each `//@ ir: <fn>|<exact trimmed line>` also runs `fid opt --fn <fn>` and
+# requires that exact normalized IR line, catching optimizer drift that happens
+# not to change this program's stdout.
 #   FID=build/x/fid.exe bash scripts/midend-check.sh [tests/midend/<name>.fd ...]
 # MIDEND_MODES="run emit nat" picks the lanes; MIDEND_OFF=0 skips the
 # pass-off reruns. Prints ok/FAIL per program and lane; exit 1 on a failure.
@@ -47,6 +50,37 @@ expected() {
 # The FID_IROPT_OFF values of the file's `//@ pass:` lines.
 passes() {
     sed -n 's|^//@ pass: *\([^ ]*\).*$|\1|p' "$1"
+}
+
+# check_ir <file> <name>: exact normalized lines of the optimized IR.
+check_ir() {
+    local f=$1 name=$2 spec fn want got safe ir_off
+    ir_off=$(sed -n 's|^//@ ir-off: *\([^ ]*\).*$|\1|p' "$f")
+    while IFS= read -r spec; do
+        [ -n "$spec" ] || continue
+        case "$spec" in
+            *\|*) ;;
+            *) echo "FAIL $name IR: malformed //@ ir (want fn|line)"; fails=$((fails + 1)); continue ;;
+        esac
+        fn=${spec%%|*}
+        want=${spec#*|}
+        safe=$(printf '%s' "$fn" | tr -c 'A-Za-z0-9_.-' '_')
+        got="$TMP/$name-ir-$safe.out"
+        if ! FID_IROPT_OFF=$ir_off "$FID" opt "$f" --fn "$fn" > "$got" 2> "$got.err"; then
+            echo "FAIL $name IR $fn: fid opt failed"
+            head -5 "$got.err" | sed 's/^/     /'
+            fails=$((fails + 1))
+            continue
+        fi
+        if sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "$got" | grep -Fx -- "$want" > /dev/null; then
+            echo "ok   $name IR $fn: $want"
+            oks=$((oks + 1))
+        else
+            echo "FAIL $name IR $fn: missing exact line: $want"
+            tail -5 "$got" | sed 's/^/     /'
+            fails=$((fails + 1))
+        fi
+    done < <(sed -n 's|^//@ ir: *||p' "$f")
 }
 
 # run_lane <file> <lane> <off> <out>: the program's stdout in <out>,
@@ -105,7 +139,12 @@ for f in "${FILES[@]}"; do
         fails=$((fails + 1))
         continue
     fi
+    check_ir "$f" "$name"
     for lane in $MODES; do
+        # MIDEND_MODES=ir runs only the structural checks above.
+        if [ "$lane" = ir ]; then
+            continue
+        fi
         if [ "$lane" = nat ] && [ "$WIN" = 0 ]; then
             continue
         fi

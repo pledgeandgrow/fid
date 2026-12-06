@@ -1,0 +1,91 @@
+// Global value numbering (iro_gvn, pass `gvn`) across every keyed operation
+// class. Each function performs the same pure operation twice. Exact optimized
+// IR assertions prove the duplicate disappears. Checked division is reused
+// only after its first dominating evaluation, and both array bounds checks
+// remain even though the second element address is commoned.
+//
+//@ pass: gvn
+//@ pass: gvn,forward
+//@ ir-off: inline,inline2,inlineclo
+//@ ir: arithmetic|%17 = add %3, %3: i64    ; line 40
+//@ ir: arithmetic|%19 = add %17, %9: i64    ; line 40
+//@ ir: arithmetic|%21 = add %19, %9: i64    ; line 40
+//@ ir: arithmetic|; 1 block(s), 6 instruction(s)
+//@ ir: comparisons|%11 = eq %3, %3: bool    ; line 46
+//@ ir: comparisons|; 4 block(s), 8 instruction(s)
+//@ ir: conversions|%10 = add %2, %2: i64    ; line 55
+//@ ir: conversions|; 1 block(s), 3 instruction(s)
+//@ ir: address_field|%12 = add %3, %3: i64    ; line 66
+//@ ir: address_field|; 1 block(s), 4 instruction(s)
+//@ ir: address_element|%32 = load %18: i64    ; line 71
+//@ ir: address_element|; 7 block(s), 29 instruction(s)
+//
+// Expected output:
+// 104
+// 100
+// 1
+// 1
+// 42
+// -14
+// 40
+// 6
+// 42
+// 10
+
+fn arithmetic(a: i64, b: i64) -> i64 {
+    val x: i64 = a * b;
+    val y: i64 = a * b;
+    val d1: i64 = a / b;
+    val d2: i64 = a / b;
+    return x + y + d1 + d2;
+}
+
+fn comparisons(a: i64, b: i64) -> i64 {
+    val x: bool = a < b;
+    val y: bool = a < b;
+    if x == y {
+        return 1;
+    }
+    return 0;
+}
+
+fn conversions(a: i32) -> i64 {
+    val x: i64 = a as i64;
+    val y: i64 = a as i64;
+    return x + y;
+}
+
+struct Pair {
+    x: i64,
+    y: i64,
+}
+
+fn address_field(p: &Pair) -> i64 {
+    val a: i64 = p.x;
+    val b: i64 = p.x;
+    return a + b;
+}
+
+fn address_element(a: [i64; 4], i: i64) -> i64 {
+    val x: i64 = a[i];
+    val y: i64 = a[i];
+    return x + y;
+}
+
+fn main() -> i64 {
+    println(arithmetic(21, 2));
+    println(arithmetic(20, 2));
+    println(comparisons(1, 2));
+    println(comparisons(3, 2));
+    println(conversions(21));
+    println(conversions(0 - 7));
+    val p: Pair = Pair { x: 20, y: 1 };
+    println(address_field(&p));
+    val q: Pair = Pair { x: 3, y: 1 };
+    println(address_field(&q));
+    val a: [i64; 4] = [21, 0, 0, 0];
+    println(address_element(a, 0));
+    val b: [i64; 4] = [5, 0, 0, 0];
+    println(address_element(b, 0));
+    return 0;
+}

@@ -637,7 +637,11 @@ const EFF_DQ: i64 = 110;
 const EFF_XV: i64 = 111;
 
 /// A template field's code, 0 when `name` is not a field.
-fn ef_field_code(name: str) -> i64 {
+fn ef_field_code(name: str, arch: i64) -> i64 {
+    // RISC-V rounding modes and x86-64 ModRM operands both use {rm}.
+    if arch == DSM_X64 && name == "rm" {
+        return EFF_X64RM;
+    }
     var names: Vec<str> = str_split("xd,xds,wd,xn,xns,wn,xm,wm,xa,dd,dn,dm,da,sd,sn,imm12,sh12,shift,cond,ncond,immr,imms,lsl6,imm16,hw,b26,b19,b14,tbit,adrp,adr,uoff,simm7,xt2,qd,vd,vn,vm,idx1,cond0,tbr,imm16d,rsc,simm9", ",");
     var i: i64 = 0;
     while i < names.len() {
@@ -705,7 +709,7 @@ fn ef_add(arch: i64, base: i64, mask: i64, prio: i64, tmpl: str, pre: i64, map: 
             while j < n && str_byte_at(tmpl, j) != 125 {
                 j = j + 1;
             }
-            var code: i64 = ef_field_code(str_slice(tmpl, i + 1, j));
+            var code: i64 = ef_field_code(str_slice(tmpl, i + 1, j), arch);
             if code == 0 {
                 g_ef_errors.push("row " + int_to_str(id) + " `" + tmpl + "`: no field {" + str_slice(tmpl, i + 1, j) + "}");
             }
@@ -1172,6 +1176,8 @@ fn ef_init_x64() {
     ef_x(-1, 0, 0x8D, -1, -1, "lea {r}, {rm}");
     ef_x(-1, 0, 0xA8, -2, -1, "test al, {ibx}");
     ef_x(-1, 0, 0xA9, -2, -1, "test {acc}, {sz}");
+    ef_x(-1, 0, 0xB0, -3, 0, "mov {oreg}, {ibx}");
+    ef_x(0xF3, 0, 0xAA, -2, -1, "rep stosb");
     ef_x(-1, 0, 0xB8, -3, 1, "mov {oreg}, {iq}");
     ef_x(-1, 0, 0xB8, -3, 0, "mov {oreg}, {uz}");
     // shifts: C0/C1 /n ib, D0/D1 /n by 1, D2/D3 /n by cl
@@ -1222,6 +1228,9 @@ fn ef_init_x64() {
     ef_x(-1, 1, 0xBE, -1, -1, "movsx {r}, {rm8s}");
     ef_x(-1, 1, 0xBF, -1, -1, "movsx {r}, {rm16s}");
     ef_x(-1, 1, 0xBA, 4, -1, "bt {rm}, {ib}");
+    ef_x(-1, 1, 0xBA, 5, -1, "bts {rm}, {ib}");
+    ef_x(-1, 1, 0xBA, 6, -1, "btr {rm}, {ib}");
+    ef_x(-1, 1, 0xBA, 7, -1, "btc {rm}, {ib}");
     ef_x(-1, 1, 0xC1, -1, -1, "xadd {rm}, {r}");
     ef_x(-1, 1, 0xB1, -1, -1, "cmpxchg {rm}, {r}");
     // SSE2 / SSE4.1 scalar and packed forms
@@ -1266,6 +1275,12 @@ fn ef_init_x64() {
     ef_x(0x66, 1, 0xC2, -1, -1, "cmppd {x}, {xrm}, {ib}");
     ef_x(0, 1, 0x28, -1, -1, "movaps {x}, {xrm}");
     ef_x(0, 1, 0x29, -1, -1, "movaps {xrm}, {x}");
+    ef_x(0x66, 1, 0x28, -1, -1, "movapd {x}, {xrm}");
+    ef_x(0x66, 1, 0x29, -1, -1, "movapd {xrm}, {x}");
+    ef_x(0xF2, 1, 0x28, -1, -1, "movsd {x}, {xrm}");
+    ef_x(0xF2, 1, 0x29, -1, -1, "movsd {xrm}, {x}");
+    ef_x(0xF3, 1, 0x28, -1, -1, "movss {x}, {xrm}");
+    ef_x(0xF3, 1, 0x29, -1, -1, "movss {xrm}, {x}");
     ef_x(0, 1, 0x57, -1, -1, "xorps {x}, {xrm}");
     // VEX: BMI1/BMI2, FMA, AVX/AVX2 (the vector forms of x64_vvec)
     ef_vx(0x66, 2, 0xF7, -1, -1, "shlx {r64}, {rm64}, {gv}");
@@ -2198,6 +2213,9 @@ fn x64_field_text(code: i64, b: &Vec<i64>, imm: i64, m: DsmModrm, size: i64, rex
     }
     if code == EFF_OREG {
         var r: i64 = (op & 7) | ((rex & 1) << 3);
+        if (op & 0xF8) == 0xB0 {
+            return dsm_insn(0, x64r(r, 1, has_rex));
+        }
         if wide {
             return dsm_insn(0, x64r(r, 8, true));
         }
@@ -2684,6 +2702,13 @@ fn disasm_pe(b: &Vec<i64>, name: str) -> str {
     }
     var text_rva: i64 = dsm_u(b, sec + 12, 4);
     var text_size: i64 = dsm_u(b, sec + 8, 4);
+    var text_file_size: i64 = dsm_u(b, sec + 16, 4);
+    // Only SizeOfRawData bytes are backed by the file. VirtualSize can also
+    // include zero-filled memory; neither bytes from the next section nor
+    // data symbols beyond the file-backed extent are instructions.
+    if text_file_size < text_size {
+        text_size = text_file_size;
+    }
     var text_raw: i64 = dsm_u(b, sec + 20, 4);
     if symtab == 0 || nsym == 0 {
         return "(no symbol table: the first 256 bytes of the code)\n" + disasm_bytes(b, text_raw, text_raw + 256, DSM_X64, image_base + text_rva);
@@ -2712,7 +2737,7 @@ fn disasm_pe(b: &Vec<i64>, name: str) -> str {
     var found: i64 = 0;
     i = 0;
     while i < names.len() {
-        if str_len(name) == 0 || names.get(i) == name {
+        if (str_len(name) == 0 || names.get(i) == name) && starts.get(i) < text_size {
             // a function ends where the next one (by address) starts
             var fend: i64 = text_size;
             var j: i64 = 0;
@@ -2723,7 +2748,35 @@ fn disasm_pe(b: &Vec<i64>, name: str) -> str {
                 j = j + 1;
             }
             var va: i64 = image_base + text_rva + starts.get(i);
-            out = out + "\n" + dsm_hex(va, 8) + " <" + names.get(i) + ">:\n" + disasm_bytes(b, text_raw + starts.get(i), text_raw + fend, DSM_X64, va);
+            // pe_ir puts a function's panic-line table between its code and
+            // the next symbol (PeirGen_emit_line_trailer). Its last 16 bytes
+            // are [row offset, row count, file offset, 'FLN1'], all relative
+            // to the function except the magic. Other generated data can
+            // follow the footer, so find its validated, 16-byte-aligned form
+            // anywhere in the symbol extent instead of assuming it is last.
+            var code_end: i64 = fend;
+            var line_end: i64 = fend;
+            var has_lines: bool = false;
+            var footer_rel: i64 = fend - starts.get(i) - 16;
+            if footer_rel > 0 {
+                footer_rel = footer_rel - footer_rel % 16;
+            }
+            while footer_rel >= 0 && !has_lines {
+                var footer: i64 = text_raw + starts.get(i) + footer_rel;
+                var rows_off: i64 = dsm_u(b, footer, 4);
+                var row_count: i64 = dsm_u(b, footer + 4, 4);
+                var files_off: i64 = dsm_u(b, footer + 8, 4);
+                if dsm_u(b, footer + 12, 4) == 0x314E4C46 && rows_off + row_count * 8 == files_off && files_off <= footer_rel {
+                    code_end = starts.get(i) + rows_off;
+                    line_end = starts.get(i) + footer_rel + 16;
+                    has_lines = true;
+                }
+                footer_rel = footer_rel - 16;
+            }
+            out = out + "\n" + dsm_hex(va, 8) + " <" + names.get(i) + ">:\n" + disasm_bytes(b, text_raw + starts.get(i), text_raw + code_end, DSM_X64, va);
+            if has_lines {
+                out = out + "  (" + int_to_str(line_end - code_end) + " bytes of FLN1 panic-line metadata and padding)\n";
+            }
             found = found + 1;
         }
         i = i + 1;

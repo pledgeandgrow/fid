@@ -6821,7 +6821,7 @@
 - [x] BG399. **Markdown XSS: `md_safe_url` lets `java<TAB>script:` and a
       leading control character through, which browsers run as javascript:
       links.** stdlib/markdown.fd md_safe_url (used by md_inline for
-      [text](url), ![alt](src) and autolinks): md_safe_url lower-cases and
+      `[text](url)`, `![alt](src)` and autolinks): md_safe_url lower-cases and
       str_trim's the URL, then tests `str_starts_with(t, "javascript:")` (also
       vbscript:, data:). The WHATWG URL parser a browser applies to href/src
       first removes every ASCII tab and newline anywhere in the URL and strips

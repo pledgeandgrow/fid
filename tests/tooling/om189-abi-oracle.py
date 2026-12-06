@@ -47,10 +47,13 @@ def compile_and_run(fid, backend, src, work, target=None):
 
 
 def oracle_for(fid, src):
-    rc, out, err, _ = run([fid, 'run', str(src)])
     explicit = expected_output(src)
-    if explicit is not None and rc == 0 and clean_text(out) == clean_text(explicit):
+    # An explicit block is the specified result even when the interpreter
+    # cannot execute an FFI test; do not turn that supported native/C case
+    # into a panic oracle merely because `fid run` lacks the C function.
+    if explicit is not None:
         return outcome(0, explicit, '')
+    rc, out, err, _ = run([fid, 'run', str(src)])
     return outcome(rc, out, err)
 
 

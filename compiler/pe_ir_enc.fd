@@ -756,6 +756,10 @@ pub fn PeirEnc_cmp_r_imm(self: &mut PeirEnc, r: i64, imm: i64) -> void {
         self.code.push(0x83);
         PeirEnc_modrm(self, 3, 7, peir_reg_code(r));
         self.code.push(imm & 0xFF);
+    } else if peir_reg_code(r) == 0 && !reg_ext(r) {
+        // 3D id: the accumulator form saves the ModR/M byte.
+        self.code.push(0x3D);
+        PeirEnc_emit_i32(self, imm);
     } else {
         self.code.push(0x81);
         PeirEnc_modrm(self, 3, 7, peir_reg_code(r));
@@ -1191,13 +1195,21 @@ pub fn PeirEnc_neg_r(self: &mut PeirEnc, r: i64) -> void {
 
 /// cmp r64, r64
 pub fn PeirEnc_cmp_rr(self: &mut PeirEnc, left: i64, right: i64) -> void {
-    PeirEnc_rex(self, true, reg_ext(left), false, reg_ext(right));
-    self.code.push(0x3B);
-    PeirEnc_modrm_rr(self, left, right);
+    // 39 /r stores the right operand in ModRM.reg and the left in r/m;
+    // this is the same comparison as 3B with the two fields exchanged.
+    PeirEnc_rex(self, true, reg_ext(right), false, reg_ext(left));
+    self.code.push(0x39);
+    PeirEnc_modrm_rr(self, right, left);
 }
 
 /// cmp r8, imm8 (compare low byte of reg with immediate)
 pub fn PeirEnc_cmp_r8_i8(self: &mut PeirEnc, r: i64, val: i64) -> void {
+    if peir_reg_code(r) == 0 && !reg_ext(r) {
+        // 3C ib: the AL accumulator form has no ModR/M byte.
+        self.code.push(0x3C);
+        self.code.push(val & 0xFF);
+        return;
+    }
     var need_rex: bool = reg_ext(r) || peir_reg_code(r) >= 4;
     if need_rex {
         PeirEnc_rex(self, false, false, false, reg_ext(r));
@@ -1416,8 +1428,13 @@ pub fn PeirEnc_add_rsp_i32(self: &mut PeirEnc, val: i64) -> void {
 /// add r64, imm32
 pub fn PeirEnc_add_r_i32(self: &mut PeirEnc, r: i64, val: i64) -> void {
     PeirEnc_rex(self, true, false, false, reg_ext(r));
-    self.code.push(0x81);
-    PeirEnc_modrm(self, 3, 0, peir_reg_code(r));
+    if peir_reg_code(r) == 0 && !reg_ext(r) {
+        // 05 id: the accumulator form saves the ModR/M byte.
+        self.code.push(0x05);
+    } else {
+        self.code.push(0x81);
+        PeirEnc_modrm(self, 3, 0, peir_reg_code(r));
+    }
     PeirEnc_emit_i32(self, val);
 }
 
@@ -1863,9 +1880,9 @@ pub fn PeirEnc_movsd_xmm_mem_rbp(self: &mut PeirEnc, xmm: i64, disp: i64) -> voi
         PeirEnc_movq_xmm_r64(self, xmm, peir_value_reg(disp - PEIR_REG_SLOT));
         return;
     }
-    // F2 REX.W 0F 10 /r (W is ignored; REX.R for xmm8-15, BG89)
+    // F2 [REX.R for xmm8-15] 0F 10 /r; REX.W is ignored, so omit it.
     self.code.push(0xF2);
-    PeirEnc_rex(self, true, xmm_high(xmm), false, false);
+    PeirEnc_rex_sse_rm(self, false, xmm, 0);
     self.code.push(0x0F);
     self.code.push(0x10);
     PeirEnc_emit_mem_rbp(self, xmm, disp);
@@ -1884,9 +1901,9 @@ pub fn PeirEnc_movsd_mem_rbp_xmm(self: &mut PeirEnc, disp: i64, xmm: i64) -> voi
         PeirEnc_movq_r64_xmm(self, peir_value_reg(disp - PEIR_REG_SLOT), xmm);
         return;
     }
-    // F2 REX.W 0F 11 /r (W is ignored; REX.R for xmm8-15, BG89)
+    // F2 [REX.R for xmm8-15] 0F 11 /r; REX.W is ignored, so omit it.
     self.code.push(0xF2);
-    PeirEnc_rex(self, true, xmm_high(xmm), false, false);
+    PeirEnc_rex_sse_rm(self, false, xmm, 0);
     self.code.push(0x0F);
     self.code.push(0x11);
     PeirEnc_emit_mem_rbp(self, xmm, disp);

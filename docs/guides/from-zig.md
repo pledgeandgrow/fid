@@ -1,9 +1,9 @@
 # Coming from Zig
 
-Zig and Fides share a goal — honest systems code with no hidden
-allocations — and arrive from opposite directions: Zig removes safety
-to expose control; Fides keeps ownership/borrow safety and lets you
-*annotate* your way down to the same control.
+Zig and Fides share a goal — honest systems code with explicit control —
+and arrive from different directions: Zig exposes allocator and memory-layout
+control directly and makes many runtime checks build-mode dependent; Fides
+keeps ownership/borrow checking and lets you annotate stricter contracts.
 
 ## Syntax map
 
@@ -23,10 +23,10 @@ to expose control; Fides keeps ownership/borrow safety and lets you
 
 ## The big inversion
 
-Zig: everything is unsafe by default, `std` is optional, you write the
-allocator plumbing. Fides: everything is borrow-checked by default
-(`--borrowck=on`), the runtime owns allocation, and you opt *out* of
-specific checks with annotations.
+Zig makes allocator plumbing explicit and selects many runtime safety checks
+by build mode. Fides borrow-checks by default (`--borrowck=on`), the runtime
+owns allocation, and annotations state additional contracts or select defined
+low-level behaviour such as wrapping arithmetic.
 
 - `@no-alloc` on a function asserts it doesn't allocate (used by the
   optimizer as a fact; a compile contract, not a runtime check).
@@ -47,8 +47,9 @@ Lower-level / more exposed:
   nat_ir).
 
 Not lower-level:
-- No `comptime` metaprogramming parity. Fides's `comptime` evaluates
-  constants; it is not Zig's arbitrary compile-time code execution.
+- No `comptime` metaprogramming parity. Fides runs ordinary functions at
+  compile time and provides reflection, `comptime gen`, splice, embed and
+  inline loops, but its type-level metaprogramming is smaller than Zig's.
 - No allocator parameterization convention — the runtime's allocator
   is fixed (per-thread free lists); if you need arenas, `use arena;`
   explicitly.
@@ -68,6 +69,7 @@ monomorphizer (`compiler/mono.fd`) stamps per-type copies, same as Zig.
 - `defer` → `defer { ... }` (it runs at function exit, so a loop body's
   cleanup becomes an explicit call), or `@zeroize`.
 - allocator arguments → delete; use owned `Vec`/stdlib containers.
-- `comptime` type-building → generics + `cap`, or runtime dispatch.
+- `comptime` type-building → generics + `cap`, or Fides reflection and
+  `comptime gen`; not every Zig type-level construct has a direct equivalent.
 - `@setRuntimeSafety(false)` regions → `@crashfree`/`@wrapping`
   annotations + `fid run --checked-alloc` during debug.

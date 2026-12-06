@@ -17,7 +17,7 @@ their memory and timing caveats, are in [AGENTS.md](AGENTS.md).
 | `compiler/*.fd` | **The compiler.** Every language or compiler change goes here. Module map: [INDEX.md](INDEX.md); pipeline: [architecture.md](docs/reference/architecture.md) |
 | `stdlib/*.fd` | Standard library; `stdlib/core.fd` is imported into every program |
 | `stdlib/pe_runtime/`, `stdlib/linux_runtime/` | Runtimes of the native Windows and Linux back ends |
-| `src/*.rs` | The Rust bootstrap compiler `fidesc`. **Frozen**: it builds stage 1 on a cold start and runs the test harness. Don't add features here |
+| `src/*.rs` | The frozen Rust compiler `fidesc`: it runs the test harness and supports the experimental cold-bootstrap proof. Normal builds use pinned stage 0. Don't add features here |
 | `tests/bootstrap/` | Test programs (`test_<name>.fd`; `*_fail.fd` must be rejected) |
 | `docs/reference/reference.md` | The language, rule by rule: what `fid` accepts |
 
@@ -38,7 +38,7 @@ you work; run the 3-stage bootstrap, which checks that the compiler
 reproduces itself byte for byte, before a change to lowering, the C
 generator or the core library lands. Compiler builds take a lot of
 memory: run one at a time. The full command list (back ends, suites, gates)
-is in [AGENTS.md](AGENTS.md#build--test-commands).
+is in [AGENTS.md](AGENTS.md#build-and-test).
 
 A change is checked when the programs it affects give the same output on
 every back end it touches (`fid run`, `fid ccompile`, `fid emit`), and a
@@ -47,6 +47,11 @@ Add a test for every fix and feature: `tests/bootstrap/test_<feature>.fd`,
 or `_fail.fd` for a program the compiler must reject (its first line is
 `// expect-error: <message>`). Put test outputs under `tests/` or the
 system temp directory, never in the repository root.
+
+For a documentation change, run `python3 scripts/docs-check.py`. It checks
+that tracked Markdown is UTF-8 and that local file and anchor links resolve;
+code examples are ignored. Keep dated benchmark and CI claims dated, and use
+[counts.md](docs/reference/counts.md) instead of copying generated counts.
 
 A miscompile (the compiler accepts a program and its output is wrong) is
 fixed only with a test that fails without the fix. Add its row to

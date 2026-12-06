@@ -37,6 +37,10 @@ check() {
     fi
 }
 
+# FC97 / BG412: x86-64 {rm} must not resolve to RISC-V's rounding mode.
+check fc97-modrm-register "48 89 f7 48 8b 3f c3" \
+      "48 89 f7 mov rdi, rsi|48 8b 3f mov rdi, [rdi]|c3 ret"
+
 # BG233
 check bg233-operand-size-prefix "66 b8 34 12 c3" \
       "66 b8 34 12 mov ax, 0x1234|c3 ret"
@@ -51,6 +55,14 @@ check bg208-vzeroupper "c5 f8 77 4d 39 f4 c3" \
       "c5 f8 77 vzeroupper|4d 39 f4 cmp r12, r14|c3 ret"
 check bg208-vzeroall "c5 fc 77 48 c7 c0 01 00 00 00 c3" \
       "c5 fc 77 vzeroall|48 c7 c0 01 00 00 00 mov rax, 0x1|c3 ret"
+
+# FC97: forms reached by the Windows PE runtime and its programs.
+check fc97-mov-byte-imm "b0 30 b1 5b b2 2d c3" \
+      "b0 30 mov al, 0x30|b1 5b mov cl, 0x5b|b2 2d mov dl, 0x2d|c3 ret"
+check fc97-mov-vector "66 0f 28 c2 66 0f 29 d0 f2 0f 28 c2 f2 0f 29 d0 f3 0f 28 c2 f3 0f 29 d0 c3" \
+      "66 0f 28 c2 movapd xmm0, xmm2|66 0f 29 d0 movapd xmm0, xmm2|f2 0f 28 c2 movsd xmm0, xmm2|f2 0f 29 d0 movsd xmm0, xmm2|f3 0f 28 c2 movss xmm0, xmm2|f3 0f 29 d0 movss xmm0, xmm2|c3 ret"
+check fc97-bit-immediate "48 0f ba e8 07 f0 48 0f ba e8 07 48 0f ba f0 07 48 0f ba f8 07 c3" \
+      "48 0f ba e8 07 bts rax, 7|f0 48 0f ba e8 07 lock bts rax, 7|48 0f ba f0 07 btr rax, 7|48 0f ba f8 07 btc rax, 7|c3 ret"
 
 # BG232: rows for instructions the encoders emit (bytes by llvm-mc)
 check bg232-blsmsk "c4 e2 f8 f3 d1 c3" "c4 e2 f8 f3 d1 blsmsk rax, rcx|c3 ret"

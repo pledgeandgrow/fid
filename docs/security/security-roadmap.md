@@ -21,16 +21,20 @@ Fides is designed to be **as flexible and powerful as C, Rust, or Zig** while
 4. **Opt-in hardening** — annotations like `@constant_time` and `@tainted` for
    domain-specific security requirements
 
-The key insight: **C has 70% of all CVEs from memory safety issues**. Rust and
-Fides eliminate this entire class at compile time. Fides additionally eliminates
-integer overflow (Rust only checks in debug mode) and provides binary hardening
-that neither Rust nor Zig enable by default.
+Memory-safety defects are a major source of C vulnerabilities. Rust and Fides
+address them through a mixture of compile-time and run-time checks in their
+safe subsets. Fides keeps bounds and integer-overflow checks enabled in every
+build and enables the documented C-backend hardening flags by default.
 
 ---
 
 ## Exploit Class Coverage
 
-### Fully Prevented (Compile-Time)
+### Language and annotation coverage
+
+Here "Safe" means that safe Fides code receives the stated check, subject to
+the limits in [safety-rules.md](../reference/safety-rules.md); it is not a
+guarantee for `unsafe` code or a certification.
 
 | Exploit Class | How Prevented | C | Rust | Fides |
 |--------------|---------------|---|------|-------|
@@ -55,7 +59,7 @@ that neither Rust nor Zig enable by default.
 | Dynamic allocation | `@no-alloc` (stack-only) | N/A | N/A | Safe |
 | Panic in safety-critical code | `@crashfree` (no unwrap, no div/mod) | N/A | N/A | Safe |
 | Timing side channels | `@constant_time` (no early returns, no IO) | Vulnerable | Vulnerable | Safe |
-| Tainted input injection | `@tainted` (a function with a tainted parameter does no IO or Net) | Vulnerable | N/A | Coarse |
+| Tainted input injection | `@tainted` data flow to sinks, with sanitizers and unsanitized-return checks | Vulnerable | N/A | Checked, with limits |
 
 ### Fully Prevented (Runtime)
 
@@ -94,173 +98,24 @@ All C codegen output is compiled with these flags (no opt-in required):
 |--------------|--------|---------|
 | CFI (Control Flow Integrity) | Not implemented | Forward-edge CFI for indirect calls |
 | Data race prevention | Partial: every argument of a spawned call must be `@send` and is copied; a global read or written by concurrent code needs a lock or an atomic (E082) | Races through `unsafe` code and FFI |
-| Taint propagation | `fid`: coarse (a `@tainted` function or parameter reaches no IO or Net effect); `fidesc`: data-flow with sanitizers | Data-flow taint tracking in `fid` |
-| Runtime sandbox | Compile-time only | Runtime capability revocation in interpreter |
+| Taint propagation | Partial: `fid` tracks values to sinks and returns, with sanitizers; closure bodies, impl methods and recursion past the first level are not tracked | Close those analysis gaps |
+| Runtime sandbox | The interpreter revokes every capability for the block; compiled programs rely on the transitive compile-time check | Runtime revocation for compiled programs |
 | Runtime resource limits | `FID_MEM_LIMIT` and `FID_CPU_LIMIT` at run time (C, pe_ir, machine-layer runtimes) | Per-task limits |
 
 ---
 
 ## Security Annotations
 
-### @constant_time — Side-Channel Defense
+The [language reference](../reference/reference.md#11-annotations) owns
+annotation syntax, composition and enforcement semantics.
+[Safety rules](../reference/safety-rules.md#annotation-rules-and-their-evidence)
+owns the SR-1–SR-21 requirements, positive and negative tests, and known
+analysis limits. This includes `@constant_time`, `@tainted`, `@secret`,
+`@crashfree`, `@safety-critical`, `@medical`, `@deterministic`, `@conserve`,
+`@gas(N)`, `@linear`, `@wrapping` and the composable `@no-*` primitives.
 
-Prevents timing side-channel attacks (Spectre, Meltdown, cache timing).
-
-```fides
-@constant_time
-fn ct_eq(a: i64, b: i64) -> i64 {
-    val diff = a - b;
-    val result = 0;
-    if diff == 0 { result = 1; } else { result = 0; }
-    return result;
-}
-```
-
-**Rules enforced at compile time:**
-1. No early returns (timing leak from early exit)
-2. No IO/Network/Spawn effects (timing observable externally)
-3. No memory allocation (allocation timing is non-deterministic)
-4. No calls to non-`@constant_time` functions (transitive)
-5. No calls to timing-sensitive runtime functions (print, malloc, etc.)
-
-**What it catches:**
-```fides
-@constant_time
-fn bad_eq(a: i64, b: i64) -> i64 {
-    if a == b { return 1; }  // ERROR: early return leaks timing
-    return 0;
-}
-```
-
-### @tainted — Injection Defense
-
-Marks parameters as untrusted user input. Prevents tainted values from
-flowing into dangerous sinks without sanitization.
-
-```fides
-fn handle_query(@tainted user_input: str) {
-    // ERROR: tainted input passed to SQL sink without sanitization
-    sql_query(user_input);
-}
-```
-
-In `fid` the check is coarse: a function with a `@tainted` parameter may
-have no IO or Net effect (SR-12). The data-flow version with sinks (SQL,
-shell, HTML, file paths) and sanitizers exists only in the frozen
-`fidesc`.
-
-### @crashfree — No Panic Guarantee
-
-Ensures a function can never panic. Required for safety-critical code.
-
-```fides
-@crashfree
-fn safe_divide(a: i64, b: i64) -> i64 {
-    // ERROR: division can panic if b == 0
-    a / b
-}
-```
-
-**Forbidden:** `unwrap`, division, modulo, `panic`, `while` loops.
-
-### @safety-critical — ISO 26262 / DO-178C
-
-Combines: `@no-alloc + @no-recursion + @crashfree + @no-indirect`.
-
-```fides
-@safety-critical
-fn braking_controller(speed: i64, target: i64) -> i64 {
-    // No allocation, no recursion, no panic, no function pointers
-    compute_brake_force(speed, target)
-}
-```
-
-### @medical — IEC 62304
-
-Combines: `@no-alloc + @no-recursion + @crashfree + @requires-audit`.
-
-```fides
-@medical @audit
-fn insulin_dose(glucose: i64) -> i64 {
-    // No allocation, no recursion, no panic, must be audited
-    calculate_dose(glucose)
-}
-```
-
-### @deterministic — Reproducible Output
-
-Ensures same inputs always produce same outputs.
-
-```fides
-@deterministic
-fn hash(data: i64) -> i64 {
-    // No IO, no Network, no floating-point, no Spawn
-    data * 2654435761
-}
-```
-
-### @conserve — Money Conservation
-
-Ensures no Money is created, destroyed, or duplicated.
-
-```fides
-@conserve
-fn transfer(from: Money, to: Money, amount: Money) -> (Money, Money) {
-    // Cannot call Money::new, cannot use floating-point
-    // Can only call other @conserve functions
-    (from - amount, to + amount)
-}
-```
-
-### @gas(N) — Computation Budget
-
-Compile-time gas budget (unlike Solidity's runtime gas).
-
-```fides
-@gas(100)
-fn limited_loop(n: i64) -> i64 {
-    val sum = 0;
-    for i in 0..n { sum = sum + i; }
-    sum
-}
-```
-
-### @linear — Resource Single-Use
-
-Prevents resource duplication (e.g., double-spending).
-
-```fides
-@linear
-struct Money { cents: i64 }
-
-fn spend(m: Money, amount: i64) -> Money {
-    // m is consumed — cannot be used again
-    Money { cents: m.cents - amount }
-}
-```
-
-### @wrapping — Overflow Escape Hatch
-
-Opt-in wrap-around arithmetic (default is checked).
-
-```fides
-@wrapping
-fn hash_combine(a: i64, b: i64) -> i64 {
-    a * 31 + b  // wraps on overflow instead of panicking
-}
-```
-
-### @no-alloc / @no-recursion / @no-unbounded / @no-indirect
-
-Composable safety primitives. Can be combined freely:
-
-```fides
-@no-alloc @no-recursion @no-unbounded
-fn embedded_task(x: i64) -> i64 {
-    // No heap, no recursion, no while loops
-    x + 1
-}
-```
+These checks apply within their documented scope; annotations are not proofs
+of security, domain certification, or protection for `unsafe` code and FFI.
 
 ---
 

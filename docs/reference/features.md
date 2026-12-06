@@ -92,7 +92,7 @@ a limit named in the row; ❌ not implemented.
 | Ownership: values freed at scope end, no GC | ⚠️ | §8.3; what the compiler cannot prove dead lives until exit (`fid run --leaks` reports it) |
 | Bounds, overflow, division and double-free checks | ✅ | §8.2; in every build on every backend |
 | Borrow checker (NLL, field-wise, two-phase), on by default | ✅ | §8.4 ([borrowchecker.md](borrowchecker.md)) |
-| References second-class (no storing, returning or sending) | ✅ | §8.4 |
+| Restricted references with inferred or explicit lifetimes | ✅ | §8.4: locals, calls and parameter-tied returns; lifetime-parameter structs may hold references; no task sends |
 | `unsafe` blocks, raw pointers | ✅ | §8.5; `fid audit` lists the unsafe code a program reaches |
 | Regions (`region r { }`, `gpu`, `kv_cache`), budgets, escape checks | ✅ | §8.6; arenas opt-in with `FID_REGION_ARENA=1` (C) |
 | `@linear` types | ✅ | §8.7 |

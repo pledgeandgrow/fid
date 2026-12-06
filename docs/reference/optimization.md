@@ -34,6 +34,13 @@ picks the C compiler's level and wins over all of these; a program over
 16 MB of C is compiled at `-O0` unless told otherwise (gcc and clang take
 tens of minutes on one that large).
 
+On `ccompile` and `dump-c`, `--fid-opt off|fast|size|aggressive` chooses the
+Fides-side level independently: `off` keeps every function without a mid-end,
+`fast` (the default) prunes unreachable code, `size` also drops
+profiling-only C metadata, and `aggressive` prunes and runs the mid-end.
+`--fid-opt size` does not imply the C and linker flags of `--size`; `off`
+rejects `--size` and `--iropt`. See [tool.md](tool.md#builds-and-caches).
+
 The interpreter (`fid run`) has no modes: it runs the IR as lowered.
 
 ## 2. What every build does
@@ -261,7 +268,7 @@ check disappears only through a proved fact — is
 
 | Fact | Guaranteed by | Used in | Breaks |
 |------|---------------|---------|--------|
-| A reference never outlives its target and is never stored, returned from a local or sent to a task (LF2) | the escape check, `escape.fd` | reasoning about loads through references | `test_escape_*_fail.fd`, `test_free_escape.fd` |
+| A reference never outlives its target; storage requires a lifetime-parameter struct, returned references are tied to inputs, and references are not sent to tasks (LF2) | the escape check, `escape.fd` | reasoning about loads through references | `test_escape_*_fail.fd`, `test_free_escape.fd` |
 | `v.get(i)` / `v.set(i, x)` inside `while i < v.len()` or `for i in 0..v.len()` is in bounds (LF7) | the counted-loop analysis, `checks.fd` `peir_counted_loop` | bounds checks dropped (C, native) | `test_counted_loop.fd` |
 | An add, sub or mul whose operands' ranges keep the result inside i64 cannot overflow (LF8) | integer ranges, `checks.fd` `peir_range_ops` | overflow checks dropped (C, native) | `test_opt_ranges.fd`, `test_opt_ranges_pop_fail.fd` |
 | Inside a block entered only from a branch on `x < n`, `x <= n - 1`; the fact holds through single-entry jumps, through unrelated branches, and after a join all of whose ways in carry a fact on the same value (LF9) | `checks.fd` `peir_range_refine`, `peir_range_scan`, `peir_edge_fact`, `peir_join_fact` (a store to the local ends its fact) | as LF8 (`FID_IROPT_OFF=rangejoin`: no join facts) | `test_opt_ranges.fd`, `test_midend_range_join.fd`, `test_midend_range_join_fail.fd` |

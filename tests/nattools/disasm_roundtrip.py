@@ -46,7 +46,7 @@ BRANCH_X64 = re.compile(r"^(jmp|call|j[a-z]+) 0x[0-9a-f]+$")
 def parse(path):
     """(address, bytes, text) of each decoded instruction."""
     out = []
-    line_re = re.compile(r"^  ([0-9a-f]{8}):  ((?:[0-9a-f]{2} )*[0-9a-f]{2}(?: \.\.)?)\s+(.*)$")
+    line_re = re.compile(r"^  ([0-9a-f]+):  ((?:[0-9a-f]{2} )*[0-9a-f]{2}(?: \.\.)?)\s+(.*)$")
     for line in open(path, encoding="utf-8", errors="replace"):
         m = line_re.match(line.rstrip("\n"))
         if not m:

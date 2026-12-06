@@ -26,10 +26,19 @@ fn main() -> i64 {
 }
 '''
 
+DEAD_STRING_SRC = '''fn zz_om119_dead(x: i64) -> i64 {
+    return x * 3;
+}
 
-def compile_case(fid, work, name, drop):
+fn main() {
+    println("zz_om119_dead");
+}
+'''
+
+
+def compile_case(fid, work, name, drop, source=SRC):
     src = work / (name + '.fd')
-    write(src, SRC)
+    write(src, source)
     exe = work / (name + EXE)
     env = {'FID_C_DEF_DROP': drop} if drop else {}
     rc, out, err, _ = run([fid, 'ccompile', str(src), '-o', str(exe)], env=env)
@@ -72,6 +81,13 @@ def main():
         print('ok   dropped definition is diagnosed before or during C compilation')
     else:
         print('FAIL dropped definition was not diagnosed'); bad += 1
+    rc, log, ctext = compile_case(fid, work, 'dead_string', '', DEAD_STRING_SRC)
+    registration = 'p_thread_register("zz_om119_dead"'
+    thunk = '__p_wt_zz_om119_dead'
+    if rc == 0 and '#error' not in ctext and registration not in ctext and thunk not in ctext:
+        print('ok   a printed dead function name is not registered and has no thunk')
+    else:
+        print('FAIL dead string build or registration (rc=%d)' % rc); bad += 1
     print('om119-registration-check: ' + ('FAILED' if bad else 'PASS'))
     return 1 if bad else 0
 

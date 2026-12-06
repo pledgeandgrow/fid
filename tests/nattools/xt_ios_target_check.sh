@@ -34,8 +34,12 @@ LLVM_BIN=${LLVM_BIN:-}
 if [ -z "$LLVM_BIN" ]; then
     if command -v llvm-objdump >/dev/null 2>&1; then
         LLVM_BIN=$(dirname "$(command -v llvm-objdump)")
-    elif [ -x "/c/Users/$USER/AppData/Local/Programs/llvm-21.1.0/bin/llvm-objdump.exe" ]; then
-        LLVM_BIN="/c/Users/$USER/AppData/Local/Programs/llvm-21.1.0/bin"
+    else
+        # Git Bash and minimal CI shells need not export USER (set -u).
+        win_user=${USER:-${USERNAME:-}}
+        if [ -n "$win_user" ] && [ -x "/c/Users/$win_user/AppData/Local/Programs/llvm-21.1.0/bin/llvm-objdump.exe" ]; then
+            LLVM_BIN="/c/Users/$win_user/AppData/Local/Programs/llvm-21.1.0/bin"
+        fi
     fi
 fi
 T=$(mktemp -d 2>/dev/null || echo "${TMPDIR:-/tmp}/fid_xt_ios_$$")

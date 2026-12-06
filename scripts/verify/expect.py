@@ -190,7 +190,8 @@ def on_backend(fid, b, path, work, env=None):
         if "FID_HOME" not in cenv:
             cenv["FID_HOME"] = os.getcwd()
         try:
-            p = subprocess.run([fid, "run", os.path.abspath(path), "--checked-alloc"],
+            # The compiler path must survive the temporary working directory too.
+            p = subprocess.run([os.path.abspath(fid), "run", os.path.abspath(path), "--checked-alloc"],
                                capture_output=True, timeout=600, cwd=cw,
                                env=cenv)
         except subprocess.TimeoutExpired:

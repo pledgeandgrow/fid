@@ -22,7 +22,7 @@ them, and VF16 found one, see [miscompile-log.md](miscompile-log.md) L1).
 Types and values:
 
     τ ::= int | box             (box: a counted heap value — str, Vec, HashMap)
-         | &τ                   (a borrow; second-class: a parameter only)
+         | &τ                   (a borrow in this parameter-only core model)
     v ::= n | ℓ                 (ℓ: a heap address)
 
 A heap H maps addresses to cells ⟨count, payload⟩. A frame maps variables to
@@ -160,7 +160,7 @@ Each lemma above is a check in the compiler. If one is wrong, the claim is.
 
 | Lemma | Check | Where | Tested by |
 |---|---|---|---|
-| A borrow is never stored, returned, sent or captured by an escaping closure (borrows are second-class) | reference escape check | `compiler/escape.fd` | `test_escape_*_fail.fd` |
+| In this core calculus, a borrow is never stored, returned, sent or captured by an escaping closure | reference escape check | `compiler/escape.fd` | `test_escape_*_fail.fd` |
 | While a borrow of x is live, x is not assigned, dropped or moved (the "not dropped while frame k is live" of Inv 2) | borrow checker, K4/K5 | `compiler/borrowck.fd` | `test_borrow*_fail.fd`, `test_iter_invalidation_fail.fd` |
 | Lowering inserts exactly one drop per owner on every path, a `dup` or a move wherever a value is kept, and clears a moved variable; it moves only a value nothing reads again, through its name or a reference | the ownership pass (`LOWER_RC`; `Lowerer_last_use` for moves) | `compiler/lower.fd`, section "Ownership" | `tests/leaks` (`scripts/leak-check.sh`), `--checked-alloc` runs, `scripts/verify/own_diff.py`; `ow2_*`, `ow6_*`, `ow7_copy_moves_while_borrowed.fd` |
 | Counts are not shared between threads | values sent to a thread are copied (rule 8) | `lower.fd` spawn lowering | `test_spawn_send_fail.fd` |
@@ -168,6 +168,10 @@ Each lemma above is a check in the compiler. If one is wrong, the claim is.
 | A change goes through an owner or a `&mut`, never a `&` (so a shared borrow's cell is never written behind it) | type checker / borrow checker | `compiler/typechecker.fd`, `compiler/borrowck.fd` | `test_mut_ref_fail.fd`; `tests/verify/bugs/ow1_write_through_shared_ref.fd` |
 | A struct copy dups every managed field; an assignment dups before it drops | the ownership pass (`__own_dup_N`) | `compiler/lower.fd` | `own_diff.py --ext struct`, `tests/leaks/value_semantics.fd` |
 | A closure reads and owns its captures and drops them; an Rc drops what it holds with its last handle | closure and Rc lowering | `compiler/lower.fd` | `own_diff.py --ext closure,rc`; `ow3_closure_capture_struct.fd`, `ow4_rc_of_struct.fd` |
+
+The full language additionally permits parameter-tied returned references and
+references in lifetime-parameter structs. Those cases are outside λ-own and
+its proof sketch; see [borrowchecker.md](../reference/borrowchecker.md).
 
 The third row is the large one: it is an informal claim about a few
 thousand lines of lowering, and it is where bugs have been (AGENTS.md known

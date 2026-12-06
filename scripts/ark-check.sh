@@ -78,7 +78,7 @@ echo "== ark-check ($FID)"
 step "ark init" init.log "$FID" ark init app
 if [ -f "$WORK/app/ark.toml" ]; then ok "ark.toml written"; else bad "no ark.toml"; fi
 # CN82: init is a working project template, not only a manifest.
-for f in src/main.fd tests/test_add.fd .github/workflows/main.yml; do
+for f in src/main.fd tests/test_add.fd .github/workflows/ci.yml; do
   if [ -f "$WORK/app/$f" ]; then ok "init wrote $f"; else bad "init did not write $f"; fi
 done
 step "the scaffold test passes" scaffold-test.log "$FID" test tests/test_add.fd

@@ -45,6 +45,7 @@ use compiler::rules;
 use compiler::checks;
 use compiler::irverify;
 use compiler::egraph;
+use compiler::tv;
 use compiler::typechecker;
 use compiler::json;
 use compiler::csplit;
@@ -8192,12 +8193,17 @@ fn pe_rules_on() -> bool {
 fn pe_rules_egraph(m: &mut IrModule, verify: bool) -> bool {
     val t0: i64 = p_clock_now_ms();
     crash_stage("rules");
+    var tvm_rules: TvMod = tv_mod_before(m);
     var rr: Vec<i64> = rules_run(m);
+    var _tv_rules: bool = tv_mod_after("rules", &tvm_rules, m);
     if verify && !nat_verified(m, "after rules (pe_ir)") {
         return false;
     }
     crash_stage("e-graph");
+    var tvm_eg: TvMod = tv_mod_before(m);
     var eg: Vec<i64> = egraph_run(m);
+    var _tv_eg: bool = tv_mod_after("egraph", &tvm_eg, m);
+    tv_report_late();
     if verify && !nat_verified(m, "after the e-graph (pe_ir)") {
         return false;
     }
@@ -10187,7 +10193,9 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                         explain_stage(&nat_mod, explain_fn, "after iropt");
                     }
                     crash_stage("rules");
+                    var nat_tvm_rules: TvMod = tv_mod_before(&nat_mod);
                     nat_rr = rules_run(&mut nat_mod);
+                    var _nat_tv_rules: bool = tv_mod_after("rules", &nat_tvm_rules, &mut nat_mod);
                     t_run = time_mark("rules", t_run);
                     if nat_verify && !nat_verified(&nat_mod, "after rules") {
                         return 1;
@@ -10196,7 +10204,10 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                         explain_stage(&nat_mod, explain_fn, "after the rules");
                     }
                     crash_stage("e-graph");
+                    var nat_tvm_eg: TvMod = tv_mod_before(&nat_mod);
                     nat_eg = egraph_run(&mut nat_mod);
+                    var _nat_tv_eg: bool = tv_mod_after("egraph", &nat_tvm_eg, &mut nat_mod);
+                    tv_report_late();
                     t_run = time_mark("egraph", t_run);
                     if nat_verify && !nat_verified(&nat_mod, "after the e-graph") {
                         return 1;
@@ -11784,6 +11795,13 @@ fn cmd_veil(n: i64, start: i64) -> i64 {
     var input: str = argv_at(start + 1);
     var format: str = get_flag_value(n, start, "--format", "text");
     var output_dir: str = get_flag_value(n, start, "--output", "coverage");
+    // FC145: fid veil and standalone veil must expose the same file report
+    // and threshold status (the latter parses these in veil_main).
+    veil_set_files(has_flag(n, start, "--files"));
+    val under: str = get_flag_value(n, start, "--fail-under", "");
+    if str_len(under) > 0 {
+        veil_set_fail_under(str_parse_int(under));
+    }
     var message: str = veil_run(input, format, output_dir);
     // a program that does not compile, an unreadable input or a report
     // that could not be written: the message on stderr, exit 1 (as
@@ -11794,6 +11812,9 @@ fn cmd_veil(n: i64, start: i64) -> i64 {
     }
     print(message);
     print("\n");
+    if veil_under_threshold() {
+        return 1;
+    }
     return 0;
 }
 
@@ -12070,25 +12091,37 @@ fn cmd_inspect(n: i64, start: i64) -> i64 {
 // --- cmd_debug ------------------------------------------------------------
 // Interactive IR debugger. Runs the interpreter with breakpoints.
 fn cmd_debug(n: i64, start: i64) -> i64 {
-    if start + 2 > n {
-        eprint_str("Usage: fid debug <file.fd> [--echo]\n");
+    // FC147: a DAP client may supply the program in its launch request, so
+    // `fid debug --dap` needs no source file on the command line.
+    var dap: bool = has_flag(n, start, "--dap") || env_or_empty("FID_DEBUG_DAP") == "1";
+    if start + 2 > n && !dap {
+        eprint_str("Usage: fid debug [<file.fd>] [--echo] [--dap]\n");
         eprint_str("  Interactive debugger with breakpoints, stepping, variable inspection;\n");
         eprint_str("  commands on standard input, one per line (--echo prints each one read).\n");
+        eprint_str("  --dap speaks Debug Adapter Protocol; launch's program names the file.\n");
         eprint_str("  Commands: break, run, step, next, finish, continue, print, info, backtrace, list, watch, ir, effects, quit\n");
         return 1;
     }
-    var path: str = argv_at(start + 1);
+    var path: str = "";
+    if start + 1 < n && !str_starts_with(argv_at(start + 1), "--") {
+        path = argv_at(start + 1);
+    }
     var source: str = "";
-    match read_file(path) {
-        Option::Some(t) => {
-            source = t;
-        }
-        Option::None => {
-            eprint_str("error: cannot read " + path + "\n");
-            return 1;
+    if str_len(path) > 0 {
+        match read_file(path) {
+            Option::Some(t) => {
+                source = t;
+            }
+            Option::None => {
+                eprint_str("error: cannot read " + path + "\n");
+                return 1;
+            }
         }
     }
     var dbg = Debugger_new(source, path);
     dbg.echo = has_flag(n, start, "--echo");
+    if dap {
+        return Debugger_run_dap(&mut dbg, source, path);
+    }
     return Debugger_run(&mut dbg, source, path);
 }

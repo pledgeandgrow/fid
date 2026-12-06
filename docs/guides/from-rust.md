@@ -31,10 +31,12 @@ and a few genuinely different ideas (effects, `cap`, annotations).
 
 ## Ownership — what carried over
 
-- Move semantics, single ownership, `&`/`&mut` borrows, borrow checker
-  (`--borrowck=on|warn|off`, default on).
-- `&mut` is exclusive; immutable borrows coexist. Violations are
-  compile errors, same as Rust.
+- `&`/`&mut` borrows and the borrow checker (`--borrowck=on|warn|off`,
+  default on). `&mut` is exclusive; immutable borrows coexist. Violations
+  are compile errors, same as Rust.
+- Ordinary assignment does **not** move a value: it creates an independent
+  value, with copy-on-write for shared heap buffers. `@linear` structs are
+  the exception and must be consumed exactly once.
 
 ## What does NOT carry over
 

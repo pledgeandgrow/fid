@@ -108,6 +108,12 @@ else
   done
 fi
 for src in "${CANDIDATES[@]}"; do
+  # A test for other bare architectures only (test_bare_uart uses stdlib
+  # modules, while x86's --bare path is no-std). Same metadata as XT100.
+  only=$(tr -d '\r' < "$src" | sed -n 's#^//@ arch: *##p' | head -1)
+  if [ -n "$only" ]; then
+    case " $only " in *" x86_64 "*) ;; *) continue ;; esac
+  fi
   name=$(basename "$src" .fd)
   exp="$OUT/$name.expected"
   found=0

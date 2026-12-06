@@ -62,7 +62,7 @@ mkdir -p "$OUT"
 files=("$@")
 if [ ${#files[@]} -eq 0 ] && [ -n "${SUBSET:-}" ]; then
   # FC97: SUBSET programs spread evenly over the suite (sorted, every k-th)
-  mapfile -t pool < <(ls tests/bootstrap/test_*.fd | grep -v '_fail\.fd$' | while read -r p; do grep -q 'expect-error' "$p" || echo "$p"; done)
+  mapfile -t pool < <(ls tests/bootstrap/test_*.fd | grep -v '_fail\.fd$' | while read -r p; do grep -q 'expect-error\|^//@ backends: run[[:space:]]*$' "$p" || echo "$p"; done)
   step=$(( ${#pool[@]} / SUBSET )); [ "$step" -lt 1 ] && step=1
   for ((k = 0; k < ${#pool[@]} && ${#files[@]} < SUBSET; k += step)); do files+=("${pool[$k]}"); done
 fi
@@ -115,11 +115,11 @@ for f in "${files[@]}"; do
     roundtrip "$img.ours" "$t"
     if [ "$t" = x86_64-windows-pe ]; then
       # FC97: every byte of pe_ir's code decoded (no `.byte` line)
-      undecoded="$(grep -E '^  [0-9a-f]{8}:  ' "$img.ours" | grep -c '\.byte')"
+      undecoded="$(grep -E '^  [0-9a-f]+:  ' "$img.ours" | grep -c '\.byte')"
       pe_undecoded_total=$((pe_undecoded_total + undecoded))
       if [ "$undecoded" -gt 0 ]; then
         echo "  FAIL  $base $t: $undecoded instructions not decoded (grep '.byte' $img.ours)"
-        grep -E '^  [0-9a-f]{8}:  ' "$img.ours" | grep '\.byte' | head -3 | sed 's/^/        /'
+        grep -E '^  [0-9a-f]+:  ' "$img.ours" | grep '\.byte' | head -3 | sed 's/^/        /'
         fail=1
       fi
     fi
@@ -132,7 +132,7 @@ for f in "${files[@]}"; do
         fi
         "$OBJDUMP" -d -z --no-show-raw-insn "$img.nopad" > "$img.llvm" 2>&1 || true
         # instruction start addresses of the code both list
-        grep -E '^  [0-9a-f]{8}:  ' "$img.ours" | grep -v 'zero bytes of padding' | sed -E 's/^  0*([0-9a-f]+):.*/\1/' | sort -u > "$img.ours.addr"
+        grep -E '^  [0-9a-f]+:  ' "$img.ours" | grep -v 'zero bytes of padding' | sed -E 's/^  0*([0-9a-f]+):.*/\1/' | sort -u > "$img.ours.addr"
         grep -E '^ *[0-9a-f]+:' "$img.llvm" | sed -E 's/^ *([0-9a-f]+):.*/\1/' | sed -E 's/^0*//' | sort -u > "$img.llvm.addr"
         missing="$(comm -23 "$img.ours.addr" "$img.llvm.addr" | wc -l)"
         if [ "$missing" -gt 0 ]; then

@@ -821,6 +821,7 @@ without a documented reason is also not done.
       Dec 4, second batch (written, not yet built or run): the ccompile artifact key holds `size=sections+gc` under `--size` (main.fd): `-ffunction-sections -fdata-sections` and cl's `/Gy /Gw` were in no key, so `--size --cc-opt 2` could reuse a plain `--cc-opt 2` binary. The stamp key already holds every argument, CC, FIDES_CFLAGS and the FC21 registry. Left: a cache check across the modes, and LTO/visibility flags once they exist.
       Today: incremental artifacts key on some flags already, but new section,
       GC, visibility and LTO flags can otherwise collide.
+      Dec 6: om-c-prune-modes-check.sh now proves size/default isolation at the same explicit `--cc-opt 2`, byte-identical same-mode cache hits, and a correct return to the default artifact. The all-flags audit remains open.
       Done when: every flag affecting bytes or link behavior is in artifact
       keys; same-input/same-mode builds remain reproducible and different
       modes never reuse each other's artifacts.
@@ -1044,14 +1045,16 @@ without a documented reason is also not done.
 
 ## I. User controls and toolchain integration (OM81–OM90)
 
-- [~] OM81. `fid ccompile --size` is a real mode (S).
+- [x] OM81. `fid ccompile --size` is a real mode (S).
+      Verified Dec 6 with build/batch50/fid-batch5.exe: om-c-prune-modes-check.sh passes in full. `--size` produces an 89,088-byte hello versus 138,240 by default with identical output; it removes profiling-only C, retains a sampler that the program itself calls, composes with pruning and linker GC, and uses a distinct artifact-cache key. At the same explicit `--cc-opt 2`, default and size builds do not reuse each other's artifacts; repeating either mode reuses its own byte-identical artifact. docs/reference/tool.md and optimization.md document the combined mode.
       Today: `--size` is meaningful for native output; C users can only guess
       at `--cc-opt s` and C flags.
       Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): `fid ccompile --size` is one mode: the C without the profiling-only parts (OM48), `-Os` unless `--cc-opt` says otherwise, function and data sections with the linker's GC (not with tcc); `dump-c --size` gives the same C; docs/reference/tool.md documents it. om-c-prune-modes-check.sh: the binary is smaller and prints the same. Left: the C cache key.
       Done when: `--size` composes Fides-level pruning, `-Os` or equivalent,
       linker GC, metadata policy and cache keys as one documented mode.
 
-- [~] OM82. Fides optimization level is distinct from C optimization level (S).
+- [x] OM82. Fides optimization level is distinct from C optimization level (S).
+      Verified Dec 6 with build/batch50/fid-batch5.exe: `dump-c --fid-opt fast|off|size|aggressive` produced distinct expected shapes (689,578 / 1,600,128 / 661,974 / 706,263 bytes on the FC50 test: off retains all code, size drops the profiling anchor, aggressive changes the mid-end output); an unknown level and off with --size were both refused. Defaults and the four levels are documented in tool.md and optimization.md.
       Dec 4, third batch (written, not yet built or run): `ccompile`/`dump-c
       --fid-opt off|fast|size|aggressive` (main.fd `apply_fid_opt`): off keeps
       every function in the C (as FID_C_PRUNE=0), fast is the default, size is
@@ -1577,7 +1580,8 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Today: `fid explain` exposes selected decisions, but users cannot reliably connect a missed optimization to a cause.
       Done when: for representative missed scalar, branch, copy/drop and inline cases, output names the blocking alias, effect, ownership or panic constraint.
 
-- [~] OM132. The mid-end has a dedicated regression corpus (S).
+- [x] OM132. The mid-end has a dedicated regression corpus (S).
+      Verified Dec 6 with build/batch50/fid-final.exe: scripts/midend-check.sh reports 131 ok, 0 failed over tests/midend, including exact optimized-IR assertions, run, pe_ir emit, emit --nat and pass-off output checks. The final build/batch50/fid-tvstore.exe rerun, including gvn_ops.fd, reports 150 ok, 0 failed. The main workflow runs it as "Directed mid-end corpus and exact IR assertions (OM132)"; scripts/ci-wiring-check.sh accepts that wiring.
       Verified Dec 4 with build/r15 (two-step build r14 -> r15a -> r15; `check compiler/main.fd` clean; conformance 1881/1885, the 4 known task-order/native-reference failures; leak gate 23/23): scripts/midend-check.sh 114 ok, 0 failed over tests/midend/. Still left: wiring it into normal verification (verify.sh / a CI workflow).
       Today: optimization coverage is mixed into broad bootstrap tests.
       Done when: `tests/midend/` or an equivalent corpus contains small directed cases per pass with exact IR or generated-output expectations and runs in normal verification.
@@ -1596,7 +1600,8 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): iropt pass `dalloca` (`iro_dead_allocas`, after dce; FID_IROPT_OFF=dalloca): an `Alloca` no instruction uses is deleted unless `zeroize_locals`, `persist_vars`, `drop_locals` or, under `emit -g`, `dbg_locals` names it; its own bit in the function cache key; FID_IROPT_STATS counts it. om-c-prune-modes-check.sh has the IR test.
       Done when: unused stack slots are deleted when not visible to zeroize, persistence, debug or drop machinery; IR tests assert their absence.
 
-- [ ] OM135. Global value numbering is available (M).
+- [x] OM135. Global value numbering is available (M).
+      Verified Dec 6 with build/batch50/fid-tvmodel.exe: tests/midend/gvn_ops.fd has 12 passing exact-IR assertions proving that duplicate arithmetic, checked division, comparisons, integer extension, field addresses and array element addresses reuse their dominating values. The second array load reuses the first elemptr while both bounds-check branches and all 29 instructions remain. The program also passes run, emit and emit --nat with gvn and gvn,forward disabled; gvn.fd retains the dominance and mutation edge cases, and tv/dce_gvn.tvp accepts duplicate checked division but rejects unsafe replacements.
       Today: local rewrite rules and CSE catch only part of the redundancy exposed after SSA conversion.
       Done when: pure arithmetic, comparisons, conversions and address calculations participate in scoped or global value numbering; checked/panicking operations are not speculated incorrectly.
 
@@ -1891,6 +1896,7 @@ The native backends already run stronger machine-level passes. These goals make 
       code.
       Today: it is hard to know whether a missed optimization belongs to the mid-end, C backend or native backend.
       Done when: a report compares normalized IR and final operation counts per backend on the corpus; intentional differences are annotated.
+      Dec 6: the report now builds and links both paths and prints normalized IR and decoded final-instruction counts. On fold.fd it builds cleanly but reports C IR 145 -> 82 versus native 9042 -> 8011 and 20 unexplained differences. FID_LOWER_ALL=1/FID_PE_PRUNE=0 do not make the populations equivalent: native merges its IR runtime while C links the handwritten C runtime. Whole-module differences therefore remain structural, not evidence of a particular optimizer defect; a common per-function comparison is still needed.
 
 - [~] OM189. ABI behavior has executable oracle tests (M).
       Dec 4, opt-tooling batch: tests/tooling/om189-abi-oracle.py compares

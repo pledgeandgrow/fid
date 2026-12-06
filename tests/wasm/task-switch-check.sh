@@ -42,7 +42,9 @@ for f in tests/wasm/test_wasm_*.fd; do
   cmp -s <(tr -d '\r' < "$exp") <(tr -d '\r' < "$OUT/$b.out") || ok=0
   if [ -f "tests/wasm/$b.expected_err" ]; then
     want_err=$(head -1 "tests/wasm/$b.expected_err" | tr -d '\r')
-    got_err=$(grep -a -m1 '^Panic:' "$OUT/$b.err" | tr -d '\r')
+    # The expected message omits the runtime's function/line details, as the
+    # other backend harnesses do; the complete trace remains in $OUT/$b.err.
+    got_err=$(grep -a -m1 '^Panic:' "$OUT/$b.err" | tr -d '\r' | sed -E 's/( at [^ ]+:[0-9]+| at line [0-9]+)? in [A-Za-z_][A-Za-z0-9_]*( \([^)]*\))?$//; s/ at line [0-9]+$//; s/ at 0x[0-9A-Fa-f]+$//')
     [ "$want_err" = "$got_err" ] || ok=0
   fi
   if [ $ok = 1 ]; then

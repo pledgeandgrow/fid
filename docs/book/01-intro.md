@@ -23,7 +23,7 @@ with a compiler small enough to read.
   `@interrupt`, `@firmware` — for services, kernels, and crypto alike.
 - **Self-hosted and fixpoint-verified**: the release bootstrap checks
   that the compiler compiles itself byte-for-byte identically (stage 2 ==
-  stage 3); every release's `fid.exe` comes from it.
+  stage 3); the current release's `fid.exe` comes from it.
 
 ## Install
 
@@ -69,7 +69,7 @@ In a checkout of the repository:
 compiler/    the self-hosted compiler (the product)
 stdlib/      the standard modules (`fid doc stdlib/<m>.fd` documents one)
 tools/       standalone tool entry files (ark/scribe/veil)
-src/         frozen Rust bootstrap compiler (builds stage 1)
+src/         frozen Rust compiler (test harness; experimental cold bootstrap)
 tests/       bootstrap + selfhost suites
 docs/        this book, reference, guides, roadmaps
 examples/    small programs

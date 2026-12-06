@@ -108,10 +108,19 @@ compiler's identity, the command line and `CC`.
   [incremental.md](incremental.md).
 - `--cc-opt` (or `FIDES_CC_OPT`): `-O2` by default, `-O0` for a program over
   16 MB of C.
+- `--fid-opt off|fast|size|aggressive` on `ccompile` and `dump-c` controls
+  Fides's work independently of `--cc-opt`: `off` keeps every function and
+  runs no mid-end; `fast` (the default) prunes unreachable code; `size` also
+  removes profiling-only C metadata without changing the C compiler flags;
+  `aggressive` prunes and runs the Fides mid-end. `off` cannot be combined
+  with `--size` or `--iropt`; an unknown level is an error.
 - `ccompile --size`: no external-profiling support, `-Os` with function and
-  data sections, unused sections dropped by the linker. Unreachable
-  functions, strings and globals are pruned in every build (`FID_C_PRUNE=0`
-  keeps them). How the modes compare: [optimization.md](optimization.md).
+  data sections, unused sections dropped by the linker, and symbols stripped
+  unless debug information is requested. `--cc-opt` overrides `-Os` without
+  disabling section garbage collection. Size mode has its own artifact-cache
+  key, so it cannot reuse a default-mode binary. Unreachable functions,
+  strings and globals are pruned in every build (`FID_C_PRUNE=0` keeps them).
+  How the modes compare: [optimization.md](optimization.md).
 
 ## Memory and test checks
 

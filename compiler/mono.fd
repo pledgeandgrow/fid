@@ -4204,11 +4204,123 @@ pub fn monomorphize(program: Program) -> Program {
 // For each call to a generic, re-infer the substitution from argument types
 // and use the correct mangled name.
 
+/// BG508: the result type of an unannotated direct generic call. The callee
+/// has already been specialized in `fixed`; infer the same substitution from
+/// its fixed arguments and apply it to the generic function's return type.
+/// Without this, lowering sees an unbound Slice and a following method call
+/// treats its element type as void.
+fn inferred_generic_call_type(original: Expr, fixed: Expr, generics: GenericFuncMap, current_func: Func) -> OptType {
+    match original {
+        Expr::Call(callee, _) => {
+            match generic_funcs_get(generics, callee) {
+                OptGenericFunc::Some(entry) => {
+                    match fixed {
+                        Expr::Call(_, args) => {
+                            var arg_types: Vec<Type> = Vec::new();
+                            var i: i64 = 0;
+                            while i < args.len() {
+                                arg_types.push(infer_expr_type(args.get(i), current_func));
+                                i = i + 1;
+                            }
+                            var subst: Vec<SubstEntry> = subst_with_result(entry.func, arg_types, entry.type_params);
+                            var k: i64 = 0;
+                            while k < entry.type_params.len() {
+                                if !subst_contains(subst, entry.type_params.get(k)) {
+                                    return OptType::None;
+                                }
+                                k = k + 1;
+                            }
+                            return OptType::Some(subst_type(entry.func.ret_ty, subst));
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptGenericFunc::None => {
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    return OptType::None;
+}
+
+/// BG508 refines an inferred slice result. Other inferred or explicitly
+/// typed declarations must keep the checker's type: in particular an
+/// associated-type result can already be concrete (for example str).
+fn mono_generic_result_refinement_ok(ty: OptType) -> bool {
+    match ty {
+        OptType::None => {
+            return true;
+        }
+        OptType::Some(t) => {
+            match t {
+                Type::Generic(name, _) => {
+                    return name == "Slice";
+                }
+                Type::Infer => {
+                    return true;
+                }
+                _ => {
+                    return false;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/// Replace a declaration in the type-inference context, or append a nested
+/// one so its type is visible to later expressions in that block. An unknown
+/// type needs the original expression for inference, so do not replace it
+/// with an already-specialized call whose return type cannot be inferred.
+fn mono_context_note_let(context: &mut Func, fixed: Stmt) {
+    match fixed {
+        Stmt::Let(name, ty, _, _, _, _, line) => {
+            match ty {
+                OptType::Some(_) => {
+                }
+                OptType::None => {
+                    return;
+                }
+            }
+            var found: bool = false;
+            var j: i64 = 0;
+            while j < context.body.len() {
+                match context.body.get(j) {
+                    Stmt::Let(old_name, _, _, _, _, _, old_line) => {
+                        if old_name == name && old_line == line {
+                            context.body.set(j, fixed);
+                            found = true;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                j = j + 1;
+            }
+            if !found {
+                context.body.push(fixed);
+            }
+        }
+        _ => {
+        }
+    }
+}
+
 pub fn fixup_generic_calls(stmts: Vec<Stmt>, generics: GenericFuncMap, gm: GenericMethodMap, current_func: Func) -> Vec<Stmt> {
     var result: Vec<Stmt> = Vec::new();
+    var context: Func = current_func;
     var i: i64 = 0;
     while i < stmts.len() {
-        result.push(fixup_generic_calls_stmt(stmts.get(i), generics, gm, current_func));
+        val fixed: Stmt = fixup_generic_calls_stmt(stmts.get(i), generics, gm, context);
+        // BG508: a later method call must see the refined type of an earlier
+        // inferred let, not the checker's lifetime-erased struct.Slice in the
+        // original body. Replace that declaration in the inference context;
+        // nested blocks append their own declarations to the enclosing one.
+        mono_context_note_let(&mut context, fixed);
+        result.push(fixed);
         i = i + 1;
     }
     return result;
@@ -4221,10 +4333,29 @@ pub fn fixup_generic_calls_stmt(stmt: Stmt, generics: GenericFuncMap, gm: Generi
         }
         Stmt::Let(name, ty, expr, is_mut, is_persist, annotations, line) => {
             var hinted: Vec<Expr> = fixup_hinted_call(expr, ty, generics, gm, current_func);
+            var fixed: Expr = expr;
             if hinted.len() > 0 {
-                return Stmt::Let(name, ty, hinted.get(0), is_mut, is_persist, annotations, line);
+                fixed = hinted.get(0);
+            } else {
+                fixed = fixup_generic_calls_expr(expr, generics, gm, current_func);
             }
-            return Stmt::Let(name, ty, fixup_generic_calls_expr(expr, generics, gm, current_func), is_mut, is_persist, annotations, line);
+            var fixed_ty: OptType = ty;
+            // The checker's inferred type can be Some(struct.Slice), not None:
+            // the lifetime-bearing generic was already erased to its layout.
+            // Refine only that layout or a wholly unknown type. An explicit
+            // concrete type, including a resolved associated type, wins.
+            var inferred: OptType = OptType::None;
+            if mono_generic_result_refinement_ok(ty) {
+                inferred = inferred_generic_call_type(expr, fixed, generics, current_func);
+            }
+            match inferred {
+                OptType::Some(it) => {
+                    fixed_ty = OptType::Some(it);
+                }
+                OptType::None => {
+                }
+            }
+            return Stmt::Let(name, fixed_ty, fixed, is_mut, is_persist, annotations, line);
         }
         Stmt::LetTuple(names, expr, line, line__m) => {
             return Stmt::LetTuple(names, fixup_generic_calls_expr(expr, generics, gm, current_func), line, line__m);
@@ -5039,9 +5170,31 @@ pub fn process_func(func: Func, ctx: &mut MonoCtx) -> Func {
     var method_calls_to_instantiate: Vec<GenericMethodCallEntry> = Vec::new();
 
     g_mono_touched = false;
+    var collect_context: Func = func;
     var i: i64 = 0;
     while i < func.body.len() {
-        collect_generic_calls_stmt(func.body.get(i), ctx.generics, ctx.generic_methods, &mut calls_to_instantiate, &mut method_calls_to_instantiate, func);
+        val stmt: Stmt = func.body.get(i);
+        collect_generic_calls_stmt(stmt, ctx.generics, ctx.generic_methods, &mut calls_to_instantiate, &mut method_calls_to_instantiate, collect_context);
+        // BG508: collection must learn an inferred direct generic result in
+        // source order too. Otherwise fixup names Slice__len__i64, but the
+        // instantiation list was built from the old, lifetime-erased Slice.
+        match stmt {
+            Stmt::Let(name, ty, expr, is_mut, is_persist, annotations, line) => {
+                var inferred: OptType = OptType::None;
+                if mono_generic_result_refinement_ok(ty) {
+                    inferred = inferred_generic_call_type(expr, expr, ctx.generics, collect_context);
+                }
+                match inferred {
+                    OptType::Some(it) => {
+                        mono_context_note_let(&mut collect_context, Stmt::Let(name, OptType::Some(it), expr, is_mut, is_persist, annotations, line));
+                    }
+                    OptType::None => {
+                    }
+                }
+            }
+            _ => {
+            }
+        }
         i = i + 1;
     }
     // SP3: a body that calls no generic, names no generic method, has no

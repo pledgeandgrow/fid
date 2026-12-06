@@ -661,7 +661,7 @@ fn tv_constf(c: f64, t: IrType) -> i64 {
 
 /// `a op b` on floats of type `ft` (bits), the result of type `rt`: IEEE
 /// arithmetic in f64, rounded to single for an f32; comparisons are false
-/// on a NaN but `!=`. Remainder and the bit operations are not computed.
+/// on a NaN but `!=`. Remainder is C's fmod; the bit operations are not computed.
 fn tv_fbinop(op: BinOp, a: i64, b: i64, ft: IrType, rt: IrType) -> TvK {
     var x: f64 = p_f64_from_bits(a);
     var y: f64 = p_f64_from_bits(b);
@@ -694,6 +694,8 @@ fn tv_fbinop(op: BinOp, a: i64, b: i64, ft: IrType, rt: IrType) -> TvK {
         r = x * y;
     } else if binop_eq(op, BinOp::Div) {
         r = x / y;
+    } else if binop_eq(op, BinOp::Mod) {
+        r = x % y;
     } else {
         return tv_k(2, 0);
     }
@@ -1237,6 +1239,9 @@ fn tv_shape_x(f: &IrFunction, gc: i64, wide: bool) -> TvShape {
                     ok = wide;
                 }
                 Inst::MakeDyn(_, _, _) => {
+                    ok = wide;
+                }
+                Inst::StructCopy(_, _, _) => {
                     ok = wide;
                 }
                 Inst::DynCall(_, _, _, _, _) => {
@@ -1901,6 +1906,9 @@ pub fn tv_constk(f: &IrFunction, v: i64, d: i64) -> TvK {
                     }
                     return tv_k(0, 0);
                 }
+                Inst::ConstFloat(c, t) => {
+                    return tv_k(0, tv_constf(c, t));
+                }
                 Inst::BinOp(op, l, r, t) => {
                     var ka: TvK = tv_constk(f, l, d + 1);
                     if ka.kind == 0 {
@@ -2293,7 +2301,10 @@ pub fn tv_structural(pname: str, pre: &IrFunction, post: &IrFunction) -> str {
         var pm: Vec<i64> = Vec::new();
         var mi: i64 = 0;
         while mi < cx.plain_b.len() {
-            if mi < nva {
+            // next_value is the first free id, not the largest old id. The
+            // +1 used for witness tables must not classify the first new
+            // phi slot as an old, non-plain value.
+            if mi < pre.next_value {
                 pm.push(cx.plain_a.get(mi));
             } else {
                 pm.push(cx.plain_b.get(mi));
@@ -3431,8 +3442,31 @@ fn tv_live_of(f: &IrFunction) -> Vec<i64> {
     return live;
 }
 
+/// Fault the value returned by `f`. If it is a direct call, prefer one of
+/// its real arguments to unrelated setup constants elsewhere in the body;
+/// argument 0 is the synthetic environment and may be unused.
+fn tv_inject_return(f: &mut IrFunction, x: i64) -> bool {
+    if tv_inject_at(f, x) {
+        return true;
+    }
+    match peir_inst_of(f, x) {
+        Inst::Call(_, cargs, _, _) => {
+            var ai: i64 = 1;
+            while ai < cargs.len() {
+                if tv_inject_at(f, cargs.get(ai)) {
+                    return true;
+                }
+                ai = ai + 1;
+            }
+        }
+        _ => {
+        }
+    }
+    return false;
+}
+
 /// Put a fault into `f`: the value its first return returns is computed
-/// wrongly (tv_inject_at), else the first value anywhere that can be and
+/// wrongly (tv_inject_return), else the first value anywhere that can be and
 /// that what the function does depends on (tv_live_of; 2g.90). False when
 /// `f` has none.
 fn tv_inject_fn(f: &mut IrFunction) -> bool {
@@ -3446,7 +3480,7 @@ fn tv_inject_fn(f: &mut IrFunction) -> bool {
                 Inst::Return(rv) => {
                     match rv {
                         OptValueId::Some(x) => {
-                            if tv_inject_at(f, x) {
+                            if tv_inject_return(f, x) {
                                 return true;
                             }
                         }
@@ -3982,6 +4016,7 @@ pub struct TvMod {
     pub index: i64,
     pub has_main: bool,
     pub globals: Vec<GlobalEntry>,
+    pub struct_layouts: Vec<StructLayoutEntry>,
 }
 
 /// A copy of `f` the passes cannot change, every field kept (tv_snapshot
@@ -4008,7 +4043,7 @@ fn tv_copy(f: IrFunction) -> IrFunction {
 /// empty TvMod otherwise, which tv_mod_after does not read).
 pub fn tv_mod_before(module: &IrModule) -> TvMod {
     var m: TvMod = TvMod {
-        on: false, entries: Vec::new(), hashes: Vec::new(), index: 0, has_main: false, globals: Vec::new()
+        on: false, entries: Vec::new(), hashes: Vec::new(), index: 0, has_main: false, globals: Vec::new(), struct_layouts: Vec::new()
     };
     if !tv_on() {
         return m;
@@ -4016,6 +4051,7 @@ pub fn tv_mod_before(module: &IrModule) -> TvMod {
     m.on = true;
     m.index = HashMap_new();
     m.globals = module.globals.clone();
+    m.struct_layouts = module.struct_layouts.clone();
     var i: i64 = 0;
     while i < module.functions.len() {
         var e: IrFunctionEntry = module.functions.get(i);
@@ -4045,6 +4081,7 @@ pub struct TvWorld {
     pub shapes: Vec<TvShape>,
     pub fref: i64,
     pub gc: i64,
+    pub struct_layouts: Vec<StructLayoutEntry>,
     // FC121: per position, 1 the function is the same in the other module,
     // 2 not, 0 not known yet (tv_wsame)
     pub same: Vec<i64>,
@@ -4057,7 +4094,7 @@ fn tv_fnref_val(nm: str) -> i64 {
 
 fn tv_world(names: Vec<str>, fns: Vec<IrFunction>, gc: i64) -> TvWorld {
     var w: TvWorld = TvWorld {
-        names: names, fns: fns, index: HashMap_new(), st: Vec::new(), shapes: Vec::new(), fref: HashMap_new(), gc: gc, same: Vec::new()
+        names: names, fns: fns, index: HashMap_new(), st: Vec::new(), shapes: Vec::new(), fref: HashMap_new(), gc: gc, struct_layouts: Vec::new(), same: Vec::new()
     };
     var i: i64 = 0;
     while i < w.names.len() {
@@ -4087,7 +4124,9 @@ fn tv_world_of(module: &IrModule, gc: i64) -> TvWorld {
         fns.push(e.func);
         i = i + 1;
     }
-    return tv_world(names, fns, gc);
+    var w: TvWorld = tv_world(names, fns, gc);
+    w.struct_layouts = module.struct_layouts.clone();
+    return w;
 }
 
 fn tv_world_pre(m: &TvMod, gc: i64) -> TvWorld {
@@ -4100,7 +4139,9 @@ fn tv_world_pre(m: &TvMod, gc: i64) -> TvWorld {
         fns.push(e.func);
         i = i + 1;
     }
-    return tv_world(names, fns, gc);
+    var w: TvWorld = tv_world(names, fns, gc);
+    w.struct_layouts = m.struct_layouts.clone();
+    return w;
 }
 
 /// 1 when the evaluator can run the function at `at` of `w`, else 0 (its
@@ -4481,7 +4522,10 @@ fn tv_wmodel(nm: str, argv: &Vec<i64>, rt: IrType, run: &mut TvRun) -> TvOut {
         out.val = a1;
         return out;
     }
-    if (nm == "Vec_new" && n == 1) || (nm == "Vec_new_sized" && n == 2) || (nm == "Vec_new_typed" && n == 3) {
+    if (nm == "Vec_new" && n == 1) || (nm == "Vec_new_sized" && n == 2) || (nm == "Vec_new_typed" && n == 3) || (nm == "Vec_init_typed" && n == 4) {
+        // Vec_init_typed initializes a caller-provided stack header. A model
+        // handle has the same Vec observations without aliasing that stack
+        // address (which vecsroa may remove altogether).
         var h: i64 = tv_halloc(run, TV_RG_VEC);
         if h == 0 {
             out.kind = 5;
@@ -4538,7 +4582,7 @@ fn tv_wvec(nm: str, argv: &Vec<i64>, rt: IrType, run: &mut TvRun) -> TvOut {
         }
         return out;
     }
-    if (nm == "Vec_drop" || nm == "vec_own") && n == 2 {
+    if (nm == "Vec_drop" || nm == "Vec_drop_inplace" || nm == "vec_own") && n == 2 {
         return out;
     }
     // any other use of a modeled Vec: not computed
@@ -4647,6 +4691,26 @@ fn tv_wcall(wa: &mut TvWorld, wb: &mut TvWorld, side: i64, nm: str, argv: &Vec<i
             }
             ai = ai + 1;
         }
+        if side == 0 {
+            // envtrim also removes this argument at nested call sites. If the
+            // callee cannot be run, its observation must not depend on the
+            // environment word that its pre-pass body provably never read.
+            var cai: i64 = HashMap_get(wa.index, nm) - 1;
+            var cbi: i64 = HashMap_get(wb.index, nm) - 1;
+            if cai >= 0 && cbi >= 0 {
+                var af: IrFunction = wa.fns.get(cai);
+                var bf: IrFunction = wb.fns.get(cbi);
+                if argv.len() == af.params.len() && tv_env_drop(&af, &bf) == 0 {
+                    var trimmed: Vec<i64> = Vec::new();
+                    var ti: i64 = 1;
+                    while ti < argv.len() {
+                        trimmed.push(argv.get(ti));
+                        ti = ti + 1;
+                    }
+                    return tv_wopaque(nm, &trimmed, rt, eff, run);
+                }
+            }
+        }
         return tv_wopaque(nm, argv, rt, eff, run);
     }
     return out;
@@ -4666,6 +4730,52 @@ fn tv_sret_ty(t: IrType) -> bool {
         }
     }
     return false;
+}
+
+/// The byte size in this module. Unlike ir_type_size, structs and arrays of
+/// structs use the module's layouts (the same sizes as StructCopy codegen).
+fn tv_wtype_size(w: &TvWorld, t: IrType) -> i64 {
+    match t {
+        IrType::Struct(name) => {
+            var i: i64 = 0;
+            while i < w.struct_layouts.len() {
+                var e: StructLayoutEntry = w.struct_layouts.get(i);
+                if e.name == name {
+                    return e.layout.size;
+                }
+                i = i + 1;
+            }
+            return 0;
+        }
+        IrType::Array(elem, count) => {
+            return tv_wtype_size(w, box_ir_type_unbox(elem)) * count;
+        }
+        _ => {
+            return ir_type_size(t);
+        }
+    }
+    return 0;
+}
+
+/// Copy a whole-word aggregate as StructCopy and struct-typed Store do in the
+/// backends. Other layouts stay uninterpreted rather than inventing padding.
+fn tv_wcopy(wa: &TvWorld, wb: &TvWorld, side: i64, run: &mut TvRun, dst: i64, src: i64, ty: IrType) -> bool {
+    var size: i64 = tv_wtype_size(wa, ty);
+    if side == 1 {
+        size = tv_wtype_size(wb, ty);
+    }
+    if size <= 0 || size % 8 != 0 {
+        return false;
+    }
+    var off: i64 = 0;
+    while off < size {
+        var v: TvK = tv_mload(run, src + off, IrType::I64);
+        if v.kind != 0 || !tv_mstore(run, dst + off, v.v) {
+            return false;
+        }
+        off = off + 8;
+    }
+    return true;
 }
 
 /// tv_eval across the module: calls are followed into the functions of the
@@ -4688,12 +4798,14 @@ fn tv_weval(wa: &mut TvWorld, wb: &mut TvWorld, side: i64, f: &IrFunction, sh: &
     };
     var b: i64 = 0;
     var done: bool = false;
+    var last: i64 = -1;
     while !done {
         var ids: Vec<i64> = f.blocks.get(b).instructions;
         var k: i64 = 0;
         var nxt: i64 = -1;
         while k < ids.len() && nxt < 0 && !done {
             var id: i64 = ids.get(k);
+            last = id;
             run.steps = run.steps + 1;
             if run.steps > run.limit {
                 out.kind = 4;
@@ -4762,10 +4874,61 @@ fn tv_weval(wa: &mut TvWorld, wb: &mut TvWorld, side: i64, f: &IrFunction, sh: &
                             }
                         }
                     }
-                    Inst::Store(p, v, _) => {
-                        if tv_get(&sh.plain, p) == 1 {
+                    Inst::Store(p, v, store_ty) => {
+                        // As in codegen_c, pe_ir, nat_ir and interp: an explicit
+                        // Struct store, or one through a Ptr(Struct), copies the
+                        // pointee's bytes; the source value is its address.
+                        var copy_ty: IrType = IrType::Void;
+                        var is_copy: bool = false;
+                        match store_ty {
+                            OptIrType::Some(sty) => {
+                                match sty {
+                                    IrType::Struct(_) => {
+                                        copy_ty = sty;
+                                        is_copy = true;
+                                    }
+                                    _ => {
+                                    }
+                                }
+                            }
+                            OptIrType::None => {
+                                match IrFunction_get_meta(f, p) {
+                                    OptValueMeta::Some(pm) => {
+                                        match pm.ty {
+                                            IrType::Ptr(inner) => {
+                                                var pointee: IrType = box_ir_type_unbox(inner);
+                                                match pointee {
+                                                    IrType::Struct(_) => {
+                                                        copy_ty = pointee;
+                                                        is_copy = true;
+                                                    }
+                                                    _ => {
+                                                    }
+                                                }
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                    }
+                                    OptValueMeta::None => {
+                                    }
+                                }
+                            }
+                        }
+                        if is_copy {
+                            if !tv_wcopy(wa, wb, side, run, tv_get(&vals, p), tv_get(&vals, v), copy_ty) {
+                                out.kind = 5;
+                                done = true;
+                            }
+                        } else if tv_get(&sh.plain, p) == 1 {
                             mem.set(p, tv_get(&vals, v));
                         } else if !tv_mstore(run, tv_get(&vals, p), tv_get(&vals, v)) {
+                            out.kind = 5;
+                            done = true;
+                        }
+                    }
+                    Inst::StructCopy(dst, src, sty) => {
+                        if !tv_wcopy(wa, wb, side, run, tv_get(&vals, dst), tv_get(&vals, src), sty) {
                             out.kind = 5;
                             done = true;
                         }
@@ -4775,7 +4938,10 @@ fn tv_weval(wa: &mut TvWorld, wb: &mut TvWorld, side: i64, f: &IrFunction, sh: &
                         vals.set(id, tv_get(&vals, fp0) + fidx * 8);
                     }
                     Inst::GetElemPtr(ep0, ei, ety) => {
-                        var esz: i64 = ir_type_size(ety);
+                        var esz: i64 = tv_wtype_size(wa, ety);
+                        if side == 1 {
+                            esz = tv_wtype_size(wb, ety);
+                        }
                         var eiv: i64 = tv_get(&vals, ei);
                         if esz <= 0 || eiv < 0 - TV_ASPAN || eiv > TV_ASPAN {
                             out.kind = 5;
@@ -5026,6 +5192,9 @@ fn tv_weval(wa: &mut TvWorld, wb: &mut TvWorld, side: i64, f: &IrFunction, sh: &
     }
     out.trace = run.trace;
     out.steps = run.steps;
+    if tv_trace_on() && out.kind != 0 {
+        p_eprint_str("tv weval " + f.name + ": kind " + int_to_str(out.kind) + " at block " + int_to_str(f.blocks.get(b).id) + " inst %" + int_to_str(last) + " after " + int_to_str(run.steps) + " steps (side " + int_to_str(side) + ")\n");
+    }
     return out;
 }
 
@@ -5064,10 +5233,16 @@ fn tv_wrandom_x(wa: &mut TvWorld, wb: &mut TvWorld, fa: &IrFunction, fb: &IrFunc
     }
     var sa: TvShape = tv_shape_x(fa, wa.gc, true);
     if !sa.ok {
+        if tv_trace_on() {
+            p_eprint_str("tv weval " + fa.name + ": shape before the pass is not supported\n");
+        }
         return "n/a";
     }
     var sb: TvShape = tv_shape_x(fb, wb.gc, true);
     if !sb.ok {
+        if tv_trace_on() {
+            p_eprint_str("tv weval " + fb.name + ": shape after the pass is not supported\n");
+        }
         return "n/a";
     }
     var seed: i64 = tv_hash_str(fa.name);
@@ -6211,6 +6386,15 @@ pub fn tv_mod_after(pname: str, pre: &TvMod, module: &mut IrModule) -> bool {
         var fname: str = pre.entries.get(froms.get(t)).name;
         var fixed: Vec<i64> = tv_fixed(&fx, fname, fa.params.len());
         var why: str = tv_mod_check(pname, &mut wa, &mut wb, &fa, &fb, &fixed);
+        if tv_log_on() {
+            var verdict: str = "accepted";
+            if why == "n/a" {
+                verdict = "not checkable";
+            } else if str_len(why) > 0 {
+                verdict = "rejected";
+            }
+            p_eprint_str("tv: " + fname + " after " + pname + ": " + verdict + "\n");
+        }
         if why == "n/a" {
             g_tv_unchecked = g_tv_unchecked + 1;
             tv_note_na(pname);
@@ -6556,6 +6740,18 @@ fn tvs_fold(c: i64) -> str {
     tvs_ret(&mut f, s);
     var g: IrFunction = tv_snapshot(&f);
     IrFunction_set_inst(&mut g, m, Inst::ConstInt(c, IrType::I64));
+    return tv_check("fold", &f, &g);
+}
+
+/// FC122: fold 5.5 % 2.0 (C's fmod) into a float constant.
+fn tvs_fold_float(c: f64) -> str {
+    var f: IrFunction = IrFunction_new("tvs_fold_float", IrType::F64);
+    var a: i64 = IrFunction_emit(&mut f, Inst::ConstFloat(5.5, IrType::F64));
+    var b: i64 = IrFunction_emit(&mut f, Inst::ConstFloat(2.0, IrType::F64));
+    var m: i64 = IrFunction_emit(&mut f, Inst::BinOp(BinOp::Mod, a, b, IrType::F64));
+    tvs_ret(&mut f, m);
+    var g: IrFunction = tv_snapshot(&f);
+    IrFunction_set_inst(&mut g, m, Inst::ConstFloat(c, IrType::F64));
     return tv_check("fold", &f, &g);
 }
 
@@ -7061,6 +7257,8 @@ pub fn tv_selftest() -> i64 {
     var n: i64 = 0;
     n = n + tvs_expect("fold of 2 * 3 into 6", tvs_fold(6), true, &mut bad);
     n = n + tvs_expect("fold of 2 * 3 into 7", tvs_fold(7), false, &mut bad);
+    n = n + tvs_expect("fold of 5.5 % 2.0 into 1.5", tvs_fold_float(1.5), true, &mut bad);
+    n = n + tvs_expect("fold of 5.5 % 2.0 into 2.5", tvs_fold_float(2.5), false, &mut bad);
     n = n + tvs_expect("fold of an addition that overflows", tvs_fold_panic(), false, &mut bad);
     n = n + tvs_expect("dce of an unused bit operation", tvs_dce(BinOp::BitAnd), true, &mut bad);
     n = n + tvs_expect("dce of a division that may panic", tvs_dce(BinOp::Div), false, &mut bad);
@@ -7871,7 +8069,7 @@ pub fn tv_pair_check(pname: str, an: Vec<str>, af: Vec<IrFunction>, bn: Vec<str>
     // by the pass: removed globals are not tested here)
     if pname == "deadf" {
         var dm: TvMod = TvMod {
-            on: true, entries: Vec::new(), hashes: Vec::new(), index: HashMap_new(), has_main: false, globals: globals.clone()
+            on: true, entries: Vec::new(), hashes: Vec::new(), index: HashMap_new(), has_main: false, globals: globals.clone(), struct_layouts: Vec::new()
         };
         var di: i64 = 0;
         while di < af.len() {

@@ -13,9 +13,9 @@
 #
 # Stage 0 is a pinned self-hosted compiler, release/stage0/fid(.exe), checked
 # against the hash in scripts/stage0.sha256 (ST1: the Rust compiler is frozen
-# and only kept as the test harness). Without a pinned stage 0 the build
-# starts cold from the Rust compiler (target/release/fidesc); STAGE0=<exe>
-# overrides both. The compiler's own source must stay compilable by the
+# and kept for the test harness and experimental cold-bootstrap proof). The
+# normal build fetches stage 0 and never falls back to fidesc; STAGE0=<exe>
+# overrides the pin. The compiler's own source must stay compilable by the
 # pinned stage 0: a language change lands in two steps, the compiler first,
 # its own source after the next pin.
 #

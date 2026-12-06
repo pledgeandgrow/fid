@@ -170,6 +170,39 @@ if [ -f "$TMP/h.exe" ] && [ -f "$TMP/hs.exe" ] && [ "$("$TMP/h.exe")" = "$("$TMP
 else
     bad "om81 --size build failed or prints differently"
 fi
+
+# OM59/OM81: the artifact key distinguishes --size even at the same explicit
+# C optimization level. Repeating either mode reuses only its own artifact.
+cache_exe="$TMP/cache-key.exe"
+if "$FID" ccompile tests/bootstrap/hello.fd --cc-opt 2 -o "$cache_exe" > "$TMP/cache-default.log" 2>&1; then
+    default_sum=$(sha256sum "$cache_exe" | cut -d' ' -f1)
+    rm -f "$cache_exe"
+    "$FID" ccompile tests/bootstrap/hello.fd --size --cc-opt 2 -o "$cache_exe" > "$TMP/cache-size.log" 2>&1
+    size_sum=$(sha256sum "$cache_exe" | cut -d' ' -f1)
+    if ! grep -q 'Reused cached artifact' "$TMP/cache-size.log" && [ "$size_sum" != "$default_sum" ]; then
+        ok "om59 --size --cc-opt 2 does not reuse the default --cc-opt 2 artifact"
+    else
+        bad "om59 size/default cache collision or missing size build"
+    fi
+    rm -f "$cache_exe"
+    "$FID" ccompile tests/bootstrap/hello.fd --size --cc-opt 2 -o "$cache_exe" > "$TMP/cache-size2.log" 2>&1
+    size_sum2=$(sha256sum "$cache_exe" | cut -d' ' -f1)
+    if grep -q 'Reused cached artifact' "$TMP/cache-size2.log" && [ "$size_sum2" = "$size_sum" ]; then
+        ok "om59 an identical --size build reuses a byte-identical artifact"
+    else
+        bad "om59 repeated --size build did not reuse its own artifact"
+    fi
+    rm -f "$cache_exe"
+    "$FID" ccompile tests/bootstrap/hello.fd --cc-opt 2 -o "$cache_exe" > "$TMP/cache-default2.log" 2>&1
+    default_sum2=$(sha256sum "$cache_exe" | cut -d' ' -f1)
+    if grep -q 'Reused cached artifact' "$TMP/cache-default2.log" && [ "$default_sum2" = "$default_sum" ]; then
+        ok "om59 returning to default mode reuses the original artifact"
+    else
+        bad "om59 default artifact changed after a --size build"
+    fi
+else
+    bad "om59 initial cache-key build failed"
+fi
 cat > "$TMP/om48p.fd" <<'FD'
 fn main() -> i64 {
     val r: i64 = p_prof_start();

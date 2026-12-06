@@ -14,11 +14,12 @@ documents and modules is [INDEX.md](INDEX.md).
   runs 3 stages and checks the fixpoint (stage 2 C == stage 3 C), giving
   `release/fid.exe`, which the installer ships. `fid` checks more than the
   Rust compiler: generics, borrows, safety annotations and borrowed strings
-  ([language-guide.md § 10](docs/reference/language-guide.md)).
-- **`src/*.rs` (`fidesc`) is frozen as a language implementation.** It
-  builds stage 1 when `compiler/*.fd` changes and runs the test harness. Do
-  not extend it. The Dec 5 cold-bootstrap repairs in its generated-C runtime
-  and ownership lowering are intentional bug fixes, not renewed development.
+  ([language-guide.md](docs/reference/language-guide.md#where-fid-and-fidesc-differ)).
+- **`src/*.rs` (`fidesc`) is frozen as a language implementation.** It runs
+  the Rust test harness and supports the experimental cold-bootstrap proof;
+  normal builds use pinned stage 0. Do not extend it. The Dec 5 cold-bootstrap
+  repairs in its generated-C runtime and ownership lowering are intentional
+  bug fixes, not renewed development.
 - **On this dev machine the commit limit, not free RAM, is the build wall.**
   Compare `CommitLimit - CommittedBytes` before a build. `fid emit
   compiler/main.fd` peaks at about 5.4 GiB of commit (Dec 4: 499 s), so do
@@ -78,6 +79,7 @@ bash scripts/rules-smt.sh release/fid.exe             # rewrite rules proved by 
 NATIVE=1 bash scripts/pass-matrix.sh aarch64-linux    # each pass off: same results
 python3 scripts/counts.py --write docs/reference/counts.md
 python3 scripts/roadmap-check.py
+python3 scripts/docs-check.py             # tracked Markdown: UTF-8 + local links
 ```
 
 The suite's reference (`fid run` of FID) must be a **C-built** `fid`. A

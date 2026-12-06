@@ -52,13 +52,25 @@ jobs:
       # API 35 x86_64 image may need installing
       - name: Android emulator and system image
         run: |
-          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64' 'platforms;android-35'
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          yes | sdkmanager --licenses > /dev/null || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          [ -n "$SDK_ROOT" ] || { echo 'ANDROID_HOME or ANDROID_SDK_ROOT must name the SDK'; exit 1; }
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          AVDMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/avdmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$SDK_ROOT/cmdline-tools/bin/sdkmanager"
+          [ -x "$AVDMANAGER" ] || AVDMANAGER="$SDK_ROOT/cmdline-tools/bin/avdmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager || true)"
+          [ -x "$AVDMANAGER" ] || AVDMANAGER="$(command -v avdmanager || true)"
+          [ -n "$SDKMANAGER" ] && [ -n "$AVDMANAGER" ] || { echo 'Android command-line tools are not installed'; exit 1; }
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64' 'platforms;android-35'
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "AVDMANAGER=$AVDMANAGER" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
       - name: Boot the emulator
         run: |
-          avdmanager create avd -n fid_test -k 'system-images;android-35;google_apis;x86_64' -d pixel_6 --force
+          "$AVDMANAGER" create avd -n fid_test -k 'system-images;android-35;google_apis;x86_64' -d pixel_6 --force
           "$ANDROID_HOME/emulator/emulator" -avd fid_test -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -accel on &
           adb wait-for-device
           for i in $(seq 1 60); do

@@ -89,7 +89,7 @@
       where bugs have clustered (BG32, BG82, BG125). Measure the gain
       before starting: it may be small.
       Dec measurement (emit backend): a Vec moved by value into a fn and
-      back (`v = grow(v)`, push per call) copies its buffer every call —
+      back (`v = grow(v)`, push per call) copies its buffer every call â€”
       300k pushes on a growing Vec: 82 s; the same loop on fresh Vecs:
       0.35 s. The gain is large on this shape, not small.
       First version: about a week. Solid: 2-3 weeks.

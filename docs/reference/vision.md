@@ -10,8 +10,8 @@ goal the compiler does not meet yet, the text says so.
 
 A systems language whose safety and security are checked at compile time,
 with no garbage collector and its own toolchain from parser to machine code.
-Its core is one combination: borrow-checked references without lifetime
-annotations, capabilities, effects, memory budgets and `comptime`, with
+Its core is one combination: borrow-checked references with lifetimes usually
+inferred, capabilities, effects, memory budgets and `comptime`, with
 native code and no runtime. Domain features (real-time, firmware, gas,
 contracts, audit) are rules over that core, opt-in per function.
 
@@ -59,8 +59,8 @@ What Fides is not:
 9. **Readable by tools and assistants.** Types and effects say what code
    does; [reference.md](reference.md) cites the compiler function behind
    each rule, and every error carries a code and a Fix line.
-10. **Learnable in a week** (a goal): familiar Rust-like syntax, no lifetime
-    annotations, clear errors.
+10. **Learnable in a week** (a goal): familiar Rust-like syntax, lifetimes
+    usually inferred, clear errors.
 11. **Domain features cost nothing unless used.** An annotation adds checker
     work only where it is attached; domain modules (`banking`, `medical`,
     ...) are never imported implicitly and must not pull in heavy runtime

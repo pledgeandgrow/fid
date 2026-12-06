@@ -73,6 +73,17 @@ pub fn iropt_native_wasm(module: &mut IrModule) {
     iropt_native(module);
 }
 
+/// The C generator's specialized calls to core helpers include the synthetic
+/// environment word explicitly.  Unlike the native backends, it cannot drop
+/// that word when envtrim proves it unused, so keep the uniform C ABI here.
+var g_iro_keep_c_env: bool = false;
+
+pub fn iropt_native_c(module: &mut IrModule) {
+    g_iro_keep_c_env = true;
+    iropt_native(module);
+    g_iro_keep_c_env = false;
+}
+
 /// FC24: FID_VERIFY=each, read once per iropt_native.
 var g_iro_verify_each: bool = false;
 
@@ -173,6 +184,7 @@ pub fn iropt_native(module: &mut IrModule) {
     if on_cdev {
         tm0 = iro_clock(timing);
         ime_trace("closuredevirt", "-");
+        var tvm_cdev0: TvMod = tv_mod_before(module);
         var cfi: i64 = 0;
         while cfi < module.functions.len() {
             var cent: IrFunctionEntry = module.functions.get(cfi);
@@ -187,6 +199,7 @@ pub fn iropt_native(module: &mut IrModule) {
             }
             cfi = cfi + 1;
         }
+        var _tv_cdev0: bool = tv_mod_after("closuredevirt", &tvm_cdev0, module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0);
         iro_verify_each(module, "closuredevirt");
     }
@@ -213,7 +226,11 @@ pub fn iropt_native(module: &mut IrModule) {
     if iro_pass_on("dynspec") {
         tm0 = iro_clock(timing);
         ime_trace("dynspec", "-");
+        var tvm_dyn: TvMod = tv_mod_before(module);
         n_dspec = iro_dyn_specialize(module);
+        if !tv_mod_after("dynspec", &tvm_dyn, module) {
+            n_dspec = 0;
+        }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "dynspec", timing, tm0);
         iro_verify_each(module, "dynspec");
     }
@@ -226,7 +243,12 @@ pub fn iropt_native(module: &mut IrModule) {
     if iro_pass_on("fielddevirt") {
         tm0 = iro_clock(timing);
         ime_trace("fielddevirt", "-");
+        var tvm_fdv: TvMod = tv_mod_before(module);
         iro_field_devirt(module, &mut n_fdv);
+        if !tv_mod_after("fielddevirt", &tvm_fdv, module) {
+            n_fdv.set(0, 0);
+            n_fdv.set(1, 0);
+        }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "fielddevirt", timing, tm0);
         iro_verify_each(module, "fielddevirt");
     }
@@ -238,7 +260,9 @@ pub fn iropt_native(module: &mut IrModule) {
     if on_soleown || on_vecsroa {
         tm0 = iro_clock(timing);
         ime_trace("vecsroa", "-");
+        var tvm_vec: TvMod = tv_mod_before(module);
         iro_vec_locals(module, on_soleown, on_vecsroa);
+        var _tv_vec: bool = tv_mod_after("vecsroa", &tvm_vec, module);
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "vecsroa", timing, tm0);
         iro_verify_each(module, "vecsroa");
     }
@@ -326,7 +350,7 @@ pub fn iropt_native(module: &mut IrModule) {
     // emitted with envtrim on and off, through pe_ir and --nat, prints the
     // same. On by default since Nov 17; FID_IROPT_OFF=envtrim turns it off
     // (tests/tooling/wp-defaults-check.sh runs the suite both ways).
-    var on_envtrim: bool = iro_pass_on("envtrim");
+    var on_envtrim: bool = !g_iro_keep_c_env && iro_pass_on("envtrim");
     var n_envtrim: i64 = 0;
     var on_ipcp: bool = iro_pass_on("ipcp") && ime_on("ipcp");
     // WP14 (spec) on by default since Nov 17: only hot values are cloned
@@ -396,7 +420,11 @@ pub fn iropt_native(module: &mut IrModule) {
     if has_main && on_envtrim {
         tm0 = iro_clock(timing);
         ime_trace("envtrim", "-");
+        var tvm_env: TvMod = tv_mod_before(module);
         n_envtrim = iro_env_trim(module);
+        if !tv_mod_after("envtrim", &tvm_env, module) {
+            n_envtrim = 0;
+        }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "envtrim", timing, tm0);
         iro_verify_each(module, "envtrim");
     }
@@ -705,7 +733,12 @@ pub fn iropt_native(module: &mut IrModule) {
         if on_cdev {
             tm0 = iro_clock(timing);
             ime_trace("closuredevirt", f.name);
+            var tv_cpre: IrFunction = tv_before(&f);
             var cdv: bool = iro_closure_devirt(module, &mut f);
+            if cdv && !tv_after_in("closuredevirt", module, &tv_cpre, &mut f) {
+                cdv = false;
+                iro_uses_forget();
+            }
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "closuredevirt", timing, tm0);
             iro_verify_fn_each(&mut f, "closuredevirt");
             if cdv {
@@ -724,7 +757,12 @@ pub fn iropt_native(module: &mut IrModule) {
         if on_quiet {
             tm0 = iro_clock(timing);
             ime_trace("quietcall", f.name);
+            var tv_qpre: IrFunction = tv_before(&f);
             var dcl: bool = iro_dead_calls(module, &quiet_masks, &mut f);
+            if dcl && !tv_after_in("quietcall", module, &tv_qpre, &mut f) {
+                dcl = false;
+                iro_uses_forget();
+            }
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "quietcall", timing, tm0);
             iro_verify_fn_each(&mut f, "quietcall");
             if dcl {
@@ -798,7 +836,12 @@ pub fn iropt_native(module: &mut IrModule) {
         if on_version {
             tm0 = iro_clock(timing);
             ime_trace("version", f.name);
+            var tv_vpre: IrFunction = tv_before(&f);
             f = iro_version(f);
+            if g_iro_nver > 0 && !tv_after_in("version", module, &tv_vpre, &mut f) {
+                g_iro_nver = 0;
+                iro_uses_forget();
+            }
             iro_uses_forget();
             iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "version", timing, tm0);
             iro_verify_fn_each(&mut f, "version");
@@ -884,8 +927,13 @@ pub fn iropt_native(module: &mut IrModule) {
     if has_main && iro_pass_on("deadf") {
         tm0 = iro_clock(timing);
         ime_trace("deadf", "-");
+        var tvm_dead: TvMod = tv_mod_before(module);
         deadf = IrModule_dead_function_elimination(module);
         deadg = IrModule_dead_global_elimination(module);
+        if !tv_mod_after("deadf", &tvm_dead, module) {
+            deadf = 0;
+            deadg = 0;
+        }
         iro_time_note(&mut tp_names, &mut tp_ms, &mut tp_hits, "deadf", timing, tm0);
         iro_verify_each(module, "deadf");
     }

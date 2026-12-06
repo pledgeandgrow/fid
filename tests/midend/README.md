@@ -11,6 +11,7 @@ limits, NaN.
 | fold.fd | fold; fold,sccp,simplify |
 | sccp.fd | sccp; branchfacts; sccp,branchfacts,fold |
 | gvn.fd | gvn; gvn,forward |
+| gvn_ops.fd | gvn; gvn,forward (exact assertions for every keyed operation class) |
 | licm.fd | licm; licm,licmguard,licmcall |
 | dse.fd | dse; dse,dalloca,lendref |
 | dce.fd | dce; dce,quietcall |
@@ -33,6 +34,13 @@ limits, NaN.
 - `//@ pass: <names>`: one per line; `<names>` is given to `FID_IROPT_OFF`
   as it is (a comma list turns several passes off at once). Pass names are
   those of docs/verification/kill-switches.md.
+- `//@ ir: <fn>|<line>`: after optimization, `<fn>` printed by `fid opt --fn`
+  must contain exactly `<line>` after leading and trailing whitespace is
+  removed. The final block/instruction totals pin the overall IR shape; an
+  individual instruction line can also pin a fold or rewrite.
+- `//@ ir-off: <names>`: disable these passes only while producing IR for the
+  file's exact assertions. Use this to keep small functions from being inlined
+  away before their own optimized IR can be checked; runtime lanes are unchanged.
 
 ## Running
 

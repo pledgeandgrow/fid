@@ -39,7 +39,8 @@
 # 6. FC122, floats: tests/verify/tv_float_nbody.fd (nbody and small
 #    f64/f32/u64 functions) with FID_VALIDATE=1 FID_TV_LOG=1: expected
 #    output, 0 rejected, tvf_ and nbody functions "accepted"; then with its
-#    //@ env faults (FID_TV_INJECT_KIND=float): every fault caught.
+#    //@ env faults (FID_TV_INJECT_KIND=float): every fault caught. The
+#    spectral-norm and mandelbrot programs must also validate.
 # 7. FC121: tests/verify/tv_passes.fd, whose tvm_ functions the passes
 #    checked since Dec 4 change (closuredevirt, dynspec, fielddevirt,
 #    vecsroa/soleown, envtrim, quietcall, version, deadf; rules and egraph
@@ -48,7 +49,8 @@
 #    fc121.tvp checks the same passes on pairs in step 1b).
 # 5. SUITE=1: every tests/bootstrap program that is not expected to fail,
 #    built with FID_VALIDATE=1 and without: one line each,
-#      SAME    same output and exit status, nothing rejected
+#      SAME    same output and exit status, nothing rejected; duration values
+#              (for example 12ms or 1.5 s) are normalized in benchmark output
 #      REJECT  a pass result was rejected (the lines follow: each is a
 #              miscompile the validator stopped, or a false alarm of it)
 #      DIFF    output or exit status differ
@@ -77,6 +79,13 @@ expected() {
 # the //@ env: lines of a test, as NAME=value words
 envs_of() {
   sed -n 's|^//@ env: *\(.*\)$|\1|p' "$1" | tr -d '\r'
+}
+
+# Benchmark timings are not deterministic. Normalize a number immediately
+# attached to a time unit (or separated from it by spaces), but retain every
+# other byte so functional output and exit statuses are still compared exactly.
+normalized_output() {
+  tr -d '\r' < "$1" | sed -E 's/[0-9]+([.][0-9]+)?[[:space:]]*(ns|us|ms|s)\b/<duration>/g'
 }
 
 PY=""
@@ -252,9 +261,12 @@ fi
 #    faults of its //@ env lines (float values of the tvf_ functions only):
 #    the expected output, a fault caught, none missed.
 t=tests/verify/tv_float_nbody.fd
+# Keep the small directed tvf_ functions available to the passes under test;
+# inline2 would otherwise fold their callers and remove them before validation.
+p6env=(FID_IROPT_OFF=inline2)
 exe="$OUT/tv_float_nbody.valid.exe"
 rm -f "$exe"
-FID_VALIDATE=1 FID_TV_LOG=1 "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
+env FID_VALIDATE=1 FID_TV_LOG=1 "${p6env[@]}" "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
 if [ ! -f "$exe" ]; then
   no "tv_float_nbody: does not build with validation on: $(grep -m1 -i -E 'error|panic' "$exe.log")"
 else
@@ -277,7 +289,7 @@ exe="$OUT/tv_float_nbody.inj.exe"
 rm -f "$exe"
 envs=()
 for e in $(envs_of "$t"); do envs+=("$e"); done
-env "${envs[@]}" "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
+env "${envs[@]}" "${p6env[@]}" "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
 if [ ! -f "$exe" ]; then
   no "tv_float_nbody (float faults): does not build: $(grep -m1 -i -E 'error|panic' "$exe.log")"
 else
@@ -294,6 +306,31 @@ else
   fi
 fi
 
+# FC122's other floating-point benchmark programs must be checkable too.
+for t in tests/bootstrap/test_verify_bm_spectral.fd tests/bootstrap/test_verify_bm_mandelbrot.fd; do
+  n=$(basename "$t" .fd)
+  goal=${n#test_verify_bm_}
+  exe="$OUT/$n.valid.exe"
+  rm -f "$exe"
+  env FID_VALIDATE=1 FID_TV_LOG=1 FID_IROPT_OFF=inline2 "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
+  if [ ! -f "$exe" ]; then
+    no "$n: does not build with validation on: $(grep -m1 -i -E 'error|panic' "$exe.log")"
+    continue
+  fi
+  timeout 60 "$exe" > "$exe.out" 2>&1 < /dev/null
+  rc=$?
+  rep=$(tr -d '\r' < "$exe.log" | grep -m1 '^tv: [0-9]* pass results checked')
+  rej=$(echo "$rep" | sed -n 's/^tv: \([0-9]*\) pass results checked, \([0-9]*\) rejected.*/\2/p')
+  accepted=$(tr -d '\r' < "$exe.log" | grep -c -E "^tv: ${goal} after [a-z0-9_]*: accepted")
+  if [ "$rc" = 0 ] && cmp -s <(expected "$t") <(tr -d '\r' < "$exe.out") && [ "${rej:-1}" = 0 ] && [ "$accepted" -gt 0 ]; then
+    ok "$n: expected output; $rep; $accepted $goal results accepted"
+  else
+    no "$n: rc $rc, report '$rep', $accepted $goal results accepted"
+    tr -d '\r' < "$exe.log" | grep -E 'rejected:|^tv: '"$goal"'.*not checkable' | head -8 | sed 's/^/      /'
+    diff <(expected "$t") <(tr -d '\r' < "$exe.out") | head -6 | sed 's/^/      /'
+  fi
+done
+
 # 7. FC121: the passes checked since Dec 4 (tests/verify/tv_passes.fd:
 #    closuredevirt, dynspec, fielddevirt, vecsroa (soleown with it),
 #    envtrim, quietcall, version, deadf, and rules/egraph after the
@@ -306,7 +343,7 @@ fi
 #    missed. A pass with no fault injected fails as "not exercised": the
 #    program no longer gives that pass anything to change.
 t=tests/verify/tv_passes.fd
-p7env=(FID_IROPT_ON=vecsroa,soleown FID_PE_RULES=1)
+p7env=(FID_IROPT_OFF=inline2 FID_IROPT_ON=vecsroa,soleown FID_PE_RULES=1)
 exe="$OUT/tv_passes.valid.exe"
 rm -f "$exe"
 env FID_VALIDATE=1 FID_TV_LOG=1 "${p7env[@]}" "$FID" emit "$t" $EXTRA -o "$exe" > "$exe.log" 2>&1 < /dev/null
@@ -391,7 +428,7 @@ if [ "$SUITE" = 1 ]; then
     elif grep -q 'rejected:' "$on.log"; then
       line="REJECT $n
 $(tr -d '\r' < "$on.log" | grep 'rejected:' | head -5 | sed 's/^/       /')"
-    elif [ "$a" = "$b" ] && cmp -s <(tr -d '\r' < "$OUT/suite/$n.off.exe.out") <(tr -d '\r' < "$on.out"); then
+    elif [ "$a" = "$b" ] && cmp -s <(normalized_output "$OUT/suite/$n.off.exe.out") <(normalized_output "$on.out"); then
       line="SAME   $n (rc $a)"
     else
       line="DIFF   $n (rc off $a, on $b)
@@ -399,7 +436,7 @@ $(diff "$OUT/suite/$n.off.exe.out" "$on.out" | head -6 | sed 's/^/       /')"
     fi
     echo "$line" > "$OUT/suite/$n.res"
   }
-  export -f one
+  export -f one normalized_output
   export FID OUT EXTRA
   printf '%s\n' "${TESTS[@]}" | xargs -P "$JOBS" -I{} bash -c 'one "$1"' _ {}
   : > "$OUT/suite/results.txt"

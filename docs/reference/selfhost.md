@@ -25,40 +25,9 @@ available, and it runs the test harness (`verify.sh`). It checks less than
 
 ## The pipeline
 
-`compiler/main.fd` parses the command line and calls `compiler/compiler.fd`,
-which drives the stages:
-
-1. **Front end**: `lexer.fd` (tokens, `token.fd`), `parser.fd` (the AST of
-   `ast.fd`), import resolution and merging of the modules a program uses
-   (`stdlib/core.fd` is always merged).
-2. **Checks**: `typechecker.fd` (types, generics, effects, regions,
-   capabilities, safety annotations), `borrowck.fd`, `escape.fd` (references
-   are second-class), `secrecy.fd` (`@secret` information flow),
-   `lockcheck.fd` (lock order), `cowcheck.fd`.
-3. **Compile time**: `comptime_eval.fd` (`comptime`, reflection, loop
-   unrolling), `mono.fd` (monomorphization).
-4. **Lowering**: `lower.fd` turns the AST into the typed SSA IR of `ir.fd`
-   (ownership: drops, owners, temporaries). For `emit`, `reach.fd` limits
-   lowering to reachable functions.
-5. **Mid-end** (native paths only): `iropt.fd`, `iropt_me.fd`, `ssa.fd`,
-   `rules.fd`, `egraph.fd`, `checks.fd` (runtime checks a function does not
-   need); `irverify.fd` checks the IR, `tv.fd` validates translations
-   (`--validate`).
-6. **Backends**:
-   - C: `codegen_c.fd` (`ccompile`, `dump-c`); `csplit.fd` splits the C into
-     units (`fid split-c`). The C path runs no IR optimizer.
-   - Windows x64 native: `pe_ir.fd`, `pe_ir_enc.fd`, `pe_ir_stubs.fd`, with
-     the runtime in `stdlib/pe_runtime/` (default `fid emit` on Windows).
-   - Machine layer: `mir.fd`, `nat_ir.fd` (selection, register allocation),
-     `nat_enc.fd`, `nat_obj.fd`, `nat_dwarf.fd`, `nat_thumb.fd`, with the
-     runtime in `stdlib/linux_runtime/` (Linux x86-64/AArch64/RISC-V,
-     `--nat` Windows, macOS, Cortex-M).
-   - WebAssembly: `wasm.fd`.
-   - Interpreter: `interp.fd` (`fid run`).
-7. **Images and debug info**: `image_writer.fd` (ELF, PE, Mach-O), `pdb.fd`.
-
-Caches: `inc.fd`, `ir_ser.fd` and `ast_ser.fd` (the `.fidcache` AST/IR
-caches).
+[Compiler architecture](architecture.md#pipeline) owns the stage-by-stage
+pipeline, backend paths, runtime selection and module map. This page covers
+only how to build that compiler from its own source.
 
 ## Stage 0
 
@@ -271,7 +240,6 @@ self-build itself, each dated:
 
 | Measurement | Value |
 |-------------|-------|
-| Release bootstrap (v0.8.8-unstable, Nov 30, 2026) | 3 stages, stage 2 == stage 3, 147,323,390 bytes of C |
 | Native self-emit (Dec 4, 2026) | 499 s under parallel load; peak working set 4.09 GiB, peak commit 5.41 GiB |
 | Self `dump-c compiler/main.fd` (Nov 27, 2026, gcc -O2 build) | 43.5 s total, 44 s wall: type check 4.9 s, mono 0.2, lowering 11.8, C generation 14.9 |
 | Native `fid emit compiler/main.fd` (Nov 27, 2026) | about 5 minutes with an -O2 split build of `fid` |

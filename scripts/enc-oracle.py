@@ -305,20 +305,28 @@ fn main() -> i64 {
 '''
 
 
-def elf_text(path):
+def elf_sections(path):
+    """ELF section name -> exact bytes (before any linker padding)."""
     data = open(path, 'rb').read()
     shoff = struct.unpack_from('<Q', data, 0x28)[0]
     shentsize, shnum, shstrndx = struct.unpack_from('<HHH', data, 0x3A)
     def sh(i):
         return struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize)
     strtab = sh(shstrndx)
+    out = {}
     for i in range(shnum):
         s = sh(i)
         name_off = strtab[4] + s[0]
         name = data[name_off:data.index(b'\0', name_off)].decode()
-        if name == '.text':
-            return data[s[4]:s[4] + s[5]]
-    raise SystemExit('no .text in ' + path)
+        out[name] = data[s[4]:s[4] + s[5]]
+    return out
+
+
+def elf_text(path):
+    sections = elf_sections(path)
+    if '.text' not in sections:
+        raise SystemExit('no .text in ' + path)
+    return sections['.text']
 
 
 # --- FC96: pe_ir's encoders (compiler/pe_ir_enc.fd, the default Windows
@@ -377,8 +385,9 @@ def pe_forms():
         f.append(('PeirEnc_mov_rr(&mut e, %d, %d)' % (d, s), 'mov %s, %s' % (R[d], R[s])))
         f.append(('PeirEnc_mov_r32_r32(&mut e, %d, %d)' % (d, s), 'mov %s, %s' % (R32[d], R32[s])))
         f.append(('PeirEnc_imul_rr(&mut e, %d, %d)' % (d, s), 'imul %s, %s' % (R[d], R[s])))
-        # 3B /r: the register operand first ({load} picks that form)
-        f.append(('PeirEnc_cmp_rr(&mut e, %d, %d)' % (d, s), '{load} cmp %s, %s' % (R[d], R[s])))
+        # 3B /r: clang's register/register form uses the register operand first.
+        # ({load} is a disassembler annotation, not syntax clang accepts.)
+        f.append(('PeirEnc_cmp_rr(&mut e, %d, %d)' % (d, s), 'cmp %s, %s' % (R[d], R[s])))
         f.append(('PeirEnc_test_rr(&mut e, %d, %d)' % (d, s), 'test %s, %s' % (R[d], R[s])))
         f.append(('PeirEnc_movzx_r32_r8(&mut e, %d, %d)' % (d, s), 'movzx %s, %s' % (R32[d], R8[s])))
         f.append(('PeirEnc_movzx_r32_r16(&mut e, %d, %d)' % (d, s), 'movzx %s, %s' % (R32[d], R16[s])))
@@ -474,38 +483,33 @@ def pe_main(args):
     s_path = os.path.join(out, 'pe.s')
     o_path = os.path.join(out, 'pe.o')
     with open(s_path, 'w', newline='\n') as fh:
-        fh.write('.intel_syntax noprefix\n.text\n')
-        for _, asm in forms:
-            fh.write('.p2align 4, 0x90\n' + asm + '\n')
-        fh.write('.p2align 4, 0x90\n')
+        fh.write('.intel_syntax noprefix\n')
+        for i, (_, asm) in enumerate(forms):
+            # Keep each form in its own section: .p2align adds variable NOP
+            # padding, so byte offsets in .text are not instruction offsets.
+            fh.write('.section .text.f%d,"ax"\n%s\n' % (i, asm))
     r3 = subprocess.run([args.zig, 'cc', '-target', 'x86_64-linux-musl', '-c', s_path, '-o', o_path],
                         capture_output=True, text=True)
     if r3.returncode != 0:
         sys.stderr.write(r3.stderr)
         raise SystemExit('the assembler refused ' + s_path)
-    text = elf_text(o_path)
+    sections = elf_sections(o_path)
     bad = longer = 0
     for i, ((call, asm), line) in enumerate(zip(forms, lines)):
         hexb, n = line.split('|')[1].split()
         ob = bytes.fromhex(hexb)
-        if len(ob) > 16:
-            bad += 1
-            print('MISMATCH pe   %-40s ours %s (over 16 bytes)   %s' % (asm, ob.hex(), call))
+        theirs = sections.get('.text.f%d' % i, b'')
+        if theirs == ob:
             continue
-        theirs = text[16 * i:16 * i + 16]
-        mine = (ob + b'\x90' * 16)[:16]
-        if theirs == mine:
-            continue
-        t = theirs.rstrip(b'\x90')
         # an empty REX (0x40) in front of what clang wrote, before or after
         # a legacy prefix (66, F2, F3): the same instruction, one byte longer
         plain = ob.replace(b'\x40', b'', 1) if ob[:1] == b'\x40' or ob[1:2] == b'\x40' else None
-        if plain is not None and (plain + b'\x90' * 16)[:16] == theirs and not args.strict:
+        if plain == theirs and not args.strict:
             longer += 1
-            print('longer   pe   %-40s ours %s  clang %s (an empty REX)   %s' % (asm, ob.hex(), t.hex(), call))
+            print('longer   pe   %-40s ours %s  clang %s (an empty REX)   %s' % (asm, ob.hex(), theirs.hex(), call))
             continue
         bad += 1
-        print('MISMATCH pe   %-40s ours %s  clang %s   %s' % (asm, ob.hex(), t.hex(), call))
+        print('MISMATCH pe   %-40s ours %s  clang %s   %s' % (asm, ob.hex(), theirs.hex(), call))
     print('%d pe_ir forms, %d mismatches, %d one byte longer (an empty REX)' % (len(forms), bad, longer))
     return bad
 
@@ -564,27 +568,25 @@ def main():
             if nwords != 1 or theirs != w:
                 bad += 1
                 print('MISMATCH %-4s %-40s ours %08x (%d words)  clang %08x   %s' % (arch, asm, w, nwords, theirs, call))
-    # x86-64: each instruction at a 16-byte boundary, nops after it
+    # x86-64: one exact ELF section per instruction, without alignment NOPs.
     s_path = os.path.join(out, 'x64.s')
     o_path = os.path.join(out, 'x64.o')
     with open(s_path, 'w', newline='\n') as fh:
-        fh.write('.intel_syntax noprefix\n.text\n')
-        for _, asm, _, _ in ours['x64']:
-            fh.write('.p2align 4, 0x90\n' + asm + '\n')
-        fh.write('.p2align 4, 0x90\n')
+        fh.write('.intel_syntax noprefix\n')
+        for i, (_, asm, _, _) in enumerate(ours['x64']):
+            fh.write('.section .text.f%d,"ax"\n%s\n' % (i, asm))
     r3 = subprocess.run([args.zig, 'cc', '-target', 'x86_64-linux-musl', '-c', s_path, '-o', o_path],
                         capture_output=True, text=True)
     if r3.returncode != 0:
         sys.stderr.write(r3.stderr)
         raise SystemExit('the assembler refused ' + s_path)
-    text = elf_text(o_path)
+    sections = elf_sections(o_path)
     for i, (call, asm, ob, n) in enumerate(ours['x64']):
         total += 1
-        theirs = text[16 * i:16 * i + 16]
-        mine = (ob + b'\x90' * 16)[:16]
-        if theirs != mine:
+        theirs = sections.get('.text.f%d' % i, b'')
+        if theirs != ob:
             bad += 1
-            print('MISMATCH x64  %-40s ours %s  clang %s   %s' % (asm, ob.hex(), theirs.rstrip(b'\x90').hex(), call))
+            print('MISMATCH x64  %-40s ours %s  clang %s   %s' % (asm, ob.hex(), theirs.hex(), call))
     print('%d forms, %d mismatches' % (total, bad))
     return bad
 

@@ -1,12 +1,17 @@
-# NetBSD on the machine layer: what is left outside the runtime
+# NetBSD machine-layer design note (XT59–XT61)
 
-Target roadmap XT59 (a NetBSD runtime file), XT60 (threads), XT61
-(sockets, kqueue). Dec 4 2026: `stdlib/linux_runtime/netbsd.fd` is
-written and NOT built or run. Nothing selects it yet: the compiler side
-below (nat_ir.fd, nat_obj.fd, main.fd, compiler.fd) is not written. This
-note says what that side needs, modelled on how FreeBSD (XT43-XT52) was
-done. Line numbers are as of Dec 4 and drift: the function names are the
-reference.
+> **Unverified implementation design, not platform documentation.** NetBSD is
+> not a supported target. Current status and acceptance criteria belong to
+> [target-roadmap.md](../roadmap/target-roadmap.md) entries XT59 (runtime and
+> compiler integration), XT60 (threads) and XT61 (sockets and kqueue).
+
+As of Dec 4, 2026, `stdlib/linux_runtime/netbsd.fd` was written but had not
+been built or run. Nothing selected it: the compiler-side work in nat_ir.fd,
+nat_obj.fd, main.fd and compiler.fd remained unwritten. This note records the
+proposed implementation, modelled on FreeBSD (XT43–XT52). Line numbers are as
+of Dec 4 and drift; function names are the stable reference. Constants and
+kernel behaviour marked for checking must be verified against NetBSD 10 before
+implementation or claims of support.
 
 ## 1. What netbsd.fd provides and expects
 
@@ -64,7 +69,7 @@ PAD, pos)`: NetBSD still has the PAD word, so `pos` is the seventh).
   svc #0; b.lo ok; neg x0, x0; ok: ret` (nat_fbsd_sc ~34081, with x17
   in place of x8 and seven moves in place of six).
 
-## 3. nat_ir.fd (not editable by this session)
+## 3. nat_ir.fd integration plan
 
 1. `fn ng_nbsd(g) -> bool { return !g.win && !g.mac && g_nat_elf_os ==
    "netbsd"; }` beside `ng_fbsd` (~27784).

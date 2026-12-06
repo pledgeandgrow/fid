@@ -11,7 +11,9 @@ not as passes.
         --targets aarch64-linux,riscv64-linux,wasm32-wasi tests/bootstrap/hello.fd
 """
 import argparse
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,16 +43,32 @@ def runner_for(target):
     if target not in RUNNERS:
         return None
     exe, prefix = RUNNERS[target]
-    if shutil.which(exe) is None:
-        return None
-    return [exe] + prefix
+    if shutil.which(exe) is not None:
+        return [exe] + prefix
+    # A Windows host can use WSL's qemu-user without a second compiler or a
+    # second source tree. The executable argument is translated below.
+    if os.name == 'nt' and shutil.which('wsl.exe') is not None:
+        probe = subprocess.run(['wsl.exe', '-e', 'sh', '-c', 'command -v ' + exe],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if probe.returncode == 0:
+            return ['wsl.exe', '-e', exe] + prefix
+    return None
+
+
+def runner_path(prefix, exe):
+    if prefix[:2] == ['wsl.exe', '-e']:
+        return subprocess.check_output(['wsl.exe', '-e', 'wslpath', '-a', str(exe)],
+                                       text=True).strip()
+    return str(exe)
 
 
 def oracle(fid, src):
-    rc, out, err, _ = run([fid, 'run', str(src)])
     exp = expected_output(src)
-    if exp is not None and rc == 0 and clean_text(out) == clean_text(exp):
+    # The explicit result remains authoritative for targets whose source uses
+    # native FFI or another facility the host interpreter does not implement.
+    if exp is not None:
         return outcome(0, exp, '')
+    rc, out, err, _ = run([fid, 'run', str(src)])
     return outcome(rc, out, err)
 
 
@@ -96,7 +114,7 @@ def main():
                 print('FAIL %s %s: build rc=%d' % (f, target, brc))
                 bad += 1
                 continue
-            rc, out, err, _ = run(prefix + [exe])
+            rc, out, err, _ = run(prefix + [runner_path(prefix, exe)])
             got = outcome(rc, out, err)
             ran += 1
             if got != want:

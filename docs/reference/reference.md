@@ -2205,7 +2205,7 @@ Every annotation name is checked: a name not in the table below is an error
 | `@safety-critical` | fn | `no-alloc` + `no-recursion` + `no-unbounded` + `no-panic` + `no-indirect` | `typechecker.fd:expand_safety_primitives` |
 | `@autosar` | fn | `no-alloc` + `no-recursion` + `no-unbounded` + `no-panic` | `typechecker.fd:expand_safety_primitives` |
 | `@audit` | fn | Logs entry (with parameters) and exit at run time; satisfies `@requires-audit` | `lower.fd:Lowerer_lower_func` |
-| `@constant_time` | fn | No `IO`/`Net`, no early return, no branch, loop, short-circuit, index or division on secret data (every parameter not `@public`), calls only `@constant_time` functions. `fid` checks the source only, not the generated code | `typechecker.fd:TypeChecker_verify_constant_time` |
+| `@constant_time` | fn | No `IO`/`Net`, no early return, no branch, loop, short-circuit, index or division on secret data (every parameter not `@public`), calls only `@constant_time` functions. `fid` also checks pe_ir/nat_ir final machine code; the C path checks IR, not the C compiler's machine output | `typechecker.fd:TypeChecker_verify_constant_time`; `checks.fd:peir_ct_*`; `nat_ir.fd:ng_ct_check` |
 | `@public` | param | The parameter is not secret for `@constant_time` | `typechecker.fd:ct_secret_dependence` |
 | `@realtime` | fn | No `IO`/`Net`/`Spawn` effect, no `while`, no recursion, no allocating, blocking or dynamic-dispatch call | `typechecker.fd:TypeChecker_verify_realtime` |
 | `@differentiable` | fn | Restricts effects for automatic differentiation | `typechecker.fd:TypeChecker_verify_differentiable` |

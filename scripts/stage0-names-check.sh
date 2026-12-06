@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # stage0-names-check.sh — the compiler's sources still parse with the stage-0
-# compiler (the frozen Rust `fidesc`, which builds stage 1 in every CI job
-# and in fides-os's CI: release-roadmap A4, F5, G4).
+# compiler, preserving compatibility with the frozen Rust `fidesc` grammar
+# for the experimental cold bootstrap (release-roadmap A4, F5, G4).
 #
 # `fid` accepts some words as names that `fidesc` reserves (`guard`,
 # `region`, `handle`, `query`, ...). fidesc takes such a word as a

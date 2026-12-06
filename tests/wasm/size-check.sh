@@ -34,7 +34,7 @@ if [ $? != 0 ]; then
   echo "BUILD size_hello: $(grep -a -m1 -i 'error\|not available' "$OUT/build.log" | cut -c1-160)"
   exit 1
 fi
-out=$(node scripts/wasm-run.mjs "$wasm" < /dev/null 2>&1 | tr -d '\r')
+out=$(node --no-warnings scripts/wasm-run.mjs "$wasm" < /dev/null 2>&1 | tr -d '\r')
 if [ "$out" != "Hello, world!" ]; then
   echo "FAIL  size_hello runs: got '$out'"
   exit 1

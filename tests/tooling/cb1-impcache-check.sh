@@ -14,7 +14,7 @@
 #      Gadget) parses calc.fd again (another key) and still reuses geo.fd
 #   4. an edited module is parsed again and its new code runs
 #   5. damaged cache files are ignored (parsed again, same output)
-#   6. the core artifact (version 4: core stored once when nothing is
+#   6. the core artifact (version 5: core stored once when nothing is
 #      merged): a warm `check` hits it
 # TIME=1 also times `fid check compiler/main.fd --time` cold and warm and
 # requires the warm `[time] imports` to be lower (minutes; quiet machine).
@@ -54,10 +54,12 @@ FID_IMPCACHE=off "$FID" run $P/main.fd > "$TMP/off.out" 2> "$TMP/off.err"
 expect_out "cache off" "$TMP/off.out" "$MAIN_OUT"
 if grep -q "import cache:" "$TMP/off.err"; then bad "FID_IMPCACHE=off still uses the cache"; else ok "FID_IMPCACHE=off: no cache"; fi
 if ls "$TMP/cache" | grep -q .; then bad "FID_IMPCACHE=off wrote cache files"; else ok "FID_IMPCACHE=off: nothing written"; fi
-"$FID" run $P/main.fd > "$TMP/cold.out" 2> "$TMP/cold.err"
+"$FID" check $P/main.fd > /dev/null 2> "$TMP/cold.err"
+"$FID" run $P/main.fd > "$TMP/cold.out" 2> /dev/null
 expect_out "cold" "$TMP/cold.out" "$MAIN_OUT"
 expect_sum "cold" "$TMP/cold.err" "0 hit(s), 2 parsed, 2 saved"
-"$FID" run $P/main.fd > "$TMP/warm.out" 2> "$TMP/warm.err"
+"$FID" check $P/main.fd > /dev/null 2> "$TMP/warm.err"
+"$FID" run $P/main.fd > "$TMP/warm.out" 2> /dev/null
 expect_out "warm" "$TMP/warm.out" "$MAIN_OUT"
 expect_sum "warm" "$TMP/warm.err" "2 hit(s), 0 parsed, 0 saved"
 FID_IMPCACHE=off "$FID" dump-c $P/main.fd > "$TMP/off.c" 2> /dev/null
@@ -66,13 +68,16 @@ expect_sum "warm dump-c" "$TMP/warmc.err" "2 hit(s), 0 parsed, 0 saved"
 if [ -s "$TMP/off.c" ] && cmp -s "$TMP/off.c" "$TMP/warm.c"; then ok "dump-c: same C with the cache off and warm"; else bad "dump-c differs with the cache warm (or is empty)"; fi
 
 # 3. another name known: calc.fd (holds the word Gadget) under another key
-"$FID" run $P/gadget_main.fd > "$TMP/g1.out" 2> "$TMP/g1.err"
+"$FID" check $P/gadget_main.fd > /dev/null 2> "$TMP/g1.err"
+"$FID" run $P/gadget_main.fd > "$TMP/g1.out" 2> /dev/null
 expect_out "Gadget program" "$TMP/g1.out" "161"
 expect_sum "Gadget program" "$TMP/g1.err" "1 hit(s), 1 parsed, 1 saved"
-"$FID" run $P/gadget_main.fd > "$TMP/g2.out" 2> "$TMP/g2.err"
+"$FID" check $P/gadget_main.fd > /dev/null 2> "$TMP/g2.err"
+"$FID" run $P/gadget_main.fd > "$TMP/g2.out" 2> /dev/null
 expect_out "Gadget program again" "$TMP/g2.out" "161"
 expect_sum "Gadget program again" "$TMP/g2.err" "2 hit(s), 0 parsed, 0 saved"
-"$FID" run $P/main.fd > "$TMP/m3.out" 2> "$TMP/m3.err"
+"$FID" check $P/main.fd > /dev/null 2> "$TMP/m3.err"
+"$FID" run $P/main.fd > "$TMP/m3.out" 2> /dev/null
 expect_out "first program after it" "$TMP/m3.out" "$MAIN_OUT"
 expect_sum "first program after it" "$TMP/m3.err" "1 hit(s), 1 parsed, 1 saved"
 
@@ -81,7 +86,8 @@ mkdir -p "$TMP/proj"
 cp $P/main.fd $P/geo.fd $P/calc.fd "$TMP/proj/"
 "$FID" run "$TMPW/proj/main.fd" > /dev/null 2>&1
 sed -i 's/return w \* h;/return w * h + 1;/' "$TMP/proj/geo.fd"
-"$FID" run "$TMPW/proj/main.fd" > "$TMP/e.out" 2> "$TMP/e.err"
+"$FID" check "$TMPW/proj/main.fd" > /dev/null 2> "$TMP/e.err"
+"$FID" run "$TMPW/proj/main.fd" > "$TMP/e.out" 2> /dev/null
 expect_out "edited geo.fd" "$TMP/e.out" "$(printf '17\n24\n25')"
 expect_sum "edited geo.fd" "$TMP/e.err" "1 hit(s), 1 parsed, 1 saved"
 
@@ -89,11 +95,12 @@ expect_sum "edited geo.fd" "$TMP/e.err" "1 hit(s), 1 parsed, 1 saved"
 for f in "$TMP"/cache/fid-imp-*.bin; do
     head -c 100 "$f" > "$f.cut" && mv "$f.cut" "$f"
 done
-"$FID" run $P/main.fd > "$TMP/d.out" 2> "$TMP/d.err"
+"$FID" check $P/main.fd > /dev/null 2> "$TMP/d.err"
+"$FID" run $P/main.fd > "$TMP/d.out" 2> /dev/null
 expect_out "damaged cache" "$TMP/d.out" "$MAIN_OUT"
 expect_sum "damaged cache" "$TMP/d.err" "0 hit(s), 2 parsed, 2 saved"
 
-# 6. the core artifact, version 4
+# 6. the core artifact, version 5
 ASTF="$TMPW/core.bin"
 FID_ASTCACHE="$ASTF" "$FID" check tests/bootstrap/hello.fd > /dev/null 2>&1
 m1=$(stat -c %Y "$TMP/core.bin" 2>/dev/null)
@@ -103,7 +110,7 @@ code=$?
 m2=$(stat -c %Y "$TMP/core.bin" 2>/dev/null)
 # a hit reads the artifact and does not write it again
 if [ $code -eq 0 ] && [ -s "$TMP/core.bin" ] && [ -n "$m1" ] && [ "$m1" = "$m2" ]; then ok "core artifact written once, then read"; else bad "core artifact (exit $code, mtime $m1 -> $m2)"; fi
-if [ -s "$TMP/core.bin" ] && [ "$(od -An -tu1 -j8 -N1 "$TMP/core.bin" | tr -d ' ')" = "4" ]; then ok "core artifact is version 4"; else bad "core artifact is not version 4"; fi
+if [ -s "$TMP/core.bin" ] && [ "$(od -An -tu1 -j8 -N1 "$TMP/core.bin" | tr -d ' ')" = "5" ]; then ok "core artifact is version 5"; else bad "core artifact is not version 5"; fi
 
 # TIME=1: the self-compile's front end, cold and warm
 if [ "${TIME:-0}" = "1" ]; then

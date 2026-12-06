@@ -24,9 +24,10 @@ garbage collector and its own toolchain. Each is a rule of
 [reference.md](reference.md) or [safety-rules.md](safety-rules.md) with a
 must-fail test.
 
-- **Borrow checking without lifetime annotations**, on by default.
-  References are second-class: they are not stored, not returned from
-  locals and not sent to tasks, which keeps the checker simple.
+- **Borrow checking with lifetimes usually inferred**, on by default.
+  References are restricted: stored references need lifetime parameters,
+  returned references must be tied to inputs, and references cannot be sent
+  to tasks.
 - **Capabilities.** `use m with { IO, FS }` grants a module what it may do;
   `sandbox { }` rejects IO, C calls, run-time loaded code and inline
   assembly in the block and in every function it reaches.
@@ -83,8 +84,9 @@ What these do not give:
   variables are accepted but nothing reloads into them.
 - **Platforms beyond Windows and Linux** build but have never run (macOS,
   Android, iOS, FreeBSD).
-- **No C++ interop**, no panic recovery, no `From`/`Into`, no user-defined
-  derives.
+- **Limited C++ interop.** Generated `extern "C"` shims work through
+  `ccompile`; native backends do not compile them. No panic recovery, no
+  `From`/`Into`, no user-defined derives.
 
 ## What Fides doesn't do (that others do)
 
@@ -208,7 +210,7 @@ in production.
 | Feature flags | ✅ `#[feature]` | ❌ None | ❌ None | ❌ None | ✅ ark `[features]` and `@cfg(feature = "…")` |
 | Workspaces / multi-crate | ✅ cargo workspaces | ✅ build.zig | ✅ go.work | ⚠️ Makefiles | ✅ ark `[workspace] members`, one ark.lock |
 | Dynamic loading (.so/.dll) | ✅ libloading | ✅ `@cImport` | ✅ plugin | ✅ dlopen | ✅ `p_dl_open`/`p_dl_sym`/`p_dl_call`, `stdlib/dynlib.fd` |
-| C++ interop | ✅ `extern "C++"` | ⚠️ Limited | ❌ None | ✅ Native | ❌ C only |
+| C++ interop | ✅ `extern "C++"` | ⚠️ Limited | ❌ None | ✅ Native | ⚠️ Generated `extern "C"` shims through `ccompile`; no native-backend support |
 | Inline functions | ✅ `#[inline]` | ✅ `inline` | ⚠️ Automatic | ✅ `static inline` | ⚠️ The inliner decides; no `inline` attribute |
 | Stack traces | ✅ Backtrace | ✅ Stack trace | ✅ Stack trace | ⚠️ glibc backtrace | ✅ Panic traces from the machine stack (run, C, native) |
 | Panic recovery | ✅ `catch_unwind` | ❌ None | ✅ `recover()` | ❌ None | ❌ Not yet: a panic ends the program |
@@ -223,10 +225,10 @@ in production.
 |---|---|---|---|---|---|
 | Cross-compilation | ✅ `cargo build --target` | ✅ `zig build -Dtarget` | ✅ `GOOS/GOARCH` | ⚠️ Cross-toolchain | ✅ `--target`: native Linux x64/ARM64/RISC-V, Windows, Android, FreeBSD with no external tools; macOS, WASI and others through `zig cc` |
 | C translation | ❌ Manual | ✅ `zig translate-c` | ❌ Manual | N/A | ⚠️ `tools/c2fd.fd` translates C to Fides (subset) |
-| C++ interop | ✅ `extern "C++"` | ⚠️ Limited | ❌ None | ✅ Native | ❌ C only |
+| C++ interop | ✅ `extern "C++"` | ⚠️ Limited | ❌ None | ✅ Native | ⚠️ Generated `extern "C"` shims through `ccompile`; no native-backend support |
 | Dynamic loading | ✅ libloading | ✅ `@cImport` | ✅ plugin | ✅ dlopen | ✅ `p_dl_open`/`p_dl_sym`/`p_dl_call`, `stdlib/dynlib.fd` |
 | DWARF debug info | ✅ Full | ✅ Full | ✅ Full | ✅ Full | ✅ `fid emit -g`: DWARF (ELF, Mach-O, PE) and PDB |
-| Link with C++ | ✅ Yes | ⚠️ Limited | ❌ No | ✅ Yes | ❌ C only |
+| Link with C++ | ✅ Yes | ⚠️ Limited | ❌ No | ✅ Yes | ⚠️ Generated `extern "C"` shims through `ccompile`; no native-backend support |
 | FFI to Python | ✅ PyO3 | ❌ None | ✅ cgo | ✅ ctypes/cffi | ⚠️ Calls into CPython (`stdlib/python.fd`); no Python extension modules |
 | FFI to Node.js | ✅ napi-rs | ❌ None | ❌ None | ✅ node-addon | ❌ Via C only |
 | WebAssembly (full) | ✅ wasm32 target | ✅ wasm32 target | ✅ wasm target | ⚠️ Emscripten | ⚠️ `fid wasm` (WASI preview 1, Tier 3) and `ccompile --target wasm32-wasi` (Tier 2) |
@@ -257,7 +259,7 @@ in production.
 | Memory management | Manual | Ownership, no GC | Explicit allocators | GC | Ownership and counts (proposal 0004), no GC; unproven values leak |
 | Bounds / overflow checks | ❌ None | ✅ Bounds; overflow in debug | ⚠️ Safe build modes | ✅ Bounds | ✅ Both always on, panics; dropped where a counted loop proves the index; `@wrapping` opts out |
 | Use-after-free / dangling refs | ❌ None | ✅ Borrow checker | ❌ None | ✅ GC | ✅ Borrow and reference-escape checks; double free panics |
-| Lifetime annotations | — | Required in signatures | — | — | None (references are second-class) |
+| Lifetime annotations | — | Often elided; explicit for some stored or returned borrows | — | — | Usually inferred; explicit for stored references and to tie returned borrows to selected inputs |
 | Null | ❌ UB | ✅ `Option` | ✅ Optionals | ⚠️ nil panics | ✅ `Option<T>`; raw pointers only in `unsafe` |
 | `unsafe` escape hatch | Everything | `unsafe` blocks | Everything | `unsafe` package | `unsafe { }`, listed by `fid audit` |
 | Capabilities / sandbox | ❌ | ❌ | ❌ | ❌ | ✅ Per import, `sandbox { }` transitive |
@@ -345,7 +347,7 @@ libraries.
 | See optimizer changes | ❌ None (LLVM black box) | ✅ `fid explain` (checks removed and kept, and why), `fid explain --alloc` |
 | REPL | ❌ None (evcxr is external) | ✅ `fid repl` (multi-line input, `:inspect`, `:ast`) |
 | Error messages | ✅ Excellent (detailed, helpful, with suggestions) | ✅ Error codes, source context and a Fix line on every message; `fid explain-error` |
-| Borrow checker fights | ❌ Daily reality | ✅ Simpler borrow checker: no lifetime annotations, references cannot be stored |
+| Borrow checker fights | ❌ Daily reality | ✅ Restricted references; lifetimes usually inferred, explicit for stored or returned borrows |
 | Async complexity | ❌ "Suffering" (their word) | ⚠️ `async fn` returns `Future<T>` and runs as a green task; effect handlers (`handle`/`resume`) |
 | Compile times | ❌ Slow on large projects | ⚠️ Sub-second for small programs; `fid dump-c compiler/main.fd` in 44 s (Nov 27, selfhost.md) |
 | Incremental compilation | ⚠️ Partial (still slow) | ⚠️ Function cache (`.fidcache`) reuses unchanged functions; `fid serve` keeps modules |
@@ -375,7 +377,7 @@ libraries.
 | Documentation | ✅ docs.rs (auto-generated, hosted) | ✅ Reference, guides, book, course; `fid doc` for APIs |
 | Community | ✅ Large, active, welcoming (90k+ stars) | ❌ Just starting |
 | C interop | ✅ FFI (works but verbose) | ✅ `extern "C"` + `fid parse-header` |
-| C++ interop | ✅ `extern "C++"` (cxx crate) | ❌ C only |
+| C++ interop | ✅ `extern "C++"` (cxx crate) | ⚠️ Generated `extern "C"` shims through `ccompile`; no native-backend support |
 | Migration from C | ❌ Requires full rewrite | ⚠️ C FFI, `fid parse-header`, `tools/c2fd.fd` (C to Fides, subset) |
 | Corporate backing | ✅ Mozilla, AWS, Google, Microsoft | ❌ Independent |
 | Production users | ✅ AWS, Cloudflare, Discord, Firefox | ❌ None known |
@@ -409,9 +411,9 @@ libraries.
 <!-- /feature-table: rust-platform -->
 
 Both are memory-safe without a GC. Rust's borrow checker is more precise and
-proven at scale; Fides's is simpler (no lifetime annotations, no stored
-references) at the cost of rejecting what Rust accepts with lifetimes, and
-it leaks what it cannot prove finished. Fides adds capabilities, effects,
+proven at scale; Fides's restricted references and usually inferred lifetimes
+reject some patterns Rust accepts, and Fides leaks what it cannot prove
+finished. Fides adds capabilities, effects,
 budgets and the checked annotations, which Rust has no equivalent for, and
 one compile-time system (`comptime`) where Rust has `const fn`, declarative
 and procedural macros. Rust wins on code quality, compile speed on large

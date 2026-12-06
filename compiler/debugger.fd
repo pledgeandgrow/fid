@@ -2846,6 +2846,17 @@ fn dap_output(category: str, text: str) {
     dap_event("output", Json::Obj(b));
 }
 
+fn dap_flush_program_output() {
+    val out: str = interp_take_captured_output(false);
+    if str_len(out) > 0 {
+        dap_output("stdout", out);
+    }
+    val err: str = interp_take_captured_output(true);
+    if str_len(err) > 0 {
+        dap_output("stderr", err);
+    }
+}
+
 /// What `initialize` answers.
 fn dap_capabilities() -> Json {
     var c: JsonObject = JsonObject::new();
@@ -3143,6 +3154,7 @@ fn dap_vars(ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, want_pa
 /// modes of continue, next, step and finish) or ends the session
 /// (disconnect, terminate, the end of the input: self.quit).
 fn Debugger_dap_stop(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunction, values: Vec<Value>, line: i64) {
+    dap_flush_program_output();
     var sb: JsonObject = JsonObject::new();
     sb.insert("reason", Json::Str(self.dap_reason));
     sb.insert("threadId", dap_num(1));
@@ -3251,6 +3263,7 @@ fn Debugger_dap_stop(self: &mut Debugger, ip: &mut Interpreter, func: &IrFunctio
 /// waits for disconnect. Returns the program's exit code.
 pub fn Debugger_run_dap(self: &mut Debugger, source: str, source_path: str) -> i64 {
     g_dbg_dap = true;
+    interp_capture_output(true);
     var module: IrModule = IrModule_new();
     var launched: bool = false;
     var stop_on_entry: bool = false;
@@ -3355,6 +3368,7 @@ pub fn Debugger_run_dap(self: &mut Debugger, source: str, source_path: str) -> i
         }
     }
     var code: i64 = 0;
+    dap_flush_program_output();
     match result {
         RunResult::Return(v) => {
             match v {

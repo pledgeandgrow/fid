@@ -278,4 +278,4 @@ These need an outside party or money, so they wait, and they do not block 1.0.0.
 - Do not claim a feature in `README.md` or `positioning.md` until its track says
   `[x]`. Several current claims are ahead of the code.
 - Related roadmaps: `inc-roadmap.md`, `pe-roadmap.md`, `llvm-roadmap.md`,
-  `security-roadmap.md` (now docs/security/), `safety-critical.md` (now docs/proposals/).
+  `security-roadmap.md` and `safety-critical.md` (both now in docs/security/).

@@ -5,8 +5,9 @@
 (the solution runs there; the starter's borrow error comes from `fid`, so
 run `fid check` for task 1).
 
-References are second-class in Fid: they cannot be stored in a struct or a
-`Vec`. A graph therefore keeps its edges as indexes. You meet the borrow
+References are restricted in Fid: they cannot be stored in a `Vec`, and a
+struct field needs an explicit lifetime. A graph commonly keeps its edges as
+indexes instead. You meet the borrow
 checker's rule against two mutable borrows of one value, then write a
 depth-first search over indexes.
 

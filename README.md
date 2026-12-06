@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <b>Borrow checking without lifetime annotations, capability grants on imports, effect tracking.</b><br>
+  <b>Borrow checking with lifetimes usually inferred, capability grants on imports, effect tracking.</b><br>
   Its compiler, <b>Fides</b>, is written in Fid and builds itself to a byte-identical fixpoint. No LLVM. No GC.
 </p>
 
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pledgeandgrow/fid/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/pledgeandgrow/fid/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/pledgeandgrow/fid/actions/workflows/main.yml"><img alt="CI" src="https://github.com/pledgeandgrow/fid/actions/workflows/main.yml/badge.svg"></a>
   <a href="https://github.com/pledgeandgrow/fid/releases"><img alt="Release" src="https://img.shields.io/github/v/release/pledgeandgrow/fid?include_prereleases&color=C2255C"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-C2255C"></a>
   <a href="https://github.com/pledgeandgrow/fid/discussions"><img alt="Discussions" src="https://img.shields.io/badge/chat-discussions-262626"></a>
@@ -57,7 +57,7 @@ fid emit hello.fd -o hello.exe   # native executable, written by the compiler it
 fid ccompile hello.fd -o hello   # or through C, for every other target
 ```
 
-`val` is immutable, `var` is mutable, types are inferred, and `f"..."` strings are part of the language. If you know Rust, Go, Zig or C, you can read Fid today: [what carries over and what differs](https://fid-lang.org/docs/coming-from).
+`val` prevents rebinding and `var` permits assignment; neither makes the value deeply immutable. Types are inferred, and `f"..."` strings are part of the language. If you know Rust, Go, Zig or C, you can read Fid today: [what carries over and what differs](https://fid-lang.org/docs/coming-from).
 
 ## What the compiler refuses
 
@@ -135,7 +135,7 @@ Every message is explained on the [Compiler Errors](https://fid-lang.org/docs/er
 
 |     |     |
 | --- | --- |
-| **No lifetime annotations** | References are second-class: they cannot be stored or returned from a local, so there is nothing to annotate. Assignment copies; nothing moves out from under you. |
+| **Lifetimes usually inferred** | References are restricted: storing one in a struct requires a lifetime parameter, and returning one must tie it to an input. Ordinary code needs no lifetime annotations. Assignment creates independent values with copy-on-write; `@linear` types are the consume-once exception. |
 | **Capabilities on imports** | `use lib with { IO }` and the compiler rejects that module's calls to the network or filesystem. Your `use` lines show what can touch what. |
 | **Effects in signatures** | `!IO`, `!Net`, `!{}`: inferred across the call graph, and under-declaring is a compile error. Handlers are resumable. |
 | **21 safety rules, each with a test that must fail** | `@no-alloc`, `@bounded-stack`, `@constant_time`, `@secret` and more. `fid qualify` writes the evidence as JSON. |
@@ -148,12 +148,11 @@ Every message is explained on the [Compiler Errors](https://fid-lang.org/docs/er
 
 **Windows.** Download [`Fid-Setup-0.8.8.exe`](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.8-unstable) (older versions on the [releases page](https://github.com/pledgeandgrow/fid/releases)). It puts `fid.exe`, `ark`, `scribe`, `veil` and the frozen Rust compiler `fidesc` on your PATH with the standard library beside them. The installer is not code-signed yet, so Windows will ask you to confirm. `fid ccompile` needs a C compiler on PATH (`zig cc`, gcc, clang or tcc); `fid run` and `fid emit` need none.
 
-**Linux and macOS, or from source anywhere.** You need git, Rust and a C compiler (`zig cc` 0.16 is the tested one):
+**Linux and macOS, or from source anywhere.** You need Git and a C compiler (`zig cc` 0.16 is the tested one); use Git Bash on Windows. Rust is needed only for the Rust test harness or the experimental cold bootstrap, not for the normal pinned-stage-0 build:
 
 ```bash
 git clone https://github.com/pledgeandgrow/fid && cd fid
-cargo build --release                          # the Rust bootstrap compiler and tools
-RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh   # builds fid in 3 stages and checks the fixpoint
+RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh   # fetches stage 0, builds 3 stages, checks the fixpoint
 ./release/fid run tests/bootstrap/hello.fd
 ```
 
@@ -196,7 +195,7 @@ Beside it: `ark` (packages: a path, a git repository, or [the pacts index](https
 | Linux ARM64       |     🟡      |   🟡 ¹    |        🟡 ¹         |
 | Linux RISC-V      |     ⚪      |   🟡 ¹    |        🟡 ¹         |
 | macOS x64 + ARM64 |     ⚪      |    🟡     |         ⚪          |
-| WebAssembly       |             |    🟡     |         🟡          |
+| WebAssembly       |             |    🟡     |         ⚪          |
 | Bare metal x86-64 |             |           |         🟡 ²        |
 
 ¹ Built for the target and run under QEMU. ² Multiboot kernels booted under QEMU. Mach-O executables build from any host, but no macOS CI lane has passed, so nothing is confirmed on a Mac. Current results: [status](docs/reference/status.md).
@@ -221,11 +220,11 @@ One front end and one IR, three ways out. The native emitter has its own instruc
 The compiler checks itself as hard as it checks your code:
 
 - **Fixpoint.** Stage 2 and stage 3 of the bootstrap must produce byte-identical output on every release build.
-- **Proved rewrites.** The optimizer's 27 integer rewrite rules and the e-graph's rewrites are proved with z3 at 8, 16, 32 and 64 bits: 253 obligations, all proved (Nov 28, with the 0.8.7 compiler).
-- **Checked encoders.** The instruction encoders are compared with clang's assembler across 1,200 forms, with no mismatch (Nov 28).
-- **Conformance.** 1,675 programs each check one rule of the [language reference](docs/reference/reference.md) (§1–§13); all 1,675 pass (Nov 30), on `run` or on the backend a test names.
+- **Proved rewrites.** Integer and e-graph rewrite rules are checked with z3 across several integer widths.
+- **Checked encoders.** Instruction encoders are compared with clang's assembler.
+- **Conformance.** Programs check the rules of the [language reference](docs/reference/reference.md) on their named backends.
 
-More in [verification](docs/verification/README.md) and the [contributor walkthrough](docs/reference/architecture.md).
+Current results and dated evidence: [status](docs/reference/status.md). Tools and methodology: [verification](docs/verification/README.md) and the [contributor walkthrough](docs/reference/architecture.md).
 
 ## Standard library
 
@@ -250,16 +249,9 @@ Signatures for every module: [API reference](https://fid-lang.org/reference).
 
 ## Honest status
 
-Fid is young and moving fast. The full picture, kept current, is on the
-[status page](docs/reference/status.md); in short:
+Fid is a young, unstable language: generated code is usually slower than Rust's, the package ecosystem is just starting, and it is not ready for safety-critical use. `fid qualify` produces evidence for review, not certification.
 
-- **Releases.** The newest is the [v0.8.8-unstable](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.8-unstable) prerelease, built by the 3-stage bootstrap with the fixpoint checked. Stable 1.0 is planned for January 2027. The installer is not code-signed.
-- **Generated code is slower than Rust's.** Over 21 programs (geometric mean of the time, Rust = 1.00), Fides through C is at 1.42 and native at 2.09, against Zig 1.00, Clang 1.06, GCC 0.98 and Go 0.98. See the [benchmarks](docs/benchmarks.md), losses included.
-- **Tested by hand, CI red.** The suite passes on about 98% of ~1,560 programs on each Windows backend, and conformance passes in full. Most CI workflows fail while building `fid` on GitHub's runners, and nothing is confirmed on a Mac yet.
-- **The package index is just starting.** [textkit](https://github.com/pledgeandgrow/pacts) is the one published pact.
-- **Not for safety-critical use.** `fid qualify` produces evidence for review, not a certification.
-
-More: [known bugs](docs/reference/known-bugs.md) · [roadmap](docs/roadmap/roadmap.md) · [changelog](docs/reference/changelog.md).
+Current release, platform, test and CI results: [status](docs/reference/status.md). Measurements and reproduction instructions: [benchmarks](docs/benchmarks.md). More: [known bugs](docs/reference/known-bugs.md) · [roadmap](docs/roadmap/roadmap.md) · [changelog](docs/reference/changelog.md).
 
 ## Learn
 
@@ -280,10 +272,10 @@ Exact current file and test counts: [generated project counts](docs/reference/co
 ```
 compiler/    the compiler, in Fid (exact counts: docs/reference/counts.md)
 stdlib/      the standard library, in Fid
-src/         the earlier compiler in Rust, frozen; it builds stage 1 and runs the test harness
+src/         the earlier compiler in Rust, frozen; test harness and experimental cold bootstrap
 tests/       bootstrap, conformance, selfhost, projects, verify,
              nattools, tooling and leak checks
-examples/    twelve complete programs
+examples/    complete programs
 tools/       ark, scribe, veil and friends, written in Fid
 docs/        book, guides, reference, proposals, roadmap, verification
 editors/     VS Code, Neovim, Helix, Emacs, Sublime, Zed
@@ -297,7 +289,7 @@ scripts/     bootstrap, cross-target tests, fuzzing, verification
 Contributions are welcome, from a test program to a compiler change.
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md) and, before touching `compiler/*.fd`, [AGENTS.md](AGENTS.md) and the [compiler internals](docs/reference/architecture.md).
-2. Build with the two commands under [Install](#install).
+2. Build with the bootstrap command under [Install](#install).
 3. Keep a change small: one fix, one test. `RELEASE=1 ./scripts/bootstrap.sh` must still reach its fixpoint.
 4. Language changes start as a [proposal](docs/proposals/0000-template.md).
 
@@ -308,7 +300,7 @@ Questions go to [Discussions](https://github.com/pledgeandgrow/fid/discussions),
 <details>
 <summary><b>How is Fid different from Rust?</b></summary>
 
-No lifetime annotations: references cannot be stored or returned from a local. Assignment copies instead of moving. No macros; `comptime` instead. Capability grants and effect annotations are built in. Fid is younger, its package index is just starting, and its generated code is slower. [Full comparison](docs/guides/from-rust.md).
+Lifetimes are usually inferred; references are restricted, with explicit lifetimes for stored references and returned borrows where needed. Ordinary assignment creates independent values rather than moving them; `@linear` types are consume-once. No macros; `comptime` instead. Capability grants and effect annotations are built in. Fid is younger, its package index is just starting, and its generated code is usually slower. [Full comparison](docs/guides/from-rust.md).
 
 </details>
 
