@@ -3,7 +3,7 @@
 #
 # Build workspace (OUT, default `build/selfhost`):
 #   $OUT/fid-dev.c    — generated C source (fidesc dump-c compiler/main.fd)
-#   $OUT/fid-dev.exe  — temporary compiled binary (with 256MB-stack wrapper)
+#   $OUT/fid-dev.exe  — temporary compiled binary (with 1GB-stack wrapper)
 # The default build publishes only fid-dev(.exe) into release/. Set
 # KEEP_BUILD_OUTPUTS=1 to retain the generated C, logs, and temporary binary.
 #
@@ -78,8 +78,8 @@ if ! "$STAGE0" dump-c compiler/main.fd > "$OUT/fid-dev.c" 2> "$OUT/fid-dev.log";
 fi
 echo "      ($(wc -c < "$OUT/fid-dev.c") bytes)"
 
-# Rename main and run it on a thread with a 256MB stack (compiler recurses deeply).
-echo "[2/3] wrapping main with 256MB-stack thread"
+# Rename main and run it on a thread with a 1GB stack (compiler recurses deeply).
+echo "[2/3] wrapping main with 1GB-stack thread"
 sed 's/^int main(int argc, char\*\* argv)/int fides_main(int argc, char** argv)/' "$OUT/fid-dev.c" > "$OUT/fid-dev_wrapped.c"
 cat >> "$OUT/fid-dev_wrapped.c" <<'EOF'
 
@@ -90,7 +90,7 @@ typedef struct { int argc; char** argv; int ret; } MainArgs;
 static DWORD WINAPI thread_main(LPVOID p) { MainArgs* a = (MainArgs*)p; a->ret = fides_main(a->argc, a->argv); return 0; }
 int main(int argc, char** argv) {
     MainArgs a = { argc, argv, 0 };
-    HANDLE h = CreateThread(NULL, 256*1024*1024, thread_main, &a, 0, NULL);
+    HANDLE h = CreateThread(NULL, 1024*1024*1024, thread_main, &a, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!h) return 1;
     WaitForSingleObject(h, INFINITE);
     CloseHandle(h);
@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
     MainArgs a = { argc, argv, 0 };
     pthread_attr_t attr; pthread_t t;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)256*1024*1024);
+    pthread_attr_setstacksize(&attr, (size_t)1024*1024*1024);
     if (pthread_create(&t, &attr, thread_main, &a) != 0) return 1;
     pthread_join(t, NULL);
     return a.ret;

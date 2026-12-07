@@ -1,6 +1,6 @@
 #!/bin/bash
 # stage0-build-all.sh — cross-build the pinned stage-0 fid for every CI host
-# from one generated C file (fid_wrapped.c, the 256MB-stack wrapped dump-c).
+# from one generated C file (fid_wrapped.c, the 1GB-stack wrapped dump-c).
 # Usage: ./scripts/stage0-build-all.sh [max-parallel-targets] (default 2;
 # the unit objects are checkpointed, so a restart resumes where it stopped).
 # Generated C, objects, and cross-built seeds stay under ignored build/.

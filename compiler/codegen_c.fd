@@ -1962,6 +1962,18 @@ fn sanitize_c_name(self: &CCodeGen, name: str) -> str {
     if vec_contains_str(self.extern_func_names, name) {
         return name;
     }
+    // __ecs_* are C runtime builtins, not Fides definitions to rename. Keep
+    // their exact names at the wrapper's call sites (test_lib_ecs).
+    if str_starts_with(name, "__ecs_") {
+        return name;
+    }
+    // C reserves every identifier beginning with two underscores, including
+    // FreeBSD's libc-internal __free(void *) declaration in malloc_np.h.
+    // Rename all such user functions consistently at definitions and calls;
+    // externs above must keep the exact C symbol the program requested.
+    if str_starts_with(name, "__") {
+        return "p" + name + "_user";
+    }
     // Exact-name collisions
     if name == "main" {
         return "main_entry";
@@ -1985,7 +1997,7 @@ fn sanitize_c_name(self: &CCodeGen, name: str) -> str {
         return "p_remove_user";
     }
     if name == "printf" {
-        return "p_printf";
+        return "printf";
     }
     if name == "malloc" {
         return "p_malloc_user";

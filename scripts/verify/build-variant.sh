@@ -68,7 +68,7 @@ typedef struct { int argc; char** argv; int ret; } MainArgs;
 static DWORD WINAPI thread_main(LPVOID p) { MainArgs* a = (MainArgs*)p; a->ret = fides_main(a->argc, a->argv); return 0; }
 int main(int argc, char** argv) {
     MainArgs a = { argc, argv, 0 };
-    HANDLE h = CreateThread(NULL, 256*1024*1024, thread_main, &a, 0, NULL);
+    HANDLE h = CreateThread(NULL, 1024*1024*1024, thread_main, &a, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!h) return 1;
     WaitForSingleObject(h, INFINITE);
     CloseHandle(h);
@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
     MainArgs a = { argc, argv, 0 };
     pthread_attr_t attr; pthread_t t;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)256*1024*1024);
+    pthread_attr_setstacksize(&attr, (size_t)1024*1024*1024);
     if (pthread_create(&t, &attr, thread_main, &a) != 0) return 1;
     pthread_join(t, NULL);
     return a.ret;

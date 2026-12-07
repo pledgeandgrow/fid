@@ -77,6 +77,8 @@ Read [AGENTS.md](AGENTS.md) and [architecture.md](docs/reference/architecture.md
 | [reference/machine-layer.md](docs/reference/machine-layer.md) | The machine layer (nat_ir): MIR, encoders, jump tables, RVC, post-allocation rules. |
 | [reference/register-allocation.md](docs/reference/register-allocation.md) | Register allocators: linear scan, greedy, fast; splitting; argument and float registers. |
 | [reference/calling-conventions.md](docs/reference/calling-conventions.md) | ABIs per backend, layouts, tail calls. |
+| [reference/codegen-c-types.md](docs/reference/codegen-c-types.md) | The C backend's type lattice: every IR type mapped to its C representation, storage and conversion rule (OM169). |
+| [reference/ccompile-modes.md](docs/reference/ccompile-modes.md) | `ccompile` mode conflict matrix: which mode wins each combination and the expected artifact shape (OM203). |
 | [reference/image-writer.md](docs/reference/image-writer.md) | ELF, PE/COFF and Mach-O writers; object files; `fid disasm`. |
 | [reference/incremental.md](docs/reference/incremental.md) | Caches, `fid serve`, what names a build of `fid`. |
 | [reference/memory-maturity-inventory.md](docs/reference/memory-maturity-inventory.md) | MM81/MM51/MM61/MM31/MM71 baseline: generated-C composition, serialization boundaries, incremental layers, IR ids, duplicate instances; ownership, costs, gaps. |

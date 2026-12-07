@@ -26,14 +26,15 @@ decoded (and, on x86-64, where each instruction starts).
                     are skipped (the assembler picks rel8 or rel32 by
                     itself). x86-64 has more than one encoding of some
                     instructions: a difference there is shown as ALT when
-                    the assembler's bytes decode (in the same listing) to
-                    the same text, which is not a decoder error.
+                    the assembler's bytes decode to the same text, either in
+                    the listing or independently through llvm-objdump.
 
 A line the assembler rejects is reported and left out. Exit status 0 when
 every instruction assembles back to its own bytes (ALT allowed).
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,43 @@ def assemble(lines, arch, cc, sizes):
         return out, {}
 
 
+def llvm_raw_texts(chunks, objdump, cc):
+    """LLVM's first instruction in each 16-byte chunk of an x86-64 object.
+
+    Both sides of an alternative encoding are placed at the same addresses,
+    so RIP-relative operands have the same target too. This is an independent
+    semantic check: clang accepting the text is not enough when its assembler
+    chooses a shorter immediate or a ModRM form without a zero displacement.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, "x.s")
+        obj = os.path.join(d, "x.o")
+        with open(src, "w") as f:
+            f.write(".text\n")
+            for chunk in chunks:
+                f.write(".p2align 4, 0xcc\n.byte " + ", ".join("0x%02x" % b for b in chunk) + "\n")
+        c = subprocess.run(cc.split() + ["-c", "-target", "x86_64-linux-musl", src, "-o", obj], capture_output=True, text=True)
+        if c.returncode != 0:
+            return None
+        r = subprocess.run([
+            objdump, "-d", "--x86-asm-syntax=intel", "--no-show-raw-insn", obj,
+        ], capture_output=True, text=True)
+        if r.returncode != 0:
+            return None
+    out = {}
+    for line in r.stdout.splitlines():
+        m = re.match(r"^\s*([0-9a-f]+):\s+(.+?)\s*$", line)
+        if m:
+            addr = int(m.group(1), 16)
+            if addr % 16 == 0:
+                text = re.sub(r"\s+", " ", m.group(2).split("#")[0].strip())
+                # LLVM omits the immediate on D0/D1 shifts by one, but keeps
+                # it on C0/C1. They are the same operation and operand.
+                text = re.sub(r"^(rol|ror|rcl|rcr|shl|shr|sal|sar)\b(.*), 0x1$", r"\1\2", text)
+                out[addr // 16] = text
+    return out
+
+
 def main():
     args = sys.argv[1:]
     if len(args) < 2:
@@ -214,6 +252,22 @@ def main():
                 alt.append((u, g))
             else:
                 bad.append((u, g))
+    if arch == "x86_64" and bad:
+        # clang may choose a shorter but equivalent encoding that did not
+        # occur elsewhere in this listing. Accept it only when LLVM's own
+        # disassembler gives the original and assembled bytes the same text.
+        objdump = shutil.which(os.environ.get("OBJDUMP", "llvm-objdump"))
+        if objdump:
+            before = llvm_raw_texts([u[1] for u, _ in bad], objdump, cc)
+            after = llvm_raw_texts([g for _, g in bad], objdump, cc)
+            if before is not None and after is not None:
+                unresolved = []
+                for i, pair in enumerate(bad):
+                    if before.get(i) is not None and before.get(i) == after.get(i):
+                        alt.append(pair)
+                    else:
+                        unresolved.append(pair)
+                bad = unresolved
     print("disasm_roundtrip: %s %s: %d instructions (%d forms), %d assembled back to their bytes, %d other encodings of the same text, %d differ, %d rejected, %d skipped" % (
         os.path.basename(path), arch, len(insns), len(seen), len(uniq) - len(bad) - len(alt), len(alt), len(bad), len(rejected), skipped))
     for u, g in bad[:show]:

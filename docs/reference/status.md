@@ -4,7 +4,7 @@ The one page for where the project stands. Counts of files, lines and tests
 are generated in [counts.md](counts.md); benchmark results are in
 [benchmarks.md](../benchmarks.md); history is in [changelog.md](changelog.md);
 open goals are in the [roadmap index](../roadmap/roadmap.md). Other pages link
-here instead of repeating it. Updated Dec 6, 2026.
+here instead of repeating it. Updated Dec 7, 2026.
 
 ## Release
 
@@ -39,11 +39,13 @@ here instead of repeating it. Updated Dec 6, 2026.
 
 | What | Compiler | Result |
 |---|---|---|
-| Conformance (one program per rule of [reference.md](reference.md)) | Dec 6 tree, C-built Windows | 1,890 of 1,891 on each of `run`, `ccompile`, `emit` and `nat`; the one exception is documented FC39 |
-| Leak gate (`scripts/leak-check.sh`) | Dec 6 tree, C-built Windows | 23 of 23 |
-| `fid check compiler/main.fd` | Dec 6 tree, C-built Windows | no errors |
-| FreeBSD 15.1 VM, native and C routes | Dec 6 tree, C-built Linux | 42 of 42 images |
-| ARM64/RISC-V bare metal under QEMU, strict gate | Dec 6 tree, C-built Linux | 11 of 11, 0 skipped |
+| Conformance (one program per rule of [reference.md](reference.md)) | Dec 7 tree, C-built Windows | 1,892 of 1,893 on each of `run`, `ccompile`, `emit` and `nat`; the one exception is documented FC39 |
+| Leak gate (`scripts/leak-check.sh`) | Dec 7 tree, C-built Windows | 23 of 23 |
+| `fid check compiler/main.fd` | Dec 7 tree, C-built Windows and Linux | no errors |
+| pe_ir disassembly, FC97 and directed forms | Dec 6 tree, native Windows | 40 of 40 images, 0 undecoded instructions or round-trip failures; 36 of 36 directed forms |
+| FreeBSD 15.1 VM, native and C routes | Dec 7 tree, C-built Linux | 42 of 42 images; the five repaired platform cases also passed 5 of 5 directly |
+| Android x86-64 emulator, native images | Dec 7 tree, C-built Linux | Full run: 1,558 passed, 0 build failures, 98 skipped; the sole failure was an `adb push` transport error for `test_ed25519`, which passed its isolated rerun. The eight formerly failing cases passed 8 of 8 together |
+| ARM64/RISC-V bare metal under QEMU, strict gate | Dec 7 tree, C-built Linux | 11 of 11, 0 skipped |
 | Suite, Windows, through C | v0.8.8, Dec 1 | 1,532 of ~1,560 |
 | Suite, Windows, `emit` (pe_ir) | v0.8.8, Dec 1 | 1,525 of ~1,560 |
 | Suite, Windows, `--nat` | v0.8.8, Dec 1 | 1,536 of ~1,560 |

@@ -84,7 +84,7 @@ roundtrip() {
     x86_64*) arch="x86_64" ;;
     riscv64*) arch="riscv64" ;;
   esac
-  if "$PY" tests/nattools/disasm_roundtrip.py "$1" "$arch" --cc "$ZIG cc" > "$1.rt" 2>&1; then
+  if OBJDUMP="$OBJDUMP" "$PY" tests/nattools/disasm_roundtrip.py "$1" "$arch" --cc "$ZIG cc" > "$1.rt" 2>&1; then
     echo "  ok    $(basename "$1" .ours) round trip: $(head -1 "$1.rt" | sed -E 's/^disasm_roundtrip: [^:]*: //')"
   else
     echo "  FAIL  $(basename "$1" .ours) round trip (see $1.rt):"
@@ -114,6 +114,14 @@ for f in "${files[@]}"; do
     fi
     roundtrip "$img.ours" "$t"
     if [ "$t" = x86_64-windows-pe ]; then
+      # The nat_fn_names stub points at data after the last ordinary function.
+      # No instruction may start there: this catches the table being decoded as
+      # the preceding function even when its bytes happen to form valid x86.
+      table=$(sed -n '/<nat_fn_names>:/,/^$/p' "$img.ours" | sed -n 's/.*lea rax, \[rip[^;]*; 0x\([0-9a-f][0-9a-f]*\).*/\1/p' | head -1)
+      if [ -n "$table" ] && grep -q "^  $table:" "$img.ours"; then
+        echo "  FAIL  $base $t: nat_fn_names data at $table decoded as code"
+        fail=1
+      fi
       # FC97: every byte of pe_ir's code decoded (no `.byte` line)
       undecoded="$(grep -E '^  [0-9a-f]+:  ' "$img.ours" | grep -c '\.byte')"
       pe_undecoded_total=$((pe_undecoded_total + undecoded))

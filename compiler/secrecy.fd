@@ -740,7 +740,7 @@ fn sec_expr_ty(self: &SecrecyChecker, e: Expr) -> str {
         Expr::Call(callee, _) => {
             return sec_ty_at(self, self.stypes, "fn:" + callee);
         }
-        Expr::MethodCall(r, m, _) => {
+        Expr::MethodCall(r, m, margs) => {
             var rx: Expr = box_expr_deref(r);
             var rt: str = sec_expr_ty(self, rx);
             if str_len(rt) == 0 {
@@ -755,6 +755,14 @@ fn sec_expr_ty(self: &SecrecyChecker, e: Expr) -> str {
             }
             if str_len(rt) == 0 {
                 return "";
+            }
+            // An empty collection constructor has a known receiver even
+            // before the type checker infers its element type from a push.
+            // Without this, `var v = Vec::new()` made every later v.push /
+            // v.get an unknown-receiver call and mixed in unrelated types'
+            // methods, including ones whose summaries perform output.
+            if (margs.len() == 0 && ((rt == "Vec" && m == "new") || (rt == "HashMap" && m == "new"))) || (rt == "String" && m == "from" && margs.len() == 1) {
+                return rt;
             }
             return sec_ty_at(self, self.stypes, "fn:" + rt + "_" + m);
         }
@@ -2059,7 +2067,11 @@ fn sec_method_keys_for(self: &SecrecyChecker, receiver: Expr, method: str, keys:
         // `Vec::new()`, `S::new(..)`: a method call on the type's name
         match receiver {
             Expr::Ident(tn) => {
-                if !sec_has_var(self, tn) && str_len(tn) > 0 && str_byte_at(tn, 0) >= 65 && str_byte_at(tn, 0) <= 90 {
+                // Type::method is recognized by its uppercase type name, as
+                // in the type checker. A same-named entry in the label
+                // environment must not turn Vec::new() into every imported
+                // type's new method.
+                if str_len(tn) > 0 && str_byte_at(tn, 0) >= 65 && str_byte_at(tn, 0) <= 90 {
                     rt = tn;
                 }
             }

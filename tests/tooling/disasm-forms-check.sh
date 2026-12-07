@@ -59,8 +59,12 @@ check bg208-vzeroall "c5 fc 77 48 c7 c0 01 00 00 00 c3" \
 # FC97: forms reached by the Windows PE runtime and its programs.
 check fc97-mov-byte-imm "b0 30 b1 5b b2 2d c3" \
       "b0 30 mov al, 0x30|b1 5b mov cl, 0x5b|b2 2d mov dl, 0x2d|c3 ret"
-check fc97-mov-vector "66 0f 28 c2 66 0f 29 d0 f2 0f 28 c2 f2 0f 29 d0 f3 0f 28 c2 f3 0f 29 d0 c3" \
-      "66 0f 28 c2 movapd xmm0, xmm2|66 0f 29 d0 movapd xmm0, xmm2|f2 0f 28 c2 movsd xmm0, xmm2|f2 0f 29 d0 movsd xmm0, xmm2|f3 0f 28 c2 movss xmm0, xmm2|f3 0f 29 d0 movss xmm0, xmm2|c3 ret"
+check fc97-mov-vector "0f 10 c2 0f 11 d0 66 0f 10 c2 66 0f 11 d0 66 0f 28 c2 66 0f 29 d0 f2 0f 28 c2 f2 0f 29 d0 f3 0f 28 c2 f3 0f 29 d0 c3" \
+      "0f 10 c2 movups xmm0, xmm2|0f 11 d0 movups xmm0, xmm2|66 0f 10 c2 movupd xmm0, xmm2|66 0f 11 d0 movupd xmm0, xmm2|66 0f 28 c2 movapd xmm0, xmm2|66 0f 29 d0 movapd xmm0, xmm2|f2 0f 28 c2 movsd xmm0, xmm2|f2 0f 29 d0 movsd xmm0, xmm2|f3 0f 28 c2 movss xmm0, xmm2|f3 0f 29 d0 movss xmm0, xmm2|c3 ret"
+check fc97-rep-stosb-bsr "f3 aa 48 0f bd c0 48 0f bd 00 c3" \
+      "f3 aa rep stosb|48 0f bd c0 bsr rax, rax|48 0f bd 00 bsr rax, [rax]|c3 ret"
+check fc97-rep-movs "f3 a4 f3 a5 f3 66 a5 f3 48 a5 c3" \
+      "f3 a4 rep movsb|f3 a5 rep movsd|f3 66 a5 rep movsw|f3 48 a5 rep movsq|c3 ret"
 check fc97-bit-immediate "48 0f ba e8 07 f0 48 0f ba e8 07 48 0f ba f0 07 48 0f ba f8 07 c3" \
       "48 0f ba e8 07 bts rax, 7|f0 48 0f ba e8 07 lock bts rax, 7|48 0f ba f0 07 btr rax, 7|48 0f ba f8 07 btc rax, 7|c3 ret"
 

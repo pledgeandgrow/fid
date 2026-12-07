@@ -44,7 +44,9 @@
 //
 // Switches: FID_NAT_OFF=egraph, FID_NAT_OFF=forward; FID_EGRAPH_OFF=<rule
 // family>,... turns single rule families off (RL3, eg_rules_off_mask);
-// FID_NAT_MUTATE=eg<family> breaks one on purpose (RL11, eg_mutate_mask).
+// FID_NAT_MUTATE=eg<family> breaks one on purpose (RL11, eg_mutate_mask);
+// FID_EGRAPH_MAX_NODES=<n>, FID_EGRAPH_MAX_WORK=<n> are the run's ceilings of
+// a function's e-graph (SP14, docs/proposals/0011).
 
 module compiler::egraph;
 use core;
@@ -146,6 +148,15 @@ const EG_WORK_PER_SEED: i64 = 400;
 const EG_WORK_BASE: i64 = 20000;
 const EG_MAX_WORK: i64 = 4000000;
 
+// SP14 / proposal 0011: a run's ceilings of the e-graph, from the environment
+// (FID_EGRAPH_MAX_NODES / FID_EGRAPH_MAX_WORK, read once per run in
+// egraph_run and cached here): the EG_MAX_* constants of the unset case. They
+// are the hard caps of a function's graph and of its work; a smaller value
+// stops the pass earlier (the last round keeps the best node of each class as
+// before, so the output is still valid).
+var g_eg_max_nodes: i64 = EG_MAX_NODES;
+var g_eg_max_work: i64 = EG_MAX_WORK;
+
 // SP14: what the last egraph_run did, for FID_EGRAPH_STATS=1 (stderr) and
 // egraph_stats(): functions given an e-graph, seed nodes, nodes at the end,
 // rounds, work, and the functions stopped by each limit (rounds, nodes,
@@ -194,6 +205,14 @@ fn eg_budget(g: &mut EGraph) {
     var wl: i64 = EG_MAX_WORK;
     if seed < (EG_MAX_WORK - EG_WORK_BASE) / EG_WORK_PER_SEED {
         wl = seed * EG_WORK_PER_SEED + EG_WORK_BASE;
+    }
+    // SP14 / proposal 0011: a run's ceilings from the environment, over the
+    // seed-proportional growth and over the constants
+    if nl > g_eg_max_nodes {
+        nl = g_eg_max_nodes;
+    }
+    if wl > g_eg_max_work {
+        wl = g_eg_max_work;
     }
     g.node_limit = nl;
     g.work_limit = wl;
@@ -1455,6 +1474,10 @@ fn eg_function(f: &mut IrFunction, module: &IrModule) -> i64 {
     // ME7 (skeleton): value id -> 1 when its class comes from its own
     // instruction (not a leaf made for an operand)
     g_eg_last_skel = 0;
+    // SP14 / proposal 0011: a run's ceilings of nodes and work, from the
+    // environment (eg_budget and the rounds take them from g)
+    g.node_limit = g_eg_max_nodes;
+    g.work_limit = g_eg_max_work;
     i = 0;
     while i < n {
         cls.push(0 - 1);
@@ -1484,7 +1507,7 @@ fn eg_function(f: &mut IrFunction, module: &IrModule) -> i64 {
     // Classes: an opaque value of each operand first seen, a node per pure
     // instruction
     var oi: i64 = 0;
-    while oi < order.len() && g.nodes.len() < EG_MAX_NODES {
+    while oi < order.len() && g.nodes.len() < g.node_limit {
         var id2: i64 = order.get(oi);
         match IrFunction_get_inst(f, id2) {
             OptInst::Some(inst) => {
@@ -3337,6 +3360,32 @@ pub fn egraph_run(module: &mut IrModule) -> Vec<i64> {
     g_eg_rules_off = eg_rules_off_mask(p_getenv("FID_EGRAPH_OFF"));
     // RL11: the families FID_NAT_MUTATE breaks on purpose (mutation testing)
     g_eg_mutate = eg_mutate_mask(p_getenv("FID_NAT_MUTATE"));
+    // SP14 / proposal 0011: a run's ceilings of nodes and work, from the
+    // environment; they are the hard caps of the e-graph (eg_budget, the seed
+    // loop), and they are part of the memo key (CS1) because they change what
+    // the e-graph rewrites
+    g_eg_max_nodes = EG_MAX_NODES;
+    var eg_n: str = env_or_empty("FID_EGRAPH_MAX_NODES");
+    if str_len(eg_n) > 0 {
+        g_eg_max_nodes = str_parse_int(eg_n);
+        if g_eg_max_nodes <= 0 {
+            g_eg_max_nodes = EG_MAX_NODES;
+        }
+    }
+    if g_eg_max_nodes > EG_MAX_NODES {
+        g_eg_max_nodes = EG_MAX_NODES;
+    }
+    g_eg_max_work = EG_MAX_WORK;
+    var eg_w: str = env_or_empty("FID_EGRAPH_MAX_WORK");
+    if str_len(eg_w) > 0 {
+        g_eg_max_work = str_parse_int(eg_w);
+        if g_eg_max_work <= 0 {
+            g_eg_max_work = EG_MAX_WORK;
+        }
+    }
+    if g_eg_max_work > EG_MAX_WORK {
+        g_eg_max_work = EG_MAX_WORK;
+    }
     // SP14: this run's counters (egraph_stats, FID_EGRAPH_STATS)
     g_eg_st_fns = 0;
     g_eg_st_seed = 0;
@@ -3363,6 +3412,8 @@ pub fn egraph_run(module: &mut IrModule) -> Vec<i64> {
         cfg_h = mec_mix(mec_mix(mec_mix(MEC_EGRAPH, mec_b(on_f)), mec_b(on_e)), mec_b(on_p));
         cfg_h = mec_mix(mec_mix(cfg_h, g_eg_rules_off), g_eg_mutate);
         cfg_h = mec_mix(cfg_h, mec_b(g_eg_skel));
+        cfg_h = mec_mix(cfg_h, g_eg_max_nodes);
+        cfg_h = mec_mix(cfg_h, g_eg_max_work);
         chain = mec_chain_len() == module.functions.len();
     }
     // SP3: only the functions main reaches (iropt.fd iro_mid_reach; every

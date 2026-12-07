@@ -7,19 +7,19 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 407,573 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 407,764 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
-| Standard library (`stdlib/*.fd`, top level) | 466 | 352,975 |
-| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,523 |
-| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,218 |
+| Standard library (`stdlib/*.fd`, top level) | 466 | 353,046 |
+| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,603 |
+| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,654 |
 | Tools (`tools/*.fd`) | 49 | 47,492 |
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5304 |
+| All `.fd` files under `tests/` | 5307 |
 | Bootstrap tests (`tests/bootstrap/*.fd`) | 2622 |
 | Self-host tests (`tests/selfhost/*.fd`) | 48 |
-| Conformance programs (`tests/conformance/**/*.fd`) | 1897 |
+| Conformance programs (`tests/conformance/**/*.fd`) | 1899 |
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |
 | Leak-gate programs (`tests/leaks/*.fd`) | 23 |
 | Native-tool `.fd` files (`tests/nattools/*.fd`) | 90 |
@@ -27,7 +27,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Project tests (`tests/projects/**/*.fd`) | 52 |
 | Verification tests (`tests/verify/**/*.fd`) | 53 |
 | Tooling `.fd` files (`tests/tooling/*.fd`) | 24 |
-| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 251 |
+| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 253 |
 | Examples (`examples/*.fd`) | 13 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 16 |
 | Installer directory entries (`installer/*`) | 14 |
@@ -37,7 +37,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `aiml-roadmap.md` | 38 | 37 | 25 |
 | `bugs-roadmap.md` | 504 | 0 | 0 |
 | `competitive-roadmap.md` | 117 | 0 | 0 |
-| `compiler-roadmap.md` | 100 | 56 | 24 |
+| `compiler-roadmap.md` | 101 | 55 | 24 |
 | `complaint-roadmap.md` | 92 | 0 | 0 |
 | `cons-roadmap.md` | 41 | 0 | 0 |
 | `end-roadmap.md` | 2 | 25 | 4 |
@@ -46,7 +46,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | `inc-roadmap.md` | 29 | 0 | 0 |
 | `llvm-roadmap.md` | 169 | 46 | 7 |
 | `mature-roadmap.md` | 5 | 0 | 95 |
-| `optimisation-roadmap.md` | 17 | 89 | 125 |
+| `optimisation-roadmap.md` | 25 | 82 | 124 |
 | `pe-roadmap.md` | 100 | 0 | 0 |
 | `release-roadmap.md` | 138 | 0 | 0 |
 | `roadmap.md` | 607 | 2 | 0 |

@@ -731,7 +731,7 @@ pub fn lw_rt_effects(name: str) -> EffectSet {
         EffectSet_add(&mut eff, Effect::Read);
         return eff;
     }
-    if name == "Vec_new" || name == "Vec_new_typed" || name == "Vec_new_sized" || name == "HashMap_new" || name == "HashMap_new_typed" || name == "String_from" || name == "u64_to_str" || name == "Vec_to_str" || name == "HashMap_to_str" || name == "__tensor_fmt" {
+    if name == "Vec_new" || name == "Vec_new_typed" || name == "Vec_new_sized" || name == "VecV_new" || name == "HashMap_new" || name == "HashMap_new_typed" || name == "String_from" || name == "u64_to_str" || name == "Vec_to_str" || name == "HashMap_to_str" || name == "__tensor_fmt" {
         EffectSet_add(&mut eff, Effect::Alloc);
         return eff;
     }
@@ -12094,6 +12094,12 @@ fn Lowerer_generic_struct_ir(self: &Lowerer, ir: IrType) -> IrType {
 }
 
 fn Lowerer_lower_let_stmt(self: &mut Lowerer, name: str, ty: OptType, expr: Expr, _is_mut: bool, is_persist: bool, annotations: Vec<Annotation>, _line: i64) {
+    // 0008: the surface constructor of Vec<E..> is Vec::new(), but its
+    // header is VecV_new's (element code 247), not a fixed-mode Vec's.
+    if lw_is_sequential_var(Expr::Ident(name)) && lw_is_vec_new_expr(expr) {
+        Lowerer_lower_let_stmt(self, name, ty, Expr::MethodCall(Box::new(Expr::Ident("VecV")), "new", Vec::new()), _is_mut, is_persist, annotations, _line);
+        return;
+    }
     // CN69: `val x = do E.op(..)` reached outside a statement list (the
     // type checker rejects those it sees): the handler runs, x is not bound
     if do_value_is(expr) {
@@ -15919,27 +15925,31 @@ pub fn Lowerer_vecv_method(self: &mut Lowerer, receiver: Box<Expr>, recv_val: i6
     val elem_ptr: IrType = IrType::Ptr(Box::new(elem_ir));
     if method == "len" {
         var la: Vec<i64> = Vec::new();
+        la.push(Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64)));
         la.push(recv_val);
-        return Lowerer_emit_inst(self, lw_rt_call("VecV_len", la, IrType::I64, EffectSet_new()));
+        return Lowerer_emit_inst(self, Inst::Call("VecV_len", la, IrType::I64, lw_rc_eff()));
     }
     if method == "is_empty" {
         var ea: Vec<i64> = Vec::new();
+        ea.push(Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64)));
         ea.push(recv_val);
-        val n: i64 = Lowerer_emit_inst(self, lw_rt_call("VecV_len", ea, IrType::I64, EffectSet_new()));
+        val n: i64 = Lowerer_emit_inst(self, Inst::Call("VecV_len", ea, IrType::I64, lw_rc_eff()));
         val z: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
         return Lowerer_emit_inst(self, Inst::BinOp(BinOp::Eq, n, z, IrType::Bool));
     }
     if method == "get" && args.len() == 1 {
         val i: i64 = Lowerer_lower_expr(self, args.get(0));
         var ga: Vec<i64> = Vec::new();
+        ga.push(Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64)));
         ga.push(recv_val);
         ga.push(i);
-        return Lowerer_emit_inst(self, lw_rt_call("VecV_get", ga, elem_ptr, EffectSet_new()));
+        return Lowerer_emit_inst(self, Inst::Call("VecV_get", ga, elem_ptr, lw_rc_eff()));
     }
     if method == "last" && args.len() == 0 {
         var ta: Vec<i64> = Vec::new();
+        ta.push(Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64)));
         ta.push(recv_val);
-        return Lowerer_emit_inst(self, lw_rt_call("VecV_last", ta, elem_ptr, EffectSet_new()));
+        return Lowerer_emit_inst(self, Inst::Call("VecV_last", ta, elem_ptr, lw_rc_eff()));
     }
     if method == "push" && args.len() == 1 {
         // the argument is the enum literal: lower it to its temp (a tag
@@ -16391,6 +16401,10 @@ pub fn Lowerer_lower_method_call(self: &mut Lowerer, receiver: Box<Expr>, method
             if name == "Vec" && method == "new" {
                 var dummy_env: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
                 return Lowerer_emit_inst(self, lw_rt_call("Vec_new", lw_c_vec1_i64(dummy_env), IrType::Opaque("Vec"), EffectSet_new()));
+            }
+            if name == "VecV" && method == "new" {
+                var dummy_env_v: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
+                return Lowerer_emit_inst(self, lw_rt_call("VecV_new", lw_c_vec1_i64(dummy_env_v), IrType::Opaque("Vec"), EffectSet_new()));
             }
             if name == "HashMap" && method == "new" {
                 var dummy_env2: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
@@ -32678,12 +32692,12 @@ fn lw_json_fresh_call(name: str) -> bool {
 /// core functions that hand back a new Vec or map as an i64 handle.
 fn lw_rc_fresh_handle_call(name: str) -> bool {
     // CS4: a quick no for every other call
-    if !str_starts_with(name, "Vec_") && !str_starts_with(name, "HashMap_") && name != "String_split" && !str_starts_with(name, "p_file_read_") {
+    if !str_starts_with(name, "Vec_") && !str_starts_with(name, "HashMap_") && name != "VecV_new" && name != "String_split" && !str_starts_with(name, "p_file_read_") {
         return false;
     }
     // p_file_read_bytes / p_file_read_at: every runtime returns a new Vec
     // (taken as a share, its header and buffer leaked per call)
-    return name == "Vec_new" || name == "Vec_new_sized" || name == "Vec_new_typed" || name == "Vec_clone" || name == "Vec_filled_typed" || name == "HashMap_new" || name == "HashMap_new_typed" || name == "HashMap_clone" || name == "HashMap_keys" || name == "HashMap_values" || name == "HashMap_keys_i" || name == "HashMap_values_i" || name == "HashMap_keys_u64" || name == "HashMap_values_u64" || name == "String_split" || name == "p_file_read_bytes" || name == "p_file_read_at";
+    return name == "Vec_new" || name == "Vec_new_sized" || name == "Vec_new_typed" || name == "VecV_new" || name == "Vec_clone" || name == "Vec_filled_typed" || name == "HashMap_new" || name == "HashMap_new_typed" || name == "HashMap_clone" || name == "HashMap_keys" || name == "HashMap_values" || name == "HashMap_keys_i" || name == "HashMap_values_i" || name == "HashMap_keys_u64" || name == "HashMap_values_u64" || name == "String_split" || name == "p_file_read_bytes" || name == "p_file_read_at";
 }
 
 /// The AST return type of function `name`, or Infer.

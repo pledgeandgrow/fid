@@ -37,7 +37,7 @@ CFLAGS=(-std=gnu99 -O0 -w -DP_NO_ENV_LIMITS -fno-sanitize=all
 
 mkdir -p "$OUT"
 
-# Rename main and run it on a thread with a 256MB stack. The compiler recurses
+# Rename main and run it on a thread with a 1GB stack. The compiler recurses
 # deeply; this is the same wrapper used by scripts/bootstrap.sh.
 wrap() {
   sed 's/^int main(int argc, char\*\* argv)/int fides_main(int argc, char** argv)/' "$1" > "$2"
@@ -49,7 +49,7 @@ typedef struct { int argc; char** argv; int ret; } MainArgs;
 static DWORD WINAPI thread_main(LPVOID p) { MainArgs* a = (MainArgs*)p; a->ret = fides_main(a->argc, a->argv); return 0; }
 int main(int argc, char** argv) {
     MainArgs a = { argc, argv, 0 };
-    HANDLE h = CreateThread(NULL, 256*1024*1024, thread_main, &a, 0, NULL);
+    HANDLE h = CreateThread(NULL, 1024*1024*1024, thread_main, &a, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!h) return 1;
     WaitForSingleObject(h, INFINITE);
     CloseHandle(h);

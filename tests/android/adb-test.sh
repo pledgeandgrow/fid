@@ -24,6 +24,8 @@
 #   LANE_SKIPS=<file>   default scripts/lane-skips.txt (/dev/null: none)
 #   ANDROID_LANE=<name> the lane name its patterns are matched against,
 #                       default <target>
+#   ANDROID_ROOT=1      use `adb root` on a userdebug emulator; required for
+#                       filesystem AF_UNIX sockets (SELinux denies shell_data_file)
 #
 # The device must already be booted (the emulator: `emulator -avd <name>`;
 # the script waits for sys.boot_completed). Results: $OUT/results.txt
@@ -75,6 +77,14 @@ done
 if [ "${bc:-}" != 1 ]; then
   echo "adb-test: the device never finished booting" >&2
   exit 2
+fi
+if [ "${ANDROID_ROOT:-0}" = 1 ]; then
+  adbh root > /dev/null 2>&1
+  adbh wait-for-device > /dev/null 2>&1
+  case "$(adbh shell id 2>/dev/null | tr -d '\r')" in uid=0\(root\)*) ;; *)
+    echo "adb-test: ANDROID_ROOT=1 requested, but adb root did not provide a root shell" >&2
+    exit 2
+  ;; esac
 fi
 
 # --- test selection -----------------------------------------------------------
@@ -175,15 +185,15 @@ if [ ${#run_names[@]} -gt 0 ]; then
   for b in "${run_names[@]+"${run_names[@]}"}"; do
     adbh push "$OUT/$b.bin" "$DEV/bin/$b" > /dev/null 2>&1 || echo "adb-test: push failed for $b" >&2
   done
-  # the fixtures tests read with paths relative to the repo root: all of
+  # The fixtures tests read with paths relative to the repo root: all of
   # tests/bootstrap (data files, cparser headers, at_import/, the sources
-  # some tests read), as one tar unpacked by the device's toybox tar
-  # (XT66: test_fs, test_file_read_at, the BG426-469 file tests and the
-  # cparser include tests failed for want of them; ~60 MB, one push)
-  adbh shell "mkdir -p $DEV/tests" < /dev/null > /dev/null 2>&1
-  (cd tests && tar cf - --exclude='*.fidcache' --exclude='.fidcache' --exclude='*.fides-*' bootstrap) > "$OUT/fixtures.tar"
+  # some tests read), plus the website, robot-policy and qualified-name
+  # fixtures outside it. Keep those paths in one tar unpacked at $DEV by the
+  # device's toybox tar (XT66; ~75 MB, one push).
+  (cd "$ROOT" && tar cf - --exclude='*.fidcache' --exclude='.fidcache' --exclude='*.fides-*' \
+    tests/bootstrap docs examples/robot_policy/policy.onnx README.md stdlib/core.fd) > "$OUT/fixtures.tar"
   adbh push "$OUT/fixtures.tar" "$DEV/fixtures.tar" > /dev/null 2>&1
-  adbh shell "cd $DEV/tests && tar xf $DEV/fixtures.tar && rm $DEV/fixtures.tar" < /dev/null > /dev/null 2>&1
+  adbh shell "cd $DEV && tar xf $DEV/fixtures.tar && rm $DEV/fixtures.tar" < /dev/null > /dev/null 2>&1
   rm -f "$OUT/fixtures.tar"
   adbh push "$OUT/device-run.sh" "$DEV/run.sh" > /dev/null 2>&1
   adbh shell "chmod 755 $DEV/bin/*; sh $DEV/run.sh" < /dev/null > /dev/null 2>&1
@@ -203,6 +213,7 @@ interp_no_ref() {
   grep -aq -e 'is not available in the interpreter' \
            -e '^Panic: a C function pointer .* can only be called in a C build' \
            -e '^Panic: Unknown runtime function' \
+           -e '^Panic: p_socket_listen: a TCP socket needs a native build' \
            -e 'the interpreter holds at most' \
            -e '^Panic: out of memory (allocating [0-9]* bytes)' \
            -e '^Panic: out of memory ([0-9]* bytes requested)' \

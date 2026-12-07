@@ -1,8 +1,9 @@
 // Fides System standard library
 //
 // Low-level system information: architecture, platform, memory, CPU count.
-// Wraps runtime functions and environment variables. Linux and macOS go
-// through sysconf and the POSIX id functions (macOS's own _SC_ numbers),
+// Wraps runtime functions and environment variables. Linux, macOS and
+// FreeBSD go through sysconf and the POSIX id functions (each BSD's own
+// _SC_ numbers),
 // Windows through GetSystemInfo, GlobalMemoryStatusEx and
 // GetCurrentProcessId (@cfg picks the host's; see sx_sysconf).
 //
@@ -48,9 +49,9 @@ pub const _SC_PHYS_PAGES: i64 = 85;
 pub const _SC_AVPHYS_PAGES: i64 = 86;
 // ─── Per-system primitives (@cfg) ───────────────────────────────────────
 // sx_sysconf(name) takes the Linux _SC_ numbers above; -1 when the system
-// has no such figure. The POSIX functions are only called on Linux and
-// macOS (the Windows C library has no sysconf, getuid, ...); Windows has
-// no user or group ids (0) and no cheap parent process id (0).
+// has no such figure. The POSIX functions are only called on Linux, macOS
+// and FreeBSD (the Windows C library has no sysconf, getuid, ...); Windows
+// has no user or group ids (0) and no cheap parent process id (0).
 
 // A zeroed block of n bytes (0 when the allocation fails); freed by the
 // caller with p_free.
@@ -306,6 +307,74 @@ fn sx_getuid() -> i64 {
 }
 
 @cfg(macos)
+fn sx_getgid() -> i64 {
+    // SAFETY: getgid takes no arguments, cannot fail, returns an integer.
+    unsafe {
+        return pledge_getgid();
+    }
+}
+
+// FreeBSD <unistd.h>: _SC_PAGESIZE=30, _SC_CLK_TCK=2,
+// _SC_NPROCESSORS_CONF=83, _SC_NPROCESSORS_ONLN=84 and _SC_PHYS_PAGES=85
+// (POSIX-standardized, same as Linux). It has no _SC_AVPHYS_PAGES;
+// sys_available_memory handles the -1 fallback.
+@cfg(freebsd)
+fn sx_sysconf(name: i64) -> i64 {
+    var m: i64 = -1;
+    if name == _SC_PAGESIZE {
+        m = 30;
+    } else if name == _SC_CLK_TCK {
+        m = 2;
+    } else if name == _SC_NPROCESSORS_CONF {
+        m = 83;
+    } else if name == _SC_NPROCESSORS_ONLN {
+        m = 84;
+    } else if name == _SC_PHYS_PAGES {
+        m = 85;
+    }
+    if m < 0 {
+        return -1;
+    }
+    // SAFETY: sysconf takes a FreeBSD _SC_ number and returns an integer;
+    // it reads and writes no memory of ours.
+    unsafe {
+        return pledge_sysconf(m);
+    }
+}
+
+@cfg(freebsd)
+fn sx_pagesize() -> i64 {
+    // SAFETY: getpagesize takes no arguments and returns an integer.
+    unsafe {
+        return pledge_getpagesize();
+    }
+}
+
+@cfg(freebsd)
+fn sx_getpid() -> i64 {
+    // SAFETY: getpid takes no arguments, cannot fail, returns an integer.
+    unsafe {
+        return pledge_getpid();
+    }
+}
+
+@cfg(freebsd)
+fn sx_getppid() -> i64 {
+    // SAFETY: getppid takes no arguments, cannot fail, returns an integer.
+    unsafe {
+        return pledge_getppid();
+    }
+}
+
+@cfg(freebsd)
+fn sx_getuid() -> i64 {
+    // SAFETY: getuid takes no arguments, cannot fail, returns an integer.
+    unsafe {
+        return pledge_getuid();
+    }
+}
+
+@cfg(freebsd)
 fn sx_getgid() -> i64 {
     // SAFETY: getgid takes no arguments, cannot fail, returns an integer.
     unsafe {

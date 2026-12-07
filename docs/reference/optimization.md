@@ -233,7 +233,10 @@ envtrim).
   e-graph over each function's pure values with placement (`egplace`)
   and the side-effect skeleton (`egskel`). `FID_EGRAPH_OFF=<family>,...`
   turns rule families off; `FID_EGRAPH_STATS=1` counts. Switches:
-  `FID_NAT_OFF=egraph,forward,egskel,egplace`.
+  `FID_NAT_OFF=egraph,forward,egskel,egplace`. `FID_EGRAPH_MAX_NODES=<n>`
+  and `FID_EGRAPH_MAX_WORK=<n>` (proposal 0011) are the run's ceilings of a
+  function's e-graph, over the `EG_MAX_NODES` / `EG_MAX_WORK` constants;
+  unset or unparsable keeps the constant.
 
 ### The pass memo and library facts
 

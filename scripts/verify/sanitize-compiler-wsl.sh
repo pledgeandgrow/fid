@@ -53,7 +53,7 @@
 #   SPLIT, JOBS  C units (default 8) and how many compile at once (default 3:
 #                an ASan unit of the compiler takes a few GB to compile)
 #   STACK_MB     the compiler thread's stack (default 1024: ASan's red zones
-#                make frames larger than the release build's 256 MB allows
+#                make frames larger than the release build's 1 GB allows
 #                for the deepest recursion)
 #   STEPS        default "check dump-c run"
 #   LIMIT        seconds per step (default 900)

@@ -3549,6 +3549,10 @@ pub fn cd1_check(program: Program, tc: &TypeChecker, mods: Vec<Program>, mod_nam
 
 /// Parse source code into a Program (without stdlib merge).
 fn parse_source(source: str) -> ParseResultProgram {
+    // Clear the parser's sequential-var list so names from a previous
+    // compilation in the same process (fid serve / LSP) cannot leak into
+    // this one and wrongly route Vec::new() to VecV_*.
+    g_pd_sequential_vars = Vec::new();
     pd_set_usize_bits(g_cfg_arch);
     var lex: Lexer = Lexer::new(source);
     var tokens: Vec<Token> = lex.tokenize();
@@ -5721,6 +5725,10 @@ pub fn build_program_with_path_borrowck(source: str, source_path: OptStr, borrow
             }
             blog_str("[build] Parsing user code...\n");
             var t5: i64 = p_clock_now_ms();
+            // Clear sequential vars from any earlier parse_source calls
+            // (imports, lint, fid serve) so only this program's Vec<E..>
+            // vars are seen by lowering.
+            g_pd_sequential_vars = Vec::new();
             var p: Parser = Parser_with_names(tokens, struct_names, enum_names);
             blog_str("[build] Parser created. Calling parse()...\n");
             var user_result: ParseResultProgram = p.parse();

@@ -588,22 +588,458 @@ pub fn pert_c_puts(s: str) -> i64 {
     return 0;
 }
 
-/// The format alone: nothing is substituted ("%%" prints "%").
-pub fn pert_c_printf(fmt: str) -> i64 {
-    var f: i64 = fmt as i64;
-    var n: i64 = pe_len(f);
+// C's printf for static machine-layer images. There is no libc to delegate
+// to: every extern "C" printf alias comes here, with its arguments as raw
+// words (a floating-point argument is its IEEE bits). Ten arguments cover
+// the compiler's checked C-call stubs; a conversion consumes only the words
+// its caller actually passed.
+fn pe_c_arg(at: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64) -> i64 {
+    if at == 0 { return a; }
+    if at == 1 { return b; }
+    if at == 2 { return c; }
+    if at == 3 { return d; }
+    if at == 4 { return e; }
+    if at == 5 { return f; }
+    if at == 6 { return g; }
+    if at == 7 { return h; }
+    if at == 8 { return i; }
+    return j;
+}
+
+fn pe_c_slice(s: i64, from: i64, n: i64) -> str {
+    return p_str_give(pe_dup_range(s, from, n));
+}
+
+fn pe_c_repeat(c: i64, n: i64) -> str {
+    if n <= 0 {
+        return "";
+    }
+    var r: i64 = pe_new_str(n);
     var i: i64 = 0;
-    var out: i64 = 0;
     while i < n {
-        var c: i64 = pe_ldb(f + i);
-        if c == 37 && i + 1 < n && pe_ldb(f + i + 1) == 37 {
-            i = i + 1;
-        }
-        pert_c_putchar(c);
-        out = out + 1;
+        pe_stb(r + i, c);
         i = i + 1;
     }
-    return out;
+    return p_str_give(r);
+}
+
+fn pe_c_find(s: str, c: i64) -> i64 {
+    var i: i64 = 0;
+    while i < pe_len(s as i64) {
+        if pe_ldb((s as i64) + i) == c {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+fn pe_c_trunc(v: i64, bits: i64, signed: bool) -> i64 {
+    if bits >= 64 {
+        return v;
+    }
+    val span: i64 = 1 << bits;
+    val low: i64 = v & (span - 1);
+    if signed && low >= span / 2 {
+        return low - span;
+    }
+    return low;
+}
+
+fn pe_c_udigits(v: u64, base: u64, upper: bool) -> str {
+    var buf: i64 = pert_malloc(65);
+    var at: i64 = 64;
+    var x: u64 = v;
+    if x == 0 {
+        at = at - 1;
+        pe_stb(buf + at, 48);
+    }
+    while x > 0 {
+        val d: i64 = (x % base) as i64;
+        var c: i64 = 48 + d;
+        if d >= 10 {
+            c = 87 + d;
+            if upper {
+                c = 55 + d;
+            }
+        }
+        at = at - 1;
+        pe_stb(buf + at, c);
+        x = x / base;
+    }
+    var r: i64 = pe_dup_range(buf, at, 64 - at);
+    pert_free(buf);
+    return p_str_give(r);
+}
+
+fn pe_c_pad(prefix: str, body: str, width: i64, left: bool, zero: bool) -> str {
+    val n: i64 = width - pe_len(prefix as i64) - pe_len(body as i64);
+    if n <= 0 {
+        return prefix + body;
+    }
+    if left {
+        return prefix + body + pe_c_repeat(32, n);
+    }
+    if zero {
+        return prefix + pe_c_repeat(48, n) + body;
+    }
+    return pe_c_repeat(32, n) + prefix + body;
+}
+
+fn pe_c_pow10(k: i64) -> f64 {
+    var r: f64 = 1.0;
+    var i: i64 = 0;
+    while i < k {
+        r = r * 10.0;
+        i = i + 1;
+    }
+    return r;
+}
+
+// Round the fraction's exact double product, including its error term, so
+// ties follow C's round-to-even rule rather than a preliminary f64 rounding.
+fn pe_c_fixed(av: f64, prec: i64) -> str {
+    if av >= 9007199254740992.0 || prec > 15 {
+        return pe_fmt_fixed(av, prec);
+    }
+    var ip: i64 = av as i64;
+    val f: f64 = av - (ip as f64);
+    val scale: f64 = pe_c_pow10(prec);
+    var ip10: i64 = 1;
+    var k: i64 = 0;
+    while k < prec {
+        ip10 = ip10 * 10;
+        k = k + 1;
+    }
+    val p: f64 = f * scale;
+    val sp: f64 = 134217729.0;
+    val c1: f64 = sp * f;
+    val fh: f64 = c1 - (c1 - f);
+    val fl: f64 = f - fh;
+    val c2: f64 = sp * scale;
+    val sh: f64 = c2 - (c2 - scale);
+    val sl: f64 = scale - sh;
+    val e: f64 = (((fh * sh - p) + fh * sl) + fl * sh) + fl * sl;
+    var frac: i64 = p as i64;
+    if p >= 0.25 {
+        val d: f64 = p - (frac as f64);
+        if d - 0.5 > 0.0 - e {
+            frac = frac + 1;
+        } else if d - 0.5 == 0.0 - e {
+            var last: i64 = frac;
+            if prec == 0 {
+                last = ip;
+            }
+            if last % 2 == 1 {
+                frac = frac + 1;
+            }
+        }
+    }
+    if frac >= ip10 {
+        frac = frac - ip10;
+        ip = ip + 1;
+    }
+    var s: str = pert_to_str(ip);
+    if prec > 0 {
+        val fs: str = pert_to_str(frac);
+        s = s + "." + pe_c_repeat(48, prec - pe_len(fs as i64)) + fs;
+    }
+    return s;
+}
+
+fn pe_c_scaled(av: f64, ex: i64) -> f64 {
+    if ex >= 0 {
+        return av / pe_c_pow10(ex);
+    }
+    return av * pe_c_pow10(0 - ex);
+}
+
+fn pe_c_exp10(av: f64, prec: i64) -> i64 {
+    var ex: i64 = 0;
+    if av >= 1.0 {
+        while ex < 308 && pe_c_pow10(ex + 1) <= av {
+            ex = ex + 1;
+        }
+    } else {
+        while ex > 0 - 330 && av * pe_c_pow10(0 - ex) < 1.0 {
+            ex = ex - 1;
+        }
+    }
+    val rounded: str = pe_c_fixed(pe_c_scaled(av, ex), prec);
+    if pe_len(rounded as i64) >= 2 && pe_ldb(rounded as i64) == 49 && pe_ldb((rounded as i64) + 1) == 48 {
+        ex = ex + 1;
+    }
+    return ex;
+}
+
+fn pe_c_exp(av: f64, prec: i64, alt: bool) -> str {
+    var mant: str = pe_c_fixed(0.0, prec);
+    var ex: i64 = 0;
+    if av > 0.0 {
+        ex = pe_c_exp10(av, prec);
+        mant = pe_c_fixed(pe_c_scaled(av, ex), prec);
+    }
+    if alt && prec == 0 {
+        mant = mant + ".";
+    }
+    var sign: str = "+";
+    var ea: i64 = ex;
+    if ex < 0 {
+        sign = "-";
+        ea = 0 - ex;
+    }
+    var ed: str = pert_to_str(ea);
+    if ea < 10 {
+        ed = "0" + ed;
+    }
+    return mant + "e" + sign + ed;
+}
+
+fn pe_c_trim_zeros(s: str) -> str {
+    val cut: i64 = pe_c_find(s, 101);
+    var tail: str = "";
+    var head: str = s;
+    if cut >= 0 {
+        head = pe_c_slice(s as i64, 0, cut);
+        tail = pe_c_slice(s as i64, cut, pe_len(s as i64) - cut);
+    }
+    if pe_c_find(head, 46) < 0 {
+        return s;
+    }
+    var end: i64 = pe_len(head as i64);
+    while end > 0 && pe_ldb((head as i64) + end - 1) == 48 {
+        end = end - 1;
+    }
+    if end > 0 && pe_ldb((head as i64) + end - 1) == 46 {
+        end = end - 1;
+    }
+    return pe_c_slice(head as i64, 0, end) + tail;
+}
+
+fn pe_c_float_body(av: f64, conv: i64, prec: i64, alt: bool) -> str {
+    var p: i64 = prec;
+    if p < 0 {
+        p = 6;
+    }
+    if conv == 102 {
+        var fs: str = pe_c_fixed(av, p);
+        if alt && p == 0 {
+            fs = fs + ".";
+        }
+        return fs;
+    }
+    if conv == 101 {
+        return pe_c_exp(av, p, alt);
+    }
+    if p == 0 {
+        p = 1;
+    }
+    var x: i64 = 0;
+    if av > 0.0 {
+        x = pe_c_exp10(av, p - 1);
+    }
+    var gs: str = "";
+    if p > x && x >= 0 - 4 {
+        gs = pe_c_fixed(av, p - 1 - x);
+    } else {
+        gs = pe_c_exp(av, p - 1, false);
+    }
+    if alt {
+        if pe_c_find(gs, 46) < 0 {
+            var ge: i64 = pe_c_find(gs, 101);
+            if ge < 0 {
+                gs = gs + ".";
+            } else {
+                gs = pe_c_slice(gs as i64, 0, ge) + "." + pe_c_slice(gs as i64, ge, pe_len(gs as i64) - ge);
+            }
+        }
+        return gs;
+    }
+    return pe_c_trim_zeros(gs);
+}
+
+pub fn pert_c_printf(fmt: str, a: i64, b: i64, c: i64, d: i64, e: i64, f0: i64, g: i64, h: i64, i0: i64, j: i64) -> i64 {
+    val f: i64 = fmt as i64;
+    val n: i64 = pe_len(f);
+    var out: str = "";
+    var ai: i64 = 0;
+    var i: i64 = 0;
+    var lit: i64 = 0;
+    while i < n {
+        if pe_ldb(f + i) != 37 {
+            i = i + 1;
+            continue;
+        }
+        out = out + pe_c_slice(f, lit, i - lit);
+        i = i + 1;
+        var left: bool = false;
+        var plus: bool = false;
+        var space: bool = false;
+        var alt: bool = false;
+        var zero: bool = false;
+        var more: bool = true;
+        while more && i < n {
+            val fc: i64 = pe_ldb(f + i);
+            if fc == 45 { left = true; }
+            else if fc == 43 { plus = true; }
+            else if fc == 32 { space = true; }
+            else if fc == 35 { alt = true; }
+            else if fc == 48 { zero = true; }
+            else { more = false; }
+            if more { i = i + 1; }
+        }
+        var width: i64 = 0;
+        if i < n && pe_ldb(f + i) == 42 {
+            width = pe_c_trunc(pe_c_arg(ai, a, b, c, d, e, f0, g, h, i0, j), 32, true);
+            ai = ai + 1;
+            if width < 0 {
+                left = true;
+                width = 0 - width;
+            }
+            i = i + 1;
+        } else {
+            while i < n && pe_ldb(f + i) >= 48 && pe_ldb(f + i) <= 57 {
+                width = width * 10 + pe_ldb(f + i) - 48;
+                i = i + 1;
+            }
+        }
+        var prec: i64 = 0 - 1;
+        if i < n && pe_ldb(f + i) == 46 {
+            i = i + 1;
+            prec = 0;
+            if i < n && pe_ldb(f + i) == 42 {
+                prec = pe_c_trunc(pe_c_arg(ai, a, b, c, d, e, f0, g, h, i0, j), 32, true);
+                ai = ai + 1;
+                if prec < 0 { prec = 0 - 1; }
+                i = i + 1;
+            } else {
+                while i < n && pe_ldb(f + i) >= 48 && pe_ldb(f + i) <= 57 {
+                    prec = prec * 10 + pe_ldb(f + i) - 48;
+                    i = i + 1;
+                }
+            }
+        }
+        var bits: i64 = 32;
+        if i < n {
+            val lc: i64 = pe_ldb(f + i);
+            if lc == 104 {
+                bits = 16;
+                i = i + 1;
+                if i < n && pe_ldb(f + i) == 104 {
+                    bits = 8;
+                    i = i + 1;
+                }
+            } else if lc == 108 {
+                bits = 64;
+                if nat_os() == 1 { bits = 32; }
+                i = i + 1;
+                if i < n && pe_ldb(f + i) == 108 {
+                    bits = 64;
+                    i = i + 1;
+                }
+            } else if lc == 122 || lc == 106 || lc == 116 || lc == 76 || lc == 113 {
+                bits = 64;
+                i = i + 1;
+            }
+        }
+        if i >= n {
+            p_panic("printf: the format ends inside a conversion");
+        }
+        val conv: i64 = pe_ldb(f + i);
+        i = i + 1;
+        lit = i;
+        if conv == 37 {
+            out = out + "%";
+            continue;
+        }
+        if conv == 100 || conv == 105 || conv == 117 || conv == 120 || conv == 88 || conv == 99 {
+            val w: i64 = pe_c_arg(ai, a, b, c, d, e, f0, g, h, i0, j);
+            ai = ai + 1;
+            if conv == 99 {
+                out = out + pe_c_pad("", pert_char_to_str(w), width, left, false);
+                continue;
+            }
+            var prefix: str = "";
+            var digits: str = "";
+            var v: i64 = 0;
+            if conv == 100 || conv == 105 {
+                v = pe_c_trunc(w, bits, true);
+                if v < 0 {
+                    prefix = "-";
+                    if v == (0 - 9223372036854775807 - 1) {
+                        digits = "9223372036854775808";
+                    } else {
+                        digits = pe_c_udigits((0 - v) as u64, 10, false);
+                    }
+                } else {
+                    digits = pe_c_udigits(v as u64, 10, false);
+                    if plus { prefix = "+"; }
+                    else if space { prefix = " "; }
+                }
+            } else {
+                v = pe_c_trunc(w, bits, false);
+                if conv == 117 {
+                    digits = pe_c_udigits(v as u64, 10, false);
+                } else {
+                    digits = pe_c_udigits(v as u64, 16, conv == 88);
+                    if alt && v != 0 {
+                        prefix = "0x";
+                        if conv == 88 { prefix = "0X"; }
+                    }
+                }
+            }
+            if prec >= 0 {
+                if prec == 0 && v == 0 { digits = ""; }
+                if pe_len(digits as i64) < prec {
+                    digits = pe_c_repeat(48, prec - pe_len(digits as i64)) + digits;
+                }
+            }
+            out = out + pe_c_pad(prefix, digits, width, left, zero && !left && prec < 0);
+            continue;
+        }
+        if conv == 115 {
+            var sv: str = pe_c_arg(ai, a, b, c, d, e, f0, g, h, i0, j);
+            ai = ai + 1;
+            if prec >= 0 && pe_len(sv as i64) > prec {
+                sv = pe_c_slice(sv as i64, 0, prec);
+            }
+            out = out + pe_c_pad("", sv, width, left, false);
+            continue;
+        }
+        if conv == 102 || conv == 101 || conv == 103 {
+            val fv: f64 = p_f64_from_bits(pe_c_arg(ai, a, b, c, d, e, f0, g, h, i0, j));
+            ai = ai + 1;
+            var fprefix: str = "";
+            var fbody: str = "";
+            var finite: bool = true;
+            if fv != fv {
+                fbody = "nan";
+                finite = false;
+            } else {
+                val fd: f64 = fv - fv;
+                if fd != fd {
+                    fbody = "inf";
+                    finite = false;
+                }
+            }
+            var av: f64 = fv;
+            if fv < 0.0 {
+                fprefix = "-";
+                av = 0.0 - fv;
+            } else if plus { fprefix = "+"; }
+            else if space { fprefix = " "; }
+            if finite {
+                fbody = pe_c_float_body(av, conv, prec, alt);
+            }
+            out = out + pe_c_pad(fprefix, fbody, width, left, zero && !left && finite);
+            continue;
+        }
+        p_panic("printf: unsupported conversion");
+    }
+    out = out + pe_c_slice(f, lit, n - lit);
+    val written: i64 = pe_len(out as i64);
+    pe_write_all(1, out as i64, written);
+    return written;
 }
 
 pub fn pert_c_getchar() -> i64 {

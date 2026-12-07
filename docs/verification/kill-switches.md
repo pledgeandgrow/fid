@@ -466,6 +466,9 @@ Other run-time switches:
 | `FID_C_OFF=jumpthread` | OM65 (Dec 4): jumps and branches go to their written target again. By default a jump or branch to an empty block, or to one holding only a jump, goes straight to where that leads (codegen_c.fd `cg_thread_build`/`cg_thread`, at most 8 steps); the fix that a branch with both ways to one block jumps there is not under the switch |
 | `FID_C_OFF=boolcanon` | OM171 (Dec 4): the bool-to-bool conversions are written again (`(bool)v` of a bool into a bool slot, of a bool function's result, a Bool-to-Bool BitCast, `(bool)(w != 0)`); the invariant they break nothing of is in codegen_c.fd "OM171: the bool invariant" |
 
+| `FID_EGRAPH_MAX_NODES=<n>` | SP14 / proposal 0011: the ceiling of nodes a function's e-graph may make, over the `EG_MAX_NODES` constant (the default; an unset, unparsable or non-positive value keeps the constant, one above it keeps the constant). A run's ceiling, read once per run by `compiler/egraph.fd`, and mixed into the mid-end memo's key (CS1) because it changes what the e-graph rewrites |
+| `FID_EGRAPH_MAX_WORK=<n>` | SP14 / proposal 0011: the ceiling of work units a function's e-graph may spend, over the `EG_MAX_WORK` constant (the default; same default rule). A round stops at the first of the ceilings, as at the round limit |
+
 ## Checks, not optimizations
 
 | Variable | What it does |

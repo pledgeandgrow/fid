@@ -20,7 +20,7 @@
 # its own source after the next pin.
 #
 # C mode (default): each stage N runs the previous compiler's
-# `dump-c compiler/main.fd`, wraps `main` in a thread with a 256MB stack (the
+# `dump-c compiler/main.fd`, wraps `main` in a thread with a 1GB stack (the
 # compiler recurses deeply), and compiles the C. The fixpoint holds when stage
 # 2 and stage 3 emit identical C (compared with line endings normalized —
 # stdout text mode differs between builds on Windows).
@@ -116,7 +116,7 @@ LIBS=()
 EXE=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) LIBS=(-lws2_32); EXE=".exe" ;; Darwin) LIBS=(-lm -lpthread); CFLAGS+=(-D_XOPEN_SOURCE=600 -D_DARWIN_C_SOURCE) ;; *) LIBS=(-lm -lpthread -ldl); case "${CC_CMD[*]}${CC:-}" in *zig*) LIBS+=(-lunwind) ;; esac ;; esac
 
-# Rename main and run it on a thread with a 256MB stack.
+# Rename main and run it on a thread with a 1GB stack.
 wrap() {
   sed 's/^int main(int argc, char\*\* argv)/int fides_main(int argc, char** argv)/' "$1" > "$2"
   cat >> "$2" <<'EOF'
@@ -128,7 +128,7 @@ typedef struct { int argc; char** argv; int ret; } MainArgs;
 static DWORD WINAPI thread_main(LPVOID p) { MainArgs* a = (MainArgs*)p; a->ret = fides_main(a->argc, a->argv); return 0; }
 int main(int argc, char** argv) {
     MainArgs a = { argc, argv, 0 };
-    HANDLE h = CreateThread(NULL, 256*1024*1024, thread_main, &a, 0, NULL);
+    HANDLE h = CreateThread(NULL, 1024*1024*1024, thread_main, &a, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!h) return 1;
     WaitForSingleObject(h, INFINITE);
     CloseHandle(h);
@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
     MainArgs a = { argc, argv, 0 };
     pthread_attr_t attr; pthread_t t;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)256*1024*1024);
+    pthread_attr_setstacksize(&attr, (size_t)1024*1024*1024);
     if (pthread_create(&t, &attr, thread_main, &a) != 0) return 1;
     pthread_join(t, NULL);
     return a.ret;

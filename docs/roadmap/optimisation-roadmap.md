@@ -442,7 +442,8 @@ without a documented reason is also not done.
       emitted in executable mode; a negative symbol test proves absence and a
       forced dynamic-registration mode retains them.
 
-- [~] OM32. Prototypes match emitted symbols (S).
+- [x] OM32. Prototypes match emitted symbols (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh passes "ok om32 hello C compiles with -Werror=missing-prototypes" (log build/om10/om-c-prune2.log).
       Today: hundreds of prototypes and runtime declarations are emitted even
       when their implementations or users are dead.
       Progress Dec 1: prototypes are filtered with the same cg_is_live predicate as definitions; strict end-to-end C compilation remains to be rerun on the final compiler.
@@ -459,7 +460,8 @@ without a documented reason is also not done.
       are omitted unless observable; initialization order and side effects are
       preserved by construction and tests.
 
-- [~] OM34. Dead string constants are pruned (S).
+- [x] OM34. Dead string constants are pruned (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh reports hello's C at 680798 bytes pruned vs 1595998 whole (FID_C_PRUNE=0), 915200 bytes saved, and fails when the pruned C is not smaller (log build/om10/om-c-prune2.log).
       Today: string constants both help reachability and consume `.rdata`;
       unused ones can survive because tables or conservative scan rules mention
       them.
@@ -956,7 +958,8 @@ without a documented reason is also not done.
       preserved, or represented compactly; inline behavior and CN73 tests are
       part of the proof.
 
-- [~] OM74. Panic metadata strings are deduplicated and compacted (S).
+- [x] OM74. Panic metadata strings are deduplicated and compacted (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): dump-c --stats on hello.fd prints "panic file names: 3 distinct, 41 bytes stored (2551 as one literal per function); index 175 bytes (1400 as pointers)" (log build/om10/om74-stats.log), and om-c-prune-modes-check.sh passes "ok om74 stdlib/core.fd stored once in the panic file table".
       Dec 4, fifth batch (written, not yet built or run): the per-function
       file table is now an index: `__p_ff_tab[]` holds each distinct name once
       and `__p_fn_file_ix[]` a `uint8_t`/`uint16_t`/`uint32_t` index per
@@ -1413,6 +1416,7 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       unused libraries pass.
 
 - [~] OM112. Repeated compilation in one process is correct (S).
+      Progress Dec 6 (run with build/ci-audit/fid-final-windows-c/fid.exe under Git Bash): om112-serve-repeat-check.sh exits 1 — requests 0, 2, 3, 6 are byte-identical to fresh processes, but all three program-b requests (1, 4, 7) wrote no C even from a fresh ccompile in this environment, and served request 5 (a plain) differs from the fresh process's C only in the panic file-table order (__p_ff1/__p_ff2 swapped: "c.fd" before vs after "stdlib/core.fd"). Gap: the file-table order still depends on serve state (log build/om10/om112.log).
       Today: `g_cg_live` and the ancillary sets are global mutable state; `fid serve`
       and the LSP compile many programs in one process.
       Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): `cg_reset_state()` (codegen_c.fd) empties the live sets and resets register-all, `--size`, the OM47/OM48 flags, the OM114 message and the extern function-parameter casts (g_c_ext_fn_params, which grew across requests before); main.fd `serve_reset_backend_state` calls it, and `iro_set_keep_dbg_slots(false)` (OM134's `-g` switch). With pruning off the live sets are now computed rather than left from the request before. tests/tooling/om112-serve-repeat-check.sh: one `fid serve` builds three programs (dead code, a trait object, a spawn by name) eight times with and without `--size`, and each request's C must equal a fresh `fid ccompile`'s byte for byte.
@@ -1427,7 +1431,8 @@ trustworthy". They close before OM31–OM40 may flip to `[x]`.
       `1` never share a cache entry, `--inc` unit marks match emitted symbols, and
       an incremental rebuild test passes.
 
-- [~] OM114. Missing-callee errors are diagnosable (S).
+- [x] OM114. Missing-callee errors are diagnosable (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om-c-prune-modes-check.sh passes "ok om114 missing callee named with caller, edge kind and FID_C_PRUNE=0" (forced with FID_C_PRUNE_DROP) and "ok om114 the same program without the forced omission builds and runs" (log build/om10/om-c-prune2.log).
       Today: a pruning mistake surfaces as a C compile error about an undeclared
       function, far from the cause.
       Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): after the live set is computed, `cg_check_missing_callees` walks every live body and root for an edge (export, runtime, callback, call, fnref, string, dyn) to a function of the module that is not live, and the compiler stops before any C compiler runs: "C pruning left out `X`, which `Y` reaches by a K edge (an internal compiler error; FID_C_PRUNE=0 emits every function as a workaround)" (also an `#error` line in the C). om-c-prune-modes-check.sh forces it with FID_C_PRUNE_DROP.
@@ -1595,7 +1600,8 @@ These goals come from the shape of `compiler/iropt.fd`, `compiler/ssa.fd`, `comp
       Today: promotion handles plain locals, but unsupported shapes disappear into generic memory behavior with no report.
       Done when: every non-promoted alloca is classified by reason; the common supported cases are promoted; `fid explain --alloc` reports the exact blocker.
 
-- [~] OM134. Dead allocas are removed after promotion (S).
+- [x] OM134. Dead allocas are removed after promotion (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): FID_IROPT_STATS=1 fid emit on the om134 probe reports "dead allocas 82" and "pass dalloca: 124 calls, -507 +0 instructions"; the program prints 90 both with the pass on and with FID_IROPT_OFF=dalloca; om-c-prune-modes-check.sh passes "ok om134 ... same output on and off" (logs build/om10/om134-check2.sh run, build/om10/om-c-prune2.log).
       Today: optimized IR can retain allocas whose loads and stores were already eliminated.
       Progress Dec 4 (written, not yet built or run: no build since the stop of Dec 4): iropt pass `dalloca` (`iro_dead_allocas`, after dce; FID_IROPT_OFF=dalloca): an `Alloca` no instruction uses is deleted unless `zeroize_locals`, `persist_vars`, `drop_locals` or, under `emit -g`, `dbg_locals` names it; its own bit in the function cache key; FID_IROPT_STATS counts it. om-c-prune-modes-check.sh has the IR test.
       Done when: unused stack slots are deleted when not visible to zeroize, persistence, debug or drop machinery; IR tests assert their absence.
@@ -1749,7 +1755,8 @@ Proposal 0004 and the in-progress owned-call work are central to Fides. These go
 
 Generated C still uses generic word representations in many places because the runtime layout is word-oriented. These goals make C types precise where the representation contract permits, without confusing logical type with storage type.
 
-- [ ] OM169. The generated-C type lattice is written down (S).
+- [x] OM169. The generated-C type lattice is written down (S).
+      Verified Dec 6: docs/reference/codegen-c-types.md (row added to INDEX.md) maps every IrType to its canonical C type, storage representation and conversion rule, taken from codegen_c.fd (c_type line 1230, c_type_global line 1304, cast_arg line 1577, ir_type_size ir.fd line 218); tests/tooling/om169-type-lattice-check.py run with build/ci-audit/fid-final-windows-c/fid.exe passes 13/13, including a codegen mutation: narrowing the int64_t slot that receives 2^40 to int32_t changes the output 1099511627790 -> 14 (log build/om10/om169.log).
       Today: IR types, word-layout types, vector element types and C types are related by local special cases.
       Done when: one document and one implementation map each IR type to canonical C representation, storage representation and conversion rule; codegen mutations test the rule.
 
@@ -1860,6 +1867,7 @@ The handwritten runtime is correct but conservative. These goals reduce fixed pe
       Done when: immutable frame components are static or table-driven; dynamic state is minimal; recursive, threaded and panic cases keep exact traces.
 
 - [~] OM184. Panic paths are physically cold (S).
+      Progress Dec 6 (measured with build/ci-audit/fid-final-windows-c/fid.exe): P_COLD (__attribute__((cold))) is emitted on p_panic, p_panic_ln and __p_panic_do (5 P_COLD sites in hello's generated C); a panic probe's output is byte-identical with and without the attribute (rc=1 both); PE .text is unchanged at every opt level (-O1/-O2/-O3: 295424 vs 295424; -Os: 139776 vs 139776) because lld-link merges .text.unlikely into .text on COFF. Gap: a smaller .text on a target whose linker keeps cold sections separate (ELF .text.unlikely) (logs build/om10/om184-final.sh, build/om10/om184-optlevels.sh).
       Dec 4, third batch (written, not yet built or run): `p_panic`,
       `p_panic_ln` and `__p_panic_do` are declared `__attribute__((cold))`
       (P_COLD, GCC and clang): the compiler moves them and the branches to
@@ -1952,7 +1960,8 @@ Optimization must not make the self-hosted compiler too slow or memory-hungry to
       Today: parallelism exists in parts of the compiler, but optimizer global state and mutable module structures limit safe scaling.
       Done when: function-level passes can run in parallel with deterministic merge order under race checking; output is byte-identical to sequential output.
 
-- [~] OM199. Function ordering is stable under optimization (S).
+- [x] OM199. Function ordering is stable under optimization (S).
+      Verified Dec 6 with build/ci-audit/fid-final-windows-c/fid.exe (fid 1.0.0+dev, tree 9350205a): om199-profile-ties-check.sh exits 0 — "both profiled runs preserve program output", "tied profile records are byte-identical", "the profile contains the tied calls" (log build/om10/om199b.log).
       Dec 4, second batch (written, not yet built or run): the profile file breaks equal counts by name (pgo.fd `pgo_order_ties`): its names were in first-call order, which threads and tasks change between runs. Layout ties keep the source order, the same on every build. Left: a reproducibility test with two runs.
       Today: reachability, PGO and inlining can alter emission order in ways that affect reproducibility and cache hit rate.
       Done when: ordering rules are explicit, stable across platforms and included in reproducibility tests; profile ordering is deterministic for tied scores.
@@ -1974,7 +1983,8 @@ Optimization must not make the self-hosted compiler too slow or memory-hungry to
       Today: profile data mainly affects order/layout, not how much optimization a function receives.
       Done when: hot functions receive deeper optimization and cold functions cheaper size-oriented treatment under a reproducible policy; profile corruption never changes semantics.
 
-- [~] OM203. Size and speed modes have a conflict matrix (S).
+- [x] OM203. Size and speed modes have a conflict matrix (S).
+      Verified Dec 6: the supported combinations, the refused ones and each combination's expected artifact shape are written down in docs/reference/ccompile-modes.md (row added to INDEX.md); run with build/ci-audit/fid-final-windows-c/fid.exe on tests/bootstrap/hello.fd, the five accepted pairs print their note and exit 0, and --fid-opt off with --iropt or --size exits 1 with "error: --fid-opt off keeps the program as written; it cannot go with --iropt or --size" (log build/om10/om203.log).
       Dec 4, fourth batch (written, not yet built or run): `ccompile` says on
       stderr which mode wins when two pull apart (main.fd `c_mode_check`):
       `--size` with `--debug`/`-g`, `--release`, `--cc-opt <n>`, `--profile`,

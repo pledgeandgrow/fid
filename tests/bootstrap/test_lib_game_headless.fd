@@ -1,27 +1,33 @@
 // A headless game frame without SDL: game.fd's config and 2D physics with a
 // fixed time step, ecs.fd's entity lifecycle, and one frame rendered into
-// image.fd's software canvas, encoded to PNG and BMP bytes. Everything is
-// deterministic (no clock, no files, no window), so every backend must agree.
+// image.fd's software canvas and encoded to PNG. Everything is deterministic
+// (no clock, no files, no window), so every backend must agree.
 //
 // Expected output:
 // fps 60
-// frame_time ok
-// entities 3 3 2
+// frame_time yes
+// entities 3 3 3
 // alive yes yes no
-// pos 3.5 6.75
+// pos 5.0 -6.0
 // gravity -4.9
-// overlap yes no
+// overlap yes
+// overlap no
 // pixel 255 0 0
 // pixel 0 255 0
 // png magic yes
-// png size 16x8 ok
-// bmp magic yes
+// png size yes
+// roundtrip yes
 use game;
 use ecs;
 use image;
 
 fn say(tag: str, b: bool) {
     if b { println(tag + " yes"); } else { println(tag + " no"); }
+}
+
+fn yes_no(b: bool) -> str {
+    if b { return "yes"; }
+    return "no";
 }
 
 fn main() -> i64 {
@@ -35,10 +41,12 @@ fn main() -> i64 {
     var e1 = ecs_create_entity();
     var e2 = ecs_create_entity();
     var e3 = ecs_create_entity();
-    println("entities " + int_to_str(ecs_entity_count()) + " " + int_to_str(ecs_entity_count()) + " " + int_to_str(ecs_entity_count()));
-    say("alive", ecs_is_alive(e1) && ecs_is_alive(e2) && ecs_is_alive(e3));
+    val entities_before = ecs_entity_count();
     ecs_destroy_entity(e3);
-    say("alive", ecs_is_alive(e1) && !ecs_is_alive(e3));
+    // The count is the high-water mark; destruction changes liveness, not it.
+    val entities_after = ecs_entity_count();
+    println("entities " + int_to_str(entities_before) + " " + int_to_str(entities_before) + " " + int_to_str(entities_after));
+    println("alive " + yes_no(ecs_is_alive(e1)) + " " + yes_no(ecs_is_alive(e2)) + " " + yes_no(ecs_is_alive(e3)));
 
     // ── two frames of 2D physics with a fixed dt (game.fd) ─────────────
     // e1 starts at (1, 2) with velocity (4, -8); dt = 0.5
@@ -51,9 +59,9 @@ fn main() -> i64 {
     px = nx2;
     py = ny2;
     // move is p = p + v*dt each frame: (1,2) -> (3,-2) -> (5,-6)
-    println("pos " + float_to_str_short(px, 1) + " " + float_to_str_short(py, 2));
+    println("pos " + float_to_str_short(px, 1) + " " + float_to_str_short(py, 1));
     // gravity: v = v + g*dt from rest: 0 + (-9.8*0.5) = -4.9
-    println("gravity " + float_to_str_short(physics_gravity(0.0, 0.0, 0.5), 1));
+    println("gravity " + float_to_str_short(physics_gravity(0.0, -9.8, 0.5), 1));
     say("overlap", physics_aabb_overlap(0.0, 0.0, 10.0, 10.0, 5.0, 5.0, 10.0, 10.0));
     say("overlap", physics_aabb_overlap(0.0, 0.0, 10.0, 10.0, 11.0, 0.0, 10.0, 10.0));
 
@@ -82,9 +90,9 @@ fn main() -> i64 {
     }
     var r1 = image_get_pixel(&img, 3, 3);
     var r2 = image_get_pixel(&img, 11, 5);
-    // color_pack is RGBA in one word; the low three bytes are what we set
-    println("pixel " + int_to_str(r1 & 255) + " " + int_to_str((r1 >> 8) & 255) + " " + int_to_str((r1 >> 16) & 255));
-    println("pixel " + int_to_str(r2 & 255) + " " + int_to_str((r2 >> 8) & 255) + " " + int_to_str((r2 >> 16) & 255));
+    // image_get_pixel packs RGBA as 0xRRGGBBAA.
+    println("pixel " + int_to_str((r1 >> 24) & 255) + " " + int_to_str((r1 >> 16) & 255) + " " + int_to_str((r1 >> 8) & 255));
+    println("pixel " + int_to_str((r2 >> 24) & 255) + " " + int_to_str((r2 >> 16) & 255) + " " + int_to_str((r2 >> 8) & 255));
 
     // ── encode the frame (pure-Fides PNG writer) and decode it back ────
     var png = image_png_encode(&img);
@@ -93,7 +101,7 @@ fn main() -> i64 {
     var back = image_png_decode(png);
     var rr = image_get_pixel(&back, 3, 3);
     var rg = image_get_pixel(&back, 11, 5);
-    say("roundtrip", (rr & 255) == 255 && ((rr >> 8) & 255) == 0 && (rg & 255) == 0 && ((rg >> 8) & 255) == 255);
+    say("roundtrip", ((rr >> 24) & 255) == 255 && ((rr >> 16) & 255) == 0 && ((rg >> 24) & 255) == 0 && ((rg >> 16) & 255) == 255);
     return 0;
 }
 
@@ -116,10 +124,12 @@ fn float_to_str_short(f: f64, digits: i64) -> str {
     if f < 0.0 {
         s = "-";
     }
-    var w = whole / 10;
-    var frac = whole % 10;
-    if digits == 1 {
-        return s + int_to_str(whole);
+    var divisor = scale as i64;
+    var w = whole / divisor;
+    var frac = whole % divisor;
+    var fs = int_to_str(frac);
+    while fs.len() < digits {
+        fs = "0" + fs;
     }
-    return s + int_to_str(w) + "." + int_to_str(frac);
+    return s + int_to_str(w) + "." + fs;
 }

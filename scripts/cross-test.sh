@@ -408,6 +408,7 @@ interp_cannot_call_c() {
   grep -aq -e 'is not available in the interpreter' \
            -e '^Panic: a C function pointer .* can only be called in a C build' \
            -e '^Panic: Unknown runtime function' \
+           -e '^Panic: p_socket_listen: a TCP socket needs a native build' \
            -e 'the interpreter holds at most' \
            -e '^Panic: out of memory (allocating [0-9]* bytes)' \
            -e '^Panic: out of memory ([0-9]* bytes requested)' \

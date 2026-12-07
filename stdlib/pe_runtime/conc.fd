@@ -447,9 +447,20 @@ pub fn pert_thread_main(block: i64) -> i64 {
     }
     var result: i64 = nat_call_fn(pe_load(block), pe_load(block + 8), block + 16);
     pe_store(block + 88, result);
+    // A returning caller releases any async children it did not await. On a
+    // plain OS thread, release and free its queue before the allocator chunk
+    // goes back to the pool; task workers keep their TLS for the next task.
+    pe_co_release_caller();
     // RT7: an OS thread that ends gives its allocator chunk and free lists
     // to the threads that stay (before its joiner can run on)
     if pe_load(block + 96) == 0 {
+        if pert_tls_defer != 0 {
+            var defer: i64 = pe_k_tls_get(pert_tls_defer);
+            if defer != 0 {
+                pe_k_tls_set(pert_tls_defer, 0);
+                p_free(defer);
+            }
+        }
         pert_alloc_thread_end();
     }
     nat_atomic_store(block + 80, 1);
@@ -598,7 +609,8 @@ fn pe_ctx_free(ctx: i64) {
 // task that started it (0: started off a task), [33] the task awaiting it
 // (set while it waits); [34] the next task of the list it is parked on (a
 // channel's or a mutex's, "Parked tasks" below), [35] the `spawn scope`
-// record it counts in (0: none, BG196), [36] its innermost open scope.
+// record it counts in (0: none, BG196), [36] its innermost open scope,
+// [37] the next async child deferred on the same caller thread.
 // [24] exists because two threads can requeue a task: its worker when it
 // yields runnable, the poller/pool when its wait ends. A yielded task leaves
 // with [24] = 0 and only its worker requeues it; a blocked task leaves with
@@ -623,6 +635,8 @@ var pert_co_total: i64 = 0;
 var pert_tls_cur: i64 = 0;  // TLS slot: current task on this thread
 var pert_tls_sched: i64 = 0;  // TLS slot: this thread's scheduler context
 var pert_tls_wid: i64 = 0;  // TLS slot: worker id + 1 (0 = not a worker)
+var pert_tls_defer: i64 = 0;  // TLS slot: async children awaiting this caller's first wait
+var pert_tls_async_enter: i64 = 0;  // TLS slot: depth of an async fn's immediate first entry
 var pert_lq: i64 = 0;  // per-worker rings: PE_LQ_REC bytes each (RT10)
 var pert_dl_streak: i64 = 0;  // consecutive dead-looking poller cycles
 
@@ -666,6 +680,56 @@ pub fn pe_co_cur() -> i64 {
         return 0;
     }
     return pe_k_tls_get(pert_tls_cur);
+}
+
+// An async fn runs on its caller's stack until its first wait. If another
+// worker could take the yielded child as soon as p_co_async returned, the
+// child would sometimes finish before the caller's next statement, contrary
+// to reference §10.2. Keep such children on a per-thread FIFO until that
+// caller actually waits. The entry-depth slot distinguishes the child's
+// immediate first run (which must not release its caller's deferred queue)
+// from an ordinary task running on a worker.
+fn pe_defer_push(t: i64) {
+    var q: i64 = pe_k_tls_get(pert_tls_defer);
+    if q == 0 {
+        q = pe_zeroed(2);
+        pe_k_tls_set(pert_tls_defer, q);
+    }
+    pe_store(t + 296, 0);
+    var tail: i64 = pe_load(q + 8);
+    if tail == 0 {
+        pe_store(q, t);
+    } else {
+        pe_store(tail + 296, t);
+    }
+    pe_store(q + 8, t);
+}
+
+fn pe_defer_release() {
+    if pert_tls_defer == 0 {
+        return;
+    }
+    var q: i64 = pe_k_tls_get(pert_tls_defer);
+    if q == 0 {
+        return;
+    }
+    var t: i64 = pe_load(q);
+    pe_store(q, 0);
+    pe_store(q + 8, 0);
+    while t != 0 {
+        var next: i64 = pe_load(t + 296);
+        pe_store(t + 296, 0);
+        pe_wq_push(t);
+        nat_atomic_add(pert_offq, 0 - 1);
+        t = next;
+    }
+}
+
+fn pe_co_release_caller() {
+    if pert_tls_async_enter != 0 && pe_k_tls_get(pert_tls_async_enter) != 0 {
+        return;
+    }
+    pe_defer_release();
 }
 
 // ─── Run queues: one lock-free ring per worker + one global (RT10) ───
@@ -1252,7 +1316,7 @@ fn pe_co_new_block(name: str, nargs: i64, argv: i64) -> i64 {
         p_panic("task: no such function");
     }
     pe_co_ensure();
-    var block: i64 = pe_zeroed(37);
+    var block: i64 = pe_zeroed(38);
     pe_store(block, fn_addr);
     pe_store(block + 8, nargs);
     // CA9: its name and the task that started it, for a panic's task chain
@@ -1334,6 +1398,8 @@ fn pe_co_ensure() {
     pert_tls_cur = pe_k_tls_alloc();
     pert_tls_sched = pe_k_tls_alloc();
     pert_tls_wid = pe_k_tls_alloc();
+    pert_tls_defer = pe_k_tls_alloc();
+    pert_tls_async_enter = pe_k_tls_alloc();
     pert_stk_lock = pe_zeroed(1);
     pe_k_lock_init(pert_stk_lock);
     pert_stk_free = pe_zeroed(256);
@@ -1431,6 +1497,7 @@ fn pe_co_ensure() {
 /// task that entered it ([15], the async-chain parent), else to its worker's
 /// scheduler context.
 fn pe_co_leave() {
+    pe_co_release_caller();
     pe_co_leave_as(0);
 }
 
@@ -2347,20 +2414,27 @@ pub fn pert_co_spawn_v(name: str, nargs: i64, argv: i64) -> i64 {
 
 pub fn pert_co_async_v(name: str, nargs: i64, argv: i64) -> i64 {
     var block: i64 = pe_co_new_block(name, nargs, argv);
+    var depth: i64 = pe_k_tls_get(pert_tls_async_enter);
+    pe_k_tls_set(pert_tls_async_enter, depth + 1);
     var runnable: i64 = pe_co_enter(block);
+    pe_k_tls_set(pert_tls_async_enter, depth);
     pe_test_wake_delay(runnable);
-    // BG227: 2 finished (its block may be running again elsewhere if not)
+    // BG227: 2 finished (its block may be running again elsewhere if not).
+    // A yielded child stays deferred until its caller's first wait; a
+    // blocked one is already the poller/pool's to wake.
     if runnable == 2 {
         pe_co_finish_task(block);
     } else if runnable != 0 {
-        // It yielded: queue it. A blocked one is the poller/pool's to wake.
-        pe_wq_push(block);
+        pe_defer_push(block);
     }
-    nat_atomic_add(pert_offq, 0 - 1);
+    if runnable != 1 {
+        nat_atomic_add(pert_offq, 0 - 1);
+    }
     return block | (0x7FA5 << 48);
 }
 
 pub fn pert_co_yield() {
+    pe_co_release_caller();
     var c: i64 = pe_co_cur();
     if c != 0 {
         if !pe_co_handoff(c) {
@@ -2424,9 +2498,11 @@ fn pe_co_handoff(c: i64) -> bool {
 /// so tight loops can't starve other tasks but don't pay when uncontended.
 pub fn pert_co_tick() {
     if pert_wq_head != 0 && pe_co_cur() != 0 {
+        pe_co_release_caller();
         pe_co_leave_as(1);
     } else if pert_rnd_on == 1 && pe_co_cur() != 0 && pe_lq_size(0) > 0 && pe_rnd_below(2) == 0 {
         // RL17: a random preemption point while another task is runnable
+        pe_co_release_caller();
         pe_co_leave_as(1);
     }
 }
@@ -2435,6 +2511,7 @@ pub fn pert_co_tick() {
 /// registry drains. Returns how many tasks there have been.
 pub fn pert_co_run() -> i64 {
     pe_co_ensure();
+    pe_co_release_caller();
     pe_k_lock(pert_done);
     while nat_atomic_load(pert_live) > 0 {
         pe_k_cond_wait(pert_done + 8, pert_done, 50, 0);
@@ -2444,6 +2521,7 @@ pub fn pert_co_run() -> i64 {
 }
 
 fn pe_co_await(f: i64) -> i64 {
+    pe_co_release_caller();
     var c: i64 = f & 0xFFFFFFFFFFFF;
     // CA9: the task awaiting it, for a panic's task chain
     var me: i64 = pe_co_cur();
@@ -2514,6 +2592,7 @@ pub fn pert_co_sleep(ms: i64) -> i64 {
 }
 
 fn pe_co_sleep_plain(ms: i64) -> i64 {
+    pe_co_release_caller();
     var cur: i64 = pe_co_cur();
     if cur != 0 {
         var d: i64 = ms;
@@ -2562,6 +2641,7 @@ pub fn pert_co_wait_fd(fd: i64, write: i64, timeout_ms: i64) -> i64 {
 }
 
 fn pe_co_wait_fd_plain(fd: i64, write: i64, timeout_ms: i64) -> i64 {
+    pe_co_release_caller();
     var cur: i64 = pe_co_cur();
     if cur != 0 && pert_afd != 0 {
         return pe_afd_wait(cur, fd, write, timeout_ms);

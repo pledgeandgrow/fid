@@ -1,0 +1,79 @@
+// D23 stress for the Windows PE runtime: a yielded async child must not race
+// ahead of the caller continuation exercised by d23_run_async_runs_to_end.fd.
+// The C and machine runtimes permit that concurrent scheduling, so this is a
+// backend-specific regression test rather than a cross-runtime ordering rule.
+//@ backends: emit
+//
+// Expected output:
+// bad 0
+
+use task;
+
+var STEP: i64 = 0;
+var BAD: i64 = 0;
+var SPIN: i64 = 0;
+
+async fn child() -> Future<i64> {
+    // SAFETY: STEP and BAD are shared allocations used only through atomics.
+    unsafe {
+        p_atomic_store(STEP, 1);
+        task_yield();
+        if p_atomic_load(STEP) != 2 {
+            p_atomic_add(BAD, 1);
+        }
+        p_atomic_store(STEP, 3);
+    }
+    return 42;
+}
+
+fn thread_without_await() -> i64 {
+    // SAFETY: STEP is a shared allocation used only through atomics.
+    unsafe {
+        p_atomic_store(STEP, 0);
+        val f = child();
+        p_atomic_store(STEP, 2);
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    STEP = p_shared_alloc(8);
+    BAD = p_shared_alloc(8);
+    SPIN = p_shared_alloc(8);
+    p_atomic_store(BAD, 0);
+    p_atomic_store(SPIN, 0);
+    var i: i64 = 0;
+    while i < 500 {
+        p_atomic_store(STEP, 0);
+        val f = child();
+        // Widen the old race without calling a runtime wait: on the old
+        // runtime another worker resumes the child here; a correct runtime
+        // keeps it deferred until the await below.
+        var spin: i64 = 0;
+        while spin < 1000 {
+            p_atomic_add(SPIN, 1);
+            spin = spin + 1;
+        }
+        if p_atomic_load(STEP) != 1 {
+            p_atomic_add(BAD, 1);
+        }
+        p_atomic_store(STEP, 2);
+        val r = await f;
+        if r != 42 || p_atomic_load(STEP) != 3 {
+            p_atomic_add(BAD, 1);
+        }
+        i = i + 1;
+    }
+    // A plain OS thread that returns without awaiting must release its child
+    // too; task_run would otherwise wait forever for the stranded task.
+    val t = spawn thread_without_await();
+    if await t != 0 {
+        p_atomic_add(BAD, 1);
+    }
+    task_run();
+    if p_atomic_load(STEP) != 3 {
+        p_atomic_add(BAD, 1);
+    }
+    println("bad " + int_to_str(p_atomic_load(BAD)));
+    return 0;
+}
