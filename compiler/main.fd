@@ -8158,6 +8158,13 @@ fn lw_keep_set(program: Program) -> i64 {
             return 0;
         }
     }
+    // The WASI backend synthesizes these calls while emitting primitives and
+    // float remainder; no source-level call edge can keep them alive.
+    if g_native_rt_wasi {
+        core_names.push("pe_wasi_start_sp");
+        core_names.push("pe_wasi_syscall");
+        core_names.push("pert_c_fmod");
+    }
     // FC14: reach's own row in --time (it runs inside the lower row)
     var t_reach: i64 = p_clock_now_ms();
     var keep: i64 = reach_keep_set(program, core_names);
@@ -8294,6 +8301,15 @@ fn pe88_names_dropped(r: ResultBytes) -> bool {
                         return true;
                     }
                     di = di + 1;
+                }
+                // CS6: an unplaced-label error with the prune on. Machine
+                // stubs jump through func_labels by name; a lookup of a
+                // pruned trampoline returns label 0, which no code is ever
+                // placed at (pe_ir_enc.fd PeirEnc_new). The error cannot
+                // name the missing function, but rebuilding unpruned is
+                // always safe: a real compiler bug just fails again.
+                if str_contains(e, "which no code was placed at") {
+                    return true;
                 }
                 ei = ei + 1;
             }

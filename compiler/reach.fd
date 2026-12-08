@@ -38,11 +38,25 @@ pub fn reach_keep_set(program: Program, core_names: Vec<str>) -> i64 {
     }
     var names: i64 = HashMap_new();
     var keep: i64 = HashMap_new();
+    // CS5: an extern alias's body names its pledge name, while the backends
+    // call pert_c_<C name>. Index that edge before scanning any body.
+    g_rc_extern_ix = HashMap_new();
+    g_rc_extern_c = Vec::new();
+    var exi: i64 = 0;
+    while exi < program.extern_decls.len() {
+        var ext: ExternDecl = program.extern_decls.get(exi);
+        if !HashMap_contains(g_rc_extern_ix, ext.pledge_name) {
+            g_rc_extern_c.push(ext.c_name);
+            HashMap_insert(g_rc_extern_ix, ext.pledge_name, g_rc_extern_c.len());
+        }
+        exi = exi + 1;
+    }
     // FC14: every name rc_name adds from here on, in order (g_rc_new); each
     // is looked up once in the indexes below
     g_rc_new = Vec::new();
     g_rc_track = true;
     g_rc_feature_conc = false;
+    g_rc_feature_wide = false;
     g_rc_prescan = false;
     // FC15: FID_REACH_ANN_ALL=1 roots every annotated function, as before
     val ann_env: str = p_getenv("FID_REACH_ANN_ALL");
@@ -287,6 +301,9 @@ pub fn reach_keep_set(program: Program, core_names: Vec<str>) -> i64 {
     }
     g_rc_track = false;
     g_rc_new = Vec::new();
+    HashMap_drop(g_rc_extern_ix);
+    g_rc_extern_ix = 0;
+    g_rc_extern_c = Vec::new();
     // CS5: what this keep set leaves out, by lowered name (methods as
     // <Type>_<method>), for the retry matching of main.fd: a backend that
     // reports a call it cannot make to one of these names hit a machine-code
@@ -346,8 +363,16 @@ pub var g_rc_dropped: Vec<str> = Vec::new();
 // the whole runtime, exactly as before CS5. Programs that do not use the
 // machinery — the common case the sharpening exists for — are unaffected.
 pub var g_rc_feature_conc: bool = false;
+// CS7: process spawning (the runtimes' fid_proc layer) roots the whole
+// runtime again — its internal edges are not mapped the way the
+// concurrency families now are.
+var g_rc_feature_wide: bool = false;
 // true only while reach_keep_set pre-scans non-runtime bodies for that.
 var g_rc_prescan: bool = false;
+// CS5: extern pledge name -> index + 1 in g_rc_extern_c, for the runtime
+// override edge rc_name adds when a reachable body calls the alias.
+var g_rc_extern_ix: i64 = 0;
+var g_rc_extern_c: Vec<str> = Vec::new();
 
 /// CS5: the runtime builtin a `p_X`/`__X` name runs on the native backends
 /// (ir.fd pert_name, repeated here: reach cannot import ir — lower does).
@@ -550,6 +575,17 @@ fn rc_dyn_segment(n: str) -> str {
 /// Kept whatever the program calls: main, core, the runtime and builtins,
 /// comptime functions, interrupt handlers and functions with an annotation
 /// that may make them an entry (rc_entry_annotations).
+/// CS7: the concurrency runtime families: green tasks and coroutines,
+/// the executor, OS threads, channels, mutexes, task handles, the
+/// threadpool and the context-switch machinery. When a program uses the
+/// machinery these are rooted whole — their web of machine-stub
+/// trampolines and backend-synthesized entries no body names — and the
+/// scan's visible edges pull exactly the pieces each uses. Everything
+/// outside the families stays sharp.
+fn rc_conc_family(n: str) -> bool {
+    return str_starts_with(n, "pert_co") || str_starts_with(n, "pert_executor") || str_starts_with(n, "pert_thread") || str_starts_with(n, "pert_chan") || str_starts_with(n, "pert_mutex") || str_starts_with(n, "pert_task") || str_starts_with(n, "pert_tp") || str_starts_with(n, "pe_ctx") || str_starts_with(n, "pe_co");
+}
+
 fn rc_root(f: Func, in_core: bool) -> bool {
     if in_core || f.is_comptime || f.is_interrupt || rc_entry_annotations(f.annotations) {
         return true;
@@ -558,7 +594,10 @@ fn rc_root(f: Func, in_core: bool) -> bool {
     if n == "main" || n == "main_entry" {
         return true;
     }
-    if g_rc_sharp && !g_rc_feature_conc {
+    if g_rc_sharp && !g_rc_feature_wide {
+        if g_rc_feature_conc && rc_conc_family(n) {
+            return true;
+        }
         return rc_sharp_runtime_root(n);
     }
     return str_starts_with(n, "p_") || str_starts_with(n, "pe_") || str_starts_with(n, "pert_") || str_starts_with(n, "ped_") || str_starts_with(n, "pet_") || str_starts_with(n, "nat_") || str_starts_with(n, "__");
@@ -628,8 +667,11 @@ fn rc_name(names: i64, n: str) {
     // CS5: during the pre-scan (non-runtime bodies only) any mention of the
     // concurrency builtins means the machinery must stay rooted whole.
     if g_rc_prescan {
-        if str_starts_with(n, "p_spawn") || str_starts_with(n, "p_thread") || str_starts_with(n, "p_executor") || str_starts_with(n, "p_co_") || str_starts_with(n, "p_chan") || str_starts_with(n, "p_mutex") || str_starts_with(n, "p_task") || str_starts_with(n, "process_") || str_starts_with(n, "p_process") || str_starts_with(n, "fid_proc") {
+        if str_starts_with(n, "p_spawn") || str_starts_with(n, "p_thread") || str_starts_with(n, "p_executor") || str_starts_with(n, "p_co_") || str_starts_with(n, "p_chan") || str_starts_with(n, "p_mutex") || str_starts_with(n, "p_task") {
             g_rc_feature_conc = true;
+        }
+        if str_starts_with(n, "process_") || str_starts_with(n, "p_process") || str_starts_with(n, "fid_proc") {
+            g_rc_feature_wide = true;
         }
     }
     // OM108: `m::g` names `g` too (reach_program_mentions)
@@ -661,6 +703,17 @@ fn rc_name(names: i64, n: str) {
             HashMap_insert(names, pn, 1);
             if g_rc_track {
                 g_rc_new.push(pn);
+            }
+        }
+        // The C name is not spelled at the call site: `extern fn _snprintf
+        // as pe_c_fmt_prec` is reached as pe_c_fmt_prec, but native backends
+        // call pert_c__snprintf. Keep that implementation with the alias.
+        val xi: i64 = HashMap_get(g_rc_extern_ix, n);
+        if xi > 0 {
+            val cn: str = "pert_c_" + g_rc_extern_c.get(xi - 1);
+            if !HashMap_contains(names, cn) {
+                HashMap_insert(names, cn, 1);
+                g_rc_new.push(cn);
             }
         }
     }

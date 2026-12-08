@@ -201,7 +201,10 @@ one() {
         # recursion that node's stack holds — test_cn80_deep_recursion,
         # 10,000 frames: "call stack exhausted", exit 134 — so give the lane
         # the room node has (8 MiB).
-        timeout 60 env "${ev[@]+"${ev[@]}"}" wasmtime run -W max-wasm-stack=8388608 -S inherit-env=y --dir .::. --dir .::/ --dir "$WT_TMP::/tmp" "$OUT/$b.wasm" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr" ;;
+        # On Windows, MSYS rewrites --env TEMP=/tmp back to the host path and
+        # inherited TEMP/TMP/TMPDIR override the guest values. Unset just those
+        # three, keep every other test variable, and use the /tmp preopen below.
+        timeout 60 env -u TEMP -u TMP -u TMPDIR "${ev[@]+"${ev[@]}"}" MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 wasmtime run -W max-wasm-stack=8388608 -S inherit-env=y --env TEMP=/tmp --env TMPDIR=/tmp --env TMP=/tmp --dir .::. --dir .::/ --dir "$WT_TMP::/tmp" "$OUT/$b.wasm" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr" ;;
       browser)
         timeout 90 env "${ev[@]+"${ev[@]}"}" node scripts/wasm-browser-run.mjs "$OUT/$b.wasm" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr" ;;
       *)
