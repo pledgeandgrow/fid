@@ -62,7 +62,7 @@ mkdir -p "$OUT"
 files=("$@")
 if [ ${#files[@]} -eq 0 ] && [ -n "${SUBSET:-}" ]; then
   # FC97: SUBSET programs spread evenly over the suite (sorted, every k-th)
-  mapfile -t pool < <(ls tests/bootstrap/test_*.fd | grep -v '_fail\.fd$' | while read -r p; do grep -q 'expect-error\|^//@ backends: run[[:space:]]*$' "$p" || echo "$p"; done)
+  mapfile -t pool < <(ls tests/bootstrap/test_*.fd | grep -v '_fail\.fd$' | while read -r p; do grep -qE '^[[:space:]]*//[[:space:]]*expect-error[[:space:]]*:|^//@ backends: run[[:space:]]*$' "$p" || echo "$p"; done)
   step=$(( ${#pool[@]} / SUBSET )); [ "$step" -lt 1 ] && step=1
   for ((k = 0; k < ${#pool[@]} && ${#files[@]} < SUBSET; k += step)); do files+=("${pool[$k]}"); done
 fi

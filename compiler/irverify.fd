@@ -349,6 +349,303 @@ fn iv_call(module: &IrModule, f: &IrFunction, uid: i64, name: str, nargs: i64, s
     }
 }
 
+
+// ── Ownership-shape verification (proposal 0009, first enforcing slice) ──
+//
+// The complete ownership proof needs type facts the present IR does not yet
+// carry: `str` and `&str` share a lowered type, and a Load does not say
+// whether it borrows or moves. This checker therefore verifies the shape of
+// the ownership protocol lowering emits, not the whole final contract yet:
+// direct drops have the right form; a dropped SSA owner is not used again
+// where the drop definitely happened; one SSA owner is not dropped twice
+// where the first drop must happen first; a slot-owner drop is followed by
+// the slot clear; and a duplicated owner is not produced and ignored.
+//
+// Opt in with FID_OWN_VERIFY=1 while the suite is measured against it.
+// Runtime implementation functions are skipped because core manually
+// mirrors refcounted words for implementation reasons.
+
+pub fn own_verify_on() -> bool {
+    var v: str = p_getenv("FID_OWN_VERIFY");
+    return (v as i64) != 0 && str_len(v) > 0 && v != "0";
+}
+
+pub fn own_verify(module: &IrModule, stage: str) -> Vec<str> {
+    var errs: Vec<str> = Vec::new();
+    var fi: i64 = 0;
+    while fi < module.functions.len() && errs.len() < IV_MAX_ERRORS {
+        var entry: IrFunctionEntry = module.functions.get(fi);
+        var f: IrFunction = entry.func;
+        if !ov_skip_function(f.name) {
+            ov_function(&f, stage, &mut errs);
+        }
+        fi = fi + 1;
+    }
+    return errs;
+}
+
+fn ov_err(errs: &mut Vec<str>, f: &IrFunction, stage: str, msg: str) {
+    if errs.len() < IV_MAX_ERRORS {
+        errs.push("ownership verifier (" + stage + "): " + f.name + ": " + msg);
+    }
+}
+
+fn ov_skip_function(name: str) -> bool {
+    if str_starts_with(name, "p_") || str_starts_with(name, "__") || str_starts_with(name, "pert_") || str_starts_with(name, "pe_") || str_starts_with(name, "nat_") {
+        return true;
+    }
+    if str_starts_with(name, "Vec_") || str_starts_with(name, "vec_") || str_starts_with(name, "HashMap_") || str_starts_with(name, "Str_") || str_starts_with(name, "String_") {
+        return true;
+    }
+    if str_starts_with(name, "hm_") || str_starts_with(name, "str_") || str_starts_with(name, "clos_") || str_starts_with(name, "rc_") || str_starts_with(name, "arc_") || str_starts_with(name, "box_") {
+        return true;
+    }
+    return str_starts_with(name, "Clos_") || str_starts_with(name, "Rc_") || str_starts_with(name, "Arc_") || str_starts_with(name, "Box_");
+}
+
+fn ov_drop_name(name: str) -> bool {
+    if name == "Str_drop" || name == "Vec_drop" || name == "HashMap_drop" || name == "Clos_drop" || name == "Rc_drop_t" || name == "Arc_drop_t" || name == "Box_drop_t" {
+        return true;
+    }
+    return str_starts_with(name, "__own_drop_");
+}
+
+fn ov_dup_name(name: str) -> bool {
+    if name == "Str_dup" || name == "Vec_share" || name == "HashMap_share" || name == "Clos_dup" || name == "Rc_dup" || name == "Arc_dup" || name == "Box_dup_t" {
+        return true;
+    }
+    return str_starts_with(name, "__own_dup_");
+}
+
+fn ov_is_empty_const(f: &IrFunction, v: i64) -> bool {
+    match IrFunction_get_inst(f, v) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstStr(_) => {
+                    return true;
+                }
+                Inst::ConstNull(_) => {
+                    return true;
+                }
+                Inst::ConstInt(iv, _) => {
+                    return iv == 0;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn ov_load_ptr(f: &IrFunction, v: i64) -> i64 {
+    match IrFunction_get_inst(f, v) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Load(ptr, _) => {
+                    return ptr;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return -1;
+}
+
+fn ov_zero_const(f: &IrFunction, v: i64) -> bool {
+    match IrFunction_get_inst(f, v) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::ConstNull(_) => {
+                    return true;
+                }
+                Inst::ConstInt(iv, _) => {
+                    return iv == 0;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn ov_is_alloca(f: &IrFunction, v: i64) -> bool {
+    match IrFunction_get_inst(f, v) {
+        OptInst::Some(inst) => {
+            match inst {
+                Inst::Alloca(_, _) => {
+                    return true;
+                }
+                _ => {
+                }
+            }
+        }
+        OptInst::None => {
+        }
+    }
+    return false;
+}
+
+fn ov_slot_cleared_after(f: &IrFunction, blk: &BasicBlock, at: i64, slot: i64) -> bool {
+    var j: i64 = at + 1;
+    while j < blk.instructions.len() {
+        var id: i64 = blk.instructions.get(j);
+        match IrFunction_get_inst(f, id) {
+            OptInst::Some(inst) => {
+                match inst {
+                    Inst::Store(sp, sv, _) => {
+                        if sp == slot && ov_zero_const(f, sv) {
+                            return true;
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            OptInst::None => {
+            }
+        }
+        j = j + 1;
+    }
+    return false;
+}
+
+fn ov_function(f: &IrFunction, stage: str, errs: &mut Vec<str>) {
+    var n: i64 = f.next_value;
+    var i: i64 = 0;
+    while i < f.insts.len() {
+        if f.insts.get(i).id >= n {
+            n = f.insts.get(i).id + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < f.params.len() {
+        if f.params.get(i).id >= n {
+            n = f.params.get(i).id + 1;
+        }
+        i = i + 1;
+    }
+    var drop_block: Vec<i64> = Vec::new();
+    var drop_pos: Vec<i64> = Vec::new();
+    var use_count: Vec<i64> = Vec::new();
+    i = 0;
+    while i < n {
+        drop_block.push(-1);
+        drop_pos.push(-1);
+        use_count.push(0);
+        i = i + 1;
+    }
+
+    var ops: Vec<i64> = Vec::new();
+    var b: i64 = 0;
+    while b < f.blocks.len() {
+        var blk0: BasicBlock = f.blocks.get(b);
+        var k0: i64 = 0;
+        while k0 < blk0.instructions.len() {
+            var id0: i64 = blk0.instructions.get(k0);
+            match IrFunction_get_inst(f, id0) {
+                OptInst::Some(inst0) => {
+                    ops.clear();
+                    peir_inst_operands(inst0, &mut ops);
+                    var oi: i64 = 0;
+                    while oi < ops.len() {
+                        var ov: i64 = ops.get(oi);
+                        if ov >= 0 && ov < n {
+                            use_count.set(ov, use_count.get(ov) + 1);
+                        }
+                        oi = oi + 1;
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k0 = k0 + 1;
+        }
+        b = b + 1;
+    }
+
+    var cfg: IroCfg = iro_cfg(f);
+    b = 0;
+    while b < f.blocks.len() && errs.len() < IV_MAX_ERRORS {
+        var blk: BasicBlock = f.blocks.get(b);
+        var k: i64 = 0;
+        while k < blk.instructions.len() && errs.len() < IV_MAX_ERRORS {
+            var uid: i64 = blk.instructions.get(k);
+            match IrFunction_get_inst(f, uid) {
+                OptInst::Some(inst) => {
+                    var is_drop: bool = false;
+                    match inst {
+                        Inst::Call(cname, cargs, _, _) => {
+                            if ov_drop_name(cname) {
+                                is_drop = true;
+                                if cargs.len() != 2 {
+                                    ov_err(errs, f, stage, "%" + int_to_str(uid) + " calls " + cname + " with " + int_to_str(cargs.len()) + " arguments; the ownership protocol takes env plus one owner");
+                                } else {
+                                    var dropped: i64 = cargs.get(1);
+                                    if ov_is_empty_const(f, dropped) {
+                                        ov_err(errs, f, stage, "%" + int_to_str(uid) + " drops a literal or null owner through " + cname);
+                                    }
+                                    if dropped >= 0 && dropped < n {
+                                        var oldb: i64 = drop_block.get(dropped);
+                                        if oldb >= 0 && (oldb == b || iro_dominates(&cfg, oldb, b)) {
+                                            ov_err(errs, f, stage, "%" + int_to_str(uid) + " drops %" + int_to_str(dropped) + " after an earlier drop that must happen first");
+                                        }
+                                        if oldb < 0 {
+                                            drop_block.set(dropped, b);
+                                            drop_pos.set(dropped, k);
+                                        }
+                                        var slot: i64 = ov_load_ptr(f, dropped);
+                                        if slot >= 0 && ov_is_alloca(f, slot) && !ov_slot_cleared_after(f, &blk, k, slot) {
+                                            ov_err(errs, f, stage, "%" + int_to_str(uid) + " drops the owner loaded from slot %" + int_to_str(slot) + " without the following slot clear");
+                                        }
+                                    }
+                                }
+                            } else if ov_dup_name(cname) {
+                                if uid >= 0 && uid < n && use_count.get(uid) == 0 {
+                                    ov_err(errs, f, stage, "%" + int_to_str(uid) + " creates another owner with " + cname + " and is never used, dropped, stored or returned");
+                                }
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                    if !is_drop {
+                        ops.clear();
+                        peir_inst_operands(inst, &mut ops);
+                        var ui: i64 = 0;
+                        while ui < ops.len() {
+                            var used: i64 = ops.get(ui);
+                            if used >= 0 && used < n {
+                                var db: i64 = drop_block.get(used);
+                                if db >= 0 && ((db == b && drop_pos.get(used) < k) || (db != b && iro_dominates(&cfg, db, b))) {
+                                    ov_err(errs, f, stage, "%" + int_to_str(uid) + " uses %" + int_to_str(used) + " after its owner was dropped");
+                                    // One bad instruction is one diagnostic, even
+                                    // when it reads the dropped owner twice.
+                                    break;
+                                }
+                            }
+                            ui = ui + 1;
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+}
+
 fn iv_target(f: &IrFunction, cfg: &IroCfg, t: i64, stage: str, errs: &mut Vec<str>) {
     if t < 0 || t >= cfg.index.len() || cfg.index.get(t) < 0 {
         iv_err(errs, f, stage, "a jump to block " + int_to_str(t) + ", which does not exist");

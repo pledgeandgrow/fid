@@ -5790,6 +5790,18 @@ fn cmd_wasm(n: i64, start: i64, g_borrowck: str) -> i64 {
                 result = ResultBytes::Ok(wat_bytes);
             } else {
                 result = wasm_generate(wmod);
+                // CS5: lowering inserts some runtime calls (for example
+                // @zeroize's sensitive-Vec registry) after the AST scan.
+                // If sharp reachability omitted their implementation, make
+                // the same complete-runtime retry as the native backends.
+                if g_rc_dropped.len() > 0 && pe88_failed(result) && pe88_names_dropped(result) {
+                    blog_str("[build] note: wasm failed on the sharply lowered module; building again with every function (FID_REACH_SHARP=0 roots the whole runtime)\n");
+                    g_lower_keep = 0;
+                    wmod = lower(wprogram);
+                    g_lower_keep = 0;
+                    iropt_native_wasm(&mut wmod);
+                    result = wasm_generate(wmod);
+                }
             }
         }
     }
@@ -8266,6 +8278,23 @@ fn pe88_names_dropped(r: ResultBytes) -> bool {
                     }
                     di = di + 1;
                 }
+                // CS5: the sharp roots of compiler/reach.fd keep functions
+                // out of lowering entirely; a backend that misses one of
+                // those names hit a machine-code edge the roots missed, and
+                // the retry below lowers every function for it.
+                di = 0;
+                while di < g_rc_dropped.len() {
+                    val dropped: str = g_rc_dropped.get(di);
+                    if str_contains(e, dropped) {
+                        return true;
+                    }
+                    // A backend may report the source builtin p_X rather
+                    // than its dropped runtime implementation pert_X.
+                    if str_starts_with(dropped, "pert_") && str_contains(e, "p_" + str_slice(dropped, 5, str_len(dropped))) {
+                        return true;
+                    }
+                    di = di + 1;
+                }
                 ei = ei + 1;
             }
             return false;
@@ -8328,6 +8357,65 @@ fn pe88_mark_dyn(module: &IrModule, seen: i64, dyn_done: i64, work: &mut Vec<str
     }
 }
 
+/// PE88 sharp: the functions machine code of any build may call though no
+/// IR instruction names them (ir.fd pe_ir_needed_functions' catalog): the
+/// entry point's hooks, the panic stub's reporting, the allocation and
+/// limit hooks of the runtime bootstrap, the leak hooks (kept always: a
+/// debug build missing them stops dead, 2g.81), the machine layer's SIMD
+/// vector targets (silently turn off when missing, never fail), the
+/// collection formatters print dispatches to by type, the bare-metal
+/// entries and the compiler-generated `__` helpers. Every other runtime
+/// function is reached through the call edges — pe88_mark_call resolves
+/// pert_ stand-ins and core aliases, so the edges are precise end to end.
+/// FID_PE88_SHARP=0 roots the whole runtime as before (ir_dfe_root).
+fn pe88_sharp_root(name: str) -> bool {
+    if str_starts_with(name, "__") {
+        return true;
+    }
+    if str_starts_with(name, "nat_") {
+        return true;
+    }
+    if name == "pert_prof_boot" || name == "pert_prof_exit" || name == "pert_tp_exit" || name == "pert_crash_report" || name == "pert_panic_tail" {
+        return true;
+    }
+    if name == "pert_limits_boot" || name == "pert_lim_take" || name == "pert_lim_give" || name == "pert_alloc_chunk" || name == "pert_alloc_recommit" || name == "pert_alloc_trim" {
+        return true;
+    }
+    if name == "pert_leak_malloc" || name == "pert_leak_free" || name == "pert_leak_exit" {
+        return true;
+    }
+    if name == "vec_buf_alloc" || name == "Vec_new" || name == "Vec_push" || name == "Vec_get" || name == "Vec_set" || name == "Vec_len" || name == "Vec_contains" || name == "Vec_insert" || name == "Vec_filled_typed" {
+        return true;
+    }
+    if name == "Vec_to_str" || name == "HashMap_to_str" || name == "pert_tensor_to_str" {
+        return true;
+    }
+    if name == "syscall_dispatch" || name == "syscall_handler" {
+        return true;
+    }
+    // OS-layer syscall forwarders are called by machine-code stubs
+    // (nat_ir ng_*_forward), not by IR call edges.
+    if str_starts_with(name, "pe_") && str_ends_with(name, "_syscall") {
+        return true;
+    }
+    if name == "pe_uefi_init" {
+        return true;
+    }
+    // Machine-code entry stubs call these runtime hooks directly; no IR
+    // instruction names them. They include process startup/exit, leak
+    // reporting, OS thread entry/exception hooks and bare-metal traps.
+    if name == "pe_rt_init" || name == "pe_rt_exit" || name == "pe_leak_report" || name == "pe_bare_trap_unhandled" {
+        return true;
+    }
+    if name == "pe_win_start" || name == "pe_win_clone" || name == "pe_win_thread_main" || name == "pe_win_on_exception" {
+        return true;
+    }
+    if name == "pe_mac_start" || name == "pe_mac_clone" || name == "pe_mac_thread_main" || name == "pe_fb_clone" || name == "pe_fb_thread_main" {
+        return true;
+    }
+    return false;
+}
+
 /// PE88: the names of the functions some code of a pe_ir build of `module`
 /// may call (a set: keys are names), see the section comment.
 fn pe88_reached(module: &IrModule) -> i64 {
@@ -8336,12 +8424,21 @@ fn pe88_reached(module: &IrModule) -> i64 {
     var work: Vec<str> = Vec::new();
     var prints: Vec<str> = pe_print_builtins();
     var deps: Vec<PeirStrPair> = pe_stub_deps();
+    var sharp88: bool = env_or_empty("FID_PE88_SHARP") != "0";
     // Roots
     var i: i64 = 0;
     while i < module.functions.len() {
         var rname: str = module.functions.get(i).name;
         var rf: IrFunction = module.functions.get(i).func;
-        if rname == "main" || rname == "main_entry" || ir_dfe_root(rname) || rf.is_interrupt || rf.is_kernel {
+        var isroot: bool = rname == "main" || rname == "main_entry" || rf.is_interrupt || rf.is_kernel;
+        if !isroot {
+            if sharp88 {
+                isroot = pe88_sharp_root(rname);
+            } else {
+                isroot = ir_dfe_root(rname);
+            }
+        }
+        if isroot {
             pe88_mark(seen, &mut work, rname);
         }
         i = i + 1;
@@ -8353,7 +8450,13 @@ fn pe88_reached(module: &IrModule) -> i64 {
     }
     i = 0;
     while i < module.extern_functions.len() {
+        // CS5: an extern builtin is declared only because lowering emitted a
+        // call to it, so its runtime stand-in is needed too (p_X -> pert_X).
+        // pe88_mark alone keeps just the extern leaf; without the resolution
+        // edge the executor/thread/channel machinery behind the builtin is
+        // dropped and the machine trampolines jump into nothing.
         pe88_mark(seen, &mut work, module.extern_functions.get(i).name);
+        pe88_mark(seen, &mut work, pe_ir_resolve_callee(module, module.extern_functions.get(i).name));
         i = i + 1;
     }
     i = 0;
@@ -8475,7 +8578,18 @@ fn pe88_prune(module: &mut IrModule) -> i64 {
 }
 
 fn nat_verified(m: &IrModule, stage: str) -> bool {
-    var errs: Vec<str> = ir_verify(m, stage);
+    var errs: Vec<str> = Vec::new();
+    if ir_verify_on() {
+        errs = ir_verify(m, stage);
+    }
+    if own_verify_on() && str_contains(stage, "lowering") {
+        var oerrs: Vec<str> = own_verify(m, stage);
+        var oi: i64 = 0;
+        while oi < oerrs.len() {
+            errs.push(oerrs.get(oi));
+            oi = oi + 1;
+        }
+    }
     var i: i64 = 0;
     while i < errs.len() {
         print(errs.get(i) + "\n");
@@ -10170,7 +10284,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 // The mid-end (own-backend roadmap step 3-5): iropt's passes,
                 // then the rules and pure-call merging; the IR verifier
                 // after each stage with FID_VERIFY=1
-                var nat_verify: bool = str_len(env_or_empty("FID_VERIFY")) > 0;
+                var nat_verify: bool = ir_verify_on() || own_verify_on();
                 var nat_t0: i64 = p_clock_now_ms();
                 if nat_verify && !nat_verified(&nat_mod, "after lowering") {
                     return 1;
@@ -10270,12 +10384,15 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 }
                 // D9: the machine layer missed a function the prune dropped
                 // (it names a call it cannot make): build again from every
-                // function, as without the prune
-                if nat_pruned > 0 && pe88_failed(nat_res) && pe88_names_dropped(nat_res) {
-                    blog_str("[build] note: the machine layer failed on the pruned module (" + int_to_str(nat_pruned) + " functions dropped); building again with every function (FID_PE_PRUNE=0 skips the prune)\n");
-                    g_lower_keep = lw_keep_set(nprogram);
-                    nat_mod = lower(nprogram);
+                // function, as without the prune. CS5: the sharp roots of
+                // compiler/reach.fd can keep a needed function out of
+                // lowering even when the prune itself dropped nothing, so
+                // the retry lowers every function (g_lower_keep = 0), not
+                // the keep set again.
+                if (nat_pruned > 0 || g_rc_dropped.len() > 0) && pe88_failed(nat_res) && pe88_names_dropped(nat_res) {
+                    blog_str("[build] note: the machine layer failed on the pruned module (" + int_to_str(nat_pruned) + " functions dropped); building again with every function (FID_PE_PRUNE=0 skips the prune, FID_REACH_SHARP=0 roots the whole runtime)\n");
                     g_lower_keep = 0;
+                    nat_mod = lower(nprogram);
                     if nat_mid {
                         iropt_native(&mut nat_mod);
                         nat_rr = rules_run(&mut nat_mod);
@@ -10489,7 +10606,7 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
             if windows_pe {
                 // Inlining and folding before machine code (release D5, D6)
                 var t_io: i64 = p_clock_now_ms();
-                var pe_verify: bool = str_len(env_or_empty("FID_VERIFY")) > 0;
+                var pe_verify: bool = ir_verify_on() || own_verify_on();
                 if pe_verify && !nat_verified(&ir_mod, "after lowering") {
                     return 1;
                 }
@@ -10540,11 +10657,10 @@ fn cmd_build(n: i64, start: i64, g_borrowck: str, g_timeout: i64) -> i64 {
                 // PE88: should pe_ir fail on the pruned module (a pass
                 // called by name a function nothing called before), the
                 // build is made again from every function, as without it
-                if pe88_dropped > 0 && pe88_failed(pe_res) && pe88_names_dropped(pe_res) {
-                    blog_str("[build] note: pe_ir failed on the pruned module (" + int_to_str(pe88_dropped) + " functions dropped); building again with every function (FID_PE_PRUNE=0 skips the prune)\n");
-                    g_lower_keep = lw_keep_set(program);
-                    var ir_all: IrModule = lower(program);
+                if (pe88_dropped > 0 || g_rc_dropped.len() > 0) && pe88_failed(pe_res) && pe88_names_dropped(pe_res) {
+                    blog_str("[build] note: pe_ir failed on the pruned module (" + int_to_str(pe88_dropped) + " functions dropped); building again with every function (FID_PE_PRUNE=0 skips the prune, FID_REACH_SHARP=0 roots the whole runtime)\n");
                     g_lower_keep = 0;
+                    var ir_all: IrModule = lower(program);
                     if do_opt {
                         iropt_native(&mut ir_all);
                         if pe_rules_on() && !pe_rules_egraph(&mut ir_all, pe_verify) {

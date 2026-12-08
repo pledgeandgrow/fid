@@ -194,6 +194,26 @@ def llvm_raw_texts(chunks, objdump, cc):
     return out
 
 
+def x64_sal_alias(before, after, text):
+    """True for the undocumented shift-group /6 alias assembled as /4.
+
+    AMD documents C0/C1/D0/D1/D2/D3 /6 as SAL, the same operation as /4;
+    clang always chooses /4. Every other byte, including an immediate, must
+    stay identical. Without this exception a correct disassembly of the /6
+    form can never round-trip byte-for-byte through clang.
+    """
+    if text.split()[0] not in ("shl", "sal") or len(before) != len(after):
+        return False
+    diffs = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
+    if len(diffs) != 1:
+        return False
+    i = diffs[0]
+    if i == 0 or before[i - 1] not in (0xC0, 0xC1, 0xD0, 0xD1, 0xD2, 0xD3):
+        return False
+    a, b = before[i], after[i]
+    return (a & 0xC7) == (b & 0xC7) and ((a >> 3) & 7) == 6 and ((b >> 3) & 7) == 4
+
+
 def main():
     args = sys.argv[1:]
     if len(args) < 2:
@@ -248,7 +268,7 @@ def main():
         if arch == "x86_64" and g != u[1] and u[1].endswith(b"\xcc"):
             g = g + b"\xcc" * (len(u[1]) - len(g))
         if u[1] != g:
-            if arch == "x86_64" and text_of.get(g) == u[2]:
+            if arch == "x86_64" and (text_of.get(g) == u[2] or x64_sal_alias(u[1], g, u[2])):
                 alt.append((u, g))
             else:
                 bad.append((u, g))

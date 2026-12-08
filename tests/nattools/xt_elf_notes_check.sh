@@ -41,7 +41,7 @@ READELF="${READELF:-}"
 if [ -z "$READELF" ]; then
     if command -v llvm-readelf > /dev/null 2>&1; then
         READELF=llvm-readelf
-    elif [ -x "/c/Users/$USERNAME/AppData/Local/Programs/llvm-21.1.0/bin/llvm-readelf.exe" ]; then
+    elif [ -n "${USERNAME:-}" ] && [ -x "/c/Users/$USERNAME/AppData/Local/Programs/llvm-21.1.0/bin/llvm-readelf.exe" ]; then
         READELF="/c/Users/$USERNAME/AppData/Local/Programs/llvm-21.1.0/bin/llvm-readelf.exe"
     elif [ -n "${LOCALAPPDATA:-}" ] && [ -x "$(cygpath -u "$LOCALAPPDATA" 2>/dev/null)/Programs/llvm-21.1.0/bin/llvm-readelf.exe" ]; then
         READELF="$(cygpath -u "$LOCALAPPDATA")/Programs/llvm-21.1.0/bin/llvm-readelf.exe"

@@ -42,15 +42,59 @@ pub fn reach_keep_set(program: Program, core_names: Vec<str>) -> i64 {
     // is looked up once in the indexes below
     g_rc_new = Vec::new();
     g_rc_track = true;
+    g_rc_feature_conc = false;
+    g_rc_prescan = false;
     // FC15: FID_REACH_ANN_ALL=1 roots every annotated function, as before
     val ann_env: str = p_getenv("FID_REACH_ANN_ALL");
     g_rc_ann_all = (ann_env as i64) != 0 && str_len(ann_env) > 0 && ann_env != "0";
+    // CS5: FID_REACH_SHARP=0 keeps the whole runtime rooted, as before
+    val sharp_env: str = p_getenv("FID_REACH_SHARP");
+    g_rc_sharp = !((sharp_env as i64) != 0 && sharp_env == "0");
     // FID_REACH_WHY=1: each non-core root, and the name that keeps each other function
     val why_env: str = p_getenv("FID_REACH_WHY");
     g_rc_why = (why_env as i64) != 0 && why_env == "1";
     if g_rc_why {
         p_eprint_str("[reach] " + int_to_str(core_names.len()) + " core names, " + int_to_str(program.funcs.len()) + " functions
 ");
+    }
+    // CS5: before the roots are chosen, scan every non-runtime body for the
+    // concurrency machinery (async, spawn/parallel/select syntax and the
+    // p_spawn/p_thread/p_executor/p_co_/p_chan/p_mutex/p_task builtins, as
+    // the stdlib wrappers in async/parallel/sync.fd name them). A hit roots
+    // the whole runtime again: the executor and task implementation is a web
+    // of machine-stub trampolines no AST body spells out, and a missed one
+    // is a jump into nothing. Runtime bodies are skipped: their own internal
+    // references would fire for every program. Fires only in sharp mode.
+    if g_rc_sharp {
+        g_rc_prescan = true;
+        var pnames: i64 = HashMap_new();
+        var pfi: i64 = 0;
+        while pfi < program.funcs.len() {
+            var pfn: str = program.funcs.get(pfi).name;
+            if !str_starts_with(pfn, "pert_") && !str_starts_with(pfn, "pet_") && !str_starts_with(pfn, "ped_") && !str_starts_with(pfn, "pe_") && !str_starts_with(pfn, "nat_") && !str_starts_with(pfn, "p_") && !str_starts_with(pfn, "__") {
+                rc_collect_func(program.funcs.get(pfi), pnames);
+            }
+            pfi = pfi + 1;
+        }
+        var pii: i64 = 0;
+        while pii < program.impls.len() {
+            var pmi: i64 = 0;
+            while pmi < program.impls.get(pii).methods.len() {
+                rc_collect_func(program.impls.get(pii).methods.get(pmi), pnames);
+                pmi = pmi + 1;
+            }
+            pii = pii + 1;
+        }
+        var pti: i64 = 0;
+        while pti < program.trait_impls.len() {
+            var ptm: i64 = 0;
+            while ptm < program.trait_impls.get(pti).methods.len() {
+                rc_collect_func(program.trait_impls.get(pti).methods.get(ptm), pnames);
+                ptm = ptm + 1;
+            }
+            pti = pti + 1;
+        }
+        g_rc_prescan = false;
     }
     // Bodies still to scan: (kind 0 fn / 1 impl, index, method index)
     var todo: Vec<i64> = Vec::new();
@@ -113,6 +157,26 @@ pub fn reach_keep_set(program: Program, core_names: Vec<str>) -> i64 {
     while gi < program.globals.len() {
         rc_collect_expr(program.globals.get(gi).init, names);
         gi = gi + 1;
+    }
+    if g_rc_sharp {
+        // CS5: the print and to_str builtins are the runtime's printing
+        // machinery, dispatched by type inside machine code — no body names
+        // them, and `print` itself is a builtin (no Fides body, so the scan
+        // dead-ends there). The panic and crash-reporting path prints too,
+        // so nearly every build needs them; seed them rather than guessing
+        // which program prints.
+        rc_seed_builtin(names, "p_print_float");
+        rc_seed_builtin(names, "p_print_int");
+        rc_seed_builtin(names, "p_print_str");
+        rc_seed_builtin(names, "p_print_bool");
+        rc_seed_builtin(names, "p_to_str_float");
+        rc_seed_builtin(names, "p_to_str");
+        rc_seed_builtin(names, "p_to_str_str");
+        rc_seed_builtin(names, "p_to_str_bool");
+        // print(tensor) formats with the runtime's pert_tensor_to_str
+        // (ir.fd pe_ir_print_formatter): the type dispatch names it nowhere.
+        rc_seed_builtin(names, "p_tensor_to_str");
+        rc_seed_builtin(names, "pert_tensor_to_str");
     }
     // FC14: the definitions each name keeps, indexed once (chains in source
     // order, -1 ends one): a function by its name, and by its trait-method
@@ -223,6 +287,33 @@ pub fn reach_keep_set(program: Program, core_names: Vec<str>) -> i64 {
     }
     g_rc_track = false;
     g_rc_new = Vec::new();
+    // CS5: what this keep set leaves out, by lowered name (methods as
+    // <Type>_<method>), for the retry matching of main.fd: a backend that
+    // reports a call it cannot make to one of these names hit a machine-code
+    // edge the sharp roots missed, and the build runs again with everything.
+    if keep != 0 {
+        g_rc_dropped = Vec::new();
+        var df: i64 = 0;
+        while df < program.funcs.len() {
+            val dn: str = program.funcs.get(df).name;
+            if !HashMap_contains(keep, "fn:" + dn) {
+                g_rc_dropped.push(dn);
+            }
+            df = df + 1;
+        }
+        var dim: i64 = 0;
+        while dim < program.impls.len() {
+            var dimp: ImplDef = program.impls.get(dim);
+            var dm: i64 = 0;
+            while dm < dimp.methods.len() {
+                if !HashMap_contains(keep, "impl:" + dimp.struct_name + ":" + dimp.methods.get(dm).name) {
+                    g_rc_dropped.push(dimp.struct_name + "_" + dimp.methods.get(dm).name);
+                }
+                dm = dm + 1;
+            }
+            dim = dim + 1;
+        }
+    }
     return keep;
 }
 
@@ -234,6 +325,169 @@ var g_rc_ann_all: bool = false;
 // FID_REACH_WHY=1 (reach_keep_set): the name being handled
 var g_rc_why: bool = false;
 var g_rc_why_name: str = "";
+// CS5: sharp runtime roots (FID_REACH_SHARP=0 keeps the whole-runtime
+// rooting, as before). The runtime functions machine code calls by name
+// stay roots; every other runtime function is kept when a body it is
+// reachable from names it — including the lowering's builtins, which the
+// scan resolves p_X -> pert_X (rc_name).
+var g_rc_sharp: bool = true;
+// CS5: the function and method names the last reach_keep_set did not keep
+// (lowered names: methods as <Type>_<method>). main.fd reads them when a
+// backend reports a call it cannot make: a name in here means the sharp
+// roots missed a machine-code edge, so the build runs again with every
+// function.
+pub var g_rc_dropped: Vec<str> = Vec::new();
+// CS5: a pre-scan found the program uses the concurrency machinery (async
+// fns, spawn/parallel/select syntax, or any body naming the p_co_/p_executor/
+// p_chan/p_thread/p_task/p_mutex/p_spawn builtins — stdlib wrappers count,
+// their bodies name them). The executor and task runtime is a web of
+// machine-stub trampolines (pert_*_v) and backend-synthesized calls no AST
+// body names; rather than guess the catalog, reach falls back to rooting
+// the whole runtime, exactly as before CS5. Programs that do not use the
+// machinery — the common case the sharpening exists for — are unaffected.
+pub var g_rc_feature_conc: bool = false;
+// true only while reach_keep_set pre-scans non-runtime bodies for that.
+var g_rc_prescan: bool = false;
+
+/// CS5: the runtime builtin a `p_X`/`__X` name runs on the native backends
+/// (ir.fd pert_name, repeated here: reach cannot import ir — lower does).
+fn rc_pert_edge(n: str) -> str {
+    if str_starts_with(n, "p_") {
+        return "pert_" + str_slice(n, 2, str_len(n));
+    }
+    if str_starts_with(n, "__") {
+        return "pert_" + str_slice(n, 2, str_len(n));
+    }
+    return "";
+}
+
+/// CS5: sharp-mode runtime roots — the functions machine code of any build
+/// may call though no IR instruction ever names them (ir.fd
+/// pe_ir_needed_functions' catalog): the entry point's hooks, the panic
+/// stub's reporting, the allocation and limit hooks of the runtime bootstrap,
+/// the leak hooks of --leaks/--mem/--checked-alloc builds (kept always: a
+/// debug build that misses them stops dead, 2g.81), the machine layer's
+/// SIMD vector targets and the `nat_` runtime of the Linux targets. Anything
+/// else the backends need is reached through the call edges, now precise
+/// end to end (rc_name's p_X -> pert_X).
+fn rc_sharp_runtime_root(n: str) -> bool {
+    if str_starts_with(n, "__") {
+        return true;
+    }
+    if str_starts_with(n, "nat_") {
+        return true;
+    }
+    if n == "pert_prof_boot" || n == "pert_prof_exit" || n == "pert_tp_exit" || n == "pert_crash_report" || n == "pert_panic_tail" {
+        return true;
+    }
+    if n == "pert_limits_boot" || n == "pert_lim_take" || n == "pert_lim_give" || n == "pert_alloc_chunk" || n == "pert_alloc_recommit" || n == "pert_alloc_trim" {
+        return true;
+    }
+    if n == "pert_leak_malloc" || n == "pert_leak_free" || n == "pert_leak_exit" {
+        return true;
+    }
+    // The OS-layer syscall forwarders are called by machine-code stubs
+    // (nat_ir ng_*_forward), never by a Fides body. Without these roots
+    // sharp reachability lowered win.fd/darwin.fd/freebsd.fd/uefi.fd/wasi.fd
+    // out of their own targets and the backend reported the layer as not
+    // merged.
+    if str_starts_with(n, "pe_") && str_ends_with(n, "_syscall") {
+        return true;
+    }
+    if n == "pe_uefi_init" {
+        return true;
+    }
+    // Machine-code entry stubs call these runtime hooks directly; no IR
+    // instruction names them. They include process startup/exit, leak
+    // reporting, OS thread entry/exception hooks and bare-metal traps.
+    if n == "pe_rt_init" || n == "pe_rt_exit" || n == "pe_leak_report" || n == "pe_bare_trap_unhandled" {
+        return true;
+    }
+    if n == "pe_win_start" || n == "pe_win_clone" || n == "pe_win_thread_main" || n == "pe_win_on_exception" {
+        return true;
+    }
+    if n == "pe_mac_start" || n == "pe_mac_clone" || n == "pe_mac_thread_main" || n == "pe_fb_clone" || n == "pe_fb_thread_main" {
+        return true;
+    }
+    return false;
+}
+
+/// CS5: queue a runtime builtin's name (the scan's feature seeds: spawn
+/// lowers to p_thread_spawn though no body names it, and so on).
+fn rc_seed_builtin(names: i64, n: str) {
+    rc_name(names, n);
+}
+
+/// CS5: the OS-thread machinery spawn scopes and parallel blocks lower to
+/// (lower.fd: "Spawn: p_thread_spawn(func_name, ...)"). The trampolines
+/// are seeded by their own names: the machine entry stub calls them though
+/// no body does (ir.fd pe_stub_deps), and p_thread_spawn runs
+/// pert_thread_spawn_v, which the p_X -> pert_X edge cannot guess.
+fn rc_seed_threads(names: i64) {
+    if !g_rc_sharp || !g_rc_track {
+        return;
+    }
+    g_rc_feature_conc = true;
+    rc_seed_builtin(names, "p_spawn");
+    rc_seed_builtin(names, "p_thread_spawn");
+    rc_seed_builtin(names, "pert_thread_spawn_v");
+    rc_seed_builtin(names, "pert_thread_main");
+    rc_seed_builtin(names, "p_mutex_init");
+    rc_seed_builtin(names, "p_mutex_lock");
+    rc_seed_builtin(names, "p_mutex_unlock");
+}
+
+/// CS5: the green-task and executor machinery async functions, `await`,
+/// spawn scopes and select lower to (the executor bootstrap of an async
+/// main is synthesized, and the trampolines are machine-stub-called).
+fn rc_seed_tasks(names: i64) {
+    if !g_rc_sharp || !g_rc_track {
+        return;
+    }
+    g_rc_feature_conc = true;
+    rc_seed_builtin(names, "p_executor_new");
+    rc_seed_builtin(names, "p_executor_spawn");
+    rc_seed_builtin(names, "pert_executor_spawn_v");
+    rc_seed_builtin(names, "p_executor_block_on");
+    rc_seed_builtin(names, "p_executor_run_all");
+    rc_seed_builtin(names, "p_co_async");
+    rc_seed_builtin(names, "pert_co_async_v");
+    rc_seed_builtin(names, "p_task_poll");
+    rc_seed_builtin(names, "p_task_poll_nonblocking");
+    rc_seed_builtin(names, "p_task_is_ready");
+    rc_seed_builtin(names, "p_task_token");
+    rc_seed_builtin(names, "p_task_set_token");
+}
+
+/// CS5: `select` lowers to the channel builtins though no body names them.
+fn rc_seed_channels(names: i64) {
+    if !g_rc_sharp || !g_rc_track {
+        return;
+    }
+    g_rc_feature_conc = true;
+    rc_seed_builtin(names, "p_chan_create");
+    rc_seed_builtin(names, "p_chan_send");
+    rc_seed_builtin(names, "p_chan_recv");
+    rc_seed_builtin(names, "p_chan_try_recv");
+    rc_seed_builtin(names, "p_chan_try_send");
+    rc_seed_builtin(names, "p_chan_close");
+    rc_seed_builtin(names, "p_chan_is_closed");
+    rc_seed_builtin(names, "p_chan_take");
+    rc_seed_builtin(names, "p_chan_try_recv_into");
+}
+
+/// CS5: autograd blocks lower to the tape builtins though no body names them.
+fn rc_seed_autograd(names: i64) {
+    if !g_rc_sharp || !g_rc_track {
+        return;
+    }
+    rc_seed_builtin(names, "p_autograd_begin");
+    rc_seed_builtin(names, "p_autograd_end");
+    rc_seed_builtin(names, "p_autograd_backward");
+    rc_seed_builtin(names, "p_ag_pause");
+    rc_seed_builtin(names, "p_ag_restore");
+    rc_seed_builtin(names, "p_ag_tape_len");
+}
 
 /// FC14: keep function `fi` (its "fn:" key) and queue its body, once.
 fn rc_keep_fn(funcs: Vec<Func>, keep: i64, todo: &mut Vec<i64>, fi: i64) {
@@ -304,6 +558,9 @@ fn rc_root(f: Func, in_core: bool) -> bool {
     if n == "main" || n == "main_entry" {
         return true;
     }
+    if g_rc_sharp && !g_rc_feature_conc {
+        return rc_sharp_runtime_root(n);
+    }
     return str_starts_with(n, "p_") || str_starts_with(n, "pe_") || str_starts_with(n, "pert_") || str_starts_with(n, "ped_") || str_starts_with(n, "pet_") || str_starts_with(n, "nat_") || str_starts_with(n, "__");
 }
 
@@ -368,6 +625,13 @@ fn rc_dyn_instance(n: str, names: i64) -> bool {
 }
 
 fn rc_name(names: i64, n: str) {
+    // CS5: during the pre-scan (non-runtime bodies only) any mention of the
+    // concurrency builtins means the machinery must stay rooted whole.
+    if g_rc_prescan {
+        if str_starts_with(n, "p_spawn") || str_starts_with(n, "p_thread") || str_starts_with(n, "p_executor") || str_starts_with(n, "p_co_") || str_starts_with(n, "p_chan") || str_starts_with(n, "p_mutex") || str_starts_with(n, "p_task") || str_starts_with(n, "process_") || str_starts_with(n, "p_process") || str_starts_with(n, "fid_proc") {
+            g_rc_feature_conc = true;
+        }
+    }
     // OM108: `m::g` names `g` too (reach_program_mentions)
     if g_rc_targets {
         val q: i64 = str_rfind(n, "::");
@@ -384,9 +648,30 @@ fn rc_name(names: i64, n: str) {
             g_rc_new.push(n);
         }
     }
+    // CS5: the lowering's last mile. A body that names the builtin `p_X`
+    // (or a `__X` helper) builds a call of it; the native backends run the
+    // runtime's `pert_X` for it (ir.fd pe_ir_resolve_callee) — an edge no
+    // body ever spells out, so the scan adds it here. Without it the sharp
+    // roots would drop the runtime every builtin needs. Only inside
+    // reach_keep_set (g_rc_track): the scan's other clients count what the
+    // program itself mentions.
+    if g_rc_sharp && g_rc_track {
+        val pn: str = rc_pert_edge(n);
+        if str_len(pn) > 0 && !HashMap_contains(names, pn) {
+            HashMap_insert(names, pn, 1);
+            if g_rc_track {
+                g_rc_new.push(pn);
+            }
+        }
+    }
 }
 
 fn rc_collect_func(f: Func, names: i64) {
+    // CS5: an async fn lowers onto the executor and the task machinery
+    // though its body may name none of it
+    if f.is_async {
+        rc_seed_tasks(names);
+    }
     rc_collect_stmts(f.body, names);
     var pi: i64 = 0;
     while pi < f.params.len() {
@@ -554,15 +839,19 @@ fn rc_collect_stmt(stmt: Stmt, names: i64) {
             rc_collect_stmts(b, names);
         }
         Stmt::GradBlock(_, b, _) => {
+            rc_seed_autograd(names);
             rc_collect_stmts(b, names);
         }
         Stmt::Backward(e, _) => {
+            rc_seed_autograd(names);
             rc_collect_expr(e, names);
         }
         Stmt::Query(_, b, _) => {
             rc_collect_stmts(b, names);
         }
         Stmt::Select(cases, dflt, _) => {
+            rc_seed_channels(names);
+            rc_seed_tasks(names);
             var si: i64 = 0;
             while si < cases.len() {
                 rc_collect_expr(cases.get(si).channel, names);
@@ -572,6 +861,7 @@ fn rc_collect_stmt(stmt: Stmt, names: i64) {
             rc_collect_opt(dflt, names);
         }
         Stmt::Parallel(brs, _) => {
+            rc_seed_threads(names);
             var bi: i64 = 0;
             while bi < brs.len() {
                 rc_collect_stmts(brs.get(bi), names);
@@ -583,6 +873,8 @@ fn rc_collect_stmt(stmt: Stmt, names: i64) {
             rc_collect_expr(v, names);
         }
         Stmt::SpawnScope(b, _) => {
+            rc_seed_threads(names);
+            rc_seed_tasks(names);
             rc_collect_stmts(b, names);
         }
         _ => {
@@ -749,9 +1041,12 @@ fn rc_collect_expr(expr: Expr, names: i64) {
             rc_collect_expr(box_expr_unbox(e), names);
         }
         Expr::Await(e) => {
+            rc_seed_tasks(names);
             rc_collect_expr(box_expr_unbox(e), names);
         }
         Expr::Spawn(e) => {
+            rc_seed_threads(names);
+            rc_seed_tasks(names);
             rc_collect_expr(box_expr_unbox(e), names);
         }
         Expr::Yield(e) => {

@@ -86,7 +86,7 @@ same_as_block() {   # $1 = actual output, $2 = expected lines (block_of)
 }
 expects_error() {   # $1 = test file
   case "$(basename "$1")" in *_fail.fd|*_fail2.fd) return 0 ;; esac
-  head -3 "$1" | grep -q 'expect-error'
+  head -3 "$1" | grep -qE '^[[:space:]]*//[[:space:]]*expect-error[[:space:]]*:'
 }
 backends_of() {     # $1 = test file: its `//@ backends:` list, or empty
   tr -d '\r' < "$1" | sed -n 's#^//@ backends: *##p' | head -1 | tr -d ' '

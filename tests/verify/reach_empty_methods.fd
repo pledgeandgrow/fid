@@ -1,0 +1,57 @@
+use core;
+use compiler::ast;
+use compiler::compiler;
+use compiler::ir;
+use compiler::lower;
+use compiler::reach;
+use compiler::irverify;
+
+fn main() -> i64 {
+    var source: str = "";
+    match read_file("tests/bootstrap/_debug_bin.fd") {
+        Option::Some(s) => { source = s; }
+        Option::None => { return 2; }
+    }
+    match build_program_with_path_borrowck(source, OptStr::Some("tests/bootstrap/_debug_bin.fd"), "on") {
+        ResultProgram::Err(errs) => {
+            println(errs.len());
+            return 3;
+        }
+        ResultProgram::Ok(program) => {
+            var names: Vec<str> = Vec::new();
+            match g_stdlib_cache {
+                OptProgram::Some(cp) => {
+                    var ci: i64 = 0;
+                    while ci < cp.funcs.len() {
+                        names.push(cp.funcs.get(ci).name);
+                        ci = ci + 1;
+                    }
+                    ci = 0;
+                    while ci < cp.impls.len() {
+                        var imp: ImplDef = cp.impls.get(ci);
+                        var mj: i64 = 0;
+                        while mj < imp.methods.len() {
+                            names.push(imp.struct_name + "_" + imp.methods.get(mj).name);
+                            mj = mj + 1;
+                        }
+                        ci = ci + 1;
+                    }
+                }
+                OptProgram::None => { return 5; }
+            }
+            g_lower_keep = reach_keep_set(program, names);
+            var module: IrModule = lower(program);
+            g_lower_keep = 0;
+            var errs: Vec<str> = ir_verify(&module, "reachability test");
+            var i: i64 = 0;
+            while i < errs.len() {
+                println(errs.get(i));
+                i = i + 1;
+            }
+            println(int_to_str(errs.len()));
+            if errs.len() > 0 { return 1; }
+            return 0;
+        }
+    }
+    return 4;
+}

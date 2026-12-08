@@ -6773,7 +6773,7 @@ fn ir_cache_key(source: str, source_path: str, borrowck_mode: str) -> i64 {
     g_cfg_features = cfg_ark_features(base_dir);
     val cfg: i64 = cb2_config(0, borrowck_mode, base_dir);
     g_cfg_features = saved_features;
-    return hash_str(int_to_str(hash_source(source)) + "|" + int_to_str(cfg) + "|cr" + p_getenv("FID_C_REACH") + "|la" + p_getenv("FID_LOWER_ALL") + "|ip" + p_getenv("FID_INIT_PRUNE") + "|ci" + p_getenv("FID_C_IROPT") + "|cf" + c_iropt_flag_key() + "|iv" + p_getenv("FID_VERIFY"));
+    return hash_str(int_to_str(hash_source(source)) + "|" + int_to_str(cfg) + "|cr" + p_getenv("FID_C_REACH") + "|la" + p_getenv("FID_LOWER_ALL") + "|ip" + p_getenv("FID_INIT_PRUNE") + "|ci" + p_getenv("FID_C_IROPT") + "|cf" + c_iropt_flag_key() + "|iv" + p_getenv("FID_VERIFY") + "|ov" + p_getenv("FID_OWN_VERIFY"));
 }
 
 /// Compile source to C code.
@@ -9086,8 +9086,19 @@ pub fn lower_to_ir_module_with_path(source: str, source_path: str, borrowck_mode
                 // FC24: FID_VERIFY=1 checks the lowered module on the C
                 // path too (the native paths verify after each stage,
                 // main.fd)
-                if ir_verify_on() {
-                    val verrs: Vec<str> = ir_verify(&module, "after lowering (C)");
+                if ir_verify_on() || own_verify_on() {
+                    var verrs: Vec<str> = Vec::new();
+                    if ir_verify_on() {
+                        verrs = ir_verify(&module, "after lowering (C)");
+                    }
+                    if own_verify_on() {
+                        var oerrs: Vec<str> = own_verify(&module, "after lowering (C)");
+                        var oi: i64 = 0;
+                        while oi < oerrs.len() {
+                            verrs.push(oerrs.get(oi));
+                            oi = oi + 1;
+                        }
+                    }
                     if verrs.len() > 0 {
                         return ResultIrModule::Err(verrs);
                     }

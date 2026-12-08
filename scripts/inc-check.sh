@@ -128,7 +128,7 @@ if [ "${SUITE:-0}" = 1 ]; then
   S="$TMP/suite"; mkdir -p "$S"
   pass=0; diffs=0; skipped=0
   for t in tests/bootstrap/test_*.fd; do
-    if head -1 "$t" | grep -q 'expect-error'; then continue; fi
+    if head -1 "$t" | grep -qE '^[[:space:]]*//[[:space:]]*expect-error[[:space:]]*:'; then continue; fi
     b=$(basename "$t" .fd)
     if ! "$FID" ccompile "$t" --no-cache --cc-opt "$OPT" -o "$S/$b.ref.exe" >/dev/null 2>&1; then
       skipped=$((skipped + 1)); continue   # not buildable through C at all

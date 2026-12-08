@@ -109,7 +109,7 @@ if [ "$LIMIT" -gt 0 ]; then
   for f in tests/bootstrap/test_*.fd; do
     [ "$changed" -ge "$LIMIT" ] && break
     case "$f" in *_fail*.fd) continue ;; esac
-    head -1 "$f" | grep -q "expect-error" && continue
+    head -1 "$f" | grep -qE '^[[:space:]]*//[[:space:]]*expect-error[[:space:]]*:' && continue
     name=$(basename "$f" .fd)
     # the copy sits beside nothing: a program importing a sibling file is
     # recognised by its run failing, and skipped

@@ -16,6 +16,20 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 export CC="${CC:-zig cc}"
+# XT41: for a host target (no -target), zig cc compiles for the *native* CPU,
+# where clang takes the target's baseline. A runner with AVX-512 (znver4)
+# then puts `zmm` in every hot function of fid: the Dec 7 artifact carries
+# 46,659 of them and 21,506 `ymm`, runs on a machine with AVX-512 and dies of
+# SIGILL (exit 132) on a lane runner without it, before the suite. Ask for the
+# portable baseline; this compiler is a test tool, not a benchmark. A caller
+# that picked a CPU (-mcpu=, -march=) or a cross target keeps its choice.
+case "$CC" in
+  *zig*)
+    case "$CC" in
+      *-mcpu=*|*-march=*|*-target*) ;;
+      *) CC="$CC -mcpu=baseline" ;;
+    esac ;;
+esac
 
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) X=".exe" ;; *) X="" ;; esac
 

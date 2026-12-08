@@ -1777,9 +1777,12 @@ pub fn ElfEmitter_encode_instruction(self: &mut ElfEmitter, line: str) {
         }
         return;
     }
-    if mnemonic == "ucomiss" {
+    if mnemonic == "ucomiss" || mnemonic == "comiss" {
         if operands.len() == 2 {
-            ElfEmitter_encode_sse_arith_66(self, 0x2e, operands.get(0), operands.get(1));
+            // Both comparisons use 0F 2E/2F without a mandatory prefix.
+            var cmp_opcode: i64 = 0x2e;
+            if mnemonic == "comiss" { cmp_opcode = 0x2f; }
+            ElfEmitter_encode_sse_compare(self, cmp_opcode, operands.get(0), operands.get(1));
         }
         return;
     }
@@ -2947,7 +2950,7 @@ fn ElfEmitter_encode_sse_arith(self: &mut ElfEmitter, opcode: i64, src: str, dst
     }
 }
 
-fn ElfEmitter_encode_sse_arith_66(self: &mut ElfEmitter, opcode: i64, src: str, dst: str) {
+fn ElfEmitter_encode_sse_compare(self: &mut ElfEmitter, opcode: i64, src: str, dst: str) {
     match parse_xmm_reg(src) {
         OptI64::Some(s_xmm) => {
             match parse_xmm_reg(dst) {
@@ -2956,7 +2959,6 @@ fn ElfEmitter_encode_sse_arith_66(self: &mut ElfEmitter, opcode: i64, src: str, 
                     if s_xmm >= 8 || d_xmm >= 8 {
                         rex = 0x40 | ((d_xmm >> 3) << 2) | ((s_xmm >> 3) << 0);
                     }
-                    self.text.push(0x66);
                     if rex != 0 {
                         self.text.push(rex & 0xFF);
                     }

@@ -2400,7 +2400,20 @@ fn Lowerer_mb_owns_copy(self: &mut Lowerer, name: str, t: Type, body: Vec<Stmt>)
         collect_assign_targets(body, &mut sassigned);
         return lw_c_str_vec_contains(sassigned, name);
     }
-    if Lowerer_rc_kind(self, t) != RC_MEM {
+    // 2g.120: a Vec or map payload binding is a value of its own too. It
+    // starts as a handle into the enum payload; when the arm assigns it or
+    // mutates through it, copy-on-write must copy the payload instead of
+    // changing the scrutinee.
+    var mbk: i64 = Lowerer_rc_kind(self, t);
+    if mbk == RC_VEC || mbk == RC_MAP {
+        var massigned: Vec<str> = Vec::new();
+        collect_assign_targets(body, &mut massigned);
+        if lw_c_str_vec_contains(massigned, name) {
+            return true;
+        }
+        return cow_first_change(body, name, 0) > 0;
+    }
+    if mbk != RC_MEM {
         return false;
     }
     // a struct with `drop` stays as it was (a `let` of one registers a
@@ -4812,8 +4825,14 @@ pub fn Lowerer_lower_program(self: &mut Lowerer, program_in: Program) -> IrModul
             // is found under that name too
             Lowerer_reg_method_ret(self, imp.struct_name, mangled_name, method.ret_ty, lw_method_names);
             var mangled_ret_ty: IrType = Lowerer_lower_type(self, method.ret_ty);
-            var ir_func: IrFunction = IrFunction_new(mangled_name, mangled_ret_ty);
-            IrModule_add_function(&mut self.module, ir_func);
+            // Reachability filtering lowers only kept methods. Do not leave
+            // the others as bodiless IR definitions: the verifier correctly
+            // rejects their empty entry blocks, and a backend must never see
+            // a callable definition that lowering intentionally skipped.
+            if lw_keep("impl:" + imp.struct_name + ":" + method.name) {
+                var ir_func: IrFunction = IrFunction_new(mangled_name, mangled_ret_ty);
+                IrModule_add_function(&mut self.module, ir_func);
+            }
             j = j + 1;
         }
         i = i + 1;
@@ -4967,8 +4986,13 @@ pub fn Lowerer_lower_program(self: &mut Lowerer, program_in: Program) -> IrModul
         var func: Func = program.funcs.get(i);
         Lowerer_register_ret_tuple(self, func.ret_ty);
         var ret_ty: IrType = Lowerer_lower_type_sret(self, lw_body_ret_type(func));
-        var ir_func: IrFunction = IrFunction_new(func.name, ret_ty);
-        IrModule_add_function(&mut self.module, ir_func);
+        // Match the body-lowering filter below. A skipped function must not
+        // survive as an empty IR definition merely because calls need its
+        // return-type metadata while the kept bodies are being lowered.
+        if lw_keep("fn:" + func.name) || str_starts_with(func.name, "__dflt_") || lw_own_param_of(func) >= 0 {
+            var ir_func: IrFunction = IrFunction_new(func.name, ret_ty);
+            IrModule_add_function(&mut self.module, ir_func);
+        }
         Lowerer_insert_func_ret_type(self, func.name, func.ret_ty);
         // A call `take(b)` is this function's, not a method `take` of some
         // type registered above: its result type is this one's (bug 32: a
@@ -12794,15 +12818,27 @@ fn Lowerer_lower_index_assign_stmt(self: &mut Lowerer, array_name: Box<Expr>, in
         }
     } else {
         var elem_ty: IrType = IrType::I64;
+        var arr_base_ty: IrType = arr_ty;
         match arr_ty {
+            IrType::Array(_, _) => {
+            }
+            IrType::Ptr(arr_ptr_inner) => {
+                arr_base_ty = box_ir_type_unbox(arr_ptr_inner);
+            }
+            _ => {
+            }
+        }
+        match arr_base_ty {
             IrType::Array(inner, _) => {
                 elem_ty = inner;
             }
             _ => {
             }
         }
-        // M6: the index is checked against the array's length
-        Lowerer_emit_array_bound_check(self, arr_ty, idx_val);
+        // M6: the index is checked against the array's length. A `&mut
+        // [T; N]` parameter is the array's address (Ptr(Array)); use the
+        // pointed array type both for the element type and the bound.
+        Lowerer_emit_array_bound_check(self, arr_base_ty, idx_val);
         var elem_ptr: i64 = Lowerer_emit_inst(self, Inst::GetElemPtr(arr_val, idx_val, elem_ty));
         match op {
             AssignOp::Assign => {
@@ -23810,6 +23846,12 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                                         IrType::Ptr(inner) => {
                                             match box_ir_type_unbox(inner) {
                                                 IrType::Struct(_) => {
+                                                    return Lowerer_emit_inst(self, Inst::Load(alloca, alloca_ty));
+                                                }
+                                                // 2g.51: a fixed-array variable's slot holds the
+                                                // array's data pointer (CI5). `&arr`/`&mut arr` is
+                                                // that pointer, not the address of the slot.
+                                                IrType::Array(_, _) => {
                                                     return Lowerer_emit_inst(self, Inst::Load(alloca, alloca_ty));
                                                 }
                                                 _ => {

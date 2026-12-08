@@ -150,7 +150,7 @@ else
     case "$b" in test_panic_*_fail.fd) TESTS+=("$f"); continue ;; esac
     case "$b" in *_fail.fd|*_fail2.fd) continue ;; esac
     if [[ "$b" =~ $skip_re ]]; then continue; fi
-    if head -3 "$f" | grep -q 'expect-error'; then continue; fi
+    if head -3 "$f" | grep -qE '^[[:space:]]*//[[:space:]]*expect-error[[:space:]]*:'; then continue; fi
     TESTS+=("$f")
   done
 fi

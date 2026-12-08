@@ -620,6 +620,13 @@ fn ex_env_set(env: &mut Vec<str>, k: str, v: str) {
     env.push(k + "=" + v);
 }
 
+/// An active marker, not prose such as "was an expect-error one".
+fn ex_expect_error_marker(line: str) -> bool {
+    val s: str = ex_strip(line);
+    if !str_starts_with(s, "//") { return false; }
+    return str_starts_with(ex_strip(str_slice(s, 2, str_len(s))), "expect-error:");
+}
+
 fn ex_spec_of(path: str) -> ExSpec {
     val text: str = ex_read_text(path);
     var out: Vec<str> = Vec::new();
@@ -637,7 +644,7 @@ fn ex_spec_of(path: str) -> ExSpec {
     val head3: Vec<str> = ex_head3(text);
     var h: i64 = 0;
     while h < head3.len() {
-        if str_contains(head3.get(h), "expect-error") { reject = true; }
+        if ex_expect_error_marker(head3.get(h)) { reject = true; }
         h = h + 1;
     }
     var in_block: bool = false;
@@ -921,14 +928,25 @@ fn ex_error_line(text: str) -> str {
         lines.push(s);
     }
     var pick: str = "";
-    if lines.len() > 0 { pick = lines.get(lines.len() - 1); }
     i = 0;
     while i < lines.len() {
-        if str_contains(lines.get(i), "rror") {
-            pick = lines.get(i);
+        val l2: str = lines.get(i);
+        if str_starts_with(l2, "Panic:") || str_starts_with(l2, "Compilation error:") || str_starts_with(l2, "Compilation errors:") || str_starts_with(l2, "error:") || str_starts_with(l2, "error[") {
+            pick = l2;
             break;
         }
         i = i + 1;
+    }
+    if str_len(pick) == 0 {
+        if lines.len() > 0 { pick = lines.get(lines.len() - 1); }
+        i = 0;
+        while i < lines.len() {
+            if str_contains(lines.get(i), "rror") {
+                pick = lines.get(i);
+                break;
+            }
+            i = i + 1;
+        }
     }
     return ex_prefix_chars(pick, 160);
 }
@@ -1028,7 +1046,9 @@ fn ex_check_file(fid: str, path: str, backends: Vec<str>, work: str) -> Vec<str>
         }
         if want.has_out {
             if rc != want_rc {
-                problems.push(b2 + ": exit " + rc + ", expected " + want_rc);
+                var msg: str = b2 + ": exit " + rc + ", expected " + want_rc;
+                if is_int && rc != "0" && str_len(err) > 0 { msg = msg + ": " + ex_error_line(err); }
+                problems.push(msg);
             }
             if !ex_same_output(want.out, out, want.trim) {
                 val wl: Vec<str> = ex_lines_of(want.out, want.trim);

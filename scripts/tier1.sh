@@ -108,7 +108,7 @@ is_reject_test() {  # path -> 0 for a test that must be refused
   grep -qxF "$1" "$OUT/expect-error.txt"
 }
 # files whose first three lines say expect-error (one pass, not a process per file)
-awk 'FNR <= 3 && /expect-error/ { print FILENAME; nextfile }' tests/bootstrap/*.fd > "$OUT/expect-error.txt"
+awk 'FNR <= 3 && /^[ \t]*\/\/[ \t]*expect-error[ \t]*:/ { print FILENAME; nextfile }' tests/bootstrap/*.fd > "$OUT/expect-error.txt"
 LANE_TESTS=""; REJ_TESTS=()
 if [ -n "${TESTS:-}" ]; then
   for t in $TESTS; do
@@ -154,8 +154,12 @@ if [ "${NO_REJECT:-}" != 1 ]; then
   # A compiler that cannot run anything refuses every test: check that it
   # runs hello first, or "N of N refused" is a false pass (the Nov 27
   # linux-arm64 lane: a fid that built none of the suite refused all 630)
-  if ! timeout 120 "$FID" run tests/bootstrap/hello.fd < /dev/null > "$OUT/reject-hello-sanity.log" 2>&1; then
-    rej_line="not checked: $FID cannot run tests/bootstrap/hello.fd (see reject-hello-sanity.log)"
+  hello_rc=0
+  timeout 120 "$FID" run tests/bootstrap/hello.fd < /dev/null > "$OUT/reject-hello-sanity.log" 2>&1 || hello_rc=$?
+  if [ "$hello_rc" != 0 ]; then
+    rej_line="not checked: $FID cannot run tests/bootstrap/hello.fd (exit $hello_rc; see reject-hello-sanity.log)"
+    echo "expected-fail hello sanity failed with exit $hello_rc; output:"
+    sed 's/^/  /' "$OUT/reject-hello-sanity.log"
     st=1; sane=0
     REJ_TESTS=()
   fi

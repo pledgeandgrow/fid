@@ -66,7 +66,13 @@ RETRY_LOCK = threading.Lock()
 
 def error_line(text):
     lines = [l.strip() for l in text.split("\n") if l.strip() and not l.startswith(("[", "  -->", "   |"))]
-    pick = next((l for l in lines if "rror" in l), lines[-1] if lines else "")
+    # Keep the actual failure, not a trailing stack location such as
+    # "main at compiler/main.fd:283" (which made every hosted Windows
+    # failure look identical).
+    pick = next((l for l in lines if l.startswith(
+        ("Panic:", "Compilation error:", "Compilation errors:", "error:", "error["))), None)
+    if pick is None:
+        pick = next((l for l in lines if "rror" in l), lines[-1] if lines else "")
     return pick[:160]
 
 
@@ -79,7 +85,7 @@ def spec_of(path):
     base = os.path.basename(path)
     head3 = text.splitlines()[:3]
     want["reject"] = (base.endswith("_fail.fd") or base.endswith("_fail2.fd")
-                      or any("expect-error" in l for l in head3))
+                      or any(re.match(r"^\s*//\s*expect-error\s*:", l) for l in head3))
     block = None  # lines of a "// Expected output:" block, while in it
     blocks = []
     for line in text.split("\n"):
@@ -258,7 +264,8 @@ def check_file(fid, path, backends, work):
         if want["out"] is not None:
             want_rc = 1 if want["panic"] else (want["exit"] if want["exit"] is not None else 0)
             if rc != want_rc:
-                problems.append(f"{b}: exit {rc}, expected {want_rc}")
+                detail = error_line(err) if isinstance(rc, int) and rc != 0 and err else ""
+                problems.append(f"{b}: exit {rc}, expected {want_rc}" + (f": {detail}" if detail else ""))
             if not same_output(want["out"], out, want["trim"]):
                 wl, gl = want["out"].split("\n"), out.split("\n")
                 if want["trim"]:
