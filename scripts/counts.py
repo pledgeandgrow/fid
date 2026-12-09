@@ -223,7 +223,10 @@ def audit(d):
                 continue
             for key, label in volatile:
                 v = d[key]
-                if str(v) in line or format(v, ",") in line:
+                # Match a numeric token, not a substring of a larger number.
+                # Badge colors such as 262626 must not become test count 2626.
+                number = re.compile(r"(?<![\d,])(?:" + re.escape(str(v)) + "|" + re.escape(format(v, ",")) + r")(?![\d,])")
+                if number.search(line):
                     bad.append(f"{doc}:{ln}: copies current {label} ({v:,}); link counts.md instead")
     if bad:
         print("counts audit:")

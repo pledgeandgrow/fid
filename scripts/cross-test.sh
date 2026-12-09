@@ -46,6 +46,9 @@
 # function, a C function pointer) is compared with its own
 # `// Expected output:` block instead, or SKIPped when it has none.
 set -u
+# BSD awk/sed on macOS must read test sources and expected output as bytes;
+# their default multibyte locale rejects otherwise valid non-ASCII text.
+export LC_ALL=C
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$(pwd)
 TARGET="${1:-}"
@@ -138,7 +141,7 @@ fi
 # Tests: the suite's normal tests (expected failures and tests that need
 # external libraries, hardware or a bare machine are left out, as in the
 # Rust harness), or the files given.
-skip_re='^(test_comptime_basic|test_comptime_func|test_comptime_reflect|test_comptime_serialize|test_comptime_gen|test_http|test_json|test_tensor|test_autodiff|test_kv_cache|test_quantization|test_checkpoint|test_shard|test_lora|test_simd|test_shape|test_shape_verify|test_wasm|test_allocator|test_effect_handler|test_asm|test_asm_pe|test_bare.*|test_boot|test_interrupt|test_mmu|test_gat|test_ffi_header|test_dlopen|test_game_stdlib|test_kernel_serial|test_serial_hello|test_os_gaps|test_phase8b|test_vec_math|test_sqlite|test_pe_.*|test_parse_header_sqlite|test_lib_(sdl|gl|font|image|audio|audio_mixer|shader|mesh)|test_elf_native|test_dll_.*)\.fd$'
+skip_re='^(test_comptime_basic|test_comptime_func|test_comptime_reflect|test_comptime_serialize|test_comptime_gen|test_http|test_json|test_tensor|test_autodiff|test_kv_cache|test_quantization|test_checkpoint|test_shard|test_lora|test_simd|test_shape|test_shape_verify|test_wasm|test_allocator|test_effect_handler|test_asm|test_asm_pe|test_bare.*|test_boot|test_interrupt|test_mmu|test_gat|test_ffi_header|test_dlopen|test_game_stdlib|test_kernel_serial|test_kernel_hello|test_serial_hello|test_os_gaps|test_phase8b|test_vec_math|test_sqlite|test_pe_.*|test_parse_header_sqlite|test_lib_(sdl|gl|font|image|audio|audio_mixer|shader|mesh)|test_elf_native|test_dll_.*)\.fd$'
 if [ $# -gt 0 ]; then
   TESTS=("$@")
 else
@@ -191,6 +194,10 @@ if [ "${#TESTS[@]}" -gt 0 ]; then
       case "$TARGET" in
         *-linux*|*-macos*)
           case ",$bl," in *",$TARGET,"*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac ;;
+        *-windows-pe)
+          case ",$bl," in *,emit,*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac ;;
+        *-windows*)
+          case ",$bl," in *,nat,*) ;; *) LSKIP="$LSKIP$bb|its //@ backends: line is $bl"$'\n'; continue ;; esac ;;
       esac
     fi
     case ",$bl," in *,run,*) ;; *) BLK_BY_LINE="$BLK_BY_LINE$bb"$'\n' ;; esac
@@ -483,6 +490,15 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
   if [ "$RAN" != 1 ]; then
     echo "BUILT $b (not run here)" >> "$OUT/results.txt"; built=$((built+1)); continue
   fi
+  # Match wasm-test.sh: only this explicit platform limitation is a SKIP,
+  # never another panic and never on a non-WASI target.
+  case "$TARGET" in
+    wasm32-wasi*)
+    if grep -aq '^Panic: not available in WebAssembly' "$OUT/$b.stderr" 2>/dev/null; then
+      echo "SKIP  $b ($(grep -a -m1 '^Panic: not available in WebAssembly' "$OUT/$b.stderr" | cut -c8-120))" >> "$OUT/results.txt"
+      skip=$((skip+1)); continue
+    fi ;;
+  esac
   if [[ "$LOADERS" == *$'\n'"$b|"* ]] && [ -f "$OUT/$b.noloader" ]; then
     echo "SKIP  $b (dynamic: needs $(loader_of "$b") for $RUNNER; install the target's libc, e.g. libc6-arm64-cross, or set QEMU_LD_PREFIX)" >> "$OUT/results.txt"
     noload=$((noload+1)); continue

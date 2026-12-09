@@ -26,7 +26,9 @@
 set -u
 FID="${1:-release/fid.exe}"
 OUT="${TMPDIR:-/tmp}/fid-machine-batch8"
-mkdir -p "$OUT"
+# test_machine_os_services creates tests/build_os_services_<pid> below its
+# working directory; p_mkdir creates one component, not the tests/ parent.
+mkdir -p "$OUT/tests"
 PY=python3
 command -v python3 >/dev/null 2>&1 || PY=python
 HOST=linux
@@ -37,12 +39,14 @@ fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 
-expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d'; }
+expected() { sed -n '/^\/\/ Expected output:/,/^[^/]/p' "$1" | sed -n 's|^// \(.*\)|\1|p' | sed '1d' | tr -d '\r'; }
 
 wslpath_of() {
     local p
-    p=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-    echo "/mnt/$(echo "$p" | sed -E 's|^/([a-zA-Z])/|\L\1/|')"
+    # OUT is /tmp by default. pwd's POSIX /tmp is not WSL's /tmp; pwd -W
+    # names the actual Windows directory before converting its drive letter.
+    p=$(cd "$(dirname "$1")" && pwd -W)/$(basename "$1")
+    echo "/mnt/$(echo "$p" | sed -E 's|^([a-zA-Z]):/|\L\1/|')"
 }
 
 build() {
@@ -71,9 +75,9 @@ fi
 
 # --- DB6: .pdata / .xdata for --nat -----------------------------------------
 img="$OUT/cfi-nat.exe"
-if FID_VERIFY=1 "$FID" emit "$T" --nat -o "$img" >"$img.log" 2>&1; then
+if FID_VERIFY=1 "$FID" emit "$T" --nat --target x86_64-windows -o "$img" >"$img.log" 2>&1; then
     if r=$($PY tests/nattools/pe_unwind_check.py "$img" --min 3); then ok "DB6 --nat: $r"; else bad "DB6 --nat: $(echo "$r" | head -3)"; fi
-    if FID_NAT_OFF=unwind "$FID" emit "$T" --nat -o "$OUT/cfi-nat-off.exe" >/dev/null 2>&1; then
+    if FID_NAT_OFF=unwind "$FID" emit "$T" --nat --target x86_64-windows -o "$OUT/cfi-nat-off.exe" >/dev/null 2>&1; then
         if $PY tests/nattools/pe_unwind_check.py "$OUT/cfi-nat-off.exe" >/dev/null; then bad "DB6 --nat FID_NAT_OFF=unwind still has unwind data"
         else ok "DB6 --nat FID_NAT_OFF=unwind: no exception directory"; fi
     fi
@@ -106,16 +110,17 @@ fn work(k: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    println(work(16));
+    // Optimized native code can finish work(16) before the first 1 ms tick.
+    println(work(1600));
     return 3;
 }
 FD
 prof_ok() {
     # $1 label, $2 stdout, $3 stderr file, $4 exit code
-    if [ "$2" != "1756816" ] || [ "$4" != 3 ]; then bad "$1: output '$2', exit $4 (want 1756816, 3)"; return; fi
+    if [ "$2" != "175681600" ] || [ "$4" != 3 ]; then bad "$1: output '$2', exit $4 (want 175681600, 3)"; return; fi
     local n first
     n=$(sed -n 's/^profile (FID_PROF): \([0-9]*\) samples.*/\1/p' "$3" | tail -1)
-    first=$(sed -n '/self%/{n;p;q}' "$3" | awk '{print $NF}')
+    first=$(awk '/self%/ { getline; print $NF; exit }' "$3")
     if [ -z "$n" ] || [ "$n" -le 0 ]; then bad "$1: no samples ($(head -2 "$3"))"; return; fi
     if [ "$first" != fib ]; then bad "$1: first by self time is '$first', want fib"; return; fi
     if ! grep -q " main$" "$3"; then bad "$1: main is not on the stack"; return; fi
@@ -126,7 +131,8 @@ if [ "$HOST" = windows ]; then
     if "$FID" emit "$PROF" --nat -o "$img" >"$img.log" 2>&1; then
         "$img" >/dev/null 2>"$OUT/prof-nat.err"
         if [ -s "$OUT/prof-nat.err" ]; then bad "DB9 --nat without FID_PROF: something on stderr"; else ok "DB9 --nat without FID_PROF: quiet"; fi
-        out=$(FID_PROF=1 "$img" 2>"$OUT/prof-nat.err" | tr -d '\r'); rc=${PIPESTATUS[0]}
+        FID_PROF=1 "$img" >"$OUT/prof-nat.out" 2>"$OUT/prof-nat.err"; rc=$?
+        out=$(tr -d '\r' < "$OUT/prof-nat.out")
         tr -d '\r' < "$OUT/prof-nat.err" > "$OUT/prof-nat.err2"
         prof_ok "DB9 --nat FID_PROF=1" "$out" "$OUT/prof-nat.err2" "$rc"
     else

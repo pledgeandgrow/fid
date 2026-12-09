@@ -3036,6 +3036,11 @@ fn emit_runtime_header(self: &mut CCodeGen) -> void {
     wln(self, "#elif defined(__GNUC__)");
     wln(self, "#pragma GCC optimize (\"fp-contract=off\")");
     wln(self, "#endif");
+    // Signal-context profiling uses the GNU register names in ucontext.h.
+    // Define this before any libc header, even when the program has no FFI.
+    wln(self, "#if defined(__linux__) && !defined(_GNU_SOURCE)");
+    wln(self, "#define _GNU_SOURCE 1");
+    wln(self, "#endif");
     // FC57: the Microsoft C library defines M_PI only when asked, before
     // the first header that may pull in <math.h>
     wln(self, "#if defined(_WIN32) && !defined(_USE_MATH_DEFINES)");
@@ -3113,6 +3118,7 @@ fn emit_runtime_header(self: &mut CCodeGen) -> void {
     wln(self, "   WebAssembly cannot switch stacks. */");
     wln(self, "#include <errno.h>");
     wln(self, "#include <poll.h>");
+    wln(self, "#include <wasi/api.h>");
     wln(self, "#define P_NO_CTX 1");
     wln(self, "#define WIFEXITED(s) 1");
     wln(self, "#define WEXITSTATUS(s) ((s) & 0xff)");
@@ -3122,6 +3128,14 @@ fn emit_runtime_header(self: &mut CCodeGen) -> void {
     wln(self, "static inline int __p_wasi_nosys(void) { errno = ENOSYS; return -1; }");
     wln(self, "#define socket(a, b, c) ((void)(a), (void)(b), (void)(c), __p_wasi_nosys())");
     wln(self, "#define connect(a, b, c) ((void)(a), (void)(b), (void)(c), __p_wasi_nosys())");
+    // wasi-libc has sockets in its types but no resolver. A real network call
+    // fails cleanly; pure and fake-network users still link and run normally.
+    wln(self, "static int __p_wasi_getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {");
+    wln(self, "    (void)node; (void)service; (void)hints; if (res) *res = NULL; errno = ENOSYS; return -1;");
+    wln(self, "}");
+    wln(self, "static void __p_wasi_freeaddrinfo(struct addrinfo* res) { (void)res; }");
+    wln(self, "#define getaddrinfo __p_wasi_getaddrinfo");
+    wln(self, "#define freeaddrinfo __p_wasi_freeaddrinfo");
     wln(self, "#define bind(a, b, c) ((void)(a), (void)(b), (void)(c), __p_wasi_nosys())");
     wln(self, "#define listen(a, b) ((void)(a), (void)(b), __p_wasi_nosys())");
     wln(self, "#ifndef SOMAXCONN");
@@ -3136,6 +3150,14 @@ fn emit_runtime_header(self: &mut CCodeGen) -> void {
     // ("undefined symbol: system")
     wln(self, "void p_panic(const char* msg);");
     wln(self, "#define system(c) ((void)(c), p_panic(\"not available in WebAssembly: processes (system)\"), -1)");
+    // wasi-libc has one process and no user/group calls. Match the native
+    // WebAssembly runtime's compatibility values without changing that runtime.
+    wln(self, "#define getppid() 0");
+    wln(self, "#define getuid() 0");
+    wln(self, "#define getgid() 0");
+    // A null store is valid linear-memory address zero in WebAssembly, not a
+    // hardware fault as on the hosted targets. Keep the language's panic.
+    wln(self, "static void __p_wasi_deref(const void* p) { if (!p) p_panic(\"Invalid memory access (null or dangling pointer)\"); }");
     wln(self, "#endif");
     wln(self, "");
     wln(self, "#ifdef max");
@@ -3449,10 +3471,30 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
         ni = ni + 1;
     }
     wln(self, "// --- User-defined extern declarations (FFI) ---");
+    var wasi_printf: bool = false;
     ed = 0;
     while ed < module.extern_decls.len() {
         var ext: ExternDecl = module.extern_decls.get(ed);
         if !cg_extern_is_live(ext) {
+            ed = ed + 1;
+            continue;
+        }
+        // On wasm32 an i64 variadic argument occupies a different C ABI slot
+        // from the int that %d expects. Route printf through the word-aware
+        // compatibility formatter below; fixed-argument externs are unchanged.
+        if ext.c_name == "printf" {
+            wasi_printf = true;
+            wln(self, "#ifdef __wasi__");
+            if ext.pledge_name == "printf" {
+                wln(self, "#define printf __p_wasi_printf");
+            } else {
+                wln(self, "#define " + ext.pledge_name + " __p_wasi_printf");
+            }
+            wln(self, "#else");
+            if ext.pledge_name != ext.c_name {
+                wln(self, "#define " + ext.pledge_name + " " + ext.c_name);
+            }
+            wln(self, "#endif");
             ed = ed + 1;
             continue;
         }
@@ -3576,8 +3618,108 @@ fn emit_extern_decls(self: &mut CCodeGen, module: IrModule) -> void {
         }
         ed = ed + 1;
     }
+    if wasi_printf {
+        emit_wasi_printf(self);
+    }
     HashMap_drop(unused_libs);
     wln(self, "");
+}
+
+/// WASI's C varargs ABI cannot pass every Fides i64 to printf's narrower
+/// integer conversions: reading an int consumes only half of the i64 slot and
+/// shifts all following arguments. Read each source argument by its declared
+/// word type, then give snprintf the exact C type named by the conversion.
+fn emit_wasi_printf(self: &mut CCodeGen) {
+    wln(self, "#ifdef __wasi__");
+    wln(self, "#include <stdarg.h>");
+    wln(self, "static int __p_wasi_emit(const char* spec, char kind, int64_t iv, double fv, const void* pv) {");
+    wln(self, "    int n = -1;");
+    wln(self, "    switch (kind) {");
+    wln(self, "        case 'd': n = snprintf(NULL, 0, spec, (int)iv); break;");
+    wln(self, "        case 'q': n = snprintf(NULL, 0, spec, (long long)iv); break;");
+    wln(self, "        case 'u': n = snprintf(NULL, 0, spec, (unsigned int)(uint64_t)iv); break;");
+    wln(self, "        case 'U': n = snprintf(NULL, 0, spec, (unsigned long long)(uint64_t)iv); break;");
+    wln(self, "        case 'c': n = snprintf(NULL, 0, spec, (int)iv); break;");
+    wln(self, "        case 's': n = snprintf(NULL, 0, spec, (const char*)pv); break;");
+    wln(self, "        case 'p': n = snprintf(NULL, 0, spec, pv); break;");
+    wln(self, "        case 'f': n = snprintf(NULL, 0, spec, fv); break;");
+    wln(self, "    }");
+    wln(self, "    if (n < 0) return -1;");
+    wln(self, "    char* b = (char*)malloc((size_t)n + 1);");
+    wln(self, "    if (!b) return -1;");
+    wln(self, "    switch (kind) {");
+    wln(self, "        case 'd': snprintf(b, (size_t)n + 1, spec, (int)iv); break;");
+    wln(self, "        case 'q': snprintf(b, (size_t)n + 1, spec, (long long)iv); break;");
+    wln(self, "        case 'u': snprintf(b, (size_t)n + 1, spec, (unsigned int)(uint64_t)iv); break;");
+    wln(self, "        case 'U': snprintf(b, (size_t)n + 1, spec, (unsigned long long)(uint64_t)iv); break;");
+    wln(self, "        case 'c': snprintf(b, (size_t)n + 1, spec, (int)iv); break;");
+    wln(self, "        case 's': snprintf(b, (size_t)n + 1, spec, (const char*)pv); break;");
+    wln(self, "        case 'p': snprintf(b, (size_t)n + 1, spec, pv); break;");
+    wln(self, "        case 'f': snprintf(b, (size_t)n + 1, spec, fv); break;");
+    wln(self, "    }");
+    wln(self, "    int bad = fwrite(b, 1, (size_t)n, stdout) != (size_t)n;");
+    wln(self, "    free(b);");
+    wln(self, "    return bad ? -1 : n;");
+    wln(self, "}");
+    wln(self, "static int __p_wasi_printf(const char* fmt, ...) {");
+    wln(self, "    va_list ap; va_start(ap, fmt);");
+    wln(self, "    const char* lit = fmt; const char* p = fmt; int total = 0;");
+    wln(self, "    while (*p) {");
+    wln(self, "        if (*p != '%') { p++; continue; }");
+    wln(self, "        size_t ln = (size_t)(p - lit);");
+    wln(self, "        if (ln && fwrite(lit, 1, ln, stdout) != ln) { va_end(ap); return -1; }");
+    wln(self, "        total += (int)ln;");
+    wln(self, "        p++;");
+    wln(self, "        if (*p == '%') { if (fputc('%', stdout) == EOF) { va_end(ap); return -1; } total++; p++; lit = p; continue; }");
+    wln(self, "        char spec[128]; int sl = 0; spec[sl++] = '%';");
+    wln(self, "        while (*p && strchr(\"-+ #0'\", *p) && sl < 100) spec[sl++] = *p++;");
+    wln(self, "        while (*p >= '0' && *p <= '9' && sl < 100) spec[sl++] = *p++;");
+    wln(self, "        if (*p == '*') {");
+    wln(self, "            int w = (int)va_arg(ap, int64_t); char nb[32];");
+    wln(self, "            snprintf(nb, sizeof nb, \"%d\", w);");
+    wln(self, "            size_t nn = strlen(nb); if (sl + (int)nn >= 120) { va_end(ap); return -1; }");
+    wln(self, "            memcpy(spec + sl, nb, nn); sl += (int)nn; p++;");
+    wln(self, "        }");
+    wln(self, "        if (*p == '.') {");
+    wln(self, "            p++;");
+    wln(self, "            if (*p == '*') {");
+    wln(self, "                int pr = (int)va_arg(ap, int64_t); p++;");
+    wln(self, "                if (pr >= 0) {");
+    wln(self, "                    char nb[32]; snprintf(nb, sizeof nb, \"%d\", pr);");
+    wln(self, "                    size_t nn = strlen(nb); if (sl + (int)nn + 1 >= 120) { va_end(ap); return -1; }");
+    wln(self, "                    spec[sl++] = '.'; memcpy(spec + sl, nb, nn); sl += (int)nn;");
+    wln(self, "                }");
+    wln(self, "            } else {");
+    wln(self, "                if (sl < 120) spec[sl++] = '.';");
+    wln(self, "                while (*p >= '0' && *p <= '9' && sl < 120) spec[sl++] = *p++;");
+    wln(self, "            }");
+    wln(self, "        }");
+    wln(self, "        int wide = 0;");
+    wln(self, "        if (p[0] == 'l' && p[1] == 'l') { wide = 1; spec[sl++] = *p++; spec[sl++] = *p++; }");
+    wln(self, "        else if (*p == 'j') { wide = 1; spec[sl++] = *p++; }");
+    wln(self, "        else if (*p == 'h' && p[1] == 'h') { spec[sl++] = *p++; spec[sl++] = *p++; }");
+    wln(self, "        else if (*p == 'h' || *p == 'l' || *p == 'L' || *p == 'z' || *p == 't') spec[sl++] = *p++;");
+    wln(self, "        char cv = *p; if (!cv || sl >= 126) { va_end(ap); return -1; }");
+    wln(self, "        spec[sl++] = cv; spec[sl] = 0; p++;");
+    wln(self, "        int64_t iv = 0; double fv = 0.0; const void* pv = NULL; char kind = 0;");
+    wln(self, "        switch (cv) {");
+    wln(self, "            case 'd': case 'i': iv = va_arg(ap, int64_t); kind = wide ? 'q' : 'd'; break;");
+    wln(self, "            case 'u': case 'o': case 'x': case 'X': iv = (int64_t)va_arg(ap, uint64_t); kind = wide ? 'U' : 'u'; break;");
+    wln(self, "            case 'c': iv = va_arg(ap, int64_t); kind = 'c'; break;");
+    wln(self, "            case 's': pv = va_arg(ap, const void*); kind = 's'; break;");
+    wln(self, "            case 'p': pv = va_arg(ap, const void*); kind = 'p'; break;");
+    wln(self, "            case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': fv = va_arg(ap, double); kind = 'f'; break;");
+    wln(self, "            default: va_end(ap); return -1;");
+    wln(self, "        }");
+    wln(self, "        int n = __p_wasi_emit(spec, kind, iv, fv, pv);");
+    wln(self, "        if (n < 0) { va_end(ap); return -1; }");
+    wln(self, "        total += n; lit = p;");
+    wln(self, "    }");
+    wln(self, "    size_t ln = (size_t)(p - lit);");
+    wln(self, "    if (ln && fwrite(lit, 1, ln, stdout) != ln) { va_end(ap); return -1; }");
+    wln(self, "    va_end(ap); return total + (int)ln;");
+    wln(self, "}");
+    wln(self, "#endif");
 }
 
 // Trim any of the characters in `chars` from both ends of `s`.
@@ -8864,6 +9006,11 @@ fn emit_zero_copy_runtime(self: &mut CCodeGen) -> void {
     wln(self, "    }");
     wln(self, "    return __p_zc_copy_stdio(src, dst);");
     wln(self, "#elif defined(__wasi__)");
+    // Opening a self-copy's destination with "wb" would truncate the source
+    // before stdio reads it. WASI has the same device/inode identity check.
+    wln(self, "    struct stat wst, wost;");
+    wln(self, "    if (stat(src, &wst) != 0) return -1;");
+    wln(self, "    if (stat(dst, &wost) == 0 && wost.st_dev == wst.st_dev && wost.st_ino == wst.st_ino) return (int64_t)wst.st_size;");
     wln(self, "    return __p_zc_copy_stdio(src, dst);");
     wln(self, "#else");
     wln(self, "    int in = open(src, O_RDONLY);");
@@ -10906,6 +11053,9 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 }
                 wln(self, "    " + dst + " = " + src + ";");
             } else {
+                wln(self, "#ifdef __wasi__");
+                wln(self, "    __p_wasi_deref((const void*)(uintptr_t)(" + p + "));");
+                wln(self, "#endif");
                 var load_arr: bool = false;
                 match ty {
                     IrType::Array(_, _) => {
@@ -10954,6 +11104,9 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
                 }
             }
             if !cg_slot_is(self, ptr) {
+                wln(self, "#ifdef __wasi__");
+                wln(self, "    __p_wasi_deref((const void*)(uintptr_t)(" + p + "));");
+                wln(self, "#endif");
                 // Determine the effective store type, matching the Rust codegen:
                 // 1. If store_ty is explicitly set (e.g. by load_enum_field), use it
                 // 2. If the pointer has a Ptr(T) type, use the pointee type T
@@ -15316,6 +15469,9 @@ fn emit_block_alloc_runtime(self: &mut CCodeGen) {
     // unit (RT10 x RT8: the heap through __P_HEAP(), the slow paths' bits in
     // one word read by every call: nothing cached across a task switch).
     wln(self, "static inline P_ZERO_ALWAYS void* __p_malloc_inl(int64_t size, int zero) {");
+    // Reject before converting to size_t: on wasm32, 2^62 otherwise becomes
+    // a small successful allocation instead of the required out-of-memory panic.
+    wln(self, "    if (size >= 0 && (uint64_t)size > (uint64_t)SIZE_MAX - 24) { fprintf(stderr, \"Panic: out of memory (%lld bytes requested)\\n\", (long long)size); fflush(stdout); exit(1); }");
     wln(self, "    if (P_UNLIKELY((uint64_t)size > P_SMALL_MAX || __P_ASLOW())) return __p_malloc_slow(size, zero);");
     wln(self, "    __p_heap* h = __P_HEAP();");
     wln(self, "    if (P_UNLIKELY(!h)) return __p_malloc_slow(size, zero);");
@@ -15610,6 +15766,7 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
         return;
     }
     wln(self, "/* SL15: p_prof_start / p_prof_stop / p_prof_report / p_prof_samples */");
+    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max);");
     wln(self, "#define P_SP_SLOTS 4096");
     wln(self, "#define P_SP_DEPTH 64");
     wln(self, "static const char* volatile __p_sp_name[P_SP_SLOTS];");
@@ -15809,12 +15966,12 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "#include <signal.h>");
     wln(self, "#include <errno.h>");
     wln(self, "static int __p_sp_armed;");
-    wln(self, "static void __p_sp_tick(int sig) {");
-    wln(self, "    (void)sig;");
+    wln(self, "static void __p_sp_tick(int sig, siginfo_t* info, void* context) {");
+    wln(self, "    (void)sig; (void)info;");
     wln(self, "    if (!__p_sp_on) return;");
     wln(self, "    int e = errno;");
     wln(self, "    uintptr_t f[P_SP_DEPTH];");
-    wln(self, "    int n = __p_frames(NULL, 0, f, P_SP_DEPTH);");
+    wln(self, "    int n = __p_signal_frames(context, f, P_SP_DEPTH);");
     wln(self, "    __p_sp_record(f, n);");
     wln(self, "    errno = e;");
     wln(self, "}");
@@ -15822,8 +15979,8 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "    if (!__p_sp_armed) {");
     wln(self, "        struct sigaction sa;");
     wln(self, "        memset(&sa, 0, sizeof sa);");
-    wln(self, "        sa.sa_handler = __p_sp_tick;");
-    wln(self, "        sa.sa_flags = SA_RESTART;");
+    wln(self, "        sa.sa_sigaction = __p_sp_tick;");
+    wln(self, "        sa.sa_flags = SA_RESTART | SA_SIGINFO;");
     wln(self, "        sigemptyset(&sa.sa_mask);");
     wln(self, "        if (sigaction(SIGPROF, &sa, NULL) != 0) return -1;");
     wln(self, "        __p_sp_armed = 1;");
@@ -16860,6 +17017,58 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "static int __p_frames_pc(void* ctx, int exact, uintptr_t* out, uintptr_t* pcs, int max) { (void)ctx; (void)exact; (void)out; (void)pcs; (void)max; return 0; }");
     wln(self, "#endif");
     wln(self, "static int __p_frames(void* ctx, int exact, uintptr_t* out, int max) { return __p_frames_pc(ctx, exact, out, NULL, max); }");
+    // A POSIX signal handler must unwind the interrupted context, not its own
+    // stack. LLVM libunwind's unw_init_local takes its own raw register
+    // context, so seed one locally and restore the ucontext through the public
+    // register API. The driver defines P_HAVE_LIBUNWIND only when it links the
+    // library; every other build retains the _Unwind_Backtrace fallback.
+    wln(self, "#if defined(__linux__) && defined(P_HAVE_LIBUNWIND) && (defined(__x86_64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64))");
+    wln(self, "#include <libunwind.h>");
+    wln(self, "#include <ucontext.h>");
+    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max) {");
+    wln(self, "    unw_context_t initial;");
+    wln(self, "    unw_cursor_t cursor;");
+    wln(self, "    unw_getcontext(&initial);");
+    wln(self, "    if (unw_init_local(&cursor, &initial) != 0) return 0;");
+    wln(self, "    ucontext_t* uc = (ucontext_t*)context;");
+    wln(self, "#if defined(__x86_64__)");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RAX, uc->uc_mcontext.gregs[REG_RAX]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDX, uc->uc_mcontext.gregs[REG_RDX]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RCX, uc->uc_mcontext.gregs[REG_RCX]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RBX, uc->uc_mcontext.gregs[REG_RBX]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RSI, uc->uc_mcontext.gregs[REG_RSI]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDI, uc->uc_mcontext.gregs[REG_RDI]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RBP, uc->uc_mcontext.gregs[REG_RBP]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RSP, uc->uc_mcontext.gregs[REG_RSP]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R8, uc->uc_mcontext.gregs[REG_R8]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R9, uc->uc_mcontext.gregs[REG_R9]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R10, uc->uc_mcontext.gregs[REG_R10]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R11, uc->uc_mcontext.gregs[REG_R11]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R12, uc->uc_mcontext.gregs[REG_R12]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R13, uc->uc_mcontext.gregs[REG_R13]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R14, uc->uc_mcontext.gregs[REG_R14]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R15, uc->uc_mcontext.gregs[REG_R15]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext.gregs[REG_RIP]);");
+    wln(self, "#elif defined(__aarch64__)");
+    wln(self, "    for (int r = 0; r <= 30; r++) unw_set_reg(&cursor, UNW_AARCH64_X0 + r, uc->uc_mcontext.regs[r]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_REG_SP, uc->uc_mcontext.sp);");
+    wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext.pc);");
+    wln(self, "#else");
+    wln(self, "    for (int r = 1; r < 32; r++) unw_set_reg(&cursor, r, uc->uc_mcontext.__gregs[r]);");
+    wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext.__gregs[REG_PC]);");
+    wln(self, "#endif");
+    wln(self, "    int n = 0;");
+    wln(self, "    while (n < max) {");
+    wln(self, "        unw_proc_info_t info;");
+    wln(self, "        if (unw_get_proc_info(&cursor, &info) != 0 || !info.start_ip) break;");
+    wln(self, "        out[n++] = (uintptr_t)info.start_ip;");
+    wln(self, "        if (unw_step(&cursor) <= 0) break;");
+    wln(self, "    }");
+    wln(self, "    return n;");
+    wln(self, "}");
+    wln(self, "#else");
+    wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max) { (void)context; return __p_frames(NULL, 0, out, max); }");
+    wln(self, "#endif");
     emit_lt_runtime(self);
     wln(self, "/* CA9: set by the task runtime; prints the chain of tasks awaiting the");
     wln(self, "   running one after its trace */");
@@ -17223,11 +17432,11 @@ fn cg_emit_profile_sampler(self: &mut CCodeGen) {
     wln(self, "}");
     wln(self, "#elif !defined(_WIN32) && (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)");
     wln(self, "#include <sys/time.h>");
-    wln(self, "static void __p_prof_tick(int sig) {");
-    wln(self, "    (void)sig;");
+    wln(self, "static void __p_prof_tick(int sig, siginfo_t* info, void* context) {");
+    wln(self, "    (void)sig; (void)info;");
     wln(self, "    if (!__p_prof_on) return;");
     wln(self, "    uintptr_t f[P_PROF_DEPTH];");
-    wln(self, "    __p_prof_record(f, __p_frames(NULL, 0, f, P_PROF_DEPTH));");
+    wln(self, "    __p_prof_record(f, __p_signal_frames(context, f, P_PROF_DEPTH));");
     wln(self, "}");
     wln(self, "void __p_profile_start(void) {");
     wln(self, "    __p_prof_buf = (uintptr_t*)malloc(sizeof(uintptr_t) * P_PROF_DEPTH * P_PROF_MAX);");
@@ -17236,8 +17445,8 @@ fn cg_emit_profile_sampler(self: &mut CCodeGen) {
     wln(self, "    atexit(__p_prof_dump);");
     wln(self, "    struct sigaction sa;");
     wln(self, "    memset(&sa, 0, sizeof sa);");
-    wln(self, "    sa.sa_handler = __p_prof_tick;");
-    wln(self, "    sa.sa_flags = SA_RESTART;");
+    wln(self, "    sa.sa_sigaction = __p_prof_tick;");
+    wln(self, "    sa.sa_flags = SA_RESTART | SA_SIGINFO;");
     wln(self, "    sigemptyset(&sa.sa_mask);");
     wln(self, "    sigaction(SIGPROF, &sa, NULL);");
     wln(self, "    struct itimerval t;");
@@ -18637,6 +18846,13 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    if (rand_s(&a) != 0 || rand_s(&b) != 0) p_panic(\"no random source in the operating system\");");
     wln(self, "    return (int64_t)(((uint64_t)a << 32) | b);");
     wln(self, "}");
+    wln(self, "#elif defined(__wasi__)");
+    wln(self, "#include <unistd.h>");
+    wln(self, "int64_t p_os_random_u64(void) {");
+    wln(self, "    uint64_t v = 0;");
+    wln(self, "    if (getentropy(&v, sizeof v) != 0) p_panic(\"no random source in the operating system\");");
+    wln(self, "    return (int64_t)v;");
+    wln(self, "}");
     wln(self, "#else");
     wln(self, "#include <fcntl.h>");
     wln(self, "#include <unistd.h>");
@@ -19272,7 +19488,10 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#include <sys/mman.h>");
     wln(self, "#endif");
     wln(self, "/* A task stack on POSIX, with a guard page at its low end. */");
-    wln(self, "#define P_CO_STACK (256 * 1024 + 4096)");
+    // At -O0 a 1,500-frame Fides recursion needs more than 256 KB (BG249).
+    // Two MiB is address space, not committed memory: the small-task test's
+    // 20,000 stacks still touch only their initial pages.
+    wln(self, "#define P_CO_STACK (2 * 1024 * 1024 + 4096)");
     // RT11: an mprotect'ed guard page splits the stack's mapping in two, and
     // vm.max_map_count (65530 stock, 1048576 on some distributions) then
     // caps the tasks at half of it. Linux 6.13+ installs the guard without a
@@ -22287,8 +22506,14 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "}");
         wln(self, "int64_t p_socket_poll(int64_t fd, int64_t timeout_ms, int64_t write_mode) {");
         wln(self, "#ifdef __wasi__");
+        wln(self, "    if (fd < 0) return -1;");
+        // wasi-libc poll/fcntl accept an unknown fd; the WASI syscall does not.
+        wln(self, "    __wasi_fdstat_t fst; if (__wasi_fd_fdstat_get((__wasi_fd_t)fd, &fst) != 0) return -1;");
         wln(self, "    struct pollfd pf; pf.fd = (int)fd; pf.events = write_mode ? POLLOUT : POLLIN; pf.revents = 0;");
-        wln(self, "    return (int64_t)poll(&pf, 1, (int)timeout_ms);");
+        wln(self, "    int pt = timeout_ms < 0 ? -1 : (timeout_ms > 2147483647 ? 2147483647 : (int)timeout_ms);");
+        wln(self, "    int n = poll(&pf, 1, pt);");
+        wln(self, "    if (n > 0 && (pf.revents & POLLNVAL)) return -1;");
+        wln(self, "    return (int64_t)n;");
         // BG205: POSIX waits with poll(), as WASI does: select's fd_set holds
         // fds below FD_SETSIZE (1024 on Linux) only, and FD_SET of a larger
         // one wrote past the stack set on every poll. Windows' fd_set is a
@@ -22402,6 +22627,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
         wln(self, "    int s = p_mmap_find((void*)(intptr_t)addr); if (s < 0) return -1;");
         wln(self, "#ifdef _WIN32");
         wln(self, "    return FlushViewOfFile(p_mmap_table[s].addr, 0) ? 0 : -1;");
+        wln(self, "#elif defined(__wasi__)");
+        // An anonymous mapping has no file to flush. wasi-libc has no msync.
+        wln(self, "    return p_mmap_table[s].is_file ? __p_wasi_nosys() : 0;");
         wln(self, "#else");
         wln(self, "    return msync(p_mmap_table[s].addr, (size_t)p_mmap_table[s].len, MS_SYNC);");
         wln(self, "#endif");
@@ -22563,14 +22791,15 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // --- SIMD builtins (Phase 5C) - operate on Vec<f64> ---
     wln(self, "");
     wln(self, "// SIMD builtins - operate on Fides Vec (i64 pointer, f64 stored as i64 bits)");
-    wln(self, "// Helper: read double from Fides Vec element (stored as i64 bit pattern)");
+    wln(self, "// Read the words directly: a void* cannot hold f64 bits on 32-bit WASI.");
+    wln(self, "static int64_t _fvec_word(int64_t v, int i) { return ((int64_t*)(intptr_t)((PVec*)v)->data)[i]; }");
     wln(self, "static double _fvec_get_f64(int64_t v, int i) {");
-    wln(self, "    int64_t val = (int64_t)p_vec_get((PVec*)v, i);");
+    wln(self, "    int64_t val = _fvec_word(v, i);");
     wln(self, "    union { int64_t i; double d; } u; u.i = val; return u.d;");
     wln(self, "}");
     wln(self, "static int64_t _fvec_new() { return (int64_t)p_vec_new(); }");
     wln(self, "static void _fvec_push_f64(int64_t v, double d) {");
-    wln(self, "    union { double d; int64_t i; } u; u.d = d; p_vec_push((PVec*)v, (void*)u.i);");
+    wln(self, "    union { double d; int64_t i; } u; u.d = d; PVec *p = (PVec*)v; p_vec_push(p, 0); ((int64_t*)(intptr_t)p->data)[p->len - 1] = u.i;");
     wln(self, "}");
     wln(self, "int64_t p_simd_add(int64_t a, int64_t b) {");
     wln(self, "    int64_t r = _fvec_new();");
@@ -22615,7 +22844,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "int64_t p_simd_from_vec(int64_t v) {");
     wln(self, "    int64_t r = _fvec_new();");
     wln(self, "    int n = (int)p_vec_len((PVec*)v);");
-    wln(self, "    for (int i = 0; i < n; i++) _fvec_push_f64(r, (double)(int64_t)p_vec_get((PVec*)v, i));");
+    wln(self, "    for (int i = 0; i < n; i++) _fvec_push_f64(r, (double)_fvec_word(v, i));");
     wln(self, "    return r;");
     wln(self, "}");
     wln(self, "static char* p_simd_to_str__raw(int64_t a);");

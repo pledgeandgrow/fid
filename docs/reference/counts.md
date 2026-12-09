@@ -7,7 +7,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 408,533 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 408,938 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 466 | 353,102 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,603 |
@@ -16,8 +16,8 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Test/document area | Count |
 |--------------------|-------|
-| All `.fd` files under `tests/` | 5310 |
-| Bootstrap tests (`tests/bootstrap/*.fd`) | 2625 |
+| All `.fd` files under `tests/` | 5311 |
+| Bootstrap tests (`tests/bootstrap/*.fd`) | 2626 |
 | Self-host tests (`tests/selfhost/*.fd`) | 48 |
 | Conformance programs (`tests/conformance/**/*.fd`) | 1899 |
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |

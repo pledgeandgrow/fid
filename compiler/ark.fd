@@ -3983,6 +3983,18 @@ fn ark_install_picks(m: Manifest, picks: Vec<ArkPick>, old_lock: Vec<LockEntry>,
     }
     var feats: Vec<ArkFeatOn> = ark_resolve_features(m.pkg_name, own_text, picks);
     val new_lock: Vec<LockEntry> = ark_lock_with_features(lock_entries, feats);
+    // CD1/EV21: a new revision must not inherit the previous revision's
+    // effect approval, including when a denied update already wrote the new
+    // lock. Path pacts are the exception: their in-place edits must still be
+    // compared with the recorded effects and approved explicitly.
+    var ei: i64 = 0;
+    while ei < new_lock.len() {
+        var oi: i64 = lock_index(old_lock, new_lock[ei].name);
+        if oi >= 0 && new_lock[ei].kind != "path" && new_lock[ei].resolved != old_lock[oi].resolved {
+            ark_effects_clear(new_lock[ei].name);
+        }
+        ei = ei + 1;
+    }
     if g_ark_locked && !update {
         // FC143: what was installed must be what ark.lock records (a path
         // pact's files, a source or the features may still differ)
@@ -5305,6 +5317,19 @@ fn ark_effects_set(name: str, joined: str) {
         i = i + 1;
     }
     out.push(name + "\t" + joined);
+    g_ark_lock_effects = out;
+}
+
+fn ark_effects_clear(name: str) {
+    var out: Vec<str> = Vec::new();
+    var i: i64 = 0;
+    while i < g_ark_lock_effects.len() {
+        var f: Vec<str> = str_split(g_ark_lock_effects[i], "\t");
+        if f[0] != name {
+            out.push(g_ark_lock_effects[i]);
+        }
+        i = i + 1;
+    }
     g_ark_lock_effects = out;
 }
 

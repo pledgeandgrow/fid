@@ -237,7 +237,10 @@ def main():
     spans = fn_lines(src)
     fails = []
     for fname, (params, vars_) in WANT.items():
-        fn = [d for d in all_dies if d[1] == DW_TAG_subprogram and d[2].get(0x03) == fname]
+        # An inlined-only function has an abstract declaration (DW_AT_inline)
+        # but no machine-code range. Check the concrete out-of-line instance;
+        # area and mix commonly have only the abstract declaration.
+        fn = [d for d in all_dies if d[1] == DW_TAG_subprogram and d[2].get(0x03) == fname and d[2].get(0x11) is not None]
         if not fn:
             # a small function the IR optimizer inlined everywhere has no
             # code of its own (area, mix): only scale and main must exist
@@ -264,6 +267,11 @@ def main():
             if v not in got_v:
                 fails.append("%s: variable %s missing (has %r)" % (fname, v, got_v))
         for d in kids:
+            # Inlined-subroutine children use this same attribute number for
+            # DW_AT_abstract_origin, not DW_AT_type. DB4 checks parameters
+            # and variables, not every record a function contains.
+            if d[1] not in (DW_TAG_formal_parameter, DW_TAG_variable):
+                continue
             nm = d[2].get(0x03)
             t = d[2].get(0x49)
             if t is None or t not in by_off or by_off[t][1] not in TYPE_TAGS:

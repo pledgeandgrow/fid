@@ -7614,7 +7614,9 @@ fn Lowerer_lower_func_body(self: &mut Lowerer, func: Func) {
         }
         // The statement's temporaries end with it; the body's value is
         // handed to the caller (proposal 0004)
-        if i + 1 == func.body.len() && self.own_on && !ir_type_eq(self.current_func.ret_ty, IrType::Void) {
+        // CF36: a block selected by a generic comptime-if can end in a bare
+        // return. It has no value to own or coerce after that terminator.
+        if i + 1 == func.body.len() && self.own_on && !ir_type_eq(self.current_func.ret_ty, IrType::Void) && !Lowerer_current_block_has_terminator(self) {
             match last_expr_val {
                 OptValueId::Some(lv) => {
                     last_expr_val = OptValueId::Some(Lowerer_rc_own_value(self, lv, self.own_ret_ty));
@@ -24680,6 +24682,9 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
             var result: i64 = 0;
             var i: i64 = 0;
             while i < stmts.len() {
+                if Lowerer_current_block_has_terminator(self) {
+                    break;
+                }
                 match stmts.get(i) {
                     Stmt::Expr(e, _) => {
                         result = Lowerer_lower_expr(self, e);
@@ -24690,7 +24695,7 @@ pub fn Lowerer_lower_expr(self: &mut Lowerer, expr: Expr) -> i64 {
                 }
                 i = i + 1;
             }
-            if result == 0 {
+            if result == 0 && !Lowerer_current_block_has_terminator(self) {
                 result = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
             }
             return result;
@@ -29146,6 +29151,11 @@ fn Lowerer_defer_capture(self: &mut Lowerer, entry: DeferEntry) -> DeferEntry {
             if keep >= 0 {
                 out.slots.push(keep);
             } else {
+                // AI70: a deferred exit can be reached without the branch
+                // that declared this ordinary local. Keep its identity and
+                // mutations, but allocate its slot in the entry prologue so
+                // every deferred load is dominated by the definition.
+                Lowerer_defer_entry_slot(self, slot);
                 out.slots.push(slot);
             }
             out.irtys.push(sty);
@@ -29182,6 +29192,43 @@ fn Lowerer_defer_capture(self: &mut Lowerer, entry: DeferEntry) -> DeferEntry {
         fi = fi + 1;
     }
     return out;
+}
+
+/// Move a captured local's original alloca to the entry prologue. The same
+/// slot remains in every store and deferred load; only its placement changes.
+fn Lowerer_defer_entry_slot(self: &mut Lowerer, slot: i64) {
+    var pi: i64 = 0;
+    while pi < self.own_prologue.len() {
+        if self.own_prologue.get(pi) == slot {
+            return;
+        }
+        pi = pi + 1;
+    }
+    var bi: i64 = 0;
+    while bi < self.current_func.blocks.len() {
+        var blk: BasicBlock = self.current_func.blocks.get(bi);
+        var fresh: Vec<i64> = Vec::new();
+        var found: bool = false;
+        var ii: i64 = 0;
+        while ii < blk.instructions.len() {
+            var id: i64 = blk.instructions.get(ii);
+            if id == slot {
+                found = true;
+            } else {
+                fresh.push(id);
+            }
+            ii = ii + 1;
+        }
+        if found {
+            if bi > 0 {
+                blk.instructions = fresh;
+                self.current_func.blocks.set(bi, blk);
+                self.own_prologue.push(slot);
+            }
+            return;
+        }
+        bi = bi + 1;
+    }
 }
 
 /// BG198: `keep` owns its value until the function ends: an owned slot of

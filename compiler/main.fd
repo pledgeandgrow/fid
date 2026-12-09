@@ -1372,7 +1372,7 @@ fn scratch_cleanup() {
 /// the one-unit build's (cmd_ccompile): WebAssembly takes no stack
 /// protector or PIE, but WASI's emulation defines. (The flags are part of
 /// each object's cache key; for the other targets they are as before.)
-fn inc_unit_cflags(is_tcc: bool, tgt_os: str) -> str {
+fn inc_unit_cflags(cc: str, is_tcc: bool, tgt_os: str, zig_cross: bool) -> str {
     var flags: str = " -Wno-int-conversion";
     if !is_tcc {
         var hardening: str = " -fstack-protector-strong -fPIE";
@@ -1380,6 +1380,11 @@ fn inc_unit_cflags(is_tcc: bool, tgt_os: str) -> str {
             hardening = " -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID";
         }
         flags = flags + " -Wno-incompatible-pointer-types" + hardening + " -fno-strict-overflow -fno-strict-aliasing";
+        // Signal-context profiling uses the libunwind API only when the link
+        // below actually supplies it; other compilers keep _Unwind_Backtrace.
+        if tgt_os == "linux" && (zig_cross || str_len(zig_unwind(cc)) > 0) {
+            flags = flags + " -DP_HAVE_LIBUNWIND=1";
+        }
     }
     return flags;
 }
@@ -5853,7 +5858,7 @@ fn build_c_units_ir(cc: str, gcc_opt: str, is_tcc: bool, output: str, libs: str,
     var tu_dir: str = stem + ".fides-tu";
     p_mkdir(tu_dir);
     // BG71: the target's flags, not the host's
-    var flags: str = inc_unit_cflags(is_tcc, tgt_os);
+    var flags: str = inc_unit_cflags(cc, is_tcc, tgt_os, zig_cross);
     var objs: Vec<str> = Vec::new();
     var stale: Vec<str> = Vec::new();
     var generated: Vec<str> = Vec::new();
@@ -5962,7 +5967,7 @@ fn build_c_units(c_code: str, cc: str, gcc_opt: str, is_tcc: bool, output: str, 
     var tu_dir: str = stem + ".fides-tu";
     p_mkdir(tu_dir);
     // BG71: the target's flags, not the host's
-    var flags: str = inc_unit_cflags(is_tcc, tgt_os);
+    var flags: str = inc_unit_cflags(cc, is_tcc, tgt_os, zig_cross);
     var objs: Vec<str> = Vec::new();
     var stale: Vec<str> = Vec::new();
     var i: i64 = 0;
@@ -6333,8 +6338,10 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
     if tgt_os == "" {
         tgt_os = host_os();
     }
-    if tgt_os == "windows" {
-        output = ensure_exe_extension(output);
+    if tgt_os == "windows" && !str_ends_with(output, ".exe") {
+        // The target, not the host, decides the extension: a POSIX fid
+        // cross-compiling to Windows must still produce the PE it was asked for.
+        output = output + ".exe";
     }
     if tgt_os == "wasi" && !str_ends_with(output, ".wasm") {
         output = output + ".wasm";
@@ -6898,6 +6905,11 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                     // key does not hold either
                     art_cpu = art_cpu + " gc=cl";
                 }
+                // Signal-context profiling changes both the C flags and the
+                // linked runtime. Never reuse an artifact built without it.
+                if tgt_os == "linux" && (zig_cross || str_len(zig_unwind(cc)) > 0) {
+                    art_cpu = art_cpu + " unwind=libunwind";
+                }
                 art_path = inc_artifact_path(output, inc_canon_hash(c_code), cc, cc_opt + " " + target + extra_libs + " " + env_or_empty("FIDES_CFLAGS") + art_cpu + lim_defs);
                 if inc_artifact_get(art_path, output) {
                     // BG36: the copy is a new file without the execute bit
@@ -7000,6 +7012,9 @@ fn cmd_ccompile(n: i64, start: i64, g_borrowck: str, _g_timeout: i64) -> i64 {
                         var unwind: str = zig_unwind(cc);
                         if zig_cross {
                             unwind = " -lunwind";
+                        }
+                        if str_len(unwind) > 0 {
+                            cc_flags = cc_flags + " -DP_HAVE_LIBUNWIND=1";
                         }
                         cc_cmd = cc + cc_flags + " -lm -lpthread" + unwind + extra_libs;
                     } else if tgt_os == "freebsd" {
@@ -8421,6 +8436,12 @@ fn pe88_sharp_root(name: str) -> bool {
     // instruction names them. They include process startup/exit, leak
     // reporting, OS thread entry/exception hooks and bare-metal traps.
     if name == "pe_rt_init" || name == "pe_rt_exit" || name == "pe_leak_report" || name == "pe_bare_trap_unhandled" {
+        return true;
+    }
+    // The kernel enters the signal handler through nat_sig_handler; no IR
+    // call names its runtime target. Keep the shared handler and each OS
+    // adapter, or registration succeeds but delivery returns immediately.
+    if name == "pe_on_signal" || name == "pe_on_signal_uc" || name == "pe_fbsd_on_signal" || name == "pe_nbsd_on_signal" || name == "pe_mac_on_signal" {
         return true;
     }
     if name == "pe_win_start" || name == "pe_win_clone" || name == "pe_win_thread_main" || name == "pe_win_on_exception" {
