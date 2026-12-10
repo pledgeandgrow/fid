@@ -84,22 +84,23 @@ FIDES_VERSION=1.0.1 ./installer/build-installer.sh   # default: the version in i
 2. Tag the commit and push the tag: `git tag -a v1.0.1 -m "Fides 1.0.1"`.
 3. The tag runs `.github/workflows/release.yml` on GitHub's runners:
    - `windows`, `linux`, `macos`: the 3-stage release bootstrap,
-     `release-fresh.sh`, `release-gate.sh`; on Windows the installer,
+     `release-fresh.sh`, `release-gate.sh`; on Windows x64 the installer,
      installed over the previous release, checked from the installed layout
-     (`install-layout-check.sh --installed`) and uninstalled; on Linux the
-     `fid-x86_64-linux.tar.gz` archive, checked the same way, and the
-     standard library's documentation (`scripts/stdlib-docs.sh --zip` →
+     (`install-layout-check.sh --installed`) and uninstalled; on Linux x64 and
+     ARM64 and macOS x64 and ARM64, the `fid-<target>.tar.gz` archive checked
+     the same way. Linux x64 also generates the standard library's
+     documentation (`scripts/stdlib-docs.sh --zip` →
      `build/fides-stdlib-docs.zip`);
    - `crater`: every known project built with the new `fid`, against the
      last release's results;
-   - `publish`: `SHA256SUMS` of every file and a Sigstore build-provenance
-     attestation per file, attached to a **draft** release of the tag.
-4. Review the draft and publish it. GitHub drafts the notes from the merged
-   pull requests, grouped by label (`.github/release.yml`); add the
-   highlights from the changelog, and say how the binary was checked:
-   fixpoint, clean bootstrap, reproducible build, suite results. The
-   standard library's pages are not tracked: the zip attached to the
-   release is where they are published.
+   - `publish`: after every package job succeeds, `SHA256SUMS` of every file
+     and a Sigstore build-provenance attestation per file, attached to a
+     public **prerelease** of the tag with the changelog's first section as
+     its notes. Manual workflow runs upload the files without publishing.
+4. Check the published release and its workflow. The notes say how the binary
+   was checked: fixpoint, clean bootstrap, reproducible build and suite
+   results where those records exist. The standard library's pages are not
+   tracked: the zip attached to the release is where they are published.
 
 Users check a download with `sha256sum -c SHA256SUMS --ignore-missing`
 (Linux, Git Bash) or `Get-FileHash <file> -Algorithm SHA256` (PowerShell),

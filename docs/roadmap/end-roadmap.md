@@ -14,6 +14,25 @@
 > pointer. When the tree freezes for a stable release, work this file top
 > to bottom.
 
+## Release commitment: 0.9.0, then stable 1.0
+
+The next release, **0.9.0**, is the hardening release for the gaps identified
+in the December 1.0-readiness review. Its scope is: all required hosted CI
+and release-candidate gates green; deterministic bootstrap and caches;
+24-hour and week-long service soaks; independent-project compatibility runs;
+compiler memory and incremental-build improvements; generated-code
+performance with published comparisons; real platform validation for every
+platform advertised as supported; signed and verifiable release artifacts;
+complete public documentation examples; and external pilots with their
+resulting correctness and usability fixes.
+
+**Stable 1.0 does not ship with silently unresolved open or partial goals.**
+Every open and partial goal in this final gate and every other roadmap included
+in the 1.0 contract must be completed with its acceptance evidence, or be
+explicitly and publicly descoped from 1.0 with the reason and the release that
+will own it. This file remains the checklist; moving an item to `done/` needs
+the evidence its own Done-when clause requires, not merely an implementation.
+
 ## From competitive-roadmap.md
 
 - [~] ST4. A release every six weeks, on a date, whatever is ready (M).

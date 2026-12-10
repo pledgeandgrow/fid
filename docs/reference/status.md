@@ -4,17 +4,23 @@ The one page for where the project stands. Counts of files, lines and tests
 are generated in [counts.md](counts.md); benchmark results are in
 [benchmarks.md](../benchmarks.md); history is in [changelog.md](changelog.md);
 open goals are in the [roadmap index](../roadmap/roadmap.md). Other pages link
-here instead of repeating it. Updated Dec 7, 2026.
+here instead of repeating it. Updated Dec 10, 2026.
 
 ## Release
 
-- **Latest release: v0.8.8-unstable** (tag Dec 1; `fid version` prints
-  `fid 0.8.8-unstable`). Its `fid.exe` comes from the 3-stage release
-  bootstrap of Nov 30, with the fixpoint checked: stage 2 and stage 3 emit
-  identical C (147,323,390 bytes). Installer: `Fid-Setup-0.8.8.exe`, not
-  code-signed.
-- **Stable 1.0 is planned for January 2027.** What it waits on is the
-  final gate, [end-roadmap.md](../roadmap/end-roadmap.md).
+- **Latest release: v0.8.9-unstable** (December 2026; `fid version` prints
+  `fid 0.8.9-unstable`). The tag's release workflow builds the Windows x64
+  installer and the Linux x64/ARM64 and macOS x64/ARM64 archives through the
+  three-stage, fixpoint-checked bootstrap, checks each installed layout, and
+  publishes checksums and provenance. The Windows installer is not
+  code-signed. Publication is complete only when that workflow succeeds.
+- **Next release: 0.9.0**, scoped to the hardening needed for a credible 1.0:
+  green release evidence, soak and external-project testing, compiler and
+  generated-code performance, platform validation, documentation, signing,
+  and external pilots. Stable 1.0 remains planned for January 2027 and waits
+  for every open and partial final-gate goal in
+  [end-roadmap.md](../roadmap/end-roadmap.md), plus the other roadmap goals
+  that the 1.0 gate includes.
 
 ## Self-hosting
 
@@ -39,8 +45,13 @@ here instead of repeating it. Updated Dec 7, 2026.
 
 | What | Compiler | Result |
 |---|---|---|
-| Conformance (one program per rule of [reference.md](reference.md)) | Dec 7 tree, C-built Windows | 1,892 of 1,893 on each of `run`, `ccompile`, `emit` and `nat`; the one exception is documented FC39 |
+| Conformance (one program per rule of [reference.md](reference.md)) | 0.8.9 candidate, C-built Windows | 1,892 of 1,893 on each of `run`, `ccompile`, `emit` and `nat`; the one exception is documented FC39 |
 | Leak gate (`scripts/leak-check.sh`) | Dec 7 tree, C-built Windows | 23 of 23 |
+| Broad C-to-WASI comparison | 0.8.9 candidate, batched local run | 1,626 passed; no build or runtime failures |
+| Suite, Windows, native backend | 0.8.9 candidate | 1,600 passed; only the pre-existing `test_bg374_ct_ok` constant-time indirect-call rejection |
+| Suite, Windows, through C | 0.8.9 candidate | 1,637 passed; only local SDL2 and SQLite missing-library builds excluded |
+| Suite, Linux x86-64, native backend | 0.8.9 candidate, WSL | 1,580 passed; `test_unix_socket` also passed on a native Linux filesystem after the `/mnt/c` socket limitation was isolated |
+| Suite, Linux x86-64, through C | 0.8.9 candidate, WSL | 1,618 passed after the three filesystem-sensitive cases passed on a native Linux filesystem |
 | `fid check compiler/main.fd` | Dec 7 tree, C-built Windows and Linux | no errors |
 | pe_ir disassembly, FC97 and directed forms | Dec 6 tree, native Windows | 40 of 40 images, 0 undecoded instructions or round-trip failures; 36 of 36 directed forms |
 | FreeBSD 15.1 VM, native and C routes | Dec 7 tree, C-built Linux | 42 of 42 images; the five repaired platform cases also passed 5 of 5 directly |

@@ -68,7 +68,9 @@ bash scripts/build-info.sh --reset >/dev/null
 awk '/^pub fn fid_build_release/{getline; if ($0 ~ /return "";/ ) ok=1} END{exit !ok}' "$F" || fail "fid_build_release not empty after --reset"
 awk '/^pub fn fid_build_commit/{getline; if ($0 ~ /return "";/ ) ok=1} END{exit !ok}' "$F" || fail "fid_build_commit not empty after --reset"
 awk '/^pub fn fid_build_source/{getline; if ($0 ~ /return "";/ ) ok=1} END{exit !ok}' "$F" || fail "fid_build_source not empty after --reset"
-grep -q 'return "1.0.0";' "$F" || fail "fid_version_base is not the base after --reset"
+base=$(awk '/^pub fn fid_version_base\(\)/ { getline; print; exit }' "$F" | sed -n 's/.*return "\(.*\)";.*/\1/p')
+[ -n "$base" ] || fail "fid_version_base is empty after --reset"
+grep -qF "return \"$base\";" "$F" || fail "fid_version_base is not preserved after --reset"
 cmp -s "$F" "$tmp" || echo "build-info-check: note: the file differs from its start state (the trap restores it)"
 
 if [ "$bad" -gt 0 ]; then

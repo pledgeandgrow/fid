@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://fid-lang.org/playground"><img alt="Try it in your browser" src="https://img.shields.io/badge/try%20it-in%20your%20browser-C2255C?style=for-the-badge"></a>
-  <a href="https://fid-lang.org/docs/install"><img alt="Install" src="https://img.shields.io/badge/install-v0.8.8--unstable-262626?style=for-the-badge"></a>
+  <a href="https://fid-lang.org/docs/install"><img alt="Install" src="https://img.shields.io/badge/install-v0.8.9--unstable-262626?style=for-the-badge"></a>
   <a href="https://fid-lang.org/docs"><img alt="Documentation" src="https://img.shields.io/badge/read-the%20docs-262626?style=for-the-badge"></a>
 </p>
 
@@ -146,9 +146,11 @@ Every message is explained on the [Compiler Errors](https://fid-lang.org/docs/er
 
 ## Install
 
-**Windows.** Download [`Fid-Setup-0.8.8.exe`](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.8-unstable) (older versions on the [releases page](https://github.com/pledgeandgrow/fid/releases)). It puts `fid.exe`, `ark`, `scribe`, `veil` and the frozen Rust compiler `fidesc` on your PATH with the standard library beside them. The installer is not code-signed yet, so Windows will ask you to confirm. `fid ccompile` needs a C compiler on PATH (`zig cc`, gcc, clang or tcc); `fid run` and `fid emit` need none.
+**Windows x64.** Download [`Fid-Setup-0.8.9-unstable.exe`](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable) (older versions on the [releases page](https://github.com/pledgeandgrow/fid/releases)). It puts `fid.exe`, `ark`, `scribe`, `veil` and the frozen Rust compiler `fidesc` on your PATH with the standard library beside them. The installer is not code-signed yet, so Windows will ask you to confirm. `fid ccompile` needs a C compiler on PATH (`zig cc`, gcc, clang or tcc); `fid run` and `fid emit` need none.
 
-**Linux and macOS, or from source anywhere.** You need Git and a C compiler (`zig cc` 0.16 is the tested one); use Git Bash on Windows. Rust is needed only for the Rust test harness or the experimental cold bootstrap, not for the normal pinned-stage-0 build:
+**Linux and macOS.** Download the archive for your machine from [v0.8.9-unstable](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable): `fid-x86_64-linux.tar.gz`, `fid-aarch64-linux.tar.gz`, `fid-x86_64-macos.tar.gz` or `fid-aarch64-macos.tar.gz`. Unpack it anywhere and put its `bin/` directory on `PATH`. Each archive contains `bin/fid`, `stdlib/`, `runtime/`, the compiler-error reference and the licence. Verify downloads with the release's `SHA256SUMS`.
+
+**From source anywhere.** You need Git and a C compiler (`zig cc` 0.16 is the tested one); use Git Bash on Windows. Rust is needed only for the Rust test harness or the experimental cold bootstrap, not for the normal pinned-stage-0 build:
 
 ```bash
 git clone https://github.com/pledgeandgrow/fid && cd fid
@@ -156,7 +158,7 @@ RELEASE=1 CC="zig cc" ./scripts/bootstrap.sh   # fetches stage 0, builds 3 stage
 ./release/fid run tests/bootstrap/hello.fd
 ```
 
-Stage 0 is a pinned self-hosted `fid`: `bootstrap.sh` downloads it from the [`stage0` release](https://github.com/pledgeandgrow/fid/releases/tag/stage0) and checks its hash (`scripts/stage0-fetch.sh`). Binaries are published there for Windows x64 and ARM64, Linux x64 and ARM64, and macOS x64 and ARM64. The Windows ARM64, Linux ARM64 and macOS ones were cross-built and pinned on Nov 26–27 and have not yet built `fid` in CI. On a host with no pinned binary, set `STAGE0` to a self-hosted `fid` built elsewhere; the release-to-release trust chain is the one [CN101](docs/roadmap/end-roadmap.md) documents. A cold start from the frozen Rust compiler is again possible on Windows x64 through `scripts/cold-bootstrap.sh`, but it is an experimental proof path, not the normal build: the first working run took about 14 minutes to emit stage 2 and peaked near 4.5 GiB of memory. `bootstrap.sh` still does not fall back to `fidesc` automatically.
+Stage 0 is a pinned self-hosted `fid`: `bootstrap.sh` downloads it from the [`stage0` release](https://github.com/pledgeandgrow/fid/releases/tag/stage0) and checks its hash (`scripts/stage0-fetch.sh`). Bootstrap binaries are published there for Windows x64 and ARM64, Linux x64 and ARM64, and macOS x64 and ARM64. They are development-stage bootstrap inputs, not the versioned 0.8.9 release packages; use the release archives above for installation. On a host with no pinned binary, set `STAGE0` to a self-hosted `fid` built elsewhere; the release-to-release trust chain is the one [CN101](docs/roadmap/end-roadmap.md) documents. A cold start from the frozen Rust compiler is again possible on Windows x64 through `scripts/cold-bootstrap.sh`, but it is an experimental proof path, not the normal build: the first working run took about 14 minutes to emit stage 2 and peaked near 4.5 GiB of memory. `bootstrap.sh` still does not fall back to `fidesc` automatically.
 
 **Nothing to install.** The [playground](https://fid-lang.org/playground) runs in your browser.
 

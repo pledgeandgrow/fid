@@ -28,7 +28,7 @@ with a compiler small enough to read.
 ## Install
 
 The [releases page](https://github.com/pledgeandgrow/fid/releases) has
-the builds; the latest is v0.8.8-unstable. Step-by-step install and a
+the builds; the latest is v0.8.9-unstable. Step-by-step install and a
 first build: [quickstart.md](../reference/quickstart.md).
 
 - **Windows installer**: `Fid-Setup-<version>.exe` installs `fid.exe`,
@@ -55,8 +55,8 @@ fid ...
 ...
 ```
 
-The first line is `fid` and the version (`fid 0.8.8-unstable` for the
-latest release, `fid 1.0.0+dev` for a development build); the next lines
+The first line is `fid` and the version (`fid 0.8.9-unstable` for the
+latest release, `fid 0.8.9+dev` for a development build); the next lines
 say how the binary was built. Then run a first program: save chapter 2's
 `hello.fd` anywhere and `fid run hello.fd`, or run one of the installed
 examples (`fid run examples\json_parser.fd` from the install directory).

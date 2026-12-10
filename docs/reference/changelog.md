@@ -6,6 +6,49 @@ test counts are in [counts.md](counts.md); the full history is `git log`.
 `scripts/release-notes.py` prints the first section below as the release
 notes of the newest release.
 
+## v0.8.9-unstable, cross-platform repair and release packaging (Dec 10, 2026)
+
+This is a prerelease. It packages the self-hosted compiler after the December
+cross-platform correctness and CI repairs; it is not the stable 1.0 release.
+
+- **Packages:** the release workflow builds a Windows x64 NSIS installer,
+  Linux x64 and ARM64 archives, macOS x64 and ARM64 archives, and generated
+  standard-library documentation. Every package is built from the tagged
+  source through the three-stage, fixpoint-checked bootstrap, checked from an
+  unpacked or installed layout, covered by `SHA256SUMS`, and given build
+  provenance. The Windows installer remains unsigned. Windows ARM64 is still
+  a C-backend target, not a native-installer platform.
+- **Cross-platform correctness:** repaired typed and raw channel value
+  lowering, task stack growth, Windows recursion exit behavior, Ark lock
+  recovery after expected-denied capability operations, macOS runtime
+  reachability and locale-sensitive test comparisons, WASI runtime behavior
+  and platform-appropriate skips, and Linux signal and profiling cases.
+- **CI and release machinery:** fixed the Windows ARM64 test invocation and
+  Tier-2 test builds; consolidated target lanes; repaired the release publish
+  job's missing checkout and omitted macOS artifacts; added native Linux ARM64
+  packaging; and made publication wait for every required package job.
+- **Bootstrap and provenance:** normal builds require a pinned self-hosted
+  stage 0 rather than silently falling back to `fidesc`. All six stage-0 seeds
+  were rebuilt from the repaired source and their hashes pinned. The
+  experimental frozen-Rust cold-bootstrap proof reaches stage 2 on Windows
+  x64, but remains slow, memory-hungry and non-portable.
+- **Compiler and library work since 0.8.8:** includes ownership and
+  compile-time mutation fixes, generated-C pruning and size modes, native
+  backend and encoder verification, language-edge fixes, expanded tooling,
+  and the platform and standard-library repairs recorded in the commit history.
+- **Release-candidate validation:** the four-backend conformance suite passed
+  1,892 of 1,893 programs on each of `run`, `ccompile`, `emit` and `nat`, with
+  only documented FC39 outstanding; the leak gate passed 23 of 23. The final
+  batched WASI comparison passed 1,626 programs with no build or runtime
+  failures. Broad Windows and Linux suites also completed locally; emulation
+  and cross-build inspection are not represented as real-hardware validation.
+- **Known limits:** Fides remains unstable, its generated code and compiler
+  are slower than established rivals on many programs, compiler memory use is
+  high, and long-running services still need leak and soak measurements. Read
+  [status.md](status.md) and [platforms.md](platforms.md) before production
+  use. The 0.9.0 release is reserved for the remaining 1.0-readiness
+  hardening; stable 1.0 waits for all included open and partial roadmap goals.
+
 ## v0.8.8-unstable, language additions, the AI/ML library and fixes (Nov 30, 2026)
 
 Built on Nov 30, published on Dec 1 (Fid-Setup-0.8.8.exe). Its `fid.exe`

@@ -28,6 +28,15 @@ with `"C:\Program Files\Fid\uninstall.exe"`. Installers up to 0.8.0 were
 named `Fides-Setup` and installed `fides.exe`; the new installer removes
 such an install first.
 
+### Linux and macOS
+
+Download `fid-<target>.tar.gz` from the
+[current release](https://github.com/pledgeandgrow/fid/releases/tag/v0.8.9-unstable):
+`x86_64-linux`, `aarch64-linux`, `x86_64-macos` or `aarch64-macos`. Unpack the
+archive, put its `bin/` directory on `PATH`, and run `fid version`. Keep the
+`stdlib/`, `runtime/` and `docs/` directories beside `bin/`: the installed
+compiler uses them. The release's `SHA256SUMS` covers every archive.
+
 ### Build from Source
 
 ```bash
