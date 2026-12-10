@@ -39061,6 +39061,13 @@ fn ng_dbg_live_ranges(g: &NatGen, rec: &NatFnRec, vis: &Vec<i64>, al: &NatAlloc)
                 }
                 if e > s {
                     var at_start: bool = (bef.get(k0 * words + wi) & mask) != 0;
+                    // A coalesced move chain can define the variable at this
+                    // address without emitting an instruction of its own.
+                    // Its register already holds the value at the group's
+                    // first byte, before the next real instruction runs.
+                    if !at_start && hreg >= 0 && ng_dbg_group_defines_noop(&mir, al, rec.nvreg, k0, k1, vt) {
+                        at_start = true;
+                    }
                     var through: bool = at_start;
                     var kk: i64 = k0;
                     while kk < k1 && through {
@@ -39106,9 +39113,9 @@ fn ng_dbg_live_ranges(g: &NatGen, rec: &NatFnRec, vis: &Vec<i64>, al: &NatAlloc)
 
 /// BG245: may machine instruction `m` write register `a` while vreg index
 /// `v` (assigned `a`) is held there past its liveness? A definition of v
-/// itself does not (a new value of the same variable), nor a move of v
-/// into a value sharing its register (a coalesced copy); a definition of
-/// another value assigned `a`, or of `a` itself, does; so does anything
+/// itself does not (a new value of the same variable), nor does any no-op
+/// move in a coalesced copy chain; a definition of another value assigned
+/// `a`, or of `a` itself, does; so does anything
 /// that may write registers it does not name (a call, the division and
 /// shift forms with fixed registers, a block copy, the prologue and
 /// epilogues, the vector and block-parameter operations).
@@ -39123,6 +39130,11 @@ fn ng_dbg_clobbers(m: MInst, al: &NatAlloc, a: i64, v: i64) -> bool {
     if (op >= MO_VLD && op <= MO_VEND) || op == MO_VBTEST || op == MO_BPARAM || op == MO_BARG || op == MO_JTAB || op == MO_JTE {
         return true;
     }
+    // Every move in a coalesced copy chain is a no-op, not only the one
+    // whose source is v itself. None of them writes the physical register.
+    if op == MO_MOV && !ng_mov_emits(m, al, NG_VBASE + al.assign.len()) {
+        return false;
+    }
     if op < 0 || !mi_defines(op) {
         return false;
     }
@@ -39136,6 +39148,24 @@ fn ng_dbg_clobbers(m: MInst, al: &NatAlloc, a: i64, v: i64) -> bool {
     }
     if u < al.assign.len() && al.assign.get(u) == a {
         return !(op == MO_MOV && m.r1 == NG_VBASE + v);
+    }
+    return false;
+}
+
+/// BG245: is v defined by a no-op move at this code group, before any
+/// instruction in it can run? Such a definition is visible at the group's
+/// first byte even though liveness before its source chain was false.
+fn ng_dbg_group_defines_noop(mir: &Vec<MInst>, al: &NatAlloc, nv: i64, k0: i64, k1: i64, v: i64) -> bool {
+    var k: i64 = k0;
+    while k < k1 {
+        var m: MInst = mir.get(k);
+        if m.op >= 0 && mi_defines(m.op) && m.r0 == NG_VBASE + v {
+            return m.op == MO_MOV && !ng_mov_emits(m, al, nv);
+        }
+        if m.op >= 0 && m.op != MO_LINE && !(m.op == MO_MOV && !ng_mov_emits(m, al, nv)) {
+            return false;
+        }
+        k = k + 1;
     }
     return false;
 }
