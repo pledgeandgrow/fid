@@ -37,6 +37,9 @@ on:
       version:
         description: 'Version, e.g. 1.0.1 (default: the tag without its v, else 0.0.0-ci)'
         required: false
+      source_ref:
+        description: 'Source ref to build (default: triggering ref)'
+        required: false
 
 permissions:
   contents: read
@@ -53,6 +56,8 @@ jobs:
       - name: Check out with LF line endings (bash reads the scripts)
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: ./.github/actions/fid-toolchain
       - name: Version
         id: version
@@ -97,8 +102,9 @@ jobs:
       - name: "Release gate (CN5): version line, placeholders, README link"
         env:
           FIDES_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ inputs.source_ref || github.ref_name }}
         run: |
-          bash scripts/release-gate.sh "$FIDES_VERSION" --fid release/fid.exe --tag "$GITHUB_REF_NAME"
+          bash scripts/release-gate.sh "$FIDES_VERSION" --fid release/fid.exe --tag "$RELEASE_TAG"
       - name: Install NSIS
         run: |
           choco install nsis -y --no-progress
@@ -186,6 +192,8 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: ./.github/actions/fid-toolchain
       - name: Build the Rust bootstrap compiler
         run: cargo build --release
@@ -232,8 +240,9 @@ jobs:
       - name: "Release gate (CN5): version line, placeholders, README link"
         env:
           FIDES_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ inputs.source_ref || github.ref_name }}
         run: |
-          bash scripts/release-gate.sh "$FIDES_VERSION" --fid release/fid --tag "$GITHUB_REF_NAME"
+          bash scripts/release-gate.sh "$FIDES_VERSION" --fid release/fid --tag "$RELEASE_TAG"
       - name: Pack fid-${{ matrix.target }}.tar.gz
         env:
           TARGET: ${{ matrix.target }}
@@ -310,6 +319,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: ./.github/actions/fid-toolchain
       - name: coreutils (GNU timeout for the suite scripts)
         run: |
@@ -355,8 +366,9 @@ jobs:
       - name: "Release gate (CN5): version line, placeholders, README link"
         env:
           FIDES_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ inputs.source_ref || github.ref_name }}
         run: |
-          bash scripts/release-gate.sh "$FIDES_VERSION" --fid release/fid --tag "$GITHUB_REF_NAME"
+          bash scripts/release-gate.sh "$FIDES_VERSION" --fid release/fid --tag "$RELEASE_TAG"
       - name: Pack fid-${{ matrix.target }}.tar.gz
         env:
           TARGET: ${{ matrix.target }}
@@ -396,6 +408,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: ./.github/actions/fid-toolchain
         with:
           rust: 'false'
@@ -436,6 +450,8 @@ jobs:
       # release-gate.sh and release-notes.py are repository scripts: the
       # publish job needs the tagged tree as well as the built artifacts.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
       - uses: actions/download-artifact@v4
         with:
           name: windows-installer
@@ -457,10 +473,11 @@ jobs:
       - name: "Release gate (CN5): nothing publishes with a placeholder or a stale README link"
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          RELEASE_TAG: ${{ inputs.source_ref || github.ref_name }}
         run: |
           v="${INPUT_VERSION:-}"
           if [ -z "$v" ]; then v="${GITHUB_REF_NAME#v}"; fi
-          bash scripts/release-gate.sh "$v" --tag "$GITHUB_REF_NAME"
+          bash scripts/release-gate.sh "$v" --tag "$RELEASE_TAG"
           python3 scripts/release-notes.py > RELEASE_NOTES.md
       - name: Every expected package reached publish
         run: |
