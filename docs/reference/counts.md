@@ -7,7 +7,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,173 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,178 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 466 | 353,102 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,644 |
