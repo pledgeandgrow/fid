@@ -7320,6 +7320,12 @@ fn iro_cdev_zero(f: &IrFunction, v: i64) -> bool {
 fn iro_cdev_env_size(f: &IrFunction, env_id: i64) -> i64 {
     match peir_inst_of(f, env_id) {
         Inst::Call(nm, margs, _, _) => {
+            // BG374: a duplicated closure keeps its source's target and
+            // layout. Follow it for devirtualization; iro_cdev_scan keeps
+            // the duplicate itself off the stack because it is refcounted.
+            if nm == "Clos_dup" && margs.len() == 1 {
+                return iro_cdev_env_size(f, margs.get(0));
+            }
             // BG431: a counted env, Clos_alloc(env, words, shape)
             if nm == "Clos_alloc" && margs.len() == 3 {
                 match peir_inst_of(f, margs.get(1)) {
@@ -7378,6 +7384,19 @@ const IRO_C_FNPTR: str = "__fid_c_fnptr";
 
 /// The ConstFnRef stored at env field 0 (the closure's target), or "".
 fn iro_cdev_fname_of(f: &IrFunction, u: &IroUses, env_id: i64) -> str {
+    // Owning a local closure copies its static or captured environment with
+    // Clos_alloc, or shares it with Clos_dup. Either result has the same
+    // target as its source; follow that source instead of mistaking the copy
+    // or shared handle for an unknown call.
+    match peir_inst_of(f, env_id) {
+        Inst::Call(nm, margs, _, _) => {
+            if (nm == "Clos_alloc" && margs.len() == 3) || (nm == "Clos_dup" && margs.len() == 1) {
+                return iro_cdev_fname_of(f, u, margs.get(0));
+            }
+        }
+        _ => {
+        }
+    }
     var us: Vec<i64> = u.users.get(env_id);
     var i: i64 = 0;
     while i < us.len() {
@@ -7519,6 +7538,17 @@ fn iro_cdev_scan(module: &IrModule, f: &IrFunction, u: &IroUses, env_id: i64) ->
     var r: CdevEnv = CdevEnv {
         fname: "", escape: false, msafe: true, calls: Vec::new()
     };
+    match peir_inst_of(f, env_id) {
+        Inst::Call(enm, _, _, _) => {
+            if enm == "Clos_dup" {
+                // Devirtualize the call, but never replace a refcounted
+                // duplicate (or a shared static source) with a stack env.
+                r.msafe = false;
+            }
+        }
+        _ => {
+        }
+    }
     var us: Vec<i64> = u.users.get(env_id);
     var ui: i64 = 0;
     while ui < us.len() {
@@ -7678,6 +7708,11 @@ fn iro_cdev_scan(module: &IrModule, f: &IrFunction, u: &IroUses, env_id: i64) ->
             }
         }
         ui = ui + 1;
+    }
+    if r.fname == "" {
+        // A Clos_alloc result has no field-0 Store of its own. Recover the
+        // ConstFnRef from the environment it duplicated (iro_cdev_fname_of).
+        r.fname = iro_cdev_fname_of(f, u, env_id);
     }
     if r.calls.len() == 0 || r.fname == "" {
         r.msafe = false;

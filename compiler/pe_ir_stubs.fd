@@ -431,6 +431,10 @@ pub fn pe_primitive_names() -> Vec<str> {
     v.push("pe_fn_lookup");
     v.push("pe_call_fn");
     v.push("pe_call_c1");
+    // The profiler reaches this thread-entry trampoline through pe_pf_spawn.
+    // Register it with the other extern machine primitives: the later
+    // pe_stub_deps pass can otherwise leave its live call without a label.
+    v.push("pe_thread_entry_addr");
     // RL16: the block allocator under --leaks (PeirGen_gen_malloc /
     // PeirGen_gen_free place them; stdlib/pe_runtime/base.fd declares them)
     v.push("pe_lk_raw_malloc");
@@ -4221,6 +4225,13 @@ const PEIR_PT_SLOT: i64 = 424;
 const PEIR_ST_TEBOFF: i64 = 400;
 pub const PEIR_ALLOC_BYTES: i64 = 448;
 pub const PEIR_ALLOC_CLS: i64 = 776;
+// RT8: one large VirtualAlloc reservation stays cached after p_free. Its
+// first page retains the freed header for diagnostics; its payload pages are
+// decommitted so resident memory returns to Windows. p_malloc claims the
+// reservation atomically and reuses it when large enough; a too-small or
+// replaced reservation is released with VirtualFree. No unlocked global list
+// retains freed pointers.
+const PEIR_ALLOC_SPAN: i64 = 912;
 pub const PEIR_SMALL_MAX: i64 = 1016;
 const PEIR_CHUNK_OWNER: i64 = 64;
 pub const PEIR_ALLOC_STATE_SIZE: i64 = 960;
@@ -5110,43 +5121,89 @@ fn PeirGen_gen_malloc_body(self: &mut PeirGen, zero: bool) -> void {
     PeirEnc_pop(&mut self.enc, PEIR_RCX);
     PeirEnc_jmp_label(&mut self.enc, have_cls);
 
-    // --- a large block (rdx bytes with its header): the system heap's,
-    // zeroed by it for p_malloc. Entry rsp is 8 mod 16: two pushes and 40
-    // align it, with shadow space.
+    // --- a large block has [capacity][header] before its payload. Reserve
+    // its pages directly, so p_free can keep the diagnostic first page and
+    // decommit the payload. First claim the one-entry reservation cache.
+    // Two pushes and 40 bytes align the stack.
     PeirEnc_place_label(&mut self.enc, large);
+    var large_system: i64 = PeirEnc_alloc_label(&mut self.enc);
+    var large_miss: i64 = PeirEnc_alloc_label(&mut self.enc);
+    var large_ready: i64 = PeirEnc_alloc_label(&mut self.enc);
+    // Class blocks have one header word; large blocks need a capacity word.
+    PeirEnc_lea_base_disp(&mut self.enc, PEIR_RDX, PEIR_RDX, 8);
     PeirEnc_push(&mut self.enc, PEIR_RBP);
     PeirEnc_mov_rr(&mut self.enc, PEIR_RBP, PEIR_RSP);
     PeirEnc_push(&mut self.enc, PEIR_RDX);
     PeirEnc_sub_rsp_i32(&mut self.enc, 40);
-    // P12: FID_MEM_LIMIT counts its bytes (what HeapSize gives back in
-    // p_free)
+    PeirEnc_xor_self(&mut self.enc, PEIR_RAX);
+    PeirEnc_lea_rip(&mut self.enc, PEIR_R11, abase + PEIR_ALLOC_SPAN);
+    pe_emit3(&mut self.enc, 0x49, 0x87, 0x03);
+    // xchg [r11], rax: claim the cached reservation base, or zero
+    PeirEnc_test_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
+    PeirEnc_jcc_label(&mut self.enc, 0x4, large_system);
+    PeirEnc_mov_mem_disp_reg(&mut self.enc, PEIR_RSP, 32, PEIR_RAX);
+    PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_RAX);
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_R10, PEIR_RBP, -8);
+    PeirEnc_cmp_rr(&mut self.enc, PEIR_RDX, PEIR_R10);
+    PeirEnc_jcc_label(&mut self.enc, 0x2, large_miss);
+    // jb: the cached reservation is too small; release it and allocate anew.
+    // Its reserved capacity is what the memory limit charged and refunded.
     PeirGen_gen_lim_call(self, "pert_lim_take");
-    PeirGen_gen_process_heap(self, abase);
-    PeirEnc_mov_rr(&mut self.enc, PEIR_RCX, PEIR_RAX);
-    if zero {
-        PeirEnc_mov_imm64(&mut self.enc, PEIR_RDX, 8);
-        // HEAP_ZERO_MEMORY
-    } else {
-        PeirEnc_xor_self(&mut self.enc, PEIR_RDX);
-    }
-    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_R8, PEIR_RBP, -8);
-    PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, PIAT_HEAP_ALLOC));
+    // VirtualAlloc(base, request, MEM_COMMIT, PAGE_READWRITE) recommits the
+    // retained header page and the requested payload without a new mapping.
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RCX, PEIR_RSP, 32);
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDX, PEIR_RBP, -8);
+    PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, 0x1000);
+    PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, 4);
+    PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, pe_import_slot("VirtualAlloc")));
+    PeirEnc_jmp_label(&mut self.enc, large_ready);
+    PeirEnc_place_label(&mut self.enc, large_miss);
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RCX, PEIR_RSP, 32);
+    PeirEnc_xor_self(&mut self.enc, PEIR_RDX);
+    PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, 0x8000);
+    // MEM_RELEASE
+    PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, pe_import_slot("VirtualFree")));
+    PeirEnc_place_label(&mut self.enc, large_system);
+    // P12: charge the requested reservation, then map fresh zeroed pages.
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDX, PEIR_RBP, -8);
+    PeirGen_gen_lim_call(self, "pert_lim_take");
+    PeirEnc_xor_self(&mut self.enc, PEIR_RCX);
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDX, PEIR_RBP, -8);
+    PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, 0x3000);
+    // MEM_COMMIT | MEM_RESERVE
+    PeirEnc_mov_imm64(&mut self.enc, PEIR_R9, 4);
+    // PAGE_READWRITE
+    PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, pe_import_slot("VirtualAlloc")));
     PeirEnc_test_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
     PeirEnc_jcc_label(&mut self.enc, 0x4, lfail);
-    // jz: the system heap refused it
+    PeirEnc_mov_mem_disp_reg(&mut self.enc, PEIR_RSP, 32, PEIR_RAX);
+    PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RDX, PEIR_RBP, -8);
+    PeirEnc_mov_ptr_reg(&mut self.enc, PEIR_RAX, PEIR_RDX);
+    // A fresh reservation's capacity is its requested total.
+    PeirEnc_place_label(&mut self.enc, large_ready);
+    PeirEnc_test_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
+    PeirEnc_jcc_label(&mut self.enc, 0x4, lfail);
+    if zero {
+        // The retained first page can contain an old payload. Clear only
+        // the payload, preserving the capacity and header words at its base.
+        PeirEnc_lea_base_disp(&mut self.enc, PEIR_RCX, PEIR_RAX, 16);
+        PeirEnc_xor_self(&mut self.enc, PEIR_RDX);
+        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_R8, PEIR_RBP, -8);
+        PeirEnc_lea_base_disp(&mut self.enc, PEIR_R8, PEIR_R8, -16);
+        PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "p_memset"));
+        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RAX, PEIR_RSP, 32);
+    }
     PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, PEIR_BLOCK_MAGIC | PEIR_CLASS_LARGE);
-    PeirEnc_mov_ptr_reg(&mut self.enc, PEIR_RAX, PEIR_R8);
-    pe_emit4(&mut self.enc, 0x48, 0x83, 0xC0, 0x08);
-    // add rax, 8
+    PeirEnc_mov_mem_disp_reg(&mut self.enc, PEIR_RAX, 8, PEIR_R8);
+    PeirEnc_lea_base_disp(&mut self.enc, PEIR_RAX, PEIR_RAX, 16);
     PeirEnc_place_label(&mut self.enc, lout);
     PeirEnc_mov_rr(&mut self.enc, PEIR_RSP, PEIR_RBP);
     PeirEnc_pop(&mut self.enc, PEIR_RBP);
     PeirEnc_ret(&mut self.enc);
-    // HeapAlloc failed: rcx = the size asked for ([rbp - 8] holds it plus
-    // the header), then the out-of-memory panic
+    // VirtualAlloc failed: report the original payload size, not its header.
     PeirEnc_place_label(&mut self.enc, lfail);
     PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_RCX, PEIR_RBP, -8);
-    PeirEnc_lea_base_disp(&mut self.enc, PEIR_RCX, PEIR_RCX, -8);
+    PeirEnc_lea_base_disp(&mut self.enc, PEIR_RCX, PEIR_RCX, -16);
     PeirEnc_jmp_label(&mut self.enc, oom);
 }
 
@@ -5495,35 +5552,48 @@ pub fn PeirGen_gen_free(self: &mut PeirGen) -> void {
             PeirEnc_ret(&mut self.enc);
         }
 
-        // A large block goes back to the system heap
+        // Keep the freed large block's first page for a double-free panic,
+        // decommit its payload, and cache only its reservation. Replacing
+        // the cached entry releases the old address range to Windows.
         PeirEnc_place_label(&mut self.enc, large);
-        PeirEnc_mov_rr(&mut self.enc, PEIR_R8, PEIR_RCX);
-        pe_emit4(&mut self.enc, 0x49, 0x83, 0xE8, 0x08);
-        // sub r8, 8
-        PeirEnc_mov_reg_rip(&mut self.enc, PEIR_RCX, abase + 16);
-        PeirEnc_xor_self(&mut self.enc, PEIR_RDX);
+        PeirEnc_lea_base_disp(&mut self.enc, PEIR_R8, PEIR_RCX, -16);
+        // r8 = [capacity][header] base; the first page stays committed
         PeirEnc_sub_rsp_i32(&mut self.enc, 40);
-        // P12: FID_MEM_LIMIT gets HeapSize(heap, 0, block) bytes back (what
-        // p_malloc counted); the block waits at [rsp+32]. rsp is 16-aligned.
+        PeirEnc_mov_mem_disp_reg(&mut self.enc, PEIR_RSP, 32, PEIR_R8);
         if HashMap_contains(self.func_labels, "pert_lim_give") {
             var no_lim: i64 = PeirEnc_alloc_label(&mut self.enc);
-            PeirEnc_mov_mem_disp_reg(&mut self.enc, PEIR_RSP, 32, PEIR_R8);
             if HashMap_contains(self.global_rdata_offsets, "pe_lim_mem") {
                 PeirEnc_mov_reg_rip(&mut self.enc, PEIR_RAX, HashMap_get(self.global_rdata_offsets, "pe_lim_mem"));
                 PeirEnc_test_rr(&mut self.enc, PEIR_RAX, PEIR_RAX);
                 PeirEnc_jcc_label(&mut self.enc, 0x4, no_lim);
                 // jz
             }
-            PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, pe_import_slot("HeapSize")));
-            PeirEnc_mov_rr(&mut self.enc, PEIR_RDX, PEIR_RAX);
+            PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_R8);
             PeirEnc_xor_rr(&mut self.enc, PEIR_RCX, PEIR_RCX);
             PeirEnc_call_label(&mut self.enc, HashMap_get(self.func_labels, "pert_lim_give"));
-            PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_R8, PEIR_RSP, 32);
-            PeirEnc_mov_reg_rip(&mut self.enc, PEIR_RCX, abase + 16);
-            PeirEnc_xor_self(&mut self.enc, PEIR_RDX);
             PeirEnc_place_label(&mut self.enc, no_lim);
         }
-        PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, PIAT_HEAP_FREE));
+        // VirtualFree(base + 4096, capacity - 4096, MEM_DECOMMIT).
+        // The allocation exceeds 1 MB, so the length is always positive.
+        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_R8, PEIR_RSP, 32);
+        PeirEnc_lea_base_disp(&mut self.enc, PEIR_RCX, PEIR_R8, 4096);
+        PeirEnc_mov_reg_ptr(&mut self.enc, PEIR_RDX, PEIR_R8);
+        PeirEnc_lea_base_disp(&mut self.enc, PEIR_RDX, PEIR_RDX, -4096);
+        PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, 0x4000);
+        PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, pe_import_slot("VirtualFree")));
+        PeirEnc_mov_reg_mem_disp(&mut self.enc, PEIR_R8, PEIR_RSP, 32);
+        PeirEnc_lea_rip(&mut self.enc, PEIR_R11, abase + PEIR_ALLOC_SPAN);
+        pe_emit3(&mut self.enc, 0x4D, 0x87, 0x03);
+        // xchg [r11], r8: r8 = the previously cached reservation base
+        PeirEnc_test_rr(&mut self.enc, PEIR_R8, PEIR_R8);
+        var span_done: i64 = PeirEnc_alloc_label(&mut self.enc);
+        PeirEnc_jcc_label(&mut self.enc, 0x4, span_done);
+        PeirEnc_mov_rr(&mut self.enc, PEIR_RCX, PEIR_R8);
+        PeirEnc_xor_self(&mut self.enc, PEIR_RDX);
+        PeirEnc_mov_imm64(&mut self.enc, PEIR_R8, 0x8000);
+        // MEM_RELEASE requires a zero size
+        PeirEnc_call_rip(&mut self.enc, PeirGen_iat_off(self, pe_import_slot("VirtualFree")));
+        PeirEnc_place_label(&mut self.enc, span_done);
         PeirEnc_add_rsp_i32(&mut self.enc, 40);
         PeirEnc_ret(&mut self.enc);
     }

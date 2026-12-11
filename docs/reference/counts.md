@@ -7,11 +7,11 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,011 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,157 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 466 | 353,102 |
-| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,603 |
-| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,654 |
+| Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,644 |
+| Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,662 |
 | Tools (`tools/*.fd`) | 49 | 47,542 |
 
 | Test/document area | Count |

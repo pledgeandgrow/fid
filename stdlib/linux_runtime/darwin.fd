@@ -289,10 +289,11 @@ fn pe_mac_mprotect(addr: i64, len: i64, prot: i64) -> i64 {
 // ─── Files ──────────────────────────────────────────────────────────────
 
 /// Fill the Linux struct stat the shared runtime reads from a macOS
-/// fstatat into a temporary. macOS `struct stat`: st_mode at 4 (u16),
-/// st_size at 96 (off_t), st_mtime (timespec) at 48. The shared runtime
-/// reads st_mode at 16 (generic) or 24 (x86-64), st_size at 48, st_mtime
-/// at 88.
+/// fstatat into a temporary. macOS `struct stat`: st_dev at 0 (u32),
+/// st_ino at 8 (u64), st_mode at 4 (u16), st_size at 96 (off_t), st_mtime
+/// (timespec) at 48. The shared runtime reads st_mode at 16 (generic) or 24
+/// (x86-64), st_size at 48, st_mtime at 88. It also compares st_dev/st_ino
+/// to protect a file copied onto itself from truncation.
 fn pe_mac_stat(path: i64, st: i64) -> i64 {
     var buf: i64 = pert_malloc(160);
     pe_zero(buf, 160);
@@ -311,6 +312,8 @@ fn pe_mac_stat(path: i64, st: i64) -> i64 {
     if nat_arch() == 3 {
         mode_at = 24;
     }
+    pe_st(st, pe_ld(buf) & 0xFFFFFFFF);
+    pe_st(st + 8, pe_ld(buf + 8));
     pe_st(st + mode_at, mode);
     pe_st(st + 48, size);
     pe_st(st + 88, mtime);
@@ -1565,7 +1568,12 @@ pub fn pe_mac_syscall(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) ->
         return pe_mac_getdents(a, b, c);
     }  // getdents64
     if n == 35 {  // unlinkat
-        return pe_mac_errno_ret(nat_mac_call(PE_M_UNLINKAT, 0 - 2, b, c, 0, 0, 0));
+        // Linux AT_REMOVEDIR is 0x200; macOS unlinkat takes 0x80.
+        var uf: i64 = 0;
+        if (c & 0x200) != 0 {
+            uf = 0x80;
+        }
+        return pe_mac_errno_ret(nat_mac_call(PE_M_UNLINKAT, 0 - 2, b, uf, 0, 0, 0));
     }
     if n == 34 {  // mkdirat
         return pe_mac_errno_ret(nat_mac_call(PE_M_MKDIRAT, 0 - 2, b, c, 0, 0, 0));

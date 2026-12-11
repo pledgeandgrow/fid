@@ -20188,7 +20188,10 @@ fn ng_crashfree_check(rec: &NatFnRec) -> str {
 /// machine layer only (test_windows_ct_public_loops). A user function that
 /// is not @constant_time is still rejected.
 fn ng_ct_exempt_callee(name: str) -> bool {
-    return str_starts_with(name, "p_") || str_starts_with(name, "__") || str_starts_with(name, "pert_") || str_starts_with(name, "pe_") || str_starts_with(name, "nat_") || str_starts_with(name, "Vec_") || str_starts_with(name, "HashMap_") || str_starts_with(name, "Str_");
+    // Closure ownership helpers are compiler-emitted runtime operations,
+    // just like the p_* and __* primitives. Devirtualizing a closure call
+    // leaves its Clos_dup / Clos_drop pair; those are not user callees.
+    return str_starts_with(name, "p_") || str_starts_with(name, "__") || str_starts_with(name, "Clos_") || str_starts_with(name, "pert_") || str_starts_with(name, "pe_") || str_starts_with(name, "nat_") || str_starts_with(name, "Vec_") || str_starts_with(name, "HashMap_") || str_starts_with(name, "Str_");
 }
 
 /// "" when the function is clean, else one line per violation.
@@ -33661,6 +33664,9 @@ fn ng_gen_primitives_bare(g: &mut NatGen) {
         ng_a64_bare_exit(g, 0);
     } else {
         rv_li(&mut g.e, RV_SP, g_nat_bare_stack);
+        // OpenSBI enters S-mode with tp pointing at its own scratch block.
+        // The process runtime expects an unset thread pointer until pe_rt_init.
+        rv_li(&mut g.e, 4, 0);
         rv_store(&mut g.e, RV_ZERO, RV_SP, 0, 8);
         // argc 0 at [sp]
         rv_mv(&mut g.e, g.t0, RV_SP);
