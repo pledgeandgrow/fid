@@ -7,12 +7,12 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 408,938 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,008 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
 | Standard library (`stdlib/*.fd`, top level) | 466 | 353,102 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,603 |
 | Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,654 |
-| Tools (`tools/*.fd`) | 49 | 47,512 |
+| Tools (`tools/*.fd`) | 49 | 47,542 |
 
 | Test/document area | Count |
 |--------------------|-------|
@@ -23,7 +23,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Conformance helper modules (`tests/conformance/_modules/*.fd`) | 6 |
 | Leak-gate programs (`tests/leaks/*.fd`) | 23 |
 | Native-tool `.fd` files (`tests/nattools/*.fd`) | 90 |
-| Native-tool shell checks (`tests/nattools/*.sh`) | 116 |
+| Native-tool shell checks (`tests/nattools/*.sh`) | 117 |
 | Project tests (`tests/projects/**/*.fd`) | 52 |
 | Verification tests (`tests/verify/**/*.fd`) | 54 |
 | Tooling `.fd` files (`tests/tooling/*.fd`) | 24 |
