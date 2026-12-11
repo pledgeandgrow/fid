@@ -103,10 +103,14 @@ for f in "${files[@]}"; do
       fi
       img="$img.exe"
       if ! "$FID" emit "$f" -o "$img" > "$img.log" 2>&1; then
-        echo "  FAIL  $base $t: emit failed (see $img.log)"; fail=1; continue
+        echo "  FAIL  $base $t: emit failed (see $img.log)"
+        tail -n 24 "$img.log" | sed 's/^/        /'
+        fail=1; continue
       fi
     elif ! "$FID" emit "$f" --target "$t" -o "$img" > "$img.log" 2>&1; then
-      echo "  FAIL  $base $t: emit failed (see $img.log)"; fail=1; continue
+      echo "  FAIL  $base $t: emit failed (see $img.log)"
+      tail -n 24 "$img.log" | sed 's/^/        /'
+      fail=1; continue
     fi
     "$FID" disasm "$img" > "$img.ours" 2>&1
     if ! grep -q '^[0-9a-f]* <main>:' "$img.ours"; then
