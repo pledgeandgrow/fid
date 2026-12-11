@@ -290,6 +290,16 @@ export FID TARGET OUT EXT REUSE NATIVE HOST TOS TARCH HARCH   # not OS: Windows 
 if [ "${COMPARE_ONLY:-}" != 1 ] && [ "${#TESTS[@]}" -gt 0 ]; then
 build_one "${TESTS[0]}"
 printf '%s\n' "${TESTS[@]:1}" | xargs -P "$JOBS" -I{} bash -c 'build_one "$@"' _ {}
+# A shared Zig cache can still fail sporadically under parallel load. Retry
+# only failed builds, one at a time; successful tests and real diagnostics
+# keep exactly the same behaviour (apart from the extra attempt).
+for f in "${TESTS[@]}"; do
+  b=$(basename "$f" .fd)
+  if [ "$(cat "$OUT/$b.build_rc" 2>/dev/null)" != 0 ]; then
+    echo "$TARGET: retrying $b after its parallel C build failed"
+    build_one "$f"
+  fi
+done
 fi
 
 # Dynamic executables under qemu-user (PL2). A native Linux executable that
@@ -451,6 +461,24 @@ same_as_block() {   # $1 = actual output, $2 = expected lines (block_of)
     }
   '
 }
+# Opt-in, bounded evidence for standalone CI lanes. suite-all.sh already
+# archives these files; a direct cross-test.sh step otherwise reports only
+# "FAIL" or "BUILD", which is not enough to diagnose a host-only failure.
+failure_details() {
+  [ "${CI_FAILURE_DETAILS:-}" = 1 ] || return 0
+  local b="$1" kind="$2"
+  echo "--- $b: $kind diagnostics ---"
+  if [ "$kind" = BUILD ]; then
+    sed -n '1,100p' "$OUT/$b.build.log" 2>/dev/null
+    return 0
+  fi
+  echo "expected (rc $(cat "$OUT/$b.expected_rc" 2>/dev/null)):"
+  sed -n '1,60p' "$OUT/$b.expected" 2>/dev/null
+  echo "actual (rc $(cat "$OUT/$b.actual_rc" 2>/dev/null)):"
+  sed -n '1,60p' "$OUT/$b.actual" 2>/dev/null
+  echo "stderr:"
+  sed -n '1,60p' "$OUT/$b.stderr" 2>/dev/null
+}
 pass=0; fail=0; berr=0; skip=0; built=0; noload=0
 : > "$OUT/results.txt"
 # the tests scripts/lane-skips.txt leaves out on this target, with why
@@ -485,7 +513,7 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
     byblock=1
   fi
   if [ "$(cat "$OUT/$b.build_rc" 2>/dev/null)" != 0 ]; then
-    echo "BUILD $b" >> "$OUT/results.txt"; berr=$((berr+1)); continue
+    echo "BUILD $b" >> "$OUT/results.txt"; berr=$((berr+1)); failure_details "$b" BUILD; continue
   fi
   if [ "$RAN" != 1 ]; then
     echo "BUILT $b (not run here)" >> "$OUT/results.txt"; built=$((built+1)); continue
@@ -510,7 +538,7 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
     if [ "$arc" = "$xrc" ] && same_as_block "$OUT/$b.actual" "$OUT/$b.expected_block"; then
       echo "PASS  $b" >> "$OUT/results.txt"; pass=$((pass+1))
     else
-      echo "FAIL  $b (rc $arc, its Expected output: rc $xrc; $whyblock)" >> "$OUT/results.txt"; fail=$((fail+1))
+      echo "FAIL  $b (rc $arc, its Expected output: rc $xrc; $whyblock)" >> "$OUT/results.txt"; fail=$((fail+1)); failure_details "$b" FAIL
     fi
     continue
   fi
@@ -518,7 +546,7 @@ for f in "${TESTS[@]+"${TESTS[@]}"}"; do
      && cmp -s <(tr -d '\r' < "$OUT/$b.expected") <(tr -d '\r' < "$OUT/$b.actual" 2>/dev/null); then
     echo "PASS  $b" >> "$OUT/results.txt"; pass=$((pass+1))
   else
-    echo "FAIL  $b (rc $arc, interpreter $erc)" >> "$OUT/results.txt"; fail=$((fail+1))
+    echo "FAIL  $b (rc $arc, interpreter $erc)" >> "$OUT/results.txt"; fail=$((fail+1)); failure_details "$b" FAIL
   fi
 done
 echo "$TARGET: $pass passed, $fail failed, $berr did not build, $skip without reference$([ "$RAN" = 1 ] || echo ", $built built only (not run here)")$([ "$lskip" = 0 ] || echo ", $lskip skipped on this target")$([ "$noload" = 0 ] || echo ", $noload dynamic not run (no loader for $RUNNER)")"

@@ -214,8 +214,8 @@ class C:
             elif op==0x30: a,p=s.uleb(p,e); off+=a
             elif op==0x40: off+=im*8
             elif op==0x50:
-                c,p=s.uleb(p,e)
-                for _ in range(c): s.rebases.append((si,off)); off+=8
+                # REBASE_OPCODE_DO_REBASE_IMM_TIMES: the count is in im.
+                for _ in range(im): s.rebases.append((si,off)); off+=8
             elif op==0x60:
                 c,p=s.uleb(p,e)
                 for _ in range(c): s.rebases.append((si,off)); off+=8

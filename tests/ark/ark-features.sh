@@ -117,7 +117,8 @@ has "authors written" "$W/app1/ark.toml" 'authors = ["Ann <ann@example.org>", "B
 has "description written (escaped)" "$W/app1/ark.toml" 'description = "A \"demo\" app"'
 has "license written" "$W/app1/ark.toml" 'license = "MIT"'
 # a key and a section ark does not know
-sed -i 's/^license = .*/&\nrepository = "https:\/\/example.org\/app1"/' "$W/app1/ark.toml"
+awk '{ print } /^license = / { print "repository = \"https://example.org/app1\"" }' \
+  "$W/app1/ark.toml" > "$W/app1/ark.toml.new" && mv "$W/app1/ark.toml.new" "$W/app1/ark.toml"
 printf '\n[profile]\nopt = 2\n' >> "$W/app1/ark.toml"
 expect_ok "ark add rewrites ark.toml" app1 add.log add lib1 --path ../lib1
 has "authors kept" "$W/app1/ark.toml" 'authors = ["Ann <ann@example.org>", "Bob"]'

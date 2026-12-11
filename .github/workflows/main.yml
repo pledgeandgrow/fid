@@ -705,6 +705,7 @@ jobs:
             build/tier1/lanes/*/results.txt
             build/tier1/lanes/*-native/results.txt
             build/tier1/lanes/disagree.txt
+            build/tier1/lanes/failures/**
           if-no-files-found: ignore
           retention-days: 14
 
@@ -725,6 +726,7 @@ jobs:
         shell: bash
     env:
       RUST_MIN_STACK: "268435456"   # rustc overflowed its stack on macos-15-intel
+      CI_FAILURE_DETAILS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/fid-toolchain
@@ -806,6 +808,7 @@ jobs:
             build/cross/${{ matrix.target }}-native/results.txt
             build/tier2/summary.md
             build/tier2/lanes/*/results.txt
+            build/tier2/lanes/failures/**
           if-no-files-found: ignore
           retention-days: 14
 
@@ -843,7 +846,16 @@ jobs:
       - name: Suite through C, compared with the interpreter
         env:
           CC: zig cc
+          CI_FAILURE_DETAILS: "1"
         run: FID=release/fid JOBS=3 bash scripts/cross-test.sh ${{ matrix.target }}
+      - name: Keep failure evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.target }}-${{ github.run_id }}
+          path: build/cross/${{ matrix.target }}/results.txt
+          if-no-files-found: ignore
+          retention-days: 14
 
   cross:
     needs: build-ubuntu-gcc
@@ -1009,13 +1021,18 @@ jobs:
         with:
           name: fid-windows-arm64
           path: release
+      - uses: ./.github/actions/fid-toolchain
+        with:
+          rust: 'false'
+          # Match build-windows-arm: 0.16.0 crashes on this host.
+          zig-version: '0.17.1'
       - name: The suite through the interpreter and the aarch64-windows C path
         env:
           CC: zig cc
           JOBS: "4"
-        run: |
-          python3 scripts/verify/expect.py --fid release/fid-dev.exe \
-            --backends run,ccompile tests/bootstrap
+        # cross-test excludes helper modules and uses a test's Expected
+        # output when the interpreter cannot provide a native-FFI reference.
+        run: FID=release/fid-dev.exe bash scripts/cross-test.sh aarch64-windows
       - name: The ARM64 PE writer's refusal is still the honest one (XT22)
         run: |
           set +e
@@ -1028,7 +1045,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-arm64-host-${{ github.run_id }}
-          path: build/expect/
+          path: build/cross/aarch64-windows/results.txt
           if-no-files-found: ignore
 
   freebsd:

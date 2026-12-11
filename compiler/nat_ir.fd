@@ -34664,10 +34664,12 @@ fn ng_gen_primitives2(g: &mut NatGen) {
             a64_li(&mut g.e, 0, flags);
             a64_mov(&mut g.e, 1, 9);
             a64_li(&mut g.e, 2, 0);
-            a64_mov(&mut g.e, 3, 11);
-            // tls
-            a64_mov(&mut g.e, 4, 10);
+            // Variant I TLS: the executable's word is at tp + 16. A raw
+            // clone has no libc TCB, so tp = block + 48 makes that word the
+            // block's self-pointer at +64 (nat_tls_get below).
+            a64_add_imm(&mut g.e, 3, 11, 48);
             // child tid
+            a64_mov(&mut g.e, 4, 10);
             a64_li(&mut g.e, 8, 220);
             // clone
             a64_svc0(&mut g.e);
@@ -34694,10 +34696,11 @@ fn ng_gen_primitives2(g: &mut NatGen) {
             rv_li(&mut g.e, RV_A0, flags);
             rv_mv(&mut g.e, RV_A0 + 1, 6);
             rv_addi(&mut g.e, RV_A0 + 2, RV_ZERO, 0);
-            rv_mv(&mut g.e, RV_A0 + 3, 29);
-            // tls
-            rv_mv(&mut g.e, RV_A0 + 4, 28);
+            // RISC-V's TP is one past the TCB: the executable's TLS word is
+            // at tp + 0, so use the block's self-pointer at +64 directly.
+            rv_addi(&mut g.e, RV_A0 + 3, 29, 64);
             // child tid
+            rv_mv(&mut g.e, RV_A0 + 4, 28);
             rv_li(&mut g.e, RV_A7, 220);
             rv_ecall(&mut g.e);
             var rparent: i64 = NatEnc_label(&mut g.e);
@@ -34715,24 +34718,53 @@ fn ng_gen_primitives2(g: &mut NatGen) {
             rv_ret(&mut g.e);
         }
 
-        // nat_tls_get() / nat_tls_set(v): the thread pointer (TPIDR_EL0, tp),
-        // the runtime's per-thread block
+        // nat_tls_get() / nat_tls_set(v): keep libc's thread pointer in a
+        // dynamically linked image and put the runtime block in the
+        // executable's static TLS word (2g.99, as x86-64 does at fs:[-8]).
+        // AArch64's variant I has a 16-byte TCB: the word is at tp + 16.
+        // RISC-V's TP is one past its TCB: the word is at tp + 0. With no TP
+        // yet (a static image), point TP at block + 48 (AArch64) or block +
+        // 64 (RISC-V), making that slot the block's self-pointer at +64.
         ng_prim(g, "nat_tls_get");
         if a64 {
             NatEnc_word(&mut g.e, 0xD53BD040);
+            // mrs x0, tpidr_el0
+            var a_get_have: i64 = NatEnc_label(&mut g.e);
+            a64_cbnz(&mut g.e, 0, a_get_have);
             a64_ret(&mut g.e);
-        }  // mrs x0, tpidr_el0
-        else {
+            NatEnc_place(&mut g.e, a_get_have);
+            a64_ldr(&mut g.e, 0, 0, 16);
+            a64_ret(&mut g.e);
+        } else {
             rv_addi(&mut g.e, RV_A0, 4, 0);
+            var r_get_have: i64 = NatEnc_label(&mut g.e);
+            ng_bnez(g, RV_A0, r_get_have);
+            rv_ret(&mut g.e);
+            NatEnc_place(&mut g.e, r_get_have);
+            rv_load(&mut g.e, RV_A0, RV_A0, 0, 8, true);
             rv_ret(&mut g.e);
         }
         ng_prim(g, "nat_tls_set");
         if a64 {
-            NatEnc_word(&mut g.e, 0xD51BD040);
+            NatEnc_word(&mut g.e, 0xD53BD041);
+            // mrs x1, tpidr_el0
+            var a_set_have: i64 = NatEnc_label(&mut g.e);
+            a64_cbnz(&mut g.e, 1, a_set_have);
+            a64_add_imm(&mut g.e, 1, 0, 48);
+            NatEnc_word(&mut g.e, 0xD51BD041);
+            // msr tpidr_el0, x1
             a64_ret(&mut g.e);
-        }  // msr tpidr_el0, x0
-        else {
-            rv_addi(&mut g.e, 4, RV_A0, 0);
+            NatEnc_place(&mut g.e, a_set_have);
+            a64_str(&mut g.e, 0, 1, 16);
+            a64_ret(&mut g.e);
+        } else {
+            rv_addi(&mut g.e, 28, 4, 0);
+            var r_set_have: i64 = NatEnc_label(&mut g.e);
+            ng_bnez(g, 28, r_set_have);
+            rv_addi(&mut g.e, 4, RV_A0, 64);
+            rv_ret(&mut g.e);
+            NatEnc_place(&mut g.e, r_set_have);
+            rv_store(&mut g.e, RV_A0, 28, 0, 8);
             rv_ret(&mut g.e);
         }
     }
@@ -37655,10 +37687,11 @@ fn ng_ldyn_set_segments(g: &NatGen) {
     g_nat_ldyn_interp_len = str_len(ng_ldyn_interp(g)) + 1;
     g_nat_ldyn_dyn = NatEnc_label_offset(&g.e, g.ld.dyn_label);
     g_nat_ldyn_dyn_len = NatEnc_label_offset(&g.e, g.ld.dyn_end_label) - g_nat_ldyn_dyn;
-    // 2g.99: x86-64 keeps the runtime's thread block in the executable's
-    // static TLS (nat_tls_get reads fs:[-8]); the dynamic loader makes that
-    // block from PT_TLS (no file bytes: any 8-aligned place of the image)
-    if ng_x64(g) && (g_nat_ldyn_dyn & 7) == 0 {
+    // 2g.99: keep the runtime's thread block in the executable's static TLS
+    // on every Linux architecture (x86-64 reads fs:[-8], AArch64 tp:[16],
+    // RISC-V tp:[0]); the dynamic loader makes that block from PT_TLS (no
+    // file bytes: any 8-aligned place of the image).
+    if (g_nat_ldyn_dyn & 7) == 0 {
         g_nat_elf_tls = g_nat_ldyn_dyn;
     }
 }
