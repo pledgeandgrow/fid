@@ -197,7 +197,9 @@ need PL3 $W/main.yml 'bash scripts/cross-test.sh "$TARGET"'
 # PL3: all four through C (scripts/tier2.sh), Windows ARM64 and FreeBSD
 # built on Linux and run on a windows-11-arm runner and in a FreeBSD VM
 need PL3 $W/main.yml 'LANES="c:$TARGET" FID=release/fid JOBS=3 bash scripts/tier2.sh'
-need PL3 $W/main.yml 'LANES="c:aarch64-windows c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh'
+need PL3 $W/main.yml 'LANES="c:aarch64-windows" FID=release/fid JOBS=4 bash scripts/tier2.sh'
+need PL3 $W/main.yml 'LANES="c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh'
+need PL3 $W/main.yml 'needs: build-only-freebsd'
 need PL3 $W/main.yml "runs-on: windows-11-arm"
 need PL3 $W/main.yml "uses: vmactions/freebsd-vm@v1"
 need PL3 $W/main.yml "COMPARE_ONLY=1 OUT=build/tier2/lanes/c-aarch64-windows bash scripts/cross-test.sh aarch64-windows"

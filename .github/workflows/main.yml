@@ -436,14 +436,36 @@ jobs:
             build/nat-gate/*-native/results.txt
           if-no-files-found: ignore
           retention-days: 14
+      - name: Encoder oracles, AArch64 / RV64 / x86-64 against clang (RL8, TG4)
+        run: python3 scripts/enc-oracle.py --fid release/fid-dev --zig zig
+      - name: Encoder oracle, pe_ir's x86-64 encoders against clang (FC96)
+        run: python3 scripts/enc-oracle.py --pe --fid release/fid-dev --zig zig
+      - name: AST cache round trip over the corpus (FC91)
+        run: FID=release/fid-dev MUTATE=0 bash tests/tooling/fc91-ast-cache-roundtrip-check.sh
+
+  wine-pe:
+    # Keep the Wine suite independent: the native gate and SMT proofs above
+    # already fill their own time budget, and a Wine failure must not hide them.
+    needs: build-ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release
+      - name: Restore the binary
+        run: chmod +x release/fid-dev && release/fid-dev version
       - name: The suite as Windows PEs built by this Linux fid, run under wine (TL6)
-        continue-on-error: true
         env:
           FID: release/fid-dev
           NATIVE: "1"
           JOBS: "4"
           WINEDEBUG: "-all"
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends wine wine64
           bash scripts/cross-test.sh x86_64-windows-pe
       - name: Windows PEs from Linux, results
@@ -454,12 +476,6 @@ jobs:
           path: build/cross/x86_64-windows-pe-native/results.txt
           if-no-files-found: ignore
           retention-days: 14
-      - name: Encoder oracles, AArch64 / RV64 / x86-64 against clang (RL8, TG4)
-        run: python3 scripts/enc-oracle.py --fid release/fid-dev --zig zig
-      - name: Encoder oracle, pe_ir's x86-64 encoders against clang (FC96)
-        run: python3 scripts/enc-oracle.py --pe --fid release/fid-dev --zig zig
-      - name: AST cache round trip over the corpus (FC91)
-        run: FID=release/fid-dev MUTATE=0 bash tests/tooling/fc91-ast-cache-roundtrip-check.sh
 
   lanes:
     # RL2: the suite on every backend and target, against the interpreter,
@@ -720,7 +736,9 @@ jobs:
             os: macos-15-intel
             target: x86_64-macos
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 300
+    # Native and C suites follow the one-stage build; 300 minutes cancelled
+    # the Intel lane during the C suite even though no test had failed.
+    timeout-minutes: 480
     defaults:
       run:
         shell: bash
@@ -920,13 +938,12 @@ jobs:
         run: bash scripts/suite-all.sh native:${{ matrix.target }} c:${{ matrix.target }}
 
   build-only:
-    # Windows ARM64 and FreeBSD through C: the lane binaries are built here
-    # (zig cc cross-compiles), then run on the target by the windows-arm64
-    # and freebsd jobs below.
+    # Windows ARM64 and FreeBSD build in independent jobs. A failure or long
+    # build on one target must not deprive the other target of its artifacts.
     if: github.event_name != 'pull_request'
     needs: build-ubuntu
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
@@ -948,28 +965,49 @@ jobs:
         run: FID=release/fid bash tests/tooling/tier2-targets-check.sh
       - name: A lane built here and run elsewhere is compared (no compiler)
         run: bash tests/tooling/tier2_compare_check.sh
-      - name: The suite built for aarch64-windows and x86_64-freebsd
+      - name: The suite built for aarch64-windows
         env:
           CC: zig cc
-        run: LANES="c:aarch64-windows c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh
+        run: LANES="c:aarch64-windows" FID=release/fid JOBS=4 bash scripts/tier2.sh
       - name: The Windows ARM64 binaries and their references
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tier2-aarch64-windows-${{ github.run_id }}
-          path: |
-            build/tier2/lanes/c-aarch64-windows/
-            build/tier2-targets-check/
+          path: build/tier2/lanes/c-aarch64-windows/
           if-no-files-found: ignore
           retention-days: 3
+
+  build-only-freebsd:
+    if: github.event_name != 'pull_request'
+    needs: build-ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release
+      - name: Restore the binary
+        run: |
+          chmod +x release/fid-dev
+          cp release/fid-dev release/fid
+          release/fid version
+      - name: The suite built for x86_64-freebsd
+        env:
+          CC: zig cc
+        run: LANES="c:x86_64-freebsd" FID=release/fid JOBS=4 bash scripts/tier2.sh
       - name: The FreeBSD binaries and their references
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tier2-x86_64-freebsd-${{ github.run_id }}
-          path: |
-            build/tier2/lanes/c-x86_64-freebsd/
-            build/tier2-targets-check/
+          path: build/tier2/lanes/c-x86_64-freebsd/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -1051,7 +1089,7 @@ jobs:
 
   freebsd:
     if: github.event_name != 'pull_request'
-    needs: build-only
+    needs: build-only-freebsd
     runs-on: ubuntu-latest
     timeout-minutes: 120
     defaults:
