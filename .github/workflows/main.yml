@@ -97,9 +97,10 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: ./.github/actions/fid-toolchain
-      - name: Build fid (one stage)
+      - name: "Build fid (two stages: stage 2 carries C-runtime fixes)"
         env:
           CC: zig cc
+          SELFHOST_STAGES: 2
         run: bash scripts/ci/build-fid.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -359,6 +360,8 @@ jobs:
         run: ./release/fid-dev.exe run tests/bootstrap/hello.fd
       - name: Directed mid-end corpus and exact IR assertions (OM132)
         run: FID=./release/fid-dev.exe bash scripts/midend-check.sh
+      - name: PE prune retry keeps the IR memo sound
+        run: FID=./release/fid-dev.exe bash tests/tooling/pe88-irocache-retry-check.sh
       - name: pe_ir disassembly and assembler round trip (FC97)
         env:
           FID: ./release/fid-dev.exe
@@ -656,6 +659,7 @@ jobs:
           - platform: linux-x64
             os: ubuntu-latest
             artifact: fid-linux-x64
+            lanes: c:x86_64-linux
           - platform: linux-arm64
             os: ubuntu-24.04-arm
             artifact: fid-linux-arm64
@@ -669,6 +673,7 @@ jobs:
         shell: bash
     env:
       RUST_MIN_STACK: "268435456"
+      CI_FAILURE_DETAILS: "1"
     steps:
       - name: Check out with LF line endings (bash reads the scripts)
         if: runner.os == 'Windows'
@@ -718,6 +723,7 @@ jobs:
         env:
           CC: zig cc
           PLATFORM: ${{ matrix.platform }}
+          LANES: ${{ matrix.lanes }}
           JOBS: "4"
         run: |
           x=""; [ "$RUNNER_OS" = Windows ] && x=".exe"
@@ -739,8 +745,66 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  tier1-linux-native:
+    # Linux x64's C and native suites each get a full job budget. The C suite
+    # had passed when the combined tier1 job reached its 240-minute limit.
+    needs: build-ubuntu
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"
+      CI_FAILURE_DETAILS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: The tier-1 scripts' own checks (no compiler)
+        run: |
+          python3 tests/tooling/bin-target-check-selftest.py
+          bash tests/tooling/pl2-lane-skips-check.sh
+      - name: The compiler's sources parse with stage 0
+        run: bash scripts/stage0-names-check.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-linux-x64
+          path: release
+      - name: Seed sanity (the pinned stage-0 compiler runs at all)
+        run: |
+          bash scripts/stage0-fetch.sh || echo "no seed for this host yet"
+          chmod +x release/fid-dev
+          if [ -x release/stage0/fid ]; then
+            release/stage0/fid version
+            release/stage0/fid run tests/bootstrap/hello.fd | head -1
+          fi
+      - name: The whole native suite on linux-x64
+        env:
+          CC: zig cc
+          PLATFORM: linux-x64
+          LANES: native:x86_64-linux
+          JOBS: "4"
+        run: FID=release/fid-dev bash scripts/tier1.sh
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier1-linux-x64-native-${{ github.run_id }}
+          path: |
+            build/tier1/summary.md
+            build/tier1/lanes.txt
+            build/tier1/rejected.txt
+            build/tier1/reject-hello-sanity.log
+            build/tier1/lanes/*/results.txt
+            build/tier1/lanes/*-native/results.txt
+            build/tier1/lanes/disagree.txt
+            build/tier1/lanes/failures/**
+          if-no-files-found: ignore
+          retention-days: 14
+
   tier2:
-    # macOS x64: one consumer on one platform, so the build stays in-job.
+    # macOS x64: native and C are separate jobs so both build and test within
+    # GitHub's six-hour hosted-runner limit. No suite or test is removed.
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -749,10 +813,13 @@ jobs:
           - platform: macos-x64
             os: macos-15-intel
             target: x86_64-macos
+            suite: native
+          - platform: macos-x64-c
+            os: macos-15-intel
+            target: x86_64-macos
+            suite: c
     runs-on: ${{ matrix.os }}
-    # Native and C suites follow the one-stage build; 300 minutes cancelled
-    # the Intel lane during the C suite even though no test had failed.
-    timeout-minutes: 480
+    timeout-minutes: 360
     defaults:
       run:
         shell: bash
@@ -796,19 +863,20 @@ jobs:
           diff -u build/tier2/hello.ref build/tier2/hello.got
 
       - name: The suite on ${{ matrix.target }}, compared with the interpreter
+        if: matrix.suite == 'native'
         env:
           TARGET: ${{ matrix.target }}
         run: NATIVE=1 FID=release/fid JOBS=3 bash scripts/cross-test.sh "$TARGET"
 
       - name: The suite through C on ${{ matrix.target }} (scripts/tier2.sh)
-        if: always()
+        if: matrix.suite == 'c'
         env:
           TARGET: ${{ matrix.target }}
           CC: zig cc
         run: LANES="c:$TARGET" FID=release/fid JOBS=3 bash scripts/tier2.sh
 
       - name: ark on a clean machine, and the package index (N1, pacts)
-        if: always()
+        if: always() && matrix.suite == 'native'
         env:
           CC: zig cc
         run: |
@@ -820,7 +888,7 @@ jobs:
           ./release/fid ark search textkit | grep -q '^textkit 1\.'
 
       - name: Every suite binary is a well-formed Mach-O (x86_64-macos)
-        if: always() && matrix.target == 'x86_64-macos'
+        if: always() && matrix.target == 'x86_64-macos' && matrix.suite == 'native'
         run: |
           bad=0; n=0
           for b in build/cross/x86_64-macos-native/*.bin; do

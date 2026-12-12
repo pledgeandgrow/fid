@@ -7,9 +7,9 @@ it changes only when the counted files change. Live GitHub release and workflow 
 
 | Component | Files | Lines |
 |-----------|-------|-------|
-| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,178 |
+| Self-hosted compiler (`compiler/*.fd`) | 65 | 409,184 |
 | Rust bootstrap compiler (`src/*.rs`, frozen) | 57 | 116,580 |
-| Standard library (`stdlib/*.fd`, top level) | 466 | 353,102 |
+| Standard library (`stdlib/*.fd`, top level) | 466 | 353,103 |
 | Native PE runtime (`stdlib/pe_runtime/*.fd`) | 4 | 13,644 |
 | Native Linux runtime (`stdlib/linux_runtime/*.fd`) | 10 | 23,662 |
 | Tools (`tools/*.fd`) | 49 | 47,542 |
@@ -27,7 +27,7 @@ it changes only when the counted files change. Live GitHub release and workflow 
 | Project tests (`tests/projects/**/*.fd`) | 52 |
 | Verification tests (`tests/verify/**/*.fd`) | 54 |
 | Tooling `.fd` files (`tests/tooling/*.fd`) | 24 |
-| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 253 |
+| Tooling scripts (`tests/tooling/*.sh` + `*.py`) | 254 |
 | Examples (`examples/*.fd`) | 13 |
 | CI workflows (`.github/workflows/*.yml` + `.yaml`) | 16 |
 | Installer directory entries (`installer/*`) | 5 |

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # build-fid.sh — how CI builds a fid: the frozen Rust compiler, then one
 # stage of the self-hosted build. One place for the sequence instead of a
-# copy in every workflow (ci-consolidation, Dec 2026).
+# copy in every workflow (ci-consolidation, Dec 2026). SELFHOST_STAGES=2
+# makes the stage-1 compiler build stage 2; use it when a change fixes the
+# generated C runtime of the compiler itself, not only programs it compiles.
 #
 #   bash scripts/ci/build-fid.sh
 #
@@ -32,6 +34,11 @@ case "$CC" in
 esac
 
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) X=".exe" ;; *) X="" ;; esac
+SELFHOST_STAGES="${SELFHOST_STAGES:-1}"
+case "$SELFHOST_STAGES" in
+  1|2) ;;
+  *) echo "SELFHOST_STAGES must be 1 or 2 (got $SELFHOST_STAGES)"; exit 1 ;;
+esac
 
 if [ "${SKIP_CARGO:-0}" != 1 ]; then
   echo "[1/2] cargo build --release (frozen bootstrap)"
@@ -40,8 +47,14 @@ else
   echo "[1/2] cargo build skipped (SKIP_CARGO=1)"
 fi
 
-echo "[2/2] scripts/build-selfhost.sh (CC=$CC SPLIT=${SPLIT:-default} JOBS=${JOBS:-default})"
+echo "[2/2] scripts/build-selfhost.sh (stage 1/$SELFHOST_STAGES; CC=$CC SPLIT=${SPLIT:-default} JOBS=${JOBS:-default})"
 ./scripts/build-selfhost.sh || exit 1
+
+if [ "$SELFHOST_STAGES" = 2 ]; then
+  echo "[2/2] scripts/build-selfhost.sh (stage 2/2: rebuild the generated runtime with the fix)"
+  STAGE0="release/fid-dev$X" OUT=build/selfhost-stage2 ./scripts/build-selfhost.sh || exit 1
+  cp "build/selfhost-stage2/fid-dev$X" "release/fid-dev$X" || exit 1
+fi
 
 if [ ! -x "release/fid-dev$X" ]; then
   echo "FAILED: release/fid-dev$X is not there after the build"

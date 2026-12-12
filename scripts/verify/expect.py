@@ -141,8 +141,11 @@ def run(cmd, timeout=300, env=None):
                            env=dict(os.environ, **env) if env else None)
         return p.returncode, p.stdout.decode("utf-8", "replace").replace("\r\n", "\n"), \
             p.stderr.decode("utf-8", "replace")
-    except subprocess.TimeoutExpired:
-        return "timeout", "", ""
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or b""
+        err = e.stderr or b""
+        return "timeout", out.decode("utf-8", "replace").replace("\r\n", "\n"), \
+            err.decode("utf-8", "replace")
 
 
 LINUX_RUNNERS = {"x86_64-linux": [], "aarch64-linux": ["qemu-aarch64"],

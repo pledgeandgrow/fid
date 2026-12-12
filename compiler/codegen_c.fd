@@ -4460,8 +4460,14 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     // A buffer core allocated has its share box in front of the data,
     // behind a tag (core's vec_buf_alloc, release item 8): it is freed with
     // the data, never on its own
+    // The tag word is 24 bytes before a tagged buffer's data. An ordinary
+    // allocation has only its 8-byte header there: a decommitted neighbouring
+    // block can make d[-3] inaccessible. Read the always-present d[-1] first
+    // and do not probe ordinary block or region allocations. P_BLOCK_MAGIC is
+    // emitted here because this helper precedes the allocator definition.
+    wln(self, "#define P_BLOCK_MAGIC 0xF1DE5A0000000000ULL");
     wln(self, "#define P_VBUF_KEY_C 0x5646425546494445LL");
-    wln(self, "#define P_VBUF_TAGGED(d) ((d) && ((const int64_t*)(d))[-3] == (int64_t)((uint64_t)P_VBUF_KEY_C + (uint64_t)(uintptr_t)(d)))");
+    wln(self, "#define P_VBUF_TAGGED(d) ((d) && (((uint64_t)(d)[-1] & ~0xFFULL) != P_BLOCK_MAGIC) && !P_IS_ARENA_HDR((d)[-1]) && ((const int64_t*)(d))[-3] == (int64_t)((uint64_t)P_VBUF_KEY_C + (uint64_t)(uintptr_t)(d)))");
     // J8: sensitive-buffer registry. A @zeroize Vec's header is marked by
     // p_sensitive_mark; every buffer it ever holds is kept in __p_sens_buf
     // with its byte size, so the wipe follows the buffer — through growth
@@ -17636,7 +17642,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // (RT8: emit_mem_return_runtime); larger blocks are pages of their own
     // (RT7: calloc's under AddressSanitizer or without an OS). A reused
     // block is zeroed, as fresh memory is (p_malloc_uninit's is not).
-    wln(self, "#define P_BLOCK_MAGIC 0xF1DE5A0000000000ULL");
+    // P_BLOCK_MAGIC is defined before the vector helpers, which inspect it.
     wln(self, "#define P_BLOCK_FREED 0xF1DE5B0000000000ULL");
     wln(self, "#define P_CLASS_LARGE 63");
     // Under AddressSanitizer every block comes from calloc and goes back to
