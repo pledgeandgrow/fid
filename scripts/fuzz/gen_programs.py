@@ -564,6 +564,9 @@ def main():
     ap.add_argument("--run-timeout", type=int, default=60,
                     help="seconds a program may run (times the batch scale)")
     a = ap.parse_args()
+    # The checked allocator runs the compiler with cwd=keep. Resolve the
+    # caller's relative path before any backend changes the working directory.
+    a.fid = os.path.abspath(a.fid)
     global RUN_TIMEOUT
     RUN_TIMEOUT = a.run_timeout
     backends = a.backends.split(",")

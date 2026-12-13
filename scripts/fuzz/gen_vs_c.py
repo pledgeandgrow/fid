@@ -256,8 +256,10 @@ class Gen:
         op = r.choice(["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "+", "*", "-"])
         a = self.expr(t, sc, d - 1)
         b = self.expr(t, sc, d - 1)
-        if a.lit and b.lit:
+        if a.lit:
             a = E(f"({a.fd} as {t})", ATOM, a.c)
+        if b.lit:
+            b = E(f"({b.fd} as {t})", ATOM, b.c)
         bits = BITS[t]
         if op in ("<<", ">>"):
             # the shift amount is masked to the width in the source
@@ -309,8 +311,10 @@ class Gen:
         t = r.choice(TYPES)
         a = self.expr(t, sc, max(0, d - 1))
         b = self.expr(t, sc, max(0, d - 1))
-        if a.lit and b.lit:
+        if a.lit:
             a = E(f"({a.fd} as {t})", ATOM, a.c)
+        if b.lit:
+            b = E(f"({b.fd} as {t})", ATOM, b.c)
         op = r.choice(["<", ">", "<=", ">=", "==", "!="])
         p = PREC[op]
         return E(f"{wrap(a, p + 1)} {op} {wrap(b, p + 1)}", p, f"(({a.c}) {op} ({b.c}))")

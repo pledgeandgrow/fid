@@ -17043,70 +17043,71 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // context, so seed one locally and restore the ucontext through the public
     // register API. The driver defines P_HAVE_LIBUNWIND only when the target
     // supplies the API (Darwin has it in libSystem); every other build keeps
-    // the _Unwind_Backtrace fallback. Zig's Darwin cross sysroot omits the
-    // header even though Apple's SDK supplies it, so probe the header too.
-    wln(self, "#if defined(__APPLE__) && defined(P_HAVE_LIBUNWIND) && defined(__has_include)");
+    // the _Unwind_Backtrace fallback. Zig's Darwin and FreeBSD cross sysroots
+    // can omit the public header even though the library is present, so declare
+    // the stable opaque public ABI there rather than unwinding the signal handler.
+    wln(self, "#if (defined(__APPLE__) || defined(__FreeBSD__)) && defined(P_HAVE_LIBUNWIND) && defined(__has_include)");
     wln(self, "#if !__has_include(<libunwind.h>)");
-    wln(self, "#undef P_HAVE_LIBUNWIND");
+    wln(self, "#define P_LIBUNWIND_OPAQUE 1");
     wln(self, "#endif");
     wln(self, "#endif");
-    wln(self, "#if defined(P_HAVE_LIBUNWIND) && ((defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64))) || (defined(__APPLE__) && (defined(__x86_64__) || defined(__aarch64__))))");
+    wln(self, "#if defined(P_HAVE_LIBUNWIND) && ((defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64))) || (defined(__APPLE__) && (defined(__x86_64__) || defined(__aarch64__))) || (defined(__FreeBSD__) && defined(__x86_64__)))");
+    wln(self, "#if defined(P_LIBUNWIND_OPAQUE)");
+    wln(self, "typedef struct { uint64_t data[167]; } unw_context_t;");
+    wln(self, "typedef struct { uint64_t data[204]; } unw_cursor_t;");
+    wln(self, "typedef uintptr_t unw_word_t;");
+    wln(self, "typedef int unw_regnum_t;");
+    wln(self, "typedef struct { unw_word_t start_ip, end_ip, lsda, handler, gp, flags; uint32_t format, unwind_info_size; unw_word_t unwind_info, extra; } unw_proc_info_t;");
+    wln(self, "extern int unw_getcontext(unw_context_t *);");
+    wln(self, "extern int unw_init_local(unw_cursor_t *, unw_context_t *);");
+    wln(self, "extern int unw_step(unw_cursor_t *);");
+    wln(self, "extern int unw_set_reg(unw_cursor_t *, unw_regnum_t, unw_word_t);");
+    wln(self, "extern int unw_get_proc_info(unw_cursor_t *, unw_proc_info_t *);");
+    wln(self, "#define UNW_REG_IP -1");
+    wln(self, "#define UNW_REG_SP -2");
+    wln(self, "#define UNW_AARCH64_X0 0");
+    wln(self, "enum { UNW_X86_64_RAX = 0, UNW_X86_64_RDX = 1, UNW_X86_64_RCX = 2, UNW_X86_64_RBX = 3, UNW_X86_64_RSI = 4, UNW_X86_64_RDI = 5, UNW_X86_64_RBP = 6, UNW_X86_64_RSP = 7, UNW_X86_64_R8 = 8, UNW_X86_64_R9 = 9, UNW_X86_64_R10 = 10, UNW_X86_64_R11 = 11, UNW_X86_64_R12 = 12, UNW_X86_64_R13 = 13, UNW_X86_64_R14 = 14, UNW_X86_64_R15 = 15, UNW_X86_64_RIP = 16 };");
+    wln(self, "#else");
     wln(self, "#include <libunwind.h>");
+    wln(self, "#endif");
     wln(self, "#include <ucontext.h>");
     wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max) {");
     wln(self, "    unw_context_t initial;");
     wln(self, "    unw_cursor_t cursor;");
     wln(self, "    unw_getcontext(&initial);");
     wln(self, "    ucontext_t* uc = (ucontext_t*)context;");
-    // Darwin's x86_thread_state64_t field order is not LLVM libunwind's
-    // register-array order. Fill the public unw_context_t representation
-    // before unw_init_local so its compact-unwind lookup starts at the
-    // interrupted PC rather than at the sampler or at a mis-seeded register.
+    // Darwin's x86_thread_state64_t already has LLVM libunwind's raw GPR
+    // order (rax, rbx, rcx, rdx, rdi, rsi, rbp, rsp, r8...r15, rip), which
+    // differs from the public UNW_X86_64_* enum. Copy it before init_local.
     wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
-    wln(self, "    initial.data[UNW_X86_64_RAX] = uc->uc_mcontext->__ss.__rax;");
-    wln(self, "    initial.data[UNW_X86_64_RDX] = uc->uc_mcontext->__ss.__rdx;");
-    wln(self, "    initial.data[UNW_X86_64_RCX] = uc->uc_mcontext->__ss.__rcx;");
-    wln(self, "    initial.data[UNW_X86_64_RBX] = uc->uc_mcontext->__ss.__rbx;");
-    wln(self, "    initial.data[UNW_X86_64_RSI] = uc->uc_mcontext->__ss.__rsi;");
-    wln(self, "    initial.data[UNW_X86_64_RDI] = uc->uc_mcontext->__ss.__rdi;");
-    wln(self, "    initial.data[UNW_X86_64_RBP] = uc->uc_mcontext->__ss.__rbp;");
-    wln(self, "    initial.data[UNW_X86_64_RSP] = uc->uc_mcontext->__ss.__rsp;");
-    wln(self, "    initial.data[UNW_X86_64_R8] = uc->uc_mcontext->__ss.__r8;");
-    wln(self, "    initial.data[UNW_X86_64_R9] = uc->uc_mcontext->__ss.__r9;");
-    wln(self, "    initial.data[UNW_X86_64_R10] = uc->uc_mcontext->__ss.__r10;");
-    wln(self, "    initial.data[UNW_X86_64_R11] = uc->uc_mcontext->__ss.__r11;");
-    wln(self, "    initial.data[UNW_X86_64_R12] = uc->uc_mcontext->__ss.__r12;");
-    wln(self, "    initial.data[UNW_X86_64_R13] = uc->uc_mcontext->__ss.__r13;");
-    wln(self, "    initial.data[UNW_X86_64_R14] = uc->uc_mcontext->__ss.__r14;");
-    wln(self, "    initial.data[UNW_X86_64_R15] = uc->uc_mcontext->__ss.__r15;");
-    wln(self, "    initial.data[UNW_X86_64_RIP] = uc->uc_mcontext->__ss.__rip;");
+    wln(self, "    memcpy(&initial, &uc->uc_mcontext->__ss, sizeof(uc->uc_mcontext->__ss));");
     wln(self, "#endif");
     wln(self, "    if (unw_init_local(&cursor, &initial) != 0) return 0;");
-    wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RAX, uc->uc_mcontext->__ss.__rax);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDX, uc->uc_mcontext->__ss.__rdx);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RCX, uc->uc_mcontext->__ss.__rcx);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RBX, uc->uc_mcontext->__ss.__rbx);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RSI, uc->uc_mcontext->__ss.__rsi);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDI, uc->uc_mcontext->__ss.__rdi);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RBP, uc->uc_mcontext->__ss.__rbp);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RSP, uc->uc_mcontext->__ss.__rsp);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R8, uc->uc_mcontext->__ss.__r8);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R9, uc->uc_mcontext->__ss.__r9);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R10, uc->uc_mcontext->__ss.__r10);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R11, uc->uc_mcontext->__ss.__r11);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R12, uc->uc_mcontext->__ss.__r12);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R13, uc->uc_mcontext->__ss.__r13);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R14, uc->uc_mcontext->__ss.__r14);");
-    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R15, uc->uc_mcontext->__ss.__r15);");
-    wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext->__ss.__rip);");
-    wln(self, "#elif defined(__APPLE__) && defined(__aarch64__)");
+    wln(self, "#if defined(__APPLE__) && defined(__aarch64__)");
     wln(self, "    for (int r = 0; r <= 28; r++) unw_set_reg(&cursor, UNW_AARCH64_X0 + r, uc->uc_mcontext->__ss.__x[r]);");
     wln(self, "    unw_set_reg(&cursor, UNW_AARCH64_X0 + 29, uc->uc_mcontext->__ss.__fp);");
     wln(self, "    unw_set_reg(&cursor, UNW_AARCH64_X0 + 30, uc->uc_mcontext->__ss.__lr);");
     wln(self, "    unw_set_reg(&cursor, UNW_REG_SP, uc->uc_mcontext->__ss.__sp);");
     wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext->__ss.__pc);");
-    wln(self, "#elif defined(__x86_64__)");
+    wln(self, "#elif defined(__FreeBSD__) && defined(__x86_64__)");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RAX, uc->uc_mcontext.mc_rax);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDX, uc->uc_mcontext.mc_rdx);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RCX, uc->uc_mcontext.mc_rcx);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RBX, uc->uc_mcontext.mc_rbx);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RSI, uc->uc_mcontext.mc_rsi);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDI, uc->uc_mcontext.mc_rdi);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RBP, uc->uc_mcontext.mc_rbp);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RSP, uc->uc_mcontext.mc_rsp);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R8, uc->uc_mcontext.mc_r8);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R9, uc->uc_mcontext.mc_r9);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R10, uc->uc_mcontext.mc_r10);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R11, uc->uc_mcontext.mc_r11);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R12, uc->uc_mcontext.mc_r12);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R13, uc->uc_mcontext.mc_r13);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R14, uc->uc_mcontext.mc_r14);");
+    wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R15, uc->uc_mcontext.mc_r15);");
+    wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext.mc_rip);");
+    wln(self, "#elif defined(__linux__) && defined(__x86_64__)");
     wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RAX, uc->uc_mcontext.gregs[REG_RAX]);");
     wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDX, uc->uc_mcontext.gregs[REG_RDX]);");
     wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RCX, uc->uc_mcontext.gregs[REG_RCX]);");
@@ -17124,11 +17125,11 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R14, uc->uc_mcontext.gregs[REG_R14]);");
     wln(self, "    unw_set_reg(&cursor, UNW_X86_64_R15, uc->uc_mcontext.gregs[REG_R15]);");
     wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext.gregs[REG_RIP]);");
-    wln(self, "#elif defined(__aarch64__)");
+    wln(self, "#elif defined(__linux__) && defined(__aarch64__)");
     wln(self, "    for (int r = 0; r <= 30; r++) unw_set_reg(&cursor, UNW_AARCH64_X0 + r, uc->uc_mcontext.regs[r]);");
     wln(self, "    unw_set_reg(&cursor, UNW_REG_SP, uc->uc_mcontext.sp);");
     wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext.pc);");
-    wln(self, "#else");
+    wln(self, "#elif defined(__linux__)");
     wln(self, "    for (int r = 1; r < 32; r++) unw_set_reg(&cursor, r, uc->uc_mcontext.__gregs[r]);");
     wln(self, "    unw_set_reg(&cursor, UNW_REG_IP, uc->uc_mcontext.__gregs[REG_PC]);");
     wln(self, "#endif");

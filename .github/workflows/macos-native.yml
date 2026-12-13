@@ -33,15 +33,15 @@ on:
   workflow_dispatch:
 
 jobs:
-  macos-native:
+  macos-native-build:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    # about 90 minutes of this is the three-stage build (the heavy C units
-    # one at a time: scripts/build-units.sh)
-    timeout-minutes: 300
+    # The three-stage build and focused gates share one job. The full suite
+    # runs separately below so its timeout does not include this build.
+    timeout-minutes: 360
     env:
       RUST_MIN_STACK: "268435456"   # rustc overflowed its stack (SIGBUS) on macos-15-intel
     steps:
@@ -176,6 +176,55 @@ jobs:
       - name: 'lldb on the native build (TL5): breakpoints, variables, bt, dwarfdump --verify'
         run: bash tests/nattools/macos_lldb_check.sh release/fid
 
+      - name: Keep the compiler for the suite job
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-native-fid-${{ steps.tgt.outputs.target }}
+          path: release/fid
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-native-suite:
+    needs: macos-native-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/fid-toolchain
+
+      - name: coreutils
+        run: |
+          brew install coreutils || true
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Pick the macOS target for this host
+        id: tgt
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            echo "target=aarch64-macos" >> "$GITHUB_OUTPUT"
+          else
+            echo "target=x86_64-macos" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore the compiler built by the gate job
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-native-fid-${{ steps.tgt.outputs.target }}
+          path: release
+
+      - name: Check the restored compiler
+        run: |
+          chmod +x release/fid
+          test -x release/fid
+
+      # PL7: the whole suite through the machine layer on this Mac, each test
+      # against `fid run` (output, exit code, panic message). This remains a
+      # required job with the complete suite and its own full time budget.
       - name: Suite through the native backend, compared with the interpreter
         env:
           TARGET: ${{ steps.tgt.outputs.target }}
