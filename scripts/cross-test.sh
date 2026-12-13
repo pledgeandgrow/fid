@@ -51,6 +51,30 @@ set -u
 export LC_ALL=C
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$(pwd)
+export ROOT
+# macOS and a minimal FreeBSD need no GNU coreutils just for a timeout. Keep
+# using the system command when present; otherwise export the same interface
+# to build_one's child shells and to the generated run-all.sh below.
+if ! command -v timeout > /dev/null 2>&1; then
+  if command -v gtimeout > /dev/null 2>&1; then
+    timeout() { gtimeout "$@"; }
+  else
+    FID_TIMEOUT_PY=""
+    for p in python3 python; do
+      if command -v "$p" > /dev/null 2>&1 && "$p" -c 'import sys; sys.exit(sys.version_info[0] < 3)' > /dev/null 2>&1; then
+        FID_TIMEOUT_PY="$p"
+        break
+      fi
+    done
+    if [ -z "$FID_TIMEOUT_PY" ]; then
+      echo "cross-test: timeout needs GNU coreutils, gtimeout, or Python 3"
+      exit 2
+    fi
+    timeout() { "$FID_TIMEOUT_PY" "$ROOT/scripts/timeout.py" "$@"; }
+    export FID_TIMEOUT_PY
+  fi
+  export -f timeout
+fi
 TARGET="${1:-}"
 if [ -z "$TARGET" ]; then sed -n '2,22p' "$0"; exit 1; fi
 shift
@@ -354,6 +378,16 @@ run_view() {
 case "$OUT" in /*|?:*) OUTR=$(run_view "$OUT") ;; *) OUTR="$OUT" ;; esac
 {
   echo '#!/bin/bash'
+  echo 'if ! command -v timeout > /dev/null 2>&1; then'
+  echo '  if command -v gtimeout > /dev/null 2>&1; then timeout() { gtimeout "$@"; }'
+  echo '  else'
+  echo '    FID_TIMEOUT_PY=""; for p in python3 python; do'
+  echo '      if command -v "$p" > /dev/null 2>&1 && "$p" -c '\''import sys; sys.exit(sys.version_info[0] < 3)'\'' > /dev/null 2>&1; then FID_TIMEOUT_PY="$p"; break; fi'
+  echo '    done'
+  echo '    [ -n "$FID_TIMEOUT_PY" ] || { echo "run-all: timeout needs GNU coreutils, gtimeout, or Python 3"; exit 2; }'
+  echo '    timeout() { "$FID_TIMEOUT_PY" scripts/timeout.py "$@"; }'
+  echo '  fi'
+  echo 'fi'
   if [ "$OUTR" = "$OUT" ] && case "$OUT" in /*|?:*) false ;; *) true ;; esac; then
     # Back from $OUT (relative to the root) to the root
     echo "cd \"\$(dirname \"\$0\")/$(echo "${OUT%/}" | sed -E 's#^\./##; s#[^/]+#..#g')\""

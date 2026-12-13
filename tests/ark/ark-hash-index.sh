@@ -120,7 +120,8 @@ printf '[package]\nname = "fapp"\n\n[dependencies]\nflib = { path = "../flib/fli
 expect_ok "ark install of a single-file pact" fapp f-install.log install
 has "its lock is a SHA-256" "$W/fapp/ark.lock" 'resolved = "sha256:'
 F="$(fnv_file "$W/fapp/ark_modules/flib.fd")"
-sed -i "s/^resolved = \"sha256:[0-9a-f]*\"/resolved = \"$F\"/" "$W/fapp/ark.lock"
+sed "s/^resolved = \"sha256:[0-9a-f]*\"/resolved = \"$F\"/" "$W/fapp/ark.lock" > "$W/fapp/ark.lock.new"
+mv "$W/fapp/ark.lock.new" "$W/fapp/ark.lock"
 has "the lock now holds the old FNV hash" "$W/fapp/ark.lock" "resolved = \"$F\""
 expect_ok "ark audit accepts the old FNV lock" fapp f-audit.log audit
 has "with a warning" "$W/f-audit.log" 'an old FNV hash'
@@ -129,7 +130,8 @@ has "install warns" "$W/f-install2.log" 'old FNV hash'
 hasnt "no mismatch for the old lock" "$W/f-install2.log" 'hash mismatch'
 has "and records the SHA-256" "$W/fapp/ark.lock" 'resolved = "sha256:'
 # an old lock that does not match is a change, not accepted
-sed -i "s/^resolved = \"sha256:[0-9a-f]*\"/resolved = \"fnv:12345\"/" "$W/fapp/ark.lock"
+sed "s/^resolved = \"sha256:[0-9a-f]*\"/resolved = \"fnv:12345\"/" "$W/fapp/ark.lock" > "$W/fapp/ark.lock.new"
+mv "$W/fapp/ark.lock.new" "$W/fapp/ark.lock"
 expect_fail "ark audit: an old FNV lock that does not match" fapp f-audit2.log audit
 has "audit names the change" "$W/f-audit2.log" 'CHANGED: ark.lock has fnv:12345'
 

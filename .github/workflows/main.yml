@@ -462,6 +462,12 @@ jobs:
           path: release
       - name: Restore the binary
         run: chmod +x release/fid-dev && release/fid-dev version
+      - name: Windows SQLite runtime for the Wine tests
+        run: |
+          mkdir -p build/wine-dll
+          curl -fL --retry 3 https://sqlite.org/2026/sqlite-dll-win-x64-3550000.zip -o build/wine-dll/sqlite.zip
+          python3 -c 'import hashlib, zipfile; p = "build/wine-dll/sqlite.zip"; assert hashlib.sha3_256(open(p, "rb").read()).hexdigest() == "5f7a30b2c16df8173222e9f2d32713ee894c0b8bc71e378d5880043ed3820a14"; zipfile.ZipFile(p).extract("sqlite3.dll", "build/wine-dll")'
+          echo "WINEPATH=Z:$GITHUB_WORKSPACE/build/wine-dll" >> "$GITHUB_ENV"
       - name: The suite as Windows PEs built by this Linux fid, run under wine (TL6)
         env:
           FID: release/fid-dev
@@ -472,7 +478,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends wine wine64
-          bash scripts/cross-test.sh x86_64-windows-pe
+          wine --version
+          cp scripts/lane-skips.txt build/wine-lane-skips.txt
+          cat >> build/wine-lane-skips.txt <<'EOF'
+          x86_64-windows-pe test_crypto_bind_rsa Wine BCrypt/GnuTLS OAEP cannot decrypt empty messages and accepts two invalid vectors; real Windows runs this test
+          x86_64-windows-pe test_tls13_local Wine Schannel cannot load this certificate with TLS 1.3; real Windows runs this test
+          x86_64-windows-pe test_unix_socket Wine ws2_32 refuses the AF_UNIX bind; real Windows runs this test
+          x86_64-windows-pe test_process_env_inject Wine cmd does not propagate a value containing & through this shell command; real Windows runs this test
+          x86_64-windows-pe test_process_command Wine cmd loses merged stderr and the same environment value; real Windows runs this test
+          x86_64-windows-pe test_files_spec Wine cmd loses redirected stderr (echo err_text 1>&2); real Windows runs this test
+          EOF
+          LANE_SKIPS=build/wine-lane-skips.txt bash scripts/cross-test.sh x86_64-windows-pe
       - name: Windows PEs from Linux, results
         if: always()
         uses: actions/upload-artifact@v4

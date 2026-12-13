@@ -17057,14 +17057,31 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    unw_context_t initial;");
     wln(self, "    unw_cursor_t cursor;");
     wln(self, "    unw_getcontext(&initial);");
-    // Darwin's unw_context_t starts with the raw x86-64 thread state. Seed
-    // it before unw_init_local: setting only the cursor's registers afterwards
-    // leaves Apple's compact-unwind lookup associated with the sampler frame.
+    wln(self, "    ucontext_t* uc = (ucontext_t*)context;");
+    // Darwin's x86_thread_state64_t field order is not LLVM libunwind's
+    // register-array order. Fill the public unw_context_t representation
+    // before unw_init_local so its compact-unwind lookup starts at the
+    // interrupted PC rather than at the sampler or at a mis-seeded register.
     wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
-    wln(self, "    memcpy(&initial, &((ucontext_t*)context)->uc_mcontext->__ss, sizeof(((ucontext_t*)context)->uc_mcontext->__ss));");
+    wln(self, "    initial.data[UNW_X86_64_RAX] = uc->uc_mcontext->__ss.__rax;");
+    wln(self, "    initial.data[UNW_X86_64_RDX] = uc->uc_mcontext->__ss.__rdx;");
+    wln(self, "    initial.data[UNW_X86_64_RCX] = uc->uc_mcontext->__ss.__rcx;");
+    wln(self, "    initial.data[UNW_X86_64_RBX] = uc->uc_mcontext->__ss.__rbx;");
+    wln(self, "    initial.data[UNW_X86_64_RSI] = uc->uc_mcontext->__ss.__rsi;");
+    wln(self, "    initial.data[UNW_X86_64_RDI] = uc->uc_mcontext->__ss.__rdi;");
+    wln(self, "    initial.data[UNW_X86_64_RBP] = uc->uc_mcontext->__ss.__rbp;");
+    wln(self, "    initial.data[UNW_X86_64_RSP] = uc->uc_mcontext->__ss.__rsp;");
+    wln(self, "    initial.data[UNW_X86_64_R8] = uc->uc_mcontext->__ss.__r8;");
+    wln(self, "    initial.data[UNW_X86_64_R9] = uc->uc_mcontext->__ss.__r9;");
+    wln(self, "    initial.data[UNW_X86_64_R10] = uc->uc_mcontext->__ss.__r10;");
+    wln(self, "    initial.data[UNW_X86_64_R11] = uc->uc_mcontext->__ss.__r11;");
+    wln(self, "    initial.data[UNW_X86_64_R12] = uc->uc_mcontext->__ss.__r12;");
+    wln(self, "    initial.data[UNW_X86_64_R13] = uc->uc_mcontext->__ss.__r13;");
+    wln(self, "    initial.data[UNW_X86_64_R14] = uc->uc_mcontext->__ss.__r14;");
+    wln(self, "    initial.data[UNW_X86_64_R15] = uc->uc_mcontext->__ss.__r15;");
+    wln(self, "    initial.data[UNW_X86_64_RIP] = uc->uc_mcontext->__ss.__rip;");
     wln(self, "#endif");
     wln(self, "    if (unw_init_local(&cursor, &initial) != 0) return 0;");
-    wln(self, "    ucontext_t* uc = (ucontext_t*)context;");
     wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
     wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RAX, uc->uc_mcontext->__ss.__rax);");
     wln(self, "    unw_set_reg(&cursor, UNW_X86_64_RDX, uc->uc_mcontext->__ss.__rdx);");

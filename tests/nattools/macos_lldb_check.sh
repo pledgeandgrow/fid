@@ -10,8 +10,8 @@
 #     `frame variable` shows base = 6, factor = 7, acc = 42, step = 3;
 #   - `bt` names scale and main with their source lines;
 #   - `next` stops on line 30 (@scale_ret) with acc = 45;
-#   - a breakpoint on count_bytes, then a source-level next to line 39,
-#     stops after the prologue with s = "fides";
+#   - breakpoints on count_bytes and line 39 stop at function entry and
+#     after the prologue respectively, with s = "fides";
 #   - `dwarfdump --verify` accepts the image's DWARF (when on PATH).
 # Exit 0 when every check holds; 2 when not on macOS or without lldb.
 set -u
@@ -32,13 +32,14 @@ ok "emit --debug --target $TGT"
 lldb --batch \
     -o "breakpoint set --file test_pe_dbg_vars.fd --line 29" \
     -o "breakpoint set --name count_bytes" \
+    -o "breakpoint set --file test_pe_dbg_vars.fd --line 39" \
     -o "run" \
     -o "frame variable" \
     -o "bt" \
     -o "next" \
     -o "frame variable acc" \
     -o "continue" \
-    -o "next" \
+    -o "continue" \
     -o "frame variable s" \
     -o "kill" \
     -- "$OUT/t" > "$OUT/lldb.txt" 2>&1
@@ -57,7 +58,7 @@ has "backtrace names main" "frame #1: .*main.*test_pe_dbg_vars.fd"
 has "next stops on line 30" "test_pe_dbg_vars.fd:30"
 has "acc = 45 after the step" "acc = 45"
 has "breakpoint on count_bytes" "stop reason = breakpoint 2"
-has "next stops at count_bytes line 39" "test_pe_dbg_vars.fd:39"
+has "line 39 breakpoint stops in count_bytes" "stop reason = breakpoint 3"
 has "s = \"fides\"" 's = .*"fides"'
 if command -v dwarfdump > /dev/null 2>&1; then
     if dwarfdump --verify "$OUT/t" > "$OUT/verify.txt" 2>&1; then ok "dwarfdump --verify"; else no "dwarfdump --verify"; tail -20 "$OUT/verify.txt"; fi

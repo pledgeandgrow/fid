@@ -17,7 +17,8 @@
 
 extern "C" {
     // msvcrt.dll
-    fn fopen as pe_c_fopen(path: str, mode: str) -> i64;
+    fn fopen as pe_c_fopen_a(path: str, mode: str) -> i64;
+    fn _wfopen as pe_c_wfopen(path: i64, mode: i64) -> i64;
     fn rand_s as pe_c_rand_s(v: i64) -> i32;
     fn memcpy as pe_c_memcpy(dst: i64, src: i64, n: i64) -> i64;
     fn fclose as pe_c_fclose(f: i64) -> i32;
@@ -26,7 +27,8 @@ extern "C" {
     fn fputs as pe_c_fputs(s: str, f: i64) -> i32;
     fn fseek as pe_c_fseek(f: i64, offset: i64, whence: i64) -> i32;
     fn ftell as pe_c_ftell(f: i64) -> i32;
-    fn remove as pe_c_remove(path: str) -> i32;
+    fn remove as pe_c_remove_a(path: str) -> i32;
+    fn _wremove as pe_c_wremove(path: i64) -> i32;
     // a raw word, 0 when unset: typed str, the result was owned through
     // p_str_take, which turns a null into "" (MI17, known-bugs 2g.95: every
     // unset variable read as set and empty, env_var gave Some(""))
@@ -39,16 +41,24 @@ extern "C" {
     fn _snprintf as pe_c_fmt_prec(buf: i64, size: i64, fmt: str, prec: i64, x: f64) -> i32;
     fn _snprintf as pe_c_fmt_f64(buf: i64, size: i64, fmt: str, x: f64) -> i32;
     fn system as pe_c_system(cmd: str) -> i64;
-    fn rename as pe_c_rename(a: str, b: str) -> i32;
+    fn rename as pe_c_rename_a(a: str, b: str) -> i32;
+    fn _wrename as pe_c_wrename(a: i64, b: i64) -> i32;
     // kernel32.dll
     fn GetSystemTimeAsFileTime as pe_k_system_time(out: i64);
     fn ExitProcess as pe_k_exit_process(code: i64);
     fn GetCurrentProcessId as pe_k_getpid() -> i64;
-    fn GetFileAttributesA as pe_k_attrs(path: str) -> i64;
-    fn CreateDirectoryA as pe_k_mkdir(path: str, sa: i64) -> i32;
-    fn RemoveDirectoryA as pe_k_rmdir(path: str) -> i32;
-    fn FindFirstFileA as pe_k_find_first(pat: str, data: i64) -> i64;
-    fn FindNextFileA as pe_k_find_next(h: i64, data: i64) -> i32;
+    fn GetFileAttributesA as pe_k_attrs_a(path: str) -> i64;
+    fn GetFileAttributesW as pe_k_attrs_w(path: i64) -> i64;
+    fn CreateDirectoryA as pe_k_mkdir_a(path: str, sa: i64) -> i32;
+    fn CreateDirectoryW as pe_k_mkdir_w(path: i64, sa: i64) -> i32;
+    fn RemoveDirectoryA as pe_k_rmdir_a(path: str) -> i32;
+    fn RemoveDirectoryW as pe_k_rmdir_w(path: i64) -> i32;
+    fn FindFirstFileA as pe_k_find_first_a(pat: str, data: i64) -> i64;
+    fn FindFirstFileW as pe_k_find_first_w(pat: i64, data: i64) -> i64;
+    fn FindNextFileA as pe_k_find_next_a(h: i64, data: i64) -> i32;
+    fn FindNextFileW as pe_k_find_next_w(h: i64, data: i64) -> i32;
+    fn MultiByteToWideChar as pe_k_utf8_to_wide(cp: i64, flags: i64, s: i64, slen: i64, out: i64, outlen: i64) -> i64;
+    fn WideCharToMultiByte as pe_k_wide_to_utf8(cp: i64, flags: i64, w: i64, wlen: i64, out: i64, outlen: i64, default_char: i64, used_default: i64) -> i64;
     fn FindClose as pe_k_find_close(h: i64) -> i32;
     fn GetStdHandle as pe_k_std_handle(n: i64) -> i64;
     fn ReadFile as pe_k_read_file(h: i64, buf: i64, n: i64, read_out: i64, ovl: i64) -> i32;
@@ -1146,6 +1156,104 @@ pub fn pert_char_to_str(c: i64) -> str {
 
 // ─── Files (C stdio, binary mode) ───────────────────────────────────────
 
+// BG429: source text and paths are UTF-8. Use the Windows wide APIs for valid
+// UTF-8, with the old narrow API as a fallback for code-page byte paths.
+// A null conversion result therefore means "try narrow", not "path missing".
+fn pe_w_of_utf8(s: str) -> i64 {
+    if pe_str_is_null(s) {
+        return 0;
+    }
+    var n: i64 = pe_k_utf8_to_wide(65001, 8, s as i64, -1, 0, 0);
+    if n <= 0 {
+        return 0;
+    }
+    var w: i64 = p_malloc(n * 2);
+    if w == 0 {
+        return 0;
+    }
+    if pe_k_utf8_to_wide(65001, 8, s as i64, -1, w, n) <= 0 {
+        p_free(w);
+        return 0;
+    }
+    return w;
+}
+
+fn pe_c_fopen(path: str, mode: str) -> i64 {
+    var wp: i64 = pe_w_of_utf8(path);
+    var wm: i64 = pe_w_of_utf8(mode);
+    if wp != 0 && wm != 0 {
+        var f: i64 = pe_c_wfopen(wp, wm);
+        p_free(wp);
+        p_free(wm);
+        return f;
+    }
+    if wp != 0 {
+        p_free(wp);
+    }
+    if wm != 0 {
+        p_free(wm);
+    }
+    return pe_c_fopen_a(path, mode);
+}
+
+fn pe_c_remove(path: str) -> i32 {
+    var w: i64 = pe_w_of_utf8(path);
+    if w != 0 {
+        var r: i32 = pe_c_wremove(w);
+        p_free(w);
+        return r;
+    }
+    return pe_c_remove_a(path);
+}
+
+fn pe_c_rename(a: str, b: str) -> i32 {
+    var wa: i64 = pe_w_of_utf8(a);
+    var wb: i64 = pe_w_of_utf8(b);
+    if wa != 0 && wb != 0 {
+        var r: i32 = pe_c_wrename(wa, wb);
+        p_free(wa);
+        p_free(wb);
+        return r;
+    }
+    if wa != 0 {
+        p_free(wa);
+    }
+    if wb != 0 {
+        p_free(wb);
+    }
+    return pe_c_rename_a(a, b);
+}
+
+fn pe_k_attrs(path: str) -> i64 {
+    var w: i64 = pe_w_of_utf8(path);
+    if w != 0 {
+        var a: i64 = pe_k_attrs_w(w);
+        p_free(w);
+        return a;
+    }
+    return pe_k_attrs_a(path);
+}
+
+fn pe_k_mkdir(path: str, sa: i64) -> i32 {
+    var w: i64 = pe_w_of_utf8(path);
+    if w != 0 {
+        var r: i32 = pe_k_mkdir_w(w, sa);
+        p_free(w);
+        return r;
+    }
+    return pe_k_mkdir_a(path, sa);
+}
+
+fn pe_k_rmdir(path: str) -> i32 {
+    var w: i64 = pe_w_of_utf8(path);
+    if w != 0 {
+        var r: i32 = pe_k_rmdir_w(w);
+        p_free(w);
+        return r;
+    }
+    return pe_k_rmdir_a(path);
+}
+
 pub fn pert_file_exists(path: str) -> bool {
     var f: i64 = pe_c_fopen(path, "rb");
     if f == 0 {
@@ -1163,6 +1271,28 @@ pub fn pert_file_append(path: str, content: str) -> i64 {
     // C4: a failed write or flush (full disk) is -1, as on the C runtime.
     // BG81: the string's counted length, zero bytes included (fputs
     // stopped at the first), as the C runtime and p_file_write
+    var n: i64 = 0;
+    if !pe_str_is_null(content) {
+        n = p_str_length(content as i64);
+    }
+    var bad: bool = false;
+    if n > 0 {
+        bad = pe_c_fwrite(content as i64, 1, n, f) != n;
+    }
+    if (pe_c_fclose(f) as i64) != 0 {
+        bad = true;
+    }
+    if bad {
+        return -1;
+    }
+    return 0;
+}
+
+pub fn pert_file_write(path: str, content: str) -> i64 {
+    var f: i64 = pe_c_fopen(path, "wb");
+    if f == 0 {
+        return -1;
+    }
     var n: i64 = 0;
     if !pe_str_is_null(content) {
         n = p_str_length(content as i64);
@@ -1286,7 +1416,18 @@ extern "C" {
 }
 
 extern "C" link "kernel32.dll" {
-    fn GetFileAttributesExA as pe_k_attrs_ex(path: str, level: i64, data: i64) -> i32;
+    fn GetFileAttributesExA as pe_k_attrs_ex_a(path: str, level: i64, data: i64) -> i32;
+    fn GetFileAttributesExW as pe_k_attrs_ex_w(path: i64, level: i64, data: i64) -> i32;
+}
+
+fn pe_k_attrs_ex(path: str, level: i64, data: i64) -> i32 {
+    var w: i64 = pe_w_of_utf8(path);
+    if w != 0 {
+        var r: i32 = pe_k_attrs_ex_w(w, level, data);
+        p_free(w);
+        return r;
+    }
+    return pe_k_attrs_ex_a(path, level, data);
 }
 
 /// Up to n bytes from byte `offset`, one element each; empty past the end
@@ -1716,11 +1857,12 @@ pub fn pert_getpid() -> i64 {
     return pe_k_getpid();
 }
 
-/// Read a whole file into a NUL-terminated heap str; "" on failure.
-fn pe_read_all(path: str) -> str {
+/// Read a whole file into a NUL-terminated heap str; null on failure.
+pub fn pert_file_read(path: str) -> str {
+    var none: i64 = 0;
     var f: i64 = pe_c_fopen(path, "rb");
     if f == 0 {
-        return "";
+        return none;
     }
     pe_c_fseek(f, 0, 2);
     var n: i64 = pe_c_ftell(f);
@@ -1741,6 +1883,15 @@ fn pe_read_all(path: str) -> str {
     return p_str_adopt(buf);
 }
 
+/// Process output uses an empty string when its temporary file is unreadable.
+fn pe_read_all(path: str) -> str {
+    var s: str = pert_file_read(path);
+    if (s as i64) == 0 {
+        return "";
+    }
+    return s;
+}
+
 /// Entry names of a directory in byte order joined by '\n' (no "./..");
 /// "" on failure. BG435: one FindFirstFile walk, each name copied as it
 /// comes (the buffer was sized by a first walk and filled, unbounded, by a
@@ -1752,33 +1903,67 @@ pub fn pert_dir_list(path: str) -> str {
         return "";
     }
     var pat: str = path + "\\*";
-    // WIN32_FIND_DATAA: 318 bytes; cFileName[260] at offset 44.
+    var wpat: i64 = pe_w_of_utf8(pat);
+    var wide: bool = wpat != 0;
+    // WIN32_FIND_DATAA occupies 320 bytes and W 592; cFileName is at 44 in both.
     var data: i64 = p_malloc(592);
-    var h: i64 = pe_k_find_first(pat, data);
+    var h: i64 = 0;
+    if wide {
+        h = pe_k_find_first_w(wpat, data);
+    } else {
+        h = pe_k_find_first_a(pat, data);
+    }
     if h == -1 {
         p_free(data);
+        if wide {
+            p_free(wpat);
+        }
         return "";
     }
     var names: Vec<i64> = Vec::new();
     var more: i64 = 1;
     while more != 0 {
-        var name_len: i64 = 0;
-        while name_len < 260 && pe_byte_at(data + 44, name_len) != 0 {
-            name_len = name_len + 1;
-        }
-        var first_ch: i64 = pe_byte_at(data + 44, 0);
-        var is_dot: bool = first_ch == 46 && (name_len == 1 || (name_len == 2 && pe_byte_at(data + 44, 1) == 46));
-        if !is_dot {
-            var nm: i64 = p_str_buf(name_len);
+        var nm: i64 = 0;
+        if wide {
+            var n: i64 = pe_k_wide_to_utf8(65001, 0, data + 44, -1, 0, 0, 0, 0);
+            if n > 0 {
+                nm = p_str_buf(n - 1);
+                if pe_k_wide_to_utf8(65001, 0, data + 44, -1, nm, n, 0, 0) <= 0 {
+                    p_str_free(nm);
+                    nm = 0;
+                }
+            }
+        } else {
+            var name_len: i64 = 0;
+            while name_len < 260 && pe_byte_at(data + 44, name_len) != 0 {
+                name_len = name_len + 1;
+            }
+            nm = p_str_buf(name_len);
             if name_len > 0 {
                 pe_c_memcpy(nm, data + 44, name_len);
             }
-            names.push(nm);
         }
-        more = pe_k_find_next(h, data);
+        if nm != 0 {
+            var name_len: i64 = p_str_length(nm);
+            var first_ch: i64 = pe_byte_at(nm, 0);
+            var is_dot: bool = first_ch == 46 && (name_len == 1 || (name_len == 2 && pe_byte_at(nm, 1) == 46));
+            if is_dot {
+                p_str_free(nm);
+            } else {
+                names.push(nm);
+            }
+        }
+        if wide {
+            more = pe_k_find_next_w(h, data);
+        } else {
+            more = pe_k_find_next_a(h, data);
+        }
     }
     pe_k_find_close(h);
     p_free(data);
+    if wide {
+        p_free(wpat);
+    }
     // insertion sort, as linux_runtime/sys.fd pert_dir_list
     var i: i64 = 1;
     while i < names.len() {

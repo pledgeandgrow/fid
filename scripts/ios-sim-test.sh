@@ -128,6 +128,7 @@ for f in "${TESTS[@]}"; do
     fi
     timeout 60 xcrun simctl spawn "$UDID" "$(cd "$OUT" && pwd)/$b.bin" < /dev/null > "$OUT/$b.actual" 2> "$OUT/$b.stderr"
     rc=$?
+    echo "$rc" > "$OUT/$b.actual_rc"
     erc=$(cat "$OUT/$b.expected_rc")
     want="$OUT/$b.expected"
     if [ "$erc" = 124 ] || { [ "$erc" != 0 ] && [ -n "$(expected_block "$f")" ]; }; then
