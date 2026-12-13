@@ -213,12 +213,15 @@ has "build: the same error" "$W/c-build.log" "pact 'netpact' uses capabilities"
 expect_fail "ark audit fails" capp c-audit2.log audit
 has "audit shows what it uses" "$W/c-audit2.log" 'uses: net'
 expect_fail "ark install fails" capp c-install2.log install
-sed -i 's/^netpact = \[\]$/netpact = ["net"]/' "$W/capp/ark.toml"
+# BSD sed needs an argument after -i; a temporary file works everywhere.
+sed 's/^netpact = \[\]$/netpact = ["net"]/' "$W/capp/ark.toml" > "$W/capp/ark.toml.next"
+mv "$W/capp/ark.toml.next" "$W/capp/ark.toml"
 expect_ok "granted: ark install" capp c-install3.log install
 expect_ok "granted: ark audit" capp c-audit3.log audit
 expect_ok "granted: ark build --dry-run" capp c-build2.log build --dry-run
 # no [capabilities] section: nothing is checked
-sed -i '/^\[capabilities\]$/,$d' "$W/capp/ark.toml"
+sed '/^\[capabilities\]$/,$d' "$W/capp/ark.toml" > "$W/capp/ark.toml.next"
+mv "$W/capp/ark.toml.next" "$W/capp/ark.toml"
 printf 'pub fn fetch() -> i64 {\n    return p_system("true");\n}\n' > "$W/netpact/src/lib.fd"
 mkrepo netpact v0.3.0
 expect_ok "without [capabilities]: ark update" capp c-update2.log update

@@ -211,7 +211,8 @@ need PL3 $W/main.yml "run: bash tests/tooling/tier2_compare_check.sh"
 # RL2: every lane scripts/suite-all.sh knows runs on every push and pull
 # request (tier1.yml's platforms, suite-all.yml's riscv64 and wasm32 lanes)
 need RL2 $W/main.yml 'run: bash scripts/suite-all.sh ${{ matrix.lanes }}'
-need RL2 $W/main.yml 'lanes: "c:riscv64-linux native:riscv64-linux"'
+need RL2 $W/main.yml 'lanes: "c:riscv64-linux"'
+need RL2 $W/main.yml 'lanes: "native:riscv64-linux"'
 need RL2 $W/main.yml 'lanes: "c:wasm32-wasi"'
 need RL2 $W/main.yml "run: bash tests/tooling/wasm-c-2g61-check.sh release/fid"
 need RL2 scripts/suite-all.sh 'if [ "${LIST_LANES:-}" = 1 ]; then'

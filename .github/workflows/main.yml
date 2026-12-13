@@ -163,7 +163,8 @@ jobs:
 
   build-macos-arm:
     runs-on: macos-15
-    timeout-minutes: 90
+    # Zig was still compiling units normally when 90 minutes elapsed.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -467,6 +468,7 @@ jobs:
           NATIVE: "1"
           JOBS: "4"
           WINEDEBUG: "-all"
+          CI_FAILURE_DETAILS: "1"
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends wine wine64
@@ -476,7 +478,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cross-windows-from-linux-${{ github.run_id }}
-          path: build/cross/x86_64-windows-pe-native/results.txt
+          path: |
+            build/cross/x86_64-windows-pe-native/results.txt
+            build/cross/x86_64-windows-pe-native/*.expected
+            build/cross/x86_64-windows-pe-native/*.expected_rc
+            build/cross/x86_64-windows-pe-native/*.actual
+            build/cross/x86_64-windows-pe-native/*.actual_rc
+            build/cross/x86_64-windows-pe-native/*.stderr
           if-no-files-found: ignore
           retention-days: 14
 
@@ -492,8 +500,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: riscv64
-            lanes: "c:riscv64-linux native:riscv64-linux"
+          # Each full suite gets its own budget; together they exceeded it
+          # after the C lane had already passed every applicable test.
+          - name: riscv64-c
+            lanes: "c:riscv64-linux"
+          - name: riscv64-native
+            lanes: "native:riscv64-linux"
           - name: wasm32
             lanes: "c:wasm32-wasi"
     runs-on: ubuntu-latest
@@ -510,7 +522,7 @@ jobs:
       - name: qemu-user
         run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
       - name: RISC-V C library for qemu-user (CI4; dynamic native programs)
-        if: matrix.name == 'riscv64'
+        if: startsWith(matrix.name, 'riscv64')
         run: sudo apt-get install -y -qq libc6-riscv64-cross
       - uses: actions/download-artifact@v4
         with:
@@ -1114,13 +1126,20 @@ jobs:
       - name: Compare with the interpreter's output
         env:
           HOST_ARCH: aarch64
+          CI_FAILURE_DETAILS: "1"
         run: COMPARE_ONLY=1 OUT=build/tier2/lanes/c-aarch64-windows bash scripts/cross-test.sh aarch64-windows
       - name: Keep the per-test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tier2-windows-arm64-results-${{ github.run_id }}
-          path: build/tier2/lanes/c-aarch64-windows/results.txt
+          path: |
+            build/tier2/lanes/c-aarch64-windows/results.txt
+            build/tier2/lanes/c-aarch64-windows/*.expected
+            build/tier2/lanes/c-aarch64-windows/*.expected_rc
+            build/tier2/lanes/c-aarch64-windows/*.actual
+            build/tier2/lanes/c-aarch64-windows/*.actual_rc
+            build/tier2/lanes/c-aarch64-windows/*.stderr
           if-no-files-found: ignore
           retention-days: 14
 

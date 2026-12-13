@@ -92,6 +92,12 @@ fn pe_m(k: i64, a: i64, b: i64, c: i64) -> i64 {
     return nat_mac_call(k, a, b, c, 0, 0, 0);
 }
 
+/// libc's int -1 can be zero-extended by the eax/w0 result write. Recognize
+/// that word as an error too; pointer and 64-bit results keep their full value.
+fn pe_mac_is_error(r: i64) -> bool {
+    return r == 0 - 1 || r == 4294967295;
+}
+
 var pe_mac_top: i64 = 0;  // the start block (nat_start_sp reads it)
 var pe_mac_info: i64 = 0;  // the siginfo handed to pe_on_signal
 var pe_mac_tls_key: i64 = 0;  // *i64: the pthread key for the thread block
@@ -280,7 +286,7 @@ fn pe_mac_mmap(n: i64) -> i64 {
 }
 
 fn pe_mac_mprotect(addr: i64, len: i64, prot: i64) -> i64 {
-    if pe_m(PE_M_MPROTECT, addr, len, prot) < 0 {
+    if pe_mac_is_error(pe_m(PE_M_MPROTECT, addr, len, prot)) {
         return 0 - 22;
     }
     return 0;
@@ -299,7 +305,7 @@ fn pe_mac_stat(path: i64, st: i64) -> i64 {
     pe_zero(buf, 160);
     // fstatat(AT_FDCWD = -2, path, buf, 0)
     var r: i64 = nat_mac_call(PE_M_FSTATAT, 0 - 2, path, buf, 0, 0, 0);
-    if r < 0 {
+    if pe_mac_is_error(r) {
         pert_free(buf);
         return 0 - 2;
     }
@@ -413,7 +419,7 @@ fn pe_mac_errno_linux(e: i64) -> i64 {
 fn pe_mac_errno_ret(r: i64) -> i64 {
     // libc returns -1 and sets errno (__error() is its address); the shared
     // runtime expects the negative Linux number, as the kernel returns it
-    if r == 0 - 1 {
+    if pe_mac_is_error(r) {
         var ep: i64 = pe_m(PE_M_ERROR, 0, 0, 0);
         var e: i64 = 5;
         if ep != 0 {
