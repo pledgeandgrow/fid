@@ -111,15 +111,30 @@ CRASH_MARKS = ("=== CRASH", "Access violation", "Stack overflow: the recursion",
                "Panic:", "Segmentation fault", "p_malloc: OOM")
 
 
+def crash_line(out):
+    """The first runtime-crash line, excluding quoted diagnostic source.
+
+    A parser error prints source lines after `|`; those lines can contain
+    comments or strings such as "Panic:" without the compiler having panicked.
+    """
+    for line in out.splitlines():
+        if re.match(r"^\s*(?:\d+\s*)?\|", line):
+            continue
+        if any(m in line for m in CRASH_MARKS):
+            return line
+    return ""
+
+
 def classify(rc, out):
     if rc == "timeout":
         return "hang"
     if isinstance(rc, int) and (rc < 0 or rc > 255):
         return f"abnormal exit {rc:#x}" if rc > 0 else f"signal {rc}"
+    line = crash_line(out)
     for m in CRASH_MARKS:
-        if m in out:
-            # a Panic in the compiler's own code shows a stack trace of
-            # compiler functions; a diagnostic does not say Panic:
+        if m in line:
+            # A real panic is outside the quoted source lines removed above;
+            # a parser diagnostic alone is an expected answer to a mutant.
             return m.strip("= :")
     return None
 
@@ -235,7 +250,7 @@ def main():
             hangs += 1
         if kind:
             # the first line that names the problem is the key
-            key = kind + ":" + next((l for l in out.split("\n") if any(m in l for m in CRASH_MARKS)), "")[:80]
+            key = kind + ":" + crash_line(out)[:80]
             if "Stack overflow" not in key:
                 # one bug per place in the compiler; a stack overflow from
                 # deep nesting is one bug wherever the recursion is

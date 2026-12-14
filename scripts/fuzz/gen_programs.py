@@ -126,7 +126,14 @@ class Gen:
 
     def cond(self, vars_):
         ops = ["<", ">", "==", "!=", "<=", ">="]
-        return f"{self.expr(vars_, 2)} {self.r.choice(ops)} {self.expr(vars_, 2)}"
+        a = self.expr(vars_, 2)
+        op = self.r.choice(ops)
+        b = self.expr(vars_, 2)
+        # Literal-only comparisons otherwise infer the smallest integer type:
+        # `32 < 958` then rejects 958 as out of range for i8 on the C and
+        # machine paths, although the interpreter accepts it. Generated
+        # arithmetic is i64, so make that type explicit on both operands.
+        return f"({a} as i64) {op} ({b} as i64)"
 
     @staticmethod
     def target(v):

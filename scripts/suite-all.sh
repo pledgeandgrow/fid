@@ -83,19 +83,25 @@ RES=()   # results.txt of each lane, in LANES order
 for lane in "${LANES[@]}"; do
   kind="${lane%%:*}"; target="${lane#*:}"
   dir="$OUT/${kind}-${target}"
+  lane_log="$OUT/${kind}-${target}.log"
   if [ "$kind" = native ]; then
-    line=$(NATIVE=1 OUT="$dir" bash scripts/cross-test.sh "$target" ${TESTS:-} 2>&1 | grep -aE "passed," | tail -n 1)
+    NATIVE=1 OUT="$dir" bash scripts/cross-test.sh "$target" ${TESTS:-} > "$lane_log" 2>&1
     res="$dir-native/results.txt"
   else
-    line=$(OUT="$dir" bash scripts/cross-test.sh "$target" ${TESTS:-} 2>&1 | grep -aE "passed," | tail -n 1)
+    OUT="$dir" bash scripts/cross-test.sh "$target" ${TESTS:-} > "$lane_log" 2>&1
     res="$dir/results.txt"
   fi
+  line=$(grep -aE "passed," "$lane_log" | tail -n 1)
   RES+=("$res")
   printf '%-28s %s\n' "$lane" "${line:-no summary (see $dir)}"
   # a lane fails when any test failed or did not build, or nothing ran
   # (a lane this host cannot run lists BUILT per test: built, not run)
   if [ ! -s "$res" ] || grep -aq '^FAIL\|^BUILD' "$res"; then
     failing=$((failing + 1))
+    grep -a '^FAIL\|^BUILD' "$res" 2>/dev/null || true
+    # cross-test's CI_FAILURE_DETAILS output must not be discarded by the
+    # summary filter: without it a lane reports only "1 failed".
+    if [ "${CI_FAILURE_DETAILS:-}" = 1 ]; then cat "$lane_log"; fi
   fi
 done
 

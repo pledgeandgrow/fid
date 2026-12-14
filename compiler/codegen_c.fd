@@ -16094,6 +16094,7 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "    __p_sp_diag_calls = __p_sp_diag_zero = __p_sp_diag_named = 0;");
     wln(self, "    __p_sp_diag_init_error = __p_sp_diag_info_error = __p_sp_diag_step_stop = 0;");
     wln(self, "    __p_sp_diag_pc = __p_sp_diag_start = 0;");
+    wln(self, "    __p_sp_diag_sp = __p_sp_diag_cursor_pc = __p_sp_diag_cursor_sp = 0;");
     wln(self, "    __p_sf_clear();");
     wln(self, "    __p_sp_on = 1;");
     wln(self, "    if (__p_sp_begin() != 0) { __p_sp_on = 0; return -1; }");
@@ -16131,7 +16132,7 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "    long long ov = __p_sp_other;");
     wln(self, "    if (ov > 0) fprintf(stderr, \"%6lld.%lld%9lld%6lld.%lld%9lld  (outside the functions)\\n\", ov * 1000 / n / 10, ov * 1000 / n % 10, ov, ov * 1000 / n / 10, ov * 1000 / n % 10, ov);");
     wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
-    wln(self, "    if (n > 0 && ov == n) fprintf(stderr, \"profiler diagnostics: calls %lld zero %lld named %lld init-error %lld info-error %lld step-stop %lld pc %p start %p fn0 %p fn1 %p functions %d\\n\", __p_sp_diag_calls, __p_sp_diag_zero, __p_sp_diag_named, __p_sp_diag_init_error, __p_sp_diag_info_error, __p_sp_diag_step_stop, (void*)__p_sp_diag_pc, (void*)__p_sp_diag_start, __p_fn_count > 0 ? __p_fns[0].addr : NULL, __p_fn_count > 1 ? __p_fns[1].addr : NULL, __p_fn_count);");
+    wln(self, "    if (n > 0 && ov == n) fprintf(stderr, \"profiler diagnostics: calls %lld zero %lld named %lld init-error %lld info-error %lld step-stop %lld pc %p sp %p cursor-pc %p cursor-sp %p start %p fn0 %p fn1 %p functions %d\\n\", __p_sp_diag_calls, __p_sp_diag_zero, __p_sp_diag_named, __p_sp_diag_init_error, __p_sp_diag_info_error, __p_sp_diag_step_stop, (void*)__p_sp_diag_pc, (void*)__p_sp_diag_sp, (void*)__p_sp_diag_cursor_pc, (void*)__p_sp_diag_cursor_sp, (void*)__p_sp_diag_start, __p_fn_count > 0 ? __p_fns[0].addr : NULL, __p_fn_count > 1 ? __p_fns[1].addr : NULL, __p_fn_count);");
     wln(self, "#endif");
     wln(self, "    return (int64_t)n;");
     wln(self, "}");
@@ -16748,7 +16749,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // profiler API emitted later in emit_runtime_impl_rest.
     wln(self, "static volatile long long __p_sp_diag_calls, __p_sp_diag_zero, __p_sp_diag_named;");
     wln(self, "static volatile long long __p_sp_diag_init_error, __p_sp_diag_info_error, __p_sp_diag_step_stop;");
-    wln(self, "static volatile uintptr_t __p_sp_diag_pc, __p_sp_diag_start;");
+    wln(self, "static volatile uintptr_t __p_sp_diag_pc, __p_sp_diag_start, __p_sp_diag_sp, __p_sp_diag_cursor_pc, __p_sp_diag_cursor_sp;");
     wln(self, "#if !defined(_WIN32) && !defined(__wasi__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)");
     wln(self, "#define __P_SP_ADD(p, v) ((void)__sync_fetch_and_add((p), (v)))");
     wln(self, "#define __P_SP_CAS(p, o, n) __sync_bool_compare_and_swap((p), (o), (n))");
@@ -17148,6 +17149,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "extern int unw_init_local(unw_cursor_t *, unw_context_t *);");
     wln(self, "extern int unw_step(unw_cursor_t *);");
     wln(self, "extern int unw_set_reg(unw_cursor_t *, unw_regnum_t, unw_word_t);");
+    wln(self, "extern int unw_get_reg(unw_cursor_t *, unw_regnum_t, unw_word_t *);");
     wln(self, "extern int unw_get_proc_info(unw_cursor_t *, unw_proc_info_t *);");
     wln(self, "#define UNW_REG_IP -1");
     wln(self, "#define UNW_REG_SP -2");
@@ -17172,6 +17174,14 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "#endif");
     wln(self, "    int init_result = unw_init_local(&cursor, &initial);");
     wln(self, "    if (init_result != 0) { __P_SP_ADD(&__p_sp_diag_init_error, 1); return 0; }");
+    wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
+    wln(self, "    unw_word_t cursor_ip = 0, cursor_sp = 0;");
+    wln(self, "    unw_get_reg(&cursor, UNW_REG_IP, &cursor_ip);");
+    wln(self, "    unw_get_reg(&cursor, UNW_REG_SP, &cursor_sp);");
+    wln(self, "    __p_sp_diag_sp = (uintptr_t)uc->uc_mcontext->__ss.__rsp;");
+    wln(self, "    __p_sp_diag_cursor_pc = (uintptr_t)cursor_ip;");
+    wln(self, "    __p_sp_diag_cursor_sp = (uintptr_t)cursor_sp;");
+    wln(self, "#endif");
     wln(self, "#if defined(__APPLE__) && defined(__aarch64__)");
     wln(self, "    for (int r = 0; r <= 28; r++) unw_set_reg(&cursor, UNW_AARCH64_X0 + r, uc->uc_mcontext->__ss.__x[r]);");
     wln(self, "    unw_set_reg(&cursor, UNW_AARCH64_X0 + 29, uc->uc_mcontext->__ss.__fp);");

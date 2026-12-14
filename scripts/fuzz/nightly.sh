@@ -27,8 +27,11 @@ BATCH="${BATCH:-1}"
 # kept (a busy machine's out-of-memory C compiler is not a miscompile)
 RETRIES="${RETRIES:-1}"
 # RUN_TIMEOUT=s: seconds a program may run; the interpreter is slow on
-# programs that make many Vecs (docs/verification/README.md, I1)
-RUN_TIMEOUT="${RUN_TIMEOUT:-60}"
+# programs that make many Vecs (docs/verification/README.md, I1). The nightly
+# allowance is deliberately larger than gen_programs.py's interactive default:
+# two valid programs on 2026-12-14 exceeded 60 s on the hosted runner but
+# completed normally with a longer limit, matching C and native exactly.
+RUN_TIMEOUT="${RUN_TIMEOUT:-180}"
 export CC="${CC:-zig cc}"
 
 case "$(uname -s)" in
