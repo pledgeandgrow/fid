@@ -2544,6 +2544,22 @@ pub fn SourceMap_to_str(self: &SourceMap) -> str {
 // --- IrModule ------------------------------------------------------------
 // HashMap<K,V> replaced with Vec-based storage + lookup helpers.
 
+/// One C adapter and the extern parameter whose signature it must match.
+/// c_callbacks keeps the target names for reachability; this table preserves
+/// the per-call-site type, including raw-pointer constness lost in IrType.
+pub struct CCallbackEntry {
+    pub adapter: str,
+    pub target: str,
+    pub extern_name: str,
+    pub param_index: i64,
+}
+
+pub fn CCallbackEntry_new(adapter: str, target: str, extern_name: str, param_index: i64) -> CCallbackEntry {
+    return CCallbackEntry {
+        adapter: adapter, target: target, extern_name: extern_name, param_index: param_index
+    };
+}
+
 pub struct IrModule {
     pub functions: Vec<IrFunctionEntry>,
     // Name -> position in functions + 1; filled by IrModule_get_function
@@ -2564,8 +2580,10 @@ pub struct IrModule {
     // IrModule_effects_pos
     pub effects_index: i64,
     pub extern_decls: Vec<ExternDecl>,
-    // Functions passed to C: each gets an adapter C can call
+    // Original target names passed to C, retained as reachability roots.
     pub c_callbacks: Vec<str>,
+    // One adapter per extern call-site signature.
+    pub c_callback_entries: Vec<CCallbackEntry>,
     pub trait_methods: Vec<StringVecStr>,
     pub trait_impls: Vec<StringVecStr>,
     pub linear_structs: Vec<str>,
@@ -2706,7 +2724,7 @@ pub enum OptGlobalLookup {
 
 pub fn IrModule_new() -> IrModule {
     return IrModule {
-        functions: Vec::new(), fn_index: HashMap_new(), struct_layouts: Vec::new(), struct_index: HashMap_new(), string_constants: Vec::new(), str_index: HashMap_new(), extern_functions: Vec::new(), extern_index: 0, extern_indexed: 0, function_effects: Vec::new(), effects_index: HashMap_new(), extern_decls: Vec::new(), c_callbacks: Vec::new(), trait_methods: Vec::new(), trait_impls: Vec::new(), linear_structs: Vec::new(), globals: Vec::new(), global_index: HashMap_new(),
+        functions: Vec::new(), fn_index: HashMap_new(), struct_layouts: Vec::new(), struct_index: HashMap_new(), string_constants: Vec::new(), str_index: HashMap_new(), extern_functions: Vec::new(), extern_index: 0, extern_indexed: 0, function_effects: Vec::new(), effects_index: HashMap_new(), extern_decls: Vec::new(), c_callbacks: Vec::new(), c_callback_entries: Vec::new(), trait_methods: Vec::new(), trait_impls: Vec::new(), linear_structs: Vec::new(), globals: Vec::new(), global_index: HashMap_new(),
     };
 }
 
@@ -2723,7 +2741,12 @@ pub fn c_fn_name(name: str) -> str {
 /// The function a `ConstFnRef` name refers to.
 pub fn c_fn_target(name: str) -> str {
     if str_starts_with(name, "__c_fn_") {
-        return str_slice(name, 7, str_len(name));
+        var target: str = str_slice(name, 7, str_len(name));
+        var sig: i64 = str_rfind(target, "__c_sig_");
+        if sig >= 0 {
+            return str_slice(target, 0, sig);
+        }
+        return target;
     }
     return name;
 }

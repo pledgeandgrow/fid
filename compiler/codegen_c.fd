@@ -3922,6 +3922,20 @@ fn c_type_from_ast(ty: Type) -> str {
     return "void*";
 }
 
+fn c_callback_type_from_ast(ty: Type) -> str {
+    match ty {
+        Type::RawPtr(_, mutable) => {
+            if mutable {
+                return "void*";
+            }
+            return "const void*";
+        }
+        _ => {
+            return c_type_from_ast(ty);
+        }
+    }
+}
+
 fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "// --- Runtime types ---");
     // `code`: core's element code (release D14): 0 = one word per element
@@ -4259,6 +4273,24 @@ fn emit_runtime_types(self: &mut CCodeGen) -> void {
     wln(self, "#define P_THREAD_LOCAL /* TCC has no thread-local storage */");
     wln(self, "#else");
     wln(self, "#define P_THREAD_LOCAL __thread");
+    wln(self, "#endif");
+    // The task runtime switches machine contexts itself. Tell TSan which
+    // logical fiber runs on each OS thread, or its stack depot may unwind
+    // across a guard page and crash while recording an otherwise valid run.
+    wln(self, "#ifndef P_TSAN");
+    wln(self, "#if defined(__SANITIZE_THREAD__)");
+    wln(self, "#define P_TSAN 1");
+    wln(self, "#elif defined(__has_feature)");
+    wln(self, "#if __has_feature(thread_sanitizer)");
+    wln(self, "#define P_TSAN 1");
+    wln(self, "#endif");
+    wln(self, "#endif");
+    wln(self, "#endif");
+    wln(self, "#ifndef P_TSAN");
+    wln(self, "#define P_TSAN 0");
+    wln(self, "#endif");
+    wln(self, "#if P_TSAN");
+    wln(self, "#include <sanitizer/tsan_interface.h>");
     wln(self, "#endif");
     wln(self, "/* Competitive RT10: tasks M:N over worker threads where they have the own");
     wln(self, "   context switch (P_OWN_CTX) and the compiler GNU atomics; not in a --lib");
@@ -5562,31 +5594,63 @@ fn emit_prototypes(self: &mut CCodeGen, module: IrModule) -> void {
         }
         wi = wi + 1;
     }
-    // C calls these: they supply the `__env` Fides functions take
+    // C calls these: they supply the `__env` Fides functions take. The
+    // adapter's C type comes from this extern parameter's AST signature,
+    // including pointer constness that the lowered IrType does not retain.
     var cb: i64 = 0;
-    while cb < module.c_callbacks.len() {
-        var target: str = module.c_callbacks.get(cb);
-        match IrModule_get_function(&module, target) {
+    while cb < module.c_callback_entries.len() {
+        var entry: CCallbackEntry = module.c_callback_entries.get(cb);
+        match IrModule_get_function(&module, entry.target) {
             OptIrFunction::Some(func) => {
-                var c_ret: str = c_ret_type(func.ret_ty);
-                var c_name: str = sanitize_c_name(self, target);
-                var c_params: str = "";
-                var c_args: str = "NULL";
-                var p2: i64 = 1;
-                while p2 < func.params.len() {
-                    var arg_name: str = "a" + int_to_str(p2 - 1);
-                    if p2 > 1 {
-                        c_params = c_params + ", ";
+                var ed: i64 = 0;
+                var emitted: bool = false;
+                while ed < module.extern_decls.len() && !emitted {
+                    var ext: ExternDecl = module.extern_decls.get(ed);
+                    if ext.pledge_name == entry.extern_name && entry.param_index >= 0 && entry.param_index < ext.params.len() {
+                        match ext.params.get(entry.param_index).ty {
+                            Type::Func(callback_params, callback_ret) => {
+                                var c_ret: str = c_callback_type_from_ast(cc_box_type_unbox(callback_ret));
+                                var target_name: str = sanitize_c_name(self, entry.target);
+                                var adapter_name: str = sanitize_c_name(self, entry.adapter);
+                                var c_params: str = "";
+                                var c_args: str = "NULL";
+                                var p2: i64 = 1;
+                                while p2 < func.params.len() && p2 - 1 < callback_params.len() {
+                                    var arg_name: str = "a" + int_to_str(p2 - 1);
+                                    if p2 > 1 {
+                                        c_params = c_params + ", ";
+                                    }
+                                    var callback_ty: Type = callback_params.get(p2 - 1);
+                                    c_params = c_params + c_callback_type_from_ast(callback_ty) + " " + arg_name;
+                                    var call_arg: str = arg_name;
+                                    match callback_ty {
+                                        Type::RawPtr(_, _) => {
+                                            // The target's IR pointer has no const qualifier;
+                                            // make the adapter's explicit conversion visible.
+                                            call_arg = "(" + c_type(func.params.get(p2).ty) + ")" + arg_name;
+                                        }
+                                        _ => {
+                                        }
+                                    }
+                                    c_args = c_args + ", " + call_arg;
+                                    p2 = p2 + 1;
+                                }
+                                if c_params == "" {
+                                    c_params = "void";
+                                }
+                                var call: str = target_name + "(" + c_args + ");";
+                                if c_ret != "void" {
+                                    call = "return " + call;
+                                }
+                                wln(self, c_ret + " " + c_fn_name(adapter_name) + "(" + c_params + ") { " + call + " }");
+                                emitted = true;
+                            }
+                            _ => {
+                            }
+                        }
                     }
-                    c_params = c_params + c_param_decl(func.params.get(p2).ty, arg_name);
-                    c_args = c_args + ", " + arg_name;
-                    p2 = p2 + 1;
+                    ed = ed + 1;
                 }
-                var call: str = c_name + "(" + c_args + ");";
-                if c_ret != "void" {
-                    call = "return " + call;
-                }
-                wln(self, c_ret + " " + c_fn_name(c_name) + "(" + c_params + ") { " + call + " }");
             }
             OptIrFunction::None => {
             }
@@ -7964,9 +8028,11 @@ fn cg_spawn_word_arg(self: &CCodeGen, func: IrFunction, name_id: i64, pidx: i64,
 /// (cg_emit_wasi_thunks) on every target, not only on wasm32. The runtime
 /// calls a function it looks up by name as int64_t (*)(void*, int64_t, ...)
 /// and takes its result from the integer register: an f64/f32 parameter
-/// would be read from a float register (the word holds its bits), an f64/f32
-/// result is in a float register, and a bool or narrow integer result leaves
-/// the register's upper bits unset. The thunk converts both ways.
+/// would be read from a float register (the word holds its bits), and a
+/// pointer or void parameter has a different C type even when its machine
+/// representation is one word. An f64/f32 result is in a float register, a
+/// pointer result has a different function type, and a bool or narrow integer
+/// result leaves the register's upper bits unset. The thunk converts both ways.
 fn cg_thunk_native(func: IrFunction) -> bool {
     if !cg_wasi_thunk_ok(func) {
         return false;
@@ -7974,13 +8040,13 @@ fn cg_thunk_native(func: IrFunction) -> bool {
     var p: i64 = 1;
     while p < func.params.len() {
         var pc: str = c_type(func.params.get(p).ty);
-        if pc == "double" || pc == "float" {
+        if pc != "int64_t" {
             return true;
         }
         p = p + 1;
     }
     var rc: str = c_ret_type(func.ret_ty);
-    return rc == "double" || rc == "float" || rc == "bool" || rc == "int32_t" || rc == "int16_t" || rc == "int8_t" || rc == "uint32_t" || rc == "uint16_t" || rc == "uint8_t";
+    return rc != "int64_t";
 }
 
 /// F9: whether function `func` gets a thunk on wasm32 (cg_emit_wasi_thunks):
@@ -10949,7 +11015,8 @@ fn gen_inst(self: &mut CCodeGen, inst: Inst, id: i64, func: IrFunction) -> void 
         }
         Inst::ConstFnRef(name) => {
             if str_starts_with(name, "__c_fn_") {
-                wln(self, "    " + dst + " = (int64_t)" + c_fn_name(sanitize_c_name(self, c_fn_target(name))) + ";");
+                var adapter: str = str_slice(name, 7, str_len(name));
+                wln(self, "    " + dst + " = (int64_t)" + c_fn_name(sanitize_c_name(self, adapter)) + ";");
                 return;
             }
             match string_consts_get(self, name) {
@@ -14939,7 +15006,6 @@ fn emit_mem_return_runtime(self: &mut CCodeGen) {
     // (a span is pages of its own: nothing of another thread's next to it)
     wln(self, "static void __p_span_free(__p_heap* h, uint64_t* m) {");
     wln(self, "    size_t span = (size_t)m[0];");
-    wln(self, "    if (__p_span_on < 0) { const char* e = getenv(\"FID_SPAN_CACHE\"); __p_span_on = (e && e[0] == '0' && e[1] == 0) ? 0 : 1; }");
     wln(self, "    if (!h) { __p_os_unmap(m, span); return; }");
     wln(self, "    uint64_t now = __p_ms_now();");
     wln(self, "    if (h->span_n) __p_span_purge(h, now, 0);");
@@ -15096,7 +15162,6 @@ fn emit_mem_return_runtime(self: &mut CCodeGen) {
     wln(self, "static P_ALLOC_COLD void __p_heap_trim_keep(__p_heap* h, int64_t keep, int adopt, int all) {");
     // RT8: cached spans past their time (all of them at a thread's end)
     wln(self, "    if (h->span_n) __p_span_purge(h, __p_ms_now(), all);");
-    wln(self, "    if (__p_mem_return < 0) { const char* e = getenv(\"FID_MEM_RETURN\"); __p_mem_return = (e && e[0] == '0' && e[1] == 0) ? 0 : 1; }");
     wln(self, "    if (!__p_mem_return || h->arena_marked || P_SAN_ALLOC) { h->trim_next = INT64_MAX; return; }");
     wln(self, "    if (adopt) __p_heap_merge_pool(h);");
     wln(self, "    __p_heap_drain(h);");
@@ -15169,6 +15234,12 @@ fn emit_mem_return_runtime(self: &mut CCodeGen) {
     wln(self, "static P_ALLOC_COLD void __p_heap_init(void) {");
     wln(self, "    __P_POOL_LOCK();");
     wln(self, "    if (__P_ASLOW() & P_ASLOW_INIT) {");
+    // Read process-wide allocator switches once, under the pool lock and
+    // before any heap exists. Worker-thread trims must not lazy-init them.
+    wln(self, "        const char* e = getenv(\"FID_MEM_RETURN\");");
+    wln(self, "        __p_mem_return = (e && e[0] == '0' && e[1] == 0) ? 0 : 1;");
+    wln(self, "        e = getenv(\"FID_SPAN_CACHE\");");
+    wln(self, "        __p_span_on = (e && e[0] == '0' && e[1] == 0) ? 0 : 1;");
     wln(self, "#if defined(P_HEAP_TP) && defined(_WIN32)");
     wln(self, "        DWORD slot = TlsAlloc();");
     wln(self, "        if (slot < 64) { __p_heap_slot = slot; __p_heap_tp = 0x1480 + 8 * (intptr_t)slot; }");
@@ -15788,6 +15859,9 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     }
     wln(self, "/* SL15: p_prof_start / p_prof_stop / p_prof_report / p_prof_samples */");
     wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max);");
+    wln(self, "static volatile long long __p_sp_diag_calls, __p_sp_diag_zero, __p_sp_diag_named;");
+    wln(self, "static volatile long long __p_sp_diag_init_error, __p_sp_diag_info_error, __p_sp_diag_step_stop;");
+    wln(self, "static volatile uintptr_t __p_sp_diag_pc, __p_sp_diag_start;");
     wln(self, "#define P_SP_SLOTS 4096");
     wln(self, "#define P_SP_DEPTH 64");
     wln(self, "static const char* volatile __p_sp_name[P_SP_SLOTS];");
@@ -15883,9 +15957,11 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "    const char* all[P_SP_DEPTH];");
     wln(self, "    int m = 0, a = 0;");
     wln(self, "    __P_SP_ADD(&__p_sp_n, 1);");
+    wln(self, "    if (n == 0) __P_SP_ADD(&__p_sp_diag_zero, 1);");
     wln(self, "    for (int i = 0; i < n && m < P_SP_DEPTH; i++) {");
     wln(self, "        const char* nm = __p_fn_name(f[i]);");
     wln(self, "        if (!nm) continue;");
+    wln(self, "        __P_SP_ADD(&__p_sp_diag_named, 1);");
     wln(self, "        if (a < P_SP_DEPTH) all[a++] = nm;");
     wln(self, "        int dup = 0;");
     wln(self, "        for (int j = 0; j < m; j++) if (seen[j] == nm) { dup = 1; break; }");
@@ -16026,6 +16102,9 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "    for (int s = 0; s < P_SP_SLOTS; s++) { __p_sp_self[s] = 0; __p_sp_total[s] = 0; }");
     wln(self, "    __p_sp_n = 0;");
     wln(self, "    __p_sp_other = 0;");
+    wln(self, "    __p_sp_diag_calls = __p_sp_diag_zero = __p_sp_diag_named = 0;");
+    wln(self, "    __p_sp_diag_init_error = __p_sp_diag_info_error = __p_sp_diag_step_stop = 0;");
+    wln(self, "    __p_sp_diag_pc = __p_sp_diag_start = 0;");
     wln(self, "    __p_sf_clear();");
     wln(self, "    __p_sp_on = 1;");
     wln(self, "    if (__p_sp_begin() != 0) { __p_sp_on = 0; return -1; }");
@@ -16062,6 +16141,9 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "    }");
     wln(self, "    long long ov = __p_sp_other;");
     wln(self, "    if (ov > 0) fprintf(stderr, \"%6lld.%lld%9lld%6lld.%lld%9lld  (outside the functions)\\n\", ov * 1000 / n / 10, ov * 1000 / n % 10, ov, ov * 1000 / n / 10, ov * 1000 / n % 10, ov);");
+    wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
+    wln(self, "    if (n > 0 && ov == n) fprintf(stderr, \"profiler diagnostics: calls %lld zero %lld named %lld init-error %lld info-error %lld step-stop %lld pc %p start %p fn0 %p fn1 %p functions %d\\n\", __p_sp_diag_calls, __p_sp_diag_zero, __p_sp_diag_named, __p_sp_diag_init_error, __p_sp_diag_info_error, __p_sp_diag_step_stop, (void*)__p_sp_diag_pc, (void*)__p_sp_diag_start, __p_fn_count > 0 ? __p_fns[0].addr : NULL, __p_fn_count > 1 ? __p_fns[1].addr : NULL, __p_fn_count);");
+    wln(self, "#endif");
     wln(self, "    return (int64_t)n;");
     wln(self, "}");
     wln(self, "int64_t p_prof_samples(const char* name) {");
@@ -17074,15 +17156,18 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max) {");
     wln(self, "    unw_context_t initial;");
     wln(self, "    unw_cursor_t cursor;");
+    wln(self, "    __P_SP_ADD(&__p_sp_diag_calls, 1);");
     wln(self, "    unw_getcontext(&initial);");
     wln(self, "    ucontext_t* uc = (ucontext_t*)context;");
     // Darwin's x86_thread_state64_t already has LLVM libunwind's raw GPR
     // order (rax, rbx, rcx, rdx, rdi, rsi, rbp, rsp, r8...r15, rip), which
     // differs from the public UNW_X86_64_* enum. Copy it before init_local.
     wln(self, "#if defined(__APPLE__) && defined(__x86_64__)");
+    wln(self, "    __p_sp_diag_pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;");
     wln(self, "    memcpy(&initial, &uc->uc_mcontext->__ss, sizeof(uc->uc_mcontext->__ss));");
     wln(self, "#endif");
-    wln(self, "    if (unw_init_local(&cursor, &initial) != 0) return 0;");
+    wln(self, "    int init_result = unw_init_local(&cursor, &initial);");
+    wln(self, "    if (init_result != 0) { __P_SP_ADD(&__p_sp_diag_init_error, 1); return 0; }");
     wln(self, "#if defined(__APPLE__) && defined(__aarch64__)");
     wln(self, "    for (int r = 0; r <= 28; r++) unw_set_reg(&cursor, UNW_AARCH64_X0 + r, uc->uc_mcontext->__ss.__x[r]);");
     wln(self, "    unw_set_reg(&cursor, UNW_AARCH64_X0 + 29, uc->uc_mcontext->__ss.__fp);");
@@ -17136,9 +17221,11 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    int n = 0;");
     wln(self, "    while (n < max) {");
     wln(self, "        unw_proc_info_t info;");
-    wln(self, "        if (unw_get_proc_info(&cursor, &info) != 0 || !info.start_ip) break;");
+    wln(self, "        int info_result = unw_get_proc_info(&cursor, &info);");
+    wln(self, "        if (info_result != 0 || !info.start_ip) { __P_SP_ADD(&__p_sp_diag_info_error, 1); break; }");
+    wln(self, "        __p_sp_diag_start = (uintptr_t)info.start_ip;");
     wln(self, "        out[n++] = (uintptr_t)info.start_ip;");
-    wln(self, "        if (unw_step(&cursor) <= 0) break;");
+    wln(self, "        if (unw_step(&cursor) <= 0) { __P_SP_ADD(&__p_sp_diag_step_stop, 1); break; }");
     wln(self, "    }");
     wln(self, "    return n;");
     wln(self, "}");
@@ -17355,6 +17442,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "#include <sys/prctl.h>");
     wln(self, "#endif");
     wln(self, "static P_THREAD_LOCAL char* __p_stack_top;");
+    wln(self, "static P_THREAD_LOCAL int __p_guard_main = 0;");
     wln(self, "/* The low end of the running task's stack (its guard page): a fault there");
     wln(self, "   is that task's stack overflow */");
     wln(self, "static P_THREAD_LOCAL char* __p_task_guard;");
@@ -17387,6 +17475,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "/* Each thread: a reserved stack for the handler, so it runs on overflow. */");
     // OM32: a prototype before the definition (-Wmissing-prototypes)
     wln(self, "void __p_thread_guard_init(void);");
+    wln(self, "void __p_thread_guard_done(void);");
     wln(self, "void __p_thread_guard_init(void) {");
     wln(self, "    char here;");
     wln(self, "    __p_stack_top = &here;");
@@ -17394,7 +17483,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    memset(&ss, 0, sizeof ss);");
     wln(self, "    ss.ss_sp = malloc(64 * 1024);");
     wln(self, "    ss.ss_size = 64 * 1024;");
-    wln(self, "    if (ss.ss_sp) sigaltstack(&ss, NULL);");
+    wln(self, "    if (ss.ss_sp && sigaltstack(&ss, NULL) == 0 && __p_guard_main) atexit(__p_thread_guard_done);");
     wln(self, "}");
     // OM32: a prototype before the definition (-Wmissing-prototypes)
     wln(self, "void __p_thread_guard_done(void);");
@@ -17414,6 +17503,7 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     wln(self, "    sigaction(SIGBUS, &sa, NULL);");
     wln(self, "    sigaction(SIGABRT, &sa, NULL);");
     wln(self, "    sigaction(SIGFPE, &sa, NULL);");
+    wln(self, "    __p_guard_main = 1;");
     wln(self, "    __p_thread_guard_init();");
     // CO5: under Yama ptrace_scope 1 only an ancestor may attach;
     // FID_PROF_ATTACH=1 lets `fid profile --pid` (any process of the user)
@@ -17592,7 +17682,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#define __P_CHUNK_OF(p) ((__p_arena_chunk*)((uintptr_t)(p) & ~(uintptr_t)(__P_ARENA_CHUNK_SIZE - 1)))");
     // where the next chunk is asked for first: right after the last one, which
     // is aligned (one system call instead of three)
-    wln(self, "static char* volatile __p_chunk_hint = NULL;");
+    wln(self, "static P_THREAD_LOCAL char* __p_chunk_hint = NULL;");
     // __P_ARENA_CHUNK_SIZE bytes of zeroed pages at a multiple of their size,
     // NULL when there are none
     wln(self, "static char* __p_chunk_map(void** raw) {");
@@ -19302,9 +19392,18 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#ifdef P_OWN_CTX");
     wln(self, "static void* __p_bench_main_sp;");
     wln(self, "static void* __p_bench_task_sp;");
+    wln(self, "#if P_TSAN");
+    wln(self, "static void* __p_bench_main_tsan;");
+    wln(self, "static void* __p_bench_task_tsan;");
+    wln(self, "#endif");
     wln(self, "static void __p_bench_body(void* arg) {");
     wln(self, "    (void)arg;");
-    wln(self, "    for (;;) __p_ctx_swap(&__p_bench_task_sp, __p_bench_main_sp);");
+    wln(self, "    for (;;) {");
+    wln(self, "#if P_TSAN");
+    wln(self, "        __tsan_switch_to_fiber(__p_bench_main_tsan, 0);");
+    wln(self, "#endif");
+    wln(self, "        __p_ctx_swap(&__p_bench_task_sp, __p_bench_main_sp);");
+    wln(self, "    }");
     wln(self, "}");
     wln(self, "static int64_t __p_bench_ns(void) {");
     wln(self, "#ifdef _WIN32");
@@ -19331,11 +19430,24 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    char* top = base + 256 * 1024;");
     wln(self, "#endif");
     wln(self, "    __p_bench_task_sp = __p_ctx_init(top, __p_bench_body, NULL);");
+    wln(self, "#if P_TSAN");
+    wln(self, "    __p_bench_main_tsan = __tsan_get_current_fiber();");
+    wln(self, "    __p_bench_task_tsan = __tsan_create_fiber(0);");
+    wln(self, "    __tsan_switch_to_fiber(__p_bench_task_tsan, 0);");
+    wln(self, "#endif");
     // one warm-up round trip: the first switch enters through the trampoline
     wln(self, "    __p_ctx_swap(&__p_bench_main_sp, __p_bench_task_sp);");
     wln(self, "    int64_t t0 = __p_bench_ns();");
-    wln(self, "    for (int64_t i = 0; i < n; i++) __p_ctx_swap(&__p_bench_main_sp, __p_bench_task_sp);");
+    wln(self, "    for (int64_t i = 0; i < n; i++) {");
+    wln(self, "#if P_TSAN");
+    wln(self, "        __tsan_switch_to_fiber(__p_bench_task_tsan, 0);");
+    wln(self, "#endif");
+    wln(self, "        __p_ctx_swap(&__p_bench_main_sp, __p_bench_task_sp);");
+    wln(self, "    }");
     wln(self, "    int64_t t1 = __p_bench_ns();");
+    wln(self, "#if P_TSAN");
+    wln(self, "    __tsan_destroy_fiber(__p_bench_task_tsan);");
+    wln(self, "#endif");
     wln(self, "#ifdef P_WIN_CTX");
     wln(self, "    VirtualFree(base, 0, MEM_RELEASE);");
     wln(self, "#else");
@@ -19369,6 +19481,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     // FC61: its CN73 logical frames (__p_trace_top) while it is switched
     // out; a new task starts with none (calloc)
     wln(self, "    __p_trace_frame* trace;");
+    wln(self, "#if P_TSAN && !defined(P_NO_CTX)");
+    wln(self, "    void* tsan_fiber;");
+    wln(self, "#endif");
     wln(self, "    /* RT10 (M:N): why it last switched out (P_LV_*) and on what (the task");
     wln(self, "       awaited, the channel; lvarg: a send), its link (global queue, waiter");
     wln(self, "       lists, the poller's inbox), the tasks awaiting it, its lock, 1 once");
@@ -19387,6 +19502,12 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    ucontext_t ctx; char* stack;");
     wln(self, "#endif");
     wln(self, "} __p_co;");
+    wln(self, "static void __p_co_free(__p_co* c) {");
+    wln(self, "#if P_TSAN && !defined(P_NO_CTX)");
+    wln(self, "    if (c->tsan_fiber) __tsan_destroy_fiber(c->tsan_fiber);");
+    wln(self, "#endif");
+    wln(self, "    free(c);");
+    wln(self, "}");
     wln(self, "static P_THREAD_LOCAL __p_co** __p_cos = NULL;");
     wln(self, "static P_THREAD_LOCAL int64_t __p_co_count = 0;");
     wln(self, "static P_THREAD_LOCAL int64_t __p_co_cap = 0;");
@@ -19551,6 +19672,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#else");
     wln(self, "static P_THREAD_LOCAL ucontext_t __p_co_sched;");
     wln(self, "#endif");
+    wln(self, "#if P_TSAN && !defined(P_NO_CTX)");
+    wln(self, "static P_THREAD_LOCAL void* __p_co_sched_tsan = NULL;");
+    wln(self, "#endif");
     wln(self, "#define __P_CO_TAG 0x7FA5");
     wln(self, "static int64_t __p_co_now(void) {");
     wln(self, "#ifdef _WIN32");
@@ -19607,6 +19731,9 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "#if !defined(_WIN32) && !defined(P_NO_CTX)");
     wln(self, "    __p_task_guard = back ? back->stack : NULL;");
     wln(self, "#endif");
+    wln(self, "#if P_TSAN && !defined(P_NO_CTX)");
+    wln(self, "    __tsan_switch_to_fiber(back ? back->tsan_fiber : __p_co_sched_tsan, 0);");
+    wln(self, "#endif");
     wln(self, "#if defined(_WIN32) && !defined(P_OWN_CTX)");
     wln(self, "    SwitchToFiber(back ? back->fiber : __p_co_sched);");
     wln(self, "#elif defined(P_OWN_CTX)");
@@ -19632,6 +19759,10 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    __p_trace_top = c->trace;");
     wln(self, "#if !defined(_WIN32) && !defined(P_NO_CTX)");
     wln(self, "    __p_task_guard = c->stack;");
+    wln(self, "#endif");
+    wln(self, "#if P_TSAN && !defined(P_NO_CTX)");
+    wln(self, "    if (!from && !__p_co_sched_tsan) __p_co_sched_tsan = __tsan_get_current_fiber();");
+    wln(self, "    __tsan_switch_to_fiber(c->tsan_fiber, 0);");
     wln(self, "#endif");
     wln(self, "#if defined(_WIN32) && !defined(P_OWN_CTX)");
     wln(self, "    (void)from;");
@@ -19712,6 +19843,10 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    if (!c) p_panic(\"task: out of memory\");");
     wln(self, "    c->fn = fn; c->nargs = nargs; c->fd = -1; c->hidx = -1; c->fbi = -1; c->seq = __p_co_total;");
     wln(self, "    c->name = name; c->parent_name = __p_co_cur ? __p_co_cur->name : NULL;");
+    wln(self, "#if P_TSAN && !defined(P_NO_CTX)");
+    wln(self, "    c->tsan_fiber = __tsan_create_fiber(0);");
+    wln(self, "    __tsan_set_fiber_name(c->tsan_fiber, name);");
+    wln(self, "#endif");
     wln(self, "    c->caps = __p_caps;");
     wln(self, "    c->origin = __p_co_cur ? __p_co_cur->origin : __p_co_in_thread;");
     wln(self, "    int64_t req = __p_co_stack_req;");
@@ -19768,26 +19903,28 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "   thread's sequence from the seed and the order threads first draw), so a");
     wln(self, "   failing seed replays a task-only program's schedule exactly. Off, each");
     wln(self, "   point costs one test of a global. */");
-    wln(self, "static volatile int __p_rnd_on = 0;  /* 0 not read yet, 1 on, 2 off */");
-    wln(self, "static uint64_t __p_rnd_seed = 0;");
+    wln(self, "static atomic_int_least64_t __p_rnd_on;  /* 0 unread, 1 on, 2 off, 3 initializing */");
+    wln(self, "static atomic_int_least64_t __p_rnd_seed;");
     wln(self, "static atomic_int_least64_t __p_rnd_threads;");
     wln(self, "static P_THREAD_LOCAL uint64_t __p_rnd_x = 0;");
     wln(self, "static P_THREAD_LOCAL int64_t __p_rnd_held = 0;");
     wln(self, "static int __p_rnd_enabled(void) {");
-    wln(self, "    if (__p_rnd_on == 0) {");
+    wln(self, "    int64_t expected = 0;");
+    wln(self, "    if (atomic_load(&__p_rnd_on) == 0 && atomic_compare_exchange_strong(&__p_rnd_on, &expected, 3)) {");
     wln(self, "        const char* s = getenv(\"FIDES_SCHED_RANDOM\");");
     wln(self, "        uint64_t seed = 0;");
     wln(self, "        for (int i = 0; s && i < 18 && s[i] >= '0' && s[i] <= '9'; i++) seed = seed * 10 + (uint64_t)(s[i] - '0');");
-    wln(self, "        __p_rnd_seed = seed;");
-    wln(self, "        __p_rnd_on = seed ? 1 : 2;");
+    wln(self, "        atomic_store(&__p_rnd_seed, (int64_t)seed);");
+    wln(self, "        atomic_store(&__p_rnd_on, seed ? 1 : 2);");
     wln(self, "    }");
-    wln(self, "    return __p_rnd_on == 1;");
+    wln(self, "    while (atomic_load(&__p_rnd_on) == 3) { }");
+    wln(self, "    return atomic_load(&__p_rnd_on) == 1;");
     wln(self, "}");
     wln(self, "static uint64_t __p_rnd_next(void) {");
     wln(self, "    uint64_t x = __p_rnd_x;");
     wln(self, "    if (!x) {");
     wln(self, "        uint64_t k = (uint64_t)atomic_fetch_add(&__p_rnd_threads, 1);");
-    wln(self, "        x = __p_rnd_seed * 2654435761ULL + 88172645463325252ULL + k * 0x9E3779B97F4A7C15ULL;");
+    wln(self, "        x = (uint64_t)atomic_load(&__p_rnd_seed) * 2654435761ULL + 88172645463325252ULL + k * 0x9E3779B97F4A7C15ULL;");
     wln(self, "        if (!x) x = 1;");
     wln(self, "    }");
     wln(self, "    x ^= x << 13;");
@@ -19811,15 +19948,15 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    *ran = 0;");
     // RL17: random mode, a random order each pass (the list is no longer
     // kept by seq: tasks woken go in where the insertion stops, any place)
-    wln(self, "    if (__p_rnd_on != 2 && __p_rnd_enabled()) __p_rnd_shuffle();");
+    wln(self, "    if (atomic_load(&__p_rnd_on) != 2 && __p_rnd_enabled()) __p_rnd_shuffle();");
     wln(self, "    for (int64_t i = 0; i < __p_co_count; i++) {");
     wln(self, "        __p_co* c = __p_cos[i];");
-    wln(self, "        if (c->done) { if (c->detached) free(c); continue; }");
+    wln(self, "        if (c->done) { if (c->detached) __p_co_free(c); continue; }");
     wln(self, "        if (c->awaits && c->awaits->done) c->awaits = NULL;");
     wln(self, "        if (!c->awaits && c->fd < 0 && !c->wake_ms) {");
     wln(self, "            (*ran)++;");
     wln(self, "            __p_co_enter(c);");
-    wln(self, "            if (c->done) { if (c->detached) free(c); continue; }");
+    wln(self, "            if (c->done) { if (c->detached) __p_co_free(c); continue; }");
     wln(self, "            if (c->wake_ms && c->fd < 0 && !c->ev && !c->awaits) { __p_th_push(c); continue; }");
     wln(self, "        }");
     // RT11: parked on the poller with no deadline: out until __p_co_unpark
@@ -20564,7 +20701,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "            __p_mn_ready(j, 1);");
     wln(self, "            j = nx;");
     wln(self, "        }");
-    wln(self, "        if (det) free(c);");
+    wln(self, "        if (det) __p_co_free(c);");
     wln(self, "        int64_t live = P_AADD(&__p_mn_live, -1);");
     wln(self, "        if (ext || (live == 0 && P_AL(&__p_mn_runw) > 0)) {");
     wln(self, "            pthread_mutex_lock(&__p_mn_dmx);");
@@ -20876,7 +21013,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "}");
     // RL17: a random interleaving point (random mode only)
     wln(self, "static void __p_rnd_point(void) {");
-    wln(self, "    if (__p_rnd_on == 2 || !__p_rnd_enabled()) return;");
+    wln(self, "    if (atomic_load(&__p_rnd_on) == 2 || !__p_rnd_enabled()) return;");
     wln(self, "    if (__p_co_cur) {");
     wln(self, "#ifndef P_NO_CTX");
     wln(self, "        if (__p_rnd_held == 0 && __p_co_count > 1 && __p_rnd_below(2) == 0) __p_co_leave();");
@@ -21056,7 +21193,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "        int s = c->settled;");
     wln(self, "        if (!s) c->detached = 1;");
     wln(self, "        __p_co_unlock(c);");
-    wln(self, "        if (s) free(c);");
+    wln(self, "        if (s) __p_co_free(c);");
     wln(self, "        return;");
     wln(self, "    }");
     wln(self, "#endif");
@@ -21064,7 +21201,7 @@ fn emit_runtime_impl_rest(self: &mut CCodeGen) {
     wln(self, "    for (int64_t i = 0; i < __p_co_count; i++) {");
     wln(self, "        if (__p_cos[i] == c) { c->detached = 1; return; }");
     wln(self, "    }");
-    wln(self, "    free(c);");
+    wln(self, "    __p_co_free(c);");
     wln(self, "}");
     wln(self, "int64_t p_co_done(int64_t t) { return (int64_t)__atomic_load_n(&((__p_co*)(uintptr_t)t)->done, __ATOMIC_ACQUIRE); }");
     wln(self, "int64_t p_co_result(int64_t t) { return ((__p_co*)(uintptr_t)t)->result; }");

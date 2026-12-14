@@ -13028,6 +13028,45 @@ fn ng_clo_resolve(func: &IrFunction, fp: i64, depth: i64, out: &mut Vec<str>) ->
             }
             return false;
         }
+        Inst::GetElemPtr(gbase, gindex, _) => {
+            // Capture-less static env: word 3 of its four-word global.
+            var static_env: bool = false;
+            match IrFunction_get_inst(func, gindex) {
+                OptInst::Some(gi) => {
+                    match gi {
+                        Inst::ConstInt(goff, _) => {
+                            static_env = goff == 3;
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                OptInst::None => {
+                }
+            }
+            if static_env {
+                match IrFunction_get_inst(func, gbase) {
+                    OptInst::Some(gb) => {
+                        match gb {
+                            Inst::GlobalAddr(gname, _) => {
+                                if str_starts_with(gname, "__fnenv_") && str_len(gname) > 8 {
+                                    var gf: str = str_slice(gname, 8, str_len(gname));
+                                    if ng_clo_has_fnref(func, gf) {
+                                        ng_clo_add(out, gf);
+                                        return true;
+                                    }
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    OptInst::None => {
+                    }
+                }
+            }
+            return false;
+        }
         Inst::Call(cn, _, _, _) => {
             if cn == "Clos_alloc" || cn == "p_malloc" {
                 return ng_clo_env_stores(func, v, out);

@@ -105,17 +105,38 @@ n=\$1
 cd "$WOUT" || exit 2
 B="$WSL_BINDIR"
 BASE="-O1 -w -Wno-int-conversion -Wno-incompatible-pointer-types -fno-strict-overflow -fno-strict-aliasing -fPIE -pie"
+TSAN_RUN=""
+case ",$SAN," in *,thread,*)
+    # GCC 13's TSan can reject the high mapping of a PIE before main on
+    # current Linux kernels; this is a toolchain startup failure, not a test.
+    BASE="-O1 -w -Wno-int-conversion -Wno-incompatible-pointer-types -fno-strict-overflow -fno-strict-aliasing -no-pie"
+    # WSL2 permits setarch -R on development machines. A stable address
+    # layout avoids the same TSan startup failure for shared libraries too.
+    if command -v setarch > /dev/null 2>&1 && setarch "$(uname -m)" -R true 2> /dev/null; then
+        TSAN_RUN="setarch $(uname -m) -R"
+    fi ;;
+esac
 SANF="-fsanitize=$SAN $RECOVER -fno-omit-frame-pointer -g"
 export ASAN_OPTIONS="\${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=0:halt_on_error=1}"
 export UBSAN_OPTIONS="\${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"
 export TSAN_OPTIONS="\${TSAN_OPTIONS:-halt_on_error=1:second_deadlock_stack=1}"
-hit() { grep -q 'ERROR: AddressSanitizer\|runtime error:\|ERROR: LeakSanitizer\|WARNING: ThreadSanitizer\|ERROR: ThreadSanitizer' "\$1"; }
+hit() { grep -q 'ERROR: AddressSanitizer\|runtime error:\|ERROR: LeakSanitizer\|WARNING: ThreadSanitizer\|ERROR: ThreadSanitizer\|FATAL: ThreadSanitizer' "\$1"; }
 res() { echo "\$n \$*" > "\$n.res"; }
 done_bins() { [ "${KEEP_BINS:-0}" = 1 ] || rm -f "\$B/\$n.san.bin" "\$B/\$n.plain.bin"; }
 if ! $WSL_CC \$SANF \$BASE "\$n.c" -o "\$B/\$n.san.bin" -lm -lpthread > "\$n.cc.log" 2>&1; then
     res skip build; exit 0
 fi
-timeout $LIMIT "\$B/\$n.san.bin" < /dev/null > "\$n.got" 2> "\$n.san"
+# WSL2 + GCC 13 intermittently rejects a mapping before main. Retry only
+# that exact toolchain startup failure; every sanitizer finding still fails.
+attempt=0
+while true; do
+    timeout $LIMIT \$TSAN_RUN "\$B/\$n.san.bin" < /dev/null > "\$n.got" 2> "\$n.san"
+    if [ \$attempt -lt 2 ] && grep -q '^FATAL: ThreadSanitizer: unexpected memory mapping ' "\$n.san"; then
+        attempt=\$((attempt + 1))
+        continue
+    fi
+    break
+done
 tr -d '\r' < "\$n.want" > "\$n.want.lf"
 if hit "\$n.san"; then res fail sanitizer; done_bins; exit 0; fi
 if cmp -s "\$n.got" "\$n.want.lf"; then res pass; done_bins; exit 0; fi

@@ -116,9 +116,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  sanitize:
+  sanitize-asan:
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       FID: release/fid-dev
     steps:
@@ -130,13 +134,37 @@ jobs:
         env:
           CC: zig cc
         run: bash scripts/ci/build-fid.sh
-      - name: VF14 ASan + UBSan, the suite through C
+      - name: VF14 ASan + UBSan, full-suite shard ${{ matrix.shard }} of 4
         env:
           CC: clang
-          OUT: build/sanitize
+          OUT: build/sanitize-${{ matrix.shard }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: "4"
         run: bash scripts/sanitize.sh
-      - name: VF14 ThreadSanitizer, the threaded programs
+      - name: Reports
         if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitize-asan-${{ matrix.shard }}-${{ github.run_id }}
+          path: build/sanitize-${{ matrix.shard }}/*.san
+          if-no-files-found: ignore
+          retention-days: 30
+
+  sanitize-thread:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      FID: release/fid-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+        with:
+          mold-extra: 'clang'
+      - name: Build fid (one stage)
+        env:
+          CC: zig cc
+        run: bash scripts/ci/build-fid.sh
+      - name: VF14 ThreadSanitizer, the threaded programs
         env:
           CC: clang
           SAN: thread
@@ -146,9 +174,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sanitize-${{ github.run_id }}
-          path: |
-            build/sanitize*/*.san
+          name: sanitize-thread-${{ github.run_id }}
+          path: build/sanitize-thread/*.san
           if-no-files-found: ignore
           retention-days: 30
 

@@ -3406,7 +3406,7 @@ pub fn imc_finish() {
 // tables are written as they are and re-indexed on reading.
 
 pub const IR_FILE_MAGIC: i64 = 0x31524946;
-pub const IR_FILE_VERSION: i64 = 4;  // 2 (Nov 16): IrFunction.has_secret (LF20); 3 (Nov 18): IrFunction.secret_values (LF20); 4 (Dec 4): Inst::TryUnwrap (tag 27) removed (FC111)
+pub const IR_FILE_VERSION: i64 = 5;  // 2: has_secret; 3: secret_values; 4: TryUnwrap removed; 5: typed C callback adapters
 
 /// The serialized module (with the target it was lowered for).
 pub fn ir_module_bytes(m: &IrModule, target: str) -> Vec<i64> {
@@ -3483,6 +3483,16 @@ pub fn ir_module_bytes(m: &IrModule, target: str) -> Vec<i64> {
         i = i + 1;
     }
     aw_strs(&mut b, m.c_callbacks);
+    aw_i64(&mut b, m.c_callback_entries.len());
+    i = 0;
+    while i < m.c_callback_entries.len() {
+        var cb: CCallbackEntry = m.c_callback_entries.get(i);
+        aw_str(&mut b, cb.adapter);
+        aw_str(&mut b, cb.target);
+        aw_str(&mut b, cb.extern_name);
+        aw_i64(&mut b, cb.param_index);
+        i = i + 1;
+    }
     iw_strvecs(&mut b, m.trait_methods);
     iw_strvecs(&mut b, m.trait_impls);
     aw_strs(&mut b, m.linear_structs);
@@ -3640,6 +3650,16 @@ pub fn ir_module_load(path: str) -> IrModuleLoad {
         i = i + 1;
     }
     m.c_callbacks = ar_strs(&mut r);
+    n = ar_i64(&mut r);
+    i = 0;
+    while i < n && r.ok {
+        var adapter: str = ar_str(&mut r);
+        var target: str = ar_str(&mut r);
+        var extern_name: str = ar_str(&mut r);
+        var param_index: i64 = ar_i64(&mut r);
+        m.c_callback_entries.push(CCallbackEntry_new(adapter, target, extern_name, param_index));
+        i = i + 1;
+    }
     m.trait_methods = ir_strvecs(&mut r);
     m.trait_impls = ir_strvecs(&mut r);
     m.linear_structs = ar_strs(&mut r);

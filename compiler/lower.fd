@@ -10154,56 +10154,6 @@ fn Lowerer_is_typed_chan(self: &Lowerer) -> bool {
     return false;
 }
 
-/// EV6: whether a channel carries a value of type `t` as a word of its own
-/// making (Lowerer_send_word_plain): a float, a struct, an enum, a tuple,
-/// an array, an Option or a Result. Synchronization handles (Mutex,
-/// Future, Arc, ...) are shared deliberately and cross as they are.
-fn Lowerer_send_needs_word(self: &mut Lowerer, t0: Type) -> bool {
-    var t: Type = Lowerer_resolve_type(self, t0);
-    match t {
-        Type::F32 => {
-            return true;
-        }
-        Type::F64 => {
-            return true;
-        }
-        Type::Tuple(_) => {
-            return true;
-        }
-        Type::Array(_, _) => {
-            return true;
-        }
-        Type::Named(sn) => {
-            if sn == "Channel" || sn == "Mutex" || sn == "Future" || sn == "Arc" || sn == "RwLock" || sn == "AtomicI64" || sn == "AtomicBool" || sn == "Atomic" {
-                return false;
-            }
-            match Lowerer_lookup_struct(self, sn) {
-                OptStructDef::Some(_) => {
-                    return true;
-                }
-                OptStructDef::None => {
-                }
-            }
-            match Lowerer_lookup_enum(self, sn) {
-                OptEnumDef::Some(_) => {
-                    return true;
-                }
-                OptEnumDef::None => {
-                }
-            }
-        }
-        Type::Generic(gn, _) => {
-            if gn == "Vec" || gn == "HashMap" || gn == "Box" || gn == "Rc" || gn == "Channel" || gn == "Mutex" || gn == "Future" || gn == "Arc" || gn == "RwLock" {
-                return false;
-            }
-            return true;
-        }
-        _ => {
-        }
-    }
-    return false;
-}
-
 /// The IR type of a struct-like value `v` as lowered (a struct, an enum, a
 /// tuple, a fixed array), or Void for any other value.
 fn Lowerer_send_agg_ir(self: &mut Lowerer, v: i64) -> IrType {
@@ -18552,8 +18502,10 @@ fn Lowerer_extern_index(self: &Lowerer, name: str) -> i64 {
     return Lowerer_extern_at(self, name);
 }
 
-// The Fides function argument `i` of an extern hands to C, or ""
-fn Lowerer_c_callback(self: &Lowerer, ext_idx: i64, i: i64, arg: Expr) -> str {
+// The C adapter for Fides function argument `i` of an extern, or "".
+// Its name carries the extern signature: one Fides function may be passed
+// to C functions whose callback pointer types differ.
+fn Lowerer_c_callback(self: &mut Lowerer, ext_idx: i64, i: i64, arg: Expr) -> str {
     var params: Vec<IrType> = self.module.extern_functions.get(ext_idx).params;
     if i >= params.len() {
         return "";
@@ -18571,7 +18523,17 @@ fn Lowerer_c_callback(self: &Lowerer, ext_idx: i64, i: i64, arg: Expr) -> str {
     match arg {
         Expr::Ident(name) => {
             if Lowerer_is_user_func(self, name) {
-                return name;
+                var adapter: str = name + "__c_sig_" + int_to_str(ext_idx) + "_" + int_to_str(i);
+                var at: i64 = 0;
+                while at < self.module.c_callback_entries.len() {
+                    if self.module.c_callback_entries.get(at).adapter == adapter {
+                        return adapter;
+                    }
+                    at = at + 1;
+                }
+                var extern_name: str = self.module.extern_functions.get(ext_idx).name;
+                self.module.c_callback_entries.push(CCallbackEntry_new(adapter, name, extern_name, i));
+                return adapter;
             }
         }
         _ => {
@@ -19656,7 +19618,19 @@ fn Lowerer_lower_call_expr(self: &mut Lowerer, callee: str, args: Vec<Expr>) -> 
     }
     if (callee == "p_chan_send" || callee == "channel_send" || callee == "p_chan_try_send") && args.len() == 2 {
         var sk: i64 = Lowerer_rc_kind(self, Lowerer_rc_expr_type(self, args.get(1)));
-        if sk == RC_STR || sk == RC_VEC || sk == RC_MAP || sk == RC_FN || (callee != "channel_send" && Lowerer_send_needs_word(self, Lowerer_rc_expr_type(self, args.get(1)))) {
+        // A fresh constructor's AST type can still be Infer here. Direct
+        // channel sends therefore always use __send_copy, which classifies
+        // the lowered value (and passes scalars through as their raw word).
+        // Do not wrap the value again on this rewrite's recursive call.
+        var already_copy: bool = false;
+        match args.get(1) {
+            Expr::Call(copy_name, _) => {
+                already_copy = copy_name == "__send_copy";
+            }
+            _ => {
+            }
+        }
+        if (callee != "channel_send" && !already_copy) || sk == RC_STR || sk == RC_VEC || sk == RC_MAP || sk == RC_FN {
             var wrapped: Vec<Expr> = Vec::new();
             wrapped.push(args.get(0));
             var one: Vec<Expr> = Vec::new();
@@ -20422,9 +20396,11 @@ fn Lowerer_lower_call_expr_resolved(self: &mut Lowerer, callee: str, args: Vec<E
             c_fn = Lowerer_c_callback(self, ext_idx, ai, resolved_args.get(ai));
         }
         if c_fn != "" {
-            // C calls a Fides function through its adapter
-            if !lw_c_str_vec_contains(self.module.c_callbacks, c_fn) {
-                self.module.c_callbacks.push(c_fn);
+            // Keep the original Fides target as the reachability root; the
+            // uniquely named adapter is only its C call-site signature.
+            var c_target: str = c_fn_target(c_fn_name(c_fn));
+            if !lw_c_str_vec_contains(self.module.c_callbacks, c_target) {
+                self.module.c_callbacks.push(c_target);
             }
             arg_vals.push(Lowerer_emit_inst(self, Inst::ConstFnRef(c_fn_name(c_fn))));
         } else {
@@ -25599,12 +25575,13 @@ pub fn Lowerer_collect_free_vars_expr(self: &Lowerer, expr: Expr, free_vars: &mu
 /// Build the __env struct for a closure: malloc, store fn_name at [0],
 /// store captures at [1..N], return the env pointer.
 // A function value without captures uses one static env per function, the
-// module global `__fnenv_<name>` (its field 0 the function, stored at each
-// use): an 8-byte heap env that nothing freed was left over by every such
-// value (12 one-time blocks in any program that uses `use http`, so none
-// passed leak-check's "every block was freed"). iropt's closure
-// devirtualization reads this form too (iro_cdev_env_size). false: the heap
-// env of before.
+// module global `__fnenv_<name>` (four zeroed words; the environment at
+// word 3 so clos_hdr's prefix probes stay inside the global, its field 0 the
+// function, stored at each use). An 8-byte heap env that nothing freed was
+// left over by every such value (12 one-time blocks in any program that uses
+// `use http`, so none passed leak-check's "every block was freed"). iropt's
+// closure devirtualization reads this form too (iro_cdev_env_size). false:
+// the heap env of before.
 const LOWER_STATIC_FN_ENVS: bool = true;
 
 /// Whether `s` is a C identifier's letters (a global's name is used as is).
@@ -25983,12 +25960,25 @@ fn lw_ir_ptr_inner(t: IrType) -> IrType {
 pub fn Lowerer_make_fn_env(self: &mut Lowerer, fn_name: str, captures: Vec<StringTypeEntry>) -> i64 {
     // BG431: no env of this call is known yet
     g_lw_env_last = -1;
+    // A function value may be duplicated or dropped even when it is static.
+    // clos_hdr probes the three words before the environment, so make those
+    // words real, zeroed storage rather than reading adjacent globals. The
+    // environment is word 3; words 0..2 are its non-counted header prefix.
     if LOWER_STATIC_FN_ENVS && captures.len() == 0 && lw_ident_safe(fn_name) {
         val gname: str = "__fnenv_" + fn_name;
         if IrModule_global_pos(&self.module, gname) < 0 {
-            self.module.globals.push(GlobalEntry_new(gname, IrType::I64, Expr::IntLit(0)));
+            var zeros: Vec<Expr> = Vec::new();
+            zeros.push(Expr::IntLit(0));
+            zeros.push(Expr::IntLit(0));
+            zeros.push(Expr::IntLit(0));
+            zeros.push(Expr::IntLit(0));
+            self.module.globals.push(GlobalEntry_new(gname,
+                IrType::Array(Box::new(IrType::I64), 4),
+                Expr::ArrayLit(Box::new(Type::I64), zeros)));
         }
-        var genv: i64 = Lowerer_emit_inst(self, Inst::GlobalAddr(gname, IrType::I64));
+        var gbase: i64 = Lowerer_emit_inst(self, Inst::GlobalAddr(gname, IrType::Array(Box::new(IrType::I64), 4)));
+        var gindex: i64 = Lowerer_emit_inst(self, Inst::ConstInt(3, IrType::I64));
+        var genv: i64 = Lowerer_emit_inst(self, Inst::GetElemPtr(gbase, gindex, IrType::I64));
         var gfn: i64 = Lowerer_emit_inst(self, Inst::ConstFnRef(fn_name));
         var gzero: i64 = Lowerer_emit_inst(self, Inst::ConstInt(0, IrType::I64));
         var gfield0: i64 = Lowerer_emit_inst(self, Inst::GetElemPtr(genv, gzero, IrType::I64));
@@ -38671,6 +38661,7 @@ fn lw_unit_tables(m: &IrModule) -> IrModule {
     u.function_effects = m.function_effects;
     u.extern_decls = m.extern_decls;
     u.c_callbacks = m.c_callbacks;
+    u.c_callback_entries = m.c_callback_entries;
     u.trait_methods = m.trait_methods;
     u.trait_impls = m.trait_impls;
     u.linear_structs = m.linear_structs;

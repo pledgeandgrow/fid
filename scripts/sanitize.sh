@@ -33,6 +33,10 @@
 # race report ("WARNING: ThreadSanitizer") is a finding, like an ASan one.
 #   SAN=thread FID=release/fid CC=clang ./scripts/sanitize.sh
 #
+# SHARD=i SHARDS=n runs every i-th test of n stable, interleaved shards. With
+# no shard settings every selected test still runs exactly once. CI uses this
+# to give the full ASan/UBSan suite several parallel job budgets.
+#
 # COMPILER=1: the compiler itself under the sanitizers (own-backend roadmap
 # RL15). fid's C (`dump-c compiler/main.fd`) is built with the same flags by
 # scripts/verify/build-variant.sh into $OUT/fid-san; that compiler then
@@ -52,17 +56,21 @@ SAN="${SAN:-address,undefined}"
 OUT="${OUT:-${TMPDIR:-/tmp}/fid-sanitize}"
 mkdir -p "$OUT"
 
+NO_PIE=""
 case ",$SAN," in
     *,thread,*)
         case ",$SAN," in *,address,*|*,memory,*)
             echo "sanitize: ThreadSanitizer cannot be combined with ASan/MSan (SAN=$SAN)"; exit 2 ;;
-        esac ;;
+        esac
+        # GCC 13's TSan can reject the high mapping of a PIE at startup on
+        # current Linux kernels. Keep its test binaries at a fixed low address.
+        NO_PIE="-no-pie" ;;
 esac
 # -fno-sanitize-recover only for UBSan: an UB report then stops the program
 RECOVER=""
 case ",$SAN," in *,undefined,*) RECOVER="-fno-sanitize-recover=undefined" ;; esac
 export CC
-export FIDES_CFLAGS="-fsanitize=$SAN $RECOVER -fno-omit-frame-pointer -g"
+export FIDES_CFLAGS="-fsanitize=$SAN $RECOVER $NO_PIE -fno-omit-frame-pointer -g"
 export FIDES_NO_CACHE=1
 export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=0:halt_on_error=1}"
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}"
@@ -90,6 +98,23 @@ else
     tests=(tests/bootstrap/test_*.fd)
 fi
 
+SHARDS="${SHARDS:-1}"
+SHARD="${SHARD:-0}"
+case "$SHARDS:$SHARD" in
+    *[!0-9:]*|:*) echo "sanitize: SHARD and SHARDS must be integers"; exit 2 ;;
+esac
+if [ "$SHARDS" -lt 1 ] || [ "$SHARD" -ge "$SHARDS" ]; then
+    echo "sanitize: need 0 <= SHARD ($SHARD) < SHARDS ($SHARDS)"; exit 2
+fi
+if [ "$SHARDS" -gt 1 ]; then
+    selected=()
+    for i in "${!tests[@]}"; do
+        if [ $((i % SHARDS)) -eq "$SHARD" ]; then selected+=("${tests[$i]}"); fi
+    done
+    tests=("${selected[@]}")
+    echo "sanitize: shard $SHARD of $SHARDS (${#tests[@]} tests)"
+fi
+
 pass=0; fail=0; skip=0; nondet=0
 failed=()
 # LIMIT seconds per run (default 300; a hanging test must not hang the job);
@@ -100,7 +125,7 @@ if command -v timeout > /dev/null 2>&1; then TMO="timeout $LIMIT"
 elif command -v gtimeout > /dev/null 2>&1; then TMO="gtimeout $LIMIT"; fi
 # a run reads no input: a test waiting on stdin would otherwise stop the job
 run_quiet() { $TMO "$@" < /dev/null; }
-san_hit() { grep -q 'ERROR: AddressSanitizer\|runtime error:\|ERROR: LeakSanitizer\|WARNING: ThreadSanitizer\|ERROR: ThreadSanitizer' "$1"; }
+san_hit() { grep -q 'ERROR: AddressSanitizer\|runtime error:\|ERROR: LeakSanitizer\|WARNING: ThreadSanitizer\|ERROR: ThreadSanitizer\|FATAL: ThreadSanitizer' "$1"; }
 
 if [ -n "${COMPILER:-}" ]; then
     SANFID="$OUT/fid-san"

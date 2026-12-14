@@ -474,6 +474,7 @@ jobs:
           NATIVE: "1"
           JOBS: "4"
           WINEDEBUG: "-all"
+          FID_PE_DIAG: "1"
           CI_FAILURE_DETAILS: "1"
         run: |
           sudo apt-get update -qq
@@ -684,6 +685,7 @@ jobs:
           - platform: windows-x64
             os: windows-latest
             artifact: fid-windows-x64
+            lanes: c:x86_64-windows
           - platform: linux-x64
             os: ubuntu-latest
             artifact: fid-linux-x64
@@ -761,6 +763,78 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier1-${{ matrix.platform }}-${{ github.run_id }}
+          path: |
+            build/tier1/summary.md
+            build/tier1/lanes.txt
+            build/tier1/rejected.txt
+            build/tier1/reject-hello-sanity.log
+            build/tier1/lanes/*/results.txt
+            build/tier1/lanes/*-native/results.txt
+            build/tier1/lanes/disagree.txt
+            build/tier1/lanes/failures/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+  tier1-windows-native:
+    # Windows' C and two native suites each exceeded 70 minutes. Keep every
+    # test, but give the native backends a budget separate from the C suite.
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_MIN_STACK: "268435456"
+      CI_FAILURE_DETAILS: "1"
+    steps:
+      - name: Check out with LF line endings (bash reads the scripts)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/fid-toolchain
+      - name: Windows native test dependencies (SDL2 and SQLite)
+        run: |
+          MSYS2_ROOT='C:/msys64'
+          "$MSYS2_ROOT/usr/bin/pacman.exe" -Sy --needed --noconfirm \
+            mingw-w64-ucrt-x86_64-SDL2 \
+            mingw-w64-ucrt-x86_64-SDL2_image \
+            mingw-w64-ucrt-x86_64-SDL2_mixer \
+            mingw-w64-ucrt-x86_64-sqlite3
+          echo "FID_INCLUDE=$MSYS2_ROOT/ucrt64/include" >> "$GITHUB_ENV"
+          echo "C_INCLUDE_PATH=$MSYS2_ROOT/ucrt64/include" >> "$GITHUB_ENV"
+          echo "FIDES_CFLAGS=-I$MSYS2_ROOT/ucrt64/include" >> "$GITHUB_ENV"
+          echo "FID_LIB_PATH=$MSYS2_ROOT/ucrt64/lib" >> "$GITHUB_ENV"
+          echo "$MSYS2_ROOT/ucrt64/bin" >> "$GITHUB_PATH"
+      - name: The tier-1 scripts' own checks (no compiler)
+        run: |
+          py=python3; command -v python3 > /dev/null 2>&1 || py=python
+          "$py" tests/tooling/bin-target-check-selftest.py
+      - name: The compiler's sources parse with stage 0
+        run: bash scripts/stage0-names-check.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: fid-windows-x64
+          path: release
+      - name: Seed sanity (the pinned stage-0 compiler runs at all)
+        run: |
+          bash scripts/stage0-fetch.sh || echo "no seed for this host yet"
+          chmod +x release/fid-dev.exe 2>/dev/null || true
+          if [ -x release/stage0/fid.exe ]; then
+            release/stage0/fid.exe version
+            release/stage0/fid.exe run tests/bootstrap/hello.fd | head -1
+          fi
+      - name: The whole native suites on windows-x64
+        env:
+          CC: zig cc
+          PLATFORM: windows-x64
+          LANES: native:x86_64-windows-pe native:x86_64-windows
+          JOBS: "4"
+        run: FID=release/fid-dev.exe bash scripts/tier1.sh
+      - name: Keep the per-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tier1-windows-x64-native-${{ github.run_id }}
           path: |
             build/tier1/summary.md
             build/tier1/lanes.txt

@@ -19,6 +19,9 @@ extern "C" {
     // msvcrt.dll
     fn fopen as pe_c_fopen_a(path: str, mode: str) -> i64;
     fn _wfopen as pe_c_wfopen(path: i64, mode: i64) -> i64;
+    fn _open_osfhandle as pe_c_open_osfhandle(h: i64, flags: i32) -> i32;
+    fn _fdopen as pe_c_fdopen(fd: i32, mode: str) -> i64;
+    fn _close as pe_c_close_fd(fd: i32) -> i32;
     fn rand_s as pe_c_rand_s(v: i64) -> i32;
     fn memcpy as pe_c_memcpy(dst: i64, src: i64, n: i64) -> i64;
     fn fclose as pe_c_fclose(f: i64) -> i32;
@@ -110,6 +113,9 @@ extern "C" link "kernel32.dll" {
     fn RemoveDirectoryW as pe_k_rmdir_w(path: i64) -> i32;
     fn FindFirstFileW as pe_k_find_first_w(pat: i64, data: i64) -> i64;
     fn FindNextFileW as pe_k_find_next_w(h: i64, data: i64) -> i32;
+    fn CreateFileW as pe_k_create_file_w(path: i64, access: i64, share: i64, sa: i64, disposition: i64, flags: i64, template_file: i64) -> i64;
+    fn CloseHandle as pe_k_file_close_handle(h: i64) -> i32;
+    fn GetLastError as pe_k_last_error() -> i32;
     fn MultiByteToWideChar as pe_k_utf8_to_wide(cp: i64, flags: i64, s: i64, slen: i64, out: i64, outlen: i64) -> i64;
     fn WideCharToMultiByte as pe_k_wide_to_utf8(cp: i64, flags: i64, w: i64, wlen: i64, out: i64, outlen: i64, default_char: i64, used_default: i64) -> i64;
 }
@@ -1184,11 +1190,66 @@ fn pe_w_of_utf8(s: str) -> i64 {
     return w;
 }
 
+fn pe_path_has_non_ascii(s: str) -> bool {
+    var i: i64 = 0;
+    while i < p_str_length(s as i64) {
+        if pe_byte_at(s as i64, i) >= 128 {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Wine 10's msvcrt _wfopen can reject a valid UTF-8 relative path which
+// CreateFileW accepts. Keep the normal stdio path, but recover through the
+// Windows handle API when it fails. _fdopen/_fclose retain the usual stream
+// ownership: fclose closes the descriptor and its underlying Windows handle.
+fn pe_c_fopen_wide_handle(wp: i64, mode: str) -> i64 {
+    var reading: bool = mode == "rb";
+    var appending: bool = mode == "ab";
+    if !reading && !appending && mode != "wb" {
+        return 0;
+    }
+    var access: i64 = 1073741824; // GENERIC_WRITE
+    var disposition: i64 = 2; // CREATE_ALWAYS
+    var fd_flags: i32 = 1 | 32768; // _O_WRONLY | _O_BINARY
+    if reading {
+        access = 2147483648; // GENERIC_READ (0x80000000)
+        disposition = 3; // OPEN_EXISTING
+        fd_flags = 32768; // _O_RDONLY | _O_BINARY
+    } else if appending {
+        disposition = 4; // OPEN_ALWAYS
+        fd_flags = 1 | 8 | 32768; // _O_WRONLY | _O_APPEND | _O_BINARY
+    }
+    var h: i64 = pe_k_create_file_w(wp, access, 3, 0, disposition, 128, 0);
+    if h == -1 {
+        return 0;
+    }
+    var fd: i32 = pe_c_open_osfhandle(h, fd_flags);
+    if fd < 0 {
+        pe_k_file_close_handle(h);
+        return 0;
+    }
+    var f: i64 = pe_c_fdopen(fd, mode);
+    if f == 0 {
+        pe_c_close_fd(fd);
+    }
+    return f;
+}
+
 fn pe_c_fopen(path: str, mode: str) -> i64 {
     var wp: i64 = pe_w_of_utf8(path);
     var wm: i64 = pe_w_of_utf8(mode);
     if wp != 0 && wm != 0 {
         var f: i64 = pe_c_wfopen(wp, wm);
+        if f == 0 {
+            f = pe_c_fopen_wide_handle(wp, mode);
+        }
+        if f == 0 && pe_path_has_non_ascii(path) && pe_c_getenv("FID_PE_DIAG") != 0 {
+            var e: i64 = (pe_k_last_error() as i64) & 4294967295;
+            p_eprint_str("PE UTF-8 file open failed (Windows error " + int_to_str(e) + "): " + path + "\n");
+        }
         p_free(wp);
         p_free(wm);
         return f;
@@ -1884,9 +1945,13 @@ pub fn pert_file_read(path: str) -> str {
     if got < 0 {
         got = 0;
     }
-    pe_set_byte(buf, got, 0);
     pe_c_fclose(f);
-    return p_str_adopt(buf);
+    // The runtime result is an owning, counted string, not a raw C buffer:
+    // p_str_adopt / p_str_take must preserve bytes after an embedded NUL.
+    var r: i64 = p_str_buf(got);
+    p_str_copy_n(r, buf, got);
+    p_free(buf);
+    return r;
 }
 
 /// Process output uses an empty string when its temporary file is unreadable.
