@@ -1271,26 +1271,51 @@ pub fn PeirGen_generate(self: &mut PeirGen, module: &IrModule) -> Vec {
         edi = edi + 1;
     }
     var cbi: i64 = 0;
-    while cbi < module.c_callbacks.len() {
-        var cb_target: str = module.c_callbacks.get(cbi);
-        if pe_ir_strs_contains(needed, cb_target) {
-            match IrModule_get_function(module, cb_target) {
+    while cbi < module.c_callback_entries.len() {
+        var entry: CCallbackEntry = module.c_callback_entries.get(cbi);
+        if pe_ir_strs_contains(needed, entry.target) {
+            match IrModule_get_function(module, entry.target) {
                 OptIrFunction::Some(cb_func) => {
                     var cb_label: i64 = PeirEnc_alloc_label(&mut self.enc);
-                    HashMap_insert(self.func_labels, c_fn_name(cb_target), cb_label);
+                    HashMap_insert(self.func_labels, c_fn_name(entry.adapter), cb_label);
                     var cb_params: Vec<IrType> = Vec::new();
                     var cbp: i64 = 1;
                     while cbp < cb_func.params.len() {
                         cb_params.push(cb_func.params.get(cbp).ty);
                         cbp = cbp + 1;
                     }
-                    self.c_adapters.push(CAdapter_new(c_fn_name(cb_target), cb_target, cb_params, cb_func.ret_ty));
+                    self.c_adapters.push(CAdapter_new(c_fn_name(entry.adapter), entry.target, cb_params, cb_func.ret_ty));
                 }
                 OptIrFunction::None => {
                 }
             }
         }
         cbi = cbi + 1;
+    }
+    // Serialized modules from before per-signature adapters have only targets.
+    if module.c_callback_entries.len() == 0 {
+        cbi = 0;
+        while cbi < module.c_callbacks.len() {
+            var cb_target: str = module.c_callbacks.get(cbi);
+            if pe_ir_strs_contains(needed, cb_target) {
+                match IrModule_get_function(module, cb_target) {
+                    OptIrFunction::Some(cb_func) => {
+                        var cb_label: i64 = PeirEnc_alloc_label(&mut self.enc);
+                        HashMap_insert(self.func_labels, c_fn_name(cb_target), cb_label);
+                        var cb_params: Vec<IrType> = Vec::new();
+                        var cbp: i64 = 1;
+                        while cbp < cb_func.params.len() {
+                            cb_params.push(cb_func.params.get(cbp).ty);
+                            cbp = cbp + 1;
+                        }
+                        self.c_adapters.push(CAdapter_new(c_fn_name(cb_target), cb_target, cb_params, cb_func.ret_ty));
+                    }
+                    OptIrFunction::None => {
+                    }
+                }
+            }
+            cbi = cbi + 1;
+        }
     }
     // Functions named by a string constant can be looked up by name: the
     // program's, and the runtime's that are compiled in (the task

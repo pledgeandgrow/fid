@@ -15859,9 +15859,6 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     }
     wln(self, "/* SL15: p_prof_start / p_prof_stop / p_prof_report / p_prof_samples */");
     wln(self, "static int __p_signal_frames(void* context, uintptr_t* out, int max);");
-    wln(self, "static volatile long long __p_sp_diag_calls, __p_sp_diag_zero, __p_sp_diag_named;");
-    wln(self, "static volatile long long __p_sp_diag_init_error, __p_sp_diag_info_error, __p_sp_diag_step_stop;");
-    wln(self, "static volatile uintptr_t __p_sp_diag_pc, __p_sp_diag_start;");
     wln(self, "#define P_SP_SLOTS 4096");
     wln(self, "#define P_SP_DEPTH 64");
     wln(self, "static const char* volatile __p_sp_name[P_SP_SLOTS];");
@@ -15870,14 +15867,6 @@ fn emit_prof_api_runtime(self: &mut CCodeGen) {
     wln(self, "static volatile long long __p_sp_n;");
     wln(self, "static volatile long long __p_sp_other;");
     wln(self, "static volatile int __p_sp_on;");
-    wln(self, "#if !defined(_WIN32) && !defined(__wasi__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)");
-    wln(self, "#define __P_SP_ADD(p, v) ((void)__sync_fetch_and_add((p), (v)))");
-    wln(self, "#define __P_SP_CAS(p, o, n) __sync_bool_compare_and_swap((p), (o), (n))");
-    wln(self, "#else");
-    // Windows: one sampler thread writes the counts; elsewhere no sampler
-    wln(self, "#define __P_SP_ADD(p, v) ((void)(*(p) += (v)))");
-    wln(self, "#define __P_SP_CAS(p, o, n) (*(p) == (o) ? (*(p) = (n), 1) : 0)");
-    wln(self, "#endif");
     wln(self, "static int __p_sp_slot(const char* nm) {");
     wln(self, "    uintptr_t h = ((uintptr_t)nm >> 3) * (uintptr_t)2654435761u;");
     wln(self, "    for (int i = 0; i < P_SP_SLOTS; i++) {");
@@ -16754,6 +16743,21 @@ fn emit_runtime_impl(self: &mut CCodeGen) -> void {
     // Rest of runtime implementation
     wln(self, "");
     wln(self, "// --- Runtime implementation ---");
+    // The signal-frame unwinder below records profiler diagnostics. Declare
+    // their storage and atomic helpers before that first use, not with the
+    // profiler API emitted later in emit_runtime_impl_rest.
+    wln(self, "static volatile long long __p_sp_diag_calls, __p_sp_diag_zero, __p_sp_diag_named;");
+    wln(self, "static volatile long long __p_sp_diag_init_error, __p_sp_diag_info_error, __p_sp_diag_step_stop;");
+    wln(self, "static volatile uintptr_t __p_sp_diag_pc, __p_sp_diag_start;");
+    wln(self, "#if !defined(_WIN32) && !defined(__wasi__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)");
+    wln(self, "#define __P_SP_ADD(p, v) ((void)__sync_fetch_and_add((p), (v)))");
+    wln(self, "#define __P_SP_CAS(p, o, n) __sync_bool_compare_and_swap((p), (o), (n))");
+    wln(self, "#else");
+    // Windows: one sampler thread writes the counts; elsewhere no sampler
+    wln(self, "#define __P_SP_ADD(p, v) ((void)(*(p) += (v)))");
+    wln(self, "#define __P_SP_CAS(p, o, n) (*(p) == (o) ? (*(p) = (n), 1) : 0)");
+    wln(self, "#endif");
+    wln(self, "");
     wln(self, "");
     // Vec runtime
     wln(self, "PVec* p_vec_new(void) {");
